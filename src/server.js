@@ -20,7 +20,7 @@ const tls = require('tls');
 const zlib = require('zlib');
 const { DatabaseSync } = require('node:sqlite');
 
-const VERSION = '2.17.3';
+const VERSION = '2.17.4';
 const argv = process.argv.slice(2);
 const arg = (name, def) => { const i = argv.indexOf('--' + name); return i >= 0 && argv[i + 1] ? argv[i + 1] : def; };
 
@@ -1289,6 +1289,43 @@ function listOrders(ctx, kind) {
     return true;
   }).map(o => maskOrder(ctx, kind, o));
 }
+function cleanPurchaseSteps(rawSteps) {
+  if (!Array.isArray(rawSteps)) return [];
+  const out = [];
+  for (const st of rawSteps.slice(0, 8)) {
+    if (!st || typeof st !== 'object') continue;
+    const name = str(st.name, 30) || `第 ${out.length + 1} 级签字`;
+    const rawList = Array.isArray(st.approvers) ? st.approvers : String(st.approvers || '').split(/[,，\s]+/);
+    const approvers = [...new Set(rawList.map(x => str(x, 32)).filter(u => u && S.userByName.get(u)))].slice(0, 20);
+    if (!approvers.length) continue;
+    out.push({ name, approvers, mode: st.mode === 'any' ? 'any' : 'all', status: '待审批', acted: [] });
+  }
+  return out;
+}
+function cleanPurchaseFlow(raw) {
+  if (!raw || typeof raw !== 'object') return { enabled: false, steps: [], cc: [] };
+  const steps = cleanPurchaseSteps(raw.steps).map(s => ({ name: s.name, approvers: s.approvers, mode: s.mode }));
+  const rawCc = Array.isArray(raw.cc) ? raw.cc : String(raw.cc || '').split(/[,，\s]+/);
+  const cc = [...new Set(rawCc.map(x => str(x, 32)).filter(u => u && S.userByName.get(u)))].slice(0, 20);
+  return { enabled: !!raw.enabled && steps.length > 0, steps, cc };
+}
+function buildPurchaseApproval(b, isNew) {
+  const flow = getMeta('settings', {}).purchaseFlow || {};
+  const rawCc = b.cc != null ? (Array.isArray(b.cc) ? b.cc : String(b.cc || '').split(/[,，\s]+/)) : (Array.isArray(flow.cc) ? flow.cc : []);
+  const cc = [...new Set(rawCc.map(x => str(x, 32)).filter(u => u && S.userByName.get(u)))].slice(0, 20);
+  if (b.useFlow === false) return { approval: null, cc: [] };
+  if (Array.isArray(b.approvalSteps)) {
+    const steps = cleanPurchaseSteps(b.approvalSteps);
+    if (b.useFlow === true && !steps.length) fail('启用会签流程时请至少配置 1 个有效签字节点');
+    return steps.length ? { approval: { steps, current: 0, log: [] }, cc } : { approval: null, cc: [] };
+  }
+  if (b.useFlow === true || (isNew && flow.enabled && Array.isArray(flow.steps) && flow.steps.length)) {
+    const steps = cleanPurchaseSteps(flow.steps);
+    if (b.useFlow === true && !steps.length) fail('请先选择会签审批人或在系统设置配置默认采购会签流程');
+    return steps.length ? { approval: { steps, current: 0, log: [] }, cc } : { approval: null, cc: [] };
+  }
+  return null;
+}
 function saveOrder(ctx, kind, id, noTx = false) {
   const C = ORD[kind] || fail('接口不存在', 404), b = ctx.body;
   const run = () => {
@@ -1380,7 +1417,8 @@ function saveOrder(ctx, kind, id, noTx = false) {
     const discount = C.src ? 0 : round2(Number(b.discount) || 0);
     if (discount < 0 || discount > itemsTotal({ items }) + 0.001) fail('优惠金额要在 0 到明细合计之间');
     const paymentLinks = Array.isArray(b.paymentLinks) ? b.paymentLinks.map(cleanPaymentMeta).filter(Boolean).slice(0, 12) : null;
-    const data = { [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'sales' ? { address: str(b.address, 200) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}) };
+    const poFlowRes = kind === 'purchase' ? buildPurchaseApproval(b, !id) : null;
+    const data = { [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'sales' ? { address: str(b.address, 200) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
     if (id) {
       const o = get(C.col, id) || fail('单据不存在', 404);
       if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能修改自己负责的单据', 403);
@@ -1391,12 +1429,17 @@ function saveOrder(ctx, kind, id, noTx = false) {
         if (!samePQ) fail('这张订单已经生成出入库单，不能直接改商品或数量；请先作废对应的出入库单');
         if (kind === 'purchase' && (items.some((it, k) => Math.abs(it.price - o.items[k].price) > 1e-9 || Math.abs((it.lineDiscount || 0) - (o.items[k].lineDiscount || 0)) > 1e-9) || Math.abs(discount - (o.discount || 0)) > 1e-9)) fail('这张采购单已经入库，不能直接改单价、行调整或整单优惠；请先作废入库单');
       }
-      // 采购单审核后、入库前也能改，改完回到待审核重新审核
-      const reApprove = kind === 'purchase' && o.status === '已审核';
+      // 采购单审核后（入库前）或被驳回后也能改，改完回到待审核重新走审核/会签
+      const reApprove = kind === 'purchase' && (o.status === '已审核' || o.status === '已驳回');
       // 已发货的销售单（完成前）、已入库的采购单也能改：明细变了就把原来的出入库冲回，按新明细重新出入库
       const posted = kind === 'sales' && o.status === '已发货' || kind === 'purchase' && o.status === '已入库';
       if (o.status !== C.statuses[0] && !reApprove && !posted) fail(`单据状态为「${o.status}」，不能编辑${kind === 'sales' && o.status === '已完成' ? '，已完成的订单请用销售退货单' : ''}`);
-      if (reApprove) { data.status = '待审核'; data.approver = ''; }
+      if (reApprove) {
+        data.status = '待审核'; data.approver = ''; data.rejectReason = '';
+        if (!poFlowRes && o.approval && Array.isArray(o.approval.steps) && o.approval.steps.length) {
+          data.approval = { steps: o.approval.steps.map(s => ({ ...s, status: '待审批', acted: [] })), current: 0, log: [] };
+        }
+      }
       if (!C.src && !posted) items.forEach(it => { const old = o.items.find(x => x.productId === it.productId); if (old && old.cost != null) it.cost = old.cost; });
       if ((o.offset || 0) > 0 && o.srcId !== data.srcId) fail('已冲抵过原单的退货单不能改关联原单');
       if ((o[C.paidKey] || 0) > orderTotal({ items, discount }) + 0.001) fail(`已${C.payWord} ${o[C.paidKey]} 元，修改后的合计不能少于这个数`);
@@ -1505,8 +1548,82 @@ function orderAction(ctx, kind, id, action) {
       need('已发货');
       o.status = '已完成';
     }
-    else if (action === 'approve' && kind === 'purchase') { need('待审核'); o.status = '已审核'; o.approver = ctx.user.name; }
-    else if (action === 'unapprove' && kind === 'purchase') { need('已审核'); o.status = '待审核'; o.approver = ''; }
+    else if (action === 'approve' && kind === 'purchase') {
+      need('待审核');
+      const ap = o.approval;
+      if (!ap || !Array.isArray(ap.steps) || !ap.steps.length) {
+        o.status = '已审核'; o.approver = ctx.user.name; o.approvedAt = new Date().toISOString();
+      } else {
+        const step = ap.steps[ap.current] || fail('审批流程已结束');
+        const me = ctx.user.username;
+        if (ctx.user.role !== 'admin' && !(step.approvers || []).includes(me)) fail('当前签字节点不是你，不能处理', 403);
+        step.acted = Array.isArray(step.acted) ? step.acted : [];
+        if (step.acted.some(x => x.by === me)) fail('这一步你已经签字过了');
+        const comment = str(b.comment || b.reason, 300);
+        step.acted.push({ by: me, name: ctx.user.name, at: new Date().toISOString(), pass: true, comment });
+        const passed = step.acted.filter(x => x.pass).length;
+        const needCnt = (step.approvers || []).length || 1;
+        const done = step.mode === 'any' ? passed >= 1 : passed >= needCnt;
+        if (!done) step.status = '审批中';
+        else {
+          step.status = '已通过'; ap.current++;
+          if (ap.current >= ap.steps.length) {
+            o.status = '已审核';
+            o.approver = ap.steps.map(s => (s.acted || []).filter(x => x.pass).map(x => x.name).join('、')).filter(Boolean).join(' → ');
+            o.approvedAt = new Date().toISOString();
+          }
+        }
+      }
+    } else if (action === 'reject' && kind === 'purchase') {
+      need('待审核');
+      const ap = o.approval, step = ap && Array.isArray(ap.steps) ? ap.steps[ap.current] : null;
+      if (step && ctx.user.role !== 'admin' && !(step.approvers || []).includes(ctx.user.username)) fail('当前签字节点不是你，不能驳回', 403);
+      const reason = str(b.reason || b.comment, 200) || fail('请填写驳回原因');
+      if (step) {
+        step.acted = Array.isArray(step.acted) ? step.acted : [];
+        step.acted.push({ by: ctx.user.username, name: ctx.user.name, at: new Date().toISOString(), pass: false, comment: reason });
+        step.status = '已驳回';
+      }
+      o.status = '已驳回'; o.approver = ctx.user.name; o.approvedAt = new Date().toISOString(); o.rejectReason = reason;
+    } else if (action === 'addsigner' && kind === 'purchase') {
+      need('待审核');
+      const ap = o.approval, step = ap && Array.isArray(ap.steps) ? ap.steps[ap.current] : null;
+      if (!step) fail('当前采购单未启用会签流程或流程已结束');
+      if (ctx.user.role !== 'admin' && !(step.approvers || []).includes(ctx.user.username)) fail('只有当前签字人可以加签', 403);
+      const who = str(b.who, 32) || fail('请选择加签人');
+      const u = S.userByName.get(who) || fail('没有这个账号');
+      if (who === ctx.user.username) fail('不能加签给自己');
+      if ((step.approvers || []).includes(who)) fail('这个人已经在当前节点里了');
+      const pos = b.position === 'before' ? 'before' : 'after';
+      const ns = { name: '加签 · ' + u.name, approvers: [who], mode: 'all', status: '待审批', acted: [], added: true };
+      if (pos === 'before') ap.steps.splice(ap.current, 0, ns);
+      else ap.steps.splice(ap.current + 1, 0, ns);
+      ap.log = Array.isArray(ap.log) ? ap.log : [];
+      ap.log.push({ type: 'addsigner', by: ctx.user.name, to: u.name, position: pos, at: new Date().toISOString() });
+    } else if (action === 'transfer' && kind === 'purchase') {
+      need('待审核');
+      const ap = o.approval, step = ap && Array.isArray(ap.steps) ? ap.steps[ap.current] : null;
+      if (!step) fail('当前采购单未启用会签流程或流程已结束');
+      const me = ctx.user.username;
+      if (ctx.user.role !== 'admin' && !(step.approvers || []).includes(me)) fail('只有当前签字人可以转交', 403);
+      const who = str(b.who, 32) || fail('请选择转交人');
+      const u = S.userByName.get(who) || fail('没有这个账号');
+      if (who === me) fail('不能转交给自己');
+      if ((step.approvers || []).includes(who)) fail('这个人已经在当前节点里了');
+      if ((step.acted || []).some(x => x.by === who)) fail('这个人已经在当前节点签字过了');
+      const idx = (step.approvers || []).indexOf(me);
+      if (idx >= 0) step.approvers[idx] = who;
+      else if (step.approvers && step.approvers.length) step.approvers[0] = who;
+      else step.approvers = [who];
+      ap.log = Array.isArray(ap.log) ? ap.log : [];
+      ap.log.push({ type: 'transfer', by: ctx.user.name, to: u.name, at: new Date().toISOString() });
+    } else if (action === 'unapprove' && kind === 'purchase') {
+      need('已审核'); o.status = '待审核'; o.approver = ''; delete o.approvedAt; delete o.rejectReason;
+      if (o.approval && Array.isArray(o.approval.steps)) {
+        o.approval.current = 0;
+        o.approval.steps.forEach(s => { s.status = '待审批'; s.acted = []; });
+      }
+    }
     else if (action === 'inbound' && kind === 'purchase') {
       need('已审核');
       const doc = createOrderFulfillment(ctx, 'purchase', o, b);
@@ -1621,7 +1738,7 @@ function orderAction(ctx, kind, id, action) {
       src[S0.paidKey] = round2((src[S0.paidKey] || 0) + amount); src.offset = round2((src.offset || 0) + amount);
       put(S0.col, src);
     } else if (action === 'cancel') {
-      const ok = C.src ? [C.statuses[0]] : kind === 'sales' ? ['待发货'] : ['待审核', '已审核'];
+      const ok = C.src ? [C.statuses[0]] : kind === 'sales' ? ['待发货'] : ['待审核', '已驳回', '已审核'];
       if (!ok.includes(o.status)) fail(`单据当前状态为「${o.status}」，不能作废`);
       if ((kind === 'sales' || kind === 'purchase') && list('stockDocs').some(d => d.srcOrderId === id && ['正常', '待审核'].includes(d.status))) fail('这张订单已经生成出入库单，请先作废对应单据');
       if (o[C.paidKey] > 0) fail(`单据已有${C.payWord}记录，不能作废`);
@@ -1653,7 +1770,7 @@ function orderAction(ctx, kind, id, action) {
     const lastFinanceId = o._lastFinanceId;
     delete o._lastFinanceId;
     put(C.col, o);
-    audit(ctx, { ship: '发货', complete: '完成订单', approve: '审核采购', unapprove: '反审核采购', inbound: '采购入库', 'finish-fulfill': kind === 'sales' ? '提前完成发货' : '提前完成收货', post: kind === 'salesReturn' ? '销售退货审核入库' : '采购退货审核出库', offset: '退货冲抵', cancel: '作废单据', pay: C.payWord }[action], o.no + (action === 'pay' || action === 'offset' ? ' ' + b.amount : '') + (action === 'post' && b.note ? ' · ' + str(b.note, 200) : ''));
+    audit(ctx, { ship: '发货', complete: '完成订单', approve: '审核采购', reject: '驳回采购', addsigner: '采购加签', transfer: '采购转交', unapprove: '反审核采购', inbound: '采购入库', 'finish-fulfill': kind === 'sales' ? '提前完成发货' : '提前完成收货', post: kind === 'salesReturn' ? '销售退货审核入库' : '采购退货审核出库', offset: '退货冲抵', cancel: '作废单据', pay: C.payWord }[action] || action, o.no + (action === 'pay' || action === 'offset' ? ' ' + b.amount : '') + (action === 'post' && b.note ? ' · ' + str(b.note, 200) : ''));
     const out = maskOrder(ctx, kind, o);
     return { ...out, ...(lastFinanceId ? { lastFinanceId } : {}), ...(lastStockDoc ? { lastStockDocId: lastStockDoc.id, lastStockDocStatus: lastStockDoc.status } : {}) };
   });
@@ -3309,6 +3426,11 @@ function visibleData(ctx) {
   const byDate = (a, b) => ((b.date || '') + (b.time || '')).localeCompare((a.date || '') + (a.time || ''));
   const data = {};
   COLS.forEach(c => { data[c] = want[c] ? list(c) : []; if (DATED.includes(c)) data[c].sort(byDate); });
+  if (!want.purchases && ctx.user) {
+    const me = ctx.user.username;
+    const assigned = list('purchases').filter(o => (o.cc || []).includes(me) || ((o.approval && o.approval.steps) || []).some(s => (s.approvers || []).includes(me)));
+    if (assigned.length) { assigned.sort(byDate); data.purchases = assigned; }
+  }
   if (data.employees.length) {
     const uById = new Map(db.prepare('SELECT id, username, name FROM users WHERE disabled = 0').all().map(u => [u.id, u]));
     data.employees = data.employees.map(e => {
@@ -3363,7 +3485,8 @@ function visibleData(ctx) {
       data.salesReturns = data.salesReturns.filter(o => isOwnOrder(o, ctx));
     }
     if (!P.has('purchase')) {
-      data.purchases = data.purchases.filter(o => isOwnOrder(o, ctx));
+      const me = ctx.user && ctx.user.username;
+      data.purchases = data.purchases.filter(o => isOwnOrder(o, ctx) || (me && ((o.cc || []).includes(me) || ((o.approval && o.approval.steps) || []).some(s => (s.approvers || []).includes(me)))));
       data.purchaseReturns = data.purchaseReturns.filter(o => isOwnOrder(o, ctx));
     }
     if (!P.has('agri')) {
@@ -4209,6 +4332,7 @@ function restore(ctx) {
       if (Array.isArray(inc.expCats)) next.expCats = inc.expCats.map(x => str(x, 40)).filter(Boolean).slice(0, 100);
       const eflow = inc.expenseFlow || inc.expFlow;
       if (eflow && typeof eflow === 'object') next.expenseFlow = eflow;
+      if (inc.purchaseFlow && typeof inc.purchaseFlow === 'object') next.purchaseFlow = cleanPurchaseFlow(inc.purchaseFlow);
       if (inc.bomCols && typeof inc.bomCols === 'object') next.bomCols = inc.bomCols;
       if (typeof inc.tiandituKey === 'string') next.tiandituKey = str(inc.tiandituKey, 128);
       setMeta('settings', next);
@@ -4643,6 +4767,7 @@ route('PUT', '/api/settings', ctx => {
   const s = getMeta('settings', {}), b = ctx.body, changes = [];
   if ('company' in b) { s.company = str(b.company, 100) || fail('公司名称不能为空'); changes.push('公司名称：' + s.company); }
   if ('tiandituKey' in b) { s.tiandituKey = cleanTdtKey(b.tiandituKey); changes.push('天地图Key已更新'); }
+  if (b.purchaseFlow && typeof b.purchaseFlow === 'object') { s.purchaseFlow = cleanPurchaseFlow(b.purchaseFlow); changes.push('采购单默认会签流程已更新'); }
   if (Array.isArray(b.modules)) {
     s.modules = b.modules.filter(m => m in MODULES);
     if (!s.modules.length) fail('至少启用一个模块');
@@ -5079,7 +5204,15 @@ route('DELETE', '/api/shipments/orphan-labels/:id', ctx => tx(() => {
   del('shipLabels', l.id); audit(ctx, '清理暂存面单', l.trackNo || l.id);
   return { ok: true };
 }), { perm: 'ship.edit' });
-route('POST', '/api/orders/:kind/:id/:action', ctx => orderAction(ctx, ctx.params.kind, ctx.params.id, ctx.params.action), orderPerm);
+const orderActionPerm = { perm: ctx => {
+  if (ctx.params.kind === 'purchase' && ['approve', 'reject', 'addsigner', 'transfer'].includes(ctx.params.action)) {
+    const o = get('purchases', ctx.params.id);
+    const step = o && o.approval && Array.isArray(o.approval.steps) ? o.approval.steps[o.approval.current] : null;
+    if (step && ctx.user && (step.approvers || []).includes(ctx.user.username)) return null;
+  }
+  return (ORD[ctx.params.kind] || ORD.purchase).perm;
+} };
+route('POST', '/api/orders/:kind/:id/:action', ctx => orderAction(ctx, ctx.params.kind, ctx.params.id, ctx.params.action), orderActionPerm);
 route('PUT', '/api/orders/:kind/:id/pays/:fid', ctx => editPay(ctx, ctx.params.kind, ctx.params.id, ctx.params.fid, false), orderPerm);
 route('DELETE', '/api/orders/:kind/:id/pays/:fid', ctx => editPay(ctx, ctx.params.kind, ctx.params.id, ctx.params.fid, true), orderPerm);
 route('POST', '/api/party-payments', ctx => partyPaymentCreate(ctx), { perm: 'finance' });

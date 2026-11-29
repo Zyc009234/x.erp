@@ -2791,7 +2791,7 @@ function slipData(kind, o) {
   if (ORD[kind]) {
     const C = ORD[kind], party = o._party || byId(db[C.party], o[C.partyKey]) || {};
     return {meta:{no:o.no, date:o.date, party:[K.party, party.name || ''], contact:[party.contact, party.phone].filter(Boolean).join(' '), address:kind === 'sales' ? (o.address || party.address || '') : (party.address || ''), wh:o.wh && multiWh() ? whName(o.wh) : '', express:kind === 'sales' ? shipText('sales', o.id) : ''},
-      items:o.items.map(i => row(i, linePrice(i))), creator:o.creator, handler:'', remark:o.remark, voided:o.status === '已作废' ? '作废：' : '', stamp:o.status === '已作废' ? '作废' : '', discount:o.discount || 0};
+      items:o.items.map(i => row(i, linePrice(i))), creator:o.creator, handler:'', approver:o.approver || '', remark:o.remark, voided:o.status === '已作废' ? '作废：' : '', stamp:o.status === '已作废' ? '作废' : '', discount:o.discount || 0};
   }
   return {meta:{no:o.no, type:o.type, date:o.date, party:[K.party, o.party || ''], project:o.project || '', wh:multiWh() || (o.wh && o.wh !== META.defaultWh) ? whName(o.wh) : '', handler:o.handler,
     address:o.address || '', express:o.dir === 'out' && o.id ? shipText('out', o.id) : ''},
@@ -4319,18 +4319,24 @@ function orderOps(kind, o) {
     }
     if (o.status === '已发货') b.push(tbtn('完成', 'complete', id, 'primary'), tbtn('编辑', 'orderEdit', id));
   } else {
-    if (o.status === '待审核') b.push(tbtn('审核', 'approve', id, 'primary'), tbtn('编辑', 'orderEdit', id));
-    if (o.status === '已审核') {
+    const hasFlow = !!(o.approval && Array.isArray(o.approval.steps) && o.approval.steps.length);
+    if (o.status === '待审核') {
+      if (hasFlow) b.push(tbtn('去签字', 'orderView', id, 'primary'));
+      else if (can('purchase')) b.push(tbtn('审核', 'approve', id, 'primary'));
+      if (can('purchase')) b.push(tbtn('编辑', 'orderEdit', id));
+    }
+    if (o.status === '已驳回' && can('purchase')) b.push(tbtn('修改重提', 'orderEdit', id, 'primary'));
+    if (o.status === '已审核' && can('purchase')) {
       b.push(tbtn('入库', 'inbound', id, 'primary'), tbtn('编辑', 'orderEdit', id), tbtn('反审核', 'unapprove', id));
       if (db.stockDocs.some(d => d.srcOrderId === o.id && d.status === '正常')) b.push(tbtn('完成收货', 'finish-fulfill', id));
     }
-    if (o.status === '已入库') b.push(tbtn('编辑', 'orderEdit', id));
+    if (o.status === '已入库' && can('purchase')) b.push(tbtn('编辑', 'orderEdit', id));
   }
-  if (o.status !== '已作废' && unpaidOf(kind, o) > 0.001) b.push(tbtn(C.payWord, 'pay', id));
+  if (o.status !== '已作废' && o.status !== '已驳回' && unpaidOf(kind, o) > 0.001 && can(kind.replace('Return', ''))) b.push(tbtn(C.payWord, 'pay', id));
   if (ORD[kind + 'Return'] && ORD[kind + 'Return'].srcOk.includes(o.status) && can(kind)) b.push(tbtn('退货', 'orderReturn', id));
-  const cancellable = !orderHasDocs(o) && (C.src ? o.status === C.statuses[0] : kind === 'sales' ? o.status === '待发货' : ['待审核', '已审核'].includes(o.status));
-  if (cancellable && !(o[C.paidKey] > 0)) b.push(tbtn('作废', 'cancel', id, 'danger-text'));
-  if (o.status === '已作废') b.push(tbtn('删除', 'orderDel', id, 'danger-text'));
+  const cancellable = !orderHasDocs(o) && (C.src ? o.status === C.statuses[0] : kind === 'sales' ? o.status === '待发货' : ['待审核', '已驳回', '已审核'].includes(o.status));
+  if (cancellable && !(o[C.paidKey] > 0) && can(kind.replace('Return', ''))) b.push(tbtn('作废', 'cancel', id, 'danger-text'));
+  if (o.status === '已作废' && can(kind.replace('Return', ''))) b.push(tbtn('删除', 'orderDel', id, 'danger-text'));
   return b.join('');
 }
 // 可搜索的客户 / 供应商下拉选择器（支持按名称、联系人、电话过滤，有往来单位权限时可直接输入快捷新建）
@@ -4478,6 +4484,25 @@ function orderModal(kind, id, srcId0) {
   <div class="table-wrap"><table class="tbl items"><thead><tr><th style="min-width:240px">商品</th><th style="width:70px">单位</th><th class="num" style="width:80px">库存</th><th style="width:100px">数量</th><th style="width:130px">${C.src ? '退货单价' : '单价'}</th><th style="width:100px">行调整</th><th class="num" style="width:120px">小计（可改）</th><th style="width:44px"></th></tr></thead><tbody id="oItems"></tbody></table></div>
   <div class="sub-t" style="margin-top:6px">同一商品可以添加多行；赠品行把单价填 0 即可${kind === 'purchase' ? '，采购入库成本会按各行金额加权' : ''}。单价后的 <b style="color:var(--red)">*</b> 表示用的是这个${C.partyLabel}的专属价；灰色 * 表示设了专属价但单价被改过，点一下恢复。</div>
   <label class="field" style="margin-top:16px"><span>备注</span><textarea id="oRemark" rows="2">${esc(o ? o.remark : '')}</textarea></label>
+  ${kind === 'purchase' ? `<div style="margin-top:14px;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <b>审核方式</b>
+      <select class="select" id="poFlowMode" style="width:auto">
+        <option value="simple">普通单步审核（默认）</option>
+        <option value="flow">启用会签 / 签字流程</option>
+      </select>
+      <span class="sub-t" id="poFlowTip">支持多级签字、会签（全员同意）或或签（任一人同意）</span>
+      ${isAdmin() ? `<button type="button" class="btn sm" id="poFlowSaveDef" style="margin-left:auto;display:none" title="将当前节点保存为新建采购单的默认会签流程">设为默认流程</button>` : ''}
+    </div>
+    <div id="poFlowBox" style="display:none;margin-top:10px">
+      <div id="poFlowSteps" style="display:flex;flex-direction:column;gap:8px"></div>
+      <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button type="button" class="btn sm" id="poFlowAddStep">${ic('plus')}添加签字节点</button>
+        <span class="sub-t">抄送人（可选）：</span>
+        <div id="poFlowCc" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+      </div>
+    </div>
+  </div>` : ''}
   ${C.src ? '' : `<div class="o-disc"><span>明细合计 <b id="oSub">¥0.00</b></span><label>优惠 / 抹零 <input type="number" id="oDisc" min="0" step="0.01" value="${o && o.discount ? o.discount : ''}" placeholder="0"></label><button class="btn sm" id="oRound" title="先抹掉角分；没有角分就抹掉 10 元以下的零头">抹零</button></div>`}
   <div class="o-total">合计数量<b id="oQty">0</b>&nbsp;&nbsp;${C.src ? '合计金额' : '应' + C.payWord}<b id="oTotal">¥0.00</b></div></div>
   <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="oSave">保存${C.src ? '' : '订单'}</button></div>`, 'lg');
@@ -4585,6 +4610,70 @@ function orderModal(kind, id, srcId0) {
     $('#oSrc').onchange = e => { draft.srcId = e.target.value; const s = srcOf(); if (s) { fillFromSrc(s); draft.items.push(blank()); } renderItems(); };
   }
   mountPartyCombo({ box: $('#oPartyBox'), col: C.party, label: C.partyLabel });
+  // 采购单可选审核会签流程初始化
+  let poSteps = [], poCc = [];
+  if (kind === 'purchase' && $('#poFlowMode')) {
+    const defFlow = (db.settings && db.settings.purchaseFlow) || {};
+    const existingSteps = o && o.approval && Array.isArray(o.approval.steps) && o.approval.steps.length ? o.approval.steps : null;
+    const initOn = existingSteps ? true : (!o && !!defFlow.enabled && Array.isArray(defFlow.steps) && defFlow.steps.length > 0);
+    poSteps = (existingSteps || (defFlow.steps && defFlow.steps.length ? defFlow.steps : [{ name: '采购主管审核', approvers: [], mode: 'all' }])).map(s => ({ name: s.name || '', approvers: [...(s.approvers || [])], mode: s.mode === 'any' ? 'any' : 'all' }));
+    poCc = [...((o && o.cc) || defFlow.cc || [])];
+    $('#poFlowMode').value = initOn ? 'flow' : 'simple';
+    const renderPoFlow = () => {
+      const on = $('#poFlowMode').value === 'flow';
+      $('#poFlowBox').style.display = on ? '' : 'none';
+      if ($('#poFlowSaveDef')) $('#poFlowSaveDef').style.display = on ? '' : 'none';
+      if (!on) return;
+      const people = PEOPLE || [];
+      $('#poFlowSteps').innerHTML = poSteps.map((st, idx) => `<div style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--panel)">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+          <span class="badge blue plain">第 ${idx + 1} 级</span>
+          <input class="select" data-pfs-name="${idx}" value="${esc(st.name)}" placeholder="节点名称（如：财务审核）" style="width:160px">
+          <select class="select" data-pfs-mode="${idx}" style="width:auto">
+            <option value="all" ${st.mode !== 'any' ? 'selected' : ''}>会签（全员同意）</option>
+            <option value="any" ${st.mode === 'any' ? 'selected' : ''}>或签（任一人同意）</option>
+          </select>
+          ${poSteps.length > 1 ? `<button type="button" class="tbtn danger-text" data-pfs-del="${idx}" style="margin-left:auto">删除节点</button>` : ''}
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+          <span class="sub-t">签字人：</span>
+          ${people.length ? people.map(u => `<label class="chk" style="margin:0"><input type="checkbox" data-pfs-u="${idx}" value="${esc(u.username)}" ${st.approvers.includes(u.username) ? 'checked' : ''}>${esc(u.name)}${u.dept ? `(${esc(u.dept)})` : ''}</label>`).join('') : '<span class="sub-t">正在加载账号列表…</span>'}
+        </div>
+      </div>`).join('');
+      $('#poFlowCc').innerHTML = people.map(u => `<label class="chk" style="margin:0"><input type="checkbox" data-pfcc="1" value="${esc(u.username)}" ${poCc.includes(u.username) ? 'checked' : ''}>${esc(u.name)}</label>`).join('');
+    };
+    $('#poFlowMode').onchange = renderPoFlow;
+    $('#poFlowAddStep').onclick = () => { if (poSteps.length >= 8) return toast('最多 8 级签字节点', 'error'); poSteps.push({ name: `第 ${poSteps.length + 1} 级签字`, approvers: [], mode: 'all' }); renderPoFlow(); };
+    $('#poFlowBox').addEventListener('input', e => { if (e.target.dataset.pfsName != null) poSteps[+e.target.dataset.pfsName].name = e.target.value; });
+    $('#poFlowBox').addEventListener('change', e => {
+      if (e.target.dataset.pfsMode != null) poSteps[+e.target.dataset.pfsMode].mode = e.target.value;
+      if (e.target.dataset.pfsU != null) {
+        const idx = +e.target.dataset.pfsU, u = e.target.value;
+        const set = new Set(poSteps[idx].approvers);
+        if (e.target.checked) set.add(u); else set.delete(u);
+        poSteps[idx].approvers = [...set];
+      }
+      if (e.target.dataset.pfcc) {
+        const set = new Set(poCc);
+        if (e.target.checked) set.add(e.target.value); else set.delete(e.target.value);
+        poCc = [...set];
+      }
+    });
+    $('#poFlowBox').addEventListener('click', e => {
+      const del = e.target.closest('[data-pfs-del]');
+      if (del) { poSteps.splice(+del.dataset.pfsDel, 1); renderPoFlow(); }
+    });
+    if ($('#poFlowSaveDef')) $('#poFlowSaveDef').onclick = async () => {
+      const valid = poSteps.filter(s => s.approvers.length > 0);
+      if (!valid.length) return toast('请至少为 1 个签字节点勾选审批人', 'error');
+      try {
+        await api('PUT', '/api/settings', { purchaseFlow: { enabled: true, steps: valid, cc: poCc } });
+        await reload(); toast('已设为新建采购单的默认会签流程');
+      } catch (err) { toast(err.message, 'error'); }
+    };
+    loadPeople().then(renderPoFlow);
+    renderPoFlow();
+  }
   $('#oSave').onclick = () => {
     const party = $('#oParty').value, date = $('#oDate').value, remark = $('#oRemark').value.trim();
     const items = draft.items.filter(i => i.productId);
@@ -4599,7 +4688,18 @@ function orderModal(kind, id, srcId0) {
     if (items.some(i => +i.price < 0)) return toast('单价不能为负', 'error');
     if (items.some(i => +i.lineDiscount > (+i.qty * +i.price) + 0.001)) return toast('行小计不能小于 0', 'error');
     if (disc() < 0 || disc() > sum(items, sub) + 0.001) return toast('优惠金额要在 0 到明细合计之间', 'error');
-    const body = {partyId:party, date, remark, handler:$('#oHandler').value.trim(), ...(kind === 'sales' ? {address:$('#oAddress') ? $('#oAddress').value.trim() : ''} : {}), ...(C.src ? {srcId:draft.srcId} : {discount:disc()}), items:items.map(i => ({productId:i.productId, unit:i.unit, qty:+i.qty, price:+i.price || 0, lineDiscount:+i.lineDiscount || 0}))};
+    let flowPayload = {};
+    if (kind === 'purchase' && $('#poFlowMode')) {
+      const useFlow = $('#poFlowMode').value === 'flow';
+      if (useFlow) {
+        const valid = poSteps.filter(s => s.approvers.length > 0);
+        if (!valid.length) return toast('启用会签流程时，请至少为 1 个节点选择签字人', 'error');
+        flowPayload = { useFlow: true, approvalSteps: valid, cc: poCc };
+      } else {
+        flowPayload = { useFlow: false, approvalSteps: [], cc: [] };
+      }
+    }
+    const body = {partyId:party, date, remark, handler:$('#oHandler').value.trim(), ...(kind === 'sales' ? {address:$('#oAddress') ? $('#oAddress').value.trim() : ''} : {}), ...(C.src ? {srcId:draft.srcId} : {discount:disc()}), ...flowPayload, items:items.map(i => ({productId:i.productId, unit:i.unit, qty:+i.qty, price:+i.price || 0, lineDiscount:+i.lineDiscount || 0}))};
     const b = $('#oSave'); b.disabled = true;
     mutate(o ? 'PUT' : 'POST', '/api/orders/' + kind + (o ? '/' + o.id : ''), body, r => (o ? '已更新：' : '已创建：') + r.no)
       .finally(() => { b.disabled = false; });
@@ -4645,18 +4745,78 @@ function orderView(kind, id) {
     ${pays.length || ppPays.length || o.offset ? `<h4 style="margin:18px 0 8px">${C.payWord}记录</h4><table class="tbl compact"><tbody>${pays.map(f => `<tr><td>${f.date}</td><td>${esc(acctName(f))}</td><td class="num">${money(f.amount)}</td><td class="sub-t">${esc(f.note || '')}</td><td style="width:1%"><div class="ops">${tbtn((f.imgs && f.imgs.length) ? `支付单(${f.imgs.length})` : '传支付单', 'finImgs', f.id)}${tbtn('打印', 'payPrint', kind.replace('Return', '') + '|' + f.id)}${can(kind.replace('Return', '')) && o.status !== '已作废' ? tbtn('编辑', 'payEdit', kind + '|' + o.id + '|' + f.id) + tbtn('删除', 'payDel', kind + '|' + o.id + '|' + f.id, 'danger-text') : ''}</div></td></tr>`).join('')}
       ${ppPays.map(({p, a}) => `<tr><td>${a.date || p.date}</td><td>${esc(acctName({account:p.account}))} ${badge('往来款核销', 'blue')}</td><td class="num">${money(a.amount)}</td><td class="sub-t">${esc(p.note || '')}${Math.abs((+a.amount || 0) - (+p.amount || 0)) > 0.001 ? `${p.note ? ' · ' : ''}往来款总额 ${money(p.amount)}` : ''}</td><td style="width:1%"><div class="ops">${p.financeId ? tbtn((byId(db.finance, p.financeId)?.imgs?.length) ? `支付单(${byId(db.finance, p.financeId).imgs.length})` : '传支付单', 'finImgs', p.financeId) : ''}${can('finance') ? tbtn('往来款', 'partyPayment', C.party + '|' + o[C.partyKey]) : ''}</div></td></tr>`).join('')}
       ${o.offset ? `<tr><td>-</td><td>退货冲抵</td><td class="num">${money(o.offset)}</td><td class="sub-t">${C.src ? '抵扣原单 ' + esc(o.srcNo) + ' 的欠款' : '由退货单抵扣'}</td><td></td></tr>` : ''}</tbody></table>` : ''}
+    ${o.rejectReason ? `<div style="margin-top:12px;padding:8px 12px;border-radius:8px;background:rgba(239,68,68,.08);border:1px solid rgba(239,68,68,.3);color:var(--red)"><b>已驳回：</b>${esc(o.rejectReason)}${o.approver ? `（${esc(o.approver)}）` : ''}</div>` : ''}
+    ${(() => {
+      if (kind !== 'purchase' || !o.approval || !Array.isArray(o.approval.steps) || !o.approval.steps.length) return '';
+      const ap = o.approval, me = ME && ME.username;
+      const stepsHtml = ap.steps.map((s, i) => {
+        const ok = s.status === '已通过', no = s.status === '已驳回', on = o.status === '待审核' && i === ap.current;
+        const actedMap = new Map((s.acted || []).map(x => [x.by, x]));
+        const whoHtml = (s.approvers || []).map(u => {
+          const act = actedMap.get(u);
+          const nm = esc(personLabel(u));
+          if (!act) return `<span class="badge gray plain">${nm}（待签）</span>`;
+          return `<span class="badge ${act.pass ? 'green' : 'red'} plain" title="${esc(act.comment || '')}">${nm}${act.pass ? ' ✓' : ' ✕'}${act.comment ? '：' + esc(act.comment) : ''}</span>`;
+        }).join(' ');
+        const canAct = on && (ME.role === 'admin' || (s.approvers || []).includes(me)) && !actedMap.has(me);
+        const acts = canAct ? `<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <input id="poSignCmt" class="select" style="flex:1;min-width:150px" placeholder="签字意见 / 驳回原因（驳回必填）">
+          <button class="btn sm primary" id="poSignPass">${ic('check')}同意签字</button>
+          <button class="btn sm" style="color:var(--red)" id="poSignReject">驳回</button>
+          <button class="btn sm" id="poSignAdd">加签</button>
+          <button class="btn sm" id="poSignTrans">转交</button>
+        </div>` : '';
+        return `<div style="padding:8px 10px;border:1px solid ${on ? 'var(--primary)' : 'var(--border)'};border-radius:8px;background:${on ? 'rgba(37,99,235,.04)' : 'var(--panel2)'}">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <b>${i + 1}. ${esc(s.name)}</b>
+            <span class="badge ${s.mode === 'any' ? 'blue' : 'purple'} plain">${s.mode === 'any' ? '或签' : '会签'}</span>
+            <span class="sub-t">${ok ? '已通过' : no ? '已驳回' : on ? '当前待签字' : '待前面节点通过'}</span>
+          </div>
+          <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px">${whoHtml || '<span class="sub-t">未指定</span>'}</div>
+          ${acts}
+        </div>`;
+      }).join('');
+      const logsHtml = (ap.log || []).map(x => `<div class="sub-t" style="margin-top:4px">· ${esc(x.by)} ${x.type === 'transfer' ? '转交给 ' + esc(x.to) : '加签 ' + esc(x.to) + '（' + (x.position === 'before' ? '前加签' : '后加签') + '）'} · ${fmtTime(x.at)}</div>`).join('');
+      const ccHtml = (o.cc || []).length ? `<div class="sub-t" style="margin-top:6px">抄送：${o.cc.map(u => esc(personLabel(u))).join('、')}</div>` : '';
+      return `<div style="margin-top:16px"><div class="line-head" style="margin-bottom:8px"><b>审核会签流程</b><span class="sub-t" style="margin-left:8px">${o.status === '已审核' ? '全部节点已签字通过' : o.status === '待审核' ? `进度 ${Math.min(ap.current + 1, ap.steps.length)} / ${ap.steps.length}` : o.status}</span></div><div style="display:flex;flex-direction:column;gap:8px">${stepsHtml}</div>${logsHtml}${ccHtml}</div>`;
+    })()}
     ${kind === 'purchase' ? `<div style="margin-top:16px"><div class="line-head"><b>采购单据备查</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${(o.imgs || []).length ? `已上传 ${o.imgs.length} 张` : '可上传供应商送货单、发票或对账单照片备查'}</span>${can('purchase') ? `<label class="btn sm">${ic('upload')}上传采购单据<input type="file" id="poImgIn" accept="image/*" multiple hidden></label>` : ''}</div><div id="poImgList" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px">${(o.imgs || []).map(k => `<div style="position:relative;display:inline-block"><img data-auth-src="/api/orders/purchase/${encodeURIComponent(o.id)}/images/${encodeURIComponent(k)}" style="width:76px;height:76px;object-fit:cover;border-radius:8px;border:1px solid var(--border);cursor:pointer" data-zoom="1">${can('purchase') ? `<button type="button" data-po-rm="${esc(k)}" style="position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;border:0;background:var(--red);color:#fff;cursor:pointer;line-height:20px;font-size:12px">×</button>` : ''}</div>`).join('') || '<span class="sub-t">暂无单据照片</span>'}</div></div>` : ''}
     ${(() => { const R = ORD[kind + 'Return'], rs = R ? db[R.db].filter(r => r.srcId === o.id) : []; return rs.length ? `<h4 style="margin:18px 0 8px">退货记录</h4><table class="tbl compact"><tbody>${rs.map(r => `<tr><td><a class="link" data-act="orderView" data-id="${kind}Return|${r.id}">${r.no}</a></td><td>${r.date}</td><td>${badge(r.status)}</td><td class="num">${money(orderTotal(r))}</td></tr>`).join('')}</tbody></table>` : ''; })()}
     ${kind === 'sales' && o.status !== '待发货' ? shipBlock('sales', o, o.status !== '已作废') : ''}
     ${(kind === 'sales' || kind === 'salesReturn') ? deliveryBlock(kind, o, o.status !== '已作废') : ''}
   </div></div>
-  <div class="m-foot" style="flex-wrap:wrap"><div class="ops" style="margin-right:auto">${orderOps(kind, o).replace(tbtn('查看', 'orderView', kind + '|' + o.id), '')}</div>
+  <div class="m-foot" style="flex-wrap:wrap"><div class="ops" style="margin-right:auto">${orderOps(kind, o).replace(tbtn('查看', 'orderView', kind + '|' + o.id), '').replace(tbtn('去签字', 'orderView', kind + '|' + o.id, 'primary'), '')}</div>
     <select class="select" id="oPaper">${Object.entries(PAPERS).map(([k, v]) => `<option value="${k}" ${(prefs.paper || 'a4') === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select>${tplPickHtml(kind, 'oTpl')}
     <label class="chk" title="打印单据时是否显示单价、金额和金额大写"><input type="checkbox" id="oMoney" ${prefs.orderMoney !== false ? 'checked' : ''}>打印金额</label>
     <button class="btn" data-act="orderPrint" data-id="${kind}|${o.id}">${ic('printer')}打印</button><button class="btn primary" data-act="closeModal">关闭</button></div>`, 'lg');
   if ($('#oPaper')) $('#oPaper').onchange = e => { prefs.paper = e.target.value; LS.set('prefs', prefs); };
   if ($('#oMoney')) $('#oMoney').onchange = e => { prefs.orderMoney = e.target.checked; LS.set('prefs', prefs); };
   loadAuthImgs($('#modal'));
+  if (kind === 'purchase' && o.approval && Array.isArray(o.approval.steps) && o.approval.steps.length) {
+    if (!PEOPLE) loadPeople().then(() => { if ($('#modal').classList.contains('open')) orderView(kind, o.id); });
+    const doSign = async (act, body, okMsg) => {
+      try { await api('POST', `/api/orders/purchase/${o.id}/${act}`, body); await reload(); render(); orderView(kind, o.id); toast(okMsg); }
+      catch (err) { toast(err.message, 'error'); }
+    };
+    if ($('#poSignPass')) $('#poSignPass').onclick = () => doSign('approve', { comment: ($('#poSignCmt')?.value || '').trim() }, '已签字同意');
+    if ($('#poSignReject')) $('#poSignReject').onclick = () => {
+      const reason = ($('#poSignCmt')?.value || '').trim();
+      if (!reason) { $('#poSignCmt')?.focus(); return toast('请先在输入框填写驳回原因', 'error'); }
+      doSign('reject', { reason }, '已驳回采购单');
+    };
+    const pickSignerModal = (title, isAdd) => {
+      const list = (PEOPLE || []).filter(u => u.username !== ME.username);
+      if (!list.length) return toast('没有其他可选账号', 'error');
+      openModal(`${modalHead(title)}<div class="m-body"><div class="form-grid">
+        <label class="field span2"><span>选择人员</span><select id="poPickWho">${list.map(u => `<option value="${esc(u.username)}">${esc(u.name)}（${esc(u.username)}）</option>`).join('')}</select></label>
+        ${isAdd ? `<label class="field span2"><span>加签位置</span><select id="poPickPos"><option value="after">后加签（当前节点之后签字）</option><option value="before">前加签（先由加签人签字，再回到当前节点）</option></select></label>` : ''}
+      </div></div><div class="m-foot"><button class="btn" id="poPickBack">返回</button><button class="btn primary" id="poPickOk">确定</button></div>`, 'sm');
+      $('#poPickBack').onclick = () => orderView(kind, o.id);
+      $('#poPickOk').onclick = () => doSign(isAdd ? 'addsigner' : 'transfer', { who: $('#poPickWho').value, ...(isAdd ? { position: $('#poPickPos').value } : {}) }, isAdd ? '已加签' : '已转交');
+    };
+    if ($('#poSignAdd')) $('#poSignAdd').onclick = () => loadPeople().then(() => pickSignerModal('采购单加签', true));
+    if ($('#poSignTrans')) $('#poSignTrans').onclick = () => loadPeople().then(() => pickSignerModal('采购单转交', false));
+  }
   if ($('#poImgIn')) $('#poImgIn').onchange = async e => {
     const files = [...e.target.files].slice(0, Math.max(0, 9 - (o.imgs || []).length));
     e.target.value = '';
@@ -8084,9 +8244,31 @@ async function companiesPage(body) {
     allCompanies = r.companies || [];
     const curCode = PORTAL_COMPANY && PORTAL_COMPANY.code;
     $('#coList').innerHTML = `<div class="table-wrap"><table class="tbl"><thead><tr><th>名称</th><th>编码</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead><tbody>${allCompanies.map(c => `<tr><td><b>${esc(c.name)}</b>${c.code === curCode ? ' <span class="badge blue">当前</span>' : ''}</td><td>${esc(c.code)}</td><td>${badge(c.enabled ? '启用' : '停用', c.enabled ? 'green' : 'gray')}</td><td>${esc((c.created || '').slice(0, 10))}</td><td style="white-space:nowrap">
+      <button class="btn sm" data-ren="${esc(c.code)}" data-name="${esc(c.name)}">改名</button>
       <button class="btn sm" data-mem="${esc(c.code)}" data-name="${esc(c.name)}">成员</button>
       ${c.code !== 'default' ? `<button class="btn sm" data-tog="${esc(c.code)}" data-en="${c.enabled ? 0 : 1}">${c.enabled ? '停用' : '启用'}</button><button class="btn sm danger-text" data-cdel="${esc(c.code)}" data-name="${esc(c.name)}">删除</button>` : ''}
     </td></tr>`).join('')}</tbody></table></div>`;
+    document.querySelectorAll('[data-ren]').forEach(b => b.onclick = () => {
+      const code = b.dataset.ren, oldName = b.dataset.name;
+      formModal({
+        title: `修改账套名称（${esc(code)}）`,
+        data: { name: oldName },
+        fields: [{ n: 'name', l: '公司 / 账套名称', req: 1, ph: '例如：总公司、某某贸易有限公司' }],
+        onSubmit: async v => {
+          const name = String(v.name || '').trim();
+          if (!name) return toast('公司名称不能为空', 'error');
+          const x = await api('PUT', '/api/portal/companies/' + encodeURIComponent(code), { name });
+          if (PORTAL_COMPANY && PORTAL_COMPANY.code === code) {
+            PORTAL_COMPANY = { ...PORTAL_COMPANY, name };
+            LS.set('portalCompany', JSON.stringify(PORTAL_COMPANY));
+          }
+          syncCos(x.companies);
+          closeModal();
+          toast('账套名称已更新');
+          companiesPage(body);
+        }
+      });
+    });
     document.querySelectorAll('[data-mem]').forEach(b => b.onclick = () => companyMembers(b.dataset.mem, b.dataset.name));
     document.querySelectorAll('[data-tog]').forEach(b => b.onclick = async () => {
       const en = b.dataset.en === '1';
@@ -8238,6 +8420,7 @@ function gspPage(body) {
 }
 function pageSettings() {
   const items = [['general', '常规设置']];
+  if (isAdmin() || can('exp.flow')) items.push(['approval', '审批流程']);
   if (isAdmin() || can('tpl.edit')) items.push(['print', '打印模板']);
   if (medOn()) items.push(['gsp', '医疗器械']);
   if (PORTAL && (PORTAL_ADMIN || isAdmin())) items.push(['companies', '公司管理']);
@@ -8288,7 +8471,6 @@ function pageSettings() {
       <div class="setting-row" style="margin-top:14px;border-top:1px solid var(--border)"><div class="sr-group" style="flex:1"><b>出入库超量容差（%）</b><small>采购分批入库 / 销售分批发货时允许超出订单数量的误差比例（0 表示不允许超量，如填 20 表示允许最多超 20%）</small>
         <div style="display:flex;gap:8px;align-items:center;margin-top:6px"><input class="select" type="number" min="0" max="100" step="0.5" id="sOverTol" style="width:120px" value="${st.overTolerancePct ?? 0}"><span class="sub-t">%</span><button class="btn primary" data-act="saveOverTol">保存容差</button></div></div></div>
     </div></div>
-    <div class="card" style="margin-top:16px"><div class="card-head"><h3>报销审批流程</h3><span class="sub-t">统一指定所有报销单由谁审批、固定抄送给谁</span></div><div class="card-body" id="expFlowCardBody"><div class="empty">加载成员中…</div></div></div>
     <div class="card" style="margin-top:16px"><div class="card-head"><h3>成本核算</h3></div><div class="card-body">
       <p class="sub-t" style="margin-bottom:10px">移动加权平均：每次入库后按总结存重算平均成本，出库按当前平均成本结转。先进先出 FIFO：每次入库记一层成本，出库从最早入库的那层开始结转，更接近实际进货批次成本。</p>
       <label class="field" style="max-width:420px"><span>成本口径</span><select id="costMethod"><option value="avg" ${(st.costMethod || 'avg') !== 'fifo' ? 'selected' : ''}>移动加权平均（默认）</option><option value="fifo" ${st.costMethod === 'fifo' ? 'selected' : ''}>先进先出 FIFO</option></select></label>
@@ -8308,8 +8490,12 @@ function pageSettings() {
     <div class="card" style="margin-top:16px"><div class="card-head"><h3>匿名使用统计</h3></div><div class="card-body">
       <p class="sub-t" style="margin-bottom:10px">每天向 x.erp 作者的服务器报一次：随机生成的安装编号、软件版本号、系统类型（Windows / Linux），用来了解有多少人在用、该维护哪些版本。不包含公司名、账号、商品、单据等任何业务数据。统计服务不保存 IP 原文：只用它识别大致所在城市，并做不可逆加密后用来把同一网络下的多台设备合并计数。连不上外网时自动跳过，不影响使用。</p>
       <label class="chk"><input type="checkbox" id="statsOn" ${st.stats !== false ? 'checked' : ''}>参与匿名使用统计</label>
-    </div></div>` : ''}${!isAdmin() && can('exp.flow') ? `<div class="card" style="margin-top:16px"><div class="card-head"><h3>报销审批流程</h3><span class="sub-t">统一指定所有报销单由谁审批、固定抄送给谁</span></div><div class="card-body" id="expFlowCardBody"><div class="empty">加载成员中…</div></div></div>` : ''}`;
+    </div></div>` : ''}`;
     if ($('#statsOn')) $('#statsOn').onchange = e => A.saveStats(e.target.checked);
+  } else if (ui.setTab === 'approval') {
+    body.innerHTML = `${isAdmin() ? `<div class="card"><div class="card-head"><h3>采购单审核会签流程</h3><span class="sub-t">配置新建采购单的默认多级签字节点（单张采购单新建时仍可自由切换或调整）</span></div><div class="card-body" id="poFlowCardBody"><div class="empty">加载成员中…</div></div></div>` : ''}
+    ${isAdmin() || can('exp.flow') ? `<div class="card" style="${isAdmin() ? 'margin-top:16px' : ''}"><div class="card-head"><h3>报销审批流程</h3><span class="sub-t">统一指定所有报销单由谁审批、固定抄送给谁</span></div><div class="card-body" id="expFlowCardBody"><div class="empty">加载成员中…</div></div></div>` : ''}`;
+    if ($('#poFlowCardBody')) renderPoFlowEditor($('#poFlowCardBody'));
     if ($('#expFlowCardBody')) renderExpFlowEditor($('#expFlowCardBody'));
   } else if (ui.setTab === 'users') {
     body.innerHTML = `<div class="card"><div class="toolbar"><div class="tb-left"><span class="sub-t">每个账号选一个角色；权限在「角色管理」里配置，改角色权限会同时作用到该角色的所有账号</span></div><div class="tb-right"><button class="btn primary" data-act="userEdit">${ic('plus')}新增用户</button></div></div><div id="userList"><div class="empty">加载中…</div></div></div>`;
@@ -9291,6 +9477,72 @@ function mountPeopleMulti(host, { people = [], selected, placeholder = '点击�
   clrBtn.addEventListener('click', () => { selected.clear(); renderTags(); renderList(); if (onChange) onChange(); });
   $('[data-pmdone]', wrap).addEventListener('click', close);
   renderTags();
+}
+async function renderPoFlowEditor(box) {
+  const people = await loadPeople(true);
+  const st = (db.settings && db.settings.purchaseFlow) || {};
+  let enabled = !!st.enabled;
+  const steps = Array.isArray(st.steps) && st.steps.length
+    ? st.steps.map(s => ({ name: s.name || '', approvers: [...(s.approvers || [])], mode: s.mode === 'any' ? 'any' : 'all' }))
+    : [{ name: '采购主管审核', approvers: [], mode: 'all' }];
+  let cc = [...(st.cc || [])];
+  const draw = () => {
+    box.innerHTML = `<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px">
+      <label class="chk" style="margin:0"><input type="checkbox" id="pfSetOn" ${enabled ? 'checked' : ''}><b>新建采购单默认启用会签 / 签字流程</b></label>
+      <span class="sub-t">关闭时默认普通一步审核；开启后新建采购单自动带出下方签字节点</span>
+    </div>
+    <div id="pfSetSteps" style="display:flex;flex-direction:column;gap:8px">${steps.map((s, idx) => `<div style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--panel2)">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+        <span class="badge blue plain">第 ${idx + 1} 级</span>
+        <input class="select" data-pfs-n="${idx}" value="${esc(s.name)}" placeholder="节点名称（如：财务审核）" style="width:180px">
+        <select class="select" data-pfs-m="${idx}" style="width:auto">
+          <option value="all" ${s.mode !== 'any' ? 'selected' : ''}>会签（全员同意）</option>
+          <option value="any" ${s.mode === 'any' ? 'selected' : ''}>或签（任一人同意）</option>
+        </select>
+        ${steps.length > 1 ? `<button type="button" class="tbtn danger-text" data-pfs-rm="${idx}" style="margin-left:auto">删除节点</button>` : ''}
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+        <span class="sub-t">签字人：</span>
+        ${people.length ? people.map(u => `<label class="chk" style="margin:0"><input type="checkbox" data-pfs-u="${idx}" value="${esc(u.username)}" ${s.approvers.includes(u.username) ? 'checked' : ''}>${esc(u.name)}${u.dept ? `(${esc(u.dept)})` : ''}</label>`).join('') : '<span class="sub-t">暂无可选账号</span>'}
+      </div>
+    </div>`).join('')}</div>
+    <div style="margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <button type="button" class="btn sm" id="pfSetAdd">${ic('plus')}添加签字节点</button>
+      <span class="sub-t">默认抄送人：</span>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">${people.map(u => `<label class="chk" style="margin:0"><input type="checkbox" data-pfs-cc="1" value="${esc(u.username)}" ${cc.includes(u.username) ? 'checked' : ''}>${esc(u.name)}</label>`).join('')}</div>
+    </div>
+    <div style="margin-top:14px;text-align:right"><button type="button" class="btn primary" id="pfSetSave">${ic('check')}保存采购会签流程</button></div>`;
+  };
+  box.oninput = e => { if (e.target.dataset.pfsN != null) steps[+e.target.dataset.pfsN].name = e.target.value; };
+  box.onchange = e => {
+    if (e.target.id === 'pfSetOn') enabled = e.target.checked;
+    if (e.target.dataset.pfsM != null) steps[+e.target.dataset.pfsM].mode = e.target.value;
+    if (e.target.dataset.pfsU != null) {
+      const idx = +e.target.dataset.pfsU, set = new Set(steps[idx].approvers);
+      if (e.target.checked) set.add(e.target.value); else set.delete(e.target.value);
+      steps[idx].approvers = [...set];
+    }
+    if (e.target.dataset.pfsCc) {
+      const set = new Set(cc);
+      if (e.target.checked) set.add(e.target.value); else set.delete(e.target.value);
+      cc = [...set];
+    }
+  };
+  box.onclick = async e => {
+    if (e.target.closest('#pfSetAdd')) {
+      if (steps.length >= 8) return toast('最多 8 级签字节点', 'error');
+      steps.push({ name: `第 ${steps.length + 1} 级签字`, approvers: [], mode: 'all' });
+      draw(); return;
+    }
+    const rm = e.target.closest('[data-pfs-rm]');
+    if (rm) { steps.splice(+rm.dataset.pfsRm, 1); draw(); return; }
+    if (e.target.closest('#pfSetSave')) {
+      const valid = steps.filter(s => s.approvers.length > 0);
+      if (enabled && !valid.length) return toast('开启默认会签时，请至少为 1 个节点勾选签字人', 'error');
+      await mutate('PUT', '/api/settings', { purchaseFlow: { enabled, steps: valid, cc } }, '采购会签流程已保存');
+    }
+  };
+  draw();
 }
 async function renderExpFlowEditor(box, { onSaved, saveBtn } = {}) {
   const people = await loadPeople(true);
