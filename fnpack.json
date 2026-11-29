@@ -34,6 +34,17 @@
       "is_docker": false,
       "service_port": "8686",
       "releases": {
+        "2.17.4": {
+          "changelog": "新增采购单可选审核会签/签字流程、系统设置独立「审批流程」子菜单（整合采购会签与报销审批）、公司管理支持修改默认账套及其他账套名称",
+          "updated_at": "2026-11-29T13:56:00+08:00",
+          "packages": {
+            "all": {
+              "download_url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.17.4.fpk",
+              "sha256": "4b14dba04958cfb4b57749354655811097d4065a627230a3d0b1c4c38b2fc7e1",
+              "size": 931351
+            }
+          }
+        },
         "2.17.3": {
           "changelog": "田间管理交互式地图升级：支持设备 GPS 定位、滚轮/按钮缩放（Z4–Z18）、拖拽平移、自适应铺满去黑边、防标签重叠及列表一键定位地块",
           "updated_at": "2026-11-29T13:18:00+08:00",
