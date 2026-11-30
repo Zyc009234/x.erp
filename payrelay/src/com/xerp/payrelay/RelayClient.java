@@ -52,6 +52,15 @@ public class RelayClient {
     }
 
     public static String post(Context c, String path, String source, long amountCents, String text) throws Exception {
+        return post(c, path, source, amountCents, text, "");
+    }
+
+    public static String digest(String text) {
+        try { return hex(java.security.MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8))); }
+        catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+
+    private static String post(Context c, String path, String source, long amountCents, String text, String eventId) throws Exception {
         SharedPreferences p = prefs(c);
         String device = p.getString("device", "").trim();
         String secret = p.getString("secret", "").trim();
@@ -59,12 +68,14 @@ public class RelayClient {
         long at = System.currentTimeMillis() / 1000;
         String nonce = randomNonce();
         String msg = device + "\n" + source + "\n" + amountCents + "\n" + at + "\n" + nonce;
+        if (!"heartbeat".equals(source)) msg += "\n" + eventId + "\n" + digest(text == null ? "" : text);
         JSONObject body = new JSONObject();
         body.put("device", device);
         body.put("source", source);
         body.put("amount", amountCents);
         body.put("at", at);
         body.put("nonce", nonce);
+        body.put("eventId", eventId);
         body.put("text", text == null ? "" : text);
         body.put("sign", hmac(secret, msg));
         HttpURLConnection conn = (HttpURLConnection) new URL(base(c) + path).openConnection();
@@ -94,11 +105,11 @@ public class RelayClient {
     }
 
     // 到账回调失败自动重试，最终失败写本地日志并记下最后一次，避免静默丢单
-    public static String postWithRetry(Context c, String path, String source, long amountCents, String text, int attempts) {
+    public static String postWithRetry(Context c, String path, String source, long amountCents, String text, String eventId, int attempts) {
         Exception last = null;
         for (int i = 1; i <= attempts; i++) {
             try {
-                return post(c, path, source, amountCents, text);
+                return post(c, path, source, amountCents, text, eventId);
             } catch (Exception e) {
                 last = e;
                 trace(c, "第 " + i + "/" + attempts + " 次失败 " + path + " amount=" + amountCents + "：" + e.getMessage());

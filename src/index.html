@@ -1028,8 +1028,15 @@ function formModal({title, fields, data = {}, onSubmit, okText = '保存', size 
   };
   const first = $('#mform input:not([disabled]),#mform select'); if (first) first.focus();
 }
+function csvCell(value) {
+  let text = String(value ?? '');
+  // Numeric literals stay numeric; untrusted text must never become an Excel formula.
+  const numeric = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text);
+  if (typeof value === 'string' && !numeric && (/^[\s\u0000-\u001f]*[=+\-@]/.test(text) || /^[\t\r\n]/.test(text))) text = "'" + text;
+  return '"' + text.replace(/"/g, '""') + '"';
+}
 function exportCSV(name, headers, rows) {
-  const csv = '﻿' + [headers, ...rows].map(r => r.map(c => '"' + String(c ?? '').replace(/"/g, '""') + '"').join(',')).join('\n');
+  const csv = '﻿' + [headers, ...rows].map(r => r.map(csvCell).join(',')).join('\n');
   saveFile(name + '_' + today() + '.csv', 'text/csv', csv);
   if (!NATIVE) toast('已导出 ' + rows.length + ' 条记录');
 }
@@ -1816,11 +1823,11 @@ const DOC_STATUS = {'正常':'blue', '待审核':'orange', '已驳回':'red', '�
 const docBadge = o => badge(o.status, DOC_STATUS[o.status] || 'gray');
 const docApproveOn = dir => !!((db.settings.docApprove || {})[dir]);
 const docPosted = o => o.status === '正常';
-const canDocVoid = o => !o.productionOrderId && o.status !== '已作废' && (can('inv.void') || !docPosted(o) && o.creatorId === ME.id);
+const canDocVoid = o => !o.productionOrderId && o.srcOrderKind !== 'repair' && o.status !== '已作废' && (can('inv.void') || !docPosted(o) && o.creatorId === ME.id);
 const canDocApprove = o => o.status === '待审核' && can('inv.approve');
 const canDocRedo = o => o.status === '已驳回' && o.creatorId === ME.id && can(o.dir === 'in' ? 'inv.in' : 'inv.out');
 const canDocEdit = o => (o.status === '待审核' || o.status === '已驳回') && can(o.dir === 'out' ? 'inv.out' : 'inv.in') && (can('inv.others') || o.creatorId === ME.id);
-const canDocDel = o => (o.status === '已作废' && (can('inv.void') || isAdmin())) || ((o.status === '待审核' || o.status === '已驳回') && (can('inv.void') || o.creatorId === ME.id));
+const canDocDel = o => (o.creatorId === ME.id || can('inv.others')) && ((o.status === '已作废' && (can('inv.void') || isAdmin())) || ((o.status === '待审核' || o.status === '已驳回') && (can('inv.void') || o.creatorId === ME.id)));
 /* __VOID_LOG_CORE_START__ */
 function voidedDocNos(d = db) {
   return new Set([
@@ -3139,9 +3146,9 @@ function docView(id) {
 }
 function docVoid(id) {
   const o = byId(db.stockDocs, id), posted = docPosted(o);
-  formModal({title:'作废' + docTitle(o.dir) + ' · ' + o.no, okText:'确认作废', fields:[{n:'reason', l:'作废原因', req:posted ? 1 : 0, span:1}], onSubmit:v =>
-    mutate('POST', `/api/stockdocs/${id}/void`, v, posted ? `已作废，库存已${o.dir === 'in' ? '扣回' : '退回'}` : '已作废')});
-  $('.m-body').insertAdjacentHTML('afterbegin', `<p class="span2" style="color:var(--muted)">${posted ? `作废后将${o.dir === 'in' ? '从库存中扣回' : '把货退回库存'}本单全部数量，` : '本单还没有改动过库存，'}单据保留并标记为「已作废」。</p>`);
+  formModal({title:(o.bomGroup ? '成对作废 BOM 单据' : '作废' + docTitle(o.dir)) + ' · ' + o.no, okText:'确认作废', fields:[{n:'reason', l:'作废原因', req:posted ? 1 : 0, span:1}], onSubmit:v =>
+    mutate('POST', `/api/stockdocs/${id}/void`, v, o.bomGroup ? '本组两张单据已一起作废，库存已冲回' : posted ? `已作废，库存已${o.dir === 'in' ? '扣回' : '退回'}` : '已作废')});
+  $('.m-body').insertAdjacentHTML('afterbegin', `<p class="span2" style="color:var(--muted)">${o.bomGroup ? '本组入库单和出库单将同时作废：先扣回入库数量，再退回出库数量。两张单据都会保留。' : (posted ? `作废后将${o.dir === 'in' ? '从库存中扣回' : '把货退回库存'}本单全部数量，` : '本单还没有改动过库存，') + '单据保留并标记为「已作废」。'}</p>`);
 }
 function docApprove(id) {
   const o = byId(db.stockDocs, id);
@@ -5323,7 +5330,7 @@ function orderAct(action, kind, id) {
         try { payImgs.push(await shrinkImage(f, 1400)); } catch (err) { toast(err.message, 'error'); }
       }
       e.target.value = '';
-      $('#opImgPrev').innerHTML = payImgs.map(s => `<img src="${s}" style="width:44px;height:44px;object-fit:cover;border-radius:6px;border:1px solid var(--border)">`).join('');
+      $('#opImgPrev').innerHTML = payImgs.map(s => `<img src="${esc(s)}" style="width:44px;height:44px;object-fit:cover;border-radius:6px;border:1px solid var(--border)">`).join('');
     };
     $('#opSave').onclick = async () => {
       const amount = +$('#opAmt').value;
@@ -6524,7 +6531,7 @@ function grainModal(dir = 'in') {
       try { photos.push(await shrinkImage(f, 1200, 350000)); } catch (err) {}
     }
     e.target.value = '';
-    $('#grPhotoPrev').innerHTML = photos.map((src, i) => `<img src="${src}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;cursor:pointer" title="点击移除" data-gpdel="${i}">`).join('');
+    $('#grPhotoPrev').innerHTML = photos.map((src, i) => `<img src="${esc(src)}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;cursor:pointer" title="点击移除" data-gpdel="${i}">`).join('');
   };
   $('#grPhotoPrev').onclick = e => { const i = e.target.dataset.gpdel; if (i != null) { photos.splice(+i, 1); e.target.remove(); } };
   if ($('#grSplitAdd')) {
@@ -6578,7 +6585,7 @@ function grainView(id) {
     <table class="tbl compact"><thead><tr><th>毛重</th><th>皮重</th><th>毛净重</th><th>实测/标准水份</th><th>杂质%</th><th>结算净重</th><th>结算单价</th><th>结算总额</th></tr></thead>
       <tbody><tr><td>${num(o.grossWeight)}</td><td>${num(o.tareWeight)}</td><td>${num(o.rawNet)}</td><td>${o.moisture}% / ${o.stdMoisture}%</td><td>${o.impurity}%</td><td><b>${num(o.netWeight)} ${esc(o.unit)}</b></td><td>${money(o.unitPrice)}</td><td><b>${money(o.totalAmount)}</b></td></tr></tbody></table>
     ${o.splits && o.splits.length ? `<h4 style="margin:14px 0 6px">混合销售客户分摊明细</h4><table class="tbl compact"><thead><tr><th>客户</th><th class="num">自称过磅重</th><th class="num">占比</th><th class="num">分摊重量</th><th class="num">分摊金额</th><th class="num">垫付运费</th><th class="num">应结金额</th></tr></thead><tbody>${o.splits.map(s => `<tr><td><b>${esc(s.customerName)}</b></td><td class="num">${num(s.selfWeight)}</td><td class="num">${(s.ratio * 100).toFixed(2)}%</td><td class="num">${num(s.allocWeight)}</td><td class="num">${money(s.allocAmount)}</td><td class="num">${money(s.freightFee || 0)}</td><td class="num"><b>${money(s.settleAmount)}</b></td></tr>`).join('')}</tbody></table>` : ''}
-    ${o.photos && o.photos.length ? `<h4 style="margin:14px 0 6px">过磅照片存档</h4><div style="display:flex;gap:8px;flex-wrap:wrap">${o.photos.map(src => `<a href="${src}" target="_blank"><img src="${src}" style="width:110px;height:82px;object-fit:cover;border-radius:8px;border:1px solid var(--border)"></a>`).join('')}</div>` : ''}
+    ${o.photos && o.photos.length ? `<h4 style="margin:14px 0 6px">过磅照片存档</h4><div style="display:flex;gap:8px;flex-wrap:wrap">${o.photos.map(src => `<a href="${esc(src)}" target="_blank"><img src="${esc(src)}" style="width:110px;height:82px;object-fit:cover;border-radius:8px;border:1px solid var(--border)"></a>`).join('')}</div>` : ''}
     <div class="doc-sum"><div>已结金额：<b class="pos">${money(o.paid || 0)}</b></div><div>待结尾款：<b class="${up > 0.001 ? 'neg' : 'pos'}">${money(up)}</b></div></div>
     ${o.note ? `<p style="margin-top:10px;color:var(--muted)">备注：${esc(o.note)}</p>` : ''}
     ${pays.length ? `<h4 style="margin:16px 0 8px">结算记录</h4><table class="tbl compact"><tbody>${pays.map(f => `<tr><td>${f.date}</td><td>${esc(acctName(f))}</td><td class="num">${money(f.amount)}</td><td class="sub-t">${esc(f.note || '')}</td><td style="width:1%"><div class="ops">${o.status === '正常' ? tbtn('删除', 'grainDelPay', o.id + '|' + f.id, 'danger-text') : ''}</div></td></tr>`).join('')}</tbody></table>` : ''}
@@ -6923,7 +6930,7 @@ function renderFieldPage(body) {
       {t:'作物', r:l => esc(l.crop || '-')},
       {t:'农事安排 / 农资领料', r:l => `<b>${esc(l.task)}</b>${l.stockDocNo ? ` <a class="link" data-act="docView" data-id="${esc(l.stockDocId)}">领料 ${esc(l.stockDocNo)}</a>` : ''}${l.materials && l.materials.length ? `<div class="sub-t">农资：${l.materials.map(m => `${esc(m.name)}×${m.qty}${esc(m.unit || '')}`).join('、')}</div>` : ''}${l.note ? `<div class="sub-t">${esc(l.note)}</div>` : ''}`},
       {t:'负责人', r:l => esc(l.owner || '-')},
-      {t:'照片', r:l => l.photos && l.photos.length ? l.photos.map(s => `<a href="${s}" target="_blank"><img src="${s}" style="width:36px;height:28px;object-fit:cover;border-radius:4px;margin-right:3px"></a>`).join('') : '<span class="sub-t">-</span>'},
+      {t:'照片', r:l => l.photos && l.photos.length ? l.photos.map(s => `<a href="${esc(s)}" target="_blank"><img src="${esc(s)}" style="width:36px;height:28px;object-fit:cover;border-radius:4px;margin-right:3px"></a>`).join('') : '<span class="sub-t">-</span>'},
       {t:'操作', r:l => `<div class="ops"><button class="tbtn danger-text" data-fl-del="${l.id}">删除</button></div>`}
     ], exp:{name:'农事日历记录', cols:[['日期', l => l.date], ['地块', l => l.plotName], ['作物', l => l.crop], ['农事安排', l => l.task], ['领料单号', l => l.stockDocNo || ''], ['农资明细', l => (l.materials || []).map(m => `${m.name}x${m.qty}${m.unit || ''}`).join('；')], ['项目', l => l.project || ''], ['负责人', l => l.owner], ['备注', l => l.note]]}});
   };
@@ -7196,7 +7203,7 @@ function renderFieldPage(body) {
     $('#flPhotos').onchange = async e => {
       for (const f of [...e.target.files].slice(0, 4 - photos.length)) { try { photos.push(await shrinkImage(f, 1200, 350000)); } catch (err) {} }
       e.target.value = '';
-      $('#flPhotoPrev').innerHTML = photos.map(s => `<img src="${s}" style="width:44px;height:44px;object-fit:cover;border-radius:6px">`).join('');
+      $('#flPhotoPrev').innerHTML = photos.map(s => `<img src="${esc(s)}" style="width:44px;height:44px;object-fit:cover;border-radius:6px">`).join('');
     };
     $('#flSave').onclick = () => {
       const task = $('#flTask').value.trim(); if (!task) return toast('请填写农事安排', 'error');
@@ -8119,6 +8126,15 @@ function pageCustomerReport() {
   };
   ['#crFrom', '#crTo', '#crCustomer', '#crWho'].forEach(k => { if ($(k)) $(k).onchange = set; });
 }
+function monthlyOperatingStats(so, sr, po, finance, personal = false) {
+  const NON_OP_EXP = new Set(['采购付款', '供应商预付款', '销售退款']);
+  const sales = sum(so, orderTotal), ret = sum(sr, orderTotal), netSales = sales - ret;
+  const cost = sum(so, orderCost) - sum(sr, orderCost), gp = netSales - cost;
+  const exp = personal ? 0 : sum(finance.filter(f => f.type === 'expense' && !f.nonExpense && !NON_OP_EXP.has(f.category) && f.category !== '备用金发放' && f.category !== '农产品收购'), f => f.amount);
+  return { count: so.length, sales, ret, netSales, recv: sum(so, o => o.received || 0),
+    unpaid: sum(so, o => Math.max(0, orderTotal(o) - (o.received || 0))), cost, gp,
+    rate: netSales ? gp / netSales * 100 : 0, purchase: sum(po, orderTotal), exp, net: gp - exp };
+}
 function pageReports() {
   if (!ui.rptTab) ui.rptTab = 'overview';
   if (ui.rptTab === 'people') return pagePeople();
@@ -8127,14 +8143,10 @@ function pageReports() {
   const personal = isPersonalRpt(), showGp = !personal && canCost(), whoF = !personal && ui.rptWho ? ui.rptWho : '';
   const months = lastMonths(ui.rptN), S = validSales().filter(o => (!personal || isMyRptOrder(o)) && (!whoF || whoOf(o, 'handler') === whoF));
   const SR = (db.salesReturns || []).filter(o => o.status !== '已作废' && (!personal || isMyRptOrder(o)) && (!whoF || whoOf(o, 'handler') === whoF));
-  const NON_OP_EXP = new Set(['采购付款', '供应商预付款', '销售退款']);
   const stats = months.map(mk => {
     const so = S.filter(o => monthKey(o.date) === mk), sr = SR.filter(o => monthKey(o.date) === mk);
     const po = personal ? [] : db.purchases.filter(o => o.status !== '已作废' && monthKey(o.date) === mk);
-    const sales = sum(so, orderTotal), ret = sum(sr, orderTotal), recv = sum(so, o => o.received || 0), unpaid = sum(so, o => Math.max(0, orderTotal(o) - (o.received || 0)));
-    const cost = sum(so, orderCost), gp = sales - cost;
-    const exp = personal ? 0 : sum(db.finance.filter(f => f.type === 'expense' && !f.nonExpense && !NON_OP_EXP.has(f.category) && f.category !== '备用金发放' && f.category !== '农产品收购' && monthKey(f.date) === mk), f => f.amount);
-    return {mk, count:so.length, sales, ret, netSales:sales - ret, recv, unpaid, cost, gp, rate:sales ? gp / sales * 100 : 0, purchase:sum(po, orderTotal), exp, net:gp - exp};
+    return { mk, ...monthlyOperatingStats(so, sr, po, db.finance.filter(f => monthKey(f.date) === mk), personal) };
   });
   const inRange = S.filter(o => months.includes(monthKey(o.date)));
   const pAmt = {}, cAmt = {};
@@ -8148,7 +8160,7 @@ function pageReports() {
   ${personal ? `<div class="tip-line mb">当前仅展示 <b>${esc(ME.name)}</b> 的个人销售与回款业绩（无「全部统计报表」权限，已隐藏公司整体采购成本、运营费用与利润率）</div>` : !showGp ? `<div class="tip-line mb">当前账号未开启「查看成本价」权限，已隐藏销售成本、毛利与净利润。</div>` : ''}
   <div class="grid g4 mb">
     ${kpi(personal ? '个人销售额' : '销售总额', moneyK(T.sales), 'sales', 'primary', `<div class="trend"><span>${inRange.length} 笔订单</span></div>`)}
-    ${!showGp ? kpi('净销售额', moneyK(T.netSales), 'coin', 'blue', `<div class="trend"><span>退货 ${moneyK(T.ret)}</span></div>`) : kpi('毛利总额', moneyK(T.gp), 'coin', 'green', `<div class="trend"><span>毛利率 ${T.sales ? (T.gp / T.sales * 100).toFixed(1) : 0}%</span></div>`)}
+    ${!showGp ? kpi('净销售额', moneyK(T.netSales), 'coin', 'blue', `<div class="trend"><span>退货 ${moneyK(T.ret)}</span></div>`) : kpi('毛利总额', moneyK(T.gp), 'coin', 'green', `<div class="trend"><span>毛利率 ${T.netSales ? (T.gp / T.netSales * 100).toFixed(1) : 0}%</span></div>`)}
     ${!showGp ? kpi('已收金额', moneyK(T.recv), 'wallet', 'green') : kpi('运营费用', moneyK(T.exp), 'wallet', 'orange')}
     ${!showGp ? kpi('待收款', `<span class="${T.unpaid > 0 ? 'neg' : 'pos'}">${moneyK(T.unpaid)}</span>`, 'wallet', 'red') : kpi('净利润', `<span class="${T.net >= 0 ? 'pos' : 'neg'}">${moneyK(T.net)}</span>`, 'chart', 'purple')}
   </div>
@@ -8168,7 +8180,7 @@ function pageReports() {
     <tr style="font-weight:700;background:var(--panel2)"><td>合计</td><td class="num">${sum(stats, s => s.count)}</td><td class="num">${money(T.sales)}</td><td class="num">${money(T.ret)}</td><td class="num">${money(T.netSales)}</td><td class="num">${money(T.recv)}</td><td class="num">${money(T.unpaid)}</td></tr></tbody>`
     : `<thead><tr><th>月份</th><th class="num">订单数</th><th class="num">销售额</th><th class="num">销售成本</th><th class="num">毛利</th><th class="num">毛利率</th><th class="num">采购额</th><th class="num">运营费用</th><th class="num">净利润</th></tr></thead>
     <tbody>${stats.map(s => `<tr><td>${s.mk}</td><td class="num">${s.count}</td><td class="num">${money(s.sales)}</td><td class="num">${money(s.cost)}</td><td class="num">${money(s.gp)}</td><td class="num">${s.rate.toFixed(1)}%</td><td class="num">${money(s.purchase)}</td><td class="num">${money(s.exp)}</td><td class="num ${s.net >= 0 ? 'pos' : 'neg'}">${money(s.net)}</td></tr>`).join('')}
-    <tr style="font-weight:700;background:var(--panel2)"><td>合计</td><td class="num">${sum(stats, s => s.count)}</td><td class="num">${money(T.sales)}</td><td class="num">${money(sum(stats, s => s.cost))}</td><td class="num">${money(T.gp)}</td><td class="num">${T.sales ? (T.gp / T.sales * 100).toFixed(1) : 0}%</td><td class="num">${money(sum(stats, s => s.purchase))}</td><td class="num">${money(T.exp)}</td><td class="num ${T.net >= 0 ? 'pos' : 'neg'}">${money(T.net)}</td></tr></tbody>`}
+    <tr style="font-weight:700;background:var(--panel2)"><td>合计</td><td class="num">${sum(stats, s => s.count)}</td><td class="num">${money(T.sales)}</td><td class="num">${money(sum(stats, s => s.cost))}</td><td class="num">${money(T.gp)}</td><td class="num">${T.netSales ? (T.gp / T.netSales * 100).toFixed(1) : 0}%</td><td class="num">${money(sum(stats, s => s.purchase))}</td><td class="num">${money(T.exp)}</td><td class="num ${T.net >= 0 ? 'pos' : 'neg'}">${money(T.net)}</td></tr></tbody>`}
   </table></div></div></div>`;
   $('#rptN').onchange = e => { ui.rptN = +e.target.value; render(); };
   if ($('#rptWho')) $('#rptWho').onchange = e => { ui.rptWho = e.target.value; render(); };
@@ -9830,6 +9842,7 @@ const advRemainingUI = a => Math.round((((a && a.amount) || 0) - ((a && a.used) 
 const expAll = () => can('finance') || can('exp.approve');
 const expNeedMe = o => {
   if (!o || o.status !== '待审批') return false;
+  if (o.creatorId === ME.id && !isAdmin()) return false;
   const s = o.approval && o.approval.steps && o.approval.steps[o.approval.current];
   if (s && (s.acted || []).some(x => x.by === ME.username)) return false;
   if (s && (s.approvers || []).length) return isAdmin() || s.approvers.includes(ME.username);
@@ -10026,9 +10039,7 @@ function advReject(id) {
 
 function expOps(o) {
   const b = [], mine = o.creatorId === ME.id;
-  const step = o.approval && o.approval.steps && o.approval.steps[o.approval.current];
-  const acted = step && (step.acted || []).some(x => x.by === ME.username);
-  const canAct = o.status === '待审批' && !acted && ((step && (step.approvers || []).includes(ME.username)) || (can('exp.approve') && (isAdmin() || !step || !(step.approvers || []).length)));
+  const canAct = expNeedMe(o);
   if (canAct) b.push(tbtn('批准', 'expApprove', o.id, 'primary'), tbtn('驳回', 'expReject', o.id), tbtn('加签', 'expAddSigner', o.id), tbtn('转交', 'expTransfer', o.id));
   if (o.status === '待审批' && (mine || can('finance'))) b.push(tbtn('催办', 'expUrge', o.id), tbtn('撤回', 'expWithdraw', o.id));
   if (o.status === '已批准' && can('finance')) b.push(tbtn('付款', 'expPay', o.id, 'primary'));
