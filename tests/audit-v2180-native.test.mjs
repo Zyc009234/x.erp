@@ -36,3 +36,26 @@ public class ReceiptHarness {
   }
 }`);
 });
+
+test('#14 扫码提交锁及请求快照：阻止重入，账号切换后的旧回调不能清空新单据', t => {
+  javaTest(t, ['android-scanner/src/com/xerp/scanner/MoveSubmission.java'], 'MoveHarness', `
+import com.xerp.scanner.MoveSubmission;
+public class MoveHarness {
+  static void expect(boolean ok) { if (!ok) throw new AssertionError(); }
+  public static void main(String[] args) {
+    MoveSubmission state = new MoveSubmission();
+    String url = "https://erp-a/api/stockdocs", token = "account-a", body = "{warehouse:a,qty:2}";
+    MoveSubmission.Ticket first = state.begin(url, token, body);
+    expect(state.isPending());
+    expect(state.begin(url, token, body) == null);
+    url = "https://erp-b/api/transfers"; token = "account-b"; body = "{warehouse:b,qty:3}";
+    expect(first.url.equals("https://erp-a/api/stockdocs") && first.token.equals("account-a") && first.payload.contains("qty:2"));
+    state.invalidate();
+    MoveSubmission.Ticket second = state.begin(url, token, body);
+    expect(!state.finish(first)); expect(state.isPending());
+    expect(state.finish(second)); expect(!state.isPending());
+    MoveSubmission.Ticket retry = state.begin(url, token, body);
+    expect(retry != null); expect(state.finish(retry)); expect(!state.finish(retry));
+  }
+}`);
+});

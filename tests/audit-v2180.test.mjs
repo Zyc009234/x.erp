@@ -89,6 +89,12 @@ test('#2 BOM 配对单据原子作废；成品不足时整组保持不变', asyn
   assert.equal(await stock(m.id), 6); assert.equal(await stock(f.id), 1);
   assert.equal(stored('stockDocs', pair.out.id).status, '正常'); assert.equal(stored('stockDocs', pair.in.id).status, '正常');
   await ok('POST', `/api/stockdocs/${spent.id}/void`, {});
+  sql.exec(`CREATE TRIGGER audit_block_bom_return BEFORE INSERT ON docs WHEN NEW.col='products' AND NEW.id='${m.id}' BEGIN SELECT RAISE(ABORT, 'injected write failure'); END`);
+  try {
+    await denied(500, 'POST', `/api/stockdocs/${pair.out.id}/void`, {});
+    assert.equal(stored('stockDocs', pair.in.id).status, '正常');
+    assert.equal(await stock(m.id), 6); assert.equal(await stock(f.id), 2);
+  } finally { sql.exec('DROP TRIGGER audit_block_bom_return'); }
   await ok('POST', `/api/stockdocs/${pair.out.id}/void`, {});
   assert.equal(await stock(m.id), 10); assert.equal(await stock(f.id), 0);
   assert.equal(stored('stockDocs', pair.in.id).status, '已作废');
@@ -175,4 +181,154 @@ test('#9 农事记录与过磅记录拒绝属性注入照片，正常 PNG 可保
   const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4ioAAAAASUVORK5CYII=';
   const r = await ok('POST', '/api/farm-logs', { task: 'valid', photos: [png] });
   assert.equal(r.photos[0], png);
+});
+
+test('#13 低单位成本生产在加权平均/FIFO、销售、冲回和再领料之间不丢分', async () => {
+  for (const costMethod of ['avg', 'fifo']) {
+    await ok('PUT', '/api/settings', { costMethod });
+    const p = await product({});
+    await ok('PUT', `/api/products/${p.id}/bom`, { lines: [{ name: '免费包装', qty: 1, price: 0 }] });
+    const o = await ok('POST', '/api/production-orders', { productId: p.id, qty: 1000, idempotencyKey: key() });
+    await ok('POST', `/api/production-orders/${o.id}/issue`, { idempotencyKey: key() });
+    const done = await ok('POST', `/api/production-orders/${o.id}/complete`, { idempotencyKey: key(), laborCents: 1 });
+    assert.equal(done.costs.finishedCents, 1);
+    let pp = stored('products', p.id);
+    assert.equal(Math.round(pp.stock * pp.cost * 100), 1);
+    assert.ok(Math.abs(pp.cost - 0.00001) < 1e-12);
+    const c = await ok('POST', '/api/customers', { name: key() });
+    const s = await ok('POST', '/api/orders/sales', { partyId: c.id, date: date(), items: [{ productId: p.id, qty: 1000, price: 1 }] });
+    const out = await ok('POST', `/api/orders/sales/${s.id}/ship`, {});
+    assert.equal(Math.round(stored('sales', s.id).items[0].cost * 1000 * 100), 1);
+    const log = (await data()).stockLogs.find(l => l.ref === out.lastStockDocId || l.ref === stored('stockDocs', out.lastStockDocId).no);
+    assert.equal(Math.round(log.cost * 1000 * 100), 1);
+    await ok('POST', `/api/stockdocs/${out.lastStockDocId}/void`, {});
+    pp = stored('products', p.id); assert.equal(Math.round(pp.stock * pp.cost * 100), 1);
+    const f = await product({});
+    await ok('PUT', `/api/products/${f.id}/bom`, { lines: [{ productId: p.id, qty: 1 }] });
+    const next = await ok('POST', '/api/production-orders', { productId: f.id, qty: 1000, idempotencyKey: key() });
+    const issued = await ok('POST', `/api/production-orders/${next.id}/issue`, { idempotencyKey: key() });
+    assert.equal(issued.costs.materialCents, 1);
+  }
+  await ok('PUT', '/api/settings', { costMethod: 'avg' });
+});
+
+test('#15 维修新增、追加和作废按原批次恢复有效期和数量', async () => {
+  const p = await product({ batch: true, cost: 1 });
+  for (const [batchNo, expDate] of [['A', '2030-01-01'], ['B', '2031-01-01']]) {
+    await ok('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', items: [{ productId: p.id, qty: 2, price: 1, batchNo, prodDate: '2026-01-01', expDate }] });
+  }
+  const r = await ok('POST', '/api/repairs', { deviceName: 'batch', parts: [{ productId: p.id, qty: 1 }] });
+  await ok('PUT', `/api/repairs/${r.id}`, { addParts: [{ productId: p.id, qty: 2 }] });
+  assert.equal(stored('stockDocs', r.stockDocId).items.flatMap(i => i.batches).reduce((n, b) => n + b.qty, 0), 3);
+  await ok('POST', `/api/repairs/${r.id}/void`, {});
+  const batches = (await data()).batches.filter(b => b.productId === p.id).sort((a, b) => a.no.localeCompare(b.no));
+  assert.deepEqual(batches.map(b => [b.no, b.qty, b.prodDate, b.expDate]), [['A', 2, '2026-01-01', '2030-01-01'], ['B', 2, '2026-01-01', '2031-01-01']]);
+  const old = await ok('POST', '/api/repairs', { deviceName: 'legacy batch', parts: [{ productId: p.id, qty: 4 }] });
+  const oldDoc = stored('stockDocs', old.stockDocId);
+  oldDoc.items.forEach(i => { delete i.batches; }); old.parts.forEach(i => { delete i.batches; });
+  legacy('stockDocs', oldDoc); legacy('repairOrders', old);
+  await ok('POST', `/api/repairs/${old.id}/void`, {});
+  const restored = (await data()).batches.filter(b => b.productId === p.id).sort((a, b) => a.no.localeCompare(b.no));
+  assert.deepEqual(restored.map(b => [b.no, b.qty, b.expDate]), [['A', 2, '2030-01-01'], ['B', 2, '2031-01-01']]);
+});
+
+test('#16 已完成销售出库冲回后恢复待发货，并可重新履约', async () => {
+  const p = await product({ stock: 2, cost: 1 }), c = await ok('POST', '/api/customers', { name: key() });
+  const s = await ok('POST', '/api/orders/sales', { partyId: c.id, date: date(), items: [{ productId: p.id, qty: 2, price: 3 }] });
+  const first = await ok('POST', `/api/orders/sales/${s.id}/ship`, {});
+  await ok('POST', `/api/orders/sales/${s.id}/complete`, {});
+  await ok('POST', `/api/stockdocs/${first.lastStockDocId}/void`, {});
+  assert.equal(stored('sales', s.id).status, '待发货'); assert.equal(stored('sales', s.id).items[0].fulfilledQty, 0);
+  await ok('POST', `/api/orders/sales/${s.id}/ship`, {}); assert.equal(await stock(p.id), 0);
+});
+
+test('#17 补提折旧计入所属月份，拒绝非法或未来月份', async () => {
+  await ok('POST', '/api/fixed-assets', { name: key(), buyDate: '2019-12-01', origValue: 1200, lifeMonths: 12, salvageRate: 0 });
+  const before = await ok('GET', '/api/accounts/balances');
+  const r = await ok('POST', '/api/fixed-assets/depreciate', { month: '2020-01' });
+  assert.equal(r.totalDep, 100);
+  const f = (await data()).finance.find(f => f.ref === 'ZJ-2020-01');
+  assert.equal(f.date, '2020-01-31'); assert.equal(f.amount, 100); assert.equal(f.nonCash, true);
+  assert.deepEqual(await ok('GET', '/api/accounts/balances'), before);
+  await denied(400, 'POST', '/api/fixed-assets/depreciate', { month: '2020-13' });
+  await denied(400, 'POST', '/api/fixed-assets/depreciate', { month: '2099-01' });
+});
+
+test('#18 手工流水及往来款的非有限/超安全范围金额均拒绝且不落库', async () => {
+  const c = await ok('POST', '/api/customers', { name: key() });
+  const count = () => sql.prepare("SELECT COUNT(*) n FROM docs WHERE col='finance'").get().n;
+  const before = count();
+  for (const amount of ['1e309', 'Infinity', 'NaN', '9007199254740991']) {
+    await denied(400, 'POST', '/api/finance', { type: 'income', category: '其他收入', date: date(), amount });
+    await denied(400, 'POST', '/api/party-payments', { partyType: 'customer', partyId: c.id, amount });
+  }
+  assert.equal(count(), before);
+  const good = await ok('POST', '/api/finance', { type: 'income', category: '其他收入', date: date(), amount: 0.01 });
+  assert.equal(good.amount, 0.01);
+});
+
+test('#19 无成本权限时，创建响应和数据下发均裁剪 BOM 嵌套成本', async () => {
+  const u = await user(['bom', 'inv.in', 'inv.view', 'prod.view']);
+  const m = await product({ stock: 2, cost: 7 }), f = await product({});
+  await ok('PUT', `/api/products/${f.id}/bom`, { lines: [{ productId: m.id, qty: 1 }] });
+  const receipt = await ok('POST', '/api/stockdocs', { dir: 'in', type: '生产入库', bom: true, items: [{ productId: f.id, qty: 1 }] }, u.token);
+  const nested = receipt.items[0].mats[0]; assert.equal(nested.cost, undefined); assert.equal(nested.qty, 1);
+  const listed = (await data(u.token)).stockDocs.find(d => d.id === receipt.id);
+  assert.equal(listed.items[0].mats[0].cost, undefined);
+  assert.equal(stored('stockDocs', receipt.id).items[0].mats[0].cost, 7);
+});
+
+test('#20 配送引用阻止删客户；历史孤立记录仅原创建人可见，拒绝无效客户', async () => {
+  const a = await user(['sales', 'parties']), b = await user(['sales', 'parties']);
+  const c = await ok('POST', '/api/customers', { name: key() }, a.token);
+  const d = await ok('POST', '/api/deliveries', { driver: 'audit', date: date(), customerId: c.id }, a.token);
+  await denied(400, 'DELETE', `/api/customers/${c.id}`, undefined, a.token);
+  sql.prepare("DELETE FROM docs WHERE col='customers' AND id=?").run(c.id);
+  assert.ok(!(await data(b.token)).deliveries.some(o => o.id === d.id));
+  await denied(403, 'PUT', `/api/deliveries/${d.id}`, { driver: 'other' }, b.token);
+  await denied(403, 'DELETE', `/api/deliveries/${d.id}`, undefined, b.token);
+  await denied(404, 'POST', '/api/deliveries', { driver: 'bad', customerId: 'missing' }, b.token);
+  assert.ok((await data(a.token)).deliveries.some(o => o.id === d.id));
+  await ok('PUT', `/api/deliveries/${d.id}`, { customerId: '' }, a.token);
+});
+
+test('#21 作废库存单据的删除仍要求本人或 inv.others 权限', async () => {
+  const u = await user(['inv.view', 'inv.void']), p = await product({ stock: 1 });
+  const d = await ok('POST', '/api/stockdocs', { dir: 'out', type: '其他出库', items: [{ productId: p.id, qty: 1 }] });
+  await ok('POST', `/api/stockdocs/${d.id}/void`, {});
+  await denied(403, 'DELETE', `/api/stockdocs/${d.id}`, undefined, u.token);
+  assert.equal(stored('stockDocs', d.id).status, '已作废');
+  await ok('DELETE', `/api/stockdocs/${d.id}`);
+});
+
+test('#22 自审保护同时覆盖 fallback、历史审批和批准并付款捷径', async () => {
+  const a = await user(['expense', 'exp.approve', 'finance']), b = await user(['exp.approve']);
+  await ok('PUT', '/api/settings/expense-flow', { deptHeads: {}, finance: [a.user.username], gm: [], gmThreshold: 0 });
+  const body = { applicant: a.user.name, date: date(), reason: 'self approval', lines: [{ category: '差旅', amount: 1 }] };
+  const o = await ok('POST', '/api/expenses', body, a.token); assert.equal(o.approval.fallback, true);
+  await denied(403, 'POST', `/api/expenses/${o.id}/approve`, {}, a.token);
+  await denied(403, 'POST', `/api/expenses/${o.id}/reject`, { reason: 'self' }, a.token);
+  await denied(403, 'POST', `/api/expenses/${o.id}/pay`, {}, a.token);
+  await ok('POST', `/api/expenses/${o.id}/approve`, {}, b.token);
+  await ok('POST', `/api/expenses/${o.id}/pay`, {}, a.token);
+  const old = await ok('POST', '/api/expenses', body, a.token); delete old.approval; legacy('expenses', old);
+  await denied(403, 'POST', `/api/expenses/${old.id}/approve`, {}, a.token);
+  await denied(403, 'POST', `/api/expenses/${old.id}/pay`, {}, a.token);
+  const start = frontend.indexOf('const expNeedMe =');
+  const ctx = { ME: a.user, can: () => true, isAdmin: () => false };
+  vm.createContext(ctx); vm.runInContext(frontend.slice(start, frontend.indexOf('\nconst expCats', start)) + '\nglobalThis.needMe = expNeedMe;', ctx);
+  assert.equal(ctx.needMe(old), false);
+  assert.equal(ctx.needMe({ ...old, creatorId: b.user.id }), true);
+});
+
+test('#23 CSV 导出将公式变为文本，同时保留负数金额和 CSV 引号换行', () => {
+  let saved;
+  const ctx = { NATIVE: false, today: date, toast: () => {}, saveFile: (name, mime, content) => { saved = content; } };
+  vm.createContext(ctx);
+  for (const name of ['csvCell', 'exportCSV', 'parseCSV']) vm.runInContext(functionSource(frontend, name), ctx);
+  const formulas = ['=1+1', '+WEBSERVICE("https://example.invalid")', '-1+CMD()', '@SUM(A1)', ' \t=1+1'];
+  ctx.exportCSV('audit', ['文本'], [...formulas.map(s => [s]), ['正常,"换行\n文字'], [-12.3], ['-12.30']]);
+  const rows = ctx.parseCSV(saved.slice(1));
+  formulas.forEach((s, i) => assert.equal(rows[i + 1][0], "'" + s));
+  assert.equal(rows[6][0], '正常,"换行\n文字'); assert.equal(rows[7][0], '-12.3'); assert.equal(rows[8][0], '-12.30');
 });

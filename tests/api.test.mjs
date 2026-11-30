@@ -718,7 +718,8 @@ test('销售退货：关联原单限退数量，按发货成本入库，退款�
   await ok(admin, 'POST', `/api/orders/salesReturn/${r1.id}/post`, { note: '客户退货，验收合格' });
   let q = await prod(p.id);
   assert.equal(q.stock, 13);
-  assert.equal(q.cost, round4((10 * 11 + 3 * 8) / 13), '按原发货成本 8 入库');
+  assert.equal(q.cost, (10 * 11 + 3 * 8) / 13, '按原发货成本 8 入库，单位成本保留精度');
+  assert.ok(Math.abs(q.stock * q.cost - 134) < 1e-10, '退货后库存价值守恒，不在单位成本上提前舍入');
   const log = (await data()).stockLogs.find(l => l.ref === r1.no);
   assert.equal(log.kind, '销售退货'); assert.equal(log.qty, 3);
   // 原单欠 100，冲抵 40 后欠 60；退货单剩 20 退现金

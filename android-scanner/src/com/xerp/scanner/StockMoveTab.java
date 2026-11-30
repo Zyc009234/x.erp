@@ -5,6 +5,7 @@ import android.app.Dialog;
 import android.graphics.Color;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -16,6 +17,8 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.IdentityHashMap;
+import java.util.Map;
 
 public class StockMoveTab implements TabPage {
     private final MainActivity act;
@@ -34,6 +37,8 @@ public class StockMoveTab implements TabPage {
     private int activeIdx = -1;
 
     private final List<Models.ScanCartItem> cart = new ArrayList<>();
+    private final MoveSubmission submission = new MoveSubmission();
+    private final Map<View, Boolean> frozenControls = new IdentityHashMap<>();
     private final List<String> activeSerialList = new ArrayList<>();
     private Runnable onSerialSheetUpdate;
 
@@ -135,6 +140,8 @@ public class StockMoveTab implements TabPage {
 
     @Override
     public void onCompanySwitched() {
+        submission.invalidate();
+        restoreControls();
         cart.clear();
         activeIdx = -1;
         remark = "";
@@ -145,6 +152,7 @@ public class StockMoveTab implements TabPage {
     }
 
     private void setMode(String m) {
+        if (submission.isPending()) return;
         if (mode.equals(m)) return;
         mode = m;
         docType = "";
@@ -171,6 +179,7 @@ public class StockMoveTab implements TabPage {
     }
 
     private void pickContextType() {
+        if (submission.isPending()) return;
         if ("transfer".equals(mode)) {
             List<Models.Warehouse> others = new ArrayList<>();
             for (Models.Warehouse w : store.warehouses) if (!w.id.equals(store.selectedWh)) others.add(w);
@@ -188,6 +197,7 @@ public class StockMoveTab implements TabPage {
     }
 
     private void editRemark() {
+        if (submission.isPending()) return;
         EditText et = Ui.input(act, "填写备注或往来单位（选填）");
         et.setText(remark);
         new AlertDialog.Builder(act).setTitle("单据备注").setView(et)
@@ -197,6 +207,11 @@ public class StockMoveTab implements TabPage {
 
     @Override
     public void onBarcodeScanned(String code) {
+        if (submission.isPending()) {
+            act.scanner.feedbackError();
+            Ui.toast(act, "正在提交，当前扫码未录入，请稍后重扫");
+            return;
+        }
         String c = code.trim();
         if (onSerialSheetUpdate != null) {
             handleSerialScan(c);
@@ -254,6 +269,7 @@ public class StockMoveTab implements TabPage {
     }
 
     private void addMatchToCart(Models.BarcodeMatch m) {
+        if (submission.isPending()) return;
         Models.Product p = m.product;
         String uName = m.unitName();
         double rate = m.rate();
@@ -564,7 +580,7 @@ public class StockMoveTab implements TabPage {
         Button submit = cart.isEmpty()
                 ? Ui.btn(act, actTitle + "（0）", 0xFFCBD5E1, Color.WHITE)
                 : Ui.gradientBtn(act, actTitle + "（" + cart.size() + "）", actStart, actEnd);
-        submit.setEnabled(!cart.isEmpty());
+        submit.setEnabled(!cart.isEmpty() && !submission.isPending());
         submit.setOnClickListener(v -> submitMove(submit));
 
         LinearLayout actionRow = Ui.row(act);
@@ -578,6 +594,21 @@ public class StockMoveTab implements TabPage {
             actionRow.addView(bCam, new LinearLayout.LayoutParams(0, Ui.dp(act, 46), 1));
         }
         thumbBar.addView(actionRow, new LinearLayout.LayoutParams(-1, -2));
+        if (submission.isPending()) freezeControls(root);
+    }
+
+    private void freezeControls(View view) {
+        if (!frozenControls.containsKey(view)) frozenControls.put(view, view.isEnabled());
+        view.setEnabled(false);
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) freezeControls(group.getChildAt(i));
+        }
+    }
+
+    private void restoreControls() {
+        for (Map.Entry<View, Boolean> entry : frozenControls.entrySet()) entry.getKey().setEnabled(entry.getValue());
+        frozenControls.clear();
     }
 
     private void applySegmentStyle(Button btn, boolean active, int activeColor) {
@@ -593,7 +624,7 @@ public class StockMoveTab implements TabPage {
     }
 
     private void submitMove(Button submit) {
-        if (cart.isEmpty()) return;
+        if (submission.isPending() || cart.isEmpty()) return;
         String needPerm = "in".equals(mode) ? "inv.in" : "out".equals(mode) ? "inv.out" : "inv.transfer";
         if (!store.can(needPerm) && !store.perms.isEmpty()) {
             Ui.toast(act, "没有提交该单据的权限");
@@ -623,28 +654,21 @@ public class StockMoveTab implements TabPage {
                 items.put(o);
             }
 
-            submit.setEnabled(false);
+            // Capture warehouse, direction, credentials and rows before leaving the UI thread.
+            JSONObject body = new JSONObject().put("remark", remark).put("items", items);
+            boolean transfer = "transfer".equals(mode);
+            if (transfer) body.put("from", store.selectedWh).put("to", toWh);
+            else body.put("dir", mode).put("type", docType).put("wh", store.selectedWh);
+            MoveSubmission.Ticket ticket = submission.begin(store.server + (transfer ? "/api/transfers" : "/api/stockdocs"), store.token, body.toString());
+            if (ticket == null) return;
+            freezeControls(root);
             new Thread(() -> {
                 try {
-                    JSONObject res;
-                    if ("transfer".equals(mode)) {
-                        JSONObject b = new JSONObject()
-                                .put("from", store.selectedWh)
-                                .put("to", toWh)
-                                .put("remark", remark)
-                                .put("items", items);
-                        res = ApiClient.createTransfer(store, b);
-                    } else {
-                        JSONObject b = new JSONObject()
-                                .put("dir", mode)
-                                .put("type", docType)
-                                .put("wh", store.selectedWh)
-                                .put("remark", remark)
-                                .put("items", items);
-                        res = ApiClient.createStockDoc(store, b);
-                    }
+                    JSONObject res = ApiClient.request("POST", ticket.url, ticket.token, new JSONObject(ticket.payload));
                     String no = res.optString("no", "");
                     act.runOnUiThread(() -> {
+                        if (!submission.finish(ticket)) return;
+                        restoreControls();
                         cart.clear();
                         activeIdx = -1;
                         remark = "";
@@ -656,7 +680,9 @@ public class StockMoveTab implements TabPage {
                     });
                 } catch (Exception e) {
                     act.runOnUiThread(() -> {
-                        submit.setEnabled(true);
+                        if (!submission.finish(ticket)) return;
+                        restoreControls();
+                        renderAll();
                         act.scanner.feedbackError();
                         Ui.toast(act, ApiClient.friendlyError(e));
                     });

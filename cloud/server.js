@@ -105,6 +105,9 @@ function json(res, code, obj) {
   res.end(body);
 }
 function fail(res, code, msg) { json(res, code, { error: msg }); }
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
 function fmtBytes(n) {
   if (n >= GB) return (n / GB).toFixed(n % GB ? 1 : 0) + ' GB';
   if (n >= MB) return (n / MB).toFixed(n % MB ? 1 : 0) + ' MB';
@@ -215,6 +218,18 @@ function createCode(planKey, note, orderNo) {
   db.prepare('INSERT INTO codes (code, plan, days, quota, maxb, created, order_no, note) VALUES (?,?,?,?,?,?,?,?)')
     .run(code, planKey, p.days, p.quota, p.max, now(), orderNo || null, note || null);
   return code;
+}
+function payCloudOrder(id, note, allowExpired = false) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const o = db.prepare('SELECT * FROM orders WHERE id=?').get(id);
+    if (!o) throw Object.assign(new Error('订单不存在'), { status: 404 });
+    if (o.status === 'paid') { db.exec('COMMIT'); return o.code; }
+    if (o.status !== 'pending' && !(allowExpired && o.status === 'void')) throw Object.assign(new Error('订单状态不允许支付'), { status: 409 });
+    const code = createCode(o.plan, note, o.id);
+    db.prepare('UPDATE orders SET status=?,paid=?,code=? WHERE id=?').run('paid', now(), code, o.id);
+    db.exec('COMMIT'); return code;
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
 function relayHmac(secret, msg) {
   return crypto.createHmac('sha256', String(secret)).update(String(msg)).digest('hex');
@@ -499,7 +514,7 @@ async function queryOrder(){
     pollOrder(no,true);
     if(d.status==='paid'&&d.code){curPaid=true;showCode(d.code,no);}
     else if(d.status==='void') showBox('订单 '+no+' 已过期作废（超过 5 分钟未付款），二维码已失效，请重新下单。');
-    else showBox('订单 '+no+' 还没有付款记录（等待支付）。付款后这里会自动显示授权码。');
+    else showBox('订单 '+no+' 尚未确认到账。付款后请联系作者核验，确认后这里会显示授权码。');
   }catch(e){showBox(e.message);}
 }
 let relayOnline=false;
@@ -535,7 +550,7 @@ async function buy(plan){
     const d=await r.json();
     if(!r.ok) throw new Error(d.error||'创建订单失败');
     if(d.disabled){
-      if(!relayOnline&&!confirm('收款助手当前离线：现在付款不能自动发码，要等作者人工确认（可能需要等一会儿）。\\n\\n确定现在下单吗？不着急的话，等上面变回「在线」再买最稳。')) {showBox('已取消。付款后请联系作者核验实际到账。');return;}
+      if(!relayOnline&&!confirm('收款助手当前离线：付款后需要联系作者核验实际到账（可能需要等一会儿）。\\n\\n确定现在下单吗？请保留订单号和付款凭证。')) {showBox('已取消。付款后请联系作者核验实际到账。');return;}
       const m=await fetch('api/order/manual',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan,contact:(document.getElementById('contact')||{}).value||''})});
       const o=await m.json();
       if(!m.ok) throw new Error(o.error||'创建订单失败');
@@ -819,6 +834,7 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { url: BASE + '/mock-pay?order=' + no, order: no, expires: now() + ORDER_TTL });
       }
       if (!process.env.EPAY_URL || !process.env.EPAY_PID || !process.env.EPAY_KEY) return json(res, 200, { disabled: true });
+      if (!['wxpay', 'alipay'].includes(b.channel || 'wxpay')) return fail(res, 400, '支付渠道不正确');
       const no = 'X' + Date.now() + crypto.randomBytes(3).toString('hex');
       db.prepare('INSERT INTO orders (id, plan, amount, status, created, channel, contact) VALUES (?,?,?,?,?,?,?)')
         .run(no, b.plan, plan.price * 100, 'pending', now(), b.channel || 'wxpay', String(b.contact || '').slice(0, 100) || null);
@@ -839,11 +855,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && p === '/mock-pay') {
       if (process.env.EPAY_MOCK !== '1') return fail(res, 404, '接口不存在');
-      const no = url.searchParams.get('order') || '';
+      const no = escapeHtml(url.searchParams.get('order') || '');
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(`<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>模拟支付</title>
 <body style="font:16px/1.8 system-ui;background:#0f172a;color:#e2e8f0;max-width:520px;margin:60px auto;padding:0 18px">
-<h2>模拟支付（仅测试）</h2><p>订单 ${no}</p><form method=post action="${BASE}/api/pay/mock"><input type=hidden name=order value="${no}"><button style="padding:12px 22px;border:0;border-radius:10px;background:#6366f1;color:#fff;font:inherit;cursor:pointer">模拟支付成功</button></form></body></html>`);
+<h2>模拟支付（仅测试）</h2><p>订单 ${no}</p><form method=post action="${escapeHtml(BASE)}/api/pay/mock"><input type=hidden name=order value="${no}"><button style="padding:12px 22px;border:0;border-radius:10px;background:#6366f1;color:#fff;font:inherit;cursor:pointer">模拟支付成功</button></form></body></html>`);
     }
     if (req.method === 'POST' && p === '/api/pay/mock') {
       if (process.env.EPAY_MOCK !== '1') return fail(res, 404, '接口不存在');
@@ -852,24 +868,26 @@ const server = http.createServer(async (req, res) => {
       if (!o) { res.writeHead(404); return res.end('order not found'); }
       if (o.channel !== 'mock' || !['pending', 'paid'].includes(o.status) || (o.status !== 'paid' && o.created + ORDER_TTL < now())) return fail(res, 409, '不是有效的模拟支付订单');
       if (o.status !== 'paid') {
-        const code = createCode(o.plan, '模拟支付 ' + o.id, o.id);
-        db.prepare('UPDATE orders SET status = ?, paid = ?, code = ? WHERE id = ?').run('paid', now(), code, o.id);
+        payCloudOrder(o.id, '模拟支付 ' + o.id);
       }
       res.writeHead(302, { Location: BASE + '/buy?order=' + encodeURIComponent(o.id) });
       return res.end();
     }
     if (req.method === 'POST' && p === '/api/pay/notify') {
+      if (!process.env.EPAY_URL || !process.env.EPAY_PID || !process.env.EPAY_KEY) return fail(res, 503, '在线支付未配置');
       const f = await formBody(req);
       const obj = Object.fromEntries(f);
       const sign = obj.sign; delete obj.sign; delete obj.sign_type;
       const qs = Object.keys(obj).sort().map(k => `${k}=${obj[k]}`).join('&');
       const want = crypto.createHash('md5').update(qs + process.env.EPAY_KEY).digest('hex');
-      if (!sign || sign.toLowerCase() !== want.toLowerCase()) { res.writeHead(400); return res.end('sign error'); }
+      if (!/^[a-f0-9]{32}$/i.test(sign || '') || !safeEqualHex(sign, want)) { res.writeHead(400); return res.end('sign error'); }
       const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(obj.out_trade_no);
       if (!o) { res.writeHead(404); return res.end('order not found'); }
+      const money = /^(\d+)(?:\.(\d{1,2}))?$/.exec(obj.money || '');
+      const cents = money ? Number(money[1]) * 100 + Number((money[2] || '').padEnd(2, '0')) : NaN;
+      if (!['wxpay', 'alipay'].includes(o.channel) || obj.type !== o.channel || obj.pid !== process.env.EPAY_PID || !Number.isSafeInteger(cents) || cents !== o.amount) return fail(res, 400, '支付订单、渠道、商户或金额不匹配');
       if (o.status !== 'paid' && obj.trade_status === 'TRADE_SUCCESS') {
-        const code = createCode(o.plan, '在线购买 ' + o.id, o.id);
-        db.prepare('UPDATE orders SET status = ?, paid = ?, code = ? WHERE id = ?').run('paid', now(), code, o.id);
+        payCloudOrder(o.id, '在线购买 ' + o.id, true);
       }
       res.writeHead(200, { 'Content-Type': 'text/plain' });
       return res.end('success');
@@ -906,8 +924,7 @@ const server = http.createServer(async (req, res) => {
       if (!safeEqualHex(f.get('csrf'), ADMIN_CSRF)) return fail(res, 403, '请从后台核验收款后确认');
       const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(f.get('id'));
       if (o && o.status !== 'paid') {
-        const code = createCode(o.plan, '人工确认 ' + o.id, o.id);
-        db.prepare('UPDATE orders SET status = ?, paid = ?, code = ? WHERE id = ?').run('paid', now(), code, o.id);
+        payCloudOrder(o.id, '人工确认 ' + o.id, true);
       }
       return adminPage(req, res, o ? '订单 ' + o.id + ' 已标记为已付款并生成授权码' : '订单不存在');
     }
