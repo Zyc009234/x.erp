@@ -1,12 +1,12 @@
-﻿# 构建 x.erp 收款助手 APK：dist\xerp-payrelay-1.0.0.apk
+﻿# 构建 x.erp 收款助手 APK：dist\xerp-payrelay-<version>.apk
 # 只需要 JDK 17+、Android SDK（platforms;android-36、build-tools;36.1.0），不需要 Gradle
 $ErrorActionPreference = 'Stop'
 $Root  = Split-Path $PSScriptRoot -Parent
 $And   = $PSScriptRoot
 $B     = Join-Path $And 'build'
 $Dist  = Join-Path $Root 'dist'
-$Version = '1.0.3'
-$VersionCode = 10003
+$Version = '1.0.4'
+$VersionCode = 10004
 function Step($m) { Write-Host "==> $m" -ForegroundColor Cyan }
 function Run($exe) { & $exe @args; if ($LASTEXITCODE -ne 0) { throw "$exe 失败（$LASTEXITCODE）" } }
 

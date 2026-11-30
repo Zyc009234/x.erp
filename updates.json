@@ -1,45 +1,42 @@
 {
   "schema": 1,
-  "latest": "2.18.0",
-  "publishedAt": "2026-11-30T00:29:58+00:00",
+  "latest": "2.18.1",
+  "publishedAt": "2026-11-30T01:50:54+00:00",
   "notes": [
-    "新增淘宝 Excel/CSV 订单导入：店铺与 SKU 映射、预览校验、事务去重及关联销售单。",
-    "新增免费生产订单：复用商品 BOM，支持领料扣库存、完工入库、状态流转与整数分成本归集；保留模块开关和权限。",
-    "生产与淘宝订单共用库存、销售及备份恢复，增加移动加权/FIFO 的跨模块闭环集成测试。"
+    "修复 24 项代码审计问题（P1 12 项、P2 12 项），重点加固支付安全、权限与 XSS/注入防护。",
+    "修复 BOM/维修/退货重复冲库、维修绕过审批、小数库存尾差、采购成本越权及生产成本精度；修正退货利润与折旧月份。",
+    "关闭正式环境模拟支付，校验真实支付回调；收款通知改为待核验线索，增加事件签名、持久化幂等与防重放。",
+    "修复配送/库存单据越权、报销自审、嵌套成本泄露、批次退料和扫码重复提交；收款助手更新至 1.0.4，需与云端配套升级。"
   ],
   "packages": {
     "fnos": {
-      "version": "2.18.0",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.18.0/xerp-2.18.0.fpk",
-      "sha256": "14f54243a2f3942a4578c632271b33332d1c721ebfc9752eec92b452faad282d",
-      "size": 952577,
-      "file": "xerp-2.18.0.fpk",
-      "kind": "fpk"
+      "version": "2.18.1",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.18.1/xerp-2.18.1.fpk",
+      "file": "xerp-2.18.1.fpk",
+      "kind": "fpk",
+      "sha256": "7549baa3ddb82408eed2d03969ce2d2bede48655623ecfce98998351eee4e757",
+      "size": 954357
     },
     "windows": {
-      "version": "2.18.0",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.18.0/xerp-2.18.0-windows-x64-setup.exe",
-      "sha256": "39ed9e7c274075a5ad24e8f3e9631fcaa364210c0d89a4ba518eba5adccf6e2b",
-      "size": 23992521,
-      "file": "xerp-2.18.0-windows-x64-setup.exe",
+      "version": "2.18.1",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.18.1/xerp-2.18.1-windows-x64-setup.exe",
+      "file": "xerp-2.18.1-windows-x64-setup.exe",
       "kind": "exe"
     },
     "android": {
-      "version": "2.18.0",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.18.0/xerp-2.18.0-android.apk",
-      "sha256": "7bf264f22f40bd51c02b5d6950d97a3acbe2f58c1a70c97d962f3087fc2ce7b7",
-      "size": 279329,
-      "file": "xerp-2.18.0-android.apk",
+      "version": "2.18.1",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.18.1/xerp-2.18.1-android.apk",
+      "file": "xerp-2.18.1-android.apk",
       "kind": "apk",
-      "versionCode": 21800
+      "versionCode": 21801
     },
     "docker": {
-      "version": "2.18.0",
+      "version": "2.18.1",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:2.18.0",
+      "image": "ghcr.io/zyc009234/xerp:2.18.1",
       "offline": [
-        "https://github.com/Zyc009234/x.erp/releases/download/v2.18.0/xerp-2.18.0-docker-amd64.tar.gz",
-        "https://github.com/Zyc009234/x.erp/releases/download/v2.18.0/xerp-2.18.0-docker-arm64.tar.gz"
+        "https://github.com/Zyc009234/x.erp/releases/download/v2.18.1/xerp-2.18.1-docker-amd64.tar.gz",
+        "https://github.com/Zyc009234/x.erp/releases/download/v2.18.1/xerp-2.18.1-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }

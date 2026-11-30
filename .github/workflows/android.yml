@@ -60,6 +60,10 @@ jobs:
         shell: powershell
         run: .\android\build-android.ps1
 
+      - name: 打包并签名收款助手 APK
+        shell: powershell
+        run: .\payrelay\build-payrelay.ps1
+
       - name: 上传安装包到 GitHub Release
         if: env.TAG != ''
         shell: powershell
@@ -69,3 +73,8 @@ jobs:
           $apk = Get-ChildItem dist\xerp-*-android.apk | Select-Object -First 1
           if (-not $apk) { throw 'Android APK not found' }
           gh release upload "$env:TAG" $apk.FullName --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Android APK upload failed' }
+          $relay = Get-ChildItem dist\xerp-payrelay-*.apk | Select-Object -First 1
+          if (-not $relay) { throw 'Payrelay APK not found' }
+          gh release upload "$env:TAG" $relay.FullName --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Payrelay APK upload failed' }
