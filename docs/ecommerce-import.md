@@ -1,13 +1,13 @@
-# 淘宝订单文件导入 MVP
+# 电商订单文件导入（淘宝 / 京东 / 拼多多 / 抖音小店）
 
-适用：已付款、未发货、无售后的完整订单。入口为「销售管理 → 销售订单 → 淘宝订单导入」。
-不含 API 拉单、消息推送、售后自动处理或其他平台。首版不支持批次/序列号商品，也不迁移历史已发货订单。
+适用：已付款、未发货、无售后的完整订单。入口为「销售管理 → 销售订单 → 电商订单导入」，先选平台，再选该平台店铺。
+本阶段只有文件导入，不含 API 授权/拉单、消息推送、发货回传、售后自动处理或结算对账。首版不支持批次/序列号商品，也不迁移历史已发货订单。
 
 ## 商家操作
 
 1. 启用销售管理；在客户档案建立电商客户，在商品档案建立每个可独立出库的规格。
-2. 在导入窗口建立淘宝店铺，填真实且固定的店铺 ID，选择客户与默认仓库。
-3. 下载统一模板；或选择字段完整的淘宝订单**明细**导出文件。支持 xlsx、xls、UTF-8/GBK CSV，读取首张工作表，每次最多 5000 行。
+2. 在导入窗口选择平台并建立店铺，填真实且固定的店铺 ID，选择客户与默认仓库。
+3. 下载该平台统一模板。淘宝还可选择字段完整的淘宝订单**明细**导出文件；三个新平台须先将原始导出整理成统一模板。支持 xlsx、xls、UTF-8/GBK CSV，读取首张工作表，每次最多 5000 行。
 4. 上传文件，点「校验并预览」。查看可导入、已存在、待匹配、冲突及缺货预警。
 5. 待匹配商品点「匹配」，选择 ERP 商品及销售单位，保存后重新预览。编码完全等于 ERP 商品编码且无歧义时可自动匹配；不按名称模糊匹配。
 6. 所有订单校验通过后确认生成销售单；已存在订单跳过。任何一个订单待匹配或冲突都不生成整批销售单。
@@ -48,19 +48,38 @@
 | 接口 | 请求 / 返回 |
 | --- | --- |
 | GET `/api/ecommerce/shops` | 可访问店铺列表 |
-| POST `/api/ecommerce/shops` | `{platform:'taobao',externalShopId,name,customerId,warehouseId}`；传 `id` 可更新配置，外部身份不可修改 |
+| POST `/api/ecommerce/shops` | `{platform,externalShopId,name,customerId,warehouseId}`；platform 为 `taobao/jd/pdd/douyin`，省略时兼容原淘宝请求；传 `id` 可更新配置，外部身份不可修改 |
 | GET `/api/ecommerce/sku-mappings?shopId=...` | 店铺商品映射 |
 | PUT `/api/ecommerce/sku-mappings` | `{shopId,externalSkuId?,merchantSku?,productId,unit?}`；同店铺外部映射键更新并增加版本 |
-| POST `/api/ecommerce/imports/preview` | `{shopId,fileName,rows}`；rows 可使用统一中文、淘宝别名或 camelCase 字段，返回批次 ID、订单状态、错误及映射结果 |
+| POST `/api/ecommerce/imports/preview` | `{shopId,platform?,fileName,rows}`；平台以店铺为准，显式传 platform 时必须一致。rows 接受统一中文或 camelCase；淘宝额外保留原别名。返回批次 ID、平台、模板版本、四态、错误及映射结果 |
 | GET `/api/ecommerce/imports/:id` | 批次预览与确认结果；仅创建者或管理员可访问 |
 | POST `/api/ecommerce/imports/:id/commit` | 无须再次传订单；事务内重新校验服务端保存的原始行，重复确认返回已保存结果 |
 | GET `/api/ecommerce/orders?shopId=...&page=1` | 已导入订单与销售关联，每页 100 条 |
 
 规范字段：`orderId,lineId,externalSkuId,merchantSku,title,spec,qty,unit,price,lineDiscount,discount,shippingFee,paidAmount,status,paidAt,afterSale,receiverName,receiverPhone,province,city,district,address,buyerRemark,sellerRemark,sourceUpdatedAt`。
+规范平台值为 `taobao/jd/pdd/douyin`，模板版本为 `taobao-v1/jd-v1/pdd-v1/douyin-v1`。
+新平台统一状态仅接受「待发货」，售后为空或「无售后」；卖家中心原始状态值待样表核验，不猜数字码或平台英文枚举。淘宝已有状态及售后别名保持不变。
+
 响应状态为 `ready/existing/unmatched/conflict`。缺货是预警，不阻止接单；真实出库继续执行原有库存检查。
+
+## 平台适配与原始导出缺口
+
+三个新平台只新增数据适配配置，共用原有分组、分金额校验、四态、SKU 映射、整批事务、saveOrder()、checkoutId 和出库流程。没有复制销售/库存管线，也没有引入 API SDK。
+
+| 平台 | 可用文件 | 卖家中心原始列名与状态转换 |
+| --- | --- | --- |
+| 淘宝 | 原统一模板及已有明细别名 | 保留原转换，见上文 |
+| 京东 | 京东订单导入模板.xlsx / CSV | 未提供真实样表，未新增原始导出别名 |
+| 拼多多 | 拼多多订单导入模板.xlsx / CSV | 未提供真实样表，未新增原始导出别名 |
+| 抖音小店 | 抖音小店订单导入模板.xlsx / CSV | 未提供真实样表，未新增原始导出别名 |
+
+逐字段缺口与商家转换规则见[多平台商家教程](multi-platform-order-import-guide.md)。新平台不套用淘宝别名；缺失必填字段或未知状态进入冲突，不能确认。切换平台清空当前文件和预览，店铺、映射和历史按所选平台隔离；旧平台的慢请求不会覆盖当前页面。
+
+拼多多本次不接 API。此前官方详情页无法读取，准入、是否涉及方舟数据链路及可用接口以商家控制台为准，本功能不承诺直接拉单。
 
 ## 数据、幂等及备份
 
+- 启动时用事务重建旧库仅限淘宝的两处平台 CHECK；保留五表、唯一约束、订单索引、来源摘要和未确认批次，不重放销售或库存。淘宝模板版本、来源哈希和 checkoutId 保持兼容。
 - 五张真实 SQLite 表：ec_shops、ec_sku_mappings、ec_import_batches、ec_orders、ec_sales_links。
 - 店铺身份唯一：平台＋外部店铺 ID；订单身份唯一：平台＋外部店铺 ID＋外部订单号。
 - 映射唯一：店铺＋外部 SKU 键（`sku:...` 或 `code:...`）；销售关联按订单＋拆分键唯一，MVP 固定 `main`，销售单 ID 也唯一。
@@ -77,16 +96,12 @@
 ```sh
 node --check src/server.js
 node --test tests/ecommerce.test.mjs
+node --test tests/ecommerce.test.mjs tests/ecommerce-platforms.test.mjs
+node --test --test-concurrency=1 tests/*.test.mjs
 node --test tests/api.test.mjs tests/stockflow.test.mjs tests/decimal.test.mjs tests/printtpl.test.mjs tests/fulfill-warehouse.test.mjs tests/portal.test.mjs
 ```
 
 新测试使用临时数据库和真实 HTTP，覆盖唯一约束、权限、预览不出库、多明细金额、映射换算、重复确认、跨店同号、差异冲突、整批回滚、出库审核、运费收款及五表备份恢复。
 浏览器自测使用模板：建立两件商品 A1001/A1002，导入两条示例明细，应只生成一张 123 元待发货销售单；重复上传显示已存在；库存保持不变。
 
-本次在 Node.js 24.22.3 / macOS 验证：新增电商测试 14 项通过，相关库存、单位、打印与多账套回归 25 项通过。
-加上完整 api.test.mjs 共 119 项，117 项通过。以下 2 项在未修改的 b7a04a3 基线同样失败，本次未改动其业务逻辑或断言：
-
-- 「采购入库统一生成入库单」测试期望入库后能改整单优惠，但现有服务端拒绝此修改。
-- 「在线更新」测试固定断言平台为 win32，macOS 实际返回 darwin。
-
-本地浏览器经 portal 网关验证了真实 xlsx 上传、123 元预览/开单、CSV 重复订单识别，以及 SKU 映射保存后重新预览。验证数据均在独立临时账套中。
+本阶段验证结果与全仓基线失败的逐项对比见[验证报告](multi-platform-import-validation.md)。

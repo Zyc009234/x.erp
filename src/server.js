@@ -68,7 +68,7 @@ db.exec(`
     unit REAL NOT NULL DEFAULT 0, ref TEXT, created_at TEXT);
   CREATE INDEX IF NOT EXISTS idx_cost_layers_pw ON cost_layers (product_id, wh, date);
   CREATE TABLE IF NOT EXISTS ec_shops (
-    id TEXT PRIMARY KEY, platform TEXT NOT NULL CHECK(platform = 'taobao'), external_shop_id TEXT NOT NULL,
+    id TEXT PRIMARY KEY, platform TEXT NOT NULL CHECK(platform IN ('taobao','jd','pdd','douyin')), external_shop_id TEXT NOT NULL,
     name TEXT NOT NULL, customer_id TEXT NOT NULL, warehouse_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
     version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
     UNIQUE(platform, external_shop_id));
@@ -82,7 +82,7 @@ db.exec(`
     template_version TEXT NOT NULL, status TEXT NOT NULL, source_rows TEXT NOT NULL, preview TEXT NOT NULL,
     result TEXT, created_at TEXT NOT NULL, committed_at TEXT);
   CREATE TABLE IF NOT EXISTS ec_orders (
-    id TEXT PRIMARY KEY, shop_id TEXT NOT NULL, platform TEXT NOT NULL CHECK(platform = 'taobao'),
+    id TEXT PRIMARY KEY, shop_id TEXT NOT NULL, platform TEXT NOT NULL CHECK(platform IN ('taobao','jd','pdd','douyin')),
     external_shop_id TEXT NOT NULL, external_order_id TEXT NOT NULL, source_updated_at TEXT NOT NULL,
     source_hash TEXT NOT NULL, raw_data TEXT NOT NULL, normalized_data TEXT NOT NULL, status TEXT NOT NULL,
     created_at TEXT NOT NULL, UNIQUE(platform, external_shop_id, external_order_id));
@@ -92,6 +92,25 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_ec_orders_shop ON ec_orders(shop_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_ec_batches_shop ON ec_import_batches(shop_id, created_at);
 `);
+// 旧淘宝库的 CHECK 不能通过 ALTER COLUMN 放宽；原子重建这两张表，其余三表及来源身份保持不变。
+// 不重算来源摘要、不重放销售或库存，启动失败则整个迁移回滚，下次启动可重试。
+{
+  const legacyCheck = /CHECK\s*\(\s*platform\s*=\s*'taobao'\s*\)/i;
+  const legacy = ['ec_shops', 'ec_orders'].map(name => ({ name, sql: db.prepare('SELECT sql FROM sqlite_master WHERE type=? AND name=?').get('table', name).sql }))
+    .filter(t => legacyCheck.test(t.sql));
+  if (legacy.length) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const { name, sql } of legacy) {
+        db.exec(`ALTER TABLE ${name} RENAME TO ${name}_taobao_v1`);
+        db.exec(sql.replace(legacyCheck, "CHECK(platform IN ('taobao','jd','pdd','douyin'))"));
+        db.exec(`INSERT INTO ${name} SELECT * FROM ${name}_taobao_v1 ORDER BY rowid; DROP TABLE ${name}_taobao_v1`);
+      }
+      db.exec('CREATE INDEX IF NOT EXISTS idx_ec_orders_shop ON ec_orders(shop_id, created_at)');
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+  }
+}
 try { db.exec('ALTER TABLE users ADD COLUMN perms TEXT'); } catch (e) {}  // 细化权限（JSON 数组），NULL 表示旧账号：拥有全部业务权限
 const S = {
   list: db.prepare('SELECT data FROM docs WHERE col = ? ORDER BY rowid DESC'),
@@ -3427,7 +3446,7 @@ function importProducts(ctx) {
   });
 }
 
-/* ================= 淘宝文件导入：原始身份与销售单分开保存，导入不执行库存操作 ================= */
+/* ================= 电商文件导入：共用预览/销售/库存管线，平台仅适配来源数据 ================= */
 const EC_TABLES = {
   ec_shops: 'id platform external_shop_id name customer_id warehouse_id enabled version created_at updated_at',
   ec_sku_mappings: 'id shop_id external_sku_key external_sku_id merchant_sku product_id unit rate version created_at updated_at',
@@ -3503,7 +3522,7 @@ function ecShops(ctx) {
 function ecSaveShop(ctx) {
   const b = ctx.body, old = b.id ? ecShop(ctx, b.id, false) : null;
   const platform = ecText(b.platform ?? old?.platform ?? 'taobao', '平台', 20, true);
-  if (platform !== 'taobao') fail('文件导入 MVP 仅支持淘宝');
+  ecAdapter(platform);
   const externalId = ecText(b.externalShopId ?? old?.external_shop_id, '外部店铺 ID', 128, true);
   if (old && (old.platform !== platform || old.external_shop_id !== externalId)) fail('店铺外部身份不能修改');
   const name = ecText(b.name ?? old?.name, '店铺名称', 100, true);
@@ -3557,12 +3576,29 @@ const EC_COLUMNS = {
   buyerRemark: ['买家备注', '买家留言'], sellerRemark: ['商家备注', '卖家备注', '卖家订单备注'], sourceUpdatedAt: ['源更新时间', '订单更新时间'],
 };
 const ecHeader = s => String(s).replace(/[\s*＊()（）]/g, '').toLowerCase();
-const EC_ALIASES = new Map(Object.entries(EC_COLUMNS).flatMap(([k, aliases]) => [k, ...aliases].map(a => [ecHeader(a), k])));
-function ecRow(raw) {
+// 新平台尚无经过核实的卖家中心真实明细样表，只接受统一模板及规范字段，不套用淘宝别名或猜导出列。
+const EC_UNIFIED_COLUMNS = Object.fromEntries(Object.entries(EC_COLUMNS).map(([k, names]) => [k, [names[0]]]));
+const EC_UNIFIED_REQUIRED = ['status', 'paidAt', 'paidAmount', 'receiverName', 'receiverPhone', 'address'];
+const EC_ADAPTERS = {
+  taobao: { name: '淘宝', columns: EC_COLUMNS, required: [],
+    statuses: ['待发货', '已付款待发货', '等待卖家发货', '买家已付款，等待卖家发货', '买家已付款,等待卖家发货', 'WAIT_SELLER_SEND_GOODS'],
+    afterSale: ['无', '无售后', '无退款', '未申请退款', '没有申请退款', 'NO_REFUND'] },
+  jd: { name: '京东', columns: EC_UNIFIED_COLUMNS, required: EC_UNIFIED_REQUIRED, statuses: ['待发货'], afterSale: ['无售后'] },
+  pdd: { name: '拼多多', columns: EC_UNIFIED_COLUMNS, required: EC_UNIFIED_REQUIRED, statuses: ['待发货'], afterSale: ['无售后'] },
+  douyin: { name: '抖音小店', columns: EC_UNIFIED_COLUMNS, required: EC_UNIFIED_REQUIRED, statuses: ['待发货'], afterSale: ['无售后'] },
+};
+for (const adapter of Object.values(EC_ADAPTERS)) {
+  adapter.aliases = new Map(Object.entries(adapter.columns).flatMap(([k, aliases]) => [k, ...aliases].map(a => [ecHeader(a), k])));
+}
+function ecAdapter(platform) {
+  if (!Object.hasOwn(EC_ADAPTERS, platform)) fail('不支持的电商平台');
+  return EC_ADAPTERS[platform];
+}
+function ecRow(raw, platform = 'taobao') {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('数据行格式不正确');
-  const out = {};
+  const out = {}, aliases = ecAdapter(platform).aliases;
   for (const [name, value] of Object.entries(raw)) {
-    const k = EC_ALIASES.get(ecHeader(name));
+    const k = aliases.get(ecHeader(name));
     if (!k || value == null || value === '') continue;
     // SheetJS 的金额单元格是 number；只有身份字段需要拒绝不安全整数，正常的小数金额交给 ecMoney 校验。
     const monetary = ['price', 'lineDiscount', 'discount', 'shippingFee', 'paidAmount'].includes(k);
@@ -3582,6 +3618,7 @@ function ecPaidDate(s) {
 }
 function ecBuildPreview(ctx, shop, rows) {
   if (!Array.isArray(rows) || !rows.length || rows.length > 5000) fail('一次需导入 1 到 5000 行');
+  const adapter = ecAdapter(shop.platform);
   pickWh(shop.warehouse_id);
   const groups = new Map(), products = list('products');
   const productsById = new Map(products.map(p => [p.id, p])), productsBySku = new Map();
@@ -3592,7 +3629,7 @@ function ecBuildPreview(ctx, shop, rows) {
   rows.forEach((raw, idx) => {
     const rowNo = Number.isInteger(raw?._row) ? raw._row : idx + 2;
     let r, id;
-    try { r = ecRow(raw); id = ecText(r.orderId, '外部订单号', 128, true); }
+    try { r = ecRow(raw, shop.platform); id = ecText(r.orderId, '外部订单号', 128, true); }
     catch (e) { groups.set(Symbol('invalid'), { orderId: '', headers: {}, lines: new Map(), errors: [`第 ${rowNo} 行：${e.message}`], rowNos: [rowNo] }); return; }
     const g = groups.get(id) || { orderId: id, headers: {}, lines: new Map(), errors: [], rowNos: [] };
     groups.set(id, g); g.rowNos.push(rowNo);
@@ -3621,8 +3658,9 @@ function ecBuildPreview(ctx, shop, rows) {
     const h = g.headers, errors = [...g.errors], warnings = [], sourceLines = [...g.lines.values()].sort((a, b) => a.lineId.localeCompare(b.lineId));
     let normalized, sourceHash = '', resolved = [], totalCents = 0;
     try {
-      if (!['待发货', '已付款待发货', '等待卖家发货', '买家已付款，等待卖家发货', '买家已付款,等待卖家发货', 'WAIT_SELLER_SEND_GOODS'].includes(h.status)) fail('首版只导入已付款、未发货订单，请核对订单状态');
-      if (h.afterSale && !['无', '无售后', '无退款', '未申请退款', '没有申请退款', 'NO_REFUND'].includes(h.afterSale)) fail('首版不处理售后/退款中的订单');
+      for (const k of adapter.required) if (h[k] == null || h[k] === '') fail('统一模板必填字段缺失：' + adapter.columns[k][0]);
+      if (!adapter.statuses.includes(h.status)) fail('首版只导入已付款、未发货订单，请核对订单状态' + (shop.platform === 'taobao' ? '' : '；请整理为统一模板，订单状态填「待发货」'));
+      if (h.afterSale && !adapter.afterSale.includes(h.afterSale)) fail('首版不处理售后/退款中的订单');
       const date = ecPaidDate(h.paidAt || '');
       const receiver = ecReceiver({ name: h.receiverName, phone: h.receiverPhone, province: h.province, city: h.city, district: h.district, address: h.address });
       if (!receiver.name || !receiver.phone || !receiver.address) fail('收货人、手机号、收货地址不能为空');
@@ -3677,13 +3715,14 @@ function ecBuildPreview(ctx, shop, rows) {
     orders.push({ orderId: g.orderId, status, rowNos: g.rowNos, errors, warnings, lines: resolved, totalCents, sourceHash, resolutionHash, normalized, saleId, saleNo });
   }
   const counts = Object.fromEntries(['ready', 'existing', 'unmatched', 'conflict'].map(s => [s, orders.filter(o => o.status === s).length]));
-  return { shopId: shop.id, templateVersion: 'taobao-v1', orders, counts, canCommit: !counts.unmatched && !counts.conflict };
+  return { shopId: shop.id, platform: shop.platform, templateVersion: shop.platform + '-v1', orders, counts, canCommit: !counts.unmatched && !counts.conflict };
 }
 function ecPreview(ctx) {
   const shop = ecShop(ctx, ctx.body.shopId), rows = ctx.body.rows;
+  if (ctx.body.platform != null && ctx.body.platform !== shop.platform) fail('所选平台与店铺不一致，请重新选择文件并预览');
   const preview = ecBuildPreview(ctx, shop, rows), id = uid(), now = new Date().toISOString();
   db.prepare(`INSERT INTO ec_import_batches (id,shop_id,creator_id,file_name,file_hash,template_version,status,source_rows,preview,created_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?)`).run(id, shop.id, ctx.user.id, ecText(ctx.body.fileName, '文件名', 200), ecHash(rows), 'taobao-v1', 'preview', JSON.stringify(rows), JSON.stringify(preview), now);
+    VALUES (?,?,?,?,?,?,?,?,?,?)`).run(id, shop.id, ctx.user.id, ecText(ctx.body.fileName, '文件名', 200), ecHash(rows), preview.templateVersion, 'preview', JSON.stringify(rows), JSON.stringify(preview), now);
   audit(ctx, '预览电商订单', `${shop.name} ${rows.length} 行`);
   return { id, status: 'preview', ...preview };
 }
@@ -3711,14 +3750,14 @@ function ecCommit(ctx) {
     }
     let created = 0, skipped = 0;
     const rawGroups = new Map();
-    for (const raw of rows) { const id = ecRow(raw).orderId, group = rawGroups.get(id) || []; group.push(raw); rawGroups.set(id, group); }
+    for (const raw of rows) { const id = ecRow(raw, shop.platform).orderId, group = rawGroups.get(id) || []; group.push(raw); rawGroups.set(id, group); }
     const resultOrders = [];
     for (const o of current.orders) {
       if (o.status === 'existing') { skipped++; resultOrders.push({ orderId: o.orderId, saleId: o.saleId, saleNo: o.saleNo, existing: true }); continue; }
       const n = o.normalized;
       const sale = saveOrder({ ...ctx, body: { partyId: shop.customer_id, date: n.date, address: n.fullAddress, receiver: n.receiver,
         shippingFee: n.shippingFeeCents / 100, discount: n.discountCents / 100, checkoutId: ecCheckout(shop, o.orderId),
-        remark: ['淘宝 ' + shop.name + ' / ' + o.orderId, n.buyerRemark && '买家：' + n.buyerRemark, n.sellerRemark && '商家：' + n.sellerRemark].filter(Boolean).join('\n'),
+        remark: [ecAdapter(shop.platform).name + ' ' + shop.name + ' / ' + o.orderId, n.buyerRemark && '买家：' + n.buyerRemark, n.sellerRemark && '商家：' + n.sellerRemark].filter(Boolean).join('\n'),
         items: o.lines.map(l => ({ productId: l.productId, qty: l.qty, unit: l.mappedUnit, price: l.priceCents / 100, lineDiscount: l.lineDiscountCents / 100 })) } }, 'sales', null, true);
       const fullSale = get('sales', sale.id);
       if (Math.round(orderTotal(fullSale) * 100) !== n.totalCents) fail('销售单金额与导入金额不一致，整批已回滚');

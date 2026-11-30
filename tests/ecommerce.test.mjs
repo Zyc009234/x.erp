@@ -65,7 +65,7 @@ test('真实建表、店铺唯一约束和接口权限', async () => {
   for (const name of ['ec_shops', 'ec_sku_mappings', 'ec_import_batches', 'ec_orders', 'ec_sales_links']) assert.ok(sql.prepare('SELECT 1 FROM sqlite_master WHERE type=? AND name=?').get('table', name));
   assert.equal((await ok('GET', '/api/ecommerce/shops')).length, 1);
   await bad('POST', '/api/ecommerce/shops', { externalShopId: 'TAOBAO-001', name: '重复店', customerId: customer.id }, 409);
-  await bad('POST', '/api/ecommerce/shops', { platform: 'jd', externalShopId: '1', name: '京东', customerId: customer.id });
+  await bad('POST', '/api/ecommerce/shops', { platform: 'unsupported', externalShopId: '1', name: '未知平台', customerId: customer.id });
   await bad('GET', '/api/ecommerce/shops', undefined, 401, null);
   await ok('POST', '/api/users', { username: 'ec_warehouse', name: '仓管', roleId: 'r_wh', password: 'test123456' });
   const clerk = (await ok('POST', '/api/login', { username: 'ec_warehouse', password: 'test123456' }, null)).token;
