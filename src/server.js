@@ -152,7 +152,7 @@ const TRANSFER = { col: 'transferDocs', prefix: 'DB', title: '调拨单' };
 const DEFAULT_WH = 'w1';
 
 /* ================= 模块 / 权限 ================= */
-const MODULES = { inventory: '库存管理', products: '商品管理', bom: '生产 / BOM', production: '生产制造（付费）', dashboard: '工作台', sales: '销售管理', purchase: '采购管理', parties: '客户 / 供应商', finance: '财务管理', hr: '人事管理', reports: '统计报表', medical: '医疗器械（GSP）', shipping: '物流运费', agri: '农业 / 粮食收购' };
+const MODULES = { inventory: '库存管理', products: '商品管理', bom: '生产 / BOM', production: '生产制造', dashboard: '工作台', sales: '销售管理', purchase: '采购管理', parties: '客户 / 供应商', finance: '财务管理', hr: '人事管理', reports: '统计报表', medical: '医疗器械（GSP）', shipping: '物流运费', agri: '农业 / 粮食收购' };
 const DEMO = process.env.XERP_DEMO === '1';  // 在线演示，见 HTTP 服务部分的 DEMO_BLOCK
 // 默认只开库存和商品；在线演示默认全开，方便别人看全部功能
 const DEFAULT_MODULES = DEMO ? Object.keys(MODULES) : ['inventory', 'products'];
@@ -2094,7 +2094,6 @@ function productionSum(...values) {
   return Number(n);
 }
 function productionGate(ctx, ...perms) {
-  if (!hasFeature('production')) fail('生产制造功能尚未激活，请在系统设置 → 功能激活中输入激活码', 403);
   for (const perm of ['production.view', ...perms]) if (!ctx.perms.has(perm)) fail('没有权限：' + (PERM_LABEL[perm] || perm), 403);
 }
 const productionOwn = (ctx, o) => o.creatorId === ctx.user.id || ctx.perms.has('production.others');
@@ -3600,7 +3599,7 @@ function visibleData(ctx) {
     repairOrders: any('sales', 'inv.out', 'finance'),
     fieldPlots: P.has('agri'),
     farmLogs: P.has('agri'),
-    productionOrders: P.has('production.view') && hasFeature('production')
+    productionOrders: P.has('production.view')
   };
   const byDate = (a, b) => ((b.date || '') + (b.time || '')).localeCompare((a.date || '') + (a.time || ''));
   const data = {};

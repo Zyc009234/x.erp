@@ -1,5 +1,5 @@
 // Real HTTP/SQLite integration: node --test tests/production.test.mjs (Node 22+).
-// Only a temporary server copy receives a test public key; production has no bypass.
+// Launch the repository server directly; production needs no activation or test signing keys.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -7,7 +7,6 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import http from 'node:http';
 import net from 'node:net';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
@@ -15,14 +14,11 @@ import { DatabaseSync } from 'node:sqlite';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-production-'));
-const DATA = path.join(TMP, 'data'), SERVER = path.join(TMP, 'server.js');
-const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+const DATA = path.join(TMP, 'data'), SERVER = path.join(ROOT, 'src/server.js');
 const modules = ['inventory', 'products', 'bom', 'production', 'sales', 'purchase', 'finance'];
-let child, redeem, port, base, admin, logs = '', db, mainOrder, mainBody;
-const consumedCodes = new Set();
+let child, port, base, admin, logs = '', db, mainOrder, mainBody;
 const key = () => crypto.randomUUID();
 const date = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-const sign = payload => ({ payload: JSON.stringify(payload), sig: crypto.sign(null, Buffer.from(JSON.stringify(payload)), privateKey).toString('base64') });
 async function request(token, method, url, body) {
   const res = await fetch(base + url, { method, headers: {'Content-Type':'application/json', ...(token ? {Authorization:'Bearer ' + token} : {})}, body:body === undefined ? undefined : JSON.stringify(body) });
   return {status:res.status, body:await res.json()};
@@ -41,7 +37,7 @@ const data = async (token = admin) => (await ok('GET', '/api/data', undefined, t
 const snapshot = () => ({docs:db.prepare('SELECT * FROM docs ORDER BY col,id').all(), layers:db.prepare('SELECT * FROM cost_layers ORDER BY id').all(), audit:db.prepare('SELECT * FROM audit ORDER BY id').all(), counters:db.prepare("SELECT value FROM meta WHERE key='counters'").get()});
 async function start() {
   child = spawn(process.execPath, [SERVER, '--data', DATA, '--port', String(port), '--host', '127.0.0.1'], {
-    stdio:['ignore','pipe','pipe'], env:{...process.env, XERP_STATS_URL:'', XERP_FEEDBACK_URL:'', XERP_CLOUD_URL:'', XERP_REDEEM_URL:`http://127.0.0.1:${redeem.address().port}/redeem`, XERP_DEMO:'0'}
+    stdio:['ignore','pipe','pipe'], env:{...process.env, XERP_STATS_URL:'', XERP_FEEDBACK_URL:'', XERP_CLOUD_URL:'', XERP_REDEEM_URL:'', XERP_DEMO:'0'}
   });
   child.stdout.on('data', d => { logs += d; }); child.stderr.on('data', d => { logs += d; });
   for (let i = 0; i < 100; i++) {
@@ -71,22 +67,6 @@ async function user(perms) {
 }
 const full = ['production.view','production.create','production.issue','production.complete','bom','prod.view','inv.view','inv.out','inv.in','inv.cost'];
 before(async () => {
-  let source = fs.readFileSync(path.join(ROOT, 'src/server.js'), 'utf8');
-  const patched = source.replace(/^const FEATURE_PUBKEY = .*;$/m, `const FEATURE_PUBKEY = ${JSON.stringify(publicKey.export({type:'spki',format:'pem'}))};`);
-  assert.notEqual(source, patched);
-  fs.writeFileSync(SERVER, patched);
-  fs.copyFileSync(path.join(ROOT, 'src/index.html'), path.join(TMP, 'index.html'));
-  redeem = http.createServer(async (req, res) => {
-    let raw = ''; for await (const c of req) raw += c;
-    const {code, installId} = JSON.parse(raw);
-    res.setHeader('Content-Type', 'application/json');
-    if (consumedCodes.has(code)) { res.writeHead(409); res.end(JSON.stringify({error:'激活码已使用'})); return; }
-    const cert = sign({installId, feature:'production', issuedAt:new Date().toISOString()});
-    if (code === 'XP-BADD-BADD-BADD') cert.sig = Buffer.alloc(64).toString('base64');
-    else consumedCodes.add(code);
-    res.end(JSON.stringify({ok:true, feature:'production', ...cert}));
-  });
-  await new Promise(r => redeem.listen(0, '127.0.0.1', r));
   const probe = net.createServer(); await new Promise(r => probe.listen(0, '127.0.0.1', r)); port = probe.address().port; await new Promise(r => probe.close(r));
   base = `http://127.0.0.1:${port}`;
   await start();
@@ -94,22 +74,29 @@ before(async () => {
   await ok('PUT', '/api/settings', {modules});
   db = new DatabaseSync(path.join(DATA, 'erp.db'));
 });
-after(async () => { await stop(); db?.close(); if (redeem) await new Promise(r => redeem.close(r)); fs.rmSync(TMP, {recursive:true, force:true}); });
+after(async () => { await stop(); db?.close(); fs.rmSync(TMP, {recursive:true, force:true}); });
 
-test('付费激活：未登录 401、未激活 403；既有 BOM 仍能使用', async () => {
+test('无激活直接可用：未登录仍为 401，启用模块即可查看生产订单', async () => {
   await rejected(401, 'GET', '/api/production-orders', undefined, null);
-  await rejected(403, 'GET', '/api/production-orders');
-  await rejected(403, 'POST', '/api/production-orders', {idempotencyKey:key()});
+  const response = await ok('GET', '/api/data');
+  assert.ok(!response.settings.features.includes('production'));
+  assert.equal(response.meta.modules.production, '生产制造');
+  assert.equal(db.prepare("SELECT value FROM meta WHERE key='features'").get(), undefined);
+  assert.deepEqual(await ok('GET', '/api/production-orders'), []);
   await setup();
   assert.deepEqual((await data()).productionOrders, []);
 });
 
-test('沿用激活接口：伪造签名拒绝；一次码成功、重复兑换拒绝', async () => {
-  await rejected(400, 'POST', '/api/settings/redeem', {code:'XP-BADD-BADD-BADD'});
-  const r = await ok('POST', '/api/settings/redeem', {code:'XP-AAAA-BBBB-CCCC'});
-  assert.ok(r.features.includes('production'));
-  assert.equal(r.featureDetails.production.permanent, true);
-  await rejected(409, 'POST', '/api/settings/redeem', {code:'XP-AAAA-BBBB-CCCC'});
+test('普通用户无需激活：有正常权限可建单、领料、完工并看到下发订单', async () => {
+  const token = await user(full), {finished} = await setup();
+  let o = await create(finished.id, 1, {}, token);
+  assert.equal(o.status, '待领料');
+  assert.equal((await ok('GET', `/api/production-orders/${o.id}`, undefined, token)).id, o.id);
+  assert.ok((await data(token)).productionOrders.some(x => x.id === o.id));
+  o = await issue(o, {}, token); assert.equal(o.status, '生产中');
+  o = await complete(o, {}, token); assert.equal(o.status, '已完成');
+  assert.ok(!(await ok('GET', '/api/data', undefined, token)).settings.features.includes('production'));
+  assert.equal(db.prepare("SELECT value FROM meta WHERE key='features'").get(), undefined);
 });
 
 test('建单：现有 BOM 快照、项目引用；不变动库存', async () => {
@@ -354,28 +341,29 @@ test('备份/恢复包含订单与幂等记录，恢复后重试不会重复创�
   const before = snapshot(); assert.equal((await ok('POST', '/api/production-orders', mainBody)).id, mainOrder.id); assert.deepEqual(snapshot(), before);
 });
 
-test('服务重启后离线激活、订单、幂等仍有效', async () => {
+test('服务重启后无需激活，订单、幂等仍有效', async () => {
   await stop(); await start();
-  assert.ok((await ok('GET', '/api/data')).settings.features.includes('production'));
+  assert.ok(!(await ok('GET', '/api/data')).settings.features.includes('production'));
   const before = snapshot(); assert.equal((await ok('POST', '/api/production-orders', mainBody)).id, mainOrder.id); assert.deepEqual(snapshot(), before);
 });
 
-test('凭证运行时验证：换机器、错误功能、过期、伪造签名均拒绝', async () => {
-  const getMeta = key => JSON.parse(db.prepare('SELECT value FROM meta WHERE key=?').get(key).value);
-  const features = getMeta('features'), installId = getMeta('installId');
-  try {
-    for (const cert of [sign({installId:'0'.repeat(32), feature:'production'}), sign({installId, feature:'preprint'}), sign({installId, feature:'production', expiresAt:'2000-01-01T00:00:00Z'}), {...features.production,sig:Buffer.alloc(64).toString('base64')}]) {
-      db.prepare('UPDATE meta SET value=? WHERE key=?').run(JSON.stringify({...features,production:cert}), 'features');
-      await rejected(403, 'GET', '/api/production-orders');
-      await rejected(403, 'POST', '/api/production-orders', mainBody);
-      assert.deepEqual((await data()).productionOrders, []);
-    }
-  } finally { db.prepare('UPDATE meta SET value=? WHERE key=?').run(JSON.stringify(features), 'features'); }
-});
-
-test('前端脚本可解析，真实服务提供生产订单和激活入口', async () => {
+test('前端脚本可解析，生产列表和 BOM 建单入口无需激活', async () => {
   const html = await (await fetch(base)).text();
   for (const m of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)) new vm.Script(m[1]);
-  assert.match(html, /function pageProduction\(/); assert.match(html, /function productionNew\(/); assert.match(html, /production: '生产制造'/);
+  assert.match(html, /function pageProduction\(/); assert.match(html, /function productionNew\(/); assert.doesNotMatch(html, /hasFeat\(['"]production['"]\)|生产制造是付费模块|请联系管理员激活生产制造功能/);
+  const view = {innerHTML:''}; let list, form;
+  const context = vm.createContext({
+    db:{productionOrders:[], products:[{id:'finished', sku:'F1', name:'成品', unit:'个', bom:[{name:'原料', qty:1}]}], projects:[], settings:{features:[]}},
+    META:{defaultWh:'w1'}, $:() => view, can:() => true, canCost:() => false,
+    hasFeat:() => { throw new Error('生产入口不应查询激活状态'); },
+    go:() => { throw new Error('生产建单不应跳转激活页面'); },
+    pageHead:() => '', kpi:() => '', toolbar:() => '', mountList:(name, cfg) => { list = {name, cfg}; },
+    uid:key, today:date, whs:() => [{id:'w1', name:'主仓库'}], formModal:cfg => { form = cfg; }
+  });
+  vm.runInContext(html.slice(html.indexOf('function pageProduction()'), html.indexOf('function productionView(')), context);
+  context.pageProduction();
+  assert.equal(list.name, 'production'); assert.match(view.innerHTML, /list-production/);
+  context.productionNew('finished');
+  assert.equal(form.data.productId, 'finished'); assert.equal(form.title, '从商品 BOM 创建生产订单');
   assert.doesNotMatch(logs, /服务器内部错误|\s错误\s/);
 });

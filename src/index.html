@@ -1762,10 +1762,6 @@ async function bomTpl(p) {
 
 /* ================= 页面：生产订单 ================= */
 function pageProduction() {
-  if (!hasFeat('production')) {
-    $('#view').innerHTML = pageHead('生产订单', '生产制造是付费模块') + `<div class="card"><div class="card-body"><p>激活后可从现有商品 BOM 创建生产订单，分开领料和完工入库，并归集生产成本。</p><p class="sub-t">激活码一次有效并绑定本机，沿用系统已有的功能激活机制。</p>${isAdmin() ? '<button class="btn primary" data-act="go" data-id="settings">前往系统设置激活</button>' : '<p>请联系管理员激活生产制造功能。</p>'}</div></div>`;
-    return;
-  }
   const rows = db.productionOrders || [], filters = [{key:'status', label:'全部状态', options:['待领料', '生产中', '已完成'], test:(o, v) => o.status === v}];
   $('#view').innerHTML = pageHead('生产订单', '从商品 BOM 创建；一次足额领料、全量完工。领料后归集在制成本，完工转入成品。') + `
     <div class="grid g4 mb">${kpi('待领料', rows.filter(o => o.status === '待领料').length, 'box', 'orange')}${kpi('生产中', rows.filter(o => o.status === '生产中').length, 'box', 'blue')}${kpi('已完成', rows.filter(o => o.status === '已完成').length, 'check', 'green')}${canCost() ? kpi('在制成本', money(sum(rows, o => o.costs.wipCents) / 100), 'coin', 'purple') : kpi('订单数', rows.length, 'box', 'primary')}</div>
@@ -1781,7 +1777,6 @@ function pageProduction() {
   ]});
 }
 function productionNew(productId) {
-  if (!hasFeat('production')) { go('production'); return; }
   const products = db.products.filter(p => (p.bom || []).length && !p.serial);
   if (!products.length) { toast('请先在商品管理维护成品 BOM', 'error'); return; }
   const idempotencyKey = uid() + uid();
@@ -5206,7 +5201,7 @@ function orderAct(action, kind, id) {
 
 /* ================= 页面：物流运费 ================= */
 const hasFeat = k => (db.settings.features || []).includes(k);
-const FEAT_NAMES = { production: '生产制造', preprint: '套打模板', pos_pay: '微信/支付宝直连收款（99元/年）' };
+const FEAT_NAMES = { preprint: '套打模板', pos_pay: '微信/支付宝直连收款（99元/年）' };
 const shipOn = () => (db.settings.modules || []).includes('shipping');
 const SHIP_STATUS = {'待对账':'orange', '已对账':'green', '申诉中':'red', '已作废':'gray'};
 const BILL_CAT = {diff:['金额差异', 'orange'], extra:['账单有、系统无', 'red'], dup:['重复计费', 'purple'], ok:['一致', 'green'], missing:['系统有、账单无', 'blue']};
