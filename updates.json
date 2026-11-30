@@ -16,6 +16,23 @@
       "file": "xerp-2.18.0.fpk",
       "kind": "fpk"
     },
+    "windows": {
+      "version": "2.18.0",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.18.0/xerp-2.18.0-windows-x64-setup.exe",
+      "sha256": "39ed9e7c274075a5ad24e8f3e9631fcaa364210c0d89a4ba518eba5adccf6e2b",
+      "size": 23992521,
+      "file": "xerp-2.18.0-windows-x64-setup.exe",
+      "kind": "exe"
+    },
+    "android": {
+      "version": "2.18.0",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.18.0/xerp-2.18.0-android.apk",
+      "sha256": "7bf264f22f40bd51c02b5d6950d97a3acbe2f58c1a70c97d962f3087fc2ce7b7",
+      "size": 279329,
+      "file": "xerp-2.18.0-android.apk",
+      "kind": "apk",
+      "versionCode": 21800
+    },
     "docker": {
       "version": "2.18.0",
       "kind": "docker",
