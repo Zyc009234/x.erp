@@ -1,43 +1,28 @@
 {
   "schema": 1,
-  "latest": "2.17.4",
-  "publishedAt": "2026-11-29T13:56:00+08:00",
+  "latest": "2.18.0",
+  "publishedAt": "2026-11-30T00:29:58+00:00",
   "notes": [
-    "新增采购单可选审核会签/签字流程、系统设置独立「审批流程」子菜单（整合采购会签与报销审批）、公司管理支持修改默认账套及其他账套名称"
+    "新增淘宝 Excel/CSV 订单导入：店铺与 SKU 映射、预览校验、事务去重及关联销售单。",
+    "新增免费生产订单：复用商品 BOM，支持领料扣库存、完工入库、状态流转与整数分成本归集；保留模块开关和权限。",
+    "生产与淘宝订单共用库存、销售及备份恢复，增加移动加权/FIFO 的跨模块闭环集成测试。"
   ],
   "packages": {
     "fnos": {
-      "version": "2.17.4",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.17.4.fpk",
-      "sha256": "4b14dba04958cfb4b57749354655811097d4065a627230a3d0b1c4c38b2fc7e1",
-      "size": 931351,
-      "file": "xerp-2.17.4.fpk",
+      "version": "2.18.0",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.18.0/xerp-2.18.0.fpk",
+      "sha256": "14f54243a2f3942a4578c632271b33332d1c721ebfc9752eec92b452faad282d",
+      "size": 952577,
+      "file": "xerp-2.18.0.fpk",
       "kind": "fpk"
     },
-    "windows": {
-      "version": "2.17.4",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.17.4-windows-x64-setup.exe",
-      "sha256": "7239d3f42b046942392c5c4da904e472927001a464957cb9a9e8a5539f3c528b",
-      "size": 23976512,
-      "file": "xerp-2.17.4-windows-x64-setup.exe",
-      "kind": "exe"
-    },
-    "android": {
-      "version": "2.17.4",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.17.4-android.apk",
-      "sha256": "a4a8fb824af27de9eefe53b57ec9a7761a5c2c07cd29e5d59420f4522d852457",
-      "size": 279329,
-      "file": "xerp-2.17.4-android.apk",
-      "kind": "apk",
-      "versionCode": 21704
-    },
     "docker": {
-      "version": "2.17.4",
+      "version": "2.18.0",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:2.17.4",
+      "image": "ghcr.io/zyc009234/xerp:2.18.0",
       "offline": [
-        "https://www.zhaoyoucai.xyz/downloads/xerp-2.17.4-docker-amd64.tar.gz",
-        "https://www.zhaoyoucai.xyz/downloads/xerp-2.17.4-docker-arm64.tar.gz"
+        "https://github.com/Zyc009234/x.erp/releases/download/v2.18.0/xerp-2.18.0-docker-amd64.tar.gz",
+        "https://github.com/Zyc009234/x.erp/releases/download/v2.18.0/xerp-2.18.0-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }
