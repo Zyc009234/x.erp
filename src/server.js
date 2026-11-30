@@ -67,6 +67,30 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS cost_layers (id TEXT PRIMARY KEY, product_id TEXT NOT NULL, wh TEXT NOT NULL, date TEXT, qty REAL NOT NULL DEFAULT 0,
     unit REAL NOT NULL DEFAULT 0, ref TEXT, created_at TEXT);
   CREATE INDEX IF NOT EXISTS idx_cost_layers_pw ON cost_layers (product_id, wh, date);
+  CREATE TABLE IF NOT EXISTS ec_shops (
+    id TEXT PRIMARY KEY, platform TEXT NOT NULL CHECK(platform = 'taobao'), external_shop_id TEXT NOT NULL,
+    name TEXT NOT NULL, customer_id TEXT NOT NULL, warehouse_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+    version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE(platform, external_shop_id));
+  CREATE TABLE IF NOT EXISTS ec_sku_mappings (
+    id TEXT PRIMARY KEY, shop_id TEXT NOT NULL, external_sku_key TEXT NOT NULL, external_sku_id TEXT NOT NULL,
+    merchant_sku TEXT NOT NULL, product_id TEXT NOT NULL, unit TEXT NOT NULL, rate REAL NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE(shop_id, external_sku_key));
+  CREATE TABLE IF NOT EXISTS ec_import_batches (
+    id TEXT PRIMARY KEY, shop_id TEXT NOT NULL, creator_id TEXT NOT NULL, file_name TEXT NOT NULL, file_hash TEXT NOT NULL,
+    template_version TEXT NOT NULL, status TEXT NOT NULL, source_rows TEXT NOT NULL, preview TEXT NOT NULL,
+    result TEXT, created_at TEXT NOT NULL, committed_at TEXT);
+  CREATE TABLE IF NOT EXISTS ec_orders (
+    id TEXT PRIMARY KEY, shop_id TEXT NOT NULL, platform TEXT NOT NULL CHECK(platform = 'taobao'),
+    external_shop_id TEXT NOT NULL, external_order_id TEXT NOT NULL, source_updated_at TEXT NOT NULL,
+    source_hash TEXT NOT NULL, raw_data TEXT NOT NULL, normalized_data TEXT NOT NULL, status TEXT NOT NULL,
+    created_at TEXT NOT NULL, UNIQUE(platform, external_shop_id, external_order_id));
+  CREATE TABLE IF NOT EXISTS ec_sales_links (
+    id TEXT PRIMARY KEY, order_id TEXT NOT NULL, split_key TEXT NOT NULL, sale_id TEXT NOT NULL UNIQUE,
+    line_allocations TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(order_id, split_key));
+  CREATE INDEX IF NOT EXISTS idx_ec_orders_shop ON ec_orders(shop_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_ec_batches_shop ON ec_import_batches(shop_id, created_at);
 `);
 try { db.exec('ALTER TABLE users ADD COLUMN perms TEXT'); } catch (e) {}  // 细化权限（JSON 数组），NULL 表示旧账号：拥有全部业务权限
 const S = {
@@ -108,7 +132,7 @@ const round3 = n => Math.round(n * 1e3) / 1e3;
 const round4 = n => Math.round(n * 1e4) / 1e4;
 const round6 = n => Math.round(n * 1e6) / 1e6;
 const itemsTotal = o => round2(sum(o.items, i => i.qty * i.price - (i.lineDiscount || 0)));
-const orderTotal = o => round2(itemsTotal(o) - (o.discount || 0));  // 优惠（抹零、整单优惠）从合计里减掉
+const orderTotal = o => round2(itemsTotal(o) - (o.discount || 0) + (o.shippingFee || 0));
 const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
 const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
 class HttpError extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
@@ -488,6 +512,7 @@ function writeAll(data) {
       put(col, sanitizeDocRecord(col, r));
     }
   }
+  restoreEcommerce(data.ecommerce);
   ensureWh();
   ensureAccounts();
   ensureOrderFulfillment();
@@ -1082,6 +1107,7 @@ function deleteEntity(ctx, col, id) {
     } else if (col === 'customers') {
       list('sales').filter(o => o.customerId === id).forEach(o => refs.push(`销售单 ${o.no || o.id}`));
       list('salesReturns').filter(o => o.customerId === id).forEach(o => refs.push(`销售退货单 ${o.no || o.id}`));
+      db.prepare('SELECT name FROM ec_shops WHERE customer_id=?').all(id).forEach(s => refs.push('电商店铺 ' + s.name));
     } else if (col === 'suppliers') {
       list('purchases').filter(o => o.supplierId === id).forEach(o => refs.push(`采购单 ${o.no || o.id}`));
       list('purchaseReturns').filter(o => o.supplierId === id).forEach(o => refs.push(`采购退货单 ${o.no || o.id}`));
@@ -1258,7 +1284,7 @@ function createOrderFulfillment(ctx, kind, o, b) {
   });
   validateSourceItems(o, kind, items.map(i => ({ productId:i.productId, qty:i.qty * (i.rate || 1) })), !!b.allowOver);
   const party = (get(kind === 'sales' ? 'customers' : 'suppliers', o[kind === 'sales' ? 'customerId' : 'supplierId']) || {}).name || '';
-  return saveStockDoc({ ...ctx, body: { dir, type:kind === 'sales' ? '销售出库' : '采购入库', date:b.date || today(), wh:b.wh, party,
+  return saveStockDoc({ ...ctx, body: { dir, type:kind === 'sales' ? '销售出库' : '采购入库', date:b.date || today(), wh:b.wh || (o.ecommerceOrderId ? o.wh : undefined), party,
     handler:o.handler, remark:'来源订单 ' + o.no, items, srcOrderId:o.id, srcOrderKind:kind, allowOver: !!b.allowOver } }, true);
 }
 function cleanPaymentMeta(m) {
@@ -1416,9 +1442,12 @@ function saveOrder(ctx, kind, id, noTx = false) {
     }
     const discount = C.src ? 0 : round2(Number(b.discount) || 0);
     if (discount < 0 || discount > itemsTotal({ items }) + 0.001) fail('优惠金额要在 0 到明细合计之间');
+    const oldSale = kind === 'sales' && id ? get('sales', id) : null;
+    const shippingFee = kind === 'sales' ? ecMoney(b.shippingFee ?? oldSale?.shippingFee ?? 0, '运费') / 100 : 0;
+    const receiver = kind === 'sales' && b.receiver != null ? ecReceiver(b.receiver) : oldSale?.receiver;
     const paymentLinks = Array.isArray(b.paymentLinks) ? b.paymentLinks.map(cleanPaymentMeta).filter(Boolean).slice(0, 12) : null;
     const poFlowRes = kind === 'purchase' ? buildPurchaseApproval(b, !id) : null;
-    const data = { [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'sales' ? { address: str(b.address, 200) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
+    const data = { [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'sales' ? { address: str(b.address, 200), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
     if (id) {
       const o = get(C.col, id) || fail('单据不存在', 404);
       if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能修改自己负责的单据', 403);
@@ -1442,7 +1471,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
       }
       if (!C.src && !posted) items.forEach(it => { const old = o.items.find(x => x.productId === it.productId); if (old && old.cost != null) it.cost = old.cost; });
       if ((o.offset || 0) > 0 && o.srcId !== data.srcId) fail('已冲抵过原单的退货单不能改关联原单');
-      if ((o[C.paidKey] || 0) > orderTotal({ items, discount }) + 0.001) fail(`已${C.payWord} ${o[C.paidKey]} 元，修改后的合计不能少于这个数`);
+      if ((o[C.paidKey] || 0) > orderTotal({ items, discount, shippingFee }) + 0.001) fail(`已${C.payWord} ${o[C.paidKey]} 元，修改后的合计不能少于这个数`);
       let note = '';
       if (posted) note = redoPosted(ctx, kind, o, items);
       Object.assign(o, data);
@@ -1666,7 +1695,7 @@ function orderAction(ctx, kind, id, action) {
         if (newDiscount > 0) {
           newDiscount = oldItemsTotal > 0 ? Math.min(newItemsTotal, round2(newDiscount * newItemsTotal / oldItemsTotal)) : Math.min(newItemsTotal, newDiscount);
         }
-        if ((o[C.paidKey] || 0) > orderTotal({ items, discount: newDiscount }) + 0.001) {
+        if ((o[C.paidKey] || 0) > orderTotal({ items, discount: newDiscount, shippingFee: o.shippingFee }) + 0.001) {
           fail(`已${C.payWord} ${o[C.paidKey]} 元，按实${kind === 'sales' ? '发' : '收'}数量调整后的订单合计不能少于这个数`);
         }
         o.items = items;
@@ -2399,7 +2428,8 @@ function saveStockDoc(ctx, noTx = false) {
       ...(custId ? { customerId: custId } : {}),
       ...(useSrcOrder ? { srcOrderId: useSrcOrder.id, srcOrderNo: useSrcOrder.no, srcOrderKind: useSrcKind } : {}),
       ...(str(b.project, 60) ? { project: str(b.project, 60) } : {}),
-      ...(dir === 'out' && str(b.address, 200) ? { address: str(b.address, 200) } : {}), items, status: pending ? '待审核' : '正常', creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(), printCount: 0 };
+      ...(dir === 'out' && (str(b.address, 200) || useSrcOrder?.address) ? { address: str(b.address, 200) || useSrcOrder.address } : {}),
+      ...(dir === 'out' && useSrcOrder?.receiver ? { receiver: useSrcOrder.receiver } : {}), items, status: pending ? '待审核' : '正常', creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(), printCount: 0 };
     if (!pending) postStockDoc(ctx, o);
     put('stockDocs', o);
     if (useSrcOrder) syncSourceOrder(ctx, o);
@@ -2708,6 +2738,7 @@ function deleteWarehouse(ctx, id) {
   return tx(() => {
     const w = get('warehouses', id) || fail('仓库不存在', 404);
     if (id === DEFAULT_WH) fail('默认仓库不能删除，可以改名');
+    if (db.prepare('SELECT 1 FROM ec_shops WHERE warehouse_id=?').get(id)) fail('该仓库已关联电商店铺，请先修改店铺默认仓库');
     const left = list('products').filter(p => whQty(p, id) !== 0);
     if (left.length) fail(`仓库里还有 ${left.length} 个商品有库存，请先调拨或出库清空`);
     if (list('stockDocs').some(o => o.wh === id) || list('transferDocs').some(o => o.from === id || o.to === id) || list('checkDocs').some(o => o.wh === id)) fail('该仓库已有单据记录，不能删除，可以改名停用');
@@ -2913,13 +2944,13 @@ function shipSource(type, id) {
     if (!o || o.dir !== 'out') fail('出库单不存在');
     if (o.status === '已作废') fail('出库单已作废');
     const c = o.party ? (list('customers').find(x => x.name === o.party) || {}) : {};
-    return { type, id: o.id, no: o.no, party: o.party || '', customerId: c.id || '', address: o.address || c.address || '', mobile: c.phone || '', items: o.items };
+    return { type, id: o.id, no: o.no, party: o.receiver?.name || o.party || '', customerId: o.customerId || c.id || '', address: o.address || c.address || '', mobile: o.receiver?.phone || c.phone || '', items: o.items };
   }
   if (type === 'sales') {
     const o = get('sales', id) || fail('销售单不存在');
     if (o.status === '已作废') fail('销售单已作废');
     const c = get('customers', o.customerId) || {};
-    return { type, id: o.id, no: o.no, party: c.name || '', customerId: o.customerId || '', address: o.address || c.address || '', mobile: c.phone || '', items: o.items };
+    return { type, id: o.id, no: o.no, party: o.receiver?.name || c.name || '', customerId: o.customerId || '', address: o.address || c.address || '', mobile: o.receiver?.phone || c.phone || '', items: o.items };
   }
   fail('来源单据类型不正确');
 }
@@ -2971,7 +3002,7 @@ function createShipments(ctx, b, extra = {}) {
       const custRec = customerId ? get('customers', customerId) : null;
       const subTracks = cleanSubTracks(x.subTracks != null ? x.subTracks : (first ? b.subTracks : []), trackNo);
       const s = { id: uid(), no: nextNo(SHIP), date, carrierId: c.id, trackNo, ...(subTracks.length ? { subTracks } : {}), srcType: src ? src.type : '', srcId: src ? src.id : '', srcNo: src ? src.no : '',
-        customerId: custRec ? custRec.id : '', party: str(b.party, 100) || (custRec ? custRec.name : '') || (src ? src.party : ''), mobile: str(b.mobile, 30) || (custRec ? custRec.phone || '' : ''), address, province, weight: q.weight, weighed: !!w, vol, volWeight: q.volWeight, chargeWeight: q.chargeWeight,
+        customerId: custRec ? custRec.id : '', party: str(b.party, 100) || (src ? src.party : '') || (custRec ? custRec.name : ''), mobile: str(b.mobile, 30) || (src ? src.mobile : '') || (custRec ? custRec.phone || '' : ''), address, province, weight: q.weight, weighed: !!w, vol, volWeight: q.volWeight, chargeWeight: q.chargeWeight,
         declared: first ? declared : 0, zone: q.zone, estFee: q.fee, status: '待对账', note: str(b.note, 200), creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(),
         ...(extra.eorder && first ? { eorder: extra.eorder } : {}) };
       put('shipments', s);
@@ -3232,7 +3263,7 @@ async function eorderCreate(ctx) {
   if (!c.code) fail(`「${c.name}」没有填快递鸟编码（如 ZTO、SF、YTO），请在快递报价里补上`);
   if (!kdnSenderOk(k)) fail('请先在 系统设置 → 快递鸟 里填好寄件人姓名、电话和地址（写到区县）');
   const name = str(b.party, 50) || (src ? src.party : '') || fail('请填写收件人');
-  const mobile = str(b.mobile, 30) || fail('电子面单需要收件人电话');
+  const mobile = str(b.mobile, 30) || src?.mobile || fail('电子面单需要收件人电话');
   const address = str(b.address, 200) || (src ? src.address : ''), province = pickProv(b.province, address);
   const recv = splitAddr(address, province);
   const est = src ? itemsWeight(src.items) : { weight: 0, vol: 0 };
@@ -3394,6 +3425,330 @@ function importProducts(ctx) {
     audit(ctx, '导入商品', `新增 ${created}，更新 ${updated}，跳过 ${skipped}`);
     return { created, updated, skipped };
   });
+}
+
+/* ================= 淘宝文件导入：原始身份与销售单分开保存，导入不执行库存操作 ================= */
+const EC_TABLES = {
+  ec_shops: 'id platform external_shop_id name customer_id warehouse_id enabled version created_at updated_at',
+  ec_sku_mappings: 'id shop_id external_sku_key external_sku_id merchant_sku product_id unit rate version created_at updated_at',
+  ec_import_batches: 'id shop_id creator_id file_name file_hash template_version status source_rows preview result created_at committed_at',
+  ec_orders: 'id shop_id platform external_shop_id external_order_id source_updated_at source_hash raw_data normalized_data status created_at',
+  ec_sales_links: 'id order_id split_key sale_id line_allocations created_at',
+};
+function ecommerceBackup() {
+  return Object.fromEntries(Object.keys(EC_TABLES).map(t => [t, db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all()]));
+}
+function restoreEcommerce(data) {
+  if (data != null && (typeof data !== 'object' || Array.isArray(data))) fail('电商备份格式不正确');
+  // 此函数只由 writeAll 的事务调用；旧备份不含电商数据时同样清空五张表。
+  for (const t of Object.keys(EC_TABLES).reverse()) db.exec(`DELETE FROM ${t}`);
+  for (const [t, columns] of Object.entries(EC_TABLES)) {
+    const rows = data?.[t] ?? [];
+    if (!Array.isArray(rows)) fail('电商备份格式不正确：' + t);
+    const cols = columns.split(' '), ins = db.prepare(`INSERT INTO ${t} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`);
+    for (const row of rows) {
+      if (!row || typeof row !== 'object' || !row.id) fail('电商备份记录不正确：' + t);
+      try { ins.run(...cols.map(k => row[k] ?? null)); }
+      catch (e) { fail('电商备份记录或唯一约束不正确：' + t); }
+    }
+  }
+  // 不重放预览或库存；恢复时的 SQL 唯一约束也不能绕过。
+  for (const s of db.prepare('SELECT * FROM ec_shops').all()) {
+    if (!get('customers', s.customer_id) || !get('warehouses', s.warehouse_id)) fail('电商备份店铺关联的客户或仓库不存在');
+  }
+  for (const t of ['ec_sku_mappings', 'ec_import_batches', 'ec_orders']) {
+    if (db.prepare(`SELECT 1 FROM ${t} x LEFT JOIN ec_shops s ON s.id = x.shop_id WHERE s.id IS NULL LIMIT 1`).get()) fail('电商备份店铺关联不完整');
+  }
+  for (const link of db.prepare('SELECT * FROM ec_sales_links').all()) {
+    // 销售单允许按现有流程删除；外部订单与关联是防重复开单的保留记录，不能因此拒绝恢复。
+    if (!db.prepare('SELECT 1 FROM ec_orders WHERE id = ?').get(link.order_id)) fail('电商备份销售关联不完整');
+  }
+}
+function ecText(v, label, max = 128, required = false) {
+  if (typeof v === 'number' && (!Number.isSafeInteger(v) || String(v).length > 15)) fail(label + '已丢失精度，请将 Excel 列设为文本后重新导出');
+  if (v != null && !['string', 'number'].includes(typeof v)) fail(label + '格式不正确');
+  const s = String(v ?? '').trim();
+  if (s.length > max || (required && !s)) fail(label + (s ? `不能超过 ${max} 字符` : '不能为空'));
+  return s;
+}
+function ecMoney(v, label, required = false) {
+  const s = String(v ?? '').trim().replace(/^[¥￥]\s*/, '');
+  if (!s && !required) return 0;
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(s)) fail(label + '必须是非负金额，最多两位小数');
+  const [whole, dec = ''] = s.replace(/,/g, '').split('.');
+  const cents = Number(whole) * 100 + Number(dec.padEnd(2, '0'));
+  if (!Number.isSafeInteger(cents) || cents > 1e12) fail(label + '超出范围');
+  return cents;
+}
+function ecReceiver(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('收货信息格式不正确');
+  return Object.fromEntries([['name', 100], ['phone', 40], ['province', 40], ['city', 40], ['district', 40], ['address', 200]]
+    .map(([k, n]) => [k, ecText(raw[k], '收货信息 ' + k, n)]));
+}
+const ecHash = v => crypto.createHash('sha256').update(JSON.stringify(v)).digest('base64url');
+const ecKey = r => r.externalSkuId ? 'sku:' + r.externalSkuId : r.merchantSku ? 'code:' + r.merchantSku : '';
+const ecCheckout = (shop, orderId) => 'ec:' + ecHash([shop.platform, shop.external_shop_id, orderId]);
+function ecShop(ctx, id, active = true) {
+  const s = db.prepare('SELECT * FROM ec_shops WHERE id = ?').get(ecText(id, '店铺', 64, true)) || fail('店铺不存在', 404);
+  const c = get('customers', s.customer_id);
+  if (!c || !canSeeCustomer(c, ctx)) fail('没有权限访问店铺客户', 403);
+  if (active && !s.enabled) fail('店铺已停用');
+  return s;
+}
+function ecShops(ctx) {
+  return db.prepare('SELECT * FROM ec_shops ORDER BY created_at, id').all().filter(s => {
+    const c = get('customers', s.customer_id); return c && canSeeCustomer(c, ctx);
+  });
+}
+function ecSaveShop(ctx) {
+  const b = ctx.body, old = b.id ? ecShop(ctx, b.id, false) : null;
+  const platform = ecText(b.platform ?? old?.platform ?? 'taobao', '平台', 20, true);
+  if (platform !== 'taobao') fail('文件导入 MVP 仅支持淘宝');
+  const externalId = ecText(b.externalShopId ?? old?.external_shop_id, '外部店铺 ID', 128, true);
+  if (old && (old.platform !== platform || old.external_shop_id !== externalId)) fail('店铺外部身份不能修改');
+  const name = ecText(b.name ?? old?.name, '店铺名称', 100, true);
+  const customerId = ecText(b.customerId ?? old?.customer_id, '默认客户', 64, true);
+  const c = get('customers', customerId) || fail('请选择已建档的电商客户');
+  if (!canSeeCustomer(c, ctx)) fail('只能选择自己有权限的客户', 403);
+  const wh = pickWh(b.warehouseId ?? old?.warehouse_id), now = new Date().toISOString();
+  return tx(() => {
+    const dup = db.prepare('SELECT id FROM ec_shops WHERE platform = ? AND external_shop_id = ?').get(platform, externalId);
+    if (dup && dup.id !== old?.id) fail('此平台店铺已存在', 409);
+    const id = old?.id || uid(), enabled = b.enabled == null ? old?.enabled ?? 1 : b.enabled === false || b.enabled === 0 ? 0 : 1;
+    if (old) db.prepare('UPDATE ec_shops SET name=?, customer_id=?, warehouse_id=?, enabled=?, version=version+1, updated_at=? WHERE id=?').run(name, customerId, wh, enabled, now, id);
+    else db.prepare('INSERT INTO ec_shops (id,platform,external_shop_id,name,customer_id,warehouse_id,enabled,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)').run(id, platform, externalId, name, customerId, wh, enabled, now, now);
+    audit(ctx, '维护电商店铺', name);
+    return db.prepare('SELECT * FROM ec_shops WHERE id=?').get(id);
+  });
+}
+function ecMappings(ctx) {
+  const shop = ecShop(ctx, ctx.query.get('shopId'), false);
+  return db.prepare('SELECT * FROM ec_sku_mappings WHERE shop_id=? ORDER BY external_sku_key').all(shop.id);
+}
+function ecSaveMapping(ctx) {
+  const b = ctx.body, shop = ecShop(ctx, b.shopId);
+  const externalSkuId = ecText(b.externalSkuId, '外部 SKU', 128), merchantSku = ecText(b.merchantSku, '商家编码', 128);
+  const key = ecKey({ externalSkuId, merchantSku });
+  if (!key) fail('外部 SKU 或商家编码至少填一项');
+  const p = get('products', ecText(b.productId, 'ERP 商品', 64, true)) || fail('商品不存在');
+  if (p.batch || p.serial) fail('首版暂不支持批次或序列号商品');
+  const unit = ecText(b.unit || p.unit, '单位', 10, true), rate = unitQty(p, { qty: 1, unit }).rate || 1;
+  return tx(() => {
+    const old = db.prepare('SELECT * FROM ec_sku_mappings WHERE shop_id=? AND external_sku_key=?').get(shop.id, key);
+    const id = old?.id || uid(), now = new Date().toISOString();
+    db.prepare(`INSERT INTO ec_sku_mappings (id,shop_id,external_sku_key,external_sku_id,merchant_sku,product_id,unit,rate,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(shop_id,external_sku_key) DO UPDATE SET external_sku_id=excluded.external_sku_id,
+      merchant_sku=excluded.merchant_sku,product_id=excluded.product_id,unit=excluded.unit,rate=excluded.rate,version=ec_sku_mappings.version+1,updated_at=excluded.updated_at`)
+      .run(id, shop.id, key, externalSkuId, merchantSku, p.id, unit, rate, now, now);
+    audit(ctx, '维护电商商品映射', shop.name + ' ' + key);
+    return db.prepare('SELECT * FROM ec_sku_mappings WHERE id=?').get(id);
+  });
+}
+// 只接受明细导出；汇总订单缺少稳定明细标识时要求转换统一模板，不猜测商品和数量。
+const EC_COLUMNS = {
+  orderId: ['外部订单号', '主订单编号', '订单编号', '订单号'], lineId: ['明细标识', '子订单编号', '子订单号', '订单明细编号'],
+  externalSkuId: ['外部SKU', '平台SKU', 'SKU ID', 'SKU编号'], merchantSku: ['商家SKU', '商家编码', '商家货号', '外部商家编码'],
+  title: ['商品名称', '宝贝标题', '商品标题'], spec: ['规格', '商品属性', '销售属性', 'SKU属性'], qty: ['数量', '购买数量', '商品数量'],
+  unit: ['单位', '销售单位'], price: ['单价', '商品单价', '宝贝单价'], lineDiscount: ['行优惠', '明细优惠金额'],
+  discount: ['整单优惠', '订单优惠金额'], shippingFee: ['运费', '买家支付运费', '买家应付邮费', '邮费'],
+  paidAmount: ['订单实付金额', '买家实际支付金额', '买家实付金额'], status: ['订单状态', '交易状态'], paidAt: ['付款时间', '支付时间'],
+  afterSale: ['售后状态', '退款状态'], receiverName: ['收货人', '收货人姓名'], receiverPhone: ['手机号', '收货人手机号', '收货人手机', '联系手机'],
+  province: ['省', '省份', '收货省'], city: ['市', '城市', '收货市'], district: ['区', '区县', '收货区'], address: ['详细地址', '收货地址'],
+  buyerRemark: ['买家备注', '买家留言'], sellerRemark: ['商家备注', '卖家备注', '卖家订单备注'], sourceUpdatedAt: ['源更新时间', '订单更新时间'],
+};
+const ecHeader = s => String(s).replace(/[\s*＊()（）]/g, '').toLowerCase();
+const EC_ALIASES = new Map(Object.entries(EC_COLUMNS).flatMap(([k, aliases]) => [k, ...aliases].map(a => [ecHeader(a), k])));
+function ecRow(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('数据行格式不正确');
+  const out = {};
+  for (const [name, value] of Object.entries(raw)) {
+    const k = EC_ALIASES.get(ecHeader(name));
+    if (!k || value == null || value === '') continue;
+    // SheetJS 的金额单元格是 number；只有身份字段需要拒绝不安全整数，正常的小数金额交给 ecMoney 校验。
+    const monetary = ['price', 'lineDiscount', 'discount', 'shippingFee', 'paidAmount'].includes(k);
+    const val = ecText(monetary && typeof value === 'number' ? String(value) : value, name, ['buyerRemark', 'sellerRemark'].includes(k) ? 2000 : 200);
+    if (['orderId', 'lineId', 'externalSkuId'].includes(k) && /^\d+(?:\.\d+)?e[+-]?\d+$/i.test(val)) fail(name + '不能是科学计数法，请用文本订单号/SKU 重新导出');
+    if (out[k] != null && out[k] !== val) fail(`列「${name}」与同义列的值不一致`);
+    out[k] = val;
+  }
+  return out;
+}
+function ecPaidDate(s) {
+  if (!/^\d{4}-\d{2}-\d{2}(?:[ T](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})?)?$/.test(s)) fail('付款时间格式应为 YYYY-MM-DD HH:mm:ss');
+  const date = s.slice(0, 10), d = new Date(date + 'T00:00:00Z');
+  if (!Number.isFinite(+d) || d.toISOString().slice(0, 10) !== date || date > today()) fail('付款日期无效或晚于今天');
+  if (s.length > 10 && !Number.isFinite(Date.parse(s.replace(' ', 'T')))) fail('付款时间无效');
+  return date;
+}
+function ecBuildPreview(ctx, shop, rows) {
+  if (!Array.isArray(rows) || !rows.length || rows.length > 5000) fail('一次需导入 1 到 5000 行');
+  pickWh(shop.warehouse_id);
+  const groups = new Map(), products = list('products');
+  const productsById = new Map(products.map(p => [p.id, p])), productsBySku = new Map();
+  for (const p of products) { const ps = productsBySku.get(p.sku) || []; ps.push(p); productsBySku.set(p.sku, ps); }
+  const salesByCheckout = new Map(list('sales').filter(s => s.checkoutId).map(s => [s.checkoutId, s]));
+  const maps = new Map(db.prepare('SELECT * FROM ec_sku_mappings WHERE shop_id=?').all(shop.id).map(m => [m.external_sku_key, m]));
+  const lineFields = new Set(['lineId', 'externalSkuId', 'merchantSku', 'title', 'spec', 'qty', 'unit', 'price', 'lineDiscount']);
+  rows.forEach((raw, idx) => {
+    const rowNo = Number.isInteger(raw?._row) ? raw._row : idx + 2;
+    let r, id;
+    try { r = ecRow(raw); id = ecText(r.orderId, '外部订单号', 128, true); }
+    catch (e) { groups.set(Symbol('invalid'), { orderId: '', headers: {}, lines: new Map(), errors: [`第 ${rowNo} 行：${e.message}`], rowNos: [rowNo] }); return; }
+    const g = groups.get(id) || { orderId: id, headers: {}, lines: new Map(), errors: [], rowNos: [] };
+    groups.set(id, g); g.rowNos.push(rowNo);
+    try {
+      for (const [k, v] of Object.entries(r)) {
+        if (k === 'orderId' || lineFields.has(k) || !v) continue;
+        let val = v;
+        if (['discount', 'shippingFee', 'paidAmount'].includes(k)) val = ecMoney(v, k, true);
+        if (k === 'paidAt' || k === 'sourceUpdatedAt') val = v.replace(/\//g, '-');
+        if (g.headers[k] != null && g.headers[k] !== val) fail(`同一订单的「${k}」不一致`);
+        g.headers[k] = val;
+      }
+      const lineId = ecText(r.lineId, '明细标识', 128, true), qty = Number(r.qty);
+      if (!Number.isSafeInteger(qty) || qty <= 0 || qty > 1e6) fail('数量必须是 1 到 1000000 的整数');
+      const externalSkuId = ecText(r.externalSkuId, '外部 SKU', 128), merchantSku = ecText(r.merchantSku, '商家编码', 128);
+      if (!externalSkuId && !merchantSku) fail('外部 SKU 或商家编码至少填一项');
+      const priceCents = ecMoney(r.price, '单价', true), lineDiscountCents = ecMoney(r.lineDiscount, '行优惠');
+      if (!Number.isSafeInteger(qty * priceCents) || qty * priceCents > 1e12 || lineDiscountCents > qty * priceCents) fail('明细金额超出范围或优惠超过商品金额');
+      const line = { lineId, externalSkuId, merchantSku, title: r.title || '', spec: r.spec || '', qty, unit: r.unit || '', priceCents, lineDiscountCents };
+      if (g.lines.has(lineId) && ecHash(g.lines.get(lineId)) !== ecHash(line)) fail('重复明细标识的内容冲突：' + lineId);
+      g.lines.set(lineId, line); // 完全相同的重复行只计一次。
+    } catch (e) { g.errors.push(`第 ${rowNo} 行：${e.message}`); }
+  });
+  const orders = [];
+  for (const g of groups.values()) {
+    const h = g.headers, errors = [...g.errors], warnings = [], sourceLines = [...g.lines.values()].sort((a, b) => a.lineId.localeCompare(b.lineId));
+    let normalized, sourceHash = '', resolved = [], totalCents = 0;
+    try {
+      if (!['待发货', '已付款待发货', '等待卖家发货', '买家已付款，等待卖家发货', '买家已付款,等待卖家发货', 'WAIT_SELLER_SEND_GOODS'].includes(h.status)) fail('首版只导入已付款、未发货订单，请核对订单状态');
+      if (h.afterSale && !['无', '无售后', '无退款', '未申请退款', '没有申请退款', 'NO_REFUND'].includes(h.afterSale)) fail('首版不处理售后/退款中的订单');
+      const date = ecPaidDate(h.paidAt || '');
+      const receiver = ecReceiver({ name: h.receiverName, phone: h.receiverPhone, province: h.province, city: h.city, district: h.district, address: h.address });
+      if (!receiver.name || !receiver.phone || !receiver.address) fail('收货人、手机号、收货地址不能为空');
+      const fullAddress = [receiver.province, receiver.city, receiver.district, receiver.address].filter(Boolean).join(' ');
+      if (fullAddress.length > 200) fail('完整收货地址超过销售单的 200 字符限制');
+      if (!sourceLines.length) fail('订单没有有效明细');
+      const discountCents = h.discount ?? 0, shippingFeeCents = h.shippingFee ?? 0;
+      const itemsCents = sourceLines.reduce((n, l) => n + l.qty * l.priceCents - l.lineDiscountCents, 0);
+      if (!Number.isSafeInteger(itemsCents) || itemsCents > 1e12 || discountCents > itemsCents) fail('整单金额超出范围或优惠超过商品金额');
+      totalCents = itemsCents - discountCents + shippingFeeCents;
+      if (h.paidAmount == null || h.paidAmount !== totalCents) fail(`订单实付金额与明细/优惠/运费不符：应为 ${(totalCents / 100).toFixed(2)} 元；请检查明细是否完整`);
+      normalized = { orderId: g.orderId, status: 'WAIT_SELLER_SEND_GOODS', paidAt: h.paidAt, date, receiver, fullAddress,
+        buyerRemark: h.buyerRemark || '', sellerRemark: h.sellerRemark || '', sourceUpdatedAt: h.sourceUpdatedAt || '',
+        items: sourceLines, itemsCents, discountCents, shippingFeeCents, totalCents };
+      sourceHash = ecHash(normalized);
+    } catch (e) { errors.push(e.message); }
+    let missing = false;
+    for (const l of sourceLines) {
+      const key = ecKey(l), m = maps.get(key), candidates = m ? [productsById.get(m.product_id)].filter(Boolean) : productsBySku.get(l.merchantSku) || [];
+      const line = { ...l, mappingKey: key, productId: '', productName: '', mappedUnit: '', rate: 1 };
+      if (candidates.length !== 1) { missing = true; line.error = candidates.length ? '商品编码不唯一，请维护映射' : '待匹配 ERP 商品'; }
+      else {
+        const p = candidates[0], unit = m?.unit || l.unit || p.unit;
+        try {
+          if (p.serial || p.batch) fail('首版暂不支持批次或序列号商品');
+          if (m && l.unit && l.unit !== m.unit) fail('文件单位与已维护映射不一致');
+          const u = unitQty(p, { qty: l.qty, unit }), rate = u.rate || 1;
+          if (m && m.rate !== rate) fail('商品单位换算已变化，请重新维护映射');
+          if (Math.abs(u.qty / rate - l.qty) > 1e-8) fail('单位换算精度不足，请使用基本单位');
+          Object.assign(line, { productId: p.id, productName: p.name, mappedUnit: unit, rate, mappingVersion: m?.version || 0 });
+        } catch (e) { errors.push(`${l.lineId}：${e.message}`); line.error = e.message; }
+      }
+      resolved.push(line);
+    }
+    let status = errors.length ? 'conflict' : missing ? 'unmatched' : 'ready', saleId = '', saleNo = '';
+    const existing = db.prepare('SELECT * FROM ec_orders WHERE platform=? AND external_shop_id=? AND external_order_id=?').get(shop.platform, shop.external_shop_id, g.orderId);
+    const oldSale = existing ? null : salesByCheckout.get(ecCheckout(shop, g.orderId));
+    if (existing || oldSale) {
+      const link = existing && db.prepare('SELECT * FROM ec_sales_links WHERE order_id=? AND split_key=?').get(existing.id, 'main');
+      const sale = oldSale || link && get('sales', link.sale_id);
+      saleId = sale?.id || link?.sale_id || ''; saleNo = sale?.no || '';
+      if (!errors.length && sourceHash === (existing?.source_hash || oldSale?.ecommerceSourceHash)) status = 'existing';
+      else { status = 'conflict'; errors.push('此外部订单已处理，内容发生变化，不能覆盖原销售单'); }
+      if (!sale || sale.status === '已作废') warnings.push('关联销售单已删除或作废，外部身份仍保留，不会重新开单');
+    }
+    // 同商品多行先汇总库存预警，但不把缺货当作接单失败。
+    const needs = new Map();
+    for (const l of resolved.filter(l => l.productId)) needs.set(l.productId, (needs.get(l.productId) || 0) + l.qty * l.rate);
+    for (const [pid, qty] of needs) { const p = productsById.get(pid); if (whQty(p, shop.warehouse_id) < qty) warnings.push(`${p.name}：默认仓库库存不足，发货时需补货或选择其他仓库`); }
+    const resolutionHash = ecHash({ shopVersion: shop.version, customer: shop.customer_id, wh: shop.warehouse_id, sourceHash,
+      items: resolved.map(l => [l.lineId, l.productId, l.mappedUnit, l.rate, l.mappingVersion]) });
+    orders.push({ orderId: g.orderId, status, rowNos: g.rowNos, errors, warnings, lines: resolved, totalCents, sourceHash, resolutionHash, normalized, saleId, saleNo });
+  }
+  const counts = Object.fromEntries(['ready', 'existing', 'unmatched', 'conflict'].map(s => [s, orders.filter(o => o.status === s).length]));
+  return { shopId: shop.id, templateVersion: 'taobao-v1', orders, counts, canCommit: !counts.unmatched && !counts.conflict };
+}
+function ecPreview(ctx) {
+  const shop = ecShop(ctx, ctx.body.shopId), rows = ctx.body.rows;
+  const preview = ecBuildPreview(ctx, shop, rows), id = uid(), now = new Date().toISOString();
+  db.prepare(`INSERT INTO ec_import_batches (id,shop_id,creator_id,file_name,file_hash,template_version,status,source_rows,preview,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?)`).run(id, shop.id, ctx.user.id, ecText(ctx.body.fileName, '文件名', 200), ecHash(rows), 'taobao-v1', 'preview', JSON.stringify(rows), JSON.stringify(preview), now);
+  audit(ctx, '预览电商订单', `${shop.name} ${rows.length} 行`);
+  return { id, status: 'preview', ...preview };
+}
+function ecBatch(ctx) {
+  const b = db.prepare('SELECT * FROM ec_import_batches WHERE id=?').get(ecText(ctx.params.id, '批次', 64, true)) || fail('导入批次不存在', 404);
+  if (b.creator_id !== ctx.user.id && ctx.user.role !== 'admin') fail('只能访问自己的导入批次', 403);
+  ecShop(ctx, b.shop_id, false);
+  return b;
+}
+function ecBatchView(ctx) {
+  const b = ecBatch(ctx);
+  return { id: b.id, status: b.status, fileName: b.file_name, createdAt: b.created_at, ...JSON.parse(b.preview), result: b.result ? JSON.parse(b.result) : null };
+}
+function ecCommit(ctx) {
+  return tx(() => {
+    const b = ecBatch(ctx);
+    if (b.status === 'committed') return JSON.parse(b.result);
+    const shop = ecShop(ctx, b.shop_id), old = JSON.parse(b.preview);
+    if (!old.canCommit) fail('预览有待匹配或冲突订单，请处理后重新预览；整批未生成销售单');
+    const rows = JSON.parse(b.source_rows), current = ecBuildPreview(ctx, shop, rows);
+    if (!current.canCommit) fail('订单或映射校验失败，请重新预览；整批未生成销售单');
+    for (const o of current.orders.filter(o => o.status === 'ready')) {
+      const before = old.orders.find(x => x.orderId === o.orderId);
+      if (before?.status !== 'ready' || before.resolutionHash !== o.resolutionHash) fail('店铺或商品映射已变化，请重新预览；整批未生成销售单');
+    }
+    let created = 0, skipped = 0;
+    const rawGroups = new Map();
+    for (const raw of rows) { const id = ecRow(raw).orderId, group = rawGroups.get(id) || []; group.push(raw); rawGroups.set(id, group); }
+    const resultOrders = [];
+    for (const o of current.orders) {
+      if (o.status === 'existing') { skipped++; resultOrders.push({ orderId: o.orderId, saleId: o.saleId, saleNo: o.saleNo, existing: true }); continue; }
+      const n = o.normalized;
+      const sale = saveOrder({ ...ctx, body: { partyId: shop.customer_id, date: n.date, address: n.fullAddress, receiver: n.receiver,
+        shippingFee: n.shippingFeeCents / 100, discount: n.discountCents / 100, checkoutId: ecCheckout(shop, o.orderId),
+        remark: ['淘宝 ' + shop.name + ' / ' + o.orderId, n.buyerRemark && '买家：' + n.buyerRemark, n.sellerRemark && '商家：' + n.sellerRemark].filter(Boolean).join('\n'),
+        items: o.lines.map(l => ({ productId: l.productId, qty: l.qty, unit: l.mappedUnit, price: l.priceCents / 100, lineDiscount: l.lineDiscountCents / 100 })) } }, 'sales', null, true);
+      const fullSale = get('sales', sale.id);
+      if (Math.round(orderTotal(fullSale) * 100) !== n.totalCents) fail('销售单金额与导入金额不一致，整批已回滚');
+      const id = uid(), now = new Date().toISOString();
+      fullSale.wh = shop.warehouse_id; fullSale.ecommerceOrderId = id; fullSale.ecommerceSourceHash = o.sourceHash;
+      fullSale.ecommerceSource = { platform: shop.platform, shopId: shop.id, externalShopId: shop.external_shop_id, orderId: o.orderId, paidAt: n.paidAt };
+      fullSale.items.forEach((l, i) => { l.externalLineId = o.lines[i].lineId; });
+      put('sales', fullSale);
+      db.prepare(`INSERT INTO ec_orders (id,shop_id,platform,external_shop_id,external_order_id,source_updated_at,source_hash,raw_data,normalized_data,status,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(id, shop.id, shop.platform, shop.external_shop_id, o.orderId, n.sourceUpdatedAt, o.sourceHash,
+          JSON.stringify(rawGroups.get(o.orderId)), JSON.stringify(n), 'imported', now);
+      db.prepare('INSERT INTO ec_sales_links (id,order_id,split_key,sale_id,line_allocations,created_at) VALUES (?,?,?,?,?,?)')
+        .run(uid(), id, 'main', sale.id, JSON.stringify(o.lines.map((l, i) => ({ externalLineId: l.lineId, saleLine: i, qty: l.qty, baseQty: fullSale.items[i].qty }))), now);
+      created++; resultOrders.push({ orderId: o.orderId, saleId: sale.id, saleNo: sale.no, existing: false });
+    }
+    const result = { id: b.id, status: 'committed', created, skipped, orders: resultOrders };
+    db.prepare('UPDATE ec_import_batches SET status=?,result=?,committed_at=? WHERE id=?').run('committed', JSON.stringify(result), new Date().toISOString(), b.id);
+    audit(ctx, '导入电商订单', `${shop.name} 新增 ${created}，已存在 ${skipped}`);
+    return result;
+  });
+}
+function ecOrders(ctx) {
+  const shop = ecShop(ctx, ctx.query.get('shopId'), false);
+  const page = Number(ctx.query.get('page') || 1), limit = 100;
+  if (!Number.isSafeInteger(page) || page < 1 || page > 1e7) fail('页码不正确');
+  return { total: db.prepare('SELECT COUNT(*) n FROM ec_orders WHERE shop_id=?').get(shop.id).n, page,
+    orders: db.prepare(`SELECT o.id,o.external_order_id,o.status,o.created_at,l.sale_id FROM ec_orders o LEFT JOIN ec_sales_links l ON l.order_id=o.id AND l.split_key='main'
+      WHERE o.shop_id=? ORDER BY o.created_at DESC,o.id DESC LIMIT ? OFFSET ?`).all(shop.id, limit, (page - 1) * limit).map(o => {
+        const sale = get('sales', o.sale_id); return { ...o, saleNo: sale?.no || '', saleStatus: sale?.status || '已删除' };
+      }) };
 }
 
 // 按权限裁剪下发给前端的数据
@@ -4304,6 +4659,7 @@ function backup() {
   COLS.forEach(c => { data[c] = list(c); });
   data.images = db.prepare('SELECT id, mime, data FROM images').all().map(r => ({ id: r.id, mime: r.mime, data: Buffer.from(r.data).toString('base64') }));
   data.costLayers = db.prepare('SELECT id, product_id, wh, date, qty, unit, ref, created_at FROM cost_layers').all();
+  data.ecommerce = ecommerceBackup();
   const roles = db.prepare('SELECT id, name, perms, created_at FROM roles').all();
   return { app: 'XERP', version: VERSION, exportedAt: new Date().toISOString(), settings: getMeta('settings', {}), counters: getMeta('counters', {}), roles, data };
 }
@@ -5145,6 +5501,14 @@ function importParties(ctx) {
   });
 }
 route('POST', '/api/import/parties', ctx => importParties(ctx), { perm: 'parties' });
+route('GET', '/api/ecommerce/shops', ecShops, { perm: 'sales' });
+route('POST', '/api/ecommerce/shops', ecSaveShop, { perm: 'sales' });
+route('GET', '/api/ecommerce/sku-mappings', ecMappings, { perm: 'sales' });
+route('PUT', '/api/ecommerce/sku-mappings', ecSaveMapping, { perm: 'sales' });
+route('POST', '/api/ecommerce/imports/preview', ecPreview, { perm: 'sales' });
+route('POST', '/api/ecommerce/imports/:id/commit', ecCommit, { perm: 'sales' });
+route('GET', '/api/ecommerce/imports/:id', ecBatchView, { perm: 'sales' });
+route('GET', '/api/ecommerce/orders', ecOrders, { perm: 'sales' });
 const orderPerm = { perm: ctx => (ORD[ctx.params.kind] || ORD.purchase).perm };
 route('GET', '/api/orders/:kind', ctx => listOrders(ctx, ctx.params.kind), orderPerm);
 route('POST', '/api/orders/:kind', ctx => saveOrder(ctx, ctx.params.kind, null), orderPerm);
