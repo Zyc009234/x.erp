@@ -41,7 +41,7 @@ public class MainActivity extends Activity {
         TextView tip = new TextView(this);
         tip.setText("把电脑后台「收款助手」里生成的 ID 和密钥填到这里。\n" +
                 "1. 保存并启动\n2. 打开通知使用权，勾选本应用\n3. 手机保持联网、微信通知打开\n" +
-                "付款到账后会自动回调，电脑上自动发授权码。");
+                "收款通知会回传待核验线索；核对真实到账后，在电脑后台确认发码。");
         tip.setTextSize(14);
         tip.setTextColor(0xff475569);
         tip.setPadding(0, pad / 2, 0, pad);

@@ -626,6 +626,14 @@ function imgMime(b) {
   if (b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
   return '';
 }
+function cleanPhotos(raw) {
+  return (Array.isArray(raw) ? raw : []).slice(0, 4).map(photo => {
+    if (typeof photo !== 'string' || photo.length > 800000) fail('照片格式或大小不正确');
+    const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(photo);
+    if (!m || imgMime(Buffer.from(m[2], 'base64')) !== m[1]) fail('照片必须为有效的 JPG、PNG 或 WebP 图片');
+    return photo;
+  });
+}
 function saveProductImage(ctx, id) {
   const m = /^data:image\/[a-z+]+;base64,([A-Za-z0-9+/=]+)$/.exec(String(ctx.body.data || '')) || fail('图片格式不正确');
   const buf = Buffer.from(m[1], 'base64');
@@ -653,7 +661,7 @@ function getProductImage(ctx, id) {
   return { [RAW]: { type: r.mime, body: Buffer.from(r.data) } };
 }
 const whName = id => (get('warehouses', id) || {}).name || '已删除仓库';
-const whQty = (p, w) => (p.wh && p.wh[w]) || 0;
+const whQty = (p, w) => round4((p.wh && p.wh[w]) || 0);
 function pickWh(id) {
   id = str(id, 64) || DEFAULT_WH;
   get('warehouses', id) || fail('仓库不存在');
@@ -871,9 +879,10 @@ function rebuildAllCostLayers() { list('products').forEach(rebuildCostLayers); }
  * 返回 { unit: 计价单价, alloc: 本次涉及的批次 }
  */
 function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice, date, wh = DEFAULT_WH, batch, alloc, serials, undo, preferBatch, voided, centCost = false } = {}) {
-  const before = p.stock || 0, cost0 = p.cost || 0, after = before + qty;
+  qty = round4(qty);
+  const before = round4(p.stock || 0), cost0 = p.cost || 0, after = round4(before + qty);
   if (!p.wh) p.wh = { [DEFAULT_WH]: before };
-  if (qty < 0 && whQty(p, wh) + qty < 0) fail(`「${p.name}」在${whName(wh)}库存不足（需 ${-qty}，现有 ${whQty(p, wh)}）`);
+  if (qty < 0 && round4(whQty(p, wh) + qty) < 0) fail(`「${p.name}」在${whName(wh)}库存不足（需 ${-qty}，现有 ${whQty(p, wh)}）`);
   if (p.serial && qty) moveSerials(p, qty, wh, { serials, undo, ref, kind, date, party: note });
   const fifo = fifoOn();
   let unit = cost0, costCents;
@@ -893,7 +902,7 @@ function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice
     }
   }
   p.stock = after;
-  p.wh[wh] = whQty(p, wh) + qty;
+  p.wh[wh] = round4(whQty(p, wh) + qty);
   if (fifo && qty) refreshFifoCost(p, unit);
   let used;
   if (p.batch && qty) {
@@ -2517,7 +2526,7 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
   const srcKind = b.srcOrderId ? (b.srcOrderKind === 'purchase' || (!b.srcOrderKind && dir === 'in') ? 'purchase' : 'sales') : '';
   const srcOrder = srcKind ? get(srcKind === 'sales' ? 'sales' : 'purchases', str(b.srcOrderId, 64)) : null;
   if (b.srcOrderId && !srcOrder) fail('来源订单不存在');
-  const canInPrice = seesCost(ctx.perms) || (srcKind === 'purchase' && !!srcOrder);
+  const canInPrice = seesCost(ctx.perms);
   const canOutSale = seesSalePrice(ctx.perms) || (srcKind === 'sales' && !!srcOrder);
   const wh = pickWh(b.wh);
   const items = (Array.isArray(b.items) ? b.items : []).filter(i => i && i.productId).map(i => {
@@ -2528,7 +2537,7 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
     const poUnitPrice = poLine ? round6(orderLineEffectiveBasePrice(srcOrder, poLine) * (l.rate || 1)) : null;
     const price = dir === 'in' && canInPrice
       ? (i.price !== undefined && i.price !== '' ? Number(i.price) : (poUnitPrice != null ? poUnitPrice : (p.cost || 0) * (l.rate || 1)))
-      : (p.cost || 0) * (l.rate || 1);
+      : (dir === 'in' && poUnitPrice != null ? poUnitPrice : (p.cost || 0) * (l.rate || 1));
     if (!Number.isFinite(price) || price < 0) fail(`「${p.name}」单价不正确`);
     const it = { productId: p.id, ...l, price: dir === 'in' ? basePrice(round6(price), l) : 0, ...(dir === 'in' && l.rate ? { uprice: round6(price) } : {}), note: str(i.note, 100) };
     // 出库单价（销售价）：有查看销售价权限或关联销售订单发货时允许记录；库存成本照旧按设置的成本口径
@@ -2749,11 +2758,21 @@ function approveStockDoc(ctx, id, pass) {
     return maskStockDoc(ctx, o);
   });
 }
-function voidStockDoc(ctx, id) {
-  return tx(() => {
+function voidStockDoc(ctx, id, inBomTransaction = false) {
+  const run = () => {
     const o = get('stockDocs', id) || fail('单据不存在', 404);
     if (o.productionOrderId) fail('生产订单关联单据不能单独修改、删除或作废', 409);
     ownDoc(ctx, o);
+    if (o.bomGroup && !inBomTransaction) {
+      const pair = list('stockDocs').filter(d => d.bomGroup === o.bomGroup);
+      if (pair.length !== 2 || !pair.some(d => d.dir === 'in') || !pair.some(d => d.dir === 'out')) fail('BOM 配对单据不完整，不能作废', 409);
+      if (!ctx.perms.has('inv.void')) fail('没有权限：' + PERM_LABEL['inv.void'], 403);
+      pair.forEach(d => { ownDoc(ctx, d); if (d.status !== '正常') fail('BOM 配对单据状态不一致，不能作废', 409); });
+      // Remove the generated goods first, then restore consumed goods, in one transaction.
+      pair.sort((a, b) => (a.dir === 'in' ? -1 : 1) - (b.dir === 'in' ? -1 : 1))
+        .forEach(d => voidStockDoc(ctx, d.id, true));
+      return maskStockDoc(ctx, get('stockDocs', id));
+    }
     if (o.status === '已作废') fail('单据已作废');
     if (o.status === '待审核' || o.status === '已驳回') {  // 还没改过库存，作废只改状态；制单人可以作废自己的
       if (!ctx.perms.has('inv.void') && o.creatorId !== ctx.user.id) fail('没有权限：' + PERM_LABEL['inv.void'], 403);
@@ -2767,6 +2786,11 @@ function voidStockDoc(ctx, id) {
     if (!ctx.perms.has('inv.void')) fail('没有权限：' + PERM_LABEL['inv.void'], 403);
     if (o.srcOrderKind === 'grain') fail('粮食收购生成的入库单请在「粮食收购」页面作废');
     if (o.srcOrderKind === 'eng') fail('工程单生成的出库单请在「工程结算」页面作废');
+    if (o.srcOrderKind === 'repair') fail('维修领料单请在「维修工单」页面作废');
+    if (o.srcOrderId && ['sales', 'purchase'].includes(o.srcOrderKind || (o.dir === 'out' ? 'sales' : 'purchase'))) {
+      const returns = o.dir === 'out' ? 'salesReturns' : 'purchaseReturns';
+      if (list(returns).some(r => r.srcId === o.srcOrderId && r.status !== '已作废')) fail('来源订单已有退货单，请先作废退货单再作废出入库单', 409);
+    }
     const isRetDoc = o.srcOrderKind === 'salesReturn' || o.srcOrderKind === 'purchaseReturn';
     const retOrd = isRetDoc && o.srcOrderId ? get(ORD[o.srcOrderKind].col, o.srcOrderId) : null;
     if (retOrd && (retOrd.refunded || 0) > 0) fail('关联退货单已有退款或冲抵记录，不能作废此出入库单');
@@ -2798,7 +2822,8 @@ function voidStockDoc(ctx, id) {
     voidShipmentsOf('out', o.id);
     audit(ctx, '作废' + DOC[o.dir].title, o.no + (reason ? ' ' + reason : ''));
     return maskStockDoc(ctx, o);
-  });
+  };
+  return inBomTransaction ? run() : tx(run);
 }
 function markPrinted(ctx, id) {
   return tx(() => {
@@ -4235,7 +4260,7 @@ function createGrainDoc(ctx) {
       }
     }
     // #141 过磅照片（最多 4 张，单张 ≤ 800KB）
-    const photos = (Array.isArray(b.photos) ? b.photos : []).filter(x => typeof x === 'string' && x.length <= 800000 && /^data:image\/(jpeg|png|webp);base64,/i.test(x)).slice(0, 4);
+    const photos = cleanPhotos(b.photos);
 
     const payNow = round2(Number(b.payNow || 0));
     if (!Number.isFinite(payNow) || payNow < 0 || payNow > totalAmount + 0.001) fail('实付/实收结算金额必须在 0 ~ 结算总额之间');
@@ -6276,7 +6301,7 @@ route('POST', '/api/farm-logs', ctx => tx(() => {
   const firstPlot = matchedPlots[0] || null;
   const date = isDate(b.date) ? b.date : today();
   const task = str(b.task, 100) || fail('请填写农事安排 / 内容');
-  const photos = (Array.isArray(b.photos) ? b.photos : []).filter(x => typeof x === 'string' && x.length <= 800000 && /^data:image\/(jpeg|png|webp);base64,/i.test(x)).slice(0, 4);
+  const photos = cleanPhotos(b.photos);
   const sd = b.stockDocId ? get('stockDocs', str(b.stockDocId, 64)) : null;
   const materials = Array.isArray(b.materials)
     ? b.materials.filter(m => m && str(m.name, 80)).slice(0, 30).map(m => ({ productId: str(m.productId, 64), name: str(m.name, 80), qty: round2(Math.max(0, Number(m.qty || 0))), unit: str(m.unit, 20) }))
@@ -6344,6 +6369,9 @@ route('PUT', '/api/serials/:id', ctx => tx(() => {
 /* ---------- #164 独立销售出库单补转销售订单（客户对账打通） ---------- */
 route('POST', '/api/stockdocs/:id/link-sale', ctx => tx(() => {
   const o = get('stockDocs', ctx.params.id) || fail('出库单不存在', 404);
+  ownDoc(ctx, o);
+  const oldCustomer = o.customerId ? get('customers', o.customerId) : list('customers').find(c => c.name === o.party);
+  if (oldCustomer && !canSeeCustomer(oldCustomer, ctx)) fail('只能关联自己负责客户的出库单', 403);
   if (o.dir !== 'out' || o.type !== '销售出库') fail('只有销售出库单可以转为销售订单');
   if (o.status === '已作废') fail('已作废的出库单不能关联销售订单');
   if (o.srcOrderId) fail('该出库单已关联来源订单：' + (o.srcOrderNo || o.srcOrderId));
@@ -6405,6 +6433,7 @@ route('POST', '/api/repairs', ctx => tx(() => {
   const wh = pickWh(b.wh);
   const parts = cleanRepairParts(ctx, b.parts);
   if (parts.length && !ctx.perms.has('inv.out')) fail('领用维修配件需要「开出库单」权限', 403);
+  if (parts.length && needApprove('out') && !ctx.perms.has('inv.approve')) fail('已开启出库审核，维修领料还需要审核权限', 403);
   const id = uid(), no = nextNo(REPAIR);
   let stockDocId = '', stockDocNo = '';
   if (parts.length) {
@@ -6420,7 +6449,8 @@ route('POST', '/api/repairs', ctx => tx(() => {
       party: customerName || deviceName, handler: str(b.technician, 32) || ctx.user.name, remark: `维修工单领料 ${no} · ${deviceName}`,
       srcOrderId: id, srcOrderNo: no, srcOrderKind: 'repair',
       items: parts.map(i => ({ productId: i.productId, unit: i.unit, qty: i.qty, price: i.cost || 0, sale: i.price, note: '维修 ' + no })),
-      status: '正常', creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(), printCount: 0
+      status: '正常', creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(), printCount: 0,
+      ...(needApprove('out') ? { approver: ctx.user.name, approvedAt: new Date().toISOString() } : {})
     };
     put('stockDocs', sd); stockDocId = sd.id; stockDocNo = sd.no;
   }
@@ -6456,6 +6486,7 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
   if ('otherFee' in b) o.otherFee = round2(Math.max(0, Number(b.otherFee || 0)));
   if (Array.isArray(b.addParts) && b.addParts.length) {
     if (!ctx.perms.has('inv.out')) fail('追加维修领料需要「开出库单」权限', 403);
+    if (needApprove('out') && !ctx.perms.has('inv.approve')) fail('已开启出库审核，维修领料还需要审核权限', 403);
     const added = cleanRepairParts(ctx, b.addParts);
     const wh = o.wh || DEFAULT_WH;
     const lack = lackOf(added, wh);
@@ -6471,13 +6502,15 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
     const newItems = added.map(i => ({ productId: i.productId, unit: i.unit, qty: i.qty, price: i.cost || 0, sale: i.price, note: '维修 ' + o.no }));
     if (sd && sd.status === '正常') {
       sd.items = [...(sd.items || []), ...newItems];
+      if (needApprove('out')) Object.assign(sd, { approver: ctx.user.name, approvedAt: new Date().toISOString() });
       put('stockDocs', sd);
     } else {
       const nsd = {
         id: uid(), no: nextNo(DOC.out), dir: 'out', type: '领料出库', wh, date: today(), time: hhmm(),
         party: o.customerName || o.deviceName, handler: o.technician || ctx.user.name, remark: `维修工单领料 ${o.no} · ${o.deviceName}`,
         srcOrderId: o.id, srcOrderNo: o.no, srcOrderKind: 'repair',
-        items: newItems, status: '正常', creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(), printCount: 0
+        items: newItems, status: '正常', creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(), printCount: 0,
+        ...(needApprove('out') ? { approver: ctx.user.name, approvedAt: new Date().toISOString() } : {})
       };
       put('stockDocs', nsd); o.stockDocId = nsd.id; o.stockDocNo = nsd.no;
     }
@@ -6511,9 +6544,10 @@ route('POST', '/api/repairs/:id/void', ctx => tx(() => {
     if (!ctx.perms.has('inv.void') && !ctx.perms.has('inv.out')) fail('作废含配件领料的维修工单需要库存出库或作废权限', 403);
     list('stockLogs').filter(l => (l.ref === o.no || (o.stockDocNo && l.ref === o.stockDocNo)) && !l.voided)
       .forEach(l => put('stockLogs', { ...l, voided: true }));
-    for (const i of o.parts || []) {
+    // The current stock document is authoritative: legacy earlier documents may already be reversed.
+    for (const i of (sd ? sd.items : o.parts) || []) {
       const p = get('products', i.productId);
-      if (p) moveStock(ctx, p, i.qty, '作废冲回', o.no, o.deviceName, { price: i.cost != null ? i.cost : p.cost || 0, wh: o.wh || DEFAULT_WH, voided: true });
+      if (p) moveStock(ctx, p, i.qty, '作废冲回', o.no, o.deviceName, { price: sd ? i.price : (i.cost != null ? i.cost : p.cost || 0), wh: o.wh || DEFAULT_WH, voided: true });
     }
     if (sd) { Object.assign(sd, { status: '已作废', voidBy: ctx.user.name, voidAt: new Date().toISOString() }); put('stockDocs', sd); }
   }

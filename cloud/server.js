@@ -71,6 +71,11 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT, relay TEXT, amount INTEGER, source TEXT,
     text TEXT, at INTEGER, matched TEXT
   );
+  CREATE TABLE IF NOT EXISTS relay_events (
+    relay TEXT NOT NULL, event_id TEXT NOT NULL, nonce TEXT NOT NULL, payload_hash TEXT NOT NULL,
+    response TEXT NOT NULL, received INTEGER NOT NULL,
+    PRIMARY KEY (relay, event_id), UNIQUE (relay, nonce)
+  );
 `);
 for (const col of ['slug', 'tunnel_hash']) {
   try { db.exec(`ALTER TABLE accounts ADD COLUMN ${col} TEXT`); } catch (e) {}
@@ -142,6 +147,7 @@ if (!fs.existsSync(PW_FILE)) {
   }
 }
 const ADMIN_PW = fs.readFileSync(PW_FILE, 'utf8').trim();
+const ADMIN_CSRF = crypto.createHmac('sha256', ADMIN_PW).update('confirm-cloud-payment').digest('hex');
 
 function body(req, max) {
   return new Promise((resolve, reject) => {
@@ -226,15 +232,45 @@ function verifyRelay(b) {
   if (!r) throw Object.assign(new Error('收款助手未注册或已停用'), { status: 403 });
   const at = +b.at;
   if (!at || Math.abs(now() - at) > 300) throw Object.assign(new Error('请求已过期，请检查手机时间'), { status: 400 });
-  const want = relayHmac(r.secret, [b.device, b.source || '', b.amount || 0, at, b.nonce || ''].join('\n'));
+  if (!/^[a-f0-9]{16,64}$/.test(b.nonce || '')) throw Object.assign(new Error('请求标识不正确'), { status: 400 });
+  const fields = [b.device, b.source || '', b.amount || 0, at, b.nonce];
+  if (b.source !== 'heartbeat') {
+    if (!['wechat', 'alipay'].includes(b.source) || !/^[a-f0-9]{64}$/.test(b.eventId || '') || !Number.isSafeInteger(b.amount) || b.amount <= 0) {
+      throw Object.assign(new Error('到账事件不正确，请更新收款助手'), { status: 400 });
+    }
+    fields.push(b.eventId, tokenHash(b.text || ''));
+  }
+  const want = relayHmac(r.secret, fields.join('\n'));
   if (!safeEqualHex(want, b.sign)) throw Object.assign(new Error('签名不正确'), { status: 403 });
   db.prepare('UPDATE relays SET last_seen = ? WHERE id = ?').run(now(), r.id);
   return r;
 }
 function uniqueAmount(base) {
-  const used = new Set(db.prepare("SELECT amount FROM orders WHERE status = 'pending' AND channel = 'relay' AND created > ?").all(now() - MATCH_TTL).map(r => r.amount));
+  // Reserve recently paid/void amounts too: a delayed notification must not target a new order.
+  const used = new Set(db.prepare('SELECT amount FROM orders WHERE created > ?').all(now() - MATCH_TTL).map(r => r.amount));
   for (let i = 1; i <= 99; i++) if (!used.has(base + i)) return base + i;
-  return base;
+  throw Object.assign(new Error('当前付款订单较多，请稍后重试'), { status: 429 });
+}
+function receiveRelay(b) {
+  const relay = verifyRelay(b);
+  const hash = tokenHash(JSON.stringify([b.source, b.amount, b.text || '']));
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const old = db.prepare('SELECT * FROM relay_events WHERE relay=? AND event_id=?').get(relay.id, b.eventId);
+    if (old) {
+      if (old.payload_hash !== hash) throw Object.assign(new Error('到账事件内容发生变化'), { status: 409 });
+      db.exec('COMMIT'); return JSON.parse(old.response);
+    }
+    if (db.prepare('SELECT 1 FROM relay_events WHERE relay=? AND nonce=?').get(relay.id, b.nonce)) throw Object.assign(new Error('请求标识已使用'), { status: 409 });
+    const o = db.prepare("SELECT * FROM orders WHERE status='pending' AND amount=? AND created>? AND channel IN ('relay','manual') ORDER BY created DESC LIMIT 1").get(b.amount, now() - MATCH_TTL);
+    // A phone notification is only a clue, not a verifiable payment receipt. Never issue codes here.
+    const result = { ok: true, matched: false, pendingVerification: true, order: o?.id || null };
+    db.prepare('INSERT INTO relay_log (relay,amount,source,text,at,matched) VALUES (?,?,?,?,?,?)')
+      .run(relay.id, b.amount, b.source, String(b.text || '').slice(0, 500), now(), o ? '待核验 ' + o.id : null);
+    db.prepare('INSERT INTO relay_events (relay,event_id,nonce,payload_hash,response,received) VALUES (?,?,?,?,?,?)')
+      .run(relay.id, b.eventId, b.nonce, hash, JSON.stringify(result), now());
+    db.exec('COMMIT'); return result;
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
 function sanitizeName(name) {
   return /^[A-Za-z0-9._-]{1,120}$/.test(name) ? name : null;
@@ -390,7 +426,7 @@ function adminPage(req, res, flash) {
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const rowsA = accounts.map(a => `<tr><td>${esc(a.name || '未命名')}<br><small>${esc(a.device)}</small></td><td>${esc(PLANS[a.plan]?.name || a.plan)}</td><td>${fmtBytes(a.used)} / ${fmtBytes(a.quota)}</td><td>${esc(fmtTime(a.expires))}</td><td>${a.n}</td><td>${esc(fmtTime(a.last_seen))}</td></tr>`).join('');
   const rowsC = codes.map(c => `<tr><td><code>${esc(c.code)}</code></td><td>${esc(PLANS[c.plan]?.name || c.plan)}</td><td>${esc(c.used_by || '未使用')}</td><td>${esc(fmtTime(c.created))}</td><td>${esc(c.note || '')}</td></tr>`).join('');
-  const rowsO = orders.map(o => `<tr><td>${esc(o.id)}</td><td>${esc(PLANS[o.plan]?.name || o.plan)}</td><td>¥${(o.amount / 100).toFixed(2)}</td><td>${esc(o.status)}</td><td>${esc(o.contact || '')}</td><td>${esc(o.code || '')}</td><td>${o.status === 'paid' ? '' : `<form method=post action="admin/order"><input type=hidden name=id value="${esc(o.id)}"><button>标记已付并发码</button></form>`}</td></tr>`).join('');
+  const rowsO = orders.map(o => `<tr><td>${esc(o.id)}</td><td>${esc(PLANS[o.plan]?.name || o.plan)}</td><td>¥${(o.amount / 100).toFixed(2)}</td><td>${esc(o.status)}</td><td>${esc(o.contact || '')}</td><td>${esc(o.code || '')}</td><td>${o.status === 'paid' ? '' : `<form method=post action="admin/order"><input type=hidden name=csrf value="${ADMIN_CSRF}"><input type=hidden name=id value="${esc(o.id)}"><button>已核验真实收款，确认发码</button></form>`}</td></tr>`).join('');
   const rowsR = relays.map(r => `<tr><td>${esc(r.name || '未命名')}<br><small>${esc(r.id)}</small></td><td>${now() - (r.last_seen || 0) < 180 ? '<b style="color:#16a34a">在线</b>' : '<span class=m>离线</span>'}</td><td>${esc(fmtTime(r.last_seen))}</td><td><form method=post action="admin/relay"><input type=hidden name=id value="${esc(r.id)}"><input type=hidden name=toggle value="1"><button>${r.enabled ? '停用' : '启用'}</button></form></td></tr>`).join('');
   const rowsL = relayLogs.map(l => `<tr><td>${esc(fmtTime(l.at))}</td><td>${esc(l.source || '')}</td><td>¥${((l.amount || 0) / 100).toFixed(2)}</td><td>${esc(l.matched || '未匹配')}</td><td style="max-width:360px;white-space:normal">${esc(l.text || '')}</td></tr>`).join('');
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -406,7 +442,7 @@ ${flash ? `<div class=flash>${esc(flash)}</div>` : ''}
 <form class=inline method=post action="admin/relay"><input name=name placeholder="设备名，如 收款手机" style="min-width:180px"><button>添加收款助手</button></form>
 <p class=m style="font-size:13px">添加后把显示的 ID 和密钥填到安卓 App 里。手机保持联网、微信通知权限打开。</p>
 <table><tr><th>名称 / ID</th><th>状态</th><th>最近心跳</th><th></th></tr>${rowsR || '<tr><td colspan=4 class=m>暂无</td></tr>'}</table></div>
-<h2>到账通知记录</h2><div class=c><table><tr><th>时间</th><th>来源</th><th>金额</th><th>匹配订单</th><th>通知原文</th></tr>${rowsL || '<tr><td colspan=5 class=m>暂无</td></tr>'}</table></div>
+<h2>到账线索（须核验）</h2><p class=m>通知不能证明真实到账。请核对微信／支付宝实际收款流水和订单后，再确认发码。</p><div class=c><table><tr><th>时间</th><th>来源</th><th>金额</th><th>匹配订单</th><th>通知原文</th></tr>${rowsL || '<tr><td colspan=5 class=m>暂无</td></tr>'}</table></div>
 </main></body></html>`);
 }
 
@@ -473,7 +509,7 @@ async function refreshStatus(){
     relayOnline=!!d.online;
     const el=document.getElementById('paystate');
     if(el){
-      el.textContent=relayOnline?'收款助手在线：付款后自动发授权码':'收款助手离线：先别付款！等这里变回「在线」再买，付款后才能自动发码';
+      el.textContent=relayOnline?'收款助手在线：付款后需核验实际到账，再发授权码':'收款助手离线：付款后请联系作者核验实际到账';
       el.style.color=relayOnline?'#94a3b8':'#f87171';
       el.style.fontWeight=relayOnline?'400':'700';
     }
@@ -491,7 +527,7 @@ async function buy(plan){
       const m=await fetch('api/order/relay',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan,contact:(document.getElementById('contact')||{}).value||''})});
       const o=await m.json();
       if(!m.ok) throw new Error(o.error||'创建订单失败');
-      box.innerHTML='订单号 <b>'+o.order+'</b>，应付 <b>¥'+(o.amount/100).toFixed(2)+'</b><br>请在 <b>'+fmtTime(o.expires||Date.now()/1000+TTL)+'</b> 前付款，二维码 5 分钟内有效，超时订单直接作废。<br>金额包含随机尾数，请<b>精确支付</b>这个金额，付款后这里会自动显示授权码。<br><img src="https://www.zhaoyoucai.xyz/xerp/img/wechat-pay-20261115.jpg" alt="微信收款码" style="width:190px;margin-top:10px;border-radius:10px;background:#fff">';
+      box.innerHTML='订单号 <b>'+o.order+'</b>，应付 <b>¥'+(o.amount/100).toFixed(2)+'</b><br>请在 <b>'+fmtTime(o.expires||Date.now()/1000+TTL)+'</b> 前付款，二维码 5 分钟内有效，超时订单直接作废。<br>金额包含随机尾数，请<b>精确支付</b>这个金额。付款后需作者核验实际到账，确认后这里会显示授权码。<br><img src="https://www.zhaoyoucai.xyz/xerp/img/wechat-pay-20261115.jpg" alt="微信收款码" style="width:190px;margin-top:10px;border-radius:10px;background:#fff">';
       pollOrder(o.order,true);
       return;
     }
@@ -499,7 +535,7 @@ async function buy(plan){
     const d=await r.json();
     if(!r.ok) throw new Error(d.error||'创建订单失败');
     if(d.disabled){
-      if(!relayOnline&&!confirm('收款助手当前离线：现在付款不能自动发码，要等作者人工确认（可能需要等一会儿）。\\n\\n确定现在下单吗？不着急的话，等上面变回「在线」再买最稳。')) {showBox('已取消。等收款助手恢复在线再买，付款后会自动出码。');return;}
+      if(!relayOnline&&!confirm('收款助手当前离线：现在付款不能自动发码，要等作者人工确认（可能需要等一会儿）。\\n\\n确定现在下单吗？不着急的话，等上面变回「在线」再买最稳。')) {showBox('已取消。付款后请联系作者核验实际到账。');return;}
       const m=await fetch('api/order/manual',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan,contact:(document.getElementById('contact')||{}).value||''})});
       const o=await m.json();
       if(!m.ok) throw new Error(o.error||'创建订单失败');
@@ -771,29 +807,7 @@ const server = http.createServer(async (req, res) => {
       verifyRelay({ ...b, amount: 0, source: 'heartbeat' });
       return json(res, 200, { ok: true, online: true });
     }
-    if (req.method === 'POST' && p === '/api/relay/notify') {
-      const b = await jsonBody(req);
-      let relay;
-      try { relay = verifyRelay(b); }
-      catch (e) {
-        console.error(new Date().toISOString(), 'RELAY verify fail device=' + b.device + ' source=' + b.source + ' amount=' + b.amount + ' err=' + e.message);
-        throw e;
-      }
-      const amount = Math.round(+b.amount || 0);
-      let matched = null;
-      if (amount > 0) {
-        const o = db.prepare("SELECT * FROM orders WHERE status = 'pending' AND amount = ? AND created > ? AND channel IN ('relay', 'manual') ORDER BY CASE WHEN channel = 'relay' THEN 0 ELSE 1 END, created DESC LIMIT 1").get(amount, now() - MATCH_TTL);
-        if (o) {
-          const code = createCode(o.plan, '收款助手 ' + relay.name, o.id);
-          db.prepare('UPDATE orders SET status = ?, paid = ?, code = ? WHERE id = ?').run('paid', now(), code, o.id);
-          matched = o.id;
-        }
-      }
-      db.prepare('INSERT INTO relay_log (relay, amount, source, text, at, matched) VALUES (?,?,?,?,?,?)')
-        .run(relay.id, amount, String(b.source || '').slice(0, 20), String(b.text || '').slice(0, 500), now(), matched);
-      console.log(new Date().toISOString(), 'RELAY notify', relay.id, amount, String(b.source || ''), matched ? ('matched ' + matched) : 'no-match');
-      return json(res, 200, { ok: true, matched: !!matched, order: matched });
-    }
+    if (req.method === 'POST' && p === '/api/relay/notify') return json(res, 200, receiveRelay(await jsonBody(req)));
     if (req.method === 'POST' && p === '/api/pay/create') {
       const b = await jsonBody(req);
       const plan = PLANS[b.plan];
@@ -824,6 +838,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { status: o.status, code: o.code || null, plan: o.plan, amount: o.amount, created: o.created, expires: o.created + ORDER_TTL });
     }
     if (req.method === 'GET' && p === '/mock-pay') {
+      if (process.env.EPAY_MOCK !== '1') return fail(res, 404, '接口不存在');
       const no = url.searchParams.get('order') || '';
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(`<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>模拟支付</title>
@@ -831,9 +846,11 @@ const server = http.createServer(async (req, res) => {
 <h2>模拟支付（仅测试）</h2><p>订单 ${no}</p><form method=post action="${BASE}/api/pay/mock"><input type=hidden name=order value="${no}"><button style="padding:12px 22px;border:0;border-radius:10px;background:#6366f1;color:#fff;font:inherit;cursor:pointer">模拟支付成功</button></form></body></html>`);
     }
     if (req.method === 'POST' && p === '/api/pay/mock') {
+      if (process.env.EPAY_MOCK !== '1') return fail(res, 404, '接口不存在');
       const f = await formBody(req);
       const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(f.get('order'));
       if (!o) { res.writeHead(404); return res.end('order not found'); }
+      if (o.channel !== 'mock' || !['pending', 'paid'].includes(o.status) || (o.status !== 'paid' && o.created + ORDER_TTL < now())) return fail(res, 409, '不是有效的模拟支付订单');
       if (o.status !== 'paid') {
         const code = createCode(o.plan, '模拟支付 ' + o.id, o.id);
         db.prepare('UPDATE orders SET status = ?, paid = ?, code = ? WHERE id = ?').run('paid', now(), code, o.id);
@@ -886,6 +903,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/admin/order' && req.method === 'POST') {
       if (!needAdmin(req, res)) return;
       const f = await formBody(req);
+      if (!safeEqualHex(f.get('csrf'), ADMIN_CSRF)) return fail(res, 403, '请从后台核验收款后确认');
       const o = db.prepare('SELECT * FROM orders WHERE id = ?').get(f.get('id'));
       if (o && o.status !== 'paid') {
         const code = createCode(o.plan, '人工确认 ' + o.id, o.id);
