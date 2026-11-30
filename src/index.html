@@ -1319,6 +1319,7 @@ async function editEntity(type, id) {
   const cfg = ENT[type], rec = id ? byId(db[type], id) : null;
   const costLocked = type === 'products' && rec && rec.stock !== 0;
   const unitLocked = type === 'products' && rec && (rec.stock !== 0 || db.stockLogs.some(l => l.productId === id)
+    || (db.productionOrders || []).some(o => o.productId === id || o.bomSnapshot.some(l => l.productId === id))
     || [...db.sales, ...db.purchases, ...db.salesReturns, ...db.purchaseReturns].some(o => (o.items || []).some(i => i.productId === id)));
   const costWord = db.settings.costMethod === 'fifo' ? '先进先出' : '移动加权';
   if ((type === 'employees' || (type === 'customers' && can('parties.all'))) && !PEOPLE) await loadPeople();
@@ -1492,7 +1493,7 @@ function costAdjust(id) {
   $('#mform').insertAdjacentHTML('afterbegin', `<div class="span2 tip-line" style="background:var(--orange-soft);margin-bottom:12px">当前成本 ${money(p.cost || 0)}，库存 ${num(p.stock)} ${esc(p.unit)}。修正后库存金额会按新成本重算，不会修改库存数量；历史销售成本不会回写。</div>`);
 }
 // 商品行「更多」菜单里的操作
-const prodMoreItems = p => [can('bom') && ['BOM 物料清单', 'bomOpen', p.id], can('bom') && (p.bom || []).length && can('inv.in') && can('inv.out') && ['组装 / 拆卸', 'bomTransform', p.id], isAdmin() && ['修正成本', 'costAdjust', p.id], can('prod.delete') && ['删除', 'del', 'products|' + p.id, 'danger-text']].filter(Boolean);
+const prodMoreItems = p => [can('production.create') && can('bom') && (p.bom || []).length && ['创建生产订单', 'productionNew', p.id], can('bom') && ['BOM 物料清单', 'bomOpen', p.id], can('bom') && (p.bom || []).length && can('inv.in') && can('inv.out') && ['组装 / 拆卸', 'bomTransform', p.id], isAdmin() && ['修正成本', 'costAdjust', p.id], can('prod.delete') && ['删除', 'del', 'products|' + p.id, 'danger-text']].filter(Boolean);
 // 小弹出菜单：贴着按钮显示，点任意地方关闭；菜单项本身也是 data-act 按钮
 function popMenu(anchor, items) {
   const old = $('.pop-menu'); if (old) { old.remove(); if (old._anchor === anchor) return; }
@@ -1759,6 +1760,53 @@ async function bomTpl(p) {
   } catch (e) { toast(e.message, 'error'); }
 }
 
+/* ================= 页面：生产订单 ================= */
+function pageProduction() {
+  const rows = db.productionOrders || [], filters = [{key:'status', label:'全部状态', options:['待领料', '生产中', '已完成'], test:(o, v) => o.status === v}];
+  $('#view').innerHTML = pageHead('生产订单', '从商品 BOM 创建；一次足额领料、全量完工。领料后归集在制成本，完工转入成品。') + `
+    <div class="grid g4 mb">${kpi('待领料', rows.filter(o => o.status === '待领料').length, 'box', 'orange')}${kpi('生产中', rows.filter(o => o.status === '生产中').length, 'box', 'blue')}${kpi('已完成', rows.filter(o => o.status === '已完成').length, 'check', 'green')}${canCost() ? kpi('在制成本', money(sum(rows, o => o.costs.wipCents) / 100), 'coin', 'purple') : kpi('订单数', rows.length, 'box', 'primary')}</div>
+    <div class="card">${toolbar('production', {placeholder:'搜索生产单号 / 成品 / 项目', filters, buttons:can('production.create') && can('bom') && can('prod.view') ? '<button class="btn primary" data-act="productionNew">从 BOM 创建订单</button>' : ''})}<div id="list-production"></div></div>`;
+  mountList('production', {rows:() => rows, search:o => o.no + o.productName + (o.project || ''), filters, columns:[
+    {t:'生产单号', r:o => `<a class="link" data-act="productionView" data-id="${esc(o.id)}">${esc(o.no)}</a>`, s:o => o.no},
+    {t:'成品 / 项目', r:o => `<b>${esc(o.productName)}</b><div class="sub-t">${esc(o.project || '')}</div>`},
+    {t:'数量', cls:'num', r:o => num(o.qty) + ' ' + esc(o.unit)},
+    {t:'领料仓 → 入库仓', r:o => esc(whName(o.issueWh)) + ' → ' + esc(whName(o.receiptWh))},
+    {t:'状态', r:o => badge(o.status, o.status === '已完成' ? 'green' : o.status === '生产中' ? 'blue' : 'orange')},
+    ...(canCost() ? [{t:'归集成本', cls:'num', r:o => money(o.costs.totalCents / 100)}] : []),
+    {t:'操作', r:o => `<div class="ops">${tbtn('详情', 'productionView', o.id)}${o.status === '待领料' && can('production.issue') && can('inv.out') ? tbtn('领料', 'productionIssue', o.id) : ''}${o.status === '生产中' && can('production.complete') && can('inv.in') ? tbtn('完工入库', 'productionComplete', o.id) : ''}</div>`}
+  ]});
+}
+function productionNew(productId) {
+  const products = db.products.filter(p => (p.bom || []).length && !p.serial);
+  if (!products.length) { toast('请先在商品管理维护成品 BOM', 'error'); return; }
+  const idempotencyKey = uid() + uid();
+  formModal({title:'从商品 BOM 创建生产订单', okText:'创建订单', data:{productId:productId || products[0].id, qty:1, date:today(), issueWh:META.defaultWh, receiptWh:META.defaultWh}, fields:[
+    {n:'productId', l:'成品（使用现有 BOM）', type:'select', opts:products.map(p => [p.id, p.sku + ' ' + p.name]), req:true, span:1},
+    {n:'qty', l:'计划产量（基本单位，整数）', type:'number', req:true}, {n:'date', l:'订单日期', type:'date', req:true},
+    {n:'issueWh', l:'领料仓', type:'select', opts:whs().map(w => [w.id, w.name])},
+    {n:'receiptWh', l:'完工入库仓', type:'select', opts:whs().map(w => [w.id, w.name])},
+    {n:'projectId', l:'关联项目', type:'select', opts:[['', '无'], ...(db.projects || []).map(p => [p.id, p.name])]},
+    {n:'remark', l:'备注', type:'textarea', span:1}
+  ], onSubmit:v => mutate('POST', '/api/production-orders', {...v, idempotencyKey}, '生产订单已创建')});
+}
+function productionView(id) {
+  const o = byId(db.productionOrders || [], id); if (!o) return;
+  const cost = o.costs, docs = [['领料出库单', o.issueDocId, o.issueDocNo], ['完工入库单', o.receiptDocId, o.receiptDocNo]];
+  openModal(`${modalHead('生产订单 · ' + esc(o.no))}<div class="m-body"><p><b>${esc(o.productName)}</b> × ${num(o.qty)} ${esc(o.unit)} · ${badge(o.status)}</p><p>项目：${esc(o.project || '无')} · 领料仓：${esc(whName(o.issueWh))} · 入库仓：${esc(whName(o.receiptWh))}</p>
+    <p>创建：${esc(o.creator)} · ${esc(o.date)}${o.issueDate ? '；领料：' + esc(o.issuedBy) + ' · ' + esc(o.issueDate) : ''}${o.completedDate ? '；完工：' + esc(o.completedBy) + ' · ' + esc(o.completedDate) : ''}</p>
+    <h4>BOM 快照</h4><table class="tbl compact"><thead><tr><th>物料</th><th class="num">单位用量</th><th class="num">计划用量</th></tr></thead><tbody>${o.bomSnapshot.map(l => `<tr><td>${esc(l.name || (byId(db.products, l.productId) || {}).name || l.productId)}${l.productId ? '' : '（档案外）'}</td><td class="num">${num(l.qty)}</td><td class="num">${num(l.qty * o.qty)}</td></tr>`).join('')}</tbody></table>
+    ${cost ? `<p>原料：${money(cost.materialCents / 100)}；档案外物料：${money(cost.externalCents / 100)}；人工：${money(cost.laborCents / 100)}；制造费用：${money(cost.overheadCents / 100)}</p><p><b>总成本 ${money(cost.totalCents / 100)}</b> · 在制 ${money(cost.wipCents / 100)} · 已转成品 ${money(cost.finishedCents / 100)}</p>` : ''}
+    ${docs.filter(([, , no]) => no).map(([label, did, no]) => `<p>${label}：${db.stockDocs.some(d => d.id === did) ? `<a class="link" data-act="docView" data-id="${esc(did)}">${esc(no)}</a>` : esc(no)}</p>`).join('')}<p class="sub-t">${esc(o.remark)}</p></div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`);
+}
+function productionExecute(id, action) {
+  const o = byId(db.productionOrders || [], id); if (!o) return;
+  const complete = action === 'complete', idempotencyKey = uid() + uid();
+  formModal({title:(complete ? '完工入库' : '按 BOM 足额领料') + ' · ' + o.no, okText:complete ? '确认全量完工' : '确认领料扣库存', data:{date:today(), laborCents:0, overheadCents:0}, fields:[
+    {n:'date', l:complete ? '完工日期' : '领料日期', type:'date', req:true},
+    ...(complete && canCost() ? [{n:'laborCents', l:'人工费（分，整数）', type:'number'}, {n:'overheadCents', l:'制造费用（分，整数）', type:'number'}] : [])
+  ], onSubmit:v => mutate('POST', `/api/production-orders/${id}/${action}`, {...v, idempotencyKey}, complete ? '完工已入库，成本已转入成品' : '领料已扣库存，订单开始生产')});
+}
+
 /* ================= 页面：库存 ================= */
 const docTitle = dir => dir === 'out' ? '出库单' : '入库单';
 const docPartyLabel = dir => dir === 'out' ? '领用 / 收货单位' : '供货单位';
@@ -1768,7 +1816,7 @@ const DOC_STATUS = {'正常':'blue', '待审核':'orange', '已驳回':'red', '�
 const docBadge = o => badge(o.status, DOC_STATUS[o.status] || 'gray');
 const docApproveOn = dir => !!((db.settings.docApprove || {})[dir]);
 const docPosted = o => o.status === '正常';
-const canDocVoid = o => o.status !== '已作废' && (can('inv.void') || !docPosted(o) && o.creatorId === ME.id);
+const canDocVoid = o => !o.productionOrderId && o.status !== '已作废' && (can('inv.void') || !docPosted(o) && o.creatorId === ME.id);
 const canDocApprove = o => o.status === '待审核' && can('inv.approve');
 const canDocRedo = o => o.status === '已驳回' && o.creatorId === ME.id && can(o.dir === 'in' ? 'inv.in' : 'inv.out');
 const canDocEdit = o => (o.status === '待审核' || o.status === '已驳回') && can(o.dir === 'out' ? 'inv.out' : 'inv.in') && (can('inv.others') || o.creatorId === ME.id);
@@ -3321,8 +3369,8 @@ function stockSummary(from, to, wh = '') {
     for (const l of g[p.id] || []) {
       if (wh && logWh(l) !== wh) { if (l.costAfter != null && l.date <= to) { if (l.date < from) costBegin = l.costAfter; costEnd = l.costAfter; } continue; }
       if (l.date > to) { after += l.qty; continue; }
-      const c = l.cost ?? p.cost ?? 0;
-      if (l.date >= from) { if (!wh && isTransferLog(l)) { /* 仓库间移动 */ } else if (l.qty > 0) { inQ += l.qty; inA += l.qty * c; } else { outQ -= l.qty; outA -= l.qty * c; } }
+      const c = l.cost ?? p.cost ?? 0, amount = l.costCents != null ? l.costCents / 100 : Math.abs(l.qty) * c;
+      if (l.date >= from) { if (!wh && isTransferLog(l)) { /* 仓库间移动 */ } else if (l.qty > 0) { inQ += l.qty; inA += amount; } else { outQ -= l.qty; outA += amount; } }
       else if (l.costAfter != null) costBegin = l.costAfter;
       if (l.costAfter != null) costEnd = l.costAfter;
     }
@@ -10241,6 +10289,7 @@ const NAV = [
   {id:'dashboard', label:'工作台', icon:'dashboard', fn:pageDashboard, perm:'dashboard'},
   {group:'业务管理'},
   {id:'inventory', label:'库存管理', icon:'warehouse', fn:pageInventory, badge:() => lowStock().length, perm:'inv.view'},
+  {id:'production', label:'生产订单', icon:'box', fn:pageProduction, perm:'production.view'},
   {id:'products', label:'商品管理', icon:'box', fn:pageProducts, perm:'prod.view'},
   {id:'sales', label:'销售管理', icon:'sales', fn:() => pageOrders('sales'), badge:() => db.sales.filter(o => o.status === '待发货').length, perm:'sales'},
   {id:'purchase', label:'采购管理', icon:'cart', fn:() => pageOrders('purchase'), badge:() => db.purchases.filter(o => o.status === '待审核').length, perm:'purchase'},
@@ -10749,6 +10798,7 @@ const A = {
     exportCSV(L.n + '_经手明细_' + ui.ppFrom + '_' + ui.ppTo,
       ['商品编码', '商品名称', '单位', '销售数量', ...(mo ? ['销售金额'] : []), ...(P ? ['采购数量', ...(mo ? ['采购金额'] : [])] : []), '入库数量', ...(co ? ['入库金额'] : []), '出库数量', ...(mo ? ['出库金额'] : [])],
       L.rows.map(r => { const p = prodOf(r.pid); return [p.sku, p.name, p.unit, r.sq, ...(mo ? [r.sa.toFixed(2)] : []), ...(P ? [r.pq, ...(mo ? [r.pa.toFixed(2)] : [])] : []), r.iq, ...(co ? [r.ia.toFixed(2)] : []), r.oq, ...(mo ? [r.oa.toFixed(2)] : [])]; })); },
+  productionNew: id => productionNew(id), productionView: id => productionView(id), productionIssue: id => productionExecute(id, 'issue'), productionComplete: id => productionExecute(id, 'complete'),
   bomOpen: id => { closeModal(); bomModal(id); }, bomTransform: id => { closeModal(); bomTransformModal(id); }, prodMore: (id, el) => { const p = byId(db.products, id); if (p) popMenu(el, prodMoreItems(p)); }, bomImport: () => bomImport(),
   partyMore: (id, el) => { const [type, pid] = id.split('|'), isC = type === 'customers', kind = isC ? 'sales' : 'purchase'; popMenu(el, [isC && ['跟进记录', 'followup', pid], can('finance') && [isC ? '登记收款' : '登记付款', 'partyPayment', id], can(kind) && ['专属价', 'priceManage', id], ['删除', 'del', id, 'danger-text']].filter(Boolean)); },
   costAdjust: id => costAdjust(id),

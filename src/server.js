@@ -140,8 +140,8 @@ const fail = (msg, status) => { throw new HttpError(msg, status); };
 function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(), ctx.user ? ctx.user.name : '-', action, String(detail).slice(0, 300), ctx.ip || ''); }
 
 /* ================= 业务常量 ================= */
-const COLS = ['products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'contracts', 'contractTpls', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders'];
-const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders'];
+const COLS = ['products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'contracts', 'contractTpls', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests'];
+const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
 const METHODS = ['银行转账', '现金', '支付宝', '微信', '承兑汇票'];
@@ -176,7 +176,7 @@ const TRANSFER = { col: 'transferDocs', prefix: 'DB', title: '调拨单' };
 const DEFAULT_WH = 'w1';
 
 /* ================= 模块 / 权限 ================= */
-const MODULES = { inventory: '库存管理', products: '商品管理', bom: '生产 / BOM', dashboard: '工作台', sales: '销售管理', purchase: '采购管理', parties: '客户 / 供应商', finance: '财务管理', hr: '人事管理', reports: '统计报表', medical: '医疗器械（GSP）', shipping: '物流运费', agri: '农业 / 粮食收购' };
+const MODULES = { inventory: '库存管理', products: '商品管理', bom: '生产 / BOM', production: '生产制造', dashboard: '工作台', sales: '销售管理', purchase: '采购管理', parties: '客户 / 供应商', finance: '财务管理', hr: '人事管理', reports: '统计报表', medical: '医疗器械（GSP）', shipping: '物流运费', agri: '农业 / 粮食收购' };
 const DEMO = process.env.XERP_DEMO === '1';  // 在线演示，见 HTTP 服务部分的 DEMO_BLOCK
 // 默认只开库存和商品；在线演示默认全开，方便别人看全部功能
 const DEFAULT_MODULES = DEMO ? Object.keys(MODULES) : ['inventory', 'products'];
@@ -192,6 +192,9 @@ const PERMS = [
   ['inv.others', '查看 / 处理他人开的单据', 'inventory'], ['inv.transfer', '开调拨单（仓库之间移库）', 'inventory'],
   ['prod.view', '查看商品档案', 'products'], ['prod.edit', '新增 / 编辑商品', 'products'], ['prod.delete', '删除商品', 'products'],
   ['bom', '设置 BOM 物料清单、生产入库按 BOM 领料', 'bom'],
+  ['production.view', '查看生产订单', 'production'], ['production.create', '从 BOM 创建生产订单', 'production'],
+  ['production.issue', '生产订单领料', 'production'], ['production.complete', '生产订单完工入库', 'production'],
+  ['production.others', '查看 / 处理他人生产订单', 'production'],
   ['dashboard', '工作台', 'dashboard'], ['sales', '销售管理（全部操作）', 'sales'], ['purchase', '采购管理（全部操作）', 'purchase'],
   ['parties', '客户 / 供应商管理', 'parties'], ['parties.all', '查看 / 管理全部客户（不勾则只看自己负责的客户）', 'parties'], ['finance', '财务管理', 'finance'],
   ['expense', '报销：提交、查看自己的报销单', 'finance'], ['exp.approve', '报销审批（查看全部报销单、批准 / 驳回）', 'finance'], ['exp.flow', '报销审批流程设置（指定各节点审核人与默认抄送人）', 'finance'], ['hr', '人事管理', 'hr'], ['reports', '统计报表', 'reports'], ['reports.all', '查看公司全量统计报表（不勾则只看本人业绩统计）', 'reports'],
@@ -346,7 +349,7 @@ function maskStockDoc(ctx, o) {
     ...o,
     items: o.items.map(i => {
       const it = { ...i };
-      if (hideCost) { delete it.price; delete it.uprice; }
+      if (hideCost) { delete it.price; delete it.uprice; delete it.costCents; }
       if (hideSale) { delete it.sale; delete it.usale; }
       return it;
     })
@@ -822,13 +825,13 @@ function addCostLayer(p, wh, qty, unit, ref = '', date = '') {
   if (!(qty > 0)) return;
   S.layerIns.run(uid(), p.id, wh || DEFAULT_WH, date || today(), round4(qty), round4(unit), str(ref, 60), new Date().toISOString());
 }
-function takeCostLayers(p, wh, qty, matchUnit) {
+function takeCostLayers(p, wh, qty, matchUnit, centCost = false) {
   const rows = S.layerAll.all(p.id, wh || DEFAULT_WH).map(r => ({ ...r, left: r.qty }));
-  let remain = qty, total = 0;
+  let remain = qty, total = 0; const terms = [];
   const take = r => {
     if (remain <= 1e-9 || r.left <= 1e-9) return;
     const n = Math.min(remain, r.left);
-    total += n * r.unit;
+    total += n * r.unit; if (centCost) terms.push([n, r.unit]);
     remain = round4(remain - n);
     r.left = round4(r.left - n);
   };
@@ -839,7 +842,8 @@ function takeCostLayers(p, wh, qty, matchUnit) {
     if (r.left <= 1e-9) S.layerDel.run(r.rowid); else S.layerUpd.run(r.left, r.rowid);
   });
   if (remain > 1e-9) total += remain * (p.cost || 0);  // 旧数据没有成本层时按当前成本兜底
-  return { total: round4(total) };
+  if (centCost && remain > 1e-9) terms.push([remain, p.cost || 0]);
+  return { total: round4(total), ...(centCost ? { costCents: productionCents(terms) } : {}) };
 }
 function refreshFifoCost(p, fallback) {
   const stock = p.stock || 0;
@@ -866,13 +870,13 @@ function rebuildAllCostLayers() { list('products').forEach(rebuildCostLayers); }
  * 启用批次的商品：入库按 batch（{ no, prodDate, expDate }）或 alloc（批次列表，冲回 / 调拨用）入批次；出库按 alloc 冲回指定批次，否则先到期先出
  * 返回 { unit: 计价单价, alloc: 本次涉及的批次 }
  */
-function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice, date, wh = DEFAULT_WH, batch, alloc, serials, undo, preferBatch, voided } = {}) {
+function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice, date, wh = DEFAULT_WH, batch, alloc, serials, undo, preferBatch, voided, centCost = false } = {}) {
   const before = p.stock || 0, cost0 = p.cost || 0, after = before + qty;
   if (!p.wh) p.wh = { [DEFAULT_WH]: before };
   if (qty < 0 && whQty(p, wh) + qty < 0) fail(`「${p.name}」在${whName(wh)}库存不足（需 ${-qty}，现有 ${whQty(p, wh)}）`);
   if (p.serial && qty) moveSerials(p, qty, wh, { serials, undo, ref, kind, date, party: note });
   const fifo = fifoOn();
-  let unit = cost0;
+  let unit = cost0, costCents;
   if (qty > 0) {
     const priced = price != null && Number.isFinite(+price);
     if (priced) unit = +price;
@@ -880,7 +884,8 @@ function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice
     if (priced) p.cost = before <= 0 || after <= 0 ? round4(unit) : round4((before * cost0 + qty * unit) / after);
   } else if (qty < 0) {
     if (fifo) {
-      const t = takeCostLayers(p, wh, -qty, reversePrice);
+      const t = takeCostLayers(p, wh, -qty, reversePrice, centCost);
+      if (centCost) costCents = t.costCents;
       unit = round4(t.total / -qty);
     } else if (reversePrice != null) {
       unit = +reversePrice;
@@ -896,8 +901,9 @@ function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice
     else used = takeBatches(p, wh, -qty, alloc, kind, preferBatch);
   }
   put('products', p);
-  addLog(ctx, p.id, kind, qty, ref, note, date, { cost: round4(unit), costAfter: p.cost, wh, ...(used ? { batches: used.map(({ no, expDate, qty }) => ({ no, expDate, qty })) } : {}), ...(p.serial && serials ? { serials } : {}), ...(voided ? { voided: true } : {}) });
-  return { unit, alloc: used };
+  if (centCost) costCents ??= productionCents([[Math.abs(qty), unit]]);
+  addLog(ctx, p.id, kind, qty, ref, note, date, { ...(centCost ? { costCents } : {}), cost: round4(unit), costAfter: p.cost, wh, ...(used ? { batches: used.map(({ no, expDate, qty }) => ({ no, expDate, qty })) } : {}), ...(p.serial && serials ? { serials } : {}), ...(voided ? { voided: true } : {}) });
+  return { unit, alloc: used, ...(centCost ? { costCents } : {}) };
 }
 function nextNo(C) {
   const k = C.prefix + today().replace(/-/g, ''), counters = getMeta('counters', {});
@@ -1103,6 +1109,7 @@ function deleteEntity(ctx, col, id) {
       add('出入库单', list('stockDocs').filter(o => (o.items || []).some(i => i.productId === id)));
       add('盘点单', list('checkDocs').filter(o => (o.lines || []).some(l => l.productId === id)));
       add('调拨单', list('transferDocs').filter(o => (o.items || []).some(i => i.productId === id)));
+      add('生产订单', list('productionOrders').filter(o => o.productId === id || (o.bomSnapshot || []).some(l => l.productId === id)));
       add('粮食收购单', list('grainDocs').filter(o => o.productId === id));
     } else if (col === 'customers') {
       list('sales').filter(o => o.customerId === id).forEach(o => refs.push(`销售单 ${o.no || o.id}`));
@@ -1998,7 +2005,7 @@ function saveProject(ctx, id) {
 function deleteProject(ctx, id) {
   return tx(() => {
     const p = get('projects', id) || fail('项目不存在', 404);
-    const used = ['stockDocs', 'sales', 'purchases', 'salesReturns', 'purchaseReturns'].some(col => list(col).some(o => o.project === p.name));
+    const used = list('productionOrders').some(o => o.projectId === id) || ['stockDocs', 'sales', 'purchases', 'salesReturns', 'purchaseReturns'].some(col => list(col).some(o => o.project === p.name));
     if (used) fail('这个项目已被单据引用，不能删除');
     del('projects', id);
     audit(ctx, '删除项目', p.name);
@@ -2083,6 +2090,170 @@ function adjustStock(ctx, id) {
     return { delta: d, stock: whQty(p, wh) };
   });
 }
+/* ---------- 生产订单：BOM 快照 + 分时领料/完工；金额只保存整数分 ---------- */
+const PRODUCTION = { col: 'productionOrders', prefix: 'MO' };
+// Decimal -> BigInt: round once per cost line (FIFO sums its consumed layers first).
+// Accept the existing yuan prices at the stock boundary without binary float multiplication.
+function productionCents(terms) {
+  let total = 0n, scale = 0;
+  const decimal = v => {
+    if (!Number.isFinite(Number(v)) || Number(v) < 0) fail('成本金额不正确');
+    const [mantissa, exp = '0'] = String(v).toLowerCase().split('e');
+    const [whole, frac = ''] = mantissa.split('.');
+    const power = frac.length - Number(exp);
+    return power < 0 ? [BigInt(whole + frac) * 10n ** BigInt(-power), 0] : [BigInt(whole + frac), power];
+  };
+  for (const term of terms) {
+    let n = 1n, digits = 0;
+    for (const value of term) { const [v, d] = decimal(value); n *= v; digits += d; }
+    if (digits > scale) { total *= 10n ** BigInt(digits - scale); scale = digits; }
+    total += n * 10n ** BigInt(scale - digits);
+  }
+  const denominator = 10n ** BigInt(scale), cents = (total * 100n + denominator / 2n) / denominator;
+  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) fail('成本金额超出安全范围');
+  return Number(cents);
+}
+function productionMoney(n, label) {
+  if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) fail(label + '必须为非负整数分');
+  return n;
+}
+function productionSum(...values) {
+  const n = values.reduce((a, b) => a + BigInt(b), 0n);
+  if (n > BigInt(Number.MAX_SAFE_INTEGER)) fail('成本金额超出安全范围');
+  return Number(n);
+}
+function productionGate(ctx, ...perms) {
+  for (const perm of ['production.view', ...perms]) if (!ctx.perms.has(perm)) fail('没有权限：' + (PERM_LABEL[perm] || perm), 403);
+}
+const productionOwn = (ctx, o) => o.creatorId === ctx.user.id || ctx.perms.has('production.others');
+function productionGet(ctx, id) {
+  const o = get(PRODUCTION.col, id) || fail('生产订单不存在', 404);
+  if (!productionOwn(ctx, o)) fail('只能处理自己的生产订单', 403);
+  return o;
+}
+function maskProduction(ctx, o) {
+  if (seesCost(ctx.perms)) return o;
+  const { costs, ...rest } = o;
+  return { ...rest, bomSnapshot: o.bomSnapshot.map(({ price, ...l }) => l) };
+}
+function productionDate(ctx, raw) {
+  const date = raw ?? today();
+  if (!isDate(date) || fmtDate(new Date(date + 'T12:00:00')) !== date) fail('生产单据日期不正确');
+  if (date > today()) fail('单据日期不能晚于今天');
+  if (date !== today() && !ctx.perms.has('inv.backdate')) fail('没有补录权限，只能开当天的单据', 403);
+  return date;
+}
+// Key is scoped to account and user, but shared across all production write endpoints.
+// Persist both the request hash and response in docs, so backups/restarts preserve retries.
+function productionRequest(ctx, action, fn) {
+  const key = ctx.body.idempotencyKey;
+  if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(key)) fail('请提供 8～100 位 idempotencyKey');
+  const canonical = v => Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object'
+    ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v;
+  const hash = crypto.createHash('sha256').update(JSON.stringify([action, canonical(ctx.body)])).digest('hex');
+  const id = crypto.createHash('sha256').update(ctx.user.id + ':' + key).digest('hex');
+  return tx(() => {
+    const old = get('productionRequests', id);
+    if (old) {
+      if (old.hash !== hash) fail('幂等键已用于不同请求', 409);
+      // Recheck ownership on every replay; permissions are checked by the handler.
+      for (const o of [].concat(old.result)) productionGet(ctx, o.id);
+      return old.result;
+    }
+    const result = fn();
+    put('productionRequests', { id, hash, result, creatorId: ctx.user.id, createdAt: new Date().toISOString() });
+    return result;
+  });
+}
+function productionCreate(ctx, b) {
+  if (!b || typeof b !== 'object') fail('生产订单格式不正确');
+  const p = get('products', str(b.productId, 64)) || fail('成品不存在', 404);
+  if (!Number.isSafeInteger(b.qty) || b.qty < 1 || b.qty > 1000000) fail('生产数量必须为 1～1000000 的整数');
+  if (p.serial) fail('生产订单 MVP 暂不支持序列号成品');
+  const bomSnapshot = cleanBomLines(p, p.bom || []).map(l => {
+    if (!l.productId) return l;
+    const m = get('products', l.productId);
+    return { ...l, name: m.name, sku: m.sku, unit: m.unit, spec: m.spec };
+  });
+  if (!bomSnapshot.length) fail('成品没有 BOM，请先维护现有商品 BOM');
+  for (const l of bomSnapshot) if (l.productId) {
+    const m = get('products', l.productId) || fail('BOM 物料已删除');
+    if (m.serial) fail('生产订单 MVP 暂不支持序列号物料');
+    unitQty(m, { qty: round4(l.qty * b.qty) });
+  }
+  const project = b.projectId ? get('projects', str(b.projectId, 64)) || fail('项目不存在', 404) : null;
+  const o = { id: uid(), no: nextNo(PRODUCTION), productId: p.id, productName: p.name, unit: p.unit, qty: b.qty,
+    bomSnapshot, issueWh: pickWh(b.issueWh), receiptWh: pickWh(b.receiptWh), date: productionDate(ctx, b.date),
+    ...(project ? { projectId: project.id, project: project.name } : {}), remark: str(b.remark, 500),
+    status: '待领料', costs: { materialCents: 0, externalCents: 0, laborCents: 0, overheadCents: 0, totalCents: 0, wipCents: 0, finishedCents: 0 },
+    creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString() };
+  put(PRODUCTION.col, o); audit(ctx, '新建生产订单', o.no);
+  return o;
+}
+function productionStockDoc(ctx, o, dir, date, items) {
+  const d = { id: uid(), no: nextNo(DOC[dir]), dir, type: dir === 'out' ? '领料出库' : '生产入库',
+    productionOrderId: o.id, productionOrderNo: o.no, wh: dir === 'out' ? o.issueWh : o.receiptWh,
+    date, time: hhmm(), items, status: '正常', party: '', handler: ctx.user.name, remark: o.remark,
+    ...(o.projectId ? { projectId: o.projectId, project: o.project } : {}),
+    creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(), printCount: 0 };
+  if (needApprove(dir)) {
+    d.approver = ctx.user.name; d.approvedAt = d.createdAt;
+    audit(ctx, '审核生产关联' + DOC[dir].title, d.no);
+  }
+  // Uses the same stock, FIFO/average, batch and log path as existing production receipts.
+  // No `bom` flag here: materials have their own issue document and must only move once.
+  postStockDoc(ctx, d); put('stockDocs', d);
+  return d;
+}
+function productionAction(ctx, id, action) {
+  if (!['issue', 'complete'].includes(action)) fail('接口不存在', 404);
+  const dir = action === 'issue' ? 'out' : 'in';
+  productionGate(ctx, 'production.' + action, 'inv.' + dir);
+  if (needApprove(dir) && !ctx.perms.has('inv.approve')) fail('已开启库存审核，生产过账还需要审核权限', 403);
+  productionGet(ctx, id);
+  const result = productionRequest(ctx, id + '/' + action, () => {
+    const o = productionGet(ctx, id), date = productionDate(ctx, ctx.body.date);
+    if (action === 'issue') {
+      if (o.status !== '待领料') fail('只有待领料订单可以领料', 409);
+      if (date < o.date) fail('领料日期不能早于订单日期');
+      const items = o.bomSnapshot.filter(l => l.productId).map(l => {
+        const m = get('products', l.productId) || fail('BOM 物料已删除');
+        if (m.serial) fail('物料已启用序列号，不能自动领料');
+        return { productId: m.id, ...unitQty(m, { qty: round4(l.qty * o.qty) }), note: o.no };
+      });
+      const lack = lackOf(items, o.issueWh); if (lack.length) fail(lackText(lack, o.issueWh));
+      const d = items.length ? productionStockDoc(ctx, o, 'out', date, items) : null;
+      const materialCents = productionSum(...(d ? d.items.map(i => i.costCents) : []));
+      const externalCents = productionSum(...o.bomSnapshot.filter(l => !l.productId).map(l => productionCents([[l.qty, o.qty, l.price || 0]])));
+      const totalCents = productionSum(materialCents, externalCents);
+      Object.assign(o, { status: '生产中', issueDate: date, issuedAt: new Date().toISOString(), issuedBy: ctx.user.name,
+        ...(d ? { issueDocId: d.id, issueDocNo: d.no } : {}), costs: { ...o.costs, materialCents, externalCents, totalCents, wipCents: totalCents } });
+    } else {
+      if (o.status !== '生产中') fail('只有生产中订单可以完工', 409);
+      if (date < o.issueDate) fail('完工日期不能早于领料日期');
+      const p = get('products', o.productId) || fail('成品已删除');
+      if (p.serial) fail('成品已启用序列号，不能自动入库');
+      const laborCents = productionMoney(ctx.body.laborCents ?? 0, '人工费'), overheadCents = productionMoney(ctx.body.overheadCents ?? 0, '制造费用');
+      if ((laborCents || overheadCents) && !seesCost(ctx.perms)) fail('录入生产费用需要查看成本权限', 403);
+      const totalCents = productionSum(o.costs.materialCents, o.costs.externalCents, laborCents, overheadCents);
+      // At most two whole-unit lines, each priced in exact cents. Never lose a cent
+      // by rounding total/qty to the legacy four-decimal inventory unit price.
+      const q = BigInt(o.qty), total = BigInt(totalCents), low = Number(total / q), remainder = Number(total % q);
+      const items = [];
+      if (o.qty > remainder) items.push({ productId: p.id, qty: o.qty - remainder, price: low / 100, note: o.no });
+      if (remainder) items.push({ productId: p.id, qty: remainder, price: (low + 1) / 100, note: o.no });
+      const d = productionStockDoc(ctx, o, 'in', date, items);
+      if (productionSum(...d.items.map(i => i.costCents)) !== totalCents) fail('成本金额超出现有库存单价的精确表示范围');
+      Object.assign(o, { status: '已完成', receiptDocId: d.id, receiptDocNo: d.no, completedDate: date,
+        completedAt: new Date().toISOString(), completedBy: ctx.user.name,
+        costs: { ...o.costs, laborCents, overheadCents, totalCents, wipCents: 0, finishedCents: totalCents } });
+    }
+    put(PRODUCTION.col, o); audit(ctx, action === 'issue' ? '生产订单领料' : '生产订单完工', o.no);
+    return o;
+  });
+  return maskProduction(ctx, result);
+}
+
 /* ---------- 出入库单 ---------- */
 const hhmm = () => { const d = new Date(); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
 function ownDoc(ctx, o) { if (o.creatorId !== ctx.user.id && !ctx.perms.has('inv.others')) fail('只能处理自己开的单据', 403); }
@@ -2096,7 +2267,8 @@ const lackText = (lack, wh) => `${whName(wh)}库存不足：` + lack.map(x => x.
 function postStockDoc(ctx, o) {
   if (o.dir === 'in' && o.bom) bomConsume(ctx, o);
   o.items.forEach(i => {
-    const m = moveStock(ctx, get('products', i.productId), o.dir === 'in' ? i.qty : -i.qty, o.type, o.no, i.note || o.party, { price: o.dir === 'in' ? i.price : undefined, date: o.date, wh: o.wh, batch: i.batch, serials: i.serials, preferBatch: i.preferBatch });
+    const m = moveStock(ctx, get('products', i.productId), o.dir === 'in' ? i.qty : -i.qty, o.type, o.no, i.note || o.party, { price: o.dir === 'in' ? i.price : undefined, date: o.date, wh: o.wh, batch: i.batch, serials: i.serials, preferBatch: i.preferBatch, centCost: !!o.productionOrderId });
+    if (o.productionOrderId) i.costCents = m.costCents;
     if (o.dir === 'out') { i.price = round4(m.unit); if (i.rate) i.uprice = round4(m.unit * i.rate); }
     delete i.batch;
     if (m.alloc) i.batches = m.alloc;
@@ -2122,6 +2294,7 @@ function cleanUnits(raw, base) {
 function productBaseUnitUsed(p) {
   if (!p) return false;
   return p.stock !== 0 || (p.units || []).length || list('stockLogs').some(l => l.productId === p.id)
+    || list('productionOrders').some(o => o.productId === p.id || o.bomSnapshot.some(l => l.productId === p.id))
     || ['sales', 'purchases', 'salesReturns', 'purchaseReturns'].some(col => list(col).some(o => (o.items || []).some(i => i.productId === p.id)));
 }
 const codesOf = p => [p.sku, p.barcode, ...(p.units || []).map(u => u.barcode)].filter(Boolean);
@@ -2441,6 +2614,7 @@ function saveStockDoc(ctx, noTx = false) {
 function updateStockDoc(ctx, id) {
   return tx(() => {
     const o = get('stockDocs', id) || fail('单据不存在', 404);
+    if (o.productionOrderId) fail('生产订单关联单据不能单独修改、删除或作废', 409);
     ownDoc(ctx, o);
     const dir = o.dir === 'out' ? 'out' : 'in';
     const needPerm = dir === 'out' ? 'inv.out' : 'inv.in';
@@ -2470,6 +2644,7 @@ function updateStockDoc(ctx, id) {
 function deleteStockDoc(ctx, id) {
   return tx(() => {
     const o = get('stockDocs', id) || fail('单据不存在', 404);
+    if (o.productionOrderId) fail('生产订单关联单据不能单独修改、删除或作废', 409);
     if (o.status === '正常') fail('已生效的出入库单不能直接删除，请先作废');
     if (o.status === '已作废') {
       if (!ctx.perms.has('inv.void') && ctx.user.role !== 'admin') fail('没有权限：' + PERM_LABEL['inv.void'], 403);
@@ -2577,6 +2752,7 @@ function approveStockDoc(ctx, id, pass) {
 function voidStockDoc(ctx, id) {
   return tx(() => {
     const o = get('stockDocs', id) || fail('单据不存在', 404);
+    if (o.productionOrderId) fail('生产订单关联单据不能单独修改、删除或作废', 409);
     ownDoc(ctx, o);
     if (o.status === '已作废') fail('单据已作废');
     if (o.status === '待审核' || o.status === '已驳回') {  // 还没改过库存，作废只改状态；制单人可以作废自己的
@@ -2741,6 +2917,7 @@ function deleteWarehouse(ctx, id) {
     if (db.prepare('SELECT 1 FROM ec_shops WHERE warehouse_id=?').get(id)) fail('该仓库已关联电商店铺，请先修改店铺默认仓库');
     const left = list('products').filter(p => whQty(p, id) !== 0);
     if (left.length) fail(`仓库里还有 ${left.length} 个商品有库存，请先调拨或出库清空`);
+    if (list('productionOrders').some(o => o.issueWh === id || o.receiptWh === id)) fail('该仓库已被生产订单引用，不能删除');
     if (list('stockDocs').some(o => o.wh === id) || list('transferDocs').some(o => o.from === id || o.to === id) || list('checkDocs').some(o => o.wh === id)) fail('该仓库已有单据记录，不能删除，可以改名停用');
     for (const p of list('products')) if (p.wh && id in p.wh) { delete p.wh[id]; put('products', p); }
     del('warehouses', id); audit(ctx, '删除仓库', w.name);
@@ -3755,12 +3932,12 @@ function ecOrders(ctx) {
 function visibleData(ctx) {
   const P = ctx.perms, any = (...k) => k.some(x => P.has(x));
   const want = {
-    products: any('inv.view', 'prod.view', 'sales', 'purchase', 'agri', 'dashboard', 'reports'),
+    products: any('production.create', 'inv.view', 'prod.view', 'sales', 'purchase', 'agri', 'dashboard', 'reports'),
     stockLogs: any('inv.view', 'dashboard'), stockDocs: P.has('inv.view'), checkDocs: P.has('inv.view'),
     sales: any('sales', 'dashboard', 'reports', 'parties'), purchases: any('purchase', 'dashboard', 'reports', 'parties'),
     salesReturns: any('sales', 'dashboard', 'reports', 'parties'), purchaseReturns: any('purchase', 'dashboard', 'reports', 'parties'),
     customers: any('sales', 'parties', 'dashboard', 'reports'), suppliers: any('purchase', 'parties'),
-    finance: any('finance', 'sales', 'purchase', 'reports', 'agri'), partyPayments: any('finance', 'parties', 'sales', 'purchase'), projects: P.has('inv.view') || any('sales', 'purchase'), employees: P.has('hr'),
+    finance: any('finance', 'sales', 'purchase', 'reports', 'agri'), partyPayments: any('finance', 'parties', 'sales', 'purchase'), projects: P.has('inv.view') || any('sales', 'purchase', 'production.view'), employees: P.has('hr'),
     warehouses: true, transferDocs: P.has('inv.view'), batches: any('inv.view', 'prod.view'), serials: P.has('inv.view'),
     carriers: any('ship.view', 'ship.edit', 'ship.rate'), shipments: any('ship.view', 'ship.edit'), shipBills: P.has('ship.view'), shipLabels: false,
     accounts: any('finance', 'sales', 'purchase', 'ship.bill', 'expense', 'agri'), acctTransfers: P.has('finance'), expenses: enabledModules().includes('finance'),
@@ -3776,11 +3953,13 @@ function visibleData(ctx) {
     engJobs: any('sales', 'inv.out', 'finance'),
     repairOrders: any('sales', 'inv.out', 'finance'),
     fieldPlots: P.has('agri'),
-    farmLogs: P.has('agri')
+    farmLogs: P.has('agri'),
+    productionOrders: P.has('production.view')
   };
   const byDate = (a, b) => ((b.date || '') + (b.time || '')).localeCompare((a.date || '') + (a.time || ''));
   const data = {};
   COLS.forEach(c => { data[c] = want[c] ? list(c) : []; if (DATED.includes(c)) data[c].sort(byDate); });
+  data.productionOrders = data.productionOrders.filter(o => productionOwn(ctx, o)).map(o => maskProduction(ctx, o));
   if (!want.purchases && ctx.user) {
     const me = ctx.user.username;
     const assigned = list('purchases').filter(o => (o.cc || []).includes(me) || ((o.approval && o.approval.steps) || []).some(s => (s.approvers || []).includes(me)));
@@ -3797,9 +3976,9 @@ function visibleData(ctx) {
     data.products = data.products.map(({ cost, ...p }) => p.bom ? { ...p, bom: p.bom.map(({ price, ...l }) => l) } : p);
     data.sales = data.sales.map(o => ({ ...o, items: (o.items || []).map(({ cost, ...i }) => i) }));
     data.salesReturns = data.salesReturns.map(o => ({ ...o, items: (o.items || []).map(({ cost, ...i }) => i) }));
-    data.stockDocs = data.stockDocs.map(o => ({ ...o, items: o.items.map(({ price, uprice, ...i }) => i) }));
+    data.stockDocs = data.stockDocs.map(o => ({ ...o, items: o.items.map(({ price, uprice, costCents, ...i }) => i) }));
     data.transferDocs = data.transferDocs.map(o => ({ ...o, items: o.items.map(({ cost, ...i }) => i) }));
-    data.stockLogs = data.stockLogs.map(({ cost, costAfter, ...l }) => l);
+    data.stockLogs = data.stockLogs.map(({ cost, costAfter, costCents, ...l }) => l);
     data.checkDocs = data.checkDocs.map(o => ({ ...o, lines: o.lines.map(({ cost, ...l }) => l) }));
     data.engJobs = data.engJobs.map(o => ({ ...o, items: (o.items || []).map(({ cost, ...i }) => i) }));
     data.repairOrders = data.repairOrders.map(o => ({ ...o, parts: (o.parts || []).map(({ cost, ...i }) => i) }));
@@ -5609,6 +5788,24 @@ route('GET', '/api/products/:id/image', ctx => getProductImage(ctx, ctx.params.i
 route('PUT', '/api/products/:id/image', ctx => saveProductImage(ctx, ctx.params.id), { perm: 'prod.edit' });
 route('DELETE', '/api/products/:id/image', ctx => deleteProductImage(ctx, ctx.params.id), { perm: 'prod.edit' });
 route('PUT', '/api/products/:id/bom', ctx => saveBom(ctx, ctx.params.id), { perm: 'bom' });
+route('GET', '/api/production-orders', ctx => {
+  productionGate(ctx);
+  return list(PRODUCTION.col).filter(o => productionOwn(ctx, o)).map(o => maskProduction(ctx, o));
+}, { perm: 'production.view' });
+route('GET', '/api/production-orders/:id', ctx => {
+  productionGate(ctx); return maskProduction(ctx, productionGet(ctx, ctx.params.id));
+}, { perm: 'production.view' });
+route('POST', '/api/production-orders', ctx => {
+  productionGate(ctx, 'production.create', 'bom', 'prod.view');
+  return maskProduction(ctx, productionRequest(ctx, 'create', () => productionCreate(ctx, ctx.body)));
+}, { perm: 'production.create' });
+route('POST', '/api/production-orders/batch', ctx => {
+  productionGate(ctx, 'production.create', 'bom', 'prod.view');
+  const rows = ctx.body.orders;
+  if (!Array.isArray(rows) || !rows.length || rows.length > 100) fail('批量创建需提供 1～100 张订单');
+  return productionRequest(ctx, 'batch', () => rows.map(b => productionCreate(ctx, b))).map(o => maskProduction(ctx, o));
+}, { perm: 'production.create' });
+route('POST', '/api/production-orders/:id/:action', ctx => productionAction(ctx, ctx.params.id, ctx.params.action), { perm: 'production.view' });
 route('POST', '/api/bom/import', ctx => importBoms(ctx), { perm: 'bom' });
 route('PUT', '/api/bom/cols', ctx => saveBomCols(ctx), { perm: 'bom' });
 route('POST', '/api/stockdocs', ctx => saveStockDoc(ctx), { perm: ctx => ctx.body.dir === 'out' ? 'inv.out' : 'inv.in' });
