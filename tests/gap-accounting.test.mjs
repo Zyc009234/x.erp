@@ -1,0 +1,53 @@
+import {test,before,after} from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import {start} from './helpers/open-api.mjs';
+let h,book,period,p,c;
+const key=()=>crypto.randomUUID(),day=()=>new Date().toLocaleDateString('en-CA');
+const write=(url,b={})=>h.ok('POST',url,{...b,idempotencyKey:key()});
+const post=async v=>{const approved=await write(`/api/accounting/vouchers/${v.id}/actions/approve`,{version:v.version});return write(`/api/accounting/vouchers/${v.id}/actions/post`,{version:approved.version});};
+before(async()=>{
+ h=await start();await h.ok('PUT','/api/settings',{modules:['inventory','products','sales','purchase','parties','finance'],docApprove:{out:false,in:false}});
+ book=await write('/api/accounting/books',{code:'primary',name:'主账簿',startDate:day(),independentReview:false});
+ period=await write(`/api/accounting/books/${book.id}/periods`,{start:day().slice(0,7)+'-01',end:day().slice(0,7)+'-31'});
+ p=await h.ok('POST','/api/products',{name:'核算商品',unit:'个',stock:20,cost:5,price:113});c=await h.ok('POST','/api/customers',{name:'核算客户'});
+});
+after(async()=>h?.close());
+test('multi-debit multi-credit opening, balanced validation and separate review',async()=>{
+ const lines=[{subjectCode:'1001',debitCents:10000},{subjectCode:'1002',debitCents:20000},{subjectCode:'4001',creditCents:20000},{subjectCode:'2202',creditCents:10000}];
+ assert.equal((await h.admin('POST',`/api/accounting/books/${book.id}/vouchers`,{idempotencyKey:key(),date:day(),lines:lines.slice(0,3)})).status,400);
+ const v=await write(`/api/accounting/books/${book.id}/vouchers`,{date:day(),kind:'opening',lines});await post(v);
+ const report=await h.ok('GET',`/api/accounting/books/${book.id}/report`);assert.equal(report.debitCents,30000);assert.equal(report.balanceCents,0);
+ const secondary=await write('/api/accounting/books',{code:'secondary',name:'独立账簿',startDate:day()});
+ await write(`/api/accounting/books/${secondary.id}/periods`,{start:day(),end:day()});
+ const v2=await write(`/api/accounting/books/${secondary.id}/vouchers`,{date:day(),lines:lines.slice(0,1).concat({subjectCode:'4001',creditCents:10000})});
+ assert.equal((await h.admin('POST',`/api/accounting/vouchers/${v2.id}/actions/approve`,{version:v2.version,idempotencyKey:key()})).status,403);
+ assert.equal((await h.ok('GET',`/api/accounting/books/${secondary.id}/report`)).debitCents,0);
+});
+test('taxed deliveries recognize net revenue once; collection clears receivables, void creates adjustment',async()=>{
+ const so=await h.ok('POST','/api/orders/sales',{partyId:c.id,date:day(),taxMode:'inclusive',items:[{productId:p.id,qty:2,price:113,taxRate:13}]});
+ const shipped=await h.ok('POST',`/api/orders/sales/${so.id}/ship`,{wh:'w1'});
+ const generated=await write(`/api/accounting/books/${book.id}/generate`);assert.equal(generated.errors.length,0);assert.equal(generated.created,1);
+ let vs=await h.ok('GET',`/api/accounting/books/${book.id}/vouchers`);const sales=vs.find(v=>v.sourceKey==='stockDocs:'+shipped.lastStockDocId&&v.status==='draft');assert.ok(sales.lines.length>=5);assert.equal(sales.lines.find(l=>l.subjectCode==='6001').creditCents,20000);await post(sales);
+ assert.equal((await write(`/api/accounting/books/${book.id}/generate`)).created,0);
+ await h.ok('POST',`/api/orders/sales/${so.id}/pay`,{amount:226,date:day(),method:'现金'});
+ await write(`/api/accounting/books/${book.id}/generate`);vs=await h.ok('GET',`/api/accounting/books/${book.id}/vouchers`);const cash=vs.find(v=>v.sourceKey.startsWith('finance:')&&v.status==='draft');assert.equal(cash.lines.some(l=>l.subjectCode==='6001'),false);await post(cash);
+ assert.equal((await h.admin('DELETE',`/api/finance/${cash.sourceKey.split(':')[1]}`)).status,400);
+ await h.ok('POST',`/api/stockdocs/${shipped.lastStockDocId}/void`,{reason:'核算冲回'});
+ await write(`/api/accounting/books/${book.id}/generate`);vs=await h.ok('GET',`/api/accounting/books/${book.id}/vouchers`);const reversal=vs.find(v=>v.sourceKey===sales.sourceKey&&v.status==='draft');assert.equal(reversal.lines.find(l=>l.subjectCode==='6001').debitCents,20000);await post(reversal);
+ const report=await h.ok('GET',`/api/accounting/books/${book.id}/report`);assert.equal(report.rows.find(r=>r.subjectCode==='6001').balanceCents,0);assert.equal(report.balanceCents,0);
+});
+test('unknown taxes queue errors, closure is blocked, explicit rule repair retries and preserves history',async()=>{
+ const o=await h.ok('POST','/api/orders/sales',{partyId:c.id,date:day(),items:[{productId:p.id,qty:1,price:100}]});await h.ok('POST',`/api/orders/sales/${o.id}/ship`,{wh:'w1'});
+ const generated=await write(`/api/accounting/books/${book.id}/generate`);assert.equal(generated.errors.length,1);
+ assert.equal((await h.admin('POST',`/api/accounting/periods/${period.id}/close`,{idempotencyKey:key(),version:period.version})).status,409);
+ book=await h.ok('PUT',`/api/accounting/books/${book.id}`,{idempotencyKey:key(),version:book.version,legacyPolicy:'grossAsNet'});
+ assert.equal((await write(`/api/accounting/books/${book.id}/generate`)).errors.length,0);
+ const vs=await h.ok('GET',`/api/accounting/books/${book.id}/vouchers`);for(const v of vs.filter(v=>v.status==='draft'))await post(v);
+ const closed=await write(`/api/accounting/periods/${period.id}/close`,{version:period.version});assert.equal(closed.status,'closed');
+ assert.equal((await h.admin('POST',`/api/accounting/books/${book.id}/vouchers`,{idempotencyKey:key(),date:day(),lines:[{subjectCode:'1001',debitCents:1},{subjectCode:'4001',creditCents:1}]})).status,409);
+ const backup=await h.ok('GET','/api/backup');assert.ok(backup.data.glEvents.length);assert.ok(backup.data.glVouchers.some(v=>v.status==='posted'));
+ const damaged=structuredClone(backup);damaged.data.glVouchers[0].lines[0].debitCents++;
+ assert.equal((await h.admin('POST','/api/restore',damaged)).status,400);
+ assert.equal((await h.ok('GET',`/api/accounting/books/${book.id}/report`)).balanceCents,0);
+});

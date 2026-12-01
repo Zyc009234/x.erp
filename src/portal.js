@@ -420,6 +420,21 @@ const server = http.createServer(async (req, res) => {
       if (!user?.admin) return json(res, 403, { error: '需要全局管理员权限' });
       return json(res, 200, reg.prepare('SELECT * FROM open_api_gateway_calls ORDER BY id DESC LIMIT 200').all());
     }
+    if (p === '/api/portal/accounting/report' && req.method === 'GET') {
+      if (!sess) return json(res,401,{error:'登录已失效'});
+      const user=reg.prepare('SELECT * FROM users WHERE id=?').get(sess.user_id),codes=[...new Set((url.searchParams.get('companies')||'').split(',').filter(Boolean))],bookCode=url.searchParams.get('bookCode')||'';
+      if(!codes.length||codes.length>20||!bookCode)return json(res,400,{error:'请选择 1～20 个公司及相同账簿编码'});
+      const targets=[];for(const code of codes){const c=companyByCode(code);if(!c)return json(res,404,{error:'公司不存在或已停用'});const member=memberOf(user.id,c.id);if(!user.admin&&!member)return json(res,403,{error:'无权读取所选公司'});targets.push({c,member});}
+      const rows=[];for(const {c,member} of targets){let token;try{
+        if(!await waitCompany(c.port))throw new Error('账套服务暂不可用');
+        const cu=ensureCompanyUser(c,user,member?.role||'admin');token=mintCompanyToken(c,cu.id);
+        const read=async path=>{const response=await fetch('http://127.0.0.1:'+c.port+path,{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(10000)});const result=await response.json();if(!response.ok)throw new Error(result.error||'无权读取财务账簿');return result;};
+        const books=await read('/api/accounting/books'),book=books.find(b=>b.code===bookCode);if(!book)throw new Error('该公司没有对应账簿');
+        const query=new URLSearchParams();for(const k of ['from','to'])if(url.searchParams.get(k))query.set(k,url.searchParams.get(k));
+        const report=await read('/api/accounting/books/'+encodeURIComponent(book.id)+'/report?'+query);rows.push({company:c.code,name:c.name,bookCode,report});
+      }catch(error){rows.push({company:c.code,name:c.name,error:error.message});}finally{if(token)revokeCompanyToken(c,token);}}
+      return json(res,200,{bookCode,rows,incomplete:rows.some(r=>r.error||r.report?.pending||r.report?.errors||r.report?.unprocessed),consolidated:false});
+    }
     if (p === '/api/portal/switch' && req.method === 'POST') {
       if (!sess) return json(res, 401, { error: '登录已失效' });
       const b = await body(req);

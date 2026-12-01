@@ -36,3 +36,11 @@ test('taxed returns inherit original line and absorb final rounding',async()=>{
  assert.equal(rs.reduce((a,r)=>a+r.taxSummary.taxCents,0),o.taxSummary.taxCents);
  const legacy=await h.ok('POST','/api/orders/sales',{partyId:c.id,date:day(),items:[{productId:p.id,qty:1,price:113}]});assert.equal(legacy.pricingVersion,undefined);
 });
+test('freight penny and deductible slices conserve all amounts across three deliveries',async()=>{
+ const o=await h.ok('POST','/api/orders/sales',{partyId:c.id,date:day(),taxMode:'inclusive',shippingFee:0.01,shippingTaxRate:0,items:[{productId:p.id,qty:3,price:113,taxRate:13}]});
+ for(let k=0;k<3;k++)await h.ok('POST',`/api/orders/sales/${o.id}/ship`,{wh:'w1',items:[{productId:p.id,qty:1}]});
+ const docs=(await h.ok('GET','/api/data')).data.stockDocs.filter(d=>d.srcOrderId===o.id);
+ assert.equal(docs.reduce((a,d)=>a+d.items[0].tax.freightGrossCents,0),1);
+ assert.equal(docs.reduce((a,d)=>a+d.items[0].tax.freightNetCents,0),1);
+ for(const d of docs)assert.equal(d.items[0].tax.grossCents,d.items[0].tax.netCents+d.items[0].tax.taxCents);
+});
