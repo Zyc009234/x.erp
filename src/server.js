@@ -124,7 +124,7 @@ const put = (col, obj) => {
   if (pmReady && !pmRestoring) pmAfterWrite(col, obj, old);
   return result;
 };
-const del = (col, id) => S.del.run(col, String(id));
+const del = (col, id) => { if(pmReady&&!pmRestoring)pmBeforeDelete(col,id);return S.del.run(col,String(id)); };
 const getMeta = (k, d) => { const r = S.metaGet.get(k); return r ? JSON.parse(r.value) : d; };
 const setMeta = (k, v) => S.metaSet.run(k, JSON.stringify(v));
 function tx(fn) {
@@ -346,14 +346,14 @@ function maskProduct(ctx, p) {
 }
 function maskOrder(ctx, kind, o) {
   if (!o || !Array.isArray(o.items)) return o;
-  if ((kind === 'sales' || kind === 'salesReturn') && !seesCost(ctx.perms)) {
+  if ((kind === 'sales' || kind === 'salesReturn') && (!seesCost(ctx.perms)||(get('projects',o.projectId)?.pmVersion&&!pmCost(ctx)))) {
     return { ...o, items: o.items.map(({ cost, ...i }) => i) };
   }
   return o;
 }
 function maskStockDoc(ctx, o) {
   if (!o || !Array.isArray(o.items)) return o;
-  const hideCost = !seesCost(ctx.perms), hideSale = !seesSalePrice(ctx.perms);
+  const hideCost = !seesCost(ctx.perms) || (get('projects',o.projectId)?.pmVersion && !pmCost(ctx)), hideSale = !seesSalePrice(ctx.perms);
   if (!hideCost && !hideSale) return o;
   return {
     ...o,
@@ -842,7 +842,7 @@ function login(ctx, body) {
 /* ================= 业务逻辑 ================= */
 function addLog(ctx, productId, kind, qty, ref = '', note = '', date = '', extra = {}) {
   const d = new Date();
-  put('stockLogs', { id: uid(), date: date || today(), time: pad(d.getHours()) + ':' + pad(d.getMinutes()), productId, kind, qty, ref, note, operator: ctx.user.name, ...extra });
+  put('stockLogs', { id: uid(), date: date || today(), time: pad(d.getHours()) + ':' + pad(d.getMinutes()), productId, kind, qty, ref, note, operator: ctx.user.name, ...(ctx.projectId ? {projectId:ctx.projectId}:{}), ...extra });
 }
 const fifoOn = () => (getMeta('settings', {}).costMethod || 'avg') === 'fifo';
 /* ---------- 先进先出（FIFO）成本层：每个商品、每个仓库各自一队入库成本，出库从最早一层开始结转 ---------- */
@@ -897,6 +897,7 @@ function rebuildAllCostLayers() { list('products').forEach(rebuildCostLayers); }
  */
 function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice, date, wh = DEFAULT_WH, batch, alloc, serials, undo, preferBatch, voided, centCost = false } = {}) {
   qty = round4(qty);
+  if (pmReady && !pmRestoring && qty < 0) pmStockGuard(ctx,p,wh,-qty);
   const before = round4(p.stock || 0), cost0 = p.cost || 0, after = round4(before + qty);
   if (!p.wh) p.wh = { [DEFAULT_WH]: before };
   if (qty < 0 && round4(whQty(p, wh) + qty) < 0) fail(`「${p.name}」在${whName(wh)}库存不足（需 ${-qty}，现有 ${whQty(p, wh)}）`);
@@ -930,6 +931,7 @@ function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice
   put('products', p);
   if (centCost) costCents ??= productionCents([[Math.abs(qty), unit]]);
   addLog(ctx, p.id, kind, qty, ref, note, date, { ...(centCost ? { costCents } : {}), cost: unit, costAfter: p.cost, wh, ...(used ? { batches: used.map(({ no, expDate, qty }) => ({ no, expDate, qty })) } : {}), ...(p.serial && serials ? { serials } : {}), ...(voided ? { voided: true } : {}) });
+  if(pmReady && !pmRestoring && qty<0) pmConsumeReservations(ctx,p,wh,-qty);
   return { unit, alloc: used, ...(centCost ? { costCents } : {}) };
 }
 function nextNo(C) {
@@ -1345,6 +1347,7 @@ function listOrders(ctx, kind) {
   const no = str(q.get('no'), 64);
   const all = allParties(ctx);
   return list(C.col).filter(o => {
+    if(!pmBusinessVisible(ctx,o))return false;
     if ((kind === 'sales' || kind === 'salesReturn') && !all && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) return false;
     if (checkoutId && o.checkoutId !== checkoutId) return false;
     if (refundRequestId && o.refundRequestId !== refundRequestId) return false;
@@ -1589,6 +1592,7 @@ function orderAction(ctx, kind, id, action) {
   const C = ORD[kind] || fail('接口不存在', 404), b = ctx.body || {};
   return tx(() => {
     const o = get(C.col, id) || fail('单据不存在', 404);
+    ctx.projectId=o.projectId;
     if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能操作自己负责的单据', 403);
     const need = st => { if (o.status !== st) fail(`单据当前状态为「${o.status}」，无法执行此操作`); };
     const idem = !!b.idempotent || !!o.checkoutId || !!o.refundRequestId;
@@ -2163,7 +2167,7 @@ function productionGet(ctx, id) {
   return o;
 }
 function maskProduction(ctx, o) {
-  if (seesCost(ctx.perms)) return o;
+  if (seesCost(ctx.perms) && (!get('projects',o.projectId)?.pmVersion || pmCost(ctx))) return o;
   const { costs, ...rest } = o;
   return { ...rest, bomSnapshot: o.bomSnapshot.map(({ price, ...l }) => l) };
 }
@@ -2244,7 +2248,10 @@ function productionAction(ctx, id, action) {
   productionGet(ctx, id);
   const result = productionRequest(ctx, id + '/' + action, () => {
     const o = productionGet(ctx, id), date = productionDate(ctx, ctx.body.date);
+    const project=o.projectId&&get('projects',o.projectId);if(project?.pmVersion&&project.status!=='执行中')fail('项目未执行或已暂停',409);
+    ctx.projectId=o.projectId;
     if (action === 'issue') {
+      ctx.productionOrderId=o.id;
       if (o.status !== '待领料') fail('只有待领料订单可以领料', 409);
       if (date < o.date) fail('领料日期不能早于订单日期');
       const items = o.bomSnapshot.filter(l => l.productId).map(l => {
@@ -2267,7 +2274,8 @@ function productionAction(ctx, id, action) {
       const gathered=pmProductionAmounts(ctx,o);
       const laborCents = productionMoney(gathered?.laborCents ?? ctx.body.laborCents ?? 0, '人工费'), overheadCents = productionMoney(gathered?.overheadCents ?? ctx.body.overheadCents ?? 0, '制造费用');
       if ((laborCents || overheadCents) && !seesCost(ctx.perms)) fail('录入生产费用需要查看成本权限', 403);
-      const totalCents = productionSum(o.costs.materialCents, o.costs.externalCents, laborCents, overheadCents);
+      const externalCents=productionSum(o.costs.externalCents,gathered?.externalCents||0);
+      const totalCents = productionSum(o.costs.materialCents, externalCents, laborCents, overheadCents);
       // At most two whole-unit lines, each priced in exact cents. Never lose a cent
       // by rounding total/qty to the legacy four-decimal inventory unit price.
       const q = BigInt(o.qty), total = BigInt(totalCents), low = Number(total / q), remainder = Number(total % q);
@@ -2278,7 +2286,7 @@ function productionAction(ctx, id, action) {
       if (productionSum(...d.items.map(i => i.costCents)) !== totalCents) fail('成本金额超出现有库存单价的精确表示范围');
       Object.assign(o, { status: '已完成', receiptDocId: d.id, receiptDocNo: d.no, completedDate: date,
         completedAt: new Date().toISOString(), completedBy: ctx.user.name,
-        costs: { ...o.costs, laborCents, overheadCents, totalCents, wipCents: 0, finishedCents: totalCents } });
+        costs: { ...o.costs, externalCents, laborCents, overheadCents, totalCents, wipCents: 0, finishedCents: totalCents } });
     }
     put(PRODUCTION.col, o); audit(ctx, action === 'issue' ? '生产订单领料' : '生产订单完工', o.no);
     return o;
@@ -2288,7 +2296,7 @@ function productionAction(ctx, id, action) {
 
 /* ---------- 出入库单 ---------- */
 const hhmm = () => { const d = new Date(); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
-function ownDoc(ctx, o) { if (o.creatorId !== ctx.user.id && !ctx.perms.has('inv.others')) fail('只能处理自己开的单据', 403); }
+function ownDoc(ctx, o) { pmBusinessAccess(ctx,o); if (o.creatorId !== ctx.user.id && !ctx.perms.has('inv.others')) fail('只能处理自己开的单据', 403); }
 // 出入库审核：系统设置里按入库 / 出库分别开启；开启后新单据为「待审核」，审核通过才改库存，驳回的单据不影响库存
 const needApprove = dir => !!(getMeta('settings', {}).docApprove || {})[dir];
 function lackOf(items, wh) {
@@ -2297,10 +2305,12 @@ function lackOf(items, wh) {
 const lackText = (lack, wh) => `${whName(wh)}库存不足：` + lack.map(x => x.p ? `${x.p.name}（需 ${x.q}，现有 ${whQty(x.p, wh)}）` : '商品已删除').join('、');
 // 单据入账：逐行改库存，出库行回填成本单价，批次写回明细
 function postStockDoc(ctx, o) {
+  if(pmReady&&!pmRestoring)pmBeforeWrite('stockDocs',o,get('stockDocs',o.id));
+  ctx={...ctx,projectId:o.projectId||''};
   if (o.dir === 'in' && o.bom) bomConsume(ctx, o);
   o.items.forEach(i => {
-    const m = moveStock(ctx, get('products', i.productId), o.dir === 'in' ? i.qty : -i.qty, o.type, o.no, i.note || o.party, { price: o.dir === 'in' ? i.price : undefined, date: o.date, wh: o.wh, batch: i.batch, serials: i.serials, preferBatch: i.preferBatch, centCost: !!o.productionOrderId });
-    if (o.productionOrderId) i.costCents = m.costCents;
+    const m = moveStock(ctx, get('products', i.productId), o.dir === 'in' ? i.qty : -i.qty, o.type, o.no, i.note || o.party, { price: o.dir === 'in' ? i.price : undefined, date: o.date, wh: o.wh, batch: i.batch, serials: i.serials, preferBatch: i.preferBatch, centCost: !!(o.productionOrderId||o.projectReturnOf) });
+    if (o.productionOrderId||o.projectReturnOf) i.costCents = m.costCents;
     if (o.dir === 'out') { i.price = m.unit; if (i.rate) i.uprice = m.unit * i.rate; }
     delete i.batch;
     if (m.alloc) i.batches = m.alloc;
@@ -2646,6 +2656,7 @@ function saveStockDoc(ctx, noTx = false) {
 function updateStockDoc(ctx, id) {
   return tx(() => {
     const o = get('stockDocs', id) || fail('单据不存在', 404);
+    if(o.projectReturnOf)fail('项目退料单不能单独修改，请作废后重新退料',409);
     if (o.productionOrderId) fail('生产订单关联单据不能单独修改、删除或作废', 409);
     ownDoc(ctx, o);
     const dir = o.dir === 'out' ? 'out' : 'in';
@@ -2784,7 +2795,7 @@ function approveStockDoc(ctx, id, pass) {
 function voidStockDoc(ctx, id, inBomTransaction = false) {
   const run = () => {
     const o = get('stockDocs', id) || fail('单据不存在', 404);
-    if (o.productionOrderId) fail('生产订单关联单据不能单独修改、删除或作废', 409);
+    if (o.productionOrderId && ctx.pmUndoProduction !== o.productionOrderId) fail('生产订单关联单据不能单独修改、删除或作废', 409);
     ownDoc(ctx, o);
     if (o.bomGroup && !inBomTransaction) {
       const pair = list('stockDocs').filter(d => d.bomGroup === o.bomGroup);
@@ -4007,6 +4018,7 @@ function visibleData(ctx) {
   const byDate = (a, b) => ((b.date || '') + (b.time || '')).localeCompare((a.date || '') + (a.time || ''));
   const data = {};
   COLS.forEach(c => { data[c] = want[c] ? list(c) : []; if (DATED.includes(c)) data[c].sort(byDate); });
+  for(const col of ['sales','purchases','salesReturns','purchaseReturns','stockDocs','stockLogs','contracts'])data[col]=data[col].filter(o=>pmBusinessVisible(ctx,o));
   data.projects = data.projects.filter(p => !p.pmVersion || pmCanSee(ctx, p)).map(p => pmMaskProject(ctx, p));
   data.productionOrders = data.productionOrders.filter(o => productionOwn(ctx, o)).map(o => maskProduction(ctx, o));
   if (!want.purchases && ctx.user) {
@@ -4953,315 +4965,2796 @@ function autoBackup() {
 
 /* ================= 云备份（付费云服务；数据在本机加密后上传） ================= */
 /* ================= 项目管理：同库事务、稳定 ID、持久化幂等 ================= */
-const PM_TABLES = ['members','tasks','dependencies','baselines','links','approvals','requests','worklogs','allocations','cost_events','cost_entries','documents','document_versions','file_objects','reservations','conversion_jobs','uploads'];
-for (const name of PM_TABLES) db.exec(`CREATE TABLE IF NOT EXISTS project_${name} (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, data TEXT NOT NULL); CREATE INDEX IF NOT EXISTS idx_project_${name}_scope ON project_${name}(project_id)`);
+const PM_TABLES = [
+  'members',
+  'tasks',
+  'dependencies',
+  'baselines',
+  'links',
+  'approvals',
+  'requests',
+  'worklogs',
+  'allocations',
+  'cost_events',
+  'cost_entries',
+  'documents',
+  'document_versions',
+  'file_objects',
+  'reservations',
+  'conversion_jobs',
+  'uploads',
+  'resources',
+  'business_allocations',
+];
+for (const name of PM_TABLES)
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS project_${name} (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, data TEXT NOT NULL); CREATE INDEX IF NOT EXISTS idx_project_${name}_scope ON project_${name}(project_id)`,
+  );
 db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_project_number ON docs(json_extract(data,'$.no')) WHERE col='projects' AND json_extract(data,'$.no') IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_project_member ON project_members(project_id,json_extract(data,'$.userId'));
 CREATE UNIQUE INDEX IF NOT EXISTS idx_project_event_source ON project_cost_events(json_extract(data,'$.eventKey'));
 CREATE UNIQUE INDEX IF NOT EXISTS idx_project_document_revision ON project_document_versions(json_extract(data,'$.documentId'),json_extract(data,'$.revision'));`);
-function pmRows(kind, projectId) { return (projectId == null ? db.prepare(`SELECT data FROM project_${kind}`).all() : db.prepare(`SELECT data FROM project_${kind} WHERE project_id=?`).all(projectId)).map(r => JSON.parse(r.data)); }
-function pmGet(kind, id) { const r = db.prepare(`SELECT data FROM project_${kind} WHERE id=?`).get(String(id || '')); return r && JSON.parse(r.data); }
-function pmPut(kind, o) { db.prepare(`INSERT INTO project_${kind}(id,project_id,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,data=excluded.data`).run(o.id, o.projectId || '', JSON.stringify(o)); return o; }
-function pmPerm(ctx, perm) { if (!ctx.perms.has('project.' + perm)) fail('没有项目权限：' + perm, 403); }
-function pmCanSee(ctx, p) { return !!p && ctx.perms.has('project.view') && (ctx.perms.has('project.all') || p.creatorId === ctx.user.id || p.managerId === ctx.user.id || pmRows('members',p.id).some(m => m.userId === ctx.user.id)); }
+db.exec(`CREATE INDEX IF NOT EXISTS idx_project_reserved_stock ON project_reservations(json_extract(data,'$.productId'),json_extract(data,'$.wh'),json_extract(data,'$.status'));
+CREATE INDEX IF NOT EXISTS idx_project_cost_date ON project_cost_entries(project_id,json_extract(data,'$.date'));
+CREATE INDEX IF NOT EXISTS idx_project_source_allocation ON project_business_allocations(json_extract(data,'$.sourceType'),json_extract(data,'$.sourceId'));
+CREATE INDEX IF NOT EXISTS idx_project_worklog_date ON project_worklogs(json_extract(data,'$.workerId'),json_extract(data,'$.date'));`);
+function pmRows(kind, projectId) {
+  return (
+    projectId == null
+      ? db.prepare(`SELECT data FROM project_${kind}`).all()
+      : db.prepare(`SELECT data FROM project_${kind} WHERE project_id=?`).all(projectId)
+  ).map((r) => JSON.parse(r.data));
+}
+function pmGet(kind, id) {
+  const r = db.prepare(`SELECT data FROM project_${kind} WHERE id=?`).get(String(id || ''));
+  return r && JSON.parse(r.data);
+}
+function pmPut(kind, o) {
+  db.prepare(
+    `INSERT INTO project_${kind}(id,project_id,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,data=excluded.data`,
+  ).run(o.id, o.projectId || '', JSON.stringify(o));
+  return o;
+}
+function pmPerm(ctx, perm) {
+  if (!ctx.perms.has('project.' + perm)) fail('没有项目权限：' + perm, 403);
+}
+function pmCanSee(ctx, p) {
+  return (
+    !!p &&
+    ctx.perms.has('project.view') &&
+    (ctx.perms.has('project.all') ||
+      p.creatorId === ctx.user.id ||
+      p.managerId === ctx.user.id ||
+      pmRows('members', p.id).some((m) => m.userId === ctx.user.id))
+  );
+}
 function pmProject(ctx, id, editable = false) {
-  const p = get('projects', id) || fail('项目不存在',404);
-  if (!pmCanSee(ctx,p)) fail('无权访问项目',403);
-  if (editable && ['已完结','已取消','历史结束'].includes(p.status)) fail('项目已关闭，请先按流程重开',409);
+  const p = get('projects', id) || fail('项目不存在', 404);
+  if (!pmCanSee(ctx, p)) fail('无权访问项目', 403);
+  if (editable && ['已完结', '已取消', '历史结束'].includes(p.status))
+    fail('项目已关闭，请先按流程重开', 409);
   return p;
 }
-function pmCost(ctx) { return ctx.perms.has('project.cost') && seesCost(ctx.perms); }
-function pmMaskProject(ctx,p) { if (pmCost(ctx)) return p; const { budgetCents, revenueBudgetCents, ...rest } = p; return rest; }
-function pmDate(v, optional = true) { if (!v && optional) return ''; if (!isDate(v) || fmtDate(new Date(v + 'T12:00:00')) !== v) fail('日期不正确'); return v; }
-function pmInt(v,label,max=Number.MAX_SAFE_INTEGER) { if (!Number.isSafeInteger(v) || v < 0 || v > max) fail(label + '必须为范围内非负整数'); return v; }
-function pmCents(v,label='金额') { return pmInt(v,label); }
-function pmSum(values) { const n=values.reduce((a,b)=>a+BigInt(b),0n); if(n>BigInt(Number.MAX_SAFE_INTEGER)||n< -BigInt(Number.MAX_SAFE_INTEGER)) fail('金额超出安全范围'); return Number(n); }
-function pmVersion(o,b) { if (o.version !== b.version) fail('数据已变更，请刷新后重试',409); }
-function pmRequest(ctx, projectId, action, fn) {
-  const key=ctx.body.idempotencyKey;
-  if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(key)) fail('需要 8～100 位 idempotencyKey');
-  const canon=v=>Array.isArray(v)?v.map(canon):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canon(v[k])])):v;
-  const hash=crypto.createHash('sha256').update(JSON.stringify([projectId,action,canon(ctx.body)])).digest('hex');
-  const id=crypto.createHash('sha256').update(ctx.user.id+':'+key).digest('hex');
-  return tx(()=>{ const old=pmGet('requests',id); if(old) { if(old.hash!==hash) fail('幂等键内容冲突',409); if(old.projectId) pmProject(ctx,old.projectId); return old.result; }
-    const result=fn(); pmPut('requests',{id,projectId:projectId||result.projectId||result.id,hash,result,creatorId:ctx.user.id}); audit(ctx,'项目 '+action,projectId||result.id); return result; });
+function pmCost(ctx) {
+  return ctx.perms.has('project.cost') && seesCost(ctx.perms);
 }
-function pmSaveProject(ctx,id) {
-  pmPerm(ctx,id?'edit':'create'); if(id) pmProject(ctx,id,true);
-  const result=pmRequest(ctx,id,'save-project',()=>{
-    const b=ctx.body, old=id?get('projects',id):null; if(old?.pmVersion) pmVersion(old,b);
-    if(old && !['草稿','进行中','暂停'].includes(old.status)) fail('请通过计划变更修改已批准档案',409);
-    const name=str(b.name,100); if(!name) fail('项目名称不能为空');
-    if(list('projects').some(p=>p.name===name&&p.id!==id)) fail('项目名称重复',409);
-    const managerId=str(b.managerId,64)||old?.managerId||ctx.user.id;
-    const manager=S.userById.get(managerId); if(!manager||manager.disabled) fail('负责人不存在');
-    const customerId=str(b.customerId,64); if(customerId&&!canSeeCustomer(get('customers',customerId),ctx)) fail('无权关联客户',403);
-    const startDate=pmDate(b.startDate),endDate=pmDate(b.endDate); if(startDate&&endDate&&endDate<startDate) fail('结束日期早于开始日期');
-    const p={...old,id:id||uid(),pmVersion:1,no:old?.no||nextNo({col:'projects',prefix:'PRJ'}),name,managerId,manager:manager.name,customerId,startDate,endDate,
-      status:old?.pmVersion?old.status:'草稿',version:(old?.version||0)+1,creatorId:old?.creatorId||ctx.user.id,creator:old?.creator||ctx.user.name,
-      createdAt:old?.createdAt||new Date().toISOString(),remark:str(b.remark,1000),priority:['低','普通','高','紧急'].includes(b.priority)?b.priority:'普通',
-      contact:str(b.contact,100),address:str(b.address,300),category:str(b.category,60)};
-    put('projects',p); return p;
-  }); return pmMaskProject(ctx,result);
+function pmMaskProject(ctx, p) {
+  if (pmCost(ctx)) return p;
+  const { budgetCents, revenueBudgetCents, ...rest } = p;
+  return rest;
+}
+function pmDate(v, optional = true) {
+  if (!v && optional) return '';
+  if (!isDate(v) || fmtDate(new Date(v + 'T12:00:00')) !== v) fail('日期不正确');
+  return v;
+}
+function pmInt(v, label, max = Number.MAX_SAFE_INTEGER) {
+  if (!Number.isSafeInteger(v) || v < 0 || v > max) fail(label + '必须为范围内非负整数');
+  return v;
+}
+function pmCents(v, label = '金额') {
+  return pmInt(v, label);
+}
+function pmSum(values) {
+  const n = values.reduce((a, b) => a + BigInt(b), 0n);
+  if (n > BigInt(Number.MAX_SAFE_INTEGER) || n < -BigInt(Number.MAX_SAFE_INTEGER)) fail('金额超出安全范围');
+  return Number(n);
+}
+function pmVersion(o, b) {
+  if (o.version !== b.version) fail('数据已变更，请刷新后重试', 409);
+}
+function pmRequest(ctx, projectId, action, fn) {
+  const key = ctx.body.idempotencyKey;
+  if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(key)) fail('需要 8～100 位 idempotencyKey');
+  const canon = (v) =>
+    Array.isArray(v)
+      ? v.map(canon)
+      : v && typeof v === 'object'
+        ? Object.fromEntries(
+            Object.keys(v)
+              .sort()
+              .map((k) => [k, canon(v[k])]),
+          )
+        : v;
+  const hash = crypto
+    .createHash('sha256')
+    .update(JSON.stringify([projectId, action, canon(ctx.body)]))
+    .digest('hex');
+  const id = crypto
+    .createHash('sha256')
+    .update(ctx.user.id + ':' + key)
+    .digest('hex');
+  return tx(() => {
+    const old = pmGet('requests', id);
+    if (old) {
+      if (old.hash !== hash) fail('幂等键内容冲突', 409);
+      if (old.projectId) pmProject(ctx, old.projectId);
+      return old.result;
+    }
+    const result = fn();
+    pmPut('requests', {
+      id,
+      projectId: projectId || result.projectId || result.id,
+      hash,
+      result,
+      creatorId: ctx.user.id,
+    });
+    audit(ctx, '项目 ' + action, projectId || result.id);
+    return result;
+  });
+}
+function pmSaveProject(ctx, id) {
+  pmPerm(ctx, id ? 'edit' : 'create');
+  if (id) pmProject(ctx, id, true);
+  const result = pmRequest(ctx, id, 'save-project', () => {
+    const b = ctx.body,
+      old = id ? get('projects', id) : null;
+    if (old?.pmVersion) pmVersion(old, b);
+    if (old && !['草稿', '进行中', '暂停'].includes(old.status)) fail('请通过计划变更修改已批准档案', 409);
+    const name = str(b.name, 100);
+    if (!name) fail('项目名称不能为空');
+    if (list('projects').some((p) => p.name === name && p.id !== id)) fail('项目名称重复', 409);
+    const managerId = str(b.managerId, 64) || old?.managerId || ctx.user.id;
+    const manager = S.userById.get(managerId);
+    if (!manager || manager.disabled) fail('负责人不存在');
+    const customerId = str(b.customerId, 64);
+    if (customerId && !canSeeCustomer(get('customers', customerId), ctx)) fail('无权关联客户', 403);
+    const startDate = pmDate(b.startDate),
+      endDate = pmDate(b.endDate);
+    if (startDate && endDate && endDate < startDate) fail('结束日期早于开始日期');
+    const p = {
+      ...old,
+      id: id || uid(),
+      pmVersion: 1,
+      no: old?.no || nextNo({ col: 'projects', prefix: 'PRJ' }),
+      name,
+      managerId,
+      manager: manager.name,
+      customerId,
+      startDate,
+      endDate,
+      status: old?.pmVersion ? old.status : '草稿',
+      version: (old?.version || 0) + 1,
+      creatorId: old?.creatorId || ctx.user.id,
+      creator: old?.creator || ctx.user.name,
+      createdAt: old?.createdAt || new Date().toISOString(),
+      remark: str(b.remark, 1000),
+      priority: ['低', '普通', '高', '紧急'].includes(b.priority) ? b.priority : '普通',
+      contact: str(b.contact, 100),
+      address: str(b.address, 300),
+      category: str(b.category, 60),
+    };
+    put('projects', p);
+    return p;
+  });
+  return pmMaskProject(ctx, result);
 }
 function pmDeleteProject(ctx) {
-  pmPerm(ctx,'edit'); const p=pmProject(ctx,ctx.params.id);
-  return pmRequest(ctx,p.id,'delete-project',()=>{ if(p.status!=='草稿'||PM_TABLES.filter(k=>!['requests','members'].includes(k)).some(k=>pmRows(k,p.id).length)||list('productionOrders').some(o=>o.projectId===p.id)) fail('仅可删除未发生业务的草稿',409);
-    del('projects',p.id); for(const k of ['members']) db.prepare(`DELETE FROM project_${k} WHERE project_id=?`).run(p.id); return {id:p.id,deleted:true}; });
+  pmPerm(ctx, 'edit');
+  const p = pmProject(ctx, ctx.params.id);
+  return pmRequest(ctx, p.id, 'delete-project', () => {
+    if (
+      p.status !== '草稿' ||
+      PM_TABLES.filter((k) => !['requests', 'members'].includes(k)).some((k) => pmRows(k, p.id).length) ||
+      list('productionOrders').some((o) => o.projectId === p.id)
+    )
+      fail('仅可删除未发生业务的草稿', 409);
+    del('projects', p.id);
+    for (const k of ['members']) db.prepare(`DELETE FROM project_${k} WHERE project_id=?`).run(p.id);
+    return { id: p.id, deleted: true };
+  });
 }
 function pmOpenItems(p) {
   return [
-    ...pmRows('tasks',p.id).filter(t=>!['已完成','已取消'].includes(t.status)).map(t=>'任务未完成：'+t.name),
-    ...list('productionOrders').filter(o=>o.projectId===p.id&&!['已完成','已取消'].includes(o.status)).map(o=>'生产未完成：'+o.no),
-    ...pmRows('worklogs',p.id).filter(o=>o.status==='待审批').map(o=>'工时待审批：'+o.id),
-    ...pmRows('allocations',p.id).filter(o=>o.status==='待审批').map(o=>'费用待审批：'+o.id),
-    ...pmRows('reservations',p.id).filter(o=>o.status==='有效').map(o=>'物料仍有预留：'+o.id)
+    ...pmRows('links', p.id)
+      .filter((l) => l.type === 'expenses')
+      .filter((l) => {
+        const e = get('expenses', l.sourceId);
+        return (
+          e &&
+          e.status !== '已作废' &&
+          productionCents([[e.amount || 0]]) >
+            pmSum(
+              pmRows('allocations')
+                .filter((a) => a.sourceId === e.id && a.status === '已批准')
+                .map((a) => a.amountCents),
+            )
+        );
+      })
+      .map((l) => '费用尚未完整归集：' + (l.no || l.sourceId)),
+    ...pmRows('tasks', p.id)
+      .filter((t) => !['已完成', '已取消'].includes(t.status))
+      .map((t) => '任务未完成：' + t.name),
+    ...list('productionOrders')
+      .filter((o) => o.projectId === p.id && !['已完成', '已取消'].includes(o.status))
+      .map((o) => '生产未完成：' + o.no),
+    ...pmRows('worklogs', p.id)
+      .filter((o) => o.status === '待审批')
+      .map((o) => '工时待审批：' + o.id),
+    ...pmRows('allocations', p.id)
+      .filter((o) => o.status === '待审批')
+      .map((o) => '费用待审批：' + o.id),
+    ...['sales', 'purchases'].flatMap((col) =>
+      list(col)
+        .filter(
+          (o) =>
+            o.projectId === p.id &&
+            !['已作废', ...(col === 'sales' ? ['已发货', '已完成'] : ['已入库'])].includes(o.status),
+        )
+        .map((o) => '业务单据未结：' + o.no),
+    ),
+    ...list('stockDocs')
+      .filter((o) => o.projectId === p.id && o.status === '待审核')
+      .map((o) => '库存单待审核：' + o.no),
+    ...pmRows('document_versions', p.id)
+      .filter((v) => v.status === '待审核')
+      .map((v) => '图纸待审核：' + v.revision),
+    ...pmRows('baselines', p.id)
+      .filter((v) => v.status === '待审批')
+      .map((v) => '计划／预算待审批：' + v.id),
+    ...pmRows('reservations', p.id)
+      .filter((o) => o.status === '有效')
+      .map((o) => '物料仍有预留：' + o.id),
   ];
 }
 function pmProjectAction(ctx) {
-  const p=pmProject(ctx,ctx.params.id),action=ctx.params.action,b=ctx.body;
-  const permissions={submit:'edit',approve:'approve',pause:'edit',resume:'edit',accept:'accept',close:'close',reopen:'close',cancel:'close',baseline:'approve'};
-  if(!permissions[action]) fail('操作不存在',404); pmPerm(ctx,permissions[action]);
-  return pmMaskProject(ctx,pmRequest(ctx,p.id,action,()=>{
-    const o=get('projects',p.id); pmVersion(o,b); const reason=str(b.reason,1000);
-    const transitions={submit:['草稿','待批准'],approve:['待批准','执行中'],pause:['执行中','暂停'],resume:['暂停','执行中'],accept:['执行中','待验收'],close:['待验收','已完结']};
-    if(action==='baseline') { if(!['执行中','暂停'].includes(o.status)||!reason) fail('计划变更需在执行中／暂停并填写原因'); }
-    else if(action==='reopen') { if(!['已完结','已取消','历史结束'].includes(o.status)||!reason) fail('重开需要关闭状态和原因'); o.status='执行中'; }
-    else if(action==='cancel') { if(['已完结','已取消'].includes(o.status)||!reason) fail('取消需要有效项目和原因'); const open=pmOpenItems(o); if(open.length) fail('请先处理未结事项：'+open.join('；'),409); o.status='已取消'; }
-    else { const [from,to]=transitions[action]; if(o.status!==from) fail('项目状态不允许此操作',409);
-      if(action==='approve'&&ctx.user.id===o.submittedBy) fail('不能批准本人提交的立项',403);
-      if(['accept','close'].includes(action)) {const open=pmOpenItems(o);if(open.length) fail(open.join('；'),409);}
-      o.status=to; if(action==='submit') o.submittedBy=ctx.user.id; if(action==='approve') o.actualStartDate=today(); if(action==='close') o.actualEndDate=today(); }
-    o.version++; put('projects',o);
-    pmPut('approvals',{id:uid(),projectId:o.id,action,reason,by:ctx.user.id,at:new Date().toISOString()});
-    if(['approve','baseline'].includes(action)) pmPut('baselines',{id:uid(),projectId:o.id,type:'plan',tasks:pmRows('tasks',o.id),project:pmMaskProject({perms:new Set()},o),reason,by:ctx.user.id,at:new Date().toISOString()});
-    return o;
-  }));
+  const p = pmProject(ctx, ctx.params.id),
+    action = ctx.params.action,
+    b = ctx.body;
+  const permissions = {
+    submit: 'edit',
+    reject: 'approve',
+    approve: 'approve',
+    pause: 'edit',
+    resume: 'edit',
+    accept: 'accept',
+    close: 'close',
+    reopen: 'close',
+    cancel: 'close',
+    baseline: 'approve',
+  };
+  if (!permissions[action]) fail('操作不存在', 404);
+  pmPerm(ctx, permissions[action]);
+  return pmMaskProject(
+    ctx,
+    pmRequest(ctx, p.id, action, () => {
+      const o = get('projects', p.id);
+      pmVersion(o, b);
+      const reason = str(b.reason, 1000);
+      if (action === 'reject' && !reason) fail('驳回需填写原因');
+      const transitions = {
+        reject: ['待批准', '草稿'],
+        submit: ['草稿', '待批准'],
+        approve: ['待批准', '执行中'],
+        pause: ['执行中', '暂停'],
+        resume: ['暂停', '执行中'],
+        accept: ['执行中', '待验收'],
+        close: ['待验收', '已完结'],
+      };
+      if (action === 'baseline') {
+        if (!['执行中', '暂停'].includes(o.status) || !reason) fail('计划变更需在执行中／暂停并填写原因');
+      } else if (action === 'reopen') {
+        if (!['已完结', '已取消', '历史结束'].includes(o.status) || !reason) fail('重开需要关闭状态和原因');
+        o.status = '执行中';
+      } else if (action === 'cancel') {
+        if (['已完结', '已取消'].includes(o.status) || !reason) fail('取消需要有效项目和原因');
+        const open = pmOpenItems(o);
+        if (open.length) fail('请先处理未结事项：' + open.join('；'), 409);
+        o.status = '已取消';
+      } else {
+        const [from, to] = transitions[action];
+        if (o.status !== from) fail('项目状态不允许此操作', 409);
+        if (action === 'approve' && ctx.user.id === o.submittedBy) fail('不能批准本人提交的立项', 403);
+        if (['accept', 'close'].includes(action)) {
+          const open = pmOpenItems(o);
+          if (open.length) fail(open.join('；'), 409);
+        }
+        o.status = to;
+        if (action === 'submit') o.submittedBy = ctx.user.id;
+        if (action === 'approve') o.actualStartDate = today();
+        if (action === 'close') o.actualEndDate = today();
+      }
+      o.version++;
+      put('projects', o);
+      pmPut('approvals', {
+        id: uid(),
+        projectId: o.id,
+        action,
+        reason,
+        by: ctx.user.id,
+        at: new Date().toISOString(),
+      });
+      if (['approve', 'baseline'].includes(action))
+        pmPut('baselines', {
+          id: uid(),
+          projectId: o.id,
+          type: 'plan',
+          tasks: pmRows('tasks', o.id),
+          project: pmMaskProject({ perms: new Set() }, o),
+          reason,
+          by: ctx.user.id,
+          at: new Date().toISOString(),
+        });
+      return o;
+    }),
+  );
 }
 function pmMember(ctx) {
-  pmPerm(ctx,'edit'); const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;
-  return pmRequest(ctx,p.id,'members',()=>{const u=S.userById.get(str(b.userId,64));if(!u||u.disabled) fail('成员不存在');
-    const old=pmRows('members',p.id).find(m=>m.userId===u.id);
-    return pmPut('members',{id:old?.id||uid(),projectId:p.id,userId:u.id,name:u.name,role:str(b.role,60)||'协作'});});
+  pmPerm(ctx, 'edit');
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'members', () => {
+    const u = S.userById.get(str(b.userId, 64));
+    if (!u || u.disabled) fail('成员不存在');
+    const old = pmRows('members', p.id).find((m) => m.userId === u.id);
+    return pmPut('members', {
+      id: old?.id || uid(),
+      projectId: p.id,
+      userId: u.id,
+      name: u.name,
+      role: str(b.role, 60) || '协作',
+    });
+  });
 }
 function pmTask(ctx) {
-  pmPerm(ctx,'task'); const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;
-  return pmRequest(ctx,p.id,'task-save',()=>{
-    const old=b.id?pmGet('tasks',b.id):null; if(b.id&&(!old||old.projectId!==p.id)) fail('任务不存在',404); if(old) pmVersion(old,b);
-    if(!['草稿','暂停'].includes(p.status)&&old) fail('已批准任务计划请先暂停并通过基线变更',409);
-    if(['待批准','待验收'].includes(p.status)) fail('当前状态不允许修改任务计划',409);
-    const name=str(b.name,100);if(!name) fail('任务名称必填');
-    const assigneeId=str(b.assigneeId,64)||ctx.user.id;if(!S.userById.get(assigneeId)||![p.creatorId,p.managerId,...pmRows('members',p.id).map(m=>m.userId)].includes(assigneeId)) fail('任务负责人必须是项目成员');
-    const parentId=str(b.parentId,64); if(parentId){let t=pmGet('tasks',parentId),seen=new Set([old?.id]);if(!t||t.projectId!==p.id) fail('父任务不存在');while(t){if(seen.has(t.id)) fail('任务层级存在循环');seen.add(t.id);t=pmGet('tasks',t.parentId);}}
-    const startDate=pmDate(b.startDate),endDate=pmDate(b.endDate);if(startDate&&endDate&&endDate<startDate) fail('任务日期不正确');
-    const t={...old,id:old?.id||uid(),projectId:p.id,name,assigneeId,parentId,startDate,endDate,weight:pmInt(b.weight??1,'权重',100000),plannedMinutes:pmInt(b.plannedMinutes??0,'计划分钟',1e7),
-      kind:['普通任务','生产工序','里程碑'].includes(b.kind)?b.kind:'普通任务',productId:str(b.productId,64),status:old?.status||'未开始',progress:old?.progress||0,version:(old?.version||0)+1,creatorId:old?.creatorId||ctx.user.id};
-    if(t.productId&&!get('products',t.productId)) fail('商品不存在');return pmPut('tasks',t);
+  pmPerm(ctx, 'task');
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'task-save', () => {
+    const old = b.id ? pmGet('tasks', b.id) : null;
+    if (b.id && (!old || old.projectId !== p.id)) fail('任务不存在', 404);
+    if (old) pmVersion(old, b);
+    if (p.status !== '草稿') fail('已批准任务计划必须走计划变更审批', 409);
+    if (['待批准', '待验收'].includes(p.status)) fail('当前状态不允许修改任务计划', 409);
+    const name = str(b.name, 100);
+    if (!old && pmRows('tasks', p.id).length >= 2000) fail('单项目任务上限2000项');
+    if (!name) fail('任务名称必填');
+    const assigneeId = str(b.assigneeId, 64) || ctx.user.id;
+    if (
+      !S.userById.get(assigneeId) ||
+      ![p.creatorId, p.managerId, ...pmRows('members', p.id).map((m) => m.userId)].includes(assigneeId)
+    )
+      fail('任务负责人必须是项目成员');
+    const parentId = str(b.parentId, 64);
+    if (parentId) {
+      let t = pmGet('tasks', parentId),
+        seen = new Set([old?.id]);
+      if (!t || t.projectId !== p.id) fail('父任务不存在');
+      while (t) {
+        if (seen.has(t.id)) fail('任务层级存在循环');
+        if (seen.size >= 100) fail('任务层级不能超过100层');
+        seen.add(t.id);
+        t = pmGet('tasks', t.parentId);
+      }
+    }
+    const startDate = pmDate(b.startDate),
+      endDate = pmDate(b.endDate);
+    if (startDate && endDate && endDate < startDate) fail('任务日期不正确');
+    const t = {
+      ...old,
+      id: old?.id || uid(),
+      projectId: p.id,
+      name,
+      assigneeId,
+      parentId,
+      startDate,
+      endDate,
+      weight: pmInt(b.weight ?? 1, '权重', 100000),
+      plannedMinutes: pmInt(b.plannedMinutes ?? 0, '计划分钟', 1e7),
+      resourceId: str(b.resourceId, 64),
+      kind: ['普通任务', '生产工序', '里程碑'].includes(b.kind) ? b.kind : '普通任务',
+      productId: str(b.productId, 64),
+      status: old?.status || '未开始',
+      progress: old?.progress || 0,
+      version: (old?.version || 0) + 1,
+      creatorId: old?.creatorId || ctx.user.id,
+    };
+    if (t.resourceId && pmGet('resources', t.resourceId)?.projectId !== p.id) fail('资源不属于项目');
+    if (t.productId && !get('products', t.productId)) fail('商品不存在');
+    return pmPut('tasks', t);
   });
 }
 function pmDependency(ctx) {
-  pmPerm(ctx,'task');const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;
-  return pmRequest(ctx,p.id,'dependency',()=>{if(!['草稿','暂停'].includes(p.status)) fail('依赖变更需先暂停项目',409);
-    const a=pmGet('tasks',b.beforeId),z=pmGet('tasks',b.afterId);if(!a||!z||a.projectId!==p.id||z.projectId!==p.id||a.id===z.id) fail('任务依赖不正确');
-    const edges=pmRows('dependencies',p.id);if(edges.some(e=>e.beforeId===a.id&&e.afterId===z.id)) return edges.find(e=>e.beforeId===a.id&&e.afterId===z.id);
-    const visit=(id,seen=new Set())=>{if(id===a.id)return true;if(seen.has(id))return false;seen.add(id);return edges.filter(e=>e.beforeId===id).some(e=>visit(e.afterId,seen));};if(visit(z.id)) fail('任务依赖存在循环');
-    return pmPut('dependencies',{id:uid(),projectId:p.id,beforeId:a.id,afterId:z.id});});
+  pmPerm(ctx, 'task');
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'dependency', () => {
+    if (p.status !== '草稿') fail('依赖变更必须走计划变更审批', 409);
+    const a = pmGet('tasks', b.beforeId),
+      z = pmGet('tasks', b.afterId);
+    if (!a || !z || a.projectId !== p.id || z.projectId !== p.id || a.id === z.id) fail('任务依赖不正确');
+    const edges = pmRows('dependencies', p.id);
+    if (edges.some((e) => e.beforeId === a.id && e.afterId === z.id))
+      return edges.find((e) => e.beforeId === a.id && e.afterId === z.id);
+    const visit = (id, seen = new Set()) => {
+      if (id === a.id) return true;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return edges.filter((e) => e.beforeId === id).some((e) => visit(e.afterId, seen));
+    };
+    if (visit(z.id)) fail('任务依赖存在循环');
+    return pmPut('dependencies', { id: uid(), projectId: p.id, beforeId: a.id, afterId: z.id });
+  });
 }
 function pmTaskAction(ctx) {
-  const p=pmProject(ctx,ctx.params.id,true),b=ctx.body,t=pmGet('tasks',ctx.params.taskId);if(!t||t.projectId!==p.id) fail('任务不存在',404);
-  const accept=b.status==='已完成';pmPerm(ctx,accept?'accept':'work');if(!accept&&t.assigneeId!==ctx.user.id&&!ctx.perms.has('project.task')) fail('只能更新本人任务',403);
-  return pmRequest(ctx,p.id,'task-status',()=>{pmVersion(t,b);if(p.status!=='执行中') fail('项目未执行或已暂停',409);
-    if(!['进行中','阻塞','待验收','已完成','已取消'].includes(b.status)) fail('任务状态不正确');
-    if(['已完成','已取消'].includes(t.status)) fail('任务已终结',409);
-    if(b.status==='已完成'&&(t.status!=='待验收'||t.submittedBy===ctx.user.id)) fail('需待验收且不能验收本人提交任务',403);
-    if(b.status==='已取消') fail('取消任务需要计划变更',409);
-    if(pmRows('dependencies',p.id).filter(e=>e.afterId===t.id).some(e=>pmGet('tasks',e.beforeId)?.status!=='已完成')) fail('前置任务尚未完成',409);
-    if(b.status==='已完成'&&pmRows('tasks',p.id).some(c=>c.parentId===t.id&&c.status!=='已完成')) fail('子任务未完成',409);
-    if(b.status==='已完成'&&list('productionOrders').some(o=>o.taskId===t.id&&o.status!=='已完成')) fail('关联生产订单未完成',409);
-    t.status=b.status;t.progress=b.status==='已完成'?100:Math.min(99,pmInt(b.progress??t.progress,'进度',100));t.note=str(b.note,1000);if(b.status==='待验收') t.submittedBy=ctx.user.id;t.version++;return pmPut('tasks',t);});
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body,
+    t = pmGet('tasks', ctx.params.taskId);
+  if (!t || t.projectId !== p.id) fail('任务不存在', 404);
+  const accept = b.status === '已完成';
+  pmPerm(ctx, accept ? 'accept' : 'work');
+  if (!accept && t.assigneeId !== ctx.user.id && !ctx.perms.has('project.task'))
+    fail('只能更新本人任务', 403);
+  return pmRequest(ctx, p.id, 'task-status', () => {
+    pmVersion(t, b);
+    if (p.status !== '执行中') fail('项目未执行或已暂停', 409);
+    if (!['进行中', '阻塞', '待验收', '已完成', '已取消'].includes(b.status)) fail('任务状态不正确');
+    if (['已完成', '已取消'].includes(t.status)) fail('任务已终结', 409);
+    if (b.status === '已完成' && (t.status !== '待验收' || t.submittedBy === ctx.user.id))
+      fail('需待验收且不能验收本人提交任务', 403);
+    if (b.status === '已取消') fail('取消任务需要计划变更', 409);
+    if (
+      pmRows('dependencies', p.id)
+        .filter((e) => e.afterId === t.id)
+        .some((e) => pmGet('tasks', e.beforeId)?.status !== '已完成')
+    )
+      fail('前置任务尚未完成', 409);
+    if (
+      b.status === '已完成' &&
+      pmRows('tasks', p.id).some((c) => c.parentId === t.id && c.status !== '已完成')
+    )
+      fail('子任务未完成', 409);
+    if (
+      b.status === '已完成' &&
+      list('productionOrders').some((o) => o.taskId === t.id && o.status !== '已完成')
+    )
+      fail('关联生产订单未完成', 409);
+    if (!str(b.note, 1000)) fail('请填写进度依据或验收说明');
+    pmPut('approvals', {
+      id: uid(),
+      projectId: p.id,
+      action: 'task-status',
+      taskId: t.id,
+      previousStatus: t.status,
+      status: b.status,
+      previousProgress: t.progress,
+      progress: b.progress ?? t.progress,
+      note: str(b.note, 1000),
+      by: ctx.user.id,
+      at: new Date().toISOString(),
+    });
+    t.status = b.status;
+    t.progress = b.status === '已完成' ? 100 : Math.min(99, pmInt(b.progress ?? t.progress, '进度', 100));
+    t.note = str(b.note, 1000);
+    if (b.status === '待验收') t.submittedBy = ctx.user.id;
+    t.version++;
+    return pmPut('tasks', t);
+  });
 }
 function pmProgress(p) {
-  const tasks=pmRows('tasks',p.id), roots=tasks.filter(t=>!t.parentId), children=id=>tasks.filter(t=>t.parentId===id);
-  const calc=t=>{const cs=children(t.id);if(!cs.length)return t.status==='已完成'?100:t.status==='已取消'?0:t.progress;const w=cs.reduce((n,c)=>n+c.weight,0);return w?cs.reduce((n,c)=>n+calc(c)*c.weight,0)/w:0;};
-  const weight=roots.reduce((n,t)=>n+t.weight,0);return {percent:weight?Math.round(roots.reduce((n,t)=>n+calc(t)*t.weight,0)/weight*100)/100:0,tasks:tasks.length,completed:tasks.filter(t=>t.status==='已完成').length,overdue:tasks.filter(t=>t.endDate&&t.endDate<today()&&!['已完成','已取消'].includes(t.status)).length};
+  const tasks = pmRows('tasks', p.id),
+    roots = tasks.filter((t) => !t.parentId),
+    children = (id) => tasks.filter((t) => t.parentId === id);
+  const calc = (t) => {
+    const cs = children(t.id);
+    if (!cs.length) return t.status === '已完成' ? 100 : t.status === '已取消' ? 0 : t.progress;
+    const w = cs.reduce((n, c) => n + c.weight, 0);
+    return w ? cs.reduce((n, c) => n + calc(c) * c.weight, 0) / w : 0;
+  };
+  const weight = roots.reduce((n, t) => n + t.weight, 0);
+  return {
+    percent: weight
+      ? Math.round((roots.reduce((n, t) => n + calc(t) * t.weight, 0) / weight) * 100) / 100
+      : 0,
+    tasks: tasks.length,
+    completed: tasks.filter((t) => t.status === '已完成').length,
+    overdue: tasks.filter((t) => t.endDate && t.endDate < today() && !['已完成', '已取消'].includes(t.status))
+      .length,
+  };
 }
-function pmSource(ctx,type,id) {
-  const conf={sales:['sales','sales'],purchases:['purchases','purchase'],stockDocs:['stockDocs','inv.view'],expenses:['expenses','expense'],productionOrders:['productionOrders','production.view']},c=conf[type];if(!c) fail('关联来源不支持');
-  if(!ctx.perms.has(c[1])&&!(type==='expenses'&&ctx.perms.has('finance'))) fail('没有来源单据权限',403);
-  const o=get(c[0],id)||fail('来源单据不存在',404);
-  if(type==='sales'&&!allParties(ctx)&&!isOwnOrder(o,ctx)&&!canSeeCustomer(get('customers',o.customerId),ctx)) fail('无权访问销售单',403);
-  if(type==='stockDocs') ownDoc(ctx,o);if(type==='productionOrders') productionGet(ctx,id);if(type==='expenses'&&!expCanView(o,ctx)) fail('无权访问报销',403);return o;
+function pmSource(ctx, type, id) {
+  const conf = {
+      sales: ['sales', 'sales'],
+      purchases: ['purchases', 'purchase'],
+      stockDocs: ['stockDocs', 'inv.view'],
+      expenses: ['expenses', 'expense'],
+      productionOrders: ['productionOrders', 'production.view'],
+      contracts: ['contracts', 'sales'],
+    },
+    c = conf[type];
+  if (!c) fail('关联来源不支持');
+  if (!ctx.perms.has(c[1]) && !(type === 'expenses' && ctx.perms.has('finance')))
+    fail('没有来源单据权限', 403);
+  const o = get(c[0], id) || fail('来源单据不存在', 404);
+  pmBusinessAccess(ctx, o);
+  if (
+    type === 'sales' &&
+    !allParties(ctx) &&
+    !isOwnOrder(o, ctx) &&
+    !canSeeCustomer(get('customers', o.customerId), ctx)
+  )
+    fail('无权访问销售单', 403);
+  if (type === 'stockDocs') ownDoc(ctx, o);
+  if (type === 'productionOrders') productionGet(ctx, id);
+  if (type === 'expenses' && !expCanView(o, ctx)) fail('无权访问报销', 403);
+  return o;
 }
 function pmLink(ctx) {
-  pmPerm(ctx,'edit');const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;
-  return pmRequest(ctx,p.id,'link',()=>{const o=pmSource(ctx,b.type,b.sourceId);if(o.status==='已作废')fail('来源已作废');if(o.projectId&&o.projectId!==p.id)fail('单据已归属其他项目');
-    if(p.customerId&&o.customerId&&p.customerId!==o.customerId)fail('客户与项目不一致');
-    const existing=pmRows('links',p.id).find(l=>l.type===b.type&&l.sourceId===o.id);if(existing)return existing;
+  pmPerm(ctx, 'edit');
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'link', () => {
+    const o = pmSource(ctx, b.type, b.sourceId);
+    if (o.status === '已作废') fail('来源已作废');
+    if (o.projectId && o.projectId !== p.id) fail('单据已归属其他项目');
+    if (p.customerId && o.customerId && p.customerId !== o.customerId) fail('客户与项目不一致');
+    const existing = pmRows('links', p.id).find((l) => l.type === b.type && l.sourceId === o.id);
+    if (existing) return existing;
     // Only draft/unposted legacy documents may acquire a new accounting dimension.
-    if((b.type==='productionOrders'&&o.status!=='待领料')||(b.type==='stockDocs'&&o.status==='正常')||(b.type==='sales'&&linkedOrderDocs(o,'sales',false).length)||(b.type==='purchases'&&linkedOrderDocs(o,'purchase',false).length))fail('已过账来源不可直接修改归属',409);
-    o.projectId=p.id;o.project=p.name;put(b.type,o);return pmPut('links',{id:uid(),projectId:p.id,type:b.type,sourceId:o.id,no:o.no});});
+    if (
+      (b.type === 'productionOrders' && o.status !== '待领料') ||
+      (b.type === 'stockDocs' && o.status === '正常') ||
+      (b.type === 'sales' && linkedOrderDocs(o, 'sales', false).length) ||
+      (b.type === 'purchases' && linkedOrderDocs(o, 'purchase', false).length)
+    )
+      fail('已过账来源不可直接修改归属', 409);
+    o.projectId = p.id;
+    o.project = p.name;
+    put(b.type, o);
+    return pmPut('links', { id: uid(), projectId: p.id, type: b.type, sourceId: o.id, no: o.no });
+  });
 }
-function pmProductionFields(ctx,b,p) {
-  if(!p?.pmVersion)return {};pmProject(ctx,p.id,true);if(p.status!=='执行中')fail('项目未批准执行',409);
-  const taskId=str(b.taskId,64);if(taskId){const t=pmGet('tasks',taskId);if(!t||t.projectId!==p.id||['已完成','已取消'].includes(t.status))fail('关联任务不正确');}
-  return {taskId,documentVersionIds:pmCheckVersions(ctx,p.id,b.documentVersionIds||[])};
+function pmProductionFields(ctx, b, p) {
+  if (!p?.pmVersion) return {};
+  pmProject(ctx, p.id, true);
+  if (p.status !== '执行中') fail('项目未批准执行', 409);
+  const taskId = str(b.taskId, 64);
+  if (taskId) {
+    const t = pmGet('tasks', taskId);
+    if (!t || t.projectId !== p.id || ['已完成', '已取消'].includes(t.status)) fail('关联任务不正确');
+  }
+  return { taskId, documentVersionIds: pmCheckVersions(ctx, p.id, b.documentVersionIds || []) };
 }
-function pmCheckVersions(ctx,projectId,ids) { if(!Array.isArray(ids)||ids.length>100)fail('图纸引用不正确');return ids.map(id=>{const v=pmGet('document_versions',id);if(!v||v.projectId!==projectId||v.status!=='已发布')fail('只能引用本项目已发布图纸');return id;}); }
-function pmBeforeWrite(col,o,old) {
-  pmCostSourceGuard(col,o,old);
-  if(!['productionOrders','stockDocs','sales','purchases','salesReturns','purchaseReturns'].includes(col))return;
-  const ctx0=pmContexts.getStore();
-  if(!o.projectId&&ctx0?.body?.projectId&&['sales','purchases','stockDocs'].includes(col))o.projectId=ctx0.body.projectId;
-  if(!o.projectId&&o.srcOrderId){const type={sales:'sales',purchase:'purchases',salesReturn:'salesReturns',purchaseReturn:'purchaseReturns'}[o.srcOrderKind];const source=type&&get(type,o.srcOrderId);if(source?.projectId)o.projectId=source.projectId;}
-  if(!o.projectId&&o.srcId){const source=get(col==='salesReturns'?'sales':'purchases',o.srcId);if(source?.projectId)o.projectId=source.projectId;}
-  if(!o.projectId&&o.project){const p=list('projects').find(p=>p.name===o.project&&p.pmVersion);if(p)o.projectId=p.id;}
-  const p=get('projects',o.projectId);if(!p?.pmVersion)return;
-  const ctx=pmContexts.getStore();if(ctx) {pmProject(ctx,p.id);if(['已完结','已取消','历史结束'].includes(p.status))fail('项目已关闭',409);}
-  if(old?.projectId&&old.projectId!==o.projectId)fail('已关联业务不能直接转移项目',409);
-  if(o.customerId&&p.customerId&&o.customerId!==p.customerId)fail('项目客户不一致');
-  o.project=p.name;
-  if(col==='stockDocs'&&ctx0?.body?.items) for(let i=0;i<o.items.length;i++) if(Number.isInteger(ctx0.body.items[i]?.sourceLine))o.items[i].sourceLine=ctx0.body.items[i].sourceLine;
+function pmCheckVersions(ctx, projectId, ids) {
+  if (ids?.length) pmPerm(ctx, 'document');
+  if (!Array.isArray(ids) || ids.length > 100) fail('图纸引用不正确');
+  return ids.map((id) => {
+    const v = pmGet('document_versions', id);
+    if (!v || v.projectId !== projectId || v.status !== '已发布') fail('只能引用本项目已发布图纸');
+    return id;
+  });
 }
-function pmAfterWrite(col,o,old) { pmCostDocument(col,o,old); }
-
+function pmBeforeWrite(col, o, old) {
+  pmCostSourceGuard(col, o, old);
+  if (
+    ![
+      'productionOrders',
+      'stockDocs',
+      'sales',
+      'purchases',
+      'salesReturns',
+      'purchaseReturns',
+      'contracts',
+    ].includes(col)
+  )
+    return;
+  const ctx0 = pmContexts.getStore();
+  if (!o.projectId && ctx0?.body?.projectId && ['sales', 'purchases', 'stockDocs'].includes(col))
+    o.projectId = ctx0.body.projectId;
+  if (!o.projectId && o.srcOrderId) {
+    const type = {
+      sales: 'sales',
+      purchase: 'purchases',
+      salesReturn: 'salesReturns',
+      purchaseReturn: 'purchaseReturns',
+    }[o.srcOrderKind];
+    const source = type && get(type, o.srcOrderId);
+    if (source?.projectId) o.projectId = source.projectId;
+  }
+  if (!o.projectId && o.srcId) {
+    const source = get(col === 'salesReturns' ? 'sales' : 'purchases', o.srcId);
+    if (source?.projectId) o.projectId = source.projectId;
+  }
+  if (!o.projectId && o.project) {
+    const p = list('projects').find((p) => p.name === o.project && p.pmVersion);
+    if (p) o.projectId = p.id;
+  }
+  if (old?.projectId && get('projects', old.projectId)?.pmVersion && !o.projectId)
+    o.projectId = old.projectId;
+  if (old?.projectId && get('projects', old.projectId)?.pmVersion && old.projectId !== o.projectId)
+    fail('不能直接转移项目归属', 409);
+  const p = get('projects', o.projectId);
+  if (!p?.pmVersion) return;
+  const ctx = pmContexts.getStore();
+  if (ctx) {
+    pmProject(ctx, p.id);
+    if (['已完结', '已取消', '历史结束'].includes(p.status)) fail('项目已关闭', 409);
+  }
+  if (old?.projectId && old.projectId !== o.projectId) fail('已关联业务不能直接转移项目', 409);
+  if (o.customerId && p.customerId && o.customerId !== p.customerId) fail('项目客户不一致');
+  o.project = p.name;
+  if (col === 'stockDocs' && ctx0?.body?.items)
+    for (let i = 0; i < o.items.length; i++)
+      if (Number.isInteger(ctx0.body.items[i]?.sourceLine ?? ctx0.body.items[i]?.line))
+        o.items[i].sourceLine = ctx0.body.items[i].sourceLine ?? ctx0.body.items[i].line;
+}
+function pmAfterWrite(col, o, old) {
+  pmCostDocument(col, o, old);
+}
 
 /* ---------- 项目预算、报工、来源分摊和不可变成本事件 ---------- */
-function pmBudget(ctx){pmPerm(ctx,'costedit');if(!pmCost(ctx))fail('需要成本权限',403);const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;return pmRequest(ctx,p.id,'budget',()=>{const budget={};for(const k of ['material','labor','external','overhead','expense'])budget[k]=pmCents(b[k]??0,k);return pmPut('baselines',{id:uid(),projectId:p.id,type:'budget',budget,revenueCents:pmCents(b.revenueCents??0),remainingCents:pmCents(b.remainingCents??0),reason:str(b.reason,1000),status:'待审批',creatorId:ctx.user.id,at:new Date().toISOString()});});}
-function pmBudgetApprove(ctx){pmPerm(ctx,'costapprove');if(!pmCost(ctx))fail('需要成本权限',403);const p=pmProject(ctx,ctx.params.id,true);return pmRequest(ctx,p.id,'budget-approve',()=>{const b=pmGet('baselines',ctx.params.budgetId);if(!b||b.projectId!==p.id||b.type!=='budget'||b.status!=='待审批')fail('预算不存在或状态不正确');if(b.creatorId===ctx.user.id)fail('不能审批本人预算',403);b.status='已批准';b.approvedBy=ctx.user.id;b.approvedAt=new Date().toISOString();return pmPut('baselines',b);});}
-function pmFrozenOrder(id,pid){if(!id)return null;const o=get('productionOrders',id);if(!o||o.projectId!==pid)fail('生产订单不属于项目');if(o.status==='已完成')fail('生产成本已冻结，不能修改已完工订单',409);return o;}
-function pmWorklog(ctx){pmPerm(ctx,'work');const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;return pmRequest(ctx,p.id,'worklog',()=>{if(p.status!=='执行中')fail('项目未执行');const task=pmGet('tasks',b.taskId);if(!task||task.projectId!==p.id)fail('需要项目任务');const workerId=str(b.workerId,64)||ctx.user.id;if(workerId!==ctx.user.id&&!ctx.perms.has('project.task'))fail('无代报权限',403);if(![p.creatorId,p.managerId,...pmRows('members',p.id).map(m=>m.userId)].includes(workerId))fail('报工人不是项目成员');
-  const date=pmDate(b.date,false);if(date>today())fail('不能报未来工时');const minutes=pmInt(b.minutes,'分钟',1440);if(!minutes)fail('工时不能为空');if(pmRows('worklogs').filter(w=>w.workerId===workerId&&w.date===date&&!['已驳回','已冲回'].includes(w.status)).reduce((n,w)=>n+w.minutes,0)+minutes>1440)fail('当日工时超过24小时');
-  const productionOrderId=str(b.productionOrderId,64);pmFrozenOrder(productionOrderId,p.id);return pmPut('worklogs',{id:uid(),projectId:p.id,taskId:task.id,productionOrderId,workerId,date,minutes,note:str(b.note,1000),creatorId:ctx.user.id,status:'待审批'});});}
-function pmWorklogApprove(ctx){pmPerm(ctx,'costapprove');if(!pmCost(ctx))fail('需要成本权限',403);const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;return pmRequest(ctx,p.id,'worklog-approve',()=>{const w=pmGet('worklogs',ctx.params.worklogId);if(!w||w.projectId!==p.id||w.status!=='待审批')fail('工时不存在或已处理');if(w.creatorId===ctx.user.id||w.workerId===ctx.user.id)fail('不能审批本人或本人代报工时',403);pmFrozenOrder(w.productionOrderId,p.id);
-  const rate=pmCents(b.hourlyRateCents,'小时费率');const value=(BigInt(rate)*BigInt(w.minutes)+30n)/60n;if(value>BigInt(Number.MAX_SAFE_INTEGER))fail('工时金额超限');w.rateCents=rate;w.amountCents=Number(value);w.status='已批准';w.approvedBy=ctx.user.id;w.approvedAt=new Date().toISOString();pmPut('worklogs',w);pmSyncWork(w);return w;});}
-function pmSplit(total,weights){const sum=weights.reduce((a,b)=>a+BigInt(b),0n);if(!sum)fail('分摊基数不能为空');const values=weights.map(w=>Number(BigInt(total)*BigInt(w)/sum));let rest=total-pmSum(values);const rank=weights.map((w,i)=>({i,r:BigInt(total)*BigInt(w)%sum})).sort((a,b)=>a.r===b.r?a.i-b.i:a.r>b.r?-1:1);for(let i=0;i<rest;i++)values[rank[i].i]++;return values;}
-function pmAllocation(ctx){pmPerm(ctx,'costedit');if(!pmCost(ctx))fail('需要成本权限',403);const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;return pmRequest(ctx,p.id,'allocation',()=>{
-  const source=pmSource(ctx,'expenses',b.sourceId);if(!['已批准','部分付款','已付款'].includes(source.status))fail('只能分摊已批准报销');const line=pmInt(b.sourceLine,'来源行',10000);if(!source.lines?.[line])fail('报销明细不存在');
-  const category=b.category;if(!['external','overhead','expense'].includes(category))fail('费用分类不正确');const sourceCents=productionCents([[source.lines[line].amount]]),amountCents=pmCents(b.amountCents);if(!amountCents)fail('分配金额不能为空');
-  const used=pmSum(pmRows('allocations').filter(a=>a.sourceType==='expenses'&&a.sourceId===source.id&&a.sourceLine===line&&!['已驳回','已冲回'].includes(a.status)).map(a=>a.amountCents));if(used+amountCents>sourceCents)fail('累计分配超过来源金额',409);
-  const productionOrderId=str(b.productionOrderId,64);const mo=pmFrozenOrder(productionOrderId,p.id);if(mo&&category==='expense')fail('项目直接费用不能资本化到生产订单');if(mo&&category==='external'&&mo.bomSnapshot.some(l=>!l.productId))fail('BOM已有档案外费用，请先明确费用来源，不能叠加外协费');
-  return pmPut('allocations',{id:uid(),projectId:p.id,sourceType:'expenses',sourceId:source.id,sourceNo:source.no,sourceLine:line,sourceCents,amountCents,category,productionOrderId,basis:str(b.basis,300),status:'待审批',creatorId:ctx.user.id});});}
-function pmAllocationApprove(ctx){pmPerm(ctx,'costapprove');if(!pmCost(ctx))fail('需要成本权限',403);const p=pmProject(ctx,ctx.params.id,true);return pmRequest(ctx,p.id,'allocation-approve',()=>{const a=pmGet('allocations',ctx.params.allocationId);if(!a||a.projectId!==p.id||a.status!=='待审批')fail('费用分配不存在或已处理');if(a.creatorId===ctx.user.id)fail('不能审批本人费用分配',403);pmSource(ctx,'expenses',a.sourceId);pmFrozenOrder(a.productionOrderId,p.id);a.status='已批准';a.approvedBy=ctx.user.id;pmPut('allocations',a);pmSyncAllocation(a);return a;});}
-function pmReverseCost(ctx){pmPerm(ctx,'costapprove');if(!pmCost(ctx))fail('需要成本权限',403);const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;return pmRequest(ctx,p.id,'cost-reverse',()=>{if(!str(b.reason,1000))fail('冲回原因必填');const kind=b.type==='worklog'?'worklogs':b.type==='allocation'?'allocations':fail('来源类型不正确'),o=pmGet(kind,b.id);if(!o||o.projectId!==p.id||o.status!=='已批准')fail('来源已处理');pmFrozenOrder(o.productionOrderId,p.id);o.status='已冲回';o.reverseReason=str(b.reason,1000);o.reversedBy=ctx.user.id;pmPut(kind,o);if(kind==='worklogs')pmSyncWork(o);else pmSyncAllocation(o);return o;});}
-function pmProductionAmounts(ctx,o){
-  if(!get('projects',o.projectId)?.pmVersion)return null;
-  const allWork=pmRows('worklogs',o.projectId).filter(w=>w.productionOrderId===o.id),allCosts=pmRows('allocations',o.projectId).filter(w=>w.productionOrderId===o.id);
-  if([...allWork,...allCosts].some(w=>w.status==='待审批'))fail('生产订单存在待批准工时或费用',409);
-  if(!allWork.length&&!allCosts.length)return null;
-  if((ctx.body.laborCents??0)||(ctx.body.overheadCents??0))fail('已启用明细归集，不能再手工汇总人工或制造费',409);
-  const approved=allCosts.filter(a=>a.status==='已批准');return {laborCents:pmSum(allWork.filter(w=>w.status==='已批准').map(w=>w.amountCents)),overheadCents:pmSum(approved.map(a=>a.amountCents))};
+function pmBudget(ctx) {
+  pmPerm(ctx, 'costedit');
+  if (!pmCost(ctx)) fail('需要成本权限', 403);
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'budget', () => {
+    const budget = {};
+    for (const k of ['material', 'labor', 'external', 'overhead', 'expense'])
+      budget[k] = pmCents(b[k] ?? 0, k);
+    return pmPut('baselines', {
+      id: uid(),
+      projectId: p.id,
+      type: 'budget',
+      budget,
+      revenueCents: pmCents(b.revenueCents ?? 0),
+      remainingCents: pmCents(b.remainingCents ?? 0),
+      reason: str(b.reason, 1000),
+      status: '待审批',
+      creatorId: ctx.user.id,
+      at: new Date().toISOString(),
+    });
+  });
 }
-function pmSync(sourceKey,projectId,desired,source,date){
-  if(!get('projects',projectId)?.pmVersion)return;
-  const snapshots=pmRows('cost_events',projectId).filter(e=>e.sourceKey===sourceKey).sort((a,b)=>b.revision-a.revision),old=snapshots[0],before=old?.snapshot||{};
-  const clean=Object.fromEntries(Object.entries(desired).filter(([,n])=>n!==0).sort(([a],[b])=>a.localeCompare(b)));if(JSON.stringify(clean)===JSON.stringify(before))return;
-  const e={id:uid(),projectId,sourceKey,eventKey:sourceKey+':'+projectId+':'+((old?.revision||0)+1),revision:(old?.revision||0)+1,previousEventId:old?.id||'',snapshot:clean,source,date:date||today(),at:new Date().toISOString()};
-  pmPut('cost_events',e);for(const bucket of new Set([...Object.keys(before),...Object.keys(clean)])){const amountCents=pmSum([clean[bucket]||0,-(before[bucket]||0)]);if(amountCents)pmPut('cost_entries',{id:uid(),projectId,eventId:e.id,bucket,amountCents,date:e.date,source,sourceKey});}
+function pmBudgetApprove(ctx) {
+  pmPerm(ctx, 'costapprove');
+  if (!pmCost(ctx)) fail('需要成本权限', 403);
+  const p = pmProject(ctx, ctx.params.id, true);
+  return pmRequest(ctx, p.id, 'budget-approve', () => {
+    const b = pmGet('baselines', ctx.params.budgetId);
+    if (!b || b.projectId !== p.id || b.type !== 'budget' || b.status !== '待审批')
+      fail('预算不存在或状态不正确');
+    if (b.creatorId === ctx.user.id) fail('不能审批本人预算', 403);
+    b.status = '已批准';
+    b.approvedBy = ctx.user.id;
+    b.approvedAt = new Date().toISOString();
+    return pmPut('baselines', b);
+  });
 }
-function pmSyncWork(w){const mo=w.productionOrderId&&get('productionOrders',w.productionOrderId),active=w.status==='已批准';const desired=active?(mo?(mo.status==='已完成'?{}:{wipLabor:w.amountCents}):{directLabor:w.amountCents}):{};pmSync('worklog:'+w.id,w.projectId,desired,{type:'worklogs',id:w.id,productionOrderId:w.productionOrderId},w.date);}
-function pmSyncAllocation(a){const source=get('expenses',a.sourceId),active=a.status==='已批准'&&source&&['已批准','部分付款','已付款'].includes(source.status),mo=a.productionOrderId&&get('productionOrders',a.productionOrderId);const desired=active?(mo?(mo.status==='已完成'?{}:{wipOverhead:a.amountCents}):{['direct_'+a.category]:a.amountCents}):{};pmSync('allocation:'+a.id,a.projectId,desired,{type:'allocations',id:a.id,documentType:'expenses',documentId:a.sourceId,line:a.sourceLine},source?.date);}
-function pmSalesSync(o){
-  const pid=o.projectId;if(!pid)return;const docs=linkedOrderDocs(o,'sales',false),items=docs.flatMap(d=>d.items||[]),qty={};for(const i of items)qty[i.productId]=(qty[i.productId]||0)+i.qty;
-  let revenue=0;for(const line of o.items||[]){const q=Math.min(line.qty,qty[line.productId]||0);qty[line.productId]=(qty[line.productId]||0)-q;revenue=pmSum([revenue,productionCents([[q,orderLineEffectiveBasePrice(o,line)]])]);}
-  const gross=productionCents([[Math.max(0,itemsTotal(o)-(o.discount||0))]]);if(gross)revenue=pmSum([revenue,Number((BigInt(productionCents([[o.shippingFee||0]]))*BigInt(revenue)+BigInt(gross)/2n)/BigInt(gross))]);
-  const cogs=pmSum(items.map(i=>i.costCents??productionCents([[i.qty,i.price||0]])));
-  pmSync('sales:'+o.id,pid,o.status==='已作废'?{}:{revenue,cogs},{type:'sales',id:o.id,no:o.no},o.date);
+function pmFrozenOrder(id, pid) {
+  if (!id) return null;
+  const o = get('productionOrders', id);
+  if (!o || o.projectId !== pid) fail('生产订单不属于项目');
+  if (o.status === '已完成') fail('生产成本已冻结，不能修改已完工订单', 409);
+  return o;
 }
-function pmCostSourceGuard(col,o,old){
-  if(col==='expenses'&&old){const refs=pmRows('allocations').filter(a=>a.sourceId===o.id&&a.status==='已批准');if(refs.some(a=>a.productionOrderId&&get('productionOrders',a.productionOrderId)?.status==='已完成')&&(!['已批准','部分付款','已付款'].includes(o.status)||JSON.stringify(o.lines)!==JSON.stringify(old.lines)))fail('费用已计入完工成本，不能修改或作废来源',409);}
+function pmWorklog(ctx) {
+  pmPerm(ctx, 'work');
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'worklog', () => {
+    if (p.status !== '执行中') fail('项目未执行');
+    const task = pmGet('tasks', b.taskId);
+    if (!task || task.projectId !== p.id) fail('需要项目任务');
+    const workerId = str(b.workerId, 64) || ctx.user.id;
+    if (workerId !== ctx.user.id && !ctx.perms.has('project.task')) fail('无代报权限', 403);
+    if (![p.creatorId, p.managerId, ...pmRows('members', p.id).map((m) => m.userId)].includes(workerId))
+      fail('报工人不是项目成员');
+    const date = pmDate(b.date, false);
+    if (date > today()) fail('不能报未来工时');
+    const minutes = pmInt(b.minutes, '分钟', 1440);
+    if (!minutes) fail('工时不能为空');
+    if (
+      pmRows('worklogs')
+        .filter((w) => w.workerId === workerId && w.date === date && !['已驳回', '已冲回'].includes(w.status))
+        .reduce((n, w) => n + w.minutes, 0) +
+        minutes >
+      1440
+    )
+      fail('当日工时超过24小时');
+    const productionOrderId = str(b.productionOrderId, 64);
+    pmFrozenOrder(productionOrderId, p.id);
+    return pmPut('worklogs', {
+      id: uid(),
+      projectId: p.id,
+      taskId: task.id,
+      productionOrderId,
+      workerId,
+      date,
+      minutes,
+      note: str(b.note, 1000),
+      creatorId: ctx.user.id,
+      status: '待审批',
+    });
+  });
 }
-function pmCostDocument(col,o,old){
-  if(col==='productionOrders'&&o.projectId){const c=o.costs||{},active=o.status!=='已取消',completed=o.status==='已完成';pmSync('production:'+o.id,o.projectId,active?{material:c.materialCents||0,external:c.externalCents||0,labor:c.laborCents||0,overhead:c.overheadCents||0,wip:completed?0:c.wipCents||0,manufactured:completed?c.totalCents||0:0}:{},{type:col,id:o.id,no:o.no},o.completedDate||o.issueDate||o.date);for(const w of pmRows('worklogs',o.projectId).filter(w=>w.productionOrderId===o.id))pmSyncWork(w);for(const a of pmRows('allocations',o.projectId).filter(a=>a.productionOrderId===o.id))pmSyncAllocation(a);}
-  if(col==='stockDocs'&&o.srcOrderKind==='sales'){const sale=get('sales',o.srcOrderId);if(sale)pmSalesSync(sale);}
-  if(col==='sales')pmSalesSync(o);
-  if(col==='stockDocs'&&o.srcOrderKind==='salesReturn'){const ret=get('salesReturns',o.srcOrderId);const pid=o.projectId||ret?.projectId;if(pid&&ret)pmSync('salesReturn:'+o.id,pid,o.status==='正常'?{revenue:-productionCents([[orderTotal(ret)]]),cogs:-pmSum(o.items.map(i=>i.costCents??productionCents([[i.qty,i.price||0]])))}:{},{type:'salesReturns',id:ret.id,no:ret.no,stockDocId:o.id},o.date);}
-  if(col==='stockDocs'&&o.projectId&&!o.productionOrderId&&!o.srcOrderId&&o.dir==='out')pmSync('directMaterial:'+o.id,o.projectId,o.status==='正常'?{direct_material:pmSum(o.items.map(i=>i.costCents??productionCents([[i.qty,i.price||0]])))}:{},{type:col,id:o.id,no:o.no},o.date);
-  if(col==='purchases'&&o.projectId){const amount=o.status==='已作废'?0:pmSum((o.items||[]).map(i=>productionCents([[Math.max(0,i.qty-(i.fulfilledQty||0)),orderLineEffectiveBasePrice(o,i)]])));pmSync('purchase:'+o.id,o.projectId,{committed:amount},{type:col,id:o.id,no:o.no},o.date);}
-  if(col==='expenses')for(const a of pmRows('allocations').filter(a=>a.sourceId===o.id))pmSyncAllocation(a);
+function pmWorklogApprove(ctx) {
+  pmPerm(ctx, 'costapprove');
+  if (!pmCost(ctx)) fail('需要成本权限', 403);
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'worklog-approve', () => {
+    const w = pmGet('worklogs', ctx.params.worklogId);
+    if (!w || w.projectId !== p.id || w.status !== '待审批') fail('工时不存在或已处理');
+    if (w.creatorId === ctx.user.id || w.workerId === ctx.user.id) fail('不能审批本人或本人代报工时', 403);
+    pmFrozenOrder(w.productionOrderId, p.id);
+    const rate = pmCents(b.hourlyRateCents, '小时费率');
+    const value = (BigInt(rate) * BigInt(w.minutes) + 30n) / 60n;
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) fail('工时金额超限');
+    w.rateCents = rate;
+    w.amountCents = Number(value);
+    w.status = '已批准';
+    w.approvedBy = ctx.user.id;
+    w.approvedAt = new Date().toISOString();
+    pmPut('worklogs', w);
+    pmSyncWork(w);
+    return w;
+  });
 }
-function pmReport(ctx){const p=pmProject(ctx,ctx.params.id),result={projectId:p.id,progress:pmProgress(p),openItems:pmOpenItems(p)};if(!pmCost(ctx))return result;
-  const from=ctx.query.get('from')?pmDate(ctx.query.get('from'),false):'',to=ctx.query.get('to')?pmDate(ctx.query.get('to'),false):'';if(from&&to&&to<from)fail('报表日期不正确');
-  const entries=pmRows('cost_entries',p.id),period=entries.filter(e=>(!from||e.date>=from)&&(!to||e.date<=to)),totals={};for(const e of period)totals[e.bucket]=pmSum([totals[e.bucket]||0,e.amountCents]);
-  const direct=pmSum(['directLabor','direct_external','direct_overhead','direct_expense','direct_material'].map(k=>totals[k]||0)),incurred=pmSum(['material','external','labor','overhead','wipLabor','wipOverhead'].map(k=>totals[k]||0).concat(direct));
-  const balance={};for(const e of entries.filter(e=>!to||e.date<=to))balance[e.bucket]=pmSum([balance[e.bucket]||0,e.amountCents]);
-  const budgets=pmRows('baselines',p.id).filter(b=>b.type==='budget'&&b.status==='已批准').sort((a,b)=>(b.approvedAt||'').localeCompare(a.approvedAt||'')),budget=budgets[0];
-  const revenue=totals.revenue||0,cogs=totals.cogs||0;return {...result,from,to,totals,entries:period,actualIncurredCents:incurred,revenueCents:revenue,cogsCents:cogs,directExpenseCents:direct,profitCents:pmSum([revenue,-cogs,-direct]),wipCents:pmSum([balance.wip||0,balance.wipLabor||0,balance.wipOverhead||0]),manufacturedCents:balance.manufactured||0,finishedBalanceCents:pmSum([balance.manufactured||0,-(balance.cogs||0)]),committedCents:balance.committed||0,budget:budget||null,forecastProfitCents:budget?pmSum([budget.revenueCents,-pmSum(['material','external','labor','overhead','wipLabor','wipOverhead','directLabor','direct_external','direct_overhead','direct_expense','direct_material'].map(k=>balance[k]||0)),-budget.remainingCents]):null};
+function pmSplit(total, weights) {
+  const sum = weights.reduce((a, b) => a + BigInt(b), 0n);
+  if (!sum) fail('分摊基数不能为空');
+  const values = weights.map((w) => Number((BigInt(total) * BigInt(w)) / sum));
+  let rest = total - pmSum(values);
+  const rank = weights
+    .map((w, i) => ({ i, r: (BigInt(total) * BigInt(w)) % sum }))
+    .sort((a, b) => (a.r === b.r ? a.i - b.i : a.r > b.r ? -1 : 1));
+  for (let i = 0; i < rest; i++) values[rank[i].i]++;
+  return values;
 }
-function pmCostData(ctx){const p=pmProject(ctx,ctx.params.id);const can=pmCost(ctx);const strip=o=>{if(can)return o;const {rateCents,amountCents,sourceCents,...r}=o;return r;};return {worklogs:pmRows('worklogs',p.id).filter(w=>can||w.workerId===ctx.user.id).map(strip),allocations:can?pmRows('allocations',p.id):[],budgets:can?pmRows('baselines',p.id).filter(b=>b.type==='budget'):[]};}
-function pmExport(ctx){pmPerm(ctx,'export');if(!pmCost(ctx))fail('需要成本权限',403);const r=pmReport(ctx);const cell=v=>{let s=String(v??'');if(/^[\s\x00-\x1f]*[=+@-]/.test(s)&&!/^[-+]?\d+(\.\d+)?$/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};const rows=[['日期','来源类型','来源ID','来源单号','科目','金额(分)','事件ID'],...r.entries.map(e=>[e.date,e.source.type,e.source.id,e.source.no||'',e.bucket,e.amountCents,e.eventId])];return {[RAW]:{type:'text/csv; charset=utf-8',body:Buffer.from('\uFEFF'+rows.map(r=>r.map(cell).join(',')).join('\r\n')),headers:{'Cache-Control':'no-store','Content-Disposition':'attachment; filename="project-costs.csv"'}}};}
-
-const PM_FILE_DIR=path.join(DATA_DIR,'project-files');
-const PM_UPLOAD_DIR=path.join(DATA_DIR,'project-uploads');
-fs.mkdirSync(PM_FILE_DIR,{recursive:true});fs.mkdirSync(PM_UPLOAD_DIR,{recursive:true});
-const PM_FILE_MAX=100*1024*1024, PM_FILE_QUOTA=1024*1024*1024;
-const PM_FORMATS={pdf:'application/pdf',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',glb:'model/gltf-binary',gltf:'model/gltf+json',stl:'model/stl',step:'application/octet-stream',stp:'application/octet-stream',iges:'application/octet-stream',igs:'application/octet-stream',dwg:'application/octet-stream',dxf:'application/octet-stream',docx:'application/octet-stream',xlsx:'application/octet-stream',txt:'text/plain'};
-function pmHash(buf){return crypto.createHash('sha256').update(buf).digest('hex');}
-function pmFilePath(hash){if(!/^[a-f0-9]{64}$/.test(hash))fail('文件标识不正确');return path.join(PM_FILE_DIR,hash);}
-function pmStoreFile(buf,hash){if(pmHash(buf)!==hash)fail('文件摘要不一致');const dest=pmFilePath(hash);if(!fs.existsSync(dest)){const tmp=path.join(PM_FILE_DIR,hash+'.'+uid()+'.tmp');fs.writeFileSync(tmp,buf,{mode:0o600,flag:'wx'});fs.renameSync(tmp,dest);}return dest;}
-function pmReadFile(file){const buf=fs.readFileSync(pmFilePath(file.sha256));if(buf.length!==file.size||pmHash(buf)!==file.sha256)fail('附件丢失或损坏',409);return buf;}
-function pmValidateFile(buf,ext){
-  if(ext==='pdf'&&buf.subarray(0,5).toString()!=='%PDF-')fail('PDF 格式不正确');
-  if(['png','jpg','jpeg','webp'].includes(ext)&&imgMime(buf)!==PM_FORMATS[ext])fail('图片格式不正确');
-  if(ext==='glb'&&(buf.length<20||buf.toString('ascii',0,4)!=='glTF'||buf.readUInt32LE(4)!==2||buf.readUInt32LE(8)!==buf.length))fail('GLB 格式不正确');
-  if(ext==='gltf'||ext==='glb'){
-    let data;try{data=ext==='gltf'?JSON.parse(buf.toString()):JSON.parse(buf.toString('utf8',20,20+buf.readUInt32LE(12)).trim());}catch{fail('3D 模型 JSON 不正确');}
-    if(data.asset?.version!=='2.0')fail('仅支持 glTF 2.0');
-    for(const v of [...(data.buffers||[]),...(data.images||[])])if(v.uri&&!/^data:(application\/octet-stream|application\/gltf-buffer|image\/(png|jpeg));base64,[A-Za-z0-9+/=]+$/.test(v.uri))fail('模型不能引用外部地址或路径，请打包成 GLB');
+function pmAllocation(ctx) {
+  pmPerm(ctx, 'costedit');
+  if (!pmCost(ctx)) fail('需要成本权限', 403);
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'allocation', () => {
+    const source = pmSource(ctx, 'expenses', b.sourceId);
+    if (!['已批准', '部分付款', '已付款'].includes(source.status)) fail('只能分摊已批准报销');
+    const line = pmInt(b.sourceLine, '来源行', 10000);
+    if (!source.lines?.[line]) fail('报销明细不存在');
+    const category = b.category;
+    if (!['external', 'overhead', 'expense'].includes(category)) fail('费用分类不正确');
+    const sourceCents = productionCents([[source.lines[line].amount]]),
+      amountCents = pmCents(b.amountCents);
+    if (!amountCents) fail('分配金额不能为空');
+    const used = pmSum(
+      pmRows('allocations')
+        .filter(
+          (a) =>
+            a.sourceType === 'expenses' &&
+            a.sourceId === source.id &&
+            a.sourceLine === line &&
+            !['已驳回', '已冲回'].includes(a.status),
+        )
+        .map((a) => a.amountCents),
+    );
+    if (used + amountCents > sourceCents) fail('累计分配超过来源金额', 409);
+    const productionOrderId = str(b.productionOrderId, 64);
+    const mo = pmFrozenOrder(productionOrderId, p.id);
+    if (mo && category === 'expense') fail('项目直接费用不能资本化到生产订单');
+    if (mo && category === 'external' && mo.bomSnapshot.some((l) => !l.productId))
+      fail('BOM已有档案外费用，请先明确费用来源，不能叠加外协费');
+    return pmPut('allocations', {
+      id: uid(),
+      projectId: p.id,
+      sourceType: 'expenses',
+      sourceId: source.id,
+      sourceNo: source.no,
+      sourceLine: line,
+      sourceCents,
+      amountCents,
+      category,
+      productionOrderId,
+      basis: str(b.basis, 300),
+      status: '待审批',
+      creatorId: ctx.user.id,
+    });
+  });
+}
+function pmAllocationApprove(ctx) {
+  pmPerm(ctx, 'costapprove');
+  if (!pmCost(ctx)) fail('需要成本权限', 403);
+  const p = pmProject(ctx, ctx.params.id, true);
+  return pmRequest(ctx, p.id, 'allocation-approve', () => {
+    const a = pmGet('allocations', ctx.params.allocationId);
+    if (!a || a.projectId !== p.id || a.status !== '待审批') fail('费用分配不存在或已处理');
+    if (a.creatorId === ctx.user.id) fail('不能审批本人费用分配', 403);
+    const src = pmSource(ctx, 'expenses', a.sourceId);
+    if (
+      !['已批准', '部分付款', '已付款'].includes(src.status) ||
+      productionCents([[src.lines?.[a.sourceLine]?.amount || 0]]) !== a.sourceCents
+    )
+      fail('费用来源已变更', 409);
+    pmFrozenOrder(a.productionOrderId, p.id);
+    a.status = '已批准';
+    a.approvedBy = ctx.user.id;
+    pmPut('allocations', a);
+    pmSyncAllocation(a);
+    return a;
+  });
+}
+function pmReverseCost(ctx) {
+  pmPerm(ctx, 'costapprove');
+  if (!pmCost(ctx)) fail('需要成本权限', 403);
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'cost-reverse', () => {
+    if (!str(b.reason, 1000)) fail('冲回原因必填');
+    const kind =
+        b.type === 'worklog' ? 'worklogs' : b.type === 'allocation' ? 'allocations' : fail('来源类型不正确'),
+      o = pmGet(kind, b.id);
+    if (!o || o.projectId !== p.id || o.status !== '已批准') fail('来源已处理');
+    pmFrozenOrder(o.productionOrderId, p.id);
+    o.status = '已冲回';
+    o.reverseReason = str(b.reason, 1000);
+    o.reversedBy = ctx.user.id;
+    o.reversedDate = today();
+    pmPut(kind, o);
+    if (kind === 'worklogs') pmSyncWork(o);
+    else pmSyncAllocation(o);
+    return o;
+  });
+}
+function pmProductionAmounts(ctx, o) {
+  if (!get('projects', o.projectId)?.pmVersion) return null;
+  const allWork = pmRows('worklogs', o.projectId).filter((w) => w.productionOrderId === o.id),
+    allCosts = pmRows('allocations', o.projectId).filter((w) => w.productionOrderId === o.id);
+  if ([...allWork, ...allCosts].some((w) => w.status === '待审批')) fail('生产订单存在待批准工时或费用', 409);
+  if (!allWork.length && !allCosts.length) return null;
+  if ((ctx.body.laborCents ?? 0) || (ctx.body.overheadCents ?? 0))
+    fail('已启用明细归集，不能再手工汇总人工或制造费', 409);
+  const approved = allCosts.filter((a) => a.status === '已批准');
+  if (approved.some((a) => !['已批准', '部分付款', '已付款'].includes(get('expenses', a.sourceId)?.status)))
+    fail('费用来源已失效，请先冲回分配', 409);
+  return {
+    laborCents: pmSum(allWork.filter((w) => w.status === '已批准').map((w) => w.amountCents)),
+    overheadCents: pmSum(approved.filter((a) => a.category === 'overhead').map((a) => a.amountCents)),
+    externalCents: pmSum(approved.filter((a) => a.category === 'external').map((a) => a.amountCents)),
+  };
+}
+function pmSync(sourceKey, projectId, desired, source, date) {
+  if (!get('projects', projectId)?.pmVersion) return;
+  const snapshots = pmRows('cost_events', projectId)
+      .filter((e) => e.sourceKey === sourceKey)
+      .sort((a, b) => b.revision - a.revision),
+    old = snapshots[0],
+    before = old?.snapshot || {};
+  const clean = Object.fromEntries(
+    Object.entries(desired)
+      .filter(([, n]) => n !== 0)
+      .sort(([a], [b]) => a.localeCompare(b)),
+  );
+  if (
+    JSON.stringify(clean) === JSON.stringify(before) &&
+    JSON.stringify(old?.source) === JSON.stringify(source)
+  )
+    return;
+  const e = {
+    id: uid(),
+    projectId,
+    sourceKey,
+    eventKey: sourceKey + ':' + projectId + ':' + ((old?.revision || 0) + 1),
+    revision: (old?.revision || 0) + 1,
+    previousEventId: old?.id || '',
+    snapshot: clean,
+    source,
+    date: date || today(),
+    at: new Date().toISOString(),
+  };
+  pmPut('cost_events', e);
+  for (const bucket of new Set([...Object.keys(before), ...Object.keys(clean)])) {
+    const amountCents = pmSum([clean[bucket] || 0, -(before[bucket] || 0)]);
+    if (amountCents)
+      pmPut('cost_entries', {
+        id: uid(),
+        projectId,
+        eventId: e.id,
+        bucket,
+        amountCents,
+        date: e.date,
+        source,
+        sourceKey,
+      });
   }
-  if(ext==='stl'&&!(buf.length>=84&&84+buf.readUInt32LE(80)*50===buf.length)&&!/^\s*solid\b/i.test(buf.toString('utf8',0,100)))fail('STL 格式不正确');
 }
-function pmUpload(ctx){
-  pmPerm(ctx,'upload');const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;
-  return pmRequest(ctx,p.id,'upload-start',()=>{const name=str(b.name,180),ext=name.split('.').pop().toLowerCase();if(!PM_FORMATS[ext]||/[\x00-\x1f/\\]/.test(name))fail('不支持的文件名或格式');const size=pmInt(b.size,'文件大小',PM_FILE_MAX);if(!size)fail('文件为空');
-    if(!/^[a-f0-9]{64}$/.test(b.sha256||''))fail('需要完整 SHA256');
-    const used=pmSum(pmRows('file_objects').map(f=>f.size)),pending=pmSum(pmRows('uploads').filter(u=>u.status==='上传中').map(u=>u.size));if(used+pending+size>PM_FILE_QUOTA)fail('附件容量超出 1GB 限额',413);
-    const id=uid();return pmPut('uploads',{id,projectId:p.id,creatorId:ctx.user.id,name,ext,size,sha256:b.sha256,status:'上传中',parts:[],createdAt:Date.now(),expires:Date.now()+86400000});});
+function pmSyncWork(w) {
+  const mo = w.productionOrderId && get('productionOrders', w.productionOrderId),
+    active = w.status === '已批准';
+  const desired = active
+    ? mo
+      ? mo.status === '已完成'
+        ? {}
+        : mo.status === '已取消'
+          ? { directLabor: w.amountCents }
+          : { wipLabor: w.amountCents }
+      : { directLabor: w.amountCents }
+    : {};
+  pmSync(
+    'worklog:' + w.id,
+    w.projectId,
+    desired,
+    { type: 'worklogs', id: w.id, productionOrderId: w.productionOrderId },
+    w.reversedDate || w.date,
+  );
 }
-function pmUploadGet(ctx){pmPerm(ctx,'upload');const p=pmProject(ctx,ctx.params.id,true),u=pmGet('uploads',ctx.params.uploadId);if(!u||u.projectId!==p.id||u.creatorId!==ctx.user.id)fail('上传任务不存在',404);if(u.expires<Date.now())fail('上传已过期',409);return u;}
-function pmUploadChunk(ctx){const u=pmUploadGet(ctx),b=ctx.body;return pmRequest(ctx,u.projectId,'upload-chunk',()=>{
-  if(u.status!=='上传中')fail('上传已结束',409);const seq=pmInt(b.seq,'分片编号',100),buf=Buffer.from(String(b.data||''),'base64');if(!buf.length||buf.length>1024*1024||buf.toString('base64')!==b.data)fail('分片格式或大小不正确');
-  const hash=pmHash(buf),old=u.parts.find(x=>x.seq===seq);if(old){if(old.hash!==hash)fail('同一分片内容冲突',409);return {id:u.id,seq,received:true};}
-  if(u.parts.reduce((n,x)=>n+x.size,0)+buf.length>u.size)fail('上传内容超过声明大小');fs.writeFileSync(path.join(PM_UPLOAD_DIR,u.id+'-'+seq),buf,{mode:0o600});u.parts.push({seq,size:buf.length,hash});pmPut('uploads',u);return {id:u.id,seq,received:true};});}
-function pmUploadComplete(ctx){const u=pmUploadGet(ctx),b=ctx.body;return pmRequest(ctx,u.projectId,'upload-complete',()=>{
-  if(u.status!=='上传中')fail('上传已结束',409);u.parts.sort((a,b)=>a.seq-b.seq);if(!u.parts.length||u.parts.some((x,i)=>x.seq!==i)||u.parts.reduce((n,x)=>n+x.size,0)!==u.size)fail('上传分片不完整');
-  const buf=Buffer.concat(u.parts.map(x=>{const v=fs.readFileSync(path.join(PM_UPLOAD_DIR,u.id+'-'+x.seq));if(pmHash(v)!==x.hash)fail('分片损坏');return v;}));pmValidateFile(buf,u.ext);pmStoreFile(buf,u.sha256);
-  const file={id:uid(),projectId:u.projectId,sha256:u.sha256,size:u.size,name:u.name,ext:u.ext,mime:PM_FORMATS[u.ext]};pmPut('file_objects',file);u.status='已完成';u.fileId=file.id;pmPut('uploads',u);return file;});}
-function pmUploadCleanup(){for(const u of pmRows('uploads'))if(u.status!=='上传中'||u.expires<Date.now()){for(const part of u.parts||[])try{fs.unlinkSync(path.join(PM_UPLOAD_DIR,u.id+'-'+part.seq));}catch{}if(u.status==='上传中'){u.status='已过期';pmPut('uploads',u);}}}
-function pmDocument(ctx){pmPerm(ctx,'upload');const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;return pmRequest(ctx,p.id,'document-version',()=>{
-  const file=pmGet('file_objects',b.fileId);if(!file||file.projectId!==p.id)fail('文件不属于该项目');
-  let doc=b.documentId?pmGet('documents',b.documentId):null;if(b.documentId&&(!doc||doc.projectId!==p.id))fail('文档不存在');
-  if(!doc){if(!str(b.title,100))fail('文档标题必填');doc=pmPut('documents',{id:uid(),projectId:p.id,no:nextNo({col:'projectDocuments',prefix:'DWG'}),title:str(b.title,100),category:str(b.category,60),creatorId:ctx.user.id,confidential:!!b.confidential,currentVersionId:''});}
-  const revision=str(b.revision,30);if(!revision||pmRows('document_versions',p.id).some(v=>v.documentId===doc.id&&v.revision===revision))fail('版本号为空或重复',409);
-  return pmPut('document_versions',{id:uid(),projectId:p.id,documentId:doc.id,revision,fileId:file.id,status:'草稿',changeNote:str(b.changeNote,1000),creatorId:ctx.user.id,createdAt:new Date().toISOString()});});}
-function pmDocumentAction(ctx){const p=pmProject(ctx,ctx.params.id,true),v=pmGet('document_versions',ctx.params.versionId),b=ctx.body;if(!v||v.projectId!==p.id)fail('文档版本不存在',404);const action=ctx.params.action;pmPerm(ctx,action==='submit'?'upload':'publish');return pmRequest(ctx,p.id,'document-'+action,()=>{
-  if(action==='submit'){if(v.status!=='草稿'||v.creatorId!==ctx.user.id)fail('只能提交本人草稿',403);v.status='待审核';}
-  else if(action==='publish'){if(v.status!=='待审核'||v.creatorId===ctx.user.id)fail('需独立审核后发布，不能发布本人版本',403);v.status='已发布';v.publishedBy=ctx.user.id;v.publishedAt=new Date().toISOString();const doc=pmGet('documents',v.documentId);doc.currentVersionId=v.id;pmPut('documents',doc);}
-  else if(action==='void'){if(v.status!=='已发布'||!str(b.reason,1000))fail('作废需已发布状态和原因');v.status='已作废';v.voidReason=str(b.reason,1000);const doc=pmGet('documents',v.documentId);if(doc.currentVersionId===v.id){doc.currentVersionId='';pmPut('documents',doc);}}
-  else fail('文档操作不存在',404);
-  pmPut('approvals',{id:uid(),projectId:p.id,action:'document-'+action,versionId:v.id,by:ctx.user.id,reason:str(b.reason,1000),at:new Date().toISOString()});return pmPut('document_versions',v);});}
-function pmDocuments(ctx){pmPerm(ctx,'document');const p=pmProject(ctx,ctx.params.id),docs=pmRows('documents',p.id).filter(d=>!d.confidential||ctx.perms.has('project.download'));
-  return {documents:docs,versions:pmRows('document_versions',p.id).filter(v=>docs.some(d=>d.id===v.documentId)),files:pmRows('file_objects',p.id).filter(f=>pmRows('document_versions',p.id).some(v=>v.fileId===f.id&&docs.some(d=>d.id===v.documentId)))};}
-function pmVersionFile(ctx){pmPerm(ctx,'document');const p=pmProject(ctx,ctx.params.id),v=pmGet('document_versions',ctx.params.versionId);if(!v||v.projectId!==p.id)fail('文档不存在',404);const doc=pmGet('documents',v.documentId);if(doc.confidential)pmPerm(ctx,'download');
-  if(v.status!=='已发布'&&v.creatorId!==ctx.user.id&&!ctx.perms.has('project.publish')&&!ctx.perms.has('project.download'))fail('只能查看已发布版本',403);
-  const preview=ctx.query.get('preview')==='1',file=pmGet('file_objects',preview&&v.previewFileId?v.previewFileId:v.fileId);if(!file)fail('附件不存在',404);if(!preview)pmPerm(ctx,'download');if(preview&&!['pdf','png','jpg','jpeg','webp','glb','gltf','stl'].includes(file.ext))fail('该格式需下载或提交预览转换',415);
-  return {[RAW]:{type:preview?file.mime:'application/octet-stream',body:pmReadFile(file),headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"sandbox; default-src 'none'",'Content-Disposition':(preview?'inline':'attachment')+"; filename*=UTF-8''"+encodeURIComponent(file.name)}}};}
-function pmDocumentImpact(ctx){pmPerm(ctx,'document');const p=pmProject(ctx,ctx.params.id),v=pmGet('document_versions',ctx.params.versionId);if(!v||v.projectId!==p.id)fail('版本不存在',404);return list('productionOrders').filter(o=>o.projectId===p.id&&productionOwn(ctx,o)&&(o.documentVersionIds||[]).includes(v.id)).map(o=>({id:o.id,no:o.no,status:o.status}));}
-function pmBackup(){return {version:2,tables:Object.fromEntries(PM_TABLES.map(k=>[k,k==='uploads'?[]:pmRows(k)])),files:pmRows('file_objects').map(f=>({sha256:f.sha256,data:pmReadFile(f).toString('base64')}))};}
-function pmRestore(data){
-  const files=new Map((data?.files||[]).map(f=>[f.sha256,f.data]));
-  for(const f of data?.tables?.file_objects||[]){const encoded=files.get(f.sha256);if(typeof encoded!=='string')fail('项目备份缺少附件');const buf=Buffer.from(encoded,'base64');if(buf.length!==f.size||buf.length>PM_FILE_MAX)fail('项目备份附件大小不正确');pmValidateFile(buf,f.ext);pmStoreFile(buf,f.sha256);}
-  for(const k of PM_TABLES){db.exec(`DELETE FROM project_${k}`);for(const o of data?.tables?.[k]||[]){if(!o||typeof o.id!=='string'||typeof o.projectId!=='string')fail('项目备份格式不正确');pmPut(k,o);}}
+function pmSyncAllocation(a) {
+  const source = get('expenses', a.sourceId),
+    active = a.status === '已批准' && source && ['已批准', '部分付款', '已付款'].includes(source.status),
+    mo = a.productionOrderId && get('productionOrders', a.productionOrderId);
+  const desired = active
+    ? mo
+      ? mo.status === '已完成'
+        ? {}
+        : mo.status === '已取消'
+          ? { ['direct_' + a.category]: a.amountCents }
+          : { wipOverhead: a.amountCents }
+      : { ['direct_' + a.category]: a.amountCents }
+    : {};
+  pmSync(
+    'allocation:' + a.id,
+    a.projectId,
+    desired,
+    { type: 'allocations', id: a.id, documentType: 'expenses', documentId: a.sourceId, line: a.sourceLine },
+    a.reversedDate || source?.date,
+  );
 }
-function pmSnapshotFiles(snapshot){const d=new DatabaseSync(snapshot);try{d.exec('CREATE TABLE IF NOT EXISTS project_backup_files (sha256 TEXT PRIMARY KEY, data BLOB NOT NULL)');const insert=d.prepare('INSERT OR IGNORE INTO project_backup_files VALUES(?,?)');for(const f of pmRows('file_objects'))insert.run(f.sha256,pmReadFile(f));}finally{d.close();}}
-function pmCloudRestoreFiles(src){const exists=src.prepare("SELECT 1 FROM sqlite_master WHERE name='project_file_objects'").get();if(!exists)return;for(const row of src.prepare('SELECT data FROM project_file_objects').all()){const f=JSON.parse(row.data);let b;try{b=src.prepare('SELECT data FROM project_backup_files WHERE sha256=?').get(f.sha256)?.data;}catch{}if(!b||b.length!==f.size)fail('云备份缺少图纸文件');pmValidateFile(Buffer.from(b),f.ext);pmStoreFile(Buffer.from(b),f.sha256);}}
-function pmDetail(ctx) {const p=pmProject(ctx,ctx.params.id);return {project:pmMaskProject(ctx,p),progress:pmProgress(p),members:pmRows('members',p.id),tasks:pmRows('tasks',p.id),dependencies:pmRows('dependencies',p.id),baselines:pmRows('baselines',p.id).filter(b=>b.type!=='budget'||pmCost(ctx)),links:pmRows('links',p.id).filter(l=>{try{pmSource(ctx,l.type,l.sourceId);return true;}catch{return false;}}),openItems:pmOpenItems(p)};}
-pmReady=true;
+
+function pmSalesSync(o, dateOverride) {
+  const allocations = pmRows('business_allocations').filter(
+      (a) => a.sourceType === 'sales' && a.sourceId === o.id,
+    ),
+    pids = new Set([o.projectId, ...allocations.map((a) => a.projectId)].filter(Boolean));
+  if (!pids.size) return;
+  const docs = linkedOrderDocs(o, 'sales', false),
+    rows = (o.items || []).map(() => ({ qty: 0, cost: 0 }));
+  for (const item of docs.flatMap((d) => d.items || [])) {
+    const indices = Number.isInteger(item.sourceLine)
+      ? [item.sourceLine]
+      : (o.items || []).map((l, i) => (l.productId === item.productId ? i : -1)).filter((i) => i >= 0);
+    let left = item.qty;
+    const portions = [];
+    for (const i of indices) {
+      const take = Math.min(left, Math.max(0, o.items[i].qty - rows[i].qty));
+      if (take > 0) {
+        portions.push({ i, qty: take });
+        rows[i].qty += take;
+        left = round4(left - take);
+      }
+    }
+    if (left > 0.0001) fail('项目销售出库无法匹配来源明细，禁止超发或歧义归集', 409);
+    const costs = pmSplit(
+      item.costCents ?? productionCents([[item.qty, item.price || 0]]),
+      portions.map((x) => pmQty(x.qty)),
+    );
+    portions.forEach((x, i) => (rows[x.i].cost = pmSum([rows[x.i].cost, costs[i]])));
+  }
+  const productCosts = Object.fromEntries([...pids].map((id) => [id, {}]));
+  const totals = Object.fromEntries([...pids].map((id) => [id, { revenue: 0, cogs: 0 }]));
+  const fullLines = o.items.map((l) => productionCents([[l.qty, orderLineEffectiveBasePrice(o, l)]]));
+  const shipShares = fullLines.some(Boolean)
+    ? pmSplit(productionCents([[o.shippingFee || 0]]), fullLines)
+    : fullLines.map(() => 0);
+  rows.forEach((row, line) => {
+    const source = o.items[line],
+      den = pmQty(source.qty),
+      shares = allocations.filter((a) => a.sourceLine === line).sort((a, b) => a.id.localeCompare(b.id));
+    if (o.projectId) shares.push({ projectId: o.projectId, qtyUnits: den });
+    if (!shares.length) return;
+    const allocated = pmSum(shares.map((a) => a.qtyUnits));
+    if (allocated > den) fail('项目明细累计分配超额', 409);
+    const weights = shares.map((a) => a.qtyUnits).concat(den - allocated);
+    const freight = Number(
+      (BigInt(shipShares[line]) * BigInt(pmQty(row.qty)) + BigInt(den) / 2n) / BigInt(den),
+    );
+    const revenue = pmSum([productionCents([[row.qty, orderLineEffectiveBasePrice(o, source)]]), freight]);
+    const revs = pmSplit(revenue, weights),
+      costs = pmSplit(row.cost, weights);
+    shares.forEach((a, i) => {
+      totals[a.projectId].revenue = pmSum([totals[a.projectId].revenue, revs[i]]);
+      totals[a.projectId].cogs = pmSum([totals[a.projectId].cogs, costs[i]]);
+      const pid = source.productId;
+      productCosts[a.projectId][pid] = pmSum([productCosts[a.projectId][pid] || 0, costs[i]]);
+    });
+  });
+  for (const pid of pids)
+    pmSync(
+      'sales:' + o.id,
+      pid,
+      o.status === '已作废' ? {} : totals[pid],
+      { type: 'sales', id: o.id, no: o.no, productCosts: o.status === '已作废' ? {} : productCosts[pid] },
+      dateOverride || o.date,
+    );
+}
+function pmCostSourceGuard(col, o, old) {
+  if (col === 'stockDocs' && old) {
+    if (
+      o.status === '已作废' &&
+      list('stockDocs').some((d) => d.projectReturnOf === o.id && ['正常', '待审核'].includes(d.status))
+    )
+      fail('请先作废关联项目退料单', 409);
+    if (
+      old.projectReturnOf &&
+      (JSON.stringify((old.items || []).map((i) => [i.productId, i.qty, i.price])) !==
+        JSON.stringify((o.items || []).map((i) => [i.productId, i.qty, i.price])) ||
+        old.projectReturnOf !== o.projectReturnOf)
+    )
+      fail('项目退料单明细和成本不能直接修改', 409);
+  }
+  if (
+    ['sales', 'purchases'].includes(col) &&
+    old &&
+    pmRows('business_allocations').some((a) => a.sourceType === col && a.sourceId === o.id) &&
+    (o.projectId !== old.projectId ||
+      JSON.stringify((o.items || []).map((i) => [i.productId, i.qty, i.price, i.lineDiscount])) !==
+        JSON.stringify((old.items || []).map((i) => [i.productId, i.qty, i.price, i.lineDiscount])) ||
+      o.discount !== old.discount ||
+      o.shippingFee !== old.shippingFee)
+  )
+    fail('已分配项目的业务明细不可直接修改，请先撤销分配', 409);
+  if (col === 'expenses' && old) {
+    const pending = pmRows('allocations').filter(
+      (a) => a.sourceId === o.id && ['待审批', '已批准'].includes(a.status),
+    );
+    if (
+      pending.length &&
+      (!['已批准', '部分付款', '已付款'].includes(o.status) ||
+        JSON.stringify(o.lines) !== JSON.stringify(old.lines))
+    )
+      fail('报销已分摊，请先冲回或驳回项目费用分配', 409);
+    const refs = pmRows('allocations').filter((a) => a.sourceId === o.id && a.status === '已批准');
+    if (
+      refs.some(
+        (a) => a.productionOrderId && get('productionOrders', a.productionOrderId)?.status === '已完成',
+      ) &&
+      (!['已批准', '部分付款', '已付款'].includes(o.status) ||
+        JSON.stringify(o.lines) !== JSON.stringify(old.lines))
+    )
+      fail('费用已计入完工成本，不能修改或作废来源', 409);
+  }
+}
+function pmCostDocument(col, o, old) {
+  if (col === 'productionOrders' && o.projectId) {
+    const c = o.costs || {},
+      active = o.status !== '已取消',
+      completed = o.status === '已完成';
+    pmSync(
+      'production:' + o.id,
+      o.projectId,
+      active
+        ? {
+            material: c.materialCents || 0,
+            external: c.externalCents || 0,
+            labor: c.laborCents || 0,
+            overhead: c.overheadCents || 0,
+            wip: completed ? 0 : c.wipCents || 0,
+            manufactured: completed ? c.totalCents || 0 : 0,
+          }
+        : {},
+      { type: col, id: o.id, no: o.no, productId: o.productId },
+      o.status === '已取消' ? today() : o.completedDate || o.issueDate || o.date,
+    );
+    for (const w of pmRows('worklogs', o.projectId).filter((w) => w.productionOrderId === o.id))
+      pmSyncWork(w);
+    for (const a of pmRows('allocations', o.projectId).filter((a) => a.productionOrderId === o.id))
+      pmSyncAllocation(a);
+  }
+  if (col === 'stockDocs' && o.srcOrderKind === 'sales') {
+    const sale = get('sales', o.srcOrderId);
+    if (sale) pmSalesSync(sale, o.status === '已作废' ? today() : o.date);
+  }
+  if (col === 'sales') pmSalesSync(o);
+  if (col === 'stockDocs' && o.projectReturnOf)
+    pmSync(
+      'materialReturn:' + o.id,
+      o.projectId,
+      o.status === '正常'
+        ? {
+            direct_material: -pmSum(
+              o.items.map((i) => i.costCents ?? productionCents([[i.qty, i.price || 0]])),
+            ),
+          }
+        : {},
+      { type: 'stockDocs', id: o.id, no: o.no, originalId: o.projectReturnOf },
+      o.status === '已作废' ? today() : o.date,
+    );
+  if (col === 'stockDocs' && o.srcOrderKind === 'salesReturn') pmReturnSync(o);
+  if (col === 'stockDocs' && o.projectId && !o.productionOrderId && !o.srcOrderId && o.dir === 'out')
+    pmSync(
+      'directMaterial:' + o.id,
+      o.projectId,
+      o.status === '正常'
+        ? {
+            direct_material: pmSum(
+              o.items.map((i) => i.costCents ?? productionCents([[i.qty, i.price || 0]])),
+            ),
+          }
+        : {},
+      { type: col, id: o.id, no: o.no },
+      o.date,
+    );
+  if (col === 'purchases') pmPurchaseSync(o);
+  if (col === 'expenses')
+    for (const a of pmRows('allocations').filter((a) => a.sourceId === o.id)) pmSyncAllocation(a);
+}
+function pmReport(ctx) {
+  const p = pmProject(ctx, ctx.params.id),
+    result = { projectId: p.id, progress: pmProgress(p), openItems: pmOpenItems(p) };
+  if (!pmCost(ctx)) return result;
+  const from = ctx.query.get('from') ? pmDate(ctx.query.get('from'), false) : '',
+    to = ctx.query.get('to') ? pmDate(ctx.query.get('to'), false) : '';
+  if (from && to && to < from) fail('报表日期不正确');
+  const entries = pmRows('cost_entries', p.id),
+    period = entries.filter((e) => (!from || e.date >= from) && (!to || e.date <= to)),
+    totals = {};
+  for (const e of period) totals[e.bucket] = pmSum([totals[e.bucket] || 0, e.amountCents]);
+  const direct = pmSum(
+      ['directLabor', 'direct_external', 'direct_overhead', 'direct_expense', 'direct_material'].map(
+        (k) => totals[k] || 0,
+      ),
+    ),
+    incurred = pmSum(
+      ['material', 'external', 'labor', 'overhead', 'wipLabor', 'wipOverhead']
+        .map((k) => totals[k] || 0)
+        .concat(direct),
+    );
+  const balance = {};
+  for (const e of entries.filter((e) => !to || e.date <= to))
+    balance[e.bucket] = pmSum([balance[e.bucket] || 0, e.amountCents]);
+  const budgets = pmRows('baselines', p.id)
+      .filter((b) => b.type === 'budget' && b.status === '已批准')
+      .sort((a, b) => (b.approvedAt || '').localeCompare(a.approvedAt || '')),
+    budget = budgets[0];
+  const latest = new Map();
+  for (const e of pmRows('cost_events', p.id).filter((e) => !to || e.date <= to)) {
+    const old = latest.get(e.sourceKey);
+    if (!old || old.revision < e.revision) latest.set(e.sourceKey, e);
+  }
+  const made = {},
+    sold = {};
+  for (const e of latest.values()) {
+    if (e.source.type === 'productionOrders' && e.source.productId)
+      made[e.source.productId] = pmSum([made[e.source.productId] || 0, e.snapshot.manufactured || 0]);
+    for (const [pid, cents] of Object.entries(e.source.productCosts || {}))
+      sold[pid] = pmSum([sold[pid] || 0, cents]);
+  }
+  const manufacturedRemainders = Object.entries(made).map(([pid, cents]) => ({
+    productId: pid,
+    remainingCents: pmSum([cents, -(sold[pid] || 0)]),
+  }));
+  const finishedBalanceCents = pmSum(manufacturedRemainders.map((r) => Math.max(0, r.remainingCents))),
+    manufacturingVarianceCents = pmSum(manufacturedRemainders.map((r) => Math.min(0, r.remainingCents)));
+  const revenue = totals.revenue || 0,
+    cogs = totals.cogs || 0;
+  return {
+    ...result,
+    from,
+    to,
+    totals,
+    entries: period,
+    actualIncurredCents: incurred,
+    revenueCents: revenue,
+    cogsCents: cogs,
+    directExpenseCents: direct,
+    profitCents: pmSum([revenue, -cogs, -direct]),
+    wipCents: pmSum([balance.wip || 0, balance.wipLabor || 0, balance.wipOverhead || 0]),
+    manufacturedCents: balance.manufactured || 0,
+    finishedBalanceCents,
+    manufacturingVarianceCents,
+    manufacturedRemainders,
+    finishedBalanceBasis: '按制造成品分别核对未结转成本；共用库存成本差异单列，库存数量仍以库存台账为准',
+    committedCents: balance.committed || 0,
+    budget: budget || null,
+    forecastProfitCents: budget
+      ? pmSum([
+          budget.revenueCents,
+          -pmSum(
+            [
+              'material',
+              'external',
+              'labor',
+              'overhead',
+              'wipLabor',
+              'wipOverhead',
+              'directLabor',
+              'direct_external',
+              'direct_overhead',
+              'direct_expense',
+              'direct_material',
+            ].map((k) => balance[k] || 0),
+          ),
+          -budget.remainingCents,
+        ])
+      : null,
+  };
+}
+function pmCostData(ctx) {
+  const p = pmProject(ctx, ctx.params.id);
+  const can = pmCost(ctx);
+  const strip = (o) => {
+    if (can) return o;
+    const { rateCents, amountCents, sourceCents, ...r } = o;
+    return r;
+  };
+  return {
+    worklogs: pmRows('worklogs', p.id)
+      .filter((w) => can || w.workerId === ctx.user.id)
+      .map(strip),
+    allocations: can ? pmRows('allocations', p.id) : [],
+    budgets: can ? pmRows('baselines', p.id).filter((b) => b.type === 'budget') : [],
+  };
+}
+function pmExport(ctx) {
+  pmPerm(ctx, 'export');
+  if (!pmCost(ctx)) fail('需要成本权限', 403);
+  const r = pmReport(ctx);
+  const cell = (v) => {
+    let s = String(v ?? '');
+    if (/^[\s\x00-\x1f]*[=+@-]/.test(s) && !/^[-+]?\d+(\.\d+)?$/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
+  };
+  const rows = [
+    ['日期', '来源类型', '来源ID', '来源单号', '科目', '金额(分)', '事件ID'],
+    ...r.entries.map((e) => [
+      e.date,
+      e.source.type,
+      e.source.id,
+      e.source.no || '',
+      e.bucket,
+      e.amountCents,
+      e.eventId,
+    ]),
+  ];
+  return {
+    [RAW]: {
+      type: 'text/csv; charset=utf-8',
+      body: Buffer.from('\uFEFF' + rows.map((r) => r.map(cell).join(',')).join('\r\n')),
+      headers: {
+        'Cache-Control': 'no-store',
+        'Content-Disposition': 'attachment; filename="project-costs.csv"',
+      },
+    },
+  };
+}
+
+/* ---------- 项目计划优化、共享资源、物料预留与转换队列 ---------- */
+
+function pmCancelProduction(ctx) {
+  pmPerm(ctx, 'edit');
+  const p = pmProject(ctx, ctx.params.id, true);
+  productionGate(ctx, 'production.issue', 'production.complete', 'inv.in', 'inv.out');
+  if (!ctx.perms.has('inv.void')) fail('生产撤销需要库存作废权限', 403);
+  return pmRequest(ctx, p.id, 'production-cancel', () => {
+    const o = productionGet(ctx, ctx.params.orderId);
+    if (o.projectId !== p.id || o.status === '已取消') fail('生产订单不属于项目或已取消');
+    if (!str(ctx.body.reason, 500)) fail('撤销原因必填');
+    if (needApprove('in') || needApprove('out'))
+      if (!ctx.perms.has('inv.approve')) fail('需要库存审核权限', 403);
+    if (o.receiptDocId) {
+      const receipt = get('stockDocs', o.receiptDocId);
+      const logs = list('stockLogs').filter(
+        (l) => l.productId === o.productId && (l.wh || DEFAULT_WH) === o.receiptWh,
+      );
+      const receiptIndex = logs.findIndex((l) => l.ref === receipt.no);
+      if (receiptIndex < 0 || logs.slice(0, receiptIndex).some((l) => l.qty < 0))
+        fail('完工品已有后续出库或无法确认来源，禁止直接撤销', 409);
+    }
+    ctx.pmUndoProduction = o.id;
+    try {
+      if (o.receiptDocId) voidStockDoc(ctx, o.receiptDocId, true);
+      if (o.issueDocId) voidStockDoc(ctx, o.issueDocId, true);
+    } finally {
+      delete ctx.pmUndoProduction;
+    }
+    o.status = '已取消';
+    o.cancelReason = str(ctx.body.reason, 500);
+    o.cancelledBy = ctx.user.id;
+    o.cancelledAt = new Date().toISOString();
+    put('productionOrders', o);
+    for (const r of pmRows('reservations', p.id).filter(
+      (r) => r.productionOrderId === o.id && r.status === '有效',
+    )) {
+      r.status = '已释放';
+      r.reason = '生产撤销';
+      pmPut('reservations', r);
+    }
+    // Labor/services actually incurred survive a cancellation as direct project costs.
+    for (const w of pmRows('worklogs', p.id).filter((w) => w.productionOrderId === o.id)) {
+      pmSyncWork(w);
+    }
+    for (const a of pmRows('allocations', p.id).filter((a) => a.productionOrderId === o.id)) {
+      pmSyncAllocation(a);
+    }
+    return maskProduction(ctx, o);
+  });
+}
+function pmPurchaseSync(o) {
+  const allocations = pmRows('business_allocations').filter(
+    (a) => a.sourceType === 'purchases' && a.sourceId === o.id,
+  );
+  const sums = {};
+  if (o.projectId)
+    sums[o.projectId] =
+      o.status === '已作废'
+        ? 0
+        : pmSum(
+            (o.items || []).map((i) =>
+              productionCents([
+                [Math.max(0, i.qty - (i.fulfilledQty || 0)), orderLineEffectiveBasePrice(o, i)],
+              ]),
+            ),
+          );
+  for (const a of allocations) {
+    const line = o.items[a.sourceLine];
+    if (!line) fail('已分配采购明细不允许删除');
+    const portion = Math.max(0, line.qty - (line.fulfilledQty || 0)) / line.qty;
+    const total = productionCents([[a.qtyUnits / 10000, portion, orderLineEffectiveBasePrice(o, line)]]);
+    sums[a.projectId] = pmSum([sums[a.projectId] || 0, o.status === '已作废' ? 0 : total]);
+  }
+  for (const [pid, committed] of Object.entries(sums))
+    pmSync('purchase:' + o.id, pid, { committed }, { type: 'purchases', id: o.id, no: o.no }, o.date);
+}
+function pmReturnSync(d) {
+  const ret = get('salesReturns', d.srcOrderId);
+  if (!ret) return;
+  const origin = get('sales', ret.srcId),
+    allocs = origin
+      ? pmRows('business_allocations').filter((a) => a.sourceType === 'sales' && a.sourceId === origin.id)
+      : [],
+    pids = new Set([d.projectId, ret.projectId, ...allocs.map((a) => a.projectId)].filter(Boolean));
+  const productCosts = Object.fromEntries([...pids].map((id) => [id, {}]));
+  const totals = Object.fromEntries([...pids].map((p) => [p, { revenue: 0, cogs: 0 }]));
+  const lineRevenues = (ret.items || []).map((i) =>
+      productionCents([[i.qty, orderLineEffectiveBasePrice(ret, i)]]),
+    ),
+    freight = lineRevenues.some(Boolean)
+      ? pmSplit(productionCents([[ret.shippingFee || 0]]), lineRevenues)
+      : lineRevenues.map(() => 0);
+  for (let k = 0; k < (ret.items || []).length; k++) {
+    const line = ret.items[k],
+      sourceLine = Number.isInteger(line.srcLine)
+        ? line.srcLine
+        : origin?.items.findIndex((i) => i.productId === line.productId),
+      source = origin?.items[sourceLine],
+      shares = allocs.filter((a) => a.sourceLine === sourceLine).sort((a, b) => a.id.localeCompare(b.id));
+    const pid = d.projectId || ret.projectId;
+    if (pid) shares.push({ projectId: pid, qtyUnits: pmQty(source?.qty || line.qty) });
+    if (!shares.length) continue;
+    const den = pmQty(source?.qty || line.qty),
+      used = pmSum(shares.map((a) => a.qtyUnits));
+    const weights = shares.map((a) => a.qtyUnits).concat(Math.max(0, den - used));
+    const revs = pmSplit(pmSum([lineRevenues[k], freight[k]]), weights),
+      costs = pmSplit(productionCents([[line.qty, d.items[k]?.price ?? line.cost ?? 0]]), weights);
+    shares.forEach((a, i) => {
+      totals[a.projectId].revenue -= revs[i];
+      totals[a.projectId].cogs -= costs[i];
+      productCosts[a.projectId][line.productId] = pmSum([
+        productCosts[a.projectId][line.productId] || 0,
+        -costs[i],
+      ]);
+    });
+  }
+  for (const [pid, values] of Object.entries(totals))
+    pmSync(
+      'salesReturn:' + d.id,
+      pid,
+      d.status === '正常' ? values : {},
+      {
+        type: 'salesReturns',
+        id: ret.id,
+        no: ret.no,
+        stockDocId: d.id,
+        productCosts: d.status === '正常' ? productCosts[pid] : {},
+      },
+      d.status === '已作废' ? today() : d.date,
+    );
+}
+
+function pmBeforeDelete(col, id) {
+  if (['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockDocs', 'expenses'].includes(col)) {
+    const o = get(col, id);
+    if (o?.projectId && get('projects', o.projectId)?.pmVersion)
+      fail('项目业务单据保留审计链路，不允许物理删除', 409);
+    if (
+      pmRows('links').some((l) => l.type === col && l.sourceId === id) ||
+      pmRows('business_allocations').some((l) => l.sourceType === col && l.sourceId === id) ||
+      pmRows('allocations').some((l) => l.sourceType === col && l.sourceId === id)
+    )
+      fail('单据被项目引用，不允许物理删除', 409);
+  }
+  if (col === 'products' && pmRows('tasks').some((t) => t.productId === id))
+    fail('商品被项目任务引用，不能删除', 409);
+}
+function pmMigrateProjects() {
+  if (
+    !enabledModules().includes('projects') ||
+    (getMeta('projectManagementMigration', false) && !list('projects').some((p) => !p.pmVersion))
+  )
+    return;
+  tx(() => {
+    pmRestoring = true;
+    try {
+      const users = db.prepare('SELECT id,name FROM users').all(),
+        find = (name) => {
+          const matches = users.filter((u) => u.name === name);
+          return matches.length === 1 ? matches[0].id : '';
+        };
+      for (const p of list('projects').filter((p) => !p.pmVersion)) {
+        p.pmVersion = 1;
+        p.version = 1;
+        p.no ||= nextNo({ col: 'projects', prefix: 'PRJ' });
+        p.creatorId ||= find(p.creator);
+        p.managerId ||= find(p.manager);
+        p.legacyStatus = p.status;
+        p.status = p.status === '已结束' ? '历史结束' : p.status === '暂停' ? '暂停' : '执行中';
+        put('projects', p);
+        pmPut('baselines', {
+          id: uid(),
+          projectId: p.id,
+          type: 'legacy_import',
+          reason: '保留原项目ID与历史状态，不补造审批或结项记录',
+          at: new Date().toISOString(),
+        });
+      }
+      for (const col of [
+        'sales',
+        'purchases',
+        'salesReturns',
+        'purchaseReturns',
+        'stockDocs',
+        'productionOrders',
+      ])
+        for (const o of list(col)) {
+          const p = o.projectId
+            ? get('projects', o.projectId)
+            : list('projects').find((p) => p.name === o.project);
+          if (p?.pmVersion) {
+            o.projectId = p.id;
+            o.project = p.name;
+            put(col, o);
+          }
+        }
+    } finally {
+      pmRestoring = false;
+    }
+    for (const col of ['productionOrders', 'sales', 'purchases', 'stockDocs'])
+      for (const o of list(col)) pmCostDocument(col, o, null);
+    setMeta('projectManagementMigration', true);
+  });
+}
+
+function pmMaterialReturn(ctx) {
+  pmPerm(ctx, 'edit');
+  if (!ctx.perms.has('inv.in')) fail('需要入库权限', 403);
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'material-return', () => {
+    const source = pmSource(ctx, 'stockDocs', b.sourceId);
+    if (
+      source.projectId !== p.id ||
+      source.dir !== 'out' ||
+      source.status !== '正常' ||
+      source.productionOrderId ||
+      source.srcOrderId
+    )
+      fail('只能退回本项目直接领料出库；生产领料请走生产撤销流程', 409);
+    const line = pmInt(b.sourceLine, '来源明细', 10000),
+      original = source.items[line];
+    if (!original) fail('来源明细不存在');
+    const product = get('products', original.productId);
+    if (!product || product.serial) fail('序列号物料请通过原单作废处理');
+    const quantity = pmQty(b.qty);
+    unitQty(product, { qty: b.qty });
+    if (!quantity) fail('退料数量不能为空');
+    const previous = list('stockDocs')
+        .filter((d) => d.projectReturnOf === source.id && ['正常', '待审核'].includes(d.status))
+        .flatMap((d) => d.projectReturnMap || [])
+        .filter((r) => r.line === line),
+      used = pmSum(previous.map((r) => r.units)),
+      full = pmQty(original.qty);
+    if (used + quantity > full) fail('累计退料超过原领料数量', 409);
+    const total = original.costCents ?? productionCents([[original.qty, original.price || 0]]),
+      proportional = (u) => Number((BigInt(total) * BigInt(u) + BigInt(full) / 2n) / BigInt(full)),
+      amount = proportional(used + quantity) - proportional(used),
+      wh = source.wh || DEFAULT_WH;
+    const batches = product.batch ? original.batches || [] : [{ qty: original.qty }];
+    if (product.batch && !batches.length) fail('原领料缺少批次分配，不能盲目退料', 409);
+    let left = quantity;
+    const parts = [];
+    for (let i = 0; i < batches.length && left; i++) {
+      const batch = batches[i],
+        returned = pmSum(previous.filter((r) => r.batchIndex === i).map((r) => r.units)),
+        take = Math.min(left, pmQty(batch.qty) - returned);
+      if (take > 0) {
+        parts.push({ line, units: take, batchIndex: i, batch });
+        left -= take;
+      }
+    }
+    if (left) fail('来源批次可退数量不足', 409);
+    const costs = pmSplit(
+      amount,
+      parts.map((r) => r.units),
+    );
+    const items = parts.map((r, i) => {
+      const q = r.units / 10000;
+      const batch = product.batch
+        ? list('batches').find(
+            (v) =>
+              v.productId === product.id &&
+              (v.wh || DEFAULT_WH) === wh &&
+              v.no === r.batch.no &&
+              (!r.batch.expDate || v.expDate === r.batch.expDate),
+          )
+        : null;
+      return {
+        productId: product.id,
+        qty: q,
+        price: costs[i] / 100 / q,
+        costCents: costs[i],
+        note: '项目退料，来源 ' + source.no,
+        ...(product.batch
+          ? {
+              batch: {
+                no: r.batch.no || batch?.no,
+                prodDate: batch?.prodDate || '',
+                expDate: r.batch.expDate || batch?.expDate || '',
+              },
+            }
+          : {}),
+      };
+    });
+    const pending = needApprove('in'),
+      d = {
+        id: uid(),
+        no: nextNo(DOC.in),
+        projectId: p.id,
+        project: p.name,
+        projectReturnOf: source.id,
+        projectReturnMap: parts.map(({ batch, ...r }) => r),
+        dir: 'in',
+        type: '其他入库',
+        wh,
+        date: productionDate(ctx, b.date),
+        time: hhmm(),
+        items,
+        status: pending ? '待审核' : '正常',
+        creator: ctx.user.name,
+        creatorId: ctx.user.id,
+        createdAt: new Date().toISOString(),
+        remark: str(b.reason, 500) || '按原领料成本退料',
+      };
+    if (!pending) postStockDoc(ctx, d);
+    put('stockDocs', d);
+    return maskStockDoc(ctx, d);
+  });
+}
+
+function pmBusinessVisible(ctx, o) {
+  const p = o?.projectId && get('projects', o.projectId);
+  return !p?.pmVersion || pmCanSee(ctx, p);
+}
+function pmBusinessAccess(ctx, o) {
+  if (!pmBusinessVisible(ctx, o)) fail('没有来源项目访问权限', 403);
+}
+function pmRouteAccess(ctx, url) {
+  let m = /^\/api\/orders\/(sales|purchase|salesReturn|purchaseReturn)\/([^/]+)/.exec(url);
+  if (m) {
+    const col = {
+        sales: 'sales',
+        purchase: 'purchases',
+        salesReturn: 'salesReturns',
+        purchaseReturn: 'purchaseReturns',
+      }[m[1]],
+      o = get(col, m[2]);
+    if (o) pmBusinessAccess(ctx, o);
+  }
+  m = /^\/api\/stockdocs\/([^/]+)/.exec(url);
+  if (m) {
+    const o = get('stockDocs', m[1]);
+    if (o) pmBusinessAccess(ctx, o);
+  }
+}
+function pmQty(q) {
+  if (!Number.isFinite(q) || q < 0 || q > 1e9 || Math.abs(q - round4(q)) > 1e-8)
+    fail('数量必须为最多4位小数的非负数');
+  return Math.round(q * 10000);
+}
+
+function pmPlan(ctx) {
+  pmPerm(ctx, 'edit');
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'plan-change', () => {
+    if (!['执行中', '暂停'].includes(p.status) || !str(b.reason, 1000))
+      fail('计划变更需执行／暂停状态和原因');
+    const tasks = Array.isArray(b.tasks) ? b.tasks : [],
+      dependencies = Array.isArray(b.dependencies) ? b.dependencies : [];
+    if ((!tasks.length && !dependencies.length) || tasks.length > 500 || dependencies.length > 1000)
+      fail('变更任务或依赖不正确');
+    const clean = tasks.map((patch) => {
+      const old = patch.id && pmGet('tasks', patch.id);
+      if (patch.id && (!old || old.projectId !== p.id)) fail('变更任务不属于项目');
+      if (!old && !str(patch.name, 100)) fail('新任务名称必填');
+      if (patch.cancel && list('productionOrders').some((o) => o.taskId === old?.id && o.status !== '已取消'))
+        fail('任务还有未取消生产订单');
+      const r = { id: old?.id || uid(), isNew: !old };
+      for (const k of ['startDate', 'endDate']) if (patch[k] != null) r[k] = pmDate(patch[k]);
+      for (const k of ['weight', 'plannedMinutes'])
+        if (patch[k] != null) r[k] = pmInt(patch[k], k, k === 'weight' ? 100000 : 1e7);
+      if (patch.resourceId) {
+        if (pmGet('resources', patch.resourceId)?.projectId !== p.id) fail('资源不属于项目');
+        r.resourceId = patch.resourceId;
+      } else if (patch.resourceId === '') r.resourceId = '';
+      if (patch.assigneeId) {
+        if (
+          ![p.creatorId, p.managerId, ...pmRows('members', p.id).map((m) => m.userId)].includes(
+            patch.assigneeId,
+          )
+        )
+          fail('负责人不是项目成员');
+        r.assigneeId = patch.assigneeId;
+      }
+      if (!old) {
+        r.name = str(patch.name, 100);
+        r.kind = ['普通任务', '生产工序', '里程碑'].includes(patch.kind) ? patch.kind : '普通任务';
+        r.assigneeId ||= ctx.user.id;
+      }
+      r.cancel = !!patch.cancel;
+      return r;
+    });
+    const allIds = new Set([...pmRows('tasks', p.id).map((t) => t.id), ...clean.map((t) => t.id)]);
+    for (const e of dependencies)
+      if (!allIds.has(e.beforeId) || !allIds.has(e.afterId) || e.beforeId === e.afterId)
+        fail('变更依赖不正确');
+    return pmPut('baselines', {
+      id: uid(),
+      projectId: p.id,
+      type: 'plan_change',
+      status: '待审批',
+      tasks: clean,
+      dependencies,
+      baseHash: pmHash(Buffer.from(JSON.stringify([pmRows('tasks', p.id), pmRows('dependencies', p.id)]))),
+      reason: str(b.reason, 1000),
+      creatorId: ctx.user.id,
+    });
+  });
+}
+function pmPlanApprove(ctx) {
+  pmPerm(ctx, 'approve');
+  const p = pmProject(ctx, ctx.params.id, true);
+  return pmRequest(ctx, p.id, 'plan-change-approve', () => {
+    const c = pmGet('baselines', ctx.params.changeId);
+    if (!c || c.projectId !== p.id || c.status !== '待审批' || c.type !== 'plan_change')
+      fail('计划变更不存在');
+    if (c.creatorId === ctx.user.id) fail('不能审批本人变更', 403);
+    if (
+      c.baseHash !==
+      pmHash(Buffer.from(JSON.stringify([pmRows('tasks', p.id), pmRows('dependencies', p.id)])))
+    )
+      fail('任务已变更，请重新申请', 409);
+    for (const patch of c.tasks) {
+      const t = patch.isNew
+        ? {
+            id: patch.id,
+            projectId: p.id,
+            name: patch.name,
+            kind: patch.kind,
+            parentId: '',
+            status: '未开始',
+            progress: 0,
+            weight: 1,
+            plannedMinutes: 0,
+            assigneeId: patch.assigneeId,
+            creatorId: c.creatorId,
+            version: 0,
+          }
+        : pmGet('tasks', patch.id);
+      if (!patch.isNew && ['已完成', '已取消'].includes(t.status)) fail('已终结任务不可更改');
+      for (const k of ['startDate', 'endDate', 'resourceId', 'assigneeId', 'weight', 'plannedMinutes'])
+        if (patch[k] != null) t[k] = patch[k];
+      if (t.startDate && t.endDate && t.endDate < t.startDate) fail('任务结束早于开始');
+      if (patch.cancel) {
+        if (
+          pmRows('tasks', p.id).some(
+            (ch) => ch.parentId === t.id && !['已取消', '已完成'].includes(ch.status),
+          )
+        )
+          fail('请先处理子任务');
+        if (list('productionOrders').some((o) => o.taskId === t.id && o.status !== '已取消'))
+          fail('仍有生产订单');
+        t.status = '已取消';
+        t.weight = 0;
+        for (const e of pmRows('dependencies', p.id).filter((e) => e.beforeId === t.id || e.afterId === t.id))
+          db.prepare('DELETE FROM project_dependencies WHERE id=?').run(e.id);
+      }
+      t.version++;
+      pmPut('tasks', t);
+    }
+    for (const e of c.dependencies || []) {
+      const old = pmRows('dependencies', p.id).find(
+        (x) => x.beforeId === e.beforeId && x.afterId === e.afterId,
+      );
+      if (e.remove) {
+        if (old) db.prepare('DELETE FROM project_dependencies WHERE id=?').run(old.id);
+      } else if (!old)
+        pmPut('dependencies', { id: uid(), projectId: p.id, beforeId: e.beforeId, afterId: e.afterId });
+    }
+    const edges = pmRows('dependencies', p.id),
+      visit = (id, path = new Set()) => {
+        if (path.has(id)) fail('任务依赖循环');
+        path = new Set(path).add(id);
+        for (const e of edges.filter((x) => x.beforeId === id)) visit(e.afterId, path);
+      };
+    for (const t of pmRows('tasks', p.id)) visit(t.id);
+    c.status = '已批准';
+    c.approvedBy = ctx.user.id;
+    c.approvedAt = new Date().toISOString();
+    c.result = pmRows('tasks', p.id);
+    return pmPut('baselines', c);
+  });
+}
+function pmReject(ctx) {
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body,
+    kind = { worklog: 'worklogs', allocation: 'allocations', budget: 'baselines', plan: 'baselines' }[b.type];
+  if (!kind) fail('审批类型不正确');
+  pmPerm(ctx, b.type === 'plan' ? 'approve' : 'costapprove');
+  return pmRequest(ctx, p.id, 'reject', () => {
+    const o = pmGet(kind, b.id);
+    if (!o || o.projectId !== p.id || o.status !== '待审批' || !str(b.reason, 1000))
+      fail('待审批记录或驳回原因不正确');
+    o.status = '已驳回';
+    o.rejectReason = str(b.reason, 1000);
+    o.rejectedBy = ctx.user.id;
+    pmPut('approvals', {
+      id: uid(),
+      projectId: p.id,
+      action: 'reject-' + b.type,
+      sourceId: o.id,
+      reason: o.rejectReason,
+      by: ctx.user.id,
+      at: new Date().toISOString(),
+    });
+    return pmPut(kind, o);
+  });
+}
+function pmRemoveMember(ctx) {
+  pmPerm(ctx, 'edit');
+  const p = pmProject(ctx, ctx.params.id, true);
+  return pmRequest(ctx, p.id, 'remove-member', () => {
+    const m = pmGet('members', ctx.params.memberId);
+    if (!m || m.projectId !== p.id) fail('成员不存在', 404);
+    if (
+      [p.creatorId, p.managerId].includes(m.userId) ||
+      pmRows('tasks', p.id).some((t) => t.assigneeId === m.userId && !['已完成', '已取消'].includes(t.status))
+    )
+      fail('负责人或仍有任务的成员不能移除');
+    db.prepare('DELETE FROM project_members WHERE id=?').run(m.id);
+    return { id: m.id, removed: true };
+  });
+}
+function pmResource(ctx) {
+  pmPerm(ctx, 'task');
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'resource', () => {
+    const kind = ['人员', '设备'].includes(b.kind) ? b.kind : '人员',
+      userId = kind === '人员' ? str(b.userId, 64) : '';
+    if (kind === '人员' && !userId) fail('请选择对应人员');
+    if (userId && !S.userById.get(userId)) fail('人员不存在');
+    const name = str(b.name, 100);
+    if (!name) fail('资源名称必填');
+    return pmPut('resources', {
+      id: uid(),
+      projectId: p.id,
+      kind,
+      userId,
+      name,
+      capacityMinutes: pmInt(b.capacityMinutes ?? 480, '日容量', 1440),
+      code: str(b.code, 64) || userId || uid(),
+    });
+  });
+}
+function pmSchedule(ctx) {
+  const p = pmProject(ctx, ctx.params.id),
+    tasks = pmRows('tasks', p.id),
+    dependencies = pmRows('dependencies', p.id),
+    resources = pmRows('resources', p.id),
+    visible = list('projects').filter((p) => pmCanSee(ctx, p)),
+    days = {};
+  const workdays = (start, end) => {
+    const a = new Date(start + 'T12:00:00'),
+      b = new Date(end + 'T12:00:00'),
+      out = [];
+    for (let i = 0; a <= b && i < 3660; i++, a.setDate(a.getDate() + 1))
+      if (![0, 6].includes(a.getDay())) out.push(fmtDate(a));
+    return out;
+  };
+  for (const project of visible)
+    for (const t of pmRows('tasks', project.id)) {
+      if (['已取消', '已完成'].includes(t.status) || !t.startDate || !t.endDate) continue;
+      const r = pmGet('resources', t.resourceId),
+        code = r
+          ? r.kind === '人员'
+            ? 'person:' + r.userId
+            : 'machine:' + r.code
+          : 'person:' + t.assigneeId,
+        capacity = r?.capacityMinutes ?? 480,
+        dates = workdays(t.startDate, t.endDate);
+      if (!dates.length) continue;
+      const shares = pmSplit(
+        t.plannedMinutes,
+        dates.map(() => 1),
+      );
+      dates.forEach((date, i) => {
+        const key = code + '|' + date,
+          cell =
+            days[key] ||
+            (days[key] = {
+              resource: code,
+              name: r?.name || S.userById.get(t.assigneeId)?.name || t.assigneeId,
+              date,
+              minutes: 0,
+              capacity,
+              projectIds: [],
+            });
+        cell.minutes += shares[i];
+        cell.capacity = Math.min(cell.capacity, capacity);
+        if (!cell.projectIds.includes(project.id)) cell.projectIds.push(project.id);
+      });
+    }
+  return {
+    projectId: p.id,
+    tasks,
+    dependencies,
+    resources,
+    load: Object.values(days)
+      .filter((x) => x.projectIds.includes(p.id))
+      .map((x) => ({ ...x, overloaded: x.minutes > x.capacity })),
+    limitedScope: !ctx.perms.has('project.all'),
+  };
+}
+function pmReservation(ctx) {
+  pmPerm(ctx, 'edit');
+  if (!ctx.perms.has('inv.view')) fail('需要库存查看权限', 403);
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'reserve', () => {
+    if (p.status !== '执行中') fail('只有执行中项目可预留');
+    const mo = get('productionOrders', b.productionOrderId);
+    if (!mo || mo.projectId !== p.id || mo.status !== '待领料') fail('只能为待领料生产订单预留');
+    productionGet(ctx, mo.id);
+    const rows = mo.bomSnapshot
+      .filter((l) => l.productId)
+      .map((l) => ({ productId: l.productId, units: pmQty(round4(l.qty * mo.qty)) }));
+    if (!rows.length) fail('没有需要预留的物料');
+    if (pmRows('reservations', p.id).some((r) => r.productionOrderId === mo.id && r.status === '有效'))
+      fail('订单已有有效预留', 409);
+    for (const row of rows) {
+      const prod = get('products', row.productId),
+        reserved = pmSum(
+          pmRows('reservations')
+            .filter((r) => r.productId === prod.id && r.wh === mo.issueWh && r.status === '有效')
+            .map((r) => r.remainingUnits),
+        );
+      if (pmQty(whQty(prod, mo.issueWh)) - reserved < row.units) fail('可用库存不足，预留整批回滚', 409);
+    }
+    return rows.map((row) =>
+      pmPut('reservations', {
+        id: uid(),
+        projectId: p.id,
+        productionOrderId: mo.id,
+        productId: row.productId,
+        wh: mo.issueWh,
+        units: row.units,
+        remainingUnits: row.units,
+        status: '有效',
+      }),
+    );
+  });
+}
+function pmReleaseReservation(ctx) {
+  pmPerm(ctx, 'edit');
+  const p = pmProject(ctx, ctx.params.id, true);
+  return pmRequest(ctx, p.id, 'release-reservation', () => {
+    const r = pmGet('reservations', ctx.params.reservationId);
+    if (!r || r.projectId !== p.id || r.status !== '有效') fail('预留不存在或已处理');
+    r.status = '已释放';
+    r.reason = str(ctx.body.reason, 300) || '主动释放';
+    return pmPut('reservations', r);
+  });
+}
+function pmStockGuard(ctx, p, wh, qty) {
+  if (ctx.pmUndoProduction) return;
+  const all = pmRows('reservations').filter(
+      (r) => r.status === '有效' && r.productId === p.id && r.wh === wh,
+    ),
+    own = ctx.productionOrderId ? all.filter((r) => r.productionOrderId === ctx.productionOrderId) : [];
+  if (!all.length) return;
+  const blocked = pmSum(all.map((r) => r.remainingUnits)) - pmSum(own.map((r) => r.remainingUnits));
+  if (pmQty(whQty(p, wh)) - blocked < pmQty(qty)) fail('库存已被其他项目预留，可用量不足', 409);
+}
+function pmConsumeReservations(ctx, p, wh, qty) {
+  if (!ctx.productionOrderId || ctx.pmUndoProduction) return;
+  let left = pmQty(qty);
+  for (const r of pmRows('reservations').filter(
+    (r) =>
+      r.status === '有效' &&
+      r.productionOrderId === ctx.productionOrderId &&
+      r.productId === p.id &&
+      r.wh === wh,
+  )) {
+    const take = Math.min(left, r.remainingUnits);
+    r.remainingUnits -= take;
+    left -= take;
+    if (!r.remainingUnits) r.status = '已领用';
+    pmPut('reservations', r);
+  }
+}
+function pmShortages(ctx) {
+  const p = pmProject(ctx, ctx.params.id);
+  if (!ctx.perms.has('inv.view') || !ctx.perms.has('production.view')) fail('需要库存及生产查看权限', 403);
+  const needs = {};
+  for (const o of list('productionOrders').filter(
+    (o) => o.projectId === p.id && o.status === '待领料' && productionOwn(ctx, o),
+  ))
+    for (const l of o.bomSnapshot.filter((l) => l.productId)) {
+      const key = l.productId + '|' + o.issueWh;
+      needs[key] ??= { productId: l.productId, wh: o.issueWh, needUnits: 0 };
+      needs[key].needUnits += pmQty(round4(l.qty * o.qty));
+    }
+  return Object.values(needs).map((r) => {
+    const p = get('products', r.productId),
+      reserved = pmSum(
+        pmRows('reservations')
+          .filter(
+            (x) =>
+              x.productId === r.productId &&
+              x.wh === r.wh &&
+              x.status === '有效' &&
+              x.projectId !== ctx.params.id,
+          )
+          .map((x) => x.remainingUnits),
+      ),
+      available = pmQty(whQty(p, r.wh)) - reserved;
+    return {
+      ...r,
+      name: p.name,
+      unit: p.unit,
+      need: r.needUnits / 10000,
+      available: available / 10000,
+      shortage: Math.max(0, r.needUnits - available) / 10000,
+    };
+  });
+}
+function pmPurchaseSuggestion(ctx) {
+  pmPerm(ctx, 'edit');
+  if (!ctx.perms.has('purchase')) fail('需要采购权限', 403);
+  const p = pmProject(ctx, ctx.params.id, true);
+  return pmRequest(ctx, p.id, 'purchase-suggestion', () => {
+    const rows = pmShortages(ctx).filter((r) => r.shortage > 0);
+    if (!rows.length) fail('没有缺料');
+    const supplier = get('suppliers', ctx.body.supplierId);
+    if (!supplier) fail('供应商不存在');
+    const b = {
+      partyId: supplier.id,
+      date: today(),
+      project: p.name,
+      projectId: p.id,
+      items: rows.map((r) => ({
+        productId: r.productId,
+        qty: r.shortage,
+        price: get('products', r.productId).cost || 0,
+      })),
+      remark: '项目缺料建议 ' + p.no,
+    };
+    return maskOrder(ctx, 'purchase', saveOrder({ ...ctx, body: b }, 'purchase', null, true));
+  });
+}
+function pmBusinessAllocation(ctx) {
+  pmPerm(ctx, 'edit');
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'business-allocation', () => {
+    if (!['sales', 'purchases'].includes(b.sourceType)) fail('仅支持销售或采购明细分配');
+    const o = pmSource(ctx, b.sourceType, b.sourceId);
+    if (o.projectId) fail('来源已整单归属项目，请勿重复分配');
+    if (linkedOrderDocs(o, b.sourceType === 'sales' ? 'sales' : 'purchase', true).length)
+      fail('过账后不能更改项目分配', 409);
+    const line = pmInt(b.sourceLine, '明细行', 10000),
+      item = o.items?.[line];
+    if (!item) fail('来源行不存在');
+    if (p.customerId && o.customerId && p.customerId !== o.customerId) fail('项目客户不一致');
+    const units = pmQty(b.qty);
+    if (!units) fail('分配数量不能为空');
+    const used = pmSum(
+      pmRows('business_allocations')
+        .filter((a) => a.sourceId === o.id && a.sourceLine === line)
+        .map((a) => a.qtyUnits),
+    );
+    if (used + units > pmQty(item.qty)) fail('来源明细分配超额', 409);
+    const a = pmPut('business_allocations', {
+      id: uid(),
+      projectId: p.id,
+      sourceType: b.sourceType,
+      sourceId: o.id,
+      sourceLine: line,
+      qtyUnits: units,
+      creatorId: ctx.user.id,
+    });
+    pmCostDocument(b.sourceType, o, o);
+    return a;
+  });
+}
+function pmBatchAllocation(ctx) {
+  pmPerm(ctx, 'costedit');
+  if (!pmCost(ctx)) fail('需要成本权限', 403);
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'cost-batch-allocation', () => {
+    const ex = pmSource(ctx, 'expenses', b.sourceId);
+    if (!['已批准', '部分付款', '已付款'].includes(ex.status)) fail('报销尚未批准');
+    const line = pmInt(b.sourceLine, '来源行', 10000);
+    if (!ex.lines?.[line]) fail('来源行不存在');
+    const total = pmCents(b.amountCents),
+      rows = Array.isArray(b.targets) ? b.targets : [];
+    if (!rows.length || rows.length > 100) fail('分摊目标不正确');
+    const used = pmSum(
+      pmRows('allocations')
+        .filter(
+          (a) => a.sourceId === ex.id && a.sourceLine === line && !['已冲回', '已驳回'].includes(a.status),
+        )
+        .map((a) => a.amountCents),
+    );
+    const sourceCents = productionCents([[ex.lines[line].amount]]);
+    if (total + used > sourceCents) fail('累计分摊超额', 409);
+    const shares = pmSplit(
+      total,
+      rows.map((r) => pmInt(r.weight, '分摊基数', 1e9)),
+    );
+    return rows.map((r, i) => {
+      const target = pmProject(ctx, r.projectId, true);
+      return pmPut('allocations', {
+        id: uid(),
+        projectId: target.id,
+        sourceType: 'expenses',
+        sourceId: ex.id,
+        sourceNo: ex.no,
+        sourceLine: line,
+        sourceCents,
+        amountCents: shares[i],
+        category: 'expense',
+        productionOrderId: '',
+        basis: str(b.basis, 300) || '按基数分摊',
+        status: '待审批',
+        creatorId: ctx.user.id,
+      });
+    });
+  });
+}
+function pmSummary(ctx) {
+  const rows = list('projects').filter((p) => pmCanSee(ctx, p));
+  return rows.map((p) => {
+    const sub = { ...ctx, params: { ...ctx.params, id: p.id } };
+    return { ...pmMaskProject(ctx, p), report: pmReport(sub) };
+  });
+}
+function pmConversion(ctx) {
+  pmPerm(ctx, 'upload');
+  const p = pmProject(ctx, ctx.params.id, true),
+    v = pmGet('document_versions', ctx.params.versionId);
+  if (!v || v.projectId !== p.id) fail('文档不存在');
+  return pmRequest(ctx, p.id, 'conversion', () => {
+    const existing = pmRows('conversion_jobs', p.id).find(
+      (j) => j.versionId === v.id && ['排队中', '转换中'].includes(j.status),
+    );
+    if (existing) return existing;
+    return pmPut('conversion_jobs', {
+      id: uid(),
+      projectId: p.id,
+      versionId: v.id,
+      status: '排队中',
+      creatorId: ctx.user.id,
+      createdAt: Date.now(),
+    });
+  });
+}
+function pmSTLToGLB(buf) {
+  let values = [];
+  if (buf.length >= 84 && 84 + buf.readUInt32LE(80) * 50 === buf.length) {
+    const n = buf.readUInt32LE(80);
+    if (n > 500000) throw Error('STL 超过50万三角形');
+    for (let i = 0; i < n; i++)
+      for (let k = 0; k < 9; k++) values.push(buf.readFloatLE(84 + i * 50 + 12 + k * 4));
+  } else {
+    for (const m of buf.toString().matchAll(/vertex\s+([+\-\d.eE]+)\s+([+\-\d.eE]+)\s+([+\-\d.eE]+)/g))
+      values.push(+m[1], +m[2], +m[3]);
+  }
+  if (!values.length || values.length % 9 || values.length > 4500000 || !values.every(Number.isFinite))
+    throw Error('STL 无有效网格');
+  const bin = Buffer.alloc(values.length * 4);
+  values.forEach((v, i) => bin.writeFloatLE(v, i * 4));
+  const min = [Infinity, Infinity, Infinity],
+    max = [-Infinity, -Infinity, -Infinity];
+  values.forEach((v, i) => {
+    min[i % 3] = Math.min(min[i % 3], v);
+    max[i % 3] = Math.max(max[i % 3], v);
+  });
+  let json = Buffer.from(
+    JSON.stringify({
+      asset: { version: '2.0' },
+      buffers: [{ byteLength: bin.length }],
+      bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: bin.length }],
+      accessors: [{ bufferView: 0, componentType: 5126, count: values.length / 3, type: 'VEC3', min, max }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+      nodes: [{ mesh: 0 }],
+      scenes: [{ nodes: [0] }],
+      scene: 0,
+    }),
+  );
+  json = Buffer.concat([json, Buffer.alloc((4 - (json.length % 4)) % 4, 32)]);
+  const out = Buffer.alloc(12 + 8 + json.length + 8 + bin.length);
+  out.write('glTF');
+  out.writeUInt32LE(2, 4);
+  out.writeUInt32LE(out.length, 8);
+  out.writeUInt32LE(json.length, 12);
+  out.writeUInt32LE(0x4e4f534a, 16);
+  json.copy(out, 20);
+  out.writeUInt32LE(bin.length, 20 + json.length);
+  out.writeUInt32LE(0x004e4942, 24 + json.length);
+  bin.copy(out, 28 + json.length);
+  return out;
+}
+let pmConversionBusy = false;
+async function pmConvertTick() {
+  if (pmConversionBusy) return;
+  const job = pmRows('conversion_jobs').find((j) => j.status === '排队中');
+  if (!job) return;
+  pmConversionBusy = true;
+  let work = '';
+  try {
+    job.status = '转换中';
+    pmPut('conversion_jobs', job);
+    const v = pmGet('document_versions', job.versionId),
+      f = v && pmGet('file_objects', v.fileId);
+    if (!f) throw Error('原文件不存在');
+    let output;
+    if (['glb', 'gltf'].includes(f.ext)) {
+      output = pmReadFile(f);
+    } else if (f.ext === 'stl') {
+      output = pmSTLToGLB(pmReadFile(f));
+    } else {
+      if (!process.env.XERP_CAD_CONVERTER)
+        throw Error('此格式需配置 XERP_CAD_CONVERTER 转换程序；原文件仍可下载');
+      const spawn = require('node:child_process').spawn;
+      work = fs.mkdtempSync(path.join(PM_UPLOAD_DIR, 'convert-'));
+      const input = path.join(work, 'input.' + f.ext),
+        dest = path.join(work, 'preview.glb');
+      fs.writeFileSync(input, pmReadFile(f), { mode: 0o600 });
+      await new Promise((resolve, reject) => {
+        const child = spawn(process.env.XERP_CAD_CONVERTER, [input, dest], {
+          shell: false,
+          cwd: work,
+          env: { PATH: process.env.PATH || '' },
+          stdio: 'ignore',
+        });
+        const sizeGuard = setInterval(() => {
+          try {
+            if (fs.statSync(dest).size > PM_FILE_MAX) child.kill('SIGKILL');
+          } catch {}
+        }, 250);
+        const timer = setTimeout(() => {
+          child.kill('SIGKILL');
+          reject(Error('转换超过60秒'));
+        }, 60000);
+        child.on('error', (e) => {
+          clearTimeout(timer);
+          clearInterval(sizeGuard);
+          reject(e);
+        });
+        child.on('exit', (code) => {
+          clearTimeout(timer);
+          clearInterval(sizeGuard);
+          code === 0 ? resolve() : reject(Error('转换失败 ' + code));
+        });
+      });
+      if (fs.statSync(dest).size > PM_FILE_MAX) throw Error('预览模型超限');
+      output = fs.readFileSync(dest);
+    }
+    const ext = f.ext === 'gltf' ? 'gltf' : 'glb';
+    pmValidateFile(output, ext);
+    const hash = pmHash(output);
+    pmStoreFile(output, hash);
+    tx(() => {
+      const current = pmGet('document_versions', job.versionId);
+      if (!current || current.fileId !== f.id) fail('文档已变化', 409);
+      const file = pmPut('file_objects', {
+        id: uid(),
+        projectId: job.projectId,
+        name: 'preview.' + ext,
+        ext,
+        mime: PM_FORMATS[ext],
+        sha256: hash,
+        size: output.length,
+        derived: true,
+      });
+      current.previewFileId = file.id;
+      pmPut('document_versions', current);
+      job.status = '已完成';
+      job.fileId = file.id;
+      job.finishedAt = Date.now();
+      pmPut('conversion_jobs', job);
+    });
+  } catch (e) {
+    job.status = '失败';
+    job.error = String(e.message || e).slice(0, 500);
+    job.finishedAt = Date.now();
+    pmPut('conversion_jobs', job);
+  } finally {
+    if (work) fs.rmSync(work, { recursive: true, force: true });
+    pmConversionBusy = false;
+  }
+}
+function pmConversionData(ctx) {
+  pmPerm(ctx, 'document');
+  const p = pmProject(ctx, ctx.params.id);
+  return pmRows('conversion_jobs', p.id);
+}
+
+async function pmReadArchive(req) {
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const file = path.join(BACKUP_DIR, 'incoming-' + uid() + '.db');
+  const fd = fs.openSync(file, 'wx', 0o600);
+  let size = 0;
+  try {
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > 2 * 1024 * 1024 * 1024) fail('归档超过2GB上限', 413);
+      fs.writeSync(fd, chunk);
+    }
+    if (size < 100) fail('数据库归档不完整');
+    const reader = fs.openSync(file, 'r'),
+      header = Buffer.alloc(16);
+    try {
+      fs.readSync(reader, header, 0, 16, 0);
+    } finally {
+      fs.closeSync(reader);
+    }
+    if (!header.equals(Buffer.from('SQLite format 3\0'))) fail('不是有效 SQLite 归档');
+    return file;
+  } catch (e) {
+    try {
+      fs.unlinkSync(file);
+    } catch {}
+    throw e;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+function pmArchiveBackup(ctx) {
+  const file = cloudSnapshot();
+  if (fs.statSync(file).size > 2 * 1024 * 1024 * 1024) {
+    fs.unlinkSync(file);
+    fail('完整归档超过2GB，请使用服务器离线迁移方式', 413);
+  }
+  audit(ctx, '导出完整数据库归档', '包含项目图纸原件与预览');
+  return {
+    [RAW]: {
+      type: 'application/octet-stream',
+      file,
+      temporary: true,
+      headers: {
+        'Cache-Control': 'no-store',
+        'Content-Length': fs.statSync(file).size,
+        'Content-Disposition': 'attachment; filename="xerp-full-' + today() + '.db"',
+      },
+    },
+  };
+}
+
+const PM_FILE_DIR = path.join(DATA_DIR, 'project-files');
+const PM_UPLOAD_DIR = path.join(DATA_DIR, 'project-uploads');
+fs.mkdirSync(PM_FILE_DIR, { recursive: true });
+fs.mkdirSync(PM_UPLOAD_DIR, { recursive: true });
+const PM_FILE_MAX = 100 * 1024 * 1024,
+  PM_FILE_QUOTA = 1024 * 1024 * 1024;
+const PM_FORMATS = {
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  glb: 'model/gltf-binary',
+  gltf: 'model/gltf+json',
+  stl: 'model/stl',
+  step: 'application/octet-stream',
+  stp: 'application/octet-stream',
+  iges: 'application/octet-stream',
+  igs: 'application/octet-stream',
+  dwg: 'application/octet-stream',
+  dxf: 'application/octet-stream',
+  docx: 'application/octet-stream',
+  xlsx: 'application/octet-stream',
+  txt: 'text/plain',
+};
+function pmHash(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+function pmFilePath(hash) {
+  if (!/^[a-f0-9]{64}$/.test(hash)) fail('文件标识不正确');
+  return path.join(PM_FILE_DIR, hash);
+}
+function pmStoreFile(buf, hash) {
+  if (pmHash(buf) !== hash) fail('文件摘要不一致');
+  const dest = pmFilePath(hash);
+  if (!fs.existsSync(dest) || pmHash(fs.readFileSync(dest)) !== hash) {
+    const tmp = path.join(PM_FILE_DIR, hash + '.' + uid() + '.tmp');
+    fs.writeFileSync(tmp, buf, { mode: 0o600, flag: 'wx' });
+    fs.renameSync(tmp, dest);
+  }
+  return dest;
+}
+function pmReadFile(file) {
+  const buf = fs.readFileSync(pmFilePath(file.sha256));
+  if (buf.length !== file.size || pmHash(buf) !== file.sha256) fail('附件丢失或损坏', 409);
+  return buf;
+}
+function pmValidateFile(buf, ext) {
+  if (!Object.hasOwn(PM_FORMATS, ext)) fail('不支持的文件格式');
+  if (ext === 'pdf' && buf.subarray(0, 5).toString() !== '%PDF-') fail('PDF 格式不正确');
+  if (['png', 'jpg', 'jpeg', 'webp'].includes(ext) && imgMime(buf) !== PM_FORMATS[ext])
+    fail('图片格式不正确');
+  if (
+    ext === 'glb' &&
+    (buf.length < 20 ||
+      buf.toString('ascii', 0, 4) !== 'glTF' ||
+      buf.readUInt32LE(4) !== 2 ||
+      buf.readUInt32LE(8) !== buf.length)
+  )
+    fail('GLB 格式不正确');
+  if (ext === 'gltf' || ext === 'glb') {
+    let data;
+    try {
+      data =
+        ext === 'gltf'
+          ? JSON.parse(buf.toString())
+          : JSON.parse(buf.toString('utf8', 20, 20 + buf.readUInt32LE(12)).trim());
+    } catch {
+      fail('3D 模型 JSON 不正确');
+    }
+    if (data.asset?.version !== '2.0') fail('仅支持 glTF 2.0');
+    for (const v of [...(data.buffers || []), ...(data.images || [])])
+      if (
+        v.uri &&
+        !/^data:(application\/octet-stream|application\/gltf-buffer|image\/(png|jpeg));base64,[A-Za-z0-9+/=]+$/.test(
+          v.uri,
+        )
+      )
+        fail('模型不能引用外部地址或路径，请打包成 GLB');
+  }
+  if (
+    ext === 'stl' &&
+    !(buf.length >= 84 && 84 + buf.readUInt32LE(80) * 50 === buf.length) &&
+    !/^\s*solid\b/i.test(buf.toString('utf8', 0, 100))
+  )
+    fail('STL 格式不正确');
+}
+function pmUpload(ctx) {
+  pmPerm(ctx, 'upload');
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'upload-start', () => {
+    const name = str(b.name, 180),
+      ext = name.split('.').pop().toLowerCase();
+    if (!Object.hasOwn(PM_FORMATS, ext) || /[\x00-\x1f/\\]/.test(name)) fail('不支持的文件名或格式');
+    const size = pmInt(b.size, '文件大小', PM_FILE_MAX);
+    if (!size) fail('文件为空');
+    if (!/^[a-f0-9]{64}$/.test(b.sha256 || '')) fail('需要完整 SHA256');
+    const used = pmSum(pmRows('file_objects').map((f) => f.size)),
+      pending = pmSum(
+        pmRows('uploads')
+          .filter((u) => u.status === '上传中')
+          .map((u) => u.size),
+      );
+    if (used + pending + size > PM_FILE_QUOTA) fail('附件容量超出 1GB 限额', 413);
+    const id = uid();
+    return pmPut('uploads', {
+      id,
+      projectId: p.id,
+      creatorId: ctx.user.id,
+      name,
+      ext,
+      size,
+      sha256: b.sha256,
+      status: '上传中',
+      parts: [],
+      createdAt: Date.now(),
+      expires: Date.now() + 86400000,
+    });
+  });
+}
+function pmUploadGet(ctx) {
+  pmPerm(ctx, 'upload');
+  const p = pmProject(ctx, ctx.params.id, true),
+    u = pmGet('uploads', ctx.params.uploadId);
+  if (!u || u.projectId !== p.id || u.creatorId !== ctx.user.id) fail('上传任务不存在', 404);
+  if (u.expires < Date.now()) fail('上传已过期', 409);
+  return u;
+}
+function pmUploadChunk(ctx) {
+  const u = pmUploadGet(ctx),
+    b = ctx.body;
+  return pmRequest(ctx, u.projectId, 'upload-chunk', () => {
+    if (u.status !== '上传中') fail('上传已结束', 409);
+    const seq = pmInt(b.seq, '分片编号', 100),
+      buf = Buffer.from(String(b.data || ''), 'base64');
+    if (!buf.length || buf.length > 1024 * 1024 || buf.toString('base64') !== b.data)
+      fail('分片格式或大小不正确');
+    const hash = pmHash(buf),
+      old = u.parts.find((x) => x.seq === seq);
+    if (old) {
+      if (old.hash !== hash) fail('同一分片内容冲突', 409);
+      return { id: u.id, seq, received: true };
+    }
+    if (u.parts.reduce((n, x) => n + x.size, 0) + buf.length > u.size) fail('上传内容超过声明大小');
+    fs.writeFileSync(path.join(PM_UPLOAD_DIR, u.id + '-' + seq), buf, { mode: 0o600 });
+    u.parts.push({ seq, size: buf.length, hash });
+    pmPut('uploads', u);
+    return { id: u.id, seq, received: true };
+  });
+}
+function pmUploadComplete(ctx) {
+  const u = pmUploadGet(ctx),
+    b = ctx.body;
+  return pmRequest(ctx, u.projectId, 'upload-complete', () => {
+    if (u.status !== '上传中') fail('上传已结束', 409);
+    u.parts.sort((a, b) => a.seq - b.seq);
+    if (
+      !u.parts.length ||
+      u.parts.some((x, i) => x.seq !== i) ||
+      u.parts.reduce((n, x) => n + x.size, 0) !== u.size
+    )
+      fail('上传分片不完整');
+    const buf = Buffer.concat(
+      u.parts.map((x) => {
+        const v = fs.readFileSync(path.join(PM_UPLOAD_DIR, u.id + '-' + x.seq));
+        if (pmHash(v) !== x.hash) fail('分片损坏');
+        return v;
+      }),
+    );
+    pmValidateFile(buf, u.ext);
+    pmStoreFile(buf, u.sha256);
+    const file = {
+      id: uid(),
+      projectId: u.projectId,
+      sha256: u.sha256,
+      size: u.size,
+      name: u.name,
+      ext: u.ext,
+      mime: PM_FORMATS[u.ext],
+    };
+    pmPut('file_objects', file);
+    u.status = '已完成';
+    u.fileId = file.id;
+    pmPut('uploads', u);
+    return file;
+  });
+}
+function pmUploadCleanup() {
+  for (const u of pmRows('uploads'))
+    if (u.status !== '上传中' || u.expires < Date.now()) {
+      for (const part of u.parts || [])
+        try {
+          fs.unlinkSync(path.join(PM_UPLOAD_DIR, u.id + '-' + part.seq));
+        } catch {}
+      if (u.status === '上传中') {
+        u.status = '已过期';
+        pmPut('uploads', u);
+      }
+    }
+}
+function pmDocument(ctx) {
+  pmPerm(ctx, 'upload');
+  const p = pmProject(ctx, ctx.params.id, true),
+    b = ctx.body;
+  return pmRequest(ctx, p.id, 'document-version', () => {
+    const file = pmGet('file_objects', b.fileId);
+    if (!file || file.projectId !== p.id) fail('文件不属于该项目');
+    let doc = b.documentId ? pmGet('documents', b.documentId) : null;
+    if (b.documentId && (!doc || doc.projectId !== p.id)) fail('文档不存在');
+    if (!doc) {
+      if (!str(b.title, 100)) fail('文档标题必填');
+      doc = pmPut('documents', {
+        id: uid(),
+        projectId: p.id,
+        no: nextNo({ col: 'projectDocuments', prefix: 'DWG' }),
+        title: str(b.title, 100),
+        category: str(b.category, 60),
+        creatorId: ctx.user.id,
+        confidential: !!b.confidential,
+        currentVersionId: '',
+      });
+    }
+    const revision = str(b.revision, 30);
+    if (
+      !revision ||
+      pmRows('document_versions', p.id).some((v) => v.documentId === doc.id && v.revision === revision)
+    )
+      fail('版本号为空或重复', 409);
+    return pmPut('document_versions', {
+      id: uid(),
+      projectId: p.id,
+      documentId: doc.id,
+      revision,
+      fileId: file.id,
+      status: '草稿',
+      changeNote: str(b.changeNote, 1000),
+      creatorId: ctx.user.id,
+      createdAt: new Date().toISOString(),
+    });
+  });
+}
+function pmDocumentAction(ctx) {
+  const p = pmProject(ctx, ctx.params.id, true),
+    v = pmGet('document_versions', ctx.params.versionId),
+    b = ctx.body;
+  if (!v || v.projectId !== p.id) fail('文档版本不存在', 404);
+  const action = ctx.params.action;
+  pmPerm(ctx, action === 'submit' ? 'upload' : 'publish');
+  return pmRequest(ctx, p.id, 'document-' + action, () => {
+    if (action === 'submit') {
+      if (v.status !== '草稿' || v.creatorId !== ctx.user.id) fail('只能提交本人草稿', 403);
+      v.status = '待审核';
+    } else if (action === 'publish') {
+      if (v.status !== '待审核' || v.creatorId === ctx.user.id)
+        fail('需独立审核后发布，不能发布本人版本', 403);
+      v.status = '已发布';
+      v.publishedBy = ctx.user.id;
+      v.publishedAt = new Date().toISOString();
+      const doc = pmGet('documents', v.documentId);
+      const affected = list('productionOrders').filter(
+        (o) =>
+          o.projectId === p.id &&
+          !['已完成', '已取消'].includes(o.status) &&
+          (o.documentVersionIds || []).includes(doc.currentVersionId),
+      );
+      if (affected.length && !str(b.reason, 1000)) fail('请确认旧版生产订单的处理方案并填写发布说明', 409);
+      v.impactDecision = str(b.reason, 1000);
+      v.affectedOrderIds = affected.map((o) => o.id);
+      doc.currentVersionId = v.id;
+      pmPut('documents', doc);
+    } else if (action === 'reject') {
+      if (v.status !== '待审核' || !str(b.reason, 1000)) fail('仅可驳回待审核版本并填写原因');
+      v.status = '已驳回';
+      v.rejectReason = str(b.reason, 1000);
+    } else if (action === 'void') {
+      if (v.status !== '已发布' || !str(b.reason, 1000)) fail('作废需已发布状态和原因');
+      if (
+        list('productionOrders').some(
+          (o) =>
+            o.projectId === p.id &&
+            !['已完成', '已取消'].includes(o.status) &&
+            (o.documentVersionIds || []).includes(v.id),
+        )
+      )
+        fail('该版本仍被未结束生产订单引用，请先处理生产变更', 409);
+      v.status = '已作废';
+      v.voidReason = str(b.reason, 1000);
+      const doc = pmGet('documents', v.documentId);
+      if (doc.currentVersionId === v.id) {
+        doc.currentVersionId = '';
+        pmPut('documents', doc);
+      }
+    } else fail('文档操作不存在', 404);
+    pmPut('approvals', {
+      id: uid(),
+      projectId: p.id,
+      action: 'document-' + action,
+      versionId: v.id,
+      by: ctx.user.id,
+      reason: str(b.reason, 1000),
+      at: new Date().toISOString(),
+    });
+    return pmPut('document_versions', v);
+  });
+}
+function pmDocuments(ctx) {
+  pmPerm(ctx, 'document');
+  const p = pmProject(ctx, ctx.params.id),
+    docs = pmRows('documents', p.id).filter((d) => !d.confidential || ctx.perms.has('project.download'));
+  return {
+    documents: docs,
+    versions: pmRows('document_versions', p.id).filter((v) => docs.some((d) => d.id === v.documentId)),
+    files: pmRows('file_objects', p.id).filter((f) =>
+      pmRows('document_versions', p.id).some(
+        (v) => v.fileId === f.id && docs.some((d) => d.id === v.documentId),
+      ),
+    ),
+  };
+}
+function pmVersionFile(ctx) {
+  pmPerm(ctx, 'document');
+  const p = pmProject(ctx, ctx.params.id),
+    v = pmGet('document_versions', ctx.params.versionId);
+  if (!v || v.projectId !== p.id) fail('文档不存在', 404);
+  const doc = pmGet('documents', v.documentId);
+  if (doc.confidential) pmPerm(ctx, 'download');
+  if (
+    v.status !== '已发布' &&
+    v.creatorId !== ctx.user.id &&
+    !ctx.perms.has('project.publish') &&
+    !ctx.perms.has('project.download')
+  )
+    fail('只能查看已发布版本', 403);
+  const preview = ctx.query.get('preview') === '1',
+    file = pmGet('file_objects', preview && v.previewFileId ? v.previewFileId : v.fileId);
+  if (!file) fail('附件不存在', 404);
+  if (!preview) pmPerm(ctx, 'download');
+  if (preview && !['pdf', 'png', 'jpg', 'jpeg', 'webp', 'glb', 'gltf', 'stl'].includes(file.ext))
+    fail('该格式需下载或提交预览转换', 415);
+  return {
+    [RAW]: {
+      type: preview ? file.mime : 'application/octet-stream',
+      body: pmReadFile(file),
+      headers: {
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "sandbox; default-src 'none'",
+        'Content-Disposition':
+          (preview ? 'inline' : 'attachment') + "; filename*=UTF-8''" + encodeURIComponent(file.name),
+      },
+    },
+  };
+}
+function pmDocumentImpact(ctx) {
+  pmPerm(ctx, 'document');
+  const p = pmProject(ctx, ctx.params.id),
+    v = pmGet('document_versions', ctx.params.versionId);
+  if (!v || v.projectId !== p.id) fail('版本不存在', 404);
+  return list('productionOrders')
+    .filter(
+      (o) => o.projectId === p.id && productionOwn(ctx, o) && (o.documentVersionIds || []).includes(v.id),
+    )
+    .map((o) => ({ id: o.id, no: o.no, status: o.status }));
+}
+function pmBackup() {
+  if (pmSum(pmRows('file_objects').map((f) => f.size)) > 100 * 1024 * 1024)
+    fail('图纸较多，请使用完整数据库归档导出／恢复（/api/backup/archive）', 413);
+  return {
+    version: 2,
+    tables: Object.fromEntries(PM_TABLES.map((k) => [k, k === 'uploads' ? [] : pmRows(k)])),
+    files: pmRows('file_objects').map((f) => ({ sha256: f.sha256, data: pmReadFile(f).toString('base64') })),
+  };
+}
+function pmRestore(data) {
+  const files = new Map((data?.files || []).map((f) => [f.sha256, f.data]));
+  for (const f of data?.tables?.file_objects || []) {
+    const encoded = files.get(f.sha256);
+    if (typeof encoded !== 'string') fail('项目备份缺少附件');
+    const buf = Buffer.from(encoded, 'base64');
+    if (buf.length !== f.size || buf.length > PM_FILE_MAX) fail('项目备份附件大小不正确');
+    pmValidateFile(buf, f.ext);
+    pmStoreFile(buf, f.sha256);
+  }
+  for (const k of PM_TABLES) {
+    db.exec(`DELETE FROM project_${k}`);
+    for (const o of data?.tables?.[k] || []) {
+      if (!o || typeof o.id !== 'string' || typeof o.projectId !== 'string') fail('项目备份格式不正确');
+      pmPut(k, o);
+    }
+  }
+}
+function pmSnapshotFiles(snapshot) {
+  const d = new DatabaseSync(snapshot);
+  try {
+    d.exec('CREATE TABLE IF NOT EXISTS project_backup_files (sha256 TEXT PRIMARY KEY, data BLOB NOT NULL)');
+    const insert = d.prepare('INSERT OR IGNORE INTO project_backup_files VALUES(?,?)');
+    for (const f of pmRows('file_objects')) insert.run(f.sha256, pmReadFile(f));
+  } finally {
+    d.close();
+  }
+}
+function pmCloudRestoreFiles(src) {
+  const exists = src.prepare("SELECT 1 FROM sqlite_master WHERE name='project_file_objects'").get();
+  if (!exists) return;
+  for (const row of src.prepare('SELECT data FROM project_file_objects').all()) {
+    const f = JSON.parse(row.data);
+    let b;
+    try {
+      b = src.prepare('SELECT data FROM project_backup_files WHERE sha256=?').get(f.sha256)?.data;
+    } catch {}
+    if (!b || b.length !== f.size) fail('云备份缺少图纸文件');
+    pmValidateFile(Buffer.from(b), f.ext);
+    pmStoreFile(Buffer.from(b), f.sha256);
+  }
+}
+
+function pmDerivedLinks(p) {
+  const links = pmRows('links', p.id);
+  for (const type of ['productionOrders', 'sales', 'purchases', 'stockDocs', 'expenses', 'contracts'])
+    for (const o of list(type).filter((o) => o.projectId === p.id))
+      if (!links.some((l) => l.type === type && l.sourceId === o.id))
+        links.push({ projectId: p.id, type, sourceId: o.id, no: o.no || o.name || '历史单据' });
+  for (const a of pmRows('business_allocations', p.id))
+    if (!links.some((l) => l.type === a.sourceType && l.sourceId === a.sourceId)) {
+      const o = get(a.sourceType, a.sourceId);
+      if (o) links.push({ projectId: p.id, type: a.sourceType, sourceId: o.id, no: o.no });
+    }
+  return links;
+}
+function pmProductionSummary(ctx, p) {
+  const groups = {};
+  for (const o of list('productionOrders').filter(
+    (o) => o.projectId === p.id && productionOwn(ctx, o) && o.status !== '已取消',
+  )) {
+    const key = o.productId,
+      g =
+        groups[key] ||
+        (groups[key] = {
+          productId: key,
+          name: o.productName,
+          unit: o.unit,
+          plannedQty: 0,
+          completedQty: 0,
+          orders: 0,
+        });
+    g.plannedQty += o.qty;
+    if (o.status === '已完成') g.completedQty += o.qty;
+    g.orders++;
+  }
+  return Object.values(groups).map((g) => ({
+    ...g,
+    percent: g.plannedQty ? Math.round((g.completedQty / g.plannedQty) * 10000) / 100 : 0,
+  }));
+}
+
+function pmDetail(ctx) {
+  const p = pmProject(ctx, ctx.params.id);
+  return {
+    project: pmMaskProject(ctx, p),
+    progress: pmProgress(p),
+    members: pmRows('members', p.id),
+    tasks: pmRows('tasks', p.id),
+    productionSummary: ctx.perms.has('production.view') ? pmProductionSummary(ctx, p) : [],
+    dependencies: pmRows('dependencies', p.id),
+    baselines: pmRows('baselines', p.id).filter((b) => b.type !== 'budget' || pmCost(ctx)),
+    links: pmDerivedLinks(p).filter((l) => {
+      try {
+        pmSource(ctx, l.type, l.sourceId);
+        return true;
+      } catch {
+        return false;
+      }
+    }),
+    openItems: pmOpenItems(p),
+  };
+}
+pmReady = true;
 
 const CLOUD_API = (process.env.XERP_CLOUD_URL || 'https://www.zhaoyoucai.xyz/xerp-cloud/api').replace(/\/+$/, '');
 const TUNNEL_DOMAIN = process.env.XERP_TUNNEL_DOMAIN || 'xerp.zhaoyoucai.xyz';
 const TUNNEL_WS_URL = (process.env.XERP_TUNNEL_URL || 'wss://tunnel.zhaoyoucai.xyz/tunnel').replace(/\/+$/, '');
 const CLOUD_MAGIC = Buffer.from('XERPCLOUD1');
-const CLOUD_TABLES = ['docs', 'meta', 'users', 'roles', 'images', 'cost_layers', 'audit', ...PM_TABLES.map(k => 'project_' + k)];
+const CLOUD_TABLES = ['docs', 'meta', 'users', 'roles', 'images', 'cost_layers', 'audit', ...Object.keys(EC_TABLES), ...PM_TABLES.map(k => 'project_' + k)];
 const cloudState = () => ({
   activated: !!(config.cloud.token && config.cloud.account),
   account: config.cloud.account || null,
@@ -5354,9 +7847,12 @@ async function cloudRestore(id, pass, ctx) {
   const tmp = path.join(BACKUP_DIR, `restore-${Date.now()}.db`);
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
   fs.writeFileSync(tmp, plain);
+  return pmRestoreDatabase(tmp,ctx);
+}
+function pmRestoreDatabase(tmp,ctx) {
   let src;
   try {
-    src = new DatabaseSync(tmp);
+    try{src = new DatabaseSync(tmp);}catch{fail('数据库归档格式不正确',400);}
     const ok = src.prepare('PRAGMA integrity_check').get();
     if (!ok || ok.integrity_check !== 'ok') fail('云备份文件已损坏，无法恢复');
     const has = t => src.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
@@ -5368,7 +7864,7 @@ async function cloudRestore(id, pass, ctx) {
     try {
       db.exec('BEGIN IMMEDIATE');
       for (const t of CLOUD_TABLES) {
-        if (!has(t)) { if(t.startsWith('project_')) db.exec(`DELETE FROM main.${t}`); continue; }
+        if (!has(t)) { if(t.startsWith('project_')||t.startsWith('ec_')) db.exec(`DELETE FROM main.${t}`); continue; }
         const mainCols = db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name);
         const srcCols = src.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name);
         const cols = mainCols.filter(c => srcCols.includes(c));
@@ -5526,7 +8022,7 @@ if (argv.includes('--init')) { log('账套初始化完成'); process.exit(0); }
 const routes = [];
 // opts.perm：所需权限键，或根据请求返回权限键的函数
 const route = (method, pattern, handler, opts = {}) =>
-  routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, auth: opts.auth !== false, admin: !!opts.admin, perm: opts.perm });
+  routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, auth: opts.auth !== false, admin: !!opts.admin, perm: opts.perm, raw:!!opts.raw });
 
 route('GET', '/api/ping', () => {
   const adm = S.userByName.get('admin');
@@ -5944,6 +8440,28 @@ route('DELETE', '/api/customers/:id/followups/:fid', ctx => tx(() => {
 
 
 
+
+route('POST','/api/projects/:id/production-orders/:orderId/cancel',pmCancelProduction,{perm:'project.edit'});
+route('GET','/api/backup/archive',pmArchiveBackup,{admin:true});
+route('POST','/api/restore/archive',ctx=>pmRestoreDatabase(ctx.rawFile,ctx),{admin:true,raw:true});
+route('POST','/api/projects/:id/material-returns',pmMaterialReturn,{perm:'project.edit'});
+route('POST','/api/projects/:id/rejections',pmReject,{perm:'project.view'});
+route('DELETE','/api/projects/:id/members/:memberId',pmRemoveMember,{perm:'project.edit'});
+route('POST','/api/projects/:id/plan-changes',pmPlan,{perm:'project.edit'});
+route('POST','/api/projects/:id/plan-changes/:changeId/approve',pmPlanApprove,{perm:'project.approve'});
+route('POST','/api/projects/:id/resources',pmResource,{perm:'project.task'});
+route('GET','/api/projects/:id/schedule',pmSchedule,{perm:'project.view'});
+route('POST','/api/projects/:id/reservations',pmReservation,{perm:'project.edit'});
+route('POST','/api/projects/:id/reservations/:reservationId/release',pmReleaseReservation,{perm:'project.edit'});
+route('GET','/api/projects/:id/reservations',ctx=>{pmProject(ctx,ctx.params.id);return pmRows('reservations',ctx.params.id);},{perm:'project.view'});
+route('GET','/api/projects/:id/shortages',pmShortages,{perm:'project.view'});
+route('POST','/api/projects/:id/purchase-suggestions',pmPurchaseSuggestion,{perm:'project.edit'});
+route('POST','/api/projects/:id/business-allocations',pmBusinessAllocation,{perm:'project.edit'});
+route('POST','/api/projects/:id/allocations/batch',pmBatchAllocation,{perm:'project.costedit'});
+route('GET','/api/project-reports',pmSummary,{perm:'project.view'});
+route('POST','/api/projects/:id/document-versions/:versionId/conversions',pmConversion,{perm:'project.upload'});
+route('GET','/api/projects/:id/conversions',pmConversionData,{perm:'project.document'});
+for(const job of pmRows('conversion_jobs').filter(j=>j.status==='转换中')){job.status='排队中';pmPut('conversion_jobs',job);}setInterval(pmConvertTick,1000).unref();
 route('POST','/api/projects/:id/budgets',pmBudget,{perm:'project.costedit'});
 route('POST','/api/projects/:id/budgets/:budgetId/approve',pmBudgetApprove,{perm:'project.costapprove'});
 route('POST','/api/projects/:id/worklogs',pmWorklog,{perm:'project.work'});
@@ -5962,7 +8480,7 @@ route('POST','/api/projects/:id/documents',pmDocument,{perm:'project.upload'});
 route('POST','/api/projects/:id/document-versions/:versionId/actions/:action',pmDocumentAction,{perm:'project.document'});
 route('GET','/api/projects/:id/document-versions/:versionId/file',pmVersionFile,{perm:'project.document'});
 route('GET','/api/projects/:id/document-versions/:versionId/impact',pmDocumentImpact,{perm:'project.document'});
-pmUploadCleanup();setInterval(pmUploadCleanup,3600000).unref();
+pmMigrateProjects();pmUploadCleanup();setInterval(pmUploadCleanup,3600000).unref();
 route('GET','/api/projects',ctx=>list('projects').filter(p=>pmCanSee(ctx,p)).map(p=>({...pmMaskProject(ctx,p),progress:pmProgress(p)})),{perm:'project.view'});
 route('GET','/api/projects/:id',pmDetail,{perm:'project.view'});
 route('POST','/api/projects/:id/actions/:action',pmProjectAction,{perm:'project.view'});
@@ -7572,7 +10090,7 @@ async function notifyTick() {
 /* ================= HTTP 服务 ================= */
 // 在线演示（XERP_DEMO=1）：公开给所有人试用。屏蔽改密码 / 账号 / 角色、推送、快递鸟、导入备份 / 清空、问题反馈、上传商品图片
 // ——这些会把别人锁在门外、往外发请求或打扰作者。数据重置靠部署侧（每小时重启并清空数据目录）。
-const DEMO_BLOCK = [/^POST \/api\/password$/, /^(POST|PUT|DELETE) \/api\/(users|roles)(\/|$)/, /^(PUT|POST) \/api\/settings\/(notify|kdn)(\/|$)/,
+const DEMO_BLOCK = [/^POST \/api\/projects\/[^/]+\/uploads(?:\/|$)/, /^POST \/api\/restore\/archive$/,/^POST \/api\/password$/, /^(POST|PUT|DELETE) \/api\/(users|roles)(\/|$)/, /^(PUT|POST) \/api\/settings\/(notify|kdn)(\/|$)/,
   /^POST \/api\/ship\/(eorder|track-all)$/, /^POST \/api\/shipments\/[^/]+\/(track|cancel-eorder)$/, /^POST \/api\/(restore|clear)$/, /^POST \/api\/feedback$/,
   /^(PUT|DELETE) \/api\/products\/[^/]+\/image$/, /^POST \/api\/expenses\/[^/]+\/images$/, /^\/api\/cloud\//];  // 商品图片：公开演示里不让传图，免得有人传不合适的图片给别的访客看
 // 在线演示跑在本机 Caddy 后面：只有来自本机的连接才信任 X-Forwarded-For，否则所有访客都是 127.0.0.1，一人输错密码会锁住所有人
@@ -7642,11 +10160,14 @@ const server = http.createServer(async (req, res) => {
       if (r.admin && ctx.user.role !== 'admin') fail('需要管理员权限', 403);
       ctx.perms = effectivePerms(ctx.user);
     }
-    if (req.method === 'POST' || req.method === 'PUT') ctx.body = await readBody(req);
+    if(r.raw)ctx.rawFile=await pmReadArchive(req);
+    else if (req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE') ctx.body = await readBody(req);
     const need = typeof r.perm === 'function' ? r.perm(ctx) : r.perm;
     if (need && !ctx.perms.has(need)) fail(`没有权限：${PERM_LABEL[need] || need}${enabledModules().includes(PERM_MOD[need]) ? '' : '（该模块未启用）'}`, 403);
+    pmRouteAccess(ctx,url.pathname);
     const out = await pmContexts.run(ctx, () => r.handler(ctx));
-    if (out && out[RAW]) { res.writeHead(200, { 'Content-Type': out[RAW].type, 'Cache-Control': 'private, max-age=31536000', ...(out[RAW].headers || {}) }); return res.end(out[RAW].body); }
+    if((req.method==='PUT'&&url.pathname==='/api/settings')||(req.method==='POST'&&url.pathname==='/api/restore'))pmMigrateProjects();
+    if (out && out[RAW]) { res.writeHead(200, { 'Content-Type': out[RAW].type, 'Cache-Control': 'private, max-age=31536000', ...(out[RAW].headers || {}) }); if(out[RAW].file){const file=out[RAW].file,stream=fs.createReadStream(file);stream.on('error',()=>res.destroy());res.on('close',()=>{stream.destroy();if(out[RAW].temporary)try{fs.unlinkSync(file);}catch{}});stream.pipe(res);return;}return res.end(out[RAW].body); }
     send(res, 200, out === undefined ? { ok: true } : out);
   } catch (e) {
     const status = e.status || 500;
