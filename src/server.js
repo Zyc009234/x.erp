@@ -68,7 +68,7 @@ db.exec(`
     unit REAL NOT NULL DEFAULT 0, ref TEXT, created_at TEXT);
   CREATE INDEX IF NOT EXISTS idx_cost_layers_pw ON cost_layers (product_id, wh, date);
   CREATE TABLE IF NOT EXISTS ec_shops (
-    id TEXT PRIMARY KEY, platform TEXT NOT NULL CHECK(platform = 'taobao'), external_shop_id TEXT NOT NULL,
+    id TEXT PRIMARY KEY, platform TEXT NOT NULL CHECK(platform IN ('taobao','crmeb')), external_shop_id TEXT NOT NULL,
     name TEXT NOT NULL, customer_id TEXT NOT NULL, warehouse_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
     version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
     UNIQUE(platform, external_shop_id));
@@ -82,7 +82,7 @@ db.exec(`
     template_version TEXT NOT NULL, status TEXT NOT NULL, source_rows TEXT NOT NULL, preview TEXT NOT NULL,
     result TEXT, created_at TEXT NOT NULL, committed_at TEXT);
   CREATE TABLE IF NOT EXISTS ec_orders (
-    id TEXT PRIMARY KEY, shop_id TEXT NOT NULL, platform TEXT NOT NULL CHECK(platform = 'taobao'),
+    id TEXT PRIMARY KEY, shop_id TEXT NOT NULL, platform TEXT NOT NULL CHECK(platform IN ('taobao','crmeb')),
     external_shop_id TEXT NOT NULL, external_order_id TEXT NOT NULL, source_updated_at TEXT NOT NULL,
     source_hash TEXT NOT NULL, raw_data TEXT NOT NULL, normalized_data TEXT NOT NULL, status TEXT NOT NULL,
     created_at TEXT NOT NULL, UNIQUE(platform, external_shop_id, external_order_id));
@@ -93,6 +93,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_ec_batches_shop ON ec_import_batches(shop_id, created_at);
 `);
 try { db.exec('ALTER TABLE users ADD COLUMN perms TEXT'); } catch (e) {}  // 细化权限（JSON 数组），NULL 表示旧账号：拥有全部业务权限
+let openApi = null;
 const S = {
   list: db.prepare('SELECT data FROM docs WHERE col = ? ORDER BY rowid DESC'),
   get: db.prepare('SELECT data FROM docs WHERE col = ? AND id = ?'),
@@ -116,9 +117,12 @@ const list = col => S.list.all(col).map(r => JSON.parse(r.data));
 const get = (col, id) => { const r = S.get.get(col, String(id)); return r ? JSON.parse(r.data) : null; };
 const put = (col, obj) => {
   if (col === 'finance' && (!Number.isFinite(obj.amount) || !(obj.amount > 0) || !Number.isSafeInteger(Math.round(obj.amount * 100)))) fail('财务金额必须为有效正数且不能超出安全范围');
-  return S.put.run(col, String(obj.id), JSON.stringify(obj), new Date().toISOString());
+  if (col === 'sales') openApi?.saleChanged(obj);
+  const result = S.put.run(col, String(obj.id), JSON.stringify(obj), new Date().toISOString());
+  openApi?.changed(col, String(obj.id));
+  return result;
 };
-const del = (col, id) => S.del.run(col, String(id));
+const del = (col, id) => { if (col === 'sales') openApi?.saleChanged({ ...get(col, id), status: '已作废' }); const r = S.del.run(col, String(id)); openApi?.changed(col, String(id), true); return r; };
 const getMeta = (k, d) => { const r = S.metaGet.get(k); return r ? JSON.parse(r.value) : d; };
 const setMeta = (k, v) => S.metaSet.run(k, JSON.stringify(v));
 function tx(fn) {
@@ -512,6 +516,8 @@ function sanitizeDocRecord(col, rec) {
   return r;
 }
 function writeAll(data) {
+  openApi?.beginRestore();
+  try {
   db.exec('DELETE FROM docs');
   for (const col of COLS) {
     const arr = Array.isArray(data[col]) ? data[col] : [];
@@ -522,6 +528,7 @@ function writeAll(data) {
     }
   }
   restoreEcommerce(data.ecommerce);
+  openApi?.restore(data.openApi);
   ensureWh();
   ensureAccounts();
   ensureOrderFulfillment();
@@ -543,6 +550,7 @@ function writeAll(data) {
     const buf = Buffer.from(i.data, 'base64');
     if (buf.length && buf.length <= IMG_MAX && imgMime(buf) === i.mime) ins.run(i.id, i.mime, buf, new Date().toISOString());
   }
+  } finally { openApi?.endRestore(); }
 }
 // 保证有默认仓库，且每个商品都有分仓库存 p.wh（{仓库id: 数量}，合计等于 p.stock；旧数据全部归入默认仓库）
 function ensureWh() {
@@ -886,6 +894,7 @@ function rebuildAllCostLayers() { list('products').forEach(rebuildCostLayers); }
  */
 function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice, date, wh = DEFAULT_WH, batch, alloc, serials, undo, preferBatch, voided, centCost = false } = {}) {
   qty = round4(qty);
+  if (qty < 0) openApi?.guardStock(ctx, p, wh, -qty);
   const before = round4(p.stock || 0), cost0 = p.cost || 0, after = round4(before + qty);
   if (!p.wh) p.wh = { [DEFAULT_WH]: before };
   if (qty < 0 && round4(whQty(p, wh) + qty) < 0) fail(`「${p.name}」在${whName(wh)}库存不足（需 ${-qty}，现有 ${whQty(p, wh)}）`);
@@ -908,6 +917,7 @@ function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice
       if (after > 0) p.cost = Math.max(0, (before * cost0 + qty * unit) / after);
     }
   }
+  if (qty < 0) openApi?.consumeReservation(ctx, p, wh, -qty);
   p.stock = after;
   p.wh[wh] = round4(whQty(p, wh) + qty);
   if (fifo && qty) refreshFifoCost(p, unit);
@@ -951,6 +961,7 @@ function clean(col, body) {
 const allParties = ctx => ctx.user.role === 'admin' || ctx.perms.has('parties.all');
 function canSeeCustomer(c, ctx) {
   if (!c) return false;
+  if (ctx.openApp) return ctx.openCustomerIds.has(c.id);
   if (allParties(ctx)) return true;
   return c.ownerId === ctx.user.id || (!c.ownerId && c.creatorId === ctx.user.id) || (!c.ownerId && !c.creatorId && c.ownerName === ctx.user.name);
 }
@@ -989,13 +1000,13 @@ function canAccessDelivery(rec, ctx) {
   if (rec.customerId && canSeeCustomer(get('customers', rec.customerId), ctx)) return true;
   return false;
 }
-function saveEntity(ctx, col, id) {
+function saveEntity(ctx, col, id, noTx = false) {
   const E = ENTITY[col] || fail('接口不存在', 404), v = clean(col, ctx.body);
   if (col === 'products') {
     if (!seesCost(ctx.perms)) delete v.cost;
     if (!seesSalePrice(ctx.perms)) delete v.price;
   }
-  return tx(() => {
+  const run = () => {
     const rec = id ? (get(col, id) || fail(E.name + '不存在', 404)) : null;
     if (col === 'customers') {
       if (rec && !canSeeCustomer(rec, ctx)) fail('只能查看和修改自己负责的客户', 403);
@@ -1109,7 +1120,8 @@ function saveEntity(ctx, col, id) {
     if (init > 0) moveStock(ctx, r, init, '期初库存', '', '新建商品', { price: r.cost || 0, wh: pickWh(ctx.body.wh), batch: { no: '期初' } });
     audit(ctx, (rec ? '修改' : '新增') + E.name, r.name);
     return col === 'products' ? maskProduct(ctx, r) : r;
-  });
+  };
+  return noTx ? run() : tx(run);
 }
 function deleteEntity(ctx, col, id) {
   const E = ENTITY[col] || fail('接口不存在', 404);
@@ -2284,6 +2296,7 @@ function lackOf(items, wh) {
 const lackText = (lack, wh) => `${whName(wh)}库存不足：` + lack.map(x => x.p ? `${x.p.name}（需 ${x.q}，现有 ${whQty(x.p, wh)}）` : '商品已删除').join('、');
 // 单据入账：逐行改库存，出库行回填成本单价，批次写回明细
 function postStockDoc(ctx, o) {
+  if (o.srcOrderKind === 'sales') ctx = { ...ctx, reservationOwner: { type: 'sale', id: o.srcOrderId } };
   if (o.dir === 'in' && o.bom) bomConsume(ctx, o);
   o.items.forEach(i => {
     const m = moveStock(ctx, get('products', i.productId), o.dir === 'in' ? i.qty : -i.qty, o.type, o.no, i.note || o.party, { price: o.dir === 'in' ? i.price : undefined, date: o.date, wh: o.wh, batch: i.batch, serials: i.serials, preferBatch: i.preferBatch, centCost: !!o.productionOrderId });
@@ -2574,6 +2587,7 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
   if (srcOrder) {
     if (srcKind === 'sales' && (dir !== 'out' || b.type !== '销售出库' || srcOrder.status !== '待发货')) fail('只有待发货的销售订单可以生成销售出库单');
     if (srcKind === 'purchase' && (dir !== 'in' || b.type !== '采购入库' || srcOrder.status !== '已审核')) fail('只有已审核的采购订单可以生成采购入库单');
+    if (srcKind === 'sales') openApi?.guardFulfillment(srcOrder, wh, !!b.allowOver);
     validateSourceItems(srcOrder, srcKind, items.map(i => ({ productId: i.productId, qty: i.qty })), !!b.allowOver, excludeDocId);
     if (!party) party = (get(srcKind === 'sales' ? 'customers' : 'suppliers', srcOrder[srcKind === 'sales' ? 'customerId' : 'supplierId']) || {}).name || '';
   }
@@ -3715,7 +3729,7 @@ function ecShops(ctx) {
 function ecSaveShop(ctx) {
   const b = ctx.body, old = b.id ? ecShop(ctx, b.id, false) : null;
   const platform = ecText(b.platform ?? old?.platform ?? 'taobao', '平台', 20, true);
-  if (platform !== 'taobao') fail('文件导入 MVP 仅支持淘宝');
+  if (!['taobao', 'crmeb'].includes(platform)) fail('当前仅支持淘宝和 CRMEB');
   const externalId = ecText(b.externalShopId ?? old?.external_shop_id, '外部店铺 ID', 128, true);
   if (old && (old.platform !== platform || old.external_shop_id !== externalId)) fail('店铺外部身份不能修改');
   const name = ecText(b.name ?? old?.name, '店铺名称', 100, true);
@@ -3893,6 +3907,7 @@ function ecBuildPreview(ctx, shop, rows) {
 }
 function ecPreview(ctx) {
   const shop = ecShop(ctx, ctx.body.shopId), rows = ctx.body.rows;
+  if (shop.platform !== 'taobao') fail('文件导入仅支持淘宝；CRMEB 请使用开放 API');
   const preview = ecBuildPreview(ctx, shop, rows), id = uid(), now = new Date().toISOString();
   db.prepare(`INSERT INTO ec_import_batches (id,shop_id,creator_id,file_name,file_hash,template_version,status,source_rows,preview,created_at)
     VALUES (?,?,?,?,?,?,?,?,?,?)`).run(id, shop.id, ctx.user.id, ecText(ctx.body.fileName, '文件名', 200), ecHash(rows), 'taobao-v1', 'preview', JSON.stringify(rows), JSON.stringify(preview), now);
@@ -4878,6 +4893,7 @@ function backup() {
   data.images = db.prepare('SELECT id, mime, data FROM images').all().map(r => ({ id: r.id, mime: r.mime, data: Buffer.from(r.data).toString('base64') }));
   data.costLayers = db.prepare('SELECT id, product_id, wh, date, qty, unit, ref, created_at FROM cost_layers').all();
   data.ecommerce = ecommerceBackup();
+  data.openApi = openApi?.backup();
   const roles = db.prepare('SELECT id, name, perms, created_at FROM roles').all();
   return { app: 'XERP', version: VERSION, exportedAt: new Date().toISOString(), settings: getMeta('settings', {}), counters: getMeta('counters', {}), roles, data };
 }
@@ -4941,7 +4957,7 @@ const CLOUD_API = (process.env.XERP_CLOUD_URL || 'https://www.zhaoyoucai.xyz/xer
 const TUNNEL_DOMAIN = process.env.XERP_TUNNEL_DOMAIN || 'xerp.zhaoyoucai.xyz';
 const TUNNEL_WS_URL = (process.env.XERP_TUNNEL_URL || 'wss://tunnel.zhaoyoucai.xyz/tunnel').replace(/\/+$/, '');
 const CLOUD_MAGIC = Buffer.from('XERPCLOUD1');
-const CLOUD_TABLES = ['docs', 'meta', 'users', 'roles', 'images', 'cost_layers', 'audit'];
+const CLOUD_TABLES = ['docs', 'meta', 'users', 'roles', 'images', 'cost_layers', 'audit', ...Object.keys(EC_TABLES)];
 const cloudState = () => ({
   activated: !!(config.cloud.token && config.cloud.account),
   account: config.cloud.account || null,
@@ -5044,8 +5060,8 @@ async function cloudRestore(id, pass, ctx) {
     db.prepare('ATTACH DATABASE ? AS cloudrestore').run(tmp);
     try {
       db.exec('BEGIN IMMEDIATE');
-      for (const t of CLOUD_TABLES) {
-        if (!has(t)) continue;
+      for (const t of [...CLOUD_TABLES, ...(openApi?.tables || [])]) {
+        if (!has(t)) { if (Object.keys(EC_TABLES).includes(t) || openApi?.tables.includes(t)) db.exec(`DELETE FROM main.${t}`); continue; }
         const mainCols = db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name);
         const srcCols = src.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name);
         const cols = mainCols.filter(c => srcCols.includes(c));
@@ -5059,6 +5075,7 @@ async function cloudRestore(id, pass, ctx) {
       for (const l of list('shipLabels')) {
         if (l && typeof l.html === 'string') put('shipLabels', { ...l, html: sanitizeLabelHtml(l.html) });
       }
+      if (openApi) openApi.restore(openApi.backup());
       db.exec('DELETE FROM sessions');
       db.exec('COMMIT');
     } catch (e) {
@@ -7214,15 +7231,24 @@ async function notifyTick() {
   } catch (e) { log('消息推送失败：' + e.message); } finally { notifyBusy = false; }
 }
 
+// Explicit dependency boundary: API credentials never become human session tokens.
+openApi = require('./open-api').createOpenApi({ db, route, tx, get, list, put, del, getMeta, setMeta,
+  effectivePerms, audit, log, dataDir: DATA_DIR, whQty, saveEntity, saveOrder, orderTotal,
+  ecCheckout, ecReceiver, orderRemainingByProduct, round4, today, uid, unitQty });
+const openApiTimer = setInterval(() => { try { openApi.tick(); } catch (e) { log('开放 API 后台任务失败'); } }, 1000);
+openApiTimer.unref();
+
 /* ================= HTTP 服务 ================= */
 // 在线演示（XERP_DEMO=1）：公开给所有人试用。屏蔽改密码 / 账号 / 角色、推送、快递鸟、导入备份 / 清空、问题反馈、上传商品图片
 // ——这些会把别人锁在门外、往外发请求或打扰作者。数据重置靠部署侧（每小时重启并清空数据目录）。
 const DEMO_BLOCK = [/^POST \/api\/password$/, /^(POST|PUT|DELETE) \/api\/(users|roles)(\/|$)/, /^(PUT|POST) \/api\/settings\/(notify|kdn)(\/|$)/,
+  /^(POST|PUT|DELETE) \/api\/integrations(\/|$)/,
   /^POST \/api\/ship\/(eorder|track-all)$/, /^POST \/api\/shipments\/[^/]+\/(track|cancel-eorder)$/, /^POST \/api\/(restore|clear)$/, /^POST \/api\/feedback$/,
   /^(PUT|DELETE) \/api\/products\/[^/]+\/image$/, /^POST \/api\/expenses\/[^/]+\/images$/, /^\/api\/cloud\//];  // 商品图片：公开演示里不让传图，免得有人传不合适的图片给别的访客看
 // 在线演示跑在本机 Caddy 后面：只有来自本机的连接才信任 X-Forwarded-For，否则所有访客都是 127.0.0.1，一人输错密码会锁住所有人
 function clientIp(req) {
   const peer = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  if (process.env.XERP_PORTAL_CHILD === '1' && (peer === '127.0.0.1' || peer === '::1') && req.headers['x-xerp-client-ip']) return String(req.headers['x-xerp-client-ip']).slice(0,80);
   const fwd = DEMO && (peer === '127.0.0.1' || peer === '::1') && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
   return fwd || peer;
 }
@@ -7263,6 +7289,7 @@ const server = http.createServer(async (req, res) => {
   let url;
   try { url = new URL(req.url, 'http://localhost'); }
   catch (e) { res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Bad Request'); }
+  if (url.pathname.startsWith('/api/open/')) return openApi.handle(req, res, url, clientIp(req));
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
