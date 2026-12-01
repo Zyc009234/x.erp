@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "latest": "2.18.2",
-  "publishedAt": "2026-12-01T19:51:13+00:00",
+  "publishedAt": "2026-12-01T05:58:40Z",
   "notes": [
     "新增自定义商品字段、单据及行级退货原因、整数分行含税价与税额分摊。",
     "新增采购申请及审批转采购、销售订单保存并发货、订单一键生成可追溯的销售合同草稿。",
@@ -23,14 +23,18 @@
       "version": "2.18.2",
       "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.18.2/xerp-2.18.2-windows-x64-setup.exe",
       "file": "xerp-2.18.2-windows-x64-setup.exe",
-      "kind": "exe"
+      "kind": "exe",
+      "sha256": "40d2033aaa7daf2fbaf7538c5644d1250fb5abae86b4e145b57cfdcfedb9b4a4",
+      "size": 24073216
     },
     "android": {
       "version": "2.18.2",
       "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.18.2/xerp-2.18.2-android.apk",
       "file": "xerp-2.18.2-android.apk",
       "kind": "apk",
-      "versionCode": 21802
+      "versionCode": 21802,
+      "sha256": "262213fbbc7cedc3bde87b37378d6f7fcbb50b8d3a803583816a3dc568a5ad1f",
+      "size": 279329
     },
     "docker": {
       "version": "2.18.2",
