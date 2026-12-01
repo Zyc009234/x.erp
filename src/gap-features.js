@@ -218,5 +218,14 @@ exports.createGapFeatures = function (d) {
     if(!items.length)fail('缺料已有申请，请查看未完成申请');
     return saveRequest({...ctx,body:{...ctx.body,projectId:ctx.params.id,purpose:'项目缺料申请',items}},null,true);
   }),{perm:'project.edit'});
+  route('POST','/api/orders/sales/save-and-ship',ctx=>request(ctx,'sales-save-and-ship',()=>{
+    if(!ctx.perms.has('inv.out'))fail('保存并发货需要出库权限',403);
+    const b=ctx.body, id=str(b.id,80), old=id?get('sales',id)||fail('销售订单不存在',404):null;
+    if(old && b.version!==old.version)fail('订单已变化，请刷新',409);
+    if(old && old.status!=='待发货')fail('只有待发货订单可保存并发货',409);
+    const saved=d.saveOrder(ctx,'sales',id||null,true), full=get('sales',saved.id);
+    const ship=d.orderAction({...ctx,body:{...(b.fulfillment||{}),shipKey:b.idempotencyKey}},'sales',full.id,'ship',true);
+    audit(ctx,'保存并发货',full.no);return ship;
+  }),{perm:'sales'});
   return { cleanCustom, maskCustom, fields, hash, reasons, returnReasons, priceOrder:(...a)=>{try{return priceOrder(...a);}catch(e){if(e.status)throw e;fail(e.message);}}, taxPortion, money, request, checkVersion, saveRequest };
 };

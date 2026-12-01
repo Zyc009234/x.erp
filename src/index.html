@@ -6033,7 +6033,7 @@ function orderModal(kind, id, srcId0) {
   ${C.src ? '' : `<div class="o-disc"><span>明细合计 <b id="oSub">¥0.00</b></span><label>优惠 / 抹零 <input type="number" id="oDisc" min="0" step="0.01" value="${o && o.discount ? o.discount : ''}" placeholder="0"></label><button class="btn sm" id="oRound" title="先抹掉角分；没有角分就抹掉 10 元以下的零头">抹零</button></div>`}
   ${kind === 'sales' ? `<label class="field" style="margin-top:12px"><span>买家支付运费</span><input id="oShippingFee" type="number" min="0" step="0.01" value="${o?.shippingFee || 0}"></label>${o?.receiver ? `<div class="form-grid"><label class="field"><span>收货人</span><input id="oReceiverName" maxlength="100" value="${esc(o.receiver.name)}"></label><label class="field"><span>收货电话</span><input id="oReceiverPhone" maxlength="40" value="${esc(o.receiver.phone)}"></label></div>` : ''}` : ''}
   <div class="o-total">合计数量<b id="oQty">0</b>&nbsp;&nbsp;${C.src ? '合计金额' : '应' + C.payWord}<b id="oTotal">¥0.00</b></div></div>
-  <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="oSave">保存${C.src ? '' : '订单'}</button></div>`, 'lg');
+  <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="oSave">保存${C.src ? '' : '订单'}</button>${kind==='sales'&&can('inv.out')&&(!o||o.status==='待发货')?`<button class="btn primary" id="oSaveShip">${docApproveOn('out')?'保存并提交出库审核':'保存并发货'}</button>`:''}</div>`, 'lg');
   const tb = $('#oItems');
   const sub = it => {const r=it.taxRate===''||it.taxRate==null?0:+it.taxRate; const gross=$('#oTaxMode')?.value==='exclusive' ? (+it.price||0)*(1+(['zero','exempt'].includes(it.taxCategory)?0:r)/100) : (+it.price||0);return (+it.qty||0)*gross-(+it.lineDiscount||0);};
   const disc = () => $('#oDisc') ? +$('#oDisc').value || 0 : 0;
@@ -6205,7 +6205,9 @@ function orderModal(kind, id, srcId0) {
     loadPeople().then(renderPoFlow);
     renderPoFlow();
   }
-  $('#oSave').onclick = () => {
+  let saveShip=false,shipRequest=null;
+  if($('#oSaveShip'))$('#oSaveShip').onclick=()=>{if(!$('#oShipFields')){const items=draft.items.filter(i=>i.productId);if(!items.length)return toast('请先填写商品','error');$('#oItems').closest('.table-wrap').insertAdjacentHTML('afterend','<div id="oShipFields"><h4>本次发货</h4><label class="field"><span>仓库</span><select id="oShipWh">'+whOpts(o?.wh||META.defaultWh)+'</select></label>'+items.map((i,k)=>{const p=prodOf(i.productId),old=o?.items.find(x=>x.lineId===i.lineId),left=old?lineLeftQty('sales',o,old)/rateOf(p,i.unit):+i.qty;return `<div class="form-grid"><label class="field"><span>${esc(p.name)} · 本次数量</span><input data-oship-qty="${k}" data-oship-product="${i.productId}" type="number" step="any" value="${Math.max(0,left)}"></label>${p.serial?`<label class="field"><span>序列号（每行一个）</span><textarea data-oship-sn="${k}"></textarea></label>`:''}</div>`;}).join('')+'</div>');$('#oSaveShip').textContent='确认保存并'+(docApproveOn('out')?'提交审核':'发货');return;}saveShip=true;$('#oSave').onclick();};
+  $('#oSave').onclick = () => { const shipping=saveShip;saveShip=false;
     const party = $('#oParty').value, date = $('#oDate').value, remark = $('#oRemark').value.trim();
     const items = draft.items.filter(i => i.productId);
     if (!party) {
@@ -6232,6 +6234,7 @@ function orderModal(kind, id, srcId0) {
     }
     if (freight() < 0 || !Number.isFinite(freight())) return toast('运费必须为非负金额', 'error');
     const body = {version:o?.version,taxMode:$('#oTaxMode').value,...(kind==='sales'?{shippingTaxRate:$('#oFreightRate').value}:{}),partyId:party, date, remark, handler:$('#oHandler').value.trim(), ...(kind === 'sales' ? {address:$('#oAddress') ? $('#oAddress').value.trim() : '', shippingFee:$('#oShippingFee').value, ...(o && o.receiver ? {receiver:{...o.receiver, name:$('#oReceiverName').value.trim(), phone:$('#oReceiverPhone').value.trim()}} : {})} : {}), ...(C.src ? {srcId:draft.srcId,reasonVersion:1,reasonId:$('#oReason').value,reasonNote:$('#oReasonNote').value} : {discount:disc()}), ...flowPayload, items:items.map(i => ({productId:i.productId, unit:i.unit, qty:+i.qty, price:+i.price || 0, lineDiscount:+i.lineDiscount || 0,lineId:i.lineId,srcLine:i.srcLine,taxRate:$('#oTaxMode').value==='legacy'?undefined:i.taxRate??'',taxCategory:i.taxCategory||'normal',deductible:!!i.deductible,reasonId:i.reasonId,reasonNote:i.reasonNote}))};
+    if(shipping){const shipItems=[...$$('[data-oship-qty]')].map(el=>{const k=+el.dataset.oshipQty,i=items[k];if(!i||i.productId!==el.dataset.oshipProduct)throw new Error('商品已变化，请重新打开本次发货');return {line:k,productId:i.productId,qty:+el.value,unit:i.unit,serials:snList($(`[data-oship-sn="${k}"]`)?.value||'')};}).filter(i=>i.qty>0);if(!shipItems.length)return toast('请填写本次发货数量','error');const payload={...body,id:o?.id,fulfillment:{wh:$('#oShipWh').value,items:shipItems}};const hash=JSON.stringify(payload);if(shipRequest?.hash!==hash)shipRequest={hash,key:crypto.randomUUID()};payload.idempotencyKey=shipRequest.key;$('#oSave').disabled=true;$('#oSaveShip').disabled=true;mutate('POST','/api/orders/sales/save-and-ship',payload,r=>r.lastStockDocStatus==='待审核'?'订单已保存，出库待审核':'订单已保存并发货').finally(()=>{if($('#oSave'))$('#oSave').disabled=false;if($('#oSaveShip'))$('#oSaveShip').disabled=false;});return;}
     const b = $('#oSave'); b.disabled = true;
     mutate(o ? 'PUT' : 'POST', '/api/orders/' + kind + (o ? '/' + o.id : ''), body, r => (o ? '已更新：' : '已创建：') + r.no)
       .finally(() => { b.disabled = false; });
