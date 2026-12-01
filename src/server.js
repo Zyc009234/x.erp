@@ -1314,7 +1314,7 @@ function createOrderFulfillment(ctx, kind, o, b) {
     const hasAdj = line && (line.lineDiscount || o.discount);
     const baseOrderPrice = hasAdj ? orderLineEffectiveBasePrice(o, line) : (line ? (+line.price || 0) : kind === 'sales' ? (p.price || 0) : (p.cost || 0));
     const unitPrice = round6((!hasAdj && line && unit === line.unit && line.uprice != null ? +line.uprice : baseOrderPrice * (l.rate || 1)));
-    return { productId:p.id, unit, qty:l.uqty || l.qty, ...(l.rate ? { rate:l.rate, uqty:l.uqty } : {}),
+    return { productId:p.id, sourceLine:Number.isInteger(x.line)?x.line:undefined, unit, qty:l.uqty || l.qty, ...(l.rate ? { rate:l.rate, uqty:l.uqty } : {}),
       ...(kind === 'sales' ? { sale:unitPrice } : { price:unitPrice }), note:'',
       ...(x.batchNo ? { batchNo:str(x.batchNo, 40), prodDate:isDate(x.prodDate) ? x.prodDate : '', expDate:isDate(x.expDate) ? x.expDate : '' } : {}),
       ...(Array.isArray(x.serials) && x.serials.length ? { serials:x.serials } : {}) };
@@ -2264,7 +2264,8 @@ function productionAction(ctx, id, action) {
       if (date < o.issueDate) fail('完工日期不能早于领料日期');
       const p = get('products', o.productId) || fail('成品已删除');
       if (p.serial) fail('成品已启用序列号，不能自动入库');
-      const laborCents = productionMoney(ctx.body.laborCents ?? 0, '人工费'), overheadCents = productionMoney(ctx.body.overheadCents ?? 0, '制造费用');
+      const gathered=pmProductionAmounts(ctx,o);
+      const laborCents = productionMoney(gathered?.laborCents ?? ctx.body.laborCents ?? 0, '人工费'), overheadCents = productionMoney(gathered?.overheadCents ?? ctx.body.overheadCents ?? 0, '制造费用');
       if ((laborCents || overheadCents) && !seesCost(ctx.perms)) fail('录入生产费用需要查看成本权限', 403);
       const totalCents = productionSum(o.costs.materialCents, o.costs.externalCents, laborCents, overheadCents);
       // At most two whole-unit lines, each priced in exact cents. Never lose a cent
@@ -5107,15 +5108,87 @@ function pmProductionFields(ctx,b,p) {
 }
 function pmCheckVersions(ctx,projectId,ids) { if(!Array.isArray(ids)||ids.length>100)fail('图纸引用不正确');return ids.map(id=>{const v=pmGet('document_versions',id);if(!v||v.projectId!==projectId||v.status!=='已发布')fail('只能引用本项目已发布图纸');return id;}); }
 function pmBeforeWrite(col,o,old) {
+  pmCostSourceGuard(col,o,old);
   if(!['productionOrders','stockDocs','sales','purchases','salesReturns','purchaseReturns'].includes(col))return;
+  const ctx0=pmContexts.getStore();
+  if(!o.projectId&&ctx0?.body?.projectId&&['sales','purchases','stockDocs'].includes(col))o.projectId=ctx0.body.projectId;
+  if(!o.projectId&&o.srcOrderId){const type={sales:'sales',purchase:'purchases',salesReturn:'salesReturns',purchaseReturn:'purchaseReturns'}[o.srcOrderKind];const source=type&&get(type,o.srcOrderId);if(source?.projectId)o.projectId=source.projectId;}
+  if(!o.projectId&&o.srcId){const source=get(col==='salesReturns'?'sales':'purchases',o.srcId);if(source?.projectId)o.projectId=source.projectId;}
   if(!o.projectId&&o.project){const p=list('projects').find(p=>p.name===o.project&&p.pmVersion);if(p)o.projectId=p.id;}
   const p=get('projects',o.projectId);if(!p?.pmVersion)return;
   const ctx=pmContexts.getStore();if(ctx) {pmProject(ctx,p.id);if(['已完结','已取消','历史结束'].includes(p.status))fail('项目已关闭',409);}
   if(old?.projectId&&old.projectId!==o.projectId)fail('已关联业务不能直接转移项目',409);
   if(o.customerId&&p.customerId&&o.customerId!==p.customerId)fail('项目客户不一致');
   o.project=p.name;
+  if(col==='stockDocs'&&ctx0?.body?.items) for(let i=0;i<o.items.length;i++) if(Number.isInteger(ctx0.body.items[i]?.sourceLine))o.items[i].sourceLine=ctx0.body.items[i].sourceLine;
 }
-function pmAfterWrite(col,o,old) { /* cost and reservation hooks are installed in later phases */ }
+function pmAfterWrite(col,o,old) { pmCostDocument(col,o,old); }
+
+
+/* ---------- 项目预算、报工、来源分摊和不可变成本事件 ---------- */
+function pmBudget(ctx){pmPerm(ctx,'costedit');if(!pmCost(ctx))fail('需要成本权限',403);const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;return pmRequest(ctx,p.id,'budget',()=>{const budget={};for(const k of ['material','labor','external','overhead','expense'])budget[k]=pmCents(b[k]??0,k);return pmPut('baselines',{id:uid(),projectId:p.id,type:'budget',budget,revenueCents:pmCents(b.revenueCents??0),remainingCents:pmCents(b.remainingCents??0),reason:str(b.reason,1000),status:'待审批',creatorId:ctx.user.id,at:new Date().toISOString()});});}
+function pmBudgetApprove(ctx){pmPerm(ctx,'costapprove');if(!pmCost(ctx))fail('需要成本权限',403);const p=pmProject(ctx,ctx.params.id,true);return pmRequest(ctx,p.id,'budget-approve',()=>{const b=pmGet('baselines',ctx.params.budgetId);if(!b||b.projectId!==p.id||b.type!=='budget'||b.status!=='待审批')fail('预算不存在或状态不正确');if(b.creatorId===ctx.user.id)fail('不能审批本人预算',403);b.status='已批准';b.approvedBy=ctx.user.id;b.approvedAt=new Date().toISOString();return pmPut('baselines',b);});}
+function pmFrozenOrder(id,pid){if(!id)return null;const o=get('productionOrders',id);if(!o||o.projectId!==pid)fail('生产订单不属于项目');if(o.status==='已完成')fail('生产成本已冻结，不能修改已完工订单',409);return o;}
+function pmWorklog(ctx){pmPerm(ctx,'work');const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;return pmRequest(ctx,p.id,'worklog',()=>{if(p.status!=='执行中')fail('项目未执行');const task=pmGet('tasks',b.taskId);if(!task||task.projectId!==p.id)fail('需要项目任务');const workerId=str(b.workerId,64)||ctx.user.id;if(workerId!==ctx.user.id&&!ctx.perms.has('project.task'))fail('无代报权限',403);if(![p.creatorId,p.managerId,...pmRows('members',p.id).map(m=>m.userId)].includes(workerId))fail('报工人不是项目成员');
+  const date=pmDate(b.date,false);if(date>today())fail('不能报未来工时');const minutes=pmInt(b.minutes,'分钟',1440);if(!minutes)fail('工时不能为空');if(pmRows('worklogs').filter(w=>w.workerId===workerId&&w.date===date&&!['已驳回','已冲回'].includes(w.status)).reduce((n,w)=>n+w.minutes,0)+minutes>1440)fail('当日工时超过24小时');
+  const productionOrderId=str(b.productionOrderId,64);pmFrozenOrder(productionOrderId,p.id);return pmPut('worklogs',{id:uid(),projectId:p.id,taskId:task.id,productionOrderId,workerId,date,minutes,note:str(b.note,1000),creatorId:ctx.user.id,status:'待审批'});});}
+function pmWorklogApprove(ctx){pmPerm(ctx,'costapprove');if(!pmCost(ctx))fail('需要成本权限',403);const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;return pmRequest(ctx,p.id,'worklog-approve',()=>{const w=pmGet('worklogs',ctx.params.worklogId);if(!w||w.projectId!==p.id||w.status!=='待审批')fail('工时不存在或已处理');if(w.creatorId===ctx.user.id||w.workerId===ctx.user.id)fail('不能审批本人或本人代报工时',403);pmFrozenOrder(w.productionOrderId,p.id);
+  const rate=pmCents(b.hourlyRateCents,'小时费率');const value=(BigInt(rate)*BigInt(w.minutes)+30n)/60n;if(value>BigInt(Number.MAX_SAFE_INTEGER))fail('工时金额超限');w.rateCents=rate;w.amountCents=Number(value);w.status='已批准';w.approvedBy=ctx.user.id;w.approvedAt=new Date().toISOString();pmPut('worklogs',w);pmSyncWork(w);return w;});}
+function pmSplit(total,weights){const sum=weights.reduce((a,b)=>a+BigInt(b),0n);if(!sum)fail('分摊基数不能为空');const values=weights.map(w=>Number(BigInt(total)*BigInt(w)/sum));let rest=total-pmSum(values);const rank=weights.map((w,i)=>({i,r:BigInt(total)*BigInt(w)%sum})).sort((a,b)=>a.r===b.r?a.i-b.i:a.r>b.r?-1:1);for(let i=0;i<rest;i++)values[rank[i].i]++;return values;}
+function pmAllocation(ctx){pmPerm(ctx,'costedit');if(!pmCost(ctx))fail('需要成本权限',403);const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;return pmRequest(ctx,p.id,'allocation',()=>{
+  const source=pmSource(ctx,'expenses',b.sourceId);if(!['已批准','部分付款','已付款'].includes(source.status))fail('只能分摊已批准报销');const line=pmInt(b.sourceLine,'来源行',10000);if(!source.lines?.[line])fail('报销明细不存在');
+  const category=b.category;if(!['external','overhead','expense'].includes(category))fail('费用分类不正确');const sourceCents=productionCents([[source.lines[line].amount]]),amountCents=pmCents(b.amountCents);if(!amountCents)fail('分配金额不能为空');
+  const used=pmSum(pmRows('allocations').filter(a=>a.sourceType==='expenses'&&a.sourceId===source.id&&a.sourceLine===line&&!['已驳回','已冲回'].includes(a.status)).map(a=>a.amountCents));if(used+amountCents>sourceCents)fail('累计分配超过来源金额',409);
+  const productionOrderId=str(b.productionOrderId,64);const mo=pmFrozenOrder(productionOrderId,p.id);if(mo&&category==='expense')fail('项目直接费用不能资本化到生产订单');if(mo&&category==='external'&&mo.bomSnapshot.some(l=>!l.productId))fail('BOM已有档案外费用，请先明确费用来源，不能叠加外协费');
+  return pmPut('allocations',{id:uid(),projectId:p.id,sourceType:'expenses',sourceId:source.id,sourceNo:source.no,sourceLine:line,sourceCents,amountCents,category,productionOrderId,basis:str(b.basis,300),status:'待审批',creatorId:ctx.user.id});});}
+function pmAllocationApprove(ctx){pmPerm(ctx,'costapprove');if(!pmCost(ctx))fail('需要成本权限',403);const p=pmProject(ctx,ctx.params.id,true);return pmRequest(ctx,p.id,'allocation-approve',()=>{const a=pmGet('allocations',ctx.params.allocationId);if(!a||a.projectId!==p.id||a.status!=='待审批')fail('费用分配不存在或已处理');if(a.creatorId===ctx.user.id)fail('不能审批本人费用分配',403);pmSource(ctx,'expenses',a.sourceId);pmFrozenOrder(a.productionOrderId,p.id);a.status='已批准';a.approvedBy=ctx.user.id;pmPut('allocations',a);pmSyncAllocation(a);return a;});}
+function pmReverseCost(ctx){pmPerm(ctx,'costapprove');if(!pmCost(ctx))fail('需要成本权限',403);const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;return pmRequest(ctx,p.id,'cost-reverse',()=>{if(!str(b.reason,1000))fail('冲回原因必填');const kind=b.type==='worklog'?'worklogs':b.type==='allocation'?'allocations':fail('来源类型不正确'),o=pmGet(kind,b.id);if(!o||o.projectId!==p.id||o.status!=='已批准')fail('来源已处理');pmFrozenOrder(o.productionOrderId,p.id);o.status='已冲回';o.reverseReason=str(b.reason,1000);o.reversedBy=ctx.user.id;pmPut(kind,o);if(kind==='worklogs')pmSyncWork(o);else pmSyncAllocation(o);return o;});}
+function pmProductionAmounts(ctx,o){
+  if(!get('projects',o.projectId)?.pmVersion)return null;
+  const allWork=pmRows('worklogs',o.projectId).filter(w=>w.productionOrderId===o.id),allCosts=pmRows('allocations',o.projectId).filter(w=>w.productionOrderId===o.id);
+  if([...allWork,...allCosts].some(w=>w.status==='待审批'))fail('生产订单存在待批准工时或费用',409);
+  if(!allWork.length&&!allCosts.length)return null;
+  if((ctx.body.laborCents??0)||(ctx.body.overheadCents??0))fail('已启用明细归集，不能再手工汇总人工或制造费',409);
+  const approved=allCosts.filter(a=>a.status==='已批准');return {laborCents:pmSum(allWork.filter(w=>w.status==='已批准').map(w=>w.amountCents)),overheadCents:pmSum(approved.map(a=>a.amountCents))};
+}
+function pmSync(sourceKey,projectId,desired,source,date){
+  if(!get('projects',projectId)?.pmVersion)return;
+  const snapshots=pmRows('cost_events',projectId).filter(e=>e.sourceKey===sourceKey).sort((a,b)=>b.revision-a.revision),old=snapshots[0],before=old?.snapshot||{};
+  const clean=Object.fromEntries(Object.entries(desired).filter(([,n])=>n!==0).sort(([a],[b])=>a.localeCompare(b)));if(JSON.stringify(clean)===JSON.stringify(before))return;
+  const e={id:uid(),projectId,sourceKey,eventKey:sourceKey+':'+projectId+':'+((old?.revision||0)+1),revision:(old?.revision||0)+1,previousEventId:old?.id||'',snapshot:clean,source,date:date||today(),at:new Date().toISOString()};
+  pmPut('cost_events',e);for(const bucket of new Set([...Object.keys(before),...Object.keys(clean)])){const amountCents=pmSum([clean[bucket]||0,-(before[bucket]||0)]);if(amountCents)pmPut('cost_entries',{id:uid(),projectId,eventId:e.id,bucket,amountCents,date:e.date,source,sourceKey});}
+}
+function pmSyncWork(w){const mo=w.productionOrderId&&get('productionOrders',w.productionOrderId),active=w.status==='已批准';const desired=active?(mo?(mo.status==='已完成'?{}:{wipLabor:w.amountCents}):{directLabor:w.amountCents}):{};pmSync('worklog:'+w.id,w.projectId,desired,{type:'worklogs',id:w.id,productionOrderId:w.productionOrderId},w.date);}
+function pmSyncAllocation(a){const source=get('expenses',a.sourceId),active=a.status==='已批准'&&source&&['已批准','部分付款','已付款'].includes(source.status),mo=a.productionOrderId&&get('productionOrders',a.productionOrderId);const desired=active?(mo?(mo.status==='已完成'?{}:{wipOverhead:a.amountCents}):{['direct_'+a.category]:a.amountCents}):{};pmSync('allocation:'+a.id,a.projectId,desired,{type:'allocations',id:a.id,documentType:'expenses',documentId:a.sourceId,line:a.sourceLine},source?.date);}
+function pmSalesSync(o){
+  const pid=o.projectId;if(!pid)return;const docs=linkedOrderDocs(o,'sales',false),items=docs.flatMap(d=>d.items||[]),qty={};for(const i of items)qty[i.productId]=(qty[i.productId]||0)+i.qty;
+  let revenue=0;for(const line of o.items||[]){const q=Math.min(line.qty,qty[line.productId]||0);qty[line.productId]=(qty[line.productId]||0)-q;revenue=pmSum([revenue,productionCents([[q,orderLineEffectiveBasePrice(o,line)]])]);}
+  const gross=productionCents([[Math.max(0,itemsTotal(o)-(o.discount||0))]]);if(gross)revenue=pmSum([revenue,Number((BigInt(productionCents([[o.shippingFee||0]]))*BigInt(revenue)+BigInt(gross)/2n)/BigInt(gross))]);
+  const cogs=pmSum(items.map(i=>i.costCents??productionCents([[i.qty,i.price||0]])));
+  pmSync('sales:'+o.id,pid,o.status==='已作废'?{}:{revenue,cogs},{type:'sales',id:o.id,no:o.no},o.date);
+}
+function pmCostSourceGuard(col,o,old){
+  if(col==='expenses'&&old){const refs=pmRows('allocations').filter(a=>a.sourceId===o.id&&a.status==='已批准');if(refs.some(a=>a.productionOrderId&&get('productionOrders',a.productionOrderId)?.status==='已完成')&&(!['已批准','部分付款','已付款'].includes(o.status)||JSON.stringify(o.lines)!==JSON.stringify(old.lines)))fail('费用已计入完工成本，不能修改或作废来源',409);}
+}
+function pmCostDocument(col,o,old){
+  if(col==='productionOrders'&&o.projectId){const c=o.costs||{},active=o.status!=='已取消',completed=o.status==='已完成';pmSync('production:'+o.id,o.projectId,active?{material:c.materialCents||0,external:c.externalCents||0,labor:c.laborCents||0,overhead:c.overheadCents||0,wip:completed?0:c.wipCents||0,manufactured:completed?c.totalCents||0:0}:{},{type:col,id:o.id,no:o.no},o.completedDate||o.issueDate||o.date);for(const w of pmRows('worklogs',o.projectId).filter(w=>w.productionOrderId===o.id))pmSyncWork(w);for(const a of pmRows('allocations',o.projectId).filter(a=>a.productionOrderId===o.id))pmSyncAllocation(a);}
+  if(col==='stockDocs'&&o.srcOrderKind==='sales'){const sale=get('sales',o.srcOrderId);if(sale)pmSalesSync(sale);}
+  if(col==='sales')pmSalesSync(o);
+  if(col==='stockDocs'&&o.srcOrderKind==='salesReturn'){const ret=get('salesReturns',o.srcOrderId);const pid=o.projectId||ret?.projectId;if(pid&&ret)pmSync('salesReturn:'+o.id,pid,o.status==='正常'?{revenue:-productionCents([[orderTotal(ret)]]),cogs:-pmSum(o.items.map(i=>i.costCents??productionCents([[i.qty,i.price||0]])))}:{},{type:'salesReturns',id:ret.id,no:ret.no,stockDocId:o.id},o.date);}
+  if(col==='stockDocs'&&o.projectId&&!o.productionOrderId&&!o.srcOrderId&&o.dir==='out')pmSync('directMaterial:'+o.id,o.projectId,o.status==='正常'?{direct_material:pmSum(o.items.map(i=>i.costCents??productionCents([[i.qty,i.price||0]])))}:{},{type:col,id:o.id,no:o.no},o.date);
+  if(col==='purchases'&&o.projectId){const amount=o.status==='已作废'?0:pmSum((o.items||[]).map(i=>productionCents([[Math.max(0,i.qty-(i.fulfilledQty||0)),orderLineEffectiveBasePrice(o,i)]])));pmSync('purchase:'+o.id,o.projectId,{committed:amount},{type:col,id:o.id,no:o.no},o.date);}
+  if(col==='expenses')for(const a of pmRows('allocations').filter(a=>a.sourceId===o.id))pmSyncAllocation(a);
+}
+function pmReport(ctx){const p=pmProject(ctx,ctx.params.id),result={projectId:p.id,progress:pmProgress(p),openItems:pmOpenItems(p)};if(!pmCost(ctx))return result;
+  const from=ctx.query.get('from')?pmDate(ctx.query.get('from'),false):'',to=ctx.query.get('to')?pmDate(ctx.query.get('to'),false):'';if(from&&to&&to<from)fail('报表日期不正确');
+  const entries=pmRows('cost_entries',p.id),period=entries.filter(e=>(!from||e.date>=from)&&(!to||e.date<=to)),totals={};for(const e of period)totals[e.bucket]=pmSum([totals[e.bucket]||0,e.amountCents]);
+  const direct=pmSum(['directLabor','direct_external','direct_overhead','direct_expense','direct_material'].map(k=>totals[k]||0)),incurred=pmSum(['material','external','labor','overhead','wipLabor','wipOverhead'].map(k=>totals[k]||0).concat(direct));
+  const balance={};for(const e of entries.filter(e=>!to||e.date<=to))balance[e.bucket]=pmSum([balance[e.bucket]||0,e.amountCents]);
+  const budgets=pmRows('baselines',p.id).filter(b=>b.type==='budget'&&b.status==='已批准').sort((a,b)=>(b.approvedAt||'').localeCompare(a.approvedAt||'')),budget=budgets[0];
+  const revenue=totals.revenue||0,cogs=totals.cogs||0;return {...result,from,to,totals,entries:period,actualIncurredCents:incurred,revenueCents:revenue,cogsCents:cogs,directExpenseCents:direct,profitCents:pmSum([revenue,-cogs,-direct]),wipCents:pmSum([balance.wip||0,balance.wipLabor||0,balance.wipOverhead||0]),manufacturedCents:balance.manufactured||0,finishedBalanceCents:pmSum([balance.manufactured||0,-(balance.cogs||0)]),committedCents:balance.committed||0,budget:budget||null,forecastProfitCents:budget?pmSum([budget.revenueCents,-pmSum(['material','external','labor','overhead','wipLabor','wipOverhead','directLabor','direct_external','direct_overhead','direct_expense','direct_material'].map(k=>balance[k]||0)),-budget.remainingCents]):null};
+}
+function pmCostData(ctx){const p=pmProject(ctx,ctx.params.id);const can=pmCost(ctx);const strip=o=>{if(can)return o;const {rateCents,amountCents,sourceCents,...r}=o;return r;};return {worklogs:pmRows('worklogs',p.id).filter(w=>can||w.workerId===ctx.user.id).map(strip),allocations:can?pmRows('allocations',p.id):[],budgets:can?pmRows('baselines',p.id).filter(b=>b.type==='budget'):[]};}
+function pmExport(ctx){pmPerm(ctx,'export');if(!pmCost(ctx))fail('需要成本权限',403);const r=pmReport(ctx);const cell=v=>{let s=String(v??'');if(/^[\s\x00-\x1f]*[=+@-]/.test(s)&&!/^[-+]?\d+(\.\d+)?$/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};const rows=[['日期','来源类型','来源ID','来源单号','科目','金额(分)','事件ID'],...r.entries.map(e=>[e.date,e.source.type,e.source.id,e.source.no||'',e.bucket,e.amountCents,e.eventId])];return {[RAW]:{type:'text/csv; charset=utf-8',body:Buffer.from('\uFEFF'+rows.map(r=>r.map(cell).join(',')).join('\r\n')),headers:{'Cache-Control':'no-store','Content-Disposition':'attachment; filename="project-costs.csv"'}}};}
 
 const PM_FILE_DIR=path.join(DATA_DIR,'project-files');
 const PM_UPLOAD_DIR=path.join(DATA_DIR,'project-uploads');
@@ -5870,6 +5943,17 @@ route('DELETE', '/api/customers/:id/followups/:fid', ctx => tx(() => {
 }), { perm: 'parties' });
 
 
+
+route('POST','/api/projects/:id/budgets',pmBudget,{perm:'project.costedit'});
+route('POST','/api/projects/:id/budgets/:budgetId/approve',pmBudgetApprove,{perm:'project.costapprove'});
+route('POST','/api/projects/:id/worklogs',pmWorklog,{perm:'project.work'});
+route('POST','/api/projects/:id/worklogs/:worklogId/approve',pmWorklogApprove,{perm:'project.costapprove'});
+route('POST','/api/projects/:id/allocations',pmAllocation,{perm:'project.costedit'});
+route('POST','/api/projects/:id/allocations/:allocationId/approve',pmAllocationApprove,{perm:'project.costapprove'});
+route('POST','/api/projects/:id/cost-reversals',pmReverseCost,{perm:'project.costapprove'});
+route('GET','/api/projects/:id/costs',pmCostData,{perm:'project.view'});
+route('GET','/api/projects/:id/report',pmReport,{perm:'project.view'});
+route('GET','/api/projects/:id/report.csv',pmExport,{perm:'project.export'});
 route('POST','/api/projects/:id/uploads',pmUpload,{perm:'project.upload'});
 route('POST','/api/projects/:id/uploads/:uploadId/chunks',pmUploadChunk,{perm:'project.upload'});
 route('POST','/api/projects/:id/uploads/:uploadId/complete',pmUploadComplete,{perm:'project.upload'});
