@@ -47,6 +47,12 @@ jobs:
         shell: powershell
         run: .\windows\build-windows.ps1
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/xerp-*-windows-x64-setup.exe
+          if-no-files-found: error
+
       - name: 上传安装包到 GitHub Release
         if: env.TAG != ''
         shell: powershell
@@ -55,4 +61,4 @@ jobs:
         run: |
           $exe = Get-ChildItem dist\xerp-*-windows-x64-setup.exe | Select-Object -First 1
           if (-not $exe) { throw '未找到生成的 Windows 安装包' }
-          gh release upload "$env:TAG" $exe.FullName --clobber
+          node tools/upload-release.mjs "$env:TAG" $exe.FullName

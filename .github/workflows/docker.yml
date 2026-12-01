@@ -113,6 +113,4 @@ jobs:
           # arm64 包至少要有镜像清单和像样的大小
           test "$(stat -c %s "xerp-$VER-docker-arm64.tar.gz")" -gt 10000000
           tar -tzf "xerp-$VER-docker-arm64.tar.gz" | grep -q manifest.json
-          # Release 可能由本地脚本稍后才建好，等一会儿
-          for i in $(seq 30); do gh release view "$TAG" >/dev/null 2>&1 && break; sleep 20; done
-          gh release upload "$TAG" xerp-*-docker-*.tar.gz --clobber
+          node tools/upload-release.mjs "$TAG" xerp-*-docker-*.tar.gz

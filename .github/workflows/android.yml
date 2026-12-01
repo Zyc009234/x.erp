@@ -11,6 +11,10 @@ on:
       tag:
         description: '要发布附件的版本标签（如 v2.14.2，留空只做构建测试）'
         required: false
+      build_payrelay:
+        description: '单独更新 payrelay 时才勾选；普通 ERP 发版复用已发布原包'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -61,8 +65,15 @@ jobs:
         run: .\android\build-android.ps1
 
       - name: 打包并签名收款助手 APK
+        if: inputs.build_payrelay == true
         shell: powershell
         run: .\payrelay\build-payrelay.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apks
+          path: dist/*.apk
+          if-no-files-found: error
 
       - name: 上传安装包到 GitHub Release
         if: env.TAG != ''
@@ -72,9 +83,11 @@ jobs:
         run: |
           $apk = Get-ChildItem dist\xerp-*-android.apk | Select-Object -First 1
           if (-not $apk) { throw 'Android APK not found' }
-          gh release upload "$env:TAG" $apk.FullName --clobber
+          node tools/upload-release.mjs "$env:TAG" $apk.FullName
           if ($LASTEXITCODE -ne 0) { throw 'Android APK upload failed' }
-          $relay = Get-ChildItem dist\xerp-payrelay-*.apk | Select-Object -First 1
-          if (-not $relay) { throw 'Payrelay APK not found' }
-          gh release upload "$env:TAG" $relay.FullName --clobber
-          if ($LASTEXITCODE -ne 0) { throw 'Payrelay APK upload failed' }
+          if ('${{ inputs.build_payrelay }}' -eq 'true') {
+            $relay = Get-ChildItem dist\xerp-payrelay-*.apk | Select-Object -First 1
+            if (-not $relay) { throw 'Payrelay APK not found' }
+            node tools/upload-release.mjs "$env:TAG" $relay.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'Payrelay APK upload failed' }
+          }
