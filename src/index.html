@@ -3628,6 +3628,38 @@ function snEdit(id) {
   });
 }
 
+
+/* ================= 项目管理：列表、任务、单据、基线 ================= */
+let pmPageEpoch=0, pmSelected='', pmPageData=null;
+const pmKey=()=>crypto.randomUUID();
+async function pmWrite(path,body={}) { const key=pmKey();return api('POST',path,{...body,idempotencyKey:key}); }
+async function pageProjectManagement() {
+  const epoch=++pmPageEpoch,token=LS.get('token');$('#view').innerHTML=pageHead('项目管理','立项、任务、图纸、生产与成本追溯')+'<div class="card" id="pmRoot">正在加载…</div>';
+  try{const rows=await api('GET','/api/projects');if(epoch!==pmPageEpoch||token!==LS.get('token')||current()!=='projects')return;
+    $('#pmRoot').innerHTML=`<div class="toolbar"><button class="btn primary" id="pmNew" ${can('project.create')?'':'disabled'}>新建项目</button><span class="sub-t">按项目成员及业务权限查看</span></div><div class="table-wrap"><table class="tbl"><thead><tr><th>编号 / 名称</th><th>负责人</th><th>状态</th><th>计划</th><th>进度</th></tr></thead><tbody>${rows.map(p=>`<tr><td><button class="link" data-pm-open="${esc(p.id)}">${esc(p.no||'历史项目')} · ${esc(p.name)}</button></td><td>${esc(p.manager||'')}</td><td>${esc(p.status)}</td><td>${esc(p.startDate)} ~ ${esc(p.endDate)}</td><td>${p.progress.percent}% / 延期 ${p.progress.overdue}</td></tr>`).join('')}</tbody></table></div><div id="pmDetail"></div>`;
+    $('#pmNew').onclick=()=>pmProjectForm();$('#pmRoot').onclick=e=>{const b=e.target.closest('[data-pm-open]');if(b)pmShow(b.dataset.pmOpen);};if(pmSelected&&rows.some(p=>p.id===pmSelected))pmShow(pmSelected);
+  }catch(e){if(epoch===pmPageEpoch&&$('#pmRoot'))$('#pmRoot').textContent=e.message;}
+}
+function pmProjectForm(p) {formModal({title:p?'编辑项目':'项目立项',data:p||{},fields:[{n:'name',l:'项目名称',req:1,span:1},{n:'customerId',l:'客户',type:'select',opts:[['','内部项目'],...db.customers.map(c=>[c.id,c.name])]},{n:'managerId',l:'负责人用户 ID（留空本人）'},{n:'startDate',l:'计划开始',type:'date'},{n:'endDate',l:'计划结束',type:'date'},{n:'contact',l:'客户联系人'},{n:'address',l:'交付地点'},{n:'priority',l:'优先级',type:'select',opts:['普通','高','紧急','低']},{n:'remark',l:'项目说明',type:'textarea',span:1}],onSubmit:async v=>{await api(p?'PUT':'POST','/api/projects'+(p?'/'+p.id:''),{...v,version:p?.version,idempotencyKey:pmKey()});closeModal();await reload();pageProjectManagement();return true;}});}
+async function pmShow(id) {
+  const epoch=pmPageEpoch,token=LS.get('token');pmSelected=id;
+  try {const d=await api('GET','/api/projects/'+id);if(epoch!==pmPageEpoch||token!==LS.get('token')||pmSelected!==id||!$('#pmDetail'))return;pmPageData=d;const p=d.project;
+    const actions=[['submit','提交立项','edit'],['approve','批准立项','approve'],['pause','暂停','edit'],['resume','恢复执行','edit'],['baseline','记录计划变更基线','approve'],['accept','申请验收','accept'],['close','结项','close'],['reopen','重开','close'],['cancel','取消','close']];
+    $('#pmDetail').innerHTML=`<h3 style="margin-top:24px">${esc(p.name)} · ${esc(p.status)}</h3><div class="ops" style="flex-wrap:wrap">${can('project.edit')?'<button class="btn" id="pmEdit">编辑档案</button>':''}${actions.filter(a=>can('project.'+a[2])).map(a=>`<button class="btn" data-pm-action="${a[0]}">${a[1]}</button>`).join('')}<button class="btn" id="pmRefresh">刷新</button></div><p>进度 ${d.progress.percent}% · 已完成 ${d.progress.completed}/${d.progress.tasks} · 基线 ${d.baselines.length} 版</p><p class="sub-t">未结事项：${esc(d.openItems.join('；')||'无')}</p><div class="ops" style="flex-wrap:wrap">${[['pmMember','成员','edit'],['pmTask','新增任务','task'],['pmDep','任务依赖','task'],['pmLink','关联业务单据','edit']].filter(a=>can('project.'+a[2])).map(a=>`<button class="btn" id="${a[0]}">${a[1]}</button>`).join('')}</div><p>${d.members.map(m=>esc(m.name)+'（'+esc(m.role)+'）').join('、')}</p><div class="table-wrap"><table class="tbl"><thead><tr><th>任务</th><th>日期</th><th>权重 / 进度</th><th>状态</th><th>操作</th></tr></thead><tbody>${d.tasks.map(t=>`<tr><td>${esc(t.name)}<div class="sub-t">${esc(t.kind)} · ${esc(t.id)}</div></td><td>${esc(t.startDate)} ~ ${esc(t.endDate)}</td><td>${t.weight} / ${t.progress}%</td><td>${esc(t.status)}</td><td><button class="tbtn" data-pm-task="${esc(t.id)}">更新 / 验收</button>${can('production.create')?`<button class="tbtn" data-pm-produce="${esc(t.id)}">创建生产订单</button>`:''}</td></tr>`).join('')}</tbody></table></div><p>关联单据：${d.links.map(l=>esc(l.type)+' '+esc(l.no||l.sourceId)).join('、')||'无'}</p><div id="pmExtras"></div>`;
+    const el=$('#pmDetail');el.onclick=async e=>{const a=e.target.closest('[data-pm-action]'),t=e.target.closest('[data-pm-task]'),m=e.target.closest('[data-pm-produce]');if(a)pmActionForm(a.dataset.pmAction);if(t)pmTaskStatus(d.tasks.find(x=>x.id===t.dataset.pmTask));if(m)pmProduce(d.tasks.find(x=>x.id===m.dataset.pmProduce));};
+    if($('#pmEdit'))$('#pmEdit').onclick=()=>pmProjectForm(p);$('#pmRefresh').onclick=()=>pmShow(id);
+    if($('#pmMember'))$('#pmMember').onclick=()=>pmForm('添加成员','members',[{n:'userId',l:'用户 ID',req:1},{n:'role',l:'项目角色'}]);
+    if($('#pmTask'))$('#pmTask').onclick=()=>pmForm('新增任务','tasks',[{n:'name',l:'任务名称',req:1},{n:'kind',l:'任务类型',type:'select',opts:['普通任务','生产工序','里程碑']},{n:'parentId',l:'父任务',type:'select',opts:[['','无'],...d.tasks.map(t=>[t.id,t.name])]},{n:'assigneeId',l:'负责人用户 ID（留空本人）'},{n:'startDate',l:'计划开始',type:'date'},{n:'endDate',l:'计划结束',type:'date'},{n:'weight',l:'进度权重',type:'number'},{n:'plannedMinutes',l:'计划工时（分钟）',type:'number'}],{weight:1,plannedMinutes:0});
+    if($('#pmDep'))$('#pmDep').onclick=()=>pmForm('设置任务依赖','dependencies',[{n:'beforeId',l:'前置任务',type:'select',opts:d.tasks.map(t=>[t.id,t.name])},{n:'afterId',l:'后置任务',type:'select',opts:d.tasks.map(t=>[t.id,t.name])}]);
+    if($('#pmLink'))$('#pmLink').onclick=()=>pmForm('关联未过账业务单据','links',[{n:'type',l:'业务类型',type:'select',opts:[['sales','销售'],['purchases','采购'],['stockDocs','库存草稿'],['expenses','报销'],['productionOrders','生产订单']]},{n:'sourceId',l:'单据 ID',req:1}]);
+    if(typeof pmExtraView==='function')await pmExtraView(d,epoch,token);
+  }catch(e){toast(e.message,'error');}
+}
+function pmForm(title,tail,fields,data={}){formModal({title,fields,data,onSubmit:async v=>{await pmWrite(`/api/projects/${pmSelected}/${tail}`,v);closeModal();await reload();await pmShow(pmSelected);return true;}});}
+function pmActionForm(action){pmForm('项目操作：'+action,'actions/'+action,[{n:'reason',l:'原因／说明',type:'textarea',span:1}],{version:pmPageData.project.version});}
+function pmTaskStatus(t){pmForm('任务进度：'+t.name,'tasks/'+t.id+'/status',[{n:'status',l:'状态',type:'select',opts:['进行中','阻塞','待验收','已完成']},{n:'progress',l:'进度（0～99，验收后100）',type:'number'},{n:'note',l:'进度依据 / 阻塞原因',type:'textarea'}],t);}
+function pmProduce(t){const products=db.products.filter(p=>p.bom?.length);pmForm('从现有 BOM 创建生产订单','production-orders',[{n:'productId',l:'成品',type:'select',opts:products.map(p=>[p.id,p.name])},{n:'qty',l:'数量',type:'number'},{n:'date',l:'日期',type:'date'},{n:'issueWh',l:'领料仓',type:'select',opts:whs().map(w=>[w.id,w.name])},{n:'receiptWh',l:'入库仓',type:'select',opts:whs().map(w=>[w.id,w.name])}],{taskId:t.id,qty:1,date:today(),issueWh:META.defaultWh,receiptWh:META.defaultWh});}
+
 /* ---------- 项目档案：项目名称与出入库单关联，可按项目查看汇总 ---------- */
 function projectStats(name) {
   const docs = db.stockDocs.filter(o => o.status === '正常' && o.project === name);
@@ -10300,6 +10332,7 @@ const NAV = [
   {id:'dashboard', label:'工作台', icon:'dashboard', fn:pageDashboard, perm:'dashboard'},
   {group:'业务管理'},
   {id:'inventory', label:'库存管理', icon:'warehouse', fn:pageInventory, badge:() => lowStock().length, perm:'inv.view'},
+  {id:'projects', label:'项目管理', icon:'file', fn:pageProjectManagement, perm:'project.view'},
   {id:'production', label:'生产订单', icon:'box', fn:pageProduction, perm:'production.view'},
   {id:'products', label:'商品管理', icon:'box', fn:pageProducts, perm:'prod.view'},
   {id:'sales', label:'销售管理', icon:'sales', fn:() => pageOrders('sales'), badge:() => db.sales.filter(o => o.status === '待发货').length, perm:'sales'},
