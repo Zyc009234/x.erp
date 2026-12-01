@@ -2873,12 +2873,12 @@ function slipData(kind, o) {
     items:o.items.map(i => saleItem(estItem(o, i))).map(i => row(i, linePrice(i))), creator:o.creator, handler:o.handler, remark:o.remark, voided, stamp, approver:o.status === '正常' ? o.approver || '' : ''};
 }
 // 普通销售单使用紧凑版式；套打和热敏小票继续走原来的渲染路径。
-const SALES_PRINT_CSS = `.sales-print .sales-meta{display:grid;grid-template-columns:1.05fr 1.8fr 22mm;gap:3mm;align-items:start;margin:3mm 0 2mm;line-height:1.5}
-.sales-print .sales-meta>div{min-width:0;overflow-wrap:anywhere}.sales-print .sales-qr{text-align:center}.sales-print .sales-qr-space{width:18mm;height:18mm;border:1px solid #000;margin:0 auto 1mm}
+const SALES_PRINT_CSS = `.sales-print .sales-meta{display:grid;grid-template-columns:1.05fr 1.8fr;gap:3mm;align-items:start;margin:3mm 0 2mm;line-height:1.5}
+.sales-print .sales-meta>div{min-width:0;overflow-wrap:anywhere}
 .sales-print .sales-table{table-layout:fixed;min-width:0}.sales-print .sales-table th,.sales-print .sales-table td{overflow-wrap:anywhere;vertical-align:middle}
 .sales-print .sales-table .sales-number{overflow-wrap:anywhere;white-space:normal}.sales-print .sales-adjust,.sales-print .sales-receipt{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2mm;margin-top:2mm;line-height:1.5}
 .sales-print .sales-receipt{grid-template-columns:2fr 1fr}.sales-print .sales-notes{margin-top:2mm;line-height:1.5;overflow-wrap:anywhere}.sales-print .sales-contact{display:flex;justify-content:space-between;gap:4mm;margin-top:1mm;line-height:1.5;overflow-wrap:anywhere}
-.sales-print .sales-brand{display:flex;justify-content:space-between;gap:3mm;margin-top:3mm}.sales-print .s-sign{margin-top:3mm}.sales-print .sales-total{line-height:1.5}.sales-print .sales-qr-space{display:flex;align-items:center;justify-content:center}`;
+.sales-print .sales-brand{display:flex;justify-content:space-between;gap:3mm;margin-top:3mm}.sales-print .s-sign{margin-top:3mm}.sales-print .sales-total{line-height:1.5}`;
 function salesGroupNumber(value) {
   return String(value).replace(/^(-?)(\d+)(.*)$/, (_, sign, integer, rest) => sign + integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + rest);
 }
@@ -2901,7 +2901,7 @@ function salesPrintPage(o, { showMoney, tpl, items, offset = 0, page = 1, pages 
   const signValues = {'制单':d.creator,'制单人':d.creator,'审核':d.approver,'审核人':d.approver};
   return `<style>${SALES_PRINT_CSS}</style><div class="slip-wrap sales-print" style="font-family:${PRINT_FONTS[tpl.font] || PRINT_FONTS.song};font-size:${+tpl.fontSize || 12}px">
     ${d.stamp ? `<div class="slip-stamp">${esc(d.stamp)}</div>` : ''}<div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>${esc(tpl.title || '销售单')}</h2></div>
-    <div class="sales-meta"><div>单据编号：<b>${esc(value('no'))}</b><br>单据日期：${esc(value('date'))}${value('wh') ? `<br>仓库：${esc(value('wh'))}` : ''}</div><div>客户名称：${esc(value('party'))}<br>收货地址：${esc(value('address') || '—')}${value('contact') ? `<br>收货联系：${esc(value('contact'))}` : ''}</div><div class="sales-qr"><div class="sales-qr-space">预留</div>扫码入库</div></div>
+    <div class="sales-meta"><div>单据编号：<b>${esc(value('no'))}</b><br>单据日期：${esc(value('date'))}${value('wh') ? `<br>仓库：${esc(value('wh'))}` : ''}</div><div>客户名称：${esc(value('party'))}<br>收货地址：${esc(value('address') || '—')}${value('contact') ? `<br>收货联系：${esc(value('contact'))}` : ''}</div></div>
     <table class="sales-table"><colgroup>${allCols.map(c => `<col${c.w && !extras.length ? ` style="width:${c.w}%"` : ''}>`).join('')}</colgroup><thead><tr>${allCols.map(c => `<th>${esc(c.label || '自定义列')}</th>`).join('')}</tr></thead><tbody>${rows.map((it,n) => `<tr>${allCols.map(c => `<td data-col="${c.k}" class="${['price','amount','qty'].includes(c.k) ? 'r sales-number' : ['idx','unit'].includes(c.k) ? 'c' : ''}">${esc(cell(c,it,n))}</td>`).join('')}</tr>`).join('')}</tbody><tfoot><tr><td colspan="${5}">本页小计</td><td class="r">${esc(salesGroupNumber(sum(rows,i=>i.qty)))}</td><td></td><td></td><td class="r">${moneyText(pageAmount)}</td><td></td>${extras.map(() => '<td></td>').join('')}</tr><tr><td colspan="${allCols.length}" class="sales-total">合计：${moneyText(fullAmount)}${showMoney && tpl.upper !== false ? `　大写：${esc(rmbUpper(fullAmount))}` : ''}</td></tr></tfoot></table>
     <div class="sales-adjust"><span>整单优惠/抹零：${moneyText(d.discount)}</span><span>运费：${moneyText(d.shippingFee)}</span><span>抹零：—</span><span>本单应收：${moneyText(due)}</span></div>
     <div class="sales-receipt"><span>收款账户：${showMoney ? esc(accounts) : '—'}</span><span>本单实收：${moneyText(full.received)}</span></div>
