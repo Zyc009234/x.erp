@@ -586,7 +586,7 @@ html.mobile .doc-sum b{font-size:14px}
   <aside class="sidebar">
     <div class="brand"><div class="logo">E</div><span class="brand-name">x.erp</span></div>
     <nav id="nav"></nav>
-<div class="side-foot"><span id="sideVer">v2.16.9</span> · 数据保存在服务器</div>
+<div class="side-foot"><span id="sideVer">v2.18.2</span> · 数据保存在服务器</div>
   </aside>
   <div class="backdrop" data-act="toggleSide"></div>
   <div class="main">
@@ -2926,7 +2926,8 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
   const safeAl = al => ['left', 'center', 'right'].includes(al) ? al : '';
   const colStyle = c => [safeW(c.w) ? `width:${safeW(c.w)}mm` : '', `text-align:${safeAl(c.al) || (c.k === 'idx' || c.k === 'unit' ? 'center' : ['qty', 'price', 'amount'].includes(c.k) ? 'right' : 'left')}`].join(';');
   const rows = d.items.map((it, n) => `<tr>${cols.map(c => `<td data-col="${c.k}" style="${colStyle(c)}">${val(c, it, n)}</td>`).join('')}</tr>`);
-  for (let k = rows.length; k < minRows; k++) rows.push(`<tr>${cols.map(c => `<td data-col="${c.k}" style="${colStyle(c)}">&nbsp;</td>`).join('')}</tr>`);
+  // 普通打印只输出真实明细；预印纸套打保留补行和原有定位。
+  if (ppOn) for (let k = rows.length; k < minRows; k++) rows.push(`<tr>${cols.map(c => `<td data-col="${c.k}" style="${colStyle(c)}">&nbsp;</td>`).join('')}</tr>`);
   const amt = sum(d.items, i => i.amount), first = cols.findIndex(c => c.k === 'qty' || c.k === 'amount');
   const total = first < 0 || (ppOn && tpl.hideTableTotal) ? '' : `<tr>${first ? `<td colspan="${first}" class="r"><b class="pp-lbl">合计</b></td>` : ''}${cols.slice(first).map(c => `<td class="r" style="${colStyle(c)}">${c.k === 'qty' ? `<b>${sum(d.items, i => i.qty)}</b>` : c.k === 'amount' ? `<b>${amt.toFixed(2)}</b>` : ''}</td>`).join('')}</tr>`;
   const ppPos = ppOn && tpl.pos && typeof tpl.pos === 'object' ? tpl.pos : {};
@@ -10872,7 +10873,7 @@ function printTplPage(body) {
   $('#tpSave').onclick = () => mutate('PUT', '/api/settings/print', { kind, id: activeId || undefined, name: activeName || undefined, tpl: read() }, K.name + '打印模板已保存');
   $('#tpTest').onclick = () => {
     const paper = $('#tpPaper').value || 'a4', tpl = read();
-    // 测试样张按真实打印的规则排版：同一套金额开关、同样补空行
+    // 测试样张按真实打印的规则排版：同一套金额开关，普通打印不补行、套打保留补行
     const showMoney = showMoneyPrev;
     const minRows = (PAPERS[paper] || PAPERS.a4)[2];
     // 页脚必须放在 .page 里面：.page 后面带强制分页，放外面会单独打出第二张纸
