@@ -1024,7 +1024,7 @@ function formModal({title, fields, data = {}, onSubmit, okText = '保存', size 
   $('#mOk').onclick = async () => {
     const v = readForm(fields); if (!v) return;
     const b = $('#mOk'); b.disabled = true;
-    try { await onSubmit(v); } finally { b.disabled = false; }
+    try { await onSubmit(v); } catch(e) { toast(e.message,'error'); } finally { b.disabled = false; }
   };
   const first = $('#mform input:not([disabled]),#mform select'); if (first) first.focus();
 }
@@ -1769,7 +1769,7 @@ async function bomTpl(p) {
 
 /* ================= 页面：生产订单 ================= */
 function pageProduction() {
-  const rows = db.productionOrders || [], filters = [{key:'status', label:'全部状态', options:['待领料', '生产中', '已完成'], test:(o, v) => o.status === v}];
+  const rows = db.productionOrders || [], filters = [{key:'status', label:'全部状态', options:['待领料', '生产中', '已完成', '已取消'], test:(o, v) => o.status === v}];
   $('#view').innerHTML = pageHead('生产订单', '从商品 BOM 创建；一次足额领料、全量完工。领料后归集在制成本，完工转入成品。') + `
     <div class="grid g4 mb">${kpi('待领料', rows.filter(o => o.status === '待领料').length, 'box', 'orange')}${kpi('生产中', rows.filter(o => o.status === '生产中').length, 'box', 'blue')}${kpi('已完成', rows.filter(o => o.status === '已完成').length, 'check', 'green')}${canCost() ? kpi('在制成本', money(sum(rows, o => o.costs.wipCents) / 100), 'coin', 'purple') : kpi('订单数', rows.length, 'box', 'primary')}</div>
     <div class="card">${toolbar('production', {placeholder:'搜索生产单号 / 成品 / 项目', filters, buttons:can('production.create') && can('bom') && can('prod.view') ? '<button class="btn primary" data-act="productionNew">从 BOM 创建订单</button>' : ''})}<div id="list-production"></div></div>`;
@@ -3625,6 +3625,1265 @@ function snEdit(id) {
     ],
     okText: '确认修正',
     onSubmit: v => mutate('PUT', '/api/serials/' + r.id, v, res => `序列号已修正为 ${res.sn}（同步更新 ${res.updatedRefs || 0} 条关联记录）`)
+  });
+}
+
+
+/* ================= 项目管理：列表、任务、单据、基线 ================= */
+let pmPageEpoch = 0,
+  pmSelected = '',
+  pmPageData = null,
+  pmPageDocuments = null;
+const pmKey = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) => x.toString(16).padStart(2, '0')).join('');
+async function pmWrite(path, body = {}) {
+  const key = pmKey();
+  return api('POST', path, { ...body, idempotencyKey: key });
+}
+async function pageProjectManagement() {
+  const epoch = ++pmPageEpoch,
+    token = LS.get('token');
+  $('#view').innerHTML =
+    pageHead('项目管理', '立项、任务、图纸、生产与成本追溯') +
+    '<div class="card" id="pmRoot">正在加载…</div>';
+  try {
+    const rows = await api('GET', '/api/projects');
+    if (epoch !== pmPageEpoch || token !== LS.get('token') || current() !== 'projects') return;
+    $('#pmRoot').innerHTML =
+      `<div class="toolbar"><button class="btn primary" id="pmNew" ${can('project.create') ? '' : 'disabled'}>新建项目</button><span class="sub-t">按项目成员及业务权限查看</span></div><div class="table-wrap"><table class="tbl"><thead><tr><th>编号 / 名称</th><th>负责人</th><th>状态</th><th>计划</th><th>进度</th></tr></thead><tbody>${rows.map((p) => `<tr><td><button class="link" data-pm-open="${esc(p.id)}">${esc(p.no || '历史项目')} · ${esc(p.name)}</button></td><td>${esc(p.manager || '')}</td><td>${esc(p.status)}</td><td>${esc(p.startDate)} ~ ${esc(p.endDate)}</td><td>${p.progress.percent}% / 延期 ${p.progress.overdue}</td></tr>`).join('')}</tbody></table></div><div id="pmDetail"></div>`;
+    $('#pmNew').onclick = () => pmProjectForm();
+    $('#pmRoot').onclick = (e) => {
+      const b = e.target.closest('[data-pm-open]');
+      if (b) pmShow(b.dataset.pmOpen);
+    };
+    if (pmSelected && rows.some((p) => p.id === pmSelected)) pmShow(pmSelected);
+  } catch (e) {
+    if (epoch === pmPageEpoch && $('#pmRoot')) $('#pmRoot').textContent = e.message;
+  }
+}
+async function pmProjectForm(p) {
+  await loadPeople();
+  const requestKey = pmKey();
+  formModal({
+    title: p ? '编辑项目' : '项目立项',
+    data: p || {},
+    fields: [
+      { n: 'name', l: '项目名称', req: 1, span: 1 },
+      {
+        n: 'customerId',
+        l: '客户',
+        type: 'select',
+        opts: [['', '内部项目'], ...db.customers.map((c) => [c.id, c.name])],
+      },
+      { n: 'managerId', l: '项目负责人', type: 'select', opts: [['', '本人'], ...pmPeopleOptions()] },
+      { n: 'startDate', l: '计划开始', type: 'date' },
+      { n: 'endDate', l: '计划结束', type: 'date' },
+      { n: 'contact', l: '客户联系人' },
+      { n: 'address', l: '交付地点' },
+      { n: 'priority', l: '优先级', type: 'select', opts: ['普通', '高', '紧急', '低'] },
+      { n: 'remark', l: '项目说明', type: 'textarea', span: 1 },
+    ],
+    onSubmit: async (v) => {
+      await api(p ? 'PUT' : 'POST', '/api/projects' + (p ? '/' + p.id : ''), {
+        ...v,
+        version: p?.version,
+        idempotencyKey: requestKey,
+      });
+      closeModal();
+      await reload();
+      pageProjectManagement();
+      return true;
+    },
+  });
+}
+async function pmShow(id) {
+  const epoch = pmPageEpoch,
+    token = LS.get('token');
+  pmSelected = id;
+  try {
+    const d = await api('GET', '/api/projects/' + id);
+    await loadPeople();
+    if (epoch !== pmPageEpoch || token !== LS.get('token') || pmSelected !== id || !$('#pmDetail')) return;
+    pmPageData = d;
+    const p = d.project;
+    const actions = [
+      ['submit', '提交立项', 'edit'],
+      ['approve', '批准立项', 'approve'],
+      ['reject', '驳回立项', 'approve'],
+      ['pause', '暂停', 'edit'],
+      ['resume', '恢复执行', 'edit'],
+      ['baseline', '记录计划变更基线', 'approve'],
+      ['accept', '申请验收', 'accept'],
+      ['close', '结项', 'close'],
+      ['reopen', '重开', 'close'],
+      ['cancel', '取消', 'close'],
+    ];
+    $('#pmDetail').innerHTML =
+      `<h3 style="margin-top:24px">${esc(p.name)} · ${esc(p.status)}</h3><div class="ops" style="flex-wrap:wrap">${can('project.edit') ? '<button class="btn" id="pmEdit">编辑档案</button>' : ''}${p.status === '草稿' && can('project.edit') ? `<button class="btn" data-act="projectDel" data-id="${esc(p.id)}">删除草稿</button>` : ''}${actions
+        .filter(
+          (a) =>
+            can('project.' + a[2]) &&
+            (
+              {
+                submit: ['草稿'],
+                approve: ['待批准'],
+                reject: ['待批准'],
+                pause: ['执行中'],
+                resume: ['暂停'],
+                baseline: ['执行中', '暂停'],
+                accept: ['执行中'],
+                close: ['待验收'],
+                reopen: ['已完结', '已取消', '历史结束'],
+                cancel: ['草稿', '待批准', '执行中', '暂停', '待验收'],
+              }[a[0]] || []
+            ).includes(p.status),
+        )
+        .map((a) => `<button class="btn" data-pm-action="${a[0]}">${a[1]}</button>`)
+        .join(
+          '',
+        )}<button class="btn" id="pmRefresh">刷新</button></div><p>进度 ${d.progress.percent}% · 已完成 ${d.progress.completed}/${d.progress.tasks} · 基线 ${d.baselines.length} 版</p><p class="sub-t">未结事项：${esc(d.openItems.join('；') || '无')}</p><div class="ops" style="flex-wrap:wrap">${[
+        ['pmMember', '成员', 'edit'],
+        ['pmTask', '新增任务', 'task'],
+        ['pmDep', '任务依赖', 'task'],
+        ['pmLink', '关联业务单据', 'edit'],
+      ]
+        .filter((a) => can('project.' + a[2]))
+        .map((a) => `<button class="btn" id="${a[0]}">${a[1]}</button>`)
+        .join(
+          '',
+        )}</div><p>${d.members.map((m) => esc(m.name) + '（' + esc(m.role) + '）').join('、')}</p><div class="table-wrap"><table class="tbl"><thead><tr><th>任务</th><th>日期</th><th>权重 / 进度</th><th>状态</th><th>操作</th></tr></thead><tbody>${d.tasks.map((t) => `<tr><td>${esc(t.name)}<div class="sub-t">${esc(t.kind)}</div></td><td>${esc(t.startDate)} ~ ${esc(t.endDate)}</td><td>${t.weight} / ${t.progress}%</td><td>${esc(t.status)}</td><td><button class="tbtn" data-pm-task="${esc(t.id)}">更新 / 验收</button>${can('production.create') ? `<button class="tbtn" data-pm-produce="${esc(t.id)}">创建生产订单</button>` : ''}</td></tr>`).join('')}</tbody></table></div>${(d.productionSummary || []).map((g) => `<p>生产进度：${esc(g.name)} · ${g.completedQty}/${g.plannedQty} ${esc(g.unit)} · ${g.percent}%</p>`).join('')}<p>关联单据：${d.links.map(pmBusinessLink).join('、') || '无'}</p><div id="pmExtras"></div>`;
+    const el = $('#pmDetail');
+    el.onclick = async (e) => {
+      const a = e.target.closest('[data-pm-action]'),
+        t = e.target.closest('[data-pm-task]'),
+        m = e.target.closest('[data-pm-produce]');
+      if (a) pmActionForm(a.dataset.pmAction);
+      if (t) pmTaskStatus(d.tasks.find((x) => x.id === t.dataset.pmTask));
+      if (m) pmProduce(d.tasks.find((x) => x.id === m.dataset.pmProduce));
+    };
+    if ($('#pmEdit')) $('#pmEdit').onclick = () => pmProjectForm(p);
+    $('#pmRefresh').onclick = () => pmShow(id);
+    if ($('#pmMember'))
+      $('#pmMember').onclick = () =>
+        pmForm('添加成员', 'members', [
+          { n: 'userId', l: '项目成员', type: 'select', opts: pmPeopleOptions(), req: 1 },
+          { n: 'role', l: '项目角色' },
+        ]);
+    if ($('#pmTask'))
+      $('#pmTask').onclick = () => {
+        if (p.status !== '草稿') {
+          formModal({
+            title: '申请新增任务',
+            fields: [
+              { n: 'name', l: '任务名称', req: 1 },
+              { n: 'kind', l: '类型', type: 'select', opts: ['普通任务', '生产工序', '里程碑'] },
+              { n: 'weight', l: '权重', type: 'number' },
+              { n: 'plannedMinutes', l: '计划分钟', type: 'number' },
+              { n: 'reason', l: '变更原因', req: 1 },
+            ],
+            data: { weight: 1, plannedMinutes: 0 },
+            onSubmit: async (v) => {
+              await pmWrite(`/api/projects/${p.id}/plan-changes`, { reason: v.reason, tasks: [v] });
+              closeModal();
+              pmShow(p.id);
+            },
+          });
+          return;
+        }
+        pmForm(
+          '新增任务',
+          'tasks',
+          [
+            { n: 'name', l: '任务名称', req: 1 },
+            { n: 'kind', l: '任务类型', type: 'select', opts: ['普通任务', '生产工序', '里程碑'] },
+            {
+              n: 'parentId',
+              l: '父任务',
+              type: 'select',
+              opts: [['', '无'], ...d.tasks.map((t) => [t.id, t.name])],
+            },
+            {
+              n: 'assigneeId',
+              l: '任务负责人',
+              type: 'select',
+              opts: [
+                ['', '本人'],
+                ...pmPeopleOptions().filter((u) =>
+                  [p.creatorId, p.managerId, ...d.members.map((m) => m.userId)].includes(u[0]),
+                ),
+              ],
+            },
+            { n: 'startDate', l: '计划开始', type: 'date' },
+            { n: 'endDate', l: '计划结束', type: 'date' },
+            { n: 'weight', l: '进度权重', type: 'number' },
+            { n: 'plannedMinutes', l: '计划工时（分钟）', type: 'number' },
+          ],
+          { weight: 1, plannedMinutes: 0 },
+        );
+      };
+    if ($('#pmDep'))
+      $('#pmDep').onclick = () =>
+        p.status !== '草稿'
+          ? pmForm('申请依赖变更', 'plan-changes', [
+              { n: 'beforeId', l: '前置任务', type: 'select', opts: d.tasks.map((t) => [t.id, t.name]) },
+              { n: 'afterId', l: '后置任务', type: 'select', opts: d.tasks.map((t) => [t.id, t.name]) },
+              {
+                n: 'remove',
+                l: '变更方式',
+                type: 'select',
+                opts: [
+                  ['', '新增依赖'],
+                  ['yes', '移除依赖'],
+                ],
+              },
+              { n: 'reason', l: '变更原因', req: 1 },
+            ])
+          : pmForm('设置任务依赖', 'dependencies', [
+              { n: 'beforeId', l: '前置任务', type: 'select', opts: d.tasks.map((t) => [t.id, t.name]) },
+              { n: 'afterId', l: '后置任务', type: 'select', opts: d.tasks.map((t) => [t.id, t.name]) },
+            ]);
+    if ($('#pmLink')) $('#pmLink').onclick = () => pmSourcePicker('关联业务单据', 'links');
+    if (typeof pmExtraView === 'function') await pmExtraView(d, epoch, token);
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+function pmForm(title, tail, fields, data = {}) {
+  const projectId = pmSelected,
+    actor = LS.get('token'),
+    requestKey = pmKey();
+  formModal({
+    title,
+    fields: fields.map((f) =>
+      /Cents$/.test(f.n) ||
+      (tail === 'budgets' && ['material', 'labor', 'external', 'overhead', 'expense'].includes(f.n))
+        ? {
+            ...f,
+            l:
+              f.l.replace(/（分）|（金额单位：分）|（单位：分）/g, '').replace('金额（分）', '金额') +
+              '（元）',
+            type: 'text',
+            pmMoney: true,
+          }
+        : f,
+    ),
+    data,
+    onSubmit: async (v) => {
+      try {
+        for (const f of fields)
+          if (
+            /Cents$/.test(f.n) ||
+            (tail === 'budgets' && ['material', 'labor', 'external', 'overhead', 'expense'].includes(f.n))
+          )
+            v[f.n] = pmYuanCents(v[f.n]);
+        if (actor !== LS.get('token') || pmSelected !== projectId)
+          throw Error('账号或项目已切换，请重新操作');
+        let body = { ...data, ...v };
+        if (tail === 'plan-changes' && body.beforeId) {
+          body = {
+            reason: body.reason,
+            tasks: [],
+            dependencies: [{ beforeId: body.beforeId, afterId: body.afterId, remove: body.remove === 'yes' }],
+          };
+        }
+        if ('sourceLine' in body) body.sourceLine = Number(body.sourceLine);
+        if ('documentVersionId' in body) {
+          body.documentVersionIds = body.documentVersionId ? [body.documentVersionId] : [];
+          delete body.documentVersionId;
+        }
+        await api('POST', `/api/projects/${projectId}/${tail}`, { ...body, idempotencyKey: requestKey });
+        if (actor !== LS.get('token') || pmSelected !== projectId) return;
+        closeModal();
+        await reload();
+        await pmShow(pmSelected);
+        return true;
+      } catch (e) {
+        toast(e.message, 'error');
+        return false;
+      }
+    },
+  });
+}
+function pmActionForm(action) {
+  pmForm(
+    '项目操作：' + action,
+    'actions/' + action,
+    [{ n: 'reason', l: '原因／说明', type: 'textarea', span: 1 }],
+    { version: pmPageData.project.version },
+  );
+}
+function pmTaskStatus(t) {
+  pmForm(
+    '任务进度：' + t.name,
+    'tasks/' + t.id + '/status',
+    [
+      { n: 'status', l: '状态', type: 'select', opts: ['进行中', '阻塞', '待验收', '已完成'] },
+      { n: 'progress', l: '进度（0～99，验收后100）', type: 'number' },
+      { n: 'note', l: '进度依据 / 阻塞原因', type: 'textarea' },
+    ],
+    t,
+  );
+}
+function pmProduce(t) {
+  const products = db.products.filter((p) => p.bom?.length);
+  pmForm(
+    '从现有 BOM 创建生产订单',
+    'production-orders',
+    [
+      { n: 'productId', l: '成品', type: 'select', opts: products.map((p) => [p.id, p.name]) },
+      { n: 'qty', l: '数量', type: 'number' },
+      { n: 'date', l: '日期', type: 'date' },
+      { n: 'issueWh', l: '领料仓', type: 'select', opts: whs().map((w) => [w.id, w.name]) },
+      { n: 'receiptWh', l: '入库仓', type: 'select', opts: whs().map((w) => [w.id, w.name]) },
+      {
+        n: 'documentVersionId',
+        l: '锁定图纸版本',
+        type: 'select',
+        opts: [
+          ['', '不关联'],
+          ...(pmPageDocuments?.versions || [])
+            .filter((v) => v.status === '已发布')
+            .map((v) => [
+              v.id,
+              (pmPageDocuments.documents.find((d) => d.id === v.documentId)?.title || '图纸') +
+                ' / ' +
+                v.revision,
+            ]),
+        ],
+      },
+    ],
+    { taskId: t.id, qty: 1, date: today(), issueWh: META.defaultWh, receiptWh: META.defaultWh },
+  );
+}
+
+async function pmExtraView(d, epoch, token) {
+  if (!can('project.document'))
+    $('#pmExtras').innerHTML = '<div id="pmCosts"></div><div id="pmResources"></div>';
+  await pmDocumentView(d, epoch, token);
+  await pmCostView(d, epoch, token);
+  await pmAdvancedView(d, epoch, token);
+}
+async function pmDocumentView(d, epoch, token) {
+  if (!can('project.document')) return;
+  const id = d.project.id,
+    files = await api('GET', `/api/projects/${id}/documents`);
+  if (epoch !== pmPageEpoch || pmSelected !== id || token !== LS.get('token') || !$('#pmExtras')) return;
+  pmPageDocuments = files;
+  $('#pmExtras').innerHTML =
+    `<h3>图纸与文档</h3>${can('project.upload') ? '<button class="btn" id="pmUploadDoc">上传新文档 / 新版本</button>' : ''}<div class="table-wrap"><table class="tbl"><thead><tr><th>文档</th><th>版本</th><th>状态</th><th>操作</th></tr></thead><tbody>${files.versions
+      .map((v) => {
+        const doc = files.documents.find((x) => x.id === v.documentId),
+          file = files.files.find((x) => x.id === v.fileId);
+        return `<tr><td>${esc(doc.title)} · ${esc(file?.name || '')}</td><td>${esc(v.revision)}${doc.currentVersionId === v.id ? '（当前发布）' : ''}</td><td>${esc(v.status)}</td><td><div class="ops"><button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="preview">预览</button>${can('project.download') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="download">下载原件</button>` : ''}<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="impact">使用情况</button>${can('project.upload') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="convert">生成预览</button>` : ''}${v.status === '草稿' && can('project.upload') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="submit">提交审核</button>` : ''}${v.status === '待审核' && can('project.publish') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="publish">发布</button><button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="reject">驳回</button>` : ''}${v.status === '已发布' && can('project.publish') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="void">作废</button>` : ''}</div></td></tr>`;
+      })
+      .join('')}</tbody></table></div><div id="pmCosts"></div><div id="pmResources"></div>`;
+  if ($('#pmUploadDoc')) $('#pmUploadDoc').onclick = () => pmUploadDialog(files.documents);
+  $('#pmExtras').onclick = async (e) => {
+    const b = e.target.closest('[data-pm-doc]');
+    if (!b) return;
+    try {
+      const v = files.versions.find((x) => x.id === b.dataset.pmDoc),
+        file = files.files.find((x) => x.id === v.fileId),
+        mode = b.dataset.mode;
+      if (mode === 'preview' || mode === 'download') await pmOpenFile(v, file, mode === 'preview');
+      else if (mode === 'impact') {
+        const rows = await api('GET', `/api/projects/${id}/document-versions/${v.id}/impact`);
+        openModal(
+          modalHead('引用该版本的生产订单') +
+            '<div class="m-body">' +
+            rows.map((o) => esc(o.no) + ' · ' + esc(o.status)).join('<br>') +
+            '</div>',
+        );
+      } else if (mode === 'convert') {
+        await pmWrite(`/api/projects/${id}/document-versions/${v.id}/conversions`);
+        toast('已加入预览转换队列');
+        await pmShow(id);
+      } else if (mode === 'publish' || mode === 'reject') {
+        pmForm(
+          mode === 'publish' ? '发布图纸并确认旧版生产影响' : '驳回图纸',
+          'document-versions/' + v.id + '/actions/' + mode,
+          [
+            {
+              n: 'reason',
+              l: mode === 'publish' ? '发布说明及旧版订单处理方案' : '驳回原因',
+              type: 'textarea',
+              req: mode === 'reject',
+            },
+          ],
+        );
+      } else if (mode === 'void') {
+        pmForm('作废发布版本', 'document-versions/' + v.id + '/actions/void', [
+          { n: 'reason', l: '原因及影响说明', type: 'textarea', req: 1 },
+        ]);
+      } else {
+        b.disabled = true;
+        await pmWrite(`/api/projects/${id}/document-versions/${v.id}/actions/${mode}`);
+        await pmShow(id);
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      b.disabled = false;
+    }
+  };
+}
+function pmUploadDialog(documents) {
+  const id = pmSelected,
+    token = LS.get('token');
+  openModal(
+    modalHead('上传图纸 / 文档') +
+      `<div class="m-body"><label class="field"><span>原始文件（最大100MB）</span><input id="pmFileInput" type="file"></label><label class="field"><span>文档标题</span><input id="pmFileTitle"></label><label class="field"><span>已有文档（空为新文档）</span><select id="pmFileDoc"><option value="">新文档</option>${documents.map((d) => `<option value="${esc(d.id)}">${esc(d.title)}</option>`).join('')}</select></label><label class="field"><span>版本号</span><input id="pmFileRev" value="A"></label><label class="field"><span>变更说明</span><textarea id="pmFileNote"></textarea></label><p id="pmUploadProgress"></p></div><div class="m-foot"><button class="btn primary" id="pmUploadGo">上传并创建草稿版本</button></div>`,
+  );
+  $('#pmUploadGo').onclick = async () => {
+    const button = $('#pmUploadGo');
+    button.disabled = true;
+    try {
+      const f = $('#pmFileInput').files[0];
+      if (!f || f.size > 100 * 1024 * 1024) throw Error('请选择不超过100MB的文件');
+      const title = $('#pmFileTitle').value || f.name,
+        documentId = $('#pmFileDoc').value,
+        revision = $('#pmFileRev').value,
+        changeNote = $('#pmFileNote').value;
+      const raw = new Uint8Array(await f.arrayBuffer()),
+        hash = pmSHA256(raw);
+      if (token !== LS.get('token') || pmSelected !== id) throw Error('账号或项目已切换，请重试');
+      const u = await pmWrite(`/api/projects/${id}/uploads`, { name: f.name, size: f.size, sha256: hash });
+      for (let start = 0, seq = 0; start < raw.length; start += 1024 * 1024, seq++) {
+        if (token !== LS.get('token')) throw Error('账号已切换');
+        const bytes = raw.subarray(start, start + 1024 * 1024);
+        let bin = '';
+        for (let j = 0; j < bytes.length; j += 8192)
+          bin += String.fromCharCode(...bytes.subarray(j, j + 8192));
+        await pmWrite(`/api/projects/${id}/uploads/${u.id}/chunks`, { seq, data: btoa(bin) });
+        if ($('#pmUploadProgress'))
+          $('#pmUploadProgress').textContent =
+            Math.min(100, Math.round(((start + bytes.length) / raw.length) * 100)) + '%';
+      }
+      const stored = await pmWrite(`/api/projects/${id}/uploads/${u.id}/complete`);
+      await pmWrite(`/api/projects/${id}/documents`, {
+        title,
+        documentId,
+        revision,
+        changeNote,
+        fileId: stored.id,
+      });
+      closeModal();
+      await pmShow(id);
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+// Works on HTTP LAN deployments too (SubtleCrypto requires a secure context).
+function pmSHA256(bytes) {
+  const K = [],
+    H = [];
+  let n = 2;
+  while (K.length < 64) {
+    let prime = true;
+    for (let d = 2; d * d <= n; d++)
+      if (n % d === 0) {
+        prime = false;
+        break;
+      }
+    if (prime) {
+      if (H.length < 8) H.push(((Math.sqrt(n) % 1) * 4294967296) | 0);
+      K.push(((Math.cbrt(n) % 1) * 4294967296) | 0);
+    }
+    n++;
+  }
+  const len = bytes.length,
+    padded = new Uint8Array(Math.ceil((len + 9) / 64) * 64);
+  padded.set(bytes);
+  padded[len] = 128;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 8, Math.floor(len / 536870912));
+  view.setUint32(padded.length - 4, (len * 8) >>> 0);
+  const rr = (x, n) => (x >>> n) | (x << (32 - n));
+  for (let offset = 0; offset < padded.length; offset += 64) {
+    const w = new Int32Array(64);
+    for (let i = 0; i < 16; i++) w[i] = view.getInt32(offset + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const a = w[i - 15],
+        b = w[i - 2];
+      w[i] =
+        (w[i - 16] + (rr(a, 7) ^ rr(a, 18) ^ (a >>> 3)) + w[i - 7] + (rr(b, 17) ^ rr(b, 19) ^ (b >>> 10))) |
+        0;
+    }
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let i = 0; i < 64; i++) {
+      const t1 = (h + (rr(e, 6) ^ rr(e, 11) ^ rr(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0,
+        t2 = ((rr(a, 2) ^ rr(a, 13) ^ rr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + t1) | 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (t1 + t2) | 0;
+    }
+    [a, b, c, d, e, f, g, h].forEach((x, i) => (H[i] = (H[i] + x) | 0));
+  }
+  return H.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');
+}
+async function pmOpenFile(v, file, preview) {
+  const token = LS.get('token'),
+    id = pmSelected,
+    r = await fetch(`/api/projects/${id}/document-versions/${v.id}/file${preview ? '?preview=1' : ''}`, {
+      headers: { Authorization: 'Bearer ' + token },
+    });
+  if (!r.ok) {
+    const d = await r.json();
+    throw Error(d.error);
+  }
+  const buffer = await r.arrayBuffer();
+  if (token !== LS.get('token') || pmSelected !== id) return;
+  if (!preview) {
+    saveFile(file.name, 'application/octet-stream', buffer);
+    return;
+  }
+  if (
+    ['model/gltf-binary', 'model/gltf+json', 'model/stl'].includes(r.headers.get('content-type')) ||
+    ['stl', 'glb', 'gltf'].includes(file.ext)
+  ) {
+    const previewExt =
+      { 'model/gltf-binary': 'glb', 'model/gltf+json': 'gltf', 'model/stl': 'stl' }[
+        r.headers.get('content-type')
+      ] || file.ext;
+    const positions = pmMeshPositions(buffer, previewExt);
+    openModal(
+      modalHead('3D预览 · ' + esc(file.name)) +
+        '<div class="m-body"><canvas id="pmModelCanvas" style="width:100%;height:420px;touch-action:none"></canvas><p class="sub-t">拖动旋转，滚轮缩放；原始工程文件以下载文件为准。</p></div>',
+      'lg',
+    );
+    pmModelCanvas($('#pmModelCanvas'), positions);
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([buffer], { type: r.headers.get('content-type') }));
+  openModal(
+    modalHead(esc(file.name)) +
+      `<div class="m-body">${file.mime.startsWith('image/') ? `<img style="max-width:100%" src="${url}">` : `<iframe sandbox style="width:100%;height:60vh" src="${url}"></iframe>`}</div>`,
+    'lg',
+  );
+  setTimeout(() => URL.revokeObjectURL(url), 300000);
+}
+function pmMeshPositions(buffer, ext) {
+  const result = [],
+    push = (x, y, z) => {
+      if (![x, y, z].every(Number.isFinite)) throw Error('模型坐标无效');
+      result.push(x, y, z);
+      if (result.length > 4500000) throw Error('模型过大，请生成简化预览');
+    };
+  if (ext === 'stl') {
+    const v = new DataView(buffer);
+    if (buffer.byteLength >= 84 && 84 + v.getUint32(80, true) * 50 === buffer.byteLength) {
+      for (let i = 0; i < v.getUint32(80, true); i++)
+        for (let k = 0; k < 3; k++) {
+          const p = 84 + i * 50 + 12 + k * 12;
+          push(v.getFloat32(p, true), v.getFloat32(p + 4, true), v.getFloat32(p + 8, true));
+        }
+    } else {
+      for (const m of new TextDecoder()
+        .decode(buffer)
+        .matchAll(/vertex\s+([+\-\d.eE]+)\s+([+\-\d.eE]+)\s+([+\-\d.eE]+)/g))
+        push(+m[1], +m[2], +m[3]);
+    }
+  } else {
+    let model, bin;
+    if (ext === 'glb') {
+      const v = new DataView(buffer),
+        n = v.getUint32(12, true);
+      model = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 20, n)).trim());
+      const start = 20 + n;
+      if (start + 8 <= buffer.byteLength) bin = buffer.slice(start + 8, start + 8 + v.getUint32(start, true));
+    } else model = JSON.parse(new TextDecoder().decode(buffer));
+    const buffers = (model.buffers || []).map((b) =>
+      b.uri ? Uint8Array.from(atob(b.uri.split(',')[1]), (c) => c.charCodeAt(0)).buffer : bin,
+    );
+    const accessor = (id) => {
+      const a = model.accessors[id],
+        b = model.bufferViews[a.bufferView];
+      if (!a || !b || a.sparse) throw Error('该模型需转换为非稀疏预览');
+      const count = a.type === 'VEC3' ? 3 : 1,
+        size = { 5121: 1, 5123: 2, 5125: 4, 5126: 4 }[a.componentType];
+      if (!size || a.count > 1500000) throw Error('模型数据格式不支持或过大');
+      const view = new DataView(buffers[b.buffer]),
+        stride = b.byteStride || count * size,
+        values = [];
+      for (let i = 0; i < a.count; i++)
+        for (let j = 0; j < count; j++) {
+          const pos = (b.byteOffset || 0) + (a.byteOffset || 0) + i * stride + j * size;
+          values.push(
+            a.componentType === 5126
+              ? view.getFloat32(pos, true)
+              : a.componentType === 5125
+                ? view.getUint32(pos, true)
+                : a.componentType === 5123
+                  ? view.getUint16(pos, true)
+                  : view.getUint8(pos),
+          );
+        }
+      return values;
+    };
+    const transform = (node, p) => {
+      if (node.matrix) {
+        const m = node.matrix;
+        return [0, 1, 2].map((i) => m[i] * p[0] + m[i + 4] * p[1] + m[i + 8] * p[2] + m[i + 12]);
+      }
+      const s = node.scale || [1, 1, 1],
+        q = node.rotation || [0, 0, 0, 1],
+        t = node.translation || [0, 0, 0];
+      let [x, y, z] = p.map((v, i) => v * s[i]);
+      const [qx, qy, qz, qw] = q,
+        ix = qw * x + qy * z - qz * y,
+        iy = qw * y + qz * x - qx * z,
+        iz = qw * z + qx * y - qy * x,
+        iw = -qx * x - qy * y - qz * z;
+      return [
+        ix * qw - iw * qx - iy * qz + iz * qy + t[0],
+        iy * qw - iw * qy - iz * qx + ix * qz + t[1],
+        iz * qw - iw * qz - ix * qy + iy * qx + t[2],
+      ];
+    };
+    const visit = (id, parents = [], seen = new Set()) => {
+      if (seen.has(id) || parents.length > 100) throw Error('模型节点循环');
+      seen = new Set(seen).add(id);
+      const node = model.nodes[id],
+        chain = [node, ...parents];
+      if (node.mesh != null)
+        for (const primitive of model.meshes[node.mesh].primitives) {
+          if ((primitive.mode ?? 4) !== 4 || primitive.extensions?.KHR_draco_mesh_compression)
+            throw Error('该模型需转换成普通三角网格预览');
+          const vertices = accessor(primitive.attributes.POSITION),
+            indices =
+              primitive.indices == null
+                ? Array.from({ length: vertices.length / 3 }, (_, i) => i)
+                : accessor(primitive.indices);
+          for (const index of indices) {
+            let p = vertices.slice(index * 3, index * 3 + 3);
+            for (const tr of chain) p = transform(tr, p);
+            push(...p);
+          }
+        }
+      for (const child of node.children || []) visit(child, chain, seen);
+    };
+    for (const id of model.scenes?.[model.scene || 0]?.nodes || []) visit(id);
+  }
+  if (!result.length || result.length % 9) throw Error('没有可预览的三角网格');
+  return new Float32Array(result);
+}
+function pmModelCanvas(canvas, positions) {
+  const gl = canvas.getContext('webgl');
+  if (!gl) throw Error('设备不支持 WebGL，请下载查看');
+  const size = positions.length,
+    min = [Infinity, Infinity, Infinity],
+    max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < size; i++) {
+    const k = i % 3;
+    min[k] = Math.min(min[k], positions[i]);
+    max[k] = Math.max(max[k], positions[i]);
+  }
+  const center = min.map((v, i) => (v + max[i]) / 2),
+    span = Math.max(...max.map((v, i) => v - min[i])) || 1,
+    vertices = new Float32Array(size);
+  for (let i = 0; i < size; i++) vertices[i] = ((positions[i] - center[i % 3]) / span) * 1.6;
+  const shader = (type, source) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, source);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error('3D着色器失败');
+    return s;
+  };
+  const program = gl.createProgram();
+  gl.attachShader(
+    program,
+    shader(
+      gl.VERTEX_SHADER,
+      'attribute vec3 p; uniform vec2 a; uniform vec2 ratio; uniform float zoom; varying float depth; void main(){ vec3 v=p; v=vec3(cos(a.x)*v.x+sin(a.x)*v.z,v.y,-sin(a.x)*v.x+cos(a.x)*v.z); v=vec3(v.x,cos(a.y)*v.y-sin(a.y)*v.z,sin(a.y)*v.y+cos(a.y)*v.z);depth=v.z;gl_Position=vec4(v.xy*ratio*zoom,v.z*0.3,1.0);}',
+    ),
+  );
+  gl.attachShader(
+    program,
+    shader(
+      gl.FRAGMENT_SHADER,
+      'precision mediump float; varying float depth;void main(){gl_FragColor=vec4(vec3(0.15,0.5,0.85)*(0.7+depth*0.3),1.0);}',
+    ),
+  );
+  gl.linkProgram(program);
+  gl.useProgram(program);
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(program, 'p');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
+  gl.enable(gl.DEPTH_TEST);
+  let yaw = 0.4,
+    pitch = 0.3,
+    zoom = 1,
+    last = null;
+  const draw = () => {
+    canvas.width = canvas.clientWidth * devicePixelRatio;
+    canvas.height = canvas.clientHeight * devicePixelRatio;
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(0.95, 0.96, 0.98, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.uniform2f(gl.getUniformLocation(program, 'a'), yaw, pitch);
+    gl.uniform2f(
+      gl.getUniformLocation(program, 'ratio'),
+      Math.min(1, canvas.height / canvas.width),
+      Math.min(1, canvas.width / canvas.height),
+    );
+    gl.uniform1f(gl.getUniformLocation(program, 'zoom'), zoom);
+    gl.drawArrays(gl.TRIANGLES, 0, vertices.length / 3);
+  };
+  canvas.onpointerdown = (e) => {
+    last = [e.clientX, e.clientY];
+    canvas.setPointerCapture(e.pointerId);
+  };
+  canvas.onpointermove = (e) => {
+    if (last) {
+      yaw += (e.clientX - last[0]) * 0.01;
+      pitch += (e.clientY - last[1]) * 0.01;
+      last = [e.clientX, e.clientY];
+      draw();
+    }
+  };
+  canvas.onpointerup = () => (last = null);
+  canvas.onwheel = (e) => {
+    e.preventDefault();
+    zoom = Math.min(5, Math.max(0.2, zoom * Math.exp(-e.deltaY * 0.001)));
+    draw();
+  };
+  draw();
+}
+
+async function pmCostView(d, epoch, token) {
+  const id = d.project.id,
+    [data, r] = await Promise.all([
+      api('GET', `/api/projects/${id}/costs`),
+      api('GET', `/api/projects/${id}/report`),
+    ]);
+  if (epoch !== pmPageEpoch || pmSelected !== id || token !== LS.get('token') || !$('#pmCosts')) return;
+  const mos = (db.productionOrders || []).filter((o) => o.projectId === id && o.status !== '已完成');
+  const amounts = 'profitCents' in r;
+  $('#pmCosts').innerHTML =
+    `<h3>工时、预算与项目成本</h3><div class="ops" style="flex-wrap:wrap">${can('project.work') ? '<button class="btn" id="pmWork">报工</button>' : ''}${can('project.costedit') && canCost() ? '<button class="btn" id="pmBudget">新建预算版本</button><button class="btn" id="pmAllocation">分摊报销费用</button>' : ''}${can('project.export') && amounts ? '<button class="btn" id="pmCostExport">导出成本明细</button>' : ''}</div>${amounts ? `<p>实际投入 ${money(r.actualIncurredCents / 100)} · 在制 ${money(r.wipCents / 100)} · 已完工成本 ${money(r.manufacturedCents / 100)}<br>净收入 ${money(r.revenueCents / 100)} · 已结转 ${money(r.cogsCents / 100)} · 直接费用 ${money(r.directExpenseCents / 100)} · 实际利润 ${money(r.profitCents / 100)}<br>采购承诺 ${money(r.committedCents / 100)} · 预计利润 ${r.forecastProfitCents == null ? '未设预算' : money(r.forecastProfitCents / 100)}</p>` : '<p class="sub-t">未授权查看成本及工资费率</p>'}<h4>报工记录</h4><div class="table-wrap"><table class="tbl"><thead><tr><th>日期 / 员工</th><th>工时</th><th>状态</th>${amounts ? '<th>金额</th>' : ''}<th>操作</th></tr></thead><tbody>${data.worklogs.map((w) => `<tr><td>${esc(w.date)} · ${esc((PEOPLE || []).find((u) => u.id === w.workerId)?.name || '历史员工')}</td><td>${w.minutes}分钟</td><td>${esc(w.status)}</td>${amounts ? `<td>${money((w.amountCents || 0) / 100)}</td>` : ''}<td>${w.status === '待审批' && can('project.costapprove') && amounts ? `<button class="tbtn" data-pm-cost-approve="${esc(w.id)}" data-kind="worklogs">批准并冻结费率</button>` : ''}${w.status === '已批准' && can('project.costapprove') ? `<button class="tbtn" data-pm-cost-reverse="${esc(w.id)}" data-kind="worklog">冲回</button>` : ''}</td></tr>`).join('')}</tbody></table></div>${amounts ? `<h4>预算版本</h4>${data.budgets.map((b) => `<p>${esc(b.id)} · ${esc(b.status)} · 预计收入 ${money(b.revenueCents / 100)}${b.status === '待审批' && can('project.costapprove') ? ` <button class="tbtn" data-pm-cost-approve="${esc(b.id)}" data-kind="budgets">批准预算</button>` : ''}</p>`).join('')}<h4>费用来源分摊</h4>${data.allocations.map((a) => `<p>${esc(a.sourceNo)} 第${a.sourceLine + 1}行 · ${esc(a.category)} · ${money(a.amountCents / 100)} · ${esc(a.status)}${a.status === '待审批' && can('project.costapprove') ? ` <button class="tbtn" data-pm-cost-approve="${esc(a.id)}" data-kind="allocations">批准分摊</button>` : ''}${a.status === '已批准' && can('project.costapprove') ? `<button class="tbtn" data-pm-cost-reverse="${esc(a.id)}" data-kind="allocation">冲回</button>` : ''}</p>`).join('')}<h4>成本事件（整数分，冲回追加记录）</h4><div class="table-wrap"><table class="tbl"><thead><tr><th>日期</th><th>来源</th><th>分类</th><th>变动金额</th></tr></thead><tbody>${r.entries.map((e) => `<tr><td>${esc(e.date)}</td><td>${esc(e.source.type)} · ${esc(e.source.no || e.source.id)}<div class="sub-t">${esc(e.eventId)}</div></td><td>${esc(e.bucket)}</td><td>${money(e.amountCents / 100)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+  if ($('#pmWork'))
+    $('#pmWork').onclick = () =>
+      pmForm(
+        '登记实际工时',
+        'worklogs',
+        [
+          { n: 'taskId', l: '任务', type: 'select', opts: d.tasks.map((t) => [t.id, t.name]) },
+          {
+            n: 'productionOrderId',
+            l: '生产订单',
+            type: 'select',
+            opts: [['', '项目直接人工'], ...mos.map((o) => [o.id, o.no])],
+          },
+          { n: 'date', l: '日期', type: 'date' },
+          { n: 'minutes', l: '分钟', type: 'number' },
+          { n: 'note', l: '工作内容', type: 'textarea' },
+        ],
+        { date: today(), minutes: 60 },
+      );
+  if ($('#pmBudget'))
+    $('#pmBudget').onclick = () =>
+      pmForm('项目预算', 'budgets', [
+        ...[
+          'material:材料',
+          'labor:人工',
+          'external:外协',
+          'overhead:制造费用',
+          'expense:直接费用',
+          'revenueCents:预计总收入',
+          'remainingCents:预计剩余总成本',
+        ].map((x) => {
+          const [n, l] = x.split(':');
+          return { n, l, type: 'number' };
+        }),
+        { n: 'reason', l: '预算说明', type: 'textarea' },
+      ]);
+  if ($('#pmAllocation'))
+    $('#pmAllocation').onclick = () => pmSourcePicker('分摊已批准报销', 'allocations', 'expenses', mos);
+  if ($('#pmCostExport'))
+    $('#pmCostExport').onclick = async () => {
+      try {
+        const r = await fetch(`/api/projects/${id}/report.csv`, {
+          headers: { Authorization: 'Bearer ' + LS.get('token') },
+        });
+        if (!r.ok) throw Error((await r.json()).error);
+        saveFile('项目成本.csv', 'text/csv', await r.arrayBuffer());
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+    };
+  pmCostRejectButtons($('#pmCosts'));
+  $('#pmCosts').onclick = (e) => {
+    const reject = e.target.closest('[data-pm-reject-id]');
+    if (reject) {
+      pmForm('驳回审批', 'rejections', [{ n: 'reason', l: '驳回原因', req: 1 }], {
+        type: reject.dataset.pmRejectType,
+        id: reject.dataset.pmRejectId,
+      });
+      return;
+    }
+    const a = e.target.closest('[data-pm-cost-approve]'),
+      v = e.target.closest('[data-pm-cost-reverse]');
+    if (a) {
+      pmForm(
+        '独立审批',
+        '' + a.dataset.kind + '/' + a.dataset.pmCostApprove + '/approve',
+        a.dataset.kind === 'worklogs'
+          ? [{ n: 'hourlyRateCents', l: '冻结小时费率（分）', type: 'number' }]
+          : [],
+      );
+    }
+    if (v)
+      pmForm('冲回成本明细', 'cost-reversals', [{ n: 'reason', l: '冲回原因', req: 1 }], {
+        type: v.dataset.kind,
+        id: v.dataset.pmCostReverse,
+      });
+  };
+}
+
+async function pmAdvancedView(d, epoch, token) {
+  const id = d.project.id,
+    s = await api('GET', `/api/projects/${id}/schedule`);
+  if (epoch !== pmPageEpoch || token !== LS.get('token') || pmSelected !== id || !$('#pmResources')) return;
+  let reservations = [],
+    shortages = [],
+    jobs = [];
+  try {
+    reservations = await api('GET', `/api/projects/${id}/reservations`);
+    if (can('inv.view') && can('production.view'))
+      shortages = await api('GET', `/api/projects/${id}/shortages`);
+    if (can('project.document')) jobs = await api('GET', `/api/projects/${id}/conversions`);
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+  if (epoch !== pmPageEpoch || token !== LS.get('token') || pmSelected !== id || !$('#pmResources')) return;
+  const dates = s.tasks
+      .flatMap((t) => [t.startDate, t.endDate])
+      .filter(Boolean)
+      .sort(),
+    start = dates[0],
+    end = dates.at(-1),
+    span = Math.max(1, (new Date(end) - new Date(start)) / 86400000);
+  $('#pmResources').innerHTML =
+    `<h3>计划与资源负荷</h3><div class="ops" style="flex-wrap:wrap">${can('project.task') ? '<button class="btn" id="pmResourceNew">登记人员 / 设备资源</button>' : ''}${can('project.edit') ? `<button class="btn" id="pmPlanChange">申请任务计划变更</button><button class="btn" id="pmReserve">预留生产物料</button><button class="btn" id="pmMaterialReturn">项目直接领料退回</button>${can('inv.void') ? '<button class="btn" id="pmCancelProduction">撤销生产订单</button>' : ''}<button class="btn" id="pmBusinessSplit">分配销售 / 采购明细</button>` : ''}${can('project.edit') && can('purchase') ? '<button class="btn" id="pmBuyShortage">缺料转采购草稿</button>' : ''}${can('project.costedit') ? '<button class="btn" id="pmBatchExpense">共享费用按基数分摊</button>' : ''}<button class="btn" id="pmPortfolio">跨项目汇总</button>${isAdmin() ? '<button class="btn" id="pmArchiveBackup">导出完整归档</button><button class="btn" id="pmArchiveRestore">恢复完整归档</button>' : ''}</div><p class="sub-t">${s.limitedScope ? '负荷仅统计可访问项目；' : '负荷统计全部可访问项目；'}按周一至周五分摊计划分钟，容量可配置。</p><div class="table-wrap"><table class="tbl"><thead><tr><th>任务</th><th>甘特（${esc(start || '未设日期')} ~ ${esc(end || '')}）</th><th>计划分钟</th></tr></thead><tbody>${s.tasks.map((t) => `<tr><td>${esc(t.name)}</td><td style="min-width:240px">${t.startDate && t.endDate ? `<div style="background:var(--bg);height:24px"><div style="height:24px;background:var(--primary);min-width:3px;margin-left:${Math.max(0, ((new Date(t.startDate) - new Date(start)) / 86400000 / span) * 90)}%;width:${Math.max(1, (((new Date(t.endDate) - new Date(t.startDate)) / 86400000 + 1) / (span + 1)) * 90)}%" title="${esc(t.startDate)} ~ ${esc(t.endDate)}"></div></div>` : '未排期'}</td><td>${t.plannedMinutes}</td></tr>`).join('')}</tbody></table></div><h4>日负荷</h4>${s.load.map((l) => `<p>${esc(l.name)} · ${esc(l.date)} · ${l.minutes}/${l.capacity} 分钟 ${l.overloaded ? '<b style="color:var(--red)">超负荷</b>' : '正常'}</p>`).join('') || '<p class="sub-t">安排日期和工时后显示</p>'}<h4>待批准计划变更</h4>${d.baselines
+      .filter((b) => b.type === 'plan_change' && b.status === '待审批')
+      .map(
+        (b) =>
+          `<p>${esc(b.reason)}${can('project.approve') ? ` <button class="tbtn" data-pm-plan-approve="${esc(b.id)}">独立批准</button>` : ''}</p>`,
+      )
+      .join(
+        '',
+      )}<h4>物料需求与预留</h4>${shortages.map((r) => `<p>${esc(r.name)} · 需求 ${r.need} · 可用 ${r.available} · 缺料 ${r.shortage} ${esc(r.unit)}</p>`).join('')}${reservations.map((r) => `<p>${esc(byId(db.products, r.productId)?.name || r.productId)} · 预留 ${r.remainingUnits / 10000} · ${esc(r.status)}${r.status === '有效' && can('project.edit') ? ` <button class="tbtn" data-pm-release="${esc(r.id)}">释放</button>` : ''}</p>`).join('')}<h4>预览转换队列</h4>${jobs.map((j) => `<p>${esc(pmPageDocuments?.versions.find((v) => v.id === j.versionId)?.revision || '图纸预览')} · ${esc(j.status)} ${esc(j.error || '')}</p>`).join('') || '<p class="sub-t">无转换任务</p>'}`;
+  if ($('#pmArchiveBackup')) $('#pmArchiveBackup').onclick = pmDownloadArchive;
+  if ($('#pmArchiveRestore')) $('#pmArchiveRestore').onclick = pmRestoreArchive;
+  const tasks = d.tasks.map((t) => [t.id, t.name]),
+    mos = (db.productionOrders || []).filter((o) => o.projectId === id && o.status === '待领料');
+  if ($('#pmResourceNew'))
+    $('#pmResourceNew').onclick = () =>
+      pmForm(
+        '项目资源',
+        'resources',
+        [
+          { n: 'kind', l: '类型', type: 'select', opts: ['人员', '设备'] },
+          { n: 'name', l: '资源名称', req: 1 },
+          { n: 'code', l: '共享设备编码（同编码合并负荷）' },
+          {
+            n: 'userId',
+            l: '人员（设备可不选）',
+            type: 'select',
+            opts: [['', '设备资源'], ...pmPeopleOptions()],
+          },
+          { n: 'capacityMinutes', l: '每日容量（分钟）', type: 'number' },
+        ],
+        { capacityMinutes: 480 },
+      );
+  if ($('#pmPlanChange'))
+    $('#pmPlanChange').onclick = () => {
+      formModal({
+        title: '任务计划变更',
+        fields: [
+          { n: 'taskId', l: '任务', type: 'select', opts: tasks },
+          { n: 'startDate', l: '开始日期', type: 'date' },
+          { n: 'endDate', l: '结束日期', type: 'date' },
+          { n: 'plannedMinutes', l: '计划分钟', type: 'number' },
+          { n: 'weight', l: '进度权重', type: 'number' },
+          {
+            n: 'resourceId',
+            l: '资源',
+            type: 'select',
+            opts: [['', '按负责人排期'], ...s.resources.map((r) => [r.id, r.name])],
+          },
+          {
+            n: 'cancel',
+            l: '是否取消任务',
+            type: 'select',
+            opts: [
+              ['', '否'],
+              ['yes', '是'],
+            ],
+          },
+          { n: 'reason', l: '变更原因', req: 1 },
+        ],
+        onSubmit: async (v) => {
+          try {
+            await pmWrite(`/api/projects/${id}/plan-changes`, {
+              reason: v.reason,
+              tasks: [
+                {
+                  id: v.taskId,
+                  startDate: v.startDate,
+                  endDate: v.endDate,
+                  plannedMinutes: v.plannedMinutes,
+                  weight: v.weight,
+                  resourceId: v.resourceId,
+                  cancel: v.cancel === 'yes',
+                },
+              ],
+            });
+            closeModal();
+            pmShow(id);
+          } catch (e) {
+            toast(e.message, 'error');
+          }
+        },
+      });
+    };
+  if ($('#pmCancelProduction'))
+    $('#pmCancelProduction').onclick = () =>
+      formModal({
+        title: '撤销项目生产订单',
+        fields: [
+          {
+            n: 'orderId',
+            l: '生产订单',
+            type: 'select',
+            opts: (db.productionOrders || [])
+              .filter((o) => o.projectId === id && o.status !== '已取消')
+              .map((o) => [o.id, o.no]),
+          },
+          { n: 'reason', l: '撤销原因', req: 1 },
+        ],
+        onSubmit: async (v) => {
+          await pmWrite(`/api/projects/${id}/production-orders/${v.orderId}/cancel`, { reason: v.reason });
+          closeModal();
+          await reload();
+          pmShow(id);
+        },
+      });
+  if ($('#pmMaterialReturn'))
+    $('#pmMaterialReturn').onclick = () => pmSourcePicker('项目直接领料退回', 'material-returns', 'material');
+  if ($('#pmReserve'))
+    $('#pmReserve').onclick = () =>
+      pmForm('足额预留生产物料', 'reservations', [
+        { n: 'productionOrderId', l: '待领料生产订单', type: 'select', opts: mos.map((o) => [o.id, o.no]) },
+      ]);
+  if ($('#pmBuyShortage'))
+    $('#pmBuyShortage').onclick = () =>
+      pmForm('缺料转采购草稿', 'purchase-suggestions', [
+        { n: 'supplierId', l: '供应商', type: 'select', opts: db.suppliers.map((s) => [s.id, s.name]) },
+      ]);
+  if ($('#pmBusinessSplit'))
+    $('#pmBusinessSplit').onclick = () => pmSourcePicker('分配业务明细', 'business-allocations', 'business');
+  if ($('#pmBatchExpense'))
+    $('#pmBatchExpense').onclick = () => pmSourcePicker('共享费用分摊', 'allocations/batch', 'expenses');
+  $('#pmPortfolio').onclick = async () => {
+    const actor = LS.get('token');
+    try {
+      const rows = await api('GET', '/api/project-reports');
+      if (actor !== LS.get('token')) return;
+      openModal(
+        modalHead('跨项目经营与进度') +
+          '<div class="m-body table-wrap"><table class="tbl"><thead><tr><th>项目</th><th>进度</th><th>未结事项</th><th>利润</th></tr></thead><tbody>' +
+          rows
+            .map(
+              (p) =>
+                `<tr><td>${esc(p.no)} · ${esc(p.name)}</td><td>${p.report.progress.percent}%</td><td>${p.report.openItems.length}</td><td>${'profitCents' in p.report ? money(p.report.profitCents / 100) : '无成本权限'}</td></tr>`,
+            )
+            .join('') +
+          '</tbody></table></div>',
+        'lg',
+      );
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  };
+  for (const b of $('#pmResources').querySelectorAll('[data-pm-plan-approve]')) {
+    const reject = document.createElement('button');
+    reject.className = 'tbtn';
+    reject.textContent = '驳回';
+    reject.dataset.pmRejectId = b.dataset.pmPlanApprove;
+    reject.dataset.pmRejectType = 'plan';
+    b.after(reject);
+  }
+  $('#pmResources').onclick = (e) => {
+    const reject = e.target.closest('[data-pm-reject-id]');
+    if (reject) {
+      pmForm('驳回计划变更', 'rejections', [{ n: 'reason', l: '驳回原因', req: 1 }], {
+        type: 'plan',
+        id: reject.dataset.pmRejectId,
+      });
+      return;
+    }
+    const a = e.target.closest('[data-pm-plan-approve]'),
+      r = e.target.closest('[data-pm-release]');
+    if (a) pmForm('批准计划变更', 'plan-changes/' + a.dataset.pmPlanApprove + '/approve', []);
+    if (r)
+      pmForm('释放物料预留', 'reservations/' + r.dataset.pmRelease + '/release', [
+        { n: 'reason', l: '释放原因' },
+      ]);
+  };
+}
+
+async function pmDownloadArchive() {
+  try {
+    const r = await fetch('/api/backup/archive', { headers: { Authorization: 'Bearer ' + LS.get('token') } });
+    if (!r.ok) throw Error((await r.json()).error);
+    saveFile('xerp-full-' + today() + '.db', 'application/octet-stream', await r.arrayBuffer());
+    toast('完整归档已导出，包含账号、业务数据和所有图纸');
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+function pmRestoreArchive() {
+  openModal(
+    modalHead('恢复完整归档') +
+      '<div class="m-body"><p>恢复将替换当前账套全部业务数据与账号，恢复前自动保存完整归档。恢复后需要重新登录。</p><label class="field"><span>选择完整 .db 归档</span><input type="file" id="pmArchiveInput" accept=".db"></label><label class="field"><span>输入“确认恢复”</span><input id="pmArchiveConfirm"></label></div><div class="m-foot"><button class="btn danger" id="pmArchiveGo">恢复</button></div>',
+  );
+  $('#pmArchiveGo').onclick = async () => {
+    const file = $('#pmArchiveInput').files[0];
+    if (!file || $('#pmArchiveConfirm').value !== '确认恢复') return toast('请选择归档并确认恢复', 'error');
+    const b = $('#pmArchiveGo');
+    b.disabled = true;
+    try {
+      const r = await fetch('/api/restore/archive', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + LS.get('token'), 'Content-Type': 'application/octet-stream' },
+        body: file,
+      });
+      const d = await r.json();
+      if (!r.ok) throw Error(d.error);
+      LS.set('token', null);
+      ME = null;
+      pmSelected = '';
+      closeModal();
+      showLogin('归档恢复完成，请重新登录');
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      b.disabled = false;
+    }
+  };
+}
+
+function pmBusinessLink(l) {
+  const target = {
+    productionOrders: ['productionView', l.sourceId],
+    sales: ['orderView', 'sales|' + l.sourceId],
+    purchases: ['orderView', 'purchase|' + l.sourceId],
+    stockDocs: ['docView', l.sourceId],
+    expenses: ['expView', l.sourceId],
+    contracts: ['go', 'contracts'],
+  }[l.type];
+  return target
+    ? `<button class="tbtn" data-act="${target[0]}" data-id="${esc(target[1])}">${esc(l.no || '关联单据')}</button>`
+    : esc(l.no || '关联单据');
+}
+function pmCostRejectButtons(root) {
+  for (const b of root.querySelectorAll('[data-pm-cost-approve]')) {
+    const reject = document.createElement('button');
+    reject.className = 'tbtn';
+    reject.textContent = '驳回';
+    reject.dataset.pmRejectType = { worklogs: 'worklog', budgets: 'budget', allocations: 'allocation' }[
+      b.dataset.kind
+    ];
+    reject.dataset.pmRejectId = b.dataset.pmCostApprove;
+    b.after(reject);
+  }
+}
+function pmDeleteProjectForm(p) {
+  const key = pmKey(),
+    actor = LS.get('token');
+  formModal({
+    title: '删除未引用的草稿项目',
+    fields: [],
+    onSubmit: async () => {
+      if (actor !== LS.get('token')) throw Error('账号已切换');
+      await api('DELETE', '/api/projects/' + p.id, { idempotencyKey: key });
+      pmSelected = '';
+      closeModal();
+      await reload();
+      pageProjectManagement();
+    },
+  });
+}
+function pmPeopleOptions() {
+  return (PEOPLE || []).map((u) => [u.id, u.name + '（' + u.username + '）']);
+}
+function pmYuanCents(raw) {
+  const s = String(raw || '0').trim();
+  if (!/^\d+(?:\.\d{1,2})?$/.test(s)) throw Error('金额请填写非负数，最多两位小数');
+  const [whole, frac = ''] = s.split('.');
+  const n = BigInt(whole) * 100n + BigInt(frac.padEnd(2, '0'));
+  if (n > BigInt(Number.MAX_SAFE_INTEGER)) throw Error('金额超出范围');
+  return Number(n);
+}
+function pmSourcePicker(title, tail, mode = '', mos = []) {
+  const projectId = pmSelected,
+    actor = LS.get('token'),
+    types =
+      mode === 'expenses'
+        ? ['expenses']
+        : mode === 'material'
+          ? ['stockDocs']
+          : mode === 'business'
+            ? ['sales', 'purchases']
+            : ['sales', 'purchases', 'stockDocs', 'expenses', 'productionOrders', 'contracts'];
+  const labels = {
+    sales: '销售',
+    purchases: '采购',
+    stockDocs: '库存',
+    expenses: '报销',
+    productionOrders: '生产',
+    contracts: '合同',
+  };
+  const rows = types.flatMap((type) =>
+    (db[type] || [])
+      .filter(
+        (o) =>
+          o.status !== '已作废' &&
+          (mode !== 'material' ||
+            (o.projectId === projectId && o.dir === 'out' && !o.productionOrderId && !o.srcOrderId)),
+      )
+      .map((o) => ({ type, o, value: type + '|' + o.id })),
+  );
+  formModal({
+    title,
+    fields: [
+      {
+        n: 'source',
+        l: '来源单据',
+        type: 'select',
+        opts: rows.map((r) => [
+          r.value,
+          labels[r.type] + ' · ' + (r.o.no || r.o.name || r.o.reason || '单据') + ' · ' + r.o.status,
+        ]),
+      },
+    ],
+    onSubmit: async (v) => {
+      if (actor !== LS.get('token') || pmSelected !== projectId) return;
+      const row = rows.find((r) => r.value === v.source);
+      if (!row) return toast('没有可选择的来源单据', 'error');
+      if (tail === 'links') {
+        await pmWrite(`/api/projects/${projectId}/links`, { type: row.type, sourceId: row.o.id });
+        closeModal();
+        await reload();
+        return pmShow(projectId);
+      }
+      const lines = row.o.lines || row.o.items || [],
+        lineOpts = lines.map((l, i) => [
+          String(i),
+          '第' +
+            (i + 1) +
+            '行 · ' +
+            (l.category || byId(db.products, l.productId)?.name || '明细') +
+            (l.qty ? ' · ' + l.qty + ' ' + (l.unit || '') : l.amount ? ' · ' + money(l.amount) : ''),
+        ]);
+      if (tail === 'material-returns') {
+        pmForm(
+          title,
+          tail,
+          [
+            { n: 'sourceLine', l: '原领料明细', type: 'select', opts: lineOpts },
+            { n: 'qty', l: '退料数量（基本单位）', type: 'number' },
+            { n: 'reason', l: '退料原因' },
+          ],
+          { sourceId: row.o.id },
+        );
+        return;
+      }
+      if (tail === 'business-allocations') {
+        pmForm(
+          title,
+          tail,
+          [
+            { n: 'sourceLine', l: '来源明细', type: 'select', opts: lineOpts },
+            { n: 'qty', l: '分配数量（基本单位）', type: 'number' },
+          ],
+          { sourceType: row.type, sourceId: row.o.id },
+        );
+        return;
+      }
+      if (tail === 'allocations/batch') {
+        const projects = (db.projects || []).filter((p) => ['执行中', '暂停'].includes(p.status));
+        const requestKey = pmKey();
+        formModal({
+          title: '共享费用按基数分摊',
+          fields: [
+            { n: 'sourceLine', l: '费用明细', type: 'select', opts: lineOpts },
+            { n: 'amount', l: '总分摊金额（元）' },
+            { n: 'basis', l: '分摊依据' },
+            ...projects.map((p, i) => ({
+              n: 'weight' + i,
+              l: p.name + ' 的分摊基数（0不参与）',
+              type: 'number',
+            })),
+          ],
+          onSubmit: async (x) => {
+            if (actor !== LS.get('token') || pmSelected !== projectId) return;
+            const targets = projects
+              .map((p, i) => ({ projectId: p.id, weight: x['weight' + i] || 0 }))
+              .filter((t) => t.weight > 0);
+            await api('POST', `/api/projects/${projectId}/${tail}`, {
+              sourceId: row.o.id,
+              sourceLine: Number(x.sourceLine),
+              amountCents: pmYuanCents(x.amount),
+              basis: x.basis,
+              targets,
+              idempotencyKey: requestKey,
+            });
+            closeModal();
+            pmShow(projectId);
+          },
+        });
+        return;
+      }
+      pmForm(
+        title,
+        tail,
+        [
+          { n: 'sourceLine', l: '费用明细', type: 'select', opts: lineOpts },
+          { n: 'amountCents', l: '分配金额' },
+          {
+            n: 'category',
+            l: '成本类别',
+            type: 'select',
+            opts: [
+              ['expense', '项目直接费用'],
+              ['external', '外协'],
+              ['overhead', '制造费用'],
+            ],
+          },
+          {
+            n: 'productionOrderId',
+            l: '归属生产订单',
+            type: 'select',
+            opts: [['', '项目直接费用'], ...mos.map((o) => [o.id, o.no])],
+          },
+          { n: 'basis', l: '分摊依据' },
+        ],
+        { sourceId: row.o.id },
+      );
+    },
   });
 }
 
@@ -10318,6 +11577,7 @@ const NAV = [
   {id:'dashboard', label:'工作台', icon:'dashboard', fn:pageDashboard, perm:'dashboard'},
   {group:'业务管理'},
   {id:'inventory', label:'库存管理', icon:'warehouse', fn:pageInventory, badge:() => lowStock().length, perm:'inv.view'},
+  {id:'projects', label:'项目管理', icon:'file', fn:pageProjectManagement, perm:'project.view'},
   {id:'production', label:'生产订单', icon:'box', fn:pageProduction, perm:'production.view'},
   {id:'products', label:'商品管理', icon:'box', fn:pageProducts, perm:'prod.view'},
   {id:'sales', label:'销售管理', icon:'sales', fn:() => pageOrders('sales'), badge:() => db.sales.filter(o => o.status === '待发货').length, perm:'sales'},
@@ -10769,7 +12029,7 @@ const A = {
   partyPaymentApply: id => partyPaymentApplyView(id),
   partyPaymentDel: id => { const pp = (db.partyPayments || []).find(p => p.id === id); confirmBox(`删除这笔${pp && pp.partyType === 'supplier' ? '付款' : '收款'} ${money(pp && pp.amount)} 吗？已核销的会同时冲回订单。`, () => mutate('DELETE', '/api/party-payments/' + id, undefined, '往来款已删除')); },
   projectEdit: id => projectEdit(id),
-  projectDel: id => { const p = byId(db.projects || [], id); confirmBox(`确认删除项目「${esc(p && p.name || '')}」吗？已被单据引用的不能删除。`, () => mutate('DELETE', '/api/projects/' + id, undefined, '项目已删除')); },
+  projectDel: id => { const p = byId(db.projects || [], id); if(p?.pmVersion)return pmDeleteProjectForm(p); confirmBox(`确认删除项目「${esc(p && p.name || '')}」吗？已被单据引用的不能删除。`, () => mutate('DELETE', '/api/projects/' + id, undefined, '项目已删除')); },
   orderReturn: v => { const [k, id] = split(v); closeModal(); orderModal(k + 'Return', null, id); },
   orderView: v => orderView(...split(v)),
   orderPrint: v => orderPrint(...split(v)),
