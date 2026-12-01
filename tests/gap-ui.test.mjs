@@ -15,3 +15,8 @@ test('actual order row renderer exposes editable taxes, deductible purchase tax 
   assert.equal(ctx.tb.innerHTML.includes('data-k="reasonId"'),kind.endsWith('Return'));
  }
 });
+
+test('shared selector helper returns iterable controls for all new forms',()=>{
+ const line=html.split('\n').find(l=>l.startsWith('const $$ = '));assert.ok(line);
+ const ctx={document:{querySelectorAll:()=>({0:{value:'a'},1:{value:'b'},length:2})}};vm.createContext(ctx);vm.runInContext(line+'\nresult=$$("input").map(x=>x.value).join(",");',ctx);assert.equal(ctx.result,'a,b');
+});

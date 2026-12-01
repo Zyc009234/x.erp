@@ -9,7 +9,7 @@ after(async()=>h?.close());
 test('server snapshots, draft generation, template variables and duplicate protection',async()=>{
  const preview=await h.ok('POST',`/api/orders/sales/${o.id}/contract-preview`,{});assert.match(preview.content,/合同商品/);assert.match(preview.content,/231.00/);assert.equal(preview.snapshot.items[0].tax.netCents,20000);
  const body={idempotencyKey:key(),version:o.version,amount:1};const ct=await h.ok('POST',`/api/orders/sales/${o.id}/contracts`,body);
- assert.equal(ct.status,'草稿');assert.equal(ct.amount,231);assert.ok(ct.content.includes(ct.no));
+ assert.equal(ct.sourceSnapshot.items[0].unit,'个');assert.equal(ct.status,'草稿');assert.equal(ct.amount,231);assert.ok(ct.content.includes(ct.no));
  assert.equal((await h.ok('POST',`/api/orders/sales/${o.id}/contracts`,body)).id,ct.id);
  assert.equal((await h.ok('POST',`/api/orders/sales/${o.id}/contracts`,{...body,idempotencyKey:key()})).id,ct.id);
  await h.ok('PUT','/api/products/'+p.id,{name:'已改名'});

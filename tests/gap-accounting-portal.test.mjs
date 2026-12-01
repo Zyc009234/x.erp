@@ -13,5 +13,5 @@ test('company books stay isolated; cross-company report retains selection and re
  assert.equal((await h.ok('GET','/api/accounting/books'))[0].id,book.id);
  await h.ok('POST','/api/portal/switch',{company:'other'});await h.ok('PUT','/api/settings',{modules:['finance']});assert.deepEqual(await h.ok('GET','/api/accounting/books'),[]);
  const b2=await h.ok('POST','/api/accounting/books',{idempotencyKey:crypto.randomUUID(),code:'primary',name:'第二账簿',startDate:day()});assert.notEqual(b2.id,book.id);
- assert.equal((await h.ok('GET','/api/portal/accounting/report?companies=default,other&bookCode=primary')).incomplete,false);
+ const complete=await h.ok('GET','/api/portal/accounting/report?companies=default,other&bookCode=primary');assert.equal(complete.incomplete,false,JSON.stringify(complete));
 });

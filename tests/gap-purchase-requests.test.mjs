@@ -7,7 +7,7 @@ const key=()=>crypto.randomUUID();
 before(async()=>{h=await start();await h.ok('PUT','/api/settings',{modules:['inventory','products','purchase','parties']});p=await h.ok('POST','/api/products',{name:'请购商品',unit:'个'});su=await h.ok('POST','/api/suppliers',{name:'采购方'});const role=await h.ok('POST','/api/roles',{name:'请购员工',perms:['purchase.request']});await h.ok('POST','/api/users',{username:'applicant',name:'申请人',password:'testing123',roleId:role.id});token=(await h.ok('POST','/api/login',{username:'applicant',password:'testing123'},null)).token;});
 after(async()=>h?.close());
 test('independent approval, idempotent conversion, partial occupancy and cancellation release',async()=>{
- const body={idempotencyKey:key(),purpose:'生产需要',items:[{productId:p.id,qty:5,estimatedPrice:2}]};
+ const body={idempotencyKey:key(),purpose:'生产需要',items:[{productId:p.id,qty:5,estimatedPrice:2,taxMode:'exclusive',taxRate:13,deductible:true}]};
  const pr=await h.ok('POST','/api/purchase-requests',body,token);
  assert.equal((await h.ok('POST','/api/purchase-requests',body,token)).id,pr.id);
  assert.equal((await h.admin('POST','/api/purchase-requests',{...body,purpose:'篡改'},token)).status,409);
@@ -16,7 +16,7 @@ test('independent approval, idempotent conversion, partial occupancy and cancell
  assert.equal((await h.admin('POST',`/api/purchase-requests/${pr.id}/actions/approve`,{idempotencyKey:key(),version:submitted.version},token)).status,403);
  const approved=await h.ok('POST',`/api/purchase-requests/${pr.id}/actions/approve`,{idempotencyKey:key(),version:submitted.version});
  const convert={idempotencyKey:key(),supplierId:su.id,sources:[{requestId:pr.id,lineId:pr.items[0].lineId,version:approved.version,qty:3}]};
- const po=await h.ok('POST','/api/purchase-requests/convert',convert);assert.equal(po.status,'待审核');
+ const po=await h.ok('POST','/api/purchase-requests/convert',convert);assert.equal(po.status,'待审核');assert.equal(po.taxSummary.grossCents,678);assert.equal(pr.items[0].estimatedTax.grossCents,1130);
  assert.equal((await h.ok('POST','/api/purchase-requests/convert',convert)).id,po.id);
  const left=await h.ok('GET','/api/purchase-requests/'+pr.id,undefined,token);assert.equal(left.items[0].remainingQty,2);assert.equal(left.execution,'部分转');
  assert.equal((await h.admin('POST','/api/purchase-requests/convert',{...convert,idempotencyKey:key()})).status,400);

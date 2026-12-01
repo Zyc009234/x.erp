@@ -1514,8 +1514,11 @@ function popMenu(anchor, items) {
   const close = e => { if (e && e.target === anchor) return; m.remove(); document.removeEventListener('click', close, true); removeEventListener('scroll', close, true); };
   setTimeout(() => { document.addEventListener('click', close, true); addEventListener('scroll', close, true); });
 }
+const $$ = (selector, root=document) => Array.from(root.querySelectorAll(selector));
 const customDefs = () => (db.productFields || []).filter(f => f.enabled);
 const customText = (p, f) => { const v = p.customValues?.[f.id]; return (Array.isArray(v) ? v : [v]).map(x => f.options?.find(o => o.id === x)?.name ?? (typeof x === 'boolean' ? (x ? '是' : '否') : x ?? '')).join('、'); };
+const visibleCustomColumns=()=>{const chosen=LS.get('productCustomColumns',null);return customDefs().filter(f=>!chosen||chosen.includes(f.id));};
+function productColumnSettings(){openModal(modalHead('商品扩展列')+'<div class="m-body">'+customDefs().map(f=>`<label class="field"><span>${esc(f.name)}</span><input type="checkbox" data-custom-column="${f.id}" ${visibleCustomColumns().some(x=>x.id===f.id)?'checked':''}></label>`).join('')+'</div><div class="m-foot"><button class="btn primary" id="customColumnsApply">应用</button></div>');$('#customColumnsApply').onclick=()=>{LS.set('productCustomColumns',$$('[data-custom-column]').filter(el=>el.checked).map(el=>el.dataset.customColumn));closeModal();pageProducts();};}
 function customFieldManage() {
   const defs = db.productFields || [];
   openModal(modalHead('商品字段设置') + '<div class="m-body"><button class="btn primary" id="cfNew">新增字段</button>' + defs.map(f => `<p>${esc(f.name)} · ${esc(f.code)} · ${esc(f.type)} · ${f.enabled ? '启用' : '停用'} <button class="btn sm" data-cf-edit="${f.id}">编辑</button></p>`).join('') + '</div>');
@@ -1531,12 +1534,13 @@ function customFieldManage() {
 function pageProducts() {
   const brands = [...new Set(db.products.map(p => p.brand).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh'));
   const filters = [
+    ...customDefs().map(f=>({key:'cf_'+f.id,label:'全部'+f.name,options:[...new Set(db.products.map(p=>customText(p,f)).filter(Boolean))].slice(0,200),test:(p,v)=>customText(p,f)===v})),
     {key:'cat', label:'全部分类', options:cats(), test:(p, v) => catMatch(p.category, v)},
     ...(brands.length ? [{key:'brand', label:'全部品牌', options:brands, test:(p, v) => p.brand === v}] : []),
     {key:'stock', label:'库存状态', options:['正常', '预警', '缺货'], test:(p, v) => v === '预警' ? p.stock < p.safety : stockStatus(p)[0] === v}
   ];
   const co = canCost(), sp = canSalePrice();
-  const btns = (isAdmin() ? '<button class="btn" data-act="customFieldManage">字段设置</button>' : '') + `<button class="btn" data-act="labelOpen">${ic('tag')}打印标签</button>`
+  const btns = (customDefs().length?'<button class="btn" data-act="productColumnSettings">扩展列</button>':'') + (isAdmin() ? '<button class="btn" data-act="customFieldManage">字段设置</button>' : '') + `<button class="btn" data-act="labelOpen">${ic('tag')}打印标签</button>`
     + (can('inv.export') || isAdmin() ? `<button class="btn" data-act="export" data-id="products">${ic('download')}导出</button>` : '')
     + (can('prod.edit') ? `<button class="btn" data-act="catManage">${ic('box')}分类</button><button class="btn" data-act="importOpen">${ic('upload')}导入</button>${can('bom') ? `<button class="btn" data-act="bomImport">${ic('upload')}导入 BOM</button>` : ''}<button class="btn primary" data-act="add" data-id="products">${ic('plus')}新增商品</button>` : '');
   $('#view').innerHTML = pageHead('商品管理', '维护商品档案、规格与安全库存') + `
@@ -1558,7 +1562,7 @@ function pageProducts() {
     ...(co ? [{t:'毛利率', cls:'num', r:p => p.price ? ((p.price - p.cost) / p.price * 100).toFixed(1) + '%' : '-', s:p => p.price ? (p.price - p.cost) / p.price : 0}] : []),
     {t:'库存', cls:'num', r:p => `<b>${num(p.stock)}</b>${stockText(p, p.stock) ? `<div class="sub-t">${esc(stockText(p, p.stock))}</div>` : ''}`, s:p => p.stock},
     {t:'状态', r:p => badge(...stockStatus(p))},
-    ...customDefs().map(f => ({t:f.name, r:p => esc(customText(p,f)),s:p => customText(p,f)})),
+    ...visibleCustomColumns().map(f => ({t:f.name, r:p => esc(customText(p,f)),s:p => customText(p,f)})),
     {t:'操作', r:p => `<div class="ops">${can('prod.edit') ? `<button class="icon-btn sm" data-act="imgView" data-id="${p.id}" title="商品图片">${ic('image')}</button>` : ''}${can('prod.edit') ? tbtn('编辑', 'edit', 'products|' + p.id) : ''}${can('inv.in') ? tbtn('入库', 'stock', 'in|' + p.id) : ''}${prodMoreItems(p).length ? tbtn('更多 ▾', 'prodMore', p.id) : ''}</div>`}
   ], bulk:{label:'商品', remove:id => '/api/products/' + id}, exp:{name:'商品列表', cols:[['商品编码', p => p.sku], ['商品名称', p => p.name], ['品牌', p => p.brand], ['规格型号', p => p.spec], ['分类', p => p.category], ['单位', p => p.unit], ['条码', p => p.barcode || ''], ['辅助单位', p => unitsToText(p.units)], ['默认采购单位', p => p.buyUnit || p.unit], ['默认销售单位', p => p.saleUnit || p.unit], ...(db.products.some(p => p.regNo || p.regHolder || p.manufacturer || p.regExp) ? [['注册证号', p => p.regNo || ''], ['注册人', p => p.regHolder || ''], ['生产厂家', p => p.manufacturer || ''], ['生产许可证号', p => p.prodLicense || ''], ['注册证有效期', p => p.regExp || '']] : []), ...(co ? [['成本价', p => p.cost]] : []), ...(sp ? [['销售价', p => p.price]] : []), ['库存', p => p.stock], ['安全库存', p => p.safety], ...customDefs().map(f => [f.name,p => customText(p,f)])]}});
 }
@@ -5691,7 +5695,7 @@ async function pageAccounting(){
   if(!books.some(b=>b.id===ui.glBook))ui.glBook=books[0]?.id;
   const book=books.find(b=>b.id===ui.glBook);
   $('#view').innerHTML=pageHead('多分录核算','公司独立账套，账簿独立审核、记账和结账')+`<div class="card"><div class="card-body"><div class="ops"><select class="select" id="glBook">${books.map(b=>`<option value="${b.id}" ${book?.id===b.id?'selected':''}>${esc(b.name)}（${esc(b.code)}）</option>`).join('')}</select>${glCan('edit')?'<button class="btn" id="glBookNew">新增账簿</button>':''}${PORTAL_COMPANIES.length>1?'<button class="btn" id="glAcross">跨公司核对</button>':''}</div><div id="glBody"></div></div></div>`;
-  if($('#glBookNew'))$('#glBookNew').onclick=()=>formModal({title:'建立核算账簿',fields:[{n:'code',l:'账簿编码',req:1},{n:'name',l:'账簿名称',req:1},{n:'startDate',l:'启用日期',type:'date',def:today()},{n:'independentReview',l:'凭证审核',type:'select',opts:[['1','制单与审核分离'],['','允许本人审核']]},{n:'legacyPolicy',l:'历史单据核算策略',type:'select',opts:[['review','税务口径不明确时进入异常队列'],['grossAsNet','经确认按原金额作为未税金额']]}],onSubmit:v=>glWrite('/api/accounting/books',{...v,independentReview:v.independentReview==='1'},'账簿已建立')});
+  if($('#glBookNew'))$('#glBookNew').onclick=()=>formModal({title:'建立核算账簿',fields:[{n:'code',l:'账簿编码',req:1},{n:'name',l:'账簿名称',req:1},{n:'startDate',l:'启用日期',type:'date',def:today()},{n:'independentReview',l:'凭证审核',type:'select',def:'1',opts:[['1','制单与审核分离'],['','允许本人审核']]},{n:'legacyPolicy',l:'历史单据核算策略',type:'select',opts:[['review','税务口径不明确时进入异常队列'],['grossAsNet','经确认按原金额作为未税金额']]}],onSubmit:v=>glWrite('/api/accounting/books',{...v,independentReview:v.independentReview==='1'},'账簿已建立')});
   $('#glBook').onchange=e=>{ui.glBook=e.target.value;pageAccounting();};
   if($('#glAcross'))$('#glAcross').onclick=()=>formModal({title:'跨公司账簿核对',fields:[{n:'companies',l:'公司编码（逗号分隔）',def:PORTAL_COMPANIES.map(c=>c.code).join(',')},{n:'bookCode',l:'相同账簿编码',def:book?.code||'',req:1},{n:'from',l:'开始日期',type:'date'},{n:'to',l:'结束日期',type:'date'}],onSubmit:async v=>{const r=await api('GET','/api/portal/accounting/report?'+new URLSearchParams(v));openModal(modalHead('跨公司账簿核对')+'<div class="m-body"><p>'+(r.incomplete?'存在不可用账套、未记账凭证或异常':'各账套已独立核对')+'；未做集团抵销。</p>'+r.rows.map(x=>`<p>${esc(x.name)}：${x.error?esc(x.error):esc(x.report.currency)+' · 借方 '+money(x.report.debitCents/100)+' · 贷方 '+money(x.report.creditCents/100)+' · 异常 '+x.report.errors+' · 待记账 '+x.report.pending}</p>`).join('')+'</div>');}});
   if(!book){$('#glBody').innerHTML='<p>先建立账簿，再维护期间、期初余额及凭证。</p>';return;}
@@ -5738,12 +5742,12 @@ async function pagePurchaseRequests(){
 function purchaseRequestEdit(o,initial=[]){
   const lines=(o?.items||initial).map(i=>({...i,qty:i.uqty||i.qty}));if(!lines.length)lines.push({productId:'',qty:1});
   formModal({title:o?'修改申请':'新增采购申请',size:'lg',data:o||{},fields:[{n:'purpose',l:'采购用途',req:1},{n:'dept',l:'部门'},{n:'date',l:'申请日期',type:'date',def:today()},{n:'needDate',l:'需求日期',type:'date'},{n:'projectId',l:'项目',type:'select',opts:[['','不关联'],...(db.projects||[]).map(p=>[p.id,p.name])]}],onSubmit:v=>{
-    const items=[...$('#prLines').querySelectorAll('tr')].map(tr=>({productId:tr.querySelector('[data-pr-product]').value,qty:tr.querySelector('[data-pr-qty]').value,unit:tr.querySelector('[data-pr-unit]').value,estimatedPrice:tr.querySelector('[data-pr-price]').value,note:tr.querySelector('[data-pr-note]').value}));
+    const items=[...$('#prLines').querySelectorAll('tr')].map(tr=>({productId:tr.querySelector('[data-pr-product]').value,qty:tr.querySelector('[data-pr-qty]').value,unit:tr.querySelector('[data-pr-unit]').value,estimatedPrice:tr.querySelector('[data-pr-price]').value,taxRate:tr.querySelector('[data-pr-taxrate]').value,taxMode:tr.querySelector('[data-pr-taxmode]').value,deductible:tr.querySelector('[data-pr-deductible]').checked,note:tr.querySelector('[data-pr-note]').value}));
     return mutate(o?'PUT':'POST','/api/purchase-requests'+(o?'/'+o.id:''),{...v,version:o?.version,idempotencyKey:crypto.randomUUID(),items},'申请已保存');
   }});
-  const draw=()=>{$('#prLines').innerHTML=lines.map((l,k)=>`<tr><td><select data-pr-product>${db.products.map(p=>`<option value="${p.id}" ${l.productId===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></td><td><input data-pr-unit value="${esc(l.unit||'')}" placeholder="基本单位"></td><td><input data-pr-qty type="number" min="0.01" step="any" value="${l.qty||1}"></td><td><input data-pr-price type="number" step="any" value="${l.estimatedPrice??''}" placeholder="可留空"></td><td><input data-pr-note value="${esc(l.note||'')}"></td><td><button class="btn sm" type="button" data-pr-del="${k}">删除</button></td></tr>`).join('');$$('[data-pr-del]').forEach(b=>b.onclick=()=>{lines.splice(+b.dataset.prDel,1);draw();});};
-  $('#mform').insertAdjacentHTML('beforeend','<div class="span2"><button class="btn" type="button" id="prAdd">添加明细</button><table class="tbl"><thead><tr><th>商品</th><th>单位</th><th>数量</th><th>估算单价</th><th>备注</th><th></th></tr></thead><tbody id="prLines"></tbody></table></div>');
-  const capture=()=>{$$('#prLines tr').forEach((tr,k)=>Object.assign(lines[k],{productId:tr.querySelector('[data-pr-product]').value,unit:tr.querySelector('[data-pr-unit]').value,qty:tr.querySelector('[data-pr-qty]').value,estimatedPrice:tr.querySelector('[data-pr-price]').value,note:tr.querySelector('[data-pr-note]').value}));};
+  const draw=()=>{$('#prLines').innerHTML=lines.map((l,k)=>`<tr><td><select data-pr-product>${db.products.map(p=>`<option value="${p.id}" ${l.productId===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></td><td><input data-pr-unit value="${esc(l.unit||'')}" placeholder="基本单位"></td><td><input data-pr-qty type="number" min="0.01" step="any" value="${l.qty||1}"></td><td><input data-pr-price type="number" step="any" value="${l.estimatedPrice??''}" placeholder="可留空"></td><td><select data-pr-taxmode>${[['legacy','未拆税估算'],['inclusive','含税估算'],['exclusive','未税估算']].map(([v,t])=>`<option value="${v}" ${l.taxMode===v?'selected':''}>${t}</option>`).join('')}</select><input data-pr-taxrate type="number" min="0" max="100" value="${l.taxRate??''}" placeholder="税率 %"><label>可抵扣<input data-pr-deductible type="checkbox" ${l.deductible?'checked':''}></label></td><td><input data-pr-note value="${esc(l.note||'')}"></td><td><button class="btn sm" type="button" data-pr-del="${k}">删除</button></td></tr>`).join('');$$('[data-pr-del]').forEach(b=>b.onclick=()=>{lines.splice(+b.dataset.prDel,1);draw();});};
+  $('#mform').insertAdjacentHTML('beforeend','<div class="span2"><button class="btn" type="button" id="prAdd">添加明细</button><table class="tbl"><thead><tr><th>商品</th><th>单位</th><th>数量</th><th>估算单价</th><th>税价估算</th><th>备注</th><th></th></tr></thead><tbody id="prLines"></tbody></table></div>');
+  const capture=()=>{$$('#prLines tr').forEach((tr,k)=>Object.assign(lines[k],{productId:tr.querySelector('[data-pr-product]').value,unit:tr.querySelector('[data-pr-unit]').value,qty:tr.querySelector('[data-pr-qty]').value,estimatedPrice:tr.querySelector('[data-pr-price]').value,taxRate:tr.querySelector('[data-pr-taxrate]').value,taxMode:tr.querySelector('[data-pr-taxmode]').value,deductible:tr.querySelector('[data-pr-deductible]').checked,note:tr.querySelector('[data-pr-note]').value}));};
   $('#prLines').oninput=capture;$('#prLines').onchange=capture;$('#prAdd').onclick=()=>{capture();lines.push({qty:1});draw();};draw();
 }
 function purchaseRequestView(o){
@@ -9024,7 +9028,7 @@ function pageFinance() {
       {t:'日期', r:x => x.date, s:x => x.date},
       {t:'往来单位', r:x => `<b>${esc(x.partyName)}</b>${x.taxId ? `<div class="sub-t">${esc(x.taxId)}</div>` : ''}`},
       {t:'关联订单', r:x => x.orderId ? `<a class="link" data-act="${x.orderKind === 'grain' ? 'grainView' : 'orderView'}" data-id="${x.orderKind === 'grain' ? x.orderId : x.orderKind + '|' + x.orderId}">${esc(x.orderNo)}</a>` : '<span class="sub-t">-</span>'},
-      {t:'含税金额', cls:'num', r:x => `<b>${money(x.amount)}</b><div class="sub-t">${x.taxRate}% · 不含税 ${money(x.netAmount)}</div>`, s:x => x.amount},
+      {t:'含税金额', cls:'num', r:x => `<b>${money(x.amount)}</b>${x.orderTaxCheck?.status==='difference'?'<div class="sub-t danger-text">订单税额／金额待核对</div>':''}<div class="sub-t">${x.taxRate}% · 不含税 ${money(x.netAmount)}</div>`, s:x => x.amount},
       {t:'税额', cls:'num', r:x => money(x.taxAmount), s:x => x.taxAmount},
       {t:'状态', r:x => badge(x.status)},
       {t:'操作', r:x => `<div class="ops">${x.status !== '已作废' ? tbtn('编辑', 'invEdit', x.id) : ''}${x.status === '待开具' ? tbtn('已开具', 'invDone', x.id, 'primary') : ''}${x.status === '待收票' ? tbtn('已收票', 'invDone', x.id, 'primary') : ''}${x.status === '已开具' || x.status === '已收票' ? tbtn('作废', 'invVoid', x.id, 'danger-text') : tbtn('删除', 'invDel', x.id, 'danger-text')}</div>`}
@@ -11845,7 +11849,7 @@ const A = {
   replenishRequest:()=>purchaseRequestEdit(null,repPicked().filter(x=>x.on&&x.qty>0).map(x=>({productId:x.pid,qty:x.qty}))),
   returnReasonManage, returnReasonReport,
   correctReturnReason,
-  customFieldManage,
+  productColumnSettings, customFieldManage,
   export: exportList,
   add: t => editEntity(t),
   partyImport: t => partyImport(t),

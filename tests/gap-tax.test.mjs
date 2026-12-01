@@ -44,3 +44,9 @@ test('freight penny and deductible slices conserve all amounts across three deli
  assert.equal(docs.reduce((a,d)=>a+d.items[0].tax.freightNetCents,0),1);
  for(const d of docs)assert.equal(d.items[0].tax.grossCents,d.items[0].tax.netCents+d.items[0].tax.taxCents);
 });
+test('invoice mismatch is visible without rewriting order tax snapshots',async()=>{
+ const o=await h.ok('POST','/api/orders/sales',{partyId:c.id,date:day(),taxMode:'inclusive',items:[{productId:p.id,qty:2,price:113,taxRate:13}]});
+ const first=await h.ok('POST','/api/invoices',{partyId:c.id,dir:'out',date:day(),amount:113,taxRate:13,orderKind:'sales',orderId:o.id});assert.equal(first.orderTaxCheck.status,'partial');
+ const second=await h.ok('POST','/api/invoices',{partyId:c.id,dir:'out',date:day(),amount:113,taxRate:9,orderKind:'sales',orderId:o.id});assert.equal(second.orderTaxCheck.status,'difference');
+ assert.equal((await h.ok('GET','/api/data')).data.sales.find(x=>x.id===o.id).taxSummary.taxCents,2600);
+});

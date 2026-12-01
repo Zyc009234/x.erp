@@ -1502,6 +1502,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
     });
     if (!items.length) fail('请至少添加一个商品');
     if(new Set(items.map(i=>i.lineId)).size!==items.length)fail('订单行标识重复');
+    if(id){const previous=get(C.col,id);items.forEach((i,k)=>{const prior=previous?.items.find(x=>x.lineId===i.lineId)||previous?.items[k];if(prior?.externalLineId)i.externalLineId=prior.externalLineId;});}
     const taxData = gap ? gap.priceOrder(ctx,kind,items,id ? get(C.col,id) : null,src) : {};
     if (src) {
       const left = returnable(src, id);
@@ -4268,6 +4269,7 @@ function saveInvoice(ctx, id) {
       createdAt: existing ? existing.createdAt : new Date().toISOString(),
       ...(existing ? { editor: ctx.user.name, editedAt: new Date().toISOString() } : {})
     };
+    if(orderId&&['sales','purchase'].includes(orderKind)){const order=get(ORD[orderKind].col,orderId);const related=[...list('invoices').filter(i=>i.id!==rec.id&&i.orderId===orderId&&i.orderKind===orderKind&&i.status!=='已作废'),...(status!=='已作废'?[rec]:[])];const gross=round2(sum(related,i=>i.amount)),tax=round2(sum(related,i=>i.taxAmount));const expected=order?.taxSummary;rec.orderTaxCheck={status:!expected||expected.taxCents==null?'unknown':gross*100>expected.grossCents+0.1||Math.abs(gross*100-expected.grossCents)<0.1&&Math.abs(tax*100-expected.taxCents)>0.1?'difference':Math.abs(gross*100-expected.grossCents)<0.1?'matched':'partial',orderGrossCents:expected?.grossCents??null,orderTaxCents:expected?.taxCents??null,invoicedCents:Math.round(gross*100),invoicedTaxCents:Math.round(tax*100)};}
     put('invoices', rec);
     audit(ctx, (existing ? '修改' : '登记') + (dir === 'out' ? '销项发票' : '进项发票'), `${rec.no} ${rec.partyName} ¥${rec.amount.toFixed(2)}`);
     return rec;
@@ -8926,8 +8928,8 @@ function saveContract(ctx, id, noTx = false) {
     const title = str(b.title, 100) || fail('请填写合同标题');
     const kind = ['销售合同', '采购合同', '粮食购销合同', '通用合同'].includes(b.kind) ? b.kind : '通用合同';
     if (!canSeeContractKind(kind, ctx)) fail(`没有权限创建或修改「${kind}」`, 403);
-    const partyType = ['customer', 'supplier'].includes(b.partyType) ? b.partyType : '';
-    const partyId = str(b.partyId, 64);
+    const partyType = ['customer', 'supplier'].includes(b.partyType) ? b.partyType : (old?.partyType || '');
+    const partyId = str(b.partyId ?? old?.partyId, 64);
     const partyRec = partyId ? get(partyType === 'supplier' ? 'suppliers' : 'customers', partyId) : null;
     if (partyRec && partyType === 'customer' && !canSeeCustomer(partyRec, ctx)) fail('只能为自己负责的客户签订合同', 403);
     const partyName = str(b.partyName, 100) || (partyRec ? partyRec.name : '') || fail('请填写对方单位 / 姓名');
@@ -8947,6 +8949,7 @@ function saveContract(ctx, id, noTx = false) {
       status: ['草稿', '执行中', '已完成', '已终止'].includes(b.status) ? b.status : (old ? old.status : '执行中'),
       tplId: str(b.tplId, 64), content, note: str(b.note, 300)
     };
+    if(rec.sourceSnapshot)rec.contentHash=gap.hash(rec.content);
     put('contracts', rec); audit(ctx, old ? '修改合同' : '新建合同', `${rec.no} ${rec.title}`); return rec;
   };
   return noTx ? run() : tx(run);
