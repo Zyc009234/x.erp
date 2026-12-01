@@ -1,0 +1,36 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { start } from './helpers/open-api.mjs';
+let h;
+before(async () => { h = await start(); await h.ok('PUT','/api/settings',{modules:['products','inventory','finance']}); });
+after(async () => h?.close());
+test('typed custom fields, defaults, partial updates, import and backup', async () => {
+  const f = await h.ok('POST','/api/product-fields',{code:'rating',name:'等级',type:'select',options:[{id:'a',name:'甲'}],defaultValue:'a'});
+  const n = await h.ok('POST','/api/product-fields',{code:'length',name:'长度',type:'number',min:1,max:10});
+  const p = await h.ok('POST','/api/products',{name:'测试',sku:'CF1',unit:'个',customValues:{[n.id]:2}});
+  assert.equal(p.customValues[f.id],'a');
+  await h.ok('PUT','/api/products/'+p.id,{name:'旧客户端改名'});
+  assert.equal((await h.ok('GET','/api/data')).data.products.find(x=>x.id===p.id).customValues[n.id],2);
+  assert.equal((await h.admin('PUT','/api/products/'+p.id,{customValues:{[n.id]:20}})).status,400);
+  assert.equal((await h.admin('PUT','/api/products/'+p.id,{customValues:{unknown:1}})).status,400);
+  await h.ok('POST','/api/products/import',{rows:[{sku:'CF1',customValues:{[n.id]:3}}]});
+  assert.equal((await h.ok('GET','/api/data')).data.products.find(x=>x.id===p.id).customValues[n.id],3);
+  const b = await h.ok('GET','/api/backup'); assert.equal(b.data.productFields.length,2);
+  await h.ok('POST','/api/restore',b);
+  h.token = (await h.ok('POST','/api/login',{username:'admin',password:'open-test-123'},null)).token;
+  assert.equal((await h.ok('GET','/api/data')).data.products.find(x=>x.id===p.id).customValues[n.id],3);
+  assert.equal((await h.admin('PUT','/api/product-fields/'+f.id,{...f,type:'text'})).status,400);
+  assert.equal((await h.admin('PUT','/api/product-fields/'+f.id,{...f,version:0})).status,409);
+});
+test('field permissions apply to list, writes and non-admin configuration', async () => {
+  const f = await h.ok('POST','/api/product-fields',{code:'secret',name:'内部字段',readPerm:'finance',writePerm:'finance'});
+  const p = await h.ok('POST','/api/products',{name:'敏感商品',customValues:{[f.id]:'秘密'}});
+  const role = await h.ok('POST','/api/roles',{name:'商品编辑',perms:['prod.view','prod.edit']});
+  await h.ok('POST','/api/users',{username:'editor',name:'编辑',password:'testing123',roleId:role.id});
+  const token = (await h.ok('POST','/api/login',{username:'editor',password:'testing123'},null)).token;
+  const data = await h.ok('GET','/api/data',undefined,token);
+  assert.equal(data.data.productFields.some(x=>x.id===f.id),false);
+  assert.equal(data.data.products.find(x=>x.id===p.id).customValues[f.id],undefined);
+  assert.equal((await h.admin('PUT','/api/products/'+p.id,{customValues:{[f.id]:'越权'}},token)).status,403);
+  assert.equal((await h.admin('POST','/api/product-fields',{code:'x',name:'越权'},token)).status,403);
+});

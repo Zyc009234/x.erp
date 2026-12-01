@@ -114,7 +114,7 @@ db.exec(`
   }
 }
 try { db.exec('ALTER TABLE users ADD COLUMN perms TEXT'); } catch (e) {}  // 细化权限（JSON 数组），NULL 表示旧账号：拥有全部业务权限
-let openApi = null;
+let openApi = null, gap = null;
 const S = {
   list: db.prepare('SELECT data FROM docs WHERE col = ? ORDER BY rowid DESC'),
   get: db.prepare('SELECT data FROM docs WHERE col = ? AND id = ?'),
@@ -177,7 +177,7 @@ const fail = (msg, status) => { throw new HttpError(msg, status); };
 function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(), ctx.user ? ctx.user.name : '-', action, String(detail).slice(0, 300), ctx.ip || ''); }
 
 /* ================= 业务常量 ================= */
-const COLS = ['products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'contracts', 'contractTpls', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests'];
+const COLS = ['productFields', 'gapRequests', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'contracts', 'contractTpls', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests'];
 const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
@@ -370,7 +370,7 @@ function maskProduct(ctx, p) {
     const { price, ...rest } = out;
     out = rest;
   }
-  return out;
+  return gap ? gap.maskCustom(ctx, out) : out;
 }
 function maskOrder(ctx, kind, o) {
   if (!o || !Array.isArray(o.items)) return o;
@@ -1063,6 +1063,7 @@ function saveEntity(ctx, col, id, noTx = false) {
       }
     }
     const r = { ...(rec || {}), ...v };
+    if (col === 'products' && gap) r.customValues = gap.cleanCustom(ctx, ctx.body, rec);
     if (col === 'deliveries' && !rec) {
       r.creatorId = ctx.user.id;
       r.creator = ctx.user.name;
@@ -3681,6 +3682,7 @@ function importProducts(ctx) {
       if (safety !== undefined) fields.safety = safety;
       if (weight !== undefined) fields.weight = round3(weight);
       if (canP && price !== undefined) fields.price = round2(price);
+      try { if (gap) fields.customValues = gap.cleanCustom(ctx, raw, old); } catch (e) { return err(e.message); }
       const p = bySku.get(sku);
       if (p) {
         if (!update) { skipped++; return; }
@@ -4049,6 +4051,7 @@ function ecOrders(ctx) {
 function visibleData(ctx) {
   const P = ctx.perms, any = (...k) => k.some(x => P.has(x));
   const want = {
+    productFields: true,
     products: any('production.create', 'inv.view', 'prod.view', 'sales', 'purchase', 'agri', 'dashboard', 'reports'),
     stockLogs: any('inv.view', 'dashboard'), stockDocs: P.has('inv.view'), checkDocs: P.has('inv.view'),
     sales: any('sales', 'dashboard', 'reports', 'parties'), purchases: any('purchase', 'dashboard', 'reports', 'parties'),
@@ -4152,6 +4155,7 @@ function visibleData(ctx) {
       data.finance = data.finance.filter(f => (f.ref && (visOrderNos.has(f.ref) || visPpNos.has(f.ref))) || (['销售收款', '销售退款', '销售收款(核销)'].includes(f.category) && f.operator === ctx.user.name));
     }
   }
+  if (gap) { data.products = data.products.map(p => gap.maskCustom(ctx, p)); data.productFields = data.productFields.filter(f => !f.readPerm || ctx.perms.has(f.readPerm)); }
   return data;
 }
 
@@ -8085,6 +8089,8 @@ const routes = [];
 // opts.perm：所需权限键，或根据请求返回权限键的函数
 const route = (method, pattern, handler, opts = {}) =>
   routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, auth: opts.auth !== false, admin: !!opts.admin, perm: opts.perm, raw:!!opts.raw });
+
+gap = require('./gap-features').createGapFeatures({ db, route, tx, get, list, put, getMeta, setMeta, uid, fail, audit, str, permKeys: PERM_KEYS });
 
 route('GET', '/api/ping', () => {
   const adm = S.userByName.get('admin');

@@ -1346,9 +1346,10 @@ async function editEntity(type, id) {
     fields.push({n:'ownerId', l:'负责业务员', type:'select', opts:pOpts});
   }
   const data = rec ? {...rec, batch:rec.batch ? '1' : '', serial:rec.serial ? '1' : '', dec:rec.dec ? '1' : '', ...(type === 'deliveries' ? { paid: rec.paid ? '1' : '' } : {})} : {};
+  if (type === 'products') for (const f of customDefs()) { const writable = !f.writePerm || can(f.writePerm); fields.push({n:'cf_' + f.id,l:f.name + (f.unit ? '（' + f.unit + '）' : ''),type:f.type === 'boolean' || f.type === 'select' ? 'select' : f.type === 'multiselect' ? 'text' : f.type, opts:f.type === 'boolean' ? [['','未填写'],['true','是'],['false','否']] : [['','未填写'],...(f.options || []).filter(o => o.enabled).map(o => [o.id,o.name])],disabled:!writable,ph:f.type === 'multiselect' ? '选项编码，逗号分隔' : '',req:f.required && !rec}); const value = rec?.customValues?.[f.id] ?? (!rec ? f.defaultValue : ''); data['cf_' + f.id] = Array.isArray(value) ? value.join(',') : value; }
   let readPack = null;
   formModal({title:(rec ? '编辑' : '新增') + cfg.title, fields, data, size:type === 'products' || canEmpAcc ? 'lg' : '', onSubmit: async v => {
-    if (type === 'products') { try { Object.assign(v, readPack()); } catch (e) { toast(e.message, 'error'); return; } }
+    if (type === 'products') { v.customValues = {}; for (const f of customDefs()) { const k = 'cf_' + f.id; if (!(k in v)) continue; const x = v[k]; v.customValues[f.id] = x === '' ? null : f.type === 'boolean' ? x === 'true' : f.type === 'number' ? +x : f.type === 'multiselect' ? x.split(/[,，]/).map(t => t.trim()).filter(Boolean) : x; delete v[k]; } try { Object.assign(v, readPack()); } catch (e) { toast(e.message, 'error'); return; } }
     if (canEmpAcc && !v.userId && $('#empAccCreate') && $('#empAccCreate').checked) {
       const username = ($('#empAccUser').value || '').trim(), password = $('#empAccPwd').value || '', roleId = $('#empAccRole').value;
       if (!username) return toast('请填写登录用户名', 'error');
@@ -1513,6 +1514,20 @@ function popMenu(anchor, items) {
   const close = e => { if (e && e.target === anchor) return; m.remove(); document.removeEventListener('click', close, true); removeEventListener('scroll', close, true); };
   setTimeout(() => { document.addEventListener('click', close, true); addEventListener('scroll', close, true); });
 }
+const customDefs = () => (db.productFields || []).filter(f => f.enabled);
+const customText = (p, f) => { const v = p.customValues?.[f.id]; return (Array.isArray(v) ? v : [v]).map(x => f.options?.find(o => o.id === x)?.name ?? (typeof x === 'boolean' ? (x ? '是' : '否') : x ?? '')).join('、'); };
+function customFieldManage() {
+  const defs = db.productFields || [];
+  openModal(modalHead('商品字段设置') + '<div class="m-body"><button class="btn primary" id="cfNew">新增字段</button>' + defs.map(f => `<p>${esc(f.name)} · ${esc(f.code)} · ${esc(f.type)} · ${f.enabled ? '启用' : '停用'} <button class="btn sm" data-cf-edit="${f.id}">编辑</button></p>`).join('') + '</div>');
+  const edit = f => formModal({ title:f ? '编辑字段' : '新增字段', data:{...f, required:f?.required ? '1' : '', enabled:f?.enabled === false ? '' : '1', options:(f?.options || []).map(o => o.id + '=' + o.name + (o.enabled === false ? '=停用' : '')).join('\n')}, fields:[
+    {n:'code',l:'字段编码',req:1,disabled:!!f},{n:'name',l:'显示名称',req:1},{n:'type',l:'类型',type:'select',disabled:!!f,opts:[['text','文本'],['number','数字'],['date','日期'],['select','单选'],['multiselect','多选'],['boolean','是／否']]},
+    {n:'unit',l:'单位'},{n:'required',l:'必填',type:'select',opts:[['','否'],['1','是']]},{n:'enabled',l:'状态',type:'select',opts:[['1','启用'],['','停用']]},{n:'sort',l:'排序',type:'number'},
+    {n:'readPerm',l:'查看权限',type:'select',opts:[['','跟随商品权限'],['inv.cost','成本权限'],['finance','财务权限']]},{n:'writePerm',l:'编辑权限',type:'select',opts:[['','跟随商品编辑权限'],['inv.cost','成本权限'],['finance','财务权限']]},
+    {n:'options',l:'选项（每行 编码=名称，停用加 =停用）',type:'textarea',span:1}
+  ], onSubmit:v => mutate(f ? 'PUT' : 'POST','/api/product-fields' + (f ? '/' + f.id : ''),{...v, code:f?.code || v.code,type:f?.type || v.type,version:f?.version,required:v.required === '1',enabled:v.enabled === '1',options:v.options.split('\n').filter(Boolean).map(t => {const [id,name,off] = t.split('='); return {id,name,enabled:off !== '停用'};})},'字段已保存') });
+  $('#cfNew').onclick = () => edit();
+  $$('[data-cf-edit]').forEach(b => b.onclick = () => edit(defs.find(f => f.id === b.dataset.cfEdit)));
+}
 function pageProducts() {
   const brands = [...new Set(db.products.map(p => p.brand).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh'));
   const filters = [
@@ -1521,7 +1536,7 @@ function pageProducts() {
     {key:'stock', label:'库存状态', options:['正常', '预警', '缺货'], test:(p, v) => v === '预警' ? p.stock < p.safety : stockStatus(p)[0] === v}
   ];
   const co = canCost(), sp = canSalePrice();
-  const btns = `<button class="btn" data-act="labelOpen">${ic('tag')}打印标签</button>`
+  const btns = (isAdmin() ? '<button class="btn" data-act="customFieldManage">字段设置</button>' : '') + `<button class="btn" data-act="labelOpen">${ic('tag')}打印标签</button>`
     + (can('inv.export') || isAdmin() ? `<button class="btn" data-act="export" data-id="products">${ic('download')}导出</button>` : '')
     + (can('prod.edit') ? `<button class="btn" data-act="catManage">${ic('box')}分类</button><button class="btn" data-act="importOpen">${ic('upload')}导入</button>${can('bom') ? `<button class="btn" data-act="bomImport">${ic('upload')}导入 BOM</button>` : ''}<button class="btn primary" data-act="add" data-id="products">${ic('plus')}新增商品</button>` : '');
   $('#view').innerHTML = pageHead('商品管理', '维护商品档案、规格与安全库存') + `
@@ -1532,7 +1547,7 @@ function pageProducts() {
     ${kpi('库存预警', lowStock().length, 'alert', 'red')}
   </div>
   <div class="card">${toolbar('products', {placeholder:'搜索编码 / 名称 / 品牌 / 规格', filters, buttons:btns})}<div id="list-products"></div></div>`;
-  mountList('products', {rows:() => db.products, search:p => p.sku + (p.barcode || '') + p.name + (p.brand || '') + (p.spec || '') + p.category + (p.regNo || '') + (p.regHolder || '') + (p.manufacturer || ''), filters, columns:[
+  mountList('products', {rows:() => db.products, search:p => p.sku + (p.barcode || '') + p.name + (p.brand || '') + (p.spec || '') + p.category + (p.regNo || '') + (p.regHolder || '') + (p.manufacturer || '') + customDefs().map(f => customText(p,f)).join(' '), filters, columns:[
     {t:'商品编码', r:p => `<span class="sub-t">${esc(p.sku)}</span>${p.barcode ? `<div class="sub-t">${ic('barcode')} ${esc(p.barcode)}</div>` : ''}`, s:p => p.sku},
     {t:'商品名称', r:p => `<div class="pcell">${pimg(p)}<div><b>${esc(p.name)}</b>${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}${can('bom') && (p.bom || []).length ? ` <a class="badge purple plain" data-act="bomOpen" data-id="${p.id}" title="BOM 物料清单">BOM ${p.bom.length}</a>` : ''}${p.spec ? `<div class="sub-t">${esc(p.spec)}</div>` : ''}</div></div>`, s:p => p.name},
     {t:'品牌', r:p => p.brand ? badge(p.brand, 'blue plain') : '<span class="sub-t">-</span>', s:p => p.brand || ''},
@@ -1543,8 +1558,9 @@ function pageProducts() {
     ...(co ? [{t:'毛利率', cls:'num', r:p => p.price ? ((p.price - p.cost) / p.price * 100).toFixed(1) + '%' : '-', s:p => p.price ? (p.price - p.cost) / p.price : 0}] : []),
     {t:'库存', cls:'num', r:p => `<b>${num(p.stock)}</b>${stockText(p, p.stock) ? `<div class="sub-t">${esc(stockText(p, p.stock))}</div>` : ''}`, s:p => p.stock},
     {t:'状态', r:p => badge(...stockStatus(p))},
+    ...customDefs().map(f => ({t:f.name, r:p => esc(customText(p,f)),s:p => customText(p,f)})),
     {t:'操作', r:p => `<div class="ops">${can('prod.edit') ? `<button class="icon-btn sm" data-act="imgView" data-id="${p.id}" title="商品图片">${ic('image')}</button>` : ''}${can('prod.edit') ? tbtn('编辑', 'edit', 'products|' + p.id) : ''}${can('inv.in') ? tbtn('入库', 'stock', 'in|' + p.id) : ''}${prodMoreItems(p).length ? tbtn('更多 ▾', 'prodMore', p.id) : ''}</div>`}
-  ], bulk:{label:'商品', remove:id => '/api/products/' + id}, exp:{name:'商品列表', cols:[['商品编码', p => p.sku], ['商品名称', p => p.name], ['品牌', p => p.brand], ['规格型号', p => p.spec], ['分类', p => p.category], ['单位', p => p.unit], ['条码', p => p.barcode || ''], ['辅助单位', p => unitsToText(p.units)], ['默认采购单位', p => p.buyUnit || p.unit], ['默认销售单位', p => p.saleUnit || p.unit], ...(db.products.some(p => p.regNo || p.regHolder || p.manufacturer || p.regExp) ? [['注册证号', p => p.regNo || ''], ['注册人', p => p.regHolder || ''], ['生产厂家', p => p.manufacturer || ''], ['生产许可证号', p => p.prodLicense || ''], ['注册证有效期', p => p.regExp || '']] : []), ...(co ? [['成本价', p => p.cost]] : []), ...(sp ? [['销售价', p => p.price]] : []), ['库存', p => p.stock], ['安全库存', p => p.safety]]}});
+  ], bulk:{label:'商品', remove:id => '/api/products/' + id}, exp:{name:'商品列表', cols:[['商品编码', p => p.sku], ['商品名称', p => p.name], ['品牌', p => p.brand], ['规格型号', p => p.spec], ['分类', p => p.category], ['单位', p => p.unit], ['条码', p => p.barcode || ''], ['辅助单位', p => unitsToText(p.units)], ['默认采购单位', p => p.buyUnit || p.unit], ['默认销售单位', p => p.saleUnit || p.unit], ...(db.products.some(p => p.regNo || p.regHolder || p.manufacturer || p.regExp) ? [['注册证号', p => p.regNo || ''], ['注册人', p => p.regHolder || ''], ['生产厂家', p => p.manufacturer || ''], ['生产许可证号', p => p.prodLicense || ''], ['注册证有效期', p => p.regExp || '']] : []), ...(co ? [['成本价', p => p.cost]] : []), ...(sp ? [['销售价', p => p.price]] : []), ['库存', p => p.stock], ['安全库存', p => p.safety], ...customDefs().map(f => [f.name,p => customText(p,f)])]}});
 }
 
 /* ---------- BOM（物料清单）：商品管理里每个商品可设；表头可选、可加自定义列；可导入 Excel；成本按物料逐项累加 ---------- */
@@ -2897,7 +2913,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
     : false;
   const cols = tpl.cols.filter(c => c.on && (showMoney || !['price', 'amount'].includes(c.k)) && !blankCol(c.k));
   const val = (c, it, n) => {
-    if (isCustomPrintCol(c.k)) return c.def ? esc(c.def) : '&nbsp;';
+    if (isCustomPrintCol(c.k)) return c.def ? esc(c.def.replace(/\{\{product\.([A-Za-z][A-Za-z0-9_]*)\}\}/g, (_,code) => {const f=customDefs().find(f=>f.code===code);return f?customText(it.p,f):'';})) : '&nbsp;';
     return ({idx:n + 1, sku:esc(it.p.sku), barcode:esc(it.p.barcode || ''), name:esc(it.p.name), brand:esc(it.p.brand || ''), spec:esc(it.p.spec || ''), unit:esc(it.unit), qty:it.qty,
       price:fmtPrice(it.price), amount:it.amount.toFixed(2), category:esc(it.category || ''), batch:esc(it.batch), regNo:esc(it.regNo), regHolder:esc(it.regHolder), manufacturer:esc(it.manufacturer), expiry:esc(it.expiry),
       note:esc(batchInNote ? [it.batch && '批次 ' + it.batch, it.note].filter(Boolean).join('；') : it.note)})[c.k];
@@ -5335,12 +5351,13 @@ function sheetToRows(aoa) {
   if (hi < 0) throw new Error('没找到表头，第一行需要包含「商品编码」列，建议下载模板填写');
   const map = {};
   aoa[hi].forEach((h, i) => { const col = IMPORT_COLS.find(([, l, al]) => [l, ...al].map(norm).includes(norm(h))); if (col && !(col[0] in map)) map[col[0]] = i; });
+  const customMap = []; aoa[hi].forEach((h,i) => { const f = customDefs().find(f => [f.code,f.name].some(n => norm(n) === norm(h))); if(f) customMap.push([f,i]); });
   // _row：在表格里的实际行号，报错时好定位
-  return aoa.slice(hi + 1).map((r, j) => { const o = {}; for (const [k, i] of Object.entries(map)) { const v = r[i]; o[k] = typeof v === 'string' ? v.trim() : v; } return [o, hi + 2 + j]; })
+  return aoa.slice(hi + 1).map((r, j) => { const o = {}; for (const [k, i] of Object.entries(map)) { const v = r[i]; o[k] = typeof v === 'string' ? v.trim() : v; } o.customValues = {}; for (const [f,i] of customMap) { const v = r[i]; if(v === '' || v == null) continue; o.customValues[f.id] = f.type === 'number' ? +v : f.type === 'boolean' ? ['true','是','1'].includes(String(v)) : f.type === 'multiselect' ? String(v).split(/[,，、]/).map(x => f.options.find(o => o.name === x)?.id || x) : f.type === 'select' ? f.options.find(o => o.name === String(v))?.id || v : v; } return [o, hi + 2 + j]; })
     .filter(([o]) => Object.values(o).some(v => v !== '' && v != null)).map(([o, n]) => ({...o, _row:n}));
 }
 async function downloadTemplate() {
-  const head = IMPORT_COLS.map(c => c[1]), demo = [['A1001', '示例商品一', '500ml', '示例品牌', '食品饮料', '瓶', 3.5, 6, 120, 20, '', '6901234567892', '箱=24/16901234567899', 0.55], ['A1002', '示例商品二', 'M10×30', '', '五金配件', '个', 0.2, 0.5, 1000, 200, '', '', '盒=100', 0.012]];
+  const head = [...IMPORT_COLS.map(c => c[1]), ...customDefs().map(f => f.name)], demo = [['A1001', '示例商品一', '500ml', '示例品牌', '食品饮料', '瓶', 3.5, 6, 120, 20, '', '6901234567892', '箱=24/16901234567899', 0.55], ['A1002', '示例商品二', 'M10×30', '', '五金配件', '个', 0.2, 0.5, 1000, 200, '', '', '盒=100', 0.012]];
   try {
     const X = await loadXLSX(), ws = X.utils.aoa_to_sheet([head, ...demo]), wb = X.utils.book_new();
     ws['!cols'] = head.map(() => ({wch:12}));
@@ -11724,6 +11741,7 @@ const A = {
   page: v => { const [k, n] = split(v); getState(k).page = +n; renderList(k); },
   sort: v => { const [k, i] = split(v), st = getState(k); st.sort = st.sort && st.sort.i === +i ? {i:+i, dir:-st.sort.dir} : {i:+i, dir:1}; renderList(k); },
   tab: v => { const [k, t] = split(v); ui[k] = t; render(); },
+  customFieldManage,
   export: exportList,
   add: t => editEntity(t),
   partyImport: t => partyImport(t),
