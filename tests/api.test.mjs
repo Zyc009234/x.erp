@@ -80,7 +80,7 @@ async function startKdnMock() {
 
 before(async () => {
   const kdnBase = await startKdnMock();
-  srv = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), '--data', DATA, '--port', String(PORT)], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, XERP_KDN_BASE: kdnBase, XERP_STATS_URL: kdnBase + '/stats', XERP_STATS_DELAY: '200', XERP_FEEDBACK_URL: kdnBase + '/fb', XERP_UPDATE_URL: kdnBase + '/updates.json', XERP_UPDATE_ALLOW_LOCAL: '1' } });
+  srv = spawn(process.execPath, [path.join(ROOT, 'src', 'server.js'), '--data', DATA, '--port', String(PORT)], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, XERP_KDN_BASE: kdnBase, XERP_STATS_URL: kdnBase + '/stats', XERP_STATS_DELAY: '200', XERP_FEEDBACK_URL: kdnBase + '/fb', XERP_UPDATE_URL: kdnBase + '/updates.json', XERP_PLAT: 'win32', XERP_UPDATE_ALLOW_LOCAL: '1' } });
   let log = ''; srv.stdout.on('data', d => { log += d; }); srv.stderr.on('data', d => { log += d; });
   for (let i = 0; i < 100; i++) {
     try { if ((await fetch(BASE + '/api/ping')).ok) break; } catch (e) {}
@@ -1224,8 +1224,9 @@ test('采购入库统一生成入库单：入库后不能直接改数量价格�
   await ok(admin, 'POST', `/api/orders/purchase/${po.id}/approve`, {});
   await ok(admin, 'POST', `/api/orders/purchase/${po.id}/inbound`, {});
   assert.equal((await prod(p.id)).cost, 10);
-  let o = await ok(admin, 'PUT', `/api/orders/purchase/${po.id}`, { partyId: su.id, date: '2026-11-08', discount: 5, items: [{ productId: p.id, qty: 10, price: 10 }] });
-  assert.equal(o.status, '已入库'); assert.equal(o.discount, 5);
+  assert.equal((await call(admin, 'PUT', `/api/orders/purchase/${po.id}`, { partyId: su.id, date: '2026-11-08', discount: 5, items: [{ productId: p.id, qty: 10, price: 10 }] })).http, 400, '已入库采购优惠会改变成本，必须先作废入库单');
+  let o = (await data()).purchases.find(o=>o.id===po.id);
+  assert.equal(o.status, '已入库'); assert.equal(o.discount || 0, 0);
   assert.equal((await call(admin, 'PUT', `/api/orders/purchase/${po.id}`, { partyId: su.id, date: '2026-11-08', items: [{ productId: p.id, qty: 12, price: 9 }] })).http, 400, '已生成入库单不能直接改数量单价');
   await outDoc(admin, [{ productId: p.id, qty: 5 }]);
   let x = await prod(p.id);

@@ -1,0 +1,31 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { start } from './helpers/open-api.mjs';
+let h, p, c;
+const day = () => new Date().toLocaleDateString('en-CA');
+before(async()=>{ h=await start(); await h.ok('PUT','/api/settings',{modules:['products','inventory','sales','purchase','parties']}); p=await h.ok('POST','/api/products',{name:'退货商品',unit:'个',stock:10,cost:2,price:5});c=await h.ok('POST','/api/customers',{name:'退货客户'}); });
+after(async()=>h?.close());
+test('header default and per-line reasons, required note and legacy compatibility',async()=>{
+  const body={partyId:c.id,date:day(),reasonVersion:1,items:[{productId:p.id,qty:1,price:5}]};
+  const empty=await h.ok('POST','/api/orders/salesReturn',body);
+  assert.equal((await h.admin('POST',`/api/orders/salesReturn/${empty.id}/post`,{wh:'w1',note:'核验退货'})).status,400);
+  assert.equal((await h.admin('POST','/api/orders/salesReturn',{...body,reasonId:'rr3'})).status,400);
+  const o=await h.ok('POST','/api/orders/salesReturn',{...body,reasonId:'rr0',items:[...body.items,{productId:p.id,qty:1,price:5,reasonId:'rr3',reasonNote:'特殊情况'}]});
+  assert.equal(o.items[0].returnReason.reasonName,'质量问题');assert.equal(o.items[1].returnReason.reasonName,'其他');
+  await h.ok('POST',`/api/orders/salesReturn/${o.id}/post`,{wh:'w1',note:'核验退货'});
+  const before=(await h.ok('GET','/api/data')).data.products.find(x=>x.id===p.id).stock;
+  await h.ok('POST',`/api/returns/salesReturn/${o.id}/reason`,{reasonId:'rr2',correctionNote:'复核',version:(await h.ok('GET','/api/data')).data.salesReturns.find(x=>x.id===o.id).version});
+  const data=(await h.ok('GET','/api/data')).data;
+  assert.equal(data.products.find(x=>x.id===p.id).stock,before);
+  assert.equal(data.salesReturns.find(x=>x.id===o.id).reasonCorrections.length,1);
+  const r=(await h.ok('GET','/api/return-reason-report')).find(x=>x.reasonId==='rr2');assert.equal(r.qty,2);
+  const legacy=await h.ok('POST','/api/orders/salesReturn',{...body,reasonVersion:undefined});
+  await h.ok('POST',`/api/orders/salesReturn/${legacy.id}/post`,{wh:'w1',note:'核验退货'});
+});
+test('disabled reason blocks new selection but preserves posted snapshots',async()=>{
+  const r=await h.ok('PUT','/api/return-reasons/rr2',{version:1,name:'运输损坏旧名',enabled:false});
+  assert.equal(r.version,2);
+  const old=(await h.ok('GET','/api/data')).data.salesReturns.find(x=>x.reasonCorrections?.length);
+  assert.equal(old.items[0].returnReason.reasonName,'运输损坏');
+  assert.equal((await h.admin('POST','/api/orders/salesReturn',{partyId:c.id,date:day(),reasonId:'rr2',items:[{productId:p.id,qty:1,price:5}]})).status,400);
+});

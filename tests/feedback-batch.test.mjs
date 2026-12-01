@@ -367,13 +367,15 @@ test('#134 农资/农药二维码解析（JSON / 中文键值对 / PD登记证�
   const rTrace = ctx.parseAgriQr('https://www.nongyao.gov.cn/t?code=12345678901234567890123456789012');
   assert.equal(rTrace.matched, true);
   assert.equal(rTrace.traceCode, '12345678901234567890123456789012');
-  assert.equal(rTrace.barcode, '12345678901234567890123456789012');
+  assert.equal(rTrace.barcode, '123456789012', '同款商品使用 12 位前缀，完整单瓶码保留在 traceCode');
+  assert.equal(ctx.parseAgriQr('https://www.nongyao.gov.cn/t?code=12345678901200000000000000000000').barcode, rTrace.barcode);
 
   const rPd = ctx.parseAgriQr('登记信息 PD20180099 合格');
   assert.equal(rPd.matched, true);
   assert.equal(rPd.regNo, 'PD20180099');
 
-  assert.equal(ctx.parseAgriQr('6901234567890'), null);
+  assert.equal(ctx.parseAgriQr('6901234567890').barcode, '6901234567890', '普通商品条码可以直接识别，但不生成追溯码');
+  assert.equal(ctx.parseAgriQr('6901234567890').traceCode, '');
 });
 
 test('#135 农业/粮食收购过磅、扣水扣杂、入库同步、农户分段结算与作废冲回', async () => {
