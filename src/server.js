@@ -4945,14 +4945,14 @@ function autoBackup() {
   try {
     fs.mkdirSync(BACKUP_DIR, { recursive: true });
     const f = path.join(BACKUP_DIR, 'erp-' + today().replace(/-/g, '') + '.db');
-    if (!fs.existsSync(f)) { db.prepare('VACUUM INTO ?').run(f); log('自动备份完成：' + f); }
+    if (!fs.existsSync(f)) { db.prepare('VACUUM INTO ?').run(f); pmSnapshotFiles(f); log('自动备份完成：' + f); }
     fs.readdirSync(BACKUP_DIR).filter(n => /^erp-\d{8}\.db$/.test(n)).sort().slice(0, -30).forEach(n => fs.unlinkSync(path.join(BACKUP_DIR, n)));
   } catch (e) { log('自动备份失败：' + e.message); }
 }
 
 /* ================= 云备份（付费云服务；数据在本机加密后上传） ================= */
 /* ================= 项目管理：同库事务、稳定 ID、持久化幂等 ================= */
-const PM_TABLES = ['members','tasks','dependencies','baselines','links','approvals','requests','worklogs','allocations','cost_events','cost_entries','documents','document_versions','file_objects','reservations','conversion_jobs'];
+const PM_TABLES = ['members','tasks','dependencies','baselines','links','approvals','requests','worklogs','allocations','cost_events','cost_entries','documents','document_versions','file_objects','reservations','conversion_jobs','uploads'];
 for (const name of PM_TABLES) db.exec(`CREATE TABLE IF NOT EXISTS project_${name} (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, data TEXT NOT NULL); CREATE INDEX IF NOT EXISTS idx_project_${name}_scope ON project_${name}(project_id)`);
 db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_project_number ON docs(json_extract(data,'$.no')) WHERE col='projects' AND json_extract(data,'$.no') IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_project_member ON project_members(project_id,json_extract(data,'$.userId'));
@@ -5116,8 +5116,71 @@ function pmBeforeWrite(col,o,old) {
   o.project=p.name;
 }
 function pmAfterWrite(col,o,old) { /* cost and reservation hooks are installed in later phases */ }
-function pmBackup() { return {version:1,tables:Object.fromEntries(PM_TABLES.map(k=>[k,pmRows(k)]))}; }
-function pmRestore(data) {for(const k of PM_TABLES){db.exec(`DELETE FROM project_${k}`);for(const o of data?.tables?.[k]||[]){if(!o||typeof o.id!=='string'||typeof o.projectId!=='string')fail('项目备份格式不正确');pmPut(k,o);}}}
+
+const PM_FILE_DIR=path.join(DATA_DIR,'project-files');
+const PM_UPLOAD_DIR=path.join(DATA_DIR,'project-uploads');
+fs.mkdirSync(PM_FILE_DIR,{recursive:true});fs.mkdirSync(PM_UPLOAD_DIR,{recursive:true});
+const PM_FILE_MAX=100*1024*1024, PM_FILE_QUOTA=1024*1024*1024;
+const PM_FORMATS={pdf:'application/pdf',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',glb:'model/gltf-binary',gltf:'model/gltf+json',stl:'model/stl',step:'application/octet-stream',stp:'application/octet-stream',iges:'application/octet-stream',igs:'application/octet-stream',dwg:'application/octet-stream',dxf:'application/octet-stream',docx:'application/octet-stream',xlsx:'application/octet-stream',txt:'text/plain'};
+function pmHash(buf){return crypto.createHash('sha256').update(buf).digest('hex');}
+function pmFilePath(hash){if(!/^[a-f0-9]{64}$/.test(hash))fail('文件标识不正确');return path.join(PM_FILE_DIR,hash);}
+function pmStoreFile(buf,hash){if(pmHash(buf)!==hash)fail('文件摘要不一致');const dest=pmFilePath(hash);if(!fs.existsSync(dest)){const tmp=path.join(PM_FILE_DIR,hash+'.'+uid()+'.tmp');fs.writeFileSync(tmp,buf,{mode:0o600,flag:'wx'});fs.renameSync(tmp,dest);}return dest;}
+function pmReadFile(file){const buf=fs.readFileSync(pmFilePath(file.sha256));if(buf.length!==file.size||pmHash(buf)!==file.sha256)fail('附件丢失或损坏',409);return buf;}
+function pmValidateFile(buf,ext){
+  if(ext==='pdf'&&buf.subarray(0,5).toString()!=='%PDF-')fail('PDF 格式不正确');
+  if(['png','jpg','jpeg','webp'].includes(ext)&&imgMime(buf)!==PM_FORMATS[ext])fail('图片格式不正确');
+  if(ext==='glb'&&(buf.length<20||buf.toString('ascii',0,4)!=='glTF'||buf.readUInt32LE(4)!==2||buf.readUInt32LE(8)!==buf.length))fail('GLB 格式不正确');
+  if(ext==='gltf'||ext==='glb'){
+    let data;try{data=ext==='gltf'?JSON.parse(buf.toString()):JSON.parse(buf.toString('utf8',20,20+buf.readUInt32LE(12)).trim());}catch{fail('3D 模型 JSON 不正确');}
+    if(data.asset?.version!=='2.0')fail('仅支持 glTF 2.0');
+    for(const v of [...(data.buffers||[]),...(data.images||[])])if(v.uri&&!/^data:(application\/octet-stream|application\/gltf-buffer|image\/(png|jpeg));base64,[A-Za-z0-9+/=]+$/.test(v.uri))fail('模型不能引用外部地址或路径，请打包成 GLB');
+  }
+  if(ext==='stl'&&!(buf.length>=84&&84+buf.readUInt32LE(80)*50===buf.length)&&!/^\s*solid\b/i.test(buf.toString('utf8',0,100)))fail('STL 格式不正确');
+}
+function pmUpload(ctx){
+  pmPerm(ctx,'upload');const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;
+  return pmRequest(ctx,p.id,'upload-start',()=>{const name=str(b.name,180),ext=name.split('.').pop().toLowerCase();if(!PM_FORMATS[ext]||/[\x00-\x1f/\\]/.test(name))fail('不支持的文件名或格式');const size=pmInt(b.size,'文件大小',PM_FILE_MAX);if(!size)fail('文件为空');
+    if(!/^[a-f0-9]{64}$/.test(b.sha256||''))fail('需要完整 SHA256');
+    const used=pmSum(pmRows('file_objects').map(f=>f.size)),pending=pmSum(pmRows('uploads').filter(u=>u.status==='上传中').map(u=>u.size));if(used+pending+size>PM_FILE_QUOTA)fail('附件容量超出 1GB 限额',413);
+    const id=uid();return pmPut('uploads',{id,projectId:p.id,creatorId:ctx.user.id,name,ext,size,sha256:b.sha256,status:'上传中',parts:[],createdAt:Date.now(),expires:Date.now()+86400000});});
+}
+function pmUploadGet(ctx){pmPerm(ctx,'upload');const p=pmProject(ctx,ctx.params.id,true),u=pmGet('uploads',ctx.params.uploadId);if(!u||u.projectId!==p.id||u.creatorId!==ctx.user.id)fail('上传任务不存在',404);if(u.expires<Date.now())fail('上传已过期',409);return u;}
+function pmUploadChunk(ctx){const u=pmUploadGet(ctx),b=ctx.body;return pmRequest(ctx,u.projectId,'upload-chunk',()=>{
+  if(u.status!=='上传中')fail('上传已结束',409);const seq=pmInt(b.seq,'分片编号',100),buf=Buffer.from(String(b.data||''),'base64');if(!buf.length||buf.length>1024*1024||buf.toString('base64')!==b.data)fail('分片格式或大小不正确');
+  const hash=pmHash(buf),old=u.parts.find(x=>x.seq===seq);if(old){if(old.hash!==hash)fail('同一分片内容冲突',409);return {id:u.id,seq,received:true};}
+  if(u.parts.reduce((n,x)=>n+x.size,0)+buf.length>u.size)fail('上传内容超过声明大小');fs.writeFileSync(path.join(PM_UPLOAD_DIR,u.id+'-'+seq),buf,{mode:0o600});u.parts.push({seq,size:buf.length,hash});pmPut('uploads',u);return {id:u.id,seq,received:true};});}
+function pmUploadComplete(ctx){const u=pmUploadGet(ctx),b=ctx.body;return pmRequest(ctx,u.projectId,'upload-complete',()=>{
+  if(u.status!=='上传中')fail('上传已结束',409);u.parts.sort((a,b)=>a.seq-b.seq);if(!u.parts.length||u.parts.some((x,i)=>x.seq!==i)||u.parts.reduce((n,x)=>n+x.size,0)!==u.size)fail('上传分片不完整');
+  const buf=Buffer.concat(u.parts.map(x=>{const v=fs.readFileSync(path.join(PM_UPLOAD_DIR,u.id+'-'+x.seq));if(pmHash(v)!==x.hash)fail('分片损坏');return v;}));pmValidateFile(buf,u.ext);pmStoreFile(buf,u.sha256);
+  const file={id:uid(),projectId:u.projectId,sha256:u.sha256,size:u.size,name:u.name,ext:u.ext,mime:PM_FORMATS[u.ext]};pmPut('file_objects',file);u.status='已完成';u.fileId=file.id;pmPut('uploads',u);return file;});}
+function pmUploadCleanup(){for(const u of pmRows('uploads'))if(u.status!=='上传中'||u.expires<Date.now()){for(const part of u.parts||[])try{fs.unlinkSync(path.join(PM_UPLOAD_DIR,u.id+'-'+part.seq));}catch{}if(u.status==='上传中'){u.status='已过期';pmPut('uploads',u);}}}
+function pmDocument(ctx){pmPerm(ctx,'upload');const p=pmProject(ctx,ctx.params.id,true),b=ctx.body;return pmRequest(ctx,p.id,'document-version',()=>{
+  const file=pmGet('file_objects',b.fileId);if(!file||file.projectId!==p.id)fail('文件不属于该项目');
+  let doc=b.documentId?pmGet('documents',b.documentId):null;if(b.documentId&&(!doc||doc.projectId!==p.id))fail('文档不存在');
+  if(!doc){if(!str(b.title,100))fail('文档标题必填');doc=pmPut('documents',{id:uid(),projectId:p.id,no:nextNo({col:'projectDocuments',prefix:'DWG'}),title:str(b.title,100),category:str(b.category,60),creatorId:ctx.user.id,confidential:!!b.confidential,currentVersionId:''});}
+  const revision=str(b.revision,30);if(!revision||pmRows('document_versions',p.id).some(v=>v.documentId===doc.id&&v.revision===revision))fail('版本号为空或重复',409);
+  return pmPut('document_versions',{id:uid(),projectId:p.id,documentId:doc.id,revision,fileId:file.id,status:'草稿',changeNote:str(b.changeNote,1000),creatorId:ctx.user.id,createdAt:new Date().toISOString()});});}
+function pmDocumentAction(ctx){const p=pmProject(ctx,ctx.params.id,true),v=pmGet('document_versions',ctx.params.versionId),b=ctx.body;if(!v||v.projectId!==p.id)fail('文档版本不存在',404);const action=ctx.params.action;pmPerm(ctx,action==='submit'?'upload':'publish');return pmRequest(ctx,p.id,'document-'+action,()=>{
+  if(action==='submit'){if(v.status!=='草稿'||v.creatorId!==ctx.user.id)fail('只能提交本人草稿',403);v.status='待审核';}
+  else if(action==='publish'){if(v.status!=='待审核'||v.creatorId===ctx.user.id)fail('需独立审核后发布，不能发布本人版本',403);v.status='已发布';v.publishedBy=ctx.user.id;v.publishedAt=new Date().toISOString();const doc=pmGet('documents',v.documentId);doc.currentVersionId=v.id;pmPut('documents',doc);}
+  else if(action==='void'){if(v.status!=='已发布'||!str(b.reason,1000))fail('作废需已发布状态和原因');v.status='已作废';v.voidReason=str(b.reason,1000);const doc=pmGet('documents',v.documentId);if(doc.currentVersionId===v.id){doc.currentVersionId='';pmPut('documents',doc);}}
+  else fail('文档操作不存在',404);
+  pmPut('approvals',{id:uid(),projectId:p.id,action:'document-'+action,versionId:v.id,by:ctx.user.id,reason:str(b.reason,1000),at:new Date().toISOString()});return pmPut('document_versions',v);});}
+function pmDocuments(ctx){pmPerm(ctx,'document');const p=pmProject(ctx,ctx.params.id),docs=pmRows('documents',p.id).filter(d=>!d.confidential||ctx.perms.has('project.download'));
+  return {documents:docs,versions:pmRows('document_versions',p.id).filter(v=>docs.some(d=>d.id===v.documentId)),files:pmRows('file_objects',p.id).filter(f=>pmRows('document_versions',p.id).some(v=>v.fileId===f.id&&docs.some(d=>d.id===v.documentId)))};}
+function pmVersionFile(ctx){pmPerm(ctx,'document');const p=pmProject(ctx,ctx.params.id),v=pmGet('document_versions',ctx.params.versionId);if(!v||v.projectId!==p.id)fail('文档不存在',404);const doc=pmGet('documents',v.documentId);if(doc.confidential)pmPerm(ctx,'download');
+  if(v.status!=='已发布'&&v.creatorId!==ctx.user.id&&!ctx.perms.has('project.publish')&&!ctx.perms.has('project.download'))fail('只能查看已发布版本',403);
+  const preview=ctx.query.get('preview')==='1',file=pmGet('file_objects',preview&&v.previewFileId?v.previewFileId:v.fileId);if(!file)fail('附件不存在',404);if(!preview)pmPerm(ctx,'download');if(preview&&!['pdf','png','jpg','jpeg','webp','glb','gltf','stl'].includes(file.ext))fail('该格式需下载或提交预览转换',415);
+  return {[RAW]:{type:preview?file.mime:'application/octet-stream',body:pmReadFile(file),headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"sandbox; default-src 'none'",'Content-Disposition':(preview?'inline':'attachment')+"; filename*=UTF-8''"+encodeURIComponent(file.name)}}};}
+function pmDocumentImpact(ctx){pmPerm(ctx,'document');const p=pmProject(ctx,ctx.params.id),v=pmGet('document_versions',ctx.params.versionId);if(!v||v.projectId!==p.id)fail('版本不存在',404);return list('productionOrders').filter(o=>o.projectId===p.id&&productionOwn(ctx,o)&&(o.documentVersionIds||[]).includes(v.id)).map(o=>({id:o.id,no:o.no,status:o.status}));}
+function pmBackup(){return {version:2,tables:Object.fromEntries(PM_TABLES.map(k=>[k,k==='uploads'?[]:pmRows(k)])),files:pmRows('file_objects').map(f=>({sha256:f.sha256,data:pmReadFile(f).toString('base64')}))};}
+function pmRestore(data){
+  const files=new Map((data?.files||[]).map(f=>[f.sha256,f.data]));
+  for(const f of data?.tables?.file_objects||[]){const encoded=files.get(f.sha256);if(typeof encoded!=='string')fail('项目备份缺少附件');const buf=Buffer.from(encoded,'base64');if(buf.length!==f.size||buf.length>PM_FILE_MAX)fail('项目备份附件大小不正确');pmValidateFile(buf,f.ext);pmStoreFile(buf,f.sha256);}
+  for(const k of PM_TABLES){db.exec(`DELETE FROM project_${k}`);for(const o of data?.tables?.[k]||[]){if(!o||typeof o.id!=='string'||typeof o.projectId!=='string')fail('项目备份格式不正确');pmPut(k,o);}}
+}
+function pmSnapshotFiles(snapshot){const d=new DatabaseSync(snapshot);try{d.exec('CREATE TABLE IF NOT EXISTS project_backup_files (sha256 TEXT PRIMARY KEY, data BLOB NOT NULL)');const insert=d.prepare('INSERT OR IGNORE INTO project_backup_files VALUES(?,?)');for(const f of pmRows('file_objects'))insert.run(f.sha256,pmReadFile(f));}finally{d.close();}}
+function pmCloudRestoreFiles(src){const exists=src.prepare("SELECT 1 FROM sqlite_master WHERE name='project_file_objects'").get();if(!exists)return;for(const row of src.prepare('SELECT data FROM project_file_objects').all()){const f=JSON.parse(row.data);let b;try{b=src.prepare('SELECT data FROM project_backup_files WHERE sha256=?').get(f.sha256)?.data;}catch{}if(!b||b.length!==f.size)fail('云备份缺少图纸文件');pmValidateFile(Buffer.from(b),f.ext);pmStoreFile(Buffer.from(b),f.sha256);}}
 function pmDetail(ctx) {const p=pmProject(ctx,ctx.params.id);return {project:pmMaskProject(ctx,p),progress:pmProgress(p),members:pmRows('members',p.id),tasks:pmRows('tasks',p.id),dependencies:pmRows('dependencies',p.id),baselines:pmRows('baselines',p.id).filter(b=>b.type!=='budget'||pmCost(ctx)),links:pmRows('links',p.id).filter(l=>{try{pmSource(ctx,l.type,l.sourceId);return true;}catch{return false;}}),openItems:pmOpenItems(p)};}
 pmReady=true;
 
@@ -5185,12 +5248,14 @@ function cloudSnapshot() {
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
   const f = path.join(BACKUP_DIR, `cloud-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`);
   db.prepare('VACUUM INTO ?').run(f);
+  pmSnapshotFiles(f);
   return f;
 }
 async function cloudBackupNow(pass) {
   if (!config.cloud.token || !config.cloud.account) fail('还没有开通云备份，请先输入授权码');
   const snap = cloudSnapshot();
   try {
+    if(fs.statSync(snap).size>190*1024*1024) fail('含图纸的云备份超过云端单包限制，请导出本地完整备份');
     const plain = fs.readFileSync(snap);
     const enc = cloudEncrypt(plain, pass);
     const name = `xerp-${today()}-${new Date().toTimeString().slice(0, 5).replace(':', '')}.db.enc`;
@@ -5223,13 +5288,14 @@ async function cloudRestore(id, pass, ctx) {
     if (!ok || ok.integrity_check !== 'ok') fail('云备份文件已损坏，无法恢复');
     const has = t => src.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
     if (!has('docs') || !has('users')) fail('这个备份不是 x.erp 数据库，无法恢复');
+    pmCloudRestoreFiles(src);
     const pre = path.join(BACKUP_DIR, `pre-restore-${Date.now()}.db`);
-    db.prepare('VACUUM INTO ?').run(pre);
+    db.prepare('VACUUM INTO ?').run(pre); pmSnapshotFiles(pre);
     db.prepare('ATTACH DATABASE ? AS cloudrestore').run(tmp);
     try {
       db.exec('BEGIN IMMEDIATE');
       for (const t of CLOUD_TABLES) {
-        if (!has(t)) continue;
+        if (!has(t)) { if(t.startsWith('project_')) db.exec(`DELETE FROM main.${t}`); continue; }
         const mainCols = db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name);
         const srcCols = src.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name);
         const cols = mainCols.filter(c => srcCols.includes(c));
@@ -5803,6 +5869,16 @@ route('DELETE', '/api/customers/:id/followups/:fid', ctx => tx(() => {
   return { ok: true };
 }), { perm: 'parties' });
 
+
+route('POST','/api/projects/:id/uploads',pmUpload,{perm:'project.upload'});
+route('POST','/api/projects/:id/uploads/:uploadId/chunks',pmUploadChunk,{perm:'project.upload'});
+route('POST','/api/projects/:id/uploads/:uploadId/complete',pmUploadComplete,{perm:'project.upload'});
+route('GET','/api/projects/:id/documents',pmDocuments,{perm:'project.document'});
+route('POST','/api/projects/:id/documents',pmDocument,{perm:'project.upload'});
+route('POST','/api/projects/:id/document-versions/:versionId/actions/:action',pmDocumentAction,{perm:'project.document'});
+route('GET','/api/projects/:id/document-versions/:versionId/file',pmVersionFile,{perm:'project.document'});
+route('GET','/api/projects/:id/document-versions/:versionId/impact',pmDocumentImpact,{perm:'project.document'});
+pmUploadCleanup();setInterval(pmUploadCleanup,3600000).unref();
 route('GET','/api/projects',ctx=>list('projects').filter(p=>pmCanSee(ctx,p)).map(p=>({...pmMaskProject(ctx,p),progress:pmProgress(p)})),{perm:'project.view'});
 route('GET','/api/projects/:id',pmDetail,{perm:'project.view'});
 route('POST','/api/projects/:id/actions/:action',pmProjectAction,{perm:'project.view'});
@@ -7445,7 +7521,7 @@ function send(res, status, obj) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = []; let size = 0;
-    req.on('data', c => { size += c.length; if (size > 50 * 1024 * 1024) { reject(new HttpError('请求数据过大', 413)); req.destroy(); } else chunks.push(c); });
+    req.on('data', c => { size += c.length; if (size > (req.url === '/api/restore' ? 512 : 50) * 1024 * 1024) { reject(new HttpError('请求数据过大', 413)); req.destroy(); } else chunks.push(c); });
     req.on('end', () => {
       if (!chunks.length) return resolve({});
       try { const v = JSON.parse(Buffer.concat(chunks).toString('utf8')); resolve(v && typeof v === 'object' ? v : {}); }
@@ -7486,7 +7562,7 @@ const server = http.createServer(async (req, res) => {
     const need = typeof r.perm === 'function' ? r.perm(ctx) : r.perm;
     if (need && !ctx.perms.has(need)) fail(`没有权限：${PERM_LABEL[need] || need}${enabledModules().includes(PERM_MOD[need]) ? '' : '（该模块未启用）'}`, 403);
     const out = await pmContexts.run(ctx, () => r.handler(ctx));
-    if (out && out[RAW]) { res.writeHead(200, { 'Content-Type': out[RAW].type, 'Cache-Control': 'private, max-age=31536000' }); return res.end(out[RAW].body); }
+    if (out && out[RAW]) { res.writeHead(200, { 'Content-Type': out[RAW].type, 'Cache-Control': 'private, max-age=31536000', ...(out[RAW].headers || {}) }); return res.end(out[RAW].body); }
     send(res, 200, out === undefined ? { ok: true } : out);
   } catch (e) {
     const status = e.status || 500;
