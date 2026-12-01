@@ -106,5 +106,54 @@ exports.createGapFeatures = function (d) {
       }
     } return [...out.values()];
   });
-  return { cleanCustom, maskCustom, fields, hash, reasons, returnReasons };
+  const money = require('./tax-money');
+  function priceOrder(ctx,kind,items,old,src) {
+    const b=ctx.body, discount=kind.endsWith('Return')?0:money.cents(b.discount||0);
+    let active=old?.pricingVersion===1 || b.taxMode && b.taxMode!=='legacy' || b.items.some(i=>i.taxMode && i.taxMode!=='legacy' || i.taxRate!=null && i.taxRate!=='');
+    if(src?.pricingVersion===1)active=true;
+    if(!active)return {};
+    if(old?.ecommerceOrderId && (b.taxMode && b.taxMode!=='legacy' || b.items.some(i=>i.taxRate!=null)))fail('平台来源税价需走核对，不能直接改价',409);
+    const weights=items.map((i,k)=>{
+      const raw=b.items[k], prev=old?.items.find((l,n)=>raw.lineId?l.lineId===raw.lineId:n===k);
+      let r,mode,category,deductible;
+      if(src?.pricingVersion===1){
+        const matching=src.items.filter(l=>l.productId===i.productId), sl=Number.isInteger(raw.srcLine)?src.items[raw.srcLine]:matching.length===1?matching[0]:null;
+        if(!sl?.tax)fail('同商品多税价行退货必须选择原单行');
+        i.srcLine=src.items.indexOf(sl);i.sourceLineId=sl.lineId;
+        const used=list(kind==='salesReturn'?'salesReturns':'purchaseReturns').filter(o=>o.id!==old?.id&&o.srcId===src.id&&o.status!=='已作废').flatMap(o=>o.items).filter(x=>x.srcLine===i.srcLine);
+        const usedQty=used.reduce((a,x)=>a+x.qty,0)+items.slice(0,k).filter(x=>x.srcLine===i.srcLine).reduce((a,x)=>a+x.qty,0);
+        if(usedQty+i.qty>sl.qty+1e-8)fail('退货超过原单行数量');
+        const take=key=>money.portion(sl.tax[key]||0,usedQty+i.qty,sl.qty)-money.portion(sl.tax[key]||0,usedQty,sl.qty);
+        i.tax={...sl.tax,grossCents:take('grossCents'),netCents:sl.tax.netCents==null?null:take('netCents'),deductibleCents:take('deductibleCents'),inventoryCents:take('inventoryCents')};
+        i.tax.taxCents=i.tax.netCents==null?null:i.tax.grossCents-i.tax.netCents;
+        i.price=i.tax.grossCents/100/i.qty;i.lineDiscount=0;i.cost=kind==='purchaseReturn'?i.tax.inventoryCents/100/i.qty:i.cost;
+        if(i.rate)i.uprice=i.price*i.rate;return i.tax.grossCents;
+      }
+      r=raw.taxRate===undefined?prev?.tax?.rateBps??null:money.rate(raw.taxRate);mode=raw.taxMode||b.taxMode||'inclusive';category=raw.taxCategory||prev?.tax?.category||'normal';deductible=raw.deductible??prev?.tax?.deductible??false;
+      if(!['inclusive','exclusive'].includes(mode)||!['normal','zero','exempt','unknown'].includes(category))fail('税务口径不正确');
+      if(category==='exempt'||category==='zero')r=0;if(category==='unknown')r=null;
+      if(mode==='exclusive' && r==null)fail('未税录入须明确税率');
+      const price=money.grossUnit(raw.price,mode,r);i.price=price/(i.rate||1);if(i.rate)i.uprice=price;
+      const gross=money.amount(raw.qty,price)-money.cents(raw.lineDiscount||0);if(gross<0)fail('行金额不能为负');
+      i.tax=money.parts(gross,r,kind.startsWith('purchase')&&deductible,category);i.tax.inputMode=mode;i.tax.inputPrice=String(raw.price);
+      return gross;
+    });
+    if(!src?.pricingVersion){
+      const ds=money.split(discount,weights);items.forEach((i,k)=>{i.tax={...i.tax,...money.parts(weights[k]-ds[k],i.tax.rateBps,i.tax.deductible,i.tax.category),discountCents:ds[k]};});
+    }
+    const gross=items.reduce((a,i)=>a+i.tax.grossCents,0), known=items.every(i=>i.tax.netCents!=null), ship=kind==='sales'?money.cents(b.shippingFee??old?.shippingFee??0):0;
+    const shipRate=b.shippingTaxRate===undefined?old?.shippingTax?.rateBps??null:money.rate(b.shippingTaxRate),shippingTax=money.parts(ship,shipRate);
+    return {pricingVersion:1,taxSummary:{grossCents:gross+ship,netCents:known&&(!ship||shipRate!=null)?items.reduce((a,i)=>a+i.tax.netCents,0)+(ship?shippingTax.netCents:0):null,taxCents:known&&(!ship||shipRate!=null)?items.reduce((a,i)=>a+i.tax.taxCents,0)+(ship?shippingTax.taxCents:0):null},...(kind==='sales'?{shippingTax}:{})};
+  }
+  function taxPortion(o,line,qty,kind,exclude) {
+    if(!line?.tax)return null;
+    const index=o.items.indexOf(line), docs=list('stockDocs').filter(x=>x.id!==exclude&&x.srcOrderId===o.id&&['正常','待审核'].includes(x.status));
+    const prior=docs.flatMap(x=>x.items||[]).filter(x=>x.sourceLine===index), used=prior.reduce((a,x)=>a+x.qty,0);
+    if(used+qty>line.qty+1e-8)fail('税价明细不允许超量履约');
+    const out={...line.tax};
+    for(const key of ['grossCents','netCents','taxCents','deductibleCents','inventoryCents'])out[key]=line.tax[key]==null?null:money.portion(line.tax[key],used+qty,line.qty)-money.portion(line.tax[key],used,line.qty);
+    out.taxCents=out.netCents==null?null:out.grossCents-out.netCents;
+    return out;
+  }
+  return { cleanCustom, maskCustom, fields, hash, reasons, returnReasons, priceOrder:(...a)=>{try{return priceOrder(...a);}catch(e){if(e.status)throw e;fail(e.message);}}, taxPortion, money };
 };

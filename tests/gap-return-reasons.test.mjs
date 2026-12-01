@@ -14,7 +14,7 @@ test('header default and per-line reasons, required note and legacy compatibilit
   assert.equal(o.items[0].returnReason.reasonName,'质量问题');assert.equal(o.items[1].returnReason.reasonName,'其他');
   await h.ok('POST',`/api/orders/salesReturn/${o.id}/post`,{wh:'w1',note:'核验退货'});
   const before=(await h.ok('GET','/api/data')).data.products.find(x=>x.id===p.id).stock;
-  await h.ok('POST',`/api/returns/salesReturn/${o.id}/reason`,{reasonId:'rr2',correctionNote:'复核',version:o.version||0});
+  await h.ok('POST',`/api/returns/salesReturn/${o.id}/reason`,{reasonId:'rr2',correctionNote:'复核',version:(await h.ok('GET','/api/data')).data.salesReturns.find(x=>x.id===o.id).version});
   const data=(await h.ok('GET','/api/data')).data;
   assert.equal(data.products.find(x=>x.id===p.id).stock,before);
   assert.equal(data.salesReturns.find(x=>x.id===o.id).reasonCorrections.length,1);

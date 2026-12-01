@@ -137,6 +137,7 @@ const S = {
 const list = col => S.list.all(col).map(r => JSON.parse(r.data));
 const get = (col, id) => { const r = S.get.get(col, String(id)); return r ? JSON.parse(r.data) : null; };
 const put = (col, obj) => {
+  if (!pmRestoring && ['sales','purchases','salesReturns','purchaseReturns'].includes(col)) { obj.version=(get(col,obj.id)?.version||0)+1; for(const i of obj.items||[])if(!i.lineId)i.lineId=uid(); }
   if (col === 'finance' && (!Number.isFinite(obj.amount) || !(obj.amount > 0) || !Number.isSafeInteger(Math.round(obj.amount * 100)))) fail('财务金额必须为有效正数且不能超出安全范围');
   const old = pmReady && !pmRestoring ? get(col, obj.id) : null;
   if (pmReady && !pmRestoring) pmBeforeWrite(col, obj, old);
@@ -168,8 +169,8 @@ const round2 = n => Math.round(n * 100) / 100;
 const round3 = n => Math.round(n * 1e3) / 1e3;
 const round4 = n => Math.round(n * 1e4) / 1e4;
 const round6 = n => Math.round(n * 1e6) / 1e6;
-const itemsTotal = o => round2(sum(o.items, i => i.qty * i.price - (i.lineDiscount || 0)));
-const orderTotal = o => round2(itemsTotal(o) - (o.discount || 0) + (o.shippingFee || 0));
+const itemsTotal = o => o.items?.length && o.items.every(i=>i.tax) ? sum(o.items,i=>i.tax.grossCents+(i.tax.discountCents||0))/100 : round2(sum(o.items, i => i.qty * i.price - (i.lineDiscount || 0)));
+const orderTotal = o => o.taxSummary ? o.taxSummary.grossCents/100 : round2(itemsTotal(o) - (o.discount || 0) + (o.shippingFee || 0));
 const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
 const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
 class HttpError extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
@@ -1321,6 +1322,7 @@ function validateSourceItems(o, kind, items, allowOver = false, excludeDocId = n
 }
 function orderLineEffectiveBasePrice(o, line) {
   if (!line) return 0;
+  if (line.tax) return (line.tax.inventoryCents ?? line.tax.grossCents)/100/line.qty;
   const qty = +line.qty || 0;
   if (!(qty > 0)) return +line.price || 0;
   const lineGross = qty * (+line.price || 0) - (+line.lineDiscount || 0);
@@ -1346,9 +1348,10 @@ function createOrderFulfillment(ctx, kind, o, b) {
   const items = raw.map(x => {
     const p = get('products', x.productId) || fail('商品不存在或已删除');
     const line = Number.isInteger(x.line) ? o.items[x.line] : null;
+    if (!line || line.productId !== x.productId) fail('履约来源行不匹配');
     const unit = str(x.unit, 10) || line && line.unit || p.unit;
     const l = unitQty(p, { qty:x.qty, unit });
-    const hasAdj = line && (line.lineDiscount || o.discount);
+    const hasAdj = line && (line.lineDiscount || o.discount || line.tax);
     const baseOrderPrice = hasAdj ? orderLineEffectiveBasePrice(o, line) : (line ? (+line.price || 0) : kind === 'sales' ? (p.price || 0) : (p.cost || 0));
     const unitPrice = round6((!hasAdj && line && unit === line.unit && line.uprice != null ? +line.uprice : baseOrderPrice * (l.rate || 1)));
     return { productId:p.id, sourceLine:Number.isInteger(x.line)?x.line:undefined, unit, qty:l.uqty || l.qty, ...(l.rate ? { rate:l.rate, uqty:l.uqty } : {}),
@@ -1451,6 +1454,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
         return maskOrder(ctx, kind, existing);
       }
     }
+    if(id && b.version != null && b.version !== (get(C.col,id)?.version||0)) fail('订单已变化，请刷新',409);
     const party = str(b.partyId, 64);
     const partyRec = get(C.party, party) || fail('请选择有效的' + C.partyLabel);
     if ((kind === 'sales' || kind === 'salesReturn') && !canSeeCustomer(partyRec, ctx)) fail('只能为自己负责的客户开单', 403);
@@ -1486,9 +1490,10 @@ function saveOrder(ctx, kind, id, noTx = false) {
           cost = tq > 0 ? round6(tv / tq) : null;
         } else cost = null;
       }
-      return { productId: p.id, ...l, price: baseUnitPrice, ...(l.rate ? { uprice: round4(price) } : {}), ...(lineDiscount ? { lineDiscount } : {}), ...(srcLineIdx != null && srcLineIdx >= 0 ? { srcLine: srcLineIdx } : {}), cost };
+      return { productId: p.id, lineId: str(i.lineId,80) || (id ? get(C.col,id)?.items[ctx.body.items.indexOf(i)]?.lineId : '') || uid(), ...l, price: baseUnitPrice, ...(l.rate ? { uprice: round4(price) } : {}), ...(lineDiscount ? { lineDiscount } : {}), ...(srcLineIdx != null && srcLineIdx >= 0 ? { srcLine: srcLineIdx } : {}), cost };
     });
     if (!items.length) fail('请至少添加一个商品');
+    const taxData = gap ? gap.priceOrder(ctx,kind,items,id ? get(C.col,id) : null,src) : {};
     if (src) {
       const left = returnable(src, id);
       for (const [pid, q] of Object.entries(qtyByProduct(items))) {
@@ -1523,12 +1528,13 @@ function saveOrder(ctx, kind, id, noTx = false) {
     const receiver = kind === 'sales' && b.receiver != null ? ecReceiver(b.receiver) : oldSale?.receiver;
     const paymentLinks = Array.isArray(b.paymentLinks) ? b.paymentLinks.map(cleanPaymentMeta).filter(Boolean).slice(0, 12) : null;
     const poFlowRes = kind === 'purchase' ? buildPurchaseApproval(b, !id) : null;
-    const data = { ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'sales' ? { address: str(b.address, 200), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
+    const data = { ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'sales' ? { address: str(b.address, 200), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
     if (id) {
       const o = get(C.col, id) || fail('单据不存在', 404);
       if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能修改自己负责的单据', 403);
       const linkedDocs = kind === 'sales' || kind === 'purchase' ? list('stockDocs').filter(d => d.srcOrderId === id && ['正常', '待审核'].includes(d.status)) : [];
       if (linkedDocs.length) {
+        if(o.pricingVersion===1 && (JSON.stringify(o.items.map(i=>i.tax))!==JSON.stringify(items.map(i=>i.tax)) || o.discount!==discount))fail('已履约订单税价不能直接修改，请先处理关联出入库单',409);
         const q0 = qtyByProduct(o.items), q1 = qtyByProduct(items);
         const samePQ = Object.keys(q0).length === Object.keys(q1).length && Object.entries(q0).every(([pid, q]) => Math.abs(q1[pid] - q) < 1e-9);
         if (!samePQ) fail('这张订单已经生成出入库单，不能直接改商品或数量；请先作废对应的出入库单');
@@ -1743,6 +1749,7 @@ function orderAction(ctx, kind, id, action) {
       if (!okDocs.length) fail(`还没有已生效的${kind === 'sales' ? '出库单' : '入库单'}，直接作废订单即可`);
       if (allDocs.some(d => d.status === '待审核')) fail('还有待审核的出入库单，请先在库存管理审核或作废后再完结');
       if (b.syncQty === true) {
+        if(o.pricingVersion===1)fail('税价订单请保留原金额完结，数量金额调整需先处理关联履约',409);
         const oldItemsTotal = itemsTotal(o);
         const doneMap = orderFulfilledByProduct(o, kind, false);
         const doneLeft = {};
@@ -1819,7 +1826,7 @@ function orderAction(ctx, kind, id, action) {
         remark: (approveNote ? approveNote + ' · ' : '') + '来源退货单 ' + o.no,
         srcOrderId: o.id, srcOrderNo: o.no, srcOrderKind: kind,
         items: o.items.map(i => ({
-          productId: i.productId,
+          productId: i.productId, ...(i.tax ? {tax:i.tax} : {}), ...(i.returnReason ? {returnReason:i.returnReason} : {}), sourceLineId:i.lineId,
           unit: i.unit || (get('products', i.productId) || {}).unit || '',
           qty: i.qty,
           ...(i.rate ? { rate: i.rate, uqty: i.uqty } : {}),
@@ -2611,7 +2618,12 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
       ? (i.price !== undefined && i.price !== '' ? Number(i.price) : (poUnitPrice != null ? poUnitPrice : (p.cost || 0) * (l.rate || 1)))
       : (dir === 'in' && poUnitPrice != null ? poUnitPrice : (p.cost || 0) * (l.rate || 1));
     if (!Number.isFinite(price) || price < 0) fail(`「${p.name}」单价不正确`);
-    const it = { productId: p.id, ...l, price: dir === 'in' ? basePrice(round6(price), l) : 0, ...(dir === 'in' && l.rate ? { uprice: round6(price) } : {}), note: str(i.note, 100) };
+    const sourceLine = Number.isInteger(i.sourceLine) ? i.sourceLine : srcOrder?.items.findIndex(x=>x.productId===p.id);
+    const source = srcOrder?.items[sourceLine];
+    if(srcOrder?.pricingVersion===1 && (!source || source.productId!==p.id))fail('税价来源行不匹配');
+    const lineTax = gap && srcOrder ? gap.taxPortion(srcOrder,source,l.qty,srcKind,excludeDocId) : null;
+    const it = { ...(source ? {sourceLine,sourceLineId:source.lineId} : {}), ...(lineTax ? {tax:lineTax} : {}), productId: p.id, ...l, price: dir === 'in' ? basePrice(round6(price), l) : 0, ...(dir === 'in' && l.rate ? { uprice: round6(price) } : {}), note: str(i.note, 100) };
+    if (lineTax && dir==='in') { it.price=lineTax.inventoryCents/100/l.qty; if(l.rate)it.uprice=it.price*l.rate; }
     // 出库单价（销售价）：有查看销售价权限或关联销售订单发货时允许记录；库存成本照旧按设置的成本口径
     if (dir === 'out' && canOutSale && i.sale !== undefined && i.sale !== '' && i.sale !== null) {
       const sp = Number(i.sale);
@@ -2777,7 +2789,7 @@ function importStockDocs(ctx) {
     let price = raw.price === '' || raw.price == null ? undefined : Number(raw.price);
     if (price !== undefined && (!Number.isFinite(price) || price < 0)) fail(`第 ${line} 行：单价不正确`);
     if ((dir === 'sales' || dir === 'purchase') && price === undefined) price = dir === 'sales' ? (p.price || 0) : (p.cost || 0);
-    const item = { productId: p.id, unit: String(raw.unit || p.unit).trim() || p.unit, qty, ...(dir === 'out' ? { sale: price } : { price }) };
+    const item = { ...(raw.taxMode ? {taxMode:raw.taxMode} : {}), ...(raw.taxRate!=='' && raw.taxRate!=null ? {taxRate:raw.taxRate} : {}),deductible:['true','是','1',true].includes(raw.deductible), productId: p.id, unit: String(raw.unit || p.unit).trim() || p.unit, qty, ...(dir === 'out' ? { sale: price } : { price }) };
     const partyText = str(raw.party, 100);
     const party = dir === 'sales' ? customers.find(x => x.name === partyText || x.id === partyText) : dir === 'purchase' ? suppliers.find(x => x.name === partyText || x.id === partyText) : null;
     if ((dir === 'sales' || dir === 'purchase') && !party) fail(`第 ${line} 行：${dir === 'sales' ? '客户' : '供应商'}「${partyText || '空'}」不存在`);
@@ -6016,9 +6028,9 @@ function pmSalesSync(o, dateOverride) {
   }
   const productCosts = Object.fromEntries([...pids].map((id) => [id, {}]));
   const totals = Object.fromEntries([...pids].map((id) => [id, { revenue: 0, cogs: 0 }]));
-  const fullLines = o.items.map((l) => productionCents([[l.qty, orderLineEffectiveBasePrice(o, l)]]));
+  const fullLines = o.items.map((l) => l.tax?.netCents ?? productionCents([[l.qty, orderLineEffectiveBasePrice(o, l)]]));
   const shipShares = fullLines.some(Boolean)
-    ? pmSplit(productionCents([[o.shippingFee || 0]]), fullLines)
+    ? pmSplit(o.shippingTax?.netCents ?? productionCents([[o.shippingFee || 0]]), fullLines)
     : fullLines.map(() => 0);
   rows.forEach((row, line) => {
     const source = o.items[line],
@@ -6032,7 +6044,7 @@ function pmSalesSync(o, dateOverride) {
     const freight = Number(
       (BigInt(shipShares[line]) * BigInt(pmQty(row.qty)) + BigInt(den) / 2n) / BigInt(den),
     );
-    const revenue = pmSum([productionCents([[row.qty, orderLineEffectiveBasePrice(o, source)]]), freight]);
+    const revenue = pmSum([source.tax?.netCents != null ? gap.money.portion(source.tax.netCents,row.qty,source.qty) : productionCents([[row.qty, orderLineEffectiveBasePrice(o, source)]]), freight]);
     const revs = pmSplit(revenue, weights),
       costs = pmSplit(row.cost, weights);
     shares.forEach((a, i) => {
