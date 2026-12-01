@@ -155,5 +155,68 @@ exports.createGapFeatures = function (d) {
     out.taxCents=out.netCents==null?null:out.grossCents-out.netCents;
     return out;
   }
-  return { cleanCustom, maskCustom, fields, hash, reasons, returnReasons, priceOrder:(...a)=>{try{return priceOrder(...a);}catch(e){if(e.status)throw e;fail(e.message);}}, taxPortion, money };
+  function request(ctx,scope,work) {
+    const key=str(ctx.body.idempotencyKey,100);if(key.length<8)fail('需要 8～100 位幂等键');
+    const id=hash([ctx.user.id,scope,key]), digest=hash(ctx.body);
+    return tx(()=>{const old=get('gapRequests',id);if(old){if(old.hash!==digest)fail('幂等键内容冲突',409);return old.result;}const result=work();put('gapRequests',{id,hash:digest,result,scope,userId:ctx.user.id,at:new Date().toISOString()});return result;});
+  }
+  function checkVersion(o,b){if(b.version!==o.version)fail('记录已变化，请刷新',409);}
+  const reqPerm=ctx=>ctx.perms.has('purchase')?'purchase':'purchase.request';
+  function requestVisible(ctx,o){return d.businessVisible(ctx,o)&&(ctx.perms.has('purchase')||o.creatorId===ctx.user.id||o.steps?.some(s=>s.approvers.includes(ctx.user.username)));}
+  function reqRecord(ctx,id){const o=get('purchaseRequests',id)||fail('申请不存在',404);if(!requestVisible(ctx,o))fail('无权查看采购申请',403);return o;}
+  function usedRequest(id,line){return list('purchaseRequestLinks').filter(l=>l.requestId===id&&l.requestLineId===line&&get('purchases',l.purchaseId)?.status!=='已作废').reduce((a,l)=>a+l.qty,0);}
+  function reqView(ctx,o){return {...o,execution:o.closed?'关闭':o.items.every(i=>usedRequest(o.id,i.lineId)>=i.qty-1e-8)?'全部转':o.items.some(i=>usedRequest(o.id,i.lineId)>0)?'部分转':'未转',items:o.items.map(i=>({...i,allocatedQty:usedRequest(o.id,i.lineId),remainingQty:Math.max(0,i.qty-usedRequest(o.id,i.lineId))}))};}
+  function saveRequest(ctx,id,noTx=false){const run=()=>{
+    const b=ctx.body,old=id?reqRecord(ctx,id):null;if(old){checkVersion(old,b);if(old.creatorId!==ctx.user.id||!['草稿','驳回','撤回'].includes(old.status)||old.items.some(i=>usedRequest(old.id,i.lineId)>0))fail('申请当前不可修改',409);}
+    if(b.projectId)d.projectAccess(ctx,b.projectId);
+    const items=(b.items||[]).map((i,k)=>{const p=get('products',i.productId)||fail('请选择已建档商品');const l=d.unitQty(p,i);const estimatedPrice=i.estimatedPrice==null||i.estimatedPrice===''?null:Number(i.estimatedPrice);if(estimatedPrice!=null&&(!Number.isFinite(estimatedPrice)||estimatedPrice<0))fail('估算单价不正确');return {lineId:old?.items[k]?.lineId||uid(),productId:p.id,unit:l.unit,rate:l.rate||1,qty:l.qty,uqty:l.uqty||l.qty,estimatedPrice,supplierId:str(i.supplierId,64),note:str(i.note,500),unitSnapshot:{unit:p.unit,rate:l.rate||1}};});
+    if(!items.length)fail('请至少填写一个申请行');
+    const o={...old,id:old?.id||uid(),no:old?.no||d.nextNo({col:'purchaseRequests',prefix:'PR'}),creatorId:old?.creatorId||ctx.user.id,applicant:old?.applicant||ctx.user.name,dept:str(b.dept,60),date:b.date||d.today(),needDate:str(b.needDate,10),purpose:str(b.purpose,500)||fail('请填写用途'),projectId:str(b.projectId,80),taskId:str(b.taskId,80),items,status:'草稿',version:(old?.version||0)+1,approvers:b.approvers||old?.approvers||[],history:old?.history||[]};
+    if(!d.isDate(o.date)||o.needDate&&!d.isDate(o.needDate))fail('申请日期错误');
+    put('purchaseRequests',o);audit(ctx,'保存采购申请',o.no);return reqView(ctx,o);
+  };return noTx?run():request(ctx,'purchase-request-save:'+id,run);}
+  route('GET','/api/purchase-requests',ctx=>list('purchaseRequests').filter(o=>requestVisible(ctx,o)).map(o=>reqView(ctx,o)),{perm:reqPerm});
+  route('GET','/api/purchase-requests/:id',ctx=>reqView(ctx,reqRecord(ctx,ctx.params.id)),{perm:reqPerm});
+  route('POST','/api/purchase-requests',ctx=>saveRequest(ctx),{perm:reqPerm});
+  route('PUT','/api/purchase-requests/:id',ctx=>saveRequest(ctx,ctx.params.id),{perm:reqPerm});
+  route('POST','/api/purchase-requests/:id/actions/:action',ctx=>request(ctx,'purchase-request-action:'+ctx.params.id+':'+ctx.params.action,()=>{
+    const b=ctx.body,o=reqRecord(ctx,ctx.params.id),a=ctx.params.action;checkVersion(o,b);
+    if(a==='submit'){
+      if(o.creatorId!==ctx.user.id||!['草稿','驳回','撤回'].includes(o.status))fail('不能提交申请');
+      const raw=b.steps||getMeta('purchaseRequestFlow',[]);o.steps=d.cleanSteps(raw);
+      if(!o.steps.length)fail('请配置申请审批人');
+      if(o.steps.some(s=>s.approvers.includes(ctx.user.username)))fail('申请人不能审批本人申请');
+      o.status='待审';o.current=0;
+    }else if(a==='approve'||a==='reject'){
+      const st=o.steps?.[o.current];if(o.status!=='待审'||o.creatorId===ctx.user.id||!st?.approvers.includes(ctx.user.username))fail('无权审批此节点',403);
+      if(a==='reject'){if(!str(b.reason,500))fail('请填写驳回理由');o.status='驳回';}
+      else{st.acted=st.acted||[];if(!st.acted.includes(ctx.user.username))st.acted.push(ctx.user.username);if(st.mode==='any'||st.approvers.every(x=>st.acted.includes(x))){st.status='已批准';o.current++;if(o.current===o.steps.length)o.status='批准';}}
+    }else if(a==='withdraw'){if(o.creatorId!==ctx.user.id||o.status!=='待审')fail('不能撤回');o.status='撤回';}
+    else if(a==='close'){if(!ctx.perms.has('purchase')||o.status!=='批准'||!str(b.reason,500))fail('需采购权限、批准状态和关闭原因');o.closed=true;}
+    else if(a==='cancel'){if(o.creatorId!==ctx.user.id&&!ctx.perms.has('purchase'))fail('无权取消',403);if(o.items.some(i=>usedRequest(o.id,i.lineId)>0))fail('已转采购申请请关闭余量');o.status='取消';}
+    else fail('不支持的动作');
+    o.version++;o.history.push({action:a,by:ctx.user.id,at:new Date().toISOString(),reason:str(b.reason,500)});put('purchaseRequests',o);audit(ctx,'采购申请'+a,o.no);return reqView(ctx,o);
+  }),{perm:reqPerm});
+  route('PUT','/api/purchase-request-flow',ctx=>tx(()=>{const steps=d.cleanSteps(ctx.body.steps);if(!steps.length)fail('审批流程为空');setMeta('purchaseRequestFlow',steps);return steps;}),{admin:true,perm:'purchase'});
+  route('POST','/api/purchase-requests/convert',ctx=>request(ctx,'purchase-request-convert',()=>{
+    const b=ctx.body,supplier=get('suppliers',b.supplierId)||fail('请选择供应商'),sources=b.sources;if(!Array.isArray(sources)||!sources.length)fail('请选择申请行');
+    const items=[],links=[],seen=new Set();
+    for(const x of sources){const o=reqRecord(ctx,x.requestId);if(o.status!=='批准'||o.closed)fail('申请未批准或已关闭');if(x.version!==o.version)fail('申请已变化',409);if(o.projectId)d.projectAccess(ctx,o.projectId);
+      const i=o.items.find(i=>i.lineId===x.lineId)||fail('申请行不存在');const qty=Number(x.qty);const k=o.id+':'+i.lineId;if(seen.has(k))fail('重复申请行');seen.add(k);
+      if(!Number.isFinite(qty)||qty<=0||qty+usedRequest(o.id,i.lineId)>i.qty+1e-8)fail('转采购数量超过申请剩余数量');
+      items.push({productId:i.productId,qty,price:i.estimatedPrice==null?0:i.estimatedPrice/i.rate});links.push({requestId:o.id,requestLineId:i.lineId,qty,projectId:o.projectId});
+    }
+    const po=d.saveOrder({...ctx,body:{partyId:supplier.id,date:d.today(),remark:'来源采购申请 '+[...new Set(links.map(l=>get('purchaseRequests',l.requestId).no))].join('、'),items}},'purchase',null,true);
+    const full=get('purchases',po.id);full.purchaseRequestSources=links;put('purchases',full);
+    links.forEach((l,k)=>{put('purchaseRequestLinks',{id:uid(),...l,purchaseId:po.id,purchaseLineId:full.items[k].lineId});if(l.projectId)d.linkPurchaseProject(ctx,full,k,l.projectId,l.qty);});
+    audit(ctx,'采购申请转采购',po.no);return d.maskOrder(ctx,'purchase',get('purchases',po.id));
+  }),{perm:'purchase'});
+  route('POST','/api/projects/:id/purchase-requests',ctx=>request(ctx,'project-purchase-request:'+ctx.params.id,()=>{
+    d.projectAccess(ctx,ctx.params.id);const rows=d.shortages(ctx).filter(r=>r.shortage>0);if(!rows.length)fail('没有缺料');
+    const outstanding=list('purchaseRequests').filter(o=>o.projectId===ctx.params.id&&!['取消','驳回'].includes(o.status)&&!o.closed);
+    const items=rows.map(r=>({productId:r.productId,qty:Math.max(0,r.shortage-outstanding.flatMap(o=>o.items).filter(i=>i.productId===r.productId).reduce((a,i)=>a+i.qty,0))})).filter(i=>i.qty>0);
+    if(!items.length)fail('缺料已有申请，请查看未完成申请');
+    return saveRequest({...ctx,body:{...ctx.body,projectId:ctx.params.id,purpose:'项目缺料申请',items}},null,true);
+  }),{perm:'project.edit'});
+  return { cleanCustom, maskCustom, fields, hash, reasons, returnReasons, priceOrder:(...a)=>{try{return priceOrder(...a);}catch(e){if(e.status)throw e;fail(e.message);}}, taxPortion, money, request, checkVersion, saveRequest };
 };

@@ -1,0 +1,33 @@
+import {test,before,after} from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import {start} from './helpers/open-api.mjs';
+let h,p,su,token;
+const key=()=>crypto.randomUUID();
+before(async()=>{h=await start();await h.ok('PUT','/api/settings',{modules:['inventory','products','purchase','parties']});p=await h.ok('POST','/api/products',{name:'请购商品',unit:'个'});su=await h.ok('POST','/api/suppliers',{name:'采购方'});const role=await h.ok('POST','/api/roles',{name:'请购员工',perms:['purchase.request']});await h.ok('POST','/api/users',{username:'applicant',name:'申请人',password:'testing123',roleId:role.id});token=(await h.ok('POST','/api/login',{username:'applicant',password:'testing123'},null)).token;});
+after(async()=>h?.close());
+test('independent approval, idempotent conversion, partial occupancy and cancellation release',async()=>{
+ const body={idempotencyKey:key(),purpose:'生产需要',items:[{productId:p.id,qty:5,estimatedPrice:2}]};
+ const pr=await h.ok('POST','/api/purchase-requests',body,token);
+ assert.equal((await h.ok('POST','/api/purchase-requests',body,token)).id,pr.id);
+ assert.equal((await h.admin('POST','/api/purchase-requests',{...body,purpose:'篡改'},token)).status,409);
+ assert.equal((await h.admin('POST',`/api/purchase-requests/${pr.id}/actions/submit`,{idempotencyKey:key(),version:pr.version,steps:[{approvers:['applicant']}]},token)).status,400);
+ const submitted=await h.ok('POST',`/api/purchase-requests/${pr.id}/actions/submit`,{idempotencyKey:key(),version:pr.version,steps:[{approvers:['admin']}]},token);
+ assert.equal((await h.admin('POST',`/api/purchase-requests/${pr.id}/actions/approve`,{idempotencyKey:key(),version:submitted.version},token)).status,403);
+ const approved=await h.ok('POST',`/api/purchase-requests/${pr.id}/actions/approve`,{idempotencyKey:key(),version:submitted.version});
+ const convert={idempotencyKey:key(),supplierId:su.id,sources:[{requestId:pr.id,lineId:pr.items[0].lineId,version:approved.version,qty:3}]};
+ const po=await h.ok('POST','/api/purchase-requests/convert',convert);assert.equal(po.status,'待审核');
+ assert.equal((await h.ok('POST','/api/purchase-requests/convert',convert)).id,po.id);
+ const left=await h.ok('GET','/api/purchase-requests/'+pr.id,undefined,token);assert.equal(left.items[0].remainingQty,2);assert.equal(left.execution,'部分转');
+ assert.equal((await h.admin('POST','/api/purchase-requests/convert',{...convert,idempotencyKey:key()})).status,400);
+ await h.ok('POST',`/api/orders/purchase/${po.id}/cancel`,{});
+ assert.equal((await h.ok('GET','/api/purchase-requests/'+pr.id)).items[0].remainingQty,5);
+ const close=await h.ok('POST',`/api/purchase-requests/${pr.id}/actions/close`,{idempotencyKey:key(),version:approved.version,reason:'不再需要'});assert.equal(close.execution,'关闭');
+ assert.equal((await h.ok('GET','/api/data')).data.products.find(x=>x.id===p.id).stock,0);
+});
+test('request permissions and backup retain request history',async()=>{
+ const role=await h.ok('POST','/api/roles',{name:'其他申请人',perms:['purchase.request']});await h.ok('POST','/api/users',{username:'other',name:'其他人',password:'testing123',roleId:role.id});
+ const other=(await h.ok('POST','/api/login',{username:'other',password:'testing123'},null)).token;
+ assert.deepEqual(await h.ok('GET','/api/purchase-requests',undefined,other),[]);
+ const backup=await h.ok('GET','/api/backup');assert.ok(backup.data.purchaseRequests[0].history.length>=3);assert.equal(backup.data.purchaseRequestLinks.length,1);
+});

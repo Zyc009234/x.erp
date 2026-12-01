@@ -4495,7 +4495,7 @@ async function pmAdvancedView(d, epoch, token) {
     end = dates.at(-1),
     span = Math.max(1, (new Date(end) - new Date(start)) / 86400000);
   $('#pmResources').innerHTML =
-    `<h3>计划与资源负荷</h3><div class="ops" style="flex-wrap:wrap">${can('project.task') ? '<button class="btn" id="pmResourceNew">登记人员 / 设备资源</button>' : ''}${can('project.edit') ? `<button class="btn" id="pmPlanChange">申请任务计划变更</button><button class="btn" id="pmReserve">预留生产物料</button><button class="btn" id="pmMaterialReturn">项目直接领料退回</button>${can('inv.void') ? '<button class="btn" id="pmCancelProduction">撤销生产订单</button>' : ''}<button class="btn" id="pmBusinessSplit">分配销售 / 采购明细</button>` : ''}${can('project.edit') && can('purchase') ? '<button class="btn" id="pmBuyShortage">缺料转采购草稿</button>' : ''}${can('project.costedit') ? '<button class="btn" id="pmBatchExpense">共享费用按基数分摊</button>' : ''}<button class="btn" id="pmPortfolio">跨项目汇总</button>${isAdmin() ? '<button class="btn" id="pmArchiveBackup">导出完整归档</button><button class="btn" id="pmArchiveRestore">恢复完整归档</button>' : ''}</div><p class="sub-t">${s.limitedScope ? '负荷仅统计可访问项目；' : '负荷统计全部可访问项目；'}按周一至周五分摊计划分钟，容量可配置。</p><div class="table-wrap"><table class="tbl"><thead><tr><th>任务</th><th>甘特（${esc(start || '未设日期')} ~ ${esc(end || '')}）</th><th>计划分钟</th></tr></thead><tbody>${s.tasks.map((t) => `<tr><td>${esc(t.name)}</td><td style="min-width:240px">${t.startDate && t.endDate ? `<div style="background:var(--bg);height:24px"><div style="height:24px;background:var(--primary);min-width:3px;margin-left:${Math.max(0, ((new Date(t.startDate) - new Date(start)) / 86400000 / span) * 90)}%;width:${Math.max(1, (((new Date(t.endDate) - new Date(t.startDate)) / 86400000 + 1) / (span + 1)) * 90)}%" title="${esc(t.startDate)} ~ ${esc(t.endDate)}"></div></div>` : '未排期'}</td><td>${t.plannedMinutes}</td></tr>`).join('')}</tbody></table></div><h4>日负荷</h4>${s.load.map((l) => `<p>${esc(l.name)} · ${esc(l.date)} · ${l.minutes}/${l.capacity} 分钟 ${l.overloaded ? '<b style="color:var(--red)">超负荷</b>' : '正常'}</p>`).join('') || '<p class="sub-t">安排日期和工时后显示</p>'}<h4>待批准计划变更</h4>${d.baselines
+    `<h3>计划与资源负荷</h3><div class="ops" style="flex-wrap:wrap">${can('project.task') ? '<button class="btn" id="pmResourceNew">登记人员 / 设备资源</button>' : ''}${can('project.edit') ? `<button class="btn" id="pmPlanChange">申请任务计划变更</button><button class="btn" id="pmReserve">预留生产物料</button><button class="btn" id="pmMaterialReturn">项目直接领料退回</button>${can('inv.void') ? '<button class="btn" id="pmCancelProduction">撤销生产订单</button>' : ''}<button class="btn" id="pmBusinessSplit">分配销售 / 采购明细</button>` : ''}${can('project.edit') && can('purchase') ? '<button class="btn" id="pmRequestShortage">缺料转采购申请</button><button class="btn" id="pmBuyShortage">缺料转采购草稿</button>' : ''}${can('project.costedit') ? '<button class="btn" id="pmBatchExpense">共享费用按基数分摊</button>' : ''}<button class="btn" id="pmPortfolio">跨项目汇总</button>${isAdmin() ? '<button class="btn" id="pmArchiveBackup">导出完整归档</button><button class="btn" id="pmArchiveRestore">恢复完整归档</button>' : ''}</div><p class="sub-t">${s.limitedScope ? '负荷仅统计可访问项目；' : '负荷统计全部可访问项目；'}按周一至周五分摊计划分钟，容量可配置。</p><div class="table-wrap"><table class="tbl"><thead><tr><th>任务</th><th>甘特（${esc(start || '未设日期')} ~ ${esc(end || '')}）</th><th>计划分钟</th></tr></thead><tbody>${s.tasks.map((t) => `<tr><td>${esc(t.name)}</td><td style="min-width:240px">${t.startDate && t.endDate ? `<div style="background:var(--bg);height:24px"><div style="height:24px;background:var(--primary);min-width:3px;margin-left:${Math.max(0, ((new Date(t.startDate) - new Date(start)) / 86400000 / span) * 90)}%;width:${Math.max(1, (((new Date(t.endDate) - new Date(t.startDate)) / 86400000 + 1) / (span + 1)) * 90)}%" title="${esc(t.startDate)} ~ ${esc(t.endDate)}"></div></div>` : '未排期'}</td><td>${t.plannedMinutes}</td></tr>`).join('')}</tbody></table></div><h4>日负荷</h4>${s.load.map((l) => `<p>${esc(l.name)} · ${esc(l.date)} · ${l.minutes}/${l.capacity} 分钟 ${l.overloaded ? '<b style="color:var(--red)">超负荷</b>' : '正常'}</p>`).join('') || '<p class="sub-t">安排日期和工时后显示</p>'}<h4>待批准计划变更</h4>${d.baselines
       .filter((b) => b.type === 'plan_change' && b.status === '待审批')
       .map(
         (b) =>
@@ -4607,6 +4607,7 @@ async function pmAdvancedView(d, epoch, token) {
       pmForm('足额预留生产物料', 'reservations', [
         { n: 'productionOrderId', l: '待领料生产订单', type: 'select', opts: mos.map((o) => [o.id, o.no]) },
       ]);
+  if ($('#pmRequestShortage')) $('#pmRequestShortage').onclick=()=>mutate('POST',`/api/projects/${id}/purchase-requests`,{idempotencyKey:crypto.randomUUID()},'采购申请已生成');
   if ($('#pmBuyShortage'))
     $('#pmBuyShortage').onclick = () =>
       pmForm('缺料转采购草稿', 'purchase-suggestions', [
@@ -5197,7 +5198,7 @@ function pageReplenish() {
       <span>按近</span><input type="number" class="select" id="rDays" value="${o.days}" min="7" max="365" style="width:70px"><span>天出库速度，</span>
       <span>到货周期</span><input type="number" class="select" id="rLead" value="${o.lead}" min="0" max="180" style="width:64px"><span>天，备货</span><input type="number" class="select" id="rCover" value="${o.cover}" min="1" max="365" style="width:64px"><span>天</span>
       ${multiWh() ? `<select class="select" id="rWh">${whOpts(o.wh, true)}</select>` : ''}<label class="chk" title="设了箱等辅助单位的商品，建议数量向上取整到整箱"><input type="checkbox" id="rRound" ${o.round ? 'checked' : ''}>按整件取整</label><button class="btn sm" data-act="repCalc">${ic('refresh')}重新计算</button></div>
-    <div class="tb-right">${can('inv.export') ? `<button class="btn" data-act="repExport">${ic('download')}导出</button>` : ''}${buy && !o.wh ? `<button class="btn primary" data-act="repGen">${ic('cart')}生成采购单</button>` : ''}</div></div>
+    <div class="tb-right">${can('inv.export') ? `<button class="btn" data-act="repExport">${ic('download')}导出</button>` : ''}${buy && !o.wh ? `<button class="btn primary" data-act="replenishRequest">生成采购申请</button><button class="btn primary" data-act="repGen">${ic('cart')}生成采购单</button>` : ''}</div></div>
     <p class="sub-t" style="padding:0 20px 10px">建议补货 = 日均出库 ×（到货周期 + 备货天数）+ 安全库存 − 当前库存 − 在途采购（未入库的采购单）。数量可以改，勾选后按供应商生成采购单${buy ? '' : '（需要采购管理权限）'}。</p>
     <div class="table-wrap"><table class="tbl"><thead><tr>${buy && !o.wh ? '<th style="width:36px"><input type="checkbox" id="rAll" checked></th>' : ''}<th>商品</th><th class="num">当前库存</th><th class="num">安全库存</th><th class="num">日均出库</th><th class="num">可用天数</th><th class="num">在途</th><th style="width:110px">建议补货</th>${buy && !o.wh ? '<th>供应商</th>' : ''}</tr></thead><tbody>
     ${rows.map(r => `<tr data-pid="${r.p.id}">${buy && !o.wh ? `<td><input type="checkbox" class="rPick" checked></td>` : ''}<td><b>${esc(r.p.name)}</b><div class="sub-t">${esc(r.p.sku)}</div></td>
@@ -5684,6 +5685,36 @@ async function ecommerceImportOpen(state = {}) {
   } catch (e) { toast(e.message, 'error'); }
 }
 
+async function pagePurchaseRequests(){
+  const rows=await api('GET','/api/purchase-requests');
+  $('#view').innerHTML=pageHead('采购申请','请购审批后转采购，申请不影响库存和应付')+'<div class="card">'+toolbar('purchaseRequests',{buttons:'<button class="btn primary" id="prNew">新增申请</button>'})+'<div id="list-purchaseRequests"></div></div>';
+  mountList('purchaseRequests',{rows:()=>rows,search:o=>o.no+o.applicant+o.purpose,columns:[{t:'编号',r:o=>esc(o.no)},{t:'申请人',r:o=>esc(o.applicant)},{t:'用途',r:o=>esc(o.purpose)},{t:'审批状态',r:o=>esc(o.status)},{t:'执行状态',r:o=>esc(o.execution)},{t:'操作',r:o=>`<button class="tbtn" data-pr-view="${o.id}">查看／处理</button>`}],bulk:can('purchase')?{label:'采购申请',actions:[{label:'合并转采购',run:ids=>purchaseRequestConvert(rows.filter(o=>ids.includes(o.id)))}]}:undefined,exp:{name:'采购申请',cols:[['编号',o=>o.no],['申请人',o=>o.applicant],['用途',o=>o.purpose],['状态',o=>o.status],['执行',o=>o.execution]]}});
+  $('#prNew').onclick=()=>purchaseRequestEdit();$$('[data-pr-view]').forEach(b=>b.onclick=()=>purchaseRequestView(rows.find(o=>o.id===b.dataset.prView)));
+}
+function purchaseRequestEdit(o,initial=[]){
+  const lines=(o?.items||initial).map(i=>({...i,qty:i.uqty||i.qty}));if(!lines.length)lines.push({productId:'',qty:1});
+  formModal({title:o?'修改申请':'新增采购申请',size:'lg',data:o||{},fields:[{n:'purpose',l:'采购用途',req:1},{n:'dept',l:'部门'},{n:'date',l:'申请日期',type:'date',def:today()},{n:'needDate',l:'需求日期',type:'date'},{n:'projectId',l:'项目',type:'select',opts:[['','不关联'],...(db.projects||[]).map(p=>[p.id,p.name])]}],onSubmit:v=>{
+    const items=[...$('#prLines').querySelectorAll('tr')].map(tr=>({productId:tr.querySelector('[data-pr-product]').value,qty:tr.querySelector('[data-pr-qty]').value,unit:tr.querySelector('[data-pr-unit]').value,estimatedPrice:tr.querySelector('[data-pr-price]').value,note:tr.querySelector('[data-pr-note]').value}));
+    return mutate(o?'PUT':'POST','/api/purchase-requests'+(o?'/'+o.id:''),{...v,version:o?.version,idempotencyKey:crypto.randomUUID(),items},'申请已保存');
+  }});
+  const draw=()=>{$('#prLines').innerHTML=lines.map((l,k)=>`<tr><td><select data-pr-product>${db.products.map(p=>`<option value="${p.id}" ${l.productId===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></td><td><input data-pr-unit value="${esc(l.unit||'')}" placeholder="基本单位"></td><td><input data-pr-qty type="number" min="0.01" step="any" value="${l.qty||1}"></td><td><input data-pr-price type="number" step="any" value="${l.estimatedPrice??''}" placeholder="可留空"></td><td><input data-pr-note value="${esc(l.note||'')}"></td><td><button class="btn sm" type="button" data-pr-del="${k}">删除</button></td></tr>`).join('');$$('[data-pr-del]').forEach(b=>b.onclick=()=>{lines.splice(+b.dataset.prDel,1);draw();});};
+  $('#mform').insertAdjacentHTML('beforeend','<div class="span2"><button class="btn" type="button" id="prAdd">添加明细</button><table class="tbl"><thead><tr><th>商品</th><th>单位</th><th>数量</th><th>估算单价</th><th>备注</th><th></th></tr></thead><tbody id="prLines"></tbody></table></div>');
+  const capture=()=>{$$('#prLines tr').forEach((tr,k)=>Object.assign(lines[k],{productId:tr.querySelector('[data-pr-product]').value,unit:tr.querySelector('[data-pr-unit]').value,qty:tr.querySelector('[data-pr-qty]').value,estimatedPrice:tr.querySelector('[data-pr-price]').value,note:tr.querySelector('[data-pr-note]').value}));};
+  $('#prLines').oninput=capture;$('#prLines').onchange=capture;$('#prAdd').onclick=()=>{capture();lines.push({qty:1});draw();};draw();
+}
+function purchaseRequestView(o){
+  openModal(modalHead('采购申请 '+esc(o.no))+`<div class="m-body"><p>${esc(o.purpose)} · ${esc(o.status)} · ${esc(o.execution)}</p><table class="tbl"><tr><th>商品</th><th>申请量</th><th>已转</th><th>剩余</th></tr>${o.items.map(i=>`<tr><td>${esc(prodOf(i.productId).name)}</td><td>${num(i.qty)}</td><td>${num(i.allocatedQty)}</td><td>${num(i.remainingQty)}</td></tr>`).join('')}</table><div class="ops" id="prActions"></div></div>`,'lg');
+  const action=(label,a,extra)=>{const b=document.createElement('button');b.className='btn';b.textContent=label;$('#prActions').append(b);b.onclick=async()=>{if(extra)return extra();formModal({title:label,fields:[{n:'reason',l:'说明',req:['reject','close'].includes(a)}],onSubmit:v=>mutate('POST',`/api/purchase-requests/${o.id}/actions/${a}`,{...v,version:o.version,idempotencyKey:crypto.randomUUID()},'申请已处理')});};};
+  if(['草稿','驳回','撤回'].includes(o.status)){action('修改','edit',()=>purchaseRequestEdit(o));action('提交审批','submit',async()=>{await loadPeople();formModal({title:'设置申请审批',fields:[{n:'approver',l:'审批人',type:'select',opts:(PEOPLE||[]).filter(u=>u.id!==ME.id).map(u=>[u.username,u.name])}],onSubmit:v=>mutate('POST',`/api/purchase-requests/${o.id}/actions/submit`,{version:o.version,idempotencyKey:crypto.randomUUID(),steps:[{name:'申请审批',approvers:[v.approver],mode:'all'}]},'已提交审批')});});}
+  if(o.status==='待审'){action('批准','approve');action('驳回','reject');action('撤回','withdraw');}
+  if(o.status==='批准'&&!o.closed&&can('purchase')){action('转采购','convert',()=>purchaseRequestConvert([o]));action('关闭余量','close');}
+  if(!['取消'].includes(o.status))action('取消申请','cancel');
+}
+function purchaseRequestConvert(rows){
+  const selected=rows.filter(o=>o.status==='批准'&&!o.closed);if(!selected.length)return toast('请选择已批准且未关闭的申请','error');
+  formModal({title:'申请转采购',fields:[{n:'supplierId',l:'供应商',type:'select',opts:db.suppliers.map(s=>[s.id,s.name])}],onSubmit:async v=>{const sources=[...$('#prConvert').querySelectorAll('[data-pr-source]')].map(el=>{const [a,b]=el.dataset.prSource.split('|');const o=selected.find(o=>o.id===a);return {requestId:a,lineId:b,version:o.version,qty:+el.value};}).filter(x=>x.qty>0);return mutate('POST','/api/purchase-requests/convert',{...v,idempotencyKey:crypto.randomUUID(),sources},r=>'已生成采购单 '+r.no);}});
+  $('#mform').insertAdjacentHTML('beforeend','<div id="prConvert" class="span2">'+selected.flatMap(o=>o.items.filter(i=>i.remainingQty>0).map(i=>`<label class="field"><span>${esc(o.no)} · ${esc(prodOf(i.productId).name)}（基本单位）</span><input type="number" step="any" data-pr-source="${o.id}|${i.lineId}" value="${i.remainingQty}" min="0" max="${i.remainingQty}"></label>`)).join('')+'</div>');
+}
 function reasonOptions(kind,id,inherit=false){return `<option value="">${inherit?'跟随默认原因':'请选择'}</option>`+(db.returnReasons||[]).filter(r=>(r.enabled||r.id===id)&&(r.kind==='both'||r.kind===kind)).map(r=>`<option value="${r.id}" ${r.id===id?'selected':''}>${esc(r.name)}</option>`).join('');}
 function correctReturnReason(key){const [kind,id]=split(key),o=byId(db[ORD[kind].db],id);formModal({title:'更正退货原因',fields:[{n:'reasonId',l:'原因',type:'select',opts:(db.returnReasons||[]).filter(r=>r.enabled&&(r.kind==='both'||r.kind===kind)).map(r=>[r.id,r.name])},{n:'reasonNote',l:'原因说明'},{n:'correctionNote',l:'更正理由',req:1}],onSubmit:v=>mutate('POST',`/api/returns/${kind}/${id}/reason`,{...v,version:o.version||0},'原因已更正')});}
 function pageOrders(base) {
@@ -11653,6 +11684,7 @@ const NAV = [
   {id:'purchase', label:'采购管理', icon:'cart', fn:() => pageOrders('purchase'), badge:() => db.purchases.filter(o => o.status === '待审核').length, perm:'purchase'},
   {id:'engjobs', label:'工程结算', icon:'dashboard', fn:pageEngJobs, perm:['sales', 'inv.out', 'finance']},
   {id:'repairs', label:'维修工单', icon:'wrench', fn:pageRepairs, badge:() => (db.repairOrders || []).filter(r => !['已交付', '已作废'].includes(r.status)).length, perm:['sales', 'inv.out', 'finance']},
+  {id:'purchaseRequests', label:'采购申请',icon:'cart',fn:pagePurchaseRequests,perm:['purchase','purchase.request']},
   {id:'contracts', label:'合同管理', icon:'file', fn:pageContracts, perm:['sales', 'purchase', 'agri', 'finance']},
   {id:'agri', label:'农业 / 粮食', icon:'box', fn:pageAgri, perm:'agri'},
   {id:'shipping', label:'物流运费', icon:'truck', fn:pageShipping, badge:() => db.shipments.filter(s => s.status === '申诉中').length, perm:'ship.view'},
@@ -11751,6 +11783,7 @@ const A = {
   page: v => { const [k, n] = split(v); getState(k).page = +n; renderList(k); },
   sort: v => { const [k, i] = split(v), st = getState(k); st.sort = st.sort && st.sort.i === +i ? {i:+i, dir:-st.sort.dir} : {i:+i, dir:1}; renderList(k); },
   tab: v => { const [k, t] = split(v); ui[k] = t; render(); },
+  replenishRequest:()=>purchaseRequestEdit(null,repPicked().filter(x=>x.on&&x.qty>0).map(x=>({productId:x.pid,qty:x.qty}))),
   correctReturnReason,
   customFieldManage,
   export: exportList,
