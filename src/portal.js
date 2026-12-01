@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
+const { keyCompany, transportAllowed } = require('./open-api');
 const { DatabaseSync } = require('node:sqlite');
 
 const argv = process.argv.slice(2);
@@ -21,10 +22,12 @@ const log = (...m) => console.log(new Date().toLocaleString('zh-CN', { hour12: f
 const reg = new DatabaseSync(path.join(DATA_DIR, 'registry.db'));
 reg.exec(`
   PRAGMA journal_mode = WAL;
+  PRAGMA busy_timeout = 5000;
   CREATE TABLE IF NOT EXISTS companies (id TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL, name TEXT NOT NULL, dir TEXT NOT NULL, port INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created TEXT);
   CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, name TEXT, salt TEXT, hash TEXT, admin INTEGER NOT NULL DEFAULT 0, created TEXT);
   CREATE TABLE IF NOT EXISTS members (user_id TEXT NOT NULL, company_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', PRIMARY KEY (user_id, company_id));
   CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT NOT NULL, company_token TEXT NOT NULL, expires INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS open_api_gateway_calls(id INTEGER PRIMARY KEY,time TEXT,request_id TEXT,path TEXT,ip TEXT,code TEXT);
 `);
 const now = () => Math.floor(Date.now() / 1000);
 const uid = p => p + crypto.randomBytes(8).toString('hex');
@@ -49,7 +52,7 @@ const userByName = name => reg.prepare('SELECT * FROM users WHERE username = ?')
 const memberOf = (uid, cid) => reg.prepare('SELECT * FROM members WHERE user_id = ? AND company_id = ?').get(uid, cid);
 const canManage = (u, cid) => !!u.admin || (memberOf(u.id, cid) || {}).role === 'admin';
 const memberships = uid => reg.prepare('SELECT c.* FROM members m JOIN companies c ON c.id = m.company_id WHERE m.user_id = ? AND c.enabled = 1').all(uid);
-const companyDb = c => new DatabaseSync(path.join(c.dir, 'erp.db'));
+const companyDb = c => { const db = new DatabaseSync(path.join(c.dir, 'erp.db')); db.exec('PRAGMA busy_timeout=5000'); return db; };
 const childOf = new Map();
 let stopping = false;
 
@@ -121,7 +124,7 @@ function startCompany(c) {
   if (!c || !c.enabled || stopping) return;
   if (childOf.has(c.id)) return;
   const child = spawn(process.execPath, [...CHILD_EXEC_ARGS, SERVER, '--data', c.dir, '--port', String(c.port), '--host', '127.0.0.1'], {
-    stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, XERP_PORTAL_CHILD: '1', XERP_PORTAL_PARENT: String(process.pid) },
+    stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, XERP_PORTAL_CHILD: '1', XERP_COMPANY_CODE: c.code, XERP_PORTAL_PARENT: String(process.pid) },
   });
   child.stdout.on('data', d => process.stdout.write(`[${c.code}] ${d}`));
   child.stderr.on('data', d => process.stderr.write(`[${c.code}] ${d}`));
@@ -182,7 +185,7 @@ function waitCompany(port, timeout = 15000) {
 function initCompany(c, adminPwd) {
   fs.mkdirSync(c.dir, { recursive: true });
   const r = spawnSync(process.execPath, [...CHILD_EXEC_ARGS, SERVER, '--data', c.dir, '--port', String(c.port), '--init'], {
-    stdio: 'ignore', env: { ...process.env, XERP_NO_DEMO: '1', XERP_COMPANY: c.name, ...(adminPwd ? { XERP_ADMIN_PASSWORD: adminPwd } : {}) },
+    stdio: 'ignore', env: { ...process.env, XERP_NO_DEMO: '1', XERP_COMPANY_CODE: c.code, XERP_COMPANY: c.name, ...(adminPwd ? { XERP_ADMIN_PASSWORD: adminPwd } : {}) },
   });
   if (r.status !== 0) log('账套初始化失败', c.code);
 }
@@ -291,7 +294,7 @@ function syncCompanyUsers(c, liveMutation = false, actor = null, targetUsername 
   finally { db.close(); }
 }
 function proxy(req, res, company, companyToken, onOk) {
-  const headers = { ...req.headers, host: '127.0.0.1:' + company.port };
+  const headers = { ...req.headers, host: '127.0.0.1:' + company.port, 'x-xerp-client-ip': String(req.socket.remoteAddress || '') };
   if (companyToken) headers.authorization = 'Bearer ' + companyToken;
   const pr = http.request({ host: '127.0.0.1', port: company.port, path: req.url, method: req.method, headers }, r => {
     if (onOk && r.statusCode >= 200 && r.statusCode < 300) {
@@ -300,7 +303,11 @@ function proxy(req, res, company, companyToken, onOk) {
     res.writeHead(r.statusCode || 502, r.headers);
     r.pipe(res);
   });
-  pr.on('error', () => { if (!res.headersSent) json(res, 502, { error: '账套服务未启动，请稍后重试' }); else res.end(); });
+  pr.on('error', () => {
+    if (res.headersSent) return res.end();
+    if (req.url.startsWith('/api/open/')) return json(res, 502, { request_id: crypto.randomUUID(), code: 'UPSTREAM_UNAVAILABLE', message: '账套服务暂不可用，请稍后重试', data: null, retryable: true });
+    json(res, 502, { error: '账套服务未启动，请稍后重试' });
+  });
   req.pipe(pr);
 }
 function sessionOf(req) {
@@ -356,6 +363,19 @@ const server = http.createServer(async (req, res) => {
   catch (e) { res.writeHead(400, { 'Content-Type': 'text/plain' }); return res.end('bad url'); }
   const p = url.pathname;
   try {
+    if (p.startsWith('/api/open/')) {
+      const code = keyCompany(req.headers['x-xerp-key-id']);
+      const company = code && companyByCode(code);
+      if (!company || !transportAllowed(req)) {
+        const requestId = crypto.randomUUID();
+        const status = transportAllowed(req) ? 401 : 403, errorCode = status === 401 ? 'INVALID_CREDENTIAL' : 'HTTPS_REQUIRED';
+        reg.prepare('INSERT INTO open_api_gateway_calls(time,request_id,path,ip,code) VALUES (?,?,?,?,?)').run(new Date().toISOString(), requestId, p.slice(0,300), String(req.socket.remoteAddress || ''), errorCode);
+        reg.prepare('DELETE FROM open_api_gateway_calls WHERE time<?').run(new Date(Date.now() - 90 * 864e5).toISOString());
+        return json(res, status, { request_id: requestId, code: errorCode, message: status === 401 ? '凭证无效或已过期' : '开放 API 需要 HTTPS', data: null });
+      }
+      startCompany(company);
+      return proxy(req, res, company, null);
+    }
     if (p === '/api/portal/info') {
       const list = reg.prepare('SELECT code, name FROM companies WHERE enabled = 1 ORDER BY created').all();
       return json(res, 200, { portal: true, multi: list.length > 1, companies: list });
@@ -394,6 +414,12 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, out);
     }
     const sess = sessionOf(req);
+    if (p === '/api/portal/open-api/logs' && req.method === 'GET') {
+      if (!sess) return json(res, 401, { error: '登录已失效' });
+      const user = reg.prepare('SELECT admin FROM users WHERE id=?').get(sess.user_id);
+      if (!user?.admin) return json(res, 403, { error: '需要全局管理员权限' });
+      return json(res, 200, reg.prepare('SELECT * FROM open_api_gateway_calls ORDER BY id DESC LIMIT 200').all());
+    }
     if (p === '/api/portal/switch' && req.method === 'POST') {
       if (!sess) return json(res, 401, { error: '登录已失效' });
       const b = await body(req);

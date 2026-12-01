@@ -5556,7 +5556,7 @@ let ecommerceImportRequest = 0;
 async function ecommerceImportOpen(state = {}) {
   const request = ++ecommerceImportRequest;
   try {
-    const allShops = await api('GET', '/api/ecommerce/shops');
+    const allShops = (await api('GET', '/api/ecommerce/shops')).filter(s => s.platform !== 'crmeb');
     if (request !== ecommerceImportRequest) return;
     state.platform ||= allShops.find(s => s.id === state.shopId)?.platform || 'taobao';
     const platformName = ecommercePlatform(state.platform), shops = allShops.filter(s => s.platform === state.platform);
@@ -9898,13 +9898,54 @@ function gspPage(body) {
   $('#gspOnlyExp').onchange = draw;
   $('#gspTraceBtn').onclick = trace;
 }
+async function openApiSettingsPage(body) {
+  if (!isAdmin()) return;
+  const scopeLabels = {'products.read':'商品查询','inventory.read':'库存查询','customers.read':'客户查询','customers.write':'创建客户','sales_orders.read':'销售单查询','sales_orders.write':'创建销售单','order_status.read':'订单状态','events.order_paid.write':'接收商城事件'};
+  const run = fn => async () => { try { await fn(); } catch (e) { toast(e.message, 'error'); } };
+  try {
+    const [apps, shops, logs, events, roles] = await Promise.all(['/api/integrations/apps','/api/ecommerce/shops','/api/integrations/logs?limit=30','/api/integrations/events','/api/roles'].map(p => api('GET', p)));
+    if (!body.isConnected) return;
+    const table = (heads, rows) => `<div class="table-wrap"><table class="tbl"><thead><tr>${heads.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${heads.length}">暂无记录</td></tr>`}</tbody></table></div>`;
+    body.innerHTML = `<div class="card"><div class="card-head"><h3>开放 API 应用</h3><div><button class="btn" id="oaShop">建立 CRMEB 店铺</button> <button class="btn" id="oaMapping">匹配商品规格</button> <button class="btn primary" id="oaNew">创建应用</button></div></div><div class="card-body"><p class="sub-t">应用固定绑定当前账套。付款接单预占库存，出库生效扣库。密钥仅保存在商城服务端。</p>
+      ${table(['应用','状态','店铺','操作'], apps.map(a => `<tr><td>${esc(a.name)}</td><td>${a.enabled ? '启用' : '停用'}</td><td>${a.shopIds.map(id => esc(shops.find(s => s.id === id)?.name || id)).join('、')}</td><td><button class="btn sm" data-oa-edit="${esc(a.id)}">权限范围</button> <button class="btn sm" data-oa-keys="${esc(a.id)}">密钥</button> <button class="btn sm" data-oa-toggle="${esc(a.id)}">${a.enabled ? '停用' : '启用'}</button></td></tr>`))}</div></div>
+      <div class="card" style="margin-top:16px"><div class="card-head"><h3>商城事件与异常</h3><button class="btn" id="oaRefresh">刷新</button></div>${table(['事件','处理状态','错误','操作'], events.map(e => `<tr><td>${esc(e.eventId)}</td><td>${esc(e.status)}</td><td>${esc(e.code || '—')}</td><td>${['blocked','paused','retry'].includes(e.status) ? `<button class="btn sm" data-oa-replay="${esc(e.id)}">修复后重放</button>` : esc(e.result?.saleNo || '—')}</td></tr>`))}</div>
+      <div class="card" style="margin-top:16px"><div class="card-head"><h3>最近调用</h3></div>${table(['时间','接口','状态','错误码','请求 ID'], logs.map(l => `<tr><td>${esc(l.time)}</td><td>${esc(l.method + ' ' + l.path)}</td><td>${l.status}</td><td>${esc(l.code)}</td><td>${esc(l.request_id)}</td></tr>`))}</div>`;
+    function editApp(app) {
+      const a = app || {name:'',roleId:'r_open_api',scopes:[],shopIds:[],warehouseIds:[],productIds:[]};
+      const checks = (name, options, selected) => options.map(([id,label]) => `<label class="chk"><input type="checkbox" name="${name}" value="${esc(id)}" ${selected.includes(id) ? 'checked' : ''}>${esc(label)}</label>`).join(' ');
+      openModal(`${modalHead(app ? '修改应用范围' : '创建 API 应用')}<div class="m-body"><label class="field"><span>应用名称</span><input id="oaName" value="${esc(a.name)}" maxlength="80"></label><label class="field"><span>服务角色</span><select id="oaRole">${roles.map(r => `<option value="${esc(r.id)}" ${r.id === a.roleId ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></label>
+        <p>接口权限</p><div id="oaScopes">${checks('scope', Object.entries(scopeLabels), a.scopes)}</div><p>允许店铺</p><div id="oaShops">${checks('shop', shops.map(s => [s.id,s.name]), a.shopIds)}</div><p>允许仓库</p><div id="oaWarehouses">${checks('wh', db.warehouses.map(w => [w.id,w.name]), a.warehouseIds)}</div><p>允许商品</p><div id="oaProducts">${checks('product', [['*','全部商品'], ...db.products.map(p => [p.id,p.sku + ' ' + p.name])], a.productIds)}</div></div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="oaSave">保存</button></div>`, 'lg');
+      $('#oaSave').onclick = run(async () => {
+        const values = id => [...document.querySelectorAll('#' + id + ' input:checked')].map(i => i.value);
+        const payload = { name: $('#oaName').value.trim(), roleId: $('#oaRole').value, scopes: values('oaScopes'), shopIds: values('oaShops'), warehouseIds: values('oaWarehouses'), productIds: values('oaProducts') };
+        await api(app ? 'PUT' : 'POST', '/api/integrations/apps' + (app ? '/' + app.id : ''), payload); closeModal(); await openApiSettingsPage(body);
+      });
+    }
+    async function showKeys(app) {
+      const keys = await api('GET', `/api/integrations/apps/${app.id}/keys`);
+      openModal(`${modalHead('密钥 · ' + esc(app.name))}<div class="m-body"><p>签发新密钥后先更新商城配置，再吊销旧密钥。默认有效期 90 天。</p>${table(['密钥 ID','到期时间','状态','操作'], keys.map(k => `<tr><td>${esc(k.id)}</td><td>${esc(new Date(k.expires).toISOString())}</td><td>${k.revoked ? '已吊销' : k.expires <= Date.now() ? '已过期' : '有效'}</td><td>${k.revoked ? '—' : `<button class="btn sm danger" data-oa-revoke="${esc(k.id)}">吊销</button>`}</td></tr>`))}</div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button><button class="btn primary" id="oaIssue" ${app.enabled ? '' : 'disabled'}>签发新密钥</button></div>`, 'lg');
+      $('#oaIssue').onclick = run(async () => {
+        const key = await api('POST', `/api/integrations/apps/${app.id}/keys`, {});
+        openModal(`${modalHead('保存新密钥')}<div class="m-body"><p>Secret 仅展示本次，请立即保存到商城服务端的安全配置中，关闭后无法再次查看。</p><label class="field"><span>Key ID</span><input readonly value="${esc(key.keyId)}"></label><label class="field"><span>Secret</span><input readonly autocomplete="off" value="${esc(key.secret)}"></label></div><div class="m-foot"><button class="btn primary" data-act="closeModal">已保存，关闭</button></div>`);
+      });
+      document.querySelectorAll('[data-oa-revoke]').forEach(b => { b.onclick = () => confirmBox('吊销后商城使用此密钥的新请求会立即被拒绝。', run(async () => { await api('DELETE', `/api/integrations/apps/${app.id}/keys/${b.dataset.oaRevoke}`); await showKeys(app); })); });
+    }
+    $('#oaNew').onclick = () => editApp(); $('#oaRefresh').onclick = run(() => openApiSettingsPage(body));
+    body.querySelectorAll('[data-oa-edit]').forEach(b => { b.onclick = () => editApp(apps.find(a => a.id === b.dataset.oaEdit)); });
+    body.querySelectorAll('[data-oa-keys]').forEach(b => { b.onclick = run(() => showKeys(apps.find(a => a.id === b.dataset.oaKeys))); });
+    body.querySelectorAll('[data-oa-toggle]').forEach(b => { b.onclick = run(async () => { const a = apps.find(a => a.id === b.dataset.oaToggle); await api('PUT', '/api/integrations/apps/' + a.id, { enabled: !a.enabled }); await openApiSettingsPage(body); }); });
+    body.querySelectorAll('[data-oa-replay]').forEach(b => { b.onclick = run(async () => { await api('POST', `/api/integrations/events/${b.dataset.oaReplay}/replay`, {}); toast('已重新入队，请稍后刷新结果'); await openApiSettingsPage(body); }); });
+    $('#oaShop').onclick = () => formModal({ title:'建立 CRMEB 店铺', fields:[{n:'name',l:'店铺名称',req:true},{n:'externalShopId',l:'固定店铺 ID',req:true},{n:'customerId',l:'ERP 客户',type:'select',opts:db.customers.map(c => [c.id,c.name]),req:true},{n:'warehouseId',l:'默认仓库',type:'select',opts:db.warehouses.map(w => [w.id,w.name]),req:true}], onSubmit:async v => { try { await api('POST','/api/ecommerce/shops',{...v,platform:'crmeb'}); closeModal(); await openApiSettingsPage(body); } catch(e) { toast(e.message,'error'); } } });
+    $('#oaMapping').onclick = () => formModal({ title:'匹配商城商品规格', fields:[{n:'shopId',l:'店铺',type:'select',opts:shops.filter(s => s.platform === 'crmeb').map(s => [s.id,s.name]),req:true},{n:'externalSkuId',l:'外部规格 ID',req:true},{n:'productId',l:'ERP 商品',type:'select',opts:db.products.map(p => [p.id,p.sku + ' ' + p.name]),req:true},{n:'unit',l:'销售单位（留空使用基本单位）'}], onSubmit:async v => { try { await api('PUT','/api/ecommerce/sku-mappings',v); closeModal(); toast('映射已保存'); } catch(e) { toast(e.message,'error'); } } });
+  } catch (e) { toast(e.message, 'error'); }
+}
 function pageSettings() {
   const items = [['general', '常规设置']];
   if (isAdmin() || can('exp.flow')) items.push(['approval', '审批流程']);
   if (isAdmin() || can('tpl.edit')) items.push(['print', '打印模板']);
   if (medOn()) items.push(['gsp', '医疗器械']);
   if (PORTAL && (PORTAL_ADMIN || isAdmin())) items.push(['companies', '公司管理']);
-  if (isAdmin()) items.push(['users', '用户管理'], ['roles', '角色管理'], ['data', '数据管理'], ['audit', '操作日志']);
+  if (isAdmin()) items.push(['users', '用户管理'], ['roles', '角色管理'], ['integrations', '开放 API'], ['data', '数据管理'], ['audit', '操作日志']);
   if (!items.some(i => i[0] === ui.setTab)) ui.setTab = 'general';
   const st = db.settings;
   const platLabel = st.platform === 'fnos' ? '飞牛 fnOS' : st.platform === 'win32' ? 'Windows' : st.platform === 'docker' ? 'Docker' : (st.platform || '未知平台');
@@ -9913,6 +9954,7 @@ function pageSettings() {
   if (ui.setTab === 'print') printTplPage(body);
   else if (ui.setTab === 'gsp') gspPage(body);
   else if (ui.setTab === 'companies') companiesPage(body);
+  else if (ui.setTab === 'integrations') openApiSettingsPage(body);
   else if (ui.setTab === 'general') {
     body.innerHTML = `<div class="grid g2">
     <div class="card"><div class="card-head"><h3>我的账户</h3></div><div class="card-body">

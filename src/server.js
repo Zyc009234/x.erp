@@ -70,7 +70,7 @@ db.exec(`
     unit REAL NOT NULL DEFAULT 0, ref TEXT, created_at TEXT);
   CREATE INDEX IF NOT EXISTS idx_cost_layers_pw ON cost_layers (product_id, wh, date);
   CREATE TABLE IF NOT EXISTS ec_shops (
-    id TEXT PRIMARY KEY, platform TEXT NOT NULL CHECK(platform IN ('taobao','jd','pdd','douyin')), external_shop_id TEXT NOT NULL,
+    id TEXT PRIMARY KEY, platform TEXT NOT NULL CHECK(platform IN ('taobao','jd','pdd','douyin','crmeb')), external_shop_id TEXT NOT NULL,
     name TEXT NOT NULL, customer_id TEXT NOT NULL, warehouse_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
     version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
     UNIQUE(platform, external_shop_id));
@@ -84,7 +84,7 @@ db.exec(`
     template_version TEXT NOT NULL, status TEXT NOT NULL, source_rows TEXT NOT NULL, preview TEXT NOT NULL,
     result TEXT, created_at TEXT NOT NULL, committed_at TEXT);
   CREATE TABLE IF NOT EXISTS ec_orders (
-    id TEXT PRIMARY KEY, shop_id TEXT NOT NULL, platform TEXT NOT NULL CHECK(platform IN ('taobao','jd','pdd','douyin')),
+    id TEXT PRIMARY KEY, shop_id TEXT NOT NULL, platform TEXT NOT NULL CHECK(platform IN ('taobao','jd','pdd','douyin','crmeb')),
     external_shop_id TEXT NOT NULL, external_order_id TEXT NOT NULL, source_updated_at TEXT NOT NULL,
     source_hash TEXT NOT NULL, raw_data TEXT NOT NULL, normalized_data TEXT NOT NULL, status TEXT NOT NULL,
     created_at TEXT NOT NULL, UNIQUE(platform, external_shop_id, external_order_id));
@@ -94,10 +94,10 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_ec_orders_shop ON ec_orders(shop_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_ec_batches_shop ON ec_import_batches(shop_id, created_at);
 `);
-// 旧淘宝库的 CHECK 不能通过 ALTER COLUMN 放宽；原子重建这两张表，其余三表及来源身份保持不变。
+// 历史淘宝、文件导入四平台及开放 API 双平台库的 CHECK 不能通过 ALTER COLUMN 放宽；原子重建这两张表，其余三表及来源身份保持不变。
 // 不重算来源摘要、不重放销售或库存，启动失败则整个迁移回滚，下次启动可重试。
 {
-  const legacyCheck = /CHECK\s*\(\s*platform\s*=\s*'taobao'\s*\)/i;
+  const legacyCheck = /CHECK\s*\(\s*platform\s*(?:=\s*'taobao'|IN\s*\(\s*'taobao'\s*,\s*(?:'crmeb'|'jd'\s*,\s*'pdd'\s*,\s*'douyin')\s*\))\s*\)/i;
   const legacy = ['ec_shops', 'ec_orders'].map(name => ({ name, sql: db.prepare('SELECT sql FROM sqlite_master WHERE type=? AND name=?').get('table', name).sql }))
     .filter(t => legacyCheck.test(t.sql));
   if (legacy.length) {
@@ -105,7 +105,7 @@ db.exec(`
     try {
       for (const { name, sql } of legacy) {
         db.exec(`ALTER TABLE ${name} RENAME TO ${name}_taobao_v1`);
-        db.exec(sql.replace(legacyCheck, "CHECK(platform IN ('taobao','jd','pdd','douyin'))"));
+        db.exec(sql.replace(legacyCheck, "CHECK(platform IN ('taobao','jd','pdd','douyin','crmeb'))"));
         db.exec(`INSERT INTO ${name} SELECT * FROM ${name}_taobao_v1 ORDER BY rowid; DROP TABLE ${name}_taobao_v1`);
       }
       db.exec('CREATE INDEX IF NOT EXISTS idx_ec_orders_shop ON ec_orders(shop_id, created_at)');
@@ -114,6 +114,7 @@ db.exec(`
   }
 }
 try { db.exec('ALTER TABLE users ADD COLUMN perms TEXT'); } catch (e) {}  // 细化权限（JSON 数组），NULL 表示旧账号：拥有全部业务权限
+let openApi = null;
 const S = {
   list: db.prepare('SELECT data FROM docs WHERE col = ? ORDER BY rowid DESC'),
   get: db.prepare('SELECT data FROM docs WHERE col = ? AND id = ?'),
@@ -139,11 +140,19 @@ const put = (col, obj) => {
   if (col === 'finance' && (!Number.isFinite(obj.amount) || !(obj.amount > 0) || !Number.isSafeInteger(Math.round(obj.amount * 100)))) fail('财务金额必须为有效正数且不能超出安全范围');
   const old = pmReady && !pmRestoring ? get(col, obj.id) : null;
   if (pmReady && !pmRestoring) pmBeforeWrite(col, obj, old);
+  if (col === 'sales') openApi?.saleChanged(obj);
   const result = S.put.run(col, String(obj.id), JSON.stringify(obj), new Date().toISOString());
   if (pmReady && !pmRestoring) pmAfterWrite(col, obj, old);
+  openApi?.changed(col, String(obj.id));
   return result;
 };
-const del = (col, id) => { if(pmReady&&!pmRestoring)pmBeforeDelete(col,id);return S.del.run(col,String(id)); };
+const del = (col, id) => {
+  if (pmReady && !pmRestoring) pmBeforeDelete(col, id);
+  if (col === 'sales') openApi?.saleChanged({ ...get(col, id), status: '已作废' });
+  const result = S.del.run(col, String(id));
+  openApi?.changed(col, String(id), true);
+  return result;
+};
 const getMeta = (k, d) => { const r = S.metaGet.get(k); return r ? JSON.parse(r.value) : d; };
 const setMeta = (k, v) => S.metaSet.run(k, JSON.stringify(v));
 function tx(fn) {
@@ -539,6 +548,7 @@ function sanitizeDocRecord(col, rec) {
 }
 function writeAll(data) {
   pmRestoring = true;
+  openApi?.beginRestore();
   try {
   db.exec('DELETE FROM docs');
   for (const col of COLS) {
@@ -572,7 +582,9 @@ function writeAll(data) {
     if (buf.length && buf.length <= IMG_MAX && imgMime(buf) === i.mime) ins.run(i.id, i.mime, buf, new Date().toISOString());
   }
   if (pmReady) pmRestore(data.projectManagement);
-  } finally { pmRestoring = false; }
+  openApi?.restore(data.openApi);
+  if (openApi) validateRestoredReservations();
+  } finally { pmRestoring = false; openApi?.endRestore(); }
 }
 // 保证有默认仓库，且每个商品都有分仓库存 p.wh（{仓库id: 数量}，合计等于 p.stock；旧数据全部归入默认仓库）
 function ensureWh() {
@@ -916,7 +928,7 @@ function rebuildAllCostLayers() { list('products').forEach(rebuildCostLayers); }
  */
 function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice, date, wh = DEFAULT_WH, batch, alloc, serials, undo, preferBatch, voided, centCost = false } = {}) {
   qty = round4(qty);
-  if (pmReady && !pmRestoring && qty < 0) pmStockGuard(ctx,p,wh,-qty);
+  if (qty < 0) openApi?.guardStock(ctx, p, wh, -qty);
   const before = round4(p.stock || 0), cost0 = p.cost || 0, after = round4(before + qty);
   if (!p.wh) p.wh = { [DEFAULT_WH]: before };
   if (qty < 0 && round4(whQty(p, wh) + qty) < 0) fail(`「${p.name}」在${whName(wh)}库存不足（需 ${-qty}，现有 ${whQty(p, wh)}）`);
@@ -950,7 +962,8 @@ function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice
   put('products', p);
   if (centCost) costCents ??= productionCents([[Math.abs(qty), unit]]);
   addLog(ctx, p.id, kind, qty, ref, note, date, { ...(centCost ? { costCents } : {}), cost: unit, costAfter: p.cost, wh, ...(used ? { batches: used.map(({ no, expDate, qty }) => ({ no, expDate, qty })) } : {}), ...(p.serial && serials ? { serials } : {}), ...(voided ? { voided: true } : {}) });
-  if(pmReady && !pmRestoring && qty<0) pmConsumeReservations(ctx,p,wh,-qty);
+  if (qty < 0 && ctx.reservationOwner?.type === 'sale') openApi.consumeReservation(ctx, p, wh, -qty);
+  if (qty < 0 && ctx.reservationOwner?.type === 'production') pmConsumeReservations(ctx, p, wh, -qty);
   return { unit, alloc: used, ...(centCost ? { costCents } : {}) };
 }
 function nextNo(C) {
@@ -983,6 +996,7 @@ function clean(col, body) {
 const allParties = ctx => ctx.user.role === 'admin' || ctx.perms.has('parties.all');
 function canSeeCustomer(c, ctx) {
   if (!c) return false;
+  if (ctx.openApp) return ctx.openCustomerIds.has(c.id);
   if (allParties(ctx)) return true;
   return c.ownerId === ctx.user.id || (!c.ownerId && c.creatorId === ctx.user.id) || (!c.ownerId && !c.creatorId && c.ownerName === ctx.user.name);
 }
@@ -1021,13 +1035,13 @@ function canAccessDelivery(rec, ctx) {
   if (rec.customerId && canSeeCustomer(get('customers', rec.customerId), ctx)) return true;
   return false;
 }
-function saveEntity(ctx, col, id) {
+function saveEntity(ctx, col, id, noTx = false) {
   const E = ENTITY[col] || fail('接口不存在', 404), v = clean(col, ctx.body);
   if (col === 'products') {
     if (!seesCost(ctx.perms)) delete v.cost;
     if (!seesSalePrice(ctx.perms)) delete v.price;
   }
-  return tx(() => {
+  const run = () => {
     const rec = id ? (get(col, id) || fail(E.name + '不存在', 404)) : null;
     if (col === 'customers') {
       if (rec && !canSeeCustomer(rec, ctx)) fail('只能查看和修改自己负责的客户', 403);
@@ -1141,7 +1155,8 @@ function saveEntity(ctx, col, id) {
     if (init > 0) moveStock(ctx, r, init, '期初库存', '', '新建商品', { price: r.cost || 0, wh: pickWh(ctx.body.wh), batch: { no: '期初' } });
     audit(ctx, (rec ? '修改' : '新增') + E.name, r.name);
     return col === 'products' ? maskProduct(ctx, r) : r;
-  });
+  };
+  return noTx ? run() : tx(run);
 }
 function deleteEntity(ctx, col, id) {
   const E = ENTITY[col] || fail('接口不存在', 404);
@@ -2326,6 +2341,8 @@ const lackText = (lack, wh) => `${whName(wh)}库存不足：` + lack.map(x => x.
 function postStockDoc(ctx, o) {
   if(pmReady&&!pmRestoring)pmBeforeWrite('stockDocs',o,get('stockDocs',o.id));
   ctx={...ctx,projectId:o.projectId||''};
+  if (o.srcOrderKind === 'sales') ctx = { ...ctx, reservationOwner: { type: 'sale', id: o.srcOrderId } };
+  else if (ctx.productionOrderId) ctx.reservationOwner = { type: 'production', id: ctx.productionOrderId };
   if (o.dir === 'in' && o.bom) bomConsume(ctx, o);
   o.items.forEach(i => {
     const m = moveStock(ctx, get('products', i.productId), o.dir === 'in' ? i.qty : -i.qty, o.type, o.no, i.note || o.party, { price: o.dir === 'in' ? i.price : undefined, date: o.date, wh: o.wh, batch: i.batch, serials: i.serials, preferBatch: i.preferBatch, centCost: !!(o.productionOrderId||o.projectReturnOf) });
@@ -2616,6 +2633,7 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
   if (srcOrder) {
     if (srcKind === 'sales' && (dir !== 'out' || b.type !== '销售出库' || srcOrder.status !== '待发货')) fail('只有待发货的销售订单可以生成销售出库单');
     if (srcKind === 'purchase' && (dir !== 'in' || b.type !== '采购入库' || srcOrder.status !== '已审核')) fail('只有已审核的采购订单可以生成采购入库单');
+    if (srcKind === 'sales') openApi?.guardFulfillment(srcOrder, wh, !!b.allowOver);
     validateSourceItems(srcOrder, srcKind, items.map(i => ({ productId: i.productId, qty: i.qty })), !!b.allowOver, excludeDocId);
     if (!party) party = (get(srcKind === 'sales' ? 'customers' : 'suppliers', srcOrder[srcKind === 'sales' ? 'customerId' : 'supplierId']) || {}).name || '';
   }
@@ -3758,7 +3776,7 @@ function ecShops(ctx) {
 function ecSaveShop(ctx) {
   const b = ctx.body, old = b.id ? ecShop(ctx, b.id, false) : null;
   const platform = ecText(b.platform ?? old?.platform ?? 'taobao', '平台', 20, true);
-  ecAdapter(platform);
+  if (platform !== 'crmeb') ecAdapter(platform);
   const externalId = ecText(b.externalShopId ?? old?.external_shop_id, '外部店铺 ID', 128, true);
   if (old && (old.platform !== platform || old.external_shop_id !== externalId)) fail('店铺外部身份不能修改');
   const name = ecText(b.name ?? old?.name, '店铺名称', 100, true);
@@ -3956,6 +3974,7 @@ function ecBuildPreview(ctx, shop, rows) {
 function ecPreview(ctx) {
   const shop = ecShop(ctx, ctx.body.shopId), rows = ctx.body.rows;
   if (ctx.body.platform != null && ctx.body.platform !== shop.platform) fail('所选平台与店铺不一致，请重新选择文件并预览');
+  if (shop.platform === 'crmeb') fail('CRMEB 请使用开放 API');
   const preview = ecBuildPreview(ctx, shop, rows), id = uid(), now = new Date().toISOString();
   db.prepare(`INSERT INTO ec_import_batches (id,shop_id,creator_id,file_name,file_hash,template_version,status,source_rows,preview,created_at)
     VALUES (?,?,?,?,?,?,?,?,?,?)`).run(id, shop.id, ctx.user.id, ecText(ctx.body.fileName, '文件名', 200), ecHash(rows), preview.templateVersion, 'preview', JSON.stringify(rows), JSON.stringify(preview), now);
@@ -4944,6 +4963,7 @@ function backup() {
   data.costLayers = db.prepare('SELECT id, product_id, wh, date, qty, unit, ref, created_at FROM cost_layers').all();
   data.ecommerce = ecommerceBackup();
   data.projectManagement = pmBackup();
+  data.openApi = openApi?.backup();
   const roles = db.prepare('SELECT id, name, perms, created_at FROM roles').all();
   return { app: 'XERP', version: VERSION, exportedAt: new Date().toISOString(), settings: getMeta('settings', {}), counters: getMeta('counters', {}), roles, data };
 }
@@ -5052,6 +5072,7 @@ function pmPut(kind, o) {
   db.prepare(
     `INSERT INTO project_${kind}(id,project_id,data) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,data=excluded.data`,
   ).run(o.id, o.projectId || '', JSON.stringify(o));
+  if (kind === 'reservations' && !pmRestoring) openApi?.changed('inventory', o.productId);
   return o;
 }
 function pmPerm(ctx, perm) {
@@ -6888,14 +6909,12 @@ function pmReservation(ctx) {
     if (!rows.length) fail('没有需要预留的物料');
     if (pmRows('reservations', p.id).some((r) => r.productionOrderId === mo.id && r.status === '有效'))
       fail('订单已有有效预留', 409);
-    for (const row of rows) {
-      const prod = get('products', row.productId),
-        reserved = pmSum(
-          pmRows('reservations')
-            .filter((r) => r.productId === prod.id && r.wh === mo.issueWh && r.status === '有效')
-            .map((r) => r.remainingUnits),
-        );
-      if (pmQty(whQty(prod, mo.issueWh)) - reserved < row.units) fail('可用库存不足，预留整批回滚', 409);
+    const needs = new Map();
+    for (const row of rows) needs.set(row.productId, pmSum([needs.get(row.productId) || 0, row.units]));
+    for (const [productId, units] of needs) {
+      const prod = get('products', productId);
+      if (pmQty(openApi.stockAvailability(prod, mo.issueWh).available) < units)
+        fail('可用库存不足，预留整批回滚', 409);
     }
     return rows.map((row) =>
       pmPut('reservations', {
@@ -6922,15 +6941,26 @@ function pmReleaseReservation(ctx) {
     return pmPut('reservations', r);
   });
 }
-function pmStockGuard(ctx, p, wh, qty) {
-  if (ctx.pmUndoProduction) return;
-  const all = pmRows('reservations').filter(
-      (r) => r.status === '有效' && r.productId === p.id && r.wh === wh,
-    ),
-    own = ctx.productionOrderId ? all.filter((r) => r.productionOrderId === ctx.productionOrderId) : [];
-  if (!all.length) return;
-  const blocked = pmSum(all.map((r) => r.remainingUnits)) - pmSum(own.map((r) => r.remainingUnits));
-  if (pmQty(whQty(p, wh)) - blocked < pmQty(qty)) fail('库存已被其他项目预留，可用量不足', 409);
+// Project rows store ten-thousandths of a base unit. The shared stock interface uses base units.
+function pmReservedQuantity(productId, wh, owner) {
+  const rows = db.prepare(`SELECT data FROM project_reservations
+    WHERE json_extract(data,'$.productId')=? AND json_extract(data,'$.wh')=?
+    AND json_extract(data,'$.status')='有效'`).all(productId, wh);
+  const units = rows.map(row => JSON.parse(row.data)).filter(r =>
+    !(owner?.type === 'production' && owner.id === r.productionOrderId) &&
+    !(owner?.type === 'project' && owner.id === r.projectId)
+  ).map(r => r.remainingUnits);
+  return pmSum(units) / 10000;
+}
+function validateRestoredReservations() {
+  const balances = db.prepare(`SELECT product_id, warehouse_id FROM open_reservations WHERE status='active'
+    UNION SELECT json_extract(data,'$.productId'), json_extract(data,'$.wh') FROM project_reservations
+    WHERE json_extract(data,'$.status')='有效'`).all();
+  for (const { product_id, warehouse_id } of balances) {
+    const p = get('products', product_id);
+    if (!p || !get('warehouses', warehouse_id) || openApi.reserved(product_id, warehouse_id) > whQty(p, warehouse_id))
+      fail('备份中销售及项目的有效预留超过仓库现存量或引用无效', 422);
+  }
 }
 function pmConsumeReservations(ctx, p, wh, qty) {
   if (!ctx.productionOrderId || ctx.pmUndoProduction) return;
@@ -6963,18 +6993,7 @@ function pmShortages(ctx) {
     }
   return Object.values(needs).map((r) => {
     const p = get('products', r.productId),
-      reserved = pmSum(
-        pmRows('reservations')
-          .filter(
-            (x) =>
-              x.productId === r.productId &&
-              x.wh === r.wh &&
-              x.status === '有效' &&
-              x.projectId !== ctx.params.id,
-          )
-          .map((x) => x.remainingUnits),
-      ),
-      available = pmQty(whQty(p, r.wh)) - reserved;
+      available = pmQty(openApi.stockAvailability(p, r.wh, { type: 'project', id: ctx.params.id }).available);
     return {
       ...r,
       name: p.name,
@@ -7902,8 +7921,8 @@ function pmRestoreDatabase(tmp,ctx) {
     db.prepare('ATTACH DATABASE ? AS cloudrestore').run(tmp);
     try {
       db.exec('BEGIN IMMEDIATE');
-      for (const t of CLOUD_TABLES) {
-        if (!has(t)) { if(t.startsWith('project_')||t.startsWith('ec_')) db.exec(`DELETE FROM main.${t}`); continue; }
+      for (const t of [...CLOUD_TABLES, ...(openApi?.tables || [])]) {
+        if (!has(t)) { if (t.startsWith('project_') || Object.keys(EC_TABLES).includes(t) || openApi?.tables.includes(t)) db.exec(`DELETE FROM main.${t}`); continue; }
         const mainCols = db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name);
         const srcCols = src.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name);
         const cols = mainCols.filter(c => srcCols.includes(c));
@@ -7916,6 +7935,10 @@ function pmRestoreDatabase(tmp,ctx) {
       if (restoredSettings && typeof restoredSettings === 'object') setMeta('settings', sanitizePrintSettings(restoredSettings));
       for (const l of list('shipLabels')) {
         if (l && typeof l.html === 'string') put('shipLabels', { ...l, html: sanitizeLabelHtml(l.html) });
+      }
+      if (openApi) {
+        openApi.restore(openApi.backup());
+        validateRestoredReservations();
       }
       db.exec('DELETE FROM sessions');
       db.exec('COMMIT');
@@ -10126,15 +10149,25 @@ async function notifyTick() {
   } catch (e) { log('消息推送失败：' + e.message); } finally { notifyBusy = false; }
 }
 
+// Explicit dependency boundary: API credentials never become human session tokens.
+openApi = require('./open-api').createOpenApi({ db, route, tx, get, list, put, del, getMeta, setMeta,
+  effectivePerms, audit, log, dataDir: DATA_DIR, whQty, saveEntity, saveOrder, orderTotal,
+  ecCheckout, ecReceiver, orderRemainingByProduct, round4, today, uid, unitQty });
+openApi.registerReservationProvider('projects', { reserved: pmReservedQuantity });
+const openApiTimer = setInterval(() => { try { openApi.tick(); } catch (e) { log('开放 API 后台任务失败'); } }, 1000);
+openApiTimer.unref();
+
 /* ================= HTTP 服务 ================= */
 // 在线演示（XERP_DEMO=1）：公开给所有人试用。屏蔽改密码 / 账号 / 角色、推送、快递鸟、导入备份 / 清空、问题反馈、上传商品图片
 // ——这些会把别人锁在门外、往外发请求或打扰作者。数据重置靠部署侧（每小时重启并清空数据目录）。
 const DEMO_BLOCK = [/^POST \/api\/projects\/[^/]+\/uploads(?:\/|$)/, /^POST \/api\/restore\/archive$/,/^POST \/api\/password$/, /^(POST|PUT|DELETE) \/api\/(users|roles)(\/|$)/, /^(PUT|POST) \/api\/settings\/(notify|kdn)(\/|$)/,
+  /^(POST|PUT|DELETE) \/api\/integrations(\/|$)/,
   /^POST \/api\/ship\/(eorder|track-all)$/, /^POST \/api\/shipments\/[^/]+\/(track|cancel-eorder)$/, /^POST \/api\/(restore|clear)$/, /^POST \/api\/feedback$/,
   /^(PUT|DELETE) \/api\/products\/[^/]+\/image$/, /^POST \/api\/expenses\/[^/]+\/images$/, /^\/api\/cloud\//];  // 商品图片：公开演示里不让传图，免得有人传不合适的图片给别的访客看
 // 在线演示跑在本机 Caddy 后面：只有来自本机的连接才信任 X-Forwarded-For，否则所有访客都是 127.0.0.1，一人输错密码会锁住所有人
 function clientIp(req) {
   const peer = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  if (process.env.XERP_PORTAL_CHILD === '1' && (peer === '127.0.0.1' || peer === '::1') && req.headers['x-xerp-client-ip']) return String(req.headers['x-xerp-client-ip']).slice(0,80);
   const fwd = DEMO && (peer === '127.0.0.1' || peer === '::1') && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
   return fwd || peer;
 }
@@ -10175,6 +10208,7 @@ const server = http.createServer(async (req, res) => {
   let url;
   try { url = new URL(req.url, 'http://localhost'); }
   catch (e) { res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Bad Request'); }
+  if (url.pathname.startsWith('/api/open/')) return openApi.handle(req, res, url, clientIp(req));
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
