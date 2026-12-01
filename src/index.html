@@ -3540,6 +3540,7 @@ function statementData(name, from, to, priceBy) {
     const ppFinIds = new Set(pps.map(p => p.financeId).filter(Boolean));
     if (C.src) setTimeout(()=>{$('.m-body')?.insertAdjacentHTML('afterbegin','<p>退货原因：'+esc(o.items.map(i=>(i.returnReason?.reasonName||'历史未记录')+(i.returnReason?.reasonNote?'：'+i.returnReason.reasonNote:'')).join('；'))+'</p>');},0);
   setTimeout(()=>{$('.m-body')?.insertAdjacentHTML('afterbegin','<p>'+ (o.taxSummary ? '价税合计 '+money(o.taxSummary.grossCents/100)+' · 未税 '+(o.taxSummary.netCents==null?'税率未知':money(o.taxSummary.netCents/100))+' · 税额 '+(o.taxSummary.taxCents==null?'未知':money(o.taxSummary.taxCents/100)) : '历史计价口径（未拆税）')+'</p>');},0);
+  if(kind==='sales')setTimeout(()=>{$('.m-body')?.insertAdjacentHTML('afterbegin','<p>关联合同：'+(db.contracts||[]).filter(c=>c.orderKind==='sales'&&c.orderId===o.id).map(c=>esc(c.no)+' '+esc(c.status)).join('、')+'</p>');},0);
   const pays = db.finance.filter(f => !ppFinIds.has(f.id) && nos.has(f.ref) && f.category === (kind === 'sales' ? '销售收款' : '采购付款'));
     // 退货冲减应收 / 应付，退款（现金退回）再加回来；冲抵原单不走现金，两边自然抵平
     const R = ORD[kind + 'Return'], rets = db[R.db].filter(o => o[R.partyKey] === party.id && o.status !== '已作废'), rnos = new Set(rets.map(o => o.no));
@@ -5685,6 +5686,11 @@ async function ecommerceImportOpen(state = {}) {
   } catch (e) { toast(e.message, 'error'); }
 }
 
+async function generateSalesContract(id){
+  const o=byId(db.sales,id), key=crypto.randomUUID(),p=await api('POST',`/api/orders/sales/${id}/contract-preview`,{});
+  formModal({title:'生成销售合同',size:'lg',data:p,fields:[{n:'title',l:'合同标题',req:1},{n:'tplId',l:'模板',type:'select',opts:[['','内置销售合同'],...(db.contractTpls||[]).filter(t=>['销售合同','通用合同'].includes(t.kind)).map(t=>[t.id,t.name])]},{n:'newRevision',l:'已有合同处理',type:'select',opts:[['','打开已有合同'],['1','另建修订版']]},{n:'content',l:'合同正文（保存为草稿）',type:'textarea',span:1}],onSubmit:v=>mutate('POST',`/api/orders/sales/${id}/contracts`,{...v,newRevision:v.newRevision==='1',version:o.version||0,idempotencyKey:key},r=>r.existing?'已有合同 '+r.no:'已生成合同草稿 '+r.no)});
+  $('#mform [name=tplId]').onchange=async e=>{try{const preview=await api('POST',`/api/orders/sales/${id}/contract-preview`,{tplId:e.target.value});$('#mform [name=content]').value=preview.content;}catch(e){toast(e.message,'error');}};
+}
 async function pagePurchaseRequests(){
   const rows=await api('GET','/api/purchase-requests');
   $('#view').innerHTML=pageHead('采购申请','请购审批后转采购，申请不影响库存和应付')+'<div class="card">'+toolbar('purchaseRequests',{buttons:'<button class="btn primary" id="prNew">新增申请</button>'})+'<div id="list-purchaseRequests"></div></div>';
@@ -5838,6 +5844,7 @@ function orderOps(kind, o) {
     const src = o.srcId && byId(db[ORD[C.src].db], o.srcId);
     if (src && o.status !== '已作废' && unpaidOf(kind, o) > 0.001 && unpaidOf(C.src, src) > 0.001) b.push(tbtn('冲抵', 'offset', id));
   } else if (kind === 'sales') {
+    if(o.status!=='已作废')b.push(tbtn('生成销售合同','generateSalesContract',o.id));
     if (o.status === '待发货') {
       b.push(tbtn('发货', 'ship', id, 'primary'), tbtn('编辑', 'orderEdit', id));
       if (db.stockDocs.some(d => d.srcOrderId === o.id && d.status === '正常')) b.push(tbtn('完成发货', 'finish-fulfill', id));
@@ -8736,7 +8743,7 @@ function pageContracts() {
   ctBody.innerHTML = `<div class="card">${toolbar('ctList', {placeholder:'搜索合同编号 / 标题 / 对方单位 / 关联单号', filters:f, buttons:`<button class="btn primary" id="ctAddBtn">${ic('plus')}新建合同</button>`})}<div id="list-ctList"></div></div>`;
   mountList('ctList', {rows:() => rows, search:r => r.no + r.title + r.partyName + (r.orderNo || ''), filters:f, empty:'暂无合同记录，点击右上角「新建合同」创建', columns:[
     {t:'合同编号', r:r => `<b>${esc(r.no)}</b>`, s:r => r.no},
-    {t:'合同标题', r:r => `<b>${esc(r.title)}</b><div class="sub-t">${esc(r.kind)}</div>`},
+    {t:'合同标题', r:r => `<b>${esc(r.title)}</b><div class="sub-t">${esc(r.kind)}${r.sourceSnapshot&&byId(db.sales,r.orderId)?.version!==r.sourceVersion?' · 来源已变化':''}</div>`},
     {t:'对方单位', r:r => esc(r.partyName)},
     {t:'关联单据', r:r => r.orderNo ? `<span class="badge blue plain">${esc(r.orderNo)}</span>` : '<span class="sub-t">-</span>'},
     {t:'合同金额', cls:'num', r:r => money(r.amount), s:r => r.amount},
@@ -8780,7 +8787,7 @@ function pageContracts() {
     $('#ctSave').onclick = () => {
       const [orderKind, orderId] = $('#ctOrd').value ? split($('#ctOrd').value) : ['', ''];
       return mutate(c ? 'PUT' : 'POST', '/api/contracts' + (c ? '/' + c.id : ''), {
-        title: $('#ctTitle').value.trim(), kind: $('#ctKind').value, partyName: $('#ctParty').value.trim(),
+        version:c?.version,title: $('#ctTitle').value.trim(), kind: $('#ctKind').value, partyName: $('#ctParty').value.trim(),
         amount: +$('#ctAmt').value || 0, orderKind, orderId, tplId: $('#ctTpl').value,
         date: $('#ctDate').value || today(), status: $('#ctSt').value, content: $('#ctBodyIn').value
       }, c ? '合同已更新' : '合同已创建');
@@ -11786,6 +11793,8 @@ const A = {
   page: v => { const [k, n] = split(v); getState(k).page = +n; renderList(k); },
   sort: v => { const [k, i] = split(v), st = getState(k); st.sort = st.sort && st.sort.i === +i ? {i:+i, dir:-st.sort.dir} : {i:+i, dir:1}; renderList(k); },
   tab: v => { const [k, t] = split(v); ui[k] = t; render(); },
+  refreshOrderContract:id=>{const c=byId(db.contracts,id);confirmBox('刷新将替换合同草稿正文和来源快照，是否继续？',()=>mutate('POST',`/api/contracts/${id}/refresh-from-order`,{version:c.version,idempotencyKey:crypto.randomUUID()},'合同草稿已刷新'),{danger:false});},
+  generateSalesContract,
   replenishRequest:()=>purchaseRequestEdit(null,repPicked().filter(x=>x.on&&x.qty>0).map(x=>({productId:x.pid,qty:x.qty}))),
   correctReturnReason,
   customFieldManage,

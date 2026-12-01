@@ -227,5 +227,31 @@ exports.createGapFeatures = function (d) {
     const ship=d.orderAction({...ctx,body:{...(b.fulfillment||{}),shipKey:b.idempotencyKey}},'sales',full.id,'ship',true);
     audit(ctx,'保存并发货',full.no);return ship;
   }),{perm:'sales'});
+  function salesRecord(ctx,id){const o=get('sales',id)||fail('订单不存在',404);if(!d.businessVisible(ctx,o)||!d.customerVisible(ctx,o))fail('无权查看订单',403);return o;}
+  function contractPreview(ctx,id){
+    const o=salesRecord(ctx,id);if(o.status==='已作废')fail('作废订单不能生成合同');
+    const customer=get('customers',o.customerId)||fail('客户不存在'),tpl=ctx.body.tplId?get('contractTpls',ctx.body.tplId)||fail('模板不存在'):null;
+    if(tpl && !['销售合同','通用合同'].includes(tpl.kind))fail('请选择销售或通用模板');
+    const snapshot={company:getMeta('settings',{}).company||'',customer:{id:customer.id,name:customer.name,contact:customer.contact||'',phone:customer.phone||'',address:customer.address||'',invoiceTitle:customer.invoiceTitle||''},orderId:o.id,orderNo:o.no,orderVersion:o.version||0,date:o.date,address:o.address||customer.address||'',discount:o.discount||0,shippingFee:o.shippingFee||0,amount:d.orderTotal(o),taxSummary:o.taxSummary||null,
+      items:o.items.map(i=>{const p=maskCustom(ctx,get('products',i.productId)||{});return {lineId:i.lineId,productId:i.productId,name:p.name||'',spec:p.spec||'',unit:i.unit,qty:i.uqty||i.qty,price:i.uprice??i.price,lineDiscount:i.lineDiscount||0,tax:i.tax||null,customValues:p.customValues};})};
+    const vars={company:snapshot.company,party:customer.name,amount:snapshot.amount.toFixed(2),date:ctx.body.date||d.today(),no:'{{合同编号}}',orderNo:o.no,shippingFee:snapshot.shippingFee.toFixed(2),netAmount:o.taxSummary?.netCents==null?'未明确税务口径':(o.taxSummary.netCents/100).toFixed(2),taxAmount:o.taxSummary?.taxCents==null?'未明确税务口径':(o.taxSummary.taxCents/100).toFixed(2),items:snapshot.items.map(i=>[i.name,i.spec,i.qty+' '+i.unit,i.price+' 元',i.tax?.rateBps!=null?'税率 '+i.tax.rateBps/100+'%':'税务口径未明确'].filter(Boolean).join(' | ')).join('\n')};
+    const template=tpl?.body||'销售合同\n甲方：{{company}}\n乙方：{{party}}\n合同编号：{{no}}\n签订日期：{{date}}\n关联订单：{{orderNo}}\n\n商品明细：\n{{items}}\n\n整单优惠：'+snapshot.discount.toFixed(2)+' 元\n运费：{{shippingFee}} 元\n合同总额：{{amount}} 元\n未税金额：{{netAmount}}\n税额：{{taxAmount}}\n\n交付及其他条款：双方确认后填写。';
+    const content=template.replace(/\{\{(\w+)\}\}/g,(match,k)=>vars[k]??match);
+    return {title:o.no+' 销售合同',sourceVersion:o.version||0,templateVersion:tpl?.version||0,tplId:tpl?.id||'',snapshot,content};
+  }
+  route('POST','/api/orders/sales/:id/contract-preview',ctx=>contractPreview(ctx,ctx.params.id),{perm:'sales'});
+  route('POST','/api/orders/sales/:id/contracts',ctx=>request(ctx,'order-contract:'+ctx.params.id,()=>{
+    const o=salesRecord(ctx,ctx.params.id);if(o.status==='已作废')fail('作废订单不能生成合同');if(ctx.body.version!==(o.version||0))fail('订单已变化，请重新预览',409);
+    const existing=list('contracts').filter(c=>c.orderKind==='sales'&&c.orderId===o.id&&c.status!=='已终止'&&c.sourceSnapshot);
+    if(existing.length&&!ctx.body.newRevision){const c=existing[0];if(!d.contractAccess(c,ctx))fail('无权查看已有合同',403);return {...c,existing:true};}
+    const preview=contractPreview(ctx,o.id), content=ctx.body.content??preview.content;
+    const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||preview.title,kind:'销售合同',partyType:'customer',partyId:o.customerId,partyName:preview.snapshot.customer.name,orderKind:'sales',orderId:o.id,amount:preview.snapshot.amount,date:ctx.body.date||d.today(),status:'草稿',tplId:preview.tplId,content}},null,true);
+    Object.assign(c,{sourceVersion:preview.sourceVersion,templateVersion:preview.templateVersion,sourceSnapshot:preview.snapshot,contentHash:hash(c.content),generationKey:ctx.body.idempotencyKey,revision:existing.length+1,previousContractId:existing[0]?.id||'',...(o.projectId?{projectId:o.projectId}:{})});
+    put('contracts',c);return c;
+  }),{perm:'sales'});
+  route('POST','/api/contracts/:id/refresh-from-order',ctx=>request(ctx,'contract-refresh:'+ctx.params.id,()=>{
+    const c=get('contracts',ctx.params.id)||fail('合同不存在',404);if(!d.contractAccess(c,ctx))fail('无权刷新合同',403);checkVersion(c,ctx.body);if(c.status!=='草稿'||!c.sourceSnapshot)fail('只能刷新订单生成的合同草稿');
+    const p=contractPreview({...ctx,body:{tplId:c.tplId}},c.orderId);c.content=p.content.replaceAll('{{合同编号}}',c.no);c.amount=p.snapshot.amount;c.sourceSnapshot=p.snapshot;c.sourceVersion=p.sourceVersion;c.templateVersion=p.templateVersion;c.contentHash=hash(c.content);put('contracts',c);audit(ctx,'刷新合同草稿',c.no);return c;
+  }),{perm:'sales'});
   return { cleanCustom, maskCustom, fields, hash, reasons, returnReasons, priceOrder:(...a)=>{try{return priceOrder(...a);}catch(e){if(e.status)throw e;fail(e.message);}}, taxPortion, money, request, checkVersion, saveRequest };
 };
