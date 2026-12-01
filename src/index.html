@@ -2839,7 +2839,7 @@ function slipTpl(kind, tplId) {
   const saved = (t.cols || []).filter(c => colKeys.includes(c.k) || isCustomPrintCol(c.k));
   const cols = saved.length ? [...saved, ...colKeys.filter(k => !saved.some(c => c.k === k)).map(k => ({k, label:'', on:false}))]
     : colKeys.map(k => ({k, label:'', on:!['barcode', 'brand'].includes(k)}));
-  return {title:'', header:'', footer:'', signs:K.signs, fontSize:12, upper:true, printer:true, paper:'', paperW:0, font:'song', logo:'', logoPos:'inline', preprint:false, hideTable:false, hideTableTotal:false, pageRows:0, offsetX:0, offsetY:0, rowH:0, tableW:0, preprintBg:'', ...t,
+  return {title:'', header:'', footer:'', shopAddress:'', shopPhone:'', signs:K.signs, fontSize:12, upper:true, printer:true, paper:'', paperW:0, font:'song', logo:'', logoPos:'inline', preprint:false, hideTable:false, hideTableTotal:false, pageRows:0, offsetX:0, offsetY:0, rowH:0, tableW:0, preprintBg:'', ...t,
     pos:t.pos && typeof t.pos === 'object' ? {...t.pos} : {},
     boxes:Array.isArray(t.boxes) ? t.boxes.map(b => ({...b})) : [],
     cols:cols.map(c => ({...c})), meta:{...Object.fromEntries(K.meta.map(k => [k, true])), ...(t.meta || {})}};
@@ -2872,6 +2872,74 @@ function slipData(kind, o) {
     address:o.address || '', express:o.dir === 'out' && o.id ? shipText('out', o.id) : ''},
     items:o.items.map(i => saleItem(estItem(o, i))).map(i => row(i, linePrice(i))), creator:o.creator, handler:o.handler, remark:o.remark, voided, stamp, approver:o.status === '正常' ? o.approver || '' : ''};
 }
+// 普通销售单使用紧凑版式；套打和热敏小票继续走原来的渲染路径。
+const SALES_PRINT_CSS = `.sales-print .sales-meta{display:grid;grid-template-columns:1.05fr 1.8fr 22mm;gap:3mm;align-items:start;margin:3mm 0 2mm;line-height:1.5}
+.sales-print .sales-meta>div{min-width:0;overflow-wrap:anywhere}.sales-print .sales-qr{text-align:center}.sales-print .sales-qr-space{width:18mm;height:18mm;border:1px solid #000;margin:0 auto 1mm}
+.sales-print .sales-table{table-layout:fixed;min-width:0}.sales-print .sales-table th,.sales-print .sales-table td{overflow-wrap:anywhere;vertical-align:middle}
+.sales-print .sales-table .sales-number{overflow-wrap:anywhere;white-space:normal}.sales-print .sales-adjust,.sales-print .sales-receipt{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2mm;margin-top:2mm;line-height:1.5}
+.sales-print .sales-receipt{grid-template-columns:2fr 1fr}.sales-print .sales-notes{margin-top:2mm;line-height:1.5;overflow-wrap:anywhere}.sales-print .sales-contact{display:flex;justify-content:space-between;gap:4mm;margin-top:1mm;line-height:1.5;overflow-wrap:anywhere}
+.sales-print .sales-brand{display:flex;justify-content:space-between;gap:3mm;margin-top:3mm}.sales-print .s-sign{margin-top:3mm}.sales-print .sales-total{line-height:1.5}.sales-print .sales-qr-space{display:flex;align-items:center;justify-content:center}`;
+function salesGroupNumber(value) {
+  return String(value).replace(/^(-?)(\d+)(.*)$/, (_, sign, integer, rest) => sign + integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + rest);
+}
+function salesPrintPage(o, { showMoney, tpl, items, offset = 0, page = 1, pages = 1, printedAt } = {}) {
+  const full = o._fullDoc || o, d = slipData('sales', full), rows = items || d.items;
+  const moneyText = n => showMoney ? salesGroupNumber((+n || 0).toFixed(2)) : '—';
+  const value = key => { const v = d.meta[key]; return Array.isArray(v) ? v[1] || '' : v || ''; };
+  const fullAmount = sum(d.items, i => i.amount), pageAmount = sum(rows, i => i.amount);
+  const due = typeof orderTotal === 'function' ? orderTotal(full) : fullAmount - (d.discount || 0) + (d.shippingFee || 0);
+  const receipt = (db.finance || []).filter(f => f.type === 'income' && f.ref === full.no);
+  const accounts = [...new Set(receipt.map(f => acctName(f)).filter(name => name && name !== '-'))].join('、') || '—';
+  const columns = [['idx','序号',5],['name','商品名称',18],['spec','规格',10],['sku','编号/货号',10],['barcode','条形码',15],['qty','数量',7],['unit','单位',5],['price','单价',9],['amount','金额',10],['note','备注',11]];
+  const extras = (tpl.cols || []).filter(c => c.on && isCustomPrintCol(c.k));
+  const allCols = [...columns.map(([k,label,w]) => ({k,label,w})), ...extras];
+  const cell = (c, it, n) => {
+    if (isCustomPrintCol(c.k)) return c.def ? c.def.replace(/\{\{product\.([A-Za-z][A-Za-z0-9_]*)\}\}/g, (_, code) => { const f = customDefs().find(f => f.code === code); return f ? customText(it.p, f) : ''; }) : '';
+    return ({idx:offset+n+1,name:it.p.name,spec:it.p.spec || '',sku:it.p.sku || '',barcode:it.p.barcode || '',qty:salesGroupNumber(it.qty),unit:it.unit || '',price:showMoney ? salesGroupNumber(fmtPrice(it.price)) : '—',amount:moneyText(it.amount),note:[it.batch && '批次 '+it.batch,it.note].filter(Boolean).join('；')})[c.k] ?? '';
+  };
+  const signs = String(tpl.signs || '').split(/[,，、]+/).map(v => v.trim()).filter(Boolean);
+  const signValues = {'制单':d.creator,'制单人':d.creator,'审核':d.approver,'审核人':d.approver};
+  return `<style>${SALES_PRINT_CSS}</style><div class="slip-wrap sales-print" style="font-family:${PRINT_FONTS[tpl.font] || PRINT_FONTS.song};font-size:${+tpl.fontSize || 12}px">
+    ${d.stamp ? `<div class="slip-stamp">${esc(d.stamp)}</div>` : ''}<div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>${esc(tpl.title || '销售单')}</h2></div>
+    <div class="sales-meta"><div>单据编号：<b>${esc(value('no'))}</b><br>单据日期：${esc(value('date'))}${value('wh') ? `<br>仓库：${esc(value('wh'))}` : ''}</div><div>客户名称：${esc(value('party'))}<br>收货地址：${esc(value('address') || '—')}${value('contact') ? `<br>收货联系：${esc(value('contact'))}` : ''}</div><div class="sales-qr"><div class="sales-qr-space">预留</div>扫码入库</div></div>
+    <table class="sales-table"><colgroup>${allCols.map(c => `<col${c.w && !extras.length ? ` style="width:${c.w}%"` : ''}>`).join('')}</colgroup><thead><tr>${allCols.map(c => `<th>${esc(c.label || '自定义列')}</th>`).join('')}</tr></thead><tbody>${rows.map((it,n) => `<tr>${allCols.map(c => `<td data-col="${c.k}" class="${['price','amount','qty'].includes(c.k) ? 'r sales-number' : ['idx','unit'].includes(c.k) ? 'c' : ''}">${esc(cell(c,it,n))}</td>`).join('')}</tr>`).join('')}</tbody><tfoot><tr><td colspan="${5}">本页小计</td><td class="r">${esc(salesGroupNumber(sum(rows,i=>i.qty)))}</td><td></td><td></td><td class="r">${moneyText(pageAmount)}</td><td></td>${extras.map(() => '<td></td>').join('')}</tr><tr><td colspan="${allCols.length}" class="sales-total">合计：${moneyText(fullAmount)}${showMoney && tpl.upper !== false ? `　大写：${esc(rmbUpper(fullAmount))}` : ''}</td></tr></tfoot></table>
+    <div class="sales-adjust"><span>整单优惠/抹零：${moneyText(d.discount)}</span><span>运费：${moneyText(d.shippingFee)}</span><span>抹零：—</span><span>本单应收：${moneyText(due)}</span></div>
+    <div class="sales-receipt"><span>收款账户：${showMoney ? esc(accounts) : '—'}</span><span>本单实收：${moneyText(full.received)}</span></div>
+    <div class="sales-notes">备注：${esc(d.remark || '—')}</div><div class="sales-contact"><span>店铺地址：${esc(tpl.shopAddress || '—')}</span><span>店铺电话：${esc(tpl.shopPhone || '—')}</span></div>
+    ${signs.length ? `<div class="s-sign">${signs.map(s => `<span>${esc(s)}：${esc(signValues[s] || '')}</span>`).join('')}</div>` : ''}${tpl.footer ? `<div class="s-foot">${esc(tpl.footer)}</div>` : ''}
+    <div class="foot sales-brand"><span>x.erp</span><span>第${page}页/共${pages}页</span><span>打印时间：${esc(printedAt || fmtTime(new Date()))}</span></div></div>`;
+}
+function salesPrintPages(o, { showMoney, tpl, paper = 'a4' } = {}) {
+  const full = o._fullDoc || o, items = slipData('sales', full).items, printedAt = fmtTime(new Date());
+  const spec = printStyle(paper, tpl), maxHeight = (spec.pageH - spec.marginY * 2) * 96 / 25.4;
+  let rowHeights, baseHeight;
+  if (typeof document !== 'undefined' && document.body) {
+    const frame = document.createElement('iframe');
+    frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:1200px;height:1px;visibility:hidden;border:0';
+    document.body.appendChild(frame);
+    try {
+      const doc = frame.contentDocument;
+      doc.open(); doc.write(`<!doctype html><html><head><style>${spec.css}</style></head><body style="width:${spec.contentW}mm">${salesPrintPage(full,{showMoney,tpl,printedAt})}</body></html>`); doc.close();
+      const rows = [...doc.querySelectorAll('.sales-table tbody tr')];
+      rowHeights = rows.map(row => row.getBoundingClientRect().height);
+      baseHeight = doc.querySelector('.sales-print').getBoundingClientRect().height - rowHeights.reduce((a,b)=>a+b,0);
+    } finally { frame.remove(); }
+  } else {
+    // 非 DOM 测试/服务端预览：使用保守估值；浏览器真实打印按实际字号和换行测量。
+    rowHeights = items.map(() => (+tpl.fontSize || 12) * 1.35 + 7);
+    baseHeight = 320;
+  }
+  const chunks = []; let chunk = [], used = baseHeight;
+  items.forEach((item,n) => {
+    const height = rowHeights[n] || 24;
+    if (chunk.length && used + height > maxHeight - 8) { chunks.push(chunk); chunk = []; used = baseHeight; }
+    chunk.push(item); used += height;
+  });
+  if (chunk.length || !chunks.length) chunks.push(chunk);
+  let offset = 0;
+  return chunks.map((rows,n) => { const markup = `<div class="page">${salesPrintPage(full,{showMoney,tpl,items:rows,offset,page:n+1,pages:chunks.length,printedAt})}</div>`; offset += rows.length; return markup; }).join('');
+}
+
 function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper} = {}) {
   const K = SLIP_KINDS[kind], d = slipData(kind, o), hasBatch = d.items.some(i => i.batch);
   const usePaper = paper || tpl.paper || '';
@@ -2903,6 +2971,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
     </div>`;
   }
   const ppOn = !!tpl.preprint && hasFeat('preprint');
+  if (kind === 'sales' && !ppOn) return salesPrintPage(o, { showMoney, tpl });
   const batchInNote = hasBatch && !tpl.cols.some(c => c.on && c.k === 'batch');  // 没有单独的批次列时，批次写进备注
   const blankCol = k => ppOn || kind === 'expense' ? false
     : k === 'brand' ? d.items.every(i => !i.p.brand)
@@ -3002,6 +3071,7 @@ function slipPagesHtml(kind, o, { showMoney, minRows = 0, tpl = slipTpl(kind), f
     return `<div class="page">${slipRender(kind, { ...o, _pageText: '1/1', _fullDoc: o }, { showMoney, minRows: 0, tpl, paper: usePaper })}${foot}</div>`;
   }
   const ppOn = !!tpl.preprint && hasFeat('preprint');
+  if (kind === 'sales' && !ppOn) return salesPrintPages(o, { showMoney, tpl, paper: usePaper || 'a4' });
   const maxR = ppOn && +tpl.pageRows >= 1 ? Math.min(50, Math.round(+tpl.pageRows)) : 0;
   const listKey = kind === 'expense' ? 'lines' : 'items';
   const arr = Array.isArray(o[listKey]) ? o[listKey] : [];
@@ -3038,7 +3108,7 @@ function slipPagesHtml(kind, o, { showMoney, minRows = 0, tpl = slipTpl(kind), f
   }).join('');
 }
 const printFoot = (kind, n, tpl = slipTpl(kind)) => tpl.printer ? `<div class="foot">打印人：${esc(ME.name)} · ${fmtTime(new Date())}${n ? ' · 第 ' + n + ' 次打印' : ''}</div>` : '';
-function printFrame(title, body, paperKey, tpl) {
+function printStyle(paperKey, tpl) {
   const paper = PAPERS[paperKey] || PRINT_ONLY[paperKey] || PAPERS.a4;
   const isRc = isReceiptPaper(paperKey);
   const isPin = paperKey === 'half' || paperKey === 'full';
@@ -3083,6 +3153,10 @@ function printFrame(title, body, paperKey, tpl) {
   .slip-receipt .rc-ft{text-align:center;margin-top:6px;font-size:.9em}
   .foot{margin-top:6px;font-size:10px;color:#444;text-align:right}
   img{max-width:100%;height:auto}`;
+  return { css, contentW, pageH: {a4:297,a4l:210,full:280,half:140,a5:148}[paperKey] || 297, marginY: isPin ? 6 : 8 };
+}
+function printFrame(title, body, paperKey, tpl) {
+  const { css } = printStyle(paperKey, tpl);
   // 打印文档不要 viewport：让它按纸张宽度排版，手机浏览器只负责缩放预览
   printHtml(title, `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${css}</style></head><body>${body}</body></html>`);
 }
@@ -10251,6 +10325,7 @@ function printTplPage(body) {
     const meta = Object.fromEntries(K2.meta.map(k => [k, src.meta && k in src.meta ? !!src.meta[k] : true]));
     return {
       title: keepTitle ? String(src.title || '').slice(0, 20) : '',
+      shopAddress: String(src.shopAddress || '').slice(0, 200), shopPhone: String(src.shopPhone || '').slice(0, 80),
       header: String(src.header || '').slice(0, 300),
       footer: String(src.footer || '').slice(0, 300),
       signs: src.signs != null ? String(src.signs).slice(0, 100) : K2.signs,
@@ -10321,6 +10396,7 @@ function printTplPage(body) {
     <div class="field"><span>单据 LOGO 与位置</span><div id="tpLogoBox" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${logoSrc ? `<img id="tpLogoPrev" src="${logoSrc}" alt="LOGO" style="max-width:120px;max-height:50px;object-fit:contain">` : '<span class="sub-t" id="tpLogoPrev">未上传</span>'}<label class="btn sm">${ic('upload')}上传<input type="file" id="tpLogo" accept="image/png,image/jpeg,image/webp" hidden></label>${logoSrc ? '<button class="btn sm danger-text" id="tpLogoDel">删除</button>' : ''}</div>
       <select id="tpLogoPos" style="margin-top:6px"><option value="inline" ${(t.logoPos || 'inline') === 'inline' ? 'selected' : ''}>与标题同排（居中并列）</option><option value="left" ${t.logoPos === 'left' ? 'selected' : ''}>标题左侧（与标题同排）</option><option value="right" ${t.logoPos === 'right' ? 'selected' : ''}>标题右侧（与标题同排）</option><option value="top" ${t.logoPos === 'top' ? 'selected' : ''}>标题上方（独占一行）</option></select>
       <small class="sub-t">建议使用透明 PNG，最大 120 KB。</small></div>
+    ${kind === 'sales' ? `<label class="field"><span>普通销售单店铺地址</span><input id="tpShopAddress" maxlength="200" value="${esc(t.shopAddress || '')}"></label><label class="field"><span>普通销售单店铺电话</span><input id="tpShopPhone" maxlength="80" value="${esc(t.shopPhone || '')}"></label>` : ''}
     <label class="field"><span>抬头附加信息（公司名下方，可多行）</span><textarea id="tpHeader" rows="2" maxlength="300" placeholder="地址：…  电话：…">${esc(t.header)}</textarea></label>
     <div class="field"><span>表头项目</span><div style="display:flex;flex-wrap:wrap;gap:4px 16px">${K.meta.map(k => `<label class="chk"><input type="checkbox" data-meta="${k}" ${t.meta[k] ? 'checked' : ''}>${k === 'party' ? K.party : SLIP_META[k]}</label>`).join('')}</div></div>
     <div class="field"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px"><span>明细列：勾选要打印的列，可以改列名、用箭头调顺序</span><button class="btn sm" id="tpAddCol" type="button">${ic('plus')}添加自定义列</button></div><div id="tpCols"></div></div>
@@ -10401,7 +10477,7 @@ function printTplPage(body) {
       $('#tpDim').textContent = `${lastDim.w} × ${lastDim.h} mm` + (pct < 100 ? ` · ${pct}% 自适应` : ' · 100%');
     }
   };
-  const read = () => ({title:$('#tpTitle').value.trim(), header:$('#tpHeader').value.trim(), footer:$('#tpFooter').value.trim(), signs:$('#tpSigns').value.trim(), fontSize:+$('#tpFs').value, paper:$('#tpPaper').value, paperW:isPinPaper($('#tpPaper').value) ? Math.max(120, Math.min(300, Math.round(+$('#tpPaperW').value || 215))) : 0, font:$('#tpFont').value, logo:logoSrc, logoPos:$('#tpLogoPos').value,
+  const read = () => ({shopAddress:$('#tpShopAddress')?.value.trim() || '', shopPhone:$('#tpShopPhone')?.value.trim() || '', title:$('#tpTitle').value.trim(), header:$('#tpHeader').value.trim(), footer:$('#tpFooter').value.trim(), signs:$('#tpSigns').value.trim(), fontSize:+$('#tpFs').value, paper:$('#tpPaper').value, paperW:isPinPaper($('#tpPaper').value) ? Math.max(120, Math.min(300, Math.round(+$('#tpPaperW').value || 215))) : 0, font:$('#tpFont').value, logo:logoSrc, logoPos:$('#tpLogoPos').value,
     preprint:canPreprint && !!$('#tpPreprint')?.checked, hideTable:canPreprint && !!$('#tpPreprint')?.checked && !!$('#tpHideTbl')?.checked, hideTableTotal:canPreprint && !!$('#tpPreprint')?.checked && !!$('#tpHideTblTotal')?.checked, pageRows:canPreprint && !!$('#tpPreprint')?.checked && (+(($('#tpPageRows') || {}).value || 0)) >= 1 ? Math.min(50, Math.round(+(($('#tpPageRows') || {}).value || 0))) : 0, offsetX:canPreprint ? Math.max(-30, Math.min(80, Math.round((+(($('#tpOffX') || {}).value || 0)) * 10) / 10)) : 0, offsetY:canPreprint ? Math.max(-30, Math.min(120, Math.round((+(($('#tpOffY') || {}).value || 0)) * 10) / 10)) : 0, rowH:canPreprint && (+(($('#tpRowH') || {}).value || 0)) >= 4 ? Math.min(40, Math.round((+(($('#tpRowH') || {}).value || 0)) * 10) / 10) : 0, tableW:canPreprint && (+(($('#tpTableW') || {}).value || 0)) >= 40 ? Math.min(300, Math.round((+(($('#tpTableW') || {}).value || 0)) * 10) / 10) : 0, preprintBg:canPreprint ? bgSrc : '', pos:canPreprint ? cleanPos(ppPos) : {}, boxes:canPreprint && !!$('#tpPreprint')?.checked ? cleanBoxes(ppBoxes) : [],
     upper:$('#tpUpper').checked, printer:$('#tpPrinter').checked, meta:Object.fromEntries([...body.querySelectorAll('[data-meta]')].map(x => [x.dataset.meta, x.checked])), cols});
   const drawBoxEditor = () => {

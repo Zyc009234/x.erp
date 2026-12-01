@@ -115,3 +115,13 @@ test('套打拖拽坐标 pos 清洗、限幅、去零与未激活校验', async 
     'remark': [200, -200],
   });
 });
+
+
+test('销售单店铺地址与电话可保存并随模板读取，长度受限', async () => {
+  const r=await ok(admin,'PUT','/api/settings/print',{kind:'sales',tpl:{...tpl,shopAddress:'店铺地址'.repeat(80),shopPhone:'13800000000'.repeat(10)}});
+  assert.equal(r.sales.shopAddress.length,200);
+  assert.equal(r.sales.shopPhone.length,80);
+  const d=await ok(admin,'GET','/api/data');
+  assert.equal(d.settings.printTpl.sales.shopAddress,r.sales.shopAddress);
+  assert.equal(d.settings.printTpl.sales.shopPhone,r.sales.shopPhone);
+});

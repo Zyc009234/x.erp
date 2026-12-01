@@ -17,14 +17,15 @@ function context() {
     SLIP_KINDS: Object.fromEntries(['sales', 'out', 'purchase', 'transfer', 'expense'].map(k => [k, { name: k, meta: ['no', 'party'] }])),
     SLIP_META: { no: '单号', party: '客户' }, PRINT_FONTS: { song: "'SimSun','Songti SC','Microsoft YaHei',serif" },
     isReceiptPaper: p => p === 'pos58' || p === 'pos80', hasFeat: () => true,
+    fmtTime: () => '2026-12-01 12:00:00', acctName: f => f.account || '—',
     isCustomPrintCol: () => false, colLabel: (_, c) => c.k, fmtPrice: n => n.toFixed(2), rmbUpper: () => '金额大写',
     sum: (rows, fn) => rows.reduce((a, b) => a + fn(b), 0), receiptBarcodeSvg: () => '<svg></svg>',
     slipData: (_, o) => ({ ...o, items: o.items || o.lines || [], meta: { no: o.no, party: '张三' }, voided: '', creator: '管理员' }),
     printHtml: (title, markup) => { ctx.printed = markup; },
   });
   vm.runInContext(extract('const PAPERS =', '\nconst isReceiptPaper'), ctx);
-  vm.runInContext(extract('function slipRender(', '\nconst printFoot'), ctx);
-  vm.runInContext(extract('function printFrame(', '\n// 打印一份完整的 HTML'), ctx);
+  vm.runInContext(extract('// 普通销售单使用紧凑版式', '\nconst printFoot'), ctx);
+  vm.runInContext(extract('function printStyle(', '\n// 打印一份完整的 HTML'), ctx);
   return ctx;
 }
 const detailRows = markup => [...markup.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].filter(m => m[1].includes('data-col=')).map(m => m[0]);
@@ -66,8 +67,8 @@ test('普通销售单的金额、备注、签收及打印人紧随实际明细',
   const c = context(), o = { ...order(2), remark: '请签收' };
   const markup = c.slipPagesHtml('sales', o, { showMoney: true, tpl, paper: 'a4', foot: '<div class="foot">打印人：管理员</div>' });
   assert.equal(detailRows(markup).length, 2);
-  for (const value of ['30.00', '29.00', '请签收', 'class="s-sign"', '打印人：管理员']) assert.ok(markup.includes(value), value);
-  assert.ok(markup.indexOf('class="s-sign"') < markup.indexOf('class="foot"'));
+  for (const value of ['30.00', '29.00', '请签收', 'class="s-sign"', 'x.erp', '打印时间：']) assert.ok(markup.includes(value), value);
+  assert.ok(markup.indexOf('class="s-sign"') < markup.indexOf('class="foot sales-brand"'));
 });
 test('A4 保持固定纸张，签收后不添加占位区或固定页面高度，不强制多打一页', () => {
   const c = context(), body = c.slipPagesHtml('sales', order(2), { showMoney: true, tpl, paper: 'a4' });
@@ -86,4 +87,33 @@ test('打印修复保持宋体 12px、纯黑文字、原字重与实线边框', 
   assert.match(c.printed, /body\{font-family:"SimSun","Songti SC","Microsoft YaHei",serif;color:#000;font-size:12px\}/);
   assert.match(c.printed, /border:1px solid #000;padding:3px 5px;font-size:1em;line-height:1\.35/);
   assert.match(c.printed, /th\{font-weight:700;text-align:center\}/);
+});
+
+
+test('普通销售单新布局：十列顺序、千分位、页码及来源数据准确，不泄露隐藏金额', () => {
+  const c = context(), o = order(2);
+  o.items[0] = { ...o.items[0], qty: 1000, price: 1234.56, amount: 1234560, p: { name: '<script>商品</script>', sku: 'A001', spec: '4L', barcode: '6901234567892' }, unit: '瓶' };
+  o.received = 2000;
+  c.db.finance = [{ type: 'income', ref: o.no, account: '银行存款' }];
+  const markup = c.slipPagesHtml('sales', o, { showMoney: true, tpl: { ...tpl, shopAddress: '店铺地址示例', shopPhone: '13800000000' }, paper: 'a4' });
+  assert.deepEqual([...markup.matchAll(/<th>(.*?)<\/th>/g)].map(m => m[1]), ['序号','商品名称','规格','编号/货号','条形码','数量','单位','单价','金额','备注']);
+  for (const value of ['1,000','1,234.56','1,234,560.00','本页小计','合计：','本单应收','银行存款','2,000.00','店铺地址示例','13800000000','第1页/共1页']) assert.ok(markup.includes(value), value);
+  assert.ok(!markup.includes('<script>商品</script>'));
+  assert.ok(markup.includes('&lt;script&gt;商品&lt;/script&gt;'));
+  const hidden = c.slipPagesHtml('sales', o, { showMoney: false, tpl, paper: 'a4' });
+  assert.doesNotMatch(hidden, /1,234\.56|1,234,560\.00|2,000\.00|银行存款/);
+});
+test('新销售单布局仅用于普通表格销售单，套打、其他单据、小票使用原布局', () => {
+  const c = context();
+  assert.match(c.slipPagesHtml('sales', order(2), { showMoney: true, tpl, paper: 'half' }), /sales-print/);
+  for (const [kind,t,paper] of [['sales',{...tpl,preprint:true},'half'],['purchase',tpl,'a4'],['out',tpl,'a4'],['sales',tpl,'pos80']]) {
+    assert.doesNotMatch(c.slipPagesHtml(kind, order(2), { showMoney: true, tpl:t, paper }), /sales-print/);
+  }
+});
+
+test('合计数字和大写对应同一商品合计，优惠运费只在本单应收计算一次', () => {
+  const c=context(), o=order(2);o.shippingFee=5;o.discount=1;c.rmbUpper=n=>'UPPER'+n;
+  const markup=c.slipPagesHtml('sales',o,{showMoney:true,tpl,paper:'a4'});
+  assert.match(markup,/合计：30.00.*大写：UPPER30/);
+  assert.match(markup,/本单应收：34.00/);
 });

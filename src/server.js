@@ -8470,7 +8470,7 @@ function cleanTpl(t) {
       });
     }
   }
-  return { title: str(t.title, 20), header: str(t.header, 300), footer: str(t.footer, 300), signs: str(t.signs, 100),
+  return { shopAddress: str(t.shopAddress, 200), shopPhone: str(t.shopPhone, 80), title: str(t.title, 20), header: str(t.header, 300), footer: str(t.footer, 300), signs: str(t.signs, 100),
     fontSize: Math.min(24, Math.max(10, size)), paper, paperW, font, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes, upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
 }
 // 商品分类 / 员工部门：列表存在设置里（没被用到的也能保留）；改名 / 删除同时改掉用到它的记录

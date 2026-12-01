@@ -1,5 +1,9 @@
 *
 !src/server.js
 !src/portal.js
+!src/open-api.js
+!src/gap-features.js
+!src/tax-money.js
+!src/accounting.js
 !src/index.html
 !src/vendor/
