@@ -1,47 +1,43 @@
 {
   "schema": 1,
-  "latest": "2.18.4",
-  "publishedAt": "2026-12-02T13:13:02+08:00",
+  "latest": "2.18.5",
+  "publishedAt": "2026-12-02T13:29:50+08:00",
   "notes": [
-    "多公司与设置：打通公司「成员管理/批量分配」与单公司内「用户管理/角色管理」同步；普通账号登录仅可见自己有权限的账套；支持关闭工程结算/维修工单模块；新增允许负库存出库设置。",
-    "农业（田间与粮食）：修复 KML 导入直角锯齿（坐标精度升级至 6 位小数）；粮食过磅采用 kg 单位并支持 元/kg ↔ 元/吨 换算；地块表格新增搜索、勾选框与批量记农事。",
-    "工程结算与维修工单：工程材料支持关键词/编码搜索、收款支持应收/实收/优惠核算；维修工单新增常用故障话术、明细化收费项、技术员提成比例、工单打印与客户进度分享链接。",
-    "库存、销售与物流：库存管理新增自由组装/拆卸（A+B→C 自动核算单价）；销售单新增导出商品明细(含物流)、表格批量导入、凭证上传、手机/电脑手写签字与打印输出、快捷对账与开票入口；物流支持批量导入打单信息。",
-    "合同、人事与发票：合同支持自定义分类与图片/PDF 附件；员工新增开户行/银行卡号、工资表备注/签字表打印与导出；报销/人事/固定资产支持关联项目；发票自动汇总待开票订单并支持上传图片/PDF 附件。"
+    "修复打印模板（含出库单测试样张）切换 A4 纵向 / A4 横向 / 跟随打印窗口时纸张方向被锁定为横版的问题：A4 纵向改用显式 210mm×297mm、A4 横向改用 297mm×210mm，跟随打印窗口时放开浏览器打印方向切换。"
   ],
   "packages": {
     "fnos": {
-      "version": "2.18.4",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.4.fpk",
-      "file": "xerp-2.18.4.fpk",
+      "version": "2.18.5",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.5.fpk",
+      "file": "xerp-2.18.5.fpk",
       "kind": "fpk",
-      "sha256": "546f9163f6731a3eb0ac6ecf88be27ca6c163312e6c12d82e286772921dc4f9b",
-      "size": 1089460
+      "sha256": "044ad84eb2c7c2dad57d011ef0ff28113deccdd745b26728c0db01e2d009a831",
+      "size": 1089547
     },
     "windows": {
-      "version": "2.18.4",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.4-windows-x64-setup.exe",
-      "file": "xerp-2.18.4-windows-x64-setup.exe",
+      "version": "2.18.5",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.5-windows-x64-setup.exe",
+      "file": "xerp-2.18.5-windows-x64-setup.exe",
       "kind": "exe",
-      "sha256": "708b4802f486c824d0e007b3a81032141f5295e9d9fc2c6eb6141a439766e728",
-      "size": 24092443
+      "sha256": "5f852158e9986c9bc6db03cd7817563cf75ac3943b803eb054684a35641e0bbf",
+      "size": 24092623
     },
     "android": {
-      "version": "2.18.4",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.4-android.apk",
-      "file": "xerp-2.18.4-android.apk",
+      "version": "2.18.5",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.5-android.apk",
+      "file": "xerp-2.18.5-android.apk",
       "kind": "apk",
-      "versionCode": 21804,
-      "sha256": "fc3aa6a36f9b3c9b14db15ad1d11632857fdd062736d00317367967cc7af14d2",
+      "versionCode": 21805,
+      "sha256": "eb23deccb82ffa6d5d9ea76032482a9310b401f2b83f75d0d5109bd8a577188d",
       "size": 279329
     },
     "docker": {
-      "version": "2.18.4",
+      "version": "2.18.5",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:2.18.4",
+      "image": "ghcr.io/zyc009234/xerp:2.18.5",
       "offline": [
-        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.4-docker-amd64.tar.gz",
-        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.4-docker-arm64.tar.gz"
+        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.5-docker-amd64.tar.gz",
+        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.5-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }
