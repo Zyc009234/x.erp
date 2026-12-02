@@ -13,7 +13,7 @@
   "packages": {
     "fnos": {
       "version": "2.18.3",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.18.3/xerp-2.18.3.fpk",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.3.fpk",
       "file": "xerp-2.18.3.fpk",
       "kind": "fpk",
       "sha256": "7ee8e2bb4259934db82261c69145e1f759115f37ae6bbcdd690541cdc2ea5c0e",
@@ -21,7 +21,7 @@
     },
     "windows": {
       "version": "2.18.3",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.18.3/xerp-2.18.3-windows-x64-setup.exe",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.3-windows-x64-setup.exe",
       "file": "xerp-2.18.3-windows-x64-setup.exe",
       "kind": "exe",
       "sha256": "6b7a6da83aed8626eea7a0a965cb6b8556a700518a6adb5e7258f27b703b2dbe",
@@ -29,7 +29,7 @@
     },
     "android": {
       "version": "2.18.3",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.18.3/xerp-2.18.3-android.apk",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.3-android.apk",
       "file": "xerp-2.18.3-android.apk",
       "kind": "apk",
       "versionCode": 21803,
@@ -41,8 +41,8 @@
       "kind": "docker",
       "image": "ghcr.io/zyc009234/xerp:2.18.3",
       "offline": [
-        "https://github.com/Zyc009234/x.erp/releases/download/v2.18.3/xerp-2.18.3-docker-amd64.tar.gz",
-        "https://github.com/Zyc009234/x.erp/releases/download/v2.18.3/xerp-2.18.3-docker-arm64.tar.gz"
+        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.3-docker-amd64.tar.gz",
+        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.3-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }
