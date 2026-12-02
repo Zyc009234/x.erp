@@ -1,5 +1,5 @@
 appname               = xerp
-version               = 2.18.5
+version               = 2.18.6
 display_name          = x.erp
 desc                  = 轻量级企业资源计划（ERP）系统：商品与库存、销售、采购、客户/供应商往来、财务收支、人事与经营报表，多账号权限与操作日志，数据保存在 NAS 本地并每日自动备份。
 platform              = all
@@ -12,4 +12,4 @@ checkport             = true
 ctl_stop              = true
 desktop_uidir         = ui
 desktop_applaunchname = xerp.Application
-changelog             = 修复打印模板切换 A4 纵向 / A4 横向 / 跟随打印窗口时纸张方向被锁定为横版的问题（改用显式 210mm×297mm / 297mm×210mm 尺寸声明，并在跟随打印窗口时放开方向选择）。
+changelog             = 修复二等分纸打印被浏览器强制锁定为横版的问题；打印库存盘点表支持自定义表头标题（如固定资产表）、切换盘点表/清单表样式、选择纸张与自定义签字栏。

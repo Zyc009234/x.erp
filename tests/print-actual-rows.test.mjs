@@ -91,6 +91,9 @@ test('A4 保持固定纸张，签收后不添加占位区或固定页面高度�
   assert.match(c.printed, /@page\{size:297mm 210mm;/);
   c.printFrame('跟随窗口', body, '', tpl);
   assert.match(c.printed, /@page\{margin:8mm 10mm\}/);
+  c.printFrame('二等分', body, 'half', tpl);
+  assert.match(c.printed, /@page\{margin:6mm 4mm\}/);
+  assert.doesNotMatch(c.printed, /@page\{size:215mm 140mm/);
 });
 test('打印修复保持宋体 12px、纯黑文字、原字重与实线边框', () => {
   const c = context();

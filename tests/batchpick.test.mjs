@@ -41,11 +41,11 @@ before(async () => {
   pid = p.id;
   await ok(admin, 'POST', '/api/stockdocs', {
     dir: 'in', type: '其他入库', date: '2026-11-17', wh: 'w1',
-    items: [{ productId: pid, qty: 10, price: 10, batchNo: 'A', expDate: '2026-12-01' }],
+    items: [{ productId: pid, qty: 10, price: 10, batchNo: 'A', expDate: '2029-12-01' }],
   });
   await ok(admin, 'POST', '/api/stockdocs', {
     dir: 'in', type: '其他入库', date: '2026-11-17', wh: 'w1',
-    items: [{ productId: pid, qty: 10, price: 10, batchNo: 'B', expDate: '2027-01-01' }],
+    items: [{ productId: pid, qty: 10, price: 10, batchNo: 'B', expDate: '2030-01-01' }],
   });
   const bs = await batches();
   batchA = bs.find(b => b.no === 'A').id;

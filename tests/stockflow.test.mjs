@@ -40,7 +40,7 @@ before(async () => {
   await ok(admin, 'PUT', '/api/settings', { modules: ['inventory', 'products', 'dashboard', 'sales', 'purchase', 'parties', 'finance', 'reports'] });
   const p = await ok(admin, 'POST', '/api/products', { name: '流程测试商品', unit: '个', batch: '1', cost: 10, price: 20 });
   pid = p.id;
-  for (const [no, exp] of [['A', '2026-12-01'], ['B', '2027-01-01']]) {
+  for (const [no, exp] of [['A', '2029-12-01'], ['B', '2030-01-01']]) {
     await ok(admin, 'POST', '/api/stockdocs', { dir: 'in', type: '其他入库', date: '2026-11-17', wh: 'w1', items: [{ productId: pid, qty: 10, price: 10, batchNo: no, expDate: exp }] });
   }
   const bs = (await data()).batches.filter(b => b.productId === pid);

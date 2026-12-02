@@ -3157,11 +3157,11 @@ function printStyle(paperKey, tpl) {
   const isPin = paperKey === 'half' || paperKey === 'full';
   const pw = {a4:210, a4l:297, full:215, half:215, a5:210, pos58:58, pos80:80}[paperKey] || 210;
   const pinW = isPin && tpl && +tpl.paperW >= 120 && +tpl.paperW <= 300 ? Math.round(+tpl.paperW) : 215;
-  const pageSize = autoWin ? '' : (isRc ? `${pw}mm auto` : paperKey === 'half' ? `${pinW}mm 140mm` : paperKey === 'full' ? `${pinW}mm 280mm` : paper[1]);
+  const pageSize = (autoWin || paperKey === 'half') ? '' : (isRc ? `${pw}mm auto` : paperKey === 'full' ? `${pinW}mm 280mm` : paper[1]);
   const pageMargin = isRc ? (paperKey === 'pos58' ? '2mm' : '3mm') : isPin ? '6mm 4mm' : '8mm 10mm';
   const contentW = isRc ? (pw - (paperKey === 'pos58' ? 4 : 6)) : isPin ? Math.max(100, pinW - 8) : pw - 20;
   const pageRule = pageSize ? `@page{size:${pageSize};margin:${pageMargin}}` : `@page{margin:${pageMargin}}`;
-  const bodyPrintRule = autoWin ? `@media print{body{width:100%!important;margin:0 auto!important}}` : `@media print{body{width:${contentW}mm!important;margin:0 auto!important}}`;
+  const bodyPrintRule = autoWin ? `@media print{body{width:100%!important;margin:0 auto!important}}` : `@media print{body{width:${contentW}mm!important;max-width:100%!important;margin:0 auto!important}}`;
   const css = `${pageRule}*{box-sizing:border-box;margin:0;padding:0}
   ${bodyPrintRule}
   body{font-family:"SimSun","Songti SC","Microsoft YaHei",serif;color:#000;font-size:12px}
@@ -3305,12 +3305,40 @@ function docDel(id) {
 }
 function printCheck() {
   const rows = (lists.inv && lists.inv.last) || db.products, W = multiWh() && ui.invWh && byId(db.warehouses, ui.invWh) ? ui.invWh : '';
-  const body = `<div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>库存盘点表</h2></div>
-  <div class="s-meta"><span>盘点日期：${today()}</span>${multiWh() ? `<span>仓库：${W ? esc(whName(W)) : '全部仓库'}</span>` : ''}<span>共 ${rows.length} 个商品</span></div>
-  <table><thead><tr><th style="width:34px">序号</th><th>商品编码</th><th>商品名称</th><th>规格型号</th><th style="width:42px">单位</th><th style="width:66px">账面数量</th><th style="width:66px">实盘数量</th><th style="width:56px">差异</th><th>备注</th></tr></thead>
-  <tbody>${rows.map((p, n) => `<tr><td class="c">${n + 1}</td><td>${esc(p.sku)}</td><td>${esc(p.name)}</td><td>${esc(p.spec || '')}</td><td class="c">${esc(p.unit)}</td><td class="r">${whQty(p, W)}${stockText(p, whQty(p, W)) ? `<div style="font-size:.85em">${esc(stockText(p, whQty(p, W)))}</div>` : ''}</td><td></td><td></td><td></td></tr>`).join('')}</tbody></table>
-  <div class="s-sign"><span>盘点人：</span><span>复核人：</span><span>仓库主管：</span></div><div class="foot">打印人：${esc(ME.name)} · ${fmtTime(new Date())}</div>`;
-  printFrame('库存盘点表 ' + today(), body, 'a4');
+  const last = prefs.checkPrint || { title: '库存盘点表', mode: 'check', paper: 'a4', signs: '盘点人,复核人,仓库主管' };
+  openModal(`${modalHead('打印库存表格 / 盘点表')}<div class="m-body"><div class="form-grid">
+    <label class="field span2"><span>自定义表头标题（可输入任意名称，如「固定资产表」）</span>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">${['库存盘点表', '固定资产表', '资产清查表', '库存明细清单'].map(t => `<button type="button" class="btn sm" data-pc-t="${t}">${t}</button>`).join('')}</div>
+      <input id="pcTitle" maxlength="40" value="${esc(last.title || '库存盘点表')}"></label>
+    <label class="field"><span>表格样式</span><select id="pcMode"><option value="check" ${last.mode !== 'list' ? 'selected' : ''}>盘点表（含账面/实盘/差异列）</option><option value="list" ${last.mode === 'list' ? 'selected' : ''}>清单 / 资产表（仅数量与备注，不显示实盘与差异）</option></select></label>
+    <label class="field"><span>打印纸张</span><select id="pcPaper"><option value="a4" ${last.paper === 'a4' ? 'selected' : ''}>A4 纵向</option><option value="a4l" ${last.paper === 'a4l' ? 'selected' : ''}>A4 横向</option><option value="" ${last.paper === '' ? 'selected' : ''}>跟随打印窗口</option></select></label>
+    <label class="field span2"><span>签字栏（逗号分隔，留空不打印）</span><input id="pcSigns" maxlength="100" value="${esc(last.signs ?? '盘点人,复核人,仓库主管')}"></label>
+  </div><p class="sub-t" style="margin-top:8px">将按当前列表筛选结果打印，共 <b>${rows.length}</b> 条记录。</p></div>
+  <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="pcGo">${ic('printer')}立即打印</button></div>`, 'md');
+  document.querySelectorAll('[data-pc-t]').forEach(b => b.onclick = () => { $('#pcTitle').value = b.dataset.pcT; if (b.dataset.pcT.includes('资产') || b.dataset.pcT.includes('清单')) $('#pcMode').value = 'list'; });
+  $('#pcGo').onclick = () => {
+    const title = ($('#pcTitle').value || '').trim() || '库存盘点表';
+    const mode = $('#pcMode').value === 'list' ? 'list' : 'check';
+    const paper = $('#pcPaper').value;
+    const signsRaw = ($('#pcSigns').value || '').trim();
+    prefs.checkPrint = { title, mode, paper, signs: signsRaw }; LS.set('prefs', prefs);
+    const signs = signsRaw ? signsRaw.split(/[,，、]+/).map(x => x.trim()).filter(Boolean) : [];
+    const thCols = mode === 'list'
+      ? '<th style="width:34px">序号</th><th>编码</th><th>名称</th><th>规格型号</th><th style="width:48px">单位</th><th style="width:72px">数量</th><th>备注</th>'
+      : '<th style="width:34px">序号</th><th>商品编码</th><th>商品名称</th><th>规格型号</th><th style="width:42px">单位</th><th style="width:66px">账面数量</th><th style="width:66px">实盘数量</th><th style="width:56px">差异</th><th>备注</th>';
+    const tbRows = rows.map((p, n) => {
+      const qHtml = `${whQty(p, W)}${stockText(p, whQty(p, W)) ? `<div style="font-size:.85em">${esc(stockText(p, whQty(p, W)))}</div>` : ''}`;
+      return mode === 'list'
+        ? `<tr><td class="c">${n + 1}</td><td>${esc(p.sku)}</td><td>${esc(p.name)}</td><td>${esc(p.spec || '')}</td><td class="c">${esc(p.unit)}</td><td class="r">${qHtml}</td><td>${esc(p.remark || '')}</td></tr>`
+        : `<tr><td class="c">${n + 1}</td><td>${esc(p.sku)}</td><td>${esc(p.name)}</td><td>${esc(p.spec || '')}</td><td class="c">${esc(p.unit)}</td><td class="r">${qHtml}</td><td></td><td></td><td></td></tr>`;
+    }).join('');
+    const body = `<div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>${esc(title)}</h2></div>
+    <div class="s-meta"><span>打印日期：${today()}</span>${multiWh() ? `<span>仓库：${W ? esc(whName(W)) : '全部仓库'}</span>` : ''}<span>共 ${rows.length} 项</span></div>
+    <table><thead><tr>${thCols}</tr></thead><tbody>${tbRows}</tbody></table>
+    ${signs.length ? `<div class="s-sign">${signs.map(s => `<span>${esc(s)}：</span>`).join('')}</div>` : ''}<div class="foot">打印人：${esc(ME.name)} · ${fmtTime(new Date())}</div>`;
+    closeModal();
+    printFrame(title + ' ' + today(), body, paper);
+  };
 }
 
 /* ---------- 盘点单 ---------- */

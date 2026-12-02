@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    android:versionCode="21805"
-    android:versionName="2.18.5"
+    android:versionCode="21806"
+    android:versionName="2.18.6"
     package="com.xerp.scanner">
 
     <uses-permission android:name="android.permission.INTERNET" />
