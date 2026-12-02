@@ -56,27 +56,29 @@ const companyDb = c => { const db = new DatabaseSync(path.join(c.dir, 'erp.db'))
 const childOf = new Map();
 let stopping = false;
 
-function ensureCompanyUser(c, u, role) {
+function ensureCompanyUser(c, u, role, roleId = null) {
   const db = companyDb(c);
   try {
     const wantRole = role === 'admin' ? 'admin' : 'user';
+    const validRoleId = wantRole === 'admin' ? null : (roleId && db.prepare('SELECT id FROM roles WHERE id = ?').get(roleId) ? roleId : null);
     let row = db.prepare('SELECT * FROM users WHERE username = ?').get(u.username);
     if (!row) {
       const id = uid('u');
       const p = (u.salt && u.hash) ? { salt: u.salt, hash: u.hash } : hashPwd(rnd(12));
       const staff = db.prepare("SELECT id FROM roles WHERE id = 'r_staff'").get();
+      const targetRoleId = wantRole === 'admin' ? null : (validRoleId || (staff ? 'r_staff' : null));
       db.prepare('INSERT INTO users (id, username, name, role, role_id, salt, hash, created_at) VALUES (?,?,?,?,?,?,?,?)')
-        .run(id, u.username, u.name || u.username, wantRole, wantRole === 'admin' ? null : (staff ? 'r_staff' : null), p.salt, p.hash, new Date().toISOString());
+        .run(id, u.username, u.name || u.username, wantRole, targetRoleId, p.salt, p.hash, new Date().toISOString());
       row = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
     } else {
       if (u.salt && u.hash && (row.salt !== u.salt || row.hash !== u.hash)) {
         db.prepare('UPDATE users SET salt = ?, hash = ? WHERE id = ?').run(u.salt, u.hash, row.id);
         row.salt = u.salt; row.hash = u.hash;
       }
-      if (row.role !== wantRole || row.disabled) {
-        const staff = wantRole === 'admin' ? null : (row.role_id || (db.prepare("SELECT id FROM roles WHERE id = 'r_staff'").get() || {}).id || null);
-        db.prepare('UPDATE users SET role = ?, role_id = ?, disabled = 0 WHERE id = ?').run(wantRole, staff, row.id);
-        row.role = wantRole; row.role_id = staff; row.disabled = 0;
+      const nextRoleId = wantRole === 'admin' ? null : (validRoleId || row.role_id || (db.prepare("SELECT id FROM roles WHERE id = 'r_staff'").get() || {}).id || null);
+      if (row.role !== wantRole || row.role_id !== nextRoleId || row.disabled) {
+        db.prepare('UPDATE users SET role = ?, role_id = ?, disabled = 0 WHERE id = ?').run(wantRole, nextRoleId, row.id);
+        row.role = wantRole; row.role_id = nextRoleId; row.disabled = 0;
       }
     }
     if (row.role !== 'admin' && !row.role_id) {
@@ -86,21 +88,44 @@ function ensureCompanyUser(c, u, role) {
     return row;
   } finally { db.close(); }
 }
-function syncCompanyMember(c, u, role, { disable = false, revoke = false } = {}) {
+function companyRolesAndUsers(c) {
+  if (!c || !fs.existsSync(path.join(c.dir, 'erp.db'))) return { roles: [], usersByName: {} };
+  const db = companyDb(c);
+  try {
+    const roles = db.prepare('SELECT id, name FROM roles ORDER BY rowid').all();
+    const roleMap = Object.fromEntries(roles.map(r => [r.id, r.name]));
+    const users = db.prepare('SELECT username, name, role, role_id, disabled FROM users WHERE disabled = 0').all();
+    const usersByName = {};
+    for (const u of users) {
+      usersByName[u.username] = {
+        name: u.name,
+        role: u.role,
+        roleId: u.role === 'admin' ? '__admin__' : (u.role_id || ''),
+        roleName: u.role === 'admin' ? '管理员' : (roleMap[u.role_id] || '普通用户'),
+      };
+    }
+    return { roles, usersByName };
+  } catch (e) { return { roles: [], usersByName: {} }; }
+  finally { db.close(); }
+}
+function syncCompanyMember(c, u, role, { disable = false, revoke = false, roleId = null } = {}) {
   if (!c || !u || !fs.existsSync(path.join(c.dir, 'erp.db'))) return;
+  if (!disable) {
+    try {
+      const row = ensureCompanyUser(c, u, role, roleId);
+      if (revoke && row) {
+        const db = companyDb(c);
+        try { db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.id); } finally { db.close(); }
+      }
+    } catch (e) { log('同步账套成员权限失败', c.code, e.message); }
+    return;
+  }
   const db = companyDb(c);
   try {
     const row = db.prepare('SELECT * FROM users WHERE username = ?').get(u.username);
     if (!row) return;
-    if (disable) {
-      db.prepare('UPDATE users SET disabled = 1 WHERE id = ?').run(row.id);
-      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.id);
-      return;
-    }
-    const wantRole = role === 'admin' ? 'admin' : 'user';
-    const nextRoleId = wantRole === 'admin' ? null : (row.role_id || (db.prepare("SELECT id FROM roles WHERE id = 'r_staff'").get() || {}).id || null);
-    db.prepare('UPDATE users SET role = ?, role_id = ?, disabled = 0 WHERE id = ?').run(wantRole, nextRoleId, row.id);
-    if (revoke) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.id);
+    db.prepare('UPDATE users SET disabled = 1 WHERE id = ?').run(row.id);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.id);
   } catch (e) { log('同步账套成员权限失败', c.code, e.message); }
   finally { db.close(); }
 }
@@ -378,7 +403,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/portal/info') {
       const list = reg.prepare('SELECT code, name FROM companies WHERE enabled = 1 ORDER BY created').all();
-      return json(res, 200, { portal: true, multi: list.length > 1, companies: list });
+      return json(res, 200, { portal: true, multi: list.length > 1, hideCompanySelect: true, companies: [] });
     }
     if (p === '/api/portal/login' && req.method === 'POST') {
       const b = await body(req);
@@ -400,9 +425,9 @@ const server = http.createServer(async (req, res) => {
         if (!c) return json(res, 404, { error: '公司不存在或已停用' });
       } else {
         const ms = memberships(user.id);
-        c = ms.length === 1 ? ms[0] : companyByCode('default');
+        c = ms.find(x => x.code === 'default') || ms[0] || (user.admin ? companyByCode('default') : null);
       }
-      if (!c) return json(res, 400, { error: '请选择公司' });
+      if (!c) return json(res, 403, { error: '当前账号暂无可访问的公司账套，请联系管理员分配' });
       const m = memberOf(user.id, c.id);
       if (!m && !user.admin) return json(res, 403, { error: '这个账号没有加入该公司' });
       const cu = ensureCompanyUser(c, user, m ? m.role : 'admin');
@@ -464,7 +489,9 @@ const server = http.createServer(async (req, res) => {
       const me = reg.prepare('SELECT * FROM users WHERE id = ?').get(sess.user_id);
       const mine = memberOf(me.id, sess.company_id);
       if (!me.admin && (!mine || mine.role !== 'admin')) return json(res, 403, { error: '只有管理员能管理公司' });
-      return json(res, 200, { companies: reg.prepare('SELECT id, code, name, enabled, created FROM companies ORDER BY created').all() });
+      const allCos = reg.prepare('SELECT id, code, name, enabled, created FROM companies ORDER BY created').all();
+      const visible = me.admin ? allCos : allCos.filter(c => canManage(me, c.id));
+      return json(res, 200, { companies: visible });
     }
     if (p === '/api/portal/companies' && req.method === 'POST') {
       if (!sess) return json(res, 401, { error: '登录已失效' });
@@ -539,6 +566,14 @@ const server = http.createServer(async (req, res) => {
       const me = reg.prepare('SELECT * FROM users WHERE id = ?').get(sess.user_id);
       const mine = memberOf(me.id, sess.company_id);
       if (!me.admin && (!mine || mine.role !== 'admin')) return json(res, 403, { error: '只有管理员能查看全局成员' });
+      const manageableCos = reg.prepare('SELECT * FROM companies ORDER BY created').all().filter(c => canManage(me, c.id));
+      const companyRoles = {}, companyUsersMap = {};
+      for (const c of manageableCos) {
+        try { syncCompanyUsers(c, false); } catch (e) {}
+        const info = companyRolesAndUsers(c);
+        companyRoles[c.code] = info.roles;
+        companyUsersMap[c.code] = info.usersByName;
+      }
       const users = reg.prepare('SELECT id, username, name, admin FROM users ORDER BY created').all();
       const mems = reg.prepare('SELECT m.user_id, m.company_id, c.code, m.role FROM members m JOIN companies c ON c.id = m.company_id').all();
       const byU = {};
@@ -547,7 +582,19 @@ const server = http.createServer(async (req, res) => {
         (byU[m.user_id] ||= {})[m.code] = m.role;
       }
       const visibleUsers = me.admin ? users : users.filter(u => u.id === me.id || Object.keys(byU[u.id] || {}).length > 0);
-      return json(res, 200, { users: visibleUsers.map(u => ({ username: u.username, name: u.name || u.username, admin: !!u.admin, companies: byU[u.id] || {} })) });
+      return json(res, 200, {
+        companyRoles,
+        users: visibleUsers.map(u => {
+          const companies = byU[u.id] || {};
+          const companyRoleIds = {}, companyRoleNames = {};
+          for (const [code, r] of Object.entries(companies)) {
+            const cu = (companyUsersMap[code] || {})[u.username];
+            companyRoleIds[code] = cu ? cu.roleId : (r === 'admin' ? '__admin__' : '');
+            companyRoleNames[code] = cu ? cu.roleName : (r === 'admin' ? '管理员' : '普通用户');
+          }
+          return { username: u.username, name: u.name || u.username, admin: !!u.admin, companies, companyRoleIds, companyRoleNames };
+        }),
+      });
     }
     if (p === '/api/portal/members/batch' && req.method === 'POST') {
       if (!sess) return json(res, 401, { error: '登录已失效' });
@@ -564,6 +611,7 @@ const server = http.createServer(async (req, res) => {
         if (pwd.length < 6) return json(res, 400, { error: '新账号需要设置至少 6 位密码' });
       }
       const roleMode = b.role === 'admin' ? 'admin' : b.role === 'user' ? 'user' : 'keep';
+      const companyRoleMap = b.companyRoles && typeof b.companyRoles === 'object' ? b.companyRoles : {};
       const wantCodes = new Set(Array.isArray(b.companies) ? b.companies.map(x => String(x || '').trim()) : []);
       const allCos = reg.prepare('SELECT * FROM companies').all().filter(c => canManage(me, c.id));
       const plan = [];
@@ -571,12 +619,20 @@ const server = http.createServer(async (req, res) => {
         const prev = user ? memberOf(user.id, c.id) : null;
         const want = wantCodes.has(c.code);
         if (want) {
-          const targetRole = roleMode === 'keep' ? (prev ? prev.role : 'user') : roleMode;
+          const rawRoleId = companyRoleMap[c.code] != null ? String(companyRoleMap[c.code]).trim() : '';
+          let targetRole = roleMode === 'keep' ? (prev ? prev.role : 'user') : roleMode;
+          let targetRoleId = null;
+          if (rawRoleId === '__admin__') {
+            targetRole = 'admin';
+          } else if (rawRoleId) {
+            targetRole = 'user';
+            targetRoleId = rawRoleId;
+          }
           if (prev && prev.role === 'admin' && targetRole !== 'admin') {
             const admins = reg.prepare("SELECT COUNT(*) AS n FROM members WHERE company_id = ? AND role = 'admin'").get(c.id).n;
             if (admins <= 1) return json(res, 400, { error: `公司「${c.name}」至少要保留一个管理员` });
           }
-          plan.push({ c, action: 'upsert', targetRole, demoted: !!(prev && prev.role === 'admin' && targetRole !== 'admin') });
+          plan.push({ c, action: 'upsert', targetRole, targetRoleId, demoted: !!(prev && prev.role === 'admin' && targetRole !== 'admin') });
         } else if (prev) {
           if (prev.role === 'admin') {
             const admins = reg.prepare("SELECT COUNT(*) AS n FROM members WHERE company_id = ? AND role = 'admin'").get(c.id).n;
@@ -608,7 +664,7 @@ const server = http.createServer(async (req, res) => {
         throw e;
       }
       for (const step of plan) {
-        if (step.action === 'upsert') syncCompanyMember(step.c, user, step.targetRole, { revoke: step.demoted });
+        if (step.action === 'upsert') syncCompanyMember(step.c, user, step.targetRole, { revoke: step.demoted, roleId: step.targetRoleId });
         else syncCompanyMember(step.c, user, 'user', { disable: true, revoke: true });
       }
       return json(res, 200, { ok: true });
@@ -619,8 +675,20 @@ const server = http.createServer(async (req, res) => {
       const c = companyByCode(String(url.searchParams.get('company') || ''));
       if (!c) return json(res, 404, { error: '公司不存在' });
       if (!canManage(me, c.id)) return json(res, 403, { error: '只有管理员能管理成员' });
+      try { syncCompanyUsers(c, false); } catch (e) {}
+      const info = companyRolesAndUsers(c);
       const rows = reg.prepare('SELECT u.username, u.name, m.role FROM members m JOIN users u ON u.id = m.user_id WHERE m.company_id = ? ORDER BY m.rowid').all(c.id);
-      return json(res, 200, { members: rows });
+      const enriched = rows.map(r => {
+        const cu = info.usersByName[r.username];
+        return {
+          username: r.username,
+          name: (cu && cu.name) || r.name || r.username,
+          role: r.role,
+          roleId: cu ? cu.roleId : (r.role === 'admin' ? '__admin__' : ''),
+          roleName: cu ? cu.roleName : (r.role === 'admin' ? '管理员' : '普通用户'),
+        };
+      });
+      return json(res, 200, { members: enriched, roles: info.roles });
     }
     if (p === '/api/portal/members' && req.method === 'POST') {
       if (!sess) return json(res, 401, { error: '登录已失效' });
@@ -640,7 +708,9 @@ const server = http.createServer(async (req, res) => {
           .run(uid('gu'), username, String(b.name || '').trim() || username, p.salt, p.hash, new Date().toISOString());
         user = userByName(username);
       }
-      const role = b.role === 'admin' ? 'admin' : 'user';
+      const rawRoleId = b.roleId != null ? String(b.roleId).trim() : '';
+      const role = (rawRoleId === '__admin__' || b.role === 'admin') ? 'admin' : 'user';
+      const roleId = role === 'admin' ? null : (rawRoleId || null);
       const prev = memberOf(user.id, c.id);
       if (prev && prev.role === 'admin' && role !== 'admin') {
         const admins = reg.prepare("SELECT COUNT(*) AS n FROM members WHERE company_id = ? AND role = 'admin'").get(c.id).n;
@@ -648,7 +718,7 @@ const server = http.createServer(async (req, res) => {
       }
       reg.prepare('INSERT INTO members (user_id, company_id, role) VALUES (?,?,?) ON CONFLICT(user_id, company_id) DO UPDATE SET role = excluded.role').run(user.id, c.id, role);
       const demoted = !!(prev && prev.role === 'admin' && role !== 'admin');
-      syncCompanyMember(c, user, role, { revoke: demoted });
+      syncCompanyMember(c, user, role, { revoke: demoted, roleId });
       if (demoted) reg.prepare('DELETE FROM sessions WHERE user_id = ? AND company_id = ?').run(user.id, c.id);
       return json(res, 200, { ok: true });
     }
@@ -672,7 +742,7 @@ const server = http.createServer(async (req, res) => {
     }
     const company = sess ? companyById(sess.company_id) : null;
     if (p.startsWith('/api/')) {
-      if (p === '/api/ping') return proxy(req, res, company || ensureDefaultCompany(), null);
+      if (p === '/api/ping' || p.startsWith('/api/public/')) return proxy(req, res, company || ensureDefaultCompany(), null);
       if (!sess || !company) return json(res, 401, { error: '登录已失效，请重新登录' });
       const me = reg.prepare('SELECT * FROM users WHERE id = ?').get(sess.user_id);
       const m = me && memberOf(me.id, company.id);
