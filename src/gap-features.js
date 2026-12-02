@@ -5,13 +5,14 @@ exports.createGapFeatures = function (d) {
   const hash = value => require('node:crypto').createHash('sha256').update(JSON.stringify(value)).digest('hex');
   const allowed = (ctx, key) => !key || ctx.user?.role === 'admin' || ctx.perms.has(key);
   const fields = () => list('productFields').sort((a, b) => a.sort - b.sort);
-  function valueOf(f, v) {
+  function valueOf(f, v, previous) {
     if (v === null || v === '') return null;
     if (f.type === 'text') { if (typeof v !== 'string' || v.length > 500) fail(f.name + '须为不超过 500 字的文本'); return v.trim(); }
     if (f.type === 'number') { if (v === '' || !Number.isFinite(Number(v))) fail(f.name + '须为数字'); const n = Number(v); if ((f.min != null && n < f.min) || (f.max != null && n > f.max)) fail(f.name + '超出范围'); return n; }
     if (f.type === 'date') { if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || !Number.isFinite(Date.parse(v + 'T00:00:00Z')) || new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) !== v) fail(f.name + '日期不正确'); return v; }
     if (f.type === 'boolean') { if (typeof v !== 'boolean') fail(f.name + '须为布尔值'); return v; }
-    const one = x => { if (!f.options.some(o => o.id === x && o.enabled !== false)) fail(f.name + '选项不存在或已停用'); return x; };
+    const kept=Array.isArray(previous)?previous:[previous];
+    const one = x => { if (!f.options.some(o => o.id === x && (o.enabled !== false||kept.includes(x)))) fail(f.name + '选项不存在或已停用'); return x; };
     if (f.type === 'select') return one(v);
     if (!Array.isArray(v) || v.length > 100) fail(f.name + '须为选项数组');
     return [...new Set(v.map(one))];
@@ -23,7 +24,7 @@ exports.createGapFeatures = function (d) {
       const f = defs.find(x => x.id === id);
       if (!f || !f.enabled) fail('未知或停用的商品字段：' + id);
       if (!allowed(ctx, f.writePerm) || !allowed(ctx, f.readPerm)) fail('无权修改字段：' + f.name, 403);
-      out[id] = valueOf(f, value);
+      out[id] = valueOf(f, value,old?.customValues?.[id]);
     }
     for (const f of defs.filter(f => f.enabled)) {
       if (!old && !(f.id in out) && f.defaultValue != null) out[f.id] = valueOf(f, f.defaultValue);
@@ -166,7 +167,7 @@ exports.createGapFeatures = function (d) {
   const reqPerm=ctx=>ctx.perms.has('purchase')?'purchase':'purchase.request';
   function requestVisible(ctx,o){return d.businessVisible(ctx,o)&&(ctx.perms.has('purchase')||o.creatorId===ctx.user.id||o.steps?.some(s=>s.approvers.includes(ctx.user.username)));}
   function reqRecord(ctx,id){const o=get('purchaseRequests',id)||fail('申请不存在',404);if(!requestVisible(ctx,o))fail('无权查看采购申请',403);return o;}
-  function usedRequest(id,line){return list('purchaseRequestLinks').filter(l=>l.requestId===id&&l.requestLineId===line&&get('purchases',l.purchaseId)?.status!=='已作废').reduce((a,l)=>a+l.qty,0);}
+  function usedRequest(id,line){return list('purchaseRequestLinks').filter(l=>{const po=get('purchases',l.purchaseId);return l.requestId===id&&l.requestLineId===line&&po&&po.status!=='已作废';}).reduce((a,l)=>a+l.qty,0);}
   function reqView(ctx,o){return {...o,execution:o.closed?'关闭':o.items.every(i=>usedRequest(o.id,i.lineId)>=i.qty-1e-8)?'全部转':o.items.some(i=>usedRequest(o.id,i.lineId)>0)?'部分转':'未转',items:o.items.map(i=>({...i,allocatedQty:usedRequest(o.id,i.lineId),remainingQty:Math.max(0,i.qty-usedRequest(o.id,i.lineId))}))};}
   function estimateTax(i,price){try{if(!i.taxMode||i.taxMode==='legacy'||price==null)return null;if(!['inclusive','exclusive'].includes(i.taxMode))fail('估算计价口径不正确');const r=money.rate(i.taxRate);if(i.taxMode==='exclusive'&&r==null)fail('未税估算须明确税率');return money.parts(money.amount(i.qty,money.grossUnit(price,i.taxMode,r)),r,!!i.deductible);}catch(e){if(e.status)throw e;fail(e.message);}}
   function saveRequest(ctx,id,noTx=false){const run=()=>{
@@ -188,6 +189,7 @@ exports.createGapFeatures = function (d) {
       if(o.creatorId!==ctx.user.id||!['草稿','驳回','撤回'].includes(o.status))fail('不能提交申请');
       const raw=b.steps||getMeta('settings',{}).purchaseRequestFlow||[];o.steps=d.cleanSteps(raw);
       if(!o.steps.length)fail('请配置申请审批人');
+      const invalid=o.steps.flatMap(s=>s.approvers).find(u=>!d.canApproveRequest(u));if(invalid)fail('审批人缺少采购申请权限：'+invalid);
       if(o.steps.some(s=>s.approvers.includes(ctx.user.username)))fail('申请人不能审批本人申请');
       o.status='待审';o.current=0;
     }else if(a==='approve'||a==='reject'){
@@ -207,7 +209,12 @@ exports.createGapFeatures = function (d) {
     for(const x of sources){const o=reqRecord(ctx,x.requestId);if(o.status!=='批准'||o.closed)fail('申请未批准或已关闭');if(x.version!==o.version)fail('申请已变化',409);if(o.projectId)d.projectAccess(ctx,o.projectId);
       const i=o.items.find(i=>i.lineId===x.lineId)||fail('申请行不存在');const qty=Number(x.qty);const k=o.id+':'+i.lineId;if(seen.has(k))fail('重复申请行');seen.add(k);
       if(!Number.isFinite(qty)||qty<=0||qty+usedRequest(o.id,i.lineId)>i.qty+1e-8)fail('转采购数量超过申请剩余数量');
-      items.push({productId:i.productId,qty,price:i.estimatedPrice==null?0:+(i.estimatedPrice/i.rate).toFixed(6),...(i.taxMode&&i.taxMode!=='legacy'?{taxMode:i.taxMode,taxRate:i.taxRate,deductible:i.deductible}:{})});links.push({requestId:o.id,requestLineId:i.lineId,qty,projectId:o.projectId});
+      const p=get('products',i.productId)||fail('申请商品已删除');
+      if(i.unit&&i.unit!==p.unit&&!p.units?.some(u=>u.name===i.unit&&u.rate===i.rate))fail('申请单位换算已变化，请重新核对',409);
+      const candidates=[{name:i.unit||p.unit,rate:i.rate},{name:p.unit,rate:1},...(p.units||[])];let converted;
+      for(const u of candidates){const n=+(qty/u.rate).toFixed(8);try{const checked=d.unitQty(p,{unit:u.name,qty:n});if(Math.abs(checked.qty-qty)<1e-8){converted={unit:u.name,qty:n,price:i.estimatedPrice==null?0:i.estimatedPrice/i.rate*u.rate};break;}}catch{}}
+      if(!converted)fail('本次数量不能用商品可用单位精确表示，请调整数量');
+      items.push({productId:i.productId,...converted,...(i.taxMode&&i.taxMode!=='legacy'?{taxMode:i.taxMode,taxRate:i.taxRate,deductible:i.deductible}:{})});links.push({requestId:o.id,requestLineId:i.lineId,qty,projectId:o.projectId});
     }
     const po=d.saveOrder({...ctx,body:{partyId:supplier.id,date:d.today(),remark:'来源采购申请 '+[...new Set(links.map(l=>get('purchaseRequests',l.requestId).no))].join('、'),items}},'purchase',null,true);
     const full=get('purchases',po.id);full.purchaseRequestSources=links;put('purchases',full);
@@ -217,7 +224,16 @@ exports.createGapFeatures = function (d) {
   route('POST','/api/projects/:id/purchase-requests',ctx=>request(ctx,'project-purchase-request:'+ctx.params.id,()=>{
     d.projectAccess(ctx,ctx.params.id);const rows=d.shortages(ctx).filter(r=>r.shortage>0);if(!rows.length)fail('没有缺料');
     const outstanding=list('purchaseRequests').filter(o=>o.projectId===ctx.params.id&&!['取消','驳回'].includes(o.status)&&!o.closed);
-    const items=rows.map(r=>({productId:r.productId,qty:Math.max(0,r.shortage-outstanding.flatMap(o=>o.items).filter(i=>i.productId===r.productId).reduce((a,i)=>a+i.qty,0))})).filter(i=>i.qty>0);
+    const needs=new Map();for(const r of rows)needs.set(r.productId,(needs.get(r.productId)||0)+r.shortage);
+    const items=[...needs].map(([productId,qty])=>{
+      let covered=0;
+      for(const o of outstanding)for(const i of o.items.filter(i=>i.productId===productId)){
+        // Received stock is already included in warehouse availability, so only unreceived demand covers a shortage.
+        const received=list('purchaseRequestLinks').filter(l=>l.requestId===o.id&&l.requestLineId===i.lineId).reduce((n,l)=>{const po=get('purchases',l.purchaseId),line=po?.items.find(x=>x.lineId===l.purchaseLineId);return n+(po&&po.status!=='已作废'&&line?Math.min(l.qty,line.fulfilledQty??(po.status==='已入库'?line.qty:0)):0);},0);
+        covered+=Math.max(0,i.qty-received);
+      }
+      return {productId,qty:Math.max(0,+(qty-covered).toFixed(4))};
+    }).filter(i=>i.qty>0);
     if(!items.length)fail('缺料已有申请，请查看未完成申请');
     return saveRequest({...ctx,body:{...ctx.body,projectId:ctx.params.id,purpose:'项目缺料申请',items}},null,true);
   }),{perm:'project.edit'});

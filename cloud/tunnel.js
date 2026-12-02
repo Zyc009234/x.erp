@@ -119,6 +119,26 @@ async function authTunnel(device, secret) {
   return r.ok ? await r.json() : null;
 }
 
+function tunnelStreamResponse(socket,msg) {
+  const item=tunnelPending.get(msg.id);if(!item||item.socket!==socket)return;
+  const res=item.res;clearTimeout(item.timer);
+  const fail=()=>{tunnelPending.delete(msg.id);socket.resume();wsSend(socket,{type:'cancel',id:msg.id});if(!res.headersSent){res.writeHead(502,{'Content-Type':'text/plain; charset=utf-8'});res.end('远程文件传输未完整结束');}else res.destroy();};
+  try{
+    if(msg.type==='res-start'){
+      if(item.started){fail();return;}
+      const headers={...(msg.headers||{})};for(const k of ['transfer-encoding','connection','keep-alive'])delete headers[k];
+      item.started=true;item.seq=0;item.bytes=0;res.writeHead(msg.status||502,headers);
+    }else if(msg.type==='res-chunk'){
+      if(!item.started||msg.seq!==item.seq||typeof msg.body!=='string'||msg.body.length>100000){fail();return;}
+      const bytes=Buffer.from(msg.body,'base64');item.seq++;item.bytes+=bytes.length;
+      if(!res.write(bytes)){socket.pause();res.once('drain',()=>socket.resume());}
+    }else if(msg.type==='res-end'){
+      if(!item.started||msg.seq!==item.seq||msg.bytes!==item.bytes){fail();return;}
+      tunnelPending.delete(msg.id);res.end();return;
+    }else{fail();return;}
+    item.timer=setTimeout(()=>{if(tunnelPending.get(msg.id)===item)fail();},30000);
+  }catch{fail();}
+}
 async function remoteProxy(req, res, host) {
   const slug = host.split('.')[0].toLowerCase();
   let a;
@@ -140,13 +160,14 @@ async function remoteProxy(req, res, host) {
     if (['host', 'connection', 'content-length', 'transfer-encoding', 'upgrade', 'keep-alive'].includes(k)) continue;
     headers[k] = v;
   }
-  const item = { res, timer: null };
+  const item = { res, socket:tun.socket, timer: null };
   item.timer = setTimeout(() => {
     tunnelPending.delete(id);
     if (!res.headersSent) { res.writeHead(504, { 'Content-Type': 'text/html; charset=utf-8' }); res.end('<h1>远程访问超时</h1>'); }
   }, 30000);
   tunnelPending.set(id, item);
-  wsSend(tun.socket, { type: 'req', id, method: req.method, path: req.url, headers, body: reqBody.toString('base64') });
+  res.once('close',()=>{if(tunnelPending.get(id)===item){tunnelPending.delete(id);clearTimeout(item.timer);tun.socket.resume();wsSend(tun.socket,{type:'cancel',id});}});
+  wsSend(tun.socket, { type: 'req', id, stream:true, method: req.method, path: req.url, headers, body: reqBody.toString('base64') });
 }
 
 const server = http.createServer(async (req, res) => {
@@ -214,6 +235,7 @@ server.on('upgrade', async (req, socket, head) => {
     let msg;
     try { msg = JSON.parse(text); } catch (e) { return; }
     if (msg.type === 'ping') { wsSend(socket, { type: 'pong' }); return; }
+    if(['res-start','res-chunk','res-end','res-error'].includes(msg.type)){tunnelStreamResponse(socket,msg);return;}
     if (msg.type !== 'res') return;
     const item = tunnelPending.get(msg.id);
     if (!item) return;

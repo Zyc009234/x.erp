@@ -50,7 +50,7 @@ exports.createAccounting = function(d) {
   }),{perm:perm('edit')});
   route('PUT','/api/accounting/books/:id',ctx=>request(ctx,'gl-book-edit:'+ctx.params.id,()=>{
     const book=bookOf(ctx.params.id),b=ctx.body;checkVersion(book,b);
-    for(const k of ['rules','categoryMap','accountMap'])if(b[k]!=null){if(typeof b[k]!=='object'||Array.isArray(b[k]))fail('映射格式不正确');const next={...book[k],...b[k]};for(const code of Object.values(next))if(!subjects(book.id).some(s=>s.code===code&&s.enabled))fail('映射科目不存在');book[k]=next;}
+    for(const k of ['rules','categoryMap','accountMap'])if(b[k]!=null){if(typeof b[k]!=='object'||Array.isArray(b[k]))fail('映射格式不正确');const next={...book[k]};for(const [id,code]of Object.entries(b[k])){if(k==='accountMap'&&(code===null||code===''))delete next[id];else next[id]=code;}for(const code of Object.values(next))if(!subjects(book.id).some(s=>s.code===code&&s.enabled))fail('映射科目不存在');book[k]=next;}
     if(b.name)book.name=str(b.name,80);if(b.legacyPolicy)book.legacyPolicy=b.legacyPolicy==='grossAsNet'?'grossAsNet':'review';if(b.independentReview!=null)book.independentReview=!!b.independentReview;
     book.version++;put('glBooks',book);audit(ctx,'修改账簿规则',book.code);return book;
   }),{perm:perm('edit')});
@@ -93,15 +93,16 @@ exports.createAccounting = function(d) {
     else if(a==='cancel'){
       if(!['draft','approved'].includes(v.status))fail('已记账不可作废，请冲回');v.status='cancelled';
       if(v.sourceEventId&&!v.reversesId){const mapping=get('glMappings',hash([book.id,v.sourceEventId]));if(mapping?.voucherId===v.id){mapping.status='pending';mapping.voucherId='';put('glMappings',mapping);}}
+      if(v.reversesId){const original=get('glVouchers',v.reversesId);if(original?.reversedBy===v.id){delete original.reversedBy;original.version++;put('glVouchers',original);}}
     }
     else fail('未知凭证操作');
     v.version++;put('glVouchers',v);audit(ctx,'凭证'+a,v.no);return v;
   }),{perm:ctx=>perm(ctx.params.action==='approve'?'audit':ctx.params.action==='post'?'post':'edit')(ctx)});
   function snapshot(col,o){
     if(col==='stockLogs')return {col,id:o.id,date:o.date,active:!o.voided&&o.qty!==0,qty:o.qty,cost:o.cost||0,wh:o.wh,projectId:o.projectId||'',kind:o.kind};
-    if(col==='productionOrders')return {col,id:o.id,no:o.no,date:o.completedDate||o.issueDate||o.date,active:['生产中','已完成'].includes(o.status),projectId:o.projectId||'',wh:o.issueWh,extraCents:(o.costs?.externalCents||0)+(o.costs?.laborCents||0)+(o.costs?.overheadCents||0)};
+    if(col==='productionOrders')return {col,id:o.id,no:o.no,date:o.completedDate||o.issueDate||o.date,active:['生产中','已完成'].includes(o.status),projectId:o.projectId||'',wh:o.issueWh,extraCents:(o.costs?.externalCents||0)+(o.costs?.laborCents||0)+(o.costs?.overheadCents||0),expenseAllocatedCents:o.costs?.expenseAllocatedCents||0};
     if(col==='stockDocs')return {col,id:o.id,no:o.no,date:o.date,active:o.status==='正常',dir:o.dir,type:o.type,srcOrderKind:o.srcOrderKind||'',srcOrderId:o.srcOrderId||'',projectId:o.projectId||'',wh:o.wh,productionOrderId:o.productionOrderId||'',items:o.items.map(i=>({productId:i.productId,qty:i.qty,price:i.price,sale:i.sale,sourceLine:i.sourceLine,tax:i.tax||null})),sourceParty:(()=>{const col={sales:'sales',purchase:'purchases',salesReturn:'salesReturns',purchaseReturn:'purchaseReturns'}[o.srcOrderKind];const source=col?get(col,o.srcOrderId):null;return source?{customerId:source.customerId,supplierId:source.supplierId}:{};})(),order:o.srcOrderKind==='sales'?get('sales',o.srcOrderId):null};
-    if(col==='finance')return {col,id:o.id,date:o.date,active:o.amount>0,nonCash:!!o.nonCash,amount:o.amount,type:o.type,category:o.category,account:o.account,method:o.method,ref:o.partyType?'':o.ref,partyType:o.partyType||'',partyId:o.partyId||'',exp:o.exp||'',advanceId:o.exp?get('expenses',o.exp)?.advanceId||'':''};
+    if(col==='finance')return {col,id:o.id,date:o.date,active:o.amount>0,nonCash:!!o.nonCash,amount:o.amount,type:o.type,category:o.category,account:o.account,method:o.method,ref:o.partyType?'':o.ref,partyType:o.partyType||'',partyId:o.partyId||'',exp:o.exp||'',advanceId:o.exp?get('expenses',o.exp)?.advanceId||'':'',sourceParty:(()=>{for(const [col,category,key]of [['sales','销售收款','customerId'],['salesReturns','销售退款','customerId'],['purchases','采购付款','supplierId'],['purchaseReturns','采购退款','supplierId']])if(o.category===category&&o.ref){const source=list(col).find(x=>x.no===o.ref);if(source)return {[key]:source[key]};}return {};})()};
     if(col==='expenses')return {col,id:o.id,no:o.no,date:o.date,active:['已批准','部分付款','已付款'].includes(o.status),amount:o.amount,lines:o.lines};
     if(col==='partyPayments')return {col,id:o.id,date:o.date,active:true,partyType:o.partyType,partyId:o.partyId,amount:(o.appliedOrders|| (o.appliedOrderId?[{amount:o.amount}]:[])).reduce((a,x)=>a+x.amount,0)};
     if(col==='acctTransfers')return {col,id:o.id,date:o.date,active:true,from:o.from,to:o.to,amount:o.amount};
@@ -123,7 +124,8 @@ exports.createAccounting = function(d) {
     const row=(role,debit,credit,a=aux,code)=>{if(!debit&&!credit)return;out.push({subjectCode:code||book.rules[role]||fail('未配置核算科目：'+role),debitCents:debit,creditCents:credit,aux:a,summary:s.no||s.category||s.col});};
     const bank=(id)=>book.accountMap[id]||book.rules[get('accounts',id)?.kind==='现金'?'cash':'bank'];
     if(s.col==='productionOrders'){
-      row('wip',s.extraCents,0);row('otherPayable',0,s.extraCents);
+      const capitalized=s.expenseAllocatedCents||0;if(capitalized>s.extraCents)fail('生产费用资本化金额超过额外成本');
+      row('wip',s.extraCents,0);row('expense',0,capitalized);row('otherPayable',0,s.extraCents-capitalized);
     }else if(s.col==='stockLogs'){
       const amount=m.amount(Math.abs(s.qty),s.cost);
       row(s.qty>0?'inventory':'inventoryVariance',amount,0);row(s.qty>0?'inventoryVariance':'inventory',0,amount);
@@ -176,7 +178,7 @@ exports.createAccounting = function(d) {
       try{
         const want=desired(book,e.snapshot),posted=list('glVouchers').filter(v=>v.bookId===book.id&&v.sourceKey===e.sourceKey&&v.status==='posted').flatMap(v=>v.lines),lines=deltaLines(want,posted);
         // Superseded unposted revisions cannot later be posted after a corrected source.
-        for(const v of list('glVouchers').filter(v=>v.bookId===book.id&&v.sourceKey===e.sourceKey&&['draft','approved'].includes(v.status))){v.status='cancelled';v.version++;put('glVouchers',v);}
+        for(const v of list('glVouchers').filter(v=>v.bookId===book.id&&v.sourceKey===e.sourceKey&&!v.reversesId&&['draft','approved'].includes(v.status))){v.status='cancelled';v.version++;put('glVouchers',v);}
         let voucher;if(lines.length)voucher=makeVoucher(ctx,book,{date:e.date,originalDate:e.date,adjust:true,kind:e.snapshot.active?'business':'adjustment',sourceKey:e.sourceKey,sourceEventId:e.id,summary:e.sourceKey,lines});
         put('glMappings',{id,bookId:book.id,eventId:e.id,sourceKey:e.sourceKey,status:'done',voucherId:voucher?.id||'',ruleVersion:book.version});result.created+=voucher?1:0;
       }catch(error){put('glMappings',{id,bookId:book.id,eventId:e.id,sourceKey:e.sourceKey,status:'error',message:error.message});result.errors.push({eventId:e.id,sourceKey:e.sourceKey,message:error.message});}
@@ -186,10 +188,10 @@ exports.createAccounting = function(d) {
   route('GET','/api/accounting/books/:id/report',ctx=>report(bookOf(ctx.params.id),ctx.query),{perm:perm('view')});
   function report(book,q){
     const from=q.get('from')||'',to=q.get('to')||'',code=q.get('subjectCode')||'';if(from)date(from);if(to)date(to);if(from&&to&&from>to)fail('期间不正确');
-    const out=new Map(),detail=[];for(const v of list('glVouchers').filter(v=>v.bookId===book.id&&v.status==='posted'&&(!to||v.date<=to)).sort((a,b)=>a.date.localeCompare(b.date)||a.no.localeCompare(b.no)))for(const l of v.lines){if(code&&l.subjectCode!==code)continue;const r=out.get(l.subjectCode)||{subjectCode:l.subjectCode,subjectName:l.subjectName,openingCents:0,debitCents:0,creditCents:0,balanceCents:0};if(from&&v.date<from)r.openingCents+=l.debitCents-l.creditCents;else{r.debitCents+=l.debitCents;r.creditCents+=l.creditCents;detail.push({...l,voucherId:v.id,voucherNo:v.no,date:v.date,sourceKey:v.sourceKey});}r.balanceCents=r.openingCents+r.debitCents-r.creditCents;out.set(l.subjectCode,r);}
+    let trialBalanceCents=0;const out=new Map(),detail=[];for(const v of list('glVouchers').filter(v=>v.bookId===book.id&&v.status==='posted'&&(!to||v.date<=to)).sort((a,b)=>a.date.localeCompare(b.date)||a.no.localeCompare(b.no)))for(const l of v.lines){trialBalanceCents+=l.debitCents-l.creditCents;if(code&&l.subjectCode!==code)continue;const r=out.get(l.subjectCode)||{subjectCode:l.subjectCode,subjectName:l.subjectName,openingCents:0,debitCents:0,creditCents:0,balanceCents:0};if(from&&v.date<from)r.openingCents+=l.debitCents-l.creditCents;else{r.debitCents+=l.debitCents;r.creditCents+=l.creditCents;detail.push({...l,voucherId:v.id,voucherNo:v.no,date:v.date,sourceKey:v.sourceKey});}r.balanceCents=r.openingCents+r.debitCents-r.creditCents;out.set(l.subjectCode,r);}
     const rows=[...out.values()].sort((a,b)=>a.subjectCode.localeCompare(b.subjectCode)),pending=list('glVouchers').filter(v=>v.bookId===book.id&&['draft','approved'].includes(v.status)).length,errors=list('glMappings').filter(x=>x.bookId===book.id&&x.status==='error').length;
     const unprocessed=list('glEvents').filter(e=>e.date>=book.startDate&&(!get('glMappings',hash([book.id,e.id]))||get('glMappings',hash([book.id,e.id])).status==='pending')).length;
-    return {unprocessed,bookId:book.id,currency:book.currency,from,to,rows,detail,debitCents:rows.reduce((a,r)=>a+r.debitCents,0),creditCents:rows.reduce((a,r)=>a+r.creditCents,0),balanceCents:rows.reduce((a,r)=>a+r.balanceCents,0),pending,errors};
+    return {unprocessed,trialBalanceCents,bookId:book.id,currency:book.currency,from,to,rows,detail,debitCents:rows.reduce((a,r)=>a+r.debitCents,0),creditCents:rows.reduce((a,r)=>a+r.creditCents,0),balanceCents:rows.reduce((a,r)=>a+r.balanceCents,0),pending,errors};
   }
   route('POST','/api/accounting/periods/:id/close',ctx=>request(ctx,'gl-close:'+ctx.params.id,()=>{
     const p=get('glPeriods',ctx.params.id)||fail('期间不存在',404),book=bookOf(p.bookId);checkVersion(p,ctx.body);if(p.status!=='open')fail('期间已关闭');

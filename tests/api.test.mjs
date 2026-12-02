@@ -1571,7 +1571,8 @@ test('分批发货/入库与审核、改单、多行同商品及打印模板接�
     partyId: c.id, date: todayStr,
     items: [{ productId: p.id, qty: 3, price: 10 }, { productId: p.id, qty: 2, price: 0 }]
   });
-  await ok(admin, 'POST', `/api/orders/sales/${multiSo.id}/ship`, { items: [{ line: 0, productId: p.id, unit: '个', qty: 4 }] });
+  assert.equal((await call(admin, 'POST', `/api/orders/sales/${multiSo.id}/ship`, { items: [{ line: 0, productId: p.id, unit: '个', qty: 4 }] })).http, 400, '指定行不能挪用另一行剩余量');
+  await ok(admin, 'POST', `/api/orders/sales/${multiSo.id}/ship`, { items: [{ line: 0, productId: p.id, unit: '个', qty: 3 }, { line: 1, productId: p.id, unit: '个', qty: 1 }] });
   const multiSaved = (await data()).sales.find(o => o.id === multiSo.id);
   assert.equal(multiSaved.items[0].fulfilledQty, 3);
   assert.equal(multiSaved.items[1].fulfilledQty, 1);

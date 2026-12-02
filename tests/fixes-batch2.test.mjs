@@ -212,7 +212,10 @@ test('3. 成本权限拆分 + 出库/销售默认销售价：无 inv.cost 看不
   const so = await ok(salesUser.token, 'POST', '/api/orders/sales', {
     partyId: cu.id, date: TD, items: [{ productId: fp.id, qty: 3, price: 88 }],
   });
-  await ok(salesUser.token, 'POST', `/api/orders/sales/${so.id}/ship`, {
+  assert.equal((await call(salesUser.token, 'POST', `/api/orders/sales/${so.id}/ship`, {
+    wh: whId, items: [{ line: 0, productId: fp.id, qty: 3 }],
+  })).http, 403, '业务员缺少出库权限不能直接发货');
+  await ok(admin, 'POST', `/api/orders/sales/${so.id}/ship`, {
     wh: whId, items: [{ line: 0, productId: fp.id, qty: 3 }],
   });
   const dAdminAfterShip = (await ok(admin, 'GET', '/api/data')).data;
