@@ -94,7 +94,7 @@ exports.createGapFeatures = function (d) {
     const before = o.items.map(i=>i.returnReason), reason = cleanReason(ctx.body,ctx.params.kind,true);
     o.items.forEach((i,k) => {i.returnReason = ctx.body.lines?.[k]?.reasonId ? cleanReason(ctx.body.lines[k],ctx.params.kind,true) : reason;});
     o.returnReason=reason;o.reasonVersion=1;o.reasonCorrections=[...(o.reasonCorrections||[]),{at:new Date().toISOString(),by:ctx.user.id,note,before,after:o.items.map(i=>i.returnReason)}];
-    put(col,o);audit(ctx,'更正退货原因',o.no);return o;
+    put(col,o);audit(ctx,'更正退货原因',o.no);return d.maskOrder(ctx,ctx.params.kind,o);
   }),{perm:ctx=>ctx.params.kind === 'salesReturn' ? 'sales' : 'purchase'});
   route('GET','/api/return-reason-report',ctx => {
     const out = new Map();
@@ -118,6 +118,7 @@ exports.createGapFeatures = function (d) {
       let r,mode,category,deductible;
       if(src?.pricingVersion===1){
         const matching=src.items.filter(l=>l.productId===i.productId), sl=Number.isInteger(raw.srcLine)?src.items[raw.srcLine]:matching.length===1?matching[0]:null;
+        if(raw.srcLine!=null&&(!Number.isInteger(raw.srcLine)||!sl||sl.productId!==i.productId))fail('退货来源行与商品不匹配');
         if(!sl?.tax)fail('同商品多税价行退货必须选择原单行');
         i.srcLine=src.items.indexOf(sl);i.sourceLineId=sl.lineId;
         const used=list(kind==='salesReturn'?'salesReturns':'purchaseReturns').filter(o=>o.id!==old?.id&&o.srcId===src.id&&o.status!=='已作废').flatMap(o=>o.items).filter(x=>x.srcLine===i.srcLine);
@@ -146,10 +147,10 @@ exports.createGapFeatures = function (d) {
     const freightWeights=items.map(i=>i.tax.grossCents);const fw=freightWeights.some(Boolean)?freightWeights:items.map(()=>1);const fg=money.split(ship,fw),fn=shipRate==null?items.map(()=>null):money.split(shippingTax.netCents,fw);items.forEach((i,k)=>{i.tax.freightGrossCents=fg[k];i.tax.freightNetCents=fn[k];});
     return {pricingVersion:1,taxSummary:{grossCents:gross+ship,netCents:known&&(!ship||shipRate!=null)?items.reduce((a,i)=>a+i.tax.netCents,0)+(ship?shippingTax.netCents:0):null,taxCents:known&&(!ship||shipRate!=null)?items.reduce((a,i)=>a+i.tax.taxCents,0)+(ship?shippingTax.taxCents:0):null},...(kind==='sales'?{shippingTax}:{})};
   }
-  function taxPortion(o,line,qty,kind,exclude) {
+  function taxPortion(o,line,qty,kind,exclude,currentQty=0) {
     if(!line?.tax)return null;
     const index=o.items.indexOf(line), docs=list('stockDocs').filter(x=>x.id!==exclude&&x.srcOrderId===o.id&&['正常','待审核'].includes(x.status));
-    const prior=docs.flatMap(x=>x.items||[]).filter(x=>x.sourceLine===index), used=prior.reduce((a,x)=>a+x.qty,0);
+    const prior=docs.flatMap(x=>x.items||[]).filter(x=>x.sourceLineId?x.sourceLineId===line.lineId:x.sourceLine===index), used=prior.reduce((a,x)=>a+x.qty,0)+currentQty;
     if(used+qty>line.qty+1e-8)fail('税价明细不允许超量履约');
     const out={...line.tax};
     for(const key of ['grossCents','netCents','taxCents','deductibleCents','inventoryCents','freightGrossCents','freightNetCents'])out[key]=line.tax[key]==null?null:money.portion(line.tax[key],used+qty,line.qty)-money.portion(line.tax[key],used,line.qty);
@@ -246,7 +247,7 @@ exports.createGapFeatures = function (d) {
   route('POST','/api/orders/sales/:id/contracts',ctx=>request(ctx,'order-contract:'+ctx.params.id,()=>{
     const o=salesRecord(ctx,ctx.params.id);if(o.status==='已作废')fail('作废订单不能生成合同');if(ctx.body.version!==(o.version||0))fail('订单已变化，请重新预览',409);
     const existing=list('contracts').filter(c=>c.orderKind==='sales'&&c.orderId===o.id&&c.status!=='已终止'&&c.sourceSnapshot);
-    if(existing.length&&!ctx.body.newRevision){const c=existing[0];if(!d.contractAccess(c,ctx))fail('无权查看已有合同',403);return {...c,existing:true};}
+    if(existing.length&&!ctx.body.newRevision){const c=existing[0];if(!d.contractAccess(c,ctx))fail('无权查看已有合同',403);return maskContract(ctx,{...c,existing:true});}
     const preview=contractPreview(ctx,o.id), content=ctx.body.content??preview.content;
     const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||preview.title,kind:'销售合同',partyType:'customer',partyId:o.customerId,partyName:preview.snapshot.customer.name,orderKind:'sales',orderId:o.id,amount:preview.snapshot.amount,date:ctx.body.date||d.today(),status:'草稿',tplId:preview.tplId,content}},null,true);
     Object.assign(c,{sourceVersion:preview.sourceVersion,templateVersion:preview.templateVersion,sourceSnapshot:preview.snapshot,contentHash:hash(c.content),generationKey:ctx.body.idempotencyKey,revision:existing.length+1,previousContractId:existing[0]?.id||'',...(o.projectId?{projectId:o.projectId}:{})});

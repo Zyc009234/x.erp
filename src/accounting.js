@@ -3,8 +3,14 @@
 exports.createAccounting = function(d) {
   const {route, get, list, put, uid, fail, str, audit, today, isDate, nextNo, request, checkVersion, hash} = d;
   const m = require('./tax-money');
-  const kinds=['stockDocs','finance','expenses','partyPayments','acctTransfers'];
-  const defaults={cash:['1001','库存现金'],bank:['1002','银行存款'],receivable:['1122','应收账款'],prepay:['1123','预付账款'],advance:['1221','备用金'],inventory:['1405','库存商品'],payable:['2202','应付账款'],preReceipt:['2203','预收账款'],otherPayable:['2241','其他应付款'],inputTax:['222101','进项税额'],outputTax:['222102','销项税额'],equity:['4001','期初权益'],wip:['5001','生产成本'],revenue:['6001','销售收入'],cogs:['6401','销售成本'],expense:['6602','管理费用']};
+  const kinds=['stockDocs','stockLogs','productionOrders','finance','expenses','partyPayments','acctTransfers'];
+  const defaults={cash:['1001','库存现金'],bank:['1002','银行存款'],receivable:['1122','应收账款'],prepay:['1123','预付账款'],advance:['1221','备用金'],inventory:['1405','库存商品'],accumDep:['1602','累计折旧'],payable:['2202','应付账款'],preReceipt:['2203','预收账款'],otherPayable:['2241','其他应付款'],inputTax:['222101','进项税额'],outputTax:['222102','销项税额'],equity:['4001','期初权益'],wip:['5001','生产成本'],revenue:['6001','销售收入'],cogs:['6401','销售成本'],expense:['6602','管理费用']};
+  // Existing books acquire only the new mapping; their configured subjects and historical vouchers stay intact.
+  defaults.inventoryVariance=['1901','待处理财产损溢'];
+  for(const book of list('glBooks'))for(const role of ['accumDep','inventoryVariance'])if(!book.rules[role]){
+    const [code,name]=defaults[role];
+    d.tx(()=>{if(!list('glSubjects').some(s=>s.bookId===book.id&&s.code===code))put('glSubjects',{id:uid(),bookId:book.id,code,name,role,enabled:true,parentCode:'',requiredAux:[],version:1});book.rules[role]=code;book.version++;put('glBooks',book);});
+  }
   const perm = action => ctx => ctx.perms.has('finance')?'finance':'gl.'+action;
   const bookOf=id=>get('glBooks',id)||fail('核算账簿不存在',404);
   const subjects=id=>list('glSubjects').filter(s=>s.bookId===id);
@@ -84,32 +90,44 @@ exports.createAccounting = function(d) {
     }
     if(a==='approve'){if(v.status!=='draft')fail('只有草稿可审核');if(book.independentReview&&v.creatorId===ctx.user.id)fail('请由其他审核人审核',403);linesOf(book,v.lines);v.status='approved';v.approverId=ctx.user.id;}
     else if(a==='post'){if(v.sourceKey&&!v.reversesId){const latest=list('glEvents').filter(e=>e.sourceKey===v.sourceKey).sort((a,b)=>b.revision-a.revision)[0];if(latest&&latest.id!==v.sourceEventId)fail('来源已变化，请重新生成凭证',409);}if(v.status!=='approved')fail('先审核后记账');periodFor(book.id,v.date);linesOf(book,v.lines);v.status='posted';v.postedBy=ctx.user.id;v.postedAt=new Date().toISOString();}
-    else if(a==='cancel'){if(!['draft','approved'].includes(v.status))fail('已记账不可作废，请冲回');v.status='cancelled';}
+    else if(a==='cancel'){
+      if(!['draft','approved'].includes(v.status))fail('已记账不可作废，请冲回');v.status='cancelled';
+      if(v.sourceEventId&&!v.reversesId){const mapping=get('glMappings',hash([book.id,v.sourceEventId]));if(mapping?.voucherId===v.id){mapping.status='pending';mapping.voucherId='';put('glMappings',mapping);}}
+    }
     else fail('未知凭证操作');
     v.version++;put('glVouchers',v);audit(ctx,'凭证'+a,v.no);return v;
   }),{perm:ctx=>perm(ctx.params.action==='approve'?'audit':ctx.params.action==='post'?'post':'edit')(ctx)});
   function snapshot(col,o){
+    if(col==='stockLogs')return {col,id:o.id,date:o.date,active:!o.voided&&o.qty!==0,qty:o.qty,cost:o.cost||0,wh:o.wh,projectId:o.projectId||'',kind:o.kind};
+    if(col==='productionOrders')return {col,id:o.id,no:o.no,date:o.completedDate||o.issueDate||o.date,active:['生产中','已完成'].includes(o.status),projectId:o.projectId||'',wh:o.issueWh,extraCents:(o.costs?.externalCents||0)+(o.costs?.laborCents||0)+(o.costs?.overheadCents||0)};
     if(col==='stockDocs')return {col,id:o.id,no:o.no,date:o.date,active:o.status==='正常',dir:o.dir,type:o.type,srcOrderKind:o.srcOrderKind||'',srcOrderId:o.srcOrderId||'',projectId:o.projectId||'',wh:o.wh,productionOrderId:o.productionOrderId||'',items:o.items.map(i=>({productId:i.productId,qty:i.qty,price:i.price,sale:i.sale,sourceLine:i.sourceLine,tax:i.tax||null})),sourceParty:(()=>{const col={sales:'sales',purchase:'purchases',salesReturn:'salesReturns',purchaseReturn:'purchaseReturns'}[o.srcOrderKind];const source=col?get(col,o.srcOrderId):null;return source?{customerId:source.customerId,supplierId:source.supplierId}:{};})(),order:o.srcOrderKind==='sales'?get('sales',o.srcOrderId):null};
-    if(col==='finance')return {col,id:o.id,date:o.date,active:!o.nonCash,amount:o.amount,type:o.type,category:o.category,account:o.account,method:o.method,ref:o.partyType?'':o.ref,partyType:o.partyType||'',partyId:o.partyId||'',exp:o.exp||''};
+    if(col==='finance')return {col,id:o.id,date:o.date,active:o.amount>0,nonCash:!!o.nonCash,amount:o.amount,type:o.type,category:o.category,account:o.account,method:o.method,ref:o.partyType?'':o.ref,partyType:o.partyType||'',partyId:o.partyId||'',exp:o.exp||'',advanceId:o.exp?get('expenses',o.exp)?.advanceId||'':''};
     if(col==='expenses')return {col,id:o.id,no:o.no,date:o.date,active:['已批准','部分付款','已付款'].includes(o.status),amount:o.amount,lines:o.lines};
     if(col==='partyPayments')return {col,id:o.id,date:o.date,active:true,partyType:o.partyType,partyId:o.partyId,amount:(o.appliedOrders|| (o.appliedOrderId?[{amount:o.amount}]:[])).reduce((a,x)=>a+x.amount,0)};
     if(col==='acctTransfers')return {col,id:o.id,date:o.date,active:true,from:o.from,to:o.to,amount:o.amount};
   }
   function capture(col,o){
     if(!kinds.includes(col)||d.restoring()||!list('glBooks').length)return;
+    // Ordinary stock logs already have stockDocs events. Only standalone adjustments originate here.
+    if(col==='stockLogs'&&!['手工入库','手工出库','盘点调整','盘盈','盘亏'].includes(o.kind))return;
     const s=snapshot(col,o);if(s.order){const x=s.order;s.order={id:x.id,no:x.no,customerId:x.customerId,shippingFee:x.shippingFee,shippingTax:x.shippingTax,items:x.items.map(i=>({qty:i.qty,price:i.price,lineDiscount:i.lineDiscount,tax:i.tax})),discount:x.discount};}
     const sourceKey=col+':'+o.id,prior=list('glEvents').filter(e=>e.sourceKey===sourceKey).sort((a,b)=>b.revision-a.revision)[0],digest=hash(s);
     if(prior?.hash===digest||!prior&&!s.active)return;
     put('glEvents',{id:uid(),sourceKey,revision:(prior?.revision||0)+1,hash:digest,date:s.date,snapshot:s,at:new Date().toISOString()});
   }
   function beforeDelete(col,id){if(kinds.includes(col)&&list('glVouchers').some(v=>v.sourceKey===col+':'+id&&v.status==='posted'))fail('来源已有已记账凭证，不能删除，请走冲回流程',409);}
-  function removed(col,old){if(old&&kinds.includes(col))capture(col,{...old,status:'已作废',nonCash:true,amount:0,appliedOrders:[]});}
+  function removed(col,old){if(old&&kinds.includes(col))capture(col,{...old,status:'已作废',voided:true,nonCash:true,amount:0,appliedOrders:[]});}
   function desired(book,s){
     if(!s.active)return [];
     const out=[],aux={...s.sourceParty,...(s.projectId?{projectId:s.projectId}:{}),...(s.wh?{warehouseId:s.wh}:{}),...(s.order?.customerId?{customerId:s.order.customerId}:{}),...(s.partyType==='customer'?{customerId:s.partyId}:s.partyType==='supplier'?{supplierId:s.partyId}:{})};
     const row=(role,debit,credit,a=aux,code)=>{if(!debit&&!credit)return;out.push({subjectCode:code||book.rules[role]||fail('未配置核算科目：'+role),debitCents:debit,creditCents:credit,aux:a,summary:s.no||s.category||s.col});};
     const bank=(id)=>book.accountMap[id]||book.rules[get('accounts',id)?.kind==='现金'?'cash':'bank'];
-    if(s.col==='stockDocs'){
+    if(s.col==='productionOrders'){
+      row('wip',s.extraCents,0);row('otherPayable',0,s.extraCents);
+    }else if(s.col==='stockLogs'){
+      const amount=m.amount(Math.abs(s.qty),s.cost);
+      row(s.qty>0?'inventory':'inventoryVariance',amount,0);row(s.qty>0?'inventoryVariance':'inventory',0,amount);
+    }else if(s.col==='stockDocs'){
       const sale=['sales','salesReturn'].includes(s.srcOrderKind),purchase=['purchase','purchaseReturn'].includes(s.srcOrderKind),reverse=s.srcOrderKind.endsWith('Return');
       for(const i of s.items){
         const cost=m.amount(i.qty,i.price),tax=i.tax;
@@ -126,8 +144,16 @@ exports.createAccounting = function(d) {
         row('receivable',gross,0);row('revenue',0,net);row('outputTax',0,gross-net);
       }
     }else if(s.col==='finance'){
-      const amount=m.cents(s.amount),incoming=s.type==='income';row('bank',incoming?amount:0,incoming?0:amount,{accountId:s.account},bank(s.account));
-      let role=s.category==='销售收款'?'receivable':s.category==='销售退款'?'receivable':s.category==='采购付款'?'payable':s.category==='采购退款'?'payable':s.partyType==='customer'?'preReceipt':s.partyType==='supplier'?'prepay':s.exp?'otherPayable':s.category==='备用金发放'?'advance':incoming?'revenue':'expense';
+      const amount=m.cents(s.amount),incoming=s.type==='income';
+      if(s.nonCash){
+        if(s.category==='固定资产折旧'){row('expense',amount,0);row('accumDep',0,amount);}
+        else if(s.exp&&s.advanceId){row('otherPayable',amount,0);row('advance',0,amount);}
+        else fail('非现金流水缺少明确的核算来源');
+        return out;
+      }
+      row('bank',incoming?amount:0,incoming?0:amount,{accountId:s.account},bank(s.account));
+      // Party-payment cash and its allocation are separate facts, even when collected against an order.
+      let role=s.partyType==='customer'?'preReceipt':s.partyType==='supplier'?'prepay':s.category==='销售收款'?'receivable':s.category==='销售退款'?'receivable':s.category==='采购付款'?'payable':s.category==='采购退款'?'payable':s.exp?'otherPayable':s.category==='备用金发放'?'advance':incoming?'revenue':'expense';
       row(role,incoming?0:amount,incoming?amount:0,aux,book.categoryMap[s.category]);
     }else if(s.col==='expenses'){
       const amount=m.cents(s.amount);row('expense',amount,0);row('otherPayable',0,amount);
@@ -162,7 +188,7 @@ exports.createAccounting = function(d) {
     const from=q.get('from')||'',to=q.get('to')||'',code=q.get('subjectCode')||'';if(from)date(from);if(to)date(to);if(from&&to&&from>to)fail('期间不正确');
     const out=new Map(),detail=[];for(const v of list('glVouchers').filter(v=>v.bookId===book.id&&v.status==='posted'&&(!to||v.date<=to)).sort((a,b)=>a.date.localeCompare(b.date)||a.no.localeCompare(b.no)))for(const l of v.lines){if(code&&l.subjectCode!==code)continue;const r=out.get(l.subjectCode)||{subjectCode:l.subjectCode,subjectName:l.subjectName,openingCents:0,debitCents:0,creditCents:0,balanceCents:0};if(from&&v.date<from)r.openingCents+=l.debitCents-l.creditCents;else{r.debitCents+=l.debitCents;r.creditCents+=l.creditCents;detail.push({...l,voucherId:v.id,voucherNo:v.no,date:v.date,sourceKey:v.sourceKey});}r.balanceCents=r.openingCents+r.debitCents-r.creditCents;out.set(l.subjectCode,r);}
     const rows=[...out.values()].sort((a,b)=>a.subjectCode.localeCompare(b.subjectCode)),pending=list('glVouchers').filter(v=>v.bookId===book.id&&['draft','approved'].includes(v.status)).length,errors=list('glMappings').filter(x=>x.bookId===book.id&&x.status==='error').length;
-    const unprocessed=list('glEvents').filter(e=>e.date>=book.startDate&&!get('glMappings',hash([book.id,e.id]))).length;
+    const unprocessed=list('glEvents').filter(e=>e.date>=book.startDate&&(!get('glMappings',hash([book.id,e.id]))||get('glMappings',hash([book.id,e.id])).status==='pending')).length;
     return {unprocessed,bookId:book.id,currency:book.currency,from,to,rows,detail,debitCents:rows.reduce((a,r)=>a+r.debitCents,0),creditCents:rows.reduce((a,r)=>a+r.creditCents,0),balanceCents:rows.reduce((a,r)=>a+r.balanceCents,0),pending,errors};
   }
   route('POST','/api/accounting/periods/:id/close',ctx=>request(ctx,'gl-close:'+ctx.params.id,()=>{
