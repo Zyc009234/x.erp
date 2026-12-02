@@ -2751,7 +2751,7 @@ function rmbUpper(v) {
   out = out.replace(/(零.)*零元/, '元').replace(/(零.)+/g, '零');
   return (v < 0 ? '负' : '') + out + s;
 }
-const PAPERS = {a4:['A4 纵向', 'A4 portrait', 12], a4l:['A4 横向', 'A4 landscape', 0], full:['一等分 241×280（可用215mm）', '215mm 280mm', 12], half:['二等分 241×140（可用215mm）', '215mm 140mm', 6], a5:['A5 横向', 'A5 landscape', 7], pos58:['58mm 热敏小票', '58mm auto', 0], pos80:['80mm 热敏小票', '80mm auto', 0]};
+const PAPERS = {a4:['A4 纵向', '210mm 297mm', 12], a4l:['A4 横向', '297mm 210mm', 0], full:['一等分 241×280（可用215mm）', '215mm 280mm', 12], half:['二等分 241×140（可用215mm）', '215mm 140mm', 6], a5:['A5 横向', '210mm 148mm', 7], pos58:['58mm 热敏小票', '58mm auto', 0], pos80:['80mm 热敏小票', '80mm auto', 0]};
 const isReceiptPaper = p => p === 'pos58' || p === 'pos80';
 const C39 = {'0':'nnnwwnwnn','1':'wnnwnnnnw','2':'nnwwnnnnw','3':'wnwwnnnnn','4':'nnnwwnnnw','5':'wnnwwnnnn','6':'nnwwwnnnn','7':'nnnwnnwnw','8':'wnnwnnwnn','9':'nnwwnnwnn','A':'wnnnnwnnw','B':'nnwnnwnnw','C':'wnwnnwnnn','D':'nnnnwwnnw','E':'wnnnwwnnn','F':'nnwnwwnnn','G':'nnnnnwwnw','H':'wnnnnwwnn','I':'nnwnnwwnn','J':'nnnnwwwnn','K':'wnnnnnnww','L':'nnwnnnnww','M':'wnwnnnnwn','N':'nnnnwnnww','O':'wnnnwnnwn','P':'nnwnwnnwn','Q':'nnnnnnwww','R':'wnnnnnwwn','S':'nnwnnnwwn','T':'nnnnwnwwn','U':'wwnnnnnnw','V':'nwwnnnnnw','W':'wwwnnnnnn','X':'nwnnwnnnw','Y':'wwnnwnnnn','Z':'nwwnwnnnn','-':'nwnnnnwnw','.':'wwnnnnwnn',' ':'nwwnnnwnn','*':'nwnnwnwnn'};
 function receiptBarcodeSvg(text) {
@@ -2768,7 +2768,7 @@ function receiptBarcodeSvg(text) {
   }
   return x ? `<div class="rc-bc"><svg viewBox="0 0 ${x} 32" preserveAspectRatio="none">${bars}</svg><div style="font-size:10px;letter-spacing:1px;margin-top:1px">${esc(text)}</div></div>` : '';
 }
-const PRINT_ONLY = {a4l:['A4 横向', 'A4 landscape', 0]};
+const PRINT_ONLY = {a4l:['A4 横向', '297mm 210mm', 0]};
 /* ---------- 单据打印：入库 / 出库 / 调拨 / 销售 / 采购 / 费用报销单共用一套排版，样式在 系统设置 → 打印模板 里调整 ---------- */
 const SLIP_COLS = {idx:'序号', sku:'商品编码', barcode:'条码', name:'商品名称', brand:'品牌', spec:'规格型号', unit:'单位', qty:'数量', price:'单价', amount:'金额', category:'类别', batch:'批次', regNo:'注册证号', regHolder:'注册人', manufacturer:'生产厂家', expiry:'失效日期', note:'备注'};
 const PRINT_FONTS = {song:"'SimSun','Songti SC','Microsoft YaHei',serif", hei:"'Microsoft YaHei','PingFang SC',sans-serif", kai:"'KaiTi','STKaiti',serif"};
@@ -3151,16 +3151,19 @@ function slipPagesHtml(kind, o, { showMoney, minRows = 0, tpl = slipTpl(kind), f
 }
 const printFoot = (kind, n, tpl = slipTpl(kind)) => tpl.printer ? `<div class="foot">打印人：${esc(ME.name)} · ${fmtTime(new Date())}${n ? ' · 第 ' + n + ' 次打印' : ''}</div>` : '';
 function printStyle(paperKey, tpl) {
-  const paper = PAPERS[paperKey] || PRINT_ONLY[paperKey] || PAPERS.a4;
+  const autoWin = !paperKey;
+  const paper = PAPERS[paperKey] || (typeof PRINT_ONLY !== 'undefined' && PRINT_ONLY[paperKey]) || PAPERS.a4;
   const isRc = isReceiptPaper(paperKey);
   const isPin = paperKey === 'half' || paperKey === 'full';
   const pw = {a4:210, a4l:297, full:215, half:215, a5:210, pos58:58, pos80:80}[paperKey] || 210;
   const pinW = isPin && tpl && +tpl.paperW >= 120 && +tpl.paperW <= 300 ? Math.round(+tpl.paperW) : 215;
-  const pageSize = isRc ? `${pw}mm auto` : paperKey === 'half' ? `${pinW}mm 140mm` : paperKey === 'full' ? `${pinW}mm 280mm` : paper[1];
+  const pageSize = autoWin ? '' : (isRc ? `${pw}mm auto` : paperKey === 'half' ? `${pinW}mm 140mm` : paperKey === 'full' ? `${pinW}mm 280mm` : paper[1]);
   const pageMargin = isRc ? (paperKey === 'pos58' ? '2mm' : '3mm') : isPin ? '6mm 4mm' : '8mm 10mm';
   const contentW = isRc ? (pw - (paperKey === 'pos58' ? 4 : 6)) : isPin ? Math.max(100, pinW - 8) : pw - 20;
-  const css = `@page{size:${pageSize};margin:${pageMargin}}*{box-sizing:border-box;margin:0;padding:0}
-  @media print{body{width:${contentW}mm!important;margin:0 auto!important}}
+  const pageRule = pageSize ? `@page{size:${pageSize};margin:${pageMargin}}` : `@page{margin:${pageMargin}}`;
+  const bodyPrintRule = autoWin ? `@media print{body{width:100%!important;margin:0 auto!important}}` : `@media print{body{width:${contentW}mm!important;margin:0 auto!important}}`;
+  const css = `${pageRule}*{box-sizing:border-box;margin:0;padding:0}
+  ${bodyPrintRule}
   body{font-family:"SimSun","Songti SC","Microsoft YaHei",serif;color:#000;font-size:12px}
   table{border-collapse:collapse;width:100%;margin-top:4px}th,td{border:1px solid #000;padding:3px 5px;font-size:1em;line-height:1.35}th{font-weight:700;text-align:center}
   thead{display:table-header-group}tr{page-break-inside:avoid}
@@ -11520,13 +11523,13 @@ function printTplPage(body) {
   $('#tpKind').onchange = e => { ui.tplKind = e.target.value; render(); };
   $('#tpSave').onclick = () => mutate('PUT', '/api/settings/print', { kind, id: activeId || undefined, name: activeName || undefined, tpl: read() }, K.name + '打印模板已保存');
   $('#tpTest').onclick = () => {
-    const paper = $('#tpPaper').value || 'a4', tpl = read();
+    const paper = $('#tpPaper').value || '', tpl = read();
     // 测试样张按真实打印的规则排版：同一套金额开关，普通打印不补行、套打保留补行
     const showMoney = showMoneyPrev;
-    const minRows = (PAPERS[paper] || PAPERS.a4)[2];
+    const minRows = (PAPERS[paper || 'a4'] || PAPERS.a4)[2];
     // 页脚必须放在 .page 里面：.page 后面带强制分页，放外面会单独打出第二张纸
     const foot = tpl.printer ? `<div class="foot">打印人：${esc(ME.name)} · ${fmtTime(new Date())}</div>` : '';
-    printFrame(K.name + ' 测试样张', slipPagesHtml(kind, buildPrevSample(), { showMoney, minRows, tpl, foot }), paper, tpl);
+    printFrame(K.name + ' 测试样张', slipPagesHtml(kind, buildPrevSample(), { showMoney, minRows, tpl, foot, paper }), paper, tpl);
   };
   $('#tpPick').onchange = async e => {
     const id = e.target.value, it = tplList.find(x => x.id === id);

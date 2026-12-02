@@ -81,12 +81,16 @@ test('普通销售单的金额、备注、签收及打印人紧随实际明细',
 test('A4 保持固定纸张，签收后不添加占位区或固定页面高度，不强制多打一页', () => {
   const c = context(), body = c.slipPagesHtml('sales', order(2), { showMoney: true, tpl, paper: 'a4' });
   c.printFrame('销售单', body, 'a4', tpl);
-  assert.match(c.printed, /@page\{size:A4 portrait;/);
+  assert.match(c.printed, /@page\{size:210mm 297mm;/);
   assert.match(c.printed, /\.page:last-child\{page-break-after:auto\}/);
   for (const match of c.printed.matchAll(/(?:^|\n)\s*(?:\.page|\.s-sign|\.foot|body)\{([^}]+)\}/g)) {
     assert.doesNotMatch(match[1], /(?:min-)?height:|position:absolute|bottom:/);
   }
   assert.equal(detailRows(c.printed).length, 2);
+  c.printFrame('销售单横版', body, 'a4l', tpl);
+  assert.match(c.printed, /@page\{size:297mm 210mm;/);
+  c.printFrame('跟随窗口', body, '', tpl);
+  assert.match(c.printed, /@page\{margin:8mm 10mm\}/);
 });
 test('打印修复保持宋体 12px、纯黑文字、原字重与实线边框', () => {
   const c = context();
