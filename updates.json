@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "latest": "2.18.3",
-  "publishedAt": "2026-12-02T03:11:02.838393Z",
+  "publishedAt": "2026-12-02T03:15:41Z",
   "notes": [
     "修复 47 项审计问题（P1 17 项、P2 23 项、P3 7 项），覆盖核算记账、库存履约、权限与数据一致性。",
     "完善采购申请、退货原因、商品自定义字段、合同、发票、维修领料、工资与备份恢复的边界校验。",
@@ -23,14 +23,18 @@
       "version": "2.18.3",
       "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.18.3/xerp-2.18.3-windows-x64-setup.exe",
       "file": "xerp-2.18.3-windows-x64-setup.exe",
-      "kind": "exe"
+      "kind": "exe",
+      "sha256": "6b7a6da83aed8626eea7a0a965cb6b8556a700518a6adb5e7258f27b703b2dbe",
+      "size": 24080572
     },
     "android": {
       "version": "2.18.3",
       "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.18.3/xerp-2.18.3-android.apk",
       "file": "xerp-2.18.3-android.apk",
       "kind": "apk",
-      "versionCode": 21803
+      "versionCode": 21803,
+      "sha256": "4c62e1033717b1dbd2a075e3e179ffdbea6212f1d9a6b3d640abf463b5f98058",
+      "size": 279329
     },
     "docker": {
       "version": "2.18.3",
