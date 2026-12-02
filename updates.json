@@ -1,48 +1,47 @@
 {
   "schema": 1,
-  "latest": "2.18.3",
-  "publishedAt": "2026-12-02T03:15:41Z",
+  "latest": "2.18.4",
+  "publishedAt": "2026-12-02T13:13:02+08:00",
   "notes": [
-    "修复 47 项审计问题（P1 17 项、P2 23 项、P3 7 项），覆盖核算记账、库存履约、权限与数据一致性。",
-    "完善采购申请、退货原因、商品自定义字段、合同、发票、维修领料、工资与备份恢复的边界校验。",
-    "优化凭证编辑及批量审核记账、审批流程、历史单据搜索、表单未保存提醒和普通打印列设置。",
-    "支持原始电商文件在应用内确认列映射并保存复用，远程大文件改为流式传输。",
-    "新增 59 项回归测试；全仓 448 项，445 通过、3 项已确认的基线日期夹具失败、0 跳过。",
-    "ERP、Android、扫码端升级至 2.18.3/21803；payrelay 保持 1.0.4，短信通知不在本次范围。"
+    "多公司与设置：打通公司「成员管理/批量分配」与单公司内「用户管理/角色管理」同步；普通账号登录仅可见自己有权限的账套；支持关闭工程结算/维修工单模块；新增允许负库存出库设置。",
+    "农业（田间与粮食）：修复 KML 导入直角锯齿（坐标精度升级至 6 位小数）；粮食过磅采用 kg 单位并支持 元/kg ↔ 元/吨 换算；地块表格新增搜索、勾选框与批量记农事。",
+    "工程结算与维修工单：工程材料支持关键词/编码搜索、收款支持应收/实收/优惠核算；维修工单新增常用故障话术、明细化收费项、技术员提成比例、工单打印与客户进度分享链接。",
+    "库存、销售与物流：库存管理新增自由组装/拆卸（A+B→C 自动核算单价）；销售单新增导出商品明细(含物流)、表格批量导入、凭证上传、手机/电脑手写签字与打印输出、快捷对账与开票入口；物流支持批量导入打单信息。",
+    "合同、人事与发票：合同支持自定义分类与图片/PDF 附件；员工新增开户行/银行卡号、工资表备注/签字表打印与导出；报销/人事/固定资产支持关联项目；发票自动汇总待开票订单并支持上传图片/PDF 附件。"
   ],
   "packages": {
     "fnos": {
-      "version": "2.18.3",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.3.fpk",
-      "file": "xerp-2.18.3.fpk",
+      "version": "2.18.4",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.4.fpk",
+      "file": "xerp-2.18.4.fpk",
       "kind": "fpk",
-      "sha256": "7ee8e2bb4259934db82261c69145e1f759115f37ae6bbcdd690541cdc2ea5c0e",
-      "size": 1073501
+      "sha256": "546f9163f6731a3eb0ac6ecf88be27ca6c163312e6c12d82e286772921dc4f9b",
+      "size": 1089460
     },
     "windows": {
-      "version": "2.18.3",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.3-windows-x64-setup.exe",
-      "file": "xerp-2.18.3-windows-x64-setup.exe",
+      "version": "2.18.4",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.4-windows-x64-setup.exe",
+      "file": "xerp-2.18.4-windows-x64-setup.exe",
       "kind": "exe",
-      "sha256": "6b7a6da83aed8626eea7a0a965cb6b8556a700518a6adb5e7258f27b703b2dbe",
-      "size": 24080572
+      "sha256": "708b4802f486c824d0e007b3a81032141f5295e9d9fc2c6eb6141a439766e728",
+      "size": 24092443
     },
     "android": {
-      "version": "2.18.3",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.3-android.apk",
-      "file": "xerp-2.18.3-android.apk",
+      "version": "2.18.4",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.4-android.apk",
+      "file": "xerp-2.18.4-android.apk",
       "kind": "apk",
-      "versionCode": 21803,
-      "sha256": "4c62e1033717b1dbd2a075e3e179ffdbea6212f1d9a6b3d640abf463b5f98058",
+      "versionCode": 21804,
+      "sha256": "fc3aa6a36f9b3c9b14db15ad1d11632857fdd062736d00317367967cc7af14d2",
       "size": 279329
     },
     "docker": {
-      "version": "2.18.3",
+      "version": "2.18.4",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:2.18.3",
+      "image": "ghcr.io/zyc009234/xerp:2.18.4",
       "offline": [
-        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.3-docker-amd64.tar.gz",
-        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.3-docker-arm64.tar.gz"
+        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.4-docker-amd64.tar.gz",
+        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.4-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }
