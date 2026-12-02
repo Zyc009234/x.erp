@@ -664,10 +664,10 @@ public class StockMoveTab implements TabPage {
             freezeControls(root);
             new Thread(() -> {
                 try {
-                    JSONObject res = ApiClient.request("POST", ticket.url, ticket.token, new JSONObject(ticket.payload));
+                    JSONObject res = ApiClient.request("POST", ticket.url, ticket.token, new JSONObject(ticket.payload).put("idempotencyKey", ticket.idempotencyKey));
                     String no = res.optString("no", "");
                     act.runOnUiThread(() -> {
-                        if (!submission.finish(ticket)) return;
+                        if (!submission.succeeded(ticket)) return;
                         restoreControls();
                         cart.clear();
                         activeIdx = -1;

@@ -8,7 +8,7 @@ const extract = (start, end) => html.slice(html.indexOf(start), html.indexOf(end
 const papers = ['a4', 'a4l', 'full', 'half', 'a5', 'pos58', 'pos80'];
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const tpl = { font: 'song', fontSize: 12, meta: { no: true, party: true }, signs: '签收', upper: true,
-  cols: ['idx', 'name', 'qty', 'price', 'amount'].map(k => ({ k, on: true })) };
+  cols: ['idx', 'name', 'spec', 'sku', 'barcode', 'qty', 'unit', 'price', 'amount', 'note'].map(k => ({ k, on: true })) };
 const order = count => ({ no: 'XSD202612010001', items: Array.from({ length: count }, (_, n) => ({
   p: { name: `商品${n + 1}`, sku: `P${n + 1}` }, qty: n + 1, price: 10, amount: (n + 1) * 10,
 })), discount: 1, shippingFee: 0 });
@@ -29,6 +29,14 @@ function context() {
   return ctx;
 }
 const detailRows = markup => [...markup.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].filter(m => m[1].includes('data-col=')).map(m => m[0]);
+
+test('P2-34 普通销售单遵守列显隐、顺序、名称、毫米列宽和对齐，动态小计不补空行',()=>{
+ const c=context(),custom={...tpl,cols:[{k:'amount',label:'实付金额',on:true,w:30,al:'left'},{k:'name',label:'品名',on:true,w:40,al:'right'},{k:'qty',on:true},{k:'barcode',on:false}]};
+ const markup=c.slipPagesHtml('sales',order(2),{showMoney:true,tpl:custom,paper:'half'});
+ assert.deepEqual([...markup.matchAll(/<th(?: [^>]*)?>(.*?)<\/th>/g)].map(m=>m[1]),['实付金额','品名','数量']);
+ assert.match(markup,/width:30mm/);assert.match(markup,/width:40mm/);assert.match(markup,/data-col="amount" style="text-align:left"/);assert.match(markup,/data-col="name" style="text-align:right"/);
+ assert.doesNotMatch(markup,/data-col="barcode"/);assert.equal(detailRows(markup).length,2);assert.match(markup,/colspan="3"/);assert.doesNotMatch(markup,/colspan="5"/);
+});
 
 test('销售单：所有纸张的 2/3 行商品只生成实际行，旧 minRows 参数也不能补空行', () => {
   const c = context();
