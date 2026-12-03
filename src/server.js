@@ -208,7 +208,7 @@ const ENTITY = {
     fields: { name: ['s'], contact: ['s'], phone: ['s'], email: ['s'], category: ['s'], address: ['s'], remark: ['s'],
       openingBalance: ['n', '期初应付'], bizLicense: ['s', '营业执照号'], licenseNo: ['s', '经营 / 生产许可证号'], licenseExp: ['s', '许可证有效期'], firstStatus: ['s', '首营状态'] } },
   employees: { name: '员工', required: { name: '姓名' },
-    fields: { no: ['s'], name: ['s'], userId: ['s'], gender: ['s'], dept: ['s'], position: ['s'], phone: ['s'], idCard: ['s'], bankName: ['s', '开户行'], bankAccount: ['s', '银行卡号'], project: ['s', '关联项目'], salary: ['n', '月薪'], dailyWage: ['n', '日薪'], tempRep: ['s', '临工代表'], joinDate: ['s'], status: ['s'] } },
+    fields: { no: ['s'], name: ['s'], userId: ['s'], gender: ['s'], dept: ['s'], position: ['s'], phone: ['s'], idCard: ['s'], bankName: ['s', '开户行'], bankAccount: ['s', '银行卡号'], project: ['s', '关联项目'], salary: ['n', '月薪'], dailyWage: ['n', '日薪'], commissionPct: ['n', '维修提成比例(%)'], tempRep: ['s', '临工代表'], joinDate: ['s'], status: ['s'] } },
   deliveries: { name: '门店配送 / 临时送货', required: { driver: '司机 / 送货人' },
     fields: { date: ['d', '日期'], mode: ['s'], status: ['s'], driver: ['s'], empId: ['s'], phone: ['s'], party: ['s'], customerId: ['s'], address: ['s'], srcType: ['s'], srcId: ['s'], srcNo: ['s'], amount: ['n', '运费'], paid: ['b'], note: ['s'] } }
 };
@@ -957,12 +957,12 @@ function rebuildAllCostLayers() { list('products').forEach(rebuildCostLayers); }
  * 启用批次的商品：入库按 batch（{ no, prodDate, expDate }）或 alloc（批次列表，冲回 / 调拨用）入批次；出库按 alloc 冲回指定批次，否则先到期先出
  * 返回 { unit: 计价单价, alloc: 本次涉及的批次 }
  */
-function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice, date, wh = DEFAULT_WH, batch, alloc, serials, undo, preferBatch, voided, centCost = false } = {}) {
+function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice, date, wh = DEFAULT_WH, batch, alloc, serials, undo, preferBatch, voided, centCost = false, allowNeg = false } = {}) {
   qty = round4(qty);
   if (qty < 0) openApi?.guardStock(ctx, p, wh, -qty);
   const before = round4(p.stock || 0), cost0 = p.cost || 0, after = round4(before + qty);
   if (!p.wh) p.wh = { [DEFAULT_WH]: before };
-  if (qty < 0 && !canNegStock() && round4(whQty(p, wh) + qty) < 0) fail(`「${p.name}」在${whName(wh)}库存不足（需 ${-qty}，现有 ${whQty(p, wh)}）`);
+  if (qty < 0 && !allowNeg && !canNegStock() && round4(whQty(p, wh) + qty) < 0) fail(`「${p.name}」在${whName(wh)}库存不足（需 ${-qty}，现有 ${whQty(p, wh)}）`);
   if (p.serial && qty) moveSerials(p, qty, wh, { serials, undo, ref, kind, date, party: note });
   const fifo = fifoOn();
   let unit = cost0, costCents;
@@ -1909,9 +1909,19 @@ function orderAction(ctx, kind, id, action, noTx = false) {
       if (payKey && ((Array.isArray(o.paidKeys) && o.paidKeys.includes(payKey)) || list('finance').some(f => f.ref === o.no && f.payKey === payKey))) {
         return maskOrder(ctx, kind, o);
       }
-      const unpaid = round2(orderTotal(o) - (o[C.paidKey] || 0)), amount = round2(Number(b.amount));
-      if (!(amount > 0) || amount > unpaid + 0.001) fail(`${C.payWord}金额需在 0 ~ ${unpaid} 之间`);
-      o[C.paidKey] = round2((o[C.paidKey] || 0) + amount);
+      const unpaid = round2(orderTotal(o) - (o[C.paidKey] || 0));
+      const amount = round2(Number(b.amount) || 0);
+      const discount = !C.src ? round2(Number(b.discount) || 0) : 0;
+      if (amount < 0 || discount < 0) fail(`${C.payWord}金额和优惠不能为负`);
+      if (!(amount + discount > 0) || round2(amount + discount) > unpaid + 0.001) fail(`${C.payWord}金额与优惠合计需在 0 ~ ${unpaid} 之间`);
+      if (discount > 0) {
+        o.discount = round2((o.discount || 0) + discount);
+        if (o.taxSummary) {
+          const dc = Math.round(discount * 100);
+          o.taxSummary = { ...o.taxSummary, grossCents: Math.max(0, o.taxSummary.grossCents - dc), discountCents: (o.taxSummary.discountCents || 0) + dc };
+        }
+      }
+      if (amount > 0) o[C.paidKey] = round2((o[C.paidKey] || 0) + amount);
       if (payKey) o.paidKeys = [...new Set([...(o.paidKeys || []), payKey])];
       const pMeta = cleanPaymentMeta(b.paymentMeta);
       if (pMeta) {
@@ -1920,12 +1930,15 @@ function orderAction(ctx, kind, id, action, noTx = false) {
         if (!dup) links.push({ ...pMeta, amount: pMeta.amount != null ? pMeta.amount : amount });
         o.paymentLinks = links;
       }
-      const acct = pickAccount(b);
-      const finId = uid();
-      put('finance', { id: finId, date: isDate(b.date) ? b.date : today(), type: C.fin[0], category: C.fin[1],
-        amount, account: acct.id, method: acct.kind, ref: o.no, note: str(b.note), operator: ctx.user.name,
-        ...(payKey ? { payKey } : {}), ...(pMeta ? { paymentMeta: pMeta } : {}) });
-      o._lastFinanceId = finId;
+      if (amount > 0) {
+        const acct = pickAccount(b);
+        const finId = uid();
+        const noteText = [str(b.note), discount > 0 ? `优惠/抹零 ¥${discount.toFixed(2)}` : ''].filter(Boolean).join(' · ');
+        put('finance', { id: finId, date: isDate(b.date) ? b.date : today(), type: C.fin[0], category: C.fin[1],
+          amount, account: acct.id, method: acct.kind, ref: o.no, note: noteText, operator: ctx.user.name,
+          ...(payKey ? { payKey } : {}), ...(pMeta ? { paymentMeta: pMeta } : {}) });
+        o._lastFinanceId = finId;
+      }
     } else fail('不支持的操作', 404);
     const lastFinanceId = o._lastFinanceId;
     delete o._lastFinanceId;
@@ -4133,6 +4146,7 @@ function visibleData(ctx) {
     contracts: any('sales', 'purchase', 'agri', 'finance'),
     contractTpls: any('sales', 'purchase', 'agri', 'finance'),
     attendance: any('hr', 'finance'),
+    leaves: true,
     payrolls: any('hr', 'finance'),
     fixedAssets: P.has('finance'),
     engJobs: any('sales', 'inv.out', 'finance'),
@@ -4382,6 +4396,7 @@ function createGrainDoc(ctx) {
     const moisturePricePerPt = round4(Math.max(0, Number(b.moisturePricePerPt || 0)));
     const impurityPricePerPt = round4(Math.max(0, Number(b.impurityPricePerPt || 0)));
     const moistureDiff = Math.max(0, round2(moisture - stdMoisture));
+    const estDryWeight = round3(rawNet * (1 - moisture / 100) / (1 - stdMoisture / 100));
     let deductWeight = 0, netWeight = 0;
     if (calcMode === 'dry') {
       // #155 干粮折算公式：干粮重 = 潮粮重 × (1 - 实际水分) ÷ (1 - 标准水分)
@@ -4410,12 +4425,14 @@ function createGrainDoc(ctx) {
     const grossAmount = round2(netWeight * unitPrice);
     const totalAmount = freightPayer === 'self' && freightFee > 0 ? round2(Math.max(0, grossAmount - freightFee)) : grossAmount;
 
-    // #147 出库混合销售按自称过磅比例分摊粮站结算重量/金额
+    // #147/#196 混售/储备粮按自称过磅比例分摊结算重量/金额（支持关联入库单或出库单）
     let splits = [];
-    if (dir === 'out' && Array.isArray(b.splits) && b.splits.length) {
+    if (Array.isArray(b.splits) && b.splits.length) {
       const rawSplits = b.splits.map(x => ({
         customerId: str(x.customerId, 64),
-        customerName: str(x.customerName, 60) || ((x.customerId && get('customers', str(x.customerId, 64)) || {}).name || ''),
+        customerName: str(x.customerName, 60) || ((x.customerId && (get('customers', str(x.customerId, 64)) || get('suppliers', str(x.customerId, 64))) || {}).name || ''),
+        refDocId: str(x.refDocId, 64),
+        refDocNo: str(x.refDocNo, 40),
         selfWeight: round3(Number(x.selfWeight || 0)),
         freightFee: round2(Math.max(0, Number(x.freightFee || 0))),
         freightPayer: ['self', 'customer'].includes(x.freightPayer) ? x.freightPayer : ''
@@ -4483,7 +4500,7 @@ function createGrainDoc(ctx) {
       farmerName, farmerPhone, farmerIdCard, plateNo, driverName, driverPhone,
       productId: p.id, productName: p.name, unit: weightUnit, weightUnit, priceUnit, wh,
       grossWeight, tareWeight, rawNet, calcMode, deviation,
-      moisture, stdMoisture, impurity, extraDeduct, deductWeight, netWeight,
+      moisture, stdMoisture, impurity, extraDeduct, deductWeight, netWeight, estDryWeight,
       baseUnitPrice, moisturePricePerPt, impurityPricePerPt, unitPrice, unitCost,
       grossAmount, freightFee, freightPayer, totalAmount, paid,
       ...(splits.length ? { splits } : {}),
@@ -7729,6 +7746,7 @@ function pmDocuments(ctx) {
   const p = pmProject(ctx, ctx.params.id),
     docs = pmRows('documents', p.id).filter((d) => !d.confidential || ctx.perms.has('project.download'));
   return {
+    hasCadConverter: Boolean(process.env.XERP_CAD_CONVERTER),
     documents: docs,
     versions: pmRows('document_versions', p.id).filter((v) => docs.some((d) => d.id === v.documentId)),
     files: pmRows('file_objects', p.id).filter((f) =>
@@ -9220,6 +9238,54 @@ route('GET', '/api/invoices/:id/files/:k', ctx => {
   return { [RAW]: { type: row.mime, body: Buffer.from(row.data) } };
 }, { perm: 'finance' });
 route('POST', '/api/graindocs', ctx => createGrainDoc(ctx), { perm: 'agri' });
+route('PUT', '/api/graindocs/:id', ctx => tx(() => {
+  const o = get('grainDocs', ctx.params.id) || fail('粮食过磅单不存在', 404), b = ctx.body || {};
+  if (o.status === '已作废') fail('已作废单据不能修改');
+  if ((o.paid || 0) > 0.001) fail('已发生结算收付款，不能直接修改过磅单');
+  if (b.date && isDate(b.date)) o.date = b.date;
+  if ('farmerName' in b && str(b.farmerName, 60)) o.farmerName = str(b.farmerName, 60);
+  if ('farmerPhone' in b) o.farmerPhone = str(b.farmerPhone, 30);
+  if ('plateNo' in b) o.plateNo = str(b.plateNo, 20);
+  if ('driverName' in b) o.driverName = str(b.driverName, 40);
+  if ('driverPhone' in b) o.driverPhone = str(b.driverPhone, 30);
+  if ('category' in b && ['自产', '外购', '烘干', '代售', ''].includes(b.category)) o.category = b.category;
+  if ('note' in b) o.note = str(b.note, 400);
+  const grossWeight = 'grossWeight' in b ? round3(Math.max(0, Number(b.grossWeight || 0))) : o.grossWeight;
+  const tareWeight = 'tareWeight' in b ? round3(Math.max(0, Number(b.tareWeight || 0))) : o.tareWeight;
+  const rawNet = grossWeight > 0 ? round3(grossWeight - tareWeight) : o.rawNet;
+  if (!(rawNet > 0)) fail('毛重必须大于皮重');
+  const moisture = 'moisture' in b ? round2(Math.max(0, Math.min(99.99, Number(b.moisture || 0)))) : o.moisture;
+  const stdMoisture = 'stdMoisture' in b ? round2(Math.max(0, Math.min(99.99, Number(b.stdMoisture ?? 14)))) : (o.stdMoisture ?? 14);
+  const impurity = 'impurity' in b ? round2(Math.max(0, Math.min(99.99, Number(b.impurity || 0)))) : o.impurity;
+  const extraDeduct = 'extraDeduct' in b ? round3(Math.max(0, Number(b.extraDeduct || 0))) : (o.extraDeduct || 0);
+  const unitPrice = 'unitPrice' in b ? round4(Math.max(0, Number(b.unitPrice || 0))) : o.unitPrice;
+  const freightFee = 'freightFee' in b ? round2(Math.max(0, Number(b.freightFee || 0))) : (o.freightFee || 0);
+  const freightPayer = 'freightPayer' in b && ['self', 'customer', ''].includes(b.freightPayer) ? b.freightPayer : (o.freightPayer || '');
+  const estDryWeight = round3(rawNet * (1 - moisture / 100) / (1 - stdMoisture / 100));
+  const moistureDiff = Math.max(0, round2(moisture - stdMoisture));
+  let deductWeight = 0, netWeight = 0;
+  if (o.calcMode === 'dry') {
+    const impW = round3(estDryWeight * impurity / 100);
+    netWeight = round3(estDryWeight - impW - extraDeduct + (o.deviation || 0));
+    deductWeight = round3(Math.max(0, rawNet - netWeight));
+  } else if (o.calcMode === 'price') {
+    deductWeight = extraDeduct;
+    netWeight = round3(rawNet - deductWeight + (o.deviation || 0));
+  } else {
+    deductWeight = round3(rawNet * (moistureDiff + impurity) / 100 + extraDeduct);
+    netWeight = round3(rawNet - deductWeight + (o.deviation || 0));
+  }
+  if (!(netWeight > 0)) fail('结算净重必须大于 0');
+  const delta = round3(netWeight - (o.netWeight || 0));
+  if (Math.abs(delta) > 0.0005 && o.productId) {
+    const p = get('products', o.productId);
+    if (p) moveStock(ctx, p, o.dir === 'out' ? -delta : delta, '粮食改单调整', o.no, o.farmerName, { price: unitPrice, wh: o.wh || DEFAULT_WH, date: o.date });
+  }
+  const grossAmount = round2(netWeight * unitPrice);
+  const totalAmount = freightPayer === 'self' && freightFee > 0 ? round2(Math.max(0, grossAmount - freightFee)) : grossAmount;
+  Object.assign(o, { grossWeight, tareWeight, rawNet, moisture, stdMoisture, impurity, extraDeduct, deductWeight, netWeight, estDryWeight, unitPrice, freightFee, freightPayer, grossAmount, totalAmount });
+  put('grainDocs', o); audit(ctx, '修改粮食过磅单', `${o.no} 净重 ${netWeight} ¥${totalAmount}`); return o;
+}), { perm: 'agri' });
 route('PUT', '/api/graindocs/:id/signature', ctx => tx(() => {
   const o = get('grainDocs', ctx.params.id) || fail('粮食单据不存在', 404);
   if (o.status === '已作废') fail('已作废单据不能签字');
@@ -9367,6 +9433,43 @@ route('DELETE', '/api/attendance/:id', ctx => tx(() => {
   const o = get('attendance', ctx.params.id) || fail('考勤记录不存在', 404);
   del('attendance', o.id); audit(ctx, '删除考勤', `${o.empName} ${o.date}`); return { ok: true };
 }), { perm: 'hr' });
+/* ---------- #196 请假申请与审批 ---------- */
+const LEAVE_TYPES = ['事假', '病假', '年假', '调休', '婚产假', '其他'];
+route('POST', '/api/leaves', ctx => tx(() => {
+  const b = ctx.body || {};
+  const emp = b.empId ? get('employees', str(b.empId, 64)) : list('employees').find(e => e.userId === ctx.user.id || e.name === ctx.user.name);
+  const empId = emp ? emp.id : '';
+  const empName = emp ? emp.name : (str(b.empName, 40) || ctx.user.name);
+  const type = LEAVE_TYPES.includes(b.type) ? b.type : '事假';
+  const startDate = isDate(b.startDate) ? b.startDate : today();
+  const endDate = isDate(b.endDate) ? b.endDate : startDate;
+  if (endDate < startDate) fail('结束日期不能早于开始日期');
+  const days = round2(Math.max(0.5, Number(b.days) || (Math.round((Date.parse(endDate) - Date.parse(startDate)) / 86400000) + 1)));
+  const rec = {
+    id: uid(), no: 'QJ' + today().replace(/-/g, '').slice(2) + '-' + String(list('leaves').length + 1).padStart(3, '0'),
+    empId, empName, dept: emp ? (emp.dept || '') : '', type, startDate, endDate, days,
+    reason: str(b.reason, 300) || fail('请填写请假事由'),
+    status: '待审批', creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
+  };
+  put('leaves', rec); audit(ctx, '提交请假申请', `${empName} ${type} ${days}天`); return rec;
+}));
+route('POST', '/api/leaves/:id/approve', ctx => tx(() => {
+  const o = get('leaves', ctx.params.id) || fail('请假单不存在', 404);
+  if (o.status !== '待审批') fail('该请假单已处理');
+  o.status = '已批准'; o.approver = ctx.user.name; o.approvedAt = new Date().toISOString(); o.approveNote = str((ctx.body || {}).note, 200);
+  put('leaves', o); audit(ctx, '批准请假', `${o.empName} ${o.type} ${o.days}天`); return o;
+}), { perm: 'hr' });
+route('POST', '/api/leaves/:id/reject', ctx => tx(() => {
+  const o = get('leaves', ctx.params.id) || fail('请假单不存在', 404);
+  if (o.status !== '待审批') fail('该请假单已处理');
+  o.status = '已驳回'; o.approver = ctx.user.name; o.approvedAt = new Date().toISOString(); o.approveNote = str((ctx.body || {}).note, 200);
+  put('leaves', o); audit(ctx, '驳回请假', `${o.empName} ${o.type} ${o.days}天`); return o;
+}), { perm: 'hr' });
+route('DELETE', '/api/leaves/:id', ctx => tx(() => {
+  const o = get('leaves', ctx.params.id) || fail('请假单不存在', 404);
+  if (!ctx.perms.has('hr') && !(o.creatorId === ctx.user.id && o.status === '待审批')) fail('无权删除该请假单', 403);
+  del('leaves', o.id); audit(ctx, '删除请假单', `${o.empName} ${o.startDate}`); return { ok: true };
+}));
 route('POST', '/api/payrolls/generate', ctx => tx(() => {
   const month = str((ctx.body || {}).month, 7);
   if (!isDate(month + '-01')) fail('月份格式应为有效的 YYYY-MM');
@@ -9374,6 +9477,7 @@ route('POST', '/api/payrolls/generate', ctx => tx(() => {
   if (existing && existing.paid) fail(`${month} 工资表已发放，不能重新生成`);
   const atts = list('attendance').filter(a => String(a.date || '').startsWith(month));
   const attEmpIds = new Set(atts.map(a => a.empId));
+  const monthRepairs = list('repairOrders').filter(r => ['已完工', '已交付'].includes(r.status) && String(r.completedAt || r.date || '').startsWith(month));
   // 在职/临工全员参与；本月已有考勤/奖罚记录的离职员工/临工也必须纳入结算，避免漏发已发生工资
   const emps = list('employees').filter(e => (e.status !== '离职' || attEmpIds.has(e.id)) && (!isDate(e.joinDate) || e.joinDate.slice(0, 7) <= month));
   if (!emps.length) fail('没有在职、临工或本月有考勤记录的员工可生成工资表');
@@ -9383,12 +9487,18 @@ route('POST', '/api/payrolls/generate', ctx => tx(() => {
     const overtime = round2(mine.reduce((n, a) => n + (+a.overtime || 0), 0));
     const bonus = round2(mine.reduce((n, a) => n + (+a.bonus || 0), 0));
     const fine = round2(mine.reduce((n, a) => n + (+a.fine || 0), 0));
+    const empPct = Math.min(100, Math.max(0, Number(e.commissionPct || 0)));
+    const myRepairs = monthRepairs.filter(r => r.technician && r.technician === e.name);
+    const commission = round2(myRepairs.reduce((n, r) => {
+      const pct = empPct > 0 ? empPct : Math.min(100, Math.max(0, Number(r.commissionPct || 0)));
+      return n + (r.totalAmount || 0) * pct / 100;
+    }, 0));
     const isTemp = e.status === '临工' || (e.status === '离职' && (+e.dailyWage > 0 || !!e.tempRep));
     const basePay = isTemp
       ? round2((+e.dailyWage > 0 ? +e.dailyWage : (+e.salary || 0) / 26) * days)
       : (e.status === '离职' ? round2((+e.salary || 0) / 26 * days) : round2(+e.salary || 0));
-    const netPay = round2(Math.max(0, basePay + overtime + bonus - fine));
-    return { empId: e.id, empName: e.name, dept: e.dept || '', project: e.project || '', bankName: e.bankName || '', bankAccount: e.bankAccount || '', status: e.status || '在职', tempRep: isTemp ? (e.tempRep || '') : '', days, basePay, overtime, bonus, fine, netPay, note: (existing && existing.items && (existing.items.find(x => x.empId === e.id) || {}).note) || '' };
+    const netPay = round2(Math.max(0, basePay + overtime + bonus + commission - fine));
+    return { empId: e.id, empName: e.name, dept: e.dept || '', project: e.project || '', bankName: e.bankName || '', bankAccount: e.bankAccount || '', status: e.status || '在职', tempRep: isTemp ? (e.tempRep || '') : '', days, basePay, overtime, bonus, commission, fine, netPay, note: (existing && existing.items && (existing.items.find(x => x.empId === e.id) || {}).note) || '' };
   });
   const totalPay = round2(items.reduce((n, i) => n + i.netPay, 0));
   const rec = {
@@ -9629,6 +9739,7 @@ function saveFieldPlot(ctx, id) {
     const rec = {
       ...(old || { id: uid(), createdAt: new Date().toISOString() }),
       name, areaMu: round2(Math.max(0, Number(b.areaMu || 0))), crop: str(b.crop, 60),
+      project: str(b.project, 80), color: str(b.color, 20),
       plantDate: isDate(b.plantDate) ? b.plantDate : '', owner: str(b.owner, 40),
       coords, center, note: str(b.note, 300)
     };
@@ -9687,6 +9798,23 @@ route('GET', '/api/field/tile/:z/:y/:x', async ctx => {
   return { [RAW]: { type: res.ct, body: res.buf } };
 }, { perm: 'agri' });
 route('POST', '/api/field-plots', ctx => saveFieldPlot(ctx, null), { perm: 'agri' });
+route('POST', '/api/field-plots/batch', ctx => tx(() => {
+  const b = ctx.body || {};
+  const ids = Array.isArray(b.ids) ? [...new Set(b.ids.map(x => str(x, 64)).filter(Boolean))] : [];
+  if (!ids.length) fail('请选择至少一块地块');
+  const updated = [];
+  for (const id of ids) {
+    const p = get('fieldPlots', id);
+    if (!p) continue;
+    if ('color' in b) p.color = str(b.color, 20);
+    if ('project' in b) p.project = str(b.project, 80);
+    if ('crop' in b && b.crop !== '') p.crop = str(b.crop, 60);
+    put('fieldPlots', p);
+    updated.push(p);
+  }
+  audit(ctx, '批量更新地块', `共 ${updated.length} 块`);
+  return { count: updated.length, items: updated };
+}), { perm: 'agri' });
 route('PUT', '/api/field-plots/:id', ctx => saveFieldPlot(ctx, ctx.params.id), { perm: 'agri' });
 route('DELETE', '/api/field-plots/:id', ctx => tx(() => {
   const o = get('fieldPlots', ctx.params.id) || fail('地块不存在', 404);
@@ -9705,16 +9833,36 @@ route('POST', '/api/farm-logs', ctx => tx(() => {
   const materials = Array.isArray(b.materials)
     ? b.materials.filter(m => m && str(m.name, 80)).slice(0, 30).map(m => ({ productId: str(m.productId, 64), name: str(m.name, 80), qty: round2(Math.max(0, Number(m.qty || 0))), unit: str(m.unit, 20) }))
     : (sd ? (sd.items || []).map(i => { const p = get('products', i.productId) || {}; return { productId: i.productId, name: p.name || '', qty: i.qty, unit: i.unit || p.unit || '' }; }) : []);
+  const areaMu = round2(matchedPlots.reduce((s, p) => s + (+p.areaMu || 0), 0)) || round2(Math.max(0, Number(b.areaMu || 0)));
+  const project = str(b.project, 80) || (firstPlot ? firstPlot.project || '' : '') || (sd ? sd.project || '' : '');
+  const laborCount = Math.max(0, Math.round(Number(b.laborCount || 0)));
+  const laborHours = round2(Math.max(0, Number(b.laborHours || 0)));
+  const laborRate = round2(Math.max(0, Number(b.laborRate || 0)));
+  const laborCost = round2(laborCount * laborHours * laborRate);
+  const laborEmp = b.laborEmpId ? get('employees', str(b.laborEmpId, 64)) : null;
+  let attendanceId = '';
+  if (b.syncPayroll && laborEmp && laborCost > 0) {
+    const att = {
+      id: uid(), empId: laborEmp.id, empName: laborEmp.name, dept: laborEmp.dept || '',
+      project, date, days: round2(laborCount * laborHours) || 1, overtime: 0, bonus: laborCost, fine: 0,
+      note: `农事用工：${task}${project ? ' [' + project + ']' : ''}（${laborCount}人×${laborHours}工时×¥${laborRate}）`,
+      creator: ctx.user.name, createdAt: new Date().toISOString()
+    };
+    put('attendance', att);
+    attendanceId = att.id;
+  }
   const rec = {
     id: uid(),
     plotId: firstPlot ? firstPlot.id : '',
     plotIds: matchedPlots.map(p => p.id),
     plotName: matchedPlots.length ? matchedPlots.map(p => p.name).join('、') : str(b.plotName, 160),
+    areaMu,
     date, crop: str(b.crop, 60) || (firstPlot ? firstPlot.crop || '' : ''), task, owner: str(b.owner, 40) || ctx.user.name,
-    project: str(b.project, 60) || (sd ? sd.project || '' : ''),
+    project,
     stockDocId: sd ? sd.id : '',
     stockDocNo: sd ? sd.no : '',
     ...(materials.length ? { materials } : {}),
+    ...(laborCount > 0 ? { laborCount, laborHours, laborRate, laborCost, laborEmpId: laborEmp ? laborEmp.id : '', laborEmpName: laborEmp ? laborEmp.name : '', ...(attendanceId ? { attendanceId } : {}) } : {}),
     note: str(b.note, 400), ...(photos.length ? { photos } : {}), createdAt: new Date().toISOString()
   };
   put('farmLogs', rec); audit(ctx, '农事记录', `${rec.plotName || ''} ${rec.task}`); return rec;
@@ -9818,6 +9966,25 @@ function cleanRepairParts(ctx, rawParts) {
     return { productId: p.id, name: p.name, unit: u, rate, uqty: q, qty, price, amount: round2(q * price) };
   });
 }
+function createRepairAutoPurchase(ctx, lack, no, deviceName, date) {
+  if (!lack.length) return null;
+  const sup = list('suppliers')[0] || null;
+  const items = lack.map(l => {
+    const p = get('products', l.productId);
+    const qty = round4(Math.max(0.01, l.need - Math.max(0, l.have)));
+    return { productId: l.productId, qty, price: round4(p ? (p.cost || 0) : 0), unit: p ? (p.unit || '个') : '个', lineDiscount: 0 };
+  });
+  const po = {
+    id: uid(), no: nextNo(ORD.purchase), supplierId: sup ? sup.id : '', date: date || today(),
+    items, discount: 0, paid: 0, status: '待审核',
+    remark: `维修工单 ${no}（${deviceName}）领料缺口自动补货`,
+    handler: ctx.user.name, creator: ctx.user.name, creatorId: ctx.user.id,
+    createdAt: new Date().toISOString()
+  };
+  put('purchaseOrders', po);
+  audit(ctx, '维修缺料自动生成采购单', `${po.no} ← ${no}`);
+  return po;
+}
 route('POST', '/api/repairs', ctx => tx(() => {
   const b = ctx.body || {};
   const deviceName = str(b.deviceName, 100) || fail('请填写维修设备 / 商品名称');
@@ -9830,13 +9997,14 @@ route('POST', '/api/repairs', ctx => tx(() => {
   if (parts.length && !ctx.perms.has('inv.out')) fail('领用维修配件需要「开出库单」权限', 403);
   if (parts.length && needApprove('out') && !ctx.perms.has('inv.approve')) fail('已开启出库审核，维修领料还需要审核权限', 403);
   const id = uid(), no = nextNo(REPAIR);
-  let stockDocId = '', stockDocNo = '';
+  let stockDocId = '', stockDocNo = '', autoPo = null;
   if (parts.length) {
     const lack = lackOf(parts, wh);
-    if (lack.length) fail(lackText(lack, wh));
+    if (lack.length && !b.autoPurchaseOnLack) fail(lackText(lack, wh));
+    if (lack.length && b.autoPurchaseOnLack) autoPo = createRepairAutoPurchase(ctx, lack, no, deviceName, date);
     parts.forEach(i => {
       const p = get('products', i.productId);
-      const m = moveStock(ctx, p, -i.qty, '领料出库', no, deviceName, { wh, date });
+      const m = moveStock(ctx, p, -i.qty, '领料出库', no, deviceName, { wh, date, allowNeg: !!b.autoPurchaseOnLack });
       i.cost = m.unit;
       if (m.alloc) i.batches = m.alloc;
     });
@@ -9850,14 +10018,16 @@ route('POST', '/api/repairs', ctx => tx(() => {
     };
     put('stockDocs', sd); stockDocId = sd.id; stockDocNo = sd.no;
   }
-  const cleanServiceItems = arr => (Array.isArray(arr) ? arr : []).filter(x => x && str(x.name, 80)).map(x => ({ name: str(x.name, 80), amount: round2(Math.max(0, Number(x.amount || 0))), note: str(x.note, 120) }));
+  const cleanServiceItems = arr => (Array.isArray(arr) ? arr : []).filter(x => x && str(x.name, 80)).map(x => ({ name: str(x.name, 80), amount: round2(Math.max(0, Number(x.amount || 0))), warranty: str(x.warranty, 60), note: str(x.note, 120) }));
   const serviceItems = cleanServiceItems(b.serviceItems);
   const serviceTotal = round2(serviceItems.reduce((s, i) => s + i.amount, 0));
   const partsTotal = round2(parts.reduce((s, i) => s + i.amount, 0));
   const laborFee = round2(Math.max(0, Number(b.laborFee || 0)));
   const otherFee = round2(Math.max(0, Number(b.otherFee || 0)));
   const totalAmount = round2(partsTotal + serviceTotal + laborFee + otherFee);
-  const commissionPct = round2(Math.min(100, Math.max(0, Number(b.commissionPct || 0))));
+  const techName = str(b.technician, 40) || ctx.user.name;
+  const techEmp = list('employees').find(e => e.name === techName);
+  const commissionPct = round2(Math.min(100, Math.max(0, Number(b.commissionPct != null ? b.commissionPct : (techEmp ? techEmp.commissionPct || 0 : 0)))));
   const commissionAmount = round2(totalAmount * commissionPct / 100);
   const status = REPAIR_STATUSES.includes(b.status) ? b.status : '待检测';
   const shareToken = crypto.randomBytes(8).toString('hex');
@@ -9866,11 +10036,13 @@ route('POST', '/api/repairs', ctx => tx(() => {
     customerId: cust ? cust.id : '', customerName, phone: str(b.phone, 40) || (cust ? cust.phone || '' : ''),
     deviceName, deviceModel: str(b.deviceModel, 80), serialNo: str(b.serialNo, 64),
     faultDesc: str(b.faultDesc, 400), diagnosis: str(b.diagnosis, 400),
-    technician: str(b.technician, 40) || ctx.user.name,
+    technician: techName,
     parts, partsTotal, serviceItems, serviceTotal, laborFee, otherFee, totalAmount,
     commissionPct, commissionAmount, paid: 0,
-    stockDocId, stockDocNo, status, remark: str(b.remark, 400),
-    logs: [{ at: new Date().toISOString(), by: ctx.user.name, action: '接单登记', note: `${deviceName}${b.faultDesc ? ' · ' + str(b.faultDesc, 80) : ''}` }],
+    stockDocId, stockDocNo, ...(autoPo ? { autoPurchaseId: autoPo.id, autoPurchaseNo: autoPo.no } : {}),
+    status, ...(['已完工', '已交付'].includes(status) ? { completedAt: date } : {}),
+    remark: str(b.remark, 400),
+    logs: [{ at: new Date().toISOString(), by: ctx.user.name, action: '接单登记', note: `${deviceName}${b.faultDesc ? ' · ' + str(b.faultDesc, 80) : ''}${autoPo ? '（缺料已自动生成采购单 ' + autoPo.no + '）' : ''}` }],
     creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
   };
   put('repairOrders', rec); audit(ctx, '新建维修工单', `${no} ${deviceName}`); return maskRepair(ctx, rec);
@@ -9879,8 +10051,20 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
   const o = get('repairOrders', ctx.params.id) || fail('维修工单不存在', 404), b = ctx.body || {};
   if (!allParties(ctx) && o.creatorId !== ctx.user.id && (!o.customerId || !canSeeCustomer(get('customers', o.customerId), ctx))) fail('只能操作自己负责的维修工单', 403);
   if (o.status === '已作废') fail('已作废维修工单不能修改');
+  const isDone = ['已完工', '已交付'].includes(o.status);
+  const canApproveEdit = ctx.user.role === 'admin' || ctx.perms.has('inv.approve') || ctx.perms.has('settings');
+  const onlyStatusForward = o.status === '已完工' && b.status === '已交付' && !b.addParts && !b.updatePartPrice && b.removePartIndex == null;
+  if (isDone && !onlyStatusForward) {
+    if (!b.approvedEdit) fail('已完工/已交付工单修改需要审核确认', 409);
+    if (!canApproveEdit) fail('需要管理员或审核权限才能修改已完工工单', 403);
+  }
   const changes = [];
-  if (REPAIR_STATUSES.includes(b.status) && b.status !== o.status) { changes.push(`状态：${o.status} → ${b.status}`); o.status = b.status; }
+  if (isDone && b.approvedEdit) changes.push('审核通过修改' + (b.approveReason ? `（${str(b.approveReason, 80)}）` : ''));
+  if (REPAIR_STATUSES.includes(b.status) && b.status !== o.status) {
+    changes.push(`状态：${o.status} → ${b.status}`);
+    o.status = b.status;
+    if (['已完工', '已交付'].includes(b.status) && !o.completedAt) o.completedAt = today();
+  }
   if ('diagnosis' in b) o.diagnosis = str(b.diagnosis, 400);
   if ('faultDesc' in b) o.faultDesc = str(b.faultDesc, 400);
   if ('technician' in b) o.technician = str(b.technician, 40);
@@ -9888,21 +10072,51 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
   if ('laborFee' in b) o.laborFee = round2(Math.max(0, Number(b.laborFee || 0)));
   if ('otherFee' in b) o.otherFee = round2(Math.max(0, Number(b.otherFee || 0)));
   if (Array.isArray(b.serviceItems)) {
-    o.serviceItems = b.serviceItems.filter(x => x && str(x.name, 80)).map(x => ({ name: str(x.name, 80), amount: round2(Math.max(0, Number(x.amount || 0))), note: str(x.note, 120) }));
+    o.serviceItems = b.serviceItems.filter(x => x && str(x.name, 80)).map(x => ({ name: str(x.name, 80), amount: round2(Math.max(0, Number(x.amount || 0))), warranty: str(x.warranty, 60), note: str(x.note, 120) }));
     o.serviceTotal = round2(o.serviceItems.reduce((s, i) => s + i.amount, 0));
   }
   if ('commissionPct' in b) o.commissionPct = round2(Math.min(100, Math.max(0, Number(b.commissionPct || 0))));
+  else {
+    const techEmp = list('employees').find(e => e.name === o.technician);
+    if (techEmp && techEmp.commissionPct != null) o.commissionPct = round2(Math.min(100, Math.max(0, Number(techEmp.commissionPct || 0))));
+  }
   if (!o.shareToken) o.shareToken = crypto.randomBytes(8).toString('hex');
+  if (b.updatePartPrice && typeof b.updatePartPrice === 'object') {
+    const idx = Number(b.updatePartPrice.index), price = round4(Math.max(0, Number(b.updatePartPrice.price)));
+    if (!Number.isInteger(idx) || idx < 0 || idx >= (o.parts || []).length) fail('配件行不存在');
+    const pt = o.parts[idx];
+    const oldP = pt.price;
+    pt.price = price;
+    pt.amount = round2((pt.uqty || pt.qty) * price);
+    o.partsTotal = round2(o.parts.reduce((s, i) => s + i.amount, 0));
+    const sd = o.stockDocId ? get('stockDocs', o.stockDocId) : null;
+    if (sd && sd.items && sd.items[idx]) { sd.items[idx].sale = price; put('stockDocs', sd); }
+    changes.push(`修改配件「${pt.name}」单价 ${oldP} → ${price}`);
+  }
+  if (b.removePartIndex != null) {
+    if (!ctx.perms.has('inv.out') && !ctx.perms.has('inv.void')) fail('删除已领配件需要出库或作废权限', 403);
+    const idx = Number(b.removePartIndex);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= (o.parts || []).length) fail('配件行不存在');
+    const [pt] = o.parts.splice(idx, 1);
+    const p = get('products', pt.productId);
+    if (p) moveStock(ctx, p, pt.qty, '退料入库', o.no, o.deviceName, { price: pt.cost != null ? pt.cost : (p.cost || 0), wh: o.wh || DEFAULT_WH, ...(p.batch && pt.batches ? { alloc: pt.batches } : {}) });
+    const sd = o.stockDocId ? get('stockDocs', o.stockDocId) : null;
+    if (sd && sd.items && sd.items[idx]) { sd.items.splice(idx, 1); put('stockDocs', sd); }
+    o.partsTotal = round2(o.parts.reduce((s, i) => s + i.amount, 0));
+    changes.push(`删除已领配件「${pt.name}」×${pt.qty} 并退回库存`);
+  }
   if (Array.isArray(b.addParts) && b.addParts.length) {
     if (!ctx.perms.has('inv.out')) fail('追加维修领料需要「开出库单」权限', 403);
     if (needApprove('out') && !ctx.perms.has('inv.approve')) fail('已开启出库审核，维修领料还需要审核权限', 403);
     const added = cleanRepairParts(ctx, b.addParts);
     const wh = o.wh || DEFAULT_WH;
     const lack = lackOf(added, wh);
-    if (lack.length) fail(lackText(lack, wh));
+    let autoPo = null;
+    if (lack.length && !b.autoPurchaseOnLack) fail(lackText(lack, wh));
+    if (lack.length && b.autoPurchaseOnLack) autoPo = createRepairAutoPurchase(ctx, lack, o.no, o.deviceName, today());
     added.forEach(i => {
       const p = get('products', i.productId);
-      const m = moveStock(ctx, p, -i.qty, '领料出库', o.no, o.deviceName, { wh, date: today() });
+      const m = moveStock(ctx, p, -i.qty, '领料出库', o.no, o.deviceName, { wh, date: today(), allowNeg: !!b.autoPurchaseOnLack });
       i.cost = m.unit;
       if (m.alloc) i.batches = m.alloc;
     });
@@ -9924,7 +10138,8 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
       };
       put('stockDocs', nsd); o.stockDocId = nsd.id; o.stockDocNo = nsd.no;
     }
-    changes.push(`领用配件 ${added.length} 项`);
+    if (autoPo) { o.autoPurchaseId = autoPo.id; o.autoPurchaseNo = autoPo.no; }
+    changes.push(`领用配件 ${added.length} 项` + (autoPo ? `（缺料已生成采购单 ${autoPo.no}）` : ''));
   }
   const nextTotal = round2((o.partsTotal || 0) + (o.serviceTotal || 0) + (o.laborFee || 0) + (o.otherFee || 0));
   if (nextTotal + 0.001 < (o.paid || 0)) fail(`工单已收款 ¥${(o.paid || 0).toFixed(2)}，修改后总额不能低于已收金额`);
@@ -9933,13 +10148,32 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
   o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: changes.length ? changes.join('；') : '更新工单', note: str(b.logNote, 200) || (b.diagnosis ? str(b.diagnosis, 80) : '') }].slice(-40);
   put('repairOrders', o); audit(ctx, '更新维修工单', `${o.no} ${o.status}`); return maskRepair(ctx, o);
 }), { perm: repairPerm });
+route('DELETE', '/api/repairs/:id', ctx => tx(() => {
+  const o = get('repairOrders', ctx.params.id) || fail('维修工单不存在', 404), b = ctx.body || {};
+  const canApproveDel = ctx.user.role === 'admin' || ctx.perms.has('inv.approve') || ctx.perms.has('settings');
+  if (!canApproveDel) fail('删除维修工单需要管理员或审核权限', 403);
+  if ((o.paid || 0) > 0) fail('已有收款记录，无法删除');
+  if (o.status !== '已作废' && ((o.parts && o.parts.length) || o.stockDocId)) {
+    const sd = o.stockDocId ? get('stockDocs', o.stockDocId) : null;
+    if (!sd || sd.status !== '已作废') {
+      for (const i of (o.parts || [])) {
+        const p = get('products', i.productId);
+        if (p) moveStock(ctx, p, i.qty, '删除冲回', o.no, o.deviceName, { price: i.cost != null ? i.cost : (p.cost || 0), wh: o.wh || DEFAULT_WH, ...(p.batch && i.batches ? { alloc: i.batches } : {}), voided: true });
+      }
+      if (sd) { Object.assign(sd, { status: '已作废', voidBy: ctx.user.name, voidAt: new Date().toISOString() }); put('stockDocs', sd); }
+    }
+  }
+  del('repairOrders', o.id);
+  audit(ctx, '审核删除维修工单', `${o.no}${b.reason ? ' · ' + str(b.reason, 120) : ''}`);
+  return { ok: true };
+}), { perm: repairPerm });
 route('GET', '/api/public/repair/:token', ctx => {
   const escH = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const tok = str(ctx.params.token, 64);
   const o = tok ? list('repairOrders').find(r => r.shareToken === tok) : null;
   if (!o) fail('工单不存在或链接已失效', 404);
   const comp = (getMeta('settings', {}).company || 'x.erp');
-  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>维修进度查询 · ${escH(o.no)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#f5f6f8;margin:0;padding:16px;color:#111}.card{max-width:520px;margin:0 auto;background:#fff;border-radius:14px;padding:18px;box-shadow:0 2px 12px rgba(0,0,0,.06)}h2{margin:0 0 6px;font-size:18px}.badge{display:inline-block;padding:2px 10px;border-radius:99px;background:#e8f0fe;color:#1a73e8;font-size:12px;font-weight:600}.row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eee;font-size:14px}.tl{margin-top:14px;border-left:2px solid #1a73e8;padding-left:12px}.tl div{margin-bottom:10px;font-size:13px}.muted{color:#666;font-size:12px}</style></head><body><div class="card"><div class="muted">${escH(comp)} · 维修进度查询</div><h2>${escH(o.deviceName)} <span class="badge">${escH(o.status)}</span></h2><div class="row"><span>工单号</span><b>${escH(o.no)}</b></div><div class="row"><span>接单日期</span><span>${escH(o.date || '')}</span></div>${o.deviceModel ? `<div class="row"><span>型号</span><span>${escH(o.deviceModel)}</span></div>` : ''}<div class="row"><span>故障描述</span><span>${escH(o.faultDesc || '-')}</span></div>${o.diagnosis ? `<div class="row"><span>检测结论</span><span>${escH(o.diagnosis)}</span></div>` : ''}<div class="row"><span>费用合计</span><b>¥${(+o.totalAmount || 0).toFixed(2)}（已付 ¥${(+o.paid || 0).toFixed(2)}）</b></div>${(o.serviceItems && o.serviceItems.length) ? `<div style="margin-top:10px;font-size:13px"><b>维修收费项：</b>${o.serviceItems.map(i => `${escH(i.name)} ¥${(+i.amount || 0).toFixed(2)}`).join('、')}</div>` : ''}<div class="tl">${(o.logs || []).slice().reverse().map(l => `<div><b>${escH(l.action)}</b> <span class="muted">${escH((l.at || '').slice(0, 16).replace('T', ' '))}</span>${l.note ? `<div class="muted">${escH(l.note)}</div>` : ''}</div>`).join('')}</div></div></body></html>`;
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>维修进度查询 · ${escH(o.no)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#f5f6f8;margin:0;padding:16px;color:#111}.card{max-width:520px;margin:0 auto;background:#fff;border-radius:14px;padding:18px;box-shadow:0 2px 12px rgba(0,0,0,.06)}h2{margin:0 0 6px;font-size:18px}.badge{display:inline-block;padding:2px 10px;border-radius:99px;background:#e8f0fe;color:#1a73e8;font-size:12px;font-weight:600}.row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eee;font-size:14px}.tl{margin-top:14px;border-left:2px solid #1a73e8;padding-left:12px}.tl div{margin-bottom:10px;font-size:13px}.muted{color:#666;font-size:12px}</style></head><body><div class="card"><div class="muted">${escH(comp)} · 维修进度查询</div><h2>${escH(o.deviceName)} <span class="badge">${escH(o.status)}</span></h2><div class="row"><span>工单号</span><b>${escH(o.no)}</b></div><div class="row"><span>接单日期</span><span>${escH(o.date || '')}</span></div>${o.deviceModel ? `<div class="row"><span>型号</span><span>${escH(o.deviceModel)}</span></div>` : ''}<div class="row"><span>故障描述</span><span>${escH(o.faultDesc || '-')}</span></div>${o.diagnosis ? `<div class="row"><span>检测结论</span><span>${escH(o.diagnosis)}</span></div>` : ''}<div class="row"><span>费用合计</span><b>¥${(+o.totalAmount || 0).toFixed(2)}（已付 ¥${(+o.paid || 0).toFixed(2)}）</b></div>${(o.serviceItems && o.serviceItems.length) ? `<div style="margin-top:10px;font-size:13px"><b>维修收费项：</b>${o.serviceItems.map(i => `${escH(i.name)} ¥${(+i.amount || 0).toFixed(2)}${i.warranty ? `（${escH(i.warranty)}）` : ''}`).join('、')}</div>` : ''}<div class="tl">${(o.logs || []).slice().reverse().map(l => `<div><b>${escH(l.action)}</b> <span class="muted">${escH((l.at || '').slice(0, 16).replace('T', ' '))}</span>${l.note ? `<div class="muted">${escH(l.note)}</div>` : ''}</div>`).join('')}</div></div></body></html>`;
   return { [RAW]: { type: 'text/html; charset=utf-8', body: Buffer.from(html, 'utf8') } };
 }, { auth: false });
 route('POST', '/api/repairs/:id/pay', ctx => tx(() => {
