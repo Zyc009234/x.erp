@@ -211,7 +211,7 @@ test('批次1-5：全部用户反馈需求端到端回归测试', async t => {
   assert.equal(pendInv.status, 200);
   assert.ok(pendInv.data.items.some(x => x.orderId === soId && x.dir === 'out'));
   const inv = (await req(base, 'POST', '/api/invoices', {
-    dir: 'out', partyName: '深圳测试客户', amount: 68, taxRate: 13, status: '已开具'
+    dir: 'out', partyName: '深圳测试客户', amount: 68, taxRate: 13, status: '已开具', invNo: 'UX-EXISTING-183'
   }, tok)).data;
   const invFile = await req(base, 'POST', `/api/invoices/${inv.id}/files`, { data: PDF_MIN, name: 'invoice.pdf' }, tok);
   assert.equal(invFile.status, 200);

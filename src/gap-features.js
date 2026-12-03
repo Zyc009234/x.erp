@@ -216,7 +216,8 @@ exports.createGapFeatures = function (d) {
       if(!converted)fail('本次数量不能用商品可用单位精确表示，请调整数量');
       items.push({productId:i.productId,...converted,...(i.taxMode&&i.taxMode!=='legacy'?{taxMode:i.taxMode,taxRate:i.taxRate,deductible:i.deductible}:{})});links.push({requestId:o.id,requestLineId:i.lineId,qty,projectId:o.projectId});
     }
-    const po=d.saveOrder({...ctx,body:{partyId:supplier.id,date:d.today(),remark:'来源采购申请 '+[...new Set(links.map(l=>get('purchaseRequests',l.requestId).no))].join('、'),items}},'purchase',null,true);
+    const needDates=links.map(l=>get('purchaseRequests',l.requestId).needDate).filter(Boolean).sort();
+    const po=d.saveOrder({...ctx,body:{partyId:supplier.id,date:d.today(),expectedDate:needDates.length?(needDates[0]<d.today()?d.today():needDates[0]):'',remark:'来源采购申请 '+[...new Set(links.map(l=>get('purchaseRequests',l.requestId).no))].join('、'),items}},'purchase',null,true);
     const full=get('purchases',po.id);full.purchaseRequestSources=links;put('purchases',full);
     links.forEach((l,k)=>{put('purchaseRequestLinks',{id:uid(),...l,purchaseId:po.id,purchaseLineId:full.items[k].lineId});if(l.projectId)d.linkPurchaseProject(ctx,full,k,l.projectId,l.qty);});
     audit(ctx,'采购申请转采购',po.no);return d.maskOrder(ctx,'purchase',get('purchases',po.id));
