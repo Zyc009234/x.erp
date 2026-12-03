@@ -1,47 +1,46 @@
 {
   "schema": 1,
-  "latest": "2.18.7",
-  "publishedAt": "2026-12-03T11:33:13+08:00",
+  "latest": "2.18.8",
+  "publishedAt": "2026-12-04T00:05:17+08:00",
   "notes": [
-    "修复电商订单发货误报超量出库及新建销售/采购订单列表图标溢出问题",
-    "收付款新增优惠/抹零",
-    "维修流程全面优化（员工档案设提成月度工资结算、领料后改价/删除退料、0库存自动生采购单、保修备注、完工审核修改/删除）",
-    "农业新增工作/农事日历与粮食结算单独立页签、田间地图框选批量农事/改色与临工工资同步、粮食未结算修改与多单位换算",
-    "人事新增请假审批、默认公司设置、附件Ctrl+V粘贴上传与项目图纸审核按钮优化。"
+    "修复 40 项审计问题（P1 21 项、P2 13 项、P3 6 项）",
+    "修复收付款抹零、退货与总账金额一致性，自由组装与粮食库存成本和批次",
+    "修复维修采购、技师提成、农事计薪、请假备份及权限",
+    "优化分批退货、图纸更正、农业日历、领料搜索、打印账户与扫码端异步提交保护。"
   ],
   "packages": {
     "fnos": {
-      "version": "2.18.7",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.7.fpk",
-      "sha256": "a6d05aedbce2d98efb5bd89416ee1052f3749d969310630f640f8c2b0ba5eea3",
-      "size": 1105974,
-      "file": "xerp-2.18.7.fpk",
+      "version": "2.18.8",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.8.fpk",
+      "sha256": "fd7a27daa7497e49cf426c230135a1f64bd6855c81100adf528570593e3662a9",
+      "size": 1110944,
+      "file": "xerp-2.18.8.fpk",
       "kind": "fpk"
     },
     "windows": {
-      "version": "2.18.7",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.7-windows-x64-setup.exe",
-      "sha256": "704e39be22d8b35d9f1f2088ea165e01cf3c211105aab07ce942ac8c636e74de",
-      "size": 24105227,
-      "file": "xerp-2.18.7-windows-x64-setup.exe",
+      "version": "2.18.8",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.8-windows-x64-setup.exe",
+      "sha256": "5d06ee1df2e6696c37400e3b682f8762b406343a4043fb649f56816315314683",
+      "size": 24103824,
+      "file": "xerp-2.18.8-windows-x64-setup.exe",
       "kind": "exe"
     },
     "android": {
-      "version": "2.18.7",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.7-android.apk",
-      "sha256": "bd3c76f5ad218c0a826a65fdc61be92b75ef3d3e09d1fdc6adff77f7ab3b3de1",
+      "version": "2.18.8",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.8-android.apk",
+      "sha256": "e72644b7af71c7f57f4c8e4d581bbfddd347de7262fab6eeac366f23719b90b9",
       "size": 279329,
-      "file": "xerp-2.18.7-android.apk",
+      "file": "xerp-2.18.8-android.apk",
       "kind": "apk",
-      "versionCode": 21807
+      "versionCode": 21808
     },
     "docker": {
-      "version": "2.18.7",
+      "version": "2.18.8",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:2.18.7",
+      "image": "ghcr.io/zyc009234/xerp:2.18.8",
       "offline": [
-        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.7-docker-amd64.tar.gz",
-        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.7-docker-arm64.tar.gz"
+        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.8-docker-amd64.tar.gz",
+        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.8-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }
