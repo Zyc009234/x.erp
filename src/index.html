@@ -2534,9 +2534,16 @@ function docModal(dir, productId, type0, src, editDoc) {
     if (!draft.items.length) draft.items.push(blank());
     renderItems();
   };
-  if ($('#dType')) $('#dType').onchange = drawSource;
-  if ($('#dSrc')) $('#dSrc').onchange = e => fillSource(e.target.value);
-  drawSource();
+  const syncSourceWarehouse = () => {
+    const source = srcKind === 'sales' && draft.srcOrderId ? byId(db.sales, draft.srcOrderId) : null;
+    const fixed = source?.fulfillmentPolicy?.external ? source.fulfillmentPolicy.warehouseId : '';
+    const select = $('#dWh');
+    if (select) { select.disabled = !!fixed; select.title = fixed ? '电商订单须从预占仓库发货' : ''; if (fixed) select.value = fixed; }
+    if (fixed) draft.wh = fixed;
+  };
+  if ($('#dType')) $('#dType').onchange = () => { drawSource(); syncSourceWarehouse(); renderItems(); };
+  if ($('#dSrc')) $('#dSrc').onchange = e => { fillSource(e.target.value); syncSourceWarehouse(); renderItems(); };
+  drawSource(); syncSourceWarehouse();
   // 运费估算：地址或明细变了 0.5 秒后向服务端要报价（服务端识别省份、按商品重量算）
   let estTimer = 0, estSeq = 0;
   const estShip = () => {
@@ -2743,7 +2750,7 @@ function docModal(dir, productId, type0, src, editDoc) {
     if (badDate) return toast(`「${byId(db.products, badDate.productId).name}」有效期早于生产日期`, 'error');
     const shipNext = $('#dShipNext') && $('#dShipNext').checked, carrierId = draft.carrierId;
     const autoCreateSale = dir === 'out' && !editDoc && !draft.srcOrderId && $('#dType').value === '销售出库' && !!($('#dAutoSale') && $('#dAutoSale').checked);
-    const body = {dir, type:$('#dType').value, ...(autoCreateSale ? {autoCreateSale:true} : {}), ...(dir === 'in' && $('#dType').value === '生产入库' && $('#dUseBom') && $('#dUseBom').checked ? {bom:true} : {}), ...(draft.srcOrderId ? {srcOrderId:draft.srcOrderId, srcOrderKind:draft.srcOrderKind, allowOver:true} : {}), wh:draft.wh, date:$('#dDate').value, party:$('#dParty').value.trim(), handler:$('#dHandler').value.trim(), project:$('#dProject').value.trim(), remark:$('#dRemark').value.trim(),
+    const body = {dir, type:$('#dType').value, ...(autoCreateSale ? {autoCreateSale:true} : {}), ...(dir === 'in' && $('#dType').value === '生产入库' && $('#dUseBom') && $('#dUseBom').checked ? {bom:true} : {}), ...(draft.srcOrderId ? {srcOrderId:draft.srcOrderId, srcOrderKind:draft.srcOrderKind, allowOver:!(srcKind === 'sales' && byId(db.sales,draft.srcOrderId)?.fulfillmentPolicy?.external)} : {}), wh:draft.wh, date:$('#dDate').value, party:$('#dParty').value.trim(), handler:$('#dHandler').value.trim(), project:$('#dProject').value.trim(), remark:$('#dRemark').value.trim(),
       address:$('#dAddr') ? $('#dAddr').value.trim() : '', items:items.map(i => ({productId:i.productId,sourceLine:i.sourceLine,sourceLineId:i.sourceLineId, unit:i.unit, qty:+i.qty, ...(dir === 'in' && (co || draft.srcOrderId) && i.price !== '' ? {price:i.price} : {}), ...(showAmt && dir === 'out' && i.sale !== '' ? {sale:i.sale} : {}), note:i.note, batchNo:i.batchNo, prodDate:i.prodDate, expDate:i.expDate, ...(dir === 'out' && i.preferBatch ? {preferBatch:{id:i.preferBatch}} : {}), ...(byId(db.products, i.productId).serial ? {serials:snList(i.serials)} : {})}))};
     $('#dSave').disabled = true; if ($('#dSavePrint')) $('#dSavePrint').disabled = true;
     const snTotal = items.reduce((n, i) => n + ((byId(db.products, i.productId) || {}).serial ? snList(i.serials).length : 0), 0);
@@ -6981,15 +6988,16 @@ function orderFulfillModal(kind, o) {
     return { i, k, p, left, unit, rate, qty };
   }).filter(Boolean);
   if (!lines.length) return toast(o.items.some(i => linePendingQty(kind, o, i) > 0.0001) ? '剩余数量已提交出入库单等待审核，请先到库存管理审核对应单据' : '订单已经全部执行完成', 'info');
-  const defaultWh = o.ecommerceOrderId && whs().some(w => w.id === o.wh) ? o.wh : pickFulfillWh(lines, isSales);
-  const tolPct = db.settings.overTolerancePct != null ? +db.settings.overTolerancePct : 0;
+  const defaultWh = o.fulfillmentPolicy?.external ? o.fulfillmentPolicy.warehouseId : (o.ecommerceOrderId && whs().some(w => w.id === o.wh) ? o.wh : pickFulfillWh(lines, isSales));
+  const external = isSales && !!o.fulfillmentPolicy?.external;
+  const tolPct = external ? 0 : (db.settings.overTolerancePct != null ? +db.settings.overTolerancePct : 0);
   const serialCol = lines.some(x => x.p.serial), batchCol = dir === 'in' && lines.some(x => x.p.batch);
   const canInlineShip = isSales && shipOn() && can('ship.edit') && db.carriers.some(c => c.enabled);
   const enabledCarriers = canInlineShip ? db.carriers.filter(c => c.enabled) : [];
   const activeEmps = (db.employees || []).filter(e => e.status !== '离职');
   openModal(`${modalHead((isSales ? '分批发货' : '分批入库') + ' · ' + o.no)}<div class="m-body">
-    <p class="sub-t" style="margin:0 0 10px">${isSales ? '本次发多少就填多少，未发数量留在订单里，可以以后再发。' : '本次到多少就填多少，未到数量留在订单里，可以以后再入库。'}${tolPct > 0 ? `（允许超量容差 ${tolPct}%）` : ''}确认后会生成一张关联${isSales ? '销售出库单' : '采购入库单'}，库存只在这里扣减一次。</p>
-    ${multiWh() ? `<label class="field" style="max-width:320px"><span>${isSales ? '发货' : '入库'}仓库</span><select id="ofWh">${whOpts(defaultWh)}</select></label>` : ''}
+    <p class="sub-t" style="margin:0 0 10px">${isSales ? '本次发多少就填多少，未发数量留在订单里，可以以后再发。' : '本次到多少就填多少，未到数量留在订单里，可以以后再入库。'}${external ? '电商订单须从预占仓库发货，不允许超量。' : tolPct > 0 ? `（允许超量容差 ${tolPct}%）` : ''}确认后会生成一张关联${isSales ? '销售出库单' : '采购入库单'}，库存只在这里扣减一次。</p>
+    ${multiWh() ? `<label class="field" style="max-width:320px"><span>${isSales ? '发货' : '入库'}仓库</span><select id="ofWh" ${external ? 'disabled title="电商订单须从预占仓库发货"' : ''}>${whOpts(defaultWh)}</select></label>` : ''}
     <div class="table-wrap"><table class="tbl items"><thead><tr><th style="min-width:180px">商品</th><th>单位</th><th class="num">订单数量</th><th class="num">已执行</th><th class="num">未执行</th><th style="width:110px">本次数量</th><th class="num">库存</th>${serialCol ? '<th style="min-width:180px">序列号</th>' : ''}${batchCol ? '<th style="min-width:220px">批号 / 生产日期 / 有效期</th>' : ''}</tr></thead><tbody id="ofRows">
       ${lines.map(x => { const done = lineDoneQty(kind, o, x.i), pend = linePendingQty(kind, o, x.i); return `<tr data-k="${x.k}"><td><b>${esc(x.p.name)}</b><div class="sub-t">${esc(x.p.sku || '')}</div></td><td>${esc(x.unit)}</td><td class="num">${inUnit(x.i.qty, x.p, x.unit)}</td><td class="num">${inUnit(done, x.p, x.unit)}${pend > 0.0001 ? `<div class="sub-t" style="color:var(--orange)">待审 ${inUnit(pend, x.p, x.unit)}</div>` : ''}</td><td class="num">${+(x.left / x.rate).toFixed(4)}</td>
         <td><input data-of-qty="${x.k}" type="number" min="${x.p.dec ? '0.01' : '1'}" step="${x.p.dec ? '0.01' : '1'}" value="${+x.qty.toFixed(4)}"></td><td class="num of-stock">${inUnit(whQty(x.p, defaultWh), x.p, x.unit)}</td>
@@ -7077,7 +7085,7 @@ function orderFulfillModal(kind, o) {
       note: (dMode === 'worker' && $('#ofDelivNote') ? $('#ofDelivNote').value.trim() : '') || `销售单 ${o.no} ${dMode === 'pickup' ? '客户自提' : '小工配送'}`
     } : null;
     const needAppr = docApproveOn(dir);
-    const res = await mutate('POST', `/api/orders/${kind}/${o.id}/${isSales ? 'ship' : 'inbound'}`, { wh, items, allowOver:true }, needAppr ? '本次' + (isSales ? '发货' : '入库') + '已提交审核，请到库存管理审核对应单据' + (shipPayload || delivPayload ? '（审核通过后再登记物流/配送）' : '') : (isSales ? '本次发货已提交，已生成销售出库单并同步库存' : '本次入库已提交，已生成采购入库单并同步库存'));
+    const res = await mutate('POST', `/api/orders/${kind}/${o.id}/${isSales ? 'ship' : 'inbound'}`, { wh, items, allowOver:!external }, needAppr ? '本次' + (isSales ? '发货' : '入库') + '已提交审核，请到库存管理审核对应单据' + (shipPayload || delivPayload ? '（审核通过后再登记物流/配送）' : '') : (isSales ? '本次发货已提交，已生成销售出库单并同步库存' : '本次入库已提交，已生成采购入库单并同步库存'));
     const postedOk = !!(res && !needAppr && res.lastStockDocStatus !== '待审核');
     if (postedOk && shipPayload) {
       try {

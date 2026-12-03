@@ -479,12 +479,16 @@ function createOpenApi(deps) {
     const held = reserved(p.id, wh, owner);
     if (held > 0 && deps.whQty(p, wh) - held + 1e-8 < qty) reject('STOCK_RESERVED', '库存已被其他业务预占', 409);
   }
-  function guardFulfillment(sale, wh, allowOver = false) {
-    const order = sale && db.prepare('SELECT * FROM open_orders WHERE sale_id=?').get(sale.id);
-    if (!order) return;
-    if (order.state !== 'accepted') reject('ORDER_FROZEN', '来源订单已冻结，需人工核对', 409);
-    if (sale.wh !== wh) reject('RESERVATION_WAREHOUSE', '电商订单必须在预占仓库出库', 409);
-    if (allowOver) reject('EXTERNAL_ORDER_OVER_DELIVERY', '电商订单不允许超量出库', 409);
+  function fulfillmentPolicy(sale) {
+    const order = sale && db.prepare('SELECT state FROM open_orders WHERE sale_id=?').get(sale.id);
+    return order ? { external: true, warehouseId: sale.wh, overTolerancePct: 0, frozen: order.state !== 'accepted' } : null;
+  }
+  function guardFulfillment(sale, wh) {
+    const policy = fulfillmentPolicy(sale);
+    if (!policy) return;
+    if (policy.frozen) reject('ORDER_FROZEN', '来源订单已冻结，需人工核对', 409);
+    if (policy.warehouseId !== wh) reject('RESERVATION_WAREHOUSE', '电商订单必须在预占仓库出库', 409);
+    // allowOver is a client preference, not evidence of an over-delivery. Source quantities are checked by the server.
   }
   function consumeReservation(ctx, p, wh, qty) {
     const owner = ctx.reservationOwner; if (!owner) return;
@@ -607,6 +611,6 @@ function createOpenApi(deps) {
     } finally { restoring = false; }
     for (const p of list('products')) changed('products', p.id);
   }
-  return { beginRestore: () => { restoring = true; }, endRestore: () => { restoring = false; }, handle, changed, guardStock, guardFulfillment, consumeReservation, saleChanged, reserved, stockAvailability, registerReservationProvider, backup, restore, tick, tables: TABLES };
+  return { beginRestore: () => { restoring = true; }, endRestore: () => { restoring = false; }, handle, changed, guardStock, fulfillmentPolicy, guardFulfillment, consumeReservation, saleChanged, reserved, stockAvailability, registerReservationProvider, backup, restore, tick, tables: TABLES };
 }
 module.exports = { createOpenApi, canonicalTarget, signingText, sign, keyCompany, transportAllowed, digest, ApiError };
