@@ -83,3 +83,9 @@ test('辅助单位按基本数量判断，不因单位名称或同商品拆行�
  await h.ok('PUT','/api/ecommerce/sku-mappings',{shopId:f.shop.id,externalSkuId:'BOX',productId:f.product.id,unit:'箱'});
  const o=await external([{lineId:'box',externalSkuId:'BOX',qty:2,unitPriceCents:3000}]);await ship(o,{items:[item(1,0,'箱')],allowOver:true});await rejected(o,{items:[item(4)],allowOver:true});assert.equal((await ship(o,{items:[item(3)],allowOver:true})).status,'已发货');
 });
+test('非默认预占仓发货不传 wh 时自动回退到预占仓',async()=>{
+ const o=await external();
+ const r=await h.ok('POST',`/api/orders/sales/${o.id}/ship`,{items:[item(2)],allowOver:true});
+ assert.equal(r.wh,f.warehouse.id);
+ assert.equal((await state()).reservations[0].remaining,3);
+});
