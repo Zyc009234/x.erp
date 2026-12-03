@@ -398,6 +398,8 @@ function maskProduct(ctx, p) {
 }
 function maskOrder(ctx, kind, o) {
   if (!o || !Array.isArray(o.items)) return o;
+  const policy = kind === 'sales' && openApi?.fulfillmentPolicy(o);
+  if (policy) o = { ...o, fulfillmentPolicy: policy };
   if ((kind === 'sales' || kind === 'salesReturn') && (!seesCost(ctx.perms)||(get('projects',o.projectId)?.pmVersion&&!pmCost(ctx)))) {
     return { ...o, items: o.items.map(({ cost, ...i }) => i) };
   }
@@ -1345,7 +1347,9 @@ function validateSourceItems(o, kind, items, allowOver = false, excludeDocId = n
   const ordered = {};
   (o.items || []).forEach(i => { ordered[i.productId] = round4((ordered[i.productId] || 0) + (+i.qty || 0)); });
   const used = orderFulfilledByProduct(o, kind, true, excludeDocId);
-  const pct = orderTolerancePct({ allowOver });
+  const external = kind === 'sales' && openApi?.fulfillmentPolicy(o);
+  const pct = external ? 0 : orderTolerancePct({ allowOver });
+  const rejectExternalOver = () => { if (external) throw new (require('./open-api').ApiError)('EXTERNAL_ORDER_OVER_DELIVERY', '电商订单不允许超量出库', 409); };
   const byLine=orderFulfilledByLine(o,kind,true,excludeDocId),lineNeed=new Map();
   for(const i of items){
     const k=i.sourceLineId?o.items.findIndex(l=>l.lineId===i.sourceLineId):i.sourceLine;
@@ -1353,13 +1357,14 @@ function validateSourceItems(o, kind, items, allowOver = false, excludeDocId = n
     if(!Number.isInteger(k)||o.items[k]?.productId!==i.productId)fail('履约来源行不匹配');
     lineNeed.set(k,round4((lineNeed.get(k)||0)+i.qty));
   }
-  for(const [k,qty]of lineNeed){const line=o.items[k],max=round4(line.qty*(1+pct/100));if(byLine[k].qty+qty>max+0.0001)fail(`来源第 ${k+1} 行累计数量超过该行${pct?'容差上限':'未执行数量'}`);}
+  for(const [k,qty]of lineNeed){const line=o.items[k],max=round4(line.qty*(1+pct/100));if(byLine[k].qty+qty>max+0.0001){rejectExternalOver();fail(`来源第 ${k+1} 行累计数量超过该行${pct?'容差上限':'未执行数量'}`);}}
   const need = {};
   items.forEach(i => { need[i.productId] = round4((need[i.productId] || 0) + (+i.qty || 0)); });
   for (const [pid, q] of Object.entries(need)) {
     const p = get('products', pid), ord = ordered[pid] || 0, did = (used[pid] && used[pid].qty) || 0;
     const maxTotal = pct > 0 ? round4(ord * (1 + pct / 100)) : ord;
     if (did + q > maxTotal + 0.0001) {
+      rejectExternalOver();
       if (pct > 0) fail(`「${p ? p.name : pid}」累计数量 ${round4(did + q)} 超过订单容差上限 ${maxTotal}（允许超${kind === 'sales' ? '发' : '收'} ${pct}%），请先修改订单`);
       fail(`「${p ? p.name : pid}」本次数量 ${round4(q)} 超过订单未执行数量 ${round4(Math.max(0, ord - did))}`);
     }
@@ -2397,6 +2402,13 @@ function lackOf(items, wh) {
 const lackText = (lack, wh) => `${whName(wh)}库存不足：` + lack.map(x => x.p ? `${x.p.name}（需 ${x.q}，现有 ${whQty(x.p, wh)}）` : '商品已删除').join('、');
 // 单据入账：逐行改库存，出库行回填成本单价，批次写回明细
 function postStockDoc(ctx, o) {
+  const source = o.srcOrderKind === 'sales' && get('sales', o.srcOrderId);
+  if (source && openApi?.fulfillmentPolicy(source)) {
+    openApi.guardFulfillment(source, o.wh || DEFAULT_WH);
+    if (source.status !== '待发货' || source.earlyClosed) fail('来源销售订单不能继续出库', 409);
+    // A pending document already occupies its quantity; exclude itself before checking its approval.
+    validateSourceItems(source, 'sales', o.items, false, o.id);
+  }
   if(pmReady&&!pmRestoring)pmBeforeWrite('stockDocs',o,get('stockDocs',o.id));
   ctx={...ctx,projectId:o.projectId||''};
   if (o.srcOrderKind === 'sales') ctx = { ...ctx, reservationOwner: { type: 'sale', id: o.srcOrderId } };
@@ -2698,7 +2710,7 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
   if (srcOrder) {
     if (srcKind === 'sales' && (dir !== 'out' || b.type !== '销售出库' || srcOrder.status !== '待发货')) fail('只有待发货的销售订单可以生成销售出库单');
     if (srcKind === 'purchase' && (dir !== 'in' || b.type !== '采购入库' || srcOrder.status !== '已审核')) fail('只有已审核的采购订单可以生成采购入库单');
-    if (srcKind === 'sales') openApi?.guardFulfillment(srcOrder, wh, !!b.allowOver);
+    if (srcKind === 'sales') openApi?.guardFulfillment(srcOrder, wh);
     validateSourceItems(srcOrder, srcKind, items, !!b.allowOver, excludeDocId);
     if (!party) party = (get(srcKind === 'sales' ? 'customers' : 'suppliers', srcOrder[srcKind === 'sales' ? 'customerId' : 'supplierId']) || {}).name || '';
   }
