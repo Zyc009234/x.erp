@@ -138,6 +138,8 @@ public class StockMoveTab implements TabPage {
         renderAll();
     }
 
+    @Override public boolean hasPendingWrite() { return submission.isPending(); }
+
     @Override
     public void onCompanySwitched() {
         submission.invalidate();

@@ -1208,10 +1208,11 @@ test('销售订单发货统一生成出库单：改优惠不动库存，改数�
   await ok(admin, 'POST', `/api/orders/sales/${so.id}/ship`, {});
   assert.equal((await prod(p.id)).stock, 7);
   assert.equal((await data()).sales.find(x => x.id === so.id).status, '已发货');
-  // 开了退货单就不能再改数量，但还能改优惠
+  // 已有退货快照后，数量和优惠均不能直接改，避免原单与退款金额失配
   const r = await ok(admin, 'POST', '/api/orders/salesReturn', { partyId: cu.id, date: '2026-11-08', srcId: so.id, items: [{ productId: p.id, qty: 1, price: 19 }] });
   assert.equal((await call(admin, 'PUT', `/api/orders/sales/${so.id}`, { partyId: cu.id, date: '2026-11-08', items: [{ productId: p.id, qty: 2, price: 19 }] })).http, 400);
-  await ok(admin, 'PUT', `/api/orders/sales/${so.id}`, { partyId: cu.id, date: '2026-11-08', discount: 2, items: [{ productId: p.id, qty: 3, price: 19 }] });
+  assert.equal((await call(admin, 'PUT', `/api/orders/sales/${so.id}`, { partyId: cu.id, date: '2026-11-08', discount: 2, items: [{ productId: p.id, qty: 3, price: 19 }] })).http, 409, '已有退货快照时禁止改优惠');
+  assert.equal((await data()).sales.find(x=>x.id===so.id).discount || 0,0);
   await ok(admin, 'POST', `/api/orders/salesReturn/${r.id}/cancel`, {});
   await ok(admin, 'POST', `/api/orders/sales/${so.id}/complete`, {});
   assert.equal((await call(admin, 'PUT', `/api/orders/sales/${so.id}`, { partyId: cu.id, date: '2026-11-08', items: [{ productId: p.id, qty: 3, price: 19 }] })).http, 400, '已完成不能改');

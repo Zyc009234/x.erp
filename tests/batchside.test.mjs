@@ -49,7 +49,7 @@ test('采购入库：按批号建批次', async () => {
   const po = await ok(admin, 'POST', '/api/orders/purchase', { partyId: supId, date: '2026-11-17', items: [{ productId: pid, qty: 10, price: 10 }] });
   poId = po.id;
   await ok(admin, 'POST', `/api/orders/purchase/${po.id}/approve`, {});
-  await ok(admin, 'POST', `/api/orders/purchase/${po.id}/inbound`, { wh: 'w1', batches: { [pid]: { no: 'A', expDate: '2026-12-01' } } });
+  await ok(admin, 'POST', `/api/orders/purchase/${po.id}/inbound`, { wh: 'w1', batches: { [pid]: { no: 'A', expDate: String(new Date().getFullYear()+2)+'-12-01' } } });
   assert.equal(await stock(), 10);
   assert.equal(await bq('A'), 10);
 });

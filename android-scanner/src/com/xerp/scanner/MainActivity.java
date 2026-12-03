@@ -360,6 +360,7 @@ public class MainActivity extends Activity {
     }
 
     public void showCompanyPicker() {
+        for (TabPage tab:tabs) if(tab.hasPendingWrite()){Ui.toast(this,"单据提交中，请稍候切换账套");return;}
         if (!store.isPortal || store.companies.size() <= 1) return;
         String[] names = new String[store.companies.size()];
         for (int i = 0; i < store.companies.size(); i++) {
@@ -367,6 +368,7 @@ public class MainActivity extends Activity {
         }
         new AlertDialog.Builder(this).setTitle("切换账套 / 公司")
                 .setItems(names, (d, w) -> {
+                    for (TabPage tab:tabs) if(tab.hasPendingWrite()){Ui.toast(this,"单据提交中，请稍候切换账套");return;}
                     Models.Company target = store.companies.get(w);
                     if (target.code.equals(store.companyCode)) return;
                     new Thread(() -> {
@@ -381,6 +383,7 @@ public class MainActivity extends Activity {
                             store.products.clear();
                             store.productById.clear();
                             store.warehouses.clear();
+                            store.checkDocs.clear(); store.batches.clear(); store.serials.clear();
                             runOnUiThread(() -> {
                                 syncWarehouseBadge();
                                 for (TabPage t : tabs) t.onCompanySwitched();

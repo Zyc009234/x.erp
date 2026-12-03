@@ -45,6 +45,8 @@ public class StocktakeTab implements TabPage {
     private View diffSpacer;
     private ScrollView listScroll;
 
+    private final MoveSubmission submission = new MoveSubmission();
+    private final java.util.Map<View, Boolean> frozen = new java.util.IdentityHashMap<>();
     private Models.CheckDoc activeDoc;
     private final Map<String, Double> countedMap = new LinkedHashMap<>();
     private final Set<String> addedIds = new HashSet<>();
@@ -201,6 +203,23 @@ public class StocktakeTab implements TabPage {
         root.addView(thumbBar);
     }
 
+    private void freezeControls(View view) {
+        if (!frozen.containsKey(view)) frozen.put(view, view.isEnabled());
+        view.setEnabled(false);
+        if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) view;
+            for (int i=0;i<group.getChildCount();i++) freezeControls(group.getChildAt(i));
+        }
+    }
+    private void restoreControls() {
+        for (Map.Entry<View,Boolean> entry:frozen.entrySet()) entry.getKey().setEnabled(entry.getValue());
+        frozen.clear();
+    }
+    @Override public boolean hasPendingWrite() { return submission.isPending(); }
+    @Override public void onCompanySwitched() {
+        submission.invalidate(); restoreControls(); activeDoc=null;
+        countedMap.clear(); addedIds.clear(); undoStack.clear(); currentPid=""; renderAll();
+    }
     @Override public View getView() { return root; }
     @Override public boolean needsCamera() { return true; }
     @Override public void onCameraStateChanged(boolean open) { renderThumbBar(); }
@@ -301,6 +320,7 @@ public class StocktakeTab implements TabPage {
 
     @Override
     public void onBarcodeScanned(String code) {
+        if (submission.isPending()) { Ui.toast(act,"盘点提交中，请稍候再扫码"); act.scanner.feedbackError(); return; }
         String c = code.trim();
         Models.BarcodeMatch match = store.findByCode(c);
         if (match == null) {
@@ -326,7 +346,7 @@ public class StocktakeTab implements TabPage {
     }
 
     private void applyMatchedScan(Models.BarcodeMatch match, double addQty, String note) {
-        if (activeDoc == null) return;
+        if (activeDoc == null || submission.isPending()) return;
         Models.Product p = match.product;
         boolean wasAdded = !hasLine(p.id) && !addedIds.contains(p.id);
         ensureLineExists(p.id);
@@ -486,6 +506,7 @@ public class StocktakeTab implements TabPage {
     }
 
     private void syncToServer(boolean post) {
+        if (submission.isPending()) return;
         if (activeDoc == null) { Ui.toast(act, "请先选择或新建盘点单"); return; }
         if (post && !store.can("inv.checkpost") && !store.perms.isEmpty()) {
             Ui.toast(act, "当前账号没有盘点审核权限，请点「保存」暂存");
@@ -512,10 +533,14 @@ public class StocktakeTab implements TabPage {
             String msg = store.blindMode
                     ? "盲盘模式：已盘 " + n + " 项（实盘合计 " + Ui.fmtQty(totalCounted) + "）\n\n审核后将按实盘数自动计算盈亏并调整库存。\n如需核对差异，可先点「保存」或关闭盲盘查看。"
                     : "已盘 " + n + " 项\n预计盘盈：+" + Ui.fmtQty(gain) + "\n预计盘亏：-" + Ui.fmtQty(loss) + "\n\n审核后将直接按实盘数调整库存。";
+            final String confirmedId=activeDoc.id, confirmedCompany=store.companyCode;
             new AlertDialog.Builder(act)
                     .setTitle("确认审核盘点单 " + activeDoc.no)
                     .setMessage(msg)
-                    .setPositiveButton("确定审核", (d, w) -> performSync(true))
+                    .setPositiveButton("确定审核", (d, w) -> {
+                        if(activeDoc==null || !confirmedId.equals(activeDoc.id) || !java.util.Objects.equals(confirmedCompany,store.companyCode)){Ui.toast(act,"盘点单或账套已切换，请重新确认审核");return;}
+                        performSync(true);
+                    })
                     .setNegativeButton("取消", null)
                     .show();
         } else {
@@ -543,28 +568,24 @@ public class StocktakeTab implements TabPage {
                 }
             }
             JSONObject body = new JSONObject().put("lines", lines);
-            saveBtn.setEnabled(false);
-            postBtn.setEnabled(false);
+            final String docId=activeDoc.id, company=store.companyCode;
+            MoveSubmission.Ticket ticket=submission.begin(store.server+"/api/checkdocs/"+docId+(post?"/post":""),store.token,body.toString());
+            if(ticket==null)return;
+            freezeControls(root);
             new Thread(() -> {
                 try {
-                    if (post) {
-                        ApiClient.postCheckDoc(store, activeDoc.id, body);
-                        store.deleteDraft(activeDoc.id);
-                    } else {
-                        ApiClient.saveCheckDoc(store, activeDoc.id, body);
-                        store.deleteDraft(activeDoc.id);
-                    }
-                    act.refreshData(() -> {
-                        saveBtn.setEnabled(true);
-                        postBtn.setEnabled(true);
-                        if (act.tts != null) act.tts.speakCue(post ? "盘点已审核" : "盘点已保存", post ? "posted" : "saved");
-                        Ui.toast(act, post ? "盘点已审核，库存已更新" : "盘点进度已保存到服务器");
-                    });
-                } catch (Exception e) {
+                    ApiClient.request(post?"POST":"PUT",ticket.url,ticket.token,new JSONObject(ticket.payload));
                     act.runOnUiThread(() -> {
-                        saveBtn.setEnabled(true);
-                        postBtn.setEnabled(true);
-                        Ui.toast(act, ApiClient.friendlyError(e));
+                        if(!submission.succeeded(ticket))return;
+                        restoreControls();
+                        if(!java.util.Objects.equals(company,store.companyCode) || !ticket.token.equals(store.token))return;
+                        store.deleteDraft(docId);
+                        act.refreshData(() -> Ui.toast(act,post?"盘点已审核，库存已更新":"盘点进度已保存到服务器"));
+                    });
+                } catch(Exception e) {
+                    act.runOnUiThread(() -> {
+                        if(!submission.finish(ticket))return;
+                        restoreControls();Ui.toast(act,ApiClient.friendlyError(e));
                     });
                 }
             }).start();
@@ -655,6 +676,7 @@ public class StocktakeTab implements TabPage {
         renderHero();
         renderList();
         renderThumbBar();
+        if(submission.isPending())freezeControls(root);
     }
 
     private void renderFilterPill(TextView pill, String key) {
