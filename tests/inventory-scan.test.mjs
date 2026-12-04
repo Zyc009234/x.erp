@@ -25,7 +25,8 @@ const context = vm.createContext({
 });
 const units = html.slice(html.indexOf('const unitsOf ='), html.indexOf('// 300 个'));
 const callback = html.slice(html.indexOf('  const addScan ='), html.indexOf("  $('#ckQ').addEventListener('keydown'"));
-vm.runInContext(units + callback, context);
+const validCount=html.slice(html.indexOf('function validCount('),html.indexOf('function canVoidCheck('));
+vm.runInContext(units + validCount + callback, context);
 button.onclick();
 assert.deepEqual(opened, ['session', '主仓']);
 const scan = code => context.window.__xerpInventoryScan('session', code);
@@ -48,3 +49,6 @@ assert.ok(scan('single').error);
 assert.equal(counts.p1, '14');
 assert.equal(paints, 3);
 console.log('PASS: inline JavaScript syntax; single/box quantities; draft input; invalid quantity; unknown barcode; stale/closed document');
+
+// Decimal counters can continue scanning from a fractional physical count.
+tb.isConnected=true;visible=true;p.dec=true;counts.p1='1.25';assert.equal(scan('single').counted,2.25);counts.p1='1.251';assert.ok(scan('single').error);

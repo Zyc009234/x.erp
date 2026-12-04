@@ -1973,11 +1973,11 @@ const unitSel = (p, cur, i) => p && p.units && p.units.length
 function parseQty(p, t) {
   t = String(t ?? '').replace(/\s+/g, '');
   if (t === '') return NaN;
-  if (/^\d+$/.test(t)) return +t;
+  if (/^\d+(?:\.\d+)?$/.test(t)) return +t;
   let total = 0, rest = t;
   const names = unitsOf(p).map(u => u.name).filter(Boolean).sort((a, b) => b.length - a.length);
   while (rest) {
-    const m = /^(\d+)/.exec(rest); if (!m) return NaN;
+    const m = /^(\d+(?:\.\d+)?)/.exec(rest); if (!m) return NaN;
     rest = rest.slice(m[1].length);
     const u = names.find(n => rest.startsWith(n));
     if (u) { total += +m[1] * rateOf(p, u); rest = rest.slice(u.length); }
@@ -1985,11 +1985,13 @@ function parseQty(p, t) {
   }
   return total;
 }
+function validCount(p,n){return Number.isFinite(n)&&n>=0&&(p.dec?Math.abs(n*100-Math.round(n*100))<1e-8:Number.isInteger(n));}
+function canVoidCheck(o){return can('inv.check')&&(isAdmin()||can('inv.others')||o.creatorId===ME.id);}
 const unitsToText = us => (us || []).map(u => u.name + '=' + u.rate + (u.barcode ? '/' + u.barcode : '') + (u.price != null ? '@' + u.price : '')).join('；');
 function textToUnits(t) {
   return String(t || '').split(/[;；,，\n]+/).map(x => x.trim()).filter(Boolean).map(x => {
-    const m = /^1?\s*([^=＝\s\/／\d@＠][^=＝\s\/／@＠]*)\s*[=＝]\s*(\d+)\s*[^\d\/／@＠]*?(?:[\/／]\s*([^@＠]+?))?(?:[@＠]\s*([\d.]+))?$/.exec(x);
-    if (!m) throw new Error('辅助单位格式不对：「' + x + '」，应写成 箱=12');
+    const m = /^1?\s*([^=＝\s\/／\d@＠][^=＝\s\/／@＠]*)\s*[=＝]\s*(\d+(?:\.\d+)?)\s*[^\d\/／@＠]*?(?:[\/／]\s*([^@＠]+?))?(?:[@＠]\s*([\d.]+))?$/.exec(x);
+    if (!m || !Number.isFinite(+m[2]) || +m[2]<0.0001 || +m[2]>100000) throw new Error('辅助单位格式不对：「' + x + '」，应写成 箱=12 或 包=0.5（换算率 0.0001～100000）');
     return {name:m[1], rate:+m[2], barcode:(m[3] || '').trim(), ...(m[4] != null ? {price:+m[4]} : {})};
   });
 }
@@ -2993,7 +2995,8 @@ function salesPrintPage(o, { showMoney, tpl, items, offset = 0, page = 1, pages 
     <div class="sales-meta"><div>单据编号：<b>${esc(value('no'))}</b><br>单据日期：${esc(value('date'))}${value('wh') ? `<br>仓库：${esc(value('wh'))}` : ''}</div><div>客户名称：${esc(value('party'))}<br>收货地址：${esc(value('address') || '—')}${value('contact') ? `<br>收货联系：${esc(value('contact'))}` : ''}</div></div>
     <table class="sales-table"><colgroup>${allCols.map(c=>`<col${width(c)?` style="width:${width(c)}"`:''}>`).join('')}</colgroup><thead><tr>${allCols.map(c=>`<th${align(c)?` style="text-align:${align(c)}"`:''}>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>${rows.map((it,n) => `<tr>${allCols.map(c => `<td data-col="${c.k}"${align(c)?` style="text-align:${align(c)}"`:''} class="${['price','amount','qty'].includes(c.k) ? 'r sales-number' : ['idx','unit'].includes(c.k) ? 'c' : ''}">${esc(cell(c,it,n))}</td>`).join('')}</tr>`).join('')}</tbody><tfoot><tr>${subtotal}</tr><tr><td colspan="${allCols.length}" class="sales-total">合计：${moneyText(fullAmount)}${showMoney && tpl.upper !== false ? `　大写：${esc(rmbUpper(fullAmount))}` : ''}</td></tr></tfoot></table>
     <div class="sales-adjust"><span>整单优惠/抹零：${moneyText(d.discount)}</span><span>运费：${moneyText(d.shippingFee)}</span><span>抹零：—</span><span>本单应收：${moneyText(due)}</span></div>
-    <div class="sales-receipt"><span>收款账户：${showMoney ? esc(accounts) : '—'}</span><span>本单实收：${moneyText(full.received)}</span></div>
+    <div class="sales-receipt"><span>收款账户：${showMoney ? esc(accounts) : '—'}</span><span>本单实收：${moneyText(Math.max(0,(full.received||0)-(full.offset||0)))}</span></div>
+    ${showMoney&&full.offset?'<div class="sales-receipt">非现金冲抵：'+moneyText(full.offset)+'</div>':''}
     <div class="sales-notes">备注：${esc(d.remark || '—')}</div><div class="sales-contact"><span>店铺地址：${esc(tpl.shopAddress || '—')}</span><span>店铺电话：${esc(tpl.shopPhone || '—')}</span></div>
     ${signs.length ? `<div class="s-sign">${signs.map(s => `<span>${esc(s)}：${(s.includes('签') || s.includes('收')) && full.signature ? `<img src="${esc(full.signature)}" style="height:28px;vertical-align:middle;margin-left:4px">` : esc(signValues[s] || '')}</span>`).join('')}</div>` : ''}${tpl.footer ? `<div class="s-foot">${esc(tpl.footer)}</div>` : ''}
     <div class="foot sales-brand"><span>x.erp</span><span>第${page}页/共${pages}页</span><span>打印时间：${esc(printedAt || fmtTime(new Date()))}</span></div></div>`;
@@ -3035,7 +3038,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
   if (isReceiptPaper(usePaper)) {
     const amt = sum(d.items, i => i.amount), qtyTot = sum(d.items, i => i.qty);
     const disc = d.discount || 0, payable = Math.max(0, +(amt - disc + (d.shippingFee || 0)).toFixed(2));
-    const paid = ORD[kind] ? (+(o[ORD[kind].paidKey] || 0)) : 0;
+    const paid = ORD[kind] ? Math.max(0,Number(o[ORD[kind].paidKey]||0)-(kind==='sales'?Number(o.offset||0):0)) : 0;
     const metaRows = K.meta.filter(k => tpl.meta[k]).map(k => {
       const v = d.meta[k], [l, x] = Array.isArray(v) ? v : [SLIP_META[k], v];
       return x ? `<div class="rc-row"><span>${esc(l)}</span><span>${esc(x)}</span></div>` : '';
@@ -3054,6 +3057,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
       ${showMoney && d.shippingFee ? `<div class="rc-row"><span>运费</span><span>¥${d.shippingFee.toFixed(2)}</span></div>` : ''}
       ${showMoney ? `<div class="rc-row rc-tot"><span>应收金额</span><span>¥${payable.toFixed(2)}</span></div>` : ''}
       ${showMoney && paid > 0 ? `<div class="rc-row"><span>已收/实收</span><span>¥${paid.toFixed(2)}</span></div>` : ''}
+      ${showMoney && kind==='sales' && o.offset ? `<div class="rc-row"><span>非现金冲抵</span><span>¥${Number(o.offset).toFixed(2)}</span></div>` : ''}
       ${d.remark ? `<div class="rc-hr"></div><div>备注：${esc(d.remark)}</div>` : ''}
       ${tpl.receiptBarcode !== false && d.meta.no ? `<div class="rc-hr"></div>${receiptBarcodeSvg(d.meta.no)}` : ''}
       <div class="rc-ft">${tpl.footer ? esc(tpl.footer) : '感谢惠顾，欢迎下次光临！'}</div>
@@ -3409,12 +3413,13 @@ function pageCheckDocs() {
     {t:'制单人', r:o => esc(o.creator)},
     {t:'审核人', r:o => esc(o.poster || '-')},
     {t:'状态', r:o => badge(o.status, CHECK_COLOR[o.status])},
-    {t:'操作', r:o => `<div class="ops">${o.status === '盘点中' && can('inv.check') ? tbtn('录入', 'checkOpen', o.id, 'primary') : tbtn('查看', 'checkOpen', o.id)}${can('inv.print') ? tbtn('打印', 'checkPrint', o.id) : ''}${o.status === '盘点中' && can('inv.check') ? tbtn('作废', 'checkVoid', o.id, 'danger-text') : ''}</div>`}
-  ], bulk:can('inv.check') ? {label:'盘点单', actions:[{label:'批量作废', run:async ids => { for (const id of ids) await api('POST', '/api/checkdocs/' + id + '/void', {}); toast(`已作废 ${ids.length} 张`, 'success'); }}]} : undefined});
+    {t:'操作', r:o => `<div class="ops">${o.status === '盘点中' && can('inv.check') ? tbtn('录入', 'checkOpen', o.id, 'primary') : tbtn('查看', 'checkOpen', o.id)}${can('inv.print') ? tbtn('打印', 'checkPrint', o.id) : ''}${o.status === '盘点中' && canVoidCheck(o) ? tbtn('作废', 'checkVoid', o.id, 'danger-text') : ''}</div>`}
+  ], bulk:can('inv.check') ? {label:'盘点单', actions:[{label:'批量作废', run:async ids => { for (const id of ids) { const o=byId(db.checkDocs,id);if(!o||!canVoidCheck(o))throw new Error('只能作废本人或获授权的盘点任务');await api('POST', '/api/checkdocs/' + id + '/void', {}); } toast(`已作废 ${ids.length} 张`, 'success'); }}]} : undefined});
 }
 function checkOpen(id) {
   const o = byId(db.checkDocs, id); if (!o) return toast('盘点单不存在或无权查看', 'error');
   const editable = o.status === '盘点中' && can('inv.check'), done = o.status === '已完成', mo = canMoney();
+  const canCount=l=>editable&&(!o.assignments?.[l.productId]||o.assignments[l.productId]===ME.id||o.creatorId===ME.id||isAdmin());
   const blind=!!o.blind&&o.status==='盘点中'&&!isAdmin()&&!can('inv.checkpost');
   const scanSession = uid();
   const counts = Object.fromEntries(o.lines.map(l => [l.productId, l.counted == null ? '' : String(l.counted)]));
@@ -3434,7 +3439,7 @@ function checkOpen(id) {
     <tbody id="ckRows">${o.lines.map(l => { const p = prodOf(l.productId), changed = !done && curBook(l) !== l.book; return `<tr data-pid="${l.productId}" data-q="${esc((p.sku + ' ' + p.name + ' ' + (p.spec || '')).toLowerCase())}">
       <td><b>${esc(p.name)}</b><div class="sub-t">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''}</div></td><td>${esc(p.unit)}</td>
       <td class="num">${blind?'盲盘':curBook(l)}${!blind&&stockText(p, curBook(l)) ? `<div class="sub-t">${esc(stockText(p, curBook(l)))}</div>` : ''}${changed ? `<div class="sub-t" title="创建盘点单时的账面数">建单时 ${l.book}</div>` : ''}</td>
-      <td>${editable ? `<input inputmode="${(p.units || []).length ? 'text' : 'numeric'}" data-pid="${l.productId}" value="${esc(counts[l.productId])}" ${(p.units || []).length ? `placeholder="如 2${esc(p.units[0].name)}3" title="可按 ${esc(unitsOf(p).map(u => u.name).join(' / '))} 录入，例如 2${esc(p.units[0].name)}3 = ${2 * p.units[0].rate + 3}"` : ''}><div class="sub-t ck-u"></div>` : l.counted == null ? '<span class="sub-t">未盘</span>' : l.counted + (stockText(p, l.counted) ? `<div class="sub-t">${esc(stockText(p, l.counted))}</div>` : '')}</td>
+      <td>${canCount(l) ? `<input inputmode="${(p.units || []).length ? 'text' : p.dec ? 'decimal' : 'numeric'}" data-pid="${l.productId}" value="${esc(counts[l.productId])}" ${(p.units || []).length ? `placeholder="如 2${esc(p.units[0].name)}3" title="可按 ${esc(unitsOf(p).map(u => u.name).join(' / '))} 录入，例如 2${esc(p.units[0].name)}3 = ${2 * p.units[0].rate + 3}"` : ''}><div class="sub-t ck-u"></div>` : l.counted == null ? '<span class="sub-t">未盘</span>' : l.counted + (stockText(p, l.counted) ? `<div class="sub-t">${esc(stockText(p, l.counted))}</div>` : '')}</td>
       <td class="num ck-d"></td>${mo ? '<td class="num ck-a"></td>' : ''}</tr>`; }).join('')}</tbody></table></div>
     <div class="o-total" id="ckSum"></div></div>
   <div class="m-foot">${can('inv.print') ? `<button class="btn" style="margin-right:auto" data-act="checkPrint" data-id="${o.id}">${ic('printer')}打印</button>` : '<span style="margin-right:auto"></span>'}
@@ -3464,7 +3469,7 @@ function checkOpen(id) {
   if ($('#ckLoop')) $('#ckLoop').onchange = e => { prefs.ckLoop = e.target.checked; LS.set('prefs', prefs); $('#ckQ').focus(); };
   const addScan = (p, code, inp) => {
     const add = rateOf(p, unitByCode(p, code)), cur = cnt(p.id);
-    if (cur != null && (!Number.isInteger(cur) || cur < 0)) return {error:'请先修正该商品的实盘数量'};
+    if (cur != null && !validCount(p,cur)) return {error:'请先修正该商品的实盘数量'};
     const counted = (cur ?? 0) + add;
     counts[p.id] = inp.value = String(counted);
     paint(inp.closest('tr')); summary(); filter();
@@ -3508,24 +3513,24 @@ function checkOpen(id) {
     const ins = [...tb.querySelectorAll('input')].filter(x => x.closest('tr').style.display !== 'none'), i = ins.indexOf(e.target);
     if (ins[i + 1]) { ins[i + 1].focus(); ins[i + 1].select(); } else $('#ckQ').focus();
   });
-  const lines = () => o.lines.map(l => ({productId:l.productId, counted:cnt(l.productId)}));
-  const bad = () => lines().some(l => l.counted != null && (!Number.isInteger(l.counted) || l.counted < 0));
+  const lines = () => o.lines.filter(canCount).map(l => ({productId:l.productId, counted:cnt(l.productId)}));
+  const bad = () => lines().some(l => l.counted != null && !validCount(prodOf(l.productId),l.counted));
   $('#ckQ').focus();
   if(blind) { $('#ckFill')?.remove();$('#ckF option[value=diff]')?.remove(); }
   uxCheckTools(o);
   if ($('#ckFill')) $('#ckFill').onclick = () => {
     let n = 0;
-    o.lines.forEach(l => { if (counts[l.productId] === '') { counts[l.productId] = String(curBook(l)); n++; } });
+    o.lines.forEach(l => { if (canCount(l)&&counts[l.productId] === '') { counts[l.productId] = String(curBook(l)); n++; } });
     tb.querySelectorAll('input').forEach(x => { x.value = counts[x.dataset.pid]; paint(x.closest('tr')); });
     summary(); toast(`已按账面填充 ${n} 个商品`, 'info');
   };
   if ($('#ckSave')) $('#ckSave').onclick = async () => {
-    if (bad()) return toast('实盘数量写法不对，应为非负整数，或像 2箱3 这样带单位', 'error');
+    if (bad()) return toast('实盘数量写法不对：小数商品最多两位小数，普通商品为非负整数，也可按 2箱3 录入', 'error');
     try { await api('PUT', '/api/checkdocs/' + o.id, {lines:lines(),version:o.version}); await reload(); render(); toast('已保存'); checkOpen(o.id); }
     catch (e) { toast(e.message, 'error'); }
   };
   if ($('#ckPost')) $('#ckPost').onclick = () => {
-    if (bad()) return toast('实盘数量写法不对，应为非负整数，或像 2箱3 这样带单位', 'error');
+    if (bad()) return toast('实盘数量写法不对：小数商品最多两位小数，普通商品为非负整数，也可按 2箱3 录入', 'error');
     const s = summary();
     if (!s.n) return toast('还没有录入任何实盘数量', 'error');
     const sent = editable ? lines() : undefined;
@@ -3553,7 +3558,7 @@ function checkPrint(id) {
   printFrame(o.no, body, 'a4');
 }
 function checkVoid(id) {
-  const o = byId(db.checkDocs, id);
+  const o = byId(db.checkDocs, id);if(!o||!canVoidCheck(o))return toast('无权作废该盘点任务','error');
   confirmBox(`确定作废盘点单 ${o.no} 吗？作废后不会调整任何库存。`, () => mutate('POST', `/api/checkdocs/${id}/void`, {}, '盘点单已作废'));
 }
 
@@ -5985,9 +5990,23 @@ async function glBulkAction(action,ids,vouchers){
   if(failed.length){await pageAccounting();throw new Error(`完成 ${succeeded} 张，失败 ${failed.length} 张；失败项保留选择。`+failed.join('；'));}
   toast(`已${action==='approve'?'审核':'记账'} ${succeeded} 张凭证`);
 }
+function glSourceLinks(snapshot){
+ if(!snapshot)return '';const s=snapshot,links=[];
+ const add=(col,id,perm,action,value)=>{const o=byId(db[col]||[],id);if(o&&can(perm))links.push(`<button class="btn" data-act="${action}" data-id="${esc(value||id)}">${esc(o.no||o.ref||o.date||'来源记录')}</button>`);};
+ if(s.col==='stockDocs'){
+  add('stockDocs',s.id,'inv.view','docView');const cfg={sales:['sales','sales'],purchase:['purchases','purchase'],salesReturn:['salesReturns','sales'],purchaseReturn:['purchaseReturns','purchase']}[s.srcOrderKind];
+  if(cfg)add(cfg[0],s.srcOrderId,cfg[1],'orderView',s.srcOrderKind+'|'+s.srcOrderId);
+ }else if(s.col==='productionOrders')add(s.col,s.id,'production.view','productionView');
+ else if(s.col==='expenses')add(s.col,s.id,can('finance')?'finance':can('exp.approve')?'exp.approve':'expense','expView');
+ else if(s.col==='finance')add(s.col,s.id,'finance','glFinanceSource');
+ else if(s.col==='partyPayments'){const o=byId(db.partyPayments||[],s.id);if(o&&can('finance'))links.push(`<button class="btn" data-act="partyPayment" data-id="${o.partyType==='supplier'?'suppliers':'customers'}|${esc(o.partyId)}">往来收付款记录</button>`);}
+ else if(s.col==='stockLogs'&&can('inv.view'))links.push('<button class="btn" data-act="go" data-id="inventory">查看库存明细账</button>');
+ else if(s.col==='acctTransfers'&&can('finance'))links.push('<button class="btn" data-act="glAccountTransfers">查看账户转账记录</button>');
+ return links.join(' ')||'<p>当前账号无可访问的关联单据，或来源已删除。</p>';
+}
 function glVoucherView(v){
-  openModal(modalHead('凭证 '+esc(v.no))+`<div class="m-body"><p>${esc(v.date)} · ${esc(v.summary)}</p><table class="tbl"><tr><th>科目</th><th>借方</th><th>贷方</th><th>摘要／辅助核算</th></tr>${v.lines.map(l=>`<tr><td>${esc(l.subjectCode)} ${esc(l.subjectName)}</td><td>${money(l.debitCents/100)}</td><td>${money(l.creditCents/100)}</td><td>${esc(l.summary||'')}<div>${esc(glAuxText(l.aux))}</div></td></tr>`).join('')}</table><p>来源：${esc(v.sourceKey||'手工录入')}</p><button class="btn" id="glSource">查看来源快照</button><div id="glVoucherActions" class="ops"></div></div>`,'lg');
-  $('#glSource').onclick=async()=>{const r=await api('GET',`/api/accounting/vouchers/${v.id}/source`);openModal(modalHead('凭证来源快照')+'<div class="m-body"><pre style="white-space:pre-wrap">'+esc(JSON.stringify(r,null,2))+'</pre></div>','lg');};
+  openModal(modalHead('凭证 '+esc(v.no))+`<div class="m-body"><p>${esc(v.date)} · ${esc(v.summary)}</p><table class="tbl"><tr><th>科目</th><th>借方</th><th>贷方</th><th>摘要／辅助核算</th></tr>${v.lines.map(l=>`<tr><td>${esc(l.subjectCode)} ${esc(l.subjectName)}</td><td>${money(l.debitCents/100)}</td><td>${money(l.creditCents/100)}</td><td>${esc(l.summary||'')}<div>${esc(glAuxText(l.aux))}</div></td></tr>`).join('')}</table><p>来源：${esc(v.sourceKey||'手工录入')}</p><button class="btn" id="glSource">查看来源单据</button><div id="glVoucherActions" class="ops"></div></div>`,'lg');
+  $('#glSource').onclick=async()=>{const r=await api('GET',`/api/accounting/vouchers/${v.id}/source`);openModal(modalHead('凭证来源')+'<div class="m-body">'+glSourceLinks(r.event?.snapshot)+'<details><summary>查看来源快照</summary><pre style="white-space:pre-wrap">'+esc(JSON.stringify(r,null,2))+'</pre></details></div>','lg');};
   const button=(label,action)=>{const b=document.createElement('button');b.className='btn';b.textContent=label;$('#glVoucherActions').append(b);b.onclick=()=>{if(action==='edit')return glVoucherEdit(v);if(action==='reverse')return formModal({title:'冲回凭证',fields:[{n:'reason',l:'冲回原因',req:1},{n:'date',l:'调整日期',type:'date',def:today()}],onSubmit:x=>glWrite(`/api/accounting/vouchers/${v.id}/actions/reverse`,{...x,version:v.version},'已生成反向凭证，请审核并记账')});return glWrite(`/api/accounting/vouchers/${v.id}/actions/${action}`,{version:v.version});};};
   if(v.status==='draft'&&!v.sourceKey&&['manual','opening'].includes(v.kind)&&glCan('edit'))button('编辑草稿','edit');
   if(v.status==='draft'&&glCan('audit'))button('审核','approve');if(v.status==='approved'&&glCan('post'))button('记账','post');if(['draft','approved'].includes(v.status)&&glCan('edit'))button('作废','cancel');if(v.status==='posted'&&!v.reversedBy&&glCan('edit'))button('生成反向凭证','reverse');
@@ -6019,10 +6038,11 @@ function purchaseRequestEdit(o,initial=[]){
 function purchaseRequestView(o){
   openModal(modalHead('采购申请 '+esc(o.no))+`<div class="m-body"><p>${esc(o.purpose)} · ${esc(o.status)} · ${esc(o.execution)}</p><table class="tbl"><tr><th>商品</th><th>申请量</th><th>已转</th><th>剩余</th></tr>${o.items.map(i=>`<tr><td>${esc(prodOf(i.productId).name)}</td><td>${num(i.qty)}</td><td>${num(i.allocatedQty)}</td><td>${num(i.remainingQty)}</td></tr>`).join('')}</table><div class="ops" id="prActions"></div></div>`,'lg');
   const action=(label,a,extra)=>{const b=document.createElement('button');b.className='btn';b.textContent=label;$('#prActions').append(b);b.onclick=async()=>{if(extra)return extra();if(!['reject','close'].includes(a))return mutate('POST',`/api/purchase-requests/${o.id}/actions/${a}`,{version:o.version,idempotencyKey:crypto.randomUUID()},'申请已处理');formModal({title:label,fields:[{n:'reason',l:'说明',req:['reject','close'].includes(a)}],onSubmit:v=>mutate('POST',`/api/purchase-requests/${o.id}/actions/${a}`,{...v,version:o.version,idempotencyKey:crypto.randomUUID()},'申请已处理')});};};
-  if(['草稿','驳回','撤回'].includes(o.status)){action('修改','edit',()=>purchaseRequestEdit(o));action('提交审批','submit',()=>purchaseRequestSubmit(o));}
-  if(o.status==='待审'){action('批准','approve');action('驳回','reject');action('撤回','withdraw');}
+  const owner=o.creatorId===ME.id,step=o.steps?.[o.current],approver=!owner&&step?.approvers.includes(ME.username)&&!step.acted?.includes(ME.username);
+  if(owner&&['草稿','驳回','撤回'].includes(o.status)){action('修改','edit',()=>purchaseRequestEdit(o));action('提交审批','submit',()=>purchaseRequestSubmit(o));}
+  if(o.status==='待审'){if(approver){action('批准','approve');action('驳回','reject');}if(owner)action('撤回','withdraw');}
   if(o.status==='批准'&&!o.closed&&can('purchase')){action('转采购','convert',()=>purchaseRequestConvert([o]));action('关闭余量','close');}
-  if(!['取消'].includes(o.status))action('取消申请','cancel');
+  if(o.status!=='取消'&&(owner||can('purchase'))&&!o.items.some(i=>i.allocatedQty>0))action('取消申请','cancel');
 }
 async function purchaseRequestSubmit(o){
   const defaults=db.settings.purchaseRequestFlow||[];
@@ -6309,6 +6329,11 @@ function mountPartyCombo({ box, col, label }) {
   });
 }
 // 商品明细跟入库单一样：输入编码 / 条码 / 名称搜索，扫码枪录入后回车；退货单可关联原单，按原单带出可退数量和单价
+function orderLineAmount(i,mode){
+  const rate=['zero','exempt'].includes(i.taxCategory)?0:Number(i.taxRate||0);
+  const unit=Math.round((Number(i.price||0)*(mode==='exclusive'?1+rate/100:1)+Number.EPSILON)*1e6)/1e6;
+  return Number(i.qty||0)*unit-Number(i.lineDiscount||0);
+}
 function orderModal(kind, id, srcId0, options = {}) {
   const C = ORD[kind], o = id ? byId(db[C.db], id) : options.seed || null, S0 = C.src && ORD[C.src];
   const blank = () => ({productId:'', unit:'', qty:1, price:'', lineDiscount:'',note:''});
@@ -6374,7 +6399,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   <div class="o-total">合计数量<b id="oQty">0</b>&nbsp;&nbsp;${C.src ? '合计金额' : '应' + C.payWord}<b id="oTotal">¥0.00</b></div></div>
   <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="oSave">保存${C.src ? '' : '订单'}</button>${kind==='sales'&&can('inv.out')&&(!o||o.status==='待发货')?`<button class="btn primary" id="oSaveShip">${docApproveOn('out')?'保存并提交出库审核':'保存并发货'}</button>`:''}</div>`, 'xl');
   const tb = $('#oItems');
-  const sub = it => {const r=it.taxRate===''||it.taxRate==null?0:+it.taxRate; const gross=$('#oTaxMode')?.value==='exclusive' ? (+it.price||0)*(1+(['zero','exempt'].includes(it.taxCategory)?0:r)/100) : (+it.price||0);return (+it.qty||0)*gross-(+it.lineDiscount||0);};
+  const sub = it => orderLineAmount(it,$('#oTaxMode')?.value);
   const disc = () => $('#oDisc') ? +$('#oDisc').value || 0 : 0;
   const freight = () => $('#oShippingFee') ? +$('#oShippingFee').value || 0 : 0;
   const updTotal = () => {
@@ -6428,7 +6453,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   };
   tb.addEventListener('change', e => {
     const t = e.target, i = +t.dataset.i;
-    if (['taxRate','taxCategory','deductible'].includes(t.dataset.k)) { draft.items[i][t.dataset.k]=t.dataset.k==='deductible'?t.checked:t.value;updTotal(); }
+    if (['taxRate','taxCategory','deductible'].includes(t.dataset.k)) { draft.items[i][t.dataset.k]=t.dataset.k==='deductible'?t.checked:t.value;const amount=t.closest('tr').querySelector('[data-k="lineAmount"]');if(amount)amount.value=sub(draft.items[i]).toFixed(2);updTotal(); }
     if (['reasonId','reasonNote'].includes(t.dataset.k))draft.items[i][t.dataset.k]=t.value;
     if (t.dataset.k === 'product') pickOnce(t, pick);
     if (t.dataset.k === 'unit') { const it = draft.items[i], p = byId(db.products, it.productId), r0 = rateOf(p, it.unit); it.unit = t.value; if (it.price !== '') it.price = +(it.price / r0 * rateOf(p, it.unit)).toFixed(4); renderItems(); }
@@ -6437,6 +6462,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   tb.addEventListener('input', e => {
     const t = e.target, i = +t.dataset.i, k = t.dataset.k;
     if(k==='note')draft.items[i].note=t.value;
+    if(k==='taxRate'){draft.items[i].taxRate=t.value;const amount=t.closest('tr').querySelector('[data-k="lineAmount"]');if(amount)amount.value=sub(draft.items[i]).toFixed(2);updTotal();}
     if (k === 'qty' || k === 'price' || k === 'lineDiscount') {
       draft.items[i][k] = t.value === '' ? '' : +t.value;
       const amt = sub(draft.items[i]);
@@ -6445,7 +6471,7 @@ function orderModal(kind, id, srcId0, options = {}) {
       updTotal();
     }
     if (k === 'lineAmount') {
-      const it = draft.items[i], amt = t.value === '' ? null : +t.value, base = (+it.qty || 0) * (+it.price || 0);
+      const it = draft.items[i], amt = t.value === '' ? null : +t.value, base = orderLineAmount({...it,lineDiscount:0},$('#oTaxMode')?.value);
       if (amt != null && Number.isFinite(amt) && amt >= 0) {
         it.lineDiscount = +(base - amt).toFixed(2);
         const ld = t.closest('tr').querySelector('[data-k="lineDiscount"]');
@@ -6489,10 +6515,11 @@ function orderModal(kind, id, srcId0, options = {}) {
   if (kind === 'purchase' && $('#poFlowMode')) {
     const defFlow = (db.settings && db.settings.purchaseFlow) || {};
     const existingSteps = o && o.approval && Array.isArray(o.approval.steps) && o.approval.steps.length ? o.approval.steps : null;
-    const initOn = existingSteps ? true : (!o && !!defFlow.enabled && Array.isArray(defFlow.steps) && defFlow.steps.length > 0);
+    const initOn = o?.useFlow!==undefined ? o.useFlow : existingSteps ? true : (!o && !!defFlow.enabled && Array.isArray(defFlow.steps) && defFlow.steps.length > 0);
     poSteps = (existingSteps || (defFlow.steps && defFlow.steps.length ? defFlow.steps : [{ name: '采购主管审核', approvers: [], mode: 'all' }])).map(s => ({ name: s.name || '', approvers: [...(s.approvers || [])], mode: s.mode === 'any' ? 'any' : 'all' }));
     poCc = [...((o && o.cc) || defFlow.cc || [])];
     $('#poFlowMode').value = initOn ? 'flow' : 'simple';
+    draft.captureApproval=()=>({useFlow:$('#poFlowMode').value==='flow',approvalSteps:structuredClone(poSteps),cc:[...poCc]});
     const renderPoFlow = () => {
       const on = $('#poFlowMode').value === 'flow';
       $('#poFlowBox').style.display = on ? '' : 'none';
@@ -6562,7 +6589,7 @@ function orderModal(kind, id, srcId0, options = {}) {
     if (!items.length) return toast('请至少添加一个商品', 'error');
     if (items.some(isQtyInvalid)) return toast('数量格式不正确（普通商品须为正整数，小数商品最多两位小数）', 'error');
     if (items.some(i => +i.price < 0)) return toast('单价不能为负', 'error');
-    if (items.some(i => +i.lineDiscount > (+i.qty * +i.price) + 0.001)) return toast('行小计不能小于 0', 'error');
+    if (items.some(i => +i.lineDiscount > orderLineAmount({...i,lineDiscount:0},$('#oTaxMode')?.value) + 0.001)) return toast('行小计不能小于 0', 'error');
     if (disc() < 0 || disc() > sum(items, sub) + 0.001) return toast('优惠金额要在 0 到明细合计之间', 'error');
     let flowPayload = {};
     if (kind === 'purchase' && $('#poFlowMode')) {
@@ -12884,11 +12911,11 @@ function uxLabelTable(body) {
 function uxOrderExtra(){return Object.fromEntries(['paymentDays','dueDate','expectedDate','creditOverrideReason','landedCost','landedMethod'].filter(k=>document.getElementById('ux_'+k)).map(k=>[k,document.getElementById('ux_'+k).value]));}
 function uxOrderPayload(kind,draft){
   const val=id=>document.getElementById(id)?.value||'';
-  return {partyId:val('oParty'),date:val('oDate'),handler:val('oHandler'),remark:val('oRemark'),address:val('oAddress'),taxMode:val('oTaxMode'),shippingTaxRate:val('oFreightRate'),discount:Number(val('oDisc')||0),shippingFee:Number(val('oShippingFee')||0),...uxOrderExtra(),
+  return {partyId:val('oParty'),date:val('oDate'),handler:val('oHandler'),remark:val('oRemark'),address:val('oAddress'),taxMode:val('oTaxMode'),shippingTaxRate:val('oFreightRate'),discount:Number(val('oDisc')||0),shippingFee:Number(val('oShippingFee')||0),...uxOrderExtra(),...(kind==='purchase'?draft.captureApproval?.()||{}:{}),
     items:draft.items.filter(i=>i.productId).map(i=>({...i,qty:Number(i.qty),price:Number(i.price||0),lineDiscount:Number(i.lineDiscount||0)}))};
 }
 function uxSeed(kind,payload){
-  return {...payload,[ORD[kind].partyKey]:payload.partyId,pricingVersion:payload.taxMode&&payload.taxMode!=='legacy'?1:undefined,
+  return {...payload,approval:payload.approvalSteps?{steps:structuredClone(payload.approvalSteps)}:undefined,[ORD[kind].partyKey]:payload.partyId,pricingVersion:payload.taxMode&&payload.taxMode!=='legacy'?1:undefined,
     items:(payload.items||[]).map(i=>{const p=prodOf(i.productId),rate=rateOf(p,i.unit);return {...i,qty:Number(i.qty)*rate,uqty:Number(i.qty),rate,price:Number(i.price||0)/rate,uprice:Number(i.price||0),tax:payload.taxMode&&payload.taxMode!=='legacy'?{rateBps:i.taxRate===''||i.taxRate==null?null:Number(i.taxRate)*100,category:i.taxCategory||'normal',deductible:!!i.deductible}:undefined};})};
 }
 function uxDraftLocalKey(){return 'uxDrafts:'+String(PORTAL_COMPANY?.code||location.origin)+':'+ME.id;}
@@ -12981,24 +13008,37 @@ function uxPendingDocs(kind,o){
 }
 function uxQuotesPage(){
   $('#view').innerHTML=pageHead('报价单','报价独立保存；客户确认后转销售订单','<button class="btn" data-act="uxQuotesBack">返回销售</button><button class="btn primary" data-act="uxQuoteNew">新增报价</button>')+'<div class="card">'+toolbar('uxQuotes')+'<div id="list-uxQuotes"></div></div>';
-  mountList('uxQuotes',{rows:()=>db.quotations||[],search:q=>q.no+q.remark+partyName('sales',q),columns:[{t:'报价单号',r:q=>esc(q.no)},{t:'客户',r:q=>esc(partyName('sales',q))},{t:'有效期',r:q=>esc(q.validUntil)},{t:'版本',r:q=>q.revision},{t:'金额',r:q=>money(orderTotal(q))},{t:'状态',r:q=>esc(q.status)},{t:'操作',r:q=>['草稿','已发送','已拒绝'].includes(q.status)?`<button class="tbtn" data-act="uxQuoteEdit" data-id="${q.id}">修改／修订</button><button class="tbtn" data-act="uxQuoteState" data-id="send|${q.id}">标记已发送</button><button class="tbtn" data-act="uxQuoteConfirm" data-id="${q.id}">客户确认</button><button class="tbtn" data-act="uxQuoteState" data-id="reject|${q.id}">客户拒绝</button><button class="tbtn" data-act="uxQuoteState" data-id="cancel|${q.id}">取消</button><button class="tbtn" data-act="uxQuotePrint" data-id="${q.id}">打印报价</button>`:q.status==='已确认'?`<button class="tbtn" data-act="uxQuoteConvert" data-id="${q.id}">转销售订单</button>`:q.saleId?`<button class="tbtn" data-act="orderView" data-id="sales|${q.saleId}">查看销售单</button>`:esc(q.status)}]});
+  mountList('uxQuotes',{rows:()=>db.quotations||[],search:q=>q.no+q.remark+partyName('sales',q),columns:[{t:'报价单号',r:q=>`<button class="tbtn" data-act="uxQuotePreview" data-id="${q.id}">${esc(q.no)}</button>`},{t:'客户',r:q=>esc(partyName('sales',q))},{t:'有效期',r:q=>esc(q.validUntil)},{t:'版本',r:q=>q.revision},{t:'金额',r:q=>money(orderTotal(q))},{t:'状态',r:q=>esc(q.status)},{t:'操作',r:q=>`<button class="tbtn" data-act="uxQuotePrint" data-id="${q.id}">打印报价</button>`+(['草稿','已发送','已拒绝'].includes(q.status)?`<button class="tbtn" data-act="uxQuoteEdit" data-id="${q.id}">修改／修订</button><button class="tbtn" data-act="uxQuoteState" data-id="send|${q.id}">标记已发送</button><button class="tbtn" data-act="uxQuoteConfirm" data-id="${q.id}">客户确认</button><button class="tbtn" data-act="uxQuoteState" data-id="reject|${q.id}">客户拒绝</button><button class="tbtn" data-act="uxQuoteState" data-id="cancel|${q.id}">取消</button>`:q.status==='已确认'?`<button class="tbtn" data-act="uxQuoteConvert" data-id="${q.id}">转销售订单</button>`:q.saleId?`<button class="tbtn" data-act="orderView" data-id="sales|${q.saleId}">查看销售单</button>`:esc(q.status))}]});
 }
-function uxQuotePrint(q){printFrame('报价单 '+q.no,'<h1>'+esc(db.settings.company)+'</h1><h2>报价单 '+esc(q.no)+'</h2><p>客户：'+esc(partyName('sales',q))+'　有效期至：'+esc(q.validUntil)+'</p><table><tr><th>商品</th><th>数量</th><th>单价</th><th>行备注</th></tr>'+q.items.map(i=>'<tr><td>'+esc(prodOf(i.productId).name)+'</td><td>'+lineQty(i)+'</td><td>'+money(linePrice(i))+'</td><td>'+esc(i.note||'')+'</td></tr>').join('')+'</table><p>合计：'+money(orderTotal(q))+'</p><p>'+esc(q.remark||'')+'</p>','a4');}
+function uxQuoteDetail(q){
+ return '<p>客户：'+esc(partyName('sales',q))+'　日期：'+esc(q.date)+'　有效期至：'+esc(q.validUntil)+'　'+esc(q.status)+' · 版本 '+q.revision+'</p><div class="table-wrap"><table class="tbl"><tr><th>商品／编号</th><th>规格</th><th>单位</th><th>数量</th><th>单价</th><th>行调整</th><th>行金额</th><th>行备注</th></tr>'+q.items.map(i=>{const p=prodOf(i.productId);return '<tr><td>'+esc(p.name)+' / '+esc(p.sku)+'</td><td>'+esc(p.spec||'')+'</td><td>'+esc(i.unit||p.unit)+'</td><td>'+lineQty(i)+'</td><td>'+money(linePrice(i))+'</td><td>'+money(i.lineDiscount||0)+'</td><td>'+money(i.tax?i.tax.grossCents/100:i.qty*i.price-(i.lineDiscount||0))+'</td><td>'+esc(i.note||'')+'</td></tr>';}).join('')+'</table></div><p>整单优惠：'+money(q.discount||0)+'　运费：'+money(q.shippingFee??(q.shippingTax?.grossCents||0)/100)+'　合计：'+money(orderTotal(q))+'</p><p>'+esc(q.remark||'')+'</p>';
+}
+function uxQuotePrint(q){printFrame('报价单 '+q.no,'<h1>'+esc(db.settings.company)+'</h1><h2>报价单 '+esc(q.no)+'</h2>'+uxQuoteDetail(q),'a4');}
+function uxPaymentSummary(rows,discount,due){
+ const cents=n=>Math.round(Number(n||0)*100),paid=rows.reduce((n,r)=>n+cents(r.amount),0),off=cents(discount);
+ let change=0,error='';for(const r of rows){const amount=cents(r.amount),tendered=r.tendered===''?amount:cents(r.tendered),account=byId(db.accounts,r.account);if(!Number.isSafeInteger(amount)||amount<=0||!Number.isSafeInteger(tendered)||tendered<amount||tendered!==amount&&account?.kind!=='现金')error='请检查各笔金额及现金实收';change+=tendered-amount;}
+ if(!Number.isSafeInteger(off)||off<0||!Number.isSafeInteger(paid)||paid+off>cents(due))error='支付加优惠超过未结金额，或金额不正确';
+ return {paid:paid/100,discount:off/100,remaining:(cents(due)-paid-off)/100,change:change/100,error};
+}
 function uxMixedPayment(kind,id){
-  const o=byId(db[ORD[kind].db],id),rows=[{account:acctDefault(),amount:unpaidOf(kind,o),tendered:''}],requestKey=uid()+uid();
-  openModal(modalHead('混合支付／现金找零 · '+o.no)+'<div class="m-body"><p>未结金额 '+money(unpaidOf(kind,o))+'。现金实收减去本笔入账金额为找零；非现金不允许找零。</p><label class="field">收款日期<input id="uxPayDate" type="date" value="'+today()+'"></label><div id="uxPayRows"></div><button class="btn" id="uxPayAdd">添加支付方式</button><label class="field">优惠／抹零<input id="uxPayDiscount" type="number" min="0" value="0"></label><p id="uxPaySum"></p></div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="uxMixedSave">确认登记</button></div>');
-  const capture=()=>{$$('#uxPayRows>div').forEach((tr,k)=>{rows[k]={account:tr.querySelector('select').value,amount:tr.querySelector('[data-amount]').value,tendered:tr.querySelector('[data-tendered]').value};});};
-  const draw=()=>{$('#uxPayRows').innerHTML=rows.map((r,k)=>`<div class="form-grid"><label class="field">账户<select>${acctOpts().map(([id,n])=>`<option value="${id}" ${id===r.account?'selected':''}>${esc(n)}</option>`).join('')}</select></label><label class="field">本笔入账金额<input data-amount type="number" min="0.01" step="0.01" value="${r.amount}"></label><label class="field">现金实收（非现金留空）<input data-tendered type="number" min="0" step="0.01" value="${r.tendered}"></label><button class="btn" data-remove="${k}">删除此笔</button></div>`).join('');$$('[data-remove]').forEach(b=>b.onclick=()=>{capture();rows.splice(+b.dataset.remove,1);draw();});};
-  $('#uxPayAdd').onclick=()=>{capture();rows.push({account:acctDefault(),amount:'',tendered:''});draw();};$('#uxMixedSave').onclick=async()=>{capture();const button=$('#uxMixedSave');button.disabled=true;try{const r=await api('POST','/api/mixed-payments/'+kind+'/'+id,{payments:rows.map(r=>({...r,tendered:r.tendered===''?r.amount:r.tendered})),date:$('#uxPayDate').value,discount:$('#uxPayDiscount').value,idempotencyKey:requestKey});await reload();render();closeModal();toast('已登记，找零 '+money(r.changeCents/100));}catch(e){toast(e.message,'error');button.disabled=false;}};draw();
+ const o=byId(db[ORD[kind].db],id),due=unpaidOf(kind,o),rows=[{account:acctDefault(),amount:due,tendered:''}],requestKey=uid()+uid();
+ openModal(modalHead('混合支付／现金找零 · '+o.no)+'<div class="m-body"><p>未结金额 '+money(due)+'。拆分支付时先修改原笔金额，再添加方式；现金实收减本笔入账为找零。</p><label class="field">收付款日期<input id="uxPayDate" type="date" value="'+today()+'"></label><div id="uxPayRows"></div><button class="btn" id="uxPayAdd">添加支付方式</button><label class="field">优惠／抹零<input id="uxPayDiscount" type="number" min="0" step="0.01" value="0"></label><p id="uxPaySum" aria-live="polite"></p></div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="uxMixedSave">确认登记</button></div>');
+ const capture=()=>{$$('#uxPayRows>div').forEach((tr,k)=>{rows[k]={account:tr.querySelector('select').value,amount:tr.querySelector('[data-amount]').value,tendered:tr.querySelector('[data-tendered]').value};});};
+ const summary=()=>{capture();const r=uxPaymentSummary(rows,$('#uxPayDiscount').value,due);$('#uxPaySum').textContent='入账合计 '+money(r.paid)+'，优惠／抹零 '+money(r.discount)+'，剩余未结 '+money(r.remaining)+'，现金找零 '+money(r.change)+(r.error?'。'+r.error:'');return r;};
+ const draw=()=>{$('#uxPayRows').innerHTML=rows.map((r,k)=>`<div class="form-grid"><label class="field">账户<select>${acctOpts().map(([id,n])=>`<option value="${id}" ${id===r.account?'selected':''}>${esc(n)}</option>`).join('')}</select></label><label class="field">本笔入账金额<input data-amount type="number" min="0.01" step="0.01" value="${r.amount}"></label><label class="field">现金实收（非现金留空）<input data-tendered type="number" min="0" step="0.01" value="${r.tendered}"></label><button class="btn" data-remove="${k}">删除此笔</button></div>`).join('');$$('[data-remove]').forEach(b=>b.onclick=()=>{capture();rows.splice(+b.dataset.remove,1);draw();});summary();};
+ $('#uxPayRows').oninput=summary;$('#uxPayRows').onchange=summary;$('#uxPayDiscount').oninput=summary;
+ $('#uxPayAdd').onclick=()=>{const r=summary();rows.push({account:acctDefault(),amount:r.remaining>0?r.remaining:'',tendered:''});draw();};
+ $('#uxMixedSave').onclick=async()=>{const r=summary();if(r.error||!rows.length)return toast(r.error||'请添加支付方式','error');const button=$('#uxMixedSave');button.disabled=true;try{const result=await api('POST','/api/mixed-payments/'+kind+'/'+id,{payments:rows.map(r=>({...r,tendered:r.tendered===''?r.amount:r.tendered})),date:$('#uxPayDate').value,discount:$('#uxPayDiscount').value,idempotencyKey:requestKey});await reload();render();closeModal();toast('已登记，找零 '+money(result.changeCents/100));}catch(e){toast(e.message,'error');button.disabled=false;}};draw();
 }
 function uxActions(){return {
+  glAccountTransfers:()=>{ui.finTab='acct';closeModal();go('finance');},glFinanceSource:id=>{const f=byId(db.finance,id);if(!f||!can('finance'))return;openModal(modalHead('收付款来源')+'<div class="m-body"><p>'+esc(f.date)+' · '+esc(f.category)+' · '+money(f.amount)+'</p><p>'+esc(f.note||'')+'</p>'+uxFinanceRef(f)+'</div>');},
   uxExchanges:uxExchangePage,uxLocalBackups,purchaseRequestOpen:id=>purchaseRequestView(byId(db.purchaseRequests,id)),contractView:id=>{ui.ctOpenId=id;ui.ctTab='list';closeModal();go('contracts');},
   docImportOpen:()=>docImportOpen(),uxDraftList:kind=>uxDraftList(kind),uxCopyOrder:async value=>{const [kind,id]=split(value),p=await api('GET',`/api/orders/${kind}/${id}/copy`);orderModal(kind,null,null,{seed:uxSeed(kind,p)});},
   uxQuotes:()=>{ui.uxOrderMode='quotes';render();},uxQuotesBack:()=>{ui.uxOrderMode='orders';render();},uxQuoteNew:()=>orderModal('sales',null,null,{quote:true}),
-  uxQuoteEdit:id=>{const q=byId(db.quotations,id),payload={partyId:q.customerId,...q,items:q.items.map(i=>({...i,qty:lineQty(i),price:linePrice(i),taxRate:i.tax?.rateBps==null?'':i.tax.rateBps/100})),taxMode:q.pricingVersion?'inclusive':'legacy'};orderModal('sales',null,null,{quote:true,quoteId:q.id,quoteVersion:q.version,validUntil:q.validUntil,seed:uxSeed('sales',payload)});},
+  uxQuoteEdit:id=>{const q=byId(db.quotations,id),payload={partyId:q.customerId,...q,shippingFee:q.shippingFee??(q.shippingTax?.grossCents||0)/100,items:q.items.map(i=>({...i,qty:lineQty(i),price:linePrice(i),taxRate:i.tax?.rateBps==null?'':i.tax.rateBps/100})),taxMode:q.pricingVersion?'inclusive':'legacy'};orderModal('sales',null,null,{quote:true,quoteId:q.id,quoteVersion:q.version,validUntil:q.validUntil,seed:uxSeed('sales',payload)});},
   uxQuoteState:value=>{const[action,id]=split(value),q=byId(db.quotations,id);confirmBox('确认更新报价状态？',()=>mutate('POST',`/api/quotations/${id}/actions/${action}`,{version:q.version},'报价状态已更新'),{danger:false});},
   uxQuoteConfirm:id=>{const q=byId(db.quotations,id);formModal({title:'记录客户确认依据',fields:[{n:'confirmation',l:'确认依据（联系人、日期、确认方式等）',req:1}],onSubmit:v=>mutate('POST',`/api/quotations/${id}/actions/accept`,{...v,version:q.version},'报价已确认')});},
-  uxQuoteConvert:async id=>{const q=byId(db.quotations,id),r=await mutate('POST',`/api/quotations/${id}/actions/convert`,{version:q.version},'已转销售订单');if(r){ui.uxOrderMode='orders';render();orderView('sales',r.id);}},uxQuotePreview:id=>uxOverlay('报价单 '+byId(db.quotations,id).no,'<p>'+esc(byId(db.quotations,id).status)+'</p><p>有效期至 '+esc(byId(db.quotations,id).validUntil)+'</p><p>金额 '+money(orderTotal(byId(db.quotations,id)))+'</p>'),uxQuotePrint:id=>uxQuotePrint(byId(db.quotations,id)),
+  uxQuoteConvert:async id=>{const q=byId(db.quotations,id),r=await mutate('POST',`/api/quotations/${id}/actions/convert`,{version:q.version},'已转销售订单');if(r){ui.uxOrderMode='orders';render();orderView('sales',r.id);}},uxQuotePreview:id=>uxOverlay('报价单 '+byId(db.quotations,id).no,uxQuoteDetail(byId(db.quotations,id))),uxQuotePrint:id=>uxQuotePrint(byId(db.quotations,id)),
   uxMixed:value=>uxMixedPayment(...split(value))
 };}
 
@@ -13087,17 +13127,24 @@ function uxBankImport(){
   let rows=[];formModal({title:'导入银行／支付渠道账单',fields:[{n:'account',l:'对应资金账户',type:'select',opts:acctOpts()},{n:'name',l:'账单名称'}],onSubmit:async v=>{if(!rows.length)throw Error('先选择并预览文件');await mutate('POST','/api/bank-statements',{...v,rows,idempotencyKey:uid()+uid()},'账单已导入，未新增收付款');}});
   $('#mform').insertAdjacentHTML('beforeend','<div class="span2"><p>列名：渠道流水号、日期（YYYY-MM-DD）、方向（收入／支出）、金额、备注。流水号用于防止重复导入。</p><input id="uxBankFile" type="file" accept=".xlsx,.xls,.csv"><div id="uxBankPreview"></div></div>');$('#uxBankFile').onchange=async e=>{try{rows=uxSheetRows(await readSheet(e.target.files[0]),[{key:'externalId',name:'渠道流水号',aliases:['流水号','交易单号'],required:true},{key:'date',name:'日期',required:true},{key:'type',name:'方向',required:true},{key:'amount',name:'金额',required:true},{key:'note',name:'备注'}]).map(r=>({...r,type:r.type==='收入'?'income':r.type==='支出'?'expense':r.type}));$('#uxBankPreview').textContent='已读取 '+rows.length+' 行，前 5 行：'+JSON.stringify(rows.slice(0,5));}catch(err){rows=[];toast(err.message,'error');}};
 }
+function uxBankPicker(s,r,id){
+ const candidates=new Set((r.candidates||[]).map(f=>f.id)),selected=new Set(r.matches||[]),flows=[...(r.availableFlows||[])].sort((a,b)=>Number(candidates.has(b.id))-Number(candidates.has(a.id))||b.date.localeCompare(a.date));
+ formModal({title:'选择资金流水 · '+r.externalId,fields:[],onSubmit:async()=>{await api('POST',`/api/bank-statements/${id}/match`,{rowId:r.id,version:s.version,financeIds:[...selected],idempotencyKey:uid()+uid()});await reload();uxBankView(id);}});
+ $('#mform').innerHTML='<div class="span2"><p>候选优先；已排除其他账单行占用的流水。可组合多笔；全部取消即撤销勾对。</p><label class="field">搜索日期、单号、备注或金额<input id="uxBankSearch" type="search"></label><p id="uxBankSum" aria-live="polite"></p><button class="btn" type="button" id="uxBankClear">撤销本行全部勾对</button><div class="table-wrap"><table class="tbl"><thead><tr><th>选择</th><th>日期</th><th>单号／备注</th><th>金额</th></tr></thead><tbody id="uxBankRows"></tbody></table></div></div>';
+ const summary=()=>{const total=flows.filter(f=>selected.has(f.id)).reduce((n,f)=>n+Math.round(f.amount*100),0);$('#uxBankSum').textContent='已选 '+selected.size+' 笔，合计 '+money(total/100)+'；渠道金额 '+money(r.amountCents/100)+'，差额 '+money((r.amountCents-total)/100);};
+ const draw=()=>{const q=$('#uxBankSearch').value.trim().toLowerCase();$('#uxBankRows').innerHTML=flows.filter(f=>[f.date,f.ref||'',f.note||'',f.amount].join(' ').toLowerCase().includes(q)).map(f=>`<tr><td><input type="checkbox" data-bank-flow="${esc(f.id)}" ${selected.has(f.id)?'checked':''}></td><td>${esc(f.date)}${candidates.has(f.id)?' · 候选':''}</td><td>${esc(f.ref||'手动收支')} ${esc(f.note||'')}</td><td>${money(f.amount)}</td></tr>`).join('')||'<tr><td colspan="4">没有可用匹配流水</td></tr>';$$('[data-bank-flow]').forEach(x=>x.onchange=()=>{if(x.checked)selected.add(x.dataset.bankFlow);else selected.delete(x.dataset.bankFlow);summary();});summary();};$('#uxBankSearch').oninput=draw;$('#uxBankClear').onclick=()=>{selected.clear();draw();};draw();
+}
 async function uxBankView(id){
-  const s=await api('GET','/api/bank-statements/'+id);openModal(modalHead('账单勾对 · '+(s.name||s.createdAt))+'<div class="m-body"><p>每笔内部流水只能匹配一条渠道记录，可合并多笔流水匹配同一渠道金额。</p>'+s.rows.map((r,k)=>`<p>${esc(r.date)} ${esc(r.externalId)} ${r.type==='income'?'收入':'支出'} ${money(r.amountCents/100)} · ${esc(r.status)}<button class="btn" data-bank-match="${k}">选择匹配流水</button></p>`).join('')+'</div>','lg');$$('[data-bank-match]').forEach(b=>b.onclick=()=>{const r=s.rows[+b.dataset.bankMatch],flows=db.finance.filter(f=>!f.nonCash&&f.account===s.account&&f.type===r.type);formModal({title:'选择资金流水 · '+r.externalId,fields:[{n:'financeIds',l:'勾选匹配流水；全部取消即撤销勾对',type:'multiselect',opts:flows.map(f=>[f.id,f.date+' '+(f.ref||f.note||'手动收支')+' '+money(f.amount)])}],data:{financeIds:r.matches},onSubmit:async v=>{await api('POST',`/api/bank-statements/${id}/match`,{rowId:r.id,version:s.version,financeIds:v.financeIds,idempotencyKey:uid()+uid()});await reload();uxBankView(id);}});});
+ const s=await api('GET','/api/bank-statements/'+id);openModal(modalHead('账单勾对 · '+(s.name||s.createdAt))+'<div class="m-body"><p>每笔内部流水只能匹配一条渠道记录，可合并多笔流水匹配同一渠道金额。</p>'+s.rows.map((r,k)=>`<p>${esc(r.date)} ${esc(r.externalId)} ${r.type==='income'?'收入':'支出'} ${money(r.amountCents/100)} · ${esc(r.status)}<button class="btn" data-bank-match="${k}">选择匹配流水</button></p>`).join('')+'</div>','lg');$$('[data-bank-match]').forEach(b=>b.onclick=()=>uxBankPicker(s,s.rows[+b.dataset.bankMatch],id));
 }
 
 /* ================= Inventory tasks and transfer workflow ================= */
 function uxCheckNew(){
- const selected=[];formModal({title:'新建盘点任务',okText:'创建任务',fields:[{n:'wh',l:'盘点仓库',type:'select',opts:whs().map(w=>[w.id,w.name])},{n:'category',l:'分类（选择商品后以商品为准）',type:'select',opts:[['','全部分类'],...cats().map(c=>[c,c])]},{n:'blind',l:'录入方式',type:'select',opts:[['','显示账面数'],['yes','盲盘：录入者不显示账面及差异']]},{n:'reviewRequired',l:'复盘要求',type:'select',opts:[['','普通审核'],['yes','每项须由另一人复盘确认']]},{n:'remark',l:'备注',span:1}],onSubmit:async v=>{
+ const selected=[],assignments={};const capture=()=>$$('[data-ux-assignee]').forEach(x=>assignments[x.dataset.uxAssignee]=x.value);formModal({title:'新建盘点任务',okText:'创建任务',fields:[{n:'wh',l:'盘点仓库',type:'select',opts:whs().map(w=>[w.id,w.name])},{n:'category',l:'分类（选择商品后以商品为准）',type:'select',opts:[['','全部分类'],...cats().map(c=>[c,c])]},{n:'blind',l:'录入方式',type:'select',opts:[['','显示账面数'],['yes','盲盘：录入者不显示账面及差异']]},{n:'reviewRequired',l:'复盘要求',type:'select',opts:[['','普通审核'],['yes','每项须由另一人复盘确认']]},{n:'remark',l:'备注',span:1}],onSubmit:async v=>{
  const assigns=Object.fromEntries([...$$('[data-ux-assignee]')].filter(x=>x.value).map(x=>[x.dataset.uxAssignee,x.value]));const r=await api('POST','/api/checkdocs',{...v,productIds:selected,assignments:assigns,blind:!!v.blind,reviewRequired:!!v.reviewRequired});await reload();ui.invTab='check';render();checkOpen(r.id);
  }});const wrap=document.createElement('div');wrap.className='field span2';wrap.innerHTML='<button class="btn" type="button" id="uxCheckPick">选择指定 SKU（不选则按分类）</button><div id="uxCheckSelected"></div>';$('#mform').append(wrap);
  let users=[];if(isAdmin())api('GET','/api/users').then(us=>{users=us.filter(u=>u.role==='admin'||u.perms?.includes('inv.check'));}).catch(e=>toast(e.message,'error'));
- $('#uxCheckPick').onclick=()=>productPicker({have:selected,onPick:ids=>{selected.splice(0,selected.length,...new Set([...selected,...ids]));$('#uxCheckSelected').innerHTML=selected.map(pid=>`<p>${esc(prodLabel(prodOf(pid)))} <select data-ux-assignee="${pid}" aria-label="盘点人员"><option value="">制单人／未分配</option>${users.map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select><button type="button" class="tbtn" data-ux-unpick="${pid}">移除</button></p>`).join('');$$('[data-ux-unpick]').forEach(b=>b.onclick=()=>{selected.splice(selected.indexOf(b.dataset.uxUnpick),1);b.parentElement.remove();});}});
+ $('#uxCheckPick').onclick=()=>{capture();productPicker({have:selected,onPick:ids=>{selected.splice(0,selected.length,...new Set([...selected,...ids]));$('#uxCheckSelected').innerHTML=selected.map(pid=>`<p>${esc(prodLabel(prodOf(pid)))} <select data-ux-assignee="${pid}" aria-label="盘点人员"><option value="">制单人／未分配</option>${users.map(u=>`<option value="${u.id}" ${assignments[pid]===u.id?'selected':''}>${esc(u.name)}</option>`).join('')}</select><button type="button" class="tbtn" data-ux-unpick="${pid}">移除</button></p>`).join('');$$('[data-ux-unpick]').forEach(b=>b.onclick=()=>{selected.splice(selected.indexOf(b.dataset.uxUnpick),1);delete assignments[b.dataset.uxUnpick];b.parentElement.remove();});}});};
 }
 function uxCheckTools(o){
  if(o.status!=='盘点中')return;
@@ -13125,6 +13172,7 @@ function uxReportDrill(orders,title){openModal(modalHead(title)+'<div class="m-b
 function uxSplitCents(total,weights){if(!Number.isSafeInteger(total)||total<0||weights.some(w=>!Number.isSafeInteger(w)||w<0))throw new Error('金额超出精确范围');const denominator=weights.reduce((a,w)=>a+BigInt(w),0n);if(!denominator)return weights.map(()=>0);const parts=weights.map((w,i)=>{const n=BigInt(total)*BigInt(w);return {i,value:Number(n/denominator),remainder:n%denominator};});let left=total-parts.reduce((a,p)=>a+p.value,0);for(const p of [...parts].sort((a,b)=>a.remainder===b.remainder?a.i-b.i:a.remainder>b.remainder?-1:1)){if(left<=0)break;p.value++;left--;}return parts.map(p=>p.value);}
 function uxProcurementRows(orders,returns,from,to,group){const map=new Map();for(const [docs,sign]of [[orders,1],[returns,-1]])for(const o of docs){if(o.status==='已作废'||o.date<from||o.date>to)continue;const raw=o.items.map(i=>i.tax?.grossCents??Math.round((i.qty*i.price-(i.lineDiscount||0))*100)),discounts=uxSplitCents(o.taxSummary?0:Math.round((o.discount||0)*100),raw);o.items.forEach((i,k)=>{const id=group==='supplier'?o.supplierId:i.productId,row=map.get(id)||{id,qty:0,cents:0,orders:new Set()};row.qty+=sign*i.qty;row.cents+=sign*(raw[k]-discounts[k]);row.orders.add(o.id);map.set(id,row);});}return [...map.values()].map(r=>({...r,qty:+r.qty.toFixed(4),amount:r.cents/100,average:r.qty?r.cents/100/r.qty:null,orders:r.orders.size}));}
 function uxProcurementReport(){if(!canCost()||isPersonalRpt()||!can('purchase'))return toast('采购分析需要采购、全部统计报表及查看成本权限','error');const f=ui.uxProcurementRange||{from:monthKey(today())+'-01',to:today(),group:'product'};ui.uxProcurementRange=f;const days=Math.round((new Date(f.to+'T00:00:00Z')-new Date(f.from+'T00:00:00Z'))/86400000)+1,date=n=>new Date(new Date(f.from+'T00:00:00Z').getTime()-n*86400000).toISOString().slice(0,10),prevFrom=date(days),prevTo=date(1),rows=uxProcurementRows(db.purchases,db.purchaseReturns,f.from,f.to,f.group),prev=uxProcurementRows(db.purchases,db.purchaseReturns,prevFrom,prevTo,f.group),name=r=>f.group==='supplier'?(byId(db.suppliers,r.id)?.name||'已删除供应商'):prodLabel(prodOf(r.id));
+ for(const r of prev)if(!rows.some(x=>x.id===r.id))rows.push({id:r.id,qty:0,cents:0,amount:0,average:null,orders:0});
  $('#view').innerHTML=pageHead('采购分析','金额含已分摊运杂费、扣退货；数量和均价按商品基本单位展示，供应商汇总不混加不同单位')+rptTabs()+'<div class="card"><div class="toolbar"><input type="date" id="uxPf" value="'+f.from+'"><input type="date" id="uxPt" value="'+f.to+'"><select id="uxPg"><option value="product">按商品</option><option value="supplier">按供应商</option></select><button class="btn" id="uxPexport">导出</button></div><div id="list-uxProcurement"></div></div>';$('#uxPg').value=f.group;const columns=[{t:f.group==='supplier'?'供应商':'商品',r:r=>esc(name(r))},...(f.group==='product'?[{t:'净采购数量（基本单位）',r:r=>num(r.qty)}]:[]),{t:'净采购金额',r:r=>money(r.amount)},{t:'上个等长期间金额',r:r=>money(prev.find(x=>x.id===r.id)?.amount||0)},{t:'金额变化',r:r=>money(r.amount-(prev.find(x=>x.id===r.id)?.amount||0))},...(f.group==='product'?[{t:'平均基本单位价',r:r=>r.average==null?'—':money(r.average)}]:[]),{t:'单据数',r:r=>r.orders}];mountList('uxProcurement',{rows:()=>rows,columns,search:r=>name(r)});for(const id of ['uxPf','uxPt','uxPg'])$('#'+id).onchange=()=>{const from=$('#uxPf').value,to=$('#uxPt').value;if(!from||!to||from>to)return toast('日期区间不正确','error');ui.uxProcurementRange={from,to,group:$('#uxPg').value};render();};$('#uxPexport').onclick=()=>exportCSV('采购分析',columns.map(c=>c.t),rows.map(r=>[name(r),...(f.group==='product'?[r.qty]:[]),r.amount,prev.find(x=>x.id===r.id)?.amount||0,r.amount-(prev.find(x=>x.id===r.id)?.amount||0),...(f.group==='product'?[r.average??'']:[]),r.orders]));
 }
 async function uxLocalBackups(){const files=await api('GET','/api/local-backups');openModal(modalHead('本地自动备份')+'<div class="m-body"><p>恢复会覆盖当前账套并退出所有登录，恢复前另存现场快照。数据库归档含项目附件；请先下载确认。</p><button class="btn" id="uxBackupNow">检查今日自动备份</button>'+files.map(f=>`<p>${esc(f.name)} · ${esc(f.modifiedAt)} · ${Math.ceil(f.size/1024)} KB <button class="btn" data-backup-download="${f.name}">下载</button> <button class="btn" data-backup-restore="${f.name}">恢复</button></p>`).join('')+'</div>','lg');$('#uxBackupNow').onclick=async()=>{await api('POST','/api/local-backups',{});uxLocalBackups();};$$('[data-backup-download]').forEach(b=>b.onclick=async()=>{const name=b.dataset.backupDownload,r=await fetch('/api/local-backups/'+encodeURIComponent(name)+'/download',{headers:{Authorization:'Bearer '+LS.get('token')}});if(!r.ok)return toast('备份下载失败','error');saveFile(name,'application/octet-stream',await r.arrayBuffer());});$$('[data-backup-restore]').forEach(b=>b.onclick=()=>formModal({title:'恢复覆盖当前账套',fields:[{n:'confirm',l:'填写完整文件名确认：'+b.dataset.backupRestore,req:1}],onSubmit:async v=>{await api('POST','/api/local-backups/'+encodeURIComponent(b.dataset.backupRestore)+'/restore',v);LS.set('token',null);location.reload();}}));}
