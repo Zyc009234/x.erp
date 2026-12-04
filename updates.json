@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "latest": "2.18.10",
-  "publishedAt": "2026-12-05T06:40:09+08:00",
+  "publishedAt": "2026-12-05T07:45:07+08:00",
   "notes": [
     "修复 35 项代码与界面审查问题（P1 14 项、P2 17 项、P3 4 项）",
     "修复销售导入权限、含税行小计、信用额度、报价运费、退货核算和工资来源一致性",
@@ -20,16 +20,16 @@
     "windows": {
       "version": "2.18.10",
       "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.10-windows-x64-setup.exe",
-      "sha256": "",
-      "size": 0,
+      "sha256": "f6b63df9606f3bd4817740c61fbed91184c4d91c0b2df57749b3288f6f70da32",
+      "size": 24140588,
       "file": "xerp-2.18.10-windows-x64-setup.exe",
       "kind": "exe"
     },
     "android": {
       "version": "2.18.10",
       "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.10-android.apk",
-      "sha256": "",
-      "size": 0,
+      "sha256": "61f775ae3e353e5fa8d37333d1346a4e57da687c8a63cf7e427214ce9bbb9047",
+      "size": 279329,
       "file": "xerp-2.18.10-android.apk",
       "kind": "apk",
       "versionCode": 21810
