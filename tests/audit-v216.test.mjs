@@ -200,7 +200,7 @@ test('前端 #13 #14 #15 #17 #18 #19 #21 #25 #26 #27 #28 #29 关键修复静态�
   assert.ok(html.includes('（原关联单据）'), '#17 编辑旧合同保留不在前80条的关联单据');
   assert.ok(html.includes('const toTile = (lng, lat, z) =>'), '#18 天地图与地块统一 Web Mercator 投影');
   assert.ok(html.includes('0x06054b50'), '#19 KMZ 解析支持 Central Directory');
-  assert.ok(html.includes('<option value="keep">保留原角色'), '#21 批量分配账套默认保留混合角色');
+  assert.ok(html.includes('<option value="">沿用默认/原角色</option>') && html.includes("$('#baRole').value = 'keep'"), '#21 批量分配账套默认保留混合角色');
   assert.ok(html.includes("if (el.dataset.pp === 'table')"), '#25 套打表格双击还原宽高');
   assert.ok(html.includes('Math.max(0.18, availW / natW)'), '#29 小屏打印预览支持缩放到 18%');
 });

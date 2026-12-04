@@ -46,7 +46,7 @@ exports.createAccounting = function(d) {
   route('POST','/api/accounting/books',ctx=>request(ctx,'gl-book',()=>{
     const b=ctx.body,code=str(b.code,30),name=str(b.name,80);if(!/^[A-Za-z0-9_-]{1,30}$/.test(code)||!name||list('glBooks').some(x=>x.code===code))fail('账簿编码重复或名称不正确');
     const book={id:uid(),code,name,currency:'CNY',startDate:date(b.startDate||today()),independentReview:b.independentReview!==false,legacyPolicy:b.legacyPolicy==='grossAsNet'?'grossAsNet':'review',enabled:true,version:1,rules:Object.fromEntries(Object.entries(defaults).map(([k,v])=>[k,v[0]])),categoryMap:{},accountMap:{}};
-    put('glBooks',book);for(const [role,[code,name]] of Object.entries(defaults))put('glSubjects',{id:uid(),bookId:book.id,code,name,role,enabled:true,parentCode:'',requiredAux:[],version:1});audit(ctx,'建立核算账簿',name);return book;
+    put('glBooks',book);backfillSources();for(const [role,[code,name]] of Object.entries(defaults))put('glSubjects',{id:uid(),bookId:book.id,code,name,role,enabled:true,parentCode:'',requiredAux:[],version:1});audit(ctx,'建立核算账簿',name);return book;
   }),{perm:perm('edit')});
   route('PUT','/api/accounting/books/:id',ctx=>request(ctx,'gl-book-edit:'+ctx.params.id,()=>{
     const book=bookOf(ctx.params.id),b=ctx.body;checkVersion(book,b);
@@ -60,6 +60,7 @@ exports.createAccounting = function(d) {
     const code=old?.code||str(b.code,30);if(!/^\d{3,20}$/.test(code)||!str(b.name,80)||subjects(book.id).some(s=>s.id!==old?.id&&s.code===code))fail('科目编码或名称错误');
     const used=list('glVouchers').some(v=>v.bookId===book.id&&v.lines.some(l=>l.subjectCode===code));if(old&&used&&(b.parentCode!==undefined&&b.parentCode!==old.parentCode||b.requiredAux&&hash(b.requiredAux)!==hash(old.requiredAux)))fail('已使用科目不可改变核算结构');
     const parentCode=str(b.parentCode??old?.parentCode,30);if(parentCode&&(parentCode===code||!code.startsWith(parentCode)||!subjects(book.id).some(s=>s.code===parentCode)))fail('上级科目错误');
+    if(parentCode&&subjects(book.id).find(s=>s.code===parentCode)?.enabled&&list('glVouchers').some(v=>v.bookId===book.id&&v.status!=='cancelled'&&v.lines.some(l=>l.subjectCode===parentCode)))fail('上级科目已用于凭证，不能改为非末级科目');
     const requiredAux=b.requiredAux||old?.requiredAux||[];if(!Array.isArray(requiredAux)||requiredAux.some(k=>!['customerId','supplierId','projectId','department','warehouseId','accountId'].includes(k)))fail('辅助核算配置错误');
     const s={id:old?.id||uid(),bookId:book.id,code,name:str(b.name,80),parentCode,requiredAux,enabled:b.enabled!==false,version:(old?.version||0)+1};put('glSubjects',s);return s;
   }),{perm:perm('edit')});
@@ -98,10 +99,23 @@ exports.createAccounting = function(d) {
     else fail('未知凭证操作');
     v.version++;put('glVouchers',v);audit(ctx,'凭证'+a,v.no);return v;
   }),{perm:ctx=>perm(ctx.params.action==='approve'?'audit':ctx.params.action==='post'?'post':'edit')(ctx)});
+  function legacyReturnSale(o,i,index){
+    const r=get('salesReturns',o.srcOrderId),l=(i.sourceLineId?r?.items.find(x=>x.lineId===i.sourceLineId):null)||r?.items[index];
+    return l?l.price-(l.lineDiscount||0)/l.qty:undefined;
+  }
+  function legacyFreight(o){
+    if(o.srcOrderKind!=='sales'||o.status!=='正常'||o.items.every(i=>i.tax))return null;
+    const order=get('sales',o.srcOrderId);if(!order?.shippingFee)return null;
+    const docs=list('stockDocs').filter(x=>x.srcOrderId===o.srcOrderId&&x.srcOrderKind==='sales'&&x.status==='正常').reverse();
+    const n=docs.findIndex(x=>x.id===o.id);if(n<0)docs.push(o);
+    const index=n<0?docs.length-1:n,total=order.items.reduce((a,i)=>a+i.qty,0),used=docs.slice(0,index).flatMap(d=>d.items).reduce((a,i)=>a+i.qty,0),qty=o.items.reduce((a,i)=>a+i.qty,0);
+    const take=c=>m.portion(c,Math.min(total,used+qty),total)-m.portion(c,Math.min(total,used),total);
+    return {gross:take(m.cents(order.shippingFee)),net:order.shippingTax?.netCents==null?null:take(order.shippingTax.netCents)};
+  }
   function snapshot(col,o){
     if(col==='stockLogs')return {col,id:o.id,date:o.date,active:!o.voided&&o.qty!==0,qty:o.qty,cost:o.cost||0,wh:o.wh,projectId:o.projectId||'',kind:o.kind};
     if(col==='productionOrders')return {col,id:o.id,no:o.no,date:o.completedDate||o.issueDate||o.date,active:['生产中','已完成'].includes(o.status),projectId:o.projectId||'',wh:o.issueWh,extraCents:(o.costs?.externalCents||0)+(o.costs?.laborCents||0)+(o.costs?.overheadCents||0),expenseAllocatedCents:o.costs?.expenseAllocatedCents||0};
-    if(col==='stockDocs')return {col,id:o.id,no:o.no,date:o.date,active:o.status==='正常',dir:o.dir,type:o.type,srcOrderKind:o.srcOrderKind||'',srcOrderId:o.srcOrderId||'',projectId:o.projectId||'',wh:o.wh,productionOrderId:o.productionOrderId||'',items:o.items.map(i=>({productId:i.productId,qty:i.qty,price:i.price,sale:i.sale,sourceLine:i.sourceLine,tax:i.tax||null})),sourceParty:(()=>{const col={sales:'sales',purchase:'purchases',salesReturn:'salesReturns',purchaseReturn:'purchaseReturns'}[o.srcOrderKind];const source=col?get(col,o.srcOrderId):null;return source?{customerId:source.customerId,supplierId:source.supplierId}:{};})(),order:o.srcOrderKind==='sales'?get('sales',o.srcOrderId):null};
+    if(col==='stockDocs')return {col,id:o.id,no:o.no,date:o.date,active:o.status==='正常',dir:o.dir,type:o.type,srcOrderKind:o.srcOrderKind||'',srcOrderId:o.srcOrderId||'',projectId:o.projectId||'',wh:o.wh,productionOrderId:o.productionOrderId||'',items:o.items.map((i,k)=>({productId:i.productId,qty:i.qty,price:i.price,sale:i.sale??(o.srcOrderKind==='salesReturn'?legacyReturnSale(o,i,k):undefined),sourceLine:i.sourceLine,tax:i.tax||null})),sourceParty:(()=>{const col={sales:'sales',purchase:'purchases',salesReturn:'salesReturns',purchaseReturn:'purchaseReturns'}[o.srcOrderKind];const source=col?get(col,o.srcOrderId):null;return source?{customerId:source.customerId,supplierId:source.supplierId}:{};})(),legacyFreight:legacyFreight(o),order:o.srcOrderKind==='sales'?get('sales',o.srcOrderId):null};
     if(col==='finance')return {col,id:o.id,date:o.date,active:o.amount>0,nonCash:!!o.nonCash,amount:o.amount,type:o.type,category:o.category,account:o.account,method:o.method,ref:o.partyType?'':o.ref,partyType:o.partyType||'',partyId:o.partyId||'',exp:o.exp||'',advanceId:o.exp?get('expenses',o.exp)?.advanceId||'':'',sourceParty:(()=>{for(const [col,category,key]of [['sales','销售收款','customerId'],['salesReturns','销售退款','customerId'],['purchases','采购付款','supplierId'],['purchaseReturns','采购退款','supplierId']])if(o.category===category&&o.ref){const source=list(col).find(x=>x.no===o.ref);if(source)return {[key]:source[key]};}return {};})()};
     if(col==='expenses')return {col,id:o.id,no:o.no,date:o.date,active:['已批准','部分付款','已付款'].includes(o.status),amount:o.amount,lines:o.lines};
     if(col==='partyPayments')return {col,id:o.id,date:o.date,active:true,partyType:o.partyType,partyId:o.partyId,amount:(o.appliedOrders|| (o.appliedOrderId?[{amount:o.amount}]:[])).reduce((a,x)=>a+x.amount,0)};
@@ -115,6 +129,9 @@ exports.createAccounting = function(d) {
     const sourceKey=col+':'+o.id,prior=list('glEvents').filter(e=>e.sourceKey===sourceKey).sort((a,b)=>b.revision-a.revision)[0],digest=hash(s);
     if(prior?.hash===digest||!prior&&!s.active)return;
     put('glEvents',{id:uid(),sourceKey,revision:(prior?.revision||0)+1,hash:digest,date:s.date,snapshot:s,at:new Date().toISOString()});
+  }
+  function backfillSources(){
+    for(const col of kinds)for(const o of list(col))capture(col,o);
   }
   function beforeDelete(col,id){if(kinds.includes(col)&&list('glVouchers').some(v=>v.sourceKey===col+':'+id&&v.status==='posted'))fail('来源已有已记账凭证，不能删除，请走冲回流程',409);}
   function removed(col,old){if(old&&kinds.includes(col))capture(col,{...old,status:'已作废',voided:true,nonCash:true,amount:0,appliedOrders:[]});}
@@ -142,7 +159,7 @@ exports.createAccounting = function(d) {
         else{row(s.dir==='in'?'inventory':'expense',cost,0);row(s.dir==='in'?'equity':'inventory',0,cost);}
       }
       if(s.srcOrderKind==='sales'&&s.order?.shippingFee&&!s.items.every(i=>i.tax)){
-        const total=s.order.items.reduce((a,i)=>a+i.qty,0),q=s.items.reduce((a,i)=>a+i.qty,0),gross=m.portion(m.cents(s.order.shippingFee),q,total),net=s.order.shippingTax?.netCents==null?(book.legacyPolicy==='grossAsNet'?gross:fail('运费税务口径未明确')):m.portion(s.order.shippingTax.netCents,q,total);
+        const gross=s.legacyFreight?.gross??0,net=s.legacyFreight?.net??(book.legacyPolicy==='grossAsNet'?gross:fail('运费税务口径未明确'));
         row('receivable',gross,0);row('revenue',0,net);row('outputTax',0,gross-net);
       }
     }else if(s.col==='finance'){
@@ -172,6 +189,7 @@ exports.createAccounting = function(d) {
   }
   route('GET','/api/accounting/books/:id/exceptions',ctx=>list('glMappings').filter(x=>x.bookId===bookOf(ctx.params.id).id&&x.status==='error'),{perm:perm('view')});
   route('POST','/api/accounting/books/:id/generate',ctx=>request(ctx,'gl-generate:'+ctx.params.id,()=>{
+    backfillSources();
     const book=bookOf(ctx.params.id),events=list('glEvents').filter(e=>e.date>=book.startDate).sort((a,b)=>a.at.localeCompare(b.at)||a.revision-b.revision),result={created:0,skipped:0,errors:[]};
     for(const e of events){
       const id=hash([book.id,e.id]),old=get('glMappings',id);if(events.some(x=>x.sourceKey===e.sourceKey&&x.revision>e.revision)){if(old?.status!=='done')put('glMappings',{id,bookId:book.id,eventId:e.id,sourceKey:e.sourceKey,status:'superseded'});continue;}if(old?.status==='done'){result.skipped++;continue;}
@@ -201,5 +219,6 @@ exports.createAccounting = function(d) {
     p.status='closed';p.version++;p.closedBy=ctx.user.id;p.closedAt=new Date().toISOString();put('glPeriods',p);audit(ctx,'期间结账',book.code+' '+p.end);return p;
   }),{perm:perm('close')});
   function validateRestore(){for(const v of list('glVouchers')){const book=bookOf(v.bookId);const period=get('glPeriods',v.periodId);if(!period||period.bookId!==book.id||v.date<period.start||v.date>period.end)fail('备份凭证期间关联无效');const dr=v.lines.reduce((a,l)=>a+BigInt(l.debitCents),0n),cr=v.lines.reduce((a,l)=>a+BigInt(l.creditCents),0n);if(dr!==cr||v.lines.some(l=>!Number.isSafeInteger(l.debitCents)||!Number.isSafeInteger(l.creditCents)||l.debitCents<0||l.creditCents<0||!(l.debitCents>0^l.creditCents>0)||!subjects(book.id).some(s=>s.code===l.subjectCode)))fail('备份凭证借贷或科目无效');}}
+  if(list('glBooks').length)d.tx(backfillSources);
   return {capture,beforeDelete,removed,validateRestore};
 };

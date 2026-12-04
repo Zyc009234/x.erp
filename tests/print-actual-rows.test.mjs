@@ -132,3 +132,9 @@ test('合计数字和大写对应同一商品合计，优惠运费只在本单�
   assert.match(markup,/合计：30.00.*大写：UPPER30/);
   assert.match(markup,/本单应收：34.00/);
 });
+
+test('P2-13 普通销售单实收排除非现金冲抵，冲抵单列且金额权限继续生效',()=>{
+ const c=context(),o={...order(2),received:30,offset:20};
+ for(const paper of ['a4','half']){const body=c.slipPagesHtml('sales',o,{showMoney:true,tpl,paper});assert.match(body,/本单实收：10\.00/);assert.match(body,/非现金冲抵：20\.00/);const masked=c.slipPagesHtml('sales',o,{showMoney:false,tpl,paper});assert.doesNotMatch(masked,/10\.00|20\.00/);}
+ c.ORD.sales={paidKey:'received'};for(const paper of ['pos58','pos80']){const body=c.slipPagesHtml('sales',o,{showMoney:true,tpl,paper});assert.match(body,/已收\/实收<\/span><span>¥10\.00/);assert.match(body,/非现金冲抵<\/span><span>¥20\.00/);}
+});
