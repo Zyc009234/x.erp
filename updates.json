@@ -1,46 +1,48 @@
 {
   "schema": 1,
-  "latest": "2.18.10",
-  "publishedAt": "2026-12-05T07:45:07+08:00",
+  "latest": "2.18.11",
+  "publishedAt": "2026-12-05T14:07:04+08:00",
   "notes": [
-    "修复 35 项代码与界面审查问题（P1 14 项、P2 17 项、P3 4 项）",
-    "修复销售导入权限、含税行小计、信用额度、报价运费、退货核算和工资来源一致性",
-    "修复小数期初与盘点、在途库存保护、分工盘点、调拨单位换算、运费尾分、待开票统计和科目结构保护",
-    "完善采购草稿会签、报价查看与打印、实收与冲抵区分、采购比较报表、混合支付和资金勾对。"
+    "工程结算单新增列表与详情打印，统一纸张与模板、金额隐藏及权限",
+    "新增通用单据附件粘贴、多图、拍照与浏览打印，合同附件上限20MB",
+    "新增成本利润率与客户等级阶梯定价、多笔订单生成合同",
+    "完善地块多选框选、右键批量农事与移动端地图",
+    "粮食新增干湿分类、湿粮折干、默认开启独立审批与分项权限",
+    "完善预签及后补合同、可视化模板与业务确认单、固定套餐出库。"
   ],
   "packages": {
     "fnos": {
-      "version": "2.18.10",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.10.fpk",
-      "sha256": "0e9f53dcc54933784382d84f4c87c7c40612587b3b07dcdebca04c40f2607d6f",
-      "size": 1152302,
-      "file": "xerp-2.18.10.fpk",
+      "version": "2.18.11",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.11.fpk",
+      "sha256": "e4590cbea200a0e7d8605062c7a3a76079344e9ce47fdee51c21d6c614df4d2a",
+      "size": 1174189,
+      "file": "xerp-2.18.11.fpk",
       "kind": "fpk"
     },
     "windows": {
-      "version": "2.18.10",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.10-windows-x64-setup.exe",
-      "sha256": "f6b63df9606f3bd4817740c61fbed91184c4d91c0b2df57749b3288f6f70da32",
-      "size": 24140588,
-      "file": "xerp-2.18.10-windows-x64-setup.exe",
+      "version": "2.18.11",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.11-windows-x64-setup.exe",
+      "sha256": "52062591c2e86b59d6b45c46e7d6cfc25ea2f712d5464ce6166c89a568cebb4b",
+      "size": 24149601,
+      "file": "xerp-2.18.11-windows-x64-setup.exe",
       "kind": "exe"
     },
     "android": {
-      "version": "2.18.10",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.10-android.apk",
-      "sha256": "61f775ae3e353e5fa8d37333d1346a4e57da687c8a63cf7e427214ce9bbb9047",
-      "size": 279329,
-      "file": "xerp-2.18.10-android.apk",
+      "version": "2.18.11",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.11-android.apk",
+      "sha256": "4d78c578f47465c9f8792a28ccadac761916d87d869fac6399764876b722e352",
+      "size": 283425,
+      "file": "xerp-2.18.11-android.apk",
       "kind": "apk",
-      "versionCode": 21810
+      "versionCode": 21811
     },
     "docker": {
-      "version": "2.18.10",
+      "version": "2.18.11",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:2.18.10",
+      "image": "ghcr.io/zyc009234/xerp:2.18.11",
       "offline": [
-        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.10-docker-amd64.tar.gz",
-        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.10-docker-arm64.tar.gz"
+        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.11-docker-amd64.tar.gz",
+        "https://www.zhaoyoucai.xyz/downloads/xerp-2.18.11-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }
