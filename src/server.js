@@ -8640,7 +8640,7 @@ route('POST', '/api/settings/notify/test', async ctx => {
 route('GET', '/api/settings/notify/preview', () => notifyText(), { admin: true });
 
 // 打印模板：每种单据一份（标题、抬头、表头项目、明细列的显示 / 顺序 / 名称、签字栏、底部说明、字号），所有用户共用
-const PRINT_KINDS = { in: '入库单', out: '出库单', transfer: '调拨单', sales: '销售单', purchase: '采购单', salesReturn: '销售退货单', purchaseReturn: '采购退货单', expense: '费用报销单' };
+const PRINT_KINDS = { in: '入库单', out: '出库单', transfer: '调拨单', sales: '销售单', purchase: '采购单', salesReturn: '销售退货单', purchaseReturn: '采购退货单', expense: '费用报销单', eng: '工程结算单' };
 const PRINT_COLS = ['idx', 'sku', 'barcode', 'name', 'brand', 'spec', 'unit', 'qty', 'price', 'amount', 'category', 'batch', 'regNo', 'regHolder', 'manufacturer', 'expiry', 'note'];
 const PRINT_META = ['no', 'type', 'date', 'party', 'wh', 'handler', 'contact', 'address', 'express', 'project', 'applicant', 'dept'];
 const isCustomPrintCol = k => typeof k === 'string' && /^custom_[a-zA-Z0-9_-]{1,20}$/.test(k);
@@ -9815,6 +9815,11 @@ route('POST', '/api/engjobs', ctx => tx(() => {
   };
   put('engJobs', rec); audit(ctx, '新建工程单', `${no} ${name} ¥${totalAmount.toFixed(2)}`); return maskEngJob(ctx, rec);
 }), { perm: engPerm });
+route('POST', '/api/engjobs/:id/print', ctx => tx(() => {
+  const o=get('engJobs',ctx.params.id) || fail('工程单不存在',404);
+  if(!visibleData(ctx).engJobs.some(x=>x.id===o.id))fail('工程单不存在或无权打印',403);
+  o.printCount=(o.printCount || 0)+1;put('engJobs',o);audit(ctx,'打印工程结算单',o.no+' 第'+o.printCount+'次');return {printCount:o.printCount};
+}), {perm:'inv.print'});
 route('PUT', '/api/engjobs/:id', ctx => tx(() => {
   const o = get('engJobs', ctx.params.id) || fail('工程单不存在', 404), b = ctx.body || {};
   if (!allParties(ctx) && o.creatorId !== ctx.user.id && (!o.customerId || !canSeeCustomer(get('customers', o.customerId), ctx))) fail('只能操作自己负责的工程单', 403);
