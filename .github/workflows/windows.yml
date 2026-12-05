@@ -1,4 +1,4 @@
-# Windows 安装包自动构建：
+# Windows / 飞牛 fnOS 安装包自动构建：
 # - 推送 v* 标签或手动触发（填 tag 如 v2.14.2）时，在云端 Windows 打包 xerp-<版本>-windows-x64-setup.exe
 # - 自动上传为对应 GitHub Release 的附件
 name: windows
@@ -47,10 +47,20 @@ jobs:
         shell: powershell
         run: .\windows\build-windows.ps1
 
+      - name: 打包飞牛 fnOS 应用包
+        shell: powershell
+        run: .\fnos\build-fnos.ps1
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer
           path: dist/xerp-*-windows-x64-setup.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fnos-package
+          path: dist/xerp-*.fpk
           if-no-files-found: error
 
       - name: 上传安装包到 GitHub Release
@@ -61,4 +71,7 @@ jobs:
         run: |
           $exe = Get-ChildItem dist\xerp-*-windows-x64-setup.exe | Select-Object -First 1
           if (-not $exe) { throw '未找到生成的 Windows 安装包' }
-          node tools/upload-release.mjs "$env:TAG" $exe.FullName
+          $fpk = Get-ChildItem dist\xerp-*.fpk | Select-Object -First 1
+          if (-not $fpk) { throw '未找到生成的飞牛 FPK 包' }
+          node tools/upload-release.mjs "$env:TAG" $exe.FullName $fpk.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'Release 资产上传失败' }
