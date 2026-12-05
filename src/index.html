@@ -9752,12 +9752,13 @@ function pageContracts() {
   $('#ctAddBtn').onclick = () => openCt(null);
   if(ui.ctOpenId){const target=byId(rows,ui.ctOpenId);delete ui.ctOpenId;if(target)openCt(target);else toast('合同已保存，请刷新合同台账后查看','info');}
 function docFilesModal(title, baseUrl, files, onReload) {
+  const maxMB=/^\/api\/contracts\/[^/]+\/files$/.test(baseUrl)?20:2;
   const draw = list => {
     openModal(`${modalHead(title)}<div class="m-body">
       <div id="dfList" style="display:flex;flex-direction:column;gap:8px">${(list || []).length ? list.map(f => `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px">
         <div><b>${esc(f.name)}</b> <span class="sub-t">${(f.size / 1024).toFixed(1)} KB · ${f.mime === 'application/pdf' ? 'PDF' : '图片'}</span></div>
         <div class="ops"><button class="btn sm" data-df-open="${esc(f.key)}">查看 / 下载</button><button class="btn sm danger-text" data-df-del="${esc(f.key)}">删除</button></div>
-      </div>`).join('') : '<div class="empty">暂无附件（支持 JPG / PNG / WebP 图片或 PDF，单个不超过 2MB）</div>'}</div>
+      </div>`).join('') : '<div class="empty">暂无附件（支持 JPG / PNG / WebP 图片或 PDF，单个不超过 '+maxMB+'MB）</div>'}</div>
     </div><div class="m-foot">
       <label class="btn primary" style="margin-right:auto">${ic('upload')}上传图片 / PDF<input type="file" id="dfIn" accept="image/*,.pdf,application/pdf" multiple hidden></label>
       <button class="btn" data-act="closeModal">关闭</button>
@@ -9765,19 +9766,19 @@ function docFilesModal(title, baseUrl, files, onReload) {
     $('#dfIn').onchange = async e => {
       const fs = [...e.target.files].slice(0, Math.max(0, 6 - (list || []).length)); e.target.value = '';
       if (!fs.length) return toast('最多上传 6 个附件', 'error');
-      let next = list;
+      let next = list, uploaded=0;
       for (const file of fs) {
         try {
           let data;
           if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
-            if (file.size > 2 * 1024 * 1024) { toast(file.name + ' 超过 2MB', 'error'); continue; }
+            if (file.size > maxMB * 1024 * 1024) { toast(file.name + ' 超过 '+maxMB+'MB', 'error'); continue; }
             data = await new Promise((res, rej) => { const rd = new FileReader(); rd.onload = () => res(rd.result); rd.onerror = rej; rd.readAsDataURL(file); });
           } else { data = await shrinkImage(file, 1400); }
           const r = await api('POST', baseUrl, { data, name: file.name });
-          next = r.files || next;
+          next = r.files || next;uploaded++;
         } catch (err) { toast(err.message, 'error'); }
       }
-      await reload(); render(); if (onReload) onReload(); draw(next); toast('附件已上传');
+      await reload(); render(); if (onReload) onReload(); draw(next); if(uploaded)toast('已上传 '+uploaded+' 个附件');
     };
     $('#dfList').onclick = async e => {
       const op = e.target.closest('[data-df-open]');
@@ -13220,9 +13221,30 @@ function agImageInputs(){
  modal.querySelectorAll('img').forEach(img=>{if(img.dataset.agZoomReady||img.onclick||img.closest('[data-act],button')||img.id==='agBigImage')return;img.dataset.agZoomReady='1';img.title='双击放大查看／打印';img.ondblclick=e=>{e.preventDefault();e.stopPropagation();agInlinePhoto(img.getAttribute('src'));};});
 }
 function agDocumentPicker(){const entries=Object.entries(AG_DOCUMENTS).filter(([col])=>Array.isArray(db[col])&&db[col].length);if(!entries.length)return toast('当前账号没有可用单据','info');formModal({title:'选择单据附件',fields:[{n:'col',l:'模块',type:'select',opts:entries.map(([k,n])=>[k,n])},{n:'id',l:'单据',type:'select',opts:[]}],onSubmit:v=>agFiles(v.col,v.id)});const select=$('#mform [name=col]'),ids=$('#mform [name=id]'),draw=()=>{ids.innerHTML=(db[select.value]||[]).map(o=>`<option value="${esc(o.id)}">${esc(o.no||o.name||o.title||o.task||o.date||o.id)} ${esc(o.partyName||o.farmerName||'')}</option>`).join('');};select.onchange=draw;draw();}
+function agAttachmentBatches(files,maxBytes){
+ const batches=[];let batch=[],used=0;
+ for(const file of files){const encoded=file.data.slice(file.data.indexOf(',')+1),size=Math.floor(encoded.length/4)*3-(encoded.endsWith('==')?2:encoded.endsWith('=')?1:0);if(size>maxBytes)throw Error('附件超过单次上传大小限制');if(batch.length&&used+size>maxBytes){batches.push(batch);batch=[];used=0;}batch.push(file);used+=size;}
+ if(batch.length)batches.push(batch);return batches;
+}
 async function agFiles(col,id){
- const r=await api('GET',`/api/document-files/${col}/${id}`),base=`/api/document-files/${col}/${id}`;openModal(modalHead((AG_DOCUMENTS[col]||'单据')+' · 附件')+'<div class="m-body"><p>支持电脑 Ctrl/Cmd+V 粘贴、选择多张图片或 PDF、连续拍照；最多 6 个附件，单个最大 2MB。</p><div class="form-grid">'+r.files.map(f=>`<div class="card" style="padding:12px"><b>${esc(f.name)}</b><p>${(f.size/1024).toFixed(1)} KB</p><button class="btn" data-ag-file="${esc(f.id)}">放大浏览／打印</button>${r.canWrite?`<button class="btn danger-text" data-ag-delete="${esc(f.id)}">删除</button>`:''}</div>`).join('')+'</div>'+(!r.files.length?'<p>暂无附件</p>':'')+'</div><div class="m-foot">'+(r.canWrite?'<label class="btn primary">选择图片／PDF<input id="agFileInput" data-document-upload type="file" accept="image/*,application/pdf,.pdf" multiple hidden></label><label class="btn">拍照添加<input id="agCameraInput" data-document-upload type="file" accept="image/*" capture="environment" hidden></label>':'')+'<button class="btn" data-act="closeModal">关闭</button></div>','lg');
- let uploading=false;const upload=async e=>{if(uploading)return;const files=[...e.target.files];e.target.value='';if(!files.length)return;if(files.length+r.files.length>6)return toast('附件总数不能超过 6 个','error');uploading=true;try{const data=[];for(const file of files){if(file.type==='application/pdf'||/\.pdf$/i.test(file.name)){if(file.size>2*1024*1024)throw Error(file.name+' 超过 2MB');data.push({name:file.name,data:await new Promise((resolve,reject)=>{const rd=new FileReader();rd.onload=()=>resolve(rd.result);rd.onerror=reject;rd.readAsDataURL(file);})});}else data.push({name:file.name,data:await shrinkImage(file,1600,500000)});}await api('POST',base,{files:data,idempotencyKey:crypto.randomUUID()});await agFiles(col,id);toast('已上传 '+files.length+' 个附件');}catch(err){toast(err.message,'error');}finally{uploading=false;}};if(r.canWrite){$('#agFileInput').onchange=upload;$('#agCameraInput').onchange=upload;}
+ const r=await api('GET',`/api/document-files/${col}/${id}`),base=`/api/document-files/${col}/${id}`,maxFileBytes=r.maxFileBytes||(col==='contracts'?20:2)*1024*1024,maxBatchBytes=r.maxBatchBytes||(col==='contracts'?30:12)*1024*1024;
+ openModal(modalHead((AG_DOCUMENTS[col]||'单据')+' · 附件')+'<div class="m-body"><p>支持电脑 Ctrl/Cmd+V 粘贴、选择多张图片或 PDF、连续拍照；最多 6 个附件，单个最大 '+maxFileBytes/1024/1024+'MB，多文件自动分批上传。</p><div class="form-grid">'+r.files.map(f=>`<div class="card" style="padding:12px"><b>${esc(f.name)}</b><p>${(f.size/1024).toFixed(1)} KB</p><button class="btn" data-ag-file="${esc(f.id)}">放大浏览／打印</button>${r.canWrite?`<button class="btn danger-text" data-ag-delete="${esc(f.id)}">删除</button>`:''}</div>`).join('')+'</div>'+(!r.files.length?'<p>暂无附件</p>':'')+'</div><div class="m-foot">'+(r.canWrite?'<label class="btn primary">选择图片／PDF<input id="agFileInput" data-document-upload type="file" accept="image/*,application/pdf,.pdf" multiple hidden></label><label class="btn">拍照添加<input id="agCameraInput" data-document-upload type="file" accept="image/*" capture="environment" hidden></label>':'')+'<button class="btn" data-act="closeModal">关闭</button></div>','lg');
+ let uploading=false;const upload=async e=>{
+  if(uploading)return;const files=[...e.target.files];e.target.value='';if(!files.length)return;if(files.length+r.files.length>6)return toast('附件总数不能超过 6 个','error');uploading=true;let sent=0;
+  try{
+   const isPdf=file=>file.type==='application/pdf'||/\.pdf$/i.test(file.name);for(const file of files)if(isPdf(file)&&file.size>maxFileBytes)throw Error(file.name+' 超过 '+maxFileBytes/1024/1024+'MB');
+   const send=async batch=>{await api('POST',base,{files:batch,idempotencyKey:crypto.randomUUID()});sent+=batch.length;};let pending=[];
+   for(const file of files){
+    // Send buffered PDFs before reading the next large file, keeping browser memory bounded.
+    if(isPdf(file)&&pending.length&&pending.reduce((n,f)=>{const e=f.data.slice(f.data.indexOf(',')+1);return n+Math.floor(e.length/4)*3-(e.endsWith('==')?2:e.endsWith('=')?1:0);},0)+file.size>maxBatchBytes){await send(pending);pending=[];}
+    const item={name:file.name,data:isPdf(file)?await new Promise((resolve,reject)=>{const rd=new FileReader();rd.onload=()=>resolve(rd.result);rd.onerror=reject;rd.readAsDataURL(file);}):await shrinkImage(file,1600,500000)},batches=agAttachmentBatches([...pending,item],maxBatchBytes);
+    if(batches.length>1)await send(batches.shift());pending=batches[0]||[];
+   }
+   if(pending.length)await send(pending);
+   await agFiles(col,id);toast('已上传 '+sent+' 个附件');
+  }catch(err){if(sent)await agFiles(col,id).catch(()=>{});toast((sent?'已上传 '+sent+' 个附件，后续操作失败：':'')+err.message,'error');}finally{uploading=false;}
+ };
+ if(r.canWrite){$('#agFileInput').onchange=upload;$('#agCameraInput').onchange=upload;}
  $$('[data-ag-file]').forEach(b=>b.onclick=()=>agAttachmentView(r.files.find(f=>f.id===b.dataset.agFile),base+'/'+b.dataset.agFile,()=>agFiles(col,id)));$$('[data-ag-delete]').forEach(b=>b.onclick=()=>confirmBox('确定删除此附件？',async()=>{await api('DELETE',base+'/'+b.dataset.agDelete);agFiles(col,id);}));
 }
 async function agAttachmentView(file,url,back){

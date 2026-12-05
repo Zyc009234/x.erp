@@ -180,3 +180,18 @@ test('idempotent attachment replay rechecks revoked write permission before retu
  const h=await init(t),p=await h.product(),u=await h.user(['prod.view','prod.edit']),base='/api/document-files/products/'+p.id,b={files:[image],idempotencyKey:key()};
  assert.equal((await h.ok('POST',base,b,u.token)).length,1);const role=(await h.ok('GET','/api/roles')).find(r=>r.name===u.username);await h.ok('PUT','/api/roles/'+role.id,{name:role.name,perms:['prod.view']});assert.equal((await h.admin('POST',base,b,u.token)).status,403);assert.equal((await h.ok('GET',base,undefined,u.token)).files.length,1);
 });
+
+test('contract attachments accept exactly 20MiB through both entry points, reject oversize and retain six-file cap',async t=>{
+ const h=await init(t),ct=await h.post('/api/contracts',{title:'大合同扫描件',kind:'通用合同',partyName:'合同对方',timing:'external'}),legacy='/api/contracts/'+ct.id+'/files',common='/api/document-files/contracts/'+ct.id,MiB=1024*1024;
+ const file=size=>{const bytes=Buffer.alloc(size,32);bytes.write('%PDF-1.4\n');bytes.write('\n%%EOF',size-6);return {name:'扫描合同.pdf',data:'data:application/pdf;base64,'+bytes.toString('base64')};},large=file(20*MiB);
+ const old=await h.ok('POST',legacy,large);assert.equal(old.files[0].size,20*MiB);const fresh=await h.post(common,{files:[large]});assert.equal(fresh[0].size,20*MiB);
+ const metadata=await h.ok('GET',common);assert.equal(metadata.maxFileBytes,20*MiB);assert.equal(metadata.maxBatchBytes,30*MiB);assert.equal(metadata.maxFiles,6);
+ const response=await fetch(h.base+common+'/'+fresh[0].id,{headers:{Authorization:'Bearer '+h.token}});assert.equal(response.status,200);assert.equal(response.headers.get('content-type'),'application/pdf');const bytes=Buffer.from(await response.arrayBuffer());assert.equal(bytes.length,20*MiB);assert.equal(bytes.subarray(-6).toString(),'\n%%EOF');
+ const oversized=file(20*MiB+1);for(const [url,body] of [[legacy,oversized],[common,{files:[oversized]}]]){const r=await h.bad(url,body);assert.equal(r.status,400);assert.match(r.data.error,/20 MB/);}assert.equal((await h.ok('GET',common)).files.length,1);
+ const p=await h.product(),other=await h.bad('/api/document-files/products/'+p.id,{files:[file(2*MiB+1)]});assert.equal(other.status,400);assert.match(other.data.error,/2 MB/);
+ for(let i=1;i<6;i++)await h.ok('POST',legacy,pdf);assert.equal((await h.admin('POST',legacy,pdf)).status,400);await h.post(common,{files:[pdf,pdf,pdf,pdf,pdf]});assert.equal((await h.bad(common,{files:[pdf]})).status,400);
+});
+test('contract multi-file request caps decoded total at 30MiB and rolls back the whole oversized batch',async t=>{
+ const h=await init(t),ct=await h.post('/api/contracts',{title:'批量合同',kind:'通用合同',partyName:'合同对方'}),base='/api/document-files/contracts/'+ct.id,bytes=Buffer.alloc(16*1024*1024,32);bytes.write('%PDF-1.4\n');const f={name:'16MB.pdf',data:'data:application/pdf;base64,'+bytes.toString('base64')};
+ const r=await h.bad(base,{files:[f,f]});assert.equal(r.status,400);assert.match(r.data.error,/30MB/);assert.equal((await h.ok('GET',base)).files.length,0);
+});

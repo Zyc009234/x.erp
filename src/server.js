@@ -9343,11 +9343,11 @@ route('GET', '/api/invoices/pending', ctx => {
   }
   return { items: out.sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))) };
 }, { perm: ctx => ctx.perms.has('finance') ? 'finance' : 'sales' });
-function parseDocFileUpload(body) {
+function parseDocFileUpload(body, maxBytes=AGRI.documentLimits('invoices').maxFileBytes) {
   const raw = String((body || {}).data || '');
   const m = /^data:(image\/[a-z+]+|application\/pdf);base64,([A-Za-z0-9+/=]+)$/.exec(raw) || fail('只支持上传 JPG、PNG、WebP 图片或 PDF 文件');
   const buf = Buffer.from(m[2], 'base64');
-  if (buf.length > 2 * 1024 * 1024) fail('附件太大（最大 2 MB），请压缩后再传');
+  if (buf.length > maxBytes) fail('附件太大（最大 '+maxBytes/1024/1024+' MB），请压缩后再传');
   let mime = m[1];
   if (mime === 'application/pdf') {
     if (buf.slice(0, 4).toString('ascii') !== '%PDF') fail('PDF 文件内容无效');
@@ -9544,7 +9544,7 @@ function saveContract(ctx, id, noTx = false) {
 route('POST', '/api/contracts', ctx => saveContract(ctx, null), { perm: contractPerm });
 route('PUT', '/api/contracts/:id', ctx => saveContract(ctx, ctx.params.id), { perm: contractPerm });
 route('POST', '/api/contracts/:id/files', ctx => {
-  const { buf, mime, name } = parseDocFileUpload(ctx.body);
+  const { buf, mime, name } = parseDocFileUpload(ctx.body,AGRI.documentLimits('contracts').maxFileBytes);
   return tx(() => {
     const o = get('contracts', ctx.params.id) || fail('合同不存在', 404);
     if (!canSeeContract(o, ctx)) fail('无权操作该合同', 403);

@@ -2,6 +2,7 @@
 // Shared business additions use the host transaction, permissions and inventory pipeline.
 const money=require('./tax-money');
 const permissions=[['field.view','查看地块地图'],['field.edit','维护地块地图'],['farm.view','查看农事记录'],['farm.edit','登记农事记录'],['farm.approve','独立确认农事记录'],['grain.view','查看粮食过磅'],['grain.create','登记粮食过磅'],['grain.pay','粮食结算收付款'],['grain.void','作废粮食过磅'],['grain.approve','独立确认粮食库存'],['grain.contract','粮食购销合同']];
+exports.documentLimits=col=>({maxFiles:6,maxFileBytes:(col==='contracts'?20:2)*1024*1024,maxBatchBytes:(col==='contracts'?30:12)*1024*1024});
 exports.permissions=permissions;
 exports.expandLegacy=ps=>{ps=Array.isArray(ps)?ps:[];let out=ps.includes('agri')&&!ps.some(k=>/^(field|farm|grain)\./.test(k))?[...ps,...permissions.filter(([k])=>!k.endsWith('.approve')).map(([k])=>k)]:[...ps];for(const [child,parent]of [['field.edit','field.view'],['farm.edit','farm.view'],['farm.edit','field.view'],['farm.approve','farm.view'],['grain.create','grain.view'],['grain.pay','grain.view'],['grain.void','grain.view'],['grain.approve','grain.view']])if(out.includes(child)&&!out.includes(parent))out.push(parent);return out;};
 exports.approvalEnabled=(settings,kind)=>settings.agriApproval?.[kind]!==false;
@@ -42,10 +43,11 @@ exports.create=function(d){
   if(scope==='contract-layout'&&(!d.canEditTemplates(ctx)||!d.canSeeContract({kind:ctx.body.kind||'通用合同',creatorId:ctx.user.id},ctx)))fail('无权维护该类型模板',403);
   const out=gap.request(ctx,scope,work);return scope.startsWith('kit-dispatch:')?d.maskStockDoc(ctx,out):scope.startsWith('grain-approval:')?d.maskGrainDoc(ctx,out):out;
  }
- route('GET','/api/document-files/:col/:id',ctx=>{record(ctx,ctx.params.col,ctx.params.id);let canWrite=true;try{record(ctx,ctx.params.col,ctx.params.id,true);}catch{canWrite=false;}return {canWrite,maxFiles:6,files:list('documentFiles').filter(f=>f.col===ctx.params.col&&f.recordId===ctx.params.id)};});
+ route('GET','/api/document-files/:col/:id',ctx=>{record(ctx,ctx.params.col,ctx.params.id);let canWrite=true;try{record(ctx,ctx.params.col,ctx.params.id,true);}catch{canWrite=false;}return {canWrite,...exports.documentLimits(ctx.params.col),files:list('documentFiles').filter(f=>f.col===ctx.params.col&&f.recordId===ctx.params.id)};});
  route('POST','/api/document-files/:col/:id',ctx=>request(ctx,'document-files:'+ctx.params.col+':'+ctx.params.id,()=>{
   const {col,id}=ctx.params;record(ctx,col,id,true);const files=ctx.body.files;if(!Array.isArray(files)||!files.length||files.length>6)fail('每次选择 1～6 个附件');if(list('documentFiles').filter(f=>f.col===col&&f.recordId===id).length+files.length>6)fail('每张单据最多 6 个附件');
-  const out=files.map(f=>{const {buf,mime,name}=d.parseUpload(f),id=uid(),o={id,col,recordId:ctx.params.id,name,mime,size:buf.length,...stamp(ctx)};d.db.prepare('INSERT INTO images (id,mime,data) VALUES (?,?,?)').run('doc_'+id,mime,buf);put('documentFiles',o);return o;});audit(ctx,'上传单据附件',col+' '+ctx.params.id+' '+out.length+' 个');return out;
+  const limits=exports.documentLimits(col);let batchBytes=0;
+  const out=files.map(f=>{const {buf,mime,name}=d.parseUpload(f,limits.maxFileBytes);batchBytes+=buf.length;if(batchBytes>limits.maxBatchBytes)fail('单次附件合计不能超过 '+limits.maxBatchBytes/1024/1024+'MB，请分批上传');const id=uid(),o={id,col,recordId:ctx.params.id,name,mime,size:buf.length,...stamp(ctx)};d.db.prepare('INSERT INTO images (id,mime,data) VALUES (?,?,?)').run('doc_'+id,mime,buf);put('documentFiles',o);return o;});audit(ctx,'上传单据附件',col+' '+ctx.params.id+' '+out.length+' 个');return out;
  }));
  route('GET','/api/document-files/:col/:id/:file',ctx=>{record(ctx,ctx.params.col,ctx.params.id);const f=get('documentFiles',ctx.params.file)||fail('附件不存在',404);if(f.col!==ctx.params.col||f.recordId!==ctx.params.id)fail('附件不属于单据',404);const row=d.db.prepare('SELECT mime,data FROM images WHERE id=?').get('doc_'+f.id)||fail('附件丢失',404);return {[d.RAW]:{type:row.mime,body:Buffer.from(row.data)}};});
  route('DELETE','/api/document-files/:col/:id/:file',ctx=>tx(()=>{record(ctx,ctx.params.col,ctx.params.id,true);const f=get('documentFiles',ctx.params.file)||fail('附件不存在',404);if(f.col!==ctx.params.col||f.recordId!==ctx.params.id)fail('附件不属于单据',404);del('documentFiles',f.id);d.db.prepare('DELETE FROM images WHERE id=?').run('doc_'+f.id);audit(ctx,'删除单据附件',f.name);return {ok:true};}));
