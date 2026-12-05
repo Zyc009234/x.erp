@@ -38,7 +38,7 @@ before(async () => {
     await new Promise(r => setTimeout(r, 150));
   }
   admin = (await ok(null, 'POST', '/api/login', { username: 'admin', password: 'admin123' })).token;
-  await ok(admin, 'PUT', '/api/settings', { modules: ['inventory', 'products', 'dashboard', 'sales', 'purchase', 'parties', 'finance', 'reports', 'hr', 'shipping', 'agri'] });
+  await ok(admin, 'PUT', '/api/settings', { agriApproval: {farm:false,grain:false}, modules: ['inventory', 'products', 'dashboard', 'sales', 'purchase', 'parties', 'finance', 'reports', 'hr', 'shipping', 'agri'] });
 });
 after(() => { srv && srv.kill(); try { fs.rmSync(DATA, { recursive: true, force: true }); } catch (e) {} });
 

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {setup,day} from './helpers/audit-v2182.mjs';
-const init=async t=>{const h=await setup(t,false);await h.ok('PUT','/api/settings',{modules:['inventory','products','sales','purchase','parties','finance','hr','agri','repairs','bom']});return h;};
+const init=async t=>{const h=await setup(t,false);await h.ok('PUT','/api/settings',{agriApproval:{farm:false,grain:false},modules:['inventory','products','sales','purchase','parties','finance','hr','agri','repairs','bom']});return h;};
 const product=async(h,p)=>(await h.data()).products.find(x=>x.id===p.id);
 const grain=(h,p,b={})=>h.ok('POST','/api/graindocs',{productId:p.id,farmerName:'粮农',grossWeight:10,unitPrice:5,...b});
 test('P1-03/04/05 freedom assembly accumulates duplicate rows, conserves actual cost, and reverses both documents',async t=>{

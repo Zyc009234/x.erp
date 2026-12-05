@@ -39,6 +39,12 @@
             android:theme="@style/ScanTheme" />
 
         <provider
+            android:name=".AttachmentProvider"
+            android:authorities="com.xerp.client.attachments"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <provider
             android:name=".UpdateProvider"
             android:authorities="com.xerp.client.updates"
             android:exported="false"

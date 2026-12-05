@@ -66,7 +66,7 @@ before(async () => {
     await new Promise(r => setTimeout(r, 200));
   }
   admin = await login('admin', 'admin123');
-  await ok(admin, 'PUT', '/api/settings', {
+  await ok(admin, 'PUT', '/api/settings', { agriApproval: {farm:false,grain:false},
     modules: ['inventory', 'products', 'bom', 'dashboard', 'sales', 'purchase', 'parties', 'finance', 'hr', 'reports', 'agri'],
   });
   const initData = await ok(admin, 'GET', '/api/data');
@@ -317,7 +317,7 @@ test('#129 人事管理新增员工可联动开登录账号及自定义角色，
   assert.ok(emp2.userId);
   const tok2 = await login('emp_agri', 'pwd123456');
   const d2 = await ok(tok2, 'GET', '/api/data');
-  assert.deepEqual(d2.user.perms.sort(), ['agri', 'prod.view']);
+  assert.deepEqual(d2.user.perms.sort(), ['agri','farm.edit','farm.view','field.edit','field.view','grain.contract','grain.create','grain.pay','grain.view','grain.void','prod.view']);
 
   // 删除账号后员工档案自动解绑 userId / username
   await ok(admin, 'DELETE', `/api/users/${emp2.userId}`);

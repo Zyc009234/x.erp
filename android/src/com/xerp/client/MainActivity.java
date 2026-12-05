@@ -69,7 +69,7 @@ import java.util.concurrent.TimeUnit;
  */
 public class MainActivity extends Activity {
     static String VERSION = "";
-    private static final int REQ_SCAN = 1, REQ_FILE = 2, REQ_SAVE = 3;
+    private static final int REQ_SCAN = 1, REQ_FILE = 2, REQ_SAVE = 3, REQ_CAMERA_PERMISSION = 4;
     private static final int DEFAULT_PORT = 8686;
     private static final String UPDATE_MANIFEST = "https://www.zhaoyoucai.xyz/xerp/updates.json";
 
@@ -78,6 +78,8 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private String server = "";
     private ValueCallback<Uri[]> fileCallback;
+    private Uri cameraOutput;
+    private Intent pendingCamera;
     private byte[] pendingSave;
     private WebView printView;
     private int versionCode = 0;
@@ -247,16 +249,61 @@ public class MainActivity extends Activity {
         web.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb, FileChooserParams params) {
-                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                finishFileSelection(null);
                 fileCallback = cb;
-                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("*/*");
-                try { startActivityForResult(Intent.createChooser(i, "选择文件"), REQ_FILE); }
-                catch (ActivityNotFoundException e) { fileCallback = null; toast("没有可以选择文件的应用"); return false; }
+                String[] accepts = params.getAcceptTypes();
+                if (params.isCaptureEnabled() && AttachmentSelection.imagesOnly(accepts)) {
+                    try {
+                        File dir = new File(getCacheDir(), "document-camera");
+                        if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("无法建立照片目录");
+                        // Keep successful files for WebView's asynchronous read; expire on a later capture.
+                        File[] old = dir.listFiles();
+                        if (old != null) for (File f : old) if (System.currentTimeMillis()-f.lastModified()>86400000L) f.delete();
+                        File photo = File.createTempFile("capture-", ".jpg", dir);
+                        cameraOutput = new Uri.Builder().scheme("content").authority(getPackageName()+".attachments").appendPath(photo.getName()).build();
+                        pendingCamera = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+                        pendingCamera.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, cameraOutput);
+                        pendingCamera.setClipData(android.content.ClipData.newRawUri("照片", cameraOutput));
+                        pendingCamera.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                        if (Build.VERSION.SDK_INT>=23 && checkSelfPermission(android.Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+                            requestPermissions(new String[]{android.Manifest.permission.CAMERA}, REQ_CAMERA_PERMISSION);
+                        else launchDocumentCamera();
+                    } catch (Exception e) { finishFileSelection(null); toast("无法打开相机："+e.getMessage()); }
+                } else {
+                    Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    String[] types = AttachmentSelection.mimeTypes(accepts);
+                    i.setType(types.length==1?types[0]:"*/*");
+                    if (types.length>1) i.putExtra(Intent.EXTRA_MIME_TYPES, types);
+                    i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode()==FileChooserParams.MODE_OPEN_MULTIPLE);
+                    try { startActivityForResult(Intent.createChooser(i, "选择文件（可多选）"), REQ_FILE); }
+                    catch (ActivityNotFoundException e) { finishFileSelection(null); toast("没有可以选择文件的应用"); }
+                }
                 return true;
             }
         });
+    }
+
+    private void finishFileSelection(Uri[] values) {
+        ValueCallback<Uri[]> cb = fileCallback;
+        fileCallback = null;
+        pendingCamera = null;
+        cameraOutput = null;
+        if (cb != null) cb.onReceiveValue(values);
+    }
+
+    private void launchDocumentCamera() {
+        if (fileCallback == null || pendingCamera == null) return;
+        try { startActivityForResult(pendingCamera, REQ_FILE); }
+        catch (ActivityNotFoundException e) { finishFileSelection(null); toast("没有可用的相机应用"); }
+    }
+
+    @Override public void onRequestPermissionsResult(int req, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(req, permissions, results);
+        if (req == REQ_CAMERA_PERMISSION) {
+            if (results.length>0 && results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED) launchDocumentCamera();
+            else { finishFileSelection(null); toast("未授权拍照，可改用选择图片"); }
+        }
     }
 
     /* ---------- 返回键：先关弹窗 / 侧栏，再后退，最后连按两次退出 ---------- */
@@ -749,10 +796,20 @@ public class MainActivity extends Activity {
                 web.evaluateJavascript("window.__xerpScanResult&&window.__xerpScanResult(" + JSONObject.quote(code) + ")", null);
             }
         } else if (req == REQ_FILE) {
-            if (fileCallback != null) {
-                fileCallback.onReceiveValue(res == RESULT_OK && data != null && data.getData() != null ? new Uri[]{data.getData()} : null);
-                fileCallback = null;
+            Uri[] values = null;
+            if (res == RESULT_OK) {
+                if (cameraOutput != null) values = new Uri[]{cameraOutput};
+                else if (data != null && data.getClipData()!=null) {
+                    android.content.ClipData clips=data.getClipData();
+                    List<Uri> selected=new ArrayList<>();
+                    for(int n=0;n<clips.getItemCount();n++) {
+                        Uri u=clips.getItemAt(n).getUri();
+                        if(u!=null && !selected.contains(u)) selected.add(u);
+                    }
+                    values=selected.toArray(new Uri[0]);
+                } else if(data!=null && data.getData()!=null) values=new Uri[]{data.getData()};
             }
+            finishFileSelection(values);
         } else if (req == REQ_SAVE) {
             if (res == RESULT_OK && data != null && data.getData() != null && pendingSave != null) {
                 try (OutputStream os = getContentResolver().openOutputStream(data.getData())) {
