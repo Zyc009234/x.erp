@@ -2829,6 +2829,7 @@ const SLIP_KINDS = {
   purchase:{name:'采购单', meta:['no', 'date', 'party', 'contact', 'wh'], party:'供应商', signs:'制单，审核，收货'},
   salesReturn:{name:'销售退货单', meta:['no', 'date', 'party', 'contact', 'wh'], party:'客户', signs:'制单，审核，收货，客户'},
   purchaseReturn:{name:'采购退货单', meta:['no', 'date', 'party', 'contact', 'address', 'wh'], party:'供应商', signs:'制单，审核，发货，供应商签收'},
+  eng:{name:'工程结算单', meta:['no','project','type','date','party','contact','address','wh','handler'], party:'客户', signs:'制单，经手，客户签收', allowedCols:['idx','category','name','spec','sku','unit','qty','price','amount','note']},
   expense:{name:'费用报销单', meta:['no', 'date', 'applicant', 'dept'], signs:'报销人，审批，财务，领款人', allowedCols:['idx', 'category', 'note', 'amount']}
 };
 const isCustomPrintCol = k => /^custom_[a-zA-Z0-9_-]{1,20}$/.test(String(k || ''));
@@ -2861,7 +2862,7 @@ function ppFieldLabel(bind) {
   return bind || '';
 }
 function buildFreeBoxCtx(kind, o, d, amt, showMoney) {
-  const C = ORD[kind], partyObj = C ? (o._party || byId(db[C.party], o[C.partyKey]) || {}) : {};
+  const C = ORD[kind], partyObj = C ? (o._party || byId(db[C.party], o[C.partyKey]) || {}) : kind==='eng'?(o._party || byId(db.customers || [],(o._fullDoc || o).customerId) || {}):{};
   const metaVal = k => { const v = d.meta[k]; return Array.isArray(v) ? (v[1] || '') : (v || ''); };
   const totalQty = sum(d.items, i => i.qty);
   const payable = amt - (d.discount || 0) + (d.shippingFee || 0);
@@ -2932,12 +2933,35 @@ function tplPickHtml(kind, id) {
   const list = (db.settings.printTplList || {})[kind] || [], active = (db.settings.printTplActive || {})[kind] || '';
   return list.length ? `<select class="select" id="${id}" title="选择打印模板"><option value="" ${!active ? 'selected' : ''}>默认模板</option>${list.map(x => `<option value="${x.id}" ${x.id === active ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : '';
 }
+// 工程单保留已保存的结算金额；人工和杂项只作为打印明细，不生成出入库业务。
+function engSlipItems(o) {
+  const item = (p, qty, unit, price, amount, category, note = '') => ({p,qty,unit,price,amount,category,note,batch:'',regNo:'',regHolder:'',manufacturer:'',expiry:''});
+  return [
+    ...(o.items || []).map(i => { const p = {...prodOf(i.productId), ...i._p};p.name = i._p?.name || i.productName || i.name || p.name || i.productId || '材料';return item(p,lineQty(i),lineUnit(i,p),linePrice(i),Number(i.amount ?? +(Number(i.qty || 0)*Number(i.price || 0)).toFixed(2)),'材料',i.note || ''); }),
+    ...(o.labors || []).map(l => item({name:l.name || '人工费'},Number(l.days || 0),'工日',Number(l.rate || 0),Number(l.amount ?? +(Number(l.days || 0)*Number(l.rate || 0)).toFixed(2)),'人工费',l.note || '')),
+    ...(o.miscs || []).map(m => item({name:m.name || '杂项费用'},1,'项',Number(m.amount || 0),Number(m.amount || 0),'杂项费用',m.note || ''))
+  ];
+}
+function engSettlementHtml(o, showMoney, upper = true, receipt = false) {
+  if (!showMoney) return '';
+  const full=o._fullDoc || o, pages=String(o._pageText || '1/1').split('/');if(pages[0]!==pages[1])return '';
+  const mat=Number(full.matTotal ?? sum(full.items || [],i=>Number(i.amount ?? Number(i.qty || 0)*Number(i.price || 0)))),labor=Number(full.laborTotal ?? sum(full.labors || [],i=>Number(i.amount || 0))),misc=Number(full.miscTotal ?? sum(full.miscs || [],i=>Number(i.amount || 0)));
+  const total=Number(full.totalAmount ?? +(mat+labor+misc).toFixed(2)),discount=Number(full.discount || 0),net=+Math.max(0,total-discount).toFixed(2),paid=Number(full.paid || 0),unpaid=+Math.max(0,net-paid).toFixed(2);
+  const entries=[['材料金额',mat],['人工费',labor],['杂项费用',misc],['工程总额',total],['优惠／抹零',discount],['应收净额',net],['累计实收',paid],['待收余额',unpaid]];
+  const totals=receipt?entries.map(([label,value])=>`<div class="rc-row"><span>${label}</span><b>${money(value)}</b></div>`).join(''):`<div class="s-meta">${entries.map(([label,value])=>`<span>${label}：<b>${money(value)}</b></span>`).join('')}</div>`;
+  const logs=(full.payLogs || []).map(l=>receipt?`<div>${esc(l.date || '')} ${esc(l.account || '')} 实收 ${money(Number(l.paid || 0))} 优惠 ${money(Number(l.discount || 0))} ${esc(l.note || '')} ${esc(l.operator || '')}</div>`:`<tr><td>${esc(l.date || '')}</td><td>${esc(l.account || '')}</td><td class="r">${money(Number(l.paid || 0))}</td><td class="r">${money(Number(l.discount || 0))}</td><td>${esc(l.note || '')}</td><td>${esc(l.operator || '')}</td></tr>`).join('');
+  return `<div class="eng-settlement">${totals}${upper?`<div>应收金额大写：${esc(rmbUpper(net))}</div>`:''}${logs?(receipt?'<div class="rc-hr"></div><b>收款记录</b>'+logs:'<div>收款记录</div><table><thead><tr><th>日期</th><th>账户</th><th>实收</th><th>优惠</th><th>备注</th><th>经办人</th></tr></thead><tbody>'+logs+'</tbody></table>'):''}</div>`;
+}
 // 各类单据统一成 { meta, items, creator, handler, remark, voided }
 function slipData(kind, o) {
   const K = SLIP_KINDS[kind];
   const row = (i, unitPrice) => { const p = i._p || prodOf(i.productId); return {p, qty:lineQty(i), unit:lineUnit(i, p), price:unitPrice, amount:ORD[kind]&&i.tax?(i.tax.grossCents+(i.tax.discountCents||0))/100:i.qty * (kind === 'transfer' ? i.cost || 0 : +i.price || 0) - (kind === 'transfer' ? 0 : (i.lineDiscount || 0)), batch:i.batches ? batchText(i.batches) : '', regNo:p.regNo || '', regHolder:p.regHolder || '', manufacturer:p.manufacturer || '', expiry:[...new Set((i.batches || []).map(b => b.expDate).filter(Boolean))].join('、'), note:[i.note, i.tax && ('税率 '+(i.tax.rateBps==null?'未知':i.tax.rateBps/100+'%')+' 未税 '+(i.tax.netCents==null?'未知':money(i.tax.netCents/100))+' 税额 '+(i.tax.taxCents==null?'未知':money(i.tax.taxCents/100))), i.returnReason && ('退货原因：' + i.returnReason.reasonName + (i.returnReason.reasonNote ? '：' + i.returnReason.reasonNote : '')), snText(i.serials)].filter(Boolean).join('；')}; };
   const voided = o.status === '已作废' ? ['作废：', o.voidBy, o.voidAt && fmtTime(o.voidAt), o.voidReason].filter(Boolean).join(' ') : '';
   const stamp = {'已作废':'作废', '待审核':'待审核', '已驳回':'驳回', '已撤回':'撤回'}[o.status] || '';
+  if (kind === 'eng') {
+    const full=o._fullDoc || o,party=o._party || byId(db.customers || [],full.customerId) || {};
+    return {meta:{no:o.no,project:['工程名称',full.name || ''],type:['状态',full.status || ''],date:o.date,party:['客户',full.partyName || party.name || ''],contact:[party.contact,party.phone].filter(Boolean).join(' '),address:party.address || '',wh:whName(full.wh),handler:full.creator || ''},items:o._engPageItems || engSlipItems(o),creator:full.creator || '',handler:full.creator || '',remark:[full.note,full.stockDocNo && '关联出库单：'+full.stockDocNo].filter(Boolean).join('；'),discount:Number(o.discount || 0),voided,stamp};
+  }
   if (kind === 'expense') {
     const reason = [o.reason || '', (o.imgs || []).length ? `（附件 ${o.imgs.length} 张）` : '', o.advanceId && o.advanceOffset ? `（冲抵备用金 ${Number(o.advanceOffset).toFixed(2)}）` : '', (o.payImgs || []).length ? `（付款回单 ${o.payImgs.length} 张）` : ''].filter(Boolean).join('　');
     return {meta:{no:o.no, date:o.date, applicant:o.applicant || '', dept:o.dept || ''},
@@ -3043,7 +3067,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
       const v = d.meta[k], [l, x] = Array.isArray(v) ? v : [SLIP_META[k], v];
       return x ? `<div class="rc-row"><span>${esc(l)}</span><span>${esc(x)}</span></div>` : '';
     }).join('');
-    const itemRows = d.items.map(it => `<div class="rc-item"><div class="rc-name">${esc(it.p.name)}${it.p.spec ? ' ' + esc(it.p.spec) : ''}</div><div class="rc-sub"><span>${showMoney ? fmtPrice(it.price) + ' × ' : ''}${it.qty}${esc(it.unit)}</span><span>${showMoney ? it.amount.toFixed(2) : ''}</span></div></div>`).join('');
+    const itemRows = d.items.map(it => `<div class="rc-item"><div class="rc-name">${esc(it.p.name)}${it.p.spec ? ' ' + esc(it.p.spec) : ''}</div><div class="rc-sub"><span>${showMoney ? fmtPrice(it.price) + ' × ' : ''}${it.qty}${esc(it.unit)}</span><span>${showMoney ? it.amount.toFixed(2) : ''}</span></div>${kind==='eng'&&it.note?`<div>${esc(it.note)}</div>`:''}</div>`).join('');
     return `<div class="slip-receipt ${usePaper === 'pos58' ? 'w58' : 'w80'}">
       <div class="rc-hd"><h1>${esc(db.settings.company)}</h1>${tpl.header ? `<div>${esc(tpl.header)}</div>` : ''}<h2>${esc(tpl.title || K.name)}</h2></div>
       <div class="rc-hr"></div>
@@ -3051,13 +3075,14 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
       <div class="rc-hr"></div>
       ${itemRows}
       <div class="rc-hr"></div>
-      <div class="rc-row"><span>合计数量</span><span>${qtyTot}</span></div>
-      ${showMoney ? `<div class="rc-row"><span>商品总额</span><span>¥${amt.toFixed(2)}</span></div>` : ''}
-      ${showMoney && disc > 0 ? `<div class="rc-row"><span>整单优惠</span><span>-¥${disc.toFixed(2)}</span></div>` : ''}
+      <div class="rc-row"><span>${kind==='eng'?'明细项数':'合计数量'}</span><span>${kind==='eng'?d.items.length:qtyTot}</span></div>
+      ${showMoney && kind!=='eng' ? `<div class="rc-row"><span>商品总额</span><span>¥${amt.toFixed(2)}</span></div>` : ''}
+      ${showMoney && kind!=='eng' && disc > 0 ? `<div class="rc-row"><span>整单优惠</span><span>-¥${disc.toFixed(2)}</span></div>` : ''}
       ${showMoney && d.shippingFee ? `<div class="rc-row"><span>运费</span><span>¥${d.shippingFee.toFixed(2)}</span></div>` : ''}
-      ${showMoney ? `<div class="rc-row rc-tot"><span>应收金额</span><span>¥${payable.toFixed(2)}</span></div>` : ''}
+      ${showMoney && kind!=='eng' ? `<div class="rc-row rc-tot"><span>应收金额</span><span>¥${payable.toFixed(2)}</span></div>` : ''}
       ${showMoney && paid > 0 ? `<div class="rc-row"><span>已收/实收</span><span>¥${paid.toFixed(2)}</span></div>` : ''}
       ${showMoney && kind==='sales' && o.offset ? `<div class="rc-row"><span>非现金冲抵</span><span>¥${Number(o.offset).toFixed(2)}</span></div>` : ''}
+      ${kind==='eng'?(d.stamp?'<div class="rc-row"><b>作废</b></div>':'')+engSettlementHtml(o,showMoney,tpl.upper,true):''}
       ${d.remark ? `<div class="rc-hr"></div><div>备注：${esc(d.remark)}</div>` : ''}
       ${tpl.receiptBarcode !== false && d.meta.no ? `<div class="rc-hr"></div>${receiptBarcodeSvg(d.meta.no)}` : ''}
       <div class="rc-ft">${tpl.footer ? esc(tpl.footer) : '感谢惠顾，欢迎下次光临！'}</div>
@@ -3091,7 +3116,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
   // 普通打印只输出真实明细；预印纸套打保留补行和原有定位。
   if (ppOn) for (let k = rows.length; k < minRows; k++) rows.push(`<tr>${cols.map(c => `<td data-col="${c.k}" style="${colStyle(c)}">&nbsp;</td>`).join('')}</tr>`);
   const amt = sum(d.items, i => i.amount), first = cols.findIndex(c => c.k === 'qty' || c.k === 'amount');
-  const total = first < 0 || (ppOn && tpl.hideTableTotal) ? '' : `<tr>${first ? `<td colspan="${first}" class="r"><b class="pp-lbl">合计</b></td>` : ''}${cols.slice(first).map(c => `<td class="r" style="${colStyle(c)}">${c.k === 'qty' ? `<b>${sum(d.items, i => i.qty)}</b>` : c.k === 'amount' ? `<b>${amt.toFixed(2)}</b>` : ''}</td>`).join('')}</tr>`;
+  const total = first < 0 || (ppOn && tpl.hideTableTotal) ? '' : `<tr>${first ? `<td colspan="${first}" class="r"><b class="pp-lbl">合计</b></td>` : ''}${cols.slice(first).map(c => `<td class="r" style="${colStyle(c)}">${c.k === 'qty' ? (kind==='eng'?'':`<b>${sum(d.items, i => i.qty)}</b>`) : c.k === 'amount' ? `<b>${amt.toFixed(2)}</b>` : ''}</td>`).join('')}</tr>`;
   const ppPos = ppOn && tpl.pos && typeof tpl.pos === 'object' ? tpl.pos : {};
   const ppBoxes = ppOn && Array.isArray(tpl.boxes) ? tpl.boxes : [];
   const bctx = ppBoxes.length ? buildFreeBoxCtx(kind, o, d, amt, showMoney) : null;
@@ -3121,8 +3146,8 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
     : `<div class="s-title s-logo-top"><img class="s-logo" src="${safeLogo}" alt="">${headText}</div>`;
   const ppCls = ppOn ? (` slip-preprint` + (+tpl.rowH >= 4 ? ' has-rh' : '')) : '';
   const ppVars = ppOn ? `;--ox:${+tpl.offsetX || 0}mm;--oy:${+tpl.offsetY || 0}mm;--rh:${+tpl.rowH || 0}mm` : '';
-  const extraDiscount = showMoney && (d.discount || d.shippingFee) && cols.some(c => c.k === 'amount') ? `${d.discount ? `<span class="pp-lbl">优惠 </span>-${d.discount.toFixed(2)}　` : ''}${d.shippingFee ? `<span class="pp-lbl">运费 </span>${d.shippingFee.toFixed(2)}　` : ''}<span class="pp-lbl">实际合计 </span><b>${(amt - (d.discount || 0) + (d.shippingFee || 0)).toFixed(2)}</b>` : '';
-  const extraUpper = showMoney && tpl.upper && cols.some(c => c.k === 'amount') ? `<span class="pp-lbl">金额大写：</span>${rmbUpper(amt - (d.discount || 0) + (d.shippingFee || 0))}` : '';
+  const extraDiscount = kind!=='eng' && showMoney && (d.discount || d.shippingFee) && cols.some(c => c.k === 'amount') ? `${d.discount ? `<span class="pp-lbl">优惠 </span>-${d.discount.toFixed(2)}　` : ''}${d.shippingFee ? `<span class="pp-lbl">运费 </span>${d.shippingFee.toFixed(2)}　` : ''}<span class="pp-lbl">实际合计 </span><b>${(amt - (d.discount || 0) + (d.shippingFee || 0)).toFixed(2)}</b>` : '';
+  const extraUpper = kind!=='eng' && showMoney && tpl.upper && cols.some(c => c.k === 'amount') ? `<span class="pp-lbl">金额大写：</span>${rmbUpper(amt - (d.discount || 0) + (d.shippingFee || 0))}` : '';
   const extraReason = kind === 'expense' && d.reason ? `<span class="pp-lbl">事由：</span>${esc(d.reason)}` : '';
   const extraRemark = d.remark ? `<span class="pp-lbl">备注：</span>${esc(d.remark)}` : '';
   const tableTail = ppOn ? '' : [
@@ -3151,6 +3176,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
   ${titleHtml}
   <div class="s-meta">${meta}</div>
   ${tblHtml}
+  ${kind==='eng'?engSettlementHtml(o,showMoney,tpl.upper):''}
   ${ppExtras}
   ${signs.length ? `<div class="s-sign">${signs.map((x, idx) => `<span${ppAttr('sign.' + idx, x)}><span class="pp-lbl">${esc(x)}：</span>${esc(auto[x] || '')}</span>`).join('')}</div>` : ''}
   ${d.payInfo ? `<div class="s-meta" style="margin-top:6px"><span>${esc(d.payInfo)}</span></div>` : ''}
@@ -3167,7 +3193,8 @@ function slipPagesHtml(kind, o, { showMoney, minRows = 0, tpl = slipTpl(kind), f
   if (kind === 'sales' && !ppOn) return salesPrintPages(o, { showMoney, tpl, paper: usePaper || 'a4' });
   const maxR = ppOn && +tpl.pageRows >= 1 ? Math.min(50, Math.round(+tpl.pageRows)) : 0;
   const listKey = kind === 'expense' ? 'lines' : 'items';
-  const arr = Array.isArray(o[listKey]) ? o[listKey] : [];
+  const arr = kind==='eng'?engSlipItems(o):Array.isArray(o[listKey]) ? o[listKey] : [];
+  const withItems=chunk=>kind==='eng'?{...o,_engPageItems:chunk}:{...o,[listKey]:chunk};
   if (!maxR || arr.length <= maxR) {
     return `<div class="page">${slipRender(kind, { ...o, _pageText: '1/1', _fullDoc: o }, { showMoney, minRows: maxR || minRows, tpl })}${foot}</div>`;
   }
@@ -3177,7 +3204,7 @@ function slipPagesHtml(kind, o, { showMoney, minRows = 0, tpl = slipTpl(kind), f
   // 按各页明细金额比例分摊整单优惠（以分为单位处理舍入，且每页优惠不超过本页金额），避免末页出现负金额
   const totalDiscCents = Math.max(0, Math.round((+(o.discount || 0)) * 100));
   const pageAmts = chunks.map(chunk => {
-    const pd = slipData(kind, { ...o, [listKey]: chunk, discount: 0 });
+    const pd = slipData(kind, { ...withItems(chunk), discount: 0 });
     return Math.max(0, Math.round(sum(pd.items, it => it.amount) * 100));
   });
   const sumPageAmts = pageAmts.reduce((s, v) => s + v, 0);
@@ -3196,7 +3223,7 @@ function slipPagesHtml(kind, o, { showMoney, minRows = 0, tpl = slipTpl(kind), f
     }
   }
   return chunks.map((chunk, idx) => {
-    const pageDoc = { ...o, [listKey]: chunk, discount: +(pageDiscs[idx] / 100).toFixed(2), _pageText: `${idx + 1}/${total}`, _fullDoc: o };
+    const pageDoc = { ...withItems(chunk), discount: +(pageDiscs[idx] / 100).toFixed(2), _pageText: `${idx + 1}/${total}`, _fullDoc: o };
     return `<div class="page">${slipRender(kind, pageDoc, { showMoney, minRows: maxR, tpl })}${foot}</div>`;
   }).join('');
 }
@@ -9788,6 +9815,22 @@ function docFilesModal(title, baseUrl, files, onReload) {
 }
 
 /* ================= #21 工程结算（人工费 + 商品材料扣库存 + 杂项费用） ================= */
+async function engPrint(id) {
+  if (!can('inv.print')) return toast('没有打印权限','error');
+  const o=byId(db.engJobs || [],id);if(!o)return toast('工程单不存在或无权查看','error');
+  const tpl=slipTpl('eng',$('#engTpl')?$('#engTpl').value:undefined),selected=($('#engPaper')?$('#engPaper').value:'') || tpl.paper || prefs.paper || 'a4',paper=PAPERS[selected]?selected:'a4';
+  let n;try{n=(await api('POST',`/api/engjobs/${id}/print`,{})).printCount;o.printCount=n;if($('#engPrintCount'))$('#engPrintCount').textContent='已打印 '+n+' 次';}catch(e){return toast(e.message,'error');}
+  printFrame(o.no,slipPagesHtml('eng',o,{showMoney:prefs.slipMoney!==false,minRows:PAPERS[paper][2],tpl,paper,foot:printFoot('eng',n,tpl)}),paper,tpl);
+}
+function engView(id) {
+  closeModal();const o=byId(db.engJobs || [],id);if(!o)return toast('工程单不存在或无权查看','error');
+  const tpl=slipTpl('eng'),selected=tpl.paper || prefs.paper || 'a4',paper=PAPERS[selected]?selected:'a4';
+  openModal(`${modalHead('工程结算单 · '+esc(o.no)+' '+badge(o.status))}<div class="m-body"><div class="slip-preview" id="engPrev">${slipRender('eng',o,{showMoney:prefs.slipMoney!==false,tpl,paper})}</div><p class="sub-t" id="engPrintCount">已打印 ${o.printCount || 0} 次</p></div><div class="m-foot" style="flex-wrap:wrap">${can('inv.print')?`<select class="select" id="engPaper">${Object.entries(PAPERS).map(([k,v])=>`<option value="${k}" ${paper===k?'selected':''}>${v[0]}</option>`).join('')}</select>${tplPickHtml('eng','engTpl')}<label class="chk"><input type="checkbox" id="engMoney" ${prefs.slipMoney!==false?'checked':''}>打印金额</label><button class="btn primary" data-act="engPrint" data-id="${o.id}">${ic('printer')}打印</button>`:''}<button class="btn" data-act="closeModal">关闭</button></div>`,'lg');
+  const update=()=>{$('#engPrev').innerHTML=slipRender('eng',o,{showMoney:prefs.slipMoney!==false,tpl:slipTpl('eng',$('#engTpl')?$('#engTpl').value:undefined),paper:$('#engPaper')?$('#engPaper').value:paper});};
+  if($('#engPaper'))$('#engPaper').onchange=e=>{prefs.paper=e.target.value;LS.set('prefs',prefs);update();};
+  if($('#engTpl'))$('#engTpl').onchange=update;
+  if($('#engMoney'))$('#engMoney').onchange=e=>{prefs.slipMoney=e.target.checked;LS.set('prefs',prefs);update();};
+}
 function pageEngJobs() {
   const rows = db.engJobs || [], ok = rows.filter(r => r.status !== '已作废');
   const totAmt = sum(ok, r => r.totalAmount), totPaid = sum(ok, r => r.paid || 0), totDisc = sum(ok, r => r.discount || 0);
@@ -9800,13 +9843,13 @@ function pageEngJobs() {
   </div>
   <div class="card">${toolbar('engList', {placeholder:'搜索单号 / 工程名称 / 客户', buttons:`<button class="btn primary" id="engAddBtn">${ic('plus')}新建工程单</button>`})}<div id="list-engList"></div></div>`;
   mountList('engList', {rows:() => rows, search:r => r.no + r.name + (r.partyName || ''), empty:'暂无工程结算单，点击右上角「新建工程单」录入', columns:[
-    {t:'工程编号', r:r => `<b>${esc(r.no)}</b>`, s:r => r.no},
+    {t:'工程编号', r:r => `<a class="link" data-act="engView" data-id="${r.id}"><b>${esc(r.no)}</b></a>`, s:r => r.no},
     {t:'工程名称', r:r => `<b>${esc(r.name)}</b><div class="sub-t">${esc(r.partyName || '-')}</div>`},
     {t:'日期', r:r => r.date, s:r => r.date},
     {t:'材料 / 人工 / 杂项', cls:'num', r:r => `材 ${money(r.matTotal)} · 工 ${money(r.laborTotal)} · 杂 ${money(r.miscTotal)}`},
     {t:'应收 / 实收 / 优惠', cls:'num', r:r => `<b>${money(r.totalAmount)}</b><div class="sub-t"><span class="pos">实收 ${money(r.paid || 0)}</span>${(r.discount || 0) > 0 ? ` · 优惠 ${money(r.discount)}` : ''}</div>`, s:r => r.totalAmount},
     {t:'状态', r:r => badge(r.status, r.status === '已完工' ? 'green' : r.status === '施工中' ? 'blue' : 'gray')},
-    {t:'操作', r:r => `<div class="ops">${r.status !== '已作废' && r.totalAmount - (r.paid || 0) - (r.discount || 0) > 0.001 ? `<button class="tbtn primary" data-eg-pay="${r.id}">收款</button>` : ''}${r.status === '施工中' ? `<button class="tbtn" data-eg-done="${r.id}">完工</button>` : ''}${r.status !== '已作废' && !(r.paid > 0) ? `<button class="tbtn danger-text" data-eg-void="${r.id}">作废</button>` : ''}</div>`}
+    {t:'操作', r:r => `<div class="ops">${can('inv.print')?`<button class="tbtn" data-act="engPrint" data-id="${r.id}">打印</button>`:''}${r.status !== '已作废' && r.totalAmount - (r.paid || 0) - (r.discount || 0) > 0.001 ? `<button class="tbtn primary" data-eg-pay="${r.id}">收款</button>` : ''}${r.status === '施工中' ? `<button class="tbtn" data-eg-done="${r.id}">完工</button>` : ''}${r.status !== '已作废' && !(r.paid > 0) ? `<button class="tbtn danger-text" data-eg-void="${r.id}">作废</button>` : ''}</div>`}
   ]});
   $('#engAddBtn').onclick = () => {
     const items = [], labors = [{ name:'施工人工', days:1, rate:300, amount:300 }], miscs = [];
@@ -11260,6 +11303,7 @@ function pageSettings() {
 /* ---------- 打印模板设置 ---------- */
 // 预览用最近一张该类单据；还没有单据时用前几个商品拼一张示例
 function sampleDoc(kind) {
+  if(kind==='eng')return (db.engJobs || [])[0] || {no:'GC示例001',name:'示例工程',date:today(),wh:META.defaultWh,partyName:'张三',creator:ME.name,status:'施工中',items:[],labors:[{name:'安装人工',days:2,rate:300,amount:600,note:'现场安装'}],miscs:[{name:'运输费',amount:100}],matTotal:0,laborTotal:600,miscTotal:100,totalAmount:700,discount:20,paid:300,note:'工程结算打印样张'};
   if (kind === 'expense') {
     return (db.expenses && db.expenses[0]) || { no:'BX示例001', date:today(), applicant:ME.name, dept:ME.dept || '销售部', reason:'出差交通及客户招待', amount:680,
       lines:[{category:'差旅', note:'往返高铁票', amount:420}, {category:'招待费', note:'客户工作餐', amount:260}], status:'已批准', approver:'审批人', payer:'财务' };
@@ -11278,7 +11322,7 @@ function printTplPage(body) {
   // 预览和测试打印共用一个固定样张：客户名张三、示例单号、今天日期，避免每次看到的数据都不一样
   const shortItem = (it, i) => ({ ...it, _p: { ...(it._p || prodOf(it.productId)), sku: 'A00' + (i + 1), name: '商品' + String(i + 1).padStart(2, '0'), spec: '40/2', unit: (it._p || prodOf(it.productId)).unit || '件' } });
   const rawSample = sampleDoc(kind);
-  const sample = kind === 'expense'
+  const sample = kind === 'expense' || kind==='eng'
     ? { ...rawSample, no: '示例单号', date: today() }
     : { ...rawSample, no: '示例单号', date: today(), remark: '测试打印样张', party: '张三', _party: { name: '张三', contact: '138 0000 0000', address: '广东省深圳市南山区示例路 1 号' },
         items: (Array.isArray(rawSample.items) && rawSample.items.length ? rawSample.items : [{ qty: 2, price: 10, cost: 6, note: '' }]).map(shortItem) };
@@ -11425,7 +11469,7 @@ function printTplPage(body) {
   let prevRows = ui.tplPrevRows != null ? +ui.tplPrevRows : (t.preprint ? 9 : 0);
   if ($('#tpPrevRows')) $('#tpPrevRows').value = String(prevRows);
   const buildPrevSample = () => {
-    if (!prevRows || kind === 'expense') return sample;
+    if (!prevRows || kind === 'expense' || kind==='eng') return sample;
     const baseItems = Array.isArray(sample.items) ? sample.items : [];
     if (!baseItems.length || baseItems.length >= prevRows) return sample;
     const padded = [];
@@ -13625,18 +13669,8 @@ const A = {
   salesStatement: () => { ui.invTab = 'statement'; go('inventory'); },
   assembleOpen: () => assembleModal(),
   shipBatchImport: () => shipBatchImportModal(),
-  engView: id => {
-    closeModal();
-    const o = byId(db.engJobs || [], id);
-    if (!o) return toast('工程单不存在或无权查看', 'error');
-    const itemsHtml = (o.items || []).length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品</th><th class="num">数量</th><th class="num">单价</th><th class="num">小计</th></tr></thead><tbody>${(o.items || []).map(i => `<tr><td>${esc((byId(db.products, i.productId) || {}).name || i.name || i.productId)}</td><td class="num">${i.qty}</td><td class="num">${money(i.price || 0)}</td><td class="num">${money((+i.qty || 0) * (+i.price || 0))}</td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">无材料清单</div>';
-    openModal(`${modalHead('工程结算单 · ' + esc(o.no) + ' ' + badge(o.status, o.status === '已完工' ? 'green' : o.status === '施工中' ? 'blue' : 'gray'))}
-    <div class="m-body">
-      <div class="grid g2 mb"><div><span class="sub-t">工程名称：</span><b>${esc(o.name)}</b></div><div><span class="sub-t">客户：</span>${esc(o.partyName || '-')}</div><div><span class="sub-t">日期：</span>${esc(o.date || '')}</div><div><span class="sub-t">总额 / 已收：</span><b>${money(o.totalAmount || 0)}</b> / <span class="pos">${money(o.paid || 0)}</span></div></div>
-      ${itemsHtml}
-    </div>
-    <div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
-  },
+  engView: id => engView(id),
+  engPrint: id => engPrint(id),
   grainPay: id => {
     const o = byId(db.grainDocs || [], id); if (!o) return;
     const unpaid = Math.max(0, +(o.totalAmount - (o.paid || 0)).toFixed(2));
