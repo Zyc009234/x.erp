@@ -56,7 +56,7 @@ test.before(async () => {
   assert.equal(login.status, 200);
   token = login.json.token;
   const modsAll = ['inventory', 'products', 'bom', 'production', 'projects', 'dashboard', 'sales', 'purchase', 'engineering', 'repairs', 'parties', 'finance', 'hr', 'reports', 'shipping', 'agri'];
-  assert.equal((await req('PUT', '/api/settings', { modules: modsAll })).status, 200);
+  assert.equal((await req('PUT', '/api/settings', { agriApproval: {farm:false,grain:false}, modules: modsAll })).status, 200);
 });
 
 test.after(() => {

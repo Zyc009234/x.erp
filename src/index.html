@@ -919,12 +919,13 @@ document.addEventListener('paste', e => {
   const items = e.clipboardData && e.clipboardData.items ? [...e.clipboardData.items] : [];
   const imgFiles = items.filter(it => it.kind === 'file' && it.type && it.type.startsWith('image/')).map(it => it.getAsFile()).filter(Boolean);
   if (!imgFiles.length) return;
-  const scope = document.querySelector('#modalMask.show .modal') || document.querySelector('#view');
+  const scope = document.querySelector('#mask.show #modal') || document.querySelector('#view');
   if (!scope) return;
-  const inp = scope.querySelector('input[type="file"][accept*="image"]') || scope.querySelector('input[type="file"]');
+  const inp = scope.querySelector('input[data-document-upload][multiple]') || scope.querySelector('input[type="file"][accept*="image"]') || scope.querySelector('input[type="file"]');
   if (!inp || typeof DataTransfer === 'undefined') return;
   const dt = new DataTransfer();
-  imgFiles.forEach(f => dt.items.add(f));
+  imgFiles.slice(0,inp.multiple?imgFiles.length:1).forEach(f => dt.items.add(f));
+  e.preventDefault();
   inp.files = dt.files;
   inp.dispatchEvent(new Event('change', { bubbles: true }));
   toast(`已从剪贴板粘贴 ${imgFiles.length} 张图片`, 'info');
@@ -1102,7 +1103,7 @@ function toolbar(key, {placeholder = '搜索...', filters = [], buttons = ''} = 
   ${filters.map(f => `<select class="select" data-filter="${key}|${f.key}"><option value="">${f.label}</option>${f.options.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${st.f[f.key] === v ? 'selected' : ''}>${esc(l)}</option>`; }).join('')}</select>`).join('')}
   </div><div class="tb-right">${buttons}</div></div>`;
 }
-function mountList(key, cfg) { lists[key] = cfg; getState(key); renderList(key); }
+function mountList(key, cfg) { const col=typeof agFileCollection==='function'?agFileCollection(key):'';if(col&&cfg.columns&&!cfg.columns.some(c=>c.t==='单据附件'))cfg.columns.push({t:'单据附件',r:o=>o.id?`<button class="tbtn" data-act="agFiles" data-id="${col}|${o.id}">附件／拍照</button>`:''});lists[key] = cfg; getState(key); renderList(key); }
 function bindRecordList(key,attribute,rows,open){
   const container=document.getElementById('list-'+key);
   container.onclick=e=>{const button=e.target.closest('['+attribute+']');if(!button||!container.contains(button))return;const record=rows.find(r=>r.id===button.getAttribute(attribute));if(record)open(record);};
@@ -6364,7 +6365,7 @@ function orderLineAmount(i,mode){
 function orderModal(kind, id, srcId0, options = {}) {
   const C = ORD[kind], o = id ? byId(db[C.db], id) : options.seed || null, S0 = C.src && ORD[C.src];
   const blank = () => ({productId:'', unit:'', qty:1, price:'', lineDiscount:'',note:''});
-  const draft = {items:o ? o.items.map(i => ({productId:i.productId, unit:i.unit || '', qty:lineQty(i), price:linePrice(i), lineDiscount:i.lineDiscount || '',note:i.note||'',lineId:i.lineId,srcLine:i.srcLine,taxRate:i.tax?.rateBps!=null?i.tax.rateBps/100:'',taxCategory:i.tax?.category||'normal',deductible:!!i.tax?.deductible,reasonId:i.returnReason?.reasonId || '',reasonNote:i.returnReason?.reasonNote || ''})) : [], srcId:o ? o.srcId || '' : srcId0 || ''};
+  const draft = {items:o ? o.items.map(i => ({productId:i.productId, unit:i.unit || '', qty:lineQty(i), price:linePrice(i), priceEdited:true, lineDiscount:i.lineDiscount || '',note:i.note||'',lineId:i.lineId,srcLine:i.srcLine,taxRate:i.tax?.rateBps!=null?i.tax.rateBps/100:'',taxCategory:i.tax?.category||'normal',deductible:!!i.tax?.deductible,reasonId:i.returnReason?.reasonId || '',reasonNote:i.returnReason?.reasonNote || ''})) : [], srcId:o ? o.srcId || '' : srcId0 || ''};
   const srcOf = () => draft.srcId ? byId(db[S0.db], draft.srcId) : null;
   const party0 = o ? o[C.partyKey] : srcOf() ? srcOf()[S0.partyKey] : '';
   const partyAddr = pid => (byId(db[C.party], pid) || {}).address || '';
@@ -6473,9 +6474,9 @@ function orderModal(kind, id, srcId0, options = {}) {
     const p = findProduct(v) || (qr && findProductByAgriQr(qr));
     if (!p) { if (v) toast(qr ? `已解析二维码（${qr.name || qr.regNo || qr.traceCode}），但商品档案里未找到匹配商品` : '未找到商品：' + v, 'error'); draft.items[i].productId = ''; renderItems(); return false; }
     const unit = unitByCode(p, v) || defaultUnitFor(p, kind);
-    Object.assign(draft.items[i], {productId:p.id, unit, price:priceOf(p, unit)});
+    Object.assign(draft.items[i], {productId:p.id, unit, price:priceOf(p, unit),priceEdited:false,agAutomaticPrice:null});
     if (i === draft.items.length - 1) draft.items.push(blank());
-    renderItems(true);
+    renderItems(true);agApplyPrice(kind,draft.items[i],renderItems);
     return true;
   };
   tb.addEventListener('change', e => {
@@ -6483,7 +6484,7 @@ function orderModal(kind, id, srcId0, options = {}) {
     if (['taxRate','taxCategory','deductible'].includes(t.dataset.k)) { draft.items[i][t.dataset.k]=t.dataset.k==='deductible'?t.checked:t.value;const amount=t.closest('tr').querySelector('[data-k="lineAmount"]');if(amount)amount.value=sub(draft.items[i]).toFixed(2);updTotal(); }
     if (['reasonId','reasonNote'].includes(t.dataset.k))draft.items[i][t.dataset.k]=t.value;
     if (t.dataset.k === 'product') pickOnce(t, pick);
-    if (t.dataset.k === 'unit') { const it = draft.items[i], p = byId(db.products, it.productId), r0 = rateOf(p, it.unit); it.unit = t.value; if (it.price !== '') it.price = +(it.price / r0 * rateOf(p, it.unit)).toFixed(4); renderItems(); }
+    if (t.dataset.k === 'unit') { const it = draft.items[i], p = byId(db.products, it.productId), r0 = rateOf(p, it.unit); it.unit = t.value; if (it.price !== '') it.price = +(it.price / r0 * rateOf(p, it.unit)).toFixed(4); renderItems();agApplyPrice(kind,it,renderItems); }
   });
   tb.addEventListener('keydown', e => { const t = e.target; if (e.key === 'Enter' && t.dataset.k === 'product') { e.preventDefault(); pickOnce(t, pick); } });
   tb.addEventListener('input', e => {
@@ -6506,12 +6507,14 @@ function orderModal(kind, id, srcId0, options = {}) {
         updTotal();
       }
     }
+    if(['price','lineAmount'].includes(k))draft.items[i].priceEdited=true;
+    if(k==='qty')agApplyPrice(kind,draft.items[i],renderItems);
     if (k === 'price') { const it = draft.items[i], p = byId(db.products, it.productId); t.closest('tr').querySelector('.spm').innerHTML = p ? spMark(p, it) : ''; }
   });
-  tb.addEventListener('click', e => { const m = e.target.closest('[data-sp]'); if (m) { const tr = m.closest('tr'), inp = tr.querySelector('[data-k=price]'); draft.items[+inp.dataset.i].price = +m.dataset.sp; renderItems(); return; } const b = e.target.closest('[data-del]'); if (b) { draft.items.splice(+b.dataset.del, 1); if (!draft.items.length) draft.items.push(blank()); renderItems(); } });
+  tb.addEventListener('click', e => { const m = e.target.closest('[data-sp]'); if (m) { const tr = m.closest('tr'), inp = tr.querySelector('[data-k=price]'); draft.items[+inp.dataset.i].price = +m.dataset.sp;draft.items[+inp.dataset.i].priceEdited=true; renderItems(); return; } const b = e.target.closest('[data-del]'); if (b) { draft.items.splice(+b.dataset.del, 1); if (!draft.items.length) draft.items.push(blank()); renderItems(); } });
   $('#oAdd').onclick = () => { draft.items.push(blank()); renderItems(true); };
   $('#oPick').onclick = () => productPicker({have:draft.items.map(i => i.productId), onPick:ids => addPicked(draft, blank, pick, ids)});
-  if (!C.src) $('#oParty').onchange = e => { reprice(e.target.value); renderItems(); };
+  if (!C.src) $('#oParty').onchange = e => { reprice(e.target.value);renderItems();draft.items.forEach(i=>agApplyPrice(kind,i,renderItems)); };
   if ($('#oAddress')) {
     const fillAddress = () => { if (addressAuto) $('#oAddress').value = partyAddr($('#oParty').value); };
     fillAddress();
@@ -6604,7 +6607,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   }
   let saveShip=false,shipRequest=null;
   if($('#oSaveShip'))$('#oSaveShip').onclick=()=>{if(!$('#oShipFields')){const items=draft.items.filter(i=>i.productId);if(!items.length)return toast('请先填写商品','error');$('#oItems').closest('.table-wrap').insertAdjacentHTML('afterend','<div id="oShipFields"><h4>本次发货</h4><label class="field"><span>仓库</span><select id="oShipWh">'+whOpts(o?.wh||META.defaultWh)+'</select></label>'+items.map((i,k)=>{const p=prodOf(i.productId),old=o?.items.find(x=>x.lineId===i.lineId),left=old?lineLeftQty('sales',o,old)/rateOf(p,i.unit):+i.qty;return `<div class="form-grid"><label class="field"><span>${esc(p.name)} · 本次数量</span><input data-oship-qty="${k}" data-oship-product="${i.productId}" type="number" step="any" value="${Math.max(0,left)}"></label>${p.serial?`<label class="field"><span>序列号（每行一个）</span><textarea data-oship-sn="${k}"></textarea></label>`:''}</div>`;}).join('')+'</div>');$('#oSaveShip').textContent='确认保存并'+(docApproveOn('out')?'提交审核':'发货');return;}saveShip=true;$('#oSave').onclick();};
-  $('#oSave').onclick = () => { const shipping=saveShip;saveShip=false;
+  $('#oSave').onclick = () => { const shipping=saveShip;saveShip=false;if(kind==='sales'&&!agPricingReady(draft.items))return;
     const party = $('#oParty').value, date = $('#oDate').value, remark = $('#oRemark').value.trim();
     const items = draft.items.filter(i => i.productId);
     if (!party) {
@@ -8304,27 +8307,29 @@ function pageParty(type) {
 /* ================= 页面：农业 / 粮食购销过磅（#135 + #141/#147/#148/#155） ================= */
 const grainFinPays = o => db.finance.filter(f => f.ref === o.no && f.category === (o.dir === 'out' ? '粮食销售' : '农产品收购'));
 function pageAgri() {
-  if (!ui.agriTab) ui.agriTab = 'calendar';
-  const rows = db.grainDocs || [], ok = rows.filter(o => o.status !== '已作废');
+  const agTabs=[['calendar','工作 / 农事日历',can('farm.view')],['field','田间管理',can('field.view')],['grain','粮食购销过磅',can('grain.view')],['settle','粮食结算单',can('grain.pay')]].filter(x=>x[2]).map(([k,n])=>[k,n]);
+  if(!agTabs.some(x=>x[0]===ui.agriTab))ui.agriTab=agTabs[0]?.[0]||'contracts';
+  const rows = db.grainDocs || [], ok = rows.filter(o => o.status === '正常');
   const inOk = ok.filter(o => o.dir !== 'out'), outOk = ok.filter(o => o.dir === 'out');
   const totInNet = sum(inOk, o => o.netWeight), totOutNet = sum(outOk, o => o.netWeight);
   const totAmt = sum(ok, o => o.totalAmount), totPaid = sum(ok, o => o.paid || 0), totUnpaid = Math.max(0, totAmt - totPaid);
   $('#view').innerHTML = pageHead('农业与粮食管理', '工作/农事日历、田间地块管理、粮食购销过磅与结算对账') + `
-  ${tabs('agriTab', [['calendar', '工作 / 农事日历'], ['field', '田间管理'], ['grain', '粮食购销过磅'], ['settle', '粮食结算单']])}
+  ${tabs('agriTab',agTabs)}
   <div id="agriBody"></div>`;
   const agriBody = $('#agriBody');
   if (ui.agriTab === 'calendar') return renderAgriCalendar(agriBody);
   if (ui.agriTab === 'field') return renderFieldPage(agriBody);
   if (ui.agriTab === 'settle') return renderGrainSettle(agriBody);
+  if(ui.agriTab==='contracts'){agriBody.innerHTML='<div class="card card-body"><button class="btn primary" data-act="go" data-id="contracts">进入粮食购销合同</button></div>';return;}
   const filters = [
     {key:'dir', label:'全部方向', options:[['in', '过磅入库（收购）'], ['out', '过磅出库（销售）']], test:(r, v) => (r.dir || 'in') === v},
     {key:'cat', label:'全部类别', options:['自产', '外购', '烘干', '代售'], test:(r, v) => r.category === v},
     {key:'prod', label:'全部品种', options:uniq(rows.map(r => r.productName)), test:(r, v) => r.productName === v},
-    {key:'st', label:'全部状态', options:['正常', '已作废'], test:(r, v) => r.status === v},
+    {key:'st', label:'全部状态', options:['待确认','正常','已驳回','已作废'], test:(r, v) => r.status === v},
     {key:'pay', label:'结算状态', options:[['unpaid', '待结算'], ['paid', '已结清']], test:(r, v) => v === 'unpaid' ? r.status !== '已作废' && (r.totalAmount - (r.paid || 0)) > 0.001 : (r.totalAmount - (r.paid || 0)) <= 0.001},
     ...(multiWh() ? [{key:'wh', label:'全部仓库', options:whs().map(w => [w.id, w.name]), test:(r, v) => (r.wh || META.defaultWh) === v}] : [])
   ];
-  const btns = `<button class="btn" data-act="grainSettlePrint">${ic('printer')}汇总结算单</button><button class="btn" data-act="export" data-id="grain">${ic('download')}导出</button><button class="btn" data-act="grainOutNew">${ic('upload')}新建售粮出库</button><button class="btn primary" data-act="grainNew">${ic('plus')}新建收粮入库</button>`;
+  const btns = `${can('grain.create')?'<button class="btn" data-act="grainOutNew">新建售粮出库</button><button class="btn primary" data-act="grainNew">新建收粮入库</button>':''}<button class="btn" data-act="grainSettlePrint">${ic('printer')}汇总结算单</button><button class="btn" data-act="export" data-id="grain">${ic('download')}导出</button>`;
   agriBody.innerHTML = `<div class="grid g4 mb">
     ${kpi('入库总净重', num(totInNet), 'box', 'primary', `<div class="trend"><span>入库 ${inOk.length} 车</span></div>`)}
     ${kpi('出库总净重', num(totOutNet), 'truck', 'blue', `<div class="trend"><span>出库 ${outOk.length} 车</span></div>`)}
@@ -8342,7 +8347,7 @@ function pageAgri() {
     {t:'运费', cls:'num', r:o => o.freightFee > 0 ? `${money(o.freightFee)}<div class="sub-t">${o.freightPayer === 'self' ? '垫付已扣' : '客户自付'}</div>` : '<span class="sub-t">-</span>'},
     {t:'结算 / 已结', cls:'num', r:o => { const up = Math.max(0, +(o.totalAmount - (o.paid || 0)).toFixed(2)); return `<b>${money(o.totalAmount)}</b><div class="sub-t ${up > 0.001 ? 'neg' : 'pos'}">已结 ${money(o.paid || 0)}</div>`; }, s:o => o.totalAmount},
     {t:'状态', r:o => badge(o.status) + (o.photos && o.photos.length ? ` <span class="badge blue plain">图${o.photos.length}</span>` : '') + (o.splits && o.splits.length ? ` <span class="badge purple plain">分摊${o.splits.length}户</span>` : '')},
-    {t:'操作', r:o => { const up = o.totalAmount - (o.paid || 0); return `<div class="ops">${tbtn('查看', 'grainView', o.id)}${o.status === '正常' && !(o.paid > 0.001) ? tbtn('修改', 'grainEdit', o.id) : ''}${o.status === '正常' && up > 0.001 ? tbtn(o.dir === 'out' ? '收款' : '付款', 'grainPay', o.id, 'primary') : ''}${tbtn('打印', 'grainPrint', o.id)}${o.status === '正常' && !(o.paid > 0.001) ? tbtn('作废', 'grainVoid', o.id, 'danger-text') : ''}</div>`; }}
+    {t:'操作', r:o => { const up = o.totalAmount - (o.paid || 0); return `<div class="ops">${tbtn('查看', 'grainView', o.id)}${can('grain.create')&&o.status!=='已作废'&& !(o.paid > 0.001) ? tbtn('修改', 'grainEdit', o.id) : ''}${can('grain.pay')&&o.status === '正常' && up > 0.001 ? tbtn(o.dir === 'out' ? '收款' : '付款', 'grainPay', o.id, 'primary') : ''}${tbtn('打印', 'grainPrint', o.id)}${can('grain.void')&&o.status !== '已作废' && !(o.paid > 0.001) ? tbtn('作废', 'grainVoid', o.id, 'danger-text') : ''}</div>`; }}
   ], exp:{name:'粮食购销过磅台账', cols:[['单号', o => o.no], ['方向', o => o.dir === 'out' ? '出库' : '入库'], ['类别', o => o.category || ''], ['日期', o => o.date], ['往来方', o => o.farmerName], ['电话', o => o.farmerPhone], ['车牌号', o => o.plateNo], ['品种', o => o.productName], ['单位', o => o.unit], ['仓库', o => whName(o.wh)], ['毛重', o => o.grossWeight], ['皮重', o => o.tareWeight], ['水份%', o => o.moisture], ['标准水份%', o => o.stdMoisture], ['杂质%', o => o.impurity], ['结算净重', o => o.netWeight], ['单价', o => o.unitPrice], ['运费', o => o.freightFee || 0], ['结算总额', o => o.totalAmount], ['已结金额', o => o.paid], ['状态', o => o.status], ['备注', o => o.note]]}});
 }
 function grainModal(dir = 'in') {
@@ -8354,6 +8359,7 @@ function grainModal(dir = 'in') {
   const partyOpts = `<option value="">-- 不关联档案 / 手填 --</option>` + partyList.map(x => `<option value="${esc(x.id)}">${esc(x.name)}${x.phone ? ' · ' + esc(x.phone) : ''}</option>`).join('');
   let photos = [], splits = [];
   openModal(`${modalHead(isOut ? '新建粮食销售出库过磅单' : '新建粮食收购入库过磅单')}<div class="m-body"><div class="form-grid">
+    <label class="field"><span>粮食类别</span><select id="grGrainType"><option value="dry">干粮（直接入库）</option><option value="wet">湿粮（折干入库）</option></select></label><label class="field"><span>湿粮每超 1 个水分点每斤扣价（元）</span><input id="grWetDeduct" type="number" min="0" step="0.0001" value="0.02"></label><label class="field"><span>手工折算湿粮结算价（留空自动，按所选价格单位）</span><input id="grWetPrice" type="number" min="0" step="0.0001"></label>
     <label class="field"><span>过磅日期 <i>*</i></span><input type="date" id="grDate" value="${today()}" max="${today()}"></label>
     <label class="field"><span>粮食品种 <i>*</i></span><select id="grProd">${pOpts}</select></label>
     ${!isOut ? `<label class="field"><span>入库类别</span><select id="grCat"><option value="外购">外购</option><option value="自产">自产</option><option value="烘干">烘干</option><option value="代售">代售</option></select></label>` : ''}
@@ -8382,14 +8388,15 @@ function grainModal(dir = 'in') {
     <label class="field"><span>结算账户</span><select id="grAcct">${acctOpts().map(([id, n]) => `<option value="${esc(id)}" ${id === acctDefault() ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
     <label class="field span2"><span>备注</span><input id="grNote" placeholder="选填"></label>
   </div>
-  <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label class="btn sm">${ic('upload')}上传 / 拍照过磅单（最多 4 张）<input type="file" id="grPhotos" accept="image/*" capture="environment" multiple hidden></label><div id="grPhotoPrev" style="display:flex;gap:6px;flex-wrap:wrap"></div></div>
+  <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label class="btn sm">${ic('upload')}上传 / 拍照过磅单（最多 4 张）<input type="file" id="grPhotos" accept="image/*" multiple hidden></label><div id="grPhotoPrev" style="display:flex;gap:6px;flex-wrap:wrap"></div></div>
   ${isOut ? `<div style="margin-top:12px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)">
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px"><b style="font-size:13px">客户混合销售按过磅比例分摊（选填）</b><button type="button" class="btn sm" id="grSplitAdd">${ic('plus')}添加分摊客户</button></div>
     <div id="grSplits"></div>
   </div>` : ''}
   <div class="o-total" style="margin-top:14px">毛净重 <b id="grRaw">0</b> &nbsp; 结算净重 <b id="grNet">0</b> &nbsp; 结算单价 <b id="grEffP">¥0.00</b> &nbsp; 结算总额 <b id="grTotal">¥0.00</b></div></div>
-  <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="grSave">${ic('check')}保存并${isOut ? '出库' : '入库'}</button></div>`, 'lg');
+  <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="grSave">${ic('check')}${db.settings.agriApproval?.grain!==false?'保存并提交独立确认':('保存并'+(isOut?'出库':'入库'))}</button></div>`, 'lg');
 
+  $('#grMode').closest('.field').style.display='none';
   const updateSplitsSummary = (net, grossAmt) => {
     const sumS = splits.reduce((n, x) => n + (+x.selfWeight || 0), 0);
     let remW = net, remA = grossAmt;
@@ -8421,7 +8428,7 @@ function grainModal(dir = 'in') {
     const m = Math.max(0, +$('#grMoist').value || 0), sm = smRaw === '' ? 14 : Math.max(0, +smRaw || 0), imp = Math.max(0, +$('#grImp').value || 0), ex = Math.max(0, +$('#grExtra').value || 0);
     const mode = $('#grMode').value, dev = isOut && $('#grDev') ? (+$('#grDev').value || 0) : 0;
     const mDiff = Math.max(0, +(m - sm).toFixed(2));
-    document.querySelectorAll('.gr-pt').forEach(el => { el.style.display = mode === 'price' ? '' : 'none'; });
+    document.querySelectorAll('.gr-pt').forEach(el => { el.style.display = $('#grGrainType')?'none':mode === 'price' ? '' : 'none'; });
     let net = 0;
     if (mode === 'dry') {
       const dryW = rawNet * (1 - m / 100) / Math.max(0.01, 1 - sm / 100);
@@ -8431,18 +8438,21 @@ function grainModal(dir = 'in') {
     } else {
       net = Math.max(0, +(rawNet - (rawNet * (mDiff + imp) / 100 + ex) + dev).toFixed(3));
     }
+    if($('#grGrainType'))net=Math.max(0,+(rawNet*(1-imp/100)-ex+dev).toFixed(3));
     const rawBp = Math.max(0, +$('#grPrice').value || 0);
     const pUnit = $('#grPriceUnit') ? $('#grPriceUnit').value : '元/kg';
     const bp = pUnit === '元/吨' ? +(rawBp / 1000).toFixed(6) : pUnit === '元/斤' ? +(rawBp * 2).toFixed(6) : rawBp;
     const mp = mode === 'price' ? Math.max(0, +$('#grMoistPt').value || 0) : 0;
     const ip = mode === 'price' ? Math.max(0, +$('#grImpPt').value || 0) : 0;
-    const effP = mode === 'price' ? Math.max(0, +(bp - mDiff * mp - imp * ip).toFixed(4)) : +bp.toFixed(4);
+    let effP = mode === 'price' ? Math.max(0, +(bp - mDiff * mp - imp * ip).toFixed(4)) : +bp.toFixed(4);
+    if($('#grGrainType')){const wet=$('#grGrainType').value==='wet',manual=$('#grWetPrice').value.trim(),deduct=+$('#grWetDeduct').value;effP=wet?(manual!==''?(pUnit==='元/吨'?+manual/1000:pUnit==='元/斤'?+manual*2:+manual):+(bp-mDiff*deduct*2).toFixed(4)):bp;}
+    const stockWeight=$('#grGrainType')?.value==='wet'?+(net*(100-m)/Math.max(.01,100-sm)).toFixed(3):net;
     const grossAmt = +(net * effP).toFixed(2);
     const fFee = Math.max(0, +$('#grFreight').value || 0), fPayer = $('#grFPayer').value;
     const total = fPayer === 'self' && fFee > 0 ? Math.max(0, +(grossAmt - fFee).toFixed(2)) : grossAmt;
     const estDry = rawNet > 0 ? +(rawNet * (1 - m / 100) / Math.max(0.01, 1 - sm / 100)).toFixed(2) : 0;
     $('#grRaw').textContent = `${rawNet} kg（${+(rawNet * 2).toFixed(1)} 斤 / ${(rawNet / 1000).toFixed(3)} 吨）`;
-    $('#grNet').textContent = `${net} kg` + (estDry ? ` · 预估干重 ${estDry} kg` : '');
+    $('#grNet').textContent = `${net} kg · 实际库存折干重 ${stockWeight} kg`;
     $('#grEffP').textContent = money(effP) + '/kg' + (effP ? `（${money(effP / 2)}/斤 · ${money(effP * 1000)}/吨）` : '');
     $('#grTotal').textContent = money(total);
     if (isOut) {
@@ -8468,17 +8478,17 @@ function grainModal(dir = 'in') {
       prevU = nextU; calc(false);
     };
   }
-  ['#grGross', '#grTare', '#grMoist', '#grStdMoist', '#grImp', '#grExtra', '#grPrice', '#grMoistPt', '#grImpPt', '#grFreight', '#grDev'].forEach(k => { if ($(k)) $(k).oninput = calc; });
-  ['#grMode', '#grFPayer'].forEach(k => { if ($(k)) $(k).onchange = calc; });
+  ['#grGross', '#grTare', '#grMoist', '#grStdMoist', '#grImp', '#grExtra', '#grPrice', '#grMoistPt', '#grImpPt', '#grFreight', '#grDev','#grWetDeduct','#grWetPrice'].forEach(k => { if ($(k)) $(k).oninput = calc; });
+  ['#grMode', '#grFPayer','#grGrainType'].forEach(k => { if ($(k)) $(k).onchange = calc; });
   $('#grPayAll').onclick = () => { $('#grPayNow').value = calc().total.toFixed(2); };
   $('#grPhotos').onchange = async e => {
     for (const f of [...e.target.files].slice(0, 4 - photos.length)) {
-      try { photos.push(await shrinkImage(f, 1200, 350000)); } catch (err) {}
+      try { photos.push(await shrinkImage(f, 1200, 350000)); } catch (err) {toast(err.message||'照片读取失败','error');}
     }
     e.target.value = '';
-    $('#grPhotoPrev').innerHTML = photos.map((src, i) => `<img src="${esc(src)}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;cursor:pointer" title="点击移除" data-gpdel="${i}">`).join('');
+    $('#grPhotoPrev').innerHTML = photos.map((src, i) => `<span><img src="${esc(src)}" style="width:48px;height:48px;object-fit:cover;border-radius:6px;cursor:zoom-in" data-gpzoom="${i}" title="放大查看"><button type="button" data-gpdel="${i}" aria-label="移除照片">×</button></span>`).join('');
   };
-  $('#grPhotoPrev').onclick = e => { const i = e.target.dataset.gpdel; if (i != null) { photos.splice(+i, 1); e.target.remove(); } };
+  $('#grPhotoPrev').onclick = e => {const z=e.target.dataset.gpzoom;if(z!=null)return agInlinePhoto(photos[+z]);const i=e.target.dataset.gpdel;if(i!=null){photos.splice(+i,1);e.target.parentElement.remove();}};
   if ($('#grSplitAdd')) {
     $('#grSplitAdd').onclick = () => { splits.push({ customerId:'', customerName:'', selfWeight:0, freightFee:0, freightPayer:'self' }); calc(true); };
     $('#grSplits').addEventListener('change', e => {
@@ -8499,7 +8509,7 @@ function grainModal(dir = 'in') {
     const unitPrice = bp; if (!Number.isFinite(unitPrice) || unitPrice < 0) return toast('请填写基准单价', 'error');
     const payNow = +$('#grPayNow').value || 0; if (payNow < 0 || payNow > total + 0.001) return toast('现结金额不能超过结算总额', 'error');
     return mutate('POST', '/api/graindocs', {
-      dir, category: $('#grCat') ? $('#grCat').value : '',
+      dir,grainType:$('#grGrainType').value,wetDeductionPerJin:Number($('#grWetDeduct').value),wetUnitPrice:$('#grWetPrice').value.trim()===''?'':(pUnit==='元/吨'?Number($('#grWetPrice').value)/1000:pUnit==='元/斤'?Number($('#grWetPrice').value)*2:Number($('#grWetPrice').value)), category: $('#grCat') ? $('#grCat').value : '',
       partyType: $('#grPartyId').value ? (isOut ? 'customer' : 'supplier') : '', partyId: $('#grPartyId').value || '',
       date:$('#grDate').value || today(), productId:$('#grProd').value, wh:$('#grWh') ? $('#grWh').value : META.defaultWh,
       weightUnit: 'kg', priceUnit: pUnit,
@@ -8523,7 +8533,7 @@ function grainView(id) {
     <h2>${esc(db.settings.company)}</h2><div class="doc-sub">粮食${isOut ? '销售出库' : '收购入库'}过磅结算单 · ${esc(o.no)}${o.category ? ' · ' + esc(o.category) : ''}</div>
     <div class="doc-info">
       <div><span>${isOut ? '购粮客户' : '农户 / 供应商'}：</span>${esc(o.farmerName)} ${esc(o.farmerPhone || '')}</div><div><span>过磅日期：</span>${o.date} ${o.time || ''}</div>
-      <div><span>车牌 / 司机：</span>${esc(o.plateNo || '-')} ${esc(o.driverName || '')} ${esc(o.driverPhone || '')}</div><div><span>品种：</span>${esc(o.productName)}（${esc(o.unit)}）</div>
+      <div><span>车牌 / 司机：</span>${esc(o.plateNo || '-')} ${esc(o.driverName || '')} ${esc(o.driverPhone || '')}</div><div><span>品种：</span>${esc(o.productName)}（${esc(o.unit)}）${o.grainType?(o.grainType==='wet'?' · 湿粮折干':' · 干粮'):''}</div>${o.grainType?`<div>实际库存：${num(o.stockQty)} ${esc(o.stockUnit)} · ${esc(o.conversionFormula||'')}</div>`:''}${o.approval?.state==='pending'?`<div>待独立确认，库存及预登记 ${money(o.deferredPayment?.amount||0)} 元尚未生效</div>`:''}
       <div><span>${isOut ? '出库' : '入库'}仓库：</span>${esc(whName(o.wh))}</div><div><span>司磅 / 经手：</span>${esc(o.handler || o.creator || '-')}</div>
       ${o.freightFee > 0 ? `<div><span>运费：</span>${money(o.freightFee)}（${o.freightPayer === 'self' ? '我方垫付，已从结算扣除' : '对方自付'}）</div>` : ''}
       ${o.stockDocNo ? `<div><span>关联出入库单：</span><a class="link" data-act="docView" data-id="${esc(o.stockDocId)}">${esc(o.stockDocNo)}</a></div>` : ''}
@@ -8809,7 +8819,7 @@ function renderAgriCalendar(body) {
     (!ui.calOwner || l.owner === ui.calOwner)
   );
   const totArea = +sum(filtered, l => l.areaMu || 0).toFixed(2);
-  const totLabor = +sum(filtered, l => l.laborCost || 0).toFixed(2);
+  const totLabor = +sum(filtered.filter(l=>!l.approval||l.approval.state==='approved'), l => l.laborCost || 0).toFixed(2);
   const [yy, mm] = ui.calMonth.split('-').map(Number);
   const firstDay = new Date(yy, mm - 1, 1).getDay();
   const daysInMonth = new Date(yy, mm, 0).getDate();
@@ -8879,7 +8889,7 @@ function renderGrainSettle(body) {
     {t:'结算总额', cls:'num', r:o => money(o.totalAmount), s:o => o.totalAmount},
     {t:'已结金额', cls:'num pos', r:o => money(o.paid || 0)},
     {t:'待结余额', cls:'num', r:o => { const up = Math.max(0, +(o.totalAmount - (o.paid || 0)).toFixed(2)); return up > 0.001 ? `<b class="neg">${money(up)}</b>` : '<span class="pos">已结清</span>'; }},
-    {t:'操作', r:o => { const up = o.totalAmount - (o.paid || 0); return `<div class="ops">${up > 0.001 ? tbtn(o.dir === 'out' ? '收款入账' : '付款入账', 'grainPay', o.id, 'primary') : ''}${!(o.paid > 0.001) ? tbtn('修改过磅单', 'grainEdit', o.id) : ''}${tbtn('打印', 'grainPrint', o.id)}</div>`; }}
+    {t:'操作', r:o => { const up = o.totalAmount - (o.paid || 0); return `<div class="ops">${o.status==='正常'&&can('grain.pay')&&up > 0.001 ? tbtn(o.dir === 'out' ? '收款入账' : '付款入账', 'grainPay', o.id, 'primary') : ''}${can('grain.create')&&!(o.paid > 0.001) ? tbtn('修改过磅单', 'grainEdit', o.id) : ''}${tbtn('打印', 'grainPrint', o.id)}</div>`; }}
   ]});
 }
 function renderFieldPage(body) {
@@ -8917,7 +8927,7 @@ function renderFieldPage(body) {
       <button class="btn sm primary" id="plotAddBtn">${ic('plus')}手动新增地块</button>
     </div></div>
     <div class="card-body">
-      <div id="fieldMapWrap">
+      <div id="fieldMapWrap"><div class="ag-map-tools" id="agMapTools" style="display:flex;gap:6px;flex-wrap:wrap;padding:8px;background:var(--panel2);position:relative;z-index:4"><button class="btn sm" id="agMapSelect">点选／移动端多选</button><button class="btn sm" id="agMapClear">清空选择</button><button class="btn sm" id="agMapDetails">地块资料</button><button class="btn sm primary" id="agMapFarm">批量农事</button><span id="agMapCount" aria-live="polite">已选 0 块</span></div>
         <div id="fieldDrawBar" style="display:none;align-items:center;gap:8px;margin-bottom:8px;padding:6px 10px;border-radius:8px;background:var(--panel2);flex-wrap:wrap">
           <span class="badge blue">勾画模式</span><span class="sub-t" id="fieldDrawHint">在地图上依次点击添加地块顶点（至少 3 个点，可拖拽平移/滚轮缩放）</span>
           <button class="btn sm" id="drawUndo" style="margin-left:auto">撤销一点</button>
@@ -8939,7 +8949,7 @@ function renderFieldPage(body) {
             <button type="button" id="mapReset" title="复位查看全部地块">⊡</button>
             <button type="button" id="mapFullFloat" title="全屏 / 退出全屏">⛶</button>
           </div>
-          <div class="map-hud" id="mapHud">缩放 Z15 · 滚轮缩放 · 拖拽平移 · 点击地块编辑</div>
+          <div class="map-hud" id="mapHud">缩放 Z15 · 滚轮缩放 · 拖拽平移 · 点击选择 · 右键批量农事</div>
         </div>
       </div>
       ${plots.length ? `<div style="margin-top:12px">
@@ -8985,12 +8995,12 @@ function renderFieldPage(body) {
       wrap.innerHTML = `<div class="card-body">${dates.length ? `<div class="grid g3">${dates.map(dt => `<div style="border:1px solid var(--border);border-radius:10px;padding:10px"><div style="font-weight:700;margin-bottom:6px">${esc(dt)}</div>${byDate[dt].map(l => `<div style="font-size:12px;margin:4px 0;padding:4px 6px;border-radius:6px;background:var(--panel2)"><b>${esc(l.task)}</b> · ${esc(l.plotName || '-')}${l.crop ? '（' + esc(l.crop) + '）' : ''}</div>`).join('')}</div>`).join('')}</div>` : '<div class="empty">暂无农事记录</div>'}</div>`;
       return;
     }
-    wrap.innerHTML = `<div style="padding:8px 14px;background:var(--panel2);border-bottom:1px solid var(--border);font-size:12.5px">农事累计涉及面积：<b>${num(sum(logs, l => l.areaMu || 0))} 亩</b> · 临工用工成本合计：<b>${money(sum(logs, l => l.laborCost || 0))}</b></div>${toolbar('farmLogs', {placeholder:'搜索地块 / 作物 / 项目 / 农事安排 / 领料单号 / 负责人 / 备注', filters:lf})}<div id="list-farmLogs"></div>`;
+    wrap.innerHTML = `<div style="padding:8px 14px;background:var(--panel2);border-bottom:1px solid var(--border);font-size:12.5px">农事累计涉及面积：<b>${num(sum(logs, l => l.areaMu || 0))} 亩</b> · 临工用工成本合计：<b>${money(sum(logs.filter(l=>!l.approval||l.approval.state==='approved'), l => l.laborCost || 0))}</b></div>${toolbar('farmLogs', {placeholder:'搜索地块 / 作物 / 项目 / 农事安排 / 领料单号 / 负责人 / 备注', filters:lf})}<div id="list-farmLogs"></div>`;
     mountList('farmLogs', {rows:() => logs, search:l => (l.plotName || '') + (l.crop || '') + (l.task || '') + (l.owner || '') + (l.stockDocNo || '') + (l.project || '') + (l.note || ''), filters:lf, empty:'暂无农事记录，点击右上角「登记农事」开始记录', columns:[
       {t:'日期', r:l => l.date, s:l => l.date},
       {t:'地块 / 面积', r:l => `<b>${esc(l.plotName || '-')}</b>${l.areaMu ? `<div class="sub-t">汇总 ${l.areaMu} 亩</div>` : ''}`},
       {t:'作物 / 项目', r:l => `${esc(l.crop || '-')}${l.project ? `<div>${badge(l.project, 'blue plain')}</div>` : ''}`},
-      {t:'农事安排 / 农资 / 临工', r:l => `<b>${esc(l.task)}</b>${l.stockDocNo ? ` <a class="link" data-act="docView" data-id="${esc(l.stockDocId)}">领料 ${esc(l.stockDocNo)}</a>` : ''}${l.materials && l.materials.length ? `<div class="sub-t">农资：${l.materials.map(m => `${esc(m.name)}×${m.qty}${esc(m.unit || '')}`).join('、')}</div>` : ''}${l.laborCost ? `<div class="sub-t">临工：${l.laborCount}人×${l.laborHours}工时 = <b>${money(l.laborCost)}</b>${l.laborEmpName ? '（' + esc(l.laborEmpName) + '）' : ''}${l.attendanceId ? ' · 已同步工资' : ''}</div>` : ''}${l.note ? `<div class="sub-t">${esc(l.note)}</div>` : ''}`},
+      {t:'农事安排 / 农资 / 临工', r:l => `${badge(l.status||'已确认')} <b>${esc(l.task)}</b>${l.stockDocNo ? ` <a class="link" data-act="docView" data-id="${esc(l.stockDocId)}">领料 ${esc(l.stockDocNo)}</a>` : ''}${l.materials && l.materials.length ? `<div class="sub-t">农资：${l.materials.map(m => `${esc(m.name)}×${m.qty}${esc(m.unit || '')}`).join('、')}</div>` : ''}${l.laborCost ? `<div class="sub-t">临工：${l.laborCount}人×${l.laborHours}工时 = <b>${money(l.laborCost)}</b>${l.laborEmpName ? '（' + esc(l.laborEmpName) + '）' : ''}${l.attendanceId ? ' · 已同步工资' : ''}</div>` : ''}${l.note ? `<div class="sub-t">${esc(l.note)}</div>` : ''}`},
       {t:'负责人', r:l => esc(l.owner || '-')},
       {t:'照片', r:l => l.photos && l.photos.length ? l.photos.map(s => `<a href="${esc(s)}" target="_blank"><img src="${esc(s)}" style="width:36px;height:28px;object-fit:cover;border-radius:4px;margin-right:3px"></a>`).join('') : '<span class="sub-t">-</span>'},
       {t:'操作', r:l => `<div class="ops"><button class="tbtn danger-text" data-fl-del="${l.id}">删除</button></div>`}
@@ -9000,7 +9010,16 @@ function renderFieldPage(body) {
 
   // 交互式田间地图引擎：自适应满宽、滚轮/按钮缩放、拖拽平移、框选地块、设备 GPS 定位、防标签重叠、点击地块操作
   const mapBox = $('#fieldMapBox'), svg = $('#fieldSvg');
-  let drawPts = [], drawing = false, boxSelecting = false, boxRect = null, boxSelectedIds = [], renderGen = 0, errShown = false;
+  let drawPts = [], drawing = false, boxSelecting = false, boxRect = null, boxSelectedIds = (ui.fieldSelection||[]).filter(id=>plots.some(p=>p.id===id)), renderGen = 0, errShown = false;
+  let additiveSelection=false;const pointers=new Map();let pinch=null,gestureActive=false;
+  const syncSelection=()=>{ui.fieldSelection=[...boxSelectedIds];document.querySelectorAll('.plRowChk').forEach(x=>x.checked=boxSelectedIds.includes(x.value));if($('#plotSelCount'))$('#plotSelCount').textContent='已选 '+boxSelectedIds.length+' 块';$('#agMapCount').textContent='已选 '+boxSelectedIds.length+' 块；Ctrl／⌘／Shift 继续添加';};
+  for(const id of ['plotBoxBtn','plotDrawBtn','mapLocBtn','mapFullBtn','plotAddBtn'])if($('#'+id))$('#agMapTools').append($('#'+id));
+  $('#agMapSelect').onclick=()=>{additiveSelection=!additiveSelection;$('#agMapSelect').textContent=additiveSelection?'多选已开启（点选追加）':'点选／移动端多选';};
+  $('#agMapClear').onclick=()=>{boxSelectedIds=[];syncSelection();drawMap();};
+  $('#agMapDetails').onclick=()=>{if(boxSelectedIds.length!==1)return toast('请先选择一块地块','info');openPlotActionModal(byId(plots,boxSelectedIds[0]));};
+  $('#agMapFarm').onclick=()=>{if(!can('farm.edit'))return toast('没有登记农事权限','error');if(!boxSelectedIds.length)return toast('请先选择地块','info');openFarmLogModal(boxSelectedIds);};
+  if(!can('field.edit'))for(const id of ['plotDrawBtn','plotAddBtn','boxBatchColor'])if($('#'+id))$('#'+id).disabled=true;
+  syncSelection();
   const getSize = () => [Math.max(320, Math.round(mapBox.clientWidth || 720)), Math.max(300, Math.round(mapBox.clientHeight || 400))];
   const computeFit = (pts, maxZ = 17) => {
     const [W, H] = getSize();
@@ -9093,7 +9112,7 @@ function renderFieldPage(body) {
     }
     svg.innerHTML = `${bgTile}${plotSvg}${myDot}<g id="fieldDrawLayer"></g>`;
     redrawDraft();
-    if ($('#mapHud')) $('#mapHud').textContent = `缩放 Z${z} · 滚轮缩放 · 拖拽平移 · 点击地块编辑`;
+    if ($('#mapHud')) $('#mapHud').textContent = `缩放 Z${z} · 滚轮缩放 · 拖拽平移 · 点击选择 · 右键批量农事`;
     if (tdtKey) {
       window._tdtCache = window._tdtCache || new Map();
       const tok = LS.get('token'), hdrs = tok ? { Authorization: 'Bearer ' + tok } : {};
@@ -9151,7 +9170,7 @@ function renderFieldPage(body) {
   };
   drawMap();
 
-  // 滚轮缩放 + 拖拽平移 + 点击地块编辑 / 勾画顶点
+  // 滚轮缩放 + 拖拽平移 + 点击选择 · 右键批量农事 / 勾画顶点
   svg.addEventListener('wheel', e => {
     e.preventDefault();
     zoomAt(e.deltaY < 0 ? 1 : -1, e.clientX, e.clientY);
@@ -9166,19 +9185,23 @@ function renderFieldPage(body) {
   };
   svg.addEventListener('pointerdown', e => {
     if (e.button !== 0) return;
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(pointers.size===2){const [a,b]=[...pointers.values()];pinch={distance:Math.hypot(a.x-b.x,a.y-b.y),z:ms.z,cLng:ms.cLng,cLat:ms.cLat,x:(a.x+b.x)/2,y:(a.y+b.y)/2};gestureActive=true;dragStart=null;boxRect=null;return;}
     if (boxSelecting) {
       const rect = svg.getBoundingClientRect(), { W, H } = mapProj();
       const px = (e.clientX - rect.left) / rect.width * W, py = (e.clientY - rect.top) / rect.height * H;
-      boxRect = { x1: px, y1: py, x2: px, y2: py };
+      boxRect = { x1: px, y1: py, x2: px, y2: py,add:e.ctrlKey||e.metaKey||e.shiftKey||additiveSelection };
       try { svg.setPointerCapture(e.pointerId); } catch {}
       drawBoxOverlay();
       return;
     }
-    dragStart = { x: e.clientX, y: e.clientY, cLng: ms.cLng, cLat: ms.cLat, z: ms.z };
+    dragStart = { x: e.clientX, y: e.clientY, cLng: ms.cLng, cLat: ms.cLat, z: ms.z, plotId:e.target.closest?.('g[data-plot-id]')?.getAttribute('data-plot-id') };
     dragged = false;
     try { svg.setPointerCapture(e.pointerId); } catch {}
   });
   svg.addEventListener('pointermove', e => {
+    if(pointers.has(e.pointerId))pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(pinch&&pointers.size>=2){const[a,b]=[...pointers.values()],distance=Math.hypot(a.x-b.x,a.y-b.y);if(distance>0&&pinch.distance>0){const[cx,cy]=toTile(pinch.cLng,pinch.cLat,pinch.z),center=fromTile(cx-((a.x+b.x)/2-pinch.x)/256,cy-((a.y+b.y)/2-pinch.y)/256,pinch.z);ms.cLng=center[0];ms.cLat=center[1];ms.z=Math.max(4,Math.min(18,Math.round(pinch.z+Math.log2(distance/pinch.distance))));drawMap();}return;}
     if (boxSelecting && boxRect) {
       const rect = svg.getBoundingClientRect(), { W, H } = mapProj();
       boxRect.x2 = (e.clientX - rect.left) / rect.width * W;
@@ -9197,17 +9220,17 @@ function renderFieldPage(body) {
     drawMap();
   });
   const endDrag = e => {
+    pointers.delete(e.pointerId);if(gestureActive){if(pointers.size===0){pinch=null;gestureActive=false;}dragStart=null;return;}
     if (boxSelecting && boxRect) {
       const x1 = Math.min(boxRect.x1, boxRect.x2), x2 = Math.max(boxRect.x1, boxRect.x2);
       const y1 = Math.min(boxRect.y1, boxRect.y2), y2 = Math.max(boxRect.y1, boxRect.y2);
-      boxRect = null;
+      const add=boxRect.add;boxRect = null;
       const { proj } = mapProj();
       const hit = plots.filter(pl => {
         if (!pl.coords || pl.coords.length < 3) return false;
-        const c = proj(pl.center || pl.coords[0]);
-        return c[0] >= x1 && c[0] <= x2 && c[1] >= y1 && c[1] <= y2;
+        return agPolygonInRect(pl.coords.map(proj),{x1,y1,x2,y2});
       });
-      boxSelectedIds = hit.map(p => p.id);
+      boxSelectedIds = add?[...new Set([...boxSelectedIds,...hit.map(p=>p.id)])]:hit.map(p=>p.id);syncSelection();
       const totHitMu = +sum(hit, p => p.areaMu || 0).toFixed(2);
       if ($('#fieldBoxHint')) $('#fieldBoxHint').textContent = hit.length ? `已框选 ${hit.length} 块地块（共 ${totHitMu} 亩），可直接批量记农事或批量改色` : '框内未命中地块，请重新拉框';
       document.querySelectorAll('.plRowChk').forEach(chk => { chk.checked = boxSelectedIds.includes(chk.value); });
@@ -9216,7 +9239,7 @@ function renderFieldPage(body) {
       return;
     }
     if (!dragStart) return;
-    const wasDragged = dragged;
+    const wasDragged = dragged, clickedPlotId=dragStart.plotId;
     dragStart = null; dragged = false;
     svg.classList.remove('dragging');
     if (wasDragged) return;
@@ -9227,14 +9250,14 @@ function renderFieldPage(body) {
       redrawDraft();
       return;
     }
-    const g = e.target.closest && e.target.closest('g[data-plot-id]');
-    if (g) {
-      const pl = byId(plots, g.getAttribute('data-plot-id'));
-      if (pl) openPlotActionModal(pl);
+    if (clickedPlotId) {
+      const pl = byId(plots, clickedPlotId);
+      if (pl) {const add=additiveSelection||e.ctrlKey||e.metaKey||e.shiftKey;if(add){boxSelectedIds=boxSelectedIds.includes(pl.id)?boxSelectedIds.filter(id=>id!==pl.id):[...boxSelectedIds,pl.id];}else boxSelectedIds=[pl.id];syncSelection();drawMap();}
     }
   };
+  svg.addEventListener('contextmenu',e=>{e.preventDefault();if(drawing)return;if(!boxSelectedIds.length){const g=e.target.closest?.('g[data-plot-id]');if(g)boxSelectedIds=[g.getAttribute('data-plot-id')];}syncSelection();if(!can('farm.edit'))return toast('没有登记农事权限','error');if(boxSelectedIds.length)openFarmLogModal(boxSelectedIds);else toast('请先选择地块','info');});
   svg.addEventListener('pointerup', endDrag);
-  svg.addEventListener('pointercancel', () => { dragStart = null; dragged = false; boxRect = null; svg.classList.remove('dragging'); });
+  svg.addEventListener('pointercancel', () => {pointers.clear();pinch=null;gestureActive=false;dragStart = null; dragged = false; boxRect = null; svg.classList.remove('dragging'); });
 
   $('#mapZoomIn').onclick = () => zoomAt(1);
   $('#mapZoomOut').onclick = () => zoomAt(-1);
@@ -9251,7 +9274,7 @@ function renderFieldPage(body) {
   };
   $('#kmlExpBtn').onclick = () => exportPlotsKml(plots);
   const stopDraw = () => { drawing = false; drawPts = []; if ($('#fieldDrawBar')) $('#fieldDrawBar').style.display = 'none'; svg.classList.remove('drawing'); redrawDraft(); };
-  const stopBox = () => { boxSelecting = false; boxRect = null; boxSelectedIds = []; if ($('#fieldBoxBar')) $('#fieldBoxBar').style.display = 'none'; svg.classList.remove('drawing'); drawMap(); };
+  const stopBox = () => { boxSelecting = false; boxRect = null; if ($('#fieldBoxBar')) $('#fieldBoxBar').style.display = 'none'; svg.classList.remove('drawing'); drawMap(); };
   const openBatchColorModal = ids => {
     if (!ids.length) return toast('请先选择至少一块地块', 'error');
     openModal(`${modalHead(`批量修改地块颜色 / 种植项目（共 ${ids.length} 块）`)}<div class="m-body"><div class="form-grid">
@@ -9268,7 +9291,7 @@ function renderFieldPage(body) {
   };
   $('#plotBoxBtn').onclick = () => {
     stopDraw();
-    boxSelecting = true; boxSelectedIds = [];
+    boxSelecting = true;syncSelection();
     $('#fieldBoxBar').style.display = 'flex';
     $('#fieldBoxHint').textContent = '在地图上按住左键拖拽拉框，自动选中框内全部地块';
     svg.classList.add('drawing');
@@ -9386,9 +9409,9 @@ function renderFieldPage(body) {
       const task = $('#flTask').value.trim(); if (!task) return toast('请填写农事安排', 'error');
       const plotIds = [...document.querySelectorAll('.flPlotChk:checked')].map(x => x.value);
       const chosen=plots.filter(p=>plotIds.includes(p.id));
-      if(new Set(chosen.map(p=>p.project||'')).size>1 || new Set(chosen.map(p=>p.crop||'')).size>1) return toast('不同项目或作物的地块请分别登记','error');
+      // 服务端按项目与作物分组，并按面积分摊本批用工。
       if($('#flSyncPay').checked && (!$('#flLEmp').value || !(+$('#flLCount').value * +$('#flLHours').value * +$('#flLRate').value >0)))return toast('同步工资须选择员工并填写有效用工金额','error');
-      return mutate('POST', '/api/farm-logs', {
+      return mutate('POST', '/api/farm-logs/batch', {idempotencyKey:crypto.randomUUID(),
         plotIds, plotId: plotIds[0] || '', date: $('#flDate').value || today(), crop: $('#flCrop').value.trim(),
         owner: $('#flOwner').value.trim(), project: $('#flProj').value.trim(), stockDocId: $('#flStockDoc').value,
         laborCount: +$('#flLCount').value || 0, laborHours: +$('#flLHours').value || 0, laborRate: +$('#flLRate').value || 0,
@@ -9403,7 +9426,7 @@ function renderFieldPage(body) {
   if ($('#plotTblBody')) {
     const syncPlotSel = () => {
       const chks = [...document.querySelectorAll('.plRowChk:checked')];
-      if ($('#plotSelCount')) $('#plotSelCount').textContent = `已选 ${chks.length} 块`;
+      if ($('#plotSelCount')) $('#plotSelCount').textContent = `已选 ${chks.length} 块`;boxSelectedIds=chks.map(c=>c.value);syncSelection();drawMap();
     };
     $('#plotTblBody').addEventListener('change', e => { if (e.target.classList.contains('plRowChk')) syncPlotSel(); });
     if ($('#plotSearchIn')) {
@@ -9690,9 +9713,9 @@ function pageContracts() {
       ],
       onSubmit: v => mutate(t ? 'PUT' : 'POST', '/api/contract-tpls' + (t ? '/' + t.id : ''), v, t ? '模板已更新' : '合同模板已创建')
     });
-    $('#ctTplAdd').onclick = () => openTpl(null);
+    $('#ctTplAdd').onclick = () => agVisualTemplate();
     ctBody.addEventListener('click', e => {
-      const a = e.target.closest('[data-ctt-edit]'); if (a) openTpl(byId(tpls, a.dataset.cttEdit));
+      const a = e.target.closest('[data-ctt-edit]'); if (a) agVisualTemplate(byId(tpls, a.dataset.cttEdit));
       const b = e.target.closest('[data-ctt-del]'); if (b) confirmBox('删除该合同模板吗？', () => mutate('DELETE', '/api/contract-tpls/' + b.dataset.cttDel, undefined, '已删除'));
     });
     return;
@@ -9707,7 +9730,7 @@ function pageContracts() {
     {t:'合同金额', cls:'num', r:r => money(r.amount), s:r => r.amount},
     {t:'签订日期', r:r => r.date, s:r => r.date},
     {t:'状态', r:r => badge(r.status, r.status === '执行中' ? 'blue' : r.status === '已完成' ? 'green' : 'gray')},
-    {t:'操作', r:r => `<div class="ops"><button class="tbtn" data-ct-files="${r.id}">附件${(r.files || []).length ? `(${r.files.length})` : ''}</button><button class="tbtn" data-ct-pr="${r.id}">打印</button><button class="tbtn" data-ct-ed="${r.id}">编辑</button>${r.sourceSnapshot&&r.status==='草稿'?`<button class="tbtn" data-act="refreshOrderContract" data-id="${r.id}">刷新来源</button>`:''}<button class="tbtn danger-text" data-ct-del="${r.id}">删除</button></div>`}
+    {t:'操作', r:r => `<div class="ops"><button class="tbtn" data-act="agContractDesk" data-id="${r.id}">关联／确认单</button><button class="tbtn" data-ct-files="${r.id}">附件${(r.files || []).length ? `(${r.files.length})` : ''}</button><button class="tbtn" data-ct-pr="${r.id}">打印</button><button class="tbtn" data-ct-ed="${r.id}">编辑</button>${r.sourceSnapshot&&r.status==='草稿'?`<button class="tbtn" data-act="refreshOrderContract" data-id="${r.id}">刷新来源</button>`:''}<button class="tbtn danger-text" data-ct-del="${r.id}">删除</button></div>`}
   ]});
   const openCt = c => {
     const orderOpts = [
@@ -9724,15 +9747,15 @@ function pageContracts() {
       <label class="field"><span>合同标题 <i>*</i></span><input id="ctTitle" value="${esc(c ? c.title : '')}" placeholder="如：2026 年度玉米购销合同"></label>
       <label class="field"><span>合同类型</span><select id="ctKind">${['销售合同', '采购合同', '粮食购销合同', '通用合同'].map(k => `<option ${c && c.kind === k ? 'selected' : ''}>${k}</option>`).join('')}</select></label>
       <label class="field"><span>自定义分类（选填）</span><input id="ctCat" value="${esc(c ? (c.category || '') : '')}" placeholder="如：土地流转、农资采购、年度框架"></label>
-      <label class="field"><span>对方单位 / 姓名 <i>*</i></span><input id="ctParty" value="${esc(c ? c.partyName : '')}"></label>
+      <label class="field"><span>关联往来档案（预签合同可先选客户／供应商）</span><select id="ctPartyRef"><option value="">不关联档案／手填</option>${[['customer',db.customers],['supplier',db.suppliers]].flatMap(([type,rs])=>(rs||[]).map(p=>`<option value="${type}|${p.id}" ${c?.partyType===type&&c?.partyId===p.id?'selected':''}>${type==='customer'?'客户':'供应商'} · ${esc(p.name)}</option>`)).join('')}</select></label><label class="field"><span>对方单位 / 姓名 <i>*</i></span><input id="ctParty" value="${esc(c ? c.partyName : '')}"></label>
       <label class="field"><span>合同金额（元）</span><input type="number" step="0.01" id="ctAmt" value="${c ? c.amount : 0}"></label>
       <label class="field"><span>关联单据（销售/采购/粮食）</span><select id="ctOrd">${orderOpts.map(([v, l]) => `<option value="${esc(v)}" ${c && c.orderId && (c.orderKind + '|' + c.orderId) === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
-      <label class="field"><span>套用合同模板</span><select id="ctTpl"><option value="">-- 不套用 / 手写 --</option>${tpls.map(t => `<option value="${t.id}" ${c && c.tplId === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>签订方式</span><select id="ctTiming"><option value="before" ${c?.timing==='before'?'selected':''}>提前签订，后续关联实际业务</option><option value="after" ${c?.timing==='after'?'selected':''}>业务发生后补签</option><option value="external" ${c?.timing==='external'?'selected':''}>系统外往来合同</option></select></label><label class="field"><span>套用合同模板</span><select id="ctTpl"><option value="">-- 不套用 / 手写 --</option>${tpls.map(t => `<option value="${t.id}" ${c && c.tplId === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
       <label class="field"><span>签订日期</span><input type="date" id="ctDate" value="${c ? c.date : today()}"></label>
       <label class="field"><span>状态</span><select id="ctSt">${['草稿', '执行中', '已完成', '已终止'].filter(s=>s!=='草稿'||!c?.sourceSnapshot||c.status==='草稿').map(s => `<option ${c && c.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
       <label class="field span2"><span>合同正文内容</span><textarea id="ctBodyIn" rows="8">${esc(c ? c.content || '' : '')}</textarea></label>
     </div></div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="ctSave">${ic('check')}保存合同</button></div>`, 'lg');
-    searchableSelect('ctOrd');
+    searchableSelect('ctOrd');searchableSelect('ctPartyRef');$('#ctPartyRef').onchange=()=>{const[type,id]=split($('#ctPartyRef').value),p=byId(type==='customer'?db.customers:db.suppliers,id);if(p)$('#ctParty').value=p.name;};
     $('#ctTpl').onchange = () => {
       const tp = byId(tpls, $('#ctTpl').value); if (!tp) return;
       const ordVal = $('#ctOrd').value, ordNo = ordVal ? (orderOpts.find(x => x[0] === ordVal)?.[1] || '').split(' ')[1] || '' : '';
@@ -9747,8 +9770,8 @@ function pageContracts() {
     $('#ctSave').onclick = () => {
       const [orderKind, orderId] = $('#ctOrd').value ? split($('#ctOrd').value) : ['', ''];
       return mutate(c ? 'PUT' : 'POST', '/api/contracts' + (c ? '/' + c.id : ''), {
-        version:c?.version,title: $('#ctTitle').value.trim(), kind: $('#ctKind').value, category: $('#ctCat') ? $('#ctCat').value.trim() : '', partyName: $('#ctParty').value.trim(),
-        amount: +$('#ctAmt').value || 0, orderKind, orderId, tplId: $('#ctTpl').value,
+        partyType:$('#ctPartyRef').value?split($('#ctPartyRef').value)[0]:'',partyId:$('#ctPartyRef').value?split($('#ctPartyRef').value)[1]:'',version:c?.version,title: $('#ctTitle').value.trim(), kind: $('#ctKind').value, category: $('#ctCat') ? $('#ctCat').value.trim() : '', partyName: $('#ctParty').value.trim(),
+        timing:$('#ctTiming').value,amount: +$('#ctAmt').value || 0, orderKind, orderId, tplId: $('#ctTpl').value,
         date: $('#ctDate').value || today(), status: $('#ctSt').value, content: $('#ctBodyIn').value
       }, c ? '合同已更新' : '合同已创建');
     };
@@ -9756,12 +9779,13 @@ function pageContracts() {
   $('#ctAddBtn').onclick = () => openCt(null);
   if(ui.ctOpenId){const target=byId(rows,ui.ctOpenId);delete ui.ctOpenId;if(target)openCt(target);else toast('合同已保存，请刷新合同台账后查看','info');}
 function docFilesModal(title, baseUrl, files, onReload) {
+  const maxMB=/^\/api\/contracts\/[^/]+\/files$/.test(baseUrl)?20:2;
   const draw = list => {
     openModal(`${modalHead(title)}<div class="m-body">
       <div id="dfList" style="display:flex;flex-direction:column;gap:8px">${(list || []).length ? list.map(f => `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px">
         <div><b>${esc(f.name)}</b> <span class="sub-t">${(f.size / 1024).toFixed(1)} KB · ${f.mime === 'application/pdf' ? 'PDF' : '图片'}</span></div>
         <div class="ops"><button class="btn sm" data-df-open="${esc(f.key)}">查看 / 下载</button><button class="btn sm danger-text" data-df-del="${esc(f.key)}">删除</button></div>
-      </div>`).join('') : '<div class="empty">暂无附件（支持 JPG / PNG / WebP 图片或 PDF，单个不超过 2MB）</div>'}</div>
+      </div>`).join('') : '<div class="empty">暂无附件（支持 JPG / PNG / WebP 图片或 PDF，单个不超过 '+maxMB+'MB）</div>'}</div>
     </div><div class="m-foot">
       <label class="btn primary" style="margin-right:auto">${ic('upload')}上传图片 / PDF<input type="file" id="dfIn" accept="image/*,.pdf,application/pdf" multiple hidden></label>
       <button class="btn" data-act="closeModal">关闭</button>
@@ -9769,28 +9793,24 @@ function docFilesModal(title, baseUrl, files, onReload) {
     $('#dfIn').onchange = async e => {
       const fs = [...e.target.files].slice(0, Math.max(0, 6 - (list || []).length)); e.target.value = '';
       if (!fs.length) return toast('最多上传 6 个附件', 'error');
-      let next = list;
+      let next = list, uploaded=0;
       for (const file of fs) {
         try {
           let data;
           if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
-            if (file.size > 2 * 1024 * 1024) { toast(file.name + ' 超过 2MB', 'error'); continue; }
+            if (file.size > maxMB * 1024 * 1024) { toast(file.name + ' 超过 '+maxMB+'MB', 'error'); continue; }
             data = await new Promise((res, rej) => { const rd = new FileReader(); rd.onload = () => res(rd.result); rd.onerror = rej; rd.readAsDataURL(file); });
           } else { data = await shrinkImage(file, 1400); }
           const r = await api('POST', baseUrl, { data, name: file.name });
-          next = r.files || next;
+          next = r.files || next;uploaded++;
         } catch (err) { toast(err.message, 'error'); }
       }
-      await reload(); render(); if (onReload) onReload(); draw(next); toast('附件已上传');
+      await reload(); render(); if (onReload) onReload(); draw(next); if(uploaded)toast('已上传 '+uploaded+' 个附件');
     };
     $('#dfList').onclick = async e => {
       const op = e.target.closest('[data-df-open]');
       if (op) {
-        try {
-          const t = LS.get('token'), r = await fetch(baseUrl + '/' + encodeURIComponent(op.dataset.dfOpen), { headers: t ? { Authorization: 'Bearer ' + t } : {} });
-          if (!r.ok) throw new Error('加载失败');
-          window.open(URL.createObjectURL(await r.blob()), '_blank');
-        } catch (err) { toast(err.message, 'error'); }
+        const file=(list||[]).find(f=>f.key===op.dataset.dfOpen);if(file)await agAttachmentView(file,baseUrl+'/'+encodeURIComponent(op.dataset.dfOpen),()=>draw(list));
         return;
       }
       const dl = e.target.closest('[data-df-del]');
@@ -12878,8 +12898,8 @@ const NAV = [
   {id:'engjobs', label:'工程结算', icon:'dashboard', fn:pageEngJobs, mod:'engineering', perm:['sales', 'inv.out', 'finance']},
   {id:'repairs', label:'维修工单', icon:'wrench', fn:pageRepairs, mod:'repairs', badge:() => (db.repairOrders || []).filter(r => !['已交付', '已作废'].includes(r.status)).length, perm:['sales', 'inv.out', 'finance']},
   {id:'purchaseRequests', label:'采购申请',icon:'cart',fn:pagePurchaseRequests,perm:['purchase','purchase.request']},
-  {id:'contracts', label:'合同管理', icon:'file', fn:pageContracts, perm:['sales', 'purchase', 'agri', 'finance']},
-  {id:'agri', label:'农业 / 粮食', icon:'box', fn:pageAgri, perm:'agri'},
+  {id:'contracts', label:'合同管理', icon:'file', fn:pageContracts, perm:['sales', 'purchase', 'grain.contract', 'finance']},
+  {id:'agri', label:'农业 / 粮食', icon:'box', fn:pageAgri, perm:['field.view','farm.view','farm.approve','grain.view','grain.approve','grain.contract']},
   {id:'shipping', label:'物流运费', icon:'truck', fn:pageShipping, badge:() => db.shipments.filter(s => s.status === '申诉中').length, perm:'ship.view'},
   {group:'往来单位'},
   {id:'customers', label:'客户管理', icon:'users', fn:() => pageParty('customers'), perm:'parties'},
@@ -13089,6 +13109,7 @@ function uxActions(){return {
 const uxNoticeHistory=[];
 function uxRenderHelpers(){
   if(!ME)return;
+  agPageTools();agImageInputs();
   const head=$('#view')?.firstElementChild;if(head&&!head.dataset.uxReady){
     head.dataset.uxReady='1';
     if(isAdmin()&&!db.settings.modulesCustom&&!LS.get('uxSetupSeen:'+String(PORTAL_COMPANY?.code||location.origin))){LS.set('uxSetupSeen:'+String(PORTAL_COMPANY?.code||location.origin),true);setTimeout(uxSetupWizard,0);}
@@ -13223,6 +13244,83 @@ async function uxLocalBackups(){const files=await api('GET','/api/local-backups'
 function uxAllocationForm(type,id,kind,picked){const total=sum(picked,o=>unpaidOf(kind,o));const fields=[{n:'date',l:'日期',type:'date',def:today()},{n:'amount',l:'本次实际收付款总额',type:'number',def:total,req:1},{n:'account',l:'资金账户',type:'select',opts:acctOpts()},{n:'note',l:'备注'}];formModal({title:'逐单指定合并核销额',fields,onSubmit:async v=>{const allocations=[...$$('[data-ux-allocate]')].map(x=>({orderId:x.dataset.uxAllocate,amount:Number(x.value)}));const r=await api('POST','/api/party-payments/batch',{...v,partyType:type==='customers'?'customer':'supplier',partyId:id,orderIds:picked.map(o=>o.id),allocations});await reload();partyPaymentView(type,id);toast('已核销 '+r.appliedOrders.length+' 张单');}});$('#mform').insertAdjacentHTML('beforeend','<div class="span2"><p>每单核销额可独立修改，总额须与实际款项一致，0 表示本次不核销该单。</p><table class="tbl"><thead><tr><th>单号</th><th>未结</th><th>本次核销</th></tr></thead><tbody>'+picked.map(o=>`<tr><td>${esc(o.no)}</td><td>${money(unpaidOf(kind,o))}</td><td><input type="number" step="0.01" min="0" max="${unpaidOf(kind,o)}" data-ux-allocate="${o.id}" value="${unpaidOf(kind,o)}"></td></tr>`).join('')+'</tbody></table><p id="uxAllocationSum"></p></div>');$$('[data-ux-allocate]').forEach(x=>x.oninput=()=>{const n=+$('[name=amount]').value,sumCents=sum([...$$('[data-ux-allocate]')],x=>Math.round(Number(x.value)*100));$('#uxAllocationSum').textContent='已分配 '+money(sumCents/100)+'，与实收付差 '+money(n-sumCents/100);});}
 
 function uxOrderTermColumns(kind){const cfg=lists[kind];if(!cfg||cfg.columns.some(c=>c.t==='到期日'))return;cfg.columns.splice(cfg.columns.length-3,0,{t:'到期日',r:o=>esc(o.dueDate||o.date)+(unpaidOf(kind,o)>.001&&(o.dueDate||o.date)<today()?' '+badge('逾期','red'):'')});if(kind==='purchase')cfg.columns.splice(cfg.columns.length-3,0,{t:'预计到货',r:o=>esc(o.expectedDate||'未约定')+(o.expectedDate&&o.expectedDate<today()&&o.status!=='已作废'&&o.items.some(i=>lineDoneQty(kind,o,i)<i.qty)?' '+badge('催货','orange'):'')});renderList(kind);}
+/* ================= Agriculture, documents, contracts and fixed kits ================= */
+function agPolygonInRect(points,r){
+ const inside=p=>p[0]>=r.x1&&p[0]<=r.x2&&p[1]>=r.y1&&p[1]<=r.y2;if(points.some(inside))return true;
+ const corners=[[r.x1,r.y1],[r.x2,r.y1],[r.x2,r.y2],[r.x1,r.y2]],cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]),between=(a,b,c)=>Math.min(a[0],b[0])<=c[0]&&c[0]<=Math.max(a[0],b[0])&&Math.min(a[1],b[1])<=c[1]&&c[1]<=Math.max(a[1],b[1]);
+ const intersects=(a,b,c,d)=>{const x=cross(a,b,c),y=cross(a,b,d),z=cross(c,d,a),w=cross(c,d,b);return x*y<0&&z*w<0||x===0&&between(a,b,c)||y===0&&between(a,b,d)||z===0&&between(c,d,a)||w===0&&between(c,d,b);};
+ for(let i=0;i<points.length;i++)for(let k=0;k<4;k++)if(intersects(points[i],points[(i+1)%points.length],corners[k],corners[(k+1)%4]))return true;
+ const p=corners[0];let yes=false;for(let i=0,j=points.length-1;i<points.length;j=i++)if((points[i][1]>p[1])!==(points[j][1]>p[1])&&p[0]<(points[j][0]-points[i][0])*(p[1]-points[i][1])/(points[j][1]-points[i][1])+points[i][0])yes=!yes;return yes;
+}
+function agInlinePhoto(src){const mask=document.createElement('div');mask.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.88);z-index:20000;display:flex;flex-direction:column;padding:20px';mask.innerHTML='<div style="display:flex;gap:12px"><button class="btn" data-photo-close>关闭大图</button><button class="btn" data-photo-print>打印图片</button><input aria-label="图片缩放" data-photo-zoom type="range" min="50" max="400" value="100"></div><div style="overflow:auto;flex:1;margin-top:10px"><img alt="单据照片大图" src="'+esc(src)+'" style="width:100%;max-width:none"></div>';document.body.append(mask);mask.querySelector('[data-photo-close]').onclick=()=>mask.remove();mask.querySelector('[data-photo-zoom]').oninput=e=>mask.querySelector('img').style.width=e.target.value+'%';mask.querySelector('[data-photo-print]').onclick=()=>printFrame('单据图片','<img src="'+esc(src)+'" style="max-width:100%">','a4');}
+const AG_DOCUMENTS={products:'商品',customers:'客户',suppliers:'供应商',employees:'员工',sales:'销售订单',purchases:'采购订单',salesReturns:'销售退货',purchaseReturns:'采购退货',stockDocs:'出入库单',transferDocs:'调拨单',checkDocs:'盘点单',productionOrders:'生产单',purchaseRequests:'采购申请',quotations:'报价单',finance:'收付款流水',partyPayments:'往来收付款',acctTransfers:'账户转账',invoices:'发票',expenses:'报销',advances:'备用金',payrolls:'工资表',attendance:'考勤',leaves:'请假',grainDocs:'粮食过磅',fieldPlots:'地块',farmLogs:'农事记录',engJobs:'工程单',repairOrders:'维修工单',shipments:'运单',shipBills:'运费账单',deliveries:'配送单',projects:'项目',contracts:'合同',glVouchers:'会计凭证'};
+function agFileCollection(key){return ({purchase:'purchases',salesReturn:'salesReturns',purchaseReturn:'purchaseReturns',docs:'stockDocs',transfers:'transferDocs',checks:'checkDocs',production:'productionOrders',prList:'purchaseRequests',purchaseRequests:'purchaseRequests',uxQuotes:'quotations',fin:'finance',ctList:'contracts',grain:'grainDocs',grainList:'grainDocs',agri:'grainDocs',engList:'engJobs',repairs:'repairOrders',emp:'employees'})[key]||(AG_DOCUMENTS[key]?key:'');}
+function agImageInputs(){
+ const modal=$('#mask.show #modal');if(!modal)return;
+ modal.querySelectorAll('input[type="file"][accept*="image"]:not([data-ag-camera])').forEach(input=>{
+  if(input.dataset.agCameraReady||input.hasAttribute('capture')||input.hasAttribute('data-document-upload'))return;input.dataset.agCameraReady='1';
+  const label=document.createElement('label');label.className='btn sm';label.textContent='相机拍照';const camera=document.createElement('input');camera.type='file';camera.accept='image/*';camera.setAttribute('capture','environment');camera.hidden=true;camera.dataset.agCamera='1';
+  camera.onchange=()=>{if(!camera.files?.length)return;const dt=new DataTransfer();[...camera.files].slice(0,input.multiple?6:1).forEach(f=>dt.items.add(f));input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));camera.value='';};label.append(camera);input.closest('label')?.after(label);
+ });
+ modal.querySelectorAll('img').forEach(img=>{if(img.dataset.agZoomReady||img.onclick||img.closest('[data-act],button')||img.id==='agBigImage')return;img.dataset.agZoomReady='1';img.title='双击放大查看／打印';img.ondblclick=e=>{e.preventDefault();e.stopPropagation();agInlinePhoto(img.getAttribute('src'));};});
+}
+function agDocumentPicker(){const entries=Object.entries(AG_DOCUMENTS).filter(([col])=>Array.isArray(db[col])&&db[col].length);if(!entries.length)return toast('当前账号没有可用单据','info');formModal({title:'选择单据附件',fields:[{n:'col',l:'模块',type:'select',opts:entries.map(([k,n])=>[k,n])},{n:'id',l:'单据',type:'select',opts:[]}],onSubmit:v=>agFiles(v.col,v.id)});const select=$('#mform [name=col]'),ids=$('#mform [name=id]'),draw=()=>{ids.innerHTML=(db[select.value]||[]).map(o=>`<option value="${esc(o.id)}">${esc(o.no||o.name||o.title||o.task||o.date||o.id)} ${esc(o.partyName||o.farmerName||'')}</option>`).join('');};select.onchange=draw;draw();}
+function agAttachmentBatches(files,maxBytes){
+ const batches=[];let batch=[],used=0;
+ for(const file of files){const encoded=file.data.slice(file.data.indexOf(',')+1),size=Math.floor(encoded.length/4)*3-(encoded.endsWith('==')?2:encoded.endsWith('=')?1:0);if(size>maxBytes)throw Error('附件超过单次上传大小限制');if(batch.length&&used+size>maxBytes){batches.push(batch);batch=[];used=0;}batch.push(file);used+=size;}
+ if(batch.length)batches.push(batch);return batches;
+}
+async function agFiles(col,id){
+ const r=await api('GET',`/api/document-files/${col}/${id}`),base=`/api/document-files/${col}/${id}`,maxFileBytes=r.maxFileBytes||(col==='contracts'?20:2)*1024*1024,maxBatchBytes=r.maxBatchBytes||(col==='contracts'?30:12)*1024*1024;
+ openModal(modalHead((AG_DOCUMENTS[col]||'单据')+' · 附件')+'<div class="m-body"><p>支持电脑 Ctrl/Cmd+V 粘贴、选择多张图片或 PDF、连续拍照；最多 6 个附件，单个最大 '+maxFileBytes/1024/1024+'MB，多文件自动分批上传。</p><div class="form-grid">'+r.files.map(f=>`<div class="card" style="padding:12px"><b>${esc(f.name)}</b><p>${(f.size/1024).toFixed(1)} KB</p><button class="btn" data-ag-file="${esc(f.id)}">放大浏览／打印</button>${r.canWrite?`<button class="btn danger-text" data-ag-delete="${esc(f.id)}">删除</button>`:''}</div>`).join('')+'</div>'+(!r.files.length?'<p>暂无附件</p>':'')+'</div><div class="m-foot">'+(r.canWrite?'<label class="btn primary">选择图片／PDF<input id="agFileInput" data-document-upload type="file" accept="image/*,application/pdf,.pdf" multiple hidden></label><label class="btn">拍照添加<input id="agCameraInput" data-document-upload type="file" accept="image/*" capture="environment" hidden></label>':'')+'<button class="btn" data-act="closeModal">关闭</button></div>','lg');
+ let uploading=false;const upload=async e=>{
+  if(uploading)return;const files=[...e.target.files];e.target.value='';if(!files.length)return;if(files.length+r.files.length>6)return toast('附件总数不能超过 6 个','error');uploading=true;let sent=0;
+  try{
+   const isPdf=file=>file.type==='application/pdf'||/\.pdf$/i.test(file.name);for(const file of files)if(isPdf(file)&&file.size>maxFileBytes)throw Error(file.name+' 超过 '+maxFileBytes/1024/1024+'MB');
+   const send=async batch=>{await api('POST',base,{files:batch,idempotencyKey:crypto.randomUUID()});sent+=batch.length;};let pending=[];
+   for(const file of files){
+    // Send buffered PDFs before reading the next large file, keeping browser memory bounded.
+    if(isPdf(file)&&pending.length&&pending.reduce((n,f)=>{const e=f.data.slice(f.data.indexOf(',')+1);return n+Math.floor(e.length/4)*3-(e.endsWith('==')?2:e.endsWith('=')?1:0);},0)+file.size>maxBatchBytes){await send(pending);pending=[];}
+    const item={name:file.name,data:isPdf(file)?await new Promise((resolve,reject)=>{const rd=new FileReader();rd.onload=()=>resolve(rd.result);rd.onerror=reject;rd.readAsDataURL(file);}):await shrinkImage(file,1600,500000)},batches=agAttachmentBatches([...pending,item],maxBatchBytes);
+    if(batches.length>1)await send(batches.shift());pending=batches[0]||[];
+   }
+   if(pending.length)await send(pending);
+   await agFiles(col,id);toast('已上传 '+sent+' 个附件');
+  }catch(err){if(sent)await agFiles(col,id).catch(()=>{});toast((sent?'已上传 '+sent+' 个附件，后续操作失败：':'')+err.message,'error');}finally{uploading=false;}
+ };
+ if(r.canWrite){$('#agFileInput').onchange=upload;$('#agCameraInput').onchange=upload;}
+ $$('[data-ag-file]').forEach(b=>b.onclick=()=>agAttachmentView(r.files.find(f=>f.id===b.dataset.agFile),base+'/'+b.dataset.agFile,()=>agFiles(col,id)));$$('[data-ag-delete]').forEach(b=>b.onclick=()=>confirmBox('确定删除此附件？',async()=>{await api('DELETE',base+'/'+b.dataset.agDelete);agFiles(col,id);}));
+}
+async function agAttachmentView(file,url,back){
+ const response=await fetch(url,{headers:{Authorization:'Bearer '+LS.get('token')}});if(!response.ok)return toast('无法读取附件','error');const objectURL=URL.createObjectURL(await response.blob()),pdf=file.mime==='application/pdf';openModal(modalHead(file.name)+'<div class="m-body">'+(pdf?`<iframe id="agPdf" title="PDF 在线预览" src="${objectURL}" style="width:100%;height:65vh;border:0"></iframe>`:`<div style="overflow:auto;max-height:65vh"><img id="agBigImage" src="${objectURL}" alt="${esc(file.name)}" style="max-width:100%;transform-origin:top left"></div><label class="field">图片缩放<input id="agImageZoom" type="range" min="50" max="400" step="25" value="100"></label>`)+'</div><div class="m-foot"><button class="btn" id="agAttachmentBack">返回附件</button><button class="btn primary" id="agAttachmentPrint">打印</button><button class="btn" data-act="closeModal">关闭</button></div>','xl');if(!pdf)$('#agImageZoom').oninput=e=>{$('#agBigImage').style.width=e.target.value+'%';$('#agBigImage').style.maxWidth='none';};$('#agAttachmentBack').onclick=()=>{URL.revokeObjectURL(objectURL);back();};$('#agAttachmentPrint').onclick=()=>{if(pdf){try{$('#agPdf').contentWindow.focus();$('#agPdf').contentWindow.print();}catch{window.open(objectURL,'_blank');}}else printFrame(file.name,`<img src="${objectURL}" style="max-width:100%">`,'a4');};
+}
+function agApprovalSettings(){const s=db.settings.agriApproval||{farm:true,grain:true};formModal({title:'农业／粮食独立审批',data:{farm:s.farm!==false?'1':'',grain:s.grain!==false?'1':''},fields:[{n:'farm',l:'农事确认',type:'select',opts:[['1','由其他审批人员确认（默认）'],['','直接生效']]},{n:'grain',l:'粮食库存与结算确认',type:'select',opts:[['1','由其他审批人员确认（默认）'],['','直接生效']]}],onSubmit:v=>mutate('PUT','/api/agri-approval',{farm:v.farm==='1',grain:v.grain==='1'},'审批设置已更新')});}
+function agApprovalBoard(){const rows=[...(can('farm.approve')?db.farmLogs||[]:[]).map(o=>({...o,agKind:'farm'})),...(can('grain.approve')?db.grainDocs||[]:[]).map(o=>({...o,agKind:'grain'}))].filter(o=>o.approval?.state==='pending');openModal(modalHead('待确认农事／粮食单据')+'<div class="m-body"><p>制单人与确认人必须为不同人员。粮食确认后才执行库存与预登记结算；农事确认后才同步工资。</p>'+rows.map(o=>`<div class="card" style="padding:12px;margin:8px 0"><b>${esc(o.no||o.task)}</b><p>${esc(o.plotName||o.farmerName||'')} · ${esc(o.date)} · ${o.agKind==='grain'?money(o.totalAmount)+'；折干库存 '+num(o.stockQty)+' '+esc(o.stockUnit):'用工 '+money(o.laborCost||0)}</p><button class="btn" data-ag-review-detail="${o.agKind}|${o.id}">查看原单</button>${o.creatorId!==ME.id?`<button class="btn primary" data-ag-approve="approve|${o.agKind}|${o.id}">确认</button><button class="btn" data-ag-approve="reject|${o.agKind}|${o.id}">驳回</button>`:'<span>待其他审批人员确认</span>'}</div>`).join('')+(!rows.length?'<p>暂无待确认记录</p>':'')+'</div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>','lg');$$('[data-ag-review-detail]').forEach(b=>b.onclick=()=>{const[k,id]=split(b.dataset.agReviewDetail);if(k==='grain')grainView(id);else agFarmReview(id);});$$('[data-ag-approve]').forEach(b=>b.onclick=()=>{const[action,kind,id]=split(b.dataset.agApprove),o=rows.find(x=>x.id===id);formModal({title:action==='approve'?'独立确认业务':'驳回单据',fields:[{n:'reason',l:'说明',req:action==='reject'}],onSubmit:async v=>{await api('POST',`/api/${kind==='grain'?'graindocs':'farm-logs'}/${id}/approval`,{...v,action,version:o.version||0,idempotencyKey:crypto.randomUUID()});await reload();render();agApprovalBoard();}});});}
+function agFarmReview(id){const o=byId(db.farmLogs||[],id);if(!o)return;openModal(modalHead(o.task)+'<div class="m-body"><p>'+esc(o.date)+' · '+esc(o.plotName||'未关联地块')+' · '+esc(o.project||'')+' · '+esc(o.crop||'')+'</p><p>用工：'+num(o.laborCount||0)+' 人 × '+num(o.laborHours||0)+' 工时 × '+money(o.laborRate||0)+'；分摊成本 '+money(o.laborCost||0)+'</p><p>领料单：'+esc(o.stockDocNo||'未关联')+'</p><p>'+esc(o.note||'')+'</p>'+(o.photos||[]).map((src,i)=>'<img data-ag-farm-photo="'+i+'" src="'+esc(src)+'" style="width:90px;cursor:zoom-in">').join('')+'</div><div class="m-foot"><button class="btn" data-act="agFiles" data-id="farmLogs|'+id+'">附件</button><button class="btn" data-act="agApprovalBoard">返回待确认</button><button class="btn" data-act="closeModal">关闭</button></div>','lg');$$('[data-ag-farm-photo]').forEach(b=>b.onclick=()=>agInlinePhoto(o.photos[+b.dataset.agFarmPhoto]));}
+async function agPricingRules(){const rows=await api('GET','/api/price-rules');openModal(modalHead('按成本、利润率和客户等级设置阶梯价格')+'<div class="m-body"><p>毛利率：售价＝成本÷（1－毛利率）；成本加价率：售价＝成本×（1＋加价率）。数量阈值按商品基本单位，优先匹配客户等级，再取已达到的最高数量阶梯。手工修改单价优先。</p><button class="btn primary" id="agRuleAdd">新增价格阶梯</button>'+rows.filter(r=>r.enabled).map(r=>`<p>${esc(prodLabel(prodOf(r.productId)))} · ${esc(r.level||'全部等级')} · 起订 ${r.minQty} · ${r.mode==='margin'?'毛利率':'成本加价率'} ${r.percent}% <button class="tbtn" data-ag-rule="${r.id}">停用</button></p>`).join('')+'</div>','lg');$('#agRuleAdd').onclick=()=>formModal({title:'新增价格阶梯',fields:[{n:'productId',l:'商品',type:'select',opts:db.products.filter(p=>!p.archived).map(p=>[p.id,prodLabel(p)])},{n:'level',l:'客户等级（留空适用全部等级）',ph:[...new Set(db.customers.map(c=>c.level).filter(Boolean))].join('／')},{n:'minQty',l:'最低数量（基本单位）',type:'number',def:0},{n:'mode',l:'定价方式',type:'select',opts:[['margin','销售毛利率'],['markup','成本加价率']]},{n:'percent',l:'比例 %',type:'number',req:1}],onSubmit:async v=>{await api('POST','/api/price-rules',{...v,idempotencyKey:crypto.randomUUID()});agPricingRules();}});$$('[data-ag-rule]').forEach(b=>b.onclick=async()=>{await api('DELETE','/api/price-rules/'+b.dataset.agRule);agPricingRules();});}
+async function agApplyPrice(kind,it,draw){if(kind!=='sales'||!it.productId||it.priceEdited||!$('#oParty')?.value)return;const partyInput=$('#oParty'),customerId=partyInput.value,qty=it.qty,unit=it.unit,seq=(it.agQuoteSeq||0)+1;it.agQuoteSeq=seq;it.agQuotePending=true;it.agQuoteError='';try{const r=await api('POST','/api/price-quote',{productId:it.productId,customerId,qty,unit});if(it.agQuoteSeq!==seq||it.priceEdited||$('#oParty')!==partyInput||partyInput.value!==customerId||it.qty!==qty||it.unit!==unit)return;if(r.matched){it.price=r.price;it.agAutomaticPrice=r.price;draw();}else if(it.agAutomaticPrice!=null){const p=prodOf(it.productId),sp=specialPrice('customers',customerId,p.id);it.price=sp!=null?+(sp*rateOf(p,it.unit)).toFixed(4):unitSalePrice(p,it.unit)??+((p.price||0)*rateOf(p,it.unit)).toFixed(4);it.agAutomaticPrice=null;draw();}}catch(e){if(it.agQuoteSeq===seq){it.agQuoteError=e.message||'价格计算失败';if($('#oParty')===partyInput)toast(it.agQuoteError,'error');}}finally{if(it.agQuoteSeq===seq)it.agQuotePending=false;}}
+function agPricingReady(items){if(items.some(i=>!i.priceEdited&&i.agQuotePending)){toast('正在计算客户阶梯价，请稍候再保存','info');return false;}if(items.some(i=>!i.priceEdited&&i.agQuoteError)){toast('客户价格计算失败，请重新选择商品／数量重试，或手工确认单价','error');return false;}return true;}
+function agContractKindOptions(){return [['销售合同','sales'],['采购合同','purchase'],['粮食购销合同','grain.contract'],['通用合同','finance']].filter(([,p])=>can(p)||isAdmin()).map(([k])=>k).concat(['通用合同']).filter((x,i,a)=>a.indexOf(x)===i);}
+function agContractSourceForm(contract,action='create',initial=[]){
+ const kinds=[['sales','销售订单',db.sales||[]],['purchase','采购订单',db.purchases||[]],['grain','粮食过磅',db.grainDocs||[]],['stock','已生效出入库单',(db.stockDocs||[]).filter(o=>o.status==='正常')]].filter(([, ,rs])=>rs.length),chosen=new Set(initial.map(l=>l.kind+'|'+l.id));if(!kinds.length)return toast('没有可关联的业务单据','info');
+ formModal({title:action==='create'?'同一往来单位的单笔／多笔单据生成合同':action==='confirm'?'生成实际业务确认单':'关联合同业务单据',size:'lg',fields:[{n:'sourceKind',l:'来源类型',type:'select',opts:kinds.map(([k,n])=>[k,n])},...(action==='create'?[{n:'kind',l:'合同类型',type:'select',opts:agContractKindOptions()},{n:'tplId',l:'模板',type:'select',opts:[['','内置明细模板'],...(db.contractTpls||[]).map(t=>[t.id,t.name])]}]:[])],onSubmit:async v=>{const links=[...chosen].map(x=>{const[kind,id]=split(x);return {kind,id};});if(!links.length)throw Error('请至少选一张单据');const endpoint=action==='create'?'/api/contracts/from-documents':`/api/contracts/${contract.id}/${action==='confirm'?'confirmations':'link-documents'}`,r=await api('POST',endpoint,{...v,links,timing:'after',version:contract?.version,idempotencyKey:crypto.randomUUID()});await reload();render();if(action==='confirm')agConfirmationView(r);else agContractDesk(r.id);}});
+ $('#mform').insertAdjacentHTML('beforeend','<div class="span2"><p>可切换类型继续选择；必须为同一往来单位。确认单只采集已履约业务，不重复改库存和收付款。</p><div id="agContractSources"></div><p id="agContractCount"></p></div>');
+ let manualKind=false;const kindSelect=$('#mform [name=kind]');if(kindSelect)kindSelect.onchange=()=>manualKind=true;
+ const draw=()=>{const kind=$('#mform [name=sourceKind]').value;if(kindSelect&&!manualKind)kindSelect.value=kind==='grain'?'粮食购销合同':kind==='purchase'?'采购合同':'销售合同';const rows=kinds.find(x=>x[0]===kind)?.[2]||[];$('#agContractSources').innerHTML=rows.filter(o=>o.status!=='已作废').map(o=>`<label class="chk" style="display:flex;margin:8px 0"><input type="checkbox" data-ag-contract-source="${kind}|${o.id}" ${chosen.has(kind+'|'+o.id)?'checked':''}>${esc(o.no)} · ${esc(o.party||o.farmerName||partyName(kind==='sales'?'sales':'purchase',o)||'')} · ${esc(o.status)}</label>`).join('');$$('[data-ag-contract-source]').forEach(x=>x.onchange=()=>{if(x.checked)chosen.add(x.dataset.agContractSource);else chosen.delete(x.dataset.agContractSource);$('#agContractCount').textContent='已选择 '+chosen.size+' 张单据';});$('#agContractCount').textContent='已选择 '+chosen.size+' 张单据';};$('#mform [name=sourceKind]').onchange=draw;if(initial[0])$('#mform [name=sourceKind]').value=initial[0].kind;draw();
+}
+async function agContractDesk(id){const c=byId(db.contracts,id);if(!c)return toast('合同不存在或无权查看','error');const confirmations=await api('GET',`/api/contracts/${id}/confirmations`);openModal(modalHead(c.no+' · 合同与业务确认')+'<div class="m-body"><p>'+esc(c.title)+' · '+esc(c.partyName)+' · '+esc(({before:'提前签订',after:'按业务后补',external:'系统外往来合同'})[c.timing]||'合同')+'</p><p>'+esc(c.content||'').replaceAll('\n','<br>')+'</p><h4>关联单据</h4>'+(c.sourceLinks||[]).map(x=>'<p>'+esc(x.no)+' · '+money(x.amount)+'</p>').join('')+'<h4>业务确认单</h4>'+confirmations.map(x=>`<button class="btn" data-ag-confirmation="${x.id}">${esc(x.no)} · ${money(x.amount)}</button>`).join('')+'</div><div class="m-foot"><button class="btn" id="agContractLink">关联合同单据</button><button class="btn primary" id="agContractConfirm">生成实际业务确认单</button><button class="btn" id="agContractAttachments">附件／系统外合同电子版</button><button class="btn" data-act="closeModal">关闭</button></div>','lg');$('#agContractLink').onclick=()=>agContractSourceForm(c,'link',c.sourceLinks||[]);$('#agContractConfirm').onclick=()=>agContractSourceForm(c,'confirm',c.sourceLinks||[]);$('#agContractAttachments').onclick=()=>agFiles('contracts',id);$$('[data-ag-confirmation]').forEach(b=>b.onclick=()=>agConfirmationView(confirmations.find(x=>x.id===b.dataset.agConfirmation)));}
+function agConfirmationView(o){const body=`<h1>实际业务确认单</h1><p>确认单号：${esc(o.no)}　合同：${esc(o.contractNo)}　日期：${esc(o.date)}</p><p>往来单位：${esc(o.partyName)}</p><table><tr><th>来源单据</th><th>日期</th><th>金额</th></tr>${o.sources.map(s=>`<tr><td>${esc(s.no)}</td><td>${esc(s.date)}</td><td>${money(s.amount)}</td></tr>`).join('')}</table><p>本次实际业务合计：${money(o.amount)}</p><p>确认人：${esc(o.name)}</p>`;openModal(modalHead(o.no)+'<div class="m-body">'+body+'</div><div class="m-foot"><button class="btn primary" id="agConfirmationPrint">打印确认单</button><button class="btn" data-act="closeModal">关闭</button></div>','lg');$('#agConfirmationPrint').onclick=()=>printFrame(o.no,body,'a4');}
+function agVisualTemplate(template){
+ let sections=structuredClone(template?.sections||(template?.body?[{heading:template.name,text:template.body}]:null)||[{heading:'合同信息',text:'甲方：{{company}}\n乙方：{{party}}\n合同编号：{{no}}\n签订日期：{{date}}'},{heading:'业务与金额',text:'关联单据：{{orderNo}}\n{{items}}\n合同总额：{{amount}}'},{heading:'约定条款',text:'请填写交付、结算、违约责任等双方约定。'}]);
+ formModal({title:template?'可视化编辑合同模板':'可视化新建合同模板',size:'xl',data:template||{},fields:[{n:'name',l:'模板名称',req:1},{n:'kind',l:'类型',type:'select',opts:agContractKindOptions()}],onSubmit:async v=>{capture();await api('POST','/api/contract-layouts',{...v,id:template?.id,version:template?.version,sections,idempotencyKey:crypto.randomUUID()});await reload();render();toast('可视化模板已保存');}});$('#mform').insertAdjacentHTML('beforeend','<div class="span2"><button class="btn" type="button" id="agSectionAdd">添加内容块</button><div class="form-grid"><div id="agSections"></div><div class="card" id="agTemplatePreview" style="padding:16px;white-space:pre-wrap"></div></div></div>');
+ const preview=()=>{$('#agTemplatePreview').textContent=sections.map(s=>s.heading+'\n'+s.text).join('\n\n');},capture=()=>$$('[data-ag-section]').forEach((row,k)=>{sections[k]={heading:row.querySelector('[data-heading]').value,text:row.querySelector('[data-text]').value};});
+ const draw=()=>{$('#agSections').innerHTML=sections.map((s,k)=>`<div data-ag-section="${k}" class="card" style="padding:10px;margin-bottom:8px"><label class="field">内容块标题<input data-heading value="${esc(s.heading)}"></label><label class="field">文字与变量<textarea data-text rows="5">${esc(s.text)}</textarea></label><button class="btn sm" type="button" data-ag-up="${k}">上移</button><button class="btn sm" type="button" data-ag-down="${k}">下移</button><button class="btn sm" type="button" data-ag-section-del="${k}">删除块</button></div>`).join('');$$('[data-ag-up],[data-ag-down],[data-ag-section-del]').forEach(b=>b.onclick=()=>{capture();if(b.dataset.agSectionDel!==undefined)sections.splice(+b.dataset.agSectionDel,1);else{const k=+(b.dataset.agUp??b.dataset.agDown),next=k+(b.dataset.agUp!==undefined?-1:1);if(next>=0&&next<sections.length)[sections[k],sections[next]]=[sections[next],sections[k]];}draw();});preview();};$('#agSections').oninput=()=>{capture();preview();};$('#agSectionAdd').onclick=()=>{capture();sections.push({heading:'新条款',text:''});draw();};draw();
+}
+async function agKits(){const rows=await api('GET','/api/kits');openModal(modalHead('固定套餐打包出库')+'<div class="m-body"><p>套餐是虚拟组合，不另记成品库存；出库时展开成真实商品，批次、序列号、库存审核沿用原出库流程。</p>'+(can('prod.edit')?'<button class="btn primary" id="agKitNew">新建固定套餐</button>':'')+rows.map(o=>`<div class="card" style="padding:12px;margin:8px 0"><b>${esc(o.name)}</b><p>${o.items.map(i=>esc(prodOf(i.productId).name)+' × '+num(i.uqty??i.qty)+' '+esc(i.unit)).join('；')}</p>${o.enabled?`<button class="btn primary" data-ag-kit-out="${o.id}">按套餐出库</button>`:'已停用'}${can('prod.edit')?`<button class="btn" data-ag-kit-toggle="${o.id}">${o.enabled?'停用':'启用'}</button>`:''}</div>`).join('')+'</div>','lg');if($('#agKitNew'))$('#agKitNew').onclick=()=>{let ids=[];productPicker({onPick:picked=>{ids=picked;formModal({title:'保存固定套餐',fields:[{n:'name',l:'套餐名称',req:1}],onSubmit:async v=>{const items=$$('[data-ag-kit-product]').map(x=>({productId:x.dataset.agKitProduct,qty:x.value,unit:prodOf(x.dataset.agKitProduct).unit}));await api('POST','/api/kits',{...v,items,idempotencyKey:crypto.randomUUID()});agKits();}});$('#mform').insertAdjacentHTML('beforeend','<div class="span2">'+ids.map(id=>`<label class="field">${esc(prodLabel(prodOf(id)))}：每套餐数量（${esc(prodOf(id).unit)}）<input type="number" min="0.0001" step="any" value="1" data-ag-kit-product="${id}"></label>`).join('')+'</div>');}});};$$('[data-ag-kit-out]').forEach(b=>b.onclick=()=>agKitDispatch(rows.find(o=>o.id===b.dataset.agKitOut)));$$('[data-ag-kit-toggle]').forEach(b=>b.onclick=async()=>{const o=rows.find(x=>x.id===b.dataset.agKitToggle);await api('PUT','/api/kits/'+o.id,{enabled:!o.enabled,version:o.version,idempotencyKey:crypto.randomUUID()});agKits();});}
+function agKitDispatch(kit){formModal({title:'按套餐出库 · '+kit.name,size:'lg',fields:[{n:'count',l:'套餐份数',type:'number',def:1,req:1},{n:'wh',l:'出库仓库',type:'select',opts:whs().map(w=>[w.id,w.name])},{n:'date',l:'日期',type:'date',def:today()},{n:'customerId',l:'客户（选填）',type:'select',opts:[['','不关联'],...db.customers.map(c=>[c.id,c.name])]},{n:'autoCreateSale',l:'同步销售订单',type:'select',opts:[['','只开出库单'],['1','同步建销售订单（需要销售权限）']]}],onSubmit:async v=>{const r=await api('POST',`/api/kits/${kit.id}/dispatch`,{...v,count:Number(v.count),autoCreateSale:v.autoCreateSale==='1',version:kit.version,serials:Object.fromEntries($$('[data-ag-kit-sn]').map(x=>[x.dataset.agKitSn,snList(x.value)])),idempotencyKey:crypto.randomUUID()});await reload();render();docView(r.id);}});$('#mform').insertAdjacentHTML('beforeend','<div class="span2">'+kit.items.map((i,k)=>prodOf(i.productId).serial?`<label class="field">${esc(prodOf(i.productId).name)} 本次序列号<textarea data-ag-kit-sn="${k}" placeholder="每行一个，需与套餐份数乘明细数量相符"></textarea></label>`:'').join('')+'</div>');}
+function agActions(){return {agFiles:value=>agFiles(...split(value)),agContractDesk:id=>agContractDesk(id),agApprovalBoard,agKits};}
+function agPageTools(){const bar=$('#view .page-head .tb-right')||$('#view .page-head');if(!bar||bar.dataset.agReady)return;bar.dataset.agReady='1';const add=(text,run)=>{const b=document.createElement('button');b.className='btn';b.textContent=text;b.onclick=run;bar.append(b);};if(Object.keys(AG_DOCUMENTS).some(k=>db[k]?.length))add('单据附件',agDocumentPicker);if(current()==='sales'){if(can('prod.edit')&&canCost())add('价格阶梯',agPricingRules);add('多单生成合同',()=>agContractSourceForm(null,'create',[...getState('sales').sel].map(id=>({kind:'sales',id}))));}if(current()==='inventory'&&can('inv.out'))add('固定套餐出库',agKits);if(current()==='agri'){if(isAdmin())add('农业／粮食审批设置',agApprovalSettings);if(can('grain.approve')||can('farm.approve'))add('待确认单据',agApprovalBoard);if(can('grain.contract'))add('粮食购销合同',()=>{go('contracts');getState('ctList').f.kind='粮食购销合同';render();});}if(current()==='contracts'){add('按单据后补合同',()=>agContractSourceForm());add('可视化合同模板',()=>agVisualTemplate());}}
+
 /* ================= 事件分发 ================= */
 const split = v => String(v).split('|');
 const A = {
@@ -13688,17 +13786,17 @@ const A = {
     const o = byId(db.grainDocs || [], id); if (!o) return;
     formModal({
       title: '修改未结算粮食过磅单 · ' + o.no,
-      data: { date: o.date, farmerName: o.farmerName, farmerPhone: o.farmerPhone || '', plateNo: o.plateNo || '', grossWeight: o.grossWeight, tareWeight: o.tareWeight, moisture: o.moisture, stdMoisture: o.stdMoisture ?? 14, impurity: o.impurity, unitPrice: o.baseUnitPrice ?? o.unitPrice, freightFee: o.freightFee || 0, note: o.note || '' },
+      data: { version:o.version,grainType:o.grainType,wetDeductionPerJin:o.wetDeductionPerJin??.02,wetUnitPrice:o.wetUnitPrice??'',date: o.date, farmerName: o.farmerName, farmerPhone: o.farmerPhone || '', plateNo: o.plateNo || '', grossWeight: o.grossWeight, tareWeight: o.tareWeight, moisture: o.moisture, stdMoisture: o.stdMoisture ?? 14, impurity: o.impurity, unitPrice: o.baseUnitPrice ?? o.unitPrice, freightFee: o.freightFee || 0, note: o.note || '' },
       fields: [
         {n:'date', l:'过磅日期', type:'date', req:1}, {n:'farmerName', l:'往来方 / 农户', req:1},
         {n:'farmerPhone', l:'电话'}, {n:'plateNo', l:'车牌号'},
         {n:'grossWeight', l:'毛重（kg）', type:'number', req:1}, {n:'tareWeight', l:'皮重（kg）', type:'number'},
         {n:'moisture', l:'实测水分（%）', type:'number'}, {n:'stdMoisture', l:'标准水分（%）', type:'number'},
-        {n:'impurity', l:'杂质（%）', type:'number'}, {n:'unitPrice', l:'基准单价（元/kg，按点扣价前）', type:'number', req:1},
+        {n:'impurity', l:'杂质（%）', type:'number'}, ...(o.grainType?[{n:'grainType',l:'干粮／湿粮',type:'select',opts:[['dry','干粮直接入库'],['wet','湿粮折干入库']]},{n:'wetDeductionPerJin',l:'每水分点每斤扣价（元）',type:'number'},{n:'wetUnitPrice',l:'手工湿粮单价（留空自动）',type:'number'}]:[]),{n:'unitPrice', l:'基准单价（元/kg，按点扣价前）', type:'number', req:1},
         {n:'freightFee', l:'运费（元）', type:'number'}, {n:'note', l:'备注', span:1}
       ],
       okText: '保存修改',
-      onSubmit: v => mutate('PUT', `/api/graindocs/${id}`, v, '粮食过磅单已更新')
+      onSubmit: v => mutate('PUT', `/api/graindocs/${id}`, {...v,version:o.version}, '粮食过磅单已更新')
     });
   },
   grainDelPay: v => { const [id, fid] = split(v); confirmBox('删除这笔收粮付款记录吗？对应支出流水也会删除。', () => mutate('DELETE', `/api/graindocs/${id}/pays/${fid}`, undefined, '付款记录已删除').then(r => { if (r) grainView(id); })); },
@@ -13766,7 +13864,7 @@ const A = {
   reset: () => confirmBox('将用演示数据覆盖服务器上的全部业务数据，所有用户都会受影响，确定继续？', () => mutate('POST', '/api/reset-demo', {}, '已重置为演示数据')),
   clearAll: () => clearAll()
 };
-Object.assign(A,uxActions());
+Object.assign(A,uxActions(),agActions());
 const uxObserver=new MutationObserver(()=>uxRenderHelpers());uxObserver.observe($('#view'),{childList:true,subtree:true});uxObserver.observe($('#modal'),{childList:true,subtree:true});
 document.addEventListener('keydown',e=>{const mod=e.ctrlKey||e.metaKey;if(mod&&e.key.toLowerCase()==='k'){e.preventDefault();uxSearchPrompt();}else if(mod&&e.shiftKey&&e.key==='Enter'&&$('#uxSavePrint')){e.preventDefault();$('#uxSavePrint').click();}else if(mod&&e.key.toLowerCase()==='s'&&$('#mask').classList.contains('show')){const save=$('#oSave')||$('#dSave')||$('#mOk')||$('#ckSave');if(save&&!save.disabled){e.preventDefault();save.click();}}else if(e.altKey&&e.key.toLowerCase()==='n'&&!$('#mask').classList.contains('show')){if(['sales','purchase'].includes(current())){e.preventDefault();orderModal(current());}else if(current()==='products'&&can('prod.edit')){e.preventDefault();editEntity('products');}}});
 ['ship', 'complete', 'approve', 'unapprove', 'inbound', 'finish-fulfill', 'post', 'offset', 'cancel', 'orderDel', 'pay'].forEach(a => { A[a] = v => { const [k, id] = split(v); orderAct(a, k, id); }; });

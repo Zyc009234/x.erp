@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {setup,day} from './helpers/audit-v2182.mjs';
-const init=async t=>{const h=await setup(t,false);await h.ok('PUT','/api/settings',{modules:['inventory','products','sales','purchase','parties','finance','hr','agri','repairs','projects','production','bom']});return h;};
+const init=async t=>{const h=await setup(t,false);await h.ok('PUT','/api/settings',{agriApproval:{farm:false,grain:false},modules:['inventory','products','sales','purchase','parties','finance','hr','agri','repairs','projects','production','bom']});return h;};
 const employee=(h,b={})=>h.ok('POST','/api/employees',{name:'临工',status:'临工',dailyWage:200,...b});
 const farm=(h,e,b={})=>h.ok('POST','/api/farm-logs',{task:'采收',date:day(),laborCount:1,laborHours:8,laborRate:20,laborEmpId:e.id,syncPayroll:true,...b});
 const wages=h=>h.ok('POST','/api/payrolls/generate',{month:day().slice(0,7)});

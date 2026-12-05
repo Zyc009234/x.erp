@@ -66,4 +66,5 @@ test('演示版不能上传商品图片', async () => {
   const d = await call('GET', '/api/data');
   const r = await call('PUT', `/api/products/${d.data.products[0].id}/image`, { data: 'data:image/jpeg;base64,/9j/' });
   assert.equal(r.http, 403);
+  const attachment=await call('POST',`/api/document-files/products/${d.data.products[0].id}`,{files:[{name:'image.jpg',data:'data:image/jpeg;base64,/9j/'}],idempotencyKey:'demo-attachment'});assert.equal(attachment.http,403);assert.match(attachment.error,/在线演示/);
 });
