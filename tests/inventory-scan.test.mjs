@@ -51,4 +51,4 @@ assert.equal(paints, 3);
 console.log('PASS: inline JavaScript syntax; single/box quantities; draft input; invalid quantity; unknown barcode; stale/closed document');
 
 // Decimal counters can continue scanning from a fractional physical count.
-tb.isConnected=true;visible=true;p.dec=true;counts.p1='1.25';assert.equal(scan('single').counted,2.25);counts.p1='1.251';assert.ok(scan('single').error);
+tb.isConnected=true;visible=true;p.dec=true;counts.p1='1.25';assert.equal(scan('single').counted,2.25);counts.p1='1.25123';assert.ok(scan('single').error);

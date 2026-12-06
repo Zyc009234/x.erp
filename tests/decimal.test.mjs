@@ -50,10 +50,10 @@ test('小数商品：入库 1.25、出库 0.5，库存 0.75', async () => {
   assert.equal(await stockOf(decP.id), 0.75);
 });
 
-test('最多两位小数：1.234 被拒', async () => {
-  const r = await call(admin, 'POST', '/api/stockdocs', { dir: 'in', type: '其他入库', date: '2026-11-17', wh: 'w1', items: [{ productId: decP.id, qty: 1.234, price: 8 }] });
+test('最多四位小数：1.23456 被拒', async () => {
+  const r = await call(admin, 'POST', '/api/stockdocs', { dir: 'in', type: '其他入库', date: '2026-11-17', wh: 'w1', items: [{ productId: decP.id, qty: 1.23456, price: 8 }] });
   assert.equal(r.http, 400);
-  assert.match(r.error || '', /两位小数/);
+  assert.match(r.error || '', /四位小数/);
 });
 
 test('普通商品仍然只能整数', async () => {

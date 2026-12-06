@@ -67,8 +67,11 @@ test.after(() => {
 test('#210 前端所有 UUID 生成均经由 safeUUID() 兼容 HTTP 非安全上下文', () => {
   const html = fs.readFileSync(path.join(ROOT, 'src/index.html'), 'utf8');
   assert.ok(html.includes('function safeUUID()'));
-  const rawCalls = [...html.matchAll(/crypto\.randomUUID\s*\(/g)];
-  assert.ok(rawCalls.length <= 2, '仅允许在 safeUUID() 与隔离测试兼容回退中出现 crypto.randomUUID()');
+  const stripped = html
+    .replace(/function safeUUID\(\)\s*\{[\s\S]*?\n\}/, '')
+    .replace(/typeof safeUUID\s*===\s*'function'\s*\?\s*safeUUID\(\)\s*:\s*crypto\.randomUUID\(\)/g, '');
+  const rawCalls = [...stripped.matchAll(/crypto\.randomUUID\s*\(/g)];
+  assert.equal(rawCalls.length, 0, '不允许出现未受 safeUUID() 保护的裸 crypto.randomUUID() 调用');
 });
 
 test('#203 允许小数商品支持最多 4 位小数入库、出库与盘点', async () => {
@@ -96,6 +99,17 @@ test('#203 允许小数商品支持最多 4 位小数入库、出库与盘点', 
     items: [{ productId: prod.id, qty: 0.2345 }]
   });
   assert.equal(docOut.status, 200, JSON.stringify(docOut.json));
+
+  // 4 位小数盘点单（实盘 1.5678，盘盈精确为 +0.5678，库存精确为 1.5678）
+  const ck = await req('POST', '/api/checkdocs', { scope: '全部商品', productIds: [prod.id] });
+  assert.equal(ck.status, 200, JSON.stringify(ck.json));
+  const ckPost = await req('POST', `/api/checkdocs/${ck.json.id}/post`, {
+    lines: [{ productId: prod.id, counted: 1.5678 }]
+  });
+  assert.equal(ckPost.status, 200, JSON.stringify(ckPost.json));
+  assert.equal(ckPost.json.lines[0].diff, 0.5678);
+  const dataAfter = await req('GET', '/api/data');
+  assert.equal(dataAfter.json.data.products.find(x => x.id === prod.id).stock, 1.5678);
 });
 
 test('#202 生产订单、工程结算单支持安全删除', async () => {
@@ -192,4 +206,11 @@ test('#205 车辆管理、烘干结算（会计审核→出纳支付）与粮食
   const gsPay = await req('POST', `/api/grain-settlements/${gs.json.id}/pay`, {});
   assert.equal(gsPay.status, 200);
   assert.equal(gsPay.json.status, '已结算');
+
+  // 校验 GET /api/data 正确返回车辆、烘干结算、粮食汇总结算单
+  const snap = await req('GET', '/api/data');
+  assert.equal(snap.status, 200);
+  assert.ok(snap.json.data.grainVehicles.some(v => v.id === veh.json.id), 'GET /api/data 必须返回已登记车辆');
+  assert.ok(snap.json.data.dryingSettlements.some(s => s.id === ds.json.id), 'GET /api/data 必须返回烘干结算单');
+  assert.ok(snap.json.data.grainSettlements.some(s => s.id === gs.json.id), 'GET /api/data 必须返回粮食汇总结算单');
 });

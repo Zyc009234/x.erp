@@ -20,7 +20,7 @@ const tls = require('tls');
 const zlib = require('zlib');
 const { DatabaseSync } = require('node:sqlite');
 
-const VERSION = '2.18.12';
+const VERSION = '2.18.13';
 const AGRI=require('./agri-grain');
 const argv = process.argv.slice(2);
 const arg = (name, def) => { const i = argv.indexOf('--' + name); return i >= 0 && argv[i + 1] ? argv[i + 1] : def; };
@@ -203,8 +203,8 @@ function attendancePayrollGuard(old,next) {
 function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(), ctx.user ? ctx.user.name : '-', action, String(detail).slice(0, 300), ctx.ip || ''); }
 
 /* ================= 业务常量 ================= */
-const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'purchaseRequests', 'purchaseRequestLinks', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests'];
-const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders'];
+const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'purchaseRequests', 'purchaseRequestLinks', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests'];
+const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
 const METHODS = ['银行转账', '现金', '支付宝', '微信', '承兑汇票'];
@@ -1183,7 +1183,7 @@ function saveEntity(ctx, col, id, noTx = false) {
       const mine = [r.barcode, ...r.units.map(u => u.barcode)].filter(Boolean), used = new Set(others.flatMap(codesOf));
       if (new Set(mine).size < mine.length) fail('条码重复：商品条码和各单位条码不能相同');
       if (mine.some(c => used.has(c))) fail('条码已被其他商品使用');
-      r.stock = rec ? rec.stock : r.dec ? round2(r.stock || 0) : Math.round(r.stock || 0);
+      r.stock = rec ? rec.stock : r.dec ? round4(r.stock || 0) : Math.round(r.stock || 0);
       r.wh = rec ? rec.wh : undefined;
       r.safety = Math.round(r.safety || 0);
       r.shelfDays = Math.round(r.shelfDays || 0);
@@ -3174,8 +3174,8 @@ const postCheck = (ctx, id) => editCheck(ctx, id, o => {
   for (const l of counted) {
     const p = get('products', l.productId); if (!p) continue;
     const book = whQty(p, wh);
-    l.bookAtPost = book; l.diff = round2(l.counted - book); l.cost = p.cost || 0;
-    if (l.diff > 0) gain = round2(gain + l.diff); else loss = round2(loss - l.diff);
+    l.bookAtPost = book; l.diff = round4(l.counted - book); l.cost = p.cost || 0;
+    if (l.diff > 0) gain = round4(gain + l.diff); else loss = round4(loss - l.diff);
     if (l.diff) moveStock(ctx, p, l.diff, l.diff > 0 ? '盘盈' : '盘亏', o.no, '', { wh, batch: { no: '盘盈' + o.no } });
   }
   Object.assign(o, { status: '已完成', poster: ctx.user.name, postedAt: new Date().toISOString(), postDate: today() });
@@ -9496,6 +9496,7 @@ function saveGrainVehicle(ctx, id) {
     const rec = {
       ...(old || { id: uid(), createdAt: new Date().toISOString() }),
       plateNo, driver: str(b.driver, 40), phone: str(b.phone, 30), feeMode,
+      tareWeight: round3(Math.max(0, Number(b.tareWeight || 0))),
       unitFee: round2(Math.max(0, Number(b.unitFee || 0))),
       taxFee: round2(Math.max(0, Number(b.taxFee || 0))),
       otherFee: round2(Math.max(0, Number(b.otherFee || 0))),
@@ -9524,7 +9525,7 @@ route('POST', '/api/drying-settlements', ctx => tx(() => {
   const extraFee = round2(Math.max(0, Number(b.extraFee || 0)));
   const totalAmount = round2(totalWetWeight * perKg + extraFee);
   const rec = {
-    id: uid(), no: 'HG' + today().replace(/-/g, '').slice(2) + '-' + String(list('dryingSettlements').length + 1).padStart(3, '0'),
+    id: uid(), no: nextNo({ col: 'dryingSettlements', prefix: 'HG' }),
     date: isDate(b.date) ? b.date : today(),
     docIds, docNos: docs.map(d => d.no),
     partyName: str(b.partyName, 60) || docs[0].farmerName || '',
@@ -9584,7 +9585,7 @@ route('POST', '/api/grain-settlements', ctx => tx(() => {
     : round2(stationWeight * (1 - deductPct / 100) * stationPrice) || round2(docs.reduce((s, d) => s + (+d.totalAmount || 0), 0));
   const photos = cleanPhotos(b.photos);
   const rec = {
-    id: uid(), no: 'LS' + today().replace(/-/g, '').slice(2) + '-' + String(list('grainSettlements').length + 1).padStart(3, '0'),
+    id: uid(), no: nextNo({ col: 'grainSettlements', prefix: 'LS' }),
     date: isDate(b.date) ? b.date : today(), dir,
     title: str(b.title, 80) || `${dir === 'out' ? '销售' : '收购'}汇总结算单（${docs.length}车）`,
     docIds, docNos: docs.map(d => d.no),
