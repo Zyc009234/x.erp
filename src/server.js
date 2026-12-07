@@ -20,7 +20,7 @@ const tls = require('tls');
 const zlib = require('zlib');
 const { DatabaseSync } = require('node:sqlite');
 
-const VERSION = '2.18.13';
+const VERSION = '2.18.14';
 const AGRI=require('./agri-grain');
 const argv = process.argv.slice(2);
 const arg = (name, def) => { const i = argv.indexOf('--' + name); return i >= 0 && argv[i + 1] ? argv[i + 1] : def; };
@@ -203,8 +203,8 @@ function attendancePayrollGuard(old,next) {
 function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(), ctx.user ? ctx.user.name : '-', action, String(detail).slice(0, 300), ctx.ip || ''); }
 
 /* ================= 业务常量 ================= */
-const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'purchaseRequests', 'purchaseRequestLinks', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests'];
-const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders'];
+const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'purchaseRequests', 'purchaseRequestLinks', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders'];
+const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders', 'outsourceOrders'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
 const METHODS = ['银行转账', '现金', '支付宝', '微信', '承兑汇票'];
@@ -434,7 +434,8 @@ function maskOrder(ctx, kind, o) {
 }
 function maskStockDoc(ctx, o) {
   if (!o || !Array.isArray(o.items)) return o;
-  const hideCost = !seesCost(ctx.perms) || (get('projects',o.projectId)?.pmVersion && !pmCost(ctx)), hideSale = !seesSalePrice(ctx.perms);
+  const hideAllPrice = !!getMeta('settings', {}).hideStockDocPrice && ctx.user.role !== 'admin';
+  const hideCost = hideAllPrice || !seesCost(ctx.perms) || (get('projects',o.projectId)?.pmVersion && !pmCost(ctx)), hideSale = hideAllPrice || !seesSalePrice(ctx.perms);
   if (!hideCost && !hideSale) return o;
   return {
     ...o,
@@ -1635,7 +1636,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
     const receiver = kind === 'sales' && b.receiver != null ? ecReceiver(b.receiver) : oldSale?.receiver;
     const paymentLinks = Array.isArray(b.paymentLinks) ? b.paymentLinks.map(cleanPaymentMeta).filter(Boolean).slice(0, 12) : null;
     const poFlowRes = kind === 'purchase' ? buildPurchaseApproval(b, !id) : null;
-    const data = { ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'sales' ? { address: str(b.address, 200), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
+    const data = { ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'sales' ? { address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
     Object.assign(data, uxOrderTerms(ctx, kind, data, id));
     if (id) {
       const o = get(C.col, id) || fail('单据不存在', 404);
@@ -1655,7 +1656,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
       const reApprove = kind === 'purchase' && (o.status === '已审核' || o.status === '已驳回');
       // 已发货的销售单（完成前）、已入库的采购单也能改：明细变了就把原来的出入库冲回，按新明细重新出入库
       const posted = kind === 'sales' && o.status === '已发货' || kind === 'purchase' && o.status === '已入库';
-      if (o.status !== C.statuses[0] && !reApprove && !posted) fail(`单据状态为「${o.status}」，不能编辑${kind === 'sales' && o.status === '已完成' ? '，已完成的订单请用销售退货单' : ''}`);
+      if (o.status !== C.statuses[0] && !(kind === 'sales' && o.status === '待审核') && !reApprove && !posted) fail(`单据状态为「${o.status}」，不能编辑${kind === 'sales' && o.status === '已完成' ? '，已完成的订单请用销售退货单' : ''}`);
       if (reApprove) {
         data.status = '待审核'; data.approver = ''; data.rejectReason = '';
         if (!poFlowRes && o.approval && Array.isArray(o.approval.steps) && o.approval.steps.length) {
@@ -1671,7 +1672,8 @@ function saveOrder(ctx, kind, id, noTx = false) {
       put(C.col, o); if (linkedDocs.length) {syncOrderFulfillment(o, kind);if(kind==='sales')syncSalesSettlementDocs(o);} audit(ctx, '修改' + C.title, o.no + note);
       return maskOrder(ctx, kind, o);
     }
-    const o = { id: uid(), no: nextNo(C), ...data, status: C.statuses[0], [C.paidKey]: 0, createdAt: today(), creator: ctx.user.name, creatorId: ctx.user.id };
+    const initStatus = kind === 'sales' && getMeta('settings', {}).salesApproval && !checkoutId ? '待审核' : C.statuses[0];
+    const o = { id: uid(), no: nextNo(C), ...data, status: initStatus, [C.paidKey]: 0, createdAt: today(), creator: ctx.user.name, creatorId: ctx.user.id };
     put(C.col, o); audit(ctx, '新建' + C.title, `${o.no} ${orderTotal(o)}`);
     return maskOrder(ctx, kind, o);
   };
@@ -1797,6 +1799,14 @@ function orderAction(ctx, kind, id, action, noTx = false) {
       lastStockDoc = doc;
       Object.assign(o, get(C.col, id));
       o.shipDate = doc.date; o.wh = doc.wh;
+    } else if (action === 'approve' && kind === 'sales') {
+      need('待审核');
+      if (ctx.user.role !== 'admin' && !ctx.perms.has('sales.approve') && !ctx.perms.has('inv.approve')) fail('没有销售订单审核权限', 403);
+      o.status = '待发货'; o.approver = ctx.user.name; o.approvedAt = new Date().toISOString();
+    } else if (action === 'reject' && kind === 'sales') {
+      need('待审核');
+      if (ctx.user.role !== 'admin' && !ctx.perms.has('sales.approve') && !ctx.perms.has('inv.approve')) fail('没有销售订单审核权限', 403);
+      o.status = '已作废'; o.rejectReason = str(b.reason, 200) || '审核驳回';
     } else if (action === 'complete' && kind === 'sales') {
       if (idem && o.status === '已完成') return maskOrder(ctx, kind, o);
       need('已发货');
@@ -4279,7 +4289,8 @@ function visibleData(ctx) {
     fieldPlots: any('field.view','field.edit'),
     farmLogs: any('farm.view','farm.edit','farm.approve'),
     glVouchers:any('gl.view','finance'),
-    productionOrders: P.has('production.view')
+    productionOrders: P.has('production.view'),
+    outsourceOrders: P.has('production.view')
   };
   const byDate = (a, b) => ((b.date || '') + (b.time || '')).localeCompare((a.date || '') + (a.time || ''));
   const data = {};
@@ -8528,6 +8539,14 @@ route('PUT', '/api/settings', ctx => {
     s.allowNegativeStock = !!b.allowNegativeStock;
     changes.push('允许负库存出库：' + (s.allowNegativeStock ? '开启' : '关闭'));
   }
+  if ('hideStockDocPrice' in b) {
+    s.hideStockDocPrice = !!b.hideStockDocPrice;
+    changes.push('出入库单隐藏价格：' + (s.hideStockDocPrice ? '开启' : '关闭'));
+  }
+  if ('salesApproval' in b) {
+    s.salesApproval = !!b.salesApproval;
+    changes.push('销售订单审核：' + (s.salesApproval ? '开启' : '关闭'));
+  }
   if (b.docApprove && typeof b.docApprove === 'object') {
     s.docApprove = { in: !!b.docApprove.in, out: !!b.docApprove.out };
     changes.push('出入库审核：入库单' + (s.docApprove.in ? '需审核' : '不审核') + '，出库单' + (s.docApprove.out ? '需审核' : '不审核'));
@@ -9259,6 +9278,90 @@ route('DELETE', '/api/production-orders/:id', ctx => tx(() => {
   audit(ctx, '删除生产订单', `${o.no} ${o.productName}`);
   return { ok: true };
 }), { perm: 'production.view' });
+/* ---------- #219 外协加工管理 ---------- */
+route('POST', '/api/outsource-orders', ctx => tx(() => {
+  const b = ctx.body || {};
+  const sup = get('suppliers', b.supplierId) || fail('请选择外协加工商');
+  const prod = get('products', b.productId) || fail('请选择外协成品');
+  const qty = round4(Number(b.qty));
+  if (!Number.isFinite(qty) || qty <= 0) fail('加工数量必须大于 0');
+  if (!prod.dec && Math.abs(qty - Math.round(qty)) > 1e-6) fail('该成品不支持小数数量');
+  const unitFee = round2(Math.max(0, Number(b.unitFee || 0)));
+  const totalFee = round2(qty * unitFee);
+  const wh = b.wh && get('warehouses', b.wh) ? b.wh : DEFAULT_WH;
+  const rawMats = Array.isArray(b.materials) && b.materials.length ? b.materials : (prod.bom || []).map(l => ({ productId: l.productId, qty: round4((Number(l.qty) || 0) * qty) }));
+  const materials = rawMats.filter(m => m && m.productId && Number(m.qty) > 0).map(m => {
+    const mp = get('products', m.productId) || fail('原料商品不存在');
+    return { productId: mp.id, name: mp.name, unit: mp.unit, qty: round4(Number(m.qty)) };
+  });
+  const rec = {
+    id: uid(), no: nextNo({ col: 'outsourceOrders', prefix: 'WXJ' }),
+    date: isDate(b.date) ? b.date : today(), dueDate: isDate(b.dueDate) ? b.dueDate : '',
+    supplierId: sup.id, supplierName: sup.name,
+    productId: prod.id, productName: prod.name, unit: prod.unit,
+    qty, unitFee, totalFee, paid: 0, wh, materials,
+    status: '待发料', note: str(b.note, 300),
+    creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
+  };
+  put('outsourceOrders', rec); audit(ctx, '新建外协加工单', `${rec.no} ${sup.name} ${prod.name}×${qty}`);
+  return rec;
+}), { perm: 'production.create' });
+route('POST', '/api/outsource-orders/:id/issue', ctx => tx(() => {
+  const o = get('outsourceOrders', ctx.params.id) || fail('外协加工单不存在', 404);
+  if (o.status !== '待发料') fail('当前状态无法发料');
+  const wh = (ctx.body && ctx.body.wh && get('warehouses', ctx.body.wh)) ? ctx.body.wh : (o.wh || DEFAULT_WH);
+  let issueCost = 0;
+  const items = [];
+  for (const m of (o.materials || [])) {
+    const mp = get('products', m.productId) || fail(`原料「${m.name}」不存在`);
+    const { cost: c } = moveStock(ctx, mp, -m.qty, '外协发料', o.no, o.supplierName, { wh });
+    const unitC = c != null ? c : (mp.cost || 0);
+    issueCost = round2(issueCost + m.qty * unitC);
+    items.push({ productId: mp.id, qty: m.qty, unit: mp.unit, price: round4(unitC) });
+  }
+  let doc = null;
+  if (items.length) {
+    doc = { id: uid(), no: nextNo({ col: 'stockDocs', prefix: 'CK' }), dir: 'out', type: '外协发料', date: today(), party: o.supplierName, handler: ctx.user.name, wh, items, status: '正常', remark: `外协加工单 ${o.no}`, creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString() };
+    put('stockDocs', doc);
+  }
+  o.status = '加工中'; o.wh = wh; o.issueCost = issueCost; o.issueDocId = doc ? doc.id : ''; o.issueDocNo = doc ? doc.no : ''; o.issuedAt = new Date().toISOString(); o.issuedBy = ctx.user.name;
+  put('outsourceOrders', o); audit(ctx, '外协发料出库', `${o.no} 料成本 ¥${issueCost}`);
+  return o;
+}), { perm: 'production.create' });
+route('POST', '/api/outsource-orders/:id/receive', ctx => tx(() => {
+  const o = get('outsourceOrders', ctx.params.id) || fail('外协加工单不存在', 404);
+  if (!['待发料', '加工中'].includes(o.status)) fail('当前状态无法收货入库');
+  const prod = get('products', o.productId) || fail('外协成品不存在');
+  const wh = (ctx.body && ctx.body.wh && get('warehouses', ctx.body.wh)) ? ctx.body.wh : (o.wh || DEFAULT_WH);
+  const unitCost = round4(((o.issueCost || 0) + (o.totalFee || 0)) / o.qty);
+  moveStock(ctx, prod, o.qty, '外协入库', o.no, o.supplierName, { wh, inPrice: unitCost });
+  const doc = { id: uid(), no: nextNo({ col: 'stockDocs', prefix: 'RK' }), dir: 'in', type: '外协入库', date: today(), party: o.supplierName, handler: ctx.user.name, wh, items: [{ productId: prod.id, qty: o.qty, unit: prod.unit, price: unitCost }], status: '正常', remark: `外协加工单 ${o.no}（加工费 ¥${o.totalFee}）`, creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString() };
+  put('stockDocs', doc);
+  o.status = o.totalFee > 0 && (o.paid || 0) < o.totalFee ? '已收货' : '已结算';
+  o.receiptDocId = doc.id; o.receiptDocNo = doc.no; o.unitCost = unitCost; o.receivedAt = new Date().toISOString(); o.receivedBy = ctx.user.name;
+  put('outsourceOrders', o); audit(ctx, '外协收货入库', `${o.no} ${prod.name}×${o.qty} 单位成本 ¥${unitCost}`);
+  return o;
+}), { perm: 'production.create' });
+route('POST', '/api/outsource-orders/:id/pay', ctx => tx(() => {
+  const o = get('outsourceOrders', ctx.params.id) || fail('外协加工单不存在', 404);
+  if (o.status === '已结算') fail('该外协单已结清加工费');
+  const b = ctx.body || {}, remain = round2((o.totalFee || 0) - (o.paid || 0));
+  const amount = round2(Number(b.amount != null ? b.amount : remain));
+  if (!(amount > 0) || amount > remain + 0.001) fail(`结算金额需在 0 ~ ${remain} 之间`);
+  const acct = pickAccount(b);
+  const fin = { id: uid(), date: isDate(b.date) ? b.date : today(), type: 'expense', category: '外协加工费', amount, account: acct.id, method: acct.kind, ref: o.no, note: `外协加工费 · ${o.supplierName} · ${o.productName}×${o.qty}`, operator: ctx.user.name, createdAt: new Date().toISOString() };
+  put('finance', fin);
+  o.paid = round2((o.paid || 0) + amount);
+  if (o.paid + 0.001 >= o.totalFee && o.receiptDocId) o.status = '已结算';
+  put('outsourceOrders', o); audit(ctx, '外协加工费结算', `${o.no} ¥${amount}`);
+  return o;
+}), { perm: 'finance' });
+route('DELETE', '/api/outsource-orders/:id', ctx => tx(() => {
+  const o = get('outsourceOrders', ctx.params.id) || fail('外协加工单不存在', 404);
+  if (o.status !== '待发料' || o.issueDocId || o.receiptDocId || (o.paid || 0) > 0) fail('仅可删除尚未发料、收货和付款的「待发料」外协单', 409);
+  del('outsourceOrders', o.id); audit(ctx, '删除外协加工单', `${o.no} ${o.productName}`);
+  return { ok: true };
+}), { perm: 'production.create' });
 route('POST', '/api/bom/import', ctx => importBoms(ctx), { perm: 'bom' });
 route('PUT', '/api/bom/cols', ctx => saveBomCols(ctx), { perm: 'bom' });
 route('POST', '/api/stockdocs', ctx => {

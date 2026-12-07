@@ -211,6 +211,53 @@ exports.createAccounting = function(d) {
     const unprocessed=list('glEvents').filter(e=>e.date>=book.startDate&&(!get('glMappings',hash([book.id,e.id]))||get('glMappings',hash([book.id,e.id])).status==='pending')).length;
     return {unprocessed,trialBalanceCents,bookId:book.id,currency:book.currency,from,to,rows,detail,debitCents:rows.reduce((a,r)=>a+r.debitCents,0),creditCents:rows.reduce((a,r)=>a+r.creditCents,0),balanceCents:rows.reduce((a,r)=>a+r.balanceCents,0),pending,errors};
   }
+  route('GET','/api/accounting/books/:id/statements',ctx=>statements(bookOf(ctx.params.id),ctx.query),{perm:perm('view')});
+  function statements(book,q){
+    const r=report(book,q),subMap=new Map(subjects(book.id).map(s=>[s.code,s]));
+    const roleOf=code=>subMap.get(code)?.role||'';
+    const isRev=c=>roleOf(c)==='revenue'||/^6[013]/.test(c);
+    const isCost=c=>roleOf(c)==='cogs'||/^64/.test(c);
+    const isExp=c=>roleOf(c)==='expense'||/^6[678]/.test(c);
+    const isAsset=c=>['cash','bank','receivable','prepay','advance','inventory','accumDep','inventoryVariance','wip'].includes(roleOf(c))||/^[15]/.test(c);
+    const isLiab=c=>['payable','preReceipt','otherPayable','inputTax','outputTax'].includes(roleOf(c))||/^2/.test(c);
+    const isEq=c=>roleOf(c)==='equity'||/^[34]/.test(c);
+    const pick=(pred,fn)=>r.rows.filter(x=>pred(x.subjectCode)).map(x=>({code:x.subjectCode,name:x.subjectName,amountCents:fn(x)})).filter(x=>x.amountCents!==0);
+    // 1. 利润表（本期发生额：收入贷-借，成本/费用借-贷）
+    const revItems=pick(isRev,x=>x.creditCents-x.debitCents);
+    const costItems=pick(isCost,x=>x.debitCents-x.creditCents);
+    const expItems=pick(isExp,x=>x.debitCents-x.creditCents);
+    const revenueCents=revItems.reduce((a,x)=>a+x.amountCents,0),costCents=costItems.reduce((a,x)=>a+x.amountCents,0),expenseCents=expItems.reduce((a,x)=>a+x.amountCents,0);
+    const grossProfitCents=revenueCents-costCents,netProfitCents=grossProfitCents-expenseCents;
+    // 2. 资产负债表（期末余额：资产借-贷，负债/权益贷-借，未分配利润=累计损益）
+    const assets=pick(isAsset,x=>x.balanceCents);
+    const liabilities=pick(isLiab,x=>-x.balanceCents);
+    const equities=pick(isEq,x=>-x.balanceCents);
+    const retainedCents=r.rows.filter(x=>isRev(x.subjectCode)||isCost(x.subjectCode)||isExp(x.subjectCode)).reduce((a,x)=>a-x.balanceCents,0);
+    if(retainedCents!==0)equities.push({code:'4104',name:'未分配利润（本期及累计损益）',amountCents:retainedCents});
+    const totalAssetsCents=assets.reduce((a,x)=>a+x.amountCents,0),totalLiabilitiesCents=liabilities.reduce((a,x)=>a+x.amountCents,0),totalEquityCents=equities.reduce((a,x)=>a+x.amountCents,0);
+    // 3. 现金流量表（按已记账凭证中 1001/1002 货币资金科目发生额归类）
+    const cashCodes=new Set(subjects(book.id).filter(s=>['cash','bank'].includes(s.role)||s.code.startsWith('1001')||s.code.startsWith('1002')).map(s=>s.code));
+    const from=r.from,to=r.to;
+    let openingCashCents=0,opInCents=0,opOutCents=0,invInCents=0,invOutCents=0,finInCents=0,finOutCents=0;
+    for(const v of list('glVouchers').filter(v=>v.bookId===book.id&&v.status==='posted'&&(!to||v.date<=to))){
+      const cashLines=v.lines.filter(l=>cashCodes.has(l.subjectCode));if(!cashLines.length)continue;
+      const netCash=cashLines.reduce((a,l)=>a+l.debitCents-l.creditCents,0);
+      if(from&&v.date<from){openingCashCents+=netCash;continue;}
+      const others=v.lines.filter(l=>!cashCodes.has(l.subjectCode));if(!others.length||netCash===0)continue; // 内部互转不影响总现金
+      const isInv=others.some(l=>l.subjectCode.startsWith('16'));
+      const isFin=others.some(l=>isEq(l.subjectCode)||l.subjectCode.startsWith('20'));
+      if(isInv){if(netCash>0)invInCents+=netCash;else invOutCents+=-netCash;}
+      else if(isFin){if(netCash>0)finInCents+=netCash;else finOutCents+=-netCash;}
+      else{if(netCash>0)opInCents+=netCash;else opOutCents+=-netCash;}
+    }
+    const netCashIncreaseCents=(opInCents-opOutCents)+(invInCents-invOutCents)+(finInCents-finOutCents);
+    return {
+      bookId:book.id,bookName:book.name,currency:book.currency,from,to,
+      income:{revItems,costItems,expItems,revenueCents,costCents,grossProfitCents,expenseCents,netProfitCents},
+      balance:{assets,liabilities,equities,totalAssetsCents,totalLiabilitiesCents,totalEquityCents,balanced:totalAssetsCents===totalLiabilitiesCents+totalEquityCents},
+      cashflow:{openingCashCents,opInCents,opOutCents,opNetCents:opInCents-opOutCents,invInCents,invOutCents,invNetCents:invInCents-invOutCents,finInCents,finOutCents,finNetCents:finInCents-finOutCents,netCashIncreaseCents,endingCashCents:openingCashCents+netCashIncreaseCents}
+    };
+  }
   route('POST','/api/accounting/periods/:id/close',ctx=>request(ctx,'gl-close:'+ctx.params.id,()=>{
     const p=get('glPeriods',ctx.params.id)||fail('期间不存在',404),book=bookOf(p.bookId);checkVersion(p,ctx.body);if(p.status!=='open')fail('期间已关闭');
     if(list('glVouchers').some(v=>v.bookId===book.id&&v.periodId===p.id&&['draft','approved'].includes(v.status)))fail('期间存在未记账凭证',409);
