@@ -164,7 +164,8 @@ exports.createGapFeatures = function (d) {
     return tx(()=>{const old=get('gapRequests',id);if(old){if(old.hash!==digest)fail('幂等键内容冲突',409);const r=old.result;if(r?.sourceSnapshot){const sale=get('sales',r.orderId);if(!sale||!d.customerVisible(ctx,sale)||!d.businessVisible(ctx,sale))fail('来源访问权限已变化',403);return maskContract(ctx,r);}if(r?.customerId&&(!d.customerVisible(ctx,r)||!d.businessVisible(ctx,r)))fail('客户访问权限已变化',403);if(scope.startsWith('purchase-request-save')||scope.startsWith('purchase-request-action')){const current=get('purchaseRequests',r.id);if(!current||!requestVisible(ctx,current))fail('申请访问权限已变化',403);}return r;}const result=work();put('gapRequests',{id,hash:digest,result,scope,userId:ctx.user.id,at:new Date().toISOString()});return result;});
   }
   function checkVersion(o,b){if(b.version!==o.version)fail('记录已变化，请刷新',409);}
-  const reqPerm=ctx=>ctx.perms.has('purchase')?'purchase':'purchase.request';
+  const reqPerm=ctx=>ctx.perms.has('purchase')?'purchase':ctx.perms.has('purchase.request.approve')?'purchase.request.approve':'purchase.request';
+  const reqCreatePerm=ctx=>ctx.perms.has('purchase')?'purchase':'purchase.request';
   function requestVisible(ctx,o){return d.businessVisible(ctx,o)&&(ctx.perms.has('purchase')||o.creatorId===ctx.user.id||o.steps?.some(s=>s.approvers.includes(ctx.user.username)));}
   function reqRecord(ctx,id){const o=get('purchaseRequests',id)||fail('申请不存在',404);if(!requestVisible(ctx,o))fail('无权查看采购申请',403);return o;}
   function usedRequest(id,line){return list('purchaseRequestLinks').filter(l=>{const po=get('purchases',l.purchaseId);return l.requestId===id&&l.requestLineId===line&&po&&po.status!=='已作废';}).reduce((a,l)=>a+l.qty,0);}
@@ -181,8 +182,8 @@ exports.createGapFeatures = function (d) {
   };return noTx?run():request(ctx,'purchase-request-save:'+id,run);}
   route('GET','/api/purchase-requests',ctx=>list('purchaseRequests').filter(o=>requestVisible(ctx,o)).map(o=>reqView(ctx,o)),{perm:reqPerm});
   route('GET','/api/purchase-requests/:id',ctx=>reqView(ctx,reqRecord(ctx,ctx.params.id)),{perm:reqPerm});
-  route('POST','/api/purchase-requests',ctx=>saveRequest(ctx),{perm:reqPerm});
-  route('PUT','/api/purchase-requests/:id',ctx=>saveRequest(ctx,ctx.params.id),{perm:reqPerm});
+  route('POST','/api/purchase-requests',ctx=>saveRequest(ctx),{perm:reqCreatePerm});
+  route('PUT','/api/purchase-requests/:id',ctx=>saveRequest(ctx,ctx.params.id),{perm:reqCreatePerm});
   route('POST','/api/purchase-requests/:id/actions/:action',ctx=>request(ctx,'purchase-request-action:'+ctx.params.id+':'+ctx.params.action,()=>{
     const b=ctx.body,o=reqRecord(ctx,ctx.params.id),a=ctx.params.action;checkVersion(o,b);
     if(a==='submit'){

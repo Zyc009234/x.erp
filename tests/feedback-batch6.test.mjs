@@ -200,3 +200,76 @@ test('#208 日报表与 #216 条码生成/扫码查单前端钩子存在', () =>
   assert.ok(html.includes('function printDocBarcode('));
   assert.ok(html.includes('function openDocByScan('));
 });
+
+test('纯仓管员无报表/客户/销售权限也能关联待发货销售单出库且不泄露价格与客户隐私', async () => {
+  const u = await req('POST', '/api/users', { username: 'wh_clerk', password: 'password123', name: '纯仓管', roleId: 'r_wh' });
+  assert.equal(u.status, 200, JSON.stringify(u.json));
+  const clerkTk = (await req('POST', '/api/login', { username: 'wh_clerk', password: 'password123' }, '')).json.token;
+
+  const data = (await req('GET', '/api/data')).json.data;
+  const cust = data.customers[0], prod = data.products[0];
+  const so = await req('POST', '/api/orders/sales', {
+    partyId: cust.id, date: '2026-12-06',
+    items: [{ productId: prod.id, qty: 2, price: 299 }]
+  });
+  assert.equal(so.status, 200, JSON.stringify(so.json));
+  assert.equal(so.json.status, '待发货');
+
+  const clerkData = (await req('GET', '/api/data', undefined, clerkTk)).json.data;
+  const hit = clerkData.sales.find(o => o.id === so.json.id);
+  assert.ok(hit, '纯仓管员应能看到待发货销售单以便出库关联');
+  assert.equal(hit.items[0].price, undefined, '不应暴露销售单价');
+  assert.equal(hit.items[0].cost, undefined, '不应暴露成本价');
+  const cHit = clerkData.customers.find(c => c.id === cust.id);
+  assert.ok(cHit && cHit.name === cust.name, '应带出客户名称');
+  assert.equal(cHit.phone, undefined, '不应暴露客户电话');
+  assert.equal(cHit.openingBalance, undefined, '不应暴露客户期初余额');
+
+  // 仓管员可直接关联该销售单开出库单
+  const cnToday = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const outDoc = await req('POST', '/api/stockdocs', {
+    dir: 'out', type: '销售出库', date: cnToday, party: cust.name,
+    srcOrderId: so.json.id, srcOrderKind: 'sales',
+    items: [{ productId: prod.id, qty: 2 }]
+  }, clerkTk);
+  assert.equal(outDoc.status, 200, JSON.stringify(outDoc.json));
+});
+
+test('采购提交与审批权限拆分：普通采购员不能自审采购单，独立审核角色可审核/反审核，请购审批角色不能建单但可审批', async () => {
+  const rBuyer = await req('POST', '/api/roles', { name: '普通采购员', perms: ['purchase', 'purchase.request', 'prod.view'] });
+  const rApprover = await req('POST', '/api/roles', { name: '采购审批主管', perms: ['purchase.approve', 'purchase.request.approve'] });
+  assert.equal(rBuyer.status, 200, JSON.stringify(rBuyer.json));
+  assert.equal(rApprover.status, 200, JSON.stringify(rApprover.json));
+
+  await req('POST', '/api/users', { username: 'po_buyer', password: 'password123', name: '采购员', roleId: rBuyer.json.id });
+  await req('POST', '/api/users', { username: 'po_mgr', password: 'password123', name: '采购主管', roleId: rApprover.json.id });
+  const buyerTk = (await req('POST', '/api/login', { username: 'po_buyer', password: 'password123' }, '')).json.token;
+  const mgrTk = (await req('POST', '/api/login', { username: 'po_mgr', password: 'password123' }, '')).json.token;
+
+  const data = (await req('GET', '/api/data')).json.data;
+  const sup = data.suppliers[0], prod = data.products[0];
+  const cnToday = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+
+  // 1) 采购单：采购员可建单，不能审核；采购主管可审核与反审核
+  const po = await req('POST', '/api/orders/purchase', { partyId: sup.id, date: cnToday, items: [{ productId: prod.id, qty: 3, price: 50 }] }, buyerTk);
+  assert.equal(po.status, 200, JSON.stringify(po.json));
+  const selfApp = await req('POST', `/api/orders/purchase/${po.json.id}/approve`, {}, buyerTk);
+  assert.equal(selfApp.status, 403);
+  const mgrApp = await req('POST', `/api/orders/purchase/${po.json.id}/approve`, {}, mgrTk);
+  assert.equal(mgrApp.status, 200, JSON.stringify(mgrApp.json));
+  assert.equal(mgrApp.json.status, '已审核');
+  const mgrUnapp = await req('POST', `/api/orders/purchase/${po.json.id}/unapprove`, {}, mgrTk);
+  assert.equal(mgrUnapp.status, 200, JSON.stringify(mgrUnapp.json));
+  assert.equal(mgrUnapp.json.status, '待审核');
+
+  // 2) 采购申请：纯请购审批主管不能新建申请(403)，但可审批采购员提交的申请
+  const badPr = await req('POST', '/api/purchase-requests', { purpose: '测试越权新建', date: cnToday, idempotencyKey: 'fb6-pr-bad-001', items: [{ productId: prod.id, qty: 1 }] }, mgrTk);
+  assert.equal(badPr.status, 403);
+  const pr = await req('POST', '/api/purchase-requests', { purpose: '正常请购', date: cnToday, idempotencyKey: 'fb6-pr-ok-001', items: [{ productId: prod.id, qty: 2 }] }, buyerTk);
+  assert.equal(pr.status, 200, JSON.stringify(pr.json));
+  const sub = await req('POST', `/api/purchase-requests/${pr.json.id}/actions/submit`, { version: pr.json.version, idempotencyKey: 'fb6-pr-sub-001', steps: [{ name: '主管审批', approvers: ['po_mgr'], mode: 'all' }] }, buyerTk);
+  assert.equal(sub.status, 200, JSON.stringify(sub.json));
+  const prApp = await req('POST', `/api/purchase-requests/${pr.json.id}/actions/approve`, { version: sub.json.version, idempotencyKey: 'fb6-pr-app-001' }, mgrTk);
+  assert.equal(prApp.status, 200, JSON.stringify(prApp.json));
+  assert.equal(prApp.json.status, '批准');
+});

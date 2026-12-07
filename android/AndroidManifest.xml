@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    android:versionCode="21815"
-    android:versionName="2.18.15"
+    android:versionCode="21900"
+    android:versionName="2.19.0"
     package="com.xerp.client">
 
     <uses-permission android:name="android.permission.INTERNET" />
