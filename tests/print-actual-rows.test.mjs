@@ -1,3 +1,4 @@
+import {installCurrencyUI} from './helpers/currency-ui.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -23,6 +24,7 @@ function context() {
     slipData: (_, o) => ({ ...o, items: o.items || o.lines || [], meta: { no: o.no, party: '张三' }, voided: '', creator: '管理员' }),
     printHtml: (title, markup) => { ctx.printed = markup; },
   });
+  installCurrencyUI(ctx);
   vm.runInContext(extract('const PAPERS =', '\nconst isReceiptPaper'), ctx);
   vm.runInContext(extract('// 普通销售单使用紧凑版式', '\nconst printFoot'), ctx);
   vm.runInContext(extract('function printStyle(', '\n// 打印一份完整的 HTML'), ctx);

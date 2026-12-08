@@ -622,8 +622,34 @@ html.mobile .doc-sum b{font-size:14px}
 /* ================= 基础工具 ================= */
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const money = n => { const v = +n || 0; return (v < 0 ? '-¥' : '¥') + Math.abs(v).toLocaleString('zh-CN', {minimumFractionDigits: 2, maximumFractionDigits: 2}); };
-const moneyK = n => { const v = +n || 0; return Math.abs(v) >= 10000 ? (v < 0 ? '-¥' : '¥') + (Math.abs(v) / 10000).toFixed(2) + '万' : money(v); };
+// Currency formatting does not change original business amounts. Inventory costs stay CNY.
+const CURRENCIES = {CNY:['人民币','¥','zh-CN'],USD:['美元','US$','en-US'],EUR:['欧元','€','de-DE'],HKD:['港币','HK$','zh-HK'],JPY:['日元','JP¥','ja-JP'],GBP:['英镑','£','en-GB'],KRW:['韩元','₩','ko-KR'],SGD:['新加坡元','S$','en-SG'],AUD:['澳元','A$','en-AU'],PHP:['菲律宾比索','₱','en-PH']};
+const salesCurrency = () => db.settings.currency?.sales || 'CNY';
+const currencyFor = (kind,o={}) => o.currency || (/^sales/.test(kind)||kind==='quotation'||kind==='out'&&(o.srcOrderKind==='sales'||o.items?.some(i=>i.sale!=null)) ? salesCurrency() : 'CNY');
+const financeCurrency = f => f.currency || (f.partyType==='customer'||['销售收款','销售退款','客户预收款'].includes(f.category)?salesCurrency():'CNY');
+function convertCurrency(amount,from,to,digits=2) {
+  if(from===to)return +amount||0;
+  const r=db.settings.currency?.cnyToPhp;
+  if(!(r>0)||![from,to].every(c=>['CNY','PHP'].includes(c)))throw new Error('未配置 '+from+' → '+to+' 汇率');
+  const scale=10**digits,cents=Math.round((Math.abs(+amount||0)+Number.EPSILON)*scale),rate=BigInt(Math.round(r*1000000));
+  if(!Number.isSafeInteger(cents))throw new Error('换算金额超出精确范围');
+  const numerator=BigInt(cents)*(from==='CNY'?rate:1000000n),den=from==='CNY'?1000000n:rate;
+  const converted=Number((numerator+den/2n)/den);if(!Number.isSafeInteger(converted))throw new Error('换算金额超出精确范围');
+  return (+amount<0?-1:1)*converted/scale;
+}
+const money = (n,code='CNY') => {const v=+n||0,c=CURRENCIES[code]||CURRENCIES.CNY;return (v<0?'-':'')+c[1]+Math.abs(v).toLocaleString(c[2],{minimumFractionDigits:2,maximumFractionDigits:2});};
+const moneyK = (n,code='CNY') => {const v=+n||0;return Math.abs(v)>=10000?(v<0?'-':'')+(CURRENCIES[code]||CURRENCIES.CNY)[1]+(Math.abs(v)/10000).toFixed(2)+'万':money(v,code);};
+const currencyMoney = (kind,o) => n => money(n,currencyFor(kind,o));
+const currencyMoneyK = kind => n => moneyK(n,currencyFor(kind));
+const globalCnyMoneyK = n => moneyK(n,'CNY');
+const globalCnyMoney = n => money(n,'CNY');
+const globalSalesMoneyK = n => moneyK(n,salesCurrency());
+const salesUnitCost=n=>convertCurrency(n,'CNY',salesCurrency(),4);
+const salesCost = n => convertCurrency(n,'CNY',salesCurrency());
+const globalBookMoney=(n,c)=>money(n,c);
+const globalFinanceMoney=(n,f={})=>money(n,financeCurrency(f));
+const financeBase = f => convertCurrency(f.amount,financeCurrency(f),'CNY');
+const financeSales = f => convertCurrency(f.amount,financeCurrency(f),salesCurrency());
 const num = n => (+n || 0).toLocaleString('zh-CN', {maximumFractionDigits: 4});
 const pad = n => String(n).padStart(2, '0');
 const fmtDate = d => { d = new Date(d); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
@@ -642,7 +668,7 @@ const itemsTotal = o => o.items?.length && o.items.every(i=>i.tax) ? sum(o.items
 const orderTotal = o => o.taxSummary ? o.taxSummary.grossCents/100 : +(itemsTotal(o) - (o.discount || 0) + (o.shippingFee || 0)).toFixed(2);
 // 基本单位数量换算成所选单位显示（库存、可退数量随单位切换）
 const inUnit = (q, p, unit) => { const r = rateOf(p, unit); return r > 1 ? +(q / r).toFixed(2) : q; };
-const orderCost = o => sum(o.items, i => i.qty * (i.cost || 0));
+const orderCost = o => convertCurrency(sum(o.items, i => i.qty * (i.cost || 0)),'CNY',currencyFor('sales',o));
 const orderGp = o => orderTotal(o) - orderCost(o);
 const orderGpRate = o => { const t = orderTotal(o); return t ? orderGp(o) / t * 100 : 0; };
 const monthKey = d => String(d).slice(0, 7);
@@ -756,7 +782,7 @@ const whName = id => (byId(db.warehouses, id || META.defaultWh) || {}).name || '
 const accts = (all = false) => (db.accounts || []).filter(a => all || !a.off);
 const acctName = f => { const a = f && byId(db.accounts || [], f.account); return a ? a.name : (f && f.method) || '-'; };
 const acctBal = id => { const a = byId(db.accounts, id); if (!a) return 0; const T = db.acctTransfers || [];
-  return +((a.opening || 0) + sum(db.finance.filter(f => f.account === id && !f.nonCash && f.category !== '固定资产折旧'), f => f.type === 'income' ? f.amount : -f.amount) + sum(T.filter(t => t.to === id), t => t.amount) - sum(T.filter(t => t.from === id), t => t.amount)).toFixed(2); };
+  return +((a.opening || 0) + sum(db.finance.filter(f => f.account === id && !f.nonCash && f.category !== '固定资产折旧'), f => f.type === 'income' ? financeBase(f) : -financeBase(f)) + sum(T.filter(t => t.to === id), t => t.amount) - sum(T.filter(t => t.from === id), t => t.amount)).toFixed(2); };
 const acctOpts = keep => accts(true).filter(a => !a.off || a.id === keep).map(a => [a.id, a.name + (a.off ? '（已停用）' : '')]);
 const acctDefault = () => (accts().find(a => a.kind === '银行转账') || accts()[0] || {}).id || '';
 const whQty = (p, w) => !w ? p.stock : ((p.wh || {})[w] || 0);
@@ -1237,6 +1263,7 @@ const yMoney = {ticks:{callback:v => Math.abs(v) >= 10000 ? (v / 10000) + '万' 
 /* ================= 页面：工作台 ================= */
 function validSales() { return db.sales.filter(o => o.status !== '已作废'); }
 function pageDashboard() {
+  const money = currencyMoney('sales'), moneyK = n => globalSalesMoneyK(n);
   const [prev, cur] = lastMonths(2), S = validSales(), co = canCost();
   const sm = mk => S.filter(o => monthKey(o.date) === mk);
   const curS = sum(sm(cur), orderTotal), prevS = sum(sm(prev), orderTotal);
@@ -1258,8 +1285,8 @@ function pageDashboard() {
   <div class="grid g4 mb">
     ${kpi('本月销售额', moneyK(curS), 'sales', 'primary', trendHtml(curS, prevS))}
     ${co ? kpi('本月毛利', moneyK(curP), 'coin', 'green', trendHtml(curP, prevP)) : kpi('本月销售单', sm(cur).length + ' 单', 'cart', 'green', `<div class="trend"><span>上月 ${sm(prev).length} 单</span></div>`)}
-    ${kpi('应收账款', moneyK(recv), 'wallet', 'orange', `<div class="trend"><span>${S.filter(o => unpaidOf('sales', o) > 0).length} 笔未结清</span></div>`)}
-    ${co ? kpi('库存总值', moneyK(stockVal), 'warehouse', 'blue', `<div class="trend"><span>${db.products.length} 个 SKU · ${num(sum(db.products, p => p.stock))} 件</span></div>`) : kpi('库存总量', num(sum(db.products, p => p.stock)) + ' 件', 'warehouse', 'blue', `<div class="trend"><span>${db.products.length} 个 SKU</span></div>`)}
+    ${kpi('应收账款', moneyK(recv,salesCurrency()), 'wallet', 'orange', `<div class="trend"><span>${S.filter(o => unpaidOf('sales', o) > 0).length} 笔未结清</span></div>`)}
+    ${co ? kpi('库存总值', globalCnyMoneyK(stockVal), 'warehouse', 'blue', `<div class="trend"><span>${db.products.length} 个 SKU · ${num(sum(db.products, p => p.stock))} 件</span></div>`) : kpi('库存总量', num(sum(db.products, p => p.stock)) + ' 件', 'warehouse', 'blue', `<div class="trend"><span>${db.products.length} 个 SKU</span></div>`)}
   </div>
   <div class="grid g-2-1 mb">
     <div class="card"><div class="card-head"><h3>经营趋势（近 6 个月）</h3><span class="more" data-act="go" data-id="reports">查看报表 ›</span></div><div class="card-body"><div class="chart-box"><canvas id="c1"></canvas></div></div></div>
@@ -1295,7 +1322,7 @@ function pageDashboard() {
   const months = lastMonths(6);
   chart('c1', {data:{labels:months.map(mLabel), datasets:[
     {type:'bar', label:'销售额', data:months.map(m => sum(sm(m), orderTotal)), backgroundColor:'#6366f1', borderRadius:6, maxBarThickness:28},
-    {type:'bar', label:'采购额', data:months.map(m => sum(db.purchases.filter(o => o.status !== '已作废' && monthKey(o.date) === m), orderTotal)), backgroundColor:'#06b6d4', borderRadius:6, maxBarThickness:28},
+    {type:'bar', label:'采购额', data:months.map(m => salesCost(sum(db.purchases.filter(o => o.status !== '已作废' && monthKey(o.date) === m), orderTotal))), backgroundColor:'#06b6d4', borderRadius:6, maxBarThickness:28},
     ...(co ? [{type:'line', label:'毛利', data:months.map(m => sum(sm(m), o => orderTotal(o) - orderCost(o))), borderColor:'#10b981', backgroundColor:'#10b981', tension:.35, pointRadius:4}] : [])
   ]}, options:{scales:{y:yMoney, x:{grid:{display:false}}}}});
   const cat = catStats(S);
@@ -1312,7 +1339,7 @@ const ENT = {
   products: {title:'商品', fields:[
     {n:'sku', l:'商品编码', ph:'留空自动生成，例如 P20261114-001'}, {n:'name', l:'商品名称', req:1, span:1}, {n:'spec', l:'规格型号', span:1}, {n:'brand', l:'品牌（选填）', ph:'例如 华为、得力'},
     {n:'category', l:'商品分类', type:'combo', opts:cats, ph:'可选择或直接输入'}, {n:'unit', l:'基本单位（库存、成本按它核算）', type:'combo', opts:units, def:'个'},
-    {n:'cost', l:'成本价（元）', type:'number', costOnly:1, ph:'选填，不填按 0'}, {n:'price', l:'销售价（元）', type:'number', money:1, ph:'选填，不填按 0'},
+    {n:'cost', l:'成本价（CNY）', type:'number', costOnly:1, ph:'选填，不填按 0'}, {n:'price', l:'销售价（销售币种）', type:'number', money:1, ph:'选填，不填按 0'},
     {n:'stock', l:'期初库存', type:'number', def:0, lockOnEdit:1}, {n:'safety', l:'安全库存', type:'number', def:10},
     {n:'batch', l:'批次 / 保质期管理', type:'select', opts:[['', '不启用'], ['1', '启用（入库记批次，出库先到期先出）']]}, {n:'dec', l:'允许小数数量（按重量 / 长度卖的商品）', type:'select', opts:[['', '否（只能整数）'], ['1', '是（最多四位小数）']]}, {n:'shelfDays', l:'保质期（天，选填）', type:'number', ph:'填了可按生产日期自动算有效期'},
     {n:'serial', l:'序列号管理', type:'select', opts:[['', '不启用'], ['1', '启用（一件一个号，出入库逐件登记）']]},
@@ -1445,7 +1472,7 @@ async function editEntity(type, id) {
   if (canEmpAcc && !ROLES.length) { try { ROLES = await api('GET', '/api/roles'); } catch (e) {} }
   const co = canCost(), sp = canSalePrice();
   const fields = cfg.fields.filter(f => (!f.costOnly || co) && (!f.money || sp) && (!f.ship || shipOn()) && (!f.med || medOn())).map(f => ({...f, disabled:rec && f.lockOnEdit || f.n === 'cost' && costLocked || f.n === 'unit' && unitLocked,
-    l:f.n === 'cost' ? (rec ? `成本价（元，${costWord}自动计算${costLocked ? '' : '，无库存时可改'}）` : '期初成本价（元）') : f.n === 'unit' ? `基本单位（库存、成本按它核算${unitLocked ? '，已使用后不可修改' : ''}）` : f.l}));
+    l:f.n === 'cost' ? (rec ? `成本价（元，${costWord}自动计算${costLocked ? '' : '，无库存时可改'}）` : '期初成本价（CNY）') : f.n === 'unit' ? `基本单位（库存、成本按它核算${unitLocked ? '，已使用后不可修改' : ''}）` : f.l}));
   if (type === 'employees') {
     const usedUids = new Set(db.employees.filter(e => e.id !== id && e.userId).map(e => e.userId));
     const empUserOpts = [['', '不关联现有账号'], ...(PEOPLE || []).filter(u => !usedUids.has(u.id)).map(u => [u.id, `${u.name}（${u.username}）`])];
@@ -1612,7 +1639,7 @@ function delEntity(type, id) {
 function costAdjust(id) {
   const p = byId(db.products, id); if (!p) return;
   formModal({title:'修正商品成本 · ' + esc(p.name), okText:'确认修正', fields:[
-    {n:'cost', l:'新成本价（元）', type:'number', req:1},
+    {n:'cost', l:'新成本价（CNY）', type:'number', req:1},
     {n:'reason', l:'修正原因', req:1, span:1}
   ], data:{cost:p.cost || 0}, onSubmit:v => mutate('PUT', `/api/products/${id}/cost`, v, '商品成本已修正')});
   $('#mform').insertAdjacentHTML('afterbegin', `<div class="span2 tip-line" style="background:var(--orange-soft);margin-bottom:12px">当前成本 ${money(p.cost || 0)}，库存 ${num(p.stock)} ${esc(p.unit)}。修正后库存金额会按新成本重算，不会修改库存数量；历史销售成本不会回写。</div>`);
@@ -1664,7 +1691,7 @@ function pageProducts() {
   <div class="grid g4 mb">
     ${kpi('商品总数', db.products.length, 'box', 'primary')}
     ${kpi('商品分类', new Set(db.products.map(p => p.category)).size, 'dashboard', 'purple')}
-    ${co ? kpi('平均毛利率', (sum(db.products, p => p.price ? (p.price - p.cost) / p.price : 0) / (db.products.length || 1) * 100).toFixed(1) + '%', 'coin', 'green') : kpi('缺货商品', db.products.filter(p => p.stock <= 0).length, 'coin', 'orange')}
+    ${co ? kpi('平均毛利率', (sum(db.products, p => p.price ? (p.price - salesUnitCost(p.cost)) / p.price : 0) / (db.products.length || 1) * 100).toFixed(1) + '%', 'coin', 'green') : kpi('缺货商品', db.products.filter(p => p.stock <= 0).length, 'coin', 'orange')}
     ${kpi('库存预警', lowStock().length, 'alert', 'red')}
   </div>
   <div class="card">${toolbar('products', {placeholder:'搜索编码 / 名称 / 品牌 / 规格', filters, buttons:btns})}<div id="list-products"></div></div>`;
@@ -1675,8 +1702,8 @@ function pageProducts() {
     {t:'分类', r:p => badge(p.category, 'primary plain')},
     {t:'单位', r:p => esc(p.unit) + ((p.units || []).length ? `<div class="sub-t">${p.units.map(u => '1' + esc(u.name) + '=' + u.rate + esc(p.unit)).join(' ')}</div>` : '')},
     ...(co ? [{t:'成本价', cls:'num', r:p => money(p.cost), s:p => p.cost}] : []),
-    ...(sp ? [{t:'销售价', cls:'num', r:p => money(p.price), s:p => p.price}] : []),
-    ...(co ? [{t:'毛利率', cls:'num', r:p => p.price ? ((p.price - p.cost) / p.price * 100).toFixed(1) + '%' : '-', s:p => p.price ? (p.price - p.cost) / p.price : 0}] : []),
+    ...(sp ? [{t:'销售价', cls:'num', r:p => money(p.price,salesCurrency()), s:p => p.price}] : []),
+    ...(co ? [{t:'毛利率', cls:'num', r:p => p.price ? ((p.price - salesUnitCost(p.cost)) / p.price * 100).toFixed(1) + '%' : '-', s:p => p.price ? (p.price - salesUnitCost(p.cost)) / p.price : 0}] : []),
     {t:'库存', cls:'num', r:p => `<b>${num(p.stock)}</b>${stockText(p, p.stock) ? `<div class="sub-t">${esc(stockText(p, p.stock))}</div>` : ''}`, s:p => p.stock},
     {t:'状态', r:p => badge(...stockStatus(p))},
     ...visibleCustomColumns().map(f => ({t:f.name, r:p => esc(customText(p,f)),s:p => customText(p,f)})),
@@ -2164,7 +2191,7 @@ function pageInventory() {
       {t:W ? whName(W) + '库存' : '当前库存', cls:'num', r:p => `<b>${num(q(p))}</b> ${esc(p.unit)}${stockText(p, q(p)) ? `<div class="sub-t">${esc(stockText(p, q(p)))}</div>` : ''}${whSplit(p)}`, s:q},
       {t:'安全库存', cls:'num', r:p => num(p.safety)},
       {t:'库存水位', r:p => { const pct = Math.min(100, q(p) / ((p.safety || 1) * 3) * 100); const c = st(p)[1]; return `<div class="prog"><div class="bar"><i style="width:${pct}%;background:var(--${c})"></i></div></div>`; }},
-      ...(co ? [{t:'成本单价', cls:'num', r:p => money(p.cost)}, {t:'库存金额', cls:'num', r:p => money(q(p) * p.cost), s:p => q(p) * p.cost}] : sp ? [{t:'销售价', cls:'num', r:p => money(p.price), s:p => p.price}] : []),
+      ...(co ? [{t:'成本单价', cls:'num', r:p => money(p.cost)}, {t:'库存金额', cls:'num', r:p => money(q(p) * p.cost), s:p => q(p) * p.cost}] : sp ? [{t:'销售价', cls:'num', r:p => money(p.price,salesCurrency()), s:p => p.price}] : []),
       {t:'状态', r:p => badge(...st(p))},
       {t:'操作', r:p => `<div class="ops">${can('inv.in') ? tbtn('入库', 'stock', 'in|' + p.id) : ''}${can('inv.out') ? tbtn('出库', 'stock', 'out|' + p.id) : ''}${can('inv.checkpost') ? tbtn('调整', 'stock', 'check|' + p.id) : ''}${tbtn('流水', 'prodLogs', p.id)}</div>`}
     ], exp:{name:'库存清单' + (W ? '_' + whName(W) : ''), cols:[['编码', p => p.sku], ['商品', p => p.name], ['规格型号', p => p.spec], ['分类', p => p.category], ['单位', p => p.unit], ['库存', q],
@@ -2189,7 +2216,7 @@ function pageInventory() {
       ...(db.stockDocs.some(x => x.srcOrderNo) ? [{t:'来源订单', r:o => o.srcOrderNo ? `<a class="link" data-act="${o.srcOrderKind === 'repair' ? 'repairView' : o.srcOrderKind === 'eng' ? 'engView' : o.srcOrderKind === 'grain' ? 'grainView' : 'orderView'}" data-id="${(o.srcOrderKind === 'grain' || o.srcOrderKind === 'eng' || o.srcOrderKind === 'repair') ? esc(o.srcOrderId) : `${esc(o.srcOrderKind || (o.dir === 'out' ? 'sales' : 'purchase'))}|${esc(o.srcOrderId)}`}">${esc(o.srcOrderNo)}</a>` : '<span class="sub-t">-</span>'}] : []),
       {t:'商品', r:o => esc(prodOf(o.items[0]?.productId).name) + (o.items.length > 1 ? `<span class="sub-t"> 等${o.items.length}项</span>` : '')},
       {t:'数量', cls:'num', r:o => num(docQty(o)), s:docQty},
-      ...(mo ? [{t:'金额', cls:'num', r:o => o.dir === 'in' && !co ? '<span class="sub-t">-</span>' : money(docShown(o)) + (o.items.some(i => i.sale != null) ? '<div class="sub-t" title="按出库销售价计">按出库价</div>' : ''), s:o => o.dir === 'in' && !co ? 0 : docShown(o)}] : []),
+      ...(mo ? [{t:'金额', cls:'num', r:o => o.dir === 'in' && !co ? '<span class="sub-t">-</span>' : money(docShown(o),currencyFor(o.dir,o)) + (o.items.some(i => i.sale != null) ? '<div class="sub-t" title="按出库销售价计">按出库价</div>' : ''), s:o => o.dir === 'in' && !co ? 0 : docShown(o)}] : []),
       {t:'制单人', r:o => esc(o.creator)},
       {t:'状态', r:o => docBadge(o)},
       {t:'操作', r:o => `<div class="ops">${canDocApprove(o) ? tbtn('审核', 'docView', o.id) : tbtn('查看', 'docView', o.id)}${canDocEdit(o) ? tbtn('修改', 'docEdit', o.id) : ''}${can('inv.print') ? tbtn('打印', 'docPrint', o.id) : ''}${canDocRedo(o) ? tbtn('重开', 'docRedo', o.id) : ''}${canDocVoid(o) ? tbtn('作废', 'docVoid', o.id, 'danger-text') : ''}${canDocDel(o) ? tbtn('删除', 'docDel', o.id, 'danger-text') : ''}</div>`}
@@ -2482,7 +2509,7 @@ function productPicker({wh, have = [], onPick}) {
     $('#pkRows').innerHTML = list.map(p => { const on = sel.includes(p.id), q = qOf(p); return `<tr class="pk-row ${on ? 'on' : ''}" data-pid="${p.id}">
       <td><input type="checkbox" ${on ? 'checked' : ''} tabindex="-1"></td>
       <td><div class="pcell">${pimg(p, 32, false)}<div><b>${esc(p.name)}</b>${inDoc.has(p.id) ? ' <span class="badge blue plain">已在单中</span>' : ''}<div class="sub-t">${esc(p.sku)}${p.brand ? ' · ' + esc(p.brand) : ''}${p.spec ? ' · ' + esc(p.spec) : ''}${p.barcode ? ' · ' + esc(p.barcode) : ''}</div></div></div></td>
-      <td>${esc(p.category || '-')}</td><td>${esc(p.unit)}</td><td class="num ${q <= 0 ? 'neg' : ''}">${q}</td>${pr ? `<td class="num">${p.price != null ? money(p.price) : '-'}</td>` : ''}</tr>`; }).join('')
+      <td>${esc(p.category || '-')}</td><td>${esc(p.unit)}</td><td class="num ${q <= 0 ? 'neg' : ''}">${q}</td>${pr ? `<td class="num">${p.price != null ? money(p.price,salesCurrency()) : '-'}</td>` : ''}</tr>`; }).join('')
       || `<tr><td colspan="${pr ? 6 : 5}" class="sub-t" style="text-align:center;padding:24px">没有符合条件的商品${can('prod.edit') ? `，<a class="link" id="pkNewLink">新建「${esc(kw || '新商品')}」</a>` : ''}</td></tr>`;
     $('#pkAll').checked = list.length > 0 && list.every(p => sel.includes(p.id));
     $('#pkNote').textContent = all.length > LIMIT ? `共 ${all.length} 个，只显示前 ${LIMIT} 个，请搜索或选分类缩小范围` : `共 ${all.length} 个`;
@@ -2519,8 +2546,8 @@ function productPicker({wh, have = [], onPick}) {
       <label class="field"><span>规格型号</span><input id="qnSpec"></label>
       <label class="field"><span>商品分类</span><input id="qnCat" list="qnCats" value="${esc(cat)}" placeholder="可选择或直接输入"><datalist id="qnCats">${cats().map(c => `<option value="${esc(c)}">`).join('')}</datalist></label>
       <label class="field"><span>基本单位</span><input id="qnUnit" list="qnUnits" value="个"><datalist id="qnUnits">${units().map(c => `<option value="${esc(c)}">`).join('')}</datalist></label>
-      ${co ? '<label class="field"><span>成本价（元）</span><input id="qnCost" type="number" step="0.01" min="0" placeholder="采购单入库后按进价自动更新"></label>' : ''}
-      ${sp ? '<label class="field"><span>销售价（元）</span><input id="qnPrice" type="number" step="0.01" min="0"></label>' : ''}
+      ${co ? '<label class="field"><span>成本价（CNY）</span><input id="qnCost" type="number" step="0.01" min="0" placeholder="采购单入库后按进价自动更新"></label>' : ''}
+      ${sp ? '<label class="field"><span>销售价（' + salesCurrency() + '）</span><input id="qnPrice" type="number" step="0.01" min="0"></label>' : ''}
     </div><p class="sub-t">其他信息（辅助单位、批次、图片等）以后可以在「商品管理」里补充。新建的商品库存为 0，随这张单据入库。</p>`;
     if (code) $('#qnSku').value = code;
     main.hidden = true; box.hidden = false;
@@ -2563,6 +2590,7 @@ function addPicked(draft, blank, pick, ids) {
   toast(`已加入 ${ids.length} 个商品`, 'success');
 }
 function docModal(dir, productId, type0, src, editDoc) {
+  const money=currencyMoney(dir==='out'?'sales':'purchase');
   const hideDocP = !!db.settings.hideStockDocPrice && !isAdmin();
   const co = !hideDocP && canCost(), sp = !hideDocP && canSalePrice(), showAmt = dir === 'out' ? (co || sp) : co;
   const autoTypes = ['组装入库', '拆卸入库', '组装出库', '拆卸出库'], types = META.docTypes[dir].filter(t => !autoTypes.includes(t));
@@ -2737,7 +2765,7 @@ function docModal(dir, productId, type0, src, editDoc) {
       <td><input type="number" min="${p && p.dec ? '0.0001' : '1'}" step="${p && p.dec ? 'any' : '1'}" data-i="${i}" data-k="qty" value="${it.qty}"></td>
       ${dir === 'in'
         ? (co ? `<td><input type="number" min="0" step="any" data-i="${i}" data-k="price" value="${it.price}"></td><td class="num sub">${money(lineAmt(it))}</td>` : '')
-        : `${co ? `<td class="num sub-t" title="${db.settings.costMethod === 'fifo' ? '库存按先进先出成本出库' : '库存按移动加权成本出库'}">${p ? money((p.cost || 0) * rateOf(p, it.unit)) : ''}</td>` : ''}${showAmt ? `<td><input type="number" min="0" step="any" data-i="${i}" data-k="sale" value="${it.sale}" placeholder="${p ? '默认售价 ' + fmtPrice(outSalePrice(p, it.unit)) : '0'}"></td><td class="num sub">${money(lineAmt(it))}</td>` : ''}`}
+        : `${co ? `<td class="num sub-t" title="${db.settings.costMethod === 'fifo' ? '库存按先进先出成本出库' : '库存按移动加权成本出库'}">${p ? globalCnyMoney((p.cost || 0) * rateOf(p, it.unit)) : ''}</td>` : ''}${showAmt ? `<td><input type="number" min="0" step="any" data-i="${i}" data-k="sale" value="${it.sale}" placeholder="${p ? '默认售价 ' + fmtPrice(outSalePrice(p, it.unit)) : '0'}"></td><td class="num sub">${money(lineAmt(it))}</td>` : ''}`}
       ${batchCell(p, it, i)}
       ${snCol ? `<td class="sncell">${snCell(p, it, i, dir, draft.wh, baseQ(it))}</td>` : ''}
       <td><input data-i="${i}" data-k="note" value="${esc(it.note)}"></td>
@@ -2890,6 +2918,7 @@ function docModal(dir, productId, type0, src, editDoc) {
 }
 
 /* ---------- 出入库单：查看 / 打印 / 作废 ---------- */
+function currencyUpper(v,code='CNY'){return code==='CNY'?rmbUpper(v):code+' '+money(v,code);}
 function rmbUpper(v) {
   const D = '零壹贰叁肆伍陆柒捌玖', cents = Math.round(Math.abs(+v || 0) * 100), jiao = Math.floor(cents / 10) % 10, fen = cents % 10;
   let n = Math.floor(cents / 100), out = '';
@@ -3001,10 +3030,10 @@ function buildFreeBoxCtx(kind, o, d, amt, showMoney) {
     summary: {
       totalQty: String(totalQty),
       totalAmount: showMoney ? amt.toFixed(2) : '',
-      amountUpper: showMoney ? rmbUpper(payable) : '',
+      amountUpper: showMoney ? currencyUpper(payable,currencyFor(kind,o)) : '',
       orderTotalQty: String(fullQty),
       orderTotalAmount: showMoney ? fullAmt.toFixed(2) : '',
-      orderAmountUpper: showMoney ? rmbUpper(fullPayable) : '',
+      orderAmountUpper: showMoney ? currencyUpper(fullPayable,currencyFor(kind,o)) : '',
       discount: showMoney ? (d.discount || 0).toFixed(2) : '',
       payable: showMoney ? payable.toFixed(2) : ''
     },
@@ -3060,6 +3089,7 @@ function engSettlementHtml(o, showMoney, upper = true, receipt = false) {
 }
 // 各类单据统一成 { meta, items, creator, handler, remark, voided }
 function slipData(kind, o) {
+  const money = currencyMoney(kind,o);
   const K = SLIP_KINDS[kind];
   const row = (i, unitPrice) => { const p = i._p || prodOf(i.productId); return {p, qty:lineQty(i), unit:lineUnit(i, p), price:unitPrice, amount:ORD[kind]&&i.tax?(i.tax.grossCents+(i.tax.discountCents||0))/100:i.qty * (kind === 'transfer' ? i.cost || 0 : +i.price || 0) - (kind === 'transfer' ? 0 : (i.lineDiscount || 0)), batch:i.batches ? batchText(i.batches) : '', regNo:p.regNo || '', regHolder:p.regHolder || '', manufacturer:p.manufacturer || '', expiry:[...new Set((i.batches || []).map(b => b.expDate).filter(Boolean))].join('、'), note:[i.note, i.tax && i.tax.rateBps != null && i.tax.netCents != null && ('税率 '+(i.tax.rateBps/100)+'% 未税 '+money(i.tax.netCents/100)+' 税额 '+money((i.tax.taxCents||0)/100)), i.returnReason && ('退货原因：' + i.returnReason.reasonName + (i.returnReason.reasonNote ? '：' + i.returnReason.reasonNote : '')), snText(i.serials)].filter(Boolean).join('；')}; };
   const voided = o.status === '已作废' ? ['作废：', o.voidBy, o.voidAt && fmtTime(o.voidAt), o.voidReason].filter(Boolean).join(' ') : '';
@@ -3098,6 +3128,7 @@ function salesGroupNumber(value) {
   return String(value).replace(/^(-?)(\d+)(.*)$/, (_, sign, integer, rest) => sign + integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + rest);
 }
 function salesPrintPage(o, { showMoney, tpl, items, offset = 0, page = 1, pages = 1, printedAt } = {}) {
+  const currency=currencyFor('sales',o);
   const full = o._fullDoc || o, d = slipData('sales', full), rows = items || d.items;
   const moneyText = n => showMoney ? salesGroupNumber((+n || 0).toFixed(2)) : '—';
   const value = key => { const v = d.meta[key]; return Array.isArray(v) ? v[1] || '' : v || ''; };
@@ -3121,9 +3152,9 @@ function salesPrintPage(o, { showMoney, tpl, items, offset = 0, page = 1, pages 
   const signs = String(tpl.signs || '').split(/[,，、]+/).map(v => v.trim()).filter(Boolean);
   const signValues = {'制单':d.creator,'制单人':d.creator,'审核':d.approver,'审核人':d.approver};
   return `<style>${SALES_PRINT_CSS}</style><div class="slip-wrap sales-print" style="font-family:${PRINT_FONTS[tpl.font] || PRINT_FONTS.song};font-size:${+tpl.fontSize || 12}px">
-    ${d.stamp ? `<div class="slip-stamp">${esc(d.stamp)}</div>` : ''}<div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>${esc(tpl.title || '销售单')}</h2></div>
+    ${d.stamp ? `<div class="slip-stamp">${esc(d.stamp)}</div>` : ''}<div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>${esc(tpl.title || '销售单')}</h2>${showMoney?`<div>币种：${currency}</div>`:''}</div>
     <div class="sales-meta"><div>单据编号：<b>${esc(value('no'))}</b><br>单据日期：${esc(value('date'))}${value('wh') ? `<br>仓库：${esc(value('wh'))}` : ''}</div><div>客户名称：${esc(value('party'))}<br>收货地址：${esc(value('address') || '—')}${value('contact') ? `<br>收货联系：${esc(value('contact'))}` : ''}</div></div>
-    <table class="sales-table"><colgroup>${allCols.map(c=>`<col${width(c)?` style="width:${width(c)}"`:''}>`).join('')}</colgroup><thead><tr>${allCols.map(c=>`<th${align(c)?` style="text-align:${align(c)}"`:''}>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>${rows.map((it,n) => `<tr>${allCols.map(c => `<td data-col="${c.k}"${align(c)?` style="text-align:${align(c)}"`:''} class="${['price','amount','qty'].includes(c.k) ? 'r sales-number' : ['idx','unit'].includes(c.k) ? 'c' : ''}">${esc(cell(c,it,n))}</td>`).join('')}</tr>`).join('')}</tbody><tfoot><tr>${subtotal}</tr><tr><td colspan="${allCols.length}" class="sales-total">合计：${moneyText(fullAmount)}${showMoney && tpl.upper !== false ? `　大写：${esc(rmbUpper(fullAmount))}` : ''}</td></tr></tfoot></table>
+    <table class="sales-table"><colgroup>${allCols.map(c=>`<col${width(c)?` style="width:${width(c)}"`:''}>`).join('')}</colgroup><thead><tr>${allCols.map(c=>`<th${align(c)?` style="text-align:${align(c)}"`:''}>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>${rows.map((it,n) => `<tr>${allCols.map(c => `<td data-col="${c.k}"${align(c)?` style="text-align:${align(c)}"`:''} class="${['price','amount','qty'].includes(c.k) ? 'r sales-number' : ['idx','unit'].includes(c.k) ? 'c' : ''}">${esc(cell(c,it,n))}</td>`).join('')}</tr>`).join('')}</tbody><tfoot><tr>${subtotal}</tr><tr><td colspan="${allCols.length}" class="sales-total">合计：${moneyText(fullAmount)}${showMoney && tpl.upper !== false ? `　大写：${esc(currencyUpper(fullAmount,currency))}` : ''}</td></tr></tfoot></table>
     <div class="sales-adjust"><span>整单优惠/抹零：${moneyText(d.discount)}</span><span>运费：${moneyText(d.shippingFee)}</span><span>抹零：—</span><span>本单应收：${moneyText(due)}</span></div>
     <div class="sales-receipt"><span>收款账户：${showMoney ? esc(accounts) : '—'}</span><span>本单实收：${moneyText(Math.max(0,(full.received||0)-(full.offset||0)))}</span></div>
     ${showMoney&&full.offset?'<div class="sales-receipt">非现金冲抵：'+moneyText(full.offset)+'</div>':''}
@@ -3163,6 +3194,7 @@ function salesPrintPages(o, { showMoney, tpl, paper = 'a4' } = {}) {
 }
 
 function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper} = {}) {
+  const currency = currencyFor(kind,o);
   const K = SLIP_KINDS[kind], d = slipData(kind, o), hasBatch = d.items.some(i => i.batch);
   const usePaper = paper || tpl.paper || '';
   if (isReceiptPaper(usePaper)) {
@@ -3175,7 +3207,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
     }).join('');
     const itemRows = d.items.map(it => `<div class="rc-item"><div class="rc-name">${esc(it.p.name)}${it.p.spec ? ' ' + esc(it.p.spec) : ''}</div><div class="rc-sub"><span>${showMoney ? fmtPrice(it.price) + ' × ' : ''}${it.qty}${esc(it.unit)}</span><span>${showMoney ? it.amount.toFixed(2) : ''}</span></div>${kind==='eng'&&it.note?`<div>${esc(it.note)}</div>`:''}</div>`).join('');
     return `<div class="slip-receipt ${usePaper === 'pos58' ? 'w58' : 'w80'}">
-      <div class="rc-hd"><h1>${esc(db.settings.company)}</h1>${tpl.header ? `<div>${esc(tpl.header)}</div>` : ''}<h2>${esc(tpl.title || K.name)}</h2></div>
+      <div class="rc-hd"><h1>${esc(db.settings.company)}</h1>${tpl.header ? `<div>${esc(tpl.header)}</div>` : ''}<h2>${esc(tpl.title || K.name)}</h2>${showMoney?`<div class="currency-legend">币种：${currency}</div>`:''}</div>
       <div class="rc-hr"></div>
       ${metaRows}
       <div class="rc-hr"></div>
@@ -3242,7 +3274,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
   const auto = {'制单':d.creator, '制单人':d.creator, '经手':d.handler, '经手人':d.handler, '审核':d.approver || '', '审核人':d.approver || '', '审批':d.approver || '', '报销人':d.applicant || d.creator, '财务':d.payer || ''};
   const signs = String(tpl.signs || '').split(/[,，、]+/).map(x => x.trim()).filter(Boolean);
   const lines = t => String(t || '').split('\n').filter(x => x.trim()).map(x => `<div>${esc(x)}</div>`).join('');
-  const headText = `<h1>${esc(db.settings.company)}</h1>${tpl.header ? `<div class="s-head">${lines(tpl.header)}</div>` : ''}<h2>${esc(tpl.title || K.name)}</h2>`;
+  const headText = `<h1>${esc(db.settings.company)}</h1>${tpl.header ? `<div class="s-head">${lines(tpl.header)}</div>` : ''}<h2>${esc(tpl.title || K.name)}</h2>${showMoney?`<div class="currency-legend">币种：${currency}</div>`:''}`;
   const safeLogo = typeof tpl.logo === 'string' && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(tpl.logo) ? tpl.logo : '';
   const lp = ['inline', 'left', 'right', 'top'].includes(tpl.logoPos) ? tpl.logoPos : 'inline';
   const titleHtml = !safeLogo ? `<div class="s-title">${headText}</div>`
@@ -3252,7 +3284,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
   const ppCls = ppOn ? (` slip-preprint` + (+tpl.rowH >= 4 ? ' has-rh' : '')) : '';
   const ppVars = ppOn ? `;--ox:${+tpl.offsetX || 0}mm;--oy:${+tpl.offsetY || 0}mm;--rh:${+tpl.rowH || 0}mm` : '';
   const extraDiscount = kind!=='eng' && showMoney && (d.discount || d.shippingFee) && cols.some(c => c.k === 'amount') ? `${d.discount ? `<span class="pp-lbl">优惠 </span>-${d.discount.toFixed(2)}　` : ''}${d.shippingFee ? `<span class="pp-lbl">运费 </span>${d.shippingFee.toFixed(2)}　` : ''}<span class="pp-lbl">实际合计 </span><b>${(amt - (d.discount || 0) + (d.shippingFee || 0)).toFixed(2)}</b>` : '';
-  const extraUpper = kind!=='eng' && showMoney && tpl.upper && cols.some(c => c.k === 'amount') ? `<span class="pp-lbl">金额大写：</span>${rmbUpper(amt - (d.discount || 0) + (d.shippingFee || 0))}` : '';
+  const extraUpper = kind!=='eng' && showMoney && tpl.upper && cols.some(c => c.k === 'amount') ? `<span class="pp-lbl">金额大写：</span>${currencyUpper(amt - (d.discount || 0) + (d.shippingFee || 0),currency)}` : '';
   const extraReason = kind === 'expense' && d.reason ? `<span class="pp-lbl">事由：</span>${esc(d.reason)}` : '';
   const extraRemark = d.remark ? `<span class="pp-lbl">备注：</span>${esc(d.remark)}` : '';
   const tableTail = ppOn ? '' : [
@@ -3852,7 +3884,7 @@ function statementData(name, from, to, priceBy, dateBy = 'order') {
   const docs = db.stockDocs.filter(o => o.status === '正常' && (o.party || '') === name && o.date >= from && o.date <= to)
     .sort((a, b) => (a.date + (a.time || '') + a.no).localeCompare(b.date + (b.time || '') + b.no));
   const lines = docs.flatMap(o => o.items.map(i => { const p = prodOf(i.productId), up = o.dir === 'out' && priceBy === 'sale' ? (i.sale != null ? linePrice(saleItem(i)) : (p.price || 0) * (i.rate || 1)) : linePrice(i);
-    return {o, i, p, inQ:o.dir === 'in' ? lineQty(i) : 0, outQ:o.dir === 'out' ? lineQty(i) : 0, unit:lineUnit(i, p), price:up, amount:lineQty(i) * up}; }));
+    return {currency:o.dir==='out'&&priceBy==='sale'?salesCurrency():'CNY',o, i, p, inQ:o.dir === 'in' ? lineQty(i) : 0, outQ:o.dir === 'out' ? lineQty(i) : 0, unit:lineUnit(i, p), price:up, amount:lineQty(i) * up}; }));
   const effDate = (o, dir) => {
     if (dateBy !== 'stock') return o.date;
     const ds = db.stockDocs.filter(d => d.status === '正常' && (!dir || d.dir === dir) && (d.srcOrderId === o.id || (o.stockDocId && d.id === o.stockDocId))).map(d => d.date).filter(Boolean).sort();
@@ -3878,7 +3910,7 @@ function statementData(name, from, to, priceBy, dateBy = 'order') {
       ...rets.filter(inP).map(o => ({date:o._d, no:o.no, text:R.doc, add:0, sub:orderTotal(o)})),
       ...refunds.filter(inP).map(f => ({date:f.date, no:f.ref, text:'退款（' + acctName(f) + '）', add:f.amount, sub:0}))].sort((a, b) => a.date.localeCompare(b.date));
     let bal = open; ev.forEach(e => { bal += e.add - e.sub; e.bal = bal; });
-    acc.push({title:kind === 'sales' ? '应收账款' : '应付账款', open, ev, close:bal});
+    acc.push({currency:currencyFor(kind),title:kind === 'sales' ? '应收账款' : '应付账款', open, ev, close:bal});
   }
   return {lines, acc};
 }
@@ -3912,10 +3944,10 @@ function statementHtml(name, from, to, mo, print) {
   const cls = print ? '' : 'tbl compact';
   const tbl = d.lines.length ? `<table class="${cls}"><thead><tr><th>日期</th><th>单号</th><th>类型</th><th>商品</th><th>单位</th><th class="num r">收货数量</th><th class="num r">发货数量</th>${mo ? '<th class="num r">单价</th><th class="num r">金额</th>' : ''}<th>备注</th></tr></thead><tbody>
     ${d.lines.map(x => `<tr><td>${x.o.date}</td><td>${print ? esc(x.o.no) : `<a class="link" data-act="docView" data-id="${x.o.id}">${esc(x.o.no)}</a>`}</td><td>${esc(x.o.type)}</td><td>${esc(x.p.name)}${x.p.spec ? ' ' + esc(x.p.spec) : ''}</td><td class="c">${esc(x.unit)}</td>
-      <td class="num r">${x.inQ || ''}</td><td class="num r">${x.outQ || ''}</td>${mo ? `<td class="num r">${(+x.price).toFixed(2)}</td><td class="num r">${x.amount.toFixed(2)}</td>` : ''}<td>${esc([x.i.note, snText(x.i.serials)].filter(Boolean).join('；'))}</td></tr>`).join('')}
-    <tr><td colspan="5" class="r"><b>合计</b></td><td class="num r"><b>${T('inQ') || ''}</b></td><td class="num r"><b>${T('outQ') || ''}</b></td>${mo ? `<td></td><td class="num r"><b>${(inA + outA).toFixed(2)}</b></td>` : ''}<td>${mo && inA && outA ? `收货 ${inA.toFixed(2)} / 发货 ${outA.toFixed(2)}` : ''}</td></tr></tbody></table>`
+      <td class="num r">${x.inQ || ''}</td><td class="num r">${x.outQ || ''}</td>${mo ? `<td class="num r">${money(x.price,x.currency)}</td><td class="num r">${money(x.amount,x.currency)}</td>` : ''}<td>${esc([x.i.note, snText(x.i.serials)].filter(Boolean).join('；'))}</td></tr>`).join('')}
+    <tr><td colspan="5" class="r"><b>合计</b></td><td class="num r"><b>${T('inQ') || ''}</b></td><td class="num r"><b>${T('outQ') || ''}</b></td>${mo ? `<td></td><td class="num r"><b>${money(sum(d.lines,x=>convertCurrency(x.amount,x.currency,'CNY')),'CNY')}（折合 CNY）</b></td>` : ''}<td>${mo && inA && outA ? `收货 ${money(inA,'CNY')} / 发货 ${money(outA,ui.stBy==='sale'?salesCurrency():'CNY')}` : ''}</td></tr></tbody></table>`
     : `<p class="sub-t" style="padding:12px 0">期间内没有和「${esc(name)}」的出入库单（只统计已生效的单据，单据上的往来单位要和这里一致）。</p>`;
-  const acc = mo ? d.acc.map(a => `<h4 style="margin:18px 0 6px">${a.title}</h4><table class="${cls}"><thead><tr><th>日期</th><th>单号</th><th>摘要</th><th class="num r">增加</th><th class="num r">减少</th><th class="num r">余额</th></tr></thead><tbody>
+  const acc = mo ? d.acc.map(a => `<h4 style="margin:18px 0 6px">${a.title}（${a.currency}）</h4><table class="${cls}"><thead><tr><th>日期</th><th>单号</th><th>摘要</th><th class="num r">增加</th><th class="num r">减少</th><th class="num r">余额</th></tr></thead><tbody>
     <tr><td colspan="5"><b>期初余额</b></td><td class="num r"><b>${a.open.toFixed(2)}</b></td></tr>
     ${a.ev.map(e => `<tr><td>${e.date}</td><td>${esc(e.no)}</td><td>${esc(e.text)}</td><td class="num r">${e.add ? e.add.toFixed(2) : ''}</td><td class="num r">${e.sub ? e.sub.toFixed(2) : ''}</td><td class="num r">${e.bal.toFixed(2)}</td></tr>`).join('')}
     <tr><td colspan="5"><b>期末余额</b></td><td class="num r"><b>${a.close.toFixed(2)}</b></td></tr></tbody></table>`).join('') : '';
@@ -3934,8 +3966,8 @@ function stPrint() {
 }
 function stExport() {
   const mo = canMoney(), d = statementData(ui.stName, ui.stFrom, ui.stTo, ui.stBy, ui.stDateBy);
-  exportCSV(`往来对账_${ui.stName}_${ui.stFrom}_${ui.stTo}`, ['日期', '单号', '类型', '商品编码', '商品', '单位', '收货数量', '发货数量', ...(mo ? ['单价', '金额'] : []), '备注'],
-    d.lines.map(x => [x.o.date, x.o.no, x.o.type, x.p.sku, x.p.name, x.unit, x.inQ || '', x.outQ || '', ...(mo ? [(+x.price).toFixed(2), x.amount.toFixed(2)] : []), [x.i.note, snText(x.i.serials)].filter(Boolean).join('；')]));
+  exportCSV(`往来对账_${ui.stName}_${ui.stFrom}_${ui.stTo}`, ['日期', '单号', '类型', '商品编码', '商品', '单位', '收货数量', '发货数量', ...(mo ? ['币种', '单价', '金额'] : []), '备注'],
+    d.lines.map(x => [x.o.date, x.o.no, x.o.type, x.p.sku, x.p.name, x.unit, x.inQ || '', x.outQ || '', ...(mo ? [x.currency,(+x.price).toFixed(2), x.amount.toFixed(2)] : []), [x.i.note, snText(x.i.serials)].filter(Boolean).join('；')]));
 }
 
 /* ---------- 序列号查询 ---------- */
@@ -5587,16 +5619,23 @@ function barcodeSvg(text, h = 40) {
   [...pat].forEach((w, i) => { if (i % 2 === 0) bars += `<rect x="${x}" y="0" width="${w}" height="${h}"/>`; x += +w; });
   return `<svg viewBox="0 0 ${x + 10} ${h}" preserveAspectRatio="none" style="width:100%;height:100%;display:block" fill="#000">${bars}</svg>`;
 }
-const LABELS = {l4030:['40×30 毫米（热敏标签）', 40, 30], l5030:['50×30 毫米（热敏标签）', 50, 30], l6040:['60×40 毫米（热敏标签）', 60, 40], a4:['A4 不干胶 3×8（70×37 毫米）', 70, 37]};
+const LABELS = {l2020:['20×20 毫米（热敏标签）',20,20],l4030:['40×30 毫米（热敏标签）', 40, 30], l5030:['50×30 毫米（热敏标签）', 50, 30], l6040:['60×40 毫米（热敏标签）', 60, 40], a4:['A4 不干胶 3×8（70×37 毫米）', 70, 37]};
 function labelHtml(p, f, u) {
   const code = u ? u.barcode : p.barcode || p.sku, spec = [f.spec && p.spec, u && `1${u.name}=${u.rate}${p.unit}`].filter(Boolean).join(' · ');
   const metaParts = [];
   if (f.showDate && f.printDate) metaParts.push(`${f.dateLabel || '打印日期'}:${f.printDate}`);
   if (f.showOp && f.operatorName) metaParts.push(`操作员:${f.operatorName}`);
   return `<div class="lb">${f.company ? `<div class="lb-co">${esc(db.settings.company)}</div>` : ''}<div class="lb-name">${esc(p.name)}</div>
-    ${spec ? `<div class="lb-spec">${esc(spec)}</div>` : ''}${f.price && p.price != null ? `<div class="lb-price">¥${(u && u.price != null ? +u.price : p.price * (u ? u.rate : 1)).toFixed(2)}<small>/${esc(u ? u.name : p.unit || '')}</small></div>` : ''}
+    ${spec ? `<div class="lb-spec">${esc(spec)}</div>` : ''}${f.price && p.price != null ? `<div class="lb-price">${money(u && u.price != null ? +u.price : p.price * (u ? u.rate : 1),salesCurrency())}<small>/${esc(u ? u.name : p.unit || '')}</small></div>` : ''}
     <div class="lb-bar">${barcodeSvg(code) || '<span>条码含不支持的字符</span>'}</div><div class="lb-code">${esc(code)}</div>${metaParts.length ? `<div class="lb-meta">${esc(metaParts.join(' · '))}</div>` : ''}</div>`;
 }
+function labelStyle(tpl) { const [, w, h] = LABELS[tpl], sheet = tpl === 'a4', fs = Math.min(w, h * 1.4) / 40;
+    return `.lb{width:${w}mm;height:${h}mm;padding:${(1.5 * fs).toFixed(1)}mm ${(2 * fs).toFixed(1)}mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:"Microsoft YaHei","PingFang SC",sans-serif;color:#000;${sheet ? '' : 'page-break-after:always;'}}
+      .lb-co{font-size:${(6.5 * fs).toFixed(1)}pt;color:#333}.lb-name{font-size:${(9 * fs).toFixed(1)}pt;font-weight:700;line-height:1.15;max-height:2.3em;overflow:hidden}.lb-spec{font-size:${(7 * fs).toFixed(1)}pt}
+      .lb-price{font-size:${(11 * fs).toFixed(1)}pt;font-weight:800}.lb-price small{font-size:.6em;font-weight:400}.lb-bar svg{width:100%;height:100%}.lb-bar{height:${(h * .28).toFixed(1)}mm;flex-shrink:0;margin-top:1mm}.lb-code{font:${(7 * fs).toFixed(1)}pt/1 Consolas,monospace;text-align:center;letter-spacing:.5px}
+      .lb-meta{font-size:${(6 * fs).toFixed(1)}pt;color:#222;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      ${sheet ? '.sheet{display:grid;grid-template-columns:repeat(3,70mm);grid-auto-rows:37mm;width:210mm}.sheet .lb{border:0}' : ''}`; }
+
 function labelOpen() {
   const src = (lists.products && lists.products.last) || db.products;
   if (!src.length) return toast('没有可打印的商品', 'error');
@@ -5622,15 +5661,9 @@ function labelOpen() {
   const opts = () => ({tpl:$('#lbTpl').value, company:$('#lbCo').checked, spec:$('#lbSpec').checked, price:!!($('#lbPrice') && $('#lbPrice').checked),
     showDate:$('#lbShowDate').checked, dateLabel:$('#lbDateLabel').value, printDate:$('#lbDate').value, showOp:$('#lbShowOp').checked, operatorName:$('#lbOp').value.trim()});
   const picks = () => [...document.querySelectorAll('#lbRows tr')].map(tr => { const p = byId(db.products, tr.dataset.pid); return {p, u:tr.dataset.u ? (p.units || []).find(u => u.name === tr.dataset.u) : null, n:Math.max(0, Math.floor(+tr.querySelector('input').value || 0))}; }).filter(x => x.n > 0);
-  const css = tpl => { const [, w, h] = LABELS[tpl], sheet = tpl === 'a4', fs = Math.min(w, h * 1.4) / 40;
-    return `.lb{width:${w}mm;height:${h}mm;padding:${(1.5 * fs).toFixed(1)}mm ${(2 * fs).toFixed(1)}mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:"Microsoft YaHei","PingFang SC",sans-serif;color:#000;${sheet ? '' : 'page-break-after:always;'}}
-      .lb-co{font-size:${(6.5 * fs).toFixed(1)}pt;color:#333}.lb-name{font-size:${(9 * fs).toFixed(1)}pt;font-weight:700;line-height:1.15;max-height:2.3em;overflow:hidden}.lb-spec{font-size:${(7 * fs).toFixed(1)}pt}
-      .lb-price{font-size:${(11 * fs).toFixed(1)}pt;font-weight:800}.lb-price small{font-size:.6em;font-weight:400}.lb-bar{height:${(h * .28).toFixed(1)}mm;margin-top:1mm}.lb-code{font:${(7 * fs).toFixed(1)}pt/1 Consolas,monospace;text-align:center;letter-spacing:.5px}
-      .lb-meta{font-size:${(6 * fs).toFixed(1)}pt;color:#222;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-      ${sheet ? '.sheet{display:grid;grid-template-columns:repeat(3,70mm);grid-auto-rows:37mm;width:210mm}.sheet .lb{border:0}' : ''}`; };
   const prev = () => {
     const o = opts(), ps = picks(), p = (ps[0] || {p:src[0]}).p;  // 预览第一张
-    $('#lbPrev').innerHTML = `<style>${css(o.tpl).replace(/page-break-after:always;/g, '')}</style>${labelHtml(p, o, (ps[0] || {}).u)}`;
+    $('#lbPrev').innerHTML = `<style>${labelStyle(o.tpl).replace(/page-break-after:always;/g, '')}</style>${labelHtml(p, o, (ps[0] || {}).u)}`;
     $('#lbCount').textContent = `共 ${sum(ps, x => x.n)} 张`;
   };
   $('#modal').addEventListener('change', prev); $('#modal').addEventListener('input', e => { if (e.target.closest('#lbRows') || e.target.id === 'lbOp' || e.target.id === 'lbDate') prev(); });
@@ -5644,7 +5677,7 @@ function labelOpen() {
     prefs.label = o; LS.set('prefs', prefs);
     const labels = ps.flatMap(x => Array(x.n).fill(labelHtml(x.p, o, x.u))).join('');
     const [, w, h] = LABELS[o.tpl], sheet = o.tpl === 'a4';
-    printLabels(`<style>@page{size:${sheet ? 'A4 portrait' : w + 'mm ' + h + 'mm'};margin:${sheet ? '10mm 0 0 0' : '0'}}body{margin:0}${css(o.tpl)}</style>${sheet ? `<div class="sheet">${labels}</div>` : labels}`);
+    printLabels(`<style>@page{size:${sheet ? 'A4 portrait' : w + 'mm ' + h + 'mm'};margin:${sheet ? '10mm 0 0 0' : '0'}}body{margin:0}${labelStyle(o.tpl)}</style>${sheet ? `<div class="sheet">${labels}</div>` : labels}`);
   };
   prev();
 }
@@ -6078,8 +6111,9 @@ async function pageAccounting(){
   const books=await api('GET','/api/accounting/books');
   if(!books.some(b=>b.id===ui.glBook))ui.glBook=books[0]?.id;
   const book=books.find(b=>b.id===ui.glBook);
+  const money=(n,code=book?.currency||'CNY')=>globalBookMoney(n,code);
   $('#view').innerHTML=pageHead('多分录核算','公司独立账套，账簿独立审核、记账和结账')+`<div class="card"><div class="card-body"><div class="ops"><select class="select" id="glBook">${books.map(b=>`<option value="${b.id}" ${book?.id===b.id?'selected':''}>${esc(b.name)}（${esc(b.code)}）</option>`).join('')}</select>${glCan('edit')?'<button class="btn" id="glBookNew">新增账簿</button>':''}${PORTAL_COMPANIES.length>1?'<button class="btn" id="glAcross">跨公司核对</button>':''}</div><div id="glBody"></div></div></div>`;
-  if($('#glBookNew'))$('#glBookNew').onclick=()=>formModal({title:'建立核算账簿',fields:[{n:'code',l:'账簿编码',req:1},{n:'name',l:'账簿名称',req:1},{n:'startDate',l:'启用日期',type:'date',def:today()},{n:'independentReview',l:'凭证审核',type:'select',def:'1',opts:[['1','制单与审核分离'],['','允许本人审核']]},{n:'legacyPolicy',l:'历史单据核算策略',type:'select',opts:[['review','税务口径不明确时进入异常队列'],['grossAsNet','经确认按原金额作为未税金额']]}],onSubmit:v=>glWrite('/api/accounting/books',{...v,independentReview:v.independentReview==='1'},'账簿已建立')});
+  if($('#glBookNew'))$('#glBookNew').onclick=()=>formModal({title:'建立核算账簿',fields:[{n:'code',l:'账簿编码',req:1},{n:'name',l:'账簿名称',req:1},{n:'currency',l:'账簿币种（自动业务核算支持 CNY/PHP；其他币种仅手工凭证）',type:'select',def:'CNY',opts:Object.entries(CURRENCIES).map(([c,v])=>[c,c+' · '+v[0]])},{n:'startDate',l:'启用日期',type:'date',def:today()},{n:'independentReview',l:'凭证审核',type:'select',def:'1',opts:[['1','制单与审核分离'],['','允许本人审核']]},{n:'legacyPolicy',l:'历史单据核算策略',type:'select',opts:[['review','税务口径不明确时进入异常队列'],['grossAsNet','经确认按原金额作为未税金额']]}],onSubmit:v=>glWrite('/api/accounting/books',{...v,independentReview:v.independentReview==='1'},'账簿已建立')});
   $('#glBook').onchange=e=>{ui.glBook=e.target.value;pageAccounting();};
   if($('#glAcross'))$('#glAcross').onclick=()=>formModal({title:'跨公司账簿核对',fields:[{n:'companies',l:'公司编码（逗号分隔）',def:PORTAL_COMPANIES.map(c=>c.code).join(',')},{n:'bookCode',l:'相同账簿编码',def:book?.code||'',req:1},{n:'from',l:'开始日期',type:'date'},{n:'to',l:'结束日期',type:'date'}],onSubmit:async v=>{const r=await api('GET','/api/portal/accounting/report?'+new URLSearchParams(v));openModal(modalHead('跨公司账簿核对')+'<div class="m-body"><p>'+(r.incomplete?'存在不可用账套、未记账凭证或异常':'各账套已独立核对')+'；未做集团抵销。</p>'+r.rows.map(x=>`<p>${esc(x.name)}：${x.error?esc(x.error):esc(x.report.currency)+' · 借方 '+money(x.report.debitCents/100)+' · 贷方 '+money(x.report.creditCents/100)+' · 异常 '+x.report.errors+' · 待记账 '+x.report.pending}</p>`).join('')+'</div>');}});
   if(!book){$('#glBody').innerHTML='<p>先建立账簿，再维护期间、期初余额及凭证。</p>';return;}
@@ -6098,12 +6132,13 @@ async function pageAccounting(){
   if($('#glGenerate'))$('#glGenerate').onclick=()=>glWrite(`/api/accounting/books/${book.id}/generate`,{},r=>`生成 ${r.created} 张凭证，异常 ${r.errors.length} 项`);
   $('#glReport').onclick=()=>formModal({title:'查询账簿',okText:'查询',fields:[{n:'from',l:'开始日期',type:'date'},{n:'to',l:'结束日期',type:'date'},{n:'subjectCode',l:'科目',type:'select',opts:[['','全部科目'],...subjects.map(s=>[s.code,s.code+' '+s.name])]}],onSubmit:async v=>{
     const r=await api('GET',`/api/accounting/books/${book.id}/report?`+new URLSearchParams(v));
+    const money=n=>globalBookMoney(n,r.currency);
     openModal(modalHead('总账与明细')+`<div class="m-body"><p>借方 ${money(r.debitCents/100)} · 贷方 ${money(r.creditCents/100)} · ${r.trialBalanceCents===0?'全账试算平衡':'全账存在差额'} · 待记账 ${r.pending} · 异常 ${r.errors}</p><button class="btn" id="glExportReport">导出明细</button><table class="tbl"><tr><th>科目</th><th>期初净额</th><th>借方</th><th>贷方</th><th>期末净额</th></tr>${r.rows.map(l=>`<tr><td>${esc(l.subjectCode)} ${esc(l.subjectName)}</td><td>${money(l.openingCents/100)}</td><td>${money(l.debitCents/100)}</td><td>${money(l.creditCents/100)}</td><td>${money(l.balanceCents/100)}</td></tr>`).join('')}</table><details><summary>逐笔明细</summary>${r.detail.map(l=>`<p>${esc(l.date)} ${esc(l.voucherNo)} · ${esc(l.subjectCode)} · 借 ${money(l.debitCents/100)}／贷 ${money(l.creditCents/100)}</p>`).join('')}</details></div>`,'lg');
     $('#glExportReport').onclick=()=>exportCSV('总账明细',['日期','凭证','科目','摘要','借方','贷方','来源'],r.detail.map(l=>[l.date,l.voucherNo,l.subjectCode,l.summary,l.debitCents/100,l.creditCents/100,l.sourceKey]));
   }});
   if($('#glStatements'))$('#glStatements').onclick=()=>formModal({title:'财务三大报表（利润表 / 资产负债表 / 现金流量表）',okText:'生成报表',data:{from:monthRange(0)[0],to:today()},fields:[{n:'from',l:'开始日期',type:'date'},{n:'to',l:'结束日期',type:'date'}],onSubmit:async v=>{
     const st=await api('GET',`/api/accounting/books/${book.id}/statements?`+new URLSearchParams(v));
-    const I=st.income,B=st.balance,C=st.cashflow;
+    const I=st.income,B=st.balance,C=st.cashflow,money=n=>globalBookMoney(n,st.currency);
     const trRows=(arr)=>arr.length?arr.map(x=>`<tr><td>${esc(x.code)} ${esc(x.name)}</td><td class="num">${money(x.amountCents/100)}</td></tr>`).join(''):'<tr><td colspan="2" class="sub-t">本期无发生额</td></tr>';
     openModal(modalHead(`财务三大报表 · ${esc(st.bookName)}`)+`<div class="m-body">
       <div class="sub-t mb">期间：${esc(st.from||'期初')} ～ ${esc(st.to||'至今')} · 资产负债表校验：${B.balanced?'<b class="pos">资产 = 负债 + 所有者权益（平衡）</b>':'<b class="neg">存在差额，请检查试算平衡</b>'}</div>
@@ -6246,6 +6281,7 @@ function returnReasonReport(){formModal({title:'退货原因统计',fields:[{n:'
 function reasonOptions(kind,id,inherit=false){return `<option value="">${inherit?'跟随默认原因':'请选择'}</option>`+(db.returnReasons||[]).filter(r=>(r.enabled||r.id===id)&&(r.kind==='both'||r.kind===kind)).map(r=>`<option value="${r.id}" ${r.id===id?'selected':''}>${esc(r.name)}</option>`).join('');}
 function correctReturnReason(key){const [kind,id]=split(key),o=byId(db[ORD[kind].db],id);formModal({title:'更正退货原因',fields:[{n:'reasonId',l:'原因',type:'select',opts:(db.returnReasons||[]).filter(r=>r.enabled&&(r.kind==='both'||r.kind===kind)).map(r=>[r.id,r.name])},{n:'reasonNote',l:'原因说明'},{n:'correctionNote',l:'更正理由',req:1}],onSubmit:v=>mutate('POST',`/api/returns/${kind}/${id}/reason`,{...v,version:o.version||0},'原因已更正')});}
 function pageOrders(base) {
+  const money = currencyMoney(base), moneyK=currencyMoneyK(base);
   if(ui.uxOrderMode==='quotes'&&base==='sales')return uxQuotesPage();
   const rk = base + 'Return', tk = 'ordTab_' + base, pk = base + 'Pay';
   if (ui[tk] !== rk && ui[tk] !== pk) ui[tk] = base;
@@ -6301,6 +6337,7 @@ function payRows(base) {
   }).sort((a, b) => a.f.date < b.f.date ? 1 : a.f.date > b.f.date ? -1 : 0);
 }
 function pagePays(base, tabBar) {
+  const money = currencyMoney(base), moneyK=currencyMoneyK(base);
   const C = ORD[base], key = base + 'Pay', all = payRows(base), m = monthKey(today());
   const mon = all.filter(r => monthKey(r.f.date) === m), net = rs => sum(rs, r => r.sign * r.f.amount);
   const filters = [
@@ -6333,14 +6370,15 @@ function pagePays(base, tabBar) {
 }
 // 单张收付款单：沿用单据打印的纸张设置
 function payPrint(base, fid) {
+  const money = currencyMoney(base);
   const r = payRows(base).find(x => x.f.id === fid); if (!r) return;
   const C = ORD[base], title = r.sign > 0 ? C.payWord + '单' : '退款单', paper = prefs.paper || 'a4';
   const other = (base === 'sales') === (r.sign > 0) ? '付款方' : '收款方';
   const R = r.o && ORD[r.k], paid = r.o ? r.o[R.paidKey] || 0 : 0;
-  const body = `<div class="page"><div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>${title}</h2></div>
+  const body = `<div class="page"><div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>${title}</h2><div>币种：${currencyFor(base)}</div></div>
   <div class="s-meta"><span>${C.partyLabel}：<b>${esc(r.party)}</b></span><span>日期：${r.f.date}</span><span>关联单号：${esc(r.f.ref || '-')}</span></div>
   <table><thead><tr><th>${r.sign > 0 ? C.payWord : '退款'}账户</th><th>金额</th><th>金额大写</th><th>备注</th></tr></thead>
-  <tbody><tr><td class="c">${esc(acctName(r.f))}</td><td class="r">${r.f.amount.toFixed(2)}</td><td>${rmbUpper(r.f.amount)}</td><td>${esc(r.f.note || '')}</td></tr></tbody></table>
+  <tbody><tr><td class="c">${esc(acctName(r.f))}</td><td class="r">${r.f.amount.toFixed(2)}</td><td>${currencyUpper(r.f.amount,currencyFor(base))}</td><td>${esc(r.f.note || '')}</td></tr></tbody></table>
   ${r.o ? `<div class="s-foot">单据金额 ${orderTotal(r.o).toFixed(2)}，累计已${R.payWord} ${paid.toFixed(2)}，未${R.payWord} ${Math.max(0, orderTotal(r.o) - paid).toFixed(2)}</div>` : ''}
   <div class="s-sign" style="margin-top:20px"><span>经办人：${esc(r.f.operator || '')}</span><span>${other}签字：</span><span>单位盖章：</span></div>
   <div class="foot">打印时间：${fmtTime(new Date())}</div></div>`;
@@ -6348,6 +6386,7 @@ function payPrint(base, fid) {
 }
 // 打印当前筛选出来的列表，用 A4，带合计
 function payListPrint(base) {
+  const money = currencyMoney(base);
   const C = ORD[base], cfg = lists[base + 'Pay'], rs = (cfg && cfg.last) || payRows(base), st = getState(base + 'Pay');
   if (!rs.length) return toast('列表里没有记录', 'error');
   const tot = sum(rs, r => r.sign * r.f.amount);
@@ -6356,7 +6395,7 @@ function payListPrint(base) {
   <div class="s-meta"><span>${esc(cond || '全部记录')}</span><span>共 ${rs.length} 笔</span></div>
   <table><thead><tr><th>日期</th><th>关联单号</th><th>${C.partyLabel}</th><th>类型</th><th>账户</th><th>金额</th><th>备注</th></tr></thead><tbody>
   ${rs.map(r => `<tr><td class="c">${r.f.date}</td><td>${esc(r.f.ref || '')}</td><td>${esc(r.party)}</td><td class="c">${r.word}</td><td>${esc(acctName(r.f))}</td><td class="r">${(r.sign * r.f.amount).toFixed(2)}</td><td>${esc(r.f.note || '')}</td></tr>`).join('')}
-  <tr><td colspan="5"><b>合计</b>（大写：${rmbUpper(Math.abs(tot))}${tot < 0 ? '，净退款' : ''}）</td><td class="r"><b>${tot.toFixed(2)}</b></td><td></td></tr></tbody></table>
+  <tr><td colspan="5"><b>合计</b>（大写：${currencyUpper(Math.abs(tot),currencyFor(base))}${tot < 0 ? '，净退款' : ''}）</td><td class="r"><b>${tot.toFixed(2)}</b></td><td></td></tr></tbody></table>
   <div class="s-sign" style="margin-top:20px"><span>制表人：${esc(ME.name)}</span><span>审核：</span></div>
   <div class="foot">打印时间：${fmtTime(new Date())}</div>`;
   printFrame(C.payWord + '明细', body, 'a4');
@@ -6514,6 +6553,7 @@ function orderLineAmount(i,mode){
   return Number(i.qty||0)*unit-Number(i.lineDiscount||0);
 }
 function orderModal(kind, id, srcId0, options = {}) {
+  const money = currencyMoney(kind);
   const C = ORD[kind], o = id ? byId(db[C.db], id) : options.seed || null, S0 = C.src && ORD[C.src];
   const blank = () => ({productId:'', unit:'', qty:1, price:'', lineDiscount:'',note:''});
   const draft = {items:o ? o.items.map(i => ({productId:i.productId, unit:i.unit || '', qty:lineQty(i), price:linePrice(i), priceEdited:true, lineDiscount:i.lineDiscount || '',note:i.note||'',lineId:i.lineId,srcLine:i.srcLine,taxRate:i.tax?.rateBps!=null?i.tax.rateBps/100:'',taxCategory:i.tax?.category||'normal',deductible:!!i.tax?.deductible,reasonId:i.returnReason?.reasonId || '',reasonNote:i.returnReason?.reasonNote || ''})) : [], srcId:o ? o.srcId || '' : srcId0 || ''};
@@ -6800,6 +6840,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   else if (!o && !srcOf()) tb.querySelector('[data-k=product]').focus();
 }
 function orderView(kind, id) {
+  const money = currencyMoney(kind);
   const C = ORD[kind];
   if (!C) return toast('不支持的订单类型', 'error');
   const o = byId(db[C.db], id);
@@ -6829,7 +6870,7 @@ function orderView(kind, id) {
       ${C.src ? `<div><span>原单：</span>${o.srcId && byId(db[ORD[C.src].db], o.srcId) ? `<a class="link" data-act="orderView" data-id="${C.src}|${o.srcId}">${esc(o.srcNo)}</a>` : esc(o.srcNo || '未关联')}</div>` : ''}
     </div>
     <table class="tbl compact"><thead><tr><th>#</th><th>商品</th><th>单位</th><th class="num">数量</th>${kind === 'sales' || kind === 'purchase' ? `<th class="num">${kind === 'sales' ? '已发' : '已入'}</th>` : ''}<th class="num">单价</th><th class="num">金额</th></tr></thead><tbody>
-    ${o.items.map((i, n) => { const p = byId(db.products, i.productId) || {name:'已删除商品', unit:''}, u = lineUnit(i, p), done = lineDoneQty(kind, o, i), pend = linePendingQty(kind, o, i), left = lineLeftQty(kind, o, i); return `<tr><td>${n + 1}</td><td>${esc(p.name)}</td><td>${esc(u)}</td><td class="num">${lineQty(i)}</td>${kind === 'sales' || kind === 'purchase' ? `<td class="num">${done > 0.0001 || pend > 0.0001 ? `${done > 0.0001 ? `<b>${inUnit(done, p, u)}</b>` : '<span class="sub-t">0</span>'}${pend > 0.0001 ? `<div class="sub-t" style="color:var(--orange)">待审 ${inUnit(pend, p, u)}</div>` : ''}${left > 0.0001 ? `<div class="sub-t">剩 ${inUnit(left, p, u)}</div>` : ''}` : '<span class="sub-t">未执行</span>'}</td>` : ''}<td class="num">¥${fmtPrice(linePrice(i))}</td><td class="num">${money(i.qty * i.price - (i.lineDiscount || 0))}${i.lineDiscount ? `<div class="sub-t">${i.lineDiscount > 0 ? '优惠 -' : '加价 +'}${money(Math.abs(i.lineDiscount))}</div>` : ''}</td></tr>`; }).join('')}
+    ${o.items.map((i, n) => { const p = byId(db.products, i.productId) || {name:'已删除商品', unit:''}, u = lineUnit(i, p), done = lineDoneQty(kind, o, i), pend = linePendingQty(kind, o, i), left = lineLeftQty(kind, o, i); return `<tr><td>${n + 1}</td><td>${esc(p.name)}</td><td>${esc(u)}</td><td class="num">${lineQty(i)}</td>${kind === 'sales' || kind === 'purchase' ? `<td class="num">${done > 0.0001 || pend > 0.0001 ? `${done > 0.0001 ? `<b>${inUnit(done, p, u)}</b>` : '<span class="sub-t">0</span>'}${pend > 0.0001 ? `<div class="sub-t" style="color:var(--orange)">待审 ${inUnit(pend, p, u)}</div>` : ''}${left > 0.0001 ? `<div class="sub-t">剩 ${inUnit(left, p, u)}</div>` : ''}` : '<span class="sub-t">未执行</span>'}</td>` : ''}<td class="num">${CURRENCIES[currencyFor(kind,o)][1]}${fmtPrice(linePrice(i))}</td><td class="num">${money(i.qty * i.price - (i.lineDiscount || 0))}${i.lineDiscount ? `<div class="sub-t">${i.lineDiscount > 0 ? '优惠 -' : '加价 +'}${money(Math.abs(i.lineDiscount))}</div>` : ''}</td></tr>`; }).join('')}
     </tbody></table>
     <div class="doc-sum">${o.shippingFee ? `<div>运费：<b>${money(o.shippingFee)}</b></div>` : ''}${o.discount ? `<div>明细合计：<b>${money(itemsTotal(o))}</b></div><div>优惠：<b>-${money(o.discount)}</b></div>` : ''}<div>合计：<b>${money(total)}</b></div>${kind === 'sales' && canCost() ? `<div>销售成本：<b>${money(orderCost(o))}</b></div><div>毛利：<b class="${orderGp(o) >= 0 ? 'pos' : 'neg'}">${money(orderGp(o))}</b>（${orderGpRate(o).toFixed(1)}%）</div>` : ''}<div>已${C.payWord}：<b class="pos">${money(paid)}</b></div><div>未${C.payWord}：<b class="neg">${money(total - paid)}</b></div></div>
     ${o.remark ? `<p style="margin-top:12px;color:var(--muted)">备注：${esc(o.remark)}</p>` : ''}
@@ -7120,6 +7161,7 @@ function shipBatchImportModal() {
   };
 }
 function finVoucherModal(fid) {
+  const money=n=>globalFinanceMoney(n,(db.finance||[]).find(f=>f.id===fid));
   const f = byId(db.finance || [], fid);
   if (!f) return toast('收支记录不存在', 'error');
   const canUp = can('finance') || can('purchase') || can('sales');
@@ -7212,6 +7254,7 @@ function pickFulfillWh(lines, isSales) {
     || all[0] || {id:META.defaultWh}).id;
 }
 function orderFulfillModal(kind, o) {
+  const money = currencyMoney(kind,o);
   const isSales = kind === 'sales', dir = isSales ? 'out' : 'in';
   const lines = o.items.map((i, k) => {
     const p = byId(db.products, i.productId); if (!p) return null;
@@ -7341,6 +7384,7 @@ function orderFulfillModal(kind, o) {
   };
 }
 function orderAct(action, kind, id) {
+  const money = currencyMoney(kind);
   const C = ORD[kind], o = byId(db[C.db], id), url = `/api/orders/${kind}/${id}`;
   const run = (act, msg, body) => mutate(act === 'delete' ? 'DELETE' : 'POST', act === 'delete' ? url : url + '/' + act, body || {}, msg);
   if (action === 'ship') {
@@ -7388,7 +7432,7 @@ function orderAct(action, kind, id) {
       <label class="field"><span>资金账户</span><select id="opAcct">${acctOpts().map(([k, l]) => `<option value="${k}" ${k === acctDefault() ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
       <label class="field span2"><span>备注</span><input id="opNote" placeholder="选填"></label>
     </div>
-    ${!C.src ? `<div class="sub-t" id="opSummary" style="margin-top:8px">本次核销：实${C.payWord[0]} ${money(unpaid)} + 优惠 ¥0.00 = ${money(unpaid)}（剩余未结 ¥0.00）</div>` : ''}
+    ${!C.src ? `<div class="sub-t" id="opSummary" style="margin-top:8px">本次核销：实${C.payWord[0]} ${money(unpaid)} + 优惠 ${money(0)} = ${money(unpaid)}（剩余未结 ${money(0)}）</div>` : ''}
     <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
       <label class="btn sm">${ic('upload')}上传支付单备查（选填，最多 6 张）<input type="file" id="opImgs" accept="image/*" multiple hidden></label>
       <div id="opImgPrev" style="display:flex;flex-wrap:wrap;gap:6px"></div>
@@ -8214,6 +8258,7 @@ async function trackAllUi() {
 /* ================= 页面：客户 / 供应商 ================= */
 /* ---------- 收付款记录：修改 / 删除 ---------- */
 function payEdit(kind, oid, fid) {
+  const money=currencyMoney(kind);
   const C = ORD[kind], o = byId(db[C.db], oid), f = db.finance.find(x => x.id === fid); if (!o || !f) return;
   const max = orderTotal(o) - ((o[C.paidKey] || 0) - f.amount);
   closeModal();
@@ -8226,6 +8271,7 @@ function payEdit(kind, oid, fid) {
     }});
 }
 function payDel(kind, oid, fid) {
+  const money=currencyMoney(kind);
   const C = ORD[kind], o = byId(db[C.db], oid), f = db.finance.find(x => x.id === fid); if (!o || !f) return;
   confirmBox(`删除 ${o.no} 在 ${f.date} 的这笔${C.payWord} ${money(f.amount)} 吗？单据的已${C.payWord}会减掉这笔，资金账户余额也会跟着变。`,
     () => mutate('DELETE', `/api/orders/${kind}/${oid}/pays/${fid}`, undefined, '已删除这笔' + C.payWord), {title:'删除' + C.payWord + '记录', okText:'删除'});
@@ -8330,6 +8376,7 @@ function followupView(id) {
 }
 
 function partyPaymentView(type, id) {
+  const money=currencyMoney(type==='customers'?'sales':'purchase');
   const isC = type === 'customers', kind = isC ? 'sales' : 'purchase', C = ORD[kind], party = byId(db[type], id);
   if (!party) return;
   const rows = (db.partyPayments || []).filter(p => p.partyType === (isC ? 'customer' : 'supplier') && p.partyId === id).sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
@@ -8391,6 +8438,7 @@ function partyPaymentView(type, id) {
 }
 
 function partyPaymentApplyView(id) {
+  const money=n=>globalBookMoney(n,(db.partyPayments||[]).find(p=>p.id===id)?.partyType==='customer'?salesCurrency():'CNY');
   const pp = (db.partyPayments || []).find(p => p.id === id); if (!pp) return;
   const rem = ppRemaining(pp), applied = ppApplied(pp);
   if (rem <= 0.001) return toast('这笔往来款已全部核销', 'info');
@@ -8428,6 +8476,7 @@ function partyPaymentApplyView(id) {
 }
 
 function pageParty(type) {
+  const money=currencyMoney(type==='customers'?'sales':'purchase');
   const isC = type === 'customers', kind = isC ? 'sales' : 'purchase', C = ORD[kind];
   const orders = pid => db[C.db].filter(o => o[C.partyKey] === pid && o.status !== '已作废');
   const owners = isC && can('parties.all') ? uniq(db.customers.map(r => r.ownerName || r.creator)) : [];
@@ -10881,16 +10930,17 @@ function pageEngJobs() {
 
 /* ================= 页面：财务 ================= */
 function pageFinance() {
+  const money=currencyMoney(ui.finTab==='recv'?'sales':'purchase');
   if (!ui.finTab) ui.finTab = 'flow';
   const m = monthKey(today()), mf = db.finance.filter(f => monthKey(f.date) === m && !f.nonCash && f.category !== '固定资产折旧');
-  const inc = sum(mf.filter(f => f.type === 'income'), f => f.amount), exp = sum(mf.filter(f => f.type === 'expense'), f => f.amount);
+  const inc = sum(mf.filter(f => f.type === 'income'), f => financeBase(f)), exp = sum(mf.filter(f => f.type === 'expense'), f => financeBase(f));
   const recv = partyDue('sales'), pay = partyDue('purchase');
   $('#view').innerHTML = pageHead('财务管理', '收支流水、应收应付与资金概览', `<button class="btn primary" data-act="finAdd">${ic('plus')}记一笔</button>`) + `
   <div class="grid g5 mb">
     ${kpi('本月收入', moneyK(inc), 'download', 'green')}
     ${kpi('本月支出', moneyK(exp), 'upload', 'red')}
     ${kpi('资金余额', moneyK(sum(accts(true), a => acctBal(a.id))), 'coin', 'primary', `<div class="trend"><span>本月净流入 <b class="${inc - exp >= 0 ? 'pos' : 'neg'}">${moneyK(inc - exp)}</b></span></div>`)}
-    ${kpi('应收账款', moneyK(recv), 'wallet', 'orange')}
+    ${kpi('应收账款', moneyK(recv,salesCurrency()), 'wallet', 'orange')}
     ${kpi('应付账款', moneyK(pay), 'wallet', 'purple')}
   </div>
   ${tabs('finTab', [['flow', '收支流水'], ['acct', '资金账户'], ['recv', '应收账款'], ['pay', '应付账款'], ['inv', '发票管理'], ['assets', '固定资产'], ['chart', '收支分析']])}
@@ -10906,19 +10956,19 @@ function pageFinance() {
       {t:'日期', r:f => f.date, s:f => f.date},
       {t:'类型', r:f => badge(f.type === 'income' ? '收入' : '支出', f.type === 'income' ? 'green' : 'red')},
       {t:'科目', r:f => esc(f.category)},
-      {t:'金额', cls:'num', r:f => `<span class="${f.type === 'income' ? 'pos' : 'neg'}">${f.type === 'income' ? '+' : '-'}${money(f.amount)}</span>`, s:f => f.amount},
+      {t:'金额', cls:'num', r:f => `<span class="${f.type === 'income' ? 'pos' : 'neg'}">${f.type === 'income' ? '+' : '-'}${globalFinanceMoney(f.amount,f)}</span>`, s:f => financeBase(f)},
       {t:'账户', r:f => esc(acctName(f))},
       {t:'关联单据', r:f => typeof uxFinanceRef==='function'?uxFinanceRef(f):esc(f.ref||'-')},
       {t:'备注', r:f => esc(f.note || '-')},
       {t:'操作', r:f => `<div class="ops">${tbtn((f.imgs && f.imgs.length) ? `支付单(${f.imgs.length})` : '传支付单', 'finImgs', f.id)}${f.ref ? '' : tbtn('编辑', 'finEdit', f.id) + tbtn('删除', 'finDel', f.id, 'danger-text')}</div>`}
-    ], bulk:{label:'手动收支流水', remove:id => '/api/finance/' + id}, exp:{name:'收支流水', cols:[['日期', f => f.date], ['类型', f => f.type === 'income' ? '收入' : '支出'], ['科目', f => f.category], ['金额', f => f.amount], ['账户', f => acctName(f)], ['单据', f => f.ref], ['备注', f => f.note]]}});
+    ], bulk:{label:'手动收支流水', remove:id => '/api/finance/' + id}, exp:{name:'收支流水', cols:[['日期', f => f.date], ['类型', f => f.type === 'income' ? '收入' : '支出'], ['科目', f => f.category], ['金额', f => financeBase(f)], ['账户', f => acctName(f)], ['单据', f => f.ref], ['备注', f => f.note]]}});
   } else if (ui.finTab === 'acct') {
     const T = db.acctTransfers || [];
     card.innerHTML = `<div class="card-head"><h3>资金账户</h3><div class="ops"><button class="btn" data-act="acctTransfer">${ic('swap')}账户转账</button><button class="btn primary" data-act="acctEdit">${ic('plus')}新增账户</button></div></div>
     <div class="acct-grid">${accts(true).map(a => { const fs = db.finance.filter(f => f.account === a.id && !f.nonCash && f.category !== '固定资产折旧'), bal = acctBal(a.id);
       return `<div class="acct${a.off ? ' off' : ''}"><div class="acct-h"><b>${esc(a.name)}</b>${badge(a.off ? '已停用' : a.kind === '银行转账' ? '银行' : a.kind, a.off ? 'gray' : 'blue plain')}</div>
       <div class="sub-t">${esc(a.no || a.remark || ' ')}</div><div class="acct-v ${bal < 0 ? 'neg' : ''}">${money(bal)}</div>
-      <div class="sub-t">期初 ${money(a.opening || 0)} · 收 <span class="pos">${money(sum(fs.filter(f => f.type === 'income'), f => f.amount))}</span> · 支 <span class="neg">${money(sum(fs.filter(f => f.type === 'expense'), f => f.amount))}</span></div>
+      <div class="sub-t">期初 ${money(a.opening || 0)} · 收 <span class="pos">${money(sum(fs.filter(f => f.type === 'income'), f => financeBase(f)))}</span> · 支 <span class="neg">${money(sum(fs.filter(f => f.type === 'expense'), f => financeBase(f)))}</span></div>
       <div class="ops">${tbtn('明细', 'acctFlow', a.id)}${tbtn('编辑', 'acctEdit', a.id)}${tbtn('删除', 'acctDel', a.id, 'danger-text')}</div></div>`; }).join('')}</div>
     <div class="acct-sum">合计余额 <b>${money(sum(accts(true), a => acctBal(a.id)))}</b></div>
     <p class="sub-t" style="padding:10px 16px 0">期初余额填开始用本软件那天账户里的钱；以后的收付款、记一笔都会自动计入所选账户。取现、存现、提现到银行卡用「账户转账」，不算收入支出。</p>
@@ -11057,9 +11107,9 @@ function pageFinance() {
     });
   } else {
     card.innerHTML = `<div class="card-body grid g2"><div><h3 style="margin-bottom:12px">月度收支（近 6 个月）</h3><div class="chart-box"><canvas id="f1"></canvas></div></div><div><h3 style="margin-bottom:12px">支出结构（近 6 个月）</h3><div class="chart-box"><canvas id="f2"></canvas></div></div></div>`;
-    const ms = lastMonths(6), fm = (mk, t) => sum(db.finance.filter(f => f.type === t && monthKey(f.date) === mk), f => f.amount);
+    const ms = lastMonths(6), fm = (mk, t) => sum(db.finance.filter(f => f.type === t && monthKey(f.date) === mk), f => financeBase(f));
     chart('f1', {type:'bar', data:{labels:ms.map(mLabel), datasets:[{label:'收入', data:ms.map(m => fm(m, 'income')), backgroundColor:'#10b981', borderRadius:6, maxBarThickness:26}, {label:'支出', data:ms.map(m => fm(m, 'expense')), backgroundColor:'#f43f5e', borderRadius:6, maxBarThickness:26}]}, options:{scales:{y:yMoney, x:{grid:{display:false}}}}});
-    const ec = {}; db.finance.filter(f => f.type === 'expense' && !f.nonExpense && f.category !== '备用金发放' && ms.includes(monthKey(f.date))).forEach(f => { ec[f.category] = (ec[f.category] || 0) + f.amount; });
+    const ec = {}; db.finance.filter(f => f.type === 'expense' && !f.nonExpense && f.category !== '备用金发放' && ms.includes(monthKey(f.date))).forEach(f => { ec[f.category] = (ec[f.category] || 0) + financeBase(f); });
     chart('f2', {type:'doughnut', data:{labels:Object.keys(ec), datasets:[{data:Object.values(ec), backgroundColor:PALETTE, borderWidth:0}]}, options:{cutout:'62%', plugins:{legend:{position:'right'}}}});
   }
 }
@@ -11457,12 +11507,13 @@ function peopleData() {
   }
   if (!personal && (can('purchase') || can('reports'))) db.purchases.filter(o => o.status !== '已作废' && inRangeD(o)).forEach(o => { const r = R(whoOf(o, by)); r.po++; r.pur += orderTotal(o); });
   if (can('inv.view')) db.stockDocs.filter(o => o.status === '正常' && inRangeD(o) && mineOrAll(o)).forEach(o => {
-    const r = R(whoOf(o, by)), q = docQty(o), a = docShown(o);
+    const r = R(whoOf(o, by)), q = docQty(o), a = o.dir==='out'?convertCurrency(docShown(o),currencyFor('out',o),salesCurrency()):docShown(o);
     if (o.dir === 'in') { r.inN++; r.inQ += q; r.inA += a; } else { r.outN++; r.outQ += q; r.outA += a; }
   });
   return Object.values(rows).filter(r => !personal || r.who === ME.name || r.so || r.ret).sort((a, b) => b.sales - a.sales || b.outQ + b.inQ - a.outQ - a.inQ);
 }
 function pagePeople() {
+  const money = currencyMoney('sales'), moneyK = n => globalSalesMoneyK(n);
   if (!ui.ppFrom) [ui.ppFrom, ui.ppTo] = monthRange(0);
   ui.ppBy = ui.ppBy || 'handler';
   const personal = isPersonalRpt(), co = canCost(), sp = canSalePrice(), mo = co || sp, showGp = co && !personal;
@@ -11482,13 +11533,13 @@ function pagePeople() {
     <p class="sub-t" style="padding:0 20px 14px">业务员：销售单、采购单上填的「业务员 / 采购员」，出入库单上的「经手人」；没填的算开单人。点名字看这个人经手的商品明细。</p></div>
   ${S || P ? `<div class="card mb"><div class="card-head"><h3>${personal ? '我的销售业绩' : '销售 / 采购业绩'}</h3><span class="sub-t">不含作废单据，按单据日期</span></div><div class="table-wrap"><table class="tbl"><thead><tr><th>${who}</th>
     ${S ? `<th class="num">销售单数</th>${mo ? `<th class="num">销售额</th><th class="num">退货额</th><th class="num">净销售额</th>${showGp ? '<th class="num">毛利</th>' : ''}<th class="num">已收款</th>` : ''}` : ''}${P ? `<th class="num">采购单数</th>${mo ? '<th class="num">采购额</th>' : ''}` : ''}</tr></thead><tbody>
-    ${sRows.length ? sRows.map(r => `<tr><td><b>${name(r.who)}</b></td>${S ? `<td class="num">${r.so}</td>${mo ? `<td class="num">${money(r.sales)}</td><td class="num">${r.ret ? '-' + money(r.ret) : '-'}</td><td class="num"><b>${money(r.sales - r.ret)}</b></td>${showGp ? `<td class="num ${r.gp >= 0 ? 'pos' : 'neg'}">${money(r.gp)}</td>` : ''}<td class="num">${money(r.recv)}</td>` : ''}` : ''}${P ? `<td class="num">${r.po}</td>${mo ? `<td class="num">${money(r.pur)}</td>` : ''}` : ''}</tr>`).join('')
-      + `<tr style="font-weight:700;background:var(--panel2)"><td>合计</td>${S ? `<td class="num">${T('so')}</td>${mo ? `<td class="num">${money(T('sales'))}</td><td class="num">${T('ret') ? '-' + money(T('ret')) : '-'}</td><td class="num">${money(T('sales') - T('ret'))}</td>${showGp ? `<td class="num">${money(T('gp'))}</td>` : ''}<td class="num">${money(T('recv'))}</td>` : ''}` : ''}${P ? `<td class="num">${T('po')}</td>${mo ? `<td class="num">${money(T('pur'))}</td>` : ''}` : ''}</tr>`
+    ${sRows.length ? sRows.map(r => `<tr><td><b>${name(r.who)}</b></td>${S ? `<td class="num">${r.so}</td>${mo ? `<td class="num">${money(r.sales)}</td><td class="num">${r.ret ? '-' + money(r.ret) : '-'}</td><td class="num"><b>${money(r.sales - r.ret)}</b></td>${showGp ? `<td class="num ${r.gp >= 0 ? 'pos' : 'neg'}">${money(r.gp)}</td>` : ''}<td class="num">${money(r.recv)}</td>` : ''}` : ''}${P ? `<td class="num">${r.po}</td>${mo ? `<td class="num">${globalCnyMoney(r.pur)}</td>` : ''}` : ''}</tr>`).join('')
+      + `<tr style="font-weight:700;background:var(--panel2)"><td>合计</td>${S ? `<td class="num">${T('so')}</td>${mo ? `<td class="num">${money(T('sales'))}</td><td class="num">${T('ret') ? '-' + money(T('ret')) : '-'}</td><td class="num">${money(T('sales') - T('ret'))}</td>${showGp ? `<td class="num">${money(T('gp'))}</td>` : ''}<td class="num">${money(T('recv'))}</td>` : ''}` : ''}${P ? `<td class="num">${T('po')}</td>${mo ? `<td class="num">${globalCnyMoney(T('pur'))}</td>` : ''}` : ''}</tr>`
       : `<tr><td colspan="9"><div class="empty">${emptySvg}<p>这段时间没有销售 / 采购单</p></div></td></tr>`}</tbody></table></div></div>` : ''}
   ${I ? `<div class="card"><div class="card-head"><h3>出入库经手统计</h3><span class="sub-t">库存管理里的入库单、出库单（已生效的），出库金额填了出库单价的按出库单价</span></div><div class="table-wrap"><table class="tbl"><thead><tr><th>${who}</th>
     <th class="num">入库单数</th><th class="num">入库数量</th>${co ? '<th class="num">入库金额</th>' : ''}<th class="num">出库单数</th><th class="num">出库数量</th>${mo ? '<th class="num">出库金额</th>' : ''}</tr></thead><tbody>
-    ${iRows.length ? iRows.map(r => `<tr><td><b>${name(r.who)}</b></td><td class="num">${r.inN}</td><td class="num">${num(r.inQ)}</td>${co ? `<td class="num">${money(r.inA)}</td>` : ''}<td class="num">${r.outN}</td><td class="num">${num(r.outQ)}</td>${mo ? `<td class="num">${money(r.outA)}</td>` : ''}</tr>`).join('')
-      + `<tr style="font-weight:700;background:var(--panel2)"><td>合计</td><td class="num">${TI('inN')}</td><td class="num">${num(TI('inQ'))}</td>${co ? `<td class="num">${money(TI('inA'))}</td>` : ''}<td class="num">${TI('outN')}</td><td class="num">${num(TI('outQ'))}</td>${mo ? `<td class="num">${money(TI('outA'))}</td>` : ''}</tr>`
+    ${iRows.length ? iRows.map(r => `<tr><td><b>${name(r.who)}</b></td><td class="num">${r.inN}</td><td class="num">${num(r.inQ)}</td>${co ? `<td class="num">${globalCnyMoney(r.inA)}</td>` : ''}<td class="num">${r.outN}</td><td class="num">${num(r.outQ)}</td>${mo ? `<td class="num">${money(r.outA)}</td>` : ''}</tr>`).join('')
+      + `<tr style="font-weight:700;background:var(--panel2)"><td>合计</td><td class="num">${TI('inN')}</td><td class="num">${num(TI('inQ'))}</td>${co ? `<td class="num">${globalCnyMoney(TI('inA'))}</td>` : ''}<td class="num">${TI('outN')}</td><td class="num">${num(TI('outQ'))}</td>${mo ? `<td class="num">${money(TI('outA'))}</td>` : ''}</tr>`
       : `<tr><td colspan="7"><div class="empty">${emptySvg}<p>这段时间没有出入库单</p></div></td></tr>`}</tbody></table></div></div>` : ''}`;
   const set = () => { const f = $('#ppFrom').value, t = $('#ppTo').value; if (f && t && f <= t) { ui.ppFrom = f; ui.ppTo = t; } ui.ppBy = $('#ppBy').value; render(); };
   ['#ppFrom', '#ppTo', '#ppBy'].forEach(k => { $(k).onchange = set; });
@@ -11537,6 +11588,7 @@ function customerContributionData() {
   return {from, to, cid, personal, customers, orders};
 }
 function pageCustomerReport() {
+  const money = currencyMoney('sales'), moneyK = n => globalSalesMoneyK(n);
   if (!ui.crFrom) [ui.crFrom, ui.crTo] = monthRange(0);
   if (ui.crCustomer == null) ui.crCustomer = '';
   const d = customerContributionData(), personal = d.personal, showGp = !personal && canCost();
@@ -11581,12 +11633,13 @@ function monthlyOperatingStats(so, sr, po, finance, personal = false) {
   const NON_OP_EXP = new Set(['采购付款', '供应商预付款', '销售退款']);
   const sales = sum(so, orderTotal), ret = sum(sr, orderTotal), netSales = sales - ret;
   const cost = sum(so, orderCost) - sum(sr, orderCost), gp = netSales - cost;
-  const exp = personal ? 0 : sum(finance.filter(f => f.type === 'expense' && !f.nonExpense && !NON_OP_EXP.has(f.category) && f.category !== '备用金发放' && f.category !== '农产品收购'), f => f.amount);
+  const exp = personal ? 0 : sum(finance.filter(f => f.type === 'expense' && !f.nonExpense && !NON_OP_EXP.has(f.category) && f.category !== '备用金发放' && f.category !== '农产品收购'), f => financeSales(f));
   return { count: so.length, sales, ret, netSales, recv: sum(so, o => o.received || 0),
     unpaid: sum(so, o => Math.max(0, orderTotal(o) - (o.received || 0))), cost, gp,
     rate: netSales ? gp / netSales * 100 : 0, purchase: sum(po, orderTotal), exp, net: gp - exp };
 }
 function pageDailyReport() {
+  const money = currencyMoney('sales'), moneyK = n => globalSalesMoneyK(n);
   const personal = isPersonalRpt(), showGp = !personal && canCost();
   const to = ui.drTo || today();
   const from = ui.drFrom || fmtDate(new Date(Date.now() - 13 * 86400000));
@@ -11605,8 +11658,8 @@ function pageDailyReport() {
     const purchase = sum(po, orderTotal);
     const inCnt = DOCS.filter(d => d.date === day && d.dir === 'in').length;
     const outCnt = DOCS.filter(d => d.date === day && d.dir === 'out').length;
-    const inc = sum(FIN.filter(f => f.date === day && f.type === 'income'), f => f.amount);
-    const exp = sum(FIN.filter(f => f.date === day && f.type === 'expense'), f => f.amount);
+    const inc = sum(FIN.filter(f => f.date === day && f.type === 'income'), f => financeSales(f));
+    const exp = sum(FIN.filter(f => f.date === day && f.type === 'expense'), f => financeSales(f));
     return { day, count: so.length, sales, ret, netSales, gp, purchase, inCnt, outCnt, inc, exp, netCash: inc - exp };
   });
   const T = k => sum(rows, r => r[k]);
@@ -11620,8 +11673,8 @@ function pageDailyReport() {
     </div>
     <div class="card"><div class="card-head"><h3>每日经营明细（共 ${rows.length} 天）</h3></div><div class="card-body" style="padding:12px 0 0"><div class="table-wrap"><table class="tbl compact">
       <thead><tr><th>日期</th><th class="num">销售单</th><th class="num">销售额</th><th class="num">退货</th><th class="num">净销售额</th>${showGp ? '<th class="num">毛利</th>' : ''}<th class="num">采购额</th><th class="num">入/出库单</th><th class="num">收入</th><th class="num">支出</th><th class="num">净现金流</th></tr></thead>
-      <tbody>${rows.map(r => `<tr><td><b>${r.day}</b></td><td class="num">${r.count}</td><td class="num">${money(r.sales)}</td><td class="num">${r.ret ? '-' + money(r.ret) : '-'}</td><td class="num"><b>${money(r.netSales)}</b></td>${showGp ? `<td class="num ${r.gp >= 0 ? 'pos' : 'neg'}">${money(r.gp)}</td>` : ''}<td class="num">${money(r.purchase)}</td><td class="num">${r.inCnt} / ${r.outCnt}</td><td class="num pos">${money(r.inc)}</td><td class="num neg">${money(r.exp)}</td><td class="num ${r.netCash >= 0 ? 'pos' : 'neg'}"><b>${money(r.netCash)}</b></td></tr>`).join('')}
-      <tr style="font-weight:700;background:var(--panel2)"><td>合计</td><td class="num">${T('count')}</td><td class="num">${money(T('sales'))}</td><td class="num">${T('ret') ? '-' + money(T('ret')) : '-'}</td><td class="num">${money(T('netSales'))}</td>${showGp ? `<td class="num ${T('gp') >= 0 ? 'pos' : 'neg'}">${money(T('gp'))}</td>` : ''}<td class="num">${money(T('purchase'))}</td><td class="num">${T('inCnt')} / ${T('outCnt')}</td><td class="num pos">${money(T('inc'))}</td><td class="num neg">${money(T('exp'))}</td><td class="num ${T('netCash') >= 0 ? 'pos' : 'neg'}">${money(T('netCash'))}</td></tr></tbody>
+      <tbody>${rows.map(r => `<tr><td><b>${r.day}</b></td><td class="num">${r.count}</td><td class="num">${money(r.sales)}</td><td class="num">${r.ret ? '-' + money(r.ret) : '-'}</td><td class="num"><b>${money(r.netSales)}</b></td>${showGp ? `<td class="num ${r.gp >= 0 ? 'pos' : 'neg'}">${money(r.gp)}</td>` : ''}<td class="num">${globalCnyMoney(r.purchase)}</td><td class="num">${r.inCnt} / ${r.outCnt}</td><td class="num pos">${money(r.inc)}</td><td class="num neg">${money(r.exp)}</td><td class="num ${r.netCash >= 0 ? 'pos' : 'neg'}"><b>${money(r.netCash)}</b></td></tr>`).join('')}
+      <tr style="font-weight:700;background:var(--panel2)"><td>合计</td><td class="num">${T('count')}</td><td class="num">${money(T('sales'))}</td><td class="num">${T('ret') ? '-' + money(T('ret')) : '-'}</td><td class="num">${money(T('netSales'))}</td>${showGp ? `<td class="num ${T('gp') >= 0 ? 'pos' : 'neg'}">${money(T('gp'))}</td>` : ''}<td class="num">${globalCnyMoney(T('purchase'))}</td><td class="num">${T('inCnt')} / ${T('outCnt')}</td><td class="num pos">${money(T('inc'))}</td><td class="num neg">${money(T('exp'))}</td><td class="num ${T('netCash') >= 0 ? 'pos' : 'neg'}">${money(T('netCash'))}</td></tr></tbody>
     </table></div></div></div>`;
   const apply = (f, t) => { if (f && t && f <= t) { ui.drFrom = f; ui.drTo = t; render(); } };
   $('#drFrom').onchange = () => apply($('#drFrom').value, $('#drTo').value);
@@ -11632,6 +11685,7 @@ function pageDailyReport() {
   $('#drExport').onclick = () => exportCSV('经营日报表', ['日期', '销售单数', '销售额', '退货额', '净销售额', ...(showGp ? ['毛利'] : []), '采购额', '入库单数', '出库单数', '现金收入', '现金支出', '净现金流'], rows.map(r => [r.day, r.count, r.sales.toFixed(2), r.ret.toFixed(2), r.netSales.toFixed(2), ...(showGp ? [r.gp.toFixed(2)] : []), r.purchase.toFixed(2), r.inCnt, r.outCnt, r.inc.toFixed(2), r.exp.toFixed(2), r.netCash.toFixed(2)]));
 }
 function pageReports() {
+  const money = currencyMoney('sales'), moneyK = n => globalSalesMoneyK(n);
   if (!ui.rptTab) ui.rptTab = 'overview';
   if (ui.rptTab === 'daily') return pageDailyReport();
   if (ui.rptTab === 'procurement')return uxProcurementReport();
@@ -11649,7 +11703,7 @@ function pageReports() {
   });
   const inRange = S.filter(o => months.includes(monthKey(o.date)));
   const pAmt = {}, cAmt = {};
-  inRange.forEach(o => { cAmt[o.customerId] = (cAmt[o.customerId] || 0) + orderTotal(o); o.items.forEach(i => { pAmt[i.productId] = pAmt[i.productId] || {amt:0, qty:0, gp:0}; pAmt[i.productId].amt += i.qty * i.price; pAmt[i.productId].qty += i.qty; pAmt[i.productId].gp += i.qty * (i.price - (i.cost || 0)); }); });
+  inRange.forEach(o => { cAmt[o.customerId] = (cAmt[o.customerId] || 0) + orderTotal(o); o.items.forEach(i => { pAmt[i.productId] = pAmt[i.productId] || {amt:0, qty:0, gp:0}; pAmt[i.productId].amt += i.qty * i.price; pAmt[i.productId].qty += i.qty; pAmt[i.productId].gp += i.qty * i.price - salesCost(i.qty * (i.cost || 0)); }); });
   const topP = Object.entries(pAmt).sort((a, b) => b[1].amt - a[1].amt).slice(0, 10);
   const topC = Object.entries(cAmt).sort((a, b) => b[1] - a[1]).slice(0, 8), cMax = topC[0] ? topC[0][1] : 1;
   const T = {sales:sum(stats, s => s.sales), ret:sum(stats, s => s.ret), netSales:sum(stats, s => s.netSales), recv:sum(stats, s => s.recv), unpaid:sum(stats, s => s.unpaid), gp:sum(stats, s => s.gp), exp:sum(stats, s => s.exp), net:sum(stats, s => s.net)};
@@ -11678,8 +11732,8 @@ function pageReports() {
     <tbody>${stats.map(s => `<tr><td>${s.mk}</td><td class="num">${s.count}</td><td class="num">${money(s.sales)}</td><td class="num">${money(s.ret)}</td><td class="num">${money(s.netSales)}</td><td class="num">${money(s.recv)}</td><td class="num">${money(s.unpaid)}</td></tr>`).join('')}
     <tr style="font-weight:700;background:var(--panel2)"><td>合计</td><td class="num">${sum(stats, s => s.count)}</td><td class="num">${money(T.sales)}</td><td class="num">${money(T.ret)}</td><td class="num">${money(T.netSales)}</td><td class="num">${money(T.recv)}</td><td class="num">${money(T.unpaid)}</td></tr></tbody>`
     : `<thead><tr><th>月份</th><th class="num">订单数</th><th class="num">销售额</th><th class="num">销售成本</th><th class="num">毛利</th><th class="num">毛利率</th><th class="num">采购额</th><th class="num">运营费用</th><th class="num">净利润</th></tr></thead>
-    <tbody>${stats.map(s => `<tr><td>${s.mk}</td><td class="num">${s.count}</td><td class="num">${money(s.sales)}</td><td class="num">${money(s.cost)}</td><td class="num">${money(s.gp)}</td><td class="num">${s.rate.toFixed(1)}%</td><td class="num">${money(s.purchase)}</td><td class="num">${money(s.exp)}</td><td class="num ${s.net >= 0 ? 'pos' : 'neg'}">${money(s.net)}</td></tr>`).join('')}
-    <tr style="font-weight:700;background:var(--panel2)"><td>合计</td><td class="num">${sum(stats, s => s.count)}</td><td class="num">${money(T.sales)}</td><td class="num">${money(sum(stats, s => s.cost))}</td><td class="num">${money(T.gp)}</td><td class="num">${T.netSales ? (T.gp / T.netSales * 100).toFixed(1) : 0}%</td><td class="num">${money(sum(stats, s => s.purchase))}</td><td class="num">${money(T.exp)}</td><td class="num ${T.net >= 0 ? 'pos' : 'neg'}">${money(T.net)}</td></tr></tbody>`}
+    <tbody>${stats.map(s => `<tr><td>${s.mk}</td><td class="num">${s.count}</td><td class="num">${money(s.sales)}</td><td class="num">${money(s.cost)}</td><td class="num">${money(s.gp)}</td><td class="num">${s.rate.toFixed(1)}%</td><td class="num">${globalCnyMoney(s.purchase)}</td><td class="num">${money(s.exp)}</td><td class="num ${s.net >= 0 ? 'pos' : 'neg'}">${money(s.net)}</td></tr>`).join('')}
+    <tr style="font-weight:700;background:var(--panel2)"><td>合计</td><td class="num">${sum(stats, s => s.count)}</td><td class="num">${money(T.sales)}</td><td class="num">${money(sum(stats, s => s.cost))}</td><td class="num">${money(T.gp)}</td><td class="num">${T.netSales ? (T.gp / T.netSales * 100).toFixed(1) : 0}%</td><td class="num">${globalCnyMoney(sum(stats, s => s.purchase))}</td><td class="num">${money(T.exp)}</td><td class="num ${T.net >= 0 ? 'pos' : 'neg'}">${money(T.net)}</td></tr></tbody>`}
   </table></div></div></div>`;
   $('#rptN').onchange = e => { ui.uxRptFrom='';ui.uxRptTo='';ui.rptN = +e.target.value; render(); };
   for(const id of ['uxRptFrom','uxRptTo'])$('#'+id).onchange=()=>{const from=$('#uxRptFrom').value,to=$('#uxRptTo').value;if(!from||!to)return;if(from>to||uxReportMonths(from,to).length>=120)return toast('请选择正确日期区间，最多十年','error');ui.uxRptFrom=from;ui.uxRptTo=to;render();};
@@ -12217,6 +12271,14 @@ function pageSettings() {
       ${isAdmin() ? `<div class="setting-row" style="margin-top:12px;border-top:1px solid var(--border)"><div class="sr-group" style="flex:1"><b>公司名称</b><small>显示在单据抬头，所有用户共享</small>
         <div style="display:flex;gap:8px;margin-top:6px"><input class="select" style="flex:1" id="sCompany" value="${esc(st.company)}"><button class="btn primary" data-act="saveCompany">保存</button></div></div></div>` : ''}
     </div></div></div>
+    ${isAdmin() ? `<div class="card" style="margin-top:16px"><div class="card-head"><h3>采购人民币 / 销售菲币</h3></div><div class="card-body">
+      <p>采购、入库和库存成本：CNY；销售、销售退货、商品售价和标签：PHP。未保存汇率前保持原人民币口径。</p>
+      <p class="sub-t">已有销售金额数字不变；保存后按 PHP 解释。汇率变化只重算成本、利润和跨币种汇总，不改原始单据金额或库存成本。记账凭证使用生成时的汇率，已记账凭证不追改。</p>
+      <div class="form-grid"><label class="field"><span>采购 / 入库币种</span><select id="fxPurchase" disabled>${Object.entries(CURRENCIES).map(([c,v])=>`<option value="${c}" ${c==='CNY'?'selected':''}>${c} · ${v[0]}</option>`).join('')}</select></label>
+      <label class="field"><span>销售币种</span><select id="fxSales" disabled>${Object.entries(CURRENCIES).map(([c,v])=>`<option value="${c}" ${c==='PHP'?'selected':''}>${c} · ${v[0]}</option>`).join('')}</select></label>
+      <label class="field"><span>汇率：1 CNY = 多少 PHP（必填）</span><input id="fxRate" type="number" min="0.000001" max="1000000" step="0.000001" value="${st.currency?.cnyToPhp??''}" placeholder="填写实际汇率"></label></div>
+      <button class="btn primary" data-act="saveCurrency" id="fxSave">保存币种与汇率</button><p class="sub-t">${st.currency?'当前：1 CNY = '+st.currency.cnyToPhp+' PHP':'尚未启用；请先核对历史销售金额口径并填写汇率。'}</p>
+    </div></div>`:''}
     ${isAdmin() ? `<div class="card" style="margin-top:16px"><div class="card-head"><h3>启用的功能模块</h3></div><div class="card-body">
       <p class="sub-t" style="margin-bottom:10px">未启用的模块对所有账号（包括管理员）隐藏，相关接口也会拒绝访问；数据不会删除，重新启用即可恢复。</p>
       <div style="display:flex;flex-wrap:wrap;gap:6px 22px">${Object.entries(META.modules).map(([k, l]) => `<label class="chk"><input type="checkbox" name="mod" value="${k}" ${(st.modules || []).includes(k) ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div>
@@ -14217,7 +14279,8 @@ function uxProcurementReport(){if(!canCost()||isPersonalRpt()||!can('purchase'))
  $('#view').innerHTML=pageHead('采购分析','金额含已分摊运杂费、扣退货；数量和均价按商品基本单位展示，供应商汇总不混加不同单位')+rptTabs()+'<div class="card"><div class="toolbar"><input type="date" id="uxPf" value="'+f.from+'"><input type="date" id="uxPt" value="'+f.to+'"><select id="uxPg"><option value="product">按商品</option><option value="supplier">按供应商</option></select><button class="btn" id="uxPexport">导出</button></div><div id="list-uxProcurement"></div></div>';$('#uxPg').value=f.group;const columns=[{t:f.group==='supplier'?'供应商':'商品',r:r=>esc(name(r))},...(f.group==='product'?[{t:'净采购数量（基本单位）',r:r=>num(r.qty)}]:[]),{t:'净采购金额',r:r=>money(r.amount)},{t:'上个等长期间金额',r:r=>money(prev.find(x=>x.id===r.id)?.amount||0)},{t:'金额变化',r:r=>money(r.amount-(prev.find(x=>x.id===r.id)?.amount||0))},...(f.group==='product'?[{t:'平均基本单位价',r:r=>r.average==null?'—':money(r.average)}]:[]),{t:'单据数',r:r=>r.orders}];mountList('uxProcurement',{rows:()=>rows,columns,search:r=>name(r)});for(const id of ['uxPf','uxPt','uxPg'])$('#'+id).onchange=()=>{const from=$('#uxPf').value,to=$('#uxPt').value;if(!from||!to||from>to)return toast('日期区间不正确','error');ui.uxProcurementRange={from,to,group:$('#uxPg').value};render();};$('#uxPexport').onclick=()=>exportCSV('采购分析',columns.map(c=>c.t),rows.map(r=>[name(r),...(f.group==='product'?[r.qty]:[]),r.amount,prev.find(x=>x.id===r.id)?.amount||0,r.amount-(prev.find(x=>x.id===r.id)?.amount||0),...(f.group==='product'?[r.average??'']:[]),r.orders]));
 }
 async function uxLocalBackups(){const files=await api('GET','/api/local-backups');openModal(modalHead('本地自动备份')+'<div class="m-body"><p>恢复会覆盖当前账套并退出所有登录，恢复前另存现场快照。数据库归档含项目附件；请先下载确认。</p><button class="btn" id="uxBackupNow">检查今日自动备份</button>'+files.map(f=>`<p>${esc(f.name)} · ${esc(f.modifiedAt)} · ${Math.ceil(f.size/1024)} KB <button class="btn" data-backup-download="${f.name}">下载</button> <button class="btn" data-backup-restore="${f.name}">恢复</button></p>`).join('')+'</div>','lg');$('#uxBackupNow').onclick=async()=>{await api('POST','/api/local-backups',{});uxLocalBackups();};$$('[data-backup-download]').forEach(b=>b.onclick=async()=>{const name=b.dataset.backupDownload,r=await fetch('/api/local-backups/'+encodeURIComponent(name)+'/download',{headers:{Authorization:'Bearer '+LS.get('token')}});if(!r.ok)return toast('备份下载失败','error');saveFile(name,'application/octet-stream',await r.arrayBuffer());});$$('[data-backup-restore]').forEach(b=>b.onclick=()=>formModal({title:'恢复覆盖当前账套',fields:[{n:'confirm',l:'填写完整文件名确认：'+b.dataset.backupRestore,req:1}],onSubmit:async v=>{await api('POST','/api/local-backups/'+encodeURIComponent(b.dataset.backupRestore)+'/restore',v);LS.set('token',null);location.reload();}}));}
-function uxAllocationForm(type,id,kind,picked){const total=sum(picked,o=>unpaidOf(kind,o));const fields=[{n:'date',l:'日期',type:'date',def:today()},{n:'amount',l:'本次实际收付款总额',type:'number',def:total,req:1},{n:'account',l:'资金账户',type:'select',opts:acctOpts()},{n:'note',l:'备注'}];formModal({title:'逐单指定合并核销额',fields,onSubmit:async v=>{const allocations=[...$$('[data-ux-allocate]')].map(x=>({orderId:x.dataset.uxAllocate,amount:Number(x.value)}));const r=await api('POST','/api/party-payments/batch',{...v,partyType:type==='customers'?'customer':'supplier',partyId:id,orderIds:picked.map(o=>o.id),allocations});await reload();partyPaymentView(type,id);toast('已核销 '+r.appliedOrders.length+' 张单');}});$('#mform').insertAdjacentHTML('beforeend','<div class="span2"><p>每单核销额可独立修改，总额须与实际款项一致，0 表示本次不核销该单。</p><table class="tbl"><thead><tr><th>单号</th><th>未结</th><th>本次核销</th></tr></thead><tbody>'+picked.map(o=>`<tr><td>${esc(o.no)}</td><td>${money(unpaidOf(kind,o))}</td><td><input type="number" step="0.01" min="0" max="${unpaidOf(kind,o)}" data-ux-allocate="${o.id}" value="${unpaidOf(kind,o)}"></td></tr>`).join('')+'</tbody></table><p id="uxAllocationSum"></p></div>');$$('[data-ux-allocate]').forEach(x=>x.oninput=()=>{const n=+$('[name=amount]').value,sumCents=sum([...$$('[data-ux-allocate]')],x=>Math.round(Number(x.value)*100));$('#uxAllocationSum').textContent='已分配 '+money(sumCents/100)+'，与实收付差 '+money(n-sumCents/100);});}
+function uxAllocationForm(type,id,kind,picked){
+  const money=currencyMoney(kind);const total=sum(picked,o=>unpaidOf(kind,o));const fields=[{n:'date',l:'日期',type:'date',def:today()},{n:'amount',l:'本次实际收付款总额',type:'number',def:total,req:1},{n:'account',l:'资金账户',type:'select',opts:acctOpts()},{n:'note',l:'备注'}];formModal({title:'逐单指定合并核销额',fields,onSubmit:async v=>{const allocations=[...$$('[data-ux-allocate]')].map(x=>({orderId:x.dataset.uxAllocate,amount:Number(x.value)}));const r=await api('POST','/api/party-payments/batch',{...v,partyType:type==='customers'?'customer':'supplier',partyId:id,orderIds:picked.map(o=>o.id),allocations});await reload();partyPaymentView(type,id);toast('已核销 '+r.appliedOrders.length+' 张单');}});$('#mform').insertAdjacentHTML('beforeend','<div class="span2"><p>每单核销额可独立修改，总额须与实际款项一致，0 表示本次不核销该单。</p><table class="tbl"><thead><tr><th>单号</th><th>未结</th><th>本次核销</th></tr></thead><tbody>'+picked.map(o=>`<tr><td>${esc(o.no)}</td><td>${money(unpaidOf(kind,o))}</td><td><input type="number" step="0.01" min="0" max="${unpaidOf(kind,o)}" data-ux-allocate="${o.id}" value="${unpaidOf(kind,o)}"></td></tr>`).join('')+'</tbody></table><p id="uxAllocationSum"></p></div>');$$('[data-ux-allocate]').forEach(x=>x.oninput=()=>{const n=+$('[name=amount]').value,sumCents=sum([...$$('[data-ux-allocate]')],x=>Math.round(Number(x.value)*100));$('#uxAllocationSum').textContent='已分配 '+money(sumCents/100)+'，与实收付差 '+money(n-sumCents/100);});}
 
 function uxOrderTermColumns(kind){const cfg=lists[kind];if(!cfg||cfg.columns.some(c=>c.t==='到期日'))return;cfg.columns.splice(cfg.columns.length-3,0,{t:'到期日',r:o=>esc(o.dueDate||o.date)+(unpaidOf(kind,o)>.001&&(o.dueDate||o.date)<today()?' '+badge('逾期','red'):'')});if(kind==='purchase')cfg.columns.splice(cfg.columns.length-3,0,{t:'预计到货',r:o=>esc(o.expectedDate||'未约定')+(o.expectedDate&&o.expectedDate<today()&&o.status!=='已作废'&&o.items.some(i=>lineDoneQty(kind,o,i)<i.qty)?' '+badge('催货','orange'):'')});renderList(kind);}
 /* ================= Agriculture, documents, contracts and fixed kits ================= */
@@ -14798,6 +14861,7 @@ const A = {
   saveApprove: () => mutate('PUT', '/api/settings', {docApprove:{in:$('#apIn').checked, out:$('#apOut').checked}, salesApproval:!!($('#apSales') && $('#apSales').checked)}, '审核设置已保存'),
   saveOverTol: () => mutate('PUT', '/api/settings', {overTolerancePct:+$('#sOverTol').value || 0, allowNegativeStock:!!($('#sAllowNeg') && $('#sAllowNeg').checked), hideStockDocPrice:!!($('#sHideDocPrice') && $('#sHideDocPrice').checked)}, '容差与仓库设置已保存'),
   expFlowModal: () => expFlowModal(),
+  saveCurrency: async () => { const rate=$('#fxRate').value; await mutate('PUT','/api/settings',{currency:{purchase:'CNY',sales:'PHP',cnyToPhp:rate}},'汇率已保存，成本和利润已按新汇率重算'); },
   saveCostMethod: () => mutate('PUT', '/api/settings', {costMethod:$('#costMethod').value}, '成本核算口径已保存'),
   updateCheck: () => updateCheck(),
   apkUpdate: () => { if (NATIVE && NATIVE.checkAppUpdate) NATIVE.checkAppUpdate(); else toast('请在安卓客户端里检查客户端更新', 'error'); },

@@ -1,3 +1,4 @@
+import {installCurrencyUI} from './helpers/currency-ui.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,6 +9,7 @@ function form(external=true,{pending=false,fail=false,kind='sales',fileOnly=fals
  const p={id:'p',name:'测试商品',unit:'个',stock:50},o={id:'o',no:'SO',items:[{productId:'p',qty:5}],...(external?{fulfillmentPolicy:{external:true,warehouseId:'reserved',overTolerancePct:0}}:{}),...(fileOnly?{ecommerceOrderId:'file',wh:'reserved'}:{})};
  const nodes={'#ofWh':{value:''},'#ofOk':{},'[data-of-qty="0"]':{value:'2'}},calls=[],messages=[];let rendered='',closed=0;
  const ctx=vm.createContext({db:{products:[p],customers:[],employees:[],carriers:[],settings:{overTolerancePct:50}},byId:(xs,id)=>xs.find(x=>x.id===id),lineLeftQty:()=>5,lineDoneQty:()=>0,linePendingQty:()=>0,rateOf:()=>1,whs:()=>[{id:'reserved'},{id:'other'}],pickFulfillWh:()=> 'other',multiWh:()=>true,whOpts:w=>`<option value="${w}" selected>${w}</option>`,openModal:markup=>{rendered=markup;nodes['#ofWh'].value=/option value="([^"]+)" selected/.exec(markup)[1];},modalHead:()=>'',esc:v=>String(v??''),inUnit:v=>v,whQty:()=>50,shipOn:()=>false,can:()=>false,ic:()=>'',docApproveOn:()=>pending,$:s=>nodes[s],document:{querySelector:s=>nodes[s]},toast:(...args)=>messages.push(args),api:async(method,url,body)=>{calls.push({method,url,body});if(fail)throw Error('订单已冻结');return {id:'o',lastStockDocId:'doc',lastStockDocStatus:pending?'待审核':'正常'};},reload:async()=>{},render:()=>{},closeModal:()=>closed++});
+ installCurrencyUI(ctx);
  vm.runInContext(extract('async function mutate(', 'function isQtyInvalid(')+extract('function orderFulfillModal(','function orderAct('),ctx);ctx.orderFulfillModal(kind,o);
  return {ctx,nodes,calls,messages,rendered,closed:()=>closed};
 }
