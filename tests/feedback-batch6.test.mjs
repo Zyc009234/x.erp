@@ -273,3 +273,32 @@ test('采购提交与审批权限拆分：普通采购员不能自审采购单�
   assert.equal(prApp.status, 200, JSON.stringify(prApp.json));
   assert.equal(prApp.json.status, '批准');
 });
+
+test('商品导入支持整数与小数期初库存/安全库存，小数期初自动开启允许小数', async () => {
+  const res = await req('POST', '/api/products/import', {
+    rows: [
+      { sku: 'IMP-INT-01', name: '整数商品', unit: '个', cost: 10, price: 20, stock: 100, safety: 10 },
+      { sku: 'IMP-DEC-01', name: '散装大米', unit: '公斤', cost: 5.5, price: 8, stock: 100.5, safety: 10.25 }
+    ],
+    update: true
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.created, 2);
+
+  const data = (await req('GET', '/api/data')).json.data;
+  const pInt = data.products.find(p => p.sku === 'IMP-INT-01');
+  const pDec = data.products.find(p => p.sku === 'IMP-DEC-01');
+  assert.equal(pInt.stock, 100);
+  assert.equal(pInt.safety, 10);
+  assert.ok(!pInt.dec);
+  assert.equal(pDec.stock, 100.5);
+  assert.equal(pDec.safety, 10.25);
+  assert.equal(pDec.dec, true);
+
+  // 负数期初仍应被拒绝
+  const bad = await req('POST', '/api/products/import', {
+    rows: [{ sku: 'IMP-BAD-01', name: '负数商品', unit: '公斤', stock: -1.5 }],
+    update: true
+  });
+  assert.equal(bad.status, 400);
+});

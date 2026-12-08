@@ -1190,7 +1190,7 @@ function saveEntity(ctx, col, id, noTx = false) {
       if (mine.some(c => used.has(c))) fail('条码已被其他商品使用');
       r.stock = rec ? rec.stock : r.dec ? round4(r.stock || 0) : Math.round(r.stock || 0);
       r.wh = rec ? rec.wh : undefined;
-      r.safety = Math.round(r.safety || 0);
+      r.safety = r.dec ? round4(r.safety || 0) : Math.round(r.safety || 0);
       r.shelfDays = Math.round(r.shelfDays || 0);
       if (r.regExp && !isDate(r.regExp)) fail('注册证有效期格式应为 YYYY-MM-DD');
       if (rec && rec.stock !== 0) r.cost = rec.cost;  // 有库存时成本由成本口径自动计算
@@ -3874,7 +3874,7 @@ function importProducts(ctx) {
         if (!Number.isFinite(n) || n < 0 || (int && !Number.isInteger(n))) { err(`${label}「${raw[k]}」不正确`); return null; }
         return round4(n);
       };
-      const cost = num('cost', '成本价'), price = num('price', '销售价'), stock = num('stock', '期初库存', true), safety = num('safety', '安全库存', true), weight = num('weight', '重量');
+      const cost = num('cost', '成本价'), price = num('price', '销售价'), stock = num('stock', '期初库存'), safety = num('safety', '安全库存'), weight = num('weight', '重量');
       if ([cost, price, stock, safety, weight].includes(null)) return;
       const fields = {};
       for (const k of ['name', 'spec', 'brand', 'category', 'unit', 'buyUnit', 'saleUnit', 'remark']) if (raw[k] !== undefined && raw[k] !== null && String(raw[k]).trim() !== '') fields[k] = str(raw[k], k === 'remark' ? 500 : 200);
@@ -3897,6 +3897,12 @@ function importProducts(ctx) {
       if (clash) return err(`条码 ${clash} 已被商品 ${codeOwner.get(clash)} 使用`);
       mine.forEach(c => codeOwner.set(c, sku));
       if (safety !== undefined) fields.safety = safety;
+      if (raw.dec !== undefined && raw.dec !== null && String(raw.dec).trim() !== '') {
+        const dv = String(raw.dec).trim().toLowerCase();
+        if (['true', '是', '1', 'yes', 'y'].includes(dv)) fields.dec = true;
+        else if (['false', '否', '0', 'no', 'n'].includes(dv)) fields.dec = false;
+      }
+      if ((stock !== undefined && !Number.isInteger(stock)) || (safety !== undefined && !Number.isInteger(safety))) fields.dec = true;
       if (weight !== undefined) fields.weight = round3(weight);
       if (canP && price !== undefined) fields.price = round2(price);
       try { if (gap) fields.customValues = gap.cleanCustom(ctx, raw, old); } catch (e) { return err(e.message); }

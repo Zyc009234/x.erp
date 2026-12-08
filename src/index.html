@@ -5726,7 +5726,7 @@ const IMPORT_COLS = [['sku', '商品编码', ['编码', 'sku', '货号', '商品
   ['barcode', '条码', ['商品条码', '条形码']], ['units', '辅助单位', ['多单位', '单位换算']], ['weight', '重量kg', ['重量', '单重', '毛重', '重量公斤', '重量(kg)']],
   ['regNo', '注册证号', ['注册证号', '注册证', '备案号', '备案凭证号']], ['regHolder', '注册人', ['注册人', '注册人名称', '备案人']],
   ['manufacturer', '生产厂家', ['生产厂家', '生产企业', '生产企业名称']], ['prodLicense', '生产许可证号', ['生产许可证号', '生产许可证']],
-  ['regExp', '注册证有效期', ['注册证有效期', '注册证有效期至', '注册证到期日']], ['buyUnit', '默认采购单位', ['采购单位']], ['saleUnit', '默认销售单位', ['销售单位']]];
+  ['regExp', '注册证有效期', ['注册证有效期', '注册证有效期至', '注册证到期日']], ['buyUnit', '默认采购单位', ['采购单位']], ['saleUnit', '默认销售单位', ['销售单位']], ['dec', '允许小数', ['允许小数数量', '小数数量', '支持小数']]];
 function loadXLSX() {
   if (window.XLSX) return Promise.resolve(window.XLSX);
   return new Promise((ok, bad) => {
@@ -5809,7 +5809,7 @@ function importPreview(rows, update, fileName) {
     if (!sku) msg.push('编码为空'); else if (seen.has(sku)) msg.push('编码重复'); seen.add(sku);
     if (!ex && !String(r.name ?? '').trim()) msg.push('新商品缺少名称');
     [['cost', '成本价'], ['price', '销售价'], ['weight', '重量']].forEach(([k, l]) => { if (!isNum(r[k])) msg.push(l + '不正确'); });
-    [['stock', '期初库存'], ['safety', '安全库存']].forEach(([k, l]) => { if (!isNum(r[k], true)) msg.push(l + '须为非负整数'); });
+    [['stock', '期初库存'], ['safety', '安全库存']].forEach(([k, l]) => { if (!isNum(r[k])) msg.push(l + '须为非负数'); });
     if (r.units !== '' && r.units != null) { try { textToUnits(r.units); } catch (e) { msg.push(e.message); } }
     const st = msg.length ? '错误' : ex ? (update ? '更新' : '跳过') : '新增';
     if (ex && !msg.length && r.stock !== '' && r.stock != null && +r.stock !== ex.stock) msg.push('已有商品不改库存（当前 ' + ex.stock + '）');

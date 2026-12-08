@@ -10860,5 +10860,9 @@
   "分类最多三级，不能移入自身子分类；改名后的所有后代也必须在三级以内": "Categories support up to three levels. A category cannot be moved into its own descendants, and every descendant must remain within three levels after renaming.",
   "第 1 级 · 数量含全部子分类": "Level 1 · Counts include all subcategories",
   "第 2 级 · 数量含全部子分类": "Level 2 · Counts include all subcategories",
-  "第 3 级 · 数量含全部子分类": "Level 3 · Counts include all subcategories"
+  "第 3 级 · 数量含全部子分类": "Level 3 · Counts include all subcategories",
+  "允许小数": "Allow decimals",
+  "小数数量": "Decimal quantity",
+  "支持小数": "Supports decimals",
+  "须为非负数": "must be a non-negative number"
 }
