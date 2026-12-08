@@ -1117,6 +1117,7 @@ function canAccessDelivery(rec, ctx) {
 function saveEntity(ctx, col, id, noTx = false) {
   const E = ENTITY[col] || fail('接口不存在', 404), v = clean(col, ctx.body);
   if (col === 'products') {
+    if('category' in v)v.category=categoryName(v.category,true);
     if (!seesCost(ctx.perms)) delete v.cost;
     if (!seesSalePrice(ctx.perms)) delete v.price;
   }
@@ -3139,10 +3140,10 @@ function applyCounts(o, lines) {
   }
 }
 function createCheck(ctx) {
-  const b = ctx.body, cat = str(b.category, 50), empty = !!b.empty;
+  const b = ctx.body, cat = categoryName(b.category??'',true), empty = !!b.empty;
   let ps = empty ? [] : list('products').filter(p=>!p.archived);
   if (!empty) {
-    if (cat) ps = ps.filter(p => p.category === cat);
+    if (cat) ps = ps.filter(p => categoryMatch(p.category,cat));
     if (Array.isArray(b.productIds) && b.productIds.length) { const s = new Set(b.productIds); ps = ps.filter(p => s.has(p.id)); }
     if (!ps.length) fail('没有符合条件的商品');
     ps.sort((x, y) => String(x.sku).localeCompare(String(y.sku)));
@@ -3877,6 +3878,7 @@ function importProducts(ctx) {
       if ([cost, price, stock, safety, weight].includes(null)) return;
       const fields = {};
       for (const k of ['name', 'spec', 'brand', 'category', 'unit', 'buyUnit', 'saleUnit', 'remark']) if (raw[k] !== undefined && raw[k] !== null && String(raw[k]).trim() !== '') fields[k] = str(raw[k], k === 'remark' ? 500 : 200);
+      if(fields.category!==undefined){try{fields.category=categoryName(fields.category,true);}catch(e){return err(e.message);}}
       const old = bySku.get(sku);
       if (old && fields.unit && fields.unit !== old.unit && productBaseUnitUsed(old)) return err('基本单位已经使用过，不能修改');
       if (raw.barcode !== undefined && raw.barcode !== null && String(raw.barcode).trim() !== '') fields.barcode = str(raw.barcode, 64);
@@ -5305,6 +5307,7 @@ function restore(ctx) {
   const src = b.data && typeof b.data === 'object' && !Array.isArray(b.data) ? b.data : b;  // 同时兼容单机版备份
   if (!Array.isArray(src.products) || !Array.isArray(src.sales)) fail('备份文件格式不正确');
   tx(() => {
+    for(const p of src.products)if(p.category!=null)p.category=categoryName(p.category,true);
     writeAll(src);
     if (b.settings && typeof b.settings === 'object' && !Array.isArray(b.settings)) {
       const cur = getMeta('settings', {}), inc = sanitizePrintSettings(b.settings), next = { ...cur };
@@ -5320,7 +5323,8 @@ function restore(ctx) {
       if (inc.printTpl && typeof inc.printTpl === 'object') next.printTpl = inc.printTpl;
       if (inc.printTplList && typeof inc.printTplList === 'object') next.printTplList = inc.printTplList;
       if (inc.printTplActive && typeof inc.printTplActive === 'object') next.printTplActive = inc.printTplActive;
-      if (Array.isArray(inc.categories)) next.categories = inc.categories.map(x => str(x, 40)).filter(Boolean).slice(0, 200);
+      if (Array.isArray(inc.categories)) next.categories = categoryPaths(inc.categories);
+      if(next.categories?.length>200)fail('商品分类最多 200 个（含父级）');
       if (Array.isArray(inc.departments)) next.departments = inc.departments.map(x => str(x, 40)).filter(Boolean).slice(0, 200);
       if (Array.isArray(inc.expCats)) next.expCats = inc.expCats.map(x => str(x, 40)).filter(Boolean).slice(0, 100);
       const eflow = inc.expenseFlow || inc.expFlow;
@@ -8811,6 +8815,56 @@ function cleanTpl(t) {
   return { shopAddress: str(t.shopAddress, 200), shopPhone: str(t.shopPhone, 80), title: str(t.title, 20), header: str(t.header, 300), footer: str(t.footer, 300), signs: str(t.signs, 100),
     fontSize: Math.min(24, Math.max(10, size)), paper, paperW, font, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes, upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
 }
+// Product categories use canonical slash-separated paths; no IDs or inventory migration.
+function categoryName(raw,allowEmpty=false){
+  if(raw==null&&allowEmpty)return '';
+  if(typeof raw!=='string')fail('商品分类须为文字路径');
+  const text=raw.trim();if(!text&&allowEmpty)return '';
+  const parts=text.split('/').map(x=>x.trim());
+  if(!text||parts.some(x=>!x||x.length>40||/[\x00-\x1f\x7f]/.test(x)))fail('分类名称不能为空，每级最多 40 字，路径用 / 分隔');
+  if(parts.length>3)fail('商品分类最多三级');
+  return parts.join('/');
+}
+const categoryMatch=(value,parent)=>value===parent||String(value||'').startsWith(parent+'/');
+function categoryPaths(values){
+  const result=new Set();for(const value of values){if(!value)continue;const parts=categoryName(value).split('/');for(let i=1;i<=parts.length;i++)result.add(parts.slice(0,i).join('/'));}return [...result];
+}
+function saveCategories(ctx){
+  const b=ctx.body,s=getMeta('settings',{}),products=list('products');
+  if(b.list!==undefined&&!Array.isArray(b.list))fail('商品分类列表格式不正确');
+  const existing=[...(s.categories||[]),...products.map(p=>p.category).filter(Boolean)];
+  const input=b.list===undefined?existing:b.list;
+  if(input.length>200)fail('商品分类最多 200 个（含父级）');
+  let names=categoryPaths(input),changed=0,note='';
+  const known=categoryPaths([...existing,...names]);
+  const changes=[];
+  if(b.rename){
+    const from=categoryName(b.rename.from),to=categoryName(b.rename.to);
+    if(!known.includes(from))fail('商品分类不存在',404);
+    if(from!==to){
+      if(to.startsWith(from+'/'))fail('不能把分类移动到自身或自己的子分类下面');
+      const mapped=value=>categoryMatch(value,from)?categoryName(to+value.slice(from.length)):value;
+      // Validate every descendant before writing anything (including categories omitted by a stale client).
+      for(const value of known)if(categoryMatch(value,from))mapped(value);
+      names=categoryPaths([...names,...known.filter(v=>categoryMatch(v,from))].map(mapped));
+      for(const p of products)if(categoryMatch(p.category,from))changes.push({...p,category:mapped(p.category)});
+      note=`改名「${from}」→「${to}」`;
+    }
+  }
+  if(b.remove){
+    const name=categoryName(b.remove);
+    if(known.some(v=>v.startsWith(name+'/')))fail('请先删除或改名商品分类下的子分类');
+    if(b.rename)fail('分类改名和删除请分别操作');
+    names=names.filter(v=>v!==name);
+    for(const p of products)if(p.category===name)changes.push({...p,category:''});
+    note=`删除「${name}」，原商品改为未分类`;
+  }
+  if(names.length>200)fail('商品分类最多 200 个（含父级）');
+  tx(()=>{for(const p of changes){put('products',p);changed++;}s.categories=names;setMeta('settings',s);});
+  audit(ctx,'修改商品分类',(note||names.join('、'))+`；同步 ${changed} 个商品`);
+  return {categories:names,changed};
+}
+
 // 商品分类 / 员工部门：列表存在设置里（没被用到的也能保留）；改名 / 删除同时改掉用到它的记录
 function namedList(ctx, { key, col, field, label, unit, empty }) {
   const b = ctx.body, s = getMeta('settings', {});
@@ -8847,7 +8901,7 @@ function namedList(ctx, { key, col, field, label, unit, empty }) {
   audit(ctx, '修改' + label, note || label + '：' + names.join('、'));
   return { [key]: names, changed };
 }
-route('PUT', '/api/categories', ctx => namedList(ctx, { key: 'categories', col: 'products', field: 'category', label: '商品分类', unit: '个商品', empty: '未分类' }), { perm: 'prod.edit' });
+route('PUT', '/api/categories', saveCategories, { perm: 'prod.edit' });
 route('PUT', '/api/departments', ctx => namedList(ctx, { key: 'departments', col: 'employees', field: 'dept', label: '部门', unit: '名员工', empty: '未分配部门' }), { perm: 'hr' });
 route('POST', '/api/customers/:id/followups', ctx => tx(() => {
   const c = get('customers', ctx.params.id) || fail('客户不存在', 404);
