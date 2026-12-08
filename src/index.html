@@ -6,6 +6,7 @@
 <title>x.erp</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236366f1'/%3E%3Cstop offset='1' stop-color='%2306b6d4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='url(%23g)'/%3E%3Ctext x='32' y='45' font-size='38' font-family='Arial' font-weight='bold' fill='white' text-anchor='middle'%3EE%3C/text%3E%3C/svg%3E">
 <script src="vendor/chart.umd.min.js"></script>
+<script src="vendor/i18n.js"></script>
 <style>
 :root{
   --bg:#f4f6fb;--panel:#fff;--panel2:#f9fafb;--text:#1f2937;--muted:#6b7280;--border:#e8ebf2;
@@ -744,7 +745,7 @@ const LS = {
   get(k, d) { try { const v = localStorage.getItem('erp_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('erp_' + k, JSON.stringify(v)); } catch (e) {} }
 };
-const prefs = Object.assign({theme:'light', side:'dark', pageSize:10}, LS.get('prefs', {}));
+const prefs = Object.assign({theme:'light', side:'dark', pageSize:10, language:'zh-CN'}, LS.get('prefs', {}));
 const NATIVE = window.XerpApp || null;  // 在 x.erp 安卓客户端里运行时，由客户端注入（扫码、保存文件、打印、切换服务器）
 let db = {settings:{theme:prefs.theme, pageSize:prefs.pageSize}, products:[], customers:[], suppliers:[], employees:[], sales:[], purchases:[], salesReturns:[], purchaseReturns:[], stockLogs:[], stockDocs:[], checkDocs:[], finance:[], partyPayments:[], projects:[], warehouses:[], transferDocs:[], batches:[], serials:[], carriers:[], shipments:[], shipBills:[], deliveries:[], invoices:[], grainDocs:[], grainVehicles:[], grainTransports:[], grainReturns:[], grainConfirmations:[], dryingSettlements:[], grainSettlements:[], outsourceOrders:[]};
 let ME = null, META = {modules:{}, perms:[], templates:{}, docTypes:{in:[], out:[]}, defaultWh:'w1'}, CLIENT_MODE = false, SERVER_ADDR = '', pending = 0, dataSig = '', PORTAL = null, PORTAL_COMPANIES = [], PORTAL_COMPANY = null, PORTAL_ADMIN = false;
@@ -841,6 +842,7 @@ async function reload() {
   const sig = JSON.stringify(d.data) + JSON.stringify(d.settings) + JSON.stringify(ME.perms);
   const changed = sig !== dataSig; dataSig = sig;
   db = {warehouses:[], transferDocs:[], batches:[], serials:[], carriers:[], shipments:[], shipBills:[], deliveries:[], expenses:[], advances:[], partyPayments:[], projects:[], contracts:[], contractTpls:[], attendance:[], leaves:[], payrolls:[], fixedAssets:[], engJobs:[], repairOrders:[], fieldPlots:[], farmLogs:[], grainVehicles:[], grainTransports:[], grainReturns:[], grainConfirmations:[], dryingSettlements:[], grainSettlements:[], outsourceOrders:[], ...d.data, settings:{...d.settings, version:d.version, theme:db.settings.theme, pageSize:db.settings.pageSize, user:ME.name}};
+  refreshI18nBusiness();
   return changed;
 }
 // 发起写操作 → 成功后重新拉取数据并刷新界面；写成功但刷新失败时仍关闭弹窗避免重复提交
@@ -975,6 +977,7 @@ document.addEventListener('paste', e => {
   toast(`已从剪贴板粘贴 ${imgFiles.length} 张图片`, 'info');
 });
 async function boot() {
+  try { await initInterfaceLanguage(); } catch(e) { console.warn('English translations unavailable',e.message); }
   applyTheme();
   if (window.XERP_DEMO) {
     // 在线演示：登录页给出演示账号，顶部常驻提示条
@@ -1046,6 +1049,26 @@ const orderDisplayStatus = (kind, o) => {
 };
 const orderHasDocs = o => db.stockDocs.some(d => d.srcOrderId === o.id && ['正常', '待审核'].includes(d.status));
 const badge = (t, c) => `<span class="badge ${c || STATUS_COLOR[t] || 'gray'}">${esc(t)}</span>`;
+
+function refreshI18nBusiness(force=false){
+  if(!force&&globalThis.XerpI18n?.getLanguage()!=='en')return;
+  const values=[ME?.name,ME?.username,db.settings.company];
+  const fields=new Set(['name','title','party','partyName','farmerName','contact','phone','address','remark','note','reason','description','content','body','spec','brand','sku','barcode','batchNo','no','deviceName','deviceModel','faultDesc','diagnosis']);
+  const walk=(value,key='',depth=0)=>{if(depth>10||value==null)return;if(typeof value==='string'){if(fields.has(key))values.push(value);return;}if(Array.isArray(value)){for(const row of value)walk(row,key,depth+1);}else if(typeof value==='object')for(const [k,v] of Object.entries(value))walk(v,k,depth+1);};
+  for(const [key,value]of Object.entries(db))if(key!=='settings')walk(value);
+  globalThis.XerpI18n?.setBusinessValues(values);
+}
+async function setInterfaceLanguage(value){
+  const next=value==='en'?'en':'zh-CN';
+  if(!globalThis.XerpI18n)throw new Error('Language resources are unavailable. Please refresh.');
+  if(next==='en')refreshI18nBusiness(true);
+  await globalThis.XerpI18n.setLanguage(next);prefs.language=next;LS.set('prefs',prefs);
+}
+async function initInterfaceLanguage(){
+  if(!globalThis.XerpI18n)return;
+  refreshI18nBusiness();await globalThis.XerpI18n.init();
+  for(const key of ['confirm','alert','prompt']){const original=window[key].bind(window);window[key]=(message,...args)=>original(globalThis.XerpI18n.text(message),...args);}
+}
 
 /* ================= UI 基础 ================= */
 let charts = [];
@@ -1224,6 +1247,7 @@ const tabs = (key, items) => `<div class="tabs">${items.map(([v, l]) => `<button
 const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const PALETTE = ['#6366f1', '#06b6d4', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#14b8a6', '#f97316', '#84cc16', '#64748b'];
 function chart(id, cfg) {
+  globalThis.XerpI18n?.translateChart(cfg);
   const el = document.getElementById(id); if (!el) return;
   if (!window.Chart) { el.parentElement.innerHTML = '<div class="empty">图表组件加载失败，请刷新页面重试</div>'; return; }
   Chart.defaults.color = cssVar('--muted');
@@ -1253,7 +1277,7 @@ function pageDashboard() {
   const top = Object.entries(pAmt).sort((a, b) => b[1] - a[1]).slice(0, 6), topMax = top[0] ? top[0][1] : 1;
 
   $('#view').innerHTML = `
-  <div class="card welcome mb"><div><h2>${greet}，${esc(db.settings.user)} 👋</h2><p>今天是 ${new Date().toLocaleDateString('zh-CN', {year:'numeric', month:'long', day:'numeric', weekday:'long'})}，您有 ${toShip + toApprove + toIn} 项订单待办${low.length ? `、${low.length} 项库存预警` : ''}。</p></div>
+  <div class="card welcome mb"><div><h2>${greet}，${esc(db.settings.user)} 👋</h2><p>今天是 ${new Date().toLocaleDateString(globalThis.XerpI18n?.getLanguage()==='en'?'en-US':'zh-CN', {year:'numeric', month:'long', day:'numeric', weekday:'long'})}，您有 ${toShip + toApprove + toIn} 项订单待办${low.length ? `、${low.length} 项库存预警` : ''}。</p></div>
     <div class="tb-right"><button class="btn" data-act="orderNew" data-id="sales">${ic('plus')}新建销售单</button><button class="btn" data-act="orderNew" data-id="purchase">${ic('plus')}新建采购单</button></div></div>
   <div class="grid g4 mb">
     ${kpi('本月销售额', moneyK(curS), 'sales', 'primary', trendHtml(curS, prevS))}
@@ -1670,7 +1694,7 @@ function pageProducts() {
   <div class="card">${toolbar('products', {placeholder:'搜索编码 / 名称 / 品牌 / 规格', filters, buttons:btns})}<div id="list-products"></div></div>`;
   mountList('products', {rows:() => db.products, search:p => p.sku + (p.barcode || '') + p.name + (p.brand || '') + (p.spec || '') + p.category + (p.regNo || '') + (p.regHolder || '') + (p.manufacturer || '') + customDefs().map(f => customText(p,f)).join(' '), filters, columns:[
     {t:'商品编码', r:p => `<span class="sub-t">${esc(p.sku)}</span>${p.barcode ? `<div class="sub-t">${ic('barcode')} ${esc(p.barcode)}</div>` : ''}`, s:p => p.sku},
-    {t:'商品名称', r:p => `<div class="pcell">${pimg(p)}<div><b>${esc(p.name)}</b>${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}${can('bom') && (p.bom || []).length ? ` <a class="badge purple plain" data-act="bomOpen" data-id="${p.id}" title="BOM 物料清单">BOM ${p.bom.length}</a>` : ''}${p.spec ? `<div class="sub-t">${esc(p.spec)}</div>` : ''}</div></div>`, s:p => p.name},
+    {t:'商品名称', r:p => `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}${can('bom') && (p.bom || []).length ? ` <a class="badge purple plain" data-act="bomOpen" data-id="${p.id}" title="BOM 物料清单">BOM ${p.bom.length}</a>` : ''}${p.spec ? `<div class="sub-t">${esc(p.spec)}</div>` : ''}</div></div>`, s:p => p.name},
     {t:'品牌', r:p => p.brand ? badge(p.brand, 'blue plain') : '<span class="sub-t">-</span>', s:p => p.brand || ''},
     {t:'分类', r:p => badge(p.category, 'primary plain')},
     {t:'单位', r:p => esc(p.unit) + ((p.units || []).length ? `<div class="sub-t">${p.units.map(u => '1' + esc(u.name) + '=' + u.rate + esc(p.unit)).join(' ')}</div>` : '')},
@@ -2160,7 +2184,7 @@ function pageInventory() {
     if ($('#invWh')) $('#invWh').onchange = e => { ui.invWh = e.target.value; render(); };
     const whSplit = p => multiWh() && !W ? `<div class="sub-t">${db.warehouses.filter(w => whQty(p, w.id)).map(w => esc(w.name) + ' ' + whQty(p, w.id)).join(' · ') || '各仓均无库存'}</div>` : '';
     mountList('inv', {rows:() => db.products, search:p => p.sku + (p.barcode || '') + p.name + (p.spec || ''), filters, columns:[
-      {t:'商品', r:p => `<div class="pcell">${pimg(p)}<div><b>${esc(p.name)}</b>${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}<div class="sub-t">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''} · ${esc(p.category)}</div></div></div>`, s:p => p.name},
+      {t:'商品', r:p => `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}<div class="sub-t">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''} · ${esc(p.category)}</div></div></div>`, s:p => p.name},
       {t:W ? whName(W) + '库存' : '当前库存', cls:'num', r:p => `<b>${num(q(p))}</b> ${esc(p.unit)}${stockText(p, q(p)) ? `<div class="sub-t">${esc(stockText(p, q(p)))}</div>` : ''}${whSplit(p)}`, s:q},
       {t:'安全库存', cls:'num', r:p => num(p.safety)},
       {t:'库存水位', r:p => { const pct = Math.min(100, q(p) / ((p.safety || 1) * 3) * 100); const c = st(p)[1]; return `<div class="prog"><div class="bar"><i style="width:${pct}%;background:var(--${c})"></i></div></div>`; }},
@@ -2481,7 +2505,7 @@ function productPicker({wh, have = [], onPick}) {
     const all = rows(), list = all.slice(0, LIMIT);
     $('#pkRows').innerHTML = list.map(p => { const on = sel.includes(p.id), q = qOf(p); return `<tr class="pk-row ${on ? 'on' : ''}" data-pid="${p.id}">
       <td><input type="checkbox" ${on ? 'checked' : ''} tabindex="-1"></td>
-      <td><div class="pcell">${pimg(p, 32, false)}<div><b>${esc(p.name)}</b>${inDoc.has(p.id) ? ' <span class="badge blue plain">已在单中</span>' : ''}<div class="sub-t">${esc(p.sku)}${p.brand ? ' · ' + esc(p.brand) : ''}${p.spec ? ' · ' + esc(p.spec) : ''}${p.barcode ? ' · ' + esc(p.barcode) : ''}</div></div></div></td>
+      <td><div class="pcell">${pimg(p, 32, false)}<div><b data-i18n-user>${esc(p.name)}</b>${inDoc.has(p.id) ? ' <span class="badge blue plain">已在单中</span>' : ''}<div class="sub-t">${esc(p.sku)}${p.brand ? ' · ' + esc(p.brand) : ''}${p.spec ? ' · ' + esc(p.spec) : ''}${p.barcode ? ' · ' + esc(p.barcode) : ''}</div></div></div></td>
       <td>${esc(p.category || '-')}</td><td>${esc(p.unit)}</td><td class="num ${q <= 0 ? 'neg' : ''}">${q}</td>${pr ? `<td class="num">${p.price != null ? money(p.price) : '-'}</td>` : ''}</tr>`; }).join('')
       || `<tr><td colspan="${pr ? 6 : 5}" class="sub-t" style="text-align:center;padding:24px">没有符合条件的商品${can('prod.edit') ? `，<a class="link" id="pkNewLink">新建「${esc(kw || '新商品')}」</a>` : ''}</td></tr>`;
     $('#pkAll').checked = list.length > 0 && list.every(p => sel.includes(p.id));
@@ -2891,6 +2915,7 @@ function docModal(dir, productId, type0, src, editDoc) {
 
 /* ---------- 出入库单：查看 / 打印 / 作废 ---------- */
 function rmbUpper(v) {
+  if(globalThis.XerpI18n?.getLanguage()==='en')return globalThis.XerpI18n.amountWords(v);
   const D = '零壹贰叁肆伍陆柒捌玖', cents = Math.round(Math.abs(+v || 0) * 100), jiao = Math.floor(cents / 10) % 10, fen = cents % 10;
   let n = Math.floor(cents / 100), out = '';
   const frac = (jiao ? D[jiao] + '角' : fen && n ? '零' : '') + (fen ? D[fen] + '分' : '');
@@ -3389,6 +3414,7 @@ function printFrame(title, body, paperKey, tpl) {
 }
 // 打印一份完整的 HTML：浏览器里用隐藏 iframe；安卓客户端里交给系统打印
 function printHtml(title, html) {
+  if(globalThis.XerpI18n){refreshI18nBusiness();title=globalThis.XerpI18n.text(title);html=globalThis.XerpI18n.translateHTML(html);}
   if (NATIVE) return NATIVE.print(title, html);
   // 手机浏览器：iOS 上新开窗口写 document 常常是空白页，改成在当前页面铺一层打印内容再调系统打印
   if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) {
@@ -3568,7 +3594,7 @@ function checkOpen(id) {
       <div class="tb-right">${editable ? `<button class="btn sm" id="ckFill" title="把还没录入的商品实盘数填成当前账面数">未录入的按账面填充</button>` : ''}${editable && NATIVE && NATIVE.scanInventory ? '<button class="btn sm primary" id="ckScan">连续扫码</button>' : ''}</div></div>
     <div class="table-wrap" style="max-height:52vh;overflow:auto"><table class="tbl items"><thead><tr><th>商品</th><th style="width:50px">单位</th><th class="num" style="width:80px">${done ? '审核时账面' : '账面'}</th><th style="width:110px">实盘数量</th><th class="num" style="width:80px">差异</th>${mo ? '<th class="num" style="width:110px">差异金额</th>' : ''}</tr></thead>
     <tbody id="ckRows">${o.lines.map(l => { const p = prodOf(l.productId), changed = !done && curBook(l) !== l.book; return `<tr data-pid="${l.productId}" data-q="${esc((p.sku + ' ' + p.name + ' ' + (p.spec || '')).toLowerCase())}">
-      <td><b>${esc(p.name)}</b><div class="sub-t">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''}</div></td><td>${esc(p.unit)}</td>
+      <td><b data-i18n-user>${esc(p.name)}</b><div class="sub-t">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''}</div></td><td>${esc(p.unit)}</td>
       <td class="num">${blind?'盲盘':curBook(l)}${!blind&&stockText(p, curBook(l)) ? `<div class="sub-t">${esc(stockText(p, curBook(l)))}</div>` : ''}${changed ? `<div class="sub-t" title="创建盘点单时的账面数">建单时 ${l.book}</div>` : ''}</td>
       <td>${canCount(l) ? `<input inputmode="${(p.units || []).length ? 'text' : p.dec ? 'decimal' : 'numeric'}" data-pid="${l.productId}" value="${esc(counts[l.productId])}" ${(p.units || []).length ? `placeholder="如 2${esc(p.units[0].name)}3" title="可按 ${esc(unitsOf(p).map(u => u.name).join(' / '))} 录入，例如 2${esc(p.units[0].name)}3 = ${2 * p.units[0].rate + 3}"` : ''}><div class="sub-t ck-u"></div>` : l.counted == null ? '<span class="sub-t">未盘</span>' : l.counted + (stockText(p, l.counted) ? `<div class="sub-t">${esc(stockText(p, l.counted))}</div>` : '')}</td>
       <td class="num ck-d"></td>${mo ? '<td class="num ck-a"></td>' : ''}</tr>`; }).join('')}</tbody></table></div>
@@ -5256,7 +5282,7 @@ function pageProjects() {
   const canEdit = can('inv.in') || can('inv.out');
   $('#invCard').innerHTML = `<div class="toolbar"><div class="tb-left"><span class="sub-t">项目档案用于出入库单关联和项目汇总；已被单据引用的项目不能删除</span></div><div class="tb-right">${canEdit ? `<button class="btn primary" data-act="projectEdit">${ic('plus')}新增项目</button>` : ''}</div></div><div id="list-projects"></div>`;
   mountList('projects', {rows:() => db.projects || [], search:p => p.name + (p.manager || '') + (p.remark || ''), empty:'还没有项目档案', columns:[
-    {t:'项目', r:p => `<b>${esc(p.name)}</b>${p.remark ? `<div class="sub-t">${esc(p.remark)}</div>` : ''}`, s:p => p.name},
+    {t:'项目', r:p => `<b data-i18n-user>${esc(p.name)}</b>${p.remark ? `<div class="sub-t">${esc(p.remark)}</div>` : ''}`, s:p => p.name},
     {t:'状态', r:p => badge(p.status, p.status === '进行中' ? 'green' : p.status === '暂停' ? 'orange' : 'gray'), s:p => p.status},
     {t:'工期', r:p => `${p.startDate || '-'} 至 ${p.endDate || '-'}`, s:p => p.startDate || ''},
     {t:'负责人', r:p => esc(p.manager || '-'), s:p => p.manager || ''},
@@ -5614,8 +5640,8 @@ function labelOpen() {
       <div style="flex:1;min-width:300px"><div class="line-head" style="margin-top:0"><b>商品（${src.length} 个，来自商品列表当前筛选）</b><span style="margin-left:auto" class="sub-t">全部设为</span>
         <input type="number" id="lbAll" min="0" value="1" style="width:64px;margin:0 6px" class="select"><button class="btn sm" id="lbStock">按库存数</button></div>
         <div class="table-wrap" style="max-height:40vh;overflow:auto"><table class="tbl items compact"><thead><tr><th>商品</th><th>条码</th><th style="width:90px">张数</th></tr></thead><tbody id="lbRows">
-        ${src.flatMap(p => [`<tr data-pid="${p.id}" data-u=""><td><b>${esc(p.name)}</b><div class="sub-t">${esc(p.spec || '')}</div></td><td class="sub-t">${esc(p.barcode || p.sku)}${code128(p.barcode || p.sku) ? '' : ' <span class="neg">不支持</span>'}</td><td><input type="number" min="0" step="1" value="1"></td></tr>`,
-          ...(p.units || []).filter(u => u.barcode).map(u => `<tr data-pid="${p.id}" data-u="${esc(u.name)}"><td><b>${esc(p.name)}</b> <span class="badge blue plain">${esc(u.name)}×${u.rate}</span></td><td class="sub-t">${esc(u.barcode)}${code128(u.barcode) ? '' : ' <span class="neg">不支持</span>'}</td><td><input type="number" min="0" step="1" value="0"></td></tr>`)]).join('')}</tbody></table></div></div>
+        ${src.flatMap(p => [`<tr data-pid="${p.id}" data-u=""><td><b data-i18n-user>${esc(p.name)}</b><div class="sub-t">${esc(p.spec || '')}</div></td><td class="sub-t">${esc(p.barcode || p.sku)}${code128(p.barcode || p.sku) ? '' : ' <span class="neg">不支持</span>'}</td><td><input type="number" min="0" step="1" value="1"></td></tr>`,
+          ...(p.units || []).filter(u => u.barcode).map(u => `<tr data-pid="${p.id}" data-u="${esc(u.name)}"><td><b data-i18n-user>${esc(p.name)}</b> <span class="badge blue plain">${esc(u.name)}×${u.rate}</span></td><td class="sub-t">${esc(u.barcode)}${code128(u.barcode) ? '' : ' <span class="neg">不支持</span>'}</td><td><input type="number" min="0" step="1" value="0"></td></tr>`)]).join('')}</tbody></table></div></div>
       <div><b>预览</b><div id="lbPrev" style="margin-top:8px;background:#fff;color:#000;border:1px dashed var(--border);border-radius:6px;padding:4px"></div><p class="sub-t" id="lbCount" style="margin-top:8px"></p></div></div>
     <p class="sub-t" style="margin-top:12px">条码用 Code 128 编码，常见扫码枪都能识别。没填条码的商品用商品编码；设了箱条码等辅助单位条码的，会多出一行，可单独打。打印前请在打印对话框里选对标签打印机和纸张尺寸、边距设为「无」。</p></div>
     <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="lbGo">${ic('printer')}打印</button></div>`, 'lg');
@@ -6446,7 +6472,7 @@ function mountPartyCombo({ box, col, label }) {
     hi = q ? (shown.length || canAdd ? 0 : -1) : (selIdx >= 0 ? selIdx : (shown.length ? 0 : -1));
     let html = shown.map((p, i) => {
       const sub = [p.contact, p.phone].filter(Boolean).join(' · ');
-      return `<div class="pcombo-opt${p.id === hidden.value ? ' on' : ''}${i === hi ? ' hi' : ''}" data-pidx="${i}"><b>${esc(p.name)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`;
+      return `<div class="pcombo-opt${p.id === hidden.value ? ' on' : ''}${i === hi ? ' hi' : ''}" data-pidx="${i}"><b data-i18n-user>${esc(p.name)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`;
     }).join('');
     if (!shown.length && !canAdd) html = `<div class="pcombo-empty">${q ? `未找到匹配的${label}` : `暂无${label}`}</div>`;
     if (more > 0) html += `<div class="pcombo-empty">仅显示前 60 条（共 ${matched.length} 条），请继续输入缩小范围</div>`;
@@ -7172,7 +7198,7 @@ function orderStockModal({title, okText, desc, o, dir, wh0, check, onOk}) {
     ${sLines.map(x => `<tr><td><b>${esc(x.p.name)}</b></td><td class="num">${x.i.qty}</td><td data-cell="${x.k}"></td></tr>`).join('')}</tbody></table></div>` : ''}
     ${bProds.length ? `<div class="line-head"><b>批次信息</b><span class="sub-t" style="margin-left:10px;margin-right:auto">批号留空则用单号</span></div>
     <div class="table-wrap"><table class="tbl items"><thead><tr><th>商品</th><th>批号</th><th>生产日期</th><th>有效期至</th></tr></thead><tbody>
-    ${bProds.map(p => `<tr data-pid="${p.id}"><td><b>${esc(p.name)}</b>${p.shelfDays ? `<div class="sub-t">保质期 ${p.shelfDays} 天</div>` : ''}</td>
+    ${bProds.map(p => `<tr data-pid="${p.id}"><td><b data-i18n-user>${esc(p.name)}</b>${p.shelfDays ? `<div class="sub-t">保质期 ${p.shelfDays} 天</div>` : ''}</td>
       <td><input data-k="no" placeholder="${esc(o.no)}"></td><td><input type="date" data-k="prodDate"></td><td><input type="date" data-k="expDate"></td></tr>`).join('')}</tbody></table></div>` : ''}
     <p class="sub-t" style="margin-top:10px">${desc}</p></div>
     <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="osOk">${okText}</button></div>`, sLines.length || bProds.length ? 'lg' : '');
@@ -8238,7 +8264,7 @@ function priceManage(type, id) {
   const isC = type === 'customers', key = isC ? 'price' : 'cost', word = isC ? '售价' : '进价';
   const rows = Object.entries(r.prices || {}).map(([pid, v]) => ({pid, v})).filter(x => byId(db.products, x.pid));
   const draw = () => {
-    $('#spBody').innerHTML = rows.length ? rows.map((x, i) => { const p = byId(db.products, x.pid); return `<tr><td><b>${esc(p.name)}</b><div class="sub-t">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''}</div></td>
+    $('#spBody').innerHTML = rows.length ? rows.map((x, i) => { const p = byId(db.products, x.pid); return `<tr><td><b data-i18n-user>${esc(p.name)}</b><div class="sub-t">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''}</div></td>
       <td class="num">${money(p[key] || 0)}</td><td><input type="number" min="0" step="0.01" data-i="${i}" value="${x.v}" style="width:110px"> <span class="sub-t">/ ${esc(p.unit || '')}</span></td>
       <td><button class="icon-btn sm" data-rm="${i}" title="删除">${ic('trash')}</button></td></tr>`; }).join('')
       : `<tr><td colspan="4" class="sub-t" style="text-align:center;padding:20px">还没有专属价，开单时用商品档案里的${word}</td></tr>`;
@@ -9847,7 +9873,7 @@ function renderFieldPage(body) {
           <button class="btn sm" id="plotBatchColor">批量改色 / 设项目</button>
           <span class="sub-t" id="plotSelCount">已选 0 块</span>
         </div>
-        <div class="table-wrap"><table class="tbl compact"><thead><tr><th style="width:34px"><input type="checkbox" id="plotChkHead"></th><th>地块名称</th><th class="num">面积(亩)</th><th>种植项目</th><th>作物</th><th>种植时间</th><th>负责人</th><th>操作</th></tr></thead><tbody id="plotTblBody">${plots.map((p, idx) => `<tr data-pl-row="${esc((p.name || '') + ' ' + (p.crop || '') + ' ' + (p.project || '') + ' ' + (p.owner || ''))}"><td><input type="checkbox" class="plRowChk" value="${p.id}"></td><td><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${esc(p.color || PALETTE[idx % PALETTE.length])};margin-right:6px;vertical-align:middle"></span><b>${esc(p.name)}</b></td><td class="num">${p.areaMu || 0}</td><td>${p.project ? badge(p.project, 'blue plain') : '<span class="sub-t">-</span>'}</td><td>${esc(p.crop || '-')}</td><td>${esc(p.plantDate || '-')}</td><td>${esc(p.owner || '-')}</td><td><div class="ops">${p.coords && p.coords.length >= 3 ? `<button class="tbtn" data-pl-focus="${p.id}">定位</button>` : ''}<button class="tbtn" data-pl-log="${p.id}">记农事</button><button class="tbtn" data-pl-ren="${p.id}">重命名</button><button class="tbtn" data-pl-edit="${p.id}">编辑</button><button class="tbtn danger-text" data-pl-del="${p.id}">删除</button></div></td></tr>`).join('')}</tbody></table></div>
+        <div class="table-wrap"><table class="tbl compact"><thead><tr><th style="width:34px"><input type="checkbox" id="plotChkHead"></th><th>地块名称</th><th class="num">面积(亩)</th><th>种植项目</th><th>作物</th><th>种植时间</th><th>负责人</th><th>操作</th></tr></thead><tbody id="plotTblBody">${plots.map((p, idx) => `<tr data-pl-row="${esc((p.name || '') + ' ' + (p.crop || '') + ' ' + (p.project || '') + ' ' + (p.owner || ''))}"><td><input type="checkbox" class="plRowChk" value="${p.id}"></td><td><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${esc(p.color || PALETTE[idx % PALETTE.length])};margin-right:6px;vertical-align:middle"></span><b data-i18n-user>${esc(p.name)}</b></td><td class="num">${p.areaMu || 0}</td><td>${p.project ? badge(p.project, 'blue plain') : '<span class="sub-t">-</span>'}</td><td>${esc(p.crop || '-')}</td><td>${esc(p.plantDate || '-')}</td><td>${esc(p.owner || '-')}</td><td><div class="ops">${p.coords && p.coords.length >= 3 ? `<button class="tbtn" data-pl-focus="${p.id}">定位</button>` : ''}<button class="tbtn" data-pl-log="${p.id}">记农事</button><button class="tbtn" data-pl-ren="${p.id}">重命名</button><button class="tbtn" data-pl-edit="${p.id}">编辑</button><button class="tbtn danger-text" data-pl-del="${p.id}">删除</button></div></td></tr>`).join('')}</tbody></table></div>
       </div>` : ''}
     </div></div>
   <div class="card">
@@ -11507,7 +11533,7 @@ function ppDetail(n) {
   openModal(`${modalHead(esc(n) + ' · 经手明细')}<div class="m-body">
     <p class="sub-t" style="margin-bottom:10px">${ui.ppFrom} 至 ${ui.ppTo}，${ui.ppBy === 'creator' ? '按开单人' : '按业务员 / 经手人'}，数量按基本单位</p>
     <div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品</th><th class="num">销售</th><th class="num">采购</th><th class="num">入库</th><th class="num">出库</th></tr></thead><tbody>
-    ${rows.map(r => { const p = prodOf(r.pid); return `<tr><td><b>${esc(p.name)}</b><div class="sub-t">${esc(p.sku || '')} · ${esc(p.unit || '')}</div></td><td class="num">${c(r.sq, r.sa)}</td><td class="num">${c(r.pq, r.pa)}</td><td class="num">${c(r.iq, r.ia, co)}</td><td class="num">${c(r.oq, r.oa)}</td></tr>`; }).join('') || '<tr><td colspan="5" class="sub-t">没有记录</td></tr>'}</tbody></table></div>
+    ${rows.map(r => { const p = prodOf(r.pid); return `<tr><td><b data-i18n-user>${esc(p.name)}</b><div class="sub-t">${esc(p.sku || '')} · ${esc(p.unit || '')}</div></td><td class="num">${c(r.sq, r.sa)}</td><td class="num">${c(r.pq, r.pa)}</td><td class="num">${c(r.iq, r.ia, co)}</td><td class="num">${c(r.oq, r.oa)}</td></tr>`; }).join('') || '<tr><td colspan="5" class="sub-t">没有记录</td></tr>'}</tbody></table></div>
     <div class="line-head" style="margin-top:14px"><b>单据（${docs.length}）</b></div>
     <div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>类型</th><th>日期</th>${mo ? '<th class="num">金额</th>' : ''}</tr></thead><tbody>
     ${docs.map(d => `<tr><td><a class="link" data-act="${d.doc ? 'docView' : 'orderView'}" data-id="${d.doc || d.view}">${d.o.no}</a></td><td>${esc(d.t)}</td><td>${d.o.date}</td>${mo ? `<td class="num">${d.doc && byId(db.stockDocs, d.doc)?.dir === 'in' && !co ? '<span class="sub-t">-</span>' : money(d.amt)}</td>` : ''}</tr>`).join('')}</tbody></table></div></div>
@@ -12209,6 +12235,7 @@ function pageSettings() {
     </div></div>
     <div class="card"><div class="card-head"><h3>界面偏好（仅本机）</h3></div><div class="card-body">
       <div class="form-grid">
+        <label class="field"><span>界面语言 / Language</span><select id="sLanguage"><option value="zh-CN" ${prefs.language!=='en'?'selected':''}>中文</option><option value="en" ${prefs.language==='en'?'selected':''}>English</option></select><small>默认中文；保存后立即生效，仅保存本机偏好，不会修改业务数据。</small></label>
         <label class="field"><span>界面主题</span><select id="sTheme"><option value="light" ${st.theme === 'light' ? 'selected' : ''}>浅色</option><option value="dark" ${st.theme === 'dark' ? 'selected' : ''}>深色</option><option value="auto" ${st.theme === 'auto' ? 'selected' : ''}>跟随系统</option></select></label>
         <label class="field"><span>左侧菜单颜色</span><select id="sSide"><option value="dark" ${prefs.side !== 'light' ? 'selected' : ''}>深色</option><option value="light" ${prefs.side === 'light' ? 'selected' : ''}>浅色（深色主题下仍为深色）</option></select></label>
         <label class="field"><span>每页显示条数</span><select id="sPs">${[10, 15, 20, 50].map(n => `<option ${+st.pageSize === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
@@ -13208,7 +13235,7 @@ function mountPeopleMulti(host, { people = [], selected, placeholder = '点击�
     listEl.innerHTML = matched.length ? matched.map(p => {
       const on = selected.has(p.username);
       const meta = [p.name !== p.username ? p.username : '', p.dept].filter(Boolean).join(' · ');
-      return `<label class="pmulti-item${on ? ' on' : ''}"><input type="checkbox" value="${esc(p.username)}" ${on ? 'checked' : ''}><b>${esc(p.name)}</b>${meta ? `<small>${esc(meta)}</small>` : ''}</label>`;
+      return `<label class="pmulti-item${on ? ' on' : ''}"><input type="checkbox" value="${esc(p.username)}" ${on ? 'checked' : ''}><b data-i18n-user>${esc(p.name)}</b>${meta ? `<small>${esc(meta)}</small>` : ''}</label>`;
     }).join('') : '<div class="pcombo-empty">未找到匹配成员</div>';
   };
   const open = () => {
@@ -13921,8 +13948,10 @@ function render() {
   $('#crumb').innerHTML = `${page.label}<small>${esc(db.settings.company)}</small>`;
   $('#userName').textContent = ME.name; $('#avatar').textContent = ME.name.slice(0, 1);
   $('#userRole').textContent = isAdmin() ? '系统管理员' : (ME.roleName || '操作员');
+  refreshI18nBusiness();
   page.fn();
   updateBell();
+  globalThis.XerpI18n?.translateRoot();
   $('#app').classList.remove('open');
 }
 function updateBell() {
@@ -14793,7 +14822,7 @@ const A = {
   rptExport: () => ui.rptPersonal
     ? exportCSV('个人月度业绩报表', ['月份', '订单数', '销售额', '退货额', '净销售额', '已收款', '待收款'], ui.rptStats.map(s => [s.mk, s.count, s.sales.toFixed(2), s.ret.toFixed(2), s.netSales.toFixed(2), s.recv.toFixed(2), s.unpaid.toFixed(2)]))
     : exportCSV('月度经营报表', ['月份', '订单数', '销售额', '销售成本', '毛利', '毛利率%', '采购额', '运营费用', '净利润'], ui.rptStats.map(s => [s.mk, s.count, s.sales.toFixed(2), s.cost.toFixed(2), s.gp.toFixed(2), s.rate.toFixed(1), s.purchase.toFixed(2), s.exp.toFixed(2), s.net.toFixed(2)])),
-  savePrefs: () => { db.settings.theme = $('#sTheme').value; prefs.side = $('#sSide').value; db.settings.pageSize = +$('#sPs').value; savePrefs(); applyTheme(); toast('偏好已保存'); render(); },
+  savePrefs: async () => { try { await setInterfaceLanguage($('#sLanguage').value); } catch(e) { return toast(e.message,'error'); } db.settings.theme = $('#sTheme').value; prefs.side = $('#sSide').value; db.settings.pageSize = +$('#sPs').value; savePrefs(); applyTheme(); toast('偏好已保存'); render(); },
   saveStats: on => mutate('PUT', '/api/settings', {stats:on}, on ? '已开启匿名使用统计' : '已关闭匿名使用统计'),
   saveApprove: () => mutate('PUT', '/api/settings', {docApprove:{in:$('#apIn').checked, out:$('#apOut').checked}, salesApproval:!!($('#apSales') && $('#apSales').checked)}, '审核设置已保存'),
   saveOverTol: () => mutate('PUT', '/api/settings', {overTolerancePct:+$('#sOverTol').value || 0, allowNegativeStock:!!($('#sAllowNeg') && $('#sAllowNeg').checked), hideStockDocPrice:!!($('#sHideDocPrice') && $('#sHideDocPrice').checked)}, '容差与仓库设置已保存'),
