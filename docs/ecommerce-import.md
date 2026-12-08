@@ -1,4 +1,4 @@
-# 电商订单文件导入（淘宝 / 京东 / 拼多多 / 抖音小店）
+# 电商订单文件导入（淘宝 / 京东 / 拼多多 / 抖音小店 / Shopee / Lazada / TikTok）
 
 适用：已付款、未发货、无售后的完整订单。入口为「销售管理 → 销售订单 → 电商订单导入」，先选平台，再选该平台店铺。
 本阶段只有文件导入，不含 API 授权/拉单、消息推送、发货回传、售后自动处理或结算对账。首版不支持批次/序列号商品，也不迁移历史已发货订单。
@@ -7,7 +7,7 @@
 
 1. 启用销售管理；在客户档案建立电商客户，在商品档案建立每个可独立出库的规格。
 2. 在导入窗口选择平台并建立店铺，填真实且固定的店铺 ID，选择客户与默认仓库。
-3. 下载该平台统一模板。淘宝还可选择字段完整的淘宝订单**明细**导出文件；三个新平台须先将原始导出整理成统一模板。支持 xlsx、xls、UTF-8/GBK CSV，读取首张工作表，每次最多 5000 行。
+3. 下载该平台统一模板。淘宝还可选择字段完整的淘宝订单**明细**导出文件；除淘宝外各平台须先将原始导出整理成统一模板，或在上传后逐项确认列映射与状态转换。支持 xlsx、xls、UTF-8/GBK CSV，读取首张工作表，每次最多 5000 行。
 4. 上传文件，点「校验并预览」。查看可导入、已存在、待匹配、冲突及缺货预警。
 5. 待匹配商品点「匹配」，选择 ERP 商品及销售单位，保存后重新预览。编码完全等于 ERP 商品编码且无歧义时可自动匹配；不按名称模糊匹配。
 6. 所有订单校验通过后确认生成销售单；已存在订单跳过。任何一个订单待匹配或冲突都不生成整批销售单。
@@ -48,7 +48,7 @@
 | 接口 | 请求 / 返回 |
 | --- | --- |
 | GET `/api/ecommerce/shops` | 可访问店铺列表 |
-| POST `/api/ecommerce/shops` | `{platform,externalShopId,name,customerId,warehouseId}`；platform 为 `taobao/jd/pdd/douyin`，省略时兼容原淘宝请求；传 `id` 可更新配置，外部身份不可修改 |
+| POST `/api/ecommerce/shops` | `{platform,externalShopId,name,customerId,warehouseId}`；platform 为 `taobao/jd/pdd/douyin/shopee/lazada/tiktok`，省略时兼容原淘宝请求；传 `id` 可更新配置，外部身份不可修改 |
 | GET `/api/ecommerce/sku-mappings?shopId=...` | 店铺商品映射 |
 | PUT `/api/ecommerce/sku-mappings` | `{shopId,externalSkuId?,merchantSku?,productId,unit?}`；同店铺外部映射键更新并增加版本 |
 | POST `/api/ecommerce/imports/preview` | `{shopId,platform?,fileName,rows}`；平台以店铺为准，显式传 platform 时必须一致。rows 接受统一中文或 camelCase；淘宝额外保留原别名。返回批次 ID、平台、模板版本、四态、错误及映射结果 |
@@ -57,14 +57,14 @@
 | GET `/api/ecommerce/orders?shopId=...&page=1` | 已导入订单与销售关联，每页 100 条 |
 
 规范字段：`orderId,lineId,externalSkuId,merchantSku,title,spec,qty,unit,price,lineDiscount,discount,shippingFee,paidAmount,status,paidAt,afterSale,receiverName,receiverPhone,province,city,district,address,buyerRemark,sellerRemark,sourceUpdatedAt`。
-规范平台值为 `taobao/jd/pdd/douyin`，模板版本为 `taobao-v1/jd-v1/pdd-v1/douyin-v1`。
+规范平台值为 `taobao/jd/pdd/douyin/shopee/lazada/tiktok`，模板版本为 `taobao-v1/jd-v1/pdd-v1/douyin-v1/shopee-v1/lazada-v1/tiktok-v1`。
 新平台统一状态仅接受「待发货」，售后为空或「无售后」；卖家中心原始状态值待样表核验，不猜数字码或平台英文枚举。淘宝已有状态及售后别名保持不变。
 
 响应状态为 `ready/existing/unmatched/conflict`。缺货是预警，不阻止接单；真实出库继续执行原有库存检查。
 
 ## 平台适配与原始导出缺口
 
-三个新平台只新增数据适配配置，共用原有分组、分金额校验、四态、SKU 映射、整批事务、saveOrder()、checkoutId 和出库流程。没有复制销售/库存管线，也没有引入 API SDK。
+除淘宝外各平台只使用统一字段数据适配配置，共用原有分组、分金额校验、四态、SKU 映射、整批事务、saveOrder()、checkoutId 和出库流程。没有复制销售/库存管线，也没有引入 API SDK。
 
 | 平台 | 可用文件 | 卖家中心原始列名与状态转换 |
 | --- | --- | --- |
@@ -72,6 +72,13 @@
 | 京东 | 京东订单导入模板.xlsx / CSV | 未提供真实样表，未新增原始导出别名 |
 | 拼多多 | 拼多多订单导入模板.xlsx / CSV | 未提供真实样表，未新增原始导出别名 |
 | 抖音小店 | 抖音小店订单导入模板.xlsx / CSV | 未提供真实样表，未新增原始导出别名 |
+| Shopee | Shopee订单导入模板.xlsx / CSV | 未提供真实样表；使用统一模板或用户显式列映射 |
+| Lazada | Lazada订单导入模板.xlsx / CSV | 未提供真实样表；使用统一模板或用户显式列映射 |
+| TikTok | TikTok订单导入模板.xlsx / CSV | 未提供真实样表；使用统一模板或用户显式列映射 |
+
+**抖店就是现有抖音小店入口，不新增 `doudian` 平台值。** [抖店官方入口](https://fxg.jinritemai.com/)同时使用“抖店”和“抖音小店”名称。继续使用 `douyin` 店铺、统一模板和已有映射，原始导出格式尚无样表，不能据名称相同推断任何版本的列名都相同。TikTok 使用独立的 `tiktok` 平台身份，与 `douyin` 隔离。
+
+本次新增 Shopee、Lazada、TikTok **文件导入**，不接授权或自动拉单，不声明已适配各站点原始导出。不自动推断币种、汇率、税费或跨境运费口径；金额仍按当前账套既有规则录入，须先核对来源金额。
 
 逐字段缺口与商家转换规则见[多平台商家教程](multi-platform-order-import-guide.md)。新平台不套用淘宝别名；缺失必填字段或未知状态进入冲突，不能确认。切换平台清空当前文件和预览，店铺、映射和历史按所选平台隔离；旧平台的慢请求不会覆盖当前页面。
 
@@ -79,7 +86,7 @@
 
 ## 数据、幂等及备份
 
-- 启动时用事务重建旧库仅限淘宝的两处平台 CHECK；保留五表、唯一约束、订单索引、来源摘要和未确认批次，不重放销售或库存。淘宝模板版本、来源哈希和 checkoutId 保持兼容。
+- 启动时用事务重建旧淘宝、四平台文件导入、开放 API 双平台及 v2.19.0 五平台库的两处平台 CHECK；保留五表、唯一约束、订单索引、来源摘要和未确认批次，不重放销售或库存。淘宝模板版本、来源哈希和 checkoutId 保持兼容。
 - 五张真实 SQLite 表：ec_shops、ec_sku_mappings、ec_import_batches、ec_orders、ec_sales_links。
 - 店铺身份唯一：平台＋外部店铺 ID；订单身份唯一：平台＋外部店铺 ID＋外部订单号。
 - 映射唯一：店铺＋外部 SKU 键（`sku:...` 或 `code:...`）；销售关联按订单＋拆分键唯一，MVP 固定 `main`，销售单 ID 也唯一。
@@ -105,3 +112,16 @@ node --test tests/api.test.mjs tests/stockflow.test.mjs tests/decimal.test.mjs t
 浏览器自测使用模板：建立两件商品 A1001/A1002，导入两条示例明细，应只生成一张 123 元待发货销售单；重复上传显示已存在；库存保持不变。
 
 本阶段验证结果与全仓基线失败的逐项对比见[验证报告](multi-platform-import-validation.md)。
+
+### Shopee / Lazada / TikTok 分支验证记录
+
+独立分支 `feature/ecom-shopee-lazada-tiktok`，基于 `origin/main` 的 `e6ead9f`（v2.19.0）。未包含多币种、英文界面、三级分类分支，未改版本号。
+
+```sh
+node --test --test-reporter=tap tests/ecommerce-platforms.test.mjs tests/ecommerce.test.mjs tests/open-api-recovery.test.mjs
+node --test --test-reporter=tap tests/*.test.mjs
+```
+
+- 相关 60 项全部通过。新增 20 项用例，覆盖三个新增平台的合单金额、导入不扣库存与实际发货扣库存、幂等、SKU 映射、非法字段/状态拒绝、实际 XLSX/CSV 模板读取、用户显式列映射及状态转换、表头变化保护，以及 v2.19.0 五平台库迁移。原跨平台隔离、备份恢复和慢请求测试扩展到七个平台。
+- 全仓 684 项：667 通过、15 失败、2 跳过。与原始基线 664 项（647 通过、15 失败、2 跳过）的失败名称逐项一致，无新增失败。
+- 页面实际检查：七个平台下拉、抖音小店（抖店）显示、Shopee 店铺过滤及无真实样表的提示正常。浏览器文件上传工具超时，手动上传未完成；实际文件解析、预览/确认与出库由真实 HTTP/SQLite 自动化测试覆盖，不将其记为手动上传通过。

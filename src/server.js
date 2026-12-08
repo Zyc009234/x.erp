@@ -74,7 +74,7 @@ db.exec(`
     unit REAL NOT NULL DEFAULT 0, ref TEXT, created_at TEXT);
   CREATE INDEX IF NOT EXISTS idx_cost_layers_pw ON cost_layers (product_id, wh, date);
   CREATE TABLE IF NOT EXISTS ec_shops (
-    id TEXT PRIMARY KEY, platform TEXT NOT NULL CHECK(platform IN ('taobao','jd','pdd','douyin','crmeb')), external_shop_id TEXT NOT NULL,
+    id TEXT PRIMARY KEY, platform TEXT NOT NULL CHECK(platform IN ('taobao','jd','pdd','douyin','crmeb','shopee','lazada','tiktok')), external_shop_id TEXT NOT NULL,
     name TEXT NOT NULL, customer_id TEXT NOT NULL, warehouse_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
     version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
     UNIQUE(platform, external_shop_id));
@@ -88,7 +88,7 @@ db.exec(`
     template_version TEXT NOT NULL, status TEXT NOT NULL, source_rows TEXT NOT NULL, preview TEXT NOT NULL,
     result TEXT, created_at TEXT NOT NULL, committed_at TEXT);
   CREATE TABLE IF NOT EXISTS ec_orders (
-    id TEXT PRIMARY KEY, shop_id TEXT NOT NULL, platform TEXT NOT NULL CHECK(platform IN ('taobao','jd','pdd','douyin','crmeb')),
+    id TEXT PRIMARY KEY, shop_id TEXT NOT NULL, platform TEXT NOT NULL CHECK(platform IN ('taobao','jd','pdd','douyin','crmeb','shopee','lazada','tiktok')),
     external_shop_id TEXT NOT NULL, external_order_id TEXT NOT NULL, source_updated_at TEXT NOT NULL,
     source_hash TEXT NOT NULL, raw_data TEXT NOT NULL, normalized_data TEXT NOT NULL, status TEXT NOT NULL,
     created_at TEXT NOT NULL, UNIQUE(platform, external_shop_id, external_order_id));
@@ -98,10 +98,10 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_ec_orders_shop ON ec_orders(shop_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_ec_batches_shop ON ec_import_batches(shop_id, created_at);
 `);
-// 历史淘宝、文件导入四平台及开放 API 双平台库的 CHECK 不能通过 ALTER COLUMN 放宽；原子重建这两张表，其余三表及来源身份保持不变。
+// 历史淘宝、四平台文件导入、开放 API 双平台及五平台库的 CHECK 不能通过 ALTER COLUMN 放宽；原子重建两表，保留其余三表及来源身份。
 // 不重算来源摘要、不重放销售或库存，启动失败则整个迁移回滚，下次启动可重试。
 {
-  const legacyCheck = /CHECK\s*\(\s*platform\s*(?:=\s*'taobao'|IN\s*\(\s*'taobao'\s*,\s*(?:'crmeb'|'jd'\s*,\s*'pdd'\s*,\s*'douyin')\s*\))\s*\)/i;
+  const legacyCheck = /CHECK\s*\(\s*platform\s*(?:=\s*'taobao'|IN\s*\(\s*'taobao'\s*,\s*(?:'crmeb'|'jd'\s*,\s*'pdd'\s*,\s*'douyin'(?:\s*,\s*'crmeb')?)\s*\))\s*\)/i;
   const legacy = ['ec_shops', 'ec_orders'].map(name => ({ name, sql: db.prepare('SELECT sql FROM sqlite_master WHERE type=? AND name=?').get('table', name).sql }))
     .filter(t => legacyCheck.test(t.sql));
   if (legacy.length) {
@@ -109,7 +109,7 @@ db.exec(`
     try {
       for (const { name, sql } of legacy) {
         db.exec(`ALTER TABLE ${name} RENAME TO ${name}_taobao_v1`);
-        db.exec(sql.replace(legacyCheck, "CHECK(platform IN ('taobao','jd','pdd','douyin','crmeb'))"));
+        db.exec(sql.replace(legacyCheck, "CHECK(platform IN ('taobao','jd','pdd','douyin','crmeb','shopee','lazada','tiktok'))"));
         db.exec(`INSERT INTO ${name} SELECT * FROM ${name}_taobao_v1 ORDER BY rowid; DROP TABLE ${name}_taobao_v1`);
       }
       db.exec('CREATE INDEX IF NOT EXISTS idx_ec_orders_shop ON ec_orders(shop_id, created_at)');
@@ -4059,6 +4059,9 @@ const EC_ADAPTERS = {
   jd: { name: '京东', columns: EC_UNIFIED_COLUMNS, required: EC_UNIFIED_REQUIRED, statuses: ['待发货'], afterSale: ['无售后'] },
   pdd: { name: '拼多多', columns: EC_UNIFIED_COLUMNS, required: EC_UNIFIED_REQUIRED, statuses: ['待发货'], afterSale: ['无售后'] },
   douyin: { name: '抖音小店', columns: EC_UNIFIED_COLUMNS, required: EC_UNIFIED_REQUIRED, statuses: ['待发货'], afterSale: ['无售后'] },
+  shopee: { name: 'Shopee', columns: EC_UNIFIED_COLUMNS, required: EC_UNIFIED_REQUIRED, statuses: ['待发货'], afterSale: ['无售后'] },
+  lazada: { name: 'Lazada', columns: EC_UNIFIED_COLUMNS, required: EC_UNIFIED_REQUIRED, statuses: ['待发货'], afterSale: ['无售后'] },
+  tiktok: { name: 'TikTok', columns: EC_UNIFIED_COLUMNS, required: EC_UNIFIED_REQUIRED, statuses: ['待发货'], afterSale: ['无售后'] },
 };
 for (const adapter of Object.values(EC_ADAPTERS)) {
   adapter.aliases = new Map(Object.entries(adapter.columns).flatMap(([k, aliases]) => [k, ...aliases].map(a => [ecHeader(a), k])));

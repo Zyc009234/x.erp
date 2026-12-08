@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 
 const root = path.resolve(import.meta.dirname, '..'), dir = mkdtempSync(path.join(tmpdir(), 'xerp-platforms-'));
-const names = { taobao: '淘宝', jd: '京东', pdd: '拼多多', douyin: '抖音小店' };
+const names = { taobao: '淘宝', jd: '京东', pdd: '拼多多', douyin: '抖音小店', shopee: 'Shopee', lazada: 'Lazada', tiktok: 'TikTok' };
 const tables = ['ec_shops', 'ec_sku_mappings', 'ec_import_batches', 'ec_orders', 'ec_sales_links'];
 const require = createRequire(import.meta.url), X = require('../src/vendor/xlsx.full.min.js');
 const html = readFileSync(path.join(root, 'src/index.html'), 'utf8');
@@ -63,7 +63,7 @@ beforeEach(async () => {
 });
 after(async () => { await stop(); rmSync(dir, { recursive: true, force: true }); });
 
-for (const platform of ['jd', 'pdd', 'douyin']) {
+for (const platform of ['jd', 'pdd', 'douyin', 'shopee', 'lazada', 'tiktok']) {
   test(`${names[platform]}：多商品合单，含运费、行优惠与整单优惠各计一次，导入不扣库存，出库才扣`, async () => {
     const s = await shop(platform);
     const first = row('MULTI', { paidAmount: '113' });
@@ -130,7 +130,7 @@ for (const platform of ['jd', 'pdd', 'douyin']) {
   });
 }
 
-test('四平台店铺同 ID、订单同号、SKU 同编码互不串号；店内唯一与不可改身份约束仍生效', async () => {
+test('七平台店铺同 ID、订单同号、SKU 同编码互不串号；店内唯一与不可改身份约束仍生效', async () => {
   const shops = [];
   for (const platform of Object.keys(names)) {
     const s = await shop(platform); shops.push(s);
@@ -142,7 +142,7 @@ test('四平台店铺同 ID、订单同号、SKU 同编码互不串号；店内�
     assert.equal((await commit(ready)).created, 1);
     assert.equal((await preview(s, [source])).counts.existing, 1);
   }
-  const d = await data(); assert.equal(d.sales.length, 4); assert.equal(new Set(d.sales.map(o => o.checkoutId)).size, 4);
+  const d = await data(); assert.equal(d.sales.length, Object.keys(names).length); assert.equal(new Set(d.sales.map(o => o.checkoutId)).size, Object.keys(names).length);
   assert.equal((await call('POST', '/api/ecommerce/shops', { id: shops[0].id, platform: 'jd' })).status, 400);
   assert.equal((await call('POST', '/api/ecommerce/imports/preview', { platform: 'pdd', shopId: shops[0].id, rows: [row()] })).status, 400);
   assert.throws(() => sql.prepare('INSERT INTO ec_orders SELECT ?,shop_id,platform,external_shop_id,external_order_id,source_updated_at,source_hash,raw_data,normalized_data,status,created_at FROM ec_orders LIMIT 1').run('duplicate'), /UNIQUE/);
@@ -182,7 +182,7 @@ for (const platform of Object.keys(names)) {
 
 test('新平台未验证的卖家中心列名/状态不猜、不套用淘宝适配器', async () => {
   const taobao = { 主订单编号: 'TB', 子订单编号: 'L', 交易状态: '买家已付款，等待卖家发货', 商家编码: 'A1001', 宝贝单价: 50 };
-  for (const platform of ['jd', 'pdd', 'douyin']) {
+  for (const platform of ['jd', 'pdd', 'douyin', 'shopee', 'lazada', 'tiktok']) {
     const s = await shop(platform), batch = await preview(s, [taobao]); assert.equal(batch.counts.conflict, 1);
     const { context } = browserContext(platform);
     assert.throws(() => context.ecommerceSheetToRows([Object.keys(taobao), Object.values(taobao)], platform), /原始导出列名尚未验证/);
@@ -227,6 +227,8 @@ test('浏览器切换平台清空文件与预览；较慢的旧平台请求不�
   elements.ecPlatform.value = 'douyin'; await elements.ecPlatform.onchange();
   assert.equal(elements.ecShop.value, 'douyin'); assert.equal(elements.ecPreviewResult.innerHTML, ''); assert.equal(elements.ecCommit.disabled, true);
   assert.doesNotMatch(rendered.at(-1), /旧平台文件/);
+  assert.match(rendered.at(-1), /抖音小店（抖店）/);
+  for(const platform of ['shopee','lazada','tiktok']){elements.ecPlatform.value=platform;await elements.ecPlatform.onchange();assert.equal(elements.ecShop.value,platform);assert.equal(elements.ecCommit.disabled,true);assert.match(rendered.at(-1),new RegExp(names[platform]+'订单文件导入'));assert.match(rendered.at(-1),/原始导出尚无经过真实样表验证的默认映射/);assert.doesNotMatch(rendered.at(-1),/旧平台文件/);}
 });
 
 test('多平台五表备份、清空、恢复后，映射和去重仍按平台隔离且不重放库存', async () => {
@@ -237,7 +239,7 @@ test('多平台五表备份、清空、恢复后，映射和去重仍按平台�
     await commit(await preview(s, [row('SAME', { merchantSku: 'STORE' })]));
   }
   const backup = await ok('GET', '/api/backup');
-  for (const t of tables) assert.equal(backup.data.ecommerce[t].length, 4);
+  for (const t of tables) assert.equal(backup.data.ecommerce[t].length, Object.keys(names).length);
   await ok('POST', '/api/clear', { password: 'admin123' });
   for (const t of tables) assert.equal(sql.prepare(`SELECT COUNT(*) n FROM ${t}`).get().n, 0);
   await ok('POST', '/api/restore', backup);
@@ -245,10 +247,10 @@ test('多平台五表备份、清空、恢复后，映射和去重仍按平台�
     assert.equal((await preview(s, [row('SAME', { merchantSku: 'STORE' })])).counts.existing, 1);
     assert.equal((await ok('GET', '/api/ecommerce/sku-mappings?shopId=' + s.id)).length, 1);
   }
-  const d = await data(); assert.equal(d.sales.length, 4); assert.equal(d.products.find(p => p.id === a.id).stock, 10); assert.equal(d.stockDocs.length, 1);
+  const d = await data(); assert.equal(d.sales.length, Object.keys(names).length); assert.equal(d.products.find(p => p.id === a.id).stock, 10); assert.equal(d.stockDocs.length, 1);
 });
 
-test('旧淘宝 SQLite CHECK 升级保留五表、旧预览、销售、摘要与库存；重启可重复且新增平台可用', async () => {
+for (const [label,oldCheck] of [['旧淘宝',"platform = 'taobao'"],['v2.19.0 五平台',"platform IN ('taobao','jd','pdd','douyin','crmeb')"]]) test(label+' SQLite CHECK 升级保留五表、旧预览、销售、摘要与库存；重启可重复且新增平台可用', async () => {
   const s = await shop('taobao');
   await ok('PUT', '/api/ecommerce/sku-mappings', { shopId: s.id, merchantSku: 'STORE', productId: a.id });
   await commit(await preview(s, [row('OLD', { merchantSku: 'STORE' })]));
@@ -263,7 +265,7 @@ test('旧淘宝 SQLite CHECK 升级保留五表、旧预览、销售、摘要与
   // 构造与旧版本相同的已填充 CHECK schema（其余数据仍是通过真实 API 创建）。
   legacy.exec('BEGIN IMMEDIATE');
   for (const t of ['ec_shops', 'ec_orders']) {
-    const schema = legacy.prepare('SELECT sql FROM sqlite_master WHERE name=?').get(t).sql.replace(/CHECK\s*\(platform IN \([^)]+\)\)/i, "CHECK(platform = 'taobao')");
+    const schema = legacy.prepare('SELECT sql FROM sqlite_master WHERE name=?').get(t).sql.replace(/CHECK\s*\(platform IN \([^)]+\)\)/i, 'CHECK('+oldCheck+')');
     legacy.exec(`ALTER TABLE ${t} RENAME TO ${t}_fixture; ${schema}; INSERT INTO ${t} SELECT * FROM ${t}_fixture; DROP TABLE ${t}_fixture`);
   }
   legacy.exec('CREATE INDEX idx_ec_orders_shop ON ec_orders(shop_id, created_at); COMMIT'); legacy.close();
@@ -273,5 +275,23 @@ test('旧淘宝 SQLite CHECK 升级保留五表、旧预览、销售、摘要与
   assert.equal((await commit(pending)).created, 1, '升级前未确认的预览仍可提交');
   assert.ok(sql.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_ec_orders_shop'").get());
   await stop(); await start(); assert.equal((await preview(s, [row('PENDING')])).counts.existing, 1);
-  for (const platform of ['jd', 'pdd', 'douyin']) assert.equal((await commit(await preview(await shop(platform), [row('OLD')]))).created, 1);
+  for (const platform of ['jd', 'pdd', 'douyin', 'shopee', 'lazada', 'tiktok']) assert.equal((await commit(await preview(await shop(platform), [row('OLD')]))).created, 1);
 });
+
+for(const platform of ['shopee','lazada','tiktok']){
+ test(`${names[platform]}：未知列名不自动匹配，用户显式列映射与状态转换可导入并复用`,async()=>{
+  const {context}=browserContext(platform),rows=Array.from(context.ecommerceTemplateRows(),r=>Array.from(r));
+  const header=rows[0].map((_,i)=>'用户自选列'+i),body=rows.slice(1).map(r=>r.map((v,i)=>i===2?'用户已核对待发货':i===23?'用户已核对无售后':v));
+  const sheet=[['用户文件说明'],header,...body];
+  assert.throws(()=>context.ecommerceSheetToRows(sheet,platform),/原始导出列名尚未验证/);
+  const columns=Object.fromEntries(rows[0].map((field,i)=>[field,header[i]]));
+  const profile={headerIndex:1,header,columns,values:{订单状态:{用户已核对待发货:'待发货'},售后状态:{用户已核对无售后:'无售后'}}};
+  const mapped=Array.from(context.ecommerceSheetToRows(sheet,platform,profile),r=>({...r}));
+  assert.equal(mapped[0]._row,3);assert.equal(mapped[0]['订单状态'],'待发货');assert.equal(mapped[0]['售后状态'],'无售后');
+  const s=await shop(platform),batch=await preview(s,mapped);assert.equal(batch.orders[0].totalCents,12300);assert.equal((await commit(batch)).created,1);
+  assert.equal((await commit(await preview(s,mapped))).skipped,1);
+  const next=structuredClone(sheet);next[2][0]='用户下一笔订单';next[3][0]='用户下一笔订单';assert.equal((await preview(s,Array.from(context.ecommerceSheetToRows(next,platform,profile),r=>({...r})))).counts.ready,1);
+  const changed=structuredClone(sheet);changed[1][0]='用户改过列名';assert.throws(()=>context.ecommerceSheetToRows(changed,platform,profile),/表头已变化/);
+  const unknown=structuredClone(profile);unknown.values={};assert.equal((await preview(s,Array.from(context.ecommerceSheetToRows(next,platform,unknown),r=>({...r})))).counts.conflict,1);
+ });
+}
