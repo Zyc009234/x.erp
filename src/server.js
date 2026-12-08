@@ -22,6 +22,9 @@ const { DatabaseSync } = require('node:sqlite');
 
 const VERSION = '2.19.0';
 const AGRI=require('./agri-grain');
+const FX=require('./currency');
+const fxSettings=()=>getMeta('settings',{});
+const fxConvert=(amount,from,to)=>FX.convert(amount,from,to,fxSettings());
 const argv = process.argv.slice(2);
 const arg = (name, def) => { const i = argv.indexOf('--' + name); return i >= 0 && argv[i + 1] ? argv[i + 1] : def; };
 
@@ -682,7 +685,7 @@ function pickAccount(b, keep) {
 }
 const acctBalance = id => {
   const a = get('accounts', id); if (!a) return 0;
-  return round2((a.opening || 0) + sum(list('finance').filter(f => f.account === id && !f.nonCash && f.category !== '固定资产折旧'), f => f.type === 'income' ? f.amount : -f.amount)
+  return round2((a.opening || 0) + sum(list('finance').filter(f => f.account === id && !f.nonCash && f.category !== '固定资产折旧'), f => fxConvert(f.type === 'income' ? f.amount : -f.amount,FX.finance(fxSettings(),f),'CNY'))
     + sum(list('acctTransfers').filter(t => t.to === id), t => t.amount) - sum(list('acctTransfers').filter(t => t.from === id), t => t.amount));
 };
 function saveAccount(ctx, id) {
@@ -1636,7 +1639,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
     const receiver = kind === 'sales' && b.receiver != null ? ecReceiver(b.receiver) : oldSale?.receiver;
     const paymentLinks = Array.isArray(b.paymentLinks) ? b.paymentLinks.map(cleanPaymentMeta).filter(Boolean).slice(0, 12) : null;
     const poFlowRes = kind === 'purchase' ? buildPurchaseApproval(b, !id) : null;
-    const data = { ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'sales' ? { address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
+    const data = { ...(fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {}), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'sales' ? { address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
     Object.assign(data, uxOrderTerms(ctx, kind, data, id));
     if (id) {
       const o = get(C.col, id) || fail('单据不存在', 404);
@@ -2034,9 +2037,9 @@ function orderAction(ctx, kind, id, action, noTx = false) {
       if (amount > 0) {
         const acct = pickAccount(b);
         const finId = uid();
-        const noteText = [str(b.note), discount > 0 ? `优惠/抹零 ¥${discount.toFixed(2)}` : ''].filter(Boolean).join(' · ');
+        const noteText = [str(b.note), discount > 0 ? `优惠/抹零 ${FX.format(discount,FX.kind(fxSettings(),kind,o))}` : ''].filter(Boolean).join(' · ');
         put('finance', { id: finId, date: isDate(b.date) ? b.date : today(), type: C.fin[0], category: C.fin[1],
-          amount, account: acct.id, method: acct.kind, ref: o.no, note: noteText, operator: ctx.user.name,
+          amount, currency:FX.kind(fxSettings(),kind,o), account: acct.id, method: acct.kind, ref: o.no, note: noteText, operator: ctx.user.name,
           ...(payKey ? { payKey } : {}), ...(pMeta ? { paymentMeta: pMeta } : {}) });
         o._lastFinanceId = finId;
       }
@@ -6497,7 +6500,7 @@ function pmReport(ctx) {
   const entries = pmRows('cost_entries', p.id),
     period = entries.filter((e) => (!from || e.date >= from) && (!to || e.date <= to)),
     totals = {};
-  for (const e of period) totals[e.bucket] = pmSum([totals[e.bucket] || 0, e.amountCents]);
+  for (const e of period) totals[e.bucket] = pmSum([totals[e.bucket] || 0, e.bucket==='revenue' ? FX.convertCents(e.amountCents,FX.sales(fxSettings()),'CNY',fxSettings()) : e.amountCents]);
   const direct = pmSum(
       ['directLabor', 'direct_external', 'direct_overhead', 'direct_expense', 'direct_material'].map(
         (k) => totals[k] || 0,
@@ -6541,7 +6544,8 @@ function pmReport(ctx) {
     from,
     to,
     totals,
-    entries: period,
+    currency:'CNY',exchangeRate:fxSettings().currency?.cnyToPhp??null,
+    entries: period.map(e=>e.bucket==='revenue'?{...e,originalCurrency:FX.sales(fxSettings()),originalAmountCents:e.amountCents,amountCents:FX.convertCents(e.amountCents,FX.sales(fxSettings()),'CNY',fxSettings())}:e),
     actualIncurredCents: incurred,
     revenueCents: revenue,
     cogsCents: cogs,
@@ -8568,6 +8572,10 @@ route('PUT', '/api/settings/expiry', ctx => {
 }, { perm: 'inv.checkpost' });
 route('PUT', '/api/settings', ctx => {
   const s = getMeta('settings', {}), b = ctx.body, changes = [];
+  if ('currency' in b) {
+    try { s.currency=FX.clean(b.currency); } catch(e) { fail(e.message); }
+    changes.push('采购/入库 CNY，销售 PHP；1 CNY = '+s.currency.cnyToPhp+' PHP');
+  }
   if ('company' in b) { s.company = str(b.company, 100) || fail('公司名称不能为空'); changes.push('公司名称：' + s.company); }
   if ('tiandituKey' in b) { s.tiandituKey = cleanTdtKey(b.tiandituKey); changes.push('天地图Key已更新'); }
   if (Array.isArray(b.repairFaultChips)) { s.repairFaultChips = [...new Set(b.repairFaultChips.map(x => str(x, 40)).filter(Boolean))].slice(0, 40); changes.push('常用故障话术已更新'); }
@@ -11425,7 +11433,7 @@ function notifyText(conf = notifyConf()) {
     const cash = round2(list('finance').filter(f => f.date === tod && f.category === '销售收款').reduce((x, f) => x + f.amount, 0));
     const receiv = round2(list('sales').filter(o => o.status !== '已作废').reduce((x, o) => x + Math.max(0, orderTotal(o) - (o.received || 0)), 0));
     const lowN = list('products').filter(p => p.safety > 0 && p.stock < p.safety).length;
-    const cost = round2(sum(sales, o => sum(o.items || [], i => (+i.qty || 0) * (+i.cost || 0))));
+    const cost = fxConvert(round2(sum(sales, o => sum(o.items || [], i => (+i.qty || 0) * (+i.cost || 0)))),'CNY',FX.sales(s));
     const gp = round2(amt - cost), gpRate = amt > 0 ? (gp / amt * 100) : 0;
     const tops = new Map();
     for (const o of sales) for (const i of (o.items || [])) {
@@ -11437,8 +11445,8 @@ function notifyText(conf = notifyConf()) {
     }
     const top5 = [...tops.values()].sort((a, b) => b.amt - a.amt).slice(0, 5);
     count += 1;
-    lines.push('【经营日报】', `· 今日销售 ${sales.length} 单，¥${amt.toFixed(2)}`, `· 今日毛利 ¥${gp.toFixed(2)}（${gpRate.toFixed(1)}%）`, `· 今日收款 ¥${cash.toFixed(2)}`, `· 待收款合计 ¥${receiv.toFixed(2)}`, `· 缺货商品 ${lowN} 个`);
-    if (top5.length) lines.push('· 热销商品：' + top5.map((x, n) => `${n + 1}. ${x.name} ×${x.qty} ¥${x.amt.toFixed(2)}`).join('、'));
+    lines.push('【经营日报】', `· 今日销售 ${sales.length} 单，${FX.format(amt,FX.sales(s))}`, `· 今日毛利 ${FX.format(gp,FX.sales(s))}（${gpRate.toFixed(1)}%）`, `· 今日收款 ${FX.format(cash,FX.sales(s))}`, `· 待收款合计 ${FX.format(receiv,FX.sales(s))}`, `· 缺货商品 ${lowN} 个`);
+    if (top5.length) lines.push('· 热销商品：' + top5.map((x, n) => `${n + 1}. ${x.name} ×${x.qty} ${FX.format(x.amt,FX.sales(s))}`).join('、'));
   }
 
   if (ev.license) {

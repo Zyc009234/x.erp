@@ -292,7 +292,8 @@ function createOpenApi(deps) {
   }
   function normalizedOrder(raw) {
     const externalOrderId = text(raw.externalOrderId, 'externalOrderId');
-    if (raw.currency !== 'CNY') reject('UNSUPPORTED_CURRENCY', '首版仅支持 CNY');
+    const currency=require('./currency').sales(getMeta('settings',{}));
+    if (raw.currency !== currency) reject('UNSUPPORTED_CURRENCY', '销售订单币种须为 '+currency+'，接口不自动换算金额');
     if ((raw.paymentStatus && raw.paymentStatus !== 'paid') || (raw.fulfillmentStatus && raw.fulfillmentStatus !== 'unshipped') || (raw.afterSaleStatus && raw.afterSaleStatus !== 'none')) reject('UNSUPPORTED_ORDER_STATE', '仅自动接收已付、未发货且无售后的订单', 409);
     const paidAt = text(raw.paidAt, 'paidAt', 40);
     if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(Z|[+-]\d\d:\d\d)$/.test(paidAt) || !Number.isFinite(Date.parse(paidAt))) reject('INVALID_PAID_AT', 'paidAt 需要带时区 ISO 8601');
@@ -318,7 +319,7 @@ function createOpenApi(deps) {
     const receiver = deps.ecReceiver(raw.receiver);
     text(receiver.name, 'receiver.name', 100); text(receiver.phone, 'receiver.phone', 40); text(receiver.address, 'receiver.address', 200);
     if (raw.orderType && raw.orderType !== 'physical') reject('UNSUPPORTED_ORDER_TYPE', '仅支持普通实物订单');
-    return { externalOrderId, currency: 'CNY', paidAt, items, discountCents, shippingFeeCents, paidAmountCents, receiver };
+    return { externalOrderId, currency, paidAt, items, discountCents, shippingFeeCents, paidAmountCents, receiver };
   }
   function lineGrossCents(qty, price) { return Number((BigInt(Math.round(qty * 10000)) * BigInt(price) + 5000n) / 10000n); }
   function resolveLines(ctx, shop, n) {

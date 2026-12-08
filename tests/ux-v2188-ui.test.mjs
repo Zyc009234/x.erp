@@ -1,8 +1,9 @@
+import {installCurrencyUI} from './helpers/currency-ui.mjs';
 import {test} from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
 const html=fs.readFileSync(new URL('../src/index.html',import.meta.url),'utf8');
 function source(name){const re=new RegExp('^(?:async )?function '+name+'\\(','m'),start=html.search(re);assert.ok(start>=0,name);const rest=html.slice(start),next=rest.slice(1).search(/\n(?:function |async function |const [A-Za-z]|let [A-Za-z]|\/\* =)/);return next<0?rest:rest.slice(0,next+1);}
 const sum=(xs,f)=>xs.reduce((n,x)=>n+f(x),0),esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
-function run(names,ctx,code){vm.createContext(ctx);vm.runInContext(names.map(source).join('\n')+'\n'+code,ctx);return ctx;}
+function run(names,ctx,code){vm.createContext(ctx);if(names.includes('uxAllocationForm')){ctx.db??={settings:{}};ctx.db.settings??={};installCurrencyUI(ctx);}vm.runInContext(names.map(source).join('\n')+'\n'+code,ctx);return ctx;}
 test('U01 mobile order rows retain correctly paired business labels after every render; F14 actual save payload preserves line notes',()=>{
  const start=html.indexOf('  const renderItems = focusLast => {',html.indexOf('function orderModal(')),end=html.indexOf('  // 默认单价：',start),row={productId:'p',qty:2,price:10,note:'分装',taxRate:'',taxCategory:'normal'};let labels=0;
  const ctx={kind:'sales',C:{},draft:{items:[row]},db:{products:[{id:'p',name:'商品',stock:20}]},tb:{innerHTML:''},srcOf:()=>null,leftOf:()=>({}),byId:(xs,id)=>xs.find(x=>x.id===id),esc,prodLabel:p=>p.name,unitSel:()=>'<select></select>',stockText:()=>'',inUnit:x=>x,spMark:()=>'',sub:i=>i.qty*i.price,ic:()=>'',updTotal:()=>{},uxLabelTable:()=>labels++};vm.createContext(ctx);vm.runInContext(html.slice(start,end)+'\nrenderItems(false);renderItems(false);',ctx);assert.equal(labels,2);assert.match(ctx.tb.innerHTML,/data-k="note" value="分装"/);

@@ -1,3 +1,4 @@
+import {installCurrencyUI} from './helpers/currency-ui.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,7 +12,7 @@ const sum=(xs,f)=>xs.reduce((n,x)=>n+Number(f(x)||0),0),byId=(xs,id)=>xs.find(x=
 const product={id:'p',name:'现档案名称',sku:'P01',spec:'4平方',unit:'米',cost:98765.43,units:[{name:'卷',rate:100}]};
 const job=()=>({id:'e',no:'GC20261204001',name:'水电安装<script>',date:'2026-12-04',wh:'w',customerId:'c',partyName:'甲方<客户>',creator:'制单人',status:'施工中',note:'现场完工后验收',stockDocNo:'CK001',items:[{productId:'p',productName:'铜芯电线快照',qty:200,price:2,unit:'卷',rate:100,uqty:2,uprice:200,amount:400,cost:999999}],labors:[{name:'安装人工',days:2,rate:300,amount:550,note:'包干价<确认>'}],miscs:[{name:'运输费',amount:50,note:'含装卸'}],matTotal:400,laborTotal:550,miscTotal:50,totalAmount:1000,discount:80,paid:300,payLogs:[{date:'2026-12-04',account:'现金',paid:300,discount:80,note:'首款<确认>',operator:'经办人'}]});
 function context(extra={}){
- const c={esc,sum,byId,money,ORD:{},db:{settings:{company:'测试公司'},products:[product],customers:[{id:'c',name:'现客户',phone:'13800000000',contact:'李工',address:'工地地址'}],engJobs:[]},ME:{name:'打印员'},prefs:{},META:{defaultWh:'w'},prodOf:id=>id==='p'?product:{},lineQty:i=>i.uqty??i.qty,lineUnit:(i,p)=>i.unit||p.unit||'',linePrice:i=>i.uprice??i.price,whName:()=> '工程仓',multiWh:()=>true,can:()=>true,hasFeat:()=>true,fmtTime:()=> '2026-12-04 10:00',receiptBarcodeSvg:()=>'<svg>条码</svg>',batchText:()=>'',snText:()=>'',fmtPrice:n=>Number(n).toFixed(2),customDefs:()=>[],printHtml:(title,markup)=>c.printed={title,markup},...extra};vm.createContext(c);
+ const c={esc,sum,byId,money,ORD:{},db:{settings:{company:'测试公司'},products:[product],customers:[{id:'c',name:'现客户',phone:'13800000000',contact:'李工',address:'工地地址'}],engJobs:[]},ME:{name:'打印员'},prefs:{},META:{defaultWh:'w'},prodOf:id=>id==='p'?product:{},lineQty:i=>i.uqty??i.qty,lineUnit:(i,p)=>i.unit||p.unit||'',linePrice:i=>i.uprice??i.price,whName:()=> '工程仓',multiWh:()=>true,can:()=>true,hasFeat:()=>true,fmtTime:()=> '2026-12-04 10:00',receiptBarcodeSvg:()=>'<svg>条码</svg>',batchText:()=>'',snText:()=>'',fmtPrice:n=>Number(n).toFixed(2),customDefs:()=>[],printHtml:(title,markup)=>c.printed={title,markup},...extra};vm.createContext(c);installCurrencyUI(c);
  vm.runInContext(extract('const PAPERS =','\nconst isReceiptPaper'),c);
  vm.runInContext(extract('const isReceiptPaper','\nconst C39'),c);
  vm.runInContext(extract('const SLIP_COLS =','// 当前生效的模板'),c);
