@@ -12015,7 +12015,7 @@ function indexHtml() {
   return '<h1>x.erp 服务端运行中</h1>';
 }
 // 前端用到的第三方库随程序一起发布（图表、Excel 导入），不依赖外网
-const VENDOR = ['chart.umd.min.js', 'xlsx.full.min.js'], vendorCache = {};
+const VENDOR = ['chart.umd.min.js', 'xlsx.full.min.js', 'i18n.js', 'i18n-en.json'], vendorCache = {};
 function vendorFile(p) {
   const name = p.startsWith('/vendor/') && p.slice(8);
   if (!VENDOR.includes(name)) return null;
@@ -12055,7 +12055,7 @@ const server = http.createServer(async (req, res) => {
       return res.end(DEMO ? indexHtml().replace('</head>', '<script>window.XERP_DEMO = 1;</script></head>') : indexHtml());
     }
     const v = req.method === 'GET' && vendorFile(url.pathname);
-    if (v) { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=604800' }); return res.end(v); }
+    if (v) { res.writeHead(200, { 'Content-Type': url.pathname.endsWith('.json')?'application/json; charset=utf-8':'text/javascript; charset=utf-8', 'Cache-Control': url.pathname.includes('i18n')?'no-cache':'public, max-age=604800' }); return res.end(v); }
     res.writeHead(404); return res.end();
   }
   const ctx = { ip: clientIp(req), method: req.method, query: url.searchParams, body: {}, user: null, params: {}, perms: new Set() };
