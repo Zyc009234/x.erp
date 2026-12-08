@@ -721,7 +721,10 @@ const projects = () => [...new Set([
   ...(db.sales || []).map(o => o.project), ...(db.purchases || []).map(o => o.project)
 ].filter(Boolean))];
 const catBase = () => Array.isArray(db.settings.categories) ? db.settings.categories : CATS;
-const cats = () => [...new Set([...catBase(), ...db.products.map(p => p.category).filter(Boolean)])];
+const catPaths = values => [...new Set(values.filter(Boolean).flatMap(value=>{const parts=String(value).split('/');return parts.map((_,i)=>parts.slice(0,i+1).join('/'));}))];
+const cats = () => catPaths([...catBase(),...db.products.map(p=>p.category).filter(Boolean)]);
+function validCategoryPath(value){const parts=String(value||'').trim().split('/').map(x=>x.trim());return parts.length<=3&&parts.every(x=>x&&x.length<=40&&!/[\x00-\x1f\x7f]/.test(x));}
+const catParentChoices = values => catPaths(values).filter(v=>v.split('/').length<3);
 const catMatch = (cat, v) => cat === v || String(cat || '').startsWith(v + '/');
 const units = () => [...new Set([...UNITS, ...db.products.map(p => p.unit).filter(Boolean)])];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
@@ -2457,10 +2460,10 @@ function productPicker({wh, have = [], onPick}) {
   const sel = [], inDoc = new Set(have.filter(Boolean)), LIMIT = 300;
   const pr = db.products.some(p => p.price != null);
   const qOf = p => wh ? whQty(p, wh) : p.stock;
-  const catList = [...new Set(db.products.map(p => p.category || '未分类'))].sort((a, b) => a.localeCompare(b, 'zh'));
+  const catList = catPaths(db.products.map(p => p.category || '未分类')).sort((a, b) => a.localeCompare(b, 'zh'));
   let cat = '', kw = '';
   const hay = p => [p.sku, p.barcode, p.name, p.brand, p.spec, p.category, ...(p.units || []).map(u => u.barcode)].filter(Boolean).join(' ').toLowerCase();
-  const rows = () => { const ks = kw.toLowerCase().split(/\s+/).filter(Boolean); return db.products.filter(p => !p.archived && (!cat || (p.category || '未分类') === cat) && ks.every(k => hay(p).includes(k))); };
+  const rows = () => { const ks = kw.toLowerCase().split(/\s+/).filter(Boolean); return db.products.filter(p => !p.archived && (!cat || catMatch(p.category || '未分类',cat)) && ks.every(k => hay(p).includes(k))); };
   const m = document.createElement('div');
   m.className = 'modal-mask show'; m.id = 'pickMask'; m.style.zIndex = 110;
   m.innerHTML = `<div class="modal xl"><div class="m-head"><h3>选择商品</h3><button class="icon-btn sm" data-pclose>${ic('x')}</button></div>
@@ -2474,7 +2477,7 @@ function productPicker({wh, have = [], onPick}) {
   document.body.appendChild(m);
   const drawSel = () => { $('#pkSel').innerHTML = sel.length ? `已选 <b>${sel.length}</b> 个商品 · <a class="link" id="pkClear">清空</a>` : '<span class="sub-t">点行勾选，可跨分类多选</span>'; $('#pkOk').disabled = !sel.length; };
   const drawCats = () => {
-    const n = c => db.products.filter(p => (p.category || '未分类') === c).length;
+    const n = c => db.products.filter(p => !p.archived&&catMatch(p.category || '未分类',c)).length;
     $('#pkCats').innerHTML = [['', '全部商品', db.products.length], ...catList.map(c => [c, c, n(c)])].map(([v, l, k]) => `<button class="pk-cat ${v === cat ? 'on' : ''}" data-cat="${esc(v)}"><span>${esc(l)}</span><small>${k}</small></button>`).join('');
   };
   const drawRows = () => {
@@ -5299,19 +5302,19 @@ function clearAll() {
 /* ---------- 商品分类 / 部门管理（同一套弹窗） ---------- */
 const NL = {
   cat: {title:'商品分类', what:'分类', url:'/api/categories', perm:'prod.edit', noPerm:'没有编辑商品的权限', list:() => cats(), rows:() => db.products, field:'category',
-    unit:'个商品', thing:'商品', none:'未分类', ph:'子分类名称，例如：手机', cnt:'商品数', parent:true},
+    unit:'个商品', thing:'商品', none:'未分类', ph:'分类名称，例如：手机 / 智能手机', cnt:'商品数', parent:true},
   dept: {title:'部门', what:'部门', url:'/api/departments', perm:'hr', noPerm:'没有人事管理的权限', list:() => depts(), rows:() => db.employees, field:'dept',
     unit:'名员工', thing:'员工', none:'未分配部门', ph:'新部门名称，例如：生产部', cnt:'员工数'}
 };
 function nlManage(k) {
   const c = NL[k];
   if (!can(c.perm)) return toast(c.noPerm, 'error');
-  const n = v => c.rows().filter(r => r[c.field] === v).length, none = c.rows().filter(r => !r[c.field]).length;
-  const rows = c.list().map((v, i) => `<tr><td><input class="select" style="width:100%" id="nlN${i}" value="${esc(v)}" data-old="${esc(v)}"></td>
+  const n = v => c.rows().filter(r => c.parent?catMatch(r[c.field],v):r[c.field]===v).length, none = c.rows().filter(r => !r[c.field]).length;
+  const rows = c.list().map((v, i) => `<tr><td><input class="select" style="width:100%" id="nlN${i}" value="${esc(v)}" maxlength="${c.parent?122:40}" data-old="${esc(v)}">${c.parent?`<div class="sub-t">第 ${v.split('/').length} 级 · 数量含全部子分类</div>`:''}</td>
     <td class="num">${n(v)}</td><td><div class="ops">${tbtn('改名', 'nlRename', k + '|' + i)}${tbtn('删除', 'nlDel', k + '|' + i, 'danger-text')}</div></td></tr>`).join('');
   openModal(`${modalHead(c.title)}
-  <div class="m-body"><p class="sub-t" style="margin-bottom:10px">改名会把该${c.what}下的${c.thing}一起改过去；删除${c.what}后，原来的${c.thing}变成「${c.none}」，${c.thing}本身不会删除。${none ? `目前有 ${none} ${c.unit}${c.none}。` : ''}</p>
-  <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">${c.parent ? `<select class="select" id="nlParent" style="width:180px"><option value="">顶级分类</option>${c.list().filter(x => !x.includes('/')).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select>` : ''}<input class="select" style="flex:1;min-width:180px" id="nlNew" placeholder="${c.ph}" maxlength="40"><button class="btn primary" data-act="nlAdd" data-id="${k}">${ic('plus')}新增${c.what}</button></div>
+  <div class="m-body"><p class="sub-t" style="margin-bottom:10px">改名会把该${c.what}下的${c.thing}一起改过去；删除${c.what}后，原来的${c.thing}变成「${c.none}」，${c.thing}本身不会删除。${none ? `目前有 ${none} ${c.unit}${c.none}。` : ''}${c.parent?' 最多三级（例如：电子产品/手机/智能手机）；父分类可选一级或二级，三级分类不能再新增子级。改名同步全部后代；有子分类时须先处理子分类才能删除。':''}</p>
+  <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">${c.parent ? `<select class="select" id="nlParent" style="width:180px"><option value="">顶级分类</option>${catParentChoices(c.list()).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select>` : ''}<input class="select" style="flex:1;min-width:180px" id="nlNew" placeholder="${c.ph}" maxlength="40"><button class="btn primary" data-act="nlAdd" data-id="${k}">${ic('plus')}新增${c.what}</button></div>
   <div class="table-wrap"><table class="tbl"><thead><tr><th>${c.what}名称（可直接修改后点改名）</th><th class="num" style="width:80px">${c.cnt}</th><th style="width:120px">操作</th></tr></thead><tbody>${rows || `<tr><td colspan="3" class="sub-t" style="text-align:center;padding:20px">还没有${c.what}</td></tr>`}</tbody></table></div></div>
   <div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`);
   $('#nlNew').onkeydown = e => { if (e.key === 'Enter') nlAdd(k); };
@@ -5323,7 +5326,8 @@ async function nlSave(k, body, msg) {
 function nlAdd(k) {
   const c = NL[k], raw = $('#nlNew').value.trim(), parent = c.parent && $('#nlParent') ? $('#nlParent').value : '';
   if (!raw) return toast('请填写' + c.what + '名称', 'error'), $('#nlNew').focus();
-  const v = parent ? parent + '/' + raw : raw;
+  const v = (parent ? parent + '/' + raw : raw).split('/').map(x=>x.trim()).join('/');
+  if(c.parent&&!validCategoryPath(v))return toast('分类最多三级，每级 1～40 字，不能有空层级','error');
   if (c.list().includes(v)) return toast(c.what + '「' + v + '」已经有了', 'error');
   nlSave(k, {list:[...c.list(), v]}, '已新增' + c.what + '：' + v);
 }
@@ -5331,11 +5335,13 @@ function nlRename(k, i) {
   const c = NL[k], el = $('#nlN' + i), from = el.dataset.old, to = el.value.trim();
   if (!to) return toast('请填写' + c.what + '名称', 'error'), el.focus();
   if (to === from) return toast('名称没有变化，直接在输入框里改好再点「改名」', 'info'), el.focus();
+  if(c.parent&&(!validCategoryPath(to)||to.startsWith(from+'/')||c.list().filter(v=>catMatch(v,from)).some(v=>!validCategoryPath(to+v.slice(from.length)))))return toast('分类最多三级，不能移入自身子分类；改名后的所有后代也必须在三级以内','error');
   const go = () => nlSave(k, {rename:{from, to}}, r => `已改名为「${to}」` + (r.changed ? `，${r.changed} ${c.unit}已同步` : ''));
   c.list().includes(to) ? confirmBox(`「${esc(to)}」已经存在，确定把「${esc(from)}」合并进去吗？`, go, {title:'合并' + c.what, danger:false, okText:'合并'}) : go();
 }
 function nlDel(k, i) {
   const c = NL[k], name = $('#nlN' + i).dataset.old, cnt = c.rows().filter(r => r[c.field] === name).length;
+  if(c.parent&&c.list().some(v=>v.startsWith(name+'/')))return toast('请先删除或改名该分类下的子分类','error');
   confirmBox(`确定删除${c.what}「${esc(name)}」吗？${cnt ? `该${c.what}下的 ${cnt} ${c.unit}会变成「${c.none}」，${c.thing}本身不会删除。` : ''}`, () => nlSave(k, {remove:name}, `已删除${c.what}「${name}」`), {title:'删除' + c.what, okText:'删除'});
 }
 
