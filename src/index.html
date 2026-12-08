@@ -790,6 +790,7 @@ const acctBal = id => { const a = byId(db.accounts, id); if (!a) return 0; const
 const acctOpts = keep => accts(true).filter(a => !a.off || a.id === keep).map(a => [a.id, a.name + (a.off ? '（已停用）' : '')]);
 const acctDefault = () => (accts().find(a => a.kind === '银行转账') || accts()[0] || {}).id || '';
 const whQty = (p, w) => !w ? p.stock : ((p.wh || {})[w] || 0);
+const invStockRows = (products, w) => w ? (products || []).filter(p => Math.abs(whQty(p, w)) > 1e-9) : (products || []);
 const whOpts = (sel, all) => (all ? `<option value="">全部仓库</option>` : '') + whs().map(w => `<option value="${w.id}" ${w.id === sel ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
 const batchesOf = (pid, wh) => db.batches.filter(b => b.productId === pid && (!wh || b.wh === wh) && b.qty > 0);
 const daysLeft = d => d ? daysBetween(today(), d) : null;
@@ -2211,9 +2212,9 @@ function pageInventory() {
       + (can('inv.print') ? `<button class="btn" data-act="printCheck">${ic('printer')}打印盘点表</button>` : '')
       + (can('inv.export') ? `<button class="btn" data-act="export" data-id="inv">${ic('download')}导出库存</button>` : '');
     $('#invCard').innerHTML = toolbar('inv', {placeholder:'搜索编码 / 商品 / 规格', filters, buttons:btns}) + '<div id="list-inv"></div>';
-    if ($('#invWh')) $('#invWh').onchange = e => { ui.invWh = e.target.value; render(); };
+    if ($('#invWh')) $('#invWh').onchange = e => { ui.invWh = e.target.value; getState('inv').page = 1; render(); };
     const whSplit = p => multiWh() && !W ? `<div class="sub-t">${db.warehouses.filter(w => whQty(p, w.id)).map(w => esc(w.name) + ' ' + whQty(p, w.id)).join(' · ') || '各仓均无库存'}</div>` : '';
-    mountList('inv', {rows:() => db.products, search:p => p.sku + (p.barcode || '') + p.name + (p.spec || ''), filters, columns:[
+    mountList('inv', {rows:() => invStockRows(db.products, W), search:p => p.sku + (p.barcode || '') + p.name + (p.spec || ''), filters, columns:[
       {t:'商品', r:p => `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}<div class="sub-t">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''} · ${esc(p.category)}</div></div></div>`, s:p => p.name},
       {t:W ? whName(W) + '库存' : '当前库存', cls:'num', r:p => `<b>${num(q(p))}</b> ${esc(p.unit)}${stockText(p, q(p)) ? `<div class="sub-t">${esc(stockText(p, q(p)))}</div>` : ''}${whSplit(p)}`, s:q},
       {t:'安全库存', cls:'num', r:p => num(p.safety)},
@@ -3547,7 +3548,8 @@ function docDel(id) {
   confirmBox(`确定删除${docTitle(o.dir)}「${esc(o.no)}」吗？${o.status === '已作废' ? '删除后其作废冲回流水也将一并清除，' : ''}此操作不可撤销。`, () => mutate('DELETE', `/api/stockdocs/${id}`, undefined, '单据已删除'));
 }
 function printCheck() {
-  const rows = (lists.inv && lists.inv.last) || db.products, W = multiWh() && ui.invWh && byId(db.warehouses, ui.invWh) ? ui.invWh : '';
+  const W = multiWh() && ui.invWh && byId(db.warehouses, ui.invWh) ? ui.invWh : '';
+  const rows = (lists.inv && lists.inv.last) || invStockRows(db.products, W);
   const last = prefs.checkPrint || { title: '库存盘点表', mode: 'check', paper: 'a4', signs: '盘点人,复核人,仓库主管' };
   openModal(`${modalHead('打印库存表格 / 盘点表')}<div class="m-body"><div class="form-grid">
     <label class="field span2"><span>自定义表头标题（可输入任意名称，如「固定资产表」）</span>
