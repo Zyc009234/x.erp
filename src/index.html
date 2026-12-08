@@ -5890,7 +5890,7 @@ function ecommerceSheetToRows(aoa, platform = 'taobao', profile) {
   }).filter(r => Object.entries(r).some(([k, v]) => k !== '_row' && v !== '' && v != null));
 }
 function ecommercePlatform(platform = 'taobao') {
-  const names = { taobao: '淘宝', jd: '京东', pdd: '拼多多', douyin: '抖音小店' };
+  const names = { taobao: '淘宝', jd: '京东', pdd: '拼多多', douyin: '抖音小店', shopee: 'Shopee', lazada: 'Lazada', tiktok: 'TikTok' };
   if (!Object.hasOwn(names, platform)) throw new Error('不支持的电商平台');
   return names[platform];
 }
@@ -5971,7 +5971,7 @@ async function ecommerceImportOpen(state = {}) {
     const whOptions = whs().map(w => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join('');
     openModal(`${modalHead(platformName + '订单文件导入')}<div class="m-body">
       <div class="note blue">仅导入已付款、未发货且无售后的完整订单。确认后生成待发货销售单，不扣库存；发货沿用现有出库流程。买家付款状态仅作来源记录，ERP 收款需另行核对。</div>
-      <label class="field"><span>平台</span><select id="ecPlatform">${['taobao', 'jd', 'pdd', 'douyin'].map(p => `<option value="${p}" ${p === state.platform ? 'selected' : ''}>${ecommercePlatform(p)}</option>`).join('')}</select></label>
+      <label class="field"><span>平台</span><select id="ecPlatform">${['taobao', 'jd', 'pdd', 'douyin', 'shopee', 'lazada', 'tiktok'].map(p => `<option value="${p}" ${p === state.platform ? 'selected' : ''}>${ecommercePlatform(p)}${p === 'douyin' ? '（抖店）' : ''}</option>`).join('')}</select></label>
       <label class="field"><span>${platformName}店铺</span><select id="ecShop"><option value="">请先建立店铺</option>${shops.map(s => `<option value="${esc(s.id)}" ${s.id === state.shopId ? 'selected' : ''}>${esc(s.name)}${s.enabled ? '' : '（已停用）'}</option>`).join('')}</select></label>
       <details ${shops.length ? '' : 'open'}><summary>建立店铺（先在客户档案建立电商客户）</summary><div class="form-grid" style="margin-top:10px">
         <label class="field"><span>店铺名称</span><input id="ecShopName" maxlength="100"></label>

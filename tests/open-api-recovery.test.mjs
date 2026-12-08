@@ -10,9 +10,10 @@ const { createOpenApi } = require('../src/open-api.js');
 for (const [label, check, platform] of [
   ['淘宝旧库', "platform = 'taobao'", 'taobao'],
   ['四平台文件导入库', "platform IN ('taobao','jd','pdd','douyin')", 'jd'],
+  ['v2.19.0 五平台库', "platform IN ('taobao','jd','pdd','douyin','crmeb')", 'douyin'],
   ['开放 API 双平台库', "platform IN ('taobao','crmeb')", 'crmeb'],
 ]) {
-  test(label + '升级保留店铺、来源订单、唯一约束和索引，五个平台可用', async () => {
+  test(label + '升级保留店铺、来源订单、唯一约束和索引，八个平台可用', async () => {
     let h = await start(), sql;
     try {
       const f = await fixture(h, {}, platform);
@@ -38,7 +39,7 @@ for (const [label, check, platform] of [
       const replay = await open(h, f.key, 'POST', '/api/open/v1/sales-orders', source);
       assert.equal(replay.status, 200);
       assert.equal(replay.data.data.saleId, sale.data.data.saleId);
-      for (const next of ['taobao', 'jd', 'pdd', 'douyin', 'crmeb']) {
+      for (const next of ['taobao', 'jd', 'pdd', 'douyin', 'crmeb', 'shopee', 'lazada', 'tiktok']) {
         await h.ok('POST', '/api/ecommerce/shops', { platform: next, name: '迁移后的店铺', externalShopId: 'new',
           customerId: f.customer.id, warehouseId: f.warehouse.id });
       }
