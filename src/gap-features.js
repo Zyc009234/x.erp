@@ -205,7 +205,7 @@ exports.createGapFeatures = function (d) {
   }),{perm:reqPerm});
   route('PUT','/api/purchase-request-flow',ctx=>tx(()=>{const steps=d.cleanSteps(ctx.body.steps);if(!steps.length)fail('审批流程为空');setMeta('settings',{...getMeta('settings',{}),purchaseRequestFlow:steps});return steps;}),{admin:true,perm:'purchase'});
   route('POST','/api/purchase-requests/convert',ctx=>request(ctx,'purchase-request-convert',()=>{
-    const b=ctx.body,supplier=get('suppliers',b.supplierId)||fail('请选择供应商'),sources=b.sources;if(!Array.isArray(sources)||!sources.length)fail('请选择申请行');
+    const b=ctx.body,supplier=get('suppliers',b.supplierId)||get('customers',b.supplierId)||fail('请选择供应商'),sources=b.sources;if(!Array.isArray(sources)||!sources.length)fail('请选择申请行');
     const items=[],links=[],seen=new Set();
     for(const x of sources){const o=reqRecord(ctx,x.requestId);if(o.status!=='批准'||o.closed)fail('申请未批准或已关闭');if(x.version!==o.version)fail('申请已变化',409);if(o.projectId)d.projectAccess(ctx,o.projectId);
       const i=o.items.find(i=>i.lineId===x.lineId)||fail('申请行不存在');const qty=Number(x.qty);const k=o.id+':'+i.lineId;if(seen.has(k))fail('重复申请行');seen.add(k);
