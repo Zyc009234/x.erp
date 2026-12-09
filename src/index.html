@@ -1056,7 +1056,13 @@ setInterval(async () => {
 }, 30000);
 const stockStatus = p => p.stock <= 0 ? ['缺货', 'red'] : p.stock < p.safety ? ['预警', 'orange'] : ['正常', 'green'];
 const lowStock = () => db.products.filter(p => p.stock < p.safety);
-const partyName = (kind, o) => { const C = ORD[kind]; return (byId(db[C.party], o[C.partyKey]) || {}).name || '-'; };
+const partyById = (col, id) => byId(db[col], id) || (col === 'suppliers' ? byId(db.customers, id) : null);
+const partyPool = col => {
+  if (col !== 'suppliers') return db[col] || [];
+  const seen = new Set();
+  return [...(db.suppliers || []), ...(db.customers || []).map(c => ({ ...c, _fromCustomer: true }))].filter(p => { if (!p || seen.has(p.id)) return false; seen.add(p.id); return true; });
+};
+const partyName = (kind, o) => { const C = ORD[kind]; return (partyById(C.party, o[C.partyKey]) || {}).name || '-'; };
 const unpaidOf = (kind, o) => +(orderTotal(o) - (o[ORD[kind].paidKey] || 0)).toFixed(2);
 // 往来单位的应收（销售）/ 应付（采购）= 订单未结 - 退货单还没退的款（冲抵、退款都会让它变小）
 const retUnpaid = (kind, pid) => { const R = ORD[kind + 'Return']; return sum(db[R.db].filter(r => r.status !== '已作废' && (!pid || r[R.partyKey] === pid)), r => unpaidOf(kind + 'Return', r)); };
@@ -3037,7 +3043,7 @@ function ppFieldLabel(bind) {
   return bind || '';
 }
 function buildFreeBoxCtx(kind, o, d, amt, showMoney) {
-  const C = ORD[kind], partyObj = C ? (o._party || byId(db[C.party], o[C.partyKey]) || {}) : kind==='eng'?(o._party || byId(db.customers || [],(o._fullDoc || o).customerId) || {}):{};
+  const C = ORD[kind], partyObj = C ? (o._party || partyById(C.party, o[C.partyKey]) || {}) : kind==='eng'?(o._party || byId(db.customers || [],(o._fullDoc || o).customerId) || {}):{};
   const metaVal = k => { const v = d.meta[k]; return Array.isArray(v) ? (v[1] || '') : (v || ''); };
   const totalQty = sum(d.items, i => i.qty);
   const payable = amt - (d.discount || 0) + (d.shippingFee || 0);
@@ -3148,7 +3154,7 @@ function slipData(kind, o) {
   if (kind === 'transfer') return {meta:{no:o.no, date:o.date, wh:['仓库', whName(o.from) + ' → ' + whName(o.to)], handler:o.handler},
     items:o.items.map(i => row(i, (i.cost || 0) * (i.rate || 1))), creator:o.creator, handler:o.handler, remark:o.remark, voided, stamp};
   if (ORD[kind]) {
-    const C = ORD[kind], party = o._party || byId(db[C.party], o[C.partyKey]) || {};
+    const C = ORD[kind], party = o._party || partyById(C.party, o[C.partyKey]) || {};
     return {meta:{no:o.no, date:o.date, party:[K.party, party.name || ''], contact:kind === 'sales' && o.receiver ? [o.receiver.name, o.receiver.phone].filter(Boolean).join(' ') : [party.contact, party.phone].filter(Boolean).join(' '), address:kind === 'sales' ? (o.address || party.address || '') : (party.address || ''), wh:o.wh && multiWh() ? whName(o.wh) : '', express:kind === 'sales' ? shipText('sales', o.id) : ''},
       items:o.items.map(i => row(i, linePrice(i))), creator:o.creator, handler:'', approver:o.approver || '', remark:[o.remark, o.taxSummary && o.taxSummary.netCents != null && o.taxSummary.taxCents != null && ('价税合计 '+money(o.taxSummary.grossCents/100)+'；未税 '+money(o.taxSummary.netCents/100)+'；税额 '+money(o.taxSummary.taxCents/100))].filter(Boolean).join('；'), voided:o.status === '已作废' ? '作废：' : '', stamp:o.status === '已作废' ? '作废' : '', discount:o.discount || 0, shippingFee:o.shippingFee || 0};
   }
@@ -5626,7 +5632,7 @@ function pageReplenish() {
       <td class="num ${r.stock < r.p.safety ? 'neg' : ''}">${num(r.stock)}</td><td class="num">${num(r.p.safety)}</td><td class="num">${r.daily ? r.daily.toFixed(1) : '<span class="sub-t">无出库</span>'}</td>
       <td class="num">${r.cover == null ? '-' : r.cover < 1 ? '<span class="neg">不足 1 天</span>' : Math.floor(r.cover) + ' 天'}</td><td class="num">${r.inbound || '-'}</td>
       <td><input type="number" class="rQty" min="0" step="1" value="${r.need}">${stockText(r.p, r.need) ? `<div class="sub-t">≈ ${esc(stockText(r.p, r.need))}</div>` : ''}</td>
-      ${buy || can('inv.transfer') ? `<td><select class="rSup select" style="height:32px"><option value="">选择供应商</option>${db.suppliers.map(s => `<option value="${s.id}" ${s.id === r.sup ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></td>` : ''}</tr>`).join('')
+      ${buy || can('inv.transfer') ? `<td><select class="rSup select" style="height:32px"><option value="">选择供应商</option>${partyPool('suppliers').map(s => `<option value="${s.id}" ${s.id === r.sup ? 'selected' : ''}>${esc(s.name)}${s._fromCustomer ? '（客户）' : ''}</option>`).join('')}</select></td>` : ''}</tr>`).join('')
       || `<tr><td colspan="9"><div class="empty">${emptySvg}<p>按当前参数，暂时没有需要补货的商品</p></div></td></tr>`}</tbody></table></div>
     ${o.wh ? '<p class="sub-t" style="padding:12px 20px">按仓计算不扣全公司的在途采购。勾选商品后可直接生成采购申请、采购单或调拨单，调拨保存时校验来源仓实际可用库存。</p>' : ''}`;
   if ($('#rAll')) $('#rAll').onchange = e => document.querySelectorAll('.rPick').forEach(x => { x.checked = e.target.checked; });
@@ -6318,7 +6324,7 @@ async function purchaseRequestSubmit(o){
 }
 function purchaseRequestConvert(rows){
   const selected=rows.filter(o=>o.status==='批准'&&!o.closed);if(!selected.length)return toast('请选择已批准且未关闭的申请','error');
-  formModal({title:'申请转采购',fields:[{n:'supplierId',l:'供应商',type:'select',opts:db.suppliers.map(s=>[s.id,s.name])}],onSubmit:async v=>{const sources=[...$('#prConvert').querySelectorAll('[data-pr-source]')].map(el=>{const [a,b]=el.dataset.prSource.split('|');const o=selected.find(o=>o.id===a);return {requestId:a,lineId:b,version:o.version,qty:+el.value};}).filter(x=>x.qty>0);return mutate('POST','/api/purchase-requests/convert',{...v,idempotencyKey:safeUUID(),sources},r=>'已生成采购单 '+r.no);}});
+  formModal({title:'申请转采购',fields:[{n:'supplierId',l:'供应商',type:'select',opts:partyPool('suppliers').map(s=>[s.id,s._fromCustomer?s.name+'（客户）':s.name])}],onSubmit:async v=>{const sources=[...$('#prConvert').querySelectorAll('[data-pr-source]')].map(el=>{const [a,b]=el.dataset.prSource.split('|');const o=selected.find(o=>o.id===a);return {requestId:a,lineId:b,version:o.version,qty:+el.value};}).filter(x=>x.qty>0);return mutate('POST','/api/purchase-requests/convert',{...v,idempotencyKey:safeUUID(),sources},r=>'已生成采购单 '+r.no);}});
   $('#mform').insertAdjacentHTML('beforeend','<div id="prConvert" class="span2">'+selected.flatMap(o=>o.items.filter(i=>i.remainingQty>0).map(i=>`<label class="field"><span>${esc(o.no)} · ${esc(prodOf(i.productId).name)}（基本单位）</span><input type="number" step="any" data-pr-source="${o.id}|${i.lineId}" value="${i.remainingQty}" min="0" max="${i.remainingQty}"></label>`)).join('')+'</div>');
 }
 function returnReasonManage(){
@@ -6345,7 +6351,7 @@ function pageOrders(base) {
   const filters = [
     ...(typeof uxOrderFilters==='function'?uxOrderFilters(kind):[]),
     {key:'status', label:'全部状态', options:[...C.statuses, ...(partialStatus ? [partialStatus] : [])], test:(o, v) => v === partialStatus ? orderDisplayStatus(kind, o) === v : o.status === v},
-    {key:'party', label:'全部' + C.partyLabel, options:db[C.party].map(p => [p.id, p.name]), test:(o, v) => o[C.partyKey] === v},
+    {key:'party', label:'全部' + C.partyLabel, options:partyPool(C.party).map(p => [p.id, p._fromCustomer ? p.name + '（客户）' : p.name]), test:(o, v) => o[C.partyKey] === v},
     {key:'pay', label:C.payWord + '状态', options:['未结清', '已结清'], test:(o, v) => (unpaidOf(kind, o) > 0.001) === (v === '未结清')}
   ];
   $('#view').innerHTML = pageHead(base === 'sales' ? '销售管理' : '采购管理', base === 'sales' ? '销售订单、发货、收款与退货' : '采购订单、审核、入库、付款与退货') + `
@@ -6390,7 +6396,7 @@ function pagePays(base, tabBar) {
   const C = ORD[base], key = base + 'Pay', all = payRows(base), m = monthKey(today());
   const mon = all.filter(r => monthKey(r.f.date) === m), net = rs => sum(rs, r => r.sign * r.f.amount);
   const filters = [
-    {key:'party', label:'全部' + C.partyLabel, options:db[C.party].map(x => [x.id, x.name]), test:(r, v) => r.partyId === v},
+    {key:'party', label:'全部' + C.partyLabel, options:partyPool(C.party).map(x => [x.id, x._fromCustomer ? x.name + '（客户）' : x.name]), test:(r, v) => r.partyId === v},
     {key:'acct', label:'全部账户', options:(db.accounts || []).map(a => [a.id, a.name]), test:(r, v) => r.f.account === v},
     {key:'month', label:'全部月份', options:[...new Set(all.map(r => monthKey(r.f.date)))].sort().reverse(), test:(r, v) => monthKey(r.f.date) === v},
     {key:'type', label:C.payWord + '和退款', options:PAY_CATS[base].map(c => [c[0], c[1]]), test:(r, v) => r.f.category === v}
@@ -6439,7 +6445,7 @@ function payListPrint(base) {
   const C = ORD[base], cfg = lists[base + 'Pay'], rs = (cfg && cfg.last) || payRows(base), st = getState(base + 'Pay');
   if (!rs.length) return toast('列表里没有记录', 'error');
   const tot = sum(rs, r => r.sign * r.f.amount);
-  const cond = [st.f.party && (byId(db[C.party], st.f.party) || {}).name, st.f.acct && (byId(db.accounts || [], st.f.acct) || {}).name, st.f.month, st.f.type, st.q && '搜索：' + st.q].filter(Boolean).join('　');
+  const cond = [st.f.party && (partyById(C.party, st.f.party) || {}).name, st.f.acct && (byId(db.accounts || [], st.f.acct) || {}).name, st.f.month, st.f.type, st.q && '搜索：' + st.q].filter(Boolean).join('　');
   const body = `<div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>${C.payWord}明细</h2></div>
   <div class="s-meta"><span>${esc(cond || '全部记录')}</span><span>共 ${rs.length} 笔</span></div>
   <table><thead><tr><th>日期</th><th>关联单号</th><th>${C.partyLabel}</th><th>类型</th><th>账户</th><th>金额</th><th>备注</th></tr></thead><tbody>
@@ -6493,7 +6499,7 @@ function orderOps(kind, o) {
 // 可搜索的客户 / 供应商下拉选择器（支持按名称、联系人、电话过滤，有往来单位权限时可直接输入快捷新建）
 function mountPartyCombo({ box, col, label }) {
   const hidden = $('input[type=hidden]', box), inp = $('#oPartyIn', box), clr = $('.pcombo-clr', box), drop = $('.pcombo-drop', box);
-  const all = () => db[col] || [];
+  const all = () => partyPool(col);
   let shown = [], canAdd = false, hi = -1, open = false, creating = false, lastId = hidden.value;
   const emit = () => { if (hidden.value !== lastId) { lastId = hidden.value; hidden.dispatchEvent(new Event('change')); } };
   const close = () => { open = false; drop.classList.remove('open'); };
@@ -6534,7 +6540,7 @@ function mountPartyCombo({ box, col, label }) {
     hi = q ? (shown.length || canAdd ? 0 : -1) : (selIdx >= 0 ? selIdx : (shown.length ? 0 : -1));
     let html = shown.map((p, i) => {
       const sub = [p.contact, p.phone].filter(Boolean).join(' · ');
-      return `<div class="pcombo-opt${p.id === hidden.value ? ' on' : ''}${i === hi ? ' hi' : ''}" data-pidx="${i}"><b data-i18n-user>${esc(p.name)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`;
+      return `<div class="pcombo-opt${p.id === hidden.value ? ' on' : ''}${i === hi ? ' hi' : ''}" data-pidx="${i}"><b data-i18n-user>${esc(p.name)}</b>${p._fromCustomer ? ' <span class="badge blue plain">客户</span>' : ''}${sub ? `<small>${esc(sub)}</small>` : ''}</div>`;
     }).join('');
     if (!shown.length && !canAdd) html = `<div class="pcombo-empty">${q ? `未找到匹配的${label}` : `暂无${label}`}</div>`;
     if (more > 0) html += `<div class="pcombo-empty">仅显示前 60 条（共 ${matched.length} 条），请继续输入缩小范围</div>`;
@@ -6608,7 +6614,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   const draft = {items:o ? o.items.map(i => ({productId:i.productId, unit:i.unit || '', qty:lineQty(i), price:linePrice(i), priceEdited:true, lineDiscount:i.lineDiscount || '',note:i.note||'',lineId:i.lineId,srcLine:i.srcLine,taxRate:i.tax?.rateBps!=null?i.tax.rateBps/100:'',taxCategory:i.tax?.category||'normal',deductible:!!i.tax?.deductible,reasonId:i.returnReason?.reasonId || '',reasonNote:i.returnReason?.reasonNote || ''})) : [], srcId:o ? o.srcId || '' : srcId0 || ''};
   const srcOf = () => draft.srcId ? byId(db[S0.db], draft.srcId) : null;
   const party0 = o ? o[C.partyKey] : srcOf() ? srcOf()[S0.partyKey] : '';
-  const partyAddr = pid => (byId(db[C.party], pid) || {}).address || '';
+  const partyAddr = pid => (partyById(C.party, pid) || {}).address || '';
   let addressAuto = !o || !o.address || o.address === partyAddr(o[C.partyKey]);
   // 原单每个商品还能退多少（基本单位），不算本单（按实际已发货 / 已入库数量封顶）
   const leftOf = s => {
@@ -6630,7 +6636,7 @@ function orderModal(kind, id, srcId0, options = {}) {
     .map(s => `<option value="${s.id}" ${s.id === draft.srcId ? 'selected' : ''}>${s.no} · ${s.date} · ${money(orderTotal(s))}</option>`).join('');
   openModal(`${modalHead((o ? '编辑' : '新建') + C.title + (o ? ' · ' + o.no : ''))}
   <div class="m-body">${o && o.status === '已审核' ? '<div class="sub-t" style="margin-bottom:10px">这张采购单已审核，保存修改后会退回「待审核」，需要重新审核才能入库。</div>' : ''}${o && (o.status === '已发货' || o.status === '已入库') ? `<div class="tip-line">这张单已${o.status.slice(1)}。只改${kind === 'sales' ? '单价、' : ''}优惠或备注不影响库存；改了商品、数量${kind === 'purchase' ? '或单价' : ''}，保存时会把原来的${kind === 'sales' ? '出库' : '入库'}冲回，按新明细重新${kind === 'sales' ? '出库' : '入库'}（库存流水里能看到「改单冲回」）。${kind === 'purchase' ? '货已经卖出去一部分的，就不能再改数量或单价了。' : ''}</div>` : ''}<div class="form-grid">
-    <div class="field"><span>${C.partyLabel} <i>*</i></span><div class="pcombo" id="oPartyBox"><input type="hidden" id="oParty" value="${esc(party0)}"><input id="oPartyIn" autocomplete="off" value="${esc((byId(db[C.party], party0) || {}).name || '')}" placeholder="搜索${C.partyLabel}名称 / 联系人 / 电话${can('parties') ? '，或直接输入新建' : ''}"><button type="button" class="pcombo-clr" title="清空" ${party0 ? '' : 'hidden'}>×</button><div class="pcombo-drop"></div></div></div>
+    <div class="field"><span>${C.partyLabel} <i>*</i></span><div class="pcombo" id="oPartyBox"><input type="hidden" id="oParty" value="${esc(party0)}"><input id="oPartyIn" autocomplete="off" value="${esc((partyById(C.party, party0) || {}).name || '')}" placeholder="搜索${C.partyLabel}名称 / 联系人 / 电话${can('parties') ? '，或直接输入新建' : ''}"><button type="button" class="pcombo-clr" title="清空" ${party0 ? '' : 'hidden'}>×</button><div class="pcombo-drop"></div></div></div>
     <label class="field"><span>单据日期 <i>*</i></span><input type="date" id="oDate" value="${o ? o.date : today()}"></label>
     <label class="field"><span>${kind === 'sales' ? '业务员' : kind === 'purchase' ? '采购员' : '经手人'}</span><input id="oHandler" list="oHList" maxlength="32" value="${esc(o ? o.handler || o.creator || '' : ME.name)}" placeholder="默认开单人"><datalist id="oHList">${handlerNames().map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
     ${kind === 'sales' ? `<label class="field"><span>客户订单号 / 外部单号（选填）</span><input id="oCustNo" maxlength="64" value="${esc(o ? o.customerOrderNo || '' : '')}" placeholder="如客户发来的 PO 单号，支持搜索与打印"></label>` : ''}
@@ -6895,7 +6901,7 @@ function orderView(kind, id) {
   if (!C) return toast('不支持的订单类型', 'error');
   const o = byId(db[C.db], id);
   if (!o) return toast('关联订单不存在或无权查看', 'error');
-  const party = byId(db[C.party], o[C.partyKey]) || {};
+  const party = partyById(C.party, o[C.partyKey]) || {};
   const total = orderTotal(o), paid = o[C.paidKey] || 0;
   const ppPays = [];
   if (kind === 'sales' || kind === 'purchase') {
@@ -8428,7 +8434,7 @@ function followupView(id) {
 
 function partyPaymentView(type, id) {
   const money=currencyMoney(type==='customers'?'sales':'purchase');
-  const isC = type === 'customers', kind = isC ? 'sales' : 'purchase', C = ORD[kind], party = byId(db[type], id);
+  const isC = type === 'customers', kind = isC ? 'sales' : 'purchase', C = ORD[kind], party = partyById(type, id);
   if (!party) return;
   const rows = (db.partyPayments || []).filter(p => p.partyType === (isC ? 'customer' : 'supplier') && p.partyId === id).sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
   const open = db[C.db].filter(o => o[C.partyKey] === id && o.status !== '已作废' && unpaidOf(kind, o) > 0.001);

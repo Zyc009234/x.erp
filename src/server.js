@@ -140,6 +140,7 @@ const S = {
 };
 const list = col => S.list.all(col).map(r => JSON.parse(r.data));
 const get = (col, id) => { const r = S.get.get(col, String(id)); return r ? JSON.parse(r.data) : null; };
+const getParty = (col, id) => get(col, id) || (col === 'suppliers' ? get('customers', id) : null);
 const put = (col, obj) => {
   if (!pmRestoring) {
     validateFiniteRecord(obj);
@@ -1266,6 +1267,8 @@ function deleteEntity(ctx, col, id) {
       list('deliveries').filter(o => o.customerId === id).forEach(o => refs.push('配送记录 ' + (o.no || o.id)));
       list('sales').filter(o => o.customerId === id).forEach(o => refs.push(`销售单 ${o.no || o.id}`));
       list('salesReturns').filter(o => o.customerId === id).forEach(o => refs.push(`销售退货单 ${o.no || o.id}`));
+      list('purchases').filter(o => o.supplierId === id).forEach(o => refs.push(`采购单 ${o.no || o.id}`));
+      list('purchaseReturns').filter(o => o.supplierId === id).forEach(o => refs.push(`采购退货单 ${o.no || o.id}`));
       db.prepare('SELECT name FROM ec_shops WHERE customer_id=?').all(id).forEach(s => refs.push('电商店铺 ' + s.name));
     } else if (col === 'suppliers') {
       list('purchases').filter(o => o.supplierId === id).forEach(o => refs.push(`采购单 ${o.no || o.id}`));
@@ -1465,7 +1468,7 @@ function createOrderFulfillment(ctx, kind, o, b) {
       ...(Array.isArray(x.serials) && x.serials.length ? { serials:x.serials } : {}) };
   });
   validateSourceItems(o, kind, items.map(i => ({ ...i, qty:i.qty * (i.rate || 1) })), !!b.allowOver);
-  const party = (get(kind === 'sales' ? 'customers' : 'suppliers', o[kind === 'sales' ? 'customerId' : 'supplierId']) || {}).name || '';
+  const party = (getParty(kind === 'sales' ? 'customers' : 'suppliers', o[kind === 'sales' ? 'customerId' : 'supplierId']) || {}).name || '';
   const extPolicy = kind === 'sales' ? openApi?.fulfillmentPolicy(o) : null;
   return saveStockDoc({ ...ctx, body: { dir, type:kind === 'sales' ? '销售出库' : '采购入库', date:b.date || today(), wh:b.wh || (extPolicy ? extPolicy.warehouseId : (o.ecommerceOrderId ? o.wh : undefined)), party,
     handler:o.handler, remark:'来源订单 ' + o.no, items, srcOrderId:o.id, srcOrderKind:kind, allowOver: !!b.allowOver } }, true);
@@ -1563,7 +1566,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
     if(id && b.version != null && b.version !== (get(C.col,id)?.version||0)) fail('订单已变化，请刷新',409);
     if (!id && !C.src) for (const line of b.items || []) if (get('products', line.productId)?.archived) fail('商品已停用，请先恢复商品');
     const party = str(b.partyId, 64);
-    const partyRec = get(C.party, party) || fail('请选择有效的' + C.partyLabel);
+    const partyRec = getParty(C.party, party) || fail('请选择有效的' + C.partyLabel);
     if ((kind === 'sales' || kind === 'salesReturn') && !canSeeCustomer(partyRec, ctx)) fail('只能为自己负责的客户开单', 403);
     if (!isDate(b.date)) fail('日期格式不正确');
     const src = C.src && b.srcId ? returnSrc(C, str(b.srcId, 64), party) : null;
@@ -1964,7 +1967,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
           if (q > left[pid] + 1e-9) fail(`「${p ? p.name : pid}」最多还能退 ${left[pid]}（原单 ${src.no}）`);
         }
       }
-      const wh = pickWh(b.wh), bi = b.batches && typeof b.batches === 'object' ? b.batches : {}, pname = (get(C.party, o[C.partyKey]) || {}).name || '';
+      const wh = pickWh(b.wh), bi = b.batches && typeof b.batches === 'object' ? b.batches : {}, pname = (getParty(C.party, o[C.partyKey]) || {}).name || '';
       const approveNote = str(b.note, 200) || fail('请填写审核备注');
       const returnDir = kind === 'salesReturn' ? 'in' : 'out';
       if (!ctx.perms.has('inv.'+returnDir)) fail('退货过账需要库存'+(returnDir==='in'?'入库':'出库')+'权限',403);
@@ -2092,7 +2095,7 @@ function editPay(ctx, kind, id, fid, remove) {
 function partyPaymentCreate(ctx) {
   const b = ctx.body, type = b.partyType === 'supplier' ? 'supplier' : 'customer';
   const col = type === 'supplier' ? 'suppliers' : 'customers';
-  const party = get(col, str(b.partyId, 64)) || fail((type === 'supplier' ? '供应商' : '客户') + '不存在', 404);
+  const party = getParty(col, str(b.partyId, 64)) || fail((type === 'supplier' ? '供应商' : '客户') + '不存在', 404);
   const amount = round2(Number(b.amount));
   if (!(amount > 0)) fail('金额必须大于 0');
   const date = isDate(b.date) ? b.date : today();
@@ -2125,7 +2128,7 @@ function partyPaymentCreate(ctx) {
 function partyPaymentBatch(ctx) {
   const b = ctx.body, type = b.partyType === 'supplier' ? 'supplier' : 'customer';
   const col = type === 'supplier' ? 'suppliers' : 'customers';
-  const party = get(col, str(b.partyId, 64)) || fail((type === 'supplier' ? '供应商' : '客户') + '不存在', 404);
+  const party = getParty(col, str(b.partyId, 64)) || fail((type === 'supplier' ? '供应商' : '客户') + '不存在', 404);
   const amount = round2(Number(b.amount));
   if (!(amount > 0)) fail('金额必须大于 0');
   const date = isDate(b.date) ? b.date : today();
@@ -4424,6 +4427,11 @@ function visibleData(ctx) {
       if (needCust.size) data.customers = [...data.customers, ...list('customers').filter(c => needCust.has(c.id)).map(({ id, name, address }) => ({ id, name, address: address || '' }))];
     }
   }
+  if (any('purchase', 'purchase.approve', 'purchase.request')) {
+    const existingCust = new Set(data.customers.map(c => c.id));
+    const extraCust = list('customers').filter(c => !existingCust.has(c.id)).map(({ id, name, contact, phone, address }) => ({ id, name, contact: contact || '', phone: phone || '', address: address || '' }));
+    if (extraCust.length) data.customers = [...data.customers, ...extraCust];
+  }
   if (P.has('inv.in') && !P.has('purchase')) {
     const canC = seesCost(P) && !hideDocP;
     const existingIds = new Set(data.purchases.map(o => o.id));
@@ -4432,7 +4440,12 @@ function visibleData(ctx) {
       data.purchases = [...data.purchases, ...pendingPo].sort(byDate);
       const existingSup = new Set(data.suppliers.map(s => s.id));
       const needSup = new Set(pendingPo.map(o => o.supplierId).filter(id => id && !existingSup.has(id)));
-      if (needSup.size) data.suppliers = [...data.suppliers, ...list('suppliers').filter(s => needSup.has(s.id)).map(({ id, name }) => ({ id, name }))];
+      if (needSup.size) {
+        const foundSups = list('suppliers').filter(s => needSup.has(s.id)).map(({ id, name }) => ({ id, name }));
+        const foundIds = new Set(foundSups.map(s => s.id));
+        const foundCusts = list('customers').filter(c => needSup.has(c.id) && !foundIds.has(c.id)).map(({ id, name }) => ({ id, name }));
+        data.suppliers = [...data.suppliers, ...foundSups, ...foundCusts];
+      }
     }
   }
   if (gap) { data.contracts=data.contracts.map(c=>gap.maskContract(ctx,c)); data.products = data.products.map(p => gap.maskCustom(ctx, p)); data.returnReasons = gap.reasons(); data.productFields = data.productFields.filter(f => !f.readPerm || ctx.perms.has(f.readPerm)); }
@@ -9642,7 +9655,7 @@ route('GET', '/api/invoices/pending', ctx => {
     if (o.status === '已作废' || o.status === '待审核' || o.status === '已驳回') continue;
     const tot = orderTotal(o), done = invSum.get('purchase|' + o.id) || 0, left = round2(tot - done);
     if (left <= 0.001) continue;
-    const s = get('suppliers', o.supplierId) || {};
+    const s = getParty('suppliers', o.supplierId) || {};
     out.push({ dir: 'in', orderKind: 'purchase', orderId: o.id, orderNo: o.no, date: o.date, partyId: s.id || '', partyName: s.name || '', taxId: s.taxId || '', orderAmount: tot, invoicedAmount: done, pendingAmount: left, status: o.status });
   }
   for (const g of list('grainDocs')) {
