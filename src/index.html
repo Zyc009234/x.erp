@@ -2090,6 +2090,12 @@ const docQty = o => sum(o.items, i => i.qty);
 const DOC_STATUS = {'正常':'blue', '待审核':'orange', '已驳回':'red', '已作废':'gray'};
 const docBadge = o => badge(o.status, DOC_STATUS[o.status] || 'gray');
 const docApproveOn = dir => !!((db.settings.docApprove || {})[dir]);
+const orderApproveOn = kind => {
+  const oa = db.settings.orderApprove;
+  if (kind === 'purchase') return oa && typeof oa.purchase === 'boolean' ? oa.purchase : true;
+  if (kind === 'sales') return oa && typeof oa.sales === 'boolean' ? oa.sales : !!db.settings.salesApproval;
+  return false;
+};
 const docPosted = o => o.status === '正常';
 const canDocVoid = o => !o.productionOrderId && o.srcOrderKind !== 'repair' && o.status !== '已作废' && (can('inv.void') || !docPosted(o) && o.creatorId === ME.id);
 const canDocApprove = o => o.status === '待审核' && can('inv.approve');
@@ -2700,8 +2706,8 @@ function docModal(dir, productId, type0, src, editDoc) {
   const outSalePrice = (p, unit) => salePriceFor(p, unit, $('#dParty') ? $('#dParty').value : '');
   const srcKind = dir === 'out' ? 'sales' : 'purchase', srcType = dir === 'out' ? '销售出库' : '采购入库';
   const srcOrders = () => srcKind === 'sales'
-    ? db.sales.filter(o => (o.status === '待发货' && o.items.some(i => lineLeftQty('sales', o, i) > 0.0001)) || (editDoc && o.id === editDoc.srcOrderId))
-    : db.purchases.filter(o => (o.status === '已审核' && o.items.some(i => lineLeftQty('purchase', o, i) > 0.0001)) || (editDoc && o.id === editDoc.srcOrderId));
+    ? db.sales.filter(o => ((o.status === '待发货' || (!orderApproveOn('sales') && o.status === '待审核')) && o.items.some(i => lineLeftQty('sales', o, i) > 0.0001)) || (editDoc && o.id === editDoc.srcOrderId))
+    : db.purchases.filter(o => ((o.status === '已审核' || (!orderApproveOn('purchase') && o.status === '待审核')) && o.items.some(i => lineLeftQty('purchase', o, i) > 0.0001)) || (editDoc && o.id === editDoc.srcOrderId));
   const drawSource = () => {
     const field = $('#dSrcField'), sel = $('#dSrc');
     const use = $('#dType').value === srcType;
@@ -6466,7 +6472,8 @@ function orderOps(kind, o) {
   } else if (kind === 'sales') {
     if(o.status!=='已作废')b.push(tbtn('生成销售合同','generateSalesContract',o.id));
     if (o.status === '待审核') {
-      if (isAdmin() || can('sales.approve') || can('inv.approve')) b.push(tbtn('审核', 'approve', id, 'primary'));
+      if (!orderApproveOn('sales')) b.push(tbtn('发货', 'ship', id, 'primary'));
+      else if (isAdmin() || can('sales.approve') || can('inv.approve')) b.push(tbtn('审核', 'approve', id, 'primary'));
       b.push(tbtn('编辑', 'orderEdit', id));
     }
     if (o.status === '待发货') {
@@ -6477,7 +6484,9 @@ function orderOps(kind, o) {
   } else {
     const hasFlow = !!(o.approval && Array.isArray(o.approval.steps) && o.approval.steps.length);
     if (o.status === '待审核') {
-      if (hasFlow) b.push(tbtn('去签字', 'orderView', id, 'primary'));
+      if (!orderApproveOn('purchase')) {
+        if (can('purchase')) b.push(tbtn('入库', 'inbound', id, 'primary'));
+      } else if (hasFlow) b.push(tbtn('去签字', 'orderView', id, 'primary'));
       else if (isAdmin() || can('purchase.approve')) b.push(tbtn('审核', 'approve', id, 'primary'));
       if (can('purchase')) b.push(tbtn('编辑', 'orderEdit', id));
     }
@@ -6673,7 +6682,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   ${C.src ? '' : `<div class="o-disc"><span>明细合计 <b id="oSub">¥0.00</b></span><label>优惠 / 抹零 <input type="number" id="oDisc" min="0" step="0.01" value="${o && o.discount ? o.discount : ''}" placeholder="0"></label><button class="btn sm" id="oRound" title="先抹掉角分；没有角分就抹掉 10 元以下的零头">抹零</button></div>`}
   ${kind === 'sales' ? `<label class="field" style="margin-top:12px"><span>买家支付运费</span><input id="oShippingFee" type="number" min="0" step="0.01" value="${o?.shippingFee || 0}"></label>${o?.receiver ? `<div class="form-grid"><label class="field"><span>收货人</span><input id="oReceiverName" maxlength="100" value="${esc(o.receiver.name)}"></label><label class="field"><span>收货电话</span><input id="oReceiverPhone" maxlength="40" value="${esc(o.receiver.phone)}"></label></div>` : ''}` : ''}
   <div class="o-total">合计数量<b id="oQty">0</b>&nbsp;&nbsp;${C.src ? '合计金额' : '应' + C.payWord}<b id="oTotal">¥0.00</b></div></div>
-  <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="oSave">保存${C.src ? '' : '订单'}</button>${kind==='sales'&&can('inv.out')&&(!o||o.status==='待发货')?`<button class="btn primary" id="oSaveShip">${docApproveOn('out')?'保存并提交出库审核':'保存并发货'}</button>`:''}</div>`, 'xl');
+  <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="oSave">保存${C.src ? '' : '订单'}</button>${kind==='sales'&&can('inv.out')&&(o?(o.status==='待发货'||(!orderApproveOn('sales')&&o.status==='待审核')):!orderApproveOn('sales'))?`<button class="btn primary" id="oSaveShip">${docApproveOn('out')?'保存并提交出库审核':'保存并发货'}</button>`:''}</div>`, 'xl');
   const tb = $('#oItems');
   const sub = it => orderLineAmount(it,$('#oTaxMode')?.value);
   const disc = () => $('#oDisc') ? +$('#oDisc').value || 0 : 0;
@@ -12469,7 +12478,7 @@ function pageSettings() {
     ${shipOn() ? kdnCard(st.kdn || {}) : ''}
     <div class="card" style="margin-top:16px"><div class="card-head"><h3>出入库审核与订单容差</h3></div><div class="card-body">
       <p class="sub-t" style="margin-bottom:10px">开启后，新开的单据先是「待审核」，由有「审核出入库单」权限的账号审核通过后才改库存；驳回的单据不影响库存，制单人可以修改后重新开单。已经开好的单据不受影响。</p>
-      <div style="display:flex;flex-wrap:wrap;gap:6px 22px"><label class="chk"><input type="checkbox" id="apIn" ${(st.docApprove || {}).in ? 'checked' : ''}>入库单需要审核</label><label class="chk"><input type="checkbox" id="apOut" ${(st.docApprove || {}).out ? 'checked' : ''}>出库单需要审核</label><label class="chk"><input type="checkbox" id="apSales" ${st.salesApproval ? 'checked' : ''}>销售订单需要审核（审核后才可发货）</label></div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px 22px"><label class="chk"><input type="checkbox" id="apIn" ${(st.docApprove || {}).in ? 'checked' : ''}>入库单需要审核</label><label class="chk"><input type="checkbox" id="apOut" ${(st.docApprove || {}).out ? 'checked' : ''}>出库单需要审核</label><label class="chk"><input type="checkbox" id="apPurchase" ${(st.orderApprove && typeof st.orderApprove.purchase === 'boolean' ? st.orderApprove.purchase : true) ? 'checked' : ''}>采购单需要审核</label><label class="chk"><input type="checkbox" id="apSales" ${(st.orderApprove && typeof st.orderApprove.sales === 'boolean' ? st.orderApprove.sales : !!st.salesApproval) ? 'checked' : ''}>销售订单需要审核（审核后才可发货）</label></div>
       <div style="margin-top:14px;text-align:right"><button class="btn primary" data-act="saveApprove">${ic('check')}保存审核设置</button></div>
       <div class="setting-row" style="margin-top:14px;border-top:1px solid var(--border)"><div class="sr-group" style="flex:1"><b>出入库超量容差（%）、负库存与价格脱敏</b><small>采购分批入库 / 销售分批发货时允许超出订单数量的误差比例（0 表示不允许超量；开启「出入库单隐藏价格」后，非管理员在入库/出库单中只看数量、批次与库位，不暴露采购/销售价）</small>
         <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap"><input class="select" type="number" min="0" max="100" step="0.5" id="sOverTol" style="width:120px" value="${st.overTolerancePct ?? 0}"><span class="sub-t">%</span><label class="chk" style="margin-left:10px"><input type="checkbox" id="sAllowNeg" ${st.allowNegativeStock ? 'checked' : ''}>允许负库存出库（关闭发货库存校验）</label><label class="chk" style="margin-left:10px"><input type="checkbox" id="sHideDocPrice" ${st.hideStockDocPrice ? 'checked' : ''}>出入库单隐藏价格</label><button class="btn primary" data-act="saveOverTol">保存</button></div></div></div>
@@ -15054,7 +15063,7 @@ const A = {
     : exportCSV('月度经营报表', ['月份', '订单数', '销售额', '销售成本', '毛利', '毛利率%', '采购额', '运营费用', '净利润'], ui.rptStats.map(s => [s.mk, s.count, s.sales.toFixed(2), s.cost.toFixed(2), s.gp.toFixed(2), s.rate.toFixed(1), s.purchase.toFixed(2), s.exp.toFixed(2), s.net.toFixed(2)])),
   savePrefs: async () => { try { await setInterfaceLanguage($('#sLanguage').value); } catch(e) { return toast(e.message,'error'); } db.settings.theme = $('#sTheme').value; prefs.side = $('#sSide').value; db.settings.pageSize = +$('#sPs').value; savePrefs(); applyTheme(); toast('偏好已保存'); render(); },
   saveStats: on => mutate('PUT', '/api/settings', {stats:on}, on ? '已开启匿名使用统计' : '已关闭匿名使用统计'),
-  saveApprove: () => mutate('PUT', '/api/settings', {docApprove:{in:$('#apIn').checked, out:$('#apOut').checked}, salesApproval:!!($('#apSales') && $('#apSales').checked)}, '审核设置已保存'),
+  saveApprove: () => mutate('PUT', '/api/settings', {docApprove:{in:$('#apIn').checked, out:$('#apOut').checked}, orderApprove:{purchase:!!($('#apPurchase') && $('#apPurchase').checked), sales:!!($('#apSales') && $('#apSales').checked)}, salesApproval:!!($('#apSales') && $('#apSales').checked)}, '审核设置已保存'),
   saveOverTol: () => mutate('PUT', '/api/settings', {overTolerancePct:+$('#sOverTol').value || 0, allowNegativeStock:!!($('#sAllowNeg') && $('#sAllowNeg').checked), hideStockDocPrice:!!($('#sHideDocPrice') && $('#sHideDocPrice').checked)}, '容差与仓库设置已保存'),
   expFlowModal: () => expFlowModal(),
   saveCurrency: async () => { const rate=$('#fxRate').value; await mutate('PUT','/api/settings',{currency:{purchase:'CNY',sales:'PHP',cnyToPhp:rate}},'汇率已保存，成本和利润已按新汇率重算'); },

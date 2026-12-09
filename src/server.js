@@ -1371,10 +1371,10 @@ function syncOrderFulfillment(o, kind) {
     else { delete o.earlyClosed; delete o.earlyClosedAt; delete o.earlyClosedBy; delete o.earlyCloseNote; changed = true; }
   }
   if (kind === 'sales') {
-    if (all && o.status === '待发货') { o.status = '已发货'; changed = true; }
+    if (all && (o.status === '待发货' || (!needOrderApprove('sales') && o.status === '待审核'))) { o.status = '已发货'; changed = true; }
     else if (!all && ['已发货', '已完成'].includes(o.status)) { o.status = '待发货'; changed = true; }
   } else {
-    if (all && o.status === '已审核') { o.status = '已入库'; changed = true; }
+    if (all && (o.status === '已审核' || (!needOrderApprove('purchase') && o.status === '待审核'))) { o.status = '已入库'; changed = true; }
     else if (!all && o.status === '已入库') { o.status = '已审核'; changed = true; }
   }
   if (changed) put(C.col, o);
@@ -1440,6 +1440,8 @@ function orderLineEffectiveBasePrice(o, line) {
 function createOrderFulfillment(ctx, kind, o, b) {
   const dir = kind === 'sales' ? 'out' : 'in';
   if(!ctx.perms.has('inv.'+dir))fail('订单履约需要'+(dir==='out'?'出库':'入库')+'权限',403);
+  if (kind === 'sales' && o.status === '待审核' && !needOrderApprove('sales')) { o.status = '待发货'; put('sales', o); }
+  if (kind === 'purchase' && o.status === '待审核' && !needOrderApprove('purchase')) { o.status = '已审核'; put('purchases', o); }
   if (kind === 'sales' && o.status !== '待发货') fail(`销售单当前状态为「${o.status}」，不能发货`);
   if (kind === 'purchase' && o.status !== '已审核') fail(`采购单当前状态为「${o.status}」，不能入库`);
   const remLine = orderLineRemaining(o, kind);
@@ -1644,7 +1646,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
     if (kind === 'sales' && deposit > orderTotal({ items, discount, shippingFee }) + 0.001) fail('已收定金不能超过订单总额');
     const receiver = kind === 'sales' && b.receiver != null ? ecReceiver(b.receiver) : oldSale?.receiver;
     const paymentLinks = Array.isArray(b.paymentLinks) ? b.paymentLinks.map(cleanPaymentMeta).filter(Boolean).slice(0, 12) : null;
-    const poFlowRes = kind === 'purchase' ? buildPurchaseApproval(b, !id) : null;
+    const poFlowRes = kind === 'purchase' && needOrderApprove('purchase') ? buildPurchaseApproval(b, !id) : null;
     const data = { ...(fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {}), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'sales' ? { address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(deposit > 0 || oldSale?.deposit != null ? { deposit } : {}), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
     Object.assign(data, uxOrderTerms(ctx, kind, data, id));
     if (id) {
@@ -1667,8 +1669,8 @@ function saveOrder(ctx, kind, id, noTx = false) {
       const posted = kind === 'sales' && o.status === '已发货' || kind === 'purchase' && o.status === '已入库';
       if (o.status !== C.statuses[0] && !(kind === 'sales' && o.status === '待审核') && !reApprove && !posted) fail(`单据状态为「${o.status}」，不能编辑${kind === 'sales' && o.status === '已完成' ? '，已完成的订单请用销售退货单' : ''}`);
       if (reApprove) {
-        data.status = '待审核'; data.approver = ''; data.rejectReason = '';
-        if (!poFlowRes && o.approval && Array.isArray(o.approval.steps) && o.approval.steps.length) {
+        data.status = needOrderApprove('purchase') ? '待审核' : '已审核'; data.approver = ''; data.rejectReason = '';
+        if (!poFlowRes && needOrderApprove('purchase') && o.approval && Array.isArray(o.approval.steps) && o.approval.steps.length) {
           data.approval = { steps: o.approval.steps.map(s => ({ ...s, status: '待审批', acted: [] })), current: 0, log: [] };
         }
       }
@@ -1681,7 +1683,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
       put(C.col, o); if (linkedDocs.length) {syncOrderFulfillment(o, kind);if(kind==='sales')syncSalesSettlementDocs(o);} audit(ctx, '修改' + C.title, o.no + note);
       return maskOrder(ctx, kind, o);
     }
-    const initStatus = kind === 'sales' && getMeta('settings', {}).salesApproval && !checkoutId ? '待审核' : C.statuses[0];
+    const initStatus = kind === 'sales' ? (needOrderApprove('sales') && !checkoutId ? '待审核' : C.statuses[0]) : (kind === 'purchase' ? (needOrderApprove('purchase') ? '待审核' : '已审核') : C.statuses[0]);
     const initPaid = kind === 'sales' && deposit > 0 ? deposit : 0;
     const o = { id: uid(), no: nextNo(C), ...data, status: initStatus, [C.paidKey]: initPaid, createdAt: today(), creator: ctx.user.name, creatorId: ctx.user.id };
     put(C.col, o);
@@ -1808,6 +1810,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
       if (isWholeOrderPosShip && ['已发货', '已完成'].includes(o.status)) {
         return maskOrder(ctx, kind, o);
       }
+      if (o.status === '待审核' && !needOrderApprove('sales')) { o.status = '待发货'; put(C.col, o); }
       need('待发货');
       const doc = createOrderFulfillment(ctx, 'sales', o, b);
       if (reqShipKey) { doc.shipKey = reqShipKey; put('stockDocs', doc); }
@@ -1906,6 +1909,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
       }
     }
     else if (action === 'inbound' && kind === 'purchase') {
+      if (o.status === '待审核' && !needOrderApprove('purchase')) { o.status = '已审核'; put(C.col, o); }
       need('已审核');
       const doc = createOrderFulfillment(ctx, 'purchase', o, b);
       lastStockDoc = doc;
@@ -2528,6 +2532,13 @@ const hhmm = () => { const d = new Date(); return pad(d.getHours()) + ':' + pad(
 function ownDoc(ctx, o) { pmBusinessAccess(ctx,o); if (o.creatorId !== ctx.user.id && !ctx.perms.has('inv.others')) fail('只能处理自己开的单据', 403); }
 // 出入库审核：系统设置里按入库 / 出库分别开启；开启后新单据为「待审核」，审核通过才改库存，驳回的单据不影响库存
 const needApprove = dir => !!(getMeta('settings', {}).docApprove || {})[dir];
+const needOrderApprove = kind => {
+  const s = getMeta('settings', {});
+  const oa = s.orderApprove && typeof s.orderApprove === 'object' ? s.orderApprove : null;
+  if (kind === 'purchase') return oa && typeof oa.purchase === 'boolean' ? oa.purchase : true;
+  if (kind === 'sales') return oa && typeof oa.sales === 'boolean' ? oa.sales : !!s.salesApproval;
+  return false;
+};
 function lackOf(items, wh) {
   const allowNeg = canNegStock();
   return Object.entries(qtyByProduct(items)).map(([pid, q]) => ({ p: get('products', pid), q })).filter(x => !x.p || (!allowNeg && whQty(x.p, wh) < x.q));
@@ -5362,6 +5373,14 @@ function restore(ctx) {
       if (typeof inc.company === 'string' && inc.company.trim()) next.company = str(inc.company, 100);
       if (Array.isArray(inc.modules)) next.modules = inc.modules.filter(m => typeof m === 'string' && /^[a-z0-9_.-]{1,32}$/i.test(m));
       if (inc.docApprove && typeof inc.docApprove === 'object') next.docApprove = { in: !!inc.docApprove.in, out: !!inc.docApprove.out };
+      if (inc.orderApprove && typeof inc.orderApprove === 'object') {
+        const pOn = 'purchase' in inc.orderApprove ? !!inc.orderApprove.purchase : true;
+        const sOn = 'sales' in inc.orderApprove ? !!inc.orderApprove.sales : !!inc.salesApproval;
+        next.orderApprove = { purchase: pOn, sales: sOn };
+        next.salesApproval = sOn;
+      } else if ('salesApproval' in inc) {
+        next.salesApproval = !!inc.salesApproval;
+      }
       if (inc.costMethod === 'avg' || inc.costMethod === 'fifo') next.costMethod = inc.costMethod;
       const tol = inc.overTolerancePct != null ? inc.overTolerancePct : (inc.overTolerance != null ? inc.overTolerance : inc.overTol);
       if (Number.isFinite(+tol) && +tol >= 0 && +tol <= 100) {
@@ -8488,7 +8507,7 @@ const routes = [];
 const route = (method, pattern, handler, opts = {}) =>
   routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, auth: opts.auth !== false, admin: !!opts.admin, perm: opts.perm, raw:!!opts.raw });
 
-gap = require('./gap-features').createGapFeatures({ db, route, tx, get, list, put, getMeta, setMeta, uid, fail, audit, str, permKeys: PERM_KEYS, canApproveRequest:canApprovePurchaseRequest, restoring:()=>pmRestoring, unitQty, nextNo, today, isDate, saveOrder, orderAction, maskOrder, saveContract, orderTotal, contractAccess:canSeeContract, cleanSteps:cleanPurchaseSteps, shortages:pmShortages, projectAccess:(ctx,id)=>pmProject(ctx,id,true), linkPurchaseProject:(ctx,o,line,projectId,qty)=>{pmPut('business_allocations',{id:uid(),projectId,sourceType:'purchases',sourceId:o.id,sourceLine:line,qtyUnits:pmQty(qty)});pmPurchaseSync(o);}, orderAccess:(ctx,kind,o)=>{pmBusinessAccess(ctx,o);if(kind==='salesReturn' && !allParties(ctx) && !isOwnOrder(o,ctx) && !canSeeCustomer(get('customers',o.customerId),ctx))fail('无权处理该退货单',403);}, businessVisible:pmBusinessVisible, customerVisible:(ctx,o)=>allParties(ctx)||isOwnOrder(o,ctx)||canSeeCustomer(get('customers',o.customerId),ctx) });
+gap = require('./gap-features').createGapFeatures({ db, route, tx, get, list, put, getMeta, setMeta, uid, fail, audit, str, permKeys: PERM_KEYS, canApproveRequest:canApprovePurchaseRequest, restoring:()=>pmRestoring, unitQty, nextNo, today, isDate, saveOrder, orderAction, maskOrder, saveContract, orderTotal, needOrderApprove, contractAccess:canSeeContract, cleanSteps:cleanPurchaseSteps, shortages:pmShortages, projectAccess:(ctx,id)=>pmProject(ctx,id,true), linkPurchaseProject:(ctx,o,line,projectId,qty)=>{pmPut('business_allocations',{id:uid(),projectId,sourceType:'purchases',sourceId:o.id,sourceLine:line,qtyUnits:pmQty(qty)});pmPurchaseSync(o);}, orderAccess:(ctx,kind,o)=>{pmBusinessAccess(ctx,o);if(kind==='salesReturn' && !allParties(ctx) && !isOwnOrder(o,ctx) && !canSeeCustomer(get('customers',o.customerId),ctx))fail('无权处理该退货单',403);}, businessVisible:pmBusinessVisible, customerVisible:(ctx,o)=>allParties(ctx)||isOwnOrder(o,ctx)||canSeeCustomer(get('customers',o.customerId),ctx) });
 
 route('GET', '/api/ping', () => {
   const adm = S.userByName.get('admin');
@@ -8687,9 +8706,19 @@ route('PUT', '/api/settings', ctx => {
     s.hideStockDocPrice = !!b.hideStockDocPrice;
     changes.push('出入库单隐藏价格：' + (s.hideStockDocPrice ? '开启' : '关闭'));
   }
-  if ('salesApproval' in b) {
+  if ('salesApproval' in b && !(b.orderApprove && typeof b.orderApprove === 'object')) {
     s.salesApproval = !!b.salesApproval;
+    const prevP = s.orderApprove && typeof s.orderApprove.purchase === 'boolean' ? s.orderApprove.purchase : true;
+    s.orderApprove = { purchase: prevP, sales: s.salesApproval };
     changes.push('销售订单审核：' + (s.salesApproval ? '开启' : '关闭'));
+  }
+  if (b.orderApprove && typeof b.orderApprove === 'object') {
+    const prev = s.orderApprove && typeof s.orderApprove === 'object' ? s.orderApprove : {};
+    const purchase = 'purchase' in b.orderApprove ? !!b.orderApprove.purchase : (typeof prev.purchase === 'boolean' ? prev.purchase : true);
+    const sales = 'sales' in b.orderApprove ? !!b.orderApprove.sales : ('salesApproval' in b ? !!b.salesApproval : (typeof prev.sales === 'boolean' ? prev.sales : !!s.salesApproval));
+    s.orderApprove = { purchase, sales };
+    s.salesApproval = sales;
+    changes.push('订单审核：采购单' + (purchase ? '需审核' : '不审核') + '，销售单' + (sales ? '需审核' : '不审核'));
   }
   if (b.docApprove && typeof b.docApprove === 'object') {
     s.docApprove = { in: !!b.docApprove.in, out: !!b.docApprove.out };
