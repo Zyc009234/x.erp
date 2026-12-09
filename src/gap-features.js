@@ -243,7 +243,7 @@ exports.createGapFeatures = function (d) {
     if(!ctx.perms.has('inv.out'))fail('保存并发货需要出库权限',403);
     const b=ctx.body, id=str(b.id,80), old=id?get('sales',id)||fail('销售订单不存在',404):null;
     if(old && b.version!==old.version)fail('订单已变化，请刷新',409);
-    if(old && old.status!=='待发货')fail('只有待发货订单可保存并发货',409);
+    if(old && old.status!=='待发货' && !(old.status==='待审核' && !d.needOrderApprove('sales')))fail('只有待发货订单可保存并发货',409);
     const saved=d.saveOrder(ctx,'sales',id||null,true), full=get('sales',saved.id);
     const ship=d.orderAction({...ctx,body:{...(b.fulfillment||{}),shipKey:b.idempotencyKey}},'sales',full.id,'ship',true);
     audit(ctx,'保存并发货',full.no);return ship;

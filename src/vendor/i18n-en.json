@@ -10956,5 +10956,7 @@
   "由退货单": "From return doc",
   "已收定金不能超过工程总额": "Deposit cannot exceed project total",
   "工程定金": "Project deposit",
-  "工程单已收定金": "Project order deposit received"
+  "工程单已收定金": "Project order deposit received",
+  "采购单需要审核": "Purchase orders need review",
+  "订单审核": "Order approval"
 }
