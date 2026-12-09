@@ -3192,7 +3192,7 @@ function salesPrintPage(o, { showMoney, tpl, items, offset = 0, page = 1, pages 
   const signs = String(tpl.signs || '').split(/[,，、]+/).map(v => v.trim()).filter(Boolean);
   const signValues = {'制单':d.creator,'制单人':d.creator,'审核':d.approver,'审核人':d.approver};
   return `<style>${SALES_PRINT_CSS}</style><div class="slip-wrap sales-print" style="font-family:${PRINT_FONTS[tpl.font] || PRINT_FONTS.song};font-size:${+tpl.fontSize || 12}px">
-    ${d.stamp ? `<div class="slip-stamp">${esc(d.stamp)}</div>` : ''}<div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>${esc(tpl.title || '销售单')}</h2>${showMoney?`<div>币种：${currency}</div>`:''}</div>
+    ${d.stamp ? `<div class="slip-stamp">${esc(d.stamp)}</div>` : ''}<div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>${esc(tpl.title || '销售单')}</h2></div>
     <div class="sales-meta"><div>单据编号：<b>${esc(value('no'))}</b><br>单据日期：${esc(value('date'))}${value('wh') ? `<br>仓库：${esc(value('wh'))}` : ''}</div><div>客户名称：${esc(value('party'))}<br>收货地址：${esc(value('address') || '—')}${value('contact') ? `<br>收货联系：${esc(value('contact'))}` : ''}</div></div>
     <table class="sales-table"><colgroup>${allCols.map(c=>`<col${width(c)?` style="width:${width(c)}"`:''}>`).join('')}</colgroup><thead><tr>${allCols.map(c=>`<th${align(c)?` style="text-align:${align(c)}"`:''}>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>${rows.map((it,n) => `<tr>${allCols.map(c => `<td data-col="${c.k}"${align(c)?` style="text-align:${align(c)}"`:''} class="${['price','amount','qty'].includes(c.k) ? 'r sales-number' : ['idx','unit'].includes(c.k) ? 'c' : ''}">${esc(cell(c,it,n))}</td>`).join('')}</tr>`).join('')}</tbody><tfoot><tr>${subtotal}</tr><tr><td colspan="${allCols.length}" class="sales-total">合计：${moneyText(fullAmount)}${showMoney && tpl.upper !== false ? `　大写：${esc(currencyUpper(fullAmount,currency))}` : ''}</td></tr></tfoot></table>
     <div class="sales-adjust"><span>整单优惠/抹零：${moneyText(d.discount)}</span><span>运费：${moneyText(d.shippingFee)}</span><span>抹零：—</span><span>本单应收：${moneyText(due)}</span></div>
@@ -3247,7 +3247,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
     }).join('');
     const itemRows = d.items.map(it => `<div class="rc-item"><div class="rc-name">${esc(it.p.name)}${it.p.spec ? ' ' + esc(it.p.spec) : ''}</div><div class="rc-sub"><span>${showMoney ? fmtPrice(it.price) + ' × ' : ''}${it.qty}${esc(it.unit)}</span><span>${showMoney ? it.amount.toFixed(2) : ''}</span></div>${kind==='eng'&&it.note?`<div>${esc(it.note)}</div>`:''}</div>`).join('');
     return `<div class="slip-receipt ${usePaper === 'pos58' ? 'w58' : 'w80'}">
-      <div class="rc-hd"><h1>${esc(db.settings.company)}</h1>${tpl.header ? `<div>${esc(tpl.header)}</div>` : ''}<h2>${esc(tpl.title || K.name)}</h2>${showMoney?`<div class="currency-legend">币种：${currency}</div>`:''}</div>
+      <div class="rc-hd"><h1>${esc(db.settings.company)}</h1>${tpl.header ? `<div>${esc(tpl.header)}</div>` : ''}<h2>${esc(tpl.title || K.name)}</h2></div>
       <div class="rc-hr"></div>
       ${metaRows}
       <div class="rc-hr"></div>
@@ -3314,7 +3314,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
   const auto = {'制单':d.creator, '制单人':d.creator, '经手':d.handler, '经手人':d.handler, '审核':d.approver || '', '审核人':d.approver || '', '审批':d.approver || '', '报销人':d.applicant || d.creator, '财务':d.payer || ''};
   const signs = String(tpl.signs || '').split(/[,，、]+/).map(x => x.trim()).filter(Boolean);
   const lines = t => String(t || '').split('\n').filter(x => x.trim()).map(x => `<div>${esc(x)}</div>`).join('');
-  const headText = `<h1>${esc(db.settings.company)}</h1>${tpl.header ? `<div class="s-head">${lines(tpl.header)}</div>` : ''}<h2>${esc(tpl.title || K.name)}</h2>${showMoney?`<div class="currency-legend">币种：${currency}</div>`:''}`;
+  const headText = `<h1>${esc(db.settings.company)}</h1>${tpl.header ? `<div class="s-head">${lines(tpl.header)}</div>` : ''}<h2>${esc(tpl.title || K.name)}</h2>`;
   const safeLogo = typeof tpl.logo === 'string' && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(tpl.logo) ? tpl.logo : '';
   const lp = ['inline', 'left', 'right', 'top'].includes(tpl.logoPos) ? tpl.logoPos : 'inline';
   const titleHtml = !safeLogo ? `<div class="s-title">${headText}</div>`
@@ -3416,7 +3416,7 @@ function printStyle(paperKey, tpl) {
   const defMX = isRc ? (paperKey === 'pos58' ? 2 : 3) : isPin ? 4 : 10;
   const pickM = (v, d) => !isRc && tpl && v != null && v !== '' && Number.isFinite(+v) && +v >= 0 && +v <= 60 ? +v : d;
   const mT = pickM(tpl?.marginTop, defMY), mR = pickM(tpl?.marginRight, defMX), mB = pickM(tpl?.marginBottom, defMY), mL = pickM(tpl?.marginLeft, defMX);
-  const pageMargin = isRc ? (paperKey === 'pos58' ? '2mm' : '3mm') : `${mT}mm ${mR}mm ${mB}mm ${mL}mm`;
+  const pageMargin = isRc ? (paperKey === 'pos58' ? '2mm' : '3mm') : (mT === mB && mL === mR ? `${mT}mm ${mR}mm` : `${mT}mm ${mR}mm ${mB}mm ${mL}mm`);
   const contentW = isRc ? (pw - (paperKey === 'pos58' ? 4 : 6)) : Math.max(80, (isPin ? pinW : pw) - mL - mR);
   const pageRule = pageSize ? `@page{size:${pageSize};margin:${pageMargin}}` : `@page{margin:${pageMargin}}`;
   const bodyPrintRule = autoWin ? `@media print{body{width:100%!important;margin:0 auto!important}}` : `@media print{body{width:${contentW}mm!important;max-width:100%!important;margin:0 auto!important}}`;
@@ -6424,7 +6424,7 @@ function payPrint(base, fid) {
   const C = ORD[base], title = r.sign > 0 ? C.payWord + '单' : '退款单', paper = prefs.paper || 'a4';
   const other = (base === 'sales') === (r.sign > 0) ? '付款方' : '收款方';
   const R = r.o && ORD[r.k], paid = r.o ? r.o[R.paidKey] || 0 : 0;
-  const body = `<div class="page"><div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>${title}</h2><div>币种：${currencyFor(base)}</div></div>
+  const body = `<div class="page"><div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>${title}</h2></div>
   <div class="s-meta"><span>${C.partyLabel}：<b>${esc(r.party)}</b></span><span>日期：${r.f.date}</span><span>关联单号：${esc(r.f.ref || '-')}</span></div>
   <table><thead><tr><th>${r.sign > 0 ? C.payWord : '退款'}账户</th><th>金额</th><th>金额大写</th><th>备注</th></tr></thead>
   <tbody><tr><td class="c">${esc(acctName(r.f))}</td><td class="r">${r.f.amount.toFixed(2)}</td><td>${currencyUpper(r.f.amount,currencyFor(base))}</td><td>${esc(r.f.note || '')}</td></tr></tbody></table>
