@@ -20,7 +20,7 @@ const tls = require('tls');
 const zlib = require('zlib');
 const { DatabaseSync } = require('node:sqlite');
 
-const VERSION = '2.19.0';
+const VERSION = '2.20.0';
 const AGRI=require('./agri-grain');
 const FX=require('./currency');
 const fxSettings=()=>getMeta('settings',{});
@@ -1637,10 +1637,12 @@ function saveOrder(ctx, kind, id, noTx = false) {
     if (discount < 0 || discount > itemsTotal({ items }) + 0.001) fail('优惠金额要在 0 到明细合计之间');
     const oldSale = kind === 'sales' && id ? get('sales', id) : null;
     const shippingFee = kind === 'sales' ? ecMoney(b.shippingFee ?? oldSale?.shippingFee ?? 0, '运费') / 100 : 0;
+    const deposit = kind === 'sales' ? round2(Math.max(0, Number(b.deposit ?? oldSale?.deposit ?? 0))) : 0;
+    if (kind === 'sales' && deposit > orderTotal({ items, discount, shippingFee }) + 0.001) fail('已收定金不能超过订单总额');
     const receiver = kind === 'sales' && b.receiver != null ? ecReceiver(b.receiver) : oldSale?.receiver;
     const paymentLinks = Array.isArray(b.paymentLinks) ? b.paymentLinks.map(cleanPaymentMeta).filter(Boolean).slice(0, 12) : null;
     const poFlowRes = kind === 'purchase' ? buildPurchaseApproval(b, !id) : null;
-    const data = { ...(fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {}), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'sales' ? { address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
+    const data = { ...(fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {}), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'sales' ? { address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(deposit > 0 || oldSale?.deposit != null ? { deposit } : {}), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
     Object.assign(data, uxOrderTerms(ctx, kind, data, id));
     if (id) {
       const o = get(C.col, id) || fail('单据不存在', 404);
@@ -1677,8 +1679,14 @@ function saveOrder(ctx, kind, id, noTx = false) {
       return maskOrder(ctx, kind, o);
     }
     const initStatus = kind === 'sales' && getMeta('settings', {}).salesApproval && !checkoutId ? '待审核' : C.statuses[0];
-    const o = { id: uid(), no: nextNo(C), ...data, status: initStatus, [C.paidKey]: 0, createdAt: today(), creator: ctx.user.name, creatorId: ctx.user.id };
-    put(C.col, o); audit(ctx, '新建' + C.title, `${o.no} ${orderTotal(o)}`);
+    const initPaid = kind === 'sales' && deposit > 0 ? deposit : 0;
+    const o = { id: uid(), no: nextNo(C), ...data, status: initStatus, [C.paidKey]: initPaid, createdAt: today(), creator: ctx.user.name, creatorId: ctx.user.id };
+    put(C.col, o);
+    if (initPaid > 0) {
+      const acct = pickAccount({ account: b.depositAccount || b.account });
+      put('finance', { id: uid(), date: b.date || today(), type: 'income', category: '销售定金', amount: initPaid, account: acct.id, method: acct.kind, ref: o.no, note: `销售订单已收定金 ${o.no}`, operator: ctx.user.name });
+    }
+    audit(ctx, '新建' + C.title, `${o.no} ${orderTotal(o)}`);
     return maskOrder(ctx, kind, o);
   };
   return noTx ? run() : tx(run);
@@ -4584,7 +4592,8 @@ function createGrainDoc(ctx) {
     const partyType = b.partyType === 'supplier' || b.partyType === 'customer' ? b.partyType : '';
     const partyId = str(b.partyId, 64);
     const partyRec = partyId ? (get(partyType === 'supplier' ? 'suppliers' : partyType === 'customer' ? 'customers' : (dir === 'out' ? 'customers' : 'suppliers'), partyId) || null) : null;
-    const farmerName = str(b.farmerName, 60) || (partyRec ? partyRec.name : '') || fail(dir === 'out' ? '请填写客户 / 购粮单位' : '请填写农户 / 供应商姓名');
+    const mixedFirst = dir === 'out' && b.saleMode === 'mixed' && Array.isArray(b.splits) ? str((b.splits.find(x => x && str(x.customerName, 60)) || {}).customerName, 60) : '';
+    const farmerName = str(b.farmerName, 60) || (partyRec ? partyRec.name : '') || mixedFirst || (dir === 'out' && b.saleMode === 'mixed' ? '混合出库' : '') || fail(dir === 'out' ? '请填写客户 / 购粮单位' : '请填写农户 / 供应商姓名');
     const farmerPhone = str(b.farmerPhone, 30) || (partyRec ? partyRec.phone || '' : '');
     const farmerIdCard = str(b.farmerIdCard, 30);
     const category = ['自产', '外购', '烘干', '代售'].includes(b.category) ? b.category : '';
@@ -4644,7 +4653,7 @@ function createGrainDoc(ctx) {
       : baseUnitPrice;
     const terms=AGRI.grainTerms(b,rawNet,p,fail);if(terms){netWeight=terms.settlementWeight;unitPrice=terms.settlementPrice;deductWeight=round3(Math.max(0,rawNet-netWeight));}
     const freightFee = round2(Math.max(0, Number(b.freightFee || 0)));
-    const freightPayer = ['self', 'customer'].includes(b.freightPayer) ? b.freightPayer : '';
+    const freightPayer = ['公司垫付', '客户自付', '公司支付', '无需运费', 'self', 'customer'].includes(b.freightPayer) ? b.freightPayer : '';
     const grossAmount = round2(netWeight * unitPrice);
     const totalAmount = freightPayer === 'self' && freightFee > 0 ? round2(Math.max(0, grossAmount - freightFee)) : grossAmount;
 
@@ -4760,6 +4769,23 @@ function createGrainDoc(ctx) {
       status: businessPending?'待确认':'正常', creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
     };
     put('grainDocs', doc);
+    if (b.autoSaveVehicle && plateNo && !list('grainVehicles').some(v => v.plateNo === plateNo)) {
+      put('grainVehicles', { id: uid(), plateNo, driver: driverName, phone: driverPhone, idCard: '', feeMode: '按趟', tareWeight, unitFee: 0, taxFee: 0, otherFee: 0, attachments: [], note: '过磅自动新增', createdAt: new Date().toISOString() });
+    }
+    if (b.autoTransport && plateNo && freightPayer !== '无需运费') {
+      const tr = {
+        id: uid(), no: nextNo({ col: 'grainTransports', prefix: 'YS' }), status: '待审核', paid: 0,
+        date, docKind: dir === 'out' ? 'out' : 'in', docId: doc.id, docNo: doc.no,
+        vehicleId: vehicleId || '', plateNo, driver: driverName, phone: driverPhone,
+        grossWeight, tareWeight, weight: rawNet || netWeight,
+        feeMode: '按吨', unitFee: 0, baseFee: 0, otherFees: [], otherFeeTotal: 0, invoiceFee: 0, totalFee: 0,
+        freightPayer: ['公司垫付', '客户自付', '公司支付', '无需运费'].includes(freightPayer) ? freightPayer : '公司垫付',
+        attachments: [], note: `由 ${doc.no} 自动生成`,
+        creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
+      };
+      put('grainTransports', tr); syncTransportToDoc(tr);
+      doc.transportId = tr.id; doc.transportNo = tr.no; doc.transportStatus = tr.status;
+    }
     audit(ctx, dir === 'out' ? '粮食销售出库' : '粮食收购', `${no} ${farmerName} ${p.name} 净重${netWeight} ¥${totalAmount.toFixed(2)}`);
     if (!seesCost(ctx.perms)) { const { unitCost: _uc, ...pubDoc } = doc; return pubDoc; }
     return doc;
@@ -8457,6 +8483,45 @@ route('GET', '/api/ping', () => {
   return { ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '', defaultPwd };
 }, { auth: false });
 route('POST', '/api/login', ctx => login(ctx, ctx.body), { auth: false });
+route('GET', '/api/password-reset/question', ctx => {
+  if (DEMO) fail('演示环境不支持密码找回', 403);
+  const uname = str(typeof ctx.query?.get === 'function' ? ctx.query.get('username') : ctx.query?.username, 32);
+  if (!uname) fail('请输入用户名');
+  const u = db.prepare('SELECT id, username, role, disabled FROM users WHERE username = ?').get(uname);
+  if (!u || u.disabled) return { hasQuestion: false };
+  const sq = (getMeta('securityQuestions', {}) || {})[u.id];
+  return sq && sq.question ? { hasQuestion: true, question: sq.question } : { hasQuestion: false, isAdmin: u.role === 'admin' };
+}, { auth: false });
+route('POST', '/api/password-reset/verify', ctx => {
+  if (DEMO) fail('演示环境不支持密码找回', 403);
+  const f = loginFails.get(ctx.ip) || { n: 0, t: 0 };
+  if (f.n >= 5 && Date.now() - f.t < 5 * 60e3) fail('尝试次数过多，请 5 分钟后再试', 429);
+  const b = ctx.body || {}, uname = str(b.username, 32), ans = str(b.answer, 120).trim().toLowerCase(), npw = String(b.newPassword || '');
+  if (!uname || !ans) fail('请填写用户名和密保答案');
+  if (npw.length < 6) fail('新密码至少 6 位');
+  const u = db.prepare('SELECT * FROM users WHERE username = ?').get(uname);
+  const sq = u ? (getMeta('securityQuestions', {}) || {})[u.id] : null;
+  if (!u || u.disabled || !sq || !checkPwd({ salt: sq.salt, hash: sq.hash }, ans)) {
+    loginFails.set(ctx.ip, { n: f.n + 1, t: Date.now() });
+    fail('用户名或密保答案不正确', 401);
+  }
+  loginFails.delete(ctx.ip);
+  const { salt, hash } = hashPwd(npw);
+  db.prepare('UPDATE users SET salt = ?, hash = ? WHERE id = ?').run(salt, hash, u.id);
+  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+  return { ok: true };
+}, { auth: false });
+route('PUT', '/api/me/security-question', ctx => {
+  if (DEMO) fail('演示环境不支持修改密保', 403);
+  const b = ctx.body || {}, q = str(b.question, 100).trim(), ans = str(b.answer, 120).trim().toLowerCase();
+  if (!checkPwd(ctx.user, b.password || '')) fail('当前密码不正确');
+  if (!q || !ans) fail('请填写密保问题和答案');
+  const { salt, hash } = hashPwd(ans);
+  const map = { ...(getMeta('securityQuestions', {}) || {}), [ctx.user.id]: { question: q, salt, hash, updatedAt: today() } };
+  setMeta('securityQuestions', map);
+  audit(ctx, '设置密保问题', ctx.user.username);
+  return { ok: true, question: q };
+});
 route('POST', '/api/logout', ctx => { db.prepare('DELETE FROM sessions WHERE token = ?').run(ctx.user.token); });
 // 推送地址带密钥，只给管理员看；快递鸟 AppKey 谁都不下发，只告诉前端设没设、能不能下电子面单
 const publicSettings = ctx => {
@@ -8778,6 +8843,8 @@ function cleanTpl(t) {
   const size = Math.round(Number(t.fontSize) || 12);
   const paper = ['', 'a4', 'a4l', 'full', 'half', 'a5', 'pos58', 'pos80'].includes(t.paper) ? t.paper : '';
   const paperW = Number.isFinite(+t.paperW) && +t.paperW >= 120 && +t.paperW <= 300 ? Math.round(+t.paperW) : 0;
+  const cleanM = v => v !== '' && v != null && Number.isFinite(+v) && +v >= 0 && +v <= 60 ? Math.round(+v * 10) / 10 : null;
+  const marginTop = cleanM(t.marginTop), marginRight = cleanM(t.marginRight), marginBottom = cleanM(t.marginBottom), marginLeft = cleanM(t.marginLeft);
   const font = ['song', 'hei', 'kai'].includes(t.font) ? t.font : 'song';
   const logo = typeof t.logo === 'string' && t.logo.length <= 180000 && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(t.logo) ? t.logo : '';
   const logoPos = ['inline', 'left', 'right', 'top'].includes(t.logoPos) ? t.logoPos : 'inline';
@@ -8822,7 +8889,7 @@ function cleanTpl(t) {
     }
   }
   return { shopAddress: str(t.shopAddress, 200), shopPhone: str(t.shopPhone, 80), title: str(t.title, 20), header: str(t.header, 300), footer: str(t.footer, 300), signs: str(t.signs, 100),
-    fontSize: Math.min(24, Math.max(10, size)), paper, paperW, font, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes, upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
+    fontSize: Math.min(24, Math.max(10, size)), paper, paperW, marginTop, marginRight, marginBottom, marginLeft, font, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes, upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
 }
 // Product categories use canonical slash-separated paths; no IDs or inventory migration.
 function categoryName(raw,allowEmpty=false){
@@ -9810,6 +9877,7 @@ function syncTransportToDoc(tr) {
   const doc = get(col, tr.docId);
   if (!doc) return;
   doc.transportId = tr.id; doc.transportNo = tr.no; doc.transportStatus = tr.status;
+  if (tr.freightPayer) doc.freightPayer = tr.freightPayer;
   if (['已审核', '已结算'].includes(tr.status)) doc.freightFee = tr.totalFee;
   put(col, doc);
 }
@@ -9824,20 +9892,23 @@ function saveGrainTransport(ctx, id) {
     const driver = str(b.driver, 40) || srcDoc?.driverName || old?.driver || '';
     const phone = str(b.phone, 30) || srcDoc?.driverPhone || old?.phone || '';
     const vehicleId = str(b.vehicleId, 64) || srcDoc?.vehicleId || old?.vehicleId || '';
+    const grossWeight = round3(Math.max(0, Number(b.grossWeight != null ? b.grossWeight : (srcDoc?.grossWeight ?? old?.grossWeight ?? 0))));
+    const tareWeight = round3(Math.max(0, Number(b.tareWeight != null ? b.tareWeight : (srcDoc?.tareWeight ?? old?.tareWeight ?? 0))));
     const weight = round3(Math.max(0, Number(b.weight != null ? b.weight : (srcDoc ? (srcDoc.returnWeight || srcDoc.rawNet || srcDoc.netWeight || 0) : (old?.weight || 0)))));
+    const freightPayer = ['公司垫付', '客户自付', '公司支付', '无需运费'].includes(b.freightPayer) ? b.freightPayer : (['公司垫付', '客户自付', '公司支付', '无需运费'].includes(old?.freightPayer) ? old.freightPayer : (['公司垫付', '客户自付', '公司支付', '无需运费'].includes(srcDoc?.freightPayer) ? srcDoc.freightPayer : '公司垫付'));
     const feeMode = ['按吨', '按趟'].includes(b.feeMode) ? b.feeMode : (old?.feeMode || '按趟');
     const unitFee = round2(Math.max(0, Number(b.unitFee != null ? b.unitFee : (old?.unitFee || 0))));
     const baseFee = feeMode === '按吨' ? round2((weight / 1000) * unitFee) : unitFee;
     const otherFees = (Array.isArray(b.otherFees) ? b.otherFees : (old?.otherFees || [])).filter(x => x && str(x.name, 40)).map(x => ({ name: str(x.name, 40), amount: round2(Math.max(0, Number(x.amount || 0))) }));
     const otherFeeTotal = round2(otherFees.reduce((s, x) => s + x.amount, 0));
     const invoiceFee = round2(Math.max(0, Number(b.invoiceFee != null ? b.invoiceFee : (old?.invoiceFee || 0))));
-    const totalFee = round2(baseFee + otherFeeTotal + invoiceFee);
+    const totalFee = freightPayer === '无需运费' ? 0 : round2(baseFee + otherFeeTotal + invoiceFee);
     const attachments = Array.isArray(b.attachments) ? cleanPhotos(b.attachments) : (old?.attachments || []);
     const rec = {
       ...(old || { id: uid(), no: nextNo({ col: 'grainTransports', prefix: 'YS' }), status: '待审核', paid: 0, creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString() }),
       date: isDate(b.date) ? b.date : (old?.date || srcDoc?.date || today()),
       docKind, docId, docNo: srcDoc?.no || old?.docNo || '',
-      vehicleId, plateNo, driver, phone, weight, feeMode, unitFee, baseFee,
+      vehicleId, plateNo, driver, phone, grossWeight, tareWeight, weight, feeMode, unitFee, baseFee, freightPayer,
       otherFees, otherFeeTotal, invoiceFee, totalFee, attachments,
       note: str(b.note, 300)
     };
@@ -9917,7 +9988,22 @@ route('POST', '/api/grain-returns', ctx => tx(() => {
     status: '待审核', note: str(b.note, 300),
     creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
   };
-  put('grainReturns', rec); audit(ctx, '新建粮食退货单', `${rec.no} 关联${outDoc.no} 返回${returnWeight}kg 差值${lossWeight}kg`);
+  put('grainReturns', rec);
+  if (b.autoTransport && rec.plateNo && b.freightPayer !== '无需运费') {
+    const tr = {
+      id: uid(), no: nextNo({ col: 'grainTransports', prefix: 'YS' }), status: '待审核', paid: 0,
+      date: rec.date, docKind: 'return', docId: rec.id, docNo: rec.no,
+      vehicleId: outDoc.vehicleId || '', plateNo: rec.plateNo, driver: rec.driverName, phone: rec.driverPhone,
+      grossWeight: rec.grossWeight, tareWeight: rec.tareWeight, weight: rec.returnWeight,
+      feeMode: '按吨', unitFee: 0, baseFee: 0, otherFees: [], otherFeeTotal: 0, invoiceFee: 0, totalFee: 0,
+      freightPayer: ['公司垫付', '客户自付', '公司支付', '无需运费'].includes(b.freightPayer) ? b.freightPayer : '公司垫付',
+      attachments: [], note: `由退货单 ${rec.no} 自动生成`,
+      creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
+    };
+    put('grainTransports', tr); syncTransportToDoc(tr);
+    rec.transportId = tr.id; rec.transportNo = tr.no; rec.transportStatus = tr.status;
+  }
+  audit(ctx, '新建粮食退货单', `${rec.no} 关联${outDoc.no} 返回${returnWeight}kg 差值${lossWeight}kg`);
   return rec;
 }), { perm: 'grain.create' });
 route('POST', '/api/grain-returns/:id/approve', ctx => tx(() => {
@@ -9967,7 +10053,9 @@ route('POST', '/api/grain-confirmations', ctx => tx(() => {
   const diffWeight = round3(stationWeight - outWeight);
   const stationPrice = round4(Math.max(0, Number(b.stationPrice != null ? b.stationPrice : (outDoc.unitPrice || 0))));
   const freightFee = round2(b.freightFee != null ? Math.max(0, Number(b.freightFee)) : (tr.totalFee || 0));
+  const freightPayer = tr.freightPayer || '公司垫付';
   const otherFee = round2(Math.max(0, Number(b.otherFee || 0)));
+  const calcSettle = (aw, sp, ff, of) => freightPayer === '客户自付' ? round2(Math.max(0, aw * sp + ff - of)) : (freightPayer === '公司支付' || freightPayer === '无需运费') ? round2(Math.max(0, aw * sp - of)) : round2(Math.max(0, aw * sp - ff - of));
   let allocations = cleanGrainAllocs(b.allocations);
   if (!allocations.length) {
     if (outDoc.splits && outDoc.splits.length) {
@@ -9977,11 +10065,11 @@ route('POST', '/api/grain-confirmations', ctx => tx(() => {
         const aw = round3(stationWeight * ratio);
         const ff = round2(freightFee * ratio);
         const of = round2(otherFee * ratio);
-        return { customerName: x.customerName, partyId: x.customerId || '', selfWeight: round3(+x.selfWeight || 0), ratio, allocWeight: aw, unitPrice: stationPrice, freightFee: ff, otherFee: of, settleAmount: round2(Math.max(0, aw * stationPrice - ff - of)), note: '' };
+        return { customerName: x.customerName, partyId: x.customerId || '', selfWeight: round3(+x.selfWeight || 0), ratio, allocWeight: aw, unitPrice: stationPrice, freightFee: ff, otherFee: of, settleAmount: calcSettle(aw, stationPrice, ff, of), note: '' };
       });
     } else {
       const cname = confirmType === 'station' ? (outDoc.stationName || outDoc.farmerName) : outDoc.farmerName;
-      allocations = [{ customerName: cname, partyId: confirmType === 'station' ? (outDoc.stationId || outDoc.partyId || '') : (outDoc.partyId || ''), selfWeight: outWeight, ratio: 1, allocWeight: stationWeight, unitPrice: stationPrice, freightFee, otherFee, settleAmount: round2(Math.max(0, stationWeight * stationPrice - freightFee - otherFee)), note: '' }];
+      allocations = [{ customerName: cname, partyId: confirmType === 'station' ? (outDoc.stationId || outDoc.partyId || '') : (outDoc.partyId || ''), selfWeight: outWeight, ratio: 1, allocWeight: stationWeight, unitPrice: stationPrice, freightFee, otherFee, settleAmount: calcSettle(stationWeight, stationPrice, freightFee, otherFee), note: '' }];
     }
   }
   const totalAmount = round2(allocations.reduce((s, a) => s + a.settleAmount, 0));
@@ -10505,13 +10593,20 @@ route('POST', '/api/engjobs', ctx => tx(() => {
   const laborTotal = round2(labors.reduce((n, i) => n + i.amount, 0));
   const miscTotal = round2(miscs.reduce((n, i) => n + i.amount, 0));
   const totalAmount = round2(matTotal + laborTotal + miscTotal);
+  const deposit = round2(Math.max(0, Number(b.deposit || 0)));
+  if (deposit > totalAmount + 0.001) fail('已收定金不能超过工程总额');
   const rec = {
     id, no, name, date, wh, customerId: cust ? cust.id : '', partyName,
-    items, labors, miscs, matTotal, laborTotal, miscTotal, totalAmount, paid: 0,
+    items, labors, miscs, matTotal, laborTotal, miscTotal, totalAmount, deposit, paid: deposit,
     stockDocId, stockDocNo, status: '施工中', note: str(b.note, 300),
     creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
   };
-  put('engJobs', rec); audit(ctx, '新建工程单', `${no} ${name} ¥${totalAmount.toFixed(2)}`); return maskEngJob(ctx, rec);
+  put('engJobs', rec);
+  if (deposit > 0) {
+    const acct = pickAccount({ account: b.depositAccount || b.account });
+    put('finance', { id: uid(), date, type: 'income', category: '工程定金', amount: deposit, account: acct.id, method: acct.kind, ref: no, note: `工程单已收定金 · ${name}`, operator: ctx.user.name });
+  }
+  audit(ctx, '新建工程单', `${no} ${name} ¥${totalAmount.toFixed(2)}`); return maskEngJob(ctx, rec);
 }), { perm: engPerm });
 route('POST', '/api/engjobs/:id/print', ctx => tx(() => {
   const o=get('engJobs',ctx.params.id) || fail('工程单不存在',404);
