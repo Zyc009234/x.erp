@@ -1,45 +1,48 @@
 {
   "schema": 1,
-  "latest": "2.20.1",
-  "publishedAt": "2026-12-09T18:02:00+08:00",
+  "latest": "2.20.2",
+  "publishedAt": "2026-12-10T04:28:00+08:00",
   "notes": [
-    "往来单位打通：新建客户可直接用于采购单、采购退货、请购转采购与供应商付款，同一往来公司无需重复建档",
-    "订单审核开关：照出入库审核开关模式新增采购单与销售单审核开关，关闭后免手动审核即可直接入库/发货，开启保持原流程",
-    "打印模板去掉币种行：移除所有打印单据模板及预览中的币种显示行，保留币种设置与换算逻辑"
+    "修复采购单往来方下拉中「客户」徽标行内对齐显示",
+    "修复英文界面仓库筛选表头子串误译并批量修正 140+ 条英文机翻词条",
+    "优化 1440px 桌面端订单/商品表格间距与顶栏/页签排版",
+    "订单详情内「往来款核销」行新增独立打印按钮",
+    "小票打印预览右上角纸张尺寸徽标随 58mm / 80mm 实时更新",
+    "同步更新登录前静态侧栏初始版本号为 v2.20.2"
   ],
   "packages": {
     "fnos": {
-      "version": "2.20.1",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.1.fpk",
-      "sha256": "2535349ae6b26b9139f0e6f73a1afd2f9c0065c6fc626cc477e4c75c465b9da2",
-      "size": 1423912,
-      "file": "xerp-2.20.1.fpk",
+      "version": "2.20.2",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.2.fpk",
+      "sha256": "17fd63ca3ecec8f58580f969d9b08196cf93db78e40c2145a5c1dc8cd1768dd5",
+      "size": 1424727,
+      "file": "xerp-2.20.2.fpk",
       "kind": "fpk"
     },
     "windows": {
-      "version": "2.20.1",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.1-windows-x64-setup.exe",
-      "sha256": "9c26488f7620c94666d09a197e7cc2cffe21cf615f3244e9f82bfc595fbfc0de",
-      "size": 24336355,
-      "file": "xerp-2.20.1-windows-x64-setup.exe",
+      "version": "2.20.2",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.2-windows-x64-setup.exe",
+      "sha256": "dc2c9d7a1352f62207061d3ea9532bf744a38ff3d6ab0056826da4aa5fdcd6fb",
+      "size": 24335179,
+      "file": "xerp-2.20.2-windows-x64-setup.exe",
       "kind": "exe"
     },
     "android": {
-      "version": "2.20.1",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.1-android.apk",
-      "sha256": "1c6a87720585e8f69cb894a075e7358f134c2378a28e6821210d50816e4fece6",
+      "version": "2.20.2",
+      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.2-android.apk",
+      "sha256": "3396c868817e610cf37959f779f9a007450ef3e277b5fdac442db3084fd759e7",
       "size": 283425,
-      "file": "xerp-2.20.1-android.apk",
+      "file": "xerp-2.20.2-android.apk",
       "kind": "apk",
-      "versionCode": 22001
+      "versionCode": 22002
     },
     "docker": {
-      "version": "2.20.1",
+      "version": "2.20.2",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:2.20.1",
+      "image": "ghcr.io/zyc009234/xerp:2.20.2",
       "offline": [
-        "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.1-docker-amd64.tar.gz",
-        "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.1-docker-arm64.tar.gz"
+        "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.2-docker-amd64.tar.gz",
+        "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.2-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }

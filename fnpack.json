@@ -34,14 +34,14 @@
       "is_docker": false,
       "service_port": "8686",
       "releases": {
-        "2.20.1": {
-          "changelog": "往来单位打通（新建客户可直接用于采购单、采购退货、请购转采购与供应商付款）；新增采购单与销售单审核开关（关闭后免手动审核直接入库/发货，开启保持原流程）；打印模板去掉币种显示行（保留币种设置与换算逻辑）。",
-          "updated_at": "2026-12-09T18:02:00+08:00",
+        "2.20.2": {
+          "changelog": "修复采购单往来方下拉中「客户」徽标行内对齐；修复英文界面仓库筛选表头子串误译及批量修正 140+ 条英文机翻词条；优化 1440px 桌面端订单/商品表格与顶栏/页签排版；订单详情内往来款核销行新增独立打印按钮；小票打印预览纸张尺寸徽标随 58/80mm 实时更新；同步更新静态侧栏初始版本号。",
+          "updated_at": "2026-12-10T04:28:00+08:00",
           "packages": {
             "all": {
-              "download_url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.1.fpk",
-              "sha256": "2535349ae6b26b9139f0e6f73a1afd2f9c0065c6fc626cc477e4c75c465b9da2",
-              "size": 1423912
+              "download_url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.2.fpk",
+              "sha256": "17fd63ca3ecec8f58580f969d9b08196cf93db78e40c2145a5c1dc8cd1768dd5",
+              "size": 1424727
             }
           }
         }
