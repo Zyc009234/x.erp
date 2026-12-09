@@ -82,16 +82,16 @@ html.printing #printRoot{display:block;position:fixed;inset:0;background:#fff;z-
 .app.collapsed .nav-label,.app.collapsed .nav-group,.app.collapsed .brand-name,.app.collapsed .side-foot,.app.collapsed .nav-badge{display:none}
 .app.collapsed .nav-item{justify-content:center}
 
-.topbar{min-height:64px;display:flex;align-items:center;gap:10px 14px;padding:8px 24px;background:var(--panel);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:30;flex-wrap:wrap}
+.topbar{min-height:60px;display:flex;align-items:center;gap:8px 12px;padding:8px 18px;background:var(--panel);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:30;flex-wrap:nowrap}
 .crumb{font-weight:600;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .crumb small{color:var(--muted);font-weight:400;font-size:13px;margin-left:8px}
-.top-actions{margin-left:auto;display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap;justify-content:flex-end}
-.top-actions .select{max-width:160px;min-width:0}
-.icon-btn{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;color:var(--muted);position:relative;transition:.15s}
+.top-actions{margin-left:auto;display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:nowrap;justify-content:flex-end;flex-shrink:0}
+.top-actions .select{max-width:150px;min-width:0}
+.icon-btn{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;color:var(--muted);position:relative;transition:.15s;flex-shrink:0}
 .icon-btn:hover{background:var(--gray-soft);color:var(--text)}
 .icon-btn.sm{width:30px;height:30px}
 .dot{position:absolute;top:7px;right:7px;min-width:16px;height:16px;border-radius:8px;background:var(--red);color:#fff;font-size:10px;line-height:16px;padding:0 4px;display:none}
-.gsearch{display:flex;align-items:center;gap:8px;background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:0 12px;height:38px;width:280px;color:var(--muted)}
+.gsearch{display:flex;align-items:center;gap:8px;background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:0 10px;height:36px;width:clamp(170px,18vw,240px);color:var(--muted)}
 .gsearch input{border:none;outline:none;background:none;flex:1;min-width:0}
 .user{display:flex;align-items:center;gap:10px;padding-left:10px;margin-left:4px;border-left:1px solid var(--border)}
 .avatar{width:36px;height:36px;border-radius:50%;background:linear-gradient(135deg,#f472b6,#8b5cf6);color:#fff;display:grid;place-items:center;font-weight:600}
@@ -169,10 +169,13 @@ html.printing #printRoot{display:block;position:fixed;inset:0;background:#fff;z-
 .tbl tbody tr:hover{background:var(--panel2)}
 .tbl .num{text-align:right;font-variant-numeric:tabular-nums}
 .tbl.compact td{padding:8px 12px}
+.tbl.list-tbl{font-size:13px}
+.tbl.list-tbl th,.tbl.list-tbl td{padding:8px 8px}
 .tbl.list-tbl th:last-child,.tbl.list-tbl td:last-child{position:sticky;right:0;z-index:1;box-shadow:-1px 0 0 var(--border)}
 .tbl.list-tbl th:last-child{background:var(--panel2)}
 .tbl.list-tbl td:last-child{background:var(--panel)}
 .tbl.list-tbl tbody tr:hover td:last-child{background:var(--panel2)}
+.tbl.list-tbl .ops{gap:4px}
 .o-disc{display:flex;justify-content:flex-end;align-items:center;gap:8px 14px;flex-wrap:wrap;margin-top:14px;font-size:13px;color:var(--muted)}.o-disc b{color:var(--text)}.o-disc input{width:110px;height:32px;border:1px solid var(--border);border-radius:8px;padding:0 8px;background:var(--panel);margin-left:6px}
 .tbl.items td{padding:8px 10px}.tbl.items th{padding:9px 10px}
 .tbl.items input,.tbl.items select{width:100%;height:34px;border:1px solid var(--border);border-radius:8px;padding:0 8px;background:var(--panel);outline:none}
@@ -203,7 +206,7 @@ html.printing #printRoot{display:block;position:fixed;inset:0;background:#fff;z-
 .pos{color:var(--green);font-weight:600}.neg{color:var(--red);font-weight:600}
 
 .tabs{display:flex;gap:4px;padding:6px;background:var(--panel2);border:1px solid var(--border);border-radius:12px;width:fit-content;max-width:100%;overflow-x:auto;scrollbar-width:thin;margin-bottom:16px}
-.tab{padding:7px 16px;border-radius:8px;color:var(--muted);font-weight:500;white-space:nowrap;flex-shrink:0}
+.tab{padding:6px 12px;border-radius:8px;color:var(--muted);font-weight:500;font-size:13px;white-space:nowrap;flex-shrink:0}
 .tab.on{background:var(--panel);color:var(--primary);box-shadow:var(--shadow)}
 
 .todo{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;cursor:pointer;transition:.15s;border:1px solid var(--border)}
@@ -269,7 +272,9 @@ html.printing #printRoot{display:block;position:fixed;inset:0;background:#fff;z-
 .pcombo-clr:hover{background:var(--gray-soft);color:var(--text)}
 .pcombo-drop{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:60;background:var(--panel);border:1px solid var(--border);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.15);max-height:260px;overflow-y:auto;display:none;padding:4px}
 .pcombo-drop.open{display:block}
-.pcombo-opt{padding:7px 10px;border-radius:7px;cursor:pointer;display:flex;flex-direction:column;gap:1px}
+.pcombo-opt{padding:7px 10px;border-radius:7px;cursor:pointer;display:flex;flex-direction:column;gap:2px}
+.pcombo-head{display:flex;align-items:center;gap:6px;min-width:0}
+.pcombo-head .badge{flex-shrink:0}
 .pcombo-opt:hover,.pcombo-opt.hi{background:var(--primary-soft)}
 .pcombo-opt.on b{color:var(--primary)}
 .pcombo-opt b{font-size:13.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -594,7 +599,7 @@ html.mobile .doc-sum b{font-size:14px}
   <aside class="sidebar">
     <div class="brand"><div class="logo">E</div><span class="brand-name">x.erp</span></div>
     <nav id="nav"></nav>
-<div class="side-foot"><span id="sideVer">v2.18.2</span> · 数据保存在服务器</div>
+<div class="side-foot"><span id="sideVer">v2.20.2</span> · 数据保存在服务器</div>
   </aside>
   <div class="backdrop" data-act="toggleSide"></div>
   <div class="main">
@@ -1229,7 +1234,7 @@ function renderList(key) {
   const bulk = cfg.bulk, rowId = bulk && (cfg.rowId || (r => r.id));
   const pageIds = bulk ? rows.map(rowId).filter(Boolean) : [];
   if (bulk) for (const id of [...st.sel]) if (!data.some(r => rowId(r) === id)) st.sel.delete(id);
-  const head = (bulk ? '<th style="width:36px"><input type="checkbox" data-bulk-all="1"></th>' : '') + cfg.columns.map((c, i) => `<th class="${c.cls || ''} ${c.s ? 'sortable' : ''}" ${c.s ? `data-act="sort" data-id="${key}|${i}"` : ''}>${c.t}${st.sort && st.sort.i === i ? (st.sort.dir > 0 ? ' ↑' : ' ↓') : ''}</th>`).join('');
+  const head = (bulk ? '<th style="width:36px"><input type="checkbox" data-bulk-all="1"></th>' : '') + cfg.columns.map((c, i) => `<th class="${c.cls || ''} ${c.s ? 'sortable' : ''}" ${c.s ? `data-act="sort" data-id="${key}|${i}"` : ''}>${c.th || c.t}${st.sort && st.sort.i === i ? (st.sort.dir > 0 ? ' ↑' : ' ↓') : ''}</th>`).join('');
   const body = rows.length ? rows.map(r => `<tr>${bulk ? `<td><input type="checkbox" data-bulk-row="1" data-id="${esc(rowId(r))}" ${st.sel.has(rowId(r)) ? 'checked' : ''}></td>` : ''}${cfg.columns.map(c => `<td data-label="${esc(c.t)}" class="${c.cls || ''}">${c.r(r)}</td>`).join('')}</tr>`).join('')
     : `<tr><td colspan="${cfg.columns.length + (bulk ? 1 : 0)}"><div class="empty">${emptySvg}<p>${cfg.empty || '暂无数据'}</p></div></td></tr>`;
   let btns = ''; const s0 = Math.max(1, Math.min(st.page - 2, pages - 4)), e0 = Math.min(pages, s0 + 4);
@@ -2239,7 +2244,7 @@ function pageInventory() {
     const whSplit = p => multiWh() && !W ? `<div class="sub-t">${db.warehouses.filter(w => whQty(p, w.id)).map(w => esc(w.name) + ' ' + whQty(p, w.id)).join(' · ') || '各仓均无库存'}</div>` : '';
     mountList('inv', {rows:() => invStockRows(db.products, W), search:p => p.sku + (p.barcode || '') + p.name + (p.spec || ''), filters, columns:[
       {t:'商品', r:p => `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}<div class="sub-t">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''} · ${esc(p.category)}</div></div></div>`, s:p => p.name},
-      {t:W ? whName(W) + '库存' : '当前库存', cls:'num', r:p => `<b>${num(q(p))}</b> ${esc(p.unit)}${stockText(p, q(p)) ? `<div class="sub-t">${esc(stockText(p, q(p)))}</div>` : ''}${whSplit(p)}`, s:q},
+      {t:W ? whName(W) + '库存' : '当前库存', th:W ? `<span data-i18n-user>${esc(whName(W))}</span> <span>库存</span>` : '', cls:'num', r:p => `<b>${num(q(p))}</b> ${esc(p.unit)}${stockText(p, q(p)) ? `<div class="sub-t">${esc(stockText(p, q(p)))}</div>` : ''}${whSplit(p)}`, s:q},
       {t:'安全库存', cls:'num', r:p => num(p.safety)},
       {t:'库存水位', r:p => { const pct = Math.min(100, q(p) / ((p.safety || 1) * 3) * 100); const c = st(p)[1]; return `<div class="prog"><div class="bar"><i style="width:${pct}%;background:var(--${c})"></i></div></div>`; }},
       ...(co ? [{t:'成本单价', cls:'num', r:p => money(p.cost)}, {t:'库存金额', cls:'num', r:p => money(q(p) * p.cost), s:p => q(p) * p.cost}] : sp ? [{t:'销售价', cls:'num', r:p => money(p.price,salesCurrency()), s:p => p.price}] : []),
@@ -2544,7 +2549,7 @@ function productPicker({wh, have = [], onPick}) {
   m.innerHTML = `<div class="modal xl"><div class="m-head"><h3>选择商品</h3><button class="icon-btn sm" data-pclose>${ic('x')}</button></div>
     <div class="m-body"><div class="pk-wrap"><div class="pk-cats" id="pkCats"></div>
       <div class="pk-main"><input class="select" id="pkKw" placeholder="搜索编码 / 条码 / 名称 / 规格，空格分隔多个词" style="width:100%;margin-bottom:10px">
-      <div class="table-wrap pk-list"><table class="tbl compact"><thead><tr><th style="width:36px"><input type="checkbox" id="pkAll" title="全选当前列表"></th><th>商品</th><th>分类</th><th>单位</th><th class="num">${wh && multiWh() ? esc(whName(wh)) + '库存' : '库存'}</th>${pr ? '<th class="num">售价</th>' : ''}</tr></thead><tbody id="pkRows"></tbody></table></div>
+      <div class="table-wrap pk-list"><table class="tbl compact"><thead><tr><th style="width:36px"><input type="checkbox" id="pkAll" title="全选当前列表"></th><th>商品</th><th>分类</th><th>单位</th><th class="num">${wh && multiWh() ? `<span data-i18n-user>${esc(whName(wh))}</span> <span>库存</span>` : '库存'}</th>${pr ? '<th class="num">售价</th>' : ''}</tr></thead><tbody id="pkRows"></tbody></table></div>
       <div class="sub-t" id="pkNote" style="margin-top:8px"></div></div></div></div>
     <div class="m-body pk-new" id="pkNew" hidden></div>
     <div class="m-foot" id="pkNewFoot" hidden><span style="margin-right:auto"></span><button class="btn" id="qnBack">返回选择</button><button class="btn primary" id="qnOk">新建并加入明细</button></div>
@@ -6432,7 +6437,16 @@ function pagePays(base, tabBar) {
 // 单张收付款单：沿用单据打印的纸张设置
 function payPrint(base, fid) {
   const money = currencyMoney(base);
-  const r = payRows(base).find(x => x.f.id === fid); if (!r) return;
+  let r = payRows(base).find(x => x.f.id === fid);
+  if (!r) {
+    const pp = (db.partyPayments || []).find(p => p.financeId === fid || p.id === fid);
+    if (pp) {
+      const f = byId(db.finance, pp.financeId) || { id: pp.id, date: pp.date, account: pp.account, amount: +pp.amount || 0, operator: pp.operator || '', note: pp.note || '', ref: pp.appliedOrderNo || '' };
+      const C0 = ORD[base], o0 = pp.appliedOrderId ? byId(db[C0.db], pp.appliedOrderId) : null;
+      r = { f, base, word: C0.payWord, sign: 1, k: base, o: o0, partyId: pp.partyId, party: (partyById(C0.party, pp.partyId) || {}).name || '-' };
+    }
+  }
+  if (!r) return;
   const C = ORD[base], title = r.sign > 0 ? C.payWord + '单' : '退款单', paper = prefs.paper || 'a4';
   const other = (base === 'sales') === (r.sign > 0) ? '付款方' : '收款方';
   const R = r.o && ORD[r.k], paid = r.o ? r.o[R.paidKey] || 0 : 0;
@@ -6549,7 +6563,7 @@ function mountPartyCombo({ box, col, label }) {
     hi = q ? (shown.length || canAdd ? 0 : -1) : (selIdx >= 0 ? selIdx : (shown.length ? 0 : -1));
     let html = shown.map((p, i) => {
       const sub = [p.contact, p.phone].filter(Boolean).join(' · ');
-      return `<div class="pcombo-opt${p.id === hidden.value ? ' on' : ''}${i === hi ? ' hi' : ''}" data-pidx="${i}"><b data-i18n-user>${esc(p.name)}</b>${p._fromCustomer ? ' <span class="badge blue plain">客户</span>' : ''}${sub ? `<small>${esc(sub)}</small>` : ''}</div>`;
+      return `<div class="pcombo-opt${p.id === hidden.value ? ' on' : ''}${i === hi ? ' hi' : ''}" data-pidx="${i}"><div class="pcombo-head"><b data-i18n-user>${esc(p.name)}</b>${p._fromCustomer ? '<span class="badge blue plain">客户</span>' : ''}</div>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`;
     }).join('');
     if (!shown.length && !canAdd) html = `<div class="pcombo-empty">${q ? `未找到匹配的${label}` : `暂无${label}`}</div>`;
     if (more > 0) html += `<div class="pcombo-empty">仅显示前 60 条（共 ${matched.length} 条），请继续输入缩小范围</div>`;
@@ -6943,7 +6957,7 @@ function orderView(kind, id) {
     ${o.approveNote ? `<p style="margin-top:8px;color:var(--muted)">审核备注：${esc(o.approveNote)}${o.approver ? ' · ' + esc(o.approver) : ''}${o.postDate ? ' · ' + esc(o.postDate) : ''}</p>` : ''}
     ${(() => { const ds = ['sales', 'purchase', 'salesReturn', 'purchaseReturn'].includes(kind) ? db.stockDocs.filter(d => d.srcOrderId === o.id || (o.stockDocId && d.id === o.stockDocId)) : []; return ds.length ? `<h4 style="margin:18px 0 8px">${kind === 'sales' || kind === 'purchaseReturn' ? '出库单' : '入库单'}</h4><table class="tbl compact"><tbody>${ds.map(d => `<tr><td><a class="link" data-act="docView" data-id="${d.id}">${d.no}</a></td><td>${d.date}</td><td>${badge(d.status)}</td><td class="num">${sum(d.items, x => x.qty)}</td><td style="width:1%"><div class="ops">${tbtn('查看', 'docView', d.id)}${can('inv.print') ? tbtn('打印', 'docPrint', d.id) : ''}</div></td></tr>`).join('')}</tbody></table>` : ''; })()}
     ${pays.length || ppPays.length || o.offset ? `<h4 style="margin:18px 0 8px">${C.payWord}记录</h4><table class="tbl compact"><tbody>${pays.map(f => `<tr><td>${f.date}</td><td>${esc(acctName(f))}</td><td class="num">${money(f.amount)}</td><td class="sub-t">${esc(f.note || '')}</td><td style="width:1%"><div class="ops">${tbtn((f.imgs && f.imgs.length) ? `支付单(${f.imgs.length})` : '传支付单', 'finImgs', f.id)}${tbtn('打印', 'payPrint', kind.replace('Return', '') + '|' + f.id)}${can(kind.replace('Return', '')) && o.status !== '已作废' ? tbtn('编辑', 'payEdit', kind + '|' + o.id + '|' + f.id) + tbtn('删除', 'payDel', kind + '|' + o.id + '|' + f.id, 'danger-text') : ''}</div></td></tr>`).join('')}
-      ${ppPays.map(({p, a}) => `<tr><td>${a.date || p.date}</td><td>${esc(acctName({account:p.account}))} ${badge('往来款核销', 'blue')}</td><td class="num">${money(a.amount)}</td><td class="sub-t">${esc(p.note || '')}${Math.abs((+a.amount || 0) - (+p.amount || 0)) > 0.001 ? `${p.note ? ' · ' : ''}往来款总额 ${money(p.amount)}` : ''}</td><td style="width:1%"><div class="ops">${p.financeId ? tbtn((byId(db.finance, p.financeId)?.imgs?.length) ? `支付单(${byId(db.finance, p.financeId).imgs.length})` : '传支付单', 'finImgs', p.financeId) : ''}${can('finance') ? tbtn('往来款', 'partyPayment', C.party + '|' + o[C.partyKey]) : ''}</div></td></tr>`).join('')}
+      ${ppPays.map(({p, a}) => `<tr><td>${a.date || p.date}</td><td>${esc(acctName({account:p.account}))} ${badge('往来款核销', 'blue')}</td><td class="num">${money(a.amount)}</td><td class="sub-t">${esc(p.note || '')}${Math.abs((+a.amount || 0) - (+p.amount || 0)) > 0.001 ? `${p.note ? ' · ' : ''}往来款总额 ${money(p.amount)}` : ''}</td><td style="width:1%"><div class="ops">${p.financeId ? tbtn((byId(db.finance, p.financeId)?.imgs?.length) ? `支付单(${byId(db.finance, p.financeId).imgs.length})` : '传支付单', 'finImgs', p.financeId) : ''}${tbtn('打印', 'payPrint', kind.replace('Return', '') + '|' + (p.financeId || p.id))}${can('finance') ? tbtn('往来款', 'partyPayment', C.party + '|' + o[C.partyKey]) : ''}</div></td></tr>`).join('')}
       ${o.offset ? `<tr><td>-</td><td>退货冲抵</td><td class="num">${money(o.offset)}</td><td class="sub-t">${C.src ? '抵扣原单 ' + esc(o.srcNo) + ' 的欠款' : '由退货单抵扣'}</td><td></td></tr>` : ''}</tbody></table>` : ''}
     ${o.rejectReason ? `<div style="margin-top:12px;padding:8px 12px;border-radius:8px;background:rgba(239,68,68,.08);border:1px solid rgba(239,68,68,.3);color:var(--red)"><b>已驳回：</b>${esc(o.rejectReason)}${o.approver ? `（${esc(o.approver)}）` : ''}</div>` : ''}
     ${(() => {
@@ -12767,6 +12781,8 @@ function printTplPage(body) {
     if (k === 'full') return { w: tpl.paperW || 215, h: 280, pad };
     if (k === 'half') return { w: tpl.paperW || 215, h: 140, pad };
     if (k === 'a5') return { w: 210, h: 148, pad };
+    if (k === 'pos58') return { w: 58, h: 0, pad: '4mm 3mm', thermal: true };
+    if (k === 'pos80') return { w: 80, h: 0, pad: '4mm 4mm', thermal: true };
     return { w: 210, h: 297, pad };
   };
   let prevScale = 1, lastDim = { w: 210, h: 297 };
@@ -12783,7 +12799,7 @@ function printTplPage(body) {
     sbox.style.height = Math.ceil(natH * prevScale) + 'px';
     if ($('#tpDim')) {
       const pct = Math.round(prevScale * 100);
-      $('#tpDim').textContent = `${lastDim.w} × ${lastDim.h} mm` + (pct < 100 ? ` · ${pct}% 自适应` : ' · 100%');
+      $('#tpDim').textContent = (lastDim.thermal ? `${lastDim.w} mm` : `${lastDim.w} × ${lastDim.h} mm`) + (pct < 100 ? ` · ${pct}% 自适应` : ' · 100%');
     }
   };
   const readM = sel => { const v = $(sel)?.value; return v !== '' && v != null && Number.isFinite(+v) && +v >= 0 && +v <= 60 ? Math.round(+v * 10) / 10 : null; };
@@ -12862,7 +12878,7 @@ function printTplPage(body) {
     const box = $('#tpPrev'), dim = paperDim(tpl);
     lastDim = dim;
     box.style.width = dim.w + 'mm';
-    box.style.minHeight = dim.h + 'mm';
+    box.style.minHeight = dim.h ? dim.h + 'mm' : 'auto';
     box.style.padding = dim.pad;
     box.style.maxWidth = 'none';
     box.style.margin = '0';
