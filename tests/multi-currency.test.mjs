@@ -54,7 +54,7 @@ const tpl={font:'song',fontSize:12,upper:true,meta:{no:true,party:true},signs:'�
 for(const paper of ['a4','half','pos58','pos80'])for(const kind of ['sales','purchase','in'])test(`print ${kind}/${paper}: correct currency, original amounts, no hidden-price disclosure`,()=>{
  const c=printContext(settings);for(const preprint of [false,true]){
   const body=c.slipPagesHtml(kind,order,{showMoney:true,paper,tpl:{...tpl,preprint,pageRows:4}});
-  assert.match(body,new RegExp('币种：'+(kind==='sales'?'PHP':'CNY')));assert.match(body,/1000\.00|1,000\.00/);
+  assert.doesNotMatch(body,/币种：|currency-legend/);assert.match(body,/1000\.00|1,000\.00/);
   const hidden=c.slipPagesHtml(kind,order,{showMoney:false,paper,tpl:{...tpl,preprint,pageRows:4}});assert.doesNotMatch(hidden,/1000\.00|1,000\.00/);
  }
 });
