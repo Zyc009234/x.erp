@@ -20,7 +20,7 @@ const tls = require('tls');
 const zlib = require('zlib');
 const { DatabaseSync } = require('node:sqlite');
 
-const VERSION = '2.20.2';
+const VERSION = '2.20.3';
 const AGRI=require('./agri-grain');
 const FX=require('./currency');
 const fxSettings=()=>getMeta('settings',{});
@@ -8481,11 +8481,14 @@ tx(ensureWh);  // v1.0.3 升级：补默认仓库与分仓库存
 tx(ensureAccounts);  // v2.0.11 升级：补资金账户，旧流水按收付方式归到对应账户
 tx(ensureOrderFulfillment);  // v2.14.8 升级：同步分批关联出入库单的订单已执行 / 待审数量
 // --admin-password-file：安装向导写入的一次性管理员密码，读取后删除；空库时用于创建 admin，保留旧数据重装时重置 admin 密码
-let filePwd = '';
-try { if (arg('admin-password-file')) filePwd = fs.readFileSync(arg('admin-password-file'), 'utf8').trim(); } catch (e) {}
+let filePwd = '', filePwdErr = false;
+if (arg('admin-password-file') && fs.existsSync(arg('admin-password-file'))) {
+  try { filePwd = fs.readFileSync(arg('admin-password-file'), 'utf8').replace(/[\r\n]+$/, ''); }
+  catch (e) { filePwdErr = true; log('读取管理员初始密码文件失败', arg('admin-password-file'), e.message); }
+}
 if (!db.prepare('SELECT COUNT(*) AS n FROM users').get().n) {
   let pwd = filePwd;
-  if (pwd.length < 6) pwd = String(process.env.XERP_ADMIN_PASSWORD || '').trim();  // Docker：环境变量仅在首次空库建号时生效
+  if (pwd.length < 6) pwd = String(process.env.XERP_ADMIN_PASSWORD || '').replace(/[\r\n]+$/, '');  // Docker：环境变量仅在首次空库建号时生效
   if (pwd.length < 6) pwd = 'admin123';
   createUser({ username: 'admin', name: '管理员', roleId: 'admin', password: pwd });
   log(pwd === 'admin123' ? '已创建默认管理员账号 admin / admin123' : '已创建管理员账号 admin（密码为安装时设置的密码）');
@@ -8498,7 +8501,7 @@ if (!db.prepare('SELECT COUNT(*) AS n FROM users').get().n) {
     log('已按安装向导重置管理员 admin 密码');
   }
 }
-try { if (arg('admin-password-file')) fs.unlinkSync(arg('admin-password-file')); } catch (e) {}
+if (!filePwdErr) { try { if (arg('admin-password-file')) fs.unlinkSync(arg('admin-password-file')); } catch (e) {} }
 if (argv.includes('--init')) { log('账套初始化完成'); process.exit(0); }
 
 /* ================= 路由 ================= */
@@ -8515,45 +8518,6 @@ route('GET', '/api/ping', () => {
   return { ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '', defaultPwd };
 }, { auth: false });
 route('POST', '/api/login', ctx => login(ctx, ctx.body), { auth: false });
-route('GET', '/api/password-reset/question', ctx => {
-  if (DEMO) fail('演示环境不支持密码找回', 403);
-  const uname = str(typeof ctx.query?.get === 'function' ? ctx.query.get('username') : ctx.query?.username, 32);
-  if (!uname) fail('请输入用户名');
-  const u = db.prepare('SELECT id, username, role, disabled FROM users WHERE username = ?').get(uname);
-  if (!u || u.disabled) return { hasQuestion: false };
-  const sq = (getMeta('securityQuestions', {}) || {})[u.id];
-  return sq && sq.question ? { hasQuestion: true, question: sq.question } : { hasQuestion: false, isAdmin: u.role === 'admin' };
-}, { auth: false });
-route('POST', '/api/password-reset/verify', ctx => {
-  if (DEMO) fail('演示环境不支持密码找回', 403);
-  const f = loginFails.get(ctx.ip) || { n: 0, t: 0 };
-  if (f.n >= 5 && Date.now() - f.t < 5 * 60e3) fail('尝试次数过多，请 5 分钟后再试', 429);
-  const b = ctx.body || {}, uname = str(b.username, 32), ans = str(b.answer, 120).trim().toLowerCase(), npw = String(b.newPassword || '');
-  if (!uname || !ans) fail('请填写用户名和密保答案');
-  if (npw.length < 6) fail('新密码至少 6 位');
-  const u = db.prepare('SELECT * FROM users WHERE username = ?').get(uname);
-  const sq = u ? (getMeta('securityQuestions', {}) || {})[u.id] : null;
-  if (!u || u.disabled || !sq || !checkPwd({ salt: sq.salt, hash: sq.hash }, ans)) {
-    loginFails.set(ctx.ip, { n: f.n + 1, t: Date.now() });
-    fail('用户名或密保答案不正确', 401);
-  }
-  loginFails.delete(ctx.ip);
-  const { salt, hash } = hashPwd(npw);
-  db.prepare('UPDATE users SET salt = ?, hash = ? WHERE id = ?').run(salt, hash, u.id);
-  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
-  return { ok: true };
-}, { auth: false });
-route('PUT', '/api/me/security-question', ctx => {
-  if (DEMO) fail('演示环境不支持修改密保', 403);
-  const b = ctx.body || {}, q = str(b.question, 100).trim(), ans = str(b.answer, 120).trim().toLowerCase();
-  if (!checkPwd(ctx.user, b.password || '')) fail('当前密码不正确');
-  if (!q || !ans) fail('请填写密保问题和答案');
-  const { salt, hash } = hashPwd(ans);
-  const map = { ...(getMeta('securityQuestions', {}) || {}), [ctx.user.id]: { question: q, salt, hash, updatedAt: today() } };
-  setMeta('securityQuestions', map);
-  audit(ctx, '设置密保问题', ctx.user.username);
-  return { ok: true, question: q };
-});
 route('POST', '/api/logout', ctx => { db.prepare('DELETE FROM sessions WHERE token = ?').run(ctx.user.token); });
 // 推送地址带密钥，只给管理员看；快递鸟 AppKey 谁都不下发，只告诉前端设没设、能不能下电子面单
 const publicSettings = ctx => {
@@ -12250,6 +12214,10 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Private-Network', 'true');
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   if (!url.pathname.startsWith('/api/')) {
+    if (req.method === 'GET' && url.pathname === '/local/config') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify({ client: false }));
+    }
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
       return res.end(DEMO ? indexHtml().replace('</head>', '<script>window.XERP_DEMO = 1;</script></head>') : indexHtml());

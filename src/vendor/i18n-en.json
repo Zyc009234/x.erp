@@ -10962,5 +10962,14 @@
   "默认 A4 纵向": "Default A4 Portrait",
   "默认制单人": "Default creator",
   "按行成本": "Cost by line",
-  "打印本列": "Print this column"
+  "打印本列": "Print this column",
+  "展开选项": "Expand options",
+  "只看错误": "Errors only",
+  "行校验通过": "rows passed validation",
+  "无错误行": "no errors",
+  "取消勾选": "Uncheck",
+  "可预览待导入数据": "to preview rows to import",
+  "收货电话": "Recipient phone",
+  "物流公司": "Carrier",
+  "读取管理员初始密码文件失败": "Failed to read initial admin password file"
 }

@@ -5,5 +5,11 @@ mkdir -p "${TRIM_PKGVAR}"
 if [ -n "${wizard_admin_password}" ]; then
     umask 077
     printf '%s' "${wizard_admin_password}" > "${TRIM_PKGVAR}/admin-password"
+    chown --reference="${TRIM_PKGVAR}" "${TRIM_PKGVAR}/admin-password" 2>/dev/null || true
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - install_callback: wrote admin-password (len=${#wizard_admin_password})" >> "${TRIM_PKGVAR}/info.log" 2>/dev/null || true
+    chown --reference="${TRIM_PKGVAR}" "${TRIM_PKGVAR}/info.log" 2>/dev/null || true
+else
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - install_callback: wizard_admin_password is empty" >> "${TRIM_PKGVAR}/info.log" 2>/dev/null || true
+    chown --reference="${TRIM_PKGVAR}" "${TRIM_PKGVAR}/info.log" 2>/dev/null || true
 fi
 exit 0

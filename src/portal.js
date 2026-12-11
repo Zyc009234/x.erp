@@ -210,9 +210,13 @@ function waitCompany(port, timeout = 15000) {
 function initCompany(c, adminPwd) {
   fs.mkdirSync(c.dir, { recursive: true });
   const r = spawnSync(process.execPath, [...CHILD_EXEC_ARGS, SERVER, '--data', c.dir, '--port', String(c.port), '--init'], {
-    stdio: 'ignore', env: { ...process.env, XERP_NO_DEMO: '1', XERP_COMPANY_CODE: c.code, XERP_COMPANY: c.name, ...(adminPwd ? { XERP_ADMIN_PASSWORD: adminPwd } : {}) },
+    stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', env: { ...process.env, XERP_NO_DEMO: '1', XERP_COMPANY_CODE: c.code, XERP_COMPANY: c.name, ...(adminPwd ? { XERP_ADMIN_PASSWORD: adminPwd } : {}) },
   });
-  if (r.status !== 0) log('账套初始化失败', c.code);
+  if (r.status !== 0) {
+    log('账套初始化失败', c.code, (r.stderr || '').trim().slice(0, 300));
+    return false;
+  }
+  return true;
 }
 function portFree(port) {
   return new Promise(resolve => {
@@ -817,15 +821,21 @@ function resetAdminPassword(pwd) {
 
 async function boot() {
   const def = ensureDefaultCompany();
-  let adminPwd = '';
+  let adminPwd = '', pwdReadErr = false;
   const pwdFiles = [arg('admin-password-file'), path.join(DATA_DIR, 'admin-password'), path.join(DATA_DIR, 'admin-password.txt')];
   for (const f of pwdFiles) {
-    if (f && fs.existsSync(f)) { try { adminPwd = fs.readFileSync(f, 'utf8').trim(); } catch (e) {} break; }
+    if (f && fs.existsSync(f)) {
+      try { adminPwd = fs.readFileSync(f, 'utf8').replace(/[\r\n]+$/, ''); }
+      catch (e) { pwdReadErr = true; log('读取管理员初始密码文件失败', f, e.message); }
+      break;
+    }
   }
-  initCompany(def, adminPwd);
+  const initOk = initCompany(def, adminPwd);
   migrateDefaultUsers(def);
   if (adminPwd.length >= 6) resetAdminPassword(adminPwd);
-  for (const f of pwdFiles) { try { if (f && fs.existsSync(f)) fs.unlinkSync(f); } catch (e) {} }
+  if (!pwdReadErr && initOk) {
+    for (const f of pwdFiles) { try { if (f && fs.existsSync(f)) fs.unlinkSync(f); } catch (e) {} }
+  }
   for (const c of reg.prepare('SELECT * FROM companies WHERE enabled = 1').all()) {
     if (c.id !== def.id) initCompany(c);
     if (!fs.existsSync(path.join(c.dir, 'erp.db'))) continue;

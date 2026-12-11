@@ -590,7 +590,6 @@ html.mobile .doc-sum b{font-size:14px}
     <label class="field"><span>用户名</span><input id="lUser" autocomplete="username"></label>
     <label class="field"><span>密码</span><input id="lPass" type="password" autocomplete="current-password"></label>
     <button class="btn primary" id="lBtn">登 录</button>
-    <p style="text-align:center;margin-top:10px;font-size:13px"><a class="link" id="lForgot" href="javascript:void(0)">忘记密码？</a></p>
     <p id="loginHint" style="color:var(--muted);font-size:12px;text-align:center;margin-top:16px">首次使用默认账号 admin / admin123，登录后请及时修改密码</p>
     <p style="color:var(--muted);font-size:12px;text-align:center;margin-top:8px"><a class="link" href="https://www.zhaoyoucai.xyz/xerp/" target="_blank">☕ 请作者喝杯咖啡</a></p>
   </form>
@@ -599,7 +598,7 @@ html.mobile .doc-sum b{font-size:14px}
   <aside class="sidebar">
     <div class="brand"><div class="logo">E</div><span class="brand-name">x.erp</span></div>
     <nav id="nav"></nav>
-<div class="side-foot"><span id="sideVer">v2.20.2</span> · 数据保存在服务器</div>
+<div class="side-foot"><span id="sideVer">v2.20.3</span> · 数据保存在服务器</div>
   </aside>
   <div class="backdrop" data-act="toggleSide"></div>
   <div class="main">
@@ -1020,7 +1019,7 @@ async function boot() {
     $('#login p[style*="font-size:12px"]').innerHTML = '在线演示：账号 <b>admin</b>，密码 <b>admin123</b>，直接点登录即可。<br>所有人共用这个演示环境，数据每小时自动重置，请勿填写真实信息。';
     $('.main').insertAdjacentHTML('afterbegin', '<div class="demo-bar">在线演示 · 数据每小时自动重置，请勿填写真实信息 · <a href="https://www.zhaoyoucai.xyz/xerp/#download" target="_blank" rel="noopener">免费下载安装 →</a></div>');
   }
-  try { const r = await fetch('/local/config'); if (r.ok) { CLIENT_MODE = true; SERVER_ADDR = (await r.json()).server || ''; } } catch (e) {}
+  try { const r = await fetch('/local/config'); if (r.ok) { const lc = await r.json(); if (lc && lc.client === true) { CLIENT_MODE = true; SERVER_ADDR = lc.server || ''; } } } catch (e) {}
   if (CLIENT_MODE) {
     $('#lServer').value = SERVER_ADDR;
     const beat = () => fetch('/local/heartbeat', {method:'POST'}).catch(() => {});
@@ -1164,7 +1163,7 @@ function fieldHtml(f, d) {
     input = `<select name="${f.n}" ${dis}>${opts.map(o => { const [a, b] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(a)}" ${String(a) === String(v) ? 'selected' : ''}>${esc(b)}</option>`; }).join('')}</select>`;
   } else if (f.type === 'combo') {
     const opts = typeof f.opts === 'function' ? f.opts() : f.opts;
-    input = `<input name="${f.n}" list="dl-${f.n}" value="${esc(v)}" placeholder="${esc(f.ph || '')}" ${dis}><datalist id="dl-${f.n}">${opts.map(o => `<option value="${esc(o)}">`).join('')}</datalist>`;
+    input = `<div class="pcombo fcombo" data-fcombo="${f.n}"><input name="${f.n}" value="${esc(v)}" placeholder="${esc(f.ph || '')}" autocomplete="off" ${dis}>${dis ? '' : '<button type="button" class="pcombo-clr fcombo-tog" tabindex="-1" aria-label="展开选项">▾</button>'}<datalist id="dl-${f.n}">${opts.map(o => `<option value="${esc(o)}">`).join('')}</datalist><div class="pcombo-drop"></div></div>`;
   } else if (f.type === 'textarea') input = `<textarea name="${f.n}" rows="3" ${dis}>${esc(v)}</textarea>`;
   else input = `<input name="${f.n}" type="${f.type || 'text'}" value="${esc(v)}" ${f.type === 'number' ? 'step="any"' : ''} placeholder="${esc(f.ph || '')}" ${dis}>`;
   const tag=f.type==='multiselect'?'div':'label';
@@ -1181,15 +1180,58 @@ function readForm(fields) {
   }
   return out;
 }
+function wireFormCombos(root) {
+  if (!root) return;
+  root.querySelectorAll('.fcombo').forEach(box => {
+    const inp = box.querySelector('input'), drop = box.querySelector('.pcombo-drop'), dl = box.querySelector('datalist'), tog = box.querySelector('.fcombo-tog');
+    if (!inp || !drop || !dl || inp.disabled) return;
+    let blurT = 0;
+    const readOpts = () => [...dl.querySelectorAll('option')].map(o => o.value).filter(Boolean);
+    const draw = (showAll = false) => {
+      const kw = showAll ? '' : inp.value.trim().toLowerCase();
+      const opts = readOpts();
+      const matched = kw ? opts.filter(o => o.toLowerCase().includes(kw)) : opts;
+      if (!matched.length) { drop.classList.remove('open'); drop.innerHTML = ''; return; }
+      const cur = inp.value.trim();
+      drop.innerHTML = matched.map(o => `<div class="pcombo-opt${o === cur ? ' on' : ''}" data-val="${esc(o)}"><b>${esc(o)}</b></div>`).join('');
+      drop.classList.add('open');
+    };
+    const close = () => drop.classList.remove('open');
+    inp.addEventListener('focus', () => { clearTimeout(blurT); draw(true); });
+    inp.addEventListener('click', () => { clearTimeout(blurT); draw(true); });
+    inp.addEventListener('input', () => draw(false));
+    inp.addEventListener('blur', () => { blurT = setTimeout(close, 160); });
+    drop.addEventListener('mousedown', e => e.preventDefault());
+    drop.addEventListener('click', e => {
+      const item = e.target.closest('.pcombo-opt');
+      if (!item) return;
+      clearTimeout(blurT);
+      inp.value = item.dataset.val || '';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      close();
+    });
+    if (tog) {
+      tog.addEventListener('mousedown', e => e.preventDefault());
+      tog.addEventListener('click', e => {
+        e.preventDefault();
+        clearTimeout(blurT);
+        if (drop.classList.contains('open')) close();
+        else { inp.focus(); draw(true); }
+      });
+    }
+  });
+}
 function formModal({title, fields, data = {}, onSubmit, okText = '保存', size = ''}) {
   openModal(`${modalHead(title)}<form id="mform" class="m-body form-grid" onsubmit="return false">${fields.map(f => fieldHtml(f, data)).join('')}</form>
   <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="mOk">${okText}</button></div>`, size);
+  wireFormCombos($('#mform'));
   $('#mOk').onclick = async () => {
     const v = readForm(fields); if (!v) return;
     const b = $('#mOk'); b.disabled = true;
     try { await onSubmit(v); } catch(e) { toast(e.message,'error'); } finally { b.disabled = false; }
   };
-  const first = $('#mform input:not([disabled]),#mform select'); if (first) first.focus();
+  const first = $('#mform input:not([disabled]),#mform select'); if (first && !first.closest('.fcombo')) first.focus();
 }
 function csvCell(value) {
   let text = String(value ?? '');
@@ -1386,7 +1428,7 @@ const ENT = {
     {n:'regNo', l:'注册证号 / 备案号（选填，医疗器械等）', ph:'例如 国械注准2026xxxxxxx', span:1, med:1}, {n:'regHolder', l:'注册人 / 备案人（选填）', ph:'例如 某某医疗科技有限公司', med:1},
     {n:'manufacturer', l:'生产厂家（选填）', span:1, med:1}, {n:'prodLicense', l:'生产许可证号（选填）', ph:'例如 苏食药监械生产许xxxx号', med:1}, {n:'regExp', l:'注册证有效期至（选填）', type:'date', med:1},
     {n:'firstStatus', l:'首营品种状态', type:'select', opts:[['', '不标记'], ['待审核', '首营待审核'], ['已通过', '首营已审核']], med:1},
-    {n:'weight', l:'重量（kg / 每个基本单位，算运费用）', type:'number', ship:1}, {n:'size', l:'包装尺寸（厘米 长×宽×高，选填，算体积重）', ph:'例如 30×20×15', ship:1},
+    {n:'weight', l:'重量（kg / 每个基本单位，算运费用）', type:'number'}, {n:'size', l:'包装尺寸（厘米 长×宽×高，选填，算体积重）', ph:'例如 30×20×15', ship:1},
     {n:'remark', l:'备注', type:'textarea', span:1}]},
   customers: {title:'客户', fields:[
     {n:'name', l:'客户名称', req:1, span:1}, {n:'contact', l:'联系人', req:1}, {n:'phone', l:'联系电话', req:1}, {n:'email', l:'邮箱'},
@@ -5848,15 +5890,26 @@ function importPreview(rows, update, fileName) {
     return {r, st, msg:msg.join('；')};
   });
   const cnt = k => checked.filter(x => x.st === k).length, errs = cnt('错误');
+  const colSpan = 13 + (co ? 1 : 0) + (sp ? 1 : 0);
   openModal(`${modalHead('导入预览 · ' + esc(fileName))}<div class="m-body" style="padding-top:12px">
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">${badge('新增 ' + cnt('新增'), 'green')}${badge('更新 ' + cnt('更新'), 'blue')}${cnt('跳过') ? badge('跳过 ' + cnt('跳过'), 'gray') : ''}${errs ? badge('错误 ' + errs, 'red') : ''}
-      <span class="sub-t">共 ${rows.length} 行${rows.length > 300 ? '，下表只显示前 300 行' : ''}${!co && !sp ? '；你没有查看价格的权限，价格列不会导入' : !co ? '；无成本权限，成本列不会导入' : ''}</span></div>
-    <div class="table-wrap" style="max-height:52vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>结果</th><th>编码</th><th>名称</th><th>规格</th><th>品牌</th><th>分类</th><th>单位</th>${co ? '<th class="num">成本价</th>' : ''}${sp ? '<th class="num">销售价</th>' : ''}<th class="num">期初库存</th><th class="num">安全库存</th><th>条码</th><th>辅助单位</th><th>说明</th></tr></thead><tbody>
-    ${checked.slice(0, 300).map(x => `<tr><td class="sub-t">${x.r._row}</td><td>${badge(x.st, {新增:'green', 更新:'blue', 跳过:'gray', 错误:'red'}[x.st])}</td><td>${esc(x.r.sku)}</td><td>${esc(x.r.name)}</td><td>${esc(x.r.spec)}</td><td>${esc(x.r.brand)}</td><td>${esc(x.r.category)}</td><td>${esc(x.r.unit)}</td>
-      ${co ? `<td class="num">${esc(x.r.cost)}</td>` : ''}${sp ? `<td class="num">${esc(x.r.price)}</td>` : ''}<td class="num">${esc(x.r.stock)}</td><td class="num">${esc(x.r.safety)}</td><td>${esc(x.r.barcode)}</td><td>${esc(x.r.units)}</td><td class="${x.st === '错误' ? 'neg' : 'sub-t'}">${esc(x.msg)}</td></tr>`).join('')}
-    </tbody></table></div></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">${badge('新增 ' + cnt('新增'), 'green')}${badge('更新 ' + cnt('更新'), 'blue')}${cnt('跳过') ? badge('跳过 ' + cnt('跳过'), 'gray') : ''}${errs ? badge('错误 ' + errs, 'red') : ''}
+      <span class="sub-t">共 ${rows.length} 行${!co && !sp ? '；你没有查看价格的权限，价格列不会导入' : !co ? '；无成本权限，成本列不会导入' : ''}</span>
+      <label class="chk" style="margin-left:auto"><input type="checkbox" id="imOnlyErr" ${errs > 0 ? 'checked' : ''}>只看错误${errs ? `（${errs}）` : ''}</label></div>
+    <div class="table-wrap" style="max-height:52vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>结果</th><th>编码</th><th>名称</th><th>规格</th><th>品牌</th><th>分类</th><th>单位</th>${co ? '<th class="num">成本价</th>' : ''}${sp ? '<th class="num">销售价</th>' : ''}<th class="num">期初库存</th><th class="num">安全库存</th><th>条码</th><th>辅助单位</th><th>说明</th></tr></thead><tbody id="imRows"></tbody></table></div></div>
     <div class="m-foot"><button class="btn" style="margin-right:auto" data-act="importOpen">重新选择</button><button class="btn" data-act="closeModal">取消</button>
     <button class="btn primary" id="imGo" ${errs ? 'disabled title="请先修正表格中的错误"' : ''}>确认导入</button></div>`, 'lg');
+  const drawPreview = onlyErr => {
+    const list = onlyErr ? checked.filter(x => x.st === '错误') : checked;
+    const tb = $('#imRows'); if (!tb) return;
+    if (!list.length) {
+      tb.innerHTML = `<tr><td colspan="${colSpan}" class="sub-t" style="text-align:center;padding:24px">全部 ${rows.length} 行校验通过，无错误行（取消勾选「只看错误」可预览待导入数据）</td></tr>`;
+      return;
+    }
+    tb.innerHTML = list.map(x => `<tr><td class="sub-t">${x.r._row}</td><td>${badge(x.st, {新增:'green', 更新:'blue', 跳过:'gray', 错误:'red'}[x.st])}</td><td>${esc(x.r.sku)}</td><td>${esc(x.r.name)}</td><td>${esc(x.r.spec)}</td><td>${esc(x.r.brand)}</td><td>${esc(x.r.category)}</td><td>${esc(x.r.unit)}</td>
+      ${co ? `<td class="num">${esc(x.r.cost)}</td>` : ''}${sp ? `<td class="num">${esc(x.r.price)}</td>` : ''}<td class="num">${esc(x.r.stock)}</td><td class="num">${esc(x.r.safety)}</td><td>${esc(x.r.barcode)}</td><td>${esc(x.r.units)}</td><td class="${x.st === '错误' ? 'neg' : 'sub-t'}">${esc(x.msg)}</td></tr>`).join('');
+  };
+  drawPreview(errs > 0);
+  if ($('#imOnlyErr')) $('#imOnlyErr').onchange = () => drawPreview($('#imOnlyErr').checked);
   $('#imGo').onclick = () => { $('#imGo').disabled = true; mutate('POST', '/api/products/import', {rows, update}, r => `导入完成：新增 ${r.created}，更新 ${r.updated}${r.skipped ? '，跳过 ' + r.skipped : ''}`).then(r => { if (!r) $('#imGo').disabled = false; }); };
 }
 
@@ -6950,7 +7003,7 @@ function orderView(kind, id) {
       ${C.src ? `<div><span>原单：</span>${o.srcId && byId(db[ORD[C.src].db], o.srcId) ? `<a class="link" data-act="orderView" data-id="${C.src}|${o.srcId}">${esc(o.srcNo)}</a>` : esc(o.srcNo || '未关联')}</div>` : ''}
     </div>
     <table class="tbl compact"><thead><tr><th>#</th><th>商品</th><th>单位</th><th class="num">数量</th>${kind === 'sales' || kind === 'purchase' ? `<th class="num">${kind === 'sales' ? '已发' : '已入'}</th>` : ''}<th class="num">单价</th><th class="num">金额</th></tr></thead><tbody>
-    ${o.items.map((i, n) => { const p = byId(db.products, i.productId) || {name:'已删除商品', unit:''}, u = lineUnit(i, p), done = lineDoneQty(kind, o, i), pend = linePendingQty(kind, o, i), left = lineLeftQty(kind, o, i); return `<tr><td>${n + 1}</td><td>${esc(p.name)}</td><td>${esc(u)}</td><td class="num">${lineQty(i)}</td>${kind === 'sales' || kind === 'purchase' ? `<td class="num">${done > 0.0001 || pend > 0.0001 ? `${done > 0.0001 ? `<b>${inUnit(done, p, u)}</b>` : '<span class="sub-t">0</span>'}${pend > 0.0001 ? `<div class="sub-t" style="color:var(--orange)">待审 ${inUnit(pend, p, u)}</div>` : ''}${left > 0.0001 ? `<div class="sub-t">剩 ${inUnit(left, p, u)}</div>` : ''}` : '<span class="sub-t">未执行</span>'}</td>` : ''}<td class="num">${CURRENCIES[currencyFor(kind,o)][1]}${fmtPrice(linePrice(i))}</td><td class="num">${money(i.qty * i.price - (i.lineDiscount || 0))}${i.lineDiscount ? `<div class="sub-t">${i.lineDiscount > 0 ? '优惠 -' : '加价 +'}${money(Math.abs(i.lineDiscount))}</div>` : ''}</td></tr>`; }).join('')}
+    ${o.items.map((i, n) => { const p = byId(db.products, i.productId) || {name:'已删除商品', unit:''}, u = lineUnit(i, p), done = lineDoneQty(kind, o, i), pend = linePendingQty(kind, o, i), left = lineLeftQty(kind, o, i); return `<tr><td>${n + 1}</td><td>${p.sku ? `<span class="sub-t" style="margin-right:4px">${esc(p.sku)} ·</span> ` : ''}<b>${esc(p.name)}</b></td><td>${esc(u)}</td><td class="num">${lineQty(i)}</td>${kind === 'sales' || kind === 'purchase' ? `<td class="num">${done > 0.0001 || pend > 0.0001 ? `${done > 0.0001 ? `<b>${inUnit(done, p, u)}</b>` : '<span class="sub-t">0</span>'}${pend > 0.0001 ? `<div class="sub-t" style="color:var(--orange)">待审 ${inUnit(pend, p, u)}</div>` : ''}${left > 0.0001 ? `<div class="sub-t">剩 ${inUnit(left, p, u)}</div>` : ''}` : '<span class="sub-t">未执行</span>'}</td>` : ''}<td class="num">${CURRENCIES[currencyFor(kind,o)][1]}${fmtPrice(linePrice(i))}</td><td class="num">${money(i.qty * i.price - (i.lineDiscount || 0))}${i.lineDiscount ? `<div class="sub-t">${i.lineDiscount > 0 ? '优惠 -' : '加价 +'}${money(Math.abs(i.lineDiscount))}</div>` : ''}</td></tr>`; }).join('')}
     </tbody></table>
     <div class="doc-sum">${o.shippingFee ? `<div>运费：<b>${money(o.shippingFee)}</b></div>` : ''}${o.discount ? `<div>明细合计：<b>${money(itemsTotal(o))}</b></div><div>优惠：<b>-${money(o.discount)}</b></div>` : ''}<div>合计：<b>${money(total)}</b></div>${kind === 'sales' && canCost() ? `<div>销售成本：<b>${money(orderCost(o))}</b></div><div>毛利：<b class="${orderGp(o) >= 0 ? 'pos' : 'neg'}">${money(orderGp(o))}</b>（${orderGpRate(o).toFixed(1)}%）</div>` : ''}<div>已${C.payWord}：<b class="pos">${money(paid)}</b></div><div>未${C.payWord}：<b class="neg">${money(total - paid)}</b></div></div>
     ${o.remark ? `<p style="margin-top:12px;color:var(--muted)">备注：${esc(o.remark)}</p>` : ''}
@@ -7093,22 +7146,34 @@ function openSignModal(title, onSave) {
 }
 function exportSalesDetailCsv() {
   const rows = [];
+  const docOrderMap = new Map();
+  (db.stockDocs || []).filter(d => d.dir === 'out' && d.srcOrderId).forEach(d => docOrderMap.set(d.id, d.srcOrderId));
   const shipsBySale = new Map();
-  (db.shipments || []).filter(s => s.status !== '已作废' && s.srcKind === 'sales' && s.srcId).forEach(s => {
-    const arr = shipsBySale.get(s.srcId) || []; arr.push(s.trackNo); shipsBySale.set(s.srcId, arr);
+  (db.shipments || []).filter(s => s.status !== '已作废' && s.srcId).forEach(s => {
+    const sid = s.srcType === 'sales' ? s.srcId : (s.srcType === 'out' ? docOrderMap.get(s.srcId) : '');
+    if (!sid) return;
+    const arr = shipsBySale.get(sid) || [];
+    arr.push(s);
+    shipsBySale.set(sid, arr);
   });
   (db.sales || []).forEach(o => {
-    const cust = partyName('sales', o), tracks = (shipsBySale.get(o.id) || []).join(' / ');
+    const cust = partyName('sales', o), ships = shipsBySale.get(o.id) || [];
+    const carriers = uniq(ships.map(s => carrierLabel(s.carrierId)).filter(Boolean)).join(' / ');
+    const tracks = uniq(ships.map(s => s.trackNo).filter(Boolean)).join(' / ');
     const tot = orderTotal(o).toFixed(2), paid = (o.received || 0).toFixed(2), st = orderDisplayStatus('sales', o);
-    const recv = o.receiver ? [o.receiver.name, o.receiver.phone].filter(Boolean).join(' ') : '';
+    const parsed = o.address ? parseSmartAddr(o.address) : { name: '', phone: '', address: '' };
+    const ship0 = ships.find(s => s.party || s.mobile);
+    const recvName = (o.receiver && o.receiver.name) || parsed.name || (ship0 && ship0.party) || '';
+    const recvPhone = (o.receiver && o.receiver.phone) || parsed.phone || (ship0 && ship0.mobile) || '';
+    const recvAddr = (parsed.address && (parsed.name || parsed.phone)) ? parsed.address : (o.address || '');
     (o.items || []).forEach(it => {
       const p = prodOf(it.productId);
       const q = lineQty(it), pr = linePrice(it), amt = (it.qty * (+it.price || 0) - (it.lineDiscount || 0)).toFixed(2);
-      rows.push([o.no, o.date, cust, recv, o.address || '', tracks, p.sku || '', p.name || '', p.spec || '', q, lineUnit(it, p), pr.toFixed(2), amt, tot, paid, st, o.remark || '']);
+      rows.push([o.no, o.date, cust, recvName, recvPhone, recvAddr, carriers, tracks, p.sku || '', p.name || '', p.spec || '', q, lineUnit(it, p), pr.toFixed(2), amt, tot, paid, st, o.remark || '']);
     });
   });
   if (!rows.length) return toast('暂无可导出的销售订单明细', 'error');
-  exportCSV('销售订单商品明细_' + today(), ['订单号', '日期', '客户', '收货人', '收货地址', '物流单号', '商品编码', '商品名称', '规格', '数量', '单位', '单价', '行金额', '订单总额', '已收款', '状态', '备注'], rows);
+  exportCSV('销售订单商品明细_' + today(), ['订单号', '日期', '客户', '收货人', '收货电话', '收货地址', '物流公司', '物流单号', '商品编码', '商品名称', '规格', '数量', '单位', '单价', '行金额', '订单总额', '已收款', '状态', '备注'], rows);
 }
 function salesBatchImportModal() {
   openModal(`${modalHead('批量导入销售订单（支持货品编号 / 69码 + 4级地址智能解析）')}<div class="m-body">
@@ -12455,7 +12520,7 @@ function pageSettings() {
     <div class="card"><div class="card-head"><h3>我的账户</h3></div><div class="card-body">
       <div style="display:flex;gap:14px;align-items:center;margin-bottom:6px"><div class="avatar" style="width:52px;height:52px;font-size:20px">${esc(ME.name.slice(0, 1))}</div>
         <div><b style="font-size:16px">${esc(ME.name)}</b><div class="sub-t">账号：${esc(ME.username)} · ${isAdmin() ? '系统管理员' : esc(ME.roleName || '操作员')}</div></div></div>
-      <div class="setting-row"><div class="sr-group"><b>登录密码</b><small>定期修改密码可提升账户安全，可设置密保问题用于自助找回密码</small></div><div style="display:flex;gap:8px"><button class="btn" data-act="setSecQ">密保问题</button><button class="btn" data-act="changePwd">修改密码</button></div></div>
+      <div class="setting-row"><div class="sr-group"><b>登录密码</b><small>定期修改密码可提升账户安全</small></div><button class="btn" data-act="changePwd">修改密码</button></div>
       <div class="setting-row"><div class="sr-group"><b>退出登录</b><small>${CLIENT_MODE ? '退出后可切换账号或服务器地址' : '退出当前账号'}</small></div><button class="btn" data-act="logout">退出登录</button></div>
       <div class="setting-row"><div class="sr-group"><b>服务器</b><small>${esc(SERVER_ADDR)}</small></div><span style="display:flex;gap:8px;align-items:center"><span class="badge green">服务端 v${esc(st.version || '-')}</span>${NATIVE ? `<button class="btn sm" data-act="nativeServer">切换服务器</button>` : ''}</span></div>
     </div></div>
@@ -15109,11 +15174,6 @@ const A = {
     } catch (e) { toast(e.message, 'error'); }
     finally { if (b) b.disabled = false; }
   },
-  setSecQ: () => formModal({title:'设置密保问题（用于忘记密码自助找回）', okText:'保存密保', fields:[
-    {n:'password', l:'当前登录密码', type:'password', req:1},
-    {n:'question', l:'密保问题', req:1, ph:'例如：我的出生城市或公司成立年份'},
-    {n:'answer', l:'密保答案', req:1, ph:'不区分大小写，请牢记'}
-  ], onSubmit: v => mutate('PUT', '/api/me/security-question', v, '密保问题已保存')}),
   changePwd: () => formModal({title:'修改密码', okText:'确认修改', fields:[
     {n:'old', l:'当前密码', type:'password', req:1}, {n:'pwd', l:'新密码（至少 6 位）', type:'password', req:1}, {n:'pwd2', l:'确认新密码', type:'password', req:1}],
     onSubmit:async v => {
@@ -15246,37 +15306,6 @@ if (NATIVE) {
 }
 
 $('#lBtn').onclick = doLogin;
-if ($('#lForgot')) $('#lForgot').onclick = () => {
-  openModal(`${modalHead('找回密码')}<div class="m-body">
-    <div id="fpStep1"><div class="form-grid"><label class="field span2"><span>登录用户名 *</span><input id="fpUser" value="${esc($('#lUser')?.value?.trim() || '')}" placeholder="输入忘记密码的账号"></label></div>
-    <p class="sub-t" style="margin-top:8px">如未设置密保问题：普通员工请联系管理员在「系统设置 → 账号与权限」重置密码。</p></div>
-    <div id="fpStep2" style="display:none"><div class="form-grid">
-      <div class="field span2"><span>密保问题</span><b id="fpQText"></b></div>
-      <label class="field span2"><span>密保答案 *</span><input id="fpAns" placeholder="输入预设答案"></label>
-      <label class="field span2"><span>新密码（至少 6 位）*</span><input id="fpNewPw" type="password"></label>
-    </div></div>
-  </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="fpNextBtn">下一步</button><button class="btn primary" id="fpResetBtn" style="display:none">确认重置密码</button></div>`);
-  $('#fpNextBtn').onclick = async () => {
-    const u = $('#fpUser').value.trim(); if (!u) return toast('请输入用户名', 'error');
-    try {
-      const r = await api('GET', '/api/password-reset/question?username=' + encodeURIComponent(u));
-      if (!r.hasQuestion) return toast(r.isAdmin ? '管理员未设置密保问题，请使用本地重置密码命令或联系部署运维' : '该账号未设置密保问题，请联系管理员在「账号与权限」中重置', 'error');
-      $('#fpQText').textContent = r.question;
-      $('#fpStep1').style.display = 'none'; $('#fpStep2').style.display = '';
-      $('#fpNextBtn').style.display = 'none'; $('#fpResetBtn').style.display = '';
-    } catch (e) { toast(e.message, 'error'); }
-  };
-  $('#fpResetBtn').onclick = async () => {
-    const u = $('#fpUser').value.trim(), answer = $('#fpAns').value.trim(), newPassword = $('#fpNewPw').value;
-    if (!answer || newPassword.length < 6) return toast('请填写密保答案及至少 6 位新密码', 'error');
-    try {
-      await api('POST', '/api/password-reset/verify', { username: u, answer, newPassword });
-      closeModal(); toast('密码已重置，请使用新密码登录');
-      if ($('#lUser')) $('#lUser').value = u;
-      if ($('#lPass')) $('#lPass').value = '';
-    } catch (e) { toast(e.message, 'error'); }
-  };
-};
 $('#srvTest').onclick = testServer;
 boot();
 </script>

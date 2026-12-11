@@ -119,35 +119,17 @@ test('#233 销售订单与工程结算单支持已收定金并自动记财务收
   assert.ok(fin.some(f => f.ref === eg.json.no && f.category === '工程定金' && f.amount === 500));
 });
 
-test('#222 密保问题设置与忘记密码自助找回流程', async () => {
-  // 创建测试用户
-  const roles = (await req('GET', '/api/roles')).json;
-  const uRes = await req('POST', '/api/users', { username: 'forgot_u1', name: '找回测试', password: 'oldpassword1', roleId: roles[0].id });
-  assert.equal(uRes.status, 200);
+test('已移除忘记密码与密保问题入口和接口', async () => {
+  const html = fs.readFileSync(path.join(ROOT, 'src/index.html'), 'utf8');
+  assert.ok(!html.includes('id="lForgot"'));
+  assert.ok(!html.includes('data-act="setSecQ"'));
 
-  // 用新账号登录并设置密保
-  const lg1 = await req('POST', '/api/login', { username: 'forgot_u1', password: 'oldpassword1' }, '');
-  assert.equal(lg1.status, 200);
-  const setQ = await req('PUT', '/api/me/security-question', { password: 'oldpassword1', question: '我的家乡城市？', answer: 'Chengdu' }, lg1.json.token);
-  assert.equal(setQ.status, 200);
-
-  // 未登录获取密保问题
-  const getQ = await req('GET', '/api/password-reset/question?username=forgot_u1', undefined, '');
-  assert.equal(getQ.status, 200);
-  assert.equal(getQ.json.hasQuestion, true);
-  assert.equal(getQ.json.question, '我的家乡城市？');
-
-  // 错误答案被拒
-  const badAns = await req('POST', '/api/password-reset/verify', { username: 'forgot_u1', answer: 'wrong', newPassword: 'newpassword9' }, '');
-  assert.equal(badAns.status, 401);
-
-  // 正确答案（不区分大小写）成功重置
-  const okReset = await req('POST', '/api/password-reset/verify', { username: 'forgot_u1', answer: 'chengdu', newPassword: 'newpassword9' }, '');
-  assert.equal(okReset.status, 200);
-
-  // 新密码登录成功
-  const lg2 = await req('POST', '/api/login', { username: 'forgot_u1', password: 'newpassword9' }, '');
-  assert.equal(lg2.status, 200);
+  const getQ = await req('GET', '/api/password-reset/question?username=admin', undefined, '');
+  assert.equal(getQ.status, 404);
+  const verify = await req('POST', '/api/password-reset/verify', { username: 'admin', answer: 'x', newPassword: 'newpassword9' }, '');
+  assert.equal(verify.status, 404);
+  const setQ = await req('PUT', '/api/me/security-question', { password: 'admin123', question: 'Q', answer: 'A' });
+  assert.equal(setQ.status, 404);
 });
 
 test('#223-#226/#229-#230 农业粮食：自动入库车辆、自动生成运输单、混合出库免填主客户、运费结算方核算', async () => {

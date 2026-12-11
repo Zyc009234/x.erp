@@ -92,7 +92,7 @@ const server = http.createServer(async (req, res) => {
   if (p === '/local/ping') return json(res, 200, { app: 'XERP-Client' });
   if (p === '/local/heartbeat') { lastBeat = Date.now(); return json(res, 200, { ok: true }); }
   if (p === '/local/config') {
-    if (req.method === 'GET') return json(res, 200, { server: cfg.server });
+    if (req.method === 'GET') return json(res, 200, { client: true, server: cfg.server });
     if (req.method === 'POST') {
       const ct = String(req.headers['content-type'] || '').toLowerCase();
       if (!ct.includes('application/json') || req.headers['x-xerp-token'] !== CLIENT_TOKEN) {
