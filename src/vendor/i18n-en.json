@@ -11115,5 +11115,6 @@
   "二维码": "QR Code",
   "支持中文": "supports Chinese",
   "长编码": "long codes",
-  "也可切换为二维码以支持中文或长编码": "or switch to QR code for Chinese or long codes"
+  "也可切换为二维码以支持中文或长编码": "or switch to QR code for Chinese or long codes",
+  "不能有空层级或控制字符": "Empty levels and control characters are not allowed"
 }

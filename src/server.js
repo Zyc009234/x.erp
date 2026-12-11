@@ -8926,45 +8926,68 @@ function cleanTpl(t) {
 // Product categories use canonical slash-separated paths; no IDs or inventory migration.
 function categoryName(raw,allowEmpty=false){
   if(raw==null&&allowEmpty)return '';
-  if(typeof raw!=='string')fail('商品分类须为文字路径');
-  const text=raw.trim();if(!text&&allowEmpty)return '';
+  const detail='（分类：'+JSON.stringify(raw)+'）';
+  if(typeof raw!=='string')fail('商品分类须为文字路径'+detail);
+  const text=raw.trim();if(!text&&allowEmpty&&!/[\x00-\x1f\x7f]/.test(raw))return '';
   const parts=text.split('/').map(x=>x.trim());
-  if(!text||parts.some(x=>!x||x.length>40||/[\x00-\x1f\x7f]/.test(x)))fail('分类名称不能为空，每级最多 40 字，路径用 / 分隔');
-  if(parts.length>3)fail('商品分类最多三级');
+  if(!text||/[\x00-\x1f\x7f]/.test(raw)||parts.some(x=>!x||x.length>40))fail('分类名称不能为空，每级最多 40 字，路径用 / 分隔'+detail);
+  if(parts.length>3)fail('商品分类最多三级'+detail);
   return parts.join('/');
 }
 const categoryMatch=(value,parent)=>value===parent||String(value||'').startsWith(parent+'/');
-function categoryPaths(values){
-  const result=new Set();for(const value of values){if(!value)continue;const parts=categoryName(value).split('/');for(let i=1;i<=parts.length;i++)result.add(parts.slice(0,i).join('/'));}return [...result];
+function categoryPaths(values,legacy=new Set()){
+  const result=new Set();
+  for(const value of values){
+    if(!value)continue;
+    let parts;
+    try{parts=categoryName(value).split('/');}
+    catch(e){
+      if(!legacy.has(value))throw e;
+      // Keep an existing malformed path addressable for repair; do not invent malformed parents.
+      result.add(value);
+      if(typeof value==='string'){
+        const raw=value.split('/');
+        for(let i=1;i<raw.length;i++){try{result.add(categoryName(raw.slice(0,i).join('/')));}catch{}}
+      }
+      continue;
+    }
+    for(let i=1;i<=parts.length;i++)result.add(parts.slice(0,i).join('/'));
+  }
+  return [...result];
 }
 function saveCategories(ctx){
   const b=ctx.body,s=getMeta('settings',{}),products=list('products');
   if(b.list!==undefined&&!Array.isArray(b.list))fail('商品分类列表格式不正确');
-  const existing=[...(s.categories||[]),...products.map(p=>p.category).filter(Boolean)];
+  if(b.rename&&b.remove!==undefined)fail('分类改名和删除请分别操作');
+  const existing=[...(s.categories||[]),...products.map(p=>p.category).filter(Boolean)],legacy=new Set(existing);
   const input=b.list===undefined?existing:b.list;
   if(input.length>200)fail('商品分类最多 200 个（含父级）');
-  let names=categoryPaths(input),changed=0,note='';
-  const known=categoryPaths([...existing,...names]);
-  const changes=[];
+  let names=categoryPaths(input,legacy),changed=0,note='';
+  const known=categoryPaths([...existing,...names],legacy),changes=[];
+  const sourceName=raw=>known.includes(raw)?raw:categoryName(raw);
+  const identity=value=>{try{return categoryName(value);}catch{return value;}};
   if(b.rename){
-    const from=categoryName(b.rename.from),to=categoryName(b.rename.to);
+    const from=sourceName(b.rename.from),to=categoryName(b.rename.to);
     if(!known.includes(from))fail('商品分类不存在',404);
     if(from!==to){
       if(to.startsWith(from+'/'))fail('不能把分类移动到自身或自己的子分类下面');
-      const mapped=value=>categoryMatch(value,from)?categoryName(to+value.slice(from.length)):value;
-      // Validate every descendant before writing anything (including categories omitted by a stale client).
+      const mapped=value=>{
+        if(!categoryMatch(value,from))return value;
+        try{return categoryName(to+value.slice(from.length));}
+        catch(e){fail('分类「'+JSON.stringify(value)+'」：'+e.message);}
+      };
+      // Validate only the affected subtree, before making any changes.
       for(const value of known)if(categoryMatch(value,from))mapped(value);
-      names=categoryPaths([...names,...known.filter(v=>categoryMatch(v,from))].map(mapped));
-      for(const p of products)if(categoryMatch(p.category,from))changes.push({...p,category:mapped(p.category)});
+      names=categoryPaths([...names,...known.filter(v=>categoryMatch(v,from))].map(mapped),legacy);
+      for(const p of products)if(categoryMatch(identity(p.category),from))changes.push({...p,category:mapped(identity(p.category))});
       note=`改名「${from}」→「${to}」`;
     }
   }
-  if(b.remove){
-    const name=categoryName(b.remove);
+  if(b.remove!==undefined){
+    const name=sourceName(b.remove);
     if(known.some(v=>v.startsWith(name+'/')))fail('请先删除或改名商品分类下的子分类');
-    if(b.rename)fail('分类改名和删除请分别操作');
     names=names.filter(v=>v!==name);
-    for(const p of products)if(p.category===name)changes.push({...p,category:''});
+    for(const p of products)if(identity(p.category)===name)changes.push({...p,category:''});
     note=`删除「${name}」，原商品改为未分类`;
   }
   if(names.length>200)fail('商品分类最多 200 个（含父级）');

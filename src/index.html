@@ -757,10 +757,10 @@ const projects = () => [...new Set([
   ...(db.sales || []).map(o => o.project), ...(db.purchases || []).map(o => o.project)
 ].filter(Boolean))];
 const catBase = () => Array.isArray(db.settings.categories) ? db.settings.categories : CATS;
-const catPaths = values => [...new Set(values.filter(Boolean).flatMap(value=>{const parts=String(value).split('/');return parts.map((_,i)=>parts.slice(0,i+1).join('/'));}))];
+const catPaths = values => [...new Set(values.filter(Boolean).flatMap(value=>{const parts=String(value).split('/');return parts.map((_,i)=>parts.slice(0,i+1).join('/')).filter(path=>path===String(value)||validCategoryPath(path));}))];
 const cats = () => catPaths([...catBase(),...db.products.map(p=>p.category).filter(Boolean)]);
-function validCategoryPath(value){const parts=String(value||'').trim().split('/').map(x=>x.trim());return parts.length<=3&&parts.every(x=>x&&x.length<=40&&!/[\x00-\x1f\x7f]/.test(x));}
-const catParentChoices = values => catPaths(values).filter(v=>v.split('/').length<3);
+function validCategoryPath(value){const parts=String(value||'').trim().split('/').map(x=>x.trim());return !/[\x00-\x1f\x7f]/.test(String(value))&&parts.length<=3&&parts.every(x=>x&&x.length<=40);}
+const catParentChoices = values => catPaths(values).filter(v=>validCategoryPath(v)&&v.split('/').length<3);
 const catMatch = (cat, v) => cat === v || String(cat || '').startsWith(v + '/');
 const units = () => [...new Set([...UNITS, ...db.products.map(p => p.unit).filter(Boolean)])];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
@@ -1396,17 +1396,17 @@ function renderList(key) {
     const allResults=document.createElement('button');allResults.className='btn sm';allResults.textContent='选择全部筛选结果（'+data.length+'）';allResults.onclick=()=>{data.map(rowId).filter(Boolean).forEach(id=>st.sel.add(id));renderList(key);};el.querySelector('.bulkbar').append(allResults);
     el.querySelectorAll('[data-bulk-all]').forEach(x => { x.onchange = () => markAll(x.checked); });
     el.querySelectorAll('[data-bulk-row]').forEach(x => { x.onchange = () => { x.checked ? st.sel.add(x.dataset.id) : st.sel.delete(x.dataset.id); refreshBulk(); }; });
-    const run = async fn => {
+    const run = async (fn, options) => {
       const ids = [...st.sel]; if (!ids.length) return;
-      if(typeof uxTrackedBatch==='function')return uxTrackedBatch(ids,fn,async()=>{st.sel.clear();await reload();render();});
+      if(typeof uxTrackedBatch==='function')return uxTrackedBatch(ids,fn,async()=>{st.sel.clear();await reload();render();},options);
       try { await fn(ids); st.sel.clear(); await reload(); render(); } catch (e) { toast(e.message, 'error'); }
     };
     if (bulk.remove) {
       const b = el.querySelector('[data-bulk-del]');
       if (b) b.onclick = () => confirmBox(`确定批量删除选中的 ${st.sel.size} 条${esc(bulk.label || '记录')}吗？删除后不能恢复。`, () => run(async ids => {
         for (const id of ids) await api('DELETE', bulk.remove(id));
-        toast(`已删除 ${ids.length} 条`, 'success');
-      }));
+        if(key!=='products')toast(`已删除 ${ids.length} 条`, 'success');
+      },{continueOnError:key==='products'}));
     }
     el.querySelectorAll('[data-bulk-act]').forEach(b => { b.onclick = () => {const action=bulk.actions[+b.dataset.bulkAct];return action.managed?action.run([...st.sel]):run(ids => action.run(ids));}; });
   }
@@ -5557,7 +5557,7 @@ function nlManage(k) {
   const c = NL[k];
   if (!can(c.perm)) return toast(c.noPerm, 'error');
   const n = v => c.rows().filter(r => c.parent?catMatch(r[c.field],v):r[c.field]===v).length, none = c.rows().filter(r => !r[c.field]).length;
-  const rows = c.list().map((v, i) => `<tr><td><input class="select" style="width:100%" id="nlN${i}" value="${esc(v)}" maxlength="${c.parent?122:40}" data-old="${esc(v)}">${c.parent?`<div class="sub-t">第 ${v.split('/').length} 级 · 数量含全部子分类</div>`:''}</td>
+  const rows = c.list().map((v, i) => `<tr><td><input class="select" style="width:100%" id="nlN${i}" value="${esc(v)}" maxlength="${c.parent?122:40}" data-old-json="${esc(JSON.stringify(v))}">${c.parent?`<div class="sub-t">第 ${v.split('/').length} 级 · 数量含全部子分类</div>`:''}</td>
     <td class="num">${n(v)}</td><td><div class="ops">${tbtn('改名', 'nlRename', k + '|' + i)}${tbtn('删除', 'nlDel', k + '|' + i, 'danger-text')}</div></td></tr>`).join('');
   openModal(`${modalHead(c.title)}
   <div class="m-body"><p class="sub-t" style="margin-bottom:10px">改名会把该${c.what}下的${c.thing}一起改过去；删除${c.what}后，原来的${c.thing}变成「${c.none}」，${c.thing}本身不会删除。${none ? `目前有 ${none} ${c.unit}${c.none}。` : ''}${c.parent?' 最多三级（例如：电子产品/手机/智能手机）；父分类可选一级或二级，三级分类不能再新增子级。改名同步全部后代；有子分类时须先处理子分类才能删除。':''}</p>
@@ -5567,27 +5567,31 @@ function nlManage(k) {
   $('#nlNew').onkeydown = e => { if (e.key === 'Enter') nlAdd(k); };
 }
 async function nlSave(k, body, msg) {
-  try { const r = await api('PUT', NL[k].url, {list:NL[k].list(), ...body}); await reload(); render(); toast(typeof msg === 'function' ? msg(r) : msg); nlManage(k); }
+  try { const r = await api('PUT', NL[k].url, {...(k==='cat'&&(body.rename||body.remove!==undefined)?{}:{list:NL[k].list()}), ...body}); await reload(); render(); toast(typeof msg === 'function' ? msg(r) : msg); nlManage(k); }
   catch (e) { toast(e.message, 'error'); }
 }
 function nlAdd(k) {
   const c = NL[k], raw = $('#nlNew').value.trim(), parent = c.parent && $('#nlParent') ? $('#nlParent').value : '';
   if (!raw) return toast('请填写' + c.what + '名称', 'error'), $('#nlNew').focus();
   const v = (parent ? parent + '/' + raw : raw).split('/').map(x=>x.trim()).join('/');
-  if(c.parent&&!validCategoryPath(v))return toast('分类最多三级，每级 1～40 字，不能有空层级','error');
+  if(c.parent&&!validCategoryPath(v))return toast('分类「'+JSON.stringify(v)+'」：分类最多三级，每级 1～40 字，不能有空层级或控制字符','error');
   if (c.list().includes(v)) return toast(c.what + '「' + v + '」已经有了', 'error');
   nlSave(k, {list:[...c.list(), v]}, '已新增' + c.what + '：' + v);
 }
 function nlRename(k, i) {
-  const c = NL[k], el = $('#nlN' + i), from = el.dataset.old, to = el.value.trim();
+  const c = NL[k], el = $('#nlN' + i), from = el.dataset.oldJson===undefined?el.dataset.old:JSON.parse(el.dataset.oldJson), to = el.value.trim();
   if (!to) return toast('请填写' + c.what + '名称', 'error'), el.focus();
   if (to === from) return toast('名称没有变化，直接在输入框里改好再点「改名」', 'info'), el.focus();
-  if(c.parent&&(!validCategoryPath(to)||to.startsWith(from+'/')||c.list().filter(v=>catMatch(v,from)).some(v=>!validCategoryPath(to+v.slice(from.length)))))return toast('分类最多三级，不能移入自身子分类；改名后的所有后代也必须在三级以内','error');
+  if(c.parent){
+    const bad=[to,...c.list().filter(v=>catMatch(v,from)).map(v=>to+v.slice(from.length))].find(v=>!validCategoryPath(v));
+    if(bad!==undefined)return toast('分类「'+JSON.stringify(bad)+'」：分类最多三级，每级 1～40 字，不能有空层级或控制字符','error');
+    if(to.startsWith(from+'/'))return toast('分类「'+JSON.stringify(to)+'」：不能把分类移动到自身或自己的子分类下面','error');
+  }
   const go = () => nlSave(k, {rename:{from, to}}, r => `已改名为「${to}」` + (r.changed ? `，${r.changed} ${c.unit}已同步` : ''));
   c.list().includes(to) ? confirmBox(`「${esc(to)}」已经存在，确定把「${esc(from)}」合并进去吗？`, go, {title:'合并' + c.what, danger:false, okText:'合并'}) : go();
 }
 function nlDel(k, i) {
-  const c = NL[k], name = $('#nlN' + i).dataset.old, cnt = c.rows().filter(r => r[c.field] === name).length;
+  const c = NL[k], el = $('#nlN' + i), name = el.dataset.oldJson===undefined?el.dataset.old:JSON.parse(el.dataset.oldJson), cnt = c.rows().filter(r => r[c.field] === name).length;
   if(c.parent&&c.list().some(v=>v.startsWith(name+'/')))return toast('请先删除或改名该分类下的子分类','error');
   confirmBox(`确定删除${c.what}「${esc(name)}」吗？${cnt ? `该${c.what}下的 ${cnt} ${c.unit}会变成「${c.none}」，${c.thing}本身不会删除。` : ''}`, () => nlSave(k, {remove:name}, `已删除${c.what}「${name}」`), {title:'删除' + c.what, okText:'删除'});
 }
@@ -14964,11 +14968,22 @@ function uxBatchResult(results,retry){
   openModal(modalHead('批量处理结果')+'<div class="m-body"><p>成功 '+results.filter(r=>r.ok).length+'；失败／未执行 '+results.filter(r=>!r.ok).length+'</p><textarea readonly rows="10" style="width:100%">'+esc(results.map(r=>(r.ok?'成功':'失败')+' '+(r.no||r.id)+' '+(r.error||r.status||'')).join('\n'))+'</textarea></div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button>'+(results.some(r=>!r.ok)?'<button class="btn primary" id="uxRetryBatch">只重试失败／未执行项</button>':'')+'</div>');if($('#uxRetryBatch'))$('#uxRetryBatch').onclick=()=>retry(results.filter(r=>!r.ok).map(r=>r.id));
 }
 let uxBatchTrace=null;
-async function uxTrackedBatch(ids,fn,refresh){
+async function uxTrackedBatch(ids,fn,refresh,options={}){
   const trace={ids,results:[]};uxBatchTrace=trace;let error;
-  try{await fn(ids);}catch(e){error=e;}finally{uxBatchTrace=null;}
+  try{
+    if(options.continueOnError){
+      for(const id of ids){
+        try{await fn([id]);if(!trace.results.some(r=>r.id===id))trace.results.push({id,ok:true});}
+        catch(e){
+          const result=trace.results.find(r=>r.id===id);
+          if(result){result.ok=false;result.error=result.error||e.message||'请求失败';}
+          else trace.results.push({id,ok:false,error:e.message||'请求失败'});
+        }
+      }
+    }else await fn(ids);
+  }catch(e){error=e;}finally{uxBatchTrace=null;}
   if(!trace.results.length&&!error)return; // Opening a chooser/confirmation is not a completed batch.
-  const results=ids.map(id=>trace.results.find(r=>r.id===id)||{id,ok:!error,error:error?'未执行（前项失败）':''});await refresh();uxBatchResult(results,failed=>uxTrackedBatch(failed,fn,refresh));
+  const results=ids.map(id=>trace.results.find(r=>r.id===id)||{id,ok:!error,error:error?'未执行（前项失败）':''});await refresh();uxBatchResult(results,failed=>uxTrackedBatch(failed,fn,refresh,options));
 }
 function uxFinanceRef(f){
   const entries=[['sales',db.sales],['purchase',db.purchases],['salesReturn',db.salesReturns],['purchaseReturn',db.purchaseReturns]];
