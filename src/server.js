@@ -1805,7 +1805,10 @@ function orderAction(ctx, kind, id, action, noTx = false) {
       const isWholeOrderPosShip = !Array.isArray(b.items) && (!!b.idempotent || !!reqShipKey);
       if (reqShipKey) {
         const dupDoc = linkedOrderDocs(o, 'sales', true).find(d => d.shipKey === reqShipKey);
-        if (dupDoc) return { ...maskOrder(ctx, kind, o), lastStockDocId: dupDoc.id, lastStockDocStatus: dupDoc.status };
+        if (dupDoc) {
+          if(b.lightTrackNo!==undefined && dupDoc.dispatchFingerprint!==dispatchFingerprint(b))fail('幂等键内容冲突',409);
+          return { ...maskOrder(ctx, kind, o), lastStockDocId: dupDoc.id, lastStockDocStatus: dupDoc.status };
+        }
       }
       if (isWholeOrderPosShip && ['已发货', '已完成'].includes(o.status)) {
         return maskOrder(ctx, kind, o);
@@ -1814,6 +1817,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
       need('待发货');
       const doc = createOrderFulfillment(ctx, 'sales', o, b);
       if (reqShipKey) { doc.shipKey = reqShipKey; put('stockDocs', doc); }
+      if (b.lightTrackNo !== undefined) {registerSalesDispatch(ctx,o.id,doc.id,b.lightTrackNo);doc.dispatchFingerprint=dispatchFingerprint(b);put('stockDocs',doc);}
       lastStockDoc = doc;
       Object.assign(o, get(C.col, id));
       o.shipDate = doc.date; o.wh = doc.wh;
@@ -3470,7 +3474,7 @@ function deleteCarrier(ctx, id) {
 const SHIP = { col: 'shipments', prefix: 'YD', title: '运单' };
 const BILL = { col: 'shipBills', prefix: 'ZD', title: '快递账单' };
 const normTrack = v => str(v, 60).replace(/\s+/g, '').toUpperCase().slice(0, 40);
-const findShipment = (trackNo, except) => list('shipments').find(s => s.trackNo === trackNo && s.status !== '已作废' && s.id !== except);
+const findShipment = (trackNo, except) => list('shipments').find(s => s.trackNo === trackNo && s.status !== '已作废' && s.id !== except && (!s.lightweight || ['正常','待审核'].includes(get('stockDocs',s.stockDocId)?.status)));
 const carrierName = id => (get('carriers', id) || {}).name || '已删除快递';
 function shipSource(type, id) {
   if (!type) return null;
@@ -3512,6 +3516,74 @@ function shipQuote(ctx) {
   const quotes = list('carriers').filter(c => c.enabled).map(c => quoteCarrier(c, province, opt)).sort((x, y) => !!x.error - !!y.error || (x.fee || 0) - (y.fee || 0));
   return { province, city: pa.city, detected: pa.province, address, weight: est.weight, vol: est.vol, missing: est.missing, items: items.length, quotes };
 }
+// Lightweight sales dispatch records share shipment IDs and tracking-number uniqueness,
+// but never enter carrier quotation, tracking or freight reconciliation.
+const dispatchFingerprint=b=>crypto.createHash('sha256').update(JSON.stringify({wh:b.wh,items:b.items,trackNo:normTrack(b.lightTrackNo)})).digest('hex');
+function dispatchStatus(s, doc) {
+  if (s.status === '已作废' || !doc || doc.status === '已作废') return '已作废';
+  return doc.status === '待审核' ? '待审核' : doc.status === '已驳回' ? '已驳回' : '已发货';
+}
+function registerSalesDispatch(ctx, saleId, docId, raw) {
+  const sale = get('sales', saleId) || fail('销售单不存在', 404);
+  const doc = get('stockDocs', docId) || fail('请选择关联出库单');
+  pmBusinessAccess(ctx, sale); pmBusinessAccess(ctx, doc);
+  const seller = ctx.perms.has('sales') && uxSaleVisible(ctx, sale);
+  const warehouse = ctx.perms.has('inv.out') && (doc.creatorId === ctx.user.id || ctx.perms.has('inv.others'));
+  if (!seller && !warehouse) fail('无权登记该销售单的快递单号', 403);
+  if (sale.status === '已作废' || doc.dir !== 'out' || doc.srcOrderId !== sale.id || doc.srcOrderKind !== 'sales' || !['正常','待审核'].includes(doc.status)) fail('只能为有效的关联销售出库单登记单号', 409);
+  if (typeof raw !== 'string' || raw.length > 60 || /[\x00-\x1f\x7f]/.test(raw) || raw.replace(/\s/g,'').length > 40) fail('快递单号须为 1～40 位，不能含控制字符');
+  const trackNo = normTrack(raw) || fail('请填写快递单号');
+  const existing = findShipment(trackNo);
+  if (existing) {
+    if (existing.lightweight && existing.srcId === sale.id && existing.stockDocId === doc.id) return { trackNo, date:existing.date, status:dispatchStatus(existing,doc) };
+    fail('快递单号已经登记过', 409);
+  }
+  const record = { id:uid(), no:nextNo(SHIP), lightweight:true, trackNo, srcType:'sales', srcId:sale.id, srcNo:sale.no, stockDocId:doc.id,
+    date:doc.date, status:'已登记', creatorId:ctx.user.id, creator:ctx.user.name, createdAt:new Date().toISOString() };
+  put('shipments', record); audit(ctx,'登记销售快递单号',sale.no+' / '+doc.no+' / '+trackNo);
+  return { trackNo, date:record.date, status:dispatchStatus(record,doc) };
+}
+function salesDispatchSummary(ctx, sale) {
+  const docs = list('stockDocs').filter(d => d.dir === 'out' && (d.srcOrderId === sale.id || d.id === sale.stockDocId) && pmBusinessVisible(ctx,d));
+  const ids = new Set(docs.map(d=>d.id));
+  const shipments = list('shipments').filter(s => s.srcType === 'sales' && s.srcId === sale.id || s.srcType === 'out' && ids.has(s.srcId));
+  return { docs:docs.map(({id,no,date,status})=>({id,no,date,status})), shipments:shipments.map(s=>{
+    const doc=docs.find(d=>d.id===(s.stockDocId || (s.srcType==='out'?s.srcId:'')));
+    return {trackNo:s.trackNo,date:s.date,status:s.lightweight?dispatchStatus(s,doc):(s.status==='已作废'?'已作废':'已登记'),stockDocId:doc?.id||''};
+  }) };
+}
+function salesShortageDemand(ctx, sale, warehouseId, covered = {}) {
+  pmBusinessAccess(ctx, sale);
+  if (ctx.salesRequestSource!==sale.id && !(ctx.perms.has('sales') && uxSaleVisible(ctx,sale)) && !(ctx.perms.has('inv.out') && sale.status==='待发货')) fail('无权查看该销售单缺货',403);
+  if (!['待审核','待发货'].includes(sale.status) || sale.earlyClosed || openApi?.fulfillmentPolicy(sale)?.frozen) fail('该销售单不能生成缺货申请',409);
+  const wh=get('warehouses',warehouseId)||fail('请选择需求仓库');
+  if(wh.archived||wh.systemTransit)fail('需求仓库已停用或为系统在途仓');
+  const policy=openApi?.fulfillmentPolicy(sale);if(policy&&policy.warehouseId!==wh.id)fail('电商订单须使用预占仓库',409);
+  const left=orderLineRemaining(sale,'sales'), available=new Map();
+  const pending=list('stockDocs').filter(d=>d.dir==='out'&&d.status==='待审核'&&(d.wh||DEFAULT_WH)===wh.id);
+  return sale.items.map((line,k)=>{
+    const p=get('products',line.productId)||fail('销售商品已删除');if(p.archived)fail('销售商品已停用');
+    if(!available.has(p.id)){
+      const reserved=openApi?.reserved(p.id,wh.id,{type:'sale',id:sale.id})||0;
+      // A pending external/production dispatch can already be included in reservations.
+      // Count that physical commitment once, excluding this sale's own reservation.
+      const groups=new Map();let held=0;
+      for(const doc of pending){
+        const qty=sum(doc.items.filter(i=>i.productId===p.id),i=>i.qty);
+        const owner=doc.srcOrderKind==='sales'?{type:'sale',id:doc.srcOrderId}:doc.productionOrderId?{type:'production',id:doc.productionOrderId}:null;
+        if(!owner||owner.type==='sale'&&owner.id===sale.id){held+=qty;continue;}
+        const key=owner.type+':'+owner.id,group=groups.get(key)||{owner,qty:0};group.qty+=qty;groups.set(key,group);
+      }
+      const total=openApi?.reserved(p.id,wh.id)||0;
+      for(const group of groups.values()){const ownerHeld=Math.max(0,total-(openApi?.reserved(p.id,wh.id,group.owner)||0));held+=Math.max(0,group.qty-ownerHeld);}
+
+      available.set(p.id,Math.max(0,round4(whQty(p,wh.id)-reserved-held)));
+    }
+    const sourceLineId=line.lineId||'legacy:'+k, demand=Math.max(0,round4(left[k]-(covered[sourceLineId]||0)));
+    const taken=Math.min(available.get(p.id),demand);available.set(p.id,round4(available.get(p.id)-taken));
+    return {productId:p.id,sourceLineId,sourceLine:k,unit:p.unit,qty:round4(demand-taken)};
+  }).filter(i=>i.qty>0.00001);
+}
 function createShipments(ctx, b, extra = {}) {
   const src = shipSource(str(b.srcType, 10), str(b.srcId, 64));
   const c = get('carriers', str(b.carrierId, 64)) || fail('请选择快递公司');
@@ -3552,6 +3624,7 @@ function editShipment(ctx, id) {
   const b = ctx.body;
   return tx(() => {
     const s = get('shipments', id) || fail('运单不存在', 404);
+    if (s.lightweight) fail('轻量单号不参与运费处理');
     if (s.status !== '待对账') fail(`运单状态为「${s.status}」，不能修改`);
     const c = get('carriers', str(b.carrierId, 64) || s.carrierId) || fail('快递公司不存在');
     const trackNo = 'trackNo' in b ? normTrack(b.trackNo) || fail('请填写快递单号') : s.trackNo;
@@ -3575,6 +3648,7 @@ function editShipment(ctx, id) {
 function voidShipment(ctx, id) {
   return tx(() => {
     const s = get('shipments', id) || fail('运单不存在', 404);
+    if (s.lightweight) fail('轻量单号不参与运费处理');
     if (s.status !== '待对账') fail(`运单状态为「${s.status}」，不能作废`);
     s.status = '已作废'; s.voidBy = ctx.user.name; s.voidAt = new Date().toISOString();
     put('shipments', s); audit(ctx, '作废运单', s.trackNo);
@@ -3623,7 +3697,7 @@ function resolveShipment(ctx, id) {
 /* ---------- 快递账单：导入 → 按快递单号匹配 → 差异诊断 → 确认（认可 / 申诉） ---------- */
 const BILL_CATS = { ok: '一致', diff: '金额差异', extra: '账单有、系统无', dup: '重复计费' };
 function matchBill(bill, c) {
-  const ships = list('shipments').filter(s => s.status !== '已作废'), byTrack = new Map(ships.map(s => [s.trackNo, s]));
+  const ships = list('shipments').filter(s => !s.lightweight && s.status !== '已作废'), byTrack = new Map(ships.map(s => [s.trackNo, s]));
   const seen = new Map(), tol = c.tol ?? 0.5;
   for (const r of bill.rows) {
     Object.assign(r, { cat: '', shipId: '', est: null, diff: null, reason: '' });
@@ -3850,7 +3924,9 @@ async function eorderCancel(ctx, id) {
 }
 // 查一单的轨迹并保存到运单上：track = { state, stateText, traces: [{ time, station }], at }
 async function trackOne(id) {
-  const s = get('shipments', id) || fail('运单不存在', 404), c = get('carriers', s.carrierId) || {};
+  const s = get('shipments', id) || fail('运单不存在', 404);
+  if (s.lightweight) fail('轻量单号不提供物流查询');
+  const c = get('carriers', s.carrierId) || {};
   if (!c.code) fail(`「${c.name || '该快递'}」没有填快递鸟编码，查不了轨迹`);
   const req = { ShipperCode: c.code, LogisticCode: s.trackNo, ...(s.eorder ? { OrderCode: s.eorder.orderCode } : {}),
     ...(/^SF|^ZTO$/.test(c.code) && s.mobile ? { CustomerName: String(s.mobile).replace(/\D/g, '').slice(-4) } : {}) };  // 顺丰、中通要收件人手机后四位
@@ -4488,6 +4564,8 @@ function visibleData(ctx) {
   data.orderDrafts = list('orderDrafts').filter(o=>o.creatorId===ctx.user.id && P.has(o.kind));
   data.quotations = list('quotations').filter(o=>P.has('sales') && uxQuoteVisible(ctx,o));
   data.bankStatements = P.has('finance') ? list('bankStatements').map(uxStatementView) : [];
+  data.shipments = data.shipments.filter(s=>!s.lightweight);
+  if(any('sales','inv.out')) data.sales=data.sales.map(o=>({...o,dispatchSummary:salesDispatchSummary(ctx,o)}));
   data.exchanges = P.has('sales') ? list('exchanges').filter(o=>uxSaleVisible(ctx,get('sales',o.saleId))) : [];
   return data;
 }
@@ -8536,7 +8614,7 @@ const routes = [];
 const route = (method, pattern, handler, opts = {}) =>
   routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, auth: opts.auth !== false, admin: !!opts.admin, perm: opts.perm, raw:!!opts.raw });
 
-gap = require('./gap-features').createGapFeatures({ db, route, tx, get, list, put, getMeta, setMeta, uid, fail, audit, str, permKeys: PERM_KEYS, canApproveRequest:canApprovePurchaseRequest, restoring:()=>pmRestoring, unitQty, nextNo, today, isDate, saveOrder, orderAction, maskOrder, saveContract, orderTotal, needOrderApprove, contractAccess:canSeeContract, cleanSteps:cleanPurchaseSteps, shortages:pmShortages, projectAccess:(ctx,id)=>pmProject(ctx,id,true), linkPurchaseProject:(ctx,o,line,projectId,qty)=>{pmPut('business_allocations',{id:uid(),projectId,sourceType:'purchases',sourceId:o.id,sourceLine:line,qtyUnits:pmQty(qty)});pmPurchaseSync(o);}, orderAccess:(ctx,kind,o)=>{pmBusinessAccess(ctx,o);if(kind==='salesReturn' && !allParties(ctx) && !isOwnOrder(o,ctx) && !canSeeCustomer(get('customers',o.customerId),ctx))fail('无权处理该退货单',403);}, businessVisible:pmBusinessVisible, customerVisible:(ctx,o)=>allParties(ctx)||isOwnOrder(o,ctx)||canSeeCustomer(get('customers',o.customerId),ctx) });
+gap = require('./gap-features').createGapFeatures({ db, route, tx, get, list, put, getMeta, setMeta, uid, fail, audit, str, permKeys: PERM_KEYS, canApproveRequest:canApprovePurchaseRequest, restoring:()=>pmRestoring, unitQty, nextNo, today, isDate, salesShortageDemand, saveOrder, orderAction, maskOrder, saveContract, orderTotal, needOrderApprove, contractAccess:canSeeContract, cleanSteps:cleanPurchaseSteps, shortages:pmShortages, projectAccess:(ctx,id)=>pmProject(ctx,id,true), linkPurchaseProject:(ctx,o,line,projectId,qty)=>{pmPut('business_allocations',{id:uid(),projectId,sourceType:'purchases',sourceId:o.id,sourceLine:line,qtyUnits:pmQty(qty)});pmPurchaseSync(o);}, orderAccess:(ctx,kind,o)=>{pmBusinessAccess(ctx,o);if(kind==='salesReturn' && !allParties(ctx) && !isOwnOrder(o,ctx) && !canSeeCustomer(get('customers',o.customerId),ctx))fail('无权处理该退货单',403);}, businessVisible:pmBusinessVisible, customerVisible:(ctx,o)=>allParties(ctx)||isOwnOrder(o,ctx)||canSeeCustomer(get('customers',o.customerId),ctx) });
 
 route('GET', '/api/ping', () => {
   const adm = S.userByName.get('admin');
@@ -9460,6 +9538,7 @@ const orderActionPerm = { perm: ctx => {
   }
   return (ORD[ctx.params.kind] || ORD.purchase).perm;
 } };
+route('POST','/api/orders/sales/:id/dispatch',ctx=>tx(()=>registerSalesDispatch(ctx,ctx.params.id,str(ctx.body.stockDocId,80),ctx.body.trackNo)),{perm:ctx=>ctx.perms.has('inv.out')?'inv.out':'sales'});
 route('POST', '/api/orders/:kind/:id/:action', ctx => orderAction(ctx, ctx.params.kind, ctx.params.id, ctx.params.action), orderActionPerm);
 route('PUT', '/api/orders/:kind/:id/pays/:fid', ctx => editPay(ctx, ctx.params.kind, ctx.params.id, ctx.params.fid, false), orderPerm);
 route('DELETE', '/api/orders/:kind/:id/pays/:fid', ctx => editPay(ctx, ctx.params.kind, ctx.params.id, ctx.params.fid, true), orderPerm);

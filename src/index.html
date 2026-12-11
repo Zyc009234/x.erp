@@ -6822,6 +6822,20 @@ async function generateSalesContract(id){
   formModal({title:'生成销售合同',size:'lg',data:p,fields:[{n:'title',l:'合同标题',req:1},{n:'tplId',l:'模板',type:'select',opts:[['','内置销售合同'],...(db.contractTpls||[]).filter(t=>['销售合同','通用合同'].includes(t.kind)).map(t=>[t.id,t.name])]},{n:'newRevision',l:'已有合同处理',type:'select',opts:[['','打开已有合同'],['1','另建修订版']]},{n:'content',l:'合同正文（保存为草稿）',type:'textarea',span:1}],onSubmit:async v=>{const r=await mutate('POST',`/api/orders/sales/${id}/contracts`,{...v,newRevision:v.newRevision==='1',version:o.version||0,idempotencyKey:key},r=>r.existing?'已有合同 '+r.no:'已生成合同草稿 '+r.no);if(r?.id){ui.ctTab='list';ui.ctOpenId=r.id;go('contracts');}}});
   $('#mform [name=tplId]').onchange=async e=>{try{const preview=await api('POST',`/api/orders/sales/${id}/contract-preview`,{tplId:e.target.value});$('#mform [name=content]').value=preview.content;}catch(e){toast(e.message,'error');}};
 }
+function salesDispatchNew(id){
+  const o=byId(db.sales,id),docs=(o?.dispatchSummary?.docs||[]).filter(d=>['正常','待审核'].includes(d.status));
+  if(!docs.length)return toast('没有可登记的销售出库单','error');
+  formModal({title:'登记快递单号',fields:[{n:'stockDocId',l:'关联本次出库单',type:'select',opts:docs.map(d=>[d.id,d.no+' · '+d.date+' · '+d.status])},{n:'trackNo',l:'快递单号',req:1}],onSubmit:async v=>{
+    const r=await mutate('POST',`/api/orders/sales/${id}/dispatch`,v,'快递单号已保存');if(r)orderView('sales',id);
+  }});
+}
+function salesShortageRequest(id,wh){
+  const o=byId(db.sales,id);if(!o)return toast('销售单不存在或无权查看','error');
+  if(!can('purchase')&&!can('purchase.request'))return toast('需要采购申请权限','error');
+  const load=async warehouse=>{const r=await api('GET',`/api/orders/sales/${id}/shortages?`+new URLSearchParams({wh:warehouse}));if(!r.items.length)return toast('当前没有未覆盖的销售缺口，可能已有申请或库存已补足','info');purchaseRequestEdit(null,r.items,{orderId:id,orderNo:r.orderNo,wh:warehouse});};
+  if(wh)return load(wh).catch(e=>toast(e.message,'error'));
+  formModal({title:'销售缺货转采购申请',fields:[{n:'wh',l:'需求仓库',type:'select',def:o.fulfillmentPolicy?.warehouseId||o.wh||META.defaultWh,opts:whs().filter(w=>!w.archived&&!w.systemTransit).map(w=>[w.id,w.name])}],onSubmit:v=>load(v.wh)});
+}
 async function pagePurchaseRequests(){
   const rows=await api('GET','/api/purchase-requests');
   $('#view').innerHTML=pageHead('采购申请','请购审批后转采购，申请不影响库存和应付')+'<div class="card">'+toolbar('purchaseRequests',{buttons:(can('purchase')||can('purchase.request')?'<button class="btn primary" id="prNew">新增申请</button>':'')+(isAdmin()?'<button class="btn" id="prFlow">默认审批流程</button>':'')})+'<div id="list-purchaseRequests"></div></div>';
@@ -6829,20 +6843,22 @@ async function pagePurchaseRequests(){
   if($('#prFlow'))$('#prFlow').onclick=()=>purchaseRequestSubmit(null);
   if($('#prNew'))$('#prNew').onclick=()=>purchaseRequestEdit();bindRecordList('purchaseRequests','data-pr-view',rows,purchaseRequestView);
 }
-function purchaseRequestEdit(o,initial=[]){
+function purchaseRequestEdit(o,initial=[],source=null){
+  source=o?.salesSource||source;
   const lines=(o?.items||initial).map(i=>({...i,qty:i.uqty||i.qty}));if(!lines.length)lines.push({productId:'',qty:1});
-  formModal({title:o?'修改申请':'新增采购申请',size:'lg',data:o||{},fields:[{n:'purpose',l:'采购用途',req:1},{n:'dept',l:'部门'},{n:'date',l:'申请日期',type:'date',def:today()},{n:'needDate',l:'需求日期',type:'date'},{n:'projectId',l:'项目',type:'select',opts:[['','不关联'],...(db.projects||[]).map(p=>[p.id,p.name])]}],onSubmit:v=>{
-    const items=[...$('#prLines').querySelectorAll('tr')].map(tr=>({productId:tr.querySelector('[data-pr-product]').value,qty:tr.querySelector('[data-pr-qty]').value,unit:tr.querySelector('[data-pr-unit]').value||prodOf(tr.querySelector('[data-pr-product]').value).unit,estimatedPrice:tr.querySelector('[data-pr-price]').value,taxRate:tr.querySelector('[data-pr-taxrate]').value,taxMode:tr.querySelector('[data-pr-taxmode]').value,deductible:tr.querySelector('[data-pr-deductible]').checked,note:tr.querySelector('[data-pr-note]').value}));
+  formModal({title:o?'修改申请':'新增采购申请',size:'lg',data:o||{purpose:source?'销售单 '+source.orderNo+' 缺货申请':''},fields:[{n:'purpose',l:'采购用途',req:1},{n:'dept',l:'部门'},{n:'date',l:'申请日期',type:'date',def:today()},{n:'needDate',l:'需求日期',type:'date'},{n:'projectId',l:'项目',type:'select',opts:[['','不关联'],...(db.projects||[]).map(p=>[p.id,p.name])]}],onSubmit:v=>{
+    const items=[...$('#prLines').querySelectorAll('tr')].map((tr,k)=>({...((source&&lines[k])?{sourceLineId:lines[k].sourceLineId}:{}),productId:tr.querySelector('[data-pr-product]').value,qty:tr.querySelector('[data-pr-qty]').value,unit:tr.querySelector('[data-pr-unit]').value||prodOf(tr.querySelector('[data-pr-product]').value).unit,estimatedPrice:tr.querySelector('[data-pr-price]').value,taxRate:tr.querySelector('[data-pr-taxrate]').value,taxMode:tr.querySelector('[data-pr-taxmode]').value,deductible:tr.querySelector('[data-pr-deductible]').checked,note:tr.querySelector('[data-pr-note]').value}));
     const submitNow=$('#mform').dataset.uxSubmit==='yes';$('#mform').dataset.uxSubmit='';
-    return mutate(o?'PUT':'POST','/api/purchase-requests'+(o?'/'+o.id:''),{...v,version:o?.version,idempotencyKey:safeUUID(),items},'申请已保存').then(r=>{if(r&&submitNow){return purchaseRequestSubmit(r);}return r;});
+    return mutate(o?'PUT':'POST',!o&&source?`/api/orders/sales/${source.orderId}/purchase-requests`:'/api/purchase-requests'+(o?'/'+o.id:''),{...v,...(source?{salesSource:source,wh:source.wh}:{}),version:o?.version,idempotencyKey:safeUUID(),items},'申请已保存').then(r=>{if(r&&submitNow){return purchaseRequestSubmit(r);}return r;});
   }});
-  const draw=()=>{$('#prLines').innerHTML=lines.map((l,k)=>`<tr><td><select data-pr-product>${db.products.map(p=>`<option value="${p.id}" ${l.productId===p.id?'selected':''}>${esc([p.sku,p.name,p.spec,p.barcode].filter(Boolean).join(' · '))}</option>`).join('')}</select></td><td><input data-pr-unit value="${esc(l.unit||prodOf(l.productId||db.products[0]?.id).unit||'')}" placeholder="基本单位"></td><td><input data-pr-qty type="number" min="0.01" step="any" value="${l.qty||1}"></td><td><input data-pr-price type="number" step="any" value="${l.estimatedPrice??''}" placeholder="可留空"></td><td><select data-pr-taxmode>${[['legacy','未拆税估算'],['inclusive','含税估算'],['exclusive','未税估算']].map(([v,t])=>`<option value="${v}" ${l.taxMode===v?'selected':''}>${t}</option>`).join('')}</select><input data-pr-taxrate type="number" min="0" max="100" value="${l.taxRate??''}" placeholder="税率 %"><label>可抵扣<input data-pr-deductible type="checkbox" ${l.deductible?'checked':''}></label></td><td><input data-pr-note value="${esc(l.note||'')}"></td><td><button class="btn sm" type="button" data-pr-del="${k}">删除</button></td></tr>`).join('');$$('[data-pr-del]').forEach(b=>b.onclick=()=>{lines.splice(+b.dataset.prDel,1);draw();});};
+  const draw=()=>{$('#prLines').innerHTML=lines.map((l,k)=>`<tr><td><select data-pr-product ${source?'disabled':''}>${db.products.map(p=>`<option value="${p.id}" ${l.productId===p.id?'selected':''}>${esc([p.sku,p.name,p.spec,p.barcode].filter(Boolean).join(' · '))}</option>`).join('')}</select></td><td><input data-pr-unit value="${esc(l.unit||prodOf(l.productId||db.products[0]?.id).unit||'')}" placeholder="基本单位"></td><td><input data-pr-qty type="number" min="0.01" step="any" value="${l.qty||1}"></td><td><input data-pr-price type="number" step="any" value="${l.estimatedPrice??''}" placeholder="可留空"></td><td><select data-pr-taxmode>${[['legacy','未拆税估算'],['inclusive','含税估算'],['exclusive','未税估算']].map(([v,t])=>`<option value="${v}" ${l.taxMode===v?'selected':''}>${t}</option>`).join('')}</select><input data-pr-taxrate type="number" min="0" max="100" value="${l.taxRate??''}" placeholder="税率 %"><label>可抵扣<input data-pr-deductible type="checkbox" ${l.deductible?'checked':''}></label></td><td><input data-pr-note value="${esc(l.note||'')}"></td><td><button class="btn sm" type="button" data-pr-del="${k}">删除</button></td></tr>`).join('');$$('[data-pr-del]').forEach(b=>b.onclick=()=>{lines.splice(+b.dataset.prDel,1);draw();});};
+  if(source)$('#mform').insertAdjacentHTML('afterbegin','<p class="span2">来源销售单：'+esc(source.orderNo)+' · 需求仓库：'+esc(whName(source.wh))+'；数量为基本单位缺口，保存时服务器重新校验。仅生成草稿，不动库存或应付。</p>');
   $('#mform').insertAdjacentHTML('beforeend','<div class="span2"><button class="btn" type="button" id="prAdd">添加明细</button><table class="tbl"><thead><tr><th>商品</th><th>单位</th><th>数量</th><th>估算单价</th><th>税价估算</th><th>备注</th><th></th></tr></thead><tbody id="prLines"></tbody></table></div>');
   const capture=()=>{$$('#prLines tr').forEach((tr,k)=>Object.assign(lines[k],{productId:tr.querySelector('[data-pr-product]').value,unit:tr.querySelector('[data-pr-unit]').value,qty:tr.querySelector('[data-pr-qty]').value,estimatedPrice:tr.querySelector('[data-pr-price]').value,taxRate:tr.querySelector('[data-pr-taxrate]').value,taxMode:tr.querySelector('[data-pr-taxmode]').value,deductible:tr.querySelector('[data-pr-deductible]').checked,note:tr.querySelector('[data-pr-note]').value}));};
-  $('#prLines').oninput=capture;$('#prLines').onchange=capture;$('#prAdd').onclick=()=>{capture();lines.push({qty:1});draw();};draw();
+  $('#prLines').oninput=capture;$('#prLines').onchange=capture;$('#prAdd').onclick=()=>{capture();lines.push({qty:1});draw();};if(source)$('#prAdd').hidden=true;draw();
 }
 function purchaseRequestView(o){
-  openModal(modalHead('采购申请 '+esc(o.no))+`<div class="m-body"><p>${esc(o.purpose)} · ${esc(o.status)} · ${esc(o.execution)}</p><table class="tbl"><tr><th>商品</th><th>申请量</th><th>已转</th><th>剩余</th></tr>${o.items.map(i=>`<tr><td>${esc(prodOf(i.productId).name)}</td><td>${num(i.qty)}</td><td>${num(i.allocatedQty)}</td><td>${num(i.remainingQty)}</td></tr>`).join('')}</table><div class="ops" id="prActions"></div></div>`,'lg');
+  openModal(modalHead('采购申请 '+esc(o.no))+`<div class="m-body"><p>${esc(o.purpose)} · ${esc(o.status)} · ${esc(o.execution)}</p>${o.salesSource?`<p>来源销售单：${esc(o.salesSource.orderNo)} · 需求仓库：${esc(whName(o.salesSource.wh))}</p>`:''}<table class="tbl"><tr><th>商品</th><th>申请量</th><th>已转</th><th>剩余</th></tr>${o.items.map(i=>`<tr><td>${esc(prodOf(i.productId).name)}</td><td>${num(i.qty)}</td><td>${num(i.allocatedQty)}</td><td>${num(i.remainingQty)}</td></tr>`).join('')}</table><div class="ops" id="prActions"></div></div>`,'lg');
   const action=(label,a,extra)=>{const b=document.createElement('button');b.className='btn';b.textContent=label;$('#prActions').append(b);b.onclick=async()=>{if(extra)return extra();if(!['reject','close'].includes(a))return mutate('POST',`/api/purchase-requests/${o.id}/actions/${a}`,{version:o.version,idempotencyKey:safeUUID()},'申请已处理');formModal({title:label,fields:[{n:'reason',l:'说明',req:['reject','close'].includes(a)}],onSubmit:v=>mutate('POST',`/api/purchase-requests/${o.id}/actions/${a}`,{...v,version:o.version,idempotencyKey:safeUUID()},'申请已处理')});};};
   const owner=o.creatorId===ME.id,step=o.steps?.[o.current],approver=!owner&&step?.approvers.includes(ME.username)&&!step.acted?.includes(ME.username);
   if(owner&&['草稿','驳回','撤回'].includes(o.status)){action('修改','edit',()=>purchaseRequestEdit(o));action('提交审批','submit',()=>purchaseRequestSubmit(o));}
@@ -7015,6 +7031,7 @@ function orderOps(kind, o) {
     if (src && o.status !== '已作废' && unpaidOf(kind, o) > 0.001 && unpaidOf(C.src, src) > 0.001) b.push(tbtn('冲抵', 'offset', id));
   } else if (kind === 'sales') {
     if(o.status!=='已作废')b.push(tbtn('生成销售合同','generateSalesContract',o.id));
+    if(['待审核','待发货'].includes(o.status)&&!o.earlyClosed&&(can('purchase')||can('purchase.request')))b.push(tbtn('生成采购申请','salesShortageRequest',o.id));
     if (o.status === '待审核') {
       if (!orderApproveOn('sales')) b.push(tbtn('发货', 'ship', id, 'primary'));
       else if (isAdmin() || can('sales.approve') || can('inv.approve')) b.push(tbtn('审核', 'approve', id, 'primary'));
@@ -7485,7 +7502,8 @@ function orderView(kind, id) {
     <div class="doc-sum">${o.shippingFee ? `<div>运费：<b>${money(o.shippingFee)}</b></div>` : ''}${o.discount ? `<div>明细合计：<b>${money(itemsTotal(o))}</b></div><div>优惠：<b>-${money(o.discount)}</b></div>` : ''}<div>合计：<b>${money(total)}</b></div>${kind === 'sales' && canCost() ? `<div>销售成本：<b>${money(orderCost(o))}</b></div><div>毛利：<b class="${orderGp(o) >= 0 ? 'pos' : 'neg'}">${money(orderGp(o))}</b>（${orderGpRate(o).toFixed(1)}%）</div>` : ''}<div>已${C.payWord}：<b class="pos">${money(paid)}</b></div><div>未${C.payWord}：<b class="neg">${money(total - paid)}</b></div></div>
     ${o.remark ? `<p style="margin-top:12px;color:var(--muted)">备注：${esc(o.remark)}</p>` : ''}
     ${o.approveNote ? `<p style="margin-top:8px;color:var(--muted)">审核备注：${esc(o.approveNote)}${o.approver ? ' · ' + esc(o.approver) : ''}${o.postDate ? ' · ' + esc(o.postDate) : ''}</p>` : ''}
-    ${(() => { const ds = ['sales', 'purchase', 'salesReturn', 'purchaseReturn'].includes(kind) ? db.stockDocs.filter(d => d.srcOrderId === o.id || (o.stockDocId && d.id === o.stockDocId)) : []; return ds.length ? `<h4 style="margin:18px 0 8px">${kind === 'sales' || kind === 'purchaseReturn' ? '出库单' : '入库单'}</h4><table class="tbl compact"><tbody>${ds.map(d => `<tr><td><a class="link" data-act="docView" data-id="${d.id}">${d.no}</a></td><td>${d.date}</td><td>${badge(d.status)}</td><td class="num">${sum(d.items, x => x.qty)}</td><td style="width:1%"><div class="ops">${tbtn('查看', 'docView', d.id)}${can('inv.print') ? tbtn('打印', 'docPrint', d.id) : ''}</div></td></tr>`).join('')}</tbody></table>` : ''; })()}
+    ${(() => { const ds = kind==='sales'&&o.dispatchSummary ? o.dispatchSummary.docs.map(d=>byId(db.stockDocs,d.id)||d) : ['sales', 'purchase', 'salesReturn', 'purchaseReturn'].includes(kind) ? db.stockDocs.filter(d => d.srcOrderId === o.id || (o.stockDocId && d.id === o.stockDocId)) : []; return ds.length ? `<h4 style="margin:18px 0 8px">${kind === 'sales' || kind === 'purchaseReturn' ? '出库单' : '入库单'}</h4><table class="tbl compact"><tbody>${ds.map(d => {const full=byId(db.stockDocs,d.id);return `<tr><td>${full?`<a class="link" data-act="docView" data-id="${d.id}">${esc(d.no)}</a>`:esc(d.no)}</td><td>${esc(d.date)}</td><td>${badge(d.status)}</td>${d.items?`<td class="num">${sum(d.items,x=>x.qty)}</td>`:''}<td><div class="ops">${full?tbtn('查看','docView',d.id)+(can('inv.print')?tbtn('打印','docPrint',d.id):''):''}</div></td></tr>`;}).join('')}</tbody></table>` : ''; })()}
+
     ${pays.length || ppPays.length || o.offset ? `<h4 style="margin:18px 0 8px">${C.payWord}记录</h4><table class="tbl compact"><tbody>${pays.map(f => `<tr><td>${f.date}</td><td>${esc(acctName(f))}</td><td class="num">${money(f.amount)}</td><td class="sub-t">${esc(f.note || '')}</td><td style="width:1%"><div class="ops">${tbtn((f.imgs && f.imgs.length) ? `支付单(${f.imgs.length})` : '传支付单', 'finImgs', f.id)}${tbtn('打印', 'payPrint', kind.replace('Return', '') + '|' + f.id)}${can(kind.replace('Return', '')) && o.status !== '已作废' ? tbtn('编辑', 'payEdit', kind + '|' + o.id + '|' + f.id) + tbtn('删除', 'payDel', kind + '|' + o.id + '|' + f.id, 'danger-text') : ''}</div></td></tr>`).join('')}
       ${ppPays.map(({p, a}) => `<tr><td>${a.date || p.date}</td><td>${esc(acctName({account:p.account}))} ${badge('往来款核销', 'blue')}</td><td class="num">${money(a.amount)}</td><td class="sub-t">${esc(p.note || '')}${Math.abs((+a.amount || 0) - (+p.amount || 0)) > 0.001 ? `${p.note ? ' · ' : ''}往来款总额 ${money(p.amount)}` : ''}</td><td style="width:1%"><div class="ops">${p.financeId ? tbtn((byId(db.finance, p.financeId)?.imgs?.length) ? `支付单(${byId(db.finance, p.financeId).imgs.length})` : '传支付单', 'finImgs', p.financeId) : ''}${tbtn('打印', 'payPrint', kind.replace('Return', '') + '|' + (p.financeId || p.id))}${can('finance') ? tbtn('往来款', 'partyPayment', C.party + '|' + o[C.partyKey]) : ''}</div></td></tr>`).join('')}
       ${o.offset ? `<tr><td>-</td><td>退货冲抵</td><td class="num">${money(o.offset)}</td><td class="sub-t">${C.src ? '抵扣原单 ' + esc(o.srcNo) + ' 的欠款' : '由退货单抵扣'}</td><td></td></tr>` : ''}</tbody></table>` : ''}
@@ -7527,7 +7545,7 @@ function orderView(kind, id) {
     ${kind === 'purchase' || kind === 'sales' ? `<div style="margin-top:16px"><div class="line-head"><b>${kind === 'sales' ? '销售单凭证 / 附件' : '采购单据备查'}</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${(o.imgs || []).length ? `已上传 ${o.imgs.length} 张` : (kind === 'sales' ? '可上传送货回单、签收单、转账截图等凭证备查' : '可上传供应商送货单、发票或对账单照片备查')}</span>${can(kind) ? `<label class="btn sm">${ic('upload')}上传凭证<input type="file" id="poImgIn" accept="image/*" multiple hidden></label>` : ''}</div><div id="poImgList" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px">${(o.imgs || []).map(k => `<div style="position:relative;display:inline-block"><img data-auth-src="/api/orders/${kind}/${encodeURIComponent(o.id)}/images/${encodeURIComponent(k)}" style="width:76px;height:76px;object-fit:cover;border-radius:8px;border:1px solid var(--border);cursor:pointer" data-zoom="1">${can(kind) ? `<button type="button" data-po-rm="${esc(k)}" style="position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;border:0;background:var(--red);color:#fff;cursor:pointer;line-height:20px;font-size:12px">×</button>` : ''}</div>`).join('') || '<span class="sub-t">暂无单据照片</span>'}</div></div>` : ''}
     ${kind === 'sales' ? `<div style="margin-top:12px"><div class="line-head"><b>客户手写签字</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${o.signature ? `已签字（${fmtTime(o.signedAt || '')}）` : '支持手机触屏或鼠标手写签字，打印单据时自动输出'}</span>${o.status !== '已作废' && can('sales') ? `<button class="btn sm" id="soSignBtn">${o.signature ? '重新签字' : '手写签字'}</button>` : ''}${can('finance') && o.status !== '已作废' ? `<button class="btn sm" id="soInvBtn" style="margin-left:6px">登记发票</button>` : ''}</div>${o.signature ? `<div style="margin-top:6px"><img src="${esc(o.signature)}" style="max-height:68px;border:1px solid var(--border);border-radius:6px;background:#fff;padding:4px"></div>` : ''}</div>` : ''}
     ${(() => { const R = ORD[kind + 'Return'], rs = R ? db[R.db].filter(r => r.srcId === o.id) : []; return rs.length ? `<h4 style="margin:18px 0 8px">退货记录</h4><table class="tbl compact"><tbody>${rs.map(r => `<tr><td><a class="link" data-act="orderView" data-id="${kind}Return|${r.id}">${r.no}</a></td><td>${r.date}</td><td>${badge(r.status)}</td><td class="num">${money(orderTotal(r))}</td></tr>`).join('')}</tbody></table>` : ''; })()}
-    ${kind === 'sales' && o.status !== '待发货' ? shipBlock('sales', o, o.status !== '已作废') : ''}
+    ${kind === 'sales' ? shipBlock('sales', o, o.status !== '已作废') : ''}
     ${(kind === 'sales' || kind === 'salesReturn') ? deliveryBlock(kind, o, o.status !== '已作废') : ''}
   </div></div>
   <div class="m-foot" style="flex-wrap:wrap"><div class="ops" style="margin-right:auto">${orderOps(kind, o).replace(tbtn('查看', 'orderView', kind + '|' + o.id), '').replace(tbtn('去签字', 'orderView', kind + '|' + o.id, 'primary'), '')}</div>
@@ -7890,8 +7908,8 @@ function orderFulfillModal(kind, o) {
   const external = isSales && !!o.fulfillmentPolicy?.external;
   const tolPct = external ? 0 : (db.settings.overTolerancePct != null ? +db.settings.overTolerancePct : 0);
   const serialCol = lines.some(x => x.p.serial), batchCol = dir === 'in' && lines.some(x => x.p.batch);
-  const canInlineShip = isSales && shipOn() && can('ship.edit') && db.carriers.some(c => c.enabled);
-  const enabledCarriers = canInlineShip ? db.carriers.filter(c => c.enabled) : [];
+  const canInlineShip = isSales && can('inv.out');
+  let dispatchRequest=null;
   const activeEmps = (db.employees || []).filter(e => e.status !== '离职');
   openModal(`${modalHead((isSales ? '分批发货' : '分批入库') + ' · ' + o.no)}<div class="m-body">
     <p class="sub-t" style="margin:0 0 10px">${isSales ? '本次发多少就填多少，未发数量留在订单里，可以以后再发。' : '本次到多少就填多少，未到数量留在订单里，可以以后再入库。'}${external ? '电商订单须从预占仓库发货，不允许超量。' : tolPct > 0 ? `（允许超量容差 ${tolPct}%）` : ''}确认后会生成一张关联${isSales ? '销售出库单' : '采购入库单'}，库存只在这里扣减一次。</p>
@@ -7913,10 +7931,8 @@ function orderFulfillModal(kind, o) {
         </select>
       </div>
       ${canInlineShip ? `<div id="ofExpressBox" class="form-grid" style="display:none;gap:8px 10px">
-        <label class="field" style="margin:0"><span>快递公司</span><select id="ofCarrier">${enabledCarriers.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>
-        <label class="field" style="margin:0"><span>主快递单号</span><input id="ofTrackNo" placeholder="扫码或输入快递单号"></label>
-        <label class="field" style="margin:0"><span>称重 kg（选填）</span><input id="ofWeight" type="number" step="any" min="0" placeholder="留空按商品估重"></label>
-        <label class="field" style="margin:0"><span>子单号（一票多件，逗号分隔）</span><input id="ofSubTracks" placeholder="选填"></label>
+        <label class="field" style="margin:0"><span>主快递单号</span><input id="ofTrackNo" maxlength="40" placeholder="扫码或输入快递单号"></label>
+        <p class="sub-t">只登记单号，不计算运费；单号关联本次出库单，待审时不表示已经发出。</p>
       </div>` : ''}
       <div id="ofWorkerBox" class="form-grid" style="display:none;gap:8px 10px">
         <label class="field" style="margin:0"><span>指派送货小工</span><input id="ofWorker" list="ofWorkerList" placeholder="选择员工或输入姓名"><datalist id="ofWorkerList">${activeEmps.map(e => `<option value="${esc(e.name)}">`).join('')}</datalist></label>
@@ -7954,20 +7970,12 @@ function orderFulfillModal(kind, o) {
     if (!items.length) return toast('请填写本次数量', 'error');
     if (isSales) {
       const lack = Object.entries(need).map(([pid, q]) => ({ p:byId(db.products, pid), q })).filter(x => !x.p || whQty(x.p, wh) < x.q);
-      if (lack.length) return toast((multiWh() ? whName(wh) : '') + '库存不足：' + lack.map(x => x.p ? x.p.name + '（缺 ' + (x.q - whQty(x.p, wh)) + '）' : '商品已删除').join('、'), 'error');
+      if (lack.length) { toast((multiWh() ? whName(wh) : '') + '库存不足：' + lack.map(x => x.p ? x.p.name + '（缺 ' + (x.q - whQty(x.p, wh)) + '）' : '商品已删除').join('、'), 'error'); if(can('purchase')||can('purchase.request'))confirmBox('库存不足，是否按销售单剩余缺口生成采购申请草稿？',()=>salesShortageRequest(o.id,wh),{title:'销售缺货',danger:false,okText:'生成采购申请'});return; }
     }
     const dMode = isSales && $('#ofDelivMode') ? $('#ofDelivMode').value : 'none';
     const trackNo = dMode === 'express' && $('#ofTrackNo') ? $('#ofTrackNo').value.trim() : '';
     const cust = byId(db.customers, o.customerId) || {};
-    const shipPayload = dMode === 'express' && trackNo ? {
-      carrierId: $('#ofCarrier').value,
-      srcType: 'sales', srcId: o.id, customerId: o.customerId || '',
-      address: o.address || cust.address || '',
-      party: cust.name || '',
-      mobile: cust.phone || '',
-      subTracks: $('#ofSubTracks') ? $('#ofSubTracks').value.trim() : '',
-      packages: [{ trackNo, weight: $('#ofWeight') ? $('#ofWeight').value : '' }]
-    } : null;
+    if(dMode==='express'&&!trackNo)return toast('请填写快递单号','error');
     const workerName = dMode === 'worker' ? ($('#ofWorker').value.trim() || '') : '';
     if (dMode === 'worker' && !workerName) return toast('请填写或选择送货小工姓名', 'error');
     const delivPayload = dMode === 'worker' || dMode === 'pickup' ? {
@@ -7984,17 +7992,17 @@ function orderFulfillModal(kind, o) {
       note: (dMode === 'worker' && $('#ofDelivNote') ? $('#ofDelivNote').value.trim() : '') || `销售单 ${o.no} ${dMode === 'pickup' ? '客户自提' : '小工配送'}`
     } : null;
     const needAppr = docApproveOn(dir);
-    const res = await mutate('POST', `/api/orders/${kind}/${o.id}/${isSales ? 'ship' : 'inbound'}`, { wh, items, allowOver:!external }, needAppr ? '本次' + (isSales ? '发货' : '入库') + '已提交审核，请到库存管理审核对应单据' + (shipPayload || delivPayload ? '（审核通过后再登记物流/配送）' : '') : (isSales ? '本次发货已提交，已生成销售出库单并同步库存' : '本次入库已提交，已生成采购入库单并同步库存'));
+    const payload={wh,items,allowOver:!external,...(dMode==='express'?{lightTrackNo:trackNo}:{})};
+    if(dMode==='express'){
+      const hash=JSON.stringify(payload);if(dispatchRequest?.hash!==hash)dispatchRequest={hash,key:typeof safeUUID==='function'?safeUUID():Date.now().toString(36)+Math.random().toString(36).slice(2)};
+      payload.shipKey=dispatchRequest.key;
+    }
+    $('#ofOk').disabled=true;
+    let res;
+    try{res=await mutate('POST', `/api/orders/${kind}/${o.id}/${isSales ? 'ship' : 'inbound'}`, payload, needAppr ? '本次'+(isSales?'发货':'入库')+'已提交审核'+(dMode==='express'?'，快递单号已保存，审核通过后生效':delivPayload?'（审核通过后再登记配送）':'') : (isSales?'本次发货已提交，已生成销售出库单并同步库存'+(dMode==='express'?'，快递单号已保存':''):'本次入库已提交，已生成采购入库单并同步库存'));}
+    finally{if($('#ofOk'))$('#ofOk').disabled=false;}
     const postedOk = !!(res && !needAppr && res.lastStockDocStatus !== '待审核');
-    if (postedOk && shipPayload) {
-      try {
-        await api('POST', '/api/shipments', { ...shipPayload, ...(res.lastStockDocId ? { stockDocId: res.lastStockDocId } : {}) });
-        await reload(); render();
-        toast(`已同步登记快递单号 ${trackNo}`, 'success');
-      } catch (err) {
-        toast('发货已完成，但快递登记失败：' + err.message + '（可在订单详情补充登记）', 'error');
-      }
-    } else if (postedOk && delivPayload) {
+    if (postedOk && delivPayload) {
       try {
         await api('POST', '/api/deliveries', delivPayload);
         await reload(); render();
@@ -8183,12 +8191,19 @@ function shipQuoteLine(q) {
 }
 // 单据详情里的「快递」区：已登记的运单 + 登记按钮
 function shipBlock(type, o, canAdd) {
-  if (!shipOn() || !(can('ship.view') || can('ship.edit'))) return '';
+  const fullView=shipOn()&&(can('ship.view')||can('ship.edit'));
+  let simple='';
+  if(type==='sales'&&o.dispatchSummary){
+    const full=fullView?shipsOf(type,o.id):[];
+    const rows=o.dispatchSummary.shipments.filter(r=>!full.some(s=>s.trackNo===r.trackNo)), canRecord=canAdd&&(can('sales')||can('inv.out'))&&o.dispatchSummary.docs.some(d=>['正常','待审核'].includes(d.status));
+    if(rows.length||canRecord)simple=`<div class="line-head"><b>快递</b>${canRecord?`<button class="btn sm" data-act="salesDispatchNew" data-id="${o.id}">登记快递单号</button>`:''}</div>`+(rows.length?`<table class="tbl compact"><thead><tr><th>快递单号</th><th>发货日期</th><th>状态</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.trackNo)}</td><td>${esc(r.date)}</td><td>${badge(r.status)}</td></tr>`).join('')}</tbody></table>`:'<p class="sub-t">还没有登记快递单号</p>');
+  }
+  if (!fullView) return simple;
   const rows = shipsOf(type, o.id), add = canAdd && can('ship.edit') ? `<button class="btn sm" data-act="shipNew" data-id="${type}|${o.id}">${ic('truck')}登记快递</button>` : '';
-  if (!rows.length && !add) return '';
+  if (!rows.length && !add) return simple;
   return `<div class="line-head"><b>快递</b>${add}</div>` + (rows.length ? `<table class="tbl compact"><thead><tr><th>快递单号</th><th>快递</th><th>省份</th><th class="num">计费重</th><th class="num">运费</th><th>状态</th></tr></thead><tbody>
     ${rows.map(s => `<tr><td><a class="link" data-act="shipView" data-id="${s.id}">${esc(s.trackNo)}</a></td><td>${esc(carrierLabel(s.carrierId))}</td><td>${esc(s.province)}</td><td class="num">${s.chargeWeight}kg</td>
-      <td class="num">${money(shipFee(s))}${s.billFee != null ? '' : ' <span class="sub-t">估</span>'}</td><td>${badge(s.status, SHIP_STATUS[s.status])}</td></tr>`).join('')}</tbody></table>` : '<p class="sub-t">还没有登记快递单号</p>');
+      <td class="num">${money(shipFee(s))}${s.billFee != null ? '' : ' <span class="sub-t">估</span>'}</td><td>${badge(s.status, SHIP_STATUS[s.status])}</td></tr>`).join('')}</tbody></table>` : '<p class="sub-t">还没有登记快递单号</p>')+simple;
 }
 function deliveryBlock(type, o, canAdd) {
   const rows = (db.deliveries || []).filter(d => d.srcType === type && d.srcId === o.id);
@@ -15269,6 +15284,7 @@ const A = {
   refreshOrderContract:id=>{const c=byId(db.contracts,id);confirmBox('刷新将替换合同草稿正文和来源快照，是否继续？',()=>mutate('POST',`/api/contracts/${id}/refresh-from-order`,{version:c.version,idempotencyKey:safeUUID()},'合同草稿已刷新'),{danger:false});},
   generateSalesContract,
   uxReplenishTransfer,
+  salesDispatchNew, salesShortageRequest:id=>salesShortageRequest(id),
   replenishRequest:()=>purchaseRequestEdit(null,repPicked().filter(x=>x.on&&x.qty>0).map(x=>({productId:x.pid,qty:x.qty}))),
   returnReasonManage, returnReasonReport,
   correctReturnReason,
