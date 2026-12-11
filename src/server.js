@@ -10998,9 +10998,26 @@ function createRepairAutoPurchase(ctx, lack, no, deviceName, date) {
 route('POST', '/api/repairs', ctx => tx(() => {
   const b = ctx.body || {};
   const deviceName = str(b.deviceName, 100) || fail('请填写维修设备 / 商品名称');
-  const cust = b.customerId ? get('customers', str(b.customerId, 64)) : null;
+  let cust = b.customerId ? get('customers', str(b.customerId, 64)) : null;
   if (cust && !allParties(ctx) && !canSeeCustomer(cust, ctx)) fail('只能为自己负责的客户新建维修工单', 403);
   const customerName = cust ? cust.name : str(b.customerName, 80);
+  const reqPhone = str(b.phone, 40);
+  if (!cust && b.saveToCustomers && customerName) {
+    const existing = list('customers').find(c => c.name === customerName && (!reqPhone || !c.phone || c.phone === reqPhone));
+    if (existing) {
+      cust = existing;
+    } else {
+      const nc = {
+        id: uid(), name: customerName, contact: customerName, phone: reqPhone, email: '',
+        level: '普通', address: '', remark: '由维修工单新建同步',
+        ownerId: ctx.user.id, ownerName: ctx.user.name, creatorId: ctx.user.id,
+        prices: {}, followups: [], createdAt: today()
+      };
+      put('customers', nc);
+      cust = nc;
+      audit(ctx, '维修建单同步新增客户', customerName);
+    }
+  }
   const date = isDate(b.date) ? b.date : today();
   const wh = pickWh(b.wh);
   const parts = cleanRepairParts(ctx, b.parts);
@@ -11049,7 +11066,8 @@ route('POST', '/api/repairs', ctx => tx(() => {
     ...tech,
     parts, partsTotal, serviceItems, serviceTotal, laborFee, otherFee, totalAmount,
     commissionPct, commissionAmount, paid: 0,
-    stockDocId, stockDocNo, ...(autoPo ? { autoPurchaseId: autoPo.id, autoPurchaseNo: autoPo.no } : {}),
+    stockDocId, stockDocNo, ...(autoPo ? { autoPurchaseId: autoPo.id, autoPurchaseNo: autoPo.no, autoPurchaseIds: [autoPo.id] } : {}),
+    ...(b.sourceRef ? { sourceRef: str(b.sourceRef, 80) } : {}),
     status, ...(['已完工', '已交付'].includes(status) ? { completedAt: date } : {}),
     remark: str(b.remark, 400),
     logs: [{ at: new Date().toISOString(), by: ctx.user.name, action: '接单登记', note: `${deviceName}${b.faultDesc ? ' · ' + str(b.faultDesc, 80) : ''}${autoPo ? '（缺料已自动生成采购单 ' + autoPo.no + '）' : ''}` }],
@@ -11150,7 +11168,7 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
       };
       put('stockDocs', nsd); o.stockDocId = nsd.id; o.stockDocNo = nsd.no;
     }
-    if (autoPo) { o.autoPurchaseId = autoPo.id; o.autoPurchaseNo = autoPo.no; }
+    if (autoPo) { o.autoPurchaseId = autoPo.id; o.autoPurchaseNo = autoPo.no; o.autoPurchaseIds = [...new Set([...(o.autoPurchaseIds || []), autoPo.id])]; }
     changes.push(`领用配件 ${added.length} 项` + (autoPo ? `（缺料已生成采购单 ${autoPo.no}）` : ''));
   }
   const nextTotal = round2((o.partsTotal || 0) + (o.serviceTotal || 0) + (o.laborFee || 0) + (o.otherFee || 0));
@@ -11177,17 +11195,42 @@ route('DELETE', '/api/repairs/:id', ctx => tx(() => {
     }
   }
   list('stockLogs').filter(l=>[o.no,o.stockDocNo].includes(l.ref)&&!l.voided).forEach(l=>put('stockLogs',{...l,voided:true}));
+  cancelRepairAutoPurchases(ctx, o, `关联维修工单 ${o.no} 删除自动取消`);
   del('repairOrders', o.id);
   audit(ctx, '审核删除维修工单', `${o.no}${b.reason ? ' · ' + str(b.reason, 120) : ''}`);
   return { ok: true };
 }), { perm: repairPerm });
+function cancelRepairAutoPurchases(ctx, o, reason) {
+  const ids = [...new Set([...(o.autoPurchaseIds || []), ...(o.autoPurchaseId ? [o.autoPurchaseId] : [])])];
+  const voidedNos = [];
+  for (const pid of ids) {
+    const po = get('purchases', pid);
+    if (!po || po.status === '已作废' || po.status === '已入库' || (po.paid || 0) > 0) continue;
+    const anyFulfilled = (po.items || []).some(i => (+i.fulfilledQty || 0) > 0.0001);
+    if (anyFulfilled) continue;
+    po.status = '已作废';
+    po.voidReason = reason;
+    po.voidBy = ctx.user.name;
+    po.voidAt = new Date().toISOString();
+    put('purchases', po);
+    voidedNos.push(po.no);
+    audit(ctx, '维修作废联动取消缺料采购单', `${po.no} ← ${o.no}`);
+  }
+  return voidedNos;
+}
+function fmtRepairLocalTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16).replace('T', ' ');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 route('GET', '/api/public/repair/:token', ctx => {
   const escH = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const tok = str(ctx.params.token, 64);
   const o = tok ? list('repairOrders').find(r => r.shareToken === tok) : null;
   if (!o) fail('工单不存在或链接已失效', 404);
   const comp = (getMeta('settings', {}).company || 'x.erp');
-  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>维修进度查询 · ${escH(o.no)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#f5f6f8;margin:0;padding:16px;color:#111}.card{max-width:520px;margin:0 auto;background:#fff;border-radius:14px;padding:18px;box-shadow:0 2px 12px rgba(0,0,0,.06)}h2{margin:0 0 6px;font-size:18px}.badge{display:inline-block;padding:2px 10px;border-radius:99px;background:#e8f0fe;color:#1a73e8;font-size:12px;font-weight:600}.row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eee;font-size:14px}.tl{margin-top:14px;border-left:2px solid #1a73e8;padding-left:12px}.tl div{margin-bottom:10px;font-size:13px}.muted{color:#666;font-size:12px}</style></head><body><div class="card"><div class="muted">${escH(comp)} · 维修进度查询</div><h2>${escH(o.deviceName)} <span class="badge">${escH(o.status)}</span></h2><div class="row"><span>工单号</span><b>${escH(o.no)}</b></div><div class="row"><span>接单日期</span><span>${escH(o.date || '')}</span></div>${o.deviceModel ? `<div class="row"><span>型号</span><span>${escH(o.deviceModel)}</span></div>` : ''}<div class="row"><span>故障描述</span><span>${escH(o.faultDesc || '-')}</span></div>${o.diagnosis ? `<div class="row"><span>检测结论</span><span>${escH(o.diagnosis)}</span></div>` : ''}<div class="row"><span>费用合计</span><b>¥${(+o.totalAmount || 0).toFixed(2)}（已付 ¥${(+o.paid || 0).toFixed(2)}）</b></div>${(o.serviceItems && o.serviceItems.length) ? `<div style="margin-top:10px;font-size:13px"><b>维修收费项：</b>${o.serviceItems.map(i => `${escH(i.name)} ¥${(+i.amount || 0).toFixed(2)}${i.warranty ? `（${escH(i.warranty)}）` : ''}`).join('、')}</div>` : ''}<div class="tl">${(o.logs || []).slice().reverse().map(l => `<div><b>${escH(l.action)}</b> <span class="muted">${escH((l.at || '').slice(0, 16).replace('T', ' '))}</span>${l.note ? `<div class="muted">${escH(l.note)}</div>` : ''}</div>`).join('')}</div></div></body></html>`;
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>维修进度查询 · ${escH(o.no)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#f5f6f8;margin:0;padding:16px;color:#111}.card{max-width:520px;margin:0 auto;background:#fff;border-radius:14px;padding:18px;box-shadow:0 2px 12px rgba(0,0,0,.06)}h2{margin:0 0 6px;font-size:18px}.badge{display:inline-block;padding:2px 10px;border-radius:99px;background:#e8f0fe;color:#1a73e8;font-size:12px;font-weight:600}.row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eee;font-size:14px}.tl{margin-top:14px;border-left:2px solid #1a73e8;padding-left:12px}.tl div{margin-bottom:10px;font-size:13px}.muted{color:#666;font-size:12px}</style></head><body><div class="card"><div class="muted">${escH(comp)} · 维修进度查询</div><h2>${escH(o.deviceName)} <span class="badge">${escH(o.status)}</span></h2><div class="row"><span>工单号</span><b>${escH(o.no)}</b></div><div class="row"><span>接单日期</span><span>${escH(o.date || '')}</span></div>${o.deviceModel ? `<div class="row"><span>型号</span><span>${escH(o.deviceModel)}</span></div>` : ''}<div class="row"><span>故障描述</span><span>${escH(o.faultDesc || '-')}</span></div>${o.diagnosis ? `<div class="row"><span>检测结论</span><span>${escH(o.diagnosis)}</span></div>` : ''}<div class="row"><span>费用合计</span><b>¥${(+o.totalAmount || 0).toFixed(2)}（已付 ¥${(+o.paid || 0).toFixed(2)}）</b></div>${(o.serviceItems && o.serviceItems.length) ? `<div style="margin-top:10px;font-size:13px"><b>维修收费项：</b>${o.serviceItems.map(i => `${escH(i.name)} ¥${(+i.amount || 0).toFixed(2)}${i.warranty ? `（${escH(i.warranty)}）` : ''}`).join('、')}</div>` : ''}<div class="tl">${(o.logs || []).slice().reverse().map(l => `<div><b>${escH(l.action)}</b> <span class="muted" data-iso="${escH(l.at || '')}">${escH(fmtRepairLocalTime(l.at))}</span>${l.note ? `<div class="muted">${escH(l.note)}</div>` : ''}</div>`).join('')}</div></div><script>document.querySelectorAll('[data-iso]').forEach(function(el){var v=el.getAttribute('data-iso');if(!v)return;var d=new Date(v);if(isNaN(d.getTime()))return;var p=function(n){return String(n).padStart(2,'0');};el.textContent=d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());});</script></body></html>`;
   return { [RAW]: { type: 'text/html; charset=utf-8', body: Buffer.from(html, 'utf8') } };
 }, { auth: false });
 route('POST', '/api/repairs/:id/pay', ctx => tx(() => {
@@ -11236,8 +11279,10 @@ route('POST', '/api/repairs/:id/void', ctx => tx(() => {
     }
     if (sd) { Object.assign(sd, { items: returnItems, status: '已作废', voidBy: ctx.user.name, voidAt: new Date().toISOString() }); put('stockDocs', sd); }
   }
+  const voidedPos = cancelRepairAutoPurchases(ctx, o, `关联维修工单 ${o.no} 作废自动取消`);
   o.status = '已作废';
-  o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: '作废工单', note: str((ctx.body || {}).reason, 120) }].slice(-40);
+  const noteParts = [str((ctx.body || {}).reason, 120), voidedPos.length ? `已同步取消缺料采购单：${voidedPos.join('、')}` : ''].filter(Boolean).join('；');
+  o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: '作废工单', note: noteParts }].slice(-40);
   put('repairOrders', o); audit(ctx, '作废维修工单', o.no); return maskRepair(ctx, o);
 }), { perm: repairPerm });
 function financeAttachment(ctx, write = false) {
