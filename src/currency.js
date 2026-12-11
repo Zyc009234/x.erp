@@ -23,7 +23,7 @@ function kind(settings, name, o = {}) {
   return 'CNY';
 }
 function finance(settings, f) {
-  return f.currency || (f.partyType === 'customer' || ['销售收款','销售退款','客户预收款'].includes(f.category) ? sales(settings) : 'CNY');
+  return f.currency || (f.partyType === 'customer' || ['销售收款','销售退款','销售定金','客户预收款'].includes(f.category) ? sales(settings) : 'CNY');
 }
 function convertCents(cents, from, to, settings) {
   if (!Number.isSafeInteger(cents)) throw new Error('换算金额须为安全整数分');
