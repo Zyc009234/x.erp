@@ -771,16 +771,39 @@ public class MainActivity extends Activity {
         /** 打印：用一个隐藏的 WebView 排版，交给系统打印（可选打印机或「另存为 PDF」） */
         @JavascriptInterface public void print(String title, String html) {
             ui.post(() -> {
+                final PrintAttributes attrs = buildPrintAttributes(html);
                 printView = new WebView(MainActivity.this);
                 printView.setWebViewClient(new WebViewClient() {
                     @Override public void onPageFinished(WebView v, String url) {
                         PrintManager pm = (PrintManager) getSystemService(Context.PRINT_SERVICE);
                         String t = title == null || title.isEmpty() ? "x.erp" : title;
-                        pm.print(t, v.createPrintDocumentAdapter(t), new PrintAttributes.Builder().build());
+                        pm.print(t, v.createPrintDocumentAdapter(t), attrs);
                     }
                 });
                 printView.loadDataWithBaseURL(server.isEmpty() ? null : server + "/", html, "text/html", "utf-8", null);
             });
+        }
+
+        private PrintAttributes buildPrintAttributes(String html) {
+            PrintAttributes.Builder b = new PrintAttributes.Builder();
+            if (html != null) {
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("@page\\s*\\{[^}]*size\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)mm\\s+([0-9]+(?:\\.[0-9]+)?)mm")
+                        .matcher(html);
+                if (m.find()) {
+                    double wMm = Double.parseDouble(m.group(1));
+                    double hMm = Double.parseDouble(m.group(2));
+                    int wMils = (int) Math.round(wMm / 25.4 * 1000.0);
+                    int hMils = (int) Math.round(hMm / 25.4 * 1000.0);
+                    b.setMediaSize(new PrintAttributes.MediaSize("XERP_" + (int) Math.round(wMm) + "X" + (int) Math.round(hMm),
+                            (int) Math.round(wMm) + "x" + (int) Math.round(hMm) + "mm", wMils, hMils));
+                    if (wMm <= 100.0) {
+                        b.setResolution(new PrintAttributes.Resolution("THERMAL_203", "203dpi", 203, 203));
+                        b.setMinMargins(PrintAttributes.Margins.NO_MARGINS);
+                    }
+                }
+            }
+            return b.build();
         }
 
         @JavascriptInterface public void toast(String msg) { ui.post(() -> MainActivity.this.toast(msg)); }

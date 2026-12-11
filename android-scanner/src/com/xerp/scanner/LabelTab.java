@@ -32,12 +32,12 @@ public class LabelTab implements TabPage {
 
     private String viewMode = "queue"; // queue, all, nobar
     private String tpl = "l4030";
-    private boolean showCo = false, showSpec = true, showPrice = true;
+    private boolean showCo = false, showSpec = true, showPrice = true, autoFit = false;
 
     private EditText searchEt;
     private TextView tabQueue, tabAll, tabNoBar, tplPill;
     private LinearLayout listCol, previewCard;
-    private CheckBox cbCo, cbSpec, cbPrice;
+    private CheckBox cbCo, cbSpec, cbPrice, cbAuto;
     private Button printBtn;
 
     private Models.LabelJob previewJob;
@@ -114,20 +114,23 @@ public class LabelTab implements TabPage {
         cbCo = new CheckBox(act); cbCo.setText("公司"); cbCo.setTextSize(12); cbCo.setChecked(showCo);
         cbSpec = new CheckBox(act); cbSpec.setText("规格"); cbSpec.setTextSize(12); cbSpec.setChecked(showSpec);
         cbPrice = new CheckBox(act); cbPrice.setText("售价"); cbPrice.setTextSize(12); cbPrice.setChecked(showPrice);
-        cbCo.setOnCheckedChangeListener((b, c) -> showCo = c);
-        cbSpec.setOnCheckedChangeListener((b, c) -> showSpec = c);
-        cbPrice.setOnCheckedChangeListener((b, c) -> showPrice = c);
+        cbAuto = new CheckBox(act); cbAuto.setText("自动适配"); cbAuto.setTextSize(12); cbAuto.setChecked(autoFit);
+        cbCo.setOnCheckedChangeListener((b, c) -> { showCo = c; renderPreview(); });
+        cbSpec.setOnCheckedChangeListener((b, c) -> { showSpec = c; renderPreview(); });
+        cbPrice.setOnCheckedChangeListener((b, c) -> { showPrice = c; renderPreview(); });
+        cbAuto.setOnCheckedChangeListener((b, c) -> { autoFit = c; renderPreview(); });
         if (!store.seesPrice) cbPrice.setVisibility(View.GONE);
 
         optsRow.addView(tplPill);
-        optsRow.addView(Ui.space(act, 6, 1));
+        optsRow.addView(Ui.space(act, 4, 1));
+        optsRow.addView(cbAuto);
         optsRow.addView(cbCo);
         optsRow.addView(cbSpec);
         optsRow.addView(cbPrice);
         foot.addView(optsRow);
 
         printBtn = Ui.gradientBtn(act, "打印标签", Ui.PRIMARY, Ui.PRIMARY_END);
-        printBtn.setOnClickListener(v -> BarcodeGenHelper.printLabels(act, store.companyName, store.labelQueue, tpl, showCo, showSpec, showPrice, store.seesPrice));
+        printBtn.setOnClickListener(v -> startPrint());
         LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(-1, Ui.dp(act, 46));
         pblp.topMargin = Ui.dp(act, 6);
         foot.addView(printBtn, pblp);
@@ -158,13 +161,47 @@ public class LabelTab implements TabPage {
     }
 
     private void pickPaper() {
-        String[] keys = {"l4030", "l5030", "l6040", "a4"};
-        String[] labels = {"40×30 毫米（热敏标签）", "50×30 毫米（热敏标签）", "60×40 毫米（热敏标签）", "A4 不干胶 3×8（70×37）"};
+        String[] keys = {"l2020", "l4020", "l4030", "l5030", "l6040", "a4"};
+        String[] labels = {"20×20 毫米（热敏标签）", "40×20 毫米（热敏标签）", "40×30 毫米（热敏标签）", "50×30 毫米（热敏标签）", "60×40 毫米（热敏标签）", "A4 不干胶 3×8（70×37）"};
         new AlertDialog.Builder(act).setTitle("选择标签纸尺寸")
                 .setItems(labels, (d, w) -> {
                     tpl = keys[w];
                     tplPill.setText(labels[w].split("（")[0] + " ▾");
+                    renderPreview();
                 }).show();
+    }
+
+    private String specOf(Models.LabelJob j) {
+        String spec = j.product.spec;
+        if (j.unit != null) {
+            String uInfo = "1" + j.unit.name + "=" + j.unit.rate + j.product.unit;
+            return (showSpec && !spec.isEmpty()) ? (spec + " · " + uInfo) : uInfo;
+        }
+        return showSpec ? spec : "";
+    }
+
+    private void startPrint() {
+        List<String> warns = new ArrayList<>();
+        for (Models.LabelJob j : store.labelQueue) {
+            if (j.copies <= 0) continue;
+            BarcodeGenHelper.LabelLayout ly = BarcodeGenHelper.computeLayout(
+                    tpl, autoFit, BarcodeGenHelper.DEFAULT_DPI, showCo, store.companyName,
+                    j.product.name, specOf(j), showPrice && store.seesPrice, j.code());
+            if (!ly.issues.isEmpty()) {
+                warns.add(j.product.name + "：" + String.join("；", ly.issues));
+            }
+        }
+        if (!warns.isEmpty()) {
+            StringBuilder msg = new StringBuilder("以下标签存在排版或可扫性提醒（不会悄悄隐藏内容）：\n\n");
+            for (int i = 0; i < Math.min(5, warns.size()); i++) msg.append("• ").append(warns.get(i)).append("\n");
+            if (warns.size() > 5) msg.append("……另有 ").append(warns.size() - 5).append(" 项");
+            new AlertDialog.Builder(act).setTitle("标签检查提醒").setMessage(msg.toString())
+                    .setNegativeButton("取消调整", null)
+                    .setPositiveButton("仍然打印", (d, w) -> BarcodeGenHelper.printLabels(act, store.companyName, store.labelQueue, tpl, showCo, showSpec, showPrice, store.seesPrice, autoFit))
+                    .show();
+            return;
+        }
+        BarcodeGenHelper.printLabels(act, store.companyName, store.labelQueue, tpl, showCo, showSpec, showPrice, store.seesPrice, autoFit);
     }
 
     private void renderAll() {
@@ -205,20 +242,33 @@ public class LabelTab implements TabPage {
         }
         previewCard.setVisibility(View.VISIBLE);
         String code = previewJob.code();
+        String spec = specOf(previewJob);
+        BarcodeGenHelper.LabelLayout ly = BarcodeGenHelper.computeLayout(
+                tpl, autoFit, BarcodeGenHelper.DEFAULT_DPI, showCo, store.companyName,
+                previewJob.product.name, spec, showPrice && store.seesPrice, code);
+
         LinearLayout row = Ui.row(act);
-        LinearLayout barBox = Ui.row(act);
+        LinearLayout barBox = Ui.col(act);
+        barBox.setGravity(Gravity.CENTER);
         barBox.setBackground(Ui.outlined(act, Color.WHITE, Ui.LINE, 1, 10));
         barBox.setPadding(Ui.dp(act, 6), Ui.dp(act, 4), Ui.dp(act, 6), Ui.dp(act, 4));
         ImageView barImg = new ImageView(act);
-        Bitmap bmp = BarcodeGenHelper.renderBarcodeBitmap(code,
-                BarcodeGenHelper.supportsCode128(code) ? BarcodeFormat.CODE_128 : BarcodeFormat.QR_CODE, 420, 110);
+        int bmpW = ly.format == BarcodeFormat.QR_CODE ? 180 : 420;
+        int bmpH = ly.format == BarcodeFormat.QR_CODE ? 180 : Math.max(70, (int) Math.round(ly.barH * 10));
+        Bitmap bmp = BarcodeGenHelper.renderBarcodeBitmap(code, ly.format, bmpW, bmpH);
         if (bmp != null) barImg.setImageBitmap(bmp);
         barImg.setBackgroundColor(Color.WHITE);
-        barBox.addView(barImg, new LinearLayout.LayoutParams(Ui.dp(act, 146), Ui.dp(act, 46)));
+        int dispW = ly.format == BarcodeFormat.QR_CODE ? Ui.dp(act, 62) : Ui.dp(act, (int) Math.max(96, Math.min(168, ly.wMm * 3.4)));
+        int dispH = ly.format == BarcodeFormat.QR_CODE ? Ui.dp(act, 62) : Ui.dp(act, (int) Math.max(30, Math.min(58, ly.barH * 4.5)));
+        barBox.addView(barImg, new LinearLayout.LayoutParams(dispW, dispH));
+        barBox.addView(Ui.tv(act, ly.wMm + "×" + ly.hMm + "mm · " + ly.format.name() + (autoFit ? " · 自动" : ""), 10, Ui.MUTED, false));
 
         LinearLayout info = Ui.col(act);
         info.addView(Ui.tv(act, previewJob.product.name + (previewJob.unit != null ? " [" + previewJob.unit.name + "]" : ""), 14, Ui.INK, true));
         info.addView(Ui.tv(act, code, 12, Ui.MUTED, false));
+        if (!ly.issues.isEmpty()) {
+            info.addView(Ui.tv(act, "⚠ " + String.join("；", ly.issues), 11, Ui.DANGER, false));
+        }
         TextView bigBtn = Ui.badge(act, "全屏亮码", Ui.ACCENT_SOFT, Ui.ACCENT);
         bigBtn.setBackground(Ui.rippleOutlined(act, Ui.ACCENT_SOFT, Ui.ACCENT_BORDER, 1, 8));
         bigBtn.setOnClickListener(v -> BarcodeGenHelper.showFullscreenBarcode(act, previewJob.product.name,

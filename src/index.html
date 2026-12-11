@@ -1075,7 +1075,63 @@ const ppAllocs = p => (Array.isArray(p.appliedOrders) && p.appliedOrders.length)
 const ppApplied = p => +sum(ppAllocs(p), a => +a.amount || 0).toFixed(2);
 const ppRemaining = p => +Math.max(0, (+p.amount || 0) - ppApplied(p)).toFixed(2);
 const unappliedParty = (kind, pid) => sum((db.partyPayments || []).filter(p => p.partyType === (kind === 'sales' ? 'customer' : 'supplier') && (!pid || p.partyId === pid)), ppRemaining);
-const partyDue = (kind, pid) => { const C = ORD[kind], openBal = pid ? (+((byId(db[C.party], pid) || {}).openingBalance) || 0) : sum(db[C.party], p => +p.openingBalance || 0); return +(openBal + sum(db[C.db].filter(o => o.status !== '已作废' && (!pid || o[C.partyKey] === pid)), o => unpaidOf(kind, o)) - retUnpaid(kind, pid) - unappliedParty(kind, pid)).toFixed(2); };
+// 粮食单据按显式关联档案（partyId / stationId / splits[].customerId）归集到客户/供应商台账，绝不按姓名或金额猜测；待结余额与粮食模块结算台账一致
+function grainPartyEntries(type, pid) {
+  const isC = type === 'customers';
+  const out = [];
+  for (const o of (db.grainDocs || [])) {
+    if (!o || o.status === '已作废') continue;
+    const isOut = o.dir === 'out';
+    const docAmt = +o.totalAmount || 0, docPaid = +o.paid || 0, docUnpaid = Math.max(0, +(docAmt - docPaid).toFixed(2));
+    if (isC) {
+      if (!isOut) continue;
+      const splits = Array.isArray(o.splits) ? o.splits : [];
+      if (splits.length) {
+        if (pid) {
+          const mine = splits.filter(s => s && s.customerId === pid);
+          if (mine.length) {
+            const amt = +sum(mine, s => +(s.settleAmount ?? s.allocAmount ?? 0)).toFixed(2);
+            const paid = docAmt > 0 ? +Math.min(amt, docPaid * (amt / docAmt)).toFixed(2) : 0;
+            out.push({ doc: o, id: o.id, no: o.no, date: o.date, amount: amt, paid, unpaid: Math.max(0, +(amt - paid).toFixed(2)), role: '混售分摊' });
+            continue;
+          }
+          if (o.stationId === pid) {
+            out.push({ doc: o, id: o.id, no: o.no, date: o.date, amount: docAmt, paid: docPaid, unpaid: docUnpaid, role: '收粮粮站' });
+          }
+        } else if (o.stationId || splits.some(s => s && s.customerId)) {
+          out.push({ doc: o, id: o.id, no: o.no, date: o.date, amount: docAmt, paid: docPaid, unpaid: docUnpaid, role: '混售出库' });
+        }
+      } else {
+        const cids = uniq([o.partyId && (o.partyType === 'customer' || !o.partyType) ? o.partyId : '', o.stationId || ''].filter(Boolean));
+        if (pid ? cids.includes(pid) : cids.length > 0) {
+          out.push({ doc: o, id: o.id, no: o.no, date: o.date, amount: docAmt, paid: docPaid, unpaid: docUnpaid, role: o.stationId === pid && o.partyId !== pid ? '收粮粮站' : '售粮客户' });
+        }
+      }
+    } else {
+      if (isOut) continue;
+      if (o.partyId && (o.partyType === 'supplier' || !o.partyType) && (!pid || o.partyId === pid)) {
+        out.push({ doc: o, id: o.id, no: o.no, date: o.date, amount: docAmt, paid: docPaid, unpaid: docUnpaid, role: '收购供应商' });
+      }
+    }
+  }
+  return out.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+}
+const grainPartyDue = (kind, pid) => +sum(grainPartyEntries(kind === 'sales' ? 'customers' : 'suppliers', pid), e => e.unpaid).toFixed(2);
+function grainUnlinkedDocs(type) {
+  const isC = type === 'customers';
+  return (db.grainDocs || []).filter(o => {
+    if (!o || o.status === '已作废') return false;
+    if (isC) {
+      if (o.dir !== 'out') return false;
+      const hasMain = !!(o.partyId && (o.partyType === 'customer' || !o.partyType)) || !!o.stationId;
+      const splits = Array.isArray(o.splits) ? o.splits : [];
+      if (splits.length) return !o.stationId && splits.some(s => !s.customerId);
+      return !hasMain;
+    }
+    return o.dir !== 'out' && !(o.partyId && (o.partyType === 'supplier' || !o.partyType));
+  });
+}
+const partyDue = (kind, pid) => { const C = ORD[kind], openBal = pid ? (+((byId(db[C.party], pid) || {}).openingBalance) || 0) : sum(db[C.party], p => +p.openingBalance || 0); return +(openBal + sum(db[C.db].filter(o => o.status !== '已作废' && (!pid || o[C.partyKey] === pid)), o => unpaidOf(kind, o)) - retUnpaid(kind, pid) - unappliedParty(kind, pid) + grainPartyDue(kind, pid)).toFixed(2); };
 const isSalesKind = kind => kind === 'sales' || kind === 'salesReturn';
 const lineDoneQty = (kind, o, i) => {
   if (i.fulfilledQty != null) return +i.fulfilledQty || 0;
@@ -5742,6 +5798,28 @@ async function repGen() {
 /* ---------- 条码标签打印 ---------- */
 // Code 128：全数字且偶数位用 C 码集（更短），否则用 B 码集（ASCII 32~126）
 const C128 = '212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 113222 123122 123221 223211 221132 221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 232121 111323 131123 131321 112313 132113 132311 211313 231113 231311 112133 112331 132131 113123 113321 133121 313121 211331 231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 314111 221411 431111 111224 111422 121124 121421 141122 141221 112214 112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 111242 121142 121241 114212 124112 124211 411212 421112 421211 212141 214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 114131 311141 411131 211412 211214 211232 2331112'.split(' ');
+const EAN_L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
+const EAN_G = ['0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111'];
+const EAN_R = ['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100'];
+const EAN_P = ['LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL'];
+function isValidEan13(text) {
+  const s = String(text ?? '');
+  if (!/^\d{13}$/.test(s)) return false;
+  let sum = 0;
+  for (let i = 0; i < 12; i++) sum += Number(s[i]) * (i % 2 === 0 ? 1 : 3);
+  return ((10 - (sum % 10)) % 10) === Number(s[12]);
+}
+function ean13Bits(text) {
+  const s = String(text ?? '');
+  if (!isValidEan13(s)) return null;
+  const par = EAN_P[Number(s[0])];
+  let bits = '101';
+  for (let i = 1; i <= 6; i++) bits += (par[i - 1] === 'L' ? EAN_L : EAN_G)[Number(s[i])];
+  bits += '01010';
+  for (let i = 7; i <= 12; i++) bits += EAN_R[Number(s[i])];
+  bits += '101';
+  return bits;
+}
 function code128(text) {
   text = String(text);
   if (!/^[\x20-\x7e]+$/.test(text)) return null;
@@ -5749,35 +5827,172 @@ function code128(text) {
   codes.push(codes.reduce((s, c, i) => s + c * (i || 1), 0) % 103, 106);
   return codes.map(c => C128[c]).join('');
 }
-function barcodeSvg(text, h = 40) {
-  const pat = code128(text); if (!pat) return '';
-  let x = 10, bars = '';
-  [...pat].forEach((w, i) => { if (i % 2 === 0) bars += `<rect x="${x}" y="0" width="${w}" height="${h}"/>`; x += +w; });
-  return `<svg viewBox="0 0 ${x + 10} ${h}" preserveAspectRatio="none" style="width:100%;height:100%;display:block" fill="#000">${bars}</svg>`;
+function encodeBarcode(text, symbology = 'auto') {
+  const s = String(text ?? '');
+  if (!s) return null;
+  if (symbology === 'ean13' || (symbology !== 'code128' && isValidEan13(s))) {
+    const bits = ean13Bits(s);
+    if (bits) return { format: 'EAN-13', kind: 'bits', data: bits, modules: bits.length, qLeft: 11, qRight: 7, totalModules: bits.length + 18 };
+  }
+  const pat = code128(s);
+  if (!pat) return null;
+  let mods = 0;
+  for (let i = 0; i < pat.length; i++) mods += +pat[i];
+  return { format: 'CODE-128', kind: 'runs', data: pat, modules: mods, qLeft: 10, qRight: 10, totalModules: mods + 20 };
 }
-const LABELS = {l2020:['20×20 毫米（热敏标签）',20,20],l4030:['40×30 毫米（热敏标签）', 40, 30], l5030:['50×30 毫米（热敏标签）', 50, 30], l6040:['60×40 毫米（热敏标签）', 60, 40], a4:['A4 不干胶 3×8（70×37 毫米）', 70, 37]};
+function barcodeSvg(text, h = 40, opts = {}) {
+  const enc = encodeBarcode(text, opts.symbology || 'auto');
+  if (!enc) return '';
+  let bars = '';
+  if (enc.kind === 'bits') {
+    let i = 0;
+    while (i < enc.data.length) {
+      if (enc.data[i] === '1') {
+        let j = i + 1;
+        while (j < enc.data.length && enc.data[j] === '1') j++;
+        bars += `<rect x="${enc.qLeft + i}" y="0" width="${j - i}" height="${h}"/>`;
+        i = j;
+      } else i++;
+    }
+  } else {
+    let x = enc.qLeft;
+    [...enc.data].forEach((w, i) => { if (i % 2 === 0) bars += `<rect x="${x}" y="0" width="${w}" height="${h}"/>`; x += +w; });
+  }
+  let widthStyle = 'width:100%';
+  if (opts.maxWidthMm > 0) {
+    const dpi = +(opts.dpi) || 203;
+    const availDots = Math.floor(opts.maxWidthMm * dpi / 25.4);
+    const dpm = Math.floor(availDots / enc.totalModules);
+    if (dpm >= 1) {
+      const mm = +(enc.totalModules * dpm * 25.4 / dpi).toFixed(2);
+      widthStyle = `width:${Math.min(opts.maxWidthMm, mm)}mm;margin:0 auto`;
+    }
+  }
+  return `<svg viewBox="0 0 ${enc.totalModules} ${h}" preserveAspectRatio="none" shape-rendering="crispEdges" style="${widthStyle};height:100%;display:block" fill="#000">${bars}</svg>`;
+}
+const LABELS = {l2020:['20×20 毫米（热敏标签）',20,20],l4020:['40×20 毫米（热敏标签）',40,20],l4030:['40×30 毫米（热敏标签）', 40, 30], l5030:['50×30 毫米（热敏标签）', 50, 30], l6040:['60×40 毫米（热敏标签）', 60, 40], a4:['A4 不干胶 3×8（70×37 毫米）', 70, 37]};
+function computeLabelLayout(p, f, u) {
+  const tpl = LABELS[f.tpl] ? f.tpl : 'l4030';
+  const [, w, h] = LABELS[tpl];
+  const auto = f.mode === 'auto';
+  const dpi = +(f.dpi) || 203;
+  const symbology = f.symbology || 'auto';
+  const fs = Math.min(w, h * 1.4) / 40;
+  const padY = auto ? (h <= 20 ? 0.8 : 1.2) : +(h <= 20 ? Math.min(1.0, 1.5 * fs) : 1.5 * fs).toFixed(1);
+  const padX = auto ? (w <= 25 ? 1.0 : 1.5) : +(2 * fs).toFixed(1);
+  const innerW = +(w - 2 * padX).toFixed(2);
+  const innerH = +(h - 2 * padY).toFixed(2);
+  const code = String(u ? u.barcode : (p.barcode || p.sku || ''));
+  const spec = [f.spec && p.spec, u && `1${u.name}=${u.rate}${p.unit}`].filter(Boolean).join(' · ');
+  const metaParts = [];
+  if (f.showDate && f.printDate) metaParts.push(`${f.dateLabel || '打印日期'}:${f.printDate}`);
+  if (f.showOp && f.operatorName) metaParts.push(`操作员:${f.operatorName}`);
+  const metaText = metaParts.join(' · ');
+  const showPrice = !!(f.price && p.price != null);
+  const showCo = !!(f.company && db.settings.company);
+  const enc = typeof encodeBarcode === 'function' ? encodeBarcode(code, symbology) : null;
+  const availDots = Math.floor(innerW * dpi / 25.4);
+  const dotsPerModule = enc ? Math.floor(availDots / enc.totalModules) : 0;
+  const barWmm = enc && dotsPerModule >= 1 ? +(enc.totalModules * dotsPerModule * 25.4 / dpi).toFixed(2) : innerW;
+  const minBarH = h <= 20 ? 5.2 : 7.0;
+  const ptToMm = pt => pt * 0.3528;
+  const estLines = (txt, pt, maxLines) => {
+    if (!txt) return 0;
+    let units = 0;
+    for (const ch of String(txt)) units += ch.charCodeAt(0) > 127 ? 1 : 0.55;
+    const perLine = Math.max(4, innerW / Math.max(1.2, ptToMm(pt)));
+    return Math.min(maxLines, Math.max(1, Math.ceil(units / perLine)));
+  };
+  let namePt = +(9 * fs).toFixed(1), specPt = +(7 * fs).toFixed(1), pricePt = +(11 * fs).toFixed(1), coPt = +(6.5 * fs).toFixed(1), codePt = +(7 * fs).toFixed(1), metaPt = +(6 * fs).toFixed(1);
+  let barH = +(h <= 20 ? Math.max(minBarH, h * 0.30) : h * 0.28).toFixed(1);
+  let gapMm = h <= 20 ? 0.3 : 0.6;
+  let nameMaxLines = h <= 20 ? 1 : 2;
+  const calcNeedH = () => {
+    let total = barH + ptToMm(codePt) * 1.1 + gapMm;
+    let blocks = 2;
+    if (showCo) { total += ptToMm(coPt) * 1.15; blocks++; }
+    const nLines = estLines(p.name, namePt, nameMaxLines);
+    total += nLines * ptToMm(namePt) * 1.15; blocks++;
+    if (spec) { total += ptToMm(specPt) * 1.15; blocks++; }
+    if (showPrice) { total += ptToMm(pricePt) * 1.15; blocks++; }
+    if (metaText) { total += ptToMm(metaPt) * 1.15; blocks++; }
+    total += Math.max(0, blocks - 2) * gapMm;
+    return +total.toFixed(2);
+  };
+  if (auto) {
+    const scales = [1.0, 0.92, 0.85, 0.78, 0.72, 0.66];
+    let best = null;
+    for (const sc of scales) {
+      coPt = +Math.max(5.0, 6.5 * fs * sc).toFixed(1);
+      namePt = +Math.max(6.0, 9.0 * fs * sc).toFixed(1);
+      specPt = +Math.max(5.0, 7.0 * fs * sc).toFixed(1);
+      pricePt = +Math.max(6.5, 10.5 * fs * sc).toFixed(1);
+      codePt = +Math.max(5.5, 7.0 * fs * sc).toFixed(1);
+      metaPt = +Math.max(5.0, 6.0 * fs * sc).toFixed(1);
+      gapMm = sc < 0.8 ? 0.2 : (h <= 20 ? 0.3 : 0.5);
+      nameMaxLines = (h <= 20 || sc < 0.85) ? 1 : 2;
+      barH = +Math.max(minBarH, Math.min(h * 0.34, innerH * 0.36)).toFixed(1);
+      let need = calcNeedH();
+      if (need > innerH) {
+        const spare = innerH - (need - barH);
+        if (spare >= minBarH) { barH = +spare.toFixed(1); need = calcNeedH(); }
+      }
+      best = { coPt, namePt, specPt, pricePt, codePt, metaPt, gapMm, nameMaxLines, barH, need };
+      if (need <= innerH + 0.05) break;
+    }
+    if (best) ({ coPt, namePt, specPt, pricePt, codePt, metaPt, gapMm, nameMaxLines, barH } = best);
+  }
+  const needH = calcNeedH();
+  const issues = [];
+  if (!code) issues.push('缺少条码或商品编码');
+  else if (!enc && typeof encodeBarcode === 'function') issues.push('条码包含不支持的字符');
+  else if (enc) {
+    if (dotsPerModule < 1) issues.push(`条码超宽：${dpi} DPI 下无法在 ${innerW}mm 内完整打印（需 ${enc.totalModules} 模块，仅 ${availDots} 点）`);
+    else if (dotsPerModule < 2) issues.push(`条码偏密：${dpi} DPI 下最细条仅 1 点，建议缩短编码、使用 13 位 EAN-13、改 300 DPI 或更宽标签纸`);
+  }
+  if (needH > innerH + 0.2) issues.push(`内容超出 ${w}×${h}mm 标签高度（约需 ${needH.toFixed(1)}mm，可用 ${innerH.toFixed(1)}mm），请减少勾选项目或换更大标签纸`);
+  return { tpl, w, h, auto, dpi, symbology, padX, padY, innerW, innerH, code, spec, metaText, enc, dotsPerModule, barWmm, barH, coPt, namePt, specPt, pricePt, codePt, metaPt, gapMm, nameMaxLines, needH, fits: issues.length === 0, issues };
+}
 function labelHtml(p, f, u) {
   const code = u ? u.barcode : p.barcode || p.sku, spec = [f.spec && p.spec, u && `1${u.name}=${u.rate}${p.unit}`].filter(Boolean).join(' · ');
   const metaParts = [];
   if (f.showDate && f.printDate) metaParts.push(`${f.dateLabel || '打印日期'}:${f.printDate}`);
   if (f.showOp && f.operatorName) metaParts.push(`操作员:${f.operatorName}`);
-  return `<div class="lb">${f.company ? `<div class="lb-co">${esc(db.settings.company)}</div>` : ''}<div class="lb-name">${esc(p.name)}</div>
-    ${spec ? `<div class="lb-spec">${esc(spec)}</div>` : ''}${f.price && p.price != null ? `<div class="lb-price">${money(u && u.price != null ? +u.price : p.price * (u ? u.rate : 1),salesCurrency())}<small>/${esc(u ? u.name : p.unit || '')}</small></div>` : ''}
-    <div class="lb-bar">${barcodeSvg(code) || '<span>条码含不支持的字符</span>'}</div><div class="lb-code">${esc(code)}</div>${metaParts.length ? `<div class="lb-meta">${esc(metaParts.join(' · '))}</div>` : ''}</div>`;
+  const ly = (f.tpl || f.mode || f.dpi || f.symbology) ? computeLabelLayout(p, f, u) : null;
+  const svg = ly
+    ? barcodeSvg(code, 40, { maxWidthMm: ly.innerW, dpi: ly.dpi, symbology: ly.symbology })
+    : barcodeSvg(code);
+  const auto = ly && ly.auto;
+  const lbStyle = auto ? ` style="padding:${ly.padY}mm ${ly.padX}mm;gap:${ly.gapMm}mm"` : '';
+  const coStyle = auto ? ` style="font-size:${ly.coPt}pt;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"` : '';
+  const nameStyle = auto ? ` style="font-size:${ly.namePt}pt;line-height:1.15;max-height:${(ly.nameMaxLines * 1.18).toFixed(2)}em"` : '';
+  const specStyle = auto ? ` style="font-size:${ly.specPt}pt;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"` : '';
+  const priceStyle = auto ? ` style="font-size:${ly.pricePt}pt;line-height:1.1"` : '';
+  const barStyle = auto ? ` style="height:${ly.barH}mm;margin-top:0"` : '';
+  const codeStyle = auto ? ` style="font-size:${ly.codePt}pt;line-height:1"` : '';
+  const metaStyle = auto ? ` style="font-size:${ly.metaPt}pt;line-height:1.1"` : '';
+  return `<div class="lb"${lbStyle}>${f.company ? `<div class="lb-co"${coStyle}>${esc(db.settings.company)}</div>` : ''}<div class="lb-name"${nameStyle}>${esc(p.name)}</div>
+    ${spec ? `<div class="lb-spec"${specStyle}>${esc(spec)}</div>` : ''}${f.price && p.price != null ? `<div class="lb-price"${priceStyle}>${money(u && u.price != null ? +u.price : p.price * (u ? u.rate : 1),salesCurrency())}<small>/${esc(u ? u.name : p.unit || '')}</small></div>` : ''}
+    <div class="lb-bar"${barStyle}>${svg || '<span>条码含不支持的字符</span>'}</div><div class="lb-code"${codeStyle}>${esc(code)}</div>${metaParts.length ? `<div class="lb-meta"${metaStyle}>${esc(metaParts.join(' · '))}</div>` : ''}</div>`;
 }
-function labelStyle(tpl) { const [, w, h] = LABELS[tpl], sheet = tpl === 'a4', fs = Math.min(w, h * 1.4) / 40;
-    return `.lb{width:${w}mm;height:${h}mm;padding:${(1.5 * fs).toFixed(1)}mm ${(2 * fs).toFixed(1)}mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:"Microsoft YaHei","PingFang SC",sans-serif;color:#000;${sheet ? '' : 'page-break-after:always;'}}
-      .lb-co{font-size:${(6.5 * fs).toFixed(1)}pt;color:#333}.lb-name{font-size:${(9 * fs).toFixed(1)}pt;font-weight:700;line-height:1.15;max-height:2.3em;overflow:hidden}.lb-spec{font-size:${(7 * fs).toFixed(1)}pt}
-      .lb-price{font-size:${(11 * fs).toFixed(1)}pt;font-weight:800}.lb-price small{font-size:.6em;font-weight:400}.lb-bar svg{width:100%;height:100%}.lb-bar{height:${(h * .28).toFixed(1)}mm;flex-shrink:0;margin-top:1mm}.lb-code{font:${(7 * fs).toFixed(1)}pt/1 Consolas,monospace;text-align:center;letter-spacing:.5px}
+function labelStyle(tpl) { const [, w, h] = LABELS[tpl], sheet = tpl === 'a4', fs = Math.min(w, h * 1.4) / 40, compact = h <= 20;
+    const padY = compact ? Math.min(1.0, 1.5 * fs) : 1.5 * fs, padX = 2 * fs;
+    const barH = compact ? Math.max(5.2, h * .30) : h * .28;
+    return `.lb,.lb *{box-sizing:border-box}.lb{width:${w}mm;height:${h}mm;padding:${padY.toFixed(1)}mm ${padX.toFixed(1)}mm;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;font-family:"Microsoft YaHei","PingFang SC",sans-serif;color:#000;background:#fff;${sheet ? '' : 'page-break-after:always;'}}
+      .lb-co{font-size:${(6.5 * fs).toFixed(1)}pt;color:#333;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lb-name{font-size:${(9 * fs).toFixed(1)}pt;font-weight:700;line-height:1.15;max-height:${compact ? '1.2em' : '2.3em'};overflow:hidden}.lb-spec{font-size:${(7 * fs).toFixed(1)}pt;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .lb-price{font-size:${(11 * fs).toFixed(1)}pt;font-weight:800;line-height:1.1}.lb-price small{font-size:.6em;font-weight:400}.lb-bar svg{width:100%;height:100%}.lb-bar{height:${barH.toFixed(1)}mm;flex-shrink:0;margin-top:${compact ? '0.4mm' : '1mm'};display:flex;align-items:center;justify-content:center}.lb-code{font:${(7 * fs).toFixed(1)}pt/1 Consolas,monospace;text-align:center;letter-spacing:.5px}
       .lb-meta{font-size:${(6 * fs).toFixed(1)}pt;color:#222;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       ${sheet ? '.sheet{display:grid;grid-template-columns:repeat(3,70mm);grid-auto-rows:37mm;width:210mm}.sheet .lb{border:0}' : ''}`; }
 
 function labelOpen() {
   const src = (lists.products && lists.products.last) || db.products;
   if (!src.length) return toast('没有可打印的商品', 'error');
-  const f = Object.assign({tpl:'l4030', company:false, spec:true, price:seesPrice(), showDate:false, dateLabel:'打印日期', printDate:today(), showOp:false, operatorName:ME.name}, prefs.label || {});
+  const f = Object.assign({tpl:'l4030', mode:'fixed', dpi:203, symbology:'auto', company:false, spec:true, price:seesPrice(), showDate:false, dateLabel:'打印日期', printDate:today(), showOp:false, operatorName:ME.name}, prefs.label || {});
+  if (!LABELS[f.tpl]) f.tpl = 'l4030';
   openModal(`${modalHead('打印条码标签')}<div class="m-body">
     <div class="form-grid"><label class="field"><span>标签纸</span><select id="lbTpl">${Object.entries(LABELS).map(([k, v]) => `<option value="${k}" ${k === f.tpl ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
+    <label class="field"><span>排版模式</span><select id="lbMode"><option value="fixed" ${f.mode !== 'auto' ? 'selected' : ''}>固定模板（原样式）</option><option value="auto" ${f.mode === 'auto' ? 'selected' : ''}>自动适配模板（按纸张与内容自动缩放）</option></select></label>
+    <label class="field"><span>打印分辨率与码制</span><div style="display:flex;gap:6px"><select id="lbDpi" class="select" style="width:115px"><option value="203" ${+f.dpi !== 300 ? 'selected' : ''}>203 DPI</option><option value="300" ${+f.dpi === 300 ? 'selected' : ''}>300 DPI</option></select><select id="lbSym" class="select" style="flex:1"><option value="auto" ${f.symbology !== 'code128' ? 'selected' : ''}>自动（13位合法码用 EAN-13，其余 Code 128）</option><option value="code128" ${f.symbology === 'code128' ? 'selected' : ''}>统一 Code 128</option></select></div></label>
     <div class="field"><span>标签内容</span><div style="display:flex;gap:14px;flex-wrap:wrap;padding-top:8px">
       <label class="chk"><input type="checkbox" id="lbCo" ${f.company ? 'checked' : ''}>公司名</label><label class="chk"><input type="checkbox" id="lbSpec" ${f.spec ? 'checked' : ''}>规格</label>
       ${seesPrice() ? `<label class="chk"><input type="checkbox" id="lbPrice" ${f.price ? 'checked' : ''}>售价</label>` : ''}
@@ -5791,34 +6006,48 @@ function labelOpen() {
         <div class="table-wrap" style="max-height:40vh;overflow:auto"><table class="tbl items compact"><thead><tr><th>商品</th><th>条码</th><th style="width:90px">张数</th></tr></thead><tbody id="lbRows">
         ${src.flatMap(p => [`<tr data-pid="${p.id}" data-u=""><td><b data-i18n-user>${esc(p.name)}</b><div class="sub-t">${esc(p.spec || '')}</div></td><td class="sub-t">${esc(p.barcode || p.sku)}${code128(p.barcode || p.sku) ? '' : ' <span class="neg">不支持</span>'}</td><td><input type="number" min="0" step="1" value="1"></td></tr>`,
           ...(p.units || []).filter(u => u.barcode).map(u => `<tr data-pid="${p.id}" data-u="${esc(u.name)}"><td><b data-i18n-user>${esc(p.name)}</b> <span class="badge blue plain">${esc(u.name)}×${u.rate}</span></td><td class="sub-t">${esc(u.barcode)}${code128(u.barcode) ? '' : ' <span class="neg">不支持</span>'}</td><td><input type="number" min="0" step="1" value="0"></td></tr>`)]).join('')}</tbody></table></div></div>
-      <div><b>预览</b><div id="lbPrev" style="margin-top:8px;background:#fff;color:#000;border:1px dashed var(--border);border-radius:6px;padding:4px"></div><p class="sub-t" id="lbCount" style="margin-top:8px"></p></div></div>
-    <p class="sub-t" style="margin-top:12px">条码用 Code 128 编码，常见扫码枪都能识别。没填条码的商品用商品编码；设了箱条码等辅助单位条码的，会多出一行，可单独打。打印前请在打印对话框里选对标签打印机和纸张尺寸、边距设为「无」。</p></div>
+      <div style="max-width:280px"><b>预览</b><div id="lbPrev" style="margin-top:8px;background:#fff;color:#000;border:1px dashed var(--border);border-radius:6px;padding:4px;display:inline-block"></div><p class="sub-t" id="lbCount" style="margin-top:8px"></p><div id="lbWarn" style="margin-top:6px;font-size:12px"></div></div></div>
+    <p class="sub-t" style="margin-top:12px">默认按打印机 DPI 整数点输出条码并保留左右静区（13 位合法条码可自动用 EAN-13，其余用 Code 128）。没填条码的商品用商品编码；打印前请在打印对话框选对标签纸尺寸并将边距设为「无」。</p></div>
     <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="lbGo">${ic('printer')}打印</button></div>`, 'lg');
-  const opts = () => ({tpl:$('#lbTpl').value, company:$('#lbCo').checked, spec:$('#lbSpec').checked, price:!!($('#lbPrice') && $('#lbPrice').checked),
+  const opts = () => ({tpl:$('#lbTpl').value, mode:$('#lbMode').value, dpi:+$('#lbDpi').value || 203, symbology:$('#lbSym').value, company:$('#lbCo').checked, spec:$('#lbSpec').checked, price:!!($('#lbPrice') && $('#lbPrice').checked),
     showDate:$('#lbShowDate').checked, dateLabel:$('#lbDateLabel').value, printDate:$('#lbDate').value, showOp:$('#lbShowOp').checked, operatorName:$('#lbOp').value.trim()});
   const picks = () => [...document.querySelectorAll('#lbRows tr')].map(tr => { const p = byId(db.products, tr.dataset.pid); return {p, u:tr.dataset.u ? (p.units || []).find(u => u.name === tr.dataset.u) : null, n:Math.max(0, Math.floor(+tr.querySelector('input').value || 0))}; }).filter(x => x.n > 0);
+  const checkBatch = (ps, o) => ps.map(x => ({ x, ly: computeLabelLayout(x.p, o, x.u) })).filter(r => r.ly.issues.length > 0);
   const prev = () => {
-    const o = opts(), ps = picks(), p = (ps[0] || {p:src[0]}).p;  // 预览第一张
-    $('#lbPrev').innerHTML = `<style>${labelStyle(o.tpl).replace(/page-break-after:always;/g, '')}</style>${labelHtml(p, o, (ps[0] || {}).u)}`;
-    $('#lbCount').textContent = `共 ${sum(ps, x => x.n)} 张`;
+    const o = opts(), ps = picks(), first = ps[0] || {p:src[0], u:null};
+    $('#lbPrev').innerHTML = `<style>${labelStyle(o.tpl).replace(/page-break-after:always;/g, '')}</style>${labelHtml(first.p, o, first.u)}`;
+    const ly0 = computeLabelLayout(first.p, o, first.u);
+    const bad = checkBatch(ps.length ? ps : [first], o);
+    $('#lbCount').textContent = `共 ${sum(ps, x => x.n)} 张 · ${ly0.enc ? ly0.enc.format + '（' + ly0.dotsPerModule + '点/条）' : '未编码'}`;
+    $('#lbWarn').innerHTML = bad.length
+      ? `<div style="padding:8px 10px;border-radius:8px;background:var(--red-soft);color:var(--red);line-height:1.45"><b>批量检查发现 ${bad.length} 个商品存在排版/可扫性提示：</b><br>${bad.slice(0, 4).map(r => `• ${esc(r.x.p.name)}：${esc(r.ly.issues.join('；'))}`).join('<br>')}${bad.length > 4 ? `<br>……另有 ${bad.length - 4} 个商品` : ''}</div>`
+      : `<span style="color:var(--green)">✓ 当前所选标签全部通过排版与可扫性检查</span>`;
   };
   $('#modal').addEventListener('change', prev); $('#modal').addEventListener('input', e => { if (e.target.closest('#lbRows') || e.target.id === 'lbOp' || e.target.id === 'lbDate') prev(); });
   $('#lbAll').onchange = e => { document.querySelectorAll('#lbRows input').forEach(x => { x.value = Math.max(0, Math.floor(+e.target.value || 0)); }); prev(); };
   $('#lbStock').onclick = () => { document.querySelectorAll('#lbRows tr').forEach(tr => { const p = byId(db.products, tr.dataset.pid) || {}, u = tr.dataset.u && (p.units || []).find(x => x.name === tr.dataset.u);
     tr.querySelector('input').value = Math.max(0, u ? Math.floor((p.stock || 0) / u.rate) : p.stock || 0); }); prev(); };
+  const doPrint = (o, ps) => {
+    prefs.label = o; LS.set('prefs', prefs);
+    const labels = ps.flatMap(x => Array(x.n).fill(labelHtml(x.p, o, x.u))).join('');
+    const [, w, h] = LABELS[o.tpl], sheet = o.tpl === 'a4';
+    printLabels(`<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0}@page{size:${sheet ? 'A4 portrait' : w + 'mm ' + h + 'mm'};margin:${sheet ? '10mm 0 0 0' : '0'}}${labelStyle(o.tpl)}</style>${sheet ? `<div class="sheet">${labels}</div>` : labels}`);
+  };
   $('#lbGo').onclick = () => {
     const o = opts(), ps = picks(), total = sum(ps, x => x.n);
     if (!total) return toast('请至少打印 1 张', 'error');
     if (total > 2000) return toast('一次最多打印 2000 张，请分批打印', 'error');
-    prefs.label = o; LS.set('prefs', prefs);
-    const labels = ps.flatMap(x => Array(x.n).fill(labelHtml(x.p, o, x.u))).join('');
-    const [, w, h] = LABELS[o.tpl], sheet = o.tpl === 'a4';
-    printLabels(`<style>@page{size:${sheet ? 'A4 portrait' : w + 'mm ' + h + 'mm'};margin:${sheet ? '10mm 0 0 0' : '0'}}body{margin:0}${labelStyle(o.tpl)}</style>${sheet ? `<div class="sheet">${labels}</div>` : labels}`);
+    const bad = checkBatch(ps, o);
+    if (bad.length) {
+      const detail = bad.slice(0, 5).map(r => `${esc(r.x.p.name)}：${esc(r.ly.issues.join('；'))}`).join('<br>');
+      return confirmBox(`本次批量打印中有 ${bad.length} 个商品存在排版或条码可扫性风险（系统不会悄悄隐藏内容）：<br><br>${detail}${bad.length > 5 ? `<br>……另有 ${bad.length - 5} 个商品` : ''}`, () => doPrint(o, ps), {title:'标签排版与可扫性提醒', danger:true, okText:'仍然打印'});
+    }
+    doPrint(o, ps);
   };
   prev();
 }
 function printLabels(body) {
-  printHtml('条码标签', `<!doctype html><html><head><meta charset="utf-8"><title>条码标签</title></head><body>${body}</body></html>`);
+  printHtml('条码标签', `<!doctype html><html><head><meta charset="utf-8"><title>条码标签</title><style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0}</style></head><body>${body}</body></html>`);
 }
 
 /* ---------- Excel 导入商品与期初库存 ---------- */
@@ -8563,10 +8792,11 @@ function partyPaymentView(type, id) {
   if (!party) return;
   const rows = (db.partyPayments || []).filter(p => p.partyType === (isC ? 'customer' : 'supplier') && p.partyId === id).sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
   const open = db[C.db].filter(o => o[C.partyKey] === id && o.status !== '已作废' && unpaidOf(kind, o) > 0.001);
+  const gEntries = grainPartyEntries(type, id), gDue = +sum(gEntries, e => e.unpaid).toFixed(2);
   const pending = sum(rows, ppRemaining);
   const due = partyDue(kind, id);
   openModal(`${modalHead((isC ? '客户收款' : '供应商付款') + ' · ' + esc(party.name))}<div class="m-body">
-    <div class="grid g4 mb"><div class="card kpi"><label>当前${isC ? '应收' : '应付'}</label><div class="v">${money(due)}</div></div><div class="card kpi"><label>未核销${isC ? '预收' : '预付'}</label><div class="v">${money(pending)}</div></div></div>
+    <div class="grid g4 mb"><div class="card kpi"><label>当前${isC ? '应收' : '应付'}</label><div class="v">${money(due)}</div></div><div class="card kpi"><label>未核销${isC ? '预收' : '预付'}</label><div class="v">${money(pending)}</div></div>${gEntries.length ? `<div class="card kpi"><label>其中粮食待结</label><div class="v">${money(gDue)}</div></div>` : ''}</div>
     <div class="card" style="margin-bottom:14px"><div class="card-head"><h3>登记${isC ? '收款' : '付款'}</h3><span class="sub-t">可不关联订单，作为预收 / 预付款，之后再核销</span></div><div class="card-body"><div class="form-grid">
       <label class="field"><span>日期</span><input type="date" id="ppDate" value="${today()}" max="${today()}"></label>
       <label class="field"><span>金额 <i>*</i></span><input id="ppAmount" type="number" min="0.01" step="0.01" placeholder="0.00"></label>
@@ -8593,6 +8823,10 @@ function partyPaymentView(type, id) {
       const showDetail = allocs.length > 1 || (allocs.length === 1 && rem > 0.001);
       return `<div class="card" style="margin:8px 0"><div class="card-body"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b>${money(p.amount)}</b><span class="sub-t">${p.date}</span>${st}<span class="sub-t">${esc(acctName({account:p.account}))}</span><span class="sub-t">${esc(p.note || '')}</span></div>${showDetail ? `<div class="sub-t" style="margin-top:6px">核销明细：${allocs.map(a => esc(a.no) + ' ' + money(a.amount) + (a.date ? '（' + a.date + '）' : '')).join('　')}</div>` : ''}<div style="margin-top:8px;text-align:right"><div class="ops">${rem > 0.001 && open.length ? `<button class="tbtn" data-act="partyPaymentApply" data-id="${p.id}">核销到订单</button>` : ''}<button class="tbtn danger-text" data-act="partyPaymentDel" data-id="${p.id}">删除</button></div></div></div></div>`;
     }).join('') : `<div class="empty">${emptySvg}<p>还没有往来收付款记录</p></div>`}
+    ${gEntries.length ? `<div class="line-head" style="margin-top:16px"><b>关联粮食单据（${gEntries.length}）</b><span class="sub-t" style="margin-left:8px">粮食结算余额以「农业与粮食管理 → 汇总结算单」台账为准</span></div>
+      <div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>日期</th><th>角色</th><th class="num">总额</th><th class="num">已结</th><th class="num">待结</th><th>操作</th></tr></thead><tbody>
+      ${gEntries.map(e => `<tr><td><a class="link" data-act="grainView" data-id="${esc(e.id)}">${esc(e.no)}</a></td><td>${esc(e.date)}</td><td>${badge(e.role, 'blue plain')}</td><td class="num">${money(e.amount)}</td><td class="num pos">${money(e.paid)}</td><td class="num">${e.unpaid > 0.001 ? `<b class="neg">${money(e.unpaid)}</b>` : '<span class="pos">已结清</span>'}</td><td><div class="ops">${e.doc.status === '正常' && can('grain.pay') && e.unpaid > 0.001 ? tbtn(isC ? '收款入账' : '登记预付款', 'grainPay', e.id, 'primary') : ''}${tbtn('查看', 'grainView', e.id)}</div></td></tr>`).join('')}
+      </tbody></table></div>` : ''}
   </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
   $('#ppAdd').onclick = async () => {
     const body = {partyType:isC ? 'customer' : 'supplier', partyId:id, date:$('#ppDate').value, amount:+$('#ppAmount').value, account:$('#ppAccount').value, orderId:$('#ppOrder').value, note:$('#ppNote').value.trim()};
@@ -8661,31 +8895,94 @@ function pageParty(type) {
   const money=currencyMoney(type==='customers'?'sales':'purchase');
   const isC = type === 'customers', kind = isC ? 'sales' : 'purchase', C = ORD[kind];
   const orders = pid => db[C.db].filter(o => o[C.partyKey] === pid && o.status !== '已作废');
+  const gOrders = pid => grainPartyEntries(type, pid);
+  const partyOrderCount = pid => orders(pid).length + gOrders(pid).length;
+  const partyAmount = pid => +(sum(orders(pid), orderTotal) + sum(gOrders(pid), e => e.amount)).toFixed(2);
+  const partyLastDate = pid => {
+    const dates = [...orders(pid).map(o => o.date), ...gOrders(pid).map(e => e.date)].filter(Boolean).sort();
+    return dates.length ? dates[dates.length - 1] : '-';
+  };
   const owners = isC && can('parties.all') ? uniq(db.customers.map(r => r.ownerName || r.creator)) : [];
   const filters = isC
     ? [{key:'lv', label:'全部等级', options:uniq(db.customers.map(r => r.level)), test:(r, v) => r.level === v}, ...(owners.length ? [{key:'owner', label:'全部负责人', options:owners, test:(r, v) => (r.ownerName || r.creator) === v}] : [])]
     : [{key:'cat', label:'全部类目', options:uniq(db.suppliers.map(r => r.category)), test:(r, v) => r.category === v}];
-  const active = db[type].filter(p => orders(p.id).some(o => daysBetween(o.date, today()) <= 90)).length;
+  const active = db[type].filter(p => orders(p.id).some(o => daysBetween(o.date, today()) <= 90) || gOrders(p.id).some(e => daysBetween(e.date, today()) <= 90)).length;
+  const totNormalAmt = sum(db[C.db].filter(o => o.status !== '已作废'), orderTotal);
+  const totGrainAmt = sum(grainPartyEntries(type), e => e.amount);
+  const unlinked = grainUnlinkedDocs(type);
   $('#view').innerHTML = pageHead(isC ? '客户管理' : '供应商管理', isC ? '客户档案、交易统计与应收情况' : '供应商档案、采购统计与应付情况') + `
   <div class="grid g4 mb">
     ${kpi(isC ? '客户总数' : '供应商总数', db[type].length, isC ? 'users' : 'truck', 'primary')}
     ${kpi('近 90 天活跃', active, 'sales', 'green')}
-    ${kpi(isC ? '累计销售额' : '累计采购额', moneyK(sum(db[C.db].filter(o => o.status !== '已作废'), orderTotal)), 'coin', 'blue')}
+    ${kpi(isC ? '累计销售额' : '累计采购额', moneyK(totNormalAmt + totGrainAmt), 'coin', 'blue')}
     ${kpi(isC ? '应收合计' : '应付合计', moneyK(partyDue(kind)), 'wallet', 'orange')}
   </div>
+  ${unlinked.length && can('grain.create') ? `<div class="note blue mb" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><span>另有 <b>${unlinked.length}</b> 张历史粮食单未关联${isC ? '客户' : '供应商'}档案（不会按姓名猜测归集），可手动补关联后计入台账。</span><button class="btn sm primary" data-act="grainBackfill" data-id="${type}">补关联历史粮食单</button></div>` : ''}
   <div class="card">${toolbar(type, {placeholder:'搜索名称 / 联系人 / 电话', filters, buttons:`${can('parties') ? `<button class="btn" data-act="partyImport" data-id="${type}">${ic('upload')}导入</button>` : ''}${can(kind) ? `<button class="btn" data-act="priceImport" data-id="${type}">${ic('upload')}导入专属价</button>` : ''}<button class="btn" data-act="export" data-id="${type}">${ic('download')}导出</button><button class="btn primary" data-act="add" data-id="${type}">${ic('plus')}新增${ENT[type].title}</button>`})}<div id="list-${type}"></div></div>`;
   mountList(type, {rows:() => db[type], search:r => r.name + r.contact + r.phone + (r.ownerName || ''), filters, columns:[
     {t:'名称', r:r => `<b>${esc(r.name)}</b><div class="sub-t">${esc(r.address || '')}</div>`, s:r => r.name},
     {t:'联系人', r:r => `${esc(r.contact)}<div class="sub-t">${esc(r.phone)}</div>`},
     isC ? {t:'等级', r:r => badge(r.level, r.level === 'VIP' ? 'purple plain' : 'primary plain'), s:r => LEVELS.indexOf(r.level)} : {t:'主营类目', r:r => badge(r.category || '-', 'primary plain')},
     ...(isC ? [{t:'负责人', r:r => esc(r.ownerName || r.creator || '-'), s:r => r.ownerName || r.creator || ''}] : []),
-    {t:'订单数', cls:'num', r:r => orders(r.id).length, s:r => orders(r.id).length},
-    {t:isC ? '累计消费' : '累计采购', cls:'num', r:r => money(sum(orders(r.id), orderTotal)), s:r => sum(orders(r.id), orderTotal)},
-    {t:isC ? '应收' : '应付', cls:'num', r:r => { const u = partyDue(kind, r.id); return u > 0 ? `<span class="neg">${money(u)}</span>` : money(u); }, s:r => partyDue(kind, r.id)},
-    {t:'最近交易', r:r => orders(r.id)[0]?.date || '-'},
+    {t:'订单数', cls:'num', r:r => { const gn = gOrders(r.id).length; return `${partyOrderCount(r.id)}${gn ? `<div class="sub-t">含粮食 ${gn}</div>` : ''}`; }, s:r => partyOrderCount(r.id)},
+    {t:isC ? '累计消费' : '累计采购', cls:'num', r:r => money(partyAmount(r.id)), s:r => partyAmount(r.id)},
+    {t:isC ? '应收' : '应付', cls:'num', r:r => { const u = partyDue(kind, r.id), gd = grainPartyDue(kind, r.id); return `${u > 0 ? `<span class="neg">${money(u)}</span>` : money(u)}${gd > 0.001 ? `<div class="sub-t">含粮食 ${money(gd)}</div>` : ''}`; }, s:r => partyDue(kind, r.id)},
+    {t:'最近交易', r:r => partyLastDate(r.id), s:r => partyLastDate(r.id)},
     {t:'专属价', cls:'num', r:r => { const n = Object.keys(r.prices || {}).length; return n ? `<a class="link" data-act="priceManage" data-id="${type}|${r.id}">${n} 个商品</a>` : '<span class="sub-t">-</span>'; }, s:r => Object.keys(r.prices || {}).length},
     {t:'操作', r:r => `<div class="ops">${tbtn('订单', 'partyOrders', type + '|' + r.id)}${tbtn('编辑', 'edit', type + '|' + r.id)}${tbtn('更多 ▾', 'partyMore', type + '|' + r.id)}</div>`}
-  ], bulk:{label:ENT[type].title, remove:id => `/api/${type}/${id}`}, exp:{name:ENT[type].title + '列表', cols:[['名称', r => r.name], ['联系人', r => r.contact], ['电话', r => r.phone], ['邮箱', r => r.email], [isC ? '等级' : '类目', r => isC ? r.level : r.category], ...(isC ? [['负责人', r => r.ownerName || r.creator || '']] : []), ['地址', r => r.address], ['订单数', r => orders(r.id).length], ['累计金额', r => sum(orders(r.id), orderTotal).toFixed(2)]]}});
+  ], bulk:{label:ENT[type].title, remove:id => `/api/${type}/${id}`}, exp:{name:ENT[type].title + '列表', cols:[['名称', r => r.name], ['联系人', r => r.contact], ['电话', r => r.phone], ['邮箱', r => r.email], [isC ? '等级' : '类目', r => isC ? r.level : r.category], ...(isC ? [['负责人', r => r.ownerName || r.creator || '']] : []), ['地址', r => r.address], ['订单数', r => partyOrderCount(r.id)], ['累计金额', r => partyAmount(r.id).toFixed(2)], [isC ? '应收' : '应付', r => partyDue(kind, r.id).toFixed(2)], ['最近交易', r => partyLastDate(r.id)]]}});
+}
+function partyOrdersModal(type, id) {
+  const isC = type === 'customers', kind = isC ? 'sales' : 'purchase', C = ORD[kind], party = partyById(type, id);
+  if (!party) return;
+  const money = currencyMoney(kind);
+  const norm = db[C.db].filter(o => o[C.partyKey] === id && o.status !== '已作废').sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const gRows = grainPartyEntries(type, id);
+  openModal(`${modalHead(esc(party.name) + ' · 全部交易单据')}<div class="m-body">
+    <div class="line-head" style="margin-top:0"><b>普通${C.title}（${norm.length}）</b><button class="btn sm" style="margin-left:auto" id="poJumpNorm">去${C.title}列表筛选</button></div>
+    ${norm.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>日期</th><th>状态</th><th class="num">金额</th><th class="num">待${C.payWord}</th></tr></thead><tbody>
+      ${norm.map(o => `<tr><td><a class="link" data-act="orderView" data-id="${kind}|${o.id}">${esc(o.no)}</a></td><td>${esc(o.date)}</td><td>${badge(orderDisplayStatus(kind, o))}</td><td class="num">${money(orderTotal(o))}</td><td class="num">${money(unpaidOf(kind, o))}</td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="sub-t">暂无普通订单</p>'}
+    <div class="line-head" style="margin-top:16px"><b>关联粮食单据（${gRows.length}）</b><span class="sub-t" style="margin-left:8px">结算余额以粮食结算台账为准</span><button class="btn sm" style="margin-left:auto" id="poJumpGrain">去粮食结算台账</button></div>
+    ${gRows.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>日期</th><th>角色</th><th>品种</th><th class="num">金额</th><th class="num">已结</th><th class="num">待结</th></tr></thead><tbody>
+      ${gRows.map(e => `<tr><td><a class="link" data-act="grainView" data-id="${esc(e.id)}">${esc(e.no)}</a></td><td>${esc(e.date)}</td><td>${badge(e.role, 'blue plain')}</td><td>${esc(e.doc.productName || '')}</td><td class="num">${money(e.amount)}</td><td class="num pos">${money(e.paid)}</td><td class="num">${e.unpaid > 0.001 ? `<b class="neg">${money(e.unpaid)}</b>` : '<span class="pos">已结清</span>'}</td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="sub-t">暂无关联粮食单据</p>'}
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
+  $('#poJumpNorm').onclick = () => { closeModal(); const page = isC ? 'sales' : 'purchase'; const st = getState(page); st.f = {party:id}; st.q = ''; st.page = 1; go(page); };
+  $('#poJumpGrain').onclick = () => { closeModal(); ui.agriTab = 'settle'; go('agri'); };
+}
+function grainLinkPartyModal(docId, onDone) {
+  const o = byId(db.grainDocs || [], docId); if (!o) return;
+  const isOut = o.dir === 'out', splits = Array.isArray(o.splits) ? o.splits : [];
+  const supOpts = [['', '不关联'], ...(db.suppliers || []).map(s => [s.id, s.name])];
+  const custOpts = [['', '不关联'], ...(db.customers || []).map(c => [c.id, c.name])];
+  openModal(`${modalHead('补关联粮食单往来档案 · ' + esc(o.no))}<div class="m-body">
+    <p class="sub-t" style="margin-bottom:10px">原单手填往来方：<b>${esc(o.farmerName || '-')}</b>${o.stationName ? ` · 粮站：<b>${esc(o.stationName)}</b>` : ''}（请手动选择对应档案，系统不会按姓名猜测）</p>
+    <div class="form-grid">
+      <label class="field span2"><span>${isOut ? '关联客户档案' : '关联供应商档案'}</span><select id="glParty">${(isOut ? custOpts : supOpts).map(([v, l]) => `<option value="${esc(v)}" ${v === (o.partyId || '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+      ${isOut ? `<label class="field span2"><span>关联粮站客户档案（选填）</span><select id="glStation">${custOpts.map(([v, l]) => `<option value="${esc(v)}" ${v === (o.stationId || '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>` : ''}
+      ${splits.length ? `<div class="field span2"><span>混合出库分摊客户关联</span>${splits.map((s, idx) => `<div style="display:flex;gap:8px;align-items:center;margin-top:6px"><span style="min-width:110px" class="sub-t">${esc(s.customerName || ('分摊' + (idx + 1)))}</span><select class="select glSplit" data-idx="${idx}" style="flex:1">${custOpts.map(([v, l]) => `<option value="${esc(v)}" ${v === (s.customerId || '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>`).join('')}</div>` : ''}
+    </div>
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="glSave">保存关联</button></div>`);
+  $('#glSave').onclick = async () => {
+    const body = { partyType: $('#glParty').value ? (isOut ? 'customer' : 'supplier') : '', partyId: $('#glParty').value };
+    if (isOut && $('#glStation')) body.stationId = $('#glStation').value;
+    if (splits.length) body.splits = [...document.querySelectorAll('.glSplit')].map(el => ({ index: +el.dataset.idx, customerId: el.value }));
+    try {
+      await api('PUT', `/api/graindocs/${o.id}/party`, body);
+      await reload(); closeModal(); render(); toast('已关联往来档案');
+      if (onDone) onDone();
+    } catch (e) { toast(e.message, 'error'); }
+  };
+}
+function grainBackfillModal(type) {
+  const isC = type === 'customers', docs = grainUnlinkedDocs(type);
+  openModal(`${modalHead('补关联历史粮食单（' + (isC ? '客户' : '供应商') + '）')}<div class="m-body">
+    <p class="sub-t" style="margin-bottom:10px">以下历史粮食单未关联${isC ? '客户' : '供应商'}档案，点击「补关联」手动选择对应档案后即可归集进台账：</p>
+    ${docs.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>日期</th><th>手填往来方</th><th>品种</th><th class="num">金额</th><th>操作</th></tr></thead><tbody>
+      ${docs.map(o => `<tr><td><a class="link" data-act="grainView" data-id="${esc(o.id)}">${esc(o.no)}</a></td><td>${esc(o.date)}</td><td>${esc(o.farmerName || '-')}</td><td>${esc(o.productName || '')}</td><td class="num">${money(o.totalAmount)}</td><td><button class="tbtn" data-act="grainLinkParty" data-id="${esc(o.id)}">补关联</button></td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="sub-t">全部历史粮食单均已关联往来档案</p>'}
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
 }
 
 /* ================= 页面：农业 / 粮食购销过磅（#135 + #141/#147/#148/#155） ================= */
@@ -8976,7 +9273,7 @@ function grainView(id) {
     ${o.note ? `<p style="margin-top:10px;color:var(--muted)">备注：${esc(o.note)}</p>` : ''}
     ${pays.length ? `<h4 style="margin:16px 0 8px">结算记录</h4><table class="tbl compact"><tbody>${pays.map(f => `<tr><td>${f.date}</td><td>${esc(acctName(f))}</td><td class="num">${money(f.amount)}</td><td class="sub-t">${esc(f.note || '')}</td><td style="width:1%"><div class="ops">${o.status === '正常' ? tbtn('删除', 'grainDelPay', o.id + '|' + f.id, 'danger-text') : ''}</div></td></tr>`).join('')}</tbody></table>` : ''}
   </div></div>
-  <div class="m-foot" style="flex-wrap:wrap"><span style="margin-right:auto;display:flex;gap:8px">${o.status === '正常' && !(o.paid > 0.001) ? `<button class="btn danger-text" data-act="grainVoid" data-id="${o.id}">作废</button>` : ''}${o.status === '正常' && up > 0.001 ? `<button class="btn primary" data-act="grainPay" data-id="${o.id}">${ic('coin')}${isOut ? '登记收款' : '登记预付款'}</button>` : ''}${o.status === '正常' ? `<button class="btn" id="grSignBtn">${o.signature ? '重新签字' : '手写签字'}</button>` : ''}</span>
+  <div class="m-foot" style="flex-wrap:wrap"><span style="margin-right:auto;display:flex;gap:8px">${o.status === '正常' && !(o.paid > 0.001) ? `<button class="btn danger-text" data-act="grainVoid" data-id="${o.id}">作废</button>` : ''}${o.status === '正常' && up > 0.001 ? `<button class="btn primary" data-act="grainPay" data-id="${o.id}">${ic('coin')}${isOut ? '登记收款' : '登记预付款'}</button>` : ''}${o.status !== '已作废' && can('grain.create') ? `<button class="btn" data-act="grainLinkParty" data-id="${o.id}">关联往来档案</button>` : ''}${o.status === '正常' ? `<button class="btn" id="grSignBtn">${o.signature ? '重新签字' : '手写签字'}</button>` : ''}</span>
     <select class="select" id="gPaper">${Object.entries(PAPERS).map(([k, v]) => `<option value="${k}" ${(prefs.paper || 'a4') === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select>
     <button class="btn" data-act="grainPrint" data-id="${o.id}">${ic('printer')}打印单据</button><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
   if ($('#gPaper')) $('#gPaper').onchange = e => { prefs.paper = e.target.value; LS.set('prefs', prefs); };
@@ -15039,7 +15336,9 @@ const A = {
     if (!modules.length) return toast('至少启用一个模块', 'error');
     mutate('PUT', '/api/settings', {modules}, '模块设置已保存');
   },
-  partyOrders: v => { const [t, id] = split(v); const page = t === 'customers' ? 'sales' : 'purchase'; const st = getState(page); st.f = {party:id}; st.q = ''; st.page = 1; go(page); },
+  partyOrders: v => { const [t, id] = split(v); if (grainPartyEntries(t, id).length) return partyOrdersModal(t, id); const page = t === 'customers' ? 'sales' : 'purchase'; const st = getState(page); st.f = {party:id}; st.q = ''; st.page = 1; go(page); },
+  grainLinkParty: id => grainLinkPartyModal(id),
+  grainBackfill: type => grainBackfillModal(type),
   orderNew: k => orderModal(k),
   orderEdit: v => { const [k, id] = split(v); closeModal(); orderModal(k, id); },
   payEdit: v => payEdit(...split(v)), payDel: v => payDel(...split(v)),

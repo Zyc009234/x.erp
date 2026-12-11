@@ -4710,9 +4710,11 @@ function createGrainDoc(ctx) {
       const rawSplits = b.splits.map(x => {
         const gw = round3(Math.max(0, Number(x.grossWeight || 0))), tw = round3(Math.max(0, Number(x.tareWeight || 0)));
         const sw = round3(Number(x.selfWeight || 0)) || (gw > tw ? round3(gw - tw) : 0);
+        const rawCid = str(x.customerId, 64);
+        const spRec = rawCid ? (get('customers', rawCid) || get('suppliers', rawCid) || null) : null;
         return {
-          customerId: str(x.customerId, 64),
-          customerName: str(x.customerName, 60) || ((x.customerId && (get('customers', str(x.customerId, 64)) || get('suppliers', str(x.customerId, 64))) || {}).name || ''),
+          customerId: spRec ? spRec.id : '',
+          customerName: str(x.customerName, 60) || (spRec ? spRec.name : ''),
           refDocId: str(x.refDocId, 64),
           refDocNo: str(x.refDocNo, 40),
           grossWeight: gw, tareWeight: tw,
@@ -4789,8 +4791,9 @@ function createGrainDoc(ctx) {
     const vehicleId = str(b.vehicleId, 64);
     const categories = Array.isArray(b.categories) ? [...new Set(b.categories.map(x => str(x, 20)).filter(x => ['自产', '外购', '烘干', '代售'].includes(x)))] : (category ? [category] : []);
     const catStr = categories.length ? categories.join('、') : category;
-    const stationId = dir === 'out' ? str(b.stationId, 64) : '';
-    const stationRec = stationId ? get('customers', stationId) : null;
+    const rawStationId = dir === 'out' ? str(b.stationId, 64) : '';
+    const stationRec = rawStationId ? get('customers', rawStationId) : null;
+    const stationId = stationRec ? stationRec.id : '';
     const stationName = dir === 'out' ? (str(b.stationName, 60) || stationRec?.name || '') : '';
     const saleMode = dir === 'out' ? (b.saleMode === 'mixed' || splits.length > 0 ? 'mixed' : 'single') : '';
     const doc = {
@@ -9738,6 +9741,22 @@ route('PUT', '/api/graindocs/:id', ctx => tx(() => {
   if ('driverPhone' in b) o.driverPhone = str(b.driverPhone, 30);
   if ('category' in b && ['自产', '外购', '烘干', '代售', ''].includes(b.category)) o.category = b.category;
   if ('note' in b) o.note = str(b.note, 400);
+  if ('partyId' in b || 'partyType' in b) {
+    const pid = str(b.partyId, 64);
+    const pt = b.partyType === 'supplier' || b.partyType === 'customer' ? b.partyType : (o.dir === 'out' ? 'customer' : 'supplier');
+    if (pid) {
+      const rec = get(pt === 'supplier' ? 'suppliers' : 'customers', pid) || fail('指定的往来单位档案不存在', 400);
+      o.partyType = pt; o.partyId = rec.id;
+      if (!o.farmerName) o.farmerName = rec.name;
+    } else { o.partyType = ''; o.partyId = ''; }
+  }
+  if (o.dir === 'out' && 'stationId' in b) {
+    const sid = str(b.stationId, 64);
+    if (sid) {
+      const srec = get('customers', sid) || fail('指定的粮站客户档案不存在', 400);
+      o.stationId = srec.id; if (!o.stationName) o.stationName = srec.name;
+    } else { delete o.stationId; }
+  }
   const grossWeight = 'grossWeight' in b ? round3(Math.max(0, Number(b.grossWeight || 0))) : o.grossWeight;
   const tareWeight = 'tareWeight' in b ? round3(Math.max(0, Number(b.tareWeight || 0))) : o.tareWeight;
   const rawNet = grossWeight > 0 ? round3(grossWeight - tareWeight) : o.rawNet;
@@ -9794,6 +9813,41 @@ route('PUT', '/api/graindocs/:id', ctx => tx(() => {
   Object.assign(o, { baseUnitPrice, grossWeight, tareWeight, rawNet, moisture, stdMoisture, impurity, extraDeduct, deductWeight, netWeight, estDryWeight, unitPrice, freightFee, freightPayer, grossAmount, totalAmount });
   if(o.splits?.length){const weights=o.splits.map(x=>pmQty(x.selfWeight)), amounts=pmSplit(Math.round(grossAmount*100),weights), quantities=pmSplit(Math.round(netWeight*1000),weights);o.splits=o.splits.map((x,k)=>({...x,allocAmount:amounts[k]/100,allocWeight:quantities[k]/1000,settleAmount:round2(Math.max(0,amounts[k]/100-(x.freightPayer==='self'?x.freightFee||0:0)))}));}
   put('grainDocs', o); audit(ctx, '修改粮食过磅单', `${o.no} 净重 ${netWeight} ¥${totalAmount}`); return o;
+}), { perm: 'grain.create' });
+route('PUT', '/api/graindocs/:id/party', ctx => tx(() => {
+  const o = get('grainDocs', ctx.params.id) || fail('粮食单据不存在', 404), b = ctx.body || {};
+  if (o.status === '已作废') fail('已作废单据不能补关联往来档案');
+  if ('partyId' in b || 'partyType' in b) {
+    const pid = str(b.partyId, 64);
+    const pt = b.partyType === 'supplier' || b.partyType === 'customer' ? b.partyType : (o.dir === 'out' ? 'customer' : 'supplier');
+    if (pid) {
+      const rec = get(pt === 'supplier' ? 'suppliers' : 'customers', pid) || fail('指定的往来单位档案不存在', 400);
+      o.partyType = pt; o.partyId = rec.id;
+      if (b.syncName || !o.farmerName) o.farmerName = rec.name;
+      if (b.syncName && rec.phone) o.farmerPhone = rec.phone;
+    } else { o.partyType = ''; o.partyId = ''; }
+  }
+  if (o.dir === 'out' && 'stationId' in b) {
+    const sid = str(b.stationId, 64);
+    if (sid) {
+      const srec = get('customers', sid) || fail('指定的粮站客户档案不存在', 400);
+      o.stationId = srec.id;
+      if (b.syncName || !o.stationName) o.stationName = srec.name;
+    } else { delete o.stationId; }
+  }
+  if (Array.isArray(b.splits) && Array.isArray(o.splits) && o.splits.length) {
+    o.splits = o.splits.map((sp, idx) => {
+      const patch = b.splits.find(x => x && Number(x.index) === idx);
+      if (!patch || !('customerId' in patch)) return sp;
+      const cid = str(patch.customerId, 64);
+      if (!cid) return { ...sp, customerId: '' };
+      const rec = get('customers', cid) || get('suppliers', cid) || fail(`第 ${idx + 1} 行分摊客户档案不存在`, 400);
+      return { ...sp, customerId: rec.id, customerName: (b.syncName || !sp.customerName) ? rec.name : sp.customerName };
+    });
+  }
+  put('grainDocs', o);
+  audit(ctx, '补关联粮食单往来档案', `${o.no} ${o.partyId || o.stationId || 'splits'}`);
+  return maskGrainDoc(ctx, o);
 }), { perm: 'grain.create' });
 route('PUT', '/api/graindocs/:id/signature', ctx => tx(() => {
   const o = get('grainDocs', ctx.params.id) || fail('粮食单据不存在', 404);
