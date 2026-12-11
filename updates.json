@@ -1,58 +1,57 @@
 {
   "schema": 1,
-  "latest": "2.20.4",
-  "publishedAt": "2026-12-11T12:58:24+08:00",
+  "latest": "2.20.7",
+  "publishedAt": "2026-12-11T19:41:16+00:00",
   "notes": [
-    "销售订单外部单号不再绕过审核，保留重试去重",
-    "单据导入拒绝同名商品歧义，要求唯一编码或条码",
-    "保存导入来源和内容指纹，重试不重复增减库存",
-    "销售定金保存真实币种并正确折合人民币",
-    "未发货定金计入预收账款，随实际分批发货转销",
-    "资金账单按人民币等值勾对并保留流水原币显示",
-    "销售定金支持收款记录查询、修改、删除和打印",
-    "信用额度检查扣除新单同步登记的定金",
-    "客户兼供应商采购正确带出账期和到期日",
-    "客户兼供应商支持采购导入、合并付款和采购分析",
-    "单据导入支持商品允许的小数数量及辅助单位",
-    "单据文件先预览、确认后导入，防止误选即入账",
-    "混合支付和找零按订单真实币种显示",
-    "手机财务流水改用带字段标签的卡片布局",
-    "手机销售单收货地址区域支持换行并避免标签挤压",
-    "通用下拉点选后正确收起并支持键盘及输入法操作。"
+    "分类维护不再被无关历史坏名称阻塞，支持直接修正坏名称并明确报错对象",
+    "商品批量删除遇到引用或网络失败后继续，逐项展示结果并仅重试失败项",
+    "快递发货支持仅填单号，不依赖物流模块、快递报价、省份或重量",
+    "轻量单号关联本次出库，支持分批、待审核、幂等重试与详情补登记",
+    "销售可查看有权访问订单的最小发货摘要，不额外开放库存、成本或运费权限",
+    "销售缺货可生成采购申请草稿，服务端重算缺口并防重复，复用审批及转采购流程"
   ],
   "packages": {
     "fnos": {
-      "version": "2.20.4",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.4.fpk",
-      "sha256": "c18d4d7df6704aa34053ac0c881ef92ed4fb06c0559c663edd9baf61aa2dd919",
-      "size": 1444762,
-      "file": "xerp-2.20.4.fpk",
+      "version": "2.20.7",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.20.7/xerp-2.20.7.fpk",
+      "sha256": "1c676a4a8eb650748feeebb4a189074b7f7c58ba34dffe83e81a7ad7a4ba0c40",
+      "size": 1467412,
+      "file": "xerp-2.20.7.fpk",
       "kind": "fpk"
     },
     "windows": {
-      "version": "2.20.4",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.4-windows-x64-setup.exe",
-      "sha256": "e73660b7078fb68f4591eedd1b9b61471b6ed6d0470e3cca92f4f9b9a560c82d",
-      "size": 24337185,
-      "file": "xerp-2.20.4-windows-x64-setup.exe",
+      "version": "2.20.7",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.20.7/xerp-2.20.7-windows-x64-setup.exe",
+      "sha256": "0bb89cb32ca963115fa1c3087feb9e2079ecd1fe3fc32fb1326923fcbc3e6cbf",
+      "size": 24352344,
+      "file": "xerp-2.20.7-windows-x64-setup.exe",
       "kind": "exe"
     },
     "android": {
-      "version": "2.20.4",
-      "url": "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.4-android.apk",
-      "sha256": "db7cb873eef31d0fc9005aa7c2efae6112243fee76e7a2f8b07bb5be4df33e38",
+      "version": "2.20.7",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.20.7/xerp-2.20.7-android.apk",
+      "sha256": "1e0439f1bb594e2b98446d3e64352d5af6fb31af49e73708ec3292ad46b9f47c",
       "size": 283425,
-      "file": "xerp-2.20.4-android.apk",
+      "file": "xerp-2.20.7-android.apk",
       "kind": "apk",
-      "versionCode": 22004
+      "versionCode": 22007
+    },
+    "scanner": {
+      "version": "2.20.7",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.20.7/xerp-scanner-2.20.7-android.apk",
+      "sha256": "37e6a55b0ed200a09fda4ceb39d75b49a92554bfa7dfe18cfa7718497336e1a0",
+      "size": 795496,
+      "file": "xerp-scanner-2.20.7-android.apk",
+      "kind": "apk",
+      "versionCode": 22007
     },
     "docker": {
-      "version": "2.20.4",
+      "version": "2.20.7",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:2.20.4",
+      "image": "ghcr.io/zyc009234/xerp:2.20.7",
       "offline": [
-        "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.4-docker-amd64.tar.gz",
-        "https://www.zhaoyoucai.xyz/downloads/xerp-2.20.4-docker-arm64.tar.gz"
+        "https://github.com/Zyc009234/x.erp/releases/download/v2.20.7/xerp-2.20.7-docker-amd64.tar.gz",
+        "https://github.com/Zyc009234/x.erp/releases/download/v2.20.7/xerp-2.20.7-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }

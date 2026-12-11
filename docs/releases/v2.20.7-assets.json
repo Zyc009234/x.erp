@@ -1,0 +1,133 @@
+{
+  "version": "2.20.7",
+  "releaseCommit": "523cd9c0715f3db8cccc74add0e42959a4b395e7",
+  "baselineTests": {
+    "total": 822,
+    "passed": 808,
+    "failed": 12,
+    "skipped": 2
+  },
+  "releaseTests": {
+    "total": 861,
+    "passed": 847,
+    "failed": 12,
+    "skipped": 2,
+    "newFailures": 0
+  },
+  "assets": [
+    {
+      "name": "xerp-2.20.7.fpk",
+      "size": 1467412,
+      "sha256": "1c676a4a8eb650748feeebb4a189074b7f7c58ba34dffe83e81a7ad7a4ba0c40"
+    },
+    {
+      "name": "xerp-2.20.7-windows-x64-setup.exe",
+      "size": 24352344,
+      "sha256": "0bb89cb32ca963115fa1c3087feb9e2079ecd1fe3fc32fb1326923fcbc3e6cbf"
+    },
+    {
+      "name": "xerp-2.20.7-android.apk",
+      "size": 283425,
+      "sha256": "1e0439f1bb594e2b98446d3e64352d5af6fb31af49e73708ec3292ad46b9f47c"
+    },
+    {
+      "name": "xerp-scanner-2.20.7-android.apk",
+      "size": 795496,
+      "sha256": "37e6a55b0ed200a09fda4ceb39d75b49a92554bfa7dfe18cfa7718497336e1a0"
+    },
+    {
+      "name": "xerp-2.20.7-docker-amd64.tar.gz",
+      "size": 62704185,
+      "sha256": "cffa9ec4e32466ac56c77e13ebc4bbe177a151bb6649e8ab7a393944487d372b"
+    },
+    {
+      "name": "xerp-2.20.7-docker-arm64.tar.gz",
+      "size": 62323129,
+      "sha256": "af6a36af5843ad48517b6faf50cc382df475e54f2881a3c6a2b8c1e768cf7eec"
+    }
+  ],
+  "verification": {
+    "fpk": {
+      "version": "2.20.7",
+      "appname": "xerp",
+      "signature": "RSA-SHA256: Verified OK",
+      "checksums": 16,
+      "payloadFiles": 18,
+      "matchesActionsPayload": true,
+      "matchesReleaseSource": true,
+      "privateKeyExcluded": true,
+      "size": 1467412,
+      "sha256": "1c676a4a8eb650748feeebb4a189074b7f7c58ba34dffe83e81a7ad7a4ba0c40"
+    },
+    "packages": [
+      {
+        "file": "xerp-2.20.7-android.apk",
+        "package": "com.xerp.client",
+        "versionName": "2.20.7",
+        "versionCode": 22007,
+        "signature": "APK v2: Verified OK",
+        "contentDigestVerified": true,
+        "certificateSha256": "25cae40694acdb2e449ac3dbfc9e6d6c5c4dcb42b4aeab431f363ca86a9726ce"
+      },
+      {
+        "file": "xerp-scanner-2.20.7-android.apk",
+        "package": "com.xerp.scanner",
+        "versionName": "2.20.7",
+        "versionCode": 22007,
+        "signature": "APK v2: Verified OK",
+        "contentDigestVerified": true,
+        "certificateSha256": "25cae40694acdb2e449ac3dbfc9e6d6c5c4dcb42b4aeab431f363ca86a9726ce"
+      },
+      {
+        "file": "xerp-2.20.7-docker-amd64.tar.gz",
+        "architecture": "amd64",
+        "tags": [
+          "ghcr.io/zyc009234/xerp:2.20.7",
+          "ghcr.io/zyc009234/xerp:latest"
+        ],
+        "releaseSourceFilesVerified": 4
+      },
+      {
+        "file": "xerp-2.20.7-docker-arm64.tar.gz",
+        "architecture": "arm64",
+        "tags": [
+          "ghcr.io/zyc009234/xerp:2.20.7",
+          "ghcr.io/zyc009234/xerp:latest"
+        ],
+        "releaseSourceFilesVerified": 4
+      },
+      {
+        "file": "xerp-2.20.7-windows-x64-setup.exe",
+        "format": "Windows PE installer",
+        "size": 24352344
+      }
+    ],
+    "workflows": [
+      {
+        "name": "windows",
+        "url": "https://github.com/Zyc009234/x.erp/actions/runs/48707104094",
+        "conclusion": "success"
+      },
+      {
+        "name": "android",
+        "url": "https://github.com/Zyc009234/x.erp/actions/runs/48707104086",
+        "conclusion": "success"
+      },
+      {
+        "name": "android-scanner",
+        "url": "https://github.com/Zyc009234/x.erp/actions/runs/48707104316",
+        "conclusion": "success"
+      },
+      {
+        "name": "docker",
+        "url": "https://github.com/Zyc009234/x.erp/actions/runs/48707104119",
+        "conclusion": "success"
+      }
+    ]
+  },
+  "metadataChecks": {
+    "total": 85,
+    "passed": 85,
+    "failed": 0
+  }
+}
