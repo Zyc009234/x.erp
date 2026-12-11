@@ -58,10 +58,12 @@ nav::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.38)}
 [data-theme=light][data-side=light] .nav-item.on::before{background:var(--primary)}
 [data-theme=light][data-side=light] .side-foot{color:#94a3b8}
 #scanFab{display:none}
-.native #scanFab{display:flex;position:fixed;right:18px;bottom:22px;z-index:9000;width:56px;height:56px;border-radius:50%;align-items:center;justify-content:center;background:var(--primary);color:#fff;box-shadow:0 6px 20px rgba(79,70,229,.45)}
+.native #scanFab{display:flex;position:fixed;right:18px;bottom:calc(22px + env(safe-area-inset-bottom, 0px));z-index:9000;width:56px;height:56px;border-radius:50%;align-items:center;justify-content:center;background:var(--primary);color:#fff;box-shadow:0 6px 20px rgba(79,70,229,.45);transition:bottom .15s}
 .native #scanFab svg.i{width:26px;height:26px}
 .native #scanFab:active{transform:scale(.94)}
-.native #scanFab.in-modal{bottom:96px}
+.native #scanFab.in-modal{bottom:calc(84px + env(safe-area-inset-bottom, 0px))}
+.native #scanFab.kb-open{bottom:16px}
+html.printing #scanFab{display:none!important}
 #printRoot{display:none}
 html.printing #printRoot{display:block;position:fixed;inset:0;background:#fff;z-index:99998;overflow:auto;padding:8px 8px 60px}
 #printClose{position:fixed;right:14px;top:14px;z-index:99999;border:0;border-radius:999px;padding:10px 18px;background:#4f46e5;color:#fff;font:14px/1 system-ui,"Microsoft YaHei";box-shadow:0 6px 18px rgba(0,0,0,.25)}
@@ -536,6 +538,7 @@ html.mobile .main,html.mobile .app.collapsed .main{margin-left:0}
 html.mobile .app.collapsed .sidebar{width:236px}
 html.mobile .content{padding:16px}
 html.mobile.native .content{padding-bottom:84px}
+html.mobile .tabs{width:100%;max-width:100%;box-sizing:border-box;-webkit-overflow-scrolling:touch}
 html.mobile .topbar{padding:6px 12px;gap:6px 8px}
 html.mobile .dropdown{position:fixed;left:12px;right:12px;top:60px;width:auto;max-width:none}
 html.mobile .g2,html.mobile .g4,html.mobile .g5{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -599,7 +602,7 @@ html.mobile .doc-sum b{font-size:14px}
   <aside class="sidebar">
     <div class="brand"><div class="logo">E</div><span class="brand-name">x.erp</span></div>
     <nav id="nav"></nav>
-<div class="side-foot"><span id="sideVer">v2.20.5</span> · 数据保存在服务器</div>
+<div class="side-foot"><span id="sideVer">v2.20.6</span> · 数据保存在服务器</div>
   </aside>
   <div class="backdrop" data-act="toggleSide"></div>
   <div class="main">
@@ -907,6 +910,7 @@ function isQtyInvalid(i) {
 /* ---------- 登录 ---------- */
 function showLogin(msg) {
   $('#login').classList.add('show');
+  if (typeof syncScanFab === 'function') syncScanFab();
   $('#lPass').value = window.XERP_DEMO ? 'admin123' : '';
   if (msg) toast(msg, 'error');
   setTimeout(() => (CLIENT_MODE && !$('#lServer').value ? $('#lServer') : $('#lPass')).focus(), 50);
@@ -959,6 +963,7 @@ async function enterApp() {
   $('#login').classList.remove('show');
   setupPortalUI();
   applyTheme(); render();
+  if (typeof syncScanFab === 'function') syncScanFab();
 }
 function setupPortalUI() {
   const btn = document.getElementById('portalCo');
@@ -1179,16 +1184,26 @@ function toast(msg, type = 'success') {
   if(typeof uxNoticeHistory!=='undefined'){uxNoticeHistory.unshift({at:fmtTime(new Date()),message:String(msg)});if(uxNoticeHistory.length>100)uxNoticeHistory.pop();}
   if(type==='error'){el.setAttribute('role','alert');const close=document.createElement('button');close.textContent='关闭';close.onclick=()=>el.remove();el.append(close);}else setTimeout(() => { el.style.transition = '.3s'; el.style.opacity = 0; setTimeout(() => el.remove(), 300); }, 3000);
 }
+function syncScanFab() {
+  const fab = document.getElementById('scanFab');
+  if (!fab) return;
+  const loginOpen = !!($('#login') && $('#login').classList.contains('show'));
+  const printing = document.documentElement.classList.contains('printing');
+  const maskOpen = !!($('#mask') && $('#mask').classList.contains('show'));
+  const pickOpen = !!document.getElementById('pickMask');
+  const m = $('#modal');
+  const isPureConfirm = maskOpen && !pickOpen && !!m && !!m.querySelector('.confirm-ic') && !m.querySelector('input,select,textarea');
+  const hide = !ME || loginOpen || printing || isPureConfirm;
+  fab.style.display = hide ? 'none' : '';
+  fab.classList.toggle('in-modal', !hide && (maskOpen || pickOpen));
+  const vv = window.visualViewport;
+  const kbOpen = !hide && !!vv && vv.height > 0 && vv.height < 420;
+  fab.classList.toggle('kb-open', kbOpen);
+}
 function openModal(html, size = '') {
   const m = $('#modal'); const revision=Symbol(); m._dirtyRevision=revision; m._dirtyBase = null; m.className = 'modal ' + size; m.innerHTML = html; $('#mask').classList.add('show');
   queueMicrotask(() => { if(m._dirtyRevision===revision)m._dirtyBase=modalFormState(m); });
-  const fab = document.getElementById('scanFab');
-  if (fab) {
-    // 明细表、以及任何带表单字段的弹窗（新增/编辑商品、客户等）都要能扫码
-    const needScan = !!m.querySelector('.tbl.items, .field');
-    fab.style.display = needScan ? '' : 'none';
-    fab.classList.toggle('in-modal', needScan);
-  }
+  syncScanFab();
 }
 function modalFormState(m) {
   return JSON.stringify([...m.querySelectorAll('input,select,textarea')].filter(e=>!e.disabled&&e.type!=='search').map(e=>[e.id,e.name,e.type==='checkbox'||e.type==='radio'?e.checked:e.value]));
@@ -1200,8 +1215,7 @@ function requestCloseModal() {
 }
 function closeModal() {
   closePicker(); $('#mask').classList.remove('show'); $('#modal').innerHTML = '';
-  const fab = document.getElementById('scanFab');
-  if (fab) { fab.style.display = ''; fab.classList.remove('in-modal'); }
+  syncScanFab();
 }
 function modalHead(title) { return `<div class="m-head"><h3>${title}</h3><button class="icon-btn sm" data-act="closeModal">${ic('x')}</button></div>`; }
 function confirmBox(msg, onOk, {title = '确认操作', danger = true, okText = '确定'} = {}) {
@@ -1828,6 +1842,7 @@ function popMenu(anchor, items) {
   const m = document.createElement('div'); m.className = 'pop-menu'; m._anchor = anchor;
   m.innerHTML = items.map(([l, act, id, cls]) => `<button class="${cls || ''}" data-act="${act}" data-id="${esc(id)}">${l}</button>`).join('');
   document.body.appendChild(m);
+  if (typeof syncScanFab === 'function') syncScanFab();
   const r = anchor.getBoundingClientRect(), h = m.offsetHeight, w = m.offsetWidth;
   m.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + 'px';
   m.style.top = (r.bottom + h + 8 > innerHeight ? r.top - h - 4 : r.bottom + 4) + 'px';
@@ -2614,7 +2629,7 @@ function findProduct(v) {
   return db.products.find(p => p.sku === v || p.barcode === v || prodLabel(p) === v) || db.products.find(p => unitByCode(p, v)) || db.products.find(p => p.sku.toLowerCase() === v.toLowerCase() || p.name === v) || null;
 }
 /* ---------- 选择商品：左边分类、上面搜索、可多选，一次加进开单明细；叠在开单弹窗上面，不关掉它 ---------- */
-const closePicker = () => { const m = $('#pickMask'); if (m) { m.remove(); return true; } return false; };
+const closePicker = () => { const m = $('#pickMask'); if (m) { m.remove(); if (typeof syncScanFab === 'function') syncScanFab(); return true; } return false; };
 /* ---------- 商品图片：<img data-pimg> 由下面的观察器带着登录凭证去取，缓存成 blob 地址；p.img 是版本号，换图后自动刷新 ---------- */
 const PIMG = new Map();
 const pimg = (p, size = 36, view = true) => p && p.img ? `<img class="pimg" data-pimg="${p.id}" data-v="${esc(p.img)}" width="${size}" height="${size}" alt=""${view ? ` data-act="imgView" data-id="${p.id}" title="查看图片"` : ''}>` : '';
@@ -2681,6 +2696,7 @@ function productPicker({wh, have = [], onPick}) {
     <div class="m-foot" id="pkNewFoot" hidden><span style="margin-right:auto"></span><button class="btn" id="qnBack">返回选择</button><button class="btn primary" id="qnOk">新建并加入明细</button></div>
     <div class="m-foot"><span id="pkSel" style="margin-right:auto"></span>${can('prod.edit') ? `<button class="btn" id="pkNewBtn">${ic('plus')}新建商品</button>` : ''}<button class="btn" data-pclose>取消</button><button class="btn primary" id="pkOk">加入明细</button></div></div>`;
   document.body.appendChild(m);
+  if (typeof syncScanFab === 'function') syncScanFab();
   const drawSel = () => { $('#pkSel').innerHTML = sel.length ? `已选 <b>${sel.length}</b> 个商品 · <a class="link" id="pkClear">清空</a>` : '<span class="sub-t">点行勾选，可跨分类多选</span>'; $('#pkOk').disabled = !sel.length; };
   const drawCats = () => {
     const n = c => db.products.filter(p => !p.archived&&catMatch(p.category || '未分类',c)).length;
@@ -5840,9 +5856,146 @@ function code128(text) {
   codes.push(codes.reduce((s, c, i) => s + c * (i || 1), 0) % 103, 106);
   return codes.map(c => C128[c]).join('');
 }
+const QR_L = [null, [19,7,1,19,0,0], [34,10,1,34,0,0], [55,15,1,55,0,0], [80,20,1,80,0,0], [108,26,1,108,0,0], [136,18,2,68,0,0], [156,20,2,78,0,0], [194,24,2,97,0,0], [232,30,2,116,0,0], [274,18,2,68,2,69]];
+const QR_ALIGN = [[], [], [6,18], [6,22], [6,26], [6,30], [6,34], [6,22,38], [6,24,42], [6,26,46], [6,28,50]];
+function qrMatrix(text) {
+  const s = String(text ?? '');
+  if (!s) return null;
+  const bytes = typeof TextEncoder !== 'undefined' ? [...new TextEncoder().encode(s)] : [...unescape(encodeURIComponent(s))].map(c => c.charCodeAt(0));
+  let ver = 0;
+  for (let v = 1; v <= 10; v++) {
+    const capBits = QR_L[v][0] * 8;
+    const needBits = 4 + (v >= 10 ? 16 : 8) + bytes.length * 8;
+    if (needBits <= capBits) { ver = v; break; }
+  }
+  if (!ver) return null;
+  const [totalData, ecLen, g1Cnt, g1Len, g2Cnt, g2Len] = QR_L[ver];
+  const bits = [];
+  const pushBits = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1); };
+  pushBits(4, 4);
+  pushBits(bytes.length, ver >= 10 ? 16 : 8);
+  for (const b of bytes) pushBits(b, 8);
+  const capBits = totalData * 8;
+  for (let i = 0; i < 4 && bits.length < capBits; i++) bits.push(0);
+  while (bits.length % 8) bits.push(0);
+  const cw = [];
+  for (let i = 0; i < bits.length; i += 8) { let v = 0; for (let j = 0; j < 8; j++) v = (v << 1) | bits[i + j]; cw.push(v); }
+  for (let pad = 0; cw.length < totalData; pad++) cw.push(pad % 2 === 0 ? 0xEC : 0x11);
+  const gfMul = (a, b) => { let r = 0; for (let i = 0; i < 8; i++) { if (b & 1) r ^= a; const hi = a & 0x80; a = (a << 1) & 0xff; if (hi) a ^= 0x11d; b >>= 1; } return r; };
+  let gen = [1], alpha = 1;
+  for (let i = 0; i < ecLen; i++) {
+    const next = new Array(gen.length + 1).fill(0);
+    for (let j = 0; j < gen.length; j++) { next[j] ^= gen[j]; next[j + 1] ^= gfMul(gen[j], alpha); }
+    gen = next; alpha = gfMul(alpha, 2);
+  }
+  const rsEnc = data => {
+    const rem = new Array(ecLen).fill(0);
+    for (const d of data) {
+      const f = d ^ rem[0]; rem.shift(); rem.push(0);
+      if (f) for (let j = 0; j < ecLen; j++) rem[j] ^= gfMul(gen[j + 1], f);
+    }
+    return rem;
+  };
+  const blocks = [], ecs = [];
+  let off = 0;
+  for (let i = 0; i < g1Cnt; i++) { const b = cw.slice(off, off + g1Len); off += g1Len; blocks.push(b); ecs.push(rsEnc(b)); }
+  for (let i = 0; i < g2Cnt; i++) { const b = cw.slice(off, off + g2Len); off += g2Len; blocks.push(b); ecs.push(rsEnc(b)); }
+  const inter = [];
+  const maxD = Math.max(g1Len, g2Len);
+  for (let i = 0; i < maxD; i++) for (const b of blocks) if (i < b.length) inter.push(b[i]);
+  for (let i = 0; i < ecLen; i++) for (const e of ecs) inter.push(e[i]);
+  const n = ver * 4 + 17;
+  const base = Array.from({ length: n }, () => new Uint8Array(n));
+  const func = Array.from({ length: n }, () => new Uint8Array(n));
+  const setF = (r, c, v) => { if (r >= 0 && r < n && c >= 0 && c < n) { base[r][c] = v ? 1 : 0; func[r][c] = 1; } };
+  const finder = (r0, c0) => {
+    for (let dr = -1; dr <= 7; dr++) for (let dc = -1; dc <= 7; dc++) {
+      const inB = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+      const dark = inB && (dr === 0 || dr === 6 || dc === 0 || dc === 6 || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4));
+      setF(r0 + dr, c0 + dc, dark);
+    }
+  };
+  finder(0, 0); finder(0, n - 7); finder(n - 7, 0);
+  for (let i = 8; i < n - 8; i++) { setF(6, i, i % 2 === 0); setF(i, 6, i % 2 === 0); }
+  const ac = QR_ALIGN[ver];
+  for (const r of ac) for (const c of ac) {
+    if ((r <= 8 && c <= 8) || (r <= 8 && c >= n - 9) || (r >= n - 9 && c <= 8)) continue;
+    for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) setF(r + dr, c + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+  }
+  for (let i = 0; i <= 8; i++) { if (i !== 6) { setF(8, i, 0); setF(i, 8, 0); } }
+  for (let i = 0; i < 8; i++) { setF(8, n - 1 - i, 0); setF(n - 1 - i, 8, 0); }
+  setF(n - 8, 8, 1);
+  if (ver >= 7) {
+    let v = ver << 12;
+    for (let i = 5; i >= 0; i--) if ((v >> (i + 12)) & 1) v ^= 0x1f25 << i;
+    const vb = (ver << 12) | v;
+    for (let i = 0; i < 18; i++) {
+      const bit = (vb >> i) & 1, a = Math.floor(i / 3), b = n - 11 + (i % 3);
+      setF(a, b, bit); setF(b, a, bit);
+    }
+  }
+  const stream = [];
+  for (const b of inter) for (let i = 7; i >= 0; i--) stream.push((b >> i) & 1);
+  let si = 0, up = true;
+  for (let col = n - 1; col > 0; col -= 2) {
+    if (col === 6) col--;
+    for (let step = 0; step < n; step++) {
+      const r = up ? n - 1 - step : step;
+      for (let dc = 0; dc < 2; dc++) {
+        const c = col - dc;
+        if (!func[r][c]) base[r][c] = si < stream.length ? stream[si++] : 0;
+      }
+    }
+    up = !up;
+  }
+  const masks = [
+    (r, c) => (r + c) % 2 === 0, (r, c) => r % 2 === 0, (r, c) => c % 3 === 0, (r, c) => (r + c) % 3 === 0,
+    (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0, (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
+    (r, c) => (((r * c) % 2) + ((r * c) % 3)) % 2 === 0, (r, c) => (((r + c) % 2) + ((r * c) % 3)) % 2 === 0
+  ];
+  const penalty = g => {
+    let p = 0, dark = 0;
+    for (let r = 0; r < n; r++) {
+      let runR = 1, runC = 1;
+      for (let c = 0; c < n; c++) {
+        if (g[r][c]) dark++;
+        if (c > 0) { if (g[r][c] === g[r][c - 1]) runR++; else { if (runR >= 5) p += runR - 2; runR = 1; } }
+        if (c > 0) { if (g[c][r] === g[c - 1][r]) runC++; else { if (runC >= 5) p += runC - 2; runC = 1; } }
+        if (r < n - 1 && c < n - 1 && g[r][c] === g[r][c + 1] && g[r][c] === g[r + 1][c] && g[r][c] === g[r + 1][c + 1]) p += 3;
+      }
+      if (runR >= 5) p += runR - 2;
+      if (runC >= 5) p += runC - 2;
+    }
+    p += Math.floor(Math.abs(dark * 100 / (n * n) - 50) / 5) * 10;
+    return p;
+  };
+  let best = null, bestP = 1e9;
+  for (let m = 0; m < 8; m++) {
+    const g = base.map((row, r) => row.map((v, c) => (!func[r][c] && masks[m](r, c)) ? (v ^ 1) : v));
+    const fd = (1 << 3) | m;
+    let rem = fd << 10;
+    for (let i = 4; i >= 0; i--) if ((rem >> (i + 10)) & 1) rem ^= 0x537 << i;
+    const fb = ((fd << 10) | rem) ^ 0x5412;
+    const c1 = [[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],[7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]];
+    for (let i = 0; i < 15; i++) {
+      const bit = (fb >> (14 - i)) & 1;
+      g[c1[i][0]][c1[i][1]] = bit;
+      if (i < 7) g[n - 1 - i][8] = bit; else g[8][n - 15 + i] = bit;
+    }
+    const sc = penalty(g);
+    if (sc < bestP) { bestP = sc; best = g; }
+  }
+  return best;
+}
 function encodeBarcode(text, symbology = 'auto') {
   const s = String(text ?? '');
   if (!s) return null;
+  if (symbology === 'qr') {
+    const mat = qrMatrix(s);
+    if (!mat) return null;
+    const q = 4;
+    return { format: 'QR', kind: 'qr', matrix: mat, modules: mat.length, qLeft: q, qRight: q, totalModules: mat.length + q * 2 };
+  }
   if (symbology === 'ean13' || (symbology !== 'code128' && isValidEan13(s))) {
     const bits = ean13Bits(s);
     if (bits) return { format: 'EAN-13', kind: 'bits', data: bits, modules: bits.length, qLeft: 11, qRight: 7, totalModules: bits.length + 18 };
@@ -5856,6 +6009,34 @@ function encodeBarcode(text, symbology = 'auto') {
 function barcodeSvg(text, h = 40, opts = {}) {
   const enc = encodeBarcode(text, opts.symbology || 'auto');
   if (!enc) return '';
+  if (enc.kind === 'qr') {
+    const n = enc.modules, q = enc.qLeft, total = enc.totalModules;
+    let rects = '';
+    for (let r = 0; r < n; r++) {
+      let c = 0;
+      while (c < n) {
+        if (enc.matrix[r][c]) {
+          let c2 = c + 1;
+          while (c2 < n && enc.matrix[r][c2]) c2++;
+          rects += `<rect x="${q + c}" y="${q + r}" width="${c2 - c}" height="1"/>`;
+          c = c2;
+        } else c++;
+      }
+    }
+    let sizeStyle = 'width:auto;height:100%;max-width:100%';
+    const maxMm = opts.maxHeightMm > 0 && opts.maxWidthMm > 0 ? Math.min(opts.maxWidthMm, opts.maxHeightMm) : (opts.maxHeightMm || opts.maxWidthMm || 0);
+    if (maxMm > 0) {
+      const dpi = +(opts.dpi) || 203;
+      const availDots = Math.floor(maxMm * dpi / 25.4);
+      const dpm = Math.floor(availDots / total);
+      if (dpm >= 1) {
+        const mm = +(total * dpm * 25.4 / dpi).toFixed(2);
+        const side = Math.min(maxMm, mm);
+        sizeStyle = `width:${side}mm;height:${side}mm`;
+      }
+    }
+    return `<svg viewBox="0 0 ${total} ${total}" shape-rendering="crispEdges" style="${sizeStyle};display:block;margin:0 auto" fill="#000">${rects}</svg>`;
+  }
   let bars = '';
   if (enc.kind === 'bits') {
     let i = 0;
@@ -5904,10 +6085,8 @@ function computeLabelLayout(p, f, u) {
   const showPrice = !!(f.price && p.price != null);
   const showCo = !!(f.company && db.settings.company);
   const enc = typeof encodeBarcode === 'function' ? encodeBarcode(code, symbology) : null;
-  const availDots = Math.floor(innerW * dpi / 25.4);
-  const dotsPerModule = enc ? Math.floor(availDots / enc.totalModules) : 0;
-  const barWmm = enc && dotsPerModule >= 1 ? +(enc.totalModules * dotsPerModule * 25.4 / dpi).toFixed(2) : innerW;
-  const minBarH = h <= 20 ? 5.2 : 7.0;
+  const isQr = !!(enc && enc.kind === 'qr');
+  const minBarH = isQr ? (h <= 20 ? 7.5 : 10.0) : (h <= 20 ? 5.2 : 7.0);
   const ptToMm = pt => pt * 0.3528;
   const estLines = (txt, pt, maxLines) => {
     if (!txt) return 0;
@@ -5917,7 +6096,7 @@ function computeLabelLayout(p, f, u) {
     return Math.min(maxLines, Math.max(1, Math.ceil(units / perLine)));
   };
   let namePt = +(9 * fs).toFixed(1), specPt = +(7 * fs).toFixed(1), pricePt = +(11 * fs).toFixed(1), coPt = +(6.5 * fs).toFixed(1), codePt = +(7 * fs).toFixed(1), metaPt = +(6 * fs).toFixed(1);
-  let barH = +(h <= 20 ? Math.max(minBarH, h * 0.30) : h * 0.28).toFixed(1);
+  let barH = +(isQr ? Math.min(innerW, Math.max(minBarH, h * 0.42)) : (h <= 20 ? Math.max(minBarH, h * 0.30) : h * 0.28)).toFixed(1);
   let gapMm = h <= 20 ? 0.3 : 0.6;
   let nameMaxLines = h <= 20 ? 1 : 2;
   const calcNeedH = () => {
@@ -5944,7 +6123,7 @@ function computeLabelLayout(p, f, u) {
       metaPt = +Math.max(5.0, 6.0 * fs * sc).toFixed(1);
       gapMm = sc < 0.8 ? 0.2 : (h <= 20 ? 0.3 : 0.5);
       nameMaxLines = (h <= 20 || sc < 0.85) ? 1 : 2;
-      barH = +Math.max(minBarH, Math.min(h * 0.34, innerH * 0.36)).toFixed(1);
+      barH = +(isQr ? Math.min(innerW, Math.max(minBarH, Math.min(h * 0.46, innerH * 0.52))) : Math.max(minBarH, Math.min(h * 0.34, innerH * 0.36))).toFixed(1);
       let need = calcNeedH();
       if (need > innerH) {
         const spare = innerH - (need - barH);
@@ -5955,13 +6134,22 @@ function computeLabelLayout(p, f, u) {
     }
     if (best) ({ coPt, namePt, specPt, pricePt, codePt, metaPt, gapMm, nameMaxLines, barH } = best);
   }
+  const barBoxMm = isQr ? Math.min(innerW, barH) : innerW;
+  const availDots = Math.floor(barBoxMm * dpi / 25.4);
+  const dotsPerModule = enc ? Math.floor(availDots / enc.totalModules) : 0;
+  const barWmm = enc && dotsPerModule >= 1 ? +(enc.totalModules * dotsPerModule * 25.4 / dpi).toFixed(2) : barBoxMm;
   const needH = calcNeedH();
   const issues = [];
   if (!code) issues.push('缺少条码或商品编码');
-  else if (!enc && typeof encodeBarcode === 'function') issues.push('条码包含不支持的字符');
+  else if (!enc && typeof encodeBarcode === 'function') issues.push(symbology === 'qr' ? '内容过长无法生成二维码' : '条码包含不支持的字符');
   else if (enc) {
-    if (dotsPerModule < 1) issues.push(`条码超宽：${dpi} DPI 下无法在 ${innerW}mm 内完整打印（需 ${enc.totalModules} 模块，仅 ${availDots} 点）`);
-    else if (dotsPerModule < 2) issues.push(`条码偏密：${dpi} DPI 下最细条仅 1 点，建议缩短编码、使用 13 位 EAN-13、改 300 DPI 或更宽标签纸`);
+    if (isQr) {
+      if (dotsPerModule < 1) issues.push(`二维码过小：${dpi} DPI 下无法在 ${barBoxMm.toFixed(1)}mm 内完整打印（需 ${enc.totalModules} 格，仅 ${availDots} 点）`);
+      else if (dotsPerModule < 2) issues.push(`二维码偏密：${dpi} DPI 下每格仅 1 点，建议缩短编码、改 300 DPI 或更大标签纸`);
+    } else {
+      if (dotsPerModule < 1) issues.push(`条码超宽：${dpi} DPI 下无法在 ${innerW}mm 内完整打印（需 ${enc.totalModules} 模块，仅 ${availDots} 点）`);
+      else if (dotsPerModule < 2) issues.push(`条码偏密：${dpi} DPI 下最细条仅 1 点，建议缩短编码、使用 13 位 EAN-13、改 300 DPI 或更宽标签纸`);
+    }
   }
   if (needH > innerH + 0.2) issues.push(`内容超出 ${w}×${h}mm 标签高度（约需 ${needH.toFixed(1)}mm，可用 ${innerH.toFixed(1)}mm），请减少勾选项目或换更大标签纸`);
   return { tpl, w, h, auto, dpi, symbology, padX, padY, innerW, innerH, code, spec, metaText, enc, dotsPerModule, barWmm, barH, coPt, namePt, specPt, pricePt, codePt, metaPt, gapMm, nameMaxLines, needH, fits: issues.length === 0, issues };
@@ -5973,15 +6161,16 @@ function labelHtml(p, f, u) {
   if (f.showOp && f.operatorName) metaParts.push(`操作员:${f.operatorName}`);
   const ly = (f.tpl || f.mode || f.dpi || f.symbology) ? computeLabelLayout(p, f, u) : null;
   const svg = ly
-    ? barcodeSvg(code, 40, { maxWidthMm: ly.innerW, dpi: ly.dpi, symbology: ly.symbology })
+    ? barcodeSvg(code, 40, { maxWidthMm: ly.innerW, maxHeightMm: ly.barH, dpi: ly.dpi, symbology: ly.symbology })
     : barcodeSvg(code);
   const auto = ly && ly.auto;
+  const isQr = !!(ly && ly.enc && ly.enc.kind === 'qr');
   const lbStyle = auto ? ` style="padding:${ly.padY}mm ${ly.padX}mm;gap:${ly.gapMm}mm"` : '';
   const coStyle = auto ? ` style="font-size:${ly.coPt}pt;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"` : '';
   const nameStyle = auto ? ` style="font-size:${ly.namePt}pt;line-height:1.15;max-height:${(ly.nameMaxLines * 1.18).toFixed(2)}em"` : '';
   const specStyle = auto ? ` style="font-size:${ly.specPt}pt;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"` : '';
   const priceStyle = auto ? ` style="font-size:${ly.pricePt}pt;line-height:1.1"` : '';
-  const barStyle = auto ? ` style="height:${ly.barH}mm;margin-top:0"` : '';
+  const barStyle = (auto || isQr) ? ` style="height:${ly.barH}mm;margin-top:0"` : '';
   const codeStyle = auto ? ` style="font-size:${ly.codePt}pt;line-height:1"` : '';
   const metaStyle = auto ? ` style="font-size:${ly.metaPt}pt;line-height:1.1"` : '';
   return `<div class="lb"${lbStyle}>${f.company ? `<div class="lb-co"${coStyle}>${esc(db.settings.company)}</div>` : ''}<div class="lb-name"${nameStyle}>${esc(p.name)}</div>
@@ -6005,7 +6194,7 @@ function labelOpen() {
   openModal(`${modalHead('打印条码标签')}<div class="m-body">
     <div class="form-grid"><label class="field"><span>标签纸</span><select id="lbTpl">${Object.entries(LABELS).map(([k, v]) => `<option value="${k}" ${k === f.tpl ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
     <label class="field"><span>排版模式</span><select id="lbMode"><option value="fixed" ${f.mode !== 'auto' ? 'selected' : ''}>固定模板（原样式）</option><option value="auto" ${f.mode === 'auto' ? 'selected' : ''}>自动适配模板（按纸张与内容自动缩放）</option></select></label>
-    <label class="field"><span>打印分辨率与码制</span><div style="display:flex;gap:6px"><select id="lbDpi" class="select" style="width:115px"><option value="203" ${+f.dpi !== 300 ? 'selected' : ''}>203 DPI</option><option value="300" ${+f.dpi === 300 ? 'selected' : ''}>300 DPI</option></select><select id="lbSym" class="select" style="flex:1"><option value="auto" ${f.symbology !== 'code128' ? 'selected' : ''}>自动（13位合法码用 EAN-13，其余 Code 128）</option><option value="code128" ${f.symbology === 'code128' ? 'selected' : ''}>统一 Code 128</option></select></div></label>
+    <label class="field"><span>打印分辨率与码制</span><div style="display:flex;gap:6px"><select id="lbDpi" class="select" style="width:115px"><option value="203" ${+f.dpi !== 300 ? 'selected' : ''}>203 DPI</option><option value="300" ${+f.dpi === 300 ? 'selected' : ''}>300 DPI</option></select><select id="lbSym" class="select" style="flex:1"><option value="auto" ${f.symbology !== 'code128' && f.symbology !== 'qr' ? 'selected' : ''}>自动（13位合法码用 EAN-13，其余 Code 128）</option><option value="code128" ${f.symbology === 'code128' ? 'selected' : ''}>统一 Code 128</option><option value="qr" ${f.symbology === 'qr' ? 'selected' : ''}>二维码（QR Code，支持中文/长编码）</option></select></div></label>
     <div class="field"><span>标签内容</span><div style="display:flex;gap:14px;flex-wrap:wrap;padding-top:8px">
       <label class="chk"><input type="checkbox" id="lbCo" ${f.company ? 'checked' : ''}>公司名</label><label class="chk"><input type="checkbox" id="lbSpec" ${f.spec ? 'checked' : ''}>规格</label>
       ${seesPrice() ? `<label class="chk"><input type="checkbox" id="lbPrice" ${f.price ? 'checked' : ''}>售价</label>` : ''}
@@ -6017,10 +6206,10 @@ function labelOpen() {
       <div style="flex:1;min-width:300px"><div class="line-head" style="margin-top:0"><b>商品（${src.length} 个，来自商品列表当前筛选）</b><span style="margin-left:auto" class="sub-t">全部设为</span>
         <input type="number" id="lbAll" min="0" value="1" style="width:64px;margin:0 6px" class="select"><button class="btn sm" id="lbStock">按库存数</button></div>
         <div class="table-wrap" style="max-height:40vh;overflow:auto"><table class="tbl items compact"><thead><tr><th>商品</th><th>条码</th><th style="width:90px">张数</th></tr></thead><tbody id="lbRows">
-        ${src.flatMap(p => [`<tr data-pid="${p.id}" data-u=""><td><b data-i18n-user>${esc(p.name)}</b><div class="sub-t">${esc(p.spec || '')}</div></td><td class="sub-t">${esc(p.barcode || p.sku)}${code128(p.barcode || p.sku) ? '' : ' <span class="neg">不支持</span>'}</td><td><input type="number" min="0" step="1" value="1"></td></tr>`,
-          ...(p.units || []).filter(u => u.barcode).map(u => `<tr data-pid="${p.id}" data-u="${esc(u.name)}"><td><b data-i18n-user>${esc(p.name)}</b> <span class="badge blue plain">${esc(u.name)}×${u.rate}</span></td><td class="sub-t">${esc(u.barcode)}${code128(u.barcode) ? '' : ' <span class="neg">不支持</span>'}</td><td><input type="number" min="0" step="1" value="0"></td></tr>`)]).join('')}</tbody></table></div></div>
+        ${src.flatMap(p => [`<tr data-pid="${p.id}" data-u="" data-code="${esc(p.barcode || p.sku)}"><td><b data-i18n-user>${esc(p.name)}</b><div class="sub-t">${esc(p.spec || '')}</div></td><td class="sub-t">${esc(p.barcode || p.sku)}<span class="neg lb-unsup" style="${encodeBarcode(p.barcode || p.sku, f.symbology) ? 'display:none' : ''}"> 不支持</span></td><td><input type="number" min="0" step="1" value="1"></td></tr>`,
+          ...(p.units || []).filter(u => u.barcode).map(u => `<tr data-pid="${p.id}" data-u="${esc(u.name)}" data-code="${esc(u.barcode)}"><td><b data-i18n-user>${esc(p.name)}</b> <span class="badge blue plain">${esc(u.name)}×${u.rate}</span></td><td class="sub-t">${esc(u.barcode)}<span class="neg lb-unsup" style="${encodeBarcode(u.barcode, f.symbology) ? 'display:none' : ''}"> 不支持</span></td><td><input type="number" min="0" step="1" value="0"></td></tr>`)]).join('')}</tbody></table></div></div>
       <div style="max-width:280px"><b>预览</b><div id="lbPrev" style="margin-top:8px;background:#fff;color:#000;border:1px dashed var(--border);border-radius:6px;padding:4px;display:inline-block"></div><p class="sub-t" id="lbCount" style="margin-top:8px"></p><div id="lbWarn" style="margin-top:6px;font-size:12px"></div></div></div>
-    <p class="sub-t" style="margin-top:12px">默认按打印机 DPI 整数点输出条码并保留左右静区（13 位合法条码可自动用 EAN-13，其余用 Code 128）。没填条码的商品用商品编码；打印前请在打印对话框选对标签纸尺寸并将边距设为「无」。</p></div>
+    <p class="sub-t" style="margin-top:12px">默认按打印机 DPI 整数点输出条码并保留左右静区（13 位合法条码可自动用 EAN-13，其余用 Code 128；也可切换为二维码以支持中文或长编码）。没填条码的商品用商品编码；打印前请在打印对话框选对标签纸尺寸并将边距设为「无」。</p></div>
     <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="lbGo">${ic('printer')}打印</button></div>`, 'lg');
   const opts = () => ({tpl:$('#lbTpl').value, mode:$('#lbMode').value, dpi:+$('#lbDpi').value || 203, symbology:$('#lbSym').value, company:$('#lbCo').checked, spec:$('#lbSpec').checked, price:!!($('#lbPrice') && $('#lbPrice').checked),
     showDate:$('#lbShowDate').checked, dateLabel:$('#lbDateLabel').value, printDate:$('#lbDate').value, showOp:$('#lbShowOp').checked, operatorName:$('#lbOp').value.trim()});
@@ -6028,10 +6217,15 @@ function labelOpen() {
   const checkBatch = (ps, o) => ps.map(x => ({ x, ly: computeLabelLayout(x.p, o, x.u) })).filter(r => r.ly.issues.length > 0);
   const prev = () => {
     const o = opts(), ps = picks(), first = ps[0] || {p:src[0], u:null};
+    document.querySelectorAll('#lbRows tr').forEach(tr => {
+      const sp = tr.querySelector('.lb-unsup');
+      if (sp) sp.style.display = encodeBarcode(tr.dataset.code || '', o.symbology) ? 'none' : '';
+    });
     $('#lbPrev').innerHTML = `<style>${labelStyle(o.tpl).replace(/page-break-after:always;/g, '')}</style>${labelHtml(first.p, o, first.u)}`;
     const ly0 = computeLabelLayout(first.p, o, first.u);
     const bad = checkBatch(ps.length ? ps : [first], o);
-    $('#lbCount').textContent = `共 ${sum(ps, x => x.n)} 张 · ${ly0.enc ? ly0.enc.format + '（' + ly0.dotsPerModule + '点/条）' : '未编码'}`;
+    const unitLbl = ly0.enc && ly0.enc.kind === 'qr' ? '点/格' : '点/条';
+    $('#lbCount').textContent = `共 ${sum(ps, x => x.n)} 张 · ${ly0.enc ? ly0.enc.format + '（' + ly0.dotsPerModule + unitLbl + '）' : '未编码'}`;
     $('#lbWarn').innerHTML = bad.length
       ? `<div style="padding:8px 10px;border-radius:8px;background:var(--red-soft);color:var(--red);line-height:1.45"><b>批量检查发现 ${bad.length} 个商品存在排版/可扫性提示：</b><br>${bad.slice(0, 4).map(r => `• ${esc(r.x.p.name)}：${esc(r.ly.issues.join('；'))}`).join('<br>')}${bad.length > 4 ? `<br>……另有 ${bad.length - 4} 个商品` : ''}</div>`
       : `<span style="color:var(--green)">✓ 当前所选标签全部通过排版与可扫性检查</span>`;
@@ -15656,9 +15850,12 @@ if (NATIVE) {
     if (!ME) return toast('请先登录', 'error');
     const a = document.activeElement;
     if (a && a.matches(SCAN_INPUT)) lastInput = a;
+    else if (document.getElementById('pickMask') && lastInput && !lastInput.closest('#pickMask')) lastInput = null;
     else if ($('#mask').classList.contains('show') && lastInput && !lastInput.closest('#modal, #pickMask')) lastInput = null;  // 弹窗开着时不往背后的页面里填
-    // 弹窗里有条码框时优先扫进条码框：没点输入框、焦点在弹窗外，或停在商品编码/名称上
-    if ($('#mask').classList.contains('show')) {
+    if (document.getElementById('pickMask')) {
+      const pk = document.getElementById('pkKw');
+      if (pk && (!lastInput || !lastInput.closest('#pickMask'))) lastInput = pk;
+    } else if ($('#mask').classList.contains('show')) {
       const bar = $('#modal input[name="barcode"]');
       const cur = lastInput;
       const weak = !cur || !cur.closest('#modal, #pickMask') || /^(sku|name)$/.test(cur.name || '');
@@ -15676,6 +15873,9 @@ if (NATIVE) {
     NATIVE.scan();
   });
   document.body.appendChild(fab);
+  syncScanFab();
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', syncScanFab);
+  window.addEventListener('resize', syncScanFab);
   window.__xerpScanResult = code => {
     code = String(code || '').trim(); if (!code) return;
     const el = lastInput && lastInput.isConnected && lastInput.offsetParent !== null ? lastInput : null;

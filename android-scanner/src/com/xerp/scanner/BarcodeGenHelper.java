@@ -186,6 +186,12 @@ public final class BarcodeGenHelper {
     }
 
     public static BarcodeFormat selectFormat(String text) {
+        return selectFormat(text, "auto");
+    }
+
+    public static BarcodeFormat selectFormat(String text, String symbology) {
+        if ("qr".equals(symbology)) return BarcodeFormat.QR_CODE;
+        if ("code128".equals(symbology)) return supportsCode128(text) ? BarcodeFormat.CODE_128 : BarcodeFormat.QR_CODE;
         if (isValidEan13(text)) return BarcodeFormat.EAN_13;
         if (supportsCode128(text)) return BarcodeFormat.CODE_128;
         return BarcodeFormat.QR_CODE;
@@ -239,6 +245,11 @@ public final class BarcodeGenHelper {
 
     public static LabelLayout computeLayout(String tpl, boolean autoFit, int dpi, boolean showCo, String companyName,
                                             String prodName, String spec, boolean showPrice, String code) {
+        return computeLayout(tpl, autoFit, dpi, showCo, companyName, prodName, spec, showPrice, code, "auto");
+    }
+
+    public static LabelLayout computeLayout(String tpl, boolean autoFit, int dpi, boolean showCo, String companyName,
+                                            String prodName, String spec, boolean showPrice, String code, String symbology) {
         int[] sz = paperSize(tpl);
         int wMm = sz[0], hMm = sz[1];
         boolean sheet = sz[2] == 1;
@@ -250,17 +261,15 @@ public final class BarcodeGenHelper {
         double innerW = wMm - 2.0 * padX;
         double innerH = hMm - 2.0 * padY;
 
-        BarcodeFormat fmt = selectFormat(code);
+        BarcodeFormat fmt = selectFormat(code, symbology);
+        boolean isQr = fmt == BarcodeFormat.QR_CODE;
         int totalMods = fmt == BarcodeFormat.EAN_13 ? 113 : (fmt == BarcodeFormat.CODE_128 ? countCode128Modules(code) : 29);
-        int availDots = (int) Math.floor(innerW * effDpi / 25.4);
-        int dpm = totalMods > 0 ? (availDots / totalMods) : 0;
-        double barWmm = (totalMods > 0 && dpm >= 1) ? Math.min(innerW, totalMods * dpm * 25.4 / effDpi) : innerW;
-        double minBarH = compact ? 5.2 : 7.0;
+        double minBarH = isQr ? (compact ? 7.5 : 10.0) : (compact ? 5.2 : 7.0);
 
         boolean hasCo = showCo && companyName != null && !companyName.isEmpty();
         boolean hasSpec = spec != null && !spec.isEmpty();
         double coPt = 6.5 * fs, namePt = 9.0 * fs, specPt = 7.0 * fs, pricePt = 11.0 * fs, codePt = 7.0 * fs;
-        double barH = compact ? Math.max(minBarH, hMm * 0.30) : hMm * 0.30;
+        double barH = isQr ? Math.min(innerW, Math.max(minBarH, hMm * 0.42)) : (compact ? Math.max(minBarH, hMm * 0.30) : hMm * 0.30);
         double gapMm = compact ? 0.3 : 0.6;
         int nameMaxLines = compact ? 1 : 2;
 
@@ -274,7 +283,8 @@ public final class BarcodeGenHelper {
                 codePt = Math.max(5.5, 7.0 * fs * sc);
                 gapMm = sc < 0.8 ? 0.2 : (compact ? 0.3 : 0.5);
                 nameMaxLines = (compact || sc < 0.85) ? 1 : 2;
-                barH = Math.max(minBarH, Math.min(hMm * 0.34, innerH * 0.36));
+                barH = isQr ? Math.min(innerW, Math.max(minBarH, Math.min(hMm * 0.46, innerH * 0.52)))
+                        : Math.max(minBarH, Math.min(hMm * 0.34, innerH * 0.36));
                 double textH = (hasCo ? coPt * 0.3528 * 1.15 : 0)
                         + estLines(prodName, namePt, innerW, nameMaxLines) * namePt * 0.3528 * 1.15
                         + (hasSpec ? specPt * 0.3528 * 1.15 : 0)
@@ -289,6 +299,10 @@ public final class BarcodeGenHelper {
                 if (need <= innerH + 0.05) break;
             }
         }
+        double barBoxMm = isQr ? Math.min(innerW, barH) : innerW;
+        int availDots = (int) Math.floor(barBoxMm * effDpi / 25.4);
+        int dpm = totalMods > 0 ? (availDots / totalMods) : 0;
+        double barWmm = (totalMods > 0 && dpm >= 1) ? Math.min(barBoxMm, totalMods * dpm * 25.4 / effDpi) : barBoxMm;
         double textH = (hasCo ? coPt * 0.3528 * 1.15 : 0)
                 + estLines(prodName, namePt, innerW, nameMaxLines) * namePt * 0.3528 * 1.15
                 + (hasSpec ? specPt * 0.3528 * 1.15 : 0)
@@ -312,10 +326,14 @@ public final class BarcodeGenHelper {
     }
 
     public static void printLabels(Activity act, String companyName, List<Models.LabelJob> jobs, String tpl, boolean showCo, boolean showSpec, boolean showPrice, boolean seesPrice) {
-        printLabels(act, companyName, jobs, tpl, showCo, showSpec, showPrice, seesPrice, false);
+        printLabels(act, companyName, jobs, tpl, showCo, showSpec, showPrice, seesPrice, false, "auto");
     }
 
     public static void printLabels(Activity act, String companyName, List<Models.LabelJob> jobs, String tpl, boolean showCo, boolean showSpec, boolean showPrice, boolean seesPrice, boolean autoFit) {
+        printLabels(act, companyName, jobs, tpl, showCo, showSpec, showPrice, seesPrice, autoFit, "auto");
+    }
+
+    public static void printLabels(Activity act, String companyName, List<Models.LabelJob> jobs, String tpl, boolean showCo, boolean showSpec, boolean showPrice, boolean seesPrice, boolean autoFit, String symbology) {
         if (jobs.isEmpty()) { Ui.toast(act, "打印队列为空"); return; }
         int total = 0;
         for (Models.LabelJob j : jobs) total += Math.max(0, j.copies);
@@ -360,7 +378,7 @@ public final class BarcodeGenHelper {
             } else if (!showSpec) {
                 spec = "";
             }
-            LabelLayout ly = computeLayout(tpl, autoFit, DEFAULT_DPI, showCo, companyName, j.product.name, spec, showPrice && seesPrice, code);
+            LabelLayout ly = computeLayout(tpl, autoFit, DEFAULT_DPI, showCo, companyName, j.product.name, spec, showPrice && seesPrice, code, symbology);
             String svg = renderBarcodeSvg(code, ly);
             StringBuilder card = new StringBuilder();
             card.append("<div class='lb'");
@@ -378,7 +396,7 @@ public final class BarcodeGenHelper {
                 String uName = j.unit != null ? j.unit.name : j.product.unit;
                 card.append("<div class='lb-price'").append(autoFit ? String.format(Locale.US, " style='font-size:%.1fpt'", ly.pricePt) : "").append(">¥").append(String.format(Locale.US, "%.2f", p)).append("<small>/").append(esc(uName)).append("</small></div>");
             }
-            card.append("<div class='lb-bar'").append(autoFit ? String.format(Locale.US, " style='height:%.1fmm;margin-top:0'", ly.barH) : "").append(">").append(svg.isEmpty() ? "<span>不支持字符</span>" : svg).append("</div>");
+            card.append("<div class='lb-bar'").append((autoFit || ly.format == BarcodeFormat.QR_CODE) ? String.format(Locale.US, " style='height:%.1fmm;margin-top:0'", ly.barH) : "").append(">").append(svg.isEmpty() ? "<span>不支持字符</span>" : svg).append("</div>");
             card.append("<div class='lb-code'").append(autoFit ? String.format(Locale.US, " style='font-size:%.1fpt'", ly.codePt) : "").append(">").append(esc(code)).append("</div></div>");
             String one = card.toString();
             for (int k = 0; k < j.copies; k++) body.append(one);

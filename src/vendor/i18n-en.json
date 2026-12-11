@@ -11105,5 +11105,15 @@
   "删除自动取消": "auto-cancelled on delete",
   "维修作废联动取消缺料采购单": "Auto-cancelled shortage PO on repair void",
   "作废自动取消": "auto-cancelled on void",
-  "已同步取消缺料采购单": "Auto-cancelled shortage PO"
+  "已同步取消缺料采购单": "Auto-cancelled shortage PO",
+  "内容过长无法生成二维码": "Content too long to generate QR code",
+  "二维码过小": "QR code too small",
+  "格": "modules",
+  "二维码偏密": "QR code too dense",
+  "下每格仅": "only 1 dot per module at",
+  "或更大标签纸": "or larger label paper",
+  "二维码": "QR Code",
+  "支持中文": "supports Chinese",
+  "长编码": "long codes",
+  "也可切换为二维码以支持中文或长编码": "or switch to QR code for Chinese or long codes"
 }

@@ -32,10 +32,11 @@ public class LabelTab implements TabPage {
 
     private String viewMode = "queue"; // queue, all, nobar
     private String tpl = "l4030";
+    private String symbology = "auto"; // auto, code128, qr
     private boolean showCo = false, showSpec = true, showPrice = true, autoFit = false;
 
     private EditText searchEt;
-    private TextView tabQueue, tabAll, tabNoBar, tplPill;
+    private TextView tabQueue, tabAll, tabNoBar, tplPill, symPill;
     private LinearLayout listCol, previewCard;
     private CheckBox cbCo, cbSpec, cbPrice, cbAuto;
     private Button printBtn;
@@ -111,6 +112,11 @@ public class LabelTab implements TabPage {
         tplPill.setPadding(Ui.dp(act, 10), Ui.dp(act, 6), Ui.dp(act, 10), Ui.dp(act, 6));
         tplPill.setOnClickListener(v -> pickPaper());
 
+        symPill = Ui.tv(act, "条码/自动 ▾", 12, Ui.ACCENT, true);
+        symPill.setBackground(Ui.rippleOutlined(act, Ui.ACCENT_SOFT, Ui.ACCENT_BORDER, 1, 10));
+        symPill.setPadding(Ui.dp(act, 10), Ui.dp(act, 6), Ui.dp(act, 10), Ui.dp(act, 6));
+        symPill.setOnClickListener(v -> pickSymbology());
+
         cbCo = new CheckBox(act); cbCo.setText("公司"); cbCo.setTextSize(12); cbCo.setChecked(showCo);
         cbSpec = new CheckBox(act); cbSpec.setText("规格"); cbSpec.setTextSize(12); cbSpec.setChecked(showSpec);
         cbPrice = new CheckBox(act); cbPrice.setText("售价"); cbPrice.setTextSize(12); cbPrice.setChecked(showPrice);
@@ -122,12 +128,18 @@ public class LabelTab implements TabPage {
         if (!store.seesPrice) cbPrice.setVisibility(View.GONE);
 
         optsRow.addView(tplPill);
-        optsRow.addView(Ui.space(act, 4, 1));
-        optsRow.addView(cbAuto);
-        optsRow.addView(cbCo);
-        optsRow.addView(cbSpec);
-        optsRow.addView(cbPrice);
+        optsRow.addView(Ui.space(act, 6, 1));
+        optsRow.addView(symPill);
         foot.addView(optsRow);
+
+        LinearLayout chkRow = Ui.row(act);
+        LinearLayout.LayoutParams crlp = new LinearLayout.LayoutParams(-1, -2);
+        crlp.topMargin = Ui.dp(act, 4);
+        chkRow.addView(cbAuto);
+        chkRow.addView(cbCo);
+        chkRow.addView(cbSpec);
+        chkRow.addView(cbPrice);
+        foot.addView(chkRow, crlp);
 
         printBtn = Ui.gradientBtn(act, "打印标签", Ui.PRIMARY, Ui.PRIMARY_END);
         printBtn.setOnClickListener(v -> startPrint());
@@ -171,6 +183,18 @@ public class LabelTab implements TabPage {
                 }).show();
     }
 
+    private void pickSymbology() {
+        String[] keys = {"auto", "code128", "qr"};
+        String[] labels = {"自动（13位用 EAN-13，其余 Code 128）", "统一 Code 128 条形码", "二维码（QR Code，支持中文/长编码）"};
+        String[] shortNames = {"条码/自动 ▾", "Code 128 ▾", "二维码 ▾"};
+        new AlertDialog.Builder(act).setTitle("选择码制")
+                .setItems(labels, (d, w) -> {
+                    symbology = keys[w];
+                    symPill.setText(shortNames[w]);
+                    renderPreview();
+                }).show();
+    }
+
     private String specOf(Models.LabelJob j) {
         String spec = j.product.spec;
         if (j.unit != null) {
@@ -186,7 +210,7 @@ public class LabelTab implements TabPage {
             if (j.copies <= 0) continue;
             BarcodeGenHelper.LabelLayout ly = BarcodeGenHelper.computeLayout(
                     tpl, autoFit, BarcodeGenHelper.DEFAULT_DPI, showCo, store.companyName,
-                    j.product.name, specOf(j), showPrice && store.seesPrice, j.code());
+                    j.product.name, specOf(j), showPrice && store.seesPrice, j.code(), symbology);
             if (!ly.issues.isEmpty()) {
                 warns.add(j.product.name + "：" + String.join("；", ly.issues));
             }
@@ -197,11 +221,11 @@ public class LabelTab implements TabPage {
             if (warns.size() > 5) msg.append("……另有 ").append(warns.size() - 5).append(" 项");
             new AlertDialog.Builder(act).setTitle("标签检查提醒").setMessage(msg.toString())
                     .setNegativeButton("取消调整", null)
-                    .setPositiveButton("仍然打印", (d, w) -> BarcodeGenHelper.printLabels(act, store.companyName, store.labelQueue, tpl, showCo, showSpec, showPrice, store.seesPrice, autoFit))
+                    .setPositiveButton("仍然打印", (d, w) -> BarcodeGenHelper.printLabels(act, store.companyName, store.labelQueue, tpl, showCo, showSpec, showPrice, store.seesPrice, autoFit, symbology))
                     .show();
             return;
         }
-        BarcodeGenHelper.printLabels(act, store.companyName, store.labelQueue, tpl, showCo, showSpec, showPrice, store.seesPrice, autoFit);
+        BarcodeGenHelper.printLabels(act, store.companyName, store.labelQueue, tpl, showCo, showSpec, showPrice, store.seesPrice, autoFit, symbology);
     }
 
     private void renderAll() {
@@ -245,7 +269,7 @@ public class LabelTab implements TabPage {
         String spec = specOf(previewJob);
         BarcodeGenHelper.LabelLayout ly = BarcodeGenHelper.computeLayout(
                 tpl, autoFit, BarcodeGenHelper.DEFAULT_DPI, showCo, store.companyName,
-                previewJob.product.name, spec, showPrice && store.seesPrice, code);
+                previewJob.product.name, spec, showPrice && store.seesPrice, code, symbology);
 
         LinearLayout row = Ui.row(act);
         LinearLayout barBox = Ui.col(act);
