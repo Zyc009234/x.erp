@@ -3148,6 +3148,7 @@ const SLIP_KINDS = {
   salesReturn:{name:'销售退货单', meta:['no', 'date', 'party', 'contact', 'wh'], party:'客户', signs:'制单，审核，收货，客户'},
   purchaseReturn:{name:'采购退货单', meta:['no', 'date', 'party', 'contact', 'address', 'wh'], party:'供应商', signs:'制单，审核，发货，供应商签收'},
   eng:{name:'工程结算单', meta:['no','project','type','date','party','contact','address','wh','handler'], party:'客户', signs:'制单，经手，客户签收', allowedCols:['idx','category','name','spec','sku','unit','qty','price','amount','note']},
+  repair:{name:'维修工单', meta:['no','type','date','party','contact','handler'], party:'客户', signs:'客户签字，维修员，经办人', allowedCols:['idx','category','name','spec','unit','qty','price','amount','note']},
   expense:{name:'费用报销单', meta:['no', 'date', 'applicant', 'dept'], signs:'报销人，审批，财务，领款人', allowedCols:['idx', 'category', 'note', 'amount']}
 };
 const isCustomPrintCol = k => /^custom_[a-zA-Z0-9_-]{1,20}$/.test(String(k || ''));
@@ -3280,6 +3281,18 @@ function slipData(kind, o) {
   if (kind === 'eng') {
     const full=o._fullDoc || o,party=o._party || byId(db.customers || [],full.customerId) || {};
     return {meta:{no:o.no,project:['工程名称',full.name || ''],type:['状态',full.status || ''],date:o.date,party:['客户',full.partyName || party.name || ''],contact:[party.contact,party.phone].filter(Boolean).join(' '),address:party.address || '',wh:whName(full.wh),handler:full.creator || ''},items:o._engPageItems || engSlipItems(o),creator:full.creator || '',handler:full.creator || '',remark:[full.note,full.stockDocNo && '关联出库单：'+full.stockDocNo].filter(Boolean).join('；'),discount:Number(o.discount || 0),voided,stamp};
+  }
+  if (kind === 'repair') {
+    const repairItems = [
+      ...(o.parts || []).map(i => ({ p: { sku: '', barcode: '', name: i.name || (byId(db.products, i.productId) || {}).name || i.productId, spec: '' }, category: '配件', unit: i.unit || '个', qty: +(i.uqty ?? i.qty) || 0, price: +i.price || 0, amount: +i.amount || 0, note: i.warranty || '', batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' })),
+      ...(o.serviceItems || []).map(i => ({ p: { sku: '', barcode: '', name: i.name || '', spec: '' }, category: '维修项', unit: '项', qty: 1, price: +i.amount || 0, amount: +i.amount || 0, note: [i.warranty, i.note].filter(Boolean).join(' · '), batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' })),
+      ...(o.laborFee > 0 ? [{ p: { sku: '', barcode: '', name: '工时费', spec: '' }, category: '工时', unit: '项', qty: 1, price: +o.laborFee, amount: +o.laborFee, note: '', batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' }] : []),
+      ...(o.otherFee > 0 ? [{ p: { sku: '', barcode: '', name: '其他费用', spec: '' }, category: '杂费', unit: '项', qty: 1, price: +o.otherFee, amount: +o.otherFee, note: '', batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' }] : [])
+    ];
+    return { meta: { no: o.no, type: ['状态', o.status || ''], date: o.date, party: ['客户', o.customerName || '-'], contact: o.phone || '', handler: o.technician || o.creator || '' },
+      items: repairItems, creator: o.creator || '', handler: o.technician || o.creator || '',
+      remark: [o.deviceName && ('设备：' + o.deviceName + (o.deviceModel ? ' ' + o.deviceModel : '') + (o.serialNo ? ' SN:' + o.serialNo : '')), o.faultDesc && ('故障：' + o.faultDesc), o.diagnosis && ('诊断：' + o.diagnosis)].filter(Boolean).join('；'),
+      discount: 0, voided, stamp };
   }
   if (kind === 'expense') {
     const reason = [o.reason || '', (o.imgs || []).length ? `（附件 ${o.imgs.length} 张）` : '', o.advanceId && o.advanceOffset ? `（冲抵备用金 ${Number(o.advanceOffset).toFixed(2)}）` : '', (o.payImgs || []).length ? `（付款回单 ${o.payImgs.length} 张）` : ''].filter(Boolean).join('　');
@@ -11052,20 +11065,32 @@ function openRepairPresetsModal() {
     mutate('PUT', '/api/settings', { repairFaultChips: nextChips, repairServicePresets: svcs.filter(x => x.name.trim()) }, '维修常用项配置已保存');
   };
 }
+function fmtRepairTime(t) {
+  if (!t) return '-';
+  const d = new Date(t);
+  if (Number.isNaN(d.getTime())) return String(t).slice(0, 16).replace('T', ' ');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 function printRepairSlip(o) {
+  const hasCustomTpl = !!((db.settings && db.settings.printTpl && db.settings.printTpl.repair) || ((db.settings && db.settings.printTplActive && db.settings.printTplActive.repair)));
+  if (hasCustomTpl) {
+    const tpl = slipTpl('repair');
+    printFrame('维修工单 ' + o.no, slipHtml('repair', o, true, tpl), tpl.paper || prefs.paper || 'a4', tpl);
+    return;
+  }
   const comp = (db.settings && db.settings.company) || 'x.erp';
   const rows = [
-    ...(o.parts || []).map(i => `<tr><td>配件：${esc(i.name || i.productId)}</td><td style="text-align:right">${i.uqty ?? i.qty}${esc(i.unit || '')}</td><td style="text-align:right">${money(i.price || 0)}</td><td style="text-align:right">${money(i.amount || 0)}</td><td>${esc(i.warranty || '-')}</td></tr>`),
-    ...(o.serviceItems || []).map(i => `<tr><td>维修项：${esc(i.name)}${i.note ? '（' + esc(i.note) + '）' : ''}</td><td style="text-align:right">1项</td><td style="text-align:right">${money(i.amount || 0)}</td><td style="text-align:right">${money(i.amount || 0)}</td><td>${esc(i.warranty || '-')}</td></tr>`),
-    ...(o.laborFee > 0 ? [`<tr><td>工时费</td><td style="text-align:right">1</td><td style="text-align:right">${money(o.laborFee)}</td><td style="text-align:right">${money(o.laborFee)}</td><td>-</td></tr>`] : []),
-    ...(o.otherFee > 0 ? [`<tr><td>其他费用</td><td style="text-align:right">1</td><td style="text-align:right">${money(o.otherFee)}</td><td style="text-align:right">${money(o.otherFee)}</td><td>-</td></tr>`] : [])
-  ].join('') || '<tr><td colspan="5" style="text-align:center;color:#666">暂无收费明细</td></tr>';
+    ...(o.parts || []).map(i => `<tr><td>配件：${esc(i.name || i.productId)}</td><td style="text-align:center">${esc(i.unit || '个')}</td><td style="text-align:right">${i.uqty ?? i.qty}</td><td style="text-align:right">${money(i.price || 0)}</td><td style="text-align:right">${money(i.amount || 0)}</td><td>${esc(i.warranty || '-')}</td></tr>`),
+    ...(o.serviceItems || []).map(i => `<tr><td>维修项：${esc(i.name)}${i.note ? '（' + esc(i.note) + '）' : ''}</td><td style="text-align:center">项</td><td style="text-align:right">1</td><td style="text-align:right">${money(i.amount || 0)}</td><td style="text-align:right">${money(i.amount || 0)}</td><td>${esc(i.warranty || '-')}</td></tr>`),
+    ...(o.laborFee > 0 ? [`<tr><td>工时费</td><td style="text-align:center">项</td><td style="text-align:right">1</td><td style="text-align:right">${money(o.laborFee)}</td><td style="text-align:right">${money(o.laborFee)}</td><td>-</td></tr>`] : []),
+    ...(o.otherFee > 0 ? [`<tr><td>其他费用</td><td style="text-align:center">项</td><td style="text-align:right">1</td><td style="text-align:right">${money(o.otherFee)}</td><td style="text-align:right">${money(o.otherFee)}</td><td>-</td></tr>`] : [])
+  ].join('') || '<tr><td colspan="6" style="text-align:center;color:#666">暂无收费明细</td></tr>';
   const body = `<div style="font-family:'SimSun',serif;font-size:12px;color:#000;padding:8px">
     <h2 style="text-align:center;margin:0 0 8px">${esc(comp)} · 维修工单</h2>
     <div style="display:flex;justify-content:space-between;margin-bottom:6px"><span>工单号：${esc(o.no)}</span><span>日期：${esc(o.date || '')}</span><span>状态：${esc(o.status)}</span></div>
     <div style="display:flex;justify-content:space-between;margin-bottom:6px"><span>客户：${esc(o.customerName || '-')} ${esc(o.phone || '')}</span><span>设备：${esc(o.deviceName)} ${esc(o.deviceModel || '')} ${o.serialNo ? 'SN:' + esc(o.serialNo) : ''}</span></div>
     <div style="margin-bottom:6px">故障现象：${esc(o.faultDesc || '-')}　｜　检测诊断：${esc(o.diagnosis || '-')}</div>
-    <table style="width:100%;border-collapse:collapse" border="1" cellpadding="4"><thead><tr><th>收费项目</th><th>数量</th><th>单价</th><th>金额</th><th>保修备注</th></tr></thead><tbody>${rows}</tbody></table>
+    <table style="width:100%;border-collapse:collapse" border="1" cellpadding="4"><thead><tr><th>收费项目</th><th>单位</th><th>数量</th><th>单价</th><th>金额</th><th>保修备注</th></tr></thead><tbody>${rows}</tbody></table>
     <div style="display:flex;justify-content:space-between;margin-top:8px;font-weight:bold"><span>维修员：${esc(o.technician || '-')}</span><span>合计：${money(o.totalAmount || 0)}　已付：${money(o.paid || 0)}　待付：${money(Math.max(0, (o.totalAmount || 0) - (o.paid || 0)))}</span></div>
     <div style="display:flex;justify-content:space-between;margin-top:20px"><span>客户签字：________________</span><span>经办人：${esc(ME.name)}</span></div>
   </div>`;
@@ -11083,7 +11108,7 @@ function repairView(id) {
   const editable = o.status !== '已作废' && (!isDone || !!approvedEditReason);
   const serviceItems = (o.serviceItems || []).map(x => ({ ...x }));
   const partsHtml = (o.parts || []).length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>配件商品</th><th style="width:64px">单位</th><th class="num">数量</th><th class="num">单价</th><th class="num">小计</th><th>保修期</th>${editable ? '<th style="width:140px">操作</th>' : ''}</tr></thead><tbody>${o.parts.map((i, idx) => `<tr><td>${esc(i.name || (byId(db.products, i.productId) || {}).name || i.productId)}</td><td>${esc(i.unit || '-')}</td><td class="num">${i.uqty ?? i.qty}</td><td class="num">${money(i.price || 0)}</td><td class="num">${money(i.amount || 0)}</td><td>${esc(i.warranty || '-')}</td>${editable ? `<td><div class="ops"><button type="button" class="tbtn" data-rp-pe="${idx}">改价/保修</button><button type="button" class="tbtn danger-text" data-rp-pd="${idx}">删除退料</button></div></td>` : ''}</tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂未领用配件</div>';
-  const logsHtml = (o.logs || []).length ? `<div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">${[...o.logs].reverse().map(l => `<div style="font-size:12px;padding:6px 8px;border-radius:6px;background:var(--panel2)"><b>${esc(l.action)}</b> · ${esc(l.by)} <span class="sub-t">${fmtTime(l.at)}</span>${l.note ? `<div class="sub-t">${esc(l.note)}</div>` : ''}</div>`).join('')}</div>` : '';
+  const logsHtml = (o.logs || []).length ? `<div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">${[...o.logs].reverse().map(l => `<div style="font-size:12px;padding:6px 8px;border-radius:6px;background:var(--panel2)"><b>${esc(l.action)}</b> · ${esc(l.by)} <span class="sub-t">${esc(fmtRepairTime(l.at))}</span>${l.note ? `<div class="sub-t">${esc(l.note)}</div>` : ''}</div>`).join('')}</div>` : '';
   const approvePayload = () => approvedEditReason ? { approvedEdit: true, approveReason: approvedEditReason } : {};
   openModal(`${modalHead('维修工单 · ' + esc(o.no) + ' ' + repairBadge(o.status))}
   <div class="m-body">
@@ -11096,7 +11121,7 @@ function repairView(id) {
       <div class="span2"><span class="sub-t">故障现象：</span>${esc(o.faultDesc || '-')}</div>
       <div class="span2"><span class="sub-t">检测诊断：</span>${esc(o.diagnosis || '-')}</div>
     </div>
-    <div class="line-head"><b>配件领料清单</b><span style="display:flex;gap:10px;align-items:center">${o.stockDocNo ? `<a class="link" data-act="docView" data-id="${esc(o.stockDocId)}">关联出库单 ${esc(o.stockDocNo)}</a>` : ''}${o.autoPurchaseNo ? `<span class="badge orange plain">缺料已生采购单 ${esc(o.autoPurchaseNo)}</span>` : ''}</span></div>
+    <div class="line-head"><b>配件领料清单</b><span style="display:flex;gap:10px;align-items:center;margin-left:auto">${o.stockDocNo ? `<a class="link" data-act="docView" data-id="${esc(o.stockDocId)}">关联出库单 ${esc(o.stockDocNo)}</a>` : ''}${o.autoPurchaseNo ? `<span class="badge orange plain">缺料已生采购单 ${esc(o.autoPurchaseNo)}</span>` : ''}${editable && can('inv.out') ? `<button type="button" class="btn sm" id="rpAddPart">${ic('plus')}追加领料配件</button>` : ''}</span></div>
     ${partsHtml}
     ${isDone && !approvedEditReason ? `<div class="tip-line" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span>工单已${o.status}，如需修改或删除需经过审核确认。</span><span style="display:flex;gap:6px">${o.status === '已完工' ? `<button class="btn sm primary" id="rpDeliverBtn">推进至「已交付」</button>` : ''}${canApproveEdit ? `<button class="btn sm" id="rpUnlockBtn">审核后修改</button>` : ''}${canApproveEdit && !(o.paid > 0) ? `<button class="btn sm danger-text" id="rpDelBtn">审核删除工单</button>` : ''}</span></div>` : ''}
     ${editable ? `<div style="margin-top:12px;padding:10px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)">
@@ -11112,7 +11137,6 @@ function repairView(id) {
       <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
         <button class="btn sm primary" id="rpSaveUpd">保存更新</button>
         ${nextSt ? `<button class="btn sm" id="rpNextSt">推进至「${nextSt}」</button>` : ''}
-        ${can('inv.out') ? `<button class="btn sm" id="rpAddPart">${ic('plus')}追加领料配件</button>` : ''}
       </div>
     </div>` : ''}
     <div class="line-head" style="margin-top:12px"><b>流转记录</b></div>${logsHtml}
@@ -11167,9 +11191,21 @@ function repairView(id) {
   if ($('#rpNextSt')) $('#rpNextSt').onclick = () => mutate('PUT', '/api/repairs/' + o.id, buildUpd(nextSt), '工单已流转至 ' + nextSt).then(r => { if (r) repairView(o.id); });
   if ($('#rpPrintBtn')) $('#rpPrintBtn').onclick = () => printRepairSlip(o);
   if ($('#rpShareBtn')) $('#rpShareBtn').onclick = async () => {
+    const comp = (db.settings && db.settings.company) || 'x.erp';
     const url = location.origin + '/api/public/repair/' + encodeURIComponent(o.shareToken);
-    try { await navigator.clipboard.writeText(url); toast('已复制客户查询链接，可直接发微信给客户'); }
-    catch (e) { prompt('请复制以下链接发送给客户查看维修进度：', url); }
+    const shareText = [
+      `【${comp}】尊敬的${o.customerName || '客户'}您好！`,
+      `您的维修工单进度已更新，基本信息如下：`,
+      `• 工单号：${o.no}`,
+      `• 维修设备：${o.deviceName}${o.deviceModel ? ' ' + o.deviceModel : ''}${o.serialNo ? '（SN:' + o.serialNo + '）' : ''}`,
+      `• 当前状态：${o.status}`,
+      `• 登记日期：${o.date || ''}`,
+      `点击下方链接可随时查看最新维修进度与明细：`,
+      url,
+      `感谢您的信任与支持，如有疑问欢迎随时联系我们！`
+    ].join('\n');
+    try { await navigator.clipboard.writeText(shareText); toast('已复制客户进度文案与链接，可直接发微信给客户'); }
+    catch (e) { prompt('请复制以下内容发送给客户查看维修进度：', shareText); }
   };
   if ($('#rpAddPart')) $('#rpAddPart').onclick = () => formModal({
     title: '追加维修领料配件 · ' + esc(o.no),
@@ -11224,34 +11260,60 @@ function pageRepairs() {
   });
   if ($('#rpPresetBtn')) $('#rpPresetBtn').onclick = openRepairPresetsModal;
   $('#rpAddBtn').onclick = () => {
-    const parts = [];
+    const srcItems = [];
+    (db.sales || []).filter(s => s.status !== '已作废').forEach(s => {
+      const cust = byId(db.customers || [], s.customerId);
+      (s.items || []).forEach(it => {
+        const p = byId(db.products || [], it.productId) || {};
+        const name = p.name || it.name || '';
+        if (!name) return;
+        srcItems.push({ ref: '销售单 ' + s.no, label: `[销售 ${s.no}] ${cust ? cust.name + ' · ' : ''}${name}${p.spec ? ' (' + p.spec + ')' : ''}`, deviceName: name, deviceModel: p.spec || '', customerId: s.customerId || '', customerName: cust ? cust.name : '', phone: (s.receiver && s.receiver.phone) || (cust && cust.phone) || '', serialNo: Array.isArray(it.serials) && it.serials.length ? it.serials[0] : '' });
+      });
+    });
+    (db.engJobs || []).filter(g => g.status !== '已作废').forEach(g => {
+      const cust = byId(db.customers || [], g.customerId);
+      (g.items || []).forEach(it => {
+        const p = byId(db.products || [], it.productId) || {};
+        const name = it.name || p.name || '';
+        if (!name) return;
+        srcItems.push({ ref: '工程单 ' + g.no, label: `[工程 ${g.no}] ${g.partyName || (cust && cust.name) || ''} · ${name}${p.spec ? ' (' + p.spec + ')' : ''}`, deviceName: name, deviceModel: p.spec || g.name || '', customerId: g.customerId || '', customerName: g.partyName || (cust && cust.name) || '', phone: (cust && cust.phone) || '', serialNo: '' });
+      });
+    });
     openModal(`${modalHead('新建维修工单')}<div class="m-body"><div class="form-grid">
+      ${srcItems.length ? `<label class="field span2"><span>从销售 / 工程单带入售后商品（选填）</span><select id="rpFromSrc"><option value="">-- 不关联，手动填写设备与客户 --</option>${srcItems.slice(0, 200).map((x, i) => `<option value="${i}">${esc(x.label)}</option>`).join('')}</select></label>` : ''}
       <label class="field"><span>维修设备 / 商品 <i>*</i></span><input id="rpDev" placeholder="如：激光打印机、电动车控制器"></label>
       <label class="field"><span>型号 / 规格</span><input id="rpMod" placeholder="选填"></label>
       <label class="field"><span>客户</span><select id="rpCust"><option value="">-- 散客 / 手填 --</option>${db.customers.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>
       <label class="field"><span>客户姓名（散客可手填）</span><input id="rpCName" placeholder="选客户自动带出"></label>
       <label class="field"><span>联系电话</span><input id="rpPhone" placeholder="选填"></label>
       <label class="field"><span>设备序列号</span><input id="rpSn" placeholder="选填"></label>
+      <label class="field span2" id="rpSaveCustWrap"><label class="chk"><input type="checkbox" id="rpSaveCust" checked>手填新客户时同步添加到「客户管理 → 新增客户」</label></label>
       <label class="field"><span>维修员</span><select id="rpTechNew"><option value="">${esc(ME.name)}（当前账号）</option>${(db.repairTechnicians || db.employees || []).filter(e=>e.status!=='离职').map(e=>`<option value="${esc(e.id)}">${esc(e.name)} · ${esc(e.no || e.id)}</option>`).join('')}</select></label>
       <label class="field"><span>日期</span><input type="date" id="rpDate" value="${today()}"></label>
       <label class="field span2"><span>故障现象描述（可点选下方常用故障话术一键插入）</span>
         <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px">${repairFaultChips().map(f => `<button type="button" class="btn sm" data-rp-chip="${esc(f)}">${esc(f)}</button>`).join('')}</div>
         <textarea id="rpFault" rows="2" placeholder="客户反馈的故障现象"></textarea></label>
     </div>
-    ${can('inv.out') ? `<div class="line-head"><b>初始领用配件（选填，保存直接扣库）</b><label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;margin-left:auto;margin-right:8px"><input type="checkbox" id="rpAutoPo">允许负库存领料并自动生成采购单（需采购权限和供应商）</label><button type="button" class="btn sm" id="rpAddPartRow">${ic('plus')}加配件</button></div><div id="rpPartsBox"></div>` : ''}
     </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="rpCreateSave">${ic('check')}保存工单</button></div>`, 'lg');
-    $('#rpCust').onchange = e => { const c = byId(db.customers, e.target.value); if (c) { $('#rpCName').value = c.name; if (c.phone) $('#rpPhone').value = c.phone; } };
-    const drawParts = () => {
-      const box = $('#rpPartsBox'); if (!box) return;
-      box.innerHTML = parts.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>配件商品</th><th style="width:80px">数量</th><th style="width:90px">单价</th><th style="width:120px">保修期</th><th style="width:36px"></th></tr></thead><tbody>${parts.map((it, i) => `<tr><td><select data-rp-p="${i}" class="select"><option value="">选择配件</option>${db.products.filter(p => !p.serial).map(p => `<option value="${p.id}" ${p.id === it.productId ? 'selected' : ''}>${esc(p.name)}（${esc(p.unit || '个')} / 库${p.stock}）</option>`).join('')}</select></td><td><input data-rp-q="${i}" type="number" min="0.0001" step="any" value="${it.qty}"></td><td><input data-rp-pr="${i}" type="number" min="0" step="0.01" value="${it.price}"></td><td><input data-rp-w="${i}" value="${esc(it.warranty || '')}" placeholder="如：一年"></td><td><button type="button" class="icon-btn sm" data-rp-d="${i}">${ic('trash')}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">未添加配件，后续可在工单详情随时追加领料</div>';
+    let sourceRef = '';
+    const syncCustWrap = () => { if ($('#rpSaveCustWrap')) $('#rpSaveCustWrap').style.display = $('#rpCust').value ? 'none' : ''; };
+    syncCustWrap();
+    $('#rpCust').onchange = e => { const c = byId(db.customers, e.target.value); if (c) { $('#rpCName').value = c.name; if (c.phone) $('#rpPhone').value = c.phone; } syncCustWrap(); };
+    if ($('#rpFromSrc')) $('#rpFromSrc').onchange = e => {
+      const idx = e.target.value === '' ? -1 : +e.target.value, x = srcItems[idx];
+      if (!x) { sourceRef = ''; return; }
+      sourceRef = x.ref;
+      $('#rpDev').value = x.deviceName;
+      if (x.deviceModel) $('#rpMod').value = x.deviceModel;
+      if (x.customerId) { $('#rpCust').value = x.customerId; }
+      if (x.customerName) $('#rpCName').value = x.customerName;
+      if (x.phone) $('#rpPhone').value = x.phone;
+      if (x.serialNo) $('#rpSn').value = x.serialNo;
+      syncCustWrap();
     };
-    if ($('#rpAddPartRow')) { $('#rpAddPartRow').onclick = () => { parts.push({ productId: '', qty: 1, price: 0, warranty: '' }); drawParts(); }; drawParts(); }
-    $('.m-body').addEventListener('change', e => { if (e.target.dataset.rpP != null) { const i = +e.target.dataset.rpP, p = byId(db.products, e.target.value); parts[i].productId = e.target.value; if (p) parts[i].price = p.price || 0; drawParts(); } });
-    $('.m-body').addEventListener('input', e => { if (e.target.dataset.rpQ != null) parts[+e.target.dataset.rpQ].qty = +e.target.value || 0; if (e.target.dataset.rpPr != null) parts[+e.target.dataset.rpPr].price = +e.target.value || 0; if (e.target.dataset.rpW != null) parts[+e.target.dataset.rpW].warranty = e.target.value; });
     $('.m-body').addEventListener('click', e => {
       const ch = e.target.closest('[data-rp-chip]');
-      if (ch) { const el = $('#rpFault'); el.value = el.value.trim() ? el.value.trim() + '；' + ch.dataset.rpChip : ch.dataset.rpChip; return; }
-      const d = e.target.closest('[data-rp-d]'); if (d) { parts.splice(+d.dataset.rpD, 1); drawParts(); }
+      if (ch) { const el = $('#rpFault'); el.value = el.value.trim() ? el.value.trim() + '；' + ch.dataset.rpChip : ch.dataset.rpChip; }
     });
     $('#rpCreateSave').onclick = () => {
       const deviceName = $('#rpDev').value.trim(); if (!deviceName) return toast('请填写维修设备名称', 'error');
@@ -11259,7 +11321,9 @@ function pageRepairs() {
         deviceName, deviceModel: $('#rpMod').value.trim(), customerId: $('#rpCust').value, customerName: $('#rpCName').value.trim(),
         phone: $('#rpPhone').value.trim(), serialNo: $('#rpSn').value.trim(), ...($('#rpTechNew').value ? {technicianId:$('#rpTechNew').value} : {}),
         date: $('#rpDate').value || today(),
-        faultDesc: $('#rpFault').value.trim(), autoPurchaseOnLack: !!($('#rpAutoPo') && $('#rpAutoPo').checked), parts: parts.filter(x => x.productId && x.qty > 0)
+        faultDesc: $('#rpFault').value.trim(),
+        saveToCustomers: !$('#rpCust').value && !!($('#rpSaveCust') && $('#rpSaveCust').checked),
+        ...(sourceRef ? { sourceRef } : {})
       }, r => '维修工单已创建：' + r.no);
     };
   };
@@ -12960,6 +13024,7 @@ function pageSettings() {
 // 预览用最近一张该类单据；还没有单据时用前几个商品拼一张示例
 function sampleDoc(kind) {
   if(kind==='eng')return (db.engJobs || [])[0] || {no:'GC示例001',name:'示例工程',date:today(),wh:META.defaultWh,partyName:'张三',creator:ME.name,status:'施工中',items:[],labors:[{name:'安装人工',days:2,rate:300,amount:600,note:'现场安装'}],miscs:[{name:'运输费',amount:100}],matTotal:0,laborTotal:600,miscTotal:100,totalAmount:700,discount:20,paid:300,note:'工程结算打印样张'};
+  if(kind==='repair')return (db.repairOrders || [])[0] || {no:'WX示例001',date:today(),status:'维修中',customerName:'张三',phone:'13800000000',deviceName:'激光打印机',deviceModel:'M1005',serialNo:'SN123456',faultDesc:'卡纸/不开机',diagnosis:'更换电源板',technician:ME.name,creator:ME.name,parts:[{name:'电源板',unit:'块',qty:1,price:120,amount:120,warranty:'一年'}],serviceItems:[{name:'上门检测维修',amount:80,warranty:'保修三个月',note:''}],totalAmount:200,paid:0};
   if (kind === 'expense') {
     return (db.expenses && db.expenses[0]) || { no:'BX示例001', date:today(), applicant:ME.name, dept:ME.dept || '销售部', reason:'出差交通及客户招待', amount:680,
       lines:[{category:'差旅', note:'往返高铁票', amount:420}, {category:'招待费', note:'客户工作餐', amount:260}], status:'已批准', approver:'审批人', payer:'财务' };
@@ -12978,7 +13043,7 @@ function printTplPage(body) {
   // 预览和测试打印共用一个固定样张：客户名张三、示例单号、今天日期，避免每次看到的数据都不一样
   const shortItem = (it, i) => ({ ...it, _p: { ...(it._p || prodOf(it.productId)), sku: 'A00' + (i + 1), name: '商品' + String(i + 1).padStart(2, '0'), spec: '40/2', unit: (it._p || prodOf(it.productId)).unit || '件' } });
   const rawSample = sampleDoc(kind);
-  const sample = kind === 'expense' || kind==='eng'
+  const sample = kind === 'expense' || kind==='eng' || kind==='repair'
     ? { ...rawSample, no: '示例单号', date: today() }
     : { ...rawSample, no: '示例单号', date: today(), remark: '测试打印样张', party: '张三', _party: { name: '张三', contact: '138 0000 0000', address: '广东省深圳市南山区示例路 1 号' },
         items: (Array.isArray(rawSample.items) && rawSample.items.length ? rawSample.items : [{ qty: 2, price: 10, cost: 6, note: '' }]).map(shortItem) };
@@ -14907,7 +14972,7 @@ function agPolygonInRect(points,r){
 }
 function agInlinePhoto(src){const mask=document.createElement('div');mask.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.88);z-index:20000;display:flex;flex-direction:column;padding:20px';mask.innerHTML='<div style="display:flex;gap:12px"><button class="btn" data-photo-close>关闭大图</button><button class="btn" data-photo-print>打印图片</button><input aria-label="图片缩放" data-photo-zoom type="range" min="50" max="400" value="100"></div><div style="overflow:auto;flex:1;margin-top:10px"><img alt="单据照片大图" src="'+esc(src)+'" style="width:100%;max-width:none"></div>';document.body.append(mask);mask.querySelector('[data-photo-close]').onclick=()=>mask.remove();mask.querySelector('[data-photo-zoom]').oninput=e=>mask.querySelector('img').style.width=e.target.value+'%';mask.querySelector('[data-photo-print]').onclick=()=>printFrame('单据图片','<img src="'+esc(src)+'" style="max-width:100%">','a4');}
 const AG_DOCUMENTS={products:'商品',customers:'客户',suppliers:'供应商',employees:'员工',sales:'销售订单',purchases:'采购订单',salesReturns:'销售退货',purchaseReturns:'采购退货',stockDocs:'出入库单',transferDocs:'调拨单',checkDocs:'盘点单',productionOrders:'生产单',purchaseRequests:'采购申请',quotations:'报价单',finance:'收付款流水',partyPayments:'往来收付款',acctTransfers:'账户转账',invoices:'发票',expenses:'报销',advances:'备用金',payrolls:'工资表',attendance:'考勤',leaves:'请假',grainDocs:'粮食过磅',fieldPlots:'地块',farmLogs:'农事记录',engJobs:'工程单',repairOrders:'维修工单',shipments:'运单',shipBills:'运费账单',deliveries:'配送单',projects:'项目',contracts:'合同',glVouchers:'会计凭证'};
-function agFileCollection(key){return ({purchase:'purchases',salesReturn:'salesReturns',purchaseReturn:'purchaseReturns',docs:'stockDocs',transfers:'transferDocs',checks:'checkDocs',production:'productionOrders',prList:'purchaseRequests',purchaseRequests:'purchaseRequests',uxQuotes:'quotations',fin:'finance',ctList:'contracts',grain:'grainDocs',grainList:'grainDocs',agri:'grainDocs',engList:'engJobs',repairs:'repairOrders',emp:'employees'})[key]||(AG_DOCUMENTS[key]?key:'');}
+function agFileCollection(key){return ({purchase:'purchases',salesReturn:'salesReturns',purchaseReturn:'purchaseReturns',docs:'stockDocs',transfers:'transferDocs',checks:'checkDocs',production:'productionOrders',prList:'purchaseRequests',purchaseRequests:'purchaseRequests',uxQuotes:'quotations',fin:'finance',ctList:'contracts',grain:'grainDocs',grainList:'grainDocs',agri:'grainDocs',engList:'engJobs',repairs:'repairOrders',repairList:'repairOrders',emp:'employees'})[key]||(AG_DOCUMENTS[key]?key:'');}
 function agImageInputs(){
  const modal=$('#mask.show #modal');if(!modal)return;
  modal.querySelectorAll('input[type="file"][accept*="image"]:not([data-ag-camera])').forEach(input=>{
