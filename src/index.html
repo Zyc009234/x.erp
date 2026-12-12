@@ -757,12 +757,28 @@ const projects = () => [...new Set([
   ...(db.sales || []).map(o => o.project), ...(db.purchases || []).map(o => o.project)
 ].filter(Boolean))];
 const catBase = () => Array.isArray(db.settings.categories) ? db.settings.categories : CATS;
-const catPaths = values => [...new Set(values.filter(Boolean).flatMap(value=>{const parts=String(value).split('/');return parts.map((_,i)=>parts.slice(0,i+1).join('/')).filter(path=>path===String(value)||validCategoryPath(path));}))];
+function sortCatPaths(list) {
+  const pos = new Map();
+  list.forEach((v, i) => { if (!pos.has(v)) pos.set(v, i); });
+  return [...list].sort((a, b) => {
+    const ap = String(a).split('/'), bp = String(b).split('/');
+    const n = Math.min(ap.length, bp.length);
+    for (let i = 0; i < n; i++) {
+      if (ap[i] !== bp[i]) {
+        const ak = ap.slice(0, i + 1).join('/'), bk = bp.slice(0, i + 1).join('/');
+        return (pos.get(ak) ?? 1e9) - (pos.get(bk) ?? 1e9) || ap[i].localeCompare(bp[i], 'zh-CN');
+      }
+    }
+    return ap.length - bp.length;
+  });
+}
+const catPaths = values => sortCatPaths([...new Set(values.filter(Boolean).flatMap(value=>{const parts=String(value).split('/');return parts.map((_,i)=>parts.slice(0,i+1).join('/')).filter(path=>path===String(value)||validCategoryPath(path));}))]);
 const cats = () => catPaths([...catBase(),...db.products.map(p=>p.category).filter(Boolean)]);
 function validCategoryPath(value){const parts=String(value||'').trim().split('/').map(x=>x.trim());return !/[\x00-\x1f\x7f]/.test(String(value))&&parts.length<=3&&parts.every(x=>x&&x.length<=40);}
 const catParentChoices = values => catPaths(values).filter(v=>validCategoryPath(v)&&v.split('/').length<3);
+const defaultProdUnit = () => (db && db.settings && db.settings.defaultUnit && String(db.settings.defaultUnit).trim()) || '个';
 const catMatch = (cat, v) => cat === v || String(cat || '').startsWith(v + '/');
-const units = () => [...new Set([...UNITS, ...db.products.map(p => p.unit).filter(Boolean)])];
+const units = () => [...new Set([defaultProdUnit(), ...UNITS, ...db.products.map(p => p.unit).filter(Boolean)])];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
 const DEPTS = ['销售部', '采购部', '仓储部', '财务部', '行政部', '技术部'];
 const deptBase = () => Array.isArray(db.settings.departments) ? db.settings.departments : DEPTS;
@@ -1224,7 +1240,8 @@ function confirmBox(msg, onOk, {title = '确认操作', danger = true, okText = 
   $('#cOk').onclick = () => { closeModal(); onOk(); };
 }
 function fieldHtml(f, d) {
-  const v = d[f.n] ?? f.def ?? '', dis = f.disabled ? 'disabled' : '';
+  const defVal = typeof f.def === 'function' ? f.def() : f.def;
+  const v = d[f.n] ?? defVal ?? '', dis = f.disabled ? 'disabled' : '';
   let input;
   if (f.type === 'multiselect') {
     const opts=typeof f.opts==='function'?f.opts():f.opts, selected=Array.isArray(v)?v:[];
@@ -1518,7 +1535,7 @@ function catStats(orders) {
 const ENT = {
   products: {title:'商品', fields:[
     {n:'sku', l:'商品编码', ph:'留空自动生成，例如 P20261114-001'}, {n:'name', l:'商品名称', req:1, span:1}, {n:'spec', l:'规格型号', span:1}, {n:'brand', l:'品牌（选填）', ph:'例如 华为、得力'},
-    {n:'category', l:'商品分类', type:'combo', opts:cats, ph:'可选择或直接输入'}, {n:'unit', l:'基本单位（库存、成本按它核算）', type:'combo', opts:units, def:'个'},
+    {n:'category', l:'商品分类', type:'combo', opts:cats, ph:'可选择或直接输入'}, {n:'unit', l:'基本单位（库存、成本按它核算）', type:'combo', opts:units, def:defaultProdUnit},
     {n:'cost', l:'成本价（CNY）', type:'number', costOnly:1, ph:'选填，不填按 0'}, {n:'price', l:'销售价（销售币种）', type:'number', money:1, ph:'选填，不填按 0'},
     {n:'stock', l:'期初库存', type:'number', def:0, lockOnEdit:1}, {n:'safety', l:'安全库存', type:'number', def:10},
     {n:'batch', l:'批次 / 保质期管理', type:'select', opts:[['', '不启用'], ['1', '启用（入库记批次，出库先到期先出）']]}, {n:'dec', l:'允许小数数量（按重量 / 长度卖的商品）', type:'select', opts:[['', '否（只能整数）'], ['1', '是（最多四位小数）']]}, {n:'shelfDays', l:'保质期（天，选填）', type:'number', ph:'填了可按生产日期自动算有效期'},
@@ -2743,7 +2760,7 @@ function productPicker({wh, have = [], onPick}) {
       <label class="field span2"><span>商品名称 <i>*</i></span><input id="qnName" value="${esc(code || /^\d{8,14}$/.test(kw) ? '' : kw)}"></label>
       <label class="field"><span>规格型号</span><input id="qnSpec"></label>
       <label class="field"><span>商品分类</span><input id="qnCat" list="qnCats" value="${esc(cat)}" placeholder="可选择或直接输入"><datalist id="qnCats">${cats().map(c => `<option value="${esc(c)}">`).join('')}</datalist></label>
-      <label class="field"><span>基本单位</span><input id="qnUnit" list="qnUnits" value="个"><datalist id="qnUnits">${units().map(c => `<option value="${esc(c)}">`).join('')}</datalist></label>
+      <label class="field"><span>基本单位</span><input id="qnUnit" list="qnUnits" value="${esc(typeof defaultProdUnit === 'function' ? defaultProdUnit() : '个')}"><datalist id="qnUnits">${units().map(c => `<option value="${esc(c)}">`).join('')}</datalist></label>
       ${co ? '<label class="field"><span>成本价（CNY）</span><input id="qnCost" type="number" step="0.01" min="0" placeholder="采购单入库后按进价自动更新"></label>' : ''}
       ${sp ? '<label class="field"><span>销售价（' + salesCurrency() + '）</span><input id="qnPrice" type="number" step="0.01" min="0"></label>' : ''}
     </div><p class="sub-t">其他信息（辅助单位、批次、图片等）以后可以在「商品管理」里补充。新建的商品库存为 0，随这张单据入库。</p>`;
@@ -2957,7 +2974,7 @@ function docModal(dir, productId, type0, src, editDoc) {
        <input type="date" data-i="${i}" data-k="expDate" value="${it.expDate}" title="有效期至${p.shelfDays ? '（留空按保质期 ' + p.shelfDays + ' 天自动算）' : ''}"></div>`}</td>`;
   const renderItems = focusLast => {
     tb.innerHTML = draft.items.map((it, i) => { const p = it.productId ? byId(db.products, it.productId) : null, have = p ? whQty(p, draft.wh) : 0; return `<tr>
-      <td><input class="item-in" list="dProdList" data-i="${i}" data-k="product" value="${p ? esc(prodLabel(p)) : ''}" placeholder="编码 / 条码 / 名称"></td>
+      <td><input class="item-in" list="dProdList" data-i="${i}" data-k="product" value="${p ? esc(prodLabel(p)) : (it.autoCreateProduct ? esc(it.productName || '') : '')}" placeholder="${dir === 'in' && can('prod.edit') ? '编码 / 条码 / 名称（新名称自动建档）' : '编码 / 条码 / 名称'}">${!p && it.autoCreateProduct && it.productName ? '<div class="sub-t"><span class="badge blue plain">新商品·入库自动建档</span></div>' : ''}</td>
       <td>${unitSel(p, it.unit, i)}</td>
       <td class="num scell ${p && dir === 'out' && have < baseQ(it) ? 'neg' : ''}" title="${p ? esc(stockText(p, have)) : ''}">${p ? inUnit(have, p, it.unit) : ''}</td>
       <td><input type="number" min="${p && p.dec ? '0.0001' : '1'}" step="${p && p.dec ? 'any' : '1'}" data-i="${i}" data-k="qty" value="${it.qty}"></td>
@@ -2976,7 +2993,18 @@ function docModal(dir, productId, type0, src, editDoc) {
   const pick = (i, v, quiet) => {
     const qr = !findProduct(v) ? parseAgriQr(v) : null;
     const p = findProduct(v) || (qr && findProductByAgriQr(qr));
-    if (!p) { if (v) toast(qr ? `已解析二维码（${qr.name || qr.regNo || qr.traceCode}），但商品档案里未找到匹配商品` : '未找到商品：' + v, 'error'); draft.items[i].productId = ''; renderItems(); return false; }
+    if (!p) {
+      if (v && dir === 'in' && can('prod.edit') && !qr) {
+        Object.assign(draft.items[i], { sourceLine:undefined, sourceLineId:undefined, productId:'', autoCreateProduct:true, productName:v.trim(), unit:draft.items[i].unit || defaultProdUnit(), qty:draft.items[i].qty || 1 });
+        if (i === draft.items.length - 1) draft.items.push(blank());
+        renderItems(true);
+        if (!quiet) toast(`「${v.trim()}」未在商品档案中，将在保存入库时自动建档`, 'info');
+        return true;
+      }
+      if (v) toast(qr ? `已解析二维码（${qr.name || qr.regNo || qr.traceCode}），但商品档案里未找到匹配商品` : '未找到商品：' + v, 'error');
+      draft.items[i].productId = ''; draft.items[i].autoCreateProduct = false; draft.items[i].productName = ''; renderItems(); return false;
+    }
+    draft.items[i].autoCreateProduct = false; draft.items[i].productName = '';
     const pref = dir === 'in' && /采购/.test(String(type0 || '')) ? p.buyUnit : dir === 'out' && /销售/.test(String(type0 || '')) ? p.saleUnit : '';
     const unit = unitByCode(p, v) || (unitValid(p, pref) ? pref : '') || p.unit;
     const dup = draft.items.findIndex((x, k) => k !== i && x.productId === p.id && (x.unit || p.unit) === unit && !qr?.batchNo);
@@ -3083,7 +3111,7 @@ function docModal(dir, productId, type0, src, editDoc) {
     setTimeout(updSnCnt, 0);
   }
   const save = async andPrint => {
-    const items = draft.items.filter(i => i.productId);
+    const items = draft.items.filter(i => i.productId || (dir === 'in' && i.autoCreateProduct && i.productName));
     if (!items.length) return toast('请至少添加一个商品', 'error');
     if (items.some(isQtyInvalid)) return toast('数量格式不正确（普通商品须为正整数，小数商品最多四位小数）', 'error');
     if (dir === 'in' && co && items.some(i => i.price !== '' && +i.price < 0)) return toast('单价不能为负', 'error');
@@ -3093,14 +3121,14 @@ function docModal(dir, productId, type0, src, editDoc) {
       const lack = Object.entries(need).map(([pid, q]) => ({p:byId(db.products, pid), q})).filter(x => whQty(x.p, draft.wh) < x.q);
       if (lack.length) return toast((multiWh() ? whName(draft.wh) : '') + '库存不足：' + lack.map(x => `${x.p.name}（需 ${x.q}，现有 ${whQty(x.p, draft.wh)}）`).join('、'), 'error');
     }
-    const badSn = items.find(i => byId(db.products, i.productId).serial && snList(i.serials).length !== baseQ(i));
+    const badSn = items.find(i => i.productId && byId(db.products, i.productId).serial && snList(i.serials).length !== baseQ(i));
     if (badSn) return toast(`「${byId(db.products, badSn.productId).name}」需要登记 ${baseQ(badSn)} 个序列号`, 'error');
-    const badDate = items.find(i => i.prodDate && i.expDate && i.expDate < i.prodDate);
+    const badDate = items.find(i => i.productId && i.prodDate && i.expDate && i.expDate < i.prodDate);
     if (badDate) return toast(`「${byId(db.products, badDate.productId).name}」有效期早于生产日期`, 'error');
     const shipNext = $('#dShipNext') && $('#dShipNext').checked, carrierId = draft.carrierId;
     const autoCreateSale = dir === 'out' && !editDoc && !draft.srcOrderId && $('#dType').value === '销售出库' && !!($('#dAutoSale') && $('#dAutoSale').checked);
     const body = {dir, type:$('#dType').value, ...(autoCreateSale ? {autoCreateSale:true} : {}), ...(dir === 'in' && $('#dType').value === '生产入库' && $('#dUseBom') && $('#dUseBom').checked ? {bom:true} : {}), ...(draft.srcOrderId ? {srcOrderId:draft.srcOrderId, srcOrderKind:draft.srcOrderKind, allowOver:!(srcKind === 'sales' && byId(db.sales,draft.srcOrderId)?.fulfillmentPolicy?.external)} : {}), wh:draft.wh, date:$('#dDate').value, party:$('#dParty').value.trim(), handler:$('#dHandler').value.trim(), project:$('#dProject').value.trim(), remark:$('#dRemark').value.trim(),
-      address:$('#dAddr') ? $('#dAddr').value.trim() : '', items:items.map(i => ({productId:i.productId,sourceLine:i.sourceLine,sourceLineId:i.sourceLineId, unit:i.unit, qty:+i.qty, ...(dir === 'in' && (co || draft.srcOrderId) && i.price !== '' ? {price:i.price} : {}), ...(showAmt && dir === 'out' && i.sale !== '' ? {sale:i.sale} : {}), note:i.note, batchNo:i.batchNo, prodDate:i.prodDate, expDate:i.expDate, ...(dir === 'out' && i.preferBatch ? {preferBatch:{id:i.preferBatch}} : {}), ...(byId(db.products, i.productId).serial ? {serials:snList(i.serials)} : {})}))};
+      address:$('#dAddr') ? $('#dAddr').value.trim() : '', items:items.map(i => ({...(i.productId ? {productId:i.productId} : {autoCreateProduct:true, productName:i.productName}), sourceLine:i.sourceLine,sourceLineId:i.sourceLineId, unit:i.unit || (typeof defaultProdUnit === 'function' ? defaultProdUnit() : '个'), qty:+i.qty, ...(dir === 'in' && (co || draft.srcOrderId) && i.price !== '' ? {price:i.price} : {}), ...(showAmt && dir === 'out' && i.sale !== '' ? {sale:i.sale} : {}), note:i.note, batchNo:i.batchNo, prodDate:i.prodDate, expDate:i.expDate, ...(dir === 'out' && i.preferBatch ? {preferBatch:{id:i.preferBatch}} : {}), ...(i.productId && byId(db.products, i.productId).serial ? {serials:snList(i.serials)} : {})}))};
     $('#dSave').disabled = true; if ($('#dSavePrint')) $('#dSavePrint').disabled = true;
     const snTotal = items.reduce((n, i) => n + ((byId(db.products, i.productId) || {}).serial ? snList(i.serials).length : 0), 0);
     const r = await mutate(editDoc ? 'PUT' : 'POST', editDoc ? '/api/stockdocs/' + editDoc.id : '/api/stockdocs', body, r => docTitle(dir) + (editDoc ? '已修改：' : r.status === '待审核' ? '已提交审核：' : '已保存：') + r.no + (snTotal ? `（共${dir === 'in' ? '入库' : '出库'}序列号 ${snTotal} 件）` : ''));
@@ -3433,7 +3461,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
       ${showMoney && paid > 0 ? `<div class="rc-row"><span>已收/实收</span><span>¥${paid.toFixed(2)}</span></div>` : ''}
       ${showMoney && kind==='sales' && o.offset ? `<div class="rc-row"><span>非现金冲抵</span><span>¥${Number(o.offset).toFixed(2)}</span></div>` : ''}
       ${kind==='eng'?(d.stamp?'<div class="rc-row"><b>作废</b></div>':'')+engSettlementHtml(o,showMoney,tpl.upper,true):''}
-      ${d.remark ? `<div class="rc-hr"></div><div>备注：${esc(d.remark)}</div>` : ''}
+      <div class="rc-hr"></div><div>备注：${esc(d.remark || '—')}</div>
       ${tpl.receiptBarcode !== false && d.meta.no ? `<div class="rc-hr"></div>${receiptBarcodeSvg(d.meta.no)}` : ''}
       <div class="rc-ft">${tpl.footer ? esc(tpl.footer) : '感谢惠顾，欢迎下次光临！'}</div>
     </div>`;
@@ -3449,7 +3477,6 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
     : k === 'regHolder' ? d.items.every(i => !i.regHolder)
     : k === 'manufacturer' ? d.items.every(i => !i.manufacturer)
     : k === 'expiry' ? d.items.every(i => !i.expiry)
-    : k === 'note' ? d.items.every(i => !i.note && !(batchInNote && i.batch))
     : false;
   const cols = tpl.cols.filter(c => c.on && (showMoney || !['price', 'amount'].includes(c.k)) && !blankCol(c.k));
   const val = (c, it, n) => {
@@ -3498,7 +3525,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
   const extraDiscount = kind!=='eng' && showMoney && (d.discount || d.shippingFee) && cols.some(c => c.k === 'amount') ? `${d.discount ? `<span class="pp-lbl">优惠 </span>-${d.discount.toFixed(2)}　` : ''}${d.shippingFee ? `<span class="pp-lbl">运费 </span>${d.shippingFee.toFixed(2)}　` : ''}<span class="pp-lbl">实际合计 </span><b>${(amt - (d.discount || 0) + (d.shippingFee || 0)).toFixed(2)}</b>` : '';
   const extraUpper = kind!=='eng' && showMoney && tpl.upper && cols.some(c => c.k === 'amount') ? `<span class="pp-lbl">金额大写：</span>${currencyUpper(amt - (d.discount || 0) + (d.shippingFee || 0),currency)}` : '';
   const extraReason = kind === 'expense' && d.reason ? `<span class="pp-lbl">事由：</span>${esc(d.reason)}` : '';
-  const extraRemark = d.remark ? `<span class="pp-lbl">备注：</span>${esc(d.remark)}` : '';
+  const extraRemark = `<span class="pp-lbl">备注：</span>${esc(d.remark || '')}`;
   const tableTail = ppOn ? '' : [
     extraDiscount ? `<tr><td colspan="${cols.length}" class="r">${extraDiscount}</td></tr>` : '',
     extraUpper ? `<tr><td colspan="${cols.length}">${extraUpper}</td></tr>` : '',
@@ -4160,10 +4187,10 @@ function statementHtml(name, from, to, mo, print) {
   const d = statementData(name, from, to, ui.stBy, ui.stDateBy), T = k => sum(d.lines, x => x[k]);
   const inA = sum(d.lines.filter(x => x.inQ), x => x.amount), outA = sum(d.lines.filter(x => x.outQ), x => x.amount);
   const cls = print ? '' : 'tbl compact';
-  const tbl = d.lines.length ? `<table class="${cls}"><thead><tr><th>日期</th><th>单号</th><th>类型</th><th>商品</th><th>单位</th><th class="num r">收货数量</th><th class="num r">发货数量</th>${mo ? '<th class="num r">单价</th><th class="num r">金额</th>' : ''}<th>备注</th></tr></thead><tbody>
-    ${d.lines.map(x => `<tr><td>${x.o.date}</td><td>${print ? esc(x.o.no) : `<a class="link" data-act="docView" data-id="${x.o.id}">${esc(x.o.no)}</a>`}</td><td>${esc(x.o.type)}</td><td>${esc(x.p.name)}${x.p.spec ? ' ' + esc(x.p.spec) : ''}</td><td class="c">${esc(x.unit)}</td>
+  const tbl = d.lines.length ? `<table class="${cls}"><thead><tr><th>日期</th><th>单号</th><th>类型</th><th>商品</th><th>规格型号</th><th>单位</th><th class="num r">收货数量</th><th class="num r">发货数量</th>${mo ? '<th class="num r">单价</th><th class="num r">金额</th>' : ''}<th>备注</th></tr></thead><tbody>
+    ${d.lines.map(x => `<tr><td>${x.o.date}</td><td>${print ? esc(x.o.no) : `<a class="link" data-act="docView" data-id="${x.o.id}">${esc(x.o.no)}</a>`}</td><td>${esc(x.o.type)}</td><td>${esc(x.p.name)}</td><td>${esc(x.p.spec || '')}</td><td class="c">${esc(x.unit)}</td>
       <td class="num r">${x.inQ || ''}</td><td class="num r">${x.outQ || ''}</td>${mo ? `<td class="num r">${money(x.price,x.currency)}</td><td class="num r">${money(x.amount,x.currency)}</td>` : ''}<td>${esc([x.i.note, snText(x.i.serials)].filter(Boolean).join('；'))}</td></tr>`).join('')}
-    <tr><td colspan="5" class="r"><b>合计</b></td><td class="num r"><b>${T('inQ') || ''}</b></td><td class="num r"><b>${T('outQ') || ''}</b></td>${mo ? `<td></td><td class="num r"><b>${money(sum(d.lines,x=>convertCurrency(x.amount,x.currency,'CNY')),'CNY')}（折合 CNY）</b></td>` : ''}<td>${mo && inA && outA ? `收货 ${money(inA,'CNY')} / 发货 ${money(outA,ui.stBy==='sale'?salesCurrency():'CNY')}` : ''}</td></tr></tbody></table>`
+    <tr><td colspan="6" class="r"><b>合计</b></td><td class="num r"><b>${T('inQ') || ''}</b></td><td class="num r"><b>${T('outQ') || ''}</b></td>${mo ? `<td></td><td class="num r"><b>${money(sum(d.lines,x=>convertCurrency(x.amount,x.currency,'CNY')),'CNY')}（折合 CNY）</b></td>` : ''}<td>${mo && inA && outA ? `收货 ${money(inA,'CNY')} / 发货 ${money(outA,ui.stBy==='sale'?salesCurrency():'CNY')}` : ''}</td></tr></tbody></table>`
     : `<p class="sub-t" style="padding:12px 0">期间内没有和「${esc(name)}」的出入库单（只统计已生效的单据，单据上的往来单位要和这里一致）。</p>`;
   const acc = mo ? d.acc.map(a => `<h4 style="margin:18px 0 6px">${a.title}（${a.currency}）</h4><table class="${cls}"><thead><tr><th>日期</th><th>单号</th><th>摘要</th><th class="num r">增加</th><th class="num r">减少</th><th class="num r">余额</th></tr></thead><tbody>
     <tr><td colspan="5"><b>期初余额</b></td><td class="num r"><b>${a.open.toFixed(2)}</b></td></tr>
@@ -4184,8 +4211,8 @@ function stPrint() {
 }
 function stExport() {
   const mo = canMoney(), d = statementData(ui.stName, ui.stFrom, ui.stTo, ui.stBy, ui.stDateBy);
-  exportCSV(`往来对账_${ui.stName}_${ui.stFrom}_${ui.stTo}`, ['日期', '单号', '类型', '商品编码', '商品', '单位', '收货数量', '发货数量', ...(mo ? ['币种', '单价', '金额'] : []), '备注'],
-    d.lines.map(x => [x.o.date, x.o.no, x.o.type, x.p.sku, x.p.name, x.unit, x.inQ || '', x.outQ || '', ...(mo ? [x.currency,(+x.price).toFixed(2), x.amount.toFixed(2)] : []), [x.i.note, snText(x.i.serials)].filter(Boolean).join('；')]));
+  exportCSV(`往来对账_${ui.stName}_${ui.stFrom}_${ui.stTo}`, ['日期', '单号', '类型', '商品编码', '商品', '规格型号', '单位', '收货数量', '发货数量', ...(mo ? ['币种', '单价', '金额'] : []), '备注'],
+    d.lines.map(x => [x.o.date, x.o.no, x.o.type, x.p.sku, x.p.name, x.p.spec || '', x.unit, x.inQ || '', x.outQ || '', ...(mo ? [x.currency,(+x.price).toFixed(2), x.amount.toFixed(2)] : []), [x.i.note, snText(x.i.serials)].filter(Boolean).join('；')]));
 }
 
 /* ---------- 序列号查询 ---------- */
@@ -5596,6 +5623,56 @@ function nlDel(k, i) {
   confirmBox(`确定删除${c.what}「${esc(name)}」吗？${cnt ? `该${c.what}下的 ${cnt} ${c.unit}会变成「${c.none}」，${c.thing}本身不会删除。` : ''}`, () => nlSave(k, {remove:name}, `已删除${c.what}「${name}」`), {title:'删除' + c.what, okText:'删除'});
 }
 
+function basicDictManage(tabKey = 'maintTypes') {
+  if (!isAdmin()) return toast('需要管理员权限', 'error');
+  const DICTS = [
+    ['maintTypes', '维护类型', '维护/维修'], ['units', '单位', '单位名称'], ['warranties', '保修期', '保修期名称'],
+    ['docCats', '文档分类', '文档名称'], ['brands', '品牌', '品牌名称'], ['carriers', '物流快递', '类型名称'],
+    ['servicePrices', '服务维修价格', '项目名称']
+  ];
+  const cur = DICTS.find(x => x[0] === tabKey) || DICTS[0];
+  const isSvc = cur[0] === 'servicePrices';
+  const all = JSON.parse(JSON.stringify(db.settings.basicDicts || {}));
+  const list = Array.isArray(all[cur[0]]) ? all[cur[0]] : [];
+  const draw = () => {
+    const rows = list.map((it, i) => isSvc
+      ? `<tr><td><input class="select" data-bd-cat="${i}" value="${esc(it.category || '')}" style="width:90px"></td><td><input class="select" data-bd-name="${i}" value="${esc(it.name || '')}" style="width:130px"></td><td><input class="select" type="number" step="0.01" data-bd-price="${i}" value="${it.price || 0}" style="width:86px"></td><td><input class="select" type="number" step="0.01" data-bd-comm="${i}" value="${it.commission || 0}" style="width:80px"></td><td><input class="select" data-bd-note="${i}" value="${esc(it.note || '')}" style="width:140px"></td><td><button type="button" class="tbtn danger-text" data-bd-del="${i}">删除</button></td></tr>`
+      : `<tr><td><input class="select" data-bd-name="${i}" value="${esc(it.name || '')}" style="width:160px"></td><td><input class="select" data-bd-note="${i}" value="${esc(it.note || '')}" style="width:200px"></td><td><input class="select" data-bd-code="${i}" value="${esc(it.code || '')}" style="width:110px"></td><td><button type="button" class="tbtn danger-text" data-bd-del="${i}">删除</button></td></tr>`).join('');
+    openModal(`${modalHead('常用信息字典 · ' + cur[1])}<div class="m-body">
+      <div class="tabs" style="margin-bottom:12px">${DICTS.map(([k, l]) => `<button type="button" class="tab ${k === cur[0] ? 'on' : ''}" data-bd-tab="${k}">${l}</button>`).join('')}</div>
+      <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">${isSvc
+        ? `<input class="select" id="bdAddCat" placeholder="分类" style="width:100px"><input class="select" id="bdAddName" placeholder="项目名称" style="flex:1;min-width:120px"><input class="select" id="bdAddPrice" type="number" step="0.01" placeholder="价格" style="width:90px"><input class="select" id="bdAddComm" type="number" step="0.01" placeholder="提成" style="width:80px"><input class="select" id="bdAddNote" placeholder="服务说明" style="flex:1;min-width:120px">`
+        : `<input class="select" id="bdAddName" placeholder="${cur[2]}" style="flex:1;min-width:140px"><input class="select" id="bdAddNote" placeholder="说明" style="flex:1;min-width:140px"><input class="select" id="bdAddCode" placeholder="编码" style="width:110px">`
+      }<button type="button" class="btn primary" id="bdAddBtn">${ic('plus')}添加</button></div>
+      <div class="table-wrap"><table class="tbl compact"><thead><tr>${isSvc ? '<th>分类</th><th>项目名称</th><th>价格</th><th>提成</th><th>服务说明</th><th>操作</th>' : `<th>${cur[2]}</th><th>说明</th><th>编码</th><th>操作</th>`}</tr></thead><tbody id="bdRows">${rows || `<tr><td colspan="${isSvc ? 6 : 4}" class="sub-t" style="text-align:center;padding:18px">暂无${cur[1]}记录</td></tr>`}</tbody></table></div>
+    </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button><button class="btn primary" id="bdSaveBtn">${ic('check')}保存字典</button></div>`, 'lg');
+    $('#modal').onclick = e => {
+      const tb = e.target.closest('[data-bd-tab]'); if (tb) return basicDictManage(tb.dataset.bdTab);
+      const dl = e.target.closest('[data-bd-del]'); if (dl) { list.splice(+dl.dataset.bdDel, 1); draw(); }
+    };
+    $('#bdRows').oninput = e => {
+      const d = e.target.dataset;
+      if (d.bdName != null) list[+d.bdName].name = e.target.value;
+      if (d.bdNote != null) list[+d.bdNote].note = e.target.value;
+      if (d.bdCode != null) list[+d.bdCode].code = e.target.value;
+      if (d.bdCat != null) list[+d.bdCat].category = e.target.value;
+      if (d.bdPrice != null) list[+d.bdPrice].price = +e.target.value || 0;
+      if (d.bdComm != null) list[+d.bdComm].commission = +e.target.value || 0;
+    };
+    $('#bdAddBtn').onclick = () => {
+      const name = ($('#bdAddName').value || '').trim(); if (!name) return toast('请填写名称', 'error');
+      list.push(isSvc
+        ? { category: ($('#bdAddCat').value || '').trim(), name, price: +($('#bdAddPrice').value || 0), commission: +($('#bdAddComm').value || 0), note: ($('#bdAddNote').value || '').trim() }
+        : { name, note: ($('#bdAddNote').value || '').trim(), code: ($('#bdAddCode').value || '').trim() });
+      draw();
+    };
+    $('#bdSaveBtn').onclick = () => {
+      all[cur[0]] = list.filter(x => (x.name || '').trim());
+      mutate('PUT', '/api/settings', { basicDicts: all }, cur[1] + '已保存');
+    };
+  };
+  draw();
+}
 /* ---------- 仓库管理 ---------- */
 function whManage() {
   const co = canCost();
@@ -5997,7 +6074,7 @@ function encodeBarcode(text, symbology = 'auto') {
   if (symbology === 'qr') {
     const mat = qrMatrix(s);
     if (!mat) return null;
-    const q = 4;
+    const q = 2;
     return { format: 'QR', kind: 'qr', matrix: mat, modules: mat.length, qLeft: q, qRight: q, totalModules: mat.length + q * 2 };
   }
   if (symbology === 'ean13' || (symbology !== 'code128' && isValidEan13(s))) {
@@ -6086,11 +6163,13 @@ function computeLabelLayout(p, f, u) {
   if (f.showDate && f.printDate) metaParts.push(`${f.dateLabel || '打印日期'}:${f.printDate}`);
   if (f.showOp && f.operatorName) metaParts.push(`操作员:${f.operatorName}`);
   const metaText = metaParts.join(' · ');
+  const showName = f.name !== false;
   const showPrice = !!(f.price && p.price != null);
   const showCo = !!(f.company && db.settings.company);
+  const qrScale = +(f.qrScale) || 1;
   const enc = typeof encodeBarcode === 'function' ? encodeBarcode(code, symbology) : null;
   const isQr = !!(enc && enc.kind === 'qr');
-  const minBarH = isQr ? (h <= 20 ? 7.5 : 10.0) : (h <= 20 ? 5.2 : 7.0);
+  const minBarH = isQr ? (h <= 20 ? 8.5 : 11.5) : (h <= 20 ? 5.2 : 7.0);
   const ptToMm = pt => pt * 0.3528;
   const estLines = (txt, pt, maxLines) => {
     if (!txt) return 0;
@@ -6100,21 +6179,25 @@ function computeLabelLayout(p, f, u) {
     return Math.min(maxLines, Math.max(1, Math.ceil(units / perLine)));
   };
   let namePt = +(9 * fs).toFixed(1), specPt = +(7 * fs).toFixed(1), pricePt = +(11 * fs).toFixed(1), coPt = +(6.5 * fs).toFixed(1), codePt = +(7 * fs).toFixed(1), metaPt = +(6 * fs).toFixed(1);
-  let barH = +(isQr ? Math.min(innerW, Math.max(minBarH, h * 0.42)) : (h <= 20 ? Math.max(minBarH, h * 0.30) : h * 0.28)).toFixed(1);
+  let barH = +(isQr ? Math.min(innerW, Math.max(minBarH, h * 0.56)) : (h <= 20 ? Math.max(minBarH, h * 0.30) : h * 0.28)).toFixed(1);
   let gapMm = h <= 20 ? 0.3 : 0.6;
   let nameMaxLines = h <= 20 ? 1 : 2;
-  const calcNeedH = () => {
-    let total = barH + ptToMm(codePt) * 1.1 + gapMm;
+  const calcTextH = () => {
+    let total = ptToMm(codePt) * 1.1;
     let blocks = 2;
     if (showCo) { total += ptToMm(coPt) * 1.15; blocks++; }
-    const nLines = estLines(p.name, namePt, nameMaxLines);
-    total += nLines * ptToMm(namePt) * 1.15; blocks++;
+    if (showName) { total += estLines(p.name, namePt, nameMaxLines) * ptToMm(namePt) * 1.15; blocks++; }
     if (spec) { total += ptToMm(specPt) * 1.15; blocks++; }
     if (showPrice) { total += ptToMm(pricePt) * 1.15; blocks++; }
     if (metaText) { total += ptToMm(metaPt) * 1.15; blocks++; }
-    total += Math.max(0, blocks - 2) * gapMm;
+    total += Math.max(1, blocks - 1) * gapMm;
     return +total.toFixed(2);
   };
+  const calcNeedH = () => +(calcTextH() + barH).toFixed(2);
+  if (isQr && !auto) {
+    const spare = Math.max(minBarH, innerH - calcTextH());
+    barH = +Math.min(innerW, spare * Math.min(1, qrScale)).toFixed(1);
+  }
   if (auto) {
     const scales = [1.0, 0.92, 0.85, 0.78, 0.72, 0.66];
     let best = null;
@@ -6127,7 +6210,12 @@ function computeLabelLayout(p, f, u) {
       metaPt = +Math.max(5.0, 6.0 * fs * sc).toFixed(1);
       gapMm = sc < 0.8 ? 0.2 : (h <= 20 ? 0.3 : 0.5);
       nameMaxLines = (h <= 20 || sc < 0.85) ? 1 : 2;
-      barH = +(isQr ? Math.min(innerW, Math.max(minBarH, Math.min(h * 0.46, innerH * 0.52))) : Math.max(minBarH, Math.min(h * 0.34, innerH * 0.36))).toFixed(1);
+      if (isQr) {
+        const spare = innerH - calcTextH();
+        barH = +Math.min(innerW, Math.max(minBarH, spare * Math.min(1, qrScale))).toFixed(1);
+      } else {
+        barH = +Math.max(minBarH, Math.min(h * 0.34, innerH * 0.36)).toFixed(1);
+      }
       let need = calcNeedH();
       if (need > innerH) {
         const spare = innerH - (need - barH);
@@ -6169,15 +6257,18 @@ function labelHtml(p, f, u) {
     : barcodeSvg(code);
   const auto = ly && ly.auto;
   const isQr = !!(ly && ly.enc && ly.enc.kind === 'qr');
+  const showName = f.name !== false;
   const lbStyle = auto ? ` style="padding:${ly.padY}mm ${ly.padX}mm;gap:${ly.gapMm}mm"` : '';
   const coStyle = auto ? ` style="font-size:${ly.coPt}pt;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"` : '';
   const nameStyle = auto ? ` style="font-size:${ly.namePt}pt;line-height:1.15;max-height:${(ly.nameMaxLines * 1.18).toFixed(2)}em"` : '';
-  const specStyle = auto ? ` style="font-size:${ly.specPt}pt;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"` : '';
+  const specStyle = auto
+    ? ` style="font-size:${ly.specPt}pt;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis${!showName ? ';font-weight:700;text-align:center' : ''}"`
+    : (!showName ? ' style="font-weight:700;text-align:center"' : '');
   const priceStyle = auto ? ` style="font-size:${ly.pricePt}pt;line-height:1.1"` : '';
   const barStyle = (auto || isQr) ? ` style="height:${ly.barH}mm;margin-top:0"` : '';
   const codeStyle = auto ? ` style="font-size:${ly.codePt}pt;line-height:1"` : '';
   const metaStyle = auto ? ` style="font-size:${ly.metaPt}pt;line-height:1.1"` : '';
-  return `<div class="lb"${lbStyle}>${f.company ? `<div class="lb-co"${coStyle}>${esc(db.settings.company)}</div>` : ''}<div class="lb-name"${nameStyle}>${esc(p.name)}</div>
+  return `<div class="lb"${lbStyle}>${f.company ? `<div class="lb-co"${coStyle}>${esc(db.settings.company)}</div>` : ''}${showName ? `<div class="lb-name"${nameStyle}>${esc(p.name)}</div>` : ''}
     ${spec ? `<div class="lb-spec"${specStyle}>${esc(spec)}</div>` : ''}${f.price && p.price != null ? `<div class="lb-price"${priceStyle}>${money(u && u.price != null ? +u.price : p.price * (u ? u.rate : 1),salesCurrency())}<small>/${esc(u ? u.name : p.unit || '')}</small></div>` : ''}
     <div class="lb-bar"${barStyle}>${svg || '<span>条码含不支持的字符</span>'}</div><div class="lb-code"${codeStyle}>${esc(code)}</div>${metaParts.length ? `<div class="lb-meta"${metaStyle}>${esc(metaParts.join(' · '))}</div>` : ''}</div>`;
 }
@@ -6191,23 +6282,29 @@ function labelStyle(tpl) { const [, w, h] = LABELS[tpl], sheet = tpl === 'a4', f
       ${sheet ? '.sheet{display:grid;grid-template-columns:repeat(3,70mm);grid-auto-rows:37mm;width:210mm}.sheet .lb{border:0}' : ''}`; }
 
 function labelOpen() {
-  const src = (lists.products && lists.products.last) || db.products;
+  const baseSrc = (lists.products && lists.products.last) || db.products;
+  const selSet = lists.products && lists.products.sel && lists.products.sel.size ? lists.products.sel : null;
+  const selSrc = selSet ? baseSrc.filter(p => selSet.has(p.id)) : [];
+  const fromSel = selSrc.length > 0;
+  const src = fromSel ? selSrc : baseSrc;
   if (!src.length) return toast('没有可打印的商品', 'error');
-  const f = Object.assign({tpl:'l4030', mode:'fixed', dpi:203, symbology:'auto', company:false, spec:true, price:seesPrice(), showDate:false, dateLabel:'打印日期', printDate:today(), showOp:false, operatorName:ME.name}, prefs.label || {});
+  const f = Object.assign({tpl:'l4030', mode:'fixed', dpi:203, symbology:'auto', qrScale:1, name:true, company:false, spec:true, price:seesPrice(), showDate:false, dateLabel:'打印日期', printDate:today(), showOp:false, operatorName:ME.name}, prefs.label || {});
   if (!LABELS[f.tpl]) f.tpl = 'l4030';
   openModal(`${modalHead('打印条码标签')}<div class="m-body">
     <div class="form-grid"><label class="field"><span>标签纸</span><select id="lbTpl">${Object.entries(LABELS).map(([k, v]) => `<option value="${k}" ${k === f.tpl ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
     <label class="field"><span>排版模式</span><select id="lbMode"><option value="fixed" ${f.mode !== 'auto' ? 'selected' : ''}>固定模板（原样式）</option><option value="auto" ${f.mode === 'auto' ? 'selected' : ''}>自动适配模板（按纸张与内容自动缩放）</option></select></label>
-    <label class="field"><span>打印分辨率与码制</span><div style="display:flex;gap:6px"><select id="lbDpi" class="select" style="width:115px"><option value="203" ${+f.dpi !== 300 ? 'selected' : ''}>203 DPI</option><option value="300" ${+f.dpi === 300 ? 'selected' : ''}>300 DPI</option></select><select id="lbSym" class="select" style="flex:1"><option value="auto" ${f.symbology !== 'code128' && f.symbology !== 'qr' ? 'selected' : ''}>自动（13位合法码用 EAN-13，其余 Code 128）</option><option value="code128" ${f.symbology === 'code128' ? 'selected' : ''}>统一 Code 128</option><option value="qr" ${f.symbology === 'qr' ? 'selected' : ''}>二维码（QR Code，支持中文/长编码）</option></select></div></label>
+    <label class="field"><span>打印分辨率与码制</span><div style="display:flex;gap:6px"><select id="lbDpi" class="select" style="width:115px"><option value="203" ${+f.dpi !== 300 ? 'selected' : ''}>203 DPI</option><option value="300" ${+f.dpi === 300 ? 'selected' : ''}>300 DPI</option></select><select id="lbSym" class="select" style="flex:1"><option value="auto" ${f.symbology !== 'code128' && f.symbology !== 'qr' ? 'selected' : ''}>自动（13位合法码用 EAN-13，其余 Code 128）</option><option value="code128" ${f.symbology === 'code128' ? 'selected' : ''}>统一 Code 128</option><option value="qr" ${f.symbology === 'qr' ? 'selected' : ''}>二维码（QR Code，支持中文/长编码）</option></select><select id="lbQrScale" class="select" style="width:104px;${f.symbology === 'qr' ? '' : 'display:none'}" title="二维码尺寸"><option value="1" ${+f.qrScale !== 0.85 ? 'selected' : ''}>大号二维码</option><option value="0.85" ${+f.qrScale === 0.85 ? 'selected' : ''}>标准二维码</option></select></div></label>
     <div class="field"><span>标签内容</span><div style="display:flex;gap:14px;flex-wrap:wrap;padding-top:8px">
-      <label class="chk"><input type="checkbox" id="lbCo" ${f.company ? 'checked' : ''}>公司名</label><label class="chk"><input type="checkbox" id="lbSpec" ${f.spec ? 'checked' : ''}>规格</label>
+      <label class="chk"><input type="checkbox" id="lbName" ${f.name !== false ? 'checked' : ''}>商品名称</label>
+      <label class="chk"><input type="checkbox" id="lbSpec" ${f.spec ? 'checked' : ''}>规格型号</label>
+      <label class="chk"><input type="checkbox" id="lbCo" ${f.company ? 'checked' : ''}>公司名</label>
       ${seesPrice() ? `<label class="chk"><input type="checkbox" id="lbPrice" ${f.price ? 'checked' : ''}>售价</label>` : ''}
       <label class="chk"><input type="checkbox" id="lbShowDate" ${f.showDate ? 'checked' : ''}>日期</label>
       <label class="chk"><input type="checkbox" id="lbShowOp" ${f.showOp ? 'checked' : ''}>操作员</label></div></div>
     <div class="field"><span>日期标注</span><div style="display:flex;gap:6px"><select id="lbDateLabel" class="select" style="width:110px"><option value="打印日期" ${f.dateLabel !== '生产日期' ? 'selected' : ''}>打印日期</option><option value="生产日期" ${f.dateLabel === '生产日期' ? 'selected' : ''}>生产日期</option></select><input type="date" id="lbDate" value="${esc(f.printDate || today())}"></div></div>
     <label class="field"><span>操作员名称</span><input id="lbOp" value="${esc(f.operatorName || ME.name)}" placeholder="如：${esc(ME.name)}"></label></div>
     <div style="display:flex;gap:20px;align-items:flex-start;margin-top:14px;flex-wrap:wrap">
-      <div style="flex:1;min-width:300px"><div class="line-head" style="margin-top:0"><b>商品（${src.length} 个，来自商品列表当前筛选）</b><span style="margin-left:auto" class="sub-t">全部设为</span>
+      <div style="flex:1;min-width:300px"><div class="line-head" style="margin-top:0"><b>商品（${src.length} 个，${fromSel ? '来自商品列表已勾选' : '来自商品列表当前筛选'}）</b><span style="margin-left:auto" class="sub-t">全部设为</span>
         <input type="number" id="lbAll" min="0" value="1" style="width:64px;margin:0 6px" class="select"><button class="btn sm" id="lbStock">按库存数</button></div>
         <div class="table-wrap" style="max-height:40vh;overflow:auto"><table class="tbl items compact"><thead><tr><th>商品</th><th>条码</th><th style="width:90px">张数</th></tr></thead><tbody id="lbRows">
         ${src.flatMap(p => [`<tr data-pid="${p.id}" data-u="" data-code="${esc(p.barcode || p.sku)}"><td><b data-i18n-user>${esc(p.name)}</b><div class="sub-t">${esc(p.spec || '')}</div></td><td class="sub-t">${esc(p.barcode || p.sku)}<span class="neg lb-unsup" style="${encodeBarcode(p.barcode || p.sku, f.symbology) ? 'display:none' : ''}"> 不支持</span></td><td><input type="number" min="0" step="1" value="1"></td></tr>`,
@@ -6215,12 +6312,13 @@ function labelOpen() {
       <div style="max-width:280px"><b>预览</b><div id="lbPrev" style="margin-top:8px;background:#fff;color:#000;border:1px dashed var(--border);border-radius:6px;padding:4px;display:inline-block"></div><p class="sub-t" id="lbCount" style="margin-top:8px"></p><div id="lbWarn" style="margin-top:6px;font-size:12px"></div></div></div>
     <p class="sub-t" style="margin-top:12px">默认按打印机 DPI 整数点输出条码并保留左右静区（13 位合法条码可自动用 EAN-13，其余用 Code 128；也可切换为二维码以支持中文或长编码）。没填条码的商品用商品编码；打印前请在打印对话框选对标签纸尺寸并将边距设为「无」。</p></div>
     <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="lbGo">${ic('printer')}打印</button></div>`, 'lg');
-  const opts = () => ({tpl:$('#lbTpl').value, mode:$('#lbMode').value, dpi:+$('#lbDpi').value || 203, symbology:$('#lbSym').value, company:$('#lbCo').checked, spec:$('#lbSpec').checked, price:!!($('#lbPrice') && $('#lbPrice').checked),
+  const opts = () => ({tpl:$('#lbTpl').value, mode:$('#lbMode').value, dpi:+$('#lbDpi').value || 203, symbology:$('#lbSym').value, qrScale:+($('#lbQrScale') && $('#lbQrScale').value) || 1, name:$('#lbName').checked, company:$('#lbCo').checked, spec:$('#lbSpec').checked, price:!!($('#lbPrice') && $('#lbPrice').checked),
     showDate:$('#lbShowDate').checked, dateLabel:$('#lbDateLabel').value, printDate:$('#lbDate').value, showOp:$('#lbShowOp').checked, operatorName:$('#lbOp').value.trim()});
   const picks = () => [...document.querySelectorAll('#lbRows tr')].map(tr => { const p = byId(db.products, tr.dataset.pid); return {p, u:tr.dataset.u ? (p.units || []).find(u => u.name === tr.dataset.u) : null, n:Math.max(0, Math.floor(+tr.querySelector('input').value || 0))}; }).filter(x => x.n > 0);
   const checkBatch = (ps, o) => ps.map(x => ({ x, ly: computeLabelLayout(x.p, o, x.u) })).filter(r => r.ly.issues.length > 0);
   const prev = () => {
     const o = opts(), ps = picks(), first = ps[0] || {p:src[0], u:null};
+    if ($('#lbQrScale')) $('#lbQrScale').style.display = o.symbology === 'qr' ? '' : 'none';
     document.querySelectorAll('#lbRows tr').forEach(tr => {
       const sp = tr.querySelector('.lb-unsup');
       if (sp) sp.style.display = encodeBarcode(tr.dataset.code || '', o.symbology) ? 'none' : '';
@@ -7290,7 +7388,18 @@ function orderModal(kind, id, srcId0, options = {}) {
   const pick = (i, v, quiet) => {
     const qr = !findProduct(v) ? parseAgriQr(v) : null;
     const p = findProduct(v) || (qr && findProductByAgriQr(qr));
-    if (!p) { if (v) toast(qr ? `已解析二维码（${qr.name || qr.regNo || qr.traceCode}），但商品档案里未找到匹配商品` : '未找到商品：' + v, 'error'); draft.items[i].productId = ''; renderItems(); return false; }
+    if (!p) {
+      if (v && kind === 'purchase' && can('prod.edit') && !qr) {
+        Object.assign(draft.items[i], { productId:'', autoCreateProduct:true, productName:v.trim(), unit:draft.items[i].unit || defaultProdUnit(), qty:draft.items[i].qty || 1 });
+        if (i === draft.items.length - 1) draft.items.push(blank());
+        renderItems(true);
+        if (!quiet) toast(`「${v.trim()}」未在商品档案中，将在保存采购单时自动建档`, 'info');
+        return true;
+      }
+      if (v) toast(qr ? `已解析二维码（${qr.name || qr.regNo || qr.traceCode}），但商品档案里未找到匹配商品` : '未找到商品：' + v, 'error');
+      draft.items[i].productId = ''; draft.items[i].autoCreateProduct = false; draft.items[i].productName = ''; renderItems(); return false;
+    }
+    draft.items[i].autoCreateProduct = false; draft.items[i].productName = '';
     const unit = unitByCode(p, v) || defaultUnitFor(p, kind);
     Object.assign(draft.items[i], {productId:p.id, unit, price:priceOf(p, unit),priceEdited:false,agAutomaticPrice:null});
     if (i === draft.items.length - 1) draft.items.push(blank());
@@ -7427,7 +7536,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   if($('#oSaveShip'))$('#oSaveShip').onclick=()=>{if(!$('#oShipFields')){const items=draft.items.filter(i=>i.productId);if(!items.length)return toast('请先填写商品','error');$('#oItems').closest('.table-wrap').insertAdjacentHTML('afterend','<div id="oShipFields"><h4>本次发货</h4><label class="field"><span>仓库</span><select id="oShipWh">'+whOpts(o?.wh||META.defaultWh)+'</select></label>'+items.map((i,k)=>{const p=prodOf(i.productId),old=o?.items.find(x=>x.lineId===i.lineId),left=old?lineLeftQty('sales',o,old)/rateOf(p,i.unit):+i.qty;return `<div class="form-grid"><label class="field"><span>${esc(p.name)} · 本次数量</span><input data-oship-qty="${k}" data-oship-product="${i.productId}" type="number" step="any" value="${Math.max(0,left)}"></label>${p.serial?`<label class="field"><span>序列号（每行一个）</span><textarea data-oship-sn="${k}"></textarea></label>`:''}</div>`;}).join('')+'</div>');$('#oSaveShip').textContent='确认保存并'+(docApproveOn('out')?'提交审核':'发货');return;}saveShip=true;$('#oSave').onclick();};
   $('#oSave').onclick = () => { const shipping=saveShip;saveShip=false;if(kind==='sales'&&!agPricingReady(draft.items))return;
     const party = $('#oParty').value, date = $('#oDate').value, remark = $('#oRemark').value.trim();
-    const items = draft.items.filter(i => i.productId);
+    const items = draft.items.filter(i => i.productId || (kind === 'purchase' && i.autoCreateProduct && i.productName));
     if (!party) {
       const typed = ($('#oPartyIn')?.value || '').trim();
       $('#oPartyIn')?.focus();
@@ -7451,7 +7560,7 @@ function orderModal(kind, id, srcId0, options = {}) {
       }
     }
     if (freight() < 0 || !Number.isFinite(freight())) return toast('运费必须为非负金额', 'error');
-    const body = {version:o?.version,taxMode:$('#oTaxMode').value,...(kind==='sales'?{shippingTaxRate:$('#oFreightRate').value}:{}),partyId:party, date, remark, handler:$('#oHandler').value.trim(), ...(kind === 'sales' ? {address:$('#oAddress') ? $('#oAddress').value.trim() : '', customerOrderNo:$('#oCustNo') ? $('#oCustNo').value.trim() : '', ...(!o && $('#oDeposit') && +$('#oDeposit').value > 0 ? {deposit:+$('#oDeposit').value, depositAccount:$('#oDepAcct')?.value || acctDefault()} : {}), shippingFee:$('#oShippingFee').value, ...(o && o.receiver ? {receiver:{...o.receiver, name:$('#oReceiverName').value.trim(), phone:$('#oReceiverPhone').value.trim()}} : {})} : {}), ...(C.src ? {srcId:draft.srcId,reasonVersion:1,reasonId:$('#oReason').value,reasonNote:$('#oReasonNote').value} : {discount:disc()}), ...flowPayload, items:items.map(i => ({productId:i.productId, unit:i.unit, qty:+i.qty, price:+i.price || 0, lineDiscount:+i.lineDiscount || 0,lineId:i.lineId,srcLine:i.srcLine,taxRate:$('#oTaxMode').value==='legacy'?undefined:i.taxRate??'',taxCategory:i.taxCategory||'normal',deductible:!!i.deductible,note:i.note||'',reasonId:i.reasonId,reasonNote:i.reasonNote}))};
+    const body = {version:o?.version,taxMode:$('#oTaxMode').value,...(kind==='sales'?{shippingTaxRate:$('#oFreightRate').value}:{}),partyId:party, date, remark, handler:$('#oHandler').value.trim(), ...(kind === 'sales' ? {address:$('#oAddress') ? $('#oAddress').value.trim() : '', customerOrderNo:$('#oCustNo') ? $('#oCustNo').value.trim() : '', ...(!o && $('#oDeposit') && +$('#oDeposit').value > 0 ? {deposit:+$('#oDeposit').value, depositAccount:$('#oDepAcct')?.value || acctDefault()} : {}), shippingFee:$('#oShippingFee').value, ...(o && o.receiver ? {receiver:{...o.receiver, name:$('#oReceiverName').value.trim(), phone:$('#oReceiverPhone').value.trim()}} : {})} : {}), ...(C.src ? {srcId:draft.srcId,reasonVersion:1,reasonId:$('#oReason').value,reasonNote:$('#oReasonNote').value} : {discount:disc()}), ...flowPayload, items:items.map(i => ({...(i.productId ? {productId:i.productId} : {autoCreateProduct:true, productName:i.productName}), unit:i.unit || (typeof defaultProdUnit === 'function' ? defaultProdUnit() : '个'), qty:+i.qty, price:+i.price || 0, lineDiscount:+i.lineDiscount || 0,lineId:i.lineId,srcLine:i.srcLine,taxRate:$('#oTaxMode').value==='legacy'?undefined:i.taxRate??'',taxCategory:i.taxCategory||'normal',deductible:!!i.deductible,note:i.note||'',reasonId:i.reasonId,reasonNote:i.reasonNote}))};
     if(typeof uxOrderExtra==='function')Object.assign(body,uxOrderExtra());
     if(shipping){const shipItems=[...$$('[data-oship-qty]')].map(el=>{const k=+el.dataset.oshipQty,i=items[k];if(!i||i.productId!==el.dataset.oshipProduct)throw new Error('商品已变化，请重新打开本次发货');return {line:k,productId:i.productId,qty:+el.value,unit:i.unit,serials:snList($(`[data-oship-sn="${k}"]`)?.value||'')};}).filter(i=>i.qty>0);if(!shipItems.length)return toast('请填写本次发货数量','error');const payload={...body,id:o?.id,fulfillment:{wh:$('#oShipWh').value,items:shipItems}};const hash=JSON.stringify(payload);if(shipRequest?.hash!==hash)shipRequest={hash,key:safeUUID()};payload.idempotencyKey=shipRequest.key;$('#oSave').disabled=true;$('#oSaveShip').disabled=true;mutate('POST','/api/orders/sales/save-and-ship',payload,r=>r.lastStockDocStatus==='待审核'?'订单已保存，出库待审核':'订单已保存并发货').then(r=>uxOrderSaved(r,kind,options)).finally(()=>{if($('#oSave'))$('#oSave').disabled=false;if($('#oSaveShip'))$('#oSaveShip').disabled=false;});return;}
     const b = $('#oSave'); b.disabled = true;
@@ -7606,7 +7715,8 @@ function orderView(kind, id) {
     await reload(); render(); orderView(kind, o.id); toast('签字已保存');
   });
   if ($('#soInvBtn')) $('#soInvBtn').onclick = () => {
-    closeModal(); ui.finTab = 'inv'; ui._invPrefill = { dir: 'out', orderNo: o.no, partyName: partyName('sales', o), amount: orderTotal(o) }; go('finance');
+    const cust = byId(db.customers, o.customerId) || {};
+    closeModal(); ui.finTab = 'inv'; ui._invPrefill = { dir: 'out', orderId: o.id, orderKind: kind, orderNo: o.no, partyId: o.customerId || '', partyName: partyName('sales', o), taxId: cust.taxId || '', amount: orderTotal(o) }; go('finance');
   };
 }
 async function loadAuthImgs(root) {
@@ -10249,7 +10359,7 @@ function renderGrainConfirmations(body) {
       <td class="num">${num(c.outWeight)}<div class="sub-t">站 ${num(c.stationWeight)}</div></td>
       <td class="num"><b class="${c.diffWeight < 0 ? 'neg' : c.diffWeight > 0 ? 'pos' : ''}">${c.diffWeight > 0 ? '+' : ''}${num(c.diffWeight || 0)}</b></td>
       <td class="num">${money(c.freightFee || 0)}<div class="sub-t">他 ${money(c.otherFee || 0)}</div></td>
-      <td class="num"><b>${money(c.totalAmount || 0)}</b></td>
+      <td class="num"><b>${money(c.totalAmount || 0)}</b>${c.prepaidAmount > 0 ? `<div class="sub-t">预付 ${money(c.prepaidAmount)} · 待结 ${money(c.remainingAmount ?? Math.max(0, (c.totalAmount || 0) - c.prepaidAmount))}</div>` : ''}</td>
       <td>${badge(c.status, c.status === '已审核' ? 'green' : 'orange')}${c.adjStockDocNo ? `<div class="sub-t"><a class="link" data-act="docView" data-id="${esc(c.adjStockDocId)}">${esc(c.adjStockDocNo)}</a></div>` : ''}</td>
       <td><div class="ops">
         <button class="tbtn" data-act="grainConfirmView" data-id="${esc(c.id)}">详情</button>
@@ -10497,6 +10607,7 @@ function renderGrainSettle(body) {
           <label class="chk" style="margin:0"><input type="radio" name="gsSrc" value="doc" ${srcMode === 'doc' ? 'checked' : ''}>直接选过磅单 (${approvedDocs.length})</label>
         </div>
         <div id="gsSrcConfirmBox" style="display:${srcMode === 'confirm' ? 'flex' : 'none'};flex-wrap:wrap;gap:6px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;max-height:130px;overflow:auto">${approvedConfs.length ? approvedConfs.map(c => `<label class="chk" style="margin:0"><input type="checkbox" class="gsConfChk" value="${esc(c.id)}">${esc(c.no)}（${c.confirmType === 'station' ? '粮站' : '客户'}）· ${esc(c.outDocNo)} · 站重 ${num(c.stationWeight)}kg · ${money(c.totalAmount)}</label>`).join('') : '<span class="sub-t">暂无已审核确认单</span>'}</div>
+        <div style="margin:6px 0"><input id="gsSrcFilter" class="select" style="width:100%" placeholder="模糊搜索单号 / 粮站 / 客户（筛选未关联单据）"></div>
         <div id="gsSrcDocBox" style="display:${srcMode === 'doc' ? 'flex' : 'none'};flex-wrap:wrap;gap:6px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;max-height:130px;overflow:auto">${approvedDocs.map(d => `<label class="chk" style="margin:0"><input type="checkbox" class="gsDocChk" value="${esc(d.id)}" data-name="${esc(d.farmerName)}" data-w="${d.netWeight || 0}" data-p="${d.unitPrice || 0}" ${editDocSet.has(d.id) ? 'checked' : ''}>${esc(d.no)} · ${esc(d.farmerName)}（${num(d.netWeight)}kg）</label>`).join('')}</div>
       </div>`}
       <label class="field"><span>结算单标题</span><input id="gsTitle" value="${esc(editS ? editS.title || '' : '')}" placeholder="留空自动生成"></label>
@@ -10520,6 +10631,12 @@ function renderGrainSettle(body) {
         $('#gsSrcDocBox').style.display = m === 'doc' ? 'flex' : 'none';
       };
     });
+    if ($('#gsSrcFilter')) $('#gsSrcFilter').oninput = e => {
+      const kw = e.target.value.trim().toLowerCase();
+      document.querySelectorAll('#gsSrcConfirmBox label, #gsSrcDocBox label').forEach(lb => {
+        lb.style.display = !kw || lb.textContent.toLowerCase().includes(kw) ? '' : 'none';
+      });
+    };
     const drawAllocs = () => {
       $('#gsAllocBox').innerHTML = allocs.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>客户 / 关联单</th><th>出库/入站日期</th><th class="num">出库重(kg)</th><th style="width:95px">粮站重(kg)</th><th class="num">差额(kg)</th><th style="width:88px">单价</th><th style="width:82px">运费</th><th style="width:82px">其他费</th><th style="width:100px">应结金额</th><th style="width:100px">备注</th></tr></thead><tbody>${allocs.map((a, i) => `<tr><td><b>${esc(a.customerName)}</b>${a.confirmNo ? `<div class="sub-t">${esc(a.confirmNo)}</div>` : ''}</td><td><span class="sub-t">${esc(a.outDate || '-')}${a.stationDate ? ' / ' + esc(a.stationDate) : ''}</span></td><td class="num">${num(a.selfWeight)}</td><td><input data-ga-w="${i}" type="number" step="0.001" value="${a.allocWeight}"></td><td class="num">${a.diffWeight != null ? num(a.diffWeight) : num(+(a.allocWeight - a.selfWeight).toFixed(3))}</td><td><input data-ga-p="${i}" type="number" step="0.001" value="${a.unitPrice}"></td><td><input data-ga-f="${i}" type="number" step="0.01" value="${a.freightFee || 0}"></td><td><input data-ga-o="${i}" type="number" step="0.01" value="${a.otherFee || 0}"></td><td><input data-ga-s="${i}" type="number" step="0.01" value="${a.settleAmount}"></td><td><input data-ga-n="${i}" value="${esc(a.note || '')}"></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">勾选上方确认单或过磅单，点击「生成/汇总明细表」即可生成可编辑的汇总结算明细</div>';
     };
@@ -11320,6 +11437,7 @@ function repairView(id) {
   const canApproveEdit = isAdmin() || can('inv.approve') || can('settings');
   const editable = o.status !== '已作废' && (!isDone || !!approvedEditReason);
   const serviceItems = (o.serviceItems || []).map(x => ({ ...x }));
+  const repairItems = (o.repairItems || []).map(x => ({ ...x }));
   const partsHtml = (o.parts || []).length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>配件商品</th><th style="width:64px">单位</th><th class="num">数量</th><th class="num">单价</th><th class="num">小计</th><th>保修期</th>${editable ? '<th style="width:140px">操作</th>' : ''}</tr></thead><tbody>${o.parts.map((i, idx) => `<tr><td>${esc(i.name || (byId(db.products, i.productId) || {}).name || i.productId)}</td><td>${esc(i.unit || '-')}</td><td class="num">${i.uqty ?? i.qty}</td><td class="num">${money(i.price || 0)}</td><td class="num">${money(i.amount || 0)}</td><td>${esc(i.warranty || '-')}</td>${editable ? `<td><div class="ops"><button type="button" class="tbtn" data-rp-pe="${idx}">改价/保修</button><button type="button" class="tbtn danger-text" data-rp-pd="${idx}">删除退料</button></div></td>` : ''}</tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂未领用配件</div>';
   const logsHtml = (o.logs || []).length ? `<div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">${[...o.logs].reverse().map(l => `<div style="font-size:12px;padding:6px 8px;border-radius:6px;background:var(--panel2)"><b>${esc(l.action)}</b> · ${esc(l.by)} <span class="sub-t">${esc(fmtRepairTime(l.at))}</span>${l.note ? `<div class="sub-t">${esc(l.note)}</div>` : ''}</div>`).join('')}</div>` : '';
   const approvePayload = () => approvedEditReason ? { approvedEdit: true, approveReason: approvedEditReason } : {};
@@ -11344,9 +11462,11 @@ function repairView(id) {
         <label class="field"><span>维修员</span><select id="rpTech"><option value="">${esc(o.technician || ME.name)}（当前）</option>${(db.repairTechnicians || db.employees || []).filter(e=>e.status!=='离职' || approvedEditReason || e.id===o.technicianId).map(e=>`<option value="${esc(e.id)}" ${e.id===o.technicianId?'selected':''}>${esc(e.name)} · ${esc(e.no || e.id)}</option>`).join('')}</select></label>
         <label class="field span2"><span>检测诊断 / 维修说明</span><input id="rpDiag" value="${esc(o.diagnosis || '')}" placeholder="填写检测结论、维修方案或报价说明"></label>
       </div>
-      <div class="line-head" style="margin-top:10px"><b>明细化维修收费项（可点选下方常用收费项一键插入）</b><button type="button" class="btn sm" id="rpAddSvc">${ic('plus')}添加收费项</button></div>
-      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px">${repairServicePresets().map((ps, pi) => `<button type="button" class="btn sm" data-rp-svc-preset="${pi}">+ ${esc(ps.name)}${ps.amount ? ' ¥' + ps.amount : ''}</button>`).join('')}</div>
+      <div class="line-head" style="margin-top:10px"><b>服务内容 / 收费项（可点选下方常用收费项一键插入）</b><button type="button" class="btn sm" id="rpAddSvc">${ic('plus')}添加服务项</button></div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px">${[...repairServicePresets(), ...((db.settings.basicDicts && db.settings.basicDicts.servicePrices) || []).map(x => ({ name: x.name, amount: x.price || 0, warranty: '', note: x.note || '' }))].map((ps, pi) => `<button type="button" class="btn sm" data-rp-svc-preset="${pi}">+ ${esc(ps.name)}${ps.amount ? ' ¥' + ps.amount : ''}</button>`).join('')}</div>
       <div id="rpSvcBox"></div>
+      <div class="line-head" style="margin-top:10px"><b>维修内容</b><button type="button" class="btn sm" id="rpAddRep">${ic('plus')}添加维修项</button></div>
+      <div id="rpRepBox"></div>
       <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
         <button class="btn sm primary" id="rpSaveUpd">保存更新</button>
         ${nextSt ? `<button class="btn sm" id="rpNextSt">推进至「${nextSt}」</button>` : ''}
@@ -11361,26 +11481,51 @@ function repairView(id) {
     ${o.status !== '已作废' && !(o.paid > 0) && !isDone ? `<button class="btn danger-text" id="rpVoidBtn">作废工单</button>` : ''}
     <button class="btn" data-act="closeModal">关闭</button>
   </div>`, 'lg');
+  const allSvcPresets = () => [...repairServicePresets(), ...((db.settings.basicDicts && db.settings.basicDicts.servicePrices) || []).map(x => ({ name: x.name, amount: x.price || 0, warranty: '', note: x.note || '' }))];
   const drawSvc = () => {
     const box = $('#rpSvcBox'); if (!box) return;
-    box.innerHTML = serviceItems.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>收费项名称</th><th style="width:100px">金额（元）</th><th style="width:130px">保修备注</th><th>其他备注</th><th style="width:36px"></th></tr></thead><tbody>${serviceItems.map((it, i) => `<tr><td><input data-rs-n="${i}" value="${esc(it.name)}" placeholder="如：主板维修"></td><td><input data-rs-a="${i}" type="number" min="0" step="0.01" value="${it.amount || 0}"></td><td><input data-rs-w="${i}" value="${esc(it.warranty || '')}" placeholder="如：保修一年"></td><td><input data-rs-t="${i}" value="${esc(it.note || '')}" placeholder="选填"></td><td><button type="button" class="icon-btn sm" data-rs-d="${i}">${ic('trash')}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂无明细收费项，可点击右侧添加</div>';
+    box.innerHTML = serviceItems.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>服务项目</th><th style="width:90px">服务收费</th><th style="width:90px">服务成本</th><th style="width:90px">技术员</th><th style="width:110px">保修备注</th><th>备注</th><th style="width:36px"></th></tr></thead><tbody>${serviceItems.map((it, i) => `<tr><td><input data-rs-n="${i}" value="${esc(it.name)}" placeholder="如：主板维修"></td><td><input data-rs-a="${i}" type="number" min="0" step="0.01" value="${it.amount || 0}"></td><td><input data-rs-c="${i}" type="number" min="0" step="0.01" value="${it.cost || 0}"></td><td><input data-rs-u="${i}" value="${esc(it.technician || '')}" placeholder="选填"></td><td><input data-rs-w="${i}" value="${esc(it.warranty || '')}" placeholder="如：保修一年"></td><td><input data-rs-t="${i}" value="${esc(it.note || '')}" placeholder="选填"></td><td><button type="button" class="icon-btn sm" data-rs-d="${i}">${ic('trash')}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂无服务内容，可点击右侧添加</div>';
+  };
+  const drawRep = () => {
+    const box = $('#rpRepBox'); if (!box) return;
+    box.innerHTML = repairItems.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品名称</th><th style="width:84px">维修收费</th><th style="width:84px">维修成本</th><th style="width:84px">技术员</th><th>故障说明</th><th>处理过程</th><th style="width:90px">序列号</th><th style="width:84px">保修期</th><th style="width:84px">处理方式</th><th style="width:70px">标签</th><th style="width:36px"></th></tr></thead><tbody>${repairItems.map((it, i) => `<tr><td><input data-rr-n="${i}" value="${esc(it.name || '')}" placeholder="名称"></td><td><input data-rr-f="${i}" type="number" min="0" step="0.01" value="${it.fee || 0}"></td><td><input data-rr-c="${i}" type="number" min="0" step="0.01" value="${it.cost || 0}"></td><td><input data-rr-u="${i}" value="${esc(it.technician || '')}"></td><td><input data-rr-fa="${i}" value="${esc(it.fault || '')}"></td><td><input data-rr-pr="${i}" value="${esc(it.process || '')}"></td><td><input data-rr-sn="${i}" value="${esc(it.serialNo || '')}"></td><td><input data-rr-w="${i}" value="${esc(it.warranty || '')}"></td><td><input data-rr-hm="${i}" value="${esc(it.handleMode || '')}"></td><td><input data-rr-tg="${i}" value="${esc(it.tag || '')}"></td><td><button type="button" class="icon-btn sm" data-rr-d="${i}">${ic('trash')}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂无维修内容，可点击右侧添加</div>';
   };
   if ($('#rpAddSvc')) {
-    $('#rpAddSvc').onclick = () => { serviceItems.push({ name: '', amount: 0, warranty: '', note: '' }); drawSvc(); };
+    $('#rpAddSvc').onclick = () => { serviceItems.push({ name: '', amount: 0, cost: 0, technician: o.technician || '', warranty: '', note: '' }); drawSvc(); };
     $('#rpSvcBox').addEventListener('input', e => {
       if (e.target.dataset.rsN != null) serviceItems[+e.target.dataset.rsN].name = e.target.value;
       if (e.target.dataset.rsA != null) serviceItems[+e.target.dataset.rsA].amount = +e.target.value || 0;
+      if (e.target.dataset.rsC != null) serviceItems[+e.target.dataset.rsC].cost = +e.target.value || 0;
+      if (e.target.dataset.rsU != null) serviceItems[+e.target.dataset.rsU].technician = e.target.value;
       if (e.target.dataset.rsW != null) serviceItems[+e.target.dataset.rsW].warranty = e.target.value;
       if (e.target.dataset.rsT != null) serviceItems[+e.target.dataset.rsT].note = e.target.value;
     });
     $('#rpSvcBox').addEventListener('click', e => { const d = e.target.closest('[data-rs-d]'); if (d) { serviceItems.splice(+d.dataset.rsD, 1); drawSvc(); } });
     drawSvc();
   }
+  if ($('#rpAddRep')) {
+    $('#rpAddRep').onclick = () => { repairItems.push({ name: o.deviceName || '', fee: 0, cost: 0, technician: o.technician || '', fault: '', process: '', serialNo: o.serialNo || '', warranty: '', handleMode: '', tag: '' }); drawRep(); };
+    $('#rpRepBox').addEventListener('input', e => {
+      const ds = e.target.dataset;
+      if (ds.rrN != null) repairItems[+ds.rrN].name = e.target.value;
+      if (ds.rrF != null) repairItems[+ds.rrF].fee = +e.target.value || 0;
+      if (ds.rrC != null) repairItems[+ds.rrC].cost = +e.target.value || 0;
+      if (ds.rrU != null) repairItems[+ds.rrU].technician = e.target.value;
+      if (ds.rrFa != null) repairItems[+ds.rrFa].fault = e.target.value;
+      if (ds.rrPr != null) repairItems[+ds.rrPr].process = e.target.value;
+      if (ds.rrSn != null) repairItems[+ds.rrSn].serialNo = e.target.value;
+      if (ds.rrW != null) repairItems[+ds.rrW].warranty = e.target.value;
+      if (ds.rrHm != null) repairItems[+ds.rrHm].handleMode = e.target.value;
+      if (ds.rrTg != null) repairItems[+ds.rrTg].tag = e.target.value;
+    });
+    $('#rpRepBox').addEventListener('click', e => { const d = e.target.closest('[data-rr-d]'); if (d) { repairItems.splice(+d.dataset.rrD, 1); drawRep(); } });
+    drawRep();
+  }
   $('.m-body').addEventListener('click', e => {
     const sp = e.target.closest('[data-rp-svc-preset]');
     if (sp) {
-      const ps = repairServicePresets()[+sp.dataset.rpSvcPreset];
-      if (ps) { serviceItems.push({ name: ps.name, amount: ps.amount || 0, warranty: ps.warranty || '', note: ps.note || '' }); drawSvc(); }
+      const ps = allSvcPresets()[+sp.dataset.rpSvcPreset];
+      if (ps) { serviceItems.push({ name: ps.name, amount: ps.amount || 0, cost: 0, technician: o.technician || '', warranty: ps.warranty || '', note: ps.note || '' }); drawSvc(); }
       return;
     }
     const pe = e.target.closest('[data-rp-pe]');
@@ -11396,7 +11541,7 @@ function repairView(id) {
       confirmBox(`确定删除已领配件「${esc(pt.name || '')}」×${pt.qty} 并退回库存吗？`, () => mutate('PUT', '/api/repairs/' + o.id, { ...approvePayload(), removePartIndex: idx }, '配件已删除并退回库存').then(r => { if (r) repairView(o.id, approvedEditReason); }));
     }
   });
-  const buildUpd = st => ({ ...approvePayload(), status: st, ...($('#rpTech').value ? {technicianId:$('#rpTech').value} : {}), serviceItems: serviceItems.filter(x => x.name.trim()), diagnosis: $('#rpDiag').value.trim() });
+  const buildUpd = st => ({ ...approvePayload(), status: st, ...($('#rpTech').value ? {technicianId:$('#rpTech').value} : {}), serviceItems: serviceItems.filter(x => x.name.trim()), repairItems: repairItems.filter(x => (x.name || '').trim()), diagnosis: $('#rpDiag').value.trim() });
   if ($('#rpDeliverBtn')) $('#rpDeliverBtn').onclick = () => mutate('PUT', '/api/repairs/' + o.id, { status: '已交付' }, '工单已推进至已交付').then(r => { if (r) repairView(o.id); });
   if ($('#rpUnlockBtn')) $('#rpUnlockBtn').onclick = () => formModal({ title: '审核解锁修改 · ' + esc(o.no), fields: [{ n: 'reason', l: '审核修改原因', req: 1, span: 1, ph: '如：客户补充维修项 / 调整配件价格' }], okText: '审核通过并解锁', onSubmit: v => { closeModal(); repairView(o.id, v.reason); } });
   if ($('#rpDelBtn')) $('#rpDelBtn').onclick = () => formModal({ title: '审核删除维修工单 · ' + esc(o.no), fields: [{ n: 'reason', l: '删除原因', req: 1, span: 1 }], okText: '确认审核删除', onSubmit: v => mutate('DELETE', '/api/repairs/' + o.id, v, '维修工单已审核删除') });
@@ -11420,19 +11565,31 @@ function repairView(id) {
     try { await navigator.clipboard.writeText(shareText); toast('已复制客户进度文案与链接，可直接发微信给客户'); }
     catch (e) { prompt('请复制以下内容发送给客户查看维修进度：', shareText); }
   };
-  if ($('#rpAddPart')) $('#rpAddPart').onclick = () => formModal({
-    title: '追加维修领料配件 · ' + esc(o.no),
-    fields: [
-      { n: 'productId', l: '选择配件商品', type: 'select', req: 1, opts: db.products.filter(p => !p.serial).map(p => [p.id, `${p.name}（库 ${p.stock}${p.unit} / ¥${p.price || 0}）`]) },
-      { n: 'qty', l: '领用数量', type: 'number', req: 1 },
-      { n: 'price', l: '收费单价（留空按商品售价）', type: 'number' },
-      { n: 'warranty', l: '保修期（选填，如：一年 / 365天）', ph: '如：一年 / 365天' },
-      { n: 'autoPurchaseOnLack', l: '库存不足时允许出库并自动生成待审采购单补货', type: 'select', opts: [['1', '是（允许负库存领料并自动生成采购单）'], ['', '否（库存不足时拦截）']] }
-    ],
-    data: { qty: 1, autoPurchaseOnLack: '' },
-    okText: '确认领料并扣库',
-    onSubmit: v => mutate('PUT', '/api/repairs/' + o.id, { ...approvePayload(), autoPurchaseOnLack: !!v.autoPurchaseOnLack, addParts: [{ productId: v.productId, qty: +v.qty, ...(v.price !== '' && v.price != null ? { price: +v.price } : {}), ...(v.warranty ? { warranty: v.warranty } : {}) }] }, '配件已领料出库').then(r => { if (r) repairView(o.id, approvedEditReason); })
-  });
+  if ($('#rpAddPart')) $('#rpAddPart').onclick = () => {
+    const partProds = db.products.filter(p => !p.serial);
+    const firstP = partProds[0] || null;
+    const partWarranty = p => p ? (p.warranty || (p.shelfDays ? p.shelfDays + '天' : '')) : '';
+    formModal({
+      title: '追加维修领料配件 · ' + esc(o.no),
+      fields: [
+        { n: 'productId', l: '选择配件商品', type: 'select', req: 1, opts: partProds.map(p => [p.id, `${p.name}（库 ${p.stock}${p.unit} / ¥${p.price || 0}）`]) },
+        { n: 'qty', l: '领用数量', type: 'number', req: 1 },
+        { n: 'price', l: '收费单价（自动带出商品售价，可改）', type: 'number' },
+        { n: 'warranty', l: '保修期（选填，如：一年 / 365天）', ph: '如：一年 / 365天' },
+        { n: 'autoPurchaseOnLack', l: '库存不足时允许出库并自动生成待审采购单补货', type: 'select', opts: [['1', '是（允许负库存领料并自动生成采购单）'], ['', '否（库存不足时拦截）']] }
+      ],
+      data: { productId: firstP ? firstP.id : '', qty: 1, price: firstP && firstP.price != null ? firstP.price : '', warranty: partWarranty(firstP), autoPurchaseOnLack: '' },
+      okText: '确认领料并扣库',
+      onSubmit: v => mutate('PUT', '/api/repairs/' + o.id, { ...approvePayload(), autoPurchaseOnLack: !!v.autoPurchaseOnLack, addParts: [{ productId: v.productId, qty: +v.qty, ...(v.price !== '' && v.price != null ? { price: +v.price } : {}), ...(v.warranty ? { warranty: v.warranty } : {}) }] }, '配件已领料出库').then(r => { if (r) repairView(o.id, approvedEditReason); })
+    });
+    const selEl = document.querySelector('#mform [name="productId"]');
+    if (selEl) selEl.addEventListener('change', () => {
+      const p = byId(db.products, selEl.value);
+      const pe = document.querySelector('#mform [name="price"]'), we = document.querySelector('#mform [name="warranty"]');
+      if (pe && p) pe.value = p.price != null ? p.price : '';
+      if (we && p) we.value = partWarranty(p);
+    });
+  };
   if ($('#rpPayBtn')) $('#rpPayBtn').onclick = () => formModal({
     title: '维修工单收款 · ' + esc(o.no),
     data: { amount: unpaid, date: today(), account: acctDefault() },
@@ -11493,11 +11650,11 @@ function pageRepairs() {
       });
     });
     openModal(`${modalHead('新建维修工单')}<div class="m-body"><div class="form-grid">
-      ${srcItems.length ? `<label class="field span2"><span>从销售 / 工程单带入售后商品（选填）</span><select id="rpFromSrc"><option value="">-- 不关联，手动填写设备与客户 --</option>${srcItems.slice(0, 200).map((x, i) => `<option value="${i}">${esc(x.label)}</option>`).join('')}</select></label>` : ''}
-      <label class="field"><span>维修设备 / 商品 <i>*</i></span><input id="rpDev" placeholder="如：激光打印机、电动车控制器"></label>
-      <label class="field"><span>型号 / 规格</span><input id="rpMod" placeholder="选填"></label>
       <label class="field"><span>客户</span><select id="rpCust"><option value="">-- 散客 / 手填 --</option>${db.customers.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>
       <label class="field"><span>客户姓名（散客可手填）</span><input id="rpCName" placeholder="选客户自动带出"></label>
+      <label class="field span2"><span>从销售 / 工程单带入售后商品（选填，先选客户后自动筛选该客户记录）</span><select id="rpFromSrc"><option value="">-- 请先选择客户再带入售后商品 --</option></select></label>
+      <label class="field"><span>维修设备 / 商品 <i>*</i></span><input id="rpDev" placeholder="如：激光打印机、电动车控制器"></label>
+      <label class="field"><span>型号 / 规格</span><input id="rpMod" placeholder="选填"></label>
       <label class="field"><span>联系电话</span><input id="rpPhone" placeholder="选填"></label>
       <label class="field"><span>设备序列号</span><input id="rpSn" placeholder="选填"></label>
       <label class="field span2" id="rpSaveCustWrap"><label class="chk"><input type="checkbox" id="rpSaveCust" checked>手填新客户时同步添加到「客户管理 → 新增客户」</label></label>
@@ -11508,12 +11665,25 @@ function pageRepairs() {
         <textarea id="rpFault" rows="2" placeholder="客户反馈的故障现象"></textarea></label>
     </div>
     </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="rpCreateSave">${ic('check')}保存工单</button></div>`, 'lg');
-    let sourceRef = '';
+    let sourceRef = '', filteredSrc = [];
     const syncCustWrap = () => { if ($('#rpSaveCustWrap')) $('#rpSaveCustWrap').style.display = $('#rpCust').value ? 'none' : ''; };
-    syncCustWrap();
-    $('#rpCust').onchange = e => { const c = byId(db.customers, e.target.value); if (c) { $('#rpCName').value = c.name; if (c.phone) $('#rpPhone').value = c.phone; } syncCustWrap(); };
+    const syncSrcOpts = () => {
+      const sel = $('#rpFromSrc'); if (!sel) return;
+      const cid = $('#rpCust').value, c = cid ? byId(db.customers, cid) : null;
+      if (!cid) {
+        filteredSrc = [];
+        sel.innerHTML = '<option value="">-- 请先选择客户再带入售后商品 --</option>';
+        return;
+      }
+      filteredSrc = srcItems.filter(x => x.customerId === cid || (c && x.customerName && x.customerName === c.name));
+      sel.innerHTML = filteredSrc.length
+        ? `<option value="">-- 不关联，手动填写设备 --</option>${filteredSrc.slice(0, 200).map((x, i) => `<option value="${i}">${esc(x.label)}</option>`).join('')}`
+        : '<option value="">-- 该客户暂无历史销售 / 工程单记录 --</option>';
+    };
+    syncCustWrap(); syncSrcOpts();
+    $('#rpCust').onchange = e => { const c = byId(db.customers, e.target.value); if (c) { $('#rpCName').value = c.name; if (c.phone) $('#rpPhone').value = c.phone; } sourceRef = ''; syncCustWrap(); syncSrcOpts(); };
     if ($('#rpFromSrc')) $('#rpFromSrc').onchange = e => {
-      const idx = e.target.value === '' ? -1 : +e.target.value, x = srcItems[idx];
+      const idx = e.target.value === '' ? -1 : +e.target.value, x = filteredSrc[idx];
       if (!x) { sourceRef = ''; return; }
       sourceRef = x.ref;
       $('#rpDev').value = x.deviceName;
@@ -11915,9 +12085,9 @@ function pageFinance() {
       const pf = ui._invPrefill; delete ui._invPrefill;
       setTimeout(() => formModal({
         title: '登记销售发票 · ' + (pf.orderNo || ''),
-        data: { dir: pf.dir || 'out', invType: '增值税普通发票', date: today(), partyName: pf.partyName || '', amount: pf.amount || 0, taxRate: 13, status: pf.dir==='in'?'待收票':'待开具', note: pf.orderNo ? '关联订单 ' + pf.orderNo : '' },
+        data: { dir: pf.dir || 'out', invType: '增值税普通发票', date: today(), partyId: pf.partyId || '', partyName: pf.partyName || '', taxId: pf.taxId || '', orderKind: pf.orderKind || '', orderId: pf.orderId || '', amount: pf.amount || 0, taxRate: 13, status: pf.dir==='in'?'待收票':'待开具', note: pf.orderNo ? '关联订单 ' + pf.orderNo : '' },
         fields: [{n:'invType', l:'发票类型', type:'select', opts:['增值税普通发票', '增值税专用发票', '电子普通发票', '电子专用发票']}, {n:'invNo', l:'发票号码'}, {n:'date', l:'开票日期', type:'date', req:1}, {n:'partyName', l:'抬头 / 客户', req:1}, {n:'taxId', l:'税号'}, {n:'amount', l:'含税金额（元）', type:'number', req:1}, {n:'taxRate', l:'税率（%）', type:'number'}, {n:'note', l:'备注', span:1}],
-        onSubmit: v => mutate('POST', '/api/invoices', { ...v, dir: pf.dir || 'out' }, '发票已登记')
+        onSubmit: v => mutate('POST', '/api/invoices', { ...v, dir: pf.dir || 'out', ...(pf.partyId ? { partyId: pf.partyId } : {}), ...(pf.orderKind ? { orderKind: pf.orderKind } : {}), ...(pf.orderId ? { orderId: pf.orderId } : {}) }, '发票已登记')
       }), 50);
     }
     mountList('invlist', {rows:() => invs, search:x => (x.no || '') + (x.invNo || '') + (x.partyName || '') + (x.taxId || '') + (x.orderNo || '') + (x.title || ''), filters, empty:'暂无发票记录，点击「登记发票」添加销项或进项发票', columns:[
@@ -13162,6 +13332,8 @@ function pageSettings() {
     <div class="card" style="margin-top:16px"><div class="card-head"><h3>基础资料</h3></div><div class="card-body">
       <div class="setting-row"><div class="sr-group"><b>仓库</b><small>新增、编辑、删除仓库；有两个以上仓库就能调拨、按仓库看库存（库存管理页的「仓库」按钮也能进）</small></div><button class="btn" data-act="whManage">${ic('warehouse')}管理仓库</button></div>
       <div class="setting-row"><div class="sr-group"><b>商品分类</b><small>新增、改名、删除商品分类；改名会同步修改该分类下的商品（商品管理页的「分类」按钮也能进）</small></div><button class="btn" data-act="catManage">${ic('box')}管理分类</button></div>
+      <div class="setting-row"><div class="sr-group" style="flex:1"><b>商品默认单位</b><small>新建商品时基本单位默认填入的值（例如 PCS、件、套，留空默认为「个」）</small></div><div style="display:flex;gap:8px;align-items:center"><input class="select" id="sDefaultUnit" list="dlDefUnit" value="${esc(st.defaultUnit || '个')}" maxlength="20" style="width:120px"><datalist id="dlDefUnit">${(typeof units === 'function' ? units() : ['个']).map(u => `<option value="${esc(u)}">`).join('')}</datalist><button class="btn primary" data-act="saveDefaultUnit">保存</button></div></div>
+      <div class="setting-row"><div class="sr-group"><b>常用信息字典</b><small>维护类型、单位、保修期、文档分类、品牌、物流快递、服务维修价格（供维修工单与基础资料统一引用）</small></div><button class="btn" data-act="basicDictManage">${ic('settings')}管理常用信息</button></div>
       ${(st.modules || []).includes('hr') ? `<div class="setting-row"><div class="sr-group"><b>部门</b><small>新增、改名、删除员工部门；改名会同步修改该部门下的员工（人事管理页的「部门」按钮也能进）</small></div><button class="btn" data-act="deptManage">${ic('dashboard')}管理部门</button></div>` : ''}
     </div></div>
     ${notifyCard(st)}
@@ -15771,6 +15943,8 @@ const A = {
   savePrefs: async () => { try { await setInterfaceLanguage($('#sLanguage').value); } catch(e) { return toast(e.message,'error'); } db.settings.theme = $('#sTheme').value; prefs.side = $('#sSide').value; db.settings.pageSize = +$('#sPs').value; savePrefs(); applyTheme(); toast('偏好已保存'); render(); },
   saveStats: on => mutate('PUT', '/api/settings', {stats:on}, on ? '已开启匿名使用统计' : '已关闭匿名使用统计'),
   saveApprove: () => mutate('PUT', '/api/settings', {docApprove:{in:$('#apIn').checked, out:$('#apOut').checked}, orderApprove:{purchase:!!($('#apPurchase') && $('#apPurchase').checked), sales:!!($('#apSales') && $('#apSales').checked)}, salesApproval:!!($('#apSales') && $('#apSales').checked)}, '审核设置已保存'),
+  saveDefaultUnit: () => mutate('PUT', '/api/settings', {defaultUnit:($('#sDefaultUnit').value || '').trim() || '个'}, '商品默认单位已保存'),
+  basicDictManage: () => basicDictManage(),
   saveOverTol: () => mutate('PUT', '/api/settings', {overTolerancePct:+$('#sOverTol').value || 0, allowNegativeStock:!!($('#sAllowNeg') && $('#sAllowNeg').checked), hideStockDocPrice:!!($('#sHideDocPrice') && $('#sHideDocPrice').checked)}, '容差与仓库设置已保存'),
   expFlowModal: () => expFlowModal(),
   saveCurrency: async () => { const rate=$('#fxRate').value; await mutate('PUT','/api/settings',{currency:{purchase:'CNY',sales:'PHP',cnyToPhp:rate}},'汇率已保存，成本和利润已按新汇率重算'); },
