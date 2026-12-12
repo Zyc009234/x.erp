@@ -263,15 +263,25 @@ public final class BarcodeGenHelper {
 
         BarcodeFormat fmt = selectFormat(code, symbology);
         boolean isQr = fmt == BarcodeFormat.QR_CODE;
-        int totalMods = fmt == BarcodeFormat.EAN_13 ? 113 : (fmt == BarcodeFormat.CODE_128 ? countCode128Modules(code) : 29);
-        double minBarH = isQr ? (compact ? 7.5 : 10.0) : (compact ? 5.2 : 7.0);
+        int totalMods = fmt == BarcodeFormat.EAN_13 ? 113 : (fmt == BarcodeFormat.CODE_128 ? countCode128Modules(code) : 25);
+        double minBarH = isQr ? (compact ? 8.5 : 11.5) : (compact ? 5.2 : 7.0);
 
         boolean hasCo = showCo && companyName != null && !companyName.isEmpty();
         boolean hasSpec = spec != null && !spec.isEmpty();
         double coPt = 6.5 * fs, namePt = 9.0 * fs, specPt = 7.0 * fs, pricePt = 11.0 * fs, codePt = 7.0 * fs;
-        double barH = isQr ? Math.min(innerW, Math.max(minBarH, hMm * 0.42)) : (compact ? Math.max(minBarH, hMm * 0.30) : hMm * 0.30);
+        double barH = isQr ? Math.min(innerW, Math.max(minBarH, hMm * 0.56)) : (compact ? Math.max(minBarH, hMm * 0.30) : hMm * 0.30);
         double gapMm = compact ? 0.3 : 0.6;
         int nameMaxLines = compact ? 1 : 2;
+        if (isQr && !autoFit) {
+            double baseTextH = (hasCo ? coPt * 0.3528 * 1.15 : 0)
+                    + estLines(prodName, namePt, innerW, nameMaxLines) * namePt * 0.3528 * 1.15
+                    + (hasSpec ? specPt * 0.3528 * 1.15 : 0)
+                    + (showPrice ? pricePt * 0.3528 * 1.15 : 0)
+                    + codePt * 0.3528 * 1.1;
+            int baseBlocks = 2 + (hasCo ? 1 : 0) + 1 + (hasSpec ? 1 : 0) + (showPrice ? 1 : 0);
+            double spare = Math.max(minBarH, innerH - baseTextH - Math.max(1, baseBlocks - 1) * gapMm);
+            barH = Math.min(innerW, spare);
+        }
 
         if (autoFit) {
             double[] scales = {1.0, 0.92, 0.85, 0.78, 0.72, 0.66};
@@ -283,17 +293,18 @@ public final class BarcodeGenHelper {
                 codePt = Math.max(5.5, 7.0 * fs * sc);
                 gapMm = sc < 0.8 ? 0.2 : (compact ? 0.3 : 0.5);
                 nameMaxLines = (compact || sc < 0.85) ? 1 : 2;
-                barH = isQr ? Math.min(innerW, Math.max(minBarH, Math.min(hMm * 0.46, innerH * 0.52)))
-                        : Math.max(minBarH, Math.min(hMm * 0.34, innerH * 0.36));
                 double textH = (hasCo ? coPt * 0.3528 * 1.15 : 0)
                         + estLines(prodName, namePt, innerW, nameMaxLines) * namePt * 0.3528 * 1.15
                         + (hasSpec ? specPt * 0.3528 * 1.15 : 0)
                         + (showPrice ? pricePt * 0.3528 * 1.15 : 0)
                         + codePt * 0.3528 * 1.1;
                 int blocks = 2 + (hasCo ? 1 : 0) + 1 + (hasSpec ? 1 : 0) + (showPrice ? 1 : 0);
-                double need = textH + barH + Math.max(0, blocks - 1) * gapMm;
+                double fixedH = textH + Math.max(0, blocks - 1) * gapMm;
+                barH = isQr ? Math.min(innerW, Math.max(minBarH, innerH - fixedH))
+                        : Math.max(minBarH, Math.min(hMm * 0.34, innerH * 0.36));
+                double need = fixedH + barH;
                 if (need > innerH) {
-                    double spare = innerH - (need - barH);
+                    double spare = innerH - fixedH;
                     if (spare >= minBarH) { barH = spare; need = innerH; }
                 }
                 if (need <= innerH + 0.05) break;

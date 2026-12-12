@@ -145,7 +145,8 @@ begin
   begin
     ForceDirectories(DataDir());
     SetArrayLength(Lines, 1); Lines[0] := CfgPage.Values[1];
-    SaveStringsToUTF8File(DataDir() + '\admin-password.txt', Lines, False);
+    if not SaveStringsToUTF8FileWithoutBOM(DataDir() + '\admin-password.txt', Lines, False) then
+      MsgBox('警告：无法写入管理员初始密码文件 ' + DataDir() + '\admin-password.txt，请以管理员身份重新运行安装程序或稍后手动重置密码。', mbError, MB_OK);
   end;
 end;
 

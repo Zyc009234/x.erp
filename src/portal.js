@@ -825,7 +825,7 @@ async function boot() {
   const pwdFiles = [arg('admin-password-file'), path.join(DATA_DIR, 'admin-password'), path.join(DATA_DIR, 'admin-password.txt')];
   for (const f of pwdFiles) {
     if (f && fs.existsSync(f)) {
-      try { adminPwd = fs.readFileSync(f, 'utf8').replace(/[\r\n]+$/, ''); }
+      try { adminPwd = fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '').replace(/[\r\n]+$/, ''); }
       catch (e) { pwdReadErr = true; log('读取管理员初始密码文件失败', f, e.message); }
       break;
     }
