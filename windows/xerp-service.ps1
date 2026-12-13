@@ -71,4 +71,4 @@ for ($i = 0; $i -lt 40; $i++) {
   } catch {}
 }
 Log "server did not answer on port $Port within 20s; see $DataDir\logs"
-exit 0
+exit 1

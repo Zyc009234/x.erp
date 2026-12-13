@@ -1086,7 +1086,7 @@ const partyById = (col, id) => byId(db[col], id) || (col === 'suppliers' ? byId(
 const partyPool = col => {
   if (col !== 'suppliers') return db[col] || [];
   const seen = new Set();
-  return [...(db.suppliers || []), ...(db.customers || []).map(c => ({ ...c, _fromCustomer: true }))].filter(p => { if (!p || seen.has(p.id)) return false; seen.add(p.id); return true; });
+  return [...(db.suppliers || []), ...[...(db.customers || []),...(db.purchaseParties||[])].map(c => ({ ...c, _fromCustomer: true }))].filter(p => { if (!p || seen.has(p.id)) return false; seen.add(p.id); return true; });
 };
 const partyName = (kind, o) => { const C = ORD[kind]; return (partyById(C.party, o[C.partyKey]) || {}).name || '-'; };
 const unpaidOf = (kind, o) => +(orderTotal(o) - (o[ORD[kind].paidKey] || 0)).toFixed(2);

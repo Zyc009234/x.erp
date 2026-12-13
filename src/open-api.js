@@ -471,7 +471,15 @@ function createOpenApi(deps) {
       return { httpStatus: 200, data: { items: rows.slice(0, limit).map(o => orderView(ctx, o)), next: rows.length > limit ? rows[limit - 1].id : null } };
     }
     const orderMatch = /^\/sales-orders\/([^/]+)(\/status)?$/.exec(target);
-    if (method === 'GET' && orderMatch) { requireScope(ctx, orderMatch[2] ? 'order_status.read' : 'sales_orders.read'); return { httpStatus: 200, data: orderView(ctx, orderRecord(ctx, decodeURIComponent(orderMatch[1]))) }; }
+    if(method==='GET'&&orderMatch){
+      requireScope(ctx,orderMatch[2]?'order_status.read':'sales_orders.read');
+      const data=orderView(ctx,orderRecord(ctx,decodeURIComponent(orderMatch[1])));
+      if(orderMatch[2]){
+        delete data.paidAmountCents;delete data.discountCents;delete data.shippingFeeCents;
+        for(const line of data.items)delete line.lineAmountCents;
+      }
+      return {httpStatus:200,data};
+    }
     reject('NOT_FOUND', '接口不存在', 404);
   }
   function guardStock(ctx, p, wh, qty) {

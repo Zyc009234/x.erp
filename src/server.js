@@ -1074,15 +1074,20 @@ function clean(col, body) {
   return v;
 }
 const allParties = ctx => ctx.user.role === 'admin' || ctx.perms.has('parties.all');
+function actorOwn(ctx,id,name){
+  if(id)return id===ctx.user.id;
+  if(!name||name!==ctx.user.name)return false;
+  return db.prepare('SELECT COUNT(*) n FROM users WHERE name=?').get(name).n===1;
+}
 function canSeeCustomer(c, ctx) {
   if (!c) return false;
   if (ctx.openApp) return ctx.openCustomerIds.has(c.id);
   if (allParties(ctx)) return true;
-  return c.ownerId === ctx.user.id || (!c.ownerId && c.creatorId === ctx.user.id) || (!c.ownerId && !c.creatorId && c.ownerName === ctx.user.name);
+  return c.ownerId === ctx.user.id || (!c.ownerId && c.creatorId === ctx.user.id) || (!c.ownerId && !c.creatorId && actorOwn(ctx,null,c.ownerName));
 }
 function isOwnOrder(o, ctx) {
   if (!o) return false;
-  return o.creatorId === ctx.user.id || (!o.creatorId && (o.creator === ctx.user.name || o.handler === ctx.user.name));
+  return o.creatorId === ctx.user.id || (!o.creatorId && (actorOwn(ctx,null,o.creator||o.handler)));
 }
 function userDept(u) {
   if (!u) return '';
@@ -4542,8 +4547,8 @@ function visibleData(ctx) {
     data.sales = data.sales.filter(o => visCustIds.has(o.customerId) || isOwnOrder(o, ctx));
     data.salesReturns = data.salesReturns.filter(o => visCustIds.has(o.customerId) || isOwnOrder(o, ctx));
     data.deliveries = data.deliveries.filter(o => canAccessDelivery(o, ctx));
-    data.engJobs = data.engJobs.filter(o => (o.customerId && visCustIds.has(o.customerId)) || o.creatorId === ctx.user.id || o.creator === ctx.user.name);
-    data.repairOrders = data.repairOrders.filter(o => (o.customerId && visCustIds.has(o.customerId)) || o.creatorId === ctx.user.id || o.creator === ctx.user.name);
+    data.engJobs = data.engJobs.filter(o => (o.customerId && visCustIds.has(o.customerId)) || actorOwn(ctx,o.creatorId,o.creator));
+    data.repairOrders = data.repairOrders.filter(o => (o.customerId && visCustIds.has(o.customerId)) || actorOwn(ctx,o.creatorId,o.creator));
   }
   if (data.contracts.length) {
     data.contracts = data.contracts.filter(o => canSeeContract(o, ctx));
@@ -4566,9 +4571,9 @@ function visibleData(ctx) {
     }
     if (!P.has('finance')) {
       const visOrderNos = new Set([...data.sales, ...data.salesReturns, ...data.purchases, ...data.purchaseReturns, ...data.grainDocs].map(o => o.no));
-      data.partyPayments = data.partyPayments.filter(pp => pp.operator === ctx.user.name || pp.creatorId === ctx.user.id || (pp.partyType === 'customer' && visCustIds.has(pp.partyId)));
+      data.partyPayments = data.partyPayments.filter(pp => actorOwn(ctx,pp.creatorId,pp.operator) || (pp.partyType === 'customer' && visCustIds.has(pp.partyId)));
       const visPpNos = new Set(data.partyPayments.map(pp => pp.no));
-      data.finance = data.finance.filter(f => (f.ref && (visOrderNos.has(f.ref) || visPpNos.has(f.ref))) || (['销售收款', '销售退款', '销售收款(核销)'].includes(f.category) && f.operator === ctx.user.name));
+      data.finance = data.finance.filter(f => (f.ref && (visOrderNos.has(f.ref) || visPpNos.has(f.ref))) || (['销售收款', '销售退款', '销售收款(核销)'].includes(f.category) && actorOwn(ctx,f.creatorId||f.operatorId,f.operator)));
     }
   }
   // 仓管出库/入库最小权限关联：有 inv.out / inv.in 时无需开销售/报表/客户管理权限，也能看到待发货销售单 / 待入库采购单（价格与客户隐私自动脱敏）
@@ -4588,10 +4593,13 @@ function visibleData(ctx) {
       if (needCust.size) data.customers = [...data.customers, ...list('customers').filter(c => needCust.has(c.id)).map(({ id, name, address }) => ({ id, name, address: address || '' }))];
     }
   }
-  if (any('purchase', 'purchase.approve', 'purchase.request')) {
-    const existingCust = new Set(data.customers.map(c => c.id));
-    const extraCust = list('customers').filter(c => !existingCust.has(c.id)).map(({ id, name, contact, phone, address }) => ({ id, name, contact: contact || '', phone: phone || '', address: address || '' }));
-    if (extraCust.length) data.customers = [...data.customers, ...extraCust];
+  if(P.has('purchase')){const seen=new Set(data.customers.map(c=>c.id));data.purchaseParties=list('customers').filter(c=>!seen.has(c.id)).map(({id,name})=>({id,name}));}
+  // Only return already visible customer records. Existing purchase documents
+  // can still show their counterparty name without the customer contact book.
+  if(any('purchase','purchase.approve','inv.in')){
+    const ids=new Set(data.purchases.map(o=>o.supplierId));
+    const known=new Set([...data.customers,...data.suppliers].map(x=>x.id));
+    for(const id of ids)if(!known.has(id)){const c=get('customers',id);if(c)data.suppliers.push({id,name:c.name,_fromCustomer:true});}
   }
   if (P.has('inv.in') && !P.has('purchase')) {
     const canC = seesCost(P) && !hideDocP;
@@ -5559,14 +5567,25 @@ function backup() {
   data.projectManagement = pmBackup();
   data.openApi = openApi?.backup();
   const roles = db.prepare('SELECT id, name, perms, created_at FROM roles').all();
-  return { app: 'XERP', version: VERSION, exportedAt: new Date().toISOString(), settings: getMeta('settings', {}), counters: getMeta('counters', {}), roles, data };
+  return { app: 'XERP', version: VERSION, legacyCategories: [...new Set([...(getMeta('settings',{}).categories||[]),...data.products.map(p=>p.category)].filter(v=>{if(!v||typeof v!=='string'||v.length>500)return false;try{categoryName(v);return false;}catch{return true;}}))], exportedAt: new Date().toISOString(), settings: getMeta('settings', {}), counters: getMeta('counters', {}), roles, data };
 }
 function restore(ctx) {
   const b = ctx.body || {};
   const src = b.data && typeof b.data === 'object' && !Array.isArray(b.data) ? b.data : b;  // 同时兼容单机版备份
   if (!Array.isArray(src.products) || !Array.isArray(src.sales)) fail('备份文件格式不正确');
+  const required=b.version===VERSION?COLS:['products','sales','purchases','stockDocs','customers','suppliers','finance','warehouses'];
+  const missing=required.filter(k=>!Array.isArray(src[k]));
+  if(missing.length)fail('备份缺少数据表：'+missing.join('、')+'，请使用原版本完整备份');
+  for(const k of COLS){
+    if(!Array.isArray(src[k])){if(S.list.all(k).length)fail('旧备份未覆盖当前数据：'+k);continue;}
+    if(src[k].some(r=>!r||typeof r!=='object'||!r.id)||new Set(src[k].map(r=>String(r.id))).size!==src[k].length)fail('备份记录缺失或重复：'+k);
+  }
+  const legacy=new Set(b.legacyCategories||[]);
+  fs.mkdirSync(BACKUP_DIR,{recursive:true});
+  const rollback=path.join(BACKUP_DIR,'pre-restore-'+Date.now()+'.db');
+  db.prepare('VACUUM INTO ?').run(rollback);pmSnapshotFiles(rollback);
   tx(() => {
-    for(const p of src.products)if(p.category!=null)p.category=categoryName(p.category,true);
+    for(const p of src.products)if(p.category!=null&&!legacy.has(p.category))p.category=categoryName(p.category,true);
     writeAll(src);
     if (b.settings && typeof b.settings === 'object' && !Array.isArray(b.settings)) {
       const cur = getMeta('settings', {}), inc = sanitizePrintSettings(b.settings), next = { ...cur };
@@ -5590,7 +5609,7 @@ function restore(ctx) {
       if (inc.printTpl && typeof inc.printTpl === 'object') next.printTpl = inc.printTpl;
       if (inc.printTplList && typeof inc.printTplList === 'object') next.printTplList = inc.printTplList;
       if (inc.printTplActive && typeof inc.printTplActive === 'object') next.printTplActive = inc.printTplActive;
-      if (Array.isArray(inc.categories)) next.categories = categoryPaths(inc.categories);
+      if (Array.isArray(inc.categories)) next.categories = categoryPaths(inc.categories,legacy);
       if(next.categories?.length>200)fail('商品分类最多 200 个（含父级）');
       if (Array.isArray(inc.departments)) next.departments = inc.departments.map(x => str(x, 40)).filter(Boolean).slice(0, 200);
       if (Array.isArray(inc.expCats)) next.expCats = inc.expCats.map(x => str(x, 40)).filter(Boolean).slice(0, 100);
@@ -5599,6 +5618,11 @@ function restore(ctx) {
       if (inc.purchaseFlow && typeof inc.purchaseFlow === 'object') next.purchaseFlow = cleanPurchaseFlow(inc.purchaseFlow);
       if (inc.bomCols && typeof inc.bomCols === 'object') next.bomCols = inc.bomCols;
       if (typeof inc.tiandituKey === 'string') next.tiandituKey = str(inc.tiandituKey, 128);
+      if(inc.currency){try{next.currency=FX.clean(inc.currency);}catch(e){fail(e.message);}}else delete next.currency;
+      next.agriApproval={farm:inc.agriApproval?.farm!==false,grain:inc.agriApproval?.grain!==false};
+      next.purchaseRequestFlow=cleanPurchaseSteps(inc.purchaseRequestFlow||[]);
+      next.hideStockDocPrice=!!inc.hideStockDocPrice;
+      for(const k of ['allowNegativeStock','defaultUnit','defaultWh','inventoryMode','pricePrecision','stockWarning','printSettings'])if(Object.hasOwn(inc,k)&&['string','number','boolean'].includes(typeof inc[k]))next[k]=inc[k];
       setMeta('settings', next);
     }
     if (fifoOn() && !Array.isArray(src.costLayers)) {
@@ -8688,6 +8712,7 @@ if (arg('admin-password-file') && fs.existsSync(arg('admin-password-file'))) {
 }
 if (!db.prepare('SELECT COUNT(*) AS n FROM users').get().n) {
   let pwd = filePwd;
+  if(pwd.length<6&&process.env.XERP_REQUIRE_INIT_PASSWORD==='1')throw Error('首次安装必须成功设置管理员密码');
   if (pwd.length < 6) pwd = String(process.env.XERP_ADMIN_PASSWORD || '').replace(/[\r\n]+$/, '');  // Docker：环境变量仅在首次空库建号时生效
   if (pwd.length < 6) pwd = 'admin123';
   createUser({ username: 'admin', name: '管理员', roleId: 'admin', password: pwd });
@@ -11048,6 +11073,7 @@ route('PUT', '/api/engjobs/:id', ctx => tx(() => {
   put('engJobs', o); audit(ctx, '更新工程单', `${o.no} ${o.status}`); return maskEngJob(ctx, o);
 }), { perm: engPerm });
 route('POST', '/api/engjobs/:id/pay', ctx => tx(() => {
+  if(!ctx.perms.has('finance')&&!ctx.perms.has('sales'))fail('收款需要财务或销售权限',403);
   const o = get('engJobs', ctx.params.id) || fail('工程单不存在', 404), b = ctx.body || {};
   if (!allParties(ctx) && o.creatorId !== ctx.user.id && (!o.customerId || !canSeeCustomer(get('customers', o.customerId), ctx))) fail('只能操作自己负责的工程单', 403);
   if (o.status === '已作废') fail('已作废工程单不能收款');
@@ -11392,6 +11418,7 @@ route('POST', '/api/repairs', ctx => tx(() => {
   if (!cust && b.saveToCustomers && customerName) {
     const existing = list('customers').find(c => c.name === customerName && (!reqPhone || !c.phone || c.phone === reqPhone));
     if (existing) {
+      if(!canSeeCustomer(existing,ctx))fail('该客户不在授权范围内',403);
       cust = existing;
     } else {
       const nc = {
@@ -11636,6 +11663,7 @@ route('GET', '/api/public/repair/:token', ctx => {
   return { [RAW]: { type: 'text/html; charset=utf-8', body: Buffer.from(html, 'utf8') } };
 }, { auth: false });
 route('POST', '/api/repairs/:id/pay', ctx => tx(() => {
+  if(!ctx.perms.has('finance')&&!ctx.perms.has('sales'))fail('收款需要财务或销售权限',403);
   const o = get('repairOrders', ctx.params.id) || fail('维修工单不存在', 404), b = ctx.body || {};
   if (!allParties(ctx) && o.creatorId !== ctx.user.id && (!o.customerId || !canSeeCustomer(get('customers', o.customerId), ctx))) fail('只能操作自己负责的维修工单', 403);
   if (o.status === '已作废') fail('已作废维修工单不能收款');
@@ -12720,7 +12748,7 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     const status = e.status || 500;
     if (status === 500) log('错误', req.method, url.pathname, e.stack || e.message);
-    send(res, status, { error: status === 500 ? '服务器内部错误：' + e.message : e.message });
+    send(res, status, { error: status === 500 ? '服务器内部错误，请联系管理员查看日志' : e.message });
   }
 });
 // 默认 0.0.0.0（老版本写进 config.json 的也是它）改成监听 ::，IPv4 和 IPv6 都能连；系统关了 IPv6 时退回只听 IPv4
