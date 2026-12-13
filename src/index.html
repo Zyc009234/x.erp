@@ -269,6 +269,24 @@ html.printing #printRoot{display:block;position:fixed;inset:0;background:#fff;z-
 .pk-tbl .pk-def{display:flex;align-items:center;gap:10px;white-space:nowrap}
 .pk-tbl .pk-def .chk{gap:4px;padding:0;font-size:12.5px}
 .pk-tbl .pk-def input[type=radio]{width:15px;height:15px;margin:0}
+.quick-combo{position:fixed;z-index:9010;display:flex;flex-direction:column;color:var(--text)}
+.quick-combo section{display:flex;flex-direction:column;min-height:0;background:var(--panel);border:1px solid var(--border);border-radius:12px;box-shadow:0 12px 32px #0003;overflow:hidden}
+.quick-options{min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;padding:4px}
+.quick-options:empty,.quick-msg:empty{display:none}
+.quick-options button{width:100%;min-height:48px;text-align:left;justify-content:center;align-items:stretch;color:inherit}
+.quick-options button.pcombo-add{color:var(--primary)}
+.quick-options button b,.quick-options button small{white-space:normal;overflow-wrap:anywhere}
+.quick-msg{font-size:13px;padding:8px 12px;color:var(--muted)}
+.quick-combo.sheet{background:#0f172a66;justify-content:flex-end}
+.quick-combo.sheet section{height:80%;border-radius:18px 18px 0 0;padding:10px 10px max(10px,env(safe-area-inset-bottom));box-sizing:border-box}
+.quick-combo header,.quick-query{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px;flex-shrink:0}
+.quick-query input{flex:1;min-width:0;background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:10px;color:var(--text);font-size:16px}
+.quick-combo.sheet .pcombo-opt{min-height:56px;border-bottom:1px solid var(--border)}
+.quick-combo.sheet .btn{min-height:44px}
+body.combo-open{overflow:hidden}
+body.combo-open .toasts{z-index:9020}
+body.combo-open #scanFab{visibility:hidden}
+
 .pcombo{position:relative;display:flex;align-items:center}
 .pcombo input{width:100%;padding-right:30px}
 .pcombo-clr{position:absolute;right:6px;width:22px;height:22px;border-radius:6px;display:grid;place-items:center;color:var(--muted);font-size:15px;line-height:1}
@@ -893,6 +911,7 @@ async function api(method, path, body) {
 }
 async function reload() {
   const d = await api('GET', '/api/data');
+  comboCache = null;
   ME = d.user; META = d.meta || META;syncBusinessClock(d.meta);
   const sig = JSON.stringify(d.data) + JSON.stringify(d.settings) + JSON.stringify(ME.perms);
   const changed = sig !== dataSig; dataSig = sig;
@@ -925,6 +944,7 @@ function isQtyInvalid(i) {
 
 /* ---------- 登录 ---------- */
 function showLogin(msg) {
+  closeSearchCombo(); comboCache = null;
   $('#login').classList.add('show');
   if (typeof syncScanFab === 'function') syncScanFab();
   $('#lPass').value = window.XERP_DEMO ? 'admin123' : '';
@@ -1272,6 +1292,7 @@ function syncScanFab() {
   fab.classList.toggle('kb-open', kbOpen);
 }
 function openModal(html, size = '') {
+  closeSearchCombo();
   const m = $('#modal'); const revision=Symbol(); m._dirtyRevision=revision; m._dirtyBase = null; m.className = 'modal ' + size; m.innerHTML = html; $('#mask').classList.add('show');
   queueMicrotask(() => { if(m._dirtyRevision===revision)m._dirtyBase=modalFormState(m); });
   syncScanFab();
@@ -1784,7 +1805,7 @@ async function editEntity(type, id) {
       <button type="button" class="btn sm" id="pAgriCam">${ic('scan')}扫码</button>
       <button type="button" class="btn sm" id="pAgriBtn">解析填充</button></div>`);
     $('#pAgriCam').onclick = async () => {
-      if (NATIVE) { lastInput = $('#pAgriQr'); $('#pAgriQr').focus(); NATIVE.scan(); return; }
+      if (NATIVE) { pendingComboScan = null; lastInput = $('#pAgriQr'); $('#pAgriQr').focus(); NATIVE.scan(); return; }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         return toast('当前网页为非 HTTPS 地址，手机浏览器出于安全限制禁止调用摄像头；请改用 HTTPS 访问或安装 x.erp 安卓客户端，也可扫码后粘贴到左侧输入框', 'error');
       }
@@ -1997,8 +2018,7 @@ function bomModal(id) {
   openModal(`${modalHead('BOM 物料清单 · ' + esc(p.name))}<div class="m-body">
     <p class="sub-t" style="margin-bottom:10px">用量按做 1 ${esc(p.unit)}「${esc(p.name)}」需要的数量填。物料可以从商品档案里选（成本取商品当前成本价），也可以直接输入档案外的物料并填单价。${edit ? '「生产入库」时勾选「按 BOM 领料」，会自动扣原料库存，成品入库成本按原料成本累加。' : ''}</p>
     ${edit ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px"><button class="btn sm" id="bAdd">${ic('plus')}添加一行</button><label class="btn sm">${ic('upload')}从 Excel 导入<input type="file" id="bFile" accept=".xlsx,.xls,.csv" hidden></label><button class="btn sm" id="bTpl">${ic('download')}下载模板</button><button class="btn sm" id="bCols">${ic('settings')}表头设置</button></div>` : ''}
-    <datalist id="bProdList">${db.products.filter(x => x.id !== p.id).map(x => `<option value="${esc(prodLabel(x))}">`).join('')}</datalist>
-    <datalist id="bSkuList">${db.products.filter(x => x.id !== p.id && x.sku).map(x => `<option value="${esc(x.sku)}">${esc(x.name)}</option>`).join('')}</datalist>
+
     <div class="table-wrap"><table class="tbl items bom-tbl"><thead><tr><th style="width:40px">序号</th>${show('sku') ? '<th style="width:130px">物料编码</th>' : ''}<th style="width:200px">物料名称</th>${show('spec') ? '<th style="width:180px">规格</th>' : ''}${show('unit') ? '<th style="width:60px">单位</th>' : ''}<th style="width:90px">用量</th>${show('price') ? '<th style="width:100px">单价</th>' : ''}${show('amount') ? '<th class="num" style="width:100px">金额</th>' : ''}${cfg.custom.map(c => `<th style="width:100px">${esc(c)}</th>`).join('')}${show('note') ? '<th style="width:130px">备注</th>' : ''}${edit ? '<th style="width:44px"></th>' : ''}</tr></thead><tbody id="bBody"></tbody></table></div>
     ${pr ? `<div class="o-total">BOM 成本（每 ${esc(p.unit)}）<b id="bSum">¥0.00</b><span class="sub-t" style="margin-left:10px">当前成本价 ${money(p.cost || 0)}</span></div>` : ''}</div>
   <div class="m-foot">${edit && pr ? `<label class="chk" style="margin-right:auto" title="${p.stock ? '有库存时成本价由入库自动计算，请用生产入库按 BOM 领料' : ''}"><input type="checkbox" id="bApply" ${p.stock ? 'disabled' : ''}>保存时把成本价改成 BOM 成本${p.stock ? `（还有库存 ${p.stock}，库存为 0 时才能勾选）` : ''}</label>` : ''}
@@ -2007,8 +2027,8 @@ function bomModal(id) {
   const draw = () => {
     tb.innerHTML = lines.map((l, i) => { const m = l.productId ? prodOf(l.productId) : null; return `<tr>
       <td class="sub-t" style="text-align:center">${i + 1}</td>
-      ${show('sku') ? `<td><input list="bSkuList" data-i="${i}" data-k="sku" value="${esc(m ? m.sku || '' : l.sku || '')}" placeholder="填或选" ${dis}></td>` : ''}
-      <td><input list="bProdList" data-i="${i}" data-k="name" value="${esc(m ? m.name : l.name || '')}" title="${esc(m ? prodLabel(m) : l.name || '')}" placeholder="选商品，或直接输入" ${dis}></td>
+      ${show('sku') ? `<td><input data-combo="sku" autocomplete="off" data-i="${i}" data-k="sku" value="${esc(m ? m.sku || '' : l.sku || '')}" placeholder="填或选" ${dis}></td>` : ''}
+      <td><input data-combo="name" autocomplete="off" data-i="${i}" data-k="name" value="${esc(m ? m.name : l.name || '')}" title="${esc(m ? prodLabel(m) : l.name || '')}" placeholder="选商品，或直接输入" ${dis}></td>
       ${show('spec') ? `<td>${m ? `<span class="sub-t">${esc(m.spec || '')}</span>` : `<input data-i="${i}" data-k="spec" value="${esc(l.spec || '')}" ${dis}>`}</td>` : ''}
       ${show('unit') ? `<td>${m ? esc(m.unit) : `<input data-i="${i}" data-k="unit" value="${esc(l.unit || '')}" ${dis}>`}</td>` : ''}
       <td><input type="number" min="0" step="any" data-i="${i}" data-k="qty" value="${l.qty}" ${dis}></td>
@@ -2022,18 +2042,15 @@ function bomModal(id) {
   };
   const upd = () => { if ($('#bSum')) $('#bSum').textContent = money(bomCostOf(lines.filter(l => l.productId || l.name))); };
   if (!edit) return draw();
-  tb.addEventListener('change', e => {
-    const t = e.target, i = +t.dataset.i, k = t.dataset.k; if (k !== 'name' && k !== 'sku') return;
-    const v = t.value.trim(), l = lines[i], old = l.productId ? prodOf(l.productId) : null;
-    // 编码：对上商品档案就带出物料；对不上就当档案外物料的编码
-    const m = k === 'sku' ? (v ? db.products.find(x => x.sku === v) : null) : (v && db.products.find(x => x.name === v) || findProduct(v));
+  mountProductCombo(tb, {getItems:()=>lines, exclude:p.id, external:true, apply(i,{p:m,raw},t) {
+    const k=t.dataset.k, v=m ? m.name : raw, l=lines[i], old=l.productId ? prodOf(l.productId) : null;
     if (m && m.id === p.id) { toast('BOM 里不能包含商品自己', 'error'); t.value = ''; return; }
     if (m) Object.assign(l, {productId:m.id, name:'', sku:''});
     else if (k === 'sku') Object.assign(l, old ? {productId:'', name:old.name, spec:old.spec || '', unit:old.unit || '', price:old.cost || ''} : {}, {sku:v});
     else Object.assign(l, {productId:'', name:v}, old ? {sku:''} : {});
     if (i === lines.length - 1 && v) lines.push(blank());
-    draw(); const ins = tb.querySelectorAll(k === 'sku' && !m ? '[data-k=name]' : '[data-k=qty]'); if (ins[i]) ins[i].focus();
-  });
+    draw(); const ins = tb.querySelectorAll(k === 'sku' && !m ? '[data-k=name]' : '[data-k=qty]'); if (!comboMobile() && ins[i]) ins[i].focus();
+  }});
   tb.addEventListener('input', e => {
     const t = e.target, i = t.dataset.i; if (i == null) return;
     if (t.dataset.x) { lines[+i].x[t.dataset.x] = t.value; return; }
@@ -2566,30 +2583,6 @@ function prodLogs(id) {
 }
 
 /* ---------- 出入库单：开单 ---------- */
-// 回车和 change 会先后触发，同一个输入框同一个值只处理一次（否则扫重复商品会 +2）
-const pickOnce = (t, pick) => { if (t._picked === t.value) return; t._picked = t.value; pick(+t.dataset.i, t.value); };
-// 商品下拉框已选商品后再次点击可直接重选全部商品：聚焦时暂存原值并清空以展开全部 datalist 选项，未选择离开时自动还原
-document.addEventListener('focusin', e => {
-  const t = e.target;
-  if (!t || !t.matches || !t.matches('input.item-in[data-k="product"][list]')) return;
-  const v = t.value.trim();
-  if (!v) return;
-  t.dataset.prevProd = v;
-  if (!t.dataset.origPh) t.dataset.origPh = t.placeholder || '';
-  t.placeholder = v + '（可直接重选或输入搜索）';
-  t.value = '';
-  t._picked = '';
-});
-document.addEventListener('focusout', e => {
-  const t = e.target;
-  if (!t || !t.matches || !t.matches('input.item-in[data-k="product"][list]')) return;
-  if (t.dataset.prevProd && !t.value.trim()) {
-    t.value = t.dataset.prevProd;
-    t._picked = t.value;
-  }
-  if (t.dataset.origPh != null) t.placeholder = t.dataset.origPh;
-  delete t.dataset.prevProd;
-});
 const prodLabel = p => p.sku + ' · ' + p.name + (p.spec ? ' ' + p.spec : '');
 /* __AGRI_QR_CORE_START__ */
 function parseAgriQr(raw) {
@@ -2708,8 +2701,422 @@ function findProduct(v) {
   v = String(v || '').trim(); if (!v) return null;
   return db.products.find(p => p.sku === v || p.barcode === v || prodLabel(p) === v) || db.products.find(p => unitByCode(p, v)) || db.products.find(p => p.sku.toLowerCase() === v.toLowerCase() || p.name === v) || null;
 }
+// Index the current snapshot only. Exact matches include conflicts beyond the display limit.
+const COMBO_LIMIT = 60;
+let comboCache;
+function productIndex(products) {
+  if (comboCache?.products === products && comboCache.rows.length === products.length) return comboCache;
+  const codes = new Map(), labels = new Map(), names = new Map(), ids = new Map();
+  function add(map, key, item) {
+    if (!key) return;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(item);
+  }
+  const rows = products.map(p => {
+    const sku = String(p.sku || '').toLowerCase(), name = p.name.toLowerCase();
+    const bars = [p.barcode, ...(p.units || []).map(u => u.barcode)].filter(Boolean).map(String);
+    const row = {p, name, sku, bars, label:prodLabel(p).toLowerCase(), text:[sku, name, p.spec, p.brand, p.category, ...bars].join(' ').toLowerCase()};
+    ids.set(p.id, p);
+    for (const code of new Set([sku, ...bars.map(b => b.toLowerCase())])) add(codes, code, row);
+    add(labels, row.label, row);
+    add(names, name, row);
+    return row;
+  });
+  return comboCache = {products, rows, codes, labels, names, ids};
+}
+function comboCandidates(index, raw, allowed, skuOnly = false) {
+  const q = raw.trim().toLowerCase(), words = q.split(/\s+/);
+  const groups = Array.from({length:6}, () => []);
+  let count = 0;
+  for (const row of index.rows) {
+    const {p, name, sku, bars, text} = row;
+    if (!allowed(p) || (skuOnly && !sku) || (q && !words.every(k => text.includes(k)) && row.label !== q)) continue;
+    const rank = !q ? 0 : sku === q || bars.some(b => b.toLowerCase() === q) ? 0 :
+      row.label === q ? 1 : name === q ? 2 :
+      sku.startsWith(q) || name.startsWith(q) ? 3 : sku.includes(q) || name.includes(q) ? 4 : 5;
+    if (groups[rank].length < COMBO_LIMIT) groups[rank].push(p);
+    count++;
+  }
+  return {count, shown:groups.flat().slice(0, COMBO_LIMIT)};
+}
+function resolveComboProduct(index, raw, allowed, {skuOnly=false, agri=false} = {}) {
+  const value = raw.trim(), q = value.toLowerCase();
+  const match = (rows, code, qr) => {
+    const candidates = rows.filter(r => allowed(r.p));
+    if (candidates.length !== 1) return {error:candidates.length ? '匹配到多个商品，请点选' : '该商品不可选', candidates};
+    const p = candidates[0].p;
+    const units = [p,...(p.units || [])].filter(u => u.barcode && u.barcode === code);
+    if (units.length > 1) return {error:'条码对应多个单位，请核对商品档案'};
+    return {p, code, qr};
+  };
+  if (!value) return {};
+  const codes = (index.codes.get(q) || []).filter(r => r.sku === q || (!skuOnly && r.bars.includes(value)));
+  if (codes.length) return match(codes, value);
+  if (skuOnly) return {};
+  const exact = index.labels.get(q) || index.names.get(q);
+  if (exact) return match(exact, value);
+  const qr = agri && parseAgriQr(value);
+  if (qr) {
+    for (const code of [qr.barcode, qr.traceCode, qr.sku].filter(Boolean)) {
+      const rows = (index.codes.get(code.toLowerCase()) || []).filter(r => r.sku === code.toLowerCase() || r.bars.includes(code));
+      if (rows.length) return match(rows, code, qr);
+    }
+    if (qr.regNo) {
+      const rows = index.rows.filter(({p}) => [p.regNo,p.barcode].some(s => s?.toUpperCase() === qr.regNo) || p.remark?.toUpperCase().includes(qr.regNo));
+      if (rows.length) return match(rows, '', qr);
+    }
+    if (qr.name) {
+      const rows = index.names.get(qr.name.toLowerCase()) || [];
+      const spec = qr.spec && rows.filter(r => r.p.spec === qr.spec);
+      if (rows.length) return match(spec || rows, '', qr);
+    }
+  }
+  return {qr};
+}
+function comboCanCreate(raw, result, explicit) {
+  if (!raw || raw.length > 100 || result.p || result.error || /^\d+$/.test(raw) || /^(?:https?:|[\[{])/i.test(raw)) return false;
+  if (!result.qr) return true;
+  // Model names require explicit opt-in. Never auto-create from a barcode or structured QR.
+  return explicit && /^[A-Za-z0-9._-]{4,40}$/.test(raw) && !/^\d+$/.test(raw);
+}
+function comboBounds(rect, view, sheet) {
+  const {left, top, width, height} = view;
+  if (sheet) return {left, top, width, height};
+  const w = Math.min(Math.max(340,rect.width), width-16);
+  const below = top+height-rect.bottom-8, above = rect.top-top-8;
+  const up = below < 220 && above > below;
+  return {left:Math.max(left+8, Math.min(rect.left,left+width-w-8)),
+    top:up ? rect.top-4 : rect.bottom+4, width:w,
+    maxHeight:Math.max(0,Math.min(360,up ? above : below)), transform:up?'translateY(-100%)':'none'};
+}
+function comboMobile() {
+  return !!NATIVE || window.matchMedia('(max-width: 760px), (pointer: coarse)').matches;
+}
+function focusComboRow(tb) {
+  if (!comboMobile()) [...tb.querySelectorAll('[data-k=product]')].pop()?.focus();
+}
+
+
+// One overlay per page. Resolve the row by identity after a table redraw.
+let activeCombo = null, pendingComboScan = null;
+const comboOwners = new WeakMap();
+function closeSearchCombo() {
+  if (!activeCombo) return false;
+  activeCombo.close();
+  return true;
+}
+function mountSearchCombo(root, config) {
+  const field = e => e.target.closest('input[data-combo]');
+  function start(input, typing=false) {
+    if (activeCombo?.anchor === input) return activeCombo;
+    closeSearchCombo();
+    const cfg = config(input), sheet = comboMobile();
+    const old = typing ? (input.dataset.savedCombo ?? input.defaultValue) : input.value;
+    const account = ME?.id, company = PORTAL_COMPANY?.code;
+    const panel = document.createElement('div');
+    panel.className = sheet ? 'quick-combo sheet' : 'quick-combo';
+    panel.innerHTML = '<section>' + (sheet ?
+      '<header><b>'+esc(cfg.title)+'</b><button type="button" class="btn" data-dismiss>关闭</button></header>'+
+      '<div class="quick-query"><input type="search" autocomplete="off" placeholder="'+esc(input.placeholder)+'">'+
+      (NATIVE && cfg.product ? '<button type="button" class="btn" data-scan>扫码</button>' : '')+'</div>' : '')+
+      '<div class="quick-options" id="quickOptions" role="listbox"></div><div class="quick-msg" role="status"></div></section>';
+    document.body.appendChild(panel);
+    const list = panel.querySelector('.quick-options'), hint = panel.querySelector('.quick-msg');
+    const query = sheet ? panel.querySelector('input') : input;
+    query.value = typing ? input.value : '';
+    if (sheet) {
+      input.value = input.dataset.savedCombo = old;
+      panel.setAttribute('role','dialog');
+      panel.setAttribute('aria-modal','true');
+      panel.setAttribute('aria-label',cfg.title);
+      document.body.classList.add('combo-open');
+    }
+    query.setAttribute('role','combobox');
+    query.setAttribute('aria-label',cfg.title);
+    query.setAttribute('aria-expanded','true');
+    query.setAttribute('aria-controls',list.id);
+    query.setAttribute('aria-autocomplete','list');
+    let entries = [], highlighted = -1, timer, composing = false, moved = false, origin, closed = false;
+    const view = window.visualViewport;
+    function place() {
+      if (!root.isConnected) return close();
+      const r = (cfg.current?.() || input).getBoundingClientRect();
+      if (sheet) panel.querySelector('section').style.height = (view?.height || window.innerHeight) < 450 ? '100%' : '80%';
+      const bounds = comboBounds(r,{left:view?.offsetLeft||0,top:view?.offsetTop||0,
+        width:view?.width||window.innerWidth,height:view?.height||window.innerHeight},sheet);
+      for (const [k,v] of Object.entries(bounds)) panel.style[k] = typeof v === 'number' ? v+'px' : v;
+    }
+    function outside(e) {
+      if (panel.contains(e.target) || input === e.target || e.target.closest('#scanFab')) return;
+      if (!sheet && cfg.free && query.value.trim()) confirm('blur');
+      else close();
+    }
+    function close() {
+      if (closed) return;
+      closed = true;
+      if (pendingComboScan?.owner === input) pendingComboScan = {receive:()=>toast('明细已变化，请重新选择','error')};
+      clearTimeout(timer);
+      activeCombo = null;
+      input.value = input.dataset.savedCombo = old;
+      query.setAttribute('aria-expanded','false');
+      query.removeAttribute('aria-controls');
+      query.removeAttribute('aria-activedescendant');
+      document.removeEventListener('pointerdown',outside,true);
+      document.removeEventListener('focusin',outside,true);
+      document.removeEventListener('keydown',onKey,true);
+      window.removeEventListener('resize',place);
+      window.removeEventListener('scroll',place,true);
+      view?.removeEventListener('resize',place);
+      view?.removeEventListener('scroll',place);
+      document.body.classList.remove('combo-open');
+      observer.disconnect();
+      panel.remove();
+    }
+    const observer = new MutationObserver(() => {
+      if (!root.isConnected) return close();
+      if (input.isConnected) return;
+      const updated = cfg.current?.();
+      if (!updated) return close();
+      // A late tier-price response may redraw the whole table while the next barcode is being typed.
+      if (!sheet) {
+        input.dataset.i = updated.dataset.i;
+        updated.replaceWith(input);
+        input.focus({preventScroll:true});
+        place();
+      }
+    });
+    observer.observe(document.body,{subtree:true,childList:true});
+    function draw() {
+      clearTimeout(timer); timer = null;
+      if (closed) return;
+      const {rows, more, message} = cfg.search(query.value.trim());
+      entries = rows;
+      highlighted = -1;
+      query.removeAttribute('aria-activedescendant');
+      list.innerHTML = rows.map((r,i) => '<button type="button" role="option" aria-selected="false" tabindex="-1" class="pcombo-opt'+
+        (r.action?' pcombo-add':'')+'" id="quickOpt'+i+'" data-option="'+i+'"><b'+(r.action?'':' data-i18n-user')+'>'+esc(r.title)+'</b>'+
+        (r.sub ? '<small data-i18n-user>'+esc(r.sub)+'</small>':'')+'</button>').join('');
+      list.scrollTop = 0;
+      hint.textContent = message || (more ? '仅显示前 60 条，请继续输入缩小范围' : !rows.length ? '没有匹配项' : '');
+      place();
+    }
+    function commit(result) {
+      if (closed) return;
+      if (ME?.id !== account || PORTAL_COMPANY?.code !== company) return close();
+      if (result?.error) { draw(); hint.textContent = result.error; return; }
+      const target = cfg.current ? cfg.current() : input;
+      close();
+      if (!target?.isConnected) return toast('明细已变化，请重新选择','error');
+      if (result) cfg.commit(result,target);
+    }
+    function confirm(source) {
+      if (closed || composing) return;
+      const raw = query.value.trim();
+      const result = cfg.resolve(raw,source);
+      if (source === 'blur' && result?.error) { close(); return toast(result.error,'error'); }
+      if (source === 'enter' && highlighted >= 0 && !result?.exact) return commit(entries[highlighted]);
+      if (result && source === 'enter') result.keyboard = true;
+      commit(result);
+    }
+    function onKey(e) {
+      if (composing || e.isComposing || e.keyCode === 229) { if (e.key === 'Escape') e.stopPropagation(); return; }
+      if (e.key === 'Tab') {
+        if (!sheet) { confirm('tab'); if (!closed) close(); return; }
+        const controls=[...panel.querySelectorAll('input,button:not([tabindex="-1"])')];
+        const idx=controls.indexOf(document.activeElement);
+        e.preventDefault();
+        controls[(idx+(e.shiftKey?-1:1)+controls.length)%controls.length].focus();
+        return;
+      }
+      if (!['Escape','Enter','ArrowUp','ArrowDown'].includes(e.key)) return;
+      if (e.target !== query && e.target !== input && e.key !== 'Escape') return;
+      e.preventDefault(); e.stopPropagation();
+      if (e.key === 'Escape') { close(); if (sheet && input.isConnected) input.focus({preventScroll:true}); return; }
+      if (e.key === 'Enter') { if (!e.repeat) confirm('enter'); return; }
+      if (timer) draw();
+      if (!entries.length) return;
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      highlighted = highlighted < 0 ? (step > 0 ? 0 : entries.length-1) : (highlighted+step+entries.length)%entries.length;
+      [...list.children].forEach((el,i) => {
+        el.classList.toggle('hi',i===highlighted);
+        el.setAttribute('aria-selected',String(i===highlighted));
+      });
+      const el = list.children[highlighted];
+      query.setAttribute('aria-activedescendant',el.id);
+      el.scrollIntoView({block:'nearest'});
+    }
+    function schedule() {
+      clearTimeout(timer);
+      highlighted = -1;
+      entries = [];
+      list.replaceChildren();
+      hint.textContent = '';
+      if (!composing) timer = setTimeout(draw,70);
+    }
+    function scan() {
+      pendingComboScan = {owner:input, receive:code => {
+        if (closed || !root.isConnected) return toast('明细已变化，请重新选择','error');
+        query.value = code;
+        confirm('scan');
+      }};
+      NATIVE.scan();
+    }
+    const session = activeCombo = {anchor:input,close,scan,product:cfg.product,onKey,confirm,
+      changed(value,ime) {query.value=value;composing=ime;schedule();}};
+    if (sheet) {
+      query.onpointerdown = () => {
+        if (query.inputMode === 'none') { query.blur(); query.inputMode = 'text'; }
+      };
+      query.oninput = e => {composing = !!e.isComposing; schedule();};
+      query.oncompositionstart = () => {composing=true;};
+      query.oncompositionend = () => {composing=false;schedule();};
+      if (!typing) query.inputMode = 'none';
+      query.focus({preventScroll:true});
+    }
+    list.onpointerdown = e => {
+      moved = false; origin = [e.clientX,e.clientY];
+      if (e.pointerType === 'mouse') e.preventDefault();
+    };
+    list.onpointermove = e => { if (origin && Math.hypot(e.clientX-origin[0],e.clientY-origin[1])>8) moved=true; };
+    list.onpointercancel = () => {moved=true;origin=null;};
+    list.onpointerup = () => {origin=null;};
+    panel.onclick = e => {
+      if (e.target === panel || e.target.closest('[data-dismiss]')) return close();
+      if (e.target.closest('[data-scan]')) return scan();
+      const item = e.target.closest('[data-option]');
+      if (item && !moved) commit(entries[+item.dataset.option]);
+    };
+    document.addEventListener('pointerdown',outside,true);
+    document.addEventListener('focusin',outside,true);
+    document.addEventListener('keydown',onKey,true);
+    window.addEventListener('resize',place);
+    window.addEventListener('scroll',place,true);
+    view?.addEventListener('resize',place);
+    view?.addEventListener('scroll',place);
+    if (typing) {place();schedule();} else draw();
+    return session;
+  }
+  comboOwners.set(root,start);
+  root.addEventListener('pointerdown',e => {
+    const t=field(e);
+    if (t) t.inputMode=comboMobile() ? 'none' : 'text';
+  });
+  root.addEventListener('focusin',e => {
+    const t = field(e);
+    if (t && t !== activeCombo?.anchor) { t.dataset.savedCombo=t.value; if (!comboMobile()) t.select(); }
+  });
+  root.addEventListener('click',e => { const t=field(e); if(t && !t.disabled) start(t); });
+  root.addEventListener('input',e => {
+    const t=field(e); if(!t) return;
+    const value=t.value;
+    start(t,true).changed(value,!!e.isComposing);
+    e.stopPropagation();
+  });
+  root.addEventListener('compositionend',e => {const t=field(e);if(t) start(t,true).changed(t.value,false);});
+  root.addEventListener('keydown',e => {
+    const t=field(e);
+    if (!t || e.isComposing || e.keyCode===229 || !['Enter','ArrowDown','ArrowUp'].includes(e.key)) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    const session=start(t,true);
+    if (e.key==='Enter') session.confirm('enter'); else session.onKey(e);
+  });
+}
+
+
+function mountProductCombo(root, {getItems, apply, wh, exclude, create=false, agri=false, prices=false, external=false}) {
+  mountSearchCombo(root, input => {
+    const items=getItems?.();
+    const row = items?.[+input.dataset.i], field = input.dataset.k, skuOnly = field === 'sku';
+    const originalId = row?.productId;
+    const allowed = p => p.id !== exclude && (!p.archived || row?.productId === p.id);
+    function current() {
+      if (!items) return input;
+      if (row?.productId !== originalId) return null;
+      const i = getItems().indexOf(row);
+      return i < 0 ? null : root.querySelector('input[data-i="'+i+'"][data-k="'+field+'"]');
+    }
+    function resolve(raw, source) {
+      if (!raw) return null;
+      const r = resolveComboProduct(productIndex(db.products),raw,allowed,{skuOnly,agri});
+      if (r.error) return r;
+      if (r.p) return {...r,exact:true};
+      if (external) return {raw};
+      if (create && source==='enter' && comboCanCreate(raw,r,false)) return {raw,create:true};
+      return {error:r.qr ? '未匹配到条码或二维码，请核对商品档案' : '请选择匹配的商品'};
+    }
+    function commit(result, target) {
+      const i = items ? getItems().indexOf(row) : 0;
+      if (!target.isConnected || i<0) return toast('明细已变化，请重新选择','error');
+      if (result.full) {
+        return productPicker({newName:result.raw,onPick:ids => {
+          const t=current();
+          const p=productIndex(db.products).ids.get(ids[0]);
+          if (t?.isConnected && p) commit({p},t);
+        }});
+      }
+      if (result.create) {
+        const latest=resolveComboProduct(productIndex(db.products),result.raw,allowed,{agri});
+        if (!can('prod.edit') || !comboCanCreate(result.raw,latest,true)) return toast('明细已变化，请重新选择','error');
+      }
+      if (result.p) {
+        const p = productIndex(db.products).ids.get(result.p.id);
+        if (!p || !allowed(p)) return toast('该商品不可选','error');
+        result.p = p;
+      }
+      apply(i,result,target);
+    }
+    return {title:'选择商品',product:true,free:external,current,commit,resolve,search(raw) {
+      const index=productIndex(db.products), found=comboCandidates(index,raw,allowed,skuOnly);
+      const result=raw ? resolveComboProduct(index,raw,allowed,{skuOnly,agri}) : {};
+      const candidates=result.candidates ? result.candidates.slice(0,COMBO_LIMIT).map(r=>r.p)
+        : result.error ? [] : result.qr && result.p ? [result.p] : found.shown;
+      const rows=candidates.map(p => {
+        const code = result.p === p ? result.code : unitByCode(p,raw) ? raw : '';
+        const meta=[p.sku,p.spec,p.brand];
+        if (can('inv.view')) meta.push(num(whQty(p,wh?.()))+' '+p.unit);
+        if (prices && canSalePrice() && p.price!=null) meta.push(money(p.price,salesCurrency()));
+        return {p,code,qr:result.qr || null,title:p.name,sub:meta.filter(Boolean).join(' · ')};
+      });
+      if (external && !result.p && !result.error) rows.push({title:raw?'使用输入内容':'清空',raw,action:true});
+      if (create && comboCanCreate(raw,result,true)) rows.push({title:'保存单据时自动建档',raw,create:true,action:true});
+      if (create && raw && !result.p && !result.error && (!result.qr || /^[A-Za-z0-9._-]+$/.test(raw))) rows.push({title:'立即新建完整商品档案',raw,full:true,action:true});
+      return {rows,more:found.count>COMBO_LIMIT,message:result.error};
+    }};
+  });
+}
+function mountLineCombo(tb,draft,pick,options={}) {
+  mountProductCombo(tb,{...options,getItems:()=>draft.items,apply(i,result){
+    if (!result.p && !result.create) return;
+    if (pick(i,result) === false) return;
+    tb.parentElement?.dispatchEvent(new Event('input',{bubbles:true}));
+    if (result.keyboard && comboMobile()) {
+      const next = tb.querySelector('tr:last-child [data-k=product]');
+      if (next) { next.inputMode='none'; next.focus({preventScroll:true}); }
+    }
+  }});
+}
+function mountPartyNameCombo(input, names, go) {
+  mountSearchCombo(input,() => ({
+    title:'往来单位',free:true,
+    search(raw) {
+      const q=raw.toLowerCase(), matches=names.filter(n=>n.toLowerCase().includes(q));
+      const rows=matches.slice(0,COMBO_LIMIT).map(title=>({title,raw:title}));
+      if (!matches.includes(raw) && (raw || input.dataset.savedCombo)) rows.push({title:raw?'使用输入内容':'清空',raw,action:true});
+      return {rows,more:matches.length>COMBO_LIMIT};
+    },
+    resolve:(raw,source)=>({raw,run:source==='enter'}),
+    commit({raw,run},t) {
+      t.value=t.dataset.savedCombo=raw;
+      t.dispatchEvent(new Event('change',{bubbles:true}));
+      if (run) go?.();
+    }
+  }));
+}
+
+
 /* ---------- 选择商品：左边分类、上面搜索、可多选，一次加进开单明细；叠在开单弹窗上面，不关掉它 ---------- */
-const closePicker = () => { const m = $('#pickMask'); if (m) { m.remove(); if (typeof syncScanFab === 'function') syncScanFab(); return true; } return false; };
+const closePicker = () => { if (closeSearchCombo()) return true; const m = $('#pickMask'); if (m) { m.remove(); if (typeof syncScanFab === 'function') syncScanFab(); return true; } return false; };
 /* ---------- 商品图片：<img data-pimg> 由下面的观察器带着登录凭证去取，缓存成 blob 地址；p.img 是版本号，换图后自动刷新 ---------- */
 const PIMG = new Map();
 const pimg = (p, size = 36, view = true) => p && p.img ? `<img class="pimg" data-pimg="${p.id}" data-v="${esc(p.img)}" width="${size}" height="${size}" alt=""${view ? ` data-act="imgView" data-id="${p.id}" title="查看图片"` : ''}>` : '';
@@ -2756,7 +3163,7 @@ function imgView(id) {
   };
   if ($('#imgDel')) $('#imgDel').onclick = () => confirmBox(`删除「${esc(p.name)}」的图片吗？`, async () => { if (await mutate('DELETE', '/api/products/' + id + '/image', undefined, '图片已删除')) imgView(id); });
 }
-function productPicker({wh, have = [], onPick}) {
+function productPicker({wh, have = [], onPick, newName}) {
   closePicker();
   const sel = [], inDoc = new Set(have.filter(Boolean)), LIMIT = 300;
   const pr = db.products.some(p => p.price != null);
@@ -2833,7 +3240,7 @@ function productPicker({wh, have = [], onPick}) {
     const foot = m.querySelector('.m-foot:not(#pkNewFoot)'), nf = $('#pkNewFoot');
     foot.hidden = true; nf.hidden = false; $('#qnOk').disabled = false;
     $('#qnName').value ? $('#qnSku').focus() : $('#qnName').focus();
-    $('#qnBack').onclick = () => { main.hidden = false; box.hidden = true; foot.hidden = false; nf.hidden = true; m.querySelector('.m-head h3').textContent = '选择商品'; $('#pkKw').focus(); };
+    $('#qnBack').onclick = () => { if (newName) return closePicker(); main.hidden = false; box.hidden = true; foot.hidden = false; nf.hidden = true; m.querySelector('.m-head h3').textContent = '选择商品'; $('#pkKw').focus(); };
     $('#qnOk').onclick = async () => {
       const v = {sku:$('#qnSku').value.trim(), barcode:$('#qnBar').value.trim(), name:$('#qnName').value.trim(), spec:$('#qnSpec').value.trim(), category:$('#qnCat').value.trim(), unit:$('#qnUnit').value.trim() || '个', stock:0, safety:0};
       if (co && $('#qnCost')) v.cost = +$('#qnCost').value || 0;
@@ -2843,13 +3250,14 @@ function productPicker({wh, have = [], onPick}) {
       const b = $('#qnOk'); b.disabled = true;
       try {
         const r = await api('POST', '/api/products', v); await reload();
+        if (!m.isConnected) return;
         const ids = [...sel.filter(id => id !== r.id), r.id]; closePicker(); onPick(ids);
         toast('已新建商品「' + v.name + '」');
       } catch (e) { toast(e.message, 'error'); b.disabled = false; }
     };
   }
   drawCats(); drawRows(); drawSel();
-  $('#pkKw').focus();
+  if (newName) { kw = newName; quickNew(); } else $('#pkKw').focus();
 }
 // 新商品编码建议：取最近建的一个商品编码，末尾数字 +1，跳过已用的
 function nextSku() {
@@ -2863,8 +3271,8 @@ function nextSku() {
 // 选好的商品逐个交给开单窗口自己的 pick 处理：默认单价、单位、重复商品数量 +1 都和手工输入一致
 function addPicked(draft, blank, pick, ids) {
   const last = draft.items[draft.items.length - 1];
-  if (!last || last.productId) draft.items.push(blank());
-  ids.forEach(id => { const p = byId(db.products, id); if (p) pick(draft.items.length - 1, prodLabel(p), true); });
+  if (!last || last.productId || last.autoCreateProduct) draft.items.push(blank());
+  ids.forEach(id => { const p = byId(db.products, id); if (p) pick(draft.items.length - 1, {p}, true); });
   toast(`已加入 ${ids.length} 个商品`, 'success');
 }
 function docModal(dir, productId, type0, src, editDoc) {
@@ -2907,7 +3315,7 @@ function docModal(dir, productId, type0, src, editDoc) {
     <label class="field"><span>${dir === 'in' ? '入库' : '出库'}类型 <i>*</i></span><select id="dType">${types.map(t => `<option ${t === type0 ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
     <label class="field" id="dSrcField" style="display:none"><span>来源订单（只显示还有未执行数量的单）</span><select id="dSrc"><option value="">不关联订单</option></select></label>
     <label class="field"><span>单据日期${can('inv.backdate') ? '' : '（仅限当天）'}</span><input type="date" id="dDate" value="${editDoc ? editDoc.date : today()}" max="${today()}" ${can('inv.backdate') ? '' : 'disabled'}></label>
-    <label class="field"><span>${docPartyLabel(dir)}</span><input id="dParty" list="dPartyList" placeholder="可直接输入" value="${esc(pre ? pre.party : '')}"><datalist id="dPartyList">${parties.map(x => `<option value="${esc(x)}">`).join('')}</datalist></label>
+    <label class="field"><span>${docPartyLabel(dir)}</span><input id="dParty" data-combo="party" autocomplete="off" placeholder="可直接输入" value="${esc(pre ? pre.party : '')}"></label>
     <label class="field"><span>经手人</span><input id="dHandler" value="${esc(pre ? pre.handler : ME.name)}"></label>
     <label class="field"><span>项目（选填）</span><input id="dProject" list="dProjList" maxlength="60" placeholder="例如：XX 小区装修、3 号工地，可按项目统计" value="${esc(pre ? pre.project || '' : '')}"><datalist id="dProjList">${projects().map(x => `<option value="${esc(x)}">`).join('')}</datalist></label>
     ${multiWh() ? `<label class="field"><span>${dir === 'in' ? '入库' : '出库'}仓库 <i>*</i></span><select id="dWh">${whOpts(draft.wh)}</select></label>` : ''}
@@ -2920,7 +3328,7 @@ function docModal(dir, productId, type0, src, editDoc) {
     <input id="dSnIn" class="select" style="flex:1;min-width:160px" placeholder="扫码枪连续扫序列号后回车，自动累加数量">
     <span id="dSnCnt" class="badge blue plain">已扫 0 件</span>
   </div>` : ''}
-  <datalist id="dProdList">${db.products.map(p => `<option value="${esc(prodLabel(p))}">`).join('')}</datalist>
+
   <div class="table-wrap"><table class="tbl items"><thead><tr><th style="min-width:190px">商品</th><th style="width:60px">单位</th><th class="num" style="width:72px">库存</th><th style="width:88px">数量</th>${dir === 'in' ? (co ? '<th style="width:100px">单价</th><th class="num" style="width:100px">金额</th>' : '') : `${co ? '<th style="width:96px">成本单价</th>' : ''}${showAmt ? '<th style="width:120px" title="默认销售价（有客户专属价优先按专属价）；影响单据金额、打印和对账，库存成本仍按加权成本">出库单价(售价)</th><th class="num" style="width:100px">金额</th>' : ''}`}${batchCol ? `<th style="min-width:${dir === 'in' ? 280 : 170}px">${dir === 'in' ? '批号 / 生产日期 / 有效期至' : '出库批次（先到期先出）'}</th>` : ''}${snCol ? '<th style="min-width:160px">序列号</th>' : ''}<th style="width:110px">备注</th><th style="width:40px"></th></tr></thead><tbody id="dItems"></tbody></table></div>
   <label class="field" style="margin-top:16px"><span>单据备注</span><textarea id="dRemark" rows="2">${esc(pre ? pre.remark : '')}</textarea></label>
   <div class="o-total">合计数量<b id="dQty">0</b>${showAmt ? `&nbsp;&nbsp;合计金额<b id="dAmt">¥0.00</b>` : ''}</div>
@@ -2930,6 +3338,7 @@ function docModal(dir, productId, type0, src, editDoc) {
   ${dir === 'out' && shipOn() && can('ship.edit') && !editDoc ? `<label class="chk" style="margin-top:8px"><input type="checkbox" id="dShipNext" ${type0 === '销售出库' || !type0 && types[0] === '销售出库' ? 'checked' : ''}>保存后登记快递单号</label>` : ''}</div>
   <div class="m-foot">${docApproveOn(dir) ? `<span class="sub-t" style="margin-right:auto">${editDoc ? '修改后将重新提交审核，审核通过才改库存' : '已开启审核：保存后为「待审核」，审核通过才改库存'}</span>` : ''}<button class="btn" data-act="closeModal">取消</button><button class="btn" id="dSave">${editDoc ? '保存修改' : docApproveOn(dir) ? '提交审核' : '保存'}</button>${can('inv.print') ? `<button class="btn primary" id="dSavePrint">${ic('printer')}${editDoc ? '保存并打印' : docApproveOn(dir) ? '提交并打印' : '保存并打印'}</button>` : ''}</div>`, dir === 'out' && co && showAmt ? 'xl' : 'lg');
   const tb = $('#dItems');
+  mountPartyNameCombo($('#dParty'),parties);
   const outSalePrice = (p, unit) => salePriceFor(p, unit, $('#dParty') ? $('#dParty').value : '');
   const srcKind = dir === 'out' ? 'sales' : 'purchase', srcType = dir === 'out' ? '销售出库' : '采购入库';
   const srcOrders = () => srcKind === 'sales'
@@ -2999,7 +3408,7 @@ function docModal(dir, productId, type0, src, editDoc) {
   };
   const updTotal = () => {
     bomBox();
-    $('#dQty').textContent = num(sum(draft.items.filter(i => i.productId), i => +i.qty || 0));
+    $('#dQty').textContent = num(sum(draft.items.filter(i => i.productId || i.autoCreateProduct), i => +i.qty || 0));
     if (showAmt) $('#dAmt').textContent = money(sum(draft.items, lineAmt));
     estShip();
   };
@@ -3038,7 +3447,7 @@ function docModal(dir, productId, type0, src, editDoc) {
        <input type="date" data-i="${i}" data-k="expDate" value="${it.expDate}" title="有效期至${p.shelfDays ? '（留空按保质期 ' + p.shelfDays + ' 天自动算）' : ''}"></div>`}</td>`;
   const renderItems = focusLast => {
     tb.innerHTML = draft.items.map((it, i) => { const p = it.productId ? byId(db.products, it.productId) : null, have = p ? whQty(p, draft.wh) : 0; return `<tr>
-      <td><input class="item-in" list="dProdList" data-i="${i}" data-k="product" value="${p ? esc(prodLabel(p)) : (it.autoCreateProduct ? esc(it.productName || '') : '')}" placeholder="${dir === 'in' && can('prod.edit') ? '编码 / 条码 / 名称（新名称自动建档）' : '编码 / 条码 / 名称'}">${!p && it.autoCreateProduct && it.productName ? '<div class="sub-t"><span class="badge blue plain">新商品·入库自动建档</span></div>' : ''}</td>
+      <td><input class="item-in" data-combo="product" autocomplete="off" data-i="${i}" data-k="product" value="${p ? esc(prodLabel(p)) : (it.autoCreateProduct ? esc(it.productName || '') : '')}" placeholder="${dir === 'in' && can('prod.edit') ? '编码 / 条码 / 名称（新名称自动建档）' : '编码 / 条码 / 名称'}">${!p && it.autoCreateProduct && it.productName ? '<div class="sub-t"><span class="badge blue plain">新商品·入库自动建档</span></div>' : ''}</td>
       <td>${unitSel(p, it.unit, i)}</td>
       <td class="num scell ${p && dir === 'out' && have < baseQ(it) ? 'neg' : ''}" title="${p ? esc(stockText(p, have)) : ''}">${p ? inUnit(have, p, it.unit) : ''}</td>
       <td><input type="number" min="${p && p.dec ? '0.0001' : '1'}" step="${p && p.dec ? 'any' : '1'}" data-i="${i}" data-k="qty" value="${it.qty}"></td>
@@ -3052,13 +3461,13 @@ function docModal(dir, productId, type0, src, editDoc) {
     if(typeof uxLabelTable==='function')uxLabelTable(tb);
     updTotal();
     if(typeof uxLabelTable==='function')uxLabelTable(tb);
-    if (focusLast) { const ins = tb.querySelectorAll('[data-k=product]'); ins[ins.length - 1].focus(); }
+    if (focusLast) focusComboRow(tb);
   };
-  const pick = (i, v, quiet) => {
-    const qr = !findProduct(v) ? parseAgriQr(v) : null;
-    const p = findProduct(v) || (qr && findProductByAgriQr(qr));
+  const pick = (i, {p,code,qr,raw}, quiet) => {
+    const v = code || raw || '';
     if (!p) {
       if (v && dir === 'in' && can('prod.edit') && !qr) {
+        if (draft.items[i].productId) Object.assign(draft.items[i], blank(), {qty:draft.items[i].qty, note:draft.items[i].note});
         Object.assign(draft.items[i], { sourceLine:undefined, sourceLineId:undefined, productId:'', autoCreateProduct:true, productName:v.trim(), unit:draft.items[i].unit || defaultProdUnit(), qty:draft.items[i].qty || 1 });
         if (i === draft.items.length - 1) draft.items.push(blank());
         renderItems(true);
@@ -3069,6 +3478,8 @@ function docModal(dir, productId, type0, src, editDoc) {
       draft.items[i].productId = ''; draft.items[i].autoCreateProduct = false; draft.items[i].productName = ''; renderItems(); return false;
     }
     draft.items[i].autoCreateProduct = false; draft.items[i].productName = '';
+    if (draft.items[i].productId && draft.items[i].productId !== p.id)
+      Object.assign(draft.items[i], {batchNo:'',prodDate:'',expDate:'',serials:''});
     const pref = dir === 'in' && /采购/.test(String(type0 || '')) ? p.buyUnit : dir === 'out' && /销售/.test(String(type0 || '')) ? p.saleUnit : '';
     const unit = unitByCode(p, v) || (unitValid(p, pref) ? pref : '') || p.unit;
     const dup = draft.items.findIndex((x, k) => k !== i && x.productId === p.id && (x.unit || p.unit) === unit && !qr?.batchNo);
@@ -3082,7 +3493,6 @@ function docModal(dir, productId, type0, src, editDoc) {
   };
   tb.addEventListener('change', e => {
     const t = e.target, i = +t.dataset.i;
-    if (t.dataset.k === 'product') pickOnce(t, pick);
     if (t.dataset.k === 'preferBatch') { draft.items[i].preferBatch = t.value; return; }
     if (t.dataset.k === 'unit') {
       const it = draft.items[i], p = byId(db.products, it.productId), r0 = rateOf(p, it.unit); it.unit = t.value;
@@ -3092,7 +3502,6 @@ function docModal(dir, productId, type0, src, editDoc) {
       renderItems();
     }
   });
-  tb.addEventListener('keydown', e => { const t = e.target; if (e.key === 'Enter' && t.dataset.k === 'product') { e.preventDefault(); pickOnce(t, pick); } });
   tb.addEventListener('input', e => {
     const t = e.target, i = +t.dataset.i, k = t.dataset.k;
     if (k === 'batchNo' || k === 'prodDate' || k === 'expDate') { draft.items[i][k] = t.value; return; }
@@ -3123,6 +3532,7 @@ function docModal(dir, productId, type0, src, editDoc) {
     const b = e.target.closest('[data-del]'); if (b) { draft.items.splice(+b.dataset.del, 1); if (!draft.items.length) draft.items.push(blank()); renderItems(); }
   });
   $('#dAdd').onclick = () => { draft.items.push(blank()); renderItems(true); };
+  mountLineCombo(tb,draft,pick,{agri:true,wh:()=>draft.wh,create:dir==='in' && can('prod.edit'),prices:sp && dir==='out'});
   $('#dPick').onclick = () => productPicker({wh:draft.wh, have:draft.items.map(i => i.productId), onPick:ids => addPicked(draft, blank, pick, ids)});
   if ($('#dSnIn')) {
     const updSnCnt = () => {
@@ -3159,7 +3569,7 @@ function docModal(dir, productId, type0, src, editDoc) {
       if (allUsed.has(sn)) return toast(`序列号 ${sn} 已在本单扫描过`, 'error');
       let row = draft.items.find(x => x.productId === p.id);
       if (!row) {
-        const emptyIdx = draft.items.findIndex(x => !x.productId);
+        const emptyIdx = draft.items.findIndex(x => !x.productId && !x.autoCreateProduct);
         const idx = emptyIdx >= 0 ? emptyIdx : (draft.items.push(blank()) - 1);
         Object.assign(draft.items[idx], { productId:p.id, unit:p.unit, qty:0, price:dir === 'in' ? (p.cost || '') : '', sale:dir === 'out' ? outSalePrice(p, p.unit) : '', saleAuto:dir === 'out', serials:'' });
         row = draft.items[idx];
@@ -3204,7 +3614,7 @@ function docModal(dir, productId, type0, src, editDoc) {
   $('#dSave').onclick = () => save(false);
   if ($('#dSavePrint')) $('#dSavePrint').onclick = () => save(true);
   renderItems();
-  if (!p0 && !src) tb.querySelector('[data-k=product]').focus();
+  if (!p0 && !src && !comboMobile()) tb.querySelector('[data-k=product]').focus();
 }
 
 /* ---------- 出入库单：查看 / 打印 / 作废 ---------- */
@@ -4331,7 +4741,7 @@ function pageStatement() {
   ui.stBy = ui.stBy || 'sale';
   ui.stDateBy = ui.stDateBy || 'order';
   $('#invCard').innerHTML = `<div class="toolbar" style="flex-wrap:wrap;gap:10px"><div class="tb-left" style="flex-wrap:wrap">
-      <b>往来单位</b><input class="select" id="stName" list="stNames" value="${esc(ui.stName || '')}" placeholder="选择或输入单位名称" style="width:200px"><datalist id="stNames">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+      <b>往来单位</b><input class="select" id="stName" data-combo="party" autocomplete="off" value="${esc(ui.stName || '')}" placeholder="选择或输入单位名称" style="width:200px">
       <b>期间</b><input type="date" class="select" id="stFrom" value="${ui.stFrom}" max="${today()}"><span>至</span><input type="date" class="select" id="stTo" value="${ui.stTo}" max="${today()}">
       <select class="select" id="stDateBy" title="切换应收/应付对账归期日期：按订单日期或按实际发货/入库日期"><option value="order" ${ui.stDateBy !== 'stock' ? 'selected' : ''}>按订单日期</option><option value="stock" ${ui.stDateBy === 'stock' ? 'selected' : ''}>按发货/入库日期</option></select>
       ${mo ? `<select class="select" id="stBy" title="按售价计：出库单填了出库单价的用出库单价，没填的用商品售价"><option value="sale" ${ui.stBy === 'sale' ? 'selected' : ''}>出库按售价计</option><option value="cost" ${ui.stBy === 'cost' ? 'selected' : ''}>出库按成本计</option></select>` : ''}
@@ -4344,7 +4754,7 @@ function pageStatement() {
     if (!f || !t || f > t) return toast('起止日期不正确', 'error');
     Object.assign(ui, {stName:n, stFrom:f, stTo:t, stBy:$('#stBy') ? $('#stBy').value : 'cost', stDateBy:$('#stDateBy') ? $('#stDateBy').value : 'order'}); render();
   };
-  $('#stGo').onclick = go; $('#stName').onkeydown = e => { if (e.key === 'Enter') go(); };
+  $('#stGo').onclick = go; mountPartyNameCombo($('#stName'),names,go);
   if ($('#stDateBy')) $('#stDateBy').onchange = () => { ui.stDateBy = $('#stDateBy').value; if (ui.stName) render(); };
   if (!ui.stName) { $('#stBody').innerHTML = `<div class="empty">${emptySvg}<p>选一个往来单位（供货商、客户或领用部门），列出期间内的收发货明细，可打印给对方核对盖章</p></div>`; return; }
   $('#stBody').innerHTML = statementHtml(ui.stName, ui.stFrom, ui.stTo, mo, false);
@@ -5914,7 +6324,7 @@ function transferModal() {
     <label class="field"><span>单据日期${can('inv.backdate') ? '' : '（仅限当天）'}</span><input type="date" id="tDate" value="${today()}" max="${today()}" ${can('inv.backdate') ? '' : 'disabled'}></label>
     <label class="field"><span>调拨流程</span><select id="uxTransferMode"><option value="staged">发出 → 在途 → 实收确认</option><option value="instant">即时移库</option></select></label><label class="field"><span>经手人</span><input id="tHandler" value="${esc(ME.name)}"></label></div>
     <div class="line-head"><b>调拨商品</b><span class="sub-t" style="margin-left:10px;margin-right:auto">可输入编码 / 条码 / 名称，支持扫码枪；批次商品按先到期先出带过去</span><button class="btn sm" id="tPick">${ic('search')}选择商品</button><button class="btn sm" id="tAdd">${ic('plus')}添加一行</button></div>
-    <datalist id="tProdList">${db.products.map(p => `<option value="${esc(prodLabel(p))}">`).join('')}</datalist>
+
     <div class="table-wrap"><table class="tbl items"><thead><tr><th style="min-width:230px">商品</th><th style="width:60px">单位</th><th class="num" style="width:90px">调出仓库存</th><th class="num" style="width:90px">调入仓库存</th><th style="width:100px">数量</th>${snCol ? '<th style="min-width:170px">序列号</th>' : ''}<th style="width:160px">备注</th><th style="width:44px"></th></tr></thead><tbody id="tItems"></tbody></table></div>
     <label class="field" style="margin-top:16px"><span>备注</span><textarea id="tRemark" rows="2"></textarea></label>
     <div class="o-total">合计数量<b id="tQty">0</b></div></div>
@@ -5922,16 +6332,15 @@ function transferModal() {
   const tb = $('#tItems');
   const renderRows = focusLast => {
     tb.innerHTML = draft.items.map((it, i) => { const p = it.productId && byId(db.products, it.productId); return `<tr>
-      <td><input list="tProdList" data-i="${i}" data-k="product" value="${p ? esc(prodLabel(p)) : ''}" placeholder="编码 / 条码 / 名称"></td><td>${unitSel(p, it.unit, i)}</td>
+      <td><input class="item-in" data-combo="product" autocomplete="off" data-i="${i}" data-k="product" value="${p ? esc(prodLabel(p)) : ''}" placeholder="编码 / 条码 / 名称"></td><td>${unitSel(p, it.unit, i)}</td>
       <td class="num ${p && whQty(p, draft.from) < baseQ(it) ? 'neg' : ''}">${p ? whQty(p, draft.from) : ''}</td><td class="num sub-t">${p ? whQty(p, draft.to) : ''}</td>
       <td><input type="number" min="${p && p.dec ? '0.0001' : '1'}" step="${p && p.dec ? 'any' : '1'}" data-i="${i}" data-k="qty" value="${it.qty}"></td>${snCol ? `<td>${snCell(p, it, i, 'out', draft.from, baseQ(it))}</td>` : ''}<td><input data-i="${i}" data-k="note" value="${esc(it.note)}"></td>
       <td><button class="icon-btn sm" data-del="${i}">${ic('trash')}</button></td></tr>`; }).join('');
     $('#tQty').textContent = num(sum(draft.items.filter(i => i.productId), i => +i.qty || 0));
-    if (focusLast) { const ins = tb.querySelectorAll('[data-k=product]'); ins[ins.length - 1].focus(); }
+    if (focusLast) focusComboRow(tb);
   };
-  const pick = (i, v, quiet) => {
-    const p = findProduct(v);
-    if (!p) { if (v) toast('未找到商品：' + v, 'error'); draft.items[i].productId = ''; renderRows(); return; }
+  const pick = (i, {p,code:v}, quiet) => {
+    if (draft.items[i].productId !== p.id) draft.items[i].serials = '';
     const unit = unitByCode(p, v) || p.unit;
     const dup = draft.items.findIndex((x, k) => k !== i && x.productId === p.id && (x.unit || p.unit) === unit);
     if (dup >= 0) { draft.items[dup].qty = (+draft.items[dup].qty || 0) + 1; draft.items[i] = blank(); renderRows(true); if (!quiet) toast(p.name + ' 已在明细中，数量 +1', 'info'); return; }
@@ -5939,8 +6348,8 @@ function transferModal() {
     if (i === draft.items.length - 1) draft.items.push(blank());
     renderRows(true);
   };
-  tb.addEventListener('change', e => { const k = e.target.dataset.k, i = +e.target.dataset.i; if (k === 'product') pickOnce(e.target, pick); if (k === 'unit') { draft.items[i].unit = e.target.value; renderRows(); } });
-  tb.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset.k === 'product') { e.preventDefault(); pickOnce(e.target, pick); } });
+  tb.addEventListener('change', e => { const k = e.target.dataset.k, i = +e.target.dataset.i; if (k === 'unit') { draft.items[i].unit = e.target.value; renderRows(); } });
+  mountLineCombo(tb,draft,pick,{wh:()=>draft.from});
   tb.addEventListener('input', e => { const k = e.target.dataset.k, i = +e.target.dataset.i;
     if (k === 'serials') { draft.items[i].serials = e.target.value; const c = e.target.parentNode.querySelector('.sn-c'), n = snList(e.target.value).length; c.firstChild.textContent = n + ' / ' + baseQ(draft.items[i]); c.classList.toggle('neg', n !== baseQ(draft.items[i])); return; }
     if (k === 'qty' || k === 'note') { draft.items[i][k] = k === 'qty' ? +e.target.value : e.target.value; if (k === 'qty') $('#tQty').textContent = num(sum(draft.items.filter(x => x.productId), x => +x.qty || 0)); } });
@@ -5978,7 +6387,7 @@ function transferModal() {
   };
   $('#tSave').onclick = () => save(false);
   if ($('#tSavePrint')) $('#tSavePrint').onclick = () => save(true);
-  renderRows(); tb.querySelector('[data-k=product]').focus();
+  renderRows(); if (!comboMobile()) tb.querySelector('[data-k=product]').focus();
 }
 const transferSlip = (o, showMoney, tpl = slipTpl('transfer')) => slipRender('transfer', o, {showMoney, tpl});
 function transferView(id) {
@@ -7480,7 +7889,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   const money = currencyMoney(kind);
   const C = ORD[kind], o = id ? byId(db[C.db], id) : options.seed || null, S0 = C.src && ORD[C.src];
   const blank = () => ({productId:'', unit:'', qty:1, price:'', lineDiscount:'',note:''});
-  const draft = {items:o ? o.items.map(i => ({productId:i.productId, unit:i.unit || '', qty:lineQty(i), price:linePrice(i), priceEdited:true, lineDiscount:i.lineDiscount || '',note:i.note||'',lineId:i.lineId,srcLine:i.srcLine,taxRate:i.tax?.rateBps!=null?i.tax.rateBps/100:'',taxCategory:i.tax?.category||'normal',deductible:!!i.tax?.deductible,reasonId:i.returnReason?.reasonId || '',reasonNote:i.returnReason?.reasonNote || ''})) : [], srcId:o ? o.srcId || '' : srcId0 || ''};
+  const draft = {items:o ? o.items.map(i => ({productId:i.productId, ...(kind==='purchase' && !i.productId && i.autoCreateProduct ? {autoCreateProduct:true, productName:i.productName} : {}), unit:i.unit || '', qty:lineQty(i), price:linePrice(i), priceEdited:true, lineDiscount:i.lineDiscount || '',note:i.note||'',lineId:i.lineId,srcLine:i.srcLine,taxRate:i.tax?.rateBps!=null?i.tax.rateBps/100:'',taxCategory:i.tax?.category||'normal',deductible:!!i.tax?.deductible,reasonId:i.returnReason?.reasonId || '',reasonNote:i.returnReason?.reasonNote || ''})) : [], srcId:o ? o.srcId || '' : srcId0 || ''};
   const srcOf = () => draft.srcId ? byId(db[S0.db], draft.srcId) : null;
   const party0 = o ? o[C.partyKey] : srcOf() ? srcOf()[S0.partyKey] : '';
   const partyAddr = pid => (partyById(C.party, pid) || {}).address || '';
@@ -7515,7 +7924,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   </div>
   <div class="form-grid"><label class="field"><span>单价口径</span><select id="oTaxMode"><option value="legacy" ${o&&!o.pricingVersion?'selected':''}>历史口径（不拆税）</option><option value="inclusive" ${!o||o.pricingVersion?'selected':''}>含税录入</option><option value="exclusive">未税录入</option></select></label>${kind==='sales'?`<label class="field"><span>运费税率 %（未知留空）</span><input id="oFreightRate" type="number" value="${o?.shippingTax?.rateBps!=null?o.shippingTax.rateBps/100:''}"></label>`:''}</div>
   <div class="line-head"><b>${C.src ? '退货明细'  : '商品明细'}</b><span class="sub-t" style="margin-left:10px;margin-right:auto">可输入编码 / 条码 / 名称搜索，支持扫码枪录入后回车</span><button class="btn sm" id="oPick">${ic('search')}选择商品</button><button class="btn sm" id="oAdd">${ic('plus')}添加一行</button></div>
-  <datalist id="oProdList">${db.products.filter(p=>!p.archived||o?.items.some(i=>i.productId===p.id)).map(p => `<option value="${esc(prodLabel(p))}">`).join('')}</datalist>
+
   <div class="table-wrap"><table class="tbl items"><thead><tr><th style="min-width:240px">商品</th><th style="width:70px">单位</th><th class="num" style="width:80px">库存</th><th style="width:100px">数量</th><th style="width:130px">${C.src ? '退货单价' : '单价'}</th><th style="width:100px">行调整</th><th class="num" style="width:120px">小计（可改）</th><th style="min-width:156px">税率 %／类别</th>${kind.startsWith('purchase') ? '<th style="width:72px;text-align:center">进项抵扣</th>' : ''}<th>行备注</th>${C.src ? '<th style="min-width:160px">行退货原因</th>' : ''}<th style="width:44px"></th></tr></thead><tbody id="oItems"></tbody></table></div>
   <div class="sub-t" style="margin-top:6px">同一商品可以添加多行；赠品行把单价填 0 即可${kind === 'purchase' ? '，采购入库成本会按各行金额加权' : ''}。单价后的 <b style="color:var(--red)">*</b> 表示用的是这个${C.partyLabel}的专属价；灰色 * 表示设了专属价但单价被改过，点一下恢复。</div>
   ${C.src ? `<div class="form-grid"><label class="field"><span>默认退货原因</span><select id="oReason">${reasonOptions(kind,o?.returnReason?.reasonId)}</select></label><label class="field"><span>原因说明</span><input id="oReasonNote" value="${esc(o?.returnReason?.reasonNote || '')}"></label></div>` : ''}
@@ -7549,7 +7958,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   const freight = () => $('#oShippingFee') ? +$('#oShippingFee').value || 0 : 0;
   const updTotal = () => {
     const t = sum(draft.items, sub);
-    $('#oQty').textContent = num(sum(draft.items.filter(i => i.productId), i => +i.qty || 0));
+    $('#oQty').textContent = num(sum(draft.items.filter(i => i.productId || i.autoCreateProduct), i => +i.qty || 0));
     if ($('#oSub')) $('#oSub').textContent = money(t);
     $('#oTotal').textContent = money(t - disc() + freight() + (kind==='purchase'?Number($('#ux_landedCost')?.value??o?.landedCost??0):0));
   };
@@ -7562,7 +7971,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   const renderItems = focusLast => {
     const s = srcOf(), left = s && leftOf(s);
     tb.innerHTML = draft.items.map((it, i) => { const p = it.productId ? byId(db.products, it.productId) : null; return `<tr>
-      <td><input class="item-in" list="oProdList" data-i="${i}" data-k="product" value="${p ? esc(prodLabel(p)) : ''}" placeholder="编码 / 条码 / 名称"></td>
+      <td><input class="item-in" data-combo="product" autocomplete="off" data-i="${i}" data-k="product" value="${p ? esc(prodLabel(p)) : esc(it.productName || '')}" placeholder="编码 / 条码 / 名称">${it.autoCreateProduct ? '<span class="badge blue plain">新商品·采购自动建档</span>' : ''}</td>
       <td>${unitSel(p, it.unit, i)}</td>
       <td class="num" title="${p ? esc(stockText(p, p.stock)) : ''}">${p ? inUnit(p.stock, p, it.unit) : ''}${p && left ? `<div class="sub-t">可退 ${inUnit(left[p.id] || 0, p, it.unit)}</div>` : ''}</td>
       <td><input type="number" min="${p && p.dec ? '0.0001' : '1'}" step="${p && p.dec ? 'any' : '1'}" data-i="${i}" data-k="qty" value="${it.qty}"></td>
@@ -7572,7 +7981,7 @@ function orderModal(kind, id, srcId0, options = {}) {
       <td><div style="display:flex;gap:4px;align-items:center;min-width:148px"><input type="number" min="0" max="100" data-i="${i}" data-k="taxRate" value="${it.taxRate??''}" placeholder="未知" style="width:62px;min-width:56px;flex:none"><select data-i="${i}" data-k="taxCategory" style="width:82px;min-width:74px;flex:1">${[['normal','正常'],['zero','零税率'],['exempt','免税'],['unknown','未知']].map(([v,l])=>`<option value="${v}" ${it.taxCategory===v?'selected':''}>${l}</option>`).join('')}</select></div></td>${kind.startsWith('purchase')?`<td style="text-align:center"><input type="checkbox" data-i="${i}" data-k="deductible" ${it.deductible?'checked':''}></td>`:''}<td><input data-i="${i}" data-k="note" value="${esc(it.note||'')}" placeholder="本行包装／交付要求"></td>${C.src?`<td><div style="display:flex;gap:4px;align-items:center"><select data-i="${i}" data-k="reasonId" style="min-width:86px">${reasonOptions(kind,it.reasonId,true)}</select><input data-i="${i}" data-k="reasonNote" value="${esc(it.reasonNote||'')}" placeholder="行原因说明" style="min-width:80px"></div></td>`:''}<td style="text-align:center"><button type="button" class="icon-btn sm" data-del="${i}" title="删除" style="margin:0 auto">${ic('trash')}</button></td></tr>`; }).join('');
     updTotal();
     if(typeof uxLabelTable==='function')uxLabelTable(tb);
-    if (focusLast) { const ins = tb.querySelectorAll('[data-k=product]'); ins[ins.length - 1].focus(); }
+    if (focusLast) focusComboRow(tb);
   };
   // 默认单价：关联了原单按原单价，否则按商品档案的售价 / 成本价
   // 没关联原单时：这个${C.partyLabel}设了专属价就用专属价，否则用商品档案的价格
@@ -7586,11 +7995,11 @@ function orderModal(kind, id, srcId0, options = {}) {
   let curParty = party0;
   // 换了${C.partyLabel}：还是按上一个${C.partyLabel}自动带出的单价，改成新${C.partyLabel}的价格；手改过的不动
   const reprice = np => { draft.items.forEach(it => { const p = it.productId && byId(db.products, it.productId); if (p && it.price !== '' && Math.abs(+it.price - priceOf(p, it.unit, curParty)) < 1e-6) it.price = priceOf(p, it.unit, np); }); curParty = np; };
-  const pick = (i, v, quiet) => {
-    const qr = !findProduct(v) ? parseAgriQr(v) : null;
-    const p = findProduct(v) || (qr && findProductByAgriQr(qr));
+  const pick = (i, {p,code,qr,raw}, quiet) => {
+    const v = code || raw || '';
     if (!p) {
       if (v && kind === 'purchase' && can('prod.edit') && !qr) {
+        if (draft.items[i].productId) Object.assign(draft.items[i], blank(), {qty:draft.items[i].qty, note:draft.items[i].note});
         Object.assign(draft.items[i], { productId:'', autoCreateProduct:true, productName:v.trim(), unit:draft.items[i].unit || defaultProdUnit(), qty:draft.items[i].qty || 1 });
         if (i === draft.items.length - 1) draft.items.push(blank());
         renderItems(true);
@@ -7611,10 +8020,8 @@ function orderModal(kind, id, srcId0, options = {}) {
     const t = e.target, i = +t.dataset.i;
     if (['taxRate','taxCategory','deductible'].includes(t.dataset.k)) { draft.items[i][t.dataset.k]=t.dataset.k==='deductible'?t.checked:t.value;const amount=t.closest('tr').querySelector('[data-k="lineAmount"]');if(amount)amount.value=sub(draft.items[i]).toFixed(2);updTotal(); }
     if (['reasonId','reasonNote'].includes(t.dataset.k))draft.items[i][t.dataset.k]=t.value;
-    if (t.dataset.k === 'product') pickOnce(t, pick);
     if (t.dataset.k === 'unit') { const it = draft.items[i], p = byId(db.products, it.productId), r0 = rateOf(p, it.unit); it.unit = t.value; if (it.price !== '') it.price = +(it.price / r0 * rateOf(p, it.unit)).toFixed(4); renderItems();agApplyPrice(kind,it,renderItems); }
   });
-  tb.addEventListener('keydown', e => { const t = e.target; if (e.key === 'Enter' && t.dataset.k === 'product') { e.preventDefault(); pickOnce(t, pick); } });
   tb.addEventListener('input', e => {
     const t = e.target, i = +t.dataset.i, k = t.dataset.k;
     if(k==='note')draft.items[i].note=t.value;
@@ -7641,6 +8048,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   });
   tb.addEventListener('click', e => { const m = e.target.closest('[data-sp]'); if (m) { const tr = m.closest('tr'), inp = tr.querySelector('[data-k=price]'); draft.items[+inp.dataset.i].price = +m.dataset.sp;draft.items[+inp.dataset.i].priceEdited=true; renderItems(); return; } const b = e.target.closest('[data-del]'); if (b) { draft.items.splice(+b.dataset.del, 1); if (!draft.items.length) draft.items.push(blank()); renderItems(); } });
   $('#oAdd').onclick = () => { draft.items.push(blank()); renderItems(true); };
+  mountLineCombo(tb,draft,pick,{agri:true,create:kind==='purchase' && can('prod.edit'),prices:kind==='sales'});
   $('#oPick').onclick = () => productPicker({have:draft.items.map(i => i.productId), onPick:ids => addPicked(draft, blank, pick, ids)});
   if (!C.src) $('#oParty').onchange = e => { reprice(e.target.value);renderItems();draft.items.forEach(i=>agApplyPrice(kind,i,renderItems)); };
   if ($('#oAddress')) {
@@ -7730,7 +8138,8 @@ function orderModal(kind, id, srcId0, options = {}) {
         await reload(); toast('已设为新建采购单的默认会签流程');
       } catch (err) { toast(err.message, 'error'); }
     };
-    loadPeople().then(renderPoFlow);
+    const flowMode = $('#poFlowMode');
+    loadPeople().then(() => { if (flowMode.isConnected) renderPoFlow(); });
     renderPoFlow();
   }
   let saveShip=false,shipRequest=null;
@@ -7773,7 +8182,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   renderItems();
   if(typeof uxOrderEnhance==='function')uxOrderEnhance(kind,o,draft,renderItems,options);
   if (!o && !party0 && $('#oPartyIn')) $('#oPartyIn').focus();
-  else if (!o && !srcOf()) tb.querySelector('[data-k=product]').focus();
+  else if (!o && !srcOf() && !comboMobile()) tb.querySelector('[data-k=product]').focus();
 }
 function orderView(kind, id) {
   const money = currencyMoney(kind);
@@ -9230,7 +9639,7 @@ function payDel(kind, oid, fid) {
 }
 
 /* ---------- 客户 / 供应商专属价：按基本单位存，开单时自动带出，用辅助单位开单按换算比例算 ---------- */
-const specialPrice = (col, partyId, pid) => { const r = partyId && byId(db[col], partyId), v = r && r.prices && r.prices[pid]; return v != null ? v : null; };
+const specialPrice = (col, partyId, pid) => partyId ? (byId(db[col], partyId)?.prices?.[pid] ?? null) : null;
 function priceManage(type, id) {
   const r = byId(db[type], id); if (!r) return;
   const isC = type === 'customers', key = isC ? 'price' : 'cost', word = isC ? '售价' : '进价';
@@ -9243,22 +9652,28 @@ function priceManage(type, id) {
   };
   openModal(`${modalHead('专属价 · ' + esc(r.name))}<div class="m-body">
     <p class="sub-t" style="margin-bottom:10px">给这个${isC ? '客户' : '供应商'}单独定价的商品，开${isC ? '销售' : '采购'}单时自动按专属价填，单价后面会标红色 *；没设的商品照常用商品档案里的${word}。价格按基本单位填，用辅助单位开单会按换算比例算。</p>
-    <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap"><input class="select" style="flex:2;min-width:180px" id="spProd" list="spList" placeholder="商品编码 / 条码 / 名称"><datalist id="spList">${db.products.map(p => `<option value="${esc(prodLabel(p))}">`).join('')}</datalist>
+    <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap"><input class="select" style="flex:2;min-width:180px" id="spProd" data-combo="special" autocomplete="off" placeholder="商品编码 / 条码 / 名称">
       <input class="select" style="flex:1;min-width:90px" id="spPrice" type="number" min="0" step="0.01" placeholder="专属价"><button class="btn primary" id="spAdd">${ic('plus')}添加</button></div>
     <div class="table-wrap"><table class="tbl"><thead><tr><th>商品</th><th class="num" style="width:90px">通用${word}</th><th style="width:170px">专属价</th><th style="width:44px"></th></tr></thead><tbody id="spBody"></tbody></table></div></div>
     <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="spSave">${ic('check')}保存</button></div>`, 'lg');
   draw();
   const add = () => {
-    const p = findProduct($('#spProd').value.trim()), v = $('#spPrice').value;
+    const p = productIndex(db.products).ids.get($('#spProd').dataset.pid), v = $('#spPrice').value;
     if (!p) return toast('没找到这个商品', 'error'), $('#spProd').focus();
     if (v === '' || +v < 0) return toast('请填写专属价', 'error'), $('#spPrice').focus();
     const i = rows.findIndex(x => x.pid === p.id);
     if (i >= 0) rows[i].v = +v; else rows.unshift({pid:p.id, v:+v});
-    $('#spProd').value = ''; $('#spPrice').value = ''; draw(); $('#spProd').focus();
+    $('#spProd').value = $('#spProd').dataset.savedCombo = $('#spProd').dataset.pid = '';
+    $('#spPrice').value = ''; draw(); if (!comboMobile()) $('#spProd').focus();
   };
   $('#spAdd').onclick = add;
   $('#spPrice').onkeydown = e => { if (e.key === 'Enter') add(); };
-  $('#spProd').onkeydown = e => { if (e.key === 'Enter') { const p = findProduct(e.target.value.trim()); if (p && $('#spPrice').value === '') $('#spPrice').value = p[key] || ''; $('#spPrice').focus(); } };
+  mountProductCombo($('#spProd'),{apply(i,{p},t){
+    t.value=t.dataset.savedCombo=prodLabel(p);
+    if (t.dataset.pid!==p.id) $('#spPrice').value=p[key]??'';
+    t.dataset.pid=p.id;
+    $('#spPrice').focus();
+  }});
   $('#spBody').oninput = e => { const i = e.target.dataset.i; if (i != null) rows[+i].v = e.target.value; };
   $('#spBody').onclick = e => { const b = e.target.closest('[data-rm]'); if (b) { rows.splice(+b.dataset.rm, 1); draw(); } };
   $('#spSave').onclick = () => {
@@ -15400,11 +15815,11 @@ function uxOrderExtra(){return Object.fromEntries(['paymentDays','dueDate','expe
 function uxOrderPayload(kind,draft){
   const val=id=>document.getElementById(id)?.value||'';
   return {partyId:val('oParty'),date:val('oDate'),handler:val('oHandler'),remark:val('oRemark'),address:val('oAddress'),taxMode:val('oTaxMode'),shippingTaxRate:val('oFreightRate'),discount:Number(val('oDisc')||0),shippingFee:Number(val('oShippingFee')||0),...uxOrderExtra(),...(kind==='purchase'?draft.captureApproval?.()||{}:{}),
-    items:draft.items.filter(i=>i.productId).map(i=>({...i,qty:Number(i.qty),price:Number(i.price||0),lineDiscount:Number(i.lineDiscount||0)}))};
+    items:draft.items.filter(i=>i.productId || (kind==='purchase' && i.autoCreateProduct && i.productName)).map(i=>({...i,qty:Number(i.qty),price:Number(i.price||0),lineDiscount:Number(i.lineDiscount||0)}))};
 }
 function uxSeed(kind,payload){
   return {...payload,approval:payload.approvalSteps?{steps:structuredClone(payload.approvalSteps)}:undefined,[ORD[kind].partyKey]:payload.partyId,pricingVersion:payload.taxMode&&payload.taxMode!=='legacy'?1:undefined,
-    items:(payload.items||[]).map(i=>{const p=prodOf(i.productId),rate=rateOf(p,i.unit);return {...i,qty:Number(i.qty)*rate,uqty:Number(i.qty),rate,price:Number(i.price||0)/rate,uprice:Number(i.price||0),tax:payload.taxMode&&payload.taxMode!=='legacy'?{rateBps:i.taxRate===''||i.taxRate==null?null:Number(i.taxRate)*100,category:i.taxCategory||'normal',deductible:!!i.deductible}:undefined};})};
+    items:(payload.items||[]).map(i=>{const rate=i.autoCreateProduct && !i.productId ? 1 : rateOf(prodOf(i.productId),i.unit);return {...i,qty:Number(i.qty)*rate,uqty:Number(i.qty),rate,price:Number(i.price||0)/rate,uprice:Number(i.price||0),tax:payload.taxMode&&payload.taxMode!=='legacy'?{rateBps:i.taxRate===''||i.taxRate==null?null:Number(i.taxRate)*100,category:i.taxCategory||'normal',deductible:!!i.deductible}:undefined};})};
 }
 function uxDraftLocalKey(){return 'uxDrafts:'+String(PORTAL_COMPANY?.code||location.origin)+':'+ME.id;}
 function uxOrderEnhance(kind,o,draft,draw,options){
@@ -15753,7 +16168,7 @@ function agApprovalSettings(){const s=db.settings.agriApproval||{farm:true,grain
 function agApprovalBoard(){const rows=[...(can('farm.approve')?db.farmLogs||[]:[]).map(o=>({...o,agKind:'farm'})),...(can('grain.approve')?db.grainDocs||[]:[]).map(o=>({...o,agKind:'grain'}))].filter(o=>o.approval?.state==='pending');openModal(modalHead('待确认农事／粮食单据')+'<div class="m-body"><p>制单人与确认人必须为不同人员。粮食确认后才执行库存与预登记结算；农事确认后才同步工资。</p>'+rows.map(o=>`<div class="card" style="padding:12px;margin:8px 0"><b>${esc(o.no||o.task)}</b><p>${esc(o.plotName||o.farmerName||'')} · ${esc(o.date)} · ${o.agKind==='grain'?money(o.totalAmount)+'；折干库存 '+num(o.stockQty)+' '+esc(o.stockUnit):'用工 '+money(o.laborCost||0)}</p><button class="btn" data-ag-review-detail="${o.agKind}|${o.id}">查看原单</button>${o.creatorId!==ME.id?`<button class="btn primary" data-ag-approve="approve|${o.agKind}|${o.id}">确认</button><button class="btn" data-ag-approve="reject|${o.agKind}|${o.id}">驳回</button>`:'<span>待其他审批人员确认</span>'}</div>`).join('')+(!rows.length?'<p>暂无待确认记录</p>':'')+'</div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>','lg');$$('[data-ag-review-detail]').forEach(b=>b.onclick=()=>{const[k,id]=split(b.dataset.agReviewDetail);if(k==='grain')grainView(id);else agFarmReview(id);});$$('[data-ag-approve]').forEach(b=>b.onclick=()=>{const[action,kind,id]=split(b.dataset.agApprove),o=rows.find(x=>x.id===id);formModal({title:action==='approve'?'独立确认业务':'驳回单据',fields:[{n:'reason',l:'说明',req:action==='reject'}],onSubmit:async v=>{await api('POST',`/api/${kind==='grain'?'graindocs':'farm-logs'}/${id}/approval`,{...v,action,version:o.version||0,idempotencyKey:safeUUID()});await reload();render();agApprovalBoard();}});});}
 function agFarmReview(id){const o=byId(db.farmLogs||[],id);if(!o)return;openModal(modalHead(o.task)+'<div class="m-body"><p>'+esc(o.date)+' · '+esc(o.plotName||'未关联地块')+' · '+esc(o.project||'')+' · '+esc(o.crop||'')+'</p><p>用工：'+num(o.laborCount||0)+' 人 × '+num(o.laborHours||0)+' 工时 × '+money(o.laborRate||0)+'；分摊成本 '+money(o.laborCost||0)+'</p><p>领料单：'+esc(o.stockDocNo||'未关联')+'</p><p>'+esc(o.note||'')+'</p>'+(o.photos||[]).map((src,i)=>'<img data-ag-farm-photo="'+i+'" src="'+esc(src)+'" style="width:90px;cursor:zoom-in">').join('')+'</div><div class="m-foot"><button class="btn" data-act="agFiles" data-id="farmLogs|'+id+'">附件</button><button class="btn" data-act="agApprovalBoard">返回待确认</button><button class="btn" data-act="closeModal">关闭</button></div>','lg');$$('[data-ag-farm-photo]').forEach(b=>b.onclick=()=>agInlinePhoto(o.photos[+b.dataset.agFarmPhoto]));}
 async function agPricingRules(){const rows=await api('GET','/api/price-rules');openModal(modalHead('按成本、利润率和客户等级设置阶梯价格')+'<div class="m-body"><p>毛利率：售价＝成本÷（1－毛利率）；成本加价率：售价＝成本×（1＋加价率）。数量阈值按商品基本单位，优先匹配客户等级，再取已达到的最高数量阶梯。手工修改单价优先。</p><button class="btn primary" id="agRuleAdd">新增价格阶梯</button>'+rows.filter(r=>r.enabled).map(r=>`<p>${esc(prodLabel(prodOf(r.productId)))} · ${esc(r.level||'全部等级')} · 起订 ${r.minQty} · ${r.mode==='margin'?'毛利率':'成本加价率'} ${r.percent}% <button class="tbtn" data-ag-rule="${r.id}">停用</button></p>`).join('')+'</div>','lg');$('#agRuleAdd').onclick=()=>formModal({title:'新增价格阶梯',fields:[{n:'productId',l:'商品',type:'select',opts:db.products.filter(p=>!p.archived).map(p=>[p.id,prodLabel(p)])},{n:'level',l:'客户等级（留空适用全部等级）',ph:[...new Set(db.customers.map(c=>c.level).filter(Boolean))].join('／')},{n:'minQty',l:'最低数量（基本单位）',type:'number',def:0},{n:'mode',l:'定价方式',type:'select',opts:[['margin','销售毛利率'],['markup','成本加价率']]},{n:'percent',l:'比例 %',type:'number',req:1}],onSubmit:async v=>{await api('POST','/api/price-rules',{...v,idempotencyKey:safeUUID()});agPricingRules();}});$$('[data-ag-rule]').forEach(b=>b.onclick=async()=>{await api('DELETE','/api/price-rules/'+b.dataset.agRule);agPricingRules();});}
-async function agApplyPrice(kind,it,draw){if(kind!=='sales'||!it.productId||it.priceEdited||!$('#oParty')?.value||!(+it.qty>0))return;const partyInput=$('#oParty'),customerId=partyInput.value,qty=it.qty,unit=it.unit,seq=(it.agQuoteSeq||0)+1;it.agQuoteSeq=seq;it.agQuotePending=true;it.agQuoteError='';try{const r=await api('POST','/api/price-quote',{productId:it.productId,customerId,qty,unit});if(it.agQuoteSeq!==seq||it.priceEdited||$('#oParty')!==partyInput||partyInput.value!==customerId||it.qty!==qty||it.unit!==unit)return;if(r.matched){it.price=r.price;it.agAutomaticPrice=r.price;draw();}else if(it.agAutomaticPrice!=null){const p=prodOf(it.productId),sp=specialPrice('customers',customerId,p.id);it.price=sp!=null?+(sp*rateOf(p,it.unit)).toFixed(4):unitSalePrice(p,it.unit)??+((p.price||0)*rateOf(p,it.unit)).toFixed(4);it.agAutomaticPrice=null;draw();}}catch(e){if(it.agQuoteSeq===seq){it.agQuoteError=e.message||'价格计算失败';if($('#oParty')===partyInput)toast(it.agQuoteError,'error');}}finally{if(it.agQuoteSeq===seq)it.agQuotePending=false;}}
+async function agApplyPrice(kind,it,draw){if(kind!=='sales'||!it.productId||it.priceEdited||!$('#oParty')?.value||!(+it.qty>0))return;const partyInput=$('#oParty'),customerId=partyInput.value,productId=it.productId,qty=it.qty,unit=it.unit,seq=(it.agQuoteSeq||0)+1;it.agQuoteSeq=seq;it.agQuotePending=true;it.agQuoteError='';try{const r=await api('POST','/api/price-quote',{productId:it.productId,customerId,qty,unit});if(it.agQuoteSeq!==seq||it.productId!==productId||it.priceEdited||$('#oParty')!==partyInput||partyInput.value!==customerId||it.qty!==qty||it.unit!==unit)return;if(r.matched){it.price=r.price;it.agAutomaticPrice=r.price;draw();}else if(it.agAutomaticPrice!=null){const p=prodOf(it.productId),sp=specialPrice('customers',customerId,p.id);it.price=sp!=null?+(sp*rateOf(p,it.unit)).toFixed(4):unitSalePrice(p,it.unit)??+((p.price||0)*rateOf(p,it.unit)).toFixed(4);it.agAutomaticPrice=null;draw();}}catch(e){if(it.agQuoteSeq===seq){it.agQuoteError=e.message||'价格计算失败';if($('#oParty')===partyInput)toast(it.agQuoteError,'error');}}finally{if(it.agQuoteSeq===seq)it.agQuotePending=false;}}
 function agPricingReady(items){if(items.some(i=>!i.priceEdited&&i.agQuotePending)){toast('正在计算客户阶梯价，请稍候再保存','info');return false;}if(items.some(i=>!i.priceEdited&&i.agQuoteError)){toast('客户价格计算失败，请重新选择商品／数量重试，或手工确认单价','error');return false;}return true;}
 function agContractKindOptions(){return [['销售合同','sales'],['采购合同','purchase'],['粮食购销合同','grain.contract'],['通用合同','finance']].filter(([,p])=>can(p)||isAdmin()).map(([k])=>k).concat(['通用合同']).filter((x,i,a)=>a.indexOf(x)===i);}
 function agContractSourceForm(contract,action='create',initial=[]){
@@ -16417,6 +16832,10 @@ if (NATIVE) {
         }
       }
     }
+    if (activeCombo?.product) return activeCombo.scan();
+    const owner = lastInput?.closest('[data-combo]') && (comboOwners.get(lastInput) || comboOwners.get(lastInput.closest('tbody')));
+    if (owner && lastInput.dataset.combo!=='party') return owner(lastInput).scan();
+    pendingComboScan = null;
     NATIVE.scan();
   });
   document.body.appendChild(fab);
@@ -16424,7 +16843,10 @@ if (NATIVE) {
   if (window.visualViewport) window.visualViewport.addEventListener('resize', syncScanFab);
   window.addEventListener('resize', syncScanFab);
   window.__xerpScanResult = code => {
+    const pending = pendingComboScan;
+    pendingComboScan = null;
     code = String(code || '').trim(); if (!code) return;
+    if (pending) return pending.receive(code);
     const el = lastInput && lastInput.isConnected && lastInput.offsetParent !== null ? lastInput : null;
     if (el) {
       el.focus(); el.value = el.tagName === 'TEXTAREA' && el.value.trim() ? el.value.replace(/\s*$/, '\n') + code : code;
