@@ -58,3 +58,61 @@ test('2208 grain price defaults respect product unit, direction, zero and conver
  assert.equal(price({...p,cost:2300,unit:'吨'},'in','元/kg'),2.3);
  assert.equal(price({...p,price:0},'out','元/kg'),0);
 });
+
+import {DatabaseSync} from 'node:sqlite';
+test('2208 failed generation keeps previous draft and retry replaces it only once',async t=>{
+ const h=await setup(t);
+ await h.ok('POST','/api/finance',{type:'income',category:'其他收入',amount:10,date:day()});
+ assert.equal((await h.generate()).created,1);
+ const [first]=await h.vouchers(),db=new DatabaseSync(h.dir+'/erp.db');
+ try{
+   db.exec("UPDATE docs SET data=json_set(data,'$.amount',12) WHERE col='finance';CREATE TRIGGER fail_new BEFORE INSERT ON docs WHEN NEW.col='glVouchers' AND NOT EXISTS(SELECT 1 FROM docs WHERE id=NEW.id AND col=NEW.col) BEGIN SELECT RAISE(ABORT,'test_write_failed'); END;");
+   const failed=await h.generate();assert.match(failed.errors[0].message,/test_write_failed/);
+   assert.equal((await h.vouchers()).find(v=>v.id===first.id).status,'draft');
+   db.exec('DROP TRIGGER fail_new');
+   assert.equal((await h.generate()).created,1);
+   const vs=await h.vouchers();
+   assert.equal(vs.filter(v=>v.status==='draft').length,1);
+   assert.equal(vs.find(v=>v.id===first.id).status,'cancelled');
+   assert.equal((await h.generate()).created,0);
+ }finally{db.close();}
+});
+test('2208 first PHP activation requires checking old unmarked sales, leaves records untouched and stamps imports',async t=>{
+ const h=await setup(t,false),p=await h.product(),c=await h.party();
+ const row={sku:p.sku,customer:c.name,qty:2,price:50};
+ await h.ok('POST','/api/orders/sales/import',{rows:[row]});
+ const backup=async()=> (await h.ok('GET','/api/backup')).data.sales;
+ const before=await backup(),currency={purchase:'CNY',sales:'PHP',cnyToPhp:8};
+ assert.equal((await h.admin('PUT','/api/settings',{currency})).status,409);
+ await h.ok('PUT','/api/settings',{currency,confirmLegacySalesPHP:true});
+ assert.deepEqual(await backup(),before);
+ await h.ok('POST','/api/orders/sales/import',{rows:[{...row,qty:3}]});
+ const sale=(await backup()).find(o=>o.id!==before[0].id);
+ assert.equal(sale.currency,'PHP');assert.equal(sale.exchangeRate,8);
+ await h.ok('PUT','/api/settings',{currency:{...currency,cnyToPhp:10}});
+ assert.equal((await backup()).find(o=>o.id===sale.id).exchangeRate,8);
+});
+import {inspectBackup} from '../tools/audit-v2208.mjs';
+test('2208 offline audit flags duplicate and invalid sources without changing backup',async t=>{
+ const h=await setup(t,false),b=await h.ok('GET','/api/backup');
+ b.data.grainSettlements=[1,2].map(id=>({id,dir:'in',docIds:['missing'],totalAmount:10,paid:20}));
+ b.data.sales.push({id:'old',items:[{productId:'missing'}]});
+ const original=structuredClone(b),r=inspectBackup(b);
+ assert.deepEqual(b,original);
+ for(const reason of ['同方向重复结算来源','未标销售币种','明细商品缺失','过磅来源失效或尚未审批'])assert.ok(r.findings.some(o=>o.reason===reason),reason);
+ assert.throws(()=>inspectBackup({}));
+});
+test('2208 partial driver payment cannot be edited or deleted and batch pays only balance',async t=>{
+ const h=await setup(t,false),path='/api/grain-transports';
+ await h.ok('PUT','/api/settings',{modules:['agri','inventory','products','finance']});
+ const tr=await h.ok('POST',path,{plateNo:'测A001',feeMode:'按趟',unitFee:125});
+ const u=path+'/'+tr.id;
+ await h.ok('POST',u+'/approve',{});
+ assert.equal((await h.ok('POST',u+'/pay',{amount:40})).remainingAmount,85);
+ assert.equal((await h.admin('PUT',u,{unitFee:100})).status,409);
+ assert.ok((await h.admin('DELETE',u)).status>=400);
+ assert.equal((await h.ok('POST',path+'/batch-pay',{ids:[tr.id,tr.id]})).totalPaid,85);
+ assert.ok((await h.admin('POST',u+'/pay',{amount:1})).status>=400);
+ const data=await h.data();
+ assert.equal(data.finance.filter(f=>f.ref===tr.no).reduce((total,f)=>total+f.amount,0),125);
+});

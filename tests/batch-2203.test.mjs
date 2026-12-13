@@ -151,6 +151,10 @@ test('飞牛全新安装密码链路: install_callback 同步属主且不可读�
     }
     assert.ok(ok, 'portal started');
     if (process.getuid && process.getuid() !== 0) {
+      const api='http://127.0.0.1:'+port;
+      assert.equal((await (await fetch(api+'/api/portal/info')).json()).ready,false);
+      assert.equal((await fetch(api+'/api/portal/login',{method:'POST'})).status,503);
+      assert.equal((await fetch(api+'/api/ping')).status,503);
       assert.ok(logs.includes('读取管理员初始密码文件失败'), 'should log read failure instead of silently swallowing');
       assert.equal(fs.existsSync(pwdFile), true, 'unreadable password file should not be silently unlinked');
     }

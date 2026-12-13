@@ -15,7 +15,12 @@ const listen=async server=>{await new Promise(r=>server.listen(0,'127.0.0.1',r))
 
 test('P2-30 actual tunnel streams a file larger than 25MiB and rejects truncated responses',async t=>{
  const size=26*1024*1024+3,chunk=Buffer.alloc(65536,97);
- const origin=http.createServer((req,res)=>{if(req.url==='/broken'){res.writeHead(200,{'content-length':1000});res.write('partial');setImmediate(()=>res.destroy());return;}
+ const origin=http.createServer((req,res)=>{
+  if(req.method==='POST'){
+    const hash=crypto.createHash('sha256');req.on('data',b=>hash.update(b));
+    req.on('end',()=>res.end(hash.digest('hex')));return;
+  }
+  if(req.url==='/broken'){res.writeHead(200,{'content-length':1000});res.write('partial');setImmediate(()=>res.destroy());return;}
   res.writeHead(200,{'content-type':'application/octet-stream','content-length':size});let left=size;
   const write=()=>{while(left){const b=chunk.subarray(0,Math.min(left,chunk.length));left-=b.length;if(!res.write(b)){res.once('drain',write);return;}}res.end();};write();
  });const originPort=await listen(origin);
@@ -33,6 +38,16 @@ test('P2-30 actual tunnel streams a file larger than 25MiB and rejects truncated
  const out=await download('/large');const hash=crypto.createHash('sha256');for(let n=0;n<26*16;n++)hash.update(chunk);hash.update(chunk.subarray(0,3));
  assert.equal(out.status,200);assert.equal(out.bytes,size);assert.equal(out.hash,hash.digest('hex'));assert.equal(requests,1);
  await assert.rejects(download('/broken'));
+ const upload=(path,body)=>new Promise((resolve,reject)=>{
+  const req=http.request({method:'POST',host:'127.0.0.1',port,path,headers:{host:'preview.audit.invalid','content-type':'application/json','content-length':Buffer.byteLength(body)},timeout:15000},res=>{
+   let text='';res.on('data',b=>text+=b);res.on('end',()=>resolve([res.statusCode,text]));
+  });req.on('error',reject);req.on('timeout',()=>req.destroy(Error('upload timeout')));req.end(body);
+ });
+ const data=Buffer.alloc(20*1024*1024,97).toString('base64');
+ for(const [path,body] of [['/api/contracts/id/files',JSON.stringify({data})],['/api/document-files/contracts/id',JSON.stringify({files:[{data},{data:Buffer.alloc(10*1024*1024).toString('base64')}]})]]){
+   assert.deepEqual(await upload(path,body),[200,crypto.createHash('sha256').update(body).digest('hex')]);
+ }
+ assert.equal((await upload('/api/other',data))[0],413);
  // A new NAS paired with an old gateway gets an immediate, explicit error for an oversized response.
  const legacy=await new Promise(resolve=>ctx.tunnelForward({id:'legacy',path:'/large',headers:{}},{readyState:1,bufferedAmount:0,send:text=>resolve(JSON.parse(text))}));assert.equal(legacy.status,413);assert.match(Buffer.from(legacy.body,'base64').toString(),/升级网关/);
 });

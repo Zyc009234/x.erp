@@ -151,6 +151,14 @@ const put = (col, obj) => {
   if (!pmRestoring && ['sales','purchases','salesReturns','purchaseReturns','contractTpls','contracts'].includes(col)) { obj.version=(get(col,obj.id)?.version||0)+1; for(const i of obj.items||[])if(!i.lineId)i.lineId=uid(); }
   if (col === 'finance' && (!Number.isFinite(obj.amount) || !(obj.amount > 0) || !Number.isSafeInteger(Math.round(obj.amount * 100)))) fail('财务金额必须为有效正数且不能超出安全范围');
   const old = pmReady && !pmRestoring ? get(col, obj.id) : null;
+  // Stamp new sources only. Do not backfill old records on edits, reads or restores.
+  if(pmReady&&!pmRestoring&&!old&&['sales','salesReturns','quotations','purchases','purchaseReturns','partyPayments','finance','stockDocs'].includes(col)){
+    const settings=fxSettings();
+    if(settings.currency){
+      obj.currency??=['partyPayments','finance'].includes(col)?FX.finance(settings,obj):FX.kind(settings,col==='quotations'?'quotation':col==='stockDocs'?obj.dir:col,obj);
+      obj.exchangeRate=settings.currency.cnyToPhp;
+    }
+  }
   if (pmReady && !pmRestoring) pmBeforeWrite(col, obj, old);
   if (col === 'sales') openApi?.saleChanged(obj);
   const result = S.put.run(col, String(obj.id), JSON.stringify(obj), new Date().toISOString());
@@ -1670,7 +1678,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
     const receiver = kind === 'sales' && b.receiver != null ? ecReceiver(b.receiver) : oldSale?.receiver;
     const paymentLinks = Array.isArray(b.paymentLinks) ? b.paymentLinks.map(cleanPaymentMeta).filter(Boolean).slice(0, 12) : null;
     const poFlowRes = kind === 'purchase' && needOrderApprove('purchase') ? buildPurchaseApproval(b, !id) : null;
-    const data = { ...(fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {}), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'sales' ? { address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(deposit > 0 || oldSale?.deposit != null ? { deposit } : {}), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
+    const data = { ...(!id && fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {}), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'sales' ? { address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(deposit > 0 || oldSale?.deposit != null ? { deposit } : {}), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
     Object.assign(data, uxOrderTerms(ctx, kind, data, id));
     if (id) {
       const o = get(C.col, id) || fail('单据不存在', 404);
@@ -5047,6 +5055,10 @@ function grainSourceCheck(o) {
   if(!docs.length||confs.some(c=>c?.status!=='已审核'||!o.docIds.includes(c.outDocId)||(c.confirmType==='customer'?'in':'out')!==o.dir)
     ||docs.some(d=>d.dir!==(confs.length?'out':o.dir)))fail('来源方向不一致或确认单失效，请分开结算',409);
   if(list('grainSettlements').some(x=>x.id!==o.id&&x.dir===o.dir&&x.status!=='已作废'&&x.docIds?.some(id=>o.docIds.includes(id))))fail('来源已被其他同方向结算单占用',409);
+  const links=new Map(confs.map(c=>[c.id,c.outDocId]));
+  for(const a of o.allocations||[]){
+    if(links.size?(!links.has(a.confirmId)||a.outDocId&&links.get(a.confirmId)!==a.outDocId):(a.confirmId||a.outDocId&&!o.docIds.includes(a.outDocId)))fail('分摊与来源不符',409);
+  }
   const paid=round2(sum(docs,d=>d.dir===o.dir?Number(d.paid||0):0));
   if(paid!==round2(o.prepaidAmount+(o.appliedAmount||0)))fail('来源已收付金额发生变化，请重新核对',409);
   return docs;
@@ -5056,6 +5068,7 @@ function grainPriceRows(rows,payer,weight){
   if(Math.abs(round3(sum(rows,a=>a.allocWeight)-weight))>0.001)fail('分摊重量与结算重量不符，请重新分摊');
   for(const a of rows){
     const p=payer||get('grainConfirmations',a.confirmId)?.freightPayer;
+    if(p)a.freightPayer=p;
     const freight=p==='客户自付'?a.freightFee:['公司支付','无需运费'].includes(p)?0:-a.freightFee;
     a.settleAmount=round2(Math.max(0,round2(a.allocWeight*a.unitPrice)+freight-a.otherFee));
     if(!Number.isFinite(a.settleAmount))fail('分摊金额无效');
@@ -5089,6 +5102,7 @@ function delGrainPay(ctx, id, fid) {
   return tx(() => {
     const o = get('grainDocs', id) || fail('粮食单据不存在', 404);
     const f = get('finance', fid) || fail('结算记录不存在', 404);
+    if(list('grainSettlements').some(x=>x.dir===o.dir&&x.docIds?.includes(id)&&x.status!=='已作废'))fail('已纳入汇总结算，请从结算单收付',409);
     const expectCat = o.dir === 'out' ? '粮食销售' : '农产品收购';
     if (f.ref !== o.no || f.category !== expectCat) fail('记录不属于这张粮食单据', 400);
     o.paid = round2(Math.max(0, (o.paid || 0) - f.amount));
@@ -5654,6 +5668,7 @@ function restore(ctx) {
       if (inc.bomCols && typeof inc.bomCols === 'object') next.bomCols = inc.bomCols;
       if (typeof inc.tiandituKey === 'string') next.tiandituKey = str(inc.tiandituKey, 128);
       if(inc.currency){try{next.currency=FX.clean(inc.currency);}catch(e){fail(e.message);}}else delete next.currency;
+      next.legacySalesPHP=!!next.currency&&inc.legacySalesPHP===true;
       next.agriApproval={farm:inc.agriApproval?.farm!==false,grain:inc.agriApproval?.grain!==false};
       next.purchaseRequestFlow=cleanPurchaseSteps(inc.purchaseRequestFlow||[]);
       next.hideStockDocPrice=!!inc.hideStockDocPrice;
@@ -8907,7 +8922,18 @@ route('PUT', '/api/settings/expiry', ctx => {
 route('PUT', '/api/settings', ctx => {
   const s = getMeta('settings', {}), b = ctx.body, changes = [];
   if ('currency' in b) {
-    try { s.currency=FX.clean(b.currency); } catch(e) { fail(e.message); }
+    let currency;
+    try { currency=FX.clean(b.currency); } catch(e) { fail(e.message); }
+    if(!s.legacySalesPHP){
+      const history=[...list('sales'),...list('salesReturns'),...list('quotations'),
+        ...list('partyPayments').filter(o=>o.partyType==='customer'),
+        ...list('finance').filter(o=>o.partyType==='customer'||['销售收款','销售退款','销售定金','客户预收款'].includes(o.category))];
+      if(history.some(o=>o.currency&&o.currency!=='PHP'))fail('已有明确非 PHP 的销售记录，请先核对原币，不能直接变更',409);
+      const count=history.filter(o=>!o.currency).length;
+      if(count&&b.confirmLegacySalesPHP!==true)fail('有 '+count+' 条未标币种销售或收款。请先核对历史金额，全部为 PHP 后再确认，人民币或混合币种请勿勾选',409);
+      if(count){s.legacySalesPHP=true;changes.push('已确认未标币种销售及收款按 PHP 解释，原金额不变');}
+    }
+    s.currency=currency;
     changes.push('采购/入库 CNY，销售 PHP；1 CNY = '+s.currency.cnyToPhp+' PHP');
   }
   if ('company' in b) { s.company = str(b.company, 100) || fail('公司名称不能为空'); changes.push('公司名称：' + s.company); }
@@ -10252,13 +10278,13 @@ function syncTransportToDoc(tr) {
   if (!doc) return;
   doc.transportId = tr.id; doc.transportNo = tr.no; doc.transportStatus = tr.status;
   if (tr.freightPayer) doc.freightPayer = tr.freightPayer;
-  if (['已审核', '已结算'].includes(tr.status)) doc.freightFee = tr.totalFee;
+  if (['已审核','部分结算','已结算'].includes(tr.status)) doc.freightFee = tr.totalFee;
   put(col, doc);
 }
 function saveGrainTransport(ctx, id) {
   return tx(() => {
     const b = ctx.body || {}, old = id ? (get('grainTransports', id) || fail('运输单不存在', 404)) : null;
-    if (old && old.status === '已结算') fail('已结算运输单不能修改');
+    if (old && (old.paid>0||old.status!=='待审核')) fail('仅待审核运输单可修改',409);
     const docKind = ['in', 'out', 'return'].includes(b.docKind) ? b.docKind : (old?.docKind || 'out');
     const docId = str(b.docId, 64) || old?.docId || '';
     const srcDoc = docId ? get(docKind === 'return' ? 'grainReturns' : 'grainDocs', docId) : null;
@@ -10304,16 +10330,17 @@ route('POST', '/api/grain-transports/batch-pay', ctx => tx(() => {
   const b = ctx.body || {}, ids = Array.isArray(b.ids) ? [...new Set(b.ids.map(x => str(x, 64)).filter(Boolean))] : [];
   if (!ids.length) fail('请至少选择一张已审核运输单');
   const rows = ids.map(id => get('grainTransports', id) || fail('运输单不存在', 404));
-  if (rows.some(o => o.status !== '已审核')) fail('仅可结算「已审核」状态的运输单');
+  if (rows.some(o => !['已审核','部分结算'].includes(o.status))) fail('仅可结算「已审核」状态的运输单');
   const acct = pickAccount(b), payDate = isDate(b.date) ? b.date : today();
   let totalPaid = 0;
   for (const o of rows) {
-    const amt = round2(o.totalFee || 0);
+    const amt = round2((o.totalFee || 0)-(o.paid||0));
+    if(amt<0)fail('来源已收付金额发生变化',409);
     if (amt > 0) {
       put('finance', { id: uid(), date: payDate, type: 'expense', category: '粮食运费', amount: amt, account: acct.id, method: acct.kind, ref: o.no, note: `运输结算 · ${o.plateNo} ${o.driver || ''}（关联 ${o.docNo || '-'}）`, operator: ctx.user.name });
       totalPaid = round2(totalPaid + amt);
     }
-    o.paid = amt; o.status = '已结算'; o.payDate = payDate; o.payer = ctx.user.name;
+    o.paid = o.totalFee; o.remainingAmount=0; o.status = '已结算'; o.payDate = payDate; o.payer = ctx.user.name;
     put('grainTransports', o); syncTransportToDoc(o);
   }
   audit(ctx, '批量结算运输单', `共 ${rows.length} 笔 ¥${totalPaid}`);
@@ -10419,7 +10446,7 @@ route('POST', '/api/grain-confirmations', ctx => tx(() => {
   const outDoc = get('grainDocs', str(b.outDocId, 64)) || fail('请选择要关联的粮食出库单', 404);
   if (outDoc.dir !== 'out' || outDoc.status === '已作废') fail('仅可关联有效的粮食出库单');
   // 校验运费已确认（有已审核或已结算的运输单）
-  const tr = list('grainTransports').find(t => t.docId === outDoc.id && ['已审核', '已结算'].includes(t.status));
+  const tr = list('grainTransports').find(t => t.docId === outDoc.id && ['已审核','部分结算','已结算'].includes(t.status));
   if (!tr) fail('请先在「运输单据」审核确认该出库单的运费后，再关联生成确认单', 409);
   // 校验不可重复关联同类确认单
   if (list('grainConfirmations').some(c => c.outDocId === outDoc.id && c.confirmType === confirmType)) {
@@ -10518,7 +10545,7 @@ route('POST', '/api/grain-confirmations/batch-blend', ctx => tx(() => {
     const outDoc = get('grainDocs', oid) || fail('粮食出库单不存在', 404);
     if (outDoc.dir !== 'out' || outDoc.status === '已作废') fail(`单据 ${outDoc.no} 不是有效出库单`);
     if(outDoc.saleMode!=='mixed'||(outDoc.weightUnit||outDoc.unit)!==(created[0]?.unit||outDoc.weightUnit||outDoc.unit))fail('只可选择同一单位的混合出库单');
-    const tr = list('grainTransports').find(t => t.docId === outDoc.id && ['已审核', '已结算'].includes(t.status));
+    const tr = list('grainTransports').find(t => t.docId === outDoc.id && ['已审核','部分结算','已结算'].includes(t.status));
     if (!tr) fail(`出库单 ${outDoc.no} 尚未审核运输单运费`, 409);
     if (list('grainConfirmations').some(c => c.outDocId === outDoc.id && c.confirmType === confirmType)) fail(`出库单 ${outDoc.no} 已存在确认单`, 409);
     const outWeight = round3(+outDoc.netWeight || 0);
@@ -10704,7 +10731,16 @@ route('POST', '/api/grain-settlements/:id/pay', ctx => tx(() => {
     left = round2(left - take);
   }
   o.appliedAmount=round2((o.appliedAmount||0)+amt-left);
-  o.settlementDifference=round2(o.paid-o.appliedAmount);
+  const matching=o.docIds.map(id=>get('grainDocs',id)).filter(d=>d.dir===o.dir);
+  o.settlementDifference=matching.length?round2(o.paid-o.appliedAmount):0;
+  if(o.status==='已结算')for(const d of matching){
+    // Keep the original invoice amount and actual payment separate from negotiated reductions.
+    const adjustment=round2(d.totalAmount-(d.paid||0));
+    if(adjustment>0){
+      d.settlementReduction=adjustment;d.settlementNo=o.no;
+      o.settlementDifference=round2(o.settlementDifference-adjustment);put('grainDocs',d);
+    }
+  }
   o.payDate=today();o.payer=ctx.user.name;
   put('grainSettlements', o); audit(ctx, '粮食汇总结算收付', `${o.no} ¥${amt}`); return o;
 }), { perm: ctx => ctx.perms.has('grain.pay') ? 'grain.pay' : 'finance' });

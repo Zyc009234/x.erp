@@ -137,7 +137,7 @@ exports.createAccounting = function(d) {
     if(col==='stockDocs')return {depositAppliedCents:depositApplication(o),col,id:o.id,no:o.no,date:o.date,active:o.status==='正常',dir:o.dir,type:o.type,srcOrderKind:o.srcOrderKind||'',srcOrderId:o.srcOrderId||'',projectId:o.projectId||'',wh:o.wh,productionOrderId:o.productionOrderId||'',items:o.items.map((i,k)=>({productId:i.productId,qty:i.qty,price:i.price,sale:i.sale??(o.srcOrderKind==='salesReturn'?legacyReturnSale(o,i,k):undefined),sourceLine:i.sourceLine,tax:i.tax||null})),sourceParty:(()=>{const col={sales:'sales',purchase:'purchases',salesReturn:'salesReturns',purchaseReturn:'purchaseReturns'}[o.srcOrderKind];const source=col?get(col,o.srcOrderId):null;return source?{customerId:source.customerId,supplierId:source.supplierId}:{};})(),legacyFreight:legacyFreight(o),order:o.srcOrderKind==='sales'?get('sales',o.srcOrderId):null};
     if(col==='finance')return {currency:fx.finance(settings(),o),col,id:o.id,date:o.date,active:o.amount>0,nonCash:!!o.nonCash,amount:o.amount,type:o.type,category:o.category,account:o.account,method:o.method,ref:o.partyType?'':o.ref,partyType:o.partyType||'',partyId:o.partyId||'',exp:o.exp||'',advanceId:o.exp?get('expenses',o.exp)?.advanceId||'':'',sourceParty:(()=>{for(const [col,category,key]of [['sales','销售定金','customerId'],['sales','销售收款','customerId'],['salesReturns','销售退款','customerId'],['purchases','采购付款','supplierId'],['purchaseReturns','采购退款','supplierId']])if(o.category===category&&o.ref){const source=list(col).find(x=>x.no===o.ref);if(source)return {[key]:source[key]};}return {};})()};
     if(col==='expenses')return {col,id:o.id,no:o.no,date:o.date,active:['已批准','部分付款','已付款'].includes(o.status),amount:o.amount,lines:o.lines};
-    if(col==='partyPayments')return {currency:o.partyType==='customer'?fx.sales(settings()):'CNY',col,id:o.id,date:o.date,active:true,partyType:o.partyType,partyId:o.partyId,amount:(o.appliedOrders|| (o.appliedOrderId?[{amount:o.amount}]:[])).reduce((a,x)=>a+x.amount,0)};
+    if(col==='partyPayments')return {currency:o.currency||(o.partyType==='customer'?fx.sales(settings()):'CNY'),col,id:o.id,date:o.date,active:true,partyType:o.partyType,partyId:o.partyId,amount:(o.appliedOrders|| (o.appliedOrderId?[{amount:o.amount}]:[])).reduce((a,x)=>a+x.amount,0)};
     if(col==='acctTransfers')return {col,id:o.id,date:o.date,active:true,from:o.from,to:o.to,amount:o.amount};
   }
   function capture(col,o,latest){
@@ -150,8 +150,10 @@ exports.createAccounting = function(d) {
     if(prior?.hash===digest||!prior&&!s.active)return;
     // Lock currency and rate at the business event, outside the revision hash.
     const parent=col==='stockDocs'&&o.srcOrderKind==='salesReturn'?get('salesReturns',o.srcOrderId):s.order;
-    s.eventCurrency=parent?.currency||s.currency||'CNY';
-    s.eventRate=parent?.exchangeRate??settings().currency?.cnyToPhp??null;
+    const salesDoc=col==='stockDocs'&&['sales','salesReturn'].includes(o.srcOrderKind);
+    s.eventCurrency=parent?.currency||s.currency||(salesDoc?fx.sales(settings()):'CNY');
+    s.eventRate=o.exchangeRate??parent?.exchangeRate??settings().currency?.cnyToPhp??null;
+    if(salesDoc&&!parent?.currency&&settings().currency&&!settings().legacySalesPHP)s.reviewCurrency=true;
     if(col==='stockDocs'&&o.srcOrderKind==='outsource'&&o.dir==='in')s.feeCents=m.cents(get('outsourceOrders',o.srcOrderId)?.totalFee||0);
     put('glEvents',{id:uid(),sourceKey,revision:(prior?.revision||0)+1,hash:digest,date:s.date,snapshot:s,at:new Date().toISOString()});
   }
@@ -164,6 +166,9 @@ exports.createAccounting = function(d) {
   function removed(col,old){if(old&&kinds.includes(col))capture(col,{...old,status:'已作废',voided:true,nonCash:true,amount:0,appliedOrders:[]});}
   function desired(book,s){
     if(!s.active)return [];
+    if(s.reviewCurrency&&!settings().legacySalesPHP)fail('历史销售未标币种，请先在系统设置核对');
+    if(!s.eventCurrency&&settings().currency&&s.col==='stockDocs'&&['sales','salesReturn'].includes(s.srcOrderKind)&&!s.order?.currency)
+      fail('历史出入库事件缺少币种快照，请人工复核后处理');
     const converted=(cents,from,to)=>fx.convertCents(cents,from,to,s.eventRate?{currency:{purchase:'CNY',sales:'PHP',cnyToPhp:s.eventRate}}:settings());
     const out=[],aux={...s.sourceParty,...(s.projectId?{projectId:s.projectId}:{}),...(s.wh?{warehouseId:s.wh}:{}),...(s.order?.customerId?{customerId:s.order.customerId}:{}),...(s.partyType==='customer'?{customerId:s.partyId}:s.partyType==='supplier'?{supplierId:s.partyId}:{})};
     const row=(role,debit,credit,a=aux,code,currency='CNY')=>{debit=converted(debit,currency,book.currency);credit=converted(credit,currency,book.currency);if(!debit&&!credit)return;out.push({subjectCode:code||book.rules[role]||fail('未配置核算科目：'+role),debitCents:debit,creditCents:credit,aux:a,summary:s.no||s.category||s.col});};
@@ -241,13 +246,17 @@ exports.createAccounting = function(d) {
     for(const v of list('glVouchers'))if(v.bookId===book.id){if(!bySource.has(v.sourceKey))bySource.set(v.sourceKey,[]);bySource.get(v.sourceKey).push(v);}
     for(const e of events){
       const id=hash([book.id,e.id]),old=get('glMappings',id);if(latest.get(e.sourceKey)>e.revision){if(old?.status!=='done')put('glMappings',{id,bookId:book.id,eventId:e.id,sourceKey:e.sourceKey,status:'superseded'});continue;}if(old?.status==='done'){result.skipped++;continue;}
+      d.db.exec('SAVEPOINT gl_generate_event');
       try{
         const want=desired(book,e.snapshot),posted=(bySource.get(e.sourceKey)||[]).filter(v=>v.status==='posted').flatMap(v=>v.lines),lines=deltaLines(want,posted);
         // Superseded unposted revisions cannot later be posted after a corrected source.
         for(const v of (bySource.get(e.sourceKey)||[]).filter(v=>!v.reversesId&&['draft','approved'].includes(v.status))){v.status='cancelled';v.version++;put('glVouchers',v);}
         let voucher;if(lines.length)voucher=makeVoucher(ctx,book,{date:e.date,originalDate:e.date,eventRate:e.snapshot.eventRate,adjust:true,kind:e.snapshot.active?'business':'adjustment',sourceKey:e.sourceKey,sourceEventId:e.id,summary:e.sourceKey,lines});
-        put('glMappings',{id,bookId:book.id,eventId:e.id,sourceKey:e.sourceKey,status:'done',voucherId:voucher?.id||'',ruleVersion:book.version});result.created+=voucher?1:0;
-      }catch(error){put('glMappings',{id,bookId:book.id,eventId:e.id,sourceKey:e.sourceKey,status:'error',message:error.message});result.errors.push({eventId:e.id,sourceKey:e.sourceKey,message:error.message});}
+        put('glMappings',{id,bookId:book.id,eventId:e.id,sourceKey:e.sourceKey,status:'done',voucherId:voucher?.id||'',ruleVersion:book.version});
+        d.db.exec('RELEASE gl_generate_event');result.created+=voucher?1:0;
+      }catch(error){
+        d.db.exec('ROLLBACK TO gl_generate_event; RELEASE gl_generate_event');
+        put('glMappings',{id,bookId:book.id,eventId:e.id,sourceKey:e.sourceKey,status:'error',message:error.message});result.errors.push({eventId:e.id,sourceKey:e.sourceKey,message:error.message});}
     }
     audit(ctx,'生成业务凭证',book.code);return result;
   }),{perm:perm('edit')});

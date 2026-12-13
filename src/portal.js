@@ -386,7 +386,12 @@ function recordPortalLoginFail(key) {
   }
 }
 
+let setupBlocked=false;
 const server = http.createServer(async (req, res) => {
+  if(setupBlocked){
+    if(req.method==='GET'&&req.url==='/api/portal/info')return json(res,200,{portal:true,ready:false,companies:[]});
+    return json(res,503,{error:'管理员密码文件无效，请联系管理员查看日志'});
+  }
   let url;
   try { url = new URL(req.url, 'http://localhost'); }
   catch (e) { res.writeHead(400, { 'Content-Type': 'text/plain' }); return res.end('bad url'); }
@@ -831,7 +836,12 @@ async function boot() {
       break;
     }
   }
-  if(pwdReadErr||adminPwd&&adminPwd.length<6)throw Error('管理员密码文件无效，已停止启动');
+  if(pwdReadErr||(adminPwd.length<6&&pwdFiles.some(f=>f&&fs.existsSync(f)))){
+    log('管理员密码文件无效，已停止启动');
+    // Provide diagnostics without initializing any database or enabling login.
+    setupBlocked=true;
+    return listenPortal();
+  }
   const initOk = initCompany(def, adminPwd);
   if(!initOk)throw Error('默认账套初始化失败，已保留密码文件');
   migrateDefaultUsers(def);
@@ -851,6 +861,9 @@ async function boot() {
     await waitCompany(c.port);
     syncCompanyUsers(c, false);
   }
+  listenPortal();
+}
+function listenPortal(){
   let listenHost = '::';
   server.on('error', e => {
     if (listenHost === '::' && ['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'EINVAL'].includes(e.code)) {
