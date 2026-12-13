@@ -2866,8 +2866,9 @@ function autoCreateInboundProduct(ctx, i) {
   if (!name) fail('自动新建商品缺少商品名称');
   if (!ctx.perms.has('prod.edit') && ctx.user.role !== 'admin') fail('没有编辑商品权限，无法自动新建商品', 403);
   const spec = str(i.spec, 80);
-  const existing = list('products').find(p => !p.archived && p.name === name && (!spec || (p.spec || '') === spec));
-  if (existing) return existing;
+  const matches = list('products').filter(p => !p.archived && p.name === name && (!spec || (p.spec || '') === spec));
+  if (matches.length > 1) fail('有多个同名商品，请选择具体商品或规格', 409);
+  if (matches.length === 1) return matches[0];
   const s = getMeta('settings', {});
   const defUnit = (s && s.defaultUnit && String(s.defaultUnit).trim()) || '个';
   const unit = str(i.unit, 20) || defUnit;
