@@ -2400,6 +2400,15 @@ function productionSum(...values) {
 function productionGate(ctx, ...perms) {
   for (const perm of ['production.view', ...perms]) if (!ctx.perms.has(perm)) fail('没有权限：' + (PERM_LABEL[perm] || perm), 403);
 }
+function maskOutsource(ctx,o){
+  if(seesCost(ctx.perms))return o;
+  const {issueCost,unitCost,unitFee,totalFee,paid,...rest}=o;
+  return rest;
+}
+function outsourceAccess(ctx,o,dir){
+  if(!productionOwn(ctx,o))fail('只能处理自己负责的外协单',403);
+  if(dir && (!ctx.perms.has('inv.'+dir)||needApprove(dir)&&!ctx.perms.has('inv.approve')))fail('外协过账需要对应出入库及审核权限',403);
+}
 const productionOwn = (ctx, o) => (o.creatorId === ctx.user.id || ctx.perms.has('production.others')) && (!get('projects', o.projectId)?.pmVersion || pmCanSee(ctx, get('projects', o.projectId)));
 function productionGet(ctx, id) {
   const o = get(PRODUCTION.col, id) || fail('生产订单不存在', 404);
@@ -4464,6 +4473,7 @@ function visibleData(ctx) {
   data.repairTechnicians=any('sales','inv.out','finance')?list('employees').map(({id,name,no,status})=>({id,name,no,status})):[];
   data.leaves = data.leaves.filter(l=>P.has('hr') || l.creatorId===ctx.user.id);
   data.projects = data.projects.filter(p => !p.pmVersion || pmCanSee(ctx, p)).map(p => pmMaskProject(ctx, p));
+  data.outsourceOrders=data.outsourceOrders.filter(o=>productionOwn(ctx,o)).map(o=>maskOutsource(ctx,o));
   data.productionOrders = data.productionOrders.filter(o => productionOwn(ctx, o)).map(o => maskProduction(ctx, o));
   if (!want.purchases && ctx.user) {
     const me = ctx.user.username;
@@ -9694,6 +9704,7 @@ route('POST', '/api/outsource-orders', ctx => tx(() => {
   const b = ctx.body || {};
   const sup = get('suppliers', b.supplierId) || fail('请选择外协加工商');
   const prod = get('products', b.productId) || fail('请选择外协成品');
+  if(prod.archived)fail('成品已停用');
   const qty = round4(Number(b.qty));
   if (!Number.isFinite(qty) || qty <= 0) fail('加工数量必须大于 0');
   if (!prod.dec && Math.abs(qty - Math.round(qty)) > 1e-6) fail('该成品不支持小数数量');
@@ -9703,6 +9714,7 @@ route('POST', '/api/outsource-orders', ctx => tx(() => {
   const rawMats = Array.isArray(b.materials) && b.materials.length ? b.materials : (prod.bom || []).map(l => ({ productId: l.productId, qty: round4((Number(l.qty) || 0) * qty) }));
   const materials = rawMats.filter(m => m && m.productId && Number(m.qty) > 0).map(m => {
     const mp = get('products', m.productId) || fail('原料商品不存在');
+    if(mp.archived)fail('原料已停用');
     return { productId: mp.id, name: mp.name, unit: mp.unit, qty: round4(Number(m.qty)) };
   });
   const rec = {
@@ -9715,46 +9727,50 @@ route('POST', '/api/outsource-orders', ctx => tx(() => {
     creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
   };
   put('outsourceOrders', rec); audit(ctx, '新建外协加工单', `${rec.no} ${sup.name} ${prod.name}×${qty}`);
-  return rec;
+  return maskOutsource(ctx,rec);
 }), { perm: 'production.create' });
 route('POST', '/api/outsource-orders/:id/issue', ctx => tx(() => {
   const o = get('outsourceOrders', ctx.params.id) || fail('外协加工单不存在', 404);
+  outsourceAccess(ctx,o,'out');
   if (o.status !== '待发料') fail('当前状态无法发料');
   const wh = (ctx.body && ctx.body.wh && get('warehouses', ctx.body.wh)) ? ctx.body.wh : (o.wh || DEFAULT_WH);
   let issueCost = 0;
   const items = [];
   for (const m of (o.materials || [])) {
     const mp = get('products', m.productId) || fail(`原料「${m.name}」不存在`);
-    const { cost: c } = moveStock(ctx, mp, -m.qty, '外协发料', o.no, o.supplierName, { wh });
+    const { unit: c, alloc } = moveStock(ctx, mp, -m.qty, '外协发料', o.no, o.supplierName, { wh });
     const unitC = c != null ? c : (mp.cost || 0);
     issueCost = round2(issueCost + m.qty * unitC);
-    items.push({ productId: mp.id, qty: m.qty, unit: mp.unit, price: round4(unitC) });
+    items.push({ productId: mp.id, qty: m.qty, unit: mp.unit, price: unitC, batches:alloc });
   }
   let doc = null;
   if (items.length) {
-    doc = { id: uid(), no: nextNo({ col: 'stockDocs', prefix: 'CK' }), dir: 'out', type: '外协发料', date: today(), party: o.supplierName, handler: ctx.user.name, wh, items, status: '正常', remark: `外协加工单 ${o.no}`, creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString() };
+    doc = { id: uid(), srcOrderId:o.id, srcOrderKind:"outsource", srcOrderNo:o.no, creatorId:ctx.user.id, no: nextNo({ col: 'stockDocs', prefix: 'CK' }), dir: 'out', type: '外协发料', date: today(), party: o.supplierName, handler: ctx.user.name, wh, items, status: '正常', remark: `外协加工单 ${o.no}`, creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString() };
     put('stockDocs', doc);
   }
   o.status = '加工中'; o.wh = wh; o.issueCost = issueCost; o.issueDocId = doc ? doc.id : ''; o.issueDocNo = doc ? doc.no : ''; o.issuedAt = new Date().toISOString(); o.issuedBy = ctx.user.name;
   put('outsourceOrders', o); audit(ctx, '外协发料出库', `${o.no} 料成本 ¥${issueCost}`);
-  return o;
+  return maskOutsource(ctx,o);
 }), { perm: 'production.create' });
 route('POST', '/api/outsource-orders/:id/receive', ctx => tx(() => {
   const o = get('outsourceOrders', ctx.params.id) || fail('外协加工单不存在', 404);
+  outsourceAccess(ctx,o,'in');
   if (!['待发料', '加工中'].includes(o.status)) fail('当前状态无法收货入库');
+  if(o.materials?.length && !o.issueDocId)fail('有自带原料，必须先发料');
   const prod = get('products', o.productId) || fail('外协成品不存在');
   const wh = (ctx.body && ctx.body.wh && get('warehouses', ctx.body.wh)) ? ctx.body.wh : (o.wh || DEFAULT_WH);
   const unitCost = round4(((o.issueCost || 0) + (o.totalFee || 0)) / o.qty);
-  moveStock(ctx, prod, o.qty, '外协入库', o.no, o.supplierName, { wh, inPrice: unitCost });
-  const doc = { id: uid(), no: nextNo({ col: 'stockDocs', prefix: 'RK' }), dir: 'in', type: '外协入库', date: today(), party: o.supplierName, handler: ctx.user.name, wh, items: [{ productId: prod.id, qty: o.qty, unit: prod.unit, price: unitCost }], status: '正常', remark: `外协加工单 ${o.no}（加工费 ¥${o.totalFee}）`, creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString() };
+  moveStock(ctx, prod, o.qty, '外协入库', o.no, o.supplierName, { wh, price: unitCost });
+  const doc = { id: uid(), srcOrderId:o.id, srcOrderKind:"outsource", srcOrderNo:o.no, creatorId:ctx.user.id, no: nextNo({ col: 'stockDocs', prefix: 'RK' }), dir: 'in', type: '外协入库', date: today(), party: o.supplierName, handler: ctx.user.name, wh, items: [{ productId: prod.id, qty: o.qty, unit: prod.unit, price: unitCost }], status: '正常', remark: `外协加工单 ${o.no}（加工费 ¥${o.totalFee}）`, creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString() };
   put('stockDocs', doc);
   o.status = o.totalFee > 0 && (o.paid || 0) < o.totalFee ? '已收货' : '已结算';
   o.receiptDocId = doc.id; o.receiptDocNo = doc.no; o.unitCost = unitCost; o.receivedAt = new Date().toISOString(); o.receivedBy = ctx.user.name;
   put('outsourceOrders', o); audit(ctx, '外协收货入库', `${o.no} ${prod.name}×${o.qty} 单位成本 ¥${unitCost}`);
-  return o;
+  return maskOutsource(ctx,o);
 }), { perm: 'production.create' });
 route('POST', '/api/outsource-orders/:id/pay', ctx => tx(() => {
   const o = get('outsourceOrders', ctx.params.id) || fail('外协加工单不存在', 404);
+  outsourceAccess(ctx,o,'');
   if (o.status === '已结算') fail('该外协单已结清加工费');
   const b = ctx.body || {}, remain = round2((o.totalFee || 0) - (o.paid || 0));
   const amount = round2(Number(b.amount != null ? b.amount : remain));
@@ -9765,10 +9781,11 @@ route('POST', '/api/outsource-orders/:id/pay', ctx => tx(() => {
   o.paid = round2((o.paid || 0) + amount);
   if (o.paid + 0.001 >= o.totalFee && o.receiptDocId) o.status = '已结算';
   put('outsourceOrders', o); audit(ctx, '外协加工费结算', `${o.no} ¥${amount}`);
-  return o;
+  return maskOutsource(ctx,o);
 }), { perm: 'finance' });
 route('DELETE', '/api/outsource-orders/:id', ctx => tx(() => {
   const o = get('outsourceOrders', ctx.params.id) || fail('外协加工单不存在', 404);
+  outsourceAccess(ctx,o,'');
   if (o.status !== '待发料' || o.issueDocId || o.receiptDocId || (o.paid || 0) > 0) fail('仅可删除尚未发料、收货和付款的「待发料」外协单', 409);
   del('outsourceOrders', o.id); audit(ctx, '删除外协加工单', `${o.no} ${o.productName}`);
   return { ok: true };

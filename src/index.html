@@ -2172,14 +2172,14 @@ function renderOutsourceOrders(tabHtml) {
       <div class="card-body">${rows.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号 / 日期</th><th>外协加工商</th><th>外协成品</th><th class="num">数量</th><th class="num">加工单价 / 总额</th><th class="num">已付</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.map(o => `<tr>
         <td><b>${esc(o.no)}</b><div class="sub-t">${esc(o.date)}${o.dueDate ? ' · 交期 ' + esc(o.dueDate) : ''}</div></td>
         <td>${esc(o.supplierName)}</td>
-        <td><b>${esc(o.productName)}</b><div class="sub-t">${(o.materials || []).length ? '原料 ' + o.materials.map(m => m.name + '×' + num(m.qty)).join('、') : '无自带原料'}</div></td>
+        <td><b>${esc(o.productName)}</b><div class="sub-t">${(o.materials || []).length ? '原料 ' + o.materials.map(m => esc(m.name) + '×' + num(m.qty)).join('、') : '无自带原料'}</div></td>
         <td class="num">${num(o.qty)} ${esc(o.unit)}</td>
-        <td class="num">${money(o.unitFee)}<div class="sub-t">合计 ${money(o.totalFee)}</div></td>
-        <td class="num">${money(o.paid || 0)}</td>
+        <td class="num">${o.unitFee==null?"—":money(o.unitFee)}<div class="sub-t">合计 ${o.totalFee==null?"—":money(o.totalFee)}</div></td>
+        <td class="num">${o.paid==null?"—":money(o.paid)}</td>
         <td>${badge(o.status, o.status === '已结算' ? 'green' : o.status === '已收货' ? 'blue' : o.status === '加工中' ? 'purple' : 'orange')}</td>
         <td><div class="ops">
-          ${o.status === '待发料' && can('production.create') ? `<button class="tbtn primary" data-os-issue="${o.id}">发料出库</button>` : ''}
-          ${['待发料', '加工中'].includes(o.status) && can('production.create') ? `<button class="tbtn primary" data-os-recv="${o.id}">收货入库</button>` : ''}
+          ${o.status === '待发料' && can('production.create') && can('inv.out') ? `<button class="tbtn primary" data-os-issue="${o.id}">发料出库</button>` : ''}
+          ${(o.status==='加工中'||o.status==='待发料'&&!o.materials?.length) && can('production.create') && can('inv.in') ? `<button class="tbtn primary" data-os-recv="${o.id}">收货入库</button>` : ''}
           ${o.status !== '已结算' && (o.totalFee || 0) > (o.paid || 0) + 0.001 && can('finance') ? `<button class="tbtn" data-os-pay="${o.id}">结加工费</button>` : ''}
           ${o.status === '待发料' && can('production.create') ? `<button class="tbtn danger-text" data-os-del="${o.id}">删除</button>` : ''}
         </div></td>

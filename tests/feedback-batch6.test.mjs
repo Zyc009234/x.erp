@@ -165,6 +165,7 @@ test('#219 外协加工管理：新建 → 发料出库 → 收货入库 → 加
   assert.equal(os.json.materials[0].qty, 20);
 
   // 发料出库
+  assert.equal((await req('POST', '/api/outsource-orders/'+os.json.id+'/receive', {})).status,400);
   const iss = await req('POST', `/api/outsource-orders/${os.json.id}/issue`, {});
   assert.equal(iss.status, 200, JSON.stringify(iss.json));
   assert.equal(iss.json.status, '加工中');
@@ -188,6 +189,8 @@ test('#219 外协加工管理：新建 → 发料出库 → 收货入库 → 加
   assert.equal(afterData.products.find(p => p.id === mat.id).stock, 30);
 
   // 未发料单据可安全删除
+  assert.equal(afterData.products.find(p=>p.id===fin.id).cost,35);
+  assert.equal(afterData.stockDocs.find(d=>d.id===rcv.json.receiptDocId).srcOrderId,os.json.id);
   const os2 = await req('POST', '/api/outsource-orders', { supplierId: sup.id, productId: fin.id, qty: 2, unitFee: 10 });
   const delRes = await req('DELETE', `/api/outsource-orders/${os2.json.id}`);
   assert.equal(delRes.status, 200);
