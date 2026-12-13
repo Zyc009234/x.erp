@@ -20,7 +20,7 @@ test('P3-41 actual draft editor preserves existing lines and auxiliary values, s
 });
 
 test('P3-43 default purchase request flow retains ordered multistage any/all approval and no-reason approve/withdraw actions',async t=>{
- const h=await setup(t,false),p=await h.product(),a=await h.user(['purchase.request']),b=await h.user(['purchase.request']),c=await h.user(['purchase.request']);
+ const h=await setup(t,false),p=await h.product(),a=await h.user(['purchase.request.approve']),b=await h.user(['purchase.request.approve']),c=await h.user(['purchase.request.approve']);
  const steps=[{name:'主管会签',approvers:[a.username,b.username],mode:'all'},{name:'财务或签',approvers:[b.username,c.username],mode:'any'}];await h.ok('PUT','/api/purchase-request-flow',{steps});
  let r=await h.write('/api/purchase-requests',{purpose:'默认多节点',items:[{productId:p.id,qty:1}]});r=await h.write(`/api/purchase-requests/${r.id}/actions/submit`,{version:r.version});assert.equal(r.steps.length,2);
  const act=(action,token=h.token)=>h.ok('POST',`/api/purchase-requests/${r.id}/actions/${action}`,{version:r.version,idempotencyKey:key()},token);

@@ -225,12 +225,13 @@ exports.createGapFeatures = function (d) {
     if(a==='submit'){
       if(o.creatorId!==ctx.user.id||!['草稿','驳回','撤回'].includes(o.status))fail('不能提交申请');
       if(o.salesSource)checkSalesRequest(ctx,{...o,items:o.items.map(i=>({...i,qty:i.uqty||i.qty}))},o);
-      const raw=b.steps||getMeta('settings',{}).purchaseRequestFlow||[];o.steps=d.cleanSteps(raw);
+      const fixed=getMeta('settings',{}).purchaseRequestFlow;const raw=fixed?.length?fixed:b.steps||[];o.steps=d.cleanSteps(raw);
       if(!o.steps.length)fail('请配置申请审批人');
       const invalid=o.steps.flatMap(s=>s.approvers).find(u=>!d.canApproveRequest(u));if(invalid)fail('审批人缺少采购申请权限：'+invalid);
       if(o.steps.some(s=>s.approvers.includes(ctx.user.username)))fail('申请人不能审批本人申请');
       o.status='待审';o.current=0;
     }else if(a==='approve'||a==='reject'){
+      if(!ctx.perms.has('purchase.request.approve'))fail('没有采购申请审批权限',403);
       const st=o.steps?.[o.current];if(o.status!=='待审'||o.creatorId===ctx.user.id||!st?.approvers.includes(ctx.user.username))fail('无权审批此节点',403);
       if(a==='reject'){if(!str(b.reason,500))fail('请填写驳回理由');o.status='驳回';}
       else{st.acted=st.acted||[];if(!st.acted.includes(ctx.user.username))st.acted.push(ctx.user.username);if(st.mode==='any'||st.approvers.every(x=>st.acted.includes(x))){st.status='已批准';o.current++;if(o.current===o.steps.length)o.status='批准';}}
@@ -240,7 +241,7 @@ exports.createGapFeatures = function (d) {
     else fail('不支持的动作');
     o.version++;o.history.push({action:a,by:ctx.user.id,at:new Date().toISOString(),reason:str(b.reason,500)});put('purchaseRequests',o);audit(ctx,'采购申请'+a,o.no);return reqView(ctx,o);
   }),{perm:reqPerm});
-  route('PUT','/api/purchase-request-flow',ctx=>tx(()=>{const steps=d.cleanSteps(ctx.body.steps);if(!steps.length)fail('审批流程为空');setMeta('settings',{...getMeta('settings',{}),purchaseRequestFlow:steps});return steps;}),{admin:true,perm:'purchase'});
+  route('PUT','/api/purchase-request-flow',ctx=>tx(()=>{const steps=d.cleanSteps(ctx.body.steps);if(!steps.length)fail('审批流程为空');if(steps.some(s=>s.approvers.some(u=>!d.canApproveRequest(u))))fail('审批人缺少采购申请审批权限');setMeta('settings',{...getMeta('settings',{}),purchaseRequestFlow:steps});return steps;}),{admin:true,perm:'purchase'});
   route('POST','/api/purchase-requests/convert',ctx=>request(ctx,'purchase-request-convert',()=>{
     const b=ctx.body,supplier=get('suppliers',b.supplierId)||get('customers',b.supplierId)||fail('请选择供应商'),sources=b.sources;if(!Array.isArray(sources)||!sources.length)fail('请选择申请行');
     const items=[],links=[],seen=new Set();

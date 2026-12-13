@@ -518,7 +518,7 @@ function sanitizePrintSettings(settings) {
 function effectivePerms(u) { const mods = new Set(enabledModules()); return new Set(rawPerms(u).filter(k => mods.has(PERM_MOD[k]))); }
 function canApprovePurchaseRequest(username) {
   const u=S.userByName.get(username);if(!u)return false;
-  const p=effectivePerms(u);return p.has('purchase')||p.has('purchase.approve')||p.has('purchase.request')||p.has('purchase.request.approve');
+  return !u.disabled && effectivePerms(u).has('purchase.request.approve');
 }
 
 /* ================= 演示数据 ================= */
@@ -1664,6 +1664,13 @@ function saveOrder(ctx, kind, id, noTx = false) {
         if (kind === 'purchase' && (items.some((it, k) => Math.abs(it.price - o.items[k].price) > 1e-9 || Math.abs((it.lineDiscount || 0) - (o.items[k].lineDiscount || 0)) > 1e-9) || Math.abs(discount - (o.discount || 0)) > 1e-9)) fail('这张采购单已经入库，不能直接改单价、行调整或整单优惠；请先作废入库单');
       }
       // 采购单审核后（入库前）或被驳回后也能改，改完回到待审核重新走审核/会签
+      if(kind==='sales'&&needOrderApprove('sales')&&o.status!=='待审核'){
+        const terms=x=>JSON.stringify([x.customerId,x.discount||0,x.shippingFee||0,x.deposit||0,x.items.map(l=>[l.productId,l.qty,l.price,l.lineDiscount||0,l.tax])]);
+        if(terms(o)!==terms(data)){
+          if(linkedDocs.length||o.status==='已发货')fail('请先冲销关联发货后再修改已审核交易条件',409);
+          Object.assign(data,{status:'待审核',approver:'',approvedAt:''});
+        }
+      }
       const reApprove = kind === 'purchase' && (o.status === '已审核' || o.status === '已驳回');
       // 已发货的销售单（完成前）、已入库的采购单也能改：明细变了就把原来的出入库冲回，按新明细重新出入库
       const posted = kind === 'sales' && o.status === '已发货' || kind === 'purchase' && o.status === '已入库';
@@ -1828,6 +1835,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
     } else if (action === 'reject' && kind === 'sales') {
       need('待审核');
       if (ctx.user.role !== 'admin' && !ctx.perms.has('sales.approve') && !ctx.perms.has('inv.approve')) fail('没有销售订单审核权限', 403);
+      if(o.received>0)fail('已收款，请先退款或冲销后再驳回',409);
       o.status = '已作废'; o.rejectReason = str(b.reason, 200) || '审核驳回';
     } else if (action === 'complete' && kind === 'sales') {
       if (idem && o.status === '已完成') return maskOrder(ctx, kind, o);
@@ -2344,6 +2352,7 @@ function deleteOrder(ctx, kind, id) {
     const o = get(C.col, id) || fail('单据不存在', 404);
     if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能删除自己负责的单据', 403);
     if (o.status !== '已作废') fail('只能删除已作废的单据');
+    if(o[C.paidKey]>0)fail('存在收付款，请先完成冲销',409);
     del(C.col, id); audit(ctx, '删除' + C.title, o.no);
   });
 }
@@ -2922,6 +2931,7 @@ function saveStockDoc(ctx, noTx = false) {
       const cust = b.customerId ? get('customers', str(b.customerId, 64)) : (party ? list('customers').find(c => c.name === party) : null);
       if (!cust) fail('同步生成销售订单需要选择或匹配已建档客户');
       if (!allParties(ctx) && !canSeeCustomer(cust, ctx)) fail('只能为自己负责的客户创建销售订单', 403);
+  if(needOrderApprove('sales')&&!ctx.perms.has('sales.approve'))fail('已开启销售审核，请先走销售订单审批或由销售审核人补录',403);
       autoSale = {
         id: uid(), no: nextNo(ORD.sales), customerId: cust.id, date,
         remark: str(b.remark, 500) || '由销售出库单同步生成', handler: str(b.handler, 32) || ctx.user.name,
@@ -2935,6 +2945,7 @@ function saveStockDoc(ctx, noTx = false) {
         status: pending ? '待发货' : '已完成', received: 0, wh,
         creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
       };
+  if(needOrderApprove('sales'))Object.assign(autoSale,{approver:ctx.user.name,approvedAt:new Date().toISOString(),approvalSource:'库存补录'});
       Object.assign(autoSale,uxOrderTerms(ctx,'sales',autoSale,null));
       put('sales', autoSale);
       audit(ctx, '新建销售单', `${autoSale.no}（由销售出库同步生成）`);
@@ -3093,6 +3104,11 @@ function approveStockDoc(ctx, id, pass, noTx=false) {
     const grain=o.srcOrderKind==='grain'?get('grainDocs',o.srcOrderId):null;if(grain?.approval?.state==='pending'&&!ctx.agBusinessConfirm)fail('请从粮食模块独立审批，不能绕过业务确认',409);
     const wh = o.wh || DEFAULT_WH, now = new Date().toISOString();
     if (pass) {
+      if(o.srcOrderKind==='purchase'){
+        const po=get('purchases',o.srcOrderId);
+        if(!po||po.status!=='已审核'||po.earlyClosed)fail('采购来源已失效，不能入库',409);
+        validateSourceItems(po,'purchase',o.items,true,o.id);
+      }
       if (o.items.some(i => !get('products', i.productId))) fail('单据里有商品已被删除，不能审核通过，请驳回');
       if (o.dir === 'out') { const lack = lackOf(o.items, wh); if (lack.length) fail(lackText(lack, wh)); }
       postStockDoc(ctx, o);
@@ -9527,7 +9543,7 @@ route('POST', '/api/orders/sales/import', ctx => tx(() => {
       id: uid(), no: nextNo(ORD.sales), customerId: g.cust.id, date: g.date,
       remark: g.remark, handler: ctx.user.name, address: g.address,
       ...(g.receiver ? { receiver: g.receiver } : {}),
-      discount: 0, items: g.items, status: '待发货', received: 0, wh: DEFAULT_WH,
+      discount: 0, items: g.items, status: needOrderApprove('sales')?'待审核':'待发货', received: 0, wh: DEFAULT_WH,
       creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
     };
     Object.assign(so,uxOrderTerms(ctx,'sales',so,null));
@@ -11302,6 +11318,7 @@ route('POST', '/api/stockdocs/:id/link-sale', ctx => tx(() => {
   const cust = b.customerId ? get('customers', str(b.customerId, 64)) : (o.customerId ? get('customers', o.customerId) : list('customers').find(c => c.name === o.party));
   if (!cust) fail('请选择关联客户');
   if (!allParties(ctx) && !canSeeCustomer(cust, ctx)) fail('只能操作自己负责的客户', 403);
+  if(needOrderApprove('sales')&&!ctx.perms.has('sales.approve'))fail('已开启销售审核，请先走销售订单审批或由销售审核人补录',403);
   const so = {
     id: uid(), no: nextNo(ORD.sales), customerId: cust.id, date: o.date || today(),
     remark: str(b.remark, 500) || `由销售出库单 ${o.no} 补转`, handler: o.handler || ctx.user.name,
@@ -11315,6 +11332,7 @@ route('POST', '/api/stockdocs/:id/link-sale', ctx => tx(() => {
     status: o.status === '正常' ? '已完成' : '待发货', received: 0, wh: o.wh || DEFAULT_WH,
     creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
   };
+  if(needOrderApprove('sales'))Object.assign(so,{approver:ctx.user.name,approvedAt:new Date().toISOString(),approvalSource:'库存补录'});
   Object.assign(so,uxOrderTerms(ctx,'sales',so,null));
   put('sales', so);
   o.customerId = cust.id;
@@ -11591,6 +11609,7 @@ function cancelRepairAutoPurchases(ctx, o, reason) {
     if (!po || po.status === '已作废' || po.status === '已入库' || (po.paid || 0) > 0) continue;
     const anyFulfilled = (po.items || []).some(i => (+i.fulfilledQty || 0) > 0.0001);
     if (anyFulfilled) continue;
+    if(linkedOrderDocs(po,'purchase',true).some(d=>d.status==='待审核'))fail('请先处理关联采购待审入库单',409);
     po.status = '已作废';
     po.voidReason = reason;
     po.voidBy = ctx.user.name;
