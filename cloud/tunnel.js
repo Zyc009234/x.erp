@@ -152,7 +152,12 @@ async function remoteProxy(req, res, host) {
     return res.end('<h1>远程访问离线</h1><p>NAS 上的 x.erp 没有连上云端。请确认 NAS 开机、x.erp 正在运行、远程访问已开启。</p>');
   }
   let reqBody;
-  try { reqBody = await body(req, 25 * 1024 * 1024); }
+  // Base64 expands 20 MiB single / 30 MiB batch uploads. Keep other routes capped.
+  const route=req.url.split('?')[0],post=req.method==='POST';
+  const limit=post&&/^\/api\/document-files\/contracts\/[^/]+$/.test(route)?41:
+    post&&/^\/api\/contracts\/[^/]+\/files$/.test(route)?28:25;
+  if(+req.headers['content-length']>limit*1024*1024){req.resume();res.writeHead(413);return res.end('请求太大');}
+  try { reqBody = await body(req, limit * 1024 * 1024); }
   catch (e) { res.writeHead(413); return res.end('请求太大'); }
   const id = crypto.randomBytes(8).toString('hex');
   const headers = {};

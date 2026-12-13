@@ -210,7 +210,7 @@ function waitCompany(port, timeout = 15000) {
 function initCompany(c, adminPwd) {
   fs.mkdirSync(c.dir, { recursive: true });
   const r = spawnSync(process.execPath, [...CHILD_EXEC_ARGS, SERVER, '--data', c.dir, '--port', String(c.port), '--init'], {
-    stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', env: { ...process.env, XERP_NO_DEMO: '1', XERP_COMPANY_CODE: c.code, XERP_COMPANY: c.name, ...(adminPwd ? { XERP_ADMIN_PASSWORD: adminPwd } : {}) },
+    stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', env: { ...process.env, XERP_NO_DEMO: '1', ...(process.platform==='win32'&&arg('admin-password-file')&&c.code==='default'?{XERP_REQUIRE_INIT_PASSWORD:'1'}:{}), XERP_COMPANY_CODE: c.code, XERP_COMPANY: c.name, ...(adminPwd ? { XERP_ADMIN_PASSWORD: adminPwd } : {}) },
   });
   if (r.status !== 0) {
     log('账套初始化失败', c.code, (r.stderr || '').trim().slice(0, 300));
@@ -386,7 +386,12 @@ function recordPortalLoginFail(key) {
   }
 }
 
+let setupBlocked=false;
 const server = http.createServer(async (req, res) => {
+  if(setupBlocked){
+    if(req.method==='GET'&&req.url==='/api/portal/info')return json(res,200,{portal:true,ready:false,companies:[]});
+    return json(res,503,{error:'管理员密码文件无效，请联系管理员查看日志'});
+  }
   let url;
   try { url = new URL(req.url, 'http://localhost'); }
   catch (e) { res.writeHead(400, { 'Content-Type': 'text/plain' }); return res.end('bad url'); }
@@ -755,7 +760,7 @@ const server = http.createServer(async (req, res) => {
         reg.prepare('DELETE FROM sessions WHERE token = ?').run(sess.token);
         return json(res, 401, { error: '登录已失效，请重新登录' });
       }
-      const syncAuth = req.method !== 'GET' && (p === '/api/users' || p.startsWith('/api/users/') || p === '/api/password');
+      const syncAuth = req.method !== 'GET' && (p === '/api/users' || p.startsWith('/api/users/') || p === '/api/password' || (req.method==='DELETE'&&p.startsWith('/api/employees/')&&url.searchParams.get('delUser')==='1'));
       if (req.method === 'POST' && p === '/api/users') {
         const b = await body(req);
         const newUname = String(b.username || '').trim();
@@ -797,7 +802,7 @@ function resetAdminPassword(pwd) {
   if (!pwd || pwd.length < 6) return;
   const p = hashPwd(pwd);
   const adm = userByName('admin');
-  let changed = false;
+  let changed = false, failed=false;
   if (adm) {
     reg.prepare('UPDATE users SET salt = ?, hash = ? WHERE id = ?').run(p.salt, p.hash, adm.id);
     reg.prepare('DELETE FROM sessions WHERE user_id = ?').run(adm.id);
@@ -813,9 +818,10 @@ function resetAdminPassword(pwd) {
         db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.id);
         changed = true;
       }
-    } catch (e) { log('重置账套管理员密码失败', c.code, e.message); }
+    } catch (e) { failed=true; log('重置账套管理员密码失败', c.code, e.message); }
     finally { db.close(); }
   }
+  if(failed||!changed)throw Error('管理员密码未完全更新，请核对日志后重试，初始化文件已保留');
   if (changed) log('已按安装向导重置管理员 admin 密码');
 }
 
@@ -830,7 +836,14 @@ async function boot() {
       break;
     }
   }
+  if(pwdReadErr||(adminPwd.length<6&&pwdFiles.some(f=>f&&fs.existsSync(f)))){
+    log('管理员密码文件无效，已停止启动');
+    // Provide diagnostics without initializing any database or enabling login.
+    setupBlocked=true;
+    return listenPortal();
+  }
   const initOk = initCompany(def, adminPwd);
+  if(!initOk)throw Error('默认账套初始化失败，已保留密码文件');
   migrateDefaultUsers(def);
   if (adminPwd.length >= 6) resetAdminPassword(adminPwd);
   if (!pwdReadErr && initOk) {
@@ -848,6 +861,9 @@ async function boot() {
     await waitCompany(c.port);
     syncCompanyUsers(c, false);
   }
+  listenPortal();
+}
+function listenPortal(){
   let listenHost = '::';
   server.on('error', e => {
     if (listenHost === '::' && ['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'EINVAL'].includes(e.code)) {

@@ -371,7 +371,7 @@ function prune(a) {
   const max = PLANS[a.plan]?.max || 10;
   const old = db.prepare('SELECT id FROM backups WHERE account = ? ORDER BY created DESC LIMIT -1 OFFSET ?').all(a.id, max);
   for (const r of old) {
-    try { fs.unlinkSync(accountBackupPath(a.id, r.id)); } catch (e) {}
+    try { fs.unlinkSync(accountBackupPath(a.id, r.id)); } catch(e){if(e.code!=='ENOENT'){console.warn('备份清理待重试',r.id,e.code);continue;}}
     db.prepare('DELETE FROM backups WHERE id = ?').run(r.id);
   }
 }
@@ -379,6 +379,7 @@ function prune(a) {
 const inflightByAccount = new Map();
 let inflightTotal = 0;
 
+let uploadsInProgress=0;
 async function upload(req, res, a, name) {
   if (!sanitizeName(name)) return fail(res, 400, '文件名不合法');
   if (a.expires < now()) return fail(res, 402, '云备份已到期，请续费后使用');
@@ -393,35 +394,46 @@ async function upload(req, res, a, name) {
   if (u0.used + acctInflight + reserve > a.quota) return fail(res, 413, `云备份空间不足（已用 ${fmtBytes(u0.used)} / ${fmtBytes(a.quota)}），请删除旧备份或升级套餐`);
   const allUsed0 = db.prepare('SELECT COALESCE(SUM(size), 0) AS n FROM backups').get().n;
   if (allUsed0 + inflightTotal + reserve > TOTAL_QUOTA) return fail(res, 507, '云端空间已满，请联系作者扩容');
+  if(uploadsInProgress>=8)return fail(res,429,'上传繁忙，请稍后重试');
+  uploadsInProgress++;let tmp;
   inflightByAccount.set(a.id, acctInflight + reserve);
   inflightTotal += reserve;
   try {
-    const buf = await body(req, MAX_UPLOAD);
-    if (buf.length !== len) return fail(res, 400, '上传不完整');
-    const sha = crypto.createHash('sha256').update(buf).digest('hex');
+    const dir=path.join(BLOB_DIR,a.id);
+    await fs.promises.mkdir(dir,{recursive:true});
+    tmp=path.join(dir,crypto.randomUUID()+'.tmp');
+    const file=await fs.promises.open(tmp,'wx',0o600),hash=crypto.createHash('sha256');
+    let received=0;
+    try {
+      for await(const chunk of req){
+        received+=chunk.length;
+        if(received>len||received>MAX_UPLOAD)return fail(res,413,'备份超过申报长度');
+        hash.update(chunk);await file.writeFile(chunk);
+      }
+      await file.sync();
+    }finally{await file.close();}
+    if(received!==len)return fail(res,400,'上传不完整');
+    const sha=hash.digest('hex');
     const want = String(req.headers['x-sha256'] || '').toLowerCase();
     if (want && want !== sha) return fail(res, 400, '校验失败，请重试');
     const u = accountUsage(a.id);
     const old = db.prepare('SELECT id, size FROM backups WHERE account = ? AND name = ?').get(a.id, name);
-    const delta = buf.length - (old ? old.size : 0);
+    const delta = received - (old ? old.size : 0);
     if (u.used + delta > a.quota) return fail(res, 413, `云备份空间不足（已用 ${fmtBytes(u.used)} / ${fmtBytes(a.quota)}），请删除旧备份或升级套餐`);
     const allUsed = db.prepare('SELECT COALESCE(SUM(size), 0) AS n FROM backups').get().n;
     if (allUsed + delta > TOTAL_QUOTA) return fail(res, 507, '云端空间已满，请联系作者扩容');
     const id = old ? old.id : 'bk_' + crypto.randomBytes(12).toString('hex');
-    const dir = path.join(BLOB_DIR, a.id);
-    fs.mkdirSync(dir, { recursive: true });
-    const tmp = path.join(dir, id + '.tmp');
-    fs.writeFileSync(tmp, buf);
     fs.renameSync(tmp, accountBackupPath(a.id, id));
     if (old) {
-      db.prepare('UPDATE backups SET size = ?, sha256 = ?, created = ? WHERE id = ?').run(buf.length, sha, now(), id);
+      db.prepare('UPDATE backups SET size = ?, sha256 = ?, created = ? WHERE id = ?').run(received, sha, now(), id);
     } else {
       db.prepare('INSERT INTO backups (id, account, name, size, sha256, created) VALUES (?,?,?,?,?,?)')
-        .run(id, a.id, name, buf.length, sha, now());
+        .run(id, a.id, name, received, sha, now());
     }
     prune(a);
-    json(res, 200, { ok: true, id, size: buf.length, sha256: sha, ...status(a) });
+    json(res, 200, { ok: true, id, size: received, sha256: sha, ...status(a) });
   } finally {
+    uploadsInProgress--;if(tmp)await fs.promises.unlink(tmp).catch(e=>{if(e.code!=='ENOENT')console.warn('清理上传临时文件失败',e.code);});
     inflightTotal = Math.max(0, inflightTotal - reserve);
     const cur = (inflightByAccount.get(a.id) || 0) - reserve;
     if (cur <= 0) inflightByAccount.delete(a.id);
@@ -649,7 +661,12 @@ async function remoteProxy(req, res, host) {
     return res.end('<h1>远程访问离线</h1><p>NAS 上的 x.erp 没有连上云端。请确认 NAS 开机、x.erp 正在运行、远程访问已开启。</p>');
   }
   let reqBody;
-  try { reqBody = await body(req, 25 * 1024 * 1024); }
+  // Base64 expands 20 MiB single / 30 MiB batch uploads. Keep other routes capped.
+  const route=req.url.split('?')[0],post=req.method==='POST';
+  const limit=post&&/^\/api\/document-files\/contracts\/[^/]+$/.test(route)?41:
+    post&&/^\/api\/contracts\/[^/]+\/files$/.test(route)?28:25;
+  if(+req.headers['content-length']>limit*1024*1024){req.resume();res.writeHead(413);return res.end('请求太大');}
+  try { reqBody = await body(req, limit * 1024 * 1024); }
   catch (e) { res.writeHead(413); return res.end('请求太大'); }
   const id = crypto.randomBytes(8).toString('hex');
   const headers = {};

@@ -173,7 +173,7 @@ exports.createGapFeatures = function (d) {
   function estimateTax(i,price){try{if(!i.taxMode||i.taxMode==='legacy'||price==null)return null;if(!['inclusive','exclusive'].includes(i.taxMode))fail('估算计价口径不正确');const r=money.rate(i.taxRate);if(i.taxMode==='exclusive'&&r==null)fail('未税估算须明确税率');return money.parts(money.amount(i.qty,money.grossUnit(price,i.taxMode,r)),r,!!i.deductible);}catch(e){if(e.status)throw e;fail(e.message);}}
   function salesRequestPreview(ctx, orderId, wh, excludeId) {
     const sale=get('sales',orderId)||fail('销售单不存在',404), covered={};
-    for(const o of list('purchaseRequests').filter(o=>o.salesSource?.orderId===sale.id&&!['取消','驳回'].includes(o.status))){
+    for(const o of list('purchaseRequests').filter(o=>o.salesSource?.orderId===sale.id&&o.salesSource.wh===wh&&!['取消','驳回'].includes(o.status))){
       for(const i of o.items){
         const links=list('purchaseRequestLinks').filter(l=>l.requestId===o.id&&l.requestLineId===i.lineId);
         let allocated=0,received=0;
@@ -225,12 +225,13 @@ exports.createGapFeatures = function (d) {
     if(a==='submit'){
       if(o.creatorId!==ctx.user.id||!['草稿','驳回','撤回'].includes(o.status))fail('不能提交申请');
       if(o.salesSource)checkSalesRequest(ctx,{...o,items:o.items.map(i=>({...i,qty:i.uqty||i.qty}))},o);
-      const raw=b.steps||getMeta('settings',{}).purchaseRequestFlow||[];o.steps=d.cleanSteps(raw);
+      const fixed=getMeta('settings',{}).purchaseRequestFlow;const raw=fixed?.length?fixed:b.steps||[];o.steps=d.cleanSteps(raw);
       if(!o.steps.length)fail('请配置申请审批人');
       const invalid=o.steps.flatMap(s=>s.approvers).find(u=>!d.canApproveRequest(u));if(invalid)fail('审批人缺少采购申请权限：'+invalid);
       if(o.steps.some(s=>s.approvers.includes(ctx.user.username)))fail('申请人不能审批本人申请');
       o.status='待审';o.current=0;
     }else if(a==='approve'||a==='reject'){
+      if(!ctx.perms.has('purchase.request.approve'))fail('没有采购申请审批权限',403);
       const st=o.steps?.[o.current];if(o.status!=='待审'||o.creatorId===ctx.user.id||!st?.approvers.includes(ctx.user.username))fail('无权审批此节点',403);
       if(a==='reject'){if(!str(b.reason,500))fail('请填写驳回理由');o.status='驳回';}
       else{st.acted=st.acted||[];if(!st.acted.includes(ctx.user.username))st.acted.push(ctx.user.username);if(st.mode==='any'||st.approvers.every(x=>st.acted.includes(x))){st.status='已批准';o.current++;if(o.current===o.steps.length)o.status='批准';}}
@@ -240,7 +241,7 @@ exports.createGapFeatures = function (d) {
     else fail('不支持的动作');
     o.version++;o.history.push({action:a,by:ctx.user.id,at:new Date().toISOString(),reason:str(b.reason,500)});put('purchaseRequests',o);audit(ctx,'采购申请'+a,o.no);return reqView(ctx,o);
   }),{perm:reqPerm});
-  route('PUT','/api/purchase-request-flow',ctx=>tx(()=>{const steps=d.cleanSteps(ctx.body.steps);if(!steps.length)fail('审批流程为空');setMeta('settings',{...getMeta('settings',{}),purchaseRequestFlow:steps});return steps;}),{admin:true,perm:'purchase'});
+  route('PUT','/api/purchase-request-flow',ctx=>tx(()=>{const steps=d.cleanSteps(ctx.body.steps);if(!steps.length)fail('审批流程为空');if(steps.some(s=>s.approvers.some(u=>!d.canApproveRequest(u))))fail('审批人缺少采购申请审批权限');setMeta('settings',{...getMeta('settings',{}),purchaseRequestFlow:steps});return steps;}),{admin:true,perm:'purchase'});
   route('POST','/api/purchase-requests/convert',ctx=>request(ctx,'purchase-request-convert',()=>{
     const b=ctx.body,supplier=get('suppliers',b.supplierId)||get('customers',b.supplierId)||fail('请选择供应商'),sources=b.sources;if(!Array.isArray(sources)||!sources.length)fail('请选择申请行');
     const items=[],links=[],seen=new Set();
@@ -256,9 +257,11 @@ exports.createGapFeatures = function (d) {
       if(!converted)fail('本次数量不能用商品可用单位精确表示，请调整数量');
       items.push({productId:i.productId,...converted,...(i.taxMode&&i.taxMode!=='legacy'?{taxMode:i.taxMode,taxRate:i.taxRate,deductible:i.deductible}:{})});links.push({requestId:o.id,requestLineId:i.lineId,qty,projectId:o.projectId});
     }
+    const warehouses=[...new Set(links.map(l=>get('purchaseRequests',l.requestId).salesSource?.wh).filter(Boolean))];
+    if(warehouses.length>1)fail('需求仓库不同，请分仓转采购');
     const needDates=links.map(l=>get('purchaseRequests',l.requestId).needDate).filter(Boolean).sort();
     const po=d.saveOrder({...ctx,body:{partyId:supplier.id,date:d.today(),expectedDate:needDates.length?(needDates[0]<d.today()?d.today():needDates[0]):'',remark:'来源采购申请 '+[...new Set(links.map(l=>get('purchaseRequests',l.requestId).no))].join('、'),items}},'purchase',null,true);
-    const full=get('purchases',po.id);full.purchaseRequestSources=links;put('purchases',full);
+    const full=get('purchases',po.id);if(warehouses.length)full.demandWh=warehouses[0];full.purchaseRequestSources=links;put('purchases',full);
     links.forEach((l,k)=>{put('purchaseRequestLinks',{id:uid(),...l,purchaseId:po.id,purchaseLineId:full.items[k].lineId});if(l.projectId)d.linkPurchaseProject(ctx,full,k,l.projectId,l.qty);});
     audit(ctx,'采购申请转采购',po.no);return d.maskOrder(ctx,'purchase',get('purchases',po.id));
   }),{perm:'purchase'});

@@ -502,14 +502,17 @@ public final class AppStore {
     }
 
     /* ---------- 离线安全盘点草稿 ---------- */
+    private File draftDirectory(){
+        String owner=server+"\n"+companyCode+"\n"+username;
+        return new File(new File(ctx.getFilesDir(),"drafts"),java.util.UUID.nameUUIDFromBytes(owner.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString());
+    }
     private File draftFile(String docId) {
-        File dir = new File(ctx.getFilesDir(), "drafts");
-        if (!dir.exists()) dir.mkdirs();
-        String safeCo = (companyCode == null ? "default" : companyCode).replaceAll("[^a-zA-Z0-9_-]", "_");
-        return new File(dir, "check_" + safeCo + "_" + docId + ".json");
+        File dir=draftDirectory();
+        if(!dir.exists())dir.mkdirs();
+        return new File(dir, "check_"+java.util.UUID.nameUUIDFromBytes(docId.getBytes(java.nio.charset.StandardCharsets.UTF_8))+".json");
     }
 
-    public void saveDraft(String docId, Map<String, Double> countedMap, Set<String> addedIds) {
+    public void saveDraft(String docId, Map<String, Double> countedMap, Set<String> addedIds, int version) {
         try {
             JSONObject root = new JSONObject();
             JSONObject vals = new JSONObject();
@@ -517,40 +520,45 @@ public final class AppStore {
                 if (e.getValue() == null) vals.put(e.getKey(), JSONObject.NULL);
                 else vals.put(e.getKey(), e.getValue());
             }
+            root.put("version", version);
             root.put("counts", vals);
             root.put("added", new JSONArray(addedIds));
             root.put("savedAt", System.currentTimeMillis());
-            try (FileOutputStream fos = new FileOutputStream(draftFile(docId))) {
+            android.util.AtomicFile file=new android.util.AtomicFile(draftFile(docId));
+            FileOutputStream fos=file.startWrite();
+            try {
                 fos.write(root.toString().getBytes("UTF-8"));
-            }
-        } catch (Exception ignored) { }
+                file.finishWrite(fos);
+            } catch(Exception e){ file.failWrite(fos); throw e; }
+        } catch(Exception e){android.widget.Toast.makeText(ctx,"盘点草稿未保存，请检查空间并同步",android.widget.Toast.LENGTH_LONG).show();}
     }
 
     public JSONObject loadDraft(String docId) {
         File f = draftFile(docId);
-        if (!f.isFile()) return null;
-        try (FileInputStream fis = new FileInputStream(f); ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+        if(!f.exists()&&!new File(f.getPath()+".bak").exists())return null;
+        try(FileInputStream fis=new android.util.AtomicFile(f).openRead();ByteArrayOutputStream bos=new ByteArrayOutputStream()){
             byte[] buf = new byte[4096];
             int n;
             while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
             return new JSONObject(bos.toString("UTF-8"));
         } catch (Exception e) {
+            android.widget.Toast.makeText(ctx,"离线盘点草稿读取失败，请核对",android.widget.Toast.LENGTH_LONG).show();
             return null;
         }
     }
 
     public void deleteDraft(String docId) {
-        try { draftFile(docId).delete(); } catch (Exception ignored) { }
+        try { new android.util.AtomicFile(draftFile(docId)).delete(); } catch (Exception ignored) { }
     }
 
     public int countDrafts() {
-        File dir = new File(ctx.getFilesDir(), "drafts");
+        File dir = draftDirectory();
         File[] fs = dir.listFiles();
         return fs == null ? 0 : fs.length;
     }
 
     public void clearAllDrafts() {
-        File dir = new File(ctx.getFilesDir(), "drafts");
+        File dir = draftDirectory();
         File[] fs = dir.listFiles();
         if (fs != null) for (File f : fs) f.delete();
     }

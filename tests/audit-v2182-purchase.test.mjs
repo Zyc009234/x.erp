@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {setup,day,key} from './helpers/audit-v2182.mjs';
 async function approved(h,items,extra={}){
- const u=await h.user(['purchase.request',...(extra.projectId?['project.view','project.all']:[])]);let r=await h.write('/api/purchase-requests',{purpose:'审计采购',date:day(),items,...extra});
+ const u=await h.user(['purchase.request.approve',...(extra.projectId?['project.view','project.all']:[])]);let r=await h.write('/api/purchase-requests',{purpose:'审计采购',date:day(),items,...extra});
  r=await h.write(`/api/purchase-requests/${r.id}/actions/submit`,{version:r.version,steps:[{name:'审核',approvers:[u.username]}]});
  return h.ok('POST',`/api/purchase-requests/${r.id}/actions/approve`,{version:r.version,idempotencyKey:key()},u.token);
 }
@@ -17,7 +17,7 @@ test('P2-19 deleting a voided purchase never resurrects request allocation and r
 });
 
 test('P2-22 ineligible approvers are absent from eligible people and cannot lock a submitted request',async t=>{
- const h=await setup(t,false),p=await h.product(),u=await h.user(['prod.view']),good=await h.user(['purchase.request']);
+ const h=await setup(t,false),p=await h.product(),u=await h.user(['prod.view']),good=await h.user(['purchase.request.approve']);
  const people=await h.ok('GET','/api/people');assert.equal(people.find(x=>x.id===u.id).purchaseRequestApprover,false);assert.equal(people.find(x=>x.id===good.id).purchaseRequestApprover,true);
  const r=await h.write('/api/purchase-requests',{purpose:'权限回归',items:[{productId:p.id,qty:1}]});
  const submit=who=>h.admin('POST',`/api/purchase-requests/${r.id}/actions/submit`,{version:r.version,steps:[{approvers:[who]}],idempotencyKey:key()});

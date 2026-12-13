@@ -118,10 +118,11 @@ test('pure purchase user sees minimal customer info without sales prices/opening
   const buyerTok = (await h.ok('POST', '/api/login', { username: 'buyer_only', password: 'testing123' }, null)).token;
 
   const res = await h.ok('GET', '/api/data', undefined, buyerTok);
-  const visibleCust = (res.data.customers || []).find(c => c.id === cust.id);
+  assert.ok(!res.data.customers.some(c=>c.id===cust.id));
+  const visibleCust = res.data.purchaseParties.find(c=>c.id===cust.id);
   assert.ok(visibleCust, 'purchase user should see customers in /api/data');
   assert.equal(visibleCust.name, cust.name);
-  assert.equal(visibleCust.contact, cust.contact);
+  assert.deepEqual(Object.keys(visibleCust).sort(), ['id','name']);
   assert.equal(visibleCust.prices, undefined, 'must not leak customer sales prices');
   assert.equal(visibleCust.openingBalance, undefined, 'must not leak customer openingBalance');
 

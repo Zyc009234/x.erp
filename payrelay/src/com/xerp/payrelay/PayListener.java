@@ -28,10 +28,36 @@ public class PayListener extends NotificationListenerService {
         final long fCents = cents;
         final String fText = all;
         final String eventId = RelayClient.digest(pkg + "\n" + sbn.getKey() + "\n" + sbn.getPostTime() + "\n" + all);
+        android.content.Context context=getApplicationContext();
+        if(!RelayClient.configured(context))return;
+        final String namespace=namespace(context);
         new Thread(() -> {
-            try { RelayClient.postWithRetry(getApplicationContext(), "/api/relay/notify", fSource, fCents, fText, eventId, 3); }
-            catch (Exception ignored) {}
+            try{
+                org.json.JSONObject msg=new org.json.JSONObject().put("source",fSource).put("amount",fCents).put("text",fText);
+                if(!context.getSharedPreferences(namespace,0).edit().putString(eventId,msg.toString()).commit()){
+                    RelayClient.trace(context,"待发送收款未能写入设备");return;
+                }
+                drain(context);
+            }catch(Exception e){RelayClient.trace(context,"收款通知暂存失败");}
         }).start();
+    }
+
+    private static String namespace(android.content.Context c){
+        return "pending_"+RelayClient.digest(RelayClient.base(c)+"\n"+RelayClient.prefs(c).getString("device",""));
+    }
+    static synchronized void drain(android.content.Context c){
+        if(!RelayClient.configured(c))return;
+        String owner=namespace(c);
+        android.content.SharedPreferences q=c.getSharedPreferences(owner,0);
+        for(java.util.Map.Entry<String,?> entry:q.getAll().entrySet()){
+            if(!owner.equals(namespace(c)))return;
+            try{
+                org.json.JSONObject m=new org.json.JSONObject((String)entry.getValue());
+                String result=RelayClient.postWithRetry(c,"/api/relay/notify",m.getString("source"),m.getLong("amount"),m.getString("text"),entry.getKey(),1);
+                if(result==null)return;
+                q.edit().remove(entry.getKey()).commit();
+            }catch(Exception e){RelayClient.trace(c,"收款补发失败，已保留");}
+        }
     }
 
     private static String str(CharSequence s) {
