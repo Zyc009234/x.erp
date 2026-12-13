@@ -17,6 +17,7 @@ public class RelayService extends Service {
     private final Runnable beat = new Runnable() {
         @Override public void run() {
             new Thread(() -> {
+                PayListener.drain(getApplicationContext());
                 try { RelayClient.post(getApplicationContext(), "/api/relay/heartbeat", "heartbeat", 0, ""); }
                 catch (Exception ignored) {}
             }).start();

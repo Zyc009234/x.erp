@@ -155,6 +155,7 @@ public final class Models {
     }
 
     public static class CheckDoc {
+        public int version;
         public String id = "";
         public String no = "";
         public String wh = "w1";
@@ -166,6 +167,7 @@ public final class Models {
 
         public static CheckDoc fromJson(JSONObject j) {
             CheckDoc d = new CheckDoc();
+            d.version = j.optInt("version",0);
             d.id = j.optString("id", "");
             d.no = j.optString("no", "");
             d.wh = j.optString("wh", "w1");

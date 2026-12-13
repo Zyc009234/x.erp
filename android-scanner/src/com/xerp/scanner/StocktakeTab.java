@@ -272,6 +272,10 @@ public class StocktakeTab implements TabPage {
         }
         // Restore offline draft if present
         JSONObject draft = store.loadDraft(doc.id);
+        if (draft != null && draft.optInt("version",-1)!=doc.version) {
+            Ui.toast(act,"服务端盘点单已更新，旧草稿已保留，未自动覆盖，请核对后重新录入");
+            draft=null;
+        }
         if (draft != null) {
             JSONArray addArr = draft.optJSONArray("added");
             if (addArr != null) {
@@ -380,7 +384,7 @@ public class StocktakeTab implements TabPage {
     }
 
     private void saveDraftNow() {
-        if (activeDoc != null) store.saveDraft(activeDoc.id, countedMap, addedIds);
+        if (activeDoc != null) store.saveDraft(activeDoc.id, countedMap, addedIds,activeDoc.version);
     }
 
     private void showUnknownBanner() {
@@ -554,7 +558,7 @@ public class StocktakeTab implements TabPage {
             for (Models.CheckLine l : activeDoc.lines) {
                 Double c = countedMap.get(l.productId);
                 boolean isAdded = addedIds.contains(l.productId);
-                if (c == null && !isAdded) continue;
+                if (!isAdded && java.util.Objects.equals(c,l.counted)) continue;
                 JSONObject item = new JSONObject();
                 item.put("productId", l.productId);
                 item.put("counted", c == null ? JSONObject.NULL : c);
@@ -567,7 +571,7 @@ public class StocktakeTab implements TabPage {
                     lines.put(new JSONObject().put("productId", e.getKey()).put("counted", e.getValue()).put("add", true));
                 }
             }
-            JSONObject body = new JSONObject().put("lines", lines);
+            JSONObject body = new JSONObject().put("lines", lines).put("version",activeDoc.version);
             final String docId=activeDoc.id, company=store.companyCode;
             MoveSubmission.Ticket ticket=submission.begin(store.server+"/api/checkdocs/"+docId+(post?"/post":""),store.token,body.toString());
             if(ticket==null)return;

@@ -145,6 +145,7 @@ const put = (col, obj) => {
   if (!pmRestoring) {
     validateFiniteRecord(obj);
     if (['sales','purchases','salesReturns','purchaseReturns','quotations'].includes(col)) safeScaled(orderTotal(obj),100,'单据金额');
+    if(col==='repairOrders')repairPayrollGuard(get(col,obj.id),obj);
     if (col === 'attendance') attendancePayrollGuard(get(col,obj.id),obj);
   }
   if (!pmRestoring && ['sales','purchases','salesReturns','purchaseReturns','contractTpls','contracts'].includes(col)) { obj.version=(get(col,obj.id)?.version||0)+1; for(const i of obj.items||[])if(!i.lineId)i.lineId=uid(); }
@@ -159,6 +160,7 @@ const put = (col, obj) => {
   return result;
 };
 const del = (col, id) => {
+  if(!pmRestoring&&col==='repairOrders')repairPayrollGuard(get(col,id),null);
   if (!pmRestoring && col === 'attendance') attendancePayrollGuard(get(col,id),null);
   const gapOld = gap && !pmRestoring ? get(col,id) : null;
   if(!pmRestoring)gap?.accounting?.beforeDelete(col,id);
@@ -197,6 +199,13 @@ function safeScaled(n,scale,label) {
 function validateFiniteRecord(value) {
   if (typeof value === 'number' && !Number.isFinite(value)) fail('数值超出安全范围');
   if (value && typeof value === 'object') for (const x of Object.values(value)) validateFiniteRecord(x);
+}
+function repairPayrollGuard(old,next){
+  const fact=r=>r&&['已完工','已交付'].includes(r.status)&&(+r.commissionAmount||+r.commissionPct)?[(r.completedAt||r.date).slice(0,7),r.technicianId||r.technician,r.commissionAmount??round2(r.totalAmount*r.commissionPct/100)]:null;
+  const a=fact(old),b=fact(next);if(JSON.stringify(a)===JSON.stringify(b))return;
+  const affected=list('payrolls').filter(p=>p.month===a?.[0]||p.month===b?.[0]);
+  if(affected.some(p=>p.paid))fail('维修提成已发放，请先处理工资冲销',409);
+  for(const p of affected){p.needsRegenerate=true;put('payrolls',p);}
 }
 function attendancePayrollGuard(old,next) {
   const months=new Set([old?.date,next?.date].filter(Boolean).map(d=>d.slice(0,7)));
@@ -10919,7 +10928,7 @@ route('PUT', '/api/payrolls/:id', ctx => tx(() => {
 route('POST', '/api/payrolls/:id/pay', ctx => tx(() => {
   const p = get('payrolls', ctx.params.id) || fail('工资表不存在', 404);
   if (p.paid) fail('该月工资已发放');
-  if (p.needsRegenerate) fail('关联考勤已变更，请重新生成工资表',409);
+  if (p.needsRegenerate) fail('关联考勤或维修提成已变更，请重新生成工资表',409);
   const acct = pickAccount(ctx.body || {});
   p.paid = true; p.status = '已发放'; p.payDate = today(); p.account = acct.id;
   put('payrolls', p);
@@ -11529,6 +11538,7 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
   if (REPAIR_STATUSES.includes(b.status) && b.status !== o.status) {
     changes.push(`状态：${o.status} → ${b.status}`);
     o.status = b.status;
+    if(!['已完工','已交付'].includes(b.status))delete o.completedAt;
     if (['已完工', '已交付'].includes(b.status) && !o.completedAt) o.completedAt = today();
   }
   if ('diagnosis' in b) o.diagnosis = str(b.diagnosis, 400);

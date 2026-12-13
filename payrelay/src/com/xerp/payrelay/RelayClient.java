@@ -123,7 +123,7 @@ public class RelayClient {
         prefs(c).edit().putString("lastFail",
                 new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(new java.util.Date())
                         + " 金额 " + amountCents + "：" + msg).apply();
-        trace(c, "放弃 " + path + " amount=" + amountCents + " text=" + text + "：" + msg);
+        trace(c, "暂存待重试 " + path + "：" + msg);
         return null;
     }
 

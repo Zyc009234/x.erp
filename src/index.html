@@ -10576,7 +10576,7 @@ function renderDryingSettle(body) {
   });
 }
 function renderGrainSettle(body) {
-  const rows = (db.grainDocs || []).filter(o => o.status !== '已作废');
+  const rows = (db.grainDocs || []).filter(o => o.status==='正常');
   const inRows = rows.filter(o => o.dir !== 'out'), outRows = rows.filter(o => o.dir === 'out');
   const apUnpaid = sum(inRows, o => Math.max(0, o.totalAmount - (o.paid || 0)));
   const arUnpaid = sum(outRows, o => Math.max(0, o.totalAmount - (o.paid || 0)));
@@ -12691,15 +12691,17 @@ function monthlyOperatingStats(so, sr, po, finance, personal = false) {
 }
 function pageDailyReport() {
   const money = currencyMoney('sales'), moneyK = n => globalSalesMoneyK(n);
+  const moneyKPurchase=currencyMoneyK('purchase');
   const personal = isPersonalRpt(), showGp = !personal && canCost();
   const to = ui.drTo || today();
   const from = ui.drFrom || fmtDate(new Date(Date.now() - 13 * 86400000));
   const days = [];
+  if((Date.parse(to)-Date.parse(from))/86400000>=366){ui.drFrom='';ui.drTo='';toast('日报单次最多查询366天，请分段查询','error');return pageDailyReport();}
   for (let d = new Date(from + 'T00:00:00'), end = new Date(to + 'T00:00:00'); d <= end && days.length < 366; d.setDate(d.getDate() + 1)) days.push(fmtDate(d));
   days.reverse();
-  const S = validSales().filter(o => (!personal || isMyRptOrder(o)));
-  const SR = (db.salesReturns || []).filter(o => o.status !== '已作废' && (!personal || isMyRptOrder(o)));
-  const PO = personal ? [] : (db.purchases || []).filter(o => o.status !== '已作废');
+  const S = validSales().filter(o => o.status!=='待审核'&& (!personal || isMyRptOrder(o)));
+  const SR = (db.salesReturns || []).filter(o => !['已作废','已驳回','待审核'].includes(o.status) && (!personal || isMyRptOrder(o)));
+  const PO = personal ? [] : (db.purchases || []).filter(o => !['已作废','已驳回','待审核'].includes(o.status));
   const DOCS = personal ? [] : (db.stockDocs || []).filter(o => o.status === '正常');
   const FIN = personal ? [] : (db.finance || []).filter(f => !f.nonCash);
   const rows = days.map(day => {
@@ -12719,7 +12721,7 @@ function pageDailyReport() {
     <div class="grid g4 mb">
       ${kpi('区间净销售额', moneyK(T('netSales')), 'sales', 'primary', `<div class="trend"><span>${T('count')} 笔销售单</span></div>`)}
       ${showGp ? kpi('区间毛利', moneyK(T('gp')), 'coin', 'green') : kpi('区间退货', moneyK(T('ret')), 'coin', 'orange')}
-      ${kpi('区间采购额', moneyK(T('purchase')), 'box', 'blue')}
+      ${kpi('区间采购额', moneyKPurchase(T('purchase')), 'box', 'blue')}
       ${kpi('区间净现金流', `<span class="${T('netCash') >= 0 ? 'pos' : 'neg'}">${moneyK(T('netCash'))}</span>`, 'wallet', 'purple', `<div class="trend"><span>收 ${moneyK(T('inc'))} / 支 ${moneyK(T('exp'))}</span></div>`)}
     </div>
     <div class="card"><div class="card-head"><h3>每日经营明细（共 ${rows.length} 天）</h3></div><div class="card-body" style="padding:12px 0 0"><div class="table-wrap"><table class="tbl compact">
@@ -12727,7 +12729,7 @@ function pageDailyReport() {
       <tbody>${rows.map(r => `<tr><td><b>${r.day}</b></td><td class="num">${r.count}</td><td class="num">${money(r.sales)}</td><td class="num">${r.ret ? '-' + money(r.ret) : '-'}</td><td class="num"><b>${money(r.netSales)}</b></td>${showGp ? `<td class="num ${r.gp >= 0 ? 'pos' : 'neg'}">${money(r.gp)}</td>` : ''}<td class="num">${globalCnyMoney(r.purchase)}</td><td class="num">${r.inCnt} / ${r.outCnt}</td><td class="num pos">${money(r.inc)}</td><td class="num neg">${money(r.exp)}</td><td class="num ${r.netCash >= 0 ? 'pos' : 'neg'}"><b>${money(r.netCash)}</b></td></tr>`).join('')}
       <tr style="font-weight:700;background:var(--panel2)"><td>合计</td><td class="num">${T('count')}</td><td class="num">${money(T('sales'))}</td><td class="num">${T('ret') ? '-' + money(T('ret')) : '-'}</td><td class="num">${money(T('netSales'))}</td>${showGp ? `<td class="num ${T('gp') >= 0 ? 'pos' : 'neg'}">${money(T('gp'))}</td>` : ''}<td class="num">${globalCnyMoney(T('purchase'))}</td><td class="num">${T('inCnt')} / ${T('outCnt')}</td><td class="num pos">${money(T('inc'))}</td><td class="num neg">${money(T('exp'))}</td><td class="num ${T('netCash') >= 0 ? 'pos' : 'neg'}">${money(T('netCash'))}</td></tr></tbody>
     </table></div></div></div>`;
-  const apply = (f, t) => { if (f && t && f <= t) { ui.drFrom = f; ui.drTo = t; render(); } };
+  const apply = (f, t) => { if(Date.parse(t)-Date.parse(f)>=366*86400000)return toast('日报单次最多查询366天，请分段查询','error');if (f && t && f <= t) { ui.drFrom = f; ui.drTo = t; render(); } };
   $('#drFrom').onchange = () => apply($('#drFrom').value, $('#drTo').value);
   $('#drTo').onchange = () => apply($('#drFrom').value, $('#drTo').value);
   $('#drToday').onclick = () => apply(today(), today());

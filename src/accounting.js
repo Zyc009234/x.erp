@@ -41,7 +41,7 @@ exports.createAccounting = function(d) {
     if(b.date<book.startDate)fail('凭证日期早于账簿启用日期');
     const p=periodFor(book.id,date(b.date),!!b.adjust);
     const v={id:uid(),bookId:book.id,periodId:p.period.id,date:p.date,originalDate:b.originalDate||b.date,no:nextNo({col:'glVouchers',prefix:'JV'}),kind:b.kind||'manual',sourceKey:b.sourceKey||'',sourceEventId:b.sourceEventId||'',ruleVersion:book.version,
-      exchangeRate:settings().currency?.cnyToPhp??null,currency:book.currency,lines:linesOf(book,b.lines),summary:str(b.summary,200),status:'draft',version:1,creatorId:ctx.user.id,at:new Date().toISOString(),...(b.reversesId?{reversesId:b.reversesId}:{})};
+      exchangeRate:b.eventRate??settings().currency?.cnyToPhp??null,currency:book.currency,lines:linesOf(book,b.lines),summary:str(b.summary,200),status:'draft',version:1,creatorId:ctx.user.id,at:new Date().toISOString(),...(b.reversesId?{reversesId:b.reversesId}:{})};
     put('glVouchers',v);return v;
   }
   route('GET','/api/accounting/books',()=>list('glBooks'),{perm:perm('view')});
@@ -140,22 +140,31 @@ exports.createAccounting = function(d) {
     if(col==='partyPayments')return {currency:o.partyType==='customer'?fx.sales(settings()):'CNY',col,id:o.id,date:o.date,active:true,partyType:o.partyType,partyId:o.partyId,amount:(o.appliedOrders|| (o.appliedOrderId?[{amount:o.amount}]:[])).reduce((a,x)=>a+x.amount,0)};
     if(col==='acctTransfers')return {col,id:o.id,date:o.date,active:true,from:o.from,to:o.to,amount:o.amount};
   }
-  function capture(col,o){
+  function capture(col,o,latest){
     if(!kinds.includes(col)||d.restoring()||!list('glBooks').length)return;
     // Ordinary stock logs already have stockDocs events. Only standalone adjustments originate here.
     if(col==='stockLogs'&&!['手工入库','手工出库','盘点调整','盘盈','盘亏'].includes(o.kind))return;
     const s=snapshot(col,o);if(s.order){const x=s.order;s.order={id:x.id,no:x.no,currency:x.currency,customerId:x.customerId,shippingFee:x.shippingFee,shippingTax:x.shippingTax,items:x.items.map(i=>({qty:i.qty,price:i.price,lineDiscount:i.lineDiscount,tax:i.tax})),discount:x.discount};}
-    const sourceKey=col+':'+o.id,prior=list('glEvents').filter(e=>e.sourceKey===sourceKey).sort((a,b)=>b.revision-a.revision)[0],digest=hash(s);
+    const sourceKey=col+':'+o.id,prior=latest?latest.get(sourceKey):list('glEvents').filter(e=>e.sourceKey===sourceKey).sort((a,b)=>b.revision-a.revision)[0];
+    const digest=hash(s);
     if(prior?.hash===digest||!prior&&!s.active)return;
+    // Lock currency and rate at the business event, outside the revision hash.
+    const parent=col==='stockDocs'&&o.srcOrderKind==='salesReturn'?get('salesReturns',o.srcOrderId):s.order;
+    s.eventCurrency=parent?.currency||s.currency||'CNY';
+    s.eventRate=parent?.exchangeRate??settings().currency?.cnyToPhp??null;
+    if(col==='stockDocs'&&o.srcOrderKind==='outsource'&&o.dir==='in')s.feeCents=m.cents(get('outsourceOrders',o.srcOrderId)?.totalFee||0);
     put('glEvents',{id:uid(),sourceKey,revision:(prior?.revision||0)+1,hash:digest,date:s.date,snapshot:s,at:new Date().toISOString()});
   }
   function backfillSources(){
-    for(const col of kinds)for(const o of list(col))capture(col,o);
+    const latest=new Map();
+    for(const e of list('glEvents'))if(!latest.has(e.sourceKey)||latest.get(e.sourceKey).revision<e.revision)latest.set(e.sourceKey,e);
+    for(const col of kinds)for(const o of list(col))capture(col,o,latest);
   }
   function beforeDelete(col,id){if(kinds.includes(col)&&list('glVouchers').some(v=>v.sourceKey===col+':'+id&&v.status==='posted'))fail('来源已有已记账凭证，不能删除，请走冲回流程',409);}
   function removed(col,old){if(old&&kinds.includes(col))capture(col,{...old,status:'已作废',voided:true,nonCash:true,amount:0,appliedOrders:[]});}
   function desired(book,s){
     if(!s.active)return [];
+    const converted=(cents,from,to)=>fx.convertCents(cents,from,to,s.eventRate?{currency:{purchase:'CNY',sales:'PHP',cnyToPhp:s.eventRate}}:settings());
     const out=[],aux={...s.sourceParty,...(s.projectId?{projectId:s.projectId}:{}),...(s.wh?{warehouseId:s.wh}:{}),...(s.order?.customerId?{customerId:s.order.customerId}:{}),...(s.partyType==='customer'?{customerId:s.partyId}:s.partyType==='supplier'?{supplierId:s.partyId}:{})};
     const row=(role,debit,credit,a=aux,code,currency='CNY')=>{debit=converted(debit,currency,book.currency);credit=converted(credit,currency,book.currency);if(!debit&&!credit)return;out.push({subjectCode:code||book.rules[role]||fail('未配置核算科目：'+role),debitCents:debit,creditCents:credit,aux:a,summary:s.no||s.category||s.col});};
     const bank=(id)=>book.accountMap[id]||book.rules[get('accounts',id)?.kind==='现金'?'cash':'bank'];
@@ -172,17 +181,28 @@ exports.createAccounting = function(d) {
         if(sale||purchase){
           if(!tax&&book.legacyPolicy!=='grossAsNet'||tax?.netCents==null&&tax&&book.legacyPolicy!=='grossAsNet')fail('来源税务口径未明确，需核对税价或明确历史核算策略');
           const line=s.order?.items[i.sourceLine],gross=tax?.grossCents??(sale?m.amount(i.qty,i.sale??line?.price??0):cost),net=tax?.netCents??gross,taxAmt=gross-net;
-          if(sale){const currency=fx.sales(settings()),cg=converted(gross,currency,book.currency),cn=converted(net,currency,book.currency),cc=converted(cost,'CNY',book.currency);const emit=(r,dr,cr)=>row(r,reverse?cr:dr,reverse?dr:cr,aux,undefined,book.currency);emit('receivable',cg,0);emit('revenue',0,cn);emit('outputTax',0,cg-cn);emit('cogs',cc,0);emit('inventory',0,cc);if(!reverse&&tax?.freightGrossCents){const fg=converted(tax.freightGrossCents,currency,book.currency),fn=converted(tax.freightNetCents??(book.legacyPolicy==='grossAsNet'?tax.freightGrossCents:fail('运费税务口径未明确')),currency,book.currency);emit('receivable',fg,0);emit('revenue',0,fn);emit('outputTax',0,fg-fn);}}
+          if(sale){const currency=s.order?.currency||s.eventCurrency||'CNY',cg=converted(gross,currency,book.currency),cn=converted(net,currency,book.currency),cc=converted(cost,'CNY',book.currency);const emit=(r,dr,cr)=>row(r,reverse?cr:dr,reverse?dr:cr,aux,undefined,book.currency);emit('receivable',cg,0);emit('revenue',0,cn);emit('outputTax',0,cg-cn);emit('cogs',cc,0);emit('inventory',0,cc);if(!reverse&&tax?.freightGrossCents){const fg=converted(tax.freightGrossCents,currency,book.currency),fn=converted(tax.freightNetCents??(book.legacyPolicy==='grossAsNet'?tax.freightGrossCents:fail('运费税务口径未明确')),currency,book.currency);emit('receivable',fg,0);emit('revenue',0,fn);emit('outputTax',0,fg-fn);}}
           else{const deductible=converted(tax?.deductibleCents||0,'CNY',book.currency),cg=converted(gross,'CNY',book.currency),inventory=cg-deductible;const emit=(r,dr,cr)=>row(r,reverse?cr:dr,reverse?dr:cr,aux,undefined,book.currency);emit('inventory',inventory,0);emit('inputTax',deductible,0);emit('payable',0,cg);}
+         }else if(s.srcOrderKind==='repair'){
+          row('cogs',cost,0);row('inventory',0,cost);
+        }else if(s.srcOrderKind==='outsource'||['外协发料','外协入库'].includes(s.type)){
+          if(s.dir==='out'){row('wip',cost,0);row('inventory',0,cost);}
+          else{
+            if(s.feeCents==null)fail('历史外协缺少加工费快照，请人工核对');
+            const total=converted(cost,'CNY',book.currency),fee=converted(s.feeCents,'CNY',book.currency);
+            row('inventory',total,0,aux,null,book.currency);row('wip',0,total-fee,aux,null,book.currency);row('payable',0,fee,aux,null,book.currency);
+          }
+        }else if(s.srcOrderKind==='grain'&&s.dir==='in'){
+          row('inventory',cost,0);row('payable',0,cost);
         }else if(s.productionOrderId||s.type==='领料出库'||s.type==='生产入库'){row(s.dir==='out'?'wip':'inventory',cost,0);row(s.dir==='out'?'inventory':'wip',0,cost);}
         else{row(s.dir==='in'?'inventory':'expense',cost,0);row(s.dir==='in'?'equity':'inventory',0,cost);}
       }
       if(s.srcOrderKind==='sales'&&s.order?.shippingFee&&!s.items.every(i=>i.tax)){
         const gross=s.legacyFreight?.gross??0,net=s.legacyFreight?.net??(book.legacyPolicy==='grossAsNet'?gross:fail('运费税务口径未明确'));
-        const currency=fx.sales(settings()),cg=converted(gross,currency,book.currency),cn=converted(net,currency,book.currency);row('receivable',cg,0,aux,undefined,book.currency);row('revenue',0,cn,aux,undefined,book.currency);row('outputTax',0,cg-cn,aux,undefined,book.currency);
+        const currency=s.order?.currency||s.eventCurrency||'CNY',cg=converted(gross,currency,book.currency),cn=converted(net,currency,book.currency);row('receivable',cg,0,aux,undefined,book.currency);row('revenue',0,cn,aux,undefined,book.currency);row('outputTax',0,cg-cn,aux,undefined,book.currency);
       }
       if (s.depositAppliedCents) {
-        const currency = fx.kind(settings(), 'sales', s.order || {});
+        const currency = s.order?.currency||s.eventCurrency||'CNY';
         row('preReceipt', s.depositAppliedCents, 0, aux, undefined, currency);
         row('receivable', 0, s.depositAppliedCents, aux, undefined, currency);
       }
@@ -197,7 +217,7 @@ exports.createAccounting = function(d) {
       }
       bookRow('bank',incoming?amount:0,incoming?0:amount,{accountId:s.account},bank(s.account));
       // Party-payment cash and its allocation are separate facts, even when collected against an order.
-      let role=s.category==='销售定金'?'preReceipt':s.partyType==='customer'?'preReceipt':s.partyType==='supplier'?'prepay':s.category==='销售收款'?'receivable':s.category==='销售退款'?'receivable':s.category==='采购付款'?'payable':s.category==='采购退款'?'payable':s.exp?'otherPayable':s.category==='备用金发放'?'advance':incoming?'revenue':'expense';
+      let role=['农产品收购','外协加工费'].includes(s.category)?'payable':s.category==='销售定金'?'preReceipt':s.partyType==='customer'?'preReceipt':s.partyType==='supplier'?'prepay':s.category==='销售收款'?'receivable':s.category==='销售退款'?'receivable':s.category==='采购付款'?'payable':s.category==='采购退款'?'payable':s.exp?'otherPayable':s.category==='备用金发放'?'advance':incoming?'revenue':'expense';
       bookRow(role,incoming?0:amount,incoming?amount:0,aux,book.categoryMap[s.category]);
     }else if(s.col==='expenses'){
       const amount=m.cents(s.amount);row('expense',amount,0);row('otherPayable',0,amount);
@@ -216,13 +236,16 @@ exports.createAccounting = function(d) {
   route('POST','/api/accounting/books/:id/generate',ctx=>request(ctx,'gl-generate:'+ctx.params.id,()=>{
     backfillSources();
     const book=bookOf(ctx.params.id),events=list('glEvents').filter(e=>e.date>=book.startDate).sort((a,b)=>a.at.localeCompare(b.at)||a.revision-b.revision),result={created:0,skipped:0,errors:[]};
+    const latest=new Map(),bySource=new Map();
+    for(const e of events)latest.set(e.sourceKey,Math.max(latest.get(e.sourceKey)||0,e.revision));
+    for(const v of list('glVouchers'))if(v.bookId===book.id){if(!bySource.has(v.sourceKey))bySource.set(v.sourceKey,[]);bySource.get(v.sourceKey).push(v);}
     for(const e of events){
-      const id=hash([book.id,e.id]),old=get('glMappings',id);if(events.some(x=>x.sourceKey===e.sourceKey&&x.revision>e.revision)){if(old?.status!=='done')put('glMappings',{id,bookId:book.id,eventId:e.id,sourceKey:e.sourceKey,status:'superseded'});continue;}if(old?.status==='done'){result.skipped++;continue;}
+      const id=hash([book.id,e.id]),old=get('glMappings',id);if(latest.get(e.sourceKey)>e.revision){if(old?.status!=='done')put('glMappings',{id,bookId:book.id,eventId:e.id,sourceKey:e.sourceKey,status:'superseded'});continue;}if(old?.status==='done'){result.skipped++;continue;}
       try{
-        const want=desired(book,e.snapshot),posted=list('glVouchers').filter(v=>v.bookId===book.id&&v.sourceKey===e.sourceKey&&v.status==='posted').flatMap(v=>v.lines),lines=deltaLines(want,posted);
+        const want=desired(book,e.snapshot),posted=(bySource.get(e.sourceKey)||[]).filter(v=>v.status==='posted').flatMap(v=>v.lines),lines=deltaLines(want,posted);
         // Superseded unposted revisions cannot later be posted after a corrected source.
-        for(const v of list('glVouchers').filter(v=>v.bookId===book.id&&v.sourceKey===e.sourceKey&&!v.reversesId&&['draft','approved'].includes(v.status))){v.status='cancelled';v.version++;put('glVouchers',v);}
-        let voucher;if(lines.length)voucher=makeVoucher(ctx,book,{date:e.date,originalDate:e.date,adjust:true,kind:e.snapshot.active?'business':'adjustment',sourceKey:e.sourceKey,sourceEventId:e.id,summary:e.sourceKey,lines});
+        for(const v of (bySource.get(e.sourceKey)||[]).filter(v=>!v.reversesId&&['draft','approved'].includes(v.status))){v.status='cancelled';v.version++;put('glVouchers',v);}
+        let voucher;if(lines.length)voucher=makeVoucher(ctx,book,{date:e.date,originalDate:e.date,eventRate:e.snapshot.eventRate,adjust:true,kind:e.snapshot.active?'business':'adjustment',sourceKey:e.sourceKey,sourceEventId:e.id,summary:e.sourceKey,lines});
         put('glMappings',{id,bookId:book.id,eventId:e.id,sourceKey:e.sourceKey,status:'done',voucherId:voucher?.id||'',ruleVersion:book.version});result.created+=voucher?1:0;
       }catch(error){put('glMappings',{id,bookId:book.id,eventId:e.id,sourceKey:e.sourceKey,status:'error',message:error.message});result.errors.push({eventId:e.id,sourceKey:e.sourceKey,message:error.message});}
     }
@@ -268,12 +291,26 @@ exports.createAccounting = function(d) {
       const cashLines=v.lines.filter(l=>cashCodes.has(l.subjectCode));if(!cashLines.length)continue;
       const netCash=cashLines.reduce((a,l)=>a+l.debitCents-l.creditCents,0);
       if(from&&v.date<from){openingCashCents+=netCash;continue;}
-      const others=v.lines.filter(l=>!cashCodes.has(l.subjectCode));if(!others.length||netCash===0)continue; // 内部互转不影响总现金
-      const isInv=others.some(l=>l.subjectCode.startsWith('16'));
-      const isFin=others.some(l=>isEq(l.subjectCode)||l.subjectCode.startsWith('20'));
-      if(isInv){if(netCash>0)invInCents+=netCash;else invOutCents+=-netCash;}
-      else if(isFin){if(netCash>0)finInCents+=netCash;else finOutCents+=-netCash;}
-      else{if(netCash>0)opInCents+=netCash;else opOutCents+=-netCash;}
+      const others=v.lines.filter(l=>!cashCodes.has(l.subjectCode));
+      if(!others.length)continue;
+      // Only distribute the actual cash portion. Internal cash transfers cancel.
+      const buckets=[0,0,0];
+      for(const l of others){
+        const k=l.subjectCode.startsWith('16')?1:isEq(l.subjectCode)||l.subjectCode.startsWith('20')?2:0;
+        buckets[k]+=l.creditCents-l.debitCents;
+      }
+      for(const sign of [1,-1]){
+        const amounts=buckets.map(n=>Math.max(0,n*sign)),sum=amounts.reduce((n,x)=>n+x,0);
+        if(!sum)continue;
+        const amount=Math.min(sum,cashLines.reduce((n,l)=>n+(sign>0?l.debitCents:l.creditCents),0));
+        const paired=Math.min(amount-Math.max(0,sign*netCash),
+          cashLines.reduce((n,l)=>n+(sign>0?l.creditCents:l.debitCents),0),
+          buckets.reduce((n,x)=>n+Math.max(0,-x*sign),0));
+        const actual=Math.max(0,sign*netCash)+Math.max(0,paired);
+        const op=Math.round(actual*amounts[0]/sum),inv=Math.round(actual*(amounts[0]+amounts[1])/sum)-op;
+        if(sign>0){opInCents+=op;invInCents+=inv;finInCents+=actual-op-inv;}
+        else{opOutCents+=op;invOutCents+=inv;finOutCents+=actual-op-inv;}
+      }
     }
     const netCashIncreaseCents=(opInCents-opOutCents)+(invInCents-invOutCents)+(finInCents-finOutCents);
     return {
