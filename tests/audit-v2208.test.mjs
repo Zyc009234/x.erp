@@ -28,3 +28,20 @@ test('2208 sales import and material edits require approval',async t=>{
  await h.ok('POST',path+'/approve',{});
  assert.equal((await h.ok('PUT',path,{date:day(),partyId:c.id,items:[{productId:p.id,qty:2,price:10}]})).status,'待审核');
 });
+test('2208 invalid import rows fail and imported group numbers are durable',async t=>{
+ const h=await setup(t,false),p=await h.product(),c=await h.party(),row={sku:p.sku,customer:c.name,qty:1,price:10,orderNo:'ref-8'};
+ const submit=x=>h.admin('POST','/api/orders/sales/import',{rows:[{...row,...x}]});
+ for(const bad of [{sku:'missing',productName:p.name},{price:-1},{price:'?'},{date:'2026-02-30'}])assert.equal((await submit(bad)).status,400);
+ assert.equal((await submit({})).status,200);assert.equal((await submit({})).status,409);
+});
+test('2208 shipment retry checks quantity and lightweight registration supports correction',async t=>{
+ const h=await setup(t,false),p=await h.product(),c=await h.party(),sale=await h.ok('POST','/api/orders/sales',{date:day(),partyId:c.id,items:[{productId:p.id,qty:4,price:10}]});
+ const url='/api/orders/sales/'+sale.id,b={items:[{line:0,productId:p.id,qty:1}],shipKey:key()};
+ const r=await h.ok('POST',url+'/ship',b);b.items[0].qty=2;
+ assert.equal((await h.admin('POST',url+'/ship',b)).status,409);
+ const doc={stockDocId:r.lastStockDocId};
+ await h.ok('POST',url+'/dispatch',{...doc,trackNo:'A'});
+ await h.ok('POST',url+'/dispatch',{...doc,replaceTrackNo:'A',trackNo:'B'});
+ const rows=(await h.data()).sales.find(x=>x.id===sale.id).dispatchSummary.shipments;
+ assert.equal(rows.find(x=>x.trackNo==='A').status,'已作废');assert.equal(rows.find(x=>x.trackNo==='B').status,'已发货');
+});

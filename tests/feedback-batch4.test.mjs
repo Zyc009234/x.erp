@@ -105,7 +105,7 @@ test('#199 维修流程优化2：员工档案提成月度结算、配件改价/�
     deviceName: '打印机A1',
     technician: '陈师傅',
     date: '2026-12-01',
-    autoPurchaseOnLack: true,
+    autoPurchaseOnLack: true, autoSupplierId: (await req("POST", "/api/suppliers", {name:"维修补货商"})).json.id,
     parts: [{ productId: p0.json.id, qty: 2, price: 30 }],
     serviceItems: [{ name: '主板维修', amount: 100, warranty: '保修一年', note: '换电容' }]
   });
