@@ -839,9 +839,11 @@ function takeBatches(p, wh, qty, alloc, kind, prefer) {
     }
     return out;
   }
+  const allowExpiredSale = !!getMeta('settings', {}).allowExpiredBatchSale;
+  const tToday = today();
   const available = batchesOf(p.id, wh);
-  if (kind === '销售出库' && available.filter(b=>!b.expDate || b.expDate >= today()).reduce((n,b)=>n+b.qty,0) + 1e-8 < qty) fail(`「${p.name}」未过期批次库存不足，不能销售出库`,409);
-  if (kind === '销售出库' && prefer?.id && get('batches',prefer.id)?.expDate < today()) fail('不能销售已过期批次',409);
+  if (kind === '销售出库' && !allowExpiredSale && available.filter(b=>!b.expDate || b.expDate >= tToday).reduce((n,b)=>n+b.qty,0) + 1e-8 < qty) fail(`「${p.name}」未过期批次库存不足，不能销售出库`,409);
+  if (kind === '销售出库' && !allowExpiredSale && prefer?.id && get('batches',prefer.id)?.expDate < tToday) fail('不能销售已过期批次',409);
   let left = qty;
   // 手动指定批次：先从这个批次扣，不够的再按先到期先出补
   if (prefer && prefer.id && left > 0) {
@@ -850,15 +852,15 @@ function takeBatches(p, wh, qty, alloc, kind, prefer) {
       const n = round4(Math.min(left, b.qty));
       b.qty = round4(b.qty - n); left = round4(left - n);
       b.qty > 0.0000001 ? put('batches', b) : del('batches', b.id);
-      out.push({ id: b.id, no: b.no, prodDate: b.prodDate || '', expDate: b.expDate || '', qty: n });
+      out.push({ id: b.id, no: b.no, prodDate: b.prodDate || '', expDate: b.expDate || '', qty: n, ...(b.expDate && b.expDate < tToday ? { expired: true } : {}) });
     }
   }
-  for (const b of fefoOrder(batchesOf(p.id, wh), kind).filter(b=>kind !== '销售出库' || !b.expDate || b.expDate >= today())) {
+  for (const b of fefoOrder(batchesOf(p.id, wh), kind).filter(b=>kind !== '销售出库' || allowExpiredSale || !b.expDate || b.expDate >= tToday)) {
     if (!left) break;
     const n = Math.min(left, b.qty);
     b.qty -= n; left -= n;
     b.qty ? put('batches', b) : del('batches', b.id);
-    out.push({ id: b.id, no: b.no, prodDate: b.prodDate || '', expDate: b.expDate || '', qty: n });
+    out.push({ id: b.id, no: b.no, prodDate: b.prodDate || '', expDate: b.expDate || '', qty: n, ...(b.expDate && b.expDate < tToday ? { expired: true } : {}) });
   }
   if (left) out.push({ id: '', no: '（无批次）', expDate: '', qty: left });  // 批次账与库存不一致时不阻断出库
   const merged = [];
@@ -4680,8 +4682,11 @@ function cleanFinance(b, keep) {
   const amount = round2(Number(b.amount));
   if (!Number.isFinite(amount) || !(amount > 0) || !Number.isSafeInteger(Math.round(amount * 100))) fail('金额必须大于 0 且不能超出安全范围');
   if (!isDate(b.date)) fail('日期格式不正确');
+  const cur = b.currency ? str(b.currency, 8).toUpperCase() : 'CNY';
+  if (!['CNY', 'PHP'].includes(cur)) fail('暂仅支持 CNY / PHP 币种');
+  if (cur === 'PHP' && !(getMeta('settings', {}).currency?.cnyToPhp > 0)) fail('请先在系统设置中开启多币种并配置人民币与菲律宾比索汇率');
   const a = pickAccount(b, keep);
-  return { date: b.date, type, category, amount, account: a.id, method: a.kind, note: str(b.note) };
+  return { date: b.date, type, category, amount, currency: cur, account: a.id, method: a.kind, note: str(b.note) };
 }
 function addFinance(ctx) {
   return tx(() => {
@@ -4810,8 +4815,8 @@ function grainUndo(ctx, o, sd) {
   }
   list('stockLogs').filter(l=>[o.no,sd?.no].includes(l.ref)&&!l.voided).forEach(l=>put('stockLogs',{...l,voided:true}));
 }
-function createGrainDoc(ctx) {
-  return tx(() => {
+function createGrainDoc(ctx, noTx) {
+  const run = () => {
     const b = ctx.body || {};
     const dir = b.dir === 'out' ? 'out' : 'in';
     const date = isDate(b.date) ? b.date : today();
@@ -4948,8 +4953,8 @@ function createGrainDoc(ctx) {
     }
     const stockDoc = {
       id: uid(), no: nextNo(DOC[dir]), dir, type: stockType, wh, date, time: hhmm(),
-      party: farmerName + (plateNo ? ` (${plateNo})` : ''), handler: str(b.handler, 32) || ctx.user.name,
-      remark: `${dir === 'out' ? '售粮单' : '收购单'} ${no}${category ? ' · ' + category : ''} · 净重 ${netWeight}${p.unit || ''}`,
+      party: farmerName, plateNo: plateNo || '', handler: str(b.handler, 32) || ctx.user.name,
+      remark: `${dir === 'out' ? '售粮单' : '收购单'} ${no}${category ? ' · ' + category : ''}${plateNo ? ' · 车牌 ' + plateNo : ''} · 净重 ${netWeight}${p.unit || ''}`,
       srcOrderId: id, srcOrderNo: no, srcOrderKind: 'grain',
       items: [{ productId: p.id, unit: p.unit || '', qty: stockQty, price: unitCost, ...(grainAlloc ? {batches:grainAlloc} : {}), ...(dir === 'out' ? { sale: stockPrice } : {}), note: `水分${moisture}% 杂质${impurity}%` }],
       status: pendingApp ? '待审核' : '正常', creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(), printCount: 0
@@ -5024,7 +5029,8 @@ function createGrainDoc(ctx) {
     audit(ctx, dir === 'out' ? '粮食销售出库' : '粮食收购', `${no} ${farmerName} ${p.name} 净重${netWeight} ¥${totalAmount.toFixed(2)}`);
     if (!seesCost(ctx.perms)) { const { unitCost: _uc, ...pubDoc } = doc; return pubDoc; }
     return doc;
-  });
+  };
+  return noTx ? run() : tx(run);
 }
 const maskGrainDoc = (ctx, doc) => {
   if (!doc || seesCost(ctx.perms)) return doc;
@@ -5129,6 +5135,23 @@ function voidGrainDoc(ctx, id) {
     put('grainDocs', o);
     audit(ctx, isOut ? '作废售粮单' : '作废收粮单', o.no + (reason ? ' ' + reason : ''));
     return maskGrainDoc(ctx, o);
+  });
+}
+function deleteGrainDoc(ctx, id) {
+  return tx(() => {
+    const o = get('grainDocs', id) || fail('粮食单据不存在', 404);
+    if (o.status !== '已作废') fail('只有已作废的粮食单据才能删除，请先作废', 409);
+    if ((o.paid || 0) > 0) fail('该单据存在结算记录，不能删除', 409);
+    if (['grainReturns', 'grainConfirmations', 'grainTransports', 'dryingSettlements', 'grainSettlements'].some(col => list(col).some(x => x.status !== '已作废' && (x.outDocId === o.id || x.docId === o.id || x.docIds?.includes(o.id))))) {
+      fail('存在关联的退货、运输、确认或结算单，不能删除', 409);
+    }
+    if (o.stockDocId) {
+      const sd = get('stockDocs', o.stockDocId);
+      if (sd && sd.status === '已作废' && sd.srcOrderId === o.id) del('stockDocs', sd.id);
+    }
+    del('grainDocs', o.id);
+    audit(ctx, '删除作废粮食单', o.no);
+    return { ok: true };
   });
 }
 /* ---------- 报销：员工提交 → 审批（批准 / 驳回）→ 财务付款（按类别记支出流水，从资金账户扣）；付款可撤销 ---------- */
@@ -8956,6 +8979,10 @@ route('PUT', '/api/settings', ctx => {
     s.hideStockDocPrice = !!b.hideStockDocPrice;
     changes.push('出入库单隐藏价格：' + (s.hideStockDocPrice ? '开启' : '关闭'));
   }
+  if ('allowExpiredBatchSale' in b) {
+    s.allowExpiredBatchSale = !!b.allowExpiredBatchSale;
+    changes.push('允许销售过期批次：' + (s.allowExpiredBatchSale ? '开启' : '关闭'));
+  }
   if ('salesApproval' in b && !(b.orderApprove && typeof b.orderApprove === 'object')) {
     s.salesApproval = !!b.salesApproval;
     const prevP = s.orderApprove && typeof s.orderApprove.purchase === 'boolean' ? s.orderApprove.purchase : true;
@@ -10045,7 +10072,7 @@ route('GET', '/api/invoices/:id/files/:k', ctx => {
   const row = db.prepare('SELECT mime, data FROM images WHERE id = ?').get(`inv_${o.id}_${k}`) || fail('附件已丢失', 404);
   return { [RAW]: { type: row.mime, body: Buffer.from(row.data) } };
 }, { perm: 'finance' });
-route('POST', '/api/graindocs', ctx => createGrainDoc(ctx), { perm: 'grain.create' });
+route('POST', '/api/graindocs', ctx => (ctx.body && ctx.body.idempotencyKey && gap) ? maskGrainDoc(ctx, gap.request(ctx, 'graindoc-create', () => createGrainDoc(ctx, true))) : createGrainDoc(ctx), { perm: 'grain.create' });
 route('PUT', '/api/graindocs/:id', ctx => tx(() => {
   const o = get('grainDocs', ctx.params.id) || fail('粮食过磅单不存在', 404), b = ctx.body || {};if(b.version!=null&&b.version!==(o.version||0))fail('过磅单已变化，请刷新',409);
   if (o.status === '已作废') fail('已作废单据不能修改');
@@ -10177,6 +10204,7 @@ route('PUT', '/api/graindocs/:id/signature', ctx => tx(() => {
 route('POST', '/api/graindocs/:id/pay', ctx => payGrainDoc(ctx, ctx.params.id), { perm: 'grain.pay' });
 route('DELETE', '/api/graindocs/:id/pays/:fid', ctx => delGrainPay(ctx, ctx.params.id, ctx.params.fid), { perm: 'grain.pay' });
 route('POST', '/api/graindocs/:id/void', ctx => voidGrainDoc(ctx, ctx.params.id), { perm: 'grain.void' });
+route('DELETE', '/api/graindocs/:id', ctx => deleteGrainDoc(ctx, ctx.params.id), { perm: 'grain.void' });
 /* ---------- #205 车辆管理、烘干结算与粮食汇总结算单 ---------- */
 function saveGrainVehicle(ctx, id) {
   return tx(() => {
@@ -10281,8 +10309,8 @@ function syncTransportToDoc(tr) {
   if (['已审核','部分结算','已结算'].includes(tr.status)) doc.freightFee = tr.totalFee;
   put(col, doc);
 }
-function saveGrainTransport(ctx, id) {
-  return tx(() => {
+function saveGrainTransport(ctx, id, noTx) {
+  const run = () => {
     const b = ctx.body || {}, old = id ? (get('grainTransports', id) || fail('运输单不存在', 404)) : null;
     if (old && (old.paid>0||old.status!=='待审核')) fail('仅待审核运输单可修改',409);
     const docKind = ['in', 'out', 'return'].includes(b.docKind) ? b.docKind : (old?.docKind || 'out');
@@ -10315,9 +10343,10 @@ function saveGrainTransport(ctx, id) {
     put('grainTransports', rec); syncTransportToDoc(rec);
     audit(ctx, old ? '修改运输单' : '新建运输单', `${rec.no} ${plateNo} ¥${totalFee}`);
     return rec;
-  });
+  };
+  return noTx ? run() : tx(run);
 }
-route('POST', '/api/grain-transports', ctx => saveGrainTransport(ctx, null), { perm: 'grain.create' });
+route('POST', '/api/grain-transports', ctx => (ctx.body && ctx.body.idempotencyKey && gap) ? gap.request(ctx, 'grain-transport-create', () => saveGrainTransport(ctx, null, true)) : saveGrainTransport(ctx, null), { perm: 'grain.create' });
 route('PUT', '/api/grain-transports/:id', ctx => saveGrainTransport(ctx, ctx.params.id), { perm: 'grain.create' });
 route('POST', '/api/grain-transports/:id/approve', ctx => tx(() => {
   const o = get('grainTransports', ctx.params.id) || fail('运输单不存在', 404);
@@ -10882,6 +10911,29 @@ function saveAttendance(ctx, id) {
   });
 }
 route('POST', '/api/attendance', ctx => saveAttendance(ctx, null), { perm: 'hr' });
+route('POST', '/api/attendance/batch', ctx => tx(() => {
+  const b = ctx.body || {};
+  const date = isDate(b.date) ? b.date : today();
+  const rawItems = Array.isArray(b.items) ? b.items : (Array.isArray(b.empIds) ? b.empIds.map(empId => ({ empId, days: b.days ?? 1, overtime: b.overtime || 0, bonus: b.bonus || 0, fine: b.fine || 0, note: b.note || '' })) : []);
+  if (!rawItems.length) fail('请至少选择一名员工');
+  if (rawItems.length > 500) fail('单次批量打卡最多 500 人');
+  const created = [];
+  for (const row of rawItems) {
+    const emp = get('employees', str(row.empId, 64)) || fail('存在无效的员工记录');
+    const days = round2(Math.max(0, Math.min(31, Number(row.days ?? 1))));
+    const overtime = round2(Math.max(0, Number(row.overtime || 0)));
+    const bonus = round2(Math.max(0, Number(row.bonus || 0)));
+    const fine = round2(Math.max(0, Number(row.fine || 0)));
+    const rec = {
+      id: uid(), createdAt: new Date().toISOString(), creator: ctx.user.name,
+      empId: emp.id, empName: emp.name, dept: emp.dept || '', date, days, overtime, bonus, fine, note: str(row.note, 200)
+    };
+    put('attendance', rec);
+    created.push(rec);
+  }
+  audit(ctx, '批量考勤打卡', `${date} 共 ${created.length} 人`);
+  return { count: created.length, items: created };
+}), { perm: 'hr' });
 route('PUT', '/api/attendance/:id', ctx => saveAttendance(ctx, ctx.params.id), { perm: 'hr' });
 route('DELETE', '/api/attendance/:id', ctx => tx(() => {
   const o = get('attendance', ctx.params.id) || fail('考勤记录不存在', 404);
@@ -10955,7 +11007,7 @@ route('POST', '/api/payrolls/generate', ctx => tx(() => {
       ? round2((+e.dailyWage > 0 ? +e.dailyWage : (+e.salary || 0) / 26) * days)
       : (e.status === '离职' ? round2((+e.salary || 0) / 26 * days) : round2(+e.salary || 0));
     const netPay = round2(Math.max(0, basePay + overtime + bonus + commission - fine));
-    return { empId: e.id, empName: e.name, dept: e.dept || '', project: e.project || '', bankName: e.bankName || '', bankAccount: e.bankAccount || '', status: e.status || '在职', tempRep: isTemp ? (e.tempRep || '') : '', days, basePay, overtime, bonus, commission, fine, netPay, note: (existing && existing.items && (existing.items.find(x => x.empId === e.id) || {}).note) || '' };
+    return { empId: e.id, empName: e.name, idCard: e.idCard || '', dept: e.dept || '', project: e.project || '', bankName: e.bankName || '', bankAccount: e.bankAccount || '', status: e.status || '在职', tempRep: isTemp ? (e.tempRep || '') : '', days, basePay, overtime, bonus, commission, fine, netPay, note: (existing && existing.items && (existing.items.find(x => x.empId === e.id) || {}).note) || '' };
   });
   const totalPay = round2(items.reduce((n, i) => n + i.netPay, 0));
   const rec = {

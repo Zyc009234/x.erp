@@ -50,6 +50,21 @@ exports.create=function(d){
   const out=files.map(f=>{const {buf,mime,name}=d.parseUpload(f,limits.maxFileBytes);batchBytes+=buf.length;if(batchBytes>limits.maxBatchBytes)fail('单次附件合计不能超过 '+limits.maxBatchBytes/1024/1024+'MB，请分批上传');const id=uid(),o={id,col,recordId:ctx.params.id,name,mime,size:buf.length,...stamp(ctx)};d.db.prepare('INSERT INTO images (id,mime,data) VALUES (?,?,?)').run('doc_'+id,mime,buf);put('documentFiles',o);return o;});audit(ctx,'上传单据附件',col+' '+ctx.params.id+' '+out.length+' 个');return out;
  }));
  route('GET','/api/document-files/:col/:id/:file',ctx=>{record(ctx,ctx.params.col,ctx.params.id);const f=get('documentFiles',ctx.params.file)||fail('附件不存在',404);if(f.col!==ctx.params.col||f.recordId!==ctx.params.id)fail('附件不属于单据',404);const row=d.db.prepare('SELECT mime,data FROM images WHERE id=?').get('doc_'+f.id)||fail('附件丢失',404);return {[d.RAW]:{type:row.mime,body:Buffer.from(row.data)}};});
+ route('PUT','/api/document-files/:col/:id/:file',ctx=>tx(()=>{
+  record(ctx,ctx.params.col,ctx.params.id,true);
+  const f=get('documentFiles',ctx.params.file)||fail('附件不存在',404);
+  if(f.col!==ctx.params.col||f.recordId!==ctx.params.id)fail('附件不属于单据',404);
+  let nextName=str(ctx.body?.name,120).replace(/[\\/:*?"<>|\r\n]+/g,' ').trim();
+  if(!nextName)fail('请输入新的附件名称');
+  const mimeExt=({'image/png':'.png','image/jpeg':'.jpg','image/webp':'.webp','application/pdf':'.pdf'})[f.mime]||'';
+  const origExt=(String(f.name||'').match(/(\.[a-z0-9]{1,8})$/i)||[])[1]||mimeExt;
+  if(origExt&&!/\.[a-z0-9]{1,8}$/i.test(nextName))nextName+=origExt;
+  const oldName=f.name;
+  f.name=nextName;
+  put('documentFiles',f);
+  audit(ctx,'重命名单据附件',oldName+' → '+f.name);
+  return f;
+ }));
  route('DELETE','/api/document-files/:col/:id/:file',ctx=>tx(()=>{record(ctx,ctx.params.col,ctx.params.id,true);const f=get('documentFiles',ctx.params.file)||fail('附件不存在',404);if(f.col!==ctx.params.col||f.recordId!==ctx.params.id)fail('附件不属于单据',404);del('documentFiles',f.id);d.db.prepare('DELETE FROM images WHERE id=?').run('doc_'+f.id);audit(ctx,'删除单据附件',f.name);return {ok:true};}));
  route('GET','/api/agri-approval',()=>({farm:exports.approvalEnabled(d.settings(),'farm'),grain:exports.approvalEnabled(d.settings(),'grain')}),{perm:ctx=>['field.view','farm.view','grain.view'].find(p=>has(ctx,p))||'agri'});
  route('PUT','/api/agri-approval',ctx=>tx(()=>{const b=ctx.body;if(typeof b.farm!=='boolean'||typeof b.grain!=='boolean')fail('审批开关须为布尔值');const s=d.settings();s.agriApproval={farm:b.farm,grain:b.grain};d.setMeta('settings',s);audit(ctx,'设置农业粮食审批',JSON.stringify(s.agriApproval));return s.agriApproval;}),{admin:true});
