@@ -211,7 +211,9 @@ function createOpenApi(deps) {
       const changes = db.prepare("SELECT * FROM open_changes WHERE col='products' AND seq>? ORDER BY seq LIMIT ?").all(n, limit);
       return { items: changes.filter(r => productAllowed(ctx, r.entity_id)).map(r => ({ seq: r.seq, id: r.entity_id, deleted: !!r.deleted || !get('products', r.entity_id), product: r.deleted ? null : (get('products', r.entity_id) ? productView(get('products', r.entity_id)) : null) })), next: changes.at(-1)?.seq ?? n, watermark };
     }
-    const all = list('products').filter(p => productAllowed(ctx, p.id) && p.id > (query.get('cursor') || '') && (!query.get('sku') || p.sku === query.get('sku'))).sort((a, b) => a.id < b.id ? -1 : 1);
+    const ids=ctx.policy.productIds,sku=query.get('sku')||'';
+    const all=db.prepare("SELECT data FROM docs WHERE col='products' AND id>? AND (? OR id IN (SELECT value FROM json_each(?))) AND (?='' OR json_extract(data,'$.sku')=?) ORDER BY id LIMIT ?")
+      .all(query.get('cursor')||'',ids.includes('*')?1:0,JSON.stringify(ids),sku,sku,limit+1).map(r=>JSON.parse(r.data));
     return { items: all.slice(0, limit).map(productView), next: all.length > limit ? all[limit - 1].id : null, watermark };
   }
   function throttle(bucket, limit) {
@@ -466,8 +468,9 @@ function createOpenApi(deps) {
     if (method === 'GET' && target === '/sales-orders') {
       requireScope(ctx, 'sales_orders.read'); const limit = readLimit(query), cursor = query.get('cursor') || '';
       if (query.has('shopId')) shopFor(ctx, query.get('shopId'));
-      const rows = db.prepare('SELECT * FROM open_orders WHERE app_id=? AND id>? ORDER BY id').all(ctx.app.id, cursor)
-        .filter(o => ctx.policy.shopIds.includes(o.shop_id) && (!query.get('shopId') || o.shop_id === query.get('shopId')) && (!query.get('externalOrderId') || o.external_id === query.get('externalOrderId')) && (!query.get('status') || o.state === query.get('status')));
+      const predicates=['app_id=?','id>?','shop_id IN (SELECT value FROM json_each(?))'],args=[ctx.app.id,cursor,JSON.stringify(ctx.policy.shopIds)];
+      for(const [name,column] of [['shopId','shop_id'],['externalOrderId','external_id'],['status','state']])if(query.get(name)){predicates.push(column+'=?');args.push(query.get(name));}
+      const rows=db.prepare('SELECT * FROM open_orders WHERE '+predicates.join(' AND ')+' ORDER BY id LIMIT ?').all(...args,limit+1);
       return { httpStatus: 200, data: { items: rows.slice(0, limit).map(o => orderView(ctx, o)), next: rows.length > limit ? rows[limit - 1].id : null } };
     }
     const orderMatch = /^\/sales-orders\/([^/]+)(\/status)?$/.exec(target);

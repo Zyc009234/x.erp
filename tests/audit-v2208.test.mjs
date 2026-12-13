@@ -45,3 +45,16 @@ test('2208 shipment retry checks quantity and lightweight registration supports 
  const rows=(await h.data()).sales.find(x=>x.id===sale.id).dispatchSummary.shipments;
  assert.equal(rows.find(x=>x.trackNo==='A').status,'已作废');assert.equal(rows.find(x=>x.trackNo==='B').status,'已发货');
 });
+
+import fs from 'node:fs';
+import vm from 'node:vm';
+test('2208 grain price defaults respect product unit, direction, zero and conversion',()=>{
+ const html=fs.readFileSync(new URL('../src/index.html',import.meta.url),'utf8');
+ const price=vm.runInNewContext(html.slice(html.indexOf('function grainPriceDefault('),html.indexOf('function grainModal('))+';grainPriceDefault');
+ const p={unit:'kg',cost:2,price:3};
+ assert.equal(price(p,'in','元/斤'),1);
+ assert.equal(price(p,'out','元/斤'),1.5);
+ assert.equal(price({...p,unit:'斤'},'in','元/吨'),4000);
+ assert.equal(price({...p,cost:2300,unit:'吨'},'in','元/kg'),2.3);
+ assert.equal(price({...p,price:0},'out','元/kg'),0);
+});
