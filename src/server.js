@@ -3123,6 +3123,7 @@ function voidStockDoc(ctx, id, inBomTransaction = false) {
         .forEach(d => voidStockDoc(ctx, d.id, true));
       return maskStockDoc(ctx, get('stockDocs', id));
     }
+    if(['grainReturn','grainConfirm','outsource'].includes(o.srcOrderKind))fail('业务关联库存单不能单独作废',409);
     if (o.srcOrderKind === 'grain') fail('粮食关联单据请在粮食过磅单作废');
     if (o.status === '已作废') fail('单据已作废');
     if (o.status === '待审核' || o.status === '已驳回') {  // 还没改过库存，作废只改状态；制单人可以作废自己的
@@ -4953,11 +4954,50 @@ const maskGrainDoc = (ctx, doc) => {
   const { unitCost: _uc, ...pubDoc } = doc;
   return pubDoc;
 };
+function activeGrain(id) {
+  const d=get('grainDocs',id);
+  if(!d || d.status!=='正常' || (d.approval?.state && d.approval.state!=='approved') ||
+     (d.stockDocId && get('stockDocs',d.stockDocId)?.status!=='正常')) fail('过磅单未生效或已作废，请核对来源',409);
+  return d;
+}
+function grainReturnLimit(d,qty,exclude){
+  activeGrain(d.id);
+  const prior=list('grainReturns').filter(x=>x.outDocId===d.id&&x.id!==exclude&&x.status!=='已作废');
+  if(round3(sum(prior,x=>x.returnWeight)+qty)>d.netWeight)fail('退货数量超过剩余出库重量（含待审）',409);
+}
+function grainPayment(o,amount,total){
+  const left=round2(total-(o.paid||0)), amt=round2(Number(amount??left));
+  if(!Number.isFinite(amt)||!(amt>0&&amt<=left))fail('实际收付金额必须大于零且不超过余额 '+left);
+  o.paid=round2((o.paid||0)+amt);
+  o.remainingAmount=round2(left-amt);
+  o.status=o.remainingAmount?'部分结算':'已结算';
+  return amt;
+}
+function grainSourceCheck(o) {
+  const docs=o.docIds.map(activeGrain), confs=(o.confirmationIds||[]).map(id=>get('grainConfirmations',id));
+  if(!docs.length||confs.some(c=>c?.status!=='已审核'||!o.docIds.includes(c.outDocId)||(c.confirmType==='customer'?'in':'out')!==o.dir)
+    ||docs.some(d=>d.dir!==(confs.length?'out':o.dir)))fail('来源方向不一致或确认单失效，请分开结算',409);
+  if(list('grainSettlements').some(x=>x.id!==o.id&&x.dir===o.dir&&x.status!=='已作废'&&x.docIds?.some(id=>o.docIds.includes(id))))fail('来源已被其他同方向结算单占用',409);
+  const paid=round2(sum(docs,d=>d.dir===o.dir?Number(d.paid||0):0));
+  if(paid!==round2(o.prepaidAmount+(o.appliedAmount||0)))fail('来源已收付金额发生变化，请重新核对',409);
+  return docs;
+}
+function grainPriceRows(rows,payer,weight){
+  if(!rows.length)return;
+  if(Math.abs(round3(sum(rows,a=>a.allocWeight)-weight))>0.001)fail('分摊重量与结算重量不符，请重新分摊');
+  for(const a of rows){
+    const p=payer||get('grainConfirmations',a.confirmId)?.freightPayer;
+    const freight=p==='客户自付'?a.freightFee:['公司支付','无需运费'].includes(p)?0:-a.freightFee;
+    a.settleAmount=round2(Math.max(0,round2(a.allocWeight*a.unitPrice)+freight-a.otherFee));
+    if(!Number.isFinite(a.settleAmount))fail('分摊金额无效');
+  }
+}
 function payGrainDoc(ctx, id, noTx=false) {
   const run=() => {
     const o = get('grainDocs', id) || fail('粮食单据不存在', 404);
     if (o.status === '已作废') fail('已作废单据不能结算');
     if((get('stockDocs',o.stockDocId)?.status!=='正常'||o.approval?.state&&o.approval.state!=='approved')&&!ctx.agBusinessConfirm)fail('须先由其他审批人员确认粮食单据',409);
+  if(list('grainSettlements').some(x=>x.dir===o.dir&&x.docIds?.includes(id)&&x.status!=='已作废'))fail('已纳入汇总结算，请从结算单收付',409);
     const b = ctx.body || {};
     const unpaid = round2(o.totalAmount - (o.paid || 0));
     const amount = round2(Number(b.amount));
@@ -4994,6 +5034,7 @@ function voidGrainDoc(ctx, id) {
     const o = get('grainDocs', id) || fail('粮食单据不存在', 404);
     if (o.status === '已作废') fail('单据已作废');
     if ((o.paid || 0) > 0) fail('已有结算记录，请先删除结算记录后再作废');
+    if(['grainReturns','grainConfirmations','grainTransports','dryingSettlements','grainSettlements'].some(col=>list(col).some(x=>x.status!=='已作废'&&(x.outDocId===o.id||x.docId===o.id||x.docIds?.includes(o.id)))))fail('存在关联退货、运输、确认或结算单，不能作废',409);
     const reason = str((ctx.body || {}).reason, 200), isOut = o.dir === 'out';
     const sd = o.stockDocId ? get('stockDocs',o.stockDocId) : null;
     grainUndo(ctx,o,sd);
@@ -10044,7 +10085,7 @@ route('POST', '/api/drying-settlements', ctx => tx(() => {
   if (!docIds.length) fail('请至少选择一张烘干入库单');
   const docs = docIds.map(id => get('grainDocs', id) || fail('关联粮食单不存在', 404));
   if (docs.some(d => d.status === '已作废' || d.dir === 'out')) fail('仅可选择有效的烘干入库单');
-  const totalWetWeight = round3(docs.reduce((s, d) => s + (+d.rawNet || +d.netWeight || 0), 0));
+  const totalWetWeight = round3(sum(docs,d=>{activeGrain(d.id);const k=grainKg(d.weightUnit||d.unit||'kg');if(!k)fail('无法识别重量单位');return (+d.rawNet||+d.netWeight||0)*k;}));
   const rateUnit = ['元/吨', '元/kg', '元/斤'].includes(b.rateUnit) ? b.rateUnit : '元/吨';
   const rate = round4(Math.max(0, Number(b.rate || 0)));
   const perKg = rateUnit === '元/吨' ? rate / 1000 : rateUnit === '元/斤' ? rate * 2 : rate;
@@ -10069,17 +10110,17 @@ route('POST', '/api/drying-settlements/:id/approve', ctx => tx(() => {
 }), { perm: ctx => ctx.perms.has('grain.approve') ? 'grain.approve' : 'finance' });
 route('POST', '/api/drying-settlements/:id/pay', ctx => tx(() => {
   const o = get('dryingSettlements', ctx.params.id) || fail('烘干结算单不存在', 404), b = ctx.body || {};
-  if (o.status !== '已审核') fail('请先由会计审核后再支付');
+  if (!['已审核','部分结算'].includes(o.status)) fail('请先由会计审核后再支付');
   const acct = pickAccount(b);
-  const amt = round2(Number(b.amount != null ? b.amount : o.totalAmount));
+  const amt = grainPayment(o,b.amount,o.totalAmount);
   if (!(amt > 0)) fail('支付金额必须大于 0');
   put('finance', { id: uid(), date: isDate(b.date) ? b.date : today(), type: 'expense', category: '烘干费用', amount: amt, account: acct.id, method: acct.kind, ref: o.no, note: `烘干结算 · ${o.partyName}（湿重${o.totalWetWeight}kg）`, operator: ctx.user.name });
-  o.paid = amt; o.status = '已结算'; o.payDate = today(); o.payer = ctx.user.name;
+  o.payDate = today(); o.payer = ctx.user.name;
   put('dryingSettlements', o); audit(ctx, '支付烘干结算单', `${o.no} ¥${amt}`); return o;
 }), { perm: ctx => ctx.perms.has('grain.pay') ? 'grain.pay' : 'finance' });
 route('DELETE', '/api/drying-settlements/:id', ctx => tx(() => {
   const o = get('dryingSettlements', ctx.params.id) || fail('烘干结算单不存在', 404);
-  if (o.status === '已结算') fail('已结算单据不能删除');
+  if (o.paid>0 || o.status === '已结算') fail('已结算单据不能删除');
   del('dryingSettlements', o.id); audit(ctx, '删除烘干结算单', o.no); return { ok: true };
 }), { perm: 'grain.create' });
 
@@ -10181,18 +10222,18 @@ route('POST', '/api/grain-transports/batch-pay', ctx => tx(() => {
 }), { perm: ctx => ctx.perms.has('grain.pay') ? 'grain.pay' : 'finance' });
 route('POST', '/api/grain-transports/:id/pay', ctx => tx(() => {
   const o = get('grainTransports', ctx.params.id) || fail('运输单不存在', 404), b = ctx.body || {};
-  if (o.status !== '已审核') fail('请先审核运输单后再支付给司机');
-  const acct = pickAccount(b), amt = round2(Number(b.amount != null ? b.amount : o.totalFee));
+  if (!['已审核','部分结算'].includes(o.status)) fail('请先审核运输单后再支付给司机');
+  const acct = pickAccount(b), amt = grainPayment(o,b.amount,o.totalFee);
   if (!(amt > 0)) fail('支付金额必须大于 0');
   const payDate = isDate(b.date) ? b.date : today();
   put('finance', { id: uid(), date: payDate, type: 'expense', category: '粮食运费', amount: amt, account: acct.id, method: acct.kind, ref: o.no, note: `运输结算 · ${o.plateNo} ${o.driver || ''}（关联 ${o.docNo || '-'}）`, operator: ctx.user.name });
-  o.paid = amt; o.status = '已结算'; o.payDate = payDate; o.payer = ctx.user.name;
+  o.payDate = payDate; o.payer = ctx.user.name;
   put('grainTransports', o); syncTransportToDoc(o);
   audit(ctx, '结算运输单', `${o.no} ¥${amt}`); return o;
 }), { perm: ctx => ctx.perms.has('grain.pay') ? 'grain.pay' : 'finance' });
 route('DELETE', '/api/grain-transports/:id', ctx => tx(() => {
   const o = get('grainTransports', ctx.params.id) || fail('运输单不存在', 404);
-  if (o.status === '已结算') fail('已结算运输单不能删除');
+  if (o.paid>0 || o.status === '已结算') fail('已结算运输单不能删除');
   del('grainTransports', o.id); audit(ctx, '删除运输单', o.no); return { ok: true };
 }), { perm: 'grain.create' });
 
@@ -10206,6 +10247,8 @@ route('POST', '/api/grain-returns', ctx => tx(() => {
   const tareWeight = round3(Math.max(0, Number(b.tareWeight || 0)));
   const returnWeight = b.returnWeight != null && b.returnWeight !== '' ? round3(Math.max(0, Number(b.returnWeight))) : round3(Math.max(0, grossWeight - tareWeight));
   if (!(returnWeight > 0)) fail('退货返回净重必须大于 0');
+  grainReturnLimit(outDoc,returnWeight);
+  activeGrain(outDoc.id);
   const outWeight = round3(+outDoc.netWeight || 0);
   const lossWeight = round3(outWeight - returnWeight);
   const photos = cleanPhotos(b.photos);
@@ -10245,6 +10288,7 @@ route('POST', '/api/grain-returns/:id/approve', ctx => tx(() => {
   if (o.status !== '待审核') fail('仅待审核退货单可确认入库');
   const p = get('products', o.productId) || fail('粮食品种不存在');
   const outDoc = get('grainDocs', o.outDocId);
+  grainReturnLimit(activeGrain(o.outDocId),o.returnWeight,o.id);
   const stockQty = grainQuantity(p, o.returnWeight, o.unit);
   const unitCost = outDoc?.unitCost || p.cost || 0;
   moveStock(ctx, p, stockQty, '粮食退货入库', o.no, o.stationName || o.farmerName, { price: unitCost, wh: o.wh, date: o.date });
@@ -10259,7 +10303,7 @@ route('POST', '/api/grain-returns/:id/approve', ctx => tx(() => {
   put('stockDocs', sd);
   o.status = '已入库'; o.stockDocId = sd.id; o.stockDocNo = sd.no; o.stockQty = stockQty; o.approver = ctx.user.name; o.approvedAt = new Date().toISOString();
   put('grainReturns', o);
-  if (outDoc) { outDoc.returnDocId = o.id; outDoc.returnDocNo = o.no; put('grainDocs', outDoc); }
+  if (outDoc) { outDoc.returnIds=[...new Set([...(outDoc.returnIds||[]),outDoc.returnDocId,o.id].filter(Boolean))]; outDoc.returnDocId = o.id; outDoc.returnDocNo = o.no; put('grainDocs', outDoc); }
   audit(ctx, '审核粮食退货入库', `${o.no} 入库 ${stockQty}${p.unit} 损耗差值 ${o.lossWeight}kg`);
   return o;
 }), { perm: ctx => ctx.perms.has('grain.approve') ? 'grain.approve' : 'inv.approve' });
@@ -10282,6 +10326,7 @@ route('POST', '/api/grain-confirmations', ctx => tx(() => {
   if (list('grainConfirmations').some(c => c.outDocId === outDoc.id && c.confirmType === confirmType)) {
     fail(`该粮食出库单 ${outDoc.no} 已关联过${confirmType === 'station' ? '粮站' : '客户'}确认单，不能重复关联`, 409);
   }
+  activeGrain(outDoc.id);
   const outWeight = round3(+outDoc.netWeight || 0);
   const stationWeight = round3(Math.max(0, Number(b.stationWeight || 0))) || outWeight;
   const diffWeight = round3(stationWeight - outWeight);
@@ -10306,8 +10351,9 @@ route('POST', '/api/grain-confirmations', ctx => tx(() => {
       allocations = [{ customerName: cname, partyId: confirmType === 'station' ? (outDoc.stationId || outDoc.partyId || '') : (outDoc.partyId || ''), selfWeight: outWeight, ratio: 1, allocWeight: stationWeight, unitPrice: stationPrice, freightFee, otherFee, settleAmount: calcSettle(stationWeight, stationPrice, freightFee, otherFee), note: '' }];
     }
   }
+  grainPriceRows(allocations,freightPayer,stationWeight);
   const totalAmount = round2(allocations.reduce((s, a) => s + a.settleAmount, 0));
-  const prepaidAmount = round2((+outDoc.paid || 0) + (!outDoc.paid && outDoc.deferredPayment ? (+outDoc.deferredPayment.amount || 0) : 0));
+  const prepaidAmount = confirmType==='customer'?0:round2((+outDoc.paid || 0) + (!outDoc.paid && outDoc.deferredPayment ? (+outDoc.deferredPayment.amount || 0) : 0));
   const remainingAmount = round2(Math.max(0, totalAmount - prepaidAmount));
   const photos = cleanPhotos(b.photos);
   const rec = {
@@ -10321,7 +10367,7 @@ route('POST', '/api/grain-confirmations', ctx => tx(() => {
     customerName: outDoc.farmerName, stationName: outDoc.stationName || outDoc.farmerName,
     saleMode: outDoc.saleMode || (outDoc.splits && outDoc.splits.length ? 'mixed' : 'single'),
     outWeight, stationWeight, diffWeight, stationPrice, freightFee, otherFee,
-    allocations, totalAmount, prepaidAmount, remainingAmount,
+    freightPayer, allocations, totalAmount, prepaidAmount, remainingAmount,
     ...(b.blendDeductWeight > 0 ? { blendDeductWeight: round3(Number(b.blendDeductWeight)), blendTargetName: str(b.blendTargetName, 60) } : {}),
     ...(photos.length ? { photos } : {}),
     status: '待审核', note: str(b.note, 300),
@@ -10342,9 +10388,18 @@ route('PUT', '/api/grain-confirmations/:id', ctx => tx(() => {
   if (Array.isArray(b.allocations)) o.allocations = cleanGrainAllocs(b.allocations);
   if (Array.isArray(b.photos)) o.photos = cleanPhotos(b.photos);
   if ('note' in b) o.note = str(b.note, 300);
+  const n=o.allocations.length;
+  for(const [j,a] of o.allocations.entries()){
+    const share=n===1?1:a.ratio;
+    if('stationPrice' in b)a.unitPrice=o.stationPrice;
+    if('stationWeight' in b)a.allocWeight=j===n-1?round3(o.stationWeight-sum(o.allocations.slice(0,j),x=>x.allocWeight)):round3(o.stationWeight*share);
+    if('freightFee' in b)a.freightFee=round2(o.freightFee*share);
+    if('otherFee' in b)a.otherFee=round2(o.otherFee*share);
+  }
+  grainPriceRows(o.allocations,o.freightPayer||get('grainTransports',o.transportId)?.freightPayer,o.stationWeight);
   o.totalAmount = round2((o.allocations || []).reduce((s, a) => s + a.settleAmount, 0));
   const outDocRef = get('grainDocs', o.outDocId);
-  o.prepaidAmount = round2(+(outDocRef && outDocRef.paid) || o.prepaidAmount || 0);
+  o.prepaidAmount = o.confirmType==='customer'?0:round2(+(outDocRef && outDocRef.paid) || o.prepaidAmount || 0);
   o.remainingAmount = round2(Math.max(0, o.totalAmount - o.prepaidAmount));
   put('grainConfirmations', o); audit(ctx, '修改粮食确认单', `${o.no} ¥${o.totalAmount}`); return o;
 }), { perm: 'grain.create' });
@@ -10357,7 +10412,9 @@ route('POST', '/api/grain-confirmations/batch-blend', ctx => tx(() => {
   const blendTargetName = str(b.blendTargetName, 60) || '掺混对象B';
   const perTruckDeduct = outDocIds.length > 0 ? round3(totalBlendQty / outDocIds.length) : 0;
   const created = [];
-  for (const oid of outDocIds) {
+  for (const [index,oid] of outDocIds.entries()) {
+    const perTruckDeduct = (Math.round(totalBlendQty*1000*(index+1)/outDocIds.length)-Math.round(totalBlendQty*1000*index/outDocIds.length))/1000;
+    activeGrain(oid);
     const outDoc = get('grainDocs', oid) || fail('粮食出库单不存在', 404);
     if (outDoc.dir !== 'out' || outDoc.status === '已作废') fail(`单据 ${outDoc.no} 不是有效出库单`);
     const tr = list('grainTransports').find(t => t.docId === outDoc.id && ['已审核', '已结算'].includes(t.status));
@@ -10365,6 +10422,7 @@ route('POST', '/api/grain-confirmations/batch-blend', ctx => tx(() => {
     if (list('grainConfirmations').some(c => c.outDocId === outDoc.id && c.confirmType === confirmType)) fail(`出库单 ${outDoc.no} 已存在确认单`, 409);
     const outWeight = round3(+outDoc.netWeight || 0);
     const stationWeight = round3(Math.max(0, Number(b.stationWeightByDoc?.[oid] ?? outWeight)));
+    if(!Number.isFinite(stationWeight+perTruckDeduct)||perTruckDeduct>stationWeight)fail('分配量超过单车重量');
     const netAfterBlend = round3(Math.max(0, stationWeight - perTruckDeduct));
     const stationPrice = round4(Math.max(0, Number(b.stationPrice != null ? b.stationPrice : (outDoc.unitPrice || 0))));
     const freightFee = round2(tr.totalFee || 0);
@@ -10375,7 +10433,7 @@ route('POST', '/api/grain-confirmations/batch-blend', ctx => tx(() => {
       ...(perTruckDeduct > 0 ? [{ customerName: blendTargetName, partyId: str(b.blendTargetId, 64), selfWeight: 0, ratio: stationWeight > 0 ? round4(perTruckDeduct / stationWeight) : 0, allocWeight: perTruckDeduct, unitPrice: stationPrice, freightFee: 0, otherFee: 0, settleAmount: round2(perTruckDeduct * stationPrice), note: `批量按 ${outDocIds.length} 车平均扣减` }] : [])
     ];
     const totalAmount = round2(allocations.reduce((s, a) => s + a.settleAmount, 0));
-    const prepaidAmount = round2((+outDoc.paid || 0) + (!outDoc.paid && outDoc.deferredPayment ? (+outDoc.deferredPayment.amount || 0) : 0));
+    const prepaidAmount = confirmType==='customer'?0:round2((+outDoc.paid || 0) + (!outDoc.paid && outDoc.deferredPayment ? (+outDoc.deferredPayment.amount || 0) : 0));
     const rec = {
       id: uid(), no: nextNo({ col: 'grainConfirmations', prefix: 'QR' }),
       date: isDate(b.date) ? b.date : today(), confirmType,
@@ -10386,7 +10444,7 @@ route('POST', '/api/grain-confirmations/batch-blend', ctx => tx(() => {
       customerName: outDoc.farmerName, stationName: outDoc.stationName || outDoc.farmerName,
       saleMode: 'mixed', outWeight, stationWeight, diffWeight: round3(stationWeight - outWeight),
       stationPrice, freightFee, otherFee: 0, blendDeductWeight: perTruckDeduct, blendTargetName,
-      allocations, totalAmount, prepaidAmount, remainingAmount: round2(Math.max(0, totalAmount - prepaidAmount)),
+      freightPayer, allocations, totalAmount, prepaidAmount, remainingAmount: round2(Math.max(0, totalAmount - prepaidAmount)),
       status: '待审核', note: str(b.note, 300) || `批量掺混确认（共 ${outDocIds.length} 车，车均扣 ${blendTargetName} ${perTruckDeduct}kg）`,
       creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
     };
@@ -10400,7 +10458,8 @@ route('POST', '/api/grain-confirmations/:id/approve', ctx => tx(() => {
   const o = get('grainConfirmations', ctx.params.id) || fail('确认单不存在', 404);
   if (o.status !== '待审核') fail('仅待审核确认单可审核');
   // 若粮站重量与自称出库重量存在差额，自动调整仓库库存并形成记录（同一出库单仅调一次）
-  const outDoc = get('grainDocs', o.outDocId);
+  const outDoc = activeGrain(o.outDocId);
+  if(list('grainConfirmations').some(c=>c.outDocId===o.outDocId&&c.status==='已审核'&&c.stationWeight!==o.stationWeight))fail('同一出库单的确认重量不一致',409);
   if (outDoc && !outDoc.diffAdjusted && Math.abs(o.diffWeight || 0) > 0.0001) {
     const p = get('products', o.productId);
     if (p) {
@@ -10436,6 +10495,7 @@ route('POST', '/api/grain-settlements', ctx => tx(() => {
   const confirmationIds = Array.isArray(b.confirmationIds) ? [...new Set(b.confirmationIds.map(x => str(x, 64)).filter(Boolean))] : [];
   const docIds = Array.isArray(b.docIds) ? [...new Set(b.docIds.map(x => str(x, 64)).filter(Boolean))] : [];
   if (!confirmationIds.length && !docIds.length) fail('请至少选择一张已审核确认单或粮食过磅单');
+  if(confirmationIds.length&&docIds.length)fail('请选择一种结算来源');
   let dir = 'out', docNos = [], confirmNos = [], allocations = cleanGrainAllocs(b.allocations), stationWeight = round3(Math.max(0, Number(b.stationWeight || 0))), stationPrice = round4(Math.max(0, Number(b.stationPrice || 0)));
   const deductPct = round2(Math.max(0, Math.min(99, Number(b.deductPct || 0))));
   let fallbackTotal = 0, usedDocIds = docIds;
@@ -10446,6 +10506,7 @@ route('POST', '/api/grain-settlements', ctx => tx(() => {
     usedDocIds = [...new Set(confs.map(c => c.outDocId).filter(Boolean))];
     docNos = [...new Set(confs.map(c => c.outDocNo).filter(Boolean))];
     dir = confs[0].confirmType === 'customer' ? 'in' : 'out';
+    if(allocations.some(a=>!confirmationIds.includes(a.confirmId)))fail('分摊与来源确认单不符');
     if (!allocations.length) {
       allocations = confs.flatMap(c => (c.allocations || []).map(a => ({ ...a, outDate: c.outDate, stationDate: c.stationDate, diffWeight: round3((+a.allocWeight || 0) - (+a.selfWeight || 0)), confirmId: c.id, confirmNo: c.no, outDocId: c.outDocId, outDocNo: c.outDocNo })));
     }
@@ -10459,10 +10520,12 @@ route('POST', '/api/grain-settlements', ctx => tx(() => {
     if (!stationWeight) stationWeight = round3(docs.reduce((s, d) => s + (+d.netWeight || 0), 0));
     fallbackTotal = round2(docs.reduce((s, d) => s + (+d.totalAmount || 0), 0));
   }
+  if(!confirmationIds.length&&allocations.some(a=>a.confirmId||a.outDocId&&!docIds.includes(a.outDocId)))fail('分摊与来源不符');
+  grainPriceRows(allocations,null,round3(stationWeight*(1-deductPct/100)));
   const totalAmount = allocations.length
     ? round2(allocations.reduce((s, a) => s + a.settleAmount, 0))
     : round2(stationWeight * (1 - deductPct / 100) * stationPrice) || fallbackTotal;
-  const prepaidAmount = round2(usedDocIds.reduce((s, did) => { const d = get('grainDocs', did); return s + (+(d && d.paid) || (!(d && d.paid) && d && d.deferredPayment ? (+d.deferredPayment.amount || 0) : 0)); }, 0));
+  const prepaidAmount=round2(sum(usedDocIds,id=>{const d=activeGrain(id);return d.dir===dir?Number(d.paid||0):0}));
   const remainingAmount = round2(Math.max(0, totalAmount - prepaidAmount));
   const photos = cleanPhotos(b.photos);
   const rec = {
@@ -10476,26 +10539,38 @@ route('POST', '/api/grain-settlements', ctx => tx(() => {
     status: '待审核', note: str(b.note, 300),
     creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
   };
+  grainSourceCheck(rec); if(!(remainingAmount>0))fail('没有待结算余额',409);
   put('grainSettlements', rec); audit(ctx, '新建粮食预结算单', `${rec.no} ¥${totalAmount}`); return rec;
 }), { perm: 'grain.pay' });
 route('PUT', '/api/grain-settlements/:id', ctx => tx(() => {
   const o = get('grainSettlements', ctx.params.id) || fail('粮食结算单不存在', 404), b = ctx.body || {};
   if (o.status !== '待审核') fail('仅待审核预结算单可编辑修改');
   if ('title' in b && str(b.title, 80)) o.title = str(b.title, 80);
+  const oldWeight=o.stationWeight,oldPrice=o.stationPrice,oldDeduct=o.deductPct;
   if ('stationWeight' in b) o.stationWeight = round3(Math.max(0, Number(b.stationWeight || 0)));
   if ('stationPrice' in b) o.stationPrice = round4(Math.max(0, Number(b.stationPrice || 0)));
   if ('deductPct' in b) o.deductPct = round2(Math.max(0, Math.min(99, Number(b.deductPct || 0))));
   if (Array.isArray(b.allocations)) o.allocations = cleanGrainAllocs(b.allocations);
   if (Array.isArray(b.photos)) o.photos = cleanPhotos(b.photos);
   if ('note' in b) o.note = str(b.note, 300);
+  const w=round3(o.stationWeight*(1-o.deductPct/100));
+  if(o.allocations?.length){
+    for(const [j,a] of o.allocations.entries()){
+      if(oldPrice!==o.stationPrice)a.unitPrice=o.stationPrice;
+      if(oldWeight!==o.stationWeight||oldDeduct!==o.deductPct)a.allocWeight=j===o.allocations.length-1?round3(w-sum(o.allocations.slice(0,j),x=>x.allocWeight)):round3(w*a.ratio);
+    }
+    grainPriceRows(o.allocations,null,w);
+  }
   o.totalAmount = o.allocations && o.allocations.length
     ? round2(o.allocations.reduce((s, a) => s + a.settleAmount, 0))
     : round2(o.stationWeight * (1 - (o.deductPct || 0) / 100) * (o.stationPrice || 0));
+  grainSourceCheck(o);o.remainingAmount=round2(o.totalAmount-o.prepaidAmount);if(!(o.remainingAmount>0))fail('没有待结算余额');delete o.signature;
   put('grainSettlements', o); audit(ctx, '修改粮食预结算单', `${o.no} ¥${o.totalAmount}`); return o;
 }), { perm: 'grain.pay' });
 route('POST', '/api/grain-settlements/:id/approve', ctx => tx(() => {
   const o = get('grainSettlements', ctx.params.id) || fail('粮食结算单不存在', 404);
   if (o.status !== '待审核') fail('仅待审核预结算单可审核');
+  grainSourceCheck(o);
   o.status = '已审核'; o.approver = ctx.user.name; o.approvedAt = new Date().toISOString();
   put('grainSettlements', o); audit(ctx, '审核粮食结算单', o.no); return o;
 }), { perm: ctx => ctx.perms.has('grain.approve') ? 'grain.approve' : 'finance' });
@@ -10508,18 +10583,16 @@ route('PUT', '/api/grain-settlements/:id/signature', ctx => tx(() => {
 }), { perm: 'grain.pay' });
 route('POST', '/api/grain-settlements/:id/pay', ctx => tx(() => {
   const o = get('grainSettlements', ctx.params.id) || fail('粮食结算单不存在', 404), b = ctx.body || {};
-  if (o.status !== '已审核') fail('请先由会计审核后再收/付款');
+  if (!['已审核','部分结算'].includes(o.status)) fail('请先由会计审核后再收/付款');
   const acct = pickAccount(b);
-  const defaultAmt = o.remainingAmount != null && o.remainingAmount > 0 ? o.remainingAmount : o.totalAmount;
-  const amt = round2(Number(b.amount != null ? b.amount : defaultAmt));
-  if (!(amt > 0)) fail('金额必须大于 0');
+  grainSourceCheck(o);const amt=grainPayment(o,b.amount,round2(o.totalAmount-o.prepaidAmount));
   put('finance', { id: uid(), date: isDate(b.date) ? b.date : today(), type: o.dir === 'out' ? 'income' : 'expense', category: o.dir === 'out' ? '粮食销售' : '农产品收购', amount: amt, account: acct.id, method: acct.kind, ref: o.no, note: `粮食汇总结算 · ${o.title}`, operator: ctx.user.name });
   // 同步核销关联粮食单据的已付/已收金额，确保客户/供应商往来余额与粮食结算台实时一致
   let left = amt;
   for (const did of (o.docIds || [])) {
     if (left <= 0.001) break;
     const gd = get('grainDocs', did);
-    if (!gd || gd.status === '已作废') continue;
+    if (!gd || gd.dir!==o.dir || gd.status === '已作废') continue;
     const pre = (+gd.paid || 0) + (!gd.paid && gd.deferredPayment ? (+gd.deferredPayment.amount || 0) : 0);
     const unpaid = round2(Math.max(0, (+gd.totalAmount || 0) - pre));
     if (unpaid <= 0) continue;
@@ -10529,14 +10602,14 @@ route('POST', '/api/grain-settlements/:id/pay', ctx => tx(() => {
     put('grainDocs', gd);
     left = round2(left - take);
   }
-  o.paid = amt;
-  o.remainingAmount = round2(Math.max(0, (+o.totalAmount || 0) - (+o.prepaidAmount || 0) - amt));
-  o.status = '已结算'; o.payDate = today(); o.payer = ctx.user.name;
+  o.appliedAmount=round2((o.appliedAmount||0)+amt-left);
+  o.settlementDifference=round2(o.paid-o.appliedAmount);
+  o.payDate=today();o.payer=ctx.user.name;
   put('grainSettlements', o); audit(ctx, '粮食汇总结算收付', `${o.no} ¥${amt}`); return o;
 }), { perm: ctx => ctx.perms.has('grain.pay') ? 'grain.pay' : 'finance' });
 route('DELETE', '/api/grain-settlements/:id', ctx => tx(() => {
   const o = get('grainSettlements', ctx.params.id) || fail('粮食结算单不存在', 404);
-  if (o.status === '已结算') fail('已结算单据不能删除');
+  if (o.paid>0 || o.status === '已结算') fail('已结算单据不能删除');
   del('grainSettlements', o.id); audit(ctx, '删除粮食结算单', o.no); return { ok: true };
 }), { perm: 'grain.pay' });
 

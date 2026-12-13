@@ -184,6 +184,14 @@ test('#8 + #11 + #12 + #13 服务端端到端 API 验证', async () => {
     assert.equal(gOut2.ok, true, JSON.stringify(gOut2.body));
     assert.equal(gOut1.body.splits.length, 2, 'mixed out keeps B split even with blank selfWeight');
     // 审核两张运输单
+    const reviewer = await api(srv.base,tok,'POST','/api/users',{username:'review8',name:'复核',password:'review888',roleId:'admin'});
+    assert.ok(reviewer.ok,JSON.stringify(reviewer.body));
+    const review = (await api(srv.base,'','POST','/api/login',{username:'review8',password:'review888'})).body.token;
+    for (const d of [gOut1.body,gOut2.body]) {
+      assert.equal((await api(srv.base,tok,'POST','/api/grain-settlements',{docIds:[d.id]})).ok,false);
+      const pass=await api(srv.base,review,'POST','/api/graindocs/'+d.id+'/approval',{version:d.version,action:'approve',idempotencyKey:crypto.randomUUID()});
+      assert.ok(pass.ok,JSON.stringify(pass.body));
+    }
     assert.equal((await api(srv.base, tok, 'POST', `/api/grain-transports/${gOut1.body.transportId}/approve`, {})).ok, true);
     assert.equal((await api(srv.base, tok, 'POST', `/api/grain-transports/${gOut2.body.transportId}/approve`, {})).ok, true);
     // 批量掺混确认：总扣 B 600kg -> 每车平均扣 300kg
@@ -201,6 +209,11 @@ test('#8 + #11 + #12 + #13 服务端端到端 API 验证', async () => {
     assert.equal(gs.body.prepaidAmount, 1500);
     assert.equal(gs.body.remainingAmount, 8500);
     assert.equal((await api(srv.base, tok, 'POST', `/api/grain-settlements/${gs.body.id}/approve`, {})).ok, true);
+    assert.equal((await api(srv.base,tok,'POST','/api/grain-settlements',{docIds:[gOut1.body.id]})).ok,false);
+    assert.equal((await api(srv.base,tok,'POST','/api/grain-settlements/'+gs.body.id+'/pay',{amount:10000})).ok,false);
+    const partial=await api(srv.base,tok,'POST','/api/grain-settlements/'+gs.body.id+'/pay',{amount:500});
+    assert.equal(partial.body.status,'部分结算');
+    assert.equal(partial.body.remainingAmount,8000);
     const gsPay = await api(srv.base, tok, 'POST', `/api/grain-settlements/${gs.body.id}/pay`, {});
     assert.equal(gsPay.ok, true, JSON.stringify(gsPay.body));
     assert.equal(gsPay.body.paid, 8500);
@@ -208,8 +221,8 @@ test('#8 + #11 + #12 + #13 服务端端到端 API 验证', async () => {
     const state3 = await api(srv.base, tok, 'GET', '/api/data');
     const gd1 = state3.body.data.grainDocs.find(d => d.id === gOut1.body.id);
     const gd2 = state3.body.data.grainDocs.find(d => d.id === gOut2.body.id);
-    assert.equal(gd1.paid, 4000, 'gOut1 paid synced by remaining share 4000');
-    assert.equal(gd2.paid, 4500, 'gOut2 paid synced by remaining share 4500');
+    assert.equal(gd1.paid, 5000, 'gOut1 paid synced by remaining share 4000 plus 1000 prepaid');
+    assert.equal(gd2.paid, 5000, 'gOut2 paid synced by remaining share 4500 plus 500 prepaid');
   } finally {
     srv.stop();
   }
