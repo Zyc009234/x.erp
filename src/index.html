@@ -1097,50 +1097,100 @@ const ppApplied = p => +sum(ppAllocs(p), a => +a.amount || 0).toFixed(2);
 const ppRemaining = p => +Math.max(0, (+p.amount || 0) - ppApplied(p)).toFixed(2);
 const unappliedParty = (kind, pid) => sum((db.partyPayments || []).filter(p => p.partyType === (kind === 'sales' ? 'customer' : 'supplier') && (!pid || p.partyId === pid)), ppRemaining);
 // 粮食单据按显式关联档案（partyId / stationId / splits[].customerId）归集到客户/供应商台账，绝不按姓名或金额猜测；待结余额与粮食模块结算台账一致
-function grainPartyEntries(type, pid) {
-  const isC = type === 'customers';
-  const out = [];
-  const allConfs = (db.grainConfirmations || []).filter(c => c && c.status === '已审核');
-  for (const o of (db.grainDocs || [])) {
-    if (!o || o.status === '已作废') continue;
-    const isOut = o.dir === 'out';
-    const docConfs = isOut ? allConfs.filter(c => c.outDocId === o.id) : [];
-    const hasConf = docConfs.length > 0;
-    const baseAmt = isOut && hasConf ? +sum(docConfs, c => +c.totalAmount || 0).toFixed(2) : +((+o.totalAmount||0)-(o.settlementReduction||0)).toFixed(2);
-    const docAmt = baseAmt, docPaid = +o.paid || 0, docUnpaid = Math.max(0, +(docAmt - docPaid).toFixed(2));
-    const confMeta = isOut ? { confirmed: hasConf, confirmNo: docConfs.map(c => c.no).join('、') } : { confirmed: true, confirmNo: '' };
-    if (isC) {
-      if (!isOut) continue;
-      const splits = Array.isArray(o.splits) ? o.splits : [];
-      if (splits.length) {
-        if (pid) {
-          const mine = splits.filter(s => s && s.customerId === pid);
-          if (mine.length) {
-            const amt = +(sum(mine, s => +(s.settleAmount ?? s.allocAmount ?? 0))*(o.settlementReduction&&o.totalAmount?docAmt/o.totalAmount:1)).toFixed(2);
-            const paid = o.settlementReduction ? amt : docAmt > 0 ? +Math.min(amt, docPaid * (amt / docAmt)).toFixed(2) : 0;
-            out.push({ doc: o, id: o.id, no: o.no, date: o.date, amount: amt, paid, unpaid: Math.max(0, +(amt - paid).toFixed(2)), role: '混售分摊', ...confMeta });
-            continue;
-          }
-          if (o.stationId === pid) {
-            out.push({ doc: o, id: o.id, no: o.no, date: o.date, amount: docAmt, paid: docPaid, unpaid: docUnpaid, role: '收粮粮站', ...confMeta });
-          }
-        } else if (o.stationId || splits.some(s => s && s.customerId)) {
-          out.push({ doc: o, id: o.id, no: o.no, date: o.date, amount: docAmt, paid: docPaid, unpaid: docUnpaid, role: '混售出库', ...confMeta });
-        }
-      } else {
-        const cids = uniq([o.partyId && (o.partyType === 'customer' || !o.partyType) ? o.partyId : '', o.stationId || ''].filter(Boolean));
-        if (pid ? cids.includes(pid) : cids.length > 0) {
-          out.push({ doc: o, id: o.id, no: o.no, date: o.date, amount: docAmt, paid: docPaid, unpaid: docUnpaid, role: o.stationId === pid && o.partyId !== pid ? '收粮粮站' : '售粮客户', ...confMeta });
-        }
-      }
-    } else {
-      if (isOut) continue;
-      if (o.partyId && (o.partyType === 'supplier' || !o.partyType) && (!pid || o.partyId === pid)) {
-        out.push({ doc: o, id: o.id, no: o.no, date: o.date, amount: docAmt, paid: docPaid, unpaid: docUnpaid, role: '收购供应商', ...confMeta });
-      }
-    }
+// A new db snapshot invalidates the index. Round cumulative shares to conserve cents.
+let grainCache;
+function grainSplit(total, weights) {
+  const cents = Math.round(total * 100), base = sum(weights, x => x);
+  let weight = 0, assigned = 0;
+  return weights.map((w,i) => {
+    weight += w;
+    const target = i === weights.length-1 ? cents : base ? Math.round(cents * weight / base) : 0;
+    const amount = (target-assigned)/100;
+    assigned = target;
+    return amount;
+  });
+}
+function grainLedger() {
+  if (grainCache?.db === db) return grainCache;
+  const docs = new Map(), confirmations = new Map(), station = new Map(), customer = new Map();
+  const accounts = {customers:new Map(), suppliers:new Map()}, sales = new Map();
+  const settledPurchases = new Set();
+  const kpi = {receivable:0, payable:0, paid:0, advance:0, confirmedAmt:0, pendingCount:0};
+  for (const c of db.grainConfirmations || []) {
+    if (c.status !== '已审核') continue;
+    confirmations.set(c.id,c);
+    // The settlement API treats an absent legacy type as station.
+    (c.confirmType === 'customer' ? customer : station).set(c.outDocId,c);
   }
-  return out.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  // Customer-side confirmations are purchases. They never offset station receipts.
+  for (const s of db.grainSettlements || []) {
+    if (s.dir !== 'in' || !s.confirmationIds?.length || !['已审核','部分结算','已结算'].includes(s.status)) continue;
+    if (!s.confirmationIds.every(id=>confirmations.get(id)?.confirmType==='customer')) continue;
+    for (const id of s.confirmationIds) settledPurchases.add(id);
+    kpi.payable += Math.max(0,s.totalAmount-(s.prepaidAmount||0)-(s.paid||0));
+    kpi.paid += s.paid||0;
+  }
+  for (const o of db.grainDocs || []) {
+    docs.set(o.id,o);
+    if (['已作废','已驳回'].includes(o.status)) continue;
+    const out = o.dir === 'out', active = o.status === '正常';
+    const c = out && active ? station.get(o.id) : null;
+    const gross = +(c?.totalAmount ?? o.totalAmount) || 0;
+    const paid = +o.paid || 0;
+    // A negotiated reduction applies to the original ticket, not twice to the confirmed amount.
+    const amount = o.settlementReduction > 0 ? Math.max(0, +(o.totalAmount-o.settlementReduction).toFixed(2)) : gross;
+    const unpaid = Math.max(0, +(amount-paid).toFixed(2));
+    if (out && !c) { kpi.pendingCount++; kpi.advance += paid; }
+    else if (active) {
+      if (out) { kpi.confirmedAmt += gross; kpi.receivable += unpaid; }
+      else kpi.payable += unpaid;
+      kpi.paid += paid;
+    }
+    if (!active) continue;
+    const buy = customer.get(o.id);
+    if (out && buy && !settledPurchases.has(buy.id)) kpi.payable += +buy.totalAmount||0;
+    const base = {doc:o,id:o.id,no:o.no,date:o.date,amount,paid,unpaid,confirmed:!out||!!c,confirmNo:c?.no||''};
+    sales.set(o.id,base);
+    const index = out ? accounts.customers : accounts.suppliers;
+    const add = (id, role, part=base) => {
+      if (!index.has(id)) index.set(id,[]);
+      index.get(id).push({...part,role});
+    };
+    if (!out) {
+      if (o.partyId && (!o.partyType || o.partyType === 'supplier')) {
+        add(o.partyId,'收购供应商'); add(null,'收购供应商');
+      }
+      continue;
+    }
+    const parts = c?.allocations?.length ? c.allocations : (o.splits||[]);
+    const weights = new Map();
+    for (const a of parts) {
+      const id = a.partyId || a.customerId || '';
+      weights.set(id,(weights.get(id)||0) + Number(a.settleAmount ?? a.allocAmount ?? 0));
+    }
+    const mixed = !!o.splits?.length || weights.size > 1;
+    const ids = new Set();
+    if (mixed && weights.size) {
+      const amounts = grainSplit(amount,[...weights.values()]);
+      const pays = grainSplit(paid,amounts);
+      [...weights.keys()].forEach((id,i)=>{
+        if (!id) return;
+        ids.add(id);
+        add(id,'混售分摊',{...base,amount:amounts[i],paid:pays[i],unpaid:Math.max(0,+(amounts[i]-pays[i]).toFixed(2))});
+      });
+    } else if (o.partyId && (!o.partyType || o.partyType==='customer')) {
+      ids.add(o.partyId); add(o.partyId,'售粮客户');
+    }
+    if (o.stationId && !ids.has(o.stationId)) { ids.add(o.stationId); add(o.stationId,'收粮粮站'); }
+    if (ids.size) add(null,mixed?'混售出库':'售粮客户');
+  }
+  for (const index of Object.values(accounts)) {
+    for (const rows of index.values()) rows.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
+  }
+  return grainCache = {db,docs,confirmations,station,customer,accounts,sales,kpi};
+}
+function grainPartyEntries(type, pid) {
+  return grainLedger().accounts[type]?.get(pid || null) || [];
 }
 const grainPartyDue = (kind, pid) => +sum(grainPartyEntries(kind === 'sales' ? 'customers' : 'suppliers', pid), e => e.unpaid).toFixed(2);
 function grainUnlinkedDocs(type) {
@@ -4140,9 +4190,106 @@ function pageAging() {
 
 /* ---------- 往来对账单：按往来单位和期间列出收发货明细，销售 / 采购模块启用时带上应收应付 ---------- */
 function normPartyName(o) {
-  const raw = String((o && o.party) || '').trim();
-  if (!raw) return '';
-  return o && o.srcOrderKind === 'grain' ? raw.replace(/\s*(?:\([^)]*\)|（[^）]*）|·\s*\S+)\s*$/, '').trim() : raw;
+  const raw = String(o?.party || '').trim();
+  if (o?.srcOrderKind !== 'grain') return raw;
+  const doc = grainLedger().docs.get(o.srcOrderId);
+  if (doc?.farmerName) return doc.farmerName.trim();
+  const plate = String(doc?.plateNo || o.plateNo || '').trim();
+  if (plate && !o.plateStoredSeparately) {
+    for (const tail of [' ('+plate+')','（'+plate+'）',' · '+plate]) {
+      if (raw.endsWith(tail)) return raw.slice(0,-tail.length).trim();
+    }
+  }
+  return raw;
+}
+// Use source links and direction. Only unlinked parties fall back to an exact name.
+function grainStatement(name, from, to) {
+  const {confirmations,station,customer,sales} = grainLedger();
+  const ids = new Set([...(db.customers||[]),...(db.suppliers||[])].filter(p=>p.name===name).map(p=>p.id));
+  const match = (id,label) => id ? ids.has(id) : !!name && label===name;
+  const inPeriod = o => o.date >= from && o.date <= to;
+  const rows = [], sources = new Map();
+  const add = (o,kind,desc,amount,paid,group) => rows.push({date:o.date,no:o.no,kind,desc,amount,paid,group});
+  // Limit a shared settlement to this party's allocation.
+  function share(o,c,amount,paid,allocations=c?.allocations) {
+    const sale = o.dir==='out' && c?.confirmType!=='customer';
+    if (sale && o.stationId && ids.has(o.stationId)) return {amount,paid};
+    if (allocations?.length) {
+      const weights=allocations.map(a=>+a.settleAmount||0);
+      const amounts=grainSplit(amount,weights), pays=grainSplit(paid,weights);
+      let value=0, received=0, found=false;
+      allocations.forEach((a,i)=>{
+        if (!match(a.partyId || a.customerId,a.customerName)) return;
+        value+=amounts[i]; received+=pays[i]; found=true;
+      });
+      if (found) return {amount:+value.toFixed(2), paid:+received.toFixed(2)};
+      if (allocations.some(a=>a.partyId) || allocations.length>1) return null;
+    }
+    return match(o.partyId,o.farmerName) ? {amount,paid} : null;
+  }
+  for (const e of sales.values()) {
+    const o=e.doc;
+    const record=(dir,c,amount,paid)=>{
+      const ref=c||o;
+      sources.set(dir+'|'+o.id,{o,c,ref,amount,paid});
+    };
+    if (o.dir!=='out') record('in',null,e.amount,e.paid);
+    else {
+      record('out',station.get(o.id),e.amount,e.paid);
+      const buy=customer.get(o.id);
+      if (buy) record('in',buy,buy.totalAmount,0);
+    }
+  }
+  // Remove posted settlement payments from the source before reporting them by settlement date.
+  const direct = new Map();
+  for (const f of db.finance||[]) if (['粮食销售','农产品收购'].includes(f.category))
+    direct.set(f.ref,(direct.get(f.ref)||0)+f.amount);
+  for (const s of db.grainSettlements||[]) {
+    if (s.status==='已作废') continue;
+    const docIds = s.docIds?.length ? s.docIds : [...new Set((s.confirmationIds||[]).map(id=>confirmations.get(id)?.outDocId))];
+    const linked = docIds.map(id=>sources.get(s.dir+'|'+id));
+    if (!linked.length || linked.some(x=>!x)) continue;
+    const allocs = s.allocations||[];
+    const parts = linked.map(({o,c})=>allocs.filter(a=>a.outDocId===o.id || (c && a.confirmId===c.id) ||
+      (!a.outDocId && !a.confirmId && (linked.length===1 || (a.partyId ? a.partyId===o.partyId : a.customerName===o.farmerName)))));
+    // Legacy grouped rows can cover multiple tickets. Distribute each group's value once.
+    const groupTotals = new Map();
+    for (let i=0;i<parts.length;i++) for (const a of parts[i])
+      groupTotals.set(a,(groupTotals.get(a)||0)+linked[i].amount);
+    const weights = linked.map((x,i)=>parts[i].length
+      ? sum(parts[i],a=>groupTotals.get(a) ? a.settleAmount*x.amount/groupTotals.get(a) : 0) : x.amount);
+    const amounts = grainSplit(s.totalAmount,weights);
+    let remaining = Math.round((s.appliedAmount||0)*100);
+    const applied = linked.map(({o,paid})=>{
+      if (o.dir!==s.dir || !remaining) return 0;
+      const posted = s.appliedByDoc?.[o.id] ?? Math.max(0,paid-(direct.get(o.no)||0));
+      const cents = Math.min(remaining,Math.round(posted*100));
+      remaining -= cents;
+      return cents/100;
+    });
+    const extra = grainSplit(Math.max(0,(s.paid||0)-sum(applied,x=>x)),weights);
+    let gross=0, settled=0, include=false;
+    linked.forEach((x,i)=>{
+      x.paid = Math.max(0,+(x.paid-applied[i]).toFixed(2));
+      const part=share(x.o,x.c,amounts[i],applied[i]+extra[i],parts[i].length ? parts[i] : x.c?.allocations);
+      if (!part) return;
+      gross+=part.amount; settled+=part.paid; include=true;
+    });
+    if (include && inPeriod(s)) add(s,'汇总结算单',s.title||'',+gross.toFixed(2),+settled.toFixed(2),'summary');
+  }
+  for (const {o,c,ref,amount,paid} of sources.values()) {
+    if (!inPeriod(ref)) continue;
+    const sale=o.dir==='out' && !c;
+    if (sale && !paid) continue;
+    const part=share(o,c,amount,paid);
+    if (!part) continue;
+    const isOut=c && c.confirmType!=='customer';
+    const label=sale?'售粮预收':!c?'收购入库单':isOut?'销售确认单':'收购确认单';
+    add(ref,label,o.productName||'',sale ? 0 : part.amount,part.paid,sale?'advance':isOut?'sale':'buy');
+  }
+  rows.sort((a,b)=>a.date.localeCompare(b.date));
+  const total=k=>+sum(rows.filter(r=>r.group===k),r=>r.amount).toFixed(2);
+  return {rows,buy:total('buy'),sale:total('sale'),summary:total('summary'),paid:+sum(rows,r=>r.paid).toFixed(2)};
 }
 function statementData(name, from, to, priceBy, dateBy = 'order') {
   const docs = db.stockDocs.filter(o => o.status === '正常' && normPartyName(o) === name && o.date >= from && o.date <= to)
@@ -4215,24 +4362,15 @@ function statementHtml(name, from, to, mo, print) {
     <tr><td colspan="5"><b>期初余额</b></td><td class="num r"><b>${a.open.toFixed(2)}</b></td></tr>
     ${a.ev.map(e => `<tr><td>${e.date}</td><td>${esc(e.no)}</td><td>${esc(e.text)}</td><td class="num r">${e.add ? e.add.toFixed(2) : ''}</td><td class="num r">${e.sub ? e.sub.toFixed(2) : ''}</td><td class="num r">${e.bal.toFixed(2)}</td></tr>`).join('')}
     <tr><td colspan="5"><b>期末余额</b></td><td class="num r"><b>${a.close.toFixed(2)}</b></td></tr></tbody></table>`).join('') : '';
-  const cust = (db.customers || []).find(c => c.name === name), sup = (db.suppliers || []).find(s => s.name === name);
-  const gIn = (db.grainDocs || []).filter(o => o.status === '正常' && o.dir !== 'out' && ((sup && o.partyId === sup.id) || o.farmerName === name) && o.date >= from && o.date <= to);
-  const gConfs = (db.grainConfirmations || []).filter(c => c.status === '已审核' && ((cust && (c.customerId === cust.id || (byId(db.grainDocs || [], c.outDocId) || {}).partyId === cust.id)) || c.customerName === name || c.stationName === name) && (c.date || '') >= from && (c.date || '') <= to);
-  const gSettles = (db.grainSettlements || []).filter(s => s.status !== '已作废' && (s.partyName === name || (s.title || '').includes(name)));
-  let grainSec = '';
-  if (mo && (gIn.length || gConfs.length || gSettles.length)) {
-    const gInTot = sum(gIn, o => +o.totalAmount || 0), gConfTot = sum(gConfs, c => +c.totalAmount || 0);
-    const gPaid = sum(gIn, o => +o.paid || 0) + sum(gSettles, s => +s.paid || 0);
-    const gSettleTot = sum(gSettles, s => +s.payableAmount || +s.totalAmount || 0);
-    grainSec = `<h4 style="margin:18px 0 6px">粮食业务对账与汇总结算${!print && can('grain.pay') ? ' <button class="btn sm" onclick="ui.agriTab=\'settle\';go(\'agri\')" style="margin-left:8px">前往汇总结算单</button>' : ''}</h4>
-      <table class="${cls}"><thead><tr><th>日期</th><th>单号</th><th>类型</th><th>品种 / 说明</th><th class="num r">确认金额</th><th class="num r">已结金额</th></tr></thead><tbody>
-      ${gIn.map(o => `<tr><td>${o.date}</td><td>${esc(o.no)}</td><td>收购入库单</td><td>${esc(o.productName || '')} ${num(o.netWeight || 0)}${esc(o.unit || '')}</td><td class="num r">${money(o.totalAmount)}</td><td class="num r">${money(o.paid || 0)}</td></tr>`).join('')}
-      ${gConfs.map(c => `<tr><td>${esc(c.date || '')}</td><td>${esc(c.no)}</td><td>销售确认单</td><td>${esc(c.productName || c.outDocNo || '')} ${num(c.stationWeight || 0)}${esc(c.unit || '')}</td><td class="num r">${money(c.totalAmount)}</td><td class="num r">-</td></tr>`).join('')}
-      ${gSettles.map(s => `<tr><td>${esc(s.date || '')}</td><td>${esc(s.no)}</td><td>汇总结算单</td><td>${esc(s.title || '')}（${esc(s.status || '')}）</td><td class="num r">${money(s.payableAmount ?? s.totalAmount ?? 0)}</td><td class="num r">${money(s.paid || 0)}</td></tr>`).join('')}
-      <tr><td colspan="4" class="r"><b>粮食对账汇总</b></td><td class="num r"><b>收购 ${money(gInTot)} / 确认销售 ${money(gConfTot)}${gSettleTot ? ' / 汇总结算 ' + money(gSettleTot) : ''}</b></td><td class="num r"><b>已结 ${money(gPaid)}</b></td></tr>
-      </tbody></table>`;
-  }
-  return tbl + acc + grainSec;
+  if (!mo) return tbl+acc;
+  const g=grainStatement(name,from,to);
+  if (!g.rows.length) return tbl+acc;
+  const link=!print && can('grain.pay') ? '<button class="btn sm" onclick="ui.agriTab=\'settle\';go(\'agri\')">前往汇总结算单</button>' : '';
+  return tbl+acc+`<h4>粮食业务对账与汇总结算 ${link}</h4>
+    <table class="${cls}"><thead><tr><th>日期</th><th>单号</th><th>类型</th><th>品种 / 说明</th><th class="num r">确认金额</th><th class="num r">已结金额</th></tr></thead><tbody>
+    ${g.rows.map(r=>`<tr><td>${esc(r.date)}</td><td>${esc(r.no)}</td><td>${r.kind}</td><td>${esc(r.desc)}</td><td class="num r">${money(r.amount)}</td><td class="num r">${money(r.paid)}</td></tr>`).join('')}
+    <tr><td colspan="4">粮食对账汇总</td><td>收购 ${money(g.buy)} / 确认销售 ${money(g.sale)} / 汇总结算 ${money(g.summary)}</td><td>已结 ${money(g.paid)}</td></tr>
+    </tbody></table>`;
 }
 function stPrint() {
   const mo = canMoney();
@@ -4247,8 +4385,17 @@ function stPrint() {
 }
 function stExport() {
   const mo = canMoney(), d = statementData(ui.stName, ui.stFrom, ui.stTo, ui.stBy, ui.stDateBy);
-  exportCSV(`往来对账_${ui.stName}_${ui.stFrom}_${ui.stTo}`, ['日期', '单号', '类型', '商品编码', '商品', '规格型号', '单位', '收货数量', '发货数量', ...(mo ? ['币种', '单价', '金额'] : []), '备注'],
-    d.lines.map(x => [x.o.date, x.o.no, x.o.type, x.p.sku, x.p.name, x.p.spec || '', x.unit, x.inQ || '', x.outQ || '', ...(mo ? [x.currency,(+x.price).toFixed(2), x.amount.toFixed(2)] : []), [x.i.note, snText(x.i.serials)].filter(Boolean).join('；')]));
+  const headers = ['日期', '单号', '类型', '商品编码', '商品', '规格型号', '单位', '收货数量', '发货数量', ...(mo ? ['币种', '单价', '金额'] : []), '备注'];
+  const rows=d.lines.map(x=>[x.o.date,x.o.no,x.o.type,x.p.sku,x.p.name,x.p.spec||'',x.unit,x.inQ||'',x.outQ||'',...(mo?[x.currency,x.price.toFixed(2),x.amount.toFixed(2)]:[]),[x.i.note,snText(x.i.serials)].filter(Boolean).join('；')]);
+  if (mo) {
+    const g=grainStatement(ui.stName,ui.stFrom,ui.stTo);
+    if (g.rows.length) {
+      rows.push([],['粮食业务对账与汇总结算'],['日期','单号','类型','品种 / 说明','确认金额','已结金额']);
+      for (const r of g.rows) rows.push([r.date,r.no,r.kind,r.desc,r.amount.toFixed(2),r.paid.toFixed(2)]);
+      rows.push(['粮食对账汇总','收购',g.buy,'确认销售',g.sale,'汇总结算',g.summary,'已结',g.paid]);
+    }
+  }
+  exportCSV(`往来对账_${ui.stName}_${ui.stFrom}_${ui.stTo}`,headers,rows);
 }
 
 /* ---------- 序列号查询 ---------- */
@@ -9381,31 +9528,14 @@ function grainBackfillModal(type) {
 
 /* ================= 页面：农业 / 粮食购销过磅（#135 + #141/#147/#148/#155） ================= */
 const grainFinPays = o => db.finance.filter(f => f.ref === o.no && f.category === (o.dir === 'out' ? '粮食销售' : '农产品收购'));
-function grainConfirmedSales(outDocs, confirmations) {
-  const approved = (confirmations || []).filter(c => c && c.status === '已审核');
-  let confirmedAmt = 0, confirmedCount = 0, pendingCount = 0, pendingAmt = 0;
-  for (const o of (outDocs || [])) {
-    if (!o || o.status === '已作废' || o.status === '已驳回') continue;
-    const confs = o.status === '正常' ? approved.filter(c => c.outDocId === o.id) : [];
-    if (confs.length > 0) {
-      confirmedCount++;
-      confirmedAmt += sum(confs, c => +c.totalAmount || 0);
-    } else {
-      pendingCount++;
-      pendingAmt += +o.totalAmount || 0;
-    }
-  }
-  return { confirmedAmt: +confirmedAmt.toFixed(2), confirmedCount, pendingCount, pendingAmt: +pendingAmt.toFixed(2) };
-}
 function pageAgri() {
   const agTabs=[['calendar','工作 / 农事日历',can('farm.view')],['field','田间管理',can('field.view')],['vehicles','车辆信息',can('grain.view')],['grain','粮食购销过磅',can('grain.view')],['transports','运输单据',can('grain.view')],['returns','粮食退货',can('grain.view')],['drying','烘干结算',can('grain.view')],['confirms','确认单',can('grain.view')],['settle','汇总结算单',can('grain.pay')]].filter(x=>x[2]).map(([k,n])=>[k,n]);
   if(!agTabs.some(x=>x[0]===ui.agriTab))ui.agriTab=agTabs[0]?.[0]||'contracts';
   const rows = db.grainDocs || [], ok = rows.filter(o => o.status === '正常');
   const inOk = ok.filter(o => o.dir !== 'out'), outOk = ok.filter(o => o.dir === 'out');
   const totInNet = sum(inOk, o => o.netWeight), totOutNet = sum(outOk, o => o.netWeight);
-  const gSales = grainConfirmedSales(rows.filter(o => o.dir === 'out'), db.grainConfirmations || []);
-  const totInAmt = sum(inOk, o => o.totalAmount);
-  const totAmt = +(totInAmt + gSales.confirmedAmt).toFixed(2), totPaid = sum(ok, o => o.paid || 0), totUnpaid = Math.max(0, +(totAmt - totPaid - sum(ok,o=>o.settlementReduction||0)).toFixed(2));
+  const gSales = grainLedger().kpi;
+  const totPaid = gSales.paid, totUnpaid = gSales.receivable + gSales.payable;
   $('#view').innerHTML = pageHead('农业与粮食管理', '田间管理、车辆信息、粮食购销过磅、运输单据、粮食退货、烘干结算、确认单与汇总结算单') + `
   ${tabs('agriTab',agTabs)}
   <div id="agriBody"></div>`;
@@ -9431,8 +9561,8 @@ function pageAgri() {
   agriBody.innerHTML = `<div class="grid g4 mb">
     ${kpi('入库总净重', num(totInNet), 'box', 'primary', `<div class="trend"><span>入库 ${inOk.length} 车</span></div>`)}
     ${kpi('出库总净重', num(totOutNet), 'truck', 'blue', `<div class="trend"><span>出库 ${outOk.length} 车</span></div>`)}
-    ${kpi('已结算金额', moneyK(totPaid), 'wallet', 'green', `<div class="trend"><span>已确认收入 ${moneyK(gSales.confirmedAmt)}${gSales.pendingCount ? ` · 待确认售粮 ${gSales.pendingCount} 车` : ''}</span></div>`)}
-    ${kpi('待结算尾款', `<span class="${totUnpaid > 0.001 ? 'neg' : 'pos'}">${moneyK(totUnpaid)}</span>`, 'wallet', 'orange')}
+    ${kpi('已结算金额', moneyK(totPaid), 'wallet', 'green', `<div class="trend"><span>已确认收入 ${moneyK(gSales.confirmedAmt)}${gSales.pendingCount ? ` · 待确认售粮 ${gSales.pendingCount} 车 · 预收 ${moneyK(gSales.advance)}` : ''}</span></div>`)}
+    ${kpi('待结算尾款', `<span class="${totUnpaid > 0.001 ? 'neg' : 'pos'}">${moneyK(totUnpaid)}</span>`, 'wallet', 'orange', `<div class="trend">应收 ${moneyK(gSales.receivable)} · 应付 ${moneyK(gSales.payable)}</div>`)}
   </div>
   <div class="card">${toolbar('grain', {placeholder:'搜索单号 / 农户客户 / 电话 / 车牌 / 品种', filters, buttons:btns})}<div id="list-grain"></div></div>`;
   mountList('grain', {rows:() => rows, search:o => o.no + o.farmerName + (o.farmerPhone || '') + (o.plateNo || '') + o.productName + (o.category || ''), filters, empty:'暂无粮食过磅记录，点击右上角「新建收粮入库」或「新建售粮出库」开始', columns:[
@@ -9445,7 +9575,7 @@ function pageAgri() {
     {t:'运费', cls:'num', r:o => o.freightFee > 0 ? `${money(o.freightFee)}<div class="sub-t">${o.freightPayer === 'self' ? '垫付已扣' : '客户自付'}</div>` : '<span class="sub-t">-</span>'},
     {t:'结算 / 已结', cls:'num', r:o => { const up = Math.max(0, +(o.totalAmount - (o.settlementReduction||0) - (o.paid || 0)).toFixed(2)); return `<b>${money(o.totalAmount)}</b><div class="sub-t ${up > 0.001 ? 'neg' : 'pos'}">已结 ${money(o.paid || 0)}</div>`; }, s:o => o.totalAmount},
     {t:'状态', r:o => badge(o.status) + (o.photos && o.photos.length ? ` <span class="badge blue plain">图${o.photos.length}</span>` : '') + (o.splits && o.splits.length ? ` <span class="badge purple plain">分摊${o.splits.length}户</span>` : '')},
-    {t:'操作', r:o => { const up = o.totalAmount - (o.settlementReduction||0) - (o.paid || 0); return `<div class="ops">${tbtn('查看', 'grainView', o.id)}${can('grain.create')&&o.status!=='已作废'&& !(o.paid > 0.001) ? tbtn('修改', 'grainEdit', o.id) : ''}${can('grain.pay')&&o.status === '正常' && up > 0.001 ? tbtn(o.dir === 'out' ? '收款' : '付款', 'grainPay', o.id, 'primary') : ''}${tbtn('打印', 'grainPrint', o.id)}${can('grain.void')&&o.status !== '已作废' && !(o.paid > 0.001) ? tbtn('作废', 'grainVoid', o.id, 'danger-text') : ''}${can('grain.void')&&o.status === '已作废' ? tbtn('删除', 'grainDel', o.id, 'danger-text') : ''}</div>`; }}
+    {t:'操作', r:o => { const up = o.totalAmount - (o.settlementReduction||0) - (o.paid || 0); return `<div class="ops">${tbtn('查看', 'grainView', o.id)}${can('grain.create')&&o.status!=='已作废'&& !(o.paid > 0.001) ? tbtn('修改', 'grainEdit', o.id) : ''}${can('grain.pay')&&o.status === '正常' && up > 0.001 ? tbtn(o.dir === 'out' ? '收款' : '付款', 'grainPay', o.id, 'primary') : ''}${tbtn('打印', 'grainPrint', o.id)}${can('grain.void')&&o.status !== '已作废' && !(o.paid > 0.001) ? tbtn('作废', 'grainVoid', o.id, 'danger-text') : ''}${can('grain.delete')&&o.status === '已作废' ? tbtn('删除', 'grainDel', o.id, 'danger-text') : ''}</div>`; }}
   ], exp:{name:'粮食购销过磅台账', cols:[['单号', o => o.no], ['方向', o => o.dir === 'out' ? '出库' : '入库'], ['类别', o => o.category || ''], ['日期', o => o.date], ['往来方', o => o.farmerName], ['电话', o => o.farmerPhone], ['车牌号', o => o.plateNo], ['品种', o => o.productName], ['单位', o => o.unit], ['仓库', o => whName(o.wh)], ['毛重', o => o.grossWeight], ['皮重', o => o.tareWeight], ['水份%', o => o.moisture], ['标准水份%', o => o.stdMoisture], ['杂质%', o => o.impurity], ['结算净重', o => o.netWeight], ['单价', o => o.unitPrice], ['运费', o => o.freightFee || 0], ['结算总额', o => o.totalAmount], ['已结金额', o => o.paid], ['状态', o => o.status], ['备注', o => o.note]]}});
 }
 function grainPriceDefault(p,dir,unit){
@@ -9708,7 +9838,7 @@ function grainView(id) {
     ${o.note ? `<p style="margin-top:10px;color:var(--muted)">备注：${esc(o.note)}</p>` : ''}
     ${pays.length ? `<h4 style="margin:16px 0 8px">结算记录</h4><table class="tbl compact"><tbody>${pays.map(f => `<tr><td>${f.date}</td><td>${esc(acctName(f))}</td><td class="num">${money(f.amount)}</td><td class="sub-t">${esc(f.note || '')}</td><td style="width:1%"><div class="ops">${o.status === '正常' ? tbtn('删除', 'grainDelPay', o.id + '|' + f.id, 'danger-text') : ''}</div></td></tr>`).join('')}</tbody></table>` : ''}
   </div></div>
-  <div class="m-foot" style="flex-wrap:wrap"><span style="margin-right:auto;display:flex;gap:8px">${o.status === '正常' && !(o.paid > 0.001) ? `<button class="btn danger-text" data-act="grainVoid" data-id="${o.id}">作废</button>` : ''}${o.status === '已作废' && can('grain.void') ? `<button class="btn danger-text" data-act="grainDel" data-id="${o.id}">删除单据</button>` : ''}${o.status === '正常' && up > 0.001 ? `<button class="btn primary" data-act="grainPay" data-id="${o.id}">${ic('coin')}${isOut ? '登记收款' : '登记预付款'}</button>` : ''}${o.status !== '已作废' && can('grain.create') ? `<button class="btn" data-act="grainLinkParty" data-id="${o.id}">关联往来档案</button>` : ''}${o.status === '正常' ? `<button class="btn" id="grSignBtn">${o.signature ? '重新签字' : '手写签字'}</button>` : ''}</span>
+  <div class="m-foot" style="flex-wrap:wrap"><span style="margin-right:auto;display:flex;gap:8px">${o.status === '正常' && !(o.paid > 0.001) ? `<button class="btn danger-text" data-act="grainVoid" data-id="${o.id}">作废</button>` : ''}${o.status === '已作废' && can('grain.delete') ? `<button class="btn danger-text" data-act="grainDel" data-id="${o.id}">删除单据</button>` : ''}${o.status === '正常' && up > 0.001 ? `<button class="btn primary" data-act="grainPay" data-id="${o.id}">${ic('coin')}${isOut ? '登记收款' : '登记预付款'}</button>` : ''}${o.status !== '已作废' && can('grain.create') ? `<button class="btn" data-act="grainLinkParty" data-id="${o.id}">关联往来档案</button>` : ''}${o.status === '正常' ? `<button class="btn" id="grSignBtn">${o.signature ? '重新签字' : '手写签字'}</button>` : ''}</span>
     <select class="select" id="gPaper">${Object.entries(PAPERS).map(([k, v]) => `<option value="${k}" ${(prefs.paper || 'a4') === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select>
     <button class="btn" data-act="grainPrint" data-id="${o.id}">${ic('printer')}打印单据</button><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
   if ($('#gPaper')) $('#gPaper').onchange = e => { prefs.paper = e.target.value; LS.set('prefs', prefs); };
@@ -10690,9 +10820,7 @@ function renderDryingSettle(body) {
 }
 function renderGrainSettle(body) {
   const rows = (db.grainDocs || []).filter(o => o.status==='正常');
-  const inRows = rows.filter(o => o.dir !== 'out'), outRows = rows.filter(o => o.dir === 'out');
-  const apUnpaid = sum(inRows, o => Math.max(0, o.totalAmount - (o.settlementReduction||0) - (o.paid || 0)));
-  const arUnpaid = sum(outRows, o => Math.max(0, o.totalAmount - (o.settlementReduction||0) - (o.paid || 0)));
+  const {payable:apUnpaid, receivable:arUnpaid} = grainLedger().kpi;
   const summaries = db.grainSettlements || [];
   const approvedConfs = (db.grainConfirmations || []).filter(c => c.status === '已审核');
   const sf = [
@@ -10774,9 +10902,8 @@ function renderGrainSettle(body) {
       }
       const chks = [...document.querySelectorAll('.gsDocChk:checked')];
       if (!chks.length) return toast('请先勾选过磅单', 'error');
-      const byName = Object.create(null);
-      chks.forEach(c => { const n = c.dataset.name; byName[n] = (byName[n] || 0) + (+c.dataset.w || 0); });
-      const sumSelf = Object.values(byName).reduce((a, b) => a + b, 0);
+      const selectedDocs = chks.map(c=>grainLedger().docs.get(c.value));
+      const sumSelf = sum(selectedDocs,d=>+d.netWeight||0);
       const stW = +$('#gsStW').value || sumSelf;
       const ded = +$('#gsDedPct').value || 0;
       const effW = +(stW * (1 - ded / 100)).toFixed(3);
@@ -10784,12 +10911,13 @@ function renderGrainSettle(body) {
       if (!+$('#gsStW').value) $('#gsStW').value = sumSelf;
       if (!+$('#gsStP').value) $('#gsStP').value = stP;
       let weightSoFar=0,assigned=0;
-      allocs = Object.entries(byName).map(([customerName, selfWeight]) => {
+      allocs = selectedDocs.map(doc => {
+        const customerName=doc.farmerName, selfWeight=+doc.netWeight||0;
         const ratio = sumSelf > 0 ? +(selfWeight / sumSelf).toFixed(4) : 0;
         weightSoFar+=selfWeight;const cumulative=sumSelf>0?Math.round(effW*weightSoFar/sumSelf*1000):0;
         const allocWeight=(cumulative-assigned)/1000;assigned=cumulative;
         const settleAmount = +(allocWeight * stP).toFixed(2);
-        return { customerName, selfWeight: +selfWeight.toFixed(3), ratio, allocWeight, unitPrice: +stP.toFixed(3), freightFee: 0, otherFee: 0, settleAmount, note: '' };
+        return { customerName, partyId:doc.partyId || '', outDocId:doc.id, outDocNo:doc.no, selfWeight: +selfWeight.toFixed(3), ratio, allocWeight, unitPrice: +stP.toFixed(3), freightFee: 0, otherFee: 0, settleAmount, note: '' };
       });
       drawAllocs();
     };
@@ -11692,30 +11820,36 @@ function repairView(id) {
     catch (e) { prompt('请复制以下内容发送给客户查看维修进度：', shareText); }
   };
   if ($('#rpAddPart')) $('#rpAddPart').onclick = async () => {
-    try { if (typeof reload === 'function') await reload(); } catch {}
+    const button = $('#rpAddPart');
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    try { await reload(); }
+    catch { return toast('刷新商品失败，请重新点击追加领料配件','error'); }
+    finally { button.disabled = false; }
+    if ($('#rpAddPart') !== button) return;
     const partProds = db.products.filter(p => !p.serial);
     const serialCnt = db.products.length - partProds.length;
-    const firstP = partProds[0] || null;
     const partWarranty = p => p ? (p.warranty || (p.shelfDays ? p.shelfDays + '天' : '')) : '';
     const partOptLabel = p => `${p.sku ? p.sku + ' · ' : ''}${p.name}${p.spec ? ' (' + p.spec + ')' : ''}（库 ${p.stock}${p.unit} / ¥${p.price || 0}）`;
     formModal({
       title: '追加维修领料配件 · ' + esc(o.no),
       fields: [
-        { n: 'productId', l: '选择配件商品', type: 'select', req: 1, opts: partProds.map(p => [p.id, partOptLabel(p)]) },
+        { n: 'productId', l: '选择配件商品', type: 'select', req: 1, opts: [['',partProds.length?'请选择配件商品':'没有可领用的配件商品'], ...partProds.map(p => [p.id, partOptLabel(p)])] },
         { n: 'qty', l: '领用数量', type: 'number', req: 1 },
         { n: 'price', l: '收费单价（自动带出商品售价，可改）', type: 'number' },
         { n: 'warranty', l: '保修期（选填，如：一年 / 365天）', ph: '如：一年 / 365天' },
         { n:'autoSupplierId',l:'缺料采购供应商',type:'select',opts:[['','请选择'],...db.suppliers.filter(x=>!x.archived).map(x=>[x.id,x.name])]},
         { n: 'autoPurchaseOnLack', l: '库存不足时允许出库并自动生成待审采购单补货', type: 'select', opts: [['1', '是（允许负库存领料并自动生成采购单）'], ['', '否（库存不足时拦截）']] }
       ],
-      data: { productId: firstP ? firstP.id : '', qty: 1, price: firstP && firstP.price != null ? firstP.price : '', warranty: partWarranty(firstP), autoPurchaseOnLack: '' },
+      data: { productId:'', qty:1, price:'', warranty:'', autoPurchaseOnLack: '' },
       okText: '确认领料并扣库',
       onSubmit: v => mutate('PUT', '/api/repairs/' + o.id, { ...approvePayload(), autoSupplierId:v.autoSupplierId, autoPurchaseOnLack: !!v.autoPurchaseOnLack, addParts: [{ productId: v.productId, qty: +v.qty, ...(v.price !== '' && v.price != null ? { price: +v.price } : {}), ...(v.warranty ? { warranty: v.warranty } : {}) }] }, '配件已领料出库').then(r => { if (r) repairView(o.id, approvedEditReason); })
     });
     const selEl = document.querySelector('#mform [name="productId"]');
     if (selEl) {
       selEl.id = 'rpPartSel';
-      if (typeof searchableSelect === 'function') searchableSelect('rpPartSel', '搜索商品编码 / 名称 / 规格');
+      searchableSelect('rpPartSel', '搜索商品编码 / 名称 / 规格', true);
+      $('#mOk').disabled = true;
       if (serialCnt > 0) {
         const hint = document.createElement('div');
         hint.className = 'sub-t';
@@ -11726,8 +11860,9 @@ function repairView(id) {
       selEl.addEventListener('change', () => {
         const p = byId(db.products, selEl.value);
         const pe = document.querySelector('#mform [name="price"]'), we = document.querySelector('#mform [name="warranty"]');
-        if (pe && p) pe.value = p.price != null ? p.price : '';
-        if (we && p) we.value = partWarranty(p);
+        $('#mOk').disabled = !p;
+        if (pe) pe.value = p?.price ?? '';
+        if (we) we.value = partWarranty(p);
       });
     }
   };
@@ -12337,12 +12472,19 @@ function finAdd(id) {
   const typeSel = $('#mform [name=type]');
   typeSel.onchange = () => { $('#dl-category').innerHTML = finCats(typeSel.value).map(c => `<option value="${esc(c)}">`).join(''); };
 }
-function searchableSelect(id, ph) {
+function searchableSelect(id, ph, requireMatch=false) {
   const select=document.getElementById(id), input=document.createElement('input');
   input.type='search';input.placeholder=ph||'搜索单号 / 往来单位';input.setAttribute('aria-label',ph||'搜索关联单据');select.before(input);
   let options=[];
   const refresh=()=>{input.value='';options=[...select.options].map(o=>({value:o.value,text:o.textContent}));};
-  input.oninput=()=>{const selected=select.value,q=input.value.trim().toLowerCase();select.innerHTML=options.filter(o=>!o.value||o.value===selected||o.text.toLowerCase().includes(q)).map(o=>`<option value="${esc(o.value)}" ${o.value===selected?'selected':''}>${esc(o.text)}</option>`).join('');select.value=selected;};
+  input.oninput=()=>{
+    const selected=select.value, q=input.value.trim().toLowerCase();
+    const filtered=options.filter(o=>!o.value || (!requireMatch && o.value===selected) || o.text.toLowerCase().includes(q));
+    const empty=requireMatch && !filtered.some(o=>o.value);
+    select.innerHTML=filtered.map(o=>`<option value="${esc(o.value)}" ${o.value===selected?'selected':''}>${esc(empty?'没有匹配的配件商品':o.text)}</option>`).join('');
+    select.value=filtered.some(o=>o.value===selected) ? selected : '';
+    if (requireMatch && select.value!==selected) select.dispatchEvent(new Event('change'));
+  };
   refresh();return refresh;
 }
 function invModal(id) {
@@ -12575,17 +12717,23 @@ function pageEmployees() {
       </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="abSave">确认批量打卡</button></div>`, 'lg');
       $('#abAll').onchange = e => { $$('#abRows .ab-chk').forEach(c => { c.checked = e.target.checked; }); };
       $('#abDefDays').onchange = e => { const v = e.target.value; $$('#abRows .ab-days').forEach(inp => { inp.value = v; }); };
-      $('#abSave').onclick = async () => {
-        const date = $('#abDate').value || today(), defNote = $('#abDefNote').value.trim();
+      const attendanceKey = safeUUID();
+      $('#abSave').onclick = async e => {
+        const btn = e.currentTarget;
+        if (btn.disabled) return;
+        const date = $('#abDate').value, defNote = $('#abDefNote').value.trim();
         const items = [...$$('#abRows tr')].filter(tr => tr.querySelector('.ab-chk').checked).map(tr => ({
           empId: tr.dataset.emp,
-          days: +tr.querySelector('.ab-days').value || 0,
-          overtime: +tr.querySelector('.ab-ot').value || 0,
+          days: tr.querySelector('.ab-days').value,
+          overtime: tr.querySelector('.ab-ot').value,
           note: tr.querySelector('.ab-note').value.trim() || defNote
         }));
         if (!items.length) return toast('请至少勾选一名员工', 'error');
-        const r = await mutate('POST', '/api/attendance/batch', { date, items }, `已批量打卡 ${items.length} 人`);
-        if (r) closeModal();
+        if (!date) return toast('请选择有效的打卡日期','error');
+        btn.disabled = true;
+        try {
+          await mutate('POST', '/api/attendance/batch', { date, items, idempotencyKey:attendanceKey }, `已批量打卡 ${items.length} 人`);
+        } finally { btn.disabled = false; }
       };
     };
     $('#attAddBtn').onclick = () => {
@@ -12627,7 +12775,7 @@ function pageEmployees() {
           </div>
           ${repSummary ? `<div style="padding:6px 10px;margin-bottom:8px;border-radius:6px;background:var(--panel2);font-size:12px"><b>临工代表统一领薪汇总：</b>${repSummary}</div>` : ''}
           <div class="table-wrap"><table class="tbl compact"><thead><tr><th>姓名</th><th>身份证号</th><th>状态 / 代表 / 项目</th><th>开户行 / 卡号</th><th class="num">出勤天</th><th class="num">基本薪资</th><th class="num">加班</th><th class="num">奖金</th><th class="num">维修提成</th><th class="num">罚款</th><th class="num">实发工资</th><th>备注（代领/代发）</th></tr></thead><tbody>
-            ${(p.items || []).map(i => { const idc = i.idCard || (byId(db.employees, i.empId) || {}).idCard || ''; return `<tr><td><b>${esc(i.empName)}</b></td><td><span class="sub-t">${esc(idc || '-')}</span></td><td>${badge(i.status)}${i.tempRep ? ` <span class="sub-t">代:${esc(i.tempRep)}</span>` : ''}${i.project ? ` <span class="badge blue plain">${esc(i.project)}</span>` : ''}</td><td><span class="sub-t">${esc([i.bankName, i.bankAccount].filter(Boolean).join(' ') || '-')}</span></td><td class="num">${i.days}</td><td class="num">${money(i.basePay)}</td><td class="num">${money(i.overtime)}</td><td class="num pos">${money(i.bonus)}</td><td class="num pos">${money(i.commission || 0)}</td><td class="num neg">${money(i.fine)}</td><td class="num"><b>${money(i.netPay)}</b></td><td><input data-pr-note="${p.id}|${esc(i.empId)}" value="${esc(i.note || '')}" placeholder="如：张三代领" style="min-width:120px;height:26px;padding:0 6px"></td></tr>`; }).join('')}
+            ${(p.items || []).map(i => { const idc = i.idCard ? i.idCard.slice(0,3)+'********'+i.idCard.slice(-4) : '未留存'; return `<tr><td><b>${esc(i.empName)}</b></td><td><span class="sub-t">${esc(idc || '-')}</span></td><td>${badge(i.status)}${i.tempRep ? ` <span class="sub-t">代:${esc(i.tempRep)}</span>` : ''}${i.project ? ` <span class="badge blue plain">${esc(i.project)}</span>` : ''}</td><td><span class="sub-t">${esc([i.bankName, i.bankAccount].filter(Boolean).join(' ') || '-')}</span></td><td class="num">${i.days}</td><td class="num">${money(i.basePay)}</td><td class="num">${money(i.overtime)}</td><td class="num pos">${money(i.bonus)}</td><td class="num pos">${money(i.commission || 0)}</td><td class="num neg">${money(i.fine)}</td><td class="num"><b>${money(i.netPay)}</b></td><td><input data-pr-note="${p.id}|${esc(i.empId)}" value="${esc(i.note || '')}" placeholder="如：张三代领" style="min-width:120px;height:26px;padding:0 6px"></td></tr>`; }).join('')}
           </tbody></table></div></div>`;
       }).join('') : '<div class="empty">还没有生成工资表，请在右上角选择月份并点击「生成 / 刷新工资表」</div>'}
     </div></div>`;
@@ -12649,7 +12797,7 @@ function pageEmployees() {
         const body = `<div style="font-family:'SimSun',serif;font-size:12px;color:#000"><h2 style="text-align:center;margin:0 0 8px">${esc(db.settings.company)} · ${esc(p.month)} 员工工资签字表</h2>
           <div style="display:flex;justify-content:space-between;margin-bottom:6px"><span>编号：${esc(p.no)}</span><span>人数：${(p.items || []).length} 人</span><span>实发合计：${money(p.totalPay)}</span></div>
           <table style="width:100%;border-collapse:collapse" border="1" cellpadding="4"><thead><tr><th>姓名</th><th>身份证号</th><th>部门/项目</th><th>开户行/卡号</th><th>出勤</th><th>基本</th><th>加班</th><th>奖金</th><th>维修提成</th><th>罚款</th><th>实发工资</th><th>备注</th><th style="width:90px">员工签字</th></tr></thead><tbody>
-          ${(p.items || []).map(i => { const idc = i.idCard || (byId(db.employees, i.empId) || {}).idCard || ''; return `<tr><td>${esc(i.empName)}</td><td>${esc(idc)}</td><td>${esc([i.dept, i.project].filter(Boolean).join('/'))}</td><td>${esc([i.bankName, i.bankAccount].filter(Boolean).join(' '))}</td><td style="text-align:right">${i.days}</td><td style="text-align:right">${money(i.basePay)}</td><td style="text-align:right">${money(i.overtime)}</td><td style="text-align:right">${money(i.bonus)}</td><td style="text-align:right">${money(i.commission || 0)}</td><td style="text-align:right">${money(i.fine)}</td><td style="text-align:right"><b>${money(i.netPay)}</b></td><td>${esc(i.note || (i.tempRep ? '代:' + i.tempRep : ''))}</td><td></td></tr>`; }).join('')}
+          ${(p.items || []).map(i => { const idc = i.idCard || '未留存'; return `<tr><td>${esc(i.empName)}</td><td>${esc(idc)}</td><td>${esc([i.dept, i.project].filter(Boolean).join('/'))}</td><td>${esc([i.bankName, i.bankAccount].filter(Boolean).join(' '))}</td><td style="text-align:right">${i.days}</td><td style="text-align:right">${money(i.basePay)}</td><td style="text-align:right">${money(i.overtime)}</td><td style="text-align:right">${money(i.bonus)}</td><td style="text-align:right">${money(i.commission || 0)}</td><td style="text-align:right">${money(i.fine)}</td><td style="text-align:right"><b>${money(i.netPay)}</b></td><td>${esc(i.note || (i.tempRep ? '代:' + i.tempRep : ''))}</td><td></td></tr>`; }).join('')}
           </tbody></table><div style="display:flex;justify-content:space-between;margin-top:18px"><span>制表：${esc(ME.name)}</span><span>审核：__________</span><span>审批：__________</span></div></div>`;
         const w = window.open('', '_blank', 'width=960,height=680');
         if (w) { w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(p.month)} 工资签字表</title></head><body>${body}</body></html>`); w.document.close(); setTimeout(() => w.print(), 200); }
@@ -12659,7 +12807,7 @@ function pageEmployees() {
       if (ex) {
         const p = byId(pays, ex.dataset.prExp); if (!p) return;
         exportCSV(`工资表_${p.month}`, ['月份', '姓名', '身份证号', '部门', '关联项目', '状态', '临工代表', '开户行', '银行卡号', '出勤天', '基本薪资', '加班', '奖金', '维修提成', '罚款', '实发工资', '备注'],
-          (p.items || []).map(i => [p.month, i.empName, i.idCard || (byId(db.employees, i.empId) || {}).idCard || '', i.dept || '', i.project || '', i.status || '', i.tempRep || '', i.bankName || '', i.bankAccount || '', i.days, i.basePay, i.overtime, i.bonus, i.commission || 0, i.fine, i.netPay, i.note || '']));
+          (p.items || []).map(i => [p.month, i.empName, i.idCard || '未留存', i.dept || '', i.project || '', i.status || '', i.tempRep || '', i.bankName || '', i.bankAccount || '', i.days, i.basePay, i.overtime, i.bonus, i.commission || 0, i.fine, i.netPay, i.note || '']));
         return;
       }
       const pb = e.target.closest('[data-pr-pay]');
@@ -16128,7 +16276,7 @@ const A = {
   },
   grainDelPay: v => { const [id, fid] = split(v); confirmBox('删除这笔收粮付款记录吗？对应支出流水也会删除。', () => mutate('DELETE', `/api/graindocs/${id}/pays/${fid}`, undefined, '付款记录已删除').then(r => { if (r) grainView(id); })); },
   grainVoid: id => { const o = byId(db.grainDocs || [], id); if (o) formModal({title:'作废收粮单 · ' + o.no, okText:'确认作废', fields:[{n:'reason', l:'作废原因', span:1}], onSubmit:v => mutate('POST', `/api/graindocs/${id}/void`, v, '收粮单已作废，库存已冲回')}); },
-  grainDel: id => { const o = byId(db.grainDocs || [], id); if (o) confirmBox(`确定永久删除已作废的粮食单据「${esc(o.no)}」吗？此操作不可恢复。`, () => mutate('DELETE', `/api/graindocs/${id}`, undefined, '已作废粮食单据已删除')); },
+  grainDel: id => { const o = byId(db.grainDocs || [], id); if (o) confirmBox(`确定永久删除已作废的粮食单据「${esc(o.no)}」？关联的作废库存单和附件也将删除。此操作不可恢复。`, () => mutate('DELETE', `/api/graindocs/${id}`, undefined, '已作废粮食单据已删除')); },
   grainPrint: id => grainPrint(id),
   grainSettlePrint: () => grainSettleModal(),
   rptExport: () => ui.rptPersonal

@@ -1,10 +1,10 @@
 'use strict';
 // Shared business additions use the host transaction, permissions and inventory pipeline.
 const money=require('./tax-money');
-const permissions=[['field.view','查看地块地图'],['field.edit','维护地块地图'],['farm.view','查看农事记录'],['farm.edit','登记农事记录'],['farm.approve','独立确认农事记录'],['grain.view','查看粮食过磅'],['grain.create','登记粮食过磅'],['grain.pay','粮食结算收付款'],['grain.void','作废粮食过磅'],['grain.approve','独立确认粮食库存'],['grain.contract','粮食购销合同']];
+const permissions=[['field.view','查看地块地图'],['field.edit','维护地块地图'],['farm.view','查看农事记录'],['farm.edit','登记农事记录'],['farm.approve','独立确认农事记录'],['grain.view','查看粮食过磅'],['grain.create','登记粮食过磅'],['grain.pay','粮食结算收付款'],['grain.void','作废粮食过磅'],['grain.delete','永久删除作废粮食单'],['grain.approve','独立确认粮食库存'],['grain.contract','粮食购销合同']];
 exports.documentLimits=col=>({maxFiles:6,maxFileBytes:(col==='contracts'?20:2)*1024*1024,maxBatchBytes:(col==='contracts'?30:12)*1024*1024});
 exports.permissions=permissions;
-exports.expandLegacy=ps=>{ps=Array.isArray(ps)?ps:[];let out=ps.includes('agri')&&!ps.some(k=>/^(field|farm|grain)\./.test(k))?[...ps,...permissions.filter(([k])=>!k.endsWith('.approve')).map(([k])=>k)]:[...ps];for(const [child,parent]of [['field.edit','field.view'],['farm.edit','farm.view'],['farm.edit','field.view'],['farm.approve','farm.view'],['grain.create','grain.view'],['grain.pay','grain.view'],['grain.void','grain.view'],['grain.approve','grain.view']])if(out.includes(child)&&!out.includes(parent))out.push(parent);return out;};
+exports.expandLegacy=ps=>{ps=Array.isArray(ps)?ps:[];let out=ps.includes('agri')&&!ps.some(k=>/^(field|farm|grain)\./.test(k))?[...ps,...permissions.filter(([k])=>!k.endsWith('.approve')&&k!=='grain.delete').map(([k])=>k)]:[...ps];for(const [child,parent]of [['field.edit','field.view'],['farm.edit','farm.view'],['farm.edit','field.view'],['farm.approve','farm.view'],['grain.create','grain.view'],['grain.pay','grain.view'],['grain.void','grain.view'],['grain.delete','grain.view'],['grain.approve','grain.view']])if(out.includes(child)&&!out.includes(parent))out.push(parent);return out;};
 exports.approvalEnabled=(settings,kind)=>settings.agriApproval?.[kind]!==false;
 exports.grainTerms=function(b,rawNet,p,fail){
  if(!b.grainType)return null;if(!['dry','wet'].includes(b.grainType))fail('请选择干粮或湿粮');
