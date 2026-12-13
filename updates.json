@@ -1,56 +1,53 @@
 {
   "schema": 1,
-  "latest": "2.20.8",
-  "publishedAt": "2026-12-13T07:18:54+08:00",
+  "latest": "2.20.9",
+  "publishedAt": "2026-12-12T20:16:31+08:00",
   "notes": [
-    "商品分类自动按父路径分组排序；系统设置新增商品默认单位配置（#7、#8）",
-    "热敏标签二维码放大（网页端与安卓扫码端同步）、支持取消名称只打型号（20×20mm 紧凑排版）及商品列表勾选打印（#9、#14、#15）",
-    "打印单据备注栏常驻显示、入库/采购单自动新建商品、往来对账加规格型号列、修复销售单登记发票未关联订单（#10、#11、#16、#17）",
-    "粮食模块预付/待结展示、汇总结算回写同步客户余额与掺混销售批量按车均扣；维修流程优化 5 及修复维修工单打印模板保存报错（#12、#13）",
-    "修复 Windows 安装初始密码文件带 UTF-8 BOM 导致无法登录（#18）"
+    "全面审计八批 101 项问题修复（详见 docs/audit-v2208-fixes.md）：覆盖粮食结算与掺混/运输/烘干、外协成本与库存、销售/采购审批与权限分离、备份恢复与安装部署、会计总账/合同/工资/报表及扫码端与收款助手稳定性加固",
+    "旧币种安全守卫与记账失败草稿保留，新增离线历史数据核对工具 tools/audit-v2208.mjs"
   ],
   "packages": {
     "fnos": {
-      "version": "2.20.8",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.20.8/xerp-2.20.8.fpk",
-      "sha256": "8f56c4d6935db5f822b4ca5c60058122da683a72363cbf90bf1a57e430946523",
-      "size": 1474247,
-      "file": "xerp-2.20.8.fpk",
+      "version": "2.20.9",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.20.9/xerp-2.20.9.fpk",
+      "sha256": "01e4c5ec38f79d2efbf5c2f9b653d8243303d172d7ea7b0981492bb8f5fb6ff5",
+      "size": 1489983,
+      "file": "xerp-2.20.9.fpk",
       "kind": "fpk"
     },
     "windows": {
-      "version": "2.20.8",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.20.8/xerp-2.20.8-windows-x64-setup.exe",
-      "sha256": "6582e9fb227fdb8227d033c2c79c6a1dcdc431a5f42bc68b1a9e3be3dfdd4c3f",
-      "size": 24358065,
-      "file": "xerp-2.20.8-windows-x64-setup.exe",
+      "version": "2.20.9",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.20.9/xerp-2.20.9-windows-x64-setup.exe",
+      "sha256": "1a6bdbb5ea0714f75e857b9882bdcbfca83221743060aec72ab072c92d95132d",
+      "size": 24369961,
+      "file": "xerp-2.20.9-windows-x64-setup.exe",
       "kind": "exe"
     },
     "android": {
-      "version": "2.20.8",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.20.8/xerp-2.20.8-android.apk",
-      "sha256": "6e5068d29bcefc3fe67bf093e72d1477b9563b03a90fbdc26be9eba6692599d1",
+      "version": "2.20.9",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.20.9/xerp-2.20.9-android.apk",
+      "sha256": "e582ff34446d23332ab24e22063e62a429f2351ba4c6bff955c82d1d9a32db52",
       "size": 283425,
-      "file": "xerp-2.20.8-android.apk",
+      "file": "xerp-2.20.9-android.apk",
       "kind": "apk",
-      "versionCode": 22008
+      "versionCode": 22009
     },
     "scanner": {
-      "version": "2.20.8",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.20.8/xerp-scanner-2.20.8-android.apk",
-      "sha256": "f927e7f016c2cf5bb2268d3382eb7d35b3a4995f69206e9afab63f27b76c5170",
+      "version": "2.20.9",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.20.9/xerp-scanner-2.20.9-android.apk",
+      "sha256": "3e6bccf3a44a362f3bcbd8be4744ead5ce35fc6ca14a3699ae59da04d197fe51",
       "size": 795496,
-      "file": "xerp-scanner-2.20.8-android.apk",
+      "file": "xerp-scanner-2.20.9-android.apk",
       "kind": "apk",
-      "versionCode": 22008
+      "versionCode": 22009
     },
     "docker": {
-      "version": "2.20.8",
+      "version": "2.20.9",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:2.20.8",
+      "image": "ghcr.io/zyc009234/xerp:2.20.9",
       "offline": [
-        "https://github.com/Zyc009234/x.erp/releases/download/v2.20.8/xerp-2.20.8-docker-amd64.tar.gz",
-        "https://github.com/Zyc009234/x.erp/releases/download/v2.20.8/xerp-2.20.8-docker-arm64.tar.gz"
+        "https://github.com/Zyc009234/x.erp/releases/download/v2.20.9/xerp-2.20.9-docker-amd64.tar.gz",
+        "https://github.com/Zyc009234/x.erp/releases/download/v2.20.9/xerp-2.20.9-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }
