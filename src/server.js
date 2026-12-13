@@ -20,7 +20,7 @@ const tls = require('tls');
 const zlib = require('zlib');
 const { DatabaseSync } = require('node:sqlite');
 
-const VERSION = '2.21.0';
+const VERSION = '2.21.1';
 const AGRI=require('./agri-grain');
 const FX=require('./currency');
 const fxSettings=()=>getMeta('settings',{});
