@@ -1615,7 +1615,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
       if(typeof i.price==='string'&&!i.price.trim())fail('请填写单价，赠品请填 0');
       const price = Number(i.price==null&&kind==='sales'?businessExtras?.pricing(ctx,p.id,b.partyId,i.qty,i.unit)?.price??(partyRec.prices?.[p.id]!=null?partyRec.prices[p.id]*(l.rate||1):p.units?.find(u=>u.name===l.unit)?.price??p.price*(l.rate||1)):i.price);
       if (!Number.isFinite(price) || price < 0) fail('单价不正确');
-      if(i.price==null && kind==='sales')i.price=price;
+      if(i.price==null && kind==='sales')i.price=round6(price);
       safeScaled(price,10000,'单价');safeScaled(l.qty*basePrice(price,l),100,'行金额');
       let baseUnitPrice = basePrice(round4(price), l);
       const lineDiscount = round2(Number(i.lineDiscount) || 0);

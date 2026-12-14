@@ -82,6 +82,12 @@ test('新建公司：自动初始化空账套，端口按 base-port 分配', asy
   assert.equal(c.company.code, 'branch');
   const sw = await ok(admin, 'POST', '/api/portal/switch', { company: 'branch' });
   assert.equal(sw.company.name, '测试分公司');
+  const stale = await fetch(BASE + '/api/products', {
+    method:'POST',headers:{Authorization:'Bearer '+admin,'Content-Type':'application/json','X-Xerp-Company':'default'},
+    body:JSON.stringify({name:'stale-tab',unit:'m'})
+  });
+  assert.equal(stale.status,409);
+  assert.equal((await fetch(BASE+'/api/data',{headers:{Authorization:'Bearer '+admin,'X-Xerp-Company':'branch'}})).status,200);
   const d = await ok(admin, 'GET', '/api/data');
   assert.equal(d.data.products.length, 0);
   const info = await ok(null, 'GET', '/api/portal/info');

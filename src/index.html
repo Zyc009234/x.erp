@@ -998,18 +998,18 @@ async function doLogin() {
 }
 async function enterApp() {
   PEOPLE = null; ROLES = [];
+  setupPortalUI(true);
   await reload();
   $('#login').classList.remove('show');
-  setupPortalUI();
   applyTheme(); render();
   if (typeof syncScanFab === 'function') syncScanFab();
 }
-function setupPortalUI() {
+function setupPortalUI(initial = false) {
   const btn = document.getElementById('portalCo');
   if (!btn) return;
-  if (!PORTAL) { btn.style.display = 'none'; return; }
+  if (!PORTAL) { PORTAL_COMPANY = null; btn.style.display = 'none'; return; }
   try { PORTAL_COMPANIES = JSON.parse(LS.get('portalCompanies', '[]')); } catch (e) { PORTAL_COMPANIES = []; }
-  try { PORTAL_COMPANY = JSON.parse(LS.get('portalCompany', 'null')); } catch (e) { PORTAL_COMPANY = null; }
+  if(initial) try { PORTAL_COMPANY = JSON.parse(LS.get('portalCompany', 'null')); } catch (e) { PORTAL_COMPANY = null; }
   PORTAL_ADMIN = LS.get('portalAdmin', '') === '1';
   if (!PORTAL_COMPANY) PORTAL_COMPANY = (PORTAL.companies || [])[0] || null;
   if (PORTAL_COMPANIES.length > 0) {
@@ -1145,11 +1145,11 @@ function grainLedger() {
     // The settlement API treats an absent legacy type as station.
     (c.confirmType === 'customer' ? customer : station).set(c.outDocId,c);
   }
-  const extraReceipts=new Map();
+  const extraReceipts=new Map(), ticketById=new Map((db.grainDocs||[]).map(o=>[o.id,o]));
   for(const s of db.grainSettlements||[]){
     if(s.dir!=='out'||!['已审核','部分结算','已结算'].includes(s.status)||!(s.settlementDifference>0))continue;
-    const cs=(s.confirmationIds||[]).map(id=>confirmations.get(id)).filter(Boolean);
-    const weights=cs.map(c=>Math.max(0,c.totalAmount-(db.grainDocs.find(o=>o.id===c.outDocId)?.paid||0)));
+    const cs=(s.confirmationIds?.length?s.confirmationIds.map(id=>confirmations.get(id)):(s.docIds||[]).map(id=>station.get(id))).filter(c=>c&&c.confirmType!=='customer');
+    const weights=cs.map(c=>Math.max(0,c.totalAmount-(ticketById.get(c.outDocId)?.paid||0)));
     const shares=grainSplit(s.settlementDifference,weights);
     cs.forEach((c,i)=>extraReceipts.set(c.outDocId,(extraReceipts.get(c.outDocId)||0)+shares[i]));
   }
@@ -4470,6 +4470,8 @@ function checkOpen(id) {
     if (bad()) return toast('实盘数量写法不对：小数商品最多四位小数，普通商品为非负整数，也可按 2箱3 录入', 'error');
     const s = summary();
     if (!s.n) return toast('还没有录入任何实盘数量', 'error');
+    const serialDiff=!blind&&o.lines.find(l=>prodOf(l.productId)?.serial && cnt(l.productId)!=null && cnt(l.productId)!==curBook(l));
+    if(serialDiff)return toast(`「${prodOf(serialDiff.productId).name}」请先按序列号办理出入库调整，再复盘`,'error');
     const books=Object.fromEntries(o.lines.map(l=>[l.productId,curBook(l)]));
     const sent = editable ? lines() : undefined;
     confirmBox(`将按 ${s.n} 个已录入商品调整库存：盘盈 <b class="pos">+${s.gq}</b>，盘亏 <b class="neg">-${s.lq}</b>。${o.lines.length - s.n ? `未录入的 ${o.lines.length - s.n} 个商品不做调整。` : ''}审核后不能修改。`, async () => {
@@ -16003,20 +16005,24 @@ function uxOrderEnhance(kind,o,draft,draw,options){
     if(kind==='purchase'){const x=$('#ux_landedMethod'),sel=document.createElement('select');sel.id=x.id;sel.innerHTML='<option value="amount">按商品金额分摊</option><option value="qty">按基本单位数量分摊</option>';sel.value=x.value;x.replaceWith(sel);$('#ux_landedCost').removeAttribute('max');$('#ux_landedCost').step='0.01';$('#ux_landedCost').oninput=()=>draw();}
     const partyChanged=()=>{const p=partyById(ORD[kind].party,$('#oParty').value);$('#ux_paymentDays').value=p?.paymentDays??0;$('#ux_dueDate').value='';};$('#oParty').addEventListener('change',partyChanged);if(!o)partyChanged();
     const print=document.createElement('button');print.className='btn';print.id='uxSavePrint';print.textContent='保存并打印';print.onclick=()=>{options.printAfter=true;$('#oSave').click();};footer.prepend(print);
-    const localKey=uxDraftLocalKey();options.localKey=localKey;options.draftId=options.draftId||uid();let version=options.draftVersion,timer=null,chain=Promise.resolve();
+    const localKey=uxDraftLocalKey();options.localKey=localKey;options.localEdit=uid();options.draftId=options.draftId||uid();let version=options.draftVersion,timer=null,chain=Promise.resolve();
     const status=document.createElement('span');status.className='sub-t';status.id='uxDraftStatus';footer.prepend(status);
     const saveDraft=()=>{
       if(options.finished||actor!==LS.get('token'))return Promise.resolve();
-      const payload=uxOrderPayload(kind,draft),local=LS.get(localKey,{});local[options.draftId]={id:options.draftId,kind,version,payload,updatedAt:new Date().toISOString()};const stored=LS.set(localKey,local);
+      const payload=uxOrderPayload(kind,draft),local=LS.get(localKey,{});local[options.draftId]={id:options.draftId,edit:options.localEdit,kind,version,payload,updatedAt:new Date().toISOString()};const stored=LS.set(localKey,local);
       chain=chain.catch(()=>{}).then(async()=>{if(options.finished||actor!==LS.get('token'))return;status.textContent='正在暂存…';try{const r=await api('POST','/api/order-drafts',{id:options.draftId,kind,payload,version,title:(byId(db[ORD[kind].party],payload.partyId)?.name||'未选往来单位')+' · '+payload.items.length+' 项'});version=r.version;options.draftVersion=version;
         const cache=LS.get(localKey,{}),entry=cache[options.draftId];
-        if(entry && entry.updatedAt===local[options.draftId].updatedAt){entry.version=version;entry.updatedAt=r.updatedAt;LS.set(localKey,cache);}
+        if(entry && entry.edit===options.localEdit){
+          entry.version=version;
+          if(entry.updatedAt===local[options.draftId].updatedAt)entry.updatedAt=r.updatedAt;
+          LS.set(localKey,cache);
+        }
         status.textContent='草稿已保存';}catch(e){status.textContent=(stored?'已存本机，服务器暂存失败：':'本机与服务器均未保存，请勿关闭页面：')+e.message;throw e;}});options.draftSaving=chain;return chain;
     };
     if(!o?.id&&!options.quote){
       const button=document.createElement('button');button.className='btn';button.textContent='暂存草稿';button.onclick=()=>saveDraft().catch(()=>{});footer.prepend(button);
       draft.onBatch=()=>form.dispatchEvent(new Event('input',{bubbles:true}));
-      form.addEventListener('input',()=>{if(!form.isConnected||options.finished)return;clearTimeout(timer);const local=LS.get(localKey,{});local[options.draftId]={id:options.draftId,kind,version,payload:uxOrderPayload(kind,draft),updatedAt:new Date().toISOString()};LS.set(localKey,local);timer=setTimeout(()=>{if(form.isConnected)saveDraft().catch(()=>{});},700);});
+      form.addEventListener('input',()=>{if(!form.isConnected||options.finished)return;clearTimeout(timer);const local=LS.get(localKey,{});local[options.draftId]={id:options.draftId,edit:options.localEdit,kind,version,payload:uxOrderPayload(kind,draft),updatedAt:new Date().toISOString()};LS.set(localKey,local);timer=setTimeout(()=>{if(form.isConnected)saveDraft().catch(()=>{});},700);});
       form.addEventListener('change',()=>{if(!form.isConnected||options.finished)return;clearTimeout(timer);timer=setTimeout(()=>{if(form.isConnected)saveDraft().catch(()=>{});},300);});options.cancelDraftTimer=()=>clearTimeout(timer);
     }else status.remove();
     if(options.quote){
@@ -16038,7 +16044,10 @@ function uxOrderEnhance(kind,o,draft,draw,options){
 function uxOverlay(title,body){const mask=document.createElement('div');mask.className='modal-mask show';mask.style.zIndex=200;mask.innerHTML='<div class="modal lg"><div class="m-head"><h3>'+esc(title)+'</h3><button class="btn">关闭</button></div><div class="m-body">'+body+'</div></div>';mask.querySelector('button').onclick=()=>mask.remove();document.body.append(mask);return mask;}
 async function uxOrderSaved(record,kind,options){
   if(!record)return;options.finished=true;options.cancelDraftTimer?.();await options.draftSaving?.catch(()=>{});
-  if(options.localKey){const local=LS.get(options.localKey,{});delete local[options.draftId];LS.set(options.localKey,local);}
+  if(options.localKey){const local=LS.get(options.localKey,{});const entry=local[options.draftId];
+    if(entry && (entry.edit===options.localEdit || (options.resumeStamp && entry.updatedAt===options.resumeStamp && entry.version===options.draftVersion))){
+      delete local[options.draftId];LS.set(options.localKey,local);
+    }}
   if(options.draftVersion)await api('DELETE','/api/order-drafts/'+options.draftId,{version:options.draftVersion}).catch(e=>toast('正式订单已保存，草稿清理失败：'+e.message,'error'));
   if(options.exchange){await reload();render();uxExchangeView(record.id);return;}
   if(options.quote){ui.uxOrderMode='quotes';render();if(options.printAfter)uxQuotePrint(record);}
@@ -16046,12 +16055,20 @@ async function uxOrderSaved(record,kind,options){
 }
 async function uxDraftList(kind){
   const remote=await api('GET','/api/order-drafts').catch(e=>{toast('仅显示本机草稿：'+e.message,'error');return [];}),local=LS.get(uxDraftLocalKey(),{}),all=new Map(remote.filter(d=>d.kind===kind).map(d=>[d.id,d]));
-  Object.values(local).filter(d=>d.kind===kind).forEach(d=>{const prior=all.get(d.id);if(prior&&prior.version!==d.version)all.set('local:'+d.id,{...d,localOnly:true,title:'本机版本有冲突，继续将另存草稿'});
+  Object.values(local).filter(d=>d.kind===kind).forEach(d=>{const prior=all.get(d.id);if((prior&&prior.version!==d.version)||(!prior&&d.version!=null))all.set('local:'+d.id,{...d,localOnly:true,title:'本机版本有冲突，继续将另存草稿'});
     else if(!prior||d.updatedAt>prior.updatedAt)all.set(d.id,d);});
   const rows=[...all.values()].sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
   openModal(modalHead('草稿／挂单')+'<div class="m-body">'+(rows.map((r,k)=>`<p>${esc(r.title||'本机草稿')} · ${esc(r.updatedAt)} <button class="btn" data-ux-resume="${k}">继续填写</button><button class="btn" data-ux-draft-delete="${k}">删除草稿</button></p>`).join('')||'<p>没有草稿</p>')+'</div>');
-  $$('[data-ux-resume]').forEach(b=>b.onclick=()=>{const r=rows[+b.dataset.uxResume];orderModal(kind,null,null,{seed:uxSeed(kind,r.payload),draftId:r.localOnly?uid():r.id,draftVersion:r.localOnly?undefined:r.version});});
-  $$('[data-ux-draft-delete]').forEach(b=>b.onclick=async()=>{const r=rows[+b.dataset.uxDraftDelete];if(!confirm('删除这份草稿？正式订单不受影响。'))return;if(!r.localOnly&&r.version)await api('DELETE','/api/order-drafts/'+r.id,{version:r.version});const cache=LS.get(uxDraftLocalKey(),{});delete cache[r.id];LS.set(uxDraftLocalKey(),cache);uxDraftList(kind);});
+  $$('[data-ux-resume]').forEach(b=>b.onclick=()=>{const r=rows[+b.dataset.uxResume];
+    const saved=LS.get(uxDraftLocalKey(),{});
+    if(!r.localOnly && saved[r.id] && saved[r.id].version!==r.version){
+      const copyId=uid();saved[copyId]={...saved[r.id],id:copyId,version:undefined};delete saved[r.id];
+      if(!LS.set(uxDraftLocalKey(),saved))return toast('无法保留本机冲突副本，请先释放浏览器存储空间','error');
+    }
+    orderModal(kind,null,null,{seed:uxSeed(kind,r.payload),resumeStamp:r.updatedAt,draftId:r.localOnly?uid():r.id,draftVersion:r.localOnly?undefined:r.version});});
+  $$('[data-ux-draft-delete]').forEach(b=>b.onclick=async()=>{const r=rows[+b.dataset.uxDraftDelete];if(!confirm('删除这份草稿？正式订单不受影响。'))return;if(!r.localOnly&&r.version)await api('DELETE','/api/order-drafts/'+r.id,{version:r.version});const cache=LS.get(uxDraftLocalKey(),{});if(cache[r.id]?.version===r.version && cache[r.id]?.updatedAt===r.updatedAt){
+    delete cache[r.id];LS.set(uxDraftLocalKey(),cache);
+  }uxDraftList(kind);});
 }
 function uxOrderFilters(kind){const st=getState(kind);return [...(kind==='purchase'?[{key:'arrival',label:'全部交期',options:['逾期未到','待到货','已到货'],test:(o,v)=>{const done=sum(o.items,i=>lineDoneQty(kind,o,i))>=sum(o.items,i=>i.qty)-1e-8;return v==='已到货'?done:v==='逾期未到'?!done&&o.status!=='已作废'&&o.expectedDate&&o.expectedDate<today():!done&&o.status!=='已作废';}}]:[]),{key:'due',label:'全部到期状态',options:['已逾期未结','未到期未结'],test:(o,v)=>unpaidOf(kind,o)>.001&&((o.dueDate||o.date)<today())===(v==='已逾期未结')},
   {key:'from',label:'开始日期',options:[],test:(o,v)=>o.date>=v},{key:'to',label:'结束日期',options:[],test:(o,v)=>o.date<=v},

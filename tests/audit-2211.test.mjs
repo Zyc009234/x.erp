@@ -74,6 +74,8 @@ test('03 settlement excess against original weight and payment dates stay separa
  const c={db:{customers:[{id:'c',name:'A'}],grainDocs:[doc],grainConfirmations:[{id:'c1',outDocId:'g',date:doc.date,confirmType:'station',status:'已审核',totalAmount:100}],grainSettlements:[{id:'s',no:'S',dir:'out',docIds:['g'],date:doc.date,confirmationIds:['c1'],status:'已结算',paid:100,totalAmount:100,appliedByDoc:{g:90},settlementDifference:10}],finance:[{category:'粮食销售',ref:'S',amount:100,date:'2026-02-05'}]},sum:(a,f)=>a.reduce((n,x)=>n+f(x),0)};
  vm.runInNewContext('let grainCache;'+piece('function grainSplit','function grainPartyEntries')+piece('function statementIdentity','function statementData'),c);
  assert.equal(c.grainLedger().kpi.receivable,0);
+ c.db={...c.db,grainSettlements:c.db.grainSettlements.map(s=>({...s,confirmationIds:undefined}))};
+ assert.equal(c.grainLedger().kpi.receivable,0);
  assert.equal(c.grainStatement('A','2026-01-01','2026-01-31').paid,0);
  assert.equal(c.grainStatement('A','2026-02-01','2026-02-28').paid,100);
 });
@@ -155,4 +157,38 @@ test('05 export streams off UI thread, print view is released and only main-fram
  assert.match(main,/delegate.onFinish\(\).*releasePrintView/);
  assert.match(main,/onReceivedHttpError[\s\S]*?!req.isForMainFrame\(\)/);
  assert.doesNotMatch(html,/抹零：—/);assert.match(scanner('MainActivity'),/photo.onSnapshot\(null,null,msg\)/);
+});
+
+test('01 remote draft cleanup leaves another editing session intact',async()=>{
+ const cache={a:{edit:'tab2',version:2,updatedAt:'two'}},c={LS:{get:()=>cache,set:()=>true},api:async()=>{}};
+ vm.runInNewContext(piece('async function uxOrderSaved','async function uxDraftList'),c);
+ const done=edit=>c.uxOrderSaved({id:'o'},'sales',{localKey:'k',draftId:'a',localEdit:edit,draftVersion:1,resumeStamp:'one'});
+ await done('tab1');assert.equal(cache.a.edit,'tab2');
+ await done('tab2');assert.equal(cache.a,undefined);
+});
+test('02 a later repair issue retains the original date and returns the right line',async t=>{
+ const h=await setup(t,false);await h.ok('PUT','/api/settings',{modules:['inventory','sales','products','repairs']});
+ const p=await h.product(),date=new Date(Date.now()-86400000).toLocaleDateString('en-CA');
+ const old=await h.ok('POST','/api/repairs',{date,deviceName:'A',parts:[{productId:p.id,qty:2}]});
+ const url='/api/repairs/'+old.id;
+ const now=await h.ok('PUT',url,{partsVersion:0,addParts:[{productId:p.id,qty:3}]});
+ assert.notEqual(now.stockDocId,old.stockDocId);
+ const doc=(d,id)=>d.stockDocs.find(x=>x.id===id);
+ let d=await h.data();assert.equal(doc(d,old.stockDocId).date,date);assert.equal(doc(d,old.stockDocId).items.length,1);
+ assert.equal(doc(d,now.stockDocId).date,day());
+ await h.ok('PUT',url,{partsVersion:now.partsVersion,removePartIndex:0});
+ d=await h.data();assert.equal(doc(d,old.stockDocId).status,'已作废');assert.equal(doc(d,now.stockDocId).items[0].qty,3);
+ assert.equal(d.products.find(x=>x.id===p.id).stock,27);
+});
+test('02 staged receipt and return retain the two original batches for one product',async t=>{
+ const h=await setup(t,false),p=await h.product({stock:0,batch:true}),w=await h.ok('POST','/api/warehouses',{name:key()}),from=(await h.ok('GET','/api/data')).meta.defaultWh;
+ const item={productId:p.id,qty:2,price:4};
+ await h.write('/api/stockdocs',{dir:'in',type:'其他入库',date:day(),wh:from,items:['AA','BB'].map(batchNo=>({...item,batchNo}))});
+ let o=await h.write('/api/staged-transfers',{date:day(),from,to:w.id,items:[{productId:p.id,qty:4}]});
+ const step=async(action,qty)=>o=await h.write('/api/staged-transfers/'+o.id+'/'+action,{version:o.version,reason:'return',lines:qty?[{line:0,qty}]:[]});
+ await step('dispatch');await step('receive',3);await step('return',1);
+ const batches=(await h.data()).batches.filter(x=>x.productId===p.id&&x.qty>0);
+ const qty=(wh,no)=>batches.filter(x=>x.wh===wh&&x.no===no).reduce((s,x)=>s+x.qty,0);
+ assert.equal(qty(from,'AA')+qty(w.id,'AA'),2);assert.equal(qty(from,'BB')+qty(w.id,'BB'),2);
+ assert.equal(qty(w.id,'AA')+qty(w.id,'BB'),3);
 });

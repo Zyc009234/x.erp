@@ -148,12 +148,12 @@ begin
   if CurStep = ssPostInstall then
   begin
     Code := -1;
-    Started := Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\\xerp-service.ps1') + '" -Action install -AppDir "' + ExpandConstant('{app}') + '" -DataDir "' + DataDir() + '" -Port ' + GetPort(''), '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Started := Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\xerp-service.ps1') + '" -Action install -AppDir "' + ExpandConstant('{app}') + '" -DataDir "' + DataDir() + '" -Port ' + GetPort(''), '', SW_HIDE, ewWaitUntilTerminated, Code);
     Started := Started and (Code = 0);
     if not Started then
-      SuppressibleMsgBox('服务未启动。请检查端口 ' + GetPort('') + ' 是否被占用、管理员权限和日志 ' + DataDir() + '\\install.log。排除问题后重新运行安装程序。', mbError, MB_OK, IDOK);
+      SuppressibleMsgBox('服务未启动。请检查端口 ' + GetPort('') + ' 是否被占用、管理员权限和日志 ' + DataDir() + '\install.log。排除问题后重新运行安装程序。', mbError, MB_OK, IDOK);
   end;
-  // 首次安装：把管理员密码交给服务端（[Run] 里启动服务前写好），首次启动读取后立即删除
+  // 首次安装：把管理员密码交给服务端（启动服务前写好），首次启动读取后立即删除
   if (CurStep = ssInstall) and (not Upgrading) then
   begin
     ForceDirectories(DataDir());

@@ -11551,5 +11551,8 @@
   "请管理员到采购申请": "Ask an administrator to go to Purchase requests",
   "请联系当前节点审批人": "Contact the current reviewer",
   "默认审批流程设置其他审批人": "Default approval workflow and assign a different reviewer",
-  "不可选": "Unavailable"
+  "不可选": "Unavailable",
+  "无法保留本机冲突副本，请先释放浏览器存储空间": "Cannot keep the local conflict copy. Free some browser storage first.",
+  "无法保留本机冲突副本": "Cannot keep the local conflict copy",
+  "请先释放浏览器存储空间": "Free some browser storage first"
 }
