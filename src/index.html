@@ -7336,7 +7336,9 @@ async function downloadDocTemplate() {
 /* ================= 页面：销售 / 采购 ================= */
 /* ---------- 电商 Excel / CSV：沿用淘宝预览与事务提交，平台只适配文件 ---------- */
 function ecommerceSheetToRows(aoa, platform = 'taobao', profile) {
-  if(profile)return ecommerceMappedRows(aoa,profile);
+  if(profile)return ecommerceMappedRows(aoa,profile,platform);
+  const preset=ecommercePreset(aoa,platform);
+  if(preset)throw new Error([...preset.blocked,...preset.warnings].join(' · '));
   const norm = s => String(s ?? '').replace(/[\s*＊()（）]/g, '').toLowerCase();
   const name = ecommercePlatform(platform);
   const names = (platform === 'taobao' ? ['外部订单号', '主订单编号', '订单编号', '订单号', 'orderId'] : ['外部订单号', 'orderId']).map(norm);
@@ -7352,12 +7354,21 @@ function ecommerceSheetToRows(aoa, platform = 'taobao', profile) {
   }).filter(r => Object.entries(r).some(([k, v]) => k !== '_row' && v !== '' && v != null));
 }
 function ecommercePlatform(platform = 'taobao') {
-  const names = { taobao: '淘宝', jd: '京东', pdd: '拼多多', douyin: '抖音小店', shopee: 'Shopee', lazada: 'Lazada', tiktok: 'TikTok' };
+  const names = { taobao: '淘宝', jd: '京东', pdd: '拼多多', douyin: '抖音小店', shopee: 'Shopee', lazada: 'Lazada', tiktok: 'TikTok', bigseller: 'BigSeller' };
   if (!Object.hasOwn(names, platform)) throw new Error('不支持的电商平台');
   return names[platform];
 }
-function ecommerceTemplateRows() {
+function ecommerceSchema() {
+  if(typeof META!=='undefined' && META.ecommerce){
+    const s=META.ecommerce,labels=keys=>keys.map(k=>s.labels[k]);
+    return {head:labels(s.fields),optional:labels(s.optional),perLine:labels(s.perLine),perOrder:labels(s.perOrder),sku:labels(s.sku)};
+  }
   const head = ['外部订单号', '明细标识', '订单状态', '付款时间', '商家SKU', '外部SKU', '商品名称', '规格', '数量', '单位', '单价', '行优惠', '整单优惠', '运费', '订单实付金额', '收货人', '手机号', '省', '市', '区', '详细地址', '买家备注', '商家备注', '售后状态'];
+  return {head,optional:['付款状态','币种','外部店铺ID'],perLine:['外部订单号','明细标识','数量','单价'],
+    perOrder:['订单状态','付款时间','订单实付金额','收货人','手机号','详细地址','售后状态'],sku:['商家SKU','外部SKU']};
+}
+function ecommerceTemplateRows() {
+  const {head}=ecommerceSchema();
   const common = ['待发货', today() + ' 10:00:00'];
   return [head,
     ['123456789012345678', '123456789012345679', ...common, 'A1001', '', '示例商品A', '500ml', 2, '个', 50, 0, 5, 8, 123, '张三', '13800000000', '浙江省', '杭州市', '西湖区', '示例路1号', '工作日送达', '', '无售后'],
@@ -7370,9 +7381,15 @@ async function ecommerceTemplate() {
     ws['!cols'] = rows[0].map((_, c) => ({ wch: c < 4 ? 24 : 16 }));
     // ID 和手机号必须以字符串单元格输出，不能让 Excel 四舍五入长订单号。
     for (const c of [0, 1, 4, 5, 16]) for (let r = 1; r < rows.length; r++) { const cell = ws[X.utils.encode_cell({ r, c })]; if (cell) cell.z = '@'; }
-    X.utils.book_append_sheet(wb, ws, name + '订单明细');
+    const blank=X.utils.aoa_to_sheet([rows[0]]),schema=ecommerceSchema();
+    blank['!cols']=ws['!cols'];
+    X.utils.book_append_sheet(wb,blank,name+'订单明细');
+    X.utils.book_append_sheet(wb,ws,'填写示例');
+    const guide=X.utils.aoa_to_sheet([['字段','填写要求'],...rows[0].map(f=>[f,ecommerceFieldHint(schema,f)||'选填']),
+      ['订单号和明细标识','按文本填写，不能用行号代替明细标识'],['订单状态','待发货'],['售后状态','无售后'],['订单实付金额','商品合计减优惠加运费，按销售币种核对']]);
+    guide['!cols']=[{wch:22},{wch:66}];X.utils.book_append_sheet(wb,guide,'填写说明');
     saveFile(name + '订单导入模板.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
-  } catch (e) { exportCSV(name + '订单导入模板', rows[0], rows.slice(1)); }
+  } catch (e) { exportCSV(name + '订单导入模板', rows[0], []); }
 }
 async function ecommerceReadSheet(file){
   if(/\.csv$/i.test(file.name))return readSheet(file);
@@ -7380,12 +7397,50 @@ async function ecommerceReadSheet(file){
   return X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:true,defval:''});
 }
 async function ecommerceReadFile(file,platform='taobao',profile){return ecommerceSheetToRows(await ecommerceReadSheet(file),platform,profile);}
-function ecommerceMappedRows(aoa,profile){
+function ecommerceFieldHint(schema,f){
+  return schema.perLine.includes(f)?'逐行必填':schema.perOrder.includes(f)?'每单必填':schema.sku.includes(f)?'至少填一项':'';
+}
+function ecommerceUnsafeStatus(value){
+  return /已完成|已发货|部分发货|已交运|取消|关闭|未付款|未支付|待支付|货到付款|退款中|售后中|completed|cancelled|canceled|unpaid|not[ _-]?paid|pending[ _-]?payment|^shipped$|^closed$|^cod$|refunded/i.test(String(value??'').trim());
+}
+function ecommercePreset(sheet,platform){
+  if(!['bigseller','shopee'].includes(platform))return null;
+  const headerIndex=sheet.findIndex(r=>['订单号','店铺SKU','BigSeller店铺','平台状态'].every(h=>r.includes(h)));
+  if(headerIndex<0)return null;
+  const header=sheet[headerIndex].map(String),rows=sheet.slice(headerIndex+1);
+  const has=v=>!/^(-+|—+|null|n\/a)?$/i.test(String(v??'').trim());
+  const populated=h=>header.includes(h)&&rows.some(r=>has(r[header.indexOf(h)]));
+  const pairs={'外部订单号':'订单号','订单状态':'订单状态','付款时间':'支付时间','商家SKU':'店铺SKU',
+    '规格':'变种名称','数量':'数量','单价':'单价','收货人':'收货人名称','手机号':'电话号码','省':'省','市':'城市','区':'区',
+    '详细地址':'收货地址','币种':'币种','运费':'运费','订单实付金额':'订单金额','商品名称':'产品名称','单位':'基本单位',
+    '买家备注':'买家留言','商家备注':'卖家备注'};
+  const columns=Object.fromEntries(Object.entries(pairs).filter(([,h])=>populated(h)));
+  for(const f of [...ecommerceSchema().head,...ecommerceSchema().optional])if(!columns[f]&&populated(f))columns[f]=f;
+  const warnings=['BigSeller 格式，订单号跨次稳定性、金额口径与优惠分摊待核对'];
+  const blocked=[];
+  if(platform==='shopee'&&rows.some(r=>has(r[header.indexOf('平台')])&&String(r[header.indexOf('平台')]).trim().toLowerCase()!=='shopee'))blocked.push('文件含其他平台订单');
+  if(['平台','平台店铺','BigSeller店铺'].some(h=>new Set(rows.map(r=>r[header.indexOf(h)]).filter(has)).size>1))blocked.push('文件包含多个平台或店铺，请按店铺拆分');
+  if(rows.some(r=>['订单状态','平台状态'].some(h=>ecommerceUnsafeStatus(r[header.indexOf(h)]))||
+    ['完成时间','发货时间','交运时间','取消时间'].some(h=>has(r[header.indexOf(h)]))))blocked.push('含已完成、已发货或取消订单，不能生成待发货销售单');
+  if(rows.some(r=>['收货人名称','电话号码','收货地址'].some(h=>/[*＊•]{2,}/.test(r[header.indexOf(h)]||''))))blocked.push('收货资料已脱敏，请补充合法可用的收货资料');
+  if(!populated('支付时间')||rows.some(r=>has(r[header.indexOf('订单号')])&&!has(r[header.indexOf('支付时间')])))warnings.push('缺少付款时间');
+  if(!columns['明细标识'])warnings.push('缺少稳定明细标识，请补充来源明细号');
+  if(!columns['售后状态'])warnings.push('缺少售后状态');
+  return {headerIndex,header,columns,values:{},warnings,blocked};
+}
+function ecommerceMappedRows(aoa,profile,platform){
   const hi=profile.headerIndex,header=aoa[hi];
   if(!Number.isInteger(hi)||hi<0||!Array.isArray(header)||JSON.stringify(header.map(String))!==JSON.stringify(profile.header))throw new Error('文件表头已变化，请重新确认列映射');
-  const fields=ecommerceTemplateRows()[0],columns=profile.columns||{},used=new Set();
-  for(const field of ['外部订单号','明细标识','订单状态','数量','单价','订单实付金额'])if(!columns[field])throw new Error('请选择映射列：'+field);
-  if(!columns['商家SKU']&&!columns['外部SKU'])throw new Error('请选择商家 SKU 或外部 SKU 列');
+  const schema=ecommerceSchema(), fields=[...schema.head,...schema.optional],columns=profile.columns||{},used=new Set();
+  const preset=ecommercePreset(aoa,platform);
+  for(const [field,alias] of [['外部店铺ID','店铺ID'],['付款状态','支付状态'],['币种','货币']]){
+    for(const source of [field,alias])if(header.includes(source)&&columns[field]!==source)throw new Error('请选择映射列：'+field);
+  }
+  if(preset?.blocked.length)throw new Error(preset.blocked.join(' · '));
+  if(preset && hi!==preset.headerIndex)throw new Error('文件表头已变化，请重新确认列映射');
+  if(preset&&['产品ID','包裹号','店铺SKU','商品SKU','订单号','平台订单号','主订单号'].includes(columns['明细标识']))throw new Error('请提供稳定的明细标识');
+  for(const field of [...schema.perLine,...schema.perOrder])if(!columns[field])throw new Error('请选择映射列：'+field);
+  if(!schema.sku.some(f=>columns[f]))throw new Error('请选择商家 SKU 或外部 SKU 列');
   for(const [field,column]of Object.entries(columns)){
     if(!fields.includes(field)||!column||header.filter(h=>String(h)===column).length!==1)throw new Error('映射列不存在或重复：'+field);
     if(used.has(column))throw new Error('同一源列不能映射多个字段：'+column);used.add(column);
@@ -7394,23 +7449,26 @@ function ecommerceMappedRows(aoa,profile){
     const out={_row:hi+i+2};for(const [field,column]of Object.entries(columns)){
       let value=row[header.findIndex(h=>String(h)===column)]??'';
       if(value instanceof Date)value=`${value.getFullYear()}-${String(value.getMonth()+1).padStart(2,'0')}-${String(value.getDate()).padStart(2,'0')} ${String(value.getHours()).padStart(2,'0')}:${String(value.getMinutes()).padStart(2,'0')}:${String(value.getSeconds()).padStart(2,'0')}`;
-      const values=profile.values?.[field];if(values&&Object.hasOwn(values,String(value)))value=values[String(value)];out[field]=value;
+      const values=profile.values?.[field];
+      if(['订单状态','售后状态','付款状态'].includes(field)&&String(value).trim()&&!ecommerceUnsafeStatus(value)&&values&&Object.hasOwn(values,String(value)))value=values[String(value)];
+      out[field]=value;
     }return out;
   }).filter(row=>Object.entries(row).some(([k,v])=>k!=='_row'&&v!==''&&v!=null));
 }
-function ecommerceColumnMapping(box,sheet,profile,onApply){
+function ecommerceColumnMapping(box,sheet,profile,onApply,platform,onChange){
   let hi=Number.isInteger(profile?.headerIndex)?profile.headerIndex:Math.max(0,sheet.findIndex(r=>r.filter(v=>String(v??'').trim()).length>2));
   const draw=()=>{
-    const header=(sheet[hi]||[]).map(String),fields=ecommerceTemplateRows()[0];
-    box.innerHTML='<p>选择原文件对应列；订单号、金额、状态不自动猜测。请逐项核对状态含义，校验通过后仍需预览确认。配置只保存在本浏览器当前店铺。</p>'+`<label class="field"><span>表头所在行</span><select data-ec-header>${sheet.slice(0,30).map((r,i)=>`<option value="${i}" ${i===hi?'selected':''}>第 ${i+1} 行：${esc(r.slice(0,4).join(' / '))}</option>`).join('')}</select></label><div class="form-grid">${fields.map(field=>`<label class="field"><span>${esc(field)}</span><select data-ec-column="${esc(field)}"><option value="">不导入此列</option>${header.filter(Boolean).map(h=>`<option value="${esc(h)}" ${(profile?.columns?.[field]||field)===h?'selected':''}>${esc(h)}</option>`).join('')}</select></label>`).join('')}</div><div data-ec-values></div><button type="button" class="btn primary" data-ec-apply>保存列映射并读取</button>`;
+    const header=(sheet[hi]||[]).map(String),schema=ecommerceSchema(),fields=[...schema.head,...schema.optional];
+    box.innerHTML='<p>选择原文件对应列；订单号、金额、状态不自动猜测。请逐项核对状态含义，校验通过后仍需预览确认。配置只保存在本浏览器当前店铺。</p>'+`<label class="field"><span>表头所在行</span><select data-ec-header>${sheet.slice(0,30).map((r,i)=>`<option value="${i}" ${i===hi?'selected':''}>第 ${i+1} 行：${esc(r.slice(0,4).join(' / '))}</option>`).join('')}</select></label><div class="form-grid">${fields.map(field=>`<label class="field"><span>${esc(field)} ${ecommerceFieldHint(schema,field)}</span><select data-ec-column="${esc(field)}"><option value="">不导入此列</option>${header.filter(Boolean).map(h=>`<option value="${esc(h)}" ${(profile?.columns?.[field]||field)===h?'selected':''}>${esc(h)}</option>`).join('')}</select></label>`).join('')}</div><div data-ec-values></div><button type="button" class="btn primary" data-ec-apply>保存列映射并读取</button>`;
+    box.onchange=()=>onChange?.();
     const columns=()=>Object.fromEntries([...box.querySelectorAll('[data-ec-column]')].filter(e=>e.value).map(e=>[e.dataset.ecColumn,e.value]));
     const values=()=>{
       const root=box.querySelector('[data-ec-values]'),c=columns();
-      root.innerHTML=['订单状态','售后状态'].filter(f=>c[f]).map(field=>{const col=header.indexOf(c[field]),all=[...new Set(sheet.slice(hi+1).map(r=>String(r[col]??'')))];if(all.length>100)throw new Error('状态值过多，请确认选择了正确的状态列');return '<h4>'+field+'：确认原始值含义（保持原值会交给现有校验）</h4>'+all.map(value=>`<label class="field"><span>${esc(value||'（空值）')}</span><select data-ec-value-field="${field}" data-ec-value="${esc(value)}">${[['','保持原值'],...(field==='订单状态'?['待发货','已发货','已关闭','已取消']:['无售后','售后中']).map(v=>[v,v])].map(([v,l])=>`<option value="${esc(v)}" ${profile?.values?.[field]?.[value]===v?'selected':''}>${esc(l)}</option>`).join('')}</select></label>`).join('');}).join('');
+      root.innerHTML=['订单状态','售后状态','付款状态'].filter(f=>c[f]).map(field=>{const col=header.indexOf(c[field]),all=[...new Set(sheet.slice(hi+1).map(r=>String(r[col]??'')))];if(all.length>100)throw new Error('状态值过多，请确认选择了正确的状态列');return '<h4>'+field+'：确认原始值含义（保持原值会交给现有校验）</h4>'+all.map(value=>`<label class="field"><span>${esc(value||'（空值）')}</span><select data-ec-value-field="${field}" data-ec-value="${esc(value)}">${[['','保持原值'],...(field==='订单状态'?['待发货','已发货','已关闭','已取消']:field==='付款状态'?['已付款','未付款']:['无售后','售后中']).map(v=>[v,v])].map(([v,l])=>`<option value="${esc(v)}" ${profile?.values?.[field]?.[value]===v?'selected':''}>${esc(l)}</option>`).join('')}</select></label>`).join('');}).join('');
     };
     box.querySelector('[data-ec-header]').onchange=e=>{hi=+e.target.value;profile=null;draw();};
     box.querySelectorAll('[data-ec-column]').forEach(e=>e.onchange=()=>{try{values();}catch(e){toast(e.message,'error');}});
-    box.querySelector('[data-ec-apply]').onclick=()=>{try{const p={headerIndex:hi,header,columns:columns(),values:{}};box.querySelectorAll('[data-ec-value-field]').forEach(e=>{if(e.value)(p.values[e.dataset.ecValueField]||=(Object.create(null)))[e.dataset.ecValue]=e.value;});const rows=ecommerceMappedRows(sheet,p);onApply(rows,p);}catch(e){toast(e.message,'error');}};
+    box.querySelector('[data-ec-apply]').onclick=()=>{try{const p={headerIndex:hi,header,columns:columns(),values:{}};box.querySelectorAll('[data-ec-value-field]').forEach(e=>{if(e.value)(p.values[e.dataset.ecValueField]||=(Object.create(null)))[e.dataset.ecValue]=e.value;});const rows=ecommerceMappedRows(sheet,p,platform);onApply(rows,p);}catch(e){toast(e.message,'error');}};
     values();
   };draw();
 }
@@ -7423,35 +7481,61 @@ async function ecommerceImportOpen(state = {}) {
     state.platform ||= allShops.find(s => s.id === state.shopId)?.platform || 'taobao';
     const platformName = ecommercePlatform(state.platform), shops = allShops.filter(s => s.platform === state.platform);
     const selected = shops.find(s => s.id === state.shopId) || shops.find(s => s.enabled) || shops[0];
+    if(state.shopId && state.shopId!==selected?.id)state={platform:state.platform};
     state.shopId = selected?.id || ''; state.page ||= 1;
     const [mappings, history] = selected ? await Promise.all([
       api('GET', '/api/ecommerce/sku-mappings?shopId=' + encodeURIComponent(selected.id)),
       api('GET', '/api/ecommerce/orders?shopId=' + encodeURIComponent(selected.id) + '&page=' + state.page)
     ]) : [[], { orders: [], total: 0 }];
     if (request !== ecommerceImportRequest) return;
-    const customerOptions = db.customers.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+    const canCreate = typeof can==='function' && can('parties');
+    const customers = db.customers, warehouses = whs();
+    const products = db.products.filter(p => !p.archived && !p.serial && !p.batch);
+    const choices=(list,query,label,id='')=>{
+      const q=query.trim().toLowerCase(), matches=list.filter(x=>label(x).toLowerCase().includes(q));
+      const visible=matches.slice(0,60), current=list.find(x=>x.id===id);
+      if(current&&!visible.includes(current))visible.unshift(current);
+      return '<option value="">请选择</option>'+visible.map(x=>`<option value="${esc(x.id)}" ${id===x.id?'selected':''}>${esc(label(x))}</option>`).join('')+(matches.length>60?'<option disabled>请搜索以缩小范围</option>':'');
+    };
+    const customerLabel=c=>c.name+(c.phone?' · '+c.phone:'')+' · '+c.id.slice(-6);
+    const productLabel=p=>[p.sku,p.name,p.spec,p.barcode,p.unit].filter(Boolean).join(' · ');
+    const customerOptions=choices(customers,'',customerLabel);
+    const productOptions=choices(products,'',productLabel);
+    const newByDefault=!customers.length && canCreate;
+    const crossBorder=['bigseller','shopee'].includes(state.platform);
+    const presetInfo=crossBorder?'可识别 BigSeller 导出的 Shopee 订单明细。店铺 SKU、数量、单价和收货列已核对。订单号跨次稳定性、明细标识、优惠与实付口径待核对。请固定一个平台入口，避免同一订单跨入口重复导入。':'';
+
     const whOptions = whs().map(w => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join('');
     openModal(`${modalHead(platformName + '订单文件导入')}<div class="m-body">
-      <div class="note blue">仅导入已付款、未发货且无售后的完整订单。确认后生成待发货销售单，不扣库存；发货沿用现有出库流程。买家付款状态仅作来源记录，ERP 收款需另行核对。</div>
-      <label class="field"><span>平台</span><select id="ecPlatform">${['taobao', 'jd', 'pdd', 'douyin', 'shopee', 'lazada', 'tiktok'].map(p => `<option value="${p}" ${p === state.platform ? 'selected' : ''}>${ecommercePlatform(p)}${p === 'douyin' ? '（抖店）' : ''}</option>`).join('')}</select></label>
+      <div class="note blue">仅导入已付款、未发货且无售后的完整订单。确认后按销售审核设置生成待审核或待发货销售单，不扣库存；发货沿用现有出库流程。买家付款状态仅作来源记录，ERP 收款需另行核对。</div>
+      <label class="field"><span>平台</span><select id="ecPlatform">${['taobao', 'jd', 'pdd', 'douyin', 'shopee', 'lazada', 'tiktok', 'bigseller'].map(p => `<option value="${p}" ${p === state.platform ? 'selected' : ''}>${ecommercePlatform(p)}${p === 'douyin' ? '（抖店）' : ''}</option>`).join('')}</select></label>
       <label class="field"><span>${platformName}店铺</span><select id="ecShop"><option value="">请先建立店铺</option>${shops.map(s => `<option value="${esc(s.id)}" ${s.id === state.shopId ? 'selected' : ''}>${esc(s.name)}${s.enabled ? '' : '（已停用）'}</option>`).join('')}</select></label>
-      <details ${shops.length ? '' : 'open'}><summary>建立店铺（先在客户档案建立电商客户）</summary><div class="form-grid" style="margin-top:10px">
+      ${presetInfo?`<div class="note blue">${presetInfo}</div>`:''}
+      <details id="ecShopPanel" ${shops.length ? '' : 'open'}><summary>建立或维护店铺</summary>
+      <button class="btn sm" id="ecNewShop">新建店铺</button>
+      <button class="btn sm" id="ecEditShop" ${selected?'':'disabled'}>编辑当前店铺</button>
+      <p class="sub-t">默认客户汇总店铺往来，收货人仍取订单资料。修改只影响后续订单。</p><div class="form-grid" style="margin-top:10px">
         <label class="field"><span>店铺名称</span><input id="ecShopName" maxlength="100"></label>
         <label class="field"><span>${platformName}店铺 ID（固定标识）</span><input id="ecExternalShop" maxlength="128"></label>
-        <label class="field"><span>默认客户</span><select id="ecCustomer">${customerOptions}</select></label>
+        <label class="field"><span>默认客户</span><select id="ecCustomerMode"><option value="bind">绑定已有客户</option>${canCreate?`<option value="create" ${newByDefault?'selected':''}>同时新建客户</option>`:''}</select></label>
+        <label class="field" id="ecBindBox" style="${newByDefault?'display:none':''}"><span>绑定已有客户</span><input type="search" id="ecCustomerQuery" placeholder="搜索客户名称或电话"><select id="ecCustomer">${customerOptions}</select></label>
+        <label class="field" id="ecCreateBox" style="${newByDefault?'':'display:none'}"><span>客户名称</span><input id="ecCustomerName" maxlength="80"></label>
+        ${!canCreate?'<p class="sub-t">请联系有往来单位权限的人员建立客户</p>':''}
+        <label class="field" id="ecEnabledBox" style="display:none"><span>店铺状态</span><select id="ecEnabled"><option value="1">启用</option><option value="0">停用</option></select></label>
         <label class="field"><span>默认发货仓库</span><select id="ecWarehouse">${whOptions}</select></label>
-      </div><button class="btn sm" id="ecSaveShop" ${db.customers.length ? '' : 'disabled'}>保存新店铺</button></details>
+      </div><button class="btn sm" id="ecSaveShop" ${customers.length||canCreate ? '' : 'disabled'}>保存新店铺</button></details>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin:16px 0"><button class="btn" id="ecTemplate">${ic('download')}下载统一模板</button>
-        <label class="btn">${ic('upload')}选择 Excel / CSV<input type="file" id="ecFile" accept=".xlsx,.xls,.csv" hidden></label>
+        <label class="btn">${ic('upload')}选择 Excel / CSV<input type="file" id="ecFile" ${selected?.enabled?'':'disabled'} accept=".xlsx,.xls,.csv" hidden></label>
         <button class="btn" id="ecPreview" ${state.rows?.length && selected?.enabled ? '' : 'disabled'}>校验并预览</button></div>
       <p class="sub-t" id="ecFileInfo">${state.fileName ? `${esc(state.fileName)} · ${state.rows?.length || 0} 行` : '一行一条商品明细；同订单重复填写订单级运费和优惠，只计一次。订单号、明细标识和手机号请设为文本。'}</p>
-      <p class="sub-t">${state.platform === 'taobao' ? '支持淘宝明细列名：主订单编号/订单编号、子订单编号、商家编码、宝贝标题、购买数量、宝贝单价、买家实际支付金额等。汇总导出缺少明细标识、完整金额或商品行时，请转换统一模板。' : platformName + '支持统一模板，也可上传原文件后在下面选择列映射。原始导出尚无经过真实样表验证的默认映射；请明确核对订单/明细号、SKU、状态、金额和地址。'}${state.platform === 'pdd' ? ' 拼多多本次仅做文件导入，不接 API；准入、方舟数据链路及可用接口以商家控制台为准，不承诺直接拉单。' : ''}</p>
+      <p class="sub-t">${state.platform === 'taobao' ? '支持淘宝明细列名：主订单编号/订单编号、子订单编号、商家编码、宝贝标题、购买数量、宝贝单价、买家实际支付金额等。汇总导出缺少明细标识、完整金额或商品行时，请转换统一模板。' : state.platform==='bigseller'?'支持统一模板和原文件列映射。已完成单不能作为待发货订单导入。':platformName + '支持统一模板，也可上传原文件后在下面选择列映射。原始导出尚无经过真实样表验证的默认映射；请明确核对订单/明细号、SKU、状态、金额和地址。'}${state.platform === 'pdd' ? ' 拼多多本次仅做文件导入，不接 API；准入、方舟数据链路及可用接口以商家控制台为准，不承诺直接拉单。' : ''}</p>
+      <div class="neg" role="status" id="ecPresetInfo"></div>
       <details id="ecColumnDetails" style="display:none"><summary>原文件列映射（可保存复用）</summary><div id="ecColumnMap"></div></details>
       <div id="ecPreviewResult"></div>
       <details><summary>SKU 映射维护（点预览中的“匹配”可带入编码）</summary><div class="form-grid" style="margin-top:10px">
         <label class="field"><span>外部 SKU（有则优先使用）</span><input id="ecExternalSku" maxlength="128"></label>
         <label class="field"><span>商家 SKU / 编码</span><input id="ecMerchantSku" maxlength="128"></label>
-        <label class="field"><span>ERP 商品</span><select id="ecProduct"><option value="">请选择</option>${db.products.filter(p => !p.serial && !p.batch).map(p => `<option value="${esc(p.id)}">${esc(p.sku + ' · ' + p.name + (p.spec ? ' · ' + p.spec : ''))}</option>`).join('')}</select></label>
+        <label class="field"><span>ERP 商品</span><input id="ecProductQuery" type="search" placeholder="搜索编码、名称、规格或条码"><select id="ecProduct">${productOptions}</select></label>
         <label class="field"><span>销售单位</span><select id="ecUnit"></select></label>
       </div><button class="btn sm" id="ecSaveMapping" ${selected?.enabled ? '' : 'disabled'}>保存映射并重新预览</button>
       <div class="table-wrap" style="margin-top:10px"><table class="tbl compact"><thead><tr><th>外部标识</th><th>ERP 商品</th><th>单位 / 换算率</th><th></th></tr></thead><tbody>${mappings.map((m, i) => `<tr><td>${esc(m.external_sku_key)}</td><td>${esc((byId(db.products, m.product_id) || {}).name || '已删除商品')}</td><td>${esc(m.unit)} / ${m.rate}</td><td><button class="btn sm" data-ec-edit="${i}">编辑</button></td></tr>`).join('')}</tbody></table></div></details>
@@ -7460,14 +7544,22 @@ async function ecommerceImportOpen(state = {}) {
     </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button><button class="btn primary" id="ecCommit" disabled>确认生成销售单</button></div>`, 'lg');
     const platformSelect = $('#ecPlatform'), active = () => request === ecommerceImportRequest && $('#ecPlatform') === platformSelect;
     const showError = e => toast(e.message, 'error');
+    let fileSeq=0, previewSeq=0, committing=false;
+    const clearPreview=()=>{previewSeq++;state.batch=null;state.result=null;renderPreview();};
     const renderPreview = () => {
       const b = state.batch, root = $('#ecPreviewResult');
       if (!b) { root.innerHTML = ''; $('#ecCommit').disabled = true; return; }
       const labels = { ready: '可导入', existing: '已存在', unmatched: '待匹配', conflict: '冲突' };
-      root.innerHTML = `<p>${Object.entries(labels).map(([k, l]) => `${l} <b>${b.counts[k]}</b>`).join(' · ')}</p>${state.result ? `<div class="note blue">已完成：新增 ${state.result.created} 单，已存在 ${state.result.skipped} 单。</div>` : ''}
+      const customer=customers.find(c=>c.id===selected.customer_id),wh=warehouses.find(w=>w.id===selected.warehouse_id);
+      root.innerHTML = `<div class="note blue">${esc(platformName)} · ${esc(selected.name)} (${esc(selected.external_shop_id||'')}) · 默认客户 ${esc(customer?.name||'—')} · 默认发货仓库 ${esc(wh?.name||'—')} · ${esc(b.currency||salesCurrency())} · ${b.orders.length} 单 · ${b.approval?'待审核':'待发货'}</div>
+        ${b.confirmCurrency&&!state.result?`<label><input type="checkbox" id="ecConfirmCurrency">原文件未标明币种，我已核对全部金额均为 ${esc(b.currency)}</label>`:''}
+        <p>${Object.entries(labels).map(([k, l]) => `${l} <b>${b.counts[k]}</b>`).join(' · ')}</p>${state.result ? `<div class="note blue">已完成：新增 ${state.result.created} 单，已存在 ${state.result.skipped} 单。</div>` : ''}
         <div class="table-wrap"><table class="tbl compact"><thead><tr><th>${platformName}订单号</th><th>状态 / 金额</th><th>商品匹配 / 校验信息</th></tr></thead><tbody>${b.orders.map((o, i) => `<tr><td>${esc(o.orderId || '无法识别订单号')}${o.saleNo ? `<div>${esc(o.saleNo)}</div>` : ''}</td><td>${labels[o.status]}<div>${money(o.totalCents / 100,salesCurrency())}</div></td><td>${o.lines.map((l, j) => `<div>${esc(l.title || l.merchantSku || l.externalSkuId)} × ${l.qty} → ${esc(l.productName || l.error || '待匹配')} ${l.productId ? esc(l.mappedUnit) : ''} <button class="btn sm" data-ec-match="${i}|${j}">匹配</button></div>`).join('')}${o.errors.map(e => `<div class="neg">${esc(e)}</div>`).join('')}${o.warnings.map(w => `<div class="sub-t">${esc(w)}</div>`).join('')}</td></tr>`).join('')}</tbody></table></div>`;
-      $('#ecCommit').disabled = !b.canCommit || !!state.result;
-      root.querySelectorAll('[data-ec-match]').forEach(btn => { btn.onclick = () => { const [i, j] = btn.dataset.ecMatch.split('|').map(Number); const l = b.orders[i].lines[j]; fillMapping({ external_sku_id: l.externalSkuId, merchant_sku: l.merchantSku, product_id: l.productId, unit: l.mappedUnit }); }; });
+      const check=root.querySelector?.('#ecConfirmCurrency');
+      const enable=()=>{$('#ecCommit').disabled=!b.canCommit||!!state.result||committing||(b.confirmCurrency&&!check?.checked);};
+      if(check)check.onchange=enable;
+      enable();
+      root.querySelectorAll('[data-ec-match]').forEach(btn => { btn.onclick = () => { const [i, j] = btn.dataset.ecMatch.split('|').map(Number); const l = b.orders[i].lines[j]; fillMapping({ external_sku_id: l.externalSkuId, merchant_sku: l.merchantSku, product_id: l.productId||l.suggestedProductId, unit: l.mappedUnit||l.suggestedUnit }); }; });
     };
     const updateUnits = () => {
       const p = byId(db.products, $('#ecProduct').value);
@@ -7475,62 +7567,160 @@ async function ecommerceImportOpen(state = {}) {
     };
     const fillMapping = m => {
       $('#ecExternalSku').value = m.external_sku_id; $('#ecMerchantSku').value = m.merchant_sku;
+      $('#ecProductQuery').value='';
+      $('#ecProduct').innerHTML=choices(products,'',productLabel,m.product_id);
       $('#ecProduct').value = m.product_id || ''; updateUnits(); if (m.unit) $('#ecUnit').value = m.unit;
       $('#ecProduct').closest('details').open = true; $('#ecProduct').focus();
     };
     const preview = async () => {
-      state.result = null; state.batch = null; $('#ecCommit').disabled = true; $('#ecPreview').disabled = true;
-      try { const batch = await api('POST', '/api/ecommerce/imports/preview', { platform: state.platform, shopId: state.shopId, fileName: state.fileName, rows: state.rows }); if (!active()) return; state.batch = batch; renderPreview(); }
-      catch (e) { if (active()) { renderPreview(); showError(e); } }
-      finally { if (active()) $('#ecPreview').disabled = !state.rows?.length || !selected?.enabled; }
-    };
-    $('#ecPlatform').onchange = () => ecommerceImportOpen({ platform: $('#ecPlatform').value });
-    $('#ecShop').onchange = () => { state.shopId = $('#ecShop').value; state.batch = null; state.result = null; state.page = 1; ecommerceImportOpen(state); };
-    $('#ecTemplate').onclick = ecommerceTemplate;
-    $('#ecSaveShop').onclick = async () => {
-      $('#ecSaveShop').disabled = true;
+      if(!active()||!state.rows?.length||!selected?.enabled||committing)return;
+      clearPreview();
+      const seq=previewSeq;
+      $('#ecPreview').disabled=true;
       try {
-        const s = await api('POST', '/api/ecommerce/shops', { platform: state.platform, externalShopId: $('#ecExternalShop').value.trim(), name: $('#ecShopName').value.trim(), customerId: $('#ecCustomer').value, warehouseId: $('#ecWarehouse').value });
-        if (!active()) return;
-        state.shopId = s.id; state.batch = null; state.result = null; await ecommerceImportOpen(state);
-      } catch (e) { if (active()) { showError(e); $('#ecSaveShop').disabled = false; } }
+        const batch=await api('POST','/api/ecommerce/imports/preview',{platform:state.platform,shopId:selected.id,shopVersion:selected.version,fileName:state.fileName,rows:state.rows});
+        if(!active()||seq!==previewSeq)return;
+        state.batch=batch;renderPreview();
+      }catch(e){if(active()&&seq===previewSeq)showError(e);}
+      finally{if(active()&&seq===previewSeq)$('#ecPreview').disabled=!state.rows?.length||!selected?.enabled;}
+    };
+    const switchShop=(platform,shopId)=>{
+      if(committing||$('#ecPlatform')!==platformSelect)return;
+      fileSeq++;clearPreview();
+      return ecommerceImportOpen({platform,shopId});
+    };
+    $('#ecPlatform').onchange=()=>switchShop($('#ecPlatform').value);
+    $('#ecShop').onchange=()=>switchShop(state.platform,$('#ecShop').value);
+    $('#ecTemplate').onclick=ecommerceTemplate;
+    let editing=false;
+    const customerMode=()=>{
+      const create=canCreate&&!editing&&$('#ecCustomerMode').value==='create';
+      $('#ecBindBox').style.display=create?'none':'';
+      $('#ecCreateBox').style.display=create?'':'none';
+      if(create&&!$('#ecCustomerName').value)$('#ecCustomerName').value=$('#ecShopName').value.trim();
+    };
+    $('#ecCustomerMode').onchange=customerMode;
+    $('#ecCustomerQuery').oninput=e=>{$('#ecCustomer').innerHTML=choices(customers,e.target.value,customerLabel);};
+    $('#ecProductQuery').oninput=e=>{$('#ecProduct').innerHTML=choices(products,e.target.value,productLabel);updateUnits();};
+    const editShop=current=>{
+      editing=!!current;
+      $('#ecExternalShop').disabled=editing;
+      $('#ecExternalShop').value=current?.external_shop_id||'';
+      $('#ecShopName').value=current?.name||'';
+      $('#ecCustomerMode').value=!editing&&newByDefault?'create':'bind';
+      $('#ecCustomerMode').disabled=editing;
+      $('#ecCustomerName').value=$('#ecCustomerQuery').value='';
+      $('#ecCustomer').innerHTML=choices(customers,'',customerLabel,current?.customer_id);
+      $('#ecWarehouse').value=current?.warehouse_id||warehouses[0]?.id||'';
+      $('#ecEnabledBox').style.display=editing?'':'none';
+      $('#ecEnabled').value=String(current?.enabled??1);
+      $('#ecSaveShop').textContent=editing?'保存店铺修改':'保存新店铺';
+      customerMode();
+    };
+    $('#ecNewShop').onclick=()=>editShop(null);
+    $('#ecEditShop').onclick=()=>editShop(selected);
+    $('#ecSaveShop').onclick=async()=>{
+      if(!active()||committing)return;
+      const create=canCreate&&!editing&&$('#ecCustomerMode').value==='create';
+      const name=$('#ecShopName').value.trim(),warehouseId=$('#ecWarehouse').value;
+      if(!warehouseId)return showError(new Error('请选择默认发货仓库'));
+      if(!create&&!$('#ecCustomer').value)return showError(new Error('请明确选择默认客户'));
+      $('#ecSaveShop').disabled=true;
+      try{
+        const saved=await api('POST','/api/ecommerce/shops',{
+          platform:state.platform,externalShopId:$('#ecExternalShop').value.trim(),name,warehouseId,
+          ...(editing?{id:selected.id,version:selected.version,enabled:$('#ecEnabled').value==='1'}:{}),
+          ...(create?{newCustomer:{name:$('#ecCustomerName').value.trim()||name}}:{customerId:$('#ecCustomer').value})
+        });
+        if(!active())return;
+        if(create)await reload();
+        await switchShop(state.platform,saved.id);
+      }catch(e){if(active()){showError(e);$('#ecSaveShop').disabled=false;}}
     };
     const profileKey='ecommerceColumns:'+state.platform+':'+state.shopId;
-    const acceptFile=(rows,profile)=>{state.rows=rows;state.batch=null;state.result=null;if(profile)LS.set(profileKey,profile);$('#ecFileInfo').textContent=`${state.fileName} · ${rows.length} 行`;$('#ecPreview').disabled=!selected?.enabled||!rows.length;renderPreview();};
-    const drawMapping=()=>{if(!state.sheet)return;const detail=$('#ecColumnDetails');detail.style.display='';detail.open=!state.rows?.length;ecommerceColumnMapping($('#ecColumnMap'),state.sheet,LS.get(profileKey,null),acceptFile);};
-    $('#ecFile').onchange = async e => {
-      const file=e.target.files[0];if(!file)return;
-      state.rows=null;state.batch=null;state.result=null;renderPreview();$('#ecPreview').disabled=true;
+    const resetRows=()=>{state.rows=null;clearPreview();$('#ecPreview').disabled=true;};
+    const acceptFile=(rows,profile)=>{
+      state.rows=rows;clearPreview();
+      if(profile)LS.set(profileKey,profile);
+      $('#ecFileInfo').textContent=state.fileName+' · '+rows.length+' 行';
+      $('#ecPreview').disabled=!selected?.enabled||!rows.length;
+    };
+    const drawMapping=()=>{
+      if(!state.sheet)return;
+      const file=fileSeq,detail=$('#ecColumnDetails'),preset=ecommercePreset(state.sheet,state.platform);
+      const saved=LS.get(profileKey,null);
+      const matches=saved&&JSON.stringify(saved.header)===JSON.stringify(state.sheet[saved.headerIndex]?.map(String));
+      detail.style.display='';detail.open=!state.rows?.length;
+      $('#ecPresetInfo').textContent=preset?[...preset.blocked,...preset.warnings].join(' · '):'';
+      ecommerceColumnMapping($('#ecColumnMap'),state.sheet,matches?saved:preset,(rows,p)=>{
+        if(file===fileSeq&&active())acceptFile(rows,p);
+      },state.platform,()=>{if(file===fileSeq&&active())resetRows();});
+    };
+    $('#ecFile').onchange=async e=>{
+      const file=e.target.files[0];if(!file||!active()||committing)return;
+      const fileId=++fileSeq;
+      $('#ecExternalSku').value=$('#ecMerchantSku').value=$('#ecProductQuery').value='';
+      $('#ecProduct').innerHTML=productOptions;
+      $('#ecUnit').innerHTML='';
+      e.target.value='';state.sheet=null;state.fileName='';resetRows();
+      $('#ecColumnMap').innerHTML='';$('#ecColumnDetails').style.display='none';$('#ecPresetInfo').textContent='';
+      $('#ecFileInfo').textContent=file.name;
       try{
-        const sheet=await ecommerceReadSheet(file);if(!active())return;state.sheet=sheet;state.fileName=file.name;
-        try{acceptFile(ecommerceSheetToRows(sheet,state.platform,LS.get(profileKey,null)));}
-        catch(err){$('#ecFileInfo').textContent=file.name+' · 请在下方确认列映射';showError(err);}
+        const sheet=await ecommerceReadSheet(file);
+        if(!active()||fileId!==fileSeq)return;
+        if(!sheet.length)throw new Error('文件没有明细');
+        state.sheet=sheet;state.fileName=file.name;
+        if(!ecommercePreset(sheet,state.platform)){
+          try{
+            const standard=sheet.some(row=>row.includes('外部订单号')&&row.includes('明细标识'));
+            acceptFile(ecommerceSheetToRows(sheet,state.platform,standard?null:LS.get(profileKey,null)));
+          }catch(err){$('#ecFileInfo').textContent=file.name+' · 请在下方确认列映射';showError(err);}
+        }
         drawMapping();
-      }catch(err){if(active()){$('#ecFileInfo').textContent='文件读取失败，请重新选择';showError(err);}}
+      }catch(err){if(active()&&fileId===fileSeq){resetRows();$('#ecFileInfo').textContent='文件读取失败，请重新选择';showError(err);}}
     };
     drawMapping();
     $('#ecPreview').onclick = preview;
     $('#ecProduct').onchange = updateUnits;
+    const mappingByKey=new Map(mappings.map(m=>[m.external_sku_key,m]));
     $('#ecSaveMapping').onclick = async () => {
+      if(!active()||committing)return;
       $('#ecSaveMapping').disabled = true;
       try {
-        await api('PUT', '/api/ecommerce/sku-mappings', { shopId: state.shopId, externalSkuId: $('#ecExternalSku').value.trim(), merchantSku: $('#ecMerchantSku').value.trim(), productId: $('#ecProduct').value, unit: $('#ecUnit').value });
-        if (!active()) return;
-        state.batch = null; state.result = null; await ecommerceImportOpen(state); if (state.rows?.length) $('#ecPreview').click();
+        const externalSkuId=$('#ecExternalSku').value.trim(), merchantSku=$('#ecMerchantSku').value.trim();
+        const productId=$('#ecProduct').value, unit=$('#ecUnit').value, p=products.find(p=>p.id===productId);
+        if(!p||!unit)throw new Error('请选择商品和销售单位');
+        const old=mappingByKey.get(externalSkuId?'sku:'+externalSkuId:'code:'+merchantSku);
+        if(old&&(old.product_id!==productId||old.unit!==unit)&&!confirm('将修改已有映射，请核对商品和单位'))return;
+        const file=fileSeq;
+        clearPreview();
+        await api('PUT','/api/ecommerce/sku-mappings',{shopId:state.shopId, externalSkuId,merchantSku,productId,unit,
+          rate:unit===p.unit?1:p.units.find(u=>u.name===unit).rate,version:old?.version});
+        if(!active()||file!==fileSeq)return;
+        await ecommerceImportOpen({...state,autoPreview:!!state.rows?.length});
       } catch (e) { if (active()) { showError(e); $('#ecSaveMapping').disabled = false; } }
+      finally{if(active())$('#ecSaveMapping').disabled=false;}
     };
     document.querySelectorAll('[data-ec-edit]').forEach(btn => { btn.onclick = () => fillMapping(mappings[+btn.dataset.ecEdit]); });
     $('#ecCommit').onclick = async () => {
-      $('#ecCommit').disabled = true;
-      try {
-        state.result = await api('POST', '/api/ecommerce/imports/' + state.batch.id + '/commit', {});
-        if (!active()) return;
-        await reload(); if (!active()) return; render(); await ecommerceImportOpen(state);
-      } catch (e) { if (active()) { showError(e); state.batch = null; renderPreview(); } }
+      if(!active()||committing||!state.batch?.canCommit||state.result||$('#ecCommit').disabled)return;
+      const batch=state.batch;
+      if(batch.confirmCurrency&&!$('#ecConfirmCurrency')?.checked)return;
+      committing=true;
+      const controls=[...document.querySelectorAll('#modal .m-body input,#modal .m-body select,#modal .m-body button')].filter(e=>!e.disabled);
+      controls.forEach(e=>e.disabled=true);$('#ecCommit').disabled=true;
+      try{
+        const result=await api('POST','/api/ecommerce/imports/'+batch.id+'/commit',{confirmedCurrency:batch.currency});
+        if(!active())return;
+        state.result=result;renderPreview();
+        await reload();if(!active())return;render();await ecommerceImportOpen(state);
+      }catch(e){if(active()){showError(e);if(!state.result)clearPreview();}}
+      finally{committing=false;if(active())controls.forEach(e=>e.disabled=false);}
     };
     $('#ecPrevPage').onclick = () => { state.page--; ecommerceImportOpen(state); };
     $('#ecNextPage').onclick = () => { state.page++; ecommerceImportOpen(state); };
     renderPreview();
+    if(state.autoPreview){delete state.autoPreview;await preview();}
   } catch (e) { toast(e.message, 'error'); }
 }
 

@@ -1,11 +1,11 @@
-# 电商订单文件导入（淘宝 / 京东 / 拼多多 / 抖音小店 / Shopee / Lazada / TikTok）
+# 电商订单文件导入（淘宝 / 京东 / 拼多多 / 抖音小店 / Shopee / Lazada / TikTok / BigSeller）
 
 适用：已付款、未发货、无售后的完整订单。入口为「销售管理 → 销售订单 → 电商订单导入」，先选平台，再选该平台店铺。
 本阶段只有文件导入，不含 API 授权/拉单、消息推送、发货回传、售后自动处理或结算对账。首版不支持批次/序列号商品，也不迁移历史已发货订单。
 
 ## 商家操作
 
-1. 启用销售管理；在客户档案建立电商客户，在商品档案建立每个可独立出库的规格。
+1. 启用销售管理；在导入窗口绑定已有客户，有往来单位权限时也可同时新建客户和店铺，在商品档案建立每个可独立出库的规格。
 2. 在导入窗口选择平台并建立店铺，填真实且固定的店铺 ID，选择客户与默认仓库。
 3. 下载该平台统一模板。淘宝还可选择字段完整的淘宝订单**明细**导出文件；除淘宝外各平台须先将原始导出整理成统一模板，或在上传后逐项确认列映射与状态转换。支持 xlsx、xls、UTF-8/GBK CSV，读取首张工作表，每次最多 5000 行。
 4. 上传文件，点「校验并预览」。查看可导入、已存在、待匹配、冲突及缺货预警。
@@ -14,6 +14,16 @@
 7. 在销售管理正常发货。导入时不扣库存；出库单生效时扣库存，开启出库审核则审核通过才扣。
 
 导入只记录买家已付款的来源事实，不自动登记 ERP 现金/银行收款。平台结算到账仍须核对登记。
+
+## BigSeller 与 Shopee 文件
+
+两个入口都识别带有「订单号、店铺SKU、BigSeller店铺、平台状态」的 BigSeller 明细表。固定使用同一入口及店铺。现有去重键为平台、固定店铺 ID 和外部订单号的组合，不能跨平台自动合并。切换店铺后重新选文件。
+
+- 两份 Shopee 已完成订单样表仅用于确认字段结构。订单号、订单状态、支付时间、店铺 SKU、变种名称、数量、单价、收货人名称、电话号码、省、城市、区、收货地址和币种可预填。买家名称与收货人是不同概念。
+- 运费和订单金额只作候选，须核实买家实付、运费归属及优惠分摊。没有可靠依据时不可直接用卖家折扣或平台券倒推差额。
+- 样表没有有效平台订单号、稳定明细标识或售后状态。不能用产品 ID、SKU、包裹号或行号代替明细号。已完成、已发货、掩码地址、缺付款或售后证据的原表不可直接生成待发货单。
+- 商家编码已绑定又出现新外部 SKU 时，确认商品和销售单位后保存新键。两键指向的商品、单位或倍率冲突时先修正映射。
+- 核对预览中的店铺、客户、仓库和币种。销售审核开启时先生成待审核单据。
 
 ## 模板与金额
 
@@ -29,7 +39,7 @@
 | 订单实付金额 | 必填，与全单计算金额一致；用于发现导出缺行或优惠口径错误 |
 | 订单状态、付款时间 | 必填；状态如「待发货」「买家已付款，等待卖家发货」或 `WAIT_SELLER_SEND_GOODS`；日期 `YYYY-MM-DD HH:mm:ss` |
 | 收货人、手机号、详细地址 | 必填；省市区可分列，也可包含在完整收货地址中 |
-| 买家备注、商家备注、售后状态 | 备注分别保存在来源快照；售后为空或明确无售后才可导入 |
+| 买家备注、商家备注、售后状态 | 备注分别保存在来源快照；售后状态必填，须明确无售后 |
 
 金额内部按整数分计算：`应收 = Σ(数量 × 单价 - 行优惠) - 整单优惠 + 运费`。
 示例：A 商品 2 件 × 50，B 商品 1 件 × 20，整单优惠 5，运费 8，实付 123 元。
@@ -48,17 +58,17 @@
 | 接口 | 请求 / 返回 |
 | --- | --- |
 | GET `/api/ecommerce/shops` | 可访问店铺列表 |
-| POST `/api/ecommerce/shops` | `{platform,externalShopId,name,customerId,warehouseId}`；platform 为 `taobao/jd/pdd/douyin/shopee/lazada/tiktok`，省略时兼容原淘宝请求；传 `id` 可更新配置，外部身份不可修改 |
+| POST `/api/ecommerce/shops` | `{platform,externalShopId,name,customerId,warehouseId}`；platform 为 `taobao/jd/pdd/douyin/shopee/lazada/tiktok/bigseller`，省略时兼容原淘宝请求；新客户可用 `newCustomer:{name}` 代替 customerId，修改传 `id` 和 `version`，外部身份不可修改 |
 | GET `/api/ecommerce/sku-mappings?shopId=...` | 店铺商品映射 |
-| PUT `/api/ecommerce/sku-mappings` | `{shopId,externalSkuId?,merchantSku?,productId,unit?}`；同店铺外部映射键更新并增加版本 |
+| PUT `/api/ecommerce/sku-mappings` | `{shopId,externalSkuId?,merchantSku?,productId,unit?,rate?,version?}`；更新已有文件映射须提交原版本，成功后版本递增 |
 | POST `/api/ecommerce/imports/preview` | `{shopId,platform?,fileName,rows}`；平台以店铺为准，显式传 platform 时必须一致。rows 接受统一中文或 camelCase；淘宝额外保留原别名。返回批次 ID、平台、模板版本、四态、错误及映射结果 |
 | GET `/api/ecommerce/imports/:id` | 批次预览与确认结果；仅创建者或管理员可访问 |
-| POST `/api/ecommerce/imports/:id/commit` | 无须再次传订单；事务内重新校验服务端保存的原始行，重复确认返回已保存结果 |
+| POST `/api/ecommerce/imports/:id/commit` | 无须再次传订单。若预览中 `confirmCurrency` 为真，核对后须提交 `confirmedCurrency` 等于预览中的 `currency`；事务内重新校验服务端保存的原始行，重复确认返回已保存结果 |
 | GET `/api/ecommerce/orders?shopId=...&page=1` | 已导入订单与销售关联，每页 100 条 |
 
-规范字段：`orderId,lineId,externalSkuId,merchantSku,title,spec,qty,unit,price,lineDiscount,discount,shippingFee,paidAmount,status,paidAt,afterSale,receiverName,receiverPhone,province,city,district,address,buyerRemark,sellerRemark,sourceUpdatedAt`。
-规范平台值为 `taobao/jd/pdd/douyin/shopee/lazada/tiktok`，模板版本为 `taobao-v1/jd-v1/pdd-v1/douyin-v1/shopee-v1/lazada-v1/tiktok-v1`。
-新平台统一状态仅接受「待发货」，售后为空或「无售后」；卖家中心原始状态值待样表核验，不猜数字码或平台英文枚举。淘宝已有状态及售后别名保持不变。
+规范字段：`orderId,lineId,externalSkuId,merchantSku,title,spec,qty,unit,price,lineDiscount,discount,shippingFee,paidAmount,status,paidAt,afterSale,receiverName,receiverPhone,province,city,district,address,buyerRemark,sellerRemark,sourceUpdatedAt,paymentStatus,currency,externalShopId`。
+规范平台值为 `taobao/jd/pdd/douyin/shopee/lazada/tiktok/bigseller`，模板版本为 `<平台>-v2`。升级前未确认的 v1 预览须重新校验，已提交批次仍可重取结果。
+新平台统一状态仅接受「待发货」，售后必填「无售后」；卖家中心原始状态值待样表核验，不猜数字码或平台英文枚举。淘宝已有状态及售后别名保持不变。
 
 响应状态为 `ready/existing/unmatched/conflict`。缺货是预警，不阻止接单；真实出库继续执行原有库存检查。
 
@@ -72,7 +82,8 @@
 | 京东 | 京东订单导入模板.xlsx / CSV | 未提供真实样表，未新增原始导出别名 |
 | 拼多多 | 拼多多订单导入模板.xlsx / CSV | 未提供真实样表，未新增原始导出别名 |
 | 抖音小店 | 抖音小店订单导入模板.xlsx / CSV | 未提供真实样表，未新增原始导出别名 |
-| Shopee | Shopee订单导入模板.xlsx / CSV | 未提供真实样表；使用统一模板或用户显式列映射 |
+| Shopee | Shopee订单导入模板.xlsx / CSV | 支持下述 BigSeller 格式，Shopee 卖家中心原表仍待核对 |
+| BigSeller | BigSeller订单导入模板.xlsx / CSV | 支持统一模板、列映射和下述订单明细预设 |
 | Lazada | Lazada订单导入模板.xlsx / CSV | 未提供真实样表；使用统一模板或用户显式列映射 |
 | TikTok | TikTok订单导入模板.xlsx / CSV | 未提供真实样表；使用统一模板或用户显式列映射 |
 

@@ -51,12 +51,12 @@ for (const costMethod of ['avg','fifo']) test(`两个模块共同闭环和备份
   const customer = await ok('POST', '/api/customers', {name:'淘宝客户'});
   const shop = await ok('POST', '/api/ecommerce/shops', {platform:'taobao', externalShopId:'INTEGRATION', name:'淘宝店', customerId:customer.id, warehouseId:'w1'});
   const batch = await ok('POST', '/api/ecommerce/imports/preview', {shopId:shop.id, fileName:'淘宝.csv', rows:[{
-    orderId:'123456789012345678', lineId:'line-1', status:'待发货', paidAt:'2026-01-02 10:00:00', merchantSku:'FINISHED', qty:2,
+    orderId:'123456789012345678', lineId:'line-1', afterSale:'无售后', status:'待发货', paidAt:'2026-01-02 10:00:00', merchantSku:'FINISHED', qty:2,
     price:'50.00', lineDiscount:'0', discount:'0', shippingFee:'0', paidAmount:'100.00', receiverName:'收货人', receiverPhone:'13800000000',
     province:'浙江省', city:'杭州市', district:'西湖区', address:'测试路1号'
   }]});
   assert.equal(batch.counts.ready, 1);
-  assert.equal((await ok('POST', `/api/ecommerce/imports/${batch.id}/commit`, {})).created, 1);
+  assert.equal((await ok('POST', `/api/ecommerce/imports/${batch.id}/commit`, {confirmedCurrency:batch.currency})).created, 1);
   let d = await data(); const sale = d.sales[0];
   assert.equal(sale.status, '待发货'); assert.equal(d.stockDocs.length, 0);
   const createBody = {productId:product.id, qty:2, ...requestKey()};
@@ -79,6 +79,6 @@ for (const costMethod of ['avg','fifo']) test(`两个模块共同闭环和备份
   assert.deepEqual(restored.productionOrders, d.productionOrders);
   assert.equal((await ok('GET', '/api/ecommerce/orders?shopId=' + shop.id)).orders.length, 1);
   assert.equal((await ok('POST', '/api/production-orders', createBody)).id, order.id);
-  assert.equal((await ok('POST', `/api/ecommerce/imports/${batch.id}/commit`, {})).created, 1);
+  assert.equal((await ok('POST', `/api/ecommerce/imports/${batch.id}/commit`, {confirmedCurrency:batch.currency})).created, 1);
   assert.equal((await data()).sales.length, 1);
 });

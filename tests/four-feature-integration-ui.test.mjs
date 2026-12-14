@@ -90,7 +90,7 @@ test('merged real HTTP flow: new platforms import PHP sales for level-three prod
   const shop=await h.ok('POST','/api/ecommerce/shops',{platform,externalShopId:'SAME',name:platform,customerId:customer.id,warehouseId:'w1'});
   const rows=[{orderId:'SAME',lineId:'L1',merchantSku:'COMBO',qty:2,price:500,paidAmount:1000,status:'待发货',afterSale:'无售后',paidAt:'2026-01-02',receiverName:'业务买家',receiverPhone:'13800000000',address:'业务收货地址'}];
   const batch=await h.ok('POST','/api/ecommerce/imports/preview',{platform,shopId:shop.id,rows});assert.equal(batch.orders[0].totalCents,100000);assert.equal(batch.canCommit,true);
-  await h.ok('POST',`/api/ecommerce/imports/${batch.id}/commit`,{});const sale=(await h.ok('GET','/api/data')).data.sales.find(o=>o.ecommerceSource.platform===platform);assert.equal(sale.currency,'PHP');assert.equal(sale.items[0].price,500);assert.equal(sale.received,0);
+  await h.ok('POST',`/api/ecommerce/imports/${batch.id}/commit`,{confirmedCurrency:batch.currency});const sale=(await h.ok('GET','/api/data')).data.sales.find(o=>o.ecommerceSource.platform===platform);assert.equal(sale.currency,'PHP');assert.equal(sale.items[0].price,500);assert.equal(sale.received,0);
   await h.ok('POST',`/api/orders/sales/${sale.id}/ship`,{wh:'w1'});
  }
  await h.ok('PUT','/api/categories',{rename:{from:'电子产品/手机',to:'电子产品/移动设备'}});const d=await h.ok('GET','/api/data');assert.equal(d.data.products[0].category,'电子产品/移动设备/智能手机');assert.equal(d.data.products[0].stock,24);assert.equal(d.data.products[0].cost,40);assert.equal(d.data.sales.length,3);assert.equal(d.data.finance.length,0);assert.equal((await h.admin('PUT',`/api/products/${p.id}`,{category:'a/b/c/d'})).status,400);
