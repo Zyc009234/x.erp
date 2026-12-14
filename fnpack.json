@@ -132,6 +132,17 @@
               "size": 1518789
             }
           }
+        },
+        "2.21.4": {
+          "changelog": "新增 BigSeller 导出文件导入并完善 Shopee 菲律宾比索（PHP）字段映射与导入总额校验；强化电商导入店铺、币种、收款与 SKU 选品保护；支持按 SKU 从电商订单链接自动导入商品图片并汇总报告失败项。",
+          "updated_at": "2026-12-14T10:36:12+08:00",
+          "packages": {
+            "all": {
+              "download_url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.4/xerp-2.21.4.fpk",
+              "sha256": "474025847d7a39407fa086232912a1fafbf318cb24f265d064555f01954327e3",
+              "size": 1534734
+            }
+          }
         }
       }
     }
