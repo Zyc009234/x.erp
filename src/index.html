@@ -580,10 +580,16 @@ html.mobile .pk-tbl input:not([type=radio]):not([type=checkbox]){height:32px}
 html.mobile .m-body{overflow-x:hidden}
 html.mobile .print-area.doc{font-size:12px}
 html.mobile .print-area.doc .tbl{white-space:normal;table-layout:fixed;width:100%}
+html.mobile .print-area.doc .table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+html.mobile .print-area.doc .table-wrap .tbl{table-layout:auto;min-width:440px}
 html.mobile .print-area.doc .tbl th,html.mobile .print-area.doc .tbl td{padding:5px 4px;font-size:11.5px;word-break:break-word}
 html.mobile .print-area.doc h2{font-size:18px}
 html.mobile .doc-sum{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;font-size:12px;justify-content:initial}
 html.mobile .doc-sum b{font-size:14px}
+.spec-sub{display:none}
+html.mobile .spec-col{display:none}
+html.mobile .spec-sub{display:block;margin-top:2px}
+@media screen and (max-width:720px){.spec-col{display:none}.spec-sub{display:block;margin-top:2px}}
 @media print{
   body *{visibility:hidden}
   .print-area,.print-area *{visibility:visible}
@@ -3962,7 +3968,7 @@ function salesPrintPages(o, { showMoney, tpl, paper = 'a4' } = {}) {
   return chunks.map((rows,n) => { const markup = `<div class="page">${salesPrintPage(full,{showMoney,tpl,items:rows,offset,page:n+1,pages:chunks.length,printedAt})}</div>`; offset += rows.length; return markup; }).join('');
 }
 
-function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper} = {}) {
+function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper, detail = false} = {}) {
   const currency = currencyFor(kind,o);
   const K = SLIP_KINDS[kind], d = slipData(kind, o), hasBatch = d.items.some(i => i.batch);
   const usePaper = paper || tpl.paper || '';
@@ -3999,7 +4005,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
   const batchInNote = hasBatch && !tpl.cols.some(c => c.on && c.k === 'batch');  // 没有单独的批次列时，批次写进备注
   const blankCol = k => ppOn || kind === 'expense' ? false
     : k === 'brand' ? d.items.every(i => !i.p.brand)
-    : k === 'spec' ? d.items.every(i => !i.p.spec)
+    : k === 'spec' ? (!detail && d.items.every(i => !i.p.spec))
     : k === 'barcode' ? d.items.every(i => !i.p.barcode)
     : k === 'batch' ? !hasBatch
     : k === 'regNo' ? d.items.every(i => !i.regNo)
@@ -4008,20 +4014,29 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
     : k === 'expiry' ? d.items.every(i => !i.expiry)
     : false;
   const cols = tpl.cols.filter(c => c.on && (showMoney || !['price', 'amount'].includes(c.k)) && !blankCol(c.k));
+  if (detail && !ppOn && kind !== 'expense' && !cols.some(c => c.k === 'spec')) {
+    const ni = cols.findIndex(c => c.k === 'name');
+    cols.splice(ni >= 0 ? ni + 1 : cols.length, 0, { k: 'spec', label: '规格型号', on: true });
+  }
   const val = (c, it, n) => {
     if (isCustomPrintCol(c.k)) return c.def ? esc(c.def.replace(/\{\{product\.([A-Za-z][A-Za-z0-9_]*)\}\}/g, (_,code) => {const f=customDefs().find(f=>f.code===code);return f?customText(it.p,f):'';})) : '&nbsp;';
-    return ({idx:n + 1, sku:esc(it.p.sku), barcode:esc(it.p.barcode || ''), name:esc(it.p.name), brand:esc(it.p.brand || ''), spec:esc(it.p.spec || ''), unit:esc(it.unit), qty:it.qty,
+    const nameHtml = detail && !ppOn ? `${esc(it.p.name)}<div class="sub-t spec-sub">型号：${esc(it.p.spec || '-')}</div>` : esc(it.p.name);
+    const specText = detail && !ppOn ? esc(it.p.spec || '-') : esc(it.p.spec || '');
+    return ({idx:n + 1, sku:esc(it.p.sku), barcode:esc(it.p.barcode || ''), name:nameHtml, brand:esc(it.p.brand || ''), spec:specText, unit:esc(it.unit), qty:it.qty,
       price:fmtPrice(it.price), amount:it.amount.toFixed(2), category:esc(it.category || ''), batch:esc(it.batch), regNo:esc(it.regNo), regHolder:esc(it.regHolder), manufacturer:esc(it.manufacturer), expiry:esc(it.expiry),
       note:esc(batchInNote ? [it.batch && '批次 ' + it.batch, it.note].filter(Boolean).join('；') : it.note)})[c.k];
   };
   const safeW = w => Number.isFinite(+w) && +w >= 5 && +w <= 200 ? Math.round(+w) : 0;
   const safeAl = al => ['left', 'center', 'right'].includes(al) ? al : '';
   const colStyle = c => [safeW(c.w) ? `width:${safeW(c.w)}mm` : '', `text-align:${safeAl(c.al) || (c.k === 'idx' || c.k === 'unit' ? 'center' : ['qty', 'price', 'amount'].includes(c.k) ? 'right' : 'left')}`].join(';');
-  const rows = d.items.map((it, n) => `<tr>${cols.map(c => `<td data-col="${c.k}" style="${colStyle(c)}">${val(c, it, n)}</td>`).join('')}</tr>`);
+  const specCls = c => detail && !ppOn && c.k === 'spec' ? ' class="spec-col"' : '';
+  const rows = d.items.map((it, n) => `<tr>${cols.map(c => `<td data-col="${c.k}"${specCls(c)} style="${colStyle(c)}">${val(c, it, n)}</td>`).join('')}</tr>`);
   // 普通打印只输出真实明细；预印纸套打保留补行和原有定位。
   if (ppOn) for (let k = rows.length; k < minRows; k++) rows.push(`<tr>${cols.map(c => `<td data-col="${c.k}" style="${colStyle(c)}">&nbsp;</td>`).join('')}</tr>`);
   const amt = sum(d.items, i => i.amount), first = cols.findIndex(c => c.k === 'qty' || c.k === 'amount');
-  const total = first < 0 || (ppOn && tpl.hideTableTotal) ? '' : `<tr>${first ? `<td colspan="${first}" class="r"><b class="pp-lbl">合计</b></td>` : ''}${cols.slice(first).map(c => `<td class="r" style="${colStyle(c)}">${c.k === 'qty' ? (kind==='eng'?'':`<b>${sum(d.items, i => i.qty)}</b>`) : c.k === 'amount' ? `<b>${amt.toFixed(2)}</b>` : ''}</td>`).join('')}</tr>`;
+  const specBeforeFirst = detail && !ppOn && cols.slice(0, Math.max(0, first)).some(c => c.k === 'spec');
+  const totalHead = !first ? '' : specBeforeFirst ? `${first > 1 ? `<td colspan="${first - 1}" class="r"><b class="pp-lbl">合计</b></td>` : ''}<td class="spec-col"></td>` : `<td colspan="${first}" class="r"><b class="pp-lbl">合计</b></td>`;
+  const total = first < 0 || (ppOn && tpl.hideTableTotal) ? '' : `<tr>${totalHead}${cols.slice(first).map(c => `<td class="r${detail && !ppOn && c.k === 'spec' ? ' spec-col' : ''}" style="${colStyle(c)}">${c.k === 'qty' ? (kind==='eng'?'':`<b>${sum(d.items, i => i.qty)}</b>`) : c.k === 'amount' ? `<b>${amt.toFixed(2)}</b>` : ''}</td>`).join('')}</tr>`;
   const ppPos = ppOn && tpl.pos && typeof tpl.pos === 'object' ? tpl.pos : {};
   const ppBoxes = ppOn && Array.isArray(tpl.boxes) ? tpl.boxes : [];
   const bctx = ppBoxes.length ? buildFreeBoxCtx(kind, o, d, amt, showMoney) : null;
@@ -4072,8 +4087,8 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
   const boxW = colSumW || (+tpl.tableW >= 40 ? +tpl.tableW : 0);
   const tblExtra = (cols.some(c => c.w) || (ppOn && boxW >= 40) ? 'table-layout:fixed;' : '') + (!ppOn && +tpl.tableW >= 40 ? `width:${+tpl.tableW}mm;` : '');
   const showTable = cols.length > 0 && !(ppOn && tpl.hideTable);
-  const colGroup = `<colgroup>${cols.map(c => `<col data-col="${c.k}"${safeW(c.w) ? ` style="width:${safeW(c.w)}mm"` : ''}>`).join('')}</colgroup>`;
-  const tblInner = `${colGroup}<thead><tr>${cols.map(c => `<th style="${colStyle(c)}">${esc(colLabel(K, c))}</th>`).join('')}</tr></thead><tbody>${rows.join('')}${total}${tableTail}</tbody>`;
+  const colGroup = `<colgroup>${cols.map(c => `<col data-col="${c.k}"${specCls(c)}${safeW(c.w) ? ` style="width:${safeW(c.w)}mm"` : ''}>`).join('')}</colgroup>`;
+  const tblInner = `${colGroup}<thead><tr>${cols.map(c => `<th${specCls(c)} style="${colStyle(c)}">${esc(colLabel(K, c))}</th>`).join('')}</tr></thead><tbody>${rows.join('')}${total}${tableTail}</tbody>`;
   const tblHtml = !showTable ? '' : (ppOn
     ? `<div class="pp-tbl-box"${ppAttr('table', '明细表格', boxW >= 40 ? `width:${boxW}mm;` : '')}><table style="${tblExtra}width:100%">${tblInner}</table></div>`
     : `<table style="${tblExtra}">${tblInner}</table>`);
@@ -4256,7 +4271,7 @@ function docView(id) {
     : o.status === '待审核' ? `<p style="margin-top:10px;color:var(--orange)">等待审核，审核通过后才${o.dir === 'in' ? '入库' : '出库'}，目前库存未变动</p>`
     : o.approver ? ` · ${esc(o.approver)} 于 ${fmtTime(o.approvedAt)} 审核` : '';
   openModal(`${modalHead(docTitle(o.dir) + ' · ' + o.no + ' ' + docBadge(o))}
-  <div class="m-body"><div class="slip-preview" id="slipPrev">${slipHtml(o, {showMoney:mo && prefs.slipMoney !== false})}</div>
+  <div class="m-body"><div class="slip-preview" id="slipPrev">${slipHtml(o, {showMoney:mo && prefs.slipMoney !== false, detail:true})}</div>
   ${o.srcOrderNo ? `<p class="sub-t" style="margin-top:10px">来源订单：<a class="link" data-act="${o.srcOrderKind === 'repair' ? 'repairView' : o.srcOrderKind === 'eng' ? 'engView' : o.srcOrderKind === 'grain' ? 'grainView' : 'orderView'}" data-id="${(o.srcOrderKind === 'grain' || o.srcOrderKind === 'eng' || o.srcOrderKind === 'repair') ? esc(o.srcOrderId) : `${esc(o.srcOrderKind || (o.dir === 'out' ? 'sales' : 'purchase'))}|${esc(o.srcOrderId)}`}">${esc(o.srcOrderNo)}</a></p>` : (o.dir === 'out' && o.type === '销售出库' && o.status !== '已作废' && can('sales') ? `<p class="sub-t" style="margin-top:10px">未关联销售订单 <button class="btn sm" data-act="docLinkSale" data-id="${o.id}" style="margin-left:6px">转为销售订单（计入对账）</button></p>` : '')}
   <p class="sub-t" style="margin-top:10px">开单时间 ${fmtTime(o.createdAt)} · 已打印 ${o.printCount || 0} 次${o.approver && o.status === '正常' ? appr : ''}</p>${o.status === '正常' ? '' : appr}
   ${o.dir === 'out' ? shipBlock('out', o, o.status !== '已作废') : ''}</div>
@@ -4266,7 +4281,7 @@ function docView(id) {
     ${mo ? `<label class="chk"><input type="checkbox" id="pMoney" ${prefs.slipMoney !== false ? 'checked' : ''}>打印金额</label>` : ''}
     <button class="btn" data-act="printBarcode" data-id="${esc(o.no)}|${esc((o.party || '') + ' · ' + o.date)}">条码标签</button><button class="btn primary" data-act="docPrint" data-id="${o.id}">${ic('printer')}打印</button>` : ''}
     <button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
-  const updPrev = () => { const pSel = $('#pPaper') ? $('#pPaper').value : undefined; $('#slipPrev').innerHTML = slipRender(o.dir, o, {showMoney:mo && prefs.slipMoney !== false, tpl:slipTpl(o.dir, $('#pTpl') ? $('#pTpl').value : undefined), paper:pSel}); };
+  const updPrev = () => { const pSel = $('#pPaper') ? $('#pPaper').value : undefined; $('#slipPrev').innerHTML = slipRender(o.dir, o, {showMoney:mo && prefs.slipMoney !== false, tpl:slipTpl(o.dir, $('#pTpl') ? $('#pTpl').value : undefined), paper:pSel, detail:true}); };
   if ($('#pPaper')) $('#pPaper').onchange = e => { prefs.paper = e.target.value; LS.set('prefs', prefs); updPrev(); };
   if ($('#pTpl')) $('#pTpl').onchange = updPrev;
   if ($('#pMoney')) $('#pMoney').onchange = e => { prefs.slipMoney = e.target.checked; LS.set('prefs', prefs); updPrev(); };
@@ -8373,9 +8388,9 @@ function orderView(kind, id) {
       ${o.wh && multiWh() ? `<div><span>${{sales:'发货', purchase:'入库', salesReturn:'退货入库', purchaseReturn:'退货出库'}[kind]}仓库：</span>${esc(whName(o.wh))}</div>` : ''}
       ${C.src ? `<div><span>原单：</span>${o.srcId && byId(db[ORD[C.src].db], o.srcId) ? `<a class="link" data-act="orderView" data-id="${C.src}|${o.srcId}">${esc(o.srcNo)}</a>` : esc(o.srcNo || '未关联')}</div>` : ''}
     </div>
-    <table class="tbl compact"><thead><tr><th>#</th><th>商品</th><th>单位</th><th class="num">数量</th>${kind === 'sales' || kind === 'purchase' ? `<th class="num">${kind === 'sales' ? '已发' : '已入'}</th>` : ''}<th class="num">单价</th><th class="num">金额</th></tr></thead><tbody>
-    ${o.items.map((i, n) => { const p = byId(db.products, i.productId) || {name:'已删除商品', unit:''}, u = lineUnit(i, p), done = lineDoneQty(kind, o, i), pend = linePendingQty(kind, o, i), left = lineLeftQty(kind, o, i); return `<tr><td>${n + 1}</td><td>${p.sku ? `<span class="sub-t" style="margin-right:4px">${esc(p.sku)} ·</span> ` : ''}<b>${esc(p.name)}</b></td><td>${esc(u)}</td><td class="num">${lineQty(i)}</td>${kind === 'sales' || kind === 'purchase' ? `<td class="num">${done > 0.0001 || pend > 0.0001 ? `${done > 0.0001 ? `<b>${inUnit(done, p, u)}</b>` : '<span class="sub-t">0</span>'}${pend > 0.0001 ? `<div class="sub-t" style="color:var(--orange)">待审 ${inUnit(pend, p, u)}</div>` : ''}${left > 0.0001 ? `<div class="sub-t">剩 ${inUnit(left, p, u)}</div>` : ''}` : '<span class="sub-t">未执行</span>'}</td>` : ''}<td class="num">${CURRENCIES[currencyFor(kind,o)][1]}${fmtPrice(linePrice(i))}</td><td class="num">${money(i.qty * i.price - (i.lineDiscount || 0))}${i.lineDiscount ? `<div class="sub-t">${i.lineDiscount > 0 ? '优惠 -' : '加价 +'}${money(Math.abs(i.lineDiscount))}</div>` : ''}</td></tr>`; }).join('')}
-    </tbody></table>
+    <div class="table-wrap"><table class="tbl compact"><thead><tr><th>#</th><th>商品</th><th class="spec-col">规格型号</th><th>单位</th><th class="num">数量</th>${kind === 'sales' || kind === 'purchase' ? `<th class="num">${kind === 'sales' ? '已发' : '已入'}</th>` : ''}<th class="num">单价</th><th class="num">金额</th></tr></thead><tbody>
+    ${o.items.map((i, n) => { const p = byId(db.products, i.productId) || {name:'已删除商品', unit:''}, u = lineUnit(i, p), spec = p.spec || '-', done = lineDoneQty(kind, o, i), pend = linePendingQty(kind, o, i), left = lineLeftQty(kind, o, i); return `<tr><td>${n + 1}</td><td>${p.sku ? `<span class="sub-t" style="margin-right:4px">${esc(p.sku)} ·</span> ` : ''}<b>${esc(p.name)}</b><div class="sub-t spec-sub">型号：${esc(spec)}</div></td><td class="spec-col">${esc(spec)}</td><td>${esc(u)}</td><td class="num">${lineQty(i)}</td>${kind === 'sales' || kind === 'purchase' ? `<td class="num">${done > 0.0001 || pend > 0.0001 ? `${done > 0.0001 ? `<b>${inUnit(done, p, u)}</b>` : '<span class="sub-t">0</span>'}${pend > 0.0001 ? `<div class="sub-t" style="color:var(--orange)">待审 ${inUnit(pend, p, u)}</div>` : ''}${left > 0.0001 ? `<div class="sub-t">剩 ${inUnit(left, p, u)}</div>` : ''}` : '<span class="sub-t">未执行</span>'}</td>` : ''}<td class="num">${CURRENCIES[currencyFor(kind,o)][1]}${fmtPrice(linePrice(i))}</td><td class="num">${money(i.qty * i.price - (i.lineDiscount || 0))}${i.lineDiscount ? `<div class="sub-t">${i.lineDiscount > 0 ? '优惠 -' : '加价 +'}${money(Math.abs(i.lineDiscount))}</div>` : ''}</td></tr>`; }).join('')}
+    </tbody></table></div>
     <div class="doc-sum">${o.shippingFee ? `<div>运费：<b>${money(o.shippingFee)}</b></div>` : ''}${o.discount ? `<div>明细合计：<b>${money(itemsTotal(o))}</b></div><div>优惠：<b>-${money(o.discount)}</b></div>` : ''}<div>合计：<b>${money(total)}</b></div>${kind === 'sales' && canCost() ? `<div>销售成本：<b>${money(orderCost(o))}</b></div><div>毛利：<b class="${orderGp(o) >= 0 ? 'pos' : 'neg'}">${money(orderGp(o))}</b>（${orderGpRate(o).toFixed(1)}%）</div>` : ''}<div>已${C.payWord}：<b class="pos">${money(paid)}</b></div><div>未${C.payWord}：<b class="neg">${money(total - paid)}</b></div></div>
     ${o.remark ? `<p style="margin-top:12px;color:var(--muted)">备注：${esc(o.remark)}</p>` : ''}
     ${o.approveNote ? `<p style="margin-top:8px;color:var(--muted)">审核备注：${esc(o.approveNote)}${o.approver ? ' · ' + esc(o.approver) : ''}${o.postDate ? ' · ' + esc(o.postDate) : ''}</p>` : ''}
