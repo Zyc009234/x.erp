@@ -49,8 +49,7 @@ Name: "{autodesktop}\x.erp"; Filename: "http://127.0.0.1:{code:GetPort}/"; IconF
 Name: "desktopicon"; Description: "在桌面创建快捷方式"; GroupDescription: "快捷方式："
 
 [Run]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\xerp-service.ps1"" -Action install -AppDir ""{app}"" -DataDir ""{commonappdata}\XERP"" -Port {code:GetPort}"; StatusMsg: "正在启动 x.erp 服务…"; Flags: runhidden waituntilterminated
-Filename: "http://127.0.0.1:{code:GetPort}/"; Description: "打开 x.erp"; Flags: postinstall shellexec nowait skipifsilent
+Filename: "http://127.0.0.1:{code:GetPort}/"; Description: "打开 x.erp"; Flags: postinstall shellexec nowait skipifsilent; Check: ServiceStarted
 
 [UninstallRun]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\xerp-service.ps1"" -Action uninstall -AppDir ""{app}"""; Flags: runhidden waituntilterminated; RunOnceId: "StopXerp"
@@ -58,7 +57,12 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Fil
 [Code]
 var
   CfgPage: TInputQueryWizardPage;
-  Upgrading: Boolean;
+  Upgrading, Started: Boolean;
+
+function ServiceStarted(): Boolean;
+begin
+  Result := Started;
+end;
 
 function DataDir(): String;
 begin
@@ -139,7 +143,16 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Lines: TArrayOfString;
+  Code: Integer;
 begin
+  if CurStep = ssPostInstall then
+  begin
+    Code := -1;
+    Started := Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\\xerp-service.ps1') + '" -Action install -AppDir "' + ExpandConstant('{app}') + '" -DataDir "' + DataDir() + '" -Port ' + GetPort(''), '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Started := Started and (Code = 0);
+    if not Started then
+      SuppressibleMsgBox('服务未启动。请检查端口 ' + GetPort('') + ' 是否被占用、管理员权限和日志 ' + DataDir() + '\\install.log。排除问题后重新运行安装程序。', mbError, MB_OK, IDOK);
+  end;
   // 首次安装：把管理员密码交给服务端（[Run] 里启动服务前写好），首次启动读取后立即删除
   if (CurStep = ssInstall) and (not Upgrading) then
   begin

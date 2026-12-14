@@ -40,9 +40,9 @@ function json(res, code, obj) {
 }
 function body(req) {
   return new Promise((ok, bad) => {
-    let b = '';
-    req.on('data', c => { b += c; if (b.length > 2e6) { bad(new Error('请求太大')); req.destroy(); } });
-    req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch (e) { bad(new Error('请求格式不正确')); } });
+    const chunks=[];let size=0;
+    req.on('data', c => { chunks.push(c);size+=c.length;if (size > 2e6) { bad(new Error('请求太大')); req.destroy(); } });
+    req.on('end', () => { try { ok(size?JSON.parse(Buffer.concat(chunks).toString('utf8')):{}); } catch (e) { bad(new Error('请求格式不正确')); } });
     req.on('error', bad);
   });
 }

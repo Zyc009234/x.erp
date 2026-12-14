@@ -357,7 +357,13 @@ test('P1-01 默认单位为件时，PCS 和米仍按各自档案保存，草稿�
 
 test('P1-01 待建档命中没有基本单位的旧商品，提示补齐而不替用户选个',async t=>{
   const h=await setup(t,false);
-  const broken=await h.product({name:'旧网线',unit:'',stock:0});
+  assert.equal((await h.admin('POST','/api/products',{name:'旧网线',unit:'',stock:0})).status,400);
+  const broken=await h.product({name:'旧网线',unit:'米',stock:0});
+  // Seed a legacy row directly in this test's isolated database.
+  const {DatabaseSync}=await import('node:sqlite');
+  const fixture=new DatabaseSync(h.dir+'/erp.db');
+  fixture.prepare("UPDATE docs SET data=json_set(data,'$.unit','') WHERE col='products' AND id=?").run(broken.id);
+  fixture.close();
   const r=await h.admin('POST','/api/stockdocs',{dir:'in',type:'采购入库',date:day(),idempotencyKey:key(),
     items:[{autoCreateProduct:true,productName:broken.name,unit:'个',qty:2,price:1}]});
   assert.equal(r.status,400);

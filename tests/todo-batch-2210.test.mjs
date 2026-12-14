@@ -445,10 +445,12 @@ test('#24 附件重命名', async t=>{
   const ren1 = await req('PUT', `/api/document-files/grainDocs/${g1.json.id}/${fileId}`, { name: '地磅单正面' });
   assert.equal(ren1.status, 200);
   assert.equal(ren1.json.name, '地磅单正面.png');
-  // 重命名带后缀 → 保留用户输入的后缀
+  // 不能通过改名伪装成另一种格式
   const ren2 = await req('PUT', `/api/document-files/grainDocs/${g1.json.id}/${fileId}`, { name: '签收凭证.jpg' });
-  assert.equal(ren2.status, 200);
-  assert.equal(ren2.json.name, '签收凭证.jpg');
+  assert.equal(ren2.status,400);
+  assert.match(ren2.json.error,/扩展名/);
+  const same=await req('PUT', `/api/document-files/grainDocs/${g1.json.id}/${fileId}`, {name:'签收凭证.png'});
+  assert.equal(same.json.name,'签收凭证.png');
   // 边界：空名称被拒 400
   assert.equal((await req('PUT', `/api/document-files/grainDocs/${g1.json.id}/${fileId}`, { name: '   ' })).status, 400);
 });

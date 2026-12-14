@@ -58,7 +58,11 @@ exports.create=function(d){
   if(!nextName)fail('请输入新的附件名称');
   const mimeExt=({'image/png':'.png','image/jpeg':'.jpg','image/webp':'.webp','application/pdf':'.pdf'})[f.mime]||'';
   const origExt=(String(f.name||'').match(/(\.[a-z0-9]{1,8})$/i)||[])[1]||mimeExt;
-  if(origExt&&!/\.[a-z0-9]{1,8}$/i.test(nextName))nextName+=origExt;
+  if(origExt){
+    const ext=nextName.match(/\.[a-z0-9]{1,8}$/i)?.[0];
+    if(ext&&ext.toLowerCase()!==origExt.toLowerCase())fail('只能修改文件名，请保留原扩展名 '+origExt);
+    if(!ext)nextName=nextName.slice(0,120-origExt.length)+origExt;
+  }
   const oldName=f.name;
   f.name=nextName;
   put('documentFiles',f);

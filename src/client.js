@@ -63,7 +63,7 @@ function proxy(req, res) {
   const headers = { 'content-type': req.headers['content-type'] || 'application/json' };
   if (req.headers.authorization) headers.authorization = req.headers.authorization;
   if (req.headers['content-length']) headers['content-length'] = req.headers['content-length'];
-  const preq = lib.request(target, { method: req.method, headers, timeout: 20000 }, pres => {
+  const preq = lib.request(target, { method: req.method, headers, timeout: /^\/api\/(cloud|backup|restore|local-backups)(\/|$)/.test(target.pathname)?180000:20000 }, pres => {
     res.writeHead(pres.statusCode, { 'Content-Type': pres.headers['content-type'] || 'application/json', 'Cache-Control': 'no-store' });
     pres.pipe(res);
   });

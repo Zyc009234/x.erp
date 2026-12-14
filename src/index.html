@@ -902,7 +902,9 @@ async function api(method, path, body) {
     try { res = await fetch(path, {method, headers, body:body === undefined ? undefined : JSON.stringify(body)}); }
     catch (e) { setConn(false); throw new Error('无法连接到服务器，请检查网络'); }
     let data = {};
-    try { data = await res.json(); } catch (e) {}
+    try { data = await res.json(); }
+    catch (e) {throw new Error('未收到完整响应，请刷新核对结果后再操作（HTTP '+res.status+'）');}
+    if(data==null)throw new Error('未收到完整响应，请刷新核对结果后再操作');
     setConn(res.status !== 502);
     if (res.status === 401 && !path.endsWith('/login') && ME) { LS.set('token', null); ME = null; showLogin('登录已过期，请重新登录'); }
     if(typeof uxBatchTrace!=='undefined'&&uxBatchTrace&&method!=='GET'){const id=uxBatchTrace.ids.find(id=>path.split('/').includes(id));if(id)uxBatchTrace.results.push({id,ok:res.ok,error:res.ok?'':data.error||'请求失败'});}
@@ -1484,7 +1486,7 @@ function renderList(key) {
   const rows = data.slice((st.page - 1) * ps, st.page * ps);
   const bulk = cfg.bulk, rowId = bulk && (cfg.rowId || (r => r.id));
   const pageIds = bulk ? rows.map(rowId).filter(Boolean) : [];
-  if (bulk) for (const id of [...st.sel]) if (!data.some(r => rowId(r) === id)) st.sel.delete(id);
+  if (bulk && st.sel.size) {const visible=new Set(data.map(rowId));for(const id of st.sel)if(!visible.has(id))st.sel.delete(id);}
   const head = (bulk ? '<th style="width:36px"><input type="checkbox" data-bulk-all="1"></th>' : '') + cfg.columns.map((c, i) => `<th class="${c.cls || ''} ${c.s ? 'sortable' : ''}" ${c.s ? `data-act="sort" data-id="${key}|${i}"` : ''}>${c.th || c.t}${st.sort && st.sort.i === i ? (st.sort.dir > 0 ? ' ↑' : ' ↓') : ''}</th>`).join('');
   const body = rows.length ? rows.map(r => `<tr>${bulk ? `<td><input type="checkbox" data-bulk-row="1" data-id="${esc(rowId(r))}" ${st.sel.has(rowId(r)) ? 'checked' : ''}></td>` : ''}${cfg.columns.map(c => `<td data-label="${esc(c.t)}" class="${c.cls || ''}">${c.r(r)}</td>`).join('')}</tr>`).join('')
     : `<tr><td colspan="${cfg.columns.length + (bulk ? 1 : 0)}"><div class="empty">${emptySvg}<p>${cfg.empty || '暂无数据'}</p></div></td></tr>`;
@@ -1629,7 +1631,7 @@ function catStats(orders) {
 const ENT = {
   products: {title:'商品', fields:[
     {n:'sku', l:'商品编码', ph:'留空自动生成，例如 P20261114-001'}, {n:'name', l:'商品名称', req:1, span:1}, {n:'spec', l:'规格型号', span:1}, {n:'brand', l:'品牌（选填）', ph:'例如 华为、得力'},
-    {n:'category', l:'商品分类', type:'combo', opts:cats, ph:'可选择或直接输入'}, {n:'unit', l:'基本单位（库存、成本按它核算）', type:'combo', opts:units, def:defaultProdUnit},
+    {n:'category', l:'商品分类', type:'combo', opts:cats, ph:'可选择或直接输入'}, {n:'unit', l:'基本单位（库存、成本按它核算）', req:1, type:'combo', opts:units, def:defaultProdUnit},
     {n:'cost', l:'成本价（CNY）', type:'number', costOnly:1, ph:'选填，不填按 0'}, {n:'price', l:'销售价（销售币种）', type:'number', money:1, ph:'选填，不填按 0'},
     {n:'stock', l:'期初库存', type:'number', def:0, lockOnEdit:1}, {n:'safety', l:'安全库存', type:'number', def:10},
     {n:'batch', l:'批次 / 保质期管理', type:'select', opts:[['', '不启用'], ['1', '启用（入库记批次，出库先到期先出）']]}, {n:'dec', l:'允许小数数量（按重量 / 长度卖的商品）', type:'select', opts:[['', '否（只能整数）'], ['1', '是（最多四位小数）']]}, {n:'shelfDays', l:'保质期（天，选填）', type:'number', ph:'填了可按生产日期自动算有效期'},
@@ -5977,6 +5979,7 @@ function pmRestoreArchive() {
         headers: { Authorization: 'Bearer ' + LS.get('token'), 'Content-Type': 'application/octet-stream', ...(PORTAL_COMPANY?.code?{'X-Xerp-Company':encodeURIComponent(PORTAL_COMPANY.code)}:{}) },
         body: file,
       });
+      if(r.status===413)throw Error('归档超过通道限制，请在局域网直连服务器后恢复');
       const d = await r.json();
       if (!r.ok) throw Error(d.error);
       LS.set('token', null);
@@ -6961,6 +6964,14 @@ function labelOpen() {
   if (!src.length) return toast('没有可打印的商品', 'error');
   const f = Object.assign({tpl:'l4030', mode:'fixed', dpi:203, symbology:'auto', qrScale:1, name:true, company:false, spec:true, price:seesPrice(), showDate:false, dateLabel:'打印日期', printDate:today(), showOp:false, operatorName:ME.name}, prefs.label || {});
   if (!LABELS[f.tpl]) f.tpl = 'l4030';
+  const labels=src.flatMap(p=>[{p,u:null,n:1},...(p.units||[]).filter(u=>u.barcode).map(u=>({p,u,n:0}))]);
+  let start=0;
+  const labelRows=()=>labels.slice(start,start+100).map(({p,u,n},k)=>{
+    const code=u?.barcode||p.barcode||p.sku;
+    return `<tr data-pid="${esc(p.id)}" data-code="${esc(code)}"><td><b data-i18n-user>${esc(p.name)}</b>
+      <div class="sub-t">${esc(p.spec||'')} ${u?esc(u.name)+'×'+u.rate:''}</div></td><td class="sub-t">${esc(code)}<span class="neg lb-unsup"> 不支持</span></td>
+      <td><input data-label-index="${start+k}" type="number" min="0" step="1" value="${n}"></td></tr>`;
+  }).join('');
   openModal(`${modalHead('打印条码标签')}<div class="m-body">
     <div class="form-grid"><label class="field"><span>标签纸</span><select id="lbTpl">${Object.entries(LABELS).map(([k, v]) => `<option value="${k}" ${k === f.tpl ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
     <label class="field"><span>排版模式</span><select id="lbMode"><option value="fixed" ${f.mode !== 'auto' ? 'selected' : ''}>固定模板（原样式）</option><option value="auto" ${f.mode === 'auto' ? 'selected' : ''}>自动适配模板（按纸张与内容自动缩放）</option></select></label>
@@ -6978,14 +6989,14 @@ function labelOpen() {
       <div style="flex:1;min-width:min(300px,100%);max-width:100%"><div class="line-head" style="margin-top:0"><b>商品（${src.length} 个，${fromSel ? '来自商品列表已勾选' : '来自商品列表当前筛选'}）</b><span style="margin-left:auto" class="sub-t">全部设为</span>
         <input type="number" id="lbAll" min="0" value="1" style="width:64px;margin:0 6px" class="select"><button class="btn sm" id="lbStock">按库存数</button></div>
         <div class="table-wrap" style="max-height:40vh;overflow:auto"><table class="tbl items compact"><thead><tr><th>商品</th><th>条码</th><th style="width:90px">张数</th></tr></thead><tbody id="lbRows">
-        ${src.flatMap(p => [`<tr data-pid="${p.id}" data-u="" data-code="${esc(p.barcode || p.sku)}"><td><b data-i18n-user>${esc(p.name)}</b><div class="sub-t">${esc(p.spec || '')}</div></td><td class="sub-t">${esc(p.barcode || p.sku)}<span class="neg lb-unsup" style="${encodeBarcode(p.barcode || p.sku, f.symbology) ? 'display:none' : ''}"> 不支持</span></td><td><input type="number" min="0" step="1" value="1"></td></tr>`,
-          ...(p.units || []).filter(u => u.barcode).map(u => `<tr data-pid="${p.id}" data-u="${esc(u.name)}" data-code="${esc(u.barcode)}"><td><b data-i18n-user>${esc(p.name)}</b> <span class="badge blue plain">${esc(u.name)}×${u.rate}</span></td><td class="sub-t">${esc(u.barcode)}<span class="neg lb-unsup" style="${encodeBarcode(u.barcode, f.symbology) ? 'display:none' : ''}"> 不支持</span></td><td><input type="number" min="0" step="1" value="0"></td></tr>`)]).join('')}</tbody></table></div></div>
+        ${labelRows()}</tbody></table></div>
+        <div id="lbPage"></div></div>
       <div style="max-width:280px"><b>预览</b><div id="lbPrev" style="margin-top:8px;background:#fff;color:#000;border:1px dashed var(--border);border-radius:6px;padding:4px;display:inline-block"></div><p class="sub-t" id="lbCount" style="margin-top:8px"></p><div id="lbWarn" style="margin-top:6px;font-size:12px"></div></div></div>
     <p class="sub-t" style="margin-top:12px">默认按打印机 DPI 整数点输出条码并保留左右静区（13 位合法条码可自动用 EAN-13，其余用 Code 128；也可切换为二维码以支持中文或长编码）。没填条码的商品用商品编码；打印前请在打印对话框选对标签纸尺寸并将边距设为「无」。</p></div>
     <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="lbGo">${ic('printer')}打印</button></div>`, 'lg');
   const opts = () => ({tpl:$('#lbTpl').value, mode:$('#lbMode').value, dpi:+$('#lbDpi').value || 203, symbology:$('#lbSym').value, qrScale:+($('#lbQrScale') && $('#lbQrScale').value) || 1, name:$('#lbName').checked, company:$('#lbCo').checked, spec:$('#lbSpec').checked, price:!!($('#lbPrice') && $('#lbPrice').checked),
     showDate:$('#lbShowDate').checked, dateLabel:$('#lbDateLabel').value, printDate:$('#lbDate').value, showOp:$('#lbShowOp').checked, operatorName:$('#lbOp').value.trim()});
-  const picks = () => [...document.querySelectorAll('#lbRows tr')].map(tr => { const p = byId(db.products, tr.dataset.pid); return {p, u:tr.dataset.u ? (p.units || []).find(u => u.name === tr.dataset.u) : null, n:Math.max(0, Math.floor(+tr.querySelector('input').value || 0))}; }).filter(x => x.n > 0);
+  const picks = () => labels.filter(x=>x.n>0);
   const layouts=new Map(),codes=new Map();
   const cachedLayout=(p,o,u)=>{
     const key=JSON.stringify([p.id,u?.name,o]);
@@ -7002,6 +7013,10 @@ function labelOpen() {
     });
     $('#lbPrev').innerHTML = `<style>${labelStyle(o.tpl).replace(/page-break-after:always;/g, '')}</style>${labelHtml(first.p, o, first.u)}`;
     const ly0 = cachedLayout(first.p, o, first.u);
+    if(sum(ps,x=>x.n)>2000){
+      $('#lbCount').textContent='共 '+sum(ps,x=>x.n)+' 张';
+      $('#lbWarn').textContent='一次最多打印 2000 张，请分批打印';return;
+    }
     const bad = checkBatch(ps.length ? ps : [first], o);
     const unitLbl = ly0.enc && ly0.enc.kind === 'qr' ? '点/格' : '点/条';
     $('#lbCount').textContent = `共 ${sum(ps, x => x.n)} 张 · ${ly0.enc ? ly0.enc.format + '（' + ly0.dotsPerModule + unitLbl + '）' : '未编码'}`;
@@ -7012,9 +7027,15 @@ function labelOpen() {
   const labelBody=$('#lbRows').closest('.m-body');let debounce;
   const refresh=()=>{clearTimeout(debounce);debounce=setTimeout(()=>{if(labelBody.isConnected)prev();},100);};
   labelBody.addEventListener('change',refresh);labelBody.addEventListener('input',refresh);
-  $('#lbAll').onchange = e => { document.querySelectorAll('#lbRows input').forEach(x => { x.value = Math.max(0, Math.floor(+e.target.value || 0)); }); prev(); };
-  $('#lbStock').onclick = () => { document.querySelectorAll('#lbRows tr').forEach(tr => { const p = byId(db.products, tr.dataset.pid) || {}, u = tr.dataset.u && (p.units || []).find(x => x.name === tr.dataset.u);
-    tr.querySelector('input').value = Math.max(0, u ? Math.floor((p.stock || 0) / u.rate) : p.stock || 0); }); prev(); };
+  const page=()=>{
+    $('#lbRows').innerHTML=labelRows();
+    $('#lbPage').innerHTML=labels.length<=100?'':`<button data-page="-100" ${start?'':'disabled'}>上一页</button> ${start/100+1} / ${Math.ceil(labels.length/100)} <button data-page="100" ${start+100>=labels.length?'disabled':''}>下一页</button>`;
+    prev();
+  };
+  $('#lbRows').oninput=e=>{const row=labels[e.target.dataset.labelIndex];if(row)row.n=Math.max(0,Math.floor(+e.target.value||0));};
+  $('#lbPage').onclick=e=>{if(e.target.dataset.page){start+=+e.target.dataset.page;page();}};
+  $('#lbAll').onchange=e=>{for(const x of labels)x.n=Math.max(0,Math.floor(+e.target.value||0));page();};
+  $('#lbStock').onclick=()=>{for(const x of labels)x.n=Math.max(0,Math.floor((x.p.stock||0)/(x.u?.rate||1)));page();};
   const doPrint = (o, ps) => {
     prefs.label = o; LS.set('prefs', prefs);
     const labels = ps.flatMap(x => Array(x.n).fill(labelHtml(x.p, o, x.u))).join('');
@@ -7032,7 +7053,7 @@ function labelOpen() {
     }
     doPrint(o, ps);
   };
-  prev();
+  page();
 }
 function printLabels(body) {
   printHtml('条码标签', `<!doctype html><html><head><meta charset="utf-8"><title>条码标签</title><style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0}</style></head><body>${body}</body></html>`);
@@ -12361,7 +12382,7 @@ function repairView(id) {
     formModal({
       title: '追加维修领料配件 · ' + esc(o.no),
       fields: [
-        { n: 'productId', l: '选择配件商品', type: 'select', req: 1, opts: [['',partProds.length?'请选择配件商品':'没有可领用的配件商品'], ...partProds.map(p => [p.id, partOptLabel(p)])] },
+        { n: 'productId', l: '选择配件商品', type: 'select', req: 1, opts: [['',partProds.length?'请选择配件商品':'没有可领用的配件商品'], ...partProds.slice(0,60).map(p => [p.id, partOptLabel(p)])] },
         { n: 'qty', l: '领用数量', type: 'number', req: 1 },
         { n: 'price', l: '收费单价（自动带出商品售价，可改）', type: 'number' },
         { n: 'warranty', l: '保修期（选填，如：一年 / 365天）', ph: '如：一年 / 365天' },
@@ -12375,7 +12396,7 @@ function repairView(id) {
     const selEl = document.querySelector('#mform [name="productId"]');
     if (selEl) {
       selEl.id = 'rpPartSel';
-      searchableSelect('rpPartSel', '搜索商品编码 / 名称 / 规格', true);
+      searchableSelect('rpPartSel', '搜索商品编码 / 名称 / 规格（最多显示 60 项）', true,[{value:'',text:'请选择配件商品'},...partProds.map(p=>({value:p.id,text:partOptLabel(p)}))]);
       $('#mOk').disabled = true;
       if (serialCnt > 0) {
         const hint = document.createElement('div');
@@ -12999,18 +13020,29 @@ function finAdd(id) {
   const typeSel = $('#mform [name=type]');
   typeSel.onchange = () => { $('#dl-category').innerHTML = finCats(typeSel.value).map(c => `<option value="${esc(c)}">`).join(''); };
 }
-function searchableSelect(id, ph, requireMatch=false) {
+function searchableSelect(id, ph, requireMatch=false, source=null) {
   const select=document.getElementById(id), input=document.createElement('input');
   input.type='search';input.placeholder=ph||'搜索单号 / 往来单位';input.setAttribute('aria-label',ph||'搜索关联单据');select.before(input);
   let options=[];
-  const refresh=()=>{input.value='';options=[...select.options].map(o=>({value:o.value,text:o.textContent}));};
+  const refresh=()=>{input.value='';options=source||[...select.options].map(o=>({value:o.value,text:o.textContent}));};
   input.oninput=()=>{
     const selected=select.value, q=input.value.trim().toLowerCase();
-    const filtered=options.filter(o=>!o.value || (!requireMatch && o.value===selected) || o.text.toLowerCase().includes(q));
+    const filtered=[];
+    for(const o of options){
+      if(!o.value || (!requireMatch && o.value===selected) || o.text.toLowerCase().includes(q))filtered.push(o);
+      if(requireMatch&&filtered.length>=61)break;
+    }
     const empty=requireMatch && !filtered.some(o=>o.value);
     select.innerHTML=filtered.map(o=>`<option value="${esc(o.value)}" ${o.value===selected?'selected':''}>${esc(empty?'没有匹配的配件商品':o.text)}</option>`).join('');
     select.value=filtered.some(o=>o.value===selected) ? selected : '';
     if (requireMatch && select.value!==selected) select.dispatchEvent(new Event('change'));
+  };
+  input.onkeydown=e=>{
+    if(e.key!=='Enter'||e.isComposing||!requireMatch)return;
+    e.preventDefault();
+    const rows=[...select.options].filter(o=>o.value);
+    if(rows.length===1){select.value=rows[0].value;select.dispatchEvent(new Event('change'));}
+    else select.focus();
   };
   refresh();return refresh;
 }
@@ -13705,7 +13737,7 @@ function cloudDraw() {
       ${CLOUD.remote && CLOUD.remote.url ? `<p style="margin:0 0 6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">外部地址：<code>${esc(CLOUD.remote.url)}</code> <button class="btn sm" data-act="cloudCopyRemote">复制</button> <button class="btn sm" data-act="cloudEditSlug">自定义地址</button></p><p class="sub-t" style="margin:0">状态：${CLOUD.remote.online ? '<b style="color:var(--green)">已连接</b>' : '正在连接 / 离线'}。在外面用手机或电脑打开这个地址，就能像在局域网一样使用。${CLOUD.remote.nextSlugAt && CLOUD.remote.nextSlugAt * 1000 > Date.now() ? ` 下次可修改地址：${esc(cloudDate(CLOUD.remote.nextSlugAt))}。` : ' 云会员每 30 天可自定义一次地址前缀。'}</p>` : '<p class="sub-t" style="margin:0">请重新输入一次授权码，获取远程访问地址。套餐已包含云备份和远程访问。</p>'}
     </div></div>
     <div class="card" style="margin-bottom:12px"><div class="card-head"><h3>备份密码</h3>${CLOUD.local.hasKey ? `<button class="btn sm" data-act="cloudPassToggle">修改密码</button>` : ''}</div><div class="card-body">
-      ${CLOUD.local.hasKey && !cloudShowPass ? '<p class="sub-t" style="margin:0">已设置并记住密码，备份时不需要再输入。<b>密码丢失后云端备份无法解密</b>，请另外记一份。</p>' : `
+      ${CLOUD.local.hasKey && !cloudShowPass ? '<p class="sub-t" style="margin:0">已设置并记住密码，备份时不需要再输入。<b>密码丢失后云端备份无法解密</b>，请另外记一份。</p><input id="cloudPass" type="password" autocomplete="off" placeholder="恢复其他设备备份时输入原密码">' : `
         <label class="field"><span>备份密码（至少 6 位，务必记住）</span><input id="cloudPass" type="password" autocomplete="new-password" placeholder="不会上传，只用来加密备份"></label>
         <label class="chk" style="margin-top:10px"><input type="checkbox" id="cloudRemember" checked>在这台设备记住密码（自动备份需要）</label>
         <div style="margin-top:12px"><button class="btn primary" data-act="cloudSetPass">${ic('check')}保存密码</button></div>`}
@@ -16008,7 +16040,7 @@ function uxOrderBatchActions(kind){
     actions.push({managed:true,label,run:async ids=>{if(!confirm(label+' '+ids.length+' 张单？每张单按剩余数量处理；批次、序列号资料不足的单据会列为失败，不猜测补填。'))return;const key=uid()+uid();await uxOrderBatchSubmit(kind,action,ids,key);}});
   }return actions;
 }
-async function uxOrderBatchSubmit(kind,action,ids,key){const r=await api('POST','/api/order-batches',{kind,action,ids,idempotencyKey:key});await reload();render();uxBatchResult(r.results,failed=>uxOrderBatchSubmit(kind,action,failed,key));}
+async function uxOrderBatchSubmit(kind,action,ids,key){const r=await api('POST','/api/order-batches',{kind,action,ids,idempotencyKey:key});try{await reload();render();}catch(e){toast('列表刷新失败，请稍后刷新，不要重复提交','error');}uxBatchResult(r.results,failed=>uxOrderBatchSubmit(kind,action,failed,key));}
 function uxBatchResult(results,retry){
   openModal(modalHead('批量处理结果')+'<div class="m-body"><p>成功 '+results.filter(r=>r.ok).length+'；失败／未执行 '+results.filter(r=>!r.ok).length+'</p><textarea readonly rows="10" style="width:100%">'+esc(results.map(r=>(r.ok?'成功':'失败')+' '+(r.no||r.id)+' '+(r.error||r.status||'')).join('\n'))+'</textarea></div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button>'+(results.some(r=>!r.ok)?'<button class="btn primary" id="uxRetryBatch">只重试失败／未执行项</button>':'')+'</div>');if($('#uxRetryBatch'))$('#uxRetryBatch').onclick=()=>retry(results.filter(r=>!r.ok).map(r=>r.id));
 }
@@ -16028,7 +16060,7 @@ async function uxTrackedBatch(ids,fn,refresh,options={}){
     }else await fn(ids);
   }catch(e){error=e;}finally{uxBatchTrace=null;}
   if(!trace.results.length&&!error)return; // Opening a chooser/confirmation is not a completed batch.
-  const results=ids.map(id=>trace.results.find(r=>r.id===id)||{id,ok:!error,error:error?'未执行（前项失败）':''});await refresh();uxBatchResult(results,failed=>uxTrackedBatch(failed,fn,refresh,options));
+  const results=ids.map(id=>trace.results.find(r=>r.id===id)||{id,ok:!error,error:error?'未执行（前项失败）':''});try{await refresh();}catch(e){toast('列表刷新失败，请稍后刷新，不要重复提交','error');}uxBatchResult(results,failed=>uxTrackedBatch(failed,fn,refresh,options));
 }
 function uxFinanceRef(f){
   const entries=[['sales',db.sales],['purchase',db.purchases],['salesReturn',db.salesReturns],['purchaseReturn',db.purchaseReturns]];

@@ -92,3 +92,47 @@ test('03 preview uses the source currency and pending invoices do not count',asy
  const inv=await h.ok('POST','/api/invoices',{orderKind:'sales',orderId:sale.id,partyId,dir:'out',date:day(),amount:113,taxRate:13});
  assert.equal(inv.orderTaxCheck.invoicedCents,0);
 });
+import {DatabaseSync} from 'node:sqlite';
+import {createRequire} from 'node:module';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+test('04 incomplete local attachment never enters restore list; same day retry works',async t=>{
+ const h=await setup(t,false),db=new DatabaseSync(path.join(h.dir,'erp.db'));
+ const cols=db.prepare('PRAGMA table_info(project_file_objects)').all().map(x=>x.name);
+ assert.ok(cols.includes('data'));
+ const rec={id:key(),sha256:'0'.repeat(64),size:10};
+ const vals=cols.map(k=>k==='data'?JSON.stringify(rec):k==='id'?rec.id:'');
+ db.prepare('INSERT INTO project_file_objects ('+cols.join(',')+') VALUES ('+cols.map(()=>'?').join(',')+')').run(...vals);
+ assert.notEqual((await h.admin('POST','/api/local-backups',{})).status,200);
+ assert.deepEqual(await h.ok('GET','/api/local-backups'),[]);
+ db.prepare('DELETE FROM project_file_objects WHERE id=?').run(rec.id);db.close();
+ assert.equal((await h.ok('POST','/api/local-backups',{})).length,1);
+});
+test('04 explicit password overrides foreign remembered key and rejects damage',()=>{
+ const c={Buffer,crypto,CLOUD_MAGIC:Buffer.from('XERPCLOUD1'),config:{cloud:{salt:'01'.repeat(16)}},fail:m=>{throw Error(m)}};
+ vm.runInNewContext(piece('function cloudKey','function cloudSnapshot',server),c);
+ const data=c.cloudEncrypt(Buffer.from('1234567890abcdef'),'old-1234');
+ c.config.cloud={key:Buffer.alloc(32).toString('base64'),salt:'02'.repeat(16)};
+ assert.throws(()=>c.cloudDecrypt(data,''),/密码/);
+ assert.equal(c.cloudDecrypt(data,'old-1234').toString(),'1234567890abcdef');
+ data[60]^=1;assert.throws(()=>c.cloudDecrypt(data,'old-1234'),/无法解密/);
+});
+test('04 invalid dates, self approval, identifier reuse and separate HR reviewer',async t=>{
+ const h=await setup(t,false),other=await h.user(['hr']);
+ const body={reason:'test',startDate:day(),endDate:day(),days:1};
+ for(const bad of [{days:2},{endDate:'2026-02-30'}])assert.equal((await h.admin('POST','/api/leaves',{...body,...bad})).status,400);
+ const a=await h.ok('POST','/api/leaves',body);
+ assert.equal((await h.admin('POST','/api/leaves/'+a.id+'/approve',{})).status,403);
+ await h.ok('DELETE','/api/leaves/'+a.id,{});const b=await h.ok('POST','/api/leaves',body);
+ assert.notEqual(b.no,a.no);
+ assert.equal((await h.ok('POST','/api/leaves/'+b.id+'/approve',{},other.token)).status,'已批准');
+});
+test('04 portal decodes fragmented UTF-8 and API rejects a status 200 HTML fallback',async()=>{
+ const portal=read('src/portal.js'),c={Buffer},req=new (createRequire(import.meta.url)('node:events').EventEmitter)();
+ vm.runInNewContext(piece('function body(req)','const companyById',portal),c);
+ const pending=c.body(req);for(const byte of Buffer.from('{"a":"网线"}'))req.emit('data',Buffer.from([byte]));req.emit('end');
+ assert.equal((await pending).a,'网线');
+ Object.assign(c,{busy(){},LS:{get(){}},fetch:async()=>({status:200,ok:true,json(){throw Error('html')}})});
+ vm.runInNewContext(piece('async function api(','async function reload('),c);await assert.rejects(c.api('POST','/api/orders',{}),/核对/);
+});

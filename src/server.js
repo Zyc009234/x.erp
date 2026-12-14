@@ -1204,7 +1204,9 @@ function saveEntity(ctx, col, id, noTx = false) {
       }
       const others = list('products').filter(p => p.id !== id);
       if (others.some(p => codesOf(p).some(code=>code.toLowerCase()===r.sku.toLowerCase()))) fail('商品编码已存在');
-      if (rec && r.unit && r.unit !== rec.unit && productBaseUnitUsed(rec)) fail('基本单位已经使用过，不能修改；如需调整请新建商品');
+      if (!rec && ctx.body.unit==null) r.unit=getMeta('settings',{}).defaultUnit||'个';
+      if(!r.unit||!String(r.unit).trim())fail('请在商品档案填写基本单位后保存');
+      if (rec && rec.unit && r.unit !== rec.unit && productBaseUnitUsed(rec)) fail('基本单位已经使用过，不能修改；如需调整请新建商品');
       r.units = cleanUnits('units' in ctx.body ? ctx.body.units : (rec && rec.units) || [], r.unit || '个');
       const unitNames = new Set([r.unit || '个', ...r.units.map(u => u.name)]);
       for (const [k, label] of [['buyUnit', '默认采购单位'], ['saleUnit', '默认销售单位']]) {
@@ -4413,6 +4415,7 @@ function ecBuildPreview(ctx, shop, rows) {
       else {
         const p = candidates[0], unit = m?.unit || l.unit || p.unit;
         try {
+          if(p.archived)fail('商品已停用，请启用商品或重新维护映射');
           if (p.serial || p.batch) fail('首版暂不支持批次或序列号商品');
           if (m && l.unit && l.unit !== m.unit) fail('文件单位与已维护映射不一致');
           const u = unitQty(p, { qty: l.qty, unit }), rate = u.rate || 1;
@@ -5765,13 +5768,58 @@ function restore(ctx) {
     audit(ctx, '导入备份', `商品 ${src.products.length}，销售单 ${src.sales.length}`);
   });
 }
-function autoBackup() {
+// Read metadata from the frozen database, never from a later live state.
+function snapshotWorker() {
+  const {workerData:{file,source,folder,maxBytes}}=require('node:worker_threads');
+  const fs=require('node:fs'),crypto=require('node:crypto'),path=require('node:path');
+  const {DatabaseSync}=require('node:sqlite');
+  const live=new DatabaseSync(source,{readOnly:true});
   try {
-    fs.mkdirSync(BACKUP_DIR, { recursive: true });
-    const f = path.join(BACKUP_DIR, 'erp-' + today().replace(/-/g, '') + '.db');
-    if (!fs.existsSync(f)) { db.prepare('VACUUM INTO ?').run(f); pmSnapshotFiles(f); log('自动备份完成：' + f); }
-    fs.readdirSync(BACKUP_DIR).filter(n => /^erp-\d{8}\.db$/.test(n)).sort().slice(0, -30).forEach(n => fs.unlinkSync(path.join(BACKUP_DIR, n)));
-  } catch (e) { log('自动备份失败：' + e.message); }
+    live.exec('PRAGMA busy_timeout=5000');
+    live.prepare('VACUUM INTO ?').run(file);
+  } finally {live.close();}
+  const snap=new DatabaseSync(file);
+  try {
+    const files=snap.prepare('SELECT data FROM project_file_objects').all().map(row=>JSON.parse(row.data));
+    if(maxBytes&&fs.statSync(file).size+files.reduce((n,f)=>n+f.size,0)>maxBytes)throw Error('含图纸的云备份超过云端单包限制，请导出本地完整备份');
+    snap.exec('BEGIN; CREATE TABLE IF NOT EXISTS project_backup_files (sha256 TEXT PRIMARY KEY, data BLOB NOT NULL)');
+    const insert=snap.prepare('INSERT OR REPLACE INTO project_backup_files VALUES(?,?)');
+    for(const f of files){
+      if(!/^[a-f0-9]{64}$/.test(f.sha256))throw Error('文件标识不正确');
+      const data=fs.readFileSync(path.join(folder,f.sha256));
+      if(data.length!==f.size||crypto.createHash('sha256').update(data).digest('hex')!==f.sha256)throw Error('附件丢失或损坏');
+      insert.run(f.sha256,data);
+    }
+    snap.exec('COMMIT');
+    if(snap.prepare('PRAGMA quick_check').get().quick_check!=='ok')throw Error('备份校验失败');
+  } finally {snap.close();}
+}
+async function completeSnapshot(target,maxBytes=0){
+  const file=target+'.'+uid()+'.part';
+  try{
+    await new Promise((resolve,reject)=>{
+      const worker=new (require('node:worker_threads').Worker)('('+snapshotWorker.toString()+')()',{
+        eval:true,workerData:{file,source:path.join(DATA_DIR,'erp.db'),folder:PM_FILE_DIR,maxBytes}
+      });
+      worker.once('error',reject);
+      worker.once('exit',code=>code?reject(Error('备份校验失败')):resolve());
+    });
+    fs.renameSync(file,target);
+    return target;
+  }finally{for(const ext of ['','-wal','-shm','-journal'])fs.rmSync(file+ext,{force:true});}
+}
+let dailyBackup;
+async function autoBackup(manual=false) {
+  try {
+    fs.mkdirSync(BACKUP_DIR,{recursive:true});
+    const f=path.join(BACKUP_DIR,'erp-'+today().replace(/-/g,'')+'.db');
+    if(!fs.existsSync(f)){
+      dailyBackup??=completeSnapshot(f).finally(()=>{dailyBackup=null;});
+      await dailyBackup;
+      log('自动备份完成：'+f);
+    }
+    fs.readdirSync(BACKUP_DIR).filter(n=>/^erp-\d{8}\.db$/.test(n)).sort().slice(0,-30).forEach(n=>fs.unlinkSync(path.join(BACKUP_DIR,n)));
+  }catch(e){log('自动备份失败：'+e.message);if(manual)throw e;}
 }
 
 /* ================= 云备份（付费云服务；数据在本机加密后上传） ================= */
@@ -8062,8 +8110,8 @@ async function pmReadArchive(req) {
     fs.closeSync(fd);
   }
 }
-function pmArchiveBackup(ctx) {
-  const file = cloudSnapshot();
+async function pmArchiveBackup(ctx) {
+  const file = await cloudSnapshot();
   if (fs.statSync(file).size > 2 * 1024 * 1024 * 1024) {
     fs.unlinkSync(file);
     fail('完整归档超过2GB，请使用服务器离线迁移方式', 413);
@@ -8619,29 +8667,29 @@ function cloudEncrypt(buf, pass) {
 function cloudDecrypt(buf, pass) {
   if (buf.length < 65 || !buf.subarray(0, 10).equals(CLOUD_MAGIC) || buf[10] !== 1) fail('备份文件格式不正确');
   const salt = buf.subarray(11, 27), iv = buf.subarray(27, 39), tag = buf.subarray(39, 55), body = buf.subarray(55);
-  const key = config.cloud.key ? Buffer.from(config.cloud.key, 'base64')
+  const key = !pass && config.cloud.key && salt.toString('hex')===config.cloud.salt ? Buffer.from(config.cloud.key, 'base64')
     : crypto.scryptSync(String(pass || fail('请输入这台设备当初设置的云备份密码')), salt, 32, { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
   try {
     const d = crypto.createDecipheriv('aes-256-gcm', key, iv);
     d.setAuthTag(tag);
     return Buffer.concat([d.update(body), d.final()]);
   } catch (e) {
-    fail('备份密码不正确，无法解密');
+    fail('无法解密，请输入制作该备份时的密码。如果密码正确，请重新下载或选择其他完整备份');
   }
 }
-function cloudSnapshot() {
+function cloudSnapshot(maxBytes) {
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
   const f = path.join(BACKUP_DIR, `cloud-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.db`);
-  db.prepare('VACUUM INTO ?').run(f);
-  pmSnapshotFiles(f);
-  return f;
+  return completeSnapshot(f,maxBytes);
 }
 async function cloudBackupNow(pass) {
   if (!config.cloud.token || !config.cloud.account) fail('还没有开通云备份，请先输入授权码');
-  const snap = cloudSnapshot();
+  const limit=190*1024*1024;
+  if(pmRows('file_objects').reduce((n,f)=>n+f.size,0)>limit)fail('含图纸的云备份超过云端单包限制，请导出本地完整备份');
+  const snap = await cloudSnapshot(limit);
   try {
     if(fs.statSync(snap).size>190*1024*1024) fail('含图纸的云备份超过云端单包限制，请导出本地完整备份');
-    const plain = fs.readFileSync(snap);
+    const plain = await fs.promises.readFile(snap);
     const enc = cloudEncrypt(plain, pass);
     const name = `xerp-${today()}-${new Date().toTimeString().slice(0, 5).replace(':', '')}.db.enc`;
     const r = await cloudReq('/backup/' + name, { method: 'PUT', token: config.cloud.token, body: enc, raw: true });
@@ -10967,7 +11015,9 @@ function saveAttendance(ctx, id) {
   return tx(() => {
     const b = ctx.body || {}, old = id ? (get('attendance', id) || fail('考勤记录不存在', 404)) : null;
     const emp = get('employees', str(b.empId, 64)) || fail('请选择员工');
-    const date = isDate(b.date) ? b.date : today();
+    const date=b.date??old?.date??today();
+    if(!isDate(date))fail('请选择有效的打卡日期');
+    if(emp.joinDate&&date<emp.joinDate)fail('考勤日期不能早于入职日');
     const days = round2(Math.max(0, Math.min(31, Number(b.days ?? 1))));
     const overtime = round2(Math.max(0, Number(b.overtime || 0)));
     const bonus = round2(Math.max(0, Number(b.bonus || 0)));
@@ -10990,6 +11040,7 @@ function batchAttendance(ctx) {
   const prior = new Set(list('attendance').filter(a => a.date === date && a.days > 0 && !a.farmLogId).map(a => a.empId));
   const items = rows.map((row, i) => {
     const emp = get('employees', str(row?.empId,64)) || fail(`第 ${i+1} 行员工无效`);
+    if(emp.joinDate&&date<emp.joinDate)fail(emp.name+' 考勤日期不能早于入职日');
     if (seen.has(emp.id)) fail(`${emp.name} 重复勾选`,409);
     seen.add(emp.id);
     function field(k, label, max = Infinity) {
@@ -11028,12 +11079,14 @@ route('POST', '/api/leaves', ctx => tx(() => {
   const empId = emp ? emp.id : '';
   const empName = emp ? emp.name : (str(b.empName, 40) || ctx.user.name);
   const type = LEAVE_TYPES.includes(b.type) ? b.type : '事假';
-  const startDate = isDate(b.startDate) ? b.startDate : today();
-  const endDate = isDate(b.endDate) ? b.endDate : startDate;
-  if (endDate < startDate) fail('结束日期不能早于开始日期');
-  const days = round2(Math.max(0.5, Number(b.days) || (Math.round((Date.parse(endDate) - Date.parse(startDate)) / 86400000) + 1)));
+  const startDate=b.startDate??today(),endDate=b.endDate??startDate;
+  if(!isDate(startDate)||!isDate(endDate)||endDate<startDate)fail('请核对请假起止日期');
+  if(emp?.joinDate&&startDate<emp.joinDate)fail('请假不能早于入职日');
+  const spanDays=(Date.parse(endDate)-Date.parse(startDate))/86400000+1;
+  const days=Number(b.days??spanDays);
+  if(!Number.isFinite(days)||days<0.5||days>spanDays||round2(days)!==days)fail('请假天数须在半天和起止日期总天数之间');
   const rec = {
-    id: uid(), no: 'QJ' + today().replace(/-/g, '').slice(2) + '-' + String(list('leaves').length + 1).padStart(3, '0'),
+    id: uid(), no:nextNo({prefix:'QJ',col:'leaves'}),
     empId, empName, dept: emp ? (emp.dept || '') : '', type, startDate, endDate, days,
     reason: str(b.reason, 300) || fail('请填写请假事由'),
     status: '待审批', creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
@@ -11043,12 +11096,14 @@ route('POST', '/api/leaves', ctx => tx(() => {
 route('POST', '/api/leaves/:id/approve', ctx => tx(() => {
   const o = get('leaves', ctx.params.id) || fail('请假单不存在', 404);
   if (o.status !== '待审批') fail('该请假单已处理');
+  if(o.creatorId===ctx.user.id||o.empId&&get('employees',o.empId)?.userId===ctx.user.id)fail('请由其他人事人员审批本人申请',403);
   o.status = '已批准'; o.approver = ctx.user.name; o.approvedAt = new Date().toISOString(); o.approveNote = str((ctx.body || {}).note, 200);
   put('leaves', o); audit(ctx, '批准请假', `${o.empName} ${o.type} ${o.days}天`); return o;
 }), { perm: 'hr' });
 route('POST', '/api/leaves/:id/reject', ctx => tx(() => {
   const o = get('leaves', ctx.params.id) || fail('请假单不存在', 404);
   if (o.status !== '待审批') fail('该请假单已处理');
+  if(o.creatorId===ctx.user.id||o.empId&&get('employees',o.empId)?.userId===ctx.user.id)fail('请由其他人事人员审批本人申请',403);
   o.status = '已驳回'; o.approver = ctx.user.name; o.approvedAt = new Date().toISOString(); o.approveNote = str((ctx.body || {}).note, 200);
   put('leaves', o); audit(ctx, '驳回请假', `${o.empName} ${o.type} ${o.days}天`); return o;
 }), { perm: 'hr' });
@@ -12143,7 +12198,7 @@ route('POST', '/api/cloud/activate', async ctx => {
 route('POST', '/api/cloud/passphrase', ctx => {
   const pass = String(ctx.body.pass || '');
   if (pass.length < 6) fail('备份密码至少 6 位');
-  const salt = crypto.randomBytes(16).toString('hex');
+  const salt = config.cloud.salt || crypto.randomBytes(16).toString('hex');
   const key = crypto.scryptSync(pass, Buffer.from(salt, 'hex'), 32, { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
   const check = crypto.createHash('sha256').update(key).digest('hex');
   if (config.cloud.keyCheck && config.cloud.keyCheck !== check && config.cloud.account && config.cloud.account.backups > 0)
@@ -12927,8 +12982,8 @@ route('POST','/api/exchanges/:id/settle',ctx=>{uxExchange(ctx,ctx.params.id);ret
 function uxBackupFiles(){fs.mkdirSync(BACKUP_DIR,{recursive:true});return fs.readdirSync(BACKUP_DIR).filter(n=>/^(erp-\d{8}|pre-restore-\d+)\.db$/.test(n)).map(name=>{const f=path.join(BACKUP_DIR,name),s=fs.lstatSync(f);return s.isFile()&&!s.isSymbolicLink()?{name,size:s.size,modifiedAt:s.mtime.toISOString()}:null;}).filter(Boolean).sort((a,b)=>b.modifiedAt.localeCompare(a.modifiedAt));}
 function uxBackupFile(name){if(!uxBackupFiles().some(f=>f.name===name))fail('备份不存在',404);return path.join(BACKUP_DIR,name);}
 route('GET','/api/local-backups',()=>uxBackupFiles(),{admin:true});
-route('POST','/api/local-backups',()=>{autoBackup();return uxBackupFiles();},{admin:true});
-route('GET','/api/local-backups/:name/download',ctx=>({[RAW]:{type:'application/octet-stream',body:fs.readFileSync(uxBackupFile(ctx.params.name))}}),{admin:true});
+route('POST','/api/local-backups',async()=>{await autoBackup(true);return uxBackupFiles();},{admin:true});
+route('GET','/api/local-backups/:name/download',ctx=>({[RAW]:{type:'application/octet-stream',file:uxBackupFile(ctx.params.name),headers:{'Cache-Control':'no-store','Content-Length':fs.statSync(uxBackupFile(ctx.params.name)).size}}}),{admin:true});
 route('POST','/api/local-backups/:name/restore',ctx=>{
  const from=uxBackupFile(ctx.params.name);if(ctx.body.confirm!==ctx.params.name)fail('请填写备份文件名确认覆盖恢复');const tmp=path.join(DATA_DIR,'local-restore-'+uid()+'.db');fs.copyFileSync(from,tmp);return pmRestoreDatabase(tmp,ctx);
 },{admin:true});
