@@ -65,8 +65,8 @@ test('combo UI 手机键盘缩短可视区域并改变偏移，收起后还原',
   view.height=800;view.send('resize');assert.equal(section.style.height,'80%');key('Escape');
   assert.equal(view.handlers.size,0);
 });
-test('combo UI 手机搜索框默认不拉起软键盘，触摸后可输入',()=>{
-  const {query,key}=mount({mobile:true});assert.equal(query.inputMode,'none');
+test('combo UI 手机搜索框打开即可输入',()=>{
+  const {query,key}=mount({mobile:true});assert.equal(query.inputMode,'text');
   query.blur=()=>{};query.onpointerdown();assert.equal(query.inputMode,'text');key('Escape');
 });
 test('combo UI 点击直接按 ID 选一次，关闭后卸载监听',()=>{
@@ -104,7 +104,7 @@ test('combo UI 回车优先完整条码，随后 change 不重复加入',()=>{
 });
 test('combo UI Tab 接受完整编码，失配不改原值',()=>{
   const a=mount();a.type('A100');a.key('Tab');assert.equal(a.calls[0].p.id,'a');
-  const b=mount();b.type('未知');b.key('Tab');assert.equal(b.calls.length,0);assert.equal(b.input.value,'原值');
+  const b=mount();b.type('未知');b.key('Tab');assert.equal(b.calls.length,0);assert.equal(b.input.value,'未知');assert.ok(b.hint.textContent);b.key('Escape');assert.equal(b.input.value,'原值');
 });
 test('combo UI 未知条码和未匹配追溯码不作为商品名称，回车仍可建正常商品',()=>{
   const {type,key,calls,hint}=mount({create:true});

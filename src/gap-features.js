@@ -226,13 +226,13 @@ exports.createGapFeatures = function (d) {
       if(o.creatorId!==ctx.user.id||!['草稿','驳回','撤回'].includes(o.status))fail('不能提交申请');
       if(o.salesSource)checkSalesRequest(ctx,{...o,items:o.items.map(i=>({...i,qty:i.uqty||i.qty}))},o);
       const fixed=getMeta('settings',{}).purchaseRequestFlow;const raw=fixed?.length?fixed:b.steps||[];o.steps=d.cleanSteps(raw);
-      if(!o.steps.length)fail('请配置申请审批人');
+      if(!o.steps.length)fail('请配置申请审批人，请管理员到采购申请 → 默认审批流程设置其他审批人');
       const invalid=o.steps.flatMap(s=>s.approvers).find(u=>!d.canApproveRequest(u));if(invalid)fail('审批人缺少采购申请权限：'+invalid);
       if(o.steps.some(s=>s.approvers.includes(ctx.user.username)))fail('申请人不能审批本人申请');
       o.status='待审';o.current=0;
     }else if(a==='approve'||a==='reject'){
       if(!ctx.perms.has('purchase.request.approve'))fail('没有采购申请审批权限',403);
-      const st=o.steps?.[o.current];if(o.status!=='待审'||o.creatorId===ctx.user.id||!st?.approvers.includes(ctx.user.username))fail('无权审批此节点',403);
+      const st=o.steps?.[o.current];if(o.status!=='待审'||o.creatorId===ctx.user.id||!st?.approvers.includes(ctx.user.username))fail('无权审批此节点，请联系当前节点审批人，申请人不能自审',403);
       if(a==='reject'){if(!str(b.reason,500))fail('请填写驳回理由');o.status='驳回';}
       else{st.acted=st.acted||[];if(!st.acted.includes(ctx.user.username))st.acted.push(ctx.user.username);if(st.mode==='any'||st.approvers.every(x=>st.acted.includes(x))){st.status='已批准';o.current++;if(o.current===o.steps.length)o.status='批准';}}
     }else if(a==='withdraw'){if(o.creatorId!==ctx.user.id||o.status!=='待审')fail('不能撤回');o.status='撤回';}
@@ -295,12 +295,13 @@ exports.createGapFeatures = function (d) {
     const o=salesRecord(ctx,id);if(o.status==='已作废')fail('作废订单不能生成合同');
     const customer=get('customers',o.customerId)||fail('客户不存在'),tpl=ctx.body.tplId?get('contractTpls',ctx.body.tplId)||fail('模板不存在'):null;
     if(tpl && !['销售合同','通用合同'].includes(tpl.kind))fail('请选择销售或通用模板');
-    const snapshot={company:getMeta('settings',{}).company||'',customer:{id:customer.id,name:customer.name,contact:customer.contact||'',phone:customer.phone||'',address:customer.address||'',invoiceTitle:customer.invoiceTitle||''},orderId:o.id,orderNo:o.no,orderVersion:o.version||0,date:o.date,address:o.address||customer.address||'',discount:o.discount||0,shippingFee:o.shippingFee||0,amount:d.orderTotal(o),taxSummary:o.taxSummary||null,
+    const currency=o.currency||'CNY',label=currency==='CNY'?'元':currency;
+    const snapshot={currency,company:getMeta('settings',{}).company||'',customer:{id:customer.id,name:customer.name,contact:customer.contact||'',phone:customer.phone||'',address:customer.address||'',invoiceTitle:customer.invoiceTitle||''},orderId:o.id,orderNo:o.no,orderVersion:o.version||0,date:o.date,address:o.address||customer.address||'',discount:o.discount||0,shippingFee:o.shippingFee||0,amount:d.orderTotal(o),taxSummary:o.taxSummary||null,
       items:o.items.map(i=>{const p=maskCustom(ctx,get('products',i.productId)||{});return {lineId:i.lineId,productId:i.productId,name:p.name||'',spec:p.spec||'',unit:i.unit||p.unit||'',qty:i.uqty||i.qty,price:i.uprice??i.price,lineDiscount:i.lineDiscount||0,tax:i.tax||null,customValues:p.customValues,customFieldLabels:Object.fromEntries(fields().filter(f=>allowed(ctx,f.readPerm)).map(f=>[f.id,f.name]))};})};
-    const itemsTable = ['| 序号 | 商品名称 | 规格 | 数量 | 单位 | 单价(元) | 小计(元) |', '| --- | --- | --- | --- | --- | --- | --- |', ...snapshot.items.map((i, idx) => `| ${idx + 1} | ${i.name} | ${i.spec || '-'} | ${i.qty} | ${i.unit} | ${Number(i.price || 0).toFixed(2)} | ${(Number(i.qty || 0) * Number(i.price || 0) - Number(i.lineDiscount || 0)).toFixed(2)} |`)].join('\n');
-    const vars={company:snapshot.company,party:customer.name,partyContact:customer.contact||'',partyPhone:customer.phone||'',partyAddress:snapshot.address||customer.address||'',amount:snapshot.amount.toFixed(2),deposit:Number(o.deposit||0).toFixed(2),remark:o.remark||o.note||'',date:ctx.body.date||d.today(),no:'{{合同编号}}',orderNo:o.no,shippingFee:snapshot.shippingFee.toFixed(2),netAmount:o.taxSummary?.netCents==null?'未明确税务口径':(o.taxSummary.netCents/100).toFixed(2),taxAmount:o.taxSummary?.taxCents==null?'未明确税务口径':(o.taxSummary.taxCents/100).toFixed(2),items:snapshot.items.map(i=>[i.name,i.spec,i.qty+' '+i.unit,i.price+' 元',i.tax?.rateBps!=null?'税率 '+i.tax.rateBps/100+'%':'税务口径未明确'].filter(Boolean).join(' | ')).join('\n'),itemsTable};
+    const itemsTable = [`| 序号 | 商品名称 | 规格 | 数量 | 单位 | 单价(${label}) | 小计(${label}) |`, '| --- | --- | --- | --- | --- | --- | --- |', ...snapshot.items.map((i, idx) => `| ${idx + 1} | ${i.name} | ${i.spec || '-'} | ${i.qty} | ${i.unit} | ${Number(i.price || 0).toFixed(2)} | ${(Number(i.qty || 0) * Number(i.price || 0) - Number(i.lineDiscount || 0)).toFixed(2)} |`)].join('\n');
+    const vars={currency,company:snapshot.company,party:customer.name,partyContact:customer.contact||'',partyPhone:customer.phone||'',partyAddress:snapshot.address||customer.address||'',amount:snapshot.amount.toFixed(2),deposit:Number(o.deposit||0).toFixed(2),remark:o.remark||o.note||'',date:ctx.body.date||d.today(),no:'{{合同编号}}',orderNo:o.no,shippingFee:snapshot.shippingFee.toFixed(2),netAmount:o.taxSummary?.netCents==null?'未明确税务口径':(o.taxSummary.netCents/100).toFixed(2),taxAmount:o.taxSummary?.taxCents==null?'未明确税务口径':(o.taxSummary.taxCents/100).toFixed(2),items:snapshot.items.map(i=>[i.name,i.spec,i.qty+' '+i.unit,i.price+' '+label,i.tax?.rateBps!=null?'税率 '+i.tax.rateBps/100+'%':'税务口径未明确'].filter(Boolean).join(' | ')).join('\n'),itemsTable};
     const template=tpl?.body||'销售合同\n甲方：{{company}}\n乙方：{{party}}\n联系电话：{{partyPhone}}\n收货地址：{{partyAddress}}\n合同编号：{{no}}\n签订日期：{{date}}\n关联订单：{{orderNo}}\n\n商品明细：\n{{itemsTable}}\n\n整单优惠：'+snapshot.discount.toFixed(2)+' 元\n运费：{{shippingFee}} 元\n已收定金：{{deposit}} 元\n合同总额：{{amount}} 元\n未税金额：{{netAmount}}\n税额：{{taxAmount}}\n\n交付及其他条款：双方确认后填写。';
-    const content=template.replace(/\{\{(\w+)\}\}/g,(match,k)=>vars[k]??match);
+    const content=(tpl?.body?template:template.replaceAll(' 元',' '+label)).replace(/\{\{(\w+)\}\}/g,(match,k)=>vars[k]??match);
     if(content.length>20000)fail('合同正文超过两万字，请精简模板或拆分订单');
     return {title:o.no+' 销售合同',sourceVersion:o.version||0,templateVersion:tpl?.version||0,tplId:tpl?.id||'',snapshot,content};
   }
@@ -311,12 +312,12 @@ exports.createGapFeatures = function (d) {
     if(existing.length&&!ctx.body.newRevision){const c=existing[0];if(!d.contractAccess(c,ctx))fail('无权查看已有合同',403);return maskContract(ctx,{...c,existing:true});}
     const preview=contractPreview(ctx,o.id), content=ctx.body.content??preview.content;
     const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||preview.title,kind:'销售合同',partyType:'customer',partyId:o.customerId,partyName:preview.snapshot.customer.name,orderKind:'sales',orderId:o.id,amount:preview.snapshot.amount,date:ctx.body.date||d.today(),status:'草稿',tplId:preview.tplId,content}},null,true);
-    Object.assign(c,{sourceVersion:preview.sourceVersion,templateVersion:preview.templateVersion,sourceSnapshot:preview.snapshot,contentHash:hash(c.content),generationKey:ctx.body.idempotencyKey,revision:existing.length+1,previousContractId:existing[0]?.id||'',...(o.projectId?{projectId:o.projectId}:{})});
+    Object.assign(c,{currency:preview.snapshot.currency,sourceVersion:preview.sourceVersion,templateVersion:preview.templateVersion,sourceSnapshot:preview.snapshot,contentHash:hash(c.content),generationKey:ctx.body.idempotencyKey,revision:existing.length+1,previousContractId:existing[0]?.id||'',...(o.projectId?{projectId:o.projectId}:{})});
     put('contracts',c);return c;
   }),{perm:'sales'});
   route('POST','/api/contracts/:id/refresh-from-order',ctx=>request(ctx,'contract-refresh:'+ctx.params.id,()=>{
     const c=get('contracts',ctx.params.id)||fail('合同不存在',404);if(!d.contractAccess(c,ctx))fail('无权刷新合同',403);checkVersion(c,ctx.body);if(c.status!=='草稿'||!c.sourceSnapshot)fail('只能刷新订单生成的合同草稿');
-    const p=contractPreview({...ctx,body:{tplId:c.tplId}},c.orderId);c.content=p.content.replaceAll('{{合同编号}}',c.no);c.amount=p.snapshot.amount;c.sourceSnapshot=p.snapshot;c.sourceVersion=p.sourceVersion;c.templateVersion=p.templateVersion;c.contentHash=hash(c.content);put('contracts',c);audit(ctx,'刷新合同草稿',c.no);return c;
+    const p=contractPreview({...ctx,body:{tplId:c.tplId}},c.orderId);c.content=p.content.replaceAll('{{合同编号}}',c.no);c.amount=p.snapshot.amount;c.currency=p.snapshot.currency;c.sourceSnapshot=p.snapshot;c.sourceVersion=p.sourceVersion;c.templateVersion=p.templateVersion;c.contentHash=hash(c.content);put('contracts',c);audit(ctx,'刷新合同草稿',c.no);return c;
   }),{perm:'sales'});
   function maskContract(ctx,c){if(!c.sourceSnapshot)return c;return {...c,sourceSnapshot:{...c.sourceSnapshot,items:c.sourceSnapshot.items.map(i=>({...i,customValues:Object.fromEntries(Object.entries(i.customValues||{}).filter(([id])=>{const f=fields().find(f=>f.id===id);return f&&allowed(ctx,f.readPerm);})),customFieldLabels:Object.fromEntries(Object.entries(i.customFieldLabels||{}).filter(([id])=>{const f=fields().find(f=>f.id===id);return f&&allowed(ctx,f.readPerm);}))}))}};}
   const accounting = require('./accounting').createAccounting({...d,request,checkVersion,hash});

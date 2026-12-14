@@ -53,8 +53,11 @@ public class PayListener extends NotificationListenerService {
             if(!owner.equals(namespace(c)))return;
             try{
                 org.json.JSONObject m=new org.json.JSONObject((String)entry.getValue());
-                String result=RelayClient.postWithRetry(c,"/api/relay/notify",m.getString("source"),m.getLong("amount"),m.getString("text"),entry.getKey(),1);
-                if(result==null)return;
+                try {
+                    RelayClient.post(c,"/api/relay/notify",m.getString("source"),m.getLong("amount"),m.getString("text"),entry.getKey());
+                } catch (RelayClient.ResponseError rejected) {
+                    RelayClient.trace(c,"单条收款补发被拒，保留后继续"); continue;
+                } catch (Exception offline) { RelayClient.trace(c,"补发连接失败，稍后重试"); return; }
                 q.edit().remove(entry.getKey()).commit();
             }catch(Exception e){RelayClient.trace(c,"收款补发失败，已保留");}
         }

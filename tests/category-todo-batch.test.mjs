@@ -132,7 +132,7 @@ test('category UI names the bad target and its mutations omit stale category lis
 });
 
 test('referenced first product fails but actual bulk-delete UI continues deleting later free products and retry only targets failures', async t => {
-  const h = await setup(t), referenced = await h.product('被引用'), free1 = await h.product('可删除一'), free2 = await h.product('可删除二');
+  const h = await setup(t), referenced = await h.product('被引用'), free1 = await h.ok('POST','/api/products',{name:'可删除一',unit:'个',stock:0}), free2 = await h.ok('POST','/api/products',{name:'可删除二',unit:'个',stock:0});
   const customer = await h.ok('POST', '/api/customers', { name: '客户' });
   await h.ok('POST', '/api/orders/sales', { partyId: customer.id, date: new Date().toLocaleDateString('en-CA'), items: [{ productId: referenced.id, qty: 1, price: 10 }] });
   const state = { page: 1, f: {}, sel: new Set([referenced.id, free1.id, free2.id]) }, deleteButton = {}, requests = [], results = [], messages = [];

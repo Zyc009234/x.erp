@@ -81,7 +81,7 @@ public final class ThumbNumpadDialog {
             ab.setMinimumHeight(Ui.dp(ctx, 36));
             ab.setOnClickListener(v -> {
                 double cur = parseSafe(buf.toString());
-                double next = Math.round((cur + a) * 100.0) / 100.0;
+                double next = Math.round((cur + a) * 10000.0) / 10000.0;
                 buf.setLength(0);
                 buf.append(Ui.fmtQty(next));
                 replaceNext[0] = true;
@@ -141,7 +141,7 @@ public final class ThumbNumpadDialog {
                             replaceNext[0] = false;
                         }
                         int dot = buf.indexOf(".");
-                        if (dot >= 0 && buf.length() - dot > 2) return; // max 2 decimals
+                        if (dot >= 0 && buf.length() - dot > 4) return; // max 4 decimals
                         if (buf.length() < 10) buf.append(k);
                     }
                     syncDisp.run();
@@ -167,7 +167,7 @@ public final class ThumbNumpadDialog {
         ok.setOnClickListener(v -> {
             double val = parseSafe(buf.toString());
             if (!allowDec) val = Math.rint(val);
-            else val = Math.round(val * 100.0) / 100.0;
+            else val = Math.round(val * 10000.0) / 10000.0;
             if (val < 0) val = 0;
             d.dismiss();
             onConfirm.onConfirm(val);

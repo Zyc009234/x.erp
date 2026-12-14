@@ -349,13 +349,13 @@ public class LookupTab implements TabPage {
             mPrice.setBackground(Ui.rounded(act, Ui.SURFACE_2, 10));
             mPrice.setPadding(Ui.dp(act, 10), Ui.dp(act, 8), Ui.dp(act, 10), Ui.dp(act, 8));
             mPrice.addView(Ui.tv(act, "销售单价 /" + p.unit, 11, Ui.MUTED, false));
-            mPrice.addView(Ui.tv(act, Ui.fmtMoney(p.price), 16, Ui.ACCENT, true));
+            mPrice.addView(Ui.tv(act, p.salesCurrency + " " + Ui.fmtMoney(p.price), 16, Ui.ACCENT, true));
 
             LinearLayout mCost = Ui.col(act);
             mCost.setBackground(Ui.rounded(act, Ui.SURFACE_2, 10));
             mCost.setPadding(Ui.dp(act, 10), Ui.dp(act, 8), Ui.dp(act, 10), Ui.dp(act, 8));
             mCost.addView(Ui.tv(act, "参考成本 /" + p.unit, 11, Ui.MUTED, false));
-            mCost.addView(Ui.tv(act, Ui.fmtMoney(p.cost), 16, Ui.INK, true));
+            mCost.addView(Ui.tv(act, "CNY " + Ui.fmtMoney(p.cost), 16, Ui.INK, true));
 
             metricRow.addView(mPrice, new LinearLayout.LayoutParams(0, -2, 1));
             metricRow.addView(Ui.space(act, 8, 1));

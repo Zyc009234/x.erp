@@ -161,8 +161,8 @@ test('#196 请假审批流、粮食未结算修改与干重预估、地块批量
   assert.equal(lv.status, 200);
   assert.equal(lv.json.status, '待审批');
   const lvOk = await req('POST', `/api/leaves/${lv.json.id}/approve`, { note: '同意' });
-  assert.equal(lvOk.status, 200);
-  assert.equal(lvOk.json.status, '已批准');
+  assert.equal(lvOk.status, 403);
+  assert.match(lvOk.json.error,/其他人事/);
 
   // 粮食过磅单预估干重 + 未结算修改
   const boot = await req('GET', '/api/data');

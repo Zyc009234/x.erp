@@ -158,6 +158,7 @@ public class LabelTab implements TabPage {
     @Override public View getView() { return root; }
     @Override public boolean needsCamera() { return false; }
     @Override public void onShown() { renderAll(); }
+    @Override public void onCompanySwitched() { store.labelQueue.clear(); previewJob = null; renderAll(); }
     @Override public void onDataUpdated() { renderAll(); }
     @Override public void onCameraStateChanged(boolean open) { }
 

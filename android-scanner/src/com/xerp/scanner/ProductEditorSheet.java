@@ -466,12 +466,16 @@ public final class ProductEditorSheet {
                 body.put("serial", cbSerial.isChecked());
 
                 double qVal = parseNum(etQty.getText().toString().trim(), 0);
+                if (!Double.isFinite(qVal) || qVal < 0 || (!cbDec.isChecked() && qVal != Math.rint(qVal))
+                        || Math.abs(qVal - Math.round(qVal*10000d)/10000d)>1e-9) {
+                    Ui.toast(act, "请填写非负数量，小数商品最多四位小数"); return;
+                }
                 if (existing != null) {
-                    body.put("safety", Math.round(qVal));
+                    body.put("safety", qVal);
                 } else {
                     // When launched from stocktake with empty string in qTitle ("本次实盘数量"), keep initial stock 0 unless explicit initial stock
                     boolean fromStocktake = qtyLabel != null && qtyLabel.contains("实盘");
-                    body.put("stock", fromStocktake ? 0 : Math.round(qVal));
+                    body.put("stock", fromStocktake ? 0 : qVal);
                     body.put("wh", store.selectedWh);
                 }
                 if (store.seesPrice) {
@@ -493,6 +497,7 @@ public final class ProductEditorSheet {
                     u0.name = pkgN;
                     u0.rate = rate;
                     u0.barcode = pkgB;
+                    if (existing != null && !existing.units.isEmpty()) u0.price = existing.units.get(0).price;
                     unitsArr.put(u0.toJson());
                 }
                 if (existing != null && existing.units.size() > 1) {

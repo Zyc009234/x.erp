@@ -40,9 +40,9 @@ function json(res, code, obj) {
 }
 function body(req) {
   return new Promise((ok, bad) => {
-    let b = '';
-    req.on('data', c => { b += c; if (b.length > 2e6) { bad(new Error('请求太大')); req.destroy(); } });
-    req.on('end', () => { try { ok(b ? JSON.parse(b) : {}); } catch (e) { bad(new Error('请求格式不正确')); } });
+    const chunks=[];let size=0;
+    req.on('data', c => { chunks.push(c);size+=c.length;if (size > 2e6) { bad(new Error('请求太大')); req.destroy(); } });
+    req.on('end', () => { try { ok(size?JSON.parse(Buffer.concat(chunks).toString('utf8')):{}); } catch (e) { bad(new Error('请求格式不正确')); } });
     req.on('error', bad);
   });
 }
@@ -423,15 +423,15 @@ const server = http.createServer(async (req, res) => {
         return json(res, 429, { error: '登录失败次数过多，请 15 分钟后再试' });
       }
       const user = userByName(uname);
-      if (!user) { recordPortalLoginFail(limitKey); if (uname) recordPortalLoginFail(unameKey); return json(res, 401, { error: '用户名或密码不正确' }); }
+      if (!user) { recordPortalLoginFail(limitKey); if (uname) recordPortalLoginFail(unameKey); return json(res, 401, { error: '用户名或密码不正确，请核对账号与大小写，仍无法登录请联系管理员重置密码' }); }
       const a = Buffer.from(hashPwd(String(b.password || ''), user.salt).hash, 'hex'), h = Buffer.from(user.hash || '', 'hex');
-      if (a.length !== h.length || !crypto.timingSafeEqual(a, h)) { recordPortalLoginFail(limitKey); if (uname) recordPortalLoginFail(unameKey); return json(res, 401, { error: '用户名或密码不正确' }); }
+      if (a.length !== h.length || !crypto.timingSafeEqual(a, h)) { recordPortalLoginFail(limitKey); if (uname) recordPortalLoginFail(unameKey); return json(res, 401, { error: '用户名或密码不正确，请核对账号与大小写，仍无法登录请联系管理员重置密码' }); }
       loginFails.delete(limitKey);
       if (uname) loginFails.delete(unameKey);
       let c;
       if (b.company) {
         c = companyByCode(String(b.company));
-        if (!c) return json(res, 404, { error: '公司不存在或已停用' });
+        if (!c) return json(res, 404, { error: '公司不存在或已停用，请核对公司代码或联系管理员启用' });
       } else {
         const ms = memberships(user.id);
         c = ms.find(x => x.code === 'default') || ms[0] || (user.admin ? companyByCode('default') : null);
@@ -458,7 +458,7 @@ const server = http.createServer(async (req, res) => {
       if (!sess) return json(res,401,{error:'登录已失效'});
       const user=reg.prepare('SELECT * FROM users WHERE id=?').get(sess.user_id),codes=[...new Set((url.searchParams.get('companies')||'').split(',').filter(Boolean))],bookCode=url.searchParams.get('bookCode')||'';
       if(!codes.length||codes.length>20||!bookCode)return json(res,400,{error:'请选择 1～20 个公司及相同账簿编码'});
-      const targets=[];for(const code of codes){const c=companyByCode(code);if(!c)return json(res,404,{error:'公司不存在或已停用'});const member=memberOf(user.id,c.id);if(!user.admin&&!member)return json(res,403,{error:'无权读取所选公司'});targets.push({c,member});}
+      const targets=[];for(const code of codes){const c=companyByCode(code);if(!c)return json(res,404,{error:'公司不存在或已停用，请核对公司代码或联系管理员启用'});const member=memberOf(user.id,c.id);if(!user.admin&&!member)return json(res,403,{error:'无权读取所选公司'});targets.push({c,member});}
       const rows=[];for(const {c,member} of targets){let token;try{
         if(!await waitCompany(c.port))throw new Error('账套服务暂不可用');
         const cu=ensureCompanyUser(c,user,member?.role||'admin');token=mintCompanyToken(c,cu.id);
@@ -753,6 +753,8 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/')) {
       if (p === '/api/ping' || p.startsWith('/api/public/')) return proxy(req, res, company || ensureDefaultCompany(), null);
       if (!sess || !company) return json(res, 401, { error: '登录已失效，请重新登录' });
+      if(req.headers['x-xerp-company'] && req.headers['x-xerp-company']!==encodeURIComponent(company.code))
+        return json(res,409,{error:'其他页面已切换公司，请刷新并确认当前公司后重试'});
       const me = reg.prepare('SELECT * FROM users WHERE id = ?').get(sess.user_id);
       const m = me && memberOf(me.id, company.id);
       if (!me || (!m && !me.admin)) {

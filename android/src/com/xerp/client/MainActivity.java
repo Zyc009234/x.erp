@@ -69,7 +69,7 @@ import java.util.concurrent.TimeUnit;
  */
 public class MainActivity extends Activity {
     static String VERSION = "";
-    private static final int REQ_SCAN = 1, REQ_FILE = 2, REQ_SAVE = 3, REQ_CAMERA_PERMISSION = 4;
+    private static final int REQ_DOC_SCAN = 621, REQ_SCAN = 1, REQ_FILE = 2, REQ_SAVE = 3, REQ_CAMERA_PERMISSION = 4;
     private static final int DEFAULT_PORT = 8686;
     private static final String UPDATE_MANIFEST = "https://www.zhaoyoucai.xyz/xerp/updates.json";
 
@@ -80,7 +80,9 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> fileCallback;
     private Uri cameraOutput;
     private Intent pendingCamera;
-    private byte[] pendingSave;
+    private volatile File pendingSave;
+    private final java.util.concurrent.atomic.AtomicBoolean saving = new java.util.concurrent.atomic.AtomicBoolean();
+    private boolean pageFailed;
     private WebView printView;
     private int versionCode = 0;
     private File pendingInstall;
@@ -134,7 +136,7 @@ public class MainActivity extends Activity {
     }
 
     private void openServer(int seq) {
-        pageDone = false;
+        pageDone = false; pageFailed = false;
         web.loadUrl(server + "/");
         ui.postDelayed(() -> {
             if (seq != connSeq || pageDone) return;
@@ -242,8 +244,16 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) { markDone(url); }
 
             @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest req, android.webkit.WebResourceResponse response) {
+                if (!req.isForMainFrame()) return;
+                pageFailed = true;
+                connSeq++;
+                showError("HTTP " + response.getStatusCode() + "，请检查服务器地址、端口及反向代理配置");
+            }
+
+            @Override
             public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
-                if (req.isForMainFrame()) { connSeq++; showError(String.valueOf(err.getDescription())); }
+                if (req.isForMainFrame()) { pageFailed=true; connSeq++; showError(String.valueOf(err.getDescription())); }
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -450,7 +460,7 @@ public class MainActivity extends Activity {
         web.clearHistory();
         showConnecting();
         openServer(++connSeq);  // 刚探测过，直接打开
-        toast("已连接 " + url);
+        toast("正在连接 " + url);
     }
 
     /** 返回 null 表示是 x.erp 服务端，否则返回原因 */
@@ -526,7 +536,7 @@ public class MainActivity extends Activity {
     }
 
     private void markDone(String url) {
-        if (url != null && !server.isEmpty() && url.startsWith(server)) { pageDone = true; hideConnecting(); }
+        if (!pageFailed && url != null && !server.isEmpty() && isSameOrigin(Uri.parse(url), server)) { pageDone = true; hideConnecting(); }
     }
 
     private void showError(String why) {
@@ -725,6 +735,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String server() { return server; }
         @JavascriptInterface public void checkAppUpdate() { runUpdateCheck(true); }
 
+        @JavascriptInterface public void scanDocument() {
+            ui.post(() -> startActivityForResult(new Intent(MainActivity.this, ScanActivity.class), REQ_DOC_SCAN));
+        }
         @JavascriptInterface public void scan() {
             ui.post(() -> startActivityForResult(new Intent(MainActivity.this, ScanActivity.class), REQ_SCAN));
         }
@@ -757,27 +770,62 @@ public class MainActivity extends Activity {
 
         /** 保存导出的文件：让用户选择保存位置（不需要存储权限） */
         @JavascriptInterface public void saveFile(String name, String mime, String base64) {
-            byte[] data = Base64.decode(base64, Base64.DEFAULT);
+            if (!saving.compareAndSet(false, true)) { ui.post(() -> toast("已有文件正在导出，请稍候")); return; }
+            File tmp = null;
+            try {
+                tmp = File.createTempFile("xerp-export-", ".tmp", getCacheDir());
+                try (OutputStream os = new FileOutputStream(tmp)) {
+                    for (int k = 0; k < base64.length(); k += 65536) {
+                        os.write(Base64.decode(base64.substring(k, Math.min(base64.length(), k + 65536)), Base64.DEFAULT));
+                    }
+                }
+            } catch (Exception ex) {
+                if (tmp != null) tmp.delete();
+                saving.set(false);
+                ui.post(() -> toast("导出失败，请检查剩余空间后重试"));
+                return;
+            }
+            final File ready = tmp;
             ui.post(() -> {
-                pendingSave = data;
+                if (isDestroyed() || isFinishing()) { ready.delete(); saving.set(false); return; }
+                pendingSave = ready;
                 Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                 i.addCategory(Intent.CATEGORY_OPENABLE);
                 i.setType(mime == null || mime.isEmpty() ? "application/octet-stream" : mime);
                 i.putExtra(Intent.EXTRA_TITLE, name);
-                try { startActivityForResult(i, REQ_SAVE); } catch (ActivityNotFoundException e) { pendingSave = null; toast("没有可以保存文件的应用"); }
+                try { startActivityForResult(i, REQ_SAVE); } catch (RuntimeException e) { ready.delete(); pendingSave = null; saving.set(false); toast("没有可以保存文件的应用"); }
             });
         }
 
         /** 打印：用一个隐藏的 WebView 排版，交给系统打印（可选打印机或「另存为 PDF」） */
         @JavascriptInterface public void print(String title, String html) {
             ui.post(() -> {
+                if (printView != null) { toast("正在打印，请完成当前任务后重试"); return; }
                 final PrintAttributes attrs = buildPrintAttributes(html);
                 printView = new WebView(MainActivity.this);
                 printView.setWebViewClient(new WebViewClient() {
+                    private boolean started;
                     @Override public void onPageFinished(WebView v, String url) {
+                        if (v != printView || started) return;
+                        started = true;
                         PrintManager pm = (PrintManager) getSystemService(Context.PRINT_SERVICE);
                         String t = title == null || title.isEmpty() ? "x.erp" : title;
-                        pm.print(t, v.createPrintDocumentAdapter(t), attrs);
+                        try {
+                            android.print.PrintDocumentAdapter delegate = v.createPrintDocumentAdapter(t);
+                            android.print.PrintJob job = pm.print(t, new android.print.PrintDocumentAdapter() {
+                                @Override public void onStart() { delegate.onStart(); }
+                                @Override public void onLayout(PrintAttributes oldAttrs, PrintAttributes newAttrs, android.os.CancellationSignal signal, LayoutResultCallback cb, android.os.Bundle extras) {
+                                    delegate.onLayout(oldAttrs,newAttrs,signal,cb,extras);
+                                }
+                                @Override public void onWrite(android.print.PageRange[] pages, android.os.ParcelFileDescriptor out, android.os.CancellationSignal signal, WriteResultCallback cb) {
+                                    delegate.onWrite(pages,out,signal,cb);
+                                }
+                                @Override public void onFinish() {
+                                    try { delegate.onFinish(); } finally { releasePrintView(v); }
+                                }
+                            }, attrs);
+                            if (job == null) releasePrintView(v);
+                        } catch (RuntimeException e) { releasePrintView(v); toast("无法启动打印，请检查系统打印服务"); }
                     }
                 });
                 printView.loadDataWithBaseURL(server.isEmpty() ? null : server + "/", html, "text/html", "utf-8", null);
@@ -812,7 +860,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req == REQ_SCAN) {
+        if (req == REQ_DOC_SCAN) {
+            if (res == RESULT_OK && data != null)
+                web.evaluateJavascript("window.__xerpDocScan&&window.__xerpDocScan(" + JSONObject.quote(data.getStringExtra("code")) + ")", null);
+        } else if (req == REQ_SCAN) {
             inventoryScanOpen = false;
             if (res == RESULT_OK && data != null) {
                 String code = data.getStringExtra("code");
@@ -834,14 +885,22 @@ public class MainActivity extends Activity {
             }
             finishFileSelection(values);
         } else if (req == REQ_SAVE) {
-            if (res == RESULT_OK && data != null && data.getData() != null && pendingSave != null) {
-                try (OutputStream os = getContentResolver().openOutputStream(data.getData())) {
-                    os.write(pendingSave);
-                    toast("已保存");
+            final File file = pendingSave;
+            if (file == null) return;
+            final Uri dest = res == RESULT_OK && data != null ? data.getData() : null;
+            if (dest == null) { file.delete(); saving.set(false); }
+            else new Thread(() -> {
+                try (InputStream in = new FileInputStream(file);
+                     OutputStream os = getContentResolver().openOutputStream(dest)) {
+                    byte[] buffer = new byte[65536];
+                    for (int n; (n = in.read(buffer)) != -1;) os.write(buffer, 0, n);
+                    os.flush();
                 } catch (Exception e) {
-                    toast("保存失败：" + e.getMessage());
-                }
-            }
+                    ui.post(() -> toast("保存失败，请检查空间并重新选择位置"));
+                    return;
+                } finally { file.delete(); saving.set(false); }
+                ui.post(() -> toast("已保存"));
+            }, "xerp-export").start();
             pendingSave = null;
         }
     }
@@ -871,8 +930,17 @@ public class MainActivity extends Activity {
         resumePendingInstall();
     }
 
+    private void releasePrintView(WebView v) {
+        if (v == null || printView != v) return;
+        printView = null;
+        v.stopLoading();
+        v.destroy();
+    }
+
     @Override
     protected void onDestroy() {
+        releasePrintView(printView);
+        if (pendingSave != null) pendingSave.delete();
         if (web != null) web.destroy();
         super.onDestroy();
     }
