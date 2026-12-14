@@ -25,10 +25,10 @@ async function bad(method, url, body, status = 400, auth = token) {
 }
 const data = async () => (await ok('GET', '/api/data')).data;
 const preview = rows => ok('POST', '/api/ecommerce/imports/preview', { shopId: shop.id, fileName: '淘宝.xlsx', rows });
-const commit = b => ok('POST', `/api/ecommerce/imports/${b.id}/commit`, {});
+const commit = b => ok('POST', `/api/ecommerce/imports/${b.id}/commit`, {confirmedCurrency:'CNY'});
 const count = t => sql.prepare(`SELECT COUNT(*) n FROM ${t}`).get().n;
 function row(orderId = '123456789012345678', extra = {}) {
-  return { orderId, lineId: orderId + '-1', status: '待发货', paidAt: '2026-01-02 10:00:00', merchantSku: 'EC-A', qty: 2, price: '50.00',
+  return { orderId, lineId: orderId + '-1', status: '待发货', afterSale:'无售后', paidAt: '2026-01-02 10:00:00', merchantSku: 'EC-A', qty: 2, price: '50.00',
     lineDiscount: '10', discount: '5', shippingFee: '8', paidAmount: '93', receiverName: '张三', receiverPhone: '13800000000',
     province: '浙江省', city: '杭州市', district: '西湖区', address: '示例路1号', buyerRemark: '请工作日送达', ...extra };
 }
@@ -87,9 +87,9 @@ test('销售业务员不能读取或改写其他客户的店铺，也不能提�
   await bad('POST', '/api/ecommerce/imports/preview', { shopId: shop.id, rows: [row()] }, 403, otherToken);
   const b = await preview([row()]);
   await bad('GET', '/api/ecommerce/imports/' + b.id, undefined, 403, ownToken);
-  await bad('POST', `/api/ecommerce/imports/${b.id}/commit`, {}, 403, ownToken);
+  await bad('POST', `/api/ecommerce/imports/${b.id}/commit`, {confirmedCurrency:'CNY'}, 403, ownToken);
   const own = await ok('POST', '/api/ecommerce/imports/preview', { shopId: shop.id, rows: [row()] }, ownToken);
-  assert.equal((await ok('POST', `/api/ecommerce/imports/${own.id}/commit`, {}, ownToken)).created, 1);
+  assert.equal((await ok('POST', `/api/ecommerce/imports/${own.id}/commit`, {confirmedCurrency:'CNY'}, ownToken)).created, 1);
 });
 
 test('预览不创建销售与库存；多商品与重复行合并，订单级金额只计一次', async () => {
@@ -125,7 +125,7 @@ test('重复提交、重复文件、两个预览并发提交、作废及删除�
 test('跨店同号可导入；已存在但金额或收货地址不同为冲突，整批不创建', async () => {
   await commit(await preview([row()]));
   const conflict = await preview([row('NEW'), row('123456789012345678', { address: '另一地址' })]);
-  assert.equal(conflict.counts.conflict, 1); await bad('POST', `/api/ecommerce/imports/${conflict.id}/commit`, {});
+  assert.equal(conflict.counts.conflict, 1); await bad('POST', `/api/ecommerce/imports/${conflict.id}/commit`, {confirmedCurrency:'CNY'});
   assert.equal((await data()).sales.length, 1);
   const second = await ok('POST', '/api/ecommerce/shops', { externalShopId: 'TAOBAO-002', name: '第二店', customerId: customer.id });
   const b = await ok('POST', '/api/ecommerce/imports/preview', { shopId: second.id, rows: [row()] });
@@ -135,13 +135,13 @@ test('跨店同号可导入；已存在但金额或收货地址不同为冲突�
 test('待匹配、映射维护、换算与预览过期保护', async () => {
   const source = row('MAP', { merchantSku: '店铺编码', externalSkuId: 'sku-long', unit: '箱', qty: 1, price: '11.11', lineDiscount: 0, discount: 0, shippingFee: '0.01', paidAmount: '11.12' });
   let b = await preview([source]); assert.equal(b.counts.unmatched, 1);
-  await bad('POST', `/api/ecommerce/imports/${b.id}/commit`, {});
+  await bad('POST', `/api/ecommerce/imports/${b.id}/commit`, {confirmedCurrency:'CNY'});
   const m = await ok('PUT', '/api/ecommerce/sku-mappings', { shopId: shop.id, externalSkuId: source.externalSkuId, merchantSku: source.merchantSku, productId: product.id, unit: '箱' });
   assert.equal(m.rate, 3);
-  await bad('POST', `/api/ecommerce/imports/${b.id}/commit`, {}, 400, token);
+  await bad('POST', `/api/ecommerce/imports/${b.id}/commit`, {confirmedCurrency:'CNY'}, 400, token);
   b = await preview([source]); assert.equal(b.counts.ready, 1);
-  await ok('PUT', '/api/ecommerce/sku-mappings', { shopId: shop.id, externalSkuId: source.externalSkuId, productId: product.id, unit: '箱' });
-  await bad('POST', `/api/ecommerce/imports/${b.id}/commit`, {});
+  await ok('PUT', '/api/ecommerce/sku-mappings', { shopId: shop.id, externalSkuId: source.externalSkuId, version:m.version, productId: product.id, unit: '箱' });
+  await bad('POST', `/api/ecommerce/imports/${b.id}/commit`, {confirmedCurrency:'CNY'});
   assert.equal((await data()).sales.length, 0);
   const result = await commit(await preview([source])); assert.equal(result.created, 1);
   const sale = (await data()).sales[0]; assert.equal(sale.items[0].qty, 3); assert.equal(sale.items[0].uqty, 1);
@@ -158,7 +158,7 @@ test('全部订单先校验：缺失单价、明细冲突、退款、已发货�
   ];
   for (const rows of cases) {
     const b = await preview([row('GOOD'), ...rows]); assert.equal(b.canCommit, false, JSON.stringify(rows));
-    await bad('POST', `/api/ecommerce/imports/${b.id}/commit`, {});
+    await bad('POST', `/api/ecommerce/imports/${b.id}/commit`, {confirmedCurrency:'CNY'});
   }
   assert.equal((await data()).sales.length, 0); assert.equal(count('ec_orders'), 0); assert.equal(count('ec_sales_links'), 0);
 });
@@ -177,7 +177,7 @@ test('事务中后段写入失败时，销售、来源表、计数器、关联�
   sql.exec(`CREATE TRIGGER ec_fail_link BEFORE INSERT ON ec_sales_links
     WHEN (SELECT external_order_id FROM ec_orders WHERE id=NEW.order_id)='ROLLBACK-2'
     BEGIN SELECT RAISE(ABORT,'test late failure'); END;`);
-  try { await bad('POST', `/api/ecommerce/imports/${b.id}/commit`, {}, 500); }
+  try { await bad('POST', `/api/ecommerce/imports/${b.id}/commit`, {confirmedCurrency:'CNY'}, 500); }
   finally { sql.exec('DROP TRIGGER ec_fail_link'); }
   assert.equal((await data()).sales.length, 0); assert.equal(count('ec_orders'), 0); assert.equal(count('ec_sales_links'), 0);
   assert.equal((await ok('GET', '/api/ecommerce/imports/' + b.id)).status, 'preview');
@@ -207,7 +207,7 @@ test('正常发货与出库审核扣库存一次；运费进入收款上限并�
 
 test('店铺默认仓库用于正常发货，出库单继承订单收货信息；引用档案不能被误删', async () => {
   const wh = await ok('POST', '/api/warehouses', { code: 'EC-W2', name: '电商仓' });
-  await ok('POST', '/api/ecommerce/shops', { id: shop.id, warehouseId: wh.id });
+  await ok('POST', '/api/ecommerce/shops', { id: shop.id, version:shop.version, warehouseId: wh.id });
   await bad('DELETE', '/api/customers/' + customer.id);
   await bad('DELETE', '/api/warehouses/' + wh.id);
   await ok('POST', '/api/stockdocs', { dir: 'in', type: '采购入库', wh: wh.id, items: [{ productId: product.id, qty: 10, price: 1 }] });
@@ -252,14 +252,14 @@ test('淘宝列名转换、真实 xlsx/CSV 解析和打印金额口径', async (
   const html = readFileSync(path.join(root, 'src/index.html'), 'utf8'), X = require('../src/vendor/xlsx.full.min.js');
   for (const m of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)) new vm.Script(m[1]);
   const context = vm.createContext({ today: () => '2026-01-02', sum: (a, f) => a.reduce((n, x) => n + f(x), 0) });
-  const section = html.slice(html.indexOf('function ecommerceSheetToRows'), html.indexOf('async function ecommerceTemplate()'));
+  const section = html.slice(html.indexOf('function ecommerceSheetToRows'), html.indexOf('let ecommerceImportRequest'));
   vm.runInContext(section, context);
   const rows = context.ecommerceTemplateRows(), ws = X.utils.aoa_to_sheet(rows), wb = X.utils.book_new();
   X.utils.book_append_sheet(wb, ws, '订单');
   const read = X.read(X.write(wb, { type: 'buffer', bookType: 'xlsx' }), { cellDates: true });
   const parsed = context.ecommerceSheetToRows(X.utils.sheet_to_json(read.Sheets['订单'], { header: 1, raw: true, defval: '' }));
   assert.equal(parsed[0]['外部订单号'], '123456789012345678'); assert.equal(parsed[0]['手机号'], '13800000000');
-  const aliasRow = { 主订单编号: 'TB-ALIAS', 子订单编号: 'LINE-1', 交易状态: '买家已付款，等待卖家发货', 付款时间: '2026-01-02 10:00:00',
+  const aliasRow = { 主订单编号: 'TB-ALIAS', 子订单编号: 'LINE-1', 交易状态: '买家已付款，等待卖家发货', 退款状态:'无退款', 付款时间: '2026-01-02 10:00:00',
     商家编码: 'EC-A', 宝贝标题: '商品A', 商品属性: '蓝色', 购买数量: 2, 宝贝单价: '50', 明细优惠金额: 10,
     订单优惠金额: 5, 买家应付邮费: 8, 买家实际支付金额: 93, 收货人姓名: '李四', 联系手机: '13700000000', 收货地址: '浙江省杭州市示例路' };
   const result = await commit(await preview([aliasRow])); assert.equal(result.created, 1);
