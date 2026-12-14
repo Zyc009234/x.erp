@@ -69,7 +69,7 @@ import java.util.concurrent.TimeUnit;
  */
 public class MainActivity extends Activity {
     static String VERSION = "";
-    private static final int REQ_SCAN = 1, REQ_FILE = 2, REQ_SAVE = 3, REQ_CAMERA_PERMISSION = 4;
+    private static final int REQ_DOC_SCAN = 621, REQ_SCAN = 1, REQ_FILE = 2, REQ_SAVE = 3, REQ_CAMERA_PERMISSION = 4;
     private static final int DEFAULT_PORT = 8686;
     private static final String UPDATE_MANIFEST = "https://www.zhaoyoucai.xyz/xerp/updates.json";
 
@@ -725,6 +725,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String server() { return server; }
         @JavascriptInterface public void checkAppUpdate() { runUpdateCheck(true); }
 
+        @JavascriptInterface public void scanDocument() {
+            ui.post(() -> startActivityForResult(new Intent(MainActivity.this, ScanActivity.class), REQ_DOC_SCAN));
+        }
         @JavascriptInterface public void scan() {
             ui.post(() -> startActivityForResult(new Intent(MainActivity.this, ScanActivity.class), REQ_SCAN));
         }
@@ -812,7 +815,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req == REQ_SCAN) {
+        if (req == REQ_DOC_SCAN) {
+            if (res == RESULT_OK && data != null)
+                web.evaluateJavascript("window.__xerpDocScan&&window.__xerpDocScan(" + JSONObject.quote(data.getStringExtra("code")) + ")", null);
+        } else if (req == REQ_SCAN) {
             inventoryScanOpen = false;
             if (res == RESULT_OK && data != null) {
                 String code = data.getStringExtra("code");

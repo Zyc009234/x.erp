@@ -346,7 +346,12 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean hasMoveCart() {
+        for (TabPage t : tabs) if (t instanceof StockMoveTab && ((StockMoveTab)t).hasCart()) return true;
+        return false;
+    }
     private void showWarehousePicker() {
+        if (hasMoveCart()) { Ui.toast(this, "请先提交或移除出入库明细再换仓"); return; }
         if (store.warehouses.isEmpty()) return;
         String[] names = new String[store.warehouses.size()];
         for (int i = 0; i < store.warehouses.size(); i++) names[i] = store.warehouses.get(i).name;
@@ -653,6 +658,12 @@ public class MainActivity extends Activity {
         }
         if (currentTab != 0) {
             switchToTab(0);
+            return;
+        }
+        if (hasMoveCart()) {
+            for (TabPage t : tabs) if (t.hasPendingWrite()) { Ui.toast(this,"正在提交，请稍候"); return; }
+            new AlertDialog.Builder(this).setMessage("退出会丢失未提交的出入库明细，仍要退出？")
+                .setNegativeButton("取消", null).setPositiveButton("放弃并退出", (d,w) -> finish()).show();
             return;
         }
         long now = System.currentTimeMillis();

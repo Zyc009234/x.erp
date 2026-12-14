@@ -341,10 +341,10 @@ public final class AppStore {
         if (whArr != null) {
             for (int i = 0; i < whArr.length(); i++) {
                 JSONObject o = whArr.optJSONObject(i);
-                if (o != null) warehouses.add(Models.Warehouse.fromJson(o));
+                if (o != null && !o.optBoolean("archived") && !o.optBoolean("systemTransit")) warehouses.add(Models.Warehouse.fromJson(o));
             }
         }
-        if (warehouses.isEmpty()) {
+        if (warehouses.isEmpty() && (whArr == null || whArr.length()==0)) {
             Models.Warehouse w = new Models.Warehouse();
             w.id = defaultWh;
             w.name = "默认仓库";
@@ -352,14 +352,19 @@ public final class AppStore {
         }
         boolean whExists = false;
         for (Models.Warehouse w : warehouses) if (w.id.equals(selectedWh)) { whExists = true; break; }
-        if (!whExists) selectedWh = warehouses.get(0).id;
+        if (!whExists) selectedWh = warehouses.isEmpty() ? "" : warehouses.get(0).id;
 
         products.clear();
         JSONArray pArr = data.optJSONArray("products");
         if (pArr != null) {
             for (int i = 0; i < pArr.length(); i++) {
                 JSONObject o = pArr.optJSONObject(i);
-                if (o != null) products.add(Models.Product.fromJson(o));
+                if (o != null) {
+                    Models.Product product = Models.Product.fromJson(o);
+                    JSONObject currency = settings == null ? null : settings.optJSONObject("currency");
+                    product.salesCurrency = currency == null ? "CNY" : currency.optString("sales","CNY");
+                    products.add(product);
+                }
             }
         }
 

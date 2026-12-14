@@ -48,6 +48,7 @@ public class StocktakeTab implements TabPage {
     private final MoveSubmission submission = new MoveSubmission();
     private final java.util.Map<View, Boolean> frozen = new java.util.IdentityHashMap<>();
     private Models.CheckDoc activeDoc;
+    private boolean isBlind() { return store.blindMode || (activeDoc != null && activeDoc.blind); }
     private final Map<String, Double> countedMap = new LinkedHashMap<>();
     private final Set<String> addedIds = new HashSet<>();
     private final List<UndoStep> undoStack = new ArrayList<>();
@@ -121,12 +122,13 @@ public class StocktakeTab implements TabPage {
         blindToggleBtn = Ui.iconPill(act, IconView.Type.EYE_OFF, "盲盘", Ui.CARD, Ui.LINE, Ui.INK_2);
         blindToggleBtn.setPadding(Ui.dp(act, 8), Ui.dp(act, 4), Ui.dp(act, 9), Ui.dp(act, 4));
         blindToggleBtn.setOnClickListener(v -> {
+            if (activeDoc != null && activeDoc.blind) { Ui.toast(act, "本任务要求盲盘"); return; }
             store.blindMode = !store.blindMode;
             store.savePrefs();
-            if (store.blindMode && "diff".equals(filterMode)) filterMode = "done";
+            if (isBlind() && "diff".equals(filterMode)) filterMode = "done";
             renderAll();
-            if (act.tts != null) act.tts.speakCue(store.blindMode ? "已开启盲盘模式" : "已关闭盲盘模式", store.blindMode ? "blind_on" : "blind_off");
-            Ui.toast(act, store.blindMode ? "已开启盲盘模式（隐藏账面库存与盈亏）" : "已关闭盲盘模式");
+            if (act.tts != null) act.tts.speakCue(isBlind() ? "已开启盲盘模式" : "已关闭盲盘模式", isBlind() ? "blind_on" : "blind_off");
+            Ui.toast(act, isBlind() ? "已开启盲盘模式（隐藏账面库存与盈亏）" : "已关闭盲盘模式");
         });
 
         ttsToggleBtn = Ui.iconPill(act, IconView.Type.VOLUME_ON, "语音 开", Ui.PRIMARY_SOFT, Ui.PRIMARY_BORDER, Ui.PRIMARY);
@@ -356,7 +358,7 @@ public class StocktakeTab implements TabPage {
         ensureLineExists(p.id);
         Double prev = countedMap.get(p.id);
         double base = prev == null ? 0 : prev;
-        double next = Math.round((base + addQty) * 100.0) / 100.0;
+        double next = Math.round((base + addQty) * 10000.0) / 10000.0;
         if (!p.dec) next = Math.rint(next);
 
         undoStack.add(new UndoStep(p.id, prev, wasAdded));
@@ -534,7 +536,7 @@ public class StocktakeTab implements TabPage {
                 double d = c - book;
                 if (d > 0) gain += d; else loss -= d;
             }
-            String msg = store.blindMode
+            String msg = isBlind()
                     ? "盲盘模式：已盘 " + n + " 项（实盘合计 " + Ui.fmtQty(totalCounted) + "）\n\n审核后将按实盘数自动计算盈亏并调整库存。\n如需核对差异，可先点「保存」或关闭盲盘查看。"
                     : "已盘 " + n + " 项\n预计盘盈：+" + Ui.fmtQty(gain) + "\n预计盘亏：-" + Ui.fmtQty(loss) + "\n\n审核后将直接按实盘数调整库存。";
             final String confirmedId=activeDoc.id, confirmedCompany=store.companyCode;
@@ -599,10 +601,10 @@ public class StocktakeTab implements TabPage {
     }
 
     private void renderAll() {
-        if (store.blindMode && "diff".equals(filterMode)) {
+        if (isBlind() && "diff".equals(filterMode)) {
             filterMode = "done";
         }
-        if (store.blindMode) {
+        if (isBlind()) {
             modeBar.setBackgroundColor(0xFFFFFBEB);
             modeHintIcon.setIcon(IconView.Type.EYE_OFF, Ui.WARN);
             modeHintTv.setText("盲盘中 · 已隐藏账面库存与盈亏");
@@ -624,8 +626,8 @@ public class StocktakeTab implements TabPage {
             ttsToggleBtn.applyStyle(IconView.Type.VOLUME_OFF, "静音", Ui.CHIP_BG, Ui.LINE, Ui.MUTED);
         }
 
-        filterDiff.setVisibility(store.blindMode ? View.GONE : View.VISIBLE);
-        diffSpacer.setVisibility(store.blindMode ? View.GONE : View.VISIBLE);
+        filterDiff.setVisibility(isBlind() ? View.GONE : View.VISIBLE);
+        diffSpacer.setVisibility(isBlind() ? View.GONE : View.VISIBLE);
 
         int cAll = 0, cDone = 0, cTodo = 0, cDiff = 0;
         if (activeDoc != null) {
@@ -638,8 +640,8 @@ public class StocktakeTab implements TabPage {
                     cTodo++;
                 } else {
                     cDone++;
-                    if (!store.blindMode) {
-                        double lDiff = Math.round((lc - lp.whQty(activeDoc.wh)) * 100.0) / 100.0;
+                    if (!isBlind()) {
+                        double lDiff = Math.round((lc - lp.whQty(activeDoc.wh)) * 10000.0) / 10000.0;
                         if (Math.abs(lDiff) >= 1e-6) cDiff++;
                     }
                 }
@@ -718,7 +720,7 @@ public class StocktakeTab implements TabPage {
         outerRow.setGravity(Gravity.FILL_VERTICAL);
 
         View accentBar = new View(act);
-        accentBar.setBackground(Ui.rounded(act, store.blindMode ? Ui.WARN : Ui.PRIMARY, 3));
+        accentBar.setBackground(Ui.rounded(act, isBlind() ? Ui.WARN : Ui.PRIMARY, 3));
         LinearLayout.LayoutParams abl = new LinearLayout.LayoutParams(Ui.dp(act, 4), -1);
         abl.rightMargin = Ui.dp(act, 10);
         outerRow.addView(accentBar, abl);
@@ -729,10 +731,10 @@ public class StocktakeTab implements TabPage {
         name.setMaxLines(1);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         left.addView(name);
-        String meta = store.blindMode
+        String meta = isBlind()
                 ? ("盲盘中 · 单位 " + p.unit + (lastActionText.isEmpty() ? "" : " · " + lastActionText))
                 : ("账面 " + Ui.fmtQty(book) + " " + p.unit + (lastActionText.isEmpty() ? "" : " · " + lastActionText));
-        left.addView(Ui.tv(act, meta, 12, store.blindMode ? Ui.WARN : Ui.PRIMARY, false));
+        left.addView(Ui.tv(act, meta, 12, isBlind() ? Ui.WARN : Ui.PRIMARY, false));
         row.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
 
         LinearLayout right = Ui.col(act);
@@ -750,10 +752,10 @@ public class StocktakeTab implements TabPage {
 
         if (cnt != null) {
             badges.addView(Ui.space(act, 4, 1));
-            if (store.blindMode) {
+            if (isBlind()) {
                 badges.addView(Ui.badge(act, "已盘", Ui.PRIMARY_SOFT, Ui.PRIMARY));
             } else {
-                double diff = Math.round((cnt - book) * 100.0) / 100.0;
+                double diff = Math.round((cnt - book) * 10000.0) / 10000.0;
                 String dStr = diff == 0 ? "相符" : (diff > 0 ? "盈+" + Ui.fmtQty(diff) : "亏" + Ui.fmtQty(diff));
                 int bg = diff == 0 ? Ui.PRIMARY_SOFT : diff > 0 ? Ui.ACCENT_SOFT : Ui.DANGER_SOFT;
                 int fg = diff == 0 ? Ui.PRIMARY : diff > 0 ? Ui.ACCENT : Ui.DANGER;
@@ -775,10 +777,10 @@ public class StocktakeTab implements TabPage {
             if (p == null) continue;
             Double c = countedMap.get(l.productId);
             double book = p.whQty(activeDoc.wh);
-            double diff = c == null ? 0 : Math.round((c - book) * 100.0) / 100.0;
+            double diff = c == null ? 0 : Math.round((c - book) * 10000.0) / 10000.0;
             if ("done".equals(filterMode) && c == null) continue;
             if ("todo".equals(filterMode) && c != null) continue;
-            if (!store.blindMode && "diff".equals(filterMode) && (c == null || Math.abs(diff) < 1e-6)) continue;
+            if (!isBlind() && "diff".equals(filterMode) && (c == null || Math.abs(diff) < 1e-6)) continue;
 
             boolean sel = p.id.equals(currentPid);
             LinearLayout r = Ui.row(act);
@@ -793,16 +795,16 @@ public class StocktakeTab implements TabPage {
             tn.setMaxLines(1);
             tn.setEllipsize(android.text.TextUtils.TruncateAt.END);
             info.addView(tn);
-            String subText = store.blindMode
+            String subText = isBlind()
                     ? (p.sku + (p.spec.isEmpty() ? "" : " · " + p.spec) + " · " + p.unit)
                     : (p.sku + " · 账面 " + Ui.fmtQty(book) + " " + p.unit);
             info.addView(Ui.tv(act, subText, 12, Ui.MUTED, false));
             r.addView(info, new LinearLayout.LayoutParams(0, -2, 1));
 
             if (c != null) {
-                r.addView(Ui.tv(act, Ui.fmtQty(c) + (store.blindMode ? " " + p.unit : ""), 17, Ui.INK, true));
+                r.addView(Ui.tv(act, Ui.fmtQty(c) + (isBlind() ? " " + p.unit : ""), 17, Ui.INK, true));
                 r.addView(Ui.space(act, 6, 1));
-                if (store.blindMode) {
+                if (isBlind()) {
                     r.addView(Ui.badge(act, "已盘", Ui.PRIMARY_SOFT, Ui.PRIMARY));
                 } else {
                     String dStr = diff == 0 ? "平" : (diff > 0 ? "+" + Ui.fmtQty(diff) : Ui.fmtQty(diff));
@@ -896,7 +898,7 @@ public class StocktakeTab implements TabPage {
         if (p == null) return;
         Double prev = countedMap.get(p.id);
         double cur = prev == null ? 0 : prev;
-        double next = Math.max(0, Math.round((cur + delta) * 100.0) / 100.0);
+        double next = Math.max(0, Math.round((cur + delta) * 10000.0) / 10000.0);
         undoStack.add(new UndoStep(p.id, prev, false));
         countedMap.put(p.id, next);
         lastActionText = (delta > 0 ? "手动 +" : "手动 ") + Ui.fmtQty(delta);
@@ -910,8 +912,8 @@ public class StocktakeTab implements TabPage {
         Models.Product p = store.productById.get(currentPid);
         if (p == null) return;
         double book = p.whQty(activeDoc.wh);
-        String numSub = store.blindMode ? ("盲盘模式 · 单位：" + p.unit) : ("账面：" + Ui.fmtQty(book) + " " + p.unit);
-        Double numBook = store.blindMode ? null : book;
+        String numSub = isBlind() ? ("盲盘模式 · 单位：" + p.unit) : ("账面：" + Ui.fmtQty(book) + " " + p.unit);
+        Double numBook = isBlind() ? null : book;
         ThumbNumpadDialog.show(act, p.name, numSub,
                 countedMap.get(p.id), numBook, p.dec, val -> {
                     Double prev = countedMap.get(p.id);

@@ -4442,9 +4442,10 @@ function checkOpen(id) {
     if (bad()) return toast('实盘数量写法不对：小数商品最多四位小数，普通商品为非负整数，也可按 2箱3 录入', 'error');
     const s = summary();
     if (!s.n) return toast('还没有录入任何实盘数量', 'error');
+    const books=Object.fromEntries(o.lines.map(l=>[l.productId,curBook(l)]));
     const sent = editable ? lines() : undefined;
     confirmBox(`将按 ${s.n} 个已录入商品调整库存：盘盈 <b class="pos">+${s.gq}</b>，盘亏 <b class="neg">-${s.lq}</b>。${o.lines.length - s.n ? `未录入的 ${o.lines.length - s.n} 个商品不做调整。` : ''}审核后不能修改。`, async () => {
-      try { await api('POST', `/api/checkdocs/${o.id}/post`, sent ? {lines:sent,version:o.version} : {version:o.version}); await reload(); render(); toast('盘点单已审核，库存已调整'); checkOpen(o.id); }
+      try { await api('POST', `/api/checkdocs/${o.id}/post`, {lines:sent,version:o.version,books}); await reload(); render(); toast('盘点单已审核，库存已调整'); checkOpen(o.id); }
       catch (e) { toast(e.message, 'error'); }
     }, {title:'审核盘点单', danger:false, okText:'确认审核'});
   };
@@ -12246,13 +12247,13 @@ function repairView(id) {
     if (pe) {
       const idx = +pe.dataset.rpPe, pt = (o.parts || [])[idx]; if (!pt) return;
       formModal({ title: '修改配件单价 / 保修期 · ' + esc(pt.name || ''), data: { price: pt.price || 0, warranty: pt.warranty || '' }, fields: [{ n: 'price', l: `新单价（原单价 ${money(pt.price || 0)}，数量 ${pt.uqty ?? pt.qty}${pt.unit || ''}）`, type: 'number', req: 1 }, { n: 'warranty', l: '保修期（如：一年 / 365天）', ph: '选填' }], okText: '保存',
-        onSubmit: v => mutate('PUT', '/api/repairs/' + o.id, { ...approvePayload(), updatePartPrice: { index: idx, price: +v.price, warranty: v.warranty || '' } }, '配件信息已修改').then(r => { if (r) repairView(o.id, approvedEditReason); }) });
+        onSubmit: v => mutate('PUT', '/api/repairs/' + o.id, { ...approvePayload(), partsVersion:o.partsVersion||0, updatePartPrice: { index: idx, price: +v.price, warranty: v.warranty || '' } }, '配件信息已修改').then(r => { if (r) repairView(o.id, approvedEditReason); }) });
       return;
     }
     const pd = e.target.closest('[data-rp-pd]');
     if (pd) {
       const idx = +pd.dataset.rpPd, pt = (o.parts || [])[idx]; if (!pt) return;
-      confirmBox(`确定删除已领配件「${esc(pt.name || '')}」×${pt.qty} 并退回库存吗？`, () => mutate('PUT', '/api/repairs/' + o.id, { ...approvePayload(), removePartIndex: idx }, '配件已删除并退回库存').then(r => { if (r) repairView(o.id, approvedEditReason); }));
+      confirmBox(`确定删除已领配件「${esc(pt.name || '')}」×${pt.qty} 并退回库存吗？`, () => mutate('PUT', '/api/repairs/' + o.id, { ...approvePayload(), partsVersion:o.partsVersion||0, removePartIndex: idx }, '配件已删除并退回库存').then(r => { if (r) repairView(o.id, approvedEditReason); }));
     }
   });
   const buildUpd = st => ({ ...approvePayload(), status: st, ...($('#rpTech').value ? {technicianId:$('#rpTech').value} : {}), serviceItems: serviceItems.filter(x => x.name.trim()), repairItems: repairItems.filter(x => (x.name || '').trim()), diagnosis: $('#rpDiag').value.trim() });
@@ -12287,10 +12288,10 @@ function repairView(id) {
     catch { return toast('刷新商品失败，请重新点击追加领料配件','error'); }
     finally { button.disabled = false; }
     if ($('#rpAddPart') !== button) return;
-    const partProds = db.products.filter(p => !p.serial);
-    const serialCnt = db.products.length - partProds.length;
+    const partProds = db.products.filter(p => !p.serial&&!p.archived);
+    const serialCnt = db.products.filter(p=>p.serial).length;
     const partWarranty = p => p ? (p.warranty || (p.shelfDays ? p.shelfDays + '天' : '')) : '';
-    const partOptLabel = p => `${p.sku ? p.sku + ' · ' : ''}${p.name}${p.spec ? ' (' + p.spec + ')' : ''}（库 ${p.stock}${p.unit} / ¥${p.price || 0}）`;
+    const partOptLabel = p => `${p.sku ? p.sku + ' · ' : ''}${p.name}${p.spec ? ' (' + p.spec + ')' : ''}（库 ${whQty(p,o.wh||META.defaultWh)}${p.unit} / ${money(p.price||0,salesCurrency())}）`;
     formModal({
       title: '追加维修领料配件 · ' + esc(o.no),
       fields: [
@@ -12303,7 +12304,7 @@ function repairView(id) {
       ],
       data: { productId:'', qty:1, price:'', warranty:'', autoPurchaseOnLack: '' },
       okText: '确认领料并扣库',
-      onSubmit: v => mutate('PUT', '/api/repairs/' + o.id, { ...approvePayload(), autoSupplierId:v.autoSupplierId, autoPurchaseOnLack: !!v.autoPurchaseOnLack, addParts: [{ productId: v.productId, qty: +v.qty, ...(v.price !== '' && v.price != null ? { price: +v.price } : {}), ...(v.warranty ? { warranty: v.warranty } : {}) }] }, '配件已领料出库').then(r => { if (r) repairView(o.id, approvedEditReason); })
+      onSubmit: v => mutate('PUT', '/api/repairs/' + o.id, { ...approvePayload(), partsVersion:o.partsVersion||0, autoSupplierId:v.autoSupplierId, autoPurchaseOnLack: !!v.autoPurchaseOnLack, addParts: [{ productId: v.productId, qty: +v.qty, ...(v.price !== '' && v.price != null ? { price: +v.price } : {}), ...(v.warranty ? { warranty: v.warranty } : {}) }] }, '配件已领料出库').then(r => { if (r) repairView(o.id, approvedEditReason); })
     });
     const selEl = document.querySelector('#mform [name="productId"]');
     if (selEl) {
@@ -16707,9 +16708,9 @@ const A = {
   engPrint: id => engPrint(id),
   printBarcode: v => { const [no, sub] = split(v); printDocBarcode(no, sub); },
   scanDoc: () => {
-    if (NATIVE && typeof NATIVE.scanBarcode === 'function') {
+    if (NATIVE && typeof NATIVE.scanDocument === 'function') {
       window.__xerpDocScan = code => openDocByScan(code);
-      try { NATIVE.scanBarcode('__xerpDocScan'); return; } catch {}
+      try { NATIVE.scanDocument(); return; } catch {}
     }
     formModal({ title: '扫码 / 输入单号直达单据', okText: '查找并打开', fields: [{ n: 'code', l: '请用扫码枪扫描单据条码，或直接输入单号 / 客户订单号', req: 1, ph: '如 SO2026... / RK2026...' }], onSubmit: v => { closeModal(); openDocByScan(v.code); } });
   },

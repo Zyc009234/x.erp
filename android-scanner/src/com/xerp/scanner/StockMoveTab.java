@@ -25,6 +25,8 @@ public class StockMoveTab implements TabPage {
     private final AppStore store;
     private final LinearLayout root;
 
+    private String cartWh = "";
+    public boolean hasCart() { return !cart.isEmpty() || submission.isPending(); }
     private String mode = "in"; // in, out, transfer
     private String docType = "";
     private String toWh = "";
@@ -156,6 +158,7 @@ public class StockMoveTab implements TabPage {
     private void setMode(String m) {
         if (submission.isPending()) return;
         if (mode.equals(m)) return;
+        if (hasCart()) { Ui.toast(act, "请先提交或移除当前明细再切换单据类型"); return; }
         mode = m;
         docType = "";
         syncContextDefaults();
@@ -284,6 +287,7 @@ public class StockMoveTab implements TabPage {
                 it.unitName = p.unit;
                 it.rate = 1;
                 it.qty = 0;
+                if (cart.isEmpty()) cartWh = store.selectedWh;
                 cart.add(0, it);
                 activeIdx = 0;
             } else {
@@ -296,7 +300,7 @@ public class StockMoveTab implements TabPage {
             return;
         }
 
-        int idx = findCartIndex(p.id, uName);
+        int idx = p.batch ? -1 : findCartIndex(p.id, uName);
         if (idx >= 0) {
             Models.ScanCartItem it = cart.get(idx);
             it.qty += 1;
@@ -309,14 +313,16 @@ public class StockMoveTab implements TabPage {
             it.qty = 1;
             if ("in".equals(mode) && store.seesPrice) it.price = p.cost * rate;
             if (p.batch && "in".equals(mode)) it.batchNo = "扫码入库";
-            cart.add(0, it);
+            if (cart.isEmpty()) cartWh = store.selectedWh;
+                cart.add(0, it);
             activeIdx = 0;
         }
 
         boolean lowStock = false;
         if (!"in".equals(mode)) {
             double avail = p.whQty(store.selectedWh);
-            double need = cart.get(activeIdx).baseQty();
+            double need = 0;
+            for (Models.ScanCartItem line : cart) if (line.productId.equals(p.id)) need += line.baseQty();
             if (need > avail + 1e-6) {
                 lowStock = true;
                 Ui.toast(act, "注意：当前仓仅剩 " + Ui.fmtQty(avail) + " " + p.unit);
@@ -546,9 +552,9 @@ public class StockMoveTab implements TabPage {
                     renderAll();
                 });
                 bMin.setOnClickListener(v -> {
-                    if (it.qty > 1) { it.qty = Math.round((it.qty - 1) * 100.0) / 100.0; renderAll(); }
+                    if (it.qty > 1) { it.qty = Math.round((it.qty - 1) * 10000.0) / 10000.0; renderAll(); }
                 });
-                bAdd.setOnClickListener(v -> { it.qty = Math.round((it.qty + 1) * 100.0) / 100.0; renderAll(); });
+                bAdd.setOnClickListener(v -> { it.qty = Math.round((it.qty + 1) * 10000.0) / 10000.0; renderAll(); });
                 bQty.setOnClickListener(v -> ThumbNumpadDialog.show(act, p.name, "单位：" + it.unitName, it.qty, null, p.dec, val -> {
                     if (val <= 0) cart.remove(activeIdx);
                     else it.qty = val;
@@ -627,6 +633,7 @@ public class StockMoveTab implements TabPage {
 
     private void submitMove(Button submit) {
         if (submission.isPending() || cart.isEmpty()) return;
+        if (!cartWh.equals(store.selectedWh)) { Ui.toast(act, "仓库已变更，请移除旧明细后重新扫码"); return; }
         String needPerm = "in".equals(mode) ? "inv.in" : "out".equals(mode) ? "inv.out" : "inv.transfer";
         if (!store.can(needPerm) && !store.perms.isEmpty()) {
             Ui.toast(act, "没有提交该单据的权限");

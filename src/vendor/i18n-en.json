@@ -11483,5 +11483,18 @@
   "请勿关闭页面": "Keep this page open",
   "请另存新草稿": "Save as a new draft",
   "请重新确认本次发货数量和仓库": "Reconfirm the shipment quantity and warehouse",
-  "赠品请填": "For free items enter"
+  "赠品请填": "For free items enter",
+  "保留历史记录": "Keep history",
+  "再复盘": "Then recount",
+  "商品有库存或出入库流水": "Stock or movements exist",
+  "库存已变动": "Stock changed",
+  "请先按序列号办理出入库调整": "Adjust stock by serial number first",
+  "请先核对原领料单": "Check original issue",
+  "请到商品管理停用": "Archive in Products",
+  "请刷新盘点单并复核实盘数量后审核": "Refresh the count and verify quantities before approval",
+  "请核对原调出单": "Check dispatch",
+  "请重新打开维修工单核对明细": "Reopen the repair and verify lines",
+  "调拨批次不足": "Missing transfer batches",
+  "配件与领料单不一致": "Parts differ from issue",
+  "配件已变化": "Parts changed"
 }

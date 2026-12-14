@@ -95,7 +95,7 @@ test('#19 旧快照、刷新失败、切换搜索、无匹配、重新选择及�
   let input, hint, modal, error, offline=true;
   const select={value:'',before(el){input=el},after(el){hint=el},
     addEventListener(k,fn){this[k]=fn}, dispatchEvent(e){this[e.type]()}};
-  const ctx=vm.createContext({db:stale,o,Event,esc:String,
+  const ctx=vm.createContext({db:stale,o,Event,esc:String,whQty:(p,w)=>p.wh[w]||0,META:{defaultWh:'w1'},money:String,salesCurrency:()=>'CNY',
     $:s=>s==='#rpAddPart'?add:ok,
     document:{createElement:()=>({style:{},setAttribute(){}}),getElementById:()=>select,
       querySelector:s=>s.includes('price')?price:s.includes('warranty')?warranty:select},

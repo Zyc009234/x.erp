@@ -405,7 +405,7 @@ public final class BarcodeGenHelper {
             if (showPrice && seesPrice) {
                 double p = (j.unit != null && j.unit.price != null) ? j.unit.price : j.product.price * (j.unit != null ? j.unit.rate : 1);
                 String uName = j.unit != null ? j.unit.name : j.product.unit;
-                card.append("<div class='lb-price'").append(autoFit ? String.format(Locale.US, " style='font-size:%.1fpt'", ly.pricePt) : "").append(">¥").append(String.format(Locale.US, "%.2f", p)).append("<small>/").append(esc(uName)).append("</small></div>");
+                card.append("<div class='lb-price'").append(autoFit ? String.format(Locale.US, " style='font-size:%.1fpt'", ly.pricePt) : "").append(">").append(esc(j.product.salesCurrency)).append(" ").append(String.format(Locale.US, "%.2f", p)).append("<small>/").append(esc(uName)).append("</small></div>");
             }
             card.append("<div class='lb-bar'").append((autoFit || ly.format == BarcodeFormat.QR_CODE) ? String.format(Locale.US, " style='height:%.1fmm;margin-top:0'", ly.barH) : "").append(">").append(svg.isEmpty() ? "<span>不支持字符</span>" : svg).append("</div>");
             card.append("<div class='lb-code'").append(autoFit ? String.format(Locale.US, " style='font-size:%.1fpt'", ly.codePt) : "").append(">").append(esc(code)).append("</div></div>");

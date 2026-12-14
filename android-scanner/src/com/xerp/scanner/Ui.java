@@ -388,12 +388,12 @@ public final class Ui {
     }
 
     public static String fmtQty(double v) {
-        double r = Math.round(v * 100.0) / 100.0;
+        double r = Math.round(v * 10000.0) / 10000.0;
         if (Math.abs(r - Math.rint(r)) < 1e-6) return String.valueOf((long) Math.rint(r));
-        return new DecimalFormat("0.##").format(r);
+        return new DecimalFormat("0.####",java.text.DecimalFormatSymbols.getInstance(java.util.Locale.US)).format(r);
     }
 
     public static String fmtMoney(double v) {
-        return new DecimalFormat("¥0.##").format(Math.round(v * 100.0) / 100.0);
+        return new DecimalFormat("0.##").format(Math.round(v * 100.0) / 100.0);
     }
 }

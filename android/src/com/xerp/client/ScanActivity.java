@@ -410,7 +410,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
         data.putString("code", code);
         data.putParcelable("reply", new ResultReceiver(new Handler(getMainLooper())) {
             @Override protected void onReceiveResult(int ignored, Bundle response) {
-                if (isFinishing() || isDestroyed()) return;
+                if (isFinishing() || isDestroyed() || request != scanRequest) return;
                 awaitingResult = false;
                 showInventoryResult(response.getString("result"));
             }
@@ -418,7 +418,10 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
         inventoryReceiver.send(0, data);
         scanStatus.postDelayed(() -> {
             if (awaitingResult && request == scanRequest && !isFinishing()) {
-                showStatus("正在等待盘点页确认，可返回盘点单检查", 0xFFB91C1C);
+                awaitingResult = false;
+                ++scanRequest;
+                android.widget.Toast.makeText(this,"未收到回执，请先核对实盘数，勿重复扫码",android.widget.Toast.LENGTH_LONG).show();
+                finish();
             }
         }, 5000);
     }
@@ -437,7 +440,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
             }
             String unit = item.getString("unit");
             productName.setText(item.getString("name"));
-            bookQuantity.setText("账面库存 " + item.getString("book") + " " + unit);
+            bookQuantity.setText(item.isNull("book") ? "盲盘" : "账面库存 " + item.optString("book") + " " + unit);
             actualQuantity.setText(item.getString("counted"));
             showStatus("扫码成功 · 已累加 " + item.getString("add") + " " + unit, 0xFF047857);
             signalScan();

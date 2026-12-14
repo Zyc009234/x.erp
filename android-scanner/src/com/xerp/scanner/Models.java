@@ -63,6 +63,7 @@ public final class Models {
         public String buyUnit = "";
         public String saleUnit = "";
         public double cost;
+        public String salesCurrency = "CNY";
         public double price;
         public double stock;
         public double safety;
@@ -155,6 +156,7 @@ public final class Models {
     }
 
     public static class CheckDoc {
+        public boolean blind;
         public int version;
         public String id = "";
         public String no = "";
@@ -170,6 +172,7 @@ public final class Models {
             d.version = j.optInt("version",0);
             d.id = j.optString("id", "");
             d.no = j.optString("no", "");
+            d.blind = j.optBoolean("blind", false);
             d.wh = j.optString("wh", "w1");
             d.date = j.optString("date", "");
             d.scope = j.optString("scope", "");

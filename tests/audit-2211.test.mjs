@@ -36,3 +36,36 @@ test('01 conflicting product identifiers fail in either direction',async t=>{
  const h=await setup(t,false),p=await h.product({barcode:'BAR-'+key()});
  assert.equal((await h.admin('POST','/api/products',{name:key(),unit:'米',sku:p.barcode})).status,400);
 });
+test('02 opening balance cannot be deleted; approval rejects a changed warehouse book',async t=>{
+ const h=await setup(t,false),p=await h.product(),id=p.id;
+ assert.equal((await h.admin('DELETE','/api/products/'+id)).status,409);
+ const o=await h.ok('POST','/api/checkdocs',{productIds:[id]});
+ await h.write('/api/stockdocs',{dir:'in',type:'其他入库',date:day(),items:[{productId:id,qty:3}]});
+ const post=books=>h.admin('POST','/api/checkdocs/'+o.id+'/post',{version:o.version,lines:[{productId:id,counted:30}],books});
+ assert.equal((await post({[id]:30})).status,409);assert.equal((await h.data()).products[0].stock,33);
+ assert.equal((await post({[id]:33})).status,200);
+});
+test('02 serial kit has a per-line serial input and posts exactly the serial supplied',async t=>{
+ const h=await setup(t,false),p=await h.product({stock:0,serial:true}),id=p.id;
+ await h.write('/api/stockdocs',{dir:'in',type:'其他入库',date:day(),items:[{productId:id,qty:2,serials:['SX1','SX2']}]});
+ const kit=await h.write('/api/kits',{name:key(),items:[{productId:id,qty:1}]});
+ const sd=await h.write('/api/kits/'+kit.id+'/dispatch',{version:kit.version,count:1,serials:{0:['SX2']}});
+ assert.deepEqual(sd.items[0].serials,['SX2']);assert.match(html,/textarea data-ag-kit-sn/);
+});
+test('02 repair stale removal cannot return another part and empty issue is voided',async t=>{
+ const h=await setup(t,false);await h.ok('PUT','/api/settings',{modules:['inventory','sales','products','repairs']});
+ const p=await h.product(),q=await h.product();
+ const o=await h.ok('POST','/api/repairs',{deviceName:'A',parts:[p,q].map(x=>({productId:x.id,qty:1}))});
+ const path='/api/repairs/'+o.id;
+ const a=await h.ok('PUT',path,{partsVersion:0,removePartIndex:0});
+ assert.equal((await h.admin('PUT',path,{partsVersion:0,removePartIndex:0})).status,409);
+ await h.ok('PUT',path,{partsVersion:a.partsVersion,removePartIndex:0});
+ const d=await h.data();assert.equal(d.stockDocs.find(x=>x.id===o.stockDocId).status,'已作废');assert.ok(d.products.every(x=>x.stock===30));
+});
+test('02 Android count and product entry respect task blind flag and four decimals',()=>{
+ assert.match(scanner('StocktakeTab'),/activeDoc != null && activeDoc.blind/);
+ assert.match(client('ScanActivity'),/isNull\("book"\)/);assert.match(scanner('ThumbNumpadDialog'),/dot > 4/);
+ assert.match(scanner('ProductEditorSheet'),/u0.price = existing.units/);
+ assert.doesNotMatch(scanner('ProductEditorSheet'),/Math.round\(qVal\)/);
+ assert.match(scanner('StockMoveTab'),/cartWh.equals/);assert.match(client('MainActivity'),/void scanDocument/);
+});
