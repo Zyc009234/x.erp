@@ -1,53 +1,54 @@
 {
   "schema": 1,
-  "latest": "2.21.1",
-  "publishedAt": "2026-12-13T05:56:01+08:00",
+  "latest": "2.21.2",
+  "publishedAt": "2026-12-13T21:35:32+08:00",
   "notes": [
-    "选商品与往来单位选择器升级：替换原生 datalist 下拉，改用适配桌面端与移动端的自定义搜索选择器，解决手机端开单选商品搜索、遮挡与点选问题",
-    "保留扫码自动匹配辅助单位与单据级扫码行为，修复重绘及草稿恢复时采购/入库待建档商品丢失；拒绝歧义自动建档，未选往来单位时保留默认单价"
+    "修复商品单位问题（P1-01）：编辑已有单据、重开出入库单、复制订单、恢复缺单位草稿时不再误补默认「个」，同步修复复制/草稿弹窗标题出现 undefined",
+    "完成全面检查清单 106 项调整：覆盖草稿冲突保留、多公司账套切换隔离、对账/粮食余额/发票/合同口径对齐、扫码端与盘点/在途批次保护、完整备份校验、移动端选品与 Android 导出打印生命周期优化（全量测试 1039 项、0 新增失败）",
+    "暂未纳入本次发版的 3 项待定需求：粮食自动核算、序列号逐件盘点、远程大文件分片"
   ],
   "packages": {
     "fnos": {
-      "version": "2.21.1",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.1/xerp-2.21.1.fpk",
-      "sha256": "af62f63c74526c184aad99bb340d45e50e7479c2592d1c127ada22bba1573c23",
-      "size": 1508178,
-      "file": "xerp-2.21.1.fpk",
+      "version": "2.21.2",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.2/xerp-2.21.2.fpk",
+      "sha256": "f707841a88c4e649e194c059cbba816ccf33b9310ab2df56dbd1aa61dc8b5a6d",
+      "size": 1518124,
+      "file": "xerp-2.21.2.fpk",
       "kind": "fpk"
     },
     "windows": {
-      "version": "2.21.1",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.1/xerp-2.21.1-windows-x64-setup.exe",
-      "sha256": "6c1c37613db5af8f4d2f2863acb3caebe60e4b2dd82000acb609d1c1add6d1b9",
-      "size": 24382164,
-      "file": "xerp-2.21.1-windows-x64-setup.exe",
+      "version": "2.21.2",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.2/xerp-2.21.2-windows-x64-setup.exe",
+      "sha256": "69f486dc48095a2d8039721bcc13232b844a3663ebe055f6a3629e3604e9afed",
+      "size": 24393896,
+      "file": "xerp-2.21.2-windows-x64-setup.exe",
       "kind": "exe"
     },
     "android": {
-      "version": "2.21.1",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.1/xerp-2.21.1-android.apk",
-      "sha256": "82368c7f35a35c5dc2a7f63cc4338cb318124945f9c965e66652fc2a4980165b",
+      "version": "2.21.2",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.2/xerp-2.21.2-android.apk",
+      "sha256": "7ca3042de9aac8604ae266f8f4d66011aed6d2643a6d6ccbbd20d63261d8726a",
       "size": 283425,
-      "file": "xerp-2.21.1-android.apk",
+      "file": "xerp-2.21.2-android.apk",
       "kind": "apk",
-      "versionCode": 22101
+      "versionCode": 22102
     },
     "scanner": {
-      "version": "2.21.1",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.1/xerp-scanner-2.21.1-android.apk",
-      "sha256": "339b45e11ad50782b8eba639fd22f8998483531051a8b1018b0eef79a9057075",
-      "size": 795496,
-      "file": "xerp-scanner-2.21.1-android.apk",
+      "version": "2.21.2",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.2/xerp-scanner-2.21.2-android.apk",
+      "sha256": "17becb13c974634f47279d6d91058d59a42bf8f601649ac38c630bd864dfa0a0",
+      "size": 799592,
+      "file": "xerp-scanner-2.21.2-android.apk",
       "kind": "apk",
-      "versionCode": 22101
+      "versionCode": 22102
     },
     "docker": {
-      "version": "2.21.1",
+      "version": "2.21.2",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:2.21.1",
+      "image": "ghcr.io/zyc009234/xerp:2.21.2",
       "offline": [
-        "https://github.com/Zyc009234/x.erp/releases/download/v2.21.1/xerp-2.21.1-docker-amd64.tar.gz",
-        "https://github.com/Zyc009234/x.erp/releases/download/v2.21.1/xerp-2.21.1-docker-arm64.tar.gz"
+        "https://github.com/Zyc009234/x.erp/releases/download/v2.21.2/xerp-2.21.2-docker-amd64.tar.gz",
+        "https://github.com/Zyc009234/x.erp/releases/download/v2.21.2/xerp-2.21.2-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }
