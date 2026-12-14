@@ -3201,9 +3201,18 @@ function imgView(id) {
   const edit = can('prod.edit');
   openModal(`${modalHead('商品图片 · ' + esc(p.name))}<div class="m-body" style="text-align:center">
     ${p.img ? `<img class="pimg-big" data-pimg="${p.id}" data-v="${esc(p.img)}" alt="${esc(p.name)}">` : `<div class="empty">${emptySvg}<p>这个商品还没有图片</p></div>`}
+    ${edit&&p.imgSourceBatch?'<button class="btn sm" id="imgSource">查看上次未保存的图片链接</button><input class="select" id="imgSourceUrl" readonly hidden>':''}
     ${edit ? '<p class="sub-t" style="margin-top:10px">支持 JPG、PNG 等常见格式，手机上可以直接拍照；上传前会自动压缩。</p>' : ''}</div>
   <div class="m-foot">${edit && p.img ? '<button class="btn danger-text" id="imgDel" style="margin-right:auto">删除图片</button>' : ''}<button class="btn" data-act="closeModal">关闭</button>${edit ? `<label class="btn primary">${ic('upload')}${p.img ? '更换图片' : '上传图片'}<input type="file" accept="image/*" id="imgFile" hidden></label>` : ''}</div>`);
   if (!edit) return;
+  if($('#imgSource'))$('#imgSource').onclick=async()=>{
+    const input=$('#imgSourceUrl');
+    try{
+      const {url}=await api('GET','/api/products/'+encodeURIComponent(id)+'/image-source');
+      if(!url)return toast('导入记录中未找到图片链接','error');
+      input.value=url;input.hidden=false;input.select();
+    }catch(e){toast(e.message,'error');}
+  };
   $('#imgFile').onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
     try { const data = await shrinkImage(f); if (await mutate('PUT', '/api/products/' + id + '/image', {data}, '图片已保存')) imgView(id); }
@@ -7364,15 +7373,15 @@ function ecommerceSchema() {
     return {head:labels(s.fields),optional:labels(s.optional),perLine:labels(s.perLine),perOrder:labels(s.perOrder),sku:labels(s.sku)};
   }
   const head = ['外部订单号', '明细标识', '订单状态', '付款时间', '商家SKU', '外部SKU', '商品名称', '规格', '数量', '单位', '单价', '行优惠', '整单优惠', '运费', '订单实付金额', '收货人', '手机号', '省', '市', '区', '详细地址', '买家备注', '商家备注', '售后状态'];
-  return {head,optional:['付款状态','币种','外部店铺ID'],perLine:['外部订单号','明细标识','数量','单价'],
+  return {head,optional:['付款状态','币种','外部店铺ID','图片链接'],perLine:['外部订单号','明细标识','数量','单价'],
     perOrder:['订单状态','付款时间','订单实付金额','收货人','手机号','详细地址','售后状态'],sku:['商家SKU','外部SKU']};
 }
 function ecommerceTemplateRows() {
-  const {head}=ecommerceSchema();
+  const head=[...ecommerceSchema().head,'图片链接'];
   const common = ['待发货', today() + ' 10:00:00'];
   return [head,
-    ['123456789012345678', '123456789012345679', ...common, 'A1001', '', '示例商品A', '500ml', 2, '个', 50, 0, 5, 8, 123, '张三', '13800000000', '浙江省', '杭州市', '西湖区', '示例路1号', '工作日送达', '', '无售后'],
-    ['123456789012345678', '123456789012345680', ...common, 'A1002', '', '示例商品B', '', 1, '个', 20, 0, 5, 8, 123, '张三', '13800000000', '浙江省', '杭州市', '西湖区', '示例路1号', '工作日送达', '', '无售后']];
+    ['123456789012345678', '123456789012345679', ...common, 'A1001', '', '示例商品A', '500ml', 2, '个', 50, 0, 5, 8, 123, '张三', '13800000000', '浙江省', '杭州市', '西湖区', '示例路1号', '工作日送达', '', '无售后',''],
+    ['123456789012345678', '123456789012345680', ...common, 'A1002', '', '示例商品B', '', 1, '个', 20, 0, 5, 8, 123, '张三', '13800000000', '浙江省', '杭州市', '西湖区', '示例路1号', '工作日送达', '', '无售后','']];
 }
 async function ecommerceTemplate() {
   const name = ecommercePlatform($('#ecPlatform')?.value || 'taobao'), rows = ecommerceTemplateRows();
@@ -7394,10 +7403,26 @@ async function ecommerceTemplate() {
 async function ecommerceReadSheet(file){
   if(/\.csv$/i.test(file.name))return readSheet(file);
   const X=await loadXLSX(),wb=X.read(await file.arrayBuffer(),{cellDates:true});
-  return X.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:true,defval:''});
+  const ws=wb.Sheets[wb.SheetNames[0]],rows=X.utils.sheet_to_json(ws,{header:1,raw:true,defval:''});
+  const hi=rows.findIndex(row=>row.some(ecommerceImageHeader));
+  if(hi>=0){
+    const start=X.utils.decode_range(ws['!ref']).s;
+    rows[hi].forEach((h,c)=>{
+      if(!ecommerceImageHeader(h))return;
+      for(let r=hi+1;r<rows.length;r++){
+        const target=ws[X.utils.encode_cell({r:start.r+r,c:start.c+c})]?.l?.Target;
+        if(target&&!/^https?:\/\//i.test(String(rows[r][c])))rows[r][c]=target;
+      }
+    });
+  }
+  return rows;
 }
 async function ecommerceReadFile(file,platform='taobao',profile){return ecommerceSheetToRows(await ecommerceReadSheet(file),platform,profile);}
+function ecommerceImageHeader(h){
+  return /^(图片链接|商品图片链接|image url|product image url|image link)$/i.test(String(h??'').trim());
+}
 function ecommerceFieldHint(schema,f){
+  if(f==='图片链接')return '选填，公网图片地址，最大 800 KB';
   return schema.perLine.includes(f)?'逐行必填':schema.perOrder.includes(f)?'每单必填':schema.sku.includes(f)?'至少填一项':'';
 }
 function ecommerceUnsafeStatus(value){
@@ -7428,7 +7453,11 @@ function ecommercePreset(sheet,platform){
   const columns=Object.fromEntries(Object.entries(pairs).filter(([,h])=>populated(h)));
   const schema=ecommerceSchema();
   for(const f of [...schema.head,...schema.optional])if(!columns[f]&&populated(f))columns[f]=f;
+  const imageHeaders=header.filter(ecommerceImageHeader);
+  if(imageHeaders.length===1)columns['图片链接']=imageHeaders[0];
   const warnings=[native?'Shopee 原生明细，按原价减行优惠核对商品小计，运费取买家实付运费':'BigSeller 明细，运费取运费列，实付取订单金额'];
+  if(native||columns['图片链接']&&columns['图片链接']!=='图片链接')warnings.push('原生图片列表头待核对，请确认图片链接映射');
+  if(imageHeaders.length>1)warnings.push('有多个图片列，请选择其中一列');
   warnings.push('跨次导出稳定性、待发货状态和优惠分摊待核对，请勿把平台券直接当整单优惠');
   const blocked=[];
   if(new Set(header.filter(Boolean)).size!==header.filter(Boolean).length)blocked.push('表头重复，请核对原文件');
@@ -7523,6 +7552,20 @@ function ecommerceMappedRows(aoa,profile,platform){
     if(preset&&row.some(v=>String(v??'').trim()))ecommerceCheckAmounts(row,header,out,preset.native);
     return out;
   }).filter(row=>Object.entries(row).some(([k,v])=>k!=='_row'&&v!==''&&v!=null));
+}
+function ecommerceImageReport(batch,result){
+  if(!result){
+    if(!batch.orders.some(o=>o.lines.some(l=>l.imageUrl)))return '';
+    if(typeof can!=='function'||!can('prod.edit')||globalThis.XERP_DEMO)return '<p class="neg">当前账号或演示模式不允许更新商品图片，将跳过图片。</p>';
+    return '<p>确认后按商品下载首个非空图片链接，默认仅补缺图。支持 JPG、PNG、WebP，最大 800 KB。</p><label><input type="checkbox" id="ecUpdateImages">更新已有商品图片</label>';
+  }
+  const items=result.images||[];
+  if(!items.length)return '';
+  const labels={saved:'已保存',failed:'失败',skipped:'已跳过',pending:'下载中'};
+  const details=items.filter(i=>i.status!=='saved'&&i.status!=='pending');
+  return `<p>商品图片 · ${Object.entries(labels).map(([k,label])=>label+' '+items.filter(i=>i.status===k).length).join(' · ')}</p>`+
+    details.map(i=>`<div style="overflow-wrap:anywhere" class="${i.status==='failed'?'neg':'sub-t'}">第 ${esc(i.row)} 行 · ${esc(i.sku)} ${esc(i.productName||'')} · ${labels[i.status]} · ${esc(i.reason)}
+      <details><summary>查看图片链接</summary><input class="select" readonly value="${esc(i.url)}"></details></div>`).join('');
 }
 function ecommerceColumnMapping(box,sheet,profile,onApply,platform,onChange){
   let hi=Number.isInteger(profile?.headerIndex)?profile.headerIndex:Math.max(0,sheet.findIndex(r=>r.filter(v=>String(v??'').trim()).length>2));
@@ -7623,6 +7666,7 @@ async function ecommerceImportOpen(state = {}) {
       root.innerHTML = `<div class="note blue">${esc(platformName)} · ${esc(selected.name)} (${esc(selected.external_shop_id||'')}) · 默认客户 ${esc(customer?.name||'—')} · 默认发货仓库 ${esc(wh?.name||'—')} · ${esc(b.currency||salesCurrency())} · ${b.orders.length} 单 · ${b.approval?'待审核':'待发货'}</div>
         ${b.confirmCurrency&&!state.result?`<label><input type="checkbox" id="ecConfirmCurrency">原文件未标明币种，我已核对全部金额均为 ${esc(b.currency)}</label>`:''}
         <p>${Object.entries(labels).map(([k, l]) => `${l} <b>${b.counts[k]}</b>`).join(' · ')}</p>${state.result ? `<div class="note blue">已完成：新增 ${state.result.created} 单，已存在 ${state.result.skipped} 单。</div>` : ''}
+        ${ecommerceImageReport(b,state.result)}
         <div class="table-wrap"><table class="tbl compact"><thead><tr><th>${platformName}订单号</th><th>状态 / 金额</th><th>商品匹配 / 校验信息</th></tr></thead><tbody>${b.orders.map((o, i) => `<tr><td>${esc(o.orderId || '无法识别订单号')}${o.saleNo ? `<div>${esc(o.saleNo)}</div>` : ''}</td><td>${labels[o.status]}<div>${money(o.totalCents / 100,salesCurrency())}</div></td><td>${o.lines.map((l, j) => `<div>${esc(l.title || l.merchantSku || l.externalSkuId)} × ${l.qty} → ${esc(l.productName || l.error || '待匹配')} ${l.productId ? esc(l.mappedUnit) : ''} <button class="btn sm" data-ec-match="${i}|${j}">匹配</button></div>`).join('')}${o.errors.map(e => `<div class="neg">${esc(e)}</div>`).join('')}${o.warnings.map(w => `<div class="sub-t">${esc(w)}</div>`).join('')}</td></tr>`).join('')}</tbody></table></div>`;
       const check=root.querySelector?.('#ecConfirmCurrency');
       const enable=()=>{$('#ecCommit').disabled=!b.canCommit||!!state.result||committing||(b.confirmCurrency&&!check?.checked);};
@@ -7780,9 +7824,16 @@ async function ecommerceImportOpen(state = {}) {
       const controls=[...document.querySelectorAll('#modal .m-body input,#modal .m-body select,#modal .m-body button')].filter(e=>!e.disabled);
       controls.forEach(e=>e.disabled=true);$('#ecCommit').disabled=true;
       try{
-        const result=await api('POST','/api/ecommerce/imports/'+batch.id+'/commit',{confirmedCurrency:batch.currency});
+        let result=await api('POST','/api/ecommerce/imports/'+batch.id+'/commit',{confirmedCurrency:batch.currency,updateImages:!!$('#ecUpdateImages')?.checked});
         if(!active())return;
         state.result=result;renderPreview();
+        while(result.images?.some(i=>i.status==='pending')){
+          await new Promise(resolve=>setTimeout(resolve,1500));
+          if(!active())return;
+          ({result}=await api('GET','/api/ecommerce/imports/'+batch.id+'?resultOnly=1'));
+          if(!active())return;
+          state.result=result;renderPreview();
+        }
         await reload();if(!active())return;render();await ecommerceImportOpen(state);
       }catch(e){if(active()){showError(e);if(!state.result)clearPreview();}}
       finally{committing=false;if(active())controls.forEach(e=>e.disabled=false);}

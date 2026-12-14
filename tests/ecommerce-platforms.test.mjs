@@ -543,3 +543,34 @@ test('同一店铺从两种导出重复读同一订单，来源内容不同报�
   assert.equal(again.counts.conflict,1);assert.equal(again.canCommit,false);
   assert.equal((await data()).sales.length,1);
 });
+
+test('图片链接列随统一模板导出，BigSeller 识别超链接，Shopee 候选须确认且可手动映射',async()=>{
+  const {context:c}=browserContext('shopee'),url='https://cdn.test/product.png';
+  assert.equal(c.ecommerceTemplateRows()[0].at(-1),'图片链接');
+  const big=sourceSheet({订单号:'demo',店铺SKU:'TEST',BigSeller店铺:'',平台状态:'',图片链接:'查看'});
+  const ws=X.utils.aoa_to_sheet(big),wb=X.utils.book_new();
+  ws.E2.l={Target:url};X.utils.book_append_sheet(wb,ws,'demo');
+  const sheet=await c.ecommerceReadSheet({name:'demo.xlsx',arrayBuffer:async()=>X.write(wb,{type:'array',bookType:'xlsx'})});
+  assert.equal(sheet[1][4],url);
+  for(const platform of ['bigseller','shopee']){
+    const preset=c.ecommercePreset(sheet,platform);
+    assert.equal(preset.columns.图片链接,'图片链接');
+    assert.equal(c.ecommercePreset(sourceSheet(nativeLine()),platform).columns.图片链接,undefined);
+    const sp=sourceSheet(nativeLine({'Image URL':url}));
+    assert.equal(c.ecommercePreset(sp,platform).columns.图片链接,'Image URL');
+    assert.match(c.ecommercePreset(sp,platform).warnings.join(' '),/图片列表头待核对/);
+    assert.equal(mappedSource(c,sp,{},platform)[0].图片链接,url);
+    const manual=sourceSheet(nativeLine({'My Photo':url}));
+    assert.equal(mappedSource(c,manual,{图片链接:'My Photo'},platform)[0].图片链接,url);
+  }
+});
+test('图片导入选项默认不覆盖，失败按行显示且链接不会作为页面资源加载',()=>{
+  const {context:c}=browserContext('bigseller');
+  c.can=()=>true;c.esc=v=>String(v).replaceAll('"','&quot;').replaceAll('<','&lt;');
+  const batch={orders:[{lines:[{imageUrl:'https://cdn.test/item'}]}]};
+  const html=c.ecommerceImageReport(batch,null);
+  assert.match(html,/ecUpdateImages/);assert.doesNotMatch(html,/checked/);
+  c.can=()=>false;assert.doesNotMatch(c.ecommerceImageReport(batch,null),/ecUpdateImages/);
+  const report=c.ecommerceImageReport(batch,{images:[{status:'failed',row:7,sku:'DEMO',url:'"><img src=x>',reason:'HTTP 403'}]});
+  assert.match(report,/第 7 行/);assert.match(report,/HTTP 403/);assert.doesNotMatch(report,/<img/);
+});
