@@ -7619,7 +7619,7 @@ async function ecommerceImportOpen(state = {}) {
 
     const whOptions = whs().map(w => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join('');
     openModal(`${modalHead(platformName + '订单文件导入')}<div class="m-body">
-      <div class="note blue">仅导入已付款、未发货且无售后的完整订单。确认后按销售审核设置生成待审核或待发货销售单，不扣库存；发货沿用现有出库流程。买家付款状态仅作来源记录，ERP 收款需另行核对。</div>
+      <div class="note blue">仅导入已付款、未发货且无售后的完整订单。确认后按销售审核设置生成待审核或待发货销售单，不扣库存；发货沿用现有出库流程。买家付款状态仅作来源记录，ERP 收款需另行核对。${typeof canEa === 'function' && canEa('ea.view') ? ' <a class="link" id="ecGotoEa">历史订单分析（仅分析）→</a>' : ''}</div>
       <label class="field"><span>平台</span><select id="ecPlatform">${['taobao', 'jd', 'pdd', 'douyin', 'shopee', 'lazada', 'tiktok', 'bigseller'].map(p => `<option value="${p}" ${p === state.platform ? 'selected' : ''}>${ecommercePlatform(p)}${p === 'douyin' ? '（抖店）' : ''}</option>`).join('')}</select></label>
       <label class="field"><span>${platformName}店铺</span><select id="ecShop"><option value="">请先建立店铺</option>${shops.map(s => `<option value="${esc(s.id)}" ${s.id === state.shopId ? 'selected' : ''}>${esc(s.name)}${s.enabled ? '' : '（已停用）'}</option>`).join('')}</select></label>
       ${presetInfo?`<div class="note blue">${presetInfo}</div>`:''}
@@ -7657,6 +7657,7 @@ async function ecommerceImportOpen(state = {}) {
     const platformSelect = $('#ecPlatform'), active = () => request === ecommerceImportRequest && $('#ecPlatform') === platformSelect;
     const showError = e => toast(e.message, 'error');
     let fileSeq=0, previewSeq=0, committing=false;
+    if ($('#ecGotoEa')) $('#ecGotoEa').onclick = () => { closeModal(); ui.rptTab = 'ea'; go('reports'); };
     const clearPreview=()=>{previewSeq++;state.batch=null;state.result=null;renderPreview();};
     const renderPreview = () => {
       const b = state.batch, root = $('#ecPreviewResult');
@@ -13768,7 +13769,8 @@ function pageEmployees() {
 
 /* ================= 页面：报表 ================= */
 /* ---------- 人员业绩：销售 / 采购按业务员（或开单人）统计；出入库单按经手人（或开单人）统计，点名字看按商品的明细 ---------- */
-const rptTabs = () => tabs('rptTab', [['overview', '经营概况'], ['daily', '日报表'], ['people', '人员业绩'], ['customers', '客户贡献'],...(!isPersonalRpt()&&canCost()&&can('purchase')?[['procurement','采购分析']]:[])]);
+const canEa = perm => ME && (ME.role === 'admin' || (can('reports') && can('reports.all') && can(perm)));
+const rptTabs = () => tabs('rptTab', [['overview', '经营概况'], ['daily', '日报表'], ['people', '人员业绩'], ['customers', '客户贡献'],...(!isPersonalRpt()&&canCost()&&can('purchase')?[['procurement','采购分析']]:[]),...(canEa('ea.view')?[['ea','电商订单分析']]:[])]);
 const whoOf = (o, by) => (by === 'creator' ? o.creator : o.handler || o.creator) || '（未记录）';
 const inRangeD = o => o.date >= ui.ppFrom && o.date <= ui.ppTo;
 const isPersonalRpt = () => !isAdmin() && !can('reports.all');
@@ -13964,6 +13966,7 @@ function pageDailyReport() {
 function pageReports() {
   const money = currencyMoney('sales'), moneyK = n => globalSalesMoneyK(n);
   if (!ui.rptTab) ui.rptTab = 'overview';
+  if (ui.rptTab === 'ea') return pageEcommerceAnalytics();
   if (ui.rptTab === 'daily') return pageDailyReport();
   if (ui.rptTab === 'procurement')return uxProcurementReport();
   if (ui.rptTab === 'people') return pagePeople();
@@ -17396,6 +17399,562 @@ if (NATIVE) {
     return false;
   };
   $('#lBtn').insertAdjacentHTML('afterend', `<p style="text-align:center;margin-top:14px;font-size:13px"><span class="sub-t">服务器 ${esc(NATIVE.server().replace(/^https?:\/\//, ''))}</span> · <a class="link" data-act="nativeServer">切换</a></p>`);
+}
+
+/* ================= 电商订单分析报表（第一期：仅分析，不触碰正式业务数据） ================= */
+const EA_COL_ALIASES = {
+  platform: ['平台', '销售平台', 'Platform'],
+  platformShop: ['平台店铺', '店铺名称', 'Shop Name'],
+  bigsellerShop: ['BigSeller店铺', 'BS店铺', '店小秘店铺'],
+  orderNo: ['订单号', '来源订单号', 'Order ID', 'Order Number'],
+  platformOrderNo: ['平台订单号', 'Platform Order ID'],
+  orderStatus: ['订单状态', '状态', 'Order Status'],
+  currency: ['币种', '货币', 'Currency'],
+  shopSku: ['店铺SKU', '店铺 SKU', 'SKU', '商品SKU', 'Seller SKU'],
+  platformProductId: ['产品ID', '产品 ID', '商品ID', 'Product ID', 'Item ID'],
+  variant: ['规格', '变种', '属性', 'Variation', 'Variant'],
+  sourceTitle: ['商品名称', '产品名称', '商品标题', 'Product Name'],
+  sourceLineId: ['明细ID', '行ID', 'Order Item ID', 'Item Line ID'],
+  category1: ['一级类目', '一级分类', 'Category 1'],
+  qty: ['数量', '商品数量', 'Quantity', 'Qty'],
+  listPrice: ['商品原价', '原价', 'Original Price'],
+  unitPrice: ['商品价格', '单价', '成交单价', 'Unit Price', 'Deal Price'],
+  productTotal: ['商品小计', '小计', '商品金额', 'Subtotal'],
+  orderAmount: ['订单金额', '订单总额', '实付金额', 'Order Amount', 'Total Amount'],
+  buyerFreight: ['运费', '买家运费', 'Shipping Fee'],
+  sellerDiscount: ['卖家折扣', 'Seller Discount'],
+  platformDiscount: ['平台折扣', 'Platform Discount'],
+  sellerVoucher: ['卖家优惠券', '店铺优惠券', 'Seller Voucher'],
+  platformVoucher: ['平台优惠券', 'Platform Voucher'],
+  orderedAt: ['下单时间', '创建时间', 'Order Time', 'Order Creation Date'],
+  paidAt: ['付款时间', '支付时间', 'Paid Time', 'Order Paid Time'],
+  shippedAt: ['发货时间', 'Ship Time'],
+  completedAt: ['完成时间', '订单完成时间', 'Complete Time', 'Completed Time'],
+  paymentType: ['付款方式', '支付方式', 'Payment Method'],
+  parcelNo: ['包裹号', 'Package No'],
+  trackingNo: ['运单号', '物流单号', 'Tracking Number'],
+  carrier: ['承运商', '物流商', 'Shipping Provider'],
+  warehouseRaw: ['发货仓库', '仓库', 'Warehouse'],
+  buyerName: ['买家姓名', '买家', 'Buyer Username'],
+  receiverName: ['收货人', '收件人', 'Recipient Name'],
+  phone: ['电话', '联系电话', '手机号', 'Phone'],
+  country: ['国家', '收货国家', 'Country'],
+  province: ['省/州', '省', '州', 'Province', 'State'],
+  city: ['城市', '市', 'City'],
+  district: ['区/县', '区', 'District'],
+};
+function eaMoney(v, cur = 'PHP') {
+  if (v == null || !Number.isFinite(Number(v))) return '—';
+  const sym = cur === 'PHP' ? '₱' : cur === 'CNY' ? '¥' : cur === 'USD' ? '$' : (cur ? cur + ' ' : '');
+  return sym + Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function eaPct(v) { return v == null || !Number.isFinite(Number(v)) ? '—' : (Number(v) * 100).toFixed(1) + '%'; }
+function eaInt(v) { return v == null || !Number.isFinite(Number(v)) ? '—' : Math.round(Number(v)).toLocaleString('en-US'); }
+function eaNum(v, d = 2) { return v == null || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(d); }
+function eaState() {
+  ui.ea = ui.ea || { tab: 'overview', from: '', to: '', platform: '', shopId: '', status: 'completed', currency: 'PHP', batchId: '', sku: '', grain: 'week', options: null, data: null };
+  return ui.ea;
+}
+async function eaSha256Hex(buf) {
+  if (window.crypto && crypto.subtle && crypto.subtle.digest) {
+    const hash = await crypto.subtle.digest('SHA-256', buf);
+    return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+  const u8 = new Uint8Array(buf);
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  for (let i = 0; i < u8.length; i++) { h1 = Math.imul(h1 ^ u8[i], 0x01000193) >>> 0; h2 = Math.imul(h2 ^ u8[i], 0x85ebca6b) >>> 0; }
+  return (h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0') + u8.length.toString(16).padStart(8, '0')).padEnd(64, '0');
+}
+function eaDetectMapping(headers) {
+  const norm = s => String(s || '').replace(/\s+/g, '').toLowerCase();
+  const hNorm = headers.map(norm);
+  const map = {};
+  for (const [field, aliases] of Object.entries(EA_COL_ALIASES)) {
+    let idx = -1;
+    for (const a of aliases) {
+      idx = hNorm.indexOf(norm(a));
+      if (idx >= 0) break;
+    }
+    if (idx >= 0) map[field] = idx;
+  }
+  return map;
+}
+function eaBuildQuery(st) {
+  const p = new URLSearchParams();
+  if (st.from) p.set('from', st.from);
+  if (st.to) p.set('to', st.to);
+  if (st.platform) p.set('platform', st.platform);
+  if (st.shopId) p.set('shopIds', st.shopId);
+  if (st.status) p.set('status', st.status);
+  if (st.currency) p.set('currency', st.currency);
+  if (st.batchId) p.set('batchId', st.batchId);
+  if (st.sku) p.set('sku', st.sku.trim());
+  if (st.tab === 'trends') p.set('granularity', st.grain || 'week');
+  return p.toString();
+}
+async function pageEcommerceAnalytics() {
+  const st = eaState();
+  const canImport = canEa('ea.import'), canManage = canEa('ea.manage');
+  const ctrls = `${canManage ? `<button class="btn" id="eaShopsBtn">店铺与授权</button>` : ''}<button class="btn" id="eaBatchesBtn">历史批次</button>${canImport ? `<button class="btn primary" id="eaImportBtn">${ic('upload')}导入历史订单</button>` : ''}`;
+  $('#view').innerHTML = pageHead('统计报表 · 电商订单分析', '独立历史订单分析通道（仅分析，不生成销售单、不扣库存、不产生应收、不影响财务利润）', ctrls) + rptTabs() + `<div id="eaRoot"><div class="card"><div class="card-body"><div class="empty">正在加载电商订单分析数据…</div></div></div></div>`;
+  if ($('#eaShopsBtn')) $('#eaShopsBtn').onclick = () => eaOpenShopsModal();
+  $('#eaBatchesBtn').onclick = () => eaOpenBatchesModal();
+  if ($('#eaImportBtn')) $('#eaImportBtn').onclick = () => eaOpenImportWizard();
+
+  try {
+    const [options, report] = await Promise.all([
+      api('GET', '/api/ecommerce-analytics/options'),
+      api('GET', '/api/ecommerce-analytics/reports/' + encodeURIComponent(st.tab || 'overview') + '?' + eaBuildQuery(st)),
+    ]);
+    st.options = options;
+    st.data = report;
+    renderEaBody();
+  } catch (e) {
+    if ($('#eaRoot')) $('#eaRoot').innerHTML = `<div class="card"><div class="card-body"><div class="note red">${esc(e.message || '加载失败')}</div></div></div>`;
+  }
+}
+function renderEaBody() {
+  const root = $('#eaRoot');
+  if (!root) return;
+  const st = eaState();
+  const opt = st.options || { platforms: ['Shopee', 'TikTok', 'Lazada', '其他'], shops: [], batches: [], currencies: ['PHP'] };
+  const data = st.data || {};
+  const cur = st.currency || 'PHP';
+  const filteredShops = st.platform ? opt.shops.filter(s => s.platform === st.platform) : opt.shops;
+  const subTabs = [['overview', '总览'], ['platforms', '平台与店铺'], ['trends', '时间趋势'], ['top50', '商品 TOP50']];
+
+  const filterHtml = `<div class="card mb"><div class="card-body" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <input class="select" type="date" id="eaFrom" value="${esc(st.from)}" aria-label="下单开始日期">
+    <span class="sub-t">至</span>
+    <input class="select" type="date" id="eaTo" value="${esc(st.to)}" aria-label="下单结束日期">
+    <select class="select" id="eaPlatform"><option value="">全部平台</option>${(opt.platforms || []).map(p => `<option value="${esc(p)}" ${st.platform === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
+    <select class="select" id="eaShop"><option value="">全部授权店铺 (${filteredShops.length})</option>${filteredShops.map(s => `<option value="${esc(s.id)}" ${st.shopId === s.id ? 'selected' : ''}>${esc(s.platform + ' · ' + (s.display_name || s.name))}</option>`).join('')}</select>
+    <select class="select" id="eaStatus">
+      <option value="completed" ${st.status === 'completed' ? 'selected' : ''}>已完成（默认）</option>
+      <option value="shipped" ${st.status === 'shipped' ? 'selected' : ''}>已发货</option>
+      <option value="other" ${st.status === 'other' ? 'selected' : ''}>其他状态</option>
+      <option value="all" ${st.status === 'all' ? 'selected' : ''}>全部状态（含未完成）</option>
+    </select>
+    <select class="select" id="eaCurrency">
+      <option value="PHP" ${st.currency === 'PHP' ? 'selected' : ''}>PHP（菲律宾比索）</option>
+      <option value="ALL" ${st.currency === 'ALL' ? 'selected' : ''}>全部币种</option>
+    </select>
+    <select class="select" id="eaBatch"><option value="">全部导入批次</option>${(opt.batches || []).filter(b => b.status === 'committed').map(b => `<option value="${esc(b.id)}" ${st.batchId === b.id ? 'selected' : ''}>${esc((b.operatorName || b.id) + ' (' + (b.createdAt || '').slice(0, 10) + ')')}</option>`).join('')}</select>
+    <input class="select" id="eaSku" placeholder="筛选店铺 SKU" value="${esc(st.sku)}" style="min-width:130px">
+    <button class="btn primary sm" id="eaQuery">查询</button>
+    <button class="btn sm" id="eaReset">重置</button>
+  </div></div>`;
+
+  const subNavHtml = `<div class="tabs mb">${subTabs.map(([k, l]) => `<button class="tab ${st.tab === k ? 'on' : ''}" data-ea-tab="${k}">${l}</button>`).join('')}</div>`;
+  const noShopHint = !opt.shops.length ? `<div class="note blue mb">当前账号暂无可查看的分析店铺。${canEa('ea.manage') ? '请先点右上角「店铺与授权」登记分析店铺，或直接在「导入历史订单」向导中登记。' : '请联系管理员在「店铺与授权」中为当前角色授权店铺。'}</div>` : '';
+
+  let bodyHtml = '';
+  if (st.tab === 'overview') bodyHtml = renderEaOverview(data, cur);
+  else if (st.tab === 'platforms') bodyHtml = renderEaPlatforms(data, cur);
+  else if (st.tab === 'trends') bodyHtml = renderEaTrends(data, cur, st.grain || 'week');
+  else if (st.tab === 'top50') bodyHtml = renderEaTop50(data, cur);
+
+  root.innerHTML = filterHtml + subNavHtml + noShopHint + bodyHtml;
+
+  const applyFilters = () => {
+    st.from = $('#eaFrom').value;
+    st.to = $('#eaTo').value;
+    st.platform = $('#eaPlatform').value;
+    st.shopId = $('#eaShop').value;
+    st.status = $('#eaStatus').value;
+    st.currency = $('#eaCurrency').value;
+    st.batchId = $('#eaBatch').value;
+    st.sku = $('#eaSku').value.trim();
+    pageEcommerceAnalytics();
+  };
+  $('#eaQuery').onclick = applyFilters;
+  $('#eaPlatform').onchange = () => { st.platform = $('#eaPlatform').value; st.shopId = ''; pageEcommerceAnalytics(); };
+  $('#eaShop').onchange = applyFilters;
+  $('#eaStatus').onchange = applyFilters;
+  $('#eaCurrency').onchange = applyFilters;
+  $('#eaBatch').onchange = applyFilters;
+  $('#eaSku').onkeydown = e => { if (e.key === 'Enter') applyFilters(); };
+  $('#eaReset').onclick = () => { Object.assign(st, { from: '', to: '', platform: '', shopId: '', status: 'completed', currency: 'PHP', batchId: '', sku: '' }); pageEcommerceAnalytics(); };
+  root.querySelectorAll('[data-ea-tab]').forEach(btn => { btn.onclick = () => { st.tab = btn.dataset.eaTab; pageEcommerceAnalytics(); }; });
+  root.querySelectorAll('[data-ea-grain]').forEach(btn => { btn.onclick = () => { st.grain = btn.dataset.eaGrain; pageEcommerceAnalytics(); }; });
+  root.querySelectorAll('[data-ea-pick-shop]').forEach(el => { el.onclick = () => { st.shopId = el.dataset.eaPickShop; st.tab = 'overview'; pageEcommerceAnalytics(); }; });
+}
+function renderEaOverview(d, cur) {
+  const k = d.summary || {};
+  const excl = d.meta?.excluded || {};
+  if (!k.orders) {
+    return `<div class="card"><div class="card-body"><div class="empty">当前筛选条件下暂无已提交的分析订单。请点击右上角「导入历史订单」导入 BigSeller / 平台历史报表。</div></div></div>`;
+  }
+  const collisionHtml = k.crossShopOrderNoCollision ? `<div class="note orange mb">检测到跨店铺订单号重复：按（平台+店铺+订单号）唯一订单为 <b>${eaInt(k.orders)}</b> 单，仅按订单号去重为 <b>${eaInt(k.orderNoOnlyCount)}</b> 单。本报表严格按（平台+店铺+订单号）统计，不会错误合并跨店订单。</div>` : '';
+  const exclBits = [];
+  if (excl.nonCurrency) exclBits.push(`其他币种 ${eaInt(excl.nonCurrency)} 单`);
+  if (excl.missingDate) exclBits.push(`缺日期 ${eaInt(excl.missingDate)} 单`);
+  return `${collisionHtml}
+  <div class="grid g4 mb">
+    ${kpi('商品销售额（主口径）', eaMoney(k.goodsSales, cur), 'sales', 'primary', `<div class="trend"><span>明细 ${eaInt(k.lines)} 行</span></div>`)}
+    ${kpi('有效订单数', eaInt(k.orders) + ' 单', 'box', 'blue', `<div class="trend"><span>售出 ${eaInt(k.qty)} 件</span></div>`)}
+    ${kpi('客单价（AOV）', eaMoney(k.aov, cur), 'coin', 'green', `<div class="trend"><span>客单中位数 ${eaMoney(k.medianOrderAmount, cur)}</span></div>`)}
+    ${kpi('件单价', eaMoney(k.unitPrice, cur), 'wallet', 'purple', `<div class="trend"><span>单均 ${eaNum(k.avgQtyPerOrder, 2)} 件</span></div>`)}
+  </div>
+  <div class="grid g4 mb">
+    ${kpi('多品订单占比', k.multiSkuRate != null ? k.multiSkuRate.toFixed(1) + '%' : '—', 'chart', 'orange', `<div class="trend"><span>${eaInt(k.multiSkuOrders)} 单含 ≥2 个 SKU</span></div>`)}
+    ${kpi('成交平台 / 店铺', `${eaInt(k.activePlatforms)} 平台 / ${eaInt(k.activeShops)} 店铺`, 'store', 'blue', `<div class="trend"><span>COD 占比 ${k.codRate != null ? k.codRate.toFixed(1) + '%' : '—'}</span></div>`)}
+    ${kpi('订单金额（对照口径）', eaMoney(k.orderAmount, cur), 'coin', 'primary', `<div class="trend"><span>与商品小计差额 ${eaMoney((k.orderAmount || 0) - (k.goodsSales || 0), cur)}</span></div>`)}
+    ${kpi('已排除 / 口径', exclBits.length ? exclBits.join(' · ') : '无排除订单', 'info', 'green', `<div class="trend"><span>${esc(k.orderAmountNote || '按单汇总订单金额')}</span></div>`)}
+  </div>
+  <div class="card"><div class="card-head"><h3>口径说明</h3></div><div class="card-body">
+    <p class="sub-t">1. 主销售额口径为「商品小计之和（goods_cents）」，不扣运费、不混币种，并与「订单金额」分列对照。</p>
+    <p class="sub-t">2. 订单唯一键为「平台 + 店铺 + 订单号」，同一订单多行明细不重复计入订单数，同一订单内合法重复 SKU 行按序号保留。</p>
+    <p class="sub-t">3. 本页面数据完全独立于正式销售单、库存、应收与财务利润表，撤销批次可随时安全回滚。</p>
+  </div></div>`;
+}
+function renderEaPlatforms(d, cur) {
+  const plats = d.platforms || [];
+  const gt = d.total || {};
+  if (!plats.length) return `<div class="card"><div class="card-body"><div class="empty">暂无平台与店铺成交数据</div></div></div>`;
+  const pct = v => v == null ? '—' : Number(v).toFixed(1) + '%';
+  const rows = [];
+  for (const p of plats) {
+    rows.push(`<tr style="background:var(--panel2);font-weight:700"><td>${esc(p.platform)}（${p.shops.length} 店）</td><td class="num">${eaInt(p.orders)}</td><td class="num">${eaInt(p.qty)}</td><td class="num">${eaMoney(p.goodsSales, cur)}</td><td class="num">${pct(p.sharePct)}</td><td class="num">100.0%</td><td class="num">${eaMoney(p.aov, cur)}</td><td class="num">${eaMoney(p.unitPrice, cur)}</td><td class="num">${pct(p.codRate)}</td></tr>`);
+    for (const s of p.shops) {
+      rows.push(`<tr><td style="padding-left:24px"><a class="link" data-ea-pick-shop="${esc(s.shopId)}">${esc(s.shopName)}</a></td><td class="num">${eaInt(s.orders)}</td><td class="num">${eaInt(s.qty)}</td><td class="num">${eaMoney(s.goodsSales, cur)}</td><td class="num">${pct(s.sharePct)}</td><td class="num">${pct(s.platformSharePct)}</td><td class="num">${eaMoney(s.aov, cur)}</td><td class="num">${eaMoney(s.unitPrice, cur)}</td><td class="num">${pct(s.codRate)}</td></tr>`);
+    }
+  }
+  rows.push(`<tr style="font-weight:700;background:var(--panel2);border-top:2px solid var(--line)"><td>全店重算合计</td><td class="num">${eaInt(gt.orders)}</td><td class="num">${eaInt(gt.qty)}</td><td class="num">${eaMoney(gt.goodsSales, cur)}</td><td class="num">100.0%</td><td class="num">—</td><td class="num">${eaMoney(gt.aov, cur)}</td><td class="num">${eaMoney(gt.unitPrice, cur)}</td><td class="num">${pct(gt.codRate)}</td></tr>`);
+  return `<div class="card"><div class="card-head"><h3>平台与店铺贡献（点击店铺可下钻筛选）</h3></div><div class="card-body" style="padding:12px 0 0"><div class="table-wrap"><table class="tbl compact">
+    <thead><tr><th>平台 / 店铺</th><th class="num">订单数</th><th class="num">售出件数</th><th class="num">商品销售额</th><th class="num">总体占比</th><th class="num">平台内占比</th><th class="num">客单价</th><th class="num">件单价</th><th class="num">COD 占比</th></tr></thead>
+    <tbody>${rows.join('')}</tbody>
+  </table></div></div></div>`;
+}
+function renderEaTrends(d, cur, grain) {
+  const buckets = d.rows || [];
+  const toggle = `<div style="display:flex;gap:6px"><button class="btn sm ${grain === 'week' ? 'primary' : ''}" data-ea-grain="week">按周（周一至周日）</button><button class="btn sm ${grain === 'month' ? 'primary' : ''}" data-ea-grain="month">按月</button></div>`;
+  if (!buckets.length) return `<div class="card"><div class="card-head"><h3>时间趋势</h3>${toggle}</div><div class="card-body"><div class="empty">暂无时间趋势数据</div></div></div>`;
+  const maxVal = Math.max(...buckets.map(b => b.goodsSales || 0), 1);
+  const w = Math.max(520, buckets.length * 46), h = 210, padL = 16, padR = 16, padT = 18, padB = 42;
+  const barW = Math.max(12, Math.min(34, Math.floor((w - padL - padR) / buckets.length) - 8));
+  const step = (w - padL - padR) / buckets.length;
+  const bars = buckets.map((b, i) => {
+    const bh = Math.max(2, Math.round(((b.goodsSales || 0) / maxVal) * (h - padT - padB)));
+    const x = Math.round(padL + i * step + (step - barW) / 2);
+    const y = h - padB - bh;
+    const fill = b.incomplete ? '#f59e0b' : '#2563eb';
+    const lbl = grain === 'month' ? b.periodKey : b.startDate.slice(5);
+    return `<g><title>${esc(b.periodKey)} (${b.startDate}~${b.endDate}): ${eaMoney(b.goodsSales, cur)} / ${b.orders}单${b.incomplete ? ' [未完整]' : ''}</title><rect x="${x}" y="${y}" width="${barW}" height="${bh}" rx="3" fill="${fill}" opacity="0.88"/><text x="${x + barW / 2}" y="${h - 14}" font-size="10" text-anchor="middle" fill="#64748b">${esc(lbl)}</text></g>`;
+  }).join('');
+  return `<div class="card mb"><div class="card-head"><h3>销售额时间趋势（菲律宾时间 Asia/Manila）</h3>${toggle}</div><div class="card-body">
+    <div style="overflow-x:auto"><svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="display:block;max-width:100%">${bars}</svg></div>
+    <p class="sub-t" style="margin-top:6px">蓝色为完整周期，橙色为截数未完整周期（按各批次覆盖期与截数日计算）。</p>
+  </div></div>
+  <div class="card"><div class="card-head"><h3>周期明细（共 ${buckets.length} 期）</h3></div><div class="card-body" style="padding:12px 0 0"><div class="table-wrap"><table class="tbl compact">
+    <thead><tr><th>周期</th><th>起止日期</th><th class="num">订单数</th><th class="num">售出件数</th><th class="num">商品销售额</th><th class="num">客单价</th><th class="num">成交天</th><th class="num">覆盖天</th><th class="num">日均销售额</th><th>状态</th></tr></thead>
+    <tbody>${buckets.map(b => `<tr><td><b>${esc(b.periodKey)}</b></td><td>${esc(b.startDate)} ~ ${esc(b.endDate)}</td><td class="num">${eaInt(b.orders)}</td><td class="num">${eaInt(b.qty)}</td><td class="num"><b>${eaMoney(b.goodsSales, cur)}</b></td><td class="num">${eaMoney(b.aov, cur)}</td><td class="num">${eaInt(b.activeDays)}</td><td class="num">${eaInt(b.coveredDays)}</td><td class="num">${eaMoney(b.dailyAvg, cur)}</td><td>${b.incomplete ? '<span class="badge orange">未完整</span>' : '<span class="badge green">完整</span>'}</td></tr>`).join('')}</tbody>
+  </table></div></div></div>`;
+}
+function renderEaTop50(d, cur) {
+  const s = d.summary || {};
+  const rows = d.rows || [];
+  const pct = v => v == null ? '—' : Number(v).toFixed(1) + '%';
+  const blankSales = s.blankSku?.goodsSales || 0;
+  if (!rows.length && !(blankSales > 0)) return `<div class="card"><div class="card-body"><div class="empty">暂无商品排行数据</div></div></div>`;
+  return `<div class="grid g4 mb">
+    ${kpi('有效 SKU 总数', eaInt(s.totalSkuCount) + ' 个', 'box', 'blue', `<div class="trend"><span>全量商品销售额 ${eaMoney(s.totalGoodsSales, cur)}</span></div>`)}
+    ${kpi('TOP10 / TOP50 占比', `${pct(s.top10SharePct)} / ${pct(s.top50SharePct)}`, 'chart', 'primary', `<div class="trend"><span>分母含空 SKU 与榜外</span></div>`)}
+    ${kpi('达 80% 销售额所需 SKU', s.pareto80Count != null ? `${eaInt(s.pareto80Count)} 个 (${pct(s.pareto80Pct)})` : '—', 'coin', 'green')}
+    ${kpi('空 SKU / 榜外销售额', eaMoney(blankSales, cur), 'info', 'orange', `<div class="trend"><span>榜外 ${eaMoney(s.outsideTop50Sales, cur)}</span></div>`)}
+  </div>
+  <div class="card"><div class="card-head"><h3>商品销售 TOP 50（按店铺 SKU 汇总）</h3></div><div class="card-body" style="padding:12px 0 0"><div class="table-wrap"><table class="tbl compact">
+    <thead><tr><th class="num">排名</th><th>店铺 SKU</th><th>商品名称</th><th class="num">成交店铺</th><th class="num">销量</th><th class="num">销售额</th><th class="num">占比</th><th class="num">累计占比</th><th>说明</th></tr></thead>
+    <tbody>${rows.map(r => `<tr><td class="num"><b>${r.rank}</b></td><td><code>${esc(r.sku)}</code></td><td>${esc(r.title || '—')}</td><td class="num">${eaInt(r.shopCount)}</td><td class="num">${eaInt(r.qty)}</td><td class="num"><b>${eaMoney(r.goodsSales, cur)}</b></td><td class="num">${pct(r.sharePct)}</td><td class="num">${pct(r.cumSharePct)}</td><td>${r.multiProductWarning ? `<span class="badge orange">同 SKU 跨 ${r.productIdCount} 个产品ID</span>` : '—'}</td></tr>`).join('')}</tbody>
+  </table></div></div></div>`;
+}
+
+/* ---------- 店铺与角色授权弹窗 ---------- */
+async function eaOpenShopsModal() {
+  try {
+    const [opt, roles] = await Promise.all([api('GET', '/api/ecommerce-analytics/options'), api('GET', '/api/roles')]);
+    const shops = opt.shops || [];
+    const roleList = Array.isArray(roles) ? roles : [];
+    const accessMap = {};
+    for (const a of (opt.shopAccess || [])) {
+      accessMap[a.shop_id] = accessMap[a.shop_id] || new Set();
+      accessMap[a.shop_id].add(a.role_id);
+    }
+    openModal(`${modalHead('电商分析 · 店铺与角色授权')}<div class="m-body">
+      <div class="note blue mb">管理员默认拥有全部店铺权限；非管理员角色必须在此明确勾选可访问的店铺，未勾选任何店铺的角色将看到 0 条数据（绝不自动回退为全部店铺）。</div>
+      <div class="card mb"><div class="card-head"><h3>登记新分析店铺</h3></div><div class="card-body" style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+        <label class="field" style="min-width:110px"><span>平台</span><select id="eaNewPlat">${['Shopee', 'TikTok', 'Lazada', '其他'].map(p => `<option value="${p}">${p}</option>`).join('')}</select></label>
+        <label class="field" style="flex:1;min-width:150px"><span>店铺名称</span><input id="eaNewShopName" placeholder="例如：菲律宾 Shopee 1 店" maxlength="100"></label>
+        <label class="field" style="min-width:120px"><span>店铺编码（可选）</span><input id="eaNewShopCode" placeholder="如 PH-SP-01" maxlength="64"></label>
+        <label class="field" style="min-width:90px"><span>币种</span><input id="eaNewShopCur" value="PHP" maxlength="8"></label>
+        <button class="btn primary" id="eaCreateShopBtn">登记店铺</button>
+      </div></div>
+      <div class="table-wrap"><table class="tbl compact">
+        <thead><tr><th>平台</th><th>店铺名称</th><th>状态</th><th>授权角色（除管理员外）</th><th>操作</th></tr></thead>
+        <tbody>${shops.map(s => {
+          const curSet = accessMap[s.id] || new Set();
+          return `<tr><td>${esc(s.platform)}</td><td><b>${esc(s.display_name || s.name)}</b>${s.external_shop_key ? `<div class="sub-t">${esc(s.external_shop_key)}</div>` : ''}</td><td>${s.enabled ? '<span class="badge green">启用</span>' : '<span class="badge">停用</span>'}</td>
+            <td><div style="display:flex;gap:8px;flex-wrap:wrap" data-ea-access-shop="${esc(s.id)}">${roleList.map(r => `<label style="font-size:12px;display:inline-flex;align-items:center;gap:4px"><input type="checkbox" value="${esc(r.id)}" ${curSet.has(r.id) ? 'checked' : ''}>${esc(r.name)}</label>`).join('') || '<span class="sub-t">无自定义角色</span>'}</div></td>
+            <td><button class="btn sm" data-ea-save-access="${esc(s.id)}">保存授权</button> <button class="btn sm" data-ea-toggle-shop="${esc(s.id)}" data-enabled="${s.enabled ? 1 : 0}">${s.enabled ? '停用' : '启用'}</button></td></tr>`;
+        }).join('') || '<tr><td colspan="5"><div class="empty">尚未登记分析店铺</div></td></tr>'}</tbody>
+      </table></div>
+    </div><div class="m-foot"><button class="btn" data-close>关闭</button></div>`, 'lg');
+    $('#eaCreateShopBtn').onclick = async () => {
+      const name = $('#eaNewShopName').value.trim();
+      if (!name) return toast('请填写店铺名称', 'error');
+      try {
+        await api('POST', '/api/ecommerce-analytics/shops', { platform: $('#eaNewPlat').value, displayName: name, externalShopKey: $('#eaNewShopCode').value.trim() });
+        toast('店铺已登记', 'ok');
+        eaOpenShopsModal();
+      } catch (e) { toast(e.message, 'error'); }
+    };
+    document.querySelectorAll('[data-ea-save-access]').forEach(btn => {
+      btn.onclick = async () => {
+        const sid = btn.dataset.eaSaveAccess;
+        const box = document.querySelector(`[data-ea-access-shop="${sid}"]`);
+        const roleIds = Array.from(box.querySelectorAll('input:checked')).map(i => i.value);
+        try {
+          await api('PUT', '/api/ecommerce-analytics/shops/' + encodeURIComponent(sid) + '/access', { roleIds });
+          toast('店铺角色授权已保存', 'ok');
+        } catch (e) { toast(e.message, 'error'); }
+      };
+    });
+    document.querySelectorAll('[data-ea-toggle-shop]').forEach(btn => {
+      btn.onclick = async () => {
+        const sid = btn.dataset.eaToggleShop, next = btn.dataset.enabled === '1' ? 0 : 1;
+        try {
+          await api('PUT', '/api/ecommerce-analytics/shops/' + encodeURIComponent(sid), { enabled: !!next });
+          toast(next ? '已启用店铺' : '已停用店铺', 'ok');
+          eaOpenShopsModal();
+        } catch (e) { toast(e.message, 'error'); }
+      };
+    });
+  } catch (e) { toast(e.message || '加载店铺失败', 'error'); }
+}
+
+/* ---------- 历史批次与安全撤销弹窗 ---------- */
+async function eaOpenBatchesModal() {
+  try {
+    const res = await api('GET', '/api/ecommerce-analytics/batches');
+    const batches = res.batches || [];
+    const canManage = canEa('ea.manage');
+    const stMap = { committed: '<span class="badge green">已写入</span>', revoked: '<span class="badge">已撤销</span>', cancelled: '<span class="badge">已取消</span>', staging: '<span class="badge blue">待预览</span>', previewed: '<span class="badge orange">已预览</span>' };
+    openModal(`${modalHead('历史订单导入批次')}<div class="m-body">
+      <div class="table-wrap"><table class="tbl compact">
+        <thead><tr><th>批次</th><th>状态</th><th class="num">文件数</th><th class="num">原始行</th><th class="num">净增订单</th><th>导入人 / 时间</th><th>操作</th></tr></thead>
+        <tbody>${batches.map(b => `<tr><td><b>${esc(b.id)}</b>${b.reason ? `<div class="sub-t">撤销原因：${esc(b.reason)}</div>` : ''}</td><td>${stMap[b.status] || esc(b.status)}</td><td class="num">${eaInt((b.files || []).length)}</td><td class="num">${eaInt(b.counts?.rawRows)}</td><td class="num">${eaInt(b.counts?.newOrders)}</td><td>${esc(b.operatorName || '—')}<div class="sub-t">${esc((b.createdAt || '').replace('T', ' ').slice(0, 19))}</div></td>
+          <td>${canManage && b.status === 'committed' ? `<button class="btn sm danger" data-ea-revoke="${esc(b.id)}">撤销批次</button>` : '—'}</td></tr>`).join('') || '<tr><td colspan="7"><div class="empty">暂无导入批次</div></td></tr>'}</tbody>
+      </table></div>
+      <div id="eaRevokeBox" style="margin-top:12px"></div>
+    </div><div class="m-foot"><button class="btn" data-close>关闭</button></div>`, 'lg');
+    document.querySelectorAll('[data-ea-revoke]').forEach(btn => {
+      btn.onclick = async () => {
+        const bid = btn.dataset.eaRevoke;
+        try {
+          const res = await api('POST', '/api/ecommerce-analytics/batches/' + encodeURIComponent(bid) + '/revoke', { dryRun: true });
+          const imp = res.impact || {};
+          $('#eaRevokeBox').innerHTML = `<div class="note orange"><b>撤销影响预演（${esc(bid)}）</b>：将消失订单 <b>${eaInt(imp.willDisappear)}</b> 单，将回退至历史版本 <b>${eaInt(imp.willRevert)}</b> 单，由其他批次继续保留 <b>${eaInt(imp.stillSupported)}</b> 单。
+            <div style="display:flex;gap:8px;margin-top:8px;align-items:center"><input id="eaRevokeReason" placeholder="请输入撤销原因（必填）" style="flex:1"><button class="btn danger sm" id="eaConfirmRevoke">确认撤销</button></div></div>`;
+          $('#eaConfirmRevoke').onclick = async () => {
+            const reason = $('#eaRevokeReason').value.trim();
+            if (!reason) return toast('请填写撤销原因', 'error');
+            try {
+              await api('POST', '/api/ecommerce-analytics/batches/' + encodeURIComponent(bid) + '/revoke', { dryRun: false, reason });
+              toast('批次已安全撤销', 'ok');
+              closeModal();
+              pageEcommerceAnalytics();
+            } catch (e) { toast(e.message, 'error'); }
+          };
+        } catch (e) { toast(e.message, 'error'); }
+      };
+    });
+  } catch (e) { toast(e.message || '加载批次失败', 'error'); }
+}
+
+/* ---------- 4 步大文件分片历史订单导入向导 ---------- */
+async function eaOpenImportWizard() {
+  const opt = await api('GET', '/api/ecommerce-analytics/options');
+  const wiz = { step: 1, files: [], shops: opt.shops || [], batchId: '', preview: null, label: '历史导入 ' + today() };
+  const canManage = canEa('ea.manage');
+
+  function renderWiz() {
+    const banner = `<div class="note blue mb"><b>仅做分析，不生成销售单、不扣库存、不产生应收、不影响财务利润</b> · 支持 59,240+ 行大表本地解析与 500 行分片上传</div>`;
+    const stepsBar = `<div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">${['① 选择文件', '② 核对归属与上传', '③ 预览与纠错', '④ 写入完成'].map((t, idx) => `<span class="badge ${wiz.step === idx + 1 ? 'blue' : wiz.step > idx + 1 ? 'green' : ''}">${t}</span>`).join('')}</div>`;
+    let body = '';
+    if (wiz.step === 1) {
+      body = `${banner}${stepsBar}
+        <label class="field mb"><span>批次名称</span><input id="eaWizLabel" value="${esc(wiz.label)}" maxlength="80"></label>
+        <div style="margin-bottom:12px"><label class="btn primary">${ic('upload')}选择 Excel / CSV 文件（可多选）<input type="file" id="eaWizFiles" accept=".xlsx,.xls,.csv" multiple hidden></label> <span class="sub-t" id="eaWizParseMsg"></span></div>
+        ${wiz.files.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>文件名</th><th class="num">数据行数</th><th>识别平台</th><th>店铺列检查</th></tr></thead><tbody>${wiz.files.map(f => `<tr><td><b>${esc(f.name)}</b></td><td class="num">${eaInt(f.rows.length)}</td><td>${esc(f.platform)}</td><td>${f.emptyShopRows === f.rows.length ? '<span class="badge orange">店铺列为空，下一步指定归属店铺</span>' : f.emptyShopRows > 0 ? `<span class="badge orange">${eaInt(f.emptyShopRows)} 行店铺为空</span>` : '<span class="badge green">含店铺列</span>'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">请选择 BigSeller 导出的 Order-SKU-completed 等历史订单文件</div>'}`;
+    } else if (wiz.step === 2) {
+      body = `${banner}${stepsBar}
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px">
+          <span class="sub-t">当原表「平台店铺 / BigSeller店铺」为空时，请为该文件指定一个已登记的分析店铺。</span>
+          ${canManage ? `<button class="btn sm" id="eaWizQuickShop">+ 现场登记新店铺</button>` : ''}
+        </div>
+        <div id="eaWizQuickShopBox"></div>
+        <div class="table-wrap"><table class="tbl compact"><thead><tr><th>文件（行数）</th><th>平台</th><th>归属店铺（空店铺列必填）</th><th>时区</th><th>覆盖起止日（可选）</th><th>状态范围</th></tr></thead><tbody>
+          ${wiz.files.map((f, idx) => {
+            const pShops = wiz.shops.filter(s => s.enabled && (!f.platform || s.platform === f.platform));
+            return `<tr><td><b>${esc(f.name)}</b><div class="sub-t">${eaInt(f.rows.length)} 行</div></td>
+              <td><select data-wf-plat="${idx}">${['Shopee', 'TikTok', 'Lazada', '其他'].map(p => `<option value="${p}" ${f.platform === p ? 'selected' : ''}>${p}</option>`).join('')}</select></td>
+              <td><select data-wf-shop="${idx}"><option value="">${f.emptyShopRows > 0 ? '请选择归属店铺（必填）' : '按文件店铺列自动匹配'}</option>${pShops.map(s => `<option value="${esc(s.id)}" ${f.shopOverride === s.id ? 'selected' : ''}>${esc(s.display_name || s.name)}</option>`).join('')}</select></td>
+              <td><input data-wf-tz="${idx}" value="${esc(f.sourceTz || 'Asia/Manila')}" style="width:105px"></td>
+              <td><div style="display:flex;gap:4px"><input type="date" data-wf-from="${idx}" value="${esc(f.coverageFrom || '')}"><input type="date" data-wf-to="${idx}" value="${esc(f.coverageTo || '')}"></div></td>
+              <td><select data-wf-scope="${idx}"><option value="completed" ${f.statusScope === 'completed' ? 'selected' : ''}>已完成</option><option value="mixed" ${f.statusScope === 'mixed' ? 'selected' : ''}>混合状态</option></select></td></tr>`;
+          }).join('')}
+        </tbody></table></div>
+        <div id="eaWizProgress" style="margin-top:10px"></div>`;
+    } else if (wiz.step === 3) {
+      const pv = wiz.preview || {};
+      const sm = pv.counts || {};
+      const items = pv.summaryItems || [];
+      const conflicts = items.filter(x => x.action === 'conflict');
+      const blocked = items.filter(x => x.action === 'blocked');
+      const canCommit = !!pv.canCommit;
+      body = `${banner}${stepsBar}
+        <div class="grid g4 mb">
+          ${kpi('原始明细行', eaInt(sm.rawRows), 'box', 'blue')}
+          ${kpi('净增订单 / 更新', `${eaInt(sm.newOrders)} / ${eaInt(sm.updateOrders)}`, 'sales', 'green', `<div class="trend"><span>重复忽略 ${eaInt(sm.duplicateOrders)}</span></div>`)}
+          ${kpi('冲突 / 阻断 / 未归属', `${eaInt(sm.conflictOrders)} / ${eaInt(sm.blockedOrders)} / ${eaInt(sm.unresolvedRows)}`, 'info', canCommit ? 'green' : 'red')}
+          ${kpi('预计净增销售额', eaMoney(sm.netGoodsDeltaPhp || 0, 'PHP'), 'coin', 'primary')}
+        </div>
+        ${blocked.length ? `<div class="note red mb"><b>阻断项（${blocked.length}）</b>：${blocked.slice(0, 5).map(b => `${esc(b.orderNoMasked || b.orderKey)}: ${esc(b.reason)}`).join('；')}</div>` : ''}
+        ${conflicts.length ? `<div class="card mb"><div class="card-head"><h3>待处理订单冲突（${conflicts.length}）</h3>${canManage ? '<button class="btn sm primary" id="eaSaveResBtn">保存处理并重算预览</button>' : '<span class="sub-t">需管理员或分析管理员处理冲突</span>'}</div><div class="card-body" style="padding:8px 0 0"><div class="table-wrap"><table class="tbl compact"><thead><tr><th>订单号</th><th>冲突原因</th><th>已有金额</th><th>本次金额</th><th>处理方式</th></tr></thead><tbody>${conflicts.slice(0, 50).map(c => `<tr><td>${esc(c.orderNoMasked || c.orderKey)}</td><td>${esc(c.reason)}</td><td class="num">${eaMoney(c.oldGoodsPhp, 'PHP')}</td><td class="num">${eaMoney(c.newGoodsPhp, 'PHP')}</td><td><select data-ea-res="${esc(c.orderKey)}" ${canManage ? '' : 'disabled'}><option value="">请选择</option><option value="keep_existing">保留已有版本</option><option value="accept_new">采用本次新版本</option><option value="exclude">排除本单</option></select></td></tr>`).join('')}</tbody></table></div></div></div>` : ''}`;
+    } else {
+      const r = wiz.commitResult?.counts || {};
+      body = `${banner}${stepsBar}<div class="note green"><b>导入完成！</b> 批次 <code>${esc(wiz.batchId)}</code> 已写入独立分析库：新增订单 <b>${eaInt(r.newOrders)}</b> 单，更新 <b>${eaInt(r.updateOrders)}</b> 单，重复忽略 <b>${eaInt(r.duplicateOrders)}</b> 单。正式销售单、库存与财务数据未受任何影响。</div>`;
+    }
+    const foot = wiz.step === 1
+      ? `<button class="btn" data-close>取消</button><button class="btn primary" id="eaWizNext1" ${wiz.files.length ? '' : 'disabled'}>下一步：核对归属</button>`
+      : wiz.step === 2
+        ? `<button class="btn" id="eaWizBack2">上一步</button><button class="btn primary" id="eaWizUpload">分片上传并预览</button>`
+        : wiz.step === 3
+          ? `<button class="btn" id="eaWizCancel">取消批次</button><button class="btn primary" id="eaWizCommit" ${wiz.preview?.canCommit ? '' : 'disabled'}>确认写入分析库</button>`
+          : `<button class="btn primary" id="eaWizDone">查看分析报表</button>`;
+    openModal(`${modalHead('导入历史订单（独立分析通道）')}<div class="m-body">${body}</div><div class="m-foot">${foot}</div>`, 'lg');
+
+    if (wiz.step === 1) {
+      $('#eaWizLabel').oninput = e => { wiz.label = e.target.value; };
+      $('#eaWizFiles').onchange = async e => {
+        const picked = Array.from(e.target.files || []);
+        if (!picked.length) return;
+        $('#eaWizParseMsg').textContent = '正在加载解析库并解析文件…';
+        try {
+          await loadXLSX();
+          const parsed = [];
+          for (const file of picked) {
+            const buf = await file.arrayBuffer();
+            const sha256 = await eaSha256Hex(buf);
+            const wb = XLSX.read(buf, { type: 'array', raw: true });
+            const ws = wb.Sheets[wb.SheetNames[0]];
+            const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true });
+            if (aoa.length < 2) { toast(file.name + ' 无有效数据行', 'error'); continue; }
+            const headers = aoa[0].map(v => String(v == null ? '' : v).trim());
+            const map = eaDetectMapping(headers);
+            const rows = [];
+            let emptyShopRows = 0;
+            const platSet = new Set();
+            for (let i = 1; i < aoa.length; i++) {
+              const r = aoa[i];
+              if (!r || r.every(v => v === '' || v == null)) continue;
+              const obj = { _row: i + 1 };
+              for (const [k, colIdx] of Object.entries(map)) {
+                let v = r[colIdx];
+                if (v instanceof Date) v = v.toISOString();
+                obj[k] = v == null ? '' : String(v).trim();
+              }
+              if (!obj.platformShop && !obj.bigsellerShop) emptyShopRows++;
+              if (obj.platform) platSet.add(obj.platform);
+              rows.push(obj);
+            }
+            const firstPlat = [...platSet][0] || (/tiktok/i.test(file.name) ? 'TikTok' : /lazada/i.test(file.name) ? 'Lazada' : 'Shopee');
+            const normPlat = /shopee/i.test(firstPlat) ? 'Shopee' : /tiktok/i.test(firstPlat) ? 'TikTok' : /lazada/i.test(firstPlat) ? 'Lazada' : '其他';
+            parsed.push({ name: file.name, sha256, sheetName: wb.SheetNames[0], rows, emptyShopRows, platform: normPlat, shopOverride: '', sourceTz: 'Asia/Manila', coverageFrom: '', coverageTo: '', statusScope: 'completed' });
+          }
+          wiz.files = parsed;
+          renderWiz();
+        } catch (err) { toast('文件解析失败：' + (err.message || err), 'error'); $('#eaWizParseMsg').textContent = ''; }
+      };
+      if ($('#eaWizNext1')) $('#eaWizNext1').onclick = () => { wiz.step = 2; renderWiz(); };
+    } else if (wiz.step === 2) {
+      document.querySelectorAll('[data-wf-plat]').forEach(el => { el.onchange = () => { wiz.files[+el.dataset.wfPlat].platform = el.value; wiz.files[+el.dataset.wfPlat].shopOverride = ''; renderWiz(); }; });
+      document.querySelectorAll('[data-wf-shop]').forEach(el => { el.onchange = () => { wiz.files[+el.dataset.wfShop].shopOverride = el.value; }; });
+      document.querySelectorAll('[data-wf-tz]').forEach(el => { el.onchange = () => { wiz.files[+el.dataset.wfTz].sourceTz = el.value.trim() || 'Asia/Manila'; }; });
+      document.querySelectorAll('[data-wf-from]').forEach(el => { el.onchange = () => { wiz.files[+el.dataset.wfFrom].coverageFrom = el.value; }; });
+      document.querySelectorAll('[data-wf-to]').forEach(el => { el.onchange = () => { wiz.files[+el.dataset.wfTo].coverageTo = el.value; }; });
+      document.querySelectorAll('[data-wf-scope]').forEach(el => { el.onchange = () => { wiz.files[+el.dataset.wfScope].statusScope = el.value; }; });
+      if ($('#eaWizQuickShop')) $('#eaWizQuickShop').onclick = () => {
+        $('#eaWizQuickShopBox').innerHTML = `<div class="note blue mb" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select id="eaQsPlat">${['Shopee', 'TikTok', 'Lazada', '其他'].map(p => `<option value="${p}">${p}</option>`).join('')}</select><input id="eaQsName" placeholder="新店铺名称" style="min-width:160px"><button class="btn sm primary" id="eaQsSave">保存店铺</button></div>`;
+        $('#eaQsSave').onclick = async () => {
+          const name = $('#eaQsName').value.trim(); if (!name) return toast('请填写店铺名称', 'error');
+          try {
+            const created = await api('POST', '/api/ecommerce-analytics/shops', { platform: $('#eaQsPlat').value, displayName: name });
+            wiz.shops.push({ id: created.id, platform: $('#eaQsPlat').value, display_name: name, enabled: 1 });
+            toast('店铺已登记', 'ok');
+            renderWiz();
+          } catch (e) { toast(e.message, 'error'); }
+        };
+      };
+      $('#eaWizBack2').onclick = () => { wiz.step = 1; renderWiz(); };
+      $('#eaWizUpload').onclick = async () => {
+        for (const f of wiz.files) {
+          if (f.emptyShopRows > 0 && !f.shopOverride) return toast(`文件「${f.name}」店铺列为空，请先选择归属店铺`, 'error');
+        }
+        const btn = $('#eaWizUpload'), prog = $('#eaWizProgress');
+        btn.disabled = true;
+        try {
+          const batchRes = await api('POST', '/api/ecommerce-analytics/batches', {
+            requestKey: 'ea_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10),
+            source: 'bigseller_order_sku',
+            files: wiz.files.map(f => ({ fileLabel: f.name, fileHash: f.sha256, sheet: f.sheetName, platformOverride: f.platform, shopOverride: f.shopOverride, sourceZone: f.sourceTz, coverageFrom: f.coverageFrom, coverageTo: f.coverageTo, statusFilter: f.statusScope, rowCount: f.rows.length })),
+          });
+          wiz.batchId = batchRes.batchId;
+          const totalRows = wiz.files.reduce((n, f) => n + f.rows.length, 0);
+          let uploaded = 0;
+          for (let fi = 0; fi < wiz.files.length; fi++) {
+            const f = wiz.files[fi], fileId = batchRes.files[fi].id;
+            for (let off = 0, cno = 1; off < f.rows.length; off += 500, cno++) {
+              const slice = f.rows.slice(off, off + 500);
+              await api('PUT', `/api/ecommerce-analytics/batches/${encodeURIComponent(wiz.batchId)}/files/${encodeURIComponent(fileId)}/chunks/${cno}`, { rows: slice });
+              uploaded += slice.length;
+              prog.innerHTML = `<div class="note blue">正在分片上传：${eaInt(uploaded)} / ${eaInt(totalRows)} 行（${Math.round(uploaded / Math.max(totalRows, 1) * 100)}%）…</div>`;
+              await new Promise(r => setTimeout(r, 0));
+            }
+          }
+          prog.innerHTML = `<div class="note blue">分片上传完成，正在服务器端去重校验与生成预览…</div>`;
+          wiz.preview = await api('POST', `/api/ecommerce-analytics/batches/${encodeURIComponent(wiz.batchId)}/preview`, {});
+          wiz.step = 3;
+          renderWiz();
+        } catch (e) { btn.disabled = false; toast(e.message || '上传失败', 'error'); }
+      };
+    } else if (wiz.step === 3) {
+      if ($('#eaSaveResBtn')) $('#eaSaveResBtn').onclick = async () => {
+        const resolutions = Array.from(document.querySelectorAll('[data-ea-res]')).filter(el => el.value).map(el => ({ orderKey: el.dataset.eaRes, decision: el.value }));
+        if (!resolutions.length) return toast('请先选择冲突处理方式', 'error');
+        try {
+          await api('PUT', `/api/ecommerce-analytics/batches/${encodeURIComponent(wiz.batchId)}/resolutions`, { resolutions });
+          wiz.preview = await api('POST', `/api/ecommerce-analytics/batches/${encodeURIComponent(wiz.batchId)}/preview`, {});
+          renderWiz();
+        } catch (e) { toast(e.message, 'error'); }
+      };
+      $('#eaWizCancel').onclick = async () => {
+        try { await api('POST', `/api/ecommerce-analytics/batches/${encodeURIComponent(wiz.batchId)}/cancel`, {}); } catch (e) {}
+        closeModal();
+      };
+      $('#eaWizCommit').onclick = async () => {
+        const btn = $('#eaWizCommit'); btn.disabled = true;
+        try {
+          wiz.commitResult = await api('POST', `/api/ecommerce-analytics/batches/${encodeURIComponent(wiz.batchId)}/commit`, { baseRevision: wiz.preview.baseRevision, previewDigest: wiz.preview.previewDigest });
+          wiz.step = 4;
+          renderWiz();
+        } catch (e) { btn.disabled = false; toast(e.message || '写入失败', 'error'); }
+      };
+    } else {
+      $('#eaWizDone').onclick = () => { closeModal(); pageEcommerceAnalytics(); };
+    }
+  }
+  renderWiz();
 }
 
 $('#lBtn').onclick = doLogin;
