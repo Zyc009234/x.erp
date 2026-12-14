@@ -561,3 +561,285 @@ test('A7: 跨月周趋势未完整标记、空 SKU / 重码跨产品警示与 26
   assert.equal(ovLarge.summary.lines, 2600);
   assert.equal(ovLarge.summary.goodsSales, 130000);
 });
+
+test('Benchmark 1 二期精确验算 + B1/B2/B3: 类目、地区字典、履约分位数、复购与折扣深度', async t => {
+  const { req, adminToken } = await startServer(t);
+  const sA = (await req('POST', '/api/ecommerce-analytics/shops', { platform: 'Shopee', displayName: 'Shop A' }, adminToken)).json;
+  const sB = (await req('POST', '/api/ecommerce-analytics/shops', { platform: 'TikTok', displayName: 'Shop B' }, adminToken)).json;
+
+  // Benchmark 1 with Phase-2 fields:
+  // Order A-X: ordered 2026-08-03 10:00, shipped +2h (12:00), completed +2d (2026-08-05 12:00), 2 parcels with 2 services (mixed!)
+  // Order A-Y: ordered 2026-08-04 10:00, shipped +4h (14:00), completed +3d (2026-08-07 14:00), same buyerId as A-X
+  // Order B-X: ordered 2026-08-04 10:00, shipped +10h (20:00), completed +7d (2026-08-11 20:00), another buyerId
+  const rowsA = [
+    {
+      _row: 2, platform: 'Shopee', orderNo: 'X', orderStatus: '已完成', currency: 'PHP',
+      shopSku: 'K1', platformProductId: 'P1', variant: 'Red', sourceTitle: 'Product K1',
+      category1: '电子', category2: '配件', qty: '2', listPrice: '125', unitPrice: '100', productTotal: '200',
+      orderAmount: '260', buyerFreight: '10', paymentType: 'COD', buyerId: 'BUYER-1',
+      province: 'Metro Manila', city: 'Makati', parcelNo: 'PKG-1', buyerService: 'J&T Express',
+      orderedAt: '2026-08-03 10:00:00', shippedAt: '2026-08-03 12:00:00', completedAt: '2026-08-05 12:00:00',
+    },
+    {
+      _row: 3, platform: 'Shopee', orderNo: 'X', orderStatus: '已完成', currency: 'PHP',
+      shopSku: 'K2', platformProductId: 'P2', variant: 'Blue', sourceTitle: 'Product K2',
+      category1: '家居', category2: '配件', qty: '1', listPrice: '100', unitPrice: '50', productTotal: '50',
+      orderAmount: '260', buyerFreight: '10', paymentType: 'COD', buyerId: 'BUYER-1',
+      province: 'Metro Manila', city: 'Makati', parcelNo: 'PKG-2', buyerService: 'SPX Express',
+      orderedAt: '2026-08-03 10:00:00', shippedAt: '2026-08-03 12:00:00', completedAt: '2026-08-05 12:00:00',
+    },
+    {
+      _row: 4, platform: 'Shopee', orderNo: 'Y', orderStatus: '已完成', currency: 'PHP',
+      shopSku: 'K1', platformProductId: 'P1', variant: 'Red', sourceTitle: 'Product K1',
+      category1: '', category2: '', qty: '1', listPrice: '125', unitPrice: '100', productTotal: '100',
+      orderAmount: '100', buyerFreight: '0', paymentType: '在线支付', buyerId: 'BUYER-1',
+      province: 'Cavite', city: 'Bacoor', parcelNo: 'PKG-3', buyerService: 'J&T Express',
+      orderedAt: '2026-08-04 10:00:00', shippedAt: '2026-08-04 14:00:00', completedAt: '2026-08-07 14:00:00',
+    },
+  ];
+  const rowsB = [
+    {
+      _row: 2, platform: 'TikTok', orderNo: 'X', orderStatus: '已完成', currency: 'PHP',
+      shopSku: 'K3', platformProductId: 'P3', variant: 'Black', sourceTitle: 'Product K3',
+      category1: '电子', category2: '配件', qty: '1', listPrice: '150', unitPrice: '150', productTotal: '150',
+      orderAmount: '150', buyerFreight: '0', paymentType: 'COD', buyerId: 'BUYER-2',
+      province: '', city: '', parcelNo: 'PKG-4', buyerService: 'Flash Express',
+      orderedAt: '2026-08-04 10:00:00', shippedAt: '2026-08-04 20:00:00', completedAt: '2026-08-11 20:00:00',
+    },
+  ];
+
+  const b1 = await importRows(req, adminToken, {
+    label: 'P2-Bench',
+    files: [
+      { platform: 'Shopee', shopOverride: sA.id, rows: rowsA },
+      { platform: 'TikTok', shopOverride: sB.id, rows: rowsB },
+    ],
+  });
+  await req('POST', `/api/ecommerce-analytics/batches/${b1.batchId}/commit`, {
+    baseRevision: b1.preview.baseRevision, previewDigest: b1.preview.previewDigest,
+  }, adminToken);
+
+  // 1. Exact Benchmark 1 Phase-2 math on Overview
+  const ov = (await req('GET', '/api/ecommerce-analytics/reports/overview?currency=PHP&status=completed', undefined, adminToken)).json;
+  assert.equal(ov.summary.goodsSales, 500);
+  assert.equal(ov.summary.codRate, 66.7);
+  assert.equal(ov.summary.discount.listPriceTotal, 625);
+  assert.equal(ov.summary.discount.weightedDiscountPct, 20);
+  assert.equal(ov.summary.buyer.uniqueBuyers, 2);
+  assert.equal(ov.summary.buyer.repeatBuyers, 1);
+  assert.equal(ov.summary.buyer.repeatBuyerRate, 50);
+  assert.equal(ov.summary.shipHoursP50, 4);
+  assert.equal(ov.summary.shipHoursP90, 8.8);
+  assert.equal(ov.summary.completeDaysP50, 3);
+  assert.equal(ov.summary.completeDaysP90, 6.2);
+
+  // 2. Categories: same-name level-2 under two different level-1 + blank category -> sum = 500
+  const cat = (await req('GET', '/api/ecommerce-analytics/reports/categories?currency=PHP&status=completed', undefined, adminToken)).json;
+  assert.equal(cat.totalGoodsSales, 500);
+  assert.equal(cat.rows.length, 3); // 电子, 未分类, 家居
+  const catSum = cat.rows.reduce((s, r) => s + r.goodsSales, 0);
+  assert.equal(catSum, 500);
+  const elec = cat.rows.find(r => r.name === '电子');
+  const home = cat.rows.find(r => r.name === '家居');
+  assert.equal(elec.children[0].path, '电子 > 配件');
+  assert.equal(home.children[0].path, '家居 > 配件');
+
+  // 3. Regions + dictionary normalization (Metro Manila -> NCR) without overwriting raw
+  const dPut = await req('PUT', '/api/ecommerce-analytics/dictionary', {
+    entries: [{ kind: 'region', platform: '', rawLabel: 'Metro Manila', normalizedLabel: 'NCR' }],
+  }, adminToken);
+  assert.equal(dPut.status, 200);
+  const regRaw = (await req('GET', '/api/ecommerce-analytics/reports/regions?currency=PHP&status=completed&mode=raw', undefined, adminToken)).json;
+  assert.ok(regRaw.rows.some(r => r.province === 'Metro Manila'));
+  const regNorm = (await req('GET', '/api/ecommerce-analytics/reports/regions?currency=PHP&status=completed&mode=normalized', undefined, adminToken)).json;
+  assert.ok(regNorm.rows.some(r => r.province === 'NCR'));
+  assert.ok(regNorm.rows.some(r => r.province === '未填写地区'));
+  assert.equal(regNorm.rows.reduce((s, r) => s + r.goodsSales, 0), 500);
+
+  // 4. Fulfillment: mixed logistics order counted ONCE, total = 500, no fabricated carrier/sign-off
+  const ful = (await req('GET', '/api/ecommerce-analytics/reports/fulfillment?currency=PHP&status=completed', undefined, adminToken)).json;
+  assert.equal(ful.summary.actualCarrierAvailable, false);
+  assert.equal(ful.summary.signedAtAvailable, false);
+  const mixed = ful.logistics.find(l => l.service === '混合服务');
+  assert.ok(mixed);
+  assert.equal(mixed.orders, 1);
+  assert.equal(mixed.goodsSales, 250);
+  assert.equal(ful.logistics.reduce((s, l) => s + l.goodsSales, 0), 500);
+
+  // 5. Negative ship time exclusion: replace B-X with shippedAt < orderedAt -> shipValidOrders=2, goodsSales still 500
+  const negRowB = [{ ...rowsB[0], shippedAt: '2026-08-04 08:00:00' }];
+  await req('POST', `/api/ecommerce-analytics/batches/${b1.batchId}/revoke`, { dryRun: false, reason: '换负时长测试' }, adminToken);
+  const bNeg = await importRows(req, adminToken, {
+    label: 'P2-Neg',
+    files: [
+      { platform: 'Shopee', shopOverride: sA.id, rows: rowsA.map(r => ({ ...r, buyerId: '' })) },
+      { platform: 'TikTok', shopOverride: sB.id, rows: negRowB.map(r => ({ ...r, buyerId: '' })) },
+    ],
+  });
+  await req('POST', `/api/ecommerce-analytics/batches/${bNeg.batchId}/commit`, {
+    baseRevision: bNeg.preview.baseRevision, previewDigest: bNeg.preview.previewDigest,
+  }, adminToken);
+  const ovNeg = (await req('GET', '/api/ecommerce-analytics/reports/overview?currency=PHP&status=completed', undefined, adminToken)).json;
+  assert.equal(ovNeg.summary.goodsSales, 500);
+  assert.equal(ovNeg.summary.shipValidOrders, 2);
+  assert.equal(ovNeg.summary.shipExcludedNegative, 1);
+  assert.equal(ovNeg.summary.buyer.repeatBuyerRate, null);
+  assert.equal(ovNeg.summary.buyer.unavailableReason, '缺稳定买家 ID');
+});
+
+test('C1: 8页 Excel 导出、公式安全转义、前导零 SKU、版本变更 409、导出权限与全量闭环对账', async t => {
+  const { req, login, adminToken } = await startServer(t);
+  await req('PUT', '/api/settings', { modules: ['inventory', 'products', 'sales', 'reports'] }, adminToken);
+  const sA = (await req('POST', '/api/ecommerce-analytics/shops', { platform: 'Shopee', displayName: 'Shop A' }, adminToken)).json;
+  const rows = [
+    {
+      _row: 2, platform: 'Shopee', orderNo: 'EXP-1', orderStatus: '已完成', currency: 'PHP',
+      shopSku: '00123', platformProductId: 'P1', sourceTitle: '=CMD|"/C calc"!A0',
+      category1: '测试类目', qty: '2', listPrice: '100', unitPrice: '80', productTotal: '160',
+      orderAmount: '160', paymentType: 'COD', province: 'Cebu', orderedAt: '2026-08-10 10:00:00',
+    },
+  ];
+  const b1 = await importRows(req, adminToken, {
+    label: 'Export-Test', files: [{ platform: 'Shopee', shopOverride: sA.id, rows }],
+  });
+  const c1 = await req('POST', `/api/ecommerce-analytics/batches/${b1.batchId}/commit`, {
+    baseRevision: b1.preview.baseRevision, previewDigest: b1.preview.previewDigest,
+  }, adminToken);
+  const curRev = c1.json.dataRevision;
+
+  // Full reconciliation must pass all 8 checks
+  const rec = (await req('GET', '/api/ecommerce-analytics/reconcile?currency=PHP&status=completed', undefined, adminToken)).json;
+  assert.equal(rec.ok, true, JSON.stringify(rec.checks));
+  assert.equal(rec.checks.length, 8);
+  assert.equal(rec.totals.goodsSales, 160);
+
+  // Export with stale revision -> 409
+  const staleExp = await req('POST', '/api/ecommerce-analytics/export', { expectedRevision: curRev - 1 }, adminToken);
+  assert.equal(staleExp.status, 409);
+
+  // User with ea.view but without ea.export -> 403
+  const rView = (await req('POST', '/api/roles', { name: '仅查看角色', perms: ['reports', 'reports.all', 'ea.view'] }, adminToken)).json;
+  await req('PUT', `/api/ecommerce-analytics/shops/${sA.id}/access`, { roleIds: [rView.id] }, adminToken);
+  await req('POST', '/api/users', { username: 'u_viewonly', name: 'ViewOnly', password: 'Password123!', roleId: rView.id }, adminToken);
+  const tokView = await login('u_viewonly', 'Password123!');
+  assert.equal((await req('POST', '/api/ecommerce-analytics/export', {}, tokView)).status, 403);
+
+  // Valid export (using latest revision after shop access change) returns 8 sheets, preserves leading-zero SKU, escapes formula prefix
+  const latestRev = (await req('GET', '/api/ecommerce-analytics/options', undefined, adminToken)).json.dataRevision;
+  const exp = await req('POST', '/api/ecommerce-analytics/export', { expectedRevision: latestRev, currency: 'PHP', status: 'completed' }, adminToken);
+  assert.equal(exp.status, 200);
+  assert.equal(exp.json.sheets.length, 8);
+  assert.deepEqual(exp.json.sheets.map(s => s.name), ['说明', '总览', '平台与店铺', '时间趋势', '商品TOP50', '类目结构', '地区分布', '履约与物流']);
+  const top50Row = exp.json.sheets.find(s => s.name === '商品TOP50').rows[0];
+  assert.equal(top50Row[1], '00123');
+  assert.equal(top50Row[2], "'=CMD|\"/C calc\"!A0");
+});
+
+test('C2: 59,240 行真实规模性能与全量对账验收（16 店 / 3 平台 / 13 周）', async t => {
+  const { req, adminToken } = await startServer(t);
+  const platforms = ['Shopee', 'TikTok', 'Lazada'];
+  const shopIds = [];
+  for (let i = 0; i < 16; i++) {
+    const plat = platforms[i % 3];
+    const s = (await req('POST', '/api/ecommerce-analytics/shops', { platform: plat, displayName: `${plat}-Shop-${i + 1}` }, adminToken)).json;
+    shopIds.push({ id: s.id, platform: plat });
+  }
+
+  // Generate 59,240 rows distributed across 16 shops, 13 weeks (91 days), ~54,777 unique orders
+  const TOTAL_ROWS = 59240;
+  const rowsByShop = Array.from({ length: 16 }, () => []);
+  const provinces = ['Metro Manila', 'Cavite', 'Laguna', 'Cebu', 'Bulacan', 'Rizal', ''];
+  const cats = ['电子', '家居', '美妆', '服饰', ''];
+  const svcs = ['J&T Express', 'SPX Express', 'Flash Express', 'Ninja Van'];
+  let expectedGoodsPhp = 0;
+
+  for (let i = 0; i < TOTAL_ROWS; i++) {
+    const sIdx = i % 16;
+    const ordGroup = Math.floor(i / 1.081475); // ~54,777 unique orders across 59,240 rows
+    const dayOff = i % 91; // 13 weeks starting 2026-05-04 (Mon)
+    const d = new Date(Date.UTC(2026, 4, 4 + dayOff, 10, 0, 0));
+    const dayStr = d.toISOString().slice(0, 10);
+    const qty = (i % 5 === 0) ? 2 : 1;
+    const price = 100;
+    const sub = qty * price;
+    expectedGoodsPhp += sub;
+    rowsByShop[sIdx].push({
+      _row: rowsByShop[sIdx].length + 2,
+      platform: shopIds[sIdx].platform,
+      orderNo: `PH${sIdx}-${ordGroup}`,
+      orderStatus: '已完成',
+      currency: 'PHP',
+      shopSku: `SKU-${String((i % 200) + 1).padStart(4, '0')}`,
+      platformProductId: `PID-${(i % 200) + 1}`,
+      sourceTitle: `Item ${(i % 200) + 1}`,
+      category1: cats[i % cats.length],
+      category2: 'Sub-' + (i % 4),
+      qty: String(qty),
+      listPrice: '125',
+      unitPrice: String(price),
+      productTotal: String(sub),
+      orderAmount: String(sub),
+      paymentType: i % 3 === 0 ? 'Prepaid' : 'COD',
+      province: provinces[i % provinces.length],
+      city: 'City-' + (i % 8),
+      parcelNo: `PK-${sIdx}-${ordGroup}`,
+      buyerService: svcs[i % svcs.length],
+      orderedAt: `${dayStr} 10:00:00`,
+      shippedAt: `${dayStr} 14:00:00`,
+      completedAt: `${new Date(d.getTime() + 3 * 86400000).toISOString().slice(0, 10)} 14:00:00`,
+    });
+  }
+
+  const t0 = Date.now();
+  const { batchId, preview } = await importRows(req, adminToken, {
+    label: 'Scale-59240',
+    files: shopIds.map((sh, idx) => ({
+      fileLabel: `shop-${idx + 1}.xlsx`,
+      platform: sh.platform,
+      shopOverride: sh.id,
+      coverageFrom: '2026-05-04',
+      coverageTo: '2026-08-02',
+      rows: rowsByShop[idx],
+    })),
+  });
+  const uploadPreviewMs = Date.now() - t0;
+  assert.equal(preview.counts.rawRows, TOTAL_ROWS);
+  assert.equal(preview.canCommit, true);
+
+  const tCommit = Date.now();
+  const commitRes = await req('POST', `/api/ecommerce-analytics/batches/${batchId}/commit`, {
+    baseRevision: preview.baseRevision, previewDigest: preview.previewDigest,
+  }, adminToken);
+  const commitMs = Date.now() - tCommit;
+  assert.equal(commitRes.status, 200);
+
+  // Query all 7 views and verify latency & exact totals
+  const views = ['overview', 'platforms', 'trends', 'top50', 'categories', 'regions', 'fulfillment'];
+  const viewMs = {};
+  for (const v of views) {
+    const tv = Date.now();
+    const r = await req('GET', `/api/ecommerce-analytics/reports/${v}?currency=PHP&status=completed`, undefined, adminToken);
+    viewMs[v] = Date.now() - tv;
+    assert.equal(r.status, 200, `view ${v} failed`);
+    assert.ok(viewMs[v] < 5000, `view ${v} took ${viewMs[v]}ms`);
+  }
+
+  const tRec = Date.now();
+  const rec = (await req('GET', '/api/ecommerce-analytics/reconcile?currency=PHP&status=completed', undefined, adminToken)).json;
+  const recMs = Date.now() - tRec;
+  assert.equal(rec.ok, true, JSON.stringify(rec.checks));
+  assert.equal(rec.totals.lines, TOTAL_ROWS);
+  assert.equal(rec.totals.goodsSales, expectedGoodsPhp);
+
+  const tExp = Date.now();
+  const exp = await req('POST', '/api/ecommerce-analytics/export', { currency: 'PHP', status: 'completed' }, adminToken);
+  const expMs = Date.now() - tExp;
+  assert.equal(exp.status, 200);
+  assert.equal(exp.json.sheets.length, 8);
+
+  // Verify well within Section 15.3 targets: upload+preview < 120s, commit < 30s, export < 60s
+  assert.ok(uploadPreviewMs < 120000, `upload+preview=${uploadPreviewMs}ms`);
+  assert.ok(commitMs < 30000, `commit=${commitMs}ms`);
+  assert.ok(expMs < 60000, `export=${expMs}ms`);
+  console.log(`PERF_59240: upload+preview=${uploadPreviewMs}ms, commit=${commitMs}ms, views=${JSON.stringify(viewMs)}, reconcile=${recMs}ms, export=${expMs}ms`);
+});

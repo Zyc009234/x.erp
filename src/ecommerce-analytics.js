@@ -214,6 +214,12 @@ function maskOrderNo(no) {
   return '…' + s.slice(-6);
 }
 
+function safeExcelText(v) {
+  const s = String(v == null ? '' : v);
+  if (!s) return '';
+  return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+}
+
 function create(d) {
   const { db, route, tx, fail, uid, str, audit, getMeta, setMeta } = d;
 
@@ -407,6 +413,17 @@ function create(d) {
       decided_by TEXT NOT NULL DEFAULT '',
       decided_at TEXT NOT NULL DEFAULT ''
     );
+    CREATE TABLE IF NOT EXISTS ea_dictionary (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      platform TEXT NOT NULL DEFAULT '',
+      raw_label TEXT NOT NULL,
+      normalized_label TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
+      confirmed_by TEXT NOT NULL DEFAULT '',
+      confirmed_at TEXT NOT NULL DEFAULT '',
+      UNIQUE(kind, platform, raw_label, version)
+    );
     CREATE INDEX IF NOT EXISTS idx_ea_stage_batch ON ea_stage(batch_id, order_key);
     CREATE INDEX IF NOT EXISTS idx_ea_orders_ver ON ea_orders(current_version_id);
     CREATE INDEX IF NOT EXISTS idx_ea_orders_shop ON ea_orders(shop_id, external_order_id);
@@ -417,6 +434,7 @@ function create(d) {
     CREATE INDEX IF NOT EXISTS idx_ea_lines_cat ON ea_lines(version_id, category_1, category_2);
     CREATE INDEX IF NOT EXISTS idx_ea_sources_batch ON ea_sources(batch_id, order_id);
     CREATE INDEX IF NOT EXISTS idx_ea_sources_order ON ea_sources(order_id, accepted_seq);
+    CREATE INDEX IF NOT EXISTS idx_ea_dict_kind ON ea_dictionary(kind, version, platform);
   `);
 
   function ensureSettings() {
@@ -1114,8 +1132,10 @@ function create(d) {
     const batchId = normText(q.get('batchId'), 80);
     const sku = normText(q.get('sku'), 120);
     const granularity = q.get('granularity') === 'month' ? 'month' : 'week';
+    const mode = q.get('mode') === 'normalized' ? 'normalized' : 'raw';
+    const dictVersion = q.get('dictVersion') ? Math.max(1, Number(q.get('dictVersion')) || 1) : null;
 
-    return { allowedShops, allowedMap, shopIds, platform, from, to, status, currency, batchId, sku, granularity };
+    return { allowedShops, allowedMap, shopIds, platform, from, to, status, currency, batchId, sku, granularity, mode, dictVersion };
   }
 
   // Fetch filtered unique active order versions + matching lines
@@ -1230,6 +1250,105 @@ function create(d) {
       else if (o.payment_type === 'unknown') unknownPayOrders++;
     }
 
+    // Phase 2: Lead times (ship hours: ordered -> shipped; complete days: shipped -> completed)
+    const shipHours = [], completeDays = [];
+    let shipExcludedMissing = 0, shipExcludedNegative = 0;
+    let completeExcludedMissing = 0, completeExcludedNegative = 0;
+    for (const o of orders) {
+      if (o.ordered_at != null && o.shipped_at != null) {
+        if (o.shipped_at < o.ordered_at) shipExcludedNegative++;
+        else shipHours.push((o.shipped_at - o.ordered_at) / 3600000);
+      } else shipExcludedMissing++;
+      if (o.shipped_at != null && o.completed_at != null) {
+        if (o.completed_at < o.shipped_at) completeExcludedNegative++;
+        else completeDays.push((o.completed_at - o.shipped_at) / 86400000);
+      } else completeExcludedMissing++;
+    }
+    shipHours.sort((a, b) => a - b);
+    completeDays.sort((a, b) => a - b);
+
+    // Phase 2: Buyer & Repeat (strictly separate official account_id vs optional shop_name_est)
+    const officialBuyers = new Map();
+    const estBuyers = new Map();
+    let officialBuyerOrders = 0, estBuyerOrders = 0, noBuyerOrders = 0;
+    for (const o of orders) {
+      const oGoodsCents = goodsByVer.get(o.id) || 0;
+      if (o.buyer_token && o.buyer_scope === 'account_id') {
+        officialBuyerOrders++;
+        const k = o.shop_id + '|' + o.buyer_token;
+        const b = officialBuyers.get(k) || { orders: 0, goodsCents: 0 };
+        b.orders++; b.goodsCents += oGoodsCents;
+        officialBuyers.set(k, b);
+      } else if (o.buyer_token && o.buyer_scope === 'shop_name_est') {
+        estBuyerOrders++;
+        const k = o.shop_id + '|' + o.buyer_token;
+        const b = estBuyers.get(k) || { orders: 0, goodsCents: 0 };
+        b.orders++; b.goodsCents += oGoodsCents;
+        estBuyers.set(k, b);
+      } else {
+        noBuyerOrders++;
+      }
+    }
+    const summarizeBuyers = (map, validOrdCount) => {
+      const uniqueBuyers = map.size;
+      let repeatBuyers = 0, repeatOrders = 0, repeatCents = 0;
+      const freq = { '1': 0, '2': 0, '3': 0, '4+': 0 };
+      for (const b of map.values()) {
+        if (b.orders >= 2) { repeatBuyers++; repeatOrders += b.orders; repeatCents += b.goodsCents; }
+        if (b.orders === 1) freq['1']++;
+        else if (b.orders === 2) freq['2']++;
+        else if (b.orders === 3) freq['3']++;
+        else freq['4+']++;
+      }
+      return {
+        validOrders: validOrdCount,
+        coveragePct: orderCount ? round1(validOrdCount / orderCount * 100) : null,
+        uniqueBuyers,
+        repeatBuyers,
+        repeatBuyerRate: uniqueBuyers ? round1(repeatBuyers / uniqueBuyers * 100) : null,
+        repeatOrders,
+        repeatSales: round2(repeatCents / 100),
+        repeatSalesSharePct: goodsCents > 0 ? round1(repeatCents / goodsCents * 100) : null,
+        frequency: freq,
+      };
+    };
+    const buyerOfficial = summarizeBuyers(officialBuyers, officialBuyerOrders);
+    const buyerEstimate = summarizeBuyers(estBuyers, estBuyerOrders);
+
+    // Phase 2: Discount depth (weighted by valid positive list_price; missing & below-cost separated)
+    let listPriceTotalRaw = 0, validDiscountGoodsCents = 0, validListPriceLines = 0;
+    let missingListPriceLines = 0, missingListPriceGoodsCents = 0;
+    let belowCostListPriceLines = 0, belowCostListPriceGoodsCents = 0;
+    const lineDiscounts = [];
+    for (const l of lines) {
+      const lp = parseRawDecimal(l.list_price_raw);
+      const q = l.qty_scaled / 10000;
+      const sub = l.subtotal_cents / 100;
+      if (lp == null || lp <= 0) {
+        missingListPriceLines++;
+        missingListPriceGoodsCents += l.subtotal_cents;
+        continue;
+      }
+      const origLine = lp * q;
+      if (origLine < sub - 0.005) {
+        belowCostListPriceLines++;
+        belowCostListPriceGoodsCents += l.subtotal_cents;
+        continue;
+      }
+      validListPriceLines++;
+      listPriceTotalRaw += origLine;
+      validDiscountGoodsCents += l.subtotal_cents;
+      if (origLine > 0) lineDiscounts.push((origLine - sub) / origLine);
+    }
+    const listPriceTotal = round2(listPriceTotalRaw);
+    const weightedDiscountPct = listPriceTotalRaw > 0 ? round1((listPriceTotalRaw - validDiscountGoodsCents / 100) / listPriceTotalRaw * 100) : null;
+    const simpleAvgDiscountPct = lineDiscounts.length ? round1(lineDiscounts.reduce((a, b) => a + b, 0) / lineDiscounts.length * 100) : null;
+    const sellerDiscountTotal = round2(orders.reduce((s, o) => s + (o.seller_discount_cents || 0), 0) / 100);
+    const platformDiscountTotal = round2(orders.reduce((s, o) => s + (o.platform_discount_cents || 0), 0) / 100);
+    const sellerVoucherTotal = round2(orders.reduce((s, o) => s + (o.seller_voucher_cents || 0), 0) / 100);
+    const platformVoucherTotal = round2(orders.reduce((s, o) => s + (o.platform_voucher_cents || 0), 0) / 100);
+    const freightTotal = round2(orders.reduce((s, o) => s + (o.freight_cents || 0), 0) / 100);
+
     return {
       goodsSales,
       goodsCents,
@@ -1255,6 +1374,40 @@ function create(d) {
       unknownPayOrders,
       activeShops: new Set(orders.map(o => o.shop_id)).size,
       activePlatforms: new Set(orders.map(o => o.platform)).size,
+      // Phase 2 lead times
+      shipHoursP50: shipHours.length ? round2(percentile(shipHours, 0.5)) : null,
+      shipHoursP90: shipHours.length ? round2(percentile(shipHours, 0.9)) : null,
+      shipValidOrders: shipHours.length,
+      shipExcludedMissing,
+      shipExcludedNegative,
+      completeDaysP50: completeDays.length ? round2(percentile(completeDays, 0.5)) : null,
+      completeDaysP90: completeDays.length ? round2(percentile(completeDays, 0.9)) : null,
+      completeValidOrders: completeDays.length,
+      completeExcludedMissing,
+      completeExcludedNegative,
+      // Phase 2 buyers & repeat
+      buyer: {
+        ...buyerOfficial,
+        noBuyerOrders,
+        unavailableReason: buyerOfficial.uniqueBuyers ? '' : '缺稳定买家 ID',
+        estimate: buyerEstimate,
+      },
+      // Phase 2 discount depth
+      discount: {
+        listPriceTotal,
+        weightedDiscountPct,
+        simpleAvgDiscountPct,
+        validListPriceLines,
+        missingListPriceLines,
+        missingListPriceGoods: round2(missingListPriceGoodsCents / 100),
+        belowCostListPriceLines,
+        belowCostListPriceGoods: round2(belowCostListPriceGoodsCents / 100),
+        sellerDiscountTotal,
+        platformDiscountTotal,
+        sellerVoucherTotal,
+        platformVoucherTotal,
+        freightTotal,
+      },
     };
   }
 
@@ -1661,7 +1814,7 @@ function create(d) {
         // Duplicate snapshot only adds a support link without elevating priority over newer versions
         const existingSrcSeq = db.prepare('SELECT COALESCE(MIN(accepted_seq), ?) AS s FROM ea_sources WHERE order_id = ? AND version_id = ?').get(nextSeq, orderId, verId).s;
         stmtInsSrc.run(uid(), batch.id, snap.fileId, orderId, verId, JSON.stringify(snap.sourceRows), snap.sourceUpdatedAt, existingSrcSeq, 'duplicate_support', ctx.user.name, now);
-      } else if (classification.action === 'update') {
+      } else if (classification.action === 'new' || classification.action === 'update') {
         stmtUpdOrder.run(verId, orderId);
         stmtInsSrc.run(uid(), batch.id, snap.fileId, orderId, verId, JSON.stringify(snap.sourceRows), snap.sourceUpdatedAt, nextSeq++, 'accepted', ctx.user.name, now);
       }
@@ -1792,17 +1945,43 @@ function create(d) {
     };
   });
 
-  // ---------- 6. Reports (4 Phase-1 Views) ----------
-  route('GET', PREFIX + '/reports/:page', ctx => {
-    requirePerm(ctx, 'ea.view');
-    const page = ctx.params.page;
-    if (!['overview', 'platforms', 'trends', 'top50'].includes(page)) fail('不支持的报表视图：' + page, 404);
-    const settings = ensureSettings();
-    const f = parseFilters(ctx, ctx.query);
-    const { orders, lines, missingDateCount, nonCurrencyCount, skuFiltered } = queryFilteredData(f);
+  // ---------- 6. Dictionary & Reports (All 7 Views + Export + Reconcile) ----------
+  function loadDictLookup(kind, version) {
+    const rows = db.prepare('SELECT platform, raw_label, normalized_label FROM ea_dictionary WHERE kind = ? AND version = ?').all(kind, version);
+    const exact = new Map(), anyPlat = new Map();
+    for (const r of rows) {
+      if (r.platform) exact.set(r.platform + '|' + r.raw_label.toLowerCase(), r.normalized_label);
+      else anyPlat.set(r.raw_label.toLowerCase(), r.normalized_label);
+    }
+    return (platform, raw) => {
+      const k = String(raw || '').trim().toLowerCase();
+      if (!k) return '';
+      return exact.get(platform + '|' + k) || anyPlat.get(k) || String(raw || '').trim();
+    };
+  }
+
+  function fetchParcelsByVersion(verIds) {
+    const map = new Map();
+    for (let i = 0; i < verIds.length; i += 400) {
+      const slice = verIds.slice(i, i + 400);
+      const ph = slice.map(() => '?').join(',');
+      const rows = db.prepare(`SELECT * FROM ea_parcels WHERE version_id IN (${ph})`).all(...slice);
+      for (const r of rows) {
+        if (!map.has(r.version_id)) map.set(r.version_id, []);
+        map.get(r.version_id).push(r);
+      }
+    }
+    return map;
+  }
+
+  function buildReportView(page, f, data, settings) {
+    const { orders, lines, missingDateCount, nonCurrencyCount, skuFiltered } = data;
+    const dictVer = f.dictVersion || settings.mapping_version || 1;
     const baseMeta = {
       dataRevision: settings.data_revision,
       metricVersion: settings.metric_version,
+      mappingVersion: dictVer,
+      mode: f.mode || 'raw',
       currency: f.currency,
       status: f.status,
       timeZone: 'Asia/Manila',
@@ -1823,7 +2002,6 @@ function create(d) {
         if (!linesByVer.has(l.version_id)) linesByVer.set(l.version_id, []);
         linesByVer.get(l.version_id).push(l);
       }
-
       for (const o of orders) {
         if (!byPlatform.has(o.platform)) byPlatform.set(o.platform, { platform: o.platform, orders: [], lines: [], shops: new Map() });
         const pg = byPlatform.get(o.platform);
@@ -1835,7 +2013,6 @@ function create(d) {
         sg.orders.push(o);
         for (const l of oLines) sg.lines.push(l);
       }
-
       const platforms = [...byPlatform.values()].map(pg => {
         const pm = computeMetrics(pg.orders, pg.lines, skuFiltered);
         const shops = [...pg.shops.values()].map(sg => {
@@ -1856,7 +2033,6 @@ function create(d) {
           shops,
         };
       }).sort((a, b) => b.goodsCents - a.goodsCents || a.platform.localeCompare(b.platform));
-
       return { page, meta: baseMeta, total, platforms };
     }
 
@@ -1868,10 +2044,14 @@ function create(d) {
         linesByVer.get(l.version_id).push(l);
       }
       const buckets = new Map();
-      let noDateOrders = 0;
-
+      let noDateOrders = 0, noDateGoodsCents = 0;
       for (const o of orders) {
-        if (!o.order_day_ph) { noDateOrders++; continue; }
+        const oLines = linesByVer.get(o.id) || [];
+        if (!o.order_day_ph) {
+          noDateOrders++;
+          noDateGoodsCents += oLines.reduce((s, l) => s + l.subtotal_cents, 0);
+          continue;
+        }
         let key, startDate, endDate;
         if (f.granularity === 'month') {
           key = o.order_day_ph.slice(0, 7);
@@ -1888,9 +2068,8 @@ function create(d) {
         const bk = buckets.get(key);
         bk.orders.push(o);
         bk.activeDaySet.add(o.order_day_ph);
-        for (const l of (linesByVer.get(o.id) || [])) bk.lines.push(l);
+        for (const l of oLines) bk.lines.push(l);
       }
-
       const maxOrderDay = orders.map(o => o.order_day_ph).filter(Boolean).sort().pop() || '';
       const rows = [...buckets.values()].sort((a, b) => a.startDate.localeCompare(b.startDate)).map((bk, idx, arr) => {
         const m = computeMetrics(bk.orders, bk.lines, skuFiltered);
@@ -1911,6 +2090,7 @@ function create(d) {
           orders: m.orders,
           qty: m.qty,
           goodsSales: m.goodsSales,
+          goodsCents: m.goodsCents,
           aov: m.aov,
           activeDays: bk.activeDaySet.size,
           coveredDays: coveredCount,
@@ -1920,18 +2100,15 @@ function create(d) {
           cutoffDate: isLast ? maxOrderDay : bk.endDate,
         };
       });
-
-      return { page, meta: baseMeta, granularity: f.granularity, missingDateOrders: noDateOrders, rows };
+      return { page, meta: baseMeta, granularity: f.granularity, missingDateOrders: noDateOrders, missingDateGoodsSales: round2(noDateGoodsCents / 100), rows };
     }
 
     if (page === 'top50') {
       const verShopMap = new Map(orders.map(o => [o.id, o.shop_id]));
       const totalGoodsCents = lines.reduce((s, l) => s + l.subtotal_cents, 0);
       const totalQtyScaled = lines.reduce((s, l) => s + l.qty_scaled, 0);
-
       const skuMap = new Map();
       let blankGoodsCents = 0, blankQtyScaled = 0, blankLines = 0;
-
       for (const l of lines) {
         if (!l.shop_sku) {
           blankGoodsCents += l.subtotal_cents;
@@ -1941,14 +2118,8 @@ function create(d) {
         }
         if (!skuMap.has(l.shop_sku)) {
           skuMap.set(l.shop_sku, {
-            sku: l.shop_sku,
-            title: '',
-            goodsCents: 0,
-            qtyScaled: 0,
-            lines: 0,
-            shopIds: new Set(),
-            productIds: new Set(),
-            orderIds: new Set(),
+            sku: l.shop_sku, title: '', goodsCents: 0, qtyScaled: 0, lines: 0,
+            shopIds: new Set(), productIds: new Set(), orderIds: new Set(),
           });
         }
         const g = skuMap.get(l.shop_sku);
@@ -1961,42 +2132,26 @@ function create(d) {
         if (l.platform_product_id) g.productIds.add(l.platform_product_id);
         g.orderIds.add(l.version_id);
       }
-
-      // Sort ALL valid SKUs by goodsCents DESC, stable tie-break by sku ASC
       const allRanked = [...skuMap.values()].sort((a, b) => b.goodsCents - a.goodsCents || a.sku.localeCompare(b.sku));
-      let cumCents = 0;
-      let pareto80Count = null;
+      let cumCents = 0, pareto80Count = null;
       const fullList = allRanked.map((g, idx) => {
         cumCents += g.goodsCents;
         const sharePct = totalGoodsCents > 0 ? round1(g.goodsCents / totalGoodsCents * 100) : 0;
         const cumSharePct = totalGoodsCents > 0 ? round1(cumCents / totalGoodsCents * 100) : 0;
-        if (pareto80Count === null && totalGoodsCents > 0 && (cumCents / totalGoodsCents) >= 0.8 - 1e-9) {
-          pareto80Count = idx + 1;
-        }
+        if (pareto80Count === null && totalGoodsCents > 0 && (cumCents / totalGoodsCents) >= 0.8 - 1e-9) pareto80Count = idx + 1;
         return {
-          rank: idx + 1,
-          sku: g.sku,
-          title: g.title || g.sku,
-          shopCount: g.shopIds.size,
-          orders: g.orderIds.size,
-          qty: round2(g.qtyScaled / 10000),
-          goodsSales: round2(g.goodsCents / 100),
-          goodsCents: g.goodsCents,
-          sharePct,
-          cumSharePct,
-          multiProductWarning: g.productIds.size > 1,
-          productIdCount: g.productIds.size,
+          rank: idx + 1, sku: g.sku, title: g.title || g.sku, shopCount: g.shopIds.size,
+          orders: g.orderIds.size, qty: round2(g.qtyScaled / 10000), goodsSales: round2(g.goodsCents / 100),
+          goodsCents: g.goodsCents, sharePct, cumSharePct,
+          multiProductWarning: g.productIds.size > 1, productIdCount: g.productIds.size,
         };
       });
-
       const top10Cents = fullList.slice(0, 10).reduce((s, r) => s + r.goodsCents, 0);
       const top50 = fullList.slice(0, 50);
       const top50Cents = top50.reduce((s, r) => s + r.goodsCents, 0);
       const restCents = Math.max(0, totalGoodsCents - top50Cents - blankGoodsCents);
-
       return {
-        page,
-        meta: baseMeta,
+        page, meta: baseMeta,
         summary: {
           totalGoodsSales: round2(totalGoodsCents / 100),
           totalQty: round2(totalQtyScaled / 10000),
@@ -2011,6 +2166,448 @@ function create(d) {
         rows: top50,
       };
     }
+
+    if (page === 'categories') {
+      const verPlatMap = new Map(orders.map(o => [o.id, o.platform]));
+      const dictCat = f.mode === 'normalized' ? loadDictLookup('category', dictVer) : null;
+      const totalGoodsCents = lines.reduce((s, l) => s + l.subtotal_cents, 0);
+      const cat1Map = new Map();
+      for (const l of lines) {
+        const plat = verPlatMap.get(l.version_id) || '';
+        const raw1 = (l.category_1 || '').trim();
+        const raw2 = (l.category_2 || '').trim();
+        const raw3 = (l.category_3 || '').trim();
+        const c1 = raw1 ? (dictCat ? dictCat(plat, raw1) : raw1) : '未分类';
+        const c2 = raw2 ? (dictCat ? dictCat(plat, raw1 + '>' + raw2) : raw2) : (raw1 ? '未分二级类目' : '未分类');
+        const path2 = c1 + ' > ' + c2 + (raw3 ? ' > ' + raw3 : '');
+        if (!cat1Map.has(c1)) {
+          cat1Map.set(c1, { name: c1, path: c1, lines: 0, qtyScaled: 0, goodsCents: 0, orderIds: new Set(), children: new Map() });
+        }
+        const g1 = cat1Map.get(c1);
+        g1.lines++; g1.qtyScaled += l.qty_scaled; g1.goodsCents += l.subtotal_cents; g1.orderIds.add(l.version_id);
+        if (!g1.children.has(path2)) {
+          g1.children.set(path2, { name: raw3 ? `${c2} / ${raw3}` : c2, path: path2, lines: 0, qtyScaled: 0, goodsCents: 0, orderIds: new Set() });
+        }
+        const g2 = g1.children.get(path2);
+        g2.lines++; g2.qtyScaled += l.qty_scaled; g2.goodsCents += l.subtotal_cents; g2.orderIds.add(l.version_id);
+      }
+      const rows = [...cat1Map.values()].sort((a, b) => b.goodsCents - a.goodsCents || a.name.localeCompare(b.name, 'zh')).map(g1 => {
+        const children = [...g1.children.values()].sort((a, b) => b.goodsCents - a.goodsCents || a.path.localeCompare(b.path, 'zh')).map(g2 => ({
+          name: g2.name,
+          path: g2.path,
+          lines: g2.lines,
+          orders: g2.orderIds.size,
+          qty: round2(g2.qtyScaled / 10000),
+          goodsSales: round2(g2.goodsCents / 100),
+          goodsCents: g2.goodsCents,
+          sharePct: totalGoodsCents > 0 ? round1(g2.goodsCents / totalGoodsCents * 100) : null,
+          parentSharePct: g1.goodsCents > 0 ? round1(g2.goodsCents / g1.goodsCents * 100) : null,
+        }));
+        return {
+          name: g1.name,
+          path: g1.path,
+          lines: g1.lines,
+          orders: g1.orderIds.size,
+          qty: round2(g1.qtyScaled / 10000),
+          goodsSales: round2(g1.goodsCents / 100),
+          goodsCents: g1.goodsCents,
+          sharePct: totalGoodsCents > 0 ? round1(g1.goodsCents / totalGoodsCents * 100) : null,
+          children,
+        };
+      });
+      return { page, meta: baseMeta, totalGoodsSales: round2(totalGoodsCents / 100), rows };
+    }
+
+    if (page === 'regions') {
+      const dictReg = f.mode === 'normalized' ? loadDictLookup('region', dictVer) : null;
+      const linesByVer = new Map();
+      for (const l of lines) {
+        if (!linesByVer.has(l.version_id)) linesByVer.set(l.version_id, []);
+        linesByVer.get(l.version_id).push(l);
+      }
+      const totalGoodsCents = lines.reduce((s, l) => s + l.subtotal_cents, 0);
+      const provMap = new Map();
+      for (const o of orders) {
+        const oLines = linesByVer.get(o.id) || [];
+        const oGoodsCents = oLines.reduce((s, l) => s + l.subtotal_cents, 0);
+        const oQtyScaled = oLines.reduce((s, l) => s + l.qty_scaled, 0);
+        const rawP = (o.province || '').trim();
+        const prov = rawP ? (dictReg ? dictReg(o.platform, rawP) : rawP) : '未填写地区';
+        const city = (o.city || '').trim() || '未填写城市';
+        if (!provMap.has(prov)) provMap.set(prov, { province: prov, orders: 0, qtyScaled: 0, goodsCents: 0, codOrders: 0, cities: new Map() });
+        const pg = provMap.get(prov);
+        pg.orders++; pg.qtyScaled += oQtyScaled; pg.goodsCents += oGoodsCents;
+        if (o.payment_type === 'COD') pg.codOrders++;
+        if (!pg.cities.has(city)) pg.cities.set(city, { city, orders: 0, qtyScaled: 0, goodsCents: 0, codOrders: 0 });
+        const cg = pg.cities.get(city);
+        cg.orders++; cg.qtyScaled += oQtyScaled; cg.goodsCents += oGoodsCents;
+        if (o.payment_type === 'COD') cg.codOrders++;
+      }
+      const rows = [...provMap.values()].sort((a, b) => b.goodsCents - a.goodsCents || a.province.localeCompare(b.province, 'zh')).map(pg => ({
+        province: pg.province,
+        orders: pg.orders,
+        qty: round2(pg.qtyScaled / 10000),
+        goodsSales: round2(pg.goodsCents / 100),
+        goodsCents: pg.goodsCents,
+        sharePct: totalGoodsCents > 0 ? round1(pg.goodsCents / totalGoodsCents * 100) : null,
+        aov: pg.orders ? round2((pg.goodsCents / 100) / pg.orders) : null,
+        codRate: pg.orders ? round1(pg.codOrders / pg.orders * 100) : null,
+        cities: [...pg.cities.values()].sort((a, b) => b.goodsCents - a.goodsCents || a.city.localeCompare(b.city, 'zh')).slice(0, 30).map(cg => ({
+          city: cg.city,
+          orders: cg.orders,
+          qty: round2(cg.qtyScaled / 10000),
+          goodsSales: round2(cg.goodsCents / 100),
+          sharePct: totalGoodsCents > 0 ? round1(cg.goodsCents / totalGoodsCents * 100) : null,
+          aov: cg.orders ? round2((cg.goodsCents / 100) / cg.orders) : null,
+          codRate: cg.orders ? round1(cg.codOrders / cg.orders * 100) : null,
+        })),
+      }));
+      return { page, meta: baseMeta, totalGoodsSales: round2(totalGoodsCents / 100), totalOrders: orders.length, rows };
+    }
+
+    if (page === 'fulfillment') {
+      const dictLog = f.mode === 'normalized' ? loadDictLookup('logistics', dictVer) : null;
+      const linesByVer = new Map();
+      for (const l of lines) {
+        if (!linesByVer.has(l.version_id)) linesByVer.set(l.version_id, []);
+        linesByVer.get(l.version_id).push(l);
+      }
+      const parcelsByVer = fetchParcelsByVersion(orders.map(o => o.id));
+      const overall = computeMetrics(orders, lines, skuFiltered);
+      const totalGoodsCents = overall.goodsCents;
+
+      // 1. Platform fulfillment summary
+      const byPlat = new Map();
+      // 2. Logistics service summary (each order counted ONCE; multi-service -> '混合服务')
+      const byService = new Map();
+      // 3. Payment summary
+      const byPay = new Map();
+      // 4. Order value buckets
+      const valDefs = [
+        { key: '<₱100', min: -Infinity, max: 100 },
+        { key: '₱100–299', min: 100, max: 300 },
+        { key: '₱300–499', min: 300, max: 500 },
+        { key: '₱500–999', min: 500, max: 1000 },
+        { key: '₱1,000–1,999', min: 1000, max: 2000 },
+        { key: '≥₱2,000', min: 2000, max: Infinity },
+      ];
+      const valBuckets = valDefs.map(d => ({ range: d.key, orders: 0, goodsCents: 0 }));
+
+      for (const o of orders) {
+        const oLines = linesByVer.get(o.id) || [];
+        const oGoodsCents = oLines.reduce((s, l) => s + l.subtotal_cents, 0);
+        const oGoodsPhp = oGoodsCents / 100;
+
+        if (!byPlat.has(o.platform)) byPlat.set(o.platform, { platform: o.platform, orders: [], lines: [] });
+        const pg = byPlat.get(o.platform);
+        pg.orders.push(o);
+        for (const l of oLines) pg.lines.push(l);
+
+        const ps = parcelsByVer.get(o.id) || [];
+        const svcSet = new Set(ps.map(p => (p.buyer_service || p.logistics_setting || '').trim()).filter(Boolean).map(s => dictLog ? dictLog(o.platform, s) : s));
+        const svcKey = svcSet.size === 0 ? '未填写物流' : (svcSet.size === 1 ? [...svcSet][0] : '混合服务');
+        if (!byService.has(svcKey)) byService.set(svcKey, { service: svcKey, orders: [], lines: [], parcelCount: 0 });
+        const sg = byService.get(svcKey);
+        sg.orders.push(o);
+        sg.parcelCount += Math.max(ps.length, 0);
+        for (const l of oLines) sg.lines.push(l);
+
+        const payKey = o.payment_type === 'COD' ? 'COD' : (o.payment_type === 'Prepaid' ? 'Prepaid' : '未知');
+        if (!byPay.has(payKey)) byPay.set(payKey, { paymentType: payKey, orders: 0, goodsCents: 0 });
+        const py = byPay.get(payKey);
+        py.orders++; py.goodsCents += oGoodsCents;
+
+        const bIdx = valDefs.findIndex(d => oGoodsPhp >= d.min && oGoodsPhp < d.max);
+        if (bIdx >= 0) { valBuckets[bIdx].orders++; valBuckets[bIdx].goodsCents += oGoodsCents; }
+      }
+
+      const platforms = [...byPlat.values()].map(pg => {
+        const m = computeMetrics(pg.orders, pg.lines, skuFiltered);
+        return {
+          platform: pg.platform, orders: m.orders, goodsSales: m.goodsSales, codRate: m.codRate,
+          shipHoursP50: m.shipHoursP50, shipHoursP90: m.shipHoursP90, shipValidOrders: m.shipValidOrders,
+          shipExcludedMissing: m.shipExcludedMissing, shipExcludedNegative: m.shipExcludedNegative,
+          completeDaysP50: m.completeDaysP50, completeDaysP90: m.completeDaysP90, completeValidOrders: m.completeValidOrders,
+          completeExcludedMissing: m.completeExcludedMissing, completeExcludedNegative: m.completeExcludedNegative,
+        };
+      }).sort((a, b) => b.orders - a.orders);
+
+      const logistics = [...byService.values()].map(sg => {
+        const m = computeMetrics(sg.orders, sg.lines, skuFiltered);
+        return {
+          service: sg.service, orders: m.orders, parcels: sg.parcelCount, goodsSales: m.goodsSales, goodsCents: m.goodsCents,
+          orderSharePct: orders.length ? round1(m.orders / orders.length * 100) : null,
+          sharePct: totalGoodsCents > 0 ? round1(m.goodsCents / totalGoodsCents * 100) : null,
+          shipHoursP50: m.shipHoursP50, shipHoursP90: m.shipHoursP90,
+          completeDaysP50: m.completeDaysP50, completeDaysP90: m.completeDaysP90,
+        };
+      }).sort((a, b) => b.goodsCents - a.goodsCents || a.service.localeCompare(b.service, 'zh'));
+
+      const payments = [...byPay.values()].map(py => ({
+        paymentType: py.paymentType,
+        orders: py.orders,
+        goodsSales: round2(py.goodsCents / 100),
+        goodsCents: py.goodsCents,
+        orderSharePct: orders.length ? round1(py.orders / orders.length * 100) : null,
+        sharePct: totalGoodsCents > 0 ? round1(py.goodsCents / totalGoodsCents * 100) : null,
+        aov: py.orders ? round2((py.goodsCents / 100) / py.orders) : null,
+      })).sort((a, b) => b.orders - a.orders);
+
+      const orderValueBuckets = valBuckets.map(b => ({
+        range: b.range,
+        orders: b.orders,
+        orderSharePct: orders.length ? round1(b.orders / orders.length * 100) : null,
+        goodsSales: round2(b.goodsCents / 100),
+        sharePct: totalGoodsCents > 0 ? round1(b.goodsCents / totalGoodsCents * 100) : null,
+      }));
+
+      return {
+        page, meta: baseMeta,
+        summary: {
+          orders: overall.orders, goodsSales: overall.goodsSales, codRate: overall.codRate,
+          shipHoursP50: overall.shipHoursP50, shipHoursP90: overall.shipHoursP90, shipValidOrders: overall.shipValidOrders,
+          shipExcludedMissing: overall.shipExcludedMissing, shipExcludedNegative: overall.shipExcludedNegative,
+          completeDaysP50: overall.completeDaysP50, completeDaysP90: overall.completeDaysP90, completeValidOrders: overall.completeValidOrders,
+          completeExcludedMissing: overall.completeExcludedMissing, completeExcludedNegative: overall.completeExcludedNegative,
+          actualCarrierAvailable: false,
+          signedAtAvailable: false,
+          dataNotice: '源文件无真实物流签收时间与实际承运商字段，本页仅统计「下单→发货」「发货→平台完成」及「买家指定物流」。',
+        },
+        platforms,
+        logistics,
+        payments,
+        orderValueBuckets,
+      };
+    }
+
+    fail('不支持的报表视图：' + page, 404);
+  }
+
+  route('GET', PREFIX + '/dictionary', ctx => {
+    requirePerm(ctx, 'ea.view');
+    const settings = ensureSettings();
+    const version = ctx.query.get('version') ? Math.max(1, Number(ctx.query.get('version')) || 1) : settings.mapping_version;
+    const entries = db.prepare('SELECT id, kind, platform, raw_label, normalized_label, version, confirmed_by, confirmed_at FROM ea_dictionary WHERE version = ? ORDER BY kind, platform, raw_label').all(version);
+    const versions = db.prepare('SELECT DISTINCT version FROM ea_dictionary ORDER BY version DESC').all().map(r => r.version);
+    return { currentVersion: settings.mapping_version, version, versions, entries };
+  });
+
+  route('PUT', PREFIX + '/dictionary', ctx => tx(() => {
+    requirePerm(ctx, 'ea.manage');
+    const rawEntries = Array.isArray(ctx.body?.entries) ? ctx.body.entries : fail('请提供 entries 数组');
+    const settings = ensureSettings();
+    const nextVersion = (settings.mapping_version || 1) + 1;
+    const now = new Date().toISOString();
+    const validKinds = new Set(['category', 'region', 'logistics', 'payment']);
+    const ins = db.prepare('INSERT INTO ea_dictionary (id, kind, platform, raw_label, normalized_label, version, confirmed_by, confirmed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    const seen = new Set();
+    let saved = 0;
+    for (const e of rawEntries) {
+      const kind = normText(e.kind, 20);
+      if (!validKinds.has(kind)) fail('不支持的字典类型：' + kind);
+      const platform = e.platform ? normPlatform(e.platform) : '';
+      const rawLabel = normText(e.rawLabel, 160);
+      const normalizedLabel = normText(e.normalizedLabel, 160);
+      if (!rawLabel || !normalizedLabel) fail('字典原值与标准值不能为空');
+      const k = `${kind}|${platform}|${rawLabel.toLowerCase()}`;
+      if (seen.has(k)) fail('同一版本字典中存在重复原值：' + rawLabel, 409);
+      seen.add(k);
+      ins.run(uid(), kind, platform, rawLabel, normalizedLabel, nextVersion, ctx.user.name, now);
+      saved++;
+    }
+    db.prepare("UPDATE ea_settings SET mapping_version = ?, updated_at = ? WHERE id = 'default'").run(nextVersion, now);
+    const newRev = bumpRevision();
+    audit(ctx, '更新电商分析归一字典', `版本 v${nextVersion}（${saved} 条规则）`);
+    return { ok: true, mappingVersion: nextVersion, dataRevision: newRev, count: saved };
+  }));
+
+  route('GET', PREFIX + '/reports/:page', ctx => {
+    requirePerm(ctx, 'ea.view');
+    const page = ctx.params.page;
+    if (!['overview', 'platforms', 'trends', 'top50', 'categories', 'regions', 'fulfillment'].includes(page)) fail('不支持的报表视图：' + page, 404);
+    const settings = ensureSettings();
+    const f = parseFilters(ctx, ctx.query);
+    const data = queryFilteredData(f);
+    return buildReportView(page, f, data, settings);
+  });
+
+  // ---------- Phase 3: Full Reconciliation ----------
+  route('GET', PREFIX + '/reconcile', ctx => {
+    requirePerm(ctx, 'ea.view');
+    const settings = ensureSettings();
+    const f = parseFilters(ctx, ctx.query);
+    const data = queryFilteredData(f);
+
+    // 1. DB-level line sum vs order_versions.goods_cents check
+    const lineMismatches = db.prepare(`
+      SELECT v.id, v.goods_cents, COALESCE(SUM(l.subtotal_cents), 0) AS line_sum
+      FROM ea_orders o
+      JOIN ea_order_versions v ON v.id = o.current_version_id
+      LEFT JOIN ea_lines l ON l.version_id = v.id
+      WHERE o.current_version_id != ''
+      GROUP BY v.id
+      HAVING v.goods_cents != line_sum
+      LIMIT 20
+    `).all();
+
+    // 2. Cross-view mathematical closure on identical snapshot
+    const ov = buildReportView('overview', f, data, settings);
+    const pl = buildReportView('platforms', f, data, settings);
+    const tr = buildReportView('trends', f, data, settings);
+    const top = buildReportView('top50', f, data, settings);
+    const cat = buildReportView('categories', f, data, settings);
+    const reg = buildReportView('regions', f, data, settings);
+    const ful = buildReportView('fulfillment', f, data, settings);
+
+    const ovGoods = ov.summary.goodsSales;
+    const plGoods = pl.total.goodsSales;
+    const trGoods = round2(tr.rows.reduce((s, r) => s + r.goodsSales, 0) + (tr.missingDateGoodsSales || 0));
+    const topRankedGoods = top.rows.reduce((s, r) => s + r.goodsSales, 0);
+    const topGoods = round2(topRankedGoods + (top.summary.outsideTop50Sales || 0) + (top.summary.blankSku?.goodsSales || 0));
+    const catGoods = round2(cat.rows.reduce((s, r) => s + r.goodsSales, 0));
+    const regGoods = round2(reg.rows.reduce((s, r) => s + r.goodsSales, 0));
+    const logGoods = round2(ful.logistics.reduce((s, r) => s + r.goodsSales, 0));
+    const payGoods = round2(ful.payments.reduce((s, r) => s + r.goodsSales, 0));
+
+    const eq = (a, b) => Math.abs((a || 0) - (b || 0)) < 0.005;
+    const checks = [
+      { id: 'db_lines_vs_versions', label: '底层明细行小计之和 = 订单版本商品额', ok: lineMismatches.length === 0, detail: lineMismatches.length ? `差异订单 ${lineMismatches.length} 单` : '全部一致' },
+      { id: 'platforms_vs_overview', label: '平台与店铺合计 = 总览商品额', ok: eq(plGoods, ovGoods) && pl.total.orders === ov.summary.orders, expected: ovGoods, actual: plGoods },
+      { id: 'trends_vs_overview', label: '时间趋势（含缺日期） = 总览商品额', ok: eq(trGoods, ovGoods), expected: ovGoods, actual: trGoods },
+      { id: 'top50_vs_overview', label: '商品 TOP50 + 榜外 + 空 SKU = 总览商品额', ok: eq(topGoods, ovGoods), expected: ovGoods, actual: topGoods },
+      { id: 'categories_vs_overview', label: '类目结构（含未分类） = 总览商品额', ok: eq(catGoods, ovGoods), expected: ovGoods, actual: catGoods },
+      { id: 'regions_vs_overview', label: '地区分布（含未填写） = 总览商品额', ok: eq(regGoods, ovGoods), expected: ovGoods, actual: regGoods },
+      { id: 'logistics_vs_overview', label: '物流服务（含混合/未填） = 总览商品额', ok: eq(logGoods, ovGoods), expected: ovGoods, actual: logGoods },
+      { id: 'payments_vs_overview', label: '支付方式（含未知） = 总览商品额', ok: eq(payGoods, ovGoods), expected: ovGoods, actual: payGoods },
+    ];
+    return {
+      ok: checks.every(c => c.ok),
+      checkedAt: new Date().toISOString(),
+      dataRevision: settings.data_revision,
+      totals: { orders: ov.summary.orders, lines: ov.summary.lines, qty: ov.summary.qty, goodsSales: ovGoods, orderAmount: ov.summary.orderAmount },
+      checks,
+    };
+  });
+
+  // ---------- Phase 3: 8-Sheet Excel Export Payload ----------
+  route('POST', PREFIX + '/export', ctx => {
+    requirePerm(ctx, 'ea.export');
+    const settings = ensureSettings();
+    const b = ctx.body || {};
+    if (b.expectedRevision != null && Number(b.expectedRevision) !== settings.data_revision) {
+      fail('数据版本已变化，请刷新报表后重新导出', 409);
+    }
+    const q = new URLSearchParams();
+    for (const k of ['from', 'to', 'platform', 'shopIds', 'status', 'currency', 'batchId', 'sku', 'granularity', 'mode', 'dictVersion']) {
+      if (b[k] != null && b[k] !== '') q.set(k, String(b[k]));
+    }
+    const f = parseFilters(ctx, q);
+    const data = queryFilteredData(f);
+
+    const ov = buildReportView('overview', f, data, settings);
+    const pl = buildReportView('platforms', f, data, settings);
+    const tr = buildReportView('trends', f, data, settings);
+    const top = buildReportView('top50', f, data, settings);
+    const cat = buildReportView('categories', f, data, settings);
+    const reg = buildReportView('regions', f, data, settings);
+    const ful = buildReportView('fulfillment', f, data, settings);
+
+    const now = new Date().toISOString();
+    const s = ov.summary;
+    const sheets = [
+      {
+        name: '说明',
+        headers: ['项目', '内容'],
+        rows: [
+          ['导出时间', now],
+          ['数据版本 (data_revision)', settings.data_revision],
+          ['指标版本 (metric_version)', settings.metric_version],
+          ['字典版本 (mapping_version)', f.dictVersion || settings.mapping_version],
+          ['日期范围', (f.from || '不限') + ' ~ ' + (f.to || '不限')],
+          ['平台筛选', safeExcelText(f.platform || '全部平台')],
+          ['授权店铺数', f.shopIds.length],
+          ['状态口径', f.status],
+          ['币种口径', f.currency],
+          ['SKU 筛选', safeExcelText(f.sku || '全部')],
+          ['排除：缺日期订单', ov.meta.excluded.missingDate],
+          ['排除：非当前币种订单', ov.meta.excluded.nonCurrency],
+          ['隔离声明', '独立历史订单分析通道数据，不含正式 ERP 销售单、不扣库存、不产生应收'],
+        ],
+      },
+      {
+        name: '总览',
+        headers: ['指标', '数值', '说明'],
+        rows: [
+          ['商品销售额', s.goodsSales, '主口径：商品小计之和'],
+          ['订单金额', s.orderAmount, safeExcelText(s.orderAmountNote)],
+          ['有效订单数', s.orders, s.crossShopOrderNoCollision ? `跨店重号：仅按订单号 ${s.orderNoOnlyCount} 单` : '按平台+店铺+订单号去重'],
+          ['售出件数', s.qty, ''],
+          ['明细行数', s.lines, ''],
+          ['客单价 (AOV)', s.aov ?? '', ''],
+          ['客单中位数', s.medianOrderAmount ?? '', ''],
+          ['件单价', s.unitPrice ?? '', ''],
+          ['单均件数', s.avgQtyPerOrder ?? '', ''],
+          ['多品订单占比 (%)', s.multiSkuRate ?? '', `${s.multiSkuOrders} 单`],
+          ['COD 占比 (%)', s.codRate ?? '', `${s.codOrders} 单`],
+          ['加权折扣 (%)', s.discount.weightedDiscountPct ?? '', `原价总额 ${s.discount.listPriceTotal}`],
+          ['简单平均折扣 (%)', s.discount.simpleAvgDiscountPct ?? '', `有效行 ${s.discount.validListPriceLines}`],
+          ['复购率 (%)', s.buyer.repeatBuyerRate ?? '', s.buyer.unavailableReason || `有效买家 ${s.buyer.uniqueBuyers}，复购 ${s.buyer.repeatBuyers}`],
+          ['发货时效 P50 / P90 (小时)', s.shipHoursP50 ?? '', s.shipHoursP90 != null ? `P90=${s.shipHoursP90}，有效 ${s.shipValidOrders} 单` : ''],
+          ['发货至完成 P50 / P90 (天)', s.completeDaysP50 ?? '', s.completeDaysP90 != null ? `P90=${s.completeDaysP90}，有效 ${s.completeValidOrders} 单` : ''],
+        ],
+      },
+      {
+        name: '平台与店铺',
+        headers: ['层级', '平台', '店铺', '订单数', '件数', '商品销售额', '总体占比(%)', '平台内占比(%)', '客单价', '件单价', 'COD占比(%)', '发货P50(小时)', '完成P50(天)'],
+        rows: [
+          ...pl.platforms.flatMap(p => [
+            ['平台合计', safeExcelText(p.platform), '', p.orders, p.qty, p.goodsSales, p.sharePct ?? '', 100, p.aov ?? '', p.unitPrice ?? '', p.codRate ?? '', p.shipHoursP50 ?? '', p.completeDaysP50 ?? ''],
+            ...p.shops.map(sh => ['店铺', safeExcelText(p.platform), safeExcelText(sh.shopName), sh.orders, sh.qty, sh.goodsSales, sh.sharePct ?? '', sh.platformSharePct ?? '', sh.aov ?? '', sh.unitPrice ?? '', sh.codRate ?? '', sh.shipHoursP50 ?? '', sh.completeDaysP50 ?? '']),
+          ]),
+          ['全店重算合计', '', '', pl.total.orders, pl.total.qty, pl.total.goodsSales, 100, '', pl.total.aov ?? '', pl.total.unitPrice ?? '', pl.total.codRate ?? '', pl.total.shipHoursP50 ?? '', pl.total.completeDaysP50 ?? ''],
+        ],
+      },
+      {
+        name: '时间趋势',
+        headers: ['周期', '开始日', '结束日', '订单数', '件数', '商品销售额', '客单价', '成交天', '覆盖天', '日均销售额', '状态'],
+        rows: tr.rows.map(r => [safeExcelText(r.periodKey), r.startDate, r.endDate, r.orders, r.qty, r.goodsSales, r.aov ?? '', r.activeDays, r.coveredDays, r.dailyAvg ?? '', r.incomplete ? '未完整' : '完整']),
+      },
+      {
+        name: '商品TOP50',
+        headers: ['排名', '店铺SKU', '商品名称', '成交店铺数', '订单数', '销量', '销售额', '占比(%)', '累计占比(%)', '同码跨产品警示'],
+        rows: top.rows.map(r => [r.rank, safeExcelText(String(r.sku)), safeExcelText(r.title), r.shopCount, r.orders, r.qty, r.goodsSales, r.sharePct, r.cumSharePct, r.multiProductWarning ? `跨 ${r.productIdCount} 个产品ID` : '']),
+      },
+      {
+        name: '类目结构',
+        headers: ['层级', '类目路径', '明细行数', '订单数', '销量', '销售额', '总体占比(%)', '父类内占比(%)'],
+        rows: cat.rows.flatMap(c1 => [
+          ['一级类目', safeExcelText(c1.path), c1.lines, c1.orders, c1.qty, c1.goodsSales, c1.sharePct ?? '', 100],
+          ...c1.children.map(c2 => ['子类目', safeExcelText(c2.path), c2.lines, c2.orders, c2.qty, c2.goodsSales, c2.sharePct ?? '', c2.parentSharePct ?? '']),
+        ]),
+      },
+      {
+        name: '地区分布',
+        headers: ['省/州', '订单数', '件数', '商品销售额', '占比(%)', '客单价', 'COD占比(%)'],
+        rows: reg.rows.map(r => [safeExcelText(r.province), r.orders, r.qty, r.goodsSales, r.sharePct ?? '', r.aov ?? '', r.codRate ?? '']),
+      },
+      {
+        name: '履约与物流',
+        headers: ['维度', '分组', '订单数', '包裹数', '商品销售额', '订单占比(%)', '销售额占比(%)', '发货P50(小时)', '发货P90(小时)', '完成P50(天)', '完成P90(天)'],
+        rows: [
+          ...ful.logistics.map(l => ['物流服务', safeExcelText(l.service), l.orders, l.parcels, l.goodsSales, l.orderSharePct ?? '', l.sharePct ?? '', l.shipHoursP50 ?? '', l.shipHoursP90 ?? '', l.completeDaysP50 ?? '', l.completeDaysP90 ?? '']),
+          ...ful.payments.map(p => ['支付方式', safeExcelText(p.paymentType), p.orders, '', p.goodsSales, p.orderSharePct ?? '', p.sharePct ?? '', '', '', '', '']),
+        ],
+      },
+    ];
+
+    audit(ctx, '导出电商订单分析报表', `版本 r${settings.data_revision}，${s.orders} 单，${s.goodsSales} ${f.currency}`);
+    return {
+      ok: true,
+      exportedAt: now,
+      dataRevision: settings.data_revision,
+      fileName: `xerp-store-analytics-${now.slice(0, 10)}.xlsx`,
+      sheets,
+    };
   });
 
   route('GET', PREFIX + '/orders/:id', ctx => {
@@ -2063,11 +2660,12 @@ function create(d) {
       lines: db.prepare('SELECT * FROM ea_lines').all(),
       parcels: db.prepare('SELECT * FROM ea_parcels').all(),
       sources: db.prepare('SELECT * FROM ea_sources').all(),
+      dictionary: db.prepare('SELECT * FROM ea_dictionary').all(),
     };
   }
 
   function clearAll() {
-    for (const tbl of ['ea_stage', 'ea_chunks', 'ea_resolutions', 'ea_sources', 'ea_parcels', 'ea_lines', 'ea_order_versions', 'ea_orders', 'ea_files', 'ea_batches', 'ea_shop_access', 'ea_shops']) {
+    for (const tbl of ['ea_stage', 'ea_chunks', 'ea_resolutions', 'ea_sources', 'ea_parcels', 'ea_lines', 'ea_order_versions', 'ea_orders', 'ea_files', 'ea_batches', 'ea_shop_access', 'ea_shops', 'ea_dictionary']) {
       db.prepare(`DELETE FROM ${tbl}`).run();
     }
     bumpRevision();
@@ -2106,9 +2704,10 @@ function create(d) {
     insTable('ea_lines', eaData.lines);
     insTable('ea_parcels', eaData.parcels);
     insTable('ea_sources', eaData.sources);
+    insTable('ea_dictionary', eaData.dictionary);
     if (eaData.settings && eaData.settings.data_revision) {
-      db.prepare("UPDATE ea_settings SET data_revision = ?, updated_at = ? WHERE id = 'default'")
-        .run(Math.max(1, Number(eaData.settings.data_revision) || 1), new Date().toISOString());
+      db.prepare("UPDATE ea_settings SET data_revision = ?, mapping_version = ?, updated_at = ? WHERE id = 'default'")
+        .run(Math.max(1, Number(eaData.settings.data_revision) || 1), Math.max(1, Number(eaData.settings.mapping_version) || 1), new Date().toISOString());
     }
   }
 
