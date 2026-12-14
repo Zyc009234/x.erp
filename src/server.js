@@ -22,6 +22,7 @@ const { DatabaseSync } = require('node:sqlite');
 
 const VERSION = '2.21.4';
 const AGRI=require('./agri-grain');
+const EA=require('./ecommerce-analytics');
 const FX=require('./currency');
 const fxSettings=()=>getMeta('settings',{});
 const fxConvert=(amount,from,to)=>FX.convert(amount,from,to,fxSettings());
@@ -118,7 +119,7 @@ db.exec(`
   }
 }
 try { db.exec('ALTER TABLE users ADD COLUMN perms TEXT'); } catch (e) {}  // 细化权限（JSON 数组），NULL 表示旧账号：拥有全部业务权限
-let openApi = null, gap = null, businessExtras = null;
+let openApi = null, gap = null, businessExtras = null, ecommerceAnalytics = null;
 const S = {
   list: db.prepare('SELECT data FROM docs WHERE col = ? ORDER BY rowid DESC'),
   get: db.prepare('SELECT data FROM docs WHERE col = ? AND id = ?'),
@@ -288,7 +289,8 @@ const PERMS = [
   ['ship.view', '查看运单、快递账单与运费统计', 'shipping'], ['ship.edit', '登记运单（快递单号、称重）', 'shipping'],
   ['ship.rate', '维护快递公司与报价', 'shipping'], ['ship.bill', '导入快递账单、对账确认', 'shipping'],
   ...AGRI.permissions.map(([k,n])=>[k,n,'agri']),
-  ['agri', '旧版农业权限（兼容原角色；请使用下方分项授权）', 'agri']
+  ['agri', '旧版农业权限（兼容原角色；请使用下方分项授权）', 'agri'],
+  ...EA.permissions
 ];
 const PERM_KEYS = PERMS.map(p => p[0]);
 const PERM_MOD = Object.fromEntries(PERMS.map(p => [p[0], p[2]]));
@@ -307,7 +309,7 @@ const DEFAULT_ROLES = [
   ['r_acct', '成本会计', '查看全部单据与金额，导出对账', ['inv.view', 'inv.cost', 'inv.price', 'inv.export', 'inv.print', 'inv.others', 'prod.view', 'finance', 'reports', 'ship.view', 'ship.bill']],
   ['r_read', '只读查询', '只能查看和打印，不能改动库存', ['inv.view', 'inv.print', 'inv.export', 'inv.others', 'prod.view']],
   ['r_sales', '销售业务员', '只看自己负责的客户、开销售单与个人业绩报表', ['dashboard', 'sales', 'parties', 'prod.view', 'reports', 'expense']],
-  ['r_staff', '业务员', '旧版「业务员」：全部业务功能（不含用户与数据管理）', PERM_KEYS]
+  ['r_staff', '业务员', '旧版「业务员」：全部业务功能（不含用户与数据管理）', PERM_KEYS.filter(k => !k.startsWith('ea.'))]
 ];
 db.exec('CREATE TABLE IF NOT EXISTS roles (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, descr TEXT, perms TEXT NOT NULL, builtin INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0, created_at TEXT)');
 try { db.exec('ALTER TABLE users ADD COLUMN role_id TEXT'); } catch (e) {}
@@ -5906,6 +5908,7 @@ function backup() {
   data.ecommerce = ecommerceBackup();
   data.projectManagement = pmBackup();
   data.openApi = openApi?.backup();
+  data.ecommerceAnalytics = ecommerceAnalytics?.backup();
   const roles = db.prepare('SELECT id, name, perms, created_at FROM roles').all();
   return { app: 'XERP', version: VERSION, legacyCategories: [...new Set([...(getMeta('settings',{}).categories||[]),...data.products.map(p=>p.category)].filter(v=>{if(!v||typeof v!=='string'||v.length>500)return false;try{categoryName(v);return false;}catch{return true;}}))], exportedAt: new Date().toISOString(), settings: getMeta('settings', {}), counters: getMeta('counters', {}), roles, data };
 }
@@ -5979,6 +5982,7 @@ function restore(ctx) {
         insRole.run(r.id, name, perms, str(r.created_at, 40) || new Date().toISOString());
       }
     }
+    ecommerceAnalytics?.restoreData(src.ecommerceAnalytics, { forceClearAnalytics: !!b.forceClearAnalytics });
     setMeta('counters', b.counters && typeof b.counters === 'object' && !Array.isArray(b.counters) ? b.counters : {});
     audit(ctx, '导入备份', `商品 ${src.products.length}，销售单 ${src.sales.length}`);
   });
@@ -12367,6 +12371,7 @@ route('DELETE', '/api/roles/:id', ctx => {
   const n = db.prepare('SELECT COUNT(*) AS n FROM users WHERE role_id = ? AND role <> \'admin\'').get(r.id).n;
   if (n) fail(`还有 ${n} 个账号使用该角色，请先给他们换角色`);
   db.prepare('DELETE FROM roles WHERE id = ?').run(r.id);
+  db.prepare('DELETE FROM ea_shop_access WHERE role_id = ?').run(r.id);
   audit(ctx, '删除角色', r.name);
 }, { admin: true });
 route('DELETE', '/api/users/:id', ctx => {
@@ -12498,7 +12503,7 @@ route('POST', '/api/reset-demo', ctx => tx(() => { writeAll(seed()); setMeta('co
 // 清空前要再输一次当前账号的登录密码，防止误点或别人用你没锁的电脑清掉数据
 route('POST', '/api/clear', ctx => {
   if (!checkPwd(ctx.user, ctx.body.password)) fail('密码不正确，数据没有清空');
-  tx(() => { writeAll({}); setMeta('counters', {}); audit(ctx, '清空业务数据'); });
+  tx(() => { writeAll({}); ecommerceAnalytics?.clearAll(); setMeta('counters', {}); audit(ctx, '清空业务数据'); });
 }, { admin: true });
 
 /* ================= 消息通知：库存预警 / 应收逾期 / 生日提醒 / 待审批 / 经营日报，通道支持群机器人与邮件 ================= */
@@ -12890,6 +12895,7 @@ const DEMO_BLOCK = [/^POST \/api\/document-files\//,/^POST \/api\/projects\/[^/]
   /^(PUT|DELETE) \/api\/products\/[^/]+\/image$/, /^POST \/api\/expenses\/[^/]+\/images$/, /^\/api\/cloud\//];  // 商品图片：公开演示里不让传图，免得有人传不合适的图片给别的访客看
 // 在线演示跑在本机 Caddy 后面：只有来自本机的连接才信任 X-Forwarded-For，否则所有访客都是 127.0.0.1，一人输错密码会锁住所有人
 businessExtras=AGRI.create({route,get,list,put,del,tx,fail,uid,str,today,audit,gap,db,RAW,getMeta,setMeta,settings:()=>getMeta('settings',{}),visibleData,canSeeContract,canEditContract:(ctx,o)=>canSeeContract(o,ctx)&&(['sales','purchase','grain.contract','finance'].some(p=>ctx.perms.has(p))),canEditTemplates:ctx=>['sales','purchase','grain.contract','finance'].some(p=>ctx.perms.has(p)),canSeeCustomer,financeAccess:(ctx,o,write)=>financeAttachment({...ctx,params:{...ctx.params,id:o.id}},write),parseUpload:parseDocFileUpload,approveStockDoc,payGrainDoc,maskGrainDoc,unitQty,nextNo,orderTotal,saveContract,saveStockDoc,maskStockDoc,createFarmLog});
+ecommerceAnalytics = EA.create({ db, route, tx, fail, uid, str, audit, getMeta, setMeta, settings: () => getMeta('settings', {}) });
 function clientIp(req) {
   const peer = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
   if (process.env.XERP_PORTAL_CHILD === '1' && (peer === '127.0.0.1' || peer === '::1') && req.headers['x-xerp-client-ip']) return String(req.headers['x-xerp-client-ip']).slice(0,80);
