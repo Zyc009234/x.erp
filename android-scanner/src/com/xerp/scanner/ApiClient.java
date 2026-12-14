@@ -133,8 +133,8 @@ public final class ApiClient {
                 case 400: return "请求参数不正确，请检查填写内容";
                 case 401: return "登录已失效，请重新登录";
                 case 403: return "当前账号没有该操作权限";
-                case 404: return "服务端不支持该功能，请升级服务端到最新版本";
-                case 409: return "数据已存在或发生冲突";
+                case 404: return "未找到记录或接口，请刷新列表并检查服务器地址与版本";
+                case 409: return "数据有冲突，请刷新核对是否已保存，勿重复提交";
                 case 413: return "上传内容太大，请压缩后重试";
                 case 429: return "操作过于频繁，请稍后再试";
                 case 500: return "服务器处理出错，请稍后重试";

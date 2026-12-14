@@ -136,3 +136,23 @@ test('04 portal decodes fragmented UTF-8 and API rejects a status 200 HTML fallb
  Object.assign(c,{busy(){},LS:{get(){}},fetch:async()=>({status:200,ok:true,json(){throw Error('html')}})});
  vm.runInNewContext(piece('async function api(','async function reload('),c);await assert.rejects(c.api('POST','/api/orders',{}),/核对/);
 });
+test('05 Android back closes party before order, skips underlying form',()=>{
+ const party={querySelector:()=>true,closeParty:()=>closed++};let closed=0;
+ const ctx={window:{},$:k=>k==='#oPartyBox'?party:null,closePicker:()=>false};
+ vm.runInNewContext(piece('  window.__xerpBack = () => {',"  $('#lBtn').insertAdjacentHTML('afterend'"),ctx);
+ assert.equal(ctx.window.__xerpBack(),true);assert.equal(closed,1);
+});
+test('05 invalid line focuses actual control with name and ordinal even after blank rows',()=>{
+ let found=false,notice,selector;
+ const item={productId:'p'},ctx={prodOf:()=>({name:'网线'}),toast:m=>notice=m,$:()=>({querySelector:s=>{selector=s;return {focus:()=>found=true}}})};
+ vm.runInNewContext(piece('function invalidOrderField','function orderLineAmount'),ctx);
+ ctx.invalidOrderField([{},item],item,'price','请填写单价');
+ assert.equal(found,true);assert.match(selector,/data-i="1".*price/);assert.match(notice,/第 2 行.*网线.*填写单价/);
+});
+test('05 export streams off UI thread, print view is released and only main-frame status fails connection',()=>{
+ const main=client('MainActivity');
+ assert.match(main,/REQ_SAVE\) \{[\s\S]*?new Thread\([\s\S]*?openOutputStream/);
+ assert.match(main,/delegate.onFinish\(\).*releasePrintView/);
+ assert.match(main,/onReceivedHttpError[\s\S]*?!req.isForMainFrame\(\)/);
+ assert.doesNotMatch(html,/抹零：—/);assert.match(scanner('MainActivity'),/photo.onSnapshot\(null,null,msg\)/);
+});

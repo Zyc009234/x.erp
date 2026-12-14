@@ -61,6 +61,7 @@ public class MainActivity extends Activity {
     private boolean modalCameraLock = false;
     private boolean oneShotPrevCam = false;
     private Runnable pendingAfterCamPerm;
+    private CameraScannerView.SnapshotCallback requestedPhoto;
     private Runnable logoChangedCallback;
 
     private CodeCallback oneShotCallback;
@@ -300,12 +301,18 @@ public class MainActivity extends Activity {
         if (req == REQ_CAM) {
             boolean granted = res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED;
             Runnable after = pendingAfterCamPerm;
+            CameraScannerView.SnapshotCallback photo = requestedPhoto;
+            requestedPhoto = null;
             pendingAfterCamPerm = null;
             boolean want = pendingCameraOpen;
             pendingCameraOpen = false;
             if (granted) {
                 if (after != null) after.run();
                 else if (want) setCameraOpen(true);
+            } else if (photo != null) {
+                String msg="拍照需要相机权限，请在系统设置中允许相机权限，或从相册选择";
+                Ui.toast(this,msg);
+                photo.onSnapshot(null,null,msg);
             } else {
                 Ui.toast(this, "未授予相机权限，可使用蓝牙扫码枪或手动输入条码");
             }
@@ -499,6 +506,7 @@ public class MainActivity extends Activity {
 
     public void takeLiveSnapshot(CameraScannerView.SnapshotCallback cb) {
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestedPhoto = cb;
             pendingAfterCamPerm = () -> takeLiveSnapshot(cb);
             requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAM);
             return;

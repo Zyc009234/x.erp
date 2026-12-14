@@ -65,8 +65,8 @@ test('combo UI 手机键盘缩短可视区域并改变偏移，收起后还原',
   view.height=800;view.send('resize');assert.equal(section.style.height,'80%');key('Escape');
   assert.equal(view.handlers.size,0);
 });
-test('combo UI 手机搜索框默认不拉起软键盘，触摸后可输入',()=>{
-  const {query,key}=mount({mobile:true});assert.equal(query.inputMode,'none');
+test('combo UI 手机搜索框打开即可输入',()=>{
+  const {query,key}=mount({mobile:true});assert.equal(query.inputMode,'text');
   query.blur=()=>{};query.onpointerdown();assert.equal(query.inputMode,'text');key('Escape');
 });
 test('combo UI 点击直接按 ID 选一次，关闭后卸载监听',()=>{

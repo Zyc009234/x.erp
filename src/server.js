@@ -954,7 +954,7 @@ function login(ctx, body) {
   const f = loginFails.get(ctx.ip) || { n: 0, t: 0 };
   if (f.n >= 10 && Date.now() - f.t < 10 * 60e3) fail('登录失败次数过多，请 10 分钟后再试', 429);
   const u = S.userByName.get(str(body.username, 32));
-  if (!u || !checkPwd(u, body.password)) { loginFails.set(ctx.ip, { n: f.n + 1, t: Date.now() }); fail('用户名或密码错误', 401); }
+  if (!u || !checkPwd(u, body.password)) { loginFails.set(ctx.ip, { n: f.n + 1, t: Date.now() }); fail('用户名或密码错误，请核对账号与大小写，仍无法登录请联系管理员重置密码', 401); }
   loginFails.delete(ctx.ip);
   const token = crypto.randomBytes(32).toString('hex');
   db.prepare('DELETE FROM sessions WHERE expires < ?').run(Date.now());

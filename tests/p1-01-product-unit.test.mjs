@@ -39,7 +39,7 @@ function page(p, kind, record = null, redo = false) {
     part('const defaultProdUnit =','const catMatch ='),part('const lineQty =','function parseQty('),
     part('const prodLabel =','function findProductByAgriQr'),part('const COMBO_LIMIT =','function comboMobile'),
     part('function addPicked(','function docModal('),part('function uxOrderPayload(','function uxDraftLocalKey('),
-    part('function orderLineAmount(','function orderModal('),init,
+    part('function invalidOrderField(','function orderModal('),init,
     part('  const pick = (i,',"  tb.addEventListener('change'",src),
     'if (!draft.items.length) draft.items.push(blank());',
     'this.rows=draft.items; this.display=i=>unitSel(db.products[0],draft.items[i].unit,i);',

@@ -77,7 +77,7 @@ test('actual category manager offers second-level parents, excludes third-level 
  nodes['#nlN0']={dataset:{old:'电子产品'},value:'设备/电子产品',focus(){}};c.nlRename('cat',0);assert.equal(calls.length,count);assert.match(messages.at(-1)[0],/三级/);c.nlDel('cat',0);assert.equal(confirmations.length,0);assert.match(messages.at(-1)[0],/子分类/);
 });
 test('product picker and inventory/product filters use prefix matching, and department management keeps its original behavior',()=>{
- const a=html.indexOf('function productPicker('),b=html.indexOf('/* ----------',a);const picker=html.slice(a,b);assert.match(picker,/catPaths\(db.products.map/);assert.match(picker,/catMatch\(p.category \|\| '未分类',cat\)/);
+ const a=html.indexOf('function productPicker('),b=html.indexOf('/* ----------',a);const picker=html.slice(a,b);assert.match(picker,/catPaths\(available.map/);assert.match(picker,/catMatch\(p.category \|\| '未分类',cat\)/);
  const c=ui();c.db.products=[{category:paths[2]},{category:paths[1]},{category:'电子产品/手机壳/玻璃'}];assert.equal(run(c,"db.products.filter(p=>catMatch(p.category,'电子产品/手机')).length"),2);
  assert.match(html,/test:\(p, v\) => catMatch\(p.category, v\)/);assert.match(html,/dept: \{title:'部门'/);
 });

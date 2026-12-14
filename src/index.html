@@ -334,8 +334,8 @@ body.combo-open #scanFab{visibility:hidden}
 .doc-sum b{font-size:16px}
 .confirm-ic{width:48px;height:48px;border-radius:50%;display:grid;place-items:center;margin-bottom:12px}
 
-.toasts{position:fixed;top:72px;right:20px;z-index:200;display:flex;flex-direction:column;gap:8px;align-items:flex-end;pointer-events:none}.toasts>*{pointer-events:auto}
-.toast{background:var(--panel);border:1px solid var(--border);box-shadow:0 10px 30px rgba(0,0,0,.15);border-radius:10px;padding:10px 16px;display:flex;align-items:center;gap:8px;max-width:min(420px,calc(100vw - 24px));overflow-wrap:anywhere;word-break:break-word;animation:pop .2s;font-weight:500}
+.toasts{max-height:38vh;max-height:38dvh;overflow-y:auto;overscroll-behavior:contain;position:fixed;top:72px;right:20px;z-index:200;display:flex;flex-direction:column;gap:8px;align-items:flex-end;pointer-events:none}.toasts>*{pointer-events:auto}
+.toast{flex-shrink:0;background:var(--panel);border:1px solid var(--border);box-shadow:0 10px 30px rgba(0,0,0,.15);border-radius:10px;padding:10px 16px;display:flex;align-items:center;gap:8px;max-width:min(420px,calc(100vw - 24px));overflow-wrap:anywhere;word-break:break-word;animation:pop .2s;font-weight:500}
 .toast.success svg{color:var(--green)}.toast.error svg{color:var(--red)}.toast.info svg{color:var(--blue)}
 .setting-row{display:flex;justify-content:space-between;align-items:center;padding:16px 0;border-bottom:1px solid var(--border);gap:16px}
 .setting-row:last-child{border-bottom:none}
@@ -1280,12 +1280,16 @@ async function initInterfaceLanguage(){
 let charts = [];
 const ui = {}, lists = {};
 function toast(msg, type = 'success') {
+  if(type==='error'){
+    const existing=[...document.querySelectorAll('#toasts .error')].find(n=>n.dataset.message===String(msg));
+    if(existing){existing.parentNode.prepend(existing);existing.parentNode.scrollTop=0;return;}
+  }
   const el = document.createElement('div');
   el.className = 'toast ' + type;
   el.innerHTML = ic(type === 'success' ? 'check' : type === 'error' ? 'alert' : 'info') + esc(msg);
   $('#toasts').appendChild(el);
   if(typeof uxNoticeHistory!=='undefined'){uxNoticeHistory.unshift({at:fmtTime(new Date()),message:String(msg)});if(uxNoticeHistory.length>100)uxNoticeHistory.pop();}
-  if(type==='error'){el.setAttribute('role','alert');const close=document.createElement('button');close.textContent='关闭';close.onclick=()=>el.remove();el.append(close);}else setTimeout(() => { el.style.transition = '.3s'; el.style.opacity = 0; setTimeout(() => el.remove(), 300); }, 3000);
+  if(type==='error'){el.dataset.message=String(msg);el.parentNode.prepend(el);el.parentNode.scrollTop=0;el.setAttribute('role','alert');const close=document.createElement('button');close.textContent='关闭';close.onclick=()=>el.remove();el.append(close);}else setTimeout(() => { el.style.transition = '.3s'; el.style.opacity = 0; setTimeout(() => el.remove(), 300); }, 3000);
 }
 function syncScanFab() {
   const fab = document.getElementById('scanFab');
@@ -2777,7 +2781,7 @@ function resolveComboProduct(index, raw, allowed, {skuOnly=false, agri=false} = 
   const value = raw.trim(), q = value.toLowerCase();
   const match = (rows, code, qr) => {
     const candidates = rows.filter(r => allowed(r.p));
-    if (candidates.length !== 1) return {error:candidates.length ? '匹配到多个商品，请点选' : '该商品不可选', code, qr, candidates};
+    if (candidates.length !== 1) return {error:candidates.length ? '匹配到多个商品，请点选' : rows.every(r=>r.p.archived)?'商品已停用，不可选，请在商品管理启用后重选':'当前单据不能选择此商品，请检查商品类型或改选其他商品', code, qr, candidates};
     const p = candidates[0].p;
     const units = [p,...(p.units || [])].filter(u => u.barcode && u.barcode === code);
     if (units.length > 1) return {error:'条码对应多个单位，请核对商品档案'};
@@ -3004,7 +3008,7 @@ function mountSearchCombo(root, config) {
       query.oninput = e => {composing = !!e.isComposing; schedule();};
       query.oncompositionstart = () => {composing=true;};
       query.oncompositionend = () => {composing=false;schedule();};
-      if (!typing) query.inputMode = 'none';
+      query.inputMode = 'text';
       query.focus({preventScroll:true});
     }
     list.onpointerdown = e => {
@@ -3058,7 +3062,7 @@ function mountSearchCombo(root, config) {
 }
 
 
-function mountProductCombo(root, {getItems, apply, wh, exclude, create=false, agri=false, prices=false, external=false}) {
+function mountProductCombo(root, {getItems, apply, wh, exclude, create=false, agri=false, prices=false, quote, external=false}) {
   mountSearchCombo(root, input => {
     const items=getItems?.();
     const row = items?.[+input.dataset.i], field = input.dataset.k, skuOnly = field === 'sku';
@@ -3077,7 +3081,7 @@ function mountProductCombo(root, {getItems, apply, wh, exclude, create=false, ag
       if (r.p) return {...r,exact:true};
       if (external) return {raw};
       if (create && source==='enter' && comboCanCreate(raw,r,false) && !comboCandidates(productIndex(db.products),raw,allowed,skuOnly).count) return {raw,create:true};
-      return {error:r.qr ? '未匹配到条码或二维码，请核对商品档案' : '请选择匹配的商品'};
+      return {error:r.qr ? '未匹配到条码或二维码，请在商品管理检查基本单位和包装条码，未建档请先新增商品' : '请选择匹配的商品'};
     }
     function commit(result, target) {
       const i = items ? getItems().indexOf(row) : 0;
@@ -3095,7 +3099,7 @@ function mountProductCombo(root, {getItems, apply, wh, exclude, create=false, ag
       }
       if (result.p) {
         const p = productIndex(db.products).ids.get(result.p.id);
-        if (!p || !allowed(p)) return toast('该商品不可选','error');
+        if (!p || !allowed(p)) return toast('商品已停用或不符合单据要求，请刷新后重新选择','error');
         result.p = p;
       }
       apply(i,result,target);
@@ -3109,7 +3113,11 @@ function mountProductCombo(root, {getItems, apply, wh, exclude, create=false, ag
         const code = result.p === p || result.candidates ? result.code : unitByCode(p,raw) ? raw : '';
         const meta=[p.sku,p.spec,p.brand];
         if (can('inv.view')) meta.push(num(whQty(p,wh?.()))+' '+p.unit);
-        if (prices && canSalePrice() && p.price!=null) meta.push(money(p.price,salesCurrency()));
+        if (prices && canSalePrice() && p.price!=null) {
+          const unit=unitByCode(p,code)||quote?.unit(p)||p.unit;
+          const price=quote?quote.price(p,unit):p.price;
+          meta.push((quote?'参考价 ':'基本单位售价 ')+money(price,salesCurrency())+'/'+(quote?unit:p.unit));
+        }
         return {p,code,qr:result.qr || null,title:p.name,sub:meta.filter(Boolean).join(' · ')};
       });
       if (external && !result.p && !result.error) rows.push({title:raw?'使用输入内容':'清空',raw,action:true});
@@ -3202,7 +3210,8 @@ function productPicker({wh, have = [], onPick, newName}) {
   const sel = [], inDoc = new Set(have.filter(Boolean)), LIMIT = 300;
   const pr = db.products.some(p => p.price != null);
   const qOf = p => wh ? whQty(p, wh) : p.stock;
-  const catList = catPaths(db.products.map(p => p.category || '未分类')).sort((a, b) => a.localeCompare(b, 'zh'));
+  const available=db.products.filter(p=>!p.archived);
+  const catList = catPaths(available.map(p => p.category || '未分类')).sort((a, b) => a.localeCompare(b, 'zh'));
   let cat = '', kw = '';
   const hay = p => [p.sku, p.barcode, p.name, p.brand, p.spec, p.category, ...(p.units || []).map(u => u.barcode)].filter(Boolean).join(' ').toLowerCase();
   const rows = () => { const ks = kw.toLowerCase().split(/\s+/).filter(Boolean); return db.products.filter(p => !p.archived && (!cat || catMatch(p.category || '未分类',cat)) && ks.every(k => hay(p).includes(k))); };
@@ -3220,18 +3229,24 @@ function productPicker({wh, have = [], onPick, newName}) {
   if (typeof syncScanFab === 'function') syncScanFab();
   const drawSel = () => { $('#pkSel').innerHTML = sel.length ? `已选 <b>${sel.length}</b> 个商品 · <a class="link" id="pkClear">清空</a>` : '<span class="sub-t">点行勾选，可跨分类多选</span>'; $('#pkOk').disabled = !sel.length; };
   const drawCats = () => {
-    const n = c => db.products.filter(p => !p.archived&&catMatch(p.category || '未分类',c)).length;
-    $('#pkCats').innerHTML = [['', '全部商品', db.products.length], ...catList.map(c => [c, c, n(c)])].map(([v, l, k]) => `<button class="pk-cat ${v === cat ? 'on' : ''}" data-cat="${esc(v)}"><span>${esc(l)}</span><small>${k}</small></button>`).join('');
+    const counts=new Map();
+    for(const p of available){
+      const parts=(p.category||'未分类').split('/');
+      for(let j=1;j<=parts.length;j++){const key=parts.slice(0,j).join('/');counts.set(key,(counts.get(key)||0)+1);}
+    }
+    const n=c=>counts.get(c)||0;
+    $('#pkCats').innerHTML = [['', '全部商品', available.length], ...catList.map(c => [c, c, n(c)])].map(([v, l, k]) => `<button class="pk-cat ${v === cat ? 'on' : ''}" data-cat="${esc(v)}"><span>${esc(l)}</span><small>${k}</small></button>`).join('');
   };
+  let offset=0;
   const drawRows = () => {
-    const all = rows(), list = all.slice(0, LIMIT);
+    const all = rows(), list = all.slice(offset,offset+LIMIT);
     $('#pkRows').innerHTML = list.map(p => { const on = sel.includes(p.id), q = qOf(p); return `<tr class="pk-row ${on ? 'on' : ''}" data-pid="${p.id}">
       <td><input type="checkbox" ${on ? 'checked' : ''} tabindex="-1"></td>
       <td><div class="pcell">${pimg(p, 32, false)}<div><b data-i18n-user>${esc(p.name)}</b>${inDoc.has(p.id) ? ' <span class="badge blue plain">已在单中</span>' : ''}<div class="sub-t">${esc(p.sku)}${p.brand ? ' · ' + esc(p.brand) : ''}${p.spec ? ' · ' + esc(p.spec) : ''}${p.barcode ? ' · ' + esc(p.barcode) : ''}</div></div></div></td>
       <td>${esc(p.category || '-')}</td><td>${esc(p.unit)}</td><td class="num ${q <= 0 ? 'neg' : ''}">${q}</td>${pr ? `<td class="num">${p.price != null ? money(p.price,salesCurrency()) : '-'}</td>` : ''}</tr>`; }).join('')
       || `<tr><td colspan="${pr ? 6 : 5}" class="sub-t" style="text-align:center;padding:24px">没有符合条件的商品${can('prod.edit') ? `，<a class="link" id="pkNewLink">新建「${esc(kw || '新商品')}」</a>` : ''}</td></tr>`;
     $('#pkAll').checked = list.length > 0 && list.every(p => sel.includes(p.id));
-    $('#pkNote').textContent = all.length > LIMIT ? `共 ${all.length} 个，只显示前 ${LIMIT} 个，请搜索或选分类缩小范围` : `共 ${all.length} 个`;
+    $('#pkNote').innerHTML = `共 ${all.length} 个`+(all.length>LIMIT?` <button class="btn sm" data-pstep="-1" ${!offset?'disabled':''}>上一页</button> ${offset/LIMIT+1} / ${Math.ceil(all.length/LIMIT)} <button class="btn sm" data-pstep="1" ${offset+LIMIT>=all.length?'disabled':''}>下一页</button>`:'');
   };
   const toggle = (id, on) => { const k = sel.indexOf(id); if (on === undefined) on = k < 0; if (on && k < 0) sel.push(id); if (!on && k >= 0) sel.splice(k, 1); };
   const done = () => { if (!sel.length) return; const ids = [...sel]; closePicker(); onPick(ids); };
@@ -3241,13 +3256,14 @@ function productPicker({wh, have = [], onPick, newName}) {
     if (e.target.id === 'pkClear') { sel.length = 0; drawRows(); drawSel(); return; }
     if (e.target.closest('#pkNewBtn') || e.target.id === 'pkNewLink') return quickNew();
     if (e.target.closest('#pkNew')) return;
-    const c = e.target.closest('[data-cat]'); if (c) { cat = c.dataset.cat; drawCats(); drawRows(); return; }
-    if (e.target.id === 'pkAll') { const on = e.target.checked; rows().slice(0, LIMIT).forEach(p => toggle(p.id, on)); drawRows(); drawSel(); return; }
+    if (e.target.dataset?.pstep){offset+=LIMIT*(+e.target.dataset.pstep);drawRows();$('.pk-list').scrollTop=0;return;}
+    const c = e.target.closest('[data-cat]'); if (c) { offset=0;cat = c.dataset.cat; drawCats(); drawRows(); return; }
+    if (e.target.id === 'pkAll') { const on = e.target.checked; rows().slice(offset,offset+LIMIT).forEach(p => toggle(p.id, on)); drawRows(); drawSel(); return; }
     const r = e.target.closest('[data-pid]'); if (r) { toggle(r.dataset.pid); drawRows(); drawSel(); }
   });
   m.addEventListener('dblclick', e => { const r = e.target.closest('[data-pid]'); if (r) { toggle(r.dataset.pid, true); done(); } });
   $('#pkOk').onclick = done;
-  $('#pkKw').addEventListener('input', e => { kw = e.target.value.trim(); if (kw && cat) { cat = ''; drawCats(); } drawRows(); });  // 搜索时在全部商品里找
+  $('#pkKw').addEventListener('input', e => { offset=0;kw = e.target.value.trim(); if (kw && cat) { cat = ''; drawCats(); } drawRows(); });  // 搜索时在全部商品里找
   // 回车：只剩一个商品就勾上并清空搜索框，方便连续输入（扫码也行）
   $('#pkKw').addEventListener('keydown', e => {
     if (e.key !== 'Enter') return; e.preventDefault();
@@ -3276,7 +3292,8 @@ function productPicker({wh, have = [], onPick, newName}) {
     $('#qnName').value ? $('#qnSku').focus() : $('#qnName').focus();
     $('#qnBack').onclick = () => { if (newName) return closePicker(); main.hidden = false; box.hidden = true; foot.hidden = false; nf.hidden = true; m.querySelector('.m-head h3').textContent = '选择商品'; $('#pkKw').focus(); };
     $('#qnOk').onclick = async () => {
-      const v = {sku:$('#qnSku').value.trim(), barcode:$('#qnBar').value.trim(), name:$('#qnName').value.trim(), spec:$('#qnSpec').value.trim(), category:$('#qnCat').value.trim(), unit:$('#qnUnit').value.trim() || '个', stock:0, safety:0};
+      const v = {sku:$('#qnSku').value.trim(), barcode:$('#qnBar').value.trim(), name:$('#qnName').value.trim(), spec:$('#qnSpec').value.trim(), category:$('#qnCat').value.trim(), unit:$('#qnUnit').value.trim(), stock:0, safety:0};
+      if (!v.unit) return toast('请填写基本单位','error'),$('#qnUnit').focus();
       if (co && $('#qnCost')) v.cost = +$('#qnCost').value || 0;
       if (sp && $('#qnPrice')) v.price = +$('#qnPrice').value || 0;
       if (!v.sku) return toast('请填写商品编码', 'error'), $('#qnSku').focus();
@@ -3569,7 +3586,7 @@ function docModal(dir, productId, type0, src, editDoc) {
     const b = e.target.closest('[data-del]'); if (b) { draft.items.splice(+b.dataset.del, 1); if (!draft.items.length) draft.items.push(blank()); renderItems(); }
   });
   $('#dAdd').onclick = () => { draft.items.push(blank()); renderItems(true); };
-  mountLineCombo(tb,draft,pick,{agri:true,wh:()=>draft.wh,create:dir==='in' && can('prod.edit'),prices:sp && dir==='out'});
+  mountLineCombo(tb,draft,pick,{agri:true,wh:()=>draft.wh,create:dir==='in' && can('prod.edit'),prices:sp && dir==='out',quote:{unit:p=>/销售/.test(String(type0||''))?defaultUnitFor(p,'sales'):p.unit,price:outSalePrice}});
   $('#dPick').onclick = () => productPicker({wh:draft.wh, have:draft.items.map(i => i.productId), onPick:ids => addPicked(draft, blank, pick, ids)});
   if ($('#dSnIn')) {
     const updSnCnt = () => {
@@ -3873,7 +3890,7 @@ const SALES_PRINT_COLUMNS=[['idx','序号',5],['name','商品名称',18],['spec'
 const SALES_PRINT_CSS = `.sales-print .sales-meta{display:grid;grid-template-columns:1.05fr 1.8fr;gap:3mm;align-items:start;margin:3mm 0 2mm;line-height:1.5}
 .sales-print .sales-meta>div{min-width:0;overflow-wrap:anywhere}
 .sales-print .sales-table{table-layout:fixed;min-width:0}.sales-print .sales-table th,.sales-print .sales-table td{overflow-wrap:anywhere;vertical-align:middle}
-.sales-print .sales-table .sales-number{overflow-wrap:anywhere;white-space:normal}.sales-print .sales-adjust,.sales-print .sales-receipt{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2mm;margin-top:2mm;line-height:1.5}
+.sales-print .sales-table .sales-number{overflow-wrap:anywhere;white-space:normal}.sales-print .sales-adjust,.sales-print .sales-receipt{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2mm;margin-top:2mm;line-height:1.5}
 .sales-print .sales-receipt{grid-template-columns:2fr 1fr}.sales-print .sales-notes{margin-top:2mm;line-height:1.5;overflow-wrap:anywhere}.sales-print .sales-contact{display:flex;justify-content:space-between;gap:4mm;margin-top:1mm;line-height:1.5;overflow-wrap:anywhere}
 .sales-print .sales-brand{display:flex;justify-content:space-between;gap:3mm;margin-top:3mm}.sales-print .s-sign{margin-top:3mm}.sales-print .sales-total{line-height:1.5}`;
 function salesGroupNumber(value) {
@@ -3907,7 +3924,7 @@ function salesPrintPage(o, { showMoney, tpl, items, offset = 0, page = 1, pages 
     ${d.stamp ? `<div class="slip-stamp">${esc(d.stamp)}</div>` : ''}<div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>${esc(tpl.title || '销售单')}</h2></div>
     <div class="sales-meta"><div>单据编号：<b>${esc(value('no'))}</b><br>单据日期：${esc(value('date'))}${value('wh') ? `<br>仓库：${esc(value('wh'))}` : ''}</div><div>客户名称：${esc(value('party'))}<br>收货地址：${esc(value('address') || '—')}${value('contact') ? `<br>收货联系：${esc(value('contact'))}` : ''}</div></div>
     <table class="sales-table"><colgroup>${allCols.map(c=>`<col${width(c)?` style="width:${width(c)}"`:''}>`).join('')}</colgroup><thead><tr>${allCols.map(c=>`<th${align(c)?` style="text-align:${align(c)}"`:''}>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>${rows.map((it,n) => `<tr>${allCols.map(c => `<td data-col="${c.k}"${align(c)?` style="text-align:${align(c)}"`:''} class="${['price','amount','qty'].includes(c.k) ? 'r sales-number' : ['idx','unit'].includes(c.k) ? 'c' : ''}">${esc(cell(c,it,n))}</td>`).join('')}</tr>`).join('')}</tbody><tfoot><tr>${subtotal}</tr><tr><td colspan="${allCols.length}" class="sales-total">合计：${moneyText(fullAmount)}${showMoney && tpl.upper !== false ? `　大写：${esc(currencyUpper(fullAmount,currency))}` : ''}</td></tr></tfoot></table>
-    <div class="sales-adjust"><span>整单优惠/抹零：${moneyText(d.discount)}</span><span>运费：${moneyText(d.shippingFee)}</span><span>抹零：—</span><span>本单应收：${moneyText(due)}</span></div>
+    <div class="sales-adjust"><span>整单优惠/抹零：${moneyText(d.discount)}</span><span>运费：${moneyText(d.shippingFee)}</span><span>本单应收：${moneyText(due)}</span></div>
     <div class="sales-receipt"><span>收款账户：${showMoney ? esc(accounts) : '—'}</span><span>本单实收：${moneyText(Math.max(0,(full.received||0)-(full.offset||0)))}</span></div>
     ${showMoney&&full.offset?'<div class="sales-receipt">非现金冲抵：'+moneyText(full.offset)+'</div>':''}
     <div class="sales-notes">备注：${esc(d.remark || '—')}</div><div class="sales-contact"><span>店铺地址：${esc(tpl.shopAddress || '—')}</span><span>店铺电话：${esc(tpl.shopPhone || '—')}</span></div>
@@ -7894,6 +7911,7 @@ function mountPartyCombo({ box, col, label }) {
   let shown = [], canAdd = false, hi = -1, open = false, creating = false, lastId = hidden.value;
   const emit = () => { if (hidden.value !== lastId) { lastId = hidden.value; hidden.dispatchEvent(new Event('change')); } };
   const close = () => { open = false; drop.classList.remove('open'); };
+  box.closeParty=close;
   const pick = p => {
     hidden.value = p ? p.id : '';
     inp.value = p ? p.name : '';
@@ -7993,6 +8011,12 @@ function mountPartyCombo({ box, col, label }) {
   });
 }
 // 商品明细跟入库单一样：输入编码 / 条码 / 名称搜索，扫码枪录入后回车；退货单可关联原单，按原单带出可退数量和单价
+function invalidOrderField(rows,item,key,reason){
+  const n=rows.indexOf(item),product=prodOf(item.productId);
+  const field=$('#oItems')?.querySelector?.(`[data-i="${n}"][data-k="${key}"]`);
+  field?.scrollIntoView?.({block:'center'});field?.focus();
+  toast(`第 ${n+1} 行「${item.productName||product?.name||''}」${reason}`,'error');
+}
 function orderLineAmount(i,mode){
   const rate=['zero','exempt'].includes(i.taxCategory)?0:Number(i.taxRate||0);
   const unit=Math.round((Number(i.price||0)*(mode==='exclusive'?1+rate/100:1)+Number.EPSILON)*1e6)/1e6;
@@ -8172,7 +8196,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   });
   tb.addEventListener('click', e => { const m = e.target.closest('[data-sp]'); if (m) { const tr = m.closest('tr'), inp = tr.querySelector('[data-k=price]'); draft.items[+inp.dataset.i].price = +m.dataset.sp;draft.items[+inp.dataset.i].priceEdited=true; renderItems(); return; } const b = e.target.closest('[data-del]'); if (b) { draft.items.splice(+b.dataset.del, 1); if (!draft.items.length) draft.items.push(blank()); renderItems(); } });
   $('#oAdd').onclick = () => { draft.items.push(blank()); renderItems(true); };
-  mountLineCombo(tb,draft,pick,{agri:true,create:kind==='purchase' && can('prod.edit'),prices:kind==='sales'});
+  mountLineCombo(tb,draft,pick,{agri:true,create:kind==='purchase' && can('prod.edit'),prices:kind==='sales',quote:{unit:p=>defaultUnitFor(p,kind),price:priceOf}});
   $('#oPick').onclick = () => productPicker({have:draft.items.map(i => i.productId), onPick:ids => addPicked(draft, blank, pick, ids)});
   if (!C.src) $('#oParty').onchange = e => { reprice(e.target.value);renderItems();draft.items.forEach(i=>agApplyPrice(kind,i,renderItems)); };
   if ($('#oAddress')) {
@@ -8283,11 +8307,12 @@ function orderModal(kind, id, srcId0, options = {}) {
     }
     if (!date) return toast('请选择日期', 'error');
     if (!items.length) return toast('请至少添加一个商品', 'error');
-    if (items.some(isQtyInvalid)) return toast('数量格式不正确（普通商品须为正整数，小数商品最多四位小数）', 'error');
-    const missing=items.find(i=>i.price==null||i.price===''||!Number.isFinite(+i.price));
-    if(missing){const line=draft.items.indexOf(missing);$('#oItems')?.querySelector?.(`[data-i="${line}"][data-k="price"]`)?.focus();return toast(`第 ${line+1} 行请填写单价，赠品请填 0`,'error');}
-    if (items.some(i => +i.price < 0)) return toast('单价不能为负', 'error');
-    if (items.some(i => +i.lineDiscount > orderLineAmount({...i,lineDiscount:0},$('#oTaxMode')?.value) + 0.001)) return toast('行小计不能小于 0', 'error');
+    const badQty=items.find(isQtyInvalid);
+    if(badQty)return invalidOrderField(draft.items,badQty,'qty','普通商品请输入正整数，小数商品最多四位小数');
+    const missing=items.find(i=>i.price==null||i.price===''||!Number.isFinite(+i.price)||+i.price<0);
+    if(missing)return invalidOrderField(draft.items,missing,'price','请填写非负单价，赠品请填 0');
+    const badDiscount=items.find(i=>+i.lineDiscount>orderLineAmount({...i,lineDiscount:0},$('#oTaxMode')?.value)+0.001);
+    if(badDiscount)return invalidOrderField(draft.items,badDiscount,'lineDiscount','行小计不能小于 0，请减少行优惠');
     if (disc() < 0 || disc() > sum(items, sub) + 0.001) return toast('优惠金额要在 0 到明细合计之间', 'error');
     let flowPayload = {};
     if (kind === 'purchase' && $('#poFlowMode')) {
@@ -17020,6 +17045,8 @@ if (NATIVE) {
   // 返回键：先关弹窗、下拉、侧栏，处理了返回 true
   window.__xerpBack = () => {
     if (closePicker()) return true;
+    const party=$('#oPartyBox');
+    if(party?.closeParty&&party.querySelector('.pcombo-drop.open')){party.closeParty();return true;}
     if ($('#mask').classList.contains('show')) { requestCloseModal(); return true; }
     if ($('#bellDrop').classList.contains('show')) { $('#bellDrop').classList.remove('show'); return true; }
     if ($('#app').classList.contains('open')) { $('#app').classList.remove('open'); return true; }
