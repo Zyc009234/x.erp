@@ -231,7 +231,7 @@ test('浏览器切换平台清空文件与预览；较慢的旧平台请求不�
   assert.equal(elements.ecShop.value, 'douyin'); assert.equal(elements.ecPreviewResult.innerHTML, ''); assert.equal(elements.ecCommit.disabled, true);
   assert.doesNotMatch(rendered.at(-1), /旧平台文件/);
   assert.match(rendered.at(-1), /抖音小店（抖店）/);
-  for(const platform of ['shopee','lazada','tiktok']){elements.ecPlatform.value=platform;await elements.ecPlatform.onchange();assert.equal(elements.ecShop.value,platform);assert.equal(elements.ecCommit.disabled,true);assert.match(rendered.at(-1),new RegExp(names[platform]+'订单文件导入'));assert.match(rendered.at(-1),/原始导出尚无经过真实样表验证的默认映射/);assert.doesNotMatch(rendered.at(-1),/旧平台文件/);}
+  for(const platform of ['shopee','lazada','tiktok']){elements.ecPlatform.value=platform;await elements.ecPlatform.onchange();assert.equal(elements.ecShop.value,platform);assert.equal(elements.ecCommit.disabled,true);assert.match(rendered.at(-1),new RegExp(names[platform]+'订单文件导入'));assert.match(rendered.at(-1),platform==='shopee'?/Shopee 原生英文 PHP 明细/:/原始导出尚无经过真实样表验证的默认映射/);assert.doesNotMatch(rendered.at(-1),/旧平台文件/);}
 });
 
 test('多平台五表备份、清空、恢复后，映射和去重仍按平台隔离且不重放库存', async () => {
@@ -438,4 +438,108 @@ test('预览后改变账套销售币种须重新校验',async()=>{
   const next=await preview(s,[row('NEW')]);
   await ok('PUT','/api/settings',{currency:{purchase:'CNY',sales:'PHP',cnyToPhp:8}});
   await assert.rejects(commit(next),/重新预览/);
+});
+
+// 只使用合成字段值。模拟卖家另行补齐明细号并确认订单状态的文件。
+function nativeLine(extra={}) {
+  return {'Order ID':'SYNTH-01','Order Status':'TEST_PENDING','Return / Refund Status':'TEST_CLEAR',
+    'Ship Time':'','Order Complete Time':'','Order Paid Time':'2026-01-02 10:00:00',
+    'Tracking Number*':'TEST-PACK','Parent SKU Reference No.':'PARENT','SKU Reference No.':'A1001',
+    'Product Name':'','Variation Name':'小号','Original Price':'50','Deal Price':'46.50',Quantity:2,
+    'Returned quantity':0,'Product Subtotal':'94','Total Discount(PHP)':'6','Price Discount(from Seller)(PHP)':'6',
+    'Seller Voucher(PHP)':0,'Shopee Voucher(PHP)':0,"Products' Price Paid by Buyer (PHP)":94,
+    'Buyer Paid Shipping Fee':8,'Shipping Rebate Estimate':10,'Estimated Shipping Fee':18,'Grand Total':102,
+    'Username (Buyer)':'TEST-ACCOUNT','Receiver Name':'测试收件','Phone Number':'0000','Delivery Address':'测试地址',
+    District:'测试区',City:'测试市',Province:'测试省',明细标识:'DEMO-L1',...extra};
+}
+function sourceSheet(...rows){
+  const head=Object.keys(rows[0]);
+  return [head,...rows.map(r=>head.map(h=>r[h]??''))];
+}
+function mappedSource(c,sheet,overrides={},platform='shopee'){
+  const p=c.ecommercePreset(sheet,platform);
+  return c.ecommerceMappedRows(sheet,{...p,columns:{...p.columns,...overrides},
+    values:{订单状态:{TEST_PENDING:'待发货',Completed:'待发货'},售后状态:{TEST_CLEAR:'无售后','Request Approved':'无售后','':'无售后'}}},platform);
+}
+test('Shopee 原生英文 PHP 表实读 XLSX，原价减行优惠，忽略成交价舍入、估算运费和买家账号',async()=>{
+  const {context:c}=browserContext('shopee'),wb=X.utils.book_new();
+  X.utils.book_append_sheet(wb,X.utils.aoa_to_sheet([['demo'],...sourceSheet(nativeLine())]),'Test');
+  const bytes=X.write(wb,{type:'array',bookType:'xlsx'});
+  const sheet=await c.ecommerceReadSheet({name:'demo.xlsx',arrayBuffer:async()=>bytes});
+  for(const platform of ['shopee','bigseller']){
+    assert.equal(c.ecommercePreset(sheet,platform).headerIndex,1);
+    assert.throws(()=>c.ecommerceSheetToRows(sheet,platform),/Shopee 原生/);
+    const [r]=mappedSource(c,sheet,{},platform);
+    assert.deepEqual([r._row,r.外部订单号,r.商家SKU,r.规格,r.单价,r.行优惠,r.运费,r.订单实付金额,r.币种,r.收货人,r.区],
+      [3,'SYNTH-01','A1001','小号','50','6',8,102,'PHP','测试收件','测试区']);
+    assert.equal(r.整单优惠,undefined);assert.equal(r.外部SKU,undefined);
+  }
+});
+test('Shopee 未补齐独立明细号、售后空白、同商家编码多规格均不放行',()=>{
+  const {context:c}=browserContext('shopee'),line=nativeLine();delete line.明细标识;
+  const sheet=sourceSheet(line);
+  assert.throws(()=>mappedSource(c,sheet),/明细标识/);
+  for(const h of ['Order ID','SKU Reference No.','Parent SKU Reference No.','Variation Name','Tracking Number*']){
+    assert.throws(()=>mappedSource(c,sheet,{明细标识:h}),/稳定/);
+  }
+  assert.throws(()=>mappedSource(c,sourceSheet(nativeLine({'Return / Refund Status':''}))),/空白/);
+  assert.throws(()=>mappedSource(c,sourceSheet(nativeLine(),nativeLine({明细标识:'L2','Return / Refund Status':''}))),/空白/);
+  assert.throws(()=>mappedSource(c,sourceSheet(nativeLine(),nativeLine({明细标识:'L2','Variation Name':'大号'}))),/多个商品或规格/);
+});
+test('原始状态及时间、退货数量、退款、掩码、货到付款不能靠重映射绕过',()=>{
+  const {context:c}=browserContext('shopee');
+  for(const [extra,re] of [
+    [{'Order Status':'Completed'},/已完成/],[{'Order Status':'Order Received, but buyer can raise return/refund until TEST'},/已完成/],
+    [{'Ship Time':'2026-01-02'},/已发货/],[{'Order Complete Time':'2026-01-03'},/已完成/],
+    [{'Returned quantity':1,'Grand Total':0},/退货/],[{'Return / Refund Status':'Request Approved'},/退款/],
+    [{'Phone Number':'****'},/脱敏/],[{支付方式:'Cash on Delivery'},/货到付款/]
+  ])assert.throws(()=>mappedSource(c,sourceSheet(nativeLine(extra))),re);
+});
+test('原表商品小计、实付和币种必须相符，不能把未核实的券直接作为优惠',()=>{
+  const {context:c}=browserContext('shopee');
+  for(const [extra,re] of [[{'Product Subtotal':'93.99'},/商品小计/],[{'Grand Total':'102.01'},/实付/],
+    [{'Buyer Paid Shipping Fee':''},/金额列/],[{币种:'CNY'},/币种/],[{'Seller Voucher(USD)':1},/PHP/]])
+    assert.throws(()=>mappedSource(c,sourceSheet(nativeLine(extra))),re);
+  for(const mapping of [{整单优惠:'Shopee Voucher(PHP)'},{单价:'Deal Price'},{运费:'Shipping Rebate Estimate'},{行优惠:'Price Discount(from Seller)(PHP)'}])
+    assert.throws(()=>mappedSource(c,sourceSheet(nativeLine()),mapping),/核对/);
+  const big={订单号:'DEMO',店铺SKU:'A1001',BigSeller店铺:'',平台状态:'',明细标识:'L1',订单状态:'待发货',
+    支付时间:'2026-01-02',售后状态:'无售后',单价:'2.50',数量:2,产品总价:'4.99',运费:1,订单金额:6,
+    收货人名称:'测试',电话号码:'0000',收货地址:'测试地址',币种:'PHP'};
+  assert.throws(()=>mappedSource(c,sourceSheet(big)),/商品小计/);
+  const [r]=mappedSource(c,sourceSheet({...big,产品总价:5}));
+  assert.equal(r.运费,1);assert.equal(r.订单实付金额,6);
+  assert.throws(()=>mappedSource(c,sourceSheet({...big,支付方式:'COD'})),/货到付款/);
+});
+test('Shopee 原表经确认后多行合单，整单优惠与运费只计一次，重排重传幂等，变更冲突',async()=>{
+  const {context:c}=browserContext('shopee'),s=await shop('shopee');
+  const totals={"Products' Price Paid by Buyer (PHP)":109,'Grand Total':117,'Shopee Voucher(PHP)':5};
+  const one=nativeLine(totals),two=nativeLine({...totals,明细标识:'DEMO-L2','SKU Reference No.':'A1002',
+    'Original Price':20,'Deal Price':20,Quantity:1,'Total Discount(PHP)':0,'Price Discount(from Seller)(PHP)':0,'Product Subtotal':20});
+  const raw=mappedSource(c,sourceSheet(one,two));
+  assert.equal(raw[0].整单优惠,undefined);
+  assert.equal((await preview(s,raw)).counts.conflict,1);
+  await ok('PUT','/api/settings',{currency:{purchase:'CNY',sales:'PHP',cnyToPhp:8}});
+  assert.equal((await preview(s,raw)).counts.conflict,1);
+  const rows=mappedSource(c,sourceSheet({...one,整单优惠:5},{...two,整单优惠:5}));
+  const first=await preview(s,[...rows,rows[0]]);
+  assert.equal(first.counts.ready,1);assert.equal(first.orders[0].totalCents,11700);
+  assert.equal((await commit(first)).created,1);
+  assert.equal((await commit(await preview(s,[...rows].reverse()))).skipped,1);
+  assert.equal((await preview(s,[rows[0],{...rows[1],明细标识:rows[0].明细标识}])).counts.conflict,1);
+  assert.equal((await preview(s,[{...rows[0],规格:'不同规格'},rows[1]])).counts.conflict,1);
+  const d=await data();assert.equal(d.sales.length,1);assert.equal(d.sales[0].discount,5);
+  assert.equal(d.sales[0].shippingFee,8);assert.equal(d.stockDocs.length,1);assert.equal(d.finance.length,0);
+});
+
+test('同一店铺从两种导出重复读同一订单，来源内容不同报冲突，不另建销售单',async()=>{
+  const {context:c}=browserContext('shopee'),s=await shop('shopee');
+  await ok('PUT','/api/settings',{currency:{purchase:'CNY',sales:'PHP',cnyToPhp:8}});
+  const native=mappedSource(c,sourceSheet(nativeLine()));
+  assert.equal((await commit(await preview(s,native))).created,1);
+  const big={订单号:'SYNTH-01',店铺SKU:'A1001',BigSeller店铺:'',平台状态:'',明细标识:'DEMO-L1',订单状态:'待发货',
+    支付时间:'2026-01-02 10:00:00',售后状态:'无售后',变种名称:'小号',单价:47,数量:2,产品总价:94,运费:8,订单金额:102,
+    收货人名称:'测试收件',电话号码:'0000',收货地址:'测试地址',币种:'PHP',省:'测试省',城市:'测试市',区:'测试区'};
+  const again=await preview(s,mappedSource(c,sourceSheet(big)));
+  assert.equal(again.counts.conflict,1);assert.equal(again.canCommit,false);
+  assert.equal((await data()).sales.length,1);
 });

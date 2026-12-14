@@ -17,11 +17,67 @@
 
 ## BigSeller 与 Shopee 文件
 
-两个入口都识别带有「订单号、店铺SKU、BigSeller店铺、平台状态」的 BigSeller 明细表。固定使用同一入口及店铺。现有去重键为平台、固定店铺 ID 和外部订单号的组合，不能跨平台自动合并。切换店铺后重新选文件。
+Shopee 和 BigSeller 入口都可以识别下列两种表头，预填有数据的来源列。导入同一家店时固定使用同一平台入口和同一店铺 ID。切换店铺后重新选文件。系统不根据买家、文件名或订单号推测店铺。
 
-- 两份 Shopee 已完成订单样表仅用于确认字段结构。订单号、订单状态、支付时间、店铺 SKU、变种名称、数量、单价、收货人名称、电话号码、省、城市、区、收货地址和币种可预填。买家名称与收货人是不同概念。
-- 运费和订单金额只作候选，须核实买家实付、运费归属及优惠分摊。没有可靠依据时不可直接用卖家折扣或平台券倒推差额。
-- 样表没有有效平台订单号、稳定明细标识或售后状态。不能用产品 ID、SKU、包裹号或行号代替明细号。已完成、已发货、掩码地址、缺付款或售后证据的原表不可直接生成待发货单。
+### 两份已完成订单导出的核对结果
+
+BigSeller 中文订单 SKU 表有 102 列，Shopee 英文 PHP 表有 60 列。各有 172 行、160 单，其中 9 单含多行。按订单号分组后，两表订单集合与逐单行数完全一致。两份文件都有已发货或完成记录，且收货信息有掩码，不能直接用于生成待发货销售单。
+
+| ERP 字段或检查 | Shopee 原生英文 PHP | BigSeller 中文 |
+| --- | --- | --- |
+| 外部订单号 | Order ID | 订单号，样表中的平台订单号和主订单号为空 |
+| 订单状态、付款时间 | Order Status、Order Paid Time | 订单状态、支付时间，另检查平台状态 |
+| 售后 | Return / Refund Status、Returned quantity | 无可用售后列，需补充 |
+| 商家 SKU、规格、数量 | SKU Reference No.、Variation Name、Quantity | 店铺SKU、变种名称、数量 |
+| 单价、行优惠 | Original Price、Total Discount(PHP) | 单价已反映折扣，不重复扣减 |
+| 商品小计校验 | Product Subtotal | 产品总价 |
+| 买家运费 | Buyer Paid Shipping Fee | 运费 |
+| 订单实付 | Grand Total，另核对 Products' Price Paid by Buyer (PHP) 加买家运费 | 订单金额 |
+| 收货人、电话、地址 | Receiver Name、Phone Number、Delivery Address | 收货人名称、电话号码、收货地址 |
+| 省、市、区 | Province、City、District | 省、城市、区 |
+| 币种 | 已核对的两列金额表头明确标注 PHP | 币种 |
+
+商品名和备注仅在相应列有值时预填。Shopee 的 Product Name 在这份表中全空。Username (Buyer) 不能代替收货人，Parent SKU Reference No. 不能代替具体变种 SKU。付款时间取各自来源，两个来源的时间不一定相同，不参与身份键。
+
+<details>
+<summary>Shopee 英文 PHP导出表头，共 60 列（按原顺序，仅列字段名）</summary>
+
+- 订单与物流（1–12） `Order ID`、`Order Status`、`Shipped by Advance Fulfilment`、`Hot Listing`、`Return / Refund Status`、`Tracking Number*`、`Shipping Option`、`Shipment Method`、`Estimated Ship Out Date`、`Ship Time`、`Order Creation Date`、`Order Paid Time`
+- 商品与行优惠（13–27） `Parent SKU Reference No.`、`Product Name`、`SKU Reference No.`、`Variation Name`、`Original Price`、`Deal Price`、`Quantity`、`Returned quantity`、`Product Subtotal`、`Total Discount(PHP)`、`Price Discount(from Seller)(PHP)`、`Shopee Rebate(PHP)`、`SKU Total Weight`、`Number of Items in Order`、`Order Total Weight`
+- 券与其他抵扣（28–35） `Seller Voucher(PHP)`、`Coin Cashback Voucher Amount Sponsored by Seller`、`Shopee Voucher(PHP)`、`Bundle Deals Indicator(Y/N)`、`Shopee Bundle Discount(PHP)`、`Seller Bundle Discount(PHP)`、`Shopee Coins Offset(PHP)`、`Credit Card Discount Total(PHP)`
+- 买家支付与运费（36–42） `Products' Price Paid by Buyer (PHP)`、`Buyer Paid Shipping Fee`、`Shipping Rebate Estimate`、`Reverse Shipping Fee`、`Service Fee`、`Grand Total`、`Estimated Shipping Fee`
+- 收货、备注与完成时间（43–55） `Username (Buyer)`、`Receiver Name`、`Phone Number`、`Delivery Address`、`Town`、`District`、`City`、`Province`、`Country`、`Zip Code`、`Remark from buyer`、`Order Complete Time`、`Note`
+- 发票（56–60） `Invoice request type`、`Invoice type`、`Name`、`Business number`、`Address`
+
+</details>
+
+<details>
+<summary>BigSeller 中文导出表头，共 102 列（按原顺序，仅列字段名）</summary>
+
+- 订单与店铺（1–13） `订单号`、`包裹号`、`订单类型`、`订单标记`、`包裹类型`、`主订单号`、`主包裹号`、`发票号`、`订单状态`、`平台状态`、`平台`、`平台店铺`、`BigSeller店铺`
+- 交易方与收货（14–26） `卖家姓名`、`买家名称`、`客户编码`、`客户名称`、`收货人名称`、`电话号码`、`邮编`、`国家`、`省`、`城市`、`区`、`镇`、`收货地址`
+- 商品与价格（27–42） `店铺SKU`、`产品ID`、`产品名称`、`变种名称`、`一级类目`、`二级类目`、`三级类目`、`数量`、`单价`、`产品总价`、`产品原价`、`商品SKU`、`商品名称`、`基本单位`、`序列号`、`图片链接`
+- 仓储与履约（43–61） `需锁/扣`、`商品成本`、`商品参考价`、`商品重量`、`长`、`宽`、`高`、`货架位`、`包裹称重(g)`、`验货员`、`销售员`、`是否出库`、`订单履约类型`、`是否回库`、`发货仓库`、`买家指定物流`、`物流设置`、`揽货方式`、`运单号`
+- 运费、支付与优惠（62–74） `运费`、`卖家支付运费`、`卖家运费折扣`、`平台运费折扣`、`订单金额`、`支付方式`、`管理费`、`手续费`、`卖家折扣`、`平台折扣`、`平台优惠券`、`店铺优惠券`、`币种`
+- 时间、取消与备注（75–90） `下单时间`、`支付时间`、`生效时间`、`过期时间`、`安排时间`、`打单时间`、`发货时间`、`交运时间`、`完成时间`、`取消时间`、`取消原因`、`取消前状态`、`买家留言`、`卖家备注`、`客服备注`、`拣货备注`
+- 渠道、结算与其他（91–102） `支付渠道`、`消费税`、`服务费`、`取消发起人`、`平台订单号`、`账期结算状态`、`已结算金额`、`未结算金额`、`账期日`、`供应商名称`、`供应商编码`、`是否异常订单`
+
+</details>
+
+### 金额与优惠
+
+- 172 行均满足「原价 × 数量 − 行优惠 ＝ 商品小计」，商品小计与 BigSeller 产品总价一致。用 Deal Price 乘数量有一行少 1 PHP。Price Discount(from Seller)(PHP) 与总行优惠在本样表相等，只扣一次。
+- 160 单的买家运费与 BigSeller 运费一致，其中 8 单非零。排除预估运费、运费补贴和卖家支付运费。商品实付加买家运费与 BigSeller 订单金额逐单相等。152 单无退货，Grand Total 也一致。另 8 单有退货且 Grand Total 归零，拦截整批，不按零价出售。
+- Shopee Voucher(PHP) 与平台优惠券逐单一致，30 单非零。Seller Voucher(PHP) 与店铺优惠券均为零，非零时的对应关系待核对。仅扣平台券后有 106 单对平。把平台券、店铺券、双方组合优惠、金币与信用卡优惠全部从商品小计合计扣除，仍只有 109 单与商品实付相等。不能直接求和或把差额倒填优惠。
+- 请核对平台订单费用明细后补充「整单优惠」。同单的整单优惠、运费、订单实付只计一次。金额无法对平时停止导入，平台佣金、手续费和结算净额不填到实付列。
+
+### 去重与准入
+
+- 订单按平台、固定店铺 ID、外部订单号去重。同键同内容跳过，内容有差异时提示冲突，跨平台入口不会自动合并。即使订单总额一致，两种来源的单价和优惠表达、时间等也可能不同。
+- 两表均无独立明细号。订单号与 SKU 的组合只有 171 个，同单有两行 SKU、数量和成交价相同但规格不同。再加规格仅在本批得到 172 个唯一组合。4 行缺 SKU，不能把这个组合当永久键。文件内同一 SKU 对应不同规格或产品 ID 时先拆分商品编码。
+- 补充来源系统稳定的「明细标识」，每单内唯一。相同标识且内容一致的重复行只计一次，内容不同报冲突。包裹号、商品号、表格行号不能充当明细号。
+- 样表内 103 单的 BigSeller 支付方式为货到付款。Shopee 表没有支付方式列。仅凭时间不能确认预付，须核实支付情况。售后空白不代表无售后。已完成、已收货、已发货、退款、掩码或缺少必要证据的订单不可直接开单。
+- 待核对的资料包括同店同单跨时间重复导出、含来源系统稳定明细 ID 的明细、已付款未发货且明确无售后的样本、非零店铺券及多种优惠叠加的费用拆分、不同站点和币种的原表。请只提供脱敏样本。
 - 商家编码已绑定又出现新外部 SKU 时，确认商品和销售单位后保存新键。两键指向的商品、单位或倍率冲突时先修正映射。
 - 核对预览中的店铺、客户、仓库和币种。销售审核开启时先生成待审核单据。
 
@@ -82,14 +138,14 @@
 | 京东 | 京东订单导入模板.xlsx / CSV | 未提供真实样表，未新增原始导出别名 |
 | 拼多多 | 拼多多订单导入模板.xlsx / CSV | 未提供真实样表，未新增原始导出别名 |
 | 抖音小店 | 抖音小店订单导入模板.xlsx / CSV | 未提供真实样表，未新增原始导出别名 |
-| Shopee | Shopee订单导入模板.xlsx / CSV | 支持下述 BigSeller 格式，Shopee 卖家中心原表仍待核对 |
-| BigSeller | BigSeller订单导入模板.xlsx / CSV | 支持统一模板、列映射和下述订单明细预设 |
+| Shopee | Shopee订单导入模板.xlsx / CSV | 支持上文两种明细预填，待发货状态仍需核实 |
+| BigSeller | BigSeller订单导入模板.xlsx / CSV | 支持统一模板、列映射和上文两种明细预填 |
 | Lazada | Lazada订单导入模板.xlsx / CSV | 未提供真实样表；使用统一模板或用户显式列映射 |
 | TikTok | TikTok订单导入模板.xlsx / CSV | 未提供真实样表；使用统一模板或用户显式列映射 |
 
 **抖店就是现有抖音小店入口，不新增 `doudian` 平台值。** [抖店官方入口](https://fxg.jinritemai.com/)同时使用“抖店”和“抖音小店”名称。继续使用 `douyin` 店铺、统一模板和已有映射，原始导出格式尚无样表，不能据名称相同推断任何版本的列名都相同。TikTok 使用独立的 `tiktok` 平台身份，与 `douyin` 隔离。
 
-本次新增 Shopee、Lazada、TikTok **文件导入**，不接授权或自动拉单，不声明已适配各站点原始导出。不自动推断币种、汇率、税费或跨境运费口径；金额仍按当前账套既有规则录入，须先核对来源金额。
+本次新增 Shopee、Lazada、TikTok **文件导入**，不接授权或自动拉单，不声明已适配各站点原始导出。仅采用显式币种或已核对的 PHP 金额表头，不推算汇率、税费或跨境运费；金额仍按当前账套既有规则录入，须先核对来源金额。
 
 逐字段缺口与商家转换规则见[多平台商家教程](multi-platform-order-import-guide.md)。新平台不套用淘宝别名；缺失必填字段或未知状态进入冲突，不能确认。切换平台清空当前文件和预览，店铺、映射和历史按所选平台隔离；旧平台的慢请求不会覆盖当前页面。
 
@@ -124,7 +180,7 @@ node --test tests/api.test.mjs tests/stockflow.test.mjs tests/decimal.test.mjs t
 
 本阶段验证结果与全仓基线失败的逐项对比见[验证报告](multi-platform-import-validation.md)。
 
-### Shopee / Lazada / TikTok 分支验证记录
+### Shopee / Lazada / TikTok 历史验证记录（引入原表预设前）
 
 独立分支 `feature/ecom-shopee-lazada-tiktok`，基于 `origin/main` 的 `e6ead9f`（v2.19.0）。未包含多币种、英文界面、三级分类分支，未改版本号。
 
