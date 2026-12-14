@@ -11471,5 +11471,17 @@
   "并非用户选中的包装": "not a user-selected package unit",
   "若保存时已存在唯一匹配的档案": "If a uniquely matching product already exists when saving",
   "即使建议值碰巧是其包装": "even if the suggested unit happens to match a package unit",
-  "也按基本单位入账": "post it using the base unit"
+  "也按基本单位入账": "post it using the base unit",
+  "仅显示本机草稿": "Showing local drafts only",
+  "其他页面已切换公司": "Company changed in another tab",
+  "本机与服务器均未保存": "Neither copy was saved",
+  "本机版本有冲突": "Local version conflicts with the server",
+  "继续将另存草稿": "Resume as a separate draft",
+  "草稿已删除": "Draft was deleted",
+  "行请填写单价": "Enter a unit price on this line",
+  "请刷新并确认当前公司后重试": "Reload and confirm the current company before retrying",
+  "请勿关闭页面": "Keep this page open",
+  "请另存新草稿": "Save as a new draft",
+  "请重新确认本次发货数量和仓库": "Reconfirm the shipment quantity and warehouse",
+  "赠品请填": "For free items enter"
 }

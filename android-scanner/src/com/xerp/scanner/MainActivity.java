@@ -384,6 +384,7 @@ public class MainActivity extends Activity {
                             store.productById.clear();
                             store.warehouses.clear();
                             store.checkDocs.clear(); store.batches.clear(); store.serials.clear();
+                            store.rebuildIndexes();
                             runOnUiThread(() -> {
                                 syncWarehouseBadge();
                                 for (TabPage t : tabs) t.onCompanySwitched();

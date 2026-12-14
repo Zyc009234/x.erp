@@ -753,6 +753,8 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/')) {
       if (p === '/api/ping' || p.startsWith('/api/public/')) return proxy(req, res, company || ensureDefaultCompany(), null);
       if (!sess || !company) return json(res, 401, { error: '登录已失效，请重新登录' });
+      if(req.headers['x-xerp-company'] && req.headers['x-xerp-company']!==encodeURIComponent(company.code))
+        return json(res,409,{error:'其他页面已切换公司，请刷新并确认当前公司后重试'});
       const me = reg.prepare('SELECT * FROM users WHERE id = ?').get(sess.user_id);
       const m = me && memberOf(me.id, company.id);
       if (!me || (!m && !me.admin)) {

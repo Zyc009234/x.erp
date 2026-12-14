@@ -1203,7 +1203,7 @@ function saveEntity(ctx, col, id, noTx = false) {
         r.sku = autoSku();
       }
       const others = list('products').filter(p => p.id !== id);
-      if (others.some(p => p.sku === r.sku)) fail('商品编码已存在');
+      if (others.some(p => codesOf(p).some(code=>code.toLowerCase()===r.sku.toLowerCase()))) fail('商品编码已存在');
       if (rec && r.unit && r.unit !== rec.unit && productBaseUnitUsed(rec)) fail('基本单位已经使用过，不能修改；如需调整请新建商品');
       r.units = cleanUnits('units' in ctx.body ? ctx.body.units : (rec && rec.units) || [], r.unit || '个');
       const unitNames = new Set([r.unit || '个', ...r.units.map(u => u.name)]);
@@ -1212,7 +1212,7 @@ function saveEntity(ctx, col, id, noTx = false) {
       }
       const mine = [r.barcode, ...r.units.map(u => u.barcode)].filter(Boolean), used = new Set(others.flatMap(codesOf));
       if (new Set(mine).size < mine.length) fail('条码重复：商品条码和各单位条码不能相同');
-      if (mine.some(c => used.has(c))) fail('条码已被其他商品使用');
+      if (mine.some(c => used.has(c)||others.some(p=>p.sku?.toLowerCase()===c.toLowerCase()))) fail('条码已被其他商品使用');
       r.stock = rec ? rec.stock : r.dec ? round4(r.stock || 0) : Math.round(r.stock || 0);
       r.wh = rec ? rec.wh : undefined;
       r.safety = r.dec ? round4(r.safety || 0) : Math.round(r.safety || 0);
@@ -1492,7 +1492,7 @@ function createOrderFulfillment(ctx, kind, o, b) {
     const sourceIndex = Number.isInteger(x.line) ? x.line : o.items.filter(i=>i.productId===x.productId).length===1 ? o.items.findIndex(i=>i.productId===x.productId) : -1;
     const line = o.items[sourceIndex];
     if (!line || line.productId !== x.productId) fail('履约来源行不匹配');
-    const unit = str(x.unit, 10) || line && line.unit || p.unit;
+    const unit = String(x.unit||'').trim() || line && line.unit || p.unit;
     const l = unitQty(p, { qty:x.qty, unit });
     const hasAdj = line && (line.lineDiscount || o.discount || line.tax);
     const baseOrderPrice = hasAdj ? orderLineEffectiveBasePrice(o, line) : (line ? (+line.price || 0) : kind === 'sales' ? (p.price || 0) : (p.cost || 0));
@@ -1607,8 +1607,10 @@ function saveOrder(ctx, kind, id, noTx = false) {
     const src = C.src && b.srcId ? returnSrc(C, str(b.srcId, 64), party) : null;
     const items = (Array.isArray(b.items) ? b.items : []).filter(i => i && (i.productId || (kind === 'purchase' && i.autoCreateProduct && str(i.productName || i.name, 100)))).map((i, k) => {
       const { p, l } = documentLine(ctx, i, k + 1);
+      if(typeof i.price==='string'&&!i.price.trim())fail('请填写单价，赠品请填 0');
       const price = Number(i.price==null&&kind==='sales'?businessExtras?.pricing(ctx,p.id,b.partyId,i.qty,i.unit)?.price??(partyRec.prices?.[p.id]!=null?partyRec.prices[p.id]*(l.rate||1):p.units?.find(u=>u.name===l.unit)?.price??p.price*(l.rate||1)):i.price);
       if (!Number.isFinite(price) || price < 0) fail('单价不正确');
+      if(i.price==null && kind==='sales')i.price=price;
       safeScaled(price,10000,'单价');safeScaled(l.qty*basePrice(price,l),100,'行金额');
       let baseUnitPrice = basePrice(round4(price), l);
       const lineDiscount = round2(Number(i.lineDiscount) || 0);
@@ -2659,7 +2661,7 @@ function parseUnitsText(t) {
 }
 // 明细数量按所选单位录入，换算成基本单位：返回 { qty: 基本单位数量, unit, rate, uqty: 录入数量 }
 function unitQty(p, i, rowNo) {
-  let n = Number(i.qty), name = str(i.unit, 10);
+  let n = Number(i.qty), name = String(i.unit||'').trim();
   if (!Number.isFinite(n) || n <= 0) fail(`「${p.name}」数量必须大于 0`);
   if (p.serial && !Number.isInteger(n)) fail(`「${p.name}」启用了序列号，数量必须为整数`);
   if (p.dec) {
@@ -2710,7 +2712,7 @@ function cleanBomLines(p, raw) {
     const price = l.price === '' || l.price == null ? 0 : Number(l.price);
     if (!Number.isFinite(price) || price < 0) fail(`${at}单价不正确`);
     const sku = str(l.sku, 40);
-    return { ...(sku ? { sku } : {}), name: str(l.name, 100), spec: str(l.spec, 60), unit: str(l.unit, 10), price: round4(price), ...base };
+    return { ...(sku ? { sku } : {}), name: str(l.name, 100), spec: str(l.spec, 60), unit: String(l.unit||'').trim(), price: round4(price), ...base };
   });
 }
 // BOM 成本：每个基本单位成品需要的物料成本合计
@@ -12646,7 +12648,7 @@ function uxDraft(ctx,id) {
 route('GET','/api/order-drafts',ctx=>list('orderDrafts').filter(o=>o.creatorId===ctx.user.id&&ctx.perms.has(o.kind)));
 route('POST','/api/order-drafts',ctx=>tx(()=>{
   const b=ctx.body;if(!['sales','purchase'].includes(b.kind)||!ctx.perms.has(b.kind))fail('无权保存此类草稿',403);
-  const id=str(b.id,64)||uid(),old=get('orderDrafts',id);if(old)uxDraft(ctx,id);uxVersion(old,b);
+  const id=str(b.id,64)||uid(),old=get('orderDrafts',id);if(old)uxDraft(ctx,id);else if(b.version!=null)fail('草稿已删除，请另存新草稿',409);uxVersion(old,b);
   if(!b.payload||typeof b.payload!=='object'||Array.isArray(b.payload)||JSON.stringify(b.payload).length>500000)fail('草稿内容不正确或过大');
   const o={id,kind:b.kind,title:str(b.title,100),payload:b.payload,creatorId:ctx.user.id,version:(old?.version||0)+1,updatedAt:new Date().toISOString()};put('orderDrafts',o);return o;
 }));

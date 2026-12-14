@@ -104,7 +104,7 @@ test('combo UI 回车优先完整条码，随后 change 不重复加入',()=>{
 });
 test('combo UI Tab 接受完整编码，失配不改原值',()=>{
   const a=mount();a.type('A100');a.key('Tab');assert.equal(a.calls[0].p.id,'a');
-  const b=mount();b.type('未知');b.key('Tab');assert.equal(b.calls.length,0);assert.equal(b.input.value,'原值');
+  const b=mount();b.type('未知');b.key('Tab');assert.equal(b.calls.length,0);assert.equal(b.input.value,'未知');assert.ok(b.hint.textContent);b.key('Escape');assert.equal(b.input.value,'原值');
 });
 test('combo UI 未知条码和未匹配追溯码不作为商品名称，回车仍可建正常商品',()=>{
   const {type,key,calls,hint}=mount({create:true});

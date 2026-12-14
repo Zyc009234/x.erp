@@ -278,7 +278,7 @@ test('P1-01 网线无“个”包装，待建档命中唯一商品与真正新�
   for (const kind of ['purchase','in']) {
     const ui=page(p,kind);
     ui.db.settings.defaultUnit='件';
-    vm.runInContext("pick(0,{raw:'网线'});pick(1,{raw:'新商品'+kind});",ui);
+    vm.runInContext("pick(0,{raw:'网线'});pick(1,{raw:'新商品'+kind});if(kind==='purchase')draft.items.forEach(i=>i.price=3);",ui);
     const b=ui.body();
     const saved=kind==='purchase'?await h.write('/api/orders/purchase',{...b,partyId:supplier.id})
       :await h.write('/api/stockdocs',{...b,wh:(await h.data()).warehouses[0].id});
