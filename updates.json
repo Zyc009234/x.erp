@@ -1,53 +1,53 @@
 {
   "schema": 1,
-  "latest": "2.21.4",
-  "publishedAt": "2026-12-14T10:36:12+08:00",
+  "latest": "2.21.5",
+  "publishedAt": "2026-12-14T15:50:00+08:00",
   "notes": [
-    "新增 BigSeller 导出文件导入并完善 Shopee 菲律宾比索（PHP）字段映射，导入前自动校验订单总额一致性",
-    "强化电商导入店铺、币种、收款与 SKU 选品保护；支持按 SKU 从电商订单链接自动导入商品图片并汇总报告拉取失败项"
+    "新增独立「店铺订单分析报表」（统计报表 → 电商订单分析）：支持 BigSeller 59,240+ 行大表分片上传与手动列映射、空店铺列指定/现场建店、三层去重与安全批次撤销、店铺级角色授权隔离，完全不生成销售单、不扣库存、不影响应收与财务利润",
+    "内置 7 页多维分析（总览/平台店铺/时间趋势/商品TOP50/类目结构/地区分布/履约物流，含复购、加权折扣深度、发货/完成 P50 & P90 时效）、版本化归一字典、8 页安全 Excel 导出与 8 项数学闭环全量对账"
   ],
   "packages": {
     "fnos": {
-      "version": "2.21.4",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.4/xerp-2.21.4.fpk",
-      "sha256": "474025847d7a39407fa086232912a1fafbf318cb24f265d064555f01954327e3",
-      "size": 1534734,
-      "file": "xerp-2.21.4.fpk",
+      "version": "2.21.5",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.5/xerp-2.21.5.fpk",
+      "sha256": "78f9861d844688582fff6087d38f61e240c588ce844693bf6268c0ffa9dc2ab3",
+      "size": 1594517,
+      "file": "xerp-2.21.5.fpk",
       "kind": "fpk"
     },
     "windows": {
-      "version": "2.21.4",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.4/xerp-2.21.4-windows-x64-setup.exe",
-      "sha256": "ca5e04b12817409a1b189a5340e46c0a2a99e3867d80b1dbb8e5df8948ee3af7",
-      "size": 24406176,
-      "file": "xerp-2.21.4-windows-x64-setup.exe",
+      "version": "2.21.5",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.5/xerp-2.21.5-windows-x64-setup.exe",
+      "sha256": "cbdd33db9f116cd612d897b597fd7a3f3646d9bc69c6b055b8e804deb454bb03",
+      "size": 24442673,
+      "file": "xerp-2.21.5-windows-x64-setup.exe",
       "kind": "exe"
     },
     "android": {
-      "version": "2.21.4",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.4/xerp-2.21.4-android.apk",
-      "sha256": "c557a78dd18a8f1245f9f86d60039ec2779c6c70c65d33e4b3c3bdd896cfaf19",
+      "version": "2.21.5",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.5/xerp-2.21.5-android.apk",
+      "sha256": "8c4dd432f7de3ebb0982c3568c16ab6103fd8060efd3dc63dd8d243117ca92da",
       "size": 283425,
-      "file": "xerp-2.21.4-android.apk",
+      "file": "xerp-2.21.5-android.apk",
       "kind": "apk",
-      "versionCode": 22104
+      "versionCode": 22105
     },
     "scanner": {
-      "version": "2.21.4",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.4/xerp-scanner-2.21.4-android.apk",
-      "sha256": "f80a105f58ae3fa1b82c046e2236872adc2e24e35046e160df1a16a77eaee3b0",
+      "version": "2.21.5",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.5/xerp-scanner-2.21.5-android.apk",
+      "sha256": "3020c082445800c718b37809bde5d148c257eaccc204c24b372bcb9d680b3315",
       "size": 799592,
-      "file": "xerp-scanner-2.21.4-android.apk",
+      "file": "xerp-scanner-2.21.5-android.apk",
       "kind": "apk",
-      "versionCode": 22104
+      "versionCode": 22105
     },
     "docker": {
-      "version": "2.21.4",
+      "version": "2.21.5",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:2.21.4",
+      "image": "ghcr.io/zyc009234/xerp:2.21.5",
       "offline": [
-        "https://github.com/Zyc009234/x.erp/releases/download/v2.21.4/xerp-2.21.4-docker-amd64.tar.gz",
-        "https://github.com/Zyc009234/x.erp/releases/download/v2.21.4/xerp-2.21.4-docker-arm64.tar.gz"
+        "https://github.com/Zyc009234/x.erp/releases/download/v2.21.5/xerp-2.21.5-docker-amd64.tar.gz",
+        "https://github.com/Zyc009234/x.erp/releases/download/v2.21.5/xerp-2.21.5-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }
