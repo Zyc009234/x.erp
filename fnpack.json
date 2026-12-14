@@ -121,6 +121,17 @@
               "size": 1518124
             }
           }
+        },
+        "2.21.3": {
+          "changelog": "销售单、采购单、退货单及出入库单详情页统一新增商品规格型号列（空值显示横线），移动端窄屏自动切换为商品名下方小字显示且订单明细表支持横向滚动，打印模板输出不受影响。",
+          "updated_at": "2026-12-13T22:03:33+08:00",
+          "packages": {
+            "all": {
+              "download_url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.3/xerp-2.21.3.fpk",
+              "sha256": "cca89ee4ee61848bccb3c3fd082f265d02fe25a6024a425053b9ca85db051875",
+              "size": 1518789
+            }
+          }
         }
       }
     }
