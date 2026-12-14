@@ -239,8 +239,10 @@ exports.createAccounting = function(d) {
   }
   route('GET','/api/accounting/books/:id/exceptions',ctx=>list('glMappings').filter(x=>x.bookId===bookOf(ctx.params.id).id&&x.status==='error'),{perm:perm('view')});
   route('POST','/api/accounting/books/:id/generate',ctx=>request(ctx,'gl-generate:'+ctx.params.id,()=>{
+    const book=bookOf(ctx.params.id);
+    if(!['CNY','PHP'].includes(book.currency))fail('此账簿币种仅支持手工凭证，自动核算请选择 CNY 或 PHP 账簿');
     backfillSources();
-    const book=bookOf(ctx.params.id),events=list('glEvents').filter(e=>e.date>=book.startDate).sort((a,b)=>a.at.localeCompare(b.at)||a.revision-b.revision),result={created:0,skipped:0,errors:[]};
+    const events=list('glEvents').filter(e=>e.date>=book.startDate).sort((a,b)=>a.at.localeCompare(b.at)||a.revision-b.revision),result={created:0,skipped:0,errors:[]};
     const latest=new Map(),bySource=new Map();
     for(const e of events)latest.set(e.sourceKey,Math.max(latest.get(e.sourceKey)||0,e.revision));
     for(const v of list('glVouchers'))if(v.bookId===book.id){if(!bySource.has(v.sourceKey))bySource.set(v.sourceKey,[]);bySource.get(v.sourceKey).push(v);}

@@ -1143,6 +1143,14 @@ function grainLedger() {
     // The settlement API treats an absent legacy type as station.
     (c.confirmType === 'customer' ? customer : station).set(c.outDocId,c);
   }
+  const extraReceipts=new Map();
+  for(const s of db.grainSettlements||[]){
+    if(s.dir!=='out'||!['已审核','部分结算','已结算'].includes(s.status)||!(s.settlementDifference>0))continue;
+    const cs=(s.confirmationIds||[]).map(id=>confirmations.get(id)).filter(Boolean);
+    const weights=cs.map(c=>Math.max(0,c.totalAmount-(db.grainDocs.find(o=>o.id===c.outDocId)?.paid||0)));
+    const shares=grainSplit(s.settlementDifference,weights);
+    cs.forEach((c,i)=>extraReceipts.set(c.outDocId,(extraReceipts.get(c.outDocId)||0)+shares[i]));
+  }
   // Customer-side confirmations are purchases. They never offset station receipts.
   for (const s of db.grainSettlements || []) {
     if (s.dir !== 'in' || !s.confirmationIds?.length || !['已审核','部分结算','已结算'].includes(s.status)) continue;
@@ -1157,10 +1165,10 @@ function grainLedger() {
     const out = o.dir === 'out', active = o.status === '正常';
     const c = out && active ? station.get(o.id) : null;
     const gross = +(c?.totalAmount ?? o.totalAmount) || 0;
-    const paid = +o.paid || 0;
+    const paid = (+o.paid || 0)+(extraReceipts.get(o.id)||0);
     // A negotiated reduction applies to the original ticket, not twice to the confirmed amount.
     const amount = o.settlementReduction > 0 ? Math.max(0, +(o.totalAmount-o.settlementReduction).toFixed(2)) : gross;
-    const unpaid = Math.max(0, +(amount-paid).toFixed(2));
+    const unpaid = out&&!c?0:Math.max(0, +(amount-paid).toFixed(2));
     if (out && !c) { kpi.pendingCount++; kpi.advance += paid; }
     else if (active) {
       if (out) { kpi.confirmedAmt += gross; kpi.receivable += unpaid; }
@@ -1197,7 +1205,7 @@ function grainLedger() {
       [...weights.keys()].forEach((id,i)=>{
         if (!id) return;
         ids.add(id);
-        add(id,'混售分摊',{...base,amount:amounts[i],paid:pays[i],unpaid:Math.max(0,+(amounts[i]-pays[i]).toFixed(2))});
+        add(id,'混售分摊',{...base,amount:amounts[i],paid:pays[i],unpaid:!c?0:Math.max(0,+(amounts[i]-pays[i]).toFixed(2))});
       });
     } else if (o.partyId && (!o.partyType || o.partyType==='customer')) {
       ids.add(o.partyId); add(o.partyId,'售粮客户');
@@ -1213,7 +1221,8 @@ function grainLedger() {
 function grainPartyEntries(type, pid) {
   return grainLedger().accounts[type]?.get(pid || null) || [];
 }
-const grainPartyDue = (kind, pid) => +sum(grainPartyEntries(kind === 'sales' ? 'customers' : 'suppliers', pid), e => e.unpaid).toFixed(2);
+const grainInCurrency=(kind,v)=>kind==='sales'&&db.settings?.currency?.sales==='PHP'?convertCurrency(v,'CNY','PHP'):v;
+const grainPartyDue = (kind, pid) => grainInCurrency(kind,+sum(grainPartyEntries(kind === 'sales' ? 'customers' : 'suppliers', pid), e => e.unpaid).toFixed(2));
 function grainUnlinkedDocs(type) {
   const isC = type === 'customers';
   return (db.grainDocs || []).filter(o => {
@@ -1543,7 +1552,7 @@ function chart(id, cfg) {
 const yMoney = {ticks:{callback:v => Math.abs(v) >= 10000 ? (v / 10000) + '万' : v}, grid:{drawBorder:false}};
 
 /* ================= 页面：工作台 ================= */
-function validSales() { return db.sales.filter(o => o.status !== '已作废'); }
+function validSales() { return db.sales.filter(o => !['已作废','待审核','已驳回'].includes(o.status)); }
 function pageDashboard() {
   const money = currencyMoney('sales'), moneyK = n => globalSalesMoneyK(n);
   const [prev, cur] = lastMonths(2), S = validSales(), co = canCost();
@@ -4641,9 +4650,14 @@ function normPartyName(o) {
   return raw;
 }
 // Use source links and direction. Only unlinked parties fall back to an exact name.
+function statementIdentity(label){
+  const records=[...(db.customers||[]),...(db.suppliers||[])];
+  return records.find(p=>label===p.name+' · '+p.id);
+}
 function grainStatement(name, from, to) {
   const {confirmations,station,customer,sales} = grainLedger();
-  const ids = new Set([...(db.customers||[]),...(db.suppliers||[])].filter(p=>p.name===name).map(p=>p.id));
+  const chosen=statementIdentity(name);
+  const ids = chosen?new Set([chosen.id]):new Set([...(db.customers||[]),...(db.suppliers||[])].filter(p=>p.name===name).map(p=>p.id));
   const match = (id,label) => id ? ids.has(id) : !!name && label===name;
   const inPeriod = o => o.date >= from && o.date <= to;
   const rows = [], sources = new Map();
@@ -4673,17 +4687,31 @@ function grainStatement(name, from, to) {
     };
     if (o.dir!=='out') record('in',null,e.amount,e.paid);
     else {
-      record('out',station.get(o.id),e.amount,e.paid);
+      record('out',station.get(o.id),e.amount,+o.paid||0);
       const buy=customer.get(o.id);
       if (buy) record('in',buy,buy.totalAmount,0);
     }
   }
   // Remove posted settlement payments from the source before reporting them by settlement date.
-  const direct = new Map();
-  for (const f of db.finance||[]) if (['粮食销售','农产品收购'].includes(f.category))
+  const direct = new Map(),flows=new Map();
+  for (const f of db.finance||[]) if (['粮食销售','农产品收购'].includes(f.category)){
     direct.set(f.ref,(direct.get(f.ref)||0)+f.amount);
+    if(!flows.has(f.ref))flows.set(f.ref,[]);
+    flows.get(f.ref).push(f);
+  }
+  function dated(ref,source,kind,description,amount,paid,group){
+    const payments=flows.get(source.no)||[];
+    if(!paid||!payments.length){if(inPeriod(ref))add(ref,kind,description,amount,paid,group);return;}
+    const amounts=grainSplit(paid,payments.map(f=>f.amount));
+    let sameDay=0;
+    payments.forEach((f,k)=>{
+      if(f.date===ref.date)sameDay+=amounts[k];
+      else if(inPeriod(f)&&amounts[k])add({...ref,date:f.date},f.category,description,0,amounts[k],group);
+    });
+    if(inPeriod(ref))add(ref,kind,description,amount,+sameDay.toFixed(2),group);
+  }
   for (const s of db.grainSettlements||[]) {
-    if (s.status==='已作废') continue;
+    if (!['已审核','部分结算','已结算'].includes(s.status)) continue;
     const docIds = s.docIds?.length ? s.docIds : [...new Set((s.confirmationIds||[]).map(id=>confirmations.get(id)?.outDocId))];
     const linked = docIds.map(id=>sources.get(s.dir+'|'+id));
     if (!linked.length || linked.some(x=>!x)) continue;
@@ -4697,7 +4725,7 @@ function grainStatement(name, from, to) {
     const weights = linked.map((x,i)=>parts[i].length
       ? sum(parts[i],a=>groupTotals.get(a) ? a.settleAmount*x.amount/groupTotals.get(a) : 0) : x.amount);
     const amounts = grainSplit(s.totalAmount,weights);
-    let remaining = Math.round((s.appliedAmount||0)*100);
+    let remaining = Math.round((s.appliedAmount??sum(Object.values(s.appliedByDoc||{}),Number))*100);
     const applied = linked.map(({o,paid})=>{
       if (o.dir!==s.dir || !remaining) return 0;
       const posted = s.appliedByDoc?.[o.id] ?? Math.max(0,paid-(direct.get(o.no)||0));
@@ -4713,50 +4741,68 @@ function grainStatement(name, from, to) {
       if (!part) return;
       gross+=part.amount; settled+=part.paid; include=true;
     });
-    if (include && inPeriod(s)) add(s,'汇总结算单',s.title||'',+gross.toFixed(2),+settled.toFixed(2),'summary');
+    if (include) dated(s,s,'汇总结算单',s.title||'',+gross.toFixed(2),+settled.toFixed(2),'summary');
   }
   for (const {o,c,ref,amount,paid} of sources.values()) {
-    if (!inPeriod(ref)) continue;
     const sale=o.dir==='out' && !c;
     if (sale && !paid) continue;
     const part=share(o,c,amount,paid);
     if (!part) continue;
     const isOut=c && c.confirmType!=='customer';
     const label=sale?'售粮预收':!c?'收购入库单':isOut?'销售确认单':'收购确认单';
-    add(ref,label,o.productName||'',sale ? 0 : part.amount,part.paid,sale?'advance':isOut?'sale':'buy');
+    dated(ref,o,label,o.productName||'',sale ? 0 : part.amount,part.paid,sale?'advance':isOut?'sale':'buy');
   }
   rows.sort((a,b)=>a.date.localeCompare(b.date));
   const total=k=>+sum(rows.filter(r=>r.group===k),r=>r.amount).toFixed(2);
   return {rows,buy:total('buy'),sale:total('sale'),summary:total('summary'),paid:+sum(rows,r=>r.paid).toFixed(2)};
 }
 function statementData(name, from, to, priceBy, dateBy = 'order') {
-  const docs = db.stockDocs.filter(o => o.status === '正常' && normPartyName(o) === name && o.date >= from && o.date <= to)
+  const chosen=statementIdentity(name);
+  const belongs=o=>{
+    if(!chosen)return normPartyName(o)===name;
+    const src=o.srcOrderId&&db[ORD[o.srcOrderKind]?.db||'grainDocs']?.find(x=>x.id===o.srcOrderId);
+    return [src?.customerId,src?.supplierId,src?.partyId,src?.stationId,o.customerId,o.supplierId,o.partyId].includes(chosen.id);
+  };
+  const docs = db.stockDocs.filter(o => o.status === '正常' && belongs(o) && o.date >= from && o.date <= to)
     .sort((a, b) => (a.date + (a.time || '') + a.no).localeCompare(b.date + (b.time || '') + b.no));
   const lines = docs.flatMap(o => o.items.map(i => { const p = prodOf(i.productId), up = o.dir === 'out' && priceBy === 'sale' ? (i.sale != null ? linePrice(saleItem(i)) : (p.price || 0) * (i.rate || 1)) : linePrice(i);
     return {currency:o.dir==='out'&&priceBy==='sale'?salesCurrency():'CNY',o, i, p, inQ:o.dir === 'in' ? lineQty(i) : 0, outQ:o.dir === 'out' ? lineQty(i) : 0, unit:lineUnit(i, p), price:up, amount:lineQty(i) * up}; }));
-  const effDate = (o, dir) => {
-    if (dateBy !== 'stock') return o.date;
-    const ds = db.stockDocs.filter(d => d.status === '正常' && (!dir || d.dir === dir) && (d.srcOrderId === o.id || (o.stockDocId && d.id === o.stockDocId))).map(d => d.date).filter(Boolean).sort();
-    return ds[ds.length - 1] || o.shipDate || o.date;
+  const datedOrders=(rows,dir)=>{
+    if(dateBy!=='stock')return rows.map(o=>({...o,_d:o.date,_amount:orderTotal(o)}));
+    return rows.flatMap(o=>{
+      const linked=db.stockDocs.filter(d=>d.status==='正常'&&d.dir===dir&&(d.srcOrderId===o.id||o.stockDocId===d.id)).sort((a,b)=>a.date.localeCompare(b.date));
+      const weight=i=>i.tax?.grossCents!=null?i.tax.grossCents/100:Math.max(0,i.qty*i.price-(i.lineDiscount||0));
+      const base=sum(o.items,weight),total=Math.round(orderTotal(o)*100);
+      let done=0,cents=0;
+      return linked.map(d=>{
+        for(const line of d.items){
+          const original=o.items.find(i=>line.sourceLineId&&i.lineId===line.sourceLineId)||o.items[line.sourceLine]||o.items.find(i=>i.productId===line.productId);
+          if(original)done+=base?weight(original)*line.qty/original.qty:line.qty;
+        }
+        const target=Math.round(total*Math.min(1,done/(base||sum(o.items,i=>i.qty)||1)));
+        const amount=(target-cents)/100;cents=target;
+        return {...o,_d:d.date,_amount:amount};
+      });
+    });
   };
   // 应收 / 应付：客户看销售单与收款，供应商看采购单与付款
   const acc = [];
   for (const [kind, coll] of [['sales', 'customers'], ['purchase', 'suppliers']]) {
-    const C = ORD[kind], party = can(kind) && db[coll].find(x => x.name === name); if (!party) continue;
+    const C = ORD[kind], party = can(kind) && db[coll].find(x => chosen?x.id===chosen.id:x.name===name); if (!party) continue;
     const oDir = kind === 'sales' ? 'out' : 'in', rDir = kind === 'sales' ? 'in' : 'out';
-    const orders = db[C.db].filter(o => o[C.partyKey] === party.id && o.status !== '已作废').map(o => ({...o, _d:effDate(o, oDir)})), nos = new Set(orders.map(o => o.no));
+    const ordersAll = db[C.db].filter(o => o[C.partyKey] === party.id && !['已作废','待审核','已驳回'].includes(o.status)), orders=datedOrders(ordersAll,oDir), nos = new Set(ordersAll.map(o => o.no));
     const pps = (db.partyPayments || []).filter(p => p.partyType === (kind === 'sales' ? 'customer' : 'supplier') && p.partyId === party.id);
     const ppFinIds = new Set(pps.map(p => p.financeId).filter(Boolean));
-    const pays = db.finance.filter(f => !ppFinIds.has(f.id) && nos.has(f.ref) && f.category === (kind === 'sales' ? '销售收款' : '采购付款'));
+    const pays = db.finance.filter(f => !ppFinIds.has(f.id) && nos.has(f.ref) && (kind==='sales'?['销售收款','销售定金'].includes(f.category):f.category==='采购付款'));
     // 退货冲减应收 / 应付，退款（现金退回）再加回来；冲抵原单不走现金，两边自然抵平
-    const R = ORD[kind + 'Return'], rets = db[R.db].filter(o => o[R.partyKey] === party.id && o.status !== '已作废').map(o => ({...o, _d:effDate(o, rDir)})), rnos = new Set(rets.map(o => o.no));
+    const R = ORD[kind + 'Return'], retsAll = db[R.db].filter(o => o[R.partyKey] === party.id && !['已作废','待审核','已驳回'].includes(o.status)), rets=datedOrders(retsAll,rDir), rnos = new Set(retsAll.map(o => o.no));
     const refunds = db.finance.filter(f => rnos.has(f.ref) && f.category === (kind === 'sales' ? '销售退款' : '采购退款'));
-    const open = (+party.openingBalance || 0) + sum(orders.filter(o => o._d < from), orderTotal) - sum(pays.filter(f => f.date < from), f => f.amount) - sum(pps.filter(p => p.date < from), p => +p.amount || 0) - sum(rets.filter(o => o._d < from), orderTotal) + sum(refunds.filter(f => f.date < from), f => f.amount);
+    const open = (+party.openingBalance || 0) + sum(orders.filter(o => o._d < from), o=>o._amount) - sum(pays.filter(f => f.date < from), f => f.amount) - sum(pps.filter(p => p.date < from), p => +p.amount || 0) - sum(rets.filter(o => o._d < from), o=>o._amount) + sum(refunds.filter(f => f.date < from), f => f.amount);
     const inP = x => (x._d || x.date) >= from && (x._d || x.date) <= to;
-    const ev = [...orders.filter(inP).map(o => ({date:o._d, no:o.no, text:C.doc, add:orderTotal(o), sub:0})),
+    const ev = [...orders.filter(inP).map(o => ({date:o._d, no:o.no, text:C.doc, add:o._amount, sub:0})),
       ...pays.filter(inP).map(f => ({date:f.date, no:f.ref, text:C.payWord + '（' + acctName(f) + '）', add:0, sub:f.amount})),
       ...pps.filter(inP).map(p => { const refs = ppAllocs(p).map(a => a.no).filter(Boolean); return {date:p.date, no:refs.slice(0, 3).join('、') + (refs.length > 3 ? `等${refs.length}单` : '') || '往来款', text:(kind === 'sales' ? '往来收款' : '往来付款') + '（' + acctName({account:p.account}) + '）' + (p.note ? ' ' + p.note : ''), add:0, sub:+p.amount || 0}; }),
-      ...rets.filter(inP).map(o => ({date:o._d, no:o.no, text:R.doc, add:0, sub:orderTotal(o)})),
+      ...rets.filter(inP).map(o => ({date:o._d, no:o.no, text:R.doc, add:0, sub:o._amount})),
       ...refunds.filter(inP).map(f => ({date:f.date, no:f.ref, text:'退款（' + acctName(f) + '）', add:f.amount, sub:0}))].sort((a, b) => a.date.localeCompare(b.date));
     let bal = open; ev.forEach(e => { bal += e.add - e.sub; e.bal = bal; });
     acc.push({currency:currencyFor(kind),title:kind === 'sales' ? '应收账款' : '应付账款', open, ev, close:bal});
@@ -4766,6 +4812,10 @@ function statementData(name, from, to, priceBy, dateBy = 'order') {
 function pageStatement() {
   if (!ui.stFrom) [ui.stFrom, ui.stTo] = monthRange(0);
   const mo = canMoney(), names = [...new Set([...db.stockDocs.map(o => normPartyName(o)), ...db.customers.map(c => c.name), ...db.suppliers.map(s => s.name)].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh'));
+  const duplicates=new Set(),seen=new Set(),parties=[...db.customers,...db.suppliers];
+  for(const p of parties){if(seen.has(p.name))duplicates.add(p.name);seen.add(p.name);}
+  for(const name of duplicates)names.splice(names.indexOf(name),1,...parties.filter(p=>p.name===name).map(p=>p.name+' · '+p.id));
+  if(duplicates.has(ui.stName))ui.stName='';
   ui.stBy = ui.stBy || 'sale';
   ui.stDateBy = ui.stDateBy || 'order';
   $('#invCard').innerHTML = `<div class="toolbar" style="flex-wrap:wrap;gap:10px"><div class="tb-left" style="flex-wrap:wrap">
@@ -4778,7 +4828,7 @@ function pageStatement() {
     <div id="stBody" style="padding:0 20px 20px"></div>`;
   const go = () => {
     const n = $('#stName').value.trim(), f = $('#stFrom').value, t = $('#stTo').value;
-    if (!n) return toast('请选择往来单位', 'error');
+    if (!n||duplicates.has(n)) return toast('请选择往来单位', 'error');
     if (!f || !t || f > t) return toast('起止日期不正确', 'error');
     Object.assign(ui, {stName:n, stFrom:f, stTo:t, stBy:$('#stBy') ? $('#stBy').value : 'cost', stDateBy:$('#stDateBy') ? $('#stDateBy').value : 'order'}); render();
   };
@@ -7545,9 +7595,23 @@ function glVoucherView(v){
   if(v.status==='draft'&&glCan('audit'))button('审核','approve');if(v.status==='approved'&&glCan('post'))button('记账','post');if(['draft','approved'].includes(v.status)&&glCan('edit'))button('作废','cancel');if(v.status==='posted'&&!v.reversedBy&&glCan('edit'))button('生成反向凭证','reverse');
 }
 async function generateSalesContract(id){
+  let previewRequest=0,loading=false;
   const o=byId(db.sales,id), key=(typeof safeUUID==='function'?safeUUID():crypto.randomUUID()),p=await api('POST',`/api/orders/sales/${id}/contract-preview`,{});
-  formModal({title:'生成销售合同',size:'lg',data:p,fields:[{n:'title',l:'合同标题',req:1},{n:'tplId',l:'模板',type:'select',opts:[['','内置销售合同'],...(db.contractTpls||[]).filter(t=>['销售合同','通用合同'].includes(t.kind)).map(t=>[t.id,t.name])]},{n:'newRevision',l:'已有合同处理',type:'select',opts:[['','打开已有合同'],['1','另建修订版']]},{n:'content',l:'合同正文（保存为草稿）',type:'textarea',span:1}],onSubmit:async v=>{const r=await mutate('POST',`/api/orders/sales/${id}/contracts`,{...v,newRevision:v.newRevision==='1',version:o.version||0,idempotencyKey:key},r=>r.existing?'已有合同 '+r.no:'已生成合同草稿 '+r.no);if(r?.id){ui.ctTab='list';ui.ctOpenId=r.id;go('contracts');}}});
-  $('#mform [name=tplId]').onchange=async e=>{try{const preview=await api('POST',`/api/orders/sales/${id}/contract-preview`,{tplId:e.target.value});$('#mform [name=content]').value=preview.content;}catch(e){toast(e.message,'error');}};
+  formModal({title:'生成销售合同',size:'lg',data:p,fields:[{n:'title',l:'合同标题',req:1},{n:'tplId',l:'模板',type:'select',opts:[['','内置销售合同'],...(db.contractTpls||[]).filter(t=>['销售合同','通用合同'].includes(t.kind)).map(t=>[t.id,t.name])]},{n:'newRevision',l:'已有合同处理',type:'select',opts:[['','打开已有合同'],['1','另建修订版']]},{n:'content',l:'合同正文（保存为草稿）',type:'textarea',span:1}],onSubmit:async v=>{if(loading)return toast('请等待模板加载完成','error');const r=await mutate('POST',`/api/orders/sales/${id}/contracts`,{...v,newRevision:v.newRevision==='1',version:o.version||0,idempotencyKey:key},r=>r.existing?'已有合同 '+r.no:'已生成合同草稿 '+r.no);if(r?.id){ui.ctTab='list';ui.ctOpenId=r.id;go('contracts');}}});
+  const body=$('#mform [name=content]'),select=$('#mform [name=tplId]');
+  let last=p.content,chosen=select.value;
+  select.onchange=async()=>{
+    const start=body.value,request=++previewRequest;
+    if(start!==last&&!confirm('切换模板会覆盖已修改的正文，继续吗？')){select.value=chosen;loading=false;return;}
+    loading=true;
+    try{
+      const preview=await api('POST',`/api/orders/sales/${id}/contract-preview`,{tplId:select.value});
+      if(request!==previewRequest||!body.isConnected)return;
+      if(body.value!==start){select.value=chosen;return toast('正文已修改，保留原模板','info');}
+      chosen=select.value;body.value=last=preview.content;
+    }catch(e){if(request===previewRequest){select.value=chosen;toast(e.message,'error');}}
+    finally{if(request===previewRequest)loading=false;}
+  };
 }
 function salesDispatchNew(id){
   const o=byId(db.sales,id),docs=(o?.dispatchSummary?.docs||[]).filter(d=>['正常','待审核'].includes(d.status));
@@ -9562,7 +9626,7 @@ async function billView(id) {
     <div class="grid g4" id="bSum" style="margin-bottom:12px"></div>
     <div class="tabs" id="bTabs" style="margin-bottom:10px"></div><div class="table-wrap" id="bRows" style="max-height:48vh;overflow:auto"></div></div>
     <div class="m-foot" style="flex-wrap:wrap"><span style="margin-right:auto;display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="bExp">${ic('download')}导出明细</button>
-      ${draft ? `<button class="btn" style="color:var(--red)" id="bDel">删除账单</button><button class="btn" id="bAllOk">差异全部认可</button>` : ''}${b.status === '已确认' && can('ship.bill') ? '<button class="btn" id="bUndo">撤销确认</button>' : ''}</span>
+      ${draft ? `<button class="btn" style="color:var(--red)" id="bDel">删除账单</button><button class="btn" id="bAllOk">本页差异全部认可</button>` : ''}${b.status === '已确认' && can('ship.bill') ? '<button class="btn" id="bUndo">撤销确认</button>' : ''}</span>
       ${draft && shipOnFinance() ? `<label class="chk"><input type="checkbox" id="bFin" checked>认可的金额记一笔「快递费」支出</label>` : ''}
       <button class="btn" data-act="closeModal">关闭</button>${draft ? `<button class="btn primary" id="bOk">${ic('check')}确认账单</button>` : ''}</div>`, 'xl');
   const drawSum = () => {
@@ -9572,6 +9636,7 @@ async function billView(id) {
       + kpi(b.status === '已确认' ? '应付（已认可）' : '认可后应付', money(b.status === '已确认' ? b.payable : okFee), 'check', 'green')
       + kpi('申诉 / 不认', money(sum(disp, r => r.fee)), 'alert', 'red', `<div class="trend"><span>${disp.length} 行</span></div>`);
   };
+  let billPage=0;
   const drawRows = () => {
     $('#bTabs').innerHTML = [['todo', '需要处理', b.rows.filter(r => r.cat !== 'ok').length], ['all', '全部', b.rows.length], ...Object.entries(BILL_CAT).map(([k, [l]]) => [k, l, cnt(k)])]
       .filter(([k, , n]) => n || k === 'all' || k === cat).map(([k, l, n]) => `<button class="tab ${cat === k ? 'on' : ''}" data-bcat="${k}">${l} ${n}</button>`).join('');
@@ -9582,7 +9647,7 @@ async function billView(id) {
     }
     const list = b.rows.map((r, i) => [r, i]).filter(([r]) => cat === 'all' || (cat === 'todo' ? r.cat !== 'ok' : r.cat === cat));
     $('#bRows').innerHTML = `<table class="tbl compact"><thead><tr><th>行</th><th>快递单号</th><th>日期</th><th>省份</th><th class="num">账单重量</th><th class="num">账单金额</th><th class="num">我方估算</th><th class="num">差额</th><th>结果</th><th style="min-width:150px">处理</th><th style="min-width:260px">说明</th></tr></thead><tbody>
-      ${list.slice(0, 500).map(([r, i]) => { const s = r.shipId && byId(db.shipments, r.shipId), a = actOf(r, i); return `<tr>
+      ${list.slice(billPage*500, (billPage+1)*500).map(([r, i]) => { const s = r.shipId && byId(db.shipments, r.shipId), a = actOf(r, i); return `<tr>
         <td class="sub-t">${r.line}</td><td>${s ? `<a class="link" data-act="shipView" data-id="${s.id}">${esc(r.trackNo)}</a>` : esc(r.trackNo)}</td><td>${r.date || '-'}</td><td>${esc(r.province || '-')}</td>
         <td class="num">${r.weight != null ? r.weight + 'kg' : '-'}</td><td class="num"><b>${money(r.fee)}</b></td><td class="num">${r.est != null ? money(r.est) : '-'}</td><td class="num">${r.diff != null ? diffHtml(r.diff) : '-'}</td>
         <td>${badge(BILL_CAT[r.cat][0], BILL_CAT[r.cat][1])}</td>
@@ -9590,12 +9655,13 @@ async function billView(id) {
           ${r.cat === 'extra' && can('ship.edit') ? `<button class="btn sm" data-badd="${i}">补录运单</button>` : ''}${a !== 'ok' ? `<input class="select" style="height:30px;width:100%" data-bnote="${i}" value="${esc(keep.notes[i] || '')}" placeholder="申诉说明（选填）">` : ''}</div>`
           : b.status === '草稿' ? '<span class="sub-t">待确认</span>' : badge(a === 'ok' ? '已认可' : '申诉', a === 'ok' ? 'green' : 'red') + (r.note ? `<div class="sub-t">${esc(r.note)}</div>` : '')}</td>
         <td style="white-space:normal;font-size:12px">${esc(r.reason || '')}</td></tr>`; }).join('') || '<tr><td colspan="11"><div class="empty">没有这类记录</div></td></tr>'}
-      ${list.length > 500 ? `<tr><td colspan="11" class="sub-t">只显示前 500 行，完整明细请导出</td></tr>` : ''}</tbody></table>`;
+      ${list.length > 500 ? `<tr><td colspan="11" class="sub-t"><button data-bpage="-1" ${billPage?'':'disabled'}>上一页</button> ${billPage+1} / ${Math.ceil(list.length/500)} <button data-bpage="1" ${(billPage+1)*500>=list.length?'disabled':''}>下一页</button></td></tr>` : ''}</tbody></table>`;
   };
   const m = $('#modal .m-body');  // #modal 本身一直存在，监听挂在每次新建的内容上，关掉弹窗就跟着没了
   m.addEventListener('click', e => {
-    const t = e.target.closest('[data-bcat],[data-badd]'); if (!t) return;
-    if (t.dataset.bcat) { cat = t.dataset.bcat; drawRows(); return; }
+    const t = e.target.closest('[data-bcat],[data-badd],[data-bpage]'); if (!t) return;
+    if(t.dataset.bpage){billPage+=Number(t.dataset.bpage);drawRows();return;}
+    if (t.dataset.bcat) { billPage=0;cat = t.dataset.bcat; drawRows(); return; }
     const r = b.rows[+t.dataset.badd];
     closeModal(); shipModal({carrierId:b.carrierId, trackNo:r.trackNo, province:(META.provinces || []).includes(r.province) ? r.province : '', weight:r.weight || '', date:r.date || '', after:() => billView(id)});
   });
@@ -9603,12 +9669,12 @@ async function billView(id) {
   m.addEventListener('input', e => { const i = e.target.dataset.bnote; if (i != null) keep.notes[i] = e.target.value; });
   $('#bExp').onclick = () => exportCSV('快递账单对账_' + b.no, ['行', '快递单号', '日期', '省份', '账单重量kg', '账单金额', '我方估算', '差额', '结果', '说明', '处理', '申诉说明'],
     b.rows.map((r, i) => [r.line, r.trackNo, r.date, r.province, r.weight ?? '', r.fee, r.est ?? '', r.diff ?? '', BILL_CAT[r.cat][0], r.reason, actOf(r, i) === 'ok' ? '认可' : '申诉', (draft ? keep.notes[i] : r.note) || '']));
-  if ($('#bAllOk')) $('#bAllOk').onclick = () => { b.rows.forEach((r, i) => { if (r.cat === 'diff') keep.acts[i] = 'ok'; }); drawRows(); drawSum(); };
+  if ($('#bAllOk')) $('#bAllOk').onclick = () => { for(const el of $$('#bRows [data-bact]')){const i=+el.dataset.bact;if(b.rows[i]?.cat==='diff')keep.acts[i]='ok';} drawRows(); drawSum(); };
   if ($('#bDel')) $('#bDel').onclick = () => confirmBox(`删除账单 ${b.no}？只删除导入的账单，不影响运单。`, () => { ui.billDraft = null; mutate('DELETE', '/api/shipbills/' + id, undefined, '账单已删除'); });
   if ($('#bUndo')) $('#bUndo').onclick = () => confirmBox(`撤销确认 ${b.no}？对过账的运单退回「待对账」，这张账单生成的快递费支出会删除。`, () => mutate('POST', `/api/shipbills/${id}/undo`, {}, '已撤销确认').then(r => r && billView(id)), {danger:false, okText:'撤销确认'});
   if ($('#bOk')) $('#bOk').onclick = () => {
     const disp = b.rows.filter((r, i) => actOf(r, i) !== 'ok').length, pay = sum(b.rows.filter((r, i) => actOf(r, i) === 'ok'), r => r.fee), fin = $('#bFin') && $('#bFin').checked;
-    confirmBox(`确认账单 ${b.no}：认可 ${money(pay)}${disp ? `，${disp} 行申诉 / 不认` : ''}${fin ? '，并记一笔快递费支出' : ''}。确认后运单标记为已对账${disp ? '，申诉的运单在「运单」里处理' : ''}。`,
+    confirmBox(`确认整张账单 ${b.no}（共 ${b.rows.length} 行）：认可 ${money(pay)}${disp ? `，${disp} 行申诉 / 不认` : ''}${fin ? '，并记一笔快递费支出' : ''}。确认后运单标记为已对账${disp ? '，申诉的运单在「运单」里处理' : ''}。`,
       () => mutate('POST', `/api/shipbills/${id}/confirm`, {acts:keep.acts, notes:keep.notes, finance:fin}, `账单已确认，应付 ${money(pay)}`).then(r => { if (r) ui.billDraft = null; }), {danger:false, okText:'确认账单'});
   };
   drawSum(); drawRows();
@@ -9794,7 +9860,7 @@ function partyPaymentView(type, id) {
   if (!party) return;
   const rows = (db.partyPayments || []).filter(p => p.partyType === (isC ? 'customer' : 'supplier') && p.partyId === id).sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
   const open = db[C.db].filter(o => o[C.partyKey] === id && o.status !== '已作废' && unpaidOf(kind, o) > 0.001);
-  const gEntries = grainPartyEntries(type, id), gDue = +sum(gEntries, e => e.unpaid).toFixed(2);
+  const gEntries = grainPartyEntries(type, id), gDue = grainPartyDue(kind,id);
   const pending = sum(rows, ppRemaining);
   const due = partyDue(kind, id);
   openModal(`${modalHead((isC ? '客户收款' : '供应商付款') + ' · ' + esc(party.name))}<div class="m-body">
@@ -9899,7 +9965,7 @@ function pageParty(type) {
   const orders = pid => db[C.db].filter(o => o[C.partyKey] === pid && o.status !== '已作废');
   const gOrders = pid => grainPartyEntries(type, pid);
   const partyOrderCount = pid => orders(pid).length + gOrders(pid).length;
-  const partyAmount = pid => +(sum(orders(pid), orderTotal) + sum(gOrders(pid), e => e.amount)).toFixed(2);
+  const partyAmount = pid => +(sum(orders(pid), orderTotal) + grainInCurrency(kind,sum(gOrders(pid), e => e.confirmed?e.amount:0))).toFixed(2);
   const partyLastDate = pid => {
     const dates = [...orders(pid).map(o => o.date), ...gOrders(pid).map(e => e.date)].filter(Boolean).sort();
     return dates.length ? dates[dates.length - 1] : '-';
@@ -9910,14 +9976,14 @@ function pageParty(type) {
     : [{key:'cat', label:'全部类目', options:uniq(db.suppliers.map(r => r.category)), test:(r, v) => r.category === v}];
   const active = db[type].filter(p => orders(p.id).some(o => daysBetween(o.date, today()) <= 90) || gOrders(p.id).some(e => daysBetween(e.date, today()) <= 90)).length;
   const totNormalAmt = sum(db[C.db].filter(o => o.status !== '已作废'), orderTotal);
-  const totGrainAmt = sum(grainPartyEntries(type), e => e.amount);
+  const totGrainAmt = grainInCurrency(kind,sum(grainPartyEntries(type), e => e.confirmed?e.amount:0));
   const unlinked = grainUnlinkedDocs(type);
   $('#view').innerHTML = pageHead(isC ? '客户管理' : '供应商管理', isC ? '客户档案、交易统计与应收情况' : '供应商档案、采购统计与应付情况') + `
   <div class="grid g4 mb">
     ${kpi(isC ? '客户总数' : '供应商总数', db[type].length, isC ? 'users' : 'truck', 'primary')}
     ${kpi('近 90 天活跃', active, 'sales', 'green')}
-    ${kpi(isC ? '累计销售额' : '累计采购额', moneyK(totNormalAmt + totGrainAmt), 'coin', 'blue')}
-    ${kpi(isC ? '应收合计' : '应付合计', moneyK(partyDue(kind)), 'wallet', 'orange')}
+    ${kpi(isC ? '累计销售额' : '累计采购额', money(totNormalAmt + totGrainAmt), 'coin', 'blue')}
+    ${kpi(isC ? '应收合计' : '应付合计', money(partyDue(kind)), 'wallet', 'orange')}
   </div>
   ${unlinked.length && can('grain.create') ? `<div class="note blue mb" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><span>另有 <b>${unlinked.length}</b> 张历史粮食单未关联${isC ? '客户' : '供应商'}档案（不会按姓名猜测归集），可手动补关联后计入台账。</span><button class="btn sm primary" data-act="grainBackfill" data-id="${type}">补关联历史粮食单</button></div>` : ''}
   <div class="card">${toolbar(type, {placeholder:'搜索名称 / 联系人 / 电话', filters, buttons:`${can('parties') ? `<button class="btn" data-act="partyImport" data-id="${type}">${ic('upload')}导入</button>` : ''}${can(kind) ? `<button class="btn" data-act="priceImport" data-id="${type}">${ic('upload')}导入专属价</button>` : ''}<button class="btn" data-act="export" data-id="${type}">${ic('download')}导出</button><button class="btn primary" data-act="add" data-id="${type}">${ic('plus')}新增${ENT[type].title}</button>`})}<div id="list-${type}"></div></div>`;
@@ -9947,7 +10013,7 @@ function partyOrdersModal(type, id) {
     </tbody></table></div>` : '<p class="sub-t">暂无普通订单</p>'}
     <div class="line-head" style="margin-top:16px"><b>关联粮食单据（${gRows.length}）</b><span class="sub-t" style="margin-left:8px">结算余额以粮食结算台账为准</span><button class="btn sm" style="margin-left:auto" id="poJumpGrain">去粮食结算台账</button></div>
     ${gRows.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>日期</th><th>角色</th><th>品种</th><th class="num">金额</th><th class="num">已结</th><th class="num">待结</th></tr></thead><tbody>
-      ${gRows.map(e => `<tr><td><a class="link" data-act="grainView" data-id="${esc(e.id)}">${esc(e.no)}</a></td><td>${esc(e.date)}</td><td>${badge(e.role, 'blue plain')}</td><td>${esc(e.doc.productName || '')}</td><td class="num">${money(e.amount)}</td><td class="num pos">${money(e.paid)}</td><td class="num">${e.unpaid > 0.001 ? `<b class="neg">${money(e.unpaid)}</b>` : '<span class="pos">已结清</span>'}</td></tr>`).join('')}
+      ${gRows.map(e => `<tr><td><a class="link" data-act="grainView" data-id="${esc(e.id)}">${esc(e.no)}</a></td><td>${esc(e.date)}</td><td>${badge(e.role, 'blue plain')}</td><td>${esc(e.doc.productName || '')}</td><td class="num">${currencyMoney("purchase")(e.amount)}</td><td class="num pos">${currencyMoney("purchase")(e.paid)}</td><td class="num">${!e.confirmed?"待确认":e.unpaid > 0.001 ? `<b class="neg">${currencyMoney("purchase")(e.unpaid)}</b>` : '<span class="pos">已结清</span>'}</td></tr>`).join('')}
     </tbody></table></div>` : '<p class="sub-t">暂无关联粮食单据</p>'}
   </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
   $('#poJumpNorm').onclick = () => { closeModal(); const page = isC ? 'sales' : 'purchase'; const st = getState(page); st.f = {party:id}; st.q = ''; st.page = 1; go(page); };
@@ -12888,9 +12954,9 @@ function pageFinance() {
     });
   } else {
     card.innerHTML = `<div class="card-body grid g2"><div><h3 style="margin-bottom:12px">月度收支（近 6 个月）</h3><div class="chart-box"><canvas id="f1"></canvas></div></div><div><h3 style="margin-bottom:12px">支出结构（近 6 个月）</h3><div class="chart-box"><canvas id="f2"></canvas></div></div></div>`;
-    const ms = lastMonths(6), fm = (mk, t) => sum(db.finance.filter(f => f.type === t && monthKey(f.date) === mk), f => financeBase(f));
+    const ms = lastMonths(6), fm = (mk, t) => sum(db.finance.filter(f => !f.nonCash&&f.category!=='固定资产折旧'&&f.type === t && monthKey(f.date) === mk), f => financeBase(f));
     chart('f1', {type:'bar', data:{labels:ms.map(mLabel), datasets:[{label:'收入', data:ms.map(m => fm(m, 'income')), backgroundColor:'#10b981', borderRadius:6, maxBarThickness:26}, {label:'支出', data:ms.map(m => fm(m, 'expense')), backgroundColor:'#f43f5e', borderRadius:6, maxBarThickness:26}]}, options:{scales:{y:yMoney, x:{grid:{display:false}}}}});
-    const ec = {}; db.finance.filter(f => f.type === 'expense' && !f.nonExpense && f.category !== '备用金发放' && ms.includes(monthKey(f.date))).forEach(f => { ec[f.category] = (ec[f.category] || 0) + financeBase(f); });
+    const ec = {}; db.finance.filter(f => f.type === 'expense' && !f.nonCash && f.category!=='固定资产折旧' && ms.includes(monthKey(f.date))).forEach(f => { ec[f.category] = (ec[f.category] || 0) + financeBase(f); });
     chart('f2', {type:'doughnut', data:{labels:Object.keys(ec), datasets:[{data:Object.values(ec), backgroundColor:PALETTE, borderWidth:0}]}, options:{cutout:'62%', plugins:{legend:{position:'right'}}}});
   }
 }

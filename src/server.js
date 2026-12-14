@@ -2391,6 +2391,9 @@ function deleteOrder(ctx, kind, id) {
     if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能删除自己负责的单据', 403);
     if (o.status !== '已作废') fail('只能删除已作废的单据');
     if(o[C.paidKey]>0)fail('存在收付款，请先完成冲销',409);
+    if(list('invoices').some(x=>x.orderKind===kind&&x.orderId===id)||
+       list('contracts').some(x=>x.orderId===id&&x.orderKind===kind||x.sourceLinks?.some(l=>l.id===id&&l.kind===kind))||
+       list('documentFiles').some(x=>x.col===C.col&&x.recordId===id))fail('请先核对关联发票、合同或附件，保留来源单据',409);
     del(C.col, id); audit(ctx, '删除' + C.title, o.no);
   });
 }
@@ -4796,8 +4799,19 @@ function saveInvoice(ctx, id) {
       createdAt: existing ? existing.createdAt : new Date().toISOString(),
       ...(existing ? { editor: ctx.user.name, editedAt: new Date().toISOString() } : {})
     };
-    if(orderId&&['sales','purchase'].includes(orderKind)){const order=get(ORD[orderKind].col,orderId);const related=[...list('invoices').filter(i=>i.id!==rec.id&&i.orderId===orderId&&i.orderKind===orderKind&&i.status!=='已作废'),...(status!=='已作废'?[rec]:[])];const gross=round2(sum(related,i=>i.amount)),tax=round2(sum(related,i=>i.taxAmount));const expected=order?.taxSummary;rec.orderTaxCheck={status:!expected||expected.taxCents==null?'unknown':gross*100>expected.grossCents+0.1||Math.abs(gross*100-expected.grossCents)<0.1&&Math.abs(tax*100-expected.taxCents)>0.1?'difference':Math.abs(gross*100-expected.grossCents)<0.1?'matched':'partial',orderGrossCents:expected?.grossCents??null,orderTaxCents:expected?.taxCents??null,invoicedCents:Math.round(gross*100),invoicedTaxCents:Math.round(tax*100)};}
     put('invoices', rec);
+    for(const link of [rec,existing]){
+      if(!link?.orderId||!['sales','purchase'].includes(link.orderKind))continue;
+      const order=get(ORD[link.orderKind].col,link.orderId);
+      const group=list('invoices').filter(i=>i.orderId===link.orderId&&i.orderKind===link.orderKind);
+      const related=group.filter(i=>['已开具','已收票'].includes(i.status));
+      const gross=round2(sum(related,i=>i.amount)),tax=round2(sum(related,i=>i.taxAmount));const expected=order?.taxSummary;const check={status:!expected||expected.taxCents==null?'unknown':gross*100>expected.grossCents+0.1||Math.abs(gross*100-expected.grossCents)<0.1&&Math.abs(tax*100-expected.taxCents)>0.1?'difference':Math.abs(gross*100-expected.grossCents)<0.1?'matched':'partial',orderGrossCents:expected?.grossCents??null,orderTaxCents:expected?.taxCents??null,invoicedCents:Math.round(gross*100),invoicedTaxCents:Math.round(tax*100)};
+      for(const row of group){
+        row.orderTaxCheck=check;
+        if(row.id===rec.id)rec.orderTaxCheck=check;
+        put('invoices',row);
+      }
+    }
     audit(ctx, (existing ? '修改' : '登记') + (dir === 'out' ? '销项发票' : '进项发票'), `${rec.no} ${rec.partyName} ¥${rec.amount.toFixed(2)}`);
     return rec;
   });
@@ -12315,12 +12329,15 @@ function notifyText(conf = notifyConf()) {
 
   if (ev.daily) {
     const tod = today();
-    const sales = list('sales').filter(o => o.status !== '已作废' && o.date === tod);
-    const amt = round2(sales.reduce((x, o) => x + orderTotal(o), 0));
+    const effective=o=>!['已作废','待审核','已驳回'].includes(o.status);
+    const sales = list('sales').filter(o => effective(o) && o.date === tod);
+    const returns=list('salesReturns').filter(o=>effective(o)&&o.date===tod);
+    const amt = round2(sum(sales,orderTotal)-sum(returns,orderTotal));
     const cash = round2(list('finance').filter(f => f.date === tod && f.category === '销售收款').reduce((x, f) => x + f.amount, 0));
-    const receiv = round2(list('sales').filter(o => o.status !== '已作废').reduce((x, o) => x + Math.max(0, orderTotal(o) - (o.received || 0)), 0));
+    const receiv = round2(list('sales').filter(effective).reduce((x, o) => x + Math.max(0, orderTotal(o) - (o.received || 0)), 0));
     const lowN = list('products').filter(p => p.safety > 0 && p.stock < p.safety).length;
-    const cost = fxConvert(round2(sum(sales, o => sum(o.items || [], i => (+i.qty || 0) * (+i.cost || 0)))),'CNY',FX.sales(s));
+    const value=o=>sum(o.items||[],i=>(+i.qty||0)*(+i.cost||0));
+    const cost = fxConvert(round2(sum(sales,value)-sum(returns,value)),'CNY',FX.sales(s));
     const gp = round2(amt - cost), gpRate = amt > 0 ? (gp / amt * 100) : 0;
     const tops = new Map();
     for (const o of sales) for (const i of (o.items || [])) {

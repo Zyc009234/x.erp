@@ -205,15 +205,15 @@ test('第 4 项: 粮食单据归集客户/供应商台账（收购、销售、�
     assert.equal(vm.runInContext(`grainPartyEntries('suppliers', '${sup.id}').length`, ctx), 1);
     assert.equal(vm.runInContext(`partyDue('purchase', '${sup.id}')`, ctx), 20000);
 
-    // 客户 A：单笔 15000(待结 12000) + 混售分摊 18000(待结 18000) = 2 笔、应收 30000（不含同名未关联的 gHist！）
+    // 未经确认的售粮保留关联，不计应收。
     assert.equal(vm.runInContext(`grainPartyEntries('customers', '${custA.id}').length`, ctx), 2);
-    assert.equal(vm.runInContext(`partyDue('sales', '${custA.id}')`, ctx), 30000);
-    // 客户 B：混售分摊 12000
-    assert.equal(vm.runInContext(`partyDue('sales', '${custB.id}')`, ctx), 12000);
-    // 粮站 C：混售整单 30000
-    assert.equal(vm.runInContext(`partyDue('sales', '${stationC.id}')`, ctx), 30000);
-    // 合计 KPI 不重复计算混售单：gOut1(12000) + gMix(30000) = 42000
-    assert.equal(vm.runInContext(`partyDue('sales')`, ctx), 42000);
+    assert.equal(vm.runInContext(`partyDue('sales', '${custA.id}')`, ctx), 0);
+    // 未经确认的售粮保留关联，不计应收。
+    assert.equal(vm.runInContext(`partyDue('sales', '${custB.id}')`, ctx), 0);
+    // 未经确认的售粮保留关联，不计应收。
+    assert.equal(vm.runInContext(`partyDue('sales', '${stationC.id}')`, ctx), 0);
+    // 未经确认的售粮保留关联，不计应收。
+    assert.equal(vm.runInContext(`partyDue('sales')`, ctx), 0);
     // 历史未关联单被识别出来，等待手动补关联
     assert.equal(vm.runInContext(`grainUnlinkedDocs('customers').length`, ctx), 1);
 
@@ -225,8 +225,8 @@ test('第 4 项: 粮食单据归集客户/供应商台账（收购、销售、�
     ctx.db = (await req('GET', '/api/data', undefined, tok)).json.data;
     assert.equal(vm.runInContext(`grainUnlinkedDocs('customers').length`, ctx), 0);
     assert.equal(vm.runInContext(`grainPartyEntries('customers', '${custA.id}').length`, ctx), 3);
-    // 补关联后客户 A 应收 = 30000 + (6000 - 1000) = 35000，与粮食结算台账一致
-    assert.equal(vm.runInContext(`partyDue('sales', '${custA.id}')`, ctx), 35000);
+    // 未经确认的售粮保留关联，不计应收。
+    assert.equal(vm.runInContext(`partyDue('sales', '${custA.id}')`, ctx), 0);
   } finally {
     child.kill();
     fs.rmSync(dir, { recursive: true, force: true });

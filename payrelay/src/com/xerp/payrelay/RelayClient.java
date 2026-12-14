@@ -60,7 +60,7 @@ public class RelayClient {
         catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
 
-    private static String post(Context c, String path, String source, long amountCents, String text, String eventId) throws Exception {
+    static String post(Context c, String path, String source, long amountCents, String text, String eventId) throws Exception {
         SharedPreferences p = prefs(c);
         String device = p.getString("device", "").trim();
         String secret = p.getString("secret", "").trim();
@@ -100,11 +100,15 @@ public class RelayClient {
             }
         } catch (Exception ignored) {}
         Log.i(TAG, path + " -> " + code + " " + resp);
-        if (code >= 400) throw new Exception("服务器返回 " + code + " " + resp);
+        if (code >= 400) throw new ResponseError("服务器返回 " + code + " " + resp);
         return resp;
     }
 
     // 到账回调失败自动重试，最终失败写本地日志并记下最后一次，避免静默丢单
+    static final class ResponseError extends Exception {
+        ResponseError(String message) { super(message); }
+    }
+
     public static String postWithRetry(Context c, String path, String source, long amountCents, String text, String eventId, int attempts) {
         Exception last = null;
         for (int i = 1; i <= attempts; i++) {

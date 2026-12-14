@@ -69,3 +69,26 @@ test('02 Android count and product entry respect task blind flag and four decima
  assert.doesNotMatch(scanner('ProductEditorSheet'),/Math.round\(qVal\)/);
  assert.match(scanner('StockMoveTab'),/cartWh.equals/);assert.match(client('MainActivity'),/void scanDocument/);
 });
+test('03 settlement excess against original weight and payment dates stay separate',()=>{
+ const doc={id:'g',partyId:'c',date:'2026-01-01',dir:'out',status:'正常',no:'G',totalAmount:90,paid:90};
+ const c={db:{customers:[{id:'c',name:'A'}],grainDocs:[doc],grainConfirmations:[{id:'c1',outDocId:'g',date:doc.date,confirmType:'station',status:'已审核',totalAmount:100}],grainSettlements:[{id:'s',no:'S',dir:'out',docIds:['g'],date:doc.date,confirmationIds:['c1'],status:'已结算',paid:100,totalAmount:100,appliedByDoc:{g:90},settlementDifference:10}],finance:[{category:'粮食销售',ref:'S',amount:100,date:'2026-02-05'}]},sum:(a,f)=>a.reduce((n,x)=>n+f(x),0)};
+ vm.runInNewContext('let grainCache;'+piece('function grainSplit','function grainPartyEntries')+piece('function statementIdentity','function statementData'),c);
+ assert.equal(c.grainLedger().kpi.receivable,0);
+ assert.equal(c.grainStatement('A','2026-01-01','2026-01-31').paid,0);
+ assert.equal(c.grainStatement('A','2026-02-01','2026-02-28').paid,100);
+});
+test('03 stock date statement splits deliveries and counts deposits once',()=>{
+ const c={db:{sales:[{id:'s',customerId:'c',no:'S',items:[{productId:'p',qty:5,price:10}]}],salesReturns:[],customers:[{id:'c',name:'A'}],suppliers:[],stockDocs:[2,3].map((qty,i)=>({date:'2026-0'+(i+1)+'-01',dir:'out',status:'正常',srcOrderId:'s',items:[{productId:'p',qty}]})),finance:[{date:'2026-01-01',category:'销售定金',ref:'S',amount:5}]},
+ ORD:{sales:{db:'sales',partyKey:'customerId'},salesReturn:{db:'salesReturns',partyKey:'customerId'}},sum:(a,f)=>a.reduce((n,x)=>n+f(x),0),orderTotal:()=>50,normPartyName:()=>'',can:()=>true,currencyFor:()=>'CNY',acctName:()=>''};
+ vm.runInNewContext(piece('function statementIdentity','function pageStatement'),c);
+ const a=c.statementData('A','2026-02-01','2026-02-28','sale','stock').acc[0];assert.equal(a.open,15);assert.equal(a.close,45);
+});
+test('03 preview uses the source currency and pending invoices do not count',async t=>{
+ const h=await setup(t,false);await h.ok('PUT','/api/settings',{currency:{purchase:'CNY',sales:'PHP',cnyToPhp:8}});
+ const partyId=(await h.party()).id,p=await h.product();
+ const sale=await h.write('/api/orders/sales',{partyId,date:day(),taxMode:'inclusive',items:[{productId:p.id,qty:1,price:113,taxRate:13}]});
+ const preview=await h.ok('POST','/api/orders/sales/'+sale.id+'/contract-preview',{});
+ assert.match(preview.content,/113.00 PHP/);
+ const inv=await h.ok('POST','/api/invoices',{orderKind:'sales',orderId:sale.id,partyId,dir:'out',date:day(),amount:113,taxRate:13});
+ assert.equal(inv.orderTaxCheck.invoicedCents,0);
+});

@@ -11496,5 +11496,17 @@
   "请重新打开维修工单核对明细": "Reopen the repair and verify lines",
   "调拨批次不足": "Missing transfer batches",
   "配件与领料单不一致": "Parts differ from issue",
-  "配件已变化": "Parts changed"
+  "配件已变化": "Parts changed",
+  "保留原模板": "Original template retained",
+  "保留来源单据": "Keep the source document",
+  "切换模板会覆盖已修改的正文": "Switching templates will overwrite your edits",
+  "合同或附件": "Contracts or files",
+  "本页差异全部认可": "Accept discrepancies on this page",
+  "正文已修改": "Content edited",
+  "此账簿币种仅支持手工凭证": "Only manual vouchers are available for this book currency",
+  "确认整张账单": "Confirm the entire bill",
+  "继续吗": "Continue",
+  "自动核算请选择": "For automatic posting choose",
+  "请先核对关联发票": "Check linked invoices first",
+  "请等待模板加载完成": "Wait for the template to load"
 }
