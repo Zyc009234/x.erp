@@ -38,5 +38,5 @@ test('P2-01 partial-return form keeps selected source and only fills actually fu
  const order={id:'s',no:'SO',date:'2026-12-02',customerId:'c',status:'待发货',items:[{productId:'p',qty:2,fulfilledQty:0,price:10},{productId:'p',qty:2,fulfilledQty:1,price:20}]};
  const ctx=vm.createContext({db:{sales:[order],salesReturns:[],stockDocs:[]},S0:{db:'sales',partyKey:'customerId'},C:{db:'salesReturns',src:'sales',srcOk:['已发货','已完成']},draft:{items:[],srcId:'s'},o:null,order,lineDoneQty:(kind,s,i)=>i.fulfilledQty||0,prodOf:()=>({unit:'个'}),money:String,orderTotal:()=>60});
  vm.runInContext(extract('  const leftOf = s => {','  if (!o && srcOf())')+'fillFromSrc(order);result=draft.items;',ctx);assert.equal(ctx.result.length,1);assert.equal(ctx.result[0].srcLine,1);assert.equal(ctx.result[0].qty,1);
- vm.runInContext(extract('  const srcOpts = pid =>','  openModal(`${modalHead((o ?')+"result=srcOpts('c');",ctx);assert.match(ctx.result,/value="s" selected/);
+ vm.runInContext(extract('  const srcOpts = pid =>','  const isEdit =')+"result=srcOpts('c');",ctx);assert.match(ctx.result,/value="s" selected/);
 });

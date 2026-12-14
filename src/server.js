@@ -1605,9 +1605,9 @@ function saveOrder(ctx, kind, id, noTx = false) {
     if ((kind === 'sales' || kind === 'salesReturn') && !canSeeCustomer(partyRec, ctx)) fail('只能为自己负责的客户开单', 403);
     if (!isDate(b.date)) fail('日期格式不正确');
     const src = C.src && b.srcId ? returnSrc(C, str(b.srcId, 64), party) : null;
-    const items = (Array.isArray(b.items) ? b.items : []).filter(i => i && (i.productId || (kind === 'purchase' && i.autoCreateProduct && str(i.productName || i.name, 100)))).map(i => {
-      const p = i.productId ? (get('products', i.productId) || fail('商品不存在或已删除')) : autoCreateInboundProduct(ctx, i);
-      const l = unitQty(p, i), price = Number(i.price==null&&kind==='sales'?businessExtras?.pricing(ctx,p.id,b.partyId,i.qty,i.unit)?.price??(partyRec.prices?.[p.id]!=null?partyRec.prices[p.id]*(l.rate||1):p.units?.find(u=>u.name===l.unit)?.price??p.price*(l.rate||1)):i.price);
+    const items = (Array.isArray(b.items) ? b.items : []).filter(i => i && (i.productId || (kind === 'purchase' && i.autoCreateProduct && str(i.productName || i.name, 100)))).map((i, k) => {
+      const { p, l } = documentLine(ctx, i, k + 1);
+      const price = Number(i.price==null&&kind==='sales'?businessExtras?.pricing(ctx,p.id,b.partyId,i.qty,i.unit)?.price??(partyRec.prices?.[p.id]!=null?partyRec.prices[p.id]*(l.rate||1):p.units?.find(u=>u.name===l.unit)?.price??p.price*(l.rate||1)):i.price);
       if (!Number.isFinite(price) || price < 0) fail('单价不正确');
       safeScaled(price,10000,'单价');safeScaled(l.qty*basePrice(price,l),100,'行金额');
       let baseUnitPrice = basePrice(round4(price), l);
@@ -2658,7 +2658,7 @@ function parseUnitsText(t) {
   });
 }
 // 明细数量按所选单位录入，换算成基本单位：返回 { qty: 基本单位数量, unit, rate, uqty: 录入数量 }
-function unitQty(p, i) {
+function unitQty(p, i, rowNo) {
   let n = Number(i.qty), name = str(i.unit, 10);
   if (!Number.isFinite(n) || n <= 0) fail(`「${p.name}」数量必须大于 0`);
   if (p.serial && !Number.isInteger(n)) fail(`「${p.name}」启用了序列号，数量必须为整数`);
@@ -2669,7 +2669,12 @@ function unitQty(p, i) {
   } else if (!Number.isInteger(n)) fail(`「${p.name}」数量必须为正整数（按重量 / 长度卖的商品请在商品档案里打开「允许小数数量」）`);
   safeScaled(n,10000,'数量');
   if (!name || name === p.unit) return { qty: n };
-  const u = (p.units || []).find(x => x.name === name) || fail(`「${p.name}」没有单位「${name}」，请先在商品档案里设置`);
+  const u = (p.units || []).find(x => x.name === name);
+  if (!u) {
+    const at = rowNo ? `第 ${rowNo} 行` : '';
+    if (!p.unit) fail(`${at}「${p.name}」缺少基本单位。请到商品管理 → 编辑 → 基本单位，补齐后重新选择商品。`);
+    fail(`${at}「${p.name}」没有单位「${name}」，基本单位为「${p.unit}」。请重新选择商品，核对单位、数量和单价后再保存。确需按包装开单时，请到商品管理 → 编辑 → 包装规格与条码 → 添加包装单位，填写实际换算数。`);
+  }
   const baseQty = safeScaled(round4(n * u.rate),10000,'换算数量');
   if(!(baseQty>0))fail('换算后的基本数量不能为零');
   if (p.serial && Math.abs(baseQty - Math.round(baseQty)) > 1e-6) fail(`「${p.name}」启用了序列号，换算后的基本单位数量必须为整数`);
@@ -2861,6 +2866,14 @@ function bomTransform(ctx, mode) {
       out: view(out), in: view(into) };
   });
 }
+// 待建档行的单位是新商品的基本单位建议值，并非用户选中的包装。
+// 若保存时已存在唯一匹配的档案，即使建议值碰巧是其包装，也按基本单位入账。
+function documentLine(ctx, i, rowNo) {
+  const p = i.productId ? (get('products', i.productId) || fail('商品不存在或已删除')) : autoCreateInboundProduct(ctx, i);
+  if (!i.productId && !p.unit) fail(`第 ${rowNo} 行「${p.name}」缺少基本单位。请到商品管理 → 编辑 → 基本单位，补齐后重新选择商品。`);
+  const l = unitQty(p, i.productId ? i : { qty:i.qty }, rowNo);
+  return { p, l };
+}
 function autoCreateInboundProduct(ctx, i) {
   const name = str(i.productName || i.name, 100);
   if (!name) fail('自动新建商品缺少商品名称');
@@ -2899,9 +2912,8 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
   const canOutSale = seesSalePrice(ctx.perms) || (srcKind === 'sales' && !!srcOrder);
   const wh = pickWh(b.wh);
   const currentTaxQty=new Map();
-  const items = (Array.isArray(b.items) ? b.items : []).filter(i => i && (i.productId || (dir === 'in' && i.autoCreateProduct && str(i.productName || i.name, 100)))).map(i => {
-    const p = i.productId ? (get('products', i.productId) || fail('商品不存在或已删除')) : autoCreateInboundProduct(ctx, i);
-    const l = unitQty(p, i);
+  const items = (Array.isArray(b.items) ? b.items : []).filter(i => i && (i.productId || (dir === 'in' && i.autoCreateProduct && str(i.productName || i.name, 100)))).map((i, k) => {
+    const { p, l } = documentLine(ctx, i, k + 1);
     // 出库按设置的成本口径计价；入库可填单价（所选单位的单价；看不到成本价的账号按当前成本，来源采购订单按订单净单价）
     const sourceLine=i.sourceLineId?srcOrder?.items.findIndex(x=>x.lineId===i.sourceLineId):Number.isInteger(i.sourceLine)?i.sourceLine:srcOrder?.items.filter(x=>x.productId===p.id).length===1?srcOrder.items.findIndex(x=>x.productId===p.id):-1;
     const source=srcOrder?.items[sourceLine];
