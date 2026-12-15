@@ -1274,7 +1274,7 @@ const orderHasDocs = o => o.dispatchSummary?.docs.some(d=>['正常','待审核']
 const badge = (t, c) => `<span class="badge ${c || STATUS_COLOR[t] || 'gray'}">${esc(t)}</span>`;
 
 function refreshI18nBusiness(force=false){
-  if(!force&&globalThis.XerpI18n?.getLanguage()!=='en')return;
+  if(!force&&globalThis.XerpI18n?.getLanguage()==='zh-CN')return;
   const values=[ME?.name,ME?.username,db.settings.company];
   const fields=new Set(['name','title','party','partyName','farmerName','contact','phone','address','remark','note','reason','description','content','body','spec','brand','sku','barcode','batchNo','no','deviceName','deviceModel','faultDesc','diagnosis']);
   const walk=(value,key='',depth=0)=>{if(depth>10||value==null)return;if(typeof value==='string'){if(fields.has(key))values.push(value);return;}if(Array.isArray(value)){for(const row of value)walk(row,key,depth+1);}else if(typeof value==='object')for(const [k,v] of Object.entries(value))walk(v,k,depth+1);};
@@ -1282,9 +1282,9 @@ function refreshI18nBusiness(force=false){
   globalThis.XerpI18n?.setBusinessValues(values);
 }
 async function setInterfaceLanguage(value){
-  const next=value==='en'?'en':'zh-CN';
+  const next=value==='en'?'en':value==='zh-TW'?'zh-TW':'zh-CN';
   if(!globalThis.XerpI18n)throw new Error('Language resources are unavailable. Please refresh.');
-  if(next==='en')refreshI18nBusiness(true);
+  if(next!=='zh-CN')refreshI18nBusiness(true);
   await globalThis.XerpI18n.setLanguage(next);prefs.language=next;LS.set('prefs',prefs);
 }
 async function initInterfaceLanguage(){
@@ -1594,7 +1594,7 @@ function pageDashboard() {
   const top = Object.entries(pAmt).sort((a, b) => b[1] - a[1]).slice(0, 6), topMax = top[0] ? top[0][1] : 1;
 
   $('#view').innerHTML = `
-  <div class="card welcome mb"><div><h2>${greet}，${esc(db.settings.user)} 👋</h2><p>今天是 ${new Date().toLocaleDateString(globalThis.XerpI18n?.getLanguage()==='en'?'en-US':'zh-CN', {year:'numeric', month:'long', day:'numeric', weekday:'long'})}，您有 ${toShip + toApprove + toIn} 项订单待办${low.length ? `、${low.length} 项库存预警` : ''}。</p></div>
+  <div class="card welcome mb"><div><h2>${greet}，${esc(db.settings.user)} 👋</h2><p>今天是 ${new Date().toLocaleDateString(globalThis.XerpI18n?.getLanguage()==='en'?'en-US':globalThis.XerpI18n?.getLanguage()==='zh-TW'?'zh-TW':'zh-CN', {year:'numeric', month:'long', day:'numeric', weekday:'long'})}，您有 ${toShip + toApprove + toIn} 项订单待办${low.length ? `、${low.length} 项库存预警` : ''}。</p></div>
     <div class="tb-right"><button class="btn" data-act="orderNew" data-id="sales">${ic('plus')}新建销售单</button><button class="btn" data-act="orderNew" data-id="purchase">${ic('plus')}新建采购单</button></div></div>
   <div class="grid g4 mb">
     ${kpi('本月销售额', moneyK(curS), 'sales', 'primary', trendHtml(curS, prevS))}
@@ -14603,7 +14603,7 @@ function pageSettings() {
     </div></div>
     <div class="card"><div class="card-head"><h3>界面偏好（仅本机）</h3></div><div class="card-body">
       <div class="form-grid">
-        <label class="field"><span>界面语言 / Language</span><select id="sLanguage"><option value="zh-CN" ${prefs.language!=='en'?'selected':''}>中文</option><option value="en" ${prefs.language==='en'?'selected':''}>English</option></select><small>默认中文；保存后立即生效，仅保存本机偏好，不会修改业务数据。</small></label>
+        <label class="field"><span>界面语言 / Language</span><select id="sLanguage"><option value="zh-CN" translate="no" ${prefs.language!=='en'&&prefs.language!=='zh-TW'?'selected':''}>简体中文</option><option value="zh-TW" translate="no" ${prefs.language==='zh-TW'?'selected':''}>繁體中文</option><option value="en" translate="no" ${prefs.language==='en'?'selected':''}>English</option></select><small>默认简体中文；保存后立即生效，仅保存本机偏好，不会修改业务数据。</small></label>
         <label class="field"><span>界面主题</span><select id="sTheme"><option value="light" ${st.theme === 'light' ? 'selected' : ''}>浅色</option><option value="dark" ${st.theme === 'dark' ? 'selected' : ''}>深色</option><option value="auto" ${st.theme === 'auto' ? 'selected' : ''}>跟随系统</option></select></label>
         <label class="field"><span>左侧菜单颜色</span><select id="sSide"><option value="dark" ${prefs.side !== 'light' ? 'selected' : ''}>深色</option><option value="light" ${prefs.side === 'light' ? 'selected' : ''}>浅色（深色主题下仍为深色）</option></select></label>
         <label class="field"><span>每页显示条数</span><select id="sPs">${[10, 15, 20, 50].map(n => `<option ${+st.pageSize === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>

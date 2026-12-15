@@ -12255,5 +12255,8 @@
   "备注已变更": "remark changed",
   "请确认最新单据后再保存": "please review the latest order before saving",
   "暂无可导出的采购订单明细": "No purchase order details to export",
-  "采购订单商品明细": "Purchase order line details"
+  "采购订单商品明细": "Purchase order line details",
+  "简体中文": "Simplified Chinese",
+  "繁體中文": "Traditional Chinese",
+  "默认简体中文": "Default Simplified Chinese"
 }
