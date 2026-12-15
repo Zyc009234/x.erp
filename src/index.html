@@ -914,7 +914,7 @@ async function api(method, path, body) {
     setConn(res.status !== 502);
     if (res.status === 401 && !path.endsWith('/login') && ME) { LS.set('token', null); ME = null; showLogin('登录已过期，请重新登录'); }
     if(typeof uxBatchTrace!=='undefined'&&uxBatchTrace&&method!=='GET'){const id=uxBatchTrace.ids.find(id=>path.split('/').includes(id));if(id)uxBatchTrace.results.push({id,ok:res.ok,error:res.ok?'':data.error||'请求失败'});}
-    if (!res.ok) throw new Error(data.error || '请求失败（' + res.status + '）');
+    if (!res.ok) { const err = new Error(data.error || '请求失败（' + res.status + '）'); err.status = res.status; err.data = data; throw err; }
     return data;
   } finally { busy(false); }
 }
@@ -929,11 +929,11 @@ async function reload() {
   return changed;
 }
 // 发起写操作 → 成功后重新拉取数据并刷新界面；写成功但刷新失败时仍关闭弹窗避免重复提交
-async function mutate(method, path, body, msg) {
+async function mutate(method, path, body, msg, onError) {
   let r;
   try {
     r = await api(method, path, body);
-  } catch (e) { toast(e.message, 'error'); return null; }
+  } catch (e) { if (typeof onError === 'function' && onError(e) === true) return null; toast(e.message, 'error'); return null; }
   if (/^\/api\/(users|employees|departments)/.test(path)) PEOPLE = null;
   try {
     await reload(); closeModal();
@@ -8375,7 +8375,8 @@ function orderLineAmount(i,mode){
 }
 function orderModal(kind, id, srcId0, options = {}) {
   const money = currencyMoney(kind);
-  const C = ORD[kind], o = id ? byId(db[C.db], id) : options.seed || null, S0 = C.src && ORD[C.src];
+  const C = ORD[kind], S0 = C.src && ORD[C.src];
+  let o = id ? byId(db[C.db], id) : options.seed || null;
   const blank = () => ({productId:'', unit:'', qty:1, price:'', lineDiscount:'',note:''});
   const draft = {items:o ? o.items.map(i => ({productId:i.productId, ...(kind==='purchase' && !i.productId && i.autoCreateProduct ? {autoCreateProduct:true, productName:i.productName} : {}), unit:lineUnit(i, prodOf(i.productId)), qty:lineQty(i), price:i.emptyPrice?'':i.tax?.inputPrice??linePrice(i), priceEdited:i.priceEdited??true, lineDiscount:i.lineDiscount || '',note:i.note||'',lineId:i.lineId,srcLine:i.srcLine,taxRate:i.tax?.rateBps!=null?i.tax.rateBps/100:'',taxCategory:i.tax?.category||'normal',deductible:!!i.tax?.deductible,reasonId:i.returnReason?.reasonId || '',reasonNote:i.returnReason?.reasonNote || ''})) : [], srcId:o ? o.srcId || '' : srcId0 || ''};
   const srcOf = () => draft.srcId ? byId(db[S0.db], draft.srcId) : null;
@@ -8402,7 +8403,7 @@ function orderModal(kind, id, srcId0, options = {}) {
     .map(s => `<option value="${s.id}" ${s.id === draft.srcId ? 'selected' : ''}>${s.no} · ${s.date} · ${money(orderTotal(s))}</option>`).join('');
   const isEdit = !!(id && o);
   openModal(`${modalHead((isEdit ? '编辑' : '新建') + C.title + (isEdit && o.no ? ' · ' + o.no : ''))}
-  <div class="m-body">${o && o.status === '已审核' ? '<div class="sub-t" style="margin-bottom:10px">这张采购单已审核，保存修改后会退回「待审核」，需要重新审核才能入库。</div>' : ''}${o && (o.status === '已发货' || o.status === '已入库') ? `<div class="tip-line">这张单已${o.status.slice(1)}。只改${kind === 'sales' ? '单价、' : ''}优惠或备注不影响库存；改了商品、数量${kind === 'purchase' ? '或单价' : ''}，保存时会把原来的${kind === 'sales' ? '出库' : '入库'}冲回，按新明细重新${kind === 'sales' ? '出库' : '入库'}（库存流水里能看到「改单冲回」）。${kind === 'purchase' ? '货已经卖出去一部分的，就不能再改数量或单价了。' : ''}</div>` : ''}<div class="form-grid">
+  <div class="m-body"><div id="oConflictBox"></div>${o && o.status === '已审核' ? '<div class="sub-t" style="margin-bottom:10px">这张采购单已审核，保存修改后会退回「待审核」，需要重新审核才能入库。</div>' : ''}${o && (o.status === '已发货' || o.status === '已入库') ? `<div class="tip-line">这张单已${o.status.slice(1)}。只改${kind === 'sales' ? '单价、' : ''}优惠或备注不影响库存；改了商品、数量${kind === 'purchase' ? '或单价' : ''}，保存时会把原来的${kind === 'sales' ? '出库' : '入库'}冲回，按新明细重新${kind === 'sales' ? '出库' : '入库'}（库存流水里能看到「改单冲回」）。${kind === 'purchase' ? '货已经卖出去一部分的，就不能再改数量或单价了。' : ''}</div>` : ''}<div class="form-grid">
     <div class="field"><span>${C.partyLabel} <i>*</i></span><div class="pcombo" id="oPartyBox"><input type="hidden" id="oParty" value="${esc(party0)}"><input id="oPartyIn" autocomplete="off" value="${esc((partyById(C.party, party0) || {}).name || '')}" placeholder="搜索${C.partyLabel}名称 / 联系人 / 电话${can('parties') ? '，或直接输入新建' : ''}"><button type="button" class="pcombo-clr" title="清空" ${party0 ? '' : 'hidden'}>×</button><div class="pcombo-drop"></div></div></div>
     <label class="field"><span>单据日期 <i>*</i></span><input type="date" id="oDate" value="${o ? o.date : today()}"></label>
     <label class="field"><span>${kind === 'sales' ? '业务员' : kind === 'purchase' ? '采购员' : '经手人'}</span><input id="oHandler" list="oHList" maxlength="32" value="${esc(o ? o.handler || o.creator || '' : ME.name)}" placeholder="默认开单人"><datalist id="oHList">${handlerNames().map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
@@ -8674,11 +8675,36 @@ function orderModal(kind, id, srcId0, options = {}) {
     if (freight() < 0 || !Number.isFinite(freight())) return toast('运费必须为非负金额', 'error');
     const body = {version:o?.version,taxMode:$('#oTaxMode').value,...(kind==='sales'?{shippingTaxRate:$('#oFreightRate').value}:{}),partyId:party, date, remark, handler:$('#oHandler').value.trim(), ...(kind === 'sales' ? {address:$('#oAddress') ? $('#oAddress').value.trim() : '', customerOrderNo:$('#oCustNo') ? $('#oCustNo').value.trim() : '', ...(!o?.id && $('#oDeposit') && +$('#oDeposit').value > 0 ? {deposit:+$('#oDeposit').value, depositAccount:$('#oDepAcct')?.value || acctDefault()} : {}), shippingFee:$('#oShippingFee').value, ...(o && o.receiver ? {receiver:{...o.receiver, name:$('#oReceiverName').value.trim(), phone:$('#oReceiverPhone').value.trim()}} : {})} : {}), ...(C.src ? {srcId:draft.srcId,reasonVersion:1,reasonId:$('#oReason').value,reasonNote:$('#oReasonNote').value} : {discount:disc()}), ...flowPayload, items:items.map(i => ({...(i.productId ? {productId:i.productId} : {autoCreateProduct:true, productName:i.productName}), unit:i.unit, qty:+i.qty, price:+i.price || 0, lineDiscount:+i.lineDiscount || 0,lineId:i.lineId,srcLine:i.srcLine,taxRate:$('#oTaxMode').value==='legacy'?undefined:i.taxRate??'',taxCategory:i.taxCategory||'normal',deductible:!!i.deductible,note:i.note||'',reasonId:i.reasonId,reasonNote:i.reasonNote}))};
     if(typeof uxOrderExtra==='function')Object.assign(body,uxOrderExtra());
-    if(shipping){const shipItems=[...$$('[data-oship-qty]')].map(el=>{const k=+el.dataset.oshipQty,i=items[k];if(!i||i.productId!==el.dataset.oshipProduct)throw new Error('商品已变化，请重新打开本次发货');return {line:k,productId:i.productId,qty:+el.value,unit:i.unit,serials:snList($(`[data-oship-sn="${k}"]`)?.value||'')};}).filter(i=>i.qty>0);if(!shipItems.length)return toast('请填写本次发货数量','error');const payload={...body,id:o?.id,fulfillment:{wh:$('#oShipWh').value,items:shipItems}};const hash=JSON.stringify(payload);if(shipRequest?.hash!==hash)shipRequest={hash,key:safeUUID()};payload.idempotencyKey=shipRequest.key;$('#oSave').disabled=true;$('#oSaveShip').disabled=true;mutate('POST','/api/orders/sales/save-and-ship',payload,r=>r.lastStockDocStatus==='待审核'?'订单已保存，出库待审核':'订单已保存并发货').then(r=>uxOrderSaved(r,kind,options)).finally(()=>{if($('#oSave'))$('#oSave').disabled=false;if($('#oSaveShip'))$('#oSaveShip').disabled=false;});return;}
+    const showOrderConflict = err => {
+      const latest = err.data?.latest;
+      if (latest && latest.id && db[C.db]) {
+        const idx = db[C.db].findIndex(x => x.id === latest.id);
+        if (idx >= 0) db[C.db][idx] = latest;
+      }
+      const box = $('#oConflictBox');
+      if (box) {
+        box.innerHTML = `<div class="tip-line" style="background:var(--red-soft,#fef2f2);border:1px solid var(--red,#ef4444);margin-bottom:10px"><div><b>${esc(err.message)}</b></div><div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sm primary" id="oConflictRetry">保留当前修改并重试保存</button><button type="button" class="btn sm" id="oConflictReload">加载最新版（放弃当前修改）</button></div></div>`;
+        box.scrollIntoView?.({ block: 'nearest' });
+        $('#oConflictRetry').onclick = () => {
+          const nextVer = err.data?.latestVersion ?? latest?.version;
+          if (latest) o = latest; else if (o && nextVer != null) o = { ...o, version: nextVer };
+          box.innerHTML = '';
+          if (shipping) saveShip = true;
+          $('#oSave').onclick();
+        };
+        $('#oConflictReload').onclick = () => { closeModal(); orderModal(kind, id); };
+      }
+      toast(err.message, 'error');
+    };
+    const onOrderErr = e => {
+      if (e.status === 409 && e.data?.code === 'ORDER_VERSION_CONFLICT') { showOrderConflict(e); return true; }
+      return false;
+    };
+    if(shipping){const shipItems=[...$$('[data-oship-qty]')].map(el=>{const k=+el.dataset.oshipQty,i=items[k];if(!i||i.productId!==el.dataset.oshipProduct)throw new Error('商品已变化，请重新打开本次发货');return {line:k,productId:i.productId,qty:+el.value,unit:i.unit,serials:snList($(`[data-oship-sn="${k}"]`)?.value||'')};}).filter(i=>i.qty>0);if(!shipItems.length)return toast('请填写本次发货数量','error');const payload={...body,id:o?.id,fulfillment:{wh:$('#oShipWh').value,items:shipItems}};const hash=JSON.stringify(payload);if(shipRequest?.hash!==hash)shipRequest={hash,key:safeUUID()};payload.idempotencyKey=shipRequest.key;$('#oSave').disabled=true;$('#oSaveShip').disabled=true;mutate('POST','/api/orders/sales/save-and-ship',payload,r=>r.lastStockDocStatus==='待审核'?'订单已保存，出库待审核':'订单已保存并发货',onOrderErr).then(r=>uxOrderSaved(r,kind,options)).finally(()=>{if($('#oSave'))$('#oSave').disabled=false;if($('#oSaveShip'))$('#oSaveShip').disabled=false;});return;}
     const b = $('#oSave'); b.disabled = true;
     const target=options.exchange?'/api/exchanges':options.quote ? '/api/quotations'+(options.quoteId?'/'+options.quoteId:'') : '/api/orders/'+kind+(id?'/'+id:'');
     const outgoing={...body,...(typeof uxOrderExtra==='function'?uxOrderExtra():{}),...(options.quote?{validUntil:$('#uxValidUntil').value,version:options.quoteVersion}: {})};
-    mutate((options.quote?!!options.quoteId:!!id)?'PUT':'POST', target, options.exchange?{...options.exchange,salePayload:outgoing}:outgoing, r => options.quote?'报价已保存：'+r.no:(id?'已更新：':'已创建：')+r.no).then(async r=>{if(r&&typeof uxOrderSaved==='function')await uxOrderSaved(r,kind,options);})
+    mutate((options.quote?!!options.quoteId:!!id)?'PUT':'POST', target, options.exchange?{...options.exchange,salePayload:outgoing}:outgoing, r => options.quote?'报价已保存：'+r.no:(id?'已更新：':'已创建：')+r.no, id && !options.quote && !options.exchange ? onOrderErr : null).then(async r=>{if(r&&typeof uxOrderSaved==='function')await uxOrderSaved(r,kind,options);})
       .finally(() => { b.disabled = false; });
   };
   renderItems();
@@ -17100,7 +17126,20 @@ const A = {
   grainLinkParty: id => grainLinkPartyModal(id),
   grainBackfill: type => grainBackfillModal(type),
   orderNew: k => orderModal(k),
-  orderEdit: v => { const [k, id] = split(v); closeModal(); orderModal(k, id); },
+  orderEdit: async v => {
+    const [k, id] = split(v);
+    closeModal();
+    if (ORD[k] && id) {
+      try {
+        const latest = await api('GET', `/api/orders/${k}/${id}`);
+        if (latest && latest.id && Array.isArray(db[ORD[k].db])) {
+          const idx = db[ORD[k].db].findIndex(x => x.id === latest.id);
+          if (idx >= 0) db[ORD[k].db][idx] = latest; else db[ORD[k].db].unshift(latest);
+        }
+      } catch (e) {}
+    }
+    orderModal(k, id);
+  },
   payEdit: v => payEdit(...split(v)), payDel: v => payDel(...split(v)),
   priceManage: v => { closeModal(); priceManage(...split(v)); }, priceImport: t => priceImport(t), priceTpl: t => priceTpl(t),
   followup: id => followupView(id),
