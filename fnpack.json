@@ -154,6 +154,17 @@
               "size": 1594517
             }
           }
+        },
+        "2.21.6": {
+          "changelog": "修复 Windows 全新安装服务无法启动的缺陷（修正空库初始化管理员密码校验顺序，先读密码文件与 XERP_ADMIN_PASSWORD 环境变量再执行强制校验）；优化 Windows 安装失败弹窗日志提示。",
+          "updated_at": "2026-12-15T08:00:30+08:00",
+          "packages": {
+            "all": {
+              "download_url": "https://github.com/Zyc009234/x.erp/releases/download/v2.21.6/xerp-2.21.6.fpk",
+              "sha256": "f532287ab7bc03ac4de1f5ff02af867af5fe8fd94e16f875f8da163d25b1bca4",
+              "size": 1594576
+            }
+          }
         }
       }
     }
