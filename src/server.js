@@ -9098,13 +9098,13 @@ tx(ensureOrderFulfillment);  // v2.14.8 升级：同步分批关联出入库单�
 // --admin-password-file：安装向导写入的一次性管理员密码，读取后删除；空库时用于创建 admin，保留旧数据重装时重置 admin 密码
 let filePwd = '', filePwdErr = false;
 if (arg('admin-password-file') && fs.existsSync(arg('admin-password-file'))) {
-  try { filePwd = fs.readFileSync(arg('admin-password-file'), 'utf8').replace(/[\r\n]+$/, ''); }
+  try { filePwd = fs.readFileSync(arg('admin-password-file'), 'utf8').replace(/^\uFEFF/, '').replace(/[\r\n]+$/, ''); }
   catch (e) { filePwdErr = true; log('读取管理员初始密码文件失败', arg('admin-password-file'), e.message); }
 }
 if (!db.prepare('SELECT COUNT(*) AS n FROM users').get().n) {
   let pwd = filePwd;
-  if(pwd.length<6&&process.env.XERP_REQUIRE_INIT_PASSWORD==='1')throw Error('首次安装必须成功设置管理员密码');
-  if (pwd.length < 6) pwd = String(process.env.XERP_ADMIN_PASSWORD || '').replace(/[\r\n]+$/, '');  // Docker：环境变量仅在首次空库建号时生效
+  if (pwd.length < 6) pwd = String(process.env.XERP_ADMIN_PASSWORD || '').replace(/^\uFEFF/, '').replace(/[\r\n]+$/, '');  // Docker：环境变量仅在首次空库建号时生效
+  if (pwd.length < 6 && process.env.XERP_REQUIRE_INIT_PASSWORD === '1') throw Error('首次安装必须成功设置管理员密码');
   if (pwd.length < 6) pwd = 'admin123';
   createUser({ username: 'admin', name: '管理员', roleId: 'admin', password: pwd });
   log(pwd === 'admin123' ? '已创建默认管理员账号 admin / admin123' : '已创建管理员账号 admin（密码为安装时设置的密码）');
