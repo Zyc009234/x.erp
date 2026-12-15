@@ -8104,7 +8104,7 @@ function pageOrders(base) {
     ${kpi(ret ? '待退款' : base === 'sales' ? '待收款' : '待付款', moneyK(unpaid), 'wallet', 'red')}
   </div>
   ${tabBar}<div class="ops ux-order-tools"><button class="btn" data-act="uxDraftList" data-id="${base}">草稿／挂单</button>${base==='sales'?'<button class="btn" data-act="uxQuotes">报价单</button>':''}</div>
-  <div class="card">${toolbar(kind, {placeholder:'搜索单号 / ' + C.partyLabel, filters, buttons:`${kind==='purchase'?'<button class="btn" data-act="docImportOpen">导入采购单／入库单</button>':''}${ret?'<button class="btn" data-act="returnReasonReport">原因统计</button>'+ (isAdmin()?'<button class="btn" data-act="returnReasonManage">原因设置</button>':''):''}${kind === 'sales' ? `<button class="btn" data-act="salesBatchImport">${ic('upload')}批量导入订单</button><button class="btn" data-act="ecommerceImport">${ic('upload')}电商订单导入</button><button class="btn" data-act="exportSalesDetail">${ic('download')}导出明细(含物流)</button><button class="btn" data-act="salesStatement">客户对账单</button>` : ''}<button class="btn" data-act="export" data-id="${kind}">${ic('download')}导出</button><button class="btn primary" data-act="orderNew" data-id="${kind}">${ic('plus')}新建${C.title}</button>`})}<div id="list-${kind}"></div></div>`;
+  <div class="card">${toolbar(kind, {placeholder:'搜索单号 / ' + C.partyLabel, filters, buttons:`${kind==='purchase'?`<button class="btn" data-act="docImportOpen">导入采购单／入库单</button><button class="btn" data-act="exportPurchaseDetail">${ic('download')}导出明细</button>`:''}${ret?'<button class="btn" data-act="returnReasonReport">原因统计</button>'+ (isAdmin()?'<button class="btn" data-act="returnReasonManage">原因设置</button>':''):''}${kind === 'sales' ? `<button class="btn" data-act="salesBatchImport">${ic('upload')}批量导入订单</button><button class="btn" data-act="ecommerceImport">${ic('upload')}电商订单导入</button><button class="btn" data-act="exportSalesDetail">${ic('download')}导出明细(含物流)</button><button class="btn" data-act="salesStatement">客户对账单</button>` : ''}<button class="btn" data-act="export" data-id="${kind}">${ic('download')}导出</button><button class="btn primary" data-act="orderNew" data-id="${kind}">${ic('plus')}新建${C.title}</button>`})}<div id="list-${kind}"></div></div>`;
   mountList(kind, {rows:() => db[C.db], search:o => o.no + (o.customerOrderNo || '') + partyName(kind, o) + o.remark + (o.items||[]).map(i=>{const p=prodOf(i.productId);return [p.name,p.sku,p.barcode,p.spec,i.note,i.returnReason?.reasonName].join(' ');}).join(' '), filters, columns:[
     {t:'单号', r:o => `<a class="link" data-act="orderView" data-id="${kind}|${o.id}">${o.no}</a>${o.customerOrderNo ? `<div class="sub-t">客单 ${esc(o.customerOrderNo)}</div>` : ''}`, s:o => o.no},
     {t:C.partyLabel, r:o => esc(partyName(kind, o))},
@@ -8917,6 +8917,22 @@ function exportSalesDetailCsv() {
   });
   if (!rows.length) return toast('暂无可导出的销售订单明细', 'error');
   exportCSV('销售订单商品明细_' + today(), ['订单号', '日期', '客户', '收货人', '收货电话', '收货地址', '物流公司', '物流单号', '商品编码', '商品名称', '规格', '数量', '单位', '单价', '行金额', '订单总额', '已收款', '状态', '备注'], rows);
+}
+function exportPurchaseDetailCsv() {
+  const rows = [];
+  const src = (typeof lists !== 'undefined' && Array.isArray(lists?.purchase?.last)) ? lists.purchase.last : (db.purchases || []);
+  src.forEach(o => {
+    const sup = partyName('purchase', o), buyer = o.handler || o.creator || '';
+    const tot = orderTotal(o).toFixed(2), paid = (o.paid || 0).toFixed(2), st = orderDisplayStatus('purchase', o);
+    (o.items || []).forEach(it => {
+      const p = prodOf(it.productId) || {};
+      const q = lineQty(it), pr = linePrice(it), amt = (it.qty * (+it.price || 0) - (it.lineDiscount || 0)).toFixed(2);
+      const note = [o.remark, it.note].filter(Boolean).join('；');
+      rows.push([o.no, o.date, sup, buyer, p.sku || '', p.name || it.productName || '', p.spec || '', q, lineUnit(it, p), pr.toFixed(2), amt, tot, paid, st, note]);
+    });
+  });
+  if (!rows.length) return toast('暂无可导出的采购订单明细', 'error');
+  exportCSV('采购订单商品明细_' + today(), ['订单号', '日期', '供应商', '采购员', '商品编码', '商品名称', '规格', '数量', '单位', '单价', '行金额', '订单总额', '已付款', '状态', '备注'], rows);
 }
 function salesBatchImportModal() {
   openModal(`${modalHead('批量导入销售订单（支持货品编号 / 69码 + 4级地址智能解析）')}<div class="m-body">
@@ -17226,6 +17242,7 @@ const A = {
   grainReturnView: id => { closeModal(); grainReturnView(id); },
   grainConfirmView: id => { closeModal(); grainConfirmView(id); },
   exportSalesDetail: () => exportSalesDetailCsv(),
+  exportPurchaseDetail: () => exportPurchaseDetailCsv(),
   salesBatchImport: () => salesBatchImportModal(),
   salesStatement: () => { ui.invTab = 'statement'; go('inventory'); },
   assembleOpen: () => assembleModal(),
