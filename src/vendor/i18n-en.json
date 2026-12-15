@@ -12241,5 +12241,7 @@
   "子类目": "Subcategory",
   "维度": "Dimension",
   "销售额占比": "Sales share",
-  "导出电商订单分析报表": "Export store order analytics report"
+  "导出电商订单分析报表": "Export store order analytics report",
+  "同步公司名称到账套失败": "Failed to sync company name to ledger",
+  "同步账套公司名称到注册表失败": "Failed to sync ledger company name to registry"
 }
