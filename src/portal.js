@@ -136,6 +136,34 @@ function revokeCompanyToken(c, token) {
   catch (e) {}
   finally { db.close(); }
 }
+function syncCompanyNameToDb(c, name) {
+  const next = String(name || '').trim().slice(0, 40);
+  if (!c || !next || !fs.existsSync(path.join(c.dir, 'erp.db'))) return;
+  const db = companyDb(c);
+  try {
+    const row = db.prepare("SELECT value FROM meta WHERE key = 'settings'").get();
+    const s = row ? JSON.parse(row.value) : {};
+    if (s.company !== next) {
+      s.company = next;
+      db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('settings', ?)").run(JSON.stringify(s));
+    }
+  } catch (e) { log('同步公司名称到账套失败', c.code, e.message); }
+  finally { db.close(); }
+}
+function syncCompanyNameFromDb(c) {
+  if (!c || !fs.existsSync(path.join(c.dir, 'erp.db'))) return;
+  const db = companyDb(c);
+  try {
+    const row = db.prepare("SELECT value FROM meta WHERE key = 'settings'").get();
+    if (!row) return;
+    const s = JSON.parse(row.value);
+    const next = String(s.company || '').trim().slice(0, 40);
+    if (next && next !== c.name) {
+      reg.prepare('UPDATE companies SET name = ? WHERE id = ?').run(next, c.id);
+    }
+  } catch (e) { log('同步账套公司名称到注册表失败', c.code, e.message); }
+  finally { db.close(); }
+}
 function mintCompanyToken(c, userId) {
   const db = companyDb(c);
   try {
@@ -516,6 +544,7 @@ const server = http.createServer(async (req, res) => {
       reg.prepare('INSERT INTO companies (id, code, name, dir, port, enabled, created) VALUES (?,?,?,?,?,?,?)').run(id, code, name, dir, port, 1, new Date().toISOString());
       const c = companyById(id);
       initCompany(c);
+      syncCompanyNameToDb(c, name);
       reg.prepare('INSERT INTO members (user_id, company_id, role) VALUES (?,?,?)').run(me.id, id, 'admin');
       startCompany(c);
       if (!await waitCompany(c.port)) return json(res, 500, { error: '新公司已创建，但账套服务启动失败，请查看服务器日志' });
@@ -536,6 +565,7 @@ const server = http.createServer(async (req, res) => {
       if (c.id === sess.company_id && !nextEnabled) return json(res, 400, { error: '不能停用当前正在使用的公司，请先切换到其他公司' });
       reg.prepare('UPDATE companies SET name = ?, enabled = ? WHERE id = ?').run(nextName, nextEnabled, c.id);
       const updated = companyById(c.id);
+      syncCompanyNameToDb(updated, nextName);
       if (c.enabled && !nextEnabled) {
         reg.prepare('DELETE FROM sessions WHERE company_id = ?').run(c.id);
         await stopCompany(updated);
@@ -792,7 +822,12 @@ const server = http.createServer(async (req, res) => {
           } catch (e) {}
         }
       }
-      return proxy(req, res, company, sess.company_token, syncAuth ? () => syncCompanyUsers(company, true, me, targetUname, sess.token) : null);
+      const syncSettings = req.method === 'PUT' && p === '/api/settings';
+      const onOk = (syncAuth || syncSettings) ? () => {
+        if (syncAuth) syncCompanyUsers(company, true, me, targetUname, sess.token);
+        if (syncSettings) syncCompanyNameFromDb(company);
+      } : null;
+      return proxy(req, res, company, sess.company_token, onOk);
     }
     return proxy(req, res, ensureDefaultCompany(), null);
   } catch (e) {

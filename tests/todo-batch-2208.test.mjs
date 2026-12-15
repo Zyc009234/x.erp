@@ -95,7 +95,7 @@ test('#10 + #16 + #17 + #18 前端静态与 BOM 回归验证', () => {
   assert.doesNotMatch(indexHtml, /k === 'note' \? d\.items\.every/, 'single-line note column not auto-hidden');
   assert.match(indexHtml, /const extraRemark = `<span class="pp-lbl">备注：<\/span>\$\{esc\(d\.remark \|\| ''\)\}`;/);
   // #16 往来对账导出与页面表格均含规格型号列
-  assert.match(indexHtml, /\['日期', '单号', '类型', '商品编码', '商品', '规格型号', '单位'/);
+  assert.match(indexHtml, /\['日期', '单号', '关联单号', '类型', '商品编码', '商品', '规格型号', '单位'/);
   assert.match(indexHtml, /<th>商品<\/th><th>规格型号<\/th><th>单位<\/th>/);
   // #17 销售单登记发票传 orderId/orderKind/partyId
   assert.match(indexHtml, /ui\._invPrefill = \{ dir: 'out', orderId: o\.id, orderKind: kind, orderNo: o\.no, partyId: o\.customerId \|\| ''/);
