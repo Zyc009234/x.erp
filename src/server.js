@@ -11090,7 +11090,7 @@ route('POST', '/api/grain-confirmations/batch-blend', ctx => tx(() => {
   const outDocIds = Array.isArray(b.outDocIds) ? [...new Set(b.outDocIds.map(x => str(x, 64)).filter(Boolean))] : [];
   if (!outDocIds.length) fail('请选择至少一张混合出库单');
   const confirmType = b.confirmType === 'station' ? 'station' : 'customer';
-  const blendMode = b.blendMode === 'perTruck' ? 'perTruck' : 'total';
+  const blendMode = b.blendMode === 'total' ? 'total' : (b.blendMode === 'perTruck' ? 'perTruck' : (confirmType === 'customer' ? 'total' : 'perTruck'));
   const totalBlendQty = round3(Math.max(0, Number(b.blendTotalQty || 0)));
   if (!(totalBlendQty > 0)) fail('请填写正数掺混总量');
   const blendTargetName = str(b.blendTargetName, 60) || '掺混对象B';
