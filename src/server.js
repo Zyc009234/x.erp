@@ -12730,6 +12730,132 @@ route('GET', '/api/audit', ctx => db.prepare('SELECT * FROM audit ORDER BY id DE
 route('GET', '/api/backup', ctx => { audit(ctx, '导出备份'); return backup(); }, { admin: true });
 route('POST', '/api/restore', ctx => restore(ctx), { admin: true });
 
+/* ---------- #55 浏览器插件专用 Token 与订单自动导入接口 ---------- */
+function pluginTokensList() {
+  const s = getMeta('settings', {});
+  return Array.isArray(s.pluginTokens) ? s.pluginTokens : [];
+}
+function authPluginToken(ctx) {
+  const hAuth = String(ctx.headers?.authorization || '');
+  const raw = String(ctx.headers?.['x-plugin-token'] || (hAuth.startsWith('Bearer xerp_pt_') ? hAuth.slice(7) : '')).trim();
+  if (!raw || !raw.startsWith('xerp_pt_')) fail('缺少有效的浏览器插件 Token（请使用 X-Plugin-Token）', 401);
+  const hash = crypto.createHash('sha256').update(raw).digest('hex');
+  const tokens = pluginTokensList();
+  const tok = tokens.find(t => !t.revoked && t.hash === hash);
+  if (!tok) fail('插件 Token 无效或已被吊销', 401);
+  const u = db.prepare('SELECT * FROM users WHERE id = ? AND disabled = 0').get(tok.userId);
+  if (!u) fail('令牌关联的账号不存在或已停用', 401);
+  const perms = effectivePerms(u);
+  if (!perms.has('sales')) fail('令牌关联账号没有销售管理权限', 403);
+  tok.lastUsedAt = new Date().toISOString();
+  const s = getMeta('settings', {});
+  s.pluginTokens = tokens;
+  setMeta('settings', s);
+  ctx.user = u;
+  ctx.perms = perms;
+  return { tok, user: u, perms };
+}
+route('GET', '/api/plugin-tokens', ctx => {
+  const all = pluginTokensList().filter(t => !t.revoked);
+  const visible = ctx.user.role === 'admin' ? all : all.filter(t => t.userId === ctx.user.id);
+  return visible.map(({ hash, ...rest }) => rest);
+}, { perm: 'sales' });
+route('POST', '/api/plugin-tokens', ctx => tx(() => {
+  const name = str(ctx.body?.name, 60) || '浏览器插件令牌';
+  const rawToken = 'xerp_pt_' + crypto.randomBytes(24).toString('hex');
+  const hash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  const rec = {
+    id: uid(), name, hash, prefix: rawToken.slice(0, 14) + '…',
+    userId: ctx.user.id, username: ctx.user.username, userName: ctx.user.name,
+    createdAt: new Date().toISOString(), lastUsedAt: '', revoked: false,
+  };
+  const s = getMeta('settings', {});
+  s.pluginTokens = [...(Array.isArray(s.pluginTokens) ? s.pluginTokens : []), rec].slice(-50);
+  setMeta('settings', s);
+  audit(ctx, '创建浏览器插件令牌', name);
+  const { hash: _, ...pub } = rec;
+  return { ...pub, token: rawToken };
+}), { perm: 'sales' });
+route('DELETE', '/api/plugin-tokens/:id', ctx => tx(() => {
+  const s = getMeta('settings', {});
+  const tokens = Array.isArray(s.pluginTokens) ? s.pluginTokens : [];
+  const t = tokens.find(x => x.id === ctx.params.id && !x.revoked) || fail('令牌不存在', 404);
+  if (t.userId !== ctx.user.id && ctx.user.role !== 'admin') fail('只能吊销自己创建的令牌', 403);
+  t.revoked = true; t.revokedAt = new Date().toISOString();
+  s.pluginTokens = tokens;
+  setMeta('settings', s);
+  audit(ctx, '吊销浏览器插件令牌', t.name);
+  return { ok: true };
+}), { perm: 'sales' });
+route('GET', '/api/ecommerce/plugin-ping', ctx => {
+  const { user } = authPluginToken(ctx);
+  return { ok: true, version: VERSION, company: getMeta('settings', {}).company || 'x.erp', user: user.name, platforms: ['taobao', 'pdd'] };
+}, { auth: false });
+route('POST', '/api/ecommerce/plugin-import', ctx => {
+  authPluginToken(ctx);
+  const b = ctx.body || {};
+  const platform = ['taobao', 'pdd'].includes(b.platform) ? b.platform : fail('首批插件导入仅支持 taobao（淘宝）或 pdd（拼多多）');
+  const platformLabel = platform === 'taobao' ? '淘宝' : '拼多多';
+  const orders = Array.isArray(b.orders) ? b.orders : fail('请提供 orders 订单列表');
+  if (!orders.length) fail('订单列表不能为空');
+  if (orders.length > 200) fail('单次插件推送最多 200 单');
+  return tx(() => {
+    const products = list('products'), customers = list('customers'), existingSales = list('sales');
+    const created = [], skipped = [], failed = [];
+    const storeId = defaultStoreFor(ctx);
+    const findOrCreateCustomer = (buyerName, phone, address) => {
+      const name = str(buyerName, 80) || `${platformLabel}客户`;
+      let c = customers.find(x => x.name === name);
+      if (!c) {
+        c = { id: uid(), name, contact: name, phone: str(phone, 40) || '-', address: str(address, 200), remark: `来自${platformLabel}插件导入`, prices: {}, followups: [], createdAt: today() };
+        put('customers', c);
+        customers.push(c);
+      }
+      return c;
+    };
+    for (const raw of orders) {
+      const extId = str(raw.externalOrderId, 80);
+      if (!extId) { failed.push({ externalOrderId: '', error: '缺少外部订单号' }); continue; }
+      const dup = existingSales.find(o => o.status !== '已作废' && (o.externalOrderId === extId || o.customerOrderNo === extId) && (!o.externalPlatform || o.externalPlatform === platform));
+      if (dup) { skipped.push({ externalOrderId: extId, orderNo: dup.no, reason: '已导入过该订单' }); continue; }
+      const rawItems = Array.isArray(raw.items) ? raw.items : [];
+      if (!rawItems.length) { failed.push({ externalOrderId: extId, error: '订单没有商品明细' }); continue; }
+      const mappedItems = [];
+      let itemErr = '';
+      for (const it of rawItems) {
+        const sku = str(it.sku, 80), title = str(it.title || it.name, 160);
+        const p = (sku && (products.find(x => x.sku === sku) || products.find(x => x.barcode === sku)))
+          || (title && products.find(x => x.name === title));
+        if (!p) { itemErr = `未匹配到商品（SKU:${sku || '空'} / 品名:${title || '空'}）`; break; }
+        const qty = round4(Number(it.qty));
+        const price = round4(Math.max(0, Number(it.price || 0)));
+        if (!(qty > 0)) { itemErr = `商品「${p.name}」数量必须大于 0`; break; }
+        mappedItems.push({ lineId: uid(), productId: p.id, unit: p.unit, qty, price, lineDiscount: 0, note: str(it.spec || it.note, 200), cost: p.cost || 0 });
+      }
+      if (itemErr) { failed.push({ externalOrderId: extId, error: itemErr }); continue; }
+      const cust = findOrCreateCustomer(raw.buyerName, raw.phone, raw.address);
+      const date = isDate(raw.date) ? raw.date : today();
+      const shippingFee = round2(Math.max(0, Number(raw.shippingFee || 0)));
+      const discount = round2(Math.max(0, Number(raw.discount || 0)));
+      const initStatus = needOrderApprove('sales') ? '待审核' : '待发货';
+      const order = {
+        id: uid(), no: nextNo(ORD.sales), customerId: cust.id, date,
+        remark: [str(raw.remark, 300), `${platformLabel}插件导入`].filter(Boolean).join(' · '),
+        handler: ctx.user.name, address: str(raw.address, 200) || cust.address || '',
+        customerOrderNo: extId, externalPlatform: platform, externalOrderId: extId,
+        ...(storeId ? { storeId } : {}),
+        discount, shippingFee, items: mappedItems,
+        status: initStatus, received: 0, createdAt: today(), creator: ctx.user.name, creatorId: ctx.user.id,
+      };
+      put('sales', order);
+      existingSales.push(order);
+      created.push({ externalOrderId: extId, orderNo: order.no, orderId: order.id });
+    }
+    audit(ctx, '浏览器插件导入订单', `${platformLabel} 新增 ${created.length}，跳过 ${skipped.length}，失败 ${failed.length}`);
+    return { platform, createdCount: created.length, skippedCount: skipped.length, failedCount: failed.length, created, skipped, failed };
+  });
+}, { auth: false });
+
 route('GET', '/api/settings/store-scopes', () => {
   const sc = getMeta('settings', {}).storeScopes || {};
   return { roles: sc.roles || {}, users: sc.users || {} };
@@ -13830,7 +13956,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname.startsWith('/api/open/')) return openApi.handle(req, res, url, clientIp(req));
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Plugin-Token');
   res.setHeader('Access-Control-Allow-Private-Network', 'true');
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   if (!url.pathname.startsWith('/api/')) {

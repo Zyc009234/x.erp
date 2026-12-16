@@ -14939,6 +14939,7 @@ function pageSettings() {
     body.innerHTML = `<div class="card" style="max-width:820px"><div class="card-body">
       <div class="setting-row"><div class="sr-group"><b>导出备份</b><small>将全部业务数据导出为 JSON 文件保存到本机</small></div><button class="btn" data-act="backup">${ic('download')}导出</button></div>
       <div class="setting-row"><div class="sr-group"><b>网盘直连备份（WebDAV）</b><small>支持坚果云、Alist（挂载阿里云盘 / 百度网盘 / OneDrive）、NAS WebDAV、Nextcloud 一键推送备份</small></div><button class="btn" data-act="webdavModal">${ic('upload')}配置 / 推送</button></div>
+      <div class="setting-row"><div class="sr-group"><b>浏览器插件令牌（淘宝 / 拼多多自动导入）</b><small>生成可吊销的专用 Token 供 Chrome / Edge 插件一键抓取推送订单，无需保存登录密码</small></div><button class="btn" data-act="pluginTokenModal">管理令牌</button></div>
       <div class="setting-row"><div class="sr-group"><b>导入备份</b><small>从 JSON 备份文件恢复（将覆盖服务器上的全部业务数据，兼容单机版备份）</small></div><button class="btn" data-act="restore">${ic('upload')}导入</button></div>
       <div class="setting-row"><div class="sr-group"><b>自动备份</b><small>服务端每天自动备份数据库，保留最近 30 天。当前目录：<code>${esc(db.settings.backupPath || '数据目录/backups')}</code>${db.settings.platform === 'fnos' ? '；飞牛可在「文件管理 → 应用文件 → x.erp」里找到' : ''}</small></div><span class="badge green">已启用</span></div>
       <div class="setting-row"><div class="sr-group"><b>重置演示数据</b><small>用系统自带示例数据覆盖当前业务数据</small></div><button class="btn" data-act="reset">${ic('refresh')}重置</button></div>
@@ -16599,6 +16600,28 @@ function render() {
   globalThis.XerpI18n?.translateRoot();
   $('#app').classList.remove('open');
 }
+async function pluginTokenModal(newTokenInfo = null) {
+  let list = [];
+  try { list = await api('GET', '/api/plugin-tokens'); } catch (e) { return toast(e.message, 'error'); }
+  openModal(`${modalHead('浏览器插件令牌（淘宝 / 拼多多一键导入）')}<div class="m-body">
+    <p class="sub-t" style="margin-bottom:10px">安装 x.erp Chrome/Edge 浏览器插件（MV3）后，填写本机服务器地址和下方专用 Token，即可在淘宝/拼多多卖家后台一键抓取订单并推送到销售订单。</p>
+    ${newTokenInfo ? `<div class="tip-line" style="background:var(--green-soft);margin-bottom:12px"><div><b>新令牌已生成（仅展示一次，请立即复制保存）：</b></div><div style="display:flex;gap:8px;align-items:center;margin-top:6px"><input id="ptNewVal" class="select" style="flex:1;font-family:monospace" readonly value="${esc(newTokenInfo.token)}"><button type="button" class="btn sm primary" id="ptCopyBtn">复制令牌</button></div></div>` : ''}
+    <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
+      <input id="ptName" class="select" style="flex:1;min-width:180px" placeholder="令牌备注，如：运营电脑 Chrome 插件">
+      <button type="button" class="btn primary sm" id="ptCreateBtn">${ic('plus')}生成新令牌</button>
+    </div>
+    ${list.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>名称</th><th>前缀</th><th>归属账号</th><th>最近使用</th><th>操作</th></tr></thead><tbody>${list.map(t => `<tr><td><b>${esc(t.name)}</b></td><td><code>${esc(t.prefix)}</code></td><td>${esc(t.userName || t.username)}</td><td class="sub-t">${t.lastUsedAt ? esc(fmtTime(t.lastUsedAt)) : '尚未使用'}</td><td><button class="tbtn danger-text" data-pt-rev="${esc(t.id)}">吊销</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">暂无有效插件令牌，点击上方「生成新令牌」创建</div>'}
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
+  if ($('#ptCopyBtn')) $('#ptCopyBtn').onclick = () => { navigator.clipboard?.writeText(newTokenInfo.token).catch(() => {}); $('#ptNewVal')?.select(); toast('令牌已复制'); };
+  $('#ptCreateBtn').onclick = async () => {
+    try { const r = await api('POST', '/api/plugin-tokens', { name: $('#ptName').value.trim() || '浏览器插件令牌' }); pluginTokenModal(r); }
+    catch (e) { toast(e.message, 'error'); }
+  };
+  $$('[data-pt-rev]').forEach(btn => btn.onclick = () => confirmBox('确定吊销该插件令牌吗？吊销后插件将无法继续推送订单。', async () => {
+    await api('DELETE', '/api/plugin-tokens/' + btn.dataset.ptRev);
+    toast('令牌已吊销'); pluginTokenModal();
+  }));
+}
 function purchaseBatchModal(detailId = '') {
   const batches = db.purchaseBatches || [];
   const orders = (db.purchases || []).filter(o => o.status !== '已作废');
@@ -17707,6 +17730,7 @@ const A = {
   payEdit: v => payEdit(...split(v)), payDel: v => payDel(...split(v)),
   priceManage: v => { closeModal(); priceManage(...split(v)); }, priceImport: t => priceImport(t), priceTpl: t => priceTpl(t),
   followup: id => followupView(id),
+  pluginTokenModal: () => pluginTokenModal(),
   storeScopeModal: () => storeScopeModal(),
   purchaseBatchModal: () => purchaseBatchModal(),
   whBins: id => whBinsModal(id),
