@@ -9700,7 +9700,8 @@ function cleanTpl(t) {
   const paperW = Number.isFinite(+t.paperW) && +t.paperW >= 120 && +t.paperW <= 300 ? Math.round(+t.paperW) : 0;
   const cleanM = v => v !== '' && v != null && Number.isFinite(+v) && +v >= 0 && +v <= 60 ? Math.round(+v * 10) / 10 : null;
   const marginTop = cleanM(t.marginTop), marginRight = cleanM(t.marginRight), marginBottom = cleanM(t.marginBottom), marginLeft = cleanM(t.marginLeft);
-  const font = ['song', 'hei', 'kai'].includes(t.font) ? t.font : 'song';
+  const font = ['song', 'simhei', 'hei', 'kai'].includes(t.font) ? t.font : 'song';
+  const boldBody = !!t.boldBody;
   const logo = typeof t.logo === 'string' && t.logo.length <= 180000 && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(t.logo) ? t.logo : '';
   const logoPos = ['inline', 'left', 'right', 'top'].includes(t.logoPos) ? t.logoPos : 'inline';
   const preprint = !!t.preprint;
@@ -9744,7 +9745,7 @@ function cleanTpl(t) {
     }
   }
   return { shopAddress: str(t.shopAddress, 200), shopPhone: str(t.shopPhone, 80), title: str(t.title, 20), header: str(t.header, 300), footer: str(t.footer, 300), signs: str(t.signs, 100),
-    fontSize: Math.min(24, Math.max(10, size)), paper, paperW, marginTop, marginRight, marginBottom, marginLeft, font, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes, upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
+    fontSize: Math.min(24, Math.max(10, size)), paper, paperW, marginTop, marginRight, marginBottom, marginLeft, font, boldBody, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes, upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
 }
 // Product categories use canonical slash-separated paths; no IDs or inventory migration.
 function categoryName(raw,allowEmpty=false){
