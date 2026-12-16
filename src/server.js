@@ -1553,7 +1553,9 @@ function listOrders(ctx, kind) {
   const refundRequestId = str(q.get('refundRequestId'), 64);
   const no = str(q.get('no'), 64);
   const all = allParties(ctx);
+  const sc = userStoreScope(ctx);
   return list(C.col).filter(o => {
+    if (sc && !sc.has(o.storeId || o.wh)) return false;
     if(!pmBusinessVisible(ctx,o))return false;
     if ((kind === 'sales' || kind === 'salesReturn') && !all && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) return false;
     if (checkoutId && o.checkoutId !== checkoutId) return false;
@@ -2178,6 +2180,7 @@ function editPay(ctx, kind, id, fid, remove) {
   const C = ORD[kind] || fail('接口不存在', 404), b = ctx.body || {};
   return tx(() => {
     const o = get(C.col, id) || fail('单据不存在', 404);
+    assertStoreAllowed(ctx, o.storeId || o.wh, C.title);
     if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能操作自己负责的单据', 403);
     const f = get('finance', fid);
     if (!f || f.ref !== o.no || !(f.category === C.fin[1] || kind === 'sales' && f.category === '销售定金')) fail(`${C.payWord}记录不存在`, 404);
@@ -2215,20 +2218,23 @@ function partyPaymentCreate(ctx) {
   let order = null;
   if (b.orderId) {
     order = get(C.col, str(b.orderId, 64)) || fail('关联订单不存在', 404);
+    assertStoreAllowed(ctx, order.storeId || order.wh, C.title);
     if (order[C.partyKey] !== party.id) fail(`这笔款不是这个${C.partyLabel}的`);
     if (order.status === '已作废') fail('已作废订单不能登记收付款');
     const due = round2(orderTotal(order) - (order[C.paidKey] || 0));
     if (amount > due + 0.001) fail(`订单最多还能${C.payWord} ${due} 元`);
   }
+  const storeId = order ? (order.storeId || order.wh || defaultStoreFor(ctx)) : (str(b.storeId, 64) || defaultStoreFor(ctx));
+  if (storeId) assertStoreAllowed(ctx, storeId, '往来收付款');
   const acct = pickAccount(b);
   return tx(() => {
     const f = { id: uid(), date, type: type === 'supplier' ? 'expense' : 'income',
       category: order ? C.fin[1] : (type === 'supplier' ? '供应商预付款' : '客户预收款'),
       amount, account: acct.id, method: acct.kind, ref: order ? order.no : '', note: str(b.note, 200),
-      partyType: type, partyId: party.id, partyName: party.name, operator: ctx.user.name };
+      partyType: type, partyId: party.id, partyName: party.name, ...(storeId ? { storeId } : {}), operator: ctx.user.name };
     put('finance', f);
     const pp = { id: uid(), partyType: type, partyId: party.id, partyName: party.name, amount, date,
-      account: acct.id, method: acct.kind, note: f.note, financeId: f.id,
+      account: acct.id, method: acct.kind, note: f.note, financeId: f.id, ...(storeId ? { storeId } : {}),
       ...(order ? { appliedOrderId: order.id, appliedOrderNo: order.no } : {}), creator: ctx.user.name, createdAt: new Date().toISOString() };
     if (order) { order[C.paidKey] = round2((order[C.paidKey] || 0) + amount); put(C.col, order, { keepVersion: true }); }
     put('partyPayments', pp);
@@ -2251,6 +2257,7 @@ function partyPaymentBatch(ctx) {
   return tx(() => {
     const orders = ids.map(id => get(C.col, id) || fail('订单不存在', 404));
     for (const o of orders) {
+      assertStoreAllowed(ctx, o.storeId || o.wh, C.title);
       if (o[C.partyKey] !== party.id) fail(`订单 ${o.no} 不是这个${C.partyLabel}的`);
       if (o.status === '已作废') fail(`订单 ${o.no} 已作废，不能登记收付款`);
     }
@@ -2276,15 +2283,16 @@ function partyPaymentBatch(ctx) {
       left = round2(left - take);
     });
     const ref = allocs.map(a => a.no).slice(0, 3).join('、') + (allocs.length > 3 ? `等 ${allocs.length} 张` : '');
+    const batchStoreId = orders[0]?.storeId || orders[0]?.wh || defaultStoreFor(ctx);
     const f = {
       id: uid(), date, type: type === 'supplier' ? 'expense' : 'income', category: C.fin[1],
       amount, account: acct.id, method: acct.kind, ref, note: str(b.note, 200),
-      partyType: type, partyId: party.id, partyName: party.name, operator: ctx.user.name,
+      partyType: type, partyId: party.id, partyName: party.name, ...(batchStoreId ? { storeId: batchStoreId } : {}), operator: ctx.user.name,
     };
     put('finance', f);
     const pp = {
       id: uid(), partyType: type, partyId: party.id, partyName: party.name, amount, date,
-      account: acct.id, method: acct.kind, note: f.note, financeId: f.id, appliedOrders: allocs,
+      account: acct.id, method: acct.kind, note: f.note, financeId: f.id, appliedOrders: allocs, ...(batchStoreId ? { storeId: batchStoreId } : {}),
       creator: ctx.user.name, createdAt: new Date().toISOString(),
     };
     if (allocs.length === 1) { pp.appliedOrderId = allocs[0].orderId; pp.appliedOrderNo = allocs[0].no; }
@@ -2302,11 +2310,13 @@ function ppApplied(pp) { return round2(ppAllocs(pp).reduce((s, a) => s + (+a.amo
 function ppRemaining(pp) { return round2(Math.max(0, (+pp.amount || 0) - ppApplied(pp))); }
 function partyPaymentApply(ctx, id) {
   const b = ctx.body || {}, pp = get('partyPayments', id) || fail('往来款记录不存在', 404);
+  if (pp.storeId) assertStoreAllowed(ctx, pp.storeId, '往来收付款');
   const rem = ppRemaining(pp);
   if (rem <= 0.001) fail('这笔往来款已全部核销');
   const kind = pp.partyType === 'supplier' ? 'purchase' : 'sales', C = ORD[kind];
   return tx(() => {
     const order = get(C.col, str(b.orderId, 64)) || fail('关联订单不存在', 404);
+    assertStoreAllowed(ctx, order.storeId || order.wh, C.title);
     if (order[C.partyKey] !== pp.partyId) fail(`订单不是这个${C.partyLabel}的`);
     if (order.status === '已作废') fail('已作废订单不能核销');
     const due = round2(orderTotal(order) - (order[C.paidKey] || 0));
@@ -2339,15 +2349,16 @@ function partyPaymentApply(ctx, id) {
 function partyPaymentDelete(ctx, id) {
   return tx(() => {
     const pp = get('partyPayments', id) || fail('往来款记录不存在', 404);
+    if (pp.storeId) assertStoreAllowed(ctx, pp.storeId, '往来收付款');
     const kind = pp.partyType === 'supplier' ? 'purchase' : 'sales', C = ORD[kind];
     if ((pp.appliedOrders || []).length) {
       for (const a of pp.appliedOrders) {
         const order = get(C.col, a.orderId);
-        if (order) { order[C.paidKey] = round2(Math.max(0, (order[C.paidKey] || 0) - a.amount)); put(C.col, order, { keepVersion: true }); }
+        if (order) { assertStoreAllowed(ctx, order.storeId || order.wh, C.title); order[C.paidKey] = round2(Math.max(0, (order[C.paidKey] || 0) - a.amount)); put(C.col, order, { keepVersion: true }); }
       }
     } else if (pp.appliedOrderId) {
       const order = get(C.col, pp.appliedOrderId);
-      if (order) { order[C.paidKey] = round2(Math.max(0, (order[C.paidKey] || 0) - pp.amount)); put(C.col, order, { keepVersion: true }); }
+      if (order) { assertStoreAllowed(ctx, order.storeId || order.wh, C.title); order[C.paidKey] = round2(Math.max(0, (order[C.paidKey] || 0) - pp.amount)); put(C.col, order, { keepVersion: true }); }
     }
     del('finance', pp.financeId); del('partyPayments', id);
     audit(ctx, '删除往来款', `${pp.partyName} ${pp.amount}`);
@@ -2441,6 +2452,7 @@ function deleteOrder(ctx, kind, id) {
   const C = ORD[kind] || fail('接口不存在', 404);
   return tx(() => {
     const o = get(C.col, id) || fail('单据不存在', 404);
+    assertStoreAllowed(ctx, o.storeId || o.wh, C.title);
     if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能删除自己负责的单据', 403);
     if (o.status !== '已作废') fail('只能删除已作废的单据');
     if(o[C.paidKey]>0)fail('存在收付款，请先完成冲销',409);
@@ -2460,6 +2472,7 @@ function adjustStock(ctx, id) {
   if (mode !== 'check' && needApprove(mode)) fail(`已开启${DOC[mode].title}审核，请开${DOC[mode].title}`);
   return tx(() => {
     const p = get('products', id) || fail('商品不存在', 404), wh = activeWh(ctx.body.wh), cur = whQty(p, wh);
+    assertStoreAllowed(ctx, wh, '库存调整');
     if(p.archived)fail('商品已停用');
     let d;
     if (mode === 'check') { if (qty < 0) fail('数量不能为负'); d = qty - cur; }
@@ -2512,7 +2525,11 @@ function outsourceAccess(ctx,o,dir){
   if(!productionOwn(ctx,o))fail('只能处理自己负责的外协单',403);
   if(dir && (!ctx.perms.has('inv.'+dir)||needApprove(dir)&&!ctx.perms.has('inv.approve')))fail('外协过账需要对应出入库及审核权限',403);
 }
-const productionOwn = (ctx, o) => (o.creatorId === ctx.user.id || ctx.perms.has('production.others')) && (!get('projects', o.projectId)?.pmVersion || pmCanSee(ctx, get('projects', o.projectId)));
+const productionOwn = (ctx, o) => {
+  const sc = userStoreScope(ctx);
+  if (sc && !sc.has(o.issueWh) && !sc.has(o.receiptWh)) return false;
+  return (o.creatorId === ctx.user.id || ctx.perms.has('production.others')) && (!get('projects', o.projectId)?.pmVersion || pmCanSee(ctx, get('projects', o.projectId)));
+};
 function productionGet(ctx, id) {
   const o = get(PRODUCTION.col, id) || fail('生产订单不存在', 404);
   if (o.projectId && get('projects', o.projectId)?.pmVersion) pmProject(ctx, o.projectId);
@@ -2570,8 +2587,11 @@ function productionCreate(ctx, b) {
     unitQty(m, { qty: round4(l.qty * b.qty) });
   }
   const project = b.projectId ? get('projects', str(b.projectId, 64)) || fail('项目不存在', 404) : null;
+  const issueWh = pickWh(b.issueWh), receiptWh = pickWh(b.receiptWh);
+  assertStoreAllowed(ctx, issueWh, '生产订单');
+  assertStoreAllowed(ctx, receiptWh, '生产订单');
   const o = { id: uid(), no: nextNo(PRODUCTION), productId: p.id, productName: p.name, unit: p.unit, qty: b.qty,
-    bomSnapshot, issueWh: pickWh(b.issueWh), receiptWh: pickWh(b.receiptWh), date: productionDate(ctx, b.date),
+    bomSnapshot, issueWh, receiptWh, date: productionDate(ctx, b.date),
     ...(project ? { projectId: project.id, project: project.name } : {}), remark: str(b.remark, 500),
     status: '待领料', costs: { materialCents: 0, externalCents: 0, laborCents: 0, overheadCents: 0, totalCents: 0, wipCents: 0, finishedCents: 0 },
     creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(), ...pmProductionFields(ctx, b, project) };
@@ -2593,7 +2613,53 @@ function productionStockDoc(ctx, o, dir, date, items) {
   postStockDoc(ctx, d); put('stockDocs', d);
   return d;
 }
+function productionCancel(ctx, id) {
+  productionGate(ctx);
+  if (!ctx.perms.has('inv.void')) fail('撤销生产订单需要库存作废权限', 403);
+  const o0 = productionGet(ctx, id);
+  assertStoreAllowed(ctx, o0.issueWh, '生产订单');
+  assertStoreAllowed(ctx, o0.receiptWh, '生产订单');
+  if (o0.projectId && get('projects', o0.projectId)?.pmVersion) fail('项目关联生产订单请到「项目管理」中执行生产撤销', 409);
+  if (o0.status === '已取消') fail('生产订单已取消，可直接删除', 409);
+  if (o0.status === '待领料') fail('待领料订单尚未领料，直接点击「删除」即可', 409);
+  if (!['生产中', '已完成'].includes(o0.status)) fail('当前状态不支持撤销', 409);
+  if (o0.issueDocId && !ctx.perms.has('inv.out')) fail('撤销领料需要出库权限', 403);
+  if (o0.receiptDocId && !ctx.perms.has('inv.in')) fail('撤销完工入库需要入库权限', 403);
+  if ((o0.issueDocId && needApprove('out') || o0.receiptDocId && needApprove('in')) && !ctx.perms.has('inv.approve')) fail('已开启库存审核，撤销生产订单还需要库存审核权限', 403);
+  return tx(() => {
+    const o = productionGet(ctx, id);
+    if (!['生产中', '已完成'].includes(o.status)) fail('生产订单状态已变化，请刷新重试', 409);
+    const reason = str(ctx.body?.reason, 500);
+    if (o.receiptDocId) {
+      const fp = get('products', o.productId);
+      const curQty = fp ? whQty(fp, o.receiptWh) : 0;
+      if (fp && curQty < o.qty) fail(`成品「${o.productName}」在${whName(o.receiptWh)}当前库存仅 ${curQty}，不足冲回本次完工数量 ${o.qty}（可能已被销售出库或领用），请先退回或作废相关出库单后再撤销`, 409);
+    }
+    const undoCtx = { ...ctx, body: { reason: reason || '撤销生产订单 ' + o.no }, pmUndoProduction: o.id };
+    if (o.receiptDocId) {
+      const rd = get('stockDocs', o.receiptDocId);
+      if (rd && rd.status !== '已作废') voidStockDoc(undoCtx, o.receiptDocId, true);
+    }
+    if (o.issueDocId) {
+      const idoc = get('stockDocs', o.issueDocId);
+      if (idoc && idoc.status !== '已作废') voidStockDoc(undoCtx, o.issueDocId, true);
+    }
+    if (o.issueDocNo) o.voidedIssueDocNo = o.issueDocNo;
+    if (o.receiptDocNo) o.voidedReceiptDocNo = o.receiptDocNo;
+    delete o.issueDocId;
+    delete o.receiptDocId;
+    o.status = '已取消';
+    o.cancelReason = reason;
+    o.cancelledBy = ctx.user.name;
+    o.cancelledAt = new Date().toISOString();
+    o.costs = { materialCents: 0, externalCents: 0, laborCents: 0, overheadCents: 0, totalCents: 0, wipCents: 0, finishedCents: 0 };
+    put(PRODUCTION.col, o);
+    audit(ctx, '撤销生产订单', `${o.no} ${o.productName}${reason ? '；' + reason : ''}`);
+    return maskProduction(ctx, o);
+  });
+}
 function productionAction(ctx, id, action) {
+  if (action === 'cancel') return productionCancel(ctx, id);
   if (!['issue', 'complete'].includes(action)) fail('接口不存在', 404);
   const dir = action === 'issue' ? 'out' : 'in';
   productionGate(ctx, 'production.' + action, 'inv.' + dir);
@@ -3078,6 +3144,7 @@ function saveStockDoc(ctx, noTx = false) {
 function updateStockDoc(ctx, id) {
   return tx(() => {
     const o = get('stockDocs', id) || fail('单据不存在', 404);
+    assertStoreAllowed(ctx, o.wh || o.storeId, DOC[o.dir]?.title || '出入库单');
     if(o.srcOrderKind === 'grain') fail('粮食关联单据请到粮食过磅单修改',409);
     if(o.projectReturnOf)fail('项目退料单不能单独修改，请作废后重新退料',409);
     if (o.productionOrderId) fail('生产订单关联单据不能单独修改、删除或作废', 409);
@@ -3110,6 +3177,7 @@ function updateStockDoc(ctx, id) {
 function deleteStockDoc(ctx, id) {
   return tx(() => {
     const o = get('stockDocs', id) || fail('单据不存在', 404);
+    assertStoreAllowed(ctx, o.wh || o.storeId, DOC[o.dir]?.title || '出入库单');
     if(o.srcOrderKind === 'grain') fail('粮食关联单据请在粮食过磅单作废',409);
     if (o.productionOrderId) fail('生产订单关联单据不能单独修改、删除或作废', 409);
     ownDoc(ctx, o);
@@ -3199,6 +3267,7 @@ function importStockDocs(ctx) {
       if (g.dir === 'out' && !ctx.perms.has('inv.out')) fail('没有权限批量导入出库单');
       if (g.dir === 'sales' && !ctx.perms.has('sales')) fail('没有权限批量导入销售单');
       if (g.dir === 'purchase' && !ctx.perms.has('purchase')) fail('没有权限批量导入采购单');
+      assertStoreAllowed(ctx, g.wh, g.dir === 'sales' ? '销售单' : g.dir === 'purchase' ? '采购单' : DOC[g.dir].title);
       // Save the source identity with the actual document, inside the same transaction.
       // Explicit source numbers may not be silently reused for changed contents.
       const fingerprint = crypto.createHash('sha256').update(JSON.stringify(g)).digest('hex');
@@ -3206,6 +3275,7 @@ function importStockDocs(ctx) {
       const col = g.dir === 'sales' ? 'sales' : g.dir === 'purchase' ? 'purchases' : 'stockDocs';
       const existing = list(col).find(o => o.importSource?.key === sourceKey);
       if (existing) {
+        assertStoreAllowed(ctx, existing.storeId || existing.wh, g.dir === 'sales' ? '销售单' : g.dir === 'purchase' ? '采购单' : DOC[g.dir].title);
         if (g.dir === 'sales' && !allParties(ctx) && !isOwnOrder(existing, ctx) && !canSeeCustomer(get('customers', existing.customerId), ctx)) fail('只能操作自己负责的单据', 403);
         if (existing.importSource.fingerprint !== fingerprint) fail(`来源单号「${g.key}」已导入且内容不同，请核对原单`, 409);
         if ((g.dir === 'in' || g.dir === 'out') && existing.status === '已作废') fail(`来源单号「${g.key}」对应单据已作废，请核对原单`, 409);
@@ -3213,7 +3283,7 @@ function importStockDocs(ctx) {
         created.push(existing); continue;
       }
       if (g.dir === 'sales' || g.dir === 'purchase') {
-        created.push(saveOrder({ ...ctx, body: { partyId: g.partyId, date: g.date, address: g.address, handler: g.handler, remark: g.remark, items: g.items } }, g.dir, null, true));
+        created.push(saveOrder({ ...ctx, body: { partyId: g.partyId, date: g.date, storeId: g.wh, address: g.address, handler: g.handler, remark: g.remark, items: g.items } }, g.dir, null, true));
       } else {
         created.push(saveStockDoc({ ...ctx, body: { dir: g.dir, type: g.type, date: g.date, wh: g.wh, party: g.party, handler: g.handler, project: g.project, remark: g.remark, items: g.items } }, true));
       }
@@ -3227,6 +3297,7 @@ function importStockDocs(ctx) {
 function approveStockDoc(ctx, id, pass, noTx=false) {
   const run=() => {
     const o = get('stockDocs', id) || fail('单据不存在', 404);
+    assertStoreAllowed(ctx, o.wh || o.storeId, DOC[o.dir]?.title || '出入库单');
     if (o.status !== '待审核') fail(`单据当前状态为「${o.status}」，不能审核`);
     const grain=o.srcOrderKind==='grain'?get('grainDocs',o.srcOrderId):null;if(grain?.approval?.state==='pending'&&!ctx.agBusinessConfirm)fail('请从粮食模块独立审批，不能绕过业务确认',409);
     const wh = o.wh || DEFAULT_WH, now = new Date().toISOString();
@@ -3263,6 +3334,7 @@ function approveStockDoc(ctx, id, pass, noTx=false) {
 function voidStockDoc(ctx, id, inBomTransaction = false) {
   const run = () => {
     const o = get('stockDocs', id) || fail('单据不存在', 404);
+    assertStoreAllowed(ctx, o.wh || o.storeId, DOC[o.dir]?.title || '出入库单');
     if (o.productionOrderId && ctx.pmUndoProduction !== o.productionOrderId) fail('生产订单关联单据不能单独修改、删除或作废', 409);
     ownDoc(ctx, o);
     if (o.bomGroup && !inBomTransaction) {
@@ -3375,6 +3447,7 @@ function createCheck(ctx) {
     ps.sort((x, y) => String(x.sku).localeCompare(String(y.sku)));
   }
   const wh = activeWh(b.wh);
+  assertStoreAllowed(ctx, wh, '盘点单');
   const scope = empty ? (str(b.scope, 60) || '扫码自由盘点') : (cat ? '分类：' + cat : b.productIds && b.productIds.length ? `指定 ${ps.length} 个商品` : '全部商品');
   return tx(() => {
     const o = { id: uid(), no: nextNo(CHECK), wh, date: today(), time: hhmm(), scope,
@@ -3389,6 +3462,7 @@ function createCheck(ctx) {
 function editCheck(ctx, id, fn) {
   return tx(() => {
     const o = get('checkDocs', id) || fail('盘点单不存在', 404);
+    assertStoreAllowed(ctx, o.wh || o.storeId, '盘点单');
     if(!uxCheckVisible(ctx,o))fail('无权访问盘点单',403);
     pmBusinessAccess(ctx,o);
     if (o.status !== '盘点中') fail(`盘点单已${o.status === '已完成' ? '审核' : '作废'}，不能再修改`);
@@ -3439,7 +3513,8 @@ function userStoreScope(ctx) {
   if (!ctx?.user || ctx.user.role === 'admin') return null;
   const sc = getMeta('settings', {}).storeScopes || {};
   const uIds = sc.users && Array.isArray(sc.users[ctx.user.id]) && sc.users[ctx.user.id].length ? sc.users[ctx.user.id] : null;
-  const rIds = sc.roles && Array.isArray(sc.roles[ctx.user.role]) && sc.roles[ctx.user.role].length ? sc.roles[ctx.user.role] : null;
+  const rid = ctx.user.role_id || ctx.user.role;
+  const rIds = sc.roles && Array.isArray(sc.roles[rid]) && sc.roles[rid].length ? sc.roles[rid] : null;
   const ids = uIds || rIds;
   return ids ? new Set(ids) : null;
 }
@@ -3484,6 +3559,7 @@ function deleteWarehouse(ctx, id) {
 /* ---------- 调拨单：从一个仓库移到另一个仓库，总库存与成本不变，批次跟着走 ---------- */
 function saveTransfer(ctx, noTx = false) {
   const b = ctx.body, from = activeWh(b.from), to = activeWh(b.to);
+  assertStoreAllowed(ctx, from, '调拨单');
   if (from === to) fail('调出仓库和调入仓库不能相同');
   const date = isDate(b.date) ? b.date : today();
   if (date > today()) fail('单据日期不能晚于今天');
@@ -3515,6 +3591,7 @@ function saveTransfer(ctx, noTx = false) {
 function voidTransfer(ctx, id) {
   return tx(() => {
     const o = get('transferDocs', id) || fail('调拨单不存在', 404);
+    assertStoreAllowed(ctx, o.from, '调拨单');
     ownDoc(ctx, o);
     if(o.mode==='staged')fail('在途调拨请使用其收货、退回或差异处理流程');
     if (o.status === '已作废') fail('单据已作废');
@@ -3682,13 +3759,13 @@ function shipSource(type, id) {
     if (!o || o.dir !== 'out') fail('出库单不存在');
     if (o.status === '已作废') fail('出库单已作废');
     const c = o.party ? (list('customers').find(x => x.name === o.party) || {}) : {};
-    return { type, id: o.id, no: o.no, party: o.receiver?.name || o.party || '', customerId: o.customerId || c.id || '', address: o.address || c.address || '', mobile: o.receiver?.phone || c.phone || '', items: o.items };
+    return { type, id: o.id, no: o.no, storeId: o.storeId || o.wh || '', party: o.receiver?.name || o.party || '', customerId: o.customerId || c.id || '', address: o.address || c.address || '', mobile: o.receiver?.phone || c.phone || '', items: o.items };
   }
   if (type === 'sales') {
     const o = get('sales', id) || fail('销售单不存在');
     if (o.status === '已作废') fail('销售单已作废');
     const c = get('customers', o.customerId) || {};
-    return { type, id: o.id, no: o.no, party: o.receiver?.name || c.name || '', customerId: o.customerId || '', address: o.address || c.address || '', mobile: o.receiver?.phone || c.phone || '', items: o.items };
+    return { type, id: o.id, no: o.no, storeId: o.storeId || o.wh || '', party: o.receiver?.name || c.name || '', customerId: o.customerId || '', address: o.address || c.address || '', mobile: o.receiver?.phone || c.phone || '', items: o.items };
   }
   fail('来源单据类型不正确');
 }
@@ -3802,8 +3879,21 @@ function salesShortageDemand(ctx, sale, warehouseId, covered = {}) {
     return {productId:p.id,sourceLineId,sourceLine:k,unit:p.unit,qty:round4(demand-taken)};
   }).filter(i=>i.qty>0.00001);
 }
+function shipmentStoreId(s) {
+  if (!s) return '';
+  if (s.storeId) return s.storeId;
+  if (s.srcType && s.srcId) {
+    const col = s.srcType === 'out' ? 'stockDocs' : s.srcType === 'sales' ? 'sales' : '';
+    const src = col ? get(col, s.srcId) : null;
+    if (src) return src.storeId || src.wh || '';
+  }
+  return '';
+}
 function createShipments(ctx, b, extra = {}) {
   const src = shipSource(str(b.srcType, 10), str(b.srcId, 64));
+  const storeId = src ? (src.storeId || defaultStoreFor(ctx)) : (str(b.storeId, 64) || defaultStoreFor(ctx));
+  if (src) assertStoreAllowed(ctx, src.storeId, '运单');
+  else if (storeId) assertStoreAllowed(ctx, storeId, '运单');
   const c = get('carriers', str(b.carrierId, 64)) || fail('请选择快递公司');
   if (!c.enabled) fail(`「${c.name}」已停用`);
   const address = str(b.address, 200) || (src ? src.address : ''), province = pickProv(b.province, address);
@@ -3826,7 +3916,7 @@ function createShipments(ctx, b, extra = {}) {
       const customerId = str(b.customerId, 64) || (src && src.customerId) || '';
       const custRec = customerId ? get('customers', customerId) : null;
       const subTracks = cleanSubTracks(x.subTracks != null ? x.subTracks : (first ? b.subTracks : []), trackNo);
-      const s = { id: uid(), no: nextNo(SHIP), date, carrierId: c.id, trackNo, ...(subTracks.length ? { subTracks } : {}), srcType: src ? src.type : '', srcId: src ? src.id : '', srcNo: src ? src.no : '',
+      const s = { id: uid(), no: nextNo(SHIP), date, carrierId: c.id, trackNo, ...(subTracks.length ? { subTracks } : {}), srcType: src ? src.type : '', srcId: src ? src.id : '', srcNo: src ? src.no : '', ...(storeId ? { storeId } : {}),
         customerId: custRec ? custRec.id : '', party: str(b.party, 100) || (src ? src.party : '') || (custRec ? custRec.name : ''), mobile: str(b.mobile, 30) || (src ? src.mobile : '') || (custRec ? custRec.phone || '' : ''), address, province, weight: q.weight, weighed: !!w, vol, volWeight: q.volWeight, chargeWeight: q.chargeWeight,
         declared: first ? declared : 0, zone: q.zone, estFee: q.fee, status: '待对账', note: str(b.note, 200), creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(),
         ...(extra.eorder && first ? { eorder: extra.eorder } : {}) };
@@ -3842,6 +3932,7 @@ function editShipment(ctx, id) {
   const b = ctx.body;
   return tx(() => {
     const s = get('shipments', id) || fail('运单不存在', 404);
+    assertStoreAllowed(ctx, shipmentStoreId(s), '运单');
     if (s.lightweight) fail('轻量单号不参与运费处理');
     if (s.status !== '待对账') fail(`运单状态为「${s.status}」，不能修改`);
     const c = get('carriers', str(b.carrierId, 64) || s.carrierId) || fail('快递公司不存在');
@@ -3866,6 +3957,7 @@ function editShipment(ctx, id) {
 function voidShipment(ctx, id) {
   return tx(() => {
     const s = get('shipments', id) || fail('运单不存在', 404);
+    assertStoreAllowed(ctx, shipmentStoreId(s), '运单');
     if (s.lightweight) fail('轻量单号不参与运费处理');
     if (s.status !== '待对账') fail(`运单状态为「${s.status}」，不能作废`);
     s.status = '已作废'; s.voidBy = ctx.user.name; s.voidAt = new Date().toISOString();
@@ -4085,6 +4177,7 @@ function splitAddr(addr, prov) {
 async function eorderCreate(ctx) {
   const b = ctx.body, k = kdnConf();
   const src = shipSource(str(b.srcType, 10), str(b.srcId, 64));
+  if (src) assertStoreAllowed(ctx, src.storeId, '电子面单');
   const c = get('carriers', str(b.carrierId, 64)) || fail('请选择快递公司');
   if (!c.enabled) fail(`「${c.name}」已停用`);
   if (!c.code) fail(`「${c.name}」没有填快递鸟编码（如 ZTO、SF、YTO），请在快递报价里补上`);
@@ -4129,6 +4222,7 @@ async function eorderCreate(ctx) {
 }
 async function eorderCancel(ctx, id) {
   const s = get('shipments', id) || fail('运单不存在', 404);
+  assertStoreAllowed(ctx, shipmentStoreId(s), '电子面单');
   if (!s.eorder) fail('这个运单不是电子面单下的单');
   if (s.status !== '待对账') fail(`运单状态为「${s.status}」，不能取消`);
   const c = get('carriers', s.carrierId) || fail('快递公司已删除'), eo = c.eo || {};
@@ -4880,6 +4974,16 @@ function visibleData(ctx) {
     }
     data.transferDocs = data.transferDocs.filter(o => storeScope.has(o.from) || storeScope.has(o.to));
     data.finance = data.finance.filter(f => (f.storeId && storeScope.has(f.storeId)) || (!f.storeId && f.operator === ctx.user.name));
+    data.shipments = data.shipments.filter(s => { const sid = shipmentStoreId(s); return sid ? storeScope.has(sid) : s.creatorId === ctx.user.id; });
+    data.partyPayments = data.partyPayments.filter(pp => {
+      if (pp.storeId) return storeScope.has(pp.storeId);
+      const allocs = ppAllocs(pp);
+      if (allocs.length) {
+        const col = pp.partyType === 'supplier' ? 'purchases' : 'sales';
+        return allocs.every(a => { const o = get(col, a.orderId); return o && storeScope.has(o.storeId || o.wh); });
+      }
+      return pp.creator === ctx.user.name;
+    });
     data.products = data.products.map(p => {
       const whMap = {};
       let scopedStock = 0;
@@ -7469,6 +7573,10 @@ function pmCancelProduction(ctx) {
     } finally {
       delete ctx.pmUndoProduction;
     }
+    if (o.issueDocNo) o.voidedIssueDocNo = o.issueDocNo;
+    if (o.receiptDocNo) o.voidedReceiptDocNo = o.receiptDocNo;
+    delete o.issueDocId;
+    delete o.receiptDocId;
     o.status = '已取消';
     o.cancelReason = str(ctx.body.reason, 500);
     o.cancelledBy = ctx.user.id;
@@ -9260,7 +9368,7 @@ route('POST', '/api/login', ctx => login(ctx, ctx.body), { auth: false });
 route('POST', '/api/logout', ctx => { db.prepare('DELETE FROM sessions WHERE token = ?').run(ctx.user.token); });
 // 推送地址带密钥，只给管理员看；快递鸟 AppKey 谁都不下发，只告诉前端设没设、能不能下电子面单
 const publicSettings = ctx => {
-  const { notify, kdn, expenseFlow, ...s } = getMeta('settings', {}), k = kdn || {}, ready = !!(k.ebid && k.key);
+  const { notify, kdn, expenseFlow, webdav, pluginTokens, storeScopes, ...s } = getMeta('settings', {}), k = kdn || {}, ready = !!(k.ebid && k.key);
   const pub = { ready, eorder: ready && kdnSenderOk(k), sandbox: !!k.sandbox, autoTrack: !!k.autoTrack };
   const safeNotify = notify ? { ...notify, mail: notify.mail ? { ...notify.mail, pass: '', hasPass: !!notify.mail.pass } : undefined } : notify;
   return ctx.user.role === 'admin' ? { ...s, backupPath: BACKUP_DIR, notify: safeNotify, expenseFlow: expenseFlow || {}, kdn: { ...pub, ebid: k.ebid || '', keySet: !!k.key, sender: k.sender || {} } } : { ...s, expenseFlow: expenseFlow || {}, kdn: pub };
@@ -9343,7 +9451,7 @@ const dbRevision = () => S_REV.tc.get().t + '.' + S_REV.dv.get().data_version;
 const apiDataCache = new Map();
 function apiDataFor(ctx) {
   const sc = userStoreScope(ctx);
-  const key = [dbRevision(), today(), ctx.user.id, ctx.user.role, sc ? [...sc].sort().join(',') : '*', [...ctx.perms].sort().join(',')].join('|');
+  const key = [dbRevision(), today(), ctx.user.id, ctx.user.role, ctx.user.role_id || '', sc ? [...sc].sort().join(',') : '*', [...ctx.perms].sort().join(',')].join('|');
   const hit = apiDataCache.get(ctx.user.id);
   if (hit && hit.key === key && Date.now() - hit.at < 30e3) return hit;
   const json = JSON.stringify(visibleData(ctx));
@@ -9649,7 +9757,8 @@ function cleanTpl(t) {
   const paperW = Number.isFinite(+t.paperW) && +t.paperW >= 120 && +t.paperW <= 300 ? Math.round(+t.paperW) : 0;
   const cleanM = v => v !== '' && v != null && Number.isFinite(+v) && +v >= 0 && +v <= 60 ? Math.round(+v * 10) / 10 : null;
   const marginTop = cleanM(t.marginTop), marginRight = cleanM(t.marginRight), marginBottom = cleanM(t.marginBottom), marginLeft = cleanM(t.marginLeft);
-  const font = ['song', 'hei', 'kai'].includes(t.font) ? t.font : 'song';
+  const font = ['song', 'simhei', 'hei', 'kai'].includes(t.font) ? t.font : 'song';
+  const boldBody = !!t.boldBody;
   const logo = typeof t.logo === 'string' && t.logo.length <= 180000 && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(t.logo) ? t.logo : '';
   const logoPos = ['inline', 'left', 'right', 'top'].includes(t.logoPos) ? t.logoPos : 'inline';
   const preprint = !!t.preprint;
@@ -9693,7 +9802,7 @@ function cleanTpl(t) {
     }
   }
   return { shopAddress: str(t.shopAddress, 200), shopPhone: str(t.shopPhone, 80), title: str(t.title, 20), header: str(t.header, 300), footer: str(t.footer, 300), signs: str(t.signs, 100),
-    fontSize: Math.min(24, Math.max(10, size)), paper, paperW, marginTop, marginRight, marginBottom, marginLeft, font, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes, upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
+    fontSize: Math.min(24, Math.max(10, size)), paper, paperW, marginTop, marginRight, marginBottom, marginLeft, font, boldBody, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes, upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
 }
 // Product categories use canonical slash-separated paths; no IDs or inventory migration.
 function categoryName(raw,allowEmpty=false){
@@ -10081,6 +10190,7 @@ const orderPerm = { perm: ctx => (ORD[ctx.params.kind] || ORD.purchase).perm };
 function getOrder(ctx, kind, id) {
   const C = ORD[kind] || fail('接口不存在', 404);
   const o = get(C.col, id) || fail('单据不存在', 404);
+  assertStoreAllowed(ctx, o.storeId || o.wh, C.title);
   if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('无权查看该单据', 403);
   return maskOrder(ctx, kind, o);
 }
@@ -10113,6 +10223,7 @@ route('POST', '/api/orders/purchase/:id/images', ctx => {
   const mime = imgMime(buf) || fail('只支持 JPG、PNG、WebP 图片');
   return tx(() => {
     const o = get('purchases', ctx.params.id) || fail('采购单不存在', 404);
+    assertStoreAllowed(ctx, o.storeId || o.wh, '采购单');
     const imgs = o.imgs || [];
     if (imgs.length >= EXP_IMG_MAX) fail(`每张采购单最多上传 ${EXP_IMG_MAX} 张单据凭证`);
     const k = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
@@ -10124,6 +10235,7 @@ route('POST', '/api/orders/purchase/:id/images', ctx => {
 }, { perm: 'purchase' });
 route('DELETE', '/api/orders/purchase/:id/images/:k', ctx => tx(() => {
   const o = get('purchases', ctx.params.id) || fail('采购单不存在', 404);
+  assertStoreAllowed(ctx, o.storeId || o.wh, '采购单');
   const k = str(ctx.params.k, 40);
   if (!(o.imgs || []).includes(k)) fail('附件不存在', 404);
   db.prepare('DELETE FROM images WHERE id = ?').run(`po_${o.id}_${k}`);
@@ -10133,6 +10245,7 @@ route('DELETE', '/api/orders/purchase/:id/images/:k', ctx => tx(() => {
 }), { perm: 'purchase' });
 route('GET', '/api/orders/purchase/:id/images/:k', ctx => {
   const o = get('purchases', ctx.params.id) || fail('采购单不存在', 404);
+  assertStoreAllowed(ctx, o.storeId || o.wh, '采购单');
   const k = str(ctx.params.k, 40);
   if (!(o.imgs || []).includes(k)) fail('附件不存在', 404);
   const row = db.prepare('SELECT mime, data FROM images WHERE id = ?').get(`po_${o.id}_${k}`) || fail('图片已丢失', 404);
@@ -10145,6 +10258,7 @@ route('POST', '/api/orders/sales/:id/images', ctx => {
   const mime = imgMime(buf) || fail('只支持 JPG、PNG、WebP 图片');
   return tx(() => {
     const o = get('sales', ctx.params.id) || fail('销售单不存在', 404);
+    assertStoreAllowed(ctx, o.storeId || o.wh, '销售单');
     if (!allParties(ctx) && o.creatorId !== ctx.user.id && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能操作自己负责的销售单', 403);
     const imgs = o.imgs || [];
     if (imgs.length >= EXP_IMG_MAX) fail(`每张销售单最多上传 ${EXP_IMG_MAX} 张附件凭证`);
@@ -10157,6 +10271,7 @@ route('POST', '/api/orders/sales/:id/images', ctx => {
 }, { perm: 'sales' });
 route('DELETE', '/api/orders/sales/:id/images/:k', ctx => tx(() => {
   const o = get('sales', ctx.params.id) || fail('销售单不存在', 404);
+  assertStoreAllowed(ctx, o.storeId || o.wh, '销售单');
   if (!allParties(ctx) && o.creatorId !== ctx.user.id && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能操作自己负责的销售单', 403);
   const k = str(ctx.params.k, 40);
   if (!(o.imgs || []).includes(k)) fail('附件不存在', 404);
@@ -10167,6 +10282,7 @@ route('DELETE', '/api/orders/sales/:id/images/:k', ctx => tx(() => {
 }), { perm: 'sales' });
 route('GET', '/api/orders/sales/:id/images/:k', ctx => {
   const o = get('sales', ctx.params.id) || fail('销售单不存在', 404);
+  assertStoreAllowed(ctx, o.storeId || o.wh, '销售单');
   if (!allParties(ctx) && o.creatorId !== ctx.user.id && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('无权查看该销售单凭证', 403);
   const k = str(ctx.params.k, 40);
   if (!(o.imgs || []).includes(k)) fail('附件不存在', 404);
@@ -10175,6 +10291,7 @@ route('GET', '/api/orders/sales/:id/images/:k', ctx => {
 }, { perm: ctx => (ctx.perms.has('sales') ? 'sales' : ctx.perms.has('finance') ? 'finance' : 'parties') });
 route('PUT', '/api/orders/sales/:id/signature', ctx => tx(() => {
   const o = get('sales', ctx.params.id) || fail('销售单不存在', 404);
+  assertStoreAllowed(ctx, o.storeId || o.wh, '销售单');
   if (!allParties(ctx) && o.creatorId !== ctx.user.id && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能操作自己负责的销售单', 403);
   if (o.status === '已作废') fail('已作废销售单不能签字');
   const sigArr = ctx.body && ctx.body.signature ? cleanPhotos([ctx.body.signature]) : [];
@@ -10187,6 +10304,8 @@ route('POST', '/api/orders/sales/import', ctx => tx(() => {
   const rows = Array.isArray((ctx.body || {}).rows) ? ctx.body.rows : [];
   if (!rows.length) fail('没有可导入的订单行');
   if (rows.length > 500) fail('单次最多导入 500 行');
+  const impStore = activeWh((ctx.body || {}).storeId || (ctx.body || {}).wh || defaultStoreFor(ctx) || DEFAULT_WH);
+  assertStoreAllowed(ctx, impStore, '销售单');
   const prods = list('products'), custs = list('customers');
   const priorOrders=new Set(list('sales').filter(o=>o.status!=='已作废'&&o.importOrderNo).map(o=>o.importOrderNo));
   const bySku = new Map(), byBarcode = new Map(), byName = new Map();
@@ -10237,7 +10356,7 @@ route('POST', '/api/orders/sales/import', ctx => tx(() => {
       id: uid(), importOrderNo:g.importOrderNo, no: nextNo(ORD.sales), customerId: g.cust.id, date: g.date,
       remark: g.remark, handler: ctx.user.name, address: g.address,
       ...(g.receiver ? { receiver: g.receiver } : {}),
-      discount: 0, items: g.items, status: needOrderApprove('sales')?'待审核':'待发货', received: 0, wh: DEFAULT_WH,
+      discount: 0, items: g.items, status: needOrderApprove('sales')?'待审核':'待发货', received: 0, wh: impStore, storeId: impStore,
       creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
     };
     Object.assign(so,uxOrderTerms(ctx,'sales',so,null));
@@ -10253,6 +10372,7 @@ route('POST', '/api/inventory/assemble', ctx => tx(() => {
   const target = get('products', str(b.targetProductId, 64)) || fail('目标成品商品不存在');
   if (target.serial) fail('组装拆卸暂不支持序列号商品');
   const qty = unitQty(target, {qty:b.targetQty}).qty, wh = pickWh(b.wh), date = b.date || today();
+  assertStoreAllowed(ctx, wh, '组装拆卸');
   if (!isDate(date) || date > today()) fail('单据日期不正确');
   if (date !== today() && !ctx.perms.has('inv.backdate')) fail('没有补录权限', 403);
   const grouped = new Map();
@@ -10409,8 +10529,12 @@ route('POST', '/api/production-orders/:id/:action', ctx => productionAction(ctx,
 route('DELETE', '/api/production-orders/:id', ctx => tx(() => {
   const o = get('productionOrders', ctx.params.id) || fail('生产订单不存在', 404);
   if (ctx.user.role !== 'admin' && !ctx.perms.has('production.create')) fail('删除生产订单需要创建生产订单或管理员权限', 403);
-  if (!['待领料', '已取消'].includes(o.status)) fail('仅可删除「待领料」或「已取消」状态的生产订单', 409);
-  if (o.issueDocId || o.receiptDocId) fail('该生产订单已关联出入库单，无法直接删除', 409);
+  assertStoreAllowed(ctx, o.issueWh, '生产订单');
+  assertStoreAllowed(ctx, o.receiptWh, '生产订单');
+  if (!productionOwn(ctx, o)) fail('只能删除自己负责的生产订单', 403);
+  if (!['待领料', '已取消'].includes(o.status)) fail('已领料或已完工的生产订单不能直接删除，请先点击「撤销」冲回领料/入库后再删除', 409);
+  const activeDoc = did => { const d = did && get('stockDocs', did); return d && d.status !== '已作废'; };
+  if (activeDoc(o.issueDocId) || activeDoc(o.receiptDocId)) fail('该生产订单仍关联未作废的出入库单，请先撤销冲回后再删除', 409);
   del('productionOrders', o.id);
   audit(ctx, '删除生产订单', `${o.no} ${o.productName}`);
   return { ok: true };
@@ -10560,17 +10684,29 @@ route('POST', '/api/ship/eorder/batch', async ctx => {
   const items = [], shipmentIds = [];
   for (const srcId of srcIds) {
     try {
+      const src = shipSource(srcType, srcId);
+      if (src) assertStoreAllowed(ctx, src.storeId, '电子面单');
+      const existing = !b.force && list('shipments').find(s => s.srcType === srcType && s.srcId === srcId && s.status !== '已作废');
+      if (existing) {
+        const hasLabel = !!get('shipLabels', existing.id)?.html;
+        items.push({ srcId, ok: true, skipped: true, shipmentId: existing.id, trackNo: existing.trackNo || '', hasLabel, reason: '已存在有效运单，跳过重复取号' });
+        if (hasLabel) shipmentIds.push(existing.id);
+        continue;
+      }
       const res = await eorderCreate({ ...ctx, body: { carrierId, srcType, srcId, weight: b.weight, templateSize: b.templateSize, remark: b.remark } });
       const s = res.shipment || (Array.isArray(res) ? res[0] : res);
-      items.push({ srcId, ok: true, shipmentId: s?.id || '', trackNo: s?.trackNo || '', hasLabel: !!res.hasLabel });
+      items.push({ srcId, ok: true, skipped: false, shipmentId: s?.id || '', trackNo: s?.trackNo || '', hasLabel: !!res.hasLabel });
       if (s?.id) shipmentIds.push(s.id);
     } catch (e) {
       items.push({ srcId, ok: false, error: e.message || '取号失败', orphan: /暂存|孤立面单/.test(e.message || '') });
     }
   }
   const okCount = items.filter(x => x.ok).length;
-  audit(ctx, '批量电子面单取号', `成功 ${okCount}/${items.length}`);
-  return { okCount, failCount: items.length - okCount, items, shipmentIds };
+  const skippedCount = items.filter(x => x.skipped).length;
+  const createdCount = okCount - skippedCount;
+  const failedIds = items.filter(x => !x.ok).map(x => x.srcId);
+  audit(ctx, '批量电子面单取号', `新建 ${createdCount}，跳过 ${skippedCount}，失败 ${failedIds.length}（共 ${items.length}）`);
+  return { okCount, createdCount, skippedCount, failCount: failedIds.length, failedIds, items, shipmentIds };
 }, { perm: 'ship.edit' });
 route('POST', '/api/ship/labels/batch', ctx => {
   const b = ctx.body || {};
@@ -10579,6 +10715,11 @@ route('POST', '/api/ship/labels/batch', ctx => {
   const paper = b.paper === '100x180' ? '100mm 180mm' : '76mm 130mm';
   const pages = [];
   for (const id of ids) {
+    const s = get('shipments', id);
+    if (s && userStoreScope(ctx)) {
+      const sid = shipmentStoreId(s);
+      if (sid || s.creatorId !== ctx.user.id) assertStoreAllowed(ctx, sid, '电子面单');
+    }
     const l = get('shipLabels', id);
     if (l && l.html) pages.push(`<div class="eorder-page" style="page-break-after:always;break-after:page">${l.html}</div>`);
   }
@@ -10589,6 +10730,7 @@ route('POST', '/api/ship/labels/batch', ctx => {
 route('POST', '/api/shipments/:id/cancel-eorder', ctx => eorderCancel(ctx, ctx.params.id), { perm: 'ship.edit' });
 route('GET', '/api/shipments/:id/label', ctx => {
   const s = get('shipments', ctx.params.id) || fail('运单不存在', 404), l = get('shipLabels', s.id);
+  assertStoreAllowed(ctx, shipmentStoreId(s), '电子面单');
   if (!l || !l.html) fail('这个运单没有电子面单');
   return { html: sanitizeLabelHtml(l.html), trackNo: s.trackNo };
 }, { perm: ctx => ctx.perms.has('ship.edit') ? 'ship.edit' : 'ship.view' });
@@ -12164,6 +12306,7 @@ route('PUT', '/api/serials/:id', ctx => tx(() => {
 /* ---------- #164 独立销售出库单补转销售订单（客户对账打通） ---------- */
 route('POST', '/api/stockdocs/:id/link-sale', ctx => tx(() => {
   const o = get('stockDocs', ctx.params.id) || fail('出库单不存在', 404);
+  assertStoreAllowed(ctx, o.wh || o.storeId, '出库单');
   ownDoc(ctx, o);
   const oldCustomer = o.customerId ? get('customers', o.customerId) : list('customers').find(c => c.name === o.party);
   if (oldCustomer && !canSeeCustomer(oldCustomer, ctx)) fail('只能关联自己负责客户的出库单', 403);
@@ -12185,7 +12328,7 @@ route('POST', '/api/stockdocs/:id/link-sale', ctx => tx(() => {
       const uPrice = i.sale != null && i.sale !== '' ? round4(Number(i.sale)) : round4(Number(p.price || 0));
       return { productId: i.productId, unit: i.unit || p.unit || '个', rate: i.rate || 1, uqty: i.uqty || i.qty, qty: i.qty, price: uPrice, lineDiscount: 0, ...(i.serials ? { serials: i.serials } : {}) };
     }),
-    status: o.status === '正常' ? '已完成' : '待发货', received: 0, wh: o.wh || DEFAULT_WH,
+    status: o.status === '正常' ? '已完成' : '待发货', received: 0, wh: o.wh || DEFAULT_WH, storeId: o.wh || DEFAULT_WH,
     creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
   };
   if(needOrderApprove('sales'))Object.assign(so,{approver:ctx.user.name,approvedAt:new Date().toISOString(),approvalSource:'库存补录'});
@@ -13673,13 +13816,13 @@ function uxCopyPayload(o,kind) {
 }
 route('GET','/api/orders/:kind/:id/copy',ctx=>{
   const kind=ctx.params.kind;if(!['sales','purchase'].includes(kind)||!ctx.perms.has(kind))fail('没有订单权限',403);
-  const o=get(ORD[kind].col,ctx.params.id)||fail('订单不存在',404);pmBusinessAccess(ctx,o);if(kind==='sales'&&!uxSaleVisible(ctx,o))fail('无权访问订单',403);
+  const o=get(ORD[kind].col,ctx.params.id)||fail('订单不存在',404);assertStoreAllowed(ctx,o.storeId||o.wh,ORD[kind].title);pmBusinessAccess(ctx,o);if(kind==='sales'&&!uxSaleVisible(ctx,o))fail('无权访问订单',403);
   return uxCopyPayload(o,kind);
 });
 route('GET','/api/order-price-history',ctx=>{
   const kind=ctx.query.get('kind');if(!['sales','purchase'].includes(kind)||!ctx.perms.has(kind))fail('没有权限',403);
-  const partyId=ctx.query.get('partyId'),productId=ctx.query.get('productId');
-  return list(ORD[kind].col).filter(o=>o.status!=='已作废'&&o[ORD[kind].partyKey]===partyId&&pmBusinessVisible(ctx,o)&&(kind!=='sales'||uxSaleVisible(ctx,o)))
+  const partyId=ctx.query.get('partyId'),productId=ctx.query.get('productId'),sc=userStoreScope(ctx);
+  return list(ORD[kind].col).filter(o=>o.status!=='已作废'&&o[ORD[kind].partyKey]===partyId&&(!sc||sc.has(o.storeId||o.wh))&&pmBusinessVisible(ctx,o)&&(kind!=='sales'||uxSaleVisible(ctx,o)))
     .sort((a,b)=>(b.date+b.id).localeCompare(a.date+a.id)).flatMap(o=>o.items.filter(i=>i.productId===productId).map(i=>({id:o.id,no:o.no,date:o.date,unit:i.unit,qty:i.uqty??i.qty,price:i.uprice??i.price*(i.rate||1),tax:i.tax?.category||'legacy'}))).slice(0,30);
 });
 route('POST','/api/quotations',ctx=>uxSaveQuote(ctx),{perm:'sales'});
@@ -13793,18 +13936,25 @@ route('POST','/api/bank-statements/:id/match',ctx=>gap.request(ctx,'bank-stateme
 }),{perm:'finance'});
 
 /* ================= Staged transfers and stocktake tasks ================= */
-function uxTransferAccess(ctx,id){const o=get('transferDocs',id)||fail('调拨单不存在',404);ownDoc(ctx,o);if(o.mode!=='staged')fail('该单为即时调拨，请使用原流程');return o;}
+function uxTransferAccess(ctx,id,action){
+  const o=get('transferDocs',id)||fail('调拨单不存在',404);
+  if(action==='receive')assertStoreAllowed(ctx,o.to,'在途调拨');
+  else if(action)assertStoreAllowed(ctx,o.from,'在途调拨');
+  else { const sc=userStoreScope(ctx); if(sc&&!sc.has(o.from)&&!sc.has(o.to))fail('无权操作其他门店的在途调拨',403); }
+  ownDoc(ctx,o);if(o.mode!=='staged')fail('该单为即时调拨，请使用原流程');return o;
+}
 route('POST','/api/staged-transfers',ctx=>gap.request(ctx,'staged-transfer-create',()=>{
   const b=ctx.body,from=pickWh(b.from),to=pickWh(b.to);if(from===to||get('warehouses',from).archived||get('warehouses',to).archived||get('warehouses',from).systemTransit||get('warehouses',to).systemTransit)fail('调出、调入仓库不正确');
+  assertStoreAllowed(ctx,from,'在途调拨');
   if(!isDate(b.date)||b.date>today()||b.date!==today()&&!ctx.perms.has('inv.backdate'))fail('调拨日期或补录权限不正确');
   const items=(b.items||[]).map(i=>{const p=get('products',i.productId)||fail('商品不存在');if(p.archived)fail('商品已停用');return {...unitQty(p,i),productId:p.id,note:str(i.note,500),serials:i.serials||[],receivedQty:0,returnedQty:0,lostQty:0};});
   if(!items.length||items.length>1000)fail('需 1～1000 行明细');
   const o={id:uid(),no:nextNo(TRANSFER),mode:'staged',version:1,from,to,date:b.date,items,status:'待调出',remark:str(b.remark,500),creatorId:ctx.user.id,creator:ctx.user.name,createdAt:new Date().toISOString(),events:[]};put('transferDocs',o);audit(ctx,'创建在途调拨',o.no);return maskTransfer(ctx,o);
 }),{perm:'inv.transfer'});
 route('POST','/api/staged-transfers/:id/:action',ctx=>{
-  uxTransferAccess(ctx,ctx.params.id);
+  uxTransferAccess(ctx,ctx.params.id,ctx.params.action);
   return gap.request(ctx,'staged-transfer:'+ctx.params.id+':'+ctx.params.action,()=>{
-    const o=uxTransferAccess(ctx,ctx.params.id),b=ctx.body,a=ctx.params.action;uxVersion(o,b);
+    const o=uxTransferAccess(ctx,ctx.params.id,ctx.params.action),b=ctx.body,a=ctx.params.action;uxVersion(o,b);
     const stockCtx={...ctx,uxTransitId:o.id};
     if(a==='cancel'){if(o.status!=='待调出')fail('发出后的调拨应处理实收、退回或损耗，不能直接作废');o.status='已作废';}
     else if(a==='dispatch'){
@@ -13853,13 +14003,13 @@ function uxCountInput(ctx,o,lines){
   o.version=(o.version||0)+1;
 }
 route('POST','/api/check-tasks/:id/import',ctx=>tx(()=>{
-  const o=get('checkDocs',ctx.params.id)||fail('盘点单不存在',404);if(!uxCheckVisible(ctx,o))fail('无权访问盘点单',403);if(o.status!=='盘点中')fail('仅盘点中单据可导入');if(ctx.body.version!=null&&ctx.body.version!==(o.version||0))fail('盘点单已变化，请刷新',409);
+  const o=get('checkDocs',ctx.params.id)||fail('盘点单不存在',404);assertStoreAllowed(ctx,o.wh||o.storeId,'盘点单');if(!uxCheckVisible(ctx,o))fail('无权访问盘点单',403);if(o.status!=='盘点中')fail('仅盘点中单据可导入');if(ctx.body.version!=null&&ctx.body.version!==(o.version||0))fail('盘点单已变化，请刷新',409);
   const rows=ctx.body.rows;if(!Array.isArray(rows)||!rows.length||rows.length>10000)fail('实盘表需 1～10000 行');
   const ids=new Set(),lines=rows.map((r,k)=>{const p=list('products').find(p=>[p.id,p.sku,p.barcode].filter(Boolean).includes(String(r.code||'')))||fail(`第 ${k+1} 行商品不存在`);if(ids.has(p.id))fail(`第 ${k+1} 行商品重复，请先合并`);ids.add(p.id);const unit=String(r.unit||p.unit),rate=unit===p.unit?1:(p.units||[]).find(u=>u.name===unit)?.rate;if(!rate)fail(`第 ${k+1} 行单位不存在`);if(r.counted===''||r.counted==null)fail(`第 ${k+1} 行实盘数量未填写`);return {productId:p.id,counted:Number(r.counted)*rate};});
   uxCountInput(ctx,o,lines);put('checkDocs',o);audit(ctx,'导入实盘数量',o.no+' '+lines.length+' 行');return maskCheckDoc(ctx,o);
 }),{perm:'inv.check'});
 route('POST','/api/check-tasks/:id/review',ctx=>tx(()=>{
-  const o=get('checkDocs',ctx.params.id)||fail('盘点单不存在',404);if(!uxCheckVisible(ctx,o))fail('无权复盘',403);if(o.status!=='盘点中'||!o.reviewRequired)fail('该单无需复盘或已完成');
+  const o=get('checkDocs',ctx.params.id)||fail('盘点单不存在',404);assertStoreAllowed(ctx,o.wh||o.storeId,'盘点单');if(!uxCheckVisible(ctx,o))fail('无权复盘',403);if(o.status!=='盘点中'||!o.reviewRequired)fail('该单无需复盘或已完成');
   if(ctx.body.version!==o.version)fail('实盘结果已变化，请刷新',409);const rows=ctx.body.lines;if(!Array.isArray(rows)||!rows.length||new Set(rows.map(x=>x.productId)).size!==rows.length)fail('复盘明细不正确');
   for(const r of rows){const l=o.lines.find(l=>l.productId===r.productId)||fail('商品不在盘点范围');if(l.counted==null)fail('请先完成初盘');if(l.countedBy===ctx.user.id)fail('复盘必须由其他人员进行',403);
     const next=Number(r.counted),reason=str(r.reason,500);if(next!==l.counted&&!reason)fail('复盘差异必须填写确认说明');
