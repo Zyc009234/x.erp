@@ -2525,7 +2525,11 @@ function outsourceAccess(ctx,o,dir){
   if(!productionOwn(ctx,o))fail('只能处理自己负责的外协单',403);
   if(dir && (!ctx.perms.has('inv.'+dir)||needApprove(dir)&&!ctx.perms.has('inv.approve')))fail('外协过账需要对应出入库及审核权限',403);
 }
-const productionOwn = (ctx, o) => (o.creatorId === ctx.user.id || ctx.perms.has('production.others')) && (!get('projects', o.projectId)?.pmVersion || pmCanSee(ctx, get('projects', o.projectId)));
+const productionOwn = (ctx, o) => {
+  const sc = userStoreScope(ctx);
+  if (sc && !sc.has(o.issueWh) && !sc.has(o.receiptWh)) return false;
+  return (o.creatorId === ctx.user.id || ctx.perms.has('production.others')) && (!get('projects', o.projectId)?.pmVersion || pmCanSee(ctx, get('projects', o.projectId)));
+};
 function productionGet(ctx, id) {
   const o = get(PRODUCTION.col, id) || fail('生产订单不存在', 404);
   if (o.projectId && get('projects', o.projectId)?.pmVersion) pmProject(ctx, o.projectId);
@@ -2583,8 +2587,11 @@ function productionCreate(ctx, b) {
     unitQty(m, { qty: round4(l.qty * b.qty) });
   }
   const project = b.projectId ? get('projects', str(b.projectId, 64)) || fail('项目不存在', 404) : null;
+  const issueWh = pickWh(b.issueWh), receiptWh = pickWh(b.receiptWh);
+  assertStoreAllowed(ctx, issueWh, '生产订单');
+  assertStoreAllowed(ctx, receiptWh, '生产订单');
   const o = { id: uid(), no: nextNo(PRODUCTION), productId: p.id, productName: p.name, unit: p.unit, qty: b.qty,
-    bomSnapshot, issueWh: pickWh(b.issueWh), receiptWh: pickWh(b.receiptWh), date: productionDate(ctx, b.date),
+    bomSnapshot, issueWh, receiptWh, date: productionDate(ctx, b.date),
     ...(project ? { projectId: project.id, project: project.name } : {}), remark: str(b.remark, 500),
     status: '待领料', costs: { materialCents: 0, externalCents: 0, laborCents: 0, overheadCents: 0, totalCents: 0, wipCents: 0, finishedCents: 0 },
     creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(), ...pmProductionFields(ctx, b, project) };
@@ -2606,7 +2613,53 @@ function productionStockDoc(ctx, o, dir, date, items) {
   postStockDoc(ctx, d); put('stockDocs', d);
   return d;
 }
+function productionCancel(ctx, id) {
+  productionGate(ctx);
+  if (!ctx.perms.has('inv.void')) fail('撤销生产订单需要库存作废权限', 403);
+  const o0 = productionGet(ctx, id);
+  assertStoreAllowed(ctx, o0.issueWh, '生产订单');
+  assertStoreAllowed(ctx, o0.receiptWh, '生产订单');
+  if (o0.projectId && get('projects', o0.projectId)?.pmVersion) fail('项目关联生产订单请到「项目管理」中执行生产撤销', 409);
+  if (o0.status === '已取消') fail('生产订单已取消，可直接删除', 409);
+  if (o0.status === '待领料') fail('待领料订单尚未领料，直接点击「删除」即可', 409);
+  if (!['生产中', '已完成'].includes(o0.status)) fail('当前状态不支持撤销', 409);
+  if (o0.issueDocId && !ctx.perms.has('inv.out')) fail('撤销领料需要出库权限', 403);
+  if (o0.receiptDocId && !ctx.perms.has('inv.in')) fail('撤销完工入库需要入库权限', 403);
+  if ((o0.issueDocId && needApprove('out') || o0.receiptDocId && needApprove('in')) && !ctx.perms.has('inv.approve')) fail('已开启库存审核，撤销生产订单还需要库存审核权限', 403);
+  return tx(() => {
+    const o = productionGet(ctx, id);
+    if (!['生产中', '已完成'].includes(o.status)) fail('生产订单状态已变化，请刷新重试', 409);
+    const reason = str(ctx.body?.reason, 500);
+    if (o.receiptDocId) {
+      const fp = get('products', o.productId);
+      const curQty = fp ? whQty(fp, o.receiptWh) : 0;
+      if (fp && curQty < o.qty) fail(`成品「${o.productName}」在${whName(o.receiptWh)}当前库存仅 ${curQty}，不足冲回本次完工数量 ${o.qty}（可能已被销售出库或领用），请先退回或作废相关出库单后再撤销`, 409);
+    }
+    const undoCtx = { ...ctx, body: { reason: reason || '撤销生产订单 ' + o.no }, pmUndoProduction: o.id };
+    if (o.receiptDocId) {
+      const rd = get('stockDocs', o.receiptDocId);
+      if (rd && rd.status !== '已作废') voidStockDoc(undoCtx, o.receiptDocId, true);
+    }
+    if (o.issueDocId) {
+      const idoc = get('stockDocs', o.issueDocId);
+      if (idoc && idoc.status !== '已作废') voidStockDoc(undoCtx, o.issueDocId, true);
+    }
+    if (o.issueDocNo) o.voidedIssueDocNo = o.issueDocNo;
+    if (o.receiptDocNo) o.voidedReceiptDocNo = o.receiptDocNo;
+    delete o.issueDocId;
+    delete o.receiptDocId;
+    o.status = '已取消';
+    o.cancelReason = reason;
+    o.cancelledBy = ctx.user.name;
+    o.cancelledAt = new Date().toISOString();
+    o.costs = { materialCents: 0, externalCents: 0, laborCents: 0, overheadCents: 0, totalCents: 0, wipCents: 0, finishedCents: 0 };
+    put(PRODUCTION.col, o);
+    audit(ctx, '撤销生产订单', `${o.no} ${o.productName}${reason ? '；' + reason : ''}`);
+    return maskProduction(ctx, o);
+  });
+}
 function productionAction(ctx, id, action) {
+  if (action === 'cancel') return productionCancel(ctx, id);
   if (!['issue', 'complete'].includes(action)) fail('接口不存在', 404);
   const dir = action === 'issue' ? 'out' : 'in';
   productionGate(ctx, 'production.' + action, 'inv.' + dir);
@@ -7520,6 +7573,10 @@ function pmCancelProduction(ctx) {
     } finally {
       delete ctx.pmUndoProduction;
     }
+    if (o.issueDocNo) o.voidedIssueDocNo = o.issueDocNo;
+    if (o.receiptDocNo) o.voidedReceiptDocNo = o.receiptDocNo;
+    delete o.issueDocId;
+    delete o.receiptDocId;
     o.status = '已取消';
     o.cancelReason = str(ctx.body.reason, 500);
     o.cancelledBy = ctx.user.id;
@@ -10472,8 +10529,12 @@ route('POST', '/api/production-orders/:id/:action', ctx => productionAction(ctx,
 route('DELETE', '/api/production-orders/:id', ctx => tx(() => {
   const o = get('productionOrders', ctx.params.id) || fail('生产订单不存在', 404);
   if (ctx.user.role !== 'admin' && !ctx.perms.has('production.create')) fail('删除生产订单需要创建生产订单或管理员权限', 403);
-  if (!['待领料', '已取消'].includes(o.status)) fail('仅可删除「待领料」或「已取消」状态的生产订单', 409);
-  if (o.issueDocId || o.receiptDocId) fail('该生产订单已关联出入库单，无法直接删除', 409);
+  assertStoreAllowed(ctx, o.issueWh, '生产订单');
+  assertStoreAllowed(ctx, o.receiptWh, '生产订单');
+  if (!productionOwn(ctx, o)) fail('只能删除自己负责的生产订单', 403);
+  if (!['待领料', '已取消'].includes(o.status)) fail('已领料或已完工的生产订单不能直接删除，请先点击「撤销」冲回领料/入库后再删除', 409);
+  const activeDoc = did => { const d = did && get('stockDocs', did); return d && d.status !== '已作废'; };
+  if (activeDoc(o.issueDocId) || activeDoc(o.receiptDocId)) fail('该生产订单仍关联未作废的出入库单，请先撤销冲回后再删除', 409);
   del('productionOrders', o.id);
   audit(ctx, '删除生产订单', `${o.no} ${o.productName}`);
   return { ok: true };
