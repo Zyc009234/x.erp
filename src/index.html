@@ -6437,14 +6437,38 @@ function whManage() {
   const co = canCost();
   const rows = db.warehouses.filter(w=>!w.systemTransit).map(w => {
     const q = sum(db.products, p => whQty(p, w.id)), n = db.products.filter(p => whQty(p, w.id)).length;
-    return `<tr><td><b>${esc(w.name)}</b>${w.id === META.defaultWh ? ' <span class="badge gray plain">默认</span>' : ''}<div class="sub-t">${esc(w.code || '')}${w.remark ? ' · ' + esc(w.remark) : ''}</div></td>
+    return `<tr><td><b>${esc(w.name)}</b>${w.kind === 'store' ? ' <span class="badge blue plain">门店</span>' : ' <span class="badge gray plain">仓库</span>'}${w.id === META.defaultWh ? ' <span class="badge gray plain">默认</span>' : ''}<div class="sub-t">${esc(w.code || '')}${w.phone ? ' · ' + esc(w.phone) : ''}${w.address ? ' · ' + esc(w.address) : ''}${w.remark ? ' · ' + esc(w.remark) : ''}</div></td>
       <td class="num">${n}</td><td class="num">${num(q)}</td>${co ? `<td class="num">${money(sum(db.products, p => whQty(p, w.id) * (p.cost || 0)))}</td>` : ''}
       <td><div class="ops">${tbtn('货位管理', 'whBins', w.id)}${tbtn('编辑', 'whEdit', w.id)}${w.id!==META.defaultWh&&!w.systemTransit?tbtn(w.archived?'启用':'停用','uxArchiveWh',w.id):''}${w.id === META.defaultWh ? '' : tbtn('删除', 'whDel', w.id, 'danger-text')}</div></td></tr>`;
   }).join('');
-  openModal(`${modalHead('仓库')}<div class="m-body" style="padding-top:10px">
-    <p class="sub-t" style="margin-bottom:10px">多个仓库 / 门店分开记库存，出入库单、盘点单按仓库开，仓库之间用调拨单移库。每个仓库可细分「房间 → 货架 → 货位」多级管理。</p>
-    <div class="table-wrap"><table class="tbl"><thead><tr><th>仓库</th><th class="num">有货商品</th><th class="num">库存数量</th>${co ? '<th class="num">库存金额</th>' : ''}<th>操作</th></tr></thead><tbody>${rows}</tbody></table></div></div>
-    <div class="m-foot"><button class="btn" data-act="closeModal">关闭</button><button class="btn primary" data-act="whEdit">${ic('plus')}新增仓库</button></div>`, 'lg');
+  openModal(`${modalHead('仓库 / 门店管理')}<div class="m-body" style="padding-top:10px">
+    <p class="sub-t" style="margin-bottom:10px">多个仓库 / 门店分开记库存，出入库单、销售单、盘点单可按门店归属并隔离权限，门店间用调拨单移库。每个仓库/门店可细分「房间 → 货架 → 货位」多级管理。</p>
+    <div class="table-wrap"><table class="tbl"><thead><tr><th>仓库 / 门店</th><th class="num">有货商品</th><th class="num">库存数量</th>${co ? '<th class="num">库存金额</th>' : ''}<th>操作</th></tr></thead><tbody>${rows}</tbody></table></div></div>
+    <div class="m-foot">${isAdmin() ? `<button class="btn" style="margin-right:auto" data-act="storeScopeModal">门店权限配置</button>` : ''}<button class="btn" data-act="closeModal">关闭</button><button class="btn primary" data-act="whEdit">${ic('plus')}新增仓库 / 门店</button></div>`, 'lg');
+}
+async function storeScopeModal() {
+  if (!isAdmin()) return toast('仅管理员可配置多门店权限', 'error');
+  const [scopes, roles] = await Promise.all([api('GET', '/api/settings/store-scopes'), api('GET', '/api/roles')]);
+  if (!PEOPLE) await loadPeople();
+  const stores = whs();
+  const renderChecks = (prefix, key, cur) => stores.map(w => `<label class="chk" style="margin:0 8px 4px 0"><input type="checkbox" data-sc-${prefix}="${esc(key)}" value="${esc(w.id)}" ${(cur || []).includes(w.id) ? 'checked' : ''}>${esc(w.name)}</label>`).join('');
+  openModal(`${modalHead('多门店可见范围权限配置')}<div class="m-body">
+    <p class="sub-t" style="margin-bottom:10px">勾选后，该角色或用户仅能查看和操作所选门店/仓库的单据、库存与收支流水；全不勾选表示不限制（可看全部门店）。用户级设置优先于角色级。</p>
+    <h4 style="margin:8px 0">按角色配置</h4>
+    <div class="table-wrap"><table class="tbl compact"><thead><tr><th>角色</th><th>可见门店 / 仓库（不选=全部）</th></tr></thead><tbody>
+      ${roles.filter(r => r.id !== 'admin').map(r => `<tr><td><b>${esc(r.name)}</b></td><td><div style="display:flex;flex-wrap:wrap">${renderChecks('role', r.id, scopes.roles?.[r.id])}</div></td></tr>`).join('')}
+    </tbody></table></div>
+    <h4 style="margin:14px 0 8px">按用户单独配置（覆盖角色）</h4>
+    <div class="table-wrap"><table class="tbl compact"><thead><tr><th>用户</th><th>可见门店 / 仓库（不选=跟随角色）</th></tr></thead><tbody>
+      ${(PEOPLE || []).filter(u => u.role !== 'admin').map(u => `<tr><td><b>${esc(u.name)}</b> <span class="sub-t">(${esc(u.username)})</span></td><td><div style="display:flex;flex-wrap:wrap">${renderChecks('user', u.id, scopes.users?.[u.id])}</div></td></tr>`).join('')}
+    </tbody></table></div>
+  </div><div class="m-foot"><button class="btn" data-act="whManage">返回仓库 / 门店</button><button class="btn primary" id="scSaveBtn">${ic('check')}保存权限</button></div>`, 'lg');
+  $('#scSaveBtn').onclick = async () => {
+    const rolesMap = {}, usersMap = {};
+    $$('[data-sc-role]:checked').forEach(el => { (rolesMap[el.dataset.scRole] ||= []).push(el.value); });
+    $$('[data-sc-user]:checked').forEach(el => { (usersMap[el.dataset.scUser] ||= []).push(el.value); });
+    await mutate('PUT', '/api/settings/store-scopes', { roles: rolesMap, users: usersMap }, '多门店权限已保存');
+  };
 }
 function whBinsModal(whId) {
   const w = byId(db.warehouses, whId); if (!w) return;
@@ -6473,8 +6497,16 @@ function whBinsModal(whId) {
 }
 function whEdit(id) {
   const w = id ? byId(db.warehouses, id) : null;
-  formModal({title:w ? '编辑仓库' : '新增仓库', data:w || {}, fields:[{n:'name', l:'仓库名称', req:1, ph:'例如：二号仓、城东门店'}, {n:'code', l:'仓库编码', ph:'留空自动生成'}, {n:'remark', l:'备注', span:1}],
-    onSubmit:async v => { if (await mutate(w ? 'PUT' : 'POST', '/api/warehouses' + (w ? '/' + w.id : ''), v, w ? '仓库已更新' : '仓库已新增：' + v.name)) whManage(); }});
+  formModal({title:w ? '编辑仓库 / 门店' : '新增仓库 / 门店', data:w || { kind: 'warehouse' }, fields:[
+    {n:'name', l:'名称', req:1, ph:'例如：二号仓、城东门店'},
+    {n:'kind', l:'类型', type:'select', opts:[['warehouse', '仓库'], ['store', '门店']]},
+    {n:'code', l:'编码', ph:'留空自动生成'},
+    {n:'phone', l:'联系电话（门店选填）'},
+    {n:'address', l:'地址（门店选填）', span:1},
+    {n:'defaultAccount', l:'默认收银账户（门店选填）', type:'select', opts:[['', '跟随系统默认'], ...acctOpts()]},
+    {n:'remark', l:'备注', span:1}
+  ],
+    onSubmit:async v => { if (await mutate(w ? 'PUT' : 'POST', '/api/warehouses' + (w ? '/' + w.id : ''), v, w ? '已更新' : '已新增：' + v.name)) whManage(); }});
 }
 function whDel(id) {
   const w = byId(db.warehouses, id);
@@ -8168,6 +8200,7 @@ function pageOrders(base) {
   const filters = [
     ...(typeof uxOrderFilters==='function'?uxOrderFilters(kind):[]),
     ...(kind === 'purchase' && (db.purchaseBatches || []).length ? [{key:'batch', label:'全部采购批次', options:(db.purchaseBatches || []).map(b => [b.id, `${b.code} · ${b.name}`]), test:(o, v) => o.batchId === v}] : []),
+    ...(whs().length > 1 ? [{key:'store', label:'全部门店 / 仓库', options:whs().map(w => [w.id, w.name]), test:(o, v) => (o.storeId || o.wh) === v}] : []),
     {key:'status', label:'全部状态', options:[...C.statuses, ...(partialStatus ? [partialStatus] : [])], test:(o, v) => v === partialStatus ? orderDisplayStatus(kind, o) === v : o.status === v},
     {key:'party', label:'全部' + C.partyLabel, options:partyPool(C.party).map(p => [p.id, p._fromCustomer ? p.name + '（客户）' : p.name]), test:(o, v) => o[C.partyKey] === v},
     {key:'pay', label:C.payWord + '状态', options:['未结清', '已结清'], test:(o, v) => (unpaidOf(kind, o) > 0.001) === (v === '未结清')}
@@ -8483,6 +8516,7 @@ function orderModal(kind, id, srcId0, options = {}) {
     <div class="field"><span>${C.partyLabel} <i>*</i></span><div class="pcombo" id="oPartyBox"><input type="hidden" id="oParty" value="${esc(party0)}"><input id="oPartyIn" autocomplete="off" value="${esc((partyById(C.party, party0) || {}).name || '')}" placeholder="搜索${C.partyLabel}名称 / 联系人 / 电话${can('parties') ? '，或直接输入新建' : ''}"><button type="button" class="pcombo-clr" title="清空" ${party0 ? '' : 'hidden'}>×</button><div class="pcombo-drop"></div></div></div>
     <label class="field"><span>单据日期 <i>*</i></span><input type="date" id="oDate" value="${o ? o.date : today()}"></label>
     <label class="field"><span>${kind === 'sales' ? '业务员' : kind === 'purchase' ? '采购员' : '经手人'}</span><input id="oHandler" list="oHList" maxlength="32" value="${esc(o ? o.handler || o.creator || '' : ME.name)}" placeholder="默认开单人"><datalist id="oHList">${handlerNames().map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
+    ${whs().length > 1 || (ME.allowedStores && ME.allowedStores.length) ? `<label class="field"><span>所属门店 / 仓库</span><select id="oStoreId">${ME.allowedStores?.length ? '' : '<option value="">未指定</option>'}${whs().map(w => `<option value="${esc(w.id)}" ${(o?.storeId || o?.wh || (ME.allowedStores?.[0] || '')) === w.id ? 'selected' : ''}>${esc(w.name)}${w.kind === 'store' ? '（门店）' : ''}</option>`).join('')}</select></label>` : ''}
     ${kind === 'sales' ? `<label class="field"><span>客户订单号 / 外部单号（选填）</span><input id="oCustNo" maxlength="64" value="${esc(o ? o.customerOrderNo || '' : '')}" placeholder="如客户发来的 PO 单号，支持搜索与打印"></label>` : ''}
     ${kind === 'purchase' ? `<label class="field"><span>采购合批 / 货柜批次（选填）</span><select id="oBatchId"><option value="">不归入批次</option>${(db.purchaseBatches || []).map(b => `<option value="${esc(b.id)}" ${o?.batchId === b.id ? 'selected' : ''}>${esc(b.code)} · ${esc(b.name)}（${esc(b.shipMode || '船运')}）</option>`).join('')}</select></label><label class="field"><span>供应商批号（选填）</span><input id="oSupBatch" maxlength="64" value="${esc(o ? o.supplierBatch || '' : '')}" placeholder="如 BB459"></label>` : ''}
     ${kind === 'sales' && !id && !options.quote ? `<label class="field"><span>已收定金（选填，保存自动计入收款）</span><input id="oDeposit" type="number" min="0" step="0.01" value="${esc(o?.deposit??0)}"></label><label class="field"><span>定金收款账户</span><select id="oDepAcct">${acctOpts().map(([v, l]) => `<option value="${v}" ${v === (o?.depositAccount||acctDefault()) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>` : ''}
@@ -8780,7 +8814,7 @@ function orderModal(kind, id, srcId0, options = {}) {
       }
     }
     if (freight() < 0 || !Number.isFinite(freight())) return toast('运费必须为非负金额', 'error');
-    const body = {version:o?.version,taxMode:$('#oTaxMode').value,...(kind==='sales'?{shippingTaxRate:$('#oFreightRate').value}:{}),...(kind==='purchase'?{batchId:$('#oBatchId')?.value||'',supplierBatch:$('#oSupBatch')?.value.trim()||''}:{}),partyId:party, date, remark, handler:$('#oHandler').value.trim(), ...(kind === 'sales' ? {address:$('#oAddress') ? $('#oAddress').value.trim() : '', customerOrderNo:$('#oCustNo') ? $('#oCustNo').value.trim() : '', ...(!o?.id && $('#oDeposit') && +$('#oDeposit').value > 0 ? {deposit:+$('#oDeposit').value, depositAccount:$('#oDepAcct')?.value || acctDefault()} : {}), shippingFee:$('#oShippingFee').value, ...(o && o.receiver ? {receiver:{...o.receiver, name:$('#oReceiverName').value.trim(), phone:$('#oReceiverPhone').value.trim()}} : {})} : {}), ...(C.src ? {srcId:draft.srcId,reasonVersion:1,reasonId:$('#oReason').value,reasonNote:$('#oReasonNote').value} : {discount:disc()}), ...flowPayload, items:items.map(i => ({...(i.productId ? {productId:i.productId} : {autoCreateProduct:true, productName:i.productName}), unit:i.unit, qty:+i.qty, price:+i.price || 0, lineDiscount:+i.lineDiscount || 0,lineId:i.lineId,srcLine:i.srcLine,taxRate:$('#oTaxMode').value==='legacy'?undefined:i.taxRate??'',taxCategory:i.taxCategory||'normal',deductible:!!i.deductible,note:i.note||'',reasonId:i.reasonId,reasonNote:i.reasonNote}))};
+    const body = {version:o?.version,taxMode:$('#oTaxMode').value,...($('#oStoreId')?{storeId:$('#oStoreId').value}:{}),...(kind==='sales'?{shippingTaxRate:$('#oFreightRate').value}:{}),...(kind==='purchase'?{batchId:$('#oBatchId')?.value||'',supplierBatch:$('#oSupBatch')?.value.trim()||''}:{}),partyId:party, date, remark, handler:$('#oHandler').value.trim(), ...(kind === 'sales' ? {address:$('#oAddress') ? $('#oAddress').value.trim() : '', customerOrderNo:$('#oCustNo') ? $('#oCustNo').value.trim() : '', ...(!o?.id && $('#oDeposit') && +$('#oDeposit').value > 0 ? {deposit:+$('#oDeposit').value, depositAccount:$('#oDepAcct')?.value || acctDefault()} : {}), shippingFee:$('#oShippingFee').value, ...(o && o.receiver ? {receiver:{...o.receiver, name:$('#oReceiverName').value.trim(), phone:$('#oReceiverPhone').value.trim()}} : {})} : {}), ...(C.src ? {srcId:draft.srcId,reasonVersion:1,reasonId:$('#oReason').value,reasonNote:$('#oReasonNote').value} : {discount:disc()}), ...flowPayload, items:items.map(i => ({...(i.productId ? {productId:i.productId} : {autoCreateProduct:true, productName:i.productName}), unit:i.unit, qty:+i.qty, price:+i.price || 0, lineDiscount:+i.lineDiscount || 0,lineId:i.lineId,srcLine:i.srcLine,taxRate:$('#oTaxMode').value==='legacy'?undefined:i.taxRate??'',taxCategory:i.taxCategory||'normal',deductible:!!i.deductible,note:i.note||'',reasonId:i.reasonId,reasonNote:i.reasonNote}))};
     if(typeof uxOrderExtra==='function')Object.assign(body,uxOrderExtra());
     const showOrderConflict = err => {
       const latest = err.data?.latest;
@@ -14235,14 +14269,15 @@ function pageReports() {
   if (ui.rptTab === 'people') return pagePeople();
   if (ui.rptTab === 'customers') return pageCustomerReport();
   if (!ui.rptN) ui.rptN = 6;
-  const personal = isPersonalRpt(), showGp = !personal && canCost(), whoF = !personal && ui.rptWho ? ui.rptWho : '';
+  const personal = isPersonalRpt(), showGp = !personal && canCost(), whoF = !personal && ui.rptWho ? ui.rptWho : '', storeF = ui.rptStore || '';
   const dateIn=o=>(!ui.uxRptFrom||o.date>=ui.uxRptFrom)&&(!ui.uxRptTo||o.date<=ui.uxRptTo);
-  const months = ui.uxRptFrom&&ui.uxRptTo?uxReportMonths(ui.uxRptFrom,ui.uxRptTo):lastMonths(ui.rptN), S = validSales().filter(dateIn).filter(o => (!personal || isMyRptOrder(o)) && (!whoF || whoOf(o, 'handler') === whoF));
-  const SR = (db.salesReturns || []).filter(dateIn).filter(o => o.status !== '已作废' && (!personal || isMyRptOrder(o)) && (!whoF || whoOf(o, 'handler') === whoF));
+  const storeIn = o => !storeF || (o.storeId || o.wh) === storeF;
+  const months = ui.uxRptFrom&&ui.uxRptTo?uxReportMonths(ui.uxRptFrom,ui.uxRptTo):lastMonths(ui.rptN), S = validSales().filter(dateIn).filter(storeIn).filter(o => (!personal || isMyRptOrder(o)) && (!whoF || whoOf(o, 'handler') === whoF));
+  const SR = (db.salesReturns || []).filter(dateIn).filter(storeIn).filter(o => o.status !== '已作废' && (!personal || isMyRptOrder(o)) && (!whoF || whoOf(o, 'handler') === whoF));
   const stats = months.map(mk => {
     const so = S.filter(o => monthKey(o.date) === mk), sr = SR.filter(o => monthKey(o.date) === mk);
-    const po = personal ? [] : db.purchases.filter(dateIn).filter(o => o.status !== '已作废' && monthKey(o.date) === mk);
-    return { mk, ...monthlyOperatingStats(so, sr, po, db.finance.filter(dateIn).filter(f => monthKey(f.date) === mk), personal) };
+    const po = personal ? [] : db.purchases.filter(dateIn).filter(storeIn).filter(o => o.status !== '已作废' && monthKey(o.date) === mk);
+    return { mk, ...monthlyOperatingStats(so, sr, po, db.finance.filter(dateIn).filter(storeIn).filter(f => monthKey(f.date) === mk), personal) };
   });
   const inRange = S.filter(o => months.includes(monthKey(o.date)));
   const pAmt = {}, cAmt = {};
@@ -14251,8 +14286,18 @@ function pageReports() {
   const topC = Object.entries(cAmt).sort((a, b) => b[1] - a[1]).slice(0, 8), cMax = topC[0] ? topC[0][1] : 1;
   const T = {sales:sum(stats, s => s.sales), ret:sum(stats, s => s.ret), netSales:sum(stats, s => s.netSales), recv:sum(stats, s => s.recv), unpaid:sum(stats, s => s.unpaid), gp:sum(stats, s => s.gp), exp:sum(stats, s => s.exp), net:sum(stats, s => s.net)};
   ui.rptStats = stats; ui.rptPersonal = !showGp;
-  const headCtrls = `<input class="select" type="date" id="uxRptFrom" aria-label="统计开始日期" value="${ui.uxRptFrom||''}"><input class="select" type="date" id="uxRptTo" aria-label="统计结束日期" value="${ui.uxRptTo||''}">${!personal ? `<select class="select" id="rptWho"><option value="">全部业务员</option>${handlerNames().map(n => `<option value="${esc(n)}" ${whoF === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : ''}<select class="select" id="rptN"><option value="3" ${ui.rptN == 3 ? 'selected' : ''}>近 3 个月</option><option value="6" ${ui.rptN == 6 ? 'selected' : ''}>近 6 个月</option><option value="12" ${ui.rptN == 12 ? 'selected' : ''}>近 12 个月</option></select><button class="btn" data-act="rptExport">${ic('download')}导出报表</button>`;
-  $('#view').innerHTML = pageHead('统计报表', !showGp ? '销售与回款统计' : '经营数据多维度分析', headCtrls) + rptTabs() + `
+  const headCtrls = `<input class="select" type="date" id="uxRptFrom" aria-label="统计开始日期" value="${ui.uxRptFrom||''}"><input class="select" type="date" id="uxRptTo" aria-label="统计结束日期" value="${ui.uxRptTo||''}">${whs().length > 1 ? `<select class="select" id="rptStore"><option value="">全部门店 / 仓库</option>${whs().map(w => `<option value="${esc(w.id)}" ${storeF === w.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>` : ''}${!personal ? `<select class="select" id="rptWho"><option value="">全部业务员</option>${handlerNames().map(n => `<option value="${esc(n)}" ${whoF === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : ''}<select class="select" id="rptN"><option value="3" ${ui.rptN == 3 ? 'selected' : ''}>近 3 个月</option><option value="6" ${ui.rptN == 6 ? 'selected' : ''}>近 6 个月</option><option value="12" ${ui.rptN == 12 ? 'selected' : ''}>近 12 个月</option></select><button class="btn" data-act="rptExport">${ic('download')}导出报表</button>`;
+  const storeCompareHtml = whs().length > 1 ? (() => {
+    const allS = validSales().filter(dateIn).filter(o => months.includes(monthKey(o.date)) && (!personal || isMyRptOrder(o)));
+    const allSR = (db.salesReturns || []).filter(dateIn).filter(o => o.status !== '已作废' && months.includes(monthKey(o.date)) && (!personal || isMyRptOrder(o)));
+    return `<div class="card mb"><div class="card-head"><h3>多门店 / 仓库经营对比</h3></div><div class="card-body"><div class="table-wrap"><table class="tbl compact"><thead><tr><th>门店 / 仓库</th><th class="num">销售单数</th><th class="num">销售额</th><th class="num">退货额</th><th class="num">净销售额</th><th class="num">已收款</th><th class="num">当前库存数</th>${showGp ? '<th class="num">库存货值</th>' : ''}</tr></thead><tbody>${whs().map(w => {
+      const ws = allS.filter(o => (o.storeId || o.wh) === w.id), wsr = allSR.filter(o => (o.storeId || o.wh) === w.id);
+      const sAmt = sum(ws, orderTotal), rAmt = sum(wsr, orderTotal), recAmt = sum(ws, o => +o.received || 0);
+      const sq = sum(db.products, p => whQty(p, w.id)), sv = sum(db.products, p => whQty(p, w.id) * (p.cost || 0));
+      return `<tr><td><b>${esc(w.name)}</b> ${w.kind === 'store' ? badge('门店', 'blue plain') : ''}</td><td class="num">${ws.length}</td><td class="num">${money(sAmt)}</td><td class="num">${money(rAmt)}</td><td class="num"><b>${money(sAmt - rAmt)}</b></td><td class="num">${money(recAmt)}</td><td class="num">${num(sq)}</td>${showGp ? `<td class="num">${money(sv)}</td>` : ''}</tr>`;
+    }).join('')}</tbody></table></div></div></div>`;
+  })() : '';
+  $('#view').innerHTML = pageHead('统计报表', !showGp ? '销售与回款统计' : '经营数据多维度分析', headCtrls) + rptTabs() + storeCompareHtml + `
   ${personal ? `<div class="tip-line mb">当前仅展示 <b>${esc(ME.name)}</b> 的个人销售与回款业绩（无「全部统计报表」权限，已隐藏公司整体采购成本、运营费用与利润率）</div>` : !showGp ? `<div class="tip-line mb">当前账号未开启「查看成本价」权限，已隐藏销售成本、毛利与净利润。</div>` : ''}
   <div class="grid g4 mb">
     ${kpi(personal ? '个人销售额' : '销售总额', moneyK(T.sales), 'sales', 'primary', `<div class="trend"><span>${inRange.length} 笔订单</span></div>`)}
@@ -14281,6 +14326,7 @@ function pageReports() {
   $('#rptN').onchange = e => { ui.uxRptFrom='';ui.uxRptTo='';ui.rptN = +e.target.value; render(); };
   for(const id of ['uxRptFrom','uxRptTo'])$('#'+id).onchange=()=>{const from=$('#uxRptFrom').value,to=$('#uxRptTo').value;if(!from||!to)return;if(from>to||uxReportMonths(from,to).length>=120)return toast('请选择正确日期区间，最多十年','error');ui.uxRptFrom=from;ui.uxRptTo=to;render();};
   document.querySelectorAll('#view table.tbl tbody tr').forEach((tr,k)=>{if(!stats[k])return;tr.tabIndex=0;tr.style.cursor='pointer';tr.title='查看本月销售构成单据';const open=()=>uxReportDrill(S.filter(o=>monthKey(o.date)===stats[k].mk),'销售构成 · '+stats[k].mk);tr.onclick=open;tr.onkeydown=e=>{if(e.key==='Enter')open();};});
+  if ($('#rptStore')) $('#rptStore').onchange = e => { ui.rptStore = e.target.value; render(); };
   if ($('#rptWho')) $('#rptWho').onchange = e => { ui.rptWho = e.target.value; render(); };
   chart('r1', {data:{labels:months.map(mLabel), datasets:!showGp ? [
     {type:'bar', label:'销售额', data:stats.map(s => s.sales), backgroundColor:'#6366f1', borderRadius:6, maxBarThickness:30},
@@ -17661,6 +17707,7 @@ const A = {
   payEdit: v => payEdit(...split(v)), payDel: v => payDel(...split(v)),
   priceManage: v => { closeModal(); priceManage(...split(v)); }, priceImport: t => priceImport(t), priceTpl: t => priceTpl(t),
   followup: id => followupView(id),
+  storeScopeModal: () => storeScopeModal(),
   purchaseBatchModal: () => purchaseBatchModal(),
   whBins: id => whBinsModal(id),
   webdavModal: () => webdavModal(),

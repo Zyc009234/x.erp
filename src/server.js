@@ -1732,7 +1732,12 @@ function saveOrder(ctx, kind, id, noTx = false) {
       if (hasReceipt || (oldPurchase.landedCost || 0) > 0) fail('该采购单已入库或已分摊运杂费，不能跨批移动或解绑', 409);
     }
     const supplierBatch = kind === 'purchase' ? ('supplierBatch' in b ? str(b.supplierBatch, 64) : (oldPurchase?.supplierBatch || '')) : '';
-    const data = { ...(!id && fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {}), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'purchase' ? { batchId, supplierBatch } : {}), ...(kind === 'sales' ? { address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(deposit > 0 || oldSale?.deposit != null ? { deposit } : {}), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
+    const oldAny = id ? get(C.col, id) : null;
+    const storeId = 'storeId' in b ? str(b.storeId, 64) : (oldAny?.storeId || defaultStoreFor(ctx));
+    if (storeId && !get('warehouses', storeId)) fail('所选门店 / 仓库不存在', 404);
+    assertStoreAllowed(ctx, storeId, C.title);
+    if (oldAny) assertStoreAllowed(ctx, oldAny.storeId || oldAny.wh, C.title);
+    const data = { ...(!id && fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {}), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(storeId ? { storeId } : {}), ...(kind === 'purchase' ? { batchId, supplierBatch } : {}), ...(kind === 'sales' ? { address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(deposit > 0 || oldSale?.deposit != null ? { deposit } : {}), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
     Object.assign(data, uxOrderTerms(ctx, kind, data, id));
     if (id) {
       const o = get(C.col, id) || fail('单据不存在', 404);
@@ -1781,7 +1786,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
     put(C.col, o);
     if (initPaid > 0) {
       const acct = pickAccount({ account: b.depositAccount || b.account });
-      put('finance', { id: uid(), date: b.date || today(), type: 'income', category: '销售定金', currency: FX.kind(fxSettings(), 'sales', o), amount: initPaid, account: acct.id, method: acct.kind, ref: o.no, note: `销售订单已收定金 ${o.no}`, operator: ctx.user.name });
+      put('finance', { id: uid(), date: b.date || today(), type: 'income', category: '销售定金', currency: FX.kind(fxSettings(), 'sales', o), amount: initPaid, account: acct.id, method: acct.kind, ref: o.no, ...(o.storeId ? { storeId: o.storeId } : {}), note: `销售订单已收定金 ${o.no}`, operator: ctx.user.name });
     }
     audit(ctx, '新建' + C.title, `${o.no} ${orderTotal(o)}`);
     return maskOrder(ctx, kind, o);
@@ -1887,6 +1892,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
   const C = ORD[kind] || fail('接口不存在', 404), b = ctx.body || {};
   const run = () => {
     const o = get(C.col, id) || fail('单据不存在', 404);
+    assertStoreAllowed(ctx, o.storeId || o.wh, C.title);
     ctx.projectId=o.projectId;
     if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能操作自己负责的单据', 403);
     const need = st => { if (o.status !== st) fail(`单据当前状态为「${o.status}」，无法执行此操作`); };
@@ -2152,7 +2158,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
         const finId = uid();
         const noteText = [str(b.note), discount > 0 ? `优惠/抹零 ${FX.format(discount,FX.kind(fxSettings(),kind,o))}` : ''].filter(Boolean).join(' · ');
         put('finance', { id: finId, date: isDate(b.date) ? b.date : today(), type: C.fin[0], category: C.fin[1],
-          amount, currency:FX.kind(fxSettings(),kind,o), account: acct.id, method: acct.kind, ref: o.no, note: noteText, operator: ctx.user.name,
+          amount, currency:FX.kind(fxSettings(),kind,o), account: acct.id, method: acct.kind, ref: o.no, ...(o.storeId || o.wh ? { storeId: o.storeId || o.wh } : {}), note: noteText, operator: ctx.user.name,
           ...(payKey ? { payKey } : {}), ...(pMeta ? { paymentMeta: pMeta } : {}) });
         o._lastFinanceId = finId;
       }
@@ -3025,6 +3031,7 @@ function saveStockDoc(ctx, noTx = false) {
   const b = ctx.body, dir = b.dir === 'out' ? 'out' : 'in', D = DOC[dir];
   const run = () => {
     const { wh, date, items, srcKind, srcOrder, party, useBom } = prepareStockDoc(ctx, dir, b, null);
+    assertStoreAllowed(ctx, wh, D.title);
     const pending = needApprove(dir);
     let autoSale = null;
     if (dir === 'out' && b.type === '销售出库' && !srcOrder && b.autoCreateSale) {
@@ -3427,17 +3434,37 @@ const voidCheck = (ctx, id) => editCheck(ctx, id, o => {
   return maskCheckDoc(ctx, o);
 });
 
-/* ---------- 仓库 ---------- */
+/* ---------- #58 多门店权限范围与仓库/门店管理 ---------- */
+function userStoreScope(ctx) {
+  if (!ctx?.user || ctx.user.role === 'admin') return null;
+  const sc = getMeta('settings', {}).storeScopes || {};
+  const uIds = sc.users && Array.isArray(sc.users[ctx.user.id]) && sc.users[ctx.user.id].length ? sc.users[ctx.user.id] : null;
+  const rIds = sc.roles && Array.isArray(sc.roles[ctx.user.role]) && sc.roles[ctx.user.role].length ? sc.roles[ctx.user.role] : null;
+  const ids = uIds || rIds;
+  return ids ? new Set(ids) : null;
+}
+function defaultStoreFor(ctx) {
+  const scope = userStoreScope(ctx);
+  return scope ? [...scope][0] : '';
+}
+function assertStoreAllowed(ctx, storeId, label = '单据') {
+  const scope = userStoreScope(ctx);
+  if (!scope) return;
+  if (!storeId || !scope.has(storeId)) fail(`无权操作其他门店的${label}`, 403);
+}
+/* ---------- 仓库 / 门店 ---------- */
 function saveWarehouse(ctx, id) {
   const b = ctx.body, name = str(b.name, 30) || fail('请填写仓库名称'), code = str(b.code, 20);
+  const kind = b.kind === 'store' ? 'store' : 'warehouse';
+  const extra = { kind, address: str(b.address, 200), phone: str(b.phone, 40), defaultAccount: str(b.defaultAccount, 64) };
   return tx(() => {
     const all = list('warehouses');
     if (all.some(w => w.name === name && w.id !== id)) fail('仓库名称已存在');
     if (code && all.some(w => w.code === code && w.id !== id)) fail('仓库编码已存在');
     let w;
-    if (id) { w = get('warehouses', id) || fail('仓库不存在', 404);if(w.systemTransit)fail('系统在途仓随调拨维护，不能编辑');if(w.id===DEFAULT_WH&&b.archived)fail('默认仓库不能停用'); Object.assign(w, { name, code, remark: str(b.remark, 200), archived: b.archived === undefined ? !!w.archived : !!b.archived }); }
-    else { w = { id: 'w' + uid(), code: code || 'W' + String(all.length + 1).padStart(2, '0'), name, remark: str(b.remark, 200), createdAt: today() }; }
-    put('warehouses', w); audit(ctx, (id ? '修改' : '新增') + '仓库', name);
+    if (id) { w = get('warehouses', id) || fail('仓库不存在', 404);if(w.systemTransit)fail('系统在途仓随调拨维护，不能编辑');if(w.id===DEFAULT_WH&&b.archived)fail('默认仓库不能停用'); Object.assign(w, { name, code, remark: str(b.remark, 200), archived: b.archived === undefined ? !!w.archived : !!b.archived, ...extra }); }
+    else { w = { id: 'w' + uid(), code: code || 'W' + String(all.length + 1).padStart(2, '0'), name, remark: str(b.remark, 200), ...extra, createdAt: today() }; }
+    put('warehouses', w); audit(ctx, (id ? '修改' : '新增') + (kind === 'store' ? '门店' : '仓库'), name);
     return w;
   });
 }
@@ -4842,6 +4869,28 @@ function visibleData(ctx) {
   COLS.forEach(c => { data[c] = want[c] ? list(c) : []; if (DATED.includes(c)) data[c].sort(byDate); });
   data.schedules = data.schedules.filter(x => x.scope === 'team' || x.creatorId === ctx.user.id);
   data.todos = data.todos.filter(x => x.scope === 'team' || x.creatorId === ctx.user.id);
+  const storeScope = userStoreScope(ctx);
+  if (storeScope) {
+    data.warehouses = data.warehouses.filter(w => storeScope.has(w.id));
+    for (const col of ['sales', 'salesReturns', 'purchases', 'purchaseReturns']) {
+      data[col] = data[col].filter(o => storeScope.has(o.storeId || o.wh));
+    }
+    for (const col of ['stockDocs', 'checkDocs', 'stockLogs']) {
+      data[col] = data[col].filter(o => storeScope.has(o.storeId || o.wh));
+    }
+    data.transferDocs = data.transferDocs.filter(o => storeScope.has(o.from) || storeScope.has(o.to));
+    data.finance = data.finance.filter(f => (f.storeId && storeScope.has(f.storeId)) || (!f.storeId && f.operator === ctx.user.name));
+    data.products = data.products.map(p => {
+      const whMap = {};
+      let scopedStock = 0;
+      for (const wid of storeScope) {
+        const q = whQty(p, wid);
+        if (q) whMap[wid] = q;
+        scopedStock = round4(scopedStock + q);
+      }
+      return { ...p, wh: whMap, stock: scopedStock };
+    });
+  }
   for(const col of ['sales','purchases','salesReturns','purchaseReturns','stockDocs','stockLogs','contracts'])data[col]=data[col].filter(o=>pmBusinessVisible(ctx,o));
   data.repairTechnicians=any('sales','inv.out','finance')?list('employees').map(({id,name,no,status})=>({id,name,no,status})):[];
   data.leaves = data.leaves.filter(l=>P.has('hr') || l.creatorId===ctx.user.id);
@@ -4998,15 +5047,22 @@ function cleanFinance(b, keep, previousCurrency = 'CNY') {
 }
 function addFinance(ctx) {
   return tx(() => {
-    const r = { id: uid(), ...cleanFinance(ctx.body), ref: '', operator: ctx.user.name }; put('finance', r); audit(ctx, '记账', `${r.type === 'income' ? '收入' : '支出'} ${r.category} ${r.amount}`);
+    const storeId = 'storeId' in (ctx.body || {}) ? str(ctx.body.storeId, 64) : defaultStoreFor(ctx);
+    if (storeId && !get('warehouses', storeId)) fail('所选门店不存在', 404);
+    assertStoreAllowed(ctx, storeId, '财务流水');
+    const r = { id: uid(), ...cleanFinance(ctx.body), ...(storeId ? { storeId } : {}), ref: '', operator: ctx.user.name }; put('finance', r); audit(ctx, '记账', `${r.type === 'income' ? '收入' : '支出'} ${r.category} ${r.amount}`);
     return r;
   });
 }
 function editFinance(ctx, id) {
   return tx(() => {
     const f = get('finance', id) || fail('记录不存在', 404);
+    assertStoreAllowed(ctx, f.storeId, '财务流水');
     if (f.ref || list('partyPayments').some(pp => pp.financeId === f.id)) fail('单据或往来收付款生成的流水不能在这里修改，请到对应单据里处理');
-    Object.assign(f, cleanFinance(ctx.body, f.account, FX.finance(fxSettings(), f)), { editor: ctx.user.name });
+    const storeId = 'storeId' in (ctx.body || {}) ? str(ctx.body.storeId, 64) : (f.storeId || '');
+    if (storeId && !get('warehouses', storeId)) fail('所选门店不存在', 404);
+    if (storeId) assertStoreAllowed(ctx, storeId, '财务流水');
+    Object.assign(f, cleanFinance(ctx.body, f.account, FX.finance(fxSettings(), f)), ...(storeId ? [{ storeId }] : []), { editor: ctx.user.name });
     put('finance', f); audit(ctx, '修改记账', `${f.type === 'income' ? '收入' : '支出'} ${f.category} ${f.amount}`);
     return f;
   });
@@ -5014,6 +5070,7 @@ function editFinance(ctx, id) {
 function deleteFinance(ctx, id) {
   return tx(() => {
     const f = get('finance', id) || fail('记录不存在', 404);
+    assertStoreAllowed(ctx, f.storeId, '财务流水');
     if (f.ref || list('partyPayments').some(pp => pp.financeId === f.id)) fail('由单据或往来收付款生成的记录不能直接删除');
     del('finance', id); audit(ctx, '删除流水', `${f.category} ${f.amount}`);
   });
@@ -9285,7 +9342,8 @@ const S_REV = { tc: db.prepare('SELECT total_changes() AS t'), dv: db.prepare('P
 const dbRevision = () => S_REV.tc.get().t + '.' + S_REV.dv.get().data_version;
 const apiDataCache = new Map();
 function apiDataFor(ctx) {
-  const key = [dbRevision(), today(), ctx.user.id, ctx.user.role, [...ctx.perms].sort().join(',')].join('|');
+  const sc = userStoreScope(ctx);
+  const key = [dbRevision(), today(), ctx.user.id, ctx.user.role, sc ? [...sc].sort().join(',') : '*', [...ctx.perms].sort().join(',')].join('|');
   const hit = apiDataCache.get(ctx.user.id);
   if (hit && hit.key === key && Date.now() - hit.at < 30e3) return hit;
   const json = JSON.stringify(visibleData(ctx));
@@ -9296,7 +9354,7 @@ function apiDataFor(ctx) {
 }
 const apiDataHead = ctx => ({
   version: VERSION, settings: { ...publicSettings(ctx), modules: enabledModules(), feedbackUnread: fbUnread(), platform: PLAT, features: unlockedFeatures(), featureDetails: featureDetails(), ...(ctx.user.role === 'admin' ? { deviceCode: ensureInstallId().slice(0, 12).toUpperCase() } : {}) },
-  user: { ...publicUser(ctx.user), dept: userDept(ctx.user), perms: [...ctx.perms] },
+  user: { ...publicUser(ctx.user), dept: userDept(ctx.user), perms: [...ctx.perms], allowedStores: (() => { const s = userStoreScope(ctx); return s ? [...s] : null; })() },
   meta: { ecommerce: EC_SCHEMA, modules: MODULES, perms: PERMS, docTypes: DOC_TYPES, expCats: EXP_CATS, defaultWh: DEFAULT_WH, provinces: PROVINCES, regions: REGIONS, businessDate:today(), serverTime:new Date().toISOString(), timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone }
 });
 route('POST', '/api/settings/redeem', async ctx => {
@@ -12671,6 +12729,31 @@ route('DELETE', '/api/users/:id', ctx => {
 route('GET', '/api/audit', ctx => db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT ?').all(Math.min(1000, +ctx.query.get('limit') || 200)), { admin: true });
 route('GET', '/api/backup', ctx => { audit(ctx, '导出备份'); return backup(); }, { admin: true });
 route('POST', '/api/restore', ctx => restore(ctx), { admin: true });
+
+route('GET', '/api/settings/store-scopes', () => {
+  const sc = getMeta('settings', {}).storeScopes || {};
+  return { roles: sc.roles || {}, users: sc.users || {} };
+}, { admin: true });
+route('PUT', '/api/settings/store-scopes', ctx => tx(() => {
+  const b = ctx.body || {};
+  const validWh = new Set(list('warehouses').filter(w => !w.systemTransit).map(w => w.id));
+  const cleanMap = m => {
+    const out = {};
+    if (!m || typeof m !== 'object') return out;
+    for (const [k, arr] of Object.entries(m)) {
+      if (!Array.isArray(arr)) continue;
+      const ids = [...new Set(arr.map(x => str(x, 64)).filter(id => validWh.has(id)))];
+      if (ids.length) out[str(k, 64)] = ids;
+    }
+    return out;
+  };
+  const s = getMeta('settings', {});
+  s.storeScopes = { roles: cleanMap(b.roles), users: cleanMap(b.users) };
+  setMeta('settings', s);
+  apiDataCache.clear();
+  audit(ctx, '更新多门店权限范围', `角色 ${Object.keys(s.storeScopes.roles).length} · 用户 ${Object.keys(s.storeScopes.users).length}`);
+  return s.storeScopes;
+}), { admin: true });
 
 /* ---------- #45 采购合批 / 货柜批次管理 ---------- */
 route('POST', '/api/purchase-batches', ctx => tx(() => {
