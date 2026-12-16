@@ -1157,6 +1157,13 @@ function saveEntity(ctx, col, id, noTx = false) {
   if (col === 'products') {
     if('category' in v)v.category=categoryName(v.category,true);
     if (!seesCost(ctx.perms)) delete v.cost;
+    else if (!id && ctx.body && ctx.body.costCurrency && ctx.body.costCurrency !== 'CNY') {
+      const cur = String(ctx.body.costCurrency).trim().toUpperCase();
+      if (cur !== 'PHP') fail('不支持的期初成本币种');
+      const rate = Number(getMeta('settings', {}).currency?.cnyToPhp);
+      if (!(rate > 0)) fail('请先在系统设置中配置人民币与菲律宾比索汇率后再选 PHP 录入期初成本价');
+      if (Number(v.cost) > 0) v.cost = round4(Number(v.cost) / rate);
+    }
     if (!seesSalePrice(ctx.perms)) delete v.price;
   }
   const run = () => {
@@ -3119,8 +3126,26 @@ function importStockDocs(ctx) {
     if (['purchase', '采购', '采购单'].includes(x)) return 'purchase';
     return fail(`方向「${v || ''}」不正确，请填入库、出库、销售或采购`);
   };
-  rows.forEach((raw, i) => {
-    const line = Number.isInteger(raw._row) ? raw._row : i + 2;
+  let prev = null;
+  rows.forEach((raw0, i) => {
+    const line = Number.isInteger(raw0._row) ? raw0._row : i + 2;
+    const blank = v => v === undefined || v === null || String(v).trim() === '';
+    if (i === 0) {
+      const missing = [];
+      if (blank(raw0.doc)) missing.push('单据编号');
+      if (blank(raw0.dir)) missing.push('方向');
+      if (missing.length) fail(`第 ${line} 行：第一行缺少必填项（${missing.join('、')}）`);
+    }
+    const raw = { ...raw0 };
+    if (prev) {
+      const sameDoc = blank(raw.doc);
+      if (sameDoc) raw.doc = prev.doc;
+      if (blank(raw.date)) raw.date = prev.date;
+      if (blank(raw.dir)) raw.dir = prev.dir;
+      if (blank(raw.party)) raw.party = prev.party;
+      if (sameDoc && blank(raw.type)) raw.type = prev.type;
+      if (sameDoc && blank(raw.wh)) raw.wh = prev.wh;
+    }
     const key = str(raw.doc, 40) || `第${line}行`;
     const dir = dirOf(raw.dir), date = String(raw.date || '').trim().replace(/\//g, '-') || today();
     if (!isDate(date)) fail(`第 ${line} 行：日期格式应为 YYYY-MM-DD`);
@@ -3129,6 +3154,7 @@ function importStockDocs(ctx) {
     const type = dir === 'in' || dir === 'out' ? (DOC_TYPES[dir].includes(rawType) ? rawType : (dir === 'in' ? '其他入库' : '其他出库')) : (dir === 'sales' ? '销售单' : '采购单');
     const whText = String(raw.wh || '').trim();
     const wh = whText ? (warehouses.find(w => w.name === whText || w.id === whText) || fail(`第 ${line} 行：仓库「${whText}」不存在`)).id : DEFAULT_WH;
+    prev = { doc: key, date, dir: raw.dir, party: str(raw.party, 100), type: rawType, wh: whText };
     const code = String(raw.sku || raw.barcode || raw.name || '').trim();
     const exact = products.find(x => x.sku === code) || products.find(x => x.barcode === code);
     const names = exact ? [] : products.filter(x => x.name === code);
