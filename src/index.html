@@ -10665,7 +10665,7 @@ function grainModal(dir = 'in') {
     <label class="field"><span>粮食品种 <i>*</i></span><select id="grProd">${pOpts}</select></label>
     ${!isOut ? `<div class="field"><span>入库类别（可多选，如既要烘干又要代售）</span><div style="display:flex;gap:10px;flex-wrap:wrap;padding:6px 0">${['外购', '自产', '烘干', '代售'].map((c, idx) => `<label class="chk" style="margin:0"><input type="checkbox" class="grCatChk" value="${c}" ${idx === 0 ? 'checked' : ''}>${c}</label>`).join('')}</div></div>` : ''}
     ${multiWh() ? `<label class="field"><span>${isOut ? '出库' : '入库'}仓库 <i>*</i></span><select id="grWh">${whOpts(META.defaultWh)}</select></label>` : ''}
-    <label class="field gr-single-only"><span>${isOut ? '关联出库客户档案（售粮方）' : '关联供应商档案'}</span><select id="grPartyId">${partyOpts}</select></label>
+    <label class="field gr-single-only"><span>${isOut ? '关联出库客户档案（售粮方）' : '关联供应商档案'}</span><div style="display:flex;gap:6px"><select id="grPartyId" style="flex:1">${partyOpts}</select>${can('parties') ? `<button type="button" class="btn sm" id="grQuickParty" title="按下方填写的姓名和电话一键新建档案并自动关联，便于运费回写">快速建档</button>` : ''}</div></label>
     <label class="field gr-single-only"><span>${isOut ? '售粮方' : '农户 / 售粮人'} <i>*</i></span><input id="grFarmer" placeholder="选档案自动填入，也可手输"></label>
     ${isOut ? `<label class="field"><span>关联粮站客户信息（双客户核算）</span><select id="grStationId">${stationOpts}</select></label><label class="field"><span>粮站名称</span><input id="grStationName" placeholder="选粮站档案自动填入，也可手输"></label>` : ''}
     <label class="field gr-single-only"><span>联系电话</span><input id="grPhone" placeholder="选填"></label>
@@ -10697,6 +10697,29 @@ function grainModal(dir = 'in') {
   <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="grSave">${ic('check')}${db.settings.agriApproval?.grain!==false?'保存并提交独立确认':('保存并'+(isOut?'出库':'入库'))}</button></div>`, 'lg');
 
   $('#grMode').closest('.field').style.display='none';
+  if ($('#grQuickParty')) {
+    $('#grQuickParty').onclick = async () => {
+      const name = ($('#grFarmer')?.value || '').trim();
+      const phone = ($('#grPhone')?.value || '').trim();
+      if (!name) return toast(`请先填写「${isOut ? '售粮方' : '农户 / 售粮人'}」名称再点快速建档`, 'error');
+      const col = isOut ? 'customers' : 'suppliers';
+      const existing = (db[col] || []).find(x => x.name === name);
+      if (existing) {
+        $('#grPartyId').value = existing.id;
+        return toast('已匹配已有档案：' + existing.name);
+      }
+      try {
+        const created = await api('POST', '/api/' + col, { name, phone });
+        await reload();
+        const opt = document.createElement('option');
+        opt.value = created.id;
+        opt.textContent = created.name + (created.phone ? ' · ' + created.phone : '');
+        $('#grPartyId').appendChild(opt);
+        $('#grPartyId').value = created.id;
+        toast(`已新建${isOut ? '客户' : '供应商'}档案并关联：${created.name}`);
+      } catch (e) { toast(e.message, 'error'); }
+    };
+  }
   const updateSplitsSummary = (net, grossAmt) => {
     const sumS = splits.reduce((n, x) => n + (+x.selfWeight || 0), 0);
     let remW = net, remA = grossAmt;
@@ -11221,6 +11244,16 @@ function renderAgriCalendar(body) {
 function renderGrainVehicles(body) {
   const vehs = db.grainVehicles || [], docs = (db.grainDocs || []).filter(d => d.status !== '已作废');
   const trs = db.grainTransports || [];
+  const vf = ui.gvFilter || (ui.gvFilter = { q: '', type: '' });
+  const types = [...new Set(vehs.map(v => v.vehicleType).filter(Boolean))];
+  const filtered = vehs.filter(v => {
+    if (vf.type && v.vehicleType !== vf.type) return false;
+    if (vf.q) {
+      const hay = [v.plateNo, v.vehicleType, v.driver, v.phone, v.idCard, v.note].join(' ').toLowerCase();
+      if (!hay.includes(vf.q.toLowerCase())) return false;
+    }
+    return true;
+  });
   const statsOf = v => {
     const mine = docs.filter(d => d.vehicleId === v.id || (v.plateNo && d.plateNo === v.plateNo));
     const myTrs = trs.filter(t => t.vehicleId === v.id || (v.plateNo && t.plateNo === v.plateNo));
@@ -11231,21 +11264,29 @@ function renderGrainVehicles(body) {
     ${kpi('累计拉运车次', sum(vehs, v => statsOf(v).trips) + ' 趟', 'box', 'blue')}
     ${kpi('运输单累计运费', money(sum(trs, t => t.totalFee || 0)), 'coin', 'orange')}
   </div>
-  <div class="card"><div class="card-head"><h3>车辆信息档案（过磅与运输单可直接选车带出司机与默认皮重）</h3>${can('grain.create') ? `<button class="btn primary sm" id="gvAddBtn" style="margin-left:auto">${ic('plus')}登记车辆</button>` : ''}</div>
-    <div class="card-body">${vehs.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>车牌号</th><th>司机 / 电话</th><th>身份证号</th><th class="num">默认皮重(kg)</th><th>附件照片</th><th class="num">拉运统计</th><th>备注</th><th>操作</th></tr></thead><tbody>${vehs.map(v => {
+  <div class="card"><div class="card-head" style="flex-wrap:wrap;gap:8px"><h3>车辆信息档案（过磅与运输单可直接选车带出司机与默认皮重）</h3>
+    <div style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <input id="gvSearch" class="select" style="min-width:190px" value="${esc(vf.q)}" placeholder="搜索车牌/司机/电话/车型/备注">
+      <select id="gvTypeFilter" class="select"><option value="">全部车型</option>${types.map(t => `<option value="${esc(t)}" ${vf.type === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+      ${can('grain.create') ? `<button class="btn primary sm" id="gvAddBtn">${ic('plus')}登记车辆</button>` : ''}
+    </div></div>
+    <div class="card-body">${filtered.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>车牌号</th><th>车型</th><th>司机 / 电话</th><th>身份证号</th><th class="num">默认皮重(kg)</th><th>附件照片</th><th class="num">拉运统计</th><th>备注</th><th>操作</th></tr></thead><tbody>${filtered.map(v => {
       const st = statsOf(v);
       const atts = v.attachments || [];
-      return `<tr><td><b>${esc(v.plateNo)}</b></td><td>${esc(v.driver || '-')}<div class="sub-t">${esc(v.phone || '')}</div></td><td><span class="sub-t">${esc(v.idCard || '-')}</span></td><td class="num">${v.tareWeight ? num(v.tareWeight) : '-'}</td><td>${atts.length ? `<div style="display:flex;gap:4px">${atts.slice(0, 3).map(s => `<img src="${esc(s)}" style="width:28px;height:28px;object-fit:cover;border-radius:4px;cursor:zoom-in" onclick="agInlinePhoto(this.src)">`).join('')}</div>` : '-'}</td><td class="num">${st.trips} 趟<div class="sub-t">${num(st.weight)} kg</div></td><td><span class="sub-t">${esc(v.note || '-')}</span></td><td><div class="ops">${can('grain.create') ? `<button class="tbtn" data-gv-edit="${v.id}">编辑</button><button class="tbtn danger-text" data-gv-del="${v.id}">删除</button>` : ''}</div></td></tr>`;
-    }).join('')}</tbody></table></div>` : '<div class="empty">暂无登记车辆，点击右上角「登记车辆」添加常用运输车辆</div>'}</div></div>`;
+      return `<tr><td><b>${esc(v.plateNo)}</b></td><td>${v.vehicleType ? badge(v.vehicleType, 'blue plain') : '<span class="sub-t">-</span>'}</td><td>${esc(v.driver || '-')}<div class="sub-t">${esc(v.phone || '')}</div></td><td><span class="sub-t">${esc(v.idCard || '-')}</span></td><td class="num">${v.tareWeight ? num(v.tareWeight) : '-'}</td><td>${atts.length ? `<div style="display:flex;gap:4px">${atts.slice(0, 3).map(s => `<img src="${esc(s)}" style="width:28px;height:28px;object-fit:cover;border-radius:4px;cursor:zoom-in" onclick="agInlinePhoto(this.src)">`).join('')}</div>` : '-'}</td><td class="num">${st.trips} 趟<div class="sub-t">${num(st.weight)} kg</div></td><td><span class="sub-t">${esc(v.note || '-')}</span></td><td><div class="ops">${can('grain.create') ? `<button class="tbtn" data-gv-edit="${v.id}">编辑</button><button class="tbtn danger-text" data-gv-del="${v.id}">删除</button>` : ''}</div></td></tr>`;
+    }).join('')}</tbody></table></div>` : '<div class="empty">暂无符合条件的车辆记录</div>'}</div></div>`;
+  $('#gvSearch').oninput = () => { clearTimeout(window._gvT); window._gvT = setTimeout(() => { vf.q = $('#gvSearch').value.trim(); renderGrainVehicles(body); }, 180); };
+  $('#gvTypeFilter').onchange = () => { vf.type = $('#gvTypeFilter').value; renderGrainVehicles(body); };
   const openVeh = v => {
     let atts = v ? [...(v.attachments || [])] : [];
     openModal(`${modalHead(v ? '编辑车辆 · ' + esc(v.plateNo) : '登记运输车辆')}<div class="m-body"><div class="form-grid">
       <label class="field"><span>车牌号 *</span><input id="gvPlate" value="${esc(v ? v.plateNo || '' : '')}" placeholder="如：川A12345"></label>
+      <label class="field"><span>车型</span><input id="gvType" list="gvTypeList" value="${esc(v ? v.vehicleType || '' : '')}" placeholder="如：高栏 / 半挂 / 自卸 / 厢式"><datalist id="gvTypeList"><option value="高栏"><option value="半挂"><option value="自卸"><option value="厢式"><option value="平板"><option value="农用车"></datalist></label>
       <label class="field"><span>司机姓名</span><input id="gvDriver" value="${esc(v ? v.driver || '' : '')}"></label>
       <label class="field"><span>司机电话</span><input id="gvPhone" value="${esc(v ? v.phone || '' : '')}"></label>
       <label class="field"><span>身份证号</span><input id="gvIdCard" value="${esc(v ? v.idCard || '' : '')}" placeholder="选填"></label>
       <label class="field"><span>默认皮重（kg，选填）</span><input id="gvTare" type="number" step="0.001" min="0" value="${v ? v.tareWeight || 0 : 0}"></label>
-      <label class="field span2"><span>备注</span><input id="gvNote" value="${esc(v ? v.note || '' : '')}" placeholder="车型/载重说明等"></label>
+      <label class="field span2"><span>备注</span><input id="gvNote" value="${esc(v ? v.note || '' : '')}" placeholder="载重说明等"></label>
       <div class="field span2"><span>附件照片（行驶证/驾驶证/车辆照，最多 4 张）</span>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <label class="btn sm">${ic('upload')}上传照片<input type="file" id="gvAttIn" accept="image/*" multiple hidden></label>
@@ -11266,7 +11307,7 @@ function renderGrainVehicles(body) {
       const plateNo = $('#gvPlate').value.trim();
       if (!plateNo) return toast('请填写车牌号', 'error');
       mutate(v ? 'PUT' : 'POST', '/api/grain-vehicles' + (v ? '/' + v.id : ''), {
-        plateNo, driver: $('#gvDriver').value.trim(), phone: $('#gvPhone').value.trim(),
+        plateNo, vehicleType: $('#gvType').value.trim(), driver: $('#gvDriver').value.trim(), phone: $('#gvPhone').value.trim(),
         idCard: $('#gvIdCard').value.trim(), tareWeight: +$('#gvTare').value || 0,
         attachments: atts, note: $('#gvNote').value.trim()
       }, v ? '车辆已更新' : '车辆已登记');
@@ -11285,7 +11326,7 @@ function renderGrainTransports(body) {
     if (f.from && (t.date || '') < f.from) return false;
     if (f.to && (t.date || '') > f.to) return false;
     if (f.status && t.status !== f.status) return false;
-    if (f.q) { const k = f.q.toLowerCase(); if (!`${t.no} ${t.plateNo} ${t.driver} ${t.phone} ${t.docNo}`.toLowerCase().includes(k)) return false; }
+    if (f.q) { const k = f.q.toLowerCase(); if (!`${t.no} ${t.plateNo} ${t.driver} ${t.phone} ${t.docNo} ${t.origin || ''} ${t.destination || ''}`.toLowerCase().includes(k)) return false; }
     return true;
   });
   const pendingAmt = sum(all.filter(t => t.status !== '已结算'), t => Math.max(0,t.totalFee-(t.paid||0)));
@@ -11312,16 +11353,17 @@ function renderGrainTransports(body) {
       <span class="sub-t">至</span>
       <input id="gtTo" type="date" class="select" value="${esc(f.to)}" title="截止日期">
       <select id="gtStatus" class="select"><option value="">全部状态</option><option value="待审核" ${f.status === '待审核' ? 'selected' : ''}>待审核</option><option value="已审核" ${f.status === '已审核' ? 'selected' : ''}>已审核（待付司机）</option><option value="部分结算" ${f.status==="部分结算"?"selected":""}>部分结算</option><option value="已结算" ${f.status === '已结算' ? 'selected' : ''}>已结算</option></select>
-      <input id="gtQ" class="select" style="min-width:200px" value="${esc(f.q)}" placeholder="搜索单号/车牌/司机/关联单号">
+      <input id="gtQ" class="select" style="min-width:200px" value="${esc(f.q)}" placeholder="搜索单号/车牌/司机/关联单号/拉货地/卸货地">
       <button class="btn sm" id="gtReset">重置</button>
     </div>
-    ${rows.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th style="width:28px"><input type="checkbox" id="gtChkAll"></th><th>运输单号</th><th>日期</th><th>关联单据</th><th>车牌 / 司机</th><th class="num">计费方式 / 吨重</th><th class="num">基础运费</th><th class="num">其他/开票费</th><th class="num">总运费</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.map(t => {
+    ${rows.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th style="width:28px"><input type="checkbox" id="gtChkAll"></th><th>运输单号</th><th>日期</th><th>关联单据</th><th>车牌 / 司机</th><th>拉货地 → 卸货地</th><th class="num">计费方式 / 吨重</th><th class="num">基础运费</th><th class="num">其他/开票费</th><th class="num">总运费</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.map(t => {
       const linkAct = t.docKind === 'return' ? 'grainReturnView' : 'grainView';
       return `<tr><td>${['已审核','部分结算'].includes(t.status) ? `<input type="checkbox" class="gtPayChk" value="${esc(t.id)}" data-amt="${t.remainingAmount??t.totalFee??0}">` : ''}</td>
         <td><a class="link" data-act="grainTransportView" data-id="${esc(t.id)}"><b>${esc(t.no)}</b></a></td>
         <td>${esc(t.date)}</td>
         <td>${badge(kindLbl(t.docKind), 'blue plain')} ${t.docId ? `<a class="link" data-act="${linkAct}" data-id="${esc(t.docId)}">${esc(t.docNo || t.docId)}</a>` : '<span class="sub-t">未关联</span>'}</td>
         <td><b>${esc(t.plateNo)}</b><div class="sub-t">${esc(t.driver || '')} ${esc(t.phone || '')}</div></td>
+        <td><span class="sub-t">${t.origin || t.destination ? `${esc(t.origin || '-')} → ${esc(t.destination || '-')}` : '-'}</span></td>
         <td class="num">${esc(t.feeMode)} · ¥${t.unitFee || 0}<div class="sub-t">${t.feeMode === '按吨' ? ((t.weight || 0) / 1000).toFixed(3) + ' 吨' : num(t.weight || 0) + ' kg'}${t.grossWeight ? `（毛${num(t.grossWeight)}/皮${num(t.tareWeight || 0)}）` : ''}</div></td>
         <td class="num">${money(t.baseFee || 0)}<div class="sub-t">${esc(t.freightPayer || '公司垫付')}</div></td>
         <td class="num">${money(t.otherFeeTotal || 0)}<div class="sub-t">开票 ${money(t.invoiceFee || 0)}</div></td>
@@ -11355,6 +11397,8 @@ function renderGrainTransports(body) {
       <label class="field"><span>车牌号 *</span><input id="gtPlate" value="${esc(editT ? editT.plateNo || '' : '')}"></label>
       <label class="field"><span>司机姓名</span><input id="gtDriver" value="${esc(editT ? editT.driver || '' : '')}"></label>
       <label class="field"><span>司机电话</span><input id="gtPhone" value="${esc(editT ? editT.phone || '' : '')}"></label>
+      <label class="field"><span>拉货地</span><input id="gtOrigin" value="${esc(editT ? editT.origin || '' : '')}" placeholder="如：XX粮库 / XX镇烘干塔"></label>
+      <label class="field"><span>卸货地</span><input id="gtDest" value="${esc(editT ? editT.destination || '' : '')}" placeholder="如：XX粮站 / 客户仓库"></label>
       <label class="field"><span>计费方式</span><select id="gtFeeMode"><option value="按趟" ${(editT?.feeMode || '按趟') === '按趟' ? 'selected' : ''}>按趟计费</option><option value="按吨" ${editT?.feeMode === '按吨' ? 'selected' : ''}>按吨计费</option></select></label>
       <label class="field"><span>运费单价（元/趟 或 元/吨）</span><input id="gtUnitFee" type="number" step="0.01" min="0" value="${editT ? editT.unitFee || 0 : 0}"></label>
       <label class="field"><span>拉运净重（kg，按吨自动换算）</span><input id="gtWeight" type="number" step="0.001" min="0" value="${editT ? editT.weight || 0 : 0}"></label>
@@ -11429,6 +11473,7 @@ function renderGrainTransports(body) {
         ...(!editT ? { idempotencyKey: gtIdemKey } : {}),
         date: $('#gtDate').value || today(), docKind: $('#gtKind').value, docId: $('#gtDocSel').value,
         vehicleId: $('#gtVehSel').value, plateNo, driver: $('#gtDriver').value.trim(), phone: $('#gtPhone').value.trim(),
+        origin: $('#gtOrigin')?.value.trim() || '', destination: $('#gtDest')?.value.trim() || '',
         feeMode: $('#gtFeeMode').value, unitFee: +$('#gtUnitFee').value || 0, weight: +$('#gtWeight').value || 0,
         freightPayer: $('#gtPayer')?.value || '公司垫付',
         otherFees: otherFees.filter(x => (x.name || '').trim()), invoiceFee: +$('#gtInvFee').value || 0,
@@ -11441,8 +11486,8 @@ function renderGrainTransports(body) {
     };
   };
   if ($('#gtExportBtn')) $('#gtExportBtn').onclick = () => {
-    exportCSV('粮食运输单据_' + today(), ['运输单号', '日期', '类型', '关联单号', '车牌号', '司机', '电话', '毛重(kg)', '皮重(kg)', '净重(kg)', '折合(吨)', '计费方式', '单价', '结算方', '基础运费', '其他费用', '开票服务费', '总运费', '状态', '备注'],
-      rows.map(t => [t.no, t.date, kindLbl(t.docKind), t.docNo || '', t.plateNo, t.driver || '', t.phone || '', t.grossWeight || 0, t.tareWeight || 0, t.weight || 0, ((t.weight || 0) / 1000).toFixed(3), t.feeMode, t.unitFee || 0, t.freightPayer || '公司垫付', t.baseFee || 0, t.otherFeeTotal || 0, t.invoiceFee || 0, t.totalFee || 0, t.status, t.note || '']));
+    exportCSV('粮食运输单据_' + today(), ['运输单号', '日期', '类型', '关联单号', '车牌号', '司机', '电话', '拉货地', '卸货地', '毛重(kg)', '皮重(kg)', '净重(kg)', '折合(吨)', '计费方式', '单价', '结算方', '基础运费', '其他费用', '开票服务费', '总运费', '状态', '备注'],
+      rows.map(t => [t.no, t.date, kindLbl(t.docKind), t.docNo || '', t.plateNo, t.driver || '', t.phone || '', t.origin || '', t.destination || '', t.grossWeight || 0, t.tareWeight || 0, t.weight || 0, ((t.weight || 0) / 1000).toFixed(3), t.feeMode, t.unitFee || 0, t.freightPayer || '公司垫付', t.baseFee || 0, t.otherFeeTotal || 0, t.invoiceFee || 0, t.totalFee || 0, t.status, t.note || '']));
   };
   if ($('#gtPrintBtn')) $('#gtPrintBtn').onclick = () => {
     const selIds = new Set([...document.querySelectorAll('.gtPayChk:checked')].map(c => c.value));
@@ -11451,8 +11496,8 @@ function renderGrainTransports(body) {
     const tot = sum(list, t => t.totalFee || 0);
     const html = `<div class="page"><div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>运输费用结算单</h2></div>
       <div class="s-meta"><span>打印日期：${today()}</span><span>共 ${list.length} 笔</span><span>运费合计：<b>${money(tot)}</b></span></div>
-      <table><thead><tr><th>运输单号</th><th>日期</th><th>关联单号</th><th>车牌 / 司机</th><th class="r">净重(吨)</th><th>结算方</th><th class="r">基础运费</th><th class="r">其他/开票</th><th class="r">总运费</th><th>状态</th></tr></thead><tbody>
-      ${list.map(t => `<tr><td>${esc(t.no)}</td><td>${esc(t.date)}</td><td>${esc(t.docNo || '-')}</td><td>${esc(t.plateNo)} ${esc(t.driver || '')}</td><td class="r">${((t.weight || 0) / 1000).toFixed(3)}</td><td>${esc(t.freightPayer || '公司垫付')}</td><td class="r">${money(t.baseFee || 0)}</td><td class="r">${money((t.otherFeeTotal || 0) + (t.invoiceFee || 0))}</td><td class="r"><b>${money(t.totalFee || 0)}</b></td><td>${esc(t.status)}</td></tr>`).join('')}
+      <table><thead><tr><th>运输单号</th><th>日期</th><th>关联单号</th><th>车牌 / 司机</th><th>拉货地 → 卸货地</th><th class="r">净重(吨)</th><th>结算方</th><th class="r">基础运费</th><th class="r">其他/开票</th><th class="r">总运费</th><th>状态</th></tr></thead><tbody>
+      ${list.map(t => `<tr><td>${esc(t.no)}</td><td>${esc(t.date)}</td><td>${esc(t.docNo || '-')}</td><td>${esc(t.plateNo)} ${esc(t.driver || '')}</td><td>${esc(t.origin || '-')} → ${esc(t.destination || '-')}</td><td class="r">${((t.weight || 0) / 1000).toFixed(3)}</td><td>${esc(t.freightPayer || '公司垫付')}</td><td class="r">${money(t.baseFee || 0)}</td><td class="r">${money((t.otherFeeTotal || 0) + (t.invoiceFee || 0))}</td><td class="r"><b>${money(t.totalFee || 0)}</b></td><td>${esc(t.status)}</td></tr>`).join('')}
       </tbody></table><div class="s-sign"><span>制单：${esc(ME.name)}</span><span>审核：</span><span>司机签字：</span></div></div>`;
     printFrame('运输费用结算单', html, 'a4l');
   };
@@ -11662,26 +11707,34 @@ function renderGrainConfirmations(body) {
       <td><div class="ops">
         <button class="tbtn" data-act="grainConfirmView" data-id="${esc(c.id)}">详情</button>
         <button class="tbtn" data-gc-print="${esc(c.id)}">打印</button>
+        <button class="tbtn" data-gc-dl="${esc(c.id)}">下载</button>
         ${c.status === '待审核' && can('grain.create') ? `<button class="tbtn" data-gc-edit="${esc(c.id)}">编辑</button>` : ''}
         ${c.status === '待审核' && (can('grain.approve') || can('finance') || isAdmin()) ? `<button class="tbtn primary" data-gc-app="${esc(c.id)}">审核并调库</button>` : ''}
         ${c.status === '待审核' && can('grain.create') ? `<button class="tbtn danger-text" data-gc-del="${esc(c.id)}">删除</button>` : ''}
       </div></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">暂无确认单（请先在「运输单据」审核确认出库单运费，再点击上方新建确认单）</div>'}
   </div></div>`;
   if($('#gcBlend'))$('#gcBlend').onclick=()=>{
-    const available=(db.grainDocs||[]).filter(d=>d.dir==='out'&&d.status==='正常'&&d.saleMode==='mixed'&&approvedTrByDoc.has(d.id));
-    if(!available.length)return toast('请先完成混合出库及运输审核','error');
-    formModal({title:'批量掺混确认',fields:[{n:'confirmType',l:'确认方向',type:'select',opts:[['station','粮站'],['customer','客户']]},{n:'blendTargetName',l:'对象B',req:1},{n:'blendTotalQty',l:'掺混总量（同一重量单位）',type:'number',req:1}],onSubmit:v=>{
+    const blendedDocIds = new Set(all.filter(c => c.isBatchBlend).flatMap(c => Array.isArray(c.outDocIds) ? c.outDocIds : [c.outDocId]));
+    const available=(db.grainDocs||[]).filter(d=>d.dir==='out'&&d.status==='正常'&&d.saleMode==='mixed'&&approvedTrByDoc.has(d.id)&&!blendedDocIds.has(d.id));
+    if(!available.length)return toast('暂无未关联的混合出库单（需先完成混合出库及运输审核）','error');
+    const targetPool = [...new Set([...available.flatMap(d => [d.farmerName, d.stationName, ...(d.splits || []).map(s => s.customerName)]), ...(db.customers || []).map(c => c.name)].filter(Boolean))];
+    formModal({title:'批量掺混确认',fields:[
+      {n:'confirmType',l:'确认方向',type:'select',opts:[['customer','客户（默认）'],['station','粮站']]},
+      {n:'blendMode',l:'扣减方式',type:'select',opts:[['total','按总量汇总扣减（不强制分摊到每车）'],['perTruck','按所选车数均摊生成多张确认单']]},
+      {n:'blendTargetName',l:'对象B（支持模糊搜索）',type:'combo',opts:targetPool,req:1,ph:'输入或选择掺混对象B'},
+      {n:'blendTotalQty',l:'掺混总量（同一重量单位）',type:'number',req:1}
+    ],onSubmit:v=>{
       const selected=available.filter(d=>document.getElementById('blend_'+d.id).checked);
       if(!selected.length||new Set(selected.map(d=>d.weightUnit||d.unit)).size>1)throw Error('请选择同一重量单位的出库单');
-      return mutate('POST','/api/grain-confirmations/batch-blend',{...v,outDocIds:selected.map(d=>d.id)},'已生成待审核确认单');
+      return mutate('POST','/api/grain-confirmations/batch-blend',{...v,outDocIds:selected.map(d=>d.id)},'已生成待审核掺混确认单');
     }});
-    $('#mform').insertAdjacentHTML('beforeend','<div class="span2">'+available.map(d=>'<label class="chk"><input type="checkbox" id="blend_'+esc(d.id)+'">'+esc(d.no)+' · '+num(d.netWeight)+esc(d.weightUnit||d.unit)+'</label>').join('')+'<p id="blendPreview"></p></div>');
-    const preview=()=>{const n=$$('#mform input[id^="blend_"]:checked').length;$('#blendPreview').textContent=n+' 车，平均每车 '+(n?num(+$('#mform [name="blendTotalQty"]').value/n):'—');};
-    $('#mform').addEventListener('input',preview);preview();
+    $('#mform').insertAdjacentHTML('beforeend','<div class="span2"><p class="sub-t" style="margin-bottom:6px">仅显示尚未关联批量掺混的混合出库单（与客户确认、粮站确认互不冲突）：</p>'+available.map(d=>'<label class="chk" style="display:flex;margin:4px 0"><input type="checkbox" id="blend_'+esc(d.id)+'">'+esc(d.no)+' · '+esc(d.date)+' · '+esc(d.farmerName||'')+' · '+num(d.netWeight)+esc(d.weightUnit||d.unit)+'</label>').join('')+'<p id="blendPreview" class="sub-t" style="margin-top:6px"></p></div>');
+    const preview=()=>{const sel=available.filter(d=>document.getElementById('blend_'+d.id)?.checked);const n=sel.length,sumW=sel.reduce((s,d)=>s+(+d.netWeight||0),0),qty=+$('#mform [name="blendTotalQty"]').value||0,mode=$('#mform [name="blendMode"]')?.value||'total';$('#blendPreview').textContent=mode==='total'?`已选 ${n} 车（总重 ${num(sumW)}），总量扣减 ${num(qty)}，余量 ${num(Math.max(0,sumW-qty))}`:`已选 ${n} 车，平均每车扣减 ${n?num(qty/n):'—'}`;};
+    $('#mform').addEventListener('input',preview);$('#mform').addEventListener('change',preview);preview();
   };
   const openGcModal = (confirmType, editC = null) => {
     const type = editC ? editC.confirmType : confirmType;
-    const usedOutIds = new Set(all.filter(c => c.confirmType === type).map(c => c.outDocId));
+    const usedOutIds = new Set(all.filter(c => !c.isBatchBlend && c.confirmType === type).map(c => c.outDocId));
     const availOuts = (db.grainDocs || []).filter(d => d.dir === 'out' && d.status !== '已作废' && approvedTrByDoc.has(d.id) && !usedOutIds.has(d.id));
     if (!editC && !availOuts.length) return toast(`暂无可关联的粮食出库单（需先在「运输单据」审核确认运费，且未重复生成${type === 'station' ? '粮站' : '客户'}确认单）`, 'error');
     let allocs = editC ? (editC.allocations || []).map(a => ({ ...a })) : [];
@@ -11796,6 +11849,14 @@ function renderGrainConfirmations(body) {
         ${(c.allocations || []).map(a => `<tr><td>${esc(a.customerName)}</td><td class="r">${num(a.selfWeight)}</td><td class="r">${(a.ratio * 100).toFixed(2)}%</td><td class="r">${num(a.allocWeight)}</td><td class="r">¥${(+a.unitPrice || 0).toFixed(3)}</td><td class="r">${money(a.freightFee || 0)}</td><td class="r">${money(a.otherFee || 0)}</td><td class="r"><b>${money(a.settleAmount)}</b></td><td>${esc(a.note || '')}</td></tr>`).join('')}
         </tbody></table><div class="s-sign"><span>制单：${esc(c.creator||'—')}</span><span>审核：${esc(c.approver || '')}</span><span>确认签字：</span></div></div>`;
       printFrame('确认单_' + c.no, html, 'a4l');
+      return;
+    }
+    const dl = e.target.closest('[data-gc-dl]');
+    if (dl) {
+      const c = byId(all, dl.dataset.gcDl); if (!c) return;
+      exportCSV((c.isBatchBlend ? '批量掺混确认单_' : '粮食确认单_') + c.no,
+        ['确认单号', '类型', '关联出库单', '客户/对象', '自称重', '比例%', '确认重', '单价', '运费', '其他费', '应结金额', '备注'],
+        (c.allocations || []).map(a => [c.no, c.isBatchBlend ? '批量掺混' : (c.confirmType === 'station' ? '公司同粮站' : '客户同公司'), c.outDocNo, a.customerName, a.selfWeight || 0, ((a.ratio || 0) * 100).toFixed(2), a.allocWeight || 0, a.unitPrice || 0, a.freightFee || 0, a.otherFee || 0, a.settleAmount || 0, a.note || '']));
       return;
     }
     const tb = e.target.closest('[data-gc-tab]'); if (tb) { ui.gcTab = tb.dataset.gcTab; renderGrainConfirmations(body); return; }
