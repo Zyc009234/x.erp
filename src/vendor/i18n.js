@@ -3,7 +3,8 @@
   const LANGUAGES={
     'zh-CN':{label:'简体中文',file:null,join:'',punct:false,locale:'zh-CN'},
     'zh-TW':{label:'繁體中文',file:'i18n-zh-TW.json',join:'',punct:false,locale:'zh-TW'},
-    'en':{label:'English',file:'i18n-en.json',join:' ',punct:true,locale:'en-US'}
+    'en':{label:'English',file:'i18n-en.json',join:' ',punct:true,locale:'en-US'},
+    'es':{label:'Español',file:'i18n-es.json',join:' ',punct:true,locale:'es-ES'}
   };
   if(typeof module==='object'&&module.exports){module.exports=factory;module.exports.LANGUAGES=LANGUAGES;}
   else {
@@ -18,7 +19,8 @@
   const DEFAULT_LANGS={
     'zh-CN':{label:'简体中文',file:null,join:'',punct:false,locale:'zh-CN'},
     'zh-TW':{label:'繁體中文',file:'i18n-zh-TW.json',join:'',punct:false,locale:'zh-TW'},
-    'en':{label:'English',file:'i18n-en.json',join:' ',punct:true,locale:'en-US'}
+    'en':{label:'English',file:'i18n-en.json',join:' ',punct:true,locale:'en-US'},
+    'es':{label:'Español',file:'i18n-es.json',join:' ',punct:true,locale:'es-ES'}
   };
   const LANG_CFG=options.languages||DEFAULT_LANGS;
   const LANGS=Object.keys(LANG_CFG);

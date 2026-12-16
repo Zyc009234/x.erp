@@ -229,7 +229,7 @@ function attendancePayrollGuard(old,next) {
 function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(), ctx.user ? ctx.user.name : '-', action, String(detail).slice(0, 300), ctx.ip || ''); }
 
 /* ================= 业务常量 ================= */
-const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'purchaseRequests', 'purchaseRequestLinks', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders', 'schedules', 'todos'];
+const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'purchaseRequests', 'purchaseRequestLinks', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders', 'schedules', 'todos'];
 const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders', 'outsourceOrders'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
@@ -245,7 +245,7 @@ const ORD = {
 const ENTITY = {
   products: { name: '商品', required: { name: '商品名称' },
     fields: { sku: ['s', '商品编码'], barcode: ['s', '条码'], name: ['s', '商品名称'], spec: ['s'], brand: ['s', '品牌'], category: ['s'], unit: ['s'], buyUnit: ['s', '默认采购单位'], saleUnit: ['s', '默认销售单位'], cost: ['p', '成本价'], price: ['p', '销售价'], stock: ['n', '期初库存'], safety: ['n', '安全库存'],
-      batch: ['b'], serial: ['b'], dec: ['b'], shelfDays: ['n', '保质期天数'], weight: ['w', '重量'], size: ['z'], remark: ['s'],
+      batch: ['b'], serial: ['b'], dec: ['b'], shelfDays: ['n', '保质期天数'], weight: ['w', '重量'], size: ['z'], defaultBin: ['s', '默认货位'], remark: ['s'],
       regNo: ['s', '注册证号 / 备案号'], regHolder: ['s', '注册人 / 备案人'], manufacturer: ['s', '生产厂家'], prodLicense: ['s', '生产许可证号'], regExp: ['s', '注册证有效期'], firstStatus: ['s', '首营状态'] } },
   customers: { name: '客户', required: { name: '客户名称' },
     fields: { paymentDays: ['n'], creditLimit: ['n'], name: ['s'], contact: ['s'], phone: ['s'], email: ['s'], level: ['s'], address: ['s'], remark: ['s'], ownerId: ['s', '负责业务员ID'], ownerName: ['s', '负责业务员'],
@@ -4798,7 +4798,7 @@ function visibleData(ctx) {
     salesReturns: any('sales', 'dashboard', 'reports', 'parties'), purchaseReturns: any('purchase', 'dashboard', 'reports', 'parties'),
     customers: any('sales', 'parties', 'dashboard', 'reports','grain.view','grain.contract'), suppliers: any('purchase', 'parties','grain.view','grain.contract'),
     finance: any('finance', 'sales', 'purchase', 'reports', 'grain.view','grain.pay'), partyPayments: any('finance', 'parties', 'sales', 'purchase'), projects: P.has('inv.view') || any('sales', 'purchase', 'production.view', 'project.view'), employees: P.has('hr'),
-    warehouses: true, transferDocs: P.has('inv.view'), batches: any('inv.view', 'inv.in', 'inv.out', 'prod.view'), serials: any('inv.view', 'inv.in', 'inv.out'),
+    warehouses: true, warehouseBins: true, transferDocs: P.has('inv.view'), batches: any('inv.view', 'inv.in', 'inv.out', 'prod.view'), serials: any('inv.view', 'inv.in', 'inv.out'),
     carriers: any('ship.view', 'ship.edit', 'ship.rate'), shipments: any('ship.view', 'ship.edit'), shipBills: P.has('ship.view'), shipLabels: false,
     accounts: any('finance', 'sales', 'purchase', 'ship.bill', 'expense', 'grain.pay'), acctTransfers: P.has('finance'), expenses: enabledModules().includes('finance'),
     advances: enabledModules().includes('finance'),
@@ -12621,6 +12621,118 @@ route('DELETE', '/api/users/:id', ctx => {
 route('GET', '/api/audit', ctx => db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT ?').all(Math.min(1000, +ctx.query.get('limit') || 200)), { admin: true });
 route('GET', '/api/backup', ctx => { audit(ctx, '导出备份'); return backup(); }, { admin: true });
 route('POST', '/api/restore', ctx => restore(ctx), { admin: true });
+
+/* ---------- #54 仓库多级管理：房间 → 货架 → 货位 ---------- */
+route('POST', '/api/warehouse-bins', ctx => tx(() => {
+  const b = ctx.body || {};
+  const whId = str(b.whId, 64) || DEFAULT_WH;
+  if (!get('warehouses', whId)) fail('仓库不存在', 404);
+  const room = str(b.room, 40), shelf = str(b.shelf, 40), bin = str(b.bin, 40);
+  const code = str(b.code, 80) || [room, shelf, bin].filter(Boolean).join('-');
+  if (!code) fail('请至少填写房间、货架、货位或货位编码');
+  if (list('warehouseBins').some(x => x.whId === whId && x.code.toLowerCase() === code.toLowerCase())) fail(`仓库内已存在货位编码「${code}」`, 409);
+  const rec = { id: uid(), whId, room, shelf, bin, code, note: str(b.note, 200), createdAt: new Date().toISOString() };
+  put('warehouseBins', rec);
+  audit(ctx, '新增仓库货位', `${whId} ${code}`);
+  return rec;
+}), { admin: true });
+route('PUT', '/api/warehouse-bins/:id', ctx => tx(() => {
+  const old = get('warehouseBins', ctx.params.id) || fail('货位不存在', 404);
+  const b = ctx.body || {};
+  const room = 'room' in b ? str(b.room, 40) : old.room;
+  const shelf = 'shelf' in b ? str(b.shelf, 40) : old.shelf;
+  const bin = 'bin' in b ? str(b.bin, 40) : old.bin;
+  const code = ('code' in b ? str(b.code, 80) : old.code) || [room, shelf, bin].filter(Boolean).join('-');
+  if (!code) fail('请填写货位编码');
+  if (list('warehouseBins').some(x => x.id !== old.id && x.whId === old.whId && x.code.toLowerCase() === code.toLowerCase())) fail(`仓库内已存在货位编码「${code}」`, 409);
+  const next = { ...old, room, shelf, bin, code, note: 'note' in b ? str(b.note, 200) : old.note };
+  put('warehouseBins', next);
+  audit(ctx, '修改仓库货位', code);
+  return next;
+}), { admin: true });
+route('DELETE', '/api/warehouse-bins/:id', ctx => tx(() => {
+  const old = get('warehouseBins', ctx.params.id) || fail('货位不存在', 404);
+  del('warehouseBins', old.id);
+  audit(ctx, '删除仓库货位', old.code);
+  return { ok: true };
+}), { admin: true });
+
+/* ---------- #59 数据库直连网盘导出（WebDAV） ---------- */
+function webdavConf() {
+  const w = getMeta('settings', {}).webdav || {};
+  return {
+    url: String(w.url || '').trim().replace(/\/+$/, ''),
+    username: String(w.username || '').trim(),
+    password: String(w.password || ''),
+    folder: String(w.folder || 'xerp-backups').trim().replace(/^\/+|\/+$/g, ''),
+    lastPushAt: w.lastPushAt || '',
+    lastPushFile: w.lastPushFile || '',
+  };
+}
+function webdavHeaders(c) {
+  const h = { 'User-Agent': 'x.erp/' + VERSION };
+  if (c.username || c.password) h.Authorization = 'Basic ' + Buffer.from(`${c.username}:${c.password}`, 'utf8').toString('base64');
+  return h;
+}
+route('GET', '/api/backup/webdav', () => {
+  const c = webdavConf();
+  return { url: c.url, username: c.username, hasPassword: !!c.password, folder: c.folder, lastPushAt: c.lastPushAt, lastPushFile: c.lastPushFile };
+}, { admin: true });
+route('PUT', '/api/settings/webdav', ctx => tx(() => {
+  const b = ctx.body || {};
+  const url = str(b.url, 300).replace(/\/+$/, '');
+  if (url && !/^https?:\/\/[^/\s]+/i.test(url)) fail('WebDAV 地址须以 http:// 或 https:// 开头');
+  const s = getMeta('settings', {});
+  const prev = s.webdav || {};
+  const folder = str(b.folder, 120).replace(/^\/+|\/+$/g, '') || 'xerp-backups';
+  s.webdav = {
+    url,
+    username: str(b.username, 120),
+    password: b.password !== undefined && b.password !== '' ? String(b.password).slice(0, 200) : (prev.password || ''),
+    folder,
+    lastPushAt: prev.lastPushAt || '',
+    lastPushFile: prev.lastPushFile || '',
+  };
+  setMeta('settings', s);
+  audit(ctx, '保存网盘 WebDAV 配置', url || '已清空');
+  return { url: s.webdav.url, username: s.webdav.username, hasPassword: !!s.webdav.password, folder: s.webdav.folder, lastPushAt: s.webdav.lastPushAt, lastPushFile: s.webdav.lastPushFile };
+}), { admin: true });
+route('POST', '/api/backup/webdav/test', async () => {
+  const c = webdavConf();
+  if (!c.url) fail('请先配置 WebDAV 地址');
+  let res;
+  try { res = await fetch(c.url + '/', { method: 'OPTIONS', headers: webdavHeaders(c) }); }
+  catch (e) { fail('无法连接 WebDAV 服务器：' + e.message, 502); }
+  if (res.status === 401 || res.status === 403) fail('WebDAV 账号或密码鉴权失败（HTTP ' + res.status + '）', 400);
+  if (res.status >= 400 && res.status !== 405) fail('WebDAV 连接异常（HTTP ' + res.status + '）', 502);
+  return { ok: true, status: res.status };
+}, { admin: true });
+route('POST', '/api/backup/webdav/push', async ctx => {
+  const c = webdavConf();
+  if (!c.url) fail('请先配置 WebDAV 地址');
+  const headers = webdavHeaders(c);
+  const baseDir = c.folder ? `${c.url}/${c.folder.split('/').map(encodeURIComponent).join('/')}` : c.url;
+  if (c.folder) {
+    try { await fetch(baseDir + '/', { method: 'MKCOL', headers }); } catch {}
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const fileName = `xerp-backup-${stamp}.json`;
+  const payload = JSON.stringify(backup());
+  let putRes;
+  try {
+    putRes = await fetch(`${baseDir}/${encodeURIComponent(fileName)}`, {
+      method: 'PUT',
+      headers: { ...headers, 'Content-Type': 'application/json; charset=utf-8' },
+      body: payload,
+    });
+  } catch (e) { fail('上传网盘失败：' + e.message, 502); }
+  if (putRes.status < 200 || putRes.status >= 300) fail('网盘写入失败（HTTP ' + putRes.status + '）', 502);
+  const s = getMeta('settings', {});
+  s.webdav = { ...(s.webdav || {}), lastPushAt: new Date().toISOString(), lastPushFile: fileName };
+  setMeta('settings', s);
+  audit(ctx, '备份至 WebDAV 网盘', fileName);
+  return { ok: true, fileName, size: Buffer.byteLength(payload, 'utf8'), lastPushAt: s.webdav.lastPushAt };
+}, { admin: true });
 route('GET', '/api/cloud/status', async ctx => {
   if (!config.cloud.token) return cloudState();
   try {
@@ -13464,7 +13576,7 @@ function indexHtml() {
   return '<h1>x.erp 服务端运行中</h1>';
 }
 // 前端用到的第三方库随程序一起发布（图表、Excel 导入），不依赖外网
-const VENDOR = ['chart.umd.min.js', 'xlsx.full.min.js', 'i18n.js', 'i18n-en.json', 'i18n-zh-TW.json'], vendorCache = {};
+const VENDOR = ['chart.umd.min.js', 'xlsx.full.min.js', 'i18n.js', 'i18n-en.json', 'i18n-zh-TW.json', 'i18n-es.json'], vendorCache = {};
 function vendorFile(p) {
   const name = p.startsWith('/vendor/') && p.slice(8);
   if (!VENDOR.includes(name)) return null;

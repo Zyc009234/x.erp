@@ -1673,6 +1673,7 @@ const ENT = {
     {n:'manufacturer', l:'生产厂家（选填）', span:1, med:1}, {n:'prodLicense', l:'生产许可证号（选填）', ph:'例如 苏食药监械生产许xxxx号', med:1}, {n:'regExp', l:'注册证有效期至（选填）', type:'date', med:1},
     {n:'firstStatus', l:'首营品种状态', type:'select', opts:[['', '不标记'], ['待审核', '首营待审核'], ['已通过', '首营已审核']], med:1},
     {n:'weight', l:'重量（kg / 每个基本单位，算运费用）', type:'number'}, {n:'size', l:'包装尺寸（厘米 长×宽×高，选填，算体积重）', ph:'例如 30×20×15', ship:1},
+    {n:'defaultBin', l:'默认货位（房间-货架-货位，选填）', type:'combo', opts:() => (db.warehouseBins || []).map(b => b.code), ph:'例如 A区-01架-02位'},
     {n:'remark', l:'备注', type:'textarea', span:1}]},
   customers: {title:'客户', fields:[
     {n:'name', l:'客户名称', req:1, span:1}, {n:'contact', l:'联系人', req:1}, {n:'phone', l:'联系电话', req:1}, {n:'email', l:'邮箱'},
@@ -6438,12 +6439,37 @@ function whManage() {
     const q = sum(db.products, p => whQty(p, w.id)), n = db.products.filter(p => whQty(p, w.id)).length;
     return `<tr><td><b>${esc(w.name)}</b>${w.id === META.defaultWh ? ' <span class="badge gray plain">默认</span>' : ''}<div class="sub-t">${esc(w.code || '')}${w.remark ? ' · ' + esc(w.remark) : ''}</div></td>
       <td class="num">${n}</td><td class="num">${num(q)}</td>${co ? `<td class="num">${money(sum(db.products, p => whQty(p, w.id) * (p.cost || 0)))}</td>` : ''}
-      <td><div class="ops">${tbtn('编辑', 'whEdit', w.id)}${w.id!==META.defaultWh&&!w.systemTransit?tbtn(w.archived?'启用':'停用','uxArchiveWh',w.id):''}${w.id === META.defaultWh ? '' : tbtn('删除', 'whDel', w.id, 'danger-text')}</div></td></tr>`;
+      <td><div class="ops">${tbtn('货位管理', 'whBins', w.id)}${tbtn('编辑', 'whEdit', w.id)}${w.id!==META.defaultWh&&!w.systemTransit?tbtn(w.archived?'启用':'停用','uxArchiveWh',w.id):''}${w.id === META.defaultWh ? '' : tbtn('删除', 'whDel', w.id, 'danger-text')}</div></td></tr>`;
   }).join('');
   openModal(`${modalHead('仓库')}<div class="m-body" style="padding-top:10px">
-    <p class="sub-t" style="margin-bottom:10px">多个仓库 / 门店分开记库存，出入库单、盘点单按仓库开，仓库之间用调拨单移库。成本按商品整体核算。</p>
+    <p class="sub-t" style="margin-bottom:10px">多个仓库 / 门店分开记库存，出入库单、盘点单按仓库开，仓库之间用调拨单移库。每个仓库可细分「房间 → 货架 → 货位」多级管理。</p>
     <div class="table-wrap"><table class="tbl"><thead><tr><th>仓库</th><th class="num">有货商品</th><th class="num">库存数量</th>${co ? '<th class="num">库存金额</th>' : ''}<th>操作</th></tr></thead><tbody>${rows}</tbody></table></div></div>
     <div class="m-foot"><button class="btn" data-act="closeModal">关闭</button><button class="btn primary" data-act="whEdit">${ic('plus')}新增仓库</button></div>`, 'lg');
+}
+function whBinsModal(whId) {
+  const w = byId(db.warehouses, whId); if (!w) return;
+  const bins = (db.warehouseBins || []).filter(b => b.whId === whId);
+  openModal(`${modalHead('仓库货位管理 · ' + esc(w.name))}<div class="m-body">
+    <p class="sub-t" style="margin-bottom:10px">支持多级货位结构（房间/区域 → 货架 → 货位），保存后可在商品档案中设置「默认货位」。</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+      <input id="wbRoom" class="select" style="flex:1;min-width:100px" placeholder="房间 / 区域（如 A房）">
+      <input id="wbShelf" class="select" style="flex:1;min-width:100px" placeholder="货架（如 01架）">
+      <input id="wbBin" class="select" style="flex:1;min-width:100px" placeholder="货位（如 02位）">
+      <input id="wbCode" class="select" style="flex:1;min-width:120px" placeholder="编码（留空自动拼接）">
+      <button type="button" class="btn primary sm" id="wbBinAdd">${ic('plus')}添加货位</button>
+    </div>
+    ${bins.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>货位编码</th><th>房间 / 区域</th><th>货架</th><th>货位</th><th>备注</th><th>操作</th></tr></thead><tbody>${bins.map(b => `<tr><td><b>${esc(b.code)}</b></td><td>${esc(b.room || '-')}</td><td>${esc(b.shelf || '-')}</td><td>${esc(b.bin || '-')}</td><td class="sub-t">${esc(b.note || '')}</td><td><button class="tbtn danger-text" data-wb-bin-del="${esc(b.id)}">删除</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">该仓库尚未设置货位</div>'}
+  </div><div class="m-foot"><button class="btn" data-act="whManage">返回仓库</button><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
+  $('#wbBinAdd').onclick = async () => {
+    try {
+      await api('POST', '/api/warehouse-bins', { whId, room: $('#wbRoom').value.trim(), shelf: $('#wbShelf').value.trim(), bin: $('#wbBin').value.trim(), code: $('#wbCode').value.trim() });
+      await reload(); whBinsModal(whId); toast('货位已添加');
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  $$('[data-wb-bin-del]').forEach(b => b.onclick = () => confirmBox('确定删除该货位吗？', async () => {
+    await api('DELETE', '/api/warehouse-bins/' + b.dataset.wbBinDel);
+    await reload(); whBinsModal(whId); toast('货位已删除');
+  }));
 }
 function whEdit(id) {
   const w = id ? byId(db.warehouses, id) : null;
@@ -11851,9 +11877,9 @@ function renderGrainConfirmations(body) {
       printFrame('确认单_' + c.no, html, 'a4l');
       return;
     }
-    const dl = e.target.closest('[data-gc-dl]');
-    if (dl) {
-      const c = byId(all, dl.dataset.gcDl); if (!c) return;
+    const dlBtn = e.target.closest('[data-gc-dl]');
+    if (dlBtn) {
+      const c = byId(all, dlBtn.dataset.gcDl); if (!c) return;
       exportCSV((c.isBatchBlend ? '批量掺混确认单_' : '粮食确认单_') + c.no,
         ['确认单号', '类型', '关联出库单', '客户/对象', '自称重', '比例%', '确认重', '单价', '运费', '其他费', '应结金额', '备注'],
         (c.allocations || []).map(a => [c.no, c.isBatchBlend ? '批量掺混' : (c.confirmType === 'station' ? '公司同粮站' : '客户同公司'), c.outDocNo, a.customerName, a.selfWeight || 0, ((a.ratio || 0) * 100).toFixed(2), a.allocWeight || 0, a.unitPrice || 0, a.freightFee || 0, a.otherFee || 0, a.settleAmount || 0, a.note || '']));
@@ -14863,6 +14889,7 @@ function pageSettings() {
   } else if (ui.setTab === 'data') {
     body.innerHTML = `<div class="card" style="max-width:820px"><div class="card-body">
       <div class="setting-row"><div class="sr-group"><b>导出备份</b><small>将全部业务数据导出为 JSON 文件保存到本机</small></div><button class="btn" data-act="backup">${ic('download')}导出</button></div>
+      <div class="setting-row"><div class="sr-group"><b>网盘直连备份（WebDAV）</b><small>支持坚果云、Alist（挂载阿里云盘 / 百度网盘 / OneDrive）、NAS WebDAV、Nextcloud 一键推送备份</small></div><button class="btn" data-act="webdavModal">${ic('upload')}配置 / 推送</button></div>
       <div class="setting-row"><div class="sr-group"><b>导入备份</b><small>从 JSON 备份文件恢复（将覆盖服务器上的全部业务数据，兼容单机版备份）</small></div><button class="btn" data-act="restore">${ic('upload')}导入</button></div>
       <div class="setting-row"><div class="sr-group"><b>自动备份</b><small>服务端每天自动备份数据库，保留最近 30 天。当前目录：<code>${esc(db.settings.backupPath || '数据目录/backups')}</code>${db.settings.platform === 'fnos' ? '；飞牛可在「文件管理 → 应用文件 → x.erp」里找到' : ''}</small></div><span class="badge green">已启用</span></div>
       <div class="setting-row"><div class="sr-group"><b>重置演示数据</b><small>用系统自带示例数据覆盖当前业务数据</small></div><button class="btn" data-act="reset">${ic('refresh')}重置</button></div>
@@ -16523,6 +16550,42 @@ function render() {
   globalThis.XerpI18n?.translateRoot();
   $('#app').classList.remove('open');
 }
+async function webdavModal() {
+  let c = {};
+  try { c = await api('GET', '/api/backup/webdav'); } catch (e) { return toast(e.message, 'error'); }
+  openModal(`${modalHead('网盘直连备份（WebDAV）')}<div class="m-body">
+    <p class="sub-t" style="margin-bottom:10px">支持标准 WebDAV 协议的网盘与 NAS（如坚果云、Alist、群晖/飞牛 WebDAV、Nextcloud）。密码仅保存在服务端，不回传明文。</p>
+    <div class="form-grid">
+      <label class="field span2"><span>WebDAV 地址 *</span><input id="wdUrl" value="${esc(c.url || '')}" placeholder="例如 https://dav.jianguoyun.com/dav"></label>
+      <label class="field"><span>账号 / 用户名</span><input id="wdUser" value="${esc(c.username || '')}" placeholder="选填"></label>
+      <label class="field"><span>密码 / 应用密码${c.hasPassword ? '（已保存，留空则不修改）' : ''}</span><input id="wdPass" type="password" placeholder="${c.hasPassword ? '留空保持原密码' : '填写 WebDAV 密码'}"></label>
+      <label class="field span2"><span>网盘目标目录</span><input id="wdFolder" value="${esc(c.folder || 'xerp-backups')}" placeholder="xerp-backups"></label>
+    </div>
+    <div id="wdStatus" class="sub-t" style="margin-top:10px">${c.lastPushAt ? `上次推送：${esc(fmtTime(c.lastPushAt))} · ${esc(c.lastPushFile || '')}` : '尚未推送过备份'}</div>
+  </div><div class="m-foot">
+    <button type="button" class="btn" id="wdTestBtn">测试连接</button>
+    <button type="button" class="btn" id="wdSaveBtn">保存配置</button>
+    <button type="button" class="btn primary" id="wdPushBtn">${ic('upload')}立即备份到网盘</button>
+    <button class="btn" data-act="closeModal">关闭</button>
+  </div>`, 'md');
+  const save = async () => {
+    const body = { url: $('#wdUrl').value.trim(), username: $('#wdUser').value.trim(), password: $('#wdPass').value, folder: $('#wdFolder').value.trim() };
+    await api('PUT', '/api/settings/webdav', body);
+  };
+  $('#wdSaveBtn').onclick = async () => { try { await save(); toast('WebDAV 配置已保存'); } catch (e) { toast(e.message, 'error'); } };
+  $('#wdTestBtn').onclick = async () => {
+    try { await save(); const r = await api('POST', '/api/backup/webdav/test', {}); toast('连接成功（HTTP ' + r.status + '）'); }
+    catch (e) { toast(e.message, 'error'); }
+  };
+  $('#wdPushBtn').onclick = async () => {
+    try {
+      await save();
+      const r = await api('POST', '/api/backup/webdav/push', {});
+      $('#wdStatus').textContent = `上次推送：${fmtTime(r.lastPushAt)} · ${r.fileName}（${Math.ceil(r.size / 1024)} KB）`;
+      toast('已成功备份到网盘：' + r.fileName);
+    } catch (e) { toast(e.message, 'error'); }
+  };
+}
 function workbenchModal(tab = 'calendar', ym0) {
   const td = today();
   const ym = ym0 || ui._wbYm || td.slice(0, 7);
@@ -17478,6 +17541,8 @@ const A = {
   payEdit: v => payEdit(...split(v)), payDel: v => payDel(...split(v)),
   priceManage: v => { closeModal(); priceManage(...split(v)); }, priceImport: t => priceImport(t), priceTpl: t => priceTpl(t),
   followup: id => followupView(id),
+  whBins: id => whBinsModal(id),
+  webdavModal: () => webdavModal(),
   openWorkbench: tab => { $('#bellDrop').classList.remove('show'); workbenchModal(tab || 'calendar'); },
   followupView: id => { $('#bellDrop').classList.remove('show'); followupView(id); },
   followupRemindToggle: v => { const [cid, fid, flag] = split(v); mutate('PUT', `/api/customers/${cid}/followups/${fid}`, { remindDone: flag === '1' }, flag === '1' ? '提醒已标记处理' : '提醒已恢复').then(r => { if (r) followupView(cid); }); },
