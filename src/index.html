@@ -8164,8 +8164,10 @@ function pageOrders(base) {
   const valid = list.filter(o => o.status !== '已作废'), monthO = valid.filter(o => monthKey(o.date) === m);
   const unpaid = sum(valid, o => unpaidOf(kind, o));
   const partialStatus = kind === 'sales' ? '部分发货' : kind === 'purchase' ? '部分入库' : '';
+  const poBatchOf = o => o && o.batchId ? byId(db.purchaseBatches || [], o.batchId) : null;
   const filters = [
     ...(typeof uxOrderFilters==='function'?uxOrderFilters(kind):[]),
+    ...(kind === 'purchase' && (db.purchaseBatches || []).length ? [{key:'batch', label:'全部采购批次', options:(db.purchaseBatches || []).map(b => [b.id, `${b.code} · ${b.name}`]), test:(o, v) => o.batchId === v}] : []),
     {key:'status', label:'全部状态', options:[...C.statuses, ...(partialStatus ? [partialStatus] : [])], test:(o, v) => v === partialStatus ? orderDisplayStatus(kind, o) === v : o.status === v},
     {key:'party', label:'全部' + C.partyLabel, options:partyPool(C.party).map(p => [p.id, p._fromCustomer ? p.name + '（客户）' : p.name]), test:(o, v) => o[C.partyKey] === v},
     {key:'pay', label:C.payWord + '状态', options:['未结清', '已结清'], test:(o, v) => (unpaidOf(kind, o) > 0.001) === (v === '未结清')}
@@ -8177,10 +8179,10 @@ function pageOrders(base) {
     ${kpi(C.statuses[0], list.filter(o => o.status === C.statuses[0]).length, 'clock', 'orange')}
     ${kpi(ret ? '待退款' : base === 'sales' ? '待收款' : '待付款', moneyK(unpaid), 'wallet', 'red')}
   </div>
-  ${tabBar}<div class="ops ux-order-tools"><button class="btn" data-act="uxDraftList" data-id="${base}">草稿／挂单</button>${base==='sales'?'<button class="btn" data-act="uxQuotes">报价单</button>':''}</div>
-  <div class="card">${toolbar(kind, {placeholder:'搜索单号 / ' + C.partyLabel, filters, buttons:`${kind==='purchase'?`<button class="btn" data-act="docImportOpen">导入采购单／入库单</button><button class="btn" data-act="exportPurchaseDetail">${ic('download')}导出明细</button>`:''}${ret?'<button class="btn" data-act="returnReasonReport">原因统计</button>'+ (isAdmin()?'<button class="btn" data-act="returnReasonManage">原因设置</button>':''):''}${kind === 'sales' ? `<button class="btn" data-act="salesBatchImport">${ic('upload')}批量导入订单</button><button class="btn" data-act="ecommerceImport">${ic('upload')}电商订单导入</button><button class="btn" data-act="exportSalesDetail">${ic('download')}导出明细(含物流)</button><button class="btn" data-act="salesStatement">客户对账单</button>` : ''}<button class="btn" data-act="export" data-id="${kind}">${ic('download')}导出</button><button class="btn primary" data-act="orderNew" data-id="${kind}">${ic('plus')}新建${C.title}</button>`})}<div id="list-${kind}"></div></div>`;
-  mountList(kind, {rows:() => db[C.db], search:o => o.no + (o.customerOrderNo || '') + partyName(kind, o) + o.remark + (o.items||[]).map(i=>{const p=prodOf(i.productId);return [p.name,p.sku,p.barcode,p.spec,i.note,i.returnReason?.reasonName].join(' ');}).join(' '), filters, columns:[
-    {t:'单号', r:o => `<a class="link" data-act="orderView" data-id="${kind}|${o.id}">${o.no}</a>${o.customerOrderNo ? `<div class="sub-t">客单 ${esc(o.customerOrderNo)}</div>` : ''}`, s:o => o.no},
+  ${tabBar}<div class="ops ux-order-tools"><button class="btn" data-act="uxDraftList" data-id="${base}">草稿／挂单</button>${base==='sales'?'<button class="btn" data-act="uxQuotes">报价单</button>':''}${kind==='purchase'?'<button class="btn" data-act="purchaseBatchModal">合批 / 货柜管理</button>':''}</div>
+  <div class="card">${toolbar(kind, {placeholder:'搜索单号 / ' + C.partyLabel + (kind === 'purchase' ? ' / 批号' : ''), filters, buttons:`${kind==='purchase'?`<button class="btn" data-act="docImportOpen">导入采购单／入库单</button><button class="btn" data-act="exportPurchaseDetail">${ic('download')}导出明细</button>`:''}${ret?'<button class="btn" data-act="returnReasonReport">原因统计</button>'+ (isAdmin()?'<button class="btn" data-act="returnReasonManage">原因设置</button>':''):''}${kind === 'sales' ? `<button class="btn" data-act="salesBatchImport">${ic('upload')}批量导入订单</button><button class="btn" data-act="ecommerceImport">${ic('upload')}电商订单导入</button><button class="btn" data-act="exportSalesDetail">${ic('download')}导出明细(含物流)</button><button class="btn" data-act="salesStatement">客户对账单</button>` : ''}<button class="btn" data-act="export" data-id="${kind}">${ic('download')}导出</button><button class="btn primary" data-act="orderNew" data-id="${kind}">${ic('plus')}新建${C.title}</button>`})}<div id="list-${kind}"></div></div>`;
+  mountList(kind, {rows:() => db[C.db], search:o => { const pb = poBatchOf(o); return o.no + (pb ? '-' + pb.code + ' ' + pb.name + ' ' + (pb.transportNo || '') : '') + (o.supplierBatch || '') + (o.customerOrderNo || '') + partyName(kind, o) + o.remark + (o.items||[]).map(i=>{const p=prodOf(i.productId);return [p.name,p.sku,p.barcode,p.spec,i.note,i.returnReason?.reasonName].join(' ');}).join(' '); }, filters, columns:[
+    {t:'单号', r:o => { const pb = poBatchOf(o); return `<a class="link" data-act="orderView" data-id="${kind}|${o.id}">${o.no}${pb ? `-${esc(pb.code)}` : ''}</a>${pb ? `<div class="sub-t">${badge(pb.shipMode || '船运', 'blue plain')} ${esc(pb.name)}</div>` : ''}${o.supplierBatch ? `<div class="sub-t">供批 ${esc(o.supplierBatch)}</div>` : ''}${o.customerOrderNo ? `<div class="sub-t">客单 ${esc(o.customerOrderNo)}</div>` : ''}`; }, s:o => o.no},
     {t:C.partyLabel, r:o => esc(partyName(kind, o))},
     {t:'日期', r:o => o.date, s:o => o.date},
     {t:'商品', r:o => { const p = byId(db.products, o.items[0]?.productId); return esc(p ? p.name : '-') + (o.items.length > 1 ? `<span class="sub-t"> 等${o.items.length}项</span>` : ''); }},
@@ -8194,7 +8196,7 @@ function pageOrders(base) {
     {t:C.payWord + '进度', r:o => { const t = orderTotal(o), pct = t ? (o[C.paidKey] || 0) / t * 100 : 0; return o.status === '已作废' ? '-' : `<div class="prog"><div class="bar"><i style="width:${pct}%"></i></div><small>${pct.toFixed(0)}%</small></div>`; }},
     {t:'状态', r:o => badge(orderDisplayStatus(kind, o))},
     {t:'操作', r:o => `<div class="ops">${orderOps(kind, o)}</div>`}
-  ], bulk:{label:C.title, remove:id => `/api/orders/${kind}/${id}`,actions:typeof uxOrderBatchActions==='function'?uxOrderBatchActions(kind):[]}, exp:{name:C.title, cols:[['单号', o => o.no], [C.partyLabel, o => partyName(kind, o)], ['日期', o => o.date], ['金额', o => orderTotal(o).toFixed(2)], ...(showGp ? [['销售成本', o => orderCost(o).toFixed(2)], ['毛利', o => orderGp(o).toFixed(2)], ['毛利率%', o => orderGpRate(o).toFixed(1)]] : []), ['已' + C.payWord, o => o[C.paidKey] || 0], ['状态', o => orderDisplayStatus(kind, o)], ['备注', o => o.remark], ...(ret ? [['退货原因',o=>(o.items||[]).map(i=>i.returnReason?.reasonName||'历史未记录').join('、')],['原因说明',o=>(o.items||[]).map(i=>i.returnReason?.reasonNote||'').join('；')]] : [])]}});
+  ], bulk:{label:C.title, remove:id => `/api/orders/${kind}/${id}`,actions:typeof uxOrderBatchActions==='function'?uxOrderBatchActions(kind):[]}, exp:{name:C.title, cols:[['单号', o => { const pb = poBatchOf(o); return o.no + (pb ? '-' + pb.code : ''); }], ...(kind === 'purchase' ? [['采购批次', o => { const pb = poBatchOf(o); return pb ? `${pb.code} ${pb.name} (${pb.shipMode || ''})` : ''; }], ['供应商批号', o => o.supplierBatch || '']] : []), [C.partyLabel, o => partyName(kind, o)], ['日期', o => o.date], ['金额', o => orderTotal(o).toFixed(2)], ...(showGp ? [['销售成本', o => orderCost(o).toFixed(2)], ['毛利', o => orderGp(o).toFixed(2)], ['毛利率%', o => orderGpRate(o).toFixed(1)]] : []), ['已' + C.payWord, o => o[C.paidKey] || 0], ['状态', o => orderDisplayStatus(kind, o)], ['备注', o => o.remark], ...(ret ? [['退货原因',o=>(o.items||[]).map(i=>i.returnReason?.reasonName||'历史未记录').join('、')],['原因说明',o=>(o.items||[]).map(i=>i.returnReason?.reasonNote||'').join('；')]] : [])]}});
 }
 /* ---------- 收款 / 付款记录：单据上登记的每一笔收付款（含退货单退款），按往来单位、账户、月份查询，可导出、打印收付款单 ---------- */
 const PAY_CATS = {sales:[['销售收款', '收款'], ['销售定金', '定金'], ['销售退款', '退款']], purchase:[['采购付款', '付款'], ['采购退款', '退款']]};
@@ -8482,6 +8484,7 @@ function orderModal(kind, id, srcId0, options = {}) {
     <label class="field"><span>单据日期 <i>*</i></span><input type="date" id="oDate" value="${o ? o.date : today()}"></label>
     <label class="field"><span>${kind === 'sales' ? '业务员' : kind === 'purchase' ? '采购员' : '经手人'}</span><input id="oHandler" list="oHList" maxlength="32" value="${esc(o ? o.handler || o.creator || '' : ME.name)}" placeholder="默认开单人"><datalist id="oHList">${handlerNames().map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
     ${kind === 'sales' ? `<label class="field"><span>客户订单号 / 外部单号（选填）</span><input id="oCustNo" maxlength="64" value="${esc(o ? o.customerOrderNo || '' : '')}" placeholder="如客户发来的 PO 单号，支持搜索与打印"></label>` : ''}
+    ${kind === 'purchase' ? `<label class="field"><span>采购合批 / 货柜批次（选填）</span><select id="oBatchId"><option value="">不归入批次</option>${(db.purchaseBatches || []).map(b => `<option value="${esc(b.id)}" ${o?.batchId === b.id ? 'selected' : ''}>${esc(b.code)} · ${esc(b.name)}（${esc(b.shipMode || '船运')}）</option>`).join('')}</select></label><label class="field"><span>供应商批号（选填）</span><input id="oSupBatch" maxlength="64" value="${esc(o ? o.supplierBatch || '' : '')}" placeholder="如 BB459"></label>` : ''}
     ${kind === 'sales' && !id && !options.quote ? `<label class="field"><span>已收定金（选填，保存自动计入收款）</span><input id="oDeposit" type="number" min="0" step="0.01" value="${esc(o?.deposit??0)}"></label><label class="field"><span>定金收款账户</span><select id="oDepAcct">${acctOpts().map(([v, l]) => `<option value="${v}" ${v === (o?.depositAccount||acctDefault()) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>` : ''}
     ${kind === 'sales' ? `<div class="field span2"><div class="order-address-head"><span>收货地址（选填）</span><div class="order-address-tools"><input id="oAddrPaste" class="select" placeholder="粘贴姓名+电话+地址，自动识别"><button type="button" class="btn sm" id="oAddrParse">智能识别</button></div></div><input id="oAddress" maxlength="200" value="${esc(o ? o.address || '' : '')}" placeholder="默认带出客户档案地址，可改成这次订单的收货地址"></div>` : ''}
     ${C.src ? `<label class="field span2"><span>关联原${S0.doc}（含分批已执行订单；按实际已发货 / 已入库的剩余可退数量带出）</span><select id="oSrc">${srcOpts(party0)}</select></label>` : ''}
@@ -8777,7 +8780,7 @@ function orderModal(kind, id, srcId0, options = {}) {
       }
     }
     if (freight() < 0 || !Number.isFinite(freight())) return toast('运费必须为非负金额', 'error');
-    const body = {version:o?.version,taxMode:$('#oTaxMode').value,...(kind==='sales'?{shippingTaxRate:$('#oFreightRate').value}:{}),partyId:party, date, remark, handler:$('#oHandler').value.trim(), ...(kind === 'sales' ? {address:$('#oAddress') ? $('#oAddress').value.trim() : '', customerOrderNo:$('#oCustNo') ? $('#oCustNo').value.trim() : '', ...(!o?.id && $('#oDeposit') && +$('#oDeposit').value > 0 ? {deposit:+$('#oDeposit').value, depositAccount:$('#oDepAcct')?.value || acctDefault()} : {}), shippingFee:$('#oShippingFee').value, ...(o && o.receiver ? {receiver:{...o.receiver, name:$('#oReceiverName').value.trim(), phone:$('#oReceiverPhone').value.trim()}} : {})} : {}), ...(C.src ? {srcId:draft.srcId,reasonVersion:1,reasonId:$('#oReason').value,reasonNote:$('#oReasonNote').value} : {discount:disc()}), ...flowPayload, items:items.map(i => ({...(i.productId ? {productId:i.productId} : {autoCreateProduct:true, productName:i.productName}), unit:i.unit, qty:+i.qty, price:+i.price || 0, lineDiscount:+i.lineDiscount || 0,lineId:i.lineId,srcLine:i.srcLine,taxRate:$('#oTaxMode').value==='legacy'?undefined:i.taxRate??'',taxCategory:i.taxCategory||'normal',deductible:!!i.deductible,note:i.note||'',reasonId:i.reasonId,reasonNote:i.reasonNote}))};
+    const body = {version:o?.version,taxMode:$('#oTaxMode').value,...(kind==='sales'?{shippingTaxRate:$('#oFreightRate').value}:{}),...(kind==='purchase'?{batchId:$('#oBatchId')?.value||'',supplierBatch:$('#oSupBatch')?.value.trim()||''}:{}),partyId:party, date, remark, handler:$('#oHandler').value.trim(), ...(kind === 'sales' ? {address:$('#oAddress') ? $('#oAddress').value.trim() : '', customerOrderNo:$('#oCustNo') ? $('#oCustNo').value.trim() : '', ...(!o?.id && $('#oDeposit') && +$('#oDeposit').value > 0 ? {deposit:+$('#oDeposit').value, depositAccount:$('#oDepAcct')?.value || acctDefault()} : {}), shippingFee:$('#oShippingFee').value, ...(o && o.receiver ? {receiver:{...o.receiver, name:$('#oReceiverName').value.trim(), phone:$('#oReceiverPhone').value.trim()}} : {})} : {}), ...(C.src ? {srcId:draft.srcId,reasonVersion:1,reasonId:$('#oReason').value,reasonNote:$('#oReasonNote').value} : {discount:disc()}), ...flowPayload, items:items.map(i => ({...(i.productId ? {productId:i.productId} : {autoCreateProduct:true, productName:i.productName}), unit:i.unit, qty:+i.qty, price:+i.price || 0, lineDiscount:+i.lineDiscount || 0,lineId:i.lineId,srcLine:i.srcLine,taxRate:$('#oTaxMode').value==='legacy'?undefined:i.taxRate??'',taxCategory:i.taxCategory||'normal',deductible:!!i.deductible,note:i.note||'',reasonId:i.reasonId,reasonNote:i.reasonNote}))};
     if(typeof uxOrderExtra==='function')Object.assign(body,uxOrderExtra());
     const showOrderConflict = err => {
       const latest = err.data?.latest;
@@ -16550,6 +16553,73 @@ function render() {
   globalThis.XerpI18n?.translateRoot();
   $('#app').classList.remove('open');
 }
+function purchaseBatchModal(detailId = '') {
+  const batches = db.purchaseBatches || [];
+  const orders = (db.purchases || []).filter(o => o.status !== '已作废');
+  if (detailId) {
+    const b = byId(batches, detailId); if (!b) return purchaseBatchModal();
+    const linked = orders.filter(o => o.batchId === b.id);
+    const avail = orders.filter(o => !o.batchId);
+    const totalAmt = sum(linked, orderTotal);
+    const totalQty = sum(linked, o => sum(o.items || [], i => +i.qty || 0));
+    openModal(`${modalHead(`采购批次详情 · ${esc(b.code)} ${esc(b.name)}`)}<div class="m-body">
+      <div class="grid g4 mb">
+        <div class="card kpi"><label>运输方式 / 运单</label><div class="v" style="font-size:15px">${esc(b.shipMode || '船运')}${b.transportNo ? ' · ' + esc(b.transportNo) : ''}</div></div>
+        <div class="card kpi"><label>状态</label><div class="v" style="font-size:16px">${badge(b.status || '待发货', b.status === '已完成' ? 'green' : 'blue')}</div></div>
+        <div class="card kpi"><label>合批采购单</label><div class="v">${linked.length} 单</div></div>
+        <div class="card kpi"><label>总数量 / 总金额</label><div class="v" style="font-size:16px">${num(totalQty)} / ${money(totalAmt)}</div></div>
+      </div>
+      ${b.note ? `<p class="sub-t" style="margin-bottom:10px">备注：${esc(b.note)}</p>` : ''}
+      <div class="line-head"><b>本批采购单（${linked.length}）</b></div>
+      ${linked.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>供应商</th><th>供应商批号</th><th>日期</th><th class="num">金额</th><th>状态</th><th>操作</th></tr></thead><tbody>${linked.map(o => `<tr><td><a class="link" data-act="orderView" data-id="purchase|${esc(o.id)}">${esc(o.no)}-${esc(b.code)}</a></td><td>${esc(partyName('purchase', o))}</td><td>${esc(o.supplierBatch || '-')}</td><td>${esc(o.date)}</td><td class="num">${money(orderTotal(o))}</td><td>${badge(orderDisplayStatus('purchase', o))}</td><td><button class="tbtn danger-text" data-pb-rm="${esc(o.id)}">解绑</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">该批次暂无关联采购单</div>'}
+      ${avail.length ? `<div style="margin-top:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><select id="pbAddOrd" class="select" style="flex:1;min-width:220px"><option value="">选择未归批的采购单加入本批…</option>${avail.map(o => `<option value="${esc(o.id)}">${esc(o.no)} · ${esc(partyName('purchase', o))} · ${money(orderTotal(o))}</option>`).join('')}</select><button type="button" class="btn primary sm" id="pbAddOrdBtn">${ic('plus')}加入本批</button></div>` : ''}
+    </div><div class="m-foot"><button class="btn" id="pbBack">返回批次列表</button><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
+    $('#pbBack').onclick = () => purchaseBatchModal();
+    if ($('#pbAddOrdBtn')) $('#pbAddOrdBtn').onclick = async () => {
+      const oid = $('#pbAddOrd').value; if (!oid) return toast('请先选择采购单', 'error');
+      try { await api('POST', `/api/purchase-batches/${b.id}/orders`, { orderIds: [oid], action: 'add' }); await reload(); render(); purchaseBatchModal(b.id); toast('已加入批次'); }
+      catch (e) { toast(e.message, 'error'); }
+    };
+    $$('[data-pb-rm]').forEach(btn => btn.onclick = async () => {
+      try { await api('POST', `/api/purchase-batches/${b.id}/orders`, { orderIds: [btn.dataset.pbRm], action: 'remove' }); await reload(); render(); purchaseBatchModal(b.id); toast('已解绑采购单'); }
+      catch (e) { toast(e.message, 'error'); }
+    });
+    return;
+  }
+  const openEdit = b => formModal({
+    title: b ? '编辑采购批次' : '新建采购批次 / 货柜',
+    data: b || { shipMode: '船运', status: '待发货' },
+    fields: [
+      { n: 'name', l: '批次名称（如 12月船运000516号柜）', req: 1 },
+      { n: 'code', l: '单号后缀（如 B65，留空自动生成）' },
+      { n: 'shipMode', l: '运输方式', type: 'select', opts: ['船运', '空运', '陆运', '其他'] },
+      { n: 'transportNo', l: '运输批号 / 提单号 / 柜号' },
+      { n: 'status', l: '状态', type: 'select', opts: ['待发货', '在途', '已到港', '已完成'] },
+      { n: 'note', l: '备注', span: 1 }
+    ],
+    onSubmit: async v => {
+      await mutate(b ? 'PUT' : 'POST', '/api/purchase-batches' + (b ? '/' + b.id : ''), v, b ? '批次已更新' : '批次已创建');
+      purchaseBatchModal();
+    }
+  });
+  openModal(`${modalHead('采购合批 / 货柜批次管理')}<div class="m-body">
+    <p class="sub-t" style="margin-bottom:10px">将多张采购单拉入同一货柜/运输批次统一跟踪，采购单号后自动展示批次后缀。删除批次前需先解绑关联采购单。</p>
+    ${batches.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>后缀</th><th>批次名称</th><th>运输方式 / 运单号</th><th class="num">关联单数</th><th class="num">采购总额</th><th>状态</th><th>操作</th></tr></thead><tbody>${batches.map(b => {
+      const linked = orders.filter(o => o.batchId === b.id);
+      return `<tr><td><b>-${esc(b.code)}</b></td><td><a class="link" data-pb-view="${esc(b.id)}"><b>${esc(b.name)}</b></a></td><td>${badge(b.shipMode || '船运', 'blue plain')} <span class="sub-t">${esc(b.transportNo || '')}</span></td><td class="num">${linked.length}</td><td class="num">${money(sum(linked, orderTotal))}</td><td>${badge(b.status || '待发货', b.status === '已完成' ? 'green' : 'blue')}</td><td><div class="ops"><button class="tbtn" data-pb-view="${esc(b.id)}">明细/合批</button><button class="tbtn" data-pb-ed="${esc(b.id)}">编辑</button><button class="tbtn danger-text" data-pb-del="${esc(b.id)}">删除</button></div></td></tr>`;
+    }).join('')}</tbody></table></div>` : '<div class="empty">暂无采购批次，点击右下角「新建批次」创建</div>'}
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button><button class="btn primary" id="pbNewBtn">${ic('plus')}新建批次</button></div>`, 'lg');
+  $('#pbNewBtn').onclick = () => openEdit(null);
+  $$('[data-pb-view]').forEach(btn => btn.onclick = () => purchaseBatchModal(btn.dataset.pbView));
+  $$('[data-pb-ed]').forEach(btn => btn.onclick = () => openEdit(byId(batches, btn.dataset.pbEd)));
+  $$('[data-pb-del]').forEach(btn => btn.onclick = () => {
+    const b = byId(batches, btn.dataset.pbDel);
+    confirmBox(`确定删除批次「${esc(b?.name || '')}」吗？`, async () => {
+      try { await api('DELETE', '/api/purchase-batches/' + btn.dataset.pbDel); await reload(); render(); purchaseBatchModal(); toast('批次已删除'); }
+      catch (e) { toast(e.message, 'error'); }
+    });
+  });
+}
 async function webdavModal() {
   let c = {};
   try { c = await api('GET', '/api/backup/webdav'); } catch (e) { return toast(e.message, 'error'); }
@@ -16559,7 +16629,9 @@ async function webdavModal() {
       <label class="field span2"><span>WebDAV 地址 *</span><input id="wdUrl" value="${esc(c.url || '')}" placeholder="例如 https://dav.jianguoyun.com/dav"></label>
       <label class="field"><span>账号 / 用户名</span><input id="wdUser" value="${esc(c.username || '')}" placeholder="选填"></label>
       <label class="field"><span>密码 / 应用密码${c.hasPassword ? '（已保存，留空则不修改）' : ''}</span><input id="wdPass" type="password" placeholder="${c.hasPassword ? '留空保持原密码' : '填写 WebDAV 密码'}"></label>
-      <label class="field span2"><span>网盘目标目录</span><input id="wdFolder" value="${esc(c.folder || 'xerp-backups')}" placeholder="xerp-backups"></label>
+      <label class="field"><span>网盘目标目录</span><input id="wdFolder" value="${esc(c.folder || 'xerp-backups')}" placeholder="xerp-backups"></label>
+      <label class="field"><span>保留最近份数（超限自动删旧）</span><input id="wdKeep" type="number" min="1" max="90" value="${c.keepCount || 15}"></label>
+      <label class="chk span2"><input type="checkbox" id="wdAuto" ${c.autoDaily ? 'checked' : ''}>开启每日自动推送备份到网盘</label>
     </div>
     <div id="wdStatus" class="sub-t" style="margin-top:10px">${c.lastPushAt ? `上次推送：${esc(fmtTime(c.lastPushAt))} · ${esc(c.lastPushFile || '')}` : '尚未推送过备份'}</div>
   </div><div class="m-foot">
@@ -16569,7 +16641,7 @@ async function webdavModal() {
     <button class="btn" data-act="closeModal">关闭</button>
   </div>`, 'md');
   const save = async () => {
-    const body = { url: $('#wdUrl').value.trim(), username: $('#wdUser').value.trim(), password: $('#wdPass').value, folder: $('#wdFolder').value.trim() };
+    const body = { url: $('#wdUrl').value.trim(), username: $('#wdUser').value.trim(), password: $('#wdPass').value, folder: $('#wdFolder').value.trim(), autoDaily: $('#wdAuto').checked, keepCount: +$('#wdKeep').value || 15 };
     await api('PUT', '/api/settings/webdav', body);
   };
   $('#wdSaveBtn').onclick = async () => { try { await save(); toast('WebDAV 配置已保存'); } catch (e) { toast(e.message, 'error'); } };
@@ -17541,6 +17613,7 @@ const A = {
   payEdit: v => payEdit(...split(v)), payDel: v => payDel(...split(v)),
   priceManage: v => { closeModal(); priceManage(...split(v)); }, priceImport: t => priceImport(t), priceTpl: t => priceTpl(t),
   followup: id => followupView(id),
+  purchaseBatchModal: () => purchaseBatchModal(),
   whBins: id => whBinsModal(id),
   webdavModal: () => webdavModal(),
   openWorkbench: tab => { $('#bellDrop').classList.remove('show'); workbenchModal(tab || 'calendar'); },

@@ -229,7 +229,7 @@ function attendancePayrollGuard(old,next) {
 function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(), ctx.user ? ctx.user.name : '-', action, String(detail).slice(0, 300), ctx.ip || ''); }
 
 /* ================= 业务常量 ================= */
-const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'purchaseRequests', 'purchaseRequestLinks', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders', 'schedules', 'todos'];
+const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'purchaseRequests', 'purchaseRequestLinks', 'purchaseBatches', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders', 'schedules', 'todos'];
 const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders', 'outsourceOrders'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
@@ -1724,7 +1724,15 @@ function saveOrder(ctx, kind, id, noTx = false) {
     const receiver = kind === 'sales' && b.receiver != null ? ecReceiver(b.receiver) : oldSale?.receiver;
     const paymentLinks = Array.isArray(b.paymentLinks) ? b.paymentLinks.map(cleanPaymentMeta).filter(Boolean).slice(0, 12) : null;
     const poFlowRes = kind === 'purchase' && needOrderApprove('purchase') ? buildPurchaseApproval(b, !id) : null;
-    const data = { ...(!id && fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {}), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'sales' ? { address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(deposit > 0 || oldSale?.deposit != null ? { deposit } : {}), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
+    const oldPurchase = kind === 'purchase' && id ? get('purchases', id) : null;
+    const batchId = kind === 'purchase' ? ('batchId' in b ? str(b.batchId, 64) : (oldPurchase?.batchId || '')) : '';
+    if (kind === 'purchase' && batchId && !get('purchaseBatches', batchId)) fail('所选采购批次不存在', 404);
+    if (kind === 'purchase' && oldPurchase && oldPurchase.batchId && oldPurchase.batchId !== batchId) {
+      const hasReceipt = oldPurchase.status === '已入库' || list('stockDocs').some(d => d.srcOrderId === oldPurchase.id && ['正常', '待审核'].includes(d.status));
+      if (hasReceipt || (oldPurchase.landedCost || 0) > 0) fail('该采购单已入库或已分摊运杂费，不能跨批移动或解绑', 409);
+    }
+    const supplierBatch = kind === 'purchase' ? ('supplierBatch' in b ? str(b.supplierBatch, 64) : (oldPurchase?.supplierBatch || '')) : '';
+    const data = { ...(!id && fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {}), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(kind === 'purchase' ? { batchId, supplierBatch } : {}), ...(kind === 'sales' ? { address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(deposit > 0 || oldSale?.deposit != null ? { deposit } : {}), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
     Object.assign(data, uxOrderTerms(ctx, kind, data, id));
     if (id) {
       const o = get(C.col, id) || fail('单据不存在', 404);
@@ -4795,6 +4803,7 @@ function visibleData(ctx) {
     products: any('inv.in','inv.out','inv.check','inv.checkpost','purchase.request', 'production.create', 'inv.view', 'prod.view', 'sales', 'purchase', 'grain.view','grain.create','farm.edit', 'dashboard', 'reports'),
     stockLogs: any('inv.view', 'dashboard'), stockDocs: any('inv.view', 'inv.in', 'inv.out'), checkDocs: any('inv.view','inv.check','inv.checkpost'),
     sales: any('sales', 'sales.approve', 'dashboard', 'reports', 'parties'), purchases: any('purchase', 'purchase.approve', 'dashboard', 'reports', 'parties'),
+    purchaseBatches: any('purchase', 'purchase.approve', 'reports'),
     salesReturns: any('sales', 'dashboard', 'reports', 'parties'), purchaseReturns: any('purchase', 'dashboard', 'reports', 'parties'),
     customers: any('sales', 'parties', 'dashboard', 'reports','grain.view','grain.contract'), suppliers: any('purchase', 'parties','grain.view','grain.contract'),
     finance: any('finance', 'sales', 'purchase', 'reports', 'grain.view','grain.pay'), partyPayments: any('finance', 'parties', 'sales', 'purchase'), projects: P.has('inv.view') || any('sales', 'purchase', 'production.view', 'project.view'), employees: P.has('hr'),
@@ -6090,6 +6099,10 @@ async function autoBackup(manual=false) {
       log('自动备份完成：'+f);
     }
     fs.readdirSync(BACKUP_DIR).filter(n=>/^erp-\d{8}\.db$/.test(n)).sort().slice(0,-30).forEach(n=>fs.unlinkSync(path.join(BACKUP_DIR,n)));
+    const wd = webdavConf();
+    if (!manual && wd.autoDaily && wd.url && wd.lastPushDate !== today()) {
+      pushWebdavBackup(null).catch(e => log('WebDAV 自动备份失败：' + e.message));
+    }
   }catch(e){log('自动备份失败：'+e.message);if(manual)throw e;}
 }
 
@@ -12622,6 +12635,65 @@ route('GET', '/api/audit', ctx => db.prepare('SELECT * FROM audit ORDER BY id DE
 route('GET', '/api/backup', ctx => { audit(ctx, '导出备份'); return backup(); }, { admin: true });
 route('POST', '/api/restore', ctx => restore(ctx), { admin: true });
 
+/* ---------- #45 采购合批 / 货柜批次管理 ---------- */
+route('POST', '/api/purchase-batches', ctx => tx(() => {
+  const b = ctx.body || {};
+  const name = str(b.name, 80) || fail('请填写批次名称');
+  const code = str(b.code, 24) || ('B' + String(list('purchaseBatches').length + 1).padStart(2, '0'));
+  if (list('purchaseBatches').some(x => x.code.toLowerCase() === code.toLowerCase())) fail(`批次后缀「${code}」已存在`, 409);
+  const shipMode = ['船运', '空运', '陆运', '其他'].includes(b.shipMode) ? b.shipMode : '船运';
+  const status = ['待发货', '在途', '已到港', '已完成'].includes(b.status) ? b.status : '待发货';
+  const rec = { id: uid(), name, code, shipMode, transportNo: str(b.transportNo, 80), status, note: str(b.note, 300), creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString() };
+  put('purchaseBatches', rec);
+  audit(ctx, '新建采购批次', `${code} ${name}`);
+  return rec;
+}), { perm: 'purchase' });
+route('PUT', '/api/purchase-batches/:id', ctx => tx(() => {
+  const old = get('purchaseBatches', ctx.params.id) || fail('采购批次不存在', 404);
+  const b = ctx.body || {};
+  const name = 'name' in b ? (str(b.name, 80) || fail('请填写批次名称')) : old.name;
+  const code = 'code' in b ? (str(b.code, 24) || fail('请填写批次后缀')) : old.code;
+  if (list('purchaseBatches').some(x => x.id !== old.id && x.code.toLowerCase() === code.toLowerCase())) fail(`批次后缀「${code}」已存在`, 409);
+  const shipMode = 'shipMode' in b && ['船运', '空运', '陆运', '其他'].includes(b.shipMode) ? b.shipMode : old.shipMode;
+  const status = 'status' in b && ['待发货', '在途', '已到港', '已完成'].includes(b.status) ? b.status : old.status;
+  const next = { ...old, name, code, shipMode, transportNo: 'transportNo' in b ? str(b.transportNo, 80) : old.transportNo, status, note: 'note' in b ? str(b.note, 300) : old.note };
+  put('purchaseBatches', next);
+  audit(ctx, '修改采购批次', `${code} ${name}`);
+  return next;
+}), { perm: 'purchase' });
+route('POST', '/api/purchase-batches/:id/orders', ctx => tx(() => {
+  const batch = get('purchaseBatches', ctx.params.id) || fail('采购批次不存在', 404);
+  const b = ctx.body || {};
+  const action = b.action === 'remove' ? 'remove' : 'add';
+  const orderIds = Array.isArray(b.orderIds) ? [...new Set(b.orderIds.map(x => str(x, 64)).filter(Boolean))] : [];
+  if (!orderIds.length) fail('请选择至少一张采购单');
+  const updated = [];
+  for (const oid of orderIds) {
+    const o = get('purchases', oid) || fail('采购单不存在', 404);
+    const hasReceipt = o.status === '已入库' || list('stockDocs').some(d => d.srcOrderId === o.id && ['正常', '待审核'].includes(d.status));
+    if (action === 'remove') {
+      if (o.batchId !== batch.id) continue;
+      if (hasReceipt || (o.landedCost || 0) > 0) fail(`采购单 ${o.no} 已入库或已分摊运杂费，不能从批次解绑`, 409);
+      o.batchId = '';
+    } else {
+      if (o.batchId && o.batchId !== batch.id && (hasReceipt || (o.landedCost || 0) > 0)) fail(`采购单 ${o.no} 已入库或已分摊运杂费，不能跨批移动`, 409);
+      o.batchId = batch.id;
+    }
+    put('purchases', o);
+    updated.push(o.id);
+  }
+  audit(ctx, action === 'remove' ? '采购批次解绑单据' : '采购批次关联单据', `${batch.code}（${updated.length} 单）`);
+  return { ok: true, count: updated.length, orderIds: updated };
+}), { perm: 'purchase' });
+route('DELETE', '/api/purchase-batches/:id', ctx => tx(() => {
+  const old = get('purchaseBatches', ctx.params.id) || fail('采购批次不存在', 404);
+  const linked = list('purchases').filter(o => o.batchId === old.id);
+  if (linked.length) fail(`批次「${old.name}」下还有 ${linked.length} 张关联采购单，请先解绑后再删除`, 409);
+  del('purchaseBatches', old.id);
+  audit(ctx, '删除采购批次', `${old.code} ${old.name}`);
+  return { ok: true };
+}), { perm: 'purchase' });
+
 /* ---------- #54 仓库多级管理：房间 → 货架 → 货位 ---------- */
 route('POST', '/api/warehouse-bins', ctx => tx(() => {
   const b = ctx.body || {};
@@ -12665,7 +12737,11 @@ function webdavConf() {
     username: String(w.username || '').trim(),
     password: String(w.password || ''),
     folder: String(w.folder || 'xerp-backups').trim().replace(/^\/+|\/+$/g, ''),
+    autoDaily: !!w.autoDaily,
+    keepCount: Math.max(1, Math.min(90, Math.round(Number(w.keepCount) || 15))),
+    pushedFiles: Array.isArray(w.pushedFiles) ? w.pushedFiles.filter(x => typeof x === 'string' && x) : [],
     lastPushAt: w.lastPushAt || '',
+    lastPushDate: w.lastPushDate || '',
     lastPushFile: w.lastPushFile || '',
   };
 }
@@ -12674,10 +12750,43 @@ function webdavHeaders(c) {
   if (c.username || c.password) h.Authorization = 'Basic ' + Buffer.from(`${c.username}:${c.password}`, 'utf8').toString('base64');
   return h;
 }
-route('GET', '/api/backup/webdav', () => {
+function webdavPublic(c) {
+  return { url: c.url, username: c.username, hasPassword: !!c.password, folder: c.folder, autoDaily: c.autoDaily, keepCount: c.keepCount, lastPushAt: c.lastPushAt, lastPushFile: c.lastPushFile };
+}
+async function pushWebdavBackup(ctx) {
   const c = webdavConf();
-  return { url: c.url, username: c.username, hasPassword: !!c.password, folder: c.folder, lastPushAt: c.lastPushAt, lastPushFile: c.lastPushFile };
-}, { admin: true });
+  if (!c.url) fail('请先配置 WebDAV 地址');
+  const headers = webdavHeaders(c);
+  const baseDir = c.folder ? `${c.url}/${c.folder.split('/').map(encodeURIComponent).join('/')}` : c.url;
+  if (c.folder) {
+    try { await fetch(baseDir + '/', { method: 'MKCOL', headers }); } catch {}
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const rand = Math.random().toString(36).slice(2, 6);
+  const fileName = `xerp-backup-${stamp}-${rand}.json`;
+  const payload = JSON.stringify(backup());
+  let putRes;
+  try {
+    putRes = await fetch(`${baseDir}/${encodeURIComponent(fileName)}`, {
+      method: 'PUT',
+      headers: { ...headers, 'Content-Type': 'application/json; charset=utf-8' },
+      body: payload,
+    });
+  } catch (e) { fail('上传网盘失败：' + e.message, 502); }
+  if (putRes.status < 200 || putRes.status >= 300) fail('网盘写入失败（HTTP ' + putRes.status + '）', 502);
+  const history = [...c.pushedFiles.filter(x => x !== fileName), fileName];
+  const pruned = [];
+  while (history.length > c.keepCount) {
+    const oldest = history.shift();
+    try { await fetch(`${baseDir}/${encodeURIComponent(oldest)}`, { method: 'DELETE', headers }); pruned.push(oldest); } catch {}
+  }
+  const s = getMeta('settings', {});
+  s.webdav = { ...(s.webdav || {}), pushedFiles: history, lastPushAt: new Date().toISOString(), lastPushDate: today(), lastPushFile: fileName };
+  setMeta('settings', s);
+  if (ctx) audit(ctx, '备份至 WebDAV 网盘', `${fileName}${pruned.length ? `（清理旧备份 ${pruned.length} 份）` : ''}`);
+  return { ok: true, fileName, size: Buffer.byteLength(payload, 'utf8'), lastPushAt: s.webdav.lastPushAt, pruned };
+}
+route('GET', '/api/backup/webdav', () => webdavPublic(webdavConf()), { admin: true });
 route('PUT', '/api/settings/webdav', ctx => tx(() => {
   const b = ctx.body || {};
   const url = str(b.url, 300).replace(/\/+$/, '');
@@ -12685,17 +12794,22 @@ route('PUT', '/api/settings/webdav', ctx => tx(() => {
   const s = getMeta('settings', {});
   const prev = s.webdav || {};
   const folder = str(b.folder, 120).replace(/^\/+|\/+$/g, '') || 'xerp-backups';
+  const keepCount = Math.max(1, Math.min(90, Math.round(Number(b.keepCount ?? prev.keepCount) || 15)));
   s.webdav = {
     url,
     username: str(b.username, 120),
     password: b.password !== undefined && b.password !== '' ? String(b.password).slice(0, 200) : (prev.password || ''),
     folder,
+    autoDaily: b.autoDaily !== undefined ? !!b.autoDaily : !!prev.autoDaily,
+    keepCount,
+    pushedFiles: Array.isArray(prev.pushedFiles) ? prev.pushedFiles : [],
     lastPushAt: prev.lastPushAt || '',
+    lastPushDate: prev.lastPushDate || '',
     lastPushFile: prev.lastPushFile || '',
   };
   setMeta('settings', s);
   audit(ctx, '保存网盘 WebDAV 配置', url || '已清空');
-  return { url: s.webdav.url, username: s.webdav.username, hasPassword: !!s.webdav.password, folder: s.webdav.folder, lastPushAt: s.webdav.lastPushAt, lastPushFile: s.webdav.lastPushFile };
+  return webdavPublic(webdavConf());
 }), { admin: true });
 route('POST', '/api/backup/webdav/test', async () => {
   const c = webdavConf();
@@ -12707,32 +12821,7 @@ route('POST', '/api/backup/webdav/test', async () => {
   if (res.status >= 400 && res.status !== 405) fail('WebDAV 连接异常（HTTP ' + res.status + '）', 502);
   return { ok: true, status: res.status };
 }, { admin: true });
-route('POST', '/api/backup/webdav/push', async ctx => {
-  const c = webdavConf();
-  if (!c.url) fail('请先配置 WebDAV 地址');
-  const headers = webdavHeaders(c);
-  const baseDir = c.folder ? `${c.url}/${c.folder.split('/').map(encodeURIComponent).join('/')}` : c.url;
-  if (c.folder) {
-    try { await fetch(baseDir + '/', { method: 'MKCOL', headers }); } catch {}
-  }
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const fileName = `xerp-backup-${stamp}.json`;
-  const payload = JSON.stringify(backup());
-  let putRes;
-  try {
-    putRes = await fetch(`${baseDir}/${encodeURIComponent(fileName)}`, {
-      method: 'PUT',
-      headers: { ...headers, 'Content-Type': 'application/json; charset=utf-8' },
-      body: payload,
-    });
-  } catch (e) { fail('上传网盘失败：' + e.message, 502); }
-  if (putRes.status < 200 || putRes.status >= 300) fail('网盘写入失败（HTTP ' + putRes.status + '）', 502);
-  const s = getMeta('settings', {});
-  s.webdav = { ...(s.webdav || {}), lastPushAt: new Date().toISOString(), lastPushFile: fileName };
-  setMeta('settings', s);
-  audit(ctx, '备份至 WebDAV 网盘', fileName);
-  return { ok: true, fileName, size: Buffer.byteLength(payload, 'utf8'), lastPushAt: s.webdav.lastPushAt };
-}, { admin: true });
+route('POST', '/api/backup/webdav/push', ctx => pushWebdavBackup(ctx), { admin: true });
 route('GET', '/api/cloud/status', async ctx => {
   if (!config.cloud.token) return cloudState();
   try {
