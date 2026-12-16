@@ -2594,7 +2594,7 @@ function pageInventory() {
       {t:'制单人', r:o => esc(o.creator)},
       {t:'状态', r:o => docBadge(o)},
       {t:'操作', r:o => `<div class="ops">${canDocApprove(o) ? tbtn('审核', 'docView', o.id) : tbtn('查看', 'docView', o.id)}${canDocEdit(o) ? tbtn('修改', 'docEdit', o.id) : ''}${can('inv.print') ? tbtn('打印', 'docPrint', o.id) : ''}${canDocRedo(o) ? tbtn('重开', 'docRedo', o.id) : ''}${canDocVoid(o) ? tbtn('作废', 'docVoid', o.id, 'danger-text') : ''}${canDocDel(o) ? tbtn('删除', 'docDel', o.id, 'danger-text') : ''}</div>`}
-    ], bulk:{label:'出入库单', actions:[{label:'批量作废', run:async ids => { for (const id of ids) await api('POST', '/api/stockdocs/' + id + '/void', {}); toast(`已作废 ${ids.length} 张`, 'success'); }}]}, exp:{name:'出入库单', cols:[['单号', o => o.no], ['类型', o => o.type], ['日期', o => o.date], ['单位', o => o.party], ['项目', o => o.project || ''], ['经手人', o => o.handler], ['商品数', o => o.items.length], ['数量', docQty], ...(mo ? [['金额', o => o.dir === 'in' && !co ? '' : docShown(o).toFixed(2)]] : []), ['制单人', o => o.creator], ['状态', o => o.status], ['备注', o => o.remark]]}, after:projSum});
+    ], bulk:{label:'出入库单', actions:[{label:'批量作废', run:async ids => { for (const id of ids) await api('POST', '/api/stockdocs/' + id + '/void', {}); toast(`已作废 ${ids.length} 张`, 'success'); }}, ...(can('ship.edit') ? [{managed:true, label:'批量取号打面单', run:ids => { const outs = ids.filter(id => byId(db.stockDocs, id)?.dir === 'out'); if (!outs.length) return toast('请勾选出库单进行电子面单取号', 'error'); batchEorderModal('out', outs); }}] : [])]}, exp:{name:'出入库单', cols:[['单号', o => o.no], ['类型', o => o.type], ['日期', o => o.date], ['单位', o => o.party], ['项目', o => o.project || ''], ['经手人', o => o.handler], ['商品数', o => o.items.length], ['数量', docQty], ...(mo ? [['金额', o => o.dir === 'in' && !co ? '' : docShown(o).toFixed(2)]] : []), ['制单人', o => o.creator], ['状态', o => o.status], ['备注', o => o.remark]]}, after:projSum});
     // 筛选了某个项目时，显示这个项目的入库 / 出库合计（只算已生效的单据）
     function projSum() {
       const v = getState('docs').f.proj, el = $('#docsSum'); if (!el) return;
@@ -16891,9 +16891,57 @@ function uxOrderFilters(kind){const st=getState(kind);return [...(kind==='purcha
   {key:'from',label:'开始日期',options:[],test:(o,v)=>o.date>=v},{key:'to',label:'结束日期',options:[],test:(o,v)=>o.date<=v},
   {key:'handler',label:'全部业务员／采购员',options:handlerNames(),test:(o,v)=>(o.handler||o.creator)===v}
 ];}
+function batchEorderModal(srcType, ids) {
+  const carriers = (db.carriers || []).filter(c => c.enabled !== false && c.code);
+  if (!carriers.length) return toast('请先在「物流运费 → 快递报价」中配置启用的快递公司与快递鸟编码', 'error');
+  openModal(`${modalHead(`批量取号与热敏打面单（已选 ${ids.length} 单）`)}<div class="m-body">
+    <p class="sub-t" style="margin-bottom:10px">沿用系统已配置的快递鸟电子面单通道与各快递公司月结/网点凭证；取号失败或异常单将自动保留至「暂存面单」以便补登记。</p>
+    <div class="form-grid">
+      <label class="field"><span>快递公司 *</span><select id="beCarrier">${carriers.map(c => `<option value="${esc(c.id)}">${esc(c.name)}（${esc(c.code)}）</option>`).join('')}</select></label>
+      <label class="field"><span>热敏面单纸规格</span><select id="bePaper"><option value="76x130">76 × 130 mm（一联单）</option><option value="100x180">100 × 180 mm（标准热敏）</option></select></label>
+      <label class="field"><span>默认包裹重量（kg，商品未设重量时使用）</span><input id="beWeight" type="number" min="0.01" step="0.01" value="1"></label>
+      <label class="field"><span>面单备注（选填）</span><input id="beRemark" maxlength="60" placeholder="如：易碎轻放"></label>
+    </div>
+    <div id="beResult" style="margin-top:12px"></div>
+  </div><div class="m-foot">
+    <button class="btn" data-act="closeModal">关闭</button>
+    <button type="button" class="btn primary" id="beRunBtn">${ic('truck')}一键批量取号</button>
+    <button type="button" class="btn primary" id="bePrintBtn" style="display:none">${ic('printer')}连续打印全部面单</button>
+  </div>`, 'lg');
+  let lastShipmentIds = [];
+  $('#beRunBtn').onclick = async () => {
+    const btn = $('#beRunBtn'); btn.disabled = true;
+    try {
+      const paper = $('#bePaper').value;
+      const tplSize = paper === '100x180' ? '180' : '130';
+      const r = await api('POST', '/api/ship/eorder/batch', {
+        carrierId: $('#beCarrier').value, srcType, srcIds: ids,
+        weight: +$('#beWeight').value || 1, templateSize: tplSize, remark: $('#beRemark').value.trim()
+      });
+      lastShipmentIds = r.shipmentIds || [];
+      await reload(); render();
+      $('#beResult').innerHTML = `<div class="tip-line" style="background:${r.failCount ? 'var(--orange-soft)' : 'var(--green-soft)'}">取号完成：成功 <b>${r.okCount}</b> 单，失败 <b>${r.failCount}</b> 单</div>
+        <div class="table-wrap" style="margin-top:8px;max-height:220px;overflow:auto"><table class="tbl compact"><thead><tr><th>来源单据</th><th>结果</th><th>快递单号 / 原因</th></tr></thead><tbody>
+        ${r.items.map(it => {
+          const doc = srcType === 'sales' ? byId(db.sales, it.srcId) : byId(db.stockDocs, it.srcId);
+          return `<tr><td>${esc(doc?.no || it.srcId)}</td><td>${badge(it.ok ? '成功' : '失败', it.ok ? 'green' : 'red')}</td><td>${it.ok ? `<b>${esc(it.trackNo)}</b>` : esc(it.error || '失败')}</td></tr>`;
+        }).join('')}</tbody></table></div>`;
+      if (lastShipmentIds.length) $('#bePrintBtn').style.display = '';
+    } catch (e) { toast(e.message, 'error'); }
+    finally { btn.disabled = false; }
+  };
+  $('#bePrintBtn').onclick = async () => {
+    if (!lastShipmentIds.length) return;
+    try {
+      const r = await api('POST', '/api/ship/labels/batch', { ids: lastShipmentIds, paper: $('#bePaper').value });
+      printFrame(`批量电子面单（${r.count}张）`, r.html, 'a4');
+    } catch (e) { toast(e.message, 'error'); }
+  };
+}
 function uxOrderBatchActions(kind){
   if(!['sales','purchase'].includes(kind))return [];
   const actions=[{managed:true,label:'批量打印',run:ids=>{const tpl=slipTpl(kind),paper=tpl.paper||prefs.paper||'a4';const body=ids.map(id=>slipPagesHtml(kind,byId(db[ORD[kind].db],id),{showMoney:prefs.orderMoney!==false,minRows:PAPERS[paper][2],tpl,paper,foot:printFoot(kind,undefined,tpl)})).join('<div style="break-after:page"></div>');printFrame('批量'+ORD[kind].title,body,paper,tpl);}}];
+  if(kind==='sales'&&can('ship.edit'))actions.push({managed:true,label:'批量取号打面单',run:ids=>batchEorderModal('sales',ids)});
   for(const [action,label] of kind==='sales'?[['ship','批量发货']]:[['approve','批量审核'],['inbound','批量入库']]){
     if(action==='ship'&&!can('inv.out')||action==='inbound'&&!can('inv.in')||action==='approve'&&!can('purchase.approve'))continue;
     actions.push({managed:true,label,run:async ids=>{if(!confirm(label+' '+ids.length+' 张单？每张单按剩余数量处理；批次、序列号资料不足的单据会列为失败，不猜测补填。'))return;const key=uid()+uid();await uxOrderBatchSubmit(kind,action,ids,key);}});

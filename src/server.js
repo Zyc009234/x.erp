@@ -4074,9 +4074,10 @@ async function eorderCreate(ctx) {
   if (q.error) fail(`${c.name}：${q.error}`);
   const goods = str(b.goods, 100) || (src ? [...new Set(src.items.map(i => (get('products', i.productId) || {}).name).filter(Boolean))].join('、').slice(0, 100) : '') || '商品';
   const s0 = k.sender, eo = c.eo || {}, orderCode = 'XE' + Date.now().toString(36).toUpperCase() + crypto.randomBytes(2).toString('hex').toUpperCase();
+  const tplSize = str(b.templateSize, 20) || eo.templateSize || '';
   const req = { OrderCode: orderCode, ShipperCode: c.code, PayType: eo.payType || 1, ExpType: eo.expType || '1', Quantity: 1, Weight: q.weight, IsReturnPrintTemplate: '1',
     ...(eo.customerName ? { CustomerName: eo.customerName } : {}), ...(eo.customerPwd ? { CustomerPwd: eo.customerPwd } : {}), ...(eo.monthCode ? { MonthCode: eo.monthCode } : {}),
-    ...(eo.sendSite ? { SendSite: eo.sendSite } : {}), ...(eo.templateSize ? { TemplateSize: eo.templateSize } : {}),
+    ...(eo.sendSite ? { SendSite: eo.sendSite } : {}), ...(tplSize ? { TemplateSize: tplSize } : {}),
     Sender: { Company: s0.company || '', Name: s0.name, Mobile: s0.mobile || '', Tel: s0.tel || '', ProvinceName: s0.province, CityName: s0.city, ExpAreaName: s0.area, Address: s0.address, ...(s0.postCode ? { PostCode: s0.postCode } : {}) },
     Receiver: { Name: name, Mobile: mobile, ...recv }, Commodity: [{ GoodsName: goods }], Remark: str(b.remark, 60) };
   const r = await kdnCall(1007, req);
@@ -10491,6 +10492,42 @@ route('POST', '/api/settings/kdn/test', async () => {
   return { ok: true, reason: (r && r.Reason) || '' };
 }, { admin: true });
 route('POST', '/api/ship/eorder', ctx => eorderCreate(ctx), { perm: 'ship.edit' });
+route('POST', '/api/ship/eorder/batch', async ctx => {
+  const b = ctx.body || {};
+  const srcType = ['sales', 'out'].includes(b.srcType) ? b.srcType : fail('批量取号仅支持销售单或出库单');
+  const srcIds = Array.isArray(b.srcIds) ? [...new Set(b.srcIds.map(x => str(x, 64)).filter(Boolean))] : [];
+  if (!srcIds.length) fail('请选择至少一张单据');
+  if (srcIds.length > 50) fail('单次最多批量取号 50 单');
+  const carrierId = str(b.carrierId, 64) || fail('请选择快递公司');
+  const items = [], shipmentIds = [];
+  for (const srcId of srcIds) {
+    try {
+      const res = await eorderCreate({ ...ctx, body: { carrierId, srcType, srcId, weight: b.weight, templateSize: b.templateSize, remark: b.remark } });
+      const s = res.shipment || (Array.isArray(res) ? res[0] : res);
+      items.push({ srcId, ok: true, shipmentId: s?.id || '', trackNo: s?.trackNo || '', hasLabel: !!res.hasLabel });
+      if (s?.id) shipmentIds.push(s.id);
+    } catch (e) {
+      items.push({ srcId, ok: false, error: e.message || '取号失败', orphan: /暂存|孤立面单/.test(e.message || '') });
+    }
+  }
+  const okCount = items.filter(x => x.ok).length;
+  audit(ctx, '批量电子面单取号', `成功 ${okCount}/${items.length}`);
+  return { okCount, failCount: items.length - okCount, items, shipmentIds };
+}, { perm: 'ship.edit' });
+route('POST', '/api/ship/labels/batch', ctx => {
+  const b = ctx.body || {};
+  const ids = Array.isArray(b.ids) ? [...new Set(b.ids.map(x => str(x, 64)).filter(Boolean))] : [];
+  if (!ids.length) fail('请选择至少一张运单');
+  const paper = b.paper === '100x180' ? '100mm 180mm' : '76mm 130mm';
+  const pages = [];
+  for (const id of ids) {
+    const l = get('shipLabels', id);
+    if (l && l.html) pages.push(`<div class="eorder-page" style="page-break-after:always;break-after:page">${l.html}</div>`);
+  }
+  if (!pages.length) fail('所选运单没有可打印的电子面单模板', 404);
+  const html = `<!doctype html><html><head><meta charset="utf-8"><style>@page{size:${paper};margin:0}body{margin:0;padding:0}.eorder-page:last-child{page-break-after:auto;break-after:auto}</style></head><body>${pages.join('')}</body></html>`;
+  return { count: pages.length, html };
+}, { perm: 'ship.view' });
 route('POST', '/api/shipments/:id/cancel-eorder', ctx => eorderCancel(ctx, ctx.params.id), { perm: 'ship.edit' });
 route('GET', '/api/shipments/:id/label', ctx => {
   const s = get('shipments', ctx.params.id) || fail('运单不存在', 404), l = get('shipLabels', s.id);
