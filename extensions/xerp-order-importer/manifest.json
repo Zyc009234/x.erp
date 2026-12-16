@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "x.erp 订单一键导入助手（淘宝 / 拼多多）",
+  "version": "1.0.0",
+  "description": "在淘宝卖家中心与拼多多商家后台一键抓取当前页订单并安全推送至本地/NAS x.erp 销售订单。",
+  "permissions": ["activeTab", "storage", "scripting"],
+  "host_permissions": [
+    "https://*.taobao.com/*",
+    "https://*.tmall.com/*",
+    "https://*.pinduoduo.com/*",
+    "https://*.yangkeduo.com/*",
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "x.erp 订单一键导入",
+    "default_popup": "popup.html"
+  }
+}

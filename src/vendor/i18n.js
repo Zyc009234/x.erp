@@ -1,17 +1,29 @@
 /* x.erp local presentation translations. No business data or API values are translated. */
 (function(root,factory){
-  if(typeof module==='object'&&module.exports)module.exports=factory;
+  const LANGUAGES={
+    'zh-CN':{label:'简体中文',file:null,join:'',punct:false,locale:'zh-CN'},
+    'zh-TW':{label:'繁體中文',file:'i18n-zh-TW.json',join:'',punct:false,locale:'zh-TW'},
+    'en':{label:'English',file:'i18n-en.json',join:' ',punct:true,locale:'en-US'},
+    'es':{label:'Español',file:'i18n-es.json',join:' ',punct:true,locale:'es-ES'}
+  };
+  if(typeof module==='object'&&module.exports){module.exports=factory;module.exports.LANGUAGES=LANGUAGES;}
   else {
     const script=root.document.currentScript;
     const base=script?.src||root.location.href;
-    const files={en:'i18n-en.json','zh-TW':'i18n-zh-TW.json'};
-    root.XerpI18n=factory({document:root.document,storage:root.localStorage,
-      loadCatalog:async(lang='en')=>{const file=files[lang];if(!file)throw Error('Unsupported language');const url=new URL(file,base).href;const r=await root.fetch(url,{cache:'no-cache'});if(!r.ok)throw Error('Language translations could not be loaded.');return r.json();}});
+    root.XerpI18n=factory({document:root.document,storage:root.localStorage,languages:LANGUAGES,
+      loadCatalog:async(lang='en')=>{const cfg=LANGUAGES[lang];if(!cfg||!cfg.file)throw Error('Unsupported language');const url=new URL(cfg.file,base).href;const r=await root.fetch(url,{cache:'no-cache'});if(!r.ok)throw Error('Language translations could not be loaded.');return r.json();}});
   }
 })(typeof globalThis==='object'?globalThis:this,function createI18n(options={}){
   const doc=options.document,storage=options.storage,records=new WeakMap(),attributes=new WeakMap();
   const attrs=['title','placeholder','aria-label','data-label','alt'];
-  const LANGS=['zh-CN','zh-TW','en'];
+  const DEFAULT_LANGS={
+    'zh-CN':{label:'简体中文',file:null,join:'',punct:false,locale:'zh-CN'},
+    'zh-TW':{label:'繁體中文',file:'i18n-zh-TW.json',join:'',punct:false,locale:'zh-TW'},
+    'en':{label:'English',file:'i18n-en.json',join:' ',punct:true,locale:'en-US'},
+    'es':{label:'Español',file:'i18n-es.json',join:' ',punct:true,locale:'es-ES'}
+  };
+  const LANG_CFG=options.languages||DEFAULT_LANGS;
+  const LANGS=Object.keys(LANG_CFG);
   const catalogs={...(options.catalogs||{})};
   if(options.catalog&&!catalogs.en)catalogs.en=options.catalog;
   const tries={},pendingLoads={};
@@ -22,21 +34,18 @@
   const currentDict=()=>language==='zh-CN'?null:(catalogs[language]||null);
   function wordText(word,dict,lang){
     if(Object.hasOwn(dict,word))return dict[word];
-    // Some UI labels are assembled from two Chinese constants. Match those pieces
-    // without changing the underlying enum values or requiring a duplicate key.
     if(!tries[lang]){const trie={};for(const [key,value]of Object.entries(dict)){let branch=trie;for(const c of key)branch=branch[c]||(branch[c]={});branch.value=value;}tries[lang]=trie;}
     const trie=tries[lang],result=[];let unmatched='';
     for(let i=0;i<word.length;){let branch=trie,best,end=i;for(let j=i;j<word.length&&branch[word[j]];j++){branch=branch[word[j]];if(branch.value){best=branch.value;end=j+1;}}
       if(best){if(unmatched){result.push(unmatched);unmatched='';}result.push(best);i=end;}else unmatched+=word[i++];
     }
-    if(unmatched)result.push(unmatched);return result.join(lang==='en'?' ':'');
+    if(unmatched)result.push(unmatched);return result.join(LANG_CFG[lang]?.join??' ');
   }
   function setBusinessValues(values){business=new Set((values||[]).filter(v=>typeof v==='string'&&v.length>1&&v.length<=20000));businessList=[...business].filter(v=>hasHan(v)).sort((a,b)=>b.length-a.length);}
   function text(value,{protect=true}={}){
     const s=String(value??''),dict=currentDict();if(language==='zh-CN'||!dict||!hasHan(s))return s;
     const trim=s.trim();if(protect&&business.has(trim))return s;
     if(Object.hasOwn(dict,trim))return s.replace(trim,dict[trim]);
-    // Placeholders keep names/remarks intact even when surrounded by translated labels.
     const kept=[];let input=s;
     if(protect)for(const value of businessList){if(input.includes(value)){
       input=input.replace(new RegExp(value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'g'),(matched,index)=>{
@@ -45,8 +54,8 @@
         const key='\uE000'+kept.length+'\uE001';kept.push(matched);return key;
       });
     }}
-    if(language==='en'){
-      input=input.replace(/[\u4e00-\u9fff]+/g,word=>' '+wordText(word,dict,'en')+' ')
+    if(LANG_CFG[language]?.punct){
+      input=input.replace(/[\u4e00-\u9fff]+/g,word=>' '+wordText(word,dict,language)+' ')
         .replace(/[ \t]{2,}/g,' ').replace(/ +([，。；：？！、])/g,'$1')
         .replace(/，/g,', ').replace(/。/g,'. ').replace(/；/g,'; ').replace(/：/g,': ').replace(/？/g,'?').replace(/！/g,'!').replace(/、/g,', ');
       return input.replace(/\uE000(\d+)\uE001/g,(_,i)=>kept[+i]).trim();
@@ -151,6 +160,6 @@
     if(!Number.isSafeInteger(cents))throw Error('Amount exceeds the supported range');
     return (n<0?'minus ':'')+words(Math.floor(cents/100))+' yuan'+(cents%100?' and '+words(cents%100)+' cent(s)':' only');
   }
-  return {text,translateRoot,translateHTML,translateChart,amountWords,setLanguage,setBusinessValues,getLanguage:()=>language,
+  return {text,translateRoot,translateHTML,translateChart,amountWords,setLanguage,setBusinessValues,getLanguage:()=>language,languages:()=>LANG_CFG,getLocale:()=>LANG_CFG[language]?.locale||'zh-CN',
     async init(){await setLanguage(language,{persist:false});return language;},disconnect(){observer?.disconnect();observer=null;}};
 });

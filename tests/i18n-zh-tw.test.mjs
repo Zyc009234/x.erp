@@ -196,8 +196,8 @@ test('繁體詞庫全量覆蓋源碼中文片段，介面語言切換含「繁�
       assert.ok(Object.hasOwn(twCatalog, match[0]), `i18n-zh-TW.json 缺少詞條 (${file}): ${match[0]}`);
     }
   }
-  assert.match(html, /<option value="zh-TW"[^>]*>繁體中文<\/option>/);
-  assert.match(html, /value==='zh-TW'\?'zh-TW'/);
+  assert.match(html, /id="sLanguage"[\s\S]*zh-TW[\s\S]*繁體中文/);
+  assert.match(html, /setInterfaceLanguage[\s\S]*XerpI18n\?\.languages/);
 });
 
 test('服務端正常提供 /vendor/i18n-zh-TW.json（JSON MIME、no-cache）', async t => {
