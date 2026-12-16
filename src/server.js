@@ -3132,7 +3132,7 @@ function importStockDocs(ctx) {
     const blank = v => v === undefined || v === null || String(v).trim() === '';
     if (i === 0) {
       const missing = [];
-      if (blank(raw0.doc)) missing.push('单据编号');
+      if (blank(raw0.doc) && rows.length > 1) missing.push('单据编号');
       if (blank(raw0.dir)) missing.push('方向');
       if (missing.length) fail(`第 ${line} 行：第一行缺少必填项（${missing.join('、')}）`);
     }

@@ -7359,9 +7359,9 @@ function docSheetToRows(aoa) {
     const inh = {};
     if (idx === 0) {
       const missing = [];
-      if (blank(r.doc)) missing.push('单据编号');
-      if (blank(r.date)) missing.push('日期');
-      if (blank(r.dir)) missing.push('方向');
+      if ('doc' in map && blank(r.doc)) missing.push('单据编号');
+      if ('date' in map && blank(r.date)) missing.push('日期');
+      if ('dir' in map && blank(r.dir)) missing.push('方向');
       if (missing.length) throw new Error(`第 ${r._row} 行：第一行缺少必填项（${missing.join('、')}）`);
     } else if (prev) {
       const sameDoc = blank(r.doc);
@@ -8567,12 +8567,12 @@ function orderModal(kind, id, srcId0, options = {}) {
   const renderItems = focusLast => {
     const s = srcOf(), left = s && leftOf(s);
     tb.innerHTML = draft.items.map((it, i) => { const p = it.productId ? byId(db.products, it.productId) : null; return `<tr>
-      <td><input class="item-in" data-combo="product" autocomplete="off" data-i="${i}" data-k="product" value="${p ? esc(prodLabel(p)) : esc(it.productName || '')}" title="${esc(prodHover(p))}" placeholder="编码 / 条码 / 名称">${p && p.spec ? `<div class="sub-t" title="${esc(p.spec)}">${esc(p.spec)}</div>` : ''}${it.autoCreateProduct ? '<span class="badge blue plain">新商品·采购自动建档</span>' : ''}</td>
+      <td><input class="item-in" data-combo="product" autocomplete="off" data-i="${i}" data-k="product" value="${p ? esc(prodLabel(p)) : esc(it.productName || '')}" title="${esc(typeof prodHover === 'function' ? prodHover(p) : '')}" placeholder="编码 / 条码 / 名称">${p && p.spec ? `<div class="sub-t" title="${esc(p.spec)}">${esc(p.spec)}</div>` : ''}${it.autoCreateProduct ? '<span class="badge blue plain">新商品·采购自动建档</span>' : ''}</td>
       <td>${unitSel(p, it.unit, i)}</td>
       <td class="num" title="${p ? esc(stockText(p, p.stock)) : ''}">${p ? inUnit(p.stock, p, it.unit) : ''}${p && left ? `<div class="sub-t">可退 ${inUnit(left[p.id] || 0, p, it.unit)}</div>` : ''}</td>
       <td><input type="number" min="${p && p.dec ? '0.0001' : '1'}" step="${p && p.dec ? 'any' : '1'}" data-i="${i}" data-k="qty" value="${it.qty}"></td>
       <td><div class="pwrap"><input type="number" min="0" step="any" data-i="${i}" data-k="price" value="${it.price}"><span class="spm">${p ? spMark(p, it) : ''}</span></div></td>
-      ${showSaleCost ? `<td class="num cost-cell">${costWarningHtml(p, it)}</td>` : ''}
+      ${typeof showSaleCost !== 'undefined' && showSaleCost ? `<td class="num cost-cell">${costWarningHtml(p, it)}</td>` : ''}
       <td><input type="number" step="0.01" data-i="${i}" data-k="lineDiscount" value="${it.lineDiscount}" placeholder="0.00" title="正数是优惠，负数表示加价"></td>
       <td><input type="number" min="0" step="0.01" data-i="${i}" data-k="lineAmount" value="${(+sub(it)).toFixed(2)}" title="可直接修改本行小计，系统自动换算行优惠 / 加价"></td>
       <td><div style="display:flex;gap:4px;align-items:center;min-width:148px"><input type="number" min="0" max="100" data-i="${i}" data-k="taxRate" value="${it.taxRate??''}" placeholder="未知" style="width:62px;min-width:56px;flex:none"><select data-i="${i}" data-k="taxCategory" style="width:82px;min-width:74px;flex:1">${[['normal','正常'],['zero','零税率'],['exempt','免税'],['unknown','未知']].map(([v,l])=>`<option value="${v}" ${it.taxCategory===v?'selected':''}>${l}</option>`).join('')}</select></div></td>${kind.startsWith('purchase')?`<td style="text-align:center"><input type="checkbox" data-i="${i}" data-k="deductible" ${it.deductible?'checked':''}></td>`:''}<td><input data-i="${i}" data-k="note" value="${esc(it.note||'')}" placeholder="本行包装／交付要求"></td>${C.src?`<td><div style="display:flex;gap:4px;align-items:center"><select data-i="${i}" data-k="reasonId" style="min-width:86px">${reasonOptions(kind,it.reasonId,true)}</select><input data-i="${i}" data-k="reasonNote" value="${esc(it.reasonNote||'')}" placeholder="行原因说明" style="min-width:80px"></div></td>`:''}<td style="text-align:center"><button type="button" class="icon-btn sm" data-del="${i}" title="删除" style="margin:0 auto">${ic('trash')}</button></td></tr>`; }).join('');

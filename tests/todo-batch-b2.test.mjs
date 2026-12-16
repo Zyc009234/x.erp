@@ -14,9 +14,12 @@ test('#44 stockdoc import auto-inherits blank doc/date/dir/party and rejects row
   await h.ok('POST', '/api/products', { sku: 'INH-1', name: '继承商品A', unit: '个', cost: 5, price: 10 });
   await h.ok('POST', '/api/products', { sku: 'INH-2', name: '继承商品B', unit: '个', cost: 8, price: 15 });
 
-  // Row 1 missing doc should fail with row number
+  // Row 1 missing doc in multi-row import should fail with row number
   const bad1 = await h.admin('POST', '/api/stockdocs/import', {
-    rows: [{ _row: 2, doc: '', date: '2026-11-05', dir: '入库', sku: 'INH-1', qty: 2, price: 5 }],
+    rows: [
+      { _row: 2, doc: '', date: '2026-11-05', dir: '入库', sku: 'INH-1', qty: 2, price: 5 },
+      { _row: 3, doc: '', date: '', dir: '', sku: 'INH-2', qty: 1, price: 8 },
+    ],
   });
   assert.equal(bad1.status, 400);
   assert.match(bad1.data?.error || '', /第 2 行/);
