@@ -12659,5 +12659,7 @@
   "已有运单": "Guía existente",
   "已存在有效运单，跳过重复取号": "Ya existe una guía activa; se omitió la creación duplicada",
   "已存在有效运单": "Ya existe una guía activa",
-  "跳过重复取号": "Se omitió la creación duplicada"
+  "跳过重复取号": "Se omitió la creación duplicada",
+  "组装拆卸": "Ensamblaje y desensamblaje",
+  "无权操作其他门店的在途调拨": "Sin permiso para operar transferencias en tránsito de otras tiendas"
 }

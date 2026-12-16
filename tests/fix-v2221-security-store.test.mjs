@@ -312,3 +312,226 @@ test('High-2: batch e-waybill skips existing active shipments, supports retry-fa
   const crossLabels = await apiAs(h.base, tokA, 'POST', '/api/ship/labels/batch', { ids: [shipBId] });
   assert.equal(crossLabels.status, 403);
 });
+
+test('Audit High-1: secondary direct REST endpoints enforce store isolation (sales import, assemble, staged transfers, check-tasks, copy, price-history, images, signature, link-sale)', async t => {
+  const h = await start();
+  t.after(() => h.close());
+  await h.ok('PUT', '/api/settings', {
+    modules: ['inventory', 'products', 'sales', 'purchase', 'parties', 'finance', 'reports', 'shipping'],
+    orderApprove: { sales: false, purchase: false },
+    docApprove: { in: false, out: false },
+  });
+
+  const storeA = await h.ok('POST', '/api/warehouses', { name: '一分店', kind: 'store', code: 'S1' });
+  const storeB = await h.ok('POST', '/api/warehouses', { name: '二分店', kind: 'store', code: 'S2' });
+  const storeC = await h.ok('POST', '/api/warehouses', { name: '三分店', kind: 'store', code: 'S3' });
+
+  const pMat = await h.ok('POST', '/api/products', { sku: 'MAT-1', name: '原料A', unit: '个', cost: 5, price: 15, stock: 50, wh: storeA.id });
+  const pFin = await h.ok('POST', '/api/products', { sku: 'FIN-1', name: '成品A', unit: '个', cost: 10, price: 30, stock: 20, wh: storeA.id });
+  await h.ok('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', date: '2026-12-10', wh: storeB.id, items: [{ productId: pMat.id, unit: '个', qty: 50, price: 5 }, { productId: pFin.id, unit: '个', qty: 20, price: 10 }] });
+
+  const cust = await h.ok('POST', '/api/customers', { name: '跨店客户', phone: '13900008888', address: '广东省深圳市南山区科技园8号' });
+  const sup = await h.ok('POST', '/api/suppliers', { name: '跨店供应商', phone: '13900009999' });
+
+  const soA = await h.ok('POST', '/api/orders/sales', { partyId: cust.id, date: '2026-12-10', storeId: storeA.id, items: [{ productId: pFin.id, unit: '个', qty: 2, price: 31 }] });
+  const soB = await h.ok('POST', '/api/orders/sales', { partyId: cust.id, date: '2026-12-10', storeId: storeB.id, items: [{ productId: pFin.id, unit: '个', qty: 2, price: 99 }] });
+  const poA = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-10', storeId: storeA.id, items: [{ productId: pMat.id, unit: '个', qty: 5, price: 5 }] });
+  const poB = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-10', storeId: storeB.id, items: [{ productId: pMat.id, unit: '个', qty: 5, price: 5 }] });
+
+  // 1x1 valid PNG data URL for image/signature tests
+  const png1x1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==';
+  const soBImg = await h.ok('POST', `/api/orders/sales/${soB.id}/images`, { data: png1x1 });
+  const poBImg = await h.ok('POST', `/api/orders/purchase/${poB.id}/images`, { data: png1x1 });
+
+  // Independent sales-out stockDocs in Store A and Store B for link-sale
+  const outA = await h.ok('POST', '/api/stockdocs', { dir: 'out', type: '销售出库', date: '2026-12-10', wh: storeA.id, party: cust.name, items: [{ productId: pFin.id, unit: '个', qty: 1, sale: 30 }] });
+  const outB = await h.ok('POST', '/api/stockdocs', { dir: 'out', type: '销售出库', date: '2026-12-10', wh: storeB.id, party: cust.name, items: [{ productId: pFin.id, unit: '个', qty: 1, sale: 30 }] });
+
+  // Staged transfer from Store B -> Store C
+  const stBC = await h.ok('POST', '/api/staged-transfers', { from: storeB.id, to: storeC.id, date: '2026-12-10', items: [{ productId: pMat.id, unit: '个', qty: 2 }], idempotencyKey: 'st-bc-create-01' });
+
+  // CheckDocs in Store A & Store B (with reviewRequired)
+  const chkA = await h.ok('POST', '/api/checkdocs', { wh: storeA.id, productIds: [pMat.id], reviewRequired: true });
+  const chkB = await h.ok('POST', '/api/checkdocs', { wh: storeB.id, productIds: [pMat.id], reviewRequired: true });
+  await h.ok('PUT', `/api/checkdocs/${chkB.id}`, { version: chkB.version, lines: [{ productId: pMat.id, counted: 49 }] });
+
+  // Create role restricted to Store A
+  const roleA = await h.ok('POST', '/api/roles', {
+    name: '一分店全权',
+    perms: ['inv.view', 'inv.in', 'inv.out', 'inv.approve', 'inv.void', 'inv.check', 'inv.checkpost', 'inv.transfer', 'inv.others', 'prod.view', 'sales', 'purchase', 'parties', 'parties.all', 'finance'],
+  });
+  await h.ok('POST', '/api/users', { username: 's1_user', name: '一分店员', password: 'Password123!', roleId: roleA.id });
+  await h.ok('PUT', '/api/settings/store-scopes', { roles: { [roleA.id]: [storeA.id] }, users: {} });
+  const login = await fetch(h.base + '/api/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 's1_user', password: 'Password123!' }),
+  });
+  const tokA = (await login.json()).token;
+
+  // 1) POST /api/orders/sales/import: cross-store 403; default omits storeId -> lands in storeA (NOT w1!)
+  assert.equal((await apiAs(h.base, tokA, 'POST', '/api/orders/sales/import', {
+    storeId: storeB.id,
+    rows: [{ orderNo: 'SI-B1', customer: cust.name, sku: 'FIN-1', qty: 1, price: 30 }],
+  })).status, 403);
+  const siA = await apiAs(h.base, tokA, 'POST', '/api/orders/sales/import', {
+    rows: [{ orderNo: 'SI-A1', customer: cust.name, sku: 'FIN-1', qty: 1, price: 30 }],
+  });
+  assert.equal(siA.status, 200);
+  const importedSo = await apiAs(h.base, tokA, 'GET', `/api/orders/sales/${siA.json.orders[0].id}`);
+  assert.equal(importedSo.status, 200);
+  assert.equal(importedSo.json.storeId, storeA.id);
+  assert.equal(importedSo.json.wh, storeA.id);
+
+  // 2) POST /api/inventory/assemble: Store B -> 403, Store A -> 200
+  assert.equal((await apiAs(h.base, tokA, 'POST', '/api/inventory/assemble', {
+    mode: 'assemble', wh: storeB.id, targetProductId: pFin.id, targetQty: 1, components: [{ productId: pMat.id, qty: 2 }],
+  })).status, 403);
+  assert.equal((await apiAs(h.base, tokA, 'POST', '/api/inventory/assemble', {
+    mode: 'assemble', wh: storeA.id, targetProductId: pFin.id, targetQty: 1, components: [{ productId: pMat.id, qty: 2 }],
+  })).status, 200);
+
+  // 3) POST /api/staged-transfers & /:id/:action: Store B -> 403, Store A -> 200
+  assert.equal((await apiAs(h.base, tokA, 'POST', '/api/staged-transfers', {
+    from: storeB.id, to: storeA.id, date: '2026-12-10', items: [{ productId: pMat.id, unit: '个', qty: 1 }], idempotencyKey: 'st-ba-deny-01',
+  })).status, 403);
+  assert.equal((await apiAs(h.base, tokA, 'POST', `/api/staged-transfers/${stBC.id}/dispatch`, {
+    version: stBC.version, idempotencyKey: 'st-bc-disp-01',
+  })).status, 403);
+  const bizToday = (await h.ok('GET', '/api/data')).meta.businessDate;
+  assert.equal((await apiAs(h.base, tokA, 'POST', '/api/staged-transfers', {
+    from: storeA.id, to: storeB.id, date: bizToday, items: [{ productId: pMat.id, unit: '个', qty: 1 }], idempotencyKey: 'st-ab-ok-01',
+  })).status, 200);
+
+  // 4) POST /api/check-tasks/:id/import & /review: Store B -> 403, Store A import -> 200
+  assert.equal((await apiAs(h.base, tokA, 'POST', `/api/check-tasks/${chkB.id}/import`, {
+    rows: [{ code: 'MAT-1', counted: 48 }],
+  })).status, 403);
+  const chkBLatest = (await h.ok('GET', '/api/data')).data.checkDocs.find(c => c.id === chkB.id);
+  assert.equal((await apiAs(h.base, tokA, 'POST', `/api/check-tasks/${chkB.id}/review`, {
+    version: chkBLatest.version, lines: [{ productId: pMat.id, counted: 49, reason: '越权复盘' }],
+  })).status, 403);
+  assert.equal((await apiAs(h.base, tokA, 'POST', `/api/check-tasks/${chkA.id}/import`, {
+    rows: [{ code: 'MAT-1', counted: 48 }],
+  })).status, 200);
+
+  // 5) GET /api/orders/:kind/:id/copy & GET /api/order-price-history
+  assert.equal((await apiAs(h.base, tokA, 'GET', `/api/orders/sales/${soB.id}/copy`)).status, 403);
+  assert.equal((await apiAs(h.base, tokA, 'GET', `/api/orders/purchase/${poB.id}/copy`)).status, 403);
+  assert.equal((await apiAs(h.base, tokA, 'GET', `/api/orders/sales/${soA.id}/copy`)).status, 200);
+  const hist = await apiAs(h.base, tokA, 'GET', `/api/order-price-history?kind=sales&partyId=${cust.id}&productId=${pFin.id}`);
+  assert.equal(hist.status, 200);
+  assert.ok(hist.json.some(x => x.id === soA.id));
+  assert.ok(!hist.json.some(x => x.id === soB.id), 'price history must not leak Store B prices');
+
+  // 6) Order images & signature
+  assert.equal((await apiAs(h.base, tokA, 'POST', `/api/orders/sales/${soB.id}/images`, { data: png1x1 })).status, 403);
+  assert.equal((await apiAs(h.base, tokA, 'GET', `/api/orders/sales/${soB.id}/images/${soBImg.key}`)).status, 403);
+  assert.equal((await apiAs(h.base, tokA, 'DELETE', `/api/orders/sales/${soB.id}/images/${soBImg.key}`)).status, 403);
+  assert.equal((await apiAs(h.base, tokA, 'PUT', `/api/orders/sales/${soB.id}/signature`, { signature: png1x1 })).status, 403);
+  assert.equal((await apiAs(h.base, tokA, 'POST', `/api/orders/purchase/${poB.id}/images`, { data: png1x1 })).status, 403);
+  assert.equal((await apiAs(h.base, tokA, 'GET', `/api/orders/purchase/${poB.id}/images/${poBImg.key}`)).status, 403);
+  assert.equal((await apiAs(h.base, tokA, 'DELETE', `/api/orders/purchase/${poB.id}/images/${poBImg.key}`)).status, 403);
+  assert.equal((await apiAs(h.base, tokA, 'POST', `/api/orders/sales/${soA.id}/images`, { data: png1x1 })).status, 200);
+  assert.equal((await apiAs(h.base, tokA, 'PUT', `/api/orders/sales/${soA.id}/signature`, { signature: png1x1 })).status, 200);
+  assert.equal((await apiAs(h.base, tokA, 'POST', `/api/orders/purchase/${poA.id}/images`, { data: png1x1 })).status, 200);
+
+  // 7) POST /api/stockdocs/:id/link-sale
+  assert.equal((await apiAs(h.base, tokA, 'POST', `/api/stockdocs/${outB.id}/link-sale`, { customerId: cust.id })).status, 403);
+  const linkA = await apiAs(h.base, tokA, 'POST', `/api/stockdocs/${outA.id}/link-sale`, { customerId: cust.id });
+  assert.equal(linkA.status, 200);
+  assert.equal(linkA.json.sale.storeId, storeA.id);
+});
+
+test('Audit High-2 & Medium-1: visibleData filters shipments/partyPayments, single shipment endpoints enforce store scope, and batch labels tolerate voided source orders', async t => {
+  let kdnSeq = 0;
+  const kdn = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      kdnSeq++;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        Success: true,
+        Order: { LogisticCode: 'YTO' + String(200000 + kdnSeq) },
+        PrintTemplate: `<div>LBL-${kdnSeq}</div>`,
+      }));
+    });
+  });
+  await new Promise(r => kdn.listen(0, '127.0.0.1', r));
+  t.after(() => new Promise(r => kdn.close(r)));
+
+  const h = await start('server', { env: { XERP_KDN_BASE: `http://127.0.0.1:${kdn.address().port}` } });
+  t.after(() => h.close());
+
+  await h.ok('PUT', '/api/settings', {
+    modules: ['inventory', 'products', 'sales', 'parties', 'finance', 'shipping'],
+    orderApprove: { sales: false, purchase: false },
+  });
+  await h.ok('PUT', '/api/settings/kdn', {
+    ebid: 'EB2', key: 'KEY2', sandbox: false,
+    sender: { name: '寄件人', mobile: '13800000000', province: '浙江省', city: '杭州市', area: '西湖区', address: '文三路1号' },
+  });
+  const carrier = await h.ok('POST', '/api/carriers', {
+    name: '圆通测试', code: 'YTO', enabled: true,
+    zones: [{ name: '广东区', provinces: ['广东'], firstW: 1, firstFee: 5, addW: 1, addFee: 2 }],
+  });
+  const storeA = await h.ok('POST', '/api/warehouses', { name: '甲店', kind: 'store', code: 'JA' });
+  const storeB = await h.ok('POST', '/api/warehouses', { name: '乙店', kind: 'store', code: 'JB' });
+  const prod = await h.ok('POST', '/api/products', { sku: 'SH-P1', name: '快递商品', unit: '个', cost: 10, price: 50, stock: 100, wh: storeA.id });
+  const cust = await h.ok('POST', '/api/customers', { name: '快递客户', phone: '13922223333', address: '广东省深圳市南山区科技园99号' });
+
+  const sA1 = await h.ok('POST', '/api/orders/sales', { partyId: cust.id, date: '2026-12-10', storeId: storeA.id, address: cust.address, items: [{ productId: prod.id, unit: '个', qty: 1, price: 50 }] });
+  const sA2 = await h.ok('POST', '/api/orders/sales', { partyId: cust.id, date: '2026-12-10', storeId: storeA.id, address: cust.address, items: [{ productId: prod.id, unit: '个', qty: 1, price: 50 }] });
+  const sB = await h.ok('POST', '/api/orders/sales', { partyId: cust.id, date: '2026-12-10', storeId: storeB.id, address: cust.address, items: [{ productId: prod.id, unit: '个', qty: 1, price: 50 }] });
+
+  const ppA = await h.ok('POST', '/api/party-payments', { partyType: 'customer', partyId: cust.id, amount: 20, date: '2026-12-10', orderId: sA2.id });
+  const ppB = await h.ok('POST', '/api/party-payments', { partyType: 'customer', partyId: cust.id, amount: 20, date: '2026-12-10', orderId: sB.id });
+
+  const bRes = await h.ok('POST', '/api/ship/eorder/batch', { carrierId: carrier.id, srcType: 'sales', srcIds: [sA1.id, sA2.id, sB.id], weight: 1 });
+  const shipA1 = bRes.items.find(x => x.srcId === sA1.id).shipmentId;
+  const shipA2 = bRes.items.find(x => x.srcId === sA2.id).shipmentId;
+  const shipB = bRes.items.find(x => x.srcId === sB.id).shipmentId;
+
+  const roleA = await h.ok('POST', '/api/roles', { name: '甲店物流财务', perms: ['sales', 'parties', 'parties.all', 'finance', 'ship.view', 'ship.edit'] });
+  await h.ok('POST', '/api/users', { username: 'ja_user', name: '甲店员', password: 'Password123!', roleId: roleA.id });
+  await h.ok('PUT', '/api/settings/store-scopes', { roles: { [roleA.id]: [storeA.id] }, users: {} });
+  const login = await fetch(h.base + '/api/login', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'ja_user', password: 'Password123!' }),
+  });
+  const tokA = (await login.json()).token;
+
+  // High-2: visibleData filters out Store B shipments & partyPayments
+  const dA = await apiAs(h.base, tokA, 'GET', '/api/data');
+  assert.equal(dA.status, 200);
+  assert.ok(dA.json.data.shipments.some(x => x.id === shipA1));
+  assert.ok(!dA.json.data.shipments.some(x => x.id === shipB), 'visibleData must filter Store B shipments');
+  assert.ok(dA.json.data.partyPayments.some(x => x.id === ppA.id));
+  assert.ok(!dA.json.data.partyPayments.some(x => x.id === ppB.id), 'visibleData must filter Store B partyPayments');
+
+  // High-2: single shipment endpoints block Store B, allow Store A
+  assert.equal((await apiAs(h.base, tokA, 'POST', '/api/shipments', {
+    carrierId: carrier.id, srcType: 'sales', srcId: sB.id, packages: [{ trackNo: 'MANB001', weight: 1 }],
+  })).status, 403);
+  assert.equal((await apiAs(h.base, tokA, 'PUT', `/api/shipments/${shipB}`, { weight: 2 })).status, 403);
+  assert.equal((await apiAs(h.base, tokA, 'POST', `/api/shipments/${shipB}/void`, {})).status, 403);
+  assert.equal((await apiAs(h.base, tokA, 'POST', `/api/shipments/${shipB}/cancel-eorder`, {})).status, 403);
+  assert.equal((await apiAs(h.base, tokA, 'GET', `/api/shipments/${shipB}/label`)).status, 403);
+
+  assert.equal((await apiAs(h.base, tokA, 'GET', `/api/shipments/${shipA2}/label`)).status, 200);
+  assert.equal((await apiAs(h.base, tokA, 'PUT', `/api/shipments/${shipA2}`, { weight: 1.5 })).status, 200);
+  assert.equal((await apiAs(h.base, tokA, 'POST', '/api/shipments', {
+    carrierId: carrier.id, srcType: 'sales', srcId: sA2.id, packages: [{ trackNo: 'MANA001', weight: 1 }],
+  })).status, 200);
+
+  // Medium-1: void sA1; batch labels for [shipA1, shipA2] MUST still succeed for Store A user (NOT throw 销售单已作废)
+  await h.ok('POST', `/api/orders/sales/${sA1.id}/cancel`, { reason: '作废测试' });
+  const batchLblOk = await apiAs(h.base, tokA, 'POST', '/api/ship/labels/batch', { ids: [shipA1, shipA2] });
+  assert.equal(batchLblOk.status, 200);
+  assert.equal(batchLblOk.json.count, 2);
+
+  // Cross-store batch labels still blocked even after Store B order is voided
+  await h.ok('DELETE', `/api/party-payments/${ppB.id}`);
+  await h.ok('POST', `/api/orders/sales/${sB.id}/cancel`, { reason: '作废B' });
+  assert.equal((await apiAs(h.base, tokA, 'POST', '/api/ship/labels/batch', { ids: [shipA2, shipB] })).status, 403);
+});
