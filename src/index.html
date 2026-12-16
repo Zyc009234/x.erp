@@ -16975,30 +16975,40 @@ function batchEorderModal(srcType, ids) {
   </div><div class="m-foot">
     <button class="btn" data-act="closeModal">关闭</button>
     <button type="button" class="btn primary" id="beRunBtn">${ic('truck')}一键批量取号</button>
+    <button type="button" class="btn" id="beRetryBtn" style="display:none">${ic('refresh')}仅重试失败项</button>
     <button type="button" class="btn primary" id="bePrintBtn" style="display:none">${ic('printer')}连续打印全部面单</button>
   </div>`, 'lg');
-  let lastShipmentIds = [];
-  $('#beRunBtn').onclick = async () => {
-    const btn = $('#beRunBtn'); btn.disabled = true;
+  let lastShipmentIds = [], lastFailedIds = [];
+  async function runBatch(targetIds, mergePrev) {
+    const btn = $('#beRunBtn'), rbtn = $('#beRetryBtn');
+    btn.disabled = true; if (rbtn) rbtn.disabled = true;
     try {
       const paper = $('#bePaper').value;
       const tplSize = paper === '100x180' ? '180' : '130';
       const r = await api('POST', '/api/ship/eorder/batch', {
-        carrierId: $('#beCarrier').value, srcType, srcIds: ids,
+        carrierId: $('#beCarrier').value, srcType, srcIds: targetIds,
         weight: +$('#beWeight').value || 1, templateSize: tplSize, remark: $('#beRemark').value.trim()
       });
-      lastShipmentIds = r.shipmentIds || [];
+      lastShipmentIds = mergePrev ? [...new Set([...lastShipmentIds, ...(r.shipmentIds || [])])] : (r.shipmentIds || []);
+      lastFailedIds = r.failedIds || r.items.filter(it => !it.ok).map(it => it.srcId);
       await reload(); render();
-      $('#beResult').innerHTML = `<div class="tip-line" style="background:${r.failCount ? 'var(--orange-soft)' : 'var(--green-soft)'}">取号完成：成功 <b>${r.okCount}</b> 单，失败 <b>${r.failCount}</b> 单</div>
+      const created = r.createdCount != null ? r.createdCount : (r.okCount - (r.skippedCount || 0));
+      const skipped = r.skippedCount || 0;
+      $('#beResult').innerHTML = `<div class="tip-line" style="background:${r.failCount ? 'var(--orange-soft)' : 'var(--green-soft)'}">取号完成：新建 <b>${created}</b> 单，跳过 <b>${skipped}</b> 单，失败 <b>${r.failCount}</b> 单</div>
         <div class="table-wrap" style="margin-top:8px;max-height:220px;overflow:auto"><table class="tbl compact"><thead><tr><th>来源单据</th><th>结果</th><th>快递单号 / 原因</th></tr></thead><tbody>
         ${r.items.map(it => {
           const doc = srcType === 'sales' ? byId(db.sales, it.srcId) : byId(db.stockDocs, it.srcId);
-          return `<tr><td>${esc(doc?.no || it.srcId)}</td><td>${badge(it.ok ? '成功' : '失败', it.ok ? 'green' : 'red')}</td><td>${it.ok ? `<b>${esc(it.trackNo)}</b>` : esc(it.error || '失败')}</td></tr>`;
+          const stBadge = it.ok ? (it.skipped ? badge('已跳过', 'orange') : badge('成功', 'green')) : badge('失败', 'red');
+          const detail = it.ok ? (it.skipped ? `<b>${esc(it.trackNo || '')}</b> <span class="sub-t">${esc(it.reason || '已有运单')}</span>` : `<b>${esc(it.trackNo)}</b>`) : esc(it.error || '失败');
+          return `<tr><td>${esc(doc?.no || it.srcId)}</td><td>${stBadge}</td><td>${detail}</td></tr>`;
         }).join('')}</tbody></table></div>`;
       if (lastShipmentIds.length) $('#bePrintBtn').style.display = '';
+      if (rbtn) rbtn.style.display = lastFailedIds.length ? '' : 'none';
     } catch (e) { toast(e.message, 'error'); }
-    finally { btn.disabled = false; }
-  };
+    finally { btn.disabled = false; if (rbtn) rbtn.disabled = false; }
+  }
+  $('#beRunBtn').onclick = () => runBatch(ids, false);
+  $('#beRetryBtn').onclick = () => { if (lastFailedIds.length) runBatch(lastFailedIds, true); };
   $('#bePrintBtn').onclick = async () => {
     if (!lastShipmentIds.length) return;
     try {

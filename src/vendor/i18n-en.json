@@ -12651,5 +12651,13 @@
   "张关联采购单": "linked POs",
   "请先解绑后再删除": "please unbind before deleting",
   "删除采购批次": "Delete purchase batch",
-  "清理旧备份": "pruned old backups"
+  "清理旧备份": "pruned old backups",
+  "仅重试失败项": "Retry Failed Only",
+  "取号完成：新建": "Completed: Created",
+  "单，跳过": "orders, Skipped",
+  "单，失败": "orders, Failed",
+  "已有运单": "Existing Waybill",
+  "已存在有效运单，跳过重复取号": "Active waybill already exists; skipped duplicate creation",
+  "已存在有效运单": "Active waybill already exists",
+  "跳过重复取号": "Skipped duplicate creation"
 }

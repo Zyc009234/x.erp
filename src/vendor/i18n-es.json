@@ -12651,5 +12651,13 @@
   "张关联采购单": "linked POs",
   "请先解绑后再删除": "please unbind before deleting",
   "删除采购批次": "Delete purchase batch",
-  "清理旧备份": "pruned old backups"
+  "清理旧备份": "pruned old backups",
+  "仅重试失败项": "Reintentar solo fallidos",
+  "取号完成：新建": "Completado: Creados",
+  "单，跳过": "pedidos, Omitidos",
+  "单，失败": "pedidos, Fallidos",
+  "已有运单": "Guía existente",
+  "已存在有效运单，跳过重复取号": "Ya existe una guía activa; se omitió la creación duplicada",
+  "已存在有效运单": "Ya existe una guía activa",
+  "跳过重复取号": "Se omitió la creación duplicada"
 }
