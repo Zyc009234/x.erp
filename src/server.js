@@ -229,7 +229,7 @@ function attendancePayrollGuard(old,next) {
 function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(), ctx.user ? ctx.user.name : '-', action, String(detail).slice(0, 300), ctx.ip || ''); }
 
 /* ================= 业务常量 ================= */
-const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'purchaseRequests', 'purchaseRequestLinks', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders'];
+const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'purchaseRequests', 'purchaseRequestLinks', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders', 'schedules', 'todos'];
 const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders', 'outsourceOrders'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
@@ -4823,11 +4823,15 @@ function visibleData(ctx) {
     farmLogs: any('farm.view','farm.edit','farm.approve'),
     glVouchers:any('gl.view','finance'),
     productionOrders: P.has('production.view'),
-    outsourceOrders: P.has('production.view')
+    outsourceOrders: P.has('production.view'),
+    schedules: true,
+    todos: true
   };
   const byDate = (a, b) => ((b.date || '') + (b.time || '')).localeCompare((a.date || '') + (a.time || ''));
   const data = {};
   COLS.forEach(c => { data[c] = want[c] ? list(c) : []; if (DATED.includes(c)) data[c].sort(byDate); });
+  data.schedules = data.schedules.filter(x => x.scope === 'team' || x.creatorId === ctx.user.id);
+  data.todos = data.todos.filter(x => x.scope === 'team' || x.creatorId === ctx.user.id);
   for(const col of ['sales','purchases','salesReturns','purchaseReturns','stockDocs','stockLogs','contracts'])data[col]=data[col].filter(o=>pmBusinessVisible(ctx,o));
   data.repairTechnicians=any('sales','inv.out','finance')?list('employees').map(({id,name,no,status})=>({id,name,no,status})):[];
   data.leaves = data.leaves.filter(l=>P.has('hr') || l.creatorId===ctx.user.id);
@@ -9735,10 +9739,30 @@ route('POST', '/api/customers/:id/followups', ctx => tx(() => {
   if (!canSeeCustomer(c, ctx)) fail('只能操作自己负责的客户', 403);
   const text = str(ctx.body.text, 500);
   if (!text) fail('请填写跟进内容');
-  const f = { id: uid(), time: new Date().toISOString(), by: ctx.user.name, text };
+  const remindDate = str(ctx.body.remindDate, 20);
+  if (remindDate && !isDate(remindDate)) fail('提醒日期格式应为 YYYY-MM-DD');
+  const f = { id: uid(), time: new Date().toISOString(), by: ctx.user.name, text, ...(remindDate ? { remindDate, remindDone: false } : {}) };
   c.followups = [...(Array.isArray(c.followups) ? c.followups : []), f].slice(-500);
   put('customers', c);
-  audit(ctx, '客户跟进', `${c.name}：${text}`);
+  audit(ctx, '客户跟进', `${c.name}：${text}${remindDate ? '（提醒 ' + remindDate + '）' : ''}`);
+  return f;
+}), { perm: 'parties' });
+route('PUT', '/api/customers/:id/followups/:fid', ctx => tx(() => {
+  const c = get('customers', ctx.params.id) || fail('客户不存在', 404);
+  if (!canSeeCustomer(c, ctx)) fail('只能操作自己负责的客户', 403);
+  const listF = Array.isArray(c.followups) ? c.followups : [];
+  const f = listF.find(x => x.id === ctx.params.fid) || fail('跟进记录不存在', 404);
+  if ('remindDone' in ctx.body) f.remindDone = !!ctx.body.remindDone;
+  if ('remindDate' in ctx.body) {
+    const rd = str(ctx.body.remindDate, 20);
+    if (rd && !isDate(rd)) fail('提醒日期格式应为 YYYY-MM-DD');
+    f.remindDate = rd;
+    if (!rd) f.remindDone = false;
+  }
+  if ('text' in ctx.body) { const t = str(ctx.body.text, 500); if (t) f.text = t; }
+  c.followups = listF;
+  put('customers', c);
+  audit(ctx, '更新客户跟进', c.name);
   return f;
 }), { perm: 'parties' });
 route('DELETE', '/api/customers/:id/followups/:fid', ctx => tx(() => {
@@ -9752,6 +9776,72 @@ route('DELETE', '/api/customers/:id/followups/:fid', ctx => tx(() => {
   audit(ctx, '删除客户跟进', c.name);
   return { ok: true };
 }), { perm: 'parties' });
+
+/* ---------- #33 日历日程 & #34 待办清单 ---------- */
+route('POST', '/api/schedules', ctx => tx(() => {
+  const title = str(ctx.body.title, 120) || fail('请填写日程标题');
+  const date = str(ctx.body.date, 20);
+  if (!isDate(date)) fail('日程日期格式应为 YYYY-MM-DD');
+  const time = str(ctx.body.time, 10);
+  if (time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) fail('时间格式应为 HH:MM');
+  const scope = ctx.body.scope === 'team' ? 'team' : 'personal';
+  const rec = { id: uid(), title, date, time, category: str(ctx.body.category, 20) || '提醒', note: str(ctx.body.note, 500), scope, done: !!ctx.body.done, creatorId: ctx.user.id, creator: ctx.user.name, createdAt: new Date().toISOString() };
+  put('schedules', rec);
+  audit(ctx, '新建日程', `${date} ${title}`);
+  return rec;
+}));
+route('PUT', '/api/schedules/:id', ctx => tx(() => {
+  const old = get('schedules', ctx.params.id) || fail('日程不存在', 404);
+  if (old.scope !== 'team' && old.creatorId !== ctx.user.id && ctx.user.role !== 'admin') fail('无权修改他人个人日程', 403);
+  const next = { ...old };
+  if ('title' in ctx.body) next.title = str(ctx.body.title, 120) || fail('请填写日程标题');
+  if ('date' in ctx.body) { const d = str(ctx.body.date, 20); if (!isDate(d)) fail('日程日期格式应为 YYYY-MM-DD'); next.date = d; }
+  if ('time' in ctx.body) { const t = str(ctx.body.time, 10); if (t && !/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) fail('时间格式应为 HH:MM'); next.time = t; }
+  if ('category' in ctx.body) next.category = str(ctx.body.category, 20) || '提醒';
+  if ('note' in ctx.body) next.note = str(ctx.body.note, 500);
+  if ('scope' in ctx.body) next.scope = ctx.body.scope === 'team' ? 'team' : 'personal';
+  if ('done' in ctx.body) next.done = !!ctx.body.done;
+  put('schedules', next);
+  return next;
+}));
+route('DELETE', '/api/schedules/:id', ctx => tx(() => {
+  const old = get('schedules', ctx.params.id) || fail('日程不存在', 404);
+  if (old.creatorId !== ctx.user.id && ctx.user.role !== 'admin') fail('只能删除自己创建的日程', 403);
+  del('schedules', old.id);
+  audit(ctx, '删除日程', old.title);
+  return { ok: true };
+}));
+route('POST', '/api/todos', ctx => tx(() => {
+  const title = str(ctx.body.title, 160) || fail('请填写待办内容');
+  const dueDate = str(ctx.body.dueDate, 20);
+  if (dueDate && !isDate(dueDate)) fail('截止日期格式应为 YYYY-MM-DD');
+  const priority = ['high', 'normal', 'low'].includes(ctx.body.priority) ? ctx.body.priority : 'normal';
+  const scope = ctx.body.scope === 'team' ? 'team' : 'personal';
+  const rec = { id: uid(), title, note: str(ctx.body.note, 500), dueDate, priority, scope, done: !!ctx.body.done, doneAt: ctx.body.done ? new Date().toISOString() : '', creatorId: ctx.user.id, creator: ctx.user.name, createdAt: new Date().toISOString() };
+  put('todos', rec);
+  audit(ctx, '新建待办', title);
+  return rec;
+}));
+route('PUT', '/api/todos/:id', ctx => tx(() => {
+  const old = get('todos', ctx.params.id) || fail('待办不存在', 404);
+  if (old.scope !== 'team' && old.creatorId !== ctx.user.id && ctx.user.role !== 'admin') fail('无权修改他人个人待办', 403);
+  const next = { ...old };
+  if ('title' in ctx.body) next.title = str(ctx.body.title, 160) || fail('请填写待办内容');
+  if ('note' in ctx.body) next.note = str(ctx.body.note, 500);
+  if ('dueDate' in ctx.body) { const d = str(ctx.body.dueDate, 20); if (d && !isDate(d)) fail('截止日期格式应为 YYYY-MM-DD'); next.dueDate = d; }
+  if ('priority' in ctx.body && ['high', 'normal', 'low'].includes(ctx.body.priority)) next.priority = ctx.body.priority;
+  if ('scope' in ctx.body) next.scope = ctx.body.scope === 'team' ? 'team' : 'personal';
+  if ('done' in ctx.body) { next.done = !!ctx.body.done; next.doneAt = next.done ? new Date().toISOString() : ''; }
+  put('todos', next);
+  return next;
+}));
+route('DELETE', '/api/todos/:id', ctx => tx(() => {
+  const old = get('todos', ctx.params.id) || fail('待办不存在', 404);
+  if (old.creatorId !== ctx.user.id && ctx.user.role !== 'admin') fail('只能删除自己创建的待办', 403);
+  del('todos', old.id);
+  audit(ctx, '删除待办', old.title);
+  return { ok: true };
+}));
 
 
 
@@ -12608,6 +12698,7 @@ const NOTIFY_EVENTS = {
   pendingApproval: '待审批',
   daily: '经营日报',
   license: '证照到期',
+  customerRemind: '客户回访提醒',
 };
 function notifyConf() {
   const n = getMeta('settings', {}).notify || {};

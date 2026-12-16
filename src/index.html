@@ -638,6 +638,7 @@ html.mobile .spec-sub{display:block;margin-top:2px}
         <button class="btn sm" id="portalCo" style="display:none"></button>
         <div class="gsearch"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><input id="gsearch" placeholder="搜索单号 / 商品 / 客户，回车"></div>
         <div class="conn" id="conn" title="服务器连接状态"><i></i><span>已连接</span></div>
+        <button class="icon-btn" data-act="openWorkbench" data-id="calendar" title="日历与待办清单"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></button>
         <button class="icon-btn" data-act="toggleTheme" id="themeBtn" title="切换主题"></button>
         <div class="bell-wrap">
           <button class="icon-btn" data-act="toggleBell" title="消息提醒"><svg class="i" viewBox="0 0 24 24"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 01-3.4 0"/></svg><span class="dot" id="bellDot"></span></button>
@@ -10358,19 +10359,31 @@ async function priceTpl(type) {
 function followupView(id) {
   const c = byId(db.customers, id); if (!c) return;
   const rows = (Array.isArray(c.followups) ? c.followups : []).slice().reverse();
+  const td = today();
+  const remBadge = f => {
+    if (!f.remindDate) return '';
+    if (f.remindDone) return badge('已处理 · ' + f.remindDate, 'green plain');
+    if (f.remindDate < td) return badge('已逾期提醒 · ' + f.remindDate, 'red');
+    if (f.remindDate === td) return badge('今日提醒 · ' + f.remindDate, 'orange');
+    return badge('提醒 · ' + f.remindDate, 'blue plain');
+  };
   openModal(`${modalHead('客户跟进 · ' + esc(c.name))}<div class="m-body">
     <div class="card" style="margin:0 0 14px"><div class="card-body">
       <label class="field"><span>新增跟进记录</span><textarea id="fuText" rows="3" maxlength="500" placeholder="例如：电话沟通、报价、到店、回访结果……"></textarea></label>
-      <div style="margin-top:8px;text-align:right"><button class="btn primary" id="fuAdd">${ic('plus')}添加跟进</button></div>
+      <div style="margin-top:8px;display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+        <label class="field" style="margin:0;flex:1;min-width:180px"><span>下次维护提醒日期（选填）</span><input type="date" id="fuRemind"></label>
+        <button class="btn primary" id="fuAdd">${ic('plus')}添加跟进</button>
+      </div>
     </div></div>
     <div class="line-head"><b>跟进历史（${rows.length}）</b><span class="sub-t" style="margin-left:8px">按时间倒序</span></div>
-    ${rows.length ? rows.map(f => `<div class="card" style="margin:8px 0"><div class="card-body"><div class="sub-t">${esc(fmtTime(f.time))} · ${esc(f.by || '')}</div><p style="margin:6px 0 0;white-space:pre-wrap">${esc(f.text)}</p><div style="margin-top:8px;text-align:right"><button class="tbtn danger-text" data-act="followupDel" data-id="${c.id}|${f.id}">删除</button></div></div></div>`).join('') : `<div class="empty">${emptySvg}<p>还没有跟进记录</p></div>`}
+    ${rows.length ? rows.map(f => `<div class="card" style="margin:8px 0"><div class="card-body"><div class="sub-t" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span>${esc(fmtTime(f.time))} · ${esc(f.by || '')}</span>${remBadge(f)}</div><p style="margin:6px 0 0;white-space:pre-wrap">${esc(f.text)}</p><div style="margin-top:8px;text-align:right;display:flex;gap:8px;justify-content:flex-end">${f.remindDate ? `<button class="tbtn" data-act="followupRemindToggle" data-id="${c.id}|${f.id}|${f.remindDone ? '0' : '1'}">${f.remindDone ? '恢复提醒' : '标记已处理'}</button>` : ''}<button class="tbtn danger-text" data-act="followupDel" data-id="${c.id}|${f.id}">删除</button></div></div></div>`).join('') : `<div class="empty">${emptySvg}<p>还没有跟进记录</p></div>`}
   </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
   $('#fuAdd').onclick = async () => {
     const text = $('#fuText').value.trim();
+    const remindDate = ($('#fuRemind') && $('#fuRemind').value) || '';
     if (!text) return toast('请填写跟进内容', 'error');
     try {
-      await api('POST', '/api/customers/' + id + '/followups', {text});
+      await api('POST', '/api/customers/' + id + '/followups', { text, ...(remindDate ? { remindDate } : {}) });
       await reload(); followupView(id); toast('跟进记录已添加');
     } catch (e) { toast(e.message, 'error'); }
   };
@@ -16449,13 +16462,131 @@ function render() {
   globalThis.XerpI18n?.translateRoot();
   $('#app').classList.remove('open');
 }
+function workbenchModal(tab = 'calendar', ym0) {
+  const td = today();
+  const ym = ym0 || ui._wbYm || td.slice(0, 7);
+  ui._wbYm = ym;
+  const selDate = ui._wbDate || td;
+  const schedules = db.schedules || [], todos = db.todos || [];
+  const custReminds = (db.customers || []).flatMap(c => (c.followups || []).filter(f => f.remindDate && !f.remindDone).map(f => ({ date: f.remindDate, title: '客户回访 · ' + c.name, note: f.text, customerId: c.id })));
+  const renderCal = () => {
+    const [Y, M] = ym.split('-').map(Number);
+    const firstDay = new Date(Y, M - 1, 1).getDay();
+    const daysInMonth = new Date(Y, M, 0).getDate();
+    const byDate = {};
+    const addEvt = (d, item) => { if (!d) return; (byDate[d] || (byDate[d] = [])).push(item); };
+    schedules.forEach(s => addEvt(s.date, { kind: 'schedule', ...s }));
+    custReminds.forEach(r => addEvt(r.date, { kind: 'cust', ...r }));
+    todos.filter(t => !t.done && t.dueDate).forEach(t => addEvt(t.dueDate, { kind: 'todo', ...t }));
+    const cells = [];
+    for (let i = 0; i < firstDay; i++) cells.push('<div style="min-height:66px;border:1px solid var(--border);background:var(--panel2);opacity:.4"></div>');
+    for (let d = 1; d <= daysInMonth; d++) {
+      const ds = `${Y}-${String(M).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const evts = byDate[ds] || [];
+      const active = ds === selDate;
+      const isTd = ds === td;
+      cells.push(`<div data-wb-day="${ds}" style="min-height:66px;padding:4px 6px;border:1px solid ${active ? 'var(--primary)' : 'var(--border)'};border-radius:6px;cursor:pointer;background:${active ? 'var(--primary-soft)' : 'var(--panel)'}">
+        <div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:12px;${isTd ? 'color:var(--primary)' : ''}">${d}${isTd ? ' 今' : ''}</b>${evts.length ? `<span class="badge blue plain" style="font-size:10px;padding:0 4px">${evts.length}</span>` : ''}</div>
+        <div style="margin-top:2px;font-size:11px;line-height:1.3">${evts.slice(0, 2).map(e => `<div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:${e.kind === 'cust' ? 'var(--orange)' : e.done ? 'var(--muted)' : 'var(--text)'}">${esc(e.title)}</div>`).join('')}</div>
+      </div>`);
+    }
+    const dayItems = byDate[selDate] || [];
+    return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+      <button type="button" class="btn sm" id="wbPrevM">‹ 上月</button>
+      <b style="min-width:96px;text-align:center">${Y} 年 ${M} 月</b>
+      <button type="button" class="btn sm" id="wbNextM">下月 ›</button>
+      <button type="button" class="btn sm" id="wbToday">今天</button>
+      <span class="sub-t" style="margin-left:auto">点击日期查看或新增重要提醒</span>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin-bottom:4px;text-align:center;font-size:12px;color:var(--muted)"><div>日</div><div>一</div><div>二</div><div>三</div><div>四</div><div>五</div><div>六</div></div>
+    <div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin-bottom:14px">${cells.join('')}</div>
+    <div class="card" style="margin:0"><div class="card-head"><h3>${esc(selDate)} 日程与提醒（${dayItems.length}）</h3></div><div class="card-body">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <input id="wbScTitle" class="select" style="flex:2;min-width:160px" placeholder="新增日程提醒，如：联系客户签合同 / 交货提醒">
+        <input id="wbScTime" type="time" class="select" style="width:110px">
+        <select id="wbScScope" class="select" style="width:92px"><option value="personal">个人</option><option value="team">团队</option></select>
+        <button type="button" class="btn primary sm" id="wbScAdd">${ic('plus')}添加日程</button>
+      </div>
+      ${dayItems.length ? dayItems.map(e => e.kind === 'cust'
+        ? `<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)">${badge('客户回访', 'orange')} <div style="flex:1"><b>${esc(e.title)}</b><div class="sub-t">${esc(e.note)}</div></div><button type="button" class="tbtn" data-wb-cust="${esc(e.customerId)}">查看客户</button></div>`
+        : e.kind === 'todo'
+        ? `<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)">${badge('待办截止', 'purple')} <div style="flex:1"><b>${esc(e.title)}</b></div></div>`
+        : `<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)"><input type="checkbox" data-wb-sc-done="${esc(e.id)}" ${e.done ? 'checked' : ''}><div style="flex:1;${e.done ? 'text-decoration:line-through;color:var(--muted)' : ''}"><b>${e.time ? esc(e.time) + ' ' : ''}${esc(e.title)}</b>${e.scope === 'team' ? ' ' + badge('团队', 'blue plain') : ''}</div><button type="button" class="tbtn danger-text" data-wb-sc-del="${esc(e.id)}">删除</button></div>`
+      ).join('') : '<div class="sub-t">当天暂无日程或提醒</div>'}
+    </div></div>`;
+  };
+  const todoFilter = ui._wbTodoFilter || 'open';
+  const renderTodos = () => {
+    const listT = todos.filter(t => todoFilter === 'all' ? true : todoFilter === 'done' ? t.done : !t.done)
+      .sort((a, b) => (a.done - b.done) || ({ high: 0, normal: 1, low: 2 }[a.priority] - { high: 0, normal: 1, low: 2 }[b.priority]) || (a.dueDate || '9999').localeCompare(b.dueDate || '9999'));
+    return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+      <input id="wbTdTitle" class="select" style="flex:2;min-width:180px" placeholder="输入待办事项，按回车或点击添加">
+      <input id="wbTdDue" type="date" class="select" style="width:140px" title="截止日期（选填）">
+      <select id="wbTdPrio" class="select" style="width:86px"><option value="normal">中优</option><option value="high">高优</option><option value="low">低优</option></select>
+      <select id="wbTdScope" class="select" style="width:86px"><option value="personal">个人</option><option value="team">团队</option></select>
+      <button type="button" class="btn primary sm" id="wbTdAdd">${ic('plus')}添加待办</button>
+    </div>
+    <div style="display:flex;gap:6px;margin-bottom:10px">
+      ${[['open', '待办 (' + todos.filter(t => !t.done).length + ')'], ['done', '已完成 (' + todos.filter(t => t.done).length + ')'], ['all', '全部 (' + todos.length + ')']].map(([k, l]) => `<button type="button" class="btn sm ${todoFilter === k ? 'primary' : ''}" data-wb-tf="${k}">${l}</button>`).join('')}
+    </div>
+    ${listT.length ? listT.map(t => `<div style="display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px">
+      <input type="checkbox" data-wb-td-done="${esc(t.id)}" ${t.done ? 'checked' : ''}>
+      <div style="flex:1;min-width:0;${t.done ? 'text-decoration:line-through;color:var(--muted)' : ''}">
+        <div><b>${esc(t.title)}</b> ${t.priority === 'high' ? badge('高优', 'red plain') : t.priority === 'low' ? badge('低优', 'gray plain') : ''} ${t.scope === 'team' ? badge('团队', 'blue plain') : ''} ${t.dueDate ? badge(t.dueDate, !t.done && t.dueDate < td ? 'red' : !t.done && t.dueDate === td ? 'orange' : 'gray plain') : ''}</div>
+        ${t.note ? `<div class="sub-t">${esc(t.note)}</div>` : ''}
+      </div>
+      <button type="button" class="tbtn danger-text" data-wb-td-del="${esc(t.id)}">删除</button>
+    </div>`).join('') : '<div class="empty">暂无待办事项</div>'}`;
+  };
+  openModal(`${modalHead('日历与待办清单')}<div class="m-body">
+    <div style="display:flex;gap:8px;margin-bottom:12px">
+      <button type="button" class="btn sm ${tab === 'calendar' ? 'primary' : ''}" data-wb-tab="calendar">日历与重要提醒</button>
+      <button type="button" class="btn sm ${tab === 'todo' ? 'primary' : ''}" data-wb-tab="todo">待办清单 (${todos.filter(t => !t.done).length})</button>
+    </div>
+    ${tab === 'calendar' ? renderCal() : renderTodos()}
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
+  $$('[data-wb-tab]').forEach(b => b.onclick = () => workbenchModal(b.dataset.wbTab, ym));
+  if (tab === 'calendar') {
+    const shiftM = delta => { const [Y, M] = ym.split('-').map(Number); const dt = new Date(Y, M - 1 + delta, 1); workbenchModal('calendar', `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`); };
+    $('#wbPrevM').onclick = () => shiftM(-1);
+    $('#wbNextM').onclick = () => shiftM(1);
+    $('#wbToday').onclick = () => { ui._wbDate = td; workbenchModal('calendar', td.slice(0, 7)); };
+    $$('[data-wb-day]').forEach(el => el.onclick = () => { ui._wbDate = el.dataset.wbDay; workbenchModal('calendar', ym); });
+    $('#wbScAdd').onclick = async () => {
+      const title = $('#wbScTitle').value.trim(); if (!title) return toast('请填写日程标题', 'error');
+      await api('POST', '/api/schedules', { title, date: selDate, time: $('#wbScTime').value, scope: $('#wbScScope').value });
+      await reload(); workbenchModal('calendar', ym);
+    };
+    $$('[data-wb-sc-done]').forEach(cb => cb.onchange = async () => { await api('PUT', '/api/schedules/' + cb.dataset.wbScDone, { done: cb.checked }); await reload(); workbenchModal('calendar', ym); });
+    $$('[data-wb-sc-del]').forEach(b => b.onclick = async () => { await api('DELETE', '/api/schedules/' + b.dataset.wbScDel); await reload(); workbenchModal('calendar', ym); });
+    $$('[data-wb-cust]').forEach(b => b.onclick = () => followupView(b.dataset.wbCust));
+  } else {
+    $$('[data-wb-tf]').forEach(b => b.onclick = () => { ui._wbTodoFilter = b.dataset.wbTf; workbenchModal('todo', ym); });
+    const addTd = async () => {
+      const title = $('#wbTdTitle').value.trim(); if (!title) return toast('请填写待办内容', 'error');
+      await api('POST', '/api/todos', { title, dueDate: $('#wbTdDue').value, priority: $('#wbTdPrio').value, scope: $('#wbTdScope').value });
+      await reload(); workbenchModal('todo', ym);
+    };
+    $('#wbTdAdd').onclick = addTd;
+    $('#wbTdTitle').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addTd(); } };
+    $$('[data-wb-td-done]').forEach(cb => cb.onchange = async () => { await api('PUT', '/api/todos/' + cb.dataset.wbTdDone, { done: cb.checked }); await reload(); workbenchModal('todo', ym); });
+    $$('[data-wb-td-del]').forEach(b => b.onclick = async () => { await api('DELETE', '/api/todos/' + b.dataset.wbTdDel); await reload(); workbenchModal('todo', ym); });
+  }
+}
 function updateBell() {
   const low = can('inv.view') ? lowStock() : [], ship = can('sales') ? db.sales.filter(o => o.status === '待发货') : [], appr = can('purchase') ? db.purchases.filter(o => o.status === '待审核') : [];
   const exps = can('inv.view') ? db.batches.filter(b => b.qty > 0 && b.expDate && daysLeft(b.expDate) <= expiryDays()) : [], expired = exps.filter(b => daysLeft(b.expDate) < 0);
   const docAppr = can('inv.approve') ? db.stockDocs.filter(o => o.status === '待审核') : [], rejected = db.stockDocs.filter(o => o.status === '已驳回' && o.creatorId === ME.id);
-  const n = low.length + (ship.length ? 1 : 0) + (appr.length ? 1 : 0) + (exps.length ? 1 : 0) + (docAppr.length ? 1 : 0) + (rejected.length ? 1 : 0);
+  const td = today();
+  const custDue = (db.customers || []).flatMap(c => (c.followups || []).filter(f => f.remindDate && !f.remindDone && f.remindDate <= td).map(f => ({ cid: c.id, name: c.name, date: f.remindDate, text: f.text })));
+  const schDue = (db.schedules || []).filter(s => !s.done && s.date <= td);
+  const todoDue = (db.todos || []).filter(t => !t.done && t.dueDate && t.dueDate <= td);
+  const n = low.length + (ship.length ? 1 : 0) + (appr.length ? 1 : 0) + (exps.length ? 1 : 0) + (docAppr.length ? 1 : 0) + (rejected.length ? 1 : 0) + (custDue.length ? 1 : 0) + (schDue.length ? 1 : 0) + (todoDue.length ? 1 : 0);
   const dot = $('#bellDot'); dot.style.display = n ? 'block' : 'none'; dot.textContent = n;
   $('#bellDrop').innerHTML = `<div class="dd-head">消息提醒（${n}）</div>
+    ${custDue.length ? `<div class="dd-item" data-act="followupView" data-id="${esc(custDue[0].cid)}"><span class="badge orange plain">回访</span><div>${custDue.length} 条客户维护提醒到期<small>${esc(custDue[0].name)}（${esc(custDue[0].date)}）：${esc(custDue[0].text.slice(0, 24))}</small></div></div>` : ''}
+    ${schDue.length ? `<div class="dd-item" data-act="openWorkbench" data-id="calendar"><span class="badge blue plain">日历</span><div>${schDue.length} 条日程提醒到期<small>${esc(schDue[0].date)} ${esc(schDue[0].title)}</small></div></div>` : ''}
+    ${todoDue.length ? `<div class="dd-item" data-act="openWorkbench" data-id="todo"><span class="badge purple plain">待办</span><div>${todoDue.length} 条待办事项到期<small>${esc(todoDue[0].title)}</small></div></div>` : ''}
     ${exps.length ? `<div class="dd-item" data-act="goBatches"><span class="badge red plain">保质期</span><div>${expired.length ? expired.length + ' 个批次已过期，' : ''}${exps.length - expired.length} 个批次 ${expiryDays()} 天内到期<small>点击查看批次库存</small></div></div>` : ''}
     ${docAppr.length ? `<div class="dd-item" data-act="goPendingDocs"><span class="badge purple plain">审核</span><div>${docAppr.length} 张出入库单待审核<small>审核通过后才改库存，点击前往处理</small></div></div>` : ''}
     ${rejected.length ? `<div class="dd-item" data-act="docView" data-id="${rejected[0].id}"><span class="badge red plain">驳回</span><div>${rejected.length} 张出入库单被驳回<small>${esc(rejected[0].no)}：${esc(rejected[0].rejectReason || '')}</small></div></div>` : ''}
@@ -17286,6 +17417,9 @@ const A = {
   payEdit: v => payEdit(...split(v)), payDel: v => payDel(...split(v)),
   priceManage: v => { closeModal(); priceManage(...split(v)); }, priceImport: t => priceImport(t), priceTpl: t => priceTpl(t),
   followup: id => followupView(id),
+  openWorkbench: tab => { $('#bellDrop').classList.remove('show'); workbenchModal(tab || 'calendar'); },
+  followupView: id => { $('#bellDrop').classList.remove('show'); followupView(id); },
+  followupRemindToggle: v => { const [cid, fid, flag] = split(v); mutate('PUT', `/api/customers/${cid}/followups/${fid}`, { remindDone: flag === '1' }, flag === '1' ? '提醒已标记处理' : '提醒已恢复').then(r => { if (r) followupView(cid); }); },
   followupDel: v => { const [cid, fid] = split(v); confirmBox('删除这条客户跟进记录吗？', () => mutate('DELETE', `/api/customers/${cid}/followups/${fid}`, undefined, '跟进记录已删除').then(r => { if (r) followupView(cid); })); },
   partyPayment: v => { const [t, id] = split(v); partyPaymentView(t, id); },
   partyPaymentApply: id => partyPaymentApplyView(id),
