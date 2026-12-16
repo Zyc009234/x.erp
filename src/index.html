@@ -895,34 +895,43 @@ function openDocByScan(code) {
   toast('未找到单号为「' + q + '」的单据', 'error');
 }
 const fmtPrice = v => { const r = Math.round((+v || 0) * 1e4) / 1e4; return Math.abs(r * 100 - Math.round(r * 100)) < 1e-6 ? r.toFixed(2) : String(r); };
+const moneyPrice = (v, code = 'CNY') => {
+  const c = CURRENCIES[code] || CURRENCIES.CNY, n = Math.round((+v || 0) * 1e4) / 1e4;
+  const s = Math.abs(n * 100 - Math.round(n * 100)) < 1e-6 ? Math.abs(n).toLocaleString(c[2], { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : Math.abs(n).toLocaleString(c[2], { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  return (n < 0 ? '-' : '') + c[1] + s;
+};
 function savePrefs() { prefs.theme = db.settings.theme; prefs.pageSize = db.settings.pageSize; LS.set('prefs', prefs); }
 function busy(on) { pending += on ? 1 : -1; $('#lbar').classList.toggle('on', pending > 0); }
 function setConn(ok) { const c = $('#conn'); c.classList.toggle('bad', !ok); c.querySelector('span').textContent = ok ? '已连接' : '连接中断'; }
-async function api(method, path, body) {
+async function api(method, path, body, opts = {}) {
   busy(true);
   try {
     let res;
-    const headers = {'Content-Type':'application/json'}, token = LS.get('token');
+    const headers = {'Content-Type':'application/json', ...(opts.headers || {})}, token = LS.get('token');
     if (typeof PORTAL_COMPANY!=='undefined' && PORTAL_COMPANY?.code && !path.startsWith('/api/portal/')) headers['X-Xerp-Company']=encodeURIComponent(PORTAL_COMPANY.code);
     if (token) headers.Authorization = 'Bearer ' + token;
     try { res = await fetch(path, {method, headers, body:body === undefined ? undefined : JSON.stringify(body)}); }
     catch (e) { setConn(false); throw new Error('无法连接到服务器，请检查网络'); }
     let data = {};
-    try { data = await res.json(); }
+    try { const text = await res.text(); data = JSON.parse(text); if (opts.onText) opts.onText(text); }
     catch (e) {throw new Error('未收到完整响应，请刷新核对结果后再操作（HTTP '+res.status+'）');}
     if(data==null)throw new Error('未收到完整响应，请刷新核对结果后再操作');
     setConn(res.status !== 502);
-    if (res.status === 401 && !path.endsWith('/login') && ME) { LS.set('token', null); ME = null; showLogin('登录已过期，请重新登录'); }
+    if (res.status === 401 && !path.endsWith('/login') && ME) { LS.set('token', null); ME = null; lastDataText = null; lastDataHash = ''; showLogin('登录已过期，请重新登录'); }
     if(typeof uxBatchTrace!=='undefined'&&uxBatchTrace&&method!=='GET'){const id=uxBatchTrace.ids.find(id=>path.split('/').includes(id));if(id)uxBatchTrace.results.push({id,ok:res.ok,error:res.ok?'':data.error||'请求失败'});}
     if (!res.ok) { const err = new Error(data.error || '请求失败（' + res.status + '）'); err.status = res.status; err.data = data; throw err; }
     return data;
   } finally { busy(false); }
 }
+let lastDataText = null, lastDataHash = '';
 async function reload() {
-  const d = await api('GET', '/api/data');
+  let text = null;
+  let d = await api('GET', '/api/data', undefined, {headers: lastDataHash && lastDataText ? {'X-Data-Hash': lastDataHash} : {}, onText: t => { text = t; }});
+  if (d.dataUnchanged && lastDataText) d = {...d, data: JSON.parse(lastDataText).data};
+  else if (d.dataHash) { lastDataText = text; lastDataHash = d.dataHash; }
   comboCache = null;
   ME = d.user; META = d.meta || META;syncBusinessClock(d.meta);
-  const sig = JSON.stringify(d.data) + JSON.stringify(d.settings) + JSON.stringify(ME.perms);
+  const sig = (d.dataHash || JSON.stringify(d.data)) + JSON.stringify(d.settings) + JSON.stringify(ME.perms);
   const changed = sig !== dataSig; dataSig = sig;
   db = {warehouses:[], transferDocs:[], batches:[], serials:[], carriers:[], shipments:[], shipBills:[], deliveries:[], expenses:[], advances:[], partyPayments:[], projects:[], contracts:[], contractTpls:[], attendance:[], leaves:[], payrolls:[], fixedAssets:[], engJobs:[], repairOrders:[], fieldPlots:[], farmLogs:[], grainVehicles:[], grainTransports:[], grainReturns:[], grainConfirmations:[], dryingSettlements:[], grainSettlements:[], outsourceOrders:[], ...d.data, settings:{...d.settings, version:d.version, theme:db.settings.theme, pageSize:db.settings.pageSize, user:ME.name}};
   refreshI18nBusiness();
@@ -1274,7 +1283,7 @@ const orderHasDocs = o => o.dispatchSummary?.docs.some(d=>['正常','待审核']
 const badge = (t, c) => `<span class="badge ${c || STATUS_COLOR[t] || 'gray'}">${esc(t)}</span>`;
 
 function refreshI18nBusiness(force=false){
-  if(!force&&globalThis.XerpI18n?.getLanguage()==='zh-CN')return;
+  if(!force&&(globalThis.XerpI18n?.getLanguage()||'zh-CN')==='zh-CN')return;
   const values=[ME?.name,ME?.username,db.settings.company];
   const fields=new Set(['name','title','party','partyName','farmerName','contact','phone','address','remark','note','reason','description','content','body','spec','brand','sku','barcode','batchNo','no','deviceName','deviceModel','faultDesc','diagnosis']);
   const walk=(value,key='',depth=0)=>{if(depth>10||value==null)return;if(typeof value==='string'){if(fields.has(key))values.push(value);return;}if(Array.isArray(value)){for(const row of value)walk(row,key,depth+1);}else if(typeof value==='object')for(const [k,v] of Object.entries(value))walk(v,k,depth+1);};
@@ -1282,8 +1291,9 @@ function refreshI18nBusiness(force=false){
   globalThis.XerpI18n?.setBusinessValues(values);
 }
 async function setInterfaceLanguage(value){
-  const next=value==='en'?'en':value==='zh-TW'?'zh-TW':'zh-CN';
   if(!globalThis.XerpI18n)throw new Error('Language resources are unavailable. Please refresh.');
+  const langs = globalThis.XerpI18n.languages?.() || {'zh-CN':1,'zh-TW':1,'en':1};
+  const next = Object.hasOwn(langs, value) ? value : 'zh-CN';
   if(next!=='zh-CN')refreshI18nBusiness(true);
   await globalThis.XerpI18n.setLanguage(next);prefs.language=next;LS.set('prefs',prefs);
 }
@@ -1594,7 +1604,7 @@ function pageDashboard() {
   const top = Object.entries(pAmt).sort((a, b) => b[1] - a[1]).slice(0, 6), topMax = top[0] ? top[0][1] : 1;
 
   $('#view').innerHTML = `
-  <div class="card welcome mb"><div><h2>${greet}，${esc(db.settings.user)} 👋</h2><p>今天是 ${new Date().toLocaleDateString(globalThis.XerpI18n?.getLanguage()==='en'?'en-US':globalThis.XerpI18n?.getLanguage()==='zh-TW'?'zh-TW':'zh-CN', {year:'numeric', month:'long', day:'numeric', weekday:'long'})}，您有 ${toShip + toApprove + toIn} 项订单待办${low.length ? `、${low.length} 项库存预警` : ''}。</p></div>
+  <div class="card welcome mb"><div><h2>${greet}，${esc(db.settings.user)} 👋</h2><p>今天是 ${new Date().toLocaleDateString(globalThis.XerpI18n?.getLocale?.()||'zh-CN', {year:'numeric', month:'long', day:'numeric', weekday:'long'})}，您有 ${toShip + toApprove + toIn} 项订单待办${low.length ? `、${low.length} 项库存预警` : ''}。</p></div>
     <div class="tb-right"><button class="btn" data-act="orderNew" data-id="sales">${ic('plus')}新建销售单</button><button class="btn" data-act="orderNew" data-id="purchase">${ic('plus')}新建采购单</button></div></div>
   <div class="grid g4 mb">
     ${kpi('本月销售额', moneyK(curS), 'sales', 'primary', trendHtml(curS, prevS))}
@@ -2026,8 +2036,8 @@ function pageProducts() {
     {t:'品牌', r:p => p.brand ? badge(p.brand, 'blue plain') : '<span class="sub-t">-</span>', s:p => p.brand || ''},
     {t:'分类', r:p => badge(p.category, 'primary plain')},
     {t:'单位', r:p => esc(p.unit) + ((p.units || []).length ? `<div class="sub-t">${p.units.map(u => '1' + esc(u.name) + '=' + u.rate + esc(p.unit)).join(' ')}</div>` : '')},
-    ...(co ? [{t:'成本价', cls:'num', r:p => money(p.cost), s:p => p.cost}] : []),
-    ...(sp ? [{t:'销售价', cls:'num', r:p => money(p.price,salesCurrency()), s:p => p.price}] : []),
+    ...(co ? [{t:'成本价', cls:'num', r:p => moneyPrice(p.cost), s:p => p.cost}] : []),
+    ...(sp ? [{t:'销售价', cls:'num', r:p => moneyPrice(p.price,salesCurrency()), s:p => p.price}] : []),
     ...(co ? [{t:'毛利率', cls:'num', r:p => p.price ? ((p.price - salesUnitCost(p.cost)) / p.price * 100).toFixed(1) + '%' : '-', s:p => p.price ? (p.price - salesUnitCost(p.cost)) / p.price : 0}] : []),
     {t:'库存', cls:'num', r:p => `<b>${num(p.stock)}</b>${stockText(p, p.stock) ? `<div class="sub-t">${esc(stockText(p, p.stock))}</div>` : ''}`, s:p => p.stock},
     {t:'状态', r:p => badge(...stockStatus(p))},
@@ -8854,7 +8864,18 @@ function orderView(kind, id) {
   });
   if ($('#soInvBtn')) $('#soInvBtn').onclick = () => {
     const cust = byId(db.customers, o.customerId) || {};
-    closeModal(); ui.finTab = 'inv'; ui._invPrefill = { dir: 'out', orderId: o.id, orderKind: kind, orderNo: o.no, partyId: o.customerId || '', partyName: partyName('sales', o), taxId: cust.taxId || '', amount: orderTotal(o) }; go('finance');
+    const existing = (db.invoices || []).filter(x => x.orderId === o.id && x.status !== '已作废');
+    const goInv = () => {
+      const doneAmt = sum(existing, x => +x.amount || 0);
+      const remAmt = Math.max(0, +(orderTotal(o) - doneAmt).toFixed(2));
+      closeModal(); ui.finTab = 'inv'; ui._invPrefill = { dir: 'out', orderId: o.id, orderKind: kind, orderNo: o.no, partyId: o.customerId || '', partyName: partyName('sales', o), taxId: cust.taxId || '', amount: existing.length && remAmt > 0 ? remAmt : orderTotal(o) }; go('finance');
+    };
+    if (existing.length) {
+      const doneAmt = sum(existing, x => +x.amount || 0);
+      const nos = existing.map(x => x.invNo || x.no).filter(Boolean).slice(0, 3).join('、');
+      return confirmBox(`该订单已开过发票（已登记 ${existing.length} 张${nos ? '：' + esc(nos) : ''}，合计 ${money(doneAmt)}）。是否重新登记？`, goInv, { title: '重复登记发票提醒', okText: '是，重新登记', cancelText: '否，取消', danger: false });
+    }
+    goInv();
   };
 }
 async function loadAuthImgs(root) {
@@ -12619,8 +12640,8 @@ function fmtRepairTime(t) {
 function printRepairSlip(o) {
   const hasCustomTpl = !!((db.settings && db.settings.printTpl && db.settings.printTpl.repair) || ((db.settings && db.settings.printTplActive && db.settings.printTplActive.repair)));
   if (hasCustomTpl) {
-    const tpl = slipTpl('repair');
-    printFrame('维修工单 ' + o.no, slipHtml('repair', o, true, tpl), tpl.paper || prefs.paper || 'a4', tpl);
+    const tpl = slipTpl('repair'), paper = tpl.paper || prefs.paper || 'a4';
+    printFrame('维修工单 ' + o.no, slipPagesHtml('repair', o, { showMoney: true, minRows: PAPERS[paper]?.[2] || 0, tpl, paper }), paper, tpl);
     return;
   }
   const comp = (db.settings && db.settings.company) || 'x.erp';
@@ -12639,8 +12660,7 @@ function printRepairSlip(o) {
     <div style="display:flex;justify-content:space-between;margin-top:8px;font-weight:bold"><span>维修员：${esc(o.technician || '-')}</span><span>合计：${money(o.totalAmount || 0)}　已付：${money(o.paid || 0)}　待付：${money(Math.max(0, (o.totalAmount || 0) - (o.paid || 0)))}</span></div>
     <div style="display:flex;justify-content:space-between;margin-top:20px"><span>客户签字：________________</span><span>经办人：${esc(ME.name)}</span></div>
   </div>`;
-  const w = window.open('', '_blank', 'width=820,height=640');
-  if (w) { w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>维修工单 ${esc(o.no)}</title></head><body>${body}</body></html>`); w.document.close(); setTimeout(() => w.print(), 200); }
+  printFrame('维修工单 ' + o.no, body, prefs.paper || 'a4');
 }
 function repairView(id) {
   const approvedEditReason = arguments[1] || '';
@@ -13563,8 +13583,19 @@ function invModal(id) {
       orderKind, orderId, amount:amt, taxRate:Math.max(0, +$('#ivRate').value || 0),
       title:$('#ivTitle').value.trim(), note:$('#ivNote').value.trim()
     };
-    ui.finTab = 'inv';
-    return mutate(x ? 'PUT' : 'POST', '/api/invoices' + (x ? '/' + x.id : ''), body, x ? '发票已更新' : '发票已登记');
+    const submitInv = () => {
+      ui.finTab = 'inv';
+      return mutate(x ? 'PUT' : 'POST', '/api/invoices' + (x ? '/' + x.id : ''), body, x ? '发票已更新' : '发票已登记');
+    };
+    if (!x && orderId) {
+      const existing = (db.invoices || []).filter(inv => inv.orderId === orderId && inv.status !== '已作废');
+      if (existing.length) {
+        const nos = existing.map(inv => inv.invNo || inv.no).filter(Boolean).join('、');
+        const sumAmt = existing.reduce((s, inv) => s + (+inv.amount || 0), 0);
+        return confirmBox(`该订单已开过发票（共 ${existing.length} 张${nos ? '：' + esc(nos) : ''}，已登记金额 ${money(sumAmt)}）。<br>是否重新登记？`, submitInv, '重复登记发票提醒', '是，重新登记', '否，取消');
+      }
+    }
+    return submitInv();
   };
 }
 
@@ -14603,7 +14634,7 @@ function pageSettings() {
     </div></div>
     <div class="card"><div class="card-head"><h3>界面偏好（仅本机）</h3></div><div class="card-body">
       <div class="form-grid">
-        <label class="field"><span>界面语言 / Language</span><select id="sLanguage"><option value="zh-CN" translate="no" ${prefs.language!=='en'&&prefs.language!=='zh-TW'?'selected':''}>简体中文</option><option value="zh-TW" translate="no" ${prefs.language==='zh-TW'?'selected':''}>繁體中文</option><option value="en" translate="no" ${prefs.language==='en'?'selected':''}>English</option></select><small>默认简体中文；保存后立即生效，仅保存本机偏好，不会修改业务数据。</small></label>
+        <label class="field"><span>界面语言 / Language</span><select id="sLanguage">${Object.entries(globalThis.XerpI18n?.languages?.()||{'zh-CN':{label:'简体中文'},'zh-TW':{label:'繁體中文'},'en':{label:'English'}}).map(([code,cfg])=>`<option value="${code}" translate="no" ${(prefs.language||'zh-CN')===code?'selected':''}>${esc(cfg.label||code)}</option>`).join('')}</select><small>默认简体中文；保存后立即生效，仅保存本机偏好，不会修改业务数据。</small></label>
         <label class="field"><span>界面主题</span><select id="sTheme"><option value="light" ${st.theme === 'light' ? 'selected' : ''}>浅色</option><option value="dark" ${st.theme === 'dark' ? 'selected' : ''}>深色</option><option value="auto" ${st.theme === 'auto' ? 'selected' : ''}>跟随系统</option></select></label>
         <label class="field"><span>左侧菜单颜色</span><select id="sSide"><option value="dark" ${prefs.side !== 'light' ? 'selected' : ''}>深色</option><option value="light" ${prefs.side === 'light' ? 'selected' : ''}>浅色（深色主题下仍为深色）</option></select></label>
         <label class="field"><span>每页显示条数</span><select id="sPs">${[10, 15, 20, 50].map(n => `<option ${+st.pageSize === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>

@@ -244,7 +244,7 @@ const ORD = {
 };
 const ENTITY = {
   products: { name: '商品', required: { name: '商品名称' },
-    fields: { sku: ['s', '商品编码'], barcode: ['s', '条码'], name: ['s', '商品名称'], spec: ['s'], brand: ['s', '品牌'], category: ['s'], unit: ['s'], buyUnit: ['s', '默认采购单位'], saleUnit: ['s', '默认销售单位'], cost: ['n', '成本价'], price: ['n', '销售价'], stock: ['n', '期初库存'], safety: ['n', '安全库存'],
+    fields: { sku: ['s', '商品编码'], barcode: ['s', '条码'], name: ['s', '商品名称'], spec: ['s'], brand: ['s', '品牌'], category: ['s'], unit: ['s'], buyUnit: ['s', '默认采购单位'], saleUnit: ['s', '默认销售单位'], cost: ['p', '成本价'], price: ['p', '销售价'], stock: ['n', '期初库存'], safety: ['n', '安全库存'],
       batch: ['b'], serial: ['b'], dec: ['b'], shelfDays: ['n', '保质期天数'], weight: ['w', '重量'], size: ['z'], remark: ['s'],
       regNo: ['s', '注册证号 / 备案号'], regHolder: ['s', '注册人 / 备案人'], manufacturer: ['s', '生产厂家'], prodLicense: ['s', '生产许可证号'], regExp: ['s', '注册证有效期'], firstStatus: ['s', '首营状态'] } },
   customers: { name: '客户', required: { name: '客户名称' },
@@ -1096,6 +1096,7 @@ function clean(col, body) {
   for (const [k, [t, label]] of Object.entries(ENTITY[col].fields)) {
     if (!(k in body)) continue;
     if (t === 'n') { const n = Number(body[k]); if (!Number.isFinite(n) || n < 0) fail((label || k) + '必须是非负数字'); v[k] = safeScaled(round2(n),100,label || k); }
+    else if (t === 'p') { const n = Number(body[k]); if (!Number.isFinite(n) || n < 0) fail((label || k) + '必须是非负数字'); v[k] = safeScaled(round4(n),10000,label || k); }
     else if (t === 'b') v[k] = body[k] === true || body[k] === 1 || body[k] === '1';
     else if (t === 'd') { const s = str(body[k], 20); if (s && !isDate(s)) fail((label || k) + '格式不正确'); v[k] = s; }
     else if (t === 'w') { const n = Number(body[k] || 0); if (!Number.isFinite(n) || n < 0 || n > 100000) fail((label || k) + '必须是 0 ~ 100000 的数字（kg）'); v[k] = round3(n); }
@@ -2678,7 +2679,7 @@ function cleanUnits(raw, base) {
     if (!Number.isFinite(rate) || rate < 0.0001 || rate > 100000 || Math.abs(rate - 1) < 1e-6) fail(`「1 ${name} = ? ${base}」的换算数需在 0.0001 ~ 100000 之间且不能为 1`);
     if (hasPrice && (!Number.isFinite(price) || price < 0)) fail(`「${name}」的销售价不正确`);
     seen.add(name);
-    return { name, rate, ...(barcode ? { barcode } : {}), ...(hasPrice ? { price: round2(price) } : {}) };
+    return { name, rate, ...(barcode ? { barcode } : {}), ...(hasPrice ? { price: round4(price) } : {}) };
   });
 }
 function productBaseUnitUsed(p) {
@@ -4181,7 +4182,7 @@ function importProducts(ctx) {
       }
       if ((stock !== undefined && !Number.isInteger(stock)) || (safety !== undefined && !Number.isInteger(safety))) fields.dec = true;
       if (weight !== undefined) fields.weight = round3(weight);
-      if (canP && price !== undefined) fields.price = round2(price);
+      if (canP && price !== undefined) fields.price = round4(price);
       try { if (gap) fields.customValues = gap.cleanCustom(ctx, raw, old); } catch (e) { return err(e.message); }
       const p = bySku.get(sku);
       if (p) {
@@ -9227,11 +9228,33 @@ const featureDetails = () => {
   return out;
 };
 
-route('GET', '/api/data', ctx => ({
+// /api/data carries every visible document, so it grows with history. The client sends the hash of
+// the data it already holds (X-Data-Hash); when nothing changed the response omits `data`.
+route('GET', '/api/data', ctx => {
+  const head = apiDataHead(ctx), c = apiDataFor(ctx);
+  head.dataHash = c.hash;
+  if (ctx.headers?.['x-data-hash'] === c.hash) return { ...head, dataUnchanged: true };
+  const body = JSON.stringify(head).slice(0, -1) + ',"data":' + c.json + '}';
+  return { [RAW]: { type: 'application/json; charset=utf-8', body, headers: { 'Cache-Control': 'no-store' } } };
+});
+const S_REV = { tc: db.prepare('SELECT total_changes() AS t'), dv: db.prepare('PRAGMA data_version') };
+const dbRevision = () => S_REV.tc.get().t + '.' + S_REV.dv.get().data_version;
+const apiDataCache = new Map();
+function apiDataFor(ctx) {
+  const key = [dbRevision(), today(), ctx.user.id, ctx.user.role, [...ctx.perms].sort().join(',')].join('|');
+  const hit = apiDataCache.get(ctx.user.id);
+  if (hit && hit.key === key && Date.now() - hit.at < 30e3) return hit;
+  const json = JSON.stringify(visibleData(ctx));
+  const entry = { key, at: Date.now(), json, hash: crypto.createHash('sha256').update(json).digest('base64url').slice(0, 32) };
+  apiDataCache.delete(ctx.user.id); apiDataCache.set(ctx.user.id, entry);
+  while (apiDataCache.size > 30) apiDataCache.delete(apiDataCache.keys().next().value);
+  return entry;
+}
+const apiDataHead = ctx => ({
   version: VERSION, settings: { ...publicSettings(ctx), modules: enabledModules(), feedbackUnread: fbUnread(), platform: PLAT, features: unlockedFeatures(), featureDetails: featureDetails(), ...(ctx.user.role === 'admin' ? { deviceCode: ensureInstallId().slice(0, 12).toUpperCase() } : {}) },
-  user: { ...publicUser(ctx.user), dept: userDept(ctx.user), perms: [...ctx.perms] }, data: visibleData(ctx),
+  user: { ...publicUser(ctx.user), dept: userDept(ctx.user), perms: [...ctx.perms] },
   meta: { ecommerce: EC_SCHEMA, modules: MODULES, perms: PERMS, docTypes: DOC_TYPES, expCats: EXP_CATS, defaultWh: DEFAULT_WH, provinces: PROVINCES, regions: REGIONS, businessDate:today(), serverTime:new Date().toISOString(), timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone }
-}));
+});
 route('POST', '/api/settings/redeem', async ctx => {
   if (DEMO) fail('演示环境不支持激活功能', 403);
   const code = str(ctx.body && ctx.body.code, 40).toUpperCase();
@@ -13283,9 +13306,23 @@ function vendorFile(p) {
   try { const sea = require('node:sea'); if (sea.isSea()) return (vendorCache[name] = Buffer.from(sea.getAsset('vendor/' + name))); } catch (e) {}
   try { return (vendorCache[name] = fs.readFileSync(path.join(__dirname, 'vendor', name))); } catch (e) { return null; }
 }
+const COMPRESSIBLE = /^(application\/json|text\/|application\/javascript)/;
+function sendBody(res, status, body, headers) {
+  const buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body));
+  const ae = String(res.req?.headers?.['accept-encoding'] || '');
+  const type = String(headers['Content-Type'] || '');
+  const enc = buf.length < 1024 || !COMPRESSIBLE.test(type) ? '' : /\bbr\b/.test(ae) ? 'br' : /\bgzip\b/.test(ae) ? 'gzip' : '';
+  if (!enc) { res.writeHead(status, headers); return res.end(buf); }
+  const done = (err, out) => {
+    if (res.headersSent || res.destroyed) return;
+    if (err) { res.writeHead(status, headers); return res.end(buf); }
+    res.writeHead(status, { ...headers, 'Content-Encoding': enc, Vary: 'Accept-Encoding' }); res.end(out);
+  };
+  if (enc === 'br') zlib.brotliCompress(buf, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: buf.length } }, done);
+  else zlib.gzip(buf, { level: 6 }, done);
+}
 function send(res, status, obj) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-  res.end(JSON.stringify(obj));
+  sendBody(res, status, JSON.stringify(obj), { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
 }
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -13315,14 +13352,13 @@ const server = http.createServer(async (req, res) => {
       return res.end(JSON.stringify({ client: false }));
     }
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
-      return res.end(DEMO ? indexHtml().replace('</head>', '<script>window.XERP_DEMO = 1;</script></head>') : indexHtml());
+      return sendBody(res, 200, DEMO ? indexHtml().replace('</head>', '<script>window.XERP_DEMO = 1;</script></head>') : indexHtml(), { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
     }
     const v = req.method === 'GET' && vendorFile(url.pathname);
-    if (v) { res.writeHead(200, { 'Content-Type': url.pathname.endsWith('.json')?'application/json; charset=utf-8':'text/javascript; charset=utf-8', 'Cache-Control': url.pathname.includes('i18n')?'no-cache':'public, max-age=604800' }); return res.end(v); }
+    if (v) return sendBody(res, 200, v, { 'Content-Type': url.pathname.endsWith('.json')?'application/json; charset=utf-8':'text/javascript; charset=utf-8', 'Cache-Control': url.pathname.includes('i18n')?'no-cache':'public, max-age=604800' });
     res.writeHead(404); return res.end();
   }
-  const ctx = { ip: clientIp(req), method: req.method, query: url.searchParams, body: {}, user: null, params: {}, perms: new Set() };
+  const ctx = { ip: clientIp(req), method: req.method, query: url.searchParams, headers: req.headers, body: {}, user: null, params: {}, perms: new Set() };
   try {
     const r = routes.find(x => x.method === req.method && x.re.test(url.pathname)) || fail('接口不存在', 404);
     if (demoBlocked(req.method, url.pathname)) fail('在线演示版不能使用这个功能（改密码、账号、推送、导入备份、留言、上传图片等），下载安装后就能用', 403);
@@ -13340,7 +13376,12 @@ const server = http.createServer(async (req, res) => {
     pmRouteAccess(ctx,url.pathname);
     const out = await pmContexts.run(ctx, () => r.handler(ctx));
     if((req.method==='PUT'&&url.pathname==='/api/settings')||(req.method==='POST'&&url.pathname==='/api/restore'))pmMigrateProjects();
-    if (out && out[RAW]) { res.writeHead(200, { 'Content-Type': out[RAW].type, 'Cache-Control': 'private, max-age=31536000', ...(out[RAW].headers || {}) }); if(out[RAW].file){const file=out[RAW].file,stream=fs.createReadStream(file);stream.on('error',()=>res.destroy());res.on('close',()=>{stream.destroy();if(out[RAW].temporary)try{fs.unlinkSync(file);}catch{}});stream.pipe(res);return;}return res.end(out[RAW].body); }
+    if (out && out[RAW]) {
+      const R = out[RAW], H = { 'Content-Type': R.type, 'Cache-Control': 'private, max-age=31536000', ...(R.headers || {}) };
+      if (R.file) { res.writeHead(200, H); const file = R.file, stream = fs.createReadStream(file); stream.on('error', () => res.destroy()); res.on('close', () => { stream.destroy(); if (R.temporary) try { fs.unlinkSync(file); } catch {} }); stream.pipe(res); return; }
+      if (COMPRESSIBLE.test(String(R.type || ''))) return sendBody(res, 200, R.body, H);
+      res.writeHead(200, H); return res.end(R.body);
+    }
     send(res, 200, out === undefined ? { ok: true } : out);
   } catch (e) {
     const status = e.status || 500;
