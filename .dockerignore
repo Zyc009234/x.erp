@@ -8,5 +8,7 @@
 !src/accounting.js
 !src/agri-grain.js
 !src/ecommerce-analytics.js
+!src/ai-helper.js
+!src/help-kb.json
 !src/index.html
 !src/vendor/

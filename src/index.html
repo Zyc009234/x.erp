@@ -1561,7 +1561,7 @@ function renderList(key) {
   const cfg = lists[key], el = document.getElementById('list-' + key);
   if (!cfg || !el) return;
   const st = getState(key), ps = +db.settings.pageSize || 10;
-  const visCols = resolveListCols(key, cfg.columns);
+  const visCols = typeof resolveListCols === 'function' ? resolveListCols(key, cfg.columns) : cfg.columns;
   let data = cfg.rows();
   if (st.q) { const q = st.q.trim().toLowerCase(); data = data.filter(r => cfg.search(r).toLowerCase().includes(q)); }
   (cfg.filters || []).forEach(f => { const v = st.f[f.key]; if (v) data = data.filter(r => f.test(r, v)); });
@@ -1583,7 +1583,7 @@ function renderList(key) {
   const colCfgBtn = cfg.columns.length >= 4 ? `<button type="button" class="btn sm" data-list-colcfg="${esc(key)}" style="margin-left:8px" title="自定义显示隐藏列与列顺序">列设置</button>` : '';
   el.innerHTML = `${bulk ? `<div class="bulkbar"><label class="chk"><input type="checkbox" data-bulk-all="1" ${pageIds.length && pageIds.every(id => st.sel.has(id)) ? 'checked' : ''}>全选本页</label><span>已选 <b>${st.sel.size}</b> 条</span><div class="ops">${(bulk.actions || []).map((a, i) => `<button class="btn sm" data-bulk-act="${i}" ${st.sel.size ? '' : 'disabled'}>${esc(a.label)}</button>`).join('')}${bulk.remove ? `<button class="btn sm danger-text" data-bulk-del="1" ${st.sel.size ? '' : 'disabled'}>批量删除</button>` : ''}${colCfgBtn}</div></div>` : (colCfgBtn ? `<div style="display:flex;justify-content:flex-end;padding:6px 12px 0">${colCfgBtn}</div>` : '')}<div class="table-wrap"><table class="tbl ${cfg.compact ? 'compact' : ''} ${hasOps ? 'list-tbl' : ''} ${['sales','purchase','salesReturn','purchaseReturn','fin'].includes(key)?'ux-mobile-list':''}"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>
   ${cfg.noPager ? '' : `<div class="pager"><span>共 ${total} 条</span><div><button class="pg" data-act="page" data-id="${key}|${st.page - 1}" ${st.page <= 1 ? 'disabled' : ''}>‹</button>${btns}<button class="pg" data-act="page" data-id="${key}|${st.page + 1}" ${st.page >= pages ? 'disabled' : ''}>›</button></div></div>`}`;
-  const lcBtn = el.querySelector('[data-list-colcfg]');
+  const lcBtn = el.querySelector ? el.querySelector('[data-list-colcfg]') : null;
   if (lcBtn) lcBtn.onclick = () => openListColCfg(key);
   if (bulk) {
     const refreshBulk = () => {
@@ -8282,7 +8282,7 @@ function purchaseRequestView(o){
 }
 async function purchaseRequestSubmit(o){
   const defaults=db.settings.purchaseRequestFlow||[];
-  const selfBlocked=o&&defaults.length&&defaults.some(s=>(s.approvers||[]).includes(ME.username)&&(s.mode!=='any'||(s.approvers||[]).filter(u=>u!==ME.username).length===0));
+  const selfBlocked=o&&defaults.length&&typeof ME!=='undefined'&&ME?.username&&defaults.some(s=>(s.approvers||[]).includes(ME.username)&&(s.mode!=='any'||(s.approvers||[]).filter(u=>u!==ME.username).length===0));
   if(o&&defaults.length&&!selfBlocked)return mutate('POST',`/api/purchase-requests/${o.id}/actions/submit`,{version:o.version,idempotencyKey:(typeof safeUUID==='function'?safeUUID():crypto.randomUUID())},'已按默认流程提交审批');
   await loadPeople();
   let steps=(defaults.length?defaults:[{name:'申请审批',approvers:[],mode:'all'}]).map(s=>({...s,approvers:[...s.approvers]}));
@@ -8815,7 +8815,7 @@ function orderModal(kind, id, srcId0, options = {}) {
       <td data-ocol="lineDiscount"><input type="number" step="0.01" data-i="${i}" data-k="lineDiscount" value="${it.lineDiscount}" placeholder="0.00" title="正数是优惠，负数表示加价"></td>
       <td data-ocol="lineAmount"><input type="number" min="0" step="0.01" data-i="${i}" data-k="lineAmount" value="${(+sub(it)).toFixed(2)}" title="可直接修改本行小计，系统自动换算行优惠 / 加价"></td>
       <td data-ocol="tax"><div style="display:flex;gap:4px;align-items:center;min-width:148px"><input type="number" min="0" max="100" data-i="${i}" data-k="taxRate" value="${it.taxRate??''}" placeholder="未知" style="width:62px;min-width:56px;flex:none"><select data-i="${i}" data-k="taxCategory" style="width:82px;min-width:74px;flex:1">${[['normal','正常'],['zero','零税率'],['exempt','免税'],['unknown','未知']].map(([v,l])=>`<option value="${v}" ${it.taxCategory===v?'selected':''}>${l}</option>`).join('')}</select></div></td>${kind.startsWith('purchase')?`<td data-ocol="deductible" style="text-align:center"><input type="checkbox" data-i="${i}" data-k="deductible" ${it.deductible?'checked':''}></td>`:''}<td data-ocol="note"><input data-i="${i}" data-k="note" value="${esc(it.note||'')}" placeholder="本行包装／交付要求"></td>${C.src?`<td data-ocol="reason"><div style="display:flex;gap:4px;align-items:center"><select data-i="${i}" data-k="reasonId" style="min-width:86px">${reasonOptions(kind,it.reasonId,true)}</select><input data-i="${i}" data-k="reasonNote" value="${esc(it.reasonNote||'')}" placeholder="行原因说明" style="min-width:80px"></div></td>`:''}<td data-ocol="del" style="text-align:center"><button type="button" class="icon-btn sm" data-del="${i}" title="删除" style="margin:0 auto">${ic('trash')}</button></td></tr>`; }).join('');
-    applyOrderCols();
+    if (typeof applyOrderCols === 'function') applyOrderCols();
     updTotal();
     if(typeof uxLabelTable==='function')uxLabelTable(tb);
     if (focusLast) focusComboRow(tb);
