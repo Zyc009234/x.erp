@@ -134,3 +134,50 @@ test('Dot-matrix defaults, printStyle right-clipping protection, .foot clarity, 
   assert.ok(HTML.includes("if (k === 'half') return { w: tpl.paperW || 198, h: 140, pad };"));
   assert.ok(HTML.includes("const mR = tpl.marginRight != null && tpl.marginRight !== '' ? tpl.marginRight : (isP ? 4 : 10);"));
 });
+
+
+test('Print footer .s-sign shifts left to leave signature space after 客户签收 across pin & normal papers while preserving preprint', () => {
+  const ctx = vm.createContext({
+    db: { settings: { company: '福安市顺仁工贸有限公司', printTpl: {}, printTplActive: {}, printTplList: {} }, finance: [], partyPayments: [] },
+    SLIP_KINDS: { sales: { name: '销售单', party: '客户', meta: ['no', 'date', 'party', 'address'], signs: '制单，审核，发货，客户签收' } },
+    SLIP_COLS: { idx: '序号', name: '商品名称', spec: '规格', sku: '编号/货号', barcode: '条形码', qty: '数量', unit: '单位', price: '单价', amount: '金额', note: '备注' },
+    SALES_PRINT_COLUMNS: [['idx', '序号', 5], ['name', '商品名称', 18], ['spec', '规格', 10], ['sku', '编号/货号', 10], ['barcode', '条形码', 15], ['qty', '数量', 7], ['unit', '单位', 5], ['price', '单价', 9], ['amount', '金额', 10], ['note', '备注', 11]],
+    isCustomPrintCol: () => false,
+    isReceiptPaper: p => p === 'pos58' || p === 'pos80',
+    esc: v => String(v ?? ''),
+    sum: (a, f) => a.reduce((s, x) => s + f(x), 0),
+    currencyFor: () => 'CNY',
+    currencyUpper: () => '人民币壹佰元整',
+    acctName: () => '现金',
+    fmtPrice: n => Number(n || 0).toFixed(2),
+    fmtTime: () => '2026-12-17 16:00',
+    slipData: () => ({
+      meta: { no: 'SO202612170001', date: '2026-12-17', party: ['客户', '测试客户'], address: '测试地址' },
+      items: [{ p: { name: '测试商品', spec: 'M10', sku: 'SKU1', barcode: '' }, qty: 2, unit: '个', price: 50, amount: 100, note: '' }],
+      creator: '管理员', approver: '', remark: '', discount: 0, shippingFee: 0, stamp: '',
+    }),
+  });
+  vm.runInContext(extract('const PAPERS =', '\nconst isReceiptPaper'), ctx);
+  vm.runInContext(extract('const PRINT_FONTS =', '\nconst SLIP_KINDS'), ctx);
+  vm.runInContext(extract('const SALES_PRINT_CSS =', '\nfunction salesPrintPages('), ctx);
+  vm.runInContext(extract('function printStyle(', '\nfunction printFrame('), ctx);
+
+  const tpl = { font: 'simhei', fontSize: 14, signs: '制单，审核，发货，客户签收', upper: true };
+  // 1) Print CSS across pin (half/full) and normal (a4/a4l/a5) papers
+  for (const paper of ['half', 'full', 'a4', 'a4l', 'a5']) {
+    const st = ctx.printStyle(paper, tpl);
+    assert.match(st.css, /\.s-sign\{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:12px\}/, paper);
+    assert.doesNotMatch(st.css, /\}\.s-sign\{[^}]*justify-content:space-between/, paper);
+    assert.match(st.css, /\.s-sign>span\{flex:1 1 0;min-width:0;text-align:left\}/, paper);
+    assert.match(st.css, /\.s-sign>span:last-child\{flex:1\.4 1 0\}/, paper);
+    assert.match(st.css, /\.slip-preprint \.s-sign\{justify-content:space-between\}\.slip-preprint \.s-meta>span,\.slip-preprint \.s-sign>span\{display:inline-block;flex:none\}/, paper);
+  }
+  // 2) Preview CSS stays aligned with print CSS & preserves preprint
+  assert.match(HTML, /\.slip-preview \.s-sign\{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:14px\}\.slip-preview \.s-sign>span\{flex:1 1 0;min-width:0;text-align:left\}\.slip-preview \.s-sign>span:last-child\{flex:1\.4 1 0\}/);
+  assert.match(HTML, /\.slip-preview \.slip-preprint \.s-sign\{justify-content:space-between\}\.slip-preview \.slip-preprint \.s-meta>span,\.slip-preview \.slip-preprint \.s-sign>span\{display:inline-block;flex:none\}/);
+  // 3) salesPrintPage renders all 4 sign items in order & embeds digital signature cleanly
+  const page = ctx.salesPrintPage({ id: 'so1', no: 'SO202612170001' }, { showMoney: true, tpl, paper: 'half' });
+  assert.match(page, /<div class="s-sign"><span>制单：管理员<\/span><span>审核：<\/span><span>发货：<\/span><span>客户签收：<\/span><\/div>/);
+  const signedPage = ctx.salesPrintPage({ id: 'so1', no: 'SO202612170001', signature: 'data:image/png;base64,AAAA' }, { showMoney: true, tpl, paper: 'a4' });
+  assert.match(signedPage, /<span>客户签收：<img src="data:image\/png;base64,AAAA"/);
+});
