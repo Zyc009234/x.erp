@@ -1267,7 +1267,9 @@ function grainUnlinkedDocs(type) {
     return o.dir !== 'out' && !(o.partyId && (o.partyType === 'supplier' || !o.partyType));
   });
 }
-const partyDue = (kind, pid) => { const C = ORD[kind], openBal = pid ? (+((byId(db[C.party], pid) || {}).openingBalance) || 0) : sum(db[C.party], p => +p.openingBalance || 0); return +(openBal + sum(db[C.db].filter(o => o.status !== '已作废' && (!pid || o[C.partyKey] === pid)), o => unpaidOf(kind, o)) - retUnpaid(kind, pid) - unappliedParty(kind, pid) + grainPartyDue(kind, pid)).toFixed(2); };
+const repairUnpaid = r => r && r.status !== '已作废' ? Math.max(0, +((+r.totalAmount || 0) - (+r.paid || 0)).toFixed(2)) : 0;
+const repairPartyDue = pid => +sum((db.repairOrders || []).filter(r => r.status !== '已作废' && (!pid ? true : r.customerId === pid)), repairUnpaid).toFixed(2);
+const partyDue = (kind, pid) => { const C = ORD[kind], openBal = pid ? (+((byId(db[C.party], pid) || {}).openingBalance) || 0) : sum(db[C.party], p => +p.openingBalance || 0); return +(openBal + sum(db[C.db].filter(o => o.status !== '已作废' && (!pid || o[C.partyKey] === pid)), o => unpaidOf(kind, o)) - retUnpaid(kind, pid) - unappliedParty(kind, pid) + grainPartyDue(kind, pid) + (kind === 'sales' ? repairPartyDue(pid) : 0)).toFixed(2); };
 const isSalesKind = kind => kind === 'sales' || kind === 'salesReturn';
 const lineDoneQty = (kind, o, i) => {
   if (i.fulfilledQty != null) return +i.fulfilledQty || 0;
@@ -4400,6 +4402,7 @@ function docView(id) {
     : o.approver ? ` · ${esc(o.approver)} 于 ${fmtTime(o.approvedAt)} 审核` : '';
   openModal(`${modalHead(docTitle(o.dir) + ' · ' + o.no + ' ' + docBadge(o))}
   <div class="m-body"><div class="slip-preview" id="slipPrev">${slipHtml(o, {showMoney:mo && prefs.slipMoney !== false, detail:true})}</div>
+  ${o.dir === 'in' && mo && (o.items || []).some(i => (+i.freight || 0) > 0) ? `<div style="margin-top:12px"><h4 style="margin:0 0 6px">入库到岸成本拆解（商品成本 + 运费分摊）</h4><div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品</th><th class="num">数量</th><th class="num">商品成本</th><th class="num">运费分摊</th><th class="num">到岸成本</th></tr></thead><tbody>${o.items.map(i => { const p = prodOf(i.productId), bc = i.baseCost != null ? +i.baseCost : +(i.uprice ?? i.price ?? 0), fr = +i.freight || 0, fu = +i.freightUnit || (fr > 0 && i.qty ? +(fr / i.qty).toFixed(4) : 0), lc = +(i.uprice ?? i.price ?? (bc + fu)).toFixed(4); return `<tr><td>${esc(p.name || '')}</td><td class="num">${lineQty(i)} ${esc(lineUnit(i, p))}</td><td class="num">${money(bc)}</td><td class="num">${fr > 0 ? `${money(fr)}<div class="sub-t">单件 +${fu}</div>` : '-'}</td><td class="num"><b>${money(lc)}</b></td></tr>`; }).join('')}</tbody></table></div></div>` : ''}
   ${o.srcOrderNo ? `<p class="sub-t" style="margin-top:10px">来源订单：<a class="link" data-act="${o.srcOrderKind === 'repair' ? 'repairView' : o.srcOrderKind === 'eng' ? 'engView' : o.srcOrderKind === 'grain' ? 'grainView' : 'orderView'}" data-id="${(o.srcOrderKind === 'grain' || o.srcOrderKind === 'eng' || o.srcOrderKind === 'repair') ? esc(o.srcOrderId) : `${esc(o.srcOrderKind || (o.dir === 'out' ? 'sales' : 'purchase'))}|${esc(o.srcOrderId)}`}">${esc(o.srcOrderNo)}</a></p>` : (o.dir === 'out' && o.type === '销售出库' && o.status !== '已作废' && can('sales') ? `<p class="sub-t" style="margin-top:10px">未关联销售订单 <button class="btn sm" data-act="docLinkSale" data-id="${o.id}" style="margin-left:6px">转为销售订单（计入对账）</button></p>` : '')}
   <p class="sub-t" style="margin-top:10px">开单时间 ${fmtTime(o.createdAt)} · 已打印 ${o.printCount || 0} 次${o.approver && o.status === '正常' ? appr : ''}</p>${o.status === '正常' ? '' : appr}
   ${o.dir === 'out' ? shipBlock('out', o, o.status !== '已作废') : ''}</div>
@@ -4924,7 +4927,8 @@ function statementData(name, from, to, priceBy, dateBy = 'order') {
   const chosen=statementIdentity(name);
   const belongs=o=>{
     if(!chosen)return normPartyName(o)===name;
-    const src=o.srcOrderId&&db[ORD[o.srcOrderKind]?.db||'grainDocs']?.find(x=>x.id===o.srcOrderId);
+    const srcCol=o.srcOrderKind==='repair'?'repairOrders':(ORD[o.srcOrderKind]?.db||'grainDocs');
+    const src=o.srcOrderId&&db[srcCol]?.find(x=>x.id===o.srcOrderId);
     return [src?.customerId,src?.supplierId,src?.partyId,src?.stationId,o.customerId,o.supplierId,o.partyId].includes(chosen.id);
   };
   const cmpDoc = (a, b) => String(a.date || '').localeCompare(String(b.date || '')) || String(a.time || '').localeCompare(String(b.time || '')) || String(a.no || '').localeCompare(String(b.no || ''));
@@ -4962,17 +4966,32 @@ function statementData(name, from, to, priceBy, dateBy = 'order') {
     // 退货冲减应收 / 应付，退款（现金退回）再加回来；冲抵原单不走现金，两边自然抵平
     const R = ORD[kind + 'Return'], retsAll = db[R.db].filter(o => o[R.partyKey] === party.id && !['已作废','待审核','已驳回'].includes(o.status)), rets=datedOrders(retsAll,rDir), rnos = new Set(retsAll.map(o => o.no));
     const refunds = db.finance.filter(f => rnos.has(f.ref) && f.category === (kind === 'sales' ? '销售退款' : '采购退款'));
-    const open = (+party.openingBalance || 0) + sum(orders.filter(o => o._d < from), o=>o._amount) - sum(pays.filter(f => f.date < from), f => f.amount) - sum(pps.filter(p => p.date < from), p => +p.amount || 0) - sum(rets.filter(o => o._d < from), o=>o._amount) + sum(refunds.filter(f => f.date < from), f => f.amount);
+    const repairsAll = kind === 'sales' ? (db.repairOrders || []).filter(r => r.customerId === party.id && r.status !== '已作废') : [];
+    const repairNos = new Set(repairsAll.map(r => r.no));
+    const repairPays = kind === 'sales' ? db.finance.filter(f => repairNos.has(f.ref) && f.category === '维修收款') : [];
+    const open = (+party.openingBalance || 0) + sum(orders.filter(o => o._d < from), o=>o._amount) + sum(repairsAll.filter(r => r.date < from), r => +r.totalAmount || 0) - sum(pays.filter(f => f.date < from), f => f.amount) - sum(repairPays.filter(f => f.date < from), f => f.amount) - sum(pps.filter(p => p.date < from), p => +p.amount || 0) - sum(rets.filter(o => o._d < from), o=>o._amount) + sum(refunds.filter(f => f.date < from), f => f.amount);
     const inP = x => (x._d || x.date) >= from && (x._d || x.date) <= to;
+    const repairFeeDesc = r => {
+      const ps = [];
+      if (+r.partsTotal > 0) ps.push('配件 ' + (+r.partsTotal).toFixed(2));
+      if (+r.serviceTotal > 0) ps.push('服务/维修 ' + (+r.serviceTotal).toFixed(2));
+      if (+r.laborFee > 0) ps.push('工时 ' + (+r.laborFee).toFixed(2));
+      if (+r.otherFee > 0) ps.push('其他 ' + (+r.otherFee).toFixed(2));
+      return '维修工单' + (r.deviceName ? ' · ' + r.deviceName : '') + (ps.length ? '（' + ps.join(' + ') + '）' : '');
+    };
     const ev = [...orders.filter(inP).map(o => ({date:o._d, no:o.no, refNo:o._refNo || '', text:C.doc, add:o._amount, sub:0, _ord:0})),
+      ...repairsAll.filter(inP).map(r => ({date:r.date, no:r.no, refNo:r.stockDocNo || '', text:repairFeeDesc(r), add:+r.totalAmount || 0, sub:0, _ord:0})),
       ...pays.filter(inP).map(f => ({date:f.date, no:f.ref, refNo:'', text:C.payWord + '（' + acctName(f) + '）', add:0, sub:f.amount, _ord:2})),
+      ...repairPays.filter(inP).map(f => ({date:f.date, no:f.ref, refNo:'', text:'维修收款（' + acctName(f) + '）', add:0, sub:f.amount, _ord:2})),
       ...pps.filter(inP).map(p => { const refs = ppAllocs(p).map(a => a.no).filter(Boolean); return {date:p.date, no:refs.slice(0, 3).join('、') + (refs.length > 3 ? `等${refs.length}单` : '') || '往来款', refNo:'', text:(kind === 'sales' ? '往来收款' : '往来付款') + '（' + acctName({account:p.account}) + '）' + (p.note ? ' ' + p.note : ''), add:0, sub:+p.amount || 0, _ord:3}; }),
       ...rets.filter(inP).map(o => ({date:o._d, no:o.no, refNo:o._refNo || '', text:R.doc, add:0, sub:o._amount, _ord:1})),
       ...refunds.filter(inP).map(f => ({date:f.date, no:f.ref, refNo:'', text:'退款（' + acctName(f) + '）', add:f.amount, sub:0, _ord:4}))].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a._ord - b._ord) || String(a.no || '').localeCompare(String(b.no || '')) || String(a.refNo || '').localeCompare(String(b.refNo || '')));
     let bal = open; ev.forEach(e => { bal += e.add - e.sub; e.bal = bal; });
     acc.push({currency:currencyFor(kind),title:kind === 'sales' ? '应收账款' : '应付账款', open, ev, close:bal});
   }
-  return {lines, acc};
+  const custRec = db.customers.find(x => chosen ? x.id === chosen.id : x.name === name);
+  const repairLines = custRec ? (db.repairOrders || []).filter(r => r.customerId === custRec.id && r.status !== '已作废' && r.date >= from && r.date <= to).sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))) : [];
+  return {lines, acc, repairLines};
 }
 function pageStatement() {
   if (!ui.stFrom) [ui.stFrom, ui.stTo] = monthRange(0);
@@ -5020,11 +5039,15 @@ function statementHtml(name, from, to, mo, print) {
     <tr><td colspan="6"><b>期初余额</b></td><td class="num r"><b>${a.open.toFixed(2)}</b></td></tr>
     ${a.ev.map(e => `<tr><td>${e.date}</td><td>${esc(e.no)}</td><td>${esc(e.refNo || '—')}</td><td>${esc(e.text)}</td><td class="num r">${e.add ? e.add.toFixed(2) : ''}</td><td class="num r">${e.sub ? e.sub.toFixed(2) : ''}</td><td class="num r">${e.bal.toFixed(2)}</td></tr>`).join('')}
     <tr><td colspan="6"><b>期末余额</b></td><td class="num r"><b>${a.close.toFixed(2)}</b></td></tr></tbody></table>`).join('') : '';
+  const repSec = mo && d.repairLines && d.repairLines.length ? `<h4 style="margin:18px 0 6px">维修工单费用明细（含配件 / 服务 / 工时 / 上门及其他费用）</h4>
+    <table class="${cls}"><thead><tr><th>日期</th><th>工单号</th><th>设备 / 维修项</th><th class="num r">配件费</th><th class="num r">服务/维修费</th><th class="num r">工时费</th><th class="num r">其他费</th><th class="num r">应收合计</th><th class="num r">已收</th></tr></thead><tbody>
+    ${d.repairLines.map(r => `<tr><td>${esc(r.date)}</td><td>${print ? esc(r.no) : `<a class="link" data-act="repairView" data-id="${esc(r.id)}">${esc(r.no)}</a>`}</td><td>${esc(r.deviceName || '-')}${(r.serviceItems || []).length ? `<div class="sub-t">${esc(r.serviceItems.map(s => s.name + ' ¥' + (+s.amount || 0).toFixed(2)).join('、'))}</div>` : ''}</td><td class="num r">${money(r.partsTotal || 0)}</td><td class="num r">${money(r.serviceTotal || 0)}</td><td class="num r">${money(r.laborFee || 0)}</td><td class="num r">${money(r.otherFee || 0)}</td><td class="num r"><b>${money(r.totalAmount || 0)}</b></td><td class="num r">${money(r.paid || 0)}</td></tr>`).join('')}
+    </tbody></table>` : '';
   if (!mo) return tbl+acc;
   const g=grainStatement(name,from,to);
-  if (!g.rows.length) return tbl+acc;
+  if (!g.rows.length) return tbl+repSec+acc;
   const link=!print && can('grain.pay') ? '<button class="btn sm" onclick="ui.agriTab=\'settle\';go(\'agri\')">前往汇总结算单</button>' : '';
-  return tbl+acc+`<h4>粮食业务对账与汇总结算 ${link}</h4>
+  return tbl+repSec+acc+`<h4>粮食业务对账与汇总结算 ${link}</h4>
     <table class="${cls}"><thead><tr><th>日期</th><th>单号</th><th>类型</th><th>品种 / 说明</th><th class="num r">确认金额</th><th class="num r">已结金额</th></tr></thead><tbody>
     ${g.rows.map(r=>`<tr><td>${esc(r.date)}</td><td>${esc(r.no)}</td><td>${r.kind}</td><td>${esc(r.desc)}</td><td class="num r">${money(r.amount)}</td><td class="num r">${money(r.paid)}</td></tr>`).join('')}
     <tr><td colspan="4">粮食对账汇总</td><td>收购 ${money(g.buy)} / 确认销售 ${money(g.sale)} / 汇总结算 ${money(g.summary)}</td><td>已结 ${money(g.paid)}</td></tr>
@@ -5046,6 +5069,10 @@ function stExport() {
   const headers = ['日期', '单号', '关联单号', '类型', '商品编码', '商品', '规格型号', '单位', '收货数量', '发货数量', ...(mo ? ['币种', '单价', '金额'] : []), '备注'];
   const rows=d.lines.map(x=>[x.o.date,x.o.no,x.o.srcOrderNo||'',x.o.type,x.p.sku,x.p.name,x.p.spec||'',x.unit,x.inQ||'',x.outQ||'',...(mo?[x.currency,x.price.toFixed(2),x.amount.toFixed(2)]:[]),[x.i.note,snText(x.i.serials)].filter(Boolean).join('；')]);
   if (mo) {
+    if (d.repairLines && d.repairLines.length) {
+      rows.push([], ['维修工单费用明细'], ['日期', '工单号', '设备', '服务项明细', '配件费', '服务/维修费', '工时费', '其他费', '应收合计', '已收']);
+      for (const r of d.repairLines) rows.push([r.date, r.no, r.deviceName || '', (r.serviceItems || []).map(s => s.name + ':' + (+s.amount || 0).toFixed(2)).join('；'), (+r.partsTotal || 0).toFixed(2), (+r.serviceTotal || 0).toFixed(2), (+r.laborFee || 0).toFixed(2), (+r.otherFee || 0).toFixed(2), (+r.totalAmount || 0).toFixed(2), (+r.paid || 0).toFixed(2)]);
+    }
     const g=grainStatement(ui.stName,ui.stFrom,ui.stTo);
     if (g.rows.length) {
       rows.push([],['粮食业务对账与汇总结算'],['日期','单号','类型','品种 / 说明','确认金额','已结金额']);
@@ -7458,7 +7485,7 @@ function partyImport(type) {
 const DOC_IMPORT_COLS = [
   ['doc', '单据编号', ['单号', '单据号']], ['date', '日期', ['单据日期']], ['dir', '方向', ['出入库', '类型']], ['type', '业务类型', ['单据类型']],
   ['wh', '仓库', ['仓库名称']], ['party', '往来单位', ['单位', '供应商', '客户']], ['handler', '经手人', ['业务员']], ['project', '项目', []], ['address', '收货地址', ['地址']],
-  ['sku', '商品编码', ['编码', 'SKU', '条码', '商品']], ['qty', '数量', []], ['unit', '单位', []], ['price', '单价', ['金额']], ['taxRate','税率',[]], ['taxMode','计价口径',[]], ['deductible','可抵扣',[]], ['remark', '备注', []], ['note','行备注',[]],['batchNo','批号',[]],['prodDate','生产日期',[]],['expDate','有效期',[]],['serials','序列号',[]]
+  ['sku', '商品编码', ['编码', 'SKU', '条码', '商品']], ['qty', '数量', []], ['unit', '单位', []], ['price', '单价', ['金额', '商品成本']], ['freight', '运费', ['本行运费', '运费总额', '运费分摊']], ['unitFreight', '单件运费', []], ['taxRate','税率',[]], ['taxMode','计价口径',[]], ['deductible','可抵扣',[]], ['remark', '备注', []], ['note','行备注',[]],['batchNo','批号',[]],['prodDate','生产日期',[]],['expDate','有效期',[]],['serials','序列号',[]]
 ];
 function docSheetToRows(aoa) {
   const norm = s => String(s ?? '').replace(/[\s*＊()（）]/g, '').toLowerCase();
@@ -7510,7 +7537,15 @@ async function docImportOpen() {
       if (rows.length > 5000) throw new Error('一次最多导入 5000 行');
       pending = rows;
       const cell = (r, k, val) => `<td>${esc(val)}${r._inherited?.[k] ? ' <span class="badge gray plain" style="font-size:10px">继承</span>' : ''}</td>`;
-      $('#docImportRes').innerHTML = `<p>待导入：${esc(file.name)} · ${rows.length} 行（尚未写入）</p><div class="table-wrap"><table class="tbl"><thead><tr><th>来源单号</th><th>日期</th><th>方向</th><th>仓库</th><th>往来单位</th><th>商品</th><th>数量</th><th>单价</th></tr></thead><tbody>${rows.slice(0,100).map(r=>`<tr>${cell(r,'doc',r.doc)}${cell(r,'date',r.date)}${cell(r,'dir',r.dir)}${cell(r,'wh',r.wh||'默认仓库')}${cell(r,'party',r.party)}<td>${esc(r.sku||r.barcode||r.name)}</td><td>${esc(r.qty)}</td><td>${esc(r.price)}</td></tr>`).join('')}</tbody></table></div>${rows.length>100?'<p>此处展示前 100 行；确认后校验并导入全部 '+rows.length+' 行。</p>':''}`;
+      const hasFreight = rows.some(r => (+r.freight || 0) > 0 || (+r.unitFreight || 0) > 0);
+      const rowCostHtml = r => {
+        const q = +r.qty || 0, base = r.price === '' || r.price == null ? 0 : +r.price || 0;
+        const lf = (+r.unitFreight || 0) > 0 ? (+r.unitFreight * q) : (+r.freight || 0);
+        const fu = q > 0 && lf > 0 ? +(lf / q).toFixed(4) : 0;
+        const landed = +(base + fu).toFixed(4);
+        return `<td class="num">${r.price === '' || r.price == null ? '' : base}</td><td class="num">${lf > 0 ? `${lf.toFixed(2)}<div class="sub-t">单件 +${fu}</div>` : '-'}</td><td class="num"><b>${lf > 0 ? landed : (r.price === '' || r.price == null ? '' : base)}</b></td>`;
+      };
+      $('#docImportRes').innerHTML = `<p>待导入：${esc(file.name)} · ${rows.length} 行（尚未写入）${hasFreight ? ' · <span style="color:var(--orange)">已识别按行运费，将按「商品成本 + 运费分摊 = 到岸成本」计入库存成本；若进价已含运费请将运费留空防重复计</span>' : ''}</p><div class="table-wrap"><table class="tbl"><thead><tr><th>来源单号</th><th>日期</th><th>方向</th><th>仓库</th><th>往来单位</th><th>商品</th><th>数量</th><th class="num">商品成本</th><th class="num">运费分摊</th><th class="num">到岸成本</th></tr></thead><tbody>${rows.slice(0,100).map(r=>`<tr>${cell(r,'doc',r.doc)}${cell(r,'date',r.date)}${cell(r,'dir',r.dir)}${cell(r,'wh',r.wh||'默认仓库')}${cell(r,'party',r.party)}<td>${esc(r.sku||r.barcode||r.name)}</td><td>${esc(r.qty)}</td>${rowCostHtml(r)}</tr>`).join('')}</tbody></table></div>${rows.length>100?'<p>此处展示前 100 行；确认后校验并导入全部 '+rows.length+' 行。</p>':''}`;
       $('#docConfirm').disabled = false;
     } catch (err) { $('#docImportRes').textContent = err.message; }
     finally { busy(false); e.target.value = ''; }
@@ -9046,8 +9081,8 @@ function orderView(kind, id) {
       ${o.wh && multiWh() ? `<div><span>${{sales:'发货', purchase:'入库', salesReturn:'退货入库', purchaseReturn:'退货出库'}[kind]}仓库：</span>${esc(whName(o.wh))}</div>` : ''}
       ${C.src ? `<div><span>原单：</span>${o.srcId && byId(db[ORD[C.src].db], o.srcId) ? `<a class="link" data-act="orderView" data-id="${C.src}|${o.srcId}">${esc(o.srcNo)}</a>` : esc(o.srcNo || '未关联')}</div>` : ''}
     </div>
-    <div class="table-wrap"><table class="tbl compact"><thead><tr><th>#</th><th>商品</th><th class="spec-col">规格型号</th><th>单位</th><th class="num">数量</th>${kind === 'sales' || kind === 'purchase' ? `<th class="num">${kind === 'sales' ? '已发' : '已入'}</th>` : ''}<th class="num">单价</th><th class="num">金额</th></tr></thead><tbody>
-    ${o.items.map((i, n) => { const p = byId(db.products, i.productId) || {name:'已删除商品', unit:''}, u = lineUnit(i, p), spec = p.spec || '-', done = lineDoneQty(kind, o, i), pend = linePendingQty(kind, o, i), left = lineLeftQty(kind, o, i); return `<tr><td>${n + 1}</td><td>${p.sku ? `<span class="sub-t" style="margin-right:4px">${esc(p.sku)} ·</span> ` : ''}<b>${esc(p.name)}</b><div class="sub-t spec-sub">型号：${esc(spec)}</div></td><td class="spec-col">${esc(spec)}</td><td>${esc(u)}</td><td class="num">${lineQty(i)}</td>${kind === 'sales' || kind === 'purchase' ? `<td class="num">${done > 0.0001 || pend > 0.0001 ? `${done > 0.0001 ? `<b>${inUnit(done, p, u)}</b>` : '<span class="sub-t">0</span>'}${pend > 0.0001 ? `<div class="sub-t" style="color:var(--orange)">待审 ${inUnit(pend, p, u)}</div>` : ''}${left > 0.0001 ? `<div class="sub-t">剩 ${inUnit(left, p, u)}</div>` : ''}` : '<span class="sub-t">未执行</span>'}</td>` : ''}<td class="num">${CURRENCIES[currencyFor(kind,o)][1]}${fmtPrice(linePrice(i))}</td><td class="num">${money(i.qty * i.price - (i.lineDiscount || 0))}${i.lineDiscount ? `<div class="sub-t">${i.lineDiscount > 0 ? '优惠 -' : '加价 +'}${money(Math.abs(i.lineDiscount))}</div>` : ''}</td></tr>`; }).join('')}
+    <div class="table-wrap"><table class="tbl compact"><thead><tr><th>#</th><th>商品</th><th class="spec-col">规格型号</th><th>单位</th><th class="num">数量</th>${kind === 'sales' || kind === 'purchase' ? `<th class="num">${kind === 'sales' ? '已发' : '已入'}</th>` : ''}<th class="num">${kind === 'purchase' && (o.landedCost > 0 || o.items.some(i => (+i.freight || 0) > 0)) ? '商品成本' : '单价'}</th>${kind === 'purchase' && (o.landedCost > 0 || o.items.some(i => (+i.freight || 0) > 0)) ? '<th class="num">运费分摊</th><th class="num">到岸成本</th>' : ''}<th class="num">金额</th></tr></thead><tbody>
+    ${o.items.map((i, n) => { const p = byId(db.products, i.productId) || {name:'已删除商品', unit:''}, u = lineUnit(i, p), spec = p.spec || '-', done = lineDoneQty(kind, o, i), pend = linePendingQty(kind, o, i), left = lineLeftQty(kind, o, i), showLanded = kind === 'purchase' && (o.landedCost > 0 || o.items.some(x => (+x.freight || 0) > 0)), frAmt = +i.freight || (showLanded && o.landedCost > 0 && itemsTotal(o) > 0 ? +(o.landedCost * (i.qty * i.price / itemsTotal(o))).toFixed(2) : 0), frUnit = i.freightUnit != null ? +i.freightUnit : (frAmt > 0 && lineQty(i) > 0 ? +(frAmt / lineQty(i)).toFixed(4) : 0), landedU = +(linePrice(i) + frUnit).toFixed(4); return `<tr><td>${n + 1}</td><td>${p.sku ? `<span class="sub-t" style="margin-right:4px">${esc(p.sku)} ·</span> ` : ''}<b>${esc(p.name)}</b><div class="sub-t spec-sub">型号：${esc(spec)}</div></td><td class="spec-col">${esc(spec)}</td><td>${esc(u)}</td><td class="num">${lineQty(i)}</td>${kind === 'sales' || kind === 'purchase' ? `<td class="num">${done > 0.0001 || pend > 0.0001 ? `${done > 0.0001 ? `<b>${inUnit(done, p, u)}</b>` : '<span class="sub-t">0</span>'}${pend > 0.0001 ? `<div class="sub-t" style="color:var(--orange)">待审 ${inUnit(pend, p, u)}</div>` : ''}${left > 0.0001 ? `<div class="sub-t">剩 ${inUnit(left, p, u)}</div>` : ''}` : '<span class="sub-t">未执行</span>'}</td>` : ''}<td class="num">${CURRENCIES[currencyFor(kind,o)][1]}${fmtPrice(linePrice(i))}</td>${showLanded ? `<td class="num">${frAmt > 0 ? `${money(frAmt)}<div class="sub-t">单件 +${frUnit}</div>` : '-'}</td><td class="num"><b>${CURRENCIES[currencyFor(kind,o)][1]}${fmtPrice(landedU)}</b></td>` : ''}<td class="num">${money(i.qty * i.price - (i.lineDiscount || 0))}${i.lineDiscount ? `<div class="sub-t">${i.lineDiscount > 0 ? '优惠 -' : '加价 +'}${money(Math.abs(i.lineDiscount))}</div>` : ''}</td></tr>`; }).join('')}
     </tbody></table></div>
     <div class="doc-sum">${o.shippingFee ? `<div>运费：<b>${money(o.shippingFee)}</b></div>` : ''}${o.discount ? `<div>明细合计：<b>${money(itemsTotal(o))}</b></div><div>优惠：<b>-${money(o.discount)}</b></div>` : ''}<div>合计：<b>${money(total)}</b></div>${kind === 'sales' && canCost() ? `<div>销售成本：<b>${money(orderCost(o))}</b></div><div>毛利：<b class="${orderGp(o) >= 0 ? 'pos' : 'neg'}">${money(orderGp(o))}</b>（${orderGpRate(o).toFixed(1)}%）</div>` : ''}<div>已${C.payWord}：<b class="pos">${money(paid)}</b></div><div>未${C.payWord}：<b class="neg">${money(total - paid)}</b></div></div>
     ${o.remark ? `<p style="margin-top:12px;color:var(--muted)">备注：${esc(o.remark)}</p>` : ''}
@@ -10754,7 +10789,7 @@ function pageParty(type) {
     ...(isC ? [{t:'负责人', r:r => esc(r.ownerName || r.creator || '-'), s:r => r.ownerName || r.creator || ''}] : []),
     {t:'订单数', cls:'num', r:r => { const gn = gOrders(r.id).length; return `${partyOrderCount(r.id)}${gn ? `<div class="sub-t">含粮食 ${gn}</div>` : ''}`; }, s:r => partyOrderCount(r.id)},
     {t:isC ? '累计消费' : '累计采购', cls:'num', r:r => money(partyAmount(r.id)), s:r => partyAmount(r.id)},
-    {t:isC ? '应收' : '应付', cls:'num', r:r => { const u = partyDue(kind, r.id), gd = grainPartyDue(kind, r.id); return `${u > 0 ? `<span class="neg">${money(u)}</span>` : money(u)}${gd > 0.001 ? `<div class="sub-t">含粮食 ${money(gd)}</div>` : ''}`; }, s:r => partyDue(kind, r.id)},
+    {t:isC ? '应收' : '应付', cls:'num', r:r => { const u = partyDue(kind, r.id), gd = grainPartyDue(kind, r.id), rd = isC ? repairPartyDue(r.id) : 0; return `${u > 0 ? `<span class="neg">${money(u)}</span>` : money(u)}${gd > 0.001 ? `<div class="sub-t">含粮食 ${money(gd)}</div>` : ''}${rd > 0.001 ? `<div class="sub-t">含维修 ${money(rd)}</div>` : ''}`; }, s:r => partyDue(kind, r.id)},
     {t:'最近交易', r:r => partyLastDate(r.id), s:r => partyLastDate(r.id)},
     {t:'专属价', cls:'num', r:r => { const n = Object.keys(r.prices || {}).length; return n ? `<a class="link" data-act="priceManage" data-id="${type}|${r.id}">${n} 个商品</a>` : '<span class="sub-t">-</span>'; }, s:r => Object.keys(r.prices || {}).length},
     {t:'操作', r:r => `<div class="ops">${tbtn('订单', 'partyOrders', type + '|' + r.id)}${tbtn('编辑', 'edit', type + '|' + r.id)}${tbtn('更多 ▾', 'partyMore', type + '|' + r.id)}</div>`}
@@ -13678,18 +13713,23 @@ function pageFinance() {
   } else if (ui.finTab === 'recv' || ui.finTab === 'pay') {
     const kind = ui.finTab === 'recv' ? 'sales' : 'purchase', C = ORD[kind], key = 'fin_' + kind;
     card.innerHTML = toolbar(key, {placeholder:'搜索单号 / ' + C.partyLabel}) + `<div id="list-${key}"></div>`;
-    // 订单未结 + 退货单待退款（负数），合起来就是应收 / 应付
+    // 订单未结 + 退货单待退款（负数）+ 未结维修工单（应收），合起来就是应收 / 应付
     const rk = kind + 'Return', R = ORD[rk];
-    mountList(key, {rows:() => [...db[C.db].filter(o => o.status !== '已作废' && unpaidOf(kind, o) > 0.001).map(o => ({o, k:kind})), ...db[R.db].filter(o => o.status !== '已作废' && unpaidOf(rk, o) > 0.001).map(o => ({o, k:rk}))],
-      search:r => r.o.no + partyName(r.k, r.o), empty:'全部结清 🎉', columns:[
-      {t:'单号', r:r => `<a class="link" data-act="orderView" data-id="${r.k}|${r.o.id}">${r.o.no}</a>${r.k === rk ? ' ' + badge('退货', 'orange plain') : ''}`},
-      {t:C.partyLabel, r:r => esc(partyName(r.k, r.o))},
+    const repairRows = kind === 'sales' ? (db.repairOrders || []).filter(o => repairUnpaid(o) > 0.001).map(o => ({ o, k: 'repair' })) : [];
+    const rowParty = r => r.k === 'repair' ? (r.o.customerName || '散客') : partyName(r.k, r.o);
+    const rowTotal = r => r.k === 'repair' ? (+r.o.totalAmount || 0) : orderTotal(r.o);
+    const rowPaid = r => r.k === 'repair' ? (+r.o.paid || 0) : (r.o[ORD[r.k].paidKey] || 0);
+    const rowUnpaid = r => r.k === 'repair' ? repairUnpaid(r.o) : unpaidOf(r.k, r.o);
+    mountList(key, {rows:() => [...db[C.db].filter(o => o.status !== '已作废' && unpaidOf(kind, o) > 0.001).map(o => ({o, k:kind})), ...db[R.db].filter(o => o.status !== '已作废' && unpaidOf(rk, o) > 0.001).map(o => ({o, k:rk})), ...repairRows],
+      search:r => r.o.no + rowParty(r), empty:'全部结清 🎉', columns:[
+      {t:'单号', r:r => r.k === 'repair' ? `<a class="link" data-act="repairView" data-id="${r.o.id}">${esc(r.o.no)}</a> ${badge('维修', 'blue plain')}` : `<a class="link" data-act="orderView" data-id="${r.k}|${r.o.id}">${r.o.no}</a>${r.k === rk ? ' ' + badge('退货', 'orange plain') : ''}`},
+      {t:C.partyLabel, r:r => esc(rowParty(r))},
       {t:'单据日期', r:r => r.o.date, s:r => r.o.date},
-      {t:'单据金额', cls:'num', r:r => money(orderTotal(r.o))},
-      {t:'已结', cls:'num', r:r => money(r.o[ORD[r.k].paidKey] || 0)},
-      {t:'未' + C.payWord, cls:'num', r:r => r.k === rk ? `<b class="pos">-${money(unpaidOf(rk, r.o))}</b>` : `<b class="neg">${money(unpaidOf(kind, r.o))}</b>`, s:r => (r.k === rk ? -1 : 1) * unpaidOf(r.k, r.o)},
+      {t:'单据金额', cls:'num', r:r => money(rowTotal(r))},
+      {t:'已结', cls:'num', r:r => money(rowPaid(r))},
+      {t:'未' + C.payWord, cls:'num', r:r => r.k === rk ? `<b class="pos">-${money(rowUnpaid(r))}</b>` : `<b class="neg">${money(rowUnpaid(r))}</b>`, s:r => (r.k === rk ? -1 : 1) * rowUnpaid(r)},
       {t:'账龄', r:r => { const d = daysBetween(r.o.date, today()); return badge(d + ' 天', d > 60 ? 'red' : d > 30 ? 'orange' : 'green'); }, s:r => r.o.date},
-      {t:'操作', r:r => `<div class="ops">${tbtn(ORD[r.k].payWord, 'pay', r.k + '|' + r.o.id, 'primary')}${r.k === rk && r.o.srcId && byId(db[C.db], r.o.srcId) && unpaidOf(kind, byId(db[C.db], r.o.srcId)) > 0.001 ? tbtn('冲抵', 'offset', r.k + '|' + r.o.id) : ''}</div>`}
+      {t:'操作', r:r => r.k === 'repair' ? `<div class="ops">${tbtn('收款', 'repairPay', r.o.id, 'primary')}${tbtn('查看', 'repairView', r.o.id)}</div>` : `<div class="ops">${tbtn(ORD[r.k].payWord, 'pay', r.k + '|' + r.o.id, 'primary')}${r.k === rk && r.o.srcId && byId(db[C.db], r.o.srcId) && unpaidOf(kind, byId(db[C.db], r.o.srcId)) > 0.001 ? tbtn('冲抵', 'offset', r.k + '|' + r.o.id) : ''}</div>`}
     ]});
   } else if (ui.finTab === 'inv') {
     const invs = db.invoices || [];
@@ -17651,6 +17691,11 @@ const A = {
   snEdit: id => { closeModal(); snEdit(id); },
   finImgs: id => finVoucherModal(id),
   repairView: id => { closeModal(); repairView(id); },
+  repairPay: id => {
+    const o = byId(db.repairOrders || [], id); if (!o) return toast('维修工单不存在', 'error');
+    const rem = repairUnpaid(o); if (!(rem > 0)) return toast('该维修工单已结清', 'info');
+    formModal({ title: '维修工单收款 · ' + o.no, data: { amount: rem, date: today(), account: acctDefault(), note: '' }, fields: [{ n: 'amount', l: '收款金额（元）', type: 'number', req: 1 }, { n: 'account', l: '收款账户', type: 'select', opts: acctOpts() }, { n: 'date', l: '收款日期', type: 'date', req: 1 }, { n: 'note', l: '备注' }], okText: '确认收款', onSubmit: v => mutate('POST', `/api/repairs/${o.id}/pay`, v, '维修收款已入账') });
+  },
   docLinkSale: id => {
     const o = byId(db.stockDocs, id); if (!o) return;
     const matched = db.customers.find(c => c.name === o.party);
