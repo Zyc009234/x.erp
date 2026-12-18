@@ -2136,6 +2136,17 @@ function customFieldManage() {
   $('#cfNew').onclick = () => edit();
   $$('[data-cf-edit]').forEach(b => b.onclick = () => edit(defs.find(f => f.id === b.dataset.cfEdit)));
 }
+const prodBin = (p, whId) => {
+  if (!p) return '';
+  if (whId && p.whBins && typeof p.whBins === 'object' && p.whBins[whId]) return String(p.whBins[whId]);
+  return String(p.defaultBin || '');
+};
+const sortItemsByBin = (items, whId) => [...(items || [])].sort((a, b) => {
+  const ba = a.bin || prodBin(prodOf(a.productId), whId);
+  const bb = b.bin || prodBin(prodOf(b.productId), whId);
+  if (ba !== bb) { if (!ba) return 1; if (!bb) return -1; return ba.localeCompare(bb, 'zh-CN', { numeric: true }); }
+  return String(prodOf(a.productId).sku || '').localeCompare(String(prodOf(b.productId).sku || ''));
+});
 function pageProducts() {
   const brands = [...new Set(db.products.map(p => p.brand).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh'));
   const filters = [
@@ -2156,17 +2167,6 @@ function pageProducts() {
     ${kpi('库存预警', lowStock().length, 'alert', 'red')}
   </div>
   <div class="card">${toolbar('products', {placeholder:'搜索编码 / 名称 / 品牌 / 规格', filters, buttons:btns})}<div id="list-products"></div></div>`;
-const prodBin = (p, whId) => {
-  if (!p) return '';
-  if (whId && p.whBins && typeof p.whBins === 'object' && p.whBins[whId]) return String(p.whBins[whId]);
-  return String(p.defaultBin || '');
-};
-const sortItemsByBin = (items, whId) => [...(items || [])].sort((a, b) => {
-  const ba = a.bin || prodBin(prodOf(a.productId), whId);
-  const bb = b.bin || prodBin(prodOf(b.productId), whId);
-  if (ba !== bb) { if (!ba) return 1; if (!bb) return -1; return ba.localeCompare(bb, 'zh-CN', { numeric: true }); }
-  return String(prodOf(a.productId).sku || '').localeCompare(String(prodOf(b.productId).sku || ''));
-});
   mountList('products', {rows:() => db.products, search:p => p.sku + (p.barcode || '') + p.name + (p.brand || '') + (p.spec || '') + p.category + (p.defaultBin || '') + Object.values(p.whBins || {}).join(' ') + (p.regNo || '') + (p.regHolder || '') + (p.manufacturer || '') + customDefs().map(f => customText(p,f)).join(' '), filters, columns:[
     {t:'商品编码', r:p => `<span class="sub-t">${esc(p.sku)}</span>${p.barcode ? `<div class="sub-t">${ic('barcode')} ${esc(p.barcode)}</div>` : ''}`, s:p => p.sku},
     {t:'商品名称', r:p => { const b = prodBin(p, META.defaultWh); return `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${b ? ` <span class="badge gray plain" title="存放货位">${esc(b)}</span>` : ''}${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}${can('bom') && (p.bom || []).length ? ` <a class="badge purple plain" data-act="bomOpen" data-id="${p.id}" title="BOM 物料清单">BOM ${p.bom.length}</a>` : ''}${p.spec ? `<div class="sub-t">${esc(p.spec)}</div>` : ''}</div></div>`; }, s:p => p.name},
@@ -6810,9 +6810,158 @@ function whManage() {
       <td><div class="ops">${tbtn('货位管理', 'whBins', w.id)}${tbtn('编辑', 'whEdit', w.id)}${w.id!==META.defaultWh&&!w.systemTransit?tbtn(w.archived?'启用':'停用','uxArchiveWh',w.id):''}${w.id === META.defaultWh ? '' : tbtn('删除', 'whDel', w.id, 'danger-text')}</div></td></tr>`;
   }).join('');
   openModal(`${modalHead('仓库 / 门店管理')}<div class="m-body" style="padding-top:10px">
-    <p class="sub-t" style="margin-bottom:10px">多个仓库 / 门店分开记库存，出入库单、销售单、盘点单可按门店归属并隔离权限，门店间用调拨单移库。每个仓库/门店可细分「房间 → 货架 → 货位」多级管理。</p>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <p class="sub-t" style="margin:0;flex:1;min-width:240px">多个仓库 / 门店分开记库存，每个仓库/门店可细分「房间/区域 → 货架 → 层级 → 货位」多级管理。</p>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn sm" id="whBinTplAll">${ic('download')}下载库位模板</button>
+        <button type="button" class="btn sm" id="whBinExpAll">${ic('download')}导出已有库位</button>
+        <button type="button" class="btn sm primary" id="whBinImpAll">${ic('upload')}批量导入库位</button>
+      </div>
+    </div>
     <div class="table-wrap"><table class="tbl"><thead><tr><th>仓库 / 门店</th><th class="num">有货商品</th><th class="num">库存数量</th>${co ? '<th class="num">库存金额</th>' : ''}<th>操作</th></tr></thead><tbody>${rows}</tbody></table></div></div>
     <div class="m-foot">${isAdmin() ? `<button class="btn" style="margin-right:auto" data-act="storeScopeModal">门店权限配置</button>` : ''}<button class="btn" data-act="closeModal">关闭</button><button class="btn primary" data-act="whEdit">${ic('plus')}新增仓库 / 门店</button></div>`, 'lg');
+  $('#whBinTplAll').onclick = () => whBinsDownloadTpl();
+  $('#whBinExpAll').onclick = () => whBinsExportExcel();
+  $('#whBinImpAll').onclick = () => whBinsImportModal();
+}
+const WH_BIN_IMPORT_COLS = [
+  ['warehouse', '仓库名称', ['仓库', '门店', '门店名称', '仓库编码', 'warehouse']],
+  ['room', '房间/区域', ['房间', '区域', '库区', '间', 'room', 'zone']],
+  ['shelf', '货架', ['架号', '货架号', 'shelf', 'rack']],
+  ['layer', '层级', ['层', '层数', 'layer']],
+  ['bin', '货位', ['位', '位号', '库位', 'bin']],
+  ['code', '货位编码', ['编码', '库位编码', 'code']],
+  ['note', '备注', ['说明', 'note']],
+];
+async function whBinsDownloadTpl(whId = '') {
+  const curWh = whId ? byId(db.warehouses, whId) : whs()[0];
+  const wName = curWh ? curWh.name : '默认仓';
+  const head = ['仓库名称', '房间/区域', '货架', '层级', '货位', '货位编码', '备注'];
+  const demo = [
+    [wName, '1号间', '01架', '1层', '01位', '', '留空货位编码将自动拼接'],
+    ['', '', '', '1层', '02位', '', '仓库/房间/货架留空将自动继承上一行'],
+    ['', '2号间', '01架', '2层', '01位', '', '切换房间后按新房间生成'],
+  ];
+  const fileName = curWh && whId ? `库位模板_${curWh.name}.xlsx` : '仓库库位批量导入模板.xlsx';
+  try {
+    const X = await loadXLSX(), wb = X.utils.book_new();
+    X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([head, ...demo]), '仓库库位');
+    if (NATIVE) saveFile(fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
+    else X.writeFile(wb, fileName);
+  } catch { exportCSV(fileName.replace(/\.xlsx$/i, ''), head, demo); }
+}
+async function whBinsExportExcel(whId = '') {
+  const bins = (db.warehouseBins || []).filter(b => !whId || b.whId === whId);
+  if (!bins.length) return toast('当前没有可导出的库位记录', 'info');
+  const head = ['仓库名称', '房间/区域', '货架', '层级', '货位', '货位编码', '备注'];
+  const rows = bins.map(b => [whName(b.whId), b.room || '', b.shelf || '', b.layer || '', b.bin || '', b.code || '', b.note || '']);
+  const curWh = whId ? byId(db.warehouses, whId) : null;
+  const fileName = curWh ? `库位清单_${curWh.name}_${today()}.xlsx` : `全部仓库库位_${today()}.xlsx`;
+  try {
+    const X = await loadXLSX(), wb = X.utils.book_new();
+    X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([head, ...rows]), '仓库库位');
+    if (NATIVE) saveFile(fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
+    else X.writeFile(wb, fileName);
+  } catch { exportCSV(fileName.replace(/\.xlsx$/i, ''), head, rows); }
+}
+function whBinsImportModal(defaultWhId = '') {
+  const curWh = defaultWhId ? byId(db.warehouses, defaultWhId) : null;
+  openModal(`${modalHead('批量导入仓库库位' + (curWh ? ' · ' + esc(curWh.name) : '（支持跨仓库）'))}<div class="m-body">
+    <p class="sub-t" style="margin-bottom:10px">模板列：<b>仓库名称 | 房间/区域 | 货架 | 层级 | 货位 | 货位编码 | 备注</b>。同一仓库/房间/货架连续多行时，后续行留空将自动<b>向下继承</b>上一行。</p>
+    <div class="ops" style="margin-bottom:10px">
+      <button type="button" class="btn sm" id="wbiTpl">${ic('download')}下载空白模板</button>
+      <button type="button" class="btn sm" id="wbiExp">${ic('download')}导出已有库位</button>
+      <label class="btn sm primary">${ic('upload')}选择 Excel / CSV<input type="file" id="wbiFile" accept=".xlsx,.xls,.csv" hidden></label>
+      <label class="chk" style="margin-left:auto"><input type="checkbox" id="wbiUpd">同仓同编码时更新已有库位（默认跳过）</label>
+    </div>
+    <div id="wbiPreview"><div class="empty">请选择 Excel 或 CSV 文件预览导入结果</div></div>
+  </div><div class="m-foot"><button class="btn" id="wbiBack">返回</button><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="wbiGo" disabled>确认导入</button></div>`, 'lg');
+  $('#wbiTpl').onclick = () => whBinsDownloadTpl(defaultWhId);
+  $('#wbiExp').onclick = () => whBinsExportExcel(defaultWhId);
+  $('#wbiBack').onclick = () => defaultWhId ? whBinsModal(defaultWhId) : whManage();
+  let rawRows = [], parsedPreview = [];
+  const norm = s => String(s ?? '').replace(/[\s*＊()（）]/g, '').toLowerCase();
+  const buildPreview = () => {
+    const upd = !!$('#wbiUpd').checked;
+    const whMap = new Map();
+    whs().forEach(w => {
+      whMap.set(String(w.id).toLowerCase(), w);
+      if (w.name) whMap.set(String(w.name).trim().toLowerCase(), w);
+      if (w.code) whMap.set(String(w.code).trim().toLowerCase(), w);
+    });
+    const existSet = new Set((db.warehouseBins || []).map(b => `${b.whId}|${String(b.code || '').toLowerCase()}`));
+    const seen = new Map();
+    let prevWh = curWh || null, prevRoom = '', prevShelf = '';
+    parsedPreview = [];
+    for (const r of rawRows) {
+      const errs = [];
+      let whRec = null, inhWh = false, inhRoom = false, inhShelf = false;
+      if (r.warehouse) {
+        whRec = whMap.get(r.warehouse.toLowerCase()) || null;
+        if (!whRec) errs.push(`仓库「${r.warehouse}」不存在或无权限`);
+        else { if (prevWh && prevWh.id !== whRec.id) { prevRoom = ''; prevShelf = ''; } prevWh = whRec; }
+      } else if (prevWh) { whRec = prevWh; inhWh = true; }
+      else errs.push('缺少仓库名称');
+      let room = r.room, shelf = r.shelf;
+      if (!room && prevRoom) { room = prevRoom; inhRoom = true; }
+      if (r.room && r.room !== prevRoom) prevShelf = '';
+      if (!shelf && prevShelf) { shelf = prevShelf; inhShelf = true; }
+      if (room) prevRoom = room;
+      if (shelf) prevShelf = shelf;
+      const code = r.code || [room, shelf, r.layer, r.bin].filter(Boolean).join('-');
+      if (!code) errs.push('至少填写区域/货架/层级/货位/编码之一');
+      let status = '新增';
+      if (whRec && code) {
+        const k = `${whRec.id}|${code.toLowerCase()}`;
+        if (seen.has(k)) errs.push(`与第 ${seen.get(k)} 行编码重复`);
+        else seen.set(k, r._row);
+        if (!errs.length && existSet.has(k)) status = upd ? '更新' : '跳过';
+      }
+      if (errs.length) status = '异常';
+      parsedPreview.push({ ...r, whName: whRec ? whRec.name : (r.warehouse || ''), room, shelf, code, inhWh, inhRoom, inhShelf, status, errs });
+    }
+    const cNew = parsedPreview.filter(x => x.status === '新增').length;
+    const cUpd = parsedPreview.filter(x => x.status === '更新').length;
+    const cSkip = parsedPreview.filter(x => x.status === '跳过').length;
+    const cErr = parsedPreview.filter(x => x.status === '异常').length;
+    $('#wbiPreview').innerHTML = `<p class="sub-t" style="margin-bottom:6px">共 ${parsedPreview.length} 行：${badge('新增 ' + cNew, 'green plain')} ${badge('更新 ' + cUpd, 'blue plain')} ${badge('跳过 ' + cSkip, 'gray plain')} ${cErr ? badge('异常 ' + cErr, 'red plain') : ''}</p>
+      <div class="table-wrap" style="max-height:42vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>仓库</th><th>房间/区域</th><th>货架</th><th>层级</th><th>货位</th><th>货位编码</th><th>状态</th></tr></thead><tbody>
+      ${parsedPreview.slice(0, 200).map(x => `<tr><td>${x._row}</td><td>${esc(x.whName)}${x.inhWh ? ' <span class="badge gray plain">继承</span>' : ''}</td><td>${esc(x.room || '-')}${x.inhRoom ? ' <span class="badge gray plain">继承</span>' : ''}</td><td>${esc(x.shelf || '-')}${x.inhShelf ? ' <span class="badge gray plain">继承</span>' : ''}</td><td>${esc(x.layer || '-')}</td><td>${esc(x.bin || '-')}</td><td><b>${esc(x.code || '-')}</b></td><td>${x.errs.length ? `<span style="color:var(--red)">${esc(x.errs.join('；'))}</span>` : badge(x.status, x.status === '新增' ? 'green plain' : x.status === '更新' ? 'blue plain' : 'gray plain')}</td></tr>`).join('')}
+      </tbody></table></div>`;
+    $('#wbiGo').disabled = !parsedPreview.length || cErr > 0 || (cNew + cUpd === 0);
+  };
+  $('#wbiUpd').onchange = () => { if (rawRows.length) buildPreview(); };
+  $('#wbiFile').onchange = async e => {
+    const file = e.target.files[0]; e.target.value = '';
+    if (!file) return;
+    try {
+      const aoa = await readSheet(file);
+      const hi = aoa.findIndex(r => r.some(c => WH_BIN_IMPORT_COLS.some(([, l, al]) => [l, ...al].map(norm).includes(norm(c)))));
+      if (hi < 0) return toast('未识别到库位表头，请下载模板填写', 'error');
+      const hdrs = aoa[hi].map(norm), map = {};
+      for (const [key, l, al] of WH_BIN_IMPORT_COLS) {
+        for (const cand of [l, ...al].map(norm)) {
+          const idx = hdrs.findIndex((h, i) => h === cand && !Object.values(map).includes(i));
+          if (idx >= 0) { map[key] = idx; break; }
+        }
+      }
+      rawRows = aoa.slice(hi + 1).map((r, j) => {
+        const o = { _row: hi + 2 + j };
+        for (const [k, idx] of Object.entries(map)) o[k] = String(r[idx] ?? '').trim();
+        return o;
+      }).filter(o => Object.entries(o).some(([k, v]) => k !== '_row' && v !== ''));
+      if (!rawRows.length) return toast('表格中没有有效数据行', 'error');
+      buildPreview();
+    } catch (err) { toast(err.message || '读取文件失败', 'error'); }
+  };
+  $('#wbiGo').onclick = async () => {
+    const btn = $('#wbiGo'); btn.disabled = true;
+    try {
+      const res = await api('POST', '/api/warehouse-bins/import', { rows: rawRows, updateExisting: !!$('#wbiUpd').checked, defaultWhId });
+      await reload(); toast(`导入完成：新增 ${res.created}，更新 ${res.updated}，跳过 ${res.skipped}`);
+      defaultWhId ? whBinsModal(defaultWhId) : whManage();
+    } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
+  };
 }
 async function storeScopeModal() {
   if (!isAdmin()) return toast('仅管理员可配置多门店权限', 'error');
@@ -6851,6 +7000,9 @@ function whBinsModal(whId) {
       <input id="wbCode" class="select" style="flex:1;min-width:110px" placeholder="编码（留空自动拼）">
       <button type="button" class="btn primary sm" id="wbBinAdd">${ic('plus')}添加</button>
       <button type="button" class="btn sm" id="wbBinBatch">批量生成</button>
+      <button type="button" class="btn sm" id="wbBinTpl">${ic('download')}模板</button>
+      <button type="button" class="btn sm" id="wbBinExp">${ic('download')}导出</button>
+      <button type="button" class="btn sm" id="wbBinImp">${ic('upload')}批量导入</button>
     </div>
     ${bins.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>货位编码</th><th>区域</th><th>货架</th><th>层级</th><th>货位</th><th>备注</th><th>操作</th></tr></thead><tbody>${bins.map(b => `<tr><td><b>${esc(b.code)}</b></td><td>${esc(b.room || '-')}</td><td>${esc(b.shelf || '-')}</td><td>${esc(b.layer || '-')}</td><td>${esc(b.bin || '-')}</td><td class="sub-t">${esc(b.note || '')}</td><td><button class="tbtn" data-wb-bin-prods="${esc(b.id)}">查商品</button> <button class="tbtn danger-text" data-wb-bin-del="${esc(b.id)}">删除</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">该仓库尚未设置货位</div>'}
   </div><div class="m-foot"><button class="btn" data-act="whManage">返回仓库</button><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
@@ -6860,6 +7012,9 @@ function whBinsModal(whId) {
       await reload(); whBinsModal(whId); toast('货位已添加');
     } catch (e) { toast(e.message, 'error'); }
   };
+  $('#wbBinTpl').onclick = () => whBinsDownloadTpl(whId);
+  $('#wbBinExp').onclick = () => whBinsExportExcel(whId);
+  $('#wbBinImp').onclick = () => whBinsImportModal(whId);
   $('#wbBinBatch').onclick = () => formModal({
     title: '批量生成货位 · ' + w.name,
     data: { room: 'A区', shelfFrom: 1, shelfTo: 3, layerFrom: 1, layerTo: 3, binFrom: 1, binTo: 2 },
@@ -8790,18 +8945,6 @@ function returnReasonManage(){
 function returnReasonReport(){formModal({title:'退货原因统计',fields:[{n:'from',l:'开始日期',type:'date'},{n:'to',l:'结束日期',type:'date'}],onSubmit:async v=>{const rows=await api('GET','/api/return-reason-report?'+new URLSearchParams(v));openModal(modalHead('退货原因统计')+'<div class="m-body"><button class="btn" id="rrExport">导出</button><table class="tbl"><tr><th>方向</th><th>原因</th><th>金额</th></tr>'+rows.map(r=>`<tr><td>${r.kind==='salesReturn'?'销售退货':'采购退货'}</td><td>${esc(r.name)}</td><td>${money(r.amount)}</td></tr>`).join('')+'</table></div>');$('#rrExport').onclick=()=>exportCSV('退货原因统计',['方向','原因','数量','金额'],rows.map(r=>[r.kind,r.name,r.qty,r.amount]));}});}
 function reasonOptions(kind,id,inherit=false){return `<option value="">${inherit?'跟随默认原因':'请选择'}</option>`+(db.returnReasons||[]).filter(r=>(r.enabled||r.id===id)&&(r.kind==='both'||r.kind===kind)).map(r=>`<option value="${r.id}" ${r.id===id?'selected':''}>${esc(r.name)}</option>`).join('');}
 function correctReturnReason(key){const [kind,id]=split(key),o=byId(db[ORD[kind].db],id);formModal({title:'更正退货原因',fields:[{n:'reasonId',l:'原因',type:'select',opts:(db.returnReasons||[]).filter(r=>r.enabled&&(r.kind==='both'||r.kind===kind)).map(r=>[r.id,r.name])},{n:'reasonNote',l:'原因说明'},{n:'correctionNote',l:'更正理由',req:1}],onSubmit:v=>mutate('POST',`/api/returns/${kind}/${id}/reason`,{...v,version:o.version||0},'原因已更正')});}
-function pageOrders(base) {
-  const money = currencyMoney(base), moneyK=currencyMoneyK(base);
-  if(ui.uxOrderMode==='quotes'&&base==='sales')return uxQuotesPage();
-  const rk = base + 'Return', tk = 'ordTab_' + base, pk = base + 'Pay';
-  if (ui[tk] !== rk && ui[tk] !== pk) ui[tk] = base;
-  const tabBar = tabs(tk, [[base, ORD[base].title], [rk, ORD[rk].title], [pk, ORD[base].payWord + '记录']]);
-  if (ui[tk] === pk) return pagePays(base, tabBar);
-  const kind = ui[tk], ret = kind === rk;
-  const C = ORD[kind], list = db[C.db], m = monthKey(today());
-  const showGp = false;  // 成本、毛利只在统计报表看，销售订单列表不展示
-  const valid = list.filter(o => o.status !== '已作废'), monthO = valid.filter(o => monthKey(o.date) === m);
-  const unpaid = sum(valid, o => unpaidOf(kind, o));
 function poArrivalStats(o) {
   const items = Array.isArray(o?.items) ? o.items : [];
   const totalKinds = items.length;
@@ -8833,6 +8976,7 @@ function purchaseReceiveModal(poId) {
   }).filter(r => r.rem > 1e-6);
   if (!rows.length) return toast('该采购单所有商品已到齐或结案', 'info');
   const st0 = poArrivalStats(po);
+  const reqKey = safeUUID();
   openModal(`${modalHead(`采购到货核销 · ${esc(po.no)}`)}<div class="m-body">
     <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
       ${badge(`种类到货 ${st0.arrivedKinds}/${st0.totalKinds} (${st0.kindPct}%)`, st0.kindPct >= 100 ? 'green plain' : 'blue plain')}
@@ -8871,11 +9015,27 @@ function purchaseReceiveModal(poId) {
       }
     });
     if (!items.length) return toast('请至少勾选一项并填写到货数量或差异原因', 'error');
-    const r = await mutate('POST', `/api/orders/purchase/${po.id}/receive`, { wh: $('#prRecvWh').value, date: $('#prRecvDate').value, remark: $('#prRecvRemark').value.trim(), items },
-      res => `核销完成：种类到货 ${res.arrival.arrivedKinds}/${res.arrival.totalKinds}（${res.arrival.kindArrivalPct}%）${res.doc ? '，已生成入库单 ' + res.doc.no : ''}`);
-    if (r) closeModal();
+    const btn = $('#prRecvOk'); btn.disabled = true;
+    try {
+      const r = await mutate('POST', `/api/orders/purchase/${po.id}/receive`, { wh: $('#prRecvWh').value, date: $('#prRecvDate').value, remark: $('#prRecvRemark').value.trim(), idempotencyKey: reqKey, items },
+        res => `核销完成：种类到货 ${res.arrival.arrivedKinds}/${res.arrival.totalKinds}（${res.arrival.kindArrivalPct}%）${res.doc ? '，已生成入库单 ' + res.doc.no : ''}`);
+      if (r) closeModal();
+      else btn.disabled = false;
+    } catch { btn.disabled = false; }
   };
 }
+function pageOrders(base) {
+  const money = currencyMoney(base), moneyK=currencyMoneyK(base);
+  if(ui.uxOrderMode==='quotes'&&base==='sales')return uxQuotesPage();
+  const rk = base + 'Return', tk = 'ordTab_' + base, pk = base + 'Pay';
+  if (ui[tk] !== rk && ui[tk] !== pk) ui[tk] = base;
+  const tabBar = tabs(tk, [[base, ORD[base].title], [rk, ORD[rk].title], [pk, ORD[base].payWord + '记录']]);
+  if (ui[tk] === pk) return pagePays(base, tabBar);
+  const kind = ui[tk], ret = kind === rk;
+  const C = ORD[kind], list = db[C.db], m = monthKey(today());
+  const showGp = false;  // 成本、毛利只在统计报表看，销售订单列表不展示
+  const valid = list.filter(o => o.status !== '已作废'), monthO = valid.filter(o => monthKey(o.date) === m);
+  const unpaid = sum(valid, o => unpaidOf(kind, o));
   const partialStatus = kind === 'sales' ? '部分发货' : kind === 'purchase' ? '部分入库' : '';
   const poBatchOf = o => o && o.batchId ? byId(db.purchaseBatches || [], o.batchId) : null;
   const filters = [

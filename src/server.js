@@ -5384,6 +5384,7 @@ function visibleData(ctx) {
   const storeScope = userStoreScope(ctx);
   if (storeScope) {
     data.warehouses = data.warehouses.filter(w => storeScope.has(w.id));
+    data.warehouseBins = data.warehouseBins.filter(b => storeScope.has(b.whId));
     for (const col of ['sales', 'salesReturns', 'purchases', 'purchaseReturns']) {
       data[col] = data[col].filter(o => storeScope.has(o.storeId || o.wh));
     }
@@ -11310,7 +11311,7 @@ function purchaseArrivalSummary(po) {
   return { totalKinds, arrivedKinds, partialKinds, kindArrivalPct, totalQty, arrivedQty, qtyArrivalPct, overdue, arrivalStatus, remainingLines };
 }
 function receivePurchaseOrder(ctx, poId) {
-  return tx(() => {
+  const work = () => {
     const po = get('purchases', poId) || fail('采购订单不存在', 404);
     assertStoreAllowed(ctx, po.storeId || po.wh, '采购订单');
     pmBusinessAccess(ctx, po);
@@ -11325,6 +11326,7 @@ function receivePurchaseOrder(ctx, poId) {
     const ALLOWED_DIFF = new Set(['', '短装待补发', '破损拒收', '差额结案', '超收', '其他']);
     const docItems = [];
     const diffRecords = [];
+    const seenLineIdx = new Set();
     const nowIso = new Date().toISOString();
     const docDate = isDate(b.date) ? b.date : today();
     for (const row of rawItems) {
@@ -11332,6 +11334,8 @@ function receivePurchaseOrder(ctx, poId) {
         ? (po.items || []).findIndex(x => x.lineId === row.lineId)
         : (Number.isInteger(row.lineIndex) ? row.lineIndex : (po.items || []).findIndex(x => x.productId === row.productId));
       if (idx < 0 || !po.items[idx]) fail('到货核销行不存在于该采购单');
+      if (seenLineIdx.has(idx)) fail(`同一采购行不能重复核销（第 ${idx + 1} 行）`);
+      seenLineIdx.add(idx);
       const line = po.items[idx];
       const p = get('products', line.productId) || fail('商品不存在', 404);
       const qty = round4(Number(row.qty ?? 0));
@@ -11341,15 +11345,15 @@ function receivePurchaseOrder(ctx, poId) {
       const closeLine = !!row.closeLine || diffReason === '差额结案';
       if (qty === 0 && !diffReason && !closeLine) continue;
       if (qty > 0) {
+        if (!ctx.perms.has('inv.in')) fail('核销入库需要「库存入库（inv.in）」权限', 403);
         const lineBin = str(row.bin, 80);
+        // Do NOT pass raw line.price or duplicate freight; let saveStockDoc/buildStockItems compute exact effective PO unit cost (discounts/tax/landedCost)
         docItems.push({
           sourceLine: idx,
           sourceLineId: line.lineId,
           productId: line.productId,
           unit: p.unit,
           qty,
-          price: line.price,
-          ...(line.freight != null && line.qty > 0 ? { freight: round2(line.freight * qty / line.qty) } : {}),
           ...(lineBin ? { bin: lineBin } : {}),
           ...(row.batchNo ? { batchNo: str(row.batchNo, 60), prodDate: str(row.prodDate, 20), expDate: str(row.expDate, 20) } : {}),
           note: str(row.note, 200) || (diffReason ? `差异：${diffReason}` : ''),
@@ -11392,7 +11396,8 @@ function receivePurchaseOrder(ctx, poId) {
     }
     audit(ctx, '采购到货核销', `${freshPo.no} · 种类 ${arrival.arrivedKinds}/${arrival.totalKinds} (${arrival.kindArrivalPct}%) · 数量 ${arrival.qtyArrivalPct}%${doc ? ' · 入库单 ' + doc.no : ''}`);
     return { order: maskOrder(ctx, 'purchase', get('purchases', po.id)), doc: doc ? maskStockDoc(ctx, doc) : null, arrival: purchaseArrivalSummary(get('purchases', po.id)) };
-  });
+  };
+  return ctx.body?.idempotencyKey && gap ? gap.request(ctx, `po-receive:${poId}`, work) : tx(work);
 }
 function purchaseArrivalTracker(ctx) {
   const scope = userStoreScope(ctx);
@@ -14179,6 +14184,7 @@ route('GET', '/api/warehouse-bins/:id/products', ctx => {
 }, { perm: ctx => ctx.perms.has('inv.view') ? 'inv.view' : 'prod.view' });
 route('PUT', '/api/warehouse-bins/:id', ctx => tx(() => {
   const old = get('warehouseBins', ctx.params.id) || fail('货位不存在', 404);
+  assertStoreAllowed(ctx, old.whId, '仓库货位');
   const b = ctx.body || {};
   const room = 'room' in b ? str(b.room, 40) : old.room;
   const shelf = 'shelf' in b ? str(b.shelf, 40) : old.shelf;
@@ -14189,9 +14195,103 @@ route('PUT', '/api/warehouse-bins/:id', ctx => tx(() => {
   if (list('warehouseBins').some(x => x.id !== old.id && x.whId === old.whId && x.code.toLowerCase() === code.toLowerCase())) fail(`仓库内已存在货位编码「${code}」`, 409);
   const next = { ...old, room, shelf, layer, bin, code, note: 'note' in b ? str(b.note, 200) : old.note };
   put('warehouseBins', next);
-  audit(ctx, '修改仓库货位', code);
-  return next;
+  let syncedProducts = 0;
+  if (next.code !== old.code) {
+    for (const p of list('products')) {
+      let dirty = false;
+      const whBins = p.whBins && typeof p.whBins === 'object' ? { ...p.whBins } : null;
+      if (whBins && whBins[old.whId] === old.code) { whBins[old.whId] = next.code; dirty = true; }
+      const nextDef = p.defaultBin === old.code ? next.code : p.defaultBin;
+      if (nextDef !== p.defaultBin) dirty = true;
+      if (dirty) {
+        put('products', { ...p, ...(whBins ? { whBins } : {}), defaultBin: nextDef });
+        syncedProducts++;
+      }
+    }
+  }
+  audit(ctx, '修改仓库货位', `${old.code}${next.code !== old.code ? ' → ' + next.code + `（同步 ${syncedProducts} 个商品）` : ''}`);
+  return { ...next, syncedProducts };
 }), { admin: true });
+route('POST', '/api/warehouse-bins/import', ctx => tx(() => {
+  const b = ctx.body || {};
+  const rows = Array.isArray(b.rows) ? b.rows : [];
+  if (!rows.length) fail('没有可导入的库位数据');
+  if (rows.length > 2000) fail('单次最多导入 2000 条库位');
+  const updateExisting = !!b.updateExisting;
+  const defaultWhId = str(b.defaultWhId, 64);
+  const allWhs = list('warehouses').filter(w => !w.systemTransit);
+  const whByKey = new Map();
+  for (const w of allWhs) {
+    whByKey.set(String(w.id).toLowerCase(), w);
+    if (w.name) whByKey.set(String(w.name).trim().toLowerCase(), w);
+    if (w.code) whByKey.set(String(w.code).trim().toLowerCase(), w);
+  }
+  const existingMap = new Map();
+  for (const eb of list('warehouseBins')) {
+    existingMap.set(`${eb.whId}|${String(eb.code || '').toLowerCase()}`, eb);
+  }
+  const seenInFile = new Map();
+  const parsed = [];
+  let prevWh = defaultWhId ? (allWhs.find(w => w.id === defaultWhId) || null) : null;
+  let prevRoom = '', prevShelf = '';
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i] || {};
+    const rowNo = Number(r._row) || (i + 2);
+    const rawWh = str(r.warehouse ?? r.wh ?? r.whName ?? r.whId, 80);
+    const rawRoom = str(r.room ?? r.zone, 40);
+    const rawShelf = str(r.shelf, 40);
+    const rawLayer = str(r.layer, 40);
+    const rawBin = str(r.bin, 40);
+    const rawCode = str(r.code, 80);
+    const note = str(r.note, 200);
+    if (!rawWh && !rawRoom && !rawShelf && !rawLayer && !rawBin && !rawCode && !note) continue;
+    let whRec = null;
+    if (rawWh) {
+      whRec = whByKey.get(rawWh.toLowerCase()) || null;
+      if (!whRec) fail(`第 ${rowNo} 行：仓库「${rawWh}」不存在`, 400);
+      if (prevWh && prevWh.id !== whRec.id) { prevRoom = ''; prevShelf = ''; }
+      prevWh = whRec;
+    } else if (prevWh) {
+      whRec = prevWh;
+    } else {
+      fail(`第 ${rowNo} 行：缺少仓库名称`, 400);
+    }
+    assertStoreAllowed(ctx, whRec.id, `第 ${rowNo} 行仓库「${whRec.name}」`);
+    const room = rawRoom || prevRoom;
+    if (rawRoom && rawRoom !== prevRoom) prevShelf = '';
+    const shelf = rawShelf || prevShelf;
+    if (room) prevRoom = room;
+    if (shelf) prevShelf = shelf;
+    const code = rawCode || [room, shelf, rawLayer, rawBin].filter(Boolean).join('-');
+    if (!code) fail(`第 ${rowNo} 行：请至少填写房间/区域、货架、层级、货位或货位编码`, 400);
+    const fileKey = `${whRec.id}|${code.toLowerCase()}`;
+    if (seenInFile.has(fileKey)) {
+      fail(`第 ${rowNo} 行与第 ${seenInFile.get(fileKey)} 行在仓库「${whRec.name}」中货位编码「${code}」重复`, 400);
+    }
+    seenInFile.set(fileKey, rowNo);
+    parsed.push({ rowNo, whId: whRec.id, whName: whRec.name, room, shelf, layer: rawLayer, bin: rawBin, code, note, key: fileKey });
+  }
+  if (!parsed.length) fail('没有有效的库位数据行');
+  let created = 0, updated = 0, skipped = 0;
+  const nowIso = new Date().toISOString();
+  for (const item of parsed) {
+    const old = existingMap.get(item.key);
+    if (old) {
+      if (!updateExisting) { skipped++; continue; }
+      const next = { ...old, room: item.room, shelf: item.shelf, layer: item.layer, bin: item.bin, note: item.note };
+      put('warehouseBins', next);
+      existingMap.set(item.key, next);
+      updated++;
+    } else {
+      const rec = { id: uid(), whId: item.whId, room: item.room, shelf: item.shelf, layer: item.layer, bin: item.bin, code: item.code, note: item.note, createdAt: nowIso };
+      put('warehouseBins', rec);
+      existingMap.set(item.key, rec);
+      created++;
+    }
+  }
+  audit(ctx, '批量导入仓库货位', `新增 ${created}，更新 ${updated}，跳过 ${skipped}`);
+  return { created, updated, skipped, total: parsed.length };
+}), { perm: ctx => ctx.user.role === 'admin' ? null : 'inv.in' });
 route('DELETE', '/api/warehouse-bins/:id', ctx => tx(() => {
   const old = get('warehouseBins', ctx.params.id) || fail('货位不存在', 404);
   const usedBy = list('products').filter(p => !p.archived && ((p.whBins && p.whBins[old.whId] === old.code) || p.defaultBin === old.code));

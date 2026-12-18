@@ -316,7 +316,7 @@ test('#80 Warehouse Rack Bin Light A: batch gen, multi-wh bins, inbound sync, re
     // 6. Verify frontend sortItemsByBin orders outbound picking lines by zone -> rack -> layer -> bin, empty last
     const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.html'), 'utf8');
     const sIdx = indexHtml.indexOf('const prodBin = (p, whId) => {');
-    const eIdx = indexHtml.indexOf('mountList(\'products\',', sIdx);
+    const eIdx = indexHtml.indexOf('function pageProducts()', sIdx);
     const ctx = {
       prodOf: (id) => ({
         a: { id: 'a', sku: 'S1', defaultBin: 'B区-01架-1层-01位' },
@@ -329,6 +329,127 @@ test('#80 Warehouse Rack Bin Light A: batch gen, multi-wh bins, inbound sync, re
     vm.runInContext(indexHtml.slice(sIdx, eIdx) + '\nglobalThis.sortItemsByBin = sortItemsByBin;', ctx);
     const sorted = Array.from(ctx.sortItemsByBin([{ productId: 'c' }, { productId: 'a' }, { productId: 'b' }, { productId: 'd' }], wh1.id));
     assert.deepEqual(sorted.map((x) => x.productId), ['d', 'b', 'a', 'c']);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Codex review fixes (#78 perm/idempotency/cost, #80 storeScope bins & rename sync, top-level scope) + #81 Bin Excel Import', async () => {
+  const srv = await startTestServer();
+  try {
+    const wh1 = (await srv.api('GET', '/api/data')).body.data.warehouses[0];
+    const wh2 = (await srv.api('POST', '/api/warehouses', { name: '二号门店仓', isStore: true })).body;
+    const sup = (await srv.api('POST', '/api/suppliers', { name: '测试供应商Z' })).body;
+    const p1 = (await srv.api('POST', '/api/products', { sku: 'COST-PO-1', name: '折扣成本测试商品', unit: '个', cost: 0, price: 200 })).body;
+
+    // 1. #78: PO with discount -> receive computes exact effective net unit cost (not raw line.price)
+    // 10 * 100 = 1000, discount = 200 -> net 800 -> effective unit cost = 80
+    const po = (await srv.api('POST', '/api/orders/purchase', {
+      partyId: sup.id, date: '2026-12-18', storeId: wh1.id, discount: 200,
+      items: [{ productId: p1.id, qty: 10, price: 100 }],
+    })).body;
+    if (po.status === '待审核') await srv.api('POST', `/api/orders/purchase/${po.id}/approve`, { note: 'ok' });
+
+    // 2. #78: purchase-only user without inv.in MUST be blocked (403) from receiving inbound qty > 0
+    const rolePoOnly = (await srv.api('POST', '/api/roles', { name: '仅采购无入库', perms: ['purchase', 'prod.view'] })).body;
+    await srv.api('POST', '/api/users', { username: 'po_no_in', name: '无入库采购员', password: 'UserPass123!', roleId: rolePoOnly.id });
+    const poOnlyTok = await srv.loginAs('po_no_in', 'UserPass123!');
+    const noInRes = await srv.api('POST', `/api/orders/purchase/${po.id}/receive`, {
+      wh: wh1.id, items: [{ lineId: po.items[0].lineId, productId: p1.id, qty: 5 }],
+    }, poOnlyTok);
+    assert.equal(noInRes.status, 403, 'User without inv.in must be blocked from receiving inbound stock');
+
+    // 3. #78: Idempotent receive prevents double-click duplicate inbound + exact net cost 80
+    const idemKey = 'po-recv-idem-001';
+    const r1 = await srv.api('POST', `/api/orders/purchase/${po.id}/receive`, {
+      wh: wh1.id, idempotencyKey: idemKey, items: [{ lineId: po.items[0].lineId, productId: p1.id, qty: 5 }],
+    });
+    assert.equal(r1.status, 200);
+    assert.equal(r1.body.doc.items[0].price, 80, 'Effective inbound cost must deduct PO discount (80, not 100)');
+    const r1Dup = await srv.api('POST', `/api/orders/purchase/${po.id}/receive`, {
+      wh: wh1.id, idempotencyKey: idemKey, items: [{ lineId: po.items[0].lineId, productId: p1.id, qty: 5 }],
+    });
+    assert.equal(r1Dup.status, 200);
+    assert.equal(r1Dup.body.doc.id, r1.body.doc.id, 'Duplicate idempotencyKey must NOT create a second inbound doc');
+
+    // Over-receive beyond remaining 5 -> rejected
+    const overRes = await srv.api('POST', `/api/orders/purchase/${po.id}/receive`, {
+      wh: wh1.id, items: [{ lineId: po.items[0].lineId, productId: p1.id, qty: 9 }],
+    });
+    assert.ok(overRes.status >= 400, 'Over-receiving beyond remaining qty must be rejected');
+
+    // 4. #81 Multi-warehouse Excel bin import with downward inheritance (warehouse/room/shelf)
+    const imp1 = await srv.api('POST', '/api/warehouse-bins/import', {
+      rows: [
+        { _row: 2, warehouse: wh1.name, room: '1号间', shelf: '01架', layer: '1层', bin: '01位', note: '重货' },
+        { _row: 3, warehouse: '', room: '', shelf: '', layer: '1层', bin: '02位', note: '继承仓间架' },
+        { _row: 4, warehouse: wh2.name, room: '冷库间', shelf: 'A架', layer: '1层', bin: '01位', note: '二仓' },
+      ],
+    });
+    assert.equal(imp1.status, 200, JSON.stringify(imp1.body));
+    assert.equal(imp1.body.created, 3);
+
+    // Unknown warehouse -> rollback & report row number
+    const badWh = await srv.api('POST', '/api/warehouse-bins/import', {
+      rows: [{ _row: 5, warehouse: '不存在的仓', room: 'A区', shelf: '1架', bin: '1位' }],
+    });
+    assert.equal(badWh.status, 400);
+    assert.ok(String(badWh.body.error).includes('第 5 行'));
+
+    // Duplicate code in same warehouse inside file -> rollback & report conflicting rows
+    const dupFile = await srv.api('POST', '/api/warehouse-bins/import', {
+      rows: [
+        { _row: 2, warehouse: wh1.name, room: '2号间', shelf: '01架', layer: '1层', bin: '01位' },
+        { _row: 3, warehouse: '', room: '', shelf: '', layer: '1层', bin: '01位' },
+      ],
+    });
+    assert.equal(dupFile.status, 400);
+    assert.ok(String(dupFile.body.error).includes('重复'));
+
+    // Existing code: default skip, updateExisting=true updates note/metadata without changing id/code
+    const skipRes = await srv.api('POST', '/api/warehouse-bins/import', {
+      updateExisting: false,
+      rows: [{ _row: 2, warehouse: wh1.name, room: '1号间', shelf: '01架', layer: '1层', bin: '01位', note: '新备注' }],
+    });
+    assert.equal(skipRes.status, 200);
+    assert.equal(skipRes.body.skipped, 1);
+    const updRes = await srv.api('POST', '/api/warehouse-bins/import', {
+      updateExisting: true,
+      rows: [{ _row: 2, warehouse: wh1.name, room: '1号间', shelf: '01架', layer: '1层', bin: '01位', note: '更新备注' }],
+    });
+    assert.equal(updRes.status, 200);
+    assert.equal(updRes.body.updated, 1);
+
+    // 5. #80: /api/data filters warehouseBins by storeScope & store-scoped user cannot import into other store
+    const roleS2 = (await srv.api('POST', '/api/roles', { name: '二店仓管', perms: ['inv.in', 'inv.view', 'prod.view'] })).body;
+    await srv.api('PUT', '/api/settings/store-scopes', { roles: { [roleS2.id]: [wh2.id] } });
+    await srv.api('POST', '/api/users', { username: 'wh_store2', name: '二店仓管员', password: 'UserPass123!', roleId: roleS2.id });
+    const s2Tok = await srv.loginAs('wh_store2', 'UserPass123!');
+    const s2Data = (await srv.api('GET', '/api/data', undefined, s2Tok)).body.data;
+    assert.ok(s2Data.warehouseBins.every((b) => b.whId === wh2.id), '/api/data must filter warehouseBins by storeScope');
+    assert.equal(s2Data.warehouseBins.length, 1);
+
+    const crossImp = await srv.api('POST', '/api/warehouse-bins/import', {
+      rows: [{ _row: 2, warehouse: wh1.name, room: '越权区', shelf: '1架', bin: '1位' }],
+    }, s2Tok);
+    assert.equal(crossImp.status, 403, 'Store-scoped user must be blocked from importing bins into another store');
+
+    // 6. #80: Renaming bin code syncs all bound products (defaultBin & whBins[whId])
+    const allBins = (await srv.api('GET', '/api/data')).body.data.warehouseBins;
+    const targetBin = allBins.find((b) => b.whId === wh1.id && b.code === '1号间-01架-1层-01位');
+    assert.ok(targetBin);
+    await srv.api('PUT', `/api/products/${p1.id}`, { ...p1, defaultBin: targetBin.code, whBins: { [wh1.id]: targetBin.code } });
+    const ren = await srv.api('PUT', `/api/warehouse-bins/${targetBin.id}`, { room: '1号间', shelf: '01架', layer: '1层', bin: '01位', code: '1号间-A1-01' });
+    assert.equal(ren.status, 200);
+    assert.equal(ren.body.syncedProducts, 1);
+    const p1After = (await srv.api('GET', '/api/data')).body.data.products.find((p) => p.id === p1.id);
+    assert.equal(p1After.defaultBin, '1号间-A1-01');
+    assert.equal(p1After.whBins[wh1.id], '1号间-A1-01');
+
+    // 7. Static scope guard: prodBin, sortItemsByBin, poArrivalStats, purchaseReceiveModal must be top-level
+    const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.html'), 'utf8');
+    assert.ok(html.indexOf('const prodBin =') < html.indexOf('function pageProducts()'), 'prodBin must be top-level');
+    assert.ok(html.indexOf('function purchaseReceiveModal(') < html.indexOf('function pageOrders('), 'purchaseReceiveModal must be top-level');
   } finally {
     await srv.close();
   }
