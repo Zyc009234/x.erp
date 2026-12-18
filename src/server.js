@@ -5315,7 +5315,12 @@ function createGrainDoc(ctx, noTx) {
     if (date > today()) fail((dir === 'out' ? '出库' : '收购') + '日期不能晚于今天');
     const partyType = b.partyType === 'supplier' || b.partyType === 'customer' ? b.partyType : '';
     const partyId = str(b.partyId, 64);
-    const partyRec = partyId ? (get(partyType === 'supplier' ? 'suppliers' : partyType === 'customer' ? 'customers' : (dir === 'out' ? 'customers' : 'suppliers'), partyId) || null) : null;
+    const primaryCol = partyType === 'supplier' ? 'suppliers' : partyType === 'customer' ? 'customers' : (dir === 'out' ? 'customers' : 'suppliers');
+    const altCol = primaryCol === 'customers' ? 'suppliers' : 'customers';
+    const partyPrimary = partyId ? get(primaryCol, partyId) : null;
+    const partyAlt = !partyPrimary && partyId ? get(altCol, partyId) : null;
+    const partyRec = partyPrimary || partyAlt || null;
+    const resolvedPartyType = partyPrimary ? (primaryCol === 'customers' ? 'customer' : 'supplier') : partyAlt ? (altCol === 'customers' ? 'customer' : 'supplier') : '';
     const mixedFirst = dir === 'out' && b.saleMode === 'mixed' && Array.isArray(b.splits) ? str((b.splits.find(x => x && str(x.customerName, 60)) || {}).customerName, 60) : '';
     const farmerName = str(b.farmerName, 60) || (partyRec ? partyRec.name : '') || mixedFirst || (dir === 'out' && b.saleMode === 'mixed' ? '混合出库' : '') || fail(dir === 'out' ? '请填写客户 / 购粮单位' : '请填写农户 / 供应商姓名');
     const farmerPhone = str(b.farmerPhone, 30) || (partyRec ? partyRec.phone || '' : '');
@@ -5480,7 +5485,7 @@ function createGrainDoc(ctx, noTx) {
     const doc = {
       id, no, dir, category: catStr, ...(categories.length ? { categories } : {}), date, time: hhmm(),version:1,...(terms||{}),
       ...(businessPending?{approval:{state:'pending',submittedBy:ctx.user.id},deferredPayment:{amount:payNow,account:deferredAccount?.id||'',date}}:{}),
-      partyType: partyRec ? (partyType || (dir === 'out' ? 'customer' : 'supplier')) : '',
+      partyType: partyRec ? (resolvedPartyType || (dir === 'out' ? 'customer' : 'supplier')) : '',
       partyId: partyRec ? partyRec.id : '',
       ...(stationId ? { stationId } : {}), ...(stationName ? { stationName } : {}), ...(saleMode ? { saleMode } : {}),
       ...(dir === 'in' && b.blendEnabled ? { blendEnabled: true, blendTargetName: str(b.blendTargetName, 60), blendTargetId: str(b.blendTargetId, 64), blendTargetQty: round3(Math.max(0, Number(b.blendTargetQty || 0))) } : {}),
@@ -10866,10 +10871,13 @@ route('PUT', '/api/graindocs/:id', ctx => tx(() => {
   if ('note' in b) o.note = str(b.note, 400);
   if ('partyId' in b || 'partyType' in b) {
     const pid = str(b.partyId, 64);
-    const pt = b.partyType === 'supplier' || b.partyType === 'customer' ? b.partyType : (o.dir === 'out' ? 'customer' : 'supplier');
+    const prefCol = b.partyType === 'supplier' ? 'suppliers' : b.partyType === 'customer' ? 'customers' : (o.dir === 'out' ? 'customers' : 'suppliers');
+    const altCol = prefCol === 'customers' ? 'suppliers' : 'customers';
     if (pid) {
-      const rec = get(pt === 'supplier' ? 'suppliers' : 'customers', pid) || fail('指定的往来单位档案不存在', 400);
-      o.partyType = pt; o.partyId = rec.id;
+      const recP = get(prefCol, pid), recA = !recP ? get(altCol, pid) : null;
+      const rec = recP || recA || fail('指定的往来单位档案不存在', 400);
+      o.partyType = recP ? (prefCol === 'customers' ? 'customer' : 'supplier') : (altCol === 'customers' ? 'customer' : 'supplier');
+      o.partyId = rec.id;
       if (!o.farmerName) o.farmerName = rec.name;
     } else { o.partyType = ''; o.partyId = ''; }
   }
@@ -11167,13 +11175,26 @@ route('POST', '/api/grain-transports/batch-pay', ctx => tx(() => {
 route('POST', '/api/grain-transports/:id/pay', ctx => tx(() => {
   const o = get('grainTransports', ctx.params.id) || fail('运输单不存在', 404), b = ctx.body || {};
   if (!['已审核','部分结算'].includes(o.status)) fail('请先审核运输单后再支付给司机');
-  const acct = pickAccount(b), amt = grainPayment(o,b.amount,o.totalFee);
-  if (!(amt > 0)) fail('支付金额必须大于 0');
+  const left = round2((o.totalFee || 0) - (o.paid || 0) - (o.roundOff || 0));
+  if (!(left > 0)) fail('该运输单已结清，无需重复支付');
+  const roundOffAmt = round2(Math.max(0, Number(b.roundOff ?? b.writeOff ?? 0)));
+  if (!Number.isFinite(roundOffAmt) || roundOffAmt < 0) fail('抹零金额不正确');
+  const amt = b.amount != null && b.amount !== '' ? round2(Number(b.amount)) : round2(Math.max(0, left - roundOffAmt));
+  if (!Number.isFinite(amt) || amt < 0) fail('实付金额不能为负');
+  const settled = round2(amt + roundOffAmt);
+  if (!(settled > 0) || settled > left + 0.001) fail(`实付与抹零合计必须大于 0 且不超过未结余额 ${left}`);
+  const acct = amt > 0 ? pickAccount(b) : null;
   const payDate = isDate(b.date) ? b.date : today();
-  put('finance', { id: uid(), date: payDate, type: 'expense', category: o.freightPayer === '公司支付' ? '公司运营运费' : '粮食运费', amount: amt, account: acct.id, method: acct.kind, ref: o.no, note: `运输结算 · ${o.plateNo} ${o.driver || ''}（${o.freightPayer || '公司垫付'}，关联 ${o.docNo || '-'}）`, operator: ctx.user.name, ...(o.freightPayer === '公司支付' ? { operatingCost: true } : {}) });
+  o.paid = round2((o.paid || 0) + amt);
+  if (roundOffAmt > 0) o.roundOff = round2((o.roundOff || 0) + roundOffAmt);
+  o.remainingAmount = round2(Math.max(0, left - settled));
+  o.status = o.remainingAmount > 0.001 ? '部分结算' : '已结算';
+  if (amt > 0) {
+    put('finance', { id: uid(), date: payDate, type: 'expense', category: o.freightPayer === '公司支付' ? '公司运营运费' : '粮食运费', amount: amt, account: acct.id, method: acct.kind, ref: o.no, note: `运输结算 · ${o.plateNo} ${o.driver || ''}（${o.freightPayer || '公司垫付'}，关联 ${o.docNo || '-'}${roundOffAmt > 0 ? `，抹零 ¥${roundOffAmt.toFixed(2)}` : ''}）`, operator: ctx.user.name, ...(o.freightPayer === '公司支付' ? { operatingCost: true } : {}) });
+  }
   o.payDate = payDate; o.payer = ctx.user.name;
   put('grainTransports', o); syncTransportToDoc(o);
-  audit(ctx, '结算运输单', `${o.no} ¥${amt}`); return o;
+  audit(ctx, '结算运输单', `${o.no} 实付¥${amt}${roundOffAmt > 0 ? ` 抹零¥${roundOffAmt}` : ''}`); return o;
 }), { perm: ctx => ctx.perms.has('grain.pay') ? 'grain.pay' : 'finance' });
 route('DELETE', '/api/grain-transports/:id', ctx => tx(() => {
   const o = get('grainTransports', ctx.params.id) || fail('运输单不存在', 404);
