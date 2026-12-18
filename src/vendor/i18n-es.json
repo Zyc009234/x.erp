@@ -13072,5 +13072,14 @@
   "使用相关问题": "Use term term term term",
   "上游调用失败": "Let's go term term Use it Failed",
   "员工包含多种工资币种": "Empleados pack(s) including More term Moneda de nómina",
-  "请先选择币种分别生成工资表": "Please term Selection Currency cent(s) term Generate Salary scale"
+  "请先选择币种分别生成工资表": "Please term Selection Currency cent(s) term Generate Salary scale",
+  "手机端不支持网页内嵌 PDF 预览，请调用系统应用打开或保存到手机查看。": "La vista web móvil no admite vista previa PDF integrada. Ábrelo con una app del sistema o guárdalo en el teléfono.",
+  "用系统应用打开": "Abrir con app del sistema",
+  "保存到手机查看": "Guardar en el teléfono",
+  "保存到手机": "Guardar en el teléfono",
+  "下载 PDF": "Descargar PDF",
+  "手机端不支持网页内嵌": "La vista web móvil no admite en línea",
+  "预览，请调用系统应用打开或保存到手机查看。": "vista previa. Ábrelo con una app del sistema o guárdalo en el teléfono.",
+  "预览，请调用系统应用打开或保存到手机查看": "vista previa. Ábrelo con una app del sistema o guárdalo en el teléfono",
+  "请调用系统应用打开或保存到手机查看": "ábrelo con una app del sistema o guárdalo en el teléfono para verlo"
 }

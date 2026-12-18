@@ -13072,5 +13072,14 @@
   "使用相关问题": "Use term term term term",
   "上游调用失败": "Let's go term term Use it Failed",
   "员工包含多种工资币种": "Employee pack(s) including More term Payroll Currency",
-  "请先选择币种分别生成工资表": "Please term Selection Currency cent(s) term Generate Salary scale"
+  "请先选择币种分别生成工资表": "Please term Selection Currency cent(s) term Generate Salary scale",
+  "手机端不支持网页内嵌 PDF 预览，请调用系统应用打开或保存到手机查看。": "Mobile WebView does not support inline PDF preview. Open with a system app or save to your phone to view.",
+  "用系统应用打开": "Open with System App",
+  "保存到手机查看": "Save to Phone to View",
+  "保存到手机": "Save to Phone",
+  "下载 PDF": "Download PDF",
+  "手机端不支持网页内嵌": "Mobile WebView does not support inline",
+  "预览，请调用系统应用打开或保存到手机查看。": "preview. Open with a system app or save to your phone to view.",
+  "预览，请调用系统应用打开或保存到手机查看": "preview. Open with a system app or save to your phone to view",
+  "请调用系统应用打开或保存到手机查看": "please open with a system app or save to your phone to view"
 }

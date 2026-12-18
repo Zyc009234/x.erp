@@ -4381,11 +4381,25 @@ function printHtml(title, html) {
   setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); setTimeout(() => f.remove(), 1500); }, 200);
 }
 // 保存文件：浏览器里直接下载；安卓客户端里让用户选保存位置
+function bytesToBase64(data) {
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data);
+  let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+function isAndroidWebView() {
+  return !!(NATIVE || /XerpAndroid|;\s*wv\)/i.test(String(navigator.userAgent || '')));
+}
+function openPdfBytes(name, mime, data) {
+  const safeName = /\.pdf$/i.test(String(name || '')) ? String(name) : (String(name || 'attachment') + '.pdf');
+  const safeMime = mime || 'application/pdf';
+  if (NATIVE && typeof NATIVE.openFile === 'function') {
+    return NATIVE.openFile(safeName, safeMime, bytesToBase64(data));
+  }
+  return saveFile(safeName, safeMime, data);
+}
 function saveFile(name, mime, data) {
   if (NATIVE) {
-    const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data);
-    let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return NATIVE.saveFile(name, mime, btoa(bin));
+    return NATIVE.saveFile(name, mime, bytesToBase64(data));
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([data], {type:mime}));
@@ -5670,6 +5684,18 @@ async function pmOpenFile(v, file, preview) {
   const ctype = (r.headers.get('content-type') || '').toLowerCase();
   if (!ctype.startsWith('image/') && !ctype.includes('pdf') && !ctype.startsWith('text/')) {
     return toast('该格式暂不支持网页直接预览，请点「下载原件」用本地 CAD 打开，或上传 PDF 版本在线预览', 'info');
+  }
+  if (ctype.includes('pdf') && isAndroidWebView()) {
+    const hasNativeOpen = !!(NATIVE && typeof NATIVE.openFile === 'function');
+    openModal(
+      modalHead(esc(file.name)) +
+        `<div class="m-body"><div class="card" style="padding:18px;text-align:center"><div style="font-size:32px;margin-bottom:8px">PDF</div><b>${esc(file.name)}</b><p class="sub-t" style="margin:8px 0 14px">手机端不支持网页内嵌 PDF 预览，请调用系统应用打开或保存到手机查看。</p><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><button type="button" class="btn primary" id="pmPdfOpen">${hasNativeOpen ? '用系统应用打开' : '保存到手机查看'}</button><button type="button" class="btn" id="pmPdfSave">保存到手机</button></div></div></div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`,
+      'md',
+    );
+    $('#pmPdfOpen').onclick = () => openPdfBytes(file.name, 'application/pdf', buffer);
+    $('#pmPdfSave').onclick = () => saveFile(file.name, 'application/pdf', buffer);
+    if (hasNativeOpen) openPdfBytes(file.name, 'application/pdf', buffer);
+    return;
   }
   const url = URL.createObjectURL(new Blob([buffer], { type: r.headers.get('content-type') }));
   openModal(
@@ -17649,7 +17675,26 @@ async function agFiles(col,id){
  $$('[data-ag-delete]').forEach(b=>b.onclick=()=>confirmBox('确定删除此附件？',async()=>{await api('DELETE',base+'/'+b.dataset.agDelete);agFiles(col,id);}));
 }
 async function agAttachmentView(file,url,back){
- const response=await fetch(url,{headers:{Authorization:'Bearer '+LS.get('token')}});if(!response.ok)return toast('无法读取附件','error');const objectURL=URL.createObjectURL(await response.blob()),pdf=file.mime==='application/pdf';let deg=0;openModal(modalHead(file.name)+'<div class="m-body">'+(pdf?`<iframe id="agPdf" title="PDF 在线预览" src="${objectURL}" style="width:100%;height:65vh;border:0"></iframe>`:`<div style="overflow:auto;max-height:65vh;text-align:center"><img id="agBigImage" src="${objectURL}" alt="${esc(file.name)}" style="max-width:100%;transform-origin:center center;transition:transform .2s"></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"><button type="button" class="btn sm" id="agImgRotL">向左旋转</button><button type="button" class="btn sm" id="agImgRotR">向右旋转</button><label class="field" style="flex:1;min-width:160px">图片缩放<input id="agImageZoom" type="range" min="50" max="400" step="25" value="100"></label></div>`)+'</div><div class="m-foot"><button class="btn" id="agAttachmentBack">返回附件</button><button class="btn primary" id="agAttachmentPrint">打印</button><button class="btn" data-act="closeModal">关闭</button></div>','xl');if(!pdf){const im=$('#agBigImage');$('#agImageZoom').oninput=e=>{im.style.width=e.target.value+'%';im.style.maxWidth='none';};const rot=d=>{deg=(deg+d+360)%360;im.style.transform=`rotate(${deg}deg)`;};$('#agImgRotL').onclick=()=>rot(-90);$('#agImgRotR').onclick=()=>rot(90);}$('#agAttachmentBack').onclick=()=>{URL.revokeObjectURL(objectURL);back();};$('#agAttachmentPrint').onclick=()=>{if(pdf){try{$('#agPdf').contentWindow.focus();$('#agPdf').contentWindow.print();}catch{window.open(objectURL,'_blank');}}else printFrame(file.name,`<img src="${objectURL}" style="max-width:100%;${deg?`transform:rotate(${deg}deg)`:''}">`,'a4');};
+ const response=await fetch(url,{headers:{Authorization:'Bearer '+LS.get('token')}});if(!response.ok)return toast('无法读取附件','error');
+ const respType=(response.headers&&response.headers.get('content-type')||'').toLowerCase();
+ const pdf=file.mime==='application/pdf'||/\.pdf$/i.test(file.name||'')||respType.includes('pdf');
+ const buf=await response.arrayBuffer();
+ if(pdf&&isAndroidWebView()){
+  const hasNativeOpen=!!(NATIVE&&typeof NATIVE.openFile==='function');
+  const sizeKb=file.size?(file.size/1024).toFixed(1)+' KB':(buf.byteLength/1024).toFixed(1)+' KB';
+  openModal(modalHead(esc(file.name))+'<div class="m-body"><div class="card" style="padding:18px;text-align:center"><div style="font-size:32px;margin-bottom:8px">PDF</div><b>'+esc(file.name)+'</b><p class="sub-t" style="margin:6px 0">'+sizeKb+'</p><p class="sub-t" style="margin:8px 0 14px">手机端不支持网页内嵌 PDF 预览，请调用系统应用打开或保存到手机查看。</p><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><button type="button" class="btn primary" id="agPdfNativeOpen">'+(hasNativeOpen?'用系统应用打开':'保存到手机查看')+'</button><button type="button" class="btn" id="agPdfNativeSave">保存到手机</button></div></div></div><div class="m-foot"><button class="btn" id="agAttachmentBack">返回附件</button><button class="btn" data-act="closeModal">关闭</button></div>','md');
+  $('#agPdfNativeOpen').onclick=()=>openPdfBytes(file.name,'application/pdf',buf);
+  $('#agPdfNativeSave').onclick=()=>saveFile(file.name,'application/pdf',buf);
+  $('#agAttachmentBack').onclick=()=>back();
+  if(hasNativeOpen)openPdfBytes(file.name,'application/pdf',buf);
+  return;
+ }
+ const objectURL=URL.createObjectURL(new Blob([buf],{type:pdf?'application/pdf':(file.mime||respType||'application/octet-stream')}));let deg=0;
+ openModal(modalHead(esc(file.name))+'<div class="m-body">'+(pdf?`<iframe id="agPdf" title="PDF 在线预览" src="${objectURL}" style="width:100%;height:65vh;border:0"></iframe>`:`<div style="overflow:auto;max-height:65vh;text-align:center"><img id="agBigImage" src="${objectURL}" alt="${esc(file.name)}" style="max-width:100%;transform-origin:center center;transition:transform .2s"></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"><button type="button" class="btn sm" id="agImgRotL">向左旋转</button><button type="button" class="btn sm" id="agImgRotR">向右旋转</button><label class="field" style="flex:1;min-width:160px">图片缩放<input id="agImageZoom" type="range" min="50" max="400" step="25" value="100"></label></div>`)+'</div><div class="m-foot"><button class="btn" id="agAttachmentBack">返回附件</button>'+(pdf?'<button class="btn" id="agAttachmentDownload">下载 PDF</button>':'')+'<button class="btn primary" id="agAttachmentPrint">打印</button><button class="btn" data-act="closeModal">关闭</button></div>','xl');
+ if(!pdf){const im=$('#agBigImage');$('#agImageZoom').oninput=e=>{im.style.width=e.target.value+'%';im.style.maxWidth='none';};const rot=d=>{deg=(deg+d+360)%360;im.style.transform=`rotate(${deg}deg)`;};$('#agImgRotL').onclick=()=>rot(-90);$('#agImgRotR').onclick=()=>rot(90);}
+ if(pdf&&$('#agAttachmentDownload'))$('#agAttachmentDownload').onclick=()=>saveFile(file.name,'application/pdf',buf);
+ $('#agAttachmentBack').onclick=()=>{URL.revokeObjectURL(objectURL);back();};
+ $('#agAttachmentPrint').onclick=()=>{if(pdf){try{$('#agPdf').contentWindow.focus();$('#agPdf').contentWindow.print();}catch{saveFile(file.name,'application/pdf',buf);}}else printFrame(file.name,`<img src="${objectURL}" style="max-width:100%;${deg?`transform:rotate(${deg}deg)`:''}">`,'a4');};
 }
 function agApprovalSettings(){const s=db.settings.agriApproval||{farm:true,grain:true};formModal({title:'农业／粮食独立审批',data:{farm:s.farm!==false?'1':'',grain:s.grain!==false?'1':''},fields:[{n:'farm',l:'农事确认',type:'select',opts:[['1','由其他审批人员确认（默认）'],['','直接生效']]},{n:'grain',l:'粮食库存与结算确认',type:'select',opts:[['1','由其他审批人员确认（默认）'],['','直接生效']]}],onSubmit:v=>mutate('PUT','/api/agri-approval',{farm:v.farm==='1',grain:v.grain==='1'},'审批设置已更新')});}
 function agApprovalBoard(){const rows=[...(can('farm.approve')?db.farmLogs||[]:[]).map(o=>({...o,agKind:'farm'})),...(can('grain.approve')?db.grainDocs||[]:[]).map(o=>({...o,agKind:'grain'}))].filter(o=>o.approval?.state==='pending');openModal(modalHead('待确认农事／粮食单据')+'<div class="m-body"><p>制单人与确认人必须为不同人员。粮食确认后才执行库存与预登记结算；农事确认后才同步工资。</p>'+rows.map(o=>`<div class="card" style="padding:12px;margin:8px 0"><b>${esc(o.no||o.task)}</b><p>${esc(o.plotName||o.farmerName||'')} · ${esc(o.date)} · ${o.agKind==='grain'?money(o.totalAmount)+'；折干库存 '+num(o.stockQty)+' '+esc(o.stockUnit):'用工 '+money(o.laborCost||0)}</p><button class="btn" data-ag-review-detail="${o.agKind}|${o.id}">查看原单</button>${o.creatorId!==ME.id?`<button class="btn primary" data-ag-approve="approve|${o.agKind}|${o.id}">确认</button><button class="btn" data-ag-approve="reject|${o.agKind}|${o.id}">驳回</button>`:'<span>待其他审批人员确认</span>'}</div>`).join('')+(!rows.length?'<p>暂无待确认记录</p>':'')+'</div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>','lg');$$('[data-ag-review-detail]').forEach(b=>b.onclick=()=>{const[k,id]=split(b.dataset.agReviewDetail);if(k==='grain')grainView(id);else agFarmReview(id);});$$('[data-ag-approve]').forEach(b=>b.onclick=()=>{const[action,kind,id]=split(b.dataset.agApprove),o=rows.find(x=>x.id===id);formModal({title:action==='approve'?'独立确认业务':'驳回单据',fields:[{n:'reason',l:'说明',req:action==='reject'}],onSubmit:async v=>{await api('POST',`/api/${kind==='grain'?'graindocs':'farm-logs'}/${id}/approval`,{...v,action,version:o.version||0,idempotencyKey:safeUUID()});await reload();render();agApprovalBoard();}});});}

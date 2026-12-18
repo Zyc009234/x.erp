@@ -11055,9 +11055,11 @@ route('DELETE', '/api/invoices/:id/files/:k', ctx => tx(() => {
 route('GET', '/api/invoices/:id/files/:k', ctx => {
   const o = get('invoices', ctx.params.id) || fail('发票记录不存在', 404);
   const k = str(ctx.params.k, 40);
-  if (!(o.files || []).some(f => f.key === k)) fail('附件不存在', 404);
+  const f = (o.files || []).find(x => x.key === k);
+  if (!f) fail('附件不存在', 404);
   const row = db.prepare('SELECT mime, data FROM images WHERE id = ?').get(`inv_${o.id}_${k}`) || fail('附件已丢失', 404);
-  return { [RAW]: { type: row.mime, body: Buffer.from(row.data) } };
+  const dispName = encodeURIComponent(String(f.name || 'invoice-attachment').replace(/[\r\n]+/g, ' '));
+  return { [RAW]: { type: row.mime, body: Buffer.from(row.data), headers: { 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': `inline; filename*=UTF-8''${dispName}` } } };
 }, { perm: 'finance' });
 // Retain request keys, but never replay a deleted/void snapshot or re-post inventory.
 function grainCreateOnce(ctx, scope, col, create) {
@@ -11947,9 +11949,11 @@ route('GET', '/api/contracts/:id/files/:k', ctx => {
   const o = get('contracts', ctx.params.id) || fail('合同不存在', 404);
   if (!canSeeContract(o, ctx)) fail('无权查看该合同附件', 403);
   const k = str(ctx.params.k, 40);
-  if (!(o.files || []).some(f => f.key === k)) fail('附件不存在', 404);
+  const f = (o.files || []).find(x => x.key === k);
+  if (!f) fail('附件不存在', 404);
   const row = db.prepare('SELECT mime, data FROM images WHERE id = ?').get(`ct_${o.id}_${k}`) || fail('附件已丢失', 404);
-  return { [RAW]: { type: row.mime, body: Buffer.from(row.data) } };
+  const dispName = encodeURIComponent(String(f.name || 'contract-attachment').replace(/[\r\n]+/g, ' '));
+  return { [RAW]: { type: row.mime, body: Buffer.from(row.data), headers: { 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': `inline; filename*=UTF-8''${dispName}` } } };
 }, { perm: contractPerm });
 route('DELETE', '/api/contracts/:id', ctx => tx(() => {
   const o = get('contracts', ctx.params.id) || fail('合同不存在', 404);

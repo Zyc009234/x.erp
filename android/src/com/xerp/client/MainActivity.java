@@ -231,6 +231,10 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 Uri u = req.getUrl();
+                String scheme = u == null || u.getScheme() == null ? "" : u.getScheme().toLowerCase();
+                // 拦截 blob:/javascript: 等 WebView 内部协议，避免系统弹出「没有可以打开链接的应用」
+                if ("blob".equals(scheme) || "javascript".equals(scheme)) return true;
+                if ("about".equals(scheme) || "data".equals(scheme)) return false;
                 // 严格按协议 + 主机 + 端口校验同源，防止前缀匹配（如 https://erp.com.evil.com）把外部页面留在 WebView 中暴露 JS 桥接
                 if (!server.isEmpty() && isSameOrigin(u, server)) return false;
                 try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (ActivityNotFoundException e) { toast("没有可以打开链接的应用"); }
@@ -767,6 +771,49 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void changeServer() { ui.post(() -> askServer(false)); }
 
         @JavascriptInterface public void retry() { ui.post(() -> { if (server.isEmpty()) askServer(true); else connect(); }); }
+
+        /** 用系统应用打开临时文件（如 PDF 预览），通过只读 ContentProvider 授权，不暴露 blob: 链接 */
+        @JavascriptInterface public void openFile(String name, String mime, String base64) {
+            if (base64 == null || base64.isEmpty()) { ui.post(() -> toast("附件内容为空")); return; }
+            File ready = null;
+            try {
+                File dir = new File(getCacheDir(), "document-preview");
+                if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("无法建立预览目录");
+                File[] old = dir.listFiles();
+                if (old != null) for (File f : old) if (System.currentTimeMillis() - f.lastModified() > 86400000L) f.delete();
+                ready = File.createTempFile("pdf-", ".pdf", dir);
+                try (OutputStream os = new FileOutputStream(ready)) {
+                    for (int k = 0; k < base64.length(); k += 65536) {
+                        os.write(Base64.decode(base64.substring(k, Math.min(base64.length(), k + 65536)), Base64.DEFAULT));
+                    }
+                }
+            } catch (Exception ex) {
+                if (ready != null) ready.delete();
+                ui.post(() -> toast("无法准备附件预览，请检查剩余空间后重试"));
+                return;
+            }
+            final File file = ready;
+            final String displayName = (name == null || name.trim().isEmpty()) ? "attachment.pdf" : name.trim();
+            final String safeMime = (mime == null || mime.trim().isEmpty()) ? "application/pdf" : mime.trim();
+            ui.post(() -> {
+                if (isDestroyed() || isFinishing()) { file.delete(); return; }
+                Uri uri = new Uri.Builder()
+                        .scheme("content")
+                        .authority(getPackageName() + ".attachments")
+                        .appendPath("preview")
+                        .appendPath(file.getName())
+                        .appendQueryParameter("name", displayName)
+                        .build();
+                Intent i = new Intent(Intent.ACTION_VIEW);
+                i.setDataAndType(uri, safeMime);
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    startActivity(Intent.createChooser(i, "选择应用打开 PDF"));
+                } catch (ActivityNotFoundException e) {
+                    toast("未找到可打开 PDF 的应用，请点「保存到手机」后用其他应用查看");
+                }
+            });
+        }
 
         /** 保存导出的文件：让用户选择保存位置（不需要存储权限） */
         @JavascriptInterface public void saveFile(String name, String mime, String base64) {
