@@ -31,6 +31,10 @@ test('#54 warehouse multi-level bins CRUD, uniqueness, and product defaultBin', 
   const d = (await h.ok('GET', '/api/data')).data;
   assert.ok(d.warehouseBins.some(b => b.id === bin.id && b.code === 'A房-02架-05位'));
 
+  // Bound bin is protected from deletion until unassigned (#80)
+  const delBlocked = await h.admin('DELETE', `/api/warehouse-bins/${bin.id}`);
+  assert.equal(delBlocked.status, 409);
+  await h.ok('PUT', `/api/products/${prod.id}`, { ...prod, defaultBin: '' });
   await h.ok('DELETE', `/api/warehouse-bins/${bin.id}`);
   const d2 = (await h.ok('GET', '/api/data')).data;
   assert.equal(d2.warehouseBins.length, 0);

@@ -170,13 +170,18 @@ async function callOpenAiCompatible({ baseUrl, apiKey, model, question, hits, ti
   }
 }
 
-async function callCloudRelay({ relayUrl, question, hits, deviceId, timeoutMs = 12000 }) {
+const CLOUD_AI_TIERS = { basic: 30, plus: 100, pro: 300 };
+
+async function callCloudRelay({ relayUrl, question, hits, deviceId, cloudToken, timeoutMs = 12000 }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(relayUrl, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        ...(cloudToken ? { authorization: 'Bearer ' + cloudToken } : {}),
+      },
       body: JSON.stringify({
         question,
         deviceId: deviceId || 'local',
@@ -184,7 +189,12 @@ async function callCloudRelay({ relayUrl, question, hits, deviceId, timeoutMs = 
       }),
       signal: controller.signal,
     });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
+    if (!res.ok) {
+      const err = new Error('HTTP ' + res.status);
+      err.status = res.status;
+      try { const d = await res.json(); if (d && d.error) err.detail = d.error; } catch {}
+      throw err;
+    }
     const data = await res.json();
     const content = data?.answer || data?.reply || data?.choices?.[0]?.message?.content;
     if (!content || !String(content).trim()) throw new Error('empty relay reply');
@@ -256,7 +266,7 @@ async function askAiHelper({ question, config = {}, usage = {}, today, env = pro
     } else if (envDeepSeekKey) {
       answer = await callOpenAiCompatible({ baseUrl: deepseekUrl, apiKey: envDeepSeekKey, model: deepseekModel, question: q, hits, timeoutMs: 12000 });
     } else {
-      answer = await callCloudRelay({ relayUrl, question: q, hits, deviceId: config.deviceId });
+      answer = await callCloudRelay({ relayUrl, question: q, hits, deviceId: config.deviceId, cloudToken: config.cloudToken });
     }
     return {
       ok: true,
@@ -270,26 +280,92 @@ async function askAiHelper({ question, config = {}, usage = {}, today, env = pro
       actions: localRes.actions,
     };
   } catch (e) {
+    if (e && (e.status === 401 || e.status === 403)) {
+      return {
+        ...localRes,
+        fallback: e.status === 401 ? 'cloud_unentitled' : 'cloud_expired',
+        remainingToday: 0,
+        notice: e.detail || (e.status === 401 ? '云端 DeepSeek 智能问答需开通 x.erp 云服务（Basic / Plus / Pro），当前已使用免费本地知识库回答。' : '您的云服务已过期或套餐不支持 DeepSeek 智能问答，请续费后使用；当前已使用免费本地知识库回答。'),
+      };
+    }
     return { ...localRes, fallback: 'cloud_unavailable', remainingToday: Math.max(0, dailyLimit - usedToday), notice: '云端 DeepSeek RAG 服务暂不可用或当前处于离线内网环境，已自动使用本地知识库回答。' };
   }
 }
 
 // Ready-to-deploy DeepSeek Cloud RAG relay handler (Key supplied ONLY via server env/options, never hardcoded)
-function createDeepSeekRelayHandler({ apiKey, baseUrl = DEFAULT_DEEPSEEK_URL, model = DEFAULT_DEEPSEEK_MODEL, dailyLimit = 30, todayFn } = {}) {
-  const usageByDevice = new Map();
-  const getToday = todayFn || (() => new Date().toISOString().slice(0, 10));
-  return async function handleRelayRequest(body = {}) {
+// Supports strict xerp-cloud authorization (basic / plus / pro, non-expired) and per-cloud-account tiered daily quotas.
+function createDeepSeekRelayHandler({
+  apiKey,
+  baseUrl = DEFAULT_DEEPSEEK_URL,
+  model = DEFAULT_DEEPSEEK_MODEL,
+  dailyLimit = 30,
+  todayFn,
+  requireCloudAuth = false,
+  cloudApiUrl = process.env.XERP_CLOUD_URL || 'https://www.zhaoyoucai.xyz/xerp-cloud/api',
+  verifyCloudToken,
+  tiers = CLOUD_AI_TIERS,
+  nowFn = () => Date.now(),
+} = {}) {
+  const usageByAccount = new Map();
+  const authCache = new Map();
+  const getToday = todayFn || (() => new Date(nowFn()).toISOString().slice(0, 10));
+  const defaultVerify = async token => {
+    const cached = authCache.get(token);
+    if (cached && cached.exp > nowFn()) return cached.result;
+    try {
+      const r = await fetch(String(cloudApiUrl).replace(/\/+$/, '') + '/status', {
+        headers: { authorization: 'Bearer ' + token },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (r.status === 401) return { valid: false, status: 401 };
+      if (!r.ok) return { valid: false, status: 502 };
+      const d = await r.json();
+      const result = { valid: true, account: d.account || null };
+      authCache.set(token, { result, exp: nowFn() + 60000 });
+      return result;
+    } catch {
+      return { valid: false, status: 502 };
+    }
+  };
+  return async function handleRelayRequest(body = {}, headers = {}) {
     const q = String(body.question || '').trim();
     if (!q || q.length > 500) return { status: 400, body: { error: '问题不能为空且不超过 500 字' } };
     if (WRITE_OR_DATA_RE.test(q)) {
       return { status: 200, body: { ok: true, refused: true, reason: 'guardrail_no_write', answer: '仅解答 x.erp 使用问题，不执行改账、删单或业务数据查询。' } };
     }
-    const dev = String(body.deviceId || 'anon').slice(0, 64);
+    let quotaKey = String(body.deviceId || 'anon').slice(0, 64);
+    let effectiveLimit = dailyLimit;
+    let planName = '';
+    if (requireCloudAuth || verifyCloudToken) {
+      const authHeader = String(headers.authorization || headers.Authorization || body.cloudToken || '').trim();
+      const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+      if (!token) {
+        return { status: 401, body: { error: '请先开通 x.erp 云服务（Basic / Plus / Pro）后使用 DeepSeek 智能问答', code: 'cloud_required' } };
+      }
+      const verifier = verifyCloudToken || defaultVerify;
+      const authRes = await verifier(token);
+      if (!authRes || !authRes.valid || !authRes.account) {
+        return { status: authRes?.status === 502 ? 502 : 401, body: { error: '云服务授权无效或已失效，请重新激活云服务', code: 'cloud_invalid' } };
+      }
+      const acc = authRes.account;
+      const plan = String(acc.plan || '').toLowerCase();
+      const tierLimit = tiers[plan];
+      const expiresMs = Number(acc.expires || 0) * (Number(acc.expires || 0) > 1e12 ? 1 : 1000);
+      if (!tierLimit) {
+        return { status: 403, body: { error: '当前云服务套餐不支持 DeepSeek 智能问答，请升级至 Basic / Plus / Pro', code: 'cloud_plan_ineligible' } };
+      }
+      if (!Number.isFinite(expiresMs) || expiresMs <= nowFn()) {
+        return { status: 403, body: { error: '云服务已过期，请续费后继续使用 DeepSeek 智能问答', code: 'cloud_expired' } };
+      }
+      quotaKey = 'acct:' + String(acc.id || acc.code || acc.email || acc.account || token.slice(0, 16)).slice(0, 64);
+      effectiveLimit = tierLimit;
+      planName = plan;
+    }
     const td = getToday();
-    const rec = usageByDevice.get(dev);
+    const rec = usageByAccount.get(quotaKey);
     const used = rec && rec.date === td ? rec.count : 0;
-    if (used >= dailyLimit) {
-      return { status: 429, body: { error: '今日免费云端额度已用完', remainingToday: 0 } };
+    if (used >= effectiveLimit) {
+      return { status: 429, body: { error: `今日云端智能问答额度（${effectiveLimit} 次/天）已用完`, remainingToday: 0, dailyLimit: effectiveLimit, plan: planName } };
     }
     const key = String(apiKey || process.env.XERP_AI_DEEPSEEK_KEY || process.env.DEEPSEEK_API_KEY || '').trim();
     if (!key) return { status: 503, body: { error: '服务端未配置 DeepSeek API Key 环境变量' } };
@@ -297,12 +373,12 @@ function createDeepSeekRelayHandler({ apiKey, baseUrl = DEFAULT_DEEPSEEK_URL, mo
     if (!snippets.length || buildLocalAnswer(q, snippets).refused) return { status: 200, body: { ok: true, refused: true, reason: 'off_topic', answer: '仅解答 x.erp 使用相关问题。' } };
     try {
       const answer = await callOpenAiCompatible({ baseUrl, apiKey: key, model, question: q, hits: snippets, timeoutMs: 12000 });
-      usageByDevice.set(dev, { date: td, count: used + 1 });
-      return { status: 200, body: { ok: true, provider: 'deepseek', model, answer, remainingToday: Math.max(0, dailyLimit - used - 1) } };
+      usageByAccount.set(quotaKey, { date: td, count: used + 1 });
+      return { status: 200, body: { ok: true, provider: 'deepseek', model, plan: planName, dailyLimit: effectiveLimit, answer, remainingToday: Math.max(0, effectiveLimit - used - 1) } };
     } catch (e) {
       return { status: 502, body: { error: 'DeepSeek 上游调用失败: ' + e.message } };
     }
   };
 }
 
-module.exports = { loadKb, searchKb, askAiHelper, createDeepSeekRelayHandler, SYSTEM_PROMPT, DEFAULT_DEEPSEEK_URL, DEFAULT_DEEPSEEK_MODEL };
+module.exports = { loadKb, searchKb, askAiHelper, createDeepSeekRelayHandler, CLOUD_AI_TIERS, SYSTEM_PROMPT, DEFAULT_DEEPSEEK_URL, DEFAULT_DEEPSEEK_MODEL };
