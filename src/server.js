@@ -229,7 +229,7 @@ function attendancePayrollGuard(old,next) {
 function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(), ctx.user ? ctx.user.name : '-', action, String(detail).slice(0, 300), ctx.ip || ''); }
 
 /* ================= 业务常量 ================= */
-const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'purchaseRequests', 'purchaseRequestLinks', 'purchaseBatches', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders', 'schedules', 'todos'];
+const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'purchaseRequests', 'purchaseRequestLinks', 'purchaseBatches', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders', 'schedules', 'todos', 'priceMonitors'];
 const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders', 'outsourceOrders'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
@@ -255,7 +255,7 @@ const ENTITY = {
     fields: { paymentDays: ['n'], name: ['s'], contact: ['s'], phone: ['s'], email: ['s'], category: ['s'], address: ['s'], remark: ['s'],
       openingBalance: ['n', '期初应付'], bizLicense: ['s', '营业执照号'], licenseNo: ['s', '经营 / 生产许可证号'], licenseExp: ['s', '许可证有效期'], firstStatus: ['s', '首营状态'] } },
   employees: { name: '员工', required: { name: '姓名' },
-    fields: { no: ['s'], name: ['s'], userId: ['s'], gender: ['s'], dept: ['s'], position: ['s'], phone: ['s'], idCard: ['s'], bankName: ['s', '开户行'], bankAccount: ['s', '银行卡号'], project: ['s', '关联项目'], salary: ['n', '月薪'], dailyWage: ['n', '日薪'], commissionPct: ['n', '维修提成比例(%)'], tempRep: ['s', '临工代表'], joinDate: ['s'], status: ['s'] } },
+    fields: { no: ['s'], name: ['s'], userId: ['s'], gender: ['s'], nationality: ['s', '国籍/地区'], birthday: ['s', '出生日期'], dept: ['s'], position: ['s'], phone: ['s'], idCard: ['s'], bankName: ['s', '开户行'], bankAccount: ['s', '银行卡号'], project: ['s', '关联项目'], payType: ['s', '计薪方式'], payCurrency: ['s', '工资币种'], payCycle: ['s', '发薪周期'], salary: ['n', '月薪'], dailyWage: ['n', '日薪'], commissionPct: ['n', '维修提成比例(%)'], tempRep: ['s', '临工代表'], joinDate: ['s'], status: ['s'] } },
   deliveries: { name: '门店配送 / 临时送货', required: { driver: '司机 / 送货人' },
     fields: { date: ['d', '日期'], mode: ['s'], status: ['s'], driver: ['s'], empId: ['s'], phone: ['s'], party: ['s'], customerId: ['s'], address: ['s'], srcType: ['s'], srcId: ['s'], srcNo: ['s'], amount: ['n', '运费'], paid: ['b'], note: ['s'] } }
 };
@@ -1253,8 +1253,27 @@ function saveEntity(ctx, col, id, noTx = false) {
       let n = 1001 + nos.size; while (nos.has('E' + n)) n++;
       r.no = 'E' + n;
     }
-    if (col === 'employees' && r.idCard && !/^\d{15}$|^\d{17}[\dX]$/i.test(String(r.idCard).trim())) fail('身份证号格式不正确，应为 15 位或 18 位');
-    if (col === 'employees' && r.idCard) r.idCard = String(r.idCard).trim().toUpperCase();
+    if (col === 'employees') {
+      const nat = str(r.nationality, 32) || '中国大陆';
+      r.nationality = nat;
+      if (r.idCard) {
+        const rawId = String(r.idCard).trim();
+        if (nat === '中国大陆') {
+          if (!/^\d{15}$|^\d{17}[\dX]$/i.test(rawId)) fail('身份证号格式不正确，应为 15 位或 18 位（海外员工请先切换国籍/地区）');
+          r.idCard = rawId.toUpperCase();
+        } else {
+          if (!/^[A-Za-z0-9\-\s]{4,32}$/.test(rawId)) fail('海外证件号格式不正确（支持 4～32 位字母、数字、连字符或空格）');
+          r.idCard = rawId.toUpperCase();
+        }
+      }
+      if (r.birthday && !isDate(r.birthday)) fail('出生日期格式应为 YYYY-MM-DD');
+      if (r.payType && !['月薪', '日薪'].includes(r.payType)) fail('计薪方式仅支持月薪或日薪');
+      if (r.payCycle && !['月结', '周结', '半月结'].includes(r.payCycle)) fail('发薪周期仅支持月结、周结或半月结');
+      const cur = str(r.payCurrency, 8).toUpperCase() || (nat === '菲律宾' && fxSettings().currency ? 'PHP' : 'CNY');
+      if (!['CNY', 'PHP'].includes(cur)) fail('工资币种仅支持 CNY 或 PHP');
+      if (cur === 'PHP' && !fxSettings().currency) fail('使用 PHP 发薪请先在系统设置配置汇率');
+      r.payCurrency = cur;
+    }
     if (!rec) { r.id = uid(); r.createdAt = today(); }
     if (col === 'employees' && ctx.body.account && ctx.body.account.create) {
       if (ctx.user.role !== 'admin') fail('只有管理员可以在人事管理中联动创建登录账号', 403);
@@ -10065,6 +10084,117 @@ route('DELETE', '/api/todos/:id', ctx => tx(() => {
   return { ok: true };
 }));
 
+/* ---------- #60 阿里巴巴（1688）价格监控与每日行情报告（第一期：监控/比价/预警，不自动改价下单） ---------- */
+function enrichPriceMonitor(m) {
+  const p = get('products', m.productId);
+  const cost = p ? round4(Number(p.cost || 0)) : 0;
+  const sellPrice = p ? round4(Number(p.price || 0)) : 0;
+  const curPrice = round4(Number(m.price || 0));
+  const hist = Array.isArray(m.history) ? m.history : [];
+  const prevPrice = hist.length >= 2 ? round4(Number(hist[hist.length - 2].price || 0)) : curPrice;
+  const diffFromCost = cost > 0 ? round2(curPrice - cost) : 0;
+  const diffPct = cost > 0 ? round2((curPrice - cost) / cost * 100) : 0;
+  const changePct = prevPrice > 0 ? round2((curPrice - prevPrice) / prevPrice * 100) : 0;
+  const threshold = Number(m.alertPct || 5);
+  let alert = 'ok', advice = '行情平稳';
+  if (cost > 0 && diffPct <= -threshold || changePct <= -threshold) { alert = 'drop'; advice = '1688 降价预警：建议关注跟进调价'; }
+  else if (cost > 0 && diffPct >= threshold || changePct >= threshold) { alert = 'rise'; advice = '1688 涨价预警：建议评估提前备货'; }
+  return { ...m, sku: p?.sku || '', productName: p?.name || '(商品已删除)', productSpec: p?.spec || '', stock: p?.stock || 0, cost, sellPrice, prevPrice, diffFromCost, diffPct, changePct, alert, advice };
+}
+route('GET', '/api/price-monitors', ctx => {
+  const rows = list('priceMonitors').map(enrichPriceMonitor);
+  return rows.sort((a, b) => String(b.checkedAt || '').localeCompare(String(a.checkedAt || '')));
+}, { perm: 'prod.view' });
+route('POST', '/api/price-monitors', ctx => tx(() => {
+  const b = ctx.body || {};
+  const productId = str(b.productId, 64);
+  const p = get('products', productId) || fail('请选择有效的本库商品', 404);
+  const supplierName = str(b.supplierName, 80) || fail('请填写 1688 供应商名称');
+  const price = round4(Number(b.price));
+  if (!Number.isFinite(price) || !(price > 0)) fail('1688 报价必须大于 0');
+  const url = str(b.url, 400);
+  if (url && !/^https?:\/\//i.test(url)) fail('商品链接须以 http:// 或 https:// 开头');
+  const nowDate = today();
+  const rec = {
+    id: uid(), productId: p.id, supplierName, url,
+    itemTitle: str(b.itemTitle, 160) || p.name,
+    spec: str(b.spec, 80) || p.spec || '',
+    matchMode: ['image', 'name', 'spec', 'manual'].includes(b.matchMode) ? b.matchMode : 'manual',
+    price, moq: Math.max(1, Math.round(Number(b.moq || 1))),
+    alertPct: Math.max(1, Math.min(100, Number(b.alertPct || 5))),
+    note: str(b.note, 300),
+    checkedAt: new Date().toISOString(),
+    history: [{ date: nowDate, price }],
+    creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
+  };
+  put('priceMonitors', rec);
+  audit(ctx, '新增1688价格监控', `${p.name} · ${supplierName} ¥${price}`);
+  return enrichPriceMonitor(rec);
+}), { perm: 'prod.edit' });
+route('PUT', '/api/price-monitors/:id', ctx => tx(() => {
+  const old = get('priceMonitors', ctx.params.id) || fail('监控记录不存在', 404);
+  const b = ctx.body || {};
+  const next = { ...old };
+  if ('supplierName' in b) next.supplierName = str(b.supplierName, 80) || fail('供应商名称不能为空');
+  if ('url' in b) { const u = str(b.url, 400); if (u && !/^https?:\/\//i.test(u)) fail('商品链接须以 http:// 或 https:// 开头'); next.url = u; }
+  if ('itemTitle' in b) next.itemTitle = str(b.itemTitle, 160);
+  if ('spec' in b) next.spec = str(b.spec, 80);
+  if ('moq' in b) next.moq = Math.max(1, Math.round(Number(b.moq || 1)));
+  if ('alertPct' in b) next.alertPct = Math.max(1, Math.min(100, Number(b.alertPct || 5)));
+  if ('note' in b) next.note = str(b.note, 300);
+  if ('price' in b) {
+    const price = round4(Number(b.price));
+    if (!Number.isFinite(price) || !(price > 0)) fail('1688 报价必须大于 0');
+    next.price = price;
+    next.checkedAt = new Date().toISOString();
+    const hist = Array.isArray(old.history) ? [...old.history] : [];
+    const td = today();
+    if (hist.length && hist[hist.length - 1].date === td) hist[hist.length - 1] = { date: td, price };
+    else hist.push({ date: td, price });
+    next.history = hist.slice(-90);
+  }
+  put('priceMonitors', next);
+  audit(ctx, '更新1688报价', `${next.supplierName} ¥${next.price}`);
+  return enrichPriceMonitor(next);
+}), { perm: 'prod.edit' });
+route('DELETE', '/api/price-monitors/:id', ctx => tx(() => {
+  const old = get('priceMonitors', ctx.params.id) || fail('监控记录不存在', 404);
+  del('priceMonitors', old.id);
+  audit(ctx, '删除1688价格监控', old.supplierName);
+  return { ok: true };
+}), { perm: 'prod.edit' });
+route('GET', '/api/price-monitors/daily-report', ctx => {
+  const rows = list('priceMonitors').map(enrichPriceMonitor);
+  const byProd = new Map();
+  for (const r of rows) {
+    const g = byProd.get(r.productId) || { productId: r.productId, sku: r.sku, productName: r.productName, productSpec: r.productSpec, stock: r.stock, cost: r.cost, sellPrice: r.sellPrice, quotes: [] };
+    g.quotes.push(r);
+    byProd.set(r.productId, g);
+  }
+  const products = [...byProd.values()].map(g => {
+    const prices = g.quotes.map(q => q.price).filter(n => n > 0);
+    const minPrice = prices.length ? Math.min(...prices) : 0;
+    const maxPrice = prices.length ? Math.max(...prices) : 0;
+    const avgPrice = prices.length ? round4(prices.reduce((s, n) => s + n, 0) / prices.length) : 0;
+    const diffPct = g.cost > 0 && minPrice > 0 ? round2((minPrice - g.cost) / g.cost * 100) : 0;
+    const alert = g.quotes.some(q => q.alert === 'drop') ? 'drop' : g.quotes.some(q => q.alert === 'rise') ? 'rise' : 'ok';
+    const advice = alert === 'drop' ? '市场出现低价，建议核查跟进调价' : alert === 'rise' ? '市场报价上涨，建议评估提前备货' : '行情平稳';
+    return { ...g, supplierCount: g.quotes.length, minPrice, maxPrice, avgPrice, diffPct, alert, advice };
+  });
+  return {
+    date: today(),
+    summary: {
+      monitoredProducts: products.length,
+      totalQuotes: rows.length,
+      dropAlerts: products.filter(p => p.alert === 'drop').length,
+      riseAlerts: products.filter(p => p.alert === 'rise').length,
+    },
+    drops: products.filter(p => p.alert === 'drop'),
+    rises: products.filter(p => p.alert === 'rise'),
+    products,
+  };
+}, { perm: 'prod.view' });
+
 
 
 
@@ -11878,20 +12008,52 @@ route('DELETE', '/api/leaves/:id', ctx => tx(() => {
   del('leaves', o.id); audit(ctx, '删除请假单', `${o.empName} ${o.startDate}`); return { ok: true };
 }));
 route('POST', '/api/payrolls/generate', ctx => tx(() => {
-  const month = str((ctx.body || {}).month, 7);
-  if (!isDate(month + '-01')) fail('月份格式应为有效的 YYYY-MM');
-  const existing = list('payrolls').find(p => p.month === month);
-  if (existing && existing.paid) fail(`${month} 工资表已发放，不能重新生成`);
-  const atts = list('attendance').filter(a => String(a.date || '').startsWith(month));
+  const b = ctx.body || {};
+  const pStart = str(b.periodStart, 10), pEnd = str(b.periodEnd, 10);
+  const customRange = !!(pStart && pEnd);
+  let month = str(b.month, 7), rangeStart = '', rangeEnd = '', periodKey = '', periodLabel = '';
+  if (customRange) {
+    if (!isDate(pStart) || !isDate(pEnd) || pStart > pEnd) fail('工资周期起止日期不正确，应为有效的 YYYY-MM-DD 且开始不晚于结束');
+    rangeStart = pStart; rangeEnd = pEnd;
+    month = pStart.slice(0, 7);
+    periodKey = `${pStart}~${pEnd}`;
+    periodLabel = `${pStart} 至 ${pEnd}`;
+  } else {
+    if (!isDate(month + '-01')) fail('月份格式应为有效的 YYYY-MM');
+    rangeStart = month + '-01'; rangeEnd = month + '-31';
+    periodKey = month;
+    periodLabel = month;
+  }
+  const reqCurrency = str(b.currency, 8).toUpperCase();
+  if (reqCurrency && !['CNY', 'PHP'].includes(reqCurrency)) fail('工资表币种仅支持 CNY 或 PHP');
+  if (reqCurrency === 'PHP' && !fxSettings().currency) fail('生成 PHP 工资表请先在系统设置配置汇率');
+  const reqCycle = str(b.payCycle, 16);
+  const allPayrolls = list('payrolls');
+  const existing = allPayrolls.find(p => (p.periodKey || p.month) === periodKey && (p.currency || 'CNY') === (reqCurrency || 'CNY'));
+  if (existing && existing.paid) fail(`${periodLabel} 工资表已发放，不能重新生成`);
+  const inRange = d => { const s = String(d || '').slice(0, 10); return s >= rangeStart && s <= rangeEnd; };
+  const atts = list('attendance').filter(a => inRange(a.date));
   const attEmpIds = new Set(atts.map(a => a.empId));
-  const monthRepairs = list('repairOrders').filter(r => ['已完工', '已交付'].includes(r.status) && String(r.completedAt || r.date || '').startsWith(month));
-  // 在职/临工全员参与；本月已有考勤/奖罚记录的离职员工/临工也必须纳入结算，避免漏发已发生工资
+  const monthRepairs = list('repairOrders').filter(r => ['已完工', '已交付'].includes(r.status) && inRange(r.completedAt || r.date));
+  // 防同一员工同一日期区间重复生成已发放工资
+  const paidOverlapEmps = new Set();
+  for (const p of allPayrolls) {
+    if (!p.paid || (existing && p.id === existing.id)) continue;
+    const ps = p.periodStart || (p.month + '-01'), pe = p.periodEnd || (p.month + '-31');
+    if (ps <= rangeEnd && pe >= rangeStart) (p.items || []).forEach(it => paidOverlapEmps.add(it.empId));
+  }
+  // 在职/临工全员参与；本周期已有考勤/奖罚记录的离职员工/临工也必须纳入结算，避免漏发已发生工资
   const employees = list('employees');
   const repairEmployee = r=>{if(r.technicianId)return r.technicianId;const matches=employees.filter(e=>e.name===r.technician);if(matches.length!==1 && (r.commissionPct||r.commissionAmount))fail('历史维修工单维修员不明确，请先绑定员工编号：'+r.no,409);return matches.length===1?matches[0].id:'';};
   const commissionIds = new Set(monthRepairs.map(repairEmployee));
   const farmAttendance = new Set(list('farmLogs').map(l=>l.attendanceId).filter(Boolean));
-  const emps = employees.filter(e => (e.status !== '离职' || attEmpIds.has(e.id) || commissionIds.has(e.id)) && (!isDate(e.joinDate) || e.joinDate.slice(0, 7) <= month));
-  if (!emps.length) fail('没有在职、临工或本月有考勤记录的员工可生成工资表');
+  const emps = employees.filter(e => {
+    if (paidOverlapEmps.has(e.id)) return false;
+    if (reqCurrency && (e.payCurrency || 'CNY') !== reqCurrency) return false;
+    if (reqCycle && (e.payCycle || '月结') !== reqCycle) return false;
+    return (e.status !== '离职' || attEmpIds.has(e.id) || commissionIds.has(e.id)) && (!isDate(e.joinDate) || e.joinDate <= rangeEnd);
+  });
+  if (!emps.length) fail(paidOverlapEmps.size ? '所选日期区间内员工工资已发放，不能重复生成' : '没有符合条件（在职/临工/对应币种与周期）的员工可生成工资表');
   const items = emps.map(e => {
     const mine = atts.filter(a => a.empId === e.id);
     const days = round2(mine.reduce((n, a) => n + (a.farmLogId || farmAttendance.has(a.id) ? 0 : (+a.days || 0)), 0));
@@ -11901,18 +12063,21 @@ route('POST', '/api/payrolls/generate', ctx => tx(() => {
     const myRepairs = monthRepairs.filter(r=>repairEmployee(r)===e.id);
     const commission = round2(myRepairs.reduce((n,r)=>n+(r.commissionAmount ?? round2((r.totalAmount||0)*(r.commissionPct||0)/100)),0));
     const isTemp = e.status === '临工' || (e.status === '离职' && (+e.dailyWage > 0 || !!e.tempRep));
-    const basePay = isTemp
+    const isDaily = e.payType === '日薪' || isTemp;
+    const basePay = isDaily
       ? round2((+e.dailyWage > 0 ? +e.dailyWage : (+e.salary || 0) / 26) * days)
       : (e.status === '离职' ? round2((+e.salary || 0) / 26 * days) : round2(+e.salary || 0));
     const netPay = round2(Math.max(0, basePay + overtime + bonus + commission - fine));
-    return { empId: e.id, empName: e.name, idCard: e.idCard || '', dept: e.dept || '', project: e.project || '', bankName: e.bankName || '', bankAccount: e.bankAccount || '', status: e.status || '在职', tempRep: isTemp ? (e.tempRep || '') : '', days, basePay, overtime, bonus, commission, fine, netPay, note: (existing && existing.items && (existing.items.find(x => x.empId === e.id) || {}).note) || '' };
+    return { empId: e.id, empName: e.name, idCard: e.idCard || '', nationality: e.nationality || '中国大陆', payType: isDaily ? '日薪' : '月薪', payCurrency: e.payCurrency || 'CNY', dept: e.dept || '', project: e.project || '', bankName: e.bankName || '', bankAccount: e.bankAccount || '', status: e.status || '在职', tempRep: isTemp ? (e.tempRep || '') : '', days, basePay, overtime, bonus, commission, fine, netPay, note: (existing && existing.items && (existing.items.find(x => x.empId === e.id) || {}).note) || '' };
   });
   const totalPay = round2(items.reduce((n, i) => n + i.netPay, 0));
+  const cur = reqCurrency || (emps.every(e => (e.payCurrency || 'CNY') === 'PHP') ? 'PHP' : 'CNY');
   const rec = {
-    ...(existing || { id: uid(), no: 'GZ' + month.replace('-', ''), createdAt: new Date().toISOString() }),
-    needsRegenerate:false, month, date: today(), project: str((ctx.body || {}).project, 80) || (existing ? existing.project || '' : ''), items, totalPay, paid: false, status: '待发放', creator: ctx.user.name
+    ...(existing || { id: uid(), no: 'GZ' + (customRange ? pStart.replace(/-/g, '') : month.replace('-', '')) + (cur === 'PHP' ? 'P' : ''), createdAt: new Date().toISOString() }),
+    needsRegenerate:false, month, periodKey, periodLabel, periodStart: rangeStart, periodEnd: rangeEnd, payCycle: reqCycle || (customRange ? '周结' : '月结'), currency: cur,
+    date: today(), project: str(b.project, 80) || (existing ? existing.project || '' : ''), items, totalPay, paid: false, status: '待发放', creator: ctx.user.name
   };
-  put('payrolls', rec); audit(ctx, '生成月工资表', `${month} 共 ${items.length} 人 ¥${totalPay.toFixed(2)}`); return rec;
+  put('payrolls', rec); audit(ctx, '生成工资表', `${periodLabel} 共 ${items.length} 人 ${cur} ${totalPay.toFixed(2)}`); return rec;
 }), { perm: 'hr' });
 route('PUT', '/api/payrolls/:id', ctx => tx(() => {
   const p = get('payrolls', ctx.params.id) || fail('工资表不存在', 404);
@@ -11921,19 +12086,20 @@ route('PUT', '/api/payrolls/:id', ctx => tx(() => {
   if (b.notes && typeof b.notes === 'object') {
     p.items = (p.items || []).map(it => ({ ...it, note: b.notes[it.empId] != null ? str(b.notes[it.empId], 200) : (it.note || '') }));
   }
-  put('payrolls', p); audit(ctx, '更新工资表备注', p.month); return p;
+  put('payrolls', p); audit(ctx, '更新工资表备注', p.periodLabel || p.month); return p;
 }), { perm: 'hr' });
 route('POST', '/api/payrolls/:id/pay', ctx => tx(() => {
   const p = get('payrolls', ctx.params.id) || fail('工资表不存在', 404);
-  if (p.paid) fail('该月工资已发放');
+  if (p.paid) fail('该期工资已发放');
   if (p.needsRegenerate) fail('关联考勤或维修提成已变更，请重新生成工资表',409);
   const acct = pickAccount(ctx.body || {});
+  const cur = p.currency || 'CNY';
   p.paid = true; p.status = '已发放'; p.payDate = today(); p.account = acct.id;
   put('payrolls', p);
   if (p.totalPay > 0) {
-    put('finance', { id: uid(), date: today(), type: 'expense', category: '工资', amount: p.totalPay, account: acct.id, method: acct.kind, ref: p.no, note: `${p.month} 工资发放（${p.items.length} 人）`, operator: ctx.user.name });
+    put('finance', { id: uid(), date: today(), type: 'expense', category: '工资', currency: cur, amount: p.totalPay, account: acct.id, method: acct.kind, ref: p.no, note: `${p.periodLabel || p.month} 工资发放（${p.items.length} 人 · ${cur}）`, operator: ctx.user.name });
   }
-  audit(ctx, '发放月工资', `${p.month} ¥${p.totalPay.toFixed(2)}`); return visiblePayroll(ctx,p);
+  audit(ctx, '发放工资', `${p.periodLabel || p.month} ${cur} ${p.totalPay.toFixed(2)}`); return visiblePayroll(ctx,p);
 }), { perm: ctx => ctx.perms.has('finance') ? 'finance' : 'hr' });
 route('DELETE', '/api/payrolls/:id', ctx => tx(() => {
   const p = get('payrolls', ctx.params.id) || fail('工资表不存在', 404);
@@ -13475,7 +13641,7 @@ function notifyText(conf = notifyConf()) {
     const bd = +s.birthdayDays || 7, out = [], base = new Date(today());
     for (const e of list('employees')) {
       if (e.status === '离职') continue;
-      const b = idBirthdaySrv(e.idCard);
+      const b = e.birthday || idBirthdaySrv(e.idCard);
       if (!b) continue;
       let x = new Date(base.getFullYear(), +b.slice(5, 7) - 1, +b.slice(8, 10));
       if (x < base) x = new Date(base.getFullYear() + 1, +b.slice(5, 7) - 1, +b.slice(8, 10));

@@ -1747,13 +1747,18 @@ const ENT = {
     {n:'firstStatus', l:'首营企业状态', type:'select', opts:[['', '不标记'], ['待审核', '首营待审核'], ['已通过', '首营已审核']], med:1}]},
   employees: {title:'员工', fields:[
     {n:'no', l:'工号', ph:'留空自动生成'}, {n:'name', l:'姓名', req:1}, {n:'gender', l:'性别', type:'select', opts:['男', '女']},
+    {n:'nationality', l:'国籍 / 地区', type:'select', opts:['中国大陆', '菲律宾', '其他海外'], def:'中国大陆'},
     {n:'dept', l:'部门（可选择或直接输入）', type:'combo', opts:() => depts(), ph:'如：生产部、售后部'}, {n:'position', l:'职位', req:1}, {n:'phone', l:'手机号'},
-    {n:'idCard', l:'身份证号（仅人事可见）', ph:'用于生日提醒，列表会脱敏'},
+    {n:'idCard', l:'身份证 / 证件号（仅人事可见）', ph:'大陆 15/18 位；海外支持字母数字连字符（如 4-4-4-4）'},
+    {n:'birthday', l:'出生日期（选填，海外证件可手动填）', type:'date'},
     {n:'bankName', l:'开户行（选填）', ph:'如：中国农业银行XX支行'},
     {n:'bankAccount', l:'银行卡号（选填）', ph:'用于发薪备注与导出'},
     {n:'project', l:'关联项目（选填）', type:'combo', opts:() => projects(), ph:'便于按项目核算人工成本'},
-    {n:'salary', l:'月薪（元，正式/试用期）', type:'number'}, {n:'dailyWage', l:'日薪（元，临工按考勤天数计薪）', type:'number'},
-    {n:'commissionPct', l:'维修提成比例（%，月度工资表自动核算）', type:'number', ph:'如：10'},
+    {n:'payType', l:'计薪方式', type:'select', opts:['月薪', '日薪'], def:'月薪'},
+    {n:'payCurrency', l:'工资币种', type:'select', opts:[['CNY', '人民币（CNY）'], ['PHP', '菲律宾比索（PHP）']], def:'CNY'},
+    {n:'payCycle', l:'发薪周期', type:'select', opts:['月结', '周结', '半月结'], def:'月结'},
+    {n:'salary', l:'月薪（按月计薪金额）', type:'number'}, {n:'dailyWage', l:'日薪（按考勤天数×日薪计薪，正式与临工均适用）', type:'number'},
+    {n:'commissionPct', l:'维修提成比例（%，工资表自动核算）', type:'number', ph:'如：10'},
     {n:'tempRep', l:'临工代表（选填，填写后可由代表统一领薪）', ph:'例如：王班长'},
     {n:'joinDate', l:'入职日期', type:'date', def:today()},
     {n:'status', l:'状态', type:'select', opts:['在职', '试用期', '临工', '离职']}]},
@@ -2090,7 +2095,7 @@ function pageProducts() {
     {key:'stock', label:'库存状态', options:['正常', '预警', '缺货'], test:(p, v) => v === '预警' ? p.stock < p.safety : stockStatus(p)[0] === v}
   ];
   const co = canCost(), sp = canSalePrice();
-  const btns = (customDefs().length?'<button class="btn" data-act="productColumnSettings">扩展列</button>':'') + (isAdmin() ? '<button class="btn" data-act="customFieldManage">字段设置</button>' : '') + `<button class="btn" data-act="labelOpen">${ic('tag')}打印标签</button>`
+  const btns = (customDefs().length?'<button class="btn" data-act="productColumnSettings">扩展列</button>':'') + (isAdmin() ? '<button class="btn" data-act="customFieldManage">字段设置</button>' : '') + `<button class="btn" data-act="priceMonitorModal">1688 行情监控</button><button class="btn" data-act="labelOpen">${ic('tag')}打印标签</button>`
     + (can('inv.export') || isAdmin() ? `<button class="btn" data-act="export" data-id="products">${ic('download')}导出</button>` : '')
     + (can('prod.edit') ? `<button class="btn" data-act="catManage">${ic('box')}分类</button><button class="btn" data-act="importOpen">${ic('upload')}导入</button>${can('bom') ? `<button class="btn" data-act="bomImport">${ic('upload')}导入 BOM</button>` : ''}<button class="btn primary" data-act="add" data-id="products">${ic('plus')}新增商品</button>` : '');
   $('#view').innerHTML = pageHead('商品管理', '维护商品档案、规格与安全库存') + `
@@ -14195,15 +14200,24 @@ function pageEmployees() {
   }
   if (ui.hrTab === 'pay') {
     const pays = db.payrolls || [];
-    hrBody.innerHTML = `<div class="card"><div class="card-head" style="flex-wrap:wrap;gap:8px"><h3>按月自动生成工资表</h3><div style="display:flex;gap:8px;align-items:center;margin-left:auto;flex-wrap:wrap"><input id="prMonth" type="month" class="select" style="width:150px" value="${monthKey(today())}"><button class="btn primary" id="prGenBtn">${ic('plus')}生成 / 刷新工资表</button></div></div><div class="card-body">
+    const td = today(), weekStart = (() => { const d = new Date(td + 'T00:00:00'); d.setDate(d.getDate() - 6); return fmtDate(d); })();
+    const prMoney = (v, cur) => money(v, cur || 'CNY');
+    hrBody.innerHTML = `<div class="card"><div class="card-head" style="flex-wrap:wrap;gap:8px"><h3>工资表（支持按月 / 按周 7 天 / 自定义区间及 CNY/PHP 币种）</h3><div style="display:flex;gap:8px;align-items:center;margin-left:auto;flex-wrap:wrap">
+      <select id="prMode" class="select" style="width:118px"><option value="month">按月结算</option><option value="week">近 7 天周薪</option><option value="range">自定义区间</option></select>
+      <input id="prMonth" type="month" class="select" style="width:142px" value="${monthKey(td)}">
+      <input id="prStart" type="date" class="select" style="width:136px;display:none" value="${weekStart}">
+      <input id="prEnd" type="date" class="select" style="width:136px;display:none" value="${td}">
+      <select id="prCur" class="select" style="width:98px"><option value="">全部币种</option><option value="CNY">CNY 人民币</option><option value="PHP">PHP 菲币</option></select>
+      <button class="btn primary" id="prGenBtn">${ic('plus')}生成 / 刷新工资表</button></div></div><div class="card-body">
       ${pays.length ? pays.map(p => {
+        const cur = p.currency || 'CNY', pTitle = p.periodLabel || p.month;
         const repMap = {};
         (p.items || []).filter(i => i.tempRep).forEach(i => { repMap[i.tempRep] = (repMap[i.tempRep] || 0) + i.netPay; });
-        const repSummary = Object.entries(repMap).map(([r, amt]) => `${esc(r)} 代领 <b>${money(amt)}</b>`).join('　|　');
+        const repSummary = Object.entries(repMap).map(([r, amt]) => `${esc(r)} 代领 <b>${prMoney(amt, cur)}</b>`).join('　|　');
         return `<div style="border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:14px">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
-            <b>${esc(p.month)} 工资表（${esc(p.no)}）</b>${badge(p.paid ? '已发放' : '待发放', p.paid ? 'green' : 'orange')}
-            <span>共 ${(p.items || []).length} 人 · 实发合计 <b class="pos">${money(p.totalPay)}</b></span>
+            <b>${esc(pTitle)} 工资表（${esc(p.no)}）</b>${badge(cur, cur === 'PHP' ? 'purple plain' : 'blue plain')}${p.payCycle ? badge(p.payCycle, 'gray plain') : ''}${badge(p.paid ? '已发放' : '待发放', p.paid ? 'green' : 'orange')}
+            <span>共 ${(p.items || []).length} 人 · 实发合计 <b class="pos">${prMoney(p.totalPay, cur)}</b></span>
             <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">
               <button class="btn sm" data-pr-save="${p.id}">保存备注</button>
               <button class="btn sm" data-pr-print="${p.id}">${ic('printer')}打印签字表</button>
@@ -14212,14 +14226,29 @@ function pageEmployees() {
             </div>
           </div>
           ${repSummary ? `<div style="padding:6px 10px;margin-bottom:8px;border-radius:6px;background:var(--panel2);font-size:12px"><b>临工代表统一领薪汇总：</b>${repSummary}</div>` : ''}
-          <div class="table-wrap"><table class="tbl compact"><thead><tr><th>姓名</th><th>身份证号</th><th>状态 / 代表 / 项目</th><th>开户行 / 卡号</th><th class="num">出勤天</th><th class="num">基本薪资</th><th class="num">加班</th><th class="num">奖金</th><th class="num">维修提成</th><th class="num">罚款</th><th class="num">实发工资</th><th>备注（代领/代发）</th></tr></thead><tbody>
-            ${(p.items || []).map(i => { const idc = i.idCard ? i.idCard.slice(0,3)+'********'+i.idCard.slice(-4) : '未留存'; return `<tr><td><b>${esc(i.empName)}</b></td><td><span class="sub-t">${esc(idc || '-')}</span></td><td>${badge(i.status)}${i.tempRep ? ` <span class="sub-t">代:${esc(i.tempRep)}</span>` : ''}${i.project ? ` <span class="badge blue plain">${esc(i.project)}</span>` : ''}</td><td><span class="sub-t">${esc([i.bankName, i.bankAccount].filter(Boolean).join(' ') || '-')}</span></td><td class="num">${i.days}</td><td class="num">${money(i.basePay)}</td><td class="num">${money(i.overtime)}</td><td class="num pos">${money(i.bonus)}</td><td class="num pos">${money(i.commission || 0)}</td><td class="num neg">${money(i.fine)}</td><td class="num"><b>${money(i.netPay)}</b></td><td><input data-pr-note="${p.id}|${esc(i.empId)}" value="${esc(i.note || '')}" placeholder="如：张三代领" style="min-width:120px;height:26px;padding:0 6px"></td></tr>`; }).join('')}
+          <div class="table-wrap"><table class="tbl compact"><thead><tr><th>姓名</th><th>证件号</th><th>状态 / 计薪 / 项目</th><th>开户行 / 卡号</th><th class="num">出勤天</th><th class="num">基本薪资</th><th class="num">加班</th><th class="num">奖金</th><th class="num">维修提成</th><th class="num">罚款</th><th class="num">实发工资</th><th>备注（代领/代发）</th></tr></thead><tbody>
+            ${(p.items || []).map(i => { const idc = i.idCard ? maskIdCard(i.idCard) : '未留存'; return `<tr><td><b>${esc(i.empName)}</b></td><td><span class="sub-t">${esc(idc || '-')}</span></td><td>${badge(i.status)}${i.payType === '日薪' ? ' ' + badge('日薪', 'purple plain') : ''}${i.tempRep ? ` <span class="sub-t">代:${esc(i.tempRep)}</span>` : ''}${i.project ? ` <span class="badge blue plain">${esc(i.project)}</span>` : ''}</td><td><span class="sub-t">${esc([i.bankName, i.bankAccount].filter(Boolean).join(' ') || '-')}</span></td><td class="num">${i.days}</td><td class="num">${prMoney(i.basePay, cur)}</td><td class="num">${prMoney(i.overtime, cur)}</td><td class="num pos">${prMoney(i.bonus, cur)}</td><td class="num pos">${prMoney(i.commission || 0, cur)}</td><td class="num neg">${prMoney(i.fine, cur)}</td><td class="num"><b>${prMoney(i.netPay, cur)}</b></td><td><input data-pr-note="${p.id}|${esc(i.empId)}" value="${esc(i.note || '')}" placeholder="如：张三代领" style="min-width:120px;height:26px;padding:0 6px"></td></tr>`; }).join('')}
           </tbody></table></div></div>`;
-      }).join('') : '<div class="empty">还没有生成工资表，请在右上角选择月份并点击「生成 / 刷新工资表」</div>'}
+      }).join('') : '<div class="empty">还没有生成工资表，请在右上角选择周期并点击「生成 / 刷新工资表」</div>'}
     </div></div>`;
+    const syncPrMode = () => {
+      const m = $('#prMode').value;
+      $('#prMonth').style.display = m === 'month' ? '' : 'none';
+      $('#prStart').style.display = m === 'month' ? 'none' : '';
+      $('#prEnd').style.display = m === 'month' ? 'none' : '';
+      if (m === 'week') { $('#prStart').value = weekStart; $('#prEnd').value = td; }
+    };
+    $('#prMode').onchange = syncPrMode;
     $('#prGenBtn').onclick = () => {
-      const m = $('#prMonth').value; if (!m) return toast('请选择月份', 'error');
-      mutate('POST', '/api/payrolls/generate', { month: m }, `${m} 工资表已生成`);
+      const mode = $('#prMode').value, currency = $('#prCur').value;
+      if (mode === 'month') {
+        const m = $('#prMonth').value; if (!m) return toast('请选择月份', 'error');
+        mutate('POST', '/api/payrolls/generate', { month: m, ...(currency ? { currency } : {}) }, `${m} 工资表已生成`);
+      } else {
+        const ps = $('#prStart').value, pe = $('#prEnd').value;
+        if (!ps || !pe || ps > pe) return toast('请选择有效的起止日期', 'error');
+        mutate('POST', '/api/payrolls/generate', { periodStart: ps, periodEnd: pe, payCycle: mode === 'week' ? '周结' : '', ...(currency ? { currency } : {}) }, `${ps} 至 ${pe} 工资表已生成`);
+      }
     };
     hrBody.addEventListener('click', e => {
       const sv = e.target.closest('[data-pr-save]');
@@ -14232,20 +14261,22 @@ function pageEmployees() {
       const pr = e.target.closest('[data-pr-print]');
       if (pr) {
         const p = byId(pays, pr.dataset.prPrint); if (!p) return;
-        const body = `<div style="font-family:'SimSun',serif;font-size:12px;color:#000"><h2 style="text-align:center;margin:0 0 8px">${esc(db.settings.company)} · ${esc(p.month)} 员工工资签字表</h2>
-          <div style="display:flex;justify-content:space-between;margin-bottom:6px"><span>编号：${esc(p.no)}</span><span>人数：${(p.items || []).length} 人</span><span>实发合计：${money(p.totalPay)}</span></div>
-          <table style="width:100%;border-collapse:collapse" border="1" cellpadding="4"><thead><tr><th>姓名</th><th>身份证号</th><th>部门/项目</th><th>开户行/卡号</th><th>出勤</th><th>基本</th><th>加班</th><th>奖金</th><th>维修提成</th><th>罚款</th><th>实发工资</th><th>备注</th><th style="width:90px">员工签字</th></tr></thead><tbody>
-          ${(p.items || []).map(i => { const idc = i.idCard || '未留存'; return `<tr><td>${esc(i.empName)}</td><td>${esc(idc)}</td><td>${esc([i.dept, i.project].filter(Boolean).join('/'))}</td><td>${esc([i.bankName, i.bankAccount].filter(Boolean).join(' '))}</td><td style="text-align:right">${i.days}</td><td style="text-align:right">${money(i.basePay)}</td><td style="text-align:right">${money(i.overtime)}</td><td style="text-align:right">${money(i.bonus)}</td><td style="text-align:right">${money(i.commission || 0)}</td><td style="text-align:right">${money(i.fine)}</td><td style="text-align:right"><b>${money(i.netPay)}</b></td><td>${esc(i.note || (i.tempRep ? '代:' + i.tempRep : ''))}</td><td></td></tr>`; }).join('')}
+        const cur = p.currency || 'CNY', pTitle = p.periodLabel || p.month;
+        const body = `<div style="font-family:'SimSun',serif;font-size:12px;color:#000"><h2 style="text-align:center;margin:0 0 8px">${esc(db.settings.company)} · ${esc(pTitle)} 员工工资签字表（${esc(cur)}）</h2>
+          <div style="display:flex;justify-content:space-between;margin-bottom:6px"><span>编号：${esc(p.no)}</span><span>人数：${(p.items || []).length} 人</span><span>实发合计：${prMoney(p.totalPay, cur)}</span></div>
+          <table style="width:100%;border-collapse:collapse" border="1" cellpadding="4"><thead><tr><th>姓名</th><th>证件号</th><th>部门/项目</th><th>开户行/卡号</th><th>出勤</th><th>基本</th><th>加班</th><th>奖金</th><th>维修提成</th><th>罚款</th><th>实发工资</th><th>备注</th><th style="width:90px">员工签字</th></tr></thead><tbody>
+          ${(p.items || []).map(i => { const idc = i.idCard || '未留存'; return `<tr><td>${esc(i.empName)}</td><td>${esc(idc)}</td><td>${esc([i.dept, i.project].filter(Boolean).join('/'))}</td><td>${esc([i.bankName, i.bankAccount].filter(Boolean).join(' '))}</td><td style="text-align:right">${i.days}</td><td style="text-align:right">${prMoney(i.basePay, cur)}</td><td style="text-align:right">${prMoney(i.overtime, cur)}</td><td style="text-align:right">${prMoney(i.bonus, cur)}</td><td style="text-align:right">${prMoney(i.commission || 0, cur)}</td><td style="text-align:right">${prMoney(i.fine, cur)}</td><td style="text-align:right"><b>${prMoney(i.netPay, cur)}</b></td><td>${esc(i.note || (i.tempRep ? '代:' + i.tempRep : ''))}</td><td></td></tr>`; }).join('')}
           </tbody></table><div style="display:flex;justify-content:space-between;margin-top:18px"><span>制表：${esc(ME.name)}</span><span>审核：__________</span><span>审批：__________</span></div></div>`;
         const w = window.open('', '_blank', 'width=960,height=680');
-        if (w) { w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(p.month)} 工资签字表</title></head><body>${body}</body></html>`); w.document.close(); setTimeout(() => w.print(), 200); }
+        if (w) { w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(pTitle)} 工资签字表</title></head><body>${body}</body></html>`); w.document.close(); setTimeout(() => w.print(), 200); }
         return;
       }
       const ex = e.target.closest('[data-pr-exp]');
       if (ex) {
         const p = byId(pays, ex.dataset.prExp); if (!p) return;
-        exportCSV(`工资表_${p.month}`, ['月份', '姓名', '身份证号', '部门', '关联项目', '状态', '临工代表', '开户行', '银行卡号', '出勤天', '基本薪资', '加班', '奖金', '维修提成', '罚款', '实发工资', '备注'],
-          (p.items || []).map(i => [p.month, i.empName, i.idCard || '未留存', i.dept || '', i.project || '', i.status || '', i.tempRep || '', i.bankName || '', i.bankAccount || '', i.days, i.basePay, i.overtime, i.bonus, i.commission || 0, i.fine, i.netPay, i.note || '']));
+        const cur = p.currency || 'CNY', pTitle = p.periodLabel || p.month;
+        exportCSV(`工资表_${pTitle}_${cur}`, ['周期', '币种', '姓名', '证件号', '部门', '关联项目', '状态', '计薪方式', '临工代表', '开户行', '银行卡号', '出勤天', '基本薪资', '加班', '奖金', '维修提成', '罚款', '实发工资', '备注'],
+          (p.items || []).map(i => [pTitle, cur, i.empName, i.idCard || '未留存', i.dept || '', i.project || '', i.status || '', i.payType || '月薪', i.tempRep || '', i.bankName || '', i.bankAccount || '', i.days, i.basePay, i.overtime, i.bonus, i.commission || 0, i.fine, i.netPay, i.note || '']));
         return;
       }
       const pb = e.target.closest('[data-pr-pay]');
@@ -14265,8 +14296,8 @@ function pageEmployees() {
     {t:'职位', r:e => esc(e.position)},
     {t:'登录账号', r:e => e.username ? badge(e.username, 'blue plain') : '<span class="sub-t">未开账号</span>', s:e => e.username || ''},
     {t:'手机', r:e => esc(e.phone || '-')},
-    {t:'薪资', cls:'num', r:e => e.status === '临工' && e.dailyWage ? `${money(e.dailyWage)}/天` : money(e.salary), s:e => e.salary},
-    {t:'生日', r:e => { const b = idBirthday(e.idCard); return b ? `<span title="${esc(maskIdCard(e.idCard))}">${b.slice(5)} <span class="sub-t">${birthdayDays(b)} 天后</span></span>` : '<span class="sub-t">-</span>'; }, s:e => idBirthday(e.idCard)},
+    {t:'薪资', cls:'num', r:e => (e.payType === '日薪' || e.status === '临工') && e.dailyWage ? `${money(e.dailyWage, e.payCurrency || 'CNY')}/天` : money(e.salary, e.payCurrency || 'CNY'), s:e => e.dailyWage || e.salary},
+    {t:'生日', r:e => { const b = e.birthday || idBirthday(e.idCard); return b ? `<span title="${esc(maskIdCard(e.idCard))}">${b.slice(5)} <span class="sub-t">${birthdayDays(b)} 天后</span></span>` : '<span class="sub-t">-</span>'; }, s:e => e.birthday || idBirthday(e.idCard)},
     {t:'入职日期', r:e => esc(e.joinDate), s:e => e.joinDate},
     {t:'状态', r:e => badge(e.status, e.status === '临工' ? 'purple' : '')},
     {t:'操作', r:e => `<div class="ops">${tbtn('编辑', 'edit', 'employees|' + e.id)}${tbtn('删除', 'del', 'employees|' + e.id, 'danger-text')}</div>`}
@@ -14274,7 +14305,7 @@ function pageEmployees() {
   const dl = [...depts(), '未分配部门'].filter(d => on.some(e => (e.dept || '未分配部门') === d));
   const dc = dl.map(d => on.filter(e => (e.dept || '未分配部门') === d).length);
   chart('e1', {type:'doughnut', data:{labels:dl, datasets:[{data:dc, backgroundColor:dl.map((_, i) => PALETTE[i % PALETTE.length]), borderWidth:0}]}, options:{cutout:'62%'}});
-  const bdays = on.map(e => ({ e, b: idBirthday(e.idCard) })).filter(x => x.b).map(x => ({ ...x, days: birthdayDays(x.b) })).sort((a, b) => a.days - b.days);
+  const bdays = on.map(e => ({ e, b: e.birthday || idBirthday(e.idCard) })).filter(x => x.b).map(x => ({ ...x, days: birthdayDays(x.b) })).sort((a, b) => a.days - b.days);
   const remindDays = +db.settings.birthdayDays || 7;
   const near = bdays.filter(x => x.days <= remindDays);
   const mm = today().slice(5, 7);
@@ -17690,6 +17721,54 @@ const A = {
   snView: id => { closeModal(); snView(id); },
   snEdit: id => { closeModal(); snEdit(id); },
   finImgs: id => finVoucherModal(id),
+  priceMonitorModal: async () => {
+    const rep = await api('GET', '/api/price-monitors/daily-report');
+    const s = rep.summary || {};
+    const badgeOf = a => a === 'drop' ? badge('降价预警·可跟进调价', 'green') : a === 'rise' ? badge('涨价预警·建议备货', 'red') : badge('平稳', 'gray plain');
+    openModal(`${modalHead('阿里巴巴（1688）价格监控与每日行情报告 · ' + esc(rep.date))}<div class="m-body">
+      <div class="grid g4 mb" style="gap:10px">
+        <div class="todo" style="cursor:default"><div><small>监控商品</small><b>${s.monitoredProducts || 0} 个</b></div></div>
+        <div class="todo" style="cursor:default"><div><small>多供应商报价</small><b>${s.totalQuotes || 0} 条</b></div></div>
+        <div class="todo" style="cursor:default"><div><small>降价预警</small><b class="pos">${s.dropAlerts || 0} 项</b></div></div>
+        <div class="todo" style="cursor:default"><div><small>涨价预警</small><b class="neg">${s.riseAlerts || 0} 项</b></div></div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+        <span class="sub-t" style="margin-right:auto">对比本库库存成本价与 1688 同款多供应商报价（第一期仅做行情报告与预警，不自动改价或下单）</span>
+        <button type="button" class="btn sm" id="pmExpBtn">${ic('download')}导出每日行情报告</button>
+        ${can('prod.edit') ? `<button type="button" class="btn primary sm" id="pmAddBtn">${ic('plus')}添加 1688 报价</button>` : ''}
+      </div>
+      ${(rep.products || []).length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品 / 型号</th><th class="num">本库成本</th><th class="num">1688 最低价</th><th class="num">较成本涨跌</th><th>预警建议</th><th>供应商比价明细</th></tr></thead><tbody>
+        ${rep.products.map(p => `<tr>
+          <td><b>${esc(p.productName)}</b><div class="sub-t">${esc([p.sku, p.productSpec].filter(Boolean).join(' · '))}</div></td>
+          <td class="num">${money(p.cost)}</td>
+          <td class="num"><b>${money(p.minPrice)}</b><div class="sub-t">${p.supplierCount} 家比价</div></td>
+          <td class="num"><b class="${p.diffPct < 0 ? 'pos' : p.diffPct > 0 ? 'neg' : ''}">${p.diffPct > 0 ? '+' : ''}${p.diffPct}%</b></td>
+          <td>${badgeOf(p.alert)}<div class="sub-t">${esc(p.advice)}</div></td>
+          <td>${p.quotes.map(q => `<div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;font-size:12px"><span>${esc(q.supplierName)}：<b>${money(q.price)}</b>${q.url ? ` <a href="${esc(q.url)}" target="_blank" rel="noopener" class="link">链接</a>` : ''}</span>${can('prod.edit') ? `<button type="button" class="tbtn" data-pm-upd="${esc(q.id)}">更新价</button><button type="button" class="tbtn danger-text" data-pm-del="${esc(q.id)}">删</button>` : ''}</div>`).join('')}</td>
+        </tr>`).join('')}
+      </tbody></table></div>` : '<div class="empty">暂未添加 1688 价格监控商品，点击右上角「添加 1688 报价」开始比价与每日行情跟踪</div>'}
+    </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'xl');
+    if ($('#pmExpBtn')) $('#pmExpBtn').onclick = () => exportCSV(`1688每日行情报告_${rep.date}`, ['商品编码', '商品名称', '型号', '本库成本', '1688最低价', '1688均价', '供应商数', '较成本涨跌%', '预警', '建议'], (rep.products || []).map(p => [p.sku, p.productName, p.productSpec, p.cost, p.minPrice, p.avgPrice, p.supplierCount, p.diffPct, p.alert, p.advice]));
+    if ($('#pmAddBtn')) $('#pmAddBtn').onclick = () => formModal({
+      title: '添加 1688 同款供应商报价',
+      fields: [
+        { n: 'productId', l: '关联本库商品', type: 'select', req: 1, opts: db.products.map(p => [p.id, `${p.sku ? p.sku + ' · ' : ''}${p.name}${p.spec ? ' (' + p.spec + ')' : ''}`]) },
+        { n: 'supplierName', l: '1688 供应商名称', req: 1 },
+        { n: 'price', l: '1688 报价（CNY）', type: 'number', req: 1 },
+        { n: 'moq', l: '起订量', type: 'number', def: 1 },
+        { n: 'alertPct', l: '涨跌预警阈值（%）', type: 'number', def: 5 },
+        { n: 'url', l: '1688 商品链接（选填）', span: 1 },
+        { n: 'note', l: '备注（选填）', span: 1 },
+      ],
+      onSubmit: async v => { await api('POST', '/api/price-monitors', v); toast('已添加 1688 价格监控'); ACT.priceMonitorModal(); },
+    });
+    $$('[data-pm-upd]').forEach(b => b.onclick = () => formModal({
+      title: '更新 1688 最新报价',
+      fields: [{ n: 'price', l: '最新报价（CNY）', type: 'number', req: 1 }],
+      onSubmit: async v => { await api('PUT', '/api/price-monitors/' + b.dataset.pmUpd, v); toast('报价已更新'); ACT.priceMonitorModal(); },
+    }));
+    $$('[data-pm-del]').forEach(b => b.onclick = () => confirmBox('确定删除这条 1688 报价监控吗？', async () => { await api('DELETE', '/api/price-monitors/' + b.dataset.pmDel); toast('已删除'); ACT.priceMonitorModal(); }));
+  },
   repairView: id => { closeModal(); repairView(id); },
   repairPay: id => {
     const o = byId(db.repairOrders || [], id); if (!o) return toast('维修工单不存在', 'error');
