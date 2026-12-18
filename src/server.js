@@ -3310,7 +3310,7 @@ function importStockDocs(ctx) {
         created.push(existing); continue;
       }
       if (g.dir === 'sales' || g.dir === 'purchase') {
-        const ord = saveOrder({ ...ctx, body: { partyId: g.partyId, date: g.date, storeId: g.wh, address: g.address, handler: g.handler, remark: g.remark, ...(g.dir === 'purchase' && g.landedCost > 0 ? { landedCost: g.landedCost } : {}), items: g.items } }, g.dir, null, true);
+        const ord = saveOrder({ ...ctx, body: { partyId: g.partyId, date: g.date, storeId: g.wh, address: g.address, handler: g.handler, remark: g.remark, ...(g.dir === 'purchase' && g.landedCost > 0 ? { landedCost: g.landedCost, landedMethod: 'line' } : {}), items: g.items } }, g.dir, null, true);
         if (g.dir === 'purchase' && g.landedCost > 0) {
           const savedPo = get('purchases', ord.id);
           if (savedPo && savedPo.items) {
@@ -12086,12 +12086,25 @@ route('POST', '/api/payrolls/generate', ctx => tx(() => {
   if (reqCurrency === 'PHP' && !fxSettings().currency) fail('生成 PHP 工资表请先在系统设置配置汇率');
   const reqCycle = str(b.payCycle, 16);
   const allPayrolls = list('payrolls');
-  const existing = allPayrolls.find(p => (p.periodKey || p.month) === periodKey && (p.currency || 'CNY') === (reqCurrency || 'CNY'));
-  if (existing && existing.paid) fail(`${periodLabel} 工资表已发放，不能重新生成`);
   const inRange = d => { const s = String(d || '').slice(0, 10); return s >= rangeStart && s <= rangeEnd; };
   const atts = list('attendance').filter(a => inRange(a.date));
   const attEmpIds = new Set(atts.map(a => a.empId));
   const monthRepairs = list('repairOrders').filter(r => ['已完工', '已交付'].includes(r.status) && inRange(r.completedAt || r.date));
+  // 在职/临工全员参与；本周期已有考勤/奖罚记录的离职员工/临工也必须纳入结算，避免漏发已发生工资
+  const employees = list('employees');
+  const repairEmployee = r=>{if(r.technicianId)return r.technicianId;const matches=employees.filter(e=>e.name===r.technician);if(matches.length!==1 && (r.commissionPct||r.commissionAmount))fail('历史维修工单维修员不明确，请先绑定员工编号：'+r.no,409);return matches.length===1?matches[0].id:'';};
+  const commissionIds = new Set(monthRepairs.map(repairEmployee));
+  const farmAttendance = new Set(list('farmLogs').map(l=>l.attendanceId).filter(Boolean));
+  const candidates = employees.filter(e => {
+    if (reqCurrency && (e.payCurrency || 'CNY') !== reqCurrency) return false;
+    if (reqCycle && (e.payCycle || '月结') !== reqCycle) return false;
+    return (e.status !== '离职' || attEmpIds.has(e.id) || commissionIds.has(e.id)) && (!isDate(e.joinDate) || e.joinDate <= rangeEnd);
+  });
+  const distinctCurs = [...new Set(candidates.map(e => e.payCurrency || 'CNY'))];
+  if (!reqCurrency && distinctCurs.length > 1) fail('员工包含多种工资币种（CNY / PHP），请先选择币种分别生成工资表');
+  const cur = reqCurrency || distinctCurs[0] || 'CNY';
+  const existing = allPayrolls.find(p => (p.periodKey || p.month) === periodKey && (p.currency || 'CNY') === cur);
+  if (existing && existing.paid) fail(`${periodLabel}（${cur}）工资表已发放，不能重新生成`);
   // 防同一员工同一日期区间重复生成已发放工资
   const paidOverlapEmps = new Set();
   for (const p of allPayrolls) {
@@ -12099,17 +12112,7 @@ route('POST', '/api/payrolls/generate', ctx => tx(() => {
     const ps = p.periodStart || (p.month + '-01'), pe = p.periodEnd || (p.month + '-31');
     if (ps <= rangeEnd && pe >= rangeStart) (p.items || []).forEach(it => paidOverlapEmps.add(it.empId));
   }
-  // 在职/临工全员参与；本周期已有考勤/奖罚记录的离职员工/临工也必须纳入结算，避免漏发已发生工资
-  const employees = list('employees');
-  const repairEmployee = r=>{if(r.technicianId)return r.technicianId;const matches=employees.filter(e=>e.name===r.technician);if(matches.length!==1 && (r.commissionPct||r.commissionAmount))fail('历史维修工单维修员不明确，请先绑定员工编号：'+r.no,409);return matches.length===1?matches[0].id:'';};
-  const commissionIds = new Set(monthRepairs.map(repairEmployee));
-  const farmAttendance = new Set(list('farmLogs').map(l=>l.attendanceId).filter(Boolean));
-  const emps = employees.filter(e => {
-    if (paidOverlapEmps.has(e.id)) return false;
-    if (reqCurrency && (e.payCurrency || 'CNY') !== reqCurrency) return false;
-    if (reqCycle && (e.payCycle || '月结') !== reqCycle) return false;
-    return (e.status !== '离职' || attEmpIds.has(e.id) || commissionIds.has(e.id)) && (!isDate(e.joinDate) || e.joinDate <= rangeEnd);
-  });
+  const emps = candidates.filter(e => !paidOverlapEmps.has(e.id));
   if (!emps.length) fail(paidOverlapEmps.size ? '所选日期区间内员工工资已发放，不能重复生成' : '没有符合条件（在职/临工/对应币种与周期）的员工可生成工资表');
   const items = emps.map(e => {
     const mine = atts.filter(a => a.empId === e.id);
@@ -12128,7 +12131,6 @@ route('POST', '/api/payrolls/generate', ctx => tx(() => {
     return { empId: e.id, empName: e.name, idCard: e.idCard || '', nationality: e.nationality || '中国大陆', payType: isDaily ? '日薪' : '月薪', payCurrency: e.payCurrency || 'CNY', dept: e.dept || '', project: e.project || '', bankName: e.bankName || '', bankAccount: e.bankAccount || '', status: e.status || '在职', tempRep: isTemp ? (e.tempRep || '') : '', days, basePay, overtime, bonus, commission, fine, netPay, note: (existing && existing.items && (existing.items.find(x => x.empId === e.id) || {}).note) || '' };
   });
   const totalPay = round2(items.reduce((n, i) => n + i.netPay, 0));
-  const cur = reqCurrency || (emps.every(e => (e.payCurrency || 'CNY') === 'PHP') ? 'PHP' : 'CNY');
   const rec = {
     ...(existing || { id: uid(), no: 'GZ' + (customRange ? pStart.replace(/-/g, '') : month.replace('-', '')) + (cur === 'PHP' ? 'P' : ''), createdAt: new Date().toISOString() }),
     needsRegenerate:false, month, periodKey, periodLabel, periodStart: rangeStart, periodEnd: rangeEnd, payCycle: reqCycle || (customRange ? '周结' : '月结'), currency: cur,
@@ -14337,10 +14339,17 @@ route('POST','/api/local-backups/:name/restore',ctx=>{
 },{admin:true});
 function uxLandedCost(ctx,kind,items,old,src){
  const b=ctx.body;if(kind!=='purchase')return gap.priceOrder(ctx,kind,items,old,src);
- const amount=Number(b.landedCost??old?.landedCost??0),method=b.landedMethod||old?.landedMethod||'amount';if(!Number.isFinite(amount)||amount<0||!['amount','qty'].includes(method))fail('运杂费或分摊方式不正确');
+ const amount=Number(b.landedCost??old?.landedCost??0),method=b.landedMethod||old?.landedMethod||'amount';if(!Number.isFinite(amount)||amount<0||!['amount','qty','line'].includes(method))fail('运杂费或分摊方式不正确');
  const cost=gap.money.cents(amount);if(cost&&(!seesCost(ctx.perms)))fail('登记入库运杂费需要成本权限',403);
  const data=gap.priceOrder(cost?{...ctx,body:{...b,taxMode:b.taxMode&&b.taxMode!=='legacy'?b.taxMode:'inclusive'}}:ctx,kind,items,old,src);
- if(cost){const weights=items.map(i=>method==='qty'?Math.round(i.qty*10000):i.tax.grossCents);if(!weights.some(Boolean))fail('按金额分摊时商品金额不能全部为零');const splits=gap.money.split(cost,weights);items.forEach((i,k)=>{i.tax.landedCents=splits[k];i.tax.grossCents+=splits[k];if(i.tax.netCents!=null)i.tax.netCents+=splits[k];i.tax.inventoryCents+=splits[k];});data.taxSummary.grossCents+=cost;if(data.taxSummary.netCents!=null)data.taxSummary.netCents+=cost;}
+ if(cost){
+  let splits;
+  if(method==='line'){splits=items.map((i,k)=>gap.money.cents(Number(b.items?.[k]?.freight??i.freight??0)));}
+  else{const weights=items.map(i=>method==='qty'?Math.round(i.qty*10000):i.tax.grossCents);if(!weights.some(Boolean))fail('按金额分摊时商品金额不能全部为零');splits=gap.money.split(cost,weights);}
+  const splitSum=splits.reduce((s,v)=>s+v,0);
+  items.forEach((i,k)=>{i.tax.landedCents=splits[k];i.tax.grossCents+=splits[k];if(i.tax.netCents!=null)i.tax.netCents+=splits[k];i.tax.inventoryCents+=splits[k];});
+  data.taxSummary.grossCents+=splitSum;if(data.taxSummary.netCents!=null)data.taxSummary.netCents+=splitSum;
+ }
  return {...data,landedCost:cost/100,landedMethod:method};
 }
 

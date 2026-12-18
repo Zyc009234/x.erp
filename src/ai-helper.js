@@ -32,7 +32,10 @@ const SYNONYMS = [
   ['语言', '繁体', '英文', '西班牙语'],
 ];
 
-const WRITE_OR_DATA_RE = /(?:帮我|替我|直接|自动)(?:删除|删掉|作废|修改|改一下|改掉|调整|新建|开一张|录入|记账|入库|出库|发货|收款|付款|抹零|改价|下单)|(?:查一下|查询|看看|统计一下).{0,12}(?:欠款|欠多少钱|库存还剩|余额|利润是多少|销售额是多少|谁欠|哪个客户)/;
+const DEFAULT_DEEPSEEK_URL = 'https://api.deepseek.com/v1';
+const DEFAULT_DEEPSEEK_MODEL = 'deepseek-chat';
+
+const WRITE_OR_DATA_RE = /(?:帮我|替我|给我|直接|自动)(?:删除|删掉|删了|作废|修改|改一下|改掉|调整|新建|开一张|录入|记账|入库|出库|发货|收款|付款|抹零|改价|下单|导出)|(?:帮我|替我|给我|请把|直接把).{0,10}(?:改成|改为|删掉|删除|作废|改掉|清零)|(?:删掉|作废)(?:这张|这笔|这条|所有|全部)|(?:查一下|查询|看看|统计一下|告诉我).{0,14}(?:欠款|欠多少钱|库存还剩|余额|利润是多少|销售额是多少|谁欠|哪个客户|多少钱)/;
 
 const ERP_DOMAIN_HINT_RE = /(?:erp|x\.erp|销售|采购|入库|出库|库存|仓库|库位|门店|商品|单价|成本|运费|毛利|财务|应收|应付|对账|发票|收款|付款|报销|人事|员工|工资|考勤|日薪|周薪|身份证|证件|国籍|菲律宾|php|打印|针式|模板|签收|生产|bom|维修|工单|工时|上门费|粮食|过磅|运输单|抹零|1688|阿里巴巴|行情|比价|备份|webdav|网盘|快递|面单|插件|淘宝|拼多多|导入|excel|待办|日历|语言|繁体|西班牙语|权限|账号|登录|审批|审核|退货|批次|货柜|列设置|自定义列|列宽)/i;
 
@@ -191,7 +194,7 @@ async function callCloudRelay({ relayUrl, question, hits, deviceId, timeoutMs = 
   }
 }
 
-async function askAiHelper({ question, config = {}, usage = {}, today, fetchImpl }) {
+async function askAiHelper({ question, config = {}, usage = {}, today, env = process.env, fetchImpl }) {
   const q = String(question || '').trim();
   if (!q) return { ok: false, error: '请输入您想咨询的 x.erp 使用问题' };
   if (q.length > 500) return { ok: false, error: '问题长度不能超过 500 字' };
@@ -231,25 +234,35 @@ async function askAiHelper({ question, config = {}, usage = {}, today, fetchImpl
     try {
       const answer = fetchImpl
         ? await fetchImpl({ mode: 'byok', config, question: q, hits })
-        : await callOpenAiCompatible({ baseUrl: config.baseUrl, apiKey: config.apiKey, model: config.model, question: q, hits });
-      return { ok: true, mode: 'byok', answer, sources: localRes.sources, actions: localRes.actions };
+        : await callOpenAiCompatible({ baseUrl: config.baseUrl, apiKey: config.apiKey, model: config.model || DEFAULT_DEEPSEEK_MODEL, question: q, hits });
+      return { ok: true, mode: 'byok', model: config.model || DEFAULT_DEEPSEEK_MODEL, answer, sources: localRes.sources, actions: localRes.actions };
     } catch (e) {
       return { ...localRes, fallback: 'byok_error', notice: `自带模型调用失败（${e.message}），已自动降级为本地离线知识库回答。` };
     }
   }
 
-  // 5. Official Cloud RAG relay mode (with daily rate limit & automatic offline fallback)
+  // 5. Official Cloud RAG relay mode (DeepSeek API via server env key or external relay, with daily rate limit & automatic offline fallback)
   if (usedToday >= dailyLimit) {
     return { ...localRes, fallback: 'rate_limited', remainingToday: 0, notice: `今日官方云端 RAG 额度（${dailyLimit} 次/天）已用完，已自动切换为本地离线知识库回答；您也可在设置中填写自带 API Key 不受限流。` };
   }
+  const envDeepSeekKey = String(env?.XERP_AI_DEEPSEEK_KEY || env?.DEEPSEEK_API_KEY || '').trim();
+  const deepseekUrl = String(env?.XERP_AI_DEEPSEEK_URL || DEFAULT_DEEPSEEK_URL).trim();
+  const deepseekModel = String(env?.XERP_AI_DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL).trim();
   const relayUrl = config.relayUrl || 'https://www.zhaoyoucai.xyz/api/xerp-ai-help';
   try {
-    const answer = fetchImpl
-      ? await fetchImpl({ mode: 'cloud', relayUrl, question: q, hits })
-      : await callCloudRelay({ relayUrl, question: q, hits, deviceId: config.deviceId });
+    let answer;
+    if (fetchImpl) {
+      answer = await fetchImpl({ mode: 'cloud', relayUrl, deepseekUrl, deepseekModel, hasEnvKey: !!envDeepSeekKey, question: q, hits });
+    } else if (envDeepSeekKey) {
+      answer = await callOpenAiCompatible({ baseUrl: deepseekUrl, apiKey: envDeepSeekKey, model: deepseekModel, question: q, hits, timeoutMs: 12000 });
+    } else {
+      answer = await callCloudRelay({ relayUrl, question: q, hits, deviceId: config.deviceId });
+    }
     return {
       ok: true,
       mode: 'cloud',
+      provider: 'deepseek',
+      model: deepseekModel,
       consumedCloudQuota: true,
       remainingToday: Math.max(0, dailyLimit - usedToday - 1),
       answer,
@@ -257,8 +270,41 @@ async function askAiHelper({ question, config = {}, usage = {}, today, fetchImpl
       actions: localRes.actions,
     };
   } catch (e) {
-    return { ...localRes, fallback: 'cloud_unavailable', remainingToday: Math.max(0, dailyLimit - usedToday), notice: '云端 RAG 服务暂不可用或当前处于离线内网环境，已自动使用本地知识库回答。' };
+    return { ...localRes, fallback: 'cloud_unavailable', remainingToday: Math.max(0, dailyLimit - usedToday), notice: '云端 DeepSeek RAG 服务暂不可用或当前处于离线内网环境，已自动使用本地知识库回答。' };
   }
 }
 
-module.exports = { loadKb, searchKb, askAiHelper, SYSTEM_PROMPT };
+// Ready-to-deploy DeepSeek Cloud RAG relay handler (Key supplied ONLY via server env/options, never hardcoded)
+function createDeepSeekRelayHandler({ apiKey, baseUrl = DEFAULT_DEEPSEEK_URL, model = DEFAULT_DEEPSEEK_MODEL, dailyLimit = 30, todayFn } = {}) {
+  const usageByDevice = new Map();
+  const getToday = todayFn || (() => new Date().toISOString().slice(0, 10));
+  return async function handleRelayRequest(body = {}) {
+    const q = String(body.question || '').trim();
+    if (!q || q.length > 500) return { status: 400, body: { error: '问题不能为空且不超过 500 字' } };
+    if (WRITE_OR_DATA_RE.test(q)) {
+      return { status: 200, body: { ok: true, refused: true, reason: 'guardrail_no_write', answer: '仅解答 x.erp 使用问题，不执行改账、删单或业务数据查询。' } };
+    }
+    const dev = String(body.deviceId || 'anon').slice(0, 64);
+    const td = getToday();
+    const rec = usageByDevice.get(dev);
+    const used = rec && rec.date === td ? rec.count : 0;
+    if (used >= dailyLimit) {
+      return { status: 429, body: { error: '今日免费云端额度已用完', remainingToday: 0 } };
+    }
+    const key = String(apiKey || process.env.XERP_AI_DEEPSEEK_KEY || process.env.DEEPSEEK_API_KEY || '').trim();
+    if (!key) return { status: 503, body: { error: '服务端未配置 DeepSeek API Key 环境变量' } };
+    const snippets = Array.isArray(body.snippets) && body.snippets.length
+      ? body.snippets.slice(0, 5).map(s => ({ item: { title: String(s.title || ''), category: String(s.category || ''), answer: String(s.answer || '') } }))
+      : searchKb(q, 3);
+    if (!snippets.length) return { status: 200, body: { ok: true, refused: true, reason: 'off_topic', answer: '仅解答 x.erp 使用相关问题。' } };
+    try {
+      const answer = await callOpenAiCompatible({ baseUrl, apiKey: key, model, question: q, hits: snippets, timeoutMs: 12000 });
+      usageByDevice.set(dev, { date: td, count: used + 1 });
+      return { status: 200, body: { ok: true, provider: 'deepseek', model, answer, remainingToday: Math.max(0, dailyLimit - used - 1) } };
+    } catch (e) {
+      return { status: 502, body: { error: 'DeepSeek 上游调用失败: ' + e.message } };
+    }
+  };
+}
+
+module.exports = { loadKb, searchKb, askAiHelper, createDeepSeekRelayHandler, SYSTEM_PROMPT, DEFAULT_DEEPSEEK_URL, DEFAULT_DEEPSEEK_MODEL };
