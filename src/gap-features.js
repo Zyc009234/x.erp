@@ -228,7 +228,12 @@ exports.createGapFeatures = function (d) {
       const fixed=getMeta('settings',{}).purchaseRequestFlow;const raw=fixed?.length?fixed:b.steps||[];o.steps=d.cleanSteps(raw);
       if(!o.steps.length)fail('请配置申请审批人，请管理员到采购申请 → 默认审批流程设置其他审批人');
       const invalid=o.steps.flatMap(s=>s.approvers).find(u=>!d.canApproveRequest(u));if(invalid)fail('审批人缺少采购申请权限：'+invalid);
-      if(o.steps.some(s=>s.approvers.includes(ctx.user.username)))fail('申请人不能审批本人申请');
+      for(const s of o.steps){
+        if(!s.approvers.includes(ctx.user.username))continue;
+        const others=s.approvers.filter(u=>u!==ctx.user.username);
+        if(s.mode==='any'&&others.length)s.approvers=others;
+        else fail('申请人不能审批本人申请');
+      }
       o.status='待审';o.current=0;
     }else if(a==='approve'||a==='reject'){
       if(!ctx.perms.has('purchase.request.approve'))fail('没有采购申请审批权限',403);

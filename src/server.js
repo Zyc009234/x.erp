@@ -5008,10 +5008,22 @@ function visibleData(ctx) {
   }
   if (!P.has('hr')) data.payrolls = data.payrolls.map(p => visiblePayroll(ctx, p));
   if (data.employees.length) {
-    const uById = new Map(db.prepare('SELECT id, username, name FROM users WHERE disabled = 0').all().map(u => [u.id, u]));
+    const activeUsers = db.prepare('SELECT id, username, name FROM users WHERE disabled = 0').all();
+    const uById = new Map(activeUsers.map(u => [u.id, u]));
+    const boundUids = new Set(data.employees.map(e => e.userId).filter(Boolean));
+    const unboundUsers = activeUsers.filter(u => !boundUids.has(u.id));
+    const nameEmpCount = new Map();
+    data.employees.forEach(e => { if (!e.userId && e.name) nameEmpCount.set(e.name, (nameEmpCount.get(e.name) || 0) + 1); });
     data.employees = data.employees.map(e => {
-      const u = e.userId ? uById.get(e.userId) : null;
-      return u ? { ...e, name: u.name, username: u.username } : e;
+      let u = e.userId ? uById.get(e.userId) : null;
+      if (!u && !e.userId) {
+        if (e.username) u = unboundUsers.find(x => x.username === e.username) || null;
+        if (!u && e.name && nameEmpCount.get(e.name) === 1) {
+          const hits = unboundUsers.filter(x => x.name === e.name);
+          if (hits.length === 1) u = hits[0];
+        }
+      }
+      return u ? { ...e, userId: u.id, name: u.name, username: u.username } : e;
     });
   }
   if (!seesCost(P)) {
@@ -9998,7 +10010,7 @@ route('POST', '/api/todos', ctx => tx(() => {
   if (dueDate && !isDate(dueDate)) fail('截止日期格式应为 YYYY-MM-DD');
   const priority = ['high', 'normal', 'low'].includes(ctx.body.priority) ? ctx.body.priority : 'normal';
   const scope = ctx.body.scope === 'team' ? 'team' : 'personal';
-  const rec = { id: uid(), title, note: str(ctx.body.note, 500), dueDate, priority, scope, done: !!ctx.body.done, doneAt: ctx.body.done ? new Date().toISOString() : '', creatorId: ctx.user.id, creator: ctx.user.name, createdAt: new Date().toISOString() };
+  const rec = { id: uid(), title, note: str(ctx.body.note, 2000), dueDate, priority, scope, done: !!ctx.body.done, doneAt: ctx.body.done ? new Date().toISOString() : '', creatorId: ctx.user.id, creator: ctx.user.name, createdAt: new Date().toISOString() };
   put('todos', rec);
   audit(ctx, '新建待办', title);
   return rec;
@@ -10008,7 +10020,7 @@ route('PUT', '/api/todos/:id', ctx => tx(() => {
   if (old.scope !== 'team' && old.creatorId !== ctx.user.id && ctx.user.role !== 'admin') fail('无权修改他人个人待办', 403);
   const next = { ...old };
   if ('title' in ctx.body) next.title = str(ctx.body.title, 160) || fail('请填写待办内容');
-  if ('note' in ctx.body) next.note = str(ctx.body.note, 500);
+  if ('note' in ctx.body) next.note = str(ctx.body.note, 2000);
   if ('dueDate' in ctx.body) { const d = str(ctx.body.dueDate, 20); if (d && !isDate(d)) fail('截止日期格式应为 YYYY-MM-DD'); next.dueDate = d; }
   if ('priority' in ctx.body && ['high', 'normal', 'low'].includes(ctx.body.priority)) next.priority = ctx.body.priority;
   if ('scope' in ctx.body) next.scope = ctx.body.scope === 'team' ? 'team' : 'personal';
@@ -12803,7 +12815,16 @@ route('POST', '/api/password', ctx => {
 });
 route('GET', '/api/users', () => db.prepare('SELECT * FROM users WHERE disabled = 0 ORDER BY created_at').all().map(publicUser), { admin: true });
 route('GET', '/api/people', () => db.prepare('SELECT id, username, name FROM users WHERE disabled = 0 ORDER BY created_at').all().map(u => ({ ...u, dept: userDept(u), purchaseRequestApprover:canApprovePurchaseRequest(u.username) })));
-route('POST', '/api/users', ctx => { const id = createUser(ctx.body); audit(ctx, '新增用户', ctx.body.username); return { id }; }, { admin: true });
+route('POST', '/api/users', ctx => {
+  const id = createUser(ctx.body);
+  const uName = str(ctx.body.name, 40), uLogin = str(ctx.body.username, 32);
+  if (uName) {
+    const unbound = list('employees').filter(e => !e.userId && e.name === uName);
+    if (unbound.length === 1) put('employees', { ...unbound[0], userId: id, username: uLogin });
+  }
+  audit(ctx, '新增用户', ctx.body.username);
+  return { id };
+}, { admin: true });
 route('PUT', '/api/users/:id', ctx => {
   const u = S.userById.get(ctx.params.id) || fail('用户不存在', 404), b = ctx.body;
   const r = pickRole(b.roleId);

@@ -2427,7 +2427,8 @@ const orderApproveOn = kind => {
 const docPosted = o => o.status === '正常';
 const canDocVoid = o => !o.productionOrderId && o.srcOrderKind !== 'repair' && o.status !== '已作废' && (can('inv.void') || !docPosted(o) && o.creatorId === ME.id);
 const canDocApprove = o => o.status === '待审核' && can('inv.approve');
-const canDocRedo = o => o.status === '已驳回' && o.creatorId === ME.id && can(o.dir === 'in' ? 'inv.in' : 'inv.out');
+const isSpecialLinkedDoc = o => o.srcOrderKind === 'grain' || !!o.projectReturnOf || !!o.productionOrderId;
+const canDocRedo = o => !isSpecialLinkedDoc(o) && ['已驳回', '已作废', '正常'].includes(o.status) && can(o.dir === 'in' ? 'inv.in' : 'inv.out') && (can('inv.others') || o.creatorId === ME.id) && (!ME.allowedStores?.length || ME.allowedStores.includes(o.wh || o.storeId || META.defaultWh));
 const canDocEdit = o => (o.status === '待审核' || o.status === '已驳回') && can(o.dir === 'out' ? 'inv.out' : 'inv.in') && (can('inv.others') || o.creatorId === ME.id);
 const canDocDel = o => (o.creatorId === ME.id || can('inv.others')) && ((o.status === '已作废' && (can('inv.void') || isAdmin())) || ((o.status === '待审核' || o.status === '已驳回') && (can('inv.void') || o.creatorId === ME.id)));
 /* __VOID_LOG_CORE_START__ */
@@ -2620,7 +2621,7 @@ function pageInventory() {
       ...(mo ? [{t:'金额', cls:'num', r:o => o.dir === 'in' && !co ? '<span class="sub-t">-</span>' : money(docShown(o),currencyFor(o.dir,o)) + (o.items.some(i => i.sale != null) ? '<div class="sub-t" title="按出库销售价计">按出库价</div>' : ''), s:o => o.dir === 'in' && !co ? 0 : docShown(o)}] : []),
       {t:'制单人', r:o => esc(o.creator)},
       {t:'状态', r:o => docBadge(o)},
-      {t:'操作', r:o => `<div class="ops">${canDocApprove(o) ? tbtn('审核', 'docView', o.id) : tbtn('查看', 'docView', o.id)}${canDocEdit(o) ? tbtn('修改', 'docEdit', o.id) : ''}${can('inv.print') ? tbtn('打印', 'docPrint', o.id) : ''}${canDocRedo(o) ? tbtn('重开', 'docRedo', o.id) : ''}${canDocVoid(o) ? tbtn('作废', 'docVoid', o.id, 'danger-text') : ''}${canDocDel(o) ? tbtn('删除', 'docDel', o.id, 'danger-text') : ''}</div>`}
+      {t:'操作', r:o => `<div class="ops">${canDocApprove(o) ? tbtn('审核', 'docView', o.id) : tbtn('查看', 'docView', o.id)}${canDocEdit(o) ? tbtn('修改', 'docEdit', o.id) : ''}${can('inv.print') ? tbtn('打印', 'docPrint', o.id) : ''}${canDocRedo(o) ? tbtn(o.status === '已驳回' ? '重开' : '复制重开', 'docRedo', o.id) : ''}${canDocVoid(o) ? tbtn('作废', 'docVoid', o.id, 'danger-text') : ''}${canDocDel(o) ? tbtn('删除', 'docDel', o.id, 'danger-text') : ''}</div>`}
     ], bulk:{label:'出入库单', actions:[{label:'批量作废', run:async ids => { for (const id of ids) await api('POST', '/api/stockdocs/' + id + '/void', {}); toast(`已作废 ${ids.length} 张`, 'success'); }}, ...(can('ship.edit') ? [{managed:true, label:'批量取号打面单', run:ids => { const outs = ids.filter(id => byId(db.stockDocs, id)?.dir === 'out'); if (!outs.length) return toast('请勾选出库单进行电子面单取号', 'error'); batchEorderModal('out', outs); }}] : [])]}, exp:{name:'出入库单', cols:[['单号', o => o.no], ['类型', o => o.type], ['日期', o => o.date], ['单位', o => o.party], ['项目', o => o.project || ''], ['经手人', o => o.handler], ['商品数', o => o.items.length], ['数量', docQty], ...(mo ? [['金额', o => o.dir === 'in' && !co ? '' : docShown(o).toFixed(2)]] : []), ['制单人', o => o.creator], ['状态', o => o.status], ['备注', o => o.remark]]}, after:projSum});
     // 筛选了某个项目时，显示这个项目的入库 / 出库合计（只算已生效的单据）
     function projSum() {
@@ -4349,7 +4350,7 @@ function docView(id) {
   <p class="sub-t" style="margin-top:10px">开单时间 ${fmtTime(o.createdAt)} · 已打印 ${o.printCount || 0} 次${o.approver && o.status === '正常' ? appr : ''}</p>${o.status === '正常' ? '' : appr}
   ${o.dir === 'out' ? shipBlock('out', o, o.status !== '已作废') : ''}</div>
   <div class="m-foot" style="flex-wrap:wrap">
-    <span style="margin-right:auto;display:flex;gap:8px">${canDocEdit(o) ? `<button class="btn" data-act="docEdit" data-id="${o.id}">修改</button>` : ''}${canDocVoid(o) ? `<button class="btn" style="color:var(--red)" data-act="docVoid" data-id="${o.id}">作废</button>` : ''}${canDocDel(o) ? `<button class="btn" style="color:var(--red)" data-act="docDel" data-id="${o.id}">删除</button>` : ''}${canDocRedo(o) ? `<button class="btn" data-act="docRedo" data-id="${o.id}">重新开单</button>` : ''}${canDocApprove(o) ? `<button class="btn" style="color:var(--red)" data-act="docReject" data-id="${o.id}">驳回</button><button class="btn primary" data-act="docApprove" data-id="${o.id}">${ic('check')}审核通过</button>` : ''}</span>
+    <span style="margin-right:auto;display:flex;gap:8px">${canDocEdit(o) ? `<button class="btn" data-act="docEdit" data-id="${o.id}">修改</button>` : ''}${canDocVoid(o) ? `<button class="btn" style="color:var(--red)" data-act="docVoid" data-id="${o.id}">作废</button>` : ''}${canDocDel(o) ? `<button class="btn" style="color:var(--red)" data-act="docDel" data-id="${o.id}">删除</button>` : ''}${canDocRedo(o) ? `<button class="btn" data-act="docRedo" data-id="${o.id}">${o.status === '已驳回' ? '重新开单' : '复制重开'}</button>` : ''}${canDocApprove(o) ? `<button class="btn" style="color:var(--red)" data-act="docReject" data-id="${o.id}">驳回</button><button class="btn primary" data-act="docApprove" data-id="${o.id}">${ic('check')}审核通过</button>` : ''}</span>
     ${can('inv.print') ? `<select class="select" id="pPaper">${Object.entries(PAPERS).map(([k, v]) => `<option value="${k}" ${(prefs.paper || 'a4') === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select>${tplPickHtml(o.dir, 'pTpl')}
     ${mo ? `<label class="chk"><input type="checkbox" id="pMoney" ${prefs.slipMoney !== false ? 'checked' : ''}>打印金额</label>` : ''}
     <button class="btn" data-act="printBarcode" data-id="${esc(o.no)}|${esc((o.party || '') + ' · ' + o.date)}">条码标签</button><button class="btn primary" data-act="docPrint" data-id="${o.id}">${ic('printer')}打印</button>` : ''}
@@ -8186,7 +8187,8 @@ function purchaseRequestView(o){
 }
 async function purchaseRequestSubmit(o){
   const defaults=db.settings.purchaseRequestFlow||[];
-  if(o&&defaults.length)return mutate('POST',`/api/purchase-requests/${o.id}/actions/submit`,{version:o.version,idempotencyKey:(typeof safeUUID==='function'?safeUUID():crypto.randomUUID())},'已按默认流程提交审批');
+  const selfBlocked=o&&defaults.length&&defaults.some(s=>(s.approvers||[]).includes(ME.username)&&(s.mode!=='any'||(s.approvers||[]).filter(u=>u!==ME.username).length===0));
+  if(o&&defaults.length&&!selfBlocked)return mutate('POST',`/api/purchase-requests/${o.id}/actions/submit`,{version:o.version,idempotencyKey:(typeof safeUUID==='function'?safeUUID():crypto.randomUUID())},'已按默认流程提交审批');
   await loadPeople();
   let steps=(defaults.length?defaults:[{name:'申请审批',approvers:[],mode:'all'}]).map(s=>({...s,approvers:[...s.approvers]}));
   formModal({title:o?'设置申请审批':'默认采购申请审批流程',size:'lg',fields:[],onSubmit:()=>{
@@ -8343,46 +8345,65 @@ function payListPrint(base) {
   printFrame(C.payWord + '明细', body, 'a4');
 }
 function orderOps(kind, o) {
-  const C = ORD[kind], id = kind + '|' + o.id, b = [tbtn('查看', 'orderView', id)];
-  if(['sales','purchase'].includes(kind))b.push(tbtn('复制复购','uxCopyOrder',id));
-  if (C.src) {
-    if (o.status !== '已作废') b.push(tbtn('更正原因','correctReturnReason',id));
-    if (o.status === C.statuses[0]) b.push(tbtn(kind === 'salesReturn' ? '审核入库' : '审核出库', 'post', id, 'primary'), tbtn('编辑', 'orderEdit', id));
-    const src = o.srcId && byId(db[ORD[C.src].db], o.srcId);
-    if (src && o.status !== '已作废' && unpaidOf(kind, o) > 0.001 && unpaidOf(C.src, src) > 0.001) b.push(tbtn('冲抵', 'offset', id));
-  } else if (kind === 'sales') {
-    if(o.status!=='已作废')b.push(tbtn('生成销售合同','generateSalesContract',o.id));
-    if(['待审核','待发货'].includes(o.status)&&!o.earlyClosed&&(can('purchase')||can('purchase.request')))b.push(tbtn('生成采购申请','salesShortageRequest',o.id));
+  const C = ORD[kind], id = kind + '|' + o.id, b = [];
+  const needPay = o.status !== '已作废' && o.status !== '已驳回' && unpaidOf(kind, o) > 0.001 && can(kind.replace('Return', ''));
+  const canRet = ORD[kind + 'Return'] && (ORD[kind + 'Return'].srcOk.includes(o.status) || o.status !== '已作废' && (o.items || []).some(i => (i.fulfilledQty || 0) > 0)) && can(kind);
+  const cancellable = !orderHasDocs(o) && (C.src ? o.status === C.statuses[0] : kind === 'sales' ? o.status === '待发货' : ['待审核', '已驳回', '已审核'].includes(o.status));
+  if (kind === 'sales') {
     if (o.status === '待审核') {
       if (!orderApproveOn('sales') && can('inv.out')) b.push(tbtn('发货', 'ship', id, 'primary'));
       else if (orderApproveOn('sales') && (isAdmin() || can('sales.approve') || can('inv.approve'))) b.push(tbtn('审核', 'approve', id, 'primary'));
       b.push(tbtn('编辑', 'orderEdit', id));
+      if (needPay) b.push(tbtn(C.payWord, 'pay', id));
+    } else if (o.status === '待发货') {
+      if (can('inv.out')) b.push(tbtn('发货', 'ship', id, 'primary'));
+      b.push(tbtn('编辑', 'orderEdit', id));
+      if (needPay) b.push(tbtn(C.payWord, 'pay', id));
+      if ((o.dispatchSummary?.docs.some(d => d.status === '正常') || o.items?.some(l => l.fulfilledQty > 0) || db.stockDocs.some(d => d.srcOrderId === o.id && d.status === '正常'))) b.push(tbtn('完成发货', 'finish-fulfill', id));
+    } else if (o.status === '已发货') {
+      b.push(tbtn('完成', 'complete', id, 'primary'), tbtn('编辑', 'orderEdit', id));
+      if (needPay) b.push(tbtn(C.payWord, 'pay', id));
+      if (canRet) b.push(tbtn('退货', 'orderReturn', id));
+    } else if (o.status === '已完成') {
+      if (needPay) b.push(tbtn(C.payWord, 'pay', id));
+      if (canRet) b.push(tbtn('退货', 'orderReturn', id));
     }
-    if (o.status === '待发货') {
-      if(can('inv.out'))b.push(tbtn('发货','ship',id,'primary')); b.push(tbtn('编辑', 'orderEdit', id));
-      if ((o.dispatchSummary?.docs.some(d=>d.status==='正常')||o.items?.some(l=>l.fulfilledQty>0)||db.stockDocs.some(d=>d.srcOrderId===o.id&&d.status==='正常'))) b.push(tbtn('完成发货', 'finish-fulfill', id));
-    }
-    if (o.status === '已发货') b.push(tbtn('完成', 'complete', id, 'primary'), tbtn('编辑', 'orderEdit', id));
+    b.push(tbtn('查看', 'orderView', id));
+    b.push(tbtn('复制复购', 'uxCopyOrder', id));
+    if (o.status !== '已作废') b.push(tbtn('生成销售合同', 'generateSalesContract', o.id));
+    if (['待审核', '待发货'].includes(o.status) && !o.earlyClosed && (can('purchase') || can('purchase.request'))) b.push(tbtn('生成采购申请', 'salesShortageRequest', o.id));
+    if (canRet && !['已发货', '已完成'].includes(o.status)) b.push(tbtn('退货', 'orderReturn', id));
+    if (cancellable && !(o[C.paidKey] > 0) && can('sales')) b.push(tbtn('作废', 'cancel', id, 'danger-text'));
+    if (o.status === '已作废' && can('sales')) b.push(tbtn('删除', 'orderDel', id, 'danger-text'));
+    return b.join('');
+  }
+  b.push(tbtn('查看', 'orderView', id));
+  if (kind === 'purchase') b.push(tbtn('复制复购', 'uxCopyOrder', id));
+  if (C.src) {
+    if (o.status !== '已作废') b.push(tbtn('更正原因', 'correctReturnReason', id));
+    if (o.status === C.statuses[0]) b.push(tbtn(kind === 'salesReturn' ? '审核入库' : '审核出库', 'post', id, 'primary'), tbtn('编辑', 'orderEdit', id));
+    const src = o.srcId && byId(db[ORD[C.src].db], o.srcId);
+    if (src && o.status !== '已作废' && unpaidOf(kind, o) > 0.001 && unpaidOf(C.src, src) > 0.001) b.push(tbtn('冲抵', 'offset', id));
   } else {
     const hasFlow = !!(o.approval && Array.isArray(o.approval.steps) && o.approval.steps.length);
     if (o.status === '待审核') {
       if (!orderApproveOn('purchase')) {
-        if (can('purchase')&&can('inv.in')) b.push(tbtn('入库', 'inbound', id, 'primary'));
+        if (can('purchase') && can('inv.in')) b.push(tbtn('入库', 'inbound', id, 'primary'));
       } else if (hasFlow) b.push(tbtn('去签字', 'orderView', id, 'primary'));
       else if (isAdmin() || can('purchase.approve')) b.push(tbtn('审核', 'approve', id, 'primary'));
       if (can('purchase')) b.push(tbtn('编辑', 'orderEdit', id));
     }
     if (o.status === '已驳回' && can('purchase')) b.push(tbtn('修改重提', 'orderEdit', id, 'primary'));
     if (o.status === '已审核') {
-      if(can('purchase')&&can('inv.in')) b.push(tbtn('入库','inbound',id,'primary')); if(can('purchase')) b.push(tbtn('编辑', 'orderEdit', id));
+      if (can('purchase') && can('inv.in')) b.push(tbtn('入库', 'inbound', id, 'primary'));
+      if (can('purchase')) b.push(tbtn('编辑', 'orderEdit', id));
       if (isAdmin() || can('purchase.approve')) b.push(tbtn('反审核', 'unapprove', id));
-      if (can('purchase') && (o.dispatchSummary?.docs.some(d=>d.status==='正常')||o.items?.some(l=>l.fulfilledQty>0)||db.stockDocs.some(d=>d.srcOrderId===o.id&&d.status==='正常'))) b.push(tbtn('完成收货', 'finish-fulfill', id));
+      if (can('purchase') && (o.dispatchSummary?.docs.some(d => d.status === '正常') || o.items?.some(l => l.fulfilledQty > 0) || db.stockDocs.some(d => d.srcOrderId === o.id && d.status === '正常'))) b.push(tbtn('完成收货', 'finish-fulfill', id));
     }
     if (o.status === '已入库' && can('purchase')) b.push(tbtn('编辑', 'orderEdit', id));
   }
-  if (o.status !== '已作废' && o.status !== '已驳回' && unpaidOf(kind, o) > 0.001 && can(kind.replace('Return', ''))) b.push(tbtn(C.payWord, 'pay', id));
-  if (ORD[kind + 'Return'] && (ORD[kind + 'Return'].srcOk.includes(o.status) || o.status!=='已作废' && (o.items||[]).some(i=>(i.fulfilledQty||0)>0)) && can(kind)) b.push(tbtn('退货', 'orderReturn', id));
-  const cancellable = !orderHasDocs(o) && (C.src ? o.status === C.statuses[0] : kind === 'sales' ? o.status==='待发货' : ['待审核', '已驳回', '已审核'].includes(o.status));
+  if (needPay) b.push(tbtn(C.payWord, 'pay', id));
+  if (canRet) b.push(tbtn('退货', 'orderReturn', id));
   if (cancellable && !(o[C.paidKey] > 0) && can(kind.replace('Return', ''))) b.push(tbtn('作废', 'cancel', id, 'danger-text'));
   if (o.status === '已作废' && can(kind.replace('Return', ''))) b.push(tbtn('删除', 'orderDel', id, 'danger-text'));
   return b.join('');
@@ -11350,6 +11371,23 @@ function renderGrainVehicles(body) {
     const myTrs = trs.filter(t => t.vehicleId === v.id || (v.plateNo && t.plateNo === v.plateNo));
     return { trips: Math.max(mine.length, myTrs.length), weight: +sum(mine, d => d.rawNet || d.netWeight || 0).toFixed(1), freight: +sum(myTrs, t => t.totalFee || 0).toFixed(2) };
   };
+  const renderTable = () => {
+    const filtered = vehs.filter(v => {
+      if (vf.type && v.vehicleType !== vf.type) return false;
+      if (vf.q) {
+        const hay = [v.plateNo, v.vehicleType, v.driver, v.phone, v.idCard, v.note].join(' ').toLowerCase();
+        if (!hay.includes(vf.q.toLowerCase())) return false;
+      }
+      return true;
+    });
+    const box = $('#gvListBox');
+    if (!box) return;
+    box.innerHTML = filtered.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>车牌号</th><th>车型</th><th>司机 / 电话</th><th>身份证号</th><th class="num">默认皮重(kg)</th><th>附件照片</th><th class="num">拉运统计</th><th>备注</th><th>操作</th></tr></thead><tbody>${filtered.map(v => {
+      const st = statsOf(v);
+      const atts = v.attachments || [];
+      return `<tr><td><b>${esc(v.plateNo)}</b></td><td>${v.vehicleType ? badge(v.vehicleType, 'blue plain') : '<span class="sub-t">-</span>'}</td><td>${esc(v.driver || '-')}<div class="sub-t">${esc(v.phone || '')}</div></td><td><span class="sub-t">${esc(v.idCard || '-')}</span></td><td class="num">${v.tareWeight ? num(v.tareWeight) : '-'}</td><td>${atts.length ? `<div style="display:flex;gap:4px">${atts.slice(0, 3).map(s => `<img src="${esc(s)}" style="width:28px;height:28px;object-fit:cover;border-radius:4px;cursor:zoom-in" onclick="agInlinePhoto(this.src)">`).join('')}</div>` : '-'}</td><td class="num">${st.trips} 趟<div class="sub-t">${num(st.weight)} kg</div></td><td><span class="sub-t">${esc(v.note || '-')}</span></td><td><div class="ops">${can('grain.create') ? `<button class="tbtn" data-gv-edit="${v.id}">编辑</button><button class="tbtn danger-text" data-gv-del="${v.id}">删除</button>` : ''}</div></td></tr>`;
+    }).join('')}</tbody></table></div>` : '<div class="empty">暂无符合条件的车辆记录</div>';
+  };
   body.innerHTML = `<div class="grid g3 mb">
     ${kpi('已登记车辆', vehs.length + ' 辆', 'truck', 'primary')}
     ${kpi('累计拉运车次', sum(vehs, v => statsOf(v).trips) + ' 趟', 'box', 'blue')}
@@ -11361,13 +11399,9 @@ function renderGrainVehicles(body) {
       <select id="gvTypeFilter" class="select"><option value="">全部车型</option>${types.map(t => `<option value="${esc(t)}" ${vf.type === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
       ${can('grain.create') ? `<button class="btn primary sm" id="gvAddBtn">${ic('plus')}登记车辆</button>` : ''}
     </div></div>
-    <div class="card-body">${filtered.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>车牌号</th><th>车型</th><th>司机 / 电话</th><th>身份证号</th><th class="num">默认皮重(kg)</th><th>附件照片</th><th class="num">拉运统计</th><th>备注</th><th>操作</th></tr></thead><tbody>${filtered.map(v => {
-      const st = statsOf(v);
-      const atts = v.attachments || [];
-      return `<tr><td><b>${esc(v.plateNo)}</b></td><td>${v.vehicleType ? badge(v.vehicleType, 'blue plain') : '<span class="sub-t">-</span>'}</td><td>${esc(v.driver || '-')}<div class="sub-t">${esc(v.phone || '')}</div></td><td><span class="sub-t">${esc(v.idCard || '-')}</span></td><td class="num">${v.tareWeight ? num(v.tareWeight) : '-'}</td><td>${atts.length ? `<div style="display:flex;gap:4px">${atts.slice(0, 3).map(s => `<img src="${esc(s)}" style="width:28px;height:28px;object-fit:cover;border-radius:4px;cursor:zoom-in" onclick="agInlinePhoto(this.src)">`).join('')}</div>` : '-'}</td><td class="num">${st.trips} 趟<div class="sub-t">${num(st.weight)} kg</div></td><td><span class="sub-t">${esc(v.note || '-')}</span></td><td><div class="ops">${can('grain.create') ? `<button class="tbtn" data-gv-edit="${v.id}">编辑</button><button class="tbtn danger-text" data-gv-del="${v.id}">删除</button>` : ''}</div></td></tr>`;
-    }).join('')}</tbody></table></div>` : '<div class="empty">暂无符合条件的车辆记录</div>'}</div></div>`;
-  $('#gvSearch').oninput = () => { clearTimeout(window._gvT); window._gvT = setTimeout(() => { vf.q = $('#gvSearch').value.trim(); renderGrainVehicles(body); }, 180); };
-  $('#gvTypeFilter').onchange = () => { vf.type = $('#gvTypeFilter').value; renderGrainVehicles(body); };
+    <div class="card-body" id="gvListBox"></div></div>`;
+  $('#gvSearch').oninput = () => { vf.q = $('#gvSearch').value.trim(); renderTable(); };
+  $('#gvTypeFilter').onchange = () => { vf.type = $('#gvTypeFilter').value; renderTable(); };
   const openVeh = v => {
     let atts = v ? [...(v.attachments || [])] : [];
     openModal(`${modalHead(v ? '编辑车辆 · ' + esc(v.plateNo) : '登记运输车辆')}<div class="m-body"><div class="form-grid">
@@ -11404,6 +11438,7 @@ function renderGrainVehicles(body) {
       }, v ? '车辆已更新' : '车辆已登记');
     };
   };
+  renderTable();
   if ($('#gvAddBtn')) $('#gvAddBtn').onclick = () => openVeh(null);
   body.addEventListener('click', e => {
     const ed = e.target.closest('[data-gv-edit]'); if (ed) openVeh(byId(vehs, ed.dataset.gvEdit));
@@ -16839,25 +16874,41 @@ function workbenchModal(tab = 'calendar', ym0) {
     </div></div>`;
   };
   const todoFilter = ui._wbTodoFilter || 'open';
+  const editTodoId = ui._wbTodoEditId || '';
   const renderTodos = () => {
     const listT = todos.filter(t => todoFilter === 'all' ? true : todoFilter === 'done' ? t.done : !t.done)
       .sort((a, b) => (a.done - b.done) || ({ high: 0, normal: 1, low: 2 }[a.priority] - { high: 0, normal: 1, low: 2 }[b.priority]) || (a.dueDate || '9999').localeCompare(b.dueDate || '9999'));
-    return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+    return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
       <input id="wbTdTitle" class="select" style="flex:2;min-width:180px" placeholder="输入待办事项，按回车或点击添加">
       <input id="wbTdDue" type="date" class="select" style="width:140px" title="截止日期（选填）">
       <select id="wbTdPrio" class="select" style="width:86px"><option value="normal">中优</option><option value="high">高优</option><option value="low">低优</option></select>
       <select id="wbTdScope" class="select" style="width:86px"><option value="personal">个人</option><option value="team">团队</option></select>
       <button type="button" class="btn primary sm" id="wbTdAdd">${ic('plus')}添加待办</button>
     </div>
-    <div style="display:flex;gap:6px;margin-bottom:10px">
+    <div style="margin-bottom:12px"><textarea id="wbTdNote" class="select" rows="2" style="width:100%;height:auto;padding:6px 10px;resize:vertical" placeholder="详细说明 / 备注（选填，支持多行文字）"></textarea></div>
+    <div style="display:flex;gap:6px;margin-bottom:10px;align-items:center">
       ${[['open', '待办 (' + todos.filter(t => !t.done).length + ')'], ['done', '已完成 (' + todos.filter(t => t.done).length + ')'], ['all', '全部 (' + todos.length + ')']].map(([k, l]) => `<button type="button" class="btn sm ${todoFilter === k ? 'primary' : ''}" data-wb-tf="${k}">${l}</button>`).join('')}
+      <span class="sub-t" style="margin-left:auto">点击待办条目可二次编辑内容与详细备注</span>
     </div>
-    ${listT.length ? listT.map(t => `<div style="display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px">
-      <input type="checkbox" data-wb-td-done="${esc(t.id)}" ${t.done ? 'checked' : ''}>
-      <div style="flex:1;min-width:0;${t.done ? 'text-decoration:line-through;color:var(--muted)' : ''}">
-        <div><b>${esc(t.title)}</b> ${t.priority === 'high' ? badge('高优', 'red plain') : t.priority === 'low' ? badge('低优', 'gray plain') : ''} ${t.scope === 'team' ? badge('团队', 'blue plain') : ''} ${t.dueDate ? badge(t.dueDate, !t.done && t.dueDate < td ? 'red' : !t.done && t.dueDate === td ? 'orange' : 'gray plain') : ''}</div>
-        ${t.note ? `<div class="sub-t">${esc(t.note)}</div>` : ''}
+    ${listT.length ? listT.map(t => editTodoId === t.id ? `<div style="padding:10px 12px;border:1.5px solid var(--primary);border-radius:8px;margin-bottom:8px;background:var(--panel2)">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        <input id="wbTdEditTitle" class="select" style="flex:2;min-width:180px" value="${esc(t.title)}" placeholder="待办标题">
+        <input id="wbTdEditDue" type="date" class="select" style="width:140px" value="${esc(t.dueDate || '')}">
+        <select id="wbTdEditPrio" class="select" style="width:86px"><option value="normal" ${t.priority === 'normal' ? 'selected' : ''}>中优</option><option value="high" ${t.priority === 'high' ? 'selected' : ''}>高优</option><option value="low" ${t.priority === 'low' ? 'selected' : ''}>低优</option></select>
+        <select id="wbTdEditScope" class="select" style="width:86px"><option value="personal" ${t.scope !== 'team' ? 'selected' : ''}>个人</option><option value="team" ${t.scope === 'team' ? 'selected' : ''}>团队</option></select>
       </div>
+      <textarea id="wbTdEditNote" class="select" rows="3" style="width:100%;height:auto;padding:6px 10px;resize:vertical;margin-bottom:8px" placeholder="添加详细文字说明 / 跟进记录 / 备注（支持多行）">${esc(t.note || '')}</textarea>
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="btn sm" id="wbTdEditCancel">取消</button>
+        <button type="button" class="btn primary sm" id="wbTdEditSave" data-id="${esc(t.id)}">保存修改</button>
+      </div>
+    </div>` : `<div style="display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px">
+      <input type="checkbox" style="margin-top:3px" data-wb-td-done="${esc(t.id)}" ${t.done ? 'checked' : ''}>
+      <div data-wb-td-edit="${esc(t.id)}" style="flex:1;min-width:0;cursor:pointer;${t.done ? 'text-decoration:line-through;color:var(--muted)' : ''}" title="点击编辑内容与详情">
+        <div><b>${esc(t.title)}</b> ${t.priority === 'high' ? badge('高优', 'red plain') : t.priority === 'low' ? badge('低优', 'gray plain') : ''} ${t.scope === 'team' ? badge('团队', 'blue plain') : ''} ${t.dueDate ? badge(t.dueDate, !t.done && t.dueDate < td ? 'red' : !t.done && t.dueDate === td ? 'orange' : 'gray plain') : ''}</div>
+        ${t.note ? `<div class="sub-t" style="white-space:pre-wrap;margin-top:4px">${esc(t.note)}</div>` : ''}
+      </div>
+      <button type="button" class="tbtn" data-wb-td-edit="${esc(t.id)}">编辑</button>
       <button type="button" class="tbtn danger-text" data-wb-td-del="${esc(t.id)}">删除</button>
     </div>`).join('') : '<div class="empty">暂无待办事项</div>'}`;
   };
@@ -16884,16 +16935,32 @@ function workbenchModal(tab = 'calendar', ym0) {
     $$('[data-wb-sc-del]').forEach(b => b.onclick = async () => { await api('DELETE', '/api/schedules/' + b.dataset.wbScDel); await reload(); workbenchModal('calendar', ym); });
     $$('[data-wb-cust]').forEach(b => b.onclick = () => followupView(b.dataset.wbCust));
   } else {
-    $$('[data-wb-tf]').forEach(b => b.onclick = () => { ui._wbTodoFilter = b.dataset.wbTf; workbenchModal('todo', ym); });
+    $$('[data-wb-tf]').forEach(b => b.onclick = () => { ui._wbTodoFilter = b.dataset.wbTf; ui._wbTodoEditId = ''; workbenchModal('todo', ym); });
     const addTd = async () => {
       const title = $('#wbTdTitle').value.trim(); if (!title) return toast('请填写待办内容', 'error');
-      await api('POST', '/api/todos', { title, dueDate: $('#wbTdDue').value, priority: $('#wbTdPrio').value, scope: $('#wbTdScope').value });
+      const note = ($('#wbTdNote')?.value || '').trim();
+      await api('POST', '/api/todos', { title, note, dueDate: $('#wbTdDue').value, priority: $('#wbTdPrio').value, scope: $('#wbTdScope').value });
       await reload(); workbenchModal('todo', ym);
     };
     $('#wbTdAdd').onclick = addTd;
     $('#wbTdTitle').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); addTd(); } };
+    $$('[data-wb-td-edit]').forEach(el => el.onclick = () => { ui._wbTodoEditId = el.dataset.wbTdEdit; workbenchModal('todo', ym); });
+    if ($('#wbTdEditCancel')) $('#wbTdEditCancel').onclick = () => { ui._wbTodoEditId = ''; workbenchModal('todo', ym); };
+    if ($('#wbTdEditSave')) $('#wbTdEditSave').onclick = async () => {
+      const id = $('#wbTdEditSave').dataset.id;
+      const title = ($('#wbTdEditTitle')?.value || '').trim(); if (!title) return toast('请填写待办内容', 'error');
+      await api('PUT', '/api/todos/' + id, {
+        title,
+        note: ($('#wbTdEditNote')?.value || '').trim(),
+        dueDate: $('#wbTdEditDue')?.value || '',
+        priority: $('#wbTdEditPrio')?.value || 'normal',
+        scope: $('#wbTdEditScope')?.value || 'personal',
+      });
+      ui._wbTodoEditId = '';
+      await reload(); workbenchModal('todo', ym); toast('待办已更新');
+    };
     $$('[data-wb-td-done]').forEach(cb => cb.onchange = async () => { await api('PUT', '/api/todos/' + cb.dataset.wbTdDone, { done: cb.checked }); await reload(); workbenchModal('todo', ym); });
-    $$('[data-wb-td-del]').forEach(b => b.onclick = async () => { await api('DELETE', '/api/todos/' + b.dataset.wbTdDel); await reload(); workbenchModal('todo', ym); });
+    $$('[data-wb-td-del]').forEach(b => b.onclick = async () => { if (ui._wbTodoEditId === b.dataset.wbTdDel) ui._wbTodoEditId = ''; await api('DELETE', '/api/todos/' + b.dataset.wbTdDel); await reload(); workbenchModal('todo', ym); });
   }
 }
 function updateBell() {
@@ -17539,7 +17606,7 @@ const A = {
     try { const r = await api('GET', '/api/settings/notify/preview'); openModal(`${modalHead('今天会推送的内容')}<div class="m-body"><pre style="white-space:pre-wrap;font:13px/1.7 inherit">${esc(r.text)}</pre></div>`); } catch (e) { toast(e.message, 'error'); }
   },
   docReject: id => { closeModal(); docReject(id); },
-  docRedo: id => { const o = byId(db.stockDocs, id); closeModal(); docModal(o.dir, null, o.type, o); },
+  docRedo: id => { const o = byId(db.stockDocs, id); if (!o || !canDocRedo(o)) return toast('该单据不支持复制重开（粮食/项目退料/生产关联单请回原业务模块处理）', 'error'); closeModal(); docModal(o.dir, null, o.type, o); },
   docEdit: id => { const o = byId(db.stockDocs, id); if (o) { closeModal(); docModal(o.dir, null, o.type, null, o); } },
   docDel: id => { closeModal(); docDel(id); },
   goPendingDocs: () => { $('#bellDrop').classList.remove('show'); ui.invTab = 'docs'; const st = getState('docs'); st.f = {st:'待审核'}; st.q = ''; st.page = 1; go('inventory'); },
