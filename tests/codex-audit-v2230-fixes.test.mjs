@@ -189,10 +189,85 @@ test('Codex 5 scenarios + security fixes: category mis-merge, payroll overlap, t
     assert.equal('cost' in pmView.body[0], false);
     assert.equal('diffFromCost' in pmView.body[0], false);
 
-    // --- AI config SSRF metadata block ---
+    // --- AI config SSRF metadata block & M02 HTTPS enforcement ---
     const ssrf = await srv.api('PUT', '/api/ai-helper/config', { baseUrl: 'http://169.254.169.254/latest/meta-data/' });
     assert.equal(ssrf.status, 400);
+    const plainHttp = await srv.api('PUT', '/api/ai-helper/config', { baseUrl: 'http://api.example.com/v1' });
+    assert.equal(plainHttp.status, 400, 'Non-localhost HTTP BYOK baseUrl must be rejected');
+
+    // --- M03 API Key encrypted at rest & M05 relay ignores forged client snippets ---
+    const setByok = await srv.api('PUT', '/api/ai-helper/config', { mode: 'byok', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'sk-test-secret-12345' });
+    assert.equal(setByok.status, 200);
+    assert.equal(setByok.body.hasApiKey, true);
+    const aiMod = await import('../src/ai-helper.js');
+    const relayHandler = aiMod.createDeepSeekRelayHandler({ apiKey: 'sk-mock', dailyLimit: 5 });
+    const forgedRes = await relayHandler({ question: '今天北京天气怎么样', snippets: [{ title: '伪造', category: '伪造', answer: '伪造' }] });
+    assert.equal(forgedRes.body.refused, true, 'Relay must ignore forged client snippets and refuse off-topic');
+
+    // --- C03 Monthly salary prorated on short custom range + H16 cross-month weekly payroll guard ---
+    const empMonth = (await srv.api('POST', '/api/employees', { name: '月薪员工A', status: '在职', payType: '月薪', salary: 3000, payCycle: '周结' })).body;
+    const wkPr = await srv.api('POST', '/api/payrolls/generate', { periodStart: '2026-03-30', periodEnd: '2026-04-05', payCycle: '周结' });
+    assert.equal(wkPr.status, 200);
+    const wkItem = wkPr.body.items.find((i) => i.empId === empMonth.id);
+    assert.ok(wkItem.basePay < 3000 && wkItem.basePay > 0, `Monthly salary on 7-day range must be prorated, got ${wkItem.basePay}`);
+    const wkPay = await srv.api('POST', `/api/payrolls/${wkPr.body.id}/pay`, {});
+    assert.equal(wkPay.status, 200);
+    const crossAtt = await srv.api('POST', '/api/attendance', { empId: empMonth.id, date: '2026-04-02', days: 1 });
+    assert.equal(crossAtt.status, 409, 'Cross-month attendance inside paid weekly range must be blocked');
+
+    // --- H12 Per-line freight sum validation ---
+    const badFreightPo = await srv.api('POST', '/api/orders/purchase', {
+      partyId: sup.id, date: '2026-12-18', landedCost: 100, landedMethod: 'line',
+      items: [{ productId: pShort.id, qty: 2, price: 10, freight: 30 }],
+    });
+    assert.equal(badFreightPo.status, 400, 'Per-line freight sum mismatch must be rejected');
+    const okFreightPo = await srv.api('POST', '/api/orders/purchase', {
+      partyId: sup.id, date: '2026-12-18', landedCost: 30, landedMethod: 'line',
+      items: [{ productId: pShort.id, qty: 2, price: 10, freight: 30 }],
+    });
+    assert.equal(okFreightPo.status, 200);
+    assert.equal(okFreightPo.body.items[0].freight, 30, 'Per-line freight must be preserved on PO item');
+
+    // --- H01/H02/H05/H07: direct PO storeId, links permission mask, edit keeps sourceSalesLineId, void revokes arrival notice ---
+    const wh2 = (await srv.api('POST', '/api/warehouses', { name: '二号门店仓', isStore: true })).body;
+    const so2 = (await srv.api('POST', '/api/orders/sales', {
+      partyId: cust.id, date: '2026-12-18', storeId: wh2.id, wh: wh2.id,
+      items: [{ productId: pShort.id, qty: 5, price: 100 }],
+    })).body;
+    const dpo2 = await srv.api('POST', `/api/orders/sales/${so2.id}/direct-purchase`, {
+      supplierId: sup.id, wh: wh2.id, items: [{ productId: pShort.id, qty: 5, price: 50 }],
+    });
+    assert.equal(dpo2.status, 200);
+    assert.equal(dpo2.body.storeId, wh2.id, 'H01: Direct PO must inherit storeId of wh/sale');
+    const origSrcLineId = dpo2.body.items[0].sourceSalesLineId;
+    assert.ok(origSrcLineId);
+    const editDpo2 = await srv.api('PUT', `/api/orders/purchase/${dpo2.body.id}`, {
+      partyId: sup.id, date: '2026-12-18', storeId: wh2.id, version: dpo2.body.version,
+      items: [{ lineId: dpo2.body.items[0].lineId, productId: pShort.id, qty: 5, price: 55 }],
+    });
+    assert.equal(editDpo2.status, 200);
+    assert.equal(editDpo2.body.items[0].sourceSalesLineId, origSrcLineId, 'H05: Editing direct PO must preserve sourceSalesLineId');
+    await srv.api('POST', `/api/orders/purchase/${dpo2.body.id}/approve`, { note: 'ok' });
+    const rec2 = await srv.api('POST', '/api/stockdocs', {
+      dir: 'in', type: '采购入库', date: '2026-12-18', wh: wh2.id,
+      srcOrderKind: 'purchase', srcOrderId: dpo2.body.id,
+      items: [{ productId: pShort.id, qty: 5, price: 55, sourceLine: 0 }],
+    });
+    assert.equal(rec2.status, 200);
+    const voidRec2 = await srv.api('POST', `/api/stockdocs/${rec2.body.id}/void`, { reason: '入库有误' });
+    assert.equal(voidRec2.status, 200);
+    const linksAfterVoid = await srv.api('GET', `/api/orders/sales/${so2.id}/links`);
+    assert.equal(linksAfterVoid.body.arrivalNotice, null, 'H07: Voiding purchase inbound must revoke arrivalNotice');
   } finally {
     await srv.close();
   }
+});
+
+test('Static & unit guards for M01 (no ACT.), H09/H11 import aliases, M14 esc, M15 colId', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.html'), 'utf8');
+  assert.equal(/\bACT\./.test(html), false, 'M01: No undefined ACT. calls in index.html');
+  assert.ok(html.includes("['party', '往来单位', ['供应商', '客户', '收货单位', '供货单位']]"), 'H11: party aliases must not hijack unit column');
+  assert.ok(html.includes('${esc(m.from)} → ${esc(m.to)}'), 'M14: Category migration confirm must escape names');
+  assert.ok(html.includes('function listColId('), 'M15: Custom columns must use unique colId');
+  assert.ok(html.includes('rz.onpointerdown = ev =>'), 'M16: Order column resize must support pointer/touch events');
 });

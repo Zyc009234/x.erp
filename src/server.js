@@ -213,17 +213,26 @@ function validateFiniteRecord(value) {
   if (typeof value === 'number' && !Number.isFinite(value)) fail('数值超出安全范围');
   if (value && typeof value === 'object') for (const x of Object.values(value)) validateFiniteRecord(x);
 }
+function payrollCoversDate(p, dateStr) {
+  if (!p || !dateStr) return false;
+  const d = String(dateStr).slice(0, 10);
+  const ps = p.periodStart || (p.month ? p.month + '-01' : '');
+  const pe = p.periodEnd || (p.month ? p.month + '-31' : '');
+  return !!(ps && pe && d >= ps && d <= pe);
+}
 function repairPayrollGuard(old,next){
-  const fact=r=>r&&['已完工','已交付'].includes(r.status)&&(+r.commissionAmount||+r.commissionPct)?[(r.completedAt||r.date).slice(0,7),r.technicianId||r.technician,r.commissionAmount??round2(r.totalAmount*r.commissionPct/100)]:null;
+  const fact=r=>r&&['已完工','已交付'].includes(r.status)&&(+r.commissionAmount||+r.commissionPct)?[(r.completedAt||r.date||'').slice(0,10),r.technicianId||r.technician,r.commissionAmount??round2(r.totalAmount*r.commissionPct/100)]:null;
   const a=fact(old),b=fact(next);if(JSON.stringify(a)===JSON.stringify(b))return;
-  const affected=list('payrolls').filter(p=>p.month===a?.[0]||p.month===b?.[0]);
+  const dates=[a?.[0],b?.[0]].filter(Boolean);
+  const affected=list('payrolls').filter(p=>dates.some(d=>payrollCoversDate(p,d)));
   if(affected.some(p=>p.paid))fail('维修提成已发放，请先处理工资冲销',409);
   for(const p of affected){p.needsRegenerate=true;put('payrolls',p);}
 }
 function attendancePayrollGuard(old,next) {
-  const months=new Set([old?.date,next?.date].filter(Boolean).map(d=>d.slice(0,7)));
-  const affected=list('payrolls').filter(p=>months.has(p.month));
-  if(affected.some(p=>p.paid))fail('关联月份工资已发放，不能变更考勤来源',409);
+  const dates=[old?.date,next?.date].filter(Boolean).map(d=>String(d).slice(0,10));
+  const empIds=new Set([old?.empId,next?.empId].filter(Boolean));
+  const affected=list('payrolls').filter(p=>dates.some(d=>payrollCoversDate(p,d))&&(!empIds.size||!(p.items||[]).length||(p.items||[]).some(it=>empIds.has(it.empId))));
+  if(affected.some(p=>p.paid))fail('关联周期工资已发放，不能变更考勤来源',409);
   for(const p of affected){p.needsRegenerate=true;put('payrolls',p);}
 }
 function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(), ctx.user ? ctx.user.name : '-', action, String(detail).slice(0, 300), ctx.ip || ''); }
@@ -470,6 +479,7 @@ function maskStockDoc(ctx, o) {
       const it = { ...i };
       if (hideCost) {
         delete it.price; delete it.uprice; delete it.cost; delete it.costCents;
+        delete it.baseCost; delete it.freight; delete it.freightUnit;
         if (Array.isArray(it.mats)) it.mats = it.mats.map(({ cost, costCents, price, ...m }) => m);
       }
       if (hideSale) { delete it.sale; delete it.usale; }
@@ -1712,7 +1722,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
       }
       seenLineIds.set(it.lineId, idx);
     });
-    if(id){const previous=get(C.col,id);items.forEach(i=>{const prior=previous?.items.find(x=>x.lineId===i.lineId);if(prior?.externalLineId)i.externalLineId=prior.externalLineId;});}
+    if(id){const previous=get(C.col,id);items.forEach(i=>{const prior=previous?.items.find(x=>x.lineId===i.lineId);if(prior?.externalLineId)i.externalLineId=prior.externalLineId;if(prior?.sourceSalesLineId)i.sourceSalesLineId=prior.sourceSalesLineId;if(prior?.sourceSalesLine!=null)i.sourceSalesLine=prior.sourceSalesLine;if(prior?.freight!=null&&i.freight==null)i.freight=prior.freight;});}
     const taxData = gap ? uxLandedCost(ctx,kind,items,id ? get(C.col,id) : null,src) : {};
     if (src) {
       const left = returnable(src, id);
@@ -3444,6 +3454,7 @@ function voidStockDoc(ctx, id, inBomTransaction = false) {
     Object.assign(o, { status: '已作废', voidBy: ctx.user.name, voidAt: new Date().toISOString(), voidReason: reason });
     put('stockDocs', o);
     syncSourceOrder(ctx, o);
+    if (o.dir === 'in' && o.srcOrderKind === 'purchase') revokeLinkedSalesArrivalNotice(ctx, o);
     voidShipmentsOf('out', o.id);
     audit(ctx, '作废' + DOC[o.dir].title, o.no + (reason ? ' ' + reason : ''));
     return maskStockDoc(ctx, o);
@@ -3932,7 +3943,7 @@ function salesShortageDemand(ctx, sale, warehouseId, covered = {}) {
 function salesDirectPurchaseCovered(saleId, whId) {
   const cov = {};
   for (const po of list('purchases')) {
-    if (po.status === '已作废' || po.salesSource?.orderId !== saleId) continue;
+    if (['已作废', '已驳回'].includes(po.status) || po.salesSource?.orderId !== saleId) continue;
     const poWh = po.salesSource?.wh || po.demandWh || po.wh || DEFAULT_WH;
     if (whId && poWh !== whId) continue;
     for (const l of (po.items || [])) {
@@ -3979,7 +3990,7 @@ function buildSalesPurchaseIndex() {
   }
   const salePoEntries = new Map(); // saleId -> Map<poId, { po, via, orderedQty, receivedQty }>
   const addEntry = (saleId, po, via, ordQ, recQ) => {
-    if (!saleId || !po || po.status === '已作废') return;
+    if (!saleId || !po || ['已作废', '已驳回'].includes(po.status)) return;
     let m = salePoEntries.get(saleId);
     if (!m) { m = new Map(); salePoEntries.set(saleId, m); }
     const cur = m.get(po.id) || { po, via, orderedQty: 0, receivedQty: 0 };
@@ -3989,7 +4000,7 @@ function buildSalesPurchaseIndex() {
     m.set(po.id, cur);
   };
   for (const po of pos) {
-    if (po.status === '已作废' || !po.salesSource?.orderId) continue;
+    if (['已作废', '已驳回'].includes(po.status) || !po.salesSource?.orderId) continue;
     let ordQ = 0, recQ = 0;
     for (const l of (po.items || [])) {
       const q = +l.qty || 0;
@@ -4000,7 +4011,7 @@ function buildSalesPurchaseIndex() {
   }
   for (const l of links) {
     const pr = prById.get(l.requestId), po = poById.get(l.purchaseId);
-    if (!pr || !pr.salesSource?.orderId || ['取消', '驳回'].includes(pr.status) || !po || po.status === '已作废') continue;
+    if (!pr || !pr.salesSource?.orderId || ['取消', '驳回'].includes(pr.status) || !po || ['已作废', '已驳回'].includes(po.status)) continue;
     const line = (po.items || []).find(x => x.lineId === l.purchaseLineId);
     const q = +l.qty || 0;
     const r = line ? Math.min(q, line.fulfilledQty ?? (po.status === '已入库' ? line.qty : 0)) : 0;
@@ -4053,7 +4064,8 @@ function notifyLinkedSalesOnPurchaseArrival(ctx, po, doc) {
   if (!saleIds.size) return;
   const idx = buildSalesPurchaseIndex();
   const s = getMeta('settings', {});
-  const webhook = s.notify && s.notify.enabled && s.notify.url ? s.notify.url : '';
+  const webhook = s.notify && s.notify.enabled && (s.notify.webhook ? (s.notify.webhook.enabled && s.notify.webhook.url) : s.notify.url)
+    ? (s.notify.webhook ? s.notify.webhook.url : s.notify.url) : '';
   for (const sid of saleIds) {
     const sale = get('sales', sid);
     if (!sale || !['待审核', '待发货'].includes(sale.status) || sale.earlyClosed) continue;
@@ -4086,6 +4098,22 @@ function notifyLinkedSalesOnPurchaseArrival(ctx, po, doc) {
     }
     if (ctx) audit(ctx, '采购到货提醒发货', `${po.no} → ${sale.no}${readyToShip ? '（已到齐）' : `（${summary.arrivalPct}%）`}`);
     if (webhook) sendNotify(webhook, `【x.erp 到货提醒发货】\n${msg}`).catch(() => {});
+  }
+}
+function revokeLinkedSalesArrivalNotice(ctx, doc) {
+  if (!doc || !doc.id) return;
+  for (const sale of list('sales')) {
+    const notices = Array.isArray(sale.arrivalNotices) ? sale.arrivalNotices : [];
+    const hadNotice = notices.some(n => n.docId === doc.id) || sale.arrivalNotice?.docId === doc.id;
+    if (!hadNotice) continue;
+    const nextNotices = notices.filter(n => n.docId !== doc.id);
+    sale.arrivalNotices = nextNotices;
+    sale.arrivalNotice = nextNotices.length ? nextNotices[nextNotices.length - 1] : null;
+    put('sales', sale, { keepVersion: true });
+    const refKey = `arrival:${sale.id}:${doc.id}`;
+    for (const t of list('todos')) {
+      if (t.ref === refKey && !t.done) del('todos', t.id);
+    }
   }
 }
 function salesDirectPurchase(ctx, saleId) {
@@ -4129,6 +4157,7 @@ function salesDirectPurchase(ctx, saleId) {
         date: isDate(b.date) ? b.date : today(),
         expectedDate: isDate(b.expectedDate) ? b.expectedDate : '',
         wh,
+        storeId: wh || sale.storeId || '',
         remark,
         items: poItems.map(({ _sourceSalesLineId, _sourceSalesLine, ...it }) => it),
       },
@@ -4157,23 +4186,25 @@ function getOrderLinks(ctx, kind, id) {
   const canPo = ctx.perms.has('purchase');
   const canSo = ctx.perms.has('sales');
   const canPr = ctx.perms.has('purchase') || ctx.perms.has('purchase.request') || ctx.perms.has('purchase.request.approve');
+  const scope = userStoreScope(ctx);
+  const inScope = r => !scope || scope.has(r.storeId || r.wh || r.demandWh || r.salesSource?.wh);
   const prsAll = list('purchaseRequests');
   const linksAll = list('purchaseRequestLinks');
   const posAll = list('purchases');
   if (kind === 'sales') {
     const idx = buildSalesPurchaseIndex();
     const summary = summarizeSalesPurchase(o, idx);
-    const prs = prsAll.filter(pr => pr.salesSource?.orderId === o.id).map(pr => ({
+    const prs = canPr ? prsAll.filter(pr => pr.salesSource?.orderId === o.id && inScope(pr)).map(pr => ({
       id: pr.id, no: pr.no, status: pr.status, closed: !!pr.closed, date: pr.date, needDate: pr.needDate || '',
-      wh: pr.salesSource?.wh || pr.wh || '', clickable: canPr,
-    }));
+      wh: pr.salesSource?.wh || pr.wh || '', clickable: true,
+    })) : [];
     const poMap = idx.salePoEntries.get(o.id);
-    const purchases = poMap ? [...poMap.values()].map(({ po, via, orderedQty, receivedQty }) => {
-      const sup = get('suppliers', po.supplierId) || get('customers', po.supplierId) || {};
+    const purchases = poMap ? [...poMap.values()].filter(({ po }) => inScope(po)).map(({ po, via, orderedQty, receivedQty }) => {
+      const sup = canPo ? (get('suppliers', po.supplierId) || get('customers', po.supplierId) || {}) : {};
       const arrivalPct = orderedQty > 0 ? Math.min(100, Math.round(receivedQty / orderedQty * 100)) : 0;
       return {
-        id: po.id, no: po.no, status: po.status, date: po.date, expectedDate: po.expectedDate || '',
-        supplierName: sup.name || '-', demandWh: po.demandWh || po.wh || '', via,
+        id: canPo ? po.id : '', no: canPo ? po.no : '关联采购单', status: po.status, date: po.date, expectedDate: po.expectedDate || '',
+        supplierName: canPo ? (sup.name || '-') : '（无采购权限已脱敏）', demandWh: po.demandWh || po.wh || '', via,
         orderedQty, receivedQty, arrivalPct, clickable: canPo,
       };
     }) : [];
@@ -4182,24 +4213,24 @@ function getOrderLinks(ctx, kind, id) {
   const prIds = new Set();
   for (const l of linksAll) if (l.purchaseId === o.id) prIds.add(l.requestId);
   for (const l of (o.purchaseRequestSources || [])) if (l.requestId) prIds.add(l.requestId);
-  const requests = [...prIds].map(pid => get('purchaseRequests', pid)).filter(Boolean).map(pr => ({
-    id: pr.id, no: pr.no, status: pr.status, date: pr.date, wh: pr.salesSource?.wh || pr.wh || '', clickable: canPr,
-  }));
+  const requests = canPr ? [...prIds].map(pid => get('purchaseRequests', pid)).filter(pr => pr && inScope(pr)).map(pr => ({
+    id: pr.id, no: pr.no, status: pr.status, date: pr.date, wh: pr.salesSource?.wh || pr.wh || '', clickable: true,
+  })) : [];
   const saleIds = new Set();
   if (o.salesSource?.orderId) saleIds.add(o.salesSource.orderId);
   for (const pid of prIds) {
     const pr = get('purchaseRequests', pid);
     if (pr?.salesSource?.orderId) saleIds.add(pr.salesSource.orderId);
   }
-  const sales = [...saleIds].map(sid => get('sales', sid)).filter(Boolean).map(so => {
+  const sales = canSo ? [...saleIds].map(sid => get('sales', sid)).filter(so => so && uxSaleVisible(ctx, so) && inScope(so)).map(so => {
     const cust = get('customers', so.customerId) || {};
     return {
       id: so.id, no: so.no, status: so.status, date: so.date, customerName: cust.name || '-',
       wh: o.salesSource?.wh || o.demandWh || so.wh || '',
       via: o.salesSource?.orderId === so.id ? 'direct' : 'pr',
-      clickable: canSo && uxSaleVisible(ctx, so),
+      clickable: true,
     };
-  });
+  }) : [];
   return { kind, id: o.id, no: o.no, demandWh: o.demandWh || '', requests, sales };
 }
 function shipmentStoreId(s) {
@@ -5296,6 +5327,7 @@ function visibleData(ctx) {
       data[col] = data[col].filter(o => storeScope.has(o.storeId || o.wh));
     }
     data.transferDocs = data.transferDocs.filter(o => storeScope.has(o.from) || storeScope.has(o.to));
+    data.repairOrders = data.repairOrders.filter(o => storeScope.has(o.storeId || o.wh || DEFAULT_WH));
     data.finance = data.finance.filter(f => (f.storeId && storeScope.has(f.storeId)) || (!f.storeId && f.operator === ctx.user.name));
     data.shipments = data.shipments.filter(s => { const sid = shipmentStoreId(s); return sid ? storeScope.has(sid) : s.creatorId === ctx.user.id; });
     data.partyPayments = data.partyPayments.filter(pp => {
@@ -5416,7 +5448,7 @@ function visibleData(ctx) {
   if (P.has('inv.out') && !P.has('sales')) {
     const canP = seesSalePrice(P) && !hideDocP;
     const existingIds = new Set(data.sales.map(o => o.id));
-    const pendingSales = list('sales').filter(o => o.status === '待发货' && !existingIds.has(o.id) && pmBusinessVisible(ctx, o)).map(o => maskOrder(ctx, 'sales', canP ? o : stripOrderPrice(o)));
+    const pendingSales = list('sales').filter(o => o.status === '待发货' && !existingIds.has(o.id) && pmBusinessVisible(ctx, o) && (!storeScope || storeScope.has(o.storeId || o.wh))).map(o => maskOrder(ctx, 'sales', canP ? o : stripOrderPrice(o)));
     if (pendingSales.length) {
       data.sales = [...data.sales, ...pendingSales].sort(byDate);
       const existingCust = new Set(data.customers.map(c => c.id));
@@ -5435,7 +5467,7 @@ function visibleData(ctx) {
   if (P.has('inv.in') && !P.has('purchase')) {
     const canC = seesCost(P) && !hideDocP;
     const existingIds = new Set(data.purchases.map(o => o.id));
-    const pendingPo = list('purchases').filter(o => o.status === '已审核' && !existingIds.has(o.id) && pmBusinessVisible(ctx, o)).map(o => canC ? o : stripOrderPrice(o));
+    const pendingPo = list('purchases').filter(o => o.status === '已审核' && !existingIds.has(o.id) && pmBusinessVisible(ctx, o) && (!storeScope || storeScope.has(o.storeId || o.wh))).map(o => canC ? o : stripOrderPrice(o));
     if (pendingPo.length) {
       data.purchases = [...data.purchases, ...pendingPo].sort(byDate);
       const existingSup = new Set(data.suppliers.map(s => s.id));
@@ -10245,7 +10277,8 @@ function suggestStandardCategory(raw, topMap) {
       const stdName = targetTop.replace(/^\d{2}[、.．\s]+/, '').trim();
       if (srcName && stdName && (srcName === stdName || srcName.includes(stdName) || stdName.includes(srcName))) {
         const rest = parts.slice(1);
-        return [targetTop, ...rest].slice(0, 3).join('/');
+        if (rest.length > 2) return null;
+        return [targetTop, ...rest].join('/');
       }
     }
   }
@@ -10272,7 +10305,10 @@ function migrateLegacyCategories(ctx) {
   for (const c of existing) {
     const top = String(c || '').split('/')[0].trim();
     const m = /^(\d{2})[、.．\s]/.exec(top);
-    if (m && !topMap.has(top)) { topMap.set(m[1], top); topMap.set(top, top); }
+    if (m && !topMap.has(top)) {
+      if (!topMap.has(m[1])) topMap.set(m[1], top);
+      topMap.set(top, top);
+    }
   }
   const mappings = new Map();
   for (const c of new Set(existing)) {
@@ -10466,8 +10502,14 @@ route('DELETE', '/api/todos/:id', ctx => tx(() => {
 }));
 
 /* ---------- #60 阿里巴巴（1688）价格监控与每日行情报告（第一期：监控/比价/预警，不自动改价下单） ---------- */
-function enrichPriceMonitor(m) {
+function enrichPriceMonitor(m, ctx) {
   const p = get('products', m.productId);
+  const scope = ctx ? userStoreScope(ctx) : null;
+  let stock = p?.stock || 0;
+  if (p && scope) {
+    stock = 0;
+    for (const wid of scope) stock = round4(stock + whQty(p, wid));
+  }
   const cost = p ? round4(Number(p.cost || 0)) : 0;
   const sellPrice = p ? round4(Number(p.price || 0)) : 0;
   const curPrice = round4(Number(m.price || 0));
@@ -10480,7 +10522,7 @@ function enrichPriceMonitor(m) {
   let alert = 'ok', advice = '行情平稳';
   if (cost > 0 && diffPct <= -threshold || changePct <= -threshold) { alert = 'drop'; advice = '1688 降价预警：建议关注跟进调价'; }
   else if (cost > 0 && diffPct >= threshold || changePct >= threshold) { alert = 'rise'; advice = '1688 涨价预警：建议评估提前备货'; }
-  return { ...m, sku: p?.sku || '', productName: p?.name || '(商品已删除)', productSpec: p?.spec || '', stock: p?.stock || 0, cost, sellPrice, prevPrice, diffFromCost, diffPct, changePct, alert, advice };
+  return { ...m, sku: p?.sku || '', productName: p?.name || '(商品已删除)', productSpec: p?.spec || '', stock, cost, sellPrice, prevPrice, diffFromCost, diffPct, changePct, alert, advice };
 }
 function maskPriceMonitor(ctx, r) {
   if (seesCost(ctx.perms)) return r;
@@ -10488,7 +10530,7 @@ function maskPriceMonitor(ctx, r) {
   return pub;
 }
 route('GET', '/api/price-monitors', ctx => {
-  const rows = list('priceMonitors').map(m => maskPriceMonitor(ctx, enrichPriceMonitor(m)));
+  const rows = list('priceMonitors').map(m => maskPriceMonitor(ctx, enrichPriceMonitor(m, ctx)));
   return rows.sort((a, b) => String(b.checkedAt || '').localeCompare(String(a.checkedAt || '')));
 }, { perm: 'prod.view' });
 route('POST', '/api/price-monitors', ctx => tx(() => {
@@ -10515,7 +10557,7 @@ route('POST', '/api/price-monitors', ctx => tx(() => {
   };
   put('priceMonitors', rec);
   audit(ctx, '新增1688价格监控', `${p.name} · ${supplierName} ¥${price}`);
-  return enrichPriceMonitor(rec);
+  return maskPriceMonitor(ctx, enrichPriceMonitor(rec, ctx));
 }), { perm: 'prod.edit' });
 route('PUT', '/api/price-monitors/:id', ctx => tx(() => {
   const old = get('priceMonitors', ctx.params.id) || fail('监控记录不存在', 404);
@@ -10541,7 +10583,7 @@ route('PUT', '/api/price-monitors/:id', ctx => tx(() => {
   }
   put('priceMonitors', next);
   audit(ctx, '更新1688报价', `${next.supplierName} ¥${next.price}`);
-  return enrichPriceMonitor(next);
+  return maskPriceMonitor(ctx, enrichPriceMonitor(next, ctx));
 }), { perm: 'prod.edit' });
 route('DELETE', '/api/price-monitors/:id', ctx => tx(() => {
   const old = get('priceMonitors', ctx.params.id) || fail('监控记录不存在', 404);
@@ -10551,7 +10593,7 @@ route('DELETE', '/api/price-monitors/:id', ctx => tx(() => {
 }), { perm: 'prod.edit' });
 route('GET', '/api/price-monitors/daily-report', ctx => {
   const showCost = seesCost(ctx.perms);
-  const rows = list('priceMonitors').map(m => maskPriceMonitor(ctx, enrichPriceMonitor(m)));
+  const rows = list('priceMonitors').map(m => maskPriceMonitor(ctx, enrichPriceMonitor(m, ctx)));
   const byProd = new Map();
   for (const r of rows) {
     const g = byProd.get(r.productId) || { productId: r.productId, sku: r.sku, productName: r.productName, productSpec: r.productSpec, stock: r.stock, ...(showCost ? { cost: r.cost } : {}), sellPrice: r.sellPrice, quotes: [] };
@@ -10586,6 +10628,44 @@ route('GET', '/api/price-monitors/daily-report', ctx => {
 
 
 const AI_HELPER = require('./ai-helper');
+const AI_KEY_PREFIX = 'enc:v1:';
+function aiKeySecret() {
+  return crypto.createHash('sha256').update(String(process.env.XERP_SECRET || DATA_DIR || 'xerp-ai-key')).digest();
+}
+function encryptAiKey(plain) {
+  const s = String(plain || '').trim();
+  if (!s) return '';
+  if (s.startsWith(AI_KEY_PREFIX)) return s;
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', aiKeySecret(), iv);
+  const enc = Buffer.concat([cipher.update(s, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return AI_KEY_PREFIX + iv.toString('hex') + ':' + tag.toString('hex') + ':' + enc.toString('hex');
+}
+function decryptAiKey(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (!s.startsWith(AI_KEY_PREFIX)) return s;
+  try {
+    const [ivHex, tagHex, encHex] = s.slice(AI_KEY_PREFIX.length).split(':');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', aiKeySecret(), Buffer.from(ivHex, 'hex'));
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    return Buffer.concat([decipher.update(Buffer.from(encHex, 'hex')), decipher.final()]).toString('utf8');
+  } catch { return ''; }
+}
+function aiDeviceId() {
+  let id = getMeta('aiHelperDeviceId', '');
+  if (!id) { id = 'dev-' + crypto.randomBytes(8).toString('hex'); setMeta('aiHelperDeviceId', id); }
+  return id;
+}
+function isSafeAiEndpoint(u) {
+  if (!u) return true;
+  if (/169\.254\.169\.254|metadata\.google\.internal/i.test(u)) return false;
+  if (/^https:\/\//i.test(u)) return true;
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(u)) return true;
+  return false;
+}
+const aiCloudInFlight = new Map();
 function aiHelperConfigRaw() {
   const c = getMeta('aiHelperConfig', {}) || {};
   return {
@@ -10594,7 +10674,8 @@ function aiHelperConfigRaw() {
     relayUrl: str(c.relayUrl, 300) || 'https://www.zhaoyoucai.xyz/api/xerp-ai-help',
     baseUrl: str(c.baseUrl, 300),
     model: str(c.model, 80) || 'deepseek-chat',
-    apiKey: str(c.apiKey, 300),
+    apiKey: decryptAiKey(str(c.apiKey, 600)),
+    deviceId: aiDeviceId(),
   };
 }
 route('GET', '/api/ai-helper/config', ctx => {
@@ -10617,15 +10698,15 @@ route('PUT', '/api/ai-helper/config', ctx => tx(() => {
   const relayUrl = 'relayUrl' in b ? str(b.relayUrl, 300) : old.relayUrl;
   const baseUrl = 'baseUrl' in b ? str(b.baseUrl, 300) : old.baseUrl;
   const model = 'model' in b ? (str(b.model, 80) || 'deepseek-chat') : old.model;
-  if (baseUrl && (!/^https?:\/\//i.test(baseUrl) || /169\.254\.169\.254|metadata\.google\.internal/i.test(baseUrl))) fail('自定义接口地址须以 http:// 或 https:// 开头且不能指向云元数据地址');
-  if (relayUrl && (!/^https?:\/\//i.test(relayUrl) || /169\.254\.169\.254|metadata\.google\.internal/i.test(relayUrl))) fail('云端中转地址须以 http:// 或 https:// 开头且不能指向云元数据地址');
-  let apiKey = old.apiKey;
-  if (b.clearApiKey) apiKey = '';
-  else if (typeof b.apiKey === 'string' && b.apiKey.trim()) apiKey = str(b.apiKey, 300);
-  const next = { mode, dailyLimit, relayUrl, baseUrl, model, apiKey };
+  if (baseUrl && !isSafeAiEndpoint(baseUrl)) fail('自定义接口地址必须使用 https://（仅本机 localhost 允许 http://），且不能指向云元数据地址');
+  if (relayUrl && !isSafeAiEndpoint(relayUrl)) fail('云端中转地址必须使用 https://（仅本机 localhost 允许 http://），且不能指向云元数据地址');
+  let apiKeyPlain = old.apiKey;
+  if (b.clearApiKey) apiKeyPlain = '';
+  else if (typeof b.apiKey === 'string' && b.apiKey.trim()) apiKeyPlain = str(b.apiKey, 300);
+  const next = { mode, dailyLimit, relayUrl, baseUrl, model, apiKey: apiKeyPlain ? encryptAiKey(apiKeyPlain) : '' };
   setMeta('aiHelperConfig', next);
   audit(ctx, '更新AI助手配置', `mode=${mode}`);
-  return { mode, dailyLimit, relayUrl, baseUrl, model, hasApiKey: !!apiKey };
+  return { mode, dailyLimit, relayUrl, baseUrl, model, hasApiKey: !!apiKeyPlain };
 }), { admin: true });
 route('POST', '/api/ai-helper/ask', async ctx => {
   const q = str((ctx.body || {}).question, 500);
@@ -10633,13 +10714,26 @@ route('POST', '/api/ai-helper/ask', async ctx => {
   const cfg = aiHelperConfigRaw();
   const td = today();
   const usage = getMeta('aiHelperUsage', {}) || {};
-  const res = await AI_HELPER.askAiHelper({ question: q, config: cfg, usage, today: td });
-  if (!res.ok) fail(res.error || '无法处理该问题');
-  if (res.consumedCloudQuota) {
-    const nextCount = (usage.date === td ? Number(usage.count || 0) : 0) + 1;
-    setMeta('aiHelperUsage', { date: td, count: nextCount });
+  const persisted = usage.date === td ? Number(usage.count || 0) : 0;
+  const inflight = aiCloudInFlight.get(td) || 0;
+  const effectiveUsage = { date: td, count: persisted + inflight };
+  const reserveCloud = cfg.mode === 'cloud' && (persisted + inflight) < cfg.dailyLimit;
+  if (reserveCloud) aiCloudInFlight.set(td, inflight + 1);
+  try {
+    const res = await AI_HELPER.askAiHelper({ question: q, config: cfg, usage: effectiveUsage, today: td });
+    if (!res.ok) fail(res.error || '无法处理该问题');
+    if (res.consumedCloudQuota) {
+      const fresh = getMeta('aiHelperUsage', {}) || {};
+      const nextCount = (fresh.date === td ? Number(fresh.count || 0) : 0) + 1;
+      setMeta('aiHelperUsage', { date: td, count: nextCount });
+    }
+    return res;
+  } finally {
+    if (reserveCloud) {
+      const cur = aiCloudInFlight.get(td) || 0;
+      if (cur <= 1) aiCloudInFlight.delete(td); else aiCloudInFlight.set(td, cur - 1);
+    }
   }
-  return res;
 });
 
 route('POST','/api/projects/:id/production-orders/:orderId/cancel',pmCancelProduction,{perm:'project.edit'});
@@ -11554,10 +11648,13 @@ route('PUT', '/api/graindocs/:id/party', ctx => tx(() => {
   if (o.status === '已作废') fail('已作废单据不能补关联往来档案');
   if ('partyId' in b || 'partyType' in b) {
     const pid = str(b.partyId, 64);
-    const pt = b.partyType === 'supplier' || b.partyType === 'customer' ? b.partyType : (o.dir === 'out' ? 'customer' : 'supplier');
+    const prefCol = b.partyType === 'supplier' ? 'suppliers' : b.partyType === 'customer' ? 'customers' : (o.dir === 'out' ? 'customers' : 'suppliers');
+    const altCol = prefCol === 'customers' ? 'suppliers' : 'customers';
     if (pid) {
-      const rec = get(pt === 'supplier' ? 'suppliers' : 'customers', pid) || fail('指定的往来单位档案不存在', 400);
-      o.partyType = pt; o.partyId = rec.id;
+      const recP = get(prefCol, pid), recA = !recP ? get(altCol, pid) : null;
+      const rec = recP || recA || fail('指定的往来单位档案不存在', 400);
+      o.partyType = recP ? (prefCol === 'customers' ? 'customer' : 'supplier') : (altCol === 'customers' ? 'customer' : 'supplier');
+      o.partyId = rec.id;
       if (b.syncName || !o.farmerName) o.farmerName = rec.name;
       if (b.syncName && rec.phone) o.farmerPhone = rec.phone;
     } else { o.partyType = ''; o.partyId = ''; }
@@ -12524,9 +12621,14 @@ route('POST', '/api/payrolls/generate', ctx => tx(() => {
     const commission = round2(myRepairs.reduce((n,r)=>n+(r.commissionAmount ?? round2((r.totalAmount||0)*(r.commissionPct||0)/100)),0));
     const isTemp = e.status === '临工' || (e.status === '离职' && (+e.dailyWage > 0 || !!e.tempRep));
     const isDaily = e.payType === '日薪' || isTemp;
+    const spanDays = customRange ? Math.max(1, Math.round((new Date(rangeEnd + 'T00:00:00Z') - new Date(rangeStart + 'T00:00:00Z')) / 864e5) + 1) : 30;
     const basePay = isDaily
       ? round2((+e.dailyWage > 0 ? +e.dailyWage : (+e.salary || 0) / 26) * days)
-      : (e.status === '离职' ? round2((+e.salary || 0) / 26 * days) : round2(+e.salary || 0));
+      : (e.status === '离职'
+        ? round2((+e.salary || 0) / 26 * days)
+        : (customRange && spanDays < 28
+          ? round2(days > 0 ? (+e.salary || 0) / 26 * days : (+e.salary || 0) * spanDays / 30)
+          : round2(+e.salary || 0)));
     const netPay = round2(Math.max(0, basePay + overtime + bonus + commission - fine));
     return { empId: e.id, empName: e.name, idCard: e.idCard || '', nationality: e.nationality || '中国大陆', payType: isDaily ? '日薪' : '月薪', payCurrency: e.payCurrency || 'CNY', dept: e.dept || '', project: e.project || '', bankName: e.bankName || '', bankAccount: e.bankAccount || '', status: e.status || '在职', tempRep: isTemp ? (e.tempRep || '') : '', days, basePay, overtime, bonus, commission, fine, netPay, note: (existing && existing.items && (existing.items.find(x => x.empId === e.id) || {}).note) || '' };
   });
@@ -13359,18 +13461,20 @@ route('GET', '/api/public/repair/:token', ctx => {
 route('POST', '/api/repairs/:id/pay', ctx => tx(() => {
   if(!ctx.perms.has('finance')&&!ctx.perms.has('sales'))fail('收款需要财务或销售权限',403);
   const o = get('repairOrders', ctx.params.id) || fail('维修工单不存在', 404), b = ctx.body || {};
+  assertStoreAllowed(ctx, o.storeId || o.wh || DEFAULT_WH, '维修工单');
   if (!allParties(ctx) && o.creatorId !== ctx.user.id && (!o.customerId || !canSeeCustomer(get('customers', o.customerId), ctx))) fail('只能操作自己负责的维修工单', 403);
   if (o.status === '已作废') fail('已作废维修工单不能收款');
   const unpaid = round2(o.totalAmount - (o.paid || 0)), amount = round2(Number(b.amount));
   if (!(amount > 0) || amount > unpaid + 0.001) fail(`收款金额需在 0 ~ ${unpaid} 之间`);
   const acct = pickAccount(b);
   o.paid = round2((o.paid || 0) + amount);
-  put('finance', { id: uid(), date: isDate(b.date) ? b.date : today(), type: 'income', category: '维修收款', amount, account: acct.id, method: acct.kind, ref: o.no, note: str(b.note, 200) || `维修工单 · ${o.deviceName}`, operator: ctx.user.name });
+  put('finance', { id: uid(), date: isDate(b.date) ? b.date : today(), type: 'income', category: '维修收款', amount, account: acct.id, method: acct.kind, ref: o.no, storeId: o.storeId || o.wh || DEFAULT_WH, note: str(b.note, 200) || `维修工单 · ${o.deviceName}`, operator: ctx.user.name });
   o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `收款 ¥${amount.toFixed(2)}`, note: acct.name }].slice(-40);
   put('repairOrders', o); audit(ctx, '维修工单收款', `${o.no} ¥${amount.toFixed(2)}`); return maskRepair(ctx, o);
 }), { perm: repairPerm });
 route('POST', '/api/repairs/:id/void', ctx => tx(() => {
   const o = get('repairOrders', ctx.params.id) || fail('维修工单不存在', 404);
+  assertStoreAllowed(ctx, o.storeId || o.wh || DEFAULT_WH, '维修工单');
   if (!allParties(ctx) && o.creatorId !== ctx.user.id && (!o.customerId || !canSeeCustomer(get('customers', o.customerId), ctx))) fail('只能操作自己负责的维修工单', 403);
   if (o.status === '已作废') fail('维修工单已作废');
   if ((o.paid || 0) > 0) fail('已有收款记录，无法直接作废');
@@ -14136,7 +14240,7 @@ function notifyText(conf = notifyConf()) {
     const returns=list('salesReturns').filter(o=>effective(o)&&o.date===tod);
     const amt = round2(sum(sales,orderTotal)-sum(returns,orderTotal));
     const cash = round2(list('finance').filter(f => f.date === tod && f.category === '销售收款').reduce((x, f) => x + f.amount, 0));
-    const repairReceiv = round2(list('repairOrders').filter(r => r.status !== '已作废').reduce((x, r) => x + Math.max(0, (r.totalAmount || 0) - (r.paid || 0)), 0));
+    const repairReceiv = fxConvert(round2(list('repairOrders').filter(r => r.status !== '已作废').reduce((x, r) => x + Math.max(0, (r.totalAmount || 0) - (r.paid || 0)), 0)), 'CNY', FX.sales(s));
     const receiv = round2(list('sales').filter(effective).reduce((x, o) => x + Math.max(0, orderTotal(o) - (o.received || 0)), 0) + repairReceiv);
     const lowN = list('products').filter(p => p.safety > 0 && p.stock < p.safety).length;
     const value=o=>sum(o.items||[],i=>(+i.qty||0)*(+i.cost||0));
@@ -14750,7 +14854,11 @@ function uxLandedCost(ctx,kind,items,old,src){
  const data=gap.priceOrder(cost?{...ctx,body:{...b,taxMode:b.taxMode&&b.taxMode!=='legacy'?b.taxMode:'inclusive'}}:ctx,kind,items,old,src);
  if(cost){
   let splits;
-  if(method==='line'){splits=items.map((i,k)=>gap.money.cents(Number(b.items?.[k]?.freight??i.freight??0)));}
+  if(method==='line'){
+   splits=items.map((i,k)=>{const raw=Number(b.items?.[k]?.freight??i.freight??0);if(!Number.isFinite(raw)||raw<0)fail(`第 ${k+1} 行运费不能为负数`);i.freight=round2(raw);return gap.money.cents(raw);});
+   const lineSum=splits.reduce((s,v)=>s+v,0);
+   if(Math.abs(lineSum-cost)>1)fail(`按行运费之和（${(lineSum/100).toFixed(2)}）与运杂费总额（${(cost/100).toFixed(2)}）不一致`);
+  }
   else{const weights=items.map(i=>method==='qty'?Math.round(i.qty*10000):i.tax.grossCents);if(!weights.some(Boolean))fail('按金额分摊时商品金额不能全部为零');splits=gap.money.split(cost,weights);}
   const splitSum=splits.reduce((s,v)=>s+v,0);
   items.forEach((i,k)=>{i.tax.landedCents=splits[k];i.tax.grossCents+=splits[k];if(i.tax.netCents!=null)i.tax.netCents+=splits[k];i.tax.inventoryCents+=splits[k];});
