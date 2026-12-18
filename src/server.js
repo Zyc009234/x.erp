@@ -10198,6 +10198,63 @@ route('GET', '/api/price-monitors/daily-report', ctx => {
 
 
 
+const AI_HELPER = require('./ai-helper');
+function aiHelperConfigRaw() {
+  const c = getMeta('aiHelperConfig', {}) || {};
+  return {
+    mode: ['local', 'cloud', 'byok'].includes(c.mode) ? c.mode : 'local',
+    dailyLimit: Math.max(1, Math.min(200, Number(c.dailyLimit || 30))),
+    relayUrl: str(c.relayUrl, 300) || 'https://www.zhaoyoucai.xyz/api/xerp-ai-help',
+    baseUrl: str(c.baseUrl, 300),
+    model: str(c.model, 80) || 'deepseek-chat',
+    apiKey: str(c.apiKey, 300),
+  };
+}
+route('GET', '/api/ai-helper/config', ctx => {
+  const c = aiHelperConfigRaw();
+  const usage = getMeta('aiHelperUsage', {}) || {};
+  const used = usage.date === today() ? Number(usage.count || 0) : 0;
+  return {
+    mode: c.mode,
+    dailyLimit: c.dailyLimit,
+    usedToday: used,
+    remainingToday: Math.max(0, c.dailyLimit - used),
+    ...(ctx.user.role === 'admin' ? { relayUrl: c.relayUrl, baseUrl: c.baseUrl, model: c.model, hasApiKey: !!c.apiKey } : { hasApiKey: !!c.apiKey }),
+  };
+});
+route('PUT', '/api/ai-helper/config', ctx => tx(() => {
+  const b = ctx.body || {};
+  const old = aiHelperConfigRaw();
+  const mode = ['local', 'cloud', 'byok'].includes(b.mode) ? b.mode : old.mode;
+  const dailyLimit = b.dailyLimit != null ? Math.max(1, Math.min(200, Math.round(Number(b.dailyLimit) || 30))) : old.dailyLimit;
+  const relayUrl = 'relayUrl' in b ? str(b.relayUrl, 300) : old.relayUrl;
+  const baseUrl = 'baseUrl' in b ? str(b.baseUrl, 300) : old.baseUrl;
+  const model = 'model' in b ? (str(b.model, 80) || 'deepseek-chat') : old.model;
+  if (baseUrl && !/^https?:\/\//i.test(baseUrl)) fail('自定义接口地址须以 http:// 或 https:// 开头');
+  if (relayUrl && !/^https?:\/\//i.test(relayUrl)) fail('云端中转地址须以 http:// 或 https:// 开头');
+  let apiKey = old.apiKey;
+  if (b.clearApiKey) apiKey = '';
+  else if (typeof b.apiKey === 'string' && b.apiKey.trim()) apiKey = str(b.apiKey, 300);
+  const next = { mode, dailyLimit, relayUrl, baseUrl, model, apiKey };
+  setMeta('aiHelperConfig', next);
+  audit(ctx, '更新AI助手配置', `mode=${mode}`);
+  return { mode, dailyLimit, relayUrl, baseUrl, model, hasApiKey: !!apiKey };
+}), { admin: true });
+route('POST', '/api/ai-helper/ask', async ctx => {
+  const q = str((ctx.body || {}).question, 500);
+  if (!q) fail('请输入您想咨询的 x.erp 使用问题');
+  const cfg = aiHelperConfigRaw();
+  const td = today();
+  const usage = getMeta('aiHelperUsage', {}) || {};
+  const res = await AI_HELPER.askAiHelper({ question: q, config: cfg, usage, today: td });
+  if (!res.ok) fail(res.error || '无法处理该问题');
+  if (res.consumedCloudQuota) {
+    const nextCount = (usage.date === td ? Number(usage.count || 0) : 0) + 1;
+    setMeta('aiHelperUsage', { date: td, count: nextCount });
+  }
+  return res;
+});
+
 route('POST','/api/projects/:id/production-orders/:orderId/cancel',pmCancelProduction,{perm:'project.edit'});
 route('GET','/api/backup/archive',pmArchiveBackup,{admin:true});
 route('POST','/api/restore/archive',ctx=>pmRestoreDatabase(ctx.rawFile,ctx),{admin:true,raw:true});

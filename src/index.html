@@ -638,6 +638,7 @@ html.mobile .spec-sub{display:block;margin-top:2px}
         <button class="btn sm" id="portalCo" style="display:none"></button>
         <div class="gsearch"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><input id="gsearch" placeholder="搜索单号 / 商品 / 客户，回车"></div>
         <div class="conn" id="conn" title="服务器连接状态"><i></i><span>已连接</span></div>
+        <button class="icon-btn" data-act="openAiHelper" title="AI 使用助手（只答 ERP 使用问题，不改账）" style="font-weight:700;font-size:12px;width:auto;padding:0 8px">AI 助手</button>
         <button class="icon-btn" data-act="openWorkbench" data-id="calendar" title="日历与待办清单"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></button>
         <button class="icon-btn" data-act="toggleTheme" id="themeBtn" title="切换主题"></button>
         <div class="bell-wrap">
@@ -18119,6 +18120,66 @@ const A = {
   purchaseBatchModal: () => purchaseBatchModal(),
   whBins: id => whBinsModal(id),
   webdavModal: () => webdavModal(),
+  openAiHelper: async () => {
+    const cfg = await api('GET', '/api/ai-helper/config').catch(() => ({ mode: 'local', dailyLimit: 30, remainingToday: 30 }));
+    const modeLabel = cfg.mode === 'byok' ? '自带 Key（BYOK）' : cfg.mode === 'cloud' ? `官方云端 RAG（今日余 ${cfg.remainingToday}/${cfg.dailyLimit}）` : '本地离线知识库';
+    const samples = [
+      '针式打印模糊或客户签收没地方签字怎么办？',
+      'Excel 导入入库单怎么按行填运费算到岸成本？',
+      '海外员工（菲律宾）怎么录证件号和发周薪菲币？',
+      '维修工单的应收款和工时费在哪里对账？',
+      '销售单和出入库单保存后怎么修改或复制重开？',
+      '怎么用 1688 价格监控和每日行情报告？',
+    ];
+    openModal(`${modalHead('x.erp AI 使用助手')}<div class="m-body">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        ${badge(modeLabel, cfg.mode === 'local' ? 'blue plain' : cfg.mode === 'byok' ? 'purple plain' : 'green plain')}
+        <span class="sub-t">第一期仅解答 x.erp 使用方法与排查步骤，绝不碰改账、删单或读取您的业务账目</span>
+        ${isAdmin() ? '<button type="button" class="btn sm" id="aiCfgBtn" style="margin-left:auto">配置模式 / 自带 Key</button>' : ''}
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">${samples.map(s => `<button type="button" class="btn sm" data-ai-q="${esc(s)}" style="font-size:12px">${esc(s)}</button>`).join('')}</div>
+      <div id="aiChatBox" style="min-height:180px;max-height:340px;overflow:auto;border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--panel2);margin-bottom:10px"><div class="sub-t">请输入您不会用的地方，或点击上方常见问题快捷提问…</div></div>
+      <div style="display:flex;gap:8px"><input id="aiQIn" class="select" style="flex:1" maxlength="500" placeholder="例如：怎么给销售单加折扣列？/ 生产订单怎么删除？"><button type="button" class="btn primary" id="aiSendBtn">发送</button></div>
+    </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
+    const appendMsg = (role, html) => {
+      const box = $('#aiChatBox'); if (!box) return;
+      if (box.querySelector('.sub-t') && box.children.length === 1) box.innerHTML = '';
+      const d = document.createElement('div');
+      d.style.cssText = role === 'user' ? 'margin:6px 0;text-align:right' : 'margin:8px 0;padding:10px 12px;border-radius:8px;background:var(--panel);border:1px solid var(--border)';
+      d.innerHTML = role === 'user' ? `<span style="display:inline-block;padding:6px 10px;border-radius:8px;background:var(--primary);color:#fff;font-size:13px">${esc(html)}</span>` : html;
+      box.appendChild(d);
+      box.scrollTop = box.scrollHeight;
+    };
+    const sendQ = async qText => {
+      const q = (qText ?? $('#aiQIn').value).trim(); if (!q) return;
+      $('#aiQIn').value = '';
+      appendMsg('user', q);
+      const btn = $('#aiSendBtn'); if (btn) btn.disabled = true;
+      try {
+        const r = await api('POST', '/api/ai-helper/ask', { question: q });
+        const actHtml = (r.actions || []).length ? `<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${r.actions.map(a => `<button type="button" class="btn sm primary" data-ai-go="${esc(a.page)}">${esc(a.label)}</button>`).join('')}</div>` : '';
+        const noticeHtml = r.notice ? `<div class="sub-t" style="margin-bottom:6px;color:var(--orange)">${esc(r.notice)}</div>` : '';
+        appendMsg('ai', `${noticeHtml}<div style="white-space:pre-wrap;line-height:1.6;font-size:13px">${esc(r.answer)}</div>${actHtml}`);
+        $$('[data-ai-go]').forEach(b => b.onclick = () => { closeModal(); go(b.dataset.aiGo); });
+      } catch (err) { appendMsg('ai', `<span style="color:var(--red)">${esc(err.message)}</span>`); }
+      finally { if (btn) btn.disabled = false; }
+    };
+    $('#aiSendBtn').onclick = () => sendQ();
+    $('#aiQIn').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); sendQ(); } };
+    $$('[data-ai-q]').forEach(b => b.onclick = () => sendQ(b.dataset.aiQ));
+    if ($('#aiCfgBtn')) $('#aiCfgBtn').onclick = () => formModal({
+      title: 'AI 使用助手配置（仅管理员可见）',
+      data: { mode: cfg.mode || 'local', dailyLimit: cfg.dailyLimit || 30, baseUrl: cfg.baseUrl || '', model: cfg.model || 'deepseek-chat', apiKey: '' },
+      fields: [
+        { n: 'mode', l: '运行模式', type: 'select', opts: [['local', '纯本地离线知识库（默认，完全免费离线可用）'], ['cloud', '官方云端 RAG 中转（含每日限额，断网自动回落本地）'], ['byok', '自带 API Key（OpenAI 兼容接口，不受限流）']] },
+        { n: 'dailyLimit', l: '云端 RAG 每日限额（次/天）', type: 'number' },
+        { n: 'baseUrl', l: '自带接口 Base URL（如 https://api.deepseek.com/v1）', span: 1 },
+        { n: 'model', l: '模型名称（如 deepseek-chat / gpt-4o-mini）' },
+        { n: 'apiKey', l: `API Key（${cfg.hasApiKey ? '已配置，留空保持不变' : '未配置'}）`, type: 'password' },
+      ],
+      onSubmit: async v => { await api('PUT', '/api/ai-helper/config', v); toast('AI 助手配置已保存'); ACT.openAiHelper(); },
+    });
+  },
   openWorkbench: tab => { $('#bellDrop').classList.remove('show'); workbenchModal(tab || 'calendar'); },
   followupView: id => { $('#bellDrop').classList.remove('show'); followupView(id); },
   followupRemindToggle: v => { const [cid, fid, flag] = split(v); mutate('PUT', `/api/customers/${cid}/followups/${fid}`, { remindDone: flag === '1' }, flag === '1' ? '提醒已标记处理' : '提醒已恢复').then(r => { if (r) followupView(cid); }); },
