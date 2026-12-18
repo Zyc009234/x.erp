@@ -6498,7 +6498,7 @@ function restore(ctx) {
       if (inc.printTplList && typeof inc.printTplList === 'object') next.printTplList = inc.printTplList;
       if (inc.printTplActive && typeof inc.printTplActive === 'object') next.printTplActive = inc.printTplActive;
       if (Array.isArray(inc.categories)) next.categories = categoryPaths(inc.categories,legacy);
-      if(next.categories?.length>200)fail('商品分类最多 200 个（含父级）');
+      if(next.categories?.length>1000)fail('商品分类最多 1000 个（含父级）');
       if (Array.isArray(inc.departments)) next.departments = inc.departments.map(x => str(x, 40)).filter(Boolean).slice(0, 200);
       if (Array.isArray(inc.expCats)) next.expCats = inc.expCats.map(x => str(x, 40)).filter(Boolean).slice(0, 100);
       const eflow = inc.expenseFlow || inc.expFlow;
@@ -10164,7 +10164,7 @@ function saveCategories(ctx){
   if(b.rename&&b.remove!==undefined)fail('分类改名和删除请分别操作');
   const existing=[...(s.categories||[]),...products.map(p=>p.category).filter(Boolean)],legacy=new Set(existing);
   const input=b.list===undefined?existing:b.list;
-  if(input.length>200)fail('商品分类最多 200 个（含父级）');
+  if(input.length>1000)fail('商品分类最多 1000 个（含父级）');
   let names=categoryPaths(input,legacy),changed=0,note='';
   const known=categoryPaths([...existing,...names],legacy),changes=[];
   const sourceName=raw=>known.includes(raw)?raw:categoryName(raw);
@@ -10193,10 +10193,115 @@ function saveCategories(ctx){
     for(const p of products)if(identity(p.category)===name)changes.push({...p,category:''});
     note=`删除「${name}」，原商品改为未分类`;
   }
-  if(names.length>200)fail('商品分类最多 200 个（含父级）');
+  if(names.length>1000)fail('商品分类最多 1000 个（含父级）');
   tx(()=>{for(const p of changes){put('products',p);changed++;}s.categories=names;setMeta('settings',s);});
   audit(ctx,'修改商品分类',(note||names.join('、'))+`；同步 ${changed} 个商品`);
   return {categories:names,changed};
+}
+const STANDARD_33_CATS = [
+  '01、黑色金属', '02、有色金属', '03、建筑材料', '04、木材及木制品', '05、化工原料及产品',
+  '06、石油及燃料', '07、橡胶及塑料制品', '08、五金交电', '09、紧固件', '10、轴承及密封件',
+  '11、阀门管件', '12、电气设备及材料', '13、电线电缆', '14、仪器仪表', '15、自动化及控制',
+  '16、照明器具', '17、劳动保护用品', '18、消防安防器材', '19、办公用品及耗材', '20、包装材料',
+  '21、通用设备及配件', '22、专用设备及配件', '23、动力机械及配件', '24、起重运输设备', '25、泵风机压缩机',
+  '26、焊接切割器材', '27、工具', '28、量具刃具磨具', '29、润滑油脂', '30、过滤分离器材',
+  '31、环保水处理材料', '32、电子元器件及IT', '33、其他物资',
+];
+function parseZhLeadingNum(text) {
+  const m = /^([一二三四五六七八九十]{1,3})[、.．\s]/.exec(String(text || '').trim());
+  if (!m) return 0;
+  const digits = '一二三四五六七八九';
+  const val = ch => { const i = digits.indexOf(ch); return i >= 0 ? i + 1 : 0; };
+  const s = m[1];
+  if (s === '十') return 10;
+  if (s.startsWith('十')) return 10 + val(s[1]);
+  if (s.endsWith('十')) return val(s[0]) * 10;
+  if (s.includes('十')) { const [a, b] = s.split('十'); return val(a) * 10 + val(b); }
+  return val(s);
+}
+function suggestStandardCategory(raw, topMap) {
+  const cur = String(raw || '').trim();
+  if (!cur) return null;
+  const parts = cur.split('/').map(x => x.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  const first = parts[0];
+  // 1) Already matches a canonical top-level entry in topMap
+  if (topMap.has(first)) return null;
+  // 2) Chinese numeral top-level prefix -> canonical 2-digit standard top category
+  const zhNum = parseZhLeadingNum(first);
+  if (zhNum >= 1 && zhNum <= 33) {
+    const code = String(zhNum).padStart(2, '0');
+    const targetTop = topMap.get(code);
+    if (targetTop) {
+      const rest = parts.slice(1);
+      return [targetTop, ...rest].slice(0, 3).join('/');
+    }
+  }
+  // 3) Flat 4-8 digit coded subcategory without top-level parent -> attach under matching 2-digit top category
+  const codeM = /^(\d{2})\d{2,6}[-_\s]/.exec(first);
+  if (codeM && parts.length <= 2) {
+    const targetTop = topMap.get(codeM[1]);
+    if (targetTop) return [targetTop, ...parts].slice(0, 3).join('/');
+  }
+  return null;
+}
+function migrateLegacyCategories(ctx) {
+  const b = ctx.body || {};
+  const dryRun = !!b.dryRun;
+  const s = getMeta('settings', {});
+  const products = list('products');
+  const existing = [...(s.categories || []), ...products.map(p => p.category).filter(Boolean)];
+  const topMap = new Map();
+  for (const std of STANDARD_33_CATS) {
+    const code = std.slice(0, 2);
+    topMap.set(code, std);
+    topMap.set(std, std);
+  }
+  for (const c of existing) {
+    const top = String(c || '').split('/')[0].trim();
+    const m = /^(\d{2})[、.．\s]/.exec(top);
+    if (m && !topMap.has(top)) { topMap.set(m[1], top); topMap.set(top, top); }
+  }
+  const mappings = new Map();
+  for (const c of new Set(existing)) {
+    const next = suggestStandardCategory(c, topMap);
+    if (next && next !== c) {
+      try { mappings.set(c, categoryName(next)); } catch {}
+    }
+  }
+  const affectedProducts = products.filter(p => mappings.has(p.category));
+  const preview = [...mappings.entries()].map(([from, to]) => ({
+    from, to, productCount: products.filter(p => p.category === from).length,
+  }));
+  if (dryRun) return { dryRun: true, count: preview.length, productCount: affectedProducts.length, mappings: preview };
+  const legacy = new Set(existing);
+  const nextCats = categoryPaths([
+    ...(b.seed33 ? STANDARD_33_CATS : []),
+    ...existing.map(c => mappings.get(c) || c),
+  ], legacy);
+  if (nextCats.length > 1000) fail('商品分类最多 1000 个（含父级）');
+  let changed = 0;
+  tx(() => {
+    for (const p of affectedProducts) {
+      put('products', { ...p, category: mappings.get(p.category) });
+      changed++;
+    }
+    s.categories = nextCats;
+    setMeta('settings', s);
+  });
+  audit(ctx, '迁移旧商品分类', `归并 ${preview.length} 条旧分类，同步 ${changed} 个商品`);
+  return { dryRun: false, count: preview.length, changed, categories: nextCats, mappings: preview };
+}
+function seedStandardCategories(ctx) {
+  const s = getMeta('settings', {});
+  const products = list('products');
+  const existing = [...(s.categories || []), ...products.map(p => p.category).filter(Boolean)];
+  const legacy = new Set(existing);
+  const nextCats = categoryPaths([...STANDARD_33_CATS, ...existing], legacy);
+  if (nextCats.length > 1000) fail('商品分类最多 1000 个（含父级）');
+  tx(() => { s.categories = nextCats; setMeta('settings', s); });
+  audit(ctx, '导入 33 大类预设分类', `当前共 ${nextCats.length} 个分类路径`);
+  return { categories: nextCats, added: Math.max(0, nextCats.length - categoryPaths(existing, legacy).length) };
 }
 
 // 商品分类 / 员工部门：列表存在设置里（没被用到的也能保留）；改名 / 删除同时改掉用到它的记录
@@ -10236,6 +10341,8 @@ function namedList(ctx, { key, col, field, label, unit, empty }) {
   return { [key]: names, changed };
 }
 route('PUT', '/api/categories', saveCategories, { perm: 'prod.edit' });
+route('POST', '/api/categories/seed-33', seedStandardCategories, { perm: 'prod.edit' });
+route('POST', '/api/categories/migrate-legacy', migrateLegacyCategories, { perm: 'prod.edit' });
 route('PUT', '/api/departments', ctx => namedList(ctx, { key: 'departments', col: 'employees', field: 'dept', label: '部门', unit: '名员工', empty: '未分配部门' }), { perm: 'hr' });
 route('POST', '/api/customers/:id/followups', ctx => tx(() => {
   const c = get('customers', ctx.params.id) || fail('客户不存在', 404);
