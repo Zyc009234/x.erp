@@ -3831,8 +3831,9 @@ function rmbUpper(v) {
   out = out.replace(/(零.)*零元/, '元').replace(/(零.)+/g, '零');
   return (v < 0 ? '负' : '') + out + s;
 }
-const PAPERS = {a4:['A4 纵向', '210mm 297mm', 12], a4l:['A4 横向', '297mm 210mm', 0], full:['一等分 241×280（可用215mm）', '215mm 280mm', 12], half:['二等分 241×140（可用215mm）', '215mm 140mm', 6], a5:['A5 横向', '210mm 148mm', 7], pos58:['58mm 热敏小票', '58mm auto', 0], pos80:['80mm 热敏小票', '80mm auto', 0]};
+const PAPERS = {a4:['A4 纵向', '210mm 297mm', 12], a4l:['A4 横向', '297mm 210mm', 0], full:['一等分 241×280（可用215mm）', '215mm 280mm', 12], half:['二等分 241×140（可用215mm）', '215mm 140mm', 6], third:['三等分 241×93.1（可用215mm）', '215mm 93.1mm', 3], a5:['A5 横向', '210mm 148mm', 7], pos58:['58mm 热敏小票', '58mm auto', 0], pos80:['80mm 热敏小票', '80mm auto', 0]};
 const isReceiptPaper = p => p === 'pos58' || p === 'pos80';
+const isPinPaperKey = p => p === 'half' || p === 'full' || p === 'third';
 const C39 = {'0':'nnnwwnwnn','1':'wnnwnnnnw','2':'nnwwnnnnw','3':'wnwwnnnnn','4':'nnnwwnnnw','5':'wnnwwnnnn','6':'nnwwwnnnn','7':'nnnwnnwnw','8':'wnnwnnwnn','9':'nnwwnnwnn','A':'wnnnnwnnw','B':'nnwnnwnnw','C':'wnwnnwnnn','D':'nnnnwwnnw','E':'wnnnwwnnn','F':'nnwnwwnnn','G':'nnnnnwwnw','H':'wnnnnwwnn','I':'nnwnnwwnn','J':'nnnnwwwnn','K':'wnnnnnnww','L':'nnwnnnnww','M':'wnwnnnnwn','N':'nnnnwnnww','O':'wnnnwnnwn','P':'nnwnwnnwn','Q':'nnnnnnwww','R':'wnnnnnwwn','S':'nnwnnnwwn','T':'nnnnwnwwn','U':'wwnnnnnnw','V':'nwwnnnnnw','W':'wwwnnnnnn','X':'nwnnwnnnw','Y':'wwnnwnnnn','Z':'nwwnwnnnn','-':'nwnnnnwnw','.':'wwnnnnwnn',' ':'nwwnnnwnn','*':'nwnnwnwnn'};
 function receiptBarcodeSvg(text) {
   const s = '*' + String(text || '').toUpperCase().replace(/[^0-9A-Z.\- ]/g, '') + '*';
@@ -3957,7 +3958,7 @@ function slipTpl(kind, tplId) {
   const saved = (t.cols || []).filter(c => colKeys.includes(c.k) || isCustomPrintCol(c.k));
   const cols = saved.length ? [...saved, ...colKeys.filter(k => !saved.some(c => c.k === k)).map(k => ({k, label:'', on:false}))]
     : kind==='sales'&&!t.preprint ? [...SALES_PRINT_COLUMNS.map(([k,label])=>({k,label,on:true})),...colKeys.filter(k=>!SALES_PRINT_COLUMNS.some(c=>c[0]===k)).map(k=>({k,label:'',on:false}))] : colKeys.map(k => ({k, label:'', on:!['barcode', 'brand'].includes(k)}));
-  const isPinDef = t.paper === 'half' || t.paper === 'full';
+  const isPinDef = ['half', 'full', 'third'].includes(t.paper);
   return {title:'', header:'', footer:'', shopAddress:'', shopPhone:'', signs:K.signs, fontSize:isPinDef ? 14 : 12, upper:true, printer:true, paper:'', paperW:0, marginTop:null, marginRight:null, marginBottom:null, marginLeft:null, font:isPinDef ? 'simhei' : 'song', boldBody:false, logo:'', logoPos:'inline', preprint:false, hideTable:false, hideTableTotal:false, pageRows:0, offsetX:0, offsetY:0, rowH:0, tableW:0, preprintBg:'', ...t,
     pos:t.pos && typeof t.pos === 'object' ? {...t.pos} : {},
     boxes:Array.isArray(t.boxes) ? t.boxes.map(b => ({...b})) : [],
@@ -4090,8 +4091,13 @@ function salesPrintPages(o, { showMoney, tpl, paper = 'a4' } = {}) {
     } finally { frame.remove(); }
   } else {
     // 非 DOM 测试/服务端预览：使用保守估值；浏览器真实打印按实际字号和换行测量。
-    rowHeights = items.map(() => (+tpl.fontSize || 12) * 1.35 + 7);
-    baseHeight = 320;
+    const fs = +tpl.fontSize || 12, lineH = fs * (spec.pageH <= 100 ? 1.25 : 1.35);
+    rowHeights = items.map(it => {
+      const nameLen = String(it?.p?.name || '').length;
+      const lines = Math.max(1, Math.ceil(nameLen / 12));
+      return lines * lineH + (spec.pageH <= 100 ? 5 : 7);
+    });
+    baseHeight = spec.pageH <= 100 ? 200 : 320;
   }
   const chunks = []; let chunk = [], used = baseHeight;
   items.forEach((item,n) => {
@@ -4287,11 +4293,11 @@ function printStyle(paperKey, tpl) {
   const autoWin = !paperKey;
   const paper = PAPERS[paperKey] || (typeof PRINT_ONLY !== 'undefined' && PRINT_ONLY[paperKey]) || PAPERS.a4;
   const isRc = isReceiptPaper(paperKey);
-  const isPin = paperKey === 'half' || paperKey === 'full';
-  const pw = {a4:210, a4l:297, full:198, half:198, a5:210, pos58:58, pos80:80}[paperKey] || 210;
+  const isPin = ['half', 'full', 'third'].includes(paperKey);
+  const pw = {a4:210, a4l:297, full:198, half:198, third:198, a5:210, pos58:58, pos80:80}[paperKey] || 210;
   const pinW = isPin && tpl && +tpl.paperW >= 120 && +tpl.paperW <= 300 ? Math.round(+tpl.paperW) : 198;
-  const pageSize = (autoWin || paperKey === 'half') ? '' : (isRc ? `${pw}mm auto` : paperKey === 'full' ? `${pinW}mm 280mm` : paper[1]);
-  const defMY = isRc ? (paperKey === 'pos58' ? 2 : 3) : isPin ? 6 : 8;
+  const pageSize = (autoWin || paperKey === 'half' || paperKey === 'third') ? '' : (isRc ? `${pw}mm auto` : paperKey === 'full' ? `${pinW}mm 280mm` : paper[1]);
+  const defMY = isRc ? (paperKey === 'pos58' ? 2 : 3) : paperKey === 'third' ? 4 : isPin ? 6 : 8;
   const defMX = isRc ? (paperKey === 'pos58' ? 2 : 3) : isPin ? 4 : 10;
   const pickM = (v, d) => !isRc && tpl && v != null && v !== '' && Number.isFinite(+v) && +v >= 0 && +v <= 60 ? +v : d;
   const mT = pickM(tpl?.marginTop, defMY), mR = pickM(tpl?.marginRight, defMX), mB = pickM(tpl?.marginBottom, defMY), mL = pickM(tpl?.marginLeft, defMX);
@@ -4334,8 +4340,9 @@ function printStyle(paperKey, tpl) {
   .slip-receipt .rc-tot{font-weight:700;font-size:1.1em}.slip-receipt .rc-bc{text-align:center;margin:6px 0 2px}.slip-receipt .rc-bc svg{max-width:100%;height:32px;display:block;margin:0 auto}
   .slip-receipt .rc-ft{text-align:center;margin-top:6px;font-size:.9em}
   .foot{margin-top:6px;font-size:${isPin ? '12px' : '10px'};color:${isPin ? '#000' : '#444'};text-align:right}
+  ${paperKey === 'third' ? '.s-title h2{margin:1px 0 3px}.s-meta{margin:1px 0}th,td{padding:2px 4px;line-height:1.25}.s-sign{margin-top:6px}.s-foot,.foot{margin-top:3px}.sales-print .sales-meta{margin:1.5mm 0 1mm;line-height:1.3}.sales-print .sales-adjust,.sales-print .sales-receipt,.sales-print .sales-notes,.sales-print .sales-contact,.sales-print .sales-brand,.sales-print .s-sign{margin-top:1.5mm;line-height:1.3}' : ''}
   img{max-width:100%;height:auto}`;
-  return { css, contentW, pageH: {a4:297,a4l:210,full:280,half:140,a5:148}[paperKey] || 297, marginY: isPin ? 6 : 8 };
+  return { css, contentW, pageH: {a4:297,a4l:210,full:280,half:140,third:93.1,a5:148}[paperKey] || 297, marginY: mT === mB ? mT : Math.max(mT, mB) };
 }
 function printFrame(title, body, paperKey, tpl) {
   const { css } = printStyle(paperKey, tpl);
@@ -15329,7 +15336,7 @@ function printTplPage(body) {
       footer: String(src.footer || '').slice(0, 300),
       signs: src.signs != null ? String(src.signs).slice(0, 100) : K2.signs,
       fontSize: Math.min(24, Math.max(10, Math.round(Number(src.fontSize) || 12))),
-      paper: ['', 'a4', 'a4l', 'full', 'half', 'a5'].includes(src.paper) ? src.paper : '',
+      paper: ['', 'a4', 'a4l', 'full', 'half', 'third', 'a5', 'pos58', 'pos80'].includes(src.paper) ? src.paper : '',
       paperW: Number.isFinite(+src.paperW) && +src.paperW >= 120 && +src.paperW <= 300 ? Math.round(+src.paperW) : 0,
       font: ['song', 'simhei', 'hei', 'kai'].includes(src.font) ? src.font : 'song',
       boldBody: !!src.boldBody,
@@ -15364,8 +15371,8 @@ function printTplPage(body) {
     </div></div>
     <label class="field"><span>单据标题</span><input id="tpTitle" maxlength="20" value="${esc(t.title)}" placeholder="${K.name}（例如改成「送货单」）"></label>
     <label class="field"><span>打印纸张</span><select id="tpPaper"><option value="">跟随打印窗口（默认 A4 纵向）</option>${Object.entries(PAPERS).map(([k, v]) => `<option value="${k}" ${t.paper === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select></label>
-    <label class="field" id="tpPaperWBox" style="${t.paper === 'half' || t.paper === 'full' ? '' : 'display:none'}"><span>针式纸宽（mm，安全可打宽度默认 198，避免 80 列针打右侧截断）</span><input id="tpPaperW" type="number" min="120" max="300" step="1" value="${t.paperW || 198}"></label>
-    <div id="tpPinTip" style="${t.paper === 'half' || t.paper === 'full' ? '' : 'display:none'};padding:8px 12px;border-radius:8px;font-size:12.5px;line-height:1.5;margin-bottom:8px"></div>
+    <label class="field" id="tpPaperWBox" style="${isPinPaperKey(t.paper) ? '' : 'display:none'}"><span>针式纸宽（mm，安全可打宽度默认 198，避免 80 列针打右侧截断）</span><input id="tpPaperW" type="number" min="120" max="300" step="1" value="${t.paperW || 198}"></label>
+    <div id="tpPinTip" style="${isPinPaperKey(t.paper) ? '' : 'display:none'};padding:8px 12px;border-radius:8px;font-size:12.5px;line-height:1.5;margin-bottom:8px"></div>
     ${canPreprint ? `<div class="field" style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)">
       <label class="chk"><input type="checkbox" id="tpPreprint" ${t.preprint ? 'checked' : ''}><b>套打模式（预印纸张只打数据，不打标题/表头/框线）</b></label>
       <div id="tpPreprintBox" style="${t.preprint ? '' : 'display:none'};margin-top:8px">
@@ -15458,17 +15465,19 @@ function printTplPage(body) {
     const endFl = () => { if (flDrag) { try { head.releasePointerCapture(flDrag.pid); } catch (err) {} flDrag = null; } };
     if (head) { head.addEventListener('pointerup', endFl); head.addEventListener('pointercancel', endFl); }
   }
-  const isPinPaper = k => k === 'half' || k === 'full';
+  const isPinPaper = isPinPaperKey;
   const paperDim = tpl => {
-    const k = tpl.paper || 'a4', isP = k === 'full' || k === 'half';
-    const mT = tpl.marginTop != null && tpl.marginTop !== '' ? tpl.marginTop : (isP ? 6 : 8);
+    const k = tpl.paper || 'a4', isP = isPinPaperKey(k);
+    const defMY = k === 'third' ? 4 : isP ? 6 : 8;
+    const mT = tpl.marginTop != null && tpl.marginTop !== '' ? tpl.marginTop : defMY;
     const mR = tpl.marginRight != null && tpl.marginRight !== '' ? tpl.marginRight : (isP ? 4 : 10);
-    const mB = tpl.marginBottom != null && tpl.marginBottom !== '' ? tpl.marginBottom : (isP ? 6 : 8);
+    const mB = tpl.marginBottom != null && tpl.marginBottom !== '' ? tpl.marginBottom : defMY;
     const mL = tpl.marginLeft != null && tpl.marginLeft !== '' ? tpl.marginLeft : (isP ? 4 : 10);
     const pad = `${mT}mm ${mR}mm ${mB}mm ${mL}mm`;
     if (k === 'a4l') return { w: 297, h: 210, pad };
     if (k === 'full') return { w: tpl.paperW || 198, h: 280, pad };
     if (k === 'half') return { w: tpl.paperW || 198, h: 140, pad };
+    if (k === 'third') return { w: tpl.paperW || 198, h: 93.1, pad };
     if (k === 'a5') return { w: 210, h: 148, pad };
     if (k === 'pos58') return { w: 58, h: 0, pad: '4mm 3mm', thermal: true };
     if (k === 'pos80') return { w: 80, h: 0, pad: '4mm 4mm', thermal: true };
@@ -15571,7 +15580,7 @@ function printTplPage(body) {
       if (pinOn) {
         const warn = tpl.font === 'song' || tpl.fontSize < 14 || (tpl.paperW && tpl.paperW > 205);
         tip.style.background = warn ? 'var(--orange-soft)' : 'var(--blue-soft,var(--panel2))';
-        tip.innerHTML = `<span>针式打印提示：建议使用黑体或微软雅黑、字号 ≥ 14、浏览器打印缩放设 100%（选对应纸型 241×140/241×280），并在打印机驱动里关闭草稿/高速模式；若右侧截断可调小针式纸宽（默认 198mm）。</span>`
+        tip.innerHTML = `<span>针式打印提示：建议使用黑体或微软雅黑、字号 ≥ 14、浏览器打印缩放设 100%（选对应纸型 241×93.1/241×140/241×280），并在打印机驱动里关闭草稿/高速模式；若右侧截断可调小针式纸宽（默认 198mm）。</span>`
           + (warn ? ` <button type="button" class="btn sm" id="tpApplyPinPreset" style="margin-left:6px">套用针式清晰预设</button>` : '');
       }
     }
