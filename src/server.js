@@ -4013,12 +4013,29 @@ function summarizeSalesPurchase(sale, idx) {
   const poMap = idx.salePoEntries.get(sale.id);
   const entries = poMap ? [...poMap.values()] : [];
   let orderedQty = 0, receivedQty = 0;
-  for (const e of entries) { orderedQty += e.orderedQty; receivedQty += e.receivedQty; }
+  let demandWh = '';
+  for (const e of entries) {
+    orderedQty += e.orderedQty; receivedQty += e.receivedQty;
+    if (!demandWh && (e.po.demandWh || e.po.salesSource?.wh || e.po.wh)) demandWh = e.po.demandWh || e.po.salesSource?.wh || e.po.wh;
+  }
   orderedQty = round4(orderedQty); receivedQty = round4(receivedQty);
   const arrivalPct = orderedQty > 0 ? Math.min(100, Math.round(receivedQty / orderedQty * 100)) : 0;
   let status = 'none';
   if (['待审核', '待发货'].includes(sale.status) && !sale.earlyClosed && entries.length > 0) {
-    if (orderedQty > 0 && receivedQty >= orderedQty - 1e-6) status = 'arrived_ready';
+    // Check whether actual warehouse stock covers all remaining unshipped lines of this sales order
+    const whId = demandWh || sale.fulfillmentPolicy?.warehouseId || sale.wh || DEFAULT_WH;
+    const left = orderLineRemaining(sale, 'sales');
+    const needByProd = new Map();
+    (sale.items || []).forEach((line, k) => {
+      const rem = +left[k] || 0;
+      if (rem > 0.00001) needByProd.set(line.productId, round4((needByProd.get(line.productId) || 0) + rem));
+    });
+    let stockCoversAll = needByProd.size > 0;
+    for (const [pid, need] of needByProd) {
+      const p = get('products', pid);
+      if (!p || whQty(p, whId) + 1e-6 < need) { stockCoversAll = false; break; }
+    }
+    if (orderedQty > 0 && receivedQty >= orderedQty - 1e-6 && stockCoversAll) status = 'arrived_ready';
     else if (receivedQty > 1e-6) status = 'partial_arrived';
     else status = 'purchasing';
   }
@@ -4061,7 +4078,7 @@ function notifyLinkedSalesOnPurchaseArrival(ctx, po, doc) {
       if (!list('todos').some(t => t.ref === refKey)) {
         put('todos', {
           id: uid(), title: `到货待发：${sale.no}${custName ? ' · ' + custName : ''}`,
-          note: msg, dueDate: today(), priority: '高', done: false, ref: refKey,
+          note: msg, dueDate: today(), priority: 'high', scope: 'team', done: false, ref: refKey,
           creatorId: ctx?.user?.id || 'system', creator: ctx?.user?.name || '系统',
           createdAt: new Date().toISOString(),
         });
@@ -4072,7 +4089,7 @@ function notifyLinkedSalesOnPurchaseArrival(ctx, po, doc) {
   }
 }
 function salesDirectPurchase(ctx, saleId) {
-  return tx(() => {
+  const work = () => {
     const sale = get('sales', saleId) || fail('销售单不存在', 404);
     assertStoreAllowed(ctx, sale.storeId || sale.wh, '销售单');
     pmBusinessAccess(ctx, sale);
@@ -4128,14 +4145,15 @@ function salesDirectPurchase(ctx, saleId) {
     put('purchases', full, { keepVersion: true });
     audit(ctx, '销售单直转采购单', `${sale.no} → ${full.no}`);
     return maskOrder(ctx, 'purchase', full);
-  });
+  };
+  return ctx.body?.idempotencyKey && gap ? gap.request(ctx, `sales-direct-po:${saleId}`, work) : tx(work);
 }
 function getOrderLinks(ctx, kind, id) {
   if (!['sales', 'purchase'].includes(kind)) fail('不支持的订单类型', 400);
   const C = ORD[kind], o = get(C.col, id) || fail(`${C.title}不存在`, 404);
   assertStoreAllowed(ctx, o.storeId || o.wh, C.title);
   pmBusinessAccess(ctx, o);
-  if (kind === 'sales' && !uxSaleVisible(ctx, o)) fail('无权查看该销售单', 403);
+  if (kind === 'sales' && !(ctx.perms.has('sales') && uxSaleVisible(ctx, o)) && !(ctx.perms.has('inv.out') && o.status === '待发货')) fail('无权查看该销售单', 403);
   const canPo = ctx.perms.has('purchase');
   const canSo = ctx.perms.has('sales');
   const canPr = ctx.perms.has('purchase') || ctx.perms.has('purchase.request') || ctx.perms.has('purchase.request.approve');
@@ -5315,19 +5333,9 @@ function visibleData(ctx) {
   if (data.employees.length) {
     const activeUsers = db.prepare('SELECT id, username, name FROM users WHERE disabled = 0').all();
     const uById = new Map(activeUsers.map(u => [u.id, u]));
-    const boundUids = new Set(data.employees.map(e => e.userId).filter(Boolean));
-    const unboundUsers = activeUsers.filter(u => !boundUids.has(u.id));
-    const nameEmpCount = new Map();
-    data.employees.forEach(e => { if (!e.userId && e.name) nameEmpCount.set(e.name, (nameEmpCount.get(e.name) || 0) + 1); });
+    // Safe default (#66): never auto-link unbound employees by matching name alone; only sync explicitly bound userId
     data.employees = data.employees.map(e => {
-      let u = e.userId ? uById.get(e.userId) : null;
-      if (!u && !e.userId) {
-        if (e.username) u = unboundUsers.find(x => x.username === e.username) || null;
-        if (!u && e.name && nameEmpCount.get(e.name) === 1) {
-          const hits = unboundUsers.filter(x => x.name === e.name);
-          if (hits.length === 1) u = hits[0];
-        }
-      }
+      const u = e.userId ? uById.get(e.userId) : null;
       return u ? { ...e, userId: u.id, name: u.name, username: u.username } : e;
     });
   }
@@ -10227,21 +10235,25 @@ function suggestStandardCategory(raw, topMap) {
   const first = parts[0];
   // 1) Already matches a canonical top-level entry in topMap
   if (topMap.has(first)) return null;
-  // 2) Chinese numeral top-level prefix -> canonical 2-digit standard top category
+  // 2) Chinese numeral top-level prefix -> canonical 2-digit standard top category ONLY when the name also matches
   const zhNum = parseZhLeadingNum(first);
   if (zhNum >= 1 && zhNum <= 33) {
     const code = String(zhNum).padStart(2, '0');
     const targetTop = topMap.get(code);
     if (targetTop) {
-      const rest = parts.slice(1);
-      return [targetTop, ...rest].slice(0, 3).join('/');
+      const srcName = first.replace(/^[一二三四五六七八九十]{1,3}[、.．\s]+/, '').trim();
+      const stdName = targetTop.replace(/^\d{2}[、.．\s]+/, '').trim();
+      if (srcName && stdName && (srcName === stdName || srcName.includes(stdName) || stdName.includes(srcName))) {
+        const rest = parts.slice(1);
+        return [targetTop, ...rest].slice(0, 3).join('/');
+      }
     }
   }
-  // 3) Flat 4-8 digit coded subcategory without top-level parent -> attach under matching 2-digit top category
-  const codeM = /^(\d{2})\d{2,6}[-_\s]/.exec(first);
-  if (codeM && parts.length <= 2) {
+  // 3) Flat 6-digit coded subcategory without top-level parent -> attach under matching 2-digit top category
+  const codeM = /^(\d{2})\d{4}-[^\s]/.exec(first);
+  if (codeM && parts.length === 1) {
     const targetTop = topMap.get(codeM[1]);
-    if (targetTop) return [targetTop, ...parts].slice(0, 3).join('/');
+    if (targetTop) return [targetTop, first].join('/');
   }
   return null;
 }
@@ -10470,8 +10482,13 @@ function enrichPriceMonitor(m) {
   else if (cost > 0 && diffPct >= threshold || changePct >= threshold) { alert = 'rise'; advice = '1688 涨价预警：建议评估提前备货'; }
   return { ...m, sku: p?.sku || '', productName: p?.name || '(商品已删除)', productSpec: p?.spec || '', stock: p?.stock || 0, cost, sellPrice, prevPrice, diffFromCost, diffPct, changePct, alert, advice };
 }
+function maskPriceMonitor(ctx, r) {
+  if (seesCost(ctx.perms)) return r;
+  const { cost, diffFromCost, diffPct, ...pub } = r;
+  return pub;
+}
 route('GET', '/api/price-monitors', ctx => {
-  const rows = list('priceMonitors').map(enrichPriceMonitor);
+  const rows = list('priceMonitors').map(m => maskPriceMonitor(ctx, enrichPriceMonitor(m)));
   return rows.sort((a, b) => String(b.checkedAt || '').localeCompare(String(a.checkedAt || '')));
 }, { perm: 'prod.view' });
 route('POST', '/api/price-monitors', ctx => tx(() => {
@@ -10533,10 +10550,11 @@ route('DELETE', '/api/price-monitors/:id', ctx => tx(() => {
   return { ok: true };
 }), { perm: 'prod.edit' });
 route('GET', '/api/price-monitors/daily-report', ctx => {
-  const rows = list('priceMonitors').map(enrichPriceMonitor);
+  const showCost = seesCost(ctx.perms);
+  const rows = list('priceMonitors').map(m => maskPriceMonitor(ctx, enrichPriceMonitor(m)));
   const byProd = new Map();
   for (const r of rows) {
-    const g = byProd.get(r.productId) || { productId: r.productId, sku: r.sku, productName: r.productName, productSpec: r.productSpec, stock: r.stock, cost: r.cost, sellPrice: r.sellPrice, quotes: [] };
+    const g = byProd.get(r.productId) || { productId: r.productId, sku: r.sku, productName: r.productName, productSpec: r.productSpec, stock: r.stock, ...(showCost ? { cost: r.cost } : {}), sellPrice: r.sellPrice, quotes: [] };
     g.quotes.push(r);
     byProd.set(r.productId, g);
   }
@@ -10599,8 +10617,8 @@ route('PUT', '/api/ai-helper/config', ctx => tx(() => {
   const relayUrl = 'relayUrl' in b ? str(b.relayUrl, 300) : old.relayUrl;
   const baseUrl = 'baseUrl' in b ? str(b.baseUrl, 300) : old.baseUrl;
   const model = 'model' in b ? (str(b.model, 80) || 'deepseek-chat') : old.model;
-  if (baseUrl && !/^https?:\/\//i.test(baseUrl)) fail('自定义接口地址须以 http:// 或 https:// 开头');
-  if (relayUrl && !/^https?:\/\//i.test(relayUrl)) fail('云端中转地址须以 http:// 或 https:// 开头');
+  if (baseUrl && (!/^https?:\/\//i.test(baseUrl) || /169\.254\.169\.254|metadata\.google\.internal/i.test(baseUrl))) fail('自定义接口地址须以 http:// 或 https:// 开头且不能指向云元数据地址');
+  if (relayUrl && (!/^https?:\/\//i.test(relayUrl) || /169\.254\.169\.254|metadata\.google\.internal/i.test(relayUrl))) fail('云端中转地址须以 http:// 或 https:// 开头且不能指向云元数据地址');
   let apiKey = old.apiKey;
   if (b.clearApiKey) apiKey = '';
   else if (typeof b.apiKey === 'string' && b.apiKey.trim()) apiKey = str(b.apiKey, 300);
@@ -11744,13 +11762,14 @@ route('POST', '/api/grain-transports/batch-pay', ctx => tx(() => {
   const acct = pickAccount(b), payDate = isDate(b.date) ? b.date : today();
   let totalPaid = 0;
   for (const o of rows) {
-    const amt = round2((o.totalFee || 0)-(o.paid||0));
-    if(amt<0)fail('来源已收付金额发生变化',409);
-    if (amt > 0) {
-      put('finance', { id: uid(), date: payDate, type: 'expense', category: o.freightPayer === '公司支付' ? '公司运营运费' : '粮食运费', amount: amt, account: acct.id, method: acct.kind, ref: o.no, note: `运输结算 · ${o.plateNo} ${o.driver || ''}（${o.freightPayer || '公司垫付'}，关联 ${o.docNo || '-'}）`, operator: ctx.user.name, ...(o.freightPayer === '公司支付' ? { operatingCost: true } : {}) });
-      totalPaid = round2(totalPaid + amt);
+    const amt = round2((o.totalFee || 0) - (o.paid || 0) - (o.roundOff || 0));
+    if (amt < -0.001) fail('来源已收付金额发生变化', 409);
+    const payAmt = Math.max(0, amt);
+    if (payAmt > 0) {
+      put('finance', { id: uid(), date: payDate, type: 'expense', category: o.freightPayer === '公司支付' ? '公司运营运费' : '粮食运费', amount: payAmt, account: acct.id, method: acct.kind, ref: o.no, note: `运输结算 · ${o.plateNo} ${o.driver || ''}（${o.freightPayer || '公司垫付'}，关联 ${o.docNo || '-'}）`, operator: ctx.user.name, ...(o.freightPayer === '公司支付' ? { operatingCost: true } : {}) });
+      totalPaid = round2(totalPaid + payAmt);
     }
-    o.paid = o.totalFee; o.remainingAmount=0; o.status = '已结算'; o.payDate = payDate; o.payer = ctx.user.name;
+    o.paid = round2((o.paid || 0) + payAmt); o.remainingAmount = 0; o.status = '已结算'; o.payDate = payDate; o.payer = ctx.user.name;
     put('grainTransports', o); syncTransportToDoc(o);
   }
   audit(ctx, '批量结算运输单', `共 ${rows.length} 笔 ¥${totalPaid}`);
@@ -11782,7 +11801,7 @@ route('POST', '/api/grain-transports/:id/pay', ctx => tx(() => {
 }), { perm: ctx => ctx.perms.has('grain.pay') ? 'grain.pay' : 'finance' });
 route('DELETE', '/api/grain-transports/:id', ctx => tx(() => {
   const o = get('grainTransports', ctx.params.id) || fail('运输单不存在', 404);
-  if (o.paid>0 || o.status === '已结算') fail('已结算运输单不能删除');
+  if ((o.paid || 0) > 0 || (o.roundOff || 0) > 0 || o.status === '已结算') fail('已结算运输单不能删除');
   del('grainTransports', o.id); audit(ctx, '删除运输单', o.no); return { ok: true };
 }), { perm: 'grain.create' });
 
@@ -12478,17 +12497,23 @@ route('POST', '/api/payrolls/generate', ctx => tx(() => {
   const distinctCurs = [...new Set(candidates.map(e => e.payCurrency || 'CNY'))];
   if (!reqCurrency && distinctCurs.length > 1) fail('员工包含多种工资币种（CNY / PHP），请先选择币种分别生成工资表');
   const cur = reqCurrency || distinctCurs[0] || 'CNY';
-  const existing = allPayrolls.find(p => (p.periodKey || p.month) === periodKey && (p.currency || 'CNY') === cur);
+  const existing = allPayrolls.find(p => (p.periodKey || p.month) === periodKey && (p.currency || 'CNY') === cur && (!reqCycle || (p.payCycle || '月结') === reqCycle));
   if (existing && existing.paid) fail(`${periodLabel}（${cur}）工资表已发放，不能重新生成`);
-  // 防同一员工同一日期区间重复生成已发放工资
+  // 防同一员工同一或重叠日期区间重复生成工资（同时拦截已发放与待发放重叠，杜绝重复发薪）
+  const overlapEmps = new Set();
   const paidOverlapEmps = new Set();
   for (const p of allPayrolls) {
-    if (!p.paid || (existing && p.id === existing.id)) continue;
+    if (existing && p.id === existing.id) continue;
     const ps = p.periodStart || (p.month + '-01'), pe = p.periodEnd || (p.month + '-31');
-    if (ps <= rangeEnd && pe >= rangeStart) (p.items || []).forEach(it => paidOverlapEmps.add(it.empId));
+    if (ps <= rangeEnd && pe >= rangeStart) {
+      (p.items || []).forEach(it => {
+        overlapEmps.add(it.empId);
+        if (p.paid) paidOverlapEmps.add(it.empId);
+      });
+    }
   }
-  const emps = candidates.filter(e => !paidOverlapEmps.has(e.id));
-  if (!emps.length) fail(paidOverlapEmps.size ? '所选日期区间内员工工资已发放，不能重复生成' : '没有符合条件（在职/临工/对应币种与周期）的员工可生成工资表');
+  const emps = candidates.filter(e => !overlapEmps.has(e.id));
+  if (!emps.length) fail(paidOverlapEmps.size ? '所选日期区间内员工工资已发放，不能重复生成' : overlapEmps.size ? '所选日期区间与已有未发放工资表重叠，请删除或修改重叠工资表后再生成' : '没有符合条件（在职/临工/对应币种与周期）的员工可生成工资表');
   const items = emps.map(e => {
     const mine = atts.filter(a => a.empId === e.id);
     const days = round2(mine.reduce((n, a) => n + (a.farmLogId || farmAttendance.has(a.id) ? 0 : (+a.days || 0)), 0));
@@ -12526,8 +12551,18 @@ route('POST', '/api/payrolls/:id/pay', ctx => tx(() => {
   const p = get('payrolls', ctx.params.id) || fail('工资表不存在', 404);
   if (p.paid) fail('该期工资已发放');
   if (p.needsRegenerate) fail('关联考勤或维修提成已变更，请重新生成工资表',409);
-  const acct = pickAccount(ctx.body || {});
+  const ps = p.periodStart || (p.month + '-01'), pe = p.periodEnd || (p.month + '-31');
+  const myEmpIds = new Set((p.items || []).map(it => it.empId));
+  for (const other of list('payrolls')) {
+    if (!other.paid || other.id === p.id) continue;
+    const os = other.periodStart || (other.month + '-01'), oe = other.periodEnd || (other.month + '-31');
+    if (os <= pe && oe >= ps && (other.items || []).some(it => myEmpIds.has(it.empId))) {
+      fail('该工资表与已发放工资表存在重叠员工，请核对后重新生成', 409);
+    }
+  }
   const cur = p.currency || 'CNY';
+  if (cur === 'PHP' && !fxSettings().currency) fail('发放 PHP 工资请先在系统设置配置汇率');
+  const acct = pickAccount(ctx.body || {});
   p.paid = true; p.status = '已发放'; p.payDate = today(); p.account = acct.id;
   put('payrolls', p);
   if (p.totalPay > 0) {
@@ -13462,11 +13497,7 @@ route('GET', '/api/users', () => db.prepare('SELECT * FROM users WHERE disabled 
 route('GET', '/api/people', () => db.prepare('SELECT id, username, name FROM users WHERE disabled = 0 ORDER BY created_at').all().map(u => ({ ...u, dept: userDept(u), purchaseRequestApprover:canApprovePurchaseRequest(u.username) })));
 route('POST', '/api/users', ctx => {
   const id = createUser(ctx.body);
-  const uName = str(ctx.body.name, 40), uLogin = str(ctx.body.username, 32);
-  if (uName) {
-    const unbound = list('employees').filter(e => !e.userId && e.name === uName);
-    if (unbound.length === 1) put('employees', { ...unbound[0], userId: id, username: uLogin });
-  }
+  // Safe default (#66): do not auto-link employees solely by matching name; require explicit binding in HR UI
   audit(ctx, '新增用户', ctx.body.username);
   return { id };
 }, { admin: true });
@@ -14380,7 +14411,7 @@ openApiTimer.unref();
 /* ================= HTTP 服务 ================= */
 // 在线演示（XERP_DEMO=1）：公开给所有人试用。屏蔽改密码 / 账号 / 角色、推送、快递鸟、导入备份 / 清空、问题反馈、上传商品图片
 // ——这些会把别人锁在门外、往外发请求或打扰作者。数据重置靠部署侧（每小时重启并清空数据目录）。
-const DEMO_BLOCK = [/^POST \/api\/document-files\//,/^POST \/api\/projects\/[^/]+\/uploads(?:\/|$)/, /^POST \/api\/restore\/archive$/,/^POST \/api\/password$/, /^(POST|PUT|DELETE) \/api\/(users|roles)(\/|$)/, /^(PUT|POST) \/api\/settings\/(notify|kdn)(\/|$)/,
+const DEMO_BLOCK = [/^POST \/api\/document-files\//,/^POST \/api\/projects\/[^/]+\/uploads(?:\/|$)/, /^POST \/api\/restore\/archive$/,/^POST \/api\/password$/, /^(POST|PUT|DELETE) \/api\/(users|roles)(\/|$)/, /^(PUT|POST) \/api\/settings\/(notify|kdn)(\/|$)/, /^PUT \/api\/ai-helper\/config$/,
   /^(POST|PUT|DELETE) \/api\/integrations(\/|$)/,
   /^POST \/api\/ship\/(eorder|track-all)$/, /^POST \/api\/shipments\/[^/]+\/(track|cancel-eorder)$/, /^POST \/api\/(restore|clear)$/, /^POST \/api\/feedback$/,
   /^(PUT|DELETE) \/api\/products\/[^/]+\/image$/, /^POST \/api\/expenses\/[^/]+\/images$/, /^\/api\/cloud\//];  // 商品图片：公开演示里不让传图，免得有人传不合适的图片给别的访客看

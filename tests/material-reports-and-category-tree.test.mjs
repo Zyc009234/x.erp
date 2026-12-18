@@ -170,8 +170,8 @@ test('cascading category path composition, opening import aliases, and top-categ
     META: { defaultWh: 'w1' },
     db: {
       checkDocs: [
-        { id: 'c1', date: '2026-12-10', wh: 'w1', status: '已过账', items: [{ productId: 'p1', actual: 9 }, { productId: 'p2', actual: 21 }] },
-        { id: 'c0', date: '2026-11-01', wh: 'w1', status: '已过账', items: [{ productId: 'p1', actual: 12 }] },
+        { id: 'c1', date: '2026-12-10', postDate: '2026-12-10', wh: 'w1', status: '已完成', lines: [{ productId: 'p1', counted: 9 }, { productId: 'p2', counted: 21 }] },
+        { id: 'c0', date: '2026-11-01', postDate: '2026-11-01', wh: 'w1', status: '已完成', lines: [{ productId: 'p1', counted: 12 }] },
       ],
     },
     stockSummary: (from) => {

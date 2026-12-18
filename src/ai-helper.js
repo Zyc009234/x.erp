@@ -293,9 +293,10 @@ function createDeepSeekRelayHandler({ apiKey, baseUrl = DEFAULT_DEEPSEEK_URL, mo
     }
     const key = String(apiKey || process.env.XERP_AI_DEEPSEEK_KEY || process.env.DEEPSEEK_API_KEY || '').trim();
     if (!key) return { status: 503, body: { error: '服务端未配置 DeepSeek API Key 环境变量' } };
-    const snippets = Array.isArray(body.snippets) && body.snippets.length
-      ? body.snippets.slice(0, 5).map(s => ({ item: { title: String(s.title || ''), category: String(s.category || ''), answer: String(s.answer || '') } }))
+    const rawSnippets = Array.isArray(body.snippets) && body.snippets.length
+      ? body.snippets.slice(0, 5).map(s => ({ score: 10, item: { title: String(s.title || ''), category: String(s.category || ''), answer: String(s.answer || '') } }))
       : searchKb(q, 3);
+    const snippets = rawSnippets.filter(s => (s.score || 0) >= 3);
     if (!snippets.length) return { status: 200, body: { ok: true, refused: true, reason: 'off_topic', answer: '仅解答 x.erp 使用相关问题。' } };
     try {
       const answer = await callOpenAiCompatible({ baseUrl, apiKey: key, model, question: q, hits: snippets, timeoutMs: 12000 });

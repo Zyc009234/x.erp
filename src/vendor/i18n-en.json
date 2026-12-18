@@ -13278,5 +13278,14 @@
   "已生成采购申请": "Purchase request created",
   "一二三四五六七八九": "Chinese digits",
   "十": "Ten",
-  "当前共": "Current total"
+  "当前共": "Current total",
+  "开头且不能指向云元数据地址": "and cannot point to cloud metadata addresses",
+  "所选日期区间与已有未发放工资表重叠": "Selected date range overlaps an existing unpaid payroll",
+  "请删除或修改重叠工资表后再生成": "delete or edit the overlapping payroll first",
+  "该工资表与已发放工资表存在重叠员工": "This payroll overlaps employees in a paid payroll",
+  "请核对后重新生成": "please verify and regenerate",
+  "工资请先在系统设置配置汇率": "payroll requires configuring the exchange rate in Settings",
+  "同时拦截已发放与待发放重叠": "blocks overlap with both paid and unpaid payrolls",
+  "杜绝重复发薪": "prevents duplicate payroll payment",
+  "防同一员工同一或重叠日期区间重复生成工资": "Prevent duplicate payroll for overlapping dates"
 }

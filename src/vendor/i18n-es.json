@@ -13278,5 +13278,14 @@
   "已生成采购申请": "Solicitud de compra creada",
   "一二三四五六七八九": "Dígitos chinos",
   "十": "Diez",
-  "当前共": "Total actual"
+  "当前共": "Total actual",
+  "开头且不能指向云元数据地址": "y no puede apuntar a metadatos en la nube",
+  "所选日期区间与已有未发放工资表重叠": "El rango se superpone con una nómina pendiente",
+  "请删除或修改重叠工资表后再生成": "elimina o edita la nómina superpuesta primero",
+  "该工资表与已发放工资表存在重叠员工": "Esta nómina se superpone con una nómina pagada",
+  "请核对后重新生成": "verifica y regenera",
+  "工资请先在系统设置配置汇率": "requiere configurar el tipo de cambio en Ajustes",
+  "同时拦截已发放与待发放重叠": "bloquea superposición con nóminas pagadas y pendientes",
+  "杜绝重复发薪": "evita pagos duplicados",
+  "防同一员工同一或重叠日期区间重复生成工资": "Evitar nóminas duplicadas en fechas superpuestas"
 }

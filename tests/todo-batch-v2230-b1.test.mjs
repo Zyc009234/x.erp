@@ -66,35 +66,26 @@ test('#65: PR submit with any-mode flow containing applicant + B succeeds and B 
   assert.match(sub2.data.error || '', /申请人不能审批本人申请/);
 });
 
-test('#66: Employee created before/separately from user account shows linked username instead of 未开账号', async t => {
+test('#66: Safe default does NOT auto-link employee by same name; explicit userId binding syncs username cleanly', async t => {
   const h = await start();
   t.after(() => h.close());
   await h.ok('PUT', '/api/settings', { modules: ['inventory', 'products', 'sales', 'purchase', 'parties', 'finance', 'hr'] });
 
-  // 1) Create employee first, then user account with same name via /api/users
+  // 1) Employee and user created separately with same name -> must NOT auto-link without explicit confirmation
   const emp = await h.ok('POST', '/api/employees', { name: '潍坊员工甲', position: '库管', salary: 5000, status: '在职' });
   const roles = await h.ok('GET', '/api/roles');
-  await h.ok('POST', '/api/users', { username: 'wf_emp1', name: '潍坊员工甲', password: 'Password1!', roleId: roles[0].id });
+  const u1 = await h.ok('POST', '/api/users', { username: 'wf_emp1', name: '潍坊员工甲', password: 'Password1!', roleId: roles[0].id });
 
   const d1 = await h.ok('GET', '/api/data');
   const found = d1.data.employees.find(e => e.id === emp.id);
-  assert.equal(found.username, 'wf_emp1');
-  assert.ok(found.userId);
+  assert.ok(!found.userId, 'must not auto-link solely by matching name');
 
-  // 2) Create user first, then employee with same name -> visibleData matches uniquely
-  await h.ok('POST', '/api/users', { username: 'wf_emp2', name: '潍坊员工乙', password: 'Password1!', roleId: roles[0].id });
-  const emp2 = await h.ok('POST', '/api/employees', { name: '潍坊员工乙', position: '销售', salary: 6000, status: '在职' });
+  // 2) Explicit binding via userId syncs username and name cleanly
+  await h.ok('PUT', '/api/employees/' + emp.id, { ...emp, userId: u1.id });
   const d2 = await h.ok('GET', '/api/data');
-  const found2 = d2.data.employees.find(e => e.id === emp2.id);
-  assert.equal(found2.username, 'wf_emp2');
-
-  // 3) Duplicate employee names must NOT falsely bind to a single user
-  await h.ok('POST', '/api/employees', { name: '同名员工', position: '文员', salary: 4000, status: '在职' });
-  await h.ok('POST', '/api/employees', { name: '同名员工', position: '文员', salary: 4000, status: '在职' });
-  await h.ok('POST', '/api/users', { username: 'dup_user', name: '同名员工', password: 'Password1!', roleId: roles[0].id });
-  const d3 = await h.ok('GET', '/api/data');
-  const dups = d3.data.employees.filter(e => e.name === '同名员工');
-  assert.equal(dups.filter(e => e.username === 'dup_user').length, 0);
+  const found2 = d2.data.employees.find(e => e.id === emp.id);
+  assert.equal(found2.userId, u1.id);
+  assert.equal(found2.username, 'wf_emp1');
 });
 
 test('#67: Todos support multi-line detail note (>500 chars) and secondary editing via PUT', async t => {

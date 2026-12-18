@@ -4771,11 +4771,12 @@ function buildMaterialDetailSummary(from, to, wh = '') {
   const ytdMap = new Map(stockSummary(yearStart, to, wh).map(r => [r.p.id, r]));
   const ageMap = new Map((typeof agingRows === 'function' ? agingRows(90) : []).map(r => [r.p.id, r]));
   const checkMap = new Map();
-  const checks = (db.checkDocs || []).filter(c => c.status === '已过账' && (!wh || (c.wh || META.defaultWh) === wh))
-    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const checks = (db.checkDocs || []).filter(c => c.status === '已完成' && (!wh || (c.wh || META.defaultWh) === wh))
+    .sort((a, b) => String(b.postDate || b.date || '').localeCompare(String(a.postDate || a.date || '')));
   for (const c of checks) {
-    for (const it of (c.items || [])) {
-      if (!checkMap.has(it.productId)) checkMap.set(it.productId, { actual: it.actual, date: c.date || '' });
+    for (const it of (c.lines || c.items || [])) {
+      const actual = it.counted != null ? it.counted : it.actual;
+      if (actual != null && !checkMap.has(it.productId)) checkMap.set(it.productId, { actual, date: c.postDate || c.date || '' });
     }
   }
   return periodRows.map(r => {
@@ -4837,8 +4838,9 @@ async function exportOutboundDetailList() {
     for (const it of (o.items || [])) {
       const p = prodOf(it.productId);
       const u = lineUnit(it, p), qty = lineQty(it);
-      const unitPrice = it.sale != null ? +it.sale : (co ? +linePrice(it) : 0);
-      const amt = +(qty * unitPrice).toFixed(2);
+      const hasPrice = it.sale != null || co;
+      const unitPrice = hasPrice ? (it.sale != null ? +it.sale : +linePrice(it)) : null;
+      const amt = hasPrice ? +(qty * unitPrice).toFixed(2) : null;
       flat.push({ o, it, p, u, qty, unitPrice, amt });
     }
   }
@@ -4847,7 +4849,7 @@ async function exportOutboundDetailList() {
     ...(multiWh() ? [['仓库', r => whName(r.o.wh)]] : []),
     ['物料编码', r => r.p.sku || ''], ['物料描述', r => r.p.name || ''], ['规格型号', r => r.p.spec || ''],
     ['大类', r => topCatOf(r.p.category)], ['单位', r => r.u],
-    ...(mo ? [['单价', r => +r.unitPrice.toFixed(4)], ['金额', r => r.amt]] : []),
+    ...(mo ? [['单价', r => r.unitPrice == null ? '' : +r.unitPrice.toFixed(4)], ['金额', r => r.amt == null ? '' : r.amt]] : []),
     ['出库数量', r => r.qty], ['领用部门', r => r.o.party || ''], ['领用人', r => r.o.handler || r.o.creator || ''],
     ['项目', r => r.o.project || ''], ['备注', r => r.it.note || r.o.remark || ''],
   ];
@@ -8484,7 +8486,7 @@ function salesDirectPurchase(id,wh){
           note:tr.querySelector('[data-sdp-note]').value
         })).filter(x=>x.qty>0);
         if(!items.length)throw Error('请至少保留一行数量大于 0 的缺口商品');
-        return mutate('POST',`/api/orders/sales/${id}/direct-purchase`,{...v,wh:warehouse,items},po=>`已生成采购单 ${po.no}`);
+        return mutate('POST',`/api/orders/sales/${id}/direct-purchase`,{...v,wh:warehouse,idempotencyKey:safeUUID(),items},po=>`已生成采购单 ${po.no}`);
       }
     });
     $('#mform').insertAdjacentHTML('afterbegin',`<p class="span2 sub-t">来源销售单：<b>${esc(o.no)}</b> · 需求仓库：<b>${esc(whName(warehouse))}</b>（入库将锁定此仓，数量按当前净缺口自动核算）</p>`);
@@ -8572,7 +8574,11 @@ function importDemandModal() {
       })();
       if (rows.length < 2) return toast('表格没有有效数据行', 'error');
       const hdr = rows[0].map(h => String(h || '').trim().toLowerCase());
-      const findCol = aliases => hdr.findIndex(h => aliases.some(a => h === a || h.includes(a)));
+      const findCol = aliases => {
+        for (const a of aliases) { const i = hdr.findIndex(h => h === a); if (i >= 0) return i; }
+        for (const a of aliases) { const i = hdr.findIndex(h => h.includes(a)); if (i >= 0) return i; }
+        return -1;
+      };
       const iSku = findCol(['物料号', '物料编码', '商品编码', '编码', 'sku']);
       const iName = findCol(['物料描述', '物料名称', '商品名称', '品名', '名称']);
       const iUnit = findCol(['单位', '计量单位']);
