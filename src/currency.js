@@ -10,7 +10,7 @@ const currencies = Object.freeze({
   AUD: ['澳元', 'A$', 'en-AU'], PHP: ['菲律宾比索', '₱', 'en-PH'],
 });
 function clean(raw) {
-  if (raw === null || raw === false || (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw.disabled === true || String(raw.sales || '').toUpperCase() === 'CNY'))) return null;
+  if (raw === null || raw === false || (raw && typeof raw === 'object' && !Array.isArray(raw) && raw.disabled === true)) return null;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('币种配置格式不正确');
   const purchase = String(raw.purchase || 'CNY').toUpperCase();
   const salesCur = String(raw.sales || '').toUpperCase();

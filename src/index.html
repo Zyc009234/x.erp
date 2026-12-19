@@ -14124,13 +14124,13 @@ function renderFieldPage(body) {
           <input id="flLCount" type="number" min="0" step="1" placeholder="用工人数">
           <input id="flLHours" type="number" min="0" step="0.5" placeholder="每人工时/天">
           <input id="flLRate" type="number" min="0" step="0.01" placeholder="工价(元)">
-          <select id="flLEmp"><option value="">关联临工/代表</option>${tempEmps.map(e => `<option value="${e.id}">${esc(e.name)}${e.status === '临工' ? '[临工]' : ''}</option>`).join('')}</select>
+          <div style="display:flex;gap:4px;align-items:center"><select id="flLEmp" style="flex:1"><option value="">关联临工/代表</option>${tempEmps.map(e => `<option value="${e.id}">${esc(e.name)}${e.status === '临工' ? '[临工]' : ''}</option>`).join('')}</select><button type="button" class="btn sm" id="flNewTemp" title="搜不到时一键新建临工并写入人事档案">+临工</button></div>
         </div>
         <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-top:6px"><input type="checkbox" id="flSyncPay" ${can('hr')?'':'disabled'}> 同步工资（需人事权限、关联员工及有效用工金额）</label>
       </div>
       <label class="field span2"><span>备注</span><textarea id="flNote" rows="2"></textarea></label>
     </div><div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center"><label class="btn sm">${ic('upload')}上传现场照片（最多 4 张）<input type="file" id="flPhotos" accept="image/*" multiple hidden></label><div id="flPhotoPrev" style="display:flex;flex-wrap:wrap;gap:6px"></div></div></div>
-    <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="flSave">${ic('check')}保存农事</button></div>`, 'lg');
+    <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn" id="flDraftSave">暂存草稿</button><button class="btn primary" id="flSave">${ic('check')}保存农事</button></div>`, 'lg');
     const updAreaLbl = () => {
       const chks = [...document.querySelectorAll('.flPlotChk:checked')];
       const mu = +chks.reduce((s, c) => s + (+c.dataset.mu || 0), 0).toFixed(2);
@@ -14144,20 +14144,36 @@ function renderFieldPage(body) {
       $('#flPhotoPrev').innerHTML = photos.map(s => `<img src="${esc(s)}" style="width:44px;height:44px;object-fit:cover;border-radius:6px">`).join('');
     };
     searchableSelect('flStockDoc');
-    $('#flSave').onclick = () => {
+    searchableSelect('flLEmp', '搜工人姓名模糊匹配');
+    if ($('#flNewTemp')) $('#flNewTemp').onclick = async () => {
+      const name = prompt('输入新临时工姓名（将同步写入人事管理临工档案）：');
+      if (!name || !name.trim()) return;
+      try {
+        const emp = await api('POST', '/api/farm-logs/quick-temp-worker', { name: name.trim(), dailyWage: +$('#flLRate')?.value || 0 });
+        if (!db.employees) db.employees = [];
+        if (!db.employees.some(e => e.id === emp.id)) db.employees.push(emp);
+        const sel = $('#flLEmp');
+        if (sel && ![...sel.options].some(o => o.value === emp.id)) sel.add(new Option(`${emp.name}[临工]`, emp.id));
+        if (sel) sel.value = emp.id;
+        toast(`已新建临工「${emp.name}」并同步至人事档案`);
+      } catch (err) { toast(err.message, 'error'); }
+    };
+    const submitFarm = isDraft => {
       const task = $('#flTask').value.trim(); if (!task) return toast('请填写农事安排', 'error');
       const plotIds = [...document.querySelectorAll('.flPlotChk:checked')].map(x => x.value);
-      const chosen=plots.filter(p=>plotIds.includes(p.id));
-      // 服务端按项目与作物分组，并按面积分摊本批用工。
-      if($('#flSyncPay').checked && (!$('#flLEmp').value || !(+$('#flLCount').value * +$('#flLHours').value * +$('#flLRate').value >0)))return toast('同步工资须选择员工并填写有效用工金额','error');
-      return mutate('POST', '/api/farm-logs/batch', {idempotencyKey:safeUUID(),
+      if (!isDraft && $('#flSyncPay').checked && (!$('#flLEmp').value || !(+$('#flLCount').value * +$('#flLHours').value * +$('#flLRate').value > 0))) return toast('同步工资须选择员工并填写有效用工金额', 'error');
+      const body = {
         plotIds, plotId: plotIds[0] || '', date: $('#flDate').value || today(), crop: $('#flCrop').value.trim(),
         owner: $('#flOwner').value.trim(), project: $('#flProj').value.trim(), stockDocId: $('#flStockDoc').value,
         laborCount: +$('#flLCount').value || 0, laborHours: +$('#flLHours').value || 0, laborRate: +$('#flLRate').value || 0,
-        laborEmpId: $('#flLEmp').value, syncPayroll: !!$('#flSyncPay').checked,
-        task, note: $('#flNote').value.trim(), photos
-      }, '农事记录已保存');
+        laborEmpId: $('#flLEmp').value, syncPayroll: !isDraft && !!$('#flSyncPay').checked,
+        draft: !!isDraft, task, note: $('#flNote').value.trim(), photos
+      };
+      if (isDraft) return mutate('POST', '/api/farm-logs', body, '农事草稿已暂存，可随时修改或确认');
+      return mutate('POST', '/api/farm-logs/batch', { idempotencyKey: safeUUID(), ...body }, '农事记录已保存');
     };
+    $('#flSave').onclick = () => submitFarm(false);
+    if ($('#flDraftSave')) $('#flDraftSave').onclick = () => submitFarm(true);
   };
   farmLogEditor=openFarmLogModal;
   $('#plotAddBtn').onclick = () => openPlotModal(null);
@@ -15368,6 +15384,87 @@ function renderLeaves(hrBody,self=false){
       if (dl) confirmBox('删除这条请假记录吗？', () => mutate('DELETE', '/api/leaves/' + dl.dataset.lvDel, undefined, '请假记录已删除'));
     });
 }
+/* ================= #85 行政办公：用章管理 & 行政车辆（含审批流） ================= */
+function pageOffice() {
+  if (!ui.offTab) ui.offTab = 'seal';
+  const seals = db.adminSeals || [], sealLogs = db.adminSealLogs || [];
+  const vehs = db.adminVehicles || [], vehLogs = db.adminVehicleLogs || [];
+  const canAppr = isAdmin() || can('hr') || can('purchase.approve');
+  $('#view').innerHTML = pageHead('行政办公', '企业用章申请审批留痕与行政公务车辆派车管理（区别于农业运输车辆）')
+    + tabs('offTab', [['seal', '用章管理'], ['vehicle', '行政车辆']])
+    + '<div id="offBody"></div>';
+  const body = $('#offBody');
+  if (ui.offTab === 'seal') {
+    body.innerHTML = `<div class="card mb"><div class="card-head"><h3>印章档案</h3><div class="ops">${canAppr ? `<button class="btn sm primary" id="sealAddBtn">${ic('plus')}新增印章</button>` : ''}</div></div>
+      <div class="card-body">${seals.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>印章名称</th><th>类型</th><th>保管人</th><th>状态</th><th>备注</th>${canAppr ? '<th>操作</th>' : ''}</tr></thead><tbody>
+        ${seals.map(s => `<tr><td><b>${esc(s.name)}</b></td><td>${badge(s.kind, 'blue plain')}</td><td>${esc(s.keeper || '-')}</td><td>${badge(s.status, s.status === '在库' ? 'green' : s.status === '外借' ? 'orange' : 'gray')}</td><td class="sub-t">${esc(s.remark || '-')}</td>${canAppr ? `<td><div class="ops"><button class="tbtn" data-seal-ed="${s.id}">编辑</button><button class="tbtn danger-text" data-seal-del="${s.id}">删除</button></div></td>` : ''}</tr>`).join('')}
+      </tbody></table></div>` : '<div class="empty">暂无印章档案，管理员可点击「新增印章」建档</div>'}</div></div>
+      <div class="card">${toolbar('sealLogs', {placeholder:'搜索单号 / 印章 / 文件名称 / 申请人', buttons:`<button class="btn primary" id="sealApplyBtn">${ic('plus')}提交用章申请</button>`})}<div id="list-sealLogs"></div></div>`;
+    mountList('sealLogs', {rows:() => sealLogs, search:r => [r.no, r.sealName, r.docTitle, r.applicant, r.reason].join(' '), empty:'暂无用章申请记录', columns:[
+      {t:'单号', r:r => `<b>${esc(r.no)}</b><div class="sub-t">${esc(r.date)}</div>`, s:r => r.no},
+      {t:'印章 / 方式', r:r => `<b>${esc(r.sealName)}</b><div class="sub-t">${esc(r.useType)} · ${r.copies} 份</div>`},
+      {t:'用章文件 / 事由', r:r => `<b>${esc(r.docTitle)}</b><div class="sub-t">${esc(r.reason || '-')}</div>`},
+      {t:'申请人', r:r => esc(r.applicant) + (r.dept ? `<div class="sub-t">${esc(r.dept)}</div>` : '')},
+      {t:'状态', r:r => badge(r.status, r.status === '已盖章' || r.status === '已归还' ? 'green' : r.status === '已驳回' ? 'red' : r.status === '已借出' ? 'orange' : 'blue') + (r.approver ? `<div class="sub-t">审:${esc(r.approver)}</div>` : '')},
+      {t:'操作', r:r => `<div class="ops">${canAppr && r.status === '待审批' ? `<button class="tbtn primary" data-sl-act="${r.id}|approve">批准</button><button class="tbtn danger-text" data-sl-act="${r.id}|reject">驳回</button>` : ''}${canAppr && r.status === '已批准' && r.useType === '现场盖章' ? `<button class="tbtn primary" data-sl-act="${r.id}|stamp">登记盖章</button>` : ''}${canAppr && r.status === '已批准' && r.useType === '外借带出' ? `<button class="tbtn primary" data-sl-act="${r.id}|lend">登记外借</button>` : ''}${canAppr && r.status === '已借出' ? `<button class="tbtn primary" data-sl-act="${r.id}|return">登记归还</button>` : ''}${r.status !== '已借出' && (canAppr || r.applicantId === ME.id) ? `<button class="tbtn danger-text" data-sl-del="${r.id}">删除</button>` : ''}</div>`}
+    ]});
+    const openSeal = s => formModal({title:s ? '编辑印章' : '新增印章', data:s ? {...s} : {kind:'公章', keeper:ME.name}, fields:[{n:'name', l:'印章名称', req:1, ph:'如：公司公章、合同专用章'}, {n:'kind', l:'印章类型', type:'select', opts:['公章', '合同章', '财务章', '法人章', '发票章', '其他']}, {n:'keeper', l:'保管人'}, ...(s ? [{n:'status', l:'状态', type:'select', opts:['在库', '外借', '停用']}] : []), {n:'remark', l:'备注', span:1}], onSubmit:v => mutate(s ? 'PUT' : 'POST', '/api/admin/seals' + (s ? '/' + s.id : ''), v, s ? '印章已更新' : '印章已新增')});
+    if ($('#sealAddBtn')) $('#sealAddBtn').onclick = () => openSeal(null);
+    $('#sealApplyBtn').onclick = () => {
+      const avail = seals.filter(s => s.status !== '停用');
+      if (!avail.length) return toast('请先添加可用的印章档案', 'error');
+      formModal({title:'提交用章申请', data:{sealId:avail[0].id, date:today(), useType:'现场盖章', copies:1}, fields:[{n:'sealId', l:'申请印章', type:'select', opts:avail.map(s => [s.id, `${s.name}（${s.status}）`])}, {n:'useType', l:'使用方式', type:'select', opts:['现场盖章', '外借带出']}, {n:'date', l:'用章日期', type:'date', req:1}, {n:'copies', l:'文件份数', type:'number', req:1}, {n:'docTitle', l:'文件名称', req:1, span:1, ph:'如：年度采购合同'}, {n:'dept', l:'部门'}, {n:'reason', l:'用章事由', span:1}], onSubmit:v => mutate('POST', '/api/admin/seal-logs', v, '用章申请已提交，待审批')});
+    };
+    body.addEventListener('click', e => {
+      const ed = e.target.closest('[data-seal-ed]'); if (ed) return openSeal(byId(seals, ed.dataset.sealEd));
+      const dl = e.target.closest('[data-seal-del]'); if (dl) return confirmBox('确定删除该印章档案吗？', () => mutate('DELETE', '/api/admin/seals/' + dl.dataset.sealDel, undefined, '已删除'));
+      const act = e.target.closest('[data-sl-act]');
+      if (act) {
+        const [id, action] = act.dataset.slAct.split('|');
+        if (action === 'reject') { const reason = prompt('请输入驳回原因：', '材料不全'); if (reason !== null) mutate('POST', `/api/admin/seal-logs/${id}/action`, { action, reason }, '已驳回'); return; }
+        return mutate('POST', `/api/admin/seal-logs/${id}/action`, { action }, '用章状态已更新');
+      }
+      const sdel = e.target.closest('[data-sl-del]'); if (sdel) return confirmBox('确定删除该用章记录吗？', () => mutate('DELETE', '/api/admin/seal-logs/' + sdel.dataset.slDel, undefined, '已删除'));
+    });
+  } else {
+    body.innerHTML = `<div class="card mb"><div class="card-head"><h3>行政车辆档案</h3><div class="ops">${canAppr ? `<button class="btn sm primary" id="vehAddBtn">${ic('plus')}新增车辆</button>` : ''}</div></div>
+      <div class="card-body">${vehs.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>车牌号</th><th>品牌型号</th><th>座位数</th><th class="num">当前里程(km)</th><th>保险 / 年检到期</th><th>状态</th>${canAppr ? '<th>操作</th>' : ''}</tr></thead><tbody>
+        ${vehs.map(v => `<tr><td><b>${esc(v.plateNo)}</b></td><td>${esc(v.brandModel || '-')}</td><td>${v.seats || 5} 座</td><td class="num">${num(v.odometer || 0)}</td><td class="sub-t">${esc([v.insuranceExp && '保:' + v.insuranceExp, v.annualInspectExp && '检:' + v.annualInspectExp].filter(Boolean).join(' · ') || '-')}</td><td>${badge(v.status, v.status === '空闲' ? 'green' : v.status === '出车中' ? 'orange' : 'gray')}</td>${canAppr ? `<td><div class="ops"><button class="tbtn" data-veh-ed="${v.id}">编辑</button><button class="tbtn danger-text" data-veh-del="${v.id}">删除</button></div></td>` : ''}</tr>`).join('')}
+      </tbody></table></div>` : '<div class="empty">暂无行政车辆档案，管理员可点击「新增车辆」建档</div>'}</div></div>
+      <div class="card">${toolbar('vehLogs', {placeholder:'搜索单号 / 车牌 / 目的地 / 申请人', buttons:`<button class="btn primary" id="vehApplyBtn">${ic('plus')}提交用车申请</button>`})}<div id="list-vehLogs"></div></div>`;
+    mountList('vehLogs', {rows:() => vehLogs, search:r => [r.no, r.plateNo, r.destination, r.applicant, r.driver, r.reason].join(' '), empty:'暂无行政用车记录', columns:[
+      {t:'单号 / 日期', r:r => `<b>${esc(r.no)}</b><div class="sub-t">${esc(r.date)}${r.returnDate ? ' → ' + esc(r.returnDate) : ''}</div>`, s:r => r.no},
+      {t:'车牌 / 驾驶人', r:r => `<b>${esc(r.plateNo)}</b><div class="sub-t">${esc(r.driver || r.applicant)}</div>`},
+      {t:'目的地 / 事由', r:r => `<b>${esc(r.destination)}</b><div class="sub-t">${esc(r.reason || '-')}</div>`},
+      {t:'里程 / 费用', cls:'num', r:r => r.status === '已归还' ? `<b>${num(r.mileage)} km</b><div class="sub-t">费用 ${money(r.totalFee || 0)}</div>` : `<span class="sub-t">起 ${num(r.startKm || 0)} km</span>`},
+      {t:'状态', r:r => badge(r.status, r.status === '已归还' ? 'green' : r.status === '已驳回' ? 'red' : r.status === '已派车' ? 'orange' : 'blue')},
+      {t:'操作', r:r => `<div class="ops">${canAppr && r.status === '待审批' ? `<button class="tbtn primary" data-vl-act="${r.id}|dispatch">批准派车</button><button class="tbtn danger-text" data-vl-act="${r.id}|reject">驳回</button>` : ''}${canAppr && r.status === '已派车' ? `<button class="tbtn primary" data-vl-ret="${r.id}">登记归还</button>` : ''}${r.status !== '已派车' && (canAppr || r.applicantId === ME.id) ? `<button class="tbtn danger-text" data-vl-del="${r.id}">删除</button>` : ''}</div>`}
+    ]});
+    const openVeh = v => formModal({title:v ? '编辑行政车辆' : '新增行政车辆', data:v ? {...v} : {seats:5, odometer:0}, fields:[{n:'plateNo', l:'车牌号', req:1, ph:'如：京A88888'}, {n:'brandModel', l:'品牌型号', ph:'如：别克 GL8 / 丰田凯美瑞'}, {n:'seats', l:'座位数', type:'number'}, {n:'odometer', l:'当前里程(km)', type:'number'}, {n:'insuranceExp', l:'保险到期日', type:'date'}, {n:'annualInspectExp', l:'年检到期日', type:'date'}, ...(v ? [{n:'status', l:'状态', type:'select', opts:['空闲', '出车中', '维保中', '停用']}] : []), {n:'remark', l:'备注', span:1}], onSubmit:val => mutate(v ? 'PUT' : 'POST', '/api/admin/vehicles' + (v ? '/' + v.id : ''), val, v ? '车辆已更新' : '车辆已新增')});
+    if ($('#vehAddBtn')) $('#vehAddBtn').onclick = () => openVeh(null);
+    $('#vehApplyBtn').onclick = () => {
+      const avail = vehs.filter(v => !['停用', '维保中'].includes(v.status));
+      if (!avail.length) return toast('请先添加可用的行政车辆', 'error');
+      formModal({title:'提交行政用车申请', data:{vehicleId:avail[0].id, date:today(), driver:ME.name, startKm:avail[0].odometer || 0}, fields:[{n:'vehicleId', l:'申请车辆', type:'select', opts:avail.map(v => [v.id, `${v.plateNo} ${v.brandModel || ''}（${v.status}）`])}, {n:'driver', l:'驾驶人'}, {n:'date', l:'用车日期', type:'date', req:1}, {n:'startKm', l:'出车里程(km)', type:'number'}, {n:'destination', l:'目的地', req:1, span:1}, {n:'reason', l:'用车事由', span:1}], onSubmit:v => mutate('POST', '/api/admin/vehicle-logs', v, '用车申请已提交，待审批')});
+    };
+    body.addEventListener('click', e => {
+      const ed = e.target.closest('[data-veh-ed]'); if (ed) return openVeh(byId(vehs, ed.dataset.vehEd));
+      const dl = e.target.closest('[data-veh-del]'); if (dl) return confirmBox('确定删除该行政车辆吗？', () => mutate('DELETE', '/api/admin/vehicles/' + dl.dataset.vehDel, undefined, '已删除'));
+      const act = e.target.closest('[data-vl-act]');
+      if (act) {
+        const [id, action] = act.dataset.vlAct.split('|');
+        if (action === 'reject') { const reason = prompt('请输入驳回原因：', '车辆冲突'); if (reason !== null) mutate('POST', `/api/admin/vehicle-logs/${id}/action`, { action, reason }, '已驳回'); return; }
+        return mutate('POST', `/api/admin/vehicle-logs/${id}/action`, { action }, '已批准派车');
+      }
+      const ret = e.target.closest('[data-vl-ret]');
+      if (ret) {
+        const r = byId(vehLogs, ret.dataset.vlRet); if (!r) return;
+        formModal({title:'登记车辆归还 · ' + r.plateNo, data:{returnDate:today(), endKm:r.startKm || 0, fuelFee:0, tollFee:0, otherFee:0}, fields:[{n:'returnDate', l:'归还日期', type:'date', req:1}, {n:'endKm', l:`归还里程(km，出车 ${r.startKm || 0})`, type:'number', req:1}, {n:'fuelFee', l:'油费/充电费（元）', type:'number'}, {n:'tollFee', l:'过路/停车费（元）', type:'number'}, {n:'otherFee', l:'其他费用（元）', type:'number'}], onSubmit:v => mutate('POST', `/api/admin/vehicle-logs/${r.id}/action`, { action:'return', ...v }, '车辆已归还并结算里程费用')});
+      }
+      const vdel = e.target.closest('[data-vl-del]'); if (vdel) return confirmBox('确定删除该用车记录吗？', () => mutate('DELETE', '/api/admin/vehicle-logs/' + vdel.dataset.vlDel, undefined, '已删除'));
+    });
+  }
+}
 function pageMyLeaves(){ $('#view').innerHTML=pageHead('我的请假','提交申请、查看审批结果')+'<div id="myLeaveBody"></div>';renderLeaves($('#myLeaveBody'),true); }
 function pageEmployees() {
   if (!ui.hrTab) ui.hrTab = 'list';
@@ -15400,25 +15497,40 @@ function pageEmployees() {
     ]});
     $('#attBatchBtn').onclick = () => {
       if (!on.length) return toast('请先在员工档案添加员工', 'error');
+      const deptOpts = [...new Set(on.map(e => e.dept || '未分配部门'))].sort((a, b) => a.localeCompare(b, 'zh'));
       openModal(`${modalHead('批量考勤打卡')}<div class="m-body">
         <div class="form-grid" style="margin-bottom:10px">
           <label class="field"><span>打卡日期 <i>*</i></span><input type="date" id="abDate" value="${today()}"></label>
+          <label class="field"><span>按部门筛选</span><select id="abDept"><option value="">全部部门（${on.length} 人）</option>${deptOpts.map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join('')}</select></label>
           <label class="field"><span>默认出勤天数</span><input type="number" id="abDefDays" min="0" max="31" step="0.5" value="1"></label>
           <label class="field"><span>统一备注</span><input id="abDefNote" placeholder="选填，如：正常出勤"></label>
-          <div class="field"><span>快捷操作</span><div style="padding-top:6px"><label class="chk"><input type="checkbox" id="abAll" checked>全选 / 取消全选（共 ${on.length} 人）</label></div></div>
+          <div class="field span2"><span>快捷操作</span><div style="padding-top:6px"><label class="chk"><input type="checkbox" id="abAll" checked><span id="abAllLbl">全选 / 取消全选（当前可见 ${on.length} 人）</span></label></div></div>
         </div>
         <div class="table-wrap" style="max-height:46vh;overflow:auto"><table class="tbl compact"><thead><tr><th style="width:36px">选</th><th>员工</th><th style="width:90px">出勤天数</th><th style="width:110px">加班费（元）</th><th>备注</th></tr></thead><tbody id="abRows">
-          ${on.map(e => `<tr data-emp="${esc(e.id)}"><td><input type="checkbox" class="ab-chk" checked></td><td><b>${esc(e.name)}</b> <span class="sub-t">${esc(e.dept || '')}${e.status === '临工' ? ' [临工]' : ''}</span></td><td><input type="number" class="ab-days" min="0" max="31" step="0.5" value="1" style="width:76px;height:28px"></td><td><input type="number" class="ab-ot" min="0" step="any" value="0" style="width:94px;height:28px"></td><td><input class="ab-note" placeholder="选填" style="width:100%;height:28px"></td></tr>`).join('')}
+          ${on.map(e => `<tr data-emp="${esc(e.id)}" data-dept="${esc(e.dept || '未分配部门')}"><td><input type="checkbox" class="ab-chk" checked></td><td><b>${esc(e.name)}</b> <span class="sub-t">${esc(e.dept || '未分配部门')}${e.status === '临工' ? ' [临工]' : ''}</span></td><td><input type="number" class="ab-days" min="0" max="31" step="0.5" value="1" style="width:76px;height:28px"></td><td><input type="number" class="ab-ot" min="0" step="any" value="0" style="width:94px;height:28px"></td><td><input class="ab-note" placeholder="选填" style="width:100%;height:28px"></td></tr>`).join('')}
         </tbody></table></div>
       </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="abSave">确认批量打卡</button></div>`, 'lg');
-      $('#abAll').onchange = e => { $$('#abRows .ab-chk').forEach(c => { c.checked = e.target.checked; }); };
-      $('#abDefDays').onchange = e => { const v = e.target.value; $$('#abRows .ab-days').forEach(inp => { inp.value = v; }); };
+      const applyDeptFilter = () => {
+        const dept = $('#abDept').value;
+        let vis = 0;
+        $$('#abRows tr').forEach(tr => {
+          const match = !dept || tr.dataset.dept === dept;
+          tr.style.display = match ? '' : 'none';
+          const chk = tr.querySelector('.ab-chk');
+          if (!match) chk.checked = false; else { chk.checked = true; vis++; }
+        });
+        $('#abAll').checked = vis > 0;
+        if ($('#abAllLbl')) $('#abAllLbl').textContent = `全选 / 取消全选（当前可见 ${vis} 人）`;
+      };
+      $('#abDept').onchange = applyDeptFilter;
+      $('#abAll').onchange = e => { $$('#abRows tr').forEach(tr => { if (tr.style.display !== 'none') tr.querySelector('.ab-chk').checked = e.target.checked; }); };
+      $('#abDefDays').onchange = e => { const v = e.target.value; $$('#abRows tr').forEach(tr => { if (tr.style.display !== 'none') tr.querySelector('.ab-days').value = v; }); };
       const attendanceKey = safeUUID();
       $('#abSave').onclick = async e => {
         const btn = e.currentTarget;
         if (btn.disabled) return;
         const date = $('#abDate').value, defNote = $('#abDefNote').value.trim();
-        const items = [...$$('#abRows tr')].filter(tr => tr.querySelector('.ab-chk').checked).map(tr => ({
+        const items = [...$$('#abRows tr')].filter(tr => tr.style.display !== 'none' && tr.querySelector('.ab-chk').checked).map(tr => ({
           empId: tr.dataset.emp,
           days: tr.querySelector('.ab-days').value,
           overtime: tr.querySelector('.ab-ot').value,
@@ -18106,6 +18218,7 @@ const NAV = [
   {id:'finance', label:'财务管理', icon:'wallet', fn:pageFinance, perm:'finance'},
   {id:'expenses', label:'报销管理', icon:'coin', fn:pageExpenses, badge:expCount, perm:['expense', 'exp.approve', 'exp.flow', 'finance']},
   {id:'myLeaves',label:'我的请假',icon:'calendar',fn:pageMyLeaves,mod:'hr'},
+  {id:'office', label:'行政办公', icon:'file', fn:pageOffice},
   {id:'employees', label:'人事管理', icon:'id', fn:pageEmployees, perm:'hr'},
   {id:'reports', label:'统计报表', icon:'chart', fn:pageReports, perm:'reports'},
   {group:'系统'},
@@ -19622,7 +19735,7 @@ const A = {
   basicDictManage: () => basicDictManage(),
   saveOverTol: () => mutate('PUT', '/api/settings', {overTolerancePct:+$('#sOverTol').value || 0, allowNegativeStock:!!($('#sAllowNeg') && $('#sAllowNeg').checked), hideStockDocPrice:!!($('#sHideDocPrice') && $('#sHideDocPrice').checked), allowExpiredBatchSale:!!($('#sAllowExpiredSale') && $('#sAllowExpiredSale').checked)}, '容差与仓库设置已保存'),
   expFlowModal: () => expFlowModal(),
-  saveCurrency: async () => { const salesCur = $('#fxSales')?.value || 'PHP', rate = $('#fxRate').value; await mutate('PUT','/api/settings',{currency:{purchase:'CNY',sales:salesCur,rate,cnyToPhp:rate},...($('#fxLegacy')?.checked?{confirmLegacySalesPHP:true,confirmLegacySalesFX:true}:{})},`汇率已保存（1 CNY = ${rate} ${salesCur}），成本和利润已按新汇率重算`); },
+  saveCurrency: async () => { const salesCur = $('#fxSales')?.value || 'PHP', rate = $('#fxRate').value; const payload = salesCur === 'PHP' ? { purchase: 'CNY', sales: 'PHP', cnyToPhp: rate } : { purchase: 'CNY', sales: salesCur, rate, cnyToPhp: rate }; await mutate('PUT','/api/settings',{currency:payload,...($('#fxLegacy')?.checked?{confirmLegacySalesPHP:true,confirmLegacySalesFX:true}:{})},`汇率已保存（1 CNY = ${rate} ${salesCur}），成本和利润已按新汇率重算`); },
   resetCurrency: () => confirmBox('确定关闭外币并恢复默认人民币（CNY）吗？历史单据原金额不变，界面与新单据将恢复人民币口径。', () => mutate('PUT', '/api/settings', { currency: null }, '已关闭外币并恢复人民币（CNY）')),
   payRedo: val => { const [kind, oid, fid] = split(val); const f = byId(db.finance, fid); confirmBox(`确定撤销这笔 ${f ? money(f.amount, financeCurrency(f)) : ''} 收款并立即重新选择账户收款吗？`, async () => { await api('DELETE', `/api/orders/${kind}/${oid}/pay/${fid}`); await reload(); render(); orderPay(kind, oid); toast('原收款已撤销，请选择新账户重新收款'); }); },
   saveCostMethod: () => mutate('PUT', '/api/settings', {costMethod:$('#costMethod').value}, '成本核算口径已保存'),

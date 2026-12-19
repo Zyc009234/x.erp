@@ -260,7 +260,7 @@ function attendancePayrollGuard(old,next) {
 function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(), ctx.user ? ctx.user.name : '-', action, String(detail).slice(0, 300), ctx.ip || ''); }
 
 /* ================= 业务常量 ================= */
-const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'purchaseRequests', 'purchaseRequestLinks', 'purchaseBatches', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders', 'schedules', 'todos', 'priceMonitors'];
+const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'purchaseRequests', 'purchaseRequestLinks', 'purchaseBatches', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders', 'schedules', 'todos', 'priceMonitors', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs'];
 const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders', 'outsourceOrders'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
@@ -3193,9 +3193,10 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
   const items = (Array.isArray(b.items) ? b.items : []).filter(i => i && (i.productId || (dir === 'in' && i.autoCreateProduct && str(i.productName || i.name, 100)))).map((i, k) => {
     const { p, l } = documentLine(ctx, i, k + 1);
     // 出库按设置的成本口径计价；入库可填单价（所选单位的单价；看不到成本价的账号按当前成本，来源采购订单按订单净单价）
-    const sourceLine=i.sourceLineId?srcOrder?.items.findIndex(x=>x.lineId===i.sourceLineId):Number.isInteger(i.sourceLine)?i.sourceLine:srcOrder?.items.filter(x=>x.productId===p.id).length===1?srcOrder.items.findIndex(x=>x.productId===p.id):-1;
+    const expectedPid = i.bundleProductId || p.id;
+    const sourceLine=i.sourceLineId?srcOrder?.items.findIndex(x=>x.lineId===i.sourceLineId):Number.isInteger(i.sourceLine)?i.sourceLine:srcOrder?.items.filter(x=>x.productId===expectedPid).length===1?srcOrder.items.findIndex(x=>x.productId===expectedPid):-1;
     const source=srcOrder?.items[sourceLine];
-    if(srcOrder&&(!source||source.productId!==p.id))fail('履约来源行不匹配；同商品多行请从来源订单带入明细');
+    if(srcOrder&&(!source||source.productId!==expectedPid))fail('履约来源行不匹配；同商品多行请从来源订单带入明细');
     if(get('warehouses',wh)?.archived||get('warehouses',wh)?.systemTransit)fail('不能向停用或系统在途仓开单');
     const poLine=srcKind==='purchase'?source:null;
     const poUnitPrice = poLine ? round6(orderLineEffectiveBasePrice(srcOrder, poLine) * (l.rate || 1)) : null;
@@ -3203,8 +3204,9 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
       ? (i.price !== undefined && i.price !== '' ? Number(i.price) : (poUnitPrice != null ? poUnitPrice : (p.cost || 0) * (l.rate || 1)))
       : (dir === 'in' && poUnitPrice != null ? poUnitPrice : (p.cost || 0) * (l.rate || 1));
     if (!Number.isFinite(price) || price < 0) fail(`「${p.name}」单价不正确`);
-    const lineTax = gap && srcOrder ? gap.taxPortion(srcOrder,source,l.qty,srcKind,excludeDocId,currentTaxQty.get(sourceLine)||0) : null;
-    if(lineTax)currentTaxQty.set(sourceLine,round4((currentTaxQty.get(sourceLine)||0)+l.qty));
+    const taxQty = i.bundleProductId ? (+i.bundleQty || 0) : l.qty;
+    const lineTax = gap && srcOrder && taxQty > 0 ? gap.taxPortion(srcOrder,source,taxQty,srcKind,excludeDocId,currentTaxQty.get(sourceLine)||0) : null;
+    if(lineTax)currentTaxQty.set(sourceLine,round4((currentTaxQty.get(sourceLine)||0)+taxQty));
     const lineBinExplicit = !!str(i.bin, 80);
     const lineBin = str(i.bin, 80) || productBinInWh(p, wh);
     const it = { ...(source ? {sourceLine,sourceLineId:source.lineId} : {}), ...(i.bundleProductId ? { bundleProductId: str(i.bundleProductId, 64), bundleName: str(i.bundleName, 100), bundleQty: round4(Number(i.bundleQty) || 0), bundleBomQty: round4(Number(i.bundleBomQty) || 0) } : {}), ...(lineTax ? {tax:lineTax} : {}), productId: p.id, ...l, ...(lineBin ? { bin: lineBin, ...(lineBinExplicit ? { binExplicit: true } : {}) } : {}), price: dir === 'in' ? basePrice(round6(price), l) : 0, ...(dir === 'in' && l.rate ? { uprice: round6(price) } : {}), ...(dir === 'in' && Number(i.freight) > 0 ? { freight: round2(Number(i.freight)), freightUnit: round4(Number(i.freightUnit || (Number(i.freight) / l.qty))), baseCost: round4(Number(i.baseCost ?? price)) } : {}), note: str(i.note, 100) };
@@ -5584,13 +5586,21 @@ function visibleData(ctx) {
     productionOrders: P.has('production.view'),
     outsourceOrders: P.has('production.view'),
     schedules: true,
-    todos: true
+    todos: true,
+    adminSeals: true,
+    adminSealLogs: true,
+    adminVehicles: true,
+    adminVehicleLogs: true
   };
   const byDate = (a, b) => ((b.date || '') + (b.time || '')).localeCompare((a.date || '') + (a.time || ''));
   const data = {};
   COLS.forEach(c => { data[c] = want[c] ? list(c) : []; if (DATED.includes(c)) data[c].sort(byDate); });
   data.schedules = data.schedules.filter(x => x.scope === 'team' || x.creatorId === ctx.user.id);
   data.todos = data.todos.filter(x => x.scope === 'team' || x.creatorId === ctx.user.id);
+  if (!(ctx.user.role === 'admin' || P.has('hr') || P.has('purchase.approve'))) {
+    data.adminSealLogs = data.adminSealLogs.filter(x => x.applicantId === ctx.user.id);
+    data.adminVehicleLogs = data.adminVehicleLogs.filter(x => x.applicantId === ctx.user.id);
+  }
   const storeScope = userStoreScope(ctx);
   if (storeScope) {
     data.todos = data.todos.filter(t => {
@@ -13649,7 +13659,7 @@ route('POST', '/api/udi/parse', ctx => {
 route('GET', '/api/customer-custody', ctx => {
   const scope = userStoreScope(ctx);
   const includeUnpaid = ctx.query.get('includeUnpaid') === '1';
-  const showMoney = canSeeSalePrice(ctx);
+  const showMoney = seesSalePrice(ctx.perms);
   const custById = new Map(list('customers').map(c => [c.id, c]));
   const prodById = new Map(list('products').map(p => [p.id, p]));
   const map = new Map();
@@ -13836,9 +13846,10 @@ function createFarmLog(ctx,noTx=false){const run=() => {
   const farmLogId=uid();
   if (b.syncPayroll && (!laborEmp || !(laborCost>0))) fail('同步工资须选择临工/代表，并填写有效人数、工时和工价');
   if (b.syncPayroll && !ctx.perms.has('hr')) fail('同步工资需要人事权限，请由人事确认用工结算',403);
+  const isDraft = b.draft === true || b.status === '草稿';
   const businessPending=AGRI.approvalEnabled(getMeta('settings',{}),'farm');
   let attendanceId = '';
-  if (b.syncPayroll && laborEmp && laborCost > 0 && !businessPending) {
+  if (!isDraft && b.syncPayroll && laborEmp && laborCost > 0 && !businessPending) {
     const att = {
       id: uid(), empId: laborEmp.id, empName: laborEmp.name, dept: laborEmp.dept || '',
       farmLogId, project, date, days:0, laborHours:round2(laborCount*laborHours), overtime:0, bonus:laborCost, fine:0,
@@ -13849,7 +13860,7 @@ function createFarmLog(ctx,noTx=false){const run=() => {
     attendanceId = att.id;
   }
   const rec = {
-    id: farmLogId,...(ctx.agFarmBatch?{batchId:str(b.batchId,64)}:{}),creatorId:ctx.user.id,creator:ctx.user.name,version:1,status:businessPending?'待确认':'已确认',payrollRequested:!!b.syncPayroll,...(businessPending?{approval:{state:'pending',submittedBy:ctx.user.id}}:{}),
+    id: farmLogId,...(ctx.agFarmBatch?{batchId:str(b.batchId,64)}:{}),creatorId:ctx.user.id,creator:ctx.user.name,version:1,status:isDraft?'草稿':(businessPending?'待确认':'已确认'),payrollRequested:!!b.syncPayroll,...(!isDraft&&businessPending?{approval:{state:'pending',submittedBy:ctx.user.id}}:{}),
     plotId: firstPlot ? firstPlot.id : '',
     plotIds: matchedPlots.map(p => p.id),
     plotName: matchedPlots.length ? matchedPlots.map(p => p.name).join('、') : str(b.plotName, 160),
@@ -13862,14 +13873,237 @@ function createFarmLog(ctx,noTx=false){const run=() => {
     ...(laborCount > 0 ? { laborCount, laborHours, laborRate, laborCost, laborEmpId: laborEmp ? laborEmp.id : '', laborEmpName: laborEmp ? laborEmp.name : '', ...(attendanceId ? { attendanceId } : {}) } : {}),
     note: str(b.note, 400), ...(photos.length ? { photos } : {}), createdAt: new Date().toISOString()
   };
-  put('farmLogs', rec); audit(ctx, '农事记录', `${rec.plotName || ''} ${rec.task}`); return rec;
+  put('farmLogs', rec); audit(ctx, isDraft ? '农事草稿' : '农事记录', `${rec.plotName || ''} ${rec.task}`); return rec;
 };return noTx?run():tx(run);}
 route('POST','/api/farm-logs',ctx=>createFarmLog(ctx),{perm:'farm.edit'});
+route('PUT', '/api/farm-logs/:id', ctx => tx(() => {
+  const o = get('farmLogs', ctx.params.id) || fail('农事记录不存在', 404), b = ctx.body || {};
+  if (o.status !== '草稿' && o.status !== '待确认' && o.attendanceId) fail('已确认并同步考勤的农事记录不能直接修改，请先核对考勤或删除重录', 409);
+  const task = 'task' in b ? (str(b.task, 160) || fail('请填写农事安排 / 内容')) : o.task;
+  const date = 'date' in b ? (isDate(b.date) ? b.date : fail('日期格式不正确')) : o.date;
+  const laborCount = 'laborCount' in b ? round2(Math.max(0, Number(b.laborCount) || 0)) : (+o.laborCount || 0);
+  const laborHours = 'laborHours' in b ? round2(Math.max(0, Number(b.laborHours) || 0)) : (+o.laborHours || 0);
+  const laborRate = 'laborRate' in b ? round2(Math.max(0, Number(b.laborRate) || 0)) : (+o.laborRate || 0);
+  const laborCost = round2(laborCount * laborHours * laborRate);
+  const laborEmpId = 'laborEmpId' in b ? str(b.laborEmpId, 64) : (o.laborEmpId || '');
+  const laborEmp = laborEmpId ? get('employees', laborEmpId) : null;
+  const confirm = b.confirm === true;
+  const nextStatus = confirm ? (getMeta('settings', {}).agriApproval?.farm ? '待确认' : '已确认') : (b.draft === true ? '草稿' : o.status);
+  Object.assign(o, {
+    task, date,
+    crop: 'crop' in b ? str(b.crop, 60) : o.crop,
+    owner: 'owner' in b ? (str(b.owner, 40) || o.owner) : o.owner,
+    project: 'project' in b ? str(b.project, 60) : o.project,
+    note: 'note' in b ? str(b.note, 400) : o.note,
+    laborCount, laborHours, laborRate, laborCost,
+    laborEmpId: laborEmp ? laborEmp.id : '',
+    laborEmpName: laborEmp ? laborEmp.name : '',
+    status: nextStatus,
+    version: (o.version || 1) + 1,
+    updatedAt: new Date().toISOString(),
+  });
+  put('farmLogs', o);
+  audit(ctx, confirm ? '确认农事草稿' : '修改农事记录', `${o.plotName || ''} ${o.task}`);
+  return o;
+}), { perm: 'farm.edit' });
+route('POST', '/api/farm-logs/quick-temp-worker', ctx => tx(() => {
+  const b = ctx.body || {}, name = str(b.name, 40);
+  if (!name) fail('请填写临时工姓名');
+  const phone = str(b.phone, 30);
+  const existing = list('employees').find(e => e.name === name && e.status !== '离职' && (!phone || e.phone === phone));
+  if (existing) return existing;
+  const emp = {
+    id: uid(),
+    no: nextNo({ col: 'employees', prefix: 'EMP' }),
+    name,
+    gender: str(b.gender, 8) || '男',
+    nationality: '中国大陆',
+    dept: str(b.dept, 40) || '农事临工',
+    position: '临时工',
+    phone,
+    payType: '日薪',
+    payCurrency: 'CNY',
+    payCycle: '月结',
+    salary: 0,
+    dailyWage: round2(Math.max(0, Number(b.dailyWage) || 0)),
+    joinDate: today(),
+    status: '临工',
+    createdAt: new Date().toISOString(),
+  };
+  put('employees', emp);
+  audit(ctx, '农事一键建临工', `${emp.name} (${emp.no})`);
+  return emp;
+}), { perm: ctx => ['farm.edit', 'hr'].find(k => ctx.perms.has(k)) || 'farm.edit' });
 route('DELETE', '/api/farm-logs/:id', ctx => tx(() => {
   const o = get('farmLogs', ctx.params.id) || fail('农事记录不存在', 404);
   if(o.attendanceId){const att=get('attendance',o.attendanceId);if(att){if(list('payrolls').some(p=>p.paid && String(att.date).startsWith(p.month))) fail('关联工资已发放，不能删除农事记录，请先核对工资',409);del('attendance',att.id);list('payrolls').filter(p=>!p.paid && String(att.date).startsWith(p.month)).forEach(p=>{p.needsRegenerate=true;put('payrolls',p);});}}
   del('farmLogs', o.id); audit(ctx, '删除农事记录', o.task); return { ok: true };
 }), { perm: 'farm.edit' });
+
+/* ---------- #85 行政【用章管理】与【车辆管理】（含审批流） ---------- */
+const canAdminApprove = ctx => ctx.user.role === 'admin' || ctx.perms.has('hr') || ctx.perms.has('purchase.approve');
+const SEAL_KINDS = ['公章', '合同章', '财务章', '法人章', '发票章', '其他'];
+route('POST', '/api/admin/seals', ctx => tx(() => {
+  if (!canAdminApprove(ctx)) fail('维护印章档案需要管理员或人事权限', 403);
+  const b = ctx.body || {}, name = str(b.name, 60) || fail('请填写印章名称');
+  const kind = SEAL_KINDS.includes(b.kind) ? b.kind : '公章';
+  const rec = { id: uid(), name, kind, keeper: str(b.keeper, 40) || ctx.user.name, status: '在库', remark: str(b.remark, 200), createdAt: new Date().toISOString() };
+  put('adminSeals', rec); audit(ctx, '新增印章档案', rec.name); return rec;
+}));
+route('PUT', '/api/admin/seals/:id', ctx => tx(() => {
+  if (!canAdminApprove(ctx)) fail('维护印章档案需要管理员或人事权限', 403);
+  const rec = get('adminSeals', ctx.params.id) || fail('印章不存在', 404), b = ctx.body || {};
+  Object.assign(rec, {
+    name: 'name' in b ? (str(b.name, 60) || fail('印章名称不能为空')) : rec.name,
+    kind: 'kind' in b && SEAL_KINDS.includes(b.kind) ? b.kind : rec.kind,
+    keeper: 'keeper' in b ? str(b.keeper, 40) : rec.keeper,
+    status: 'status' in b && ['在库', '外借', '停用'].includes(b.status) ? b.status : rec.status,
+    remark: 'remark' in b ? str(b.remark, 200) : rec.remark,
+  });
+  put('adminSeals', rec); audit(ctx, '更新印章档案', rec.name); return rec;
+}));
+route('DELETE', '/api/admin/seals/:id', ctx => tx(() => {
+  if (!canAdminApprove(ctx)) fail('删除印章档案需要管理员或人事权限', 403);
+  const rec = get('adminSeals', ctx.params.id) || fail('印章不存在', 404);
+  if (list('adminSealLogs').some(l => l.sealId === rec.id && !['已归还', '已盖章', '已驳回'].includes(l.status))) fail('该印章有进行中的用章/外借申请，无法删除', 409);
+  del('adminSeals', rec.id); audit(ctx, '删除印章档案', rec.name); return { ok: true };
+}));
+route('POST', '/api/admin/seal-logs', ctx => tx(() => {
+  const b = ctx.body || {}, seal = get('adminSeals', str(b.sealId, 64)) || fail('请选择有效的印章', 404);
+  if (seal.status === '停用') fail('该印章已停用');
+  const docTitle = str(b.docTitle, 120) || fail('请填写用章文件名称');
+  const useType = b.useType === '外借带出' ? '外借带出' : '现场盖章';
+  const rec = {
+    id: uid(), no: nextNo({ col: 'adminSealLogs', prefix: 'YZ' }),
+    sealId: seal.id, sealName: seal.name,
+    applicant: ctx.user.name, applicantId: ctx.user.id,
+    dept: str(b.dept, 40), date: isDate(b.date) ? b.date : today(),
+    useType, copies: Math.max(1, Math.min(999, Math.round(Number(b.copies) || 1))),
+    docTitle, reason: str(b.reason, 300),
+    status: '待审批', approver: '', approvedAt: '', rejectReason: '', returnDate: '', returnNote: '',
+    createdAt: new Date().toISOString(),
+  };
+  put('adminSealLogs', rec); audit(ctx, '用章申请', `${rec.no} ${seal.name} ${docTitle}`); return rec;
+}));
+route('POST', '/api/admin/seal-logs/:id/action', ctx => tx(() => {
+  const rec = get('adminSealLogs', ctx.params.id) || fail('用章申请不存在', 404), b = ctx.body || {}, action = str(b.action, 20);
+  if (!canAdminApprove(ctx)) fail('审批或登记用章流转需要管理员或人事权限', 403);
+  const seal = get('adminSeals', rec.sealId);
+  if (action === 'approve') {
+    if (rec.status !== '待审批') fail('仅待审批状态可批准');
+    rec.status = '已批准'; rec.approver = ctx.user.name; rec.approvedAt = new Date().toISOString();
+  } else if (action === 'reject') {
+    if (rec.status !== '待审批') fail('仅待审批状态可驳回');
+    rec.status = '已驳回'; rec.approver = ctx.user.name; rec.approvedAt = new Date().toISOString(); rec.rejectReason = str(b.reason, 200) || '审批驳回';
+  } else if (action === 'stamp') {
+    if (rec.status !== '已批准') fail('需审批通过后才可登记盖章');
+    rec.status = '已盖章'; rec.stampedAt = new Date().toISOString(); rec.stampedBy = ctx.user.name;
+  } else if (action === 'lend') {
+    if (rec.status !== '已批准') fail('需审批通过后才可外借印章');
+    if (seal && seal.status === '外借') fail('该印章当前已外借，尚未归还', 409);
+    rec.status = '已借出'; rec.lentAt = new Date().toISOString();
+    if (seal) { seal.status = '外借'; put('adminSeals', seal); }
+  } else if (action === 'return') {
+    if (rec.status !== '已借出') fail('仅已借出状态可登记归还');
+    rec.status = '已归还'; rec.returnDate = isDate(b.returnDate) ? b.returnDate : today(); rec.returnNote = str(b.returnNote, 200);
+    if (seal) { seal.status = '在库'; put('adminSeals', seal); }
+  } else fail('不支持的用章操作');
+  put('adminSealLogs', rec); audit(ctx, '用章流转', `${rec.no} -> ${rec.status}`); return rec;
+}));
+route('DELETE', '/api/admin/seal-logs/:id', ctx => tx(() => {
+  const rec = get('adminSealLogs', ctx.params.id) || fail('用章记录不存在', 404);
+  if (!canAdminApprove(ctx) && rec.applicantId !== ctx.user.id) fail('只能删除自己的用章申请', 403);
+  if (rec.status === '已借出') fail('印章尚未归还，不能删除记录', 409);
+  del('adminSealLogs', rec.id); audit(ctx, '删除用章记录', rec.no); return { ok: true };
+}));
+
+route('POST', '/api/admin/vehicles', ctx => tx(() => {
+  if (!canAdminApprove(ctx)) fail('维护行政车辆档案需要管理员或人事权限', 403);
+  const b = ctx.body || {}, plateNo = str(b.plateNo, 24).toUpperCase() || fail('请填写车牌号');
+  if (list('adminVehicles').some(v => v.plateNo === plateNo)) fail('该车牌号已存在');
+  const rec = {
+    id: uid(), plateNo, brandModel: str(b.brandModel, 60), seats: Math.max(1, Math.min(60, Math.round(Number(b.seats) || 5))),
+    status: '空闲', odometer: round2(Math.max(0, Number(b.odometer) || 0)),
+    insuranceExp: isDate(b.insuranceExp) ? b.insuranceExp : '', annualInspectExp: isDate(b.annualInspectExp) ? b.annualInspectExp : '',
+    remark: str(b.remark, 200), createdAt: new Date().toISOString(),
+  };
+  put('adminVehicles', rec); audit(ctx, '新增行政车辆', rec.plateNo); return rec;
+}));
+route('PUT', '/api/admin/vehicles/:id', ctx => tx(() => {
+  if (!canAdminApprove(ctx)) fail('维护行政车辆档案需要管理员或人事权限', 403);
+  const rec = get('adminVehicles', ctx.params.id) || fail('行政车辆不存在', 404), b = ctx.body || {};
+  Object.assign(rec, {
+    plateNo: 'plateNo' in b ? (str(b.plateNo, 24).toUpperCase() || fail('车牌号不能为空')) : rec.plateNo,
+    brandModel: 'brandModel' in b ? str(b.brandModel, 60) : rec.brandModel,
+    seats: 'seats' in b ? Math.max(1, Math.min(60, Math.round(Number(b.seats) || 5))) : rec.seats,
+    status: 'status' in b && ['空闲', '出车中', '维保中', '停用'].includes(b.status) ? b.status : rec.status,
+    odometer: 'odometer' in b ? round2(Math.max(0, Number(b.odometer) || 0)) : rec.odometer,
+    insuranceExp: 'insuranceExp' in b ? (isDate(b.insuranceExp) ? b.insuranceExp : '') : rec.insuranceExp,
+    annualInspectExp: 'annualInspectExp' in b ? (isDate(b.annualInspectExp) ? b.annualInspectExp : '') : rec.annualInspectExp,
+    remark: 'remark' in b ? str(b.remark, 200) : rec.remark,
+  });
+  put('adminVehicles', rec); audit(ctx, '更新行政车辆', rec.plateNo); return rec;
+}));
+route('DELETE', '/api/admin/vehicles/:id', ctx => tx(() => {
+  if (!canAdminApprove(ctx)) fail('删除行政车辆档案需要管理员或人事权限', 403);
+  const rec = get('adminVehicles', ctx.params.id) || fail('行政车辆不存在', 404);
+  if (list('adminVehicleLogs').some(l => l.vehicleId === rec.id && l.status === '已派车')) fail('该车辆正在出车中，不能删除', 409);
+  del('adminVehicles', rec.id); audit(ctx, '删除行政车辆', rec.plateNo); return { ok: true };
+}));
+route('POST', '/api/admin/vehicle-logs', ctx => tx(() => {
+  const b = ctx.body || {}, veh = get('adminVehicles', str(b.vehicleId, 64)) || fail('请选择有效的行政车辆', 404);
+  if (veh.status === '停用' || veh.status === '维保中') fail(`车辆「${veh.plateNo}」当前状态为「${veh.status}」，不可申请`);
+  const destination = str(b.destination, 120) || fail('请填写目的地');
+  const rec = {
+    id: uid(), no: nextNo({ col: 'adminVehicleLogs', prefix: 'YC' }),
+    vehicleId: veh.id, plateNo: veh.plateNo,
+    applicant: ctx.user.name, applicantId: ctx.user.id,
+    driver: str(b.driver, 40) || ctx.user.name,
+    date: isDate(b.date) ? b.date : today(), returnDate: '',
+    destination, reason: str(b.reason, 300),
+    startKm: round2(Math.max(0, Number(b.startKm ?? veh.odometer) || 0)), endKm: 0, mileage: 0,
+    fuelFee: 0, tollFee: 0, otherFee: 0, totalFee: 0,
+    status: '待审批', approver: '', approvedAt: '', rejectReason: '',
+    createdAt: new Date().toISOString(),
+  };
+  put('adminVehicleLogs', rec); audit(ctx, '行政用车申请', `${rec.no} ${veh.plateNo} ${destination}`); return rec;
+}));
+route('POST', '/api/admin/vehicle-logs/:id/action', ctx => tx(() => {
+  const rec = get('adminVehicleLogs', ctx.params.id) || fail('用车记录不存在', 404), b = ctx.body || {}, action = str(b.action, 20);
+  if (!canAdminApprove(ctx)) fail('审批派车与归还核算需要管理员或人事权限', 403);
+  const veh = get('adminVehicles', rec.vehicleId);
+  if (action === 'approve' || action === 'dispatch') {
+    if (rec.status !== '待审批') fail('仅待审批状态可派车');
+    if (veh && veh.status === '出车中') fail(`车辆「${veh.plateNo}」当前出车中，请先归还`, 409);
+    rec.status = '已派车'; rec.approver = ctx.user.name; rec.approvedAt = new Date().toISOString();
+    if ('driver' in b && str(b.driver, 40)) rec.driver = str(b.driver, 40);
+    if ('startKm' in b) rec.startKm = round2(Math.max(0, Number(b.startKm) || 0));
+    if (veh) { veh.status = '出车中'; put('adminVehicles', veh); }
+  } else if (action === 'reject') {
+    if (rec.status !== '待审批') fail('仅待审批状态可驳回');
+    rec.status = '已驳回'; rec.approver = ctx.user.name; rec.approvedAt = new Date().toISOString(); rec.rejectReason = str(b.reason, 200) || '审批驳回';
+  } else if (action === 'return') {
+    if (rec.status !== '已派车') fail('仅已派车状态可登记归还');
+    const endKm = round2(Math.max(0, Number(b.endKm ?? rec.startKm) || 0));
+    if (endKm < rec.startKm) fail(`归还里程（${endKm}）不能小于出车里程（${rec.startKm}）`);
+    const fuelFee = round2(Math.max(0, Number(b.fuelFee) || 0));
+    const tollFee = round2(Math.max(0, Number(b.tollFee) || 0));
+    const otherFee = round2(Math.max(0, Number(b.otherFee) || 0));
+    rec.endKm = endKm; rec.mileage = round2(endKm - rec.startKm);
+    rec.fuelFee = fuelFee; rec.tollFee = tollFee; rec.otherFee = otherFee;
+    rec.totalFee = round2(fuelFee + tollFee + otherFee);
+    rec.returnDate = isDate(b.returnDate) ? b.returnDate : today();
+    rec.status = '已归还';
+    if (veh) { veh.status = '空闲'; if (endKm > (veh.odometer || 0)) veh.odometer = endKm; put('adminVehicles', veh); }
+  } else fail('不支持的用车操作');
+  put('adminVehicleLogs', rec); audit(ctx, '行政用车流转', `${rec.no} -> ${rec.status}`); return rec;
+}));
+route('DELETE', '/api/admin/vehicle-logs/:id', ctx => tx(() => {
+  const rec = get('adminVehicleLogs', ctx.params.id) || fail('用车记录不存在', 404);
+  if (!canAdminApprove(ctx) && rec.applicantId !== ctx.user.id) fail('只能删除自己的用车申请', 403);
+  if (rec.status === '已派车') fail('车辆尚未归还，不能删除记录', 409);
+  del('adminVehicleLogs', rec.id); audit(ctx, '删除用车记录', rec.no); return { ok: true };
+}));
 
 /* ---------- #160/#161 序列号提交后修改并同步关联单据与流水 ---------- */
 route('PUT', '/api/serials/:id', ctx => tx(() => {
