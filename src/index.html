@@ -1800,6 +1800,8 @@ const ENT = {
     {n:'stock', l:'期初库存', type:'number', def:0, lockOnEdit:1}, {n:'safety', l:'安全库存', type:'number', def:10},
     {n:'batch', l:'批次 / 保质期管理', type:'select', opts:[['', '不启用'], ['1', '启用（入库记批次，出库先到期先出）']]}, {n:'dec', l:'允许小数数量（按重量 / 长度卖的商品）', type:'select', opts:[['', '否（只能整数）'], ['1', '是（最多四位小数）']]}, {n:'shelfDays', l:'保质期（天，选填）', type:'number', ph:'填了可按生产日期自动算有效期'},
     {n:'serial', l:'序列号管理', type:'select', opts:[['', '不启用'], ['1', '启用（一件一个号，出入库逐件登记）']]},
+    {n:'isBundle', l:'固定套餐（销售按套餐报价，发货自动展开扣减 BOM 子商品库存）', type:'select', opts:[['', '普通商品'], ['1', '固定套餐（需配置 BOM 子商品）']]},
+    {n:'udiDi', l:'UDI 产品标识 DI（选填，用于医疗器械 UDI 扫码入库）', ph:'例如 06901234567892', med:1},
     {n:'regNo', l:'注册证号 / 备案号（选填，医疗器械等）', ph:'例如 国械注准2026xxxxxxx', span:1, med:1}, {n:'regHolder', l:'注册人 / 备案人（选填）', ph:'例如 某某医疗科技有限公司', med:1},
     {n:'manufacturer', l:'生产厂家（选填）', span:1, med:1}, {n:'prodLicense', l:'生产许可证号（选填）', ph:'例如 苏食药监械生产许xxxx号', med:1}, {n:'regExp', l:'注册证有效期至（选填）', type:'date', med:1},
     {n:'firstStatus', l:'首营品种状态', type:'select', opts:[['', '不标记'], ['待审核', '首营待审核'], ['已通过', '首营已审核']], med:1},
@@ -2228,7 +2230,7 @@ function pageProducts() {
   <div class="card">${toolbar('products', {placeholder:'搜索编码 / 名称 / 品牌 / 规格', filters, buttons:btns})}<div id="list-products"></div></div>`;
   mountList('products', {rows:() => db.products, search:p => p.sku + (p.barcode || '') + p.name + (p.color || '') + (p.brand || '') + (p.spec || '') + p.category + (p.defaultBin || '') + Object.values(p.whBins || {}).join(' ') + (p.regNo || '') + (p.regHolder || '') + (p.manufacturer || '') + customDefs().map(f => customText(p,f)).join(' '), filters, columns:[
     {t:'商品编码', r:p => `<span class="sub-t">${esc(p.sku)}</span>${p.barcode ? `<div class="sub-t">${ic('barcode')} ${esc(p.barcode)}</div>` : ''}`, s:p => p.sku},
-    {t:'商品名称', r:p => { const b = prodBin(p, META.defaultWh); return `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${b ? ` <span class="badge gray plain" title="存放货位">${esc(b)}</span>` : ''}${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}${can('bom') && (p.bom || []).length ? ` <a class="badge purple plain" data-act="bomOpen" data-id="${p.id}" title="BOM 物料清单">BOM ${p.bom.length}</a>` : ''}${p.spec || p.color ? `<div class="sub-t">${[p.spec, p.color].filter(Boolean).map(esc).join(' · ')}</div>` : ''}</div></div>`; }, s:p => p.name},
+    {t:'商品名称', r:p => { const b = prodBin(p, META.defaultWh); return `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${p.isBundle ? ' <span class="badge orange plain" title="固定套餐：销售发货自动展开扣减 BOM 子商品库存">套餐</span>' : ''}${b ? ` <span class="badge gray plain" title="存放货位">${esc(b)}</span>` : ''}${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}${can('bom') && (p.bom || []).length ? ` <a class="badge purple plain" data-act="bomOpen" data-id="${p.id}" title="BOM 物料清单">BOM ${p.bom.length}</a>` : ''}${p.spec || p.color ? `<div class="sub-t">${[p.spec, p.color].filter(Boolean).map(esc).join(' · ')}</div>` : ''}</div></div>`; }, s:p => p.name},
     ...(colors.length ? [{t:'颜色', r:p => p.color ? badge(p.color, 'purple plain') : '<span class="sub-t">-</span>', s:p => p.color || ''}] : []),
     {t:'品牌', r:p => p.brand ? badge(p.brand, 'blue plain') : '<span class="sub-t">-</span>', s:p => p.brand || ''},
     {t:'分类', r:p => badge(p.category, 'primary plain')},
@@ -2746,7 +2748,7 @@ function pageInventory() {
   const hasBatch = db.products.some(p => p.batch), exp = db.batches.filter(b => expState(b)[1] !== 'green' && b.expDate).length;
   const pend = db.stockDocs.filter(o => o.status === '待审核').length;
   const tabList = [['stock', '库存总览'], ['docs', '出入库单' + (pend ? ` <span class="nav-badge" style="position:static;margin-left:4px">${pend}</span>` : '')], ['transfer', '调拨单'], ['check', '盘点单'],
-    ...(hasBatch ? [['batch', '批次 / 保质期' + (exp ? ` <span class="nav-badge" style="position:static;margin-left:4px">${exp}</span>` : '')]] : []), ['summary', '收发存汇总'], ['logs', '出入库流水'], ['aging', '库龄 / 呆滞'], ['statement', '往来对账'], ['projects', '项目'],
+    ...(hasBatch ? [['batch', '批次 / 保质期' + (exp ? ` <span class="nav-badge" style="position:static;margin-left:4px">${exp}</span>` : '')]] : []), ['summary', '收发存汇总'], ['logs', '出入库流水'], ['aging', '库龄 / 呆滞'], ['statement', '往来对账'], ...(can('sales') || can('inv.view') ? [['custody', '客户存货']] : []), ['projects', '项目'],
     ...(db.products.some(p => p.serial) || db.serials.length ? [['serial', '序列号']] : []), ['replenish', '补货建议']];
   if (!tabList.some(t => t[0] === ui.invTab)) ui.invTab = 'stock';
   $('#view').innerHTML = pageHead('库存管理', '实时库存、出入库单据、流水与盘点', head) + `
@@ -2822,6 +2824,7 @@ function pageInventory() {
   else if (ui.invTab === 'replenish') pageReplenish();
   else if (ui.invTab === 'aging') pageAging();
   else if (ui.invTab === 'statement') pageStatement();
+  else if (ui.invTab === 'custody') pageCustomerCustody();
   else if (ui.invTab === 'projects') pageProjects();
   else if (ui.invTab === 'serial') pageSerials();
   else {
@@ -3637,7 +3640,7 @@ function docModal(dir, productId, type0, src, editDoc) {
     ${multiWh() ? `<label class="field"><span>${dir === 'in' ? '入库' : '出库'}仓库 <i>*</i></span><select id="dWh">${whOpts(draft.wh)}</select></label>` : ''}
     ${dir === 'out' ? `<label class="field span2"><span>收货地址${estOn ? '（填了自动估算运费）' : ''}</span><input id="dAddr" value="${esc(pre ? pre.address || '' : '')}" placeholder="省 市 区 详细地址；选了客户会自动带出"></label>` : ''}
   </div>
-  <div class="line-head"><b>商品明细</b><span class="sub-t" style="margin-left:10px;margin-right:auto">可输入编码 / 条码 / 名称搜索，支持扫码枪录入后回车</span><button class="btn sm" id="dPick">${ic('search')}选择商品</button><button class="btn sm" id="dAdd">${ic('plus')}添加一行</button></div>
+  <div class="line-head"><b>商品明细</b><span class="sub-t" style="margin-left:10px;margin-right:auto">可输入编码 / 条码 / 名称搜索，支持扫码枪录入后回车</span>${dir === 'in' ? '<input id="dUdiIn" class="select" style="width:200px" placeholder="扫/粘医疗 UDI 码回车入库">' : ''}<button class="btn sm" id="dPick">${ic('search')}选择商品</button><button class="btn sm" id="dAdd">${ic('plus')}添加一行</button></div>
   ${snCol ? `<div id="dSnBar" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 12px;margin-bottom:8px;border-radius:10px;background:var(--panel2);border:1px solid var(--border)">
     <span style="font-size:12px;font-weight:600;white-space:nowrap">序列号连续扫${dir === 'in' ? '入' : '出'}：</span>
     <select id="dSnProd" class="select" style="max-width:220px"><option value="">选择序列号商品</option>${db.products.filter(p => p.serial).map(p => `<option value="${p.id}" ${p0 && p0.id === p.id ? 'selected' : ''}>${esc(p.name)}${p.sku ? ' (' + esc(p.sku) + ')' : ''}</option>`).join('')}</select>
@@ -3850,6 +3853,28 @@ function docModal(dir, productId, type0, src, editDoc) {
     const b = e.target.closest('[data-del]'); if (b) { draft.items.splice(+b.dataset.del, 1); if (!draft.items.length) draft.items.push(blank()); renderItems(); }
   });
   $('#dAdd').onclick = () => { draft.items.push(blank()); renderItems(true); };
+  if ($('#dUdiIn')) $('#dUdiIn').addEventListener('keydown', async e => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const code = e.target.value.trim(); if (!code) return;
+    try {
+      const res = await api('POST', '/api/udi/parse', { code });
+      const { parsed, product } = res;
+      if (!product) return toast(`已解析 UDI（DI: ${parsed.di}${parsed.batch ? '，批号 ' + parsed.batch : ''}${parsed.expDate ? '，效期 ' + parsed.expDate : ''}），但未匹配到商品，请先在商品档案填写「UDI 产品标识 DI」或条码`, 'error');
+      const p = byId(db.products, product.id);
+      const row = blank();
+      row.productId = product.id; row.unit = p ? p.unit : product.unit; row.qty = 1;
+      if (co && p) row.price = p.cost ?? '';
+      if (parsed.batch) row.batchNo = parsed.batch;
+      if (parsed.prodDate) row.prodDate = parsed.prodDate;
+      if (parsed.expDate) row.expDate = parsed.expDate;
+      if (parsed.serial) row.serials = parsed.serial;
+      if (draft.items.length === 1 && !draft.items[0].productId) draft.items[0] = row; else draft.items.push(row);
+      renderItems(false);
+      e.target.value = '';
+      toast(`UDI 识别成功：${product.name}${parsed.batch ? ' · 批号 ' + parsed.batch : ''}${parsed.expDate ? ' · 效期 ' + parsed.expDate : ''}${parsed.serial ? ' · SN ' + parsed.serial : ''}`);
+    } catch (err) { toast(err.message, 'error'); }
+  });
   mountLineCombo(tb,draft,pick,{agri:true,wh:()=>draft.wh,create:dir==='in' && can('prod.edit'),prices:sp && dir==='out',quote:{unit:p=>/销售/.test(String(type0||''))?defaultUnitFor(p,'sales'):p.unit,price:outSalePrice}});
   $('#dPick').onclick = () => productPicker({wh:draft.wh, have:draft.items.map(i => i.productId), onPick:ids => addPicked(draft, blank, pick, ids)});
   if ($('#dSnIn')) {
@@ -5635,6 +5660,43 @@ function stExport() {
   exportCSV(`往来对账_${ui.stName}_${ui.stFrom}_${ui.stTo}`,headers,rows);
 }
 
+/* ---------- #91 客户存货管理（购买暂存 / 定金待提货台账） ---------- */
+function pageCustomerCustody() {
+  const mo = canSalePrice();
+  const incUnpaid = !!ui.custodyUnpaid;
+  $('#invCard').innerHTML = `<div class="toolbar" style="flex-wrap:wrap;gap:10px"><div class="tb-left" style="flex-wrap:wrap">
+    <input class="select" id="custodyQ" value="${esc(ui.custodyQ || '')}" placeholder="搜索客户 / 商品名称 / 编码 / 销售单号" style="width:240px">
+    <label class="chk"><input type="checkbox" id="custodyUnpaid" ${incUnpaid ? 'checked' : ''}>含未付款待发货订单</label>
+  </div><div class="tb-right"><button class="btn" id="custodyExport">${ic('download')}导出台账</button></div></div>
+  <div id="custodyBody" style="padding:0 20px 20px"><div class="sub-t" style="padding:16px 0">加载客户存货台账中…</div></div>`;
+  const load = async () => {
+    try {
+      const res = await api('GET', '/api/customer-custody' + (ui.custodyUnpaid ? '?includeUnpaid=1' : ''));
+      const box = $('#custodyBody'); if (!box) return;
+      const draw = () => {
+        const kw = (ui.custodyQ || '').trim().toLowerCase();
+        const rows = (res.rows || []).filter(r => !kw || [r.customerName, r.sku, r.productName, r.spec, ...(r.orders || []).map(o => o.no)].join(' ').toLowerCase().includes(kw));
+        const s = res.summary || {};
+        box.innerHTML = `<div class="grid g3" style="gap:12px;margin:12px 0">
+          <div class="todo" style="cursor:default"><div><small>寄存客户数</small><b>${s.customerCount || 0} 家</b></div></div>
+          <div class="todo" style="cursor:default"><div><small>待提货总数量</small><b class="pos">${num(s.totalRemainingQty || 0)}</b></div></div>
+          ${mo ? `<div class="todo" style="cursor:default"><div><small>关联已付 / 定金合计</small><b>${money(s.totalPaidAmount || 0, salesCurrency())}</b></div></div>` : `<div class="todo" style="cursor:default"><div><small>待提商品条目</small><b>${s.skuCount || 0} 项</b></div></div>`}
+        </div>` + (rows.length ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>客户</th><th>商品编码</th><th>商品 / 规格</th><th class="num">已购</th><th class="num">已提货</th><th class="num">剩余寄存</th>${mo ? '<th class="num">已付 / 定金</th>' : ''}<th>关联销售单</th><th>操作</th></tr></thead><tbody>
+          ${rows.map(r => `<tr><td><b>${esc(r.customerName)}</b></td><td class="sub-t">${esc(r.sku || '-')}</td><td><b>${esc(r.productName)}</b>${r.spec ? `<div class="sub-t">${esc(r.spec)}</div>` : ''}</td><td class="num">${num(r.boughtQty)} ${esc(r.unit)}</td><td class="num">${num(r.shippedQty)}</td><td class="num"><b class="pos">${num(r.remainingQty)} ${esc(r.unit)}</b></td>${mo ? `<td class="num">${money(r.paidAmount || 0, salesCurrency())}</td>` : ''}<td>${(r.orders || []).map(o => `<a class="link" data-act="orderView" data-id="sales|${esc(o.id)}">${esc(o.no)}</a><span class="sub-t">（剩 ${num(o.remainingQty)}）</span>`).join(' ')}</td><td><div class="ops">${can('inv.out') && r.orders && r.orders[0] ? `<button class="tbtn primary" data-act="ship" data-id="sales|${esc(r.orders[0].id)}">一键提货</button>` : ''}</div></td></tr>`).join('')}
+        </tbody></table></div>` : '<div class="empty">当前没有客户暂存 / 待提货记录</div>');
+        $('#custodyExport').onclick = () => exportCSV('客户存货台账_' + today(),
+          ['客户', '商品编码', '商品名称', '规格型号', '单位', '已购数量', '已提货数量', '剩余寄存数量', ...(mo ? ['已付/定金金额'] : []), '关联销售单'],
+          rows.map(r => [r.customerName, r.sku, r.productName, r.spec, r.unit, r.boughtQty, r.shippedQty, r.remainingQty, ...(mo ? [r.paidAmount || 0] : []), (r.orders || []).map(o => `${o.no}(剩${o.remainingQty})`).join('；')]));
+      };
+      draw();
+      if ($('#custodyQ')) $('#custodyQ').oninput = e => { ui.custodyQ = e.target.value; draw(); };
+    } catch (err) {
+      if ($('#custodyBody')) $('#custodyBody').innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+    }
+  };
+  if ($('#custodyUnpaid')) $('#custodyUnpaid').onchange = e => { ui.custodyUnpaid = e.target.checked; load(); };
+  load();
+}
 /* ---------- 序列号查询 ---------- */
 function pageSerials() {
   const filters = [{key:'st', label:'全部状态', options:['在库', '已出库'], test:(r, v) => r.status === v},
