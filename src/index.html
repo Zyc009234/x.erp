@@ -16152,6 +16152,55 @@ async function updateCheck() {
   catch (e) { box.innerHTML = `<div class="tip-line" style="color:var(--red)">${esc(e.message)}</div>`; }
   finally { if (b) { b.disabled = false; b.innerHTML = ic('refresh') + '检查更新'; } }
 }
+function renderNetworkIpv6Box(box, d) {
+  if (!box) return;
+  const port = Number(d.port || 8686);
+  const statusBadge = d.activeIpv6
+    ? `<span class="badge amber plain">当前运行：IPv4 / IPv6 双栈（[::]:${port}）</span>`
+    : `<span class="badge green plain">当前运行：仅 IPv4（${esc(d.activeListenHost || '0.0.0.0')}:${port}，公网 IPv6 已关闭）</span>`;
+  box.innerHTML = `
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">${statusBadge}</div>
+    <label class="chk"><input type="checkbox" id="allowPublicIpv6On" ${d.allowPublicIpv6 ? 'checked' : ''} ${d.hostOverride ? 'disabled' : ''}>允许公网 IPv6 访问（默认关闭，保存后需重启服务生效）</label>
+    ${d.hostOverride ? `<div class="tip-line" style="margin-top:10px">当前启动参数或环境变量已显式指定监听地址（<code>${esc(d.activeListenHost || '')}</code>），页面开关暂不覆盖该设置。</div>` : ''}
+    ${d.allowPublicIpv6 ? `<div class="tip-line" style="margin-top:10px;border-color:var(--red);color:var(--red)">安全风险提示：开启公网 IPv6 监听后，端口 ${port} 将直接暴露在公网 IPv6 地址上。请务必为所有账号设置强密码，并优先使用反向代理 + HTTPS 与防火墙限制来源。</div>` : ''}
+    ${d.restartRequired ? `<div class="tip-line" style="margin-top:10px"><b>配置已保存，请重启 x.erp 服务后生效</b>（飞牛 NAS 可在「应用中心 → x.erp」中点击停止再启动）。</div>` : ''}`;
+  const cb = box.querySelector('#allowPublicIpv6On');
+  if (!cb || d.hostOverride) return;
+  const saveIpv6 = async next => {
+    cb.disabled = true;
+    try {
+      const updated = await api('PUT', '/api/settings/network', { allowPublicIpv6: next });
+      renderNetworkIpv6Box(box, updated);
+      toast(next ? '已开启公网 IPv6 访问，请重启服务后生效' : '已关闭公网 IPv6 访问，请重启服务后生效');
+    } catch (e) {
+      cb.disabled = false;
+      cb.checked = !next;
+      toast(e.message || '保存失败', 'error');
+    }
+  };
+  cb.onchange = () => {
+    const next = cb.checked;
+    if (next) {
+      cb.checked = false;
+      confirmBox(
+        `开启后，x.erp 将在重启后监听 IPv6（::），您的 ${port} 端口可能直接暴露在公网，存在被扫描或未授权访问的安全风险。<br><br>请确保所有账号已设置强密码，并强烈建议搭配反向代理（HTTPS）与防火墙使用。确定要开启吗？`,
+        () => saveIpv6(true),
+        { title: '开启公网 IPv6 访问安全风险提示', danger: true, okText: '已知晓风险，确认开启' }
+      );
+    } else {
+      saveIpv6(false);
+    }
+  };
+}
+async function loadNetworkIpv6Setting() {
+  const box = $('#netIpv6Box'); if (!box) return;
+  try {
+    const d = await api('GET', '/api/settings/network');
+    renderNetworkIpv6Box(box, d);
+  } catch (e) {
+    box.innerHTML = `<p class="sub-t">${esc(e.message || '仅全局管理员可查看或修改网络监听设置')}</p>`;
+  }
+}
 function notifyCard(st) {
   const nf = st.notify || {};
   const ev = { lowStock: true, overdue: false, birthday: false, pendingApproval: false, daily: false, license: false, ...(nf.events || {}) };
@@ -16550,11 +16599,16 @@ function pageSettings() {
       ${NATIVE ? `<div class="setting-row"><div class="sr-group"><b>安卓客户端</b><small>当前 v${esc(NATIVE.version ? NATIVE.version() : '')} · 下载后由系统确认安装</small></div><button class="btn" data-act="apkUpdate">${ic('download')}检查客户端更新</button></div>` : ''}
       <div id="updBox"><p class="sub-t">只检查版本、下载安装包，不会自动安装。下载前会再次向你确认，安装仍由你在应用中心或安装程序里完成。</p></div>
     </div></div>
+    <div class="card" style="margin-top:16px"><div class="card-head"><h3>网络与公网 IPv6 访问</h3></div><div class="card-body">
+      <p class="sub-t" style="margin-bottom:10px">默认仅监听 IPv4（0.0.0.0），满足局域网、本机与反向代理访问需求，默认关闭公网 IPv6 监听以降低服务直接暴露风险。如确有通过公网 IPv6 直连的业务需要，可在此手动开启。</p>
+      <div id="netIpv6Box"><span class="sub-t">正在读取网络监听状态…</span></div>
+    </div></div>
     <div class="card" style="margin-top:16px"><div class="card-head"><h3>匿名使用统计</h3></div><div class="card-body">
       <p class="sub-t" style="margin-bottom:10px">每天向 x.erp 作者的服务器报一次：随机生成的安装编号、软件版本号、系统类型（Windows / Linux），用来了解有多少人在用、该维护哪些版本。不包含公司名、账号、商品、单据等任何业务数据。统计服务不保存 IP 原文：只用它识别大致所在城市，并做不可逆加密后用来把同一网络下的多台设备合并计数。连不上外网时自动跳过，不影响使用。</p>
       <label class="chk"><input type="checkbox" id="statsOn" ${st.stats !== false ? 'checked' : ''}>参与匿名使用统计</label>
     </div></div>` : ''}`;
     if ($('#statsOn')) $('#statsOn').onchange = e => A.saveStats(e.target.checked);
+    if ($('#netIpv6Box')) loadNetworkIpv6Setting();
   } else if (ui.setTab === 'approval') {
     body.innerHTML = `${isAdmin() ? `<div class="card"><div class="card-head"><h3>采购单审核会签流程</h3><span class="sub-t">配置新建采购单的默认多级签字节点（单张采购单新建时仍可自由切换或调整）</span></div><div class="card-body" id="poFlowCardBody"><div class="empty">加载成员中…</div></div></div>` : ''}
     ${isAdmin() || can('exp.flow') ? `<div class="card" style="${isAdmin() ? 'margin-top:16px' : ''}"><div class="card-head"><h3>报销审批流程</h3><span class="sub-t">统一指定所有报销单由谁审批、固定抄送给谁</span></div><div class="card-body" id="expFlowCardBody"><div class="empty">加载成员中…</div></div></div>` : ''}`;

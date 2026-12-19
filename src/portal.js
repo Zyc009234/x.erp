@@ -14,6 +14,7 @@ const arg = (n, d) => { const i = argv.indexOf('--' + n); return i >= 0 && argv[
 const DATA_DIR = path.resolve(arg('data', process.env.ERP_DATA || path.join(process.env.ProgramData || os.homedir(), 'XERP')));
 const PORT = +arg('port', process.env.ERP_PORTAL_PORT || 8686);
 const BASE_PORT = Math.max(1, +arg('base-port', process.env.ERP_BASE_PORT || 9001));
+const EXPLICIT_HOST = String(arg('host', process.env.ERP_HOST || '') || '').trim();
 const SERVER = path.resolve(__dirname, 'server.js');
 const SESSION_DAYS = 7;
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -28,7 +29,28 @@ reg.exec(`
   CREATE TABLE IF NOT EXISTS members (user_id TEXT NOT NULL, company_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', PRIMARY KEY (user_id, company_id));
   CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, company_id TEXT NOT NULL, company_token TEXT NOT NULL, expires INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS open_api_gateway_calls(id INTEGER PRIMARY KEY,time TEXT,request_id TEXT,path TEXT,ip TEXT,code TEXT);
+  CREATE TABLE IF NOT EXISTS portal_meta (key TEXT PRIMARY KEY, value TEXT);
 `);
+const getPortalMeta = (key, def = null) => {
+  const row = reg.prepare('SELECT value FROM portal_meta WHERE key = ?').get(key);
+  return row ? row.value : def;
+};
+const setPortalMeta = (key, val) => reg.prepare('INSERT OR REPLACE INTO portal_meta (key, value) VALUES (?, ?)').run(key, String(val));
+const getAllowPublicIpv6 = () => getPortalMeta('allowPublicIpv6', '0') === '1';
+let activeListenHost = EXPLICIT_HOST || (getAllowPublicIpv6() ? '::' : '0.0.0.0');
+const portalNetworkStatus = () => {
+  const allowPublicIpv6 = getAllowPublicIpv6();
+  const activeIpv6 = activeListenHost === '::';
+  return {
+    allowPublicIpv6,
+    activeListenHost,
+    activeIpv6,
+    restartRequired: !EXPLICIT_HOST && (allowPublicIpv6 !== activeIpv6),
+    hostOverride: !!EXPLICIT_HOST,
+    port: PORT,
+    mode: 'portal',
+  };
+};
 const now = () => Math.floor(Date.now() / 1000);
 const uid = p => p + crypto.randomBytes(8).toString('hex');
 const rnd = n => crypto.randomBytes(n).toString('hex');
@@ -792,6 +814,15 @@ const server = http.createServer(async (req, res) => {
         reg.prepare('DELETE FROM sessions WHERE token = ?').run(sess.token);
         return json(res, 401, { error: '登录已失效，请重新登录' });
       }
+      if (p === '/api/settings/network' && (req.method === 'GET' || req.method === 'PUT')) {
+        if (!me.admin) return json(res, 403, { error: '仅全局管理员可查看或修改网络监听设置' });
+        if (req.method === 'GET') return json(res, 200, portalNetworkStatus());
+        const b = await body(req);
+        if (typeof b.allowPublicIpv6 !== 'boolean') return json(res, 400, { error: 'allowPublicIpv6 必须是布尔值' });
+        setPortalMeta('allowPublicIpv6', b.allowPublicIpv6 ? '1' : '0');
+        log('管理员 ' + me.username + (b.allowPublicIpv6 ? ' 开启了公网 IPv6 监听（重启后生效）' : ' 关闭了公网 IPv6 监听（重启后生效）'));
+        return json(res, 200, { ok: true, ...portalNetworkStatus() });
+      }
       const syncAuth = req.method !== 'GET' && (p === '/api/users' || p.startsWith('/api/users/') || p === '/api/password' || (req.method==='DELETE'&&p.startsWith('/api/employees/')&&url.searchParams.get('delUser')==='1'));
       if (req.method === 'POST' && p === '/api/users') {
         const b = await body(req);
@@ -901,17 +932,23 @@ async function boot() {
   listenPortal();
 }
 function listenPortal(){
-  let listenHost = '::';
+  // 默认仅监听 IPv4（0.0.0.0），不暴露公网 IPv6；仅在管理员显式开启或指定 --host/ERP_HOST 时监听 ::
+  let listenHost = EXPLICIT_HOST || (getAllowPublicIpv6() ? '::' : '0.0.0.0');
+  activeListenHost = listenHost;
   server.on('error', e => {
-    if (listenHost === '::' && ['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'EINVAL'].includes(e.code)) {
+    if (!EXPLICIT_HOST && listenHost === '::' && ['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'EINVAL'].includes(e.code)) {
       log('本机没有启用 IPv6，网关改为只监听 IPv4');
       listenHost = '0.0.0.0';
+      activeListenHost = listenHost;
       return server.listen(PORT, listenHost);
     }
     log(e.code === 'EADDRINUSE' ? `启动失败：网关端口 ${PORT} 已被占用` : '启动失败：' + e.message);
     process.exit(1);
   });
-  server.listen(PORT, listenHost, () => log('x.erp 网关已启动（' + (listenHost === '::' ? 'IPv4/IPv6 双栈' : 'IPv4') + '），端口 ' + PORT + '，账套端口从 ' + BASE_PORT + ' 起'));
+  server.listen(PORT, listenHost, () => {
+    activeListenHost = listenHost;
+    log('x.erp 网关已启动（' + (listenHost === '::' ? 'IPv4/IPv6 双栈，公网 IPv6 已开启' : '仅 IPv4 ' + listenHost + '，公网 IPv6 已关闭') + '），端口 ' + PORT + '，账套端口从 ' + BASE_PORT + ' 起');
+  });
 }
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {
   try {

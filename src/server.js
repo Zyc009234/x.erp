@@ -45,17 +45,33 @@ function log(...msg) {
 }
 
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
-const config = { port: 8686, host: '0.0.0.0', sessionDays: 7 };
+const config = { port: 8686, host: '0.0.0.0', sessionDays: 7, allowPublicIpv6: false };
 try { Object.assign(config, JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8').replace(/^﻿/, ''))); }
 catch (e) { fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2)); }
+config.allowPublicIpv6 = config.allowPublicIpv6 === true;
 if (arg('port')) config.port = +arg('port');
-if (arg('host')) config.host = arg('host');
+const CLI_HOST = String(arg('host', process.env.ERP_HOST || '') || '').trim();
+const EXPLICIT_HOST = CLI_HOST || (config.host && config.host !== '0.0.0.0' ? String(config.host).trim() : '');
 config.cloud = Object.assign({
   device: crypto.randomBytes(16).toString('hex'), token: '', account: null,
   salt: '', key: '', keyCheck: '', auto: false, lastUpload: '',
   tunnelSecret: '', slug: '', remote: false,
 }, config.cloud || {});
 const saveConfig = () => fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
+let activeListenHost = EXPLICIT_HOST || (config.allowPublicIpv6 ? '::' : '0.0.0.0');
+const networkStatus = () => {
+  const allowPublicIpv6 = config.allowPublicIpv6 === true;
+  const activeIpv6 = activeListenHost === '::';
+  return {
+    allowPublicIpv6,
+    activeListenHost,
+    activeIpv6,
+    restartRequired: !EXPLICIT_HOST && (allowPublicIpv6 !== activeIpv6),
+    hostOverride: !!EXPLICIT_HOST,
+    port: config.port,
+    mode: 'standalone',
+  };
+};
 
 /* ================= 数据库 ================= */
 const pmContexts = new (require('node:async_hooks').AsyncLocalStorage)();
@@ -10414,6 +10430,16 @@ route('PUT', '/api/settings', ctx => {
   audit(ctx, '修改设置', changes.join('；'));
 }, { admin: true });
 
+route('GET', '/api/settings/network', () => networkStatus(), { admin: true });
+route('PUT', '/api/settings/network', ctx => {
+  const b = ctx.body || {};
+  if (typeof b.allowPublicIpv6 !== 'boolean') fail('allowPublicIpv6 必须是布尔值');
+  config.allowPublicIpv6 = b.allowPublicIpv6;
+  saveConfig();
+  audit(ctx, '修改网络监听设置', '允许公网 IPv6 访问：' + (config.allowPublicIpv6 ? '开启（重启后生效）' : '关闭（重启后生效）'));
+  return { ok: true, ...networkStatus() };
+}, { admin: true });
+
 route('GET', '/api/update/check', async () => {
   try {
     const m = await fetchUpdates(), key = updateKey();
@@ -16283,22 +16309,24 @@ const server = http.createServer(async (req, res) => {
     send(res, status, { error: status === 500 ? '服务器内部错误，请联系管理员查看日志' : e.message, ...(status !== 500 && e.extra ? e.extra : {}) });
   }
 });
-// 默认 0.0.0.0（老版本写进 config.json 的也是它）改成监听 ::，IPv4 和 IPv6 都能连；系统关了 IPv6 时退回只听 IPv4
-const DUAL = !config.host || config.host === '0.0.0.0';
-let listenHost = DUAL ? '::' : config.host;
+// 默认仅监听 IPv4（0.0.0.0），不暴露公网 IPv6；仅在管理员显式开启 allowPublicIpv6 或指定 --host/ERP_HOST 时监听 ::
+const DUAL = !EXPLICIT_HOST && config.allowPublicIpv6 === true;
+let listenHost = EXPLICIT_HOST || (DUAL ? '::' : '0.0.0.0');
+activeListenHost = listenHost;
 server.on('error', e => {
   if (DUAL && listenHost === '::' && ['EAFNOSUPPORT', 'EADDRNOTAVAIL', 'EINVAL'].includes(e.code)) {
-    log('本机没有启用 IPv6，改为只监听 IPv4'); listenHost = '0.0.0.0'; return server.listen(config.port, listenHost);
+    log('本机没有启用 IPv6，改为只监听 IPv4'); listenHost = '0.0.0.0'; activeListenHost = listenHost; return server.listen(config.port, listenHost);
   }
   log(e.code === 'EADDRINUSE' ? `启动失败：端口 ${config.port} 已被占用，请修改 ${CONFIG_FILE} 中的 port` : '启动失败：' + e.message);
   process.exit(1);
 });
 server.listen(config.port, listenHost, () => {
+  activeListenHost = listenHost;
   const nics = Object.values(os.networkInterfaces()).flat().filter(i => i && !i.internal);
   const ips = nics.filter(i => i.family === 'IPv4' || i.family === 4).map(i => i.address);
   // IPv6 只列公网 / 唯一本地地址，fe80 链路本地地址浏览器里要带网卡号，列出来也用不了
   if (listenHost === '::') ips.push(...nics.filter(i => (i.family === 'IPv6' || i.family === 6) && !/^fe80/i.test(i.address)).slice(0, 2).map(i => '[' + i.address + ']'));
-  log(`x.erp 服务端 v${VERSION} 已启动`);
+  log(`x.erp 服务端 v${VERSION} 已启动（${listenHost === '::' ? 'IPv4/IPv6 双栈，公网 IPv6 已开启' : '仅 IPv4 ' + listenHost + '，公网 IPv6 已关闭'}）`);
   log('数据目录：' + DATA_DIR);
   log('访问地址：' + ['127.0.0.1', ...ips].map(ip => `http://${ip}:${config.port}`).join('  '));
   setTimeout(autoBackup, 10e3);
