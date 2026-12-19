@@ -264,7 +264,7 @@ const COLS = ['documentFiles','priceRules','kits','contractConfirmations','order
 const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders', 'outsourceOrders'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
-const METHODS = ['银行转账', '现金', '支付宝', '微信', '承兑汇票'];
+const METHODS = ['银行转账', '现金', '支付宝', '微信', 'GCash', '承兑汇票'];
 const FIN_CATS = { income: ['其他收入', '投资收益', '退款'], expense: ['工资', '房租', '水电', '办公费', '差旅', '营销推广', '快递费', '其他支出'] };
 const ORD = {
   sales: { col: 'sales', prefix: 'SO', title: '销售单', party: 'customers', partyKey: 'customerId', partyLabel: '客户', paidKey: 'received', payWord: '收款', statuses: ['待发货', '已发货', '已完成', '已作废'], perm: 'sales', fin: ['income', '销售收款'] },
@@ -728,13 +728,24 @@ function ensureWh() {
 }
 /* ---------- 资金账户：{ id, name, kind(方式), no, opening(期初余额), remark, off }；余额 = 期初 + 收入 - 支出 + 转入 - 转出 ---------- */
 const ACCT_NAME = { 银行转账: '银行账户' };
+const normalizeMethod = v => {
+  const s = String(v || '').trim();
+  if (!s) return '';
+  return METHODS.find(m => m === s || m.toLowerCase() === s.toLowerCase()) || '';
+};
 function ensureAccounts() {
   const accts = list('accounts');
   const add = kind => { const a = { id: 'a' + uid(), name: ACCT_NAME[kind] || kind, kind, no: '', opening: 0, remark: '', createdAt: today() }; put('accounts', a); accts.push(a); return a; };
-  if (!accts.length) ['银行转账', '现金', '微信', '支付宝'].forEach(add);
+  if (!accts.length) {
+    ['银行转账', '现金', '微信', '支付宝', 'GCash'].forEach(add);
+    setMeta('gcashAcctSeeded', true);
+  } else if (!getMeta('gcashAcctSeeded')) {
+    if (!accts.some(a => a.kind === 'GCash' || String(a.name || '').trim().toLowerCase() === 'gcash')) add('GCash');
+    setMeta('gcashAcctSeeded', true);
+  }
   for (const f of list('finance')) {
     if (f.account && accts.some(a => a.id === f.account)) continue;
-    const kind = METHODS.includes(f.method) ? f.method : '银行转账';
+    const kind = normalizeMethod(f.method) || '银行转账';
     f.account = (accts.find(a => a.kind === kind) || add(kind)).id; f.method = kind;
     put('finance', f);
   }
@@ -744,7 +755,10 @@ function pickAccount(b, keep) {
   const accts = list('accounts'), id = str(b.account, 64);
   let a = id ? accts.find(x => x.id === id) || fail('资金账户不存在') : null;
   if (a && a.off && a.id !== keep) fail(`账户「${a.name}」已停用`);
-  if (!a) a = accts.find(x => !x.off && x.kind === b.method) || accts.find(x => !x.off) || fail('请先在财务管理里添加资金账户');
+  if (!a) {
+    const m = normalizeMethod(b.method) || str(b.method, 30);
+    a = (m && (accts.find(x => !x.off && x.name.toLowerCase() === m.toLowerCase()) || accts.find(x => !x.off && x.kind === m))) || accts.find(x => !x.off) || fail('请先在财务管理里添加资金账户');
+  }
   return a;
 }
 const acctBalance = id => {
@@ -754,7 +768,7 @@ const acctBalance = id => {
 };
 function saveAccount(ctx, id) {
   const b = ctx.body, name = str(b.name, 30) || fail('请填写账户名称');
-  const kind = METHODS.includes(b.kind) ? b.kind : fail('账户类型不正确');
+  const kind = normalizeMethod(b.kind) || fail('账户类型不正确');
   const opening = round2(Number(b.opening) || 0);
   return tx(() => {
     const all = list('accounts');
