@@ -5578,6 +5578,14 @@ function visibleData(ctx) {
       }
       return pp.creator === ctx.user.name;
     });
+    data.invoices = data.invoices.filter(inv => {
+      if (inv.orderId && inv.orderKind && ORD[inv.orderKind]) {
+        const o = get(ORD[inv.orderKind].col, inv.orderId);
+        if (o) return storeScope.has(o.storeId || o.wh);
+      }
+      if (inv.storeId) return storeScope.has(inv.storeId);
+      return inv.creatorId === ctx.user.id || inv.creator === ctx.user.name;
+    });
     data.products = data.products.map(p => {
       const whMap = {};
       const whBinsMap = {};
@@ -5631,10 +5639,34 @@ function visibleData(ctx) {
     for (const c of ['customers', 'suppliers']) data[c] = data[c].map(({ prices, openingBalance, ...r }) => r);
     data.stockDocs = data.stockDocs.map(d => ({ ...d, items: d.items.map(({ sale, usale, ...i }) => i) }));
   }
-  data.sales=data.sales.map(o=>maskOrder(ctx,'sales',o));
-  data.salesReturns=data.salesReturns.map(o=>maskOrder(ctx,'salesReturn',o));
-  data.purchases=data.purchases.map(o=>maskOrder(ctx,'purchase',o));
-  data.purchaseReturns=data.purchaseReturns.map(o=>maskOrder(ctx,'purchaseReturn',o));
+  const invByOrder = new Map();
+  for (const inv of list('invoices')) {
+    if (!inv || !inv.orderId || !inv.orderKind) continue;
+    if (!['已开具', '已收票'].includes(inv.status)) continue;
+    const key = `${inv.orderKind}|${inv.orderId}`;
+    if (!invByOrder.has(key)) invByOrder.set(key, []);
+    invByOrder.get(key).push(inv);
+  }
+  const withInvSummary = (kind, o) => {
+    const active = invByOrder.get(`${kind}|${o.id}`) || [];
+    const isPurchase = kind === 'purchase' || kind === 'purchaseReturn';
+    const invNos = [...new Set(active.map(i => String(i.invNo || '').trim()).filter(Boolean))];
+    const count = active.length;
+    const latestDate = active.map(i => String(i.date || '').slice(0, 10)).filter(Boolean).sort().pop() || '';
+    const invoicedAmount = round2(sum(active, i => +i.amount || 0));
+    const orderAmount = round2(Math.max(0, Number(orderTotal(o)) || 0));
+    const state = !count ? 'none' : (orderAmount > 0 && invoicedAmount + 0.01 < orderAmount ? 'partial' : 'full');
+    const label = isPurchase
+      ? (state === 'full' ? '已收票' : state === 'partial' ? '部分收票' : '未收票')
+      : (state === 'full' ? '已开票' : state === 'partial' ? '部分开票' : '未开票');
+    const showMoney = isPurchase ? seesCost(P) : seesSalePrice(P);
+    const invoiceSummary = { state, label, count, invNos, latestDate, ...(showMoney ? { invoicedAmount, orderAmount } : {}) };
+    return { ...o, invoiceSummary };
+  };
+  data.sales=data.sales.map(o=>maskOrder(ctx,'sales',withInvSummary('sales',o)));
+  data.salesReturns=data.salesReturns.map(o=>maskOrder(ctx,'salesReturn',withInvSummary('salesReturn',o)));
+  data.purchases=data.purchases.map(o=>maskOrder(ctx,'purchase',withInvSummary('purchase',o)));
+  data.purchaseReturns=data.purchaseReturns.map(o=>maskOrder(ctx,'purchaseReturn',withInvSummary('purchaseReturn',o)));
   data.stockDocs=data.stockDocs.map(o=>maskStockDoc(ctx,o));
   data.stockLogs=data.stockLogs.map(o=>{
     if(!get('projects',o.projectId)?.pmVersion||pmCost(ctx))return o;
@@ -5820,6 +5852,10 @@ function saveInvoice(ctx, id) {
   return tx(() => {
     const b = ctx.body || {};
     const existing = id ? (get('invoices', id) || fail('发票记录不存在', 404)) : null;
+    if (existing && existing.orderId && existing.orderKind && ORD[existing.orderKind]) {
+      const oldOrd = get(ORD[existing.orderKind].col, existing.orderId);
+      if (oldOrd) assertStoreAllowed(ctx, oldOrd.storeId || oldOrd.wh, '修改发票');
+    }
     const dir = b.dir === 'in' ? 'in' : b.dir === 'out' ? 'out' : (existing ? existing.dir : fail('请选择发票类型（销项/进项）'));
     const date = isDate(b.date) ? b.date : (existing ? existing.date : today());
     const amount = round2(Number(b.amount));
@@ -5837,6 +5873,7 @@ function saveInvoice(ctx, id) {
       const col = orderKind === 'grain' ? 'grainDocs' : (ORD[orderKind] && ORD[orderKind].col);
       if (!col) fail('关联单据类型不正确');
       const ord = get(col, orderId) || fail('关联订单不存在', 404);
+      if (ORD[orderKind]) assertStoreAllowed(ctx, ord.storeId || ord.wh, '登记发票');
       const validKind=orderKind==='grain'?(ord.dir||'in')===dir:(dir==='out'?['sales','salesReturn']:['purchase','purchaseReturn']).includes(orderKind);
       if(!validKind)fail('发票方向与关联单据不一致');
       if(ord.status==='已作废')fail('不能关联已作废单据');
@@ -5895,6 +5932,10 @@ function saveInvoice(ctx, id) {
 function deleteInvoice(ctx, id) {
   return tx(() => {
     const r = get('invoices', id) || fail('发票记录不存在', 404);
+    if (r.orderId && r.orderKind && ORD[r.orderKind]) {
+      const ord = get(ORD[r.orderKind].col, r.orderId);
+      if (ord) assertStoreAllowed(ctx, ord.storeId || ord.wh, '删除发票');
+    }
     if (r.status === '已开具' || r.status === '已收票') fail('已生效发票请先改为「已作废」后再删除');
     del('invoices', id);
     audit(ctx, '删除发票', r.no);
