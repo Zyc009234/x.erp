@@ -1,48 +1,48 @@
 {
   "schema": 1,
-  "latest": "3.0.1",
+  "latest": "3.0.2",
   "notes": [
-    "工作台敏感金额小眼睛（#83）：本月销售额/毛利/应收/库存总值卡片与分类占比饼图默认打码隐藏，点击小眼睛切换并按账号记住偏好；无销售/财务/库存权限自动隐藏对应卡片与入口",
-    "采购计划与差额结案加固：差额结案按实际入库数量折算应付并拦截超额实付，待审结案仅挂起待审核转正、驳回/作废自动回退，编辑采购单保留已结案与差异记录，新增「差额结案」筛选与核销基本单位换算提示",
-    "多门店隔离与报表修复：强制校验采购需求仓库防入错仓，采购单无成本权限严格脱敏，到货待办按门店权限过滤并脱敏单号；修复跨门店默认货位串显、销售缺口重开与防超采、粮食对账方向、分仓库龄、多单位大类汇总、需求表导入匹配及货位模板编码更新"
+    "已开票醒目标志（#97）与菲律宾 GCash（#98）：订单详情红字显示「发票已开具：票号」，对账单/打印/CSV 同步开票状态；资金账户全系统新增 GCash 支持 PHP 场景",
+    "多币种增强（#92）与财务纠错（#86/#87/#89）：支持 USD 等多外币切换及一键恢复人民币 CNY（保留历史汇率）；固定资产折旧支持撤销/改户，销售单支持单笔撤销重收，工程单支持撤销收款并作废退料，销售/出库直达组合收款",
+    "业务与行政升级（#84/#85/#90/#91/#93/#94/#95/#96）：商品颜色、行政用章/车辆审批、全模块图片旋转预览、医疗 UDI 扫码入库、客户存货寄存台账、出入库流水 SKU、固定套餐自动展开、供应商开票与合同双栏签章打印、人事按部门批量打卡与农事临工/草稿"
   ],
   "packages": {
     "fnos": {
-      "version": "3.0.1",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.1/xerp-3.0.1.fpk",
-      "sha256": "20b19bbf85a24b46fd2b78a2e7222a34b6ef303caf57c1cf08fae617998ea365",
-      "size": 2169866,
-      "file": "xerp-3.0.1.fpk",
+      "version": "3.0.2",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.2/xerp-3.0.2.fpk",
+      "sha256": "81e1d2a38e74bb3adeb9a872a453a54fdd3f091f8ccd1b29abcbc9e7720b5ae6",
+      "size": 2194947,
+      "file": "xerp-3.0.2.fpk",
       "kind": "fpk"
     },
     "windows": {
-      "version": "3.0.1",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.1/xerp-3.0.1-windows-x64-setup.exe",
-      "sha256": "52b6185b237a851d994d547db1337828597fb89131f79c40d22f0e2cf0944423",
-      "size": 24732639,
-      "file": "xerp-3.0.1-windows-x64-setup.exe",
+      "version": "3.0.2",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.2/xerp-3.0.2-windows-x64-setup.exe",
+      "sha256": "92b4b3433e3ef41b4f3b55096717353ba586ad7af45925f9fbb29bbb518b4ba9",
+      "size": 24749904,
+      "file": "xerp-3.0.2-windows-x64-setup.exe",
       "kind": "exe"
     },
     "android": {
-      "version": "3.0.1",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.1/xerp-3.0.1-android.apk",
-      "sha256": "3f244e332cbaf839e4c071578e2cb1fed301e016f1628b4f1a9ba4631e3b3869",
+      "version": "3.0.2",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.2/xerp-3.0.2-android.apk",
+      "sha256": "a2a02d94257b6439a771fb36b45ec905acbe435db50b89e95ab92ca77d74e3a9",
       "size": 287521,
-      "file": "xerp-3.0.1-android.apk",
+      "file": "xerp-3.0.2-android.apk",
       "kind": "apk",
-      "versionCode": 30001
+      "versionCode": 30002
     },
     "scanner": {
-      "version": "3.0.1",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.1/xerp-scanner-3.0.1-android.apk",
-      "sha256": "f67df105e46862d316ba28a2fa8aef1d5296af1a9a977f63574a6ffbe563aef3",
+      "version": "3.0.2",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.2/xerp-scanner-3.0.2-android.apk",
+      "sha256": "e5e0c2501e18b643cf07a0f7ac9e1759b431d65ce60487701614803e96b266f2",
       "size": 799592,
-      "file": "xerp-scanner-3.0.1-android.apk",
+      "file": "xerp-scanner-3.0.2-android.apk",
       "kind": "apk",
-      "versionCode": 30001
+      "versionCode": 30002
     },
     "docker": {
-      "version": "3.0.1",
+      "version": "3.0.2",
       "kind": "docker",
       "image": "ghcr.io/zyc009234/xerp:3.0.1",
       "offline": [
