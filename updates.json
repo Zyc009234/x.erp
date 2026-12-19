@@ -1,56 +1,56 @@
 {
   "schema": 1,
-  "latest": "3.0.0",
+  "latest": "3.0.1",
   "notes": [
-    "重大版本升级 v3.0.0：新增 AI 智能使用助手（本地知识库永久免费兜底 + DeepSeek 云端中转绑定云服务 Basic/Plus/Pro 授权 + 支持自带 API Key，只答使用问题不改账）",
-    "采购与仓储核心升级：新增采购计划到货核销工作台（种类/数量双口径到货率、一键生成入库单、逾期提醒与差异原因）、销售直转采购与双向反查；多级仓库货架位轻量版（入库带出货位、出库拣货排序、按区域/货架盘点、商品货位搜索与 Excel 模板下载/批量导入编辑）",
-    "财务对账与本地化：往来对账单新增单据级已收/部分/未收标志、最近收款日期与状态筛选（含打印与 CSV 导出）；维修工单应收全面打通财务应收与客户对账；海外员工本地化（国籍、通用证件号、周结/半月结/日薪、PHP 币种）；收发存四张表导出与 33 大类多级商品分类树；表格自定义列、按行运费分摊、三等分针式纸 241×93.1mm、40×20 标签居中、Android PDF 预览修复与全量安全/一致性加固"
+    "工作台敏感金额小眼睛（#83）：本月销售额/毛利/应收/库存总值卡片与分类占比饼图默认打码隐藏，点击小眼睛切换并按账号记住偏好；无销售/财务/库存权限自动隐藏对应卡片与入口",
+    "采购计划与差额结案加固：差额结案按实际入库数量折算应付并拦截超额实付，待审结案仅挂起待审核转正、驳回/作废自动回退，编辑采购单保留已结案与差异记录，新增「差额结案」筛选与核销基本单位换算提示",
+    "多门店隔离与报表修复：强制校验采购需求仓库防入错仓，采购单无成本权限严格脱敏，到货待办按门店权限过滤并脱敏单号；修复跨门店默认货位串显、销售缺口重开与防超采、粮食对账方向、分仓库龄、多单位大类汇总、需求表导入匹配及货位模板编码更新"
   ],
   "packages": {
     "fnos": {
-      "version": "3.0.0",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.0/xerp-3.0.0.fpk",
-      "sha256": "6f60008c33afee6c51afd86933d6738a3bcc557b256a967b4d2f75d33e92978f",
-      "size": 2162802,
-      "file": "xerp-3.0.0.fpk",
+      "version": "3.0.1",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.1/xerp-3.0.1.fpk",
+      "sha256": "20b19bbf85a24b46fd2b78a2e7222a34b6ef303caf57c1cf08fae617998ea365",
+      "size": 2169866,
+      "file": "xerp-3.0.1.fpk",
       "kind": "fpk"
     },
     "windows": {
-      "version": "3.0.0",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.0/xerp-3.0.0-windows-x64-setup.exe",
-      "sha256": "735ff6e8e371f21d9b9b7007fcd27531e51777c7ad11e9121638560d5e63df1f",
-      "size": 24726440,
-      "file": "xerp-3.0.0-windows-x64-setup.exe",
+      "version": "3.0.1",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.1/xerp-3.0.1-windows-x64-setup.exe",
+      "sha256": "52b6185b237a851d994d547db1337828597fb89131f79c40d22f0e2cf0944423",
+      "size": 24732639,
+      "file": "xerp-3.0.1-windows-x64-setup.exe",
       "kind": "exe"
     },
     "android": {
-      "version": "3.0.0",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.0/xerp-3.0.0-android.apk",
-      "sha256": "c207bca4867c36773671ed417129dc3b3dadf6b82ac2b6e11d427b5983073202",
+      "version": "3.0.1",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.1/xerp-3.0.1-android.apk",
+      "sha256": "3f244e332cbaf839e4c071578e2cb1fed301e016f1628b4f1a9ba4631e3b3869",
       "size": 287521,
-      "file": "xerp-3.0.0-android.apk",
+      "file": "xerp-3.0.1-android.apk",
       "kind": "apk",
-      "versionCode": 30000
+      "versionCode": 30001
     },
     "scanner": {
-      "version": "3.0.0",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.0/xerp-scanner-3.0.0-android.apk",
-      "sha256": "3e37b6bfbe51e4eb45e236736bbcd0093c0d84ba91b86a69967cde3f7cbde43b",
+      "version": "3.0.1",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.1/xerp-scanner-3.0.1-android.apk",
+      "sha256": "f67df105e46862d316ba28a2fa8aef1d5296af1a9a977f63574a6ffbe563aef3",
       "size": 799592,
-      "file": "xerp-scanner-3.0.0-android.apk",
+      "file": "xerp-scanner-3.0.1-android.apk",
       "kind": "apk",
-      "versionCode": 30000
+      "versionCode": 30001
     },
     "docker": {
-      "version": "3.0.0",
+      "version": "3.0.1",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:3.0.0",
+      "image": "ghcr.io/zyc009234/xerp:3.0.1",
       "offline": [
-        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.0/xerp-3.0.0-docker-amd64.tar.gz",
-        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.0/xerp-3.0.0-docker-arm64.tar.gz"
+        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.1/xerp-3.0.1-docker-amd64.tar.gz",
+        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.1/xerp-3.0.1-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }
   },
-  "publishedAt": "2026-12-19T08:25:00+08:00"
+  "publishedAt": "2026-12-19T09:53:00+08:00"
 }
