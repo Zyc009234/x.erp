@@ -541,12 +541,13 @@ test('Group 6 (Legacy 13 items): agingRows whQty/asOf, rollupSummaryByTopCat, mu
     today: () => '2026-12-18',
     topCatOf: c => String(c || '').split('/')[0] || '未分类',
     whQty: (p, wh) => (p.wh && p.wh[wh]) || 0,
+    logWh: l => l.wh || 'w1',
     isTransferLog: () => false,
     sum: (arr, fn) => (arr || []).reduce((s, x) => s + (+fn(x) || 0), 0),
     logsByProduct: () => ({
       p1: [
-        { date: '2026-05-01', qty: 10 },
-        { date: '2026-08-01', qty: -10 }, // shipped AFTER 2026-06-30!
+        { date: '2026-05-01', wh: 'w1', qty: 10 },
+        { date: '2026-08-01', wh: 'w1', qty: -10 }, // shipped AFTER 2026-06-30!
       ],
     }),
     db: { products: [{ id: 'p1', stock: 0, wh: { w1: 0 }, cost: 10, createdAt: '2026-05-01' }] },

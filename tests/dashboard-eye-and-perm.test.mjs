@@ -112,6 +112,7 @@ test('#83 Dashboard eye toggle: default masked, toggle shows real amounts, per-a
   assert.equal(view.innerHTML.includes('¥1000.00'), false, 'Real sales amount must not leak when masked');
   assert.equal(view.innerHTML.includes('¥500.00'), false, 'Real profit must not leak when masked');
   assert.equal(charted.some(c => c.id === 'c1'), false, 'Trend chart c1 must not render when masked');
+  assert.equal(charted.some(c => c.id === 'c2'), false, 'Category pie chart c2 must not render when masked (M01)');
 
   // 2. Toggle ON -> real amounts shown, c1 chart drawn with profit line, persisted per account
   assert.equal(ctx.toggleDashMoneyVisible(), true);
@@ -150,6 +151,8 @@ test('#83 Dashboard permission-linked whole-card hiding: unauthorized cards omit
   assert.equal(view.innerHTML.includes('data-title="库存总量"'), false);
   assert.equal(view.innerHTML.includes('id="dashEyeBtn"'), false);
   assert.equal(view.innerHTML.includes('<h3>库存预警</h3>'), false);
+  assert.equal(view.innerHTML.includes('<h3>品类销售占比</h3>'), false, 'No-sales user must not see category sales pie (M02)');
+  assert.equal(view.innerHTML.includes('<h3>最近销售订单</h3>'), false, 'No-sales user must not see recent sales table (M02)');
 
   // 2. Sales-only without inv.cost & without inv.view/prod.view: 3 cards (grid g3), no inventory card
   ctx.ME = { id: 'u_sales', role: 'user', perms: ['dashboard', 'sales'] };
