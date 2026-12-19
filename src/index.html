@@ -825,7 +825,7 @@ const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
 const DEPTS = ['销售部', '采购部', '仓储部', '财务部', '行政部', '技术部'];
 const deptBase = () => Array.isArray(db.settings.departments) ? db.settings.departments : DEPTS;
 const depts = () => [...new Set([...deptBase(), ...db.employees.map(e => e.dept).filter(Boolean), ...(PEOPLE || []).map(p => p.dept).filter(Boolean)])];
-const METHODS = ['银行转账', '现金', '支付宝', '微信', '承兑汇票'];
+const METHODS = ['银行转账', '现金', '支付宝', '微信', 'GCash', '承兑汇票'];
 const FIN_CATS = {income: ['销售收款', '采购退款', '其他收入', '投资收益', '退款'], expense: ['采购付款', '销售退款', '工资', '房租', '水电', '办公费', '差旅', '营销推广', '快递费', '其他支出']};
 const AUTO_CATS = ['销售收款', '采购付款', '销售退款', '采购退款', '农产品收购'];  // 单据自动生成的科目，手工记账不能选
 const STATUS_COLOR = {'待发货':'orange','部分发货':'blue','已发货':'blue','已完成':'green','已作废':'gray','待审核':'orange','部分入库':'blue','已审核':'blue','已入库':'green','待入库':'orange','待出库':'orange','已出库':'green','在职':'green','试用期':'blue','离职':'gray','待开具':'orange','已开具':'green','待收票':'orange','已收票':'green','正常':'green'};
@@ -14720,7 +14720,7 @@ function pageFinance() {
       {key:'month', label:'全部月份', options:lastMonths(12).reverse(), test:(f, v) => monthKey(f.date) === v},
       {key:'acct', label:'全部账户', options:accts(true).map(a => [a.id, a.name]), test:(f, v) => f.account === v}];
     card.innerHTML = toolbar('fin', {placeholder:'搜索单号 / 备注', filters, buttons:`<button class="btn" data-act="export" data-id="fin">${ic('download')}导出</button>`}) + '<div id="list-fin"></div>';
-    mountList('fin', {rows:() => db.finance, search:f => f.ref + f.note + f.category, filters, columns:[
+    mountList('fin', {rows:() => db.finance, search:f => f.ref + f.note + f.category + acctName(f) + (f.method || ''), filters, columns:[
       {t:'日期', r:f => f.date, s:f => f.date},
       {t:'类型', r:f => badge(f.type === 'income' ? '收入' : '支出', f.type === 'income' ? 'green' : 'red')},
       {t:'科目', r:f => esc(f.category)},
@@ -14891,7 +14891,7 @@ const finCats = type => [...new Set([...FIN_CATS[type], ...db.finance.filter(f =
 function acctEdit(id) {
   const a = typeof id === 'string' ? byId(db.accounts, id) : null;
   formModal({title:a ? '编辑资金账户' : '新增资金账户', data:a ? {...a, off:a.off ? '1' : ''} : {kind:'银行转账', opening:0},
-    fields:[{n:'name', l:'账户名称', req:1, ph:'如：工商银行对公户、老板微信'}, {n:'kind', l:'类型', type:'select', opts:METHODS.map(m => [m, m === '银行转账' ? '银行账户' : m])},
+    fields:[{n:'name', l:'账户名称', req:1, ph:'如：工商银行对公户、老板微信、GCash'}, {n:'kind', l:'类型', type:'select', opts:METHODS.map(m => [m, m === '银行转账' ? '银行账户' : m])},
       {n:'no', l:'账号 / 卡号', ph:'选填'}, {n:'opening', l:'期初余额（元）', type:'number'},
       ...(a ? [{n:'off', l:'状态', type:'select', opts:[['', '启用'], ['1', '停用']]}] : []), {n:'remark', l:'备注', span:1}],
     onSubmit:v => mutate(a ? 'PUT' : 'POST', '/api/accounts' + (a ? '/' + a.id : ''), v, a ? '账户已更新' : '账户已新增：' + v.name)});
