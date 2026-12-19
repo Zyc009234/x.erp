@@ -171,16 +171,28 @@ async function callOpenAiCompatible({ baseUrl, apiKey, model, question, hits, ti
 }
 
 const CLOUD_AI_TIERS = { basic: 30, plus: 100, pro: 300 };
+const MAX_AI_DAILY_LIMIT = Math.max(300, ...Object.values(CLOUD_AI_TIERS));
+const OFFICIAL_AI_RELAY_HOSTS = new Set(['www.zhaoyoucai.xyz', 'zhaoyoucai.xyz']);
+
+function isOfficialCloudRelayUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    return u.protocol === 'https:' && OFFICIAL_AI_RELAY_HOSTS.has(u.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
 
 async function callCloudRelay({ relayUrl, question, hits, deviceId, cloudToken, timeoutMs = 12000 }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const sendToken = cloudToken && isOfficialCloudRelayUrl(relayUrl) ? cloudToken : '';
   try {
     const res = await fetch(relayUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        ...(cloudToken ? { authorization: 'Bearer ' + cloudToken } : {}),
+        ...(sendToken ? { authorization: 'Bearer ' + sendToken } : {}),
       },
       body: JSON.stringify({
         question,
@@ -228,7 +240,7 @@ async function askAiHelper({ question, config = {}, usage = {}, today, env = pro
   if (localRes.refused) return localRes;
 
   const mode = ['local', 'cloud', 'byok'].includes(config.mode) ? config.mode : 'local';
-  const dailyLimit = Math.max(1, Math.min(200, Number(config.dailyLimit || 30)));
+  const dailyLimit = Math.max(1, Math.min(MAX_AI_DAILY_LIMIT, Number(config.dailyLimit || 30)));
   const usedToday = usage.date === today ? Number(usage.count || 0) : 0;
 
   // 3. Pure local offline mode
@@ -300,15 +312,42 @@ function createDeepSeekRelayHandler({
   model = DEFAULT_DEEPSEEK_MODEL,
   dailyLimit = 30,
   todayFn,
-  requireCloudAuth = false,
+  requireCloudAuth = true,
   cloudApiUrl = process.env.XERP_CLOUD_URL || 'https://www.zhaoyoucai.xyz/xerp-cloud/api',
   verifyCloudToken,
   tiers = CLOUD_AI_TIERS,
   nowFn = () => Date.now(),
+  usageFile = process.env.XERP_AI_USAGE_FILE || '',
+  callModel,
 } = {}) {
   const usageByAccount = new Map();
+  const inFlightByAccount = new Map();
   const authCache = new Map();
   const getToday = todayFn || (() => new Date(nowFn()).toISOString().slice(0, 10));
+  if (usageFile) {
+    try {
+      const saved = JSON.parse(fs.readFileSync(usageFile, 'utf8'));
+      if (saved && typeof saved === 'object') {
+        for (const [k, v] of Object.entries(saved)) {
+          if (v && typeof v.date === 'string' && Number.isFinite(Number(v.count))) {
+            usageByAccount.set(k, { date: v.date, count: Number(v.count) });
+          }
+        }
+      }
+    } catch {}
+  }
+  const persistUsage = td => {
+    if (!usageFile) return;
+    try {
+      const out = {};
+      for (const [k, v] of usageByAccount.entries()) {
+        if (v && v.date === td && v.count > 0) out[k] = v;
+      }
+      const tmp = usageFile + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(out), 'utf8');
+      fs.renameSync(tmp, usageFile);
+    } catch {}
+  };
   const defaultVerify = async token => {
     const cached = authCache.get(token);
     if (cached && cached.exp > nowFn()) return cached.result;
@@ -362,23 +401,35 @@ function createDeepSeekRelayHandler({
       planName = plan;
     }
     const td = getToday();
+    const flightKey = `${quotaKey}|${td}`;
     const rec = usageByAccount.get(quotaKey);
     const used = rec && rec.date === td ? rec.count : 0;
-    if (used >= effectiveLimit) {
+    const inflight = inFlightByAccount.get(flightKey) || 0;
+    if (used + inflight >= effectiveLimit) {
       return { status: 429, body: { error: `今日云端智能问答额度（${effectiveLimit} 次/天）已用完`, remainingToday: 0, dailyLimit: effectiveLimit, plan: planName } };
     }
     const key = String(apiKey || process.env.XERP_AI_DEEPSEEK_KEY || process.env.DEEPSEEK_API_KEY || '').trim();
-    if (!key) return { status: 503, body: { error: '服务端未配置 DeepSeek API Key 环境变量' } };
+    if (!key && !callModel) return { status: 503, body: { error: '服务端未配置 DeepSeek API Key 环境变量' } };
     const snippets = searchKb(q, 3).filter(s => (s.score || 0) >= 3);
     if (!snippets.length || buildLocalAnswer(q, snippets).refused) return { status: 200, body: { ok: true, refused: true, reason: 'off_topic', answer: '仅解答 x.erp 使用相关问题。' } };
+    inFlightByAccount.set(flightKey, inflight + 1);
     try {
-      const answer = await callOpenAiCompatible({ baseUrl, apiKey: key, model, question: q, hits: snippets, timeoutMs: 12000 });
-      usageByAccount.set(quotaKey, { date: td, count: used + 1 });
-      return { status: 200, body: { ok: true, provider: 'deepseek', model, plan: planName, dailyLimit: effectiveLimit, answer, remainingToday: Math.max(0, effectiveLimit - used - 1) } };
+      const answer = callModel
+        ? await callModel({ baseUrl, apiKey: key, model, question: q, hits: snippets })
+        : await callOpenAiCompatible({ baseUrl, apiKey: key, model, question: q, hits: snippets, timeoutMs: 12000 });
+      const latest = usageByAccount.get(quotaKey);
+      const nextCount = (latest && latest.date === td ? latest.count : 0) + 1;
+      usageByAccount.set(quotaKey, { date: td, count: nextCount });
+      persistUsage(td);
+      return { status: 200, body: { ok: true, provider: 'deepseek', model, plan: planName, dailyLimit: effectiveLimit, answer, remainingToday: Math.max(0, effectiveLimit - nextCount) } };
     } catch (e) {
       return { status: 502, body: { error: 'DeepSeek 上游调用失败: ' + e.message } };
+    } finally {
+      const curFlight = (inFlightByAccount.get(flightKey) || 1) - 1;
+      if (curFlight <= 0) inFlightByAccount.delete(flightKey);
+      else inFlightByAccount.set(flightKey, curFlight);
     }
   };
 }
 
-module.exports = { loadKb, searchKb, askAiHelper, createDeepSeekRelayHandler, CLOUD_AI_TIERS, SYSTEM_PROMPT, DEFAULT_DEEPSEEK_URL, DEFAULT_DEEPSEEK_MODEL };
+module.exports = { loadKb, searchKb, askAiHelper, createDeepSeekRelayHandler, isOfficialCloudRelayUrl, CLOUD_AI_TIERS, MAX_AI_DAILY_LIMIT, SYSTEM_PROMPT, DEFAULT_DEEPSEEK_URL, DEFAULT_DEEPSEEK_MODEL };

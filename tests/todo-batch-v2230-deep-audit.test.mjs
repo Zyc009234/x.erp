@@ -105,7 +105,7 @@ test('Deep Audit 1 (#49 DeepSeek Relay Mock): env-only key, real HTTP mock, quot
 
   // 5) Standalone DeepSeek relay handler (for Aliyun deploy) enforces per-device quota + missing env key 503
   let curDate = '2026-12-17';
-  const relay = AI.createDeepSeekRelayHandler({ apiKey: 'sk-relay-env-key', baseUrl: mockUrl, dailyLimit: 1, todayFn: () => curDate });
+  const relay = AI.createDeepSeekRelayHandler({ apiKey: 'sk-relay-env-key', baseUrl: mockUrl, dailyLimit: 1, todayFn: () => curDate, requireCloudAuth: false });
   const r1 = await relay({ question: '怎么备份到 WebDAV 网盘？', deviceId: 'dev1' });
   assert.equal(r1.status, 200);
   assert.equal(r1.body.provider, 'deepseek');
@@ -115,7 +115,7 @@ test('Deep Audit 1 (#49 DeepSeek Relay Mock): env-only key, real HTTP mock, quot
   curDate = '2026-12-18';
   const r3 = await relay({ question: '怎么备份到 WebDAV 网盘？', deviceId: 'dev1' });
   assert.equal(r3.status, 200);
-  const noKeyRelay = AI.createDeepSeekRelayHandler({ apiKey: '', baseUrl: mockUrl });
+  const noKeyRelay = AI.createDeepSeekRelayHandler({ apiKey: '', baseUrl: mockUrl, requireCloudAuth: false });
   const rNoKey = await noKeyRelay({ question: '怎么备份到 WebDAV 网盘？', deviceId: 'dev2' });
   assert.equal(rNoKey.status, 503);
 });

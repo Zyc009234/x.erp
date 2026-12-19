@@ -145,7 +145,7 @@ test('#82 Statement paid badge: full/partial/unpaid, cross-period payment, party
   // 5. CSV export includes status, paid, unpaid, paidDate AND receivables ledger block
   ctx.stExport();
   const exp = getExported();
-  assert.ok(exp.headers.includes('收款状态') && exp.headers.includes('已收/已付') && exp.headers.includes('未结金额') && exp.headers.includes('收款日期'));
+  assert.ok(exp.headers.includes('收款状态') && exp.headers.includes('订单币种') && exp.headers.includes('订单已收/已付') && exp.headers.includes('订单未结金额') && exp.headers.includes('收款日期'));
   assert.ok(exp.rows.some((r) => r[1] === 'CK-1101' && r.includes('已收款') && r.includes('2026-12-05')));
   assert.ok(exp.rows.some((r) => String(r[0] || '').includes('应收账款')), 'CSV export must include receivables/payables ledger section');
   assert.ok(exp.rows.some((r) => r[1] === 'WX-1101' && r.includes('已收款') && r.includes('2026-11-25')));

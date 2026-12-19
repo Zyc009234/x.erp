@@ -137,20 +137,31 @@ test('#78 Purchase Plan Arrival Receive: 10-item PO -> 5 arrived (50% kinds), di
     const s2Tracker = (await srv.api('GET', '/api/orders/purchase/arrival-tracker', undefined, s2Tok)).body;
     assert.equal(s2Tracker.rows.some((r) => r.id === po.id), false, 'Store-scoped tracker must exclude other store POs');
 
-    // Close remaining lines (partial + closeLine) -> reaches 100% and PO becomes 已入库
+    // Zero-received short-close on line 6 must be rejected (P0-01)
+    const zeroClose = await srv.api('POST', `/api/orders/purchase/${po.id}/receive`, {
+      wh: wh1.id,
+      date: '2026-12-18',
+      items: [{ lineId: po.items[6].lineId, productId: po.items[6].productId, qty: 0, diffReason: '差额结案', closeLine: true }],
+    });
+    assert.equal(zeroClose.status, 409, 'Zero-received short-close must be rejected');
+
+    // Close remaining lines (partial + closeLine on line 6 with qty 3) -> arrivedKinds=9, closedKinds=1, kindArrivalPct=90, arrivalStatus='closed', PO becomes 已入库
     const recv2 = await srv.api('POST', `/api/orders/purchase/${po.id}/receive`, {
       wh: wh1.id,
       date: '2026-12-18',
       items: [
         { lineId: po.items[5].lineId, productId: po.items[5].productId, qty: 6 },
-        { lineId: po.items[6].lineId, productId: po.items[6].productId, qty: 0, diffReason: '差额结案', closeLine: true },
+        { lineId: po.items[6].lineId, productId: po.items[6].productId, qty: 3, diffReason: '差额结案', closeLine: true },
         { lineId: po.items[7].lineId, productId: po.items[7].productId, qty: 10 },
         { lineId: po.items[8].lineId, productId: po.items[8].productId, qty: 10 },
         { lineId: po.items[9].lineId, productId: po.items[9].productId, qty: 10 },
       ],
     });
     assert.equal(recv2.status, 200);
-    assert.equal(recv2.body.arrival.kindArrivalPct, 100);
+    assert.equal(recv2.body.arrival.arrivedKinds, 9);
+    assert.equal(recv2.body.arrival.closedKinds, 1);
+    assert.equal(recv2.body.arrival.kindArrivalPct, 90);
+    assert.equal(recv2.body.arrival.arrivalStatus, 'closed');
     assert.equal(recv2.body.order.status, '已入库');
   } finally {
     await srv.close();
