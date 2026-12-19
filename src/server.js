@@ -275,7 +275,7 @@ const ORD = {
 };
 const ENTITY = {
   products: { name: '商品', required: { name: '商品名称' },
-    fields: { sku: ['s', '商品编码'], barcode: ['s', '条码'], name: ['s', '商品名称'], spec: ['s'], brand: ['s', '品牌'], category: ['s'], unit: ['s'], buyUnit: ['s', '默认采购单位'], saleUnit: ['s', '默认销售单位'], cost: ['p', '成本价'], price: ['p', '销售价'], stock: ['n', '期初库存'], safety: ['n', '安全库存'],
+    fields: { sku: ['s', '商品编码'], barcode: ['s', '条码'], name: ['s', '商品名称'], spec: ['s'], color: ['s', '颜色'], brand: ['s', '品牌'], category: ['s'], unit: ['s'], buyUnit: ['s', '默认采购单位'], saleUnit: ['s', '默认销售单位'], cost: ['p', '成本价'], price: ['p', '销售价'], stock: ['n', '期初库存'], safety: ['n', '安全库存'],
       batch: ['b'], serial: ['b'], dec: ['b'], shelfDays: ['n', '保质期天数'], weight: ['w', '重量'], size: ['z'], defaultBin: ['s', '默认货位'], remark: ['s'],
       regNo: ['s', '注册证号 / 备案号'], regHolder: ['s', '注册人 / 备案人'], manufacturer: ['s', '生产厂家'], prodLicense: ['s', '生产许可证号'], regExp: ['s', '注册证有效期'], firstStatus: ['s', '首营状态'] } },
   customers: { name: '客户', required: { name: '客户名称' },
@@ -284,7 +284,8 @@ const ENTITY = {
       bizLicense: ['s', '营业执照号'], licenseNo: ['s', '经营许可证 / 备案号'], licenseExp: ['s', '许可证有效期'], firstStatus: ['s', '首营状态'] } },
   suppliers: { name: '供应商', required: { name: '供应商名称' },
     fields: { paymentDays: ['n'], name: ['s'], contact: ['s'], phone: ['s'], email: ['s'], category: ['s'], address: ['s'], remark: ['s'],
-      openingBalance: ['n', '期初应付'], bizLicense: ['s', '营业执照号'], licenseNo: ['s', '经营 / 生产许可证号'], licenseExp: ['s', '许可证有效期'], firstStatus: ['s', '首营状态'] } },
+      openingBalance: ['n', '期初应付'], invoiceTitle: ['s', '开票抬头'], taxId: ['s', '纳税人识别号'], bankName: ['s', '开户银行'], bankAccount: ['s', '银行账号'], regAddress: ['s', '注册地址'], regPhone: ['s', '注册电话'],
+      bizLicense: ['s', '营业执照号'], licenseNo: ['s', '经营 / 生产许可证号'], licenseExp: ['s', '许可证有效期'], firstStatus: ['s', '首营状态'] } },
   employees: { name: '员工', required: { name: '姓名' },
     fields: { no: ['s'], name: ['s'], userId: ['s'], gender: ['s'], nationality: ['s', '国籍/地区'], birthday: ['s', '出生日期'], dept: ['s'], position: ['s'], phone: ['s'], idCard: ['s'], bankName: ['s', '开户行'], bankAccount: ['s', '银行卡号'], project: ['s', '关联项目'], payType: ['s', '计薪方式'], payCurrency: ['s', '工资币种'], payCycle: ['s', '发薪周期'], salary: ['n', '月薪'], dailyWage: ['n', '日薪'], commissionPct: ['n', '维修提成比例(%)'], tempRep: ['s', '临工代表'], joinDate: ['s'], status: ['s'] } },
   deliveries: { name: '门店配送 / 临时送货', required: { driver: '司机 / 送货人' },
@@ -4946,7 +4947,7 @@ function importProducts(ctx) {
         return;
       }
       if (!name) return err('新商品必须填写商品名称');
-      const np = { id: uid(), sku, name, spec: '', brand: '', category: '', unit: '个', price: 0, safety: 0, remark: '', ...fields, cost: canC && cost !== undefined ? cost : 0, stock: 0, createdAt: today() };
+      const np = { id: uid(), sku, name, spec: '', color: '', brand: '', category: '', unit: '个', price: 0, safety: 0, remark: '', ...fields, cost: canC && cost !== undefined ? cost : 0, stock: 0, createdAt: today() };
       put('products', np); bySku.set(sku, np); created++;
       if (stock > 0) moveStock(ctx, np, stock, '期初库存', '', 'Excel 导入', { price: np.cost });
     });
@@ -5823,8 +5824,10 @@ function cleanFinance(b, keep, previousCurrency = 'CNY') {
   if (!Number.isFinite(amount) || !(amount > 0) || !Number.isSafeInteger(Math.round(amount * 100))) fail('金额必须大于 0 且不能超出安全范围');
   if (!isDate(b.date)) fail('日期格式不正确');
   const cur = b.currency === undefined ? previousCurrency : str(b.currency, 8).toUpperCase();
-  if (!['CNY', 'PHP'].includes(cur)) fail('暂仅支持 CNY / PHP 币种');
-  if (cur === 'PHP' && !(getMeta('settings', {}).currency?.cnyToPhp > 0)) fail('请先在系统设置中开启多币种并配置人民币与菲律宾比索汇率');
+  const activeSalesCur = getMeta('settings', {}).currency?.sales || '';
+  const allowedCurs = ['CNY', ...(activeSalesCur && activeSalesCur !== 'CNY' ? [activeSalesCur] : ['PHP'])];
+  if (!allowedCurs.includes(cur)) fail(`暂仅支持 ${allowedCurs.join(' / ')} 币种`);
+  if (cur !== 'CNY' && !((getMeta('settings', {}).currency?.rate ?? getMeta('settings', {}).currency?.cnyToPhp) > 0 && activeSalesCur === cur)) fail(`请先在系统设置中开启多币种并配置人民币与 ${cur} 汇率`);
   const a = pickAccount(b, keep);
   return { date: b.date, type, category, amount, currency: cur, account: a.id, method: a.kind, note: str(b.note) };
 }
@@ -10211,18 +10214,25 @@ route('PUT', '/api/settings', ctx => {
   const s = getMeta('settings', {}), b = ctx.body, changes = [];
   if ('currency' in b) {
     let currency;
-    try { currency=FX.clean(b.currency); } catch(e) { fail(e.message); }
-    if(!s.legacySalesPHP){
-      const history=[...list('sales'),...list('salesReturns'),...list('quotations'),
-        ...list('partyPayments').filter(o=>o.partyType==='customer'),
-        ...list('finance').filter(o=>o.partyType==='customer'||['销售收款','销售退款','销售定金','客户预收款'].includes(o.category))];
-      if(history.some(o=>o.currency&&o.currency!=='PHP'))fail('已有明确非 PHP 的销售记录，请先核对原币，不能直接变更',409);
-      const count=history.filter(o=>!o.currency).length;
-      if(count&&b.confirmLegacySalesPHP!==true)fail('有 '+count+' 条未标币种销售或收款。请先核对历史金额，全部为 PHP 后再确认，人民币或混合币种请勿勾选',409);
-      if(count){s.legacySalesPHP=true;changes.push('已确认未标币种销售及收款按 PHP 解释，原金额不变');}
+    try { currency = FX.clean(b.currency); } catch (e) { fail(e.message); }
+    if (!currency) {
+      delete s.currency;
+      delete s.legacySalesPHP;
+      changes.push('已关闭外币并恢复默认人民币（CNY）');
+    } else {
+      const targetCur = currency.sales;
+      if (!s.legacySalesPHP) {
+        const history = [...list('sales'), ...list('salesReturns'), ...list('quotations'),
+          ...list('partyPayments').filter(o => o.partyType === 'customer'),
+          ...list('finance').filter(o => o.partyType === 'customer' || ['销售收款', '销售退款', '销售定金', '客户预收款'].includes(o.category))];
+        if (history.some(o => o.currency && o.currency !== targetCur)) fail(`已有明确非 ${targetCur} 的销售记录，请先核对原币，不能直接变更`, 409);
+        const count = history.filter(o => !o.currency).length;
+        if (count && b.confirmLegacySalesPHP !== true && b.confirmLegacySalesFX !== true) fail(`有 ${count} 条未标币种销售或收款。请先核对历史金额，全部为 ${targetCur} 后再确认，人民币或混合币种请勿勾选`, 409);
+        if (count) { s.legacySalesPHP = true; changes.push(`已确认未标币种销售及收款按 ${targetCur} 解释，原金额不变`); }
+      }
+      s.currency = currency;
+      changes.push(`采购/入库 CNY，销售 ${targetCur}；1 CNY = ${s.currency.rate} ${targetCur}`);
     }
-    s.currency=currency;
-    changes.push('采购/入库 CNY，销售 PHP；1 CNY = '+s.currency.cnyToPhp+' PHP');
   }
   if ('company' in b) { s.company = str(b.company, 100) || fail('公司名称不能为空'); changes.push('公司名称：' + s.company); }
   if ('tiandituKey' in b) { s.tiandituKey = cleanTdtKey(b.tiandituKey); changes.push('天地图Key已更新'); }
@@ -12052,7 +12062,7 @@ route('GET', '/api/invoices/pending', ctx => {
     const tot = orderTotal(o), done = invSum.get('purchase|' + o.id) || 0, left = round2(tot - done);
     if (left <= 0.001) continue;
     const s = getParty('suppliers', o.supplierId) || {};
-    out.push({ dir: 'in', orderKind: 'purchase', orderId: o.id, orderNo: o.no, date: o.date, partyId: s.id || '', partyName: s.name || '', taxId: s.taxId || '', orderAmount: tot, invoicedAmount: done, pendingAmount: left, status: o.status });
+    out.push({ dir: 'in', orderKind: 'purchase', orderId: o.id, orderNo: o.no, date: o.date, partyId: s.id || '', partyName: s.invoiceTitle || s.name || '', taxId: s.taxId || '', orderAmount: tot, invoicedAmount: done, pendingAmount: left, status: o.status });
   }
   for (const g of list('grainDocs')) {
     if (g.status !== '正常') continue;
@@ -13297,16 +13307,55 @@ route('POST', '/api/fixed-assets/depreciate', ctx => tx(() => {
     a.netValue = round2(Math.max(0, a.origValue - a.accumDep));
     const doneMonths = Array.isArray(a.depMonths) ? a.depMonths : (a.lastDepMonth ? [a.lastDepMonth] : []);
     a.depMonths = [...new Set([...doneMonths, month])].sort();
+    a.depAmounts = { ...(a.depAmounts || {}), [month]: step };
     a.lastDepMonth = a.depMonths[a.depMonths.length - 1];
     put('fixedAssets', a);
     totalDep = round2(totalDep + step);
     count++;
   }
   if (!count) fail(`${month} 没有需要计提折旧的在用资产（可能该月已计提、早于购置月份或已提足）`);
+  const acct = b.account ? pickAccount({ account: b.account }) : null;
   // 折旧属非现金费用：记入费用统计但不扣减任何资金账户余额
-  put('finance', { id: uid(), date: postingDate, type: 'expense', category: '固定资产折旧', amount: totalDep, account: '', method: '折旧摊销', nonCash: true, ref: 'ZJ-' + month, note: `${month} 固定资产月度折旧（${count} 项，非现金费用）`, operator: ctx.user.name });
+  put('finance', { id: uid(), date: postingDate, type: 'expense', category: '固定资产折旧', amount: totalDep, account: acct ? acct.id : '', method: acct ? acct.kind : '折旧摊销', nonCash: true, ref: 'ZJ-' + month, note: `${month} 固定资产月度折旧（${count} 项，非现金费用）`, operator: ctx.user.name });
   audit(ctx, '固定资产计提折旧', `${month} ${count}项 ¥${totalDep.toFixed(2)}`);
   return { month, count, totalDep };
+}), { perm: 'finance' });
+route('POST', '/api/fixed-assets/depreciate/undo', ctx => tx(() => {
+  const month = str((ctx.body || {}).month, 7);
+  if (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(month)) fail('折旧月份格式应为 YYYY-MM');
+  const fin = list('finance').find(f => f.ref === 'ZJ-' + month && f.category === '固定资产折旧');
+  const affected = list('fixedAssets').filter(a => Array.isArray(a.depMonths) ? a.depMonths.includes(month) : a.lastDepMonth === month);
+  if (!fin && !affected.length) fail(`${month} 没有已计提的固定资产折旧记录`, 404);
+  if (fin && list('vouchers').some(v => v.status !== '已作废' && (v.sourceId === fin.id || v.ref === fin.ref))) fail('该月折旧已生成会计凭证，请先在总账冲销凭证后再撤销', 409);
+  let reversed = 0;
+  for (const a of affected) {
+    const salvage = round2(a.origValue * (a.salvageRate || 0) / 100);
+    const maxDep = round2(Math.max(0, a.origValue - salvage));
+    const step = a.depAmounts && a.depAmounts[month] != null ? round2(Number(a.depAmounts[month]) || 0) : round2(maxDep / (a.lifeMonths || 36));
+    a.accumDep = round2(Math.max(0, (a.accumDep || 0) - step));
+    a.netValue = round2(Math.max(0, a.origValue - a.accumDep));
+    const doneMonths = (Array.isArray(a.depMonths) ? a.depMonths : (a.lastDepMonth ? [a.lastDepMonth] : [])).filter(m => m !== month);
+    a.depMonths = doneMonths;
+    if (a.depAmounts) { const nextMap = { ...a.depAmounts }; delete nextMap[month]; a.depAmounts = nextMap; }
+    a.lastDepMonth = doneMonths.length ? doneMonths[doneMonths.length - 1] : '';
+    put('fixedAssets', a);
+    reversed++;
+  }
+  if (fin) del('finance', fin.id);
+  audit(ctx, '撤销固定资产折旧', `${month} 回退 ${reversed} 项资产`);
+  return { month, reversed, ok: true };
+}), { perm: 'finance' });
+route('PUT', '/api/fixed-assets/depreciate/account', ctx => tx(() => {
+  const b = ctx.body || {}, month = str(b.month, 7);
+  if (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(month)) fail('折旧月份格式应为 YYYY-MM');
+  const fin = list('finance').find(f => f.ref === 'ZJ-' + month && f.category === '固定资产折旧') || fail(`${month} 没有已计提的折旧流水`, 404);
+  if (list('vouchers').some(v => v.status !== '已作废' && (v.sourceId === fin.id || v.ref === fin.ref))) fail('该月折旧已生成会计凭证，请先冲销凭证后再改挂账账户', 409);
+  const acct = b.account ? pickAccount({ account: b.account }) : null;
+  fin.account = acct ? acct.id : '';
+  fin.method = acct ? acct.kind : '折旧摊销';
+  put('finance', fin);
+  audit(ctx, '修改折旧挂账账户', `${month} -> ${acct ? acct.name : '无挂账账户'}`);
+  return fin;
 }), { perm: 'finance' });
 
 /* ---------- #21 工程结算（人工费 + 商品材料清单扣库存 + 杂项费用） ---------- */
@@ -13414,11 +13463,33 @@ route('POST', '/api/engjobs/:id/pay', ctx => tx(() => {
   const dt = isDate(b.date) ? b.date : today();
   o.paid = round2((o.paid || 0) + amount);
   o.discount = round2((o.discount || 0) + discount);
-  o.payLogs = [...(o.payLogs || []), { date: dt, receivable: unpaid, paid: amount, discount, account: acct.name, note: str(b.note, 200), operator: ctx.user.name }];
+  const finId = amount > 0 ? uid() : '';
+  o.payLogs = [...(o.payLogs || []), { id: uid(), finId, date: dt, receivable: unpaid, paid: amount, discount, account: acct.name, note: str(b.note, 200), operator: ctx.user.name }];
   if (amount > 0) {
-    put('finance', { id: uid(), date: dt, type: 'income', category: '工程收款', amount, account: acct.id, method: acct.kind, ref: o.no, note: (str(b.note, 200) || `工程结算 · ${o.name}`) + (discount > 0 ? `（优惠 ¥${discount.toFixed(2)}）` : ''), operator: ctx.user.name });
+    put('finance', { id: finId, date: dt, type: 'income', category: '工程收款', amount, account: acct.id, method: acct.kind, ref: o.no, note: (str(b.note, 200) || `工程结算 · ${o.name}`) + (discount > 0 ? `（优惠 ¥${discount.toFixed(2)}）` : ''), operator: ctx.user.name });
   }
   put('engJobs', o); audit(ctx, '工程收款', `${o.no} 实收¥${amount.toFixed(2)}${discount > 0 ? ` 优惠¥${discount.toFixed(2)}` : ''}`); return maskEngJob(ctx, o);
+}), { perm: engPerm });
+route('POST', '/api/engjobs/:id/pay/undo', ctx => tx(() => {
+  if (!ctx.perms.has('finance') && !ctx.perms.has('sales')) fail('撤销工程收款需要财务或销售权限', 403);
+  const o = get('engJobs', ctx.params.id) || fail('工程单不存在', 404), b = ctx.body || {};
+  if (!allParties(ctx) && o.creatorId !== ctx.user.id && (!o.customerId || !canSeeCustomer(get('customers', o.customerId), ctx))) fail('只能操作自己负责的工程单', 403);
+  if (o.status === '已作废') fail('已作废工程单无需撤销收款');
+  const logs = Array.isArray(o.payLogs) ? [...o.payLogs] : [];
+  if (!logs.length && !(o.paid > 0)) fail('该工程单暂无可撤销的收款记录');
+  const idx = b.payLogId ? logs.findIndex(x => x.id === b.payLogId) : (logs.length - 1);
+  if (logs.length && idx < 0) fail('未找到指定的收款记录', 404);
+  const target = logs.length ? logs.splice(idx, 1)[0] : { paid: round2(o.paid || 0), discount: 0, finId: '' };
+  const fin = (target.finId && get('finance', target.finId)) || list('finance').find(f => f.ref === o.no && ['工程收款', '工程定金'].includes(f.category) && Math.abs((+f.amount || 0) - (+target.paid || 0)) < 0.01);
+  if (fin && list('vouchers').some(v => v.status !== '已作废' && (v.sourceId === fin.id || v.ref === fin.ref))) fail('该笔收款已生成会计凭证，请先冲销凭证后再撤销', 409);
+  if (fin) del('finance', fin.id);
+  o.paid = round2(Math.max(0, (o.paid || 0) - (+target.paid || 0)));
+  o.discount = round2(Math.max(0, (o.discount || 0) - (+target.discount || 0)));
+  o.payLogs = logs;
+  if (o.paid <= 0 && o.status === '已结清') o.status = '已完工';
+  put('engJobs', o);
+  audit(ctx, '撤销工程收款', `${o.no} 撤销¥${(+target.paid || 0).toFixed(2)}`);
+  return maskEngJob(ctx, o);
 }), { perm: engPerm });
 route('POST', '/api/engjobs/:id/void', ctx => tx(() => {
   const o = get('engJobs', ctx.params.id) || fail('工程单不存在', 404);

@@ -10,10 +10,16 @@ const currencies = Object.freeze({
   AUD: ['澳元', 'A$', 'en-AU'], PHP: ['菲律宾比索', '₱', 'en-PH'],
 });
 function clean(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.purchase !== 'CNY' || raw.sales !== 'PHP') throw new Error('采购/入库币种须为 CNY，销售币种须为 PHP');
-  const value = String(raw.cnyToPhp ?? '').trim();
-  if (!/^\d+(?:\.\d{1,6})?$/.test(value) || !(Number(value) > 0 && Number(value) <= 1000000)) throw new Error('汇率须为大于 0、不超过 1000000 且最多六位小数的数值（1 CNY = ? PHP）');
-  return { purchase: 'CNY', sales: 'PHP', cnyToPhp: Number(value) };
+  if (raw === null || raw === false || (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw.disabled === true || String(raw.sales || '').toUpperCase() === 'CNY'))) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('币种配置格式不正确');
+  const purchase = String(raw.purchase || 'CNY').toUpperCase();
+  const salesCur = String(raw.sales || '').toUpperCase();
+  if (purchase !== 'CNY' || !salesCur || salesCur === 'CNY' || !currencies[salesCur]) throw new Error('采购/入库币种须为 CNY，销售币种须为有效外币（如 PHP / USD / EUR 等）');
+  const rawRate = raw.rate ?? raw.cnyToPhp;
+  const value = String(rawRate ?? '').trim();
+  if (!/^\d+(?:\.\d{1,6})?$/.test(value) || !(Number(value) > 0 && Number(value) <= 1000000)) throw new Error(`汇率须为大于 0、不超过 1000000 且最多六位小数的数值（1 CNY = ? ${salesCur}）`);
+  const num = Number(value);
+  return { purchase: 'CNY', sales: salesCur, rate: num, cnyToPhp: num };
 }
 const sales = settings => settings.currency?.sales || 'CNY';
 function kind(settings, name, o = {}) {
@@ -28,8 +34,10 @@ function finance(settings, f) {
 function convertCents(cents, from, to, settings) {
   if (!Number.isSafeInteger(cents)) throw new Error('换算金额须为安全整数分');
   if (from === to) return cents;
-  if (!settings.currency || !['CNY','PHP'].includes(from) || !['CNY','PHP'].includes(to)) throw new Error('未配置 '+from+' → '+to+' 汇率');
-  const rate = BigInt(Math.round(clean(settings.currency).cnyToPhp * 1000000));
+  const active = settings.currency?.sales;
+  const activeRate = settings.currency?.rate ?? settings.currency?.cnyToPhp;
+  if (!settings.currency || !active || !(activeRate > 0) || !['CNY', active].includes(from) || !['CNY', active].includes(to)) throw new Error('未配置 '+from+' → '+to+' 汇率');
+  const rate = BigInt(Math.round(clean(settings.currency).rate * 1000000));
   const num = BigInt(Math.abs(cents)) * (from === 'CNY' ? rate : 1000000n), den = from === 'CNY' ? 1000000n : rate;
   const result = (cents < 0 ? -1 : 1) * Number((num + den / 2n) / den);
   if (!Number.isSafeInteger(result)) throw new Error('换算金额超出精确范围');
