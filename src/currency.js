@@ -31,20 +31,31 @@ function kind(settings, name, o = {}) {
 function finance(settings, f) {
   return f.currency || (f.partyType === 'customer' || ['销售收款','销售退款','销售定金','客户预收款'].includes(f.category) ? sales(settings) : 'CNY');
 }
-function convertCents(cents, from, to, settings) {
+function resolveRate(from, to, settings, fallbackRate = 0) {
+  const foreign = from === 'CNY' ? to : to === 'CNY' ? from : '';
+  if (!foreign || !currencies[foreign]) return 0;
+  const active = settings?.currency?.sales;
+  const activeRate = Number(settings?.currency?.rate ?? settings?.currency?.cnyToPhp);
+  if (active === foreign && activeRate > 0) return activeRate;
+  const fb = Number(fallbackRate);
+  if (Number.isFinite(fb) && fb > 0 && fb <= 1000000) return fb;
+  const hist = Number(settings?.historicalRates?.[foreign]);
+  if (Number.isFinite(hist) && hist > 0 && hist <= 1000000) return hist;
+  return 0;
+}
+function convertCents(cents, from, to, settings, fallbackRate = 0) {
   if (!Number.isSafeInteger(cents)) throw new Error('换算金额须为安全整数分');
   if (from === to) return cents;
-  const active = settings.currency?.sales;
-  const activeRate = settings.currency?.rate ?? settings.currency?.cnyToPhp;
-  if (!settings.currency || !active || !(activeRate > 0) || !['CNY', active].includes(from) || !['CNY', active].includes(to)) throw new Error('未配置 '+from+' → '+to+' 汇率');
-  const rate = BigInt(Math.round(clean(settings.currency).rate * 1000000));
+  const r = resolveRate(from, to, settings, fallbackRate);
+  if (!(r > 0)) throw new Error('未配置 '+from+' → '+to+' 汇率');
+  const rate = BigInt(Math.round(r * 1000000));
   const num = BigInt(Math.abs(cents)) * (from === 'CNY' ? rate : 1000000n), den = from === 'CNY' ? 1000000n : rate;
   const result = (cents < 0 ? -1 : 1) * Number((num + den / 2n) / den);
   if (!Number.isSafeInteger(result)) throw new Error('换算金额超出精确范围');
   return result;
 }
-const convert = (amount, from, to, settings) => convertCents(money.cents(Number(amount).toFixed(6)), from, to, settings) / 100;
-const unit = (amount, from, to, settings) => convertCents(Math.round(Number(amount)*10000),from,to,settings)/10000;
+const convert = (amount, from, to, settings, fallbackRate = 0) => convertCents(money.cents(Number(amount).toFixed(6)), from, to, settings, fallbackRate) / 100;
+const unit = (amount, from, to, settings, fallbackRate = 0) => convertCents(Math.round(Number(amount)*10000),from,to,settings,fallbackRate)/10000;
 function format(amount, code = 'CNY') {
   const c = currencies[code]; if (!c) throw new Error('不支持的币种');
   const n = Number(amount) || 0;

@@ -664,11 +664,13 @@ const CURRENCIES = {CNY:['人民币','¥','zh-CN'],USD:['美元','US$','en-US'],
 const salesCurrency = () => db.settings.currency?.sales || 'CNY';
 const currencyFor = (kind,o={}) => o.currency || (/^sales/.test(kind)||kind==='quotation'||kind==='out'&&(o.srcOrderKind==='sales'||o.items?.some(i=>i.sale!=null)) ? salesCurrency() : 'CNY');
 const financeCurrency = f => f.currency || (f.partyType==='customer'||['销售收款','销售退款','销售定金','客户预收款'].includes(f.category)?salesCurrency():'CNY');
-function convertCurrency(amount,from,to,digits=2) {
+function convertCurrency(amount,from,to,digits=2,fallbackRate=0) {
   if(from===to)return +amount||0;
+  const foreign = from==='CNY'?to:to==='CNY'?from:'';
   const active=db.settings.currency?.sales;
-  const r=db.settings.currency?.rate ?? db.settings.currency?.cnyToPhp;
-  if(!(r>0)||!active||![from,to].every(c=>['CNY',active].includes(c)))throw new Error('未配置 '+from+' → '+to+' 汇率');
+  const activeR=Number(db.settings.currency?.rate ?? db.settings.currency?.cnyToPhp);
+  const r = (foreign && active===foreign && activeR>0) ? activeR : (Number(fallbackRate)>0 ? Number(fallbackRate) : Number(db.settings.historicalRates?.[foreign]||0));
+  if(!(r>0)||!foreign)throw new Error('未配置 '+from+' → '+to+' 汇率');
   const scale=10**digits,cents=Math.round((Math.abs(+amount||0)+Number.EPSILON)*scale),rate=BigInt(Math.round(r*1000000));
   if(!Number.isSafeInteger(cents))throw new Error('换算金额超出精确范围');
   const numerator=BigInt(cents)*(from==='CNY'?rate:1000000n),den=from==='CNY'?1000000n:rate;
@@ -686,7 +688,7 @@ const salesUnitCost=n=>convertCurrency(n,'CNY',salesCurrency(),4);
 const salesCost = n => convertCurrency(n,'CNY',salesCurrency());
 const globalBookMoney=(n,c)=>money(n,c);
 const globalFinanceMoney=(n,f={})=>money(n,financeCurrency(f));
-const financeBase = f => convertCurrency(f.amount,financeCurrency(f),'CNY');
+const financeBase = f => convertCurrency(f.amount,financeCurrency(f),'CNY',2,f.exchangeRate||0);
 const financeSales = f => convertCurrency(f.amount,financeCurrency(f),salesCurrency());
 const num = n => (+n || 0).toLocaleString('zh-CN', {maximumFractionDigits: 4});
 const pad = n => String(n).padStart(2, '0');
@@ -5355,7 +5357,7 @@ function orderInvoiceMeta(kind, o) {
     const latestDate = active.map(i => String(i.date || '').slice(0, 10)).filter(Boolean).sort().pop() || '';
     const invoicedAmount = +sum(active, i => +i.amount || 0).toFixed(2);
     const orderAmount = +Math.max(0, Number(typeof orderTotal === 'function' ? orderTotal(o) : 0) || 0).toFixed(2);
-    const state = !count ? 'none' : (orderAmount > 0 && invoicedAmount + 0.01 < orderAmount ? 'partial' : 'full');
+    const state = !count ? 'none' : (orderAmount > 0 && +(orderAmount - invoicedAmount).toFixed(2) > 0.001 ? 'partial' : 'full');
     const label = isPurchase
       ? (state === 'full' ? '已收票' : state === 'partial' ? '部分收票' : '未收票')
       : (state === 'full' ? '已开票' : state === 'partial' ? '部分开票' : '未开票');
@@ -16488,7 +16490,19 @@ function pageSettings() {
       </div>
       <div style="margin-top:16px;text-align:right"><button class="btn" data-act="savePrefs">${ic('check')}保存偏好</button></div>
       ${isAdmin() ? `<div class="setting-row" style="margin-top:12px;border-top:1px solid var(--border)"><div class="sr-group" style="flex:1"><b>公司名称</b><small>显示在单据抬头，所有用户共享</small>
-        <div style="display:flex;gap:8px;margin-top:6px"><input class="select" style="flex:1" id="sCompany" value="${esc(st.company)}"><button class="btn primary" data-act="saveCompany">保存</button></div></div></div>` : ''}
+        <div style="display:flex;gap:8px;margin-top:6px"><input class="select" style="flex:1" id="sCompany" value="${esc(st.company)}"><button class="btn primary" data-act="saveCompany">保存</button></div></div></div>
+        <div class="setting-row" style="margin-top:12px;border-top:1px solid var(--border)"><div class="sr-group" style="flex:1"><b>公司开票与合同签章资料</b><small>自动填充合同打印甲方/乙方双栏签章与银行账户信息</small>
+        <div class="form-grid" style="margin-top:8px">
+          <label class="field"><span>开票抬头</span><input id="sInvTitle" value="${esc(st.invoiceTitle || '')}" placeholder="留空默认公司名称"></label>
+          <label class="field"><span>税号 / 统一社会信用代码</span><input id="sTaxId" value="${esc(st.taxId || '')}"></label>
+          <label class="field"><span>法定代表人 / 委托代理人</span><input id="sLegalRep" value="${esc(st.legalRep || '')}"></label>
+          <label class="field"><span>联系电话</span><input id="sRegPhone" value="${esc(st.regPhone || '')}"></label>
+          <label class="field"><span>电子邮箱</span><input id="sEmail" value="${esc(st.email || '')}"></label>
+          <label class="field"><span>开户银行</span><input id="sBankName" value="${esc(st.bankName || '')}"></label>
+          <label class="field"><span>银行账号</span><input id="sBankAccount" value="${esc(st.bankAccount || '')}"></label>
+          <label class="field"><span>注册 / 办公地址</span><input id="sRegAddr" value="${esc(st.regAddress || '')}"></label>
+        </div>
+        <div style="margin-top:8px;text-align:right"><button class="btn primary" data-act="saveCompanyProfile">保存签章与开户资料</button></div></div></div>` : ''}
     </div></div></div>
     ${isAdmin() ? `<div class="card" style="margin-top:16px"><div class="card-head"><h3>多币种与汇率（采购 CNY / 销售外币）</h3></div><div class="card-body">
       <p>采购、入库和库存成本：CNY；销售、销售退货、商品售价和标签可切换为 PHP / USD / EUR 等外币，也可随时一键恢复默认人民币（CNY）。</p>
@@ -19735,6 +19749,16 @@ const A = {
   basicDictManage: () => basicDictManage(),
   saveOverTol: () => mutate('PUT', '/api/settings', {overTolerancePct:+$('#sOverTol').value || 0, allowNegativeStock:!!($('#sAllowNeg') && $('#sAllowNeg').checked), hideStockDocPrice:!!($('#sHideDocPrice') && $('#sHideDocPrice').checked), allowExpiredBatchSale:!!($('#sAllowExpiredSale') && $('#sAllowExpiredSale').checked)}, '容差与仓库设置已保存'),
   expFlowModal: () => expFlowModal(),
+  saveCompanyProfile: () => mutate('PUT', '/api/settings', {
+    invoiceTitle: $('#sInvTitle')?.value.trim() || '',
+    taxId: $('#sTaxId')?.value.trim() || '',
+    legalRep: $('#sLegalRep')?.value.trim() || '',
+    regPhone: $('#sRegPhone')?.value.trim() || '',
+    email: $('#sEmail')?.value.trim() || '',
+    bankName: $('#sBankName')?.value.trim() || '',
+    bankAccount: $('#sBankAccount')?.value.trim() || '',
+    regAddress: $('#sRegAddr')?.value.trim() || '',
+  }, '公司签章与开户资料已保存'),
   saveCurrency: async () => { const salesCur = $('#fxSales')?.value || 'PHP', rate = $('#fxRate').value; const payload = salesCur === 'PHP' ? { purchase: 'CNY', sales: 'PHP', cnyToPhp: rate } : { purchase: 'CNY', sales: salesCur, rate, cnyToPhp: rate }; await mutate('PUT','/api/settings',{currency:payload,...($('#fxLegacy')?.checked?{confirmLegacySalesPHP:true,confirmLegacySalesFX:true}:{})},`汇率已保存（1 CNY = ${rate} ${salesCur}），成本和利润已按新汇率重算`); },
   resetCurrency: () => confirmBox('确定关闭外币并恢复默认人民币（CNY）吗？历史单据原金额不变，界面与新单据将恢复人民币口径。', () => mutate('PUT', '/api/settings', { currency: null }, '已关闭外币并恢复人民币（CNY）')),
   payRedo: val => { const [kind, oid, fid] = split(val); const f = byId(db.finance, fid); confirmBox(`确定撤销这笔 ${f ? money(f.amount, financeCurrency(f)) : ''} 收款并立即重新选择账户收款吗？`, async () => { await api('DELETE', `/api/orders/${kind}/${oid}/pay/${fid}`); await reload(); render(); orderPay(kind, oid); toast('原收款已撤销，请选择新账户重新收款'); }); },

@@ -209,7 +209,8 @@ test('#84-#96 backend full E2E: color, admin seals/vehicles, mixed pay, eng undo
     const flConfirmed = mustOk(await req(srv.baseUrl, 'PUT', `/api/farm-logs/${flDraft.id}`, {
       task: '除草正式记录', confirm: true
     }, token), '#96 farm draft confirm');
-    assert.equal(flConfirmed.status, '已确认');
+    assert.equal(flConfirmed.status, '待确认');
+    assert.equal(flConfirmed.approval?.state, 'pending');
     assert.equal(flConfirmed.task, '除草正式记录');
 
     // #85 Admin seals & vehicles with approval workflow

@@ -151,7 +151,7 @@ exports.createGapFeatures = function (d) {
   function taxPortion(o,line,qty,kind,exclude,currentQty=0) {
     if(!line?.tax)return null;
     const index=o.items.indexOf(line), docs=list('stockDocs').filter(x=>x.id!==exclude&&x.srcOrderId===o.id&&['正常','待审核'].includes(x.status));
-    const prior=docs.flatMap(x=>x.items||[]).filter(x=>x.sourceLineId?x.sourceLineId===line.lineId:x.sourceLine===index), used=prior.reduce((a,x)=>a+x.qty,0)+currentQty;
+    const prior=docs.flatMap(x=>x.items||[]).filter(x=>x.sourceLineId?x.sourceLineId===line.lineId:x.sourceLine===index), used=prior.reduce((a,x)=>a+(x.bundleProductId?(+x.bundleQty||0):x.qty),0)+currentQty;
     if(used+qty>line.qty+1e-8)fail('税价明细不允许超量履约');
     const out={...line.tax};
     for(const key of ['grossCents','netCents','taxCents','deductibleCents','inventoryCents','freightGrossCents','freightNetCents'])out[key]=line.tax[key]==null?null:money.portion(line.tax[key],used+qty,line.qty)-money.portion(line.tax[key],used,line.qty);
