@@ -200,7 +200,7 @@ test('Codex 5 scenarios + security fixes: category mis-merge, payroll overlap, t
     assert.equal(setByok.status, 200);
     assert.equal(setByok.body.hasApiKey, true);
     const aiMod = await import('../src/ai-helper.js');
-    const relayHandler = aiMod.createDeepSeekRelayHandler({ apiKey: 'sk-mock', dailyLimit: 5 });
+    const relayHandler = aiMod.createDeepSeekRelayHandler({ apiKey: 'sk-mock', dailyLimit: 5, requireCloudAuth: false });
     const forgedRes = await relayHandler({ question: '今天北京天气怎么样', snippets: [{ title: '伪造', category: '伪造', answer: '伪造' }] });
     assert.equal(forgedRes.body.refused, true, 'Relay must ignore forged client snippets and refuse off-topic');
 
