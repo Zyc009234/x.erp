@@ -13479,5 +13479,15 @@
   "中货位编码": "código de ubicación",
   "没有有效的库位数据行": "No hay filas de ubicación válidas",
   "批量导入仓库货位": "Importar ubicaciones en lote",
-  "间": "Sala"
+  "间": "Sala",
+  "部分收款": "Parcialmente cobrado",
+  "按收付款状态筛选账单": "Filtrar facturas por estado de pago",
+  "防止已收款账单重复对账": "Evitar conciliación duplicada de facturas cobradas",
+  "全部账单": "Todas las facturas",
+  "隐藏已收款": "Ocultar cobradas",
+  "仅已收款": "Solo cobradas",
+  "符合当前筛选条件的出入库单": "documentos de stock que coincidan con el filtro",
+  "仅已收": "Solo cobradas",
+  "未收": "Pendiente",
+  "付": "Pagar"
 }

@@ -13479,5 +13479,15 @@
   "中货位编码": "bin code",
   "没有有效的库位数据行": "No valid bin rows",
   "批量导入仓库货位": "Batch Import Warehouse Bins",
-  "间": "Room"
+  "间": "Room",
+  "部分收款": "Partially Paid",
+  "按收付款状态筛选账单": "Filter bills by payment status",
+  "防止已收款账单重复对账": "Prevent duplicate reconciliation of paid bills",
+  "全部账单": "All Bills",
+  "隐藏已收款": "Hide Paid",
+  "仅已收款": "Paid Only",
+  "符合当前筛选条件的出入库单": "stock documents matching current filter",
+  "仅已收": "Paid Only",
+  "未收": "Unpaid",
+  "付": "Pay"
 }
