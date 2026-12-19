@@ -1393,6 +1393,31 @@ function confirmBox(msg, onOk, {title = '确认操作', danger = true, okText = 
   <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn ${danger ? 'danger' : 'primary'}" id="cOk">${okText}</button></div>`, 'sm');
   $('#cOk').onclick = () => { closeModal(); onOk(); };
 }
+function prodSearchOpts(list, labelFn) {
+  return (list || []).map(p => {
+    const label = labelFn ? labelFn(p) : `${p.sku ? p.sku + ' · ' : ''}${p.name}${p.spec ? ' (' + p.spec + ')' : ''}`;
+    const meta = [p.sku, p.name, p.spec, p.barcode, p.brand, p.category].filter(Boolean).join(' ');
+    return [p.id, label, meta];
+  });
+}
+function filterSearchableOpts(opts, query, limit = 80) {
+  const q = String(query || '').trim().toLowerCase();
+  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+  const matched = [];
+  for (const o of (opts || [])) {
+    if (!tokens.length) { matched.push(o); continue; }
+    const hay = ((o.l || '') + ' ' + (o.s || '')).toLowerCase();
+    if (tokens.every(t => hay.includes(t))) matched.push(o);
+  }
+  return { items: matched.slice(0, limit), total: matched.length };
+}
+function fselectHtml({ name = '', id = '', value = '', opts = [], ph = '输入编码 / 名称 / 规格搜索…', dis = '', extraAttrs = '' } = {}) {
+  const norm = (opts || []).map(o => Array.isArray(o)
+    ? { v: String(o[0] ?? ''), l: String(o[1] ?? o[0] ?? ''), s: String(o[2] ?? o[1] ?? '') }
+    : { v: String(o ?? ''), l: String(o ?? ''), s: String(o ?? '') });
+  const cur = norm.find(o => o.v === String(value ?? '')) || null;
+  return `<div class="pcombo fselect" data-fselect="${esc(name || id)}"><input type="hidden"${id ? ` id="${esc(id)}"` : ''}${name ? ` name="${esc(name)}"` : ''} value="${esc(cur ? cur.v : '')}" ${extraAttrs}><input type="text" class="fselect-in" value="${esc(cur ? cur.l : '')}" placeholder="${esc(ph)}" autocomplete="off" ${dis}>${dis ? '' : '<button type="button" class="pcombo-clr fselect-tog" tabindex="-1" aria-label="展开选项">▾</button>'}<div class="pcombo-drop"></div><span class="fselect-data" hidden>${esc(JSON.stringify(norm))}</span></div>`;
+}
 function fieldHtml(f, d) {
   const defVal = typeof f.def === 'function' ? f.def() : f.def;
   const v = d[f.n] ?? defVal ?? '', dis = f.disabled ? 'disabled' : '';
@@ -1400,6 +1425,9 @@ function fieldHtml(f, d) {
   if (f.type === 'multiselect') {
     const opts=typeof f.opts==='function'?f.opts():f.opts, selected=Array.isArray(v)?v:[];
     input='<div class="multi-choices">'+opts.filter(o=>(Array.isArray(o)?o[0]:o)!=='').map(o=>{const [a,b]=Array.isArray(o)?o:[o,o];return `<label><input type="checkbox" name="${f.n}" value="${esc(a)}" ${selected.includes(a)?'checked':''} ${dis}> ${esc(b)}</label>`;}).join(' ')+'</div>';
+  } else if (f.type === 'searchable' || (f.type === 'select' && f.searchable)) {
+    const opts = typeof f.opts === 'function' ? f.opts() : f.opts;
+    input = fselectHtml({ name: f.n, value: v, opts, ph: f.ph || '输入编码 / 名称 / 规格搜索…', dis });
   } else if (f.type === 'select') {
     const opts = typeof f.opts === 'function' ? f.opts() : f.opts;
     input = `<select name="${f.n}" ${dis}>${opts.map(o => { const [a, b] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(a)}" ${String(a) === String(v) ? 'selected' : ''}>${esc(b)}</option>`; }).join('')}</select>`;
@@ -1417,7 +1445,12 @@ function readForm(fields) {
     if (f.disabled) continue;
     const el = document.querySelector(`#mform [name="${f.n}"]`);
     const v = f.type === 'multiselect' ? [...document.querySelectorAll(`#mform [name="${f.n}"]`)].filter(e=>e.checked).map(e=>e.value) : el.value.trim();
-    if (f.req && (Array.isArray(v)?!v.length:v === '')) { el.classList.add('err'); el.focus(); toast('请填写' + f.l.replace(/（.*/, ''), 'error'); return null; }
+    if (f.req && (Array.isArray(v)?!v.length:v === '')) {
+      const target = el.type === 'hidden' ? (el.closest('.fselect')?.querySelector('.fselect-in') || el) : el;
+      target.classList.add('err'); target.focus();
+      toast('请' + (el.type === 'hidden' ? '选择' : '填写') + f.l.replace(/（.*/, ''), 'error');
+      return null;
+    }
     out[f.n] = f.type === 'number' ? (+v || 0) : v;
   }
   return out;
@@ -1490,6 +1523,109 @@ function wireFormCombos(root) {
       });
     }
   });
+  root.querySelectorAll('.fselect').forEach((box, boxIndex) => {
+    const hid = box.querySelector('input[type="hidden"]'), inp = box.querySelector('.fselect-in'), drop = box.querySelector('.pcombo-drop'), dataEl = box.querySelector('.fselect-data'), tog = box.querySelector('.fselect-tog');
+    if (!hid || !inp || !drop || !dataEl || inp.disabled || box.dataset.fselectWired) return;
+    box.dataset.fselectWired = '1';
+    let opts = [];
+    try { opts = JSON.parse(dataEl.textContent || '[]'); } catch { opts = []; }
+    const byVal = new Map(opts.map(o => [o.v, o]));
+    let blurT = 0, active = -1, rendered = [];
+    drop.id = drop.id || 'fselect-list-' + boxIndex + '-' + Math.random().toString(36).slice(2, 6);
+    drop.setAttribute('role', 'listbox');
+    inp.setAttribute('role', 'combobox');
+    inp.setAttribute('aria-controls', drop.id);
+    inp.setAttribute('aria-autocomplete', 'list');
+    inp.setAttribute('aria-expanded', 'false');
+    const close = () => { drop.classList.remove('open'); inp.setAttribute('aria-expanded', 'false'); inp.removeAttribute('aria-activedescendant'); active = -1; };
+    const syncHighlight = () => {
+      const els = [...drop.querySelectorAll('.pcombo-opt[data-val]')];
+      els.forEach((el, i) => { el.classList.toggle('hi', i === active); el.setAttribute('aria-selected', String(i === active)); });
+      if (active >= 0 && els[active]) {
+        inp.setAttribute('aria-activedescendant', els[active].id);
+        if (typeof els[active].scrollIntoView === 'function') els[active].scrollIntoView({ block: 'nearest' });
+      } else inp.removeAttribute('aria-activedescendant');
+    };
+    const draw = (showAll = false) => {
+      const kw = showAll ? '' : inp.value.trim();
+      const { items, total } = filterSearchableOpts(opts, kw, 80);
+      rendered = items;
+      if (!items.length) {
+        drop.innerHTML = '<div class="pcombo-opt" style="color:var(--muted);cursor:default">未找到匹配商品，请换个关键词</div>';
+        active = -1;
+      } else {
+        const curV = hid.value;
+        drop.innerHTML = items.map((o, i) => `<div role="option" aria-selected="false" id="${drop.id}-opt-${i}" class="pcombo-opt${o.v === curV ? ' on' : ''}" data-val="${esc(o.v)}"><b>${esc(o.l)}</b></div>`).join('')
+          + (total > items.length ? `<div class="pcombo-opt" style="color:var(--muted);font-size:12px;cursor:default">显示前 ${items.length} / 共 ${total} 项，继续输入编码/名称/规格缩小范围…</div>` : '');
+        active = (!showAll && kw) ? 0 : items.findIndex(o => o.v === curV);
+      }
+      inp.setAttribute('aria-expanded', 'true');
+      drop.classList.add('open');
+      syncHighlight();
+    };
+    const choose = val => {
+      clearTimeout(blurT);
+      const item = byVal.get(String(val ?? ''));
+      const prev = hid.value;
+      hid.value = item ? item.v : '';
+      inp.value = item ? item.l : '';
+      inp.classList.remove('err');
+      close();
+      if (hid.value !== prev) hid.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    inp.addEventListener('keydown', e => {
+      if (e.isComposing) return;
+      if (e.key === 'Escape') {
+        if (drop.classList.contains('open')) { e.preventDefault(); e.stopPropagation(); }
+        const cur = byVal.get(hid.value);
+        inp.value = cur ? cur.l : '';
+        close();
+        return;
+      }
+      if (e.key === 'Tab') { close(); return; }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!drop.classList.contains('open')) draw(true);
+        if (!rendered.length) return;
+        active = active < 0 ? (e.key === 'ArrowDown' ? 0 : rendered.length - 1) : (active + (e.key === 'ArrowDown' ? 1 : -1) + rendered.length) % rendered.length;
+        syncHighlight();
+      } else if (e.key === 'Enter' && drop.classList.contains('open')) {
+        const pick = active >= 0 && rendered[active] ? rendered[active] : (rendered.length === 1 ? rendered[0] : null);
+        if (pick) { e.preventDefault(); choose(pick.v); }
+      }
+    });
+    inp.addEventListener('focus', () => { clearTimeout(blurT); draw(true); });
+    inp.addEventListener('click', () => { clearTimeout(blurT); draw(true); });
+    inp.addEventListener('input', () => {
+      const cur = byVal.get(hid.value);
+      if (!cur || inp.value.trim() !== cur.l) hid.value = '';
+      inp.classList.remove('err');
+      draw(false);
+    });
+    inp.addEventListener('blur', () => {
+      blurT = setTimeout(() => {
+        close();
+        const cur = byVal.get(hid.value);
+        if (cur) inp.value = cur.l;
+      }, 160);
+    });
+    drop.addEventListener('mousedown', e => e.preventDefault());
+    drop.addEventListener('click', e => {
+      const item = e.target.closest('.pcombo-opt[data-val]');
+      if (!item) return;
+      e.preventDefault(); e.stopPropagation();
+      choose(item.dataset.val);
+    });
+    if (tog) {
+      tog.addEventListener('mousedown', e => e.preventDefault());
+      tog.addEventListener('click', e => {
+        e.preventDefault();
+        clearTimeout(blurT);
+        if (drop.classList.contains('open')) close();
+        else { inp.focus(); draw(true); }
+      });
+    }
+  });
 }
 function formModal({title, fields, data = {}, onSubmit, okText = '保存', size = ''}) {
   openModal(`${modalHead(title)}<form id="mform" class="m-body form-grid" onsubmit="return false">${fields.map(f => fieldHtml(f, data)).join('')}</form>
@@ -1500,7 +1636,7 @@ function formModal({title, fields, data = {}, onSubmit, okText = '保存', size 
     const b = $('#mOk'); b.disabled = true;
     try { await onSubmit(v); } catch(e) { toast(e.message,'error'); } finally { b.disabled = false; }
   };
-  const first = $('#mform input:not([disabled]),#mform select'); if (first && !first.closest('.fcombo')) first.focus();
+  const first = $('#mform input:not([disabled]):not([type="hidden"]),#mform select'); if (first && !first.closest('.fcombo') && !first.closest('.fselect')) first.focus();
 }
 function csvCell(value) {
   let text = String(value ?? '');
@@ -2522,7 +2658,7 @@ function renderOutsourceOrders(tabHtml) {
       data: { date: today(), qty: 1, unitFee: 0, wh: META.defaultWh, supplierId: db.suppliers[0].id, productId: db.products[0].id },
       fields: [
         { n: 'supplierId', l: '外协加工商', type: 'select', req: 1, opts: db.suppliers.map(s => [s.id, s.name]) },
-        { n: 'productId', l: '外协成品（有 BOM 将自动带出原料）', type: 'select', req: 1, opts: db.products.map(p => [p.id, p.sku + ' ' + p.name]) },
+        { n: 'productId', l: '外协成品（有 BOM 将自动带出原料）', type: 'select', searchable: true, req: 1, ph: '输入商品编码 / 名称 / 规格搜索…', opts: prodSearchOpts(db.products) },
         { n: 'qty', l: '加工数量', type: 'number', req: 1 },
         { n: 'unitFee', l: '单位加工费（元）', type: 'number' },
         { n: 'wh', l: '发料 / 收货仓库', type: 'select', opts: whs().map(w => [w.id, w.name]) },
@@ -2549,7 +2685,7 @@ function productionNew(productId) {
   if (!products.length) { toast('请先在商品管理维护成品 BOM', 'error'); return; }
   const idempotencyKey = uid() + uid();
   formModal({title:'从商品 BOM 创建生产订单', okText:'创建订单', data:{productId:productId || products[0].id, qty:1, date:today(), issueWh:META.defaultWh, receiptWh:META.defaultWh}, fields:[
-    {n:'productId', l:'成品（使用现有 BOM）', type:'select', opts:products.map(p => [p.id, p.sku + ' ' + p.name]), req:true, span:1},
+    {n:'productId', l:'成品（使用现有 BOM）', type:'select', searchable:true, ph:'输入商品编码 / 名称 / 规格搜索…', opts:prodSearchOpts(products), req:true, span:1},
     {n:'qty', l:'计划产量（基本单位，整数）', type:'number', req:true}, {n:'date', l:'订单日期', type:'date', req:true},
     {n:'issueWh', l:'领料仓', type:'select', opts:whs().map(w => [w.id, w.name])},
     {n:'receiptWh', l:'完工入库仓', type:'select', opts:whs().map(w => [w.id, w.name])},
@@ -6040,7 +6176,7 @@ function pmProduce(t) {
     '从现有 BOM 创建生产订单',
     'production-orders',
     [
-      { n: 'productId', l: '成品', type: 'select', opts: products.map((p) => [p.id, p.name]) },
+      { n: 'productId', l: '成品', type: 'select', searchable: true, ph: '输入商品编码 / 名称 / 规格搜索…', opts: prodSearchOpts(products) },
       { n: 'qty', l: '数量', type: 'number' },
       { n: 'date', l: '日期', type: 'date' },
       { n: 'issueWh', l: '领料仓', type: 'select', opts: whs().map((w) => [w.id, w.name]) },
@@ -10554,10 +10690,12 @@ function assembleModal() {
   const prods = db.products.filter(p => !p.serial);
   if (prods.length < 2) return toast('请先在商品管理中至少准备 2 个非序列号商品', 'error');
   const comps = [{ productId: prods[1].id, qty: 1, price: prods[1].cost || 0 }];
+  const targetOpts = prodSearchOpts(prods, p => `${p.sku ? p.sku + ' · ' : ''}${p.name}${p.spec ? ' (' + p.spec + ')' : ''}（库${p.stock}${p.unit || ''}）`);
+  const compOpts = prodSearchOpts(prods, p => `${p.sku ? p.sku + ' · ' : ''}${p.name}${p.spec ? ' (' + p.spec + ')' : ''}（库${p.stock}）`);
   openModal(`${modalHead('库存组装 / 拆卸（自由组合 A+B→C 自动核算单价）')}<div class="m-body">
     <div class="form-grid">
       <label class="field"><span>操作方式</span><select id="asMode"><option value="assemble">组装（扣减原料 → 入库成品/礼包）</option><option value="disassemble">拆卸（扣减成品 → 还原原料入库）</option></select></label>
-      <label class="field"><span>目标成品 / 礼包商品 <i>*</i></span><select id="asTarget">${prods.map(p => `<option value="${p.id}">${esc(p.sku ? p.sku + ' ' : '')}${esc(p.name)}（库${p.stock}${esc(p.unit)}）</option>`).join('')}</select></label>
+      <label class="field"><span>目标成品 / 礼包商品 <i>*</i></span>${fselectHtml({ id: 'asTarget', value: prods[0].id, opts: targetOpts, ph: '输入商品编码 / 名称 / 规格搜索…' })}</label>
       <label class="field"><span>目标数量 <i>*</i></span><input id="asQty" type="number" min="0.01" step="any" value="1"></label>
       ${multiWh() ? `<label class="field"><span>仓库</span><select id="asWh">${whOpts(META.defaultWh)}</select></label>` : ''}
       <label class="field"><span>日期</span><input id="asDate" type="date" value="${today()}"></label>
@@ -10567,13 +10705,15 @@ function assembleModal() {
     <div id="asList"></div>
     <div class="o-total" style="margin-top:12px">原料合计 <b id="asTot">¥0.00</b> &nbsp; 组合后成品单价 <b id="asUnit">¥0.00</b></div>
   </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="asSave">${ic('check')}确认执行</button></div>`, 'lg');
+  wireFormCombos($('.modal'));
   const calc = () => {
     const tq = Math.max(0.0001, +$('#asQty').value || 1);
     const tot = comps.reduce((s, c) => s + (+c.qty || 0) * (+c.price || 0), 0);
     $('#asTot').textContent = money(tot); $('#asUnit').textContent = money(tot / tq);
   };
   const draw = () => {
-    $('#asList').innerHTML = `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>原料/子件商品</th><th style="width:95px">总数量</th><th style="width:110px">成本单价</th><th style="width:36px"></th></tr></thead><tbody>${comps.map((c, i) => `<tr><td><select data-as-p="${i}" class="select">${prods.map(p => `<option value="${p.id}" ${p.id === c.productId ? 'selected' : ''}>${esc(p.sku ? p.sku + ' ' : '')}${esc(p.name)}（库${p.stock}）</option>`).join('')}</select></td><td><input data-as-q="${i}" type="number" min="0.01" step="any" value="${c.qty}"></td><td><input data-as-pr="${i}" type="number" min="0" step="0.0001" value="${c.price}"></td><td><button type="button" class="icon-btn sm" data-as-d="${i}">${ic('trash')}</button></td></tr>`).join('')}</tbody></table></div>`;
+    $('#asList').innerHTML = `<div class="table-wrap" style="overflow:visible"><table class="tbl compact"><thead><tr><th>原料/子件商品</th><th style="width:95px">总数量</th><th style="width:110px">成本单价</th><th style="width:36px"></th></tr></thead><tbody>${comps.map((c, i) => `<tr><td>${fselectHtml({ value: c.productId, opts: compOpts, ph: '输入编码 / 名称 / 规格搜索…', extraAttrs: `data-as-p="${i}"` })}</td><td><input data-as-q="${i}" type="number" min="0.01" step="any" value="${c.qty}"></td><td><input data-as-pr="${i}" type="number" min="0" step="0.0001" value="${c.price}"></td><td><button type="button" class="icon-btn sm" data-as-d="${i}">${ic('trash')}</button></td></tr>`).join('')}</tbody></table></div>`;
+    wireFormCombos($('#asList'));
     calc();
   };
   $('#asAdd').onclick = () => { comps.push({ productId: prods[0].id, qty: 1, price: prods[0].cost || 0 }); draw(); };
@@ -16453,7 +16593,7 @@ async function openApiSettingsPage(body) {
     body.querySelectorAll('[data-oa-toggle]').forEach(b => { b.onclick = run(async () => { const a = apps.find(a => a.id === b.dataset.oaToggle); await api('PUT', '/api/integrations/apps/' + a.id, { enabled: !a.enabled }); await openApiSettingsPage(body); }); });
     body.querySelectorAll('[data-oa-replay]').forEach(b => { b.onclick = run(async () => { await api('POST', `/api/integrations/events/${b.dataset.oaReplay}/replay`, {}); toast('已重新入队，请稍后刷新结果'); await openApiSettingsPage(body); }); });
     $('#oaShop').onclick = () => formModal({ title:'建立 CRMEB 店铺', fields:[{n:'name',l:'店铺名称',req:true},{n:'externalShopId',l:'固定店铺 ID',req:true},{n:'customerId',l:'ERP 客户',type:'select',opts:db.customers.map(c => [c.id,c.name]),req:true},{n:'warehouseId',l:'默认仓库',type:'select',opts:db.warehouses.map(w => [w.id,w.name]),req:true}], onSubmit:async v => { try { await api('POST','/api/ecommerce/shops',{...v,platform:'crmeb'}); closeModal(); await openApiSettingsPage(body); } catch(e) { toast(e.message,'error'); } } });
-    $('#oaMapping').onclick = () => formModal({ title:'匹配商城商品规格', fields:[{n:'shopId',l:'店铺',type:'select',opts:shops.filter(s => s.platform === 'crmeb').map(s => [s.id,s.name]),req:true},{n:'externalSkuId',l:'外部规格 ID',req:true},{n:'productId',l:'ERP 商品',type:'select',opts:db.products.map(p => [p.id,p.sku + ' ' + p.name]),req:true},{n:'unit',l:'销售单位（留空使用基本单位）'}], onSubmit:async v => { try { await api('PUT','/api/ecommerce/sku-mappings',v); closeModal(); toast('映射已保存'); } catch(e) { toast(e.message,'error'); } } });
+    $('#oaMapping').onclick = () => formModal({ title:'匹配商城商品规格', fields:[{n:'shopId',l:'店铺',type:'select',opts:shops.filter(s => s.platform === 'crmeb').map(s => [s.id,s.name]),req:true},{n:'externalSkuId',l:'外部规格 ID',req:true},{n:'productId',l:'ERP 商品',type:'select',searchable:true,ph:'输入商品编码 / 名称 / 规格搜索…',opts:prodSearchOpts(db.products),req:true},{n:'unit',l:'销售单位（留空使用基本单位）'}], onSubmit:async v => { try { await api('PUT','/api/ecommerce/sku-mappings',v); closeModal(); toast('映射已保存'); } catch(e) { toast(e.message,'error'); } } });
   } catch (e) { toast(e.message, 'error'); }
 }
 function pageSettings() {
@@ -19059,7 +19199,7 @@ async function agAttachmentView(file,url,back){
 function agApprovalSettings(){const s=db.settings.agriApproval||{farm:true,grain:true};formModal({title:'农业／粮食独立审批',data:{farm:s.farm!==false?'1':'',grain:s.grain!==false?'1':''},fields:[{n:'farm',l:'农事确认',type:'select',opts:[['1','由其他审批人员确认（默认）'],['','直接生效']]},{n:'grain',l:'粮食库存与结算确认',type:'select',opts:[['1','由其他审批人员确认（默认）'],['','直接生效']]}],onSubmit:v=>mutate('PUT','/api/agri-approval',{farm:v.farm==='1',grain:v.grain==='1'},'审批设置已更新')});}
 function agApprovalBoard(){const rows=[...(can('farm.approve')?db.farmLogs||[]:[]).map(o=>({...o,agKind:'farm'})),...(can('grain.approve')?db.grainDocs||[]:[]).map(o=>({...o,agKind:'grain'}))].filter(o=>o.approval?.state==='pending');openModal(modalHead('待确认农事／粮食单据')+'<div class="m-body"><p>制单人与确认人必须为不同人员。粮食确认后才执行库存与预登记结算；农事确认后才同步工资。</p>'+rows.map(o=>`<div class="card" style="padding:12px;margin:8px 0"><b>${esc(o.no||o.task)}</b><p>${esc(o.plotName||o.farmerName||'')} · ${esc(o.date)} · ${o.agKind==='grain'?money(o.totalAmount)+'；折干库存 '+num(o.stockQty)+' '+esc(o.stockUnit):'用工 '+money(o.laborCost||0)}</p><button class="btn" data-ag-review-detail="${o.agKind}|${o.id}">查看原单</button>${o.creatorId!==ME.id?`<button class="btn primary" data-ag-approve="approve|${o.agKind}|${o.id}">确认</button><button class="btn" data-ag-approve="reject|${o.agKind}|${o.id}">驳回</button>`:'<span>待其他审批人员确认</span>'}</div>`).join('')+(!rows.length?'<p>暂无待确认记录</p>':'')+'</div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>','lg');$$('[data-ag-review-detail]').forEach(b=>b.onclick=()=>{const[k,id]=split(b.dataset.agReviewDetail);if(k==='grain')grainView(id);else agFarmReview(id);});$$('[data-ag-approve]').forEach(b=>b.onclick=()=>{const[action,kind,id]=split(b.dataset.agApprove),o=rows.find(x=>x.id===id);formModal({title:action==='approve'?'独立确认业务':'驳回单据',fields:[{n:'reason',l:'说明',req:action==='reject'}],onSubmit:async v=>{await api('POST',`/api/${kind==='grain'?'graindocs':'farm-logs'}/${id}/approval`,{...v,action,version:o.version||0,idempotencyKey:safeUUID()});await reload();render();agApprovalBoard();}});});}
 function agFarmReview(id){const o=byId(db.farmLogs||[],id);if(!o)return;openModal(modalHead(o.task)+'<div class="m-body"><p>'+esc(o.date)+' · '+esc(o.plotName||'未关联地块')+' · '+esc(o.project||'')+' · '+esc(o.crop||'')+'</p><p>用工：'+num(o.laborCount||0)+' 人 × '+num(o.laborHours||0)+' 工时 × '+money(o.laborRate||0)+'；分摊成本 '+money(o.laborCost||0)+'</p><p>领料单：'+esc(o.stockDocNo||'未关联')+'</p><p>'+esc(o.note||'')+'</p>'+(o.photos||[]).map((src,i)=>'<img data-ag-farm-photo="'+i+'" src="'+esc(src)+'" style="width:90px;cursor:zoom-in">').join('')+'</div><div class="m-foot"><button class="btn" data-act="agFiles" data-id="farmLogs|'+id+'">附件</button><button class="btn" data-act="agApprovalBoard">返回待确认</button><button class="btn" data-act="closeModal">关闭</button></div>','lg');$$('[data-ag-farm-photo]').forEach(b=>b.onclick=()=>agInlinePhoto(o.photos[+b.dataset.agFarmPhoto]));}
-async function agPricingRules(){const rows=await api('GET','/api/price-rules');openModal(modalHead('按成本、利润率和客户等级设置阶梯价格')+'<div class="m-body"><p>毛利率：售价＝成本÷（1－毛利率）；成本加价率：售价＝成本×（1＋加价率）。数量阈值按商品基本单位，优先匹配客户等级，再取已达到的最高数量阶梯。手工修改单价优先。</p><button class="btn primary" id="agRuleAdd">新增价格阶梯</button>'+rows.filter(r=>r.enabled).map(r=>`<p>${esc(prodLabel(prodOf(r.productId)))} · ${esc(r.level||'全部等级')} · 起订 ${r.minQty} · ${r.mode==='margin'?'毛利率':'成本加价率'} ${r.percent}% <button class="tbtn" data-ag-rule="${r.id}">停用</button></p>`).join('')+'</div>','lg');$('#agRuleAdd').onclick=()=>formModal({title:'新增价格阶梯',fields:[{n:'productId',l:'商品',type:'select',opts:db.products.filter(p=>!p.archived).map(p=>[p.id,prodLabel(p)])},{n:'level',l:'客户等级（留空适用全部等级）',ph:[...new Set(db.customers.map(c=>c.level).filter(Boolean))].join('／')},{n:'minQty',l:'最低数量（基本单位）',type:'number',def:0},{n:'mode',l:'定价方式',type:'select',opts:[['margin','销售毛利率'],['markup','成本加价率']]},{n:'percent',l:'比例 %',type:'number',req:1}],onSubmit:async v=>{await api('POST','/api/price-rules',{...v,idempotencyKey:safeUUID()});agPricingRules();}});$$('[data-ag-rule]').forEach(b=>b.onclick=async()=>{await api('DELETE','/api/price-rules/'+b.dataset.agRule);agPricingRules();});}
+async function agPricingRules(){const rows=await api('GET','/api/price-rules');openModal(modalHead('按成本、利润率和客户等级设置阶梯价格')+'<div class="m-body"><p>毛利率：售价＝成本÷（1－毛利率）；成本加价率：售价＝成本×（1＋加价率）。数量阈值按商品基本单位，优先匹配客户等级，再取已达到的最高数量阶梯。手工修改单价优先。</p><button class="btn primary" id="agRuleAdd">新增价格阶梯</button>'+rows.filter(r=>r.enabled).map(r=>`<p>${esc(prodLabel(prodOf(r.productId)))} · ${esc(r.level||'全部等级')} · 起订 ${r.minQty} · ${r.mode==='margin'?'毛利率':'成本加价率'} ${r.percent}% <button class="tbtn" data-ag-rule="${r.id}">停用</button></p>`).join('')+'</div>','lg');$('#agRuleAdd').onclick=()=>formModal({title:'新增价格阶梯',fields:[{n:'productId',l:'商品',type:'select',searchable:true,req:1,ph:'输入商品编码 / 名称 / 规格搜索…',opts:prodSearchOpts(db.products.filter(p=>!p.archived), p=>prodLabel(p))},{n:'level',l:'客户等级（留空适用全部等级）',ph:[...new Set(db.customers.map(c=>c.level).filter(Boolean))].join('／')},{n:'minQty',l:'最低数量（基本单位）',type:'number',def:0},{n:'mode',l:'定价方式',type:'select',opts:[['margin','销售毛利率'],['markup','成本加价率']]},{n:'percent',l:'比例 %',type:'number',req:1}],onSubmit:async v=>{await api('POST','/api/price-rules',{...v,idempotencyKey:safeUUID()});agPricingRules();}});$$('[data-ag-rule]').forEach(b=>b.onclick=async()=>{await api('DELETE','/api/price-rules/'+b.dataset.agRule);agPricingRules();});}
 async function agApplyPrice(kind,it,draw){if(kind!=='sales'||!it.productId||it.priceEdited||!$('#oParty')?.value||!(+it.qty>0))return;const partyInput=$('#oParty'),customerId=partyInput.value,productId=it.productId,qty=it.qty,unit=it.unit,seq=(it.agQuoteSeq||0)+1;it.agQuoteSeq=seq;it.agQuotePending=true;it.agQuoteError='';try{const r=await api('POST','/api/price-quote',{productId:it.productId,customerId,qty,unit});if(it.agQuoteSeq!==seq||it.productId!==productId||it.priceEdited||$('#oParty')!==partyInput||partyInput.value!==customerId||it.qty!==qty||it.unit!==unit)return;if(r.matched){it.price=r.price;it.agAutomaticPrice=r.price;draw();}else if(it.agAutomaticPrice!=null){const p=prodOf(it.productId),sp=specialPrice('customers',customerId,p.id);it.price=sp!=null?+(sp*rateOf(p,it.unit)).toFixed(4):unitSalePrice(p,it.unit)??+((p.price||0)*rateOf(p,it.unit)).toFixed(4);it.agAutomaticPrice=null;draw();}}catch(e){if(it.agQuoteSeq===seq){it.agQuoteError=e.message||'价格计算失败';if($('#oParty')===partyInput)toast(it.agQuoteError,'error');}}finally{if(it.agQuoteSeq===seq)it.agQuotePending=false;}}
 function agPricingReady(items){if(items.some(i=>!i.priceEdited&&i.agQuotePending)){toast('正在计算客户阶梯价，请稍候再保存','info');return false;}if(items.some(i=>!i.priceEdited&&i.agQuoteError)){toast('客户价格计算失败，请重新选择商品／数量重试，或手工确认单价','error');return false;}return true;}
 function agContractKindOptions(){return [['销售合同','sales'],['采购合同','purchase'],['粮食购销合同','grain.contract'],['通用合同','finance']].filter(([,p])=>can(p)||isAdmin()).map(([k])=>k).concat(['通用合同']).filter((x,i,a)=>a.indexOf(x)===i);}
@@ -19161,7 +19301,7 @@ const A = {
     if ($('#pmAddBtn')) $('#pmAddBtn').onclick = () => formModal({
       title: '添加 1688 同款供应商报价',
       fields: [
-        { n: 'productId', l: '关联本库商品', type: 'select', req: 1, opts: db.products.map(p => [p.id, `${p.sku ? p.sku + ' · ' : ''}${p.name}${p.spec ? ' (' + p.spec + ')' : ''}`]) },
+        { n: 'productId', l: '关联本库商品', type: 'select', searchable: true, req: 1, ph: '输入商品编码 / 名称 / 规格搜索…', opts: prodSearchOpts(db.products) },
         { n: 'supplierName', l: '1688 供应商名称', req: 1 },
         { n: 'price', l: '1688 报价（CNY）', type: 'number', req: 1 },
         { n: 'moq', l: '起订量', type: 'number', def: 1 },
