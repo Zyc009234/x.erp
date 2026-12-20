@@ -1090,10 +1090,13 @@ test('仓管员看不到商品成本价和出入库单金额', async () => {
   }
 });
 
-test('同时监听 IPv4 和 IPv6：用 [::1] 也能访问', async t => {
+test('默认仅监听 IPv4，关闭公网 IPv6 监听（未开启开关时 [::1] 不可达）', async t => {
   if (!Object.values(os.networkInterfaces()).flat().some(i => i && i.address === '::1')) return t.skip('本机没有 IPv6 回环地址');
-  const r = await fetch(`http://[::1]:${PORT}/api/data`);
-  assert.equal(r.status, 401);  // 未登录，但连得上
+  await assert.rejects(() => fetch(`http://[::1]:${PORT}/api/data`));
+  const st = await ok(admin, 'GET', '/api/settings/network');
+  assert.equal(st.allowPublicIpv6, false);
+  assert.equal(st.activeListenHost, '0.0.0.0');
+  assert.equal(st.activeIpv6, false);
 });
 
 test('采购单里新建的商品能直接开单，收付款记录能按单号对上往来单位', async () => {
