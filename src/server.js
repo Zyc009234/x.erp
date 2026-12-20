@@ -292,7 +292,7 @@ const ORD = {
 const ENTITY = {
   products: { name: '商品', required: { name: '商品名称' },
     fields: { sku: ['s', '商品编码'], barcode: ['s', '条码'], name: ['s', '商品名称'], spec: ['s'], color: ['s', '颜色'], brand: ['s', '品牌'], category: ['s'], unit: ['s'], buyUnit: ['s', '默认采购单位'], saleUnit: ['s', '默认销售单位'], cost: ['p', '成本价'], price: ['p', '销售价'], stock: ['n', '期初库存'], safety: ['n', '安全库存'],
-      batch: ['b'], serial: ['b'], dec: ['b'], isBundle: ['b', '固定套餐'], shelfDays: ['n', '保质期天数'], weight: ['w', '重量'], size: ['z'], defaultBin: ['s', '默认货位'], remark: ['s'],
+      batch: ['b'], serial: ['b'], dec: ['b'], isBundle: ['b', '固定套餐'], shelfDays: ['n', '保质期天数'], weight: ['w', '重量'], volume: ['vol', '体积'], size: ['z'], defaultBin: ['s', '默认货位'], remark: ['s'],
       udiDi: ['s', 'UDI-DI'], regNo: ['s', '注册证号 / 备案号'], regHolder: ['s', '注册人 / 备案人'], manufacturer: ['s', '生产厂家'], prodLicense: ['s', '生产许可证号'], regExp: ['s', '注册证有效期'], firstStatus: ['s', '首营状态'] } },
   customers: { name: '客户', required: { name: '客户名称' },
     fields: { paymentDays: ['n'], creditLimit: ['n'], name: ['s'], contact: ['s'], phone: ['s'], email: ['s'], level: ['s'], address: ['s'], remark: ['s'], ownerId: ['s', '负责业务员ID'], ownerName: ['s', '负责业务员'],
@@ -1171,8 +1171,12 @@ function clean(col, body) {
     else if (t === 'b') v[k] = body[k] === true || body[k] === 1 || body[k] === '1';
     else if (t === 'd') { const s = str(body[k], 20); if (s && !isDate(s)) fail((label || k) + '格式不正确'); v[k] = s; }
     else if (t === 'w') { const n = Number(body[k] || 0); if (!Number.isFinite(n) || n < 0 || n > 100000) fail((label || k) + '必须是 0 ~ 100000 的数字（kg）'); v[k] = round3(n); }
+    else if (t === 'vol') { const n = Number(body[k] || 0); if (!Number.isFinite(n) || n < 0 || n > 10000) fail((label || k) + '必须是 0 ~ 10000 的数字（m³）'); v[k] = Math.round(n * 1e6) / 1e6; }
     else if (t === 'z') { const s = str(body[k], 40), d = parseSize(s); if (s && !d) fail('包装尺寸格式应为 长×宽×高（厘米），例如 30×20×15'); v[k] = d ? d.join('×') : ''; }
     else v[k] = str(body[k], 500);
+  }
+  if (col === 'products' && v.size && !(v.volume > 0) && !(Number(body.volume || 0) > 0)) {
+    v.volume = productVolumeCbm({ size: v.size });
   }
   return v;
 }
@@ -4017,14 +4021,23 @@ function parseSize(t) {
   const m = /^(\d+(?:\.\d+)?)\s*[x×*Xｘ✕]\s*(\d+(?:\.\d+)?)\s*[x×*Xｘ✕]\s*(\d+(?:\.\d+)?)$/.exec(String(t || '').trim().replace(/(cm|厘米)$/i, ''));
   return m && +m[1] > 0 && +m[2] > 0 && +m[3] > 0 ? [+m[1], +m[2], +m[3]] : null;
 }
-// 按商品重量 / 包装尺寸估算一票货：weight 实重 kg（不含包材），vol 体积 cm³；没填重量的商品列在 missing
+function productVolumeCbm(p) {
+  if (!p) return 0;
+  const v = Number(p.volume || 0);
+  if (Number.isFinite(v) && v > 0) return Math.round(v * 1e6) / 1e6;
+  const d = parseSize(p.size);
+  return d ? Math.round((d[0] * d[1] * d[2] / 1e6) * 1e6) / 1e6 : 0;
+}
+// 按商品重量 / 包装尺寸 / 体积估算一票货：weight 实重 kg（不含包材），vol 体积 cm³；没填重量的商品列在 missing
 function itemsWeight(items) {
   let weight = 0, vol = 0; const missing = new Set();
   for (const i of items) {
     const p = get('products', i.productId); if (!p) continue;
     if (!(p.weight > 0)) missing.add(p.name);
     weight += i.qty * (p.weight || 0);
-    const d = parseSize(p.size); if (d) vol += i.qty * d[0] * d[1] * d[2];
+    const d = parseSize(p.size);
+    if (d) vol += i.qty * d[0] * d[1] * d[2];
+    else if (Number(p.volume || 0) > 0) vol += i.qty * Number(p.volume) * 1e6;
   }
   return { weight: round3(weight), vol: Math.round(vol), missing: [...missing] };
 }
@@ -4995,7 +5008,13 @@ function importProducts(ctx) {
         return round4(n);
       };
       const cost = num('cost', '成本价'), price = num('price', '销售价'), stock = num('stock', '期初库存'), safety = num('safety', '安全库存'), weight = num('weight', '重量');
-      if ([cost, price, stock, safety, weight].includes(null)) return;
+      let volume;
+      if (raw.volume !== undefined && raw.volume !== null && raw.volume !== '') {
+        const vn = Number(raw.volume);
+        if (!Number.isFinite(vn) || vn < 0 || vn > 10000) { err(`体积「${raw.volume}」不正确`); volume = null; }
+        else volume = Math.round(vn * 1e6) / 1e6;
+      }
+      if ([cost, price, stock, safety, weight, volume].includes(null)) return;
       const fields = {};
       for (const k of ['name', 'spec', 'color', 'brand', 'udiDi', 'category', 'unit', 'buyUnit', 'saleUnit', 'remark']) if (raw[k] !== undefined && raw[k] !== null && String(raw[k]).trim() !== '') fields[k] = str(raw[k], k === 'remark' ? 500 : 200);
       if(fields.category!==undefined){try{fields.category=categoryName(fields.category,true);}catch(e){return err(e.message);}}
@@ -5024,6 +5043,13 @@ function importProducts(ctx) {
       }
       if ((stock !== undefined && !Number.isInteger(stock)) || (safety !== undefined && !Number.isInteger(safety))) fields.dec = true;
       if (weight !== undefined) fields.weight = round3(weight);
+      if (raw.size !== undefined && raw.size !== null && String(raw.size).trim() !== '') {
+        const sd = parseSize(str(raw.size, 40));
+        if (!sd) return err(`包装尺寸「${raw.size}」格式应为 长×宽×高（厘米）`);
+        fields.size = sd.join('×');
+      }
+      if (volume !== undefined) fields.volume = volume;
+      else if (fields.size) fields.volume = productVolumeCbm({ size: fields.size });
       if (raw.defaultBin !== undefined && String(raw.defaultBin).trim()) fields.defaultBin = str(raw.defaultBin, 80);
       if (canP && price !== undefined) fields.price = round4(price);
       try { if (gap) fields.customValues = gap.cleanCustom(ctx, raw, old); } catch (e) { return err(e.message); }
@@ -15043,6 +15069,60 @@ route('DELETE', '/api/purchase-batches/:id', ctx => tx(() => {
   audit(ctx, '删除采购批次', `${old.code} ${old.name}`);
   return { ok: true };
 }), { perm: 'purchase' });
+route('POST', '/api/purchase-batches/:id/allocate-freight', ctx => tx(() => {
+  if (!seesCost(ctx.perms)) fail('分摊批次运费需要成本权限', 403);
+  const batch = get('purchaseBatches', ctx.params.id) || fail('采购批次不存在', 404);
+  const b = ctx.body || {};
+  const freight = Number(b.freight ?? 0);
+  const method = b.method || (batch.shipMode === '船运' ? 'volume_weight' : 'amount');
+  if (!Number.isFinite(freight) || freight < 0) fail('运费金额必须是非负数字');
+  if (!['volume_weight', 'volume', 'weight', 'amount', 'qty'].includes(method)) fail('不支持的分摊方式');
+  const linked = list('purchases').filter(o => o.batchId === batch.id && o.status !== '已作废');
+  if (!linked.length) fail('该批次下暂无有效采购单可分摊', 409);
+  for (const o of linked) {
+    assertStoreAllowed(ctx, o.storeId || DEFAULT_WH, '采购单');
+    const hasReceipt = o.status === '已入库' || list('stockDocs').some(d => d.srcOrderId === o.id && ['正常', '待审核'].includes(d.status));
+    if (hasReceipt) fail(`采购单 ${o.no} 已入库或存在待审入库单，不能再重新分摊批次运费`, 409);
+  }
+  const totalCents = gap.money.cents(freight);
+  const orderMeasure = (o, m) => (o.items || []).reduce((s, i) => s + landedItemMeasure(i, m), 0);
+  let orderWeights = linked.map(o => orderMeasure(o, method));
+  if (!orderWeights.some(Boolean) && ['volume_weight', 'volume', 'weight'].includes(method)) {
+    orderWeights = linked.map(o => orderMeasure(o, 'amount'));
+    if (!orderWeights.some(Boolean)) orderWeights = linked.map(o => orderMeasure(o, 'qty'));
+  }
+  if (totalCents > 0 && !orderWeights.some(Boolean)) fail('关联采购单明细金额与数量均为零，无法分摊运费');
+  const orderSplits = totalCents > 0 ? gap.money.split(totalCents, orderWeights) : linked.map(() => 0);
+  const allocations = [];
+  linked.forEach((o, idx) => {
+    const share = orderSplits[idx] / 100;
+    const freshItems = (o.items || []).map(i => { const c = { ...i }; delete c.tax; return c; });
+    const priced = uxLandedCost({
+      ...ctx,
+      body: {
+        taxMode: o.taxMode && o.taxMode !== 'legacy' ? o.taxMode : 'inclusive',
+        discount: o.discount || 0,
+        shippingFee: o.shippingFee || 0,
+        shippingTaxRate: o.shippingTax?.rateBps != null ? o.shippingTax.rateBps / 100 : undefined,
+        landedCost: share,
+        landedMethod: method,
+        items: freshItems,
+      },
+    }, 'purchase', freshItems, o);
+    o.items = freshItems;
+    o.landedCost = priced.landedCost;
+    o.landedMethod = priced.landedMethod;
+    o.taxMode = priced.taxMode;
+    o.taxSummary = priced.taxSummary;
+    put('purchases', o);
+    allocations.push({ orderId: o.id, no: o.no, landedCost: share, landedMethod: method });
+  });
+  batch.freight = round2(freight);
+  batch.freightMethod = method;
+  put('purchaseBatches', batch);
+  audit(ctx, '采购批次运费分摊', `${batch.code} 运费 ¥${round2(freight)}（${method}，${linked.length} 单）`);
+  return { ok: true, batch, allocations };
+}), { perm: 'purchase' });
 
 /* ---------- #54/#80 仓库多级管理：房间/区域 → 货架 → 层级 → 货位 ---------- */
 route('POST', '/api/warehouse-bins', ctx => tx(() => {
@@ -16191,9 +16271,34 @@ route('GET','/api/local-backups/:name/download',ctx=>({[RAW]:{type:'application/
 route('POST','/api/local-backups/:name/restore',ctx=>{
  const from=uxBackupFile(ctx.params.name);if(ctx.body.confirm!==ctx.params.name)fail('请填写备份文件名确认覆盖恢复');const tmp=path.join(DATA_DIR,'local-restore-'+uid()+'.db');fs.copyFileSync(from,tmp);return pmRestoreDatabase(tmp,ctx);
 },{admin:true});
+const LANDED_METHODS = ['amount', 'qty', 'line', 'weight', 'volume', 'volume_weight'];
+function landedItemMeasure(i, method) {
+  const qty = Math.max(0, Number(i?.qty || 0));
+  if (method === 'qty') return Math.round(qty * 10000);
+  if (method === 'amount') return Math.max(0, Number(i?.tax?.grossCents || Math.round(qty * Number(i?.price || 0) * 100)));
+  const p = get('products', i?.productId);
+  const cbm = qty * productVolumeCbm(p);
+  const kg = qty * Math.max(0, Number(p?.weight || 0));
+  if (method === 'weight') return Math.round(kg * 1e4);
+  if (method === 'volume') return Math.round((cbm > 0 ? cbm : (kg / 1000)) * 1e6);
+  // volume_weight（船运 W/M）：体积（m³）与重量吨（kg / 1000）取大；老商品无体积时自动兼容按重量分摊
+  return Math.round(Math.max(cbm, kg / 1000) * 1e6);
+}
+function landedAllocWeights(items, method) {
+  let weights = items.map(i => landedItemMeasure(i, method));
+  if (weights.some(Boolean)) return weights;
+  if (['weight', 'volume', 'volume_weight'].includes(method)) {
+    // 整单商品均未填体积/重量时兼容回退按金额→数量，不阻塞老商品开单
+    weights = items.map(i => landedItemMeasure(i, 'amount'));
+    if (weights.some(Boolean)) return weights;
+    weights = items.map(i => landedItemMeasure(i, 'qty'));
+    if (weights.some(Boolean)) return weights;
+  }
+  return weights;
+}
 function uxLandedCost(ctx,kind,items,old,src){
  const b=ctx.body;if(kind!=='purchase')return gap.priceOrder(ctx,kind,items,old,src);
- const amount=Number(b.landedCost??old?.landedCost??0),method=b.landedMethod||old?.landedMethod||'amount';if(!Number.isFinite(amount)||amount<0||!['amount','qty','line'].includes(method))fail('运杂费或分摊方式不正确');
+ const amount=Number(b.landedCost??old?.landedCost??0),method=b.landedMethod||old?.landedMethod||'amount';if(!Number.isFinite(amount)||amount<0||!LANDED_METHODS.includes(method))fail('运杂费或分摊方式不正确');
  const cost=gap.money.cents(amount);if(cost&&(!seesCost(ctx.perms)))fail('登记入库运杂费需要成本权限',403);
  const data=gap.priceOrder(cost?{...ctx,body:{...b,taxMode:b.taxMode&&b.taxMode!=='legacy'?b.taxMode:'inclusive'}}:ctx,kind,items,old,src);
  if(cost){
@@ -16203,7 +16308,7 @@ function uxLandedCost(ctx,kind,items,old,src){
    const lineSum=splits.reduce((s,v)=>s+v,0);
    if(Math.abs(lineSum-cost)>1)fail(`按行运费之和（${(lineSum/100).toFixed(2)}）与运杂费总额（${(cost/100).toFixed(2)}）不一致`);
   }
-  else{const weights=items.map(i=>method==='qty'?Math.round(i.qty*10000):i.tax.grossCents);if(!weights.some(Boolean))fail('按金额分摊时商品金额不能全部为零');splits=gap.money.split(cost,weights);}
+  else{const weights=landedAllocWeights(items,method);if(!weights.some(Boolean))fail('按金额分摊时商品金额不能全部为零');splits=gap.money.split(cost,weights);}
   const splitSum=splits.reduce((s,v)=>s+v,0);
   items.forEach((i,k)=>{i.tax.landedCents=splits[k];i.tax.grossCents+=splits[k];if(i.tax.netCents!=null)i.tax.netCents+=splits[k];i.tax.inventoryCents+=splits[k];});
   data.taxSummary.grossCents+=splitSum;if(data.taxSummary.netCents!=null)data.taxSummary.netCents+=splitSum;
