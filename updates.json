@@ -1,56 +1,56 @@
 {
   "schema": 1,
-  "latest": "3.0.2",
+  "latest": "3.0.3",
   "notes": [
-    "已开票醒目标志（#97）与菲律宾 GCash（#98）：订单详情红字显示「发票已开具：票号」，对账单/打印/CSV 同步开票状态；资金账户全系统新增 GCash 支持 PHP 场景",
-    "多币种增强（#92）与财务纠错（#86/#87/#89）：支持 USD 等多外币切换及一键恢复人民币 CNY（保留历史汇率）；固定资产折旧支持撤销/改户，销售单支持单笔撤销重收，工程单支持撤销收款并作废退料，销售/出库直达组合收款",
-    "业务与行政升级（#84/#85/#90/#91/#93/#94/#95/#96）：商品颜色、行政用章/车辆审批、全模块图片旋转预览、医疗 UDI 扫码入库、客户存货寄存台账、出入库流水 SKU、固定套餐自动展开、供应商开票与合同双栏签章打印、人事按部门批量打卡与农事临工/草稿"
+    "默认关闭公网 IPv6 监听：网关与单机服务端默认仅监听 IPv4（0.0.0.0），保障局域网与本机正常访问；系统设置新增管理员「允许公网 IPv6 访问」开关（默认关闭，开启弹窗提示安全风险，重启生效并持久化）",
+    "1688 价格监控及全系统 7 处商品下拉升级为可搜索下拉（#101）：支持输入编码/名称/规格/条码多关键词模糊搜索与键盘 ↑/↓/Enter/Esc 选择，上千款商品秒搜定位",
+    "商品体积（CBM）与船运运费按体积/重量取大分摊（#102）：商品新增体积字段（支持直填或包装尺寸长×宽×高自动算 CBM），采购单与采购合批/货柜支持按体积/重量取大（1m³=1000kg）、按体积、按重量分摊到岸成本，老商品无体积自动兼容原重量分摊"
   ],
   "packages": {
     "fnos": {
-      "version": "3.0.2",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.2/xerp-3.0.2.fpk",
-      "sha256": "81e1d2a38e74bb3adeb9a872a453a54fdd3f091f8ccd1b29abcbc9e7720b5ae6",
-      "size": 2194947,
-      "file": "xerp-3.0.2.fpk",
+      "version": "3.0.3",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.3/xerp-3.0.3.fpk",
+      "sha256": "801a1dc71f5d03d764bb0589a05835005869817203ab18e7914a4f4595e4a74d",
+      "size": 2203832,
+      "file": "xerp-3.0.3.fpk",
       "kind": "fpk"
     },
     "windows": {
-      "version": "3.0.2",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.2/xerp-3.0.2-windows-x64-setup.exe",
-      "sha256": "92b4b3433e3ef41b4f3b55096717353ba586ad7af45925f9fbb29bbb518b4ba9",
-      "size": 24749904,
-      "file": "xerp-3.0.2-windows-x64-setup.exe",
+      "version": "3.0.3",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.3/xerp-3.0.3-windows-x64-setup.exe",
+      "sha256": "128aa87e7368bf5eca0bd7b025d63d5a18e3673cfd021503c862acfe71874039",
+      "size": 24756724,
+      "file": "xerp-3.0.3-windows-x64-setup.exe",
       "kind": "exe"
     },
     "android": {
-      "version": "3.0.2",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.2/xerp-3.0.2-android.apk",
-      "sha256": "a2a02d94257b6439a771fb36b45ec905acbe435db50b89e95ab92ca77d74e3a9",
+      "version": "3.0.3",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.3/xerp-3.0.3-android.apk",
+      "sha256": "d73393a4e56ca27ab00cd66f5ef341291bc3faac5cb5416e13c40e26a6e2912f",
       "size": 287521,
-      "file": "xerp-3.0.2-android.apk",
+      "file": "xerp-3.0.3-android.apk",
       "kind": "apk",
-      "versionCode": 30002
+      "versionCode": 30003
     },
     "scanner": {
-      "version": "3.0.2",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.2/xerp-scanner-3.0.2-android.apk",
-      "sha256": "e5e0c2501e18b643cf07a0f7ac9e1759b431d65ce60487701614803e96b266f2",
+      "version": "3.0.3",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.3/xerp-scanner-3.0.3-android.apk",
+      "sha256": "7b602993e2db5242343f102b33980719cf6ed70a5357f90548ece35858058691",
       "size": 799592,
-      "file": "xerp-scanner-3.0.2-android.apk",
+      "file": "xerp-scanner-3.0.3-android.apk",
       "kind": "apk",
-      "versionCode": 30002
+      "versionCode": 30003
     },
     "docker": {
-      "version": "3.0.2",
+      "version": "3.0.3",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:3.0.1",
+      "image": "ghcr.io/zyc009234/xerp:3.0.3",
       "offline": [
-        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.1/xerp-3.0.1-docker-amd64.tar.gz",
-        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.1/xerp-3.0.1-docker-arm64.tar.gz"
+        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.3/xerp-3.0.3-docker-amd64.tar.gz",
+        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.3/xerp-3.0.3-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }
   },
-  "publishedAt": "2026-12-19T09:53:00+08:00"
+  "publishedAt": "2026-12-20T12:06:00+08:00"
 }
