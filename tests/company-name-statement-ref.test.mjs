@@ -272,9 +272,9 @@ test('往来对账单：展示关联单号（CK<->SO / RK<->PO），两组表格
   assert.equal((webHtml.match(/<th>关联单号<\/th>/g) || []).length, 2);
   assert.ok(webHtml.includes('data-act="orderView" data-id="sales|so1">SO20261215001</a>'));
   assert.ok(webHtml.includes('<td>CK20261210001、CK20261210002</td>'));
-  assert.ok(webHtml.includes('<td colspan="7" class="r"><b>合计</b></td>'));
-  assert.ok(webHtml.includes('<td colspan="6"><b>期初余额</b></td>'));
-  assert.ok(webHtml.includes('<td colspan="6"><b>期末余额</b></td>'));
+  assert.ok(webHtml.includes('<td colspan="8" class="r"><b>合计</b></td>'));
+  assert.ok(webHtml.includes('<td colspan="7"><b>期初余额</b></td>'));
+  assert.ok(webHtml.includes('<td colspan="7"><b>期末余额</b></td>'));
 
   const printHtml = ctx.statementHtml('星辰客户', '2026-12-01', '2026-12-31', true, true);
   assert.equal((printHtml.match(/<th>关联单号<\/th>/g) || []).length, 2);
@@ -282,11 +282,13 @@ test('往来对账单：展示关联单号（CK<->SO / RK<->PO），两组表格
   assert.ok(printHtml.includes('<td>SO20261215001</td>'));
   assert.ok(printHtml.includes('<td>CK20261215001</td>'));
 
-  // 5. CSV 导出含关联单号列
+  // 5. CSV 导出含双日期列与关联单号列
   ctx.stExport();
   assert.equal(exported.length, 1);
-  assert.equal(exported[0].headers[1], '单号');
-  assert.equal(exported[0].headers[2], '关联单号');
-  assert.equal(exported[0].rows[2][1], 'CK20261215001');
-  assert.equal(exported[0].rows[2][2], 'SO20261215001');
+  assert.equal(exported[0].headers[0], '销售/订单日期');
+  assert.equal(exported[0].headers[1], '出/入库日期');
+  assert.equal(exported[0].headers[2], '单号');
+  assert.equal(exported[0].headers[3], '关联单号');
+  assert.equal(exported[0].rows[2][2], 'CK20261215001');
+  assert.equal(exported[0].rows[2][3], 'SO20261215001');
 });
