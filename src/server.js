@@ -14865,7 +14865,7 @@ function pluginTokensList() {
   const s = getMeta('settings', {});
   return Array.isArray(s.pluginTokens) ? s.pluginTokens : [];
 }
-function authPluginToken(ctx) {
+function authPluginToken(ctx, reqPerm = 'sales') {
   const hAuth = String(ctx.headers?.authorization || '');
   const raw = String(ctx.headers?.['x-plugin-token'] || (hAuth.startsWith('Bearer xerp_pt_') ? hAuth.slice(7) : '')).trim();
   if (!raw || !raw.startsWith('xerp_pt_')) fail('缺少有效的浏览器插件 Token（请使用 X-Plugin-Token）', 401);
@@ -14876,7 +14876,12 @@ function authPluginToken(ctx) {
   const u = db.prepare('SELECT * FROM users WHERE id = ? AND disabled = 0').get(tok.userId);
   if (!u) fail('令牌关联的账号不存在或已停用', 401);
   const perms = effectivePerms(u);
-  if (!perms.has('sales')) fail('令牌关联账号没有销售管理权限', 403);
+  if (Array.isArray(reqPerm)) {
+    if (!reqPerm.some(p => perms.has(p))) fail('令牌关联账号没有所需模块权限', 403);
+  } else if (reqPerm && !perms.has(reqPerm)) {
+    const labelMap = { sales: '销售管理', 'prod.view': '商品查看', 'prod.edit': '商品编辑' };
+    fail(`令牌关联账号没有${labelMap[reqPerm] || reqPerm}权限`, 403);
+  }
   tok.lastUsedAt = new Date().toISOString();
   const s = getMeta('settings', {});
   s.pluginTokens = tokens;
@@ -14885,11 +14890,16 @@ function authPluginToken(ctx) {
   ctx.perms = perms;
   return { tok, user: u, perms };
 }
+function extract1688OfferId(url) {
+  const m = String(url || '').match(/(?:detail|m)\.1688\.com\/offer\/(\d+)\.html/i);
+  return m ? m[1] : '';
+}
+const pluginTokenManagePerm = ctx => ctx.perms.has('sales') ? 'sales' : 'prod.edit';
 route('GET', '/api/plugin-tokens', ctx => {
   const all = pluginTokensList().filter(t => !t.revoked);
   const visible = ctx.user.role === 'admin' ? all : all.filter(t => t.userId === ctx.user.id);
   return visible.map(({ hash, ...rest }) => rest);
-}, { perm: 'sales' });
+}, { perm: pluginTokenManagePerm });
 route('POST', '/api/plugin-tokens', ctx => tx(() => {
   const name = str(ctx.body?.name, 60) || '浏览器插件令牌';
   const rawToken = 'xerp_pt_' + crypto.randomBytes(24).toString('hex');
@@ -14905,7 +14915,7 @@ route('POST', '/api/plugin-tokens', ctx => tx(() => {
   audit(ctx, '创建浏览器插件令牌', name);
   const { hash: _, ...pub } = rec;
   return { ...pub, token: rawToken };
-}), { perm: 'sales' });
+}), { perm: pluginTokenManagePerm });
 route('DELETE', '/api/plugin-tokens/:id', ctx => tx(() => {
   const s = getMeta('settings', {});
   const tokens = Array.isArray(s.pluginTokens) ? s.pluginTokens : [];
@@ -14916,10 +14926,106 @@ route('DELETE', '/api/plugin-tokens/:id', ctx => tx(() => {
   setMeta('settings', s);
   audit(ctx, '吊销浏览器插件令牌', t.name);
   return { ok: true };
-}), { perm: 'sales' });
+}), { perm: pluginTokenManagePerm });
 route('GET', '/api/ecommerce/plugin-ping', ctx => {
-  const { user } = authPluginToken(ctx);
-  return { ok: true, version: VERSION, company: getMeta('settings', {}).company || 'x.erp', user: user.name, platforms: ['taobao', 'pdd'] };
+  const { user } = authPluginToken(ctx, ['sales', 'prod.view']);
+  return { ok: true, version: VERSION, company: getMeta('settings', {}).company || 'x.erp', user: user.name, platforms: ['taobao', 'pdd'], priceSyncPlatforms: ['1688'] };
+}, { auth: false });
+route('GET', '/api/plugin/price-monitors', ctx => {
+  authPluginToken(ctx, 'prod.view');
+  const items = list('priceMonitors')
+    .map(m => ({ ...maskPriceMonitor(ctx, enrichPriceMonitor(m, ctx)), offerId: extract1688OfferId(m.url) }))
+    .sort((a, b) => String(b.checkedAt || '').localeCompare(String(a.checkedAt || '')));
+  return { ok: true, items, total: items.length };
+}, { auth: false });
+route('GET', '/api/plugin/products', ctx => {
+  authPluginToken(ctx, 'prod.view');
+  const q = str(ctx.query?.q, 80).toLowerCase();
+  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+  const items = list('products')
+    .filter(p => !p.archived && (!tokens.length || tokens.every(t => [p.sku, p.name, p.spec, p.barcode].filter(Boolean).join(' ').toLowerCase().includes(t))))
+    .slice(0, 50)
+    .map(p => ({ id: p.id, sku: p.sku || '', name: p.name || '', spec: p.spec || '', unit: p.unit || '个' }));
+  return { ok: true, items };
+}, { auth: false });
+route('POST', '/api/plugin/price-monitors/sync', ctx => {
+  authPluginToken(ctx, 'prod.edit');
+  return tx(() => {
+    const b = ctx.body || {};
+    const price = round4(Number(b.price));
+    if (!Number.isFinite(price) || !(price > 0)) fail('1688 采集报价必须大于 0');
+    const rawUrl = str(b.url, 400);
+    if (rawUrl && !/^https?:\/\//i.test(rawUrl)) fail('商品链接须以 http:// 或 https:// 开头');
+    const offerId = extract1688OfferId(rawUrl);
+    const canonicalUrl = offerId ? `https://detail.1688.com/offer/${offerId}.html` : rawUrl;
+    const targetId = str(b.id, 64);
+    const productId = str(b.productId, 64);
+    const moq = b.moq != null && b.moq !== '' ? Math.max(1, Math.round(Number(b.moq) || 1)) : null;
+    const td = today();
+
+    let targets = [];
+    if (targetId) {
+      const m = get('priceMonitors', targetId) || fail('指定的 1688 监控记录不存在', 404);
+      targets = [m];
+    } else if (offerId) {
+      const allByOffer = list('priceMonitors').filter(m => extract1688OfferId(m.url) === offerId);
+      targets = productId ? allByOffer.filter(m => m.productId === productId) : allByOffer;
+    } else if (rawUrl) {
+      const allByUrl = list('priceMonitors').filter(m => m.url === rawUrl);
+      targets = productId ? allByUrl.filter(m => m.productId === productId) : allByUrl;
+    }
+
+    if (targets.length) {
+      const updated = targets.map(old => {
+        const hist = Array.isArray(old.history) ? [...old.history] : [];
+        if (hist.length && hist[hist.length - 1].date === td) hist[hist.length - 1] = { date: td, price };
+        else hist.push({ date: td, price });
+        const next = {
+          ...old,
+          price,
+          checkedAt: new Date().toISOString(),
+          lastSyncSource: 'plugin',
+          history: hist.slice(-90),
+          ...(canonicalUrl && !old.url ? { url: canonicalUrl } : {}),
+          ...(moq != null ? { moq } : {}),
+          ...(b.itemTitle ? { itemTitle: str(b.itemTitle, 160) } : {}),
+          ...(b.supplierName && (!old.supplierName || old.supplierName === '1688供应商') ? { supplierName: str(b.supplierName, 80) } : {}),
+          ...(b.spec ? { spec: str(b.spec, 80) } : {}),
+        };
+        put('priceMonitors', next);
+        return maskPriceMonitor(ctx, enrichPriceMonitor(next, ctx));
+      });
+      audit(ctx, '插件同步1688报价', `${updated[0].productName} · ${updated[0].supplierName} ¥${price}（更新 ${updated.length} 条）`);
+      return { ok: true, action: 'updated', updatedCount: updated.length, item: updated[0], items: updated };
+    }
+
+    if (productId) {
+      const p = get('products', productId) || fail('请选择有效的本库商品', 404);
+      const supplierName = str(b.supplierName, 80) || '1688供应商';
+      const rec = {
+        id: uid(), productId: p.id, supplierName, url: canonicalUrl,
+        itemTitle: str(b.itemTitle, 160) || p.name,
+        spec: str(b.spec, 80) || p.spec || '',
+        matchMode: 'plugin',
+        price, moq: moq || 1,
+        alertPct: Math.max(1, Math.min(100, Number(b.alertPct || 5))),
+        note: str(b.note, 300),
+        checkedAt: new Date().toISOString(),
+        lastSyncSource: 'plugin',
+        history: [{ date: td, price }],
+        creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(),
+      };
+      put('priceMonitors', rec);
+      audit(ctx, '插件新增1688价格监控', `${p.name} · ${supplierName} ¥${price}`);
+      const pub = maskPriceMonitor(ctx, enrichPriceMonitor(rec, ctx));
+      return { ok: true, action: 'created', updatedCount: 1, item: pub, items: [pub] };
+    }
+
+    const err = new Error('该 1688 链接尚未加入监控，请先选择关联的本库商品');
+    err.status = 404;
+    err.extra = { code: 'MONITOR_NOT_FOUND', offerId, url: canonicalUrl };
+    throw err;
+  });
 }, { auth: false });
 route('POST', '/api/ecommerce/plugin-import', ctx => {
   authPluginToken(ctx);
