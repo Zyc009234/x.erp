@@ -5053,20 +5053,26 @@ function logsByProduct(includeVoided = false) {
 // 金额：入 / 出按流水上的计价单价；期初 / 期末按当时的移动加权单位成本
 // wh：只统计该仓库（含调拨进出）；不传则统计全部仓库，此时调拨只是仓库间移动，不计入收发
 const isTransferLog = l => l.kind === '调拨出库' || l.kind === '调拨入库' || (l.kind === '作废冲回' && /^DB/.test(l.ref || ''));
+const isOpeningLog = l => l.kind === '期初库存';
 const logWh = l => l.wh || META.defaultWh;
 function stockSummary(from, to, wh = '') {
   const g = logsByProduct();
   return db.products.map(p => {
     let after = 0, inQ = 0, outQ = 0, inA = 0, outA = 0, costBegin = null, costEnd = null;
     for (const l of g[p.id] || []) {
-      if (wh && logWh(l) !== wh) { if (l.costAfter != null && l.date <= to) { if (l.date < from) costBegin = l.costAfter; costEnd = l.costAfter; } continue; }
+      if (wh && logWh(l) !== wh) { if (l.costAfter != null && l.date <= to) { if (l.date < from || (isOpeningLog(l) && costBegin == null)) costBegin = l.costAfter; costEnd = l.costAfter; } continue; }
       if (l.date > to) { after += l.qty; continue; }
       const c = l.cost ?? p.cost ?? 0, amount = l.costCents != null ? l.costCents / 100 : Math.abs(l.qty) * c;
-      if (l.date >= from) { if (!wh && isTransferLog(l)) { /* 仓库间移动 */ } else if (l.qty > 0) { inQ += l.qty; inA += amount; } else { outQ -= l.qty; outA += amount; } }
+      if (l.date >= from) {
+        if (isOpeningLog(l)) { if (costBegin == null && l.costAfter != null) costBegin = l.costAfter; }
+        else if (!wh && isTransferLog(l)) { /* 仓库间移动 */ }
+        else if (l.qty > 0) { inQ += l.qty; inA += amount; }
+        else { outQ -= l.qty; outA += amount; }
+      }
       else if (l.costAfter != null) costBegin = l.costAfter;
       if (l.costAfter != null) costEnd = l.costAfter;
     }
-    // 全部仓库时，期间内的调拨进出相互抵消，不影响期初期末
+    // 全部仓库时，期间内的调拨进出相互抵消，不影响期初期末；期初库存归入期初结存而非本期入库
     const endQ = whQty(p, wh) - after, beginQ = endQ - inQ + outQ;
     return {p, beginQ, inQ, outQ, endQ, beginA:beginQ * (costBegin ?? costEnd ?? p.cost ?? 0), inA, outA, endA:endQ * (costEnd ?? p.cost ?? 0)};
   });
@@ -5271,8 +5277,8 @@ function ledger(pid) {
   const p = byId(db.products, pid); if (!p) return;
   const from = ui.ssFrom || monthRange(0)[0], to = ui.ssTo || today(), mo = canMoney(), wh = ui.ssWh || '';
   const r = stockSummary(from, to, wh).find(x => x.p.id === pid);
-  // 全部仓库视角下调拨只是换个地方放，不进明细账
-  const logs = (logsByProduct()[pid] || []).filter(l => l.date >= from && l.date <= to && (wh ? logWh(l) === wh : !isTransferLog(l)));
+  // 全部仓库视角下调拨只是换个地方放，不进明细账；期初库存已计入首行期初结存，不再重复计入本期入库
+  const logs = (logsByProduct()[pid] || []).filter(l => l.date >= from && l.date <= to && !isOpeningLog(l) && (wh ? logWh(l) === wh : !isTransferLog(l)));
   let bal = r.beginQ;
   const rows = logs.map(l => {
     bal += l.qty;
