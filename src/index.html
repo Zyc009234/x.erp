@@ -10480,7 +10480,7 @@ function orderView(kind, id) {
       ${kind === 'sales' && o.receiver ? `<div><span>收货人：</span>${esc(o.receiver.name)} ${esc(o.receiver.phone)}</div>` : ''}
       <div style="grid-column:1/-1"><span>地址：</span>${esc(kind === 'sales' && o.address ? o.address : party.address || '-')}</div>
       ${o.wh && multiWh() ? `<div><span>${{sales:'发货', purchase:'入库', salesReturn:'退货入库', purchaseReturn:'退货出库'}[kind]}仓库：</span>${esc(whName(o.wh))}</div>` : ''}
-      ${kind === 'purchase' && poShipModeText(o) ? `<div style="grid-column:1/-1"><span>运输在途汇总：</span><b>${esc(poShipModeText(o))}</b></div>` : ''}
+      ${kind === 'purchase' && typeof poShipModeText === 'function' && poShipModeText(o) ? `<div style="grid-column:1/-1"><span>运输在途汇总：</span><b>${esc(poShipModeText(o))}</b></div>` : ''}
       ${C.src ? `<div><span>原单：</span>${o.srcId && byId(db[ORD[C.src].db], o.srcId) ? `<a class="link" data-act="orderView" data-id="${C.src}|${o.srcId}">${esc(o.srcNo)}</a>` : esc(o.srcNo || '未关联')}</div>` : ''}
     </div>
     <div class="table-wrap"><table class="tbl compact"><thead><tr><th>#</th><th>商品</th><th class="spec-col">规格型号</th><th>单位</th><th class="num">数量</th>${kind === 'sales' || kind === 'purchase' ? `<th class="num">${kind === 'sales' ? '已发' : '已入'}</th>` : ''}<th class="num">${kind === 'purchase' && (o.landedCost > 0 || o.items.some(i => (+i.freight || 0) > 0)) ? '商品成本' : '单价'}</th>${kind === 'purchase' && (o.landedCost > 0 || o.items.some(i => (+i.freight || 0) > 0)) ? '<th class="num">运费分摊</th><th class="num">到岸成本</th>' : ''}<th class="num">金额</th></tr></thead><tbody>
@@ -19428,13 +19428,13 @@ async function agFiles(col,id){
     if(batches.length>1)await send(batches.shift());pending=batches[0]||[];
    }
    if(pending.length)await send(pending);
-   await reload();render();await agFiles(col,id);toast('已上传 '+sent+' 个附件');
-  }catch(err){if(sent){await reload().catch(()=>{});render();await agFiles(col,id).catch(()=>{});}toast((sent?'已上传 '+sent+' 个附件，后续操作失败：':'')+err.message,'error');}finally{uploading=false;}
+   if(typeof reload==='function')await reload();if(typeof render==='function')render();await agFiles(col,id);toast('已上传 '+sent+' 个附件');
+  }catch(err){if(sent){if(typeof reload==='function')await reload().catch(()=>{});if(typeof render==='function')render();await agFiles(col,id).catch(()=>{});}toast((sent?'已上传 '+sent+' 个附件，后续操作失败：':'')+err.message,'error');}finally{uploading=false;}
  };
  if(r.canWrite){$('#agFileInput').onchange=upload;$('#agCameraInput').onchange=upload;}
  $$('[data-ag-file]').forEach(b=>b.onclick=()=>agAttachmentView(r.files.find(f=>f.id===b.dataset.agFile),base+'/'+b.dataset.agFile,()=>agFiles(col,id)));
- $$('[data-ag-rename]').forEach(b=>b.onclick=()=>{const cur=r.files.find(f=>f.id===b.dataset.agRename);if(!cur)return;formModal({title:'重命名附件',data:{name:cur.name},fields:[{n:'name',l:'附件名称',req:1,span:1,ph:'输入新的附件名称'}],okText:'保存',onSubmit:async v=>{await api('PUT',base+'/'+cur.id,{name:v.name});await reload();render();toast('附件已重命名');agFiles(col,id);}});});
- $$('[data-ag-delete]').forEach(b=>b.onclick=()=>confirmBox('确定删除此附件？',async()=>{await api('DELETE',base+'/'+b.dataset.agDelete);await reload();render();agFiles(col,id);}));
+ $$('[data-ag-rename]').forEach(b=>b.onclick=()=>{const cur=r.files.find(f=>f.id===b.dataset.agRename);if(!cur)return;formModal({title:'重命名附件',data:{name:cur.name},fields:[{n:'name',l:'附件名称',req:1,span:1,ph:'输入新的附件名称'}],okText:'保存',onSubmit:async v=>{await api('PUT',base+'/'+cur.id,{name:v.name});if(typeof reload==='function')await reload();if(typeof render==='function')render();toast('附件已重命名');agFiles(col,id);}});});
+ $$('[data-ag-delete]').forEach(b=>b.onclick=()=>confirmBox('确定删除此附件？',async()=>{await api('DELETE',base+'/'+b.dataset.agDelete);if(typeof reload==='function')await reload();if(typeof render==='function')render();agFiles(col,id);}));
 }
 async function agAttachmentView(file,url,back){
  const response=await fetch(url,{headers:{Authorization:'Bearer '+LS.get('token')}});if(!response.ok)return toast('无法读取附件','error');
