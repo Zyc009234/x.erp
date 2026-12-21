@@ -2702,7 +2702,7 @@ function deleteOrder(ctx, kind, id) {
     if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能删除自己负责的单据', 403);
     if (o.status !== '已作废') fail('只能删除已作废的单据');
     if(o[C.paidKey]>0)fail('存在收付款，请先完成冲销',409);
-    if(list('invoices').some(x=>x.orderKind===kind&&x.orderId===id)||
+    if(list('invoices').some(x=>invoiceOrderLinks(x).some(l=>l.orderKind===kind&&l.orderId===id))||
        list('contracts').some(x=>x.orderId===id&&x.orderKind===kind||x.sourceLinks?.some(l=>l.id===id&&l.kind===kind))||
        list('documentFiles').some(x=>x.col===C.col&&x.recordId===id))fail('请先核对关联发票、合同或附件，保留来源单据',409);
     del(C.col, id); audit(ctx, '删除' + C.title, o.no);
@@ -5827,9 +5827,13 @@ function visibleData(ctx) {
       return pp.creator === ctx.user.name;
     });
     data.invoices = data.invoices.filter(inv => {
-      if (inv.orderId && inv.orderKind && ORD[inv.orderKind]) {
-        const o = get(ORD[inv.orderKind].col, inv.orderId);
-        if (o) return storeScope.has(o.storeId || o.wh);
+      const links = invoiceOrderLinks(inv);
+      if (links.length) {
+        return links.every(l => {
+          const col = l.orderKind === 'grain' ? 'grainDocs' : (ORD[l.orderKind]?.col);
+          const o = col ? get(col, l.orderId) : null;
+          return o ? storeScope.has(o.storeId || o.wh || DEFAULT_WH) : false;
+        });
       }
       if (inv.storeId) return storeScope.has(inv.storeId);
       return inv.creatorId === ctx.user.id || inv.creator === ctx.user.name;
@@ -6118,6 +6122,21 @@ function deleteFinance(ctx, id) {
 /* ---------- 发票管理（销项 / 进项发票，#131 + #108 多笔订单共用同一张发票） ---------- */
 const INV = { col: 'invoices', prefix: 'FP', title: '发票' };
 const INV_STATUSES = ['待开具', '已开具', '待收票', '已收票', '已作废'];
+function assertInvoiceAccess(ctx, inv, label = '发票') {
+  if (!inv) return;
+  const scope = userStoreScope(ctx);
+  if (!scope) return;
+  const links = invoiceOrderLinks(inv);
+  if (links.length) {
+    for (const l of links) {
+      const col = l.orderKind === 'grain' ? 'grainDocs' : (ORD[l.orderKind]?.col);
+      const ord = col ? get(col, l.orderId) : null;
+      if (ord) assertStoreAllowed(ctx, ord.storeId || ord.wh || DEFAULT_WH, label);
+    }
+    return;
+  }
+  if (inv.storeId) assertStoreAllowed(ctx, inv.storeId, label);
+}
 function invoiceOrderLinks(inv) {
   if (!inv) return [];
   if (Array.isArray(inv.orderLinks) && inv.orderLinks.length) {
@@ -6127,7 +6146,10 @@ function invoiceOrderLinks(inv) {
       const k = `${l.orderKind}|${l.orderId}`;
       if (seen.has(k)) continue;
       seen.add(k);
-      out.push({ orderKind: String(l.orderKind), orderId: String(l.orderId), orderNo: String(l.orderNo || '') });
+      out.push({
+        orderKind: String(l.orderKind), orderId: String(l.orderId), orderNo: String(l.orderNo || ''),
+        ...(l.allocatedAmount != null && Number.isFinite(Number(l.allocatedAmount)) ? { allocatedAmount: round2(Number(l.allocatedAmount)) } : {}),
+      });
     }
     if (out.length) return out;
   }
@@ -6149,19 +6171,55 @@ function invoiceLinkOrderAmount(link) {
 function invoiceAllocatedAmountForOrder(inv, kind, orderId) {
   const links = invoiceOrderLinks(inv);
   if (!links.length) return 0;
-  const hit = links.find(l => l.orderKind === kind && l.orderId === orderId);
-  if (!hit) return 0;
-  const invAmt = round2(Math.max(0, Number(inv.amount || 0)));
-  if (links.length === 1) return invAmt;
-  const amts = links.map(l => ({ l, a: invoiceLinkOrderAmount(l) }));
-  const totalLinked = round2(sum(amts, x => x.a));
-  if (totalLinked <= 0) return round2(invAmt / links.length);
-  const myAmt = amts.find(x => x.l === hit)?.a || 0;
-  if (invAmt >= totalLinked - 0.005) return myAmt;
-  return round2(invAmt * myAmt / totalLinked);
+  const hitIdx = links.findIndex(l => l.orderKind === kind && l.orderId === orderId);
+  if (hitIdx < 0) return 0;
+  const hit = links[hitIdx];
+  if (hit.allocatedAmount != null) return round2(Math.max(0, hit.allocatedAmount));
+  const invCents = Math.round(Math.max(0, Number(inv.amount || 0)) * 100);
+  if (links.length === 1) return round2(invCents / 100);
+  const weights = links.map(l => Math.max(0, Math.round(invoiceLinkOrderAmount(l) * 100)));
+  const totalW = weights.reduce((s, w) => s + w, 0);
+  if (totalW <= 0) {
+    const base = Math.floor(invCents / links.length);
+    const rem = invCents - base * links.length;
+    return round2((base + (hitIdx === links.length - 1 ? rem : 0)) / 100);
+  }
+  let assigned = 0;
+  for (let i = 0; i < links.length; i++) {
+    const share = i === links.length - 1 ? Math.max(0, invCents - assigned) : Math.floor(invCents * weights[i] / totalW);
+    assigned += share;
+    if (i === hitIdx) return round2(share / 100);
+  }
+  return 0;
+}
+function computeInvoiceLinkAllocations(links, invAmt, excludeInvId = '') {
+  if (!links.length) return [];
+  const invCents = Math.round(Math.max(0, Number(invAmt || 0)) * 100);
+  const activeInvs = list('invoices').filter(i => i.id !== excludeInvId && ['已开具', '已收票'].includes(i.status));
+  const remCentsList = links.map(l => {
+    const ordCents = Math.round(invoiceLinkOrderAmount(l) * 100);
+    const already = Math.round(sum(activeInvs, i => invoiceAllocatedAmountForOrder(i, l.orderKind, l.orderId)) * 100);
+    return Math.max(0, ordCents - already);
+  });
+  const totalRem = remCentsList.reduce((s, c) => s + c, 0);
+  if (links.length > 1 && totalRem > 0 && invCents > totalRem + 1) {
+    fail(`多单合开发票金额（${(invCents / 100).toFixed(2)}）超过所选订单剩余可开票合计（${(totalRem / 100).toFixed(2)}），请核对金额`);
+  }
+  const weights = totalRem > 0 ? remCentsList : links.map(l => Math.max(1, Math.round(invoiceLinkOrderAmount(l) * 100)));
+  const sumW = weights.reduce((s, w) => s + w, 0) || links.length;
+  let assigned = 0;
+  return links.map((l, idx) => {
+    const c = idx === links.length - 1
+      ? Math.max(0, invCents - assigned)
+      : Math.min(weights[idx], Math.floor(invCents * weights[idx] / sumW));
+    assigned += c;
+    return { ...l, allocatedAmount: round2(c / 100) };
+  });
 }
 function refreshInvoiceOrderTaxChecks(links, targetRec) {
   const seen = new Set();
+  const touched = new Set();
+  const rank = { difference: 4, partial: 3, unknown: 2, matched: 1 };
   for (const link of links) {
     if (!link?.orderId || !['sales', 'purchase'].includes(link.orderKind)) continue;
     const key = `${link.orderKind}|${link.orderId}`;
@@ -6178,9 +6236,16 @@ function refreshInvoiceOrderTaxChecks(links, targetRec) {
     const expected = order?.taxSummary;
     const check = { status: !expected || expected.taxCents == null ? 'unknown' : gross * 100 > expected.grossCents + 0.1 || Math.abs(gross * 100 - expected.grossCents) < 0.1 && Math.abs(tax * 100 - expected.taxCents) > 0.1 ? 'difference' : Math.abs(gross * 100 - expected.grossCents) < 0.1 ? 'matched' : 'partial', orderGrossCents: expected?.grossCents ?? null, orderTaxCents: expected?.taxCents ?? null, invoicedCents: Math.round(gross * 100), invoicedTaxCents: Math.round(tax * 100) };
     for (const row of group) {
-      row.orderTaxCheck = check;
-      if (targetRec && row.id === targetRec.id) targetRec.orderTaxCheck = check;
+      row.orderTaxChecks = { ...(row.orderTaxChecks || {}), [key]: check };
+      const allChecks = Object.values(row.orderTaxChecks);
+      const worst = allChecks.reduce((w, c) => (!w || (rank[c.status] || 0) > (rank[w.status] || 0) ? c : w), check);
+      row.orderTaxCheck = worst;
+      if (targetRec && row.id === targetRec.id) {
+        targetRec.orderTaxChecks = row.orderTaxChecks;
+        targetRec.orderTaxCheck = worst;
+      }
       put('invoices', row);
+      touched.add(row.id);
     }
   }
 }
@@ -6188,14 +6253,7 @@ function saveInvoice(ctx, id) {
   return tx(() => {
     const b = ctx.body || {};
     const existing = id ? (get('invoices', id) || fail('发票记录不存在', 404)) : null;
-    if (existing) {
-      for (const l of invoiceOrderLinks(existing)) {
-        if (ORD[l.orderKind]) {
-          const oldOrd = get(ORD[l.orderKind].col, l.orderId);
-          if (oldOrd) assertStoreAllowed(ctx, oldOrd.storeId || oldOrd.wh, '修改发票');
-        }
-      }
-    }
+    if (existing) assertInvoiceAccess(ctx, existing, '修改发票');
     const dir = b.dir === 'in' ? 'in' : b.dir === 'out' ? 'out' : (existing ? existing.dir : fail('请选择发票类型（销项/进项）'));
     const date = isDate(b.date) ? b.date : (existing ? existing.date : today());
     const amount = round2(Number(b.amount));
@@ -6205,15 +6263,20 @@ function saveInvoice(ctx, id) {
     const netAmount = round2(amount / (1 + taxRate / 100));
     const taxAmount = round2(amount - netAmount);
     const partyId = str(b.partyId, 64);
-    let pt = partyId ? get(dir === 'out' ? 'customers' : 'suppliers', partyId) || fail('往来单位不存在或与发票方向不一致') : null;
+    let pt = partyId
+      ? (dir === 'out' ? get('customers', partyId) : (get('suppliers', partyId) || get('customers', partyId))) || fail('往来单位不存在或与发票方向不一致')
+      : null;
     const partyName = str(b.partyName, 100) || (pt ? pt.name : '') || fail('请填写开票 / 收票单位名称');
     const taxId = str(b.taxId || (pt && pt.taxId) || '', 40);
+    const defaultStatus = dir === 'out' ? '待开具' : '待收票';
+    const status = b.status ? (INV_STATUSES.includes(b.status) ? b.status : fail('发票状态不正确')) : (existing ? existing.status : defaultStatus);
+    const isVoiding = !!(existing && status === '已作废');
 
     // 解析并校验关联订单（兼容单单 orderKind/orderId 与多单 orderLinks）
     const rawLinks = Array.isArray(b.orderLinks)
       ? b.orderLinks.filter(l => l && l.orderId && l.orderKind).map(l => ({ orderKind: str(l.orderKind, 30), orderId: str(l.orderId, 64) }))
       : (b.orderId && b.orderKind ? [{ orderKind: str(b.orderKind, 30), orderId: str(b.orderId, 64) }] : []);
-    const seenKeys = new Set(), orderLinks = [];
+    const seenKeys = new Set(), orderLinks = [], linkCurrencies = new Set();
     for (const rl of rawLinks) {
       const k = `${rl.orderKind}|${rl.orderId}`;
       if (seenKeys.has(k)) continue;
@@ -6221,27 +6284,31 @@ function saveInvoice(ctx, id) {
       const col = rl.orderKind === 'grain' ? 'grainDocs' : (ORD[rl.orderKind] && ORD[rl.orderKind].col);
       if (!col) fail('关联单据类型不正确');
       const ord = get(col, rl.orderId) || fail('关联订单不存在', 404);
-      if (ORD[rl.orderKind]) assertStoreAllowed(ctx, ord.storeId || ord.wh, '登记发票');
-      else if (rl.orderKind === 'grain') assertStoreAllowed(ctx, ord.storeId || ord.wh, '登记发票');
+      assertStoreAllowed(ctx, ord.storeId || ord.wh || DEFAULT_WH, '登记发票');
       const validKind = rl.orderKind === 'grain' ? (ord.dir || 'in') === dir : (dir === 'out' ? ['sales', 'salesReturn'] : ['purchase', 'purchaseReturn']).includes(rl.orderKind);
       if (!validKind) fail('发票方向与关联单据不一致');
-      if (ord.status === '已作废') fail('不能关联已作废单据');
+      if (!isVoiding) {
+        if (ord.status === '已作废' || ord.status === '已驳回') fail('不能关联已作废或已驳回单据');
+        if (rl.orderKind === 'purchase' && ord.status === '待审核' && needOrderApprove('purchase')) fail('待审核采购单尚未生效，不能登记已收票');
+        if (rl.orderKind === 'grain' && ord.approval?.state === 'pending') fail('待确认粮食单尚未生效，不能登记发票');
+      }
+      linkCurrencies.add(ord.currency || 'CNY');
       const sourceId = rl.orderKind === 'grain' ? ord.partyId : ord[ORD[rl.orderKind].partyKey];
       if (sourceId && pt && sourceId !== pt.id) fail('多笔关联订单必须属于同一往来单位，且与发票往来单位一致');
       if (sourceId && !pt) {
-        const source = get(dir === 'out' ? 'customers' : 'suppliers', sourceId);
+        const source = dir === 'out' ? get('customers', sourceId) : (get('suppliers', sourceId) || get('customers', sourceId));
         if (!source || ![source.name, source.invoiceTitle].filter(Boolean).includes(partyName)) fail('发票往来单位与关联单据不一致');
         pt = source;
       }
       if (!sourceId && rl.orderKind === 'grain' && ord.farmerName !== partyName) fail('发票单位与粮食单往来单位不一致');
       orderLinks.push({ orderKind: rl.orderKind, orderId: rl.orderId, orderNo: ord.no });
     }
+    if (linkCurrencies.size > 1) fail('不同币种的订单不能合并开具同一张发票，请按币种分别登记');
+    const currency = linkCurrencies.size === 1 ? [...linkCurrencies][0] : (str(b.currency, 8) || existing?.currency || 'CNY');
     const orderKind = orderLinks[0]?.orderKind || '';
     const orderId = orderLinks[0]?.orderId || '';
     const orderNo = orderLinks.map(l => l.orderNo).filter(Boolean).join('、');
 
-    const defaultStatus = dir === 'out' ? '待开具' : '待收票';
-    const status = b.status ? (INV_STATUSES.includes(b.status) ? b.status : fail('发票状态不正确')) : (existing ? existing.status : defaultStatus);
     if (dir === 'out' && ['待收票', '已收票'].includes(status) || dir === 'in' && ['待开具', '已开具'].includes(status)) fail('进销项方向与登记状态不一致');
     if (existing?.status === '已作废' && status !== '已作废') fail('作废发票不能恢复，请重新登记');
     const invNo = str(b.invNo ?? existing?.invNo, 60), invCode = str(b.invCode ?? existing?.invCode, 40);
@@ -6263,6 +6330,8 @@ function saveInvoice(ctx, id) {
           || (!dup.partyId && !pt && dup.partyName === partyName);
         if (!sameParty) fail('发票号码已登记在其他往来单位名下，不能重复使用', 409);
         if (!existing && b.appendToExisting === true) {
+          if (b.version != null && b.version !== (dup.version || 0)) fail('已有发票已变化，请刷新后再追加', 409);
+          if ((dup.currency || 'CNY') !== currency) fail('追加订单的币种与已有发票币种不一致，不能合开', 409);
           if (!orderLinks.length) fail('追加关联到已有发票时请至少选择一笔订单');
           const merged = [...dupLinks];
           const existsSet = new Set(dupLinks.map(l => `${l.orderKind}|${l.orderId}`));
@@ -6275,20 +6344,22 @@ function saveInvoice(ctx, id) {
           const nextAmount = b.updateAmount === true && amount > dup.amount ? amount : dup.amount;
           const nextNet = round2(nextAmount / (1 + (dup.taxRate || 0) / 100));
           const nextTax = round2(nextAmount - nextNet);
+          const allocatedMerged = computeInvoiceLinkAllocations(merged, nextAmount, dup.id);
           const updated = {
             ...dup,
-            orderLinks: merged,
-            orderKind: merged[0]?.orderKind || '',
-            orderId: merged[0]?.orderId || '',
-            orderNo: merged.map(l => l.orderNo).filter(Boolean).join('、'),
+            currency,
+            orderLinks: allocatedMerged,
+            orderKind: allocatedMerged[0]?.orderKind || '',
+            orderId: allocatedMerged[0]?.orderId || '',
+            orderNo: allocatedMerged.map(l => l.orderNo).filter(Boolean).join('、'),
             amount: nextAmount, netAmount: nextNet, taxAmount: nextTax,
             version: (dup.version || 0) + 1,
             history: [...(dup.history || []), { at: new Date().toISOString(), by: ctx.user.id, invNo: dup.invNo, taxRate: dup.taxRate, status: dup.status, amount: dup.amount, action: 'appendOrders' }],
             editor: ctx.user.name, editedAt: new Date().toISOString(),
           };
           put('invoices', updated);
-          refreshInvoiceOrderTaxChecks(merged, updated);
-          audit(ctx, '发票追加关联订单', `${updated.no} (${invNo}) 新增 ${added} 笔订单，共 ${merged.length} 笔`);
+          refreshInvoiceOrderTaxChecks(allocatedMerged, updated);
+          audit(ctx, '发票追加关联订单', `${updated.no} (${invNo}) 新增 ${added} 笔订单，共 ${allocatedMerged.length} 笔`);
           return { ...updated, appended: true };
         }
         const err = new Error(`发票号码「${invNo}」已登记（共关联 ${dupLinks.length} 笔订单，金额 ¥${Number(dup.amount || 0).toFixed(2)}），多笔订单共用同一张发票请直接追加关联到已有发票`);
@@ -6298,6 +6369,7 @@ function saveInvoice(ctx, id) {
           existingInvoice: {
             id: dup.id, no: dup.no, invNo: dup.invNo, invCode: dup.invCode || '',
             amount: dup.amount, status: dup.status, partyName: dup.partyName,
+            version: dup.version || 0,
             orderLinks: dupLinks,
           },
         };
@@ -6306,11 +6378,12 @@ function saveInvoice(ctx, id) {
     }
 
     if (existing && b.version != null && b.version !== (existing.version || 0)) fail('发票台账已变化，请刷新', 409);
+    const allocatedLinks = isVoiding ? orderLinks : computeInvoiceLinkAllocations(orderLinks, amount, existing ? existing.id : '');
     const invType = str(b.invType, 30) || (existing && existing.invType) || '增值税普通发票';
     const rec = {
       id: existing ? existing.id : uid(),
       no: existing ? existing.no : nextNo(INV),
-      dir, invType,
+      dir, invType, currency,
       invNo, invCode, version: (existing?.version || 0) + 1,
       history: [...(existing?.history || []), ...(existing ? [{ at: new Date().toISOString(), by: ctx.user.id, invNo: existing.invNo, taxRate: existing.taxRate, status: existing.status, amount: existing.amount }] : [])],
       date,
@@ -6318,31 +6391,27 @@ function saveInvoice(ctx, id) {
       partyId: pt ? pt.id : '',
       partyName,
       taxId,
-      orderKind, orderId, orderNo, orderLinks,
+      orderKind, orderId, orderNo, orderLinks: allocatedLinks,
       title: str(b.title, 120),
       taxRate, amount, netAmount, taxAmount, status,
       note: str(b.note, 300),
+      ...(existing?.files?.length ? { files: existing.files } : {}),
       creator: existing ? existing.creator : ctx.user.name,
       creatorId: existing ? existing.creatorId : ctx.user.id,
       createdAt: existing ? existing.createdAt : new Date().toISOString(),
       ...(existing ? { editor: ctx.user.name, editedAt: new Date().toISOString() } : {})
     };
     put('invoices', rec);
-    refreshInvoiceOrderTaxChecks([...orderLinks, ...invoiceOrderLinks(existing)], rec);
-    audit(ctx, (existing ? '修改' : '登记') + (dir === 'out' ? '销项发票' : '进项发票'), `${rec.no} ${rec.partyName} ¥${rec.amount.toFixed(2)}${orderLinks.length > 1 ? `（关联 ${orderLinks.length} 笔订单）` : ''}`);
+    refreshInvoiceOrderTaxChecks([...allocatedLinks, ...invoiceOrderLinks(existing)], rec);
+    audit(ctx, (existing ? '修改' : '登记') + (dir === 'out' ? '销项发票' : '进项发票'), `${rec.no} ${rec.partyName} ¥${rec.amount.toFixed(2)}${allocatedLinks.length > 1 ? `（关联 ${allocatedLinks.length} 笔订单）` : ''}`);
     return rec;
   });
 }
 function deleteInvoice(ctx, id) {
   return tx(() => {
     const r = get('invoices', id) || fail('发票记录不存在', 404);
+    assertInvoiceAccess(ctx, r, '删除发票');
     const links = invoiceOrderLinks(r);
-    for (const l of links) {
-      if (ORD[l.orderKind]) {
-        const ord = get(ORD[l.orderKind].col, l.orderId);
-        if (ord) assertStoreAllowed(ctx, ord.storeId || ord.wh, '删除发票');
-      }
-    }
     if (r.status === '已开具' || r.status === '已收票') fail('已生效发票请先改为「已作废」后再删除');
     del('invoices', id);
     refreshInvoiceOrderTaxChecks(links, null);
@@ -6714,7 +6783,7 @@ function deleteGrainDoc(ctx, id) {
     }
     if (list('grainDocs').some(x=>x.id!==id && (x.linkedInDocIds?.includes(id) || x.splits?.some(a=>a.refDocId===id))))
       fail('存在其他过磅单引用，不能删除',409);
-    if (list('invoices').some(x=>x.orderKind==='grain' && x.orderId===id)) fail('已关联发票，不能删除',409);
+    if (list('invoices').some(x=>invoiceOrderLinks(x).some(l=>l.orderKind==='grain' && l.orderId===id))) fail('已关联发票，不能删除',409);
     const sd = o.stockDocId && get('stockDocs',o.stockDocId);
     if (sd && (sd.status!=='已作废' || sd.srcOrderId!==id || sd.srcOrderKind!=='grain'))
       fail('关联库存单状态或来源异常，请先核对',409);
@@ -11339,9 +11408,16 @@ function enrichPriceMonitor(m, ctx) {
   return { ...m, sku: p?.sku || '', productName: p?.name || '(商品已删除)', productSpec: p?.spec || '', stock, cost, sellPrice, prevPrice, diffFromCost, diffPct, changePct, alert, advice };
 }
 function maskPriceMonitor(ctx, r) {
-  if (seesCost(ctx.perms)) return r;
-  const { cost, diffFromCost, diffPct, ...pub } = r;
-  return pub;
+  let out = { ...r };
+  if (!seesCost(ctx.perms)) {
+    const { cost, diffFromCost, diffPct, advice, ...rest } = out;
+    out = rest;
+  }
+  if (!seesSalePrice(ctx.perms)) {
+    const { sellPrice, ...rest } = out;
+    out = rest;
+  }
+  return out;
 }
 route('GET', '/api/price-monitors', ctx => {
   const rows = list('priceMonitors').map(m => maskPriceMonitor(ctx, enrichPriceMonitor(m, ctx)));
@@ -12759,6 +12835,7 @@ route('POST', '/api/invoices/:id/files', ctx => {
   const { buf, mime, name } = parseDocFileUpload(ctx.body);
   return tx(() => {
     const o = get('invoices', ctx.params.id) || fail('发票记录不存在', 404);
+    assertInvoiceAccess(ctx, o, '发票附件');
     const files = Array.isArray(o.files) ? o.files : [];
     if (files.length >= 6) fail('每张发票最多上传 6 个附件');
     const k = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
@@ -12770,6 +12847,7 @@ route('POST', '/api/invoices/:id/files', ctx => {
 }, { perm: 'finance' });
 route('DELETE', '/api/invoices/:id/files/:k', ctx => tx(() => {
   const o = get('invoices', ctx.params.id) || fail('发票记录不存在', 404);
+  assertInvoiceAccess(ctx, o, '发票附件');
   const k = str(ctx.params.k, 40);
   if (!(o.files || []).some(f => f.key === k)) fail('附件不存在', 404);
   db.prepare('DELETE FROM images WHERE id = ?').run(`inv_${o.id}_${k}`);
@@ -12779,6 +12857,7 @@ route('DELETE', '/api/invoices/:id/files/:k', ctx => tx(() => {
 }), { perm: 'finance' });
 route('GET', '/api/invoices/:id/files/:k', ctx => {
   const o = get('invoices', ctx.params.id) || fail('发票记录不存在', 404);
+  assertInvoiceAccess(ctx, o, '发票附件');
   const k = str(ctx.params.k, 40);
   const f = (o.files || []).find(x => x.key === k);
   if (!f) fail('附件不存在', 404);
@@ -15550,18 +15629,18 @@ route('DELETE', '/api/plugin-tokens/:id', ctx => tx(() => {
   return { ok: true };
 }), { perm: pluginTokenManagePerm });
 route('GET', '/api/ecommerce/plugin-ping', ctx => {
-  const { user } = authPluginToken(ctx, ['sales', 'prod.view']);
+  const { user } = authPluginToken(ctx, ['sales', 'prod.view', 'prod.edit']);
   return { ok: true, version: VERSION, company: getMeta('settings', {}).company || 'x.erp', user: user.name, platforms: ['taobao', 'pdd'], priceSyncPlatforms: ['1688'] };
 }, { auth: false });
 route('GET', '/api/plugin/price-monitors', ctx => {
-  authPluginToken(ctx, 'prod.view');
+  authPluginToken(ctx, ['prod.view', 'prod.edit']);
   const items = list('priceMonitors')
     .map(m => ({ ...maskPriceMonitor(ctx, enrichPriceMonitor(m, ctx)), offerId: extract1688OfferId(m.url) }))
     .sort((a, b) => String(b.checkedAt || '').localeCompare(String(a.checkedAt || '')));
   return { ok: true, items, total: items.length };
 }, { auth: false });
 route('GET', '/api/plugin/products', ctx => {
-  authPluginToken(ctx, 'prod.view');
+  authPluginToken(ctx, ['prod.view', 'prod.edit']);
   const q = str(ctx.query?.q, 80).toLowerCase();
   const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
   const items = list('products')
@@ -15588,6 +15667,10 @@ route('POST', '/api/plugin/price-monitors/sync', ctx => {
     let targets = [];
     if (targetId) {
       const m = get('priceMonitors', targetId) || fail('指定的 1688 监控记录不存在', 404);
+      const origOfferId = extract1688OfferId(m.url);
+      if (origOfferId && offerId && origOfferId !== offerId) {
+        fail(`采集链接商品编号（${offerId}）与原监控链接（${origOfferId}）不一致，已暂停更新`, 409);
+      }
       targets = [m];
     } else if (offerId) {
       const allByOffer = list('priceMonitors').filter(m => extract1688OfferId(m.url) === offerId);
@@ -15595,6 +15678,13 @@ route('POST', '/api/plugin/price-monitors/sync', ctx => {
     } else if (rawUrl) {
       const allByUrl = list('priceMonitors').filter(m => m.url === rawUrl);
       targets = productId ? allByUrl.filter(m => m.productId === productId) : allByUrl;
+    }
+
+    if (targets.length > 1 && !targetId && !productId) {
+      const wantSpec = str(b.spec, 80).toLowerCase();
+      const bySpec = wantSpec ? targets.filter(m => String(m.spec || '').trim().toLowerCase() === wantSpec) : [];
+      if (bySpec.length === 1) targets = bySpec;
+      else fail(`该 1688 链接关联了 ${targets.length} 条不同商品/规格监控，禁止批量覆盖，请指定具体监控 ID 或规格`, 409);
     }
 
     if (targets.length) {

@@ -55,20 +55,25 @@
       return { ok: false, blocked: 'NOT_1688_OFFER', reason: '当前页面不是 1688 商品详情页（detail.1688.com/offer/...）' };
     }
 
+    if (/请登录后查看价格|登录后查看批发价|登录查看价格/.test(String(text || ''))) {
+      return { ok: false, blocked: 'LOGIN_REQUIRED', reason: '页面提示需登录 1688 后才能查看真实批发价，请先登录后重试', offerId, url: canonical1688Url(url) };
+    }
     const candidates = [];
     for (const pt of (priceTexts || [])) {
-      const parsed = parsePricesFromText(pt);
+      const s = String(pt || '').trim();
+      if (!s || /运费|快递|物流|包邮|推荐|猜你喜欢|同款/.test(s)) continue;
+      const parsed = parsePricesFromText(s);
       if (parsed.length) candidates.push(...parsed);
       else {
-        const plain = String(pt || '').replace(/,/g, '').match(/^\s*(\d+(?:\.\d{1,4})?)\s*$/);
+        const plain = s.replace(/,/g, '').match(/^\s*(\d+(?:\.\d{1,4})?)\s*$/);
         if (plain) {
           const n = Number(plain[1]);
           if (Number.isFinite(n) && n > 0 && n < 1e7) candidates.push(n);
         }
       }
     }
-    if (!candidates.length) candidates.push(...parsePricesFromText(text));
-    const price = candidates.length ? Math.min(...candidates) : 0;
+    // H09: 不再扫描整页正文避免误采运费/推荐商品价；多阶梯价优先取首档起批价而非全局最低价
+    const price = candidates.length ? candidates[0] : 0;
 
     const cleanTitle = String(titleText || title || '')
       .replace(/\s*[-–_|]\s*阿里巴巴.*$/i, '')

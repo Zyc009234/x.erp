@@ -56,7 +56,8 @@ test('1688 解析器单元测试：正常阶梯价/起订量/移动端 URL 规�
   assert.equal(r1.ok, true);
   assert.equal(r1.offerId, '712345678901');
   assert.equal(r1.url, 'https://detail.1688.com/offer/712345678901.html');
-  assert.equal(r1.price, 11.2);
+  // H09: 多阶梯价优先取首档起批价（15.80），避免误取大宗千件价
+  assert.equal(r1.price, 15.8);
   assert.equal(r1.moq, 5);
   assert.equal(r1.supplierName, '永年紧固件源头工厂');
 

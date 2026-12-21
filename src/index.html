@@ -5553,7 +5553,10 @@ function invoiceLinksOf(inv) {
       const k = `${l.orderKind}|${l.orderId}`;
       if (seen.has(k)) continue;
       seen.add(k);
-      out.push({ orderKind: String(l.orderKind), orderId: String(l.orderId), orderNo: String(l.orderNo || '') });
+      out.push({
+        orderKind: String(l.orderKind), orderId: String(l.orderId), orderNo: String(l.orderNo || ''),
+        ...(l.allocatedAmount != null && Number.isFinite(Number(l.allocatedAmount)) ? { allocatedAmount: +Number(l.allocatedAmount).toFixed(2) } : {}),
+      });
     }
     if (out.length) return out;
   }
@@ -5563,22 +5566,32 @@ function invoiceLinksOf(inv) {
 function invoiceOrderShare(inv, kind, orderId) {
   const links = invoiceLinksOf(inv);
   if (!links.length) return 0;
-  const hit = links.find(l => l.orderId === orderId && (!l.orderKind || l.orderKind === kind));
-  if (!hit) return 0;
-  const invAmt = +Math.max(0, Number(inv.amount || 0)).toFixed(2);
-  if (links.length === 1) return invAmt;
+  const hitIdx = links.findIndex(l => l.orderId === orderId && (!l.orderKind || l.orderKind === kind));
+  if (hitIdx < 0) return 0;
+  const hit = links[hitIdx];
+  if (hit.allocatedAmount != null) return +Math.max(0, hit.allocatedAmount).toFixed(2);
+  const invCents = Math.round(Math.max(0, Number(inv.amount || 0)) * 100);
+  if (links.length === 1) return +(invCents / 100).toFixed(2);
   const ordAmtOf = l => {
     const col = l.orderKind === 'grain' ? 'grainDocs' : (ORD[l.orderKind]?.db);
     const o = col ? (db[col] || []).find(x => x.id === l.orderId) : null;
     if (!o) return 0;
-    return l.orderKind === 'grain' ? +Math.max(0, Number(o.totalAmount || 0)).toFixed(2) : +Math.max(0, Number(typeof orderTotal === 'function' ? orderTotal(o) : 0) || 0).toFixed(2);
+    return l.orderKind === 'grain' ? Math.max(0, Math.round(Number(o.totalAmount || 0) * 100)) : Math.max(0, Math.round(Number(typeof orderTotal === 'function' ? orderTotal(o) : 0) * 100));
   };
-  const amts = links.map(l => ({ l, a: ordAmtOf(l) }));
-  const totalLinked = +sum(amts, x => x.a).toFixed(2);
-  if (totalLinked <= 0) return +(invAmt / links.length).toFixed(2);
-  const myAmt = amts.find(x => x.l === hit)?.a || 0;
-  if (invAmt >= totalLinked - 0.005) return myAmt;
-  return +(invAmt * myAmt / totalLinked).toFixed(2);
+  const weights = links.map(ordAmtOf);
+  const totalW = weights.reduce((s, w) => s + w, 0);
+  if (totalW <= 0) {
+    const base = Math.floor(invCents / links.length);
+    const rem = invCents - base * links.length;
+    return +((base + (hitIdx === links.length - 1 ? rem : 0)) / 100).toFixed(2);
+  }
+  let assigned = 0;
+  for (let i = 0; i < links.length; i++) {
+    const share = i === links.length - 1 ? Math.max(0, invCents - assigned) : Math.floor(invCents * weights[i] / totalW);
+    assigned += share;
+    if (i === hitIdx) return +(share / 100).toFixed(2);
+  }
+  return 0;
 }
 function orderInvoiceMeta(kind, o) {
   if (!o || !['sales', 'purchase', 'salesReturn', 'purchaseReturn'].includes(kind)) return null;
@@ -5703,7 +5716,14 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
     return o.items.map(i => { const p = prodOf(i.productId), up = o.dir === 'out' && priceBy === 'sale' ? (i.sale != null ? linePrice(saleItem(i)) : (p.price || 0) * (i.rate || 1)) : linePrice(i);
       return {currency:o.dir==='out'&&priceBy==='sale'?salesCurrency():'CNY',o, i, p, orderDate, stockDate, payMeta, invMeta, inQ:o.dir === 'in' ? lineQty(i) : 0, outQ:o.dir === 'out' ? lineQty(i) : 0, unit:lineUnit(i, p), price:up, amount:lineQty(i) * up}; });
   });
-  const linkedDocsOf = (o, dir) => db.stockDocs.filter(d => d.status === '正常' && d.dir === dir && (d.srcOrderId === o.id || o.stockDocId === d.id)).sort(cmpDoc);
+  const linkedDocsOf = (o, dir) => {
+    const found = db.stockDocs.filter(d => d.status === '正常' && d.dir === dir && (d.srcOrderId === o.id || o.stockDocId === d.id)).sort(cmpDoc);
+    if (found.length) return found;
+    if (dir === 'out' && o?.dispatchSummary && Array.isArray(o.dispatchSummary.docs)) {
+      return o.dispatchSummary.docs.filter(d => d && d.status === '正常');
+    }
+    return [];
+  };
   const datedOrders=(rows,dir)=>{
     if(dateBy!=='stock')return rows.map(o=>{
       const linked=linkedDocsOf(o,dir);
@@ -5715,10 +5735,15 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
       const weight=i=>i.tax?.grossCents!=null?i.tax.grossCents/100:Math.max(0,i.qty*i.price-(i.lineDiscount||0));
       const base=sum(o.items,weight),total=Math.round(orderTotal(o)*100);
       let done=0,cents=0;
-      return linked.map(d=>{
-        for(const line of d.items){
-          const original=o.items.find(i=>line.sourceLineId&&i.lineId===line.sourceLineId)||o.items[line.sourceLine]||o.items.find(i=>i.productId===line.productId);
-          if(original)done+=base?weight(original)*line.qty/original.qty:line.qty;
+      return linked.map((d, dIdx)=>{
+        if (Array.isArray(d.items) && d.items.length) {
+          for(const line of d.items){
+            const original=o.items.find(i=>line.sourceLineId&&i.lineId===line.sourceLineId)||o.items[line.sourceLine]||o.items.find(i=>i.productId===(line.bundleProductId||line.productId));
+            const effQty = line.bundleProductId ? (+line.bundleQty || 0) : (+line.qty || 0);
+            if(original && effQty > 0)done+=base?weight(original)*effQty/original.qty:effQty;
+          }
+        } else if (dIdx === linked.length - 1) {
+          done = base || sum(o.items, i => i.qty);
         }
         const target=Math.round(total*Math.min(1,done/(base||sum(o.items,i=>i.qty)||1)));
         const amount=(target-cents)/100;cents=target;
