@@ -629,7 +629,7 @@ html.mobile .spec-sub{display:block;margin-top:2px}
   <aside class="sidebar">
     <div class="brand"><div class="logo">E</div><span class="brand-name">x.erp</span></div>
     <nav id="nav"></nav>
-<div class="side-foot"><span id="sideVer">v3.0.4</span> · 数据保存在服务器</div>
+<div class="side-foot"><span id="sideVer">v3.0.5</span> · 数据保存在服务器</div>
   </aside>
   <div class="backdrop" data-act="toggleSide"></div>
   <div class="main">
@@ -812,7 +812,7 @@ function validCategoryPath(value){const parts=String(value||'').trim().split('/'
 const catParentChoices = values => catPaths(values).filter(v=>validCategoryPath(v)&&v.split('/').length<3);
 const defaultProdUnit = () => (db && db.settings && db.settings.defaultUnit && String(db.settings.defaultUnit).trim()) || '个';
 const catMatch = (cat, v) => cat === v || String(cat || '').startsWith(v + '/');
-const topCatOf = cat => { const s = String(cat || '').trim(); return s ? s.split('/')[0].trim() || '未分类' : '未分类'; };
+const topCatOf = (cat, catList) => { const s = String(cat || '').trim(); if (!s) return '未分类'; const parts = s.split('/').map(x => x.trim()).filter(Boolean); if (!parts.length) return '未分类'; const first = parts[0]; if (parts.length > 1) return first; const all = Array.isArray(catList) ? catList : (typeof cats === 'function' ? (() => { try { return cats(); } catch { return []; } })() : []); if (!all.length) return first; const parentHits = [...new Set(all.filter(v => String(v || '').includes('/') && String(v).split('/').slice(1).map(x => x.trim()).includes(first)).map(v => String(v).split('/')[0].trim()).filter(Boolean))]; if (parentHits.length === 1) return parentHits[0]; const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(first); if (cm) { const codeNum = Number(cm[1]); if (codeNum > 0) { const zhNum = text => { const m = /^([一二三四五六七八九十]{1,3})[、.．\s\-—_]/.exec(String(text || '').trim()); if (!m) return 0; const d = '一二三四五六七八九', val = ch => { const i = d.indexOf(ch); return i >= 0 ? i + 1 : 0; }, t = m[1]; if (t === '十') return 10; if (t.startsWith('十') && t.length === 2) return 10 + val(t[1]); if (t.endsWith('十') && t.length === 2) return val(t[0]) * 10; if (t.includes('十') && t.length === 3) { const [a, b] = t.split('十'); return val(a) * 10 + val(b); } return t.length === 1 ? val(t) : 0; }; const tops = [...new Set(all.map(v => String(v || '').split('/')[0].trim()).filter(Boolean))]; const matched = tops.find(t => { if (t === first) return false; const am = /^(\d{1,3})[、.．\s\-—_]/.exec(t); if (am && Number(am[1]) === codeNum) return true; return zhNum(t) === codeNum; }); if (matched) return matched; } } return first; };
 const catTopChoices = (list = cats()) => [...new Set(list.map(v => String(v || '').split('/')[0].trim()).filter(Boolean))];
 const catChildChoices = (parent, list = cats()) => {
   if (!parent) return [];
@@ -5262,18 +5262,41 @@ function pageSummary() {
   $('#ssFrom').onchange = onDate; $('#ssTo').onchange = onDate;
   if ($('#ssWh')) $('#ssWh').onchange = e => { ui.ssWh = e.target.value; render(); };
 }
-function ssPrint() {
-  const rows = lists.ss.last || ui.ssRows, mo = canMoney(), T = k => sum(rows, r => r[k]);
-  const c = (q, a) => `<td class="r">${q}</td>${mo ? `<td class="r">${a.toFixed(2)}</td>` : ''}`;
+function buildSsPrintBody(rows, { from = ui.ssFrom, to = ui.ssTo, wh = ui.ssWh || '', byTopCat = !!ui.ssByTopCat, mo = canMoney() } = {}) {
+  const list = Array.isArray(rows) ? rows : [];
+  const T = k => sum(list, r => +r[k] || 0);
+  const c = (q, a) => `<td class="r">${q == null ? '—' : q}</td>${mo ? `<td class="r">${(+a || 0).toFixed(2)}</td>` : ''}`;
   const h = l => mo ? `<th colspan="2">${l}</th>` : `<th>${l}</th>`;
-  const body = `<div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>收发存汇总表</h2></div>
-  <div class="s-meta"><span>期间：${ui.ssFrom} 至 ${ui.ssTo}</span>${multiWh() ? `<span>仓库：${ui.ssWh ? esc(whName(ui.ssWh)) : '全部仓库'}</span>` : ''}<span>共 ${rows.length} 个商品</span></div>
+  const allUnits = new Set(list.map(r => r.p?.unit).filter(Boolean));
+  const mixedAll = allUnits.size > 1;
+  let catBlock = '';
+  if (byTopCat) {
+    const gs = rollupSummaryByTopCat(list);
+    const catBody = gs.length
+      ? gs.map((g, idx) => `<tr><td class="c">${idx + 1}</td><td><b>${esc(g.cat)}</b></td><td class="r">${g.count}</td>${c(g.beginQ, g.beginA)}${c(g.inQ, g.inA)}${c(g.outQ, g.outA)}${c(g.endQ, g.endA)}</tr>`).join('')
+      : `<tr><td colspan="${3 + (mo ? 8 : 4)}" class="c">暂无数据</td></tr>`;
+    catBlock = `<h3 style="margin:8px 0 4px;font-size:13px">按大类归集汇总（共 ${gs.length} 个大类${mixedAll ? (mo ? '；含不同单位的大类数量以「—」表示，金额严格加总' : '；含不同单位的大类数量以「—」表示') : ''}）</h3>
+    <table class="ss-cat-print"><thead><tr><th rowspan="${mo ? 2 : 1}" style="width:34px">序号</th><th rowspan="${mo ? 2 : 1}">大类</th><th rowspan="${mo ? 2 : 1}" style="width:58px">商品数</th>${h('期初结存')}${h('本期入库')}${h('本期出库')}${h('期末结存')}</tr>
+    ${mo ? `<tr>${'<th>数量</th><th>金额</th>'.repeat(4)}</tr>` : ''}</thead>
+    <tbody>${catBody}
+    <tr><td colspan="2" class="r"><b>大类合计</b></td><td class="r"><b>${list.length}</b></td>${c(mixedAll ? null : T('beginQ'), T('beginA'))}${c(mixedAll ? null : T('inQ'), T('inA'))}${c(mixedAll ? null : T('outQ'), T('outA'))}${c(mixedAll ? null : T('endQ'), T('endA'))}</tr></tbody></table>
+    <h3 style="margin:12px 0 4px;font-size:13px">商品明细（共 ${list.length} 个商品）</h3>`;
+  }
+  const detailRows = list.length
+    ? list.map((r, n) => `<tr><td class="c">${n + 1}</td><td>${esc(r.p.sku)}</td><td>${esc(r.p.name)}</td><td>${esc(r.p.spec || '')}</td><td class="c">${esc(r.p.unit)}</td>${c(r.beginQ, r.beginA)}${c(r.inQ, r.inA)}${c(r.outQ, r.outA)}${c(r.endQ, r.endA)}</tr>`).join('')
+    : `<tr><td colspan="${5 + (mo ? 8 : 4)}" class="c">暂无数据</td></tr>`;
+  return `<div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>收发存汇总表${byTopCat ? '（含大类归集）' : ''}</h2></div>
+  <div class="s-meta"><span>期间：${from} 至 ${to}</span>${multiWh() ? `<span>仓库：${wh ? esc(whName(wh)) : '全部仓库'}</span>` : ''}<span>共 ${list.length} 个商品</span></div>
+  ${catBlock}
   <table><thead><tr><th rowspan="${mo ? 2 : 1}" style="width:34px">序号</th><th rowspan="${mo ? 2 : 1}">商品编码</th><th rowspan="${mo ? 2 : 1}">商品名称</th><th rowspan="${mo ? 2 : 1}">规格型号</th><th rowspan="${mo ? 2 : 1}" style="width:40px">单位</th>${h('期初结存')}${h('本期入库')}${h('本期出库')}${h('期末结存')}</tr>
   ${mo ? `<tr>${'<th>数量</th><th>金额</th>'.repeat(4)}</tr>` : ''}</thead>
-  <tbody>${rows.map((r, n) => `<tr><td class="c">${n + 1}</td><td>${esc(r.p.sku)}</td><td>${esc(r.p.name)}</td><td>${esc(r.p.spec || '')}</td><td class="c">${esc(r.p.unit)}</td>${c(r.beginQ, r.beginA)}${c(r.inQ, r.inA)}${c(r.outQ, r.outA)}${c(r.endQ, r.endA)}</tr>`).join('')}
+  <tbody>${detailRows}
   <tr><td colspan="5" class="r"><b>合计</b></td>${c(T('beginQ'), T('beginA'))}${c(T('inQ'), T('inA'))}${c(T('outQ'), T('outA'))}${c(T('endQ'), T('endA'))}</tr></tbody></table>
   <div class="s-sign"><span>制表：${esc(ME.name)}</span><span>仓库主管：</span><span>财务：</span></div><div class="foot">打印时间：${fmtTime(new Date())}</div>`;
-  printFrame('收发存汇总表', body, 'a4l');
+}
+function ssPrint() {
+  const rows = lists.ss.last || ui.ssRows;
+  printFrame('收发存汇总表', buildSsPrintBody(rows), 'a4l');
 }
 function ledger(pid) {
   const p = byId(db.products, pid); if (!p) return;
