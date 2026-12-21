@@ -7343,7 +7343,7 @@ function whManage() {
   const co = canCost();
   const rows = db.warehouses.filter(w=>!w.systemTransit).map(w => {
     const q = sum(db.products, p => whQty(p, w.id)), n = db.products.filter(p => whQty(p, w.id)).length;
-    return `<tr><td><b>${esc(w.name)}</b>${w.kind === 'store' ? ' <span class="badge blue plain">门店</span>' : ' <span class="badge gray plain">仓库</span>'}${w.id === META.defaultWh ? ' <span class="badge gray plain">默认</span>' : ''}<div class="sub-t">${esc(w.code || '')}${w.phone ? ' · ' + esc(w.phone) : ''}${w.address ? ' · ' + esc(w.address) : ''}${w.remark ? ' · ' + esc(w.remark) : ''}</div></td>
+    return `<tr><td><b>${esc(w.name)}</b>${w.kind === 'store' ? ' <span class="badge blue plain">门店</span>' : ' <span class="badge gray plain">仓库</span>'}${w.shared ? ' <span class="badge green plain" title="多门店可共享实时库存，出入库单/流水/盘点按门店严格隔离">共享仓</span>' : ''}${w.id === META.defaultWh ? ' <span class="badge gray plain">默认</span>' : ''}<div class="sub-t">${esc(w.code || '')}${w.phone ? ' · ' + esc(w.phone) : ''}${w.address ? ' · ' + esc(w.address) : ''}${w.remark ? ' · ' + esc(w.remark) : ''}</div></td>
       <td class="num">${n}</td><td class="num">${num(q)}</td>${co ? `<td class="num">${money(sum(db.products, p => whQty(p, w.id) * (p.cost || 0)))}</td>` : ''}
       <td><div class="ops">${tbtn('货位管理', 'whBins', w.id)}${tbtn('编辑', 'whEdit', w.id)}${w.id!==META.defaultWh&&!w.systemTransit?tbtn(w.archived?'启用':'停用','uxArchiveWh',w.id):''}${w.id === META.defaultWh ? '' : tbtn('删除', 'whDel', w.id, 'danger-text')}</div></td></tr>`;
   }).join('');
@@ -7616,16 +7616,17 @@ function whBinsModal(whId) {
 }
 function whEdit(id) {
   const w = id ? byId(db.warehouses, id) : null;
-  formModal({title:w ? '编辑仓库 / 门店' : '新增仓库 / 门店', data:w || { kind: 'warehouse' }, fields:[
+  formModal({title:w ? '编辑仓库 / 门店' : '新增仓库 / 门店', data:w ? { ...w, shared: w.shared ? '1' : '' } : { kind: 'warehouse', shared: '' }, fields:[
     {n:'name', l:'名称', req:1, ph:'例如：二号仓、城东门店'},
     {n:'kind', l:'类型', type:'select', opts:[['warehouse', '仓库'], ['store', '门店']]},
     {n:'code', l:'编码', ph:'留空自动生成'},
+    {n:'shared', l:'多门店共享仓（共享库存，单据与流水按门店隔离）', type:'select', opts:[['', '否（仅所属门店 / 管理员可见）'], ['1', '是（所有门店共享库存）']]},
     {n:'phone', l:'联系电话（门店选填）'},
     {n:'address', l:'地址（门店选填）', span:1},
     {n:'defaultAccount', l:'默认收银账户（门店选填）', type:'select', opts:[['', '跟随系统默认'], ...acctOpts()]},
     {n:'remark', l:'备注', span:1}
   ],
-    onSubmit:async v => { if (await mutate(w ? 'PUT' : 'POST', '/api/warehouses' + (w ? '/' + w.id : ''), v, w ? '已更新' : '已新增：' + v.name)) whManage(); }});
+    onSubmit:async v => { const payload = { ...v, shared: v.shared === '1' }; if (await mutate(w ? 'PUT' : 'POST', '/api/warehouses' + (w ? '/' + w.id : ''), payload, w ? '已更新' : '已新增：' + v.name)) whManage(); }});
 }
 function whDel(id) {
   const w = byId(db.warehouses, id);
