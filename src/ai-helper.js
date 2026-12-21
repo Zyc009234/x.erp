@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const KB_PATH = path.join(__dirname, 'help-kb.json');
 let _kbCache = null;
@@ -318,12 +319,14 @@ function createDeepSeekRelayHandler({
   tiers = CLOUD_AI_TIERS,
   nowFn = () => Date.now(),
   usageFile = process.env.XERP_AI_USAGE_FILE || '',
+  onLog,
   callModel,
 } = {}) {
   const usageByAccount = new Map();
   const inFlightByAccount = new Map();
   const authCache = new Map();
   const getToday = todayFn || (() => new Date(nowFn()).toISOString().slice(0, 10));
+  let writeSeq = 0;
   if (usageFile) {
     try {
       const saved = JSON.parse(fs.readFileSync(usageFile, 'utf8'));
@@ -339,11 +342,13 @@ function createDeepSeekRelayHandler({
   const persistUsage = td => {
     if (!usageFile) return;
     try {
+      const dir = path.dirname(usageFile);
+      if (dir && dir !== '.') fs.mkdirSync(dir, { recursive: true });
       const out = {};
       for (const [k, v] of usageByAccount.entries()) {
         if (v && v.date === td && v.count > 0) out[k] = v;
       }
-      const tmp = usageFile + '.tmp';
+      const tmp = `${usageFile}.${process.pid}.${++writeSeq}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(out), 'utf8');
       fs.renameSync(tmp, usageFile);
     } catch {}
@@ -367,38 +372,62 @@ function createDeepSeekRelayHandler({
     }
   };
   return async function handleRelayRequest(body = {}, headers = {}) {
+    const t0 = nowFn();
+    let accountId = '';
+    let planName = '';
+    let calledDeepSeek = false;
+    const finish = (status, respBody, code = '') => {
+      const durationMs = Math.max(0, Math.round(nowFn() - t0));
+      const meta = {
+        ts: new Date(nowFn()).toISOString(),
+        accountId: accountId || 'anonymous',
+        plan: planName || '',
+        status,
+        durationMs,
+        calledDeepSeek: Boolean(calledDeepSeek),
+        code: code || (status === 200 ? 'ok' : ''),
+      };
+      if (typeof onLog === 'function') {
+        try { onLog(meta); } catch {}
+      }
+      return { status, body: respBody, meta };
+    };
     const q = String(body.question || '').trim();
-    if (!q || q.length > 500) return { status: 400, body: { error: '问题不能为空且不超过 500 字' } };
+    if (!q || q.length > 500) return finish(400, { error: '问题不能为空且不超过 500 字' }, 'bad_question');
     if (WRITE_OR_DATA_RE.test(q)) {
-      return { status: 200, body: { ok: true, refused: true, reason: 'guardrail_no_write', answer: '仅解答 x.erp 使用问题，不执行改账、删单或业务数据查询。' } };
+      return finish(200, { ok: true, refused: true, reason: 'guardrail_no_write', answer: '仅解答 x.erp 使用问题，不执行改账、删单或业务数据查询。' }, 'guardrail_no_write');
     }
     let quotaKey = String(body.deviceId || 'anon').slice(0, 64);
     let effectiveLimit = dailyLimit;
-    let planName = '';
     if (requireCloudAuth || verifyCloudToken) {
       const authHeader = String(headers.authorization || headers.Authorization || body.cloudToken || '').trim();
       const token = authHeader.replace(/^Bearer\s+/i, '').trim();
       if (!token) {
-        return { status: 401, body: { error: '请先开通 x.erp 云服务（Basic / Plus / Pro）后使用 DeepSeek 智能问答', code: 'cloud_required' } };
+        return finish(401, { error: '请先开通 x.erp 云服务（Basic / Plus / Pro）后使用 DeepSeek 智能问答', code: 'cloud_required' }, 'cloud_required');
       }
       const verifier = verifyCloudToken || defaultVerify;
       const authRes = await verifier(token);
       if (!authRes || !authRes.valid || !authRes.account) {
-        return { status: authRes?.status === 502 ? 502 : 401, body: { error: '云服务授权无效或已失效，请重新激活云服务', code: 'cloud_invalid' } };
+        const st = authRes?.status === 502 ? 502 : 401;
+        return finish(st, { error: '云服务授权无效或已失效，请重新激活云服务', code: 'cloud_invalid' }, st === 502 ? 'cloud_verify_failed' : 'cloud_invalid');
       }
       const acc = authRes.account;
+      const rawAcctId = acc.id || acc.code || acc.email || acc.account || ('tok:' + crypto.createHash('sha256').update(token).digest('hex').slice(0, 12));
+      accountId = String(rawAcctId).slice(0, 64);
       const plan = String(acc.plan || '').toLowerCase();
+      planName = plan;
       const tierLimit = tiers[plan];
       const expiresMs = Number(acc.expires || 0) * (Number(acc.expires || 0) > 1e12 ? 1 : 1000);
       if (!tierLimit) {
-        return { status: 403, body: { error: '当前云服务套餐不支持 DeepSeek 智能问答，请升级至 Basic / Plus / Pro', code: 'cloud_plan_ineligible' } };
+        return finish(403, { error: '当前云服务套餐不支持 DeepSeek 智能问答，请升级至 Basic / Plus / Pro', code: 'cloud_plan_ineligible' }, 'cloud_plan_ineligible');
       }
       if (!Number.isFinite(expiresMs) || expiresMs <= nowFn()) {
-        return { status: 403, body: { error: '云服务已过期，请续费后继续使用 DeepSeek 智能问答', code: 'cloud_expired' } };
+        return finish(403, { error: '云服务已过期，请续费后继续使用 DeepSeek 智能问答', code: 'cloud_expired' }, 'cloud_expired');
       }
-      quotaKey = 'acct:' + String(acc.id || acc.code || acc.email || acc.account || token.slice(0, 16)).slice(0, 64);
+      quotaKey = 'acct:' + accountId;
       effectiveLimit = tierLimit;
-      planName = plan;
+    } else {
+      accountId = quotaKey;
     }
     const td = getToday();
     const flightKey = `${quotaKey}|${td}`;
@@ -406,14 +435,15 @@ function createDeepSeekRelayHandler({
     const used = rec && rec.date === td ? rec.count : 0;
     const inflight = inFlightByAccount.get(flightKey) || 0;
     if (used + inflight >= effectiveLimit) {
-      return { status: 429, body: { error: `今日云端智能问答额度（${effectiveLimit} 次/天）已用完`, remainingToday: 0, dailyLimit: effectiveLimit, plan: planName } };
+      return finish(429, { error: `今日云端智能问答额度（${effectiveLimit} 次/天）已用完`, remainingToday: 0, dailyLimit: effectiveLimit, plan: planName }, 'rate_limited');
     }
     const key = String(apiKey || process.env.XERP_AI_DEEPSEEK_KEY || process.env.DEEPSEEK_API_KEY || '').trim();
-    if (!key && !callModel) return { status: 503, body: { error: '服务端未配置 DeepSeek API Key 环境变量' } };
+    if (!key && !callModel) return finish(503, { error: '服务端未配置 DeepSeek API Key 环境变量' }, 'no_api_key');
     const snippets = searchKb(q, 3).filter(s => (s.score || 0) >= 3);
-    if (!snippets.length || buildLocalAnswer(q, snippets).refused) return { status: 200, body: { ok: true, refused: true, reason: 'off_topic', answer: '仅解答 x.erp 使用相关问题。' } };
+    if (!snippets.length || buildLocalAnswer(q, snippets).refused) return finish(200, { ok: true, refused: true, reason: 'off_topic', answer: '仅解答 x.erp 使用相关问题。' }, 'off_topic');
     inFlightByAccount.set(flightKey, inflight + 1);
     try {
+      calledDeepSeek = true;
       const answer = callModel
         ? await callModel({ baseUrl, apiKey: key, model, question: q, hits: snippets })
         : await callOpenAiCompatible({ baseUrl, apiKey: key, model, question: q, hits: snippets, timeoutMs: 12000 });
@@ -421,9 +451,9 @@ function createDeepSeekRelayHandler({
       const nextCount = (latest && latest.date === td ? latest.count : 0) + 1;
       usageByAccount.set(quotaKey, { date: td, count: nextCount });
       persistUsage(td);
-      return { status: 200, body: { ok: true, provider: 'deepseek', model, plan: planName, dailyLimit: effectiveLimit, answer, remainingToday: Math.max(0, effectiveLimit - nextCount) } };
+      return finish(200, { ok: true, provider: 'deepseek', model, plan: planName, dailyLimit: effectiveLimit, answer, remainingToday: Math.max(0, effectiveLimit - nextCount) }, 'ok');
     } catch (e) {
-      return { status: 502, body: { error: 'DeepSeek 上游调用失败: ' + e.message } };
+      return finish(502, { error: 'DeepSeek 上游调用失败: ' + e.message }, 'upstream_error');
     } finally {
       const curFlight = (inFlightByAccount.get(flightKey) || 1) - 1;
       if (curFlight <= 0) inFlightByAccount.delete(flightKey);
