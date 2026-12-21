@@ -5497,25 +5497,65 @@ function statementMatchPayFilter(pm, payFilter) {
   if (payFilter === 'paid') return pm.state === 'paid';
   return true;
 }
+function invoiceLinksOf(inv) {
+  if (!inv) return [];
+  if (Array.isArray(inv.orderLinks) && inv.orderLinks.length) {
+    const seen = new Set(), out = [];
+    for (const l of inv.orderLinks) {
+      if (!l || !l.orderId || !l.orderKind) continue;
+      const k = `${l.orderKind}|${l.orderId}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({ orderKind: String(l.orderKind), orderId: String(l.orderId), orderNo: String(l.orderNo || '') });
+    }
+    if (out.length) return out;
+  }
+  if (inv.orderId && inv.orderKind) return [{ orderKind: String(inv.orderKind), orderId: String(inv.orderId), orderNo: String(inv.orderNo || '') }];
+  return [];
+}
+function invoiceOrderShare(inv, kind, orderId) {
+  const links = invoiceLinksOf(inv);
+  if (!links.length) return 0;
+  const hit = links.find(l => l.orderId === orderId && (!l.orderKind || l.orderKind === kind));
+  if (!hit) return 0;
+  const invAmt = +Math.max(0, Number(inv.amount || 0)).toFixed(2);
+  if (links.length === 1) return invAmt;
+  const ordAmtOf = l => {
+    const col = l.orderKind === 'grain' ? 'grainDocs' : (ORD[l.orderKind]?.db);
+    const o = col ? (db[col] || []).find(x => x.id === l.orderId) : null;
+    if (!o) return 0;
+    return l.orderKind === 'grain' ? +Math.max(0, Number(o.totalAmount || 0)).toFixed(2) : +Math.max(0, Number(typeof orderTotal === 'function' ? orderTotal(o) : 0) || 0).toFixed(2);
+  };
+  const amts = links.map(l => ({ l, a: ordAmtOf(l) }));
+  const totalLinked = +sum(amts, x => x.a).toFixed(2);
+  if (totalLinked <= 0) return +(invAmt / links.length).toFixed(2);
+  const myAmt = amts.find(x => x.l === hit)?.a || 0;
+  if (invAmt >= totalLinked - 0.005) return myAmt;
+  return +(invAmt * myAmt / totalLinked).toFixed(2);
+}
 function orderInvoiceMeta(kind, o) {
   if (!o || !['sales', 'purchase', 'salesReturn', 'purchaseReturn'].includes(kind)) return null;
   const isPurchase = kind === 'purchase' || kind === 'purchaseReturn';
   const showMoney = isPurchase ? (typeof canCost === 'function' ? canCost() : true) : (typeof canMoney === 'function' ? canMoney() : true);
   const canFin = typeof can === 'function' ? can('finance') : true;
   const invList = canFin && Array.isArray(db.invoices) ? db.invoices : null;
+  const _links = inv => typeof invoiceLinksOf === 'function' ? invoiceLinksOf(inv) : (Array.isArray(inv?.orderLinks) && inv.orderLinks.length ? inv.orderLinks : (inv?.orderId ? [{ orderKind: inv.orderKind || '', orderId: inv.orderId, orderNo: inv.orderNo || '' }] : []));
+  const _share = (inv, k, oid) => typeof invoiceOrderShare === 'function' ? invoiceOrderShare(inv, k, oid) : (+inv.amount || 0);
   if (invList) {
-    const active = invList.filter(inv => inv && inv.orderId === o.id && (!inv.orderKind || inv.orderKind === kind) && ['已开具', '已收票'].includes(inv.status));
+    const active = invList.filter(inv => inv && ['已开具', '已收票'].includes(inv.status) && _links(inv).some(l => l.orderId === o.id && (!l.orderKind || l.orderKind === kind)));
     const invNos = [...new Set(active.map(i => String(i.invNo || '').trim()).filter(Boolean))];
     const count = active.length;
     const latestDate = active.map(i => String(i.date || '').slice(0, 10)).filter(Boolean).sort().pop() || '';
-    const invoicedAmount = +sum(active, i => +i.amount || 0).toFixed(2);
+    const invoicedAmount = +sum(active, i => _share(i, kind, o.id)).toFixed(2);
     const orderAmount = +Math.max(0, Number(typeof orderTotal === 'function' ? orderTotal(o) : 0) || 0).toFixed(2);
     const state = !count ? 'none' : (orderAmount > 0 && +(orderAmount - invoicedAmount).toFixed(2) > 0.001 ? 'partial' : 'full');
     const label = isPurchase
       ? (state === 'full' ? '已收票' : state === 'partial' ? '部分收票' : '未收票')
       : (state === 'full' ? '已开票' : state === 'partial' ? '部分开票' : '未开票');
+    const sharedOrders = active.some(i => _links(i).length > 1);
     return {
       state, label, count, invNos, invNoText: invNos.join('、'), latestDate, isPurchase, showMoney,
+      ...(sharedOrders ? { sharedOrders: true } : {}),
       ...(showMoney ? { invoicedAmount, orderAmount } : {})
     };
   }
@@ -5533,6 +5573,7 @@ function orderInvoiceMeta(kind, o) {
     latestDate: s.latestDate || '',
     isPurchase,
     showMoney,
+    ...(s.sharedOrders ? { sharedOrders: true } : {}),
     ...(showMoney && s.invoicedAmount != null ? { invoicedAmount: +s.invoicedAmount, orderAmount: +(s.orderAmount || 0) } : {})
   };
 }
@@ -5544,6 +5585,7 @@ function orderInvoiceBanner(kind, o) {
     : (m.state === 'partial' ? '发票已部分开具' : '发票已开具');
   const mainText = m.invNoText ? `${titlePrefix}：${m.invNoText}` : titlePrefix;
   const metaParts = [`共 ${m.count} 张`];
+  if (m.sharedOrders) metaParts.push('多单共用');
   if (m.latestDate) metaParts.push(`${m.isPurchase ? '收票' : '开票'}日期 ${m.latestDate}`);
   if (m.showMoney && m.invoicedAmount != null) {
     const amtCur = m.isPurchase ? 'CNY' : (typeof currencyFor === 'function' ? currencyFor(kind, o) : 'CNY');
@@ -15396,7 +15438,8 @@ function invModal(id) {
     <label class="field"><span>单位名称 <i>*</i></span><input id="ivPartyName" value="${esc(d0.partyName || '')}" placeholder="选单位自动填入，也可手输"></label>
     <label class="field"><span>纳税人识别号（税号）</span><input id="ivTaxId" value="${esc(d0.taxId || '')}" placeholder="选填"></label>
     <div class="span2" id="ivCustInfo" style="display:none;padding:8px 12px;border-radius:8px;background:var(--panel2);font-size:12px;color:var(--muted);line-height:1.6"></div>
-    <label class="field"><span>关联订单（选填）</span><select id="ivOrder">${orderOptsFor(d0.dir)}</select></label>
+    <label class="field"><span>关联订单（选填，可连续选多笔同单位订单）</span><select id="ivOrder">${orderOptsFor(d0.dir)}</select></label>
+    <div class="span2" id="ivOrderChips" style="display:none;padding:8px 10px;border-radius:8px;background:var(--panel2);font-size:12px"></div>
     <label class="field"><span>含税金额（元） <i>*</i></span><input type="number" step="0.01" min="0.01" id="ivAmt" value="${d0.amount ?? ''}"></label>
     <label class="field"><span>税率（%）</span><div style="display:flex;gap:6px"><input type="number" step="0.1" min="0" max="100" id="ivRate" value="${d0.taxRate ?? 13}" style="flex:1">
       <select class="select" id="ivRatePick" style="width:84px"><option value="">速选</option>${[13, 9, 6, 3, 1, 0].map(r => `<option value="${r}">${r}%</option>`).join('')}</select></div></label>
@@ -15411,6 +15454,30 @@ function invModal(id) {
     const net = +(a / (1 + r / 100)).toFixed(2), tax = +(a - net).toFixed(2);
     $('#ivNet').textContent = money(net); $('#ivTax').textContent = money(tax);
   };
+  const selectedLinks = x ? invoiceLinksOf(x).map(l => ({ ...l })) : [];
+  const linkOrderObj = l => {
+    const col = l.orderKind === 'grain' ? 'grainDocs' : (ORD[l.orderKind]?.db);
+    return col ? byId(db[col] || [], l.orderId) : null;
+  };
+  const linkOrderAmt = l => {
+    const o = linkOrderObj(l);
+    return o ? (l.orderKind === 'grain' ? (+o.totalAmount || 0) : (+orderTotal(o) || 0)) : 0;
+  };
+  const renderOrderChips = () => {
+    const box = $('#ivOrderChips'); if (!box) return;
+    if (!selectedLinks.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    const sumOrd = +selectedLinks.reduce((s, l) => s + linkOrderAmt(l), 0).toFixed(2);
+    box.style.display = '';
+    box.innerHTML = `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="sub-t">已关联订单（${selectedLinks.length} 笔，合计 <b>${money(sumOrd)}</b>）：</span>${selectedLinks.map((l, idx) => `<span class="badge blue plain" style="display:inline-flex;align-items:center;gap:4px">${esc(l.orderNo || l.orderId)} (${money(linkOrderAmt(l))})<button type="button" data-iv-rm="${idx}" style="border:0;background:none;color:inherit;cursor:pointer;padding:0 2px;font-weight:700">×</button></span>`).join('')}<button type="button" class="btn sm" id="ivUseOrdSum">按订单合计填金额</button></div>`;
+    box.querySelectorAll('[data-iv-rm]').forEach(b => b.onclick = () => {
+      selectedLinks.splice(+b.dataset.ivRm, 1);
+      if (selectedLinks.length) $('#ivOrder').value = `${selectedLinks[0].orderKind}|${selectedLinks[0].orderId}`;
+      else $('#ivOrder').value = '';
+      renderOrderChips();
+    });
+    const useBtn = box.querySelector('#ivUseOrdSum');
+    if (useBtn) useBtn.onclick = () => { $('#ivAmt').value = sumOrd.toFixed(2); calc(); };
+  };
   $('#ivDir').onchange = () => {
     const dir = $('#ivDir').value;
     $('#ivPartyId').innerHTML = partyListHtml(dir);
@@ -15418,7 +15485,9 @@ function invModal(id) {
     refreshOrderSearch();
     $('#ivStatus').innerHTML = statusOpts(dir).map(s => `<option>${s}</option>`).join('');
     $('#ivStatus').value = dir === 'out' ? '待开具' : '待收票';
+    if (typeof selectedLinks !== 'undefined') selectedLinks.length = 0;
     $('#ivPartyId').value='';$('#ivOrder').value='';applyParty(null);
+    if (typeof renderOrderChips === 'function') renderOrderChips();
   };
   const showPartyInvInfo = p => {
     const box = $('#ivCustInfo'); if (!box) return;
@@ -15437,16 +15506,31 @@ function invModal(id) {
   $('#ivPartyId').onchange = () => {
     const p = byId(db[$('#ivDir').value === 'out' ? 'customers' : 'suppliers'], $('#ivPartyId').value);
     applyParty(p);
-    $('#ivOrder').value='';
+    if (typeof selectedLinks !== 'undefined') selectedLinks.length = 0;
+    $('#ivOrder').value = '';
+    if (typeof renderOrderChips === 'function') renderOrderChips();
   };
   $('#ivOrder').onchange = () => {
     const v = $('#ivOrder').value; if (!v) return;
     const [ok, oid] = split(v);
     const col = ok === 'grain' ? 'grainDocs' : ORD[ok].db;
     const o = byId(db[col] || [], oid); if (!o) return;
-    if (!$('#ivAmt').value) $('#ivAmt').value = (ok === 'grain' ? o.totalAmount : orderTotal(o)).toFixed(2);
-    {
-      if (ok === 'grain') {const p=byId(db[$('#ivDir').value==='out'?'customers':'suppliers'],o.partyId);$('#ivPartyId').value=p?.id||'';applyParty(p);if(!p)$('#ivPartyName').value=o.farmerName||'';}
+    const ordPid = ok === 'grain' ? (o.partyId || '') : (o[ORD[ok].partyKey] || '');
+    const curPid = $('#ivPartyId').value;
+    if (selectedLinks.length && curPid && ordPid && ordPid !== curPid) {
+      toast('多笔关联订单必须属于同一往来单位', 'error');
+      $('#ivOrder').value = `${selectedLinks[0].orderKind}|${selectedLinks[0].orderId}`;
+      return;
+    }
+    if (!selectedLinks.some(l => l.orderKind === ok && l.orderId === oid)) {
+      selectedLinks.push({ orderKind: ok, orderId: oid, orderNo: o.no || '' });
+    }
+    if (!$('#ivAmt').value) {
+      const sumOrd = +selectedLinks.reduce((s, l) => s + linkOrderAmt(l), 0).toFixed(2);
+      $('#ivAmt').value = sumOrd.toFixed(2);
+    }
+    if (!curPid) {
+      if (ok === 'grain') { const p = byId(db[$('#ivDir').value === 'out' ? 'customers' : 'suppliers'], o.partyId); $('#ivPartyId').value = p?.id || ''; applyParty(p); if (!p) $('#ivPartyName').value = o.farmerName || ''; }
       else {
         const pid = o[ORD[ok].partyKey];
         $('#ivPartyId').value = pid || '';
@@ -15454,36 +15538,49 @@ function invModal(id) {
         if (p) applyParty(p); else $('#ivPartyName').value = partyName(ok, o);
       }
     }
+    renderOrderChips();
     calc();
   };
   if (d0.partyId) showPartyInvInfo(byId(db[d0.dir === 'out' ? 'customers' : 'suppliers'], d0.partyId));
+  renderOrderChips();
   $('#ivRatePick').onchange = () => { if ($('#ivRatePick').value !== '') { $('#ivRate').value = $('#ivRatePick').value; calc(); } };
   $('#ivAmt').oninput = calc; $('#ivRate').oninput = calc;
   calc();
+  const doSubmitInv = async (body, linksToSend, extra = {}) => {
+    ui.finTab = 'inv';
+    try {
+      const res = await api(x ? 'PUT' : 'POST', '/api/invoices' + (x ? '/' + x.id : ''), { ...body, ...extra });
+      await reload(); closeModal(); render();
+      toast(res && res.appended ? '已将所选订单追加关联到已有发票（未重复新建）' : (x ? '发票已更新' : '发票已登记'));
+    } catch (e) {
+      if (!x && e?.data?.code === 'INVOICE_DUPLICATE_SAME_PARTY' && e.data.existingInvoice && linksToSend.length) {
+        const ex = e.data.existingInvoice;
+        const exNos = (ex.orderLinks || []).map(l => l.orderNo).filter(Boolean).join('、') || '暂无';
+        return confirmBox(
+          `发票号码「${esc(ex.invNo)}」已登记在「${esc(ex.partyName)}」名下（当前金额 ${money(ex.amount)}，已关联：${esc(exNos)}）。<br><br>是否将当前所选订单直接<b>追加关联</b>到该已有发票？（不会重复新建发票、不会重复统计金额）`,
+          () => doSubmitInv(body, linksToSend, { appendToExisting: true }),
+          { title: '多笔订单共用同一张发票', danger: false, okText: '追加关联到已有发票' }
+        );
+      }
+      toast(e.message || '保存失败', 'error');
+    }
+  };
+  const collectInvLinks = () => selectedLinks.length ? selectedLinks.map(l => ({ orderKind: l.orderKind, orderId: l.orderId, orderNo: l.orderNo })) : ($('#ivOrder').value ? (() => { const [k, id0] = split($('#ivOrder').value); return [{ orderKind: k, orderId: id0 }]; })() : []);
+  const buildInvBody = (linksToSend, amt, partyNameVal) => ({ version: x?.version, dir: $('#ivDir').value, invType: $('#ivType').value, date: $('#ivDate').value || today(), status: $('#ivStatus').value, invNo: $('#ivNo').value.trim(), invCode: $('#ivCode').value.trim(), partyId: $('#ivPartyId').value, partyName: partyNameVal, taxId: $('#ivTaxId').value.trim(), orderKind: linksToSend[0]?.orderKind || '', orderId: linksToSend[0]?.orderId || '', orderLinks: linksToSend, amount: amt, taxRate: Math.max(0, +$('#ivRate').value || 0), title: $('#ivTitle').value.trim(), note: $('#ivNote').value.trim() });
   $('#ivSave').onclick = () => {
-    const amt = +$('#ivAmt').value;
-    if (!(amt > 0)) return toast('含税金额必须大于 0', 'error');
-    const partyNameVal = $('#ivPartyName').value.trim();
-    if (!partyNameVal) return toast('请填写往来单位名称', 'error');
-    const [orderKind, orderId] = $('#ivOrder').value ? split($('#ivOrder').value) : ['', ''];
-    if(['已开具','已收票'].includes($('#ivStatus').value)&&!$('#ivNo').value.trim())return toast('请填写已开具／已收到发票的号码','error');
-    const body = {version:x?.version,
-      dir:$('#ivDir').value, invType:$('#ivType').value, date:$('#ivDate').value || today(), status:$('#ivStatus').value,
-      invNo:$('#ivNo').value.trim(), invCode:$('#ivCode').value.trim(),
-      partyId:$('#ivPartyId').value, partyName:partyNameVal, taxId:$('#ivTaxId').value.trim(),
-      orderKind, orderId, amount:amt, taxRate:Math.max(0, +$('#ivRate').value || 0),
-      title:$('#ivTitle').value.trim(), note:$('#ivNote').value.trim()
-    };
-    const submitInv = () => {
-      ui.finTab = 'inv';
-      return mutate(x ? 'PUT' : 'POST', '/api/invoices' + (x ? '/' + x.id : ''), body, x ? '发票已更新' : '发票已登记');
-    };
-    if (!x && orderId) {
-      const existing = (db.invoices || []).filter(inv => inv.orderId === orderId && inv.status !== '已作废');
+    const amt = +$('#ivAmt').value; if (!(amt > 0)) return toast('含税金额必须大于 0', 'error');
+    const partyNameVal = $('#ivPartyName').value.trim(); if (!partyNameVal) return toast('请填写往来单位名称', 'error');
+    const linksToSend = collectInvLinks();
+    if (['已开具', '已收票'].includes($('#ivStatus').value) && !$('#ivNo').value.trim()) return toast('请填写已开具／已收到发票的号码', 'error');
+    const body = buildInvBody(linksToSend, amt, partyNameVal);
+    const submitInv = () => doSubmitInv(body, linksToSend);
+    if (!x && linksToSend.length) {
+      const linkedIds = new Set(linksToSend.map(l => `${l.orderKind}|${l.orderId}`));
+      const existing = (db.invoices || []).filter(inv => inv.status !== '已作废' && (!body.invNo || inv.invNo !== body.invNo) && invoiceLinksOf(inv).some(l => linkedIds.has(`${l.orderKind}|${l.orderId}`)));
       if (existing.length) {
         const nos = existing.map(inv => inv.invNo || inv.no).filter(Boolean).join('、');
         const sumAmt = existing.reduce((s, inv) => s + (+inv.amount || 0), 0);
-        return confirmBox(`该订单已开过发票（共 ${existing.length} 张${nos ? '：' + esc(nos) : ''}，已登记金额 ${money(sumAmt)}）。<br>是否重新登记？`, submitInv, '重复登记发票提醒', '是，重新登记', '否，取消');
+        return confirmBox(`所选订单中已有开票记录（共 ${existing.length} 张${nos ? '：' + esc(nos) : ''}，已登记金额 ${money(sumAmt)}）。<br>是否重新登记？`, submitInv, { title: '重复登记发票提醒', danger: true, okText: '是，重新登记' });
       }
     }
     return submitInv();
