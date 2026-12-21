@@ -1544,7 +1544,7 @@ function wireFormCombos(root) {
     let opts = [];
     try { opts = JSON.parse(dataEl.textContent || '[]'); } catch { opts = []; }
     const byVal = new Map(opts.map(o => [o.v, o]));
-    let blurT = 0, active = -1, rendered = [];
+    let blurT = 0, active = -1, rendered = [], committedVal = hid.value;
     drop.id = drop.id || 'fselect-list-' + boxIndex + '-' + Math.random().toString(36).slice(2, 6);
     drop.setAttribute('role', 'listbox');
     inp.setAttribute('role', 'combobox');
@@ -1582,8 +1582,9 @@ function wireFormCombos(root) {
     const choose = val => {
       clearTimeout(blurT);
       const item = byVal.get(String(val ?? ''));
-      const prev = hid.value;
+      const prev = committedVal;
       hid.value = item ? item.v : '';
+      committedVal = hid.value;
       inp.value = item && item.v !== '' ? item.l : '';
       inp.classList.remove('err');
       close();
@@ -1613,16 +1614,24 @@ function wireFormCombos(root) {
     inp.addEventListener('focus', () => { clearTimeout(blurT); draw(true); });
     inp.addEventListener('click', () => { clearTimeout(blurT); draw(true); });
     inp.addEventListener('input', () => {
-      const prev = hid.value;
       const cur = byVal.get(hid.value);
       if (!cur || inp.value.trim() !== cur.l) hid.value = '';
-      if (prev && !hid.value && !inp.value.trim()) hid.dispatchEvent(new Event('change', { bubbles: true }));
+      if (!inp.value.trim() && committedVal !== '') {
+        committedVal = '';
+        hid.dispatchEvent(new Event('change', { bubbles: true }));
+      }
       inp.classList.remove('err');
       draw(false);
     });
     inp.addEventListener('blur', () => {
       blurT = setTimeout(() => {
         close();
+        if (!inp.value.trim() && committedVal !== '') {
+          hid.value = '';
+          committedVal = '';
+          hid.dispatchEvent(new Event('change', { bubbles: true }));
+          return;
+        }
         const cur = byVal.get(hid.value);
         if (cur) inp.value = cur.v !== '' ? cur.l : '';
       }, 160);
@@ -3865,7 +3874,10 @@ function docModal(dir, productId, type0, src, editDoc) {
   };
   const fillSource = id => {
     const o = id && byId(db[srcKind === 'sales' ? 'sales' : 'purchases'], id); draft.srcOrderId = o ? o.id : ''; draft.srcOrderKind = o ? srcKind : '';
-    if (!o) return;
+    if (!o) {
+      draft.items.forEach(it => { delete it.sourceLine; delete it.sourceLineId; if (typeof it.note === 'string' && it.note.startsWith('来源订单 ')) it.note = ''; });
+      return;
+    }
     $('#dParty').value = partyName(srcKind, o);
     const grossTotal = itemsTotal(o), ratio = o.discount > 0 && grossTotal > 0 ? Math.max(0, (grossTotal - o.discount) / grossTotal) : 1;
     draft.items = o.items.map((i,k) => {
@@ -4133,6 +4145,7 @@ function docModal(dir, productId, type0, src, editDoc) {
     const badDate = items.find(i => i.productId && i.prodDate && i.expDate && i.expDate < i.prodDate);
     if (badDate) return toast(`「${byId(db.products, badDate.productId).name}」有效期早于生产日期`, 'error');
     const shipNext = $('#dShipNext') && $('#dShipNext').checked, carrierId = draft.carrierId;
+    if ($('#dSrc') && $('#dSrc').value !== (draft.srcOrderId || '')) fillSource($('#dSrc').value);
     const autoCreateSale = dir === 'out' && !editDoc && !draft.srcOrderId && $('#dType').value === '销售出库' && !!($('#dAutoSale') && $('#dAutoSale').checked);
     const body = {dir, type:$('#dType').value, ...(autoCreateSale ? {autoCreateSale:true} : {}), ...(dir === 'in' && $('#dType').value === '生产入库' && $('#dUseBom') && $('#dUseBom').checked ? {bom:true} : {}), ...(draft.srcOrderId ? {srcOrderId:draft.srcOrderId, srcOrderKind:draft.srcOrderKind, allowOver:!(srcKind === 'sales' && byId(db.sales,draft.srcOrderId)?.fulfillmentPolicy?.external)} : {}), wh:draft.wh, date:$('#dDate').value, party:$('#dParty').value.trim(), handler:$('#dHandler').value.trim(), project:$('#dProject').value.trim(), remark:$('#dRemark').value.trim(),
       address:$('#dAddr') ? $('#dAddr').value.trim() : '', items:items.map(i => ({...(i.productId ? {productId:i.productId} : {autoCreateProduct:true, productName:i.productName}), sourceLine:i.sourceLine,sourceLineId:i.sourceLineId, unit:i.unit, qty:+i.qty, ...(dir === 'in' && (co || draft.srcOrderId) && i.price !== '' ? {price:i.price} : {}), ...(showAmt && dir === 'out' && i.sale !== '' ? {sale:i.sale} : {}), note:i.note, batchNo:i.batchNo, prodDate:i.prodDate, expDate:i.expDate, ...(dir === 'out' && i.preferBatch ? {preferBatch:{id:i.preferBatch}} : {}), ...(i.productId && byId(db.products, i.productId).serial ? {serials:snList(i.serials)} : {})}))};
