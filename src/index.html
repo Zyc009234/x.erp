@@ -10850,7 +10850,10 @@ function exportSalesDetailCsv() {
   exportCSV('销售订单商品明细_' + today(), ['订单号', '日期', '客户', '收货人', '收货电话', '收货地址', '物流公司', '物流单号', '商品编码', '商品名称', '规格', '数量', '单位', '单价', '行金额', '订单总额', '已收款', '状态', '备注'], rows);
 }
 async function downloadAuthFile(url, fallbackName) {
-  const res = await fetch(url, { headers: { Authorization: 'Bearer ' + LS.get('token') } });
+  const headers = { Authorization: 'Bearer ' + LS.get('token') };
+  if (typeof portalCompanyId !== 'undefined' && portalCompanyId) headers['X-Company-Id'] = portalCompanyId;
+  else if (LS.get('companyId')) headers['X-Company-Id'] = LS.get('companyId');
+  const res = await fetch(url, { headers });
   if (!res.ok) {
     let msg = '导出失败';
     try { const j = await res.json(); if (j.error) msg = j.error; } catch {}
@@ -10863,9 +10866,12 @@ async function downloadAuthFile(url, fallbackName) {
 async function exportProductsWithImages() {
   const st = typeof getState === 'function' ? getState('products') : null;
   const selIds = st && st.sel && st.sel.size ? [...st.sel] : [];
-  const listIds = !selIds.length && lists.products?.last?.length ? lists.products.last.map(p => p.id) : [];
+  const hasList = !!(lists.products && Array.isArray(lists.products.last));
+  const listIds = !selIds.length && hasList ? lists.products.last.map(p => p.id) : [];
   const ids = selIds.length ? selIds : listIds;
-  const qs = ids.length ? `&ids=${encodeURIComponent(ids.slice(0, 500).join(','))}` : '';
+  if (!ids.length) return toast('当前没有可导出的商品', 'info');
+  if (ids.length > 500) toast(`当前共 ${ids.length} 个商品，单次带图导出最多 500 个，将导出前 500 个`, 'info');
+  const qs = `&ids=${encodeURIComponent(ids.slice(0, 500).join(','))}`;
   await downloadAuthFile(`/api/products/export-with-images?format=xls${qs}`, `商品带图导出-${today()}.xls`);
 }
 async function exportPurchaseWithImages(poId) {
@@ -10878,19 +10884,24 @@ async function printPurchaseWithImages(poId) {
   if (!o) return toast('采购单不存在', 'error');
   const ids = [...new Set((o.items || []).map(i => i.productId).filter(Boolean))];
   let imgMap = {};
-  if (ids.length) {
-    try { const r = await api('POST', '/api/products/images-batch', { ids }); imgMap = r.images || {}; } catch {}
+  for (let start = 0; start < ids.length; start += 150) {
+    try {
+      const r = await api('POST', '/api/products/images-batch', { ids: ids.slice(start, start + 150) });
+      Object.assign(imgMap, r.images || {});
+    } catch {}
   }
   const party = partyById('suppliers', o.supplierId) || partyById('customers', o.supplierId) || {};
   const showM = $('#oMoney') ? $('#oMoney').checked : (prefs.orderMoney !== false);
-  const canC = canCost() && showM;
+  const canC = canCost() && showM && (!o.projectId || isAdmin() || can('project.cost'));
   const money = currencyMoney('purchase', o);
-  let totQ = 0, totA = 0;
+  let totQ = 0, itemSub = 0;
   const rowsHtml = (o.items || []).map((it, idx) => {
     const p = byId(db.products, it.productId) || {};
     const q = lineQty(it), u = lineUnit(it, p), pr = linePrice(it);
-    const amt = +(it.qty * it.price - (it.lineDiscount || 0)).toFixed(2);
-    totQ = +(totQ + q).toFixed(4); totA = +(totA + amt).toFixed(2);
+    const amt = it.tax
+      ? +((it.tax.grossCents + (it.tax.discountCents || 0) - (it.tax.landedCents || 0)) / 100).toFixed(2)
+      : +(it.qty * it.price - (it.lineDiscount || 0)).toFixed(2);
+    totQ = +(totQ + q).toFixed(4); itemSub = +(itemSub + amt).toFixed(2);
     const img = imgMap[it.productId] || '';
     return `<tr style="page-break-inside:avoid;break-inside:avoid">
       <td style="text-align:center">${idx + 1}</td>
@@ -10905,11 +10916,20 @@ async function printPurchaseWithImages(poId) {
       <td>${esc(it.note || '')}</td>
     </tr>`;
   }).join('');
+  const officialTotal = orderTotal(o);
+  const footParts = [`合计数量：<b>${totQ}</b>`];
+  if (canC) {
+    if (o.discount > 0) footParts.push(`明细小计：<b>${money(itemSub)}</b>`, `整单优惠：<b>-${money(o.discount)}</b>`);
+    if (o.taxSummary?.taxCents) footParts.push(`税额：<b>${money(o.taxSummary.taxCents / 100)}</b>`);
+    if (o.landedCost > 0) footParts.push(`运杂费：<b>${money(o.landedCost)}</b>`);
+    footParts.push(`合计金额：<b>${money(officialTotal)}</b>`);
+  }
+  if (o.remark) footParts.push(`备注：${esc(o.remark)}`);
   const body = `<style>table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #bbb;padding:5px 6px;vertical-align:middle;word-break:break-word}th{background:#f3f4f6}tr{page-break-inside:avoid;break-inside:avoid}thead{display:table-header-group}</style>
     <h2 style="text-align:center;margin:0 0 4px">${esc(db.settings.company)} · 采购单（带产品图）</h2>
     <p style="text-align:center;color:#555;margin:0 0 10px;font-size:12px">单号：${esc(o.no)}　日期：${esc(o.date || '')}　供应商：${esc(party.name || '-')} ${esc(party.phone || '')}</p>
     <table><thead><tr><th>#</th><th>产品图片</th><th>编码</th><th>商品名称</th><th>规格型号</th><th>颜色</th><th>单位</th><th>数量</th>${canC ? '<th>单价</th><th>金额</th>' : ''}<th>备注</th></tr></thead><tbody>${rowsHtml}</tbody></table>
-    <p style="margin-top:10px;font-size:12px">合计数量：<b>${totQ}</b>${canC ? `　合计金额：<b>${money(totA)}</b>` : ''}${o.remark ? `　备注：${esc(o.remark)}` : ''}</p>`;
+    <p style="margin-top:10px;font-size:12px">${footParts.join('　')}</p>`;
   printFrame(`采购单 ${o.no}（带产品图）`, body, 'a4');
 }
 function exportPurchaseDetailCsv() {

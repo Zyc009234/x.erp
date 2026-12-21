@@ -12319,23 +12319,33 @@ route('POST', '/api/products/images-batch', ctx => {
   return { images };
 }, { perm: ctx => ['inv.view', 'prod.view', 'sales', 'purchase'].find(p => ctx.perms.has(p)) || 'prod.view' });
 route('GET', '/api/products/export-with-images', ctx => {
+  if (ctx.user.role !== 'admin' && !ctx.perms.has('inv.export')) fail('没有权限：导出数据', 403);
   const format = ctx.query.get('format') === 'html' ? 'html' : 'xls';
-  const idsParam = str(ctx.query.get('ids') || '', 4000);
-  const idSet = idsParam ? new Set(idsParam.split(',').map(x => x.trim()).filter(Boolean)) : null;
+  const hasIdsParam = ctx.query.has('ids');
+  const idsParam = str(ctx.query.get('ids') || '', 60000);
+  const idSet = hasIdsParam ? new Set(idsParam.split(',').map(x => x.trim()).filter(Boolean)) : null;
+  if (hasIdsParam && !idSet.size) fail('导出商品列表为空');
   const q = str(ctx.query.get('q') || '', 80).toLowerCase();
-  const scope = userStoreScope(ctx);
+  const whScope = userWhScope(ctx);
   const canC = seesCost(ctx.perms), canP = seesSalePrice(ctx.perms);
   let prods = list('products').filter(p => !p.archived);
-  if (idSet && idSet.size) prods = prods.filter(p => idSet.has(p.id));
+  if (idSet) prods = prods.filter(p => idSet.has(p.id));
   if (q) prods = prods.filter(p => [p.sku, p.name, p.spec, p.color, p.barcode, p.category].some(v => String(v || '').toLowerCase().includes(q)));
+  const totalMatched = prods.length;
   prods = prods.slice(0, 500);
   const company = getMeta('settings', {}).company || 'x.erp';
   const headers = ['#', '产品图片', '商品编码', '商品名称', '规格型号', '颜色', '分类', '单位', '库存', ...(canC ? ['参考进价'] : []), ...(canP ? ['零售价'] : []), '条码', '默认货位', '备注'];
   const rows = prods.map((p, idx) => {
     let stock = round4(p.stock || 0);
-    if (scope) {
+    let bin = p.defaultBin || '';
+    if (whScope) {
       stock = 0;
-      for (const wid of scope) stock = round4(stock + whQty(p, wid));
+      const allowedBins = [];
+      for (const wid of whScope) {
+        stock = round4(stock + whQty(p, wid));
+        if (p.whBins && typeof p.whBins === 'object' && p.whBins[wid]) allowedBins.push(p.whBins[wid]);
+      }
+      bin = whScope.has(DEFAULT_WH) ? (p.defaultBin || '') : (allowedBins[0] || '');
     }
     return [
       { text: idx + 1, num: true },
@@ -12344,12 +12354,12 @@ route('GET', '/api/products/export-with-images', ctx => {
       { text: stock, num: true },
       ...(canC ? [{ text: p.cost != null ? Number(p.cost).toFixed(2) : '', num: true }] : []),
       ...(canP ? [{ text: p.price != null ? Number(p.price).toFixed(2) : '', num: true }] : []),
-      p.barcode || '', p.defaultBin || '', p.remark || '',
+      p.barcode || '', bin, p.remark || '',
     ];
   });
   const html = buildImageExportDoc({
     title: `${company} · 商品目录（带产品图）`,
-    subtitle: `导出日期：${today()}　共 ${rows.length} 个商品`,
+    subtitle: `导出日期：${today()}　共 ${rows.length} 个商品${totalMatched > rows.length ? `（已按单次上限 500 条截取，匹配共 ${totalMatched} 条）` : ''}`,
     headers, rows, format,
   });
   const fname = encodeURIComponent(`商品带图导出-${today()}.${format === 'xls' ? 'xls' : 'html'}`);
@@ -12366,18 +12376,20 @@ route('GET', '/api/orders/purchase/:id/export-with-images', ctx => {
   assertStoreAllowed(ctx, o.storeId || o.wh, '采购单');
   pmBusinessAccess(ctx, o);
   const format = ctx.query.get('format') === 'html' ? 'html' : 'xls';
-  const canC = seesCost(ctx.perms);
+  const canC = seesCost(ctx.perms) && (!o.projectId || ctx.user.role === 'admin' || ctx.perms.has('project.cost'));
   const company = getMeta('settings', {}).company || 'x.erp';
   const sup = get('suppliers', o.supplierId) || get('customers', o.supplierId) || {};
   const headers = ['#', '产品图片', '商品编码', '商品名称', '规格型号', '颜色', '单位', '采购数量', ...(canC ? ['单价', '金额'] : []), '备注'];
-  let totalQty = 0, totalAmt = 0;
+  let totalQty = 0, itemSub = 0;
   const rows = (o.items || []).map((it, idx) => {
     const p = get('products', it.productId) || {};
     const qty = round4(it.uqty ?? it.qty ?? 0);
-    const uPrice = Number(it.uprice ?? it.price ?? 0);
-    const amt = round2((+it.qty || 0) * (+it.price || 0) - (+it.lineDiscount || 0));
+    const uPrice = Number(it.tax?.inputPrice ?? it.uprice ?? it.price ?? 0);
+    const amt = it.tax
+      ? round2((it.tax.grossCents + (it.tax.discountCents || 0) - (it.tax.landedCents || 0)) / 100)
+      : round2((+it.qty || 0) * (+it.price || 0) - (+it.lineDiscount || 0));
     totalQty = round4(totalQty + qty);
-    totalAmt = round2(totalAmt + amt);
+    itemSub = round2(itemSub + amt);
     return [
       { text: idx + 1, num: true },
       { img: readProductImageDataUri(it.productId) },
@@ -12388,6 +12400,15 @@ route('GET', '/api/orders/purchase/:id/export-with-images', ctx => {
       it.note || '',
     ];
   });
+  const officialTotal = orderTotal(o);
+  const footParts = [`合计数量：${totalQty}`];
+  if (canC) {
+    if (o.discount > 0) footParts.push(`明细小计：¥${itemSub.toFixed(2)}`, `整单优惠：-¥${Number(o.discount).toFixed(2)}`);
+    if (o.taxSummary?.taxCents) footParts.push(`税额：¥${(o.taxSummary.taxCents / 100).toFixed(2)}`);
+    if (o.landedCost > 0) footParts.push(`运杂费：¥${Number(o.landedCost).toFixed(2)}`);
+    footParts.push(`合计金额：¥${officialTotal.toFixed(2)}`);
+  }
+  if (o.remark) footParts.push(`备注：${o.remark}`);
   const html = buildImageExportDoc({
     title: `${company} · 采购单（带产品图）`,
     subtitle: `单号：${o.no}　日期：${o.date || ''}　状态：${o.status || ''}`,
@@ -12396,7 +12417,7 @@ route('GET', '/api/orders/purchase/:id/export-with-images', ctx => {
       [`采购员：${o.handler || o.creator || '-'}`, `预计到货日：${o.expectedDate || '未约定'}`],
     ],
     headers, rows,
-    footer: `合计数量：${totalQty}${canC ? `　合计金额：¥${totalAmt.toFixed(2)}` : ''}${o.remark ? `　备注：${o.remark}` : ''}`,
+    footer: footParts.join('　'),
     format,
   });
   const fname = encodeURIComponent(`采购单-${o.no}-带图.${format === 'xls' ? 'xls' : 'html'}`);
