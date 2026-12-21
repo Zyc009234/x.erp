@@ -337,8 +337,9 @@ test('Group 2 (#82): real cross-day grain payment badge, filtered balance labels
 
   // 82-03 & 82-04: CSV export deduplicates CK-1/CK-2 order paid/unpaid and separates CNY vs PHP
   ctx.stExport();
-  const ck1Row = exported.rows.find(r => r[1] === 'CK-1');
-  const ck2Row = exported.rows.find(r => r[1] === 'CK-2');
+  const idxNo = exported.headers.indexOf('单号');
+  const ck1Row = exported.rows.find(r => r[idxNo] === 'CK-1');
+  const ck2Row = exported.rows.find(r => r[idxNo] === 'CK-2');
   const idxCur = exported.headers.indexOf('币种');
   const idxOrdCur = exported.headers.indexOf('订单币种');
   const idxOrdPaid = exported.headers.indexOf('订单已收/已付');
