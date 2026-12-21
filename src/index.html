@@ -9698,7 +9698,7 @@ function poArrivalStats(o) {
   const allArrived = totalKinds > 0 && arrivedKinds >= totalKinds && pendingQty <= 1e-6;
   const allClosedOrArrived = totalKinds > 0 && (arrivedKinds + closedKinds) >= totalKinds && pendingQty <= 1e-6;
   const isDone = (o.status === '已入库' && pendingQty <= 1e-6) || allClosedOrArrived;
-  const overdue = overdueLines > 0 || (!isDone && active && !!o.expectedDate && o.expectedDate < td);
+  const overdue = !isDone && active && overdueLines > 0;
   const status = allArrived ? 'arrived' : allClosedOrArrived ? 'closed' : overdue ? 'overdue' : (arrivedKinds > 0 || arrivedQty > 0) ? 'partial' : 'pending';
   return { totalKinds, arrivedKinds, closedKinds, kindPct, qtyPct, pendingQty, overdue, overdueLines, status };
 }
@@ -10369,14 +10369,27 @@ function orderModal(kind, id, srcId0, options = {}) {
     if (spBtn) {
       const idx = +spBtn.dataset.splitShip, row = draft.items[idx];
       if (!row || !row.productId) return;
-      const totalQ = Math.max(2, Number(row.qty) || 2);
-      const airQ = Math.max(1, Math.floor(totalQ / 2));
+      const p = byId(db.products, row.productId);
+      const origLine = o && row.lineId ? (o.items || []).find(x => x.lineId === row.lineId) : null;
+      if (origLine && ((+origLine.fulfilledQty || 0) > 0 || (+origLine.pendingQty || 0) > 0)) {
+        return toast('该行已有到货核销或待审入库记录，不能直接拆分', 'error');
+      }
+      const totalQ = Number(row.qty) || 0;
+      if (!p?.dec && totalQ < 2) return toast('整数商品数量小于 2，无法拆分为空运/船运两行', 'error');
+      if (!(totalQ > 0)) return toast('请先填写大于 0 的数量再拆分', 'error');
+      const airQ = p?.dec ? +(totalQ / 2).toFixed(4) : Math.floor(totalQ / 2);
       const seaQ = +(totalQ - airQ).toFixed(4);
-      const airRow = { ...row, lineId: undefined, qty: airQ, shipMode: '空运', freight: row.freight ? +(row.freight / 2).toFixed(2) : '' };
-      const seaRow = { ...row, lineId: undefined, qty: seaQ, shipMode: '船运', freight: '' };
+      const origDisc = Number(row.lineDiscount) || 0;
+      const airDisc = origDisc ? +(origDisc * airQ / totalQ).toFixed(2) : '';
+      const seaDisc = origDisc ? +(origDisc - airDisc).toFixed(2) : '';
+      const origFr = Number(row.freight) || 0;
+      const airFr = origFr ? +(origFr * airQ / totalQ).toFixed(2) : '';
+      const seaFr = origFr ? +(origFr - airFr).toFixed(2) : '';
+      const airRow = { ...row, lineId: undefined, qty: airQ, lineDiscount: airDisc, shipMode: '空运', freight: airFr };
+      const seaRow = { ...row, lineId: undefined, qty: seaQ, lineDiscount: seaDisc, shipMode: '船运', freight: seaFr };
       draft.items.splice(idx, 1, airRow, seaRow);
       renderItems();
-      toast('已拆分为「空运」与「船运」两行，可分别调整数量、预计到货日、运单/柜号与运费');
+      toast('已按原数量/优惠/运费守恒拆分为「空运」与「船运」两行');
       return;
     }
     const m = e.target.closest('[data-sp]'); if (m) { const tr = m.closest('tr'), inp = tr.querySelector('[data-k=price]'); draft.items[+inp.dataset.i].price = +m.dataset.sp;draft.items[+inp.dataset.i].priceEdited=true; renderItems(); return; } const b = e.target.closest('[data-del]'); if (b) { draft.items.splice(+b.dataset.del, 1); if (!draft.items.length) draft.items.push(blank()); renderItems(); } });
@@ -10511,6 +10524,12 @@ function orderModal(kind, id, srcId0, options = {}) {
       }
     }
     if (freight() < 0 || !Number.isFinite(freight())) return toast('运费必须为非负金额', 'error');
+    const hasLineFreight = kind === 'purchase' && items.some(i => (+i.freight || 0) > 0);
+    if (hasLineFreight && (!(+$('#ux_landedCost')?.value > 0) || $('#ux_landedMethod')?.value === 'line')) {
+      const sumFr = +items.reduce((s, i) => s + (+i.freight || 0), 0).toFixed(2);
+      if ($('#ux_landedCost')) $('#ux_landedCost').value = String(sumFr);
+      if ($('#ux_landedMethod')) $('#ux_landedMethod').value = 'line';
+    }
     const body = {version:o?.version,taxMode:$('#oTaxMode').value,...($('#oStoreId')?{storeId:$('#oStoreId').value}:{}),...(kind==='sales'?{shippingTaxRate:$('#oFreightRate').value}:{}),...(kind==='purchase'?{batchId:$('#oBatchId')?.value||'',supplierBatch:$('#oSupBatch')?.value.trim()||''}:{}),partyId:party, date, remark, handler:$('#oHandler').value.trim(), ...(kind === 'sales' ? {address:$('#oAddress') ? $('#oAddress').value.trim() : '', customerOrderNo:$('#oCustNo') ? $('#oCustNo').value.trim() : '', ...(!o?.id && $('#oDeposit') && +$('#oDeposit').value > 0 ? {deposit:+$('#oDeposit').value, depositAccount:$('#oDepAcct')?.value || acctDefault()} : {}), shippingFee:$('#oShippingFee').value, ...(o && o.receiver ? {receiver:{...o.receiver, name:$('#oReceiverName').value.trim(), phone:$('#oReceiverPhone').value.trim()}} : {})} : {}), ...(C.src ? {srcId:draft.srcId,reasonVersion:1,reasonId:$('#oReason').value,reasonNote:$('#oReasonNote').value} : {discount:disc()}), ...flowPayload, items:items.map(i => ({...(i.productId ? {productId:i.productId} : {autoCreateProduct:true, productName:i.productName}), unit:i.unit, qty:+i.qty, price:+i.price || 0, lineDiscount:+i.lineDiscount || 0,lineId:i.lineId,srcLine:i.srcLine,...(kind==='purchase'?{shipMode:i.shipMode||'',etaDate:i.etaDate||'',transportNo:(i.transportNo||'').trim(),...(i.freight!==''&&i.freight!=null?{freight:+i.freight}:{})}:{}),taxRate:$('#oTaxMode').value==='legacy'?undefined:i.taxRate??'',taxCategory:i.taxCategory||'normal',deductible:!!i.deductible,note:i.note||'',reasonId:i.reasonId,reasonNote:i.reasonNote}))};
     if(typeof uxOrderExtra==='function')Object.assign(body,uxOrderExtra());
     const showOrderConflict = err => {
@@ -19214,7 +19233,7 @@ function uxOrderEnhance(kind,o,draft,draw,options){
   if(['sales','purchase'].includes(kind)){
     const fields=[['paymentDays','账期（天）','number',o?.paymentDays??0],['dueDate','收付款到期日','date',o?.dueDate||''],...(kind==='purchase'?[['expectedDate','预计到货日','date',o?.expectedDate||''],['landedCost','运杂费（供应商收取、不抵扣；随商品入库资本化）','number',o?.landedCost||0],['landedMethod','分摊方式','text',o?.landedMethod||'amount']]:[]),...(kind==='sales'&&isAdmin()?[['creditOverrideReason','超信用额度授权理由（仅超额时填写）','text','']]:[])];
     form.insertAdjacentHTML('beforeend','<div class="form-grid">'+fields.map(([k,l,t,v])=>`<label class="field"><span>${l}</span><input id="ux_${k}" type="${t}" value="${esc(v)}" ${t==='number'?'min="0" max="3650"':''}></label>`).join('')+'</div>');
-    if(kind==='purchase'){const x=$('#ux_landedMethod'),sel=document.createElement('select');sel.id=x.id;sel.innerHTML='<option value="amount">按商品金额分摊</option><option value="qty">按基本单位数量分摊</option><option value="volume_weight">按体积/重量取大分摊（船运推荐：1m³=1000kg）</option><option value="volume">按体积（CBM）分摊（无体积兼容重量）</option><option value="weight">按重量（kg）分摊</option>';sel.value=x.value||'amount';x.replaceWith(sel);$('#ux_landedCost').removeAttribute('max');$('#ux_landedCost').step='0.01';$('#ux_landedCost').oninput=()=>draw();}
+    if(kind==='purchase'){const x=$('#ux_landedMethod'),sel=document.createElement('select');sel.id=x.id;sel.innerHTML='<option value="amount">按商品金额分摊</option><option value="qty">按基本单位数量分摊</option><option value="line">按行独立运费（空运/船运互不串摊）</option><option value="volume_weight">按体积/重量取大分摊（船运推荐：1m³=1000kg）</option><option value="volume">按体积（CBM）分摊（无体积兼容重量）</option><option value="weight">按重量（kg）分摊</option>';sel.value=x.value||'amount';x.replaceWith(sel);$('#ux_landedCost').removeAttribute('max');$('#ux_landedCost').step='0.01';$('#ux_landedCost').oninput=()=>draw();}
     const partyChanged=()=>{const p=partyById(ORD[kind].party,$('#oParty').value);$('#ux_paymentDays').value=p?.paymentDays??0;$('#ux_dueDate').value='';};$('#oParty').addEventListener('change',partyChanged);if(!o)partyChanged();
     const print=document.createElement('button');print.className='btn';print.id='uxSavePrint';print.textContent='保存并打印';print.onclick=()=>{options.printAfter=true;$('#oSave').click();};footer.prepend(print);
     const localKey=uxDraftLocalKey();options.localKey=localKey;options.localEdit=uid();options.draftId=options.draftId||uid();let version=options.draftVersion,timer=null,chain=Promise.resolve();

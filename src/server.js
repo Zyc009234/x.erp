@@ -12035,9 +12035,10 @@ function purchaseArrivalSummary(po) {
     arrivedQty = round4(arrivedQty + Math.min(req, done));
     pendingQty = round4(pendingQty + pend);
     if (effMode) {
-      const m = shipModeMap.get(effMode) || { mode: effMode, totalQty: 0, arrivedQty: 0, inTransitQty: 0, overdueQty: 0 };
+      const m = shipModeMap.get(effMode) || { mode: effMode, totalQty: 0, arrivedQty: 0, pendingQty: 0, inTransitQty: 0, overdueQty: 0 };
       m.totalQty = round4(m.totalQty + req);
       m.arrivedQty = round4(m.arrivedQty + Math.min(req, done));
+      m.pendingQty = round4(m.pendingQty + pend);
       m.inTransitQty = round4(m.inTransitQty + inTransit);
       if (lineOverdue) m.overdueQty = round4(m.overdueQty + inTransit);
       shipModeMap.set(effMode, m);
@@ -12060,7 +12061,7 @@ function purchaseArrivalSummary(po) {
   const allArrived = totalKinds > 0 && arrivedKinds >= totalKinds && pendingQty <= 1e-6;
   const allClosedOrArrived = totalKinds > 0 && (arrivedKinds + closedKinds) >= totalKinds && pendingQty <= 1e-6;
   const isDone = (po.status === '已入库' && pendingQty <= 1e-6) || allClosedOrArrived;
-  const overdue = overdueLines > 0 || (!isDone && activePo && !!po.expectedDate && po.expectedDate < td);
+  const overdue = !isDone && activePo && overdueLines > 0;
   const arrivalStatus = allArrived ? 'arrived' : allClosedOrArrived ? 'closed' : overdue ? 'overdue' : (arrivedKinds > 0 || partialKinds > 0 || arrivedQty > 0) ? 'partial' : 'pending';
   return { totalKinds, arrivedKinds, closedKinds, partialKinds, kindArrivalPct, totalQty, arrivedQty, pendingQty, qtyArrivalPct, overdue, overdueLines, arrivalStatus, shipModeSummary: [...shipModeMap.values()], remainingLines };
 }
@@ -12085,10 +12086,18 @@ function receivePurchaseOrder(ctx, poId) {
     const nowIso = new Date().toISOString();
     const docDate = isDate(b.date) ? b.date : today();
     for (const row of rawItems) {
-      const idx = row.lineId != null
-        ? (po.items || []).findIndex(x => x.lineId === row.lineId)
-        : (Number.isInteger(row.lineIndex) ? row.lineIndex : (po.items || []).findIndex(x => x.productId === row.productId));
+      let idx = -1;
+      if (row.lineId != null && row.lineId !== '') {
+        idx = (po.items || []).findIndex(x => x.lineId === row.lineId);
+      } else if (Number.isInteger(row.lineIndex)) {
+        idx = row.lineIndex;
+      } else {
+        const matches = (po.items || []).reduce((acc, x, k) => (x.productId === row.productId ? acc.concat(k) : acc), []);
+        if (matches.length > 1) fail('同商品存在多条采购明细行（如空运/船运拆行），必须提供 lineId 精确指定核销行');
+        idx = matches.length === 1 ? matches[0] : -1;
+      }
       if (idx < 0 || !po.items[idx]) fail('到货核销行不存在于该采购单');
+      if (row.productId && po.items[idx].productId !== row.productId) fail(`第 ${idx + 1} 行商品与 lineId 不匹配`);
       if (seenLineIdx.has(idx)) fail(`同一采购行不能重复核销（第 ${idx + 1} 行）`);
       seenLineIdx.add(idx);
       const line = po.items[idx];
@@ -16950,9 +16959,9 @@ function landedAllocWeights(items, method) {
 function uxLandedCost(ctx,kind,items,old,src){
  const b=ctx.body;if(kind!=='purchase')return gap.priceOrder(ctx,kind,items,old,src);
  const lineFreightSum=round2(items.reduce((s,i)=>s+(+i.freight||0),0));
- const hasExplicitLanded=b.landedCost!==undefined&&b.landedCost!==''&&b.landedCost!==null;
- const autoLineFreight=!hasExplicitLanded&&lineFreightSum>0;
- const amount=autoLineFreight?lineFreightSum:Number(b.landedCost??old?.landedCost??0);
+ const rawLanded=b.landedCost!==undefined&&b.landedCost!==''&&b.landedCost!==null?Number(b.landedCost):null;
+ const autoLineFreight=lineFreightSum>0&&(rawLanded===null||rawLanded===0||b.landedMethod==='line');
+ const amount=autoLineFreight?lineFreightSum:(rawLanded??Number(old?.landedCost??0));
  const method=autoLineFreight?'line':(b.landedMethod||old?.landedMethod||'amount');
  if(!Number.isFinite(amount)||amount<0||!LANDED_METHODS.includes(method))fail('运杂费或分摊方式不正确');
  const cost=gap.money.cents(amount);if(cost&&(!seesCost(ctx.perms)))fail('登记入库运杂费需要成本权限',403);
