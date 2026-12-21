@@ -1276,7 +1276,7 @@ function grainLedger() {
 function grainPartyEntries(type, pid) {
   return grainLedger().accounts[type]?.get(pid || null) || [];
 }
-const grainInCurrency=(kind,v)=>{const sc=salesCurrency();return kind==='sales'&&sc&&sc!=='CNY'?convertCurrency(v,'CNY',sc):v;};
+const grainInCurrency=(kind,v)=>{const sc=db.settings?.currency?.sales;return kind==='sales'&&sc&&sc!=='CNY'?convertCurrency(v,'CNY',sc):v;};
 const grainPartyDue = (kind, pid) => grainInCurrency(kind,+sum(grainPartyEntries(kind === 'sales' ? 'customers' : 'suppliers', pid), e => e.unpaid).toFixed(2));
 function grainUnlinkedDocs(type) {
   const isC = type === 'customers';

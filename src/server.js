@@ -1275,7 +1275,8 @@ function saveEntity(ctx, col, id, noTx = false) {
       const fx = getMeta('settings', {}).currency || {};
       const activeFx = String(fx.sales || '').toUpperCase();
       const rate = Number(fx.rate ?? fx.cnyToPhp);
-      if (!activeFx || cur !== activeFx) fail(`不支持的期初成本币种（当前仅支持 CNY${activeFx ? ' 或 ' + activeFx : ''}）`);
+      if (!activeFx) fail(`请先在系统设置中开启多币种并配置汇率后再选 ${cur} 录入期初成本价`);
+      if (cur !== activeFx) fail(`不支持的期初成本币种（当前仅支持 CNY 或 ${activeFx}）`);
       if (!(rate > 0)) fail(`请先在系统设置中配置人民币与 ${cur} 汇率后再选 ${cur} 录入期初成本价`);
       if (Number(v.cost) > 0) v.cost = round4(Number(v.cost) / rate);
     }
