@@ -11008,13 +11008,47 @@ route('DELETE', '/api/schedules/:id', ctx => tx(() => {
   audit(ctx, '删除日程', old.title);
   return { ok: true };
 }));
+function nextRepeatDate(baseDate, repeatType, repeatDays) {
+  const base = isDate(baseDate) ? baseDate : today();
+  const [y, m, d] = base.split('-').map(Number);
+  const pad2 = n => String(n).padStart(2, '0');
+  if (repeatType === 'weekly') {
+    const dt = new Date(Date.UTC(y, m - 1, d + 7));
+    return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+  }
+  if (repeatType === 'monthly') {
+    const ny = y + Math.floor(m / 12), nm = (m % 12) + 1;
+    const maxD = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
+    return `${ny}-${pad2(nm)}-${pad2(Math.min(d, maxD))}`;
+  }
+  if (repeatType === 'yearly') {
+    const ny = y + 1;
+    const maxD = new Date(Date.UTC(ny, m, 0)).getUTCDate();
+    return `${ny}-${pad2(m)}-${pad2(Math.min(d, maxD))}`;
+  }
+  if (repeatType === 'custom') {
+    const step = Math.max(1, Math.min(3650, Math.round(Number(repeatDays) || 1)));
+    const dt = new Date(Date.UTC(y, m - 1, d + step));
+    return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+  }
+  return '';
+}
+function cleanTodoRepeat(b, fallback = {}) {
+  const rawType = 'repeatType' in b ? str(b.repeatType, 20) : (fallback.repeatType || '');
+  const repeatType = ['weekly', 'monthly', 'yearly', 'custom'].includes(rawType) ? rawType : '';
+  const rawDays = 'repeatDays' in b ? Number(b.repeatDays) : Number(fallback.repeatDays || 0);
+  if (repeatType === 'custom' && (!Number.isFinite(rawDays) || rawDays < 1 || rawDays > 3650)) fail('自定义重复天数需在 1～3650 天之间');
+  const repeatDays = repeatType === 'custom' ? Math.round(rawDays) : 0;
+  return { repeatType, repeatDays };
+}
 route('POST', '/api/todos', ctx => tx(() => {
   const title = str(ctx.body.title, 160) || fail('请填写待办内容');
   const dueDate = str(ctx.body.dueDate, 20);
   if (dueDate && !isDate(dueDate)) fail('截止日期格式应为 YYYY-MM-DD');
   const priority = ['high', 'normal', 'low'].includes(ctx.body.priority) ? ctx.body.priority : 'normal';
   const scope = ctx.body.scope === 'team' ? 'team' : 'personal';
-  const rec = { id: uid(), title, note: str(ctx.body.note, 2000), dueDate, priority, scope, done: !!ctx.body.done, doneAt: ctx.body.done ? new Date().toISOString() : '', creatorId: ctx.user.id, creator: ctx.user.name, createdAt: new Date().toISOString() };
+  const { repeatType, repeatDays } = cleanTodoRepeat(ctx.body);
+  const rec = { id: uid(), title, note: str(ctx.body.note, 2000), dueDate, priority, scope, ...(repeatType ? { repeatType, ...(repeatDays ? { repeatDays } : {}) } : {}), done: !!ctx.body.done, doneAt: ctx.body.done ? new Date().toISOString() : '', creatorId: ctx.user.id, creator: ctx.user.name, createdAt: new Date().toISOString() };
   put('todos', rec);
   audit(ctx, '新建待办', title);
   return rec;
@@ -11028,9 +11062,29 @@ route('PUT', '/api/todos/:id', ctx => tx(() => {
   if ('dueDate' in ctx.body) { const d = str(ctx.body.dueDate, 20); if (d && !isDate(d)) fail('截止日期格式应为 YYYY-MM-DD'); next.dueDate = d; }
   if ('priority' in ctx.body && ['high', 'normal', 'low'].includes(ctx.body.priority)) next.priority = ctx.body.priority;
   if ('scope' in ctx.body) next.scope = ctx.body.scope === 'team' ? 'team' : 'personal';
+  if ('repeatType' in ctx.body || 'repeatDays' in ctx.body) {
+    const { repeatType, repeatDays } = cleanTodoRepeat(ctx.body, old);
+    if (repeatType) { next.repeatType = repeatType; if (repeatDays) next.repeatDays = repeatDays; else delete next.repeatDays; }
+    else { delete next.repeatType; delete next.repeatDays; }
+  }
   if ('done' in ctx.body) { next.done = !!ctx.body.done; next.doneAt = next.done ? new Date().toISOString() : ''; }
+  let spawnedTodo = null;
+  if (!old.done && next.done && next.repeatType && !next.nextSpawnedId) {
+    const nextDue = nextRepeatDate(next.dueDate || today(), next.repeatType, next.repeatDays);
+    if (nextDue) {
+      spawnedTodo = {
+        id: uid(), title: next.title, note: next.note || '', dueDate: nextDue,
+        priority: next.priority || 'normal', scope: next.scope || 'personal',
+        repeatType: next.repeatType, ...(next.repeatDays ? { repeatDays: next.repeatDays } : {}),
+        parentTodoId: next.id, done: false, doneAt: '',
+        creatorId: next.creatorId, creator: next.creator, createdAt: new Date().toISOString(),
+      };
+      next.nextSpawnedId = spawnedTodo.id;
+      put('todos', spawnedTodo);
+    }
+  }
   put('todos', next);
-  return next;
+  return spawnedTodo ? { ...next, spawnedTodo } : next;
 }));
 route('DELETE', '/api/todos/:id', ctx => tx(() => {
   const old = get('todos', ctx.params.id) || fail('待办不存在', 404);
