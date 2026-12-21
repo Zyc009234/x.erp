@@ -15050,40 +15050,43 @@ function pageRepairs() {
         : '<option value="">-- 该客户暂无历史销售 / 工程单记录 --</option>';
     };
     syncCustWrap(); syncSrcOpts();
-    let snLookupTimer = 0;
+    let snLookupTimer = 0, snLookupSeq = 0;
     const runSnLookup = async (explicit = false) => {
       const q = ($('#rpSn')?.value || '').trim() || (explicit ? ($('#rpMod')?.value || '').trim() : '');
       const box = $('#rpRepeatBox');
       if (!box) return;
       if (!q || q.length < 3) { box.style.display = 'none'; box.innerHTML = ''; return; }
+      const seq = ++snLookupSeq;
       try {
         const r = await api('GET', '/api/serials/trace?q=' + encodeURIComponent(q));
-        if (!r.repeatRepair && !r.suggestedCustomer) {
+        if (seq !== snLookupSeq || !box.isConnected) return;
+        if (!r.repeatRepair && !r.suggestedCustomer && !r.ambiguous) {
           if (explicit) toast('未检索到该序列号/型号的历史维修或销售记录', 'info');
           box.style.display = 'none'; box.innerHTML = '';
           return;
         }
-        const sg = r.suggestedCustomer || {};
+        const sg = r.suggestedCustomer || null;
         box.style.display = '';
         box.innerHTML = `<div style="padding:10px 12px;border-radius:8px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4)">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <div><b>${r.repeatRepair ? `检测到历史送修 ${r.repairCount} 次（二次/多次送修）` : '检测到历史进销存序列号记录'}</b>${sg.customerName ? ` · 客户：<b>${esc(sg.customerName)}</b> ${esc(sg.phone || '')}` : ''}${sg.deviceName ? ` · 设备：${esc(sg.deviceName)}` : ''}</div>
-            <div style="display:flex;gap:6px"><button type="button" class="btn sm primary" id="rpFillHist">一键带出客户与设备</button><button type="button" class="btn sm" id="rpOpenTrace">查看全链路追溯</button></div>
+            <div><b>${r.repeatRepair ? `检测到历史送修 ${r.repairCount} 次（二次/多次送修）` : sg ? '检测到精确匹配的历史进销存序列号记录' : '检测到模糊匹配的相似序列号/型号记录（请查看追溯确认）'}</b>${sg?.customerName ? ` · 客户：<b>${esc(sg.customerName)}</b> ${esc(sg.phone || '')}` : ''}${sg?.deviceName ? ` · 设备：${esc(sg.deviceName)}` : ''}</div>
+            <div style="display:flex;gap:6px">${sg ? '<button type="button" class="btn sm primary" id="rpFillHist">一键带出客户与设备</button>' : ''}<button type="button" class="btn sm" id="rpOpenTrace">查看全链路追溯</button></div>
           </div>
-          ${r.repairs.length ? `<div class="sub-t" style="margin-top:6px">最近维修：${r.repairs.slice(0, 3).map(x => `${esc(x.date)} ${esc(x.no)}（${esc(x.faultDesc || x.status)}）`).join('；')}</div>` : ''}
+          ${r.repairs.length ? `<div class="sub-t" style="margin-top:6px">相关维修：${r.repairs.slice(0, 3).map(x => `${esc(x.date)} ${esc(x.no)}（${esc(x.faultDesc || x.status)}）`).join('；')}</div>` : ''}
         </div>`;
-        if ($('#rpFillHist')) $('#rpFillHist').onclick = () => {
+        if (sg && $('#rpFillHist')) $('#rpFillHist').onclick = () => {
           if (sg.customerId && byId(db.customers, sg.customerId)) $('#rpCust').value = sg.customerId;
           if (sg.customerName) $('#rpCName').value = sg.customerName;
           if (sg.phone) $('#rpPhone').value = sg.phone;
           if (sg.deviceName) $('#rpDev').value = sg.deviceName;
           if (sg.deviceModel) $('#rpMod').value = sg.deviceModel;
-          if (sg.serialNo) $('#rpSn').value = sg.serialNo;
           syncCustWrap(); syncSrcOpts();
           toast('已自动带出历史客户与设备资料');
         };
         if ($('#rpOpenTrace')) $('#rpOpenTrace').onclick = () => serialTraceModal(q);
-      } catch {}
+      } catch (err) {
+        if (seq === snLookupSeq && explicit) toast('查询历史记录失败：' + (err?.message || '请稍后重试'), 'error');
+      }
     };
     if ($('#rpSnLookup')) $('#rpSnLookup').onclick = () => runSnLookup(true);
     if ($('#rpSn')) {

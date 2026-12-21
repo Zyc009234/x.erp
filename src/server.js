@@ -14723,46 +14723,62 @@ route('GET', '/api/serials/trace', ctx => {
   const ql = q.toLowerCase();
   const scope = userStoreScope(ctx);
   const whScope = userWhScope(ctx);
+  const canRepair = ['sales', 'inv.out', 'finance'].some(p => ctx.perms.has(p));
+  const canParty = ctx.perms.has('sales') || ctx.perms.has('parties') || ctx.perms.has('finance');
+  const canMoney = seesSalePrice(ctx.perms) || ctx.perms.has('finance');
   const matchSn = s => s && String(s).toLowerCase().includes(ql);
+  const exactSn = s => s && String(s).trim().toLowerCase() === ql;
   const matchedSerials = list('serials').filter(s => matchSn(s.sn) && (!whScope || (s.wh && whScope.has(s.wh)))).map(s => {
     const p = get('products', s.productId) || {};
     return { id: s.id, sn: s.sn, productId: s.productId, productName: p.name || '', sku: p.sku || '', spec: p.spec || '', wh: s.wh || '', whName: s.wh ? whName(s.wh) : '', status: s.status || '' };
   });
   const timeline = [];
   const docVisible = o => !scope || scope.has(o.storeId || o.wh);
-  const allDocs = list('stockDocs').filter(d => d.status !== '已作废' && docVisible(d));
+  const allDocs = list('stockDocs').filter(d => d.status === '正常' && docVisible(d));
   for (const d of allDocs) {
     const hits = (d.items || []).filter(i => Array.isArray(i.serials) && i.serials.some(matchSn));
     if (!hits.length) continue;
-    const matchedSns = [...new Set(hits.flatMap(i => (i.serials || []).filter(matchSn)))];
-    const p = get('products', hits[0].productId) || {};
-    let partyName = d.party || '', phone = '', customerId = d.customerId || '';
+    let partyName = canParty ? (d.party || '') : '', phone = '', customerId = canParty ? (d.customerId || '') : '';
     if (d.srcOrderKind === 'sales' && d.srcOrderId) {
       const so = get('sales', d.srcOrderId);
-      if (so) {
+      if (so && canParty) {
         customerId = so.customerId || customerId;
         const c = customerId ? get('customers', customerId) : null;
-        if (c) { partyName = c.name || partyName; phone = c.phone || ''; }
-        if (so.receiver?.phone) phone = so.receiver.phone;
+        if (c && (allParties(ctx) || canSeeCustomer(c, ctx))) { partyName = c.name || partyName; phone = c.phone || ''; }
+        if (so.receiver?.phone && (allParties(ctx) || !c || canSeeCustomer(c, ctx))) phone = so.receiver.phone;
       }
     }
-    timeline.push({
-      stage: d.dir === 'in' ? 'inbound' : 'outbound',
-      stageLabel: d.type || (d.dir === 'in' ? '入库' : '出库'),
-      date: d.date || '', refNo: d.no || '', refId: d.id,
-      productId: p.id || '', productName: p.name || '', sku: p.sku || '', spec: p.spec || '',
-      serials: matchedSns, wh: d.wh || '', whName: d.wh ? whName(d.wh) : '',
-      partyName, customerId, phone, srcOrderNo: d.srcOrderNo || '',
-    });
+    for (const hit of hits) {
+      const matchedSns = [...new Set((hit.serials || []).filter(matchSn))];
+      const p = get('products', hit.productId) || {};
+      timeline.push({
+        stage: d.dir === 'in' ? 'inbound' : 'outbound',
+        stageLabel: d.type || (d.dir === 'in' ? '入库' : '出库'),
+        date: d.date || '', refNo: d.no || '', refId: d.id,
+        productId: p.id || '', productName: p.name || '', sku: p.sku || '', spec: p.spec || '',
+        serials: matchedSns, wh: d.wh || '', whName: d.wh ? whName(d.wh) : '',
+        partyName, customerId, phone, srcOrderNo: d.srcOrderNo || '',
+      });
+    }
   }
-  const allRepairs = list('repairOrders').filter(r => r.status !== '已作废' && (!scope || scope.has(r.storeId || r.wh || DEFAULT_WH)) && (matchSn(r.serialNo) || matchSn(r.deviceModel)));
+  const allRepairs = canRepair
+    ? list('repairOrders').filter(r => {
+        if (r.status === '已作废') return false;
+        if (scope && !scope.has(r.storeId || r.wh || DEFAULT_WH)) return false;
+        if (!allParties(ctx)) {
+          const c = r.customerId ? get('customers', r.customerId) : null;
+          if (!((c && canSeeCustomer(c, ctx)) || actorOwn(ctx, r.creatorId, r.creator))) return false;
+        }
+        return matchSn(r.serialNo) || matchSn(r.deviceModel);
+      })
+    : [];
   allRepairs.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   const repairs = allRepairs.map(r => ({
     id: r.id, no: r.no, date: r.date || '', status: r.status || '',
-    customerId: r.customerId || '', customerName: r.customerName || '', phone: r.phone || '',
+    customerId: canParty ? (r.customerId || '') : '', customerName: canParty ? (r.customerName || '') : '', phone: canParty ? (r.phone || '') : '',
     deviceName: r.deviceName || '', deviceModel: r.deviceModel || '', serialNo: r.serialNo || '',
     faultDesc: r.faultDesc || '', diagnosis: r.diagnosis || '', technician: r.technician || '',
-    totalAmount: r.totalAmount || 0, paid: r.paid || 0,
+    ...(canMoney ? { totalAmount: r.totalAmount || 0, paid: r.paid || 0 } : {}),
     parts: (r.parts || []).map(pt => ({ name: pt.name || '', qty: pt.qty || 0, unit: pt.unit || '' })),
   }));
   for (const r of repairs) {
@@ -14772,27 +14788,33 @@ route('GET', '/api/serials/trace', ctx => {
       productName: r.deviceName, spec: r.deviceModel,
       serials: r.serialNo ? [r.serialNo] : [],
       partyName: r.customerName, customerId: r.customerId, phone: r.phone,
-      faultDesc: r.faultDesc, diagnosis: r.diagnosis, parts: r.parts, totalAmount: r.totalAmount,
+      faultDesc: r.faultDesc, diagnosis: r.diagnosis, parts: r.parts,
+      ...(canMoney ? { totalAmount: r.totalAmount } : {}),
     });
   }
   const stageOrd = { inbound: 1, outbound: 2, repair: 3 };
   timeline.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (stageOrd[a.stage] || 9) - (stageOrd[b.stage] || 9));
-  const latestRepair = repairs[0] || null;
-  const latestOut = [...timeline].reverse().find(x => x.stage === 'outbound') || null;
-  const latestIn = [...timeline].reverse().find(x => x.stage === 'inbound') || null;
+  // H07: 仅精确序列号匹配时才自动推荐客户与设备，模糊命中或多设备命中不自动带出避免覆盖错误设备
+  const exactRepairs = repairs.filter(r => exactSn(r.serialNo));
+  const exactOut = [...timeline].reverse().find(x => x.stage === 'outbound' && (x.serials || []).some(exactSn)) || null;
+  const exactIn = [...timeline].reverse().find(x => x.stage === 'inbound' && (x.serials || []).some(exactSn)) || null;
+  const latestRepair = exactRepairs[0] || null;
   const suggestedCustomer = latestRepair
     ? { source: 'repair', customerId: latestRepair.customerId, customerName: latestRepair.customerName, phone: latestRepair.phone, deviceName: latestRepair.deviceName, deviceModel: latestRepair.deviceModel, serialNo: latestRepair.serialNo }
-    : latestOut
-      ? { source: 'sales', customerId: latestOut.customerId, customerName: latestOut.partyName, phone: latestOut.phone, deviceName: latestOut.productName, deviceModel: latestOut.spec, serialNo: latestOut.serials[0] || q }
-      : latestIn
-        ? { source: 'inbound', customerId: '', customerName: '', phone: '', deviceName: latestIn.productName, deviceModel: latestIn.spec, serialNo: latestIn.serials[0] || q }
+    : exactOut
+      ? { source: 'sales', customerId: exactOut.customerId, customerName: exactOut.partyName, phone: exactOut.phone, deviceName: exactOut.productName, deviceModel: exactOut.spec, serialNo: exactOut.serials.find(exactSn) || q }
+      : exactIn
+        ? { source: 'inbound', customerId: '', customerName: '', phone: '', deviceName: exactIn.productName, deviceModel: exactIn.spec, serialNo: exactIn.serials.find(exactSn) || q }
         : null;
+  const distinctSns = [...new Set([...matchedSerials.map(s => s.sn), ...repairs.map(r => r.serialNo).filter(Boolean)])];
   return {
     query: q,
+    exactMatch: !!suggestedCustomer,
+    ambiguous: !suggestedCustomer && distinctSns.length > 0,
     matchedSerials,
     repairs,
-    repeatRepair: repairs.length > 0,
-    repairCount: repairs.length,
+    repeatRepair: exactRepairs.length > 0,
+    repairCount: exactRepairs.length,
     timeline,
     suggestedCustomer,
   };
