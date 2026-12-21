@@ -3281,6 +3281,7 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
   const srcKind = b.srcOrderId ? (b.srcOrderKind === 'purchase' || (!b.srcOrderKind && dir === 'in') ? 'purchase' : 'sales') : '';
   const srcOrder = srcKind ? get(srcKind === 'sales' ? 'sales' : 'purchases', str(b.srcOrderId, 64)) : null;
   if (b.srcOrderId && !srcOrder) fail('来源订单不存在');
+  if (srcOrder) assertStoreAllowed(ctx, srcOrder.storeId || srcOrder.wh, srcKind === 'sales' ? '销售单' : '采购单');
   const canInPrice = seesCost(ctx.perms);
   const canOutSale = seesSalePrice(ctx.perms) || (srcKind === 'sales' && !!srcOrder);
   const wh = pickWh(b.wh);
@@ -3624,6 +3625,7 @@ function approveStockDoc(ctx, id, pass, noTx=false) {
   const run=() => {
     const o = get('stockDocs', id) || fail('单据不存在', 404);
     assertStoreAllowed(ctx, o.storeId || o.wh, DOC[o.dir]?.title || '出入库单');
+    if (pass) assertWhAllowed(ctx, o.wh || DEFAULT_WH, DOC[o.dir]?.title || '出入库单');
     if (o.status !== '待审核') fail(`单据当前状态为「${o.status}」，不能审核`);
     const grain=o.srcOrderKind==='grain'?get('grainDocs',o.srcOrderId):null;if(grain?.approval?.state==='pending'&&!ctx.agBusinessConfirm)fail('请从粮食模块独立审批，不能绕过业务确认',409);
     const wh = o.wh || DEFAULT_WH, now = new Date().toISOString();
@@ -3700,6 +3702,7 @@ function voidStockDoc(ctx, id, inBomTransaction = false) {
   const run = () => {
     const o = get('stockDocs', id) || fail('单据不存在', 404);
     assertStoreAllowed(ctx, o.storeId || o.wh, DOC[o.dir]?.title || '出入库单');
+    assertWhAllowed(ctx, o.wh || DEFAULT_WH, DOC[o.dir]?.title || '出入库单');
     if (o.productionOrderId && ctx.pmUndoProduction !== o.productionOrderId) fail('生产订单关联单据不能单独修改、删除或作废', 409);
     ownDoc(ctx, o);
     if (o.bomGroup && !inBomTransaction) {
@@ -3760,7 +3763,7 @@ function voidStockDoc(ctx, id, inBomTransaction = false) {
     o.items.forEach(i => {
       const p = get('products', i.productId); if (!p) return;
       const alloc = p.batch && i.batches ? i.batches : undefined;
-      moveStock(ctx, p, o.dir === 'in' ? -i.qty : i.qty, '作废冲回', o.no, reason, o.dir === 'in' ? { reversePrice: i.price, wh, alloc, undo: undoRef, voided: true } : { price: i.price, wh, alloc, undo: undoRef, voided: true });
+      moveStock(ctx, p, o.dir === 'in' ? -i.qty : i.qty, '作废冲回', o.no, reason, o.dir === 'in' ? { reversePrice: i.price, wh, storeId: o.storeId || o.wh, alloc, undo: undoRef, voided: true } : { price: i.price, wh, storeId: o.storeId || o.wh, alloc, undo: undoRef, voided: true });
     });
     if (o.dir === 'in' && o.bom) bomReturn(ctx, o, reason);  // 生产入库：领用的原料退回
     if (retOrd && retOrd.status !== '已作废') {
@@ -3792,6 +3795,7 @@ function voidStockDoc(ctx, id, inBomTransaction = false) {
 function markPrinted(ctx, id) {
   return tx(() => {
     const o = get('stockDocs', id) || fail('单据不存在', 404);
+    assertStoreAllowed(ctx, o.storeId || o.wh, DOC[o.dir]?.title || '出入库单');
     ownDoc(ctx, o);
     o.printCount = (o.printCount || 0) + 1; put('stockDocs', o);
     audit(ctx, '打印' + DOC[o.dir].title, `${o.no} 第 ${o.printCount} 次`);
@@ -3891,6 +3895,7 @@ const saveCheck = (ctx, id) => editCheck(ctx, id, o => {
   return maskCheckDoc(ctx, o);
 });
 const postCheck = (ctx, id) => editCheck(ctx, id, o => {
+  assertWhAllowed(ctx, o.wh || DEFAULT_WH, '盘点单');
   if(ctx.body.version!=null&&ctx.body.version!==(o.version||0))fail('盘点任务已变化，请刷新后审核',409);
   if (ctx.body.lines !== undefined) {
     if (!ctx.perms.has('inv.check')) fail('没有实盘录入权限，审核时不能修改实盘数量', 403);
@@ -3904,7 +3909,12 @@ const postCheck = (ctx, id) => editCheck(ctx, id, o => {
   for (const l of counted) {
     const p = get('products', l.productId); if (!p) continue;
     const book = whQty(p, wh);
-    if(ctx.body.books && ctx.body.books[p.id]!==book)fail(`「${p.name}」库存已变动，请刷新盘点单并复核实盘数量后审核`,409);
+    const expectedBook = (ctx.body.books && Object.prototype.hasOwnProperty.call(ctx.body.books, p.id))
+      ? ctx.body.books[p.id]
+      : (l.bookAtCount != null ? l.bookAtCount : l.book);
+    if (expectedBook != null && Math.abs(Number(expectedBook) - book) > 1e-6) {
+      fail(`「${p.name}」库存已变动（快照 ${expectedBook} → 当前 ${book}），请刷新盘点单并复核实盘数量后审核`, 409);
+    }
     if(p.serial && l.counted!==book)fail(`「${p.name}」请先按序列号办理出入库调整，再复盘`,409);
     l.bookAtPost = book; l.diff = round4(l.counted - book); l.cost = p.cost || 0;
     if (l.diff > 0) gain = round4(gain + l.diff); else loss = round4(loss - l.diff);
@@ -5787,6 +5797,15 @@ function visibleData(ctx) {
     });
     data.warehouses = data.warehouses.filter(w => whScope.has(w.id));
     data.warehouseBins = data.warehouseBins.filter(b => whScope.has(b.whId));
+    data.batches = (data.batches || []).filter(b => whScope.has(b.wh || DEFAULT_WH));
+    const allowedDocNos = new Set([
+      ...(data.stockDocs || []).filter(o => storeScope.has(o.storeId || o.wh)).map(o => o.no),
+      ...(data.sales || []).filter(o => storeScope.has(o.storeId || o.wh)).map(o => o.no),
+      ...(data.purchases || []).filter(o => storeScope.has(o.storeId || o.wh)).map(o => o.no),
+    ]);
+    data.serials = (data.serials || [])
+      .filter(s => (s.wh ? whScope.has(s.wh) : Array.isArray(s.history) && s.history.some(h => h.ref && allowedDocNos.has(h.ref))))
+      .map(s => ({ ...s, history: Array.isArray(s.history) ? s.history.filter(h => !h.ref || allowedDocNos.has(h.ref)) : [] }));
     for (const col of ['sales', 'salesReturns', 'purchases', 'purchaseReturns']) {
       data[col] = data[col].filter(o => storeScope.has(o.storeId || o.wh));
     }
@@ -14690,9 +14709,9 @@ route('GET', '/api/serials/trace', ctx => {
   const scope = userStoreScope(ctx);
   const whScope = userWhScope(ctx);
   const matchSn = s => s && String(s).toLowerCase().includes(ql);
-  const matchedSerials = list('serials').filter(s => matchSn(s.sn) && (!whScope || !s.wh || whScope.has(s.wh))).map(s => {
+  const matchedSerials = list('serials').filter(s => matchSn(s.sn) && (!whScope || (s.wh && whScope.has(s.wh)))).map(s => {
     const p = get('products', s.productId) || {};
-    return { ...s, productName: p.name || '', sku: p.sku || '', spec: p.spec || '', whName: s.wh ? whName(s.wh) : '' };
+    return { id: s.id, sn: s.sn, productId: s.productId, productName: p.name || '', sku: p.sku || '', spec: p.spec || '', wh: s.wh || '', whName: s.wh ? whName(s.wh) : '', status: s.status || '' };
   });
   const timeline = [];
   const docVisible = o => !scope || scope.has(o.storeId || o.wh);
@@ -16851,7 +16870,7 @@ function uxCountInput(ctx,o,lines){
   const previous=new Map(o.lines.map(l=>[l.productId,l.counted]));
   for(const l of lines){const who=o.assignments?.[l.productId];if(who&&who!==ctx.user.id&&ctx.user.role!=='admin'&&o.creatorId!==ctx.user.id)fail('只能录入分配给自己的盘点商品',403);if(!o.lines.some(i=>i.productId===l.productId)&&(!l.add||!o.allowAdd||o.creatorId!==ctx.user.id&&ctx.user.role!=='admin'))fail('商品不在本次盘点范围，只有自由盘点制单人可添加');}
   applyCounts(o,lines);
-  for(const l of o.lines)if(previous.get(l.productId)!==l.counted){l.countedBy=ctx.user.id;l.countedAt=new Date().toISOString();delete l.reviewedBy;delete l.reviewedCount;delete l.reviewNote;}
+  for(const l of o.lines)if(previous.get(l.productId)!==l.counted){const p=get('products',l.productId);if(p)l.bookAtCount=whQty(p,o.wh||DEFAULT_WH);l.countedBy=ctx.user.id;l.countedAt=new Date().toISOString();delete l.reviewedBy;delete l.reviewedCount;delete l.reviewNote;}
   o.version=(o.version||0)+1;
 }
 route('POST','/api/check-tasks/:id/import',ctx=>tx(()=>{
