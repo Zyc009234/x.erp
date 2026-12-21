@@ -754,9 +754,10 @@ function ensureAccounts() {
   const accts = list('accounts');
   const add = kind => { const a = { id: 'a' + uid(), name: ACCT_NAME[kind] || kind, kind, no: '', opening: 0, remark: '', createdAt: today() }; put('accounts', a); accts.push(a); return a; };
   if (!accts.length) {
-    ['银行转账', '现金', '微信', '支付宝', 'GCash'].forEach(add);
-    setMeta('gcashAcctSeeded', true);
-  } else if (!getMeta('gcashAcctSeeded')) {
+    ['银行转账', '现金', '微信', '支付宝'].forEach(add);
+  }
+  const activeCur = String(getMeta('settings', {}).currency?.sales || '').toUpperCase();
+  if (activeCur === 'PHP' && !getMeta('gcashAcctSeeded')) {
     if (!accts.some(a => a.kind === 'GCash' || String(a.name || '').trim().toLowerCase() === 'gcash')) add('GCash');
     setMeta('gcashAcctSeeded', true);
   }
@@ -1271,9 +1272,12 @@ function saveEntity(ctx, col, id, noTx = false) {
     if (!seesCost(ctx.perms)) delete v.cost;
     else if (!id && ctx.body && ctx.body.costCurrency && ctx.body.costCurrency !== 'CNY') {
       const cur = String(ctx.body.costCurrency).trim().toUpperCase();
-      if (cur !== 'PHP') fail('不支持的期初成本币种');
-      const rate = Number(getMeta('settings', {}).currency?.cnyToPhp);
-      if (!(rate > 0)) fail('请先在系统设置中配置人民币与菲律宾比索汇率后再选 PHP 录入期初成本价');
+      const fx = getMeta('settings', {}).currency || {};
+      const activeFx = String(fx.sales || '').toUpperCase();
+      const rate = Number(fx.rate ?? fx.cnyToPhp);
+      if (!activeFx) fail(`请先在系统设置中开启多币种并配置汇率后再选 ${cur} 录入期初成本价`);
+      if (cur !== activeFx) fail(`不支持的期初成本币种（当前仅支持 CNY 或 ${activeFx}）`);
+      if (!(rate > 0)) fail(`请先在系统设置中配置人民币与 ${cur} 汇率后再选 ${cur} 录入期初成本价`);
       if (Number(v.cost) > 0) v.cost = round4(Number(v.cost) / rate);
     }
     if (!seesSalePrice(ctx.perms)) delete v.price;
@@ -1391,9 +1395,11 @@ function saveEntity(ctx, col, id, noTx = false) {
       if (r.birthday && !isDate(r.birthday)) fail('出生日期格式应为 YYYY-MM-DD');
       if (r.payType && !['月薪', '日薪'].includes(r.payType)) fail('计薪方式仅支持月薪或日薪');
       if (r.payCycle && !['月结', '周结', '半月结'].includes(r.payCycle)) fail('发薪周期仅支持月结、周结或半月结');
-      const cur = str(r.payCurrency, 8).toUpperCase() || (nat === '菲律宾' && fxSettings().currency ? 'PHP' : 'CNY');
-      if (!['CNY', 'PHP'].includes(cur)) fail('工资币种仅支持 CNY 或 PHP');
-      if (cur === 'PHP' && !fxSettings().currency) fail('使用 PHP 发薪请先在系统设置配置汇率');
+      const fx = fxSettings().currency || null;
+      const activeFxCur = fx && fx.sales && fx.sales !== 'CNY' ? String(fx.sales).toUpperCase() : '';
+      const allowedPayCurs = ['CNY', ...(activeFxCur ? [activeFxCur] : [])];
+      const cur = str(r.payCurrency, 8).toUpperCase() || (nat === '菲律宾' && activeFxCur === 'PHP' ? 'PHP' : 'CNY');
+      if (cur !== 'CNY' && !allowedPayCurs.includes(cur)) fail(activeFxCur ? `工资币种仅支持 CNY 或 ${activeFxCur}` : `使用 ${cur} 发薪请先在系统设置开启多币种并配置汇率`);
       r.payCurrency = cur;
     }
     if (!rec) { r.id = uid(); r.createdAt = today(); }
@@ -6082,7 +6088,7 @@ function cleanFinance(b, keep, previousCurrency = 'CNY') {
   if (!isDate(b.date)) fail('日期格式不正确');
   const cur = b.currency === undefined ? previousCurrency : str(b.currency, 8).toUpperCase();
   const activeSalesCur = getMeta('settings', {}).currency?.sales || '';
-  const allowedCurs = ['CNY', ...(activeSalesCur && activeSalesCur !== 'CNY' ? [activeSalesCur] : ['PHP'])];
+  const allowedCurs = [...new Set(['CNY', ...(activeSalesCur && activeSalesCur !== 'CNY' ? [activeSalesCur] : []), ...(previousCurrency && previousCurrency !== 'CNY' ? [previousCurrency] : [])])];
   if (!allowedCurs.includes(cur)) fail(`暂仅支持 ${allowedCurs.join(' / ')} 币种`);
   if (cur !== 'CNY' && !((getMeta('settings', {}).currency?.rate ?? getMeta('settings', {}).currency?.cnyToPhp) > 0 && activeSalesCur === cur)) fail(`请先在系统设置中开启多币种并配置人民币与 ${cur} 汇率`);
   const a = pickAccount(b, keep);
@@ -10696,6 +10702,13 @@ route('PUT', '/api/settings', ctx => {
       s.currency = currency;
       s.historicalRates = { ...(s.historicalRates || {}), [targetCur]: currency.rate };
       changes.push(`采购/入库 CNY，销售 ${targetCur}；1 CNY = ${s.currency.rate} ${targetCur}`);
+      if (targetCur === 'PHP' && !getMeta('gcashAcctSeeded')) {
+        const accts = list('accounts');
+        if (!accts.some(a => a.kind === 'GCash' || String(a.name || '').trim().toLowerCase() === 'gcash')) {
+          put('accounts', { id: 'a' + uid(), name: 'GCash', kind: 'GCash', no: '', opening: 0, remark: '', createdAt: today() });
+        }
+        setMeta('gcashAcctSeeded', true);
+      }
     }
   }
   if ('company' in b) { s.company = str(b.company, 100) || fail('公司名称不能为空'); changes.push('公司名称：' + s.company); }
@@ -14095,8 +14108,9 @@ route('POST', '/api/payrolls/generate', ctx => tx(() => {
     periodLabel = month;
   }
   const reqCurrency = str(b.currency, 8).toUpperCase();
-  if (reqCurrency && !['CNY', 'PHP'].includes(reqCurrency)) fail('工资表币种仅支持 CNY 或 PHP');
-  if (reqCurrency === 'PHP' && !fxSettings().currency) fail('生成 PHP 工资表请先在系统设置配置汇率');
+  const activeFxCur = fxSettings().currency?.sales && fxSettings().currency.sales !== 'CNY' ? String(fxSettings().currency.sales).toUpperCase() : '';
+  const allowedPayCurs = ['CNY', ...(activeFxCur ? [activeFxCur] : [])];
+  if (reqCurrency && !allowedPayCurs.includes(reqCurrency)) fail(activeFxCur ? `工资表币种仅支持 ${allowedPayCurs.join(' 或 ')}` : `生成 ${reqCurrency} 工资表请先在系统设置开启多币种并配置汇率`);
   const reqCycle = str(b.payCycle, 16);
   const allPayrolls = list('payrolls');
   const inRange = d => { const s = String(d || '').slice(0, 10); return s >= rangeStart && s <= rangeEnd; };
@@ -14114,7 +14128,7 @@ route('POST', '/api/payrolls/generate', ctx => tx(() => {
     return (e.status !== '离职' || attEmpIds.has(e.id) || commissionIds.has(e.id)) && (!isDate(e.joinDate) || e.joinDate <= rangeEnd);
   });
   const distinctCurs = [...new Set(candidates.map(e => e.payCurrency || 'CNY'))];
-  if (!reqCurrency && distinctCurs.length > 1) fail('员工包含多种工资币种（CNY / PHP），请先选择币种分别生成工资表');
+  if (!reqCurrency && distinctCurs.length > 1) fail(`员工包含多种工资币种（${distinctCurs.join(' / ')}），请先选择币种分别生成工资表`);
   const cur = reqCurrency || distinctCurs[0] || 'CNY';
   const existing = allPayrolls.find(p => (p.periodKey || p.month) === periodKey && (p.currency || 'CNY') === cur && (!reqCycle || (p.payCycle || '月结') === reqCycle));
   if (existing && existing.paid) fail(`${periodLabel}（${cur}）工资表已发放，不能重新生成`);
@@ -14156,7 +14170,7 @@ route('POST', '/api/payrolls/generate', ctx => tx(() => {
   });
   const totalPay = round2(items.reduce((n, i) => n + i.netPay, 0));
   const rec = {
-    ...(existing || { id: uid(), no: 'GZ' + (customRange ? pStart.replace(/-/g, '') : month.replace('-', '')) + (cur === 'PHP' ? 'P' : ''), createdAt: new Date().toISOString() }),
+    ...(existing || { id: uid(), no: 'GZ' + (customRange ? pStart.replace(/-/g, '') : month.replace('-', '')) + (cur === 'CNY' ? '' : cur === 'PHP' ? 'P' : '-' + cur), createdAt: new Date().toISOString() }),
     needsRegenerate:false, month, periodKey, periodLabel, periodStart: rangeStart, periodEnd: rangeEnd, payCycle: reqCycle || (customRange ? '周结' : '月结'), currency: cur,
     date: today(), project: str(b.project, 80) || (existing ? existing.project || '' : ''), items, totalPay, paid: false, status: '待发放', creator: ctx.user.name
   };
@@ -14185,7 +14199,7 @@ route('POST', '/api/payrolls/:id/pay', ctx => tx(() => {
     }
   }
   const cur = p.currency || 'CNY';
-  if (cur === 'PHP' && !fxSettings().currency) fail('发放 PHP 工资请先在系统设置配置汇率');
+  if (cur !== 'CNY' && !(fxSettings().currency && String(fxSettings().currency.sales || '').toUpperCase() === cur)) fail(`发放 ${cur} 工资请先在系统设置开启 ${cur} 并配置汇率`);
   const acct = pickAccount(ctx.body || {});
   p.paid = true; p.status = '已发放'; p.payDate = today(); p.account = acct.id;
   put('payrolls', p);

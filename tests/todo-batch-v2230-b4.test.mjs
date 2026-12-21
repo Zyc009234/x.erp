@@ -115,5 +115,5 @@ test('#60: 1688 price monitor multi-supplier comparison, rise/drop alerts & dail
 
   // Frontend modal entry verified
   assert.match(HTML, /data-act="priceMonitorModal"/);
-  assert.match(HTML, /1688 行情监控/);
+  assert.match(HTML, /外部比价监控/);
 });

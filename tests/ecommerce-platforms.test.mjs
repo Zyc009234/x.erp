@@ -231,7 +231,7 @@ test('浏览器切换平台清空文件与预览；较慢的旧平台请求不�
   assert.equal(elements.ecShop.value, 'douyin'); assert.equal(elements.ecPreviewResult.innerHTML, ''); assert.equal(elements.ecCommit.disabled, true);
   assert.doesNotMatch(rendered.at(-1), /旧平台文件/);
   assert.match(rendered.at(-1), /抖音小店（抖店）/);
-  for(const platform of ['shopee','lazada','tiktok']){elements.ecPlatform.value=platform;await elements.ecPlatform.onchange();assert.equal(elements.ecShop.value,platform);assert.equal(elements.ecCommit.disabled,true);assert.match(rendered.at(-1),new RegExp(names[platform]+'订单文件导入'));assert.match(rendered.at(-1),platform==='shopee'?/Shopee 原生英文 PHP 明细/:/原始导出尚无经过真实样表验证的默认映射/);assert.doesNotMatch(rendered.at(-1),/旧平台文件/);}
+  for(const platform of ['shopee','lazada','tiktok']){elements.ecPlatform.value=platform;await elements.ecPlatform.onchange();assert.equal(elements.ecShop.value,platform);assert.equal(elements.ecCommit.disabled,true);assert.match(rendered.at(-1),new RegExp(names[platform]+'订单文件导入'));assert.match(rendered.at(-1),platform==='shopee'?/Shopee 原生英文多币种明细/:/原始导出尚无经过真实样表验证的默认映射/);assert.doesNotMatch(rendered.at(-1),/旧平台文件/);}
 });
 
 test('多平台五表备份、清空、恢复后，映射和去重仍按平台隔离且不重放库存', async () => {
@@ -498,7 +498,7 @@ test('原始状态及时间、退货数量、退款、掩码、货到付款不�
 test('原表商品小计、实付和币种必须相符，不能把未核实的券直接作为优惠',()=>{
   const {context:c}=browserContext('shopee');
   for(const [extra,re] of [[{'Product Subtotal':'93.99'},/商品小计/],[{'Grand Total':'102.01'},/实付/],
-    [{'Buyer Paid Shipping Fee':''},/金额列/],[{币种:'CNY'},/币种/],[{'Seller Voucher(USD)':1},/PHP/]])
+    [{'Buyer Paid Shipping Fee':''},/金额列/],[{币种:'CNY'},/币种/],[{'Seller Voucher(USD)':1},/混杂多币种/]])
     assert.throws(()=>mappedSource(c,sourceSheet(nativeLine(extra))),re);
   for(const mapping of [{整单优惠:'Shopee Voucher(PHP)'},{单价:'Deal Price'},{运费:'Shipping Rebate Estimate'},{行优惠:'Price Discount(from Seller)(PHP)'}])
     assert.throws(()=>mappedSource(c,sourceSheet(nativeLine()),mapping),/核对/);

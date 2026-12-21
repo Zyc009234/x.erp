@@ -75,7 +75,7 @@ test('#84-#96 backend full E2E: color, admin seals/vehicles, mixed pay, eng undo
     const wh1 = d0.warehouses[0].id;
     const acctBank = d0.accounts.find(a => a.kind === '银行转账');
     const acctWx = d0.accounts.find(a => a.kind === '微信');
-    const acctGcash = d0.accounts.find(a => a.kind === 'GCash');
+    const acctGcash = d0.accounts.find(a => a.kind === 'GCash') || mustOk(await req(srv.baseUrl, 'POST', '/api/accounts', { name: 'GCash', kind: 'GCash', opening: 0 }, token), 'create GCash');
     assert.ok(acctBank && acctWx && acctGcash);
 
     // #84 Product color + #90 udiDi + #95 Supplier 6 invoice/bank fields
