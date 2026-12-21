@@ -111,7 +111,7 @@ test('#67: Todos support multi-line detail note (>500 chars) and secondary editi
 });
 
 test('#63, #64, #70: Sales ops order, stockDoc redo permissions/restrictions, and vehicle search preserves focus', () => {
-  // #63: orderOps puts 发货 -> 编辑 -> 收款 before 查看/复制复购/生成销售合同/生成采购申请
+  // #63 + #111: orderOps puts 查看 first, followed by 发货 -> 编辑 -> 收款 before 复制复购/生成销售合同/生成采购申请
   const opsStart = HTML.indexOf('function orderOps(kind, o) {');
   const opsEnd = HTML.indexOf('\n// 可搜索的客户', opsStart);
   const ctx = vm.createContext({
@@ -131,16 +131,18 @@ test('#63, #64, #70: Sales ops order, stockDoc redo permissions/restrictions, an
   vm.runInContext(HTML.slice(opsStart, opsEnd), ctx);
 
   const opsPending = ctx.orderOps('sales', { id: 's1', status: '待发货', items: [] });
+  assert.equal(opsPending.indexOf('[查看]'), 0);
+  assert.ok(opsPending.indexOf('[查看]') < opsPending.indexOf('[发货]'));
   assert.ok(opsPending.indexOf('[发货]') < opsPending.indexOf('[编辑]'));
   assert.ok(opsPending.indexOf('[编辑]') < opsPending.indexOf('[收款]'));
-  assert.ok(opsPending.indexOf('[收款]') < opsPending.indexOf('[查看]'));
-  assert.ok(opsPending.indexOf('[查看]') < opsPending.indexOf('[复制复购]'));
+  assert.ok(opsPending.indexOf('[收款]') < opsPending.indexOf('[复制复购]'));
 
   const opsShipped = ctx.orderOps('sales', { id: 's2', status: '已发货', items: [] });
+  assert.equal(opsShipped.indexOf('[查看]'), 0);
+  assert.ok(opsShipped.indexOf('[查看]') < opsShipped.indexOf('[完成]'));
   assert.ok(opsShipped.indexOf('[完成]') < opsShipped.indexOf('[编辑]'));
   assert.ok(opsShipped.indexOf('[编辑]') < opsShipped.indexOf('[收款]'));
   assert.ok(opsShipped.indexOf('[收款]') < opsShipped.indexOf('[退货]'));
-  assert.ok(opsShipped.indexOf('[退货]') < opsShipped.indexOf('[查看]'));
 
   // #64: canDocRedo checks statuses, perms, store scope, and special linked docs
   const redoStart = HTML.indexOf('const isSpecialLinkedDoc =');

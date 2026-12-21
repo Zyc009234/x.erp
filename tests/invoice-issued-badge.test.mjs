@@ -112,6 +112,9 @@ test('#97 backend: sales/purchase full, partial, multi, void/delete, cross-perio
       date: '2026-10-15', partyId: sup.id, wh: wh1, storeId: wh1,
       items: [{ productId: prod.id, qty: 10, price: 60 }]
     }, admin.token), 'po');
+    // Approve PO so it is effective before registering 已收票 (per #108 H05)
+    const poApp = await jsonReq(srv.baseUrl, 'POST', `/api/orders/purchase/${po.id}/approve`, {}, admin.token);
+    assert.equal(poApp.status, 200, `approve po: ${JSON.stringify(poApp)}`);
     const so2 = mustOk(await jsonReq(srv.baseUrl, 'POST', '/api/orders/sales', {
       date: '2026-10-16', partyId: cust.id, wh: wh2, storeId: wh2,
       items: [{ productId: prod.id, qty: 2, price: 100 }]
