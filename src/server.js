@@ -875,6 +875,43 @@ function getProductImage(ctx, id) {
   const r = db.prepare('SELECT mime, data FROM images WHERE id = ?').get(id) || fail('这个商品没有图片', 404);
   return { [RAW]: { type: r.mime, body: Buffer.from(r.data) } };
 }
+function readProductImageDataUri(id) {
+  if (!id) return '';
+  try {
+    const r = db.prepare('SELECT mime, data FROM images WHERE id = ?').get(id);
+    if (!r || !r.data) return '';
+    const mime = /^image\/(png|jpe?g|webp|gif)$/i.test(String(r.mime || '')) ? r.mime : 'image/jpeg';
+    return `data:${mime};base64,${Buffer.from(r.data).toString('base64')}`;
+  } catch {
+    return '';
+  }
+}
+const escHtml = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+function buildImageExportDoc({ title, subtitle = '', metaRows = [], headers = [], rows = [], footer = '', format = 'xls' }) {
+  const isXls = format === 'xls';
+  const css = `body{font-family:"Microsoft YaHei","PingFang SC",Arial,sans-serif;color:#111;margin:${isXls ? '8px' : '12mm'};font-size:12px}
+    h2{margin:0 0 4px;font-size:18px;text-align:center}.sub{text-align:center;color:#555;margin-bottom:10px;font-size:12px}
+    .meta{width:100%;border-collapse:collapse;margin-bottom:10px}.meta td{padding:3px 6px;border:none;font-size:12px}
+    table.grid{width:100%;border-collapse:collapse;table-layout:auto}
+    table.grid th,table.grid td{border:1px solid #bbb;padding:6px 8px;vertical-align:middle;word-break:break-word}
+    table.grid th{background:#f3f4f6;font-weight:700;text-align:center}
+    table.grid tr{page-break-inside:avoid;break-inside:avoid}
+    .num{text-align:right}.img-cell{width:76px;height:72px;text-align:center;padding:4px}
+    .img-cell img{width:64px;height:64px;max-width:64px;max-height:64px;object-fit:contain;display:block;margin:0 auto}
+    .foot{margin-top:10px;font-size:12px;color:#333}
+    @media print{@page{size:A4 portrait;margin:10mm}body{margin:0}table.grid thead{display:table-header-group}table.grid tr{page-break-inside:avoid;break-inside:avoid}}`;
+  const metaHtml = metaRows.length
+    ? `<table class="meta"><tbody>${metaRows.map(r => `<tr>${r.map(c => `<td>${escHtml(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+    : '';
+  const bodyHtml = `<!doctype html><html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8"><title>${escHtml(title)}</title><style>${css}</style></head><body>
+    <h2>${escHtml(title)}</h2>${subtitle ? `<div class="sub">${escHtml(subtitle)}</div>` : ''}${metaHtml}
+    <table class="grid"><thead><tr>${headers.map(h => `<th>${escHtml(h)}</th>`).join('')}</tr></thead><tbody>
+    ${rows.map(r => `<tr>${r.map(c => c && c.img !== undefined
+      ? `<td class="img-cell">${c.img ? `<img src="${c.img}" width="64" height="64" alt="">` : ''}</td>`
+      : `<td${c && c.num ? ' class="num"' : ''}>${escHtml(c && typeof c === 'object' ? c.text : c)}</td>`).join('')}</tr>`).join('')}
+    </tbody></table>${footer ? `<div class="foot">${escHtml(footer)}</div>` : ''}</body></html>`;
+  return bodyHtml;
+}
 const whName = id => (get('warehouses', id) || {}).name || '已删除仓库';
 const whQty = (p, w) => round4((p.wh && p.wh[w]) || 0);
 function pickWh(id) {
@@ -12236,6 +12273,107 @@ route('GET', '/api/products/:id/image-source', ctx => {
   return {url:item?.url||''};
 }, { perm:'prod.edit' });
 route('GET', '/api/products/:id/image', ctx => getProductImage(ctx, ctx.params.id));
+route('POST', '/api/products/images-batch', ctx => {
+  const rawIds = Array.isArray(ctx.body?.ids) ? ctx.body.ids : [];
+  const ids = [...new Set(rawIds.map(x => str(x, 64)).filter(Boolean))].slice(0, 200);
+  const images = {};
+  for (const id of ids) {
+    if (!get('products', id)) continue;
+    const uri = readProductImageDataUri(id);
+    if (uri) images[id] = uri;
+  }
+  return { images };
+}, { perm: ctx => ['inv.view', 'prod.view', 'sales', 'purchase'].find(p => ctx.perms.has(p)) || 'prod.view' });
+route('GET', '/api/products/export-with-images', ctx => {
+  const format = ctx.query.get('format') === 'html' ? 'html' : 'xls';
+  const idsParam = str(ctx.query.get('ids') || '', 4000);
+  const idSet = idsParam ? new Set(idsParam.split(',').map(x => x.trim()).filter(Boolean)) : null;
+  const q = str(ctx.query.get('q') || '', 80).toLowerCase();
+  const scope = userStoreScope(ctx);
+  const canC = seesCost(ctx.perms), canP = seesSalePrice(ctx.perms);
+  let prods = list('products').filter(p => !p.archived);
+  if (idSet && idSet.size) prods = prods.filter(p => idSet.has(p.id));
+  if (q) prods = prods.filter(p => [p.sku, p.name, p.spec, p.color, p.barcode, p.category].some(v => String(v || '').toLowerCase().includes(q)));
+  prods = prods.slice(0, 500);
+  const company = getMeta('settings', {}).company || 'x.erp';
+  const headers = ['#', '产品图片', '商品编码', '商品名称', '规格型号', '颜色', '分类', '单位', '库存', ...(canC ? ['参考进价'] : []), ...(canP ? ['零售价'] : []), '条码', '默认货位', '备注'];
+  const rows = prods.map((p, idx) => {
+    let stock = round4(p.stock || 0);
+    if (scope) {
+      stock = 0;
+      for (const wid of scope) stock = round4(stock + whQty(p, wid));
+    }
+    return [
+      { text: idx + 1, num: true },
+      { img: readProductImageDataUri(p.id) },
+      p.sku || '', p.name || '', p.spec || '', p.color || '', p.category || '', p.unit || '',
+      { text: stock, num: true },
+      ...(canC ? [{ text: p.cost != null ? Number(p.cost).toFixed(2) : '', num: true }] : []),
+      ...(canP ? [{ text: p.price != null ? Number(p.price).toFixed(2) : '', num: true }] : []),
+      p.barcode || '', p.defaultBin || '', p.remark || '',
+    ];
+  });
+  const html = buildImageExportDoc({
+    title: `${company} · 商品目录（带产品图）`,
+    subtitle: `导出日期：${today()}　共 ${rows.length} 个商品`,
+    headers, rows, format,
+  });
+  const fname = encodeURIComponent(`商品带图导出-${today()}.${format === 'xls' ? 'xls' : 'html'}`);
+  return {
+    [RAW]: {
+      type: format === 'xls' ? 'application/vnd.ms-excel; charset=utf-8' : 'text/html; charset=utf-8',
+      body: Buffer.from('\ufeff' + html, 'utf8'),
+      headers: { 'Content-Disposition': `attachment; filename*=UTF-8''${fname}` },
+    },
+  };
+}, { perm: 'prod.view' });
+route('GET', '/api/orders/purchase/:id/export-with-images', ctx => {
+  const o = get('purchases', ctx.params.id) || fail('采购单不存在', 404);
+  assertStoreAllowed(ctx, o.storeId || o.wh, '采购单');
+  pmBusinessAccess(ctx, o);
+  const format = ctx.query.get('format') === 'html' ? 'html' : 'xls';
+  const canC = seesCost(ctx.perms);
+  const company = getMeta('settings', {}).company || 'x.erp';
+  const sup = get('suppliers', o.supplierId) || get('customers', o.supplierId) || {};
+  const headers = ['#', '产品图片', '商品编码', '商品名称', '规格型号', '颜色', '单位', '采购数量', ...(canC ? ['单价', '金额'] : []), '备注'];
+  let totalQty = 0, totalAmt = 0;
+  const rows = (o.items || []).map((it, idx) => {
+    const p = get('products', it.productId) || {};
+    const qty = round4(it.uqty ?? it.qty ?? 0);
+    const uPrice = Number(it.uprice ?? it.price ?? 0);
+    const amt = round2((+it.qty || 0) * (+it.price || 0) - (+it.lineDiscount || 0));
+    totalQty = round4(totalQty + qty);
+    totalAmt = round2(totalAmt + amt);
+    return [
+      { text: idx + 1, num: true },
+      { img: readProductImageDataUri(it.productId) },
+      p.sku || '', p.name || it.productName || '', p.spec || '', p.color || '',
+      it.unit || p.unit || '',
+      { text: qty, num: true },
+      ...(canC ? [{ text: uPrice.toFixed(2), num: true }, { text: amt.toFixed(2), num: true }] : []),
+      it.note || '',
+    ];
+  });
+  const html = buildImageExportDoc({
+    title: `${company} · 采购单（带产品图）`,
+    subtitle: `单号：${o.no}　日期：${o.date || ''}　状态：${o.status || ''}`,
+    metaRows: [
+      [`供应商：${sup.name || '-'}`, `联系人：${sup.contact || '-'} ${sup.phone || ''}`],
+      [`采购员：${o.handler || o.creator || '-'}`, `预计到货日：${o.expectedDate || '未约定'}`],
+    ],
+    headers, rows,
+    footer: `合计数量：${totalQty}${canC ? `　合计金额：¥${totalAmt.toFixed(2)}` : ''}${o.remark ? `　备注：${o.remark}` : ''}`,
+    format,
+  });
+  const fname = encodeURIComponent(`采购单-${o.no}-带图.${format === 'xls' ? 'xls' : 'html'}`);
+  return {
+    [RAW]: {
+      type: format === 'xls' ? 'application/vnd.ms-excel; charset=utf-8' : 'text/html; charset=utf-8',
+      body: Buffer.from('\ufeff' + html, 'utf8'),
+      headers: { 'Content-Disposition': `attachment; filename*=UTF-8''${fname}` },
+    },
+  };
+}, { perm: 'purchase' });
 route('PUT', '/api/products/:id/image', ctx => saveProductImage(ctx, ctx.params.id), { perm: 'prod.edit' });
 route('DELETE', '/api/products/:id/image', ctx => deleteProductImage(ctx, ctx.params.id), { perm: 'prod.edit' });
 route('PUT', '/api/products/:id/bom', ctx => saveBom(ctx, ctx.params.id), { perm: 'bom' });

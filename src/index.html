@@ -2391,7 +2391,7 @@ function pageProducts() {
   ];
   const co = canCost(), sp = canSalePrice();
   const btns = (customDefs().length?'<button class="btn" data-act="productColumnSettings">扩展列</button>':'') + (isAdmin() ? '<button class="btn" data-act="customFieldManage">字段设置</button>' : '') + `<button class="btn" data-act="priceMonitorModal">1688 行情监控</button><button class="btn" data-act="labelOpen">${ic('tag')}打印标签</button>`
-    + (can('inv.export') || isAdmin() ? `<button class="btn" data-act="export" data-id="products">${ic('download')}导出</button>` : '')
+    + (can('inv.export') || isAdmin() ? `<button class="btn" data-act="export" data-id="products">${ic('download')}导出</button><button class="btn" data-act="exportProductsWithImages">${ic('download')}带图导出(.xls)</button>` : '')
     + (can('prod.edit') ? `<button class="btn" data-act="catManage">${ic('box')}分类</button><button class="btn" data-act="importOpen">${ic('upload')}导入</button>${can('bom') ? `<button class="btn" data-act="bomImport">${ic('upload')}导入 BOM</button>` : ''}<button class="btn" data-act="prodVariantModal">${ic('plus')}多色多码建档</button><button class="btn primary" data-act="add" data-id="products">${ic('plus')}新增商品</button>` : '');
   $('#view').innerHTML = pageHead('商品管理', '维护商品档案、规格与安全库存') + `
   <div class="grid g4 mb">
@@ -10641,7 +10641,9 @@ function orderView(kind, id) {
   <div class="m-foot" style="flex-wrap:wrap"><div class="ops" style="margin-right:auto">${orderOps(kind, o).replace(tbtn('查看', 'orderView', kind + '|' + o.id), '').replace(tbtn('去签字', 'orderView', kind + '|' + o.id, 'primary'), '')}</div>
     <select class="select" id="oPaper">${Object.entries(PAPERS).map(([k, v]) => `<option value="${k}" ${(prefs.paper || 'a4') === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select>${tplPickHtml(kind, 'oTpl')}
     <label class="chk" title="打印单据时是否显示单价、金额和金额大写"><input type="checkbox" id="oMoney" ${prefs.orderMoney !== false ? 'checked' : ''}>打印金额</label>
-    <button class="btn" data-act="printBarcode" data-id="${esc(o.no)}|${esc((party.name || '') + ' · ' + o.date)}">条码标签</button><button class="btn" data-act="orderPrint" data-id="${kind}|${o.id}">${ic('printer')}打印</button><button class="btn primary" data-act="closeModal">关闭</button></div>`, 'lg');
+    <button class="btn" data-act="printBarcode" data-id="${esc(o.no)}|${esc((party.name || '') + ' · ' + o.date)}">条码标签</button>${kind === 'purchase' ? `<button class="btn" id="poPrintWithImg">${ic('printer')}带图打印</button><button class="btn" id="poExportWithImg">${ic('download')}带图导出(.xls)</button>` : ''}<button class="btn" data-act="orderPrint" data-id="${kind}|${o.id}">${ic('printer')}打印</button><button class="btn primary" data-act="closeModal">关闭</button></div>`, 'lg');
+  if ($('#poPrintWithImg')) $('#poPrintWithImg').onclick = () => printPurchaseWithImages(o.id);
+  if ($('#poExportWithImg')) $('#poExportWithImg').onclick = () => exportPurchaseWithImages(o.id);
   if ($('#oPaper')) $('#oPaper').onchange = e => { prefs.paper = e.target.value; LS.set('prefs', prefs); };
   if ($('#oMoney')) $('#oMoney').onchange = e => { prefs.orderMoney = e.target.checked; LS.set('prefs', prefs); };
   loadAuthImgs($('#modal'));
@@ -10814,6 +10816,69 @@ function exportSalesDetailCsv() {
   });
   if (!rows.length) return toast('暂无可导出的销售订单明细', 'error');
   exportCSV('销售订单商品明细_' + today(), ['订单号', '日期', '客户', '收货人', '收货电话', '收货地址', '物流公司', '物流单号', '商品编码', '商品名称', '规格', '数量', '单位', '单价', '行金额', '订单总额', '已收款', '状态', '备注'], rows);
+}
+async function downloadAuthFile(url, fallbackName) {
+  const res = await fetch(url, { headers: { Authorization: 'Bearer ' + LS.get('token') } });
+  if (!res.ok) {
+    let msg = '导出失败';
+    try { const j = await res.json(); if (j.error) msg = j.error; } catch {}
+    return toast(msg, 'error');
+  }
+  const buf = await res.arrayBuffer();
+  const mime = res.headers.get('content-type') || 'application/octet-stream';
+  saveFile(fallbackName, mime, buf);
+}
+async function exportProductsWithImages() {
+  const st = typeof getState === 'function' ? getState('products') : null;
+  const selIds = st && st.sel && st.sel.size ? [...st.sel] : [];
+  const listIds = !selIds.length && lists.products?.last?.length ? lists.products.last.map(p => p.id) : [];
+  const ids = selIds.length ? selIds : listIds;
+  const qs = ids.length ? `&ids=${encodeURIComponent(ids.slice(0, 500).join(','))}` : '';
+  await downloadAuthFile(`/api/products/export-with-images?format=xls${qs}`, `商品带图导出-${today()}.xls`);
+}
+async function exportPurchaseWithImages(poId) {
+  const o = byId(db.purchases || [], poId);
+  if (!o) return toast('采购单不存在', 'error');
+  await downloadAuthFile(`/api/orders/purchase/${encodeURIComponent(o.id)}/export-with-images?format=xls`, `采购单-${o.no}-带图.xls`);
+}
+async function printPurchaseWithImages(poId) {
+  const o = byId(db.purchases || [], poId);
+  if (!o) return toast('采购单不存在', 'error');
+  const ids = [...new Set((o.items || []).map(i => i.productId).filter(Boolean))];
+  let imgMap = {};
+  if (ids.length) {
+    try { const r = await api('POST', '/api/products/images-batch', { ids }); imgMap = r.images || {}; } catch {}
+  }
+  const party = partyById('suppliers', o.supplierId) || partyById('customers', o.supplierId) || {};
+  const showM = $('#oMoney') ? $('#oMoney').checked : (prefs.orderMoney !== false);
+  const canC = canCost() && showM;
+  const money = currencyMoney('purchase', o);
+  let totQ = 0, totA = 0;
+  const rowsHtml = (o.items || []).map((it, idx) => {
+    const p = byId(db.products, it.productId) || {};
+    const q = lineQty(it), u = lineUnit(it, p), pr = linePrice(it);
+    const amt = +(it.qty * it.price - (it.lineDiscount || 0)).toFixed(2);
+    totQ = +(totQ + q).toFixed(4); totA = +(totA + amt).toFixed(2);
+    const img = imgMap[it.productId] || '';
+    return `<tr style="page-break-inside:avoid;break-inside:avoid">
+      <td style="text-align:center">${idx + 1}</td>
+      <td style="width:68px;height:64px;text-align:center;padding:3px">${img ? `<img src="${img}" style="width:56px;height:56px;max-width:56px;max-height:56px;object-fit:contain;display:block;margin:0 auto">` : ''}</td>
+      <td>${esc(p.sku || '')}</td>
+      <td><b>${esc(p.name || it.productName || '')}</b></td>
+      <td>${esc(p.spec || '')}</td>
+      <td>${esc(p.color || '')}</td>
+      <td style="text-align:center">${esc(u)}</td>
+      <td style="text-align:right">${q}</td>
+      ${canC ? `<td style="text-align:right">${fmtPrice(pr)}</td><td style="text-align:right">${money(amt)}</td>` : ''}
+      <td>${esc(it.note || '')}</td>
+    </tr>`;
+  }).join('');
+  const body = `<style>table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #bbb;padding:5px 6px;vertical-align:middle;word-break:break-word}th{background:#f3f4f6}tr{page-break-inside:avoid;break-inside:avoid}thead{display:table-header-group}</style>
+    <h2 style="text-align:center;margin:0 0 4px">${esc(db.settings.company)} · 采购单（带产品图）</h2>
+    <p style="text-align:center;color:#555;margin:0 0 10px;font-size:12px">单号：${esc(o.no)}　日期：${esc(o.date || '')}　供应商：${esc(party.name || '-')} ${esc(party.phone || '')}</p>
+    <table><thead><tr><th>#</th><th>产品图片</th><th>编码</th><th>商品名称</th><th>规格型号</th><th>颜色</th><th>单位</th><th>数量</th>${canC ? '<th>单价</th><th>金额</th>' : ''}<th>备注</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+    <p style="margin-top:10px;font-size:12px">合计数量：<b>${totQ}</b>${canC ? `　合计金额：<b>${money(totA)}</b>` : ''}${o.remark ? `　备注：${esc(o.remark)}` : ''}</p>`;
+  printFrame(`采购单 ${o.no}（带产品图）`, body, 'a4');
 }
 function exportPurchaseDetailCsv() {
   const rows = [];
@@ -20246,6 +20311,7 @@ const A = {
   grainConfirmView: id => { closeModal(); grainConfirmView(id); },
   exportSalesDetail: () => exportSalesDetailCsv(),
   exportPurchaseDetail: () => exportPurchaseDetailCsv(),
+  exportProductsWithImages: () => exportProductsWithImages(),
   salesBatchImport: () => salesBatchImportModal(),
   salesStatement: () => { ui.invTab = 'statement'; go('inventory'); },
   assembleOpen: () => assembleModal(),
