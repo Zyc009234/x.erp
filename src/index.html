@@ -8329,7 +8329,7 @@ function prodVariantModal() {
       { n: 'baseName', l: '商品名称', req: 1, ph: '如 纯棉圆领 T 恤' },
       { n: 'colors', l: '颜色列表（逗号/顿号分隔，选填）', ph: '如 黑,白,藏青', span: 1 },
       { n: 'sizes', l: '尺码/规格列表（逗号/顿号分隔，选填）', ph: '如 S,M,L,XL,XXL', span: 1 },
-      { n: 'category', l: '分类', type: 'combo', opts: () => catPaths(), ph: '选填' },
+      { n: 'category', l: '分类', type: 'combo', opts: () => cats(), ph: '选填' },
       { n: 'brand', l: '品牌', ph: '选填' },
       { n: 'unit', l: '基本单位', req: 1 },
       ...(canCost() ? [{ n: 'cost', l: '统一参考进价', type: 'number' }] : []),
@@ -9644,6 +9644,7 @@ function returnReasonManage(){
 function returnReasonReport(){formModal({title:'退货原因统计',fields:[{n:'from',l:'开始日期',type:'date'},{n:'to',l:'结束日期',type:'date'}],onSubmit:async v=>{const rows=await api('GET','/api/return-reason-report?'+new URLSearchParams(v));openModal(modalHead('退货原因统计')+'<div class="m-body"><button class="btn" id="rrExport">导出</button><table class="tbl"><tr><th>方向</th><th>原因</th><th>金额</th></tr>'+rows.map(r=>`<tr><td>${r.kind==='salesReturn'?'销售退货':'采购退货'}</td><td>${esc(r.name)}</td><td>${money(r.amount)}</td></tr>`).join('')+'</table></div>');$('#rrExport').onclick=()=>exportCSV('退货原因统计',['方向','原因','数量','金额'],rows.map(r=>[r.kind,r.name,r.qty,r.amount]));}});}
 function reasonOptions(kind,id,inherit=false){return `<option value="">${inherit?'跟随默认原因':'请选择'}</option>`+(db.returnReasons||[]).filter(r=>(r.enabled||r.id===id)&&(r.kind==='both'||r.kind===kind)).map(r=>`<option value="${r.id}" ${r.id===id?'selected':''}>${esc(r.name)}</option>`).join('');}
 function correctReturnReason(key){const [kind,id]=split(key),o=byId(db[ORD[kind].db],id);formModal({title:'更正退货原因',fields:[{n:'reasonId',l:'原因',type:'select',opts:(db.returnReasons||[]).filter(r=>r.enabled&&(r.kind==='both'||r.kind===kind)).map(r=>[r.id,r.name])},{n:'reasonNote',l:'原因说明'},{n:'correctionNote',l:'更正理由',req:1}],onSubmit:v=>mutate('POST',`/api/returns/${kind}/${id}/reason`,{...v,version:o.version||0},'原因已更正')});}
+const poBatchOf = o => o && o.batchId ? byId(db.purchaseBatches || [], o.batchId) : null;
 function poShipModeSummary(o) {
   const items = Array.isArray(o?.items) ? o.items : [];
   const pb = poBatchOf(o);
@@ -9795,7 +9796,6 @@ function pageOrders(base) {
   const valid = list.filter(o => o.status !== '已作废'), monthO = valid.filter(o => monthKey(o.date) === m);
   const unpaid = sum(valid, o => unpaidOf(kind, o));
   const partialStatus = kind === 'sales' ? '部分发货' : kind === 'purchase' ? '部分入库' : '';
-  const poBatchOf = o => o && o.batchId ? byId(db.purchaseBatches || [], o.batchId) : null;
   const filters = [
     ...(typeof uxOrderFilters==='function'?uxOrderFilters(kind):[]),
     ...(kind === 'purchase' ? [{key:'arrival', label:'到货追踪', options:[['pending', '待到货'], ['partial', '部分到货'], ['arrived', '已到齐'], ['closed', '差额结案'], ['overdue', '逾期未到']], test:(o, v) => !['已作废', '已驳回'].includes(o.status) && poArrivalStats(o).status === v}] : []),

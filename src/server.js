@@ -12250,8 +12250,13 @@ route('POST', '/api/products/variants', ctx => tx(() => {
   const category = categoryName(b.category || '', true);
   const brand = str(b.brand, 40);
   const groupCode = str(b.variantGroup, 40) || baseSku;
-  const cost = seesCost(ctx.perms) && b.cost !== '' && b.cost != null ? round4(Math.max(0, Number(b.cost) || 0)) : 0;
-  const price = seesSalePrice(ctx.perms) && b.price !== '' && b.price != null ? round4(Math.max(0, Number(b.price) || 0)) : 0;
+  const rawCost = b.cost === '' || b.cost == null ? 0 : Number(b.cost);
+  const rawPrice = b.price === '' || b.price == null ? 0 : Number(b.price);
+  if (!Number.isFinite(rawCost) || rawCost < 0) fail('参考进价不能为负数');
+  if (!Number.isFinite(rawPrice) || rawPrice < 0) fail('零售价不能为负数');
+  const cost = seesCost(ctx.perms) ? round4(rawCost) : 0;
+  const price = seesSalePrice(ctx.perms) ? round4(rawPrice) : 0;
+  const customValues = gap ? gap.cleanCustom(ctx, b, null) : undefined;
   const existingSkus = new Set(list('products').map(p => String(p.sku || '').trim().toLowerCase()));
   const created = [], skipped = [];
   for (const color of cList) {
@@ -12262,6 +12267,7 @@ route('POST', '/api/products/variants', ctx => tx(() => {
       const p = {
         id: 'p' + uid(), sku, name: baseName, spec: size || '', color: color || '',
         variantGroup: groupCode, category, brand, unit, cost, price, stock: 0, wh: {},
+        ...(customValues ? { customValues } : {}),
         createdAt: today(),
       };
       put('products', p);
