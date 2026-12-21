@@ -109,7 +109,7 @@ test('#61 & #71: List custom columns (show/hide/reorder/per-user) & order item t
   // #71: Order item table has widened product column, oColCfgBtn, o-col-rz drag resize & per-user storage
   assert.match(HTML, /id="oColCfgBtn"/);
   assert.match(HTML, /id="oItemTbl"/);
-  assert.match(HTML, /data-ocol="product" style="min-width:240px;width:280px"/);
+  assert.match(HTML, /data-ocol="product" style="min-width:300px;width:360px"/);
   assert.match(HTML, /o-col-rz/);
   assert.match(HTML, /orderColW:\$\{ME\?\.id/);
   assert.match(HTML, /orderColHide:\$\{ME\?\.id/);
