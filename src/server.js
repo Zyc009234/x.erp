@@ -11178,6 +11178,201 @@ function seedStandardCategories(ctx) {
   return { categories: nextCats, added: Math.max(0, nextCats.length - categoryPaths(existing, legacy).length) };
 }
 
+function parseImportCategoryRow(row) {
+  if (typeof row === 'string') {
+    return row.replace(/[／\\]/g, '/').trim();
+  }
+  if (!row || typeof row !== 'object') return '';
+  const direct = row.path ?? row.category ?? row['分类路径'] ?? row['完整路径'] ?? row['路径'];
+  if (direct != null && String(direct).trim()) {
+    return String(direct).replace(/[／\\]/g, '/').trim();
+  }
+  const l1 = row.level1 ?? row['一级分类'] ?? row['大类'] ?? row['一级'] ?? '';
+  const l2 = row.level2 ?? row['二级分类'] ?? row['小类'] ?? row['二级'] ?? '';
+  const l3 = row.level3 ?? row['三级分类'] ?? row['细分'] ?? row['三级'] ?? '';
+  const levels = [l1, l2, l3].map(v => String(v ?? '').replace(/[／\\]/g, '/').trim()).filter(Boolean);
+  if (levels.length) return levels.join('/');
+  const parent = String(row.parent ?? row['上级分类'] ?? row['父分类'] ?? '').replace(/[／\\]/g, '/').trim();
+  const name = String(row.name ?? row['分类名称'] ?? row['名称'] ?? '').replace(/[／\\]/g, '/').trim();
+  if (parent && name) return parent + '/' + name;
+  return name;
+}
+
+function importCategories(ctx) {
+  const b = ctx.body || {};
+  const dryRun = !!b.dryRun;
+  const rawRows = Array.isArray(b.rows) ? b.rows : (Array.isArray(b.items) ? b.items : (Array.isArray(b.categories) ? b.categories : null));
+  if (!rawRows || !rawRows.length) fail('请至少提供一条商品分类数据');
+  if (rawRows.length > 2000) fail('单次最多导入 2000 行分类数据');
+  const s = getMeta('settings', {});
+  const products = list('products');
+  const existingRaw = [...(s.categories || []), ...products.map(p => p.category).filter(Boolean)];
+  const legacy = new Set(existingRaw);
+  const existingPaths = categoryPaths(existingRaw, legacy);
+  const existingSet = new Set(existingPaths);
+  const queuedSet = new Set();
+  const seenRowPaths = new Set();
+  const toAdd = [];
+  const skipped = [];
+  const errors = [];
+
+  for (let i = 0; i < rawRows.length; i++) {
+    const item = rawRows[i];
+    const rowNo = (item && typeof item === 'object' && Number.isFinite(+item._row)) ? +item._row : (i + 1);
+    const rawText = parseImportCategoryRow(item);
+    if (!rawText) {
+      errors.push({ row: rowNo, raw: rawText, reason: '分类名称不能为空' });
+      continue;
+    }
+    let normalized;
+    try {
+      normalized = categoryName(rawText);
+    } catch (e) {
+      errors.push({ row: rowNo, raw: rawText, reason: e.message });
+      continue;
+    }
+    if (seenRowPaths.has(normalized)) {
+      skipped.push({ row: rowNo, path: normalized, reason: '文件内重复' });
+      continue;
+    }
+    seenRowPaths.add(normalized);
+    if (existingSet.has(normalized)) {
+      skipped.push({ row: rowNo, path: normalized, reason: '已存在' });
+      continue;
+    }
+    const parts = normalized.split('/');
+    for (let k = 1; k <= parts.length; k++) {
+      const anc = parts.slice(0, k).join('/');
+      if (!existingSet.has(anc) && !queuedSet.has(anc)) {
+        queuedSet.add(anc);
+        toAdd.push(anc);
+      }
+    }
+  }
+
+  const nextCats = categoryPaths([...existingPaths, ...toAdd], legacy);
+  if (nextCats.length > 1000) fail(`导入后分类总数将达 ${nextCats.length} 个，超出上限 1000 个（含父级）`);
+  if (dryRun) {
+    return {
+      dryRun: true,
+      totalRows: rawRows.length,
+      willAdd: toAdd,
+      willAddCount: toAdd.length,
+      skipped,
+      skippedCount: skipped.length,
+      errors,
+      errorCount: errors.length,
+    };
+  }
+  if (!toAdd.length && !skipped.length && errors.length) {
+    fail(errors[0].reason || '导入数据全部无效，请检查格式');
+  }
+  if (toAdd.length) {
+    tx(() => {
+      s.categories = nextCats;
+      setMeta('settings', s);
+    });
+    audit(ctx, '批量导入商品分类', `新增 ${toAdd.length} 个（跳过 ${skipped.length}，异常 ${errors.length}）`);
+  }
+  return {
+    dryRun: false,
+    categories: nextCats,
+    added: toAdd.length,
+    addedList: toAdd,
+    skipped: skipped.length,
+    skippedList: skipped,
+    errors,
+    errorCount: errors.length,
+  };
+}
+
+function batchDeleteCategories(ctx) {
+  const b = ctx.body || {};
+  const rawList = Array.isArray(b.names) ? b.names : (Array.isArray(b.list) ? b.list : (Array.isArray(b.ids) ? b.ids : null));
+  if (!rawList || !rawList.length) fail('请先勾选要删除的商品分类');
+  if (rawList.length > 1000) fail('单次最多批量删除 1000 个商品分类');
+
+  const s = getMeta('settings', {});
+  const products = list('products');
+  const existingRaw = [...(s.categories || []), ...products.map(p => p.category).filter(Boolean)];
+  const legacy = new Set(existingRaw);
+  const known = categoryPaths(existingRaw, legacy);
+  const knownSet = new Set(known);
+  const identity = value => { try { return categoryName(value); } catch { return value; } };
+
+  // Count direct product references per normalized category path
+  const prodCountByCat = new Map();
+  for (const p of products) {
+    if (!p.category) continue;
+    const key = identity(p.category);
+    prodCountByCat.set(key, (prodCountByCat.get(key) || 0) + 1);
+  }
+
+  // Deduplicate requested names
+  const reqNames = [];
+  const reqSeen = new Set();
+  for (const raw of rawList) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const key = knownSet.has(raw) ? raw : identity(raw);
+    if (!reqSeen.has(key)) {
+      reqSeen.add(key);
+      reqNames.push(key);
+    }
+  }
+  if (!reqNames.length) fail('请先勾选要删除的商品分类');
+
+  // Sort deepest children first so selecting parent + children succeeds cleanly
+  reqNames.sort((a, b2) => {
+    const da = String(a).split('/').length;
+    const db2 = String(b2).split('/').length;
+    if (db2 !== da) return db2 - da;
+    return b2.length - a.length;
+  });
+
+  const remainingSet = new Set(known);
+  const deleted = [];
+  const failed = [];
+
+  for (const name of reqNames) {
+    if (!remainingSet.has(name)) {
+      failed.push({ name, reason: '分类不存在' });
+      continue;
+    }
+    const refCnt = prodCountByCat.get(name) || 0;
+    if (refCnt > 0) {
+      failed.push({ name, reason: `该分类下仍有 ${refCnt} 个商品引用，无法删除`, productCount: refCnt });
+      continue;
+    }
+    let childCnt = 0;
+    for (const v of remainingSet) {
+      if (v !== name && v.startsWith(name + '/')) childCnt++;
+    }
+    if (childCnt > 0) {
+      failed.push({ name, reason: `该分类下仍有 ${childCnt} 个子分类未删除，请先勾选或删除子分类`, childCount: childCnt });
+      continue;
+    }
+    remainingSet.delete(name);
+    deleted.push(name);
+  }
+
+  const nextCats = [...remainingSet];
+  if (deleted.length) {
+    tx(() => {
+      s.categories = nextCats;
+      setMeta('settings', s);
+    });
+    audit(ctx, '批量删除商品分类', `删除 ${deleted.length} 个，拦截 ${failed.length} 个：${deleted.slice(0, 10).join('、')}${deleted.length > 10 ? ' 等' : ''}`);
+  }
+  return {
+    ok: true,
+    categories: nextCats,
+    deleted,
+    deletedCount: deleted.length,
+    failed,
+    failedCount: failed.length,
+  };
+}
+
 // 商品分类 / 员工部门：列表存在设置里（没被用到的也能保留）；改名 / 删除同时改掉用到它的记录
 function namedList(ctx, { key, col, field, label, unit, empty }) {
   const b = ctx.body, s = getMeta('settings', {});
@@ -11217,6 +11412,8 @@ function namedList(ctx, { key, col, field, label, unit, empty }) {
 route('PUT', '/api/categories', saveCategories, { perm: 'prod.edit' });
 route('POST', '/api/categories/seed-33', seedStandardCategories, { perm: 'prod.edit' });
 route('POST', '/api/categories/migrate-legacy', migrateLegacyCategories, { perm: 'prod.edit' });
+route('POST', '/api/categories/import', importCategories, { perm: 'prod.edit' });
+route('POST', '/api/categories/batch-delete', batchDeleteCategories, { perm: 'prod.edit' });
 route('PUT', '/api/departments', ctx => namedList(ctx, { key: 'departments', col: 'employees', field: 'dept', label: '部门', unit: '名员工', empty: '未分配部门' }), { perm: 'hr' });
 route('POST', '/api/customers/:id/followups', ctx => tx(() => {
   const c = get('customers', ctx.params.id) || fail('客户不存在', 404);

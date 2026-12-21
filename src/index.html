@@ -7375,18 +7375,135 @@ const NL = {
   dept: {title:'部门', what:'部门', url:'/api/departments', perm:'hr', noPerm:'没有人事管理的权限', list:() => depts(), rows:() => db.employees, field:'dept',
     unit:'名员工', thing:'员工', none:'未分配部门', ph:'新部门名称，例如：生产部', cnt:'员工数'}
 };
+function parseCatImportAoa(aoa) {
+  if (!Array.isArray(aoa) || !aoa.length) return [];
+  const norm = s => String(s ?? '').replace(/[\s*＊()（）]/g, '').toLowerCase();
+  const nonEmpty = aoa.map((r, idx) => ({ r: Array.isArray(r) ? r : [r], rowNo: idx + 1 }))
+    .filter(x => x.r.some(v => String(v ?? '').trim() !== ''));
+  if (!nonEmpty.length) return [];
+  const firstHdr = nonEmpty[0].r.map(norm);
+  const findCol = aliases => firstHdr.findIndex(h => aliases.some(a => { const na = norm(a); return h === na || (na.length >= 4 && h.startsWith(na)); }));
+  const iPath = findCol(['分类路径', '完整路径', '路径', '商品分类', '分类', 'path', 'category']);
+  const iL1 = findCol(['一级分类', '大类', '一级', 'level1']);
+  const iL2 = findCol(['二级分类', '小类', '二级', 'level2']);
+  const iL3 = findCol(['三级分类', '细分', '三级', 'level3']);
+  const iParent = findCol(['上级分类', '父分类', '父级分类', 'parent']);
+  const iName = findCol(['分类名称', '名称', 'name']);
+  const hasHeader = [iPath, iL1, iL2, iL3, iParent, iName].some(i => i >= 0);
+  const dataRows = hasHeader ? nonEmpty.slice(1) : nonEmpty;
+  return dataRows.map(({ r, rowNo }) => {
+    const val = i => i >= 0 ? String(r[i] ?? '').trim() : '';
+    if (hasHeader) {
+      return {
+        _row: rowNo,
+        path: val(iPath),
+        level1: val(iL1),
+        level2: val(iL2),
+        level3: val(iL3),
+        parent: val(iParent),
+        name: val(iName),
+      };
+    }
+    const cols = r.map(v => String(v ?? '').trim()).filter(Boolean);
+    return { _row: rowNo, path: cols.length === 1 ? cols[0] : cols.slice(0, 3).join('/') };
+  });
+}
+async function downloadCatTemplate() {
+  const head = ['一级分类', '二级分类', '三级分类', '分类路径(可选，与前三列二选一)'];
+  const demo = [
+    ['食品饮料', '饮品', '矿泉水', ''],
+    ['日用百货', '清洁用品', '', ''],
+    ['', '', '', '办公文具/书写工具'],
+  ];
+  try {
+    const X = await loadXLSX(), ws = X.utils.aoa_to_sheet([head, ...demo]), wb = X.utils.book_new();
+    ws['!cols'] = [{ wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 28 }];
+    X.utils.book_append_sheet(wb, ws, '商品分类');
+    if (NATIVE) saveFile('商品分类导入模板.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
+    else X.writeFile(wb, '商品分类导入模板.xlsx');
+  } catch (e) {
+    exportCSV('商品分类导入模板', head, demo);
+    toast('Excel 组件不可用，已下载 CSV 模板', 'info');
+  }
+}
 function nlManage(k) {
   const c = NL[k];
   if (!can(c.perm)) return toast(c.noPerm, 'error');
   const n = v => c.rows().filter(r => c.parent?catMatch(r[c.field],v):r[c.field]===v).length, none = c.rows().filter(r => !r[c.field]).length;
-  const rows = c.list().map((v, i) => `<tr><td><input class="select" style="width:100%" id="nlN${i}" value="${esc(v)}" maxlength="${c.parent?122:40}" data-old-json="${esc(JSON.stringify(v))}">${c.parent?`<div class="sub-t">第 ${v.split('/').length} 级 · 数量含全部子分类</div>`:''}</td>
+  const listData = c.list();
+  const rows = listData.map((v, i) => `<tr>${c.parent ? `<td style="width:36px;text-align:center"><input type="checkbox" class="nl-chk" data-cat-val="${esc(v)}"></td>` : ''}<td><input class="select" style="width:100%" id="nlN${i}" value="${esc(v)}" maxlength="${c.parent?122:40}" data-old-json="${esc(JSON.stringify(v))}">${c.parent?`<div class="sub-t">第 ${v.split('/').length} 级 · 数量含全部子分类</div>`:''}</td>
     <td class="num">${n(v)}</td><td><div class="ops">${tbtn('改名', 'nlRename', k + '|' + i)}${tbtn('删除', 'nlDel', k + '|' + i, 'danger-text')}</div></td></tr>`).join('');
   openModal(`${modalHead(c.title)}
-  <div class="m-body"><p class="sub-t" style="margin-bottom:10px">改名会把该${c.what}下的${c.thing}一起改过去；删除${c.what}后，原来的${c.thing}变成「${c.none}」，${c.thing}本身不会删除。${none ? `目前有 ${none} ${c.unit}${c.none}。` : ''}${c.parent?' 最多三级（例如：电子产品/手机/智能手机）；父分类可选一级或二级，三级分类不能再新增子级。改名同步全部后代；有子分类时须先处理子分类才能删除。':''}</p>
-  <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">${c.parent ? `<select class="select" id="nlParent" style="width:180px"><option value="">顶级分类</option>${catParentChoices(c.list()).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select>` : ''}<input class="select" style="flex:1;min-width:180px" id="nlNew" placeholder="${c.ph}" maxlength="40"><button class="btn primary" data-act="nlAdd" data-id="${k}">${ic('plus')}新增${c.what}</button>${c.parent ? `<button class="btn" id="nlSeed33">导入 33 大类预设</button><button class="btn" id="nlMigLegacy">旧分类归并迁移</button>` : ''}</div>
-  <div class="table-wrap"><table class="tbl"><thead><tr><th>${c.what}名称（可直接修改后点改名）</th><th class="num" style="width:80px">${c.cnt}</th><th style="width:120px">操作</th></tr></thead><tbody>${rows || `<tr><td colspan="3" class="sub-t" style="text-align:center;padding:20px">还没有${c.what}</td></tr>`}</tbody></table></div></div>
+  <div class="m-body"><p class="sub-t" style="margin-bottom:10px">改名会把该${c.what}下的${c.thing}一起改过去；单条删除${c.what}后，原来的${c.thing}变成「${c.none}」，${c.thing}本身不会删除。${none ? `目前有 ${none} ${c.unit}${c.none}。` : ''}${c.parent?' 最多三级（例如：电子产品/手机/智能手机）；批量删除会保护已被商品引用或含未勾选子分类的条目。':''}</p>
+  <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">${c.parent ? `<select class="select" id="nlParent" style="width:180px"><option value="">顶级分类</option>${catParentChoices(listData).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select>` : ''}<input class="select" style="flex:1;min-width:180px" id="nlNew" placeholder="${c.ph}" maxlength="40"><button class="btn primary" data-act="nlAdd" data-id="${k}">${ic('plus')}新增${c.what}</button></div>
+  ${c.parent ? `<div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;align-items:center"><button class="btn sm" id="nlCatTpl">${ic('download')}下载分类模板</button><label class="btn sm" id="nlCatImp">${ic('upload')}批量导入<input type="file" id="nlCatImpFile" accept=".xlsx,.xls,.csv,.txt" hidden></label><button class="btn sm danger-text" id="nlBatchDel" disabled>批量删除 (0)</button><button class="btn sm" id="nlSeed33">导入 33 大类预设</button><button class="btn sm" id="nlMigLegacy">旧分类归并迁移</button></div>` : ''}
+  <div class="table-wrap"><table class="tbl"><thead><tr>${c.parent ? '<th style="width:36px;text-align:center"><input type="checkbox" id="nlAllChk" title="全选"></th>' : ''}<th>${c.what}名称（可直接修改后点改名）</th><th class="num" style="width:80px">${c.cnt}</th><th style="width:120px">操作</th></tr></thead><tbody>${rows || `<tr><td colspan="${c.parent ? 4 : 3}" class="sub-t" style="text-align:center;padding:20px">还没有${c.what}</td></tr>`}</tbody></table></div></div>
   <div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`);
   $('#nlNew').onkeydown = e => { if (e.key === 'Enter') nlAdd(k); };
+  if (c.parent && typeof document !== 'undefined') {
+    const syncBatchSel = () => {
+      const chks = [...document.querySelectorAll('.nl-chk')];
+      const picked = chks.filter(x => x.checked).map(x => x.dataset.catVal);
+      if ($('#nlBatchDel')) {
+        $('#nlBatchDel').disabled = !picked.length;
+        $('#nlBatchDel').textContent = `批量删除 (${picked.length})`;
+      }
+      if ($('#nlAllChk')) $('#nlAllChk').checked = chks.length > 0 && picked.length === chks.length;
+      return picked;
+    };
+    if ($('#nlAllChk')) $('#nlAllChk').onchange = e => {
+      document.querySelectorAll('.nl-chk').forEach(x => { x.checked = e.target.checked; });
+      syncBatchSel();
+    };
+    document.querySelectorAll('.nl-chk').forEach(x => { x.onchange = syncBatchSel; });
+    if ($('#nlCatTpl')) $('#nlCatTpl').onclick = () => downloadCatTemplate();
+    if ($('#nlCatImpFile')) $('#nlCatImpFile').onchange = async e => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const aoa = await readSheet(file);
+        const parsed = parseCatImportAoa(aoa);
+        if (!parsed.length) return toast('导入文件为空，请填写至少一条分类数据', 'error');
+        const pre = await api('POST', '/api/categories/import', { rows: parsed, dryRun: true });
+        if (!pre.willAddCount && pre.errorCount) {
+          return toast(`导入校验未通过：第 ${pre.errors[0].row} 行 ${pre.errors[0].reason}`, 'error');
+        }
+        if (!pre.willAddCount) {
+          return toast(`文件中的 ${pre.skippedCount} 条分类均已存在或重复，无需新增`, 'info');
+        }
+        const errHint = pre.errorCount ? `；另有 ${pre.errorCount} 行格式异常将被忽略（如第 ${pre.errors[0].row} 行：${esc(pre.errors[0].reason)}）` : '';
+        const sampleTxt = pre.willAdd.slice(0, 8).map(esc).join('、') + (pre.willAddCount > 8 ? ` 等共 ${pre.willAddCount} 个` : '');
+        confirmBox(`预计新增 ${pre.willAddCount} 个分类（含自动补建父级：${sampleTxt}），跳过已存在/重复 ${pre.skippedCount} 条${errHint}。确认导入吗？`, async () => {
+          const res = await api('POST', '/api/categories/import', { rows: parsed, dryRun: false });
+          await reload(); render();
+          toast(`批量导入完成：新增 ${res.added} 个，跳过 ${res.skipped} 条` + (res.errorCount ? `，异常 ${res.errorCount} 行` : ''));
+          nlManage('cat');
+        }, { title: '批量导入商品分类', danger: false, okText: '确认导入' });
+      } catch (err) {
+        toast(err.message || '读取或导入分类文件失败', 'error');
+      }
+    };
+    if ($('#nlBatchDel')) $('#nlBatchDel').onclick = () => {
+      const picked = syncBatchSel();
+      if (!picked.length) return toast('请先勾选要删除的商品分类', 'error');
+      confirmBox(`确定批量删除已勾选的 ${picked.length} 个商品分类吗？已被商品引用或仍存在未勾选子分类的条目将被自动拦截保护。`, async () => {
+        try {
+          const res = await api('POST', '/api/categories/batch-delete', { names: picked });
+          await reload(); render();
+          if (res.failedCount) {
+            const detail = res.failed.slice(0, 4).map(f => `${f.name}（${f.reason}）`).join('；') + (res.failedCount > 4 ? ` 等 ${res.failedCount} 项` : '');
+            toast(`已删除 ${res.deletedCount} 个分类；拦截 ${res.failedCount} 个：${detail}`, res.deletedCount ? 'info' : 'error');
+          } else {
+            toast(`已批量删除 ${res.deletedCount} 个商品分类`);
+          }
+          nlManage('cat');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      }, { title: '批量删除商品分类', okText: '确认删除' });
+    };
+  }
   if (c.parent && $('#nlSeed33')) $('#nlSeed33').onclick = async () => {
     try { const r = await api('POST', '/api/categories/seed-33', {}); await reload(); render(); toast(`已导入 33 大类预设（新增 ${r.added} 项，已有分类完整保留）`); nlManage('cat'); }
     catch (e) { toast(e.message, 'error'); }
