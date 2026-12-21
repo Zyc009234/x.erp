@@ -1,0 +1,10 @@
+/var/log/xerp-ai-relay/access.jsonl {
+    daily
+    rotate 14
+    maxsize 20M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+}
