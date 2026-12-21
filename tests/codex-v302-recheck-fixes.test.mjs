@@ -55,12 +55,12 @@ test('Codex v3.0.2 Batch ① (#92): USD receipt then reset to CNY keeps /api/acc
       currency: { purchase: 'CNY', sales: 'USD', rate: 0.14 },
     }, token), 'enable USD');
     const d0 = mustOk(await req(srv.baseUrl, 'GET', '/api/data', null, token), 'data');
-    const gcash = d0.accounts.find(a => a.kind === 'GCash');
-    assert.ok(gcash);
+    const acct = d0.accounts.find(a => a.kind === '支付宝' || a.kind === '银行转账');
+    assert.ok(acct);
 
-    // Record 14 USD income on GCash (= 100 CNY at 0.14)
+    // Record 14 USD income on account (= 100 CNY at 0.14)
     mustOk(await req(srv.baseUrl, 'POST', '/api/finance', {
-      type: 'income', category: '其他收入', currency: 'USD', amount: 14, date: '2026-12-10', account: gcash.id
+      type: 'income', category: '其他收入', currency: 'USD', amount: 14, date: '2026-12-10', account: acct.id
     }, token), 'USD finance');
 
     // Reset currency back to CNY
@@ -68,7 +68,7 @@ test('Codex v3.0.2 Batch ① (#92): USD receipt then reset to CNY keeps /api/acc
 
     // Balances endpoint MUST return 200 (not 500!) and convert 14 USD / 0.14 = 100 CNY
     const bals = mustOk(await req(srv.baseUrl, 'GET', '/api/accounts/balances', null, token), 'balances after reset');
-    assert.equal(bals[gcash.id], 100);
+    assert.equal(bals[acct.id], 100);
   } finally {
     await srv.close();
   }

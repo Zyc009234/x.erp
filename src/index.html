@@ -1276,7 +1276,7 @@ function grainLedger() {
 function grainPartyEntries(type, pid) {
   return grainLedger().accounts[type]?.get(pid || null) || [];
 }
-const grainInCurrency=(kind,v)=>kind==='sales'&&db.settings?.currency?.sales==='PHP'?convertCurrency(v,'CNY','PHP'):v;
+const grainInCurrency=(kind,v)=>{const sc=salesCurrency();return kind==='sales'&&sc&&sc!=='CNY'?convertCurrency(v,'CNY',sc):v;};
 const grainPartyDue = (kind, pid) => grainInCurrency(kind,+sum(grainPartyEntries(kind === 'sales' ? 'customers' : 'suppliers', pid), e => e.unpaid).toFixed(2));
 function grainUnlinkedDocs(type) {
   const isC = type === 'customers';
@@ -2010,7 +2010,7 @@ const ENT = {
     {n:'firstStatus', l:'首营企业状态', type:'select', opts:[['', '不标记'], ['待审核', '首营待审核'], ['已通过', '首营已审核']], med:1}]},
   employees: {title:'员工', fields:[
     {n:'no', l:'工号', ph:'留空自动生成'}, {n:'name', l:'姓名', req:1}, {n:'gender', l:'性别', type:'select', opts:['男', '女']},
-    {n:'nationality', l:'国籍 / 地区', type:'select', opts:['中国大陆', '菲律宾', '其他海外'], def:'中国大陆'},
+    {n:'nationality', l:'国籍 / 地区', type:'combo', opts:['中国大陆', '中国香港', '中国台湾', '海外 / 外籍'], def:'中国大陆', ph:'默认中国大陆，海外可直接输入'},
     {n:'dept', l:'部门（可选择或直接输入）', type:'combo', opts:() => depts(), ph:'如：生产部、售后部'}, {n:'position', l:'职位', req:1}, {n:'phone', l:'手机号'},
     {n:'idCard', l:'身份证 / 证件号（仅人事可见）', ph:'大陆 15/18 位；海外支持字母数字连字符（如 4-4-4-4）'},
     {n:'birthday', l:'出生日期（选填，海外证件可手动填）', type:'date'},
@@ -2018,7 +2018,7 @@ const ENT = {
     {n:'bankAccount', l:'银行卡号（选填）', ph:'用于发薪备注与导出'},
     {n:'project', l:'关联项目（选填）', type:'combo', opts:() => projects(), ph:'便于按项目核算人工成本'},
     {n:'payType', l:'计薪方式', type:'select', opts:['月薪', '日薪'], def:'月薪'},
-    {n:'payCurrency', l:'工资币种', type:'select', opts:[['CNY', '人民币（CNY）'], ['PHP', '菲律宾比索（PHP）']], def:'CNY'},
+    {n:'payCurrency', l:'工资币种', type:'select', opts:() => { const sc = salesCurrency(); const list = [['CNY', '人民币（CNY）']]; if (sc && sc !== 'CNY' && CURRENCIES[sc]) list.push([sc, `${CURRENCIES[sc][0]}（${sc}）`]); return list; }, def:'CNY'},
     {n:'payCycle', l:'发薪周期', type:'select', opts:['月结', '周结', '半月结'], def:'月结'},
     {n:'salary', l:'月薪（按月计薪金额）', type:'number'}, {n:'dailyWage', l:'日薪（按考勤天数×日薪计薪，正式与临工均适用）', type:'number'},
     {n:'commissionPct', l:'维修提成比例（%，工资表自动核算）', type:'number', ph:'如：10'},
@@ -2130,14 +2130,16 @@ async function editEntity(type, id) {
     fields.unshift({n:'userId', l:'关联登录账号（姓名以登录用户为准）', type:'select', opts:empUserOpts});
   }
   if (type === 'products' && !rec && co) {
-    const phpRate = +(db.settings?.currency?.cnyToPhp || 0);
+    const fxCur = salesCurrency();
+    const fxRate = +(db.settings?.currency?.rate ?? db.settings?.currency?.cnyToPhp ?? 0);
     const ci = fields.findIndex(f => f.n === 'cost');
-    if (ci >= 0) {
+    if (ci >= 0 && fxCur && fxCur !== 'CNY' && fxRate > 0) {
+      const fxLabel = (CURRENCIES[fxCur] && CURRENCIES[fxCur][0]) || fxCur;
       fields.splice(ci, 0, {
         n: 'costCurrency',
-        l: phpRate > 0 ? `期初成本币种（1 CNY = ${phpRate} PHP）` : '期初成本币种（未配汇率，仅支持 CNY）',
+        l: `期初成本币种（1 CNY = ${fxRate} ${fxCur}）`,
         type: 'select',
-        opts: phpRate > 0 ? [['CNY', 'CNY 人民币'], ['PHP', 'PHP 菲律宾比索（按汇率折 CNY 存）']] : [['CNY', 'CNY 人民币（配置汇率后可选 PHP）']]
+        opts: [['CNY', 'CNY 人民币'], [fxCur, `${fxCur} ${fxLabel}（按汇率折 CNY 存）`]]
       });
     }
   }
@@ -2401,7 +2403,7 @@ function pageProducts() {
     {key:'stock', label:'库存状态', options:['正常', '预警', '缺货'], test:(p, v) => v === '预警' ? p.stock < p.safety : stockStatus(p)[0] === v}
   ];
   const co = canCost(), sp = canSalePrice();
-  const btns = (customDefs().length?'<button class="btn" data-act="productColumnSettings">扩展列</button>':'') + (isAdmin() ? '<button class="btn" data-act="customFieldManage">字段设置</button>' : '') + `<button class="btn" data-act="priceMonitorModal">1688 行情监控</button><button class="btn" data-act="labelOpen">${ic('tag')}打印标签</button>`
+  const btns = (customDefs().length?'<button class="btn" data-act="productColumnSettings">扩展列</button>':'') + (isAdmin() ? '<button class="btn" data-act="customFieldManage">字段设置</button>' : '') + `<button class="btn" data-act="priceMonitorModal">外部比价监控</button><button class="btn" data-act="labelOpen">${ic('tag')}打印标签</button>`
     + (can('inv.export') || isAdmin() ? `<button class="btn" data-act="export" data-id="products">${ic('download')}导出</button><button class="btn" data-act="exportProductsWithImages">${ic('download')}带图导出(.xls)</button>` : '')
     + (can('prod.edit') ? `<button class="btn" data-act="catManage">${ic('box')}分类</button><button class="btn" data-act="importOpen">${ic('upload')}导入</button>${can('bom') ? `<button class="btn" data-act="bomImport">${ic('upload')}导入 BOM</button>` : ''}<button class="btn" data-act="prodVariantModal">${ic('plus')}多色多码建档</button><button class="btn primary" data-act="add" data-id="products">${ic('plus')}新增商品</button>` : '');
   $('#view').innerHTML = pageHead('商品管理', '维护商品档案、规格与安全库存') + `
@@ -2971,7 +2973,7 @@ function pageInventory() {
     const mo = co || sp;
     const filters = [
       {key:'dir', label:'入库 / 出库', options:[['in', '入库单'], ['out', '出库单']], test:(o, v) => o.dir === v},
-      {key:'type', label:'全部类型', options:[...META.docTypes.in, ...META.docTypes.out], test:(o, v) => o.type === v},
+      {key:'type', label:'全部类型', options:[...META.docTypes.in.filter(t => t !== '农产品收购' || hasMod('agri')), ...META.docTypes.out], test:(o, v) => o.type === v},
       {key:'st', label:'全部状态', options:['待审核', '正常', '已驳回', '已作废'], test:(o, v) => o.status === v},
       {key:'month', label:'全部月份', options:lastMonths(12).reverse(), test:(o, v) => monthKey(o.date) === v},
       ...(multiWh() ? [{key:'wh', label:'全部仓库', options:whs().map(w => [w.id, w.name]), test:(o, v) => (o.wh || META.defaultWh) === v}] : []),
@@ -3782,7 +3784,7 @@ function docModal(dir, productId, type0, src, editDoc) {
   const money=currencyMoney(dir==='out'?'sales':'purchase');
   const hideDocP = !!db.settings.hideStockDocPrice && !isAdmin();
   const co = !hideDocP && canCost(), sp = !hideDocP && canSalePrice(), showAmt = dir === 'out' ? (co || sp) : co;
-  const autoTypes = ['组装入库', '拆卸入库', '组装出库', '拆卸出库'], types = META.docTypes[dir].filter(t => !autoTypes.includes(t));
+  const autoTypes = ['组装入库', '拆卸入库', '组装出库', '拆卸出库'], types = META.docTypes[dir].filter(t => !autoTypes.includes(t) && (t !== '农产品收购' || hasMod('agri') || (editDoc && editDoc.type === '农产品收购')));
   const parties = [...new Set([...db.stockDocs.filter(o => o.dir === dir).map(o => o.party), ...(dir === 'in' ? db.suppliers : db.customers).map(x => x.name)].filter(Boolean))];
   const blank = () => ({productId:'', unit:'', qty:1, price:'', sale:'', saleAuto:false, note:'', batchNo:'', prodDate:'', expDate:'', serials:''});
   const lineAmt = it => (+it.qty || 0) * (dir === 'out' ? (it.sale !== '' && it.sale != null ? +it.sale || 0 : (co ? +it.price || 0 : 0)) : (+it.price || 0));
@@ -7377,7 +7379,8 @@ function nlManage(k) {
     <td class="num">${n(v)}</td><td><div class="ops">${tbtn('改名', 'nlRename', k + '|' + i)}${tbtn('删除', 'nlDel', k + '|' + i, 'danger-text')}</div></td></tr>`).join('');
   openModal(`${modalHead(c.title)}
   <div class="m-body"><p class="sub-t" style="margin-bottom:10px">改名会把该${c.what}下的${c.thing}一起改过去；删除${c.what}后，原来的${c.thing}变成「${c.none}」，${c.thing}本身不会删除。${none ? `目前有 ${none} ${c.unit}${c.none}。` : ''}${c.parent?' 最多三级（例如：电子产品/手机/智能手机）；父分类可选一级或二级，三级分类不能再新增子级。改名同步全部后代；有子分类时须先处理子分类才能删除。':''}</p>
-  <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">${c.parent ? `<select class="select" id="nlParent" style="width:180px"><option value="">顶级分类</option>${catParentChoices(c.list()).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select>` : ''}<input class="select" style="flex:1;min-width:180px" id="nlNew" placeholder="${c.ph}" maxlength="40"><button class="btn primary" data-act="nlAdd" data-id="${k}">${ic('plus')}新增${c.what}</button>${c.parent ? `<button class="btn" id="nlSeed33">导入 33 大类预设</button><button class="btn" id="nlMigLegacy">旧分类归并迁移</button>` : ''}</div>
+  <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">${c.parent ? `<select class="select" id="nlParent" style="width:180px"><option value="">顶级分类</option>${catParentChoices(c.list()).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select>` : ''}<input class="select" style="flex:1;min-width:180px" id="nlNew" placeholder="${c.ph}" maxlength="40"><button class="btn primary" data-act="nlAdd" data-id="${k}">${ic('plus')}新增${c.what}</button></div>
+  ${c.parent ? `<details style="margin-bottom:12px"><summary class="sub-t" style="cursor:pointer;user-select:none">行业预设与旧分类迁移工具（可选）</summary><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn sm" id="nlSeed33">导入工矿物资 33 大类预设</button><button class="btn sm" id="nlMigLegacy">旧编码分类归并迁移</button></div></details>` : ''}
   <div class="table-wrap"><table class="tbl"><thead><tr><th>${c.what}名称（可直接修改后点改名）</th><th class="num" style="width:80px">${c.cnt}</th><th style="width:120px">操作</th></tr></thead><tbody>${rows || `<tr><td colspan="3" class="sub-t" style="text-align:center;padding:20px">还没有${c.what}</td></tr>`}</tbody></table></div></div>
   <div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`);
   $('#nlNew').onkeydown = e => { if (e.key === 'Enter') nlAdd(k); };
@@ -8865,10 +8868,13 @@ function ecommercePreset(sheet,platform){
   const indices=new Map(header.map((h,i)=>[h,i]));
   const get=(r,h)=>r[indices.get(h)];
   const populated=h=>header.includes(h)&&rows.some(r=>has(get(r,h)));
+  const discCol = native ? (header.find(h => /^Total Discount\(([A-Z]{3})\)$/.test(h)) || 'Total Discount(PHP)') : '';
+  const nativeCur = native ? ((discCol.match(/\(([A-Z]{3})\)$/) || [])[1] || '') : '';
+  const buyerPaidCol = nativeCur ? `Products' Price Paid by Buyer (${nativeCur})` : '';
   const pairs=native?{
     '外部订单号':'Order ID','订单状态':'Order Status','付款时间':'Order Paid Time','售后状态':'Return / Refund Status',
     '商家SKU':'SKU Reference No.','商品名称':'Product Name','规格':'Variation Name','数量':'Quantity',
-    '单价':'Original Price','行优惠':'Total Discount(PHP)','运费':'Buyer Paid Shipping Fee','订单实付金额':'Grand Total',
+    '单价':'Original Price','行优惠':discCol,'运费':'Buyer Paid Shipping Fee','订单实付金额':'Grand Total',
     '收货人':'Receiver Name','手机号':'Phone Number','详细地址':'Delivery Address','省':'Province','市':'City','区':'District',
     '买家备注':'Remark from buyer','商家备注':'Note'
   }:{'外部订单号':'订单号','订单状态':'订单状态','付款时间':'支付时间','商家SKU':'店铺SKU',
@@ -8889,8 +8895,8 @@ function ecommercePreset(sheet,platform){
   if(rows.some(r=>/货到付款|\bCOD\b|cash on delivery/i.test(String(get(r,'支付方式')||''))))blocked.push('含货到付款订单，请单独核实付款后整理为统一模板');
   if(native){
     warnings.push('原表缺少支付方式，请确认实际到账，排除货到付款');
-    if(!header.includes('Total Discount(PHP)')||!header.includes("Products' Price Paid by Buyer (PHP)")||
-      header.some(h=>/\([A-Z]{3}\)$/.test(h)&&!h.endsWith('(PHP)')))blocked.push('仅核对过 PHP 版，请核对币种并整理为统一模板');
+    if(!nativeCur||!header.includes(discCol)||!header.includes(buyerPaidCol)||
+      header.some(h=>/\([A-Z]{3}\)$/.test(h)&&!h.endsWith(`(${nativeCur})`)))blocked.push('文件币种表头不完整或混杂多币种，请核对后整理为统一模板');
     const returned=r=>{
       const quantity=get(r,'Returned quantity'),status=String(get(r,'Return / Refund Status')??'').trim();
       return (has(quantity)&&Number(quantity)!==0)||
@@ -8931,15 +8937,18 @@ function ecommerceCheckAmounts(row,header,out,native){
     const [whole,frac='']=value.replace(/,/g,'').split('.');
     return Number(whole)*100+Number(frac.padEnd(2,'0'));
   };
+  const discCol=native?(header.find(h=>/^Total Discount\(([A-Z]{3})\)$/.test(h))||'Total Discount(PHP)'):'';
+  const nativeCur=native?((discCol.match(/\(([A-Z]{3})\)$/)||[])[1]||'PHP'):'';
+  const buyerPaidCol=`Products' Price Paid by Buyer (${nativeCur})`;
   const subtotal=native?'Product Subtotal':'产品总价';
   if(header.includes(subtotal)){
-    const amount=cents(native?'Original Price':'单价')*Number(out['数量'])-(native?cents('Total Discount(PHP)'):0);
+    const amount=cents(native?'Original Price':'单价')*Number(out['数量'])-(native?cents(discCol):0);
     if(!Number.isSafeInteger(amount)||amount!==cents(subtotal))throw new Error('第 '+out._row+' 行，商品小计与单价、数量或行优惠不符');
   }
   if(!native)return;
-  if(out['币种']&&String(out['币种']).trim().toUpperCase()!=='PHP')throw new Error('文件币种与 PHP 表头不一致');
-  out['币种']='PHP';
-  if(cents("Products' Price Paid by Buyer (PHP)")+cents('Buyer Paid Shipping Fee')!==cents('Grand Total'))
+  if(out['币种']&&String(out['币种']).trim().toUpperCase()!==nativeCur)throw new Error(`文件币种与 ${nativeCur} 表头不一致`);
+  out['币种']=nativeCur;
+  if(cents(buyerPaidCol)+cents('Buyer Paid Shipping Fee')!==cents('Grand Total'))
     throw new Error('第 '+out._row+' 行，商品实付加买家运费与订单实付不符');
 }
 function ecommerceMappedRows(aoa,profile,platform){
@@ -9040,7 +9049,7 @@ async function ecommerceImportOpen(state = {}) {
     const productOptions=choices(products,'',productLabel);
     const newByDefault=!customers.length && canCreate;
     const crossBorder=['bigseller','shopee'].includes(state.platform);
-    const presetInfo=crossBorder?'支持 Shopee 原生英文 PHP 明细和 BigSeller 导出的 Shopee 明细。已核对同批订单号、商品小计、买家运费及非退货订单实付。两种原表都缺少稳定明细号，请补充明细标识。请固定一个平台入口和店铺，避免重复导入。':'';
+    const presetInfo=crossBorder?'支持 Shopee 原生英文多币种明细和 BigSeller 导出的平台明细。已核对同批订单号、商品小计、买家运费及非退货订单实付。两种原表都缺少稳定明细号，请补充明细标识。请固定一个平台入口和店铺，避免重复导入。':'';
 
     const whOptions = whs().map(w => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join('');
     openModal(`${modalHead(platformName + '订单文件导入')}<div class="m-body">
@@ -15738,7 +15747,7 @@ const finCats = type => [...new Set([...FIN_CATS[type], ...db.finance.filter(f =
 function acctEdit(id) {
   const a = typeof id === 'string' ? byId(db.accounts, id) : null;
   formModal({title:a ? '编辑资金账户' : '新增资金账户', data:a ? {...a, off:a.off ? '1' : ''} : {kind:'银行转账', opening:0},
-    fields:[{n:'name', l:'账户名称', req:1, ph:'如：工商银行对公户、老板微信、GCash'}, {n:'kind', l:'类型', type:'select', opts:METHODS.map(m => [m, m === '银行转账' ? '银行账户' : m])},
+    fields:[{n:'name', l:'账户名称', req:1, ph:'如：工商银行对公户、老板微信、电子钱包'}, {n:'kind', l:'类型', type:'select', opts:METHODS.map(m => [m, m === '银行转账' ? '银行账户' : m])},
       {n:'no', l:'账号 / 卡号', ph:'选填'}, {n:'opening', l:'期初余额（元）', type:'number'},
       ...(a ? [{n:'off', l:'状态', type:'select', opts:[['', '启用'], ['1', '停用']]}] : []), {n:'remark', l:'备注', span:1}],
     onSubmit:v => mutate(a ? 'PUT' : 'POST', '/api/accounts' + (a ? '/' + a.id : ''), v, a ? '账户已更新' : '账户已新增：' + v.name)});
@@ -15760,7 +15769,7 @@ function finAdd(id) {
   formModal({title:f ? '修改记账' : '记一笔', fields:[
     {n:'type', l:'收支类型', type:'select', opts:[['expense', '支出'], ['income', '收入']]},
     {n:'category', l:'科目（可选择或直接输入新科目）', type:'combo', opts:() => finCats(f ? f.type : 'expense'), ph:'如：房租、物流费'},
-    {n:'currency', l:'币种', type:'select', opts:(() => { const sc = salesCurrency(); const list = [['CNY', '人民币 (CNY ¥)']]; if (sc && sc !== 'CNY' && CURRENCIES[sc]) list.push([sc, `${CURRENCIES[sc][0]} (${sc} ${CURRENCIES[sc][1]})`]); else list.push(['PHP', '菲律宾比索 (PHP ₱)']); return list; })()},
+    {n:'currency', l:'币种', type:'select', opts:(() => { const sc = salesCurrency(); const list = [['CNY', '人民币 (CNY ¥)']]; if (sc && sc !== 'CNY' && CURRENCIES[sc]) list.push([sc, `${CURRENCIES[sc][0]} (${sc} ${CURRENCIES[sc][1]})`]); return list; })()},
     {n:'amount', l:'金额', type:'number', req:1}, {n:'date', l:'日期', type:'date', req:1},
     {n:'account', l:'资金账户', type:'select', opts:acctOpts(f && f.account)}, {n:'note', l:'备注'}],
     data:f ? {...f, currency:defCur} : {date:today(), currency:defCur, account:acctDefault()}, onSubmit:v => {
@@ -19878,7 +19887,7 @@ const A = {
     const rep = await api('GET', '/api/price-monitors/daily-report');
     const s = rep.summary || {};
     const badgeOf = a => a === 'drop' ? badge('降价预警·可跟进调价', 'green') : a === 'rise' ? badge('涨价预警·建议备货', 'red') : badge('平稳', 'gray plain');
-    openModal(`${modalHead('阿里巴巴（1688）价格监控与每日行情报告 · ' + esc(rep.date))}<div class="m-body">
+    openModal(`${modalHead('外部比价与每日行情监控 · ' + esc(rep.date))}<div class="m-body">
       <div class="grid g4 mb" style="gap:10px">
         <div class="todo" style="cursor:default"><div><small>监控商品</small><b>${s.monitoredProducts || 0} 个</b></div></div>
         <div class="todo" style="cursor:default"><div><small>多供应商报价</small><b>${s.totalQuotes || 0} 条</b></div></div>
@@ -19886,11 +19895,11 @@ const A = {
         <div class="todo" style="cursor:default"><div><small>涨价预警</small><b class="neg">${s.riseAlerts || 0} 项</b></div></div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
-        <span class="sub-t" style="margin-right:auto">对比本库库存成本价与 1688 同款多供应商报价（第一期仅做行情报告与预警，不自动改价或下单）</span>
+        <span class="sub-t" style="margin-right:auto">对比本库成本价与外部多渠道供应商报价（支持手动登记或配合 1688 浏览器插件自动采价）</span>
         <button type="button" class="btn sm" id="pmExpBtn">${ic('download')}导出每日行情报告</button>
-        ${can('prod.edit') ? `<button type="button" class="btn primary sm" id="pmAddBtn">${ic('plus')}添加 1688 报价</button>` : ''}
+        ${can('prod.edit') ? `<button type="button" class="btn primary sm" id="pmAddBtn">${ic('plus')}添加外部报价</button>` : ''}
       </div>
-      ${(rep.products || []).length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品 / 型号</th><th class="num">本库成本</th><th class="num">1688 最低价</th><th class="num">较成本涨跌</th><th>预警建议</th><th>供应商比价明细</th></tr></thead><tbody>
+      ${(rep.products || []).length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品 / 型号</th><th class="num">本库成本</th><th class="num">外部最低价</th><th class="num">较成本涨跌</th><th>预警建议</th><th>供应商比价明细</th></tr></thead><tbody>
         ${rep.products.map(p => `<tr>
           <td><b>${esc(p.productName)}</b><div class="sub-t">${esc([p.sku, p.productSpec].filter(Boolean).join(' · '))}</div></td>
           <td class="num">${money(p.cost)}</td>
@@ -19899,28 +19908,28 @@ const A = {
           <td>${badgeOf(p.alert)}<div class="sub-t">${esc(p.advice)}</div></td>
           <td>${p.quotes.map(q => `<div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;font-size:12px"><span>${esc(q.supplierName)}：<b>${money(q.price)}</b>${q.url ? ` <a href="${esc(q.url)}" target="_blank" rel="noopener" class="link">链接</a>` : ''}</span>${can('prod.edit') ? `<button type="button" class="tbtn" data-pm-upd="${esc(q.id)}">更新价</button><button type="button" class="tbtn danger-text" data-pm-del="${esc(q.id)}">删</button>` : ''}</div>`).join('')}</td>
         </tr>`).join('')}
-      </tbody></table></div>` : '<div class="empty">暂未添加 1688 价格监控商品，点击右上角「添加 1688 报价」开始比价与每日行情跟踪</div>'}
+      </tbody></table></div>` : '<div class="empty">暂未添加外部比价商品，点击右上角「添加外部报价」开始多渠道比价与每日行情跟踪</div>'}
     </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'xl');
-    if ($('#pmExpBtn')) $('#pmExpBtn').onclick = () => exportCSV(`1688每日行情报告_${rep.date}`, ['商品编码', '商品名称', '型号', '本库成本', '1688最低价', '1688均价', '供应商数', '较成本涨跌%', '预警', '建议'], (rep.products || []).map(p => [p.sku, p.productName, p.productSpec, p.cost, p.minPrice, p.avgPrice, p.supplierCount, p.diffPct, p.alert, p.advice]));
+    if ($('#pmExpBtn')) $('#pmExpBtn').onclick = () => exportCSV(`外部比价每日行情报告_${rep.date}`, ['商品编码', '商品名称', '型号', '本库成本', '外部最低价', '外部均价', '供应商数', '较成本涨跌%', '预警', '建议'], (rep.products || []).map(p => [p.sku, p.productName, p.productSpec, p.cost, p.minPrice, p.avgPrice, p.supplierCount, p.diffPct, p.alert, p.advice]));
     if ($('#pmAddBtn')) $('#pmAddBtn').onclick = () => formModal({
-      title: '添加 1688 同款供应商报价',
+      title: '添加外部供应商报价',
       fields: [
         { n: 'productId', l: '关联本库商品', type: 'select', searchable: true, req: 1, ph: '输入商品编码 / 名称 / 规格搜索…', opts: prodSearchOpts(db.products) },
-        { n: 'supplierName', l: '1688 供应商名称', req: 1 },
-        { n: 'price', l: '1688 报价（CNY）', type: 'number', req: 1 },
+        { n: 'supplierName', l: '供应商 / 渠道名称', req: 1 },
+        { n: 'price', l: '外部报价', type: 'number', req: 1 },
         { n: 'moq', l: '起订量', type: 'number', def: 1 },
         { n: 'alertPct', l: '涨跌预警阈值（%）', type: 'number', def: 5 },
-        { n: 'url', l: '1688 商品链接（选填）', span: 1 },
+        { n: 'url', l: '商品链接（选填，支持 1688 等网址）', span: 1 },
         { n: 'note', l: '备注（选填）', span: 1 },
       ],
-      onSubmit: async v => { await api('POST', '/api/price-monitors', v); toast('已添加 1688 价格监控'); A.priceMonitorModal(); },
+      onSubmit: async v => { await api('POST', '/api/price-monitors', v); toast('已添加外部比价监控'); A.priceMonitorModal(); },
     });
     $$('[data-pm-upd]').forEach(b => b.onclick = () => formModal({
-      title: '更新 1688 最新报价',
-      fields: [{ n: 'price', l: '最新报价（CNY）', type: 'number', req: 1 }],
+      title: '更新最新报价',
+      fields: [{ n: 'price', l: '最新报价', type: 'number', req: 1 }],
       onSubmit: async v => { await api('PUT', '/api/price-monitors/' + b.dataset.pmUpd, v); toast('报价已更新'); A.priceMonitorModal(); },
     }));
-    $$('[data-pm-del]').forEach(b => b.onclick = () => confirmBox('确定删除这条 1688 报价监控吗？', async () => { await api('DELETE', '/api/price-monitors/' + b.dataset.pmDel); toast('已删除'); A.priceMonitorModal(); }));
+    $$('[data-pm-del]').forEach(b => b.onclick = () => confirmBox('确定删除这条比价监控吗？', async () => { await api('DELETE', '/api/price-monitors/' + b.dataset.pmDel); toast('已删除'); A.priceMonitorModal(); }));
   },
   repairView: id => { closeModal(); repairView(id); },
   repairPay: id => {
