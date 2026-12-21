@@ -155,8 +155,10 @@ html.printing #printRoot{display:block;position:fixed;inset:0;background:#fff;z-
 .tbtn.danger-text{color:var(--red)}.tbtn.danger-text:hover{background:var(--red-soft)}
 .ops{display:flex;gap:2px;flex-wrap:nowrap;align-items:center}
 
-.toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:16px 20px;flex-wrap:wrap}
-.tb-left,.tb-right{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px 12px;padding:14px 18px;flex-wrap:wrap}
+.tb-left{display:flex;gap:8px;align-items:center;flex-wrap:wrap;flex:1 1 360px;min-width:0}
+.tb-right{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto;justify-content:flex-end}
+@media (max-width:1180px){.toolbar{flex-direction:column;align-items:stretch}.tb-left{width:100%}.tb-right{width:100%;margin-left:0;justify-content:flex-start}}
 .search{display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:9px;padding:0 12px;height:36px;width:240px;background:var(--panel);color:var(--muted)}
 .search input{border:none;outline:none;background:none;flex:1;min-width:0}
 .search:focus-within{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft)}
@@ -14225,7 +14227,7 @@ function renderFieldPage(body) {
       {t:'农事安排 / 农资 / 临工', r:l => `${badge(l.status||'已确认')} <b>${esc(l.task)}</b>${l.stockDocNo ? ` <a class="link" data-act="docView" data-id="${esc(l.stockDocId)}">领料 ${esc(l.stockDocNo)}</a>` : ''}${l.materials && l.materials.length ? `<div class="sub-t">农资：${l.materials.map(m => `${esc(m.name)}×${m.qty}${esc(m.unit || '')}`).join('、')}</div>` : ''}${l.laborCost ? `<div class="sub-t">临工：${l.laborCount}人×${l.laborHours}工时 = <b>${money(l.laborCost)}</b>${l.laborEmpName ? '（' + esc(l.laborEmpName) + '）' : ''}${l.attendanceId ? ' · 已同步工资' : ''}</div>` : ''}${l.note ? `<div class="sub-t">${esc(l.note)}</div>` : ''}`},
       {t:'负责人', r:l => esc(l.owner || '-')},
       {t:'照片', r:l => l.photos && l.photos.length ? l.photos.map(s => `<a href="${esc(s)}" target="_blank"><img src="${esc(s)}" style="width:36px;height:28px;object-fit:cover;border-radius:4px;margin-right:3px"></a>`).join('') : '<span class="sub-t">-</span>'},
-      {t:'操作', r:l => `<div class="ops"><button class="tbtn danger-text" data-fl-del="${l.id}">删除</button></div>`}
+      {t:'操作', r:l => `<div class="ops">${(l.status === '草稿' || l.status === '待确认') ? `<button class="tbtn" data-fl-edit="${l.id}">编辑</button>` : ''}<button class="tbtn danger-text" data-fl-del="${l.id}">删除</button></div>`}
     ], exp:{name:'农事日历记录', cols:[['日期', l => l.date], ['地块', l => l.plotName], ['汇总面积(亩)', l => l.areaMu || 0], ['作物', l => l.crop], ['农事安排', l => l.task], ['领料单号', l => l.stockDocNo || ''], ['农资明细', l => (l.materials || []).map(m => `${m.name}x${m.qty}${m.unit || ''}`).join('；')], ['项目', l => l.project || ''], ['临工成本', l => l.laborCost || 0], ['负责人', l => l.owner], ['备注', l => l.note]]}});
   };
   renderFarmBody();
@@ -14718,6 +14720,32 @@ function renderFieldPage(body) {
     const b = e.target.closest('[data-pl-edit]'); if (b) openPlotModal(byId(plots, b.dataset.plEdit));
     const c = e.target.closest('[data-pl-del]'); if (c) confirmBox('确定删除该地块吗？', () => mutate('DELETE', '/api/field-plots/' + c.dataset.plDel, undefined, '地块已删除'));
     const d = e.target.closest('[data-fl-del]'); if (d) confirmBox('确定删除该农事记录吗？', () => mutate('DELETE', '/api/farm-logs/' + d.dataset.flDel, undefined, '农事记录已删除'));
+    const fe = e.target.closest('[data-fl-edit]');
+    if (fe) {
+      const fl = byId(logs, fe.dataset.flEdit);
+      if (fl) {
+        formModal({
+          title: '编辑农事草稿 / 待确认记录',
+          size: 'lg',
+          data: { ...fl, confirm: '' },
+          fields: [
+            { n: 'task', l: '农事安排 / 内容', req: 1, span: 1 },
+            { n: 'date', l: '日期', type: 'date', req: 1 },
+            { n: 'plotId', l: '所属地块', type: 'select', opts: [['', '不指定地块'], ...plots.map(p => [p.id, p.name])] },
+            { n: 'crop', l: '作物' },
+            { n: 'owner', l: '负责人' },
+            { n: 'project', l: '项目（选填）' },
+            { n: 'laborCount', l: '用工人数', type: 'number' },
+            { n: 'laborHours', l: '每人时长/天', type: 'number' },
+            { n: 'laborRate', l: '单价（元）', type: 'number' },
+            { n: 'note', l: '备注', type: 'textarea', span: 1 },
+            { n: 'confirm', l: '保存方式', type: 'select', opts: [['', '继续保存为草稿'], ['1', '修改并提交确认']] },
+          ],
+          okText: '保存修改',
+          onSubmit: v => mutate('PUT', '/api/farm-logs/' + fl.id, { ...v, draft: v.confirm !== '1', confirm: v.confirm === '1' }, v.confirm === '1' ? '农事记录已提交确认' : '农事草稿已更新'),
+        });
+      }
+    }
   });
 }
 
@@ -15037,7 +15065,7 @@ function pageRepairs() {
     ${kpi('已完工 / 交付', doneCnt, 'check', 'green')}
     ${kpi('待收维修款', moneyK(totUnpaid), 'wallet', 'blue')}
   </div>
-  <div class="card">${toolbar('repairList', { placeholder: '搜索工单号 / 客户 / 电话 / 设备 / 序列号 / 故障', filters, buttons: `<button class="btn" id="rpTraceBtn">${ic('search')}序列号全链路追溯</button>${isAdmin() ? `<button class="btn" id="rpPresetBtn">自定义故障 / 收费项</button>` : ''}<button class="btn primary" id="rpAddBtn">${ic('plus')}新建维修工单</button>` })}<div id="list-repairList"></div></div>`;
+  <div class="card">${toolbar('repairList', { placeholder: '搜索工单号 / 客户 / 电话 / 设备 / 序列号 / 故障', filters, buttons: `<button class="btn" id="rpStatsBtn">维修统计报表</button><button class="btn" id="rpTraceBtn">${ic('search')}序列号全链路追溯</button>${isAdmin() ? `<button class="btn" id="rpPresetBtn">自定义故障 / 收费项</button>` : ''}<button class="btn primary" id="rpAddBtn">${ic('plus')}新建维修工单</button>` })}<div id="list-repairList"></div></div>`;
   mountList('repairList', {
     rows: () => rows,
     search: r => r.no + (r.customerName || '') + (r.phone || '') + (r.deviceName || '') + (r.serialNo || '') + (r.faultDesc || '') + (r.technician || ''),
@@ -15053,6 +15081,16 @@ function pageRepairs() {
       { t: '操作', r: r => `<div class="ops">${tbtn('流转/详情', 'repairView', r.id, 'primary')}</div>` }
     ]
   });
+  if ($('#rpStatsBtn')) $('#rpStatsBtn').onclick = async () => {
+    try {
+      const r = await api('GET', '/api/repairs/stats');
+      const sec = (title, arr) => `<h4 style="margin:12px 0 6px">${title}</h4><div class="table-wrap"><table class="tbl compact"><thead><tr><th>名称</th><th class="num">台次</th>${r.totalAmount != null ? '<th class="num">维修金额</th><th class="num">已收</th>' : ''}</tr></thead><tbody>${(arr || []).map(x => `<tr><td>${esc(x.name)}</td><td class="num"><b>${x.count}</b></td>${r.totalAmount != null ? `<td class="num">${money(x.amount || 0)}</td><td class="num">${money(x.paid || 0)}</td>` : ''}</tr>`).join('') || '<tr><td colspan="4" class="sub-t">暂无数据</td></tr>'}</tbody></table></div>`;
+      openModal(`${modalHead('维修统计汇总报表')}<div class="m-body">
+        <div class="grid g4 mb">${kpi('累计维修台次', r.totalCount, 'wrench', 'primary')}${r.totalAmount != null ? kpi('维修总额', money(r.totalAmount), 'coin', 'green') + kpi('已收维修款', money(r.paidAmount), 'check', 'blue') + kpi('待收维修款', money(r.unpaidAmount), 'wallet', 'orange') : ''}</div>
+        ${sec('按设备 / 型号统计', r.byDevice)}${sec('按故障类型统计', r.byFault)}${sec('按维修员统计', r.byTechnician)}
+      </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
+    } catch (e) { toast(e.message, 'error'); }
+  };
   if ($('#rpTraceBtn')) $('#rpTraceBtn').onclick = () => serialTraceModal('');
   if ($('#rpPresetBtn')) $('#rpPresetBtn').onclick = openRepairPresetsModal;
   $('#rpAddBtn').onclick = () => {
@@ -15082,7 +15120,7 @@ function pageRepairs() {
       <label class="field"><span>维修设备 / 商品 <i>*</i></span><input id="rpDev" placeholder="如：激光打印机、电动车控制器"></label>
       <label class="field"><span>型号 / 规格</span><input id="rpMod" placeholder="选填"></label>
       <label class="field"><span>联系电话</span><input id="rpPhone" placeholder="选填"></label>
-      <label class="field"><span>设备序列号</span><div style="display:flex;gap:6px"><input id="rpSn" placeholder="输入序列号自动识别历史送修/销售记录" style="flex:1"><button type="button" class="btn sm" id="rpSnLookup">查历史</button></div></label>
+      <label class="field"><span>设备序列号${db.settings.repairRequireSn ? ' <i>*</i>' : ''}</span><div style="display:flex;gap:6px"><input id="rpSn" placeholder="输入序列号自动识别历史送修/销售记录" style="flex:1"><button type="button" class="btn sm" id="rpSnScan" title="手机端摄像头扫码录入序列号">扫码</button><button type="button" class="btn sm" id="rpSnLookup">查历史</button></div></label>
       <div id="rpRepeatBox" class="span2" style="display:none"></div>
       <label class="field span2" id="rpSaveCustWrap"><label class="chk"><input type="checkbox" id="rpSaveCust" checked>手填新客户时同步添加到「客户管理 → 新增客户」</label></label>
       <label class="field"><span>维修员</span><select id="rpTechNew"><option value="">${esc(ME.name)}（当前账号）</option>${(db.repairTechnicians || db.employees || []).filter(e=>e.status!=='离职').map(e=>`<option value="${esc(e.id)}">${esc(e.name)} · ${esc(e.no || e.id)}</option>`).join('')}</select></label>
@@ -15147,6 +15185,11 @@ function pageRepairs() {
       }
     };
     if ($('#rpSnLookup')) $('#rpSnLookup').onclick = () => runSnLookup(true);
+    if ($('#rpSnScan')) $('#rpSnScan').onclick = () => {
+      if (typeof openCameraScan === 'function') openCameraScan(code => { if ($('#rpSn')) { $('#rpSn').value = code; runSnLookup(true); } });
+      else if (NATIVE && typeof NATIVE.scanBarcode === 'function') { window._onNativeScan = code => { if ($('#rpSn')) { $('#rpSn').value = code; runSnLookup(true); } }; NATIVE.scanBarcode(); }
+      else toast('请在手机 App 或支持摄像头的浏览器中使用扫码，或直接用扫码枪扫描', 'info');
+    };
     if ($('#rpSn')) {
       $('#rpSn').onblur = () => runSnLookup(false);
       $('#rpSn').oninput = () => { clearTimeout(snLookupTimer); snLookupTimer = setTimeout(() => runSnLookup(false), 450); };

@@ -10763,6 +10763,10 @@ route('PUT', '/api/settings', ctx => {
     s.defaultUnit = du;
     changes.push('商品默认单位：' + du);
   }
+  if ('repairRequireSn' in b) {
+    s.repairRequireSn = !!b.repairRequireSn;
+    changes.push('维修序列号必填：' + (s.repairRequireSn ? '开启' : '关闭'));
+  }
   if (b.basicDicts && typeof b.basicDicts === 'object' && !Array.isArray(b.basicDicts)) {
     const allowedDicts = ['maintTypes', 'units', 'warranties', 'docCats', 'brands', 'carriers', 'servicePrices'];
     const next = { ...(s.basicDicts && typeof s.basicDicts === 'object' ? s.basicDicts : {}) };
@@ -14601,6 +14605,13 @@ route('POST','/api/farm-logs',ctx=>createFarmLog(ctx),{perm:'farm.edit'});
 route('PUT', '/api/farm-logs/:id', ctx => tx(() => {
   const o = get('farmLogs', ctx.params.id) || fail('农事记录不存在', 404), b = ctx.body || {};
   if (o.status !== '草稿' && o.status !== '待确认') fail('仅草稿或待确认状态的农事记录支持修改，已确认记录请先核对后再处理', 409);
+  if ('plotId' in b) {
+    const pid = str(b.plotId, 64);
+    const pl = pid ? get('fieldPlots', pid) : null;
+    if (pid && !pl) fail('所选地块不存在', 404);
+    o.plotId = pl ? pl.id : '';
+    o.plotName = pl ? pl.name : '';
+  }
   const task = 'task' in b ? (str(b.task, 160) || fail('请填写农事安排 / 内容')) : o.task;
   const date = 'date' in b ? (isDate(b.date) ? b.date : fail('日期格式不正确')) : o.date;
   const laborCount = 'laborCount' in b ? round2(Math.max(0, Number(b.laborCount) || 0)) : (+o.laborCount || 0);
@@ -15075,6 +15086,78 @@ function createRepairAutoPurchase(ctx, lack, no, deviceName, date) {
   audit(ctx, '维修缺料自动生成采购单', `${po.no} ← ${no}`);
   return po;
 }
+route('GET', '/api/repairs/stats', ctx => {
+  const scope = userStoreScope(ctx);
+  const canMoney = seesSalePrice(ctx.perms) || ctx.perms.has('finance');
+  const from = isDate(ctx.query.get('from')) ? ctx.query.get('from') : '';
+  const to = isDate(ctx.query.get('to')) ? ctx.query.get('to') : '';
+  const rows = list('repairOrders').filter(r => {
+    if (r.status === '已作废') return false;
+    if (scope && !scope.has(r.storeId || r.wh || DEFAULT_WH)) return false;
+    if (!allParties(ctx)) {
+      const c = r.customerId ? get('customers', r.customerId) : null;
+      if (!((c && canSeeCustomer(c, ctx)) || actorOwn(ctx, r.creatorId, r.creator))) return false;
+    }
+    if (from && String(r.date || '') < from) return false;
+    if (to && String(r.date || '') > to) return false;
+    return true;
+  });
+  const agg = (keyFn) => {
+    const m = new Map();
+    for (const r of rows) {
+      const k = keyFn(r) || '未分类';
+      const cur = m.get(k) || { name: k, count: 0, ...(canMoney ? { amount: 0, paid: 0 } : {}) };
+      cur.count++;
+      if (canMoney) { cur.amount = round2(cur.amount + (+r.totalAmount || 0)); cur.paid = round2(cur.paid + (+r.paid || 0)); }
+      m.set(k, cur);
+    }
+    return [...m.values()].sort((a, b) => b.count - a.count);
+  };
+  const totalAmount = canMoney ? round2(sum(rows, r => +r.totalAmount || 0)) : undefined;
+  const paidAmount = canMoney ? round2(sum(rows, r => +r.paid || 0)) : undefined;
+  return {
+    totalCount: rows.length,
+    ...(canMoney ? { totalAmount, paidAmount, unpaidAmount: round2(totalAmount - paidAmount) } : {}),
+    byStatus: agg(r => r.status),
+    byDevice: agg(r => [r.deviceName, r.deviceModel].filter(Boolean).join(' · ')),
+    byTechnician: agg(r => r.technician || '未指派'),
+    byFault: agg(r => String(r.faultDesc || '').split(/[；;，,]/)[0].trim() || '未填故障'),
+  };
+}, { perm: ctx => ['sales', 'inv.out', 'finance'].find(p => ctx.perms.has(p)) || 'sales' });
+route('POST', '/api/deliveries/return-from-order', ctx => tx(() => {
+  const b = ctx.body || {};
+  const returnId = str(b.returnId, 64) || fail('请指定销售退货单');
+  const ret = get('salesReturns', returnId) || fail('销售退货单不存在', 404);
+  assertStoreAllowed(ctx, ret.storeId || ret.wh || DEFAULT_WH, '退货运输单');
+  if (ret.status === '已作废') fail('已作废退货单不能生成退货运输单', 409);
+  if (ret.returnDeliveryId && get('deliveries', ret.returnDeliveryId)) return get('deliveries', ret.returnDeliveryId);
+  const srcSale = ret.srcId ? get('sales', ret.srcId) : null;
+  const origDel = srcSale ? list('deliveries').find(d => d.orderId === srcSale.id && d.status !== '已作废') : null;
+  const rd = {
+    id: uid(),
+    no: 'THYS' + today().replace(/-/g, '') + String(list('deliveries').length + 1).padStart(3, '0'),
+    kind: 'return',
+    srcReturnId: ret.id, srcReturnNo: ret.no,
+    orderId: srcSale?.id || ret.srcId || '', orderNo: srcSale?.no || ret.srcNo || '',
+    srcDeliveryId: origDel?.id || '', srcDeliveryNo: origDel?.no || '',
+    customerId: ret.customerId || srcSale?.customerId || '',
+    date: isDate(b.date) ? b.date : today(),
+    driver: str(b.driver, 40) || origDel?.driver || '',
+    plateNo: str(b.plateNo, 30) || origDel?.plateNo || '',
+    freightFee: round2(Math.max(0, Number(b.freightFee || 0))),
+    address: str(b.address, 200) || srcSale?.address || '',
+    remark: str(b.remark, 300) || `关联退货单 ${ret.no}${origDel ? ` / 原送货单 ${origDel.no}` : ''}`,
+    status: '待取货',
+    storeId: ret.storeId || ret.wh || DEFAULT_WH,
+    creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(),
+  };
+  put('deliveries', rd);
+  ret.returnDeliveryId = rd.id;
+  ret.returnDeliveryNo = rd.no;
+  put('salesReturns', ret, { keepVersion: true });
+  audit(ctx, '生成退货运输单', `${rd.no} ← 退货单 ${ret.no}${origDel ? ` / 原送货单 ${origDel.no}` : ''}`);
+  return rd;
+}), { perm: 'sales' });
 route('POST', '/api/repairs', ctx => tx(() => {
   const b = ctx.body || {};
   const deviceName = str(b.deviceName, 100) || fail('请填写维修设备 / 商品名称');
@@ -15101,6 +15184,7 @@ route('POST', '/api/repairs', ctx => tx(() => {
   }
   const date = isDate(b.date) ? b.date : today();
   const wh = pickWh(b.wh);
+  if (getMeta('settings', {}).repairRequireSn && !str(b.serialNo, 80)) fail('系统已开启「维修序列号必填」，请填写设备序列号');
   const parts = cleanRepairParts(ctx, b.parts);
   if (parts.length && !ctx.perms.has('inv.out')) fail('领用维修配件需要「开出库单」权限', 403);
   if (parts.length && needApprove('out') && !ctx.perms.has('inv.approve')) fail('已开启出库审核，维修领料还需要审核权限', 403);
