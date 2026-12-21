@@ -12039,6 +12039,43 @@ route('PUT', '/api/checkdocs/:id', ctx => saveCheck(ctx, ctx.params.id), { perm:
 route('POST', '/api/checkdocs/:id/post', ctx => postCheck(ctx, ctx.params.id), { perm: 'inv.checkpost' });
 route('POST', '/api/checkdocs/:id/void', ctx => voidCheck(ctx, ctx.params.id), { perm: 'inv.check' });
 route('POST', '/api/products/import', ctx => importProducts(ctx), { perm: 'prod.edit' });
+route('POST', '/api/products/variants', ctx => tx(() => {
+  const b = ctx.body || {};
+  const baseSku = str(b.baseSku, 40) || fail('请填写基础编码（SKU 前缀）');
+  const baseName = str(b.baseName, 80) || fail('请填写基础商品名称');
+  const parseList = v => (Array.isArray(v) ? v : String(v || '').split(/[,，、;；\r\n]+/)).map(x => str(x, 30)).filter(Boolean);
+  const colors = [...new Set(parseList(b.colors))];
+  const sizes = [...new Set(parseList(b.sizes))];
+  if (!colors.length && !sizes.length) fail('请至少填写一个颜色或尺码');
+  const cList = colors.length ? colors : [''];
+  const sList = sizes.length ? sizes : [''];
+  if (cList.length * sList.length > 100) fail('单次最多批量生成 100 个颜色/尺码组合');
+  const unit = str(b.unit, 16) || defaultUnit();
+  const category = categoryName(b.category || '', true);
+  const brand = str(b.brand, 40);
+  const groupCode = str(b.variantGroup, 40) || baseSku;
+  const cost = seesCost(ctx.perms) && b.cost !== '' && b.cost != null ? round4(Math.max(0, Number(b.cost) || 0)) : 0;
+  const price = seesSalePrice(ctx.perms) && b.price !== '' && b.price != null ? round4(Math.max(0, Number(b.price) || 0)) : 0;
+  const existingSkus = new Set(list('products').map(p => String(p.sku || '').trim().toLowerCase()));
+  const created = [], skipped = [];
+  for (const color of cList) {
+    for (const size of sList) {
+      const suffix = [color, size].filter(Boolean).join('-');
+      const sku = str(`${baseSku}-${suffix}`, 60);
+      if (existingSkus.has(sku.toLowerCase())) { skipped.push({ sku, color, size, reason: '编码已存在' }); continue; }
+      const p = {
+        id: 'p' + uid(), sku, name: baseName, spec: size || '', color: color || '',
+        variantGroup: groupCode, category, brand, unit, cost, price, stock: 0, wh: {},
+        createdAt: today(),
+      };
+      put('products', p);
+      existingSkus.add(sku.toLowerCase());
+      created.push(p);
+    }
+  }
+  audit(ctx, '批量生成变体商品', `${baseName}（${baseSku}）新建 ${created.length} 个，跳过 ${skipped.length} 个`);
+  return { createdCount: created.length, skippedCount: skipped.length, created, skipped };
+}), { perm: 'prod.edit' });
 route('PUT', '/api/products/:id/cost', ctx => tx(() => {
   const p = get('products', ctx.params.id) || fail('商品不存在', 404);
   const cost = round4(Number(ctx.body.cost));
@@ -14368,6 +14405,86 @@ route('DELETE', '/api/admin/vehicle-logs/:id', ctx => tx(() => {
 }));
 
 /* ---------- #160/#161 序列号提交后修改并同步关联单据与流水 ---------- */
+route('GET', '/api/serials/trace', ctx => {
+  const q = str(ctx.query.get('q') || '', 80);
+  if (!q) fail('请输入要查询的序列号或型号');
+  const ql = q.toLowerCase();
+  const scope = userStoreScope(ctx);
+  const whScope = userWhScope(ctx);
+  const matchSn = s => s && String(s).toLowerCase().includes(ql);
+  const matchedSerials = list('serials').filter(s => matchSn(s.sn) && (!whScope || !s.wh || whScope.has(s.wh))).map(s => {
+    const p = get('products', s.productId) || {};
+    return { ...s, productName: p.name || '', sku: p.sku || '', spec: p.spec || '', whName: s.wh ? whName(s.wh) : '' };
+  });
+  const timeline = [];
+  const docVisible = o => !scope || scope.has(o.storeId || o.wh);
+  const allDocs = list('stockDocs').filter(d => d.status !== '已作废' && docVisible(d));
+  for (const d of allDocs) {
+    const hits = (d.items || []).filter(i => Array.isArray(i.serials) && i.serials.some(matchSn));
+    if (!hits.length) continue;
+    const matchedSns = [...new Set(hits.flatMap(i => (i.serials || []).filter(matchSn)))];
+    const p = get('products', hits[0].productId) || {};
+    let partyName = d.party || '', phone = '', customerId = d.customerId || '';
+    if (d.srcOrderKind === 'sales' && d.srcOrderId) {
+      const so = get('sales', d.srcOrderId);
+      if (so) {
+        customerId = so.customerId || customerId;
+        const c = customerId ? get('customers', customerId) : null;
+        if (c) { partyName = c.name || partyName; phone = c.phone || ''; }
+        if (so.receiver?.phone) phone = so.receiver.phone;
+      }
+    }
+    timeline.push({
+      stage: d.dir === 'in' ? 'inbound' : 'outbound',
+      stageLabel: d.type || (d.dir === 'in' ? '入库' : '出库'),
+      date: d.date || '', refNo: d.no || '', refId: d.id,
+      productId: p.id || '', productName: p.name || '', sku: p.sku || '', spec: p.spec || '',
+      serials: matchedSns, wh: d.wh || '', whName: d.wh ? whName(d.wh) : '',
+      partyName, customerId, phone, srcOrderNo: d.srcOrderNo || '',
+    });
+  }
+  const allRepairs = list('repairOrders').filter(r => r.status !== '已作废' && (!scope || scope.has(r.storeId || r.wh || DEFAULT_WH)) && (matchSn(r.serialNo) || matchSn(r.deviceModel)));
+  allRepairs.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  const repairs = allRepairs.map(r => ({
+    id: r.id, no: r.no, date: r.date || '', status: r.status || '',
+    customerId: r.customerId || '', customerName: r.customerName || '', phone: r.phone || '',
+    deviceName: r.deviceName || '', deviceModel: r.deviceModel || '', serialNo: r.serialNo || '',
+    faultDesc: r.faultDesc || '', diagnosis: r.diagnosis || '', technician: r.technician || '',
+    totalAmount: r.totalAmount || 0, paid: r.paid || 0,
+    parts: (r.parts || []).map(pt => ({ name: pt.name || '', qty: pt.qty || 0, unit: pt.unit || '' })),
+  }));
+  for (const r of repairs) {
+    timeline.push({
+      stage: 'repair', stageLabel: `维修工单（${r.status}）`,
+      date: r.date, refNo: r.no, refId: r.id,
+      productName: r.deviceName, spec: r.deviceModel,
+      serials: r.serialNo ? [r.serialNo] : [],
+      partyName: r.customerName, customerId: r.customerId, phone: r.phone,
+      faultDesc: r.faultDesc, diagnosis: r.diagnosis, parts: r.parts, totalAmount: r.totalAmount,
+    });
+  }
+  const stageOrd = { inbound: 1, outbound: 2, repair: 3 };
+  timeline.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (stageOrd[a.stage] || 9) - (stageOrd[b.stage] || 9));
+  const latestRepair = repairs[0] || null;
+  const latestOut = [...timeline].reverse().find(x => x.stage === 'outbound') || null;
+  const latestIn = [...timeline].reverse().find(x => x.stage === 'inbound') || null;
+  const suggestedCustomer = latestRepair
+    ? { source: 'repair', customerId: latestRepair.customerId, customerName: latestRepair.customerName, phone: latestRepair.phone, deviceName: latestRepair.deviceName, deviceModel: latestRepair.deviceModel, serialNo: latestRepair.serialNo }
+    : latestOut
+      ? { source: 'sales', customerId: latestOut.customerId, customerName: latestOut.partyName, phone: latestOut.phone, deviceName: latestOut.productName, deviceModel: latestOut.spec, serialNo: latestOut.serials[0] || q }
+      : latestIn
+        ? { source: 'inbound', customerId: '', customerName: '', phone: '', deviceName: latestIn.productName, deviceModel: latestIn.spec, serialNo: latestIn.serials[0] || q }
+        : null;
+  return {
+    query: q,
+    matchedSerials,
+    repairs,
+    repeatRepair: repairs.length > 0,
+    repairCount: repairs.length,
+    timeline,
+    suggestedCustomer,
+  };
+}, { perm: ctx => ['inv.view', 'sales', 'purchase', 'inv.out', 'inv.in'].find(p => ctx.perms.has(p)) || 'inv.view' });
 route('PUT', '/api/serials/:id', ctx => tx(() => {
   const rec = get('serials', ctx.params.id) || fail('序列号记录不存在', 404);
   const b = ctx.body || {};

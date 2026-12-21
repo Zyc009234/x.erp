@@ -2020,8 +2020,8 @@ function mountPackEditor(rec) {
   let saleSel = sale0 === baseUnit ? '__base' : ((rows.find(u => u.name === sale0) || {}).id || '__base');
   $('#mform').insertAdjacentHTML('beforeend', `<div class="span2" id="pkBox" style="margin-top:4px;padding-top:14px;border-top:1px solid var(--border);min-width:0">
     <div class="pk-head"><div class="pk-head-l"><b>包装规格与条码</b><span class="sub-t">库存、成本始终按基本单位核算</span></div><button class="btn sm" type="button" id="pkAdd">${ic('plus')}添加包装单位</button></div>
-    <div class="table-wrap" style="width:100%;max-width:100%;min-width:0;overflow-x:auto"><table class="tbl pk-tbl"><colgroup><col style="width:66px"><col style="width:124px"><col style="width:78px"><col><col style="width:94px"><col style="width:104px"><col style="width:44px"></colgroup><thead><tr><th>层级</th><th>单位</th><th>换算</th><th>条码</th><th>售价</th><th>默认</th><th></th></tr></thead><tbody id="pkRows"></tbody></table></div>
-    <p class="sub-t" id="pkHint" style="margin-top:8px"></p></div>`);
+    <div class="table-wrap" style="width:100%;max-width:100%;min-width:0;overflow-x:auto"><table class="tbl pk-tbl" style="min-width:620px"><colgroup><col style="width:66px"><col style="width:124px"><col style="width:78px"><col style="min-width:130px"><col style="width:94px"><col style="width:104px"><col style="width:44px"></colgroup><thead><tr><th>层级</th><th>单位</th><th>换算</th><th>条码</th><th>售价</th><th>默认</th><th></th></tr></thead><tbody id="pkRows"></tbody></table></div>
+    <p class="sub-t" id="pkHint" style="margin-top:8px;white-space:normal;word-break:break-word;line-height:1.55;overflow:visible"></p></div>`);
   const draw = () => {
     const curBaseCode = $('#pkBaseBarcode');
     if (curBaseCode) baseBarcode = curBaseCode.value;
@@ -2374,7 +2374,7 @@ function pageProducts() {
   const co = canCost(), sp = canSalePrice();
   const btns = (customDefs().length?'<button class="btn" data-act="productColumnSettings">扩展列</button>':'') + (isAdmin() ? '<button class="btn" data-act="customFieldManage">字段设置</button>' : '') + `<button class="btn" data-act="priceMonitorModal">1688 行情监控</button><button class="btn" data-act="labelOpen">${ic('tag')}打印标签</button>`
     + (can('inv.export') || isAdmin() ? `<button class="btn" data-act="export" data-id="products">${ic('download')}导出</button>` : '')
-    + (can('prod.edit') ? `<button class="btn" data-act="catManage">${ic('box')}分类</button><button class="btn" data-act="importOpen">${ic('upload')}导入</button>${can('bom') ? `<button class="btn" data-act="bomImport">${ic('upload')}导入 BOM</button>` : ''}<button class="btn primary" data-act="add" data-id="products">${ic('plus')}新增商品</button>` : '');
+    + (can('prod.edit') ? `<button class="btn" data-act="catManage">${ic('box')}分类</button><button class="btn" data-act="importOpen">${ic('upload')}导入</button>${can('bom') ? `<button class="btn" data-act="bomImport">${ic('upload')}导入 BOM</button>` : ''}<button class="btn" data-act="prodVariantModal">${ic('plus')}多色多码建档</button><button class="btn primary" data-act="add" data-id="products">${ic('plus')}新增商品</button>` : '');
   $('#view').innerHTML = pageHead('商品管理', '维护商品档案、规格与安全库存') + `
   <div class="grid g4 mb">
     ${kpi('商品总数', db.products.length, 'box', 'primary')}
@@ -8194,14 +8194,15 @@ function labelHtml(p, f, u) {
   const isQr = !!(ly && ly.enc && ly.enc.kind === 'qr');
   const showName = f.name !== false;
   const is4020 = !!(ly && ly.tpl === 'l4020');
-  const alignCss = is4020 ? ';text-align:center' : '';
+  const centerText = is4020 || !!f.centerAlign;
+  const alignCss = centerText ? ';text-align:center' : '';
   const lbStyle = auto ? ` style="padding:${ly.padY}mm ${ly.padX}mm;gap:${ly.gapMm}mm"` : (is4020 ? ` style="padding:${ly.padY}mm ${ly.padX}mm"` : '');
-  const coStyle = auto ? ` style="font-size:${ly.coPt}pt;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis${alignCss}"` : (is4020 ? ' style="text-align:center"' : '');
-  const nameStyle = auto ? ` style="font-size:${ly.namePt}pt;line-height:${is4020 ? '1.22' : '1.15'};max-height:${(ly.nameMaxLines * (is4020 ? 1.26 : 1.18)).toFixed(2)}em${is4020 ? ';text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis' : ''}"` : (is4020 ? ' style="text-align:center;line-height:1.22;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"' : '');
+  const coStyle = auto ? ` style="font-size:${ly.coPt}pt;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis${alignCss}"` : (centerText ? ' style="text-align:center"' : '');
+  const nameStyle = auto ? ` style="font-size:${ly.namePt}pt;line-height:${is4020 ? '1.22' : '1.15'};max-height:${(ly.nameMaxLines * (is4020 ? 1.26 : 1.18)).toFixed(2)}em${centerText ? ';text-align:center' : ''}${is4020 ? ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis' : ''}"` : (is4020 ? ' style="text-align:center;line-height:1.22;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"' : (centerText ? ' style="text-align:center"' : ''));
   const specStyle = auto
     ? ` style="font-size:${ly.specPt}pt;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis${!showName ? ';font-weight:700;text-align:center' : alignCss}"`
-    : (!showName ? ' style="font-weight:700;text-align:center"' : (is4020 ? ' style="text-align:center"' : ''));
-  const priceStyle = auto ? ` style="font-size:${ly.pricePt}pt;line-height:1.1${alignCss}"` : (is4020 ? ' style="text-align:center"' : '');
+    : (!showName ? ' style="font-weight:700;text-align:center"' : (centerText ? ' style="text-align:center"' : ''));
+  const priceStyle = auto ? ` style="font-size:${ly.pricePt}pt;line-height:1.1${alignCss}"` : (centerText ? ' style="text-align:center"' : '');
   const barStyle = (auto || isQr) ? ` style="height:${ly.barH}mm;margin-top:0"` : '';
   const codeStyle = auto ? ` style="font-size:${ly.codePt}pt;line-height:${is4020 ? '1.15' : '1'}${is4020 ? ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis' : ''}"` : (is4020 ? ' style="line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"' : '');
   const metaStyle = auto ? ` style="font-size:${ly.metaPt}pt;line-height:1.1"` : '';
@@ -8219,6 +8220,30 @@ function labelStyle(tpl) { const [, w, h] = LABELS[tpl], sheet = tpl === 'a4', f
       .lb-meta{font-size:${(6 * fs).toFixed(1)}pt;color:#222;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       ${sheet ? '.sheet{display:grid;grid-template-columns:repeat(3,70mm);grid-auto-rows:37mm;width:210mm}.sheet .lb{border:0}' : ''}`; }
 
+function prodVariantModal() {
+  formModal({
+    title: '多颜色 / 多尺码变体批量建档',
+    size: 'lg',
+    data: { unit: defaultProdUnit(), colors: '', sizes: '' },
+    fields: [
+      { n: 'baseSku', l: '基础编码（SKU 前缀）', req: 1, ph: '如 TS001（将自动生成 TS001-黑-L）' },
+      { n: 'baseName', l: '商品名称', req: 1, ph: '如 纯棉圆领 T 恤' },
+      { n: 'colors', l: '颜色列表（逗号/顿号分隔，选填）', ph: '如 黑,白,藏青', span: 1 },
+      { n: 'sizes', l: '尺码/规格列表（逗号/顿号分隔，选填）', ph: '如 S,M,L,XL,XXL', span: 1 },
+      { n: 'category', l: '分类', type: 'combo', opts: () => catPaths(), ph: '选填' },
+      { n: 'brand', l: '品牌', ph: '选填' },
+      { n: 'unit', l: '基本单位', req: 1 },
+      ...(canCost() ? [{ n: 'cost', l: '统一参考进价', type: 'number' }] : []),
+      ...(seesPrice() ? [{ n: 'price', l: '统一零售价', type: 'number' }] : []),
+    ],
+    okText: '批量生成 SKU',
+    onSubmit: async v => {
+      const r = await api('POST', '/api/products/variants', v);
+      await reload(); render();
+      toast(`已生成 ${r.createdCount} 个变体商品${r.skippedCount ? `（跳过已存在 ${r.skippedCount} 个）` : ''}`);
+    },
+  });
+}
 function labelOpen() {
   const baseSrc = (lists.products && lists.products.last) || db.products;
   const st = typeof getState === 'function' ? getState('products') : null;
@@ -8247,7 +8272,8 @@ function labelOpen() {
       <label class="chk"><input type="checkbox" id="lbCo" ${f.company ? 'checked' : ''}>公司名</label>
       ${seesPrice() ? `<label class="chk"><input type="checkbox" id="lbPrice" ${f.price ? 'checked' : ''}>售价</label>` : ''}
       <label class="chk"><input type="checkbox" id="lbShowDate" ${f.showDate ? 'checked' : ''}>日期</label>
-      <label class="chk"><input type="checkbox" id="lbShowOp" ${f.showOp ? 'checked' : ''}>操作员</label></div></div>
+      <label class="chk"><input type="checkbox" id="lbShowOp" ${f.showOp ? 'checked' : ''}>操作员</label>
+      <label class="chk"><input type="checkbox" id="lbCenter" ${f.centerAlign ? 'checked' : ''}>居中打印（公司名/商品名）</label></div></div>
     <div class="field"><span>日期标注</span><div style="display:flex;gap:6px"><select id="lbDateLabel" class="select" style="width:110px"><option value="打印日期" ${f.dateLabel !== '生产日期' ? 'selected' : ''}>打印日期</option><option value="生产日期" ${f.dateLabel === '生产日期' ? 'selected' : ''}>生产日期</option></select><input type="date" id="lbDate" value="${esc(f.printDate || today())}"></div></div>
     <label class="field"><span>操作员名称</span><input id="lbOp" value="${esc(f.operatorName || ME.name)}" placeholder="如：${esc(ME.name)}"></label></div>
     <div style="display:flex;gap:20px;align-items:flex-start;margin-top:14px;flex-wrap:wrap">
@@ -8260,7 +8286,7 @@ function labelOpen() {
     <p class="sub-t" style="margin-top:12px">默认按打印机 DPI 整数点输出条码并保留左右静区（13 位合法条码可自动用 EAN-13，其余用 Code 128；也可切换为二维码以支持中文或长编码）。没填条码的商品用商品编码；打印前请在打印对话框选对标签纸尺寸并将边距设为「无」。</p></div>
     <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="lbGo">${ic('printer')}打印</button></div>`, 'lg');
   const opts = () => ({tpl:$('#lbTpl').value, mode:$('#lbMode').value, dpi:+$('#lbDpi').value || 203, symbology:$('#lbSym').value, qrScale:+($('#lbQrScale') && $('#lbQrScale').value) || 1, name:$('#lbName').checked, company:$('#lbCo').checked, spec:$('#lbSpec').checked, price:!!($('#lbPrice') && $('#lbPrice').checked),
-    showDate:$('#lbShowDate').checked, dateLabel:$('#lbDateLabel').value, printDate:$('#lbDate').value, showOp:$('#lbShowOp').checked, operatorName:$('#lbOp').value.trim()});
+    showDate:$('#lbShowDate').checked, dateLabel:$('#lbDateLabel').value, printDate:$('#lbDate').value, showOp:$('#lbShowOp').checked, operatorName:$('#lbOp').value.trim(), centerAlign:!!($('#lbCenter') && $('#lbCenter').checked)});
   const picks = () => labels.filter(x=>x.n>0);
   const layouts=new Map(),codes=new Map();
   const cachedLayout=(p,o,u)=>{
@@ -14718,6 +14744,45 @@ function repairView(id) {
   });
   if ($('#rpVoidBtn')) $('#rpVoidBtn').onclick = () => confirmBox('确定作废此维修工单吗？如已领用配件，将自动冲回库存。', () => mutate('POST', `/api/repairs/${o.id}/void`, {}, '维修工单已作废'));
 }
+function serialTraceModal(initialQ = '') {
+  openModal(`${modalHead('序列号 / 型号全链路追溯')}<div class="m-body">
+    <div style="display:flex;gap:8px;margin-bottom:12px">
+      <input id="snTraceQ" class="select" style="flex:1" value="${esc(initialQ)}" placeholder="输入设备序列号（SN）或型号，串联查看采购入库 → 销售客户 → 历次维修记录">
+      <button type="button" class="btn primary" id="snTraceGo">查询追溯</button>
+    </div>
+    <div id="snTraceRes"><div class="sub-t">输入序列号或型号后点击「查询追溯」</div></div>
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
+  const run = async () => {
+    const q = ($('#snTraceQ')?.value || '').trim();
+    if (!q) return toast('请输入序列号或型号', 'error');
+    const box = $('#snTraceRes');
+    box.innerHTML = '<div class="sub-t">正在查询全链路记录…</div>';
+    try {
+      const r = await api('GET', '/api/serials/trace?q=' + encodeURIComponent(q));
+      const parts = [];
+      if (r.repeatRepair) {
+        parts.push(`<div style="padding:10px 12px;border-radius:8px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4);margin-bottom:10px"><b>二次 / 多次送修识别：</b>共检索到 <b>${r.repairCount}</b> 条历史维修记录${r.suggestedCustomer?.customerName ? `，最近客户：<b>${esc(r.suggestedCustomer.customerName)}</b> ${esc(r.suggestedCustomer.phone || '')}` : ''}</div>`);
+      }
+      if (r.matchedSerials.length) {
+        parts.push(`<h4 style="margin:8px 0 6px">序列号档案（${r.matchedSerials.length}）</h4><div class="table-wrap"><table class="tbl compact"><thead><tr><th>序列号</th><th>商品</th><th>规格</th><th>所在仓库</th><th>状态</th></tr></thead><tbody>${r.matchedSerials.map(s => `<tr><td><b>${esc(s.sn)}</b></td><td>${esc(s.productName || '-')}</td><td>${esc(s.spec || '-')}</td><td>${esc(s.whName || '-')}</td><td>${badge(s.status || '在库')}</td></tr>`).join('')}</tbody></table></div>`);
+      }
+      if (r.timeline.length) {
+        parts.push(`<h4 style="margin:12px 0 6px">全链路流转记录（采购入库 → 销售出库 → 维修工单）</h4><div class="table-wrap"><table class="tbl compact"><thead><tr><th>日期</th><th>环节</th><th>单号</th><th>商品 / 设备</th><th>往来单位 / 客户</th><th>明细 / 故障与领料</th></tr></thead><tbody>${r.timeline.map(ev => {
+          const detail = ev.stage === 'repair'
+            ? [ev.faultDesc ? '故障：' + ev.faultDesc : '', ev.diagnosis ? '诊断：' + ev.diagnosis : '', (ev.parts || []).length ? '领料：' + ev.parts.map(pt => `${pt.name}×${pt.qty}${pt.unit}`).join('、') : ''].filter(Boolean).join('；')
+            : [ev.whName ? '仓库：' + ev.whName : '', ev.srcOrderNo ? '关联单：' + ev.srcOrderNo : '', (ev.serials || []).length ? 'SN：' + ev.serials.join('、') : ''].filter(Boolean).join('；');
+          return `<tr><td>${esc(ev.date || '-')}</td><td>${badge(ev.stageLabel, ev.stage === 'repair' ? 'orange plain' : ev.stage === 'outbound' ? 'blue plain' : 'green plain')}</td><td><b>${esc(ev.refNo)}</b></td><td>${esc(ev.productName || '-')}${ev.spec ? ' · ' + esc(ev.spec) : ''}</td><td>${esc(ev.partyName || '-')}${ev.phone ? `<div class="sub-t">${esc(ev.phone)}</div>` : ''}</td><td class="sub-t">${esc(detail || '-')}</td></tr>`;
+        }).join('')}</tbody></table></div>`);
+      } else {
+        parts.push('<div class="empty">未找到该序列号或型号的进销存及维修记录</div>');
+      }
+      box.innerHTML = parts.join('');
+    } catch (e) { box.innerHTML = `<div class="sub-t" style="color:var(--red)">${esc(e.message)}</div>`; }
+  };
+  $('#snTraceGo').onclick = run;
+  $('#snTraceQ').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); run(); } };
+  if (initialQ) run();
+}
 function pageRepairs() {
   const rows = db.repairOrders || [], ok = rows.filter(r => r.status !== '已作废');
   const activeCnt = ok.filter(r => !['已完工', '已交付'].includes(r.status)).length;
@@ -14731,7 +14796,7 @@ function pageRepairs() {
     ${kpi('已完工 / 交付', doneCnt, 'check', 'green')}
     ${kpi('待收维修款', moneyK(totUnpaid), 'wallet', 'blue')}
   </div>
-  <div class="card">${toolbar('repairList', { placeholder: '搜索工单号 / 客户 / 电话 / 设备 / 序列号 / 故障', filters, buttons: `${isAdmin() ? `<button class="btn" id="rpPresetBtn">自定义故障 / 收费项</button>` : ''}<button class="btn primary" id="rpAddBtn">${ic('plus')}新建维修工单</button>` })}<div id="list-repairList"></div></div>`;
+  <div class="card">${toolbar('repairList', { placeholder: '搜索工单号 / 客户 / 电话 / 设备 / 序列号 / 故障', filters, buttons: `<button class="btn" id="rpTraceBtn">${ic('search')}序列号全链路追溯</button>${isAdmin() ? `<button class="btn" id="rpPresetBtn">自定义故障 / 收费项</button>` : ''}<button class="btn primary" id="rpAddBtn">${ic('plus')}新建维修工单</button>` })}<div id="list-repairList"></div></div>`;
   mountList('repairList', {
     rows: () => rows,
     search: r => r.no + (r.customerName || '') + (r.phone || '') + (r.deviceName || '') + (r.serialNo || '') + (r.faultDesc || '') + (r.technician || ''),
@@ -14747,6 +14812,7 @@ function pageRepairs() {
       { t: '操作', r: r => `<div class="ops">${tbtn('流转/详情', 'repairView', r.id, 'primary')}</div>` }
     ]
   });
+  if ($('#rpTraceBtn')) $('#rpTraceBtn').onclick = () => serialTraceModal('');
   if ($('#rpPresetBtn')) $('#rpPresetBtn').onclick = openRepairPresetsModal;
   $('#rpAddBtn').onclick = () => {
     const srcItems = [];
@@ -14775,7 +14841,8 @@ function pageRepairs() {
       <label class="field"><span>维修设备 / 商品 <i>*</i></span><input id="rpDev" placeholder="如：激光打印机、电动车控制器"></label>
       <label class="field"><span>型号 / 规格</span><input id="rpMod" placeholder="选填"></label>
       <label class="field"><span>联系电话</span><input id="rpPhone" placeholder="选填"></label>
-      <label class="field"><span>设备序列号</span><input id="rpSn" placeholder="选填"></label>
+      <label class="field"><span>设备序列号</span><div style="display:flex;gap:6px"><input id="rpSn" placeholder="输入序列号自动识别历史送修/销售记录" style="flex:1"><button type="button" class="btn sm" id="rpSnLookup">查历史</button></div></label>
+      <div id="rpRepeatBox" class="span2" style="display:none"></div>
       <label class="field span2" id="rpSaveCustWrap"><label class="chk"><input type="checkbox" id="rpSaveCust" checked>手填新客户时同步添加到「客户管理 → 新增客户」</label></label>
       <label class="field"><span>维修员</span><select id="rpTechNew"><option value="">${esc(ME.name)}（当前账号）</option>${(db.repairTechnicians || db.employees || []).filter(e=>e.status!=='离职').map(e=>`<option value="${esc(e.id)}">${esc(e.name)} · ${esc(e.no || e.id)}</option>`).join('')}</select></label>
       <label class="field"><span>日期</span><input type="date" id="rpDate" value="${today()}"></label>
@@ -14800,6 +14867,46 @@ function pageRepairs() {
         : '<option value="">-- 该客户暂无历史销售 / 工程单记录 --</option>';
     };
     syncCustWrap(); syncSrcOpts();
+    let snLookupTimer = 0;
+    const runSnLookup = async (explicit = false) => {
+      const q = ($('#rpSn')?.value || '').trim() || (explicit ? ($('#rpMod')?.value || '').trim() : '');
+      const box = $('#rpRepeatBox');
+      if (!box) return;
+      if (!q || q.length < 3) { box.style.display = 'none'; box.innerHTML = ''; return; }
+      try {
+        const r = await api('GET', '/api/serials/trace?q=' + encodeURIComponent(q));
+        if (!r.repeatRepair && !r.suggestedCustomer) {
+          if (explicit) toast('未检索到该序列号/型号的历史维修或销售记录', 'info');
+          box.style.display = 'none'; box.innerHTML = '';
+          return;
+        }
+        const sg = r.suggestedCustomer || {};
+        box.style.display = '';
+        box.innerHTML = `<div style="padding:10px 12px;border-radius:8px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4)">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <div><b>${r.repeatRepair ? `检测到历史送修 ${r.repairCount} 次（二次/多次送修）` : '检测到历史进销存序列号记录'}</b>${sg.customerName ? ` · 客户：<b>${esc(sg.customerName)}</b> ${esc(sg.phone || '')}` : ''}${sg.deviceName ? ` · 设备：${esc(sg.deviceName)}` : ''}</div>
+            <div style="display:flex;gap:6px"><button type="button" class="btn sm primary" id="rpFillHist">一键带出客户与设备</button><button type="button" class="btn sm" id="rpOpenTrace">查看全链路追溯</button></div>
+          </div>
+          ${r.repairs.length ? `<div class="sub-t" style="margin-top:6px">最近维修：${r.repairs.slice(0, 3).map(x => `${esc(x.date)} ${esc(x.no)}（${esc(x.faultDesc || x.status)}）`).join('；')}</div>` : ''}
+        </div>`;
+        if ($('#rpFillHist')) $('#rpFillHist').onclick = () => {
+          if (sg.customerId && byId(db.customers, sg.customerId)) $('#rpCust').value = sg.customerId;
+          if (sg.customerName) $('#rpCName').value = sg.customerName;
+          if (sg.phone) $('#rpPhone').value = sg.phone;
+          if (sg.deviceName) $('#rpDev').value = sg.deviceName;
+          if (sg.deviceModel) $('#rpMod').value = sg.deviceModel;
+          if (sg.serialNo) $('#rpSn').value = sg.serialNo;
+          syncCustWrap(); syncSrcOpts();
+          toast('已自动带出历史客户与设备资料');
+        };
+        if ($('#rpOpenTrace')) $('#rpOpenTrace').onclick = () => serialTraceModal(q);
+      } catch {}
+    };
+    if ($('#rpSnLookup')) $('#rpSnLookup').onclick = () => runSnLookup(true);
+    if ($('#rpSn')) {
+      $('#rpSn').onblur = () => runSnLookup(false);
+      $('#rpSn').oninput = () => { clearTimeout(snLookupTimer); snLookupTimer = setTimeout(() => runSnLookup(false), 450); };
+    }
     $('#rpCust').onchange = e => { const c = byId(db.customers, e.target.value); if (c) { $('#rpCName').value = c.name; if (c.phone) $('#rpPhone').value = c.phone; } sourceRef = ''; syncCustWrap(); syncSrcOpts(); };
     if ($('#rpFromSrc')) $('#rpFromSrc').onchange = e => {
       const idx = e.target.value === '' ? -1 : +e.target.value, x = filteredSrc[idx];
@@ -19786,7 +19893,7 @@ const A = {
   whManage, whEdit: id => { closeModal(); whEdit(id); }, whDel: id => { closeModal(); whDel(id); },
   transferNew: () => transferModal(), transferView: id => { closeModal(); transferView(id); }, transferPrint: id => transferPrint(id), transferVoid: id => { closeModal(); transferVoid(id); },
   expirySave: () => mutate('PUT', '/api/settings/expiry', {days:+$('#expDays').value}, '临期提醒天数已保存'),
-  labelOpen,
+  labelOpen, prodVariantModal,
   repCalc: () => { ui.rep = {days:Math.max(7, +$('#rDays').value || 30), lead:Math.max(0, +$('#rLead').value || 0), cover:Math.max(1, +$('#rCover').value || 14), wh:$('#rWh') ? $('#rWh').value : '', round:$('#rRound').checked}; render(); },
   repGen,
   repExport: () => { const pk = Object.fromEntries(repPicked().map(x => [x.pid, x])); exportCSV('补货建议', ['商品编码', '商品', '当前库存', '安全库存', '日均出库', '在途', '建议补货', '供应商'],
