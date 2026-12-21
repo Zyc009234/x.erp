@@ -1820,7 +1820,23 @@ function saveOrder(ctx, kind, id, noTx = false) {
           cost = tq > 0 ? round6(tv / tq) : null;
         } else cost = null;
       }
-      return { note: str(i.note, 500), productId: p.id, lineId: str(i.lineId, 80) || (legacyKeepLineIds ? prevOrder.items[k]?.lineId : '') || uid(), ...l, price: baseUnitPrice, ...(l.rate ? { uprice: baseUnitPrice*l.rate } : {}), ...(lineDiscount ? { lineDiscount } : {}), ...(srcLineIdx != null && srcLineIdx >= 0 ? { srcLine: srcLineIdx } : {}), cost };
+      let poShipExtra = {};
+      if (kind === 'purchase') {
+        const rawMode = str(i.shipMode, 16);
+        if (rawMode && !['空运', '船运', '陆运', '其他'].includes(rawMode)) fail(`第 ${k + 1} 行不支持的运输方式：${rawMode}`);
+        const etaDate = isDate(i.etaDate) ? i.etaDate : '';
+        const transportNo = str(i.transportNo, 64);
+        const rawFr = i.freight === '' || i.freight == null ? 0 : Number(i.freight);
+        if (!Number.isFinite(rawFr) || rawFr < 0) fail(`第 ${k + 1} 行运费不能为负数`);
+        const lineFr = round2(rawFr);
+        poShipExtra = {
+          ...(rawMode ? { shipMode: rawMode } : {}),
+          ...(etaDate ? { etaDate } : {}),
+          ...(transportNo ? { transportNo } : {}),
+          ...(lineFr > 0 ? { freight: lineFr } : {}),
+        };
+      }
+      return { note: str(i.note, 500), productId: p.id, lineId: str(i.lineId, 80) || (legacyKeepLineIds ? prevOrder.items[k]?.lineId : '') || uid(), ...l, price: baseUnitPrice, ...(l.rate ? { uprice: baseUnitPrice*l.rate } : {}), ...(lineDiscount ? { lineDiscount } : {}), ...(srcLineIdx != null && srcLineIdx >= 0 ? { srcLine: srcLineIdx } : {}), ...poShipExtra, cost };
     });
     if (!items.length) fail('请至少添加一个商品');
     const seenLineIds = new Map();
@@ -11746,8 +11762,12 @@ route('POST','/api/orders/sales/:id/dispatch',ctx=>tx(()=>registerSalesDispatch(
 function purchaseArrivalSummary(po) {
   const items = Array.isArray(po?.items) ? po.items : [];
   const totalKinds = items.length;
-  let arrivedKinds = 0, closedKinds = 0, partialKinds = 0, totalQty = 0, arrivedQty = 0, pendingQty = 0;
+  const batchShipMode = po?.batchId ? (get('purchaseBatches', po.batchId)?.shipMode || '') : '';
+  let arrivedKinds = 0, closedKinds = 0, partialKinds = 0, totalQty = 0, arrivedQty = 0, pendingQty = 0, overdueLines = 0;
   const remainingLines = [];
+  const shipModeMap = new Map();
+  const td = today();
+  const activePo = !['已作废', '已驳回'].includes(po?.status);
   for (let idx = 0; idx < items.length; idx++) {
     const it = items[idx];
     const p = get('products', it.productId);
@@ -11756,9 +11776,22 @@ function purchaseArrivalSummary(po) {
     const pend = round4(+it.pendingQty || 0);
     const isLineClosed = !!(it.lineClosed || po.earlyClosed);
     const rem = isLineClosed ? 0 : round4(Math.max(0, req - done - pend));
+    const inTransit = isLineClosed ? 0 : round4(Math.max(0, req - done));
+    const effMode = it.shipMode || batchShipMode || '';
+    const effEta = it.etaDate || po.expectedDate || '';
+    const lineOverdue = activePo && !isLineClosed && inTransit > 1e-6 && !!effEta && effEta < td;
+    if (lineOverdue) overdueLines++;
     totalQty = round4(totalQty + req);
     arrivedQty = round4(arrivedQty + Math.min(req, done));
     pendingQty = round4(pendingQty + pend);
+    if (effMode) {
+      const m = shipModeMap.get(effMode) || { mode: effMode, totalQty: 0, arrivedQty: 0, inTransitQty: 0, overdueQty: 0 };
+      m.totalQty = round4(m.totalQty + req);
+      m.arrivedQty = round4(m.arrivedQty + Math.min(req, done));
+      m.inTransitQty = round4(m.inTransitQty + inTransit);
+      if (lineOverdue) m.overdueQty = round4(m.overdueQty + inTransit);
+      shipModeMap.set(effMode, m);
+    }
     if (req > 0 && done >= req - 1e-6) arrivedKinds++;
     else if (isLineClosed) closedKinds++;
     else if (done > 1e-6) partialKinds++;
@@ -11767,6 +11800,7 @@ function purchaseArrivalSummary(po) {
         lineIndex: idx, lineId: it.lineId || String(idx), productId: it.productId,
         unit: p?.unit || it.unit || '', packageUnit: it.unit || p?.unit || '', rate: +it.rate || 1,
         orderedQty: req, arrivedQty: done, pendingQty: pend, remainingQty: rem,
+        shipMode: effMode, etaDate: it.etaDate || '', transportNo: it.transportNo || '', overdue: lineOverdue,
         diffReason: it.lastDiffReason || '',
       });
     }
@@ -11776,9 +11810,9 @@ function purchaseArrivalSummary(po) {
   const allArrived = totalKinds > 0 && arrivedKinds >= totalKinds && pendingQty <= 1e-6;
   const allClosedOrArrived = totalKinds > 0 && (arrivedKinds + closedKinds) >= totalKinds && pendingQty <= 1e-6;
   const isDone = (po.status === '已入库' && pendingQty <= 1e-6) || allClosedOrArrived;
-  const overdue = !isDone && !['已作废', '已驳回'].includes(po.status) && !!po.expectedDate && po.expectedDate < today();
+  const overdue = overdueLines > 0 || (!isDone && activePo && !!po.expectedDate && po.expectedDate < td);
   const arrivalStatus = allArrived ? 'arrived' : allClosedOrArrived ? 'closed' : overdue ? 'overdue' : (arrivedKinds > 0 || partialKinds > 0 || arrivedQty > 0) ? 'partial' : 'pending';
-  return { totalKinds, arrivedKinds, closedKinds, partialKinds, kindArrivalPct, totalQty, arrivedQty, pendingQty, qtyArrivalPct, overdue, arrivalStatus, remainingLines };
+  return { totalKinds, arrivedKinds, closedKinds, partialKinds, kindArrivalPct, totalQty, arrivedQty, pendingQty, qtyArrivalPct, overdue, overdueLines, arrivalStatus, shipModeSummary: [...shipModeMap.values()], remainingLines };
 }
 function receivePurchaseOrder(ctx, poId) {
   const work = () => {
@@ -16335,7 +16369,12 @@ function landedAllocWeights(items, method) {
 }
 function uxLandedCost(ctx,kind,items,old,src){
  const b=ctx.body;if(kind!=='purchase')return gap.priceOrder(ctx,kind,items,old,src);
- const amount=Number(b.landedCost??old?.landedCost??0),method=b.landedMethod||old?.landedMethod||'amount';if(!Number.isFinite(amount)||amount<0||!LANDED_METHODS.includes(method))fail('运杂费或分摊方式不正确');
+ const lineFreightSum=round2(items.reduce((s,i)=>s+(+i.freight||0),0));
+ const hasExplicitLanded=b.landedCost!==undefined&&b.landedCost!==''&&b.landedCost!==null;
+ const autoLineFreight=!hasExplicitLanded&&lineFreightSum>0;
+ const amount=autoLineFreight?lineFreightSum:Number(b.landedCost??old?.landedCost??0);
+ const method=autoLineFreight?'line':(b.landedMethod||old?.landedMethod||'amount');
+ if(!Number.isFinite(amount)||amount<0||!LANDED_METHODS.includes(method))fail('运杂费或分摊方式不正确');
  const cost=gap.money.cents(amount);if(cost&&(!seesCost(ctx.perms)))fail('登记入库运杂费需要成本权限',403);
  const data=gap.priceOrder(cost?{...ctx,body:{...b,taxMode:b.taxMode&&b.taxMode!=='legacy'?b.taxMode:'inclusive'}}:ctx,kind,items,old,src);
  if(cost){
