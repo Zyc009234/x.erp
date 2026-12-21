@@ -1411,12 +1411,26 @@ function filterSearchableOpts(opts, query, limit = 80) {
   }
   return { items: matched.slice(0, limit), total: matched.length };
 }
-function fselectHtml({ name = '', id = '', value = '', opts = [], ph = '输入编码 / 名称 / 规格搜索…', dis = '', extraAttrs = '' } = {}) {
+function srcOrderSearchOpts(srcKind, orders) {
+  return [['', '不关联订单', '不关联订单'], ...(orders || []).map(o => {
+    const party = partyName(srcKind, o);
+    const left = sum(o.items, i => lineLeftQty(srcKind, o, i));
+    const label = `${o.no} · ${party} · 未执行 ${left}`;
+    const prodMeta = (o.items || []).flatMap(i => {
+      const p = byId(db.products, i.productId);
+      return p ? [p.sku, p.name, p.spec, p.barcode] : [i.productName, i.sku, i.spec];
+    });
+    const meta = [o.no, party, o.date, o.remark, ...prodMeta].filter(Boolean).join(' ');
+    return [o.id, label, meta];
+  })];
+}
+function fselectHtml({ name = '', id = '', value = '', opts = [], ph = '输入编码 / 名称 / 规格搜索…', dis = '', extraAttrs = '', emptyText = '', moreHint = '' } = {}) {
   const norm = (opts || []).map(o => Array.isArray(o)
     ? { v: String(o[0] ?? ''), l: String(o[1] ?? o[0] ?? ''), s: String(o[2] ?? o[1] ?? '') }
     : { v: String(o ?? ''), l: String(o ?? ''), s: String(o ?? '') });
   const cur = norm.find(o => o.v === String(value ?? '')) || null;
-  return `<div class="pcombo fselect" data-fselect="${esc(name || id)}"><input type="hidden"${id ? ` id="${esc(id)}"` : ''}${name ? ` name="${esc(name)}"` : ''} value="${esc(cur ? cur.v : '')}" ${extraAttrs}><input type="text" class="fselect-in" value="${esc(cur ? cur.l : '')}" placeholder="${esc(ph)}" autocomplete="off" ${dis}>${dis ? '' : '<button type="button" class="pcombo-clr fselect-tog" tabindex="-1" aria-label="展开选项">▾</button>'}<div class="pcombo-drop"></div><span class="fselect-data" hidden>${esc(JSON.stringify(norm))}</span></div>`;
+  const curText = cur && cur.v !== '' ? cur.l : '';
+  return `<div class="pcombo fselect" data-fselect="${esc(name || id)}"${emptyText ? ` data-empty="${esc(emptyText)}"` : ''}${moreHint ? ` data-more="${esc(moreHint)}"` : ''}><input type="hidden"${id ? ` id="${esc(id)}"` : ''}${name ? ` name="${esc(name)}"` : ''} value="${esc(cur ? cur.v : '')}" ${extraAttrs}><input type="text" class="fselect-in" value="${esc(curText)}" placeholder="${esc(ph)}" autocomplete="off" ${dis}>${dis ? '' : '<button type="button" class="pcombo-clr fselect-tog" tabindex="-1" aria-label="展开选项">▾</button>'}<div class="pcombo-drop"></div><span class="fselect-data" hidden>${esc(JSON.stringify(norm))}</span></div>`;
 }
 function fieldHtml(f, d) {
   const defVal = typeof f.def === 'function' ? f.def() : f.def;
@@ -1546,17 +1560,19 @@ function wireFormCombos(root) {
         if (typeof els[active].scrollIntoView === 'function') els[active].scrollIntoView({ block: 'nearest' });
       } else inp.removeAttribute('aria-activedescendant');
     };
+    const emptyMsg = box.dataset.empty || '未找到匹配商品，请换个关键词';
+    const moreMsg = box.dataset.more || '继续输入编码/名称/规格缩小范围…';
     const draw = (showAll = false) => {
       const kw = showAll ? '' : inp.value.trim();
       const { items, total } = filterSearchableOpts(opts, kw, 80);
       rendered = items;
       if (!items.length) {
-        drop.innerHTML = '<div class="pcombo-opt" style="color:var(--muted);cursor:default">未找到匹配商品，请换个关键词</div>';
+        drop.innerHTML = `<div class="pcombo-opt" style="color:var(--muted);cursor:default">${esc(emptyMsg)}</div>`;
         active = -1;
       } else {
         const curV = hid.value;
         drop.innerHTML = items.map((o, i) => `<div role="option" aria-selected="false" id="${drop.id}-opt-${i}" class="pcombo-opt${o.v === curV ? ' on' : ''}" data-val="${esc(o.v)}"><b>${esc(o.l)}</b></div>`).join('')
-          + (total > items.length ? `<div class="pcombo-opt" style="color:var(--muted);font-size:12px;cursor:default">显示前 ${items.length} / 共 ${total} 项，继续输入编码/名称/规格缩小范围…</div>` : '');
+          + (total > items.length ? `<div class="pcombo-opt" style="color:var(--muted);font-size:12px;cursor:default">显示前 ${items.length} / 共 ${total} 项，${esc(moreMsg)}</div>` : '');
         active = (!showAll && kw) ? 0 : items.findIndex(o => o.v === curV);
       }
       inp.setAttribute('aria-expanded', 'true');
@@ -1568,7 +1584,7 @@ function wireFormCombos(root) {
       const item = byVal.get(String(val ?? ''));
       const prev = hid.value;
       hid.value = item ? item.v : '';
-      inp.value = item ? item.l : '';
+      inp.value = item && item.v !== '' ? item.l : '';
       inp.classList.remove('err');
       close();
       if (hid.value !== prev) hid.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1578,7 +1594,7 @@ function wireFormCombos(root) {
       if (e.key === 'Escape') {
         if (drop.classList.contains('open')) { e.preventDefault(); e.stopPropagation(); }
         const cur = byVal.get(hid.value);
-        inp.value = cur ? cur.l : '';
+        inp.value = cur && cur.v !== '' ? cur.l : '';
         close();
         return;
       }
@@ -1597,8 +1613,10 @@ function wireFormCombos(root) {
     inp.addEventListener('focus', () => { clearTimeout(blurT); draw(true); });
     inp.addEventListener('click', () => { clearTimeout(blurT); draw(true); });
     inp.addEventListener('input', () => {
+      const prev = hid.value;
       const cur = byVal.get(hid.value);
       if (!cur || inp.value.trim() !== cur.l) hid.value = '';
+      if (prev && !hid.value && !inp.value.trim()) hid.dispatchEvent(new Event('change', { bubbles: true }));
       inp.classList.remove('err');
       draw(false);
     });
@@ -1606,7 +1624,7 @@ function wireFormCombos(root) {
       blurT = setTimeout(() => {
         close();
         const cur = byVal.get(hid.value);
-        if (cur) inp.value = cur.l;
+        if (cur) inp.value = cur.v !== '' ? cur.l : '';
       }, 160);
     });
     drop.addEventListener('mousedown', e => e.preventDefault());
@@ -3787,7 +3805,7 @@ function docModal(dir, productId, type0, src, editDoc) {
   openModal(`${modalHead((editDoc ? '修改' : src ? '重开' : '新建') + docTitle(dir) + (editDoc ? ' · ' + editDoc.no : ''))}
   <div class="m-body"><div class="form-grid">
     <label class="field"><span>${dir === 'in' ? '入库' : '出库'}类型 <i>*</i></span><select id="dType">${types.map(t => `<option ${t === type0 ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
-    <label class="field" id="dSrcField" style="display:none"><span>来源订单（只显示还有未执行数量的单）</span><select id="dSrc"><option value="">不关联订单</option></select></label>
+    <div class="field" id="dSrcField" style="display:none"><span>来源订单（只显示还有未执行数量的单）</span><div id="dSrcWrap"></div></div>
     <label class="field"><span>单据日期${can('inv.backdate') ? '' : '（仅限当天）'}</span><input type="date" id="dDate" value="${editDoc ? editDoc.date : today()}" max="${today()}" ${can('inv.backdate') ? '' : 'disabled'}></label>
     <label class="field"><span>${docPartyLabel(dir)}${dir === 'out' ? ' / 领用部门' : ''}</span><input id="dParty" data-combo="party" autocomplete="off" placeholder="${dir === 'out' ? '客户名称或领用部门（可直接输入）' : '可直接输入'}" value="${esc(pre ? pre.party : '')}"></label>
     <label class="field"><span>${dir === 'out' ? '经手人 / 领用人' : '经手人'}</span><input id="dHandler" value="${esc(pre ? pre.handler : ME.name)}"></label>
@@ -3819,14 +3837,31 @@ function docModal(dir, productId, type0, src, editDoc) {
     ? db.sales.filter(o => ((o.status === '待发货' || (!orderApproveOn('sales') && o.status === '待审核')) && o.items.some(i => lineLeftQty('sales', o, i) > 0.0001)) || (editDoc && o.id === editDoc.srcOrderId))
     : db.purchases.filter(o => ((o.status === '已审核' || (!orderApproveOn('purchase') && o.status === '待审核')) && o.items.some(i => lineLeftQty('purchase', o, i) > 0.0001)) || (editDoc && o.id === editDoc.srcOrderId));
   const drawSource = () => {
-    const field = $('#dSrcField'), sel = $('#dSrc');
+    const field = $('#dSrcField'), wrap = $('#dSrcWrap');
     const use = $('#dType').value === srcType;
     const autoBox = $('#dAutoSaleBox');
     if (autoBox) autoBox.style.display = use && !draft.srcOrderId ? '' : 'none';
-    if (!field || !sel) return;
-    field.style.display = use && srcOrders().length ? '' : 'none';
-    if (!use || !srcOrders().length) { draft.srcOrderId = ''; draft.srcOrderKind = ''; if (autoBox) autoBox.style.display = use ? '' : 'none'; return; }
-    sel.innerHTML = '<option value="">不关联订单</option>' + srcOrders().map(o => `<option value="${o.id}" ${o.id === draft.srcOrderId ? 'selected' : ''}>${esc(o.no)} · ${esc(partyName(srcKind, o))} · 未执行 ${sum(o.items, i => lineLeftQty(srcKind, o, i))}</option>`).join('');
+    if (!field || !wrap) return;
+    const list = srcOrders();
+    field.style.display = use && list.length ? '' : 'none';
+    if (!use || !list.length) { draft.srcOrderId = ''; draft.srcOrderKind = ''; wrap.innerHTML = ''; if (autoBox) autoBox.style.display = use ? '' : 'none'; return; }
+    if (draft.srcOrderId && !list.some(o => o.id === draft.srcOrderId)) { draft.srcOrderId = ''; draft.srcOrderKind = ''; }
+    wrap.innerHTML = fselectHtml({
+      id: 'dSrc',
+      value: draft.srcOrderId || '',
+      opts: srcOrderSearchOpts(srcKind, list),
+      ph: '不关联订单（输入单号 / 往来单位 / 商品搜索…）',
+      emptyText: '未找到匹配订单，请换个关键词',
+      moreHint: '继续输入单号/往来单位/商品缩小范围…',
+    });
+    wireFormCombos(wrap);
+    const sel = $('#dSrc');
+    if (sel) sel.onchange = e => {
+      fillSource(e.target.value);
+      syncSourceWarehouse();
+      if (autoBox) autoBox.style.display = $('#dType').value === srcType && !draft.srcOrderId ? '' : 'none';
+      renderItems();
+    };
   };
   const fillSource = id => {
     const o = id && byId(db[srcKind === 'sales' ? 'sales' : 'purchases'], id); draft.srcOrderId = o ? o.id : ''; draft.srcOrderKind = o ? srcKind : '';
@@ -3852,7 +3887,6 @@ function docModal(dir, productId, type0, src, editDoc) {
     if (fixed) draft.wh = fixed;
   };
   if ($('#dType')) $('#dType').onchange = () => { drawSource(); syncSourceWarehouse(); renderItems(); };
-  if ($('#dSrc')) $('#dSrc').onchange = e => { fillSource(e.target.value); syncSourceWarehouse(); renderItems(); };
   drawSource(); syncSourceWarehouse();
   // 运费估算：地址或明细变了 0.5 秒后向服务端要报价（服务端识别省份、按商品重量算）
   let estTimer = 0, estSeq = 0;
@@ -9828,6 +9862,7 @@ function orderOps(kind, o) {
   const canRet = ORD[kind + 'Return'] && (ORD[kind + 'Return'].srcOk.includes(o.status) || o.status !== '已作废' && (o.items || []).some(i => (i.fulfilledQty || 0) > 0)) && can(kind);
   const cancellable = !orderHasDocs(o) && (C.src ? o.status === C.statuses[0] : kind === 'sales' ? o.status === '待发货' : ['待审核', '已驳回', '已审核'].includes(o.status));
   if (kind === 'sales') {
+    b.push(tbtn('查看', 'orderView', id));
     if (o.status === '待审核') {
       if (!orderApproveOn('sales') && can('inv.out')) b.push(tbtn('发货', 'ship', id, 'primary'));
       else if (orderApproveOn('sales') && (isAdmin() || can('sales.approve') || can('inv.approve'))) b.push(tbtn('审核', 'approve', id, 'primary'));
@@ -9846,7 +9881,6 @@ function orderOps(kind, o) {
       if (needPay) b.push(tbtn(C.payWord, 'pay', id), tbtn('组合收款', 'uxMixed', id));
       if (canRet) b.push(tbtn('退货', 'orderReturn', id));
     }
-    b.push(tbtn('查看', 'orderView', id));
     b.push(tbtn('复制复购', 'uxCopyOrder', id));
     if (o.status !== '已作废') b.push(tbtn('生成销售合同', 'generateSalesContract', o.id));
     if (['待审核', '待发货'].includes(o.status) && !o.earlyClosed && can('purchase')) b.push(tbtn('直转采购单', 'salesDirectPurchase', o.id));
