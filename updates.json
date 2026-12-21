@@ -1,58 +1,57 @@
 {
   "schema": 1,
-  "latest": "3.0.4",
+  "latest": "3.0.5",
   "notes": [
-    "单账套多门店共享仓开关（#99）：支持多门店共用同一份实时库存，出入库单据、库存流水、批次/序列号与盘点单按门店严格隔离",
-    "采购单空运/船运数量拆分与在途追踪（#100）：支持行级运输方式、一键拆为空运/船运两行（数量/折扣/运费严格守恒）、行级预计到货日逾期提醒、独立运单号/柜号与独立运费",
-    "多颜色多尺码变体批量建档（#103）、待办重复周期（#104）、维修二次送修识别/序列号全链路追溯/SN 必填扫码统计（#105/#115）、单据附件按页筛选（#106）",
-    "往来对账单同时显示销售/采购日期与出库/入库日期（#107）；支持多笔同单位同币种订单共用同一张发票，重复同号智能追加关联并精准分摊（#108）",
-    "1688 浏览器插件登录态自动采价与一键批量刷新（#109）；商品与采购单带图导出/打印（#116）；来源订单可搜索下拉、销售列表查看置首、退货关联配送单、农事草稿修改与 59 项审计加固（#110-#114）"
+    "修复商品导入与新建商品填写的「期初库存」在收发存报表与库存明细账中被误记入「本期入库」的缺陷（#120），严格归入「期初结存」与「年初库存」",
+    "收发存汇总勾选「按大类归集」后点「打印」支持同步打印大类汇总表（每大类商品数及期初/入库/出库/期末数量金额，混单位不乱加、金额严格加总）；未勾选时保持原按商品明细打印",
+    "新增所有人通用的商品分类模板下载、预览校验批量导入与安全确认批量删除（#118），并支持按两位数字编码前缀自动归集至已有一级大类（如 270104-剪刀 → 二十七、工具 / 27、工具）",
+    "完成单用户/单行业定制通用化改造 P0+P1（#121）：新人民币账套不再强塞 GCash（切 PHP 自动补建、其他账套可手动添加）；多币种期初成本/工资/财务/电商全面通用化；33 大类预设折叠至行业预设区；外部比价监控文案通用化；未开农业模块隐藏农产品收购"
   ],
   "packages": {
     "fnos": {
-      "version": "3.0.4",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.4/xerp-3.0.4.fpk",
-      "sha256": "d1a199d85e5fbcfa07ba1b44447257d426c7feaebc81d6f348fc5ed1596981e9",
-      "size": 2234324,
-      "file": "xerp-3.0.4.fpk",
+      "version": "3.0.5",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.5/xerp-3.0.5.fpk",
+      "sha256": "8747a40cda4b096f3b28e7bb851a6ff04bc9dd20cbc776d5edc97d720bcd6eab",
+      "size": 2242252,
+      "file": "xerp-3.0.5.fpk",
       "kind": "fpk"
     },
     "windows": {
-      "version": "3.0.4",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.4/xerp-3.0.4-windows-x64-setup.exe",
-      "sha256": "70912be5b324cdc46b659b6bb4e59f4543c5cde0444e850caa6bb00750114597",
-      "size": 24779068,
-      "file": "xerp-3.0.4-windows-x64-setup.exe",
+      "version": "3.0.5",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.5/xerp-3.0.5-windows-x64-setup.exe",
+      "sha256": "3e10e4912aaf8da056f85e6566711aba62858476a4e544def4d8127366a5b469",
+      "size": 24779384,
+      "file": "xerp-3.0.5-windows-x64-setup.exe",
       "kind": "exe"
     },
     "android": {
-      "version": "3.0.4",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.4/xerp-3.0.4-android.apk",
-      "sha256": "f2450aa8debf11dad35ef3b18c3f992a619994aedc1d8a0b2f71f5340924bf73",
+      "version": "3.0.5",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.5/xerp-3.0.5-android.apk",
+      "sha256": "444d8136ed36fef7c905a443d6a2bf0137c64773c0bba2d52c0c2fb5652f03a8",
       "size": 287521,
-      "file": "xerp-3.0.4-android.apk",
+      "file": "xerp-3.0.5-android.apk",
       "kind": "apk",
-      "versionCode": 30004
+      "versionCode": 30005
     },
     "scanner": {
-      "version": "3.0.4",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.4/xerp-scanner-3.0.4-android.apk",
-      "sha256": "03d8253874fa8b131afc92bc186fb31ce024c88cb6e1ead88f0eb60e419af44d",
+      "version": "3.0.5",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.5/xerp-scanner-3.0.5-android.apk",
+      "sha256": "d7907a2d9fa86ca6b81e4f8d3d39d2c7041260c9f09c95d0c84da7ee58986c59",
       "size": 799592,
-      "file": "xerp-scanner-3.0.4-android.apk",
+      "file": "xerp-scanner-3.0.5-android.apk",
       "kind": "apk",
-      "versionCode": 30004
+      "versionCode": 30005
     },
     "docker": {
-      "version": "3.0.4",
+      "version": "3.0.5",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:3.0.4",
+      "image": "ghcr.io/zyc009234/xerp:3.0.5",
       "offline": [
-        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.4/xerp-3.0.4-docker-amd64.tar.gz",
-        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.4/xerp-3.0.4-docker-arm64.tar.gz"
+        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.5/xerp-3.0.5-docker-amd64.tar.gz",
+        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.5/xerp-3.0.5-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }
   },
-  "publishedAt": "2026-12-22T00:08:00+08:00"
+  "publishedAt": "2026-12-22T03:15:00+08:00"
 }

@@ -253,6 +253,17 @@
               "size": 2234324
             }
           }
+        },
+        "3.0.5": {
+          "changelog": "v3.0.5：修复期初库存收发存误记本期入库(#120)、收发存按大类归集同步打印大类汇总、通用商品分类模板与批量导入删除(#118)、编码前缀通用大类归集、P0+P1通用化改造(#121)及AI知识库与中转持久化计数同步。",
+          "updated_at": "2026-12-21T19:15:00Z",
+          "packages": {
+            "all": {
+              "download_url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.5/xerp-3.0.5.fpk",
+              "sha256": "8747a40cda4b096f3b28e7bb851a6ff04bc9dd20cbc776d5edc97d720bcd6eab",
+              "size": 2242252
+            }
+          }
         }
       }
     }
