@@ -2,27 +2,30 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>x.erp 订单一键导入</title>
+<title>x.erp 电商与 1688 采价助手</title>
 <style>
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; width: 420px; margin: 0; padding: 14px; color: #1f2937; background: #f8fafc; font-size: 13px; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; width: 430px; margin: 0; padding: 14px; color: #1f2937; background: #f8fafc; font-size: 13px; }
   h2 { margin: 0 0 10px; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
   .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
   label { display: block; margin-bottom: 8px; }
   label span { display: block; font-size: 12px; color: #6b7280; margin-bottom: 3px; }
-  input { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 12px; }
-  .row { display: flex; gap: 8px; align-items: center; }
+  label.chk { display: flex; align-items: center; gap: 6px; margin: 8px 0 0; cursor: pointer; font-size: 12px; color: #374151; }
+  label.chk input { width: auto; }
+  input, select { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 12px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   button { padding: 6px 12px; border-radius: 6px; border: 1px solid #d1d5db; background: #fff; cursor: pointer; font-size: 12px; }
   button.primary { background: #4f46e5; color: #fff; border-color: #4f46e5; }
+  button.orange { background: #ea580c; color: #fff; border-color: #ea580c; }
   button:disabled { opacity: .5; cursor: not-allowed; }
-  .status { font-size: 12px; margin-top: 6px; color: #4b5563; }
-  .ok { color: #059669; } .err { color: #dc2626; }
+  .status { font-size: 12px; margin-top: 6px; color: #4b5563; line-height: 1.45; }
+  .ok { color: #059669; } .err { color: #dc2626; } .warn { color: #d97706; }
   table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 8px; }
   th, td { border-bottom: 1px solid #e5e7eb; padding: 4px; text-align: left; }
   .scroll { max-height: 220px; overflow: auto; }
 </style>
 </head>
 <body>
-  <h2><span>x.erp 订单一键导入</span><small style="color:#6b7280;font-weight:400">淘宝 / 拼多多</small></h2>
+  <h2><span>x.erp 电商助手</span><small style="color:#6b7280;font-weight:400">淘宝/拼多多导入 · 1688 采价</small></h2>
   <div class="card">
     <label><span>x.erp 服务器地址（如 http://192.168.1.10:8686）</span><input id="serverUrl" placeholder="http://127.0.0.1:8686"></label>
     <label><span>插件专用令牌（在 x.erp 系统设置 → 数据 → 浏览器插件令牌生成）</span><input id="token" type="password" placeholder="xerp_pt_..."></label>
@@ -32,6 +35,29 @@
     </div>
     <div id="connStatus" class="status"></div>
   </div>
+
+  <div class="card">
+    <div class="row" style="margin-bottom:6px">
+      <b>1688 价格监控采价</b>
+      <small id="pmCount" style="color:#6b7280;margin-left:auto"></small>
+    </div>
+    <div class="row">
+      <button id="grab1688Btn" class="orange">读取当前 1688 页报价</button>
+      <button id="batch1688Btn" style="margin-left:auto">一键刷新全部监控</button>
+    </div>
+    <label class="chk"><input type="checkbox" id="autoSync1688" checked>浏览 1688 商品页时自动回推已监控报价</label>
+    <div id="bind1688Box" style="display:none;margin-top:8px;padding-top:8px;border-top:1px solid #e5e7eb">
+      <div id="bind1688Info" class="status" style="margin-top:0;margin-bottom:6px"></div>
+      <div class="row" style="margin-bottom:6px">
+        <input id="prodSearch1688" placeholder="搜本库商品编码 / 名称 / 规格…" style="flex:1">
+        <button id="prodSearchBtn">搜索</button>
+      </div>
+      <select id="prodSelect1688" style="margin-bottom:6px"><option value="">请选择要关联的本库商品…</option></select>
+      <button id="bind1688SaveBtn" class="primary" style="width:100%">关联商品并加入 1688 监控</button>
+    </div>
+    <div id="status1688" class="status"></div>
+  </div>
+
   <div class="card" id="previewCard" style="display:none">
     <div class="row">
       <b id="previewTitle">待推送订单</b>

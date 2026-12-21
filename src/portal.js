@@ -804,6 +804,24 @@ const server = http.createServer(async (req, res) => {
     const company = sess ? companyById(sess.company_id) : null;
     if (p.startsWith('/api/')) {
       if (p === '/api/ping' || p.startsWith('/api/public/')) return proxy(req, res, company || ensureDefaultCompany(), null);
+      if (p.startsWith('/api/plugin/') || p === '/api/ecommerce/plugin-ping' || p === '/api/ecommerce/plugin-import') {
+        const hAuth = String(req.headers.authorization || '');
+        const rawTok = String(req.headers['x-plugin-token'] || (hAuth.startsWith('Bearer xerp_pt_') ? hAuth.slice(7) : '')).trim();
+        let target = company || ensureDefaultCompany();
+        if (rawTok.startsWith('xerp_pt_')) {
+          const h = crypto.createHash('sha256').update(rawTok).digest('hex');
+          for (const c of reg.prepare('SELECT * FROM companies WHERE enabled = 1').all()) {
+            if (!fs.existsSync(path.join(c.dir, 'erp.db'))) continue;
+            const db = companyDb(c);
+            try {
+              const row = db.prepare("SELECT value FROM meta WHERE key = 'settings'").get();
+              const s = row ? JSON.parse(row.value) : {};
+              if (Array.isArray(s.pluginTokens) && s.pluginTokens.some(t => !t.revoked && t.hash === h)) { target = c; break; }
+            } catch {} finally { db.close(); }
+          }
+        }
+        return proxy(req, res, target, null);
+      }
       if (!sess || !company) return json(res, 401, { error: '登录已失效，请重新登录' });
       if(req.headers['x-xerp-company'] && req.headers['x-xerp-company']!==encodeURIComponent(company.code))
         return json(res,409,{error:'其他页面已切换公司，请刷新并确认当前公司后重试'});

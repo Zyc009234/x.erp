@@ -1,22 +1,33 @@
 {
   "manifest_version": 3,
-  "name": "x.erp 订单一键导入助手（淘宝 / 拼多多）",
-  "version": "1.0.0",
-  "description": "在淘宝卖家中心与拼多多商家后台一键抓取当前页订单并安全推送至本地/NAS x.erp 销售订单。",
-  "permissions": ["activeTab", "storage", "scripting"],
+  "name": "x.erp 电商助手（订单导入 + 1688 价格采价）",
+  "version": "1.1.0",
+  "description": "淘宝/拼多多订单一键导入 + 1688 商品页登录态自动读价回推与一键批量刷新报价，复用 x.erp 可吊销插件令牌。",
+  "permissions": ["activeTab", "storage", "scripting", "tabs"],
   "host_permissions": [
     "https://*.taobao.com/*",
     "https://*.tmall.com/*",
     "https://*.pinduoduo.com/*",
     "https://*.yangkeduo.com/*",
+    "https://*.1688.com/*",
     "http://*/*",
     "https://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://detail.1688.com/offer/*",
+        "https://m.1688.com/offer/*"
+      ],
+      "js": ["1688-parser.js", "content-1688.js"],
+      "run_at": "document_idle"
+    }
   ],
   "background": {
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "x.erp 订单一键导入",
+    "default_title": "x.erp 电商与 1688 采价助手",
     "default_popup": "popup.html"
   }
 }
