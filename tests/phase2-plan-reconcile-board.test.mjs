@@ -122,7 +122,9 @@ test('Phase 2 (#123): 行级需求单位/原需求数量 + 采购单分批到货
   const board = (await req('GET', '/api/reports/purchase-plan-board?year=2026&quarter=Q4', undefined, adminToken)).data;
   assert.equal(board.kpis.totalLines, 2);
   assert.equal(board.kpis.executionRate, 0.5);
-  assert.equal(board.kpis.poArrivalRate, 1);
+  // H04：到货率仅统计已转采购关联到货（12/20=0.6），计划完成率统计全口径到货（2000/4000=0.5）
+  assert.equal(board.kpis.poArrivalRate, 0.6);
+  assert.equal(board.kpis.totalArrivedQty, 20);
   assert.equal(board.kpis.planCompletionRate, 0.5);
   assert.equal(board.kpis.kindCompletionRate, 0.5);
   assert.equal(board.kpis.fullArrivedLines, 1);

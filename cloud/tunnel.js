@@ -30,7 +30,7 @@ function safeEqualHex(a, b) {
     return ba.length > 0 && ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
   } catch (e) { return false; }
 }
-function body(req, max = 25 * 1024 * 1024) {
+function body(req, max = 100 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;

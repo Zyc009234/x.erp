@@ -172,6 +172,10 @@ exports.createGapFeatures = function (d) {
       const du=o.demandUnitId?get('demandUnits',o.demandUnitId):null;
       const stId=o.wh||o.salesSource?.wh||du?.storeId||'';
       if(stId&&!scope.has(stId))return false;
+      for(const it of (o.items||[])){
+        const lDu=it.demandUnitId?get('demandUnits',it.demandUnitId):null;
+        if(lDu?.storeId&&!scope.has(lDu.storeId))return false;
+      }
     }
     return d.businessVisible(ctx,o)&&(ctx.perms.has('purchase')||o.creatorId===ctx.user.id||o.steps?.some(s=>s.approvers.includes(ctx.user.username)));
   }
@@ -281,7 +285,7 @@ exports.createGapFeatures = function (d) {
       const origQtyRaw=i.origQty==null||i.origQty===''?l.qty:Number(i.origQty);
       if(!Number.isFinite(origQtyRaw)||origQtyRaw<=0)fail('原需求数量不正确');
       const pm=str(i.planMonth,7)||defaultPlanMonth;
-      if(pm&&!/^\d{4}-\d{2}$/.test(pm))fail('计划月份格式应为 YYYY-MM');
+      if(pm&&!/^\d{4}-(0[1-9]|1[0-2])$/.test(pm))fail('计划月份格式应为 YYYY-MM（月份 01～12）');
       let lineDuId=str(i.demandUnitId,64)||demandUnitId, lineDuName=demandUnitName, lineDuCode=demandUnitCode;
       if(i.demandUnitId&&str(i.demandUnitId,64)!==demandUnitId){
         const ldu=get('demandUnits',lineDuId)||fail('申请行所选需求单位不存在');
@@ -292,7 +296,8 @@ exports.createGapFeatures = function (d) {
       }
       const supId=str(i.supplierId,64);
       const supRec=supId?(get('suppliers',supId)||get('customers',supId)):null;
-      return {...(salesSource?{sourceLineId:i.sourceLineId,sourceLine:i.sourceLine}:{}),lineId:i.lineId||old?.items[k]?.lineId||uid(),productId:p.id,unit:l.unit,rate:l.rate||1,qty:l.qty,uqty:l.uqty||l.qty,origQty:origQtyRaw,planMonth:pm,demandUnitId:lineDuId,demandUnitName:lineDuName,demandUnitCode:lineDuCode,estimatedPrice,taxMode:i.taxMode||'legacy',taxRate:i.taxRate??'',deductible:!!i.deductible,estimatedTax:estimateTax(i,estimatedPrice),supplierId:supId,refSupplierName:supRec?supRec.name:'',note:str(i.note,500),unitSnapshot:{unit:p.unit,rate:l.rate||1}};
+      const baseEstimatedPrice=estimatedPrice==null?null:+(estimatedPrice/(l.rate||1)).toFixed(6);
+      return {...(salesSource?{sourceLineId:i.sourceLineId,sourceLine:i.sourceLine}:{}),lineId:i.lineId||old?.items[k]?.lineId||uid(),productId:p.id,unit:l.unit,rate:l.rate||1,qty:l.qty,uqty:l.uqty||l.qty,origQty:origQtyRaw,planMonth:pm,demandUnitId:lineDuId,demandUnitName:lineDuName,demandUnitCode:lineDuCode,estimatedPrice,baseEstimatedPrice,taxMode:i.taxMode||'legacy',taxRate:i.taxRate??'',deductible:!!i.deductible,estimatedTax:estimateTax(i,estimatedPrice),supplierId:supId,refSupplierName:supRec?supRec.name:'',note:str(i.note,500),unitSnapshot:{unit:p.unit,rate:l.rate||1}};
     });
     if(!items.length)fail('请至少填写一个申请行');
     const deptText=demandUnitName||str(b.dept,60);
@@ -309,6 +314,7 @@ exports.createGapFeatures = function (d) {
     if(o.creatorId!==ctx.user.id&&!ctx.perms.has('purchase')&&ctx.user.role!=='admin')fail('无权删除该采购申请',403);
     if(o.status!=='取消')fail('只有已取消的采购申请可以删除，请先点击「取消申请」',409);
     if(o.items.some(i=>usedRequest(o.id,i.lineId)>0))fail('该采购申请已关联采购单，不能删除',409);
+    if(o.items.some(i=>{const ar=arrivedForLine(o.id,i.lineId);return ar.arrived>1e-6||ar.over>1e-6;}))fail('该采购申请存在入库核销记录，不能删除',409);
     d.del('purchaseRequests',o.id);
     audit(ctx,'删除已取消采购申请',o.no);
     return {ok:true};
@@ -335,7 +341,7 @@ exports.createGapFeatures = function (d) {
       else{st.acted=st.acted||[];if(!st.acted.includes(ctx.user.username))st.acted.push(ctx.user.username);if(st.mode==='any'||st.approvers.every(x=>st.acted.includes(x))){st.status='已批准';o.current++;if(o.current===o.steps.length)o.status='批准';}}
     }else if(a==='withdraw'){if(o.creatorId!==ctx.user.id||o.status!=='待审')fail('不能撤回');o.status='撤回';}
     else if(a==='close'){if(!ctx.perms.has('purchase')||o.status!=='批准'||!str(b.reason,500))fail('需采购权限、批准状态和关闭原因');o.closed=true;}
-    else if(a==='cancel'){if(o.creatorId!==ctx.user.id&&!ctx.perms.has('purchase'))fail('无权取消',403);if(o.items.some(i=>usedRequest(o.id,i.lineId)>0))fail('已转采购申请请关闭余量');o.status='取消';}
+    else if(a==='cancel'){if(o.creatorId!==ctx.user.id&&!ctx.perms.has('purchase'))fail('无权取消',403);if(o.items.some(i=>usedRequest(o.id,i.lineId)>0))fail('已转采购申请请关闭余量');if(o.items.some(i=>{const ar=arrivedForLine(o.id,i.lineId);return ar.arrived>1e-6||ar.over>1e-6;}))fail('该采购申请已有入库核销记录，不能直接取消；请先作废/冲回关联入库单或关闭余量',409);o.status='取消';}
     else fail('不支持的动作');
     o.version++;o.history.push({action:a,by:ctx.user.id,at:new Date().toISOString(),reason:str(b.reason,500)});put('purchaseRequests',o);audit(ctx,'采购申请'+a,o.no);return reqView(ctx,o);
   }),{perm:reqPerm});
@@ -360,9 +366,15 @@ exports.createGapFeatures = function (d) {
     const needDates=links.map(l=>get('purchaseRequests',l.requestId).needDate).filter(Boolean).sort();
     const po=d.saveOrder({...ctx,body:{partyId:supplier.id,date:d.today(),expectedDate:needDates.length?(needDates[0]<d.today()?d.today():needDates[0]):'',remark:'来源采购申请 '+[...new Set(links.map(l=>get('purchaseRequests',l.requestId).no))].join('、'),items}},'purchase',null,true);
     const full=get('purchases',po.id);if(warehouses.length)full.demandWh=warehouses[0];
-    const reqObjs=[...new Set(links.map(l=>l.requestId))].map(rid=>get('purchaseRequests',rid)).filter(Boolean);
-    const duIds=[...new Set(reqObjs.map(r=>r.demandUnitId).filter(Boolean))];
-    const duNames=[...new Set(reqObjs.map(r=>(r.demandUnitId?get('demandUnits',r.demandUnitId)?.name:null)||r.demandUnitName||r.dept||'').filter(Boolean))];
+    const duIds=[], duNames=[];
+    for(const l of links){
+      const r=get('purchaseRequests',l.requestId);if(!r)continue;
+      const line=r.items?.find(x=>x.lineId===l.requestLineId);
+      const id=line?.demandUnitId||r.demandUnitId||'';
+      const nm=(id?get('demandUnits',id)?.name:null)||line?.demandUnitName||r.demandUnitName||r.dept||'';
+      if(id&&!duIds.includes(id))duIds.push(id);
+      if(nm&&!duNames.includes(nm))duNames.push(nm);
+    }
     if(duIds.length===1)full.demandUnitId=duIds[0];
     if(duIds.length)full.demandUnitIds=duIds;
     if(duNames.length)full.demandUnitName=duNames.join('、');

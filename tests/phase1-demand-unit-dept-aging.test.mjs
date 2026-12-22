@@ -247,16 +247,15 @@ test('Phase 1 (#122): 出入库使用部门(新建/导入异常行)、按车间�
   await req('PUT', `/api/checkdocs/${ckId}`, {
     lines: [
       { productId: pA.id, counted: 28 },
-      { productId: pC.id, counted: 8 },
-      { productId: pD.id, counted: 10 },
+      { productId: pC.id, counted: 9 },
+      { productId: pD.id, counted: 8 },
     ],
   }, adminToken);
   const ckPost = await req('POST', `/api/checkdocs/${ckId}/post`, {}, adminToken);
   assert.equal(ckPost.status, 200, ckPost.text);
 
-  // 盘点后制造差异用于验证报表状态（pC 再出 1，pD 再入 2；pB 未录入盘点）
-  await req('POST', '/api/stockdocs', { dir: 'out', type: '领料出库', date: '2026-12-16', useDept: '一车间', items: [{ productId: pC.id, qty: 1, unit: '把' }] }, adminToken);
-  await req('POST', '/api/stockdocs', { dir: 'in', type: '采购入库', date: '2026-12-16', items: [{ productId: pD.id, qty: 2, unit: '把', price: 15 }] }, adminToken);
+  // H06：盘点后正常出库（pA 再出 1）不应将已账实一致的 pA 误判为盘盈
+  await req('POST', '/api/stockdocs', { dir: 'out', type: '领料出库', date: '2026-12-16', useDept: '一车间', items: [{ productId: pA.id, qty: 1, unit: '把' }] }, adminToken);
 
   const ms = await req('GET', '/api/reports/material-summary?from=2026-12-01&to=2026-12-31', undefined, adminToken);
   assert.equal(ms.status, 200, ms.text);

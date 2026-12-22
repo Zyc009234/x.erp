@@ -707,7 +707,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const byId = (arr, id) => arr.find(x => x.id === id);
 const sum = (arr, f) => arr.reduce((s, x) => s + (f(x) || 0), 0);
 const itemsTotal = o => o.items?.length && o.items.every(i=>i.tax) ? sum(o.items,i=>i.tax.grossCents+(i.tax.discountCents||0))/100 : sum(o.items, i => i.qty * i.price - (i.lineDiscount || 0));
-const orderTotal = o => o.taxSummary ? o.taxSummary.grossCents/100 : +(itemsTotal(o) - (o.discount || 0) + (o.shippingFee || 0)).toFixed(2);
+const orderTotal = o => { const sep = o?.landedPaidSeparately ? (o.taxSummary?.landedCents ?? Math.round((+o.landedCost || 0) * 100)) : 0; return o.taxSummary ? +(Math.max(0, o.taxSummary.grossCents - sep) / 100).toFixed(2) : +(itemsTotal(o) - (o.discount || 0) + (o.shippingFee || 0)).toFixed(2); };
 // 基本单位数量换算成所选单位显示（库存、可退数量随单位切换）
 const inUnit = (q, p, unit) => { const r = rateOf(p, unit); return r > 1 ? +(q / r).toFixed(2) : q; };
 const orderCost = o => convertCurrency(sum(o.items, i => i.qty * (i.cost || 0)),'CNY',currencyFor('sales',o));
@@ -5018,7 +5018,7 @@ function checkOpen(id) {
     if (!s.n) return toast('还没有录入任何实盘数量', 'error');
     const serialDiff=!blind&&o.lines.find(l=>prodOf(l.productId)?.serial && cnt(l.productId)!=null && cnt(l.productId)!==curBook(l));
     if(serialDiff)return toast(`「${prodOf(serialDiff.productId).name}」请先按序列号办理出入库调整，再复盘`,'error');
-    const books=Object.fromEntries(o.lines.map(l=>[l.productId,curBook(l)]));
+    const books=Object.fromEntries(o.lines.map(l=>[l.lineId || (o.byBin ? `${l.productId}|${l.binId || '__unassigned__'}` : l.productId),curBook(l)]));
     const sent = editable ? lines() : undefined;
     confirmBox(`将按 ${s.n} 个已录入商品调整库存：盘盈 <b class="pos">+${s.gq}</b>，盘亏 <b class="neg">-${s.lq}</b>。${o.lines.length - s.n ? `未录入的 ${o.lines.length - s.n} 个商品不做调整。` : ''}审核后不能修改。`, async () => {
       try { await api('POST', `/api/checkdocs/${o.id}/post`, {lines:sent,version:o.version,books}); await reload(); render(); toast('盘点单已审核，库存已调整'); checkOpen(o.id); }
@@ -5335,10 +5335,18 @@ async function exportYear12MaterialSummary(year = (ui.ssFrom || today()).slice(0
     ];
     const X = await loadXLSX();
     const wb = X.utils.book_new();
+    const topCatRows = [];
     for (const m of (data.months || [])) {
       const mLabel = `${Number(m.month.slice(5, 7))}月`;
       const aoa = [cols.map(c => c[0]), ...(m.rows || []).map(r => cols.map(c => c[1](r)))];
       X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(aoa), mLabel);
+      for (const tc of (m.byTopCat || [])) {
+        topCatRows.push([m.month, tc.topCat, tc.itemCount, ...(mo ? [tc.beginA ?? '', tc.inA ?? '', tc.outA ?? '', tc.endA ?? ''] : [])]);
+      }
+    }
+    if (topCatRows.length) {
+      const tcHead = ['月份', '商品大类', '项数', ...(mo ? ['期初金额', '本期入库金额', '本期出库金额', '期末金额'] : [])];
+      X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([tcHead, ...topCatRows]), '全年大类汇总');
     }
     const fname = `进销存盘点表_${year}全年12个月${wh ? '_' + whName(wh) : ''}.xlsx`;
     if (NATIVE) saveFile(fname, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
@@ -8039,9 +8047,11 @@ function whBinsModal(whId) {
       <button type="button" class="btn sm" id="wbBinTpl">${ic('download')}模板</button>
       <button type="button" class="btn sm" id="wbBinExp">${ic('download')}导出</button>
       <button type="button" class="btn sm" id="wbBinImp">${ic('upload')}批量导入</button>
+      ${w.binQtyEnabled ? `<button type="button" class="btn sm primary" id="wbBinMove">${ic('swap')}仓内货位移位</button>` : ''}
     </div>
     ${bins.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>货位编码</th><th>区域</th><th>货架</th><th>层级</th><th>货位</th><th>备注</th><th>操作</th></tr></thead><tbody>${bins.map(b => `<tr><td><b>${esc(b.code)}</b></td><td>${esc(b.room || '-')}</td><td>${esc(b.shelf || '-')}</td><td>${esc(b.layer || '-')}</td><td>${esc(b.bin || '-')}</td><td class="sub-t">${esc(b.note || '')}</td><td><button class="tbtn" data-wb-bin-prods="${esc(b.id)}">查商品</button> <button class="tbtn danger-text" data-wb-bin-del="${esc(b.id)}">删除</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">该仓库尚未设置货位</div>'}
   </div><div class="m-foot"><button class="btn" data-act="whManage">返回仓库</button><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
+  if ($('#wbBinMove')) $('#wbBinMove').onclick = () => binMoveModal(whId);
   $('#wbBinAdd').onclick = async () => {
     try {
       await api('POST', '/api/warehouse-bins', { whId, room: $('#wbRoom').value.trim(), shelf: $('#wbShelf').value.trim(), layer: $('#wbLayer').value.trim(), bin: $('#wbBin').value.trim(), code: $('#wbCode').value.trim() });
@@ -10179,7 +10189,7 @@ function purchaseRequestEdit(o,initial=[],source=null){
     ? {n:'demandUnitId',l:'需求单位',type:'select',opts:[['','不指定'],...duList.map(u=>[u.id,(u.code?u.code+' · ':'')+u.name+(u.enabled===false?'（已停用）':'')])]}
     : {n:'dept',l:'需求部门（建议先在「需求单位主档」建档）'};
   formModal({title:o?'修改申请':'新增采购申请',size:'lg',data:o||{purpose:source?'销售单 '+source.orderNo+' 缺货申请':''},fields:[{n:'purpose',l:'采购用途',req:1},duField,{n:'refSupplierId',l:'参考供应商（选填）',type:'select',opts:supOpts},{n:'date',l:'申请日期',type:'date',def:today()},{n:'needDate',l:'需求日期',type:'date'},{n:'projectId',l:'项目',type:'select',opts:[['','不关联'],...(db.projects||[]).map(p=>[p.id,p.name])]}],onSubmit:v=>{
-    const items=[...$('#prLines').querySelectorAll('tr')].map((tr,k)=>({...((source&&lines[k])?{sourceLineId:lines[k].sourceLineId}:{}),productId:tr.querySelector('[data-pr-product]').value,qty:tr.querySelector('[data-pr-qty]').value,unit:tr.querySelector('[data-pr-unit]').value||prodOf(tr.querySelector('[data-pr-product]').value).unit,estimatedPrice:tr.querySelector('[data-pr-price]').value,supplierId:tr.querySelector('[data-pr-supplier]')?.value||'',taxRate:tr.querySelector('[data-pr-taxrate]').value,taxMode:tr.querySelector('[data-pr-taxmode]').value,deductible:tr.querySelector('[data-pr-deductible]').checked,note:tr.querySelector('[data-pr-note]').value}));
+    const items=[...$('#prLines').querySelectorAll('tr')].map((tr,k)=>{const prev=lines[k]||{};return {...((source&&prev.sourceLineId)?{sourceLineId:prev.sourceLineId}:{}),...(prev.lineId?{lineId:prev.lineId}:{}),...(prev.origQty!=null?{origQty:prev.origQty}:{}),...(prev.planMonth?{planMonth:prev.planMonth}:{}),...(prev.demandUnitId?{demandUnitId:prev.demandUnitId}:{}),productId:tr.querySelector('[data-pr-product]').value,qty:tr.querySelector('[data-pr-qty]').value,unit:tr.querySelector('[data-pr-unit]').value||prodOf(tr.querySelector('[data-pr-product]').value).unit,estimatedPrice:tr.querySelector('[data-pr-price]').value,supplierId:tr.querySelector('[data-pr-supplier]')?.value||'',taxRate:tr.querySelector('[data-pr-taxrate]').value,taxMode:tr.querySelector('[data-pr-taxmode]').value,deductible:tr.querySelector('[data-pr-deductible]').checked,note:tr.querySelector('[data-pr-note]').value};});
     const submitNow=$('#mform').dataset.uxSubmit==='yes';$('#mform').dataset.uxSubmit='';
     return mutate(o?'PUT':'POST',!o&&source?`/api/orders/sales/${source.orderId}/purchase-requests`:'/api/purchase-requests'+(o?'/'+o.id:''),{...v,...(source?{salesSource:source,wh:source.wh}:{}),version:o?.version,idempotencyKey:safeUUID(),items},'申请已保存').then(r=>{if(r&&submitNow){return purchaseRequestSubmit(r);}return r;});
   }});
@@ -20297,8 +20307,8 @@ function uxCheckNew(){
  const _bins=(typeof db!=='undefined'&&db&&db.warehouseBins)||[];
  const rooms=[...new Set(_bins.map(b=>b.room).filter(Boolean))];
  const shelves=[...new Set(_bins.map(b=>b.shelf).filter(Boolean))];
- formModal({title:'新建盘点任务',okText:'创建任务',fields:[{n:'wh',l:'盘点仓库',type:'select',opts:whs().map(w=>[w.id,w.name])},{n:'category',l:'分类（选择商品后以商品为准）',type:'select',opts:[['','全部分类'],...cats().map(c=>[c,c])]},...(rooms.length?[{n:'binRoom',l:'按区域盘点（选填）',type:'select',opts:[['','全部区域'],...rooms.map(r=>[r,r])]}]:[]),...(shelves.length?[{n:'binShelf',l:'按货架盘点（选填）',type:'select',opts:[['','全部货架'],...shelves.map(s=>[s,s])]}]:[]),{n:'blind',l:'录入方式',type:'select',opts:[['','显示账面数'],['yes','盲盘：录入者不显示账面及差异']]},{n:'reviewRequired',l:'复盘要求',type:'select',opts:[['','普通审核'],['yes','每项须由另一人复盘确认']]},{n:'remark',l:'备注',span:1}],onSubmit:async v=>{
- const assigns=Object.fromEntries([...$$('[data-ux-assignee]')].filter(x=>x.value).map(x=>[x.dataset.uxAssignee,x.value]));const r=await api('POST','/api/checkdocs',{...v,productIds:selected,assignments:assigns,blind:!!v.blind,reviewRequired:!!v.reviewRequired});await reload();ui.invTab='check';render();checkOpen(r.id);
+ formModal({title:'新建盘点任务',okText:'创建任务',fields:[{n:'wh',l:'盘点仓库',type:'select',opts:whs().map(w=>[w.id,w.name])},{n:'category',l:'分类（选择商品后以商品为准）',type:'select',opts:[['','全部分类'],...cats().map(c=>[c,c])]},{n:'byBin',l:'盘点维度（仓库开启货位级数量后可用）',type:'select',opts:[['','按商品汇总盘点'],['yes','按货位分项盘点']]},...(rooms.length?[{n:'binRoom',l:'按区域盘点（选填）',type:'select',opts:[['','全部区域'],...rooms.map(r=>[r,r])]}]:[]),...(shelves.length?[{n:'binShelf',l:'按货架盘点（选填）',type:'select',opts:[['','全部货架'],...shelves.map(s=>[s,s])]}]:[]),{n:'blind',l:'录入方式',type:'select',opts:[['','显示账面数'],['yes','盲盘：录入者不显示账面及差异']]},{n:'reviewRequired',l:'复盘要求',type:'select',opts:[['','普通审核'],['yes','每项须由另一人复盘确认']]},{n:'remark',l:'备注',span:1}],onSubmit:async v=>{
+ const assigns=Object.fromEntries([...$$('[data-ux-assignee]')].filter(x=>x.value).map(x=>[x.dataset.uxAssignee,x.value]));const r=await api('POST','/api/checkdocs',{...v,productIds:selected,assignments:assigns,byBin:v.byBin==='yes',blind:!!v.blind,reviewRequired:!!v.reviewRequired});await reload();ui.invTab='check';render();checkOpen(r.id);
  }});const wrap=document.createElement('div');wrap.className='field span2';wrap.innerHTML='<button class="btn" type="button" id="uxCheckPick">选择指定 SKU（不选则按分类）</button><div id="uxCheckSelected"></div>';$('#mform').append(wrap);
  let users=[];if(isAdmin())api('GET','/api/users').then(us=>{users=us.filter(u=>u.role==='admin'||u.perms?.includes('inv.check'));}).catch(e=>toast(e.message,'error'));
  $('#uxCheckPick').onclick=()=>{capture();productPicker({have:selected,onPick:ids=>{selected.splice(0,selected.length,...new Set([...selected,...ids]));$('#uxCheckSelected').innerHTML=selected.map(pid=>`<p>${esc(prodLabel(prodOf(pid)))} <select data-ux-assignee="${pid}" aria-label="盘点人员"><option value="">制单人／未分配</option>${users.map(u=>`<option value="${u.id}" ${assignments[pid]===u.id?'selected':''}>${esc(u.name)}</option>`).join('')}</select><button type="button" class="tbtn" data-ux-unpick="${pid}">移除</button></p>`).join('');$$('[data-ux-unpick]').forEach(b=>b.onclick=()=>{selected.splice(selected.indexOf(b.dataset.uxUnpick),1);delete assignments[b.dataset.uxUnpick];b.parentElement.remove();});}});};
