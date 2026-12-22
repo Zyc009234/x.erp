@@ -136,7 +136,7 @@ function tunnelStreamResponse(socket,msg) {
       if(!item.started||msg.seq!==item.seq||msg.bytes!==item.bytes){fail();return;}
       tunnelPending.delete(msg.id);res.end();return;
     }else{fail();return;}
-    item.timer=setTimeout(()=>{if(tunnelPending.get(msg.id)===item)fail();},30000);
+    item.timer=setTimeout(()=>{if(tunnelPending.get(msg.id)===item)fail();},item.timeoutMs||30000);
   }catch{fail();}
 }
 async function remoteProxy(req, res, host) {
@@ -165,11 +165,12 @@ async function remoteProxy(req, res, host) {
     if (['host', 'connection', 'content-length', 'transfer-encoding', 'upgrade', 'keep-alive'].includes(k)) continue;
     headers[k] = v;
   }
-  const item = { res, socket:tun.socket, timer: null };
+  const timeoutMs = /^\/api\/(cloud|backup|restore|local-backups)(\/|$)/.test(route) ? 180000 : 30000;
+  const item = { res, socket:tun.socket, timer: null, timeoutMs };
   item.timer = setTimeout(() => {
     tunnelPending.delete(id);
     if (!res.headersSent) { res.writeHead(504, { 'Content-Type': 'text/html; charset=utf-8' }); res.end('<h1>远程访问超时</h1>'); }
-  }, 30000);
+  }, timeoutMs);
   tunnelPending.set(id, item);
   res.once('close',()=>{if(tunnelPending.get(id)===item){tunnelPending.delete(id);clearTimeout(item.timer);tun.socket.resume();wsSend(tun.socket,{type:'cancel',id});}});
   wsSend(tun.socket, { type: 'req', id, stream:true, method: req.method, path: req.url, headers, body: reqBody.toString('base64') });

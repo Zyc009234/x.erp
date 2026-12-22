@@ -20374,17 +20374,54 @@ const A = {
   }, { title: '从云备份恢复', okText: '覆盖并恢复' }),
   cloudDownload: async id => {
     const pass = ($('#cloudPass') || {}).value || '';
-    if (!CLOUD.local.hasKey && !pass) return toast('请输入备份密码', 'error');
+    if (!CLOUD.local.hasKey && !pass) return toast('请输入备份密码后再下载', 'error');
+    const locks = (window._cloudDownloading ||= new Set());
+    if (locks.has(id)) return toast('该备份正在下载中，请勿重复点击', 'info');
+    locks.add(id);
+    const btn = document.querySelector(`[data-act="cloudDownload"][data-id="${CSS.escape ? CSS.escape(id) : id}"]`);
+    const prevTxt = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '下载中...'; }
     try {
       const res = await fetch('/api/cloud/download/' + encodeURIComponent(id), {
         method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + LS.get('token') },
         body: JSON.stringify({ pass }),
       });
-      if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || '下载失败'); }
-      const blob = await res.blob(), a = document.createElement('a');
-      a.href = URL.createObjectURL(blob); a.download = 'xerp-' + today() + '.db'; a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    } catch (e) { toast(e.message, 'error'); }
+      if (!res.ok) {
+        let msg = '';
+        const ct = String(res.headers.get('content-type') || '');
+        if (ct.includes('json')) { const d = await res.json().catch(() => ({})); msg = d.error || ''; }
+        else { const txt = (await res.text().catch(() => '')).replace(/<[^>]+>/g, ' ').trim(); if (txt && txt.length < 160) msg = txt; }
+        if (!msg) {
+          if (res.status === 401) msg = '登录或云服务授权已失效，请重新登录或重新输入授权码激活';
+          else if (res.status === 402) msg = '云服务已到期，请续费后再下载';
+          else if (res.status === 403) msg = '仅管理员可下载云端备份，请使用管理员账号登录';
+          else if (res.status === 404 || res.status === 410) msg = '该云端备份不存在或已被清理，请刷新备份列表';
+          else if (res.status === 413) msg = '备份文件过大超出远程网关限制，请改用局域网访问下载';
+          else if (res.status === 502 || res.status === 504) msg = '下载超时或网络中断（大文件建议改用局域网下载，或稍后重试）';
+          else msg = `下载失败（HTTP ${res.status}），请检查网络与备份密码后重试`;
+        }
+        throw new Error(msg);
+      }
+      const xName = res.headers.get('x-backup-filename');
+      const cd = String(res.headers.get('content-disposition') || '');
+      const mCd = /filename="?([^";\r\n]+)"?/i.exec(cd);
+      const fileName = (xName ? decodeURIComponent(xName) : (mCd ? mCd[1].trim() : '')) || ('xerp-' + today() + '.db');
+      const buf = await res.arrayBuffer();
+      if (!buf || !buf.byteLength) throw new Error('下载结果为空，请重试');
+      if (typeof saveFile === 'function') saveFile(fileName, 'application/octet-stream', buf);
+      else {
+        const blob = new Blob([buf], { type: 'application/octet-stream' }), a = document.createElement('a');
+        a.href = URL.createObjectURL(blob); a.download = fileName; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      }
+      toast(`已开始保存 ${fileName}`, 'success');
+    } catch (e) {
+      const m = e && e.name === 'TypeError' ? '网络连接中断，请检查网络或改用局域网访问后重试' : (e?.message || '下载失败，请稍后重试');
+      toast(m, 'error');
+    } finally {
+      locks.delete(id);
+      if (btn) { btn.disabled = false; btn.textContent = prevTxt || '下载'; }
+    }
   },
   uxArchiveWh:async id=>{const w=byId(db.warehouses,id);await api('POST','/api/catalog/warehouses/'+id+'/archive',{archived:!w.archived});await reload();whManage();},
   whManage, whEdit: id => { closeModal(); whEdit(id); }, whDel: id => { closeModal(); whDel(id); },
