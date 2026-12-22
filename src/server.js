@@ -10395,12 +10395,16 @@ async function cloudReq(pathname, { method = 'GET', body, token, raw } = {}) {
       signal: AbortSignal.timeout(120e3),
     });
   } catch (e) {
-    throw new HttpError('连不上云备份服务，请检查这台设备能不能上网', 502);
+    const isTimeout = e && (e.name === 'TimeoutError' || e.name === 'AbortError');
+    throw new HttpError(isTimeout ? '云备份服务响应超时（文件较大或网络较慢），请稍后重试或检查设备网络' : '连不上云备份服务，请检查这台设备能不能上网', isTimeout ? 504 : 502);
   }
   if (!r.ok) {
     let d = {};
     try { d = await r.json(); } catch (e) {}
-    throw new HttpError(d.error || `云备份服务返回 ${r.status}`, r.status === 401 ? 401 : 400);
+    if (r.status === 401) throw new HttpError(d.error || '云服务授权已失效，请在云服务页重新输入授权码激活', 401);
+    if (r.status === 402) throw new HttpError(d.error || '云服务已到期，请续费后再试', 402);
+    if (r.status === 404 || r.status === 410) throw new HttpError(d.error || '该云端备份不存在或已被清理，请刷新备份列表后选择其他备份', r.status);
+    throw new HttpError(d.error || `云备份服务返回 ${r.status}，请稍后重试`, r.status >= 500 ? 502 : 400);
   }
   return r;
 }
@@ -10458,10 +10462,23 @@ async function cloudBackupNow(pass) {
   }
 }
 async function cloudDownload(id, pass) {
-  if (!config.cloud.token) fail('还没有开通云备份，请先输入授权码');
+  if (!config.cloud.token) fail('还没有开通云备份，请先在云服务页输入授权码激活', 401);
   const r = await cloudReq('/backup/' + encodeURIComponent(id), { token: config.cloud.token });
-  const enc = Buffer.from(await r.arrayBuffer());
-  return { plain: cloudDecrypt(enc, pass), size: enc.length };
+  let enc;
+  try {
+    enc = Buffer.from(await r.arrayBuffer());
+  } catch (e) {
+    throw new HttpError('云备份下载中断（网络波动或连接断开），请重试；若通过远程访问下载大文件，建议改用局域网下载', 502);
+  }
+  const expectedLen = Number(r.headers.get('content-length') || 0);
+  if (expectedLen > 0 && enc.length < expectedLen) {
+    throw new HttpError(`云备份文件下载不完整（已收到 ${(enc.length / 1048576).toFixed(2)} MB / 共 ${(expectedLen / 1048576).toFixed(2)} MB），请重新下载`, 502);
+  }
+  const cd = String(r.headers.get('content-disposition') || '');
+  const mName = /filename="?([^";\r\n]+)"?/i.exec(cd);
+  const rawName = (mName ? mName[1].trim() : '') || `xerp-${today()}.db`;
+  const fileName = rawName.replace(/\.enc$/i, '').replace(/[^\w.\-]/g, '_') || `xerp-${today()}.db`;
+  return { plain: cloudDecrypt(enc, pass), size: enc.length, fileName };
 }
 async function cloudRestore(id, pass, ctx) {
   const { plain } = await cloudDownload(id, pass);
@@ -10571,8 +10588,9 @@ function tunnelForward(msg, ws) {
     });resp.on('aborted',error);resp.on('error',error);
   });
   tunnelRequests.set(msg.id,{request:r,ws});
+  const reqTimeout=/^\/api\/(cloud|backup|restore|local-backups)(\/|$)/.test(String(msg.path||'/'))?180000:30000;
   r.on('close',()=>{if(tunnelRequests.get(msg.id)?.request===r)tunnelRequests.delete(msg.id);clearTimeout(throttle);});
-  r.on('error',error);r.setTimeout(30000,()=>r.destroy());r.end(body);
+  r.on('error',error);r.setTimeout(reqTimeout,()=>r.destroy());r.end(body);
 }
 function cloudTunnelStop() {
   for(const x of tunnelRequests.values())x.request.destroy();tunnelRequests.clear();
@@ -17808,7 +17826,19 @@ route('POST', '/api/cloud/backup', async ctx => {
 }, { admin: true });
 route('POST', '/api/cloud/download/:id', async ctx => {
   const d = await cloudDownload(ctx.params.id, ctx.body.pass);
-  return { [RAW]: { type: 'application/octet-stream', body: d.plain } };
+  const safeName = d.fileName || `xerp-${today()}.db`;
+  return {
+    [RAW]: {
+      type: 'application/octet-stream',
+      body: d.plain,
+      headers: {
+        'Cache-Control': 'no-store',
+        'Content-Length': String(d.plain.length),
+        'Content-Disposition': `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`,
+        'X-Backup-Filename': encodeURIComponent(safeName),
+      },
+    },
+  };
 }, { admin: true });
 route('POST', '/api/cloud/restore', async ctx => {
   const d = await cloudRestore(ctx.params.id || ctx.body.id, ctx.body.pass, ctx);
