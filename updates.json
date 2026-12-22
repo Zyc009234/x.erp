@@ -1,57 +1,57 @@
 {
   "schema": 1,
-  "latest": "3.0.5",
+  "latest": "3.0.6",
   "notes": [
-    "修复商品导入与新建商品填写的「期初库存」在收发存报表与库存明细账中被误记入「本期入库」的缺陷（#120），严格归入「期初结存」与「年初库存」",
-    "收发存汇总勾选「按大类归集」后点「打印」支持同步打印大类汇总表（每大类商品数及期初/入库/出库/期末数量金额，混单位不乱加、金额严格加总）；未勾选时保持原按商品明细打印",
-    "新增所有人通用的商品分类模板下载、预览校验批量导入与安全确认批量删除（#118），并支持按两位数字编码前缀自动归集至已有一级大类（如 270104-剪刀 → 二十七、工具 / 27、工具）",
-    "完成单用户/单行业定制通用化改造 P0+P1（#121）：新人民币账套不再强塞 GCash（切 PHP 自动补建、其他账套可手动添加）；多币种期初成本/工资/财务/电商全面通用化；33 大类预设折叠至行业预设区；外部比价监控文案通用化；未开农业模块隐藏农产品收购"
+    "单据自定义排版与多页打印升级（#119）：支持标题对齐、表头 2/3 栏、紧凑抬头、多页每页重复打印抬头（关闭时续页保留连续页码）、普通模式固定行数分页与维修工单分页，修复分页运费重复计与隐藏金额税额泄露",
+    "需求单位主档与采购计划全链路核销（#122/#123）：采购申请可选固定需求单位且参考供应商改为选填；出入库新增使用部门/领用车间消耗明细；采购入库与批量导入自动核销+歧义确认+手动按行分价核销；执行看板四指标严格分列与逐月滞后到货矩阵",
+    "全年 12 个月盘点表随时查导、货位级独立数量与部门二级库（#124–#126）：收发存支持主仓/车间仓筛选与全年 12 个月导出、库龄分档金额与估算提示、盘点过账覆盖快照；仓库可选开启货位级独立数量（移位、分货位盘点、多货位连续扫码锁定货位、维修作废恢复原货位）与部门/站点二级库",
+    "云备份大文件下载与跨境分段运费（#127/#128）：修复云备份下载失败并同步放宽云网关单帧至 140 MiB；采购批次支持国内段/国际段多币种分段运费独立结算与精确到分银行勾对；商品新增供应商单价列并优化外部比价口径、勾选导出需求表、已取消申请删除及停用商品快速筛选"
   ],
   "packages": {
     "fnos": {
-      "version": "3.0.5",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.5/xerp-3.0.5.fpk",
-      "sha256": "8747a40cda4b096f3b28e7bb851a6ff04bc9dd20cbc776d5edc97d720bcd6eab",
-      "size": 2242252,
-      "file": "xerp-3.0.5.fpk",
+      "version": "3.0.6",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.6/xerp-3.0.6.fpk",
+      "sha256": "ca56606ce0bbb9b8f35cfe756ed27fc2106cffc8b4547e77e013d3382e5ec8f1",
+      "size": 2296057,
+      "file": "xerp-3.0.6.fpk",
       "kind": "fpk"
     },
     "windows": {
-      "version": "3.0.5",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.5/xerp-3.0.5-windows-x64-setup.exe",
-      "sha256": "3e10e4912aaf8da056f85e6566711aba62858476a4e544def4d8127366a5b469",
-      "size": 24779384,
-      "file": "xerp-3.0.5-windows-x64-setup.exe",
+      "version": "3.0.6",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.6/xerp-3.0.6-windows-x64-setup.exe",
+      "sha256": "a6fd6a21cbabcf20578310d409f60f398bb4e206761693e09fa596fc4def50cc",
+      "size": 24821454,
+      "file": "xerp-3.0.6-windows-x64-setup.exe",
       "kind": "exe"
     },
     "android": {
-      "version": "3.0.5",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.5/xerp-3.0.5-android.apk",
-      "sha256": "444d8136ed36fef7c905a443d6a2bf0137c64773c0bba2d52c0c2fb5652f03a8",
+      "version": "3.0.6",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.6/xerp-3.0.6-android.apk",
+      "sha256": "67c021a690b4a6f297dea6d1447448e818cbb984415d7fa2a91ddd6d33783731",
       "size": 287521,
-      "file": "xerp-3.0.5-android.apk",
+      "file": "xerp-3.0.6-android.apk",
       "kind": "apk",
-      "versionCode": 30005
+      "versionCode": 30006
     },
     "scanner": {
-      "version": "3.0.5",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.5/xerp-scanner-3.0.5-android.apk",
-      "sha256": "d7907a2d9fa86ca6b81e4f8d3d39d2c7041260c9f09c95d0c84da7ee58986c59",
+      "version": "3.0.6",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.6/xerp-scanner-3.0.6-android.apk",
+      "sha256": "fb2c8187e77e8d754852e65b8be560d5c009e87740bcba5ecbaf1bf2de79a57d",
       "size": 799592,
-      "file": "xerp-scanner-3.0.5-android.apk",
+      "file": "xerp-scanner-3.0.6-android.apk",
       "kind": "apk",
-      "versionCode": 30005
+      "versionCode": 30006
     },
     "docker": {
-      "version": "3.0.5",
+      "version": "3.0.6",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:3.0.5",
+      "image": "ghcr.io/zyc009234/xerp:3.0.6",
       "offline": [
-        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.5/xerp-3.0.5-docker-amd64.tar.gz",
-        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.5/xerp-3.0.5-docker-arm64.tar.gz"
+        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.6/xerp-3.0.6-docker-amd64.tar.gz",
+        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.6/xerp-3.0.6-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }
   },
-  "publishedAt": "2026-12-22T03:15:00+08:00"
+  "publishedAt": "2026-12-22T23:44:00+08:00"
 }
