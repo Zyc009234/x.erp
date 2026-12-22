@@ -61,4 +61,4 @@ function format(amount, code = 'CNY') {
   const n = Number(amount) || 0;
   return (n < 0 ? '-' : '') + c[1] + Math.abs(n).toLocaleString(c[2], {minimumFractionDigits:2,maximumFractionDigits:2});
 }
-module.exports = { currencies, clean, sales, kind, finance, convertCents, convert, unit, format };
+module.exports = { currencies, clean, sales, kind, finance, resolveRate, convertCents, convert, unit, format };

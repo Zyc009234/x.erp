@@ -30,7 +30,7 @@ function safeEqualHex(a, b) {
     return ba.length > 0 && ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
   } catch (e) { return false; }
 }
-function body(req, max = 25 * 1024 * 1024) {
+function body(req, max = 100 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -67,7 +67,7 @@ function wsRead(socket, onMessage) {
       let len = b1 & 0x7f, off = 2;
       if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
       else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10; }
-      if (len > 30 * 1024 * 1024) { socket.destroy(); return; }
+      if (len > 140 * 1024 * 1024) { socket.destroy(); return; }
       let mask = null;
       if (masked) { if (buf.length < off + 4) return; mask = buf.subarray(off, off + 4); off += 4; }
       if (buf.length < off + len) return;
@@ -136,7 +136,7 @@ function tunnelStreamResponse(socket,msg) {
       if(!item.started||msg.seq!==item.seq||msg.bytes!==item.bytes){fail();return;}
       tunnelPending.delete(msg.id);res.end();return;
     }else{fail();return;}
-    item.timer=setTimeout(()=>{if(tunnelPending.get(msg.id)===item)fail();},30000);
+    item.timer=setTimeout(()=>{if(tunnelPending.get(msg.id)===item)fail();},item.timeoutMs||30000);
   }catch{fail();}
 }
 async function remoteProxy(req, res, host) {
@@ -154,7 +154,8 @@ async function remoteProxy(req, res, host) {
   let reqBody;
   // Base64 expands 20 MiB single / 30 MiB batch uploads. Keep other routes capped.
   const route=req.url.split('?')[0],post=req.method==='POST';
-  const limit=post&&/^\/api\/document-files\/contracts\/[^/]+$/.test(route)?41:
+  const limit=post&&/^\/api\/(cloud|backup|restore|local-backups)/.test(route)?100:
+    post&&/^\/api\/document-files\/contracts\/[^/]+$/.test(route)?41:
     post&&/^\/api\/contracts\/[^/]+\/files$/.test(route)?28:25;
   if(+req.headers['content-length']>limit*1024*1024){req.resume();res.writeHead(413);return res.end('请求太大');}
   try { reqBody = await body(req, limit * 1024 * 1024); }
@@ -165,11 +166,12 @@ async function remoteProxy(req, res, host) {
     if (['host', 'connection', 'content-length', 'transfer-encoding', 'upgrade', 'keep-alive'].includes(k)) continue;
     headers[k] = v;
   }
-  const item = { res, socket:tun.socket, timer: null };
+  const timeoutMs = /^\/api\/(cloud|backup|restore|local-backups)(\/|$)/.test(route) ? 180000 : 30000;
+  const item = { res, socket:tun.socket, timer: null, timeoutMs };
   item.timer = setTimeout(() => {
     tunnelPending.delete(id);
     if (!res.headersSent) { res.writeHead(504, { 'Content-Type': 'text/html; charset=utf-8' }); res.end('<h1>远程访问超时</h1>'); }
-  }, 30000);
+  }, timeoutMs);
   tunnelPending.set(id, item);
   res.once('close',()=>{if(tunnelPending.get(id)===item){tunnelPending.delete(id);clearTimeout(item.timer);tun.socket.resume();wsSend(tun.socket,{type:'cancel',id});}});
   wsSend(tun.socket, { type: 'req', id, stream:true, method: req.method, path: req.url, headers, body: reqBody.toString('base64') });

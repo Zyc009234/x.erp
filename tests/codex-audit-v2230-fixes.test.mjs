@@ -266,7 +266,9 @@ test('Codex 5 scenarios + security fixes: category mis-merge, payroll overlap, t
 test('Static & unit guards for M01 (no ACT.), H09/H11 import aliases, M14 esc, M15 colId', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.html'), 'utf8');
   assert.equal(/\bACT\./.test(html), false, 'M01: No undefined ACT. calls in index.html');
-  assert.ok(html.includes("['party', '往来单位', ['供应商', '客户', '收货单位', '供货单位']]"), 'H11: party aliases must not hijack unit column');
+  const partyAliasMatch = html.match(/\['party',\s*'往来单位',\s*\[([^\]]+)\]/);
+  assert.ok(partyAliasMatch, 'H11: party alias definition must exist');
+  assert.equal(/['"]单位['"]/.test(partyAliasMatch[1]), false, 'H11: party aliases must not hijack unit column');
   assert.ok(html.includes('${esc(m.from)} → ${esc(m.to)}'), 'M14: Category migration confirm must escape names');
   assert.ok(html.includes('function listColId('), 'M15: Custom columns must use unique colId');
   assert.ok(html.includes('rz.onpointerdown = ev =>'), 'M16: Order column resize must support pointer/touch events');
