@@ -241,10 +241,28 @@ test('#119 复查回归（119-01 运费不重复计、119-02 showMoney=false 不
   assert.equal(noMoneyHtml.includes('税额'), false);
   assert.equal(noMoneyHtml.includes('35.00'), false);
 
-  // 119-03: normalPageRows=3 且 repeatHeader=false 时，公司抬头只出现 1 次（第 1 页），第 2/3 页不重复抬头
+  // 119-03 + 119-A: normalPageRows=3 且 repeatHeader=false 时，公司抬头只出现 1 次（第 1 页），但第 1/2/3 页均连续保留页码
   const noRepeatHtml = ctx.slipPagesHtml('purchase', poDoc, { showMoney: true, tpl: { ...baseTpl, normalPageRows: 3, repeatHeader: false }, paper: 'a4' });
   assert.equal((noRepeatHtml.match(/<div class="page">/g) || []).length, 3);
   assert.equal((noRepeatHtml.match(/星辰测试有限公司/g) || []).length, 1, '关闭 repeatHeader 时续页不应重复打印抬头');
+  assert.match(noRepeatHtml, /页码：<\/span>1\/3/);
+  assert.match(noRepeatHtml, /页码：<\/span>2\/3/, '119-A: 关闭重复抬头时第 2 页仍应显示页码 2/3');
+  assert.match(noRepeatHtml, /页码：<\/span>3\/3/, '119-A: 关闭重复抬头时第 3 页仍应显示页码 3/3');
+
+  // 119-B: 维修工单（parts + serviceItems + laborFee）共 12 行按每页 5 行固定分页，应正确拆成 3 页并显示 1/3、2/3、3/3
+  const repairDoc = {
+    no: 'WX20261222001', status: '已完成', date: '2026-12-22', customerName: '华东客户A', phone: '13800001111',
+    technician: '王师傅', creator: '管理员', deviceName: '空压机', faultDesc: '异响',
+    parts: Array.from({ length: 10 }, (_, i) => ({ productId: 'p1', name: `配件${i + 1}`, unit: '个', qty: 1, price: 20, amount: 20 })),
+    serviceItems: [{ name: '检测费', amount: 50 }],
+    laborFee: 100,
+  };
+  const repairTpl = { ...ctx.slipTpl('repair'), normalPageRows: 5, repeatHeader: true };
+  const repairHtml = ctx.slipPagesHtml('repair', repairDoc, { showMoney: true, tpl: repairTpl, paper: 'a4' });
+  assert.equal((repairHtml.match(/<div class="page">/g) || []).length, 3, '119-B: 12 行维修明细按每页 5 行应拆成 3 页');
+  assert.match(repairHtml, /页码：<\/span>1\/3/);
+  assert.match(repairHtml, /页码：<\/span>2\/3/);
+  assert.match(repairHtml, /页码：<\/span>3\/3/);
 
   // 119-04: printTplPage 模板编辑器预览在普通模式下调用 slipPagesHtml
   const indexHtml = fs.readFileSync(path.join(root, 'src', 'index.html'), 'utf8');

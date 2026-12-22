@@ -4361,7 +4361,7 @@ function slipData(kind, o, showMoney = true) {
       ...(o.otherFee > 0 ? [{ p: { sku: '', barcode: '', name: '其他费用', spec: '' }, category: '杂费', unit: '项', qty: 1, price: +o.otherFee, amount: +o.otherFee, note: '', batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' }] : [])
     ];
     return { meta: { no: o.no, type: ['状态', o.status || ''], date: o.date, party: ['客户', o.customerName || '-'], contact: o.phone || '', handler: o.technician || o.creator || '' },
-      items: repairItems, creator: o.creator || '', handler: o.technician || o.creator || '',
+      items: Array.isArray(o._repairPageItems) ? o._repairPageItems : repairItems, creator: o.creator || '', handler: o.technician || o.creator || '',
       remark: [o.deviceName && ('设备：' + o.deviceName + (o.deviceModel ? ' ' + o.deviceModel : '') + (o.serialNo ? ' SN:' + o.serialNo : '')), o.faultDesc && ('故障：' + o.faultDesc), o.diagnosis && ('诊断：' + o.diagnosis)].filter(Boolean).join('；'),
       discount: 0, voided, stamp };
   }
@@ -4599,7 +4599,10 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
   ${d.payInfo ? `<div class="s-meta" style="margin-top:6px"><span>${esc(d.payInfo)}</span></div>` : ''}
   ${tpl.footer ? `<div class="s-foot">${lines(tpl.footer)}</div>` : ''}
   ${d.voided.length > 3 ? `<div class="s-meta" style="margin-top:6px"><span>${esc(d.voided)}</span></div>` : ''}${ppFreeHtml}`;
-  const headPart = hideHeader ? '' : `${titleHtml}<div class="s-meta${metaCls}">${meta}</div>`;
+  const pageOnlyHtml = hideHeader && o._pageText && o._pageText !== '1/1'
+    ? `<div class="s-meta" style="justify-content:flex-end;margin-bottom:4px"><span><span class="pp-lbl">页码：</span>${esc(o._pageText)}</span></div>`
+    : '';
+  const headPart = hideHeader ? pageOnlyHtml : `${titleHtml}<div class="s-meta${metaCls}">${meta}</div>`;
   const innerHtml = !ppOn && tpl.repeatHeader && !hideHeader
     ? `<table class="slip-repeat-shell"><thead><tr><td class="slip-repeat-hd">${headPart}</td></tr></thead><tbody><tr><td class="slip-repeat-bd">${bodyPart}</td></tr></tbody></table>`
     : `${headPart}\n  ${bodyPart}`;
@@ -4614,8 +4617,8 @@ function slipPagesHtml(kind, o, { showMoney, minRows = 0, tpl = slipTpl(kind), f
   const ppOn = !!tpl.preprint && hasFeat('preprint');
   const maxR = ppOn ? (+tpl.pageRows >= 1 ? Math.min(50, Math.round(+tpl.pageRows)) : 0) : (+tpl.normalPageRows >= 1 ? Math.min(50, Math.round(+tpl.normalPageRows)) : 0);
   const listKey = kind === 'expense' ? 'lines' : 'items';
-  const arr = kind==='eng'?engSlipItems(o):Array.isArray(o[listKey]) ? o[listKey] : [];
-  const withItems=chunk=>kind==='eng'?{...o,_engPageItems:chunk}:{...o,[listKey]:chunk};
+  const arr = kind === 'eng' ? engSlipItems(o) : kind === 'repair' ? slipData('repair', o, showMoney).items : Array.isArray(o[listKey]) ? o[listKey] : [];
+  const withItems = chunk => kind === 'eng' ? { ...o, _engPageItems: chunk } : kind === 'repair' ? { ...o, _repairPageItems: chunk } : { ...o, [listKey]: chunk };
   if (!maxR || arr.length <= maxR) {
     return `<div class="page">${slipRender(kind, { ...o, _pageText: '1/1', _fullDoc: o }, { showMoney, minRows: ppOn ? (maxR || minRows) : minRows, tpl })}${foot}</div>`;
   }
