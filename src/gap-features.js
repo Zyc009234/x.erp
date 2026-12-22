@@ -304,6 +304,15 @@ exports.createGapFeatures = function (d) {
   route('GET','/api/purchase-requests/:id',ctx=>reqView(ctx,reqRecord(ctx,ctx.params.id)),{perm:reqPerm});
   route('POST','/api/purchase-requests',ctx=>saveRequest(ctx),{perm:reqCreatePerm});
   route('PUT','/api/purchase-requests/:id',ctx=>saveRequest(ctx,ctx.params.id),{perm:reqCreatePerm});
+  route('DELETE','/api/purchase-requests/:id',ctx=>tx(()=>{
+    const o=reqRecord(ctx,ctx.params.id);
+    if(o.creatorId!==ctx.user.id&&!ctx.perms.has('purchase')&&ctx.user.role!=='admin')fail('无权删除该采购申请',403);
+    if(o.status!=='取消')fail('只有已取消的采购申请可以删除，请先点击「取消申请」',409);
+    if(o.items.some(i=>usedRequest(o.id,i.lineId)>0))fail('该采购申请已关联采购单，不能删除',409);
+    d.del('purchaseRequests',o.id);
+    audit(ctx,'删除已取消采购申请',o.no);
+    return {ok:true};
+  }),{perm:reqCreatePerm});
   route('POST','/api/purchase-requests/:id/actions/:action',ctx=>request(ctx,'purchase-request-action:'+ctx.params.id+':'+ctx.params.action,()=>{
     const b=ctx.body,o=reqRecord(ctx,ctx.params.id),a=ctx.params.action;checkVersion(o,b);
     if(a==='submit'){

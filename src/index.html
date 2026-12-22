@@ -1980,7 +1980,8 @@ const ENT = {
   products: {title:'商品', fields:[
     {n:'sku', l:'商品编码', ph:'留空自动生成，例如 P20261114-001'}, {n:'name', l:'商品名称', req:1, span:1}, {n:'spec', l:'规格型号', span:1}, {n:'color', l:'颜色（选填）', ph:'例如 黑色、白色、深蓝'}, {n:'brand', l:'品牌（选填）', ph:'例如 华为、得力'},
     {n:'category', l:'商品分类', type:'combo', opts:cats, ph:'可选择或直接输入'}, {n:'unit', l:'基本单位（库存、成本按它核算）', req:1, type:'combo', opts:units, def:defaultProdUnit},
-    {n:'cost', l:'成本价（CNY）', type:'number', costOnly:1, ph:'选填，不填按 0'}, {n:'price', l:'销售价（销售币种）', type:'number', money:1, ph:'选填，不填按 0'},
+    {n:'supplierPrice', l:'供应商单价（CNY，不含运费）', type:'number', costOnly:1, ph:'选填，外部比价优先按此价对比'},
+    {n:'cost', l:'成本价（CNY，含运费）', type:'number', costOnly:1, ph:'选填，不填按 0'}, {n:'price', l:'销售价（销售币种）', type:'number', money:1, ph:'选填，不填按 0'},
     {n:'stock', l:'期初库存', type:'number', def:0, lockOnEdit:1}, {n:'safety', l:'安全库存', type:'number', def:10},
     {n:'batch', l:'批次 / 保质期管理', type:'select', opts:[['', '不启用'], ['1', '启用（入库记批次，出库先到期先出）']]}, {n:'dec', l:'允许小数数量（按重量 / 长度卖的商品）', type:'select', opts:[['', '否（只能整数）'], ['1', '是（最多四位小数）']]}, {n:'shelfDays', l:'保质期（天，选填）', type:'number', ph:'填了可按生产日期自动算有效期'},
     {n:'serial', l:'序列号管理', type:'select', opts:[['', '不启用'], ['1', '启用（一件一个号，出入库逐件登记）']]},
@@ -2400,9 +2401,10 @@ function pageProducts() {
     {key:'cat', label:'全部分类', options:cats(), test:(p, v) => catMatch(p.category, v)},
     ...(brands.length ? [{key:'brand', label:'全部品牌', options:brands, test:(p, v) => p.brand === v}] : []),
     ...(colors.length ? [{key:'color', label:'全部颜色', options:colors, test:(p, v) => p.color === v}] : []),
-    {key:'stock', label:'库存状态', options:['正常', '预警', '缺货'], test:(p, v) => v === '预警' ? p.stock < p.safety : stockStatus(p)[0] === v}
+    {key:'stock', label:'库存状态', options:['正常', '预警', '缺货'], test:(p, v) => v === '预警' ? p.stock < p.safety : stockStatus(p)[0] === v},
+    {key:'archived', label:'商品状态', options:['仅在用', '已停用'], test:(p, v) => v === '已停用' ? !!p.archived : !p.archived}
   ];
-  const co = canCost(), sp = canSalePrice();
+  const co = canCost(), sp = canSalePrice(), sc = salesCurrency(), multiFx = sc !== 'CNY';
   const btns = (customDefs().length?'<button class="btn" data-act="productColumnSettings">扩展列</button>':'') + (isAdmin() ? '<button class="btn" data-act="customFieldManage">字段设置</button>' : '') + `<button class="btn" data-act="priceMonitorModal">外部比价监控</button><button class="btn" data-act="labelOpen">${ic('tag')}打印标签</button>`
     + (can('inv.export') || isAdmin() ? `<button class="btn" data-act="export" data-id="products">${ic('download')}导出</button><button class="btn" data-act="exportProductsWithImages">${ic('download')}带图导出(.xls)</button>` : '')
     + (can('prod.edit') ? `<button class="btn" data-act="catManage">${ic('box')}分类</button><button class="btn" data-act="importOpen">${ic('upload')}导入</button>${can('bom') ? `<button class="btn" data-act="bomImport">${ic('upload')}导入 BOM</button>` : ''}<button class="btn" data-act="prodVariantModal">${ic('plus')}多色多码建档</button><button class="btn primary" data-act="add" data-id="products">${ic('plus')}新增商品</button>` : '');
@@ -2416,20 +2418,21 @@ function pageProducts() {
   <div class="card">${toolbar('products', {placeholder:'搜索编码 / 名称 / 品牌 / 规格', filters, buttons:btns})}<div id="list-products"></div></div>`;
   mountList('products', {rows:() => db.products, search:p => p.sku + (p.barcode || '') + p.name + (p.color || '') + (p.brand || '') + (p.spec || '') + p.category + (p.defaultBin || '') + Object.values(p.whBins || {}).join(' ') + (p.regNo || '') + (p.regHolder || '') + (p.manufacturer || '') + customDefs().map(f => customText(p,f)).join(' '), filters, columns:[
     {t:'商品编码', r:p => `<span class="sub-t">${esc(p.sku)}</span>${p.barcode ? `<div class="sub-t">${ic('barcode')} ${esc(p.barcode)}</div>` : ''}`, s:p => p.sku},
-    {t:'商品名称', r:p => { const b = prodBin(p, META.defaultWh); return `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${p.isBundle ? ' <span class="badge orange plain" title="固定套餐：销售发货自动展开扣减 BOM 子商品库存">套餐</span>' : ''}${b ? ` <span class="badge gray plain" title="存放货位">${esc(b)}</span>` : ''}${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}${can('bom') && (p.bom || []).length ? ` <a class="badge purple plain" data-act="bomOpen" data-id="${p.id}" title="BOM 物料清单">BOM ${p.bom.length}</a>` : ''}${p.spec || p.color ? `<div class="sub-t">${[p.spec, p.color].filter(Boolean).map(esc).join(' · ')}</div>` : ''}</div></div>`; }, s:p => p.name},
+    {t:'商品名称', r:p => { const b = prodBin(p, META.defaultWh); return `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${p.archived ? ' <span class="badge gray">已停用</span>' : ''}${p.isBundle ? ' <span class="badge orange plain" title="固定套餐：销售发货自动展开扣减 BOM 子商品库存">套餐</span>' : ''}${b ? ` <span class="badge gray plain" title="存放货位">${esc(b)}</span>` : ''}${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}${can('bom') && (p.bom || []).length ? ` <a class="badge purple plain" data-act="bomOpen" data-id="${p.id}" title="BOM 物料清单">BOM ${p.bom.length}</a>` : ''}${p.spec || p.color ? `<div class="sub-t">${[p.spec, p.color].filter(Boolean).map(esc).join(' · ')}</div>` : ''}</div></div>`; }, s:p => p.name},
     ...(colors.length ? [{t:'颜色', r:p => p.color ? badge(p.color, 'purple plain') : '<span class="sub-t">-</span>', s:p => p.color || ''}] : []),
     {t:'品牌', r:p => p.brand ? badge(p.brand, 'blue plain') : '<span class="sub-t">-</span>', s:p => p.brand || ''},
     {t:'分类', r:p => badge(p.category, 'primary plain')},
     {t:'货位', defaultHidden:true, r:p => { const b = prodBin(p, META.defaultWh); return b ? badge(b, 'gray plain') : '<span class="sub-t">-</span>'; }, s:p => prodBin(p, META.defaultWh)},
     {t:'单位', r:p => esc(p.unit) + ((p.units || []).length ? `<div class="sub-t">${p.units.map(u => '1' + esc(u.name) + '=' + u.rate + esc(p.unit)).join(' ')}</div>` : '')},
-    ...(co ? [{t:'成本价', cls:'num', r:p => moneyPrice(p.cost), s:p => p.cost}] : []),
-    ...(sp ? [{t:'销售价', cls:'num', r:p => moneyPrice(p.price,salesCurrency()), s:p => p.price}] : []),
+    ...(co ? [{t:'供应商单价', cls:'num', r:p => p.supplierPrice > 0 ? moneyPrice(p.supplierPrice) : '<span class="sub-t">-</span>', s:p => p.supplierPrice || 0}] : []),
+    ...(co ? [{t:'成本价', cls:'num', r:p => multiFx ? `<div>${moneyPrice(salesUnitCost(p.cost), sc)}</div><div class="sub-t">${moneyPrice(p.cost)}</div>` : moneyPrice(p.cost), s:p => p.cost}] : []),
+    ...(sp ? [{t:'销售价', cls:'num', r:p => moneyPrice(p.price, sc), s:p => p.price}] : []),
     ...(co ? [{t:'毛利率', cls:'num', r:p => p.price ? ((p.price - salesUnitCost(p.cost)) / p.price * 100).toFixed(1) + '%' : '-', s:p => p.price ? (p.price - salesUnitCost(p.cost)) / p.price : 0}] : []),
     {t:'库存', cls:'num', r:p => `<b>${num(p.stock)}</b>${stockText(p, p.stock) ? `<div class="sub-t">${esc(stockText(p, p.stock))}</div>` : ''}`, s:p => p.stock},
     {t:'状态', r:p => badge(...stockStatus(p))},
     ...visibleCustomColumns().map(f => ({t:f.name, r:p => esc(customText(p,f)),s:p => customText(p,f)})),
     {t:'操作', r:p => `<div class="ops">${can('prod.edit') ? `<button class="icon-btn sm" data-act="imgView" data-id="${p.id}" title="商品图片">${ic('image')}</button>` : ''}${can('prod.edit') ? tbtn('编辑', 'edit', 'products|' + p.id) : ''}${can('inv.in') ? tbtn('入库', 'stock', 'in|' + p.id) : ''}${prodMoreItems(p).length ? tbtn('更多 ▾', 'prodMore', p.id) : ''}</div>`}
-  ], bulk:{label:'商品', remove:id => '/api/products/' + id}, exp:{name:'商品列表', cols:[['商品编码', p => p.sku], ['商品名称', p => p.name], ['颜色', p => p.color || ''], ['品牌', p => p.brand], ['规格型号', p => p.spec], ['分类', p => p.category], ['默认货位', p => prodBin(p, META.defaultWh)], ['单位', p => p.unit], ['条码', p => p.barcode || ''], ['辅助单位', p => unitsToText(p.units)], ['默认采购单位', p => p.buyUnit || p.unit], ['默认销售单位', p => p.saleUnit || p.unit], ...(db.products.some(p => p.regNo || p.regHolder || p.manufacturer || p.regExp) ? [['注册证号', p => p.regNo || ''], ['注册人', p => p.regHolder || ''], ['生产厂家', p => p.manufacturer || ''], ['生产许可证号', p => p.prodLicense || ''], ['注册证有效期', p => p.regExp || '']] : []), ...(co ? [['成本价', p => p.cost]] : []), ...(sp ? [['销售价', p => p.price]] : []), ['库存', p => p.stock], ['安全库存', p => p.safety], ...customDefs().map(f => [f.name,p => customText(p,f)])]}});
+  ], bulk:{label:'商品', remove:id => '/api/products/' + id}, exp:{name:'商品列表', cols:[['商品编码', p => p.sku], ['商品名称', p => p.name], ['商品状态', p => p.archived ? '已停用' : '在用'], ['颜色', p => p.color || ''], ['品牌', p => p.brand], ['规格型号', p => p.spec], ['分类', p => p.category], ['默认货位', p => prodBin(p, META.defaultWh)], ['单位', p => p.unit], ['条码', p => p.barcode || ''], ['辅助单位', p => unitsToText(p.units)], ['默认采购单位', p => p.buyUnit || p.unit], ['默认销售单位', p => p.saleUnit || p.unit], ...(db.products.some(p => p.regNo || p.regHolder || p.manufacturer || p.regExp) ? [['注册证号', p => p.regNo || ''], ['注册人', p => p.regHolder || ''], ['生产厂家', p => p.manufacturer || ''], ['生产许可证号', p => p.prodLicense || ''], ['注册证有效期', p => p.regExp || '']] : []), ...(co ? [['供应商单价(CNY)', p => p.supplierPrice || ''], ['成本价(CNY)', p => p.cost], ...(multiFx ? [[`成本价(${sc})`, p => salesUnitCost(p.cost)]] : [])] : []), ...(sp ? [['销售价', p => p.price]] : []), ['库存', p => p.stock], ['安全库存', p => p.safety], ...customDefs().map(f => [f.name,p => customText(p,f)])]}});
 }
 
 /* ---------- BOM（物料清单）：商品管理里每个商品可设；表头可选、可加自定义列；可导入 Excel；成本按物料逐项累加 ---------- */
@@ -10164,7 +10167,7 @@ async function pagePurchaseRequests(){
   if($('#prPlanBoard'))$('#prPlanBoard').onclick=()=>purchasePlanBoardModal();
   if($('#prDemandUnits'))$('#prDemandUnits').onclick=()=>demandUnitsManage();
   if($('#prImportDemand'))$('#prImportDemand').onclick=()=>importDemandModal();
-  if($('#prExportDemand'))$('#prExportDemand').onclick=()=>exportDemandDetailList(lists.purchaseRequests?.last || rows);
+  if($('#prExportDemand'))$('#prExportDemand').onclick=()=>{const st=typeof getState==='function'?getState('purchaseRequests'):null;const pool=lists.purchaseRequests?.last||rows;exportDemandDetailList(st?.sel?.size?pool.filter(o=>st.sel.has(o.id)):pool);};
   bindRecordList('purchaseRequests','data-pr-view',rows,purchaseRequestView);
 }
 function purchaseRequestEdit(o,initial=[],source=null){
@@ -10207,6 +10210,7 @@ function purchaseRequestView(o){
   if(o.status==='待审'){if(approver){action('批准','approve');action('驳回','reject');}if(owner)action('撤回','withdraw');}
   if(o.status==='批准'&&!o.closed&&can('purchase')){action('转采购','convert',()=>purchaseRequestConvert([o]));action('关闭余量','close');}
   if(o.status!=='取消'&&(owner||can('purchase'))&&!o.items.some(i=>i.allocatedQty>0))action('取消申请','cancel');
+  if(o.status==='取消'&&(owner||can('purchase')))action('删除申请','del',()=>confirmBox('确定永久删除这条已取消的采购申请吗？',()=>mutate('DELETE',`/api/purchase-requests/${o.id}`,undefined,'采购申请已删除')));
 }
 async function purchaseRequestSubmit(o){
   const defaults=db.settings.purchaseRequestFlow||[];
@@ -16291,8 +16295,11 @@ function pageFinance() {
 const finCats = type => [...new Set([...FIN_CATS[type], ...db.finance.filter(f => f.type === type && !f.ref).map(f => f.category)])].filter(c => !AUTO_CATS.includes(c));
 function acctEdit(id) {
   const a = typeof id === 'string' ? byId(db.accounts, id) : null;
-  formModal({title:a ? '编辑资金账户' : '新增资金账户', data:a ? {...a, off:a.off ? '1' : ''} : {kind:'银行转账', opening:0},
+  const sc = salesCurrency();
+  const curOpts = [['', '通用（不限币种）'], ['CNY', '人民币（CNY）'], ...(sc !== 'CNY' && CURRENCIES[sc] ? [[sc, `${CURRENCIES[sc][0]}（${sc}）`]] : []), ...Object.keys(CURRENCIES).filter(c => c !== 'CNY' && c !== sc).map(c => [c, `${CURRENCIES[c][0]}（${c}）`])];
+  formModal({title:a ? '编辑资金账户' : '新增资金账户', data:a ? {...a, off:a.off ? '1' : '', currency:a.currency || ''} : {kind:'银行转账', opening:0, currency:''},
     fields:[{n:'name', l:'账户名称', req:1, ph:'如：工商银行对公户、老板微信、电子钱包'}, {n:'kind', l:'类型', type:'select', opts:METHODS.map(m => [m, m === '银行转账' ? '银行账户' : m])},
+      {n:'currency', l:'结算币种（选填，留空通用）', type:'select', opts:curOpts},
       {n:'no', l:'账号 / 卡号', ph:'选填'}, {n:'opening', l:'期初余额（元）', type:'number'},
       ...(a ? [{n:'off', l:'状态', type:'select', opts:[['', '启用'], ['1', '停用']]}] : []), {n:'remark', l:'备注', span:1}],
     onSubmit:v => mutate(a ? 'PUT' : 'POST', '/api/accounts' + (a ? '/' + a.id : ''), v, a ? '账户已更新' : '账户已新增：' + v.name)});
@@ -19580,6 +19587,9 @@ function purchaseBatchModal(detailId = '') {
     const totalVol = +(sum(linked, o => sum(o.items || [], i => (+i.qty || 0) * prodCbm(byId(db.products, i.productId))))).toFixed(4);
     const totalWt = +(sum(linked, o => sum(o.items || [], i => (+i.qty || 0) * (+(byId(db.products, i.productId)?.weight || 0))))).toFixed(2);
     const defMethod = b.freightMethod || ((b.shipMode || '船运') === '船运' ? 'volume_weight' : 'amount');
+    const legs = Array.isArray(b.freightLegs) ? b.freightLegs : [];
+    const legsTotalCny = +(legs.reduce((s, x) => s + (+x.cnyAmount || 0), 0)).toFixed(2);
+    const sc = salesCurrency();
     openModal(`${modalHead(`采购批次详情 · ${esc(b.code)} ${esc(b.name)}`)}<div class="m-body">
       <div class="grid g4 mb">
         <div class="card kpi"><label>运输方式 / 运单</label><div class="v" style="font-size:15px">${esc(b.shipMode || '船运')}${b.transportNo ? ' · ' + esc(b.transportNo) : ''}</div></div>
@@ -19588,12 +19598,81 @@ function purchaseBatchModal(detailId = '') {
         <div class="card kpi"><label>合批单数 / 总金额</label><div class="v" style="font-size:15px">${linked.length} 单 / ${money(totalAmt)}</div></div>
       </div>
       ${b.note ? `<p class="sub-t" style="margin-bottom:10px">备注：${esc(b.note)}</p>` : ''}
-      ${canCost() && linked.length ? `<div class="card" style="margin-bottom:12px;padding:10px 12px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:13px">整批运费分摊到岸成本</b><input id="pbFreight" type="number" min="0" step="0.01" class="select" style="width:130px" placeholder="运费总额" value="${esc(b.freight ?? '')}"><select id="pbFreightMethod" class="select" style="min-width:210px"><option value="volume_weight" ${defMethod === 'volume_weight' ? 'selected' : ''}>按体积/重量取大（船运 1m³=1000kg）</option><option value="volume" ${defMethod === 'volume' ? 'selected' : ''}>按体积（CBM，无体积兼容重量）</option><option value="weight" ${defMethod === 'weight' ? 'selected' : ''}>按重量（kg）</option><option value="amount" ${defMethod === 'amount' ? 'selected' : ''}>按商品金额</option><option value="qty" ${defMethod === 'qty' ? 'selected' : ''}>按商品数量</option></select><button type="button" class="btn primary sm" id="pbAllocBtn">分摊到各采购单</button></div><div class="sub-t" style="margin-top:4px">未入库采购单将按所选口径同步更新运杂费与每行到岸成本；老商品无体积时自动兼容按重量分摊。</div></div>` : ''}
+      ${canCost() ? `<div class="card" style="margin-bottom:12px;padding:10px 12px">
+        <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:8px">
+          <div><b style="font-size:13px">分段运费登记与结算（国内段 CNY + 国际段多币种）</b><span class="sub-t" style="margin-left:8px">累计折合本位币：<b>${money(legsTotalCny)}</b></span></div>
+          <button type="button" class="btn sm primary" id="pbAddLegBtn">${ic('plus')}登记一段运费</button>
+        </div>
+        ${legs.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>运费段</th><th>方式 / 货类</th><th>货运公司 / 运单</th><th class="num">原币金额</th><th class="num">折合本位币</th><th>结算状态</th><th>操作</th></tr></thead><tbody>${legs.map(l => `<tr>
+          <td>${badge(l.stage === 'domestic' ? '国内段' : '国际段', l.stage === 'domestic' ? 'gray' : 'blue')}</td>
+          <td>${esc(l.shipMode || '-')} · ${badge(l.cargoType || '普货', l.cargoType === '敏感货' ? 'orange plain' : 'gray plain')}</td>
+          <td><b>${esc(l.carrier || '-')}</b>${l.trackingNo ? `<div class="sub-t">${esc(l.trackingNo)}</div>` : ''}</td>
+          <td class="num"><b>${money(l.amount, l.currency || 'CNY')}</b><div class="sub-t">${esc(l.currency || 'CNY')}</div></td>
+          <td class="num">${money(l.cnyAmount)}</td>
+          <td>${l.paid ? `${badge('已结算', 'green')}<div class="sub-t">${esc(l.paidAt || '')} · ${esc(acctName({ account: l.paidAccount }))}</div>` : badge('待结算', 'orange plain')}</td>
+          <td>${l.paid ? '<span class="sub-t">已入流水</span>' : `<button type="button" class="tbtn" data-pb-leg-pay="${esc(l.id)}">结算付款</button><button type="button" class="tbtn danger-text" data-pb-leg-del="${esc(l.id)}">删</button>`}</td>
+        </tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂无分段运费；可分别登记国内段（CNY）与国际段（CNY 或当地币种，支持普货/敏感货分承运商独立付款），汇总后一键分摊到各采购单到岸成本。</div>'}
+      </div>` : ''}
+      ${canCost() && linked.length ? `<div class="card" style="margin-bottom:12px;padding:10px 12px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:13px">整批运费分摊到岸成本</b><input id="pbFreight" type="number" min="0" step="0.01" class="select" style="width:130px" placeholder="运费总额(CNY)" value="${esc(legsTotalCny > 0 ? legsTotalCny : (b.freight ?? ''))}"><select id="pbFreightMethod" class="select" style="min-width:210px"><option value="volume_weight" ${defMethod === 'volume_weight' ? 'selected' : ''}>按体积/重量取大（船运 1m³=1000kg）</option><option value="volume" ${defMethod === 'volume' ? 'selected' : ''}>按体积（CBM，无体积兼容重量）</option><option value="weight" ${defMethod === 'weight' ? 'selected' : ''}>按重量（kg）</option><option value="amount" ${defMethod === 'amount' ? 'selected' : ''}>按商品金额</option><option value="qty" ${defMethod === 'qty' ? 'selected' : ''}>按商品数量</option></select><button type="button" class="btn primary sm" id="pbAllocBtn">分摊到各采购单</button></div><div class="sub-t" style="margin-top:4px">未入库采购单将按所选口径同步更新运杂费与每行到岸成本；已登记分段运费时自动带入折合人民币总额，老商品无体积时自动兼容按重量分摊。</div></div>` : ''}
       <div class="line-head"><b>本批采购单（${linked.length}）</b></div>
       ${linked.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>供应商</th><th>供应商批号</th><th>日期</th><th class="num">金额</th><th class="num">已摊运费</th><th>状态</th><th>操作</th></tr></thead><tbody>${linked.map(o => `<tr><td><a class="link" data-act="orderView" data-id="purchase|${esc(o.id)}">${esc(o.no)}-${esc(b.code)}</a></td><td>${esc(partyName('purchase', o))}</td><td>${esc(o.supplierBatch || '-')}</td><td>${esc(o.date)}</td><td class="num">${money(orderTotal(o))}</td><td class="num">${o.landedCost > 0 ? money(o.landedCost) : '-'}</td><td>${badge(orderDisplayStatus('purchase', o))}</td><td><button class="tbtn danger-text" data-pb-rm="${esc(o.id)}">解绑</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">该批次暂无关联采购单</div>'}
       ${avail.length ? `<div style="margin-top:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><select id="pbAddOrd" class="select" style="flex:1;min-width:220px"><option value="">选择未归批的采购单加入本批…</option>${avail.map(o => `<option value="${esc(o.id)}">${esc(o.no)} · ${esc(partyName('purchase', o))} · ${money(orderTotal(o))}</option>`).join('')}</select><button type="button" class="btn primary sm" id="pbAddOrdBtn">${ic('plus')}加入本批</button></div>` : ''}
     </div><div class="m-foot"><button class="btn" id="pbBack">返回批次列表</button><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
     $('#pbBack').onclick = () => purchaseBatchModal();
+    if ($('#pbAddLegBtn')) $('#pbAddLegBtn').onclick = () => {
+      const legCurOpts = [['CNY', '人民币（CNY）'], ...(sc !== 'CNY' && CURRENCIES[sc] ? [[sc, `${CURRENCIES[sc][0]}（${sc}）`]] : []), ...Object.keys(CURRENCIES).filter(c => c !== 'CNY' && c !== sc).map(c => [c, `${CURRENCIES[c][0]}（${c}）`])];
+      formModal({
+        title: `登记分段运费 · ${b.code}`,
+        data: { stage: 'domestic', shipMode: '陆运', cargoType: '普货', currency: 'CNY' },
+        fields: [
+          { n: 'stage', l: '运费阶段', type: 'select', opts: [['domestic', '国内段（固定 CNY）'], ['international', '国际段（可选 CNY 或外币）']] },
+          { n: 'currency', l: '结算币种', type: 'select', opts: legCurOpts },
+          { n: 'shipMode', l: '运输方式', type: 'select', opts: ['陆运', '空运', '船运', '其他'] },
+          { n: 'cargoType', l: '货品类型', type: 'select', opts: ['普货', '敏感货', '其他'] },
+          { n: 'carrier', l: '货运公司 / 承运商', ph: '如：顺丰、某国际货代（普货/敏感货可填不同公司）' },
+          { n: 'trackingNo', l: '运单号 / 提单号（选填）' },
+          { n: 'amount', l: '运费金额（原币）', type: 'number', req: 1 },
+          { n: 'exchangeRate', l: '汇率（外币选填，1 CNY = ? 外币，留空取系统汇率）', type: 'number' },
+          { n: 'note', l: '备注（选填）', span: 1 },
+        ],
+        onSubmit: async v => {
+          if (v.stage === 'domestic') v.currency = 'CNY';
+          await api('POST', `/api/purchase-batches/${b.id}/freight-legs`, v);
+          await reload(); render(); purchaseBatchModal(b.id); toast('分段运费已登记');
+        },
+      });
+      const stEl = $('#mform [name=stage]'), curEl = $('#mform [name=currency]'), smEl = $('#mform [name=shipMode]');
+      const syncStage = () => {
+        if (!stEl || !curEl) return;
+        const isDom = stEl.value === 'domestic';
+        if (isDom) { curEl.value = 'CNY'; curEl.disabled = true; } else { curEl.disabled = false; if (smEl && smEl.value === '陆运') smEl.value = b.shipMode || '船运'; }
+      };
+      if (stEl) { stEl.onchange = syncStage; syncStage(); }
+    };
+    $$('[data-pb-leg-del]').forEach(btn => btn.onclick = () => confirmBox('确定删除这条未结算的分段运费吗？', async () => {
+      try { await api('DELETE', `/api/purchase-batches/${b.id}/freight-legs/${btn.dataset.pbLegDel}`); await reload(); render(); purchaseBatchModal(b.id); toast('分段运费已删除'); }
+      catch (e) { toast(e.message, 'error'); }
+    }));
+    $$('[data-pb-leg-pay]').forEach(btn => btn.onclick = () => {
+      const leg = legs.find(x => x.id === btn.dataset.pbLegPay); if (!leg) return;
+      const cur = leg.currency || 'CNY';
+      const matchedAccts = (db.accounts || []).filter(a => !a.off && (!a.currency || a.currency === cur));
+      if (!matchedAccts.length) return toast(`没有可用的 ${cur} 或通用资金账户，请先在资金账户中新增 ${cur} 账户`, 'error');
+      formModal({
+        title: `结算${leg.stage === 'domestic' ? '国内段' : '国际段'}运费 · ${money(leg.amount, cur)}`,
+        okText: '确认付款',
+        data: { account: matchedAccts[0].id, date: today(), note: '' },
+        fields: [
+          { n: 'account', l: `付款账户（已按 ${cur} 筛选）`, type: 'select', req: 1, opts: matchedAccts.map(a => [a.id, `${a.name}（${a.kind}${a.currency ? ' · ' + a.currency : ' · 通用'}）`]) },
+          { n: 'date', l: '付款日期', type: 'date', req: 1 },
+          { n: 'note', l: '付款备注（选填）', span: 1 },
+        ],
+        onSubmit: async v => {
+          await api('POST', `/api/purchase-batches/${b.id}/freight-legs/${leg.id}/pay`, v);
+          await reload(); render(); purchaseBatchModal(b.id); toast('分段运费已结算并记入财务流水');
+        },
+      });
+    });
     if ($('#pbAllocBtn')) $('#pbAllocBtn').onclick = async () => {
       const freight = Number($('#pbFreight').value || 0), method = $('#pbFreightMethod').value;
       if (!Number.isFinite(freight) || freight < 0) return toast('请输入正确的运费金额', 'error');
@@ -20440,22 +20519,22 @@ const A = {
         <div class="todo" style="cursor:default"><div><small>涨价预警</small><b class="neg">${s.riseAlerts || 0} 项</b></div></div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
-        <span class="sub-t" style="margin-right:auto">对比本库成本价与外部多渠道供应商报价（支持手动登记或配合 1688 浏览器插件自动采价）</span>
+        <span class="sub-t" style="margin-right:auto">优先按「供应商单价（不含运费）」对比外部报价；未填供应商单价时回退按本库成本价对比（支持手动登记或 1688 插件采价）</span>
         <button type="button" class="btn sm" id="pmExpBtn">${ic('download')}导出每日行情报告</button>
         ${can('prod.edit') ? `<button type="button" class="btn primary sm" id="pmAddBtn">${ic('plus')}添加外部报价</button>` : ''}
       </div>
-      ${(rep.products || []).length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品 / 型号</th><th class="num">本库成本</th><th class="num">外部最低价</th><th class="num">较成本涨跌</th><th>预警建议</th><th>供应商比价明细</th></tr></thead><tbody>
-        ${rep.products.map(p => `<tr>
+      ${(rep.products || []).length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品 / 型号</th><th class="num">对比基准价</th><th class="num">外部最低价</th><th class="num">较基准涨跌</th><th>预警建议</th><th>供应商比价明细</th></tr></thead><tbody>
+        ${rep.products.map(p => { const base = p.compareBase > 0 ? p.compareBase : p.cost; const srcLbl = p.compareSource === 'supplierPrice' ? '供应商单价' : '本库成本(未填单价)'; return `<tr>
           <td><b>${esc(p.productName)}</b><div class="sub-t">${esc([p.sku, p.productSpec].filter(Boolean).join(' · '))}</div></td>
-          <td class="num">${money(p.cost)}</td>
+          <td class="num"><b>${money(base)}</b><div class="sub-t">${srcLbl}${p.compareSource === 'supplierPrice' && p.cost > 0 ? ` · 含运费成本 ${money(p.cost)}` : ''}</div></td>
           <td class="num"><b>${money(p.minPrice)}</b><div class="sub-t">${p.supplierCount} 家比价</div></td>
           <td class="num"><b class="${p.diffPct < 0 ? 'pos' : p.diffPct > 0 ? 'neg' : ''}">${p.diffPct > 0 ? '+' : ''}${p.diffPct}%</b></td>
           <td>${badgeOf(p.alert)}<div class="sub-t">${esc(p.advice)}</div></td>
           <td>${p.quotes.map(q => `<div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;font-size:12px"><span>${esc(q.supplierName)}：<b>${money(q.price)}</b>${q.url ? ` <a href="${esc(q.url)}" target="_blank" rel="noopener" class="link">链接</a>` : ''}</span>${can('prod.edit') ? `<button type="button" class="tbtn" data-pm-upd="${esc(q.id)}">更新价</button><button type="button" class="tbtn danger-text" data-pm-del="${esc(q.id)}">删</button>` : ''}</div>`).join('')}</td>
-        </tr>`).join('')}
+        </tr>`; }).join('')}
       </tbody></table></div>` : '<div class="empty">暂未添加外部比价商品，点击右上角「添加外部报价」开始多渠道比价与每日行情跟踪</div>'}
     </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'xl');
-    if ($('#pmExpBtn')) $('#pmExpBtn').onclick = () => exportCSV(`外部比价每日行情报告_${rep.date}`, ['商品编码', '商品名称', '型号', '本库成本', '外部最低价', '外部均价', '供应商数', '较成本涨跌%', '预警', '建议'], (rep.products || []).map(p => [p.sku, p.productName, p.productSpec, p.cost, p.minPrice, p.avgPrice, p.supplierCount, p.diffPct, p.alert, p.advice]));
+    if ($('#pmExpBtn')) $('#pmExpBtn').onclick = () => exportCSV(`外部比价每日行情报告_${rep.date}`, ['商品编码', '商品名称', '型号', '供应商单价', '本库成本', '对比基准价', '外部最低价', '外部均价', '供应商数', '较基准涨跌%', '预警', '建议'], (rep.products || []).map(p => [p.sku, p.productName, p.productSpec, p.supplierPrice || '', p.cost, p.compareBase || p.cost, p.minPrice, p.avgPrice, p.supplierCount, p.diffPct, p.alert, p.advice]));
     if ($('#pmAddBtn')) $('#pmAddBtn').onclick = () => formModal({
       title: '添加外部供应商报价',
       fields: [
