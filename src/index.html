@@ -630,7 +630,7 @@ html.mobile .spec-sub{display:block;margin-top:2px}
   <aside class="sidebar">
     <div class="brand"><div class="logo">E</div><span class="brand-name">x.erp</span></div>
     <nav id="nav"></nav>
-<div class="side-foot"><span id="sideVer">v3.0.5</span> · 数据保存在服务器</div>
+<div class="side-foot"><span id="sideVer">v3.0.6</span> · 数据保存在服务器</div>
   </aside>
   <div class="backdrop" data-act="toggleSide"></div>
   <div class="main">
@@ -2037,7 +2037,8 @@ const ENT = {
     {n:'paid', l:'付款状态', type:'select', opts:[['', '未付款'], ['1', '已付款']]},
     {n:'note', l:'备注（路线、货物、结算说明）', type:'textarea', span:1}]}
 };
-const medOn = () => (db.settings.modules || []).includes('medical');
+const hasMod = m => (db?.settings?.modules || []).includes(m);
+const medOn = () => hasMod('medical');
 function mountPackEditor(rec) {
   let seq = 0;
   const uid = () => 'pk' + (++seq);

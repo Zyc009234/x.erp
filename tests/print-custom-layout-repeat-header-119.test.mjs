@@ -91,7 +91,7 @@ async function startServer(t) {
   });
   t.after(() => {
     try { child.kill('SIGTERM'); } catch {}
-    fs.rmSync(dir, { recursive: true, force: true });
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
   });
   for (let i = 0; i < 80; i++) {
     try { const r = await fetch(base + '/api/ping'); if (r.ok) break; } catch {}
