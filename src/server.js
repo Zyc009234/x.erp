@@ -10966,6 +10966,11 @@ function cleanTpl(t) {
   const hideTable = preprint && !!t.hideTable;
   const hideTableTotal = preprint && !!t.hideTableTotal;
   const pageRows = preprint && Number.isFinite(+t.pageRows) && +t.pageRows >= 1 && +t.pageRows <= 50 ? Math.round(+t.pageRows) : 0;
+  const normalPageRows = !preprint && Number.isFinite(+t.normalPageRows) && +t.normalPageRows >= 1 && +t.normalPageRows <= 50 ? Math.round(+t.normalPageRows) : 0;
+  const repeatHeader = !preprint && !!t.repeatHeader;
+  const headerAlign = ['center', 'left'].includes(t.headerAlign) ? t.headerAlign : 'center';
+  const metaCols = [0, 2, 3].includes(Math.round(Number(t.metaCols) || 0)) ? Math.round(Number(t.metaCols) || 0) : 0;
+  const compactHead = !!t.compactHead;
   const offsetX = Number.isFinite(+t.offsetX) ? Math.max(-30, Math.min(80, Math.round(+t.offsetX * 10) / 10)) : 0;
   const offsetY = Number.isFinite(+t.offsetY) ? Math.max(-30, Math.min(120, Math.round(+t.offsetY * 10) / 10)) : 0;
   const rowH = Number.isFinite(+t.rowH) && +t.rowH >= 4 && +t.rowH <= 40 ? Math.round(+t.rowH * 10) / 10 : 0;
@@ -11003,7 +11008,7 @@ function cleanTpl(t) {
     }
   }
   return { shopAddress: str(t.shopAddress, 200), shopPhone: str(t.shopPhone, 80), title: str(t.title, 20), header: str(t.header, 300), footer: str(t.footer, 300), signs: str(t.signs, 100),
-    fontSize: Math.min(24, Math.max(10, size)), paper, paperW, marginTop, marginRight, marginBottom, marginLeft, font, boldBody, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes, upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
+    fontSize: Math.min(24, Math.max(10, size)), paper, paperW, marginTop, marginRight, marginBottom, marginLeft, font, boldBody, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, normalPageRows, repeatHeader, headerAlign, metaCols, compactHead, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes, upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
 }
 // Product categories use canonical slash-separated paths; no IDs or inventory migration.
 function categoryName(raw,allowEmpty=false){
