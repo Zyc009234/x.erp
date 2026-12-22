@@ -5072,6 +5072,7 @@ function stockSummary(from, to, wh = '') {
       const c = l.cost ?? p.cost ?? 0, amount = l.costCents != null ? l.costCents / 100 : Math.abs(l.qty) * c;
       if (l.date >= from) {
         if (isOpeningLog(l)) { if (costBegin == null && l.costAfter != null) costBegin = l.costAfter; }
+        else if (['货位移位出', '货位移位入'].includes(l.kind)) { /* 仓内货位移位不计入出入库 */ }
         else if (!wh && isTransferLog(l)) { /* 仓库间移动 */ }
         else if (l.qty > 0) { inQ += l.qty; inA += amount; }
         else { outQ -= l.qty; outA += amount; }
@@ -5309,22 +5310,103 @@ async function deptConsumptionModal() {
   if ($('#dcExport')) $('#dcExport').onclick = () => exportOutboundDetailList({ from: $('#dcFrom').value, to: $('#dcTo').value, dir: $('#dcDir').value, wh: $('#dcWh') ? $('#dcWh').value : '', useDept: $('#dcDept').value });
   load();
 }
+async function exportYear12MaterialSummary(year = (ui.ssFrom || today()).slice(0, 4)) {
+  const wh = ui.ssWh || '';
+  try {
+    busy(true);
+    const qs = new URLSearchParams({ year, ...(wh ? { wh } : {}) });
+    const data = await api('GET', '/api/reports/material-summary-year?' + qs.toString());
+    const mo = !!data.canCost;
+    const cols = [
+      ['物料编码', r => r.sku || ''], ['物料描述', r => r.name || ''], ['规格型号', r => r.spec || ''],
+      ['完整分类', r => r.category || '未分类'], ['单位', r => r.unit || ''],
+      ['年初库存', r => r.yearBeginQ], ...(mo ? [['年初金额', r => r.yearBeginA ?? '']] : []),
+      ['期初结存', r => r.beginQ], ...(mo ? [['期初金额', r => r.beginA ?? '']] : []),
+      ['本期收入', r => r.inQ], ...(mo ? [['本期收入金额', r => r.inA ?? '']] : []),
+      ['累计收入', r => r.cumInQ], ...(mo ? [['累计收入金额', r => r.cumInA ?? '']] : []),
+      ['本期支出', r => r.outQ], ...(mo ? [['本期支出金额', r => r.outA ?? '']] : []),
+      ['累计支出', r => r.cumOutQ], ...(mo ? [['累计支出金额', r => r.cumOutA ?? '']] : []),
+      ['期末账面', r => r.endQ], ...(mo ? [['期末金额', r => r.endA ?? '']] : []),
+      ...(mo ? [['库龄-1年内', r => r.age1Y ?? ''], ['库龄-1-2年', r => r.age1_2Y ?? ''], ['库龄-2-3年', r => r.age2_3Y ?? ''], ['库龄-3年以上', r => r.age3YPlus ?? ''], ['库龄小计', r => r.ageSubTotal ?? '']] : []),
+      ['实际盘点', r => r.checkActual ?? ''], ['盘点差异', r => r.checkDiff ?? ''], ['盘点状态', r => r.checkStatus || '未盘点'], ['盘点日期', r => r.checkDate || ''],
+    ];
+    const X = await loadXLSX();
+    const wb = X.utils.book_new();
+    for (const m of (data.months || [])) {
+      const mLabel = `${Number(m.month.slice(5, 7))}月`;
+      const aoa = [cols.map(c => c[0]), ...(m.rows || []).map(r => cols.map(c => c[1](r)))];
+      X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(aoa), mLabel);
+    }
+    const fname = `进销存盘点表_${year}全年12个月${wh ? '_' + whName(wh) : ''}.xlsx`;
+    if (NATIVE) saveFile(fname, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
+    else X.writeFile(wb, fname);
+    toast(`已导出 ${year} 年 1–12 月共 12 份盘点表`, 'success');
+  } catch (e) {
+    toast(e.message || '导出全年盘点表失败', 'error');
+  } finally { busy(false); }
+}
+async function deptStockModal() {
+  openModal(`${modalHead('部门 / 站点二级库存账与盘点表关联')}<div class="m-body">
+    <div class="toolbar" style="padding:0 0 12px;gap:8px">
+      <input type="date" class="select" id="dsDate" value="${today()}" max="${today()}">
+      <button class="btn primary" id="dsQuery">查询</button>
+      <span class="sub-t">在「仓库管理」将仓库类型设为「部门/站点二级库」并关联需求单位后，即可在此统一查看库存与盘点账实一致状态。</span>
+    </div>
+    <div id="dsBody"><p class="sub-t">加载中...</p></div>
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'xl');
+  const load = async () => {
+    try {
+      const d = await api('GET', '/api/reports/dept-stock?to=' + encodeURIComponent($('#dsDate').value || today()));
+      const sites = d.sites || [];
+      if (!sites.length) { $('#dsBody').innerHTML = '<p class="sub-t">暂无「部门/站点二级库」。可在仓库设置中新建或调整仓库类型为「部门/站点二级库」。</p>'; return; }
+      $('#dsBody').innerHTML = sites.map(s => `<div class="card" style="padding:12px;margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px">
+          <div><b>${esc(s.whName)}</b>${s.demandUnitName ? ` · 关联单位：${esc(s.demandUnitName)}` : ''}${s.binQtyEnabled ? ' <span class="badge blue plain">货位级数量</span>' : ''}</div>
+          <div>在库种数：<b>${s.skuCount}</b>${d.canCost ? ` · 库存金额：<b>${money(s.totalAmount || 0)}</b>` : ''} · 盘点状态：<span class="badge ${s.siteCheckStatus === '账实一致' ? 'green' : s.siteCheckStatus === '存在差异' ? 'red' : 'gray'} plain">${esc(s.siteCheckStatus)}</span>${s.latestCheckDate ? `（${esc(s.latestCheckDate)}）` : ''}</div>
+        </div>
+        ${s.items.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>编码</th><th>物料</th><th>单位</th><th class="num">期末账面</th>${d.canCost ? '<th class="num">期末金额</th>' : ''}<th class="num">实盘数</th><th>盘点状态</th></tr></thead><tbody>${s.items.map(it => `<tr><td>${esc(it.sku)}</td><td>${esc(it.name)}</td><td>${esc(it.unit)}</td><td class="num">${num(it.endQ)}</td>${d.canCost ? `<td class="num">${money(it.endA || 0)}</td>` : ''}<td class="num">${it.checkActual == null ? '-' : num(it.checkActual)}</td><td><span class="badge ${it.checkStatus === '账实一致' ? 'green' : it.checkStatus === '盘盈' ? 'blue' : it.checkStatus === '盘亏' ? 'red' : 'gray'} plain">${esc(it.checkStatus)}</span></td></tr>`).join('')}</tbody></table></div>` : '<p class="sub-t">暂无库存与盘点记录</p>'}
+      </div>`).join('');
+    } catch (e) { $('#dsBody').innerHTML = `<p class="neg">${esc(e.message || '加载失败')}</p>`; }
+  };
+  $('#dsQuery').onclick = load;
+  load();
+}
 function pageSummary() {
   if (!ui.ssFrom) [ui.ssFrom, ui.ssTo] = monthRange(0);
   const mo = canMoney();
   if (ui.ssWh && !byId(db.warehouses, ui.ssWh)) ui.ssWh = '';
   ui.ssRows = buildMaterialDetailSummary(ui.ssFrom, ui.ssTo, ui.ssWh || '');
+  const curYear = (ui.ssFrom || today()).slice(0, 4);
+  const curMonth = (ui.ssFrom || '').slice(0, 7);
   const filters = [{key:'cat', label:'全部分类', options:cats(), test:(r, v) => catMatch(r.p.category, v)},
     {key:'act', label:'全部商品', options:[['1', '只看有收发的'], ['2', '只看有结存的']], test:(r, v) => v === '1' ? r.inQ || r.outQ : r.endQ !== 0},
     {key:'ck', label:'全部盘点状态', options:['账实一致', '盘盈', '盘亏', '未盘点'], test:(r, v) => r.checkStatus === v}];
   const btns = `<label class="chk" style="margin-right:4px"><input type="checkbox" id="ssByTopCat" ${ui.ssByTopCat ? 'checked' : ''}>按大类归集</label>`
+    + `<button class="btn" id="btnDeptStockView">部门二级库</button>`
     + (can('inv.print') ? `<button class="btn" data-act="ssPrint">${ic('printer')}打印</button>` : '')
-    + (can('inv.export') ? `<button class="btn" data-act="export" data-id="ss">${ic('download')}导出</button><button class="btn primary" id="btnMatDetailExp">${ic('download')}导出物资明细汇总</button>` : '');
+    + (can('inv.export') ? `<button class="btn" data-act="export" data-id="ss">${ic('download')}导出</button><button class="btn primary" id="btnMatDetailExp">${ic('download')}导出物资明细汇总</button><button class="btn" id="btnExportYear12">${ic('download')}导出全年12个月</button>` : '');
+  const monthBtns = Array.from({length:12}, (_, i) => {
+    const mm = String(i + 1).padStart(2, '0'), ym = `${curYear}-${mm}`;
+    return `<button class="btn sm${curMonth === ym ? ' primary' : ''}" data-ss-month="${ym}">${i + 1}月</button>`;
+  }).join('');
   $('#invCard').innerHTML = `<div class="toolbar" style="padding-bottom:0"><div class="tb-left"><b>期间</b><input type="date" class="select" id="ssFrom" value="${ui.ssFrom}" max="${today()}"><span>至</span><input type="date" class="select" id="ssTo" value="${ui.ssTo}" max="${today()}">
     <button class="btn sm" data-act="ssRange" data-id="0">本月</button><button class="btn sm" data-act="ssRange" data-id="-1">上月</button><button class="btn sm" data-act="ssRange" data-id="y">本年</button>
-    ${multiWh() ? `<select class="select" id="ssWh">${whOpts(ui.ssWh || '', true)}</select>` : ''}</div></div>`
+    ${multiWh() ? `<select class="select" id="ssWh">${whOpts(ui.ssWh || '', true)}</select>` : ''}</div></div>
+    <div class="toolbar" style="padding:6px 20px 0;gap:4px;flex-wrap:wrap"><span class="sub-t" style="margin-right:4px">月报快捷切换：</span><input type="number" class="select" id="ssYear" value="${curYear}" min="2020" max="2099" style="width:82px;height:28px">${monthBtns}</div>`
     + toolbar('ss', {placeholder:'搜索编码 / 商品 / 规格', filters, buttons:btns}) + '<div id="ssTotal" style="padding:0 20px 12px"></div><div id="ssCatRollup" style="padding:0 20px 12px"></div><div id="list-ss"></div>';
   if ($('#btnMatDetailExp')) $('#btnMatDetailExp').onclick = () => exportMaterialDetailSummary();
+  if ($('#btnExportYear12')) $('#btnExportYear12').onclick = () => exportYear12MaterialSummary($('#ssYear')?.value || curYear);
+  if ($('#btnDeptStockView')) $('#btnDeptStockView').onclick = () => deptStockModal();
+  $$('[data-ss-month]').forEach(b => b.onclick = () => {
+    const ym = b.dataset.ssMonth, [y, m] = ym.split('-').map(Number);
+    const lastDay = new Date(y, m, 0).getDate();
+    ui.ssFrom = `${ym}-01`; ui.ssTo = `${ym}-${String(lastDay).padStart(2, '0')}`;
+    render();
+  });
+  if ($('#ssYear')) $('#ssYear').onchange = () => {
+    const y = $('#ssYear').value;
+    if (/^\d{4}$/.test(y)) { ui.ssFrom = `${y}-01-01`; ui.ssTo = `${y}-01-31`; render(); }
+  };
   if ($('#ssByTopCat')) $('#ssByTopCat').onchange = e => { ui.ssByTopCat = e.target.checked; renderList('ss'); };
   const cell = (q, a) => `${q == null ? '<span class="sub-t">—（多单位）</span>' : num(q)}${mo ? `<div class="sub-t">${money(a)}</div>` : ''}`;
   mountList('ss', {rows:() => ui.ssRows, search:r => r.p.sku + r.p.name + (r.p.spec || '') + (r.p.category || ''), filters, columns:[
@@ -7999,17 +8081,38 @@ function whBinsModal(whId) {
 }
 function whEdit(id) {
   const w = id ? byId(db.warehouses, id) : null;
-  formModal({title:w ? '编辑仓库 / 门店' : '新增仓库 / 门店', data:w ? { ...w, shared: w.shared ? '1' : '' } : { kind: 'warehouse', shared: '' }, fields:[
-    {n:'name', l:'名称', req:1, ph:'例如：二号仓、城东门店'},
-    {n:'kind', l:'类型', type:'select', opts:[['warehouse', '仓库'], ['store', '门店']]},
+  const duOpts = [['', '不关联'], ...(db.demandUnits || []).map(u => [u.id, (u.code ? u.code + ' · ' : '') + u.name])];
+  formModal({title:w ? '编辑仓库 / 门店 / 二级库' : '新增仓库 / 门店 / 二级库', data:w ? { ...w, shared: w.shared ? '1' : '', binQtyEnabled: w.binQtyEnabled ? '1' : '' } : { kind: 'warehouse', shared: '', binQtyEnabled: '' }, fields:[
+    {n:'name', l:'名称', req:1, ph:'例如：二号仓、城东门店、一车间二级库'},
+    {n:'kind', l:'类型', type:'select', opts:[['warehouse', '主仓库'], ['store', '门店'], ['dept', '部门 / 站点二级库']]},
     {n:'code', l:'编码', ph:'留空自动生成'},
+    {n:'binQtyEnabled', l:'货位级独立数量管理（默认关，开启后按货位单独记数）', type:'select', opts:[['', '否（按仓库汇总记数，兼容原模式）'], ['1', '是（按货位单独记数，支持移位与分货位盘点）']]},
+    {n:'demandUnitId', l:'关联需求单位主档（二级库选填）', type:'select', opts:duOpts},
+    {n:'linkedDept', l:'关联使用部门名称（二级库选填）', ph:'例如：生产一部、维修班'},
     {n:'shared', l:'多门店共享仓（共享库存，单据与流水按门店隔离）', type:'select', opts:[['', '否（仅所属门店 / 管理员可见）'], ['1', '是（所有门店共享库存）']]},
     {n:'phone', l:'联系电话（门店选填）'},
     {n:'address', l:'地址（门店选填）', span:1},
     {n:'defaultAccount', l:'默认收银账户（门店选填）', type:'select', opts:[['', '跟随系统默认'], ...acctOpts()]},
     {n:'remark', l:'备注', span:1}
   ],
-    onSubmit:async v => { const payload = { ...v, shared: v.shared === '1' }; if (await mutate(w ? 'PUT' : 'POST', '/api/warehouses' + (w ? '/' + w.id : ''), payload, w ? '已更新' : '已新增：' + v.name)) whManage(); }});
+    onSubmit:async v => { const payload = { ...v, shared: v.shared === '1', binQtyEnabled: v.binQtyEnabled === '1' }; if (await mutate(w ? 'PUT' : 'POST', '/api/warehouses' + (w ? '/' + w.id : ''), payload, w ? '已更新' : '已新增：' + v.name)) whManage(); }});
+}
+function binMoveModal(whId) {
+  const w = byId(db.warehouses, whId);
+  if (!w || !w.binQtyEnabled) return toast('请先在仓库设置中开启「货位级独立数量管理」', 'error');
+  const bins = (db.warehouseBins || []).filter(b => b.whId === whId);
+  const binOpts = [['__unassigned__', '未分配货位'], ...bins.map(b => [b.id, b.code + (b.name ? ' · ' + b.name : '')])];
+  const prodOpts = (db.products || []).filter(p => whQty(p, whId) > 0).map(p => [p.id, `${p.sku ? p.sku + ' · ' : ''}${p.name}（本仓 ${whQty(p, whId)} ${p.unit || ''}）`]);
+  if (!prodOpts.length) return toast('该仓库暂无可移位的库存商品', 'info');
+  formModal({title:`仓内货位移位 · ${w.name}`, fields:[
+    {n:'productId', l:'商品', type:'select', req:1, opts:prodOpts},
+    {n:'fromBin', l:'移出货位', type:'select', req:1, opts:binOpts},
+    {n:'toBin', l:'移入货位', type:'select', req:1, opts:binOpts},
+    {n:'qty', l:'移位数量', type:'number', req:1, min:0.0001, step:'any'},
+    {n:'remark', l:'备注（选填）'},
+  ], onSubmit:async v => {
+    await mutate('POST', '/api/warehouse-bins/move', { wh: whId, ...v, qty: Number(v.qty) }, r => `移位完成：${r.fromBin} → ${r.toBin}（${r.qty}）`);
+  }});
 }
 function whDel(id) {
   const w = byId(db.warehouses, id);
