@@ -67,7 +67,7 @@ function wsRead(socket, onMessage) {
       let len = b1 & 0x7f, off = 2;
       if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
       else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10; }
-      if (len > 30 * 1024 * 1024) { socket.destroy(); return; }
+      if (len > 140 * 1024 * 1024) { socket.destroy(); return; }
       let mask = null;
       if (masked) { if (buf.length < off + 4) return; mask = buf.subarray(off, off + 4); off += 4; }
       if (buf.length < off + len) return;

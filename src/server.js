@@ -783,10 +783,14 @@ function pickAccount(b, keep) {
 const acctBalance = id => {
   const a = get('accounts', id); if (!a) return 0;
   return round2((a.opening || 0) + sum(list('finance').filter(f => f.account === id && !f.nonCash && f.category !== '固定资产折旧'), f => {
-    const signed = f.type === 'income' ? f.amount : -f.amount;
+    const sign = f.type === 'income' ? 1 : -1;
     const cur = FX.finance(fxSettings(), f);
-    if (f.customExchangeRate && cur !== 'CNY' && Number(f.exchangeRate) > 0) return round2(signed / Number(f.exchangeRate));
-    return fxConvert(signed, cur, 'CNY', f.exchangeRate || 0);
+    // F07：先按正数金额四舍五入到整分再加正负号，避免半分钱（如 0.125）在 JS Math.round 下正负不对称导致与银行勾对差 1 分
+    if (f.customExchangeRate && cur !== 'CNY' && Number(f.exchangeRate) > 0) {
+      const absCents = Number.isSafeInteger(f.baseCents) ? Math.abs(f.baseCents) : Math.round((Math.abs(Number(f.amount)) / Number(f.exchangeRate)) * 100);
+      return sign * (absCents / 100);
+    }
+    return fxConvert(sign * Number(f.amount), cur, 'CNY', f.exchangeRate || 0);
   })
     + sum(list('acctTransfers').filter(t => t.to === id), t => t.amount) - sum(list('acctTransfers').filter(t => t.from === id), t => t.amount));
 };
@@ -3733,8 +3737,9 @@ function importStockDocs(ctx) {
     const party = dir === 'sales' ? customers.find(x => x.name === partyText || x.id === partyText) : dir === 'purchase' ? (suppliers.find(x => x.name === partyText || x.id === partyText) || customers.find(x => x.name === partyText || x.id === partyText)) : null;
     if ((dir === 'sales' || dir === 'purchase') && !party) fail(`第 ${line} 行：${dir === 'sales' ? '客户' : '供应商'}「${partyText || '空'}」不存在`);
     const g = groups.get(key) || { key, dir, type, date, wh, party: partyText, partyId: party ? party.id : '', address: str(raw.address, 200), handler: str(raw.handler, 32), useDept: useDeptText, planNo: planNoText, project: str(raw.project, 60), remark: str(raw.remark, 500), landedCost: 0, items: [], planAllocations: [] };
+    const gItemIdx = g.items.length;
     if (Array.isArray(raw.planAllocations) && raw.planAllocations.length) {
-      for (const pa of raw.planAllocations) g.planAllocations.push({ ...pa, productId: pa.productId || p.id });
+      for (const pa of raw.planAllocations) g.planAllocations.push({ ...pa, productId: pa.productId || p.id, itemIdx: pa.itemIdx != null ? pa.itemIdx : gItemIdx });
     }
     for (const [k, v] of Object.entries({ dir, type, date, wh, partyId: party ? party.id : '', useDept: useDeptText })) if (g[k] !== v) fail(`第 ${line} 行：同一单据编号「${key}」的${k === 'dir' ? '方向' : k === 'type' ? '业务类型' : k === 'date' ? '日期' : k === 'wh' ? '仓库' : k === 'useDept' ? '使用部门/领用车间' : '往来单位'}不一致`);
     if (dir === 'purchase' && lineFreight > 0) g.landedCost = round2((g.landedCost || 0) + lineFreight);
@@ -4117,6 +4122,29 @@ const postCheck = (ctx, id) => editCheck(ctx, id, o => {
   let gain = 0, loss = 0;
   const wh = o.wh || DEFAULT_WH;
   const useBinBook = !!(o.byBin && get('warehouses', wh)?.binQtyEnabled);
+  // F06：过账时按当前库存分布快照每商品盘点覆盖完整性，避免后续正常入库篡改历史盘点结论
+  const coverageByProd = {};
+  const countedByProd = new Map();
+  for (const l of counted) {
+    const arr = countedByProd.get(l.productId) || [];
+    arr.push(l);
+    countedByProd.set(l.productId, arr);
+  }
+  for (const [pid, pLines] of countedByProd.entries()) {
+    const p = get('products', pid);
+    if (!p) continue;
+    if (!o.byBin) {
+      coverageByProd[pid] = { full: true, partial: false };
+    } else {
+      const checkedBinIds = new Set(pLines.map(x => x.binId || UNASSIGNED_BIN));
+      const bm = p.binStock && p.binStock[wh];
+      const nonZeroBins = bm && typeof bm === 'object'
+        ? Object.entries(bm).filter(([, q]) => Math.abs(+q || 0) > 1e-8).map(([bk]) => bk)
+        : [];
+      const missed = nonZeroBins.some(bk => !checkedBinIds.has(bk));
+      coverageByProd[pid] = { full: !missed, partial: missed };
+    }
+  }
   for (const l of counted) {
     const p = get('products', l.productId); if (!p) continue;
     const book = useBinBook ? binQtyOf(p, wh, l.binId || l.bin) : whQty(p, wh);
@@ -4136,7 +4164,7 @@ const postCheck = (ctx, id) => editCheck(ctx, id, o => {
     if (l.diff > 0) gain = round4(gain + l.diff); else loss = round4(loss - l.diff);
     if (l.diff) moveStock(ctx, p, l.diff, l.diff > 0 ? '盘盈' : '盘亏', o.no, '', { wh, storeId: o.storeId || o.wh, ...(useBinBook ? { binId: l.binId || l.bin } : {}), batch: { no: '盘盈' + o.no } });
   }
-  Object.assign(o, { status: '已完成', poster: ctx.user.name, postedAt: new Date().toISOString(), postDate: today() });
+  Object.assign(o, { status: '已完成', poster: ctx.user.name, postedAt: new Date().toISOString(), postDate: today(), coverageByProd });
   put('checkDocs', o);
   audit(ctx, '审核盘点单', `${o.no} 盘盈 ${gain} 盘亏 ${loss}`);
   return maskCheckDoc(ctx, o);
@@ -5972,6 +6000,7 @@ function visibleData(ctx) {
     stockLogs: any('inv.view', 'dashboard'), stockDocs: any('inv.view', 'inv.in', 'inv.out'), checkDocs: any('inv.view','inv.check','inv.checkpost'),
     sales: any('sales', 'sales.approve', 'dashboard', 'reports', 'parties'), purchases: any('purchase', 'purchase.approve', 'dashboard', 'reports', 'parties'),
     purchaseBatches: any('purchase', 'purchase.approve', 'reports'),
+    purchaseRequests: any('purchase', 'purchase.request', 'purchase.request.approve', 'inv.in', 'inv.view'),
     salesReturns: any('sales', 'dashboard', 'reports', 'parties'), purchaseReturns: any('purchase', 'dashboard', 'reports', 'parties'),
     customers: any('sales', 'parties', 'dashboard', 'reports','grain.view','grain.contract'), suppliers: any('purchase', 'parties','grain.view','grain.contract'),
     finance: any('finance', 'sales', 'purchase', 'reports', 'grain.view','grain.pay'), partyPayments: any('finance', 'parties', 'sales', 'purchase'), projects: P.has('inv.view') || any('sales', 'purchase', 'production.view', 'project.view'), employees: P.has('hr'),
@@ -6032,6 +6061,9 @@ function visibleData(ctx) {
     data.warehouses = data.warehouses.filter(w => whScope.has(w.id));
     data.warehouseBins = data.warehouseBins.filter(b => whScope.has(b.whId));
     data.demandUnits = (data.demandUnits || []).filter(u => !u.storeId || storeScope.has(u.storeId));
+    if (Array.isArray(data.purchaseRequests)) {
+      data.purchaseRequests = data.purchaseRequests.filter(pr => prAllowedInScope(pr, storeScope));
+    }
     // R09：采购批次按门店范围过滤，防止跨门店读取他店采购批次及敏感运费
     if (Array.isArray(data.purchaseBatches)) {
       const allPos = list('purchases');
@@ -6138,6 +6170,7 @@ function visibleData(ctx) {
     data.products = data.products.map(({ cost, supplierPrice, ...p }) => p.bom ? { ...p, bom: p.bom.map(({ price, ...l }) => l) } : p);
     if (Array.isArray(data.purchaseBatches)) data.purchaseBatches = data.purchaseBatches.map(({ freight, freightTotalCny, freightLegs, ...b }) => b);
     if (Array.isArray(data.planReceiptLinks)) data.planReceiptLinks = data.planReceiptLinks.map(({ unitPrice, amount, cost, ...l }) => l);
+    if (Array.isArray(data.purchaseRequests)) data.purchaseRequests = data.purchaseRequests.map(pr => ({ ...pr, items: (pr.items || []).map(({ estimatedPrice, baseEstimatedPrice, estimatedTax, ...i }) => i) }));
     data.sales = data.sales.map(o => ({ ...o, items: (o.items || []).map(({ cost, ...i }) => i) }));
     data.salesReturns = data.salesReturns.map(o => ({ ...o, items: (o.items || []).map(({ cost, ...i }) => i) }));
     data.stockDocs = data.stockDocs.map(o => maskStockDoc(ctx, o));
@@ -12030,13 +12063,14 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', preloa
     const isFilteredBinCheck = !!(c.byBin && (/货位：/.test(String(c.scope || ''))));
     for (const [pid, rec] of docProdSum.entries()) {
       const k = `${pid}|${cWh}`;
-      const pObj = get('products', pid);
-      const binEntries = c.byBin && pObj?.binStock?.[cWh]
-        ? Object.entries(pObj.binStock[cWh]).filter(([, q]) => Math.abs(+q || 0) > 1e-8)
-        : [];
-      const checkedBinIds = new Set((c.lines || c.items || []).filter(it => it.productId === pid && (it.counted != null || it.actual != null)).map(it => it.binId || UNASSIGNED_BIN));
-      const missedNonZeroBin = c.byBin && binEntries.some(([bk]) => !checkedBinIds.has(bk));
-      const partial = !!(isFilteredBinCheck || missedNonZeroBin);
+      // F06：优先读取过账时固化快照 coverageByProd，不拿历史盘点与后续实时库存重新比对
+      const snap = c.coverageByProd && c.coverageByProd[pid];
+      let partial = false;
+      if (snap && typeof snap.partial === 'boolean') {
+        partial = snap.partial;
+      } else {
+        partial = isFilteredBinCheck;
+      }
       if (!checkByWh.has(k)) checkByWh.set(k, { productId: pid, actual: rec.actual, book: rec.hasBook ? rec.book : null, date: c.postDate || c.date || '', byBin: !!c.byBin, partial });
     }
   }
@@ -12059,7 +12093,7 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', preloa
     const checkActual = ck ? ck.actual : null;
     const checkBook = ck && ck.book != null ? ck.book : r.endQ;
     const checkDiff = ck ? round4(ck.actual - checkBook) : null;
-    const checkPartial = !!(ck && (ck.partial || (ck.byBin && ck.book != null && ck.book + 1e-6 < r.endQ)));
+    const checkPartial = !!(ck && ck.partial);
     const checkStatus = !ck ? '未盘点'
       : checkPartial ? (Math.abs(checkDiff) < 1e-6 ? '部分盘点（未全覆盖）' : (checkDiff > 0 ? '部分盘点（盘盈）' : '部分盘点（盘亏）'))
       : Math.abs(checkDiff) < 1e-6 ? '账实一致' : (checkDiff > 0 ? '盘盈' : '盘亏');
@@ -12274,10 +12308,11 @@ route('GET', '/api/reports/dept-stock', ctx => {
     const activeRows = sumRes.rows.filter(r => r.endQ !== 0 || r.inQ !== 0 || r.outQ !== 0 || r.checkActual != null);
     const totalAmount = canCost ? round2(activeRows.reduce((s, r) => s + (+r.endA || 0), 0)) : null;
     const latestCheck = preloaded.allChecks.find(c => (c.wh || DEFAULT_WH) === w.id && String(c.postDate || c.date || '').slice(0, 10) <= asOf) || null;
-    const mismatchCount = activeRows.filter(r => r.checkStatus === '盘盈' || r.checkStatus === '盘亏').length;
+    const mismatchCount = activeRows.filter(r => ['盘盈', '盘亏', '部分盘点（盘盈）', '部分盘点（盘亏）'].includes(r.checkStatus)).length;
+    const partialCount = activeRows.filter(r => String(r.checkStatus || '').startsWith('部分盘点')).length;
     const matchedCount = activeRows.filter(r => r.checkStatus === '账实一致').length;
     const uncountedStocked = activeRows.filter(r => Math.abs(+r.endQ || 0) > 1e-6 && r.checkStatus === '未盘点').length;
-    const siteCheckStatus = !latestCheck ? '未盘点' : (mismatchCount > 0 ? '存在差异' : (uncountedStocked > 0 ? '部分盘点' : '账实一致'));
+    const siteCheckStatus = !latestCheck ? '未盘点' : (mismatchCount > 0 ? '存在差异' : ((uncountedStocked > 0 || partialCount > 0) ? '部分盘点' : '账实一致'));
     return {
       whId: w.id, whCode: w.code || '', whName: w.name,
       linkedDept: w.linkedDept || '', demandUnitId: w.demandUnitId || '', demandUnitName: du ? du.name : (w.linkedDept || ''),
@@ -12441,11 +12476,11 @@ function reconcileStockDocWithPlans(ctx, o) {
     if (!pStore || !docSt) return true;
     return pStore === docSt;
   };
-  // B02 + H02：严格限定采购入库业务才参与自动/手动核销（其他入库/生产入库/盘盈入库等不得消耗采购计划）
+  // B02 + H02 + F03：严格限定采购入库业务才参与自动/手动核销（planNo 本身不能把其他入库变成采购入库）
   const hasExplicitAllocs = Array.isArray(o.planAllocations) && o.planAllocations.length > 0;
-  const isPurchaseInbound = o.srcOrderKind === 'purchase' || ['采购入库', '采购到货', '外购入库'].includes(o.type || '') || !!o.planNo;
+  const isPurchaseInbound = o.srcOrderKind === 'purchase' || ['采购入库', '采购到货', '外购入库'].includes(o.type || '');
   if (!isPurchaseInbound) {
-    if (hasExplicitAllocs) fail('仅采购入库单可核销采购计划，其他入库不能消耗采购计划', 400);
+    if (hasExplicitAllocs || o.planNo) fail('仅采购入库单可核销采购计划，其他入库不能消耗采购计划', 400);
     return;
   }
   // B04：有明确采购申请转化关联的采购订单入库时，禁止用手动 planAllocations 覆盖原采购追溯关系
@@ -12533,10 +12568,11 @@ function reconcileStockDocWithPlans(ctx, o) {
     return;
   }
 
-  // 优先级 2：来源为采购订单且该采购单由采购申请转化而来 -> B03：优先精确按 purchaseLineId === it.sourceLineId 核销
+  // 优先级 2：来源为采购订单且该采购单由采购申请转化而来 -> B03 + F02：精确行匹配且校验门店归属
   if (o.srcOrderKind === 'purchase' && o.srcOrderId) {
     const poLinks = list('purchaseRequestLinks').filter(l => l.purchaseId === o.srcOrderId);
     if (poLinks.length) {
+      const docStoreId = storeId || wh || '';
       for (const it of (o.items || [])) {
         let left = round4(+it.qty || 0);
         if (left <= 1e-6) continue;
@@ -12548,6 +12584,7 @@ function reconcileStockDocWithPlans(ctx, o) {
           if (!pr || pr.status !== '批准' || pr.closed) continue;
           const line = (pr.items || []).find(x => x.lineId === pl.requestLineId && x.productId === it.productId);
           if (!line) continue;
+          if (!planMatchesDocStore(pr, line, docStoreId)) fail('入库仓库所属门店与采购计划所属门店不一致，禁止跨门店核销', 403);
           const duId = line.demandUnitId || pr.demandUnitId || '';
           const du = duId ? get('demandUnits', duId) : null;
           matched.push({
@@ -12580,11 +12617,20 @@ function reconcileStockDocWithPlans(ctx, o) {
     }
   }
 
-  // 优先级 3：显式指定计划单号 planNo -> 明确来源自动核销
+  // 优先级 3：显式指定计划单号 planNo -> F02：统一校验门店归属后自动核销
   if (o.planNo) {
+    const docStoreId = storeId || wh || '';
     for (const it of (o.items || [])) {
       let left = round4(+it.qty || 0);
-      const cands = collectActivePlanLines(ctx, { productId: it.productId, planNo: o.planNo, onlyRemaining: false });
+      const allCands = collectActivePlanLines(ctx, { productId: it.productId, planNo: o.planNo, onlyRemaining: false });
+      for (const c of allCands) {
+        const pr = get('purchaseRequests', c.requestId);
+        const line = pr ? (pr.items || []).find(x => x.lineId === c.requestLineId) : null;
+        if (pr && !planMatchesDocStore(pr, line, docStoreId)) {
+          fail(`入库单与指定采购计划「${o.planNo}」所属门店不一致，禁止跨门店核销`, 403);
+        }
+      }
+      const cands = allCands;
       let lastTarget = null;
       for (const c of cands) {
         lastTarget = c;
@@ -12627,14 +12673,17 @@ function reconcileStockDocWithPlans(ctx, o) {
 // 匹配预览接口（用于手动入库与批量导入入库：识别明确来源 / 歧义待人工确认 / 计划外）
 route('POST', '/api/purchase-plans/match-preview', ctx => {
   const rows = Array.isArray(ctx.body?.rows) ? ctx.body.rows : [];
+  const independent = !!ctx.body?.independent; // F04-3：手动选择核销行时不跨行提前消耗模拟余量
   const products = list('products');
   const simRem = new Map(); // requestId|lineId -> remainingQty
   const getSimRem = c => {
+    if (independent) return c.remainingQty;
     const k = `${c.requestId}|${c.requestLineId}`;
     if (!simRem.has(k)) simRem.set(k, c.remainingQty);
     return simRem.get(k);
   };
   const consumeSim = (c, q) => {
+    if (independent) return;
     const k = `${c.requestId}|${c.requestLineId}`;
     simRem.set(k, round4(Math.max(0, getSimRem(c) - q)));
   };
@@ -17923,7 +17972,7 @@ route('POST', '/api/purchase-batches/:id/freight-legs/:legId/pay', ctx => tx(() 
     category: stageLabel,
     currency: leg.currency,
     exchangeRate: leg.currency !== 'CNY' ? leg.exchangeRate : undefined,
-    ...(leg.currency !== 'CNY' ? { customExchangeRate: true } : {}),
+    ...(leg.currency !== 'CNY' ? { customExchangeRate: true, baseCents: Math.round((Math.abs(Number(leg.amount)) / Number(leg.exchangeRate)) * 100) } : {}),
     amount: leg.amount,
     account: acct.id,
     method: acct.kind,
@@ -19029,7 +19078,7 @@ route('POST','/api/bank-statements',ctx=>gap.request(ctx,'bank-statement-import'
 function uxStatementFlowCents(f) {
   const cur = FX.finance(fxSettings(), f);
   if (f.customExchangeRate && cur !== 'CNY' && Number(f.exchangeRate) > 0) {
-    return Math.round((Number(f.amount) / Number(f.exchangeRate)) * 100);
+    return Number.isSafeInteger(f.baseCents) ? Math.abs(f.baseCents) : Math.round((Math.abs(Number(f.amount)) / Number(f.exchangeRate)) * 100);
   }
   return FX.convertCents(gap.money.cents(f.amount), cur, 'CNY', fxSettings(), f.exchangeRate || 0);
 }

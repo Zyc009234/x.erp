@@ -624,7 +624,7 @@ function wsRead(socket, onMessage) {
         if (fin) { const s = Buffer.concat(parts).toString('utf8'); parts = []; total = 0; onMessage(s); }
       } else if (op === 0x0) {
         parts.push(payload); total += payload.length;
-        if (total > 30 * 1024 * 1024) { socket.destroy(); return; }
+        if (total > 140 * 1024 * 1024) { socket.destroy(); return; }
         if (fin) { const s = Buffer.concat(parts).toString('utf8'); parts = []; total = 0; onMessage(s); }
       }
     }

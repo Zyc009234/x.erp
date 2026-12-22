@@ -623,3 +623,155 @@ test('Re-check2 Batch 4+5 (B07/H03/H05/M06): 指定入库行分价核销/部分�
   assert.equal(re.test('/api/local-backups/file.db'), true);
   assert.equal(re.test('/large'), false);
 });
+
+test('Final Re-check (F02/F03/F04/F05/F06/F07/F08/F09/F10/F11): 全量业务行为回归', async t => {
+  const { req, token } = await startServer(t);
+  await req('PUT', '/api/settings', { currency: { purchase: 'CNY', sales: 'PHP', rate: 8 } }, token);
+  const whA = (await req('POST', '/api/warehouses', { name: 'F总仓A', kind: 'warehouse', binQtyEnabled: true }, token)).data;
+  const whB = (await req('POST', '/api/warehouses', { name: 'F门店仓B', kind: 'store' }, token)).data;
+  const whDept = (await req('POST', '/api/warehouses', { name: 'F车间二级仓', kind: 'dept', binQtyEnabled: true }, token)).data;
+  const bC = (await req('POST', '/api/warehouse-bins', { whId: whDept.id, code: 'C-01', room: 'C区' }, token)).data;
+  const bD = (await req('POST', '/api/warehouse-bins', { whId: whDept.id, code: 'D-01', room: 'D区' }, token)).data;
+  const bA1 = (await req('POST', '/api/warehouse-bins', { whId: whA.id, code: 'A-01', room: 'A区' }, token)).data;
+  const p = (await req('POST', '/api/products', { sku: 'FP-01', name: '终审品', unit: '件', cost: 10, price: 20, units: [{ name: '箱', rate: 10 }] }, token)).data;
+
+  // F05: 车间二级仓 C区5件、D区15件 -> 仅盘点 C区实盘5件 -> 车间总表 siteCheckStatus='部分盘点'；若实盘4件 -> '存在差异'（绝非账实一致）
+  await req('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', wh: whDept.id, date: '2026-12-20', items: [{ productId: p.id, qty: 5, price: 10, bin: bC.code }, { productId: p.id, qty: 15, price: 10, bin: bD.code }] }, token);
+  const ckPart1 = (await req('POST', '/api/checkdocs', { wh: whDept.id, byBin: true, binRoom: 'C区', productIds: [p.id] }, token)).data;
+  await req('POST', `/api/checkdocs/${ckPart1.id}/post`, { version: ckPart1.version, lines: [{ lineId: ckPart1.lines[0].lineId, productId: p.id, binId: bC.id, counted: 5 }] }, token);
+  const ds1 = (await req('GET', '/api/reports/dept-stock?to=2026-12-22', undefined, token)).data;
+  const site1 = ds1.sites.find(s => s.whId === whDept.id);
+  assert.equal(site1.siteCheckStatus, '部分盘点', 'F05: 部分盘点一致时车间总表不得标为账实一致');
+  const ckPart2 = (await req('POST', '/api/checkdocs', { wh: whDept.id, byBin: true, binRoom: 'C区', productIds: [p.id] }, token)).data;
+  await req('POST', `/api/checkdocs/${ckPart2.id}/post`, { version: ckPart2.version, lines: [{ lineId: ckPart2.lines[0].lineId, productId: p.id, binId: bC.id, counted: 4 }] }, token);
+  const ds2 = (await req('GET', '/api/reports/dept-stock?to=2026-12-22', undefined, token)).data;
+  assert.equal(ds2.sites.find(s => s.whId === whDept.id).siteCheckStatus, '存在差异', 'F05: 部分盘点盘亏时车间总表必须标为存在差异');
+
+  // F06: 完整全货位盘点（20/20 -> 账实一致），随后正常采购入库 2 件 -> 历史盘点仍保持「账实一致」，不得变「部分盘点」
+  await req('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', wh: whA.id, date: '2026-12-20', items: [{ productId: p.id, qty: 20, price: 10, bin: bA1.code }] }, token);
+  const ckFull = (await req('POST', '/api/checkdocs', { wh: whA.id, byBin: true, productIds: [p.id] }, token)).data;
+  await req('POST', `/api/checkdocs/${ckFull.id}/post`, { version: ckFull.version, lines: ckFull.lines.map(l => ({ lineId: l.lineId, productId: l.productId, binId: l.binId, counted: l.book })) }, token);
+  await req('POST', '/api/stockdocs', { dir: 'in', type: '采购入库', wh: whA.id, date: '2026-12-21', items: [{ productId: p.id, qty: 2, price: 10, bin: bA1.code }] }, token);
+  const yrF06 = (await req('GET', `/api/reports/material-summary-year?year=2026&wh=${whA.id}`, undefined, token)).data;
+  const rowF06 = yrF06.months.find(m => m.month === '2026-12').rows.find(r => r.productId === p.id);
+  assert.equal(rowF06.checkStatus, '账实一致', 'F06: 完整盘点后正常入库不得篡改历史盘点结论为部分盘点');
+
+  // F08: 手工申请 2 箱（1箱=10件）未传 origQty -> origQty 必须为 2（不是 20）
+  const duA = (await req('POST', '/api/demand-units', { code: 'DU-FA', name: 'A店车间', storeId: whA.id }, token)).data;
+  const rApp = (await req('POST', '/api/roles', { name: '终审员', perms: ['purchase.request.approve', 'purchase.request'] }, token)).data;
+  await req('POST', '/api/users', { username: 'fappr', name: '终审', password: 'Password123!', roleId: rApp.id }, token);
+  const apprTk = (await req('POST', '/api/login', { username: 'fappr', password: 'Password123!' })).data.token;
+  const prRaw = (await req('POST', '/api/purchase-requests', {
+    purpose: '包装单位手工申请', demandUnitId: duA.id, idempotencyKey: 'f08-pr-0001',
+    items: [{ productId: p.id, qty: 2, unit: '箱', estimatedPrice: 100, planMonth: '2026-12' }],
+  }, token)).data;
+  assert.equal(prRaw.items[0].origQty, 2, 'F08: 手工申请 2 箱原需求数量应为 2');
+  assert.equal(prRaw.items[0].qty, 20, 'F08: 换算后基本数量应为 20');
+  const prSub = (await req('POST', `/api/purchase-requests/${prRaw.id}/actions/submit`, { version: prRaw.version, idempotencyKey: 'f08-sub-001', steps: [{ name: '审', approvers: ['fappr'], mode: 'all' }] }, token)).data;
+  const prA = (await req('POST', `/api/purchase-requests/${prRaw.id}/actions/approve`, { version: prSub.version, idempotencyKey: 'f08-app-001' }, apprTk)).data;
+  // F04-1: /api/data 必须下发已批准的 purchaseRequests，导入窗口才能触发 match-preview
+  const dataF04 = (await req('GET', '/api/data', undefined, token)).data.data;
+  assert.ok((dataF04.purchaseRequests || []).some(pr => pr.id === prA.id && pr.status === '批准'), 'F04-1: /api/data 应下发 purchaseRequests');
+
+  // F02: B 店入库指定 A 店 planNo 必须 403；A 店计划转 PO 向 B 店仓库收货必须 403
+  const crossPlanNo = await req('POST', '/api/stockdocs', {
+    dir: 'in', type: '采购入库', wh: whB.id, date: '2026-12-21', planNo: prA.no,
+    items: [{ productId: p.id, qty: 4, price: 10 }],
+  }, token);
+  assert.equal(crossPlanNo.status, 403, 'F02: 指定跨门店 planNo 入库必须 403');
+  const sup = (await req('POST', '/api/suppliers', { name: '终审供应商', contact: '孙', phone: '13500005555' }, token)).data;
+  const poA = (await req('POST', '/api/purchase-requests/convert', { supplierId: sup.id, idempotencyKey: 'f02-conv-01', sources: [{ requestId: prA.id, lineId: prA.items[0].lineId, version: prA.version, qty: 10 }] }, token)).data;
+  await req('POST', `/api/orders/purchase/${poA.id}/approve`, {}, token);
+  const crossPoIn = await req('POST', '/api/stockdocs', {
+    dir: 'in', type: '采购入库', wh: whB.id, date: '2026-12-21', srcOrderKind: 'purchase', srcOrderId: poA.id,
+    items: [{ productId: p.id, qty: 3, price: 10, sourceLineId: poA.items[0].lineId }],
+  }, token);
+  assert.equal(crossPoIn.status, 403, 'F02: A店计划转PO向B店仓库收货必须 403');
+
+  // F03: 其他入库填写有效 planNo 必须 400 拒绝，不能消耗采购计划
+  const otherWithPlan = await req('POST', '/api/stockdocs', {
+    dir: 'in', type: '其他入库', wh: whA.id, date: '2026-12-21', planNo: prA.no,
+    items: [{ productId: p.id, qty: 4, price: 10, bin: bA1.code }],
+  }, token);
+  assert.equal(otherWithPlan.status, 400, 'F03: 其他入库填写计划单号必须 400');
+
+  // F04-2 + F04-3: 独立候选预览不跨行提前扣余量；批量导入只给第2行(50元)传分配 -> 计划内50、计划外10
+  const pSplit = (await req('POST', '/api/products', { sku: 'FP-02', name: '导入分价品', unit: '件', cost: 10, price: 20 }, token)).data;
+  const prS0 = (await req('POST', '/api/purchase-requests', { purpose: '分价', demandUnitId: duA.id, idempotencyKey: 'f04-pr-0001', items: [{ productId: pSplit.id, qty: 1, unit: '件', estimatedPrice: 50, planMonth: '2026-12' }] }, token)).data;
+  const prS = (await req('POST', `/api/purchase-requests/${prS0.id}/actions/approve`, { version: (await req('POST', `/api/purchase-requests/${prS0.id}/actions/submit`, { version: prS0.version, idempotencyKey: 'f04-sub-001', steps: [{ name: '审', approvers: ['fappr'], mode: 'all' }] }, token)).data.version, idempotencyKey: 'f04-app-001' }, apprTk)).data;
+  // F04-3: independent=true 时，两行同商品都能看到候选计划（第2行不会变成0候选）
+  const mpIndep = await req('POST', '/api/purchase-plans/match-preview', {
+    independent: true,
+    rows: [
+      { productId: pSplit.id, qty: 1, wh: whA.id },
+      { productId: pSplit.id, qty: 1, wh: whA.id },
+    ],
+  }, token);
+  assert.equal(mpIndep.data.results[0].candidates.length, 1);
+  assert.equal(mpIndep.data.results[1].candidates.length, 1, 'F04-3: 手动核销预览第2行也必须保留候选计划');
+  // F04-2: 批量导入同单两行（第1行10元、第2行50元），仅第2行带 planAllocations
+  const impRes = await req('POST', '/api/stockdocs/import', {
+    rows: [
+      { doc: 'IMP-F04-1', date: '2026-12-21', dir: '入库', type: '采购入库', wh: whA.name, sku: pSplit.sku, qty: 1, unit: '件', price: 10 },
+      { doc: 'IMP-F04-1', date: '2026-12-21', dir: '入库', type: '采购入库', wh: whA.name, sku: pSplit.sku, qty: 1, unit: '件', price: 50, planAllocations: [{ requestId: prS.id, requestLineId: prS.items[0].lineId, qty: 1 }] },
+    ],
+  }, token);
+  assert.equal(impRes.status, 200, JSON.stringify(impRes.data));
+  const brdF04 = (await req('GET', '/api/reports/purchase-plan-board?year=2026', undefined, token)).data;
+  assert.equal(brdF04.lines.find(l => l.requestId === prS.id).actualAmount, 50, 'F04-2: 导入核销第2行(50元)计划内金额必须为50');
+  assert.equal(brdF04.unplanned.items.filter(u => u.productId === pSplit.id).reduce((s, x) => s + x.amount, 0), 10, 'F04-2: 未核销第1行(10元)必须归入计划外10');
+
+  // F07: 1 PHP @ 汇率 8 (=0.125 CNY) -> 账户扣款 0.13 (9999.87) 与银行勾对 0.13 完全一致
+  const accHalf = (await req('POST', '/api/accounts', { name: '半分钱测试账户', kind: 'GCash', currency: 'PHP', opening: 10000 }, token)).data;
+  const batchF7 = (await req('POST', '/api/purchase-batches', { name: '半分钱批', code: 'BF7', shipMode: '船运' }, token)).data;
+  const legF7 = (await req('POST', `/api/purchase-batches/${batchF7.id}/freight-legs`, { stage: 'international', currency: 'PHP', amount: 1, exchangeRate: 8, carrier: '货代F7' }, token)).data.leg;
+  const payF7 = await req('POST', `/api/purchase-batches/${batchF7.id}/freight-legs/${legF7.id}/pay`, { account: accHalf.id, date: '2026-12-21' }, token);
+  assert.equal(payF7.status, 200);
+  const balF7 = (await req('GET', '/api/accounts/balances', undefined, token)).data;
+  assert.equal(balF7[accHalf.id], 9999.87, 'F07: 1 PHP / 8 = 0.125 CNY 扣款必须对称四舍五入为 0.13，余额 9999.87');
+  const stmtF7 = (await req('POST', '/api/bank-statements', { account: accHalf.id, name: 'F7对账', idempotencyKey: 'f07-stmt-01', rows: [{ externalId: 'F7-01', date: '2026-12-21', type: 'expense', amount: 0.13 }] }, token)).data;
+  const mF7 = await req('POST', `/api/bank-statements/${stmtF7.id}/match`, { version: stmtF7.version, rowId: stmtF7.rows[0].id, financeIds: [payF7.data.finance.id], idempotencyKey: 'f07-m-01' }, token);
+  assert.equal(mF7.status, 200);
+  assert.equal(mF7.data.rows[0].status, '已勾对');
+
+  // F09: 24 MiB 不可压缩随机文件经 cloud/tunnel.js wsFrame + wsRead 完整传输不被 30 MiB 断流
+  const vm = await import('node:vm');
+  const crypto = await import('node:crypto');
+  const { EventEmitter } = await import('node:events');
+  const tunnelCode = fs.readFileSync(path.join(root, 'cloud', 'tunnel.js'), 'utf8');
+  const wsSnippet = tunnelCode.slice(tunnelCode.indexOf('function wsFrame('), tunnelCode.indexOf('async function lookupSlug('));
+  const wsCtx = vm.createContext({ Buffer, crypto });
+  vm.runInContext(wsSnippet, wsCtx);
+  const rand24 = crypto.randomBytes(24 * 1024 * 1024);
+  const payloadStr = JSON.stringify({ type: 'res', id: 'f09', status: 200, body: rand24.toString('base64') });
+  const frame = wsCtx.wsFrame(Buffer.from(payloadStr));
+  assert.ok(frame.length > 30 * 1024 * 1024, '24MiB 随机数据 Base64 帧必须超过原 30MiB 限制');
+  const sock = new EventEmitter();
+  let destroyed = false, receivedMsg = '';
+  sock.destroy = () => { destroyed = true; };
+  sock.end = () => {};
+  sock.write = () => {};
+  wsCtx.wsRead(sock, msg => { receivedMsg = msg; });
+  sock.emit('data', frame);
+  assert.equal(destroyed, false, 'F09: 24MiB 随机备份帧不得被 wsRead 断流销毁');
+  assert.equal(JSON.parse(receivedMsg).body.length, rand24.toString('base64').length);
+
+  // F10 + F11: 单月报表对无历史流水老商品正确标记 ageEstimated=true，页面包含 ssWhKind 筛选控件
+  const html = fs.readFileSync(path.join(root, 'src', 'index.html'), 'utf8');
+  const agStart = html.indexOf('function agingRows(');
+  const agEnd = html.indexOf('function pageAging(', agStart);
+  const agCtx = vm.createContext({
+    db: { products: [{ id: 'old1', sku: 'OLD1', name: '老商品', stock: 20, cost: 10, createdAt: '2024-01-01' }], warehouses: [] },
+    logsByProduct: () => ({}),
+    logWh: () => 'w1',
+    whQty: p => p.stock,
+    isTransferLog: () => false,
+    today: () => '2026-12-22',
+    sum: (a, f) => a.reduce((s, x) => s + f(x), 0),
+    AGE_BUCKETS: [[30], [90], [180], [365], [Infinity]],
+  });
+  vm.runInContext(html.slice(agStart, agEnd), agCtx);
+  const agOut = agCtx.agingRows(90, '', '2026-12-22');
+  assert.equal(agOut[0].estimated, true, 'F10: 无历史流水的老商品必须标记 estimated=true');
+  assert.ok(html.includes('id="ssWhKind"'), 'F11: 收发存页面必须提供主仓/车间仓筛选控件 ssWhKind');
+});

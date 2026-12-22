@@ -4821,6 +4821,7 @@ function docView(id) {
 async function docManualReconcileModal(o) {
   try {
     const mp = await api('POST', '/api/purchase-plans/match-preview', {
+      independent: true,
       rows: (o.items || []).map(i => ({ productId: i.productId, qty: i.qty, useDept: o.useDept || '', wh: o.wh || '', storeId: o.storeId || '' })),
     });
     const res = mp.results || [];
@@ -5007,6 +5008,7 @@ function checkOpen(id) {
   }
   const addScan = (p, code, inp) => {
     const lk = inp.dataset.lk || p.id;
+    activeScanLk = lk;
     const lineObj = (o.lines || []).find(l => (l.lineId || (o.byBin ? `${l.productId}|${l.binId || '__unassigned__'}` : l.productId)) === lk)
       || (o.lines || []).find(l => l.productId === p.id);
     const add = rateOf(p, unitByCode(p, code)), cur = cnt(lineObj);
@@ -5021,12 +5023,13 @@ function checkOpen(id) {
     const allIns = Array.from(tb.querySelectorAll('input[data-pid]')).filter(el => el.dataset.pid === p.id);
     if (!allIns.length) return { error: '本盘点单中没有该商品' };
     if (allIns.length === 1) return { inp: allIns[0] };
-    const isVis = el => { const tr = el.closest && el.closest('tr'); return !tr || !tr.style || tr.style.display !== 'none'; };
-    const visIns = allIns.filter(isVis);
+    // F01：连续扫码期间优先锁定已选/上次扫码的货位行（即使该行因「未录入」筛选被隐藏也不静默跳到另一货位）
     if (typeof activeScanLk === 'string' && activeScanLk) {
-      const act = visIns.find(el => (el.dataset.lk || el.dataset.pid) === activeScanLk);
+      const act = allIns.find(el => (el.dataset.lk || el.dataset.pid) === activeScanLk);
       if (act) return { inp: act };
     }
+    const isVis = el => { const tr = el.closest && el.closest('tr'); return !tr || !tr.style || tr.style.display !== 'none'; };
+    const visIns = allIns.filter(isVis);
     if (visIns.length === 1) return { inp: visIns[0] };
     return { error: '该商品存在多个货位，请先筛选或点击目标货位行后再扫码' };
   };
@@ -5059,9 +5062,10 @@ function checkOpen(id) {
       toast(`${p.name}${result.bin ? ' [' + result.bin + ']' : ''} +${result.add}，共 ${result.counted}`, 'info');
       e.target.value = ''; e.target.focus(); return;
     }
+    if (picked.error) { filter(); return toast(picked.error, 'error'); }
     e.target.value = ''; filter();
-    const inp = picked.inp || tb.querySelector(`input[data-pid="${p.id}"]`);
-    const tr = inp ? inp.closest('tr') : tb.querySelector(`tr[data-pid="${p.id}"]`);
+    const inp = picked.inp;
+    const tr = inp ? inp.closest('tr') : null;
     if (tr) tr.scrollIntoView({block:'center'});
     if (inp) { inp.focus(); inp.select(); }
   });
@@ -5144,18 +5148,22 @@ function logsByProduct(includeVoided = false) {
 const isTransferLog = l => l.kind === '调拨出库' || l.kind === '调拨入库' || (l.kind === '作废冲回' && /^DB/.test(l.ref || ''));
 const isOpeningLog = l => l.kind === '期初库存';
 const logWh = l => l.wh || META.defaultWh;
-function stockSummary(from, to, wh = '') {
+function stockSummary(from, to, wh = '', whKind = 'all') {
   const g = logsByProduct();
+  const whAllowedSet = !wh && whKind && whKind !== 'all'
+    ? new Set((db.warehouses || []).filter(w => whKind === 'dept' ? w.kind === 'dept' : w.kind !== 'dept').map(w => w.id))
+    : null;
+  const matchWh = wId => wh ? wId === wh : (whAllowedSet ? whAllowedSet.has(wId) : true);
   return db.products.map(p => {
     let after = 0, inQ = 0, outQ = 0, inA = 0, outA = 0, costBegin = null, costEnd = null;
     for (const l of g[p.id] || []) {
-      if (wh && logWh(l) !== wh) { if (l.costAfter != null && l.date <= to) { if (l.date < from || (isOpeningLog(l) && costBegin == null)) costBegin = l.costAfter; costEnd = l.costAfter; } continue; }
+      if (!matchWh(logWh(l))) { if (l.costAfter != null && l.date <= to) { if (l.date < from || (isOpeningLog(l) && costBegin == null)) costBegin = l.costAfter; costEnd = l.costAfter; } continue; }
       if (l.date > to) { after += l.qty; continue; }
       const c = l.cost ?? p.cost ?? 0, amount = l.costCents != null ? l.costCents / 100 : Math.abs(l.qty) * c;
       if (l.date >= from) {
         if (isOpeningLog(l)) { if (costBegin == null && l.costAfter != null) costBegin = l.costAfter; }
         else if (['货位移位出', '货位移位入'].includes(l.kind)) { /* 仓内货位移位不计入出入库 */ }
-        else if (!wh && isTransferLog(l)) { /* 仓库间移动 */ }
+        else if (!wh && !whAllowedSet && isTransferLog(l)) { /* 仓库间移动 */ }
         else if (l.qty > 0) { inQ += l.qty; inA += amount; }
         else { outQ -= l.qty; outA += amount; }
       }
@@ -5163,7 +5171,8 @@ function stockSummary(from, to, wh = '') {
       if (l.costAfter != null) costEnd = l.costAfter;
     }
     // 全部仓库时，期间内的调拨进出相互抵消，不影响期初期末；期初库存归入期初结存而非本期入库
-    const endQ = whQty(p, wh) - after, beginQ = endQ - inQ + outQ;
+    const liveQty = whAllowedSet ? [...whAllowedSet].reduce((s, wid) => s + whQty(p, wid), 0) : whQty(p, wh);
+    const endQ = liveQty - after, beginQ = endQ - inQ + outQ;
     return {p, beginQ, inQ, outQ, endQ, beginA:beginQ * (costBegin ?? costEnd ?? p.cost ?? 0), inA, outA, endA:endQ * (costEnd ?? p.cost ?? 0)};
   });
 }
@@ -5219,13 +5228,16 @@ function computeAgingAmountBucketsFE(layers, endQ, endA, asOf) {
   const vals = cents.map(c => r2(c / 100));
   return { age1Y: vals[0], age1_2Y: vals[1], age2_3Y: vals[2], age3YPlus: vals[3], ageSubTotal: r2(vals[0] + vals[1] + vals[2] + vals[3]) };
 }
-function buildMaterialDetailSummary(from, to, wh = '') {
-  const periodRows = stockSummary(from, to, wh);
+function buildMaterialDetailSummary(from, to, wh = '', whKind = 'all') {
+  const periodRows = stockSummary(from, to, wh, whKind);
   const yearStart = String(from || today()).slice(0, 4) + '-01-01';
-  const ytdMap = new Map(stockSummary(yearStart, to, wh).map(r => [r.p.id, r]));
+  const ytdMap = new Map(stockSummary(yearStart, to, wh, whKind).map(r => [r.p.id, r]));
   const ageMap = new Map((typeof agingRows === 'function' ? agingRows(90, wh, to) : []).map(r => [r.p.id, r]));
+  const whAllowedSet = !wh && whKind && whKind !== 'all'
+    ? new Set((db.warehouses || []).filter(w => whKind === 'dept' ? w.kind === 'dept' : w.kind !== 'dept').map(w => w.id))
+    : null;
   const checkByWh = new Map();
-  const checks = (db.checkDocs || []).filter(c => c.status === '已完成' && (!wh || (c.wh || META.defaultWh) === wh) && (!to || String(c.postDate || c.date || '').slice(0, 10) <= to))
+  const checks = (db.checkDocs || []).filter(c => c.status === '已完成' && (wh ? (c.wh || META.defaultWh) === wh : (!whAllowedSet || whAllowedSet.has(c.wh || META.defaultWh))) && (!to || String(c.postDate || c.date || '').slice(0, 10) <= to))
     .sort((a, b) => String(b.postDate || b.date || '').localeCompare(String(a.postDate || a.date || '')));
   for (const c of checks) {
     const cWh = c.wh || META.defaultWh;
@@ -5242,13 +5254,8 @@ function buildMaterialDetailSummary(from, to, wh = '') {
     const isFilteredBinCheck = !!(c.byBin && (/货位：/.test(String(c.scope || ''))));
     for (const [pid, rec] of docProdSum.entries()) {
       const key = `${pid}|${cWh}`;
-      const pObj = typeof byId === 'function' ? byId(db.products || [], pid) : null;
-      const binEntries = c.byBin && pObj?.binStock?.[cWh]
-        ? Object.entries(pObj.binStock[cWh]).filter(([, q]) => Math.abs(+q || 0) > 1e-8)
-        : [];
-      const checkedBinIds = new Set((c.lines || c.items || []).filter(it => it.productId === pid && (it.counted != null || it.actual != null)).map(it => it.binId || '__unassigned__'));
-      const missedNonZeroBin = c.byBin && binEntries.some(([bk]) => !checkedBinIds.has(bk));
-      const partial = !!(isFilteredBinCheck || missedNonZeroBin);
+      const snap = c.coverageByProd && c.coverageByProd[pid];
+      const partial = (snap && typeof snap.partial === 'boolean') ? snap.partial : isFilteredBinCheck;
       if (!checkByWh.has(key)) checkByWh.set(key, { productId: pid, actual: rec.actual, book: rec.hasBook ? rec.book : null, date: c.postDate || c.date || '', byBin: !!c.byBin, partial });
     }
   }
@@ -5264,7 +5271,7 @@ function buildMaterialDetailSummary(from, to, wh = '') {
     const ck = checkMap.get(r.p.id);
     const checkBook = ck && ck.book != null ? ck.book : r.endQ;
     const checkDiff = ck ? +(ck.actual - checkBook).toFixed(4) : null;
-    const checkPartial = !!(ck && (ck.partial || (ck.byBin && ck.book != null && ck.book + 1e-6 < r.endQ)));
+    const checkPartial = !!(ck && ck.partial);
     const checkStatus = !ck ? '未盘点'
       : checkPartial ? (Math.abs(checkDiff) < 1e-6 ? '部分盘点（未全覆盖）' : (checkDiff > 0 ? '部分盘点（盘盈）' : '部分盘点（盘亏）'))
       : Math.abs(checkDiff) < 1e-6 ? '账实一致' : (checkDiff > 0 ? '盘盈' : '盘亏');
@@ -5286,6 +5293,8 @@ function buildMaterialDetailSummary(from, to, wh = '') {
       cumInQ: ytd.inQ, cumInA: ytd.inA,
       cumOutQ: ytd.outQ, cumOutA: ytd.outA,
       avgAgeDays: ag ? ag.age : 0,
+      ageUnknown: r.endQ < -1e-8,
+      ageEstimated: !!(ag ? ag.estimated : (r.endQ > 1e-8)),
       ...ageB,
       checkActual: ck ? ck.actual : '',
       checkDate: ck ? ck.date : '',
@@ -5297,7 +5306,7 @@ function buildMaterialDetailSummary(from, to, wh = '') {
 async function exportMaterialDetailSummary() {
   const mo = canMoney();
   const baseRows = lists.ss?.last || ui.ssRows || [];
-  const fullMap = new Map(buildMaterialDetailSummary(ui.ssFrom, ui.ssTo, ui.ssWh || '').map(r => [r.p.id, r]));
+  const fullMap = new Map(buildMaterialDetailSummary(ui.ssFrom, ui.ssTo, ui.ssWh || '', ui.ssWhKind || 'all').map(r => [r.p.id, r]));
   const rows = baseRows.map(r => fullMap.get(r.p.id)).filter(Boolean);
   if (!rows.length) return toast('当前筛选下没有可导出的物资数据', 'info');
   const cols = [
@@ -5475,9 +5484,9 @@ async function deptStockModal() {
       $('#dsBody').innerHTML = sites.map(s => `<div class="card" style="padding:12px;margin-bottom:12px">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px">
           <div><b>${esc(s.whName)}</b>${s.demandUnitName ? ` · 关联单位：${esc(s.demandUnitName)}` : ''}${s.binQtyEnabled ? ' <span class="badge blue plain">货位级数量</span>' : ''}</div>
-          <div>在库种数：<b>${s.skuCount}</b>${d.canCost ? ` · 库存金额：<b>${money(s.totalAmount || 0)}</b>` : ''} · 盘点状态：<span class="badge ${s.siteCheckStatus === '账实一致' ? 'green' : s.siteCheckStatus === '存在差异' ? 'red' : 'gray'} plain">${esc(s.siteCheckStatus)}</span>${s.latestCheckDate ? `（${esc(s.latestCheckDate)}）` : ''}</div>
+          <div>在库种数：<b>${s.skuCount}</b>${d.canCost ? ` · 库存金额：<b>${money(s.totalAmount || 0)}</b>` : ''} · 盘点状态：<span class="badge ${s.siteCheckStatus === '账实一致' ? 'green' : s.siteCheckStatus === '存在差异' ? 'red' : s.siteCheckStatus === '部分盘点' ? 'orange' : 'gray'} plain">${esc(s.siteCheckStatus)}</span>${s.latestCheckDate ? `（${esc(s.latestCheckDate)}）` : ''}</div>
         </div>
-        ${s.items.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>编码</th><th>物料</th><th>单位</th><th class="num">期末账面</th>${d.canCost ? '<th class="num">期末金额</th>' : ''}<th class="num">实盘数</th><th>盘点状态</th></tr></thead><tbody>${s.items.map(it => `<tr><td>${esc(it.sku)}</td><td>${esc(it.name)}</td><td>${esc(it.unit)}</td><td class="num">${num(it.endQ)}</td>${d.canCost ? `<td class="num">${money(it.endA || 0)}</td>` : ''}<td class="num">${it.checkActual == null ? '-' : num(it.checkActual)}</td><td><span class="badge ${it.checkStatus === '账实一致' ? 'green' : it.checkStatus === '盘盈' ? 'blue' : it.checkStatus === '盘亏' ? 'red' : 'gray'} plain">${esc(it.checkStatus)}</span></td></tr>`).join('')}</tbody></table></div>` : '<p class="sub-t">暂无库存与盘点记录</p>'}
+        ${s.items.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>编码</th><th>物料</th><th>单位</th><th class="num">期末账面</th>${d.canCost ? '<th class="num">期末金额</th>' : ''}<th class="num">实盘数</th><th>盘点状态</th></tr></thead><tbody>${s.items.map(it => `<tr><td>${esc(it.sku)}</td><td>${esc(it.name)}</td><td>${esc(it.unit)}</td><td class="num">${num(it.endQ)}</td>${d.canCost ? `<td class="num">${money(it.endA || 0)}</td>` : ''}<td class="num">${it.checkActual == null ? '-' : num(it.checkActual)}</td><td><span class="badge ${it.checkStatus === '账实一致' ? 'green' : it.checkStatus === '盘盈' ? 'blue' : (it.checkStatus === '盘亏' || it.checkStatus === '部分盘点（盘亏）') ? 'red' : String(it.checkStatus || '').startsWith('部分盘点') ? 'orange' : 'gray'} plain">${esc(it.checkStatus)}</span></td></tr>`).join('')}</tbody></table></div>` : '<p class="sub-t">暂无库存与盘点记录</p>'}
       </div>`).join('');
     } catch (e) { $('#dsBody').innerHTML = `<p class="neg">${esc(e.message || '加载失败')}</p>`; }
   };
@@ -5488,12 +5497,13 @@ function pageSummary() {
   if (!ui.ssFrom) [ui.ssFrom, ui.ssTo] = monthRange(0);
   const mo = canMoney();
   if (ui.ssWh && !byId(db.warehouses, ui.ssWh)) ui.ssWh = '';
-  ui.ssRows = buildMaterialDetailSummary(ui.ssFrom, ui.ssTo, ui.ssWh || '');
+  if (!['all', 'main', 'dept'].includes(ui.ssWhKind)) ui.ssWhKind = 'all';
+  ui.ssRows = buildMaterialDetailSummary(ui.ssFrom, ui.ssTo, ui.ssWh || '', ui.ssWh ? 'all' : ui.ssWhKind);
   const curYear = (ui.ssFrom || today()).slice(0, 4);
   const curMonth = (ui.ssFrom || '').slice(0, 7);
   const filters = [{key:'cat', label:'全部分类', options:cats(), test:(r, v) => catMatch(r.p.category, v)},
     {key:'act', label:'全部商品', options:[['1', '只看有收发的'], ['2', '只看有结存的']], test:(r, v) => v === '1' ? r.inQ || r.outQ : r.endQ !== 0},
-    {key:'ck', label:'全部盘点状态', options:['账实一致', '盘盈', '盘亏', '未盘点'], test:(r, v) => r.checkStatus === v}];
+    {key:'ck', label:'全部盘点状态', options:['账实一致', '盘盈', '盘亏', '部分盘点（未全覆盖）', '部分盘点（盘盈）', '部分盘点（盘亏）', '未盘点'], test:(r, v) => r.checkStatus === v}];
   const btns = `<label class="chk" style="margin-right:4px"><input type="checkbox" id="ssByTopCat" ${ui.ssByTopCat ? 'checked' : ''}>按大类归集</label>`
     + `<button class="btn" id="btnDeptStockView">部门二级库</button>`
     + (can('inv.print') ? `<button class="btn" data-act="ssPrint">${ic('printer')}打印</button>` : '')
@@ -5504,11 +5514,12 @@ function pageSummary() {
   }).join('');
   $('#invCard').innerHTML = `<div class="toolbar" style="padding-bottom:0"><div class="tb-left"><b>期间</b><input type="date" class="select" id="ssFrom" value="${ui.ssFrom}" max="${today()}"><span>至</span><input type="date" class="select" id="ssTo" value="${ui.ssTo}" max="${today()}">
     <button class="btn sm" data-act="ssRange" data-id="0">本月</button><button class="btn sm" data-act="ssRange" data-id="-1">上月</button><button class="btn sm" data-act="ssRange" data-id="y">本年</button>
-    ${multiWh() ? `<select class="select" id="ssWh">${whOpts(ui.ssWh || '', true)}</select>` : ''}</div></div>
+    ${multiWh() ? `<select class="select" id="ssWh">${whOpts(ui.ssWh || '', true)}</select>` : ''}<select class="select" id="ssWhKind" title="按仓库类型汇总（单月与全年12个月导出同步生效）"><option value="all"${ui.ssWhKind === 'all' ? ' selected' : ''}>全部仓库类型</option><option value="main"${ui.ssWhKind === 'main' ? ' selected' : ''}>仅汇总主仓</option><option value="dept"${ui.ssWhKind === 'dept' ? ' selected' : ''}>仅汇总车间/部门仓</option></select></div></div>
     <div class="toolbar" style="padding:6px 20px 0;gap:4px;flex-wrap:wrap"><span class="sub-t" style="margin-right:4px">月报快捷切换：</span><input type="number" class="select" id="ssYear" value="${curYear}" min="2020" max="2099" style="width:82px;height:28px">${monthBtns}</div>`
     + toolbar('ss', {placeholder:'搜索编码 / 商品 / 规格', filters, buttons:btns}) + '<div id="ssTotal" style="padding:0 20px 12px"></div><div id="ssCatRollup" style="padding:0 20px 12px"></div><div id="list-ss"></div>';
+  if ($('#ssWhKind')) $('#ssWhKind').onchange = e => { ui.ssWhKind = e.target.value; if (ui.ssWhKind !== 'all') ui.ssWh = ''; render(); };
   if ($('#btnMatDetailExp')) $('#btnMatDetailExp').onclick = () => exportMaterialDetailSummary();
-  if ($('#btnExportYear12')) $('#btnExportYear12').onclick = () => exportYear12MaterialSummary($('#ssYear')?.value || curYear);
+  if ($('#btnExportYear12')) $('#btnExportYear12').onclick = () => exportYear12MaterialSummary($('#ssYear')?.value || curYear, ui.ssWh ? 'all' : (ui.ssWhKind || 'all'));
   if ($('#btnDeptStockView')) $('#btnDeptStockView').onclick = () => deptStockModal();
   $$('[data-ss-month]').forEach(b => b.onclick = () => {
     const ym = b.dataset.ssMonth, [y, m] = ym.split('-').map(Number);
@@ -5529,7 +5540,7 @@ function pageSummary() {
     {t:'本期入库', cls:'num', r:r => r.inQ ? `<span class="pos">${cell(r.inQ, r.inA)}</span>` : cell(0, 0), s:r => r.inQ},
     {t:'本期出库', cls:'num', r:r => r.outQ ? `<span class="neg">${cell(r.outQ, r.outA)}</span>` : cell(0, 0), s:r => r.outQ},
     {t:'期末结存', cls:'num', r:r => `<b>${cell(r.endQ, r.endA)}</b>`, s:r => r.endQ},
-    {t:'盘点状态', r:r => r.checkStatus === '账实一致' ? '<span class="badge green plain">账实一致</span>' : r.checkStatus === '盘盈' ? `<span class="badge blue plain">盘盈 +${num(r.checkDiff)}</span>` : r.checkStatus === '盘亏' ? `<span class="badge red plain">盘亏 ${num(r.checkDiff)}</span>` : '<span class="sub-t">未盘点</span>'},
+    {t:'盘点状态', r:r => r.checkStatus === '账实一致' ? '<span class="badge green plain">账实一致</span>' : r.checkStatus === '盘盈' ? `<span class="badge blue plain">盘盈 +${num(r.checkDiff)}</span>` : r.checkStatus === '盘亏' ? `<span class="badge red plain">盘亏 ${num(r.checkDiff)}</span>` : r.checkStatus === '部分盘点（盘亏）' ? `<span class="badge red plain">部分盘点（盘亏 ${num(r.checkDiff)}）</span>` : r.checkStatus === '部分盘点（盘盈）' ? `<span class="badge orange plain">部分盘点（盘盈 +${num(r.checkDiff)}）</span>` : String(r.checkStatus || '').startsWith('部分盘点') ? `<span class="badge orange plain">${esc(r.checkStatus)}</span>` : '<span class="sub-t">未盘点</span>'},
     {t:'', r:r => tbtn('明细账', 'ledger', r.p.id)}
   ], after:data => {
     const T = k => sum(data, r => r[k]);
@@ -5638,14 +5649,15 @@ function agingRows(stale, wh = '', asOf = '') {
       if (l.qty > 0) { layers.push({q:l.qty, d:l.date}); lastIn = l.date; }
       else { let n = -l.qty; while (n > 0 && layers.length) { const t = Math.min(n, layers[0].q); layers[0].q -= t; n -= t; if (!layers[0].q) layers.shift(); } if (l.kind !== '作废冲回') lastOut = l.date; }
     }
-    // 流水不全（老数据）时，差额按建档日期补一层
+    // 流水不全（老数据）时，差额按建档日期补一层并标记 estimated
     let have = sum(layers, x => x.q); if (have > curStock) { let n = have - curStock; while (n > 0 && layers.length) { const t = Math.min(n, layers[0].q); layers[0].q -= t; n -= t; if (!layers[0].q) layers.shift(); } }
-    have = sum(layers, x => x.q); if (have < curStock) layers.unshift({q:curStock - have, d:p.createdAt || (asOf || today())});
+    let estimated = false;
+    have = sum(layers, x => x.q); if (have < curStock - 1e-8) { layers.unshift({q:curStock - have, d:p.createdAt || (asOf || today())}); estimated = true; }
     const b = AGE_BUCKETS.map(() => 0);
     layers.forEach(x => { b[AGE_BUCKETS.findIndex(([m]) => days(x.d) <= m)] += x.q; });
     const age = layers.length ? Math.round(sum(layers, x => x.q * days(x.d)) / curStock) : 0;
     const idle = days(lastOut || lastIn || p.createdAt || (asOf || today()));
-    return {p, b, layers, age, lastOut, idle, stale:idle >= stale, amount:curStock * (p.cost || 0)};
+    return {p, b, layers, age, estimated, lastOut, idle, stale:idle >= stale, amount:curStock * (p.cost || 0)};
   });
 }
 function pageAging() {
@@ -9191,6 +9203,7 @@ async function docImportOpen() {
         const d = String(r.dir || '').trim().toLowerCase();
         if (['in', '入库', '入库单'].includes(d)) { inIdx.push(idx); inRows.push({ sku: r.sku, barcode: r.barcode, name: r.name, qty: r.qty, unit: r.unit, wh: r.wh || '', useDept: r.useDept, planNo: r.planNo }); }
       });
+      // F04-1：/api/data 已按权限下发 purchaseRequests，有已批准未关闭计划时才调用 match-preview（无计划时 0 请求，不破坏导入预览契约）
       if (inRows.length && typeof db !== 'undefined' && (db.purchaseRequests || []).some(pr => pr.status === '批准' && !pr.closed)) {
         try {
           const mp = await api('POST', '/api/purchase-plans/match-preview', { rows: inRows });
@@ -10281,6 +10294,7 @@ async function purchasePlanBoardModal(){
 }
 async function pagePurchaseRequests(){
   const rows=await api('GET','/api/purchase-requests');
+  if (typeof db !== 'undefined' && db) db.purchaseRequests = rows;
   const duOpts=[...new Set(rows.map(o=>o.demandUnitName||o.dept).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'zh-CN'));
   const filters=[
     ...(duOpts.length?[{key:'du',label:'全部需求单位',options:duOpts,test:(o,v)=>(o.demandUnitName||o.dept)===v}]:[]),

@@ -283,7 +283,8 @@ exports.createGapFeatures = function (d) {
       const l=d.unitQty(p,i);
       const estimatedPrice=i.estimatedPrice==null||i.estimatedPrice===''?null:Number(i.estimatedPrice);
       if(estimatedPrice!=null&&(!Number.isFinite(estimatedPrice)||estimatedPrice<0))fail('估算单价不正确');
-      const origQtyRaw=i.origQty==null||i.origQty===''?l.qty:Number(i.origQty);
+      // F08：原需求数量默认取实际录入的包装数量（l.uqty），避免手工申请 2 箱被放大成 20 箱
+      const origQtyRaw=i.origQty==null||i.origQty===''?(l.uqty??l.qty):Number(i.origQty);
       if(!Number.isFinite(origQtyRaw)||origQtyRaw<=0)fail('原需求数量不正确');
       const pm=str(i.planMonth,7)||defaultPlanMonth;
       if(pm&&!/^\d{4}-(0[1-9]|1[0-2])$/.test(pm))fail('计划月份格式应为 YYYY-MM（月份 01～12）');
