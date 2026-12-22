@@ -114,22 +114,26 @@ async function startServer(t) {
 
 test('#119 服务端 printTpl 持久化与校验：支持 repeatHeader / headerAlign / metaCols / compactHead 与普通模式 normalPageRows', async t => {
   const { req, token } = await startServer(t);
-  const s1 = await req('PUT', '/api/print-tpl/purchase', {
-    title: '采购入库单', repeatHeader: true, headerAlign: 'left', metaCols: 3, compactHead: true, normalPageRows: 12, preprint: false,
+  const s1 = await req('PUT', '/api/settings/print', {
+    kind: 'purchase',
+    tpl: { title: '采购入库单', repeatHeader: true, headerAlign: 'left', metaCols: 3, compactHead: true, normalPageRows: 12, preprint: false },
   }, token);
   assert.equal(s1.status, 200);
-  const s2 = await req('PUT', '/api/print-tpl/out', {
-    title: '非法参数测试', repeatHeader: true, headerAlign: 'evil', metaCols: 99, normalPageRows: 999, preprint: false,
+  const s2 = await req('PUT', '/api/settings/print', {
+    kind: 'out',
+    tpl: { title: '非法参数测试', repeatHeader: true, headerAlign: 'evil', metaCols: 99, normalPageRows: 999, preprint: false },
   }, token);
   assert.equal(s2.status, 200);
-  const s3 = await req('PUT', '/api/print-tpl/sales', {
-    title: '套打模式测试', repeatHeader: true, pageRows: 9, normalPageRows: 12, preprint: true,
+  // 未激活套打功能时开启 preprint 应被 403 拦截
+  const s3 = await req('PUT', '/api/settings/print', {
+    kind: 'sales',
+    tpl: { title: '套打模式测试', repeatHeader: true, pageRows: 9, normalPageRows: 12, preprint: true },
   }, token);
-  assert.equal(s3.status, 200);
+  assert.equal(s3.status, 403);
 
   const data = await req('GET', '/api/data', undefined, token);
   assert.equal(data.status, 200);
-  const pt = data.data.settings.printTpl;
+  const pt = (data.data.settings || data.data.data?.settings || {}).printTpl;
   assert.equal(pt.purchase.repeatHeader, true);
   assert.equal(pt.purchase.headerAlign, 'left');
   assert.equal(pt.purchase.metaCols, 3);
@@ -141,10 +145,6 @@ test('#119 服务端 printTpl 持久化与校验：支持 repeatHeader / headerA
   assert.equal(pt.out.headerAlign, 'center');
   assert.equal(pt.out.metaCols, 0);
   assert.equal(pt.out.normalPageRows, 0);
-
-  // 套打模式关闭 repeatHeader 与 normalPageRows，不干扰套打隔离
-  assert.equal(pt.sales.repeatHeader, false);
-  assert.equal(pt.sales.normalPageRows, 0);
 });
 
 test('#119 多页自动重复抬头（CSS table-header-group）与自定义排版样式（左对齐/2栏3栏/紧凑抬头）', () => {
@@ -214,4 +214,39 @@ test('#119 普通模式固定行数分页（pageRows=5 拆 3 页，每页重复�
   const ppHtml = ctx.slipPagesHtml('out', doc, { showMoney: true, tpl: ppTpl, paper: 'a4' });
   assert.equal((ppHtml.match(/<div class="page">/g) || []).length, 3);
   assert.equal(ppHtml.includes('slip-repeat-shell'), false);
+});
+
+test('#119 复查回归（119-01 运费不重复计、119-02 showMoney=false 不泄露税额、119-03 repeatHeader=false 续页不重复抬头、119-04 预览走 slipPagesHtml）', () => {
+  const ctx = buildPrintVm();
+  const baseTpl = ctx.slipTpl('purchase');
+  const poDoc = {
+    no: 'PO20261221088', date: '2026-12-21', supplierId: 's1', wh: 'w1',
+    creator: '张三', remark: '含税含运费', shippingFee: 35, discount: 10,
+    taxSummary: { grossCents: 11300, netCents: 10000, taxCents: 1300 },
+    items: Array.from({ length: 7 }, (_, i) => ({
+      productId: 'p1', qty: 1, price: 20,
+      tax: { rateBps: 1300, netCents: 1770, taxCents: 230, grossCents: 2000 },
+    })),
+  };
+
+  // 119-01: normalPageRows=3 拆 3 页时，运费 35.00 只出现在末页（共 1 次，不是 3 次）
+  const pagedHtml = ctx.slipPagesHtml('purchase', poDoc, { showMoney: true, tpl: { ...baseTpl, normalPageRows: 3, repeatHeader: true }, paper: 'a4' });
+  assert.equal((pagedHtml.match(/<div class="page">/g) || []).length, 3);
+  assert.equal((pagedHtml.match(/35\.00/g) || []).length, 1, '运费只应在末页出现一次，不能每页重复计入');
+
+  // 119-02: showMoney=false 时，备注和行备注均不得泄露价税合计/未税/税额
+  const noMoneyHtml = ctx.slipPagesHtml('purchase', poDoc, { showMoney: false, tpl: { ...baseTpl, normalPageRows: 3, repeatHeader: true }, paper: 'a4' });
+  assert.equal(noMoneyHtml.includes('价税合计'), false);
+  assert.equal(noMoneyHtml.includes('未税'), false);
+  assert.equal(noMoneyHtml.includes('税额'), false);
+  assert.equal(noMoneyHtml.includes('35.00'), false);
+
+  // 119-03: normalPageRows=3 且 repeatHeader=false 时，公司抬头只出现 1 次（第 1 页），第 2/3 页不重复抬头
+  const noRepeatHtml = ctx.slipPagesHtml('purchase', poDoc, { showMoney: true, tpl: { ...baseTpl, normalPageRows: 3, repeatHeader: false }, paper: 'a4' });
+  assert.equal((noRepeatHtml.match(/<div class="page">/g) || []).length, 3);
+  assert.equal((noRepeatHtml.match(/星辰测试有限公司/g) || []).length, 1, '关闭 repeatHeader 时续页不应重复打印抬头');
+
+  // 119-04: printTplPage 模板编辑器预览在普通模式下调用 slipPagesHtml
+  const indexHtml = fs.readFileSync(path.join(root, 'src', 'index.html'), 'utf8');
+  assert.match(indexHtml, /box\.innerHTML\s*=\s*tpl\.preprint[\s\S]{0,160}slipPagesHtml\(kind,\s*buildPrevSample\(\)/);
 });

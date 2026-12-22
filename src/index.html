@@ -4343,10 +4343,10 @@ function engSettlementHtml(o, showMoney, upper = true, receipt = false) {
   return `<div class="eng-settlement">${totals}${upper?`<div>应收金额大写：${esc(rmbUpper(net))}</div>`:''}${logs?(receipt?'<div class="rc-hr"></div><b>收款记录</b>'+logs:'<div>收款记录</div><table><thead><tr><th>日期</th><th>账户</th><th>实收</th><th>优惠</th><th>备注</th><th>经办人</th></tr></thead><tbody>'+logs+'</tbody></table>'):''}</div>`;
 }
 // 各类单据统一成 { meta, items, creator, handler, remark, voided }
-function slipData(kind, o) {
+function slipData(kind, o, showMoney = true) {
   const money = currencyMoney(kind,o);
   const K = SLIP_KINDS[kind];
-  const row = (i, unitPrice) => { const p = i._p || prodOf(i.productId); return {p, qty:lineQty(i), unit:lineUnit(i, p), price:unitPrice, amount:ORD[kind]&&i.tax?(i.tax.grossCents+(i.tax.discountCents||0))/100:i.qty * (kind === 'transfer' ? i.cost || 0 : +i.price || 0) - (kind === 'transfer' ? 0 : (i.lineDiscount || 0)), batch:i.batches ? batchText(i.batches) : '', regNo:p.regNo || '', regHolder:p.regHolder || '', manufacturer:p.manufacturer || '', expiry:[...new Set((i.batches || []).map(b => b.expDate).filter(Boolean))].join('、'), note:[i.shipMode && (i.shipMode + (i.transportNo ? ' ' + i.transportNo : '') + (i.etaDate ? ' 预计' + i.etaDate : '')), i.note, i.tax && i.tax.rateBps != null && i.tax.netCents != null && ('税率 '+(i.tax.rateBps/100)+'% 未税 '+money(i.tax.netCents/100)+' 税额 '+money((i.tax.taxCents||0)/100)), i.returnReason && ('退货原因：' + i.returnReason.reasonName + (i.returnReason.reasonNote ? '：' + i.returnReason.reasonNote : '')), snText(i.serials)].filter(Boolean).join('；')}; };
+  const row = (i, unitPrice) => { const p = i._p || prodOf(i.productId); return {p, qty:lineQty(i), unit:lineUnit(i, p), price:unitPrice, amount:ORD[kind]&&i.tax?(i.tax.grossCents+(i.tax.discountCents||0))/100:i.qty * (kind === 'transfer' ? i.cost || 0 : +i.price || 0) - (kind === 'transfer' ? 0 : (i.lineDiscount || 0)), batch:i.batches ? batchText(i.batches) : '', regNo:p.regNo || '', regHolder:p.regHolder || '', manufacturer:p.manufacturer || '', expiry:[...new Set((i.batches || []).map(b => b.expDate).filter(Boolean))].join('、'), note:[i.shipMode && (i.shipMode + (i.transportNo ? ' ' + i.transportNo : '') + (i.etaDate ? ' 预计' + i.etaDate : '')), i.note, showMoney !== false && i.tax && i.tax.rateBps != null && i.tax.netCents != null && ('税率 '+(i.tax.rateBps/100)+'% 未税 '+money(i.tax.netCents/100)+' 税额 '+money((i.tax.taxCents||0)/100)), i.returnReason && ('退货原因：' + i.returnReason.reasonName + (i.returnReason.reasonNote ? '：' + i.returnReason.reasonNote : '')), snText(i.serials)].filter(Boolean).join('；')}; };
   const voided = o.status === '已作废' ? ['作废：', o.voidBy, o.voidAt && fmtTime(o.voidAt), o.voidReason].filter(Boolean).join(' ') : '';
   const stamp = {'已作废':'作废', '待审核':'待审核', '已驳回':'驳回', '已撤回':'撤回'}[o.status] || '';
   if (kind === 'eng') {
@@ -4377,7 +4377,7 @@ function slipData(kind, o) {
   if (ORD[kind]) {
     const C = ORD[kind], party = o._party || partyById(C.party, o[C.partyKey]) || {};
     return {meta:{no:o.no, date:o.date, party:[K.party, party.name || ''], contact:kind === 'sales' && o.receiver ? [o.receiver.name, o.receiver.phone].filter(Boolean).join(' ') : [party.contact, party.phone].filter(Boolean).join(' '), address:kind === 'sales' ? (o.address || party.address || '') : (party.address || ''), wh:o.wh && multiWh() ? whName(o.wh) : '', express:kind === 'sales' ? shipText('sales', o.id) : ''},
-      items:o.items.map(i => row(i, linePrice(i))), creator:o.creator, handler:'', approver:o.approver || '', remark:[o.remark, o.taxSummary && o.taxSummary.netCents != null && o.taxSummary.taxCents != null && ('价税合计 '+money(o.taxSummary.grossCents/100)+'；未税 '+money(o.taxSummary.netCents/100)+'；税额 '+money(o.taxSummary.taxCents/100))].filter(Boolean).join('；'), voided:o.status === '已作废' ? '作废：' : '', stamp:o.status === '已作废' ? '作废' : '', discount:o.discount || 0, shippingFee:o.shippingFee || 0};
+      items:o.items.map(i => row(i, linePrice(i))), creator:o.creator, handler:'', approver:o.approver || '', remark:[o.remark, showMoney !== false && o.taxSummary && o.taxSummary.netCents != null && o.taxSummary.taxCents != null && ('价税合计 '+money(o.taxSummary.grossCents/100)+'；未税 '+money(o.taxSummary.netCents/100)+'；税额 '+money(o.taxSummary.taxCents/100))].filter(Boolean).join('；'), voided:o.status === '已作废' ? '作废：' : '', stamp:o.status === '已作废' ? '作废' : '', discount:o.discount || 0, shippingFee:o.shippingFee || 0};
   }
   return {meta:{no:o.no, type:o.type, date:o.date, party:[K.party, o.party || ''], project:o.project || '', wh:multiWh() || (o.wh && o.wh !== META.defaultWh) ? whName(o.wh) : '', handler:o.handler,
     address:o.address || '', express:o.dir === 'out' && o.id ? shipText('out', o.id) : ''},
@@ -4396,7 +4396,7 @@ function salesGroupNumber(value) {
 }
 function salesPrintPage(o, { showMoney, tpl, items, offset = 0, page = 1, pages = 1, printedAt } = {}) {
   const currency=currencyFor('sales',o);
-  const full = o._fullDoc || o, d = slipData('sales', full), rows = items || d.items;
+  const full = o._fullDoc || o, d = slipData('sales', full, showMoney), rows = items || d.items;
   const moneyText = n => showMoney ? salesGroupNumber((+n || 0).toFixed(2)) : '—';
   const value = key => { const v = d.meta[key]; return Array.isArray(v) ? v[1] || '' : v || ''; };
   const fullAmount = sum(d.items, i => i.amount), pageAmount = sum(rows, i => i.amount);
@@ -4465,9 +4465,9 @@ function salesPrintPages(o, { showMoney, tpl, paper = 'a4' } = {}) {
   return chunks.map((rows,n) => { const markup = `<div class="page">${salesPrintPage(full,{showMoney,tpl,items:rows,offset,page:n+1,pages:chunks.length,printedAt})}</div>`; offset += rows.length; return markup; }).join('');
 }
 
-function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper, detail = false} = {}) {
+function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper, detail = false, hideHeader = false} = {}) {
   const currency = currencyFor(kind,o);
-  const K = SLIP_KINDS[kind], d = slipData(kind, o), hasBatch = d.items.some(i => i.batch);
+  const K = SLIP_KINDS[kind], d = slipData(kind, o, showMoney), hasBatch = d.items.some(i => i.batch);
   const usePaper = paper || tpl.paper || '';
   if (isReceiptPaper(usePaper)) {
     const amt = sum(d.items, i => i.amount), qtyTot = sum(d.items, i => i.qty);
@@ -4599,8 +4599,8 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
   ${d.payInfo ? `<div class="s-meta" style="margin-top:6px"><span>${esc(d.payInfo)}</span></div>` : ''}
   ${tpl.footer ? `<div class="s-foot">${lines(tpl.footer)}</div>` : ''}
   ${d.voided.length > 3 ? `<div class="s-meta" style="margin-top:6px"><span>${esc(d.voided)}</span></div>` : ''}${ppFreeHtml}`;
-  const headPart = `${titleHtml}<div class="s-meta${metaCls}">${meta}</div>`;
-  const innerHtml = !ppOn && tpl.repeatHeader
+  const headPart = hideHeader ? '' : `${titleHtml}<div class="s-meta${metaCls}">${meta}</div>`;
+  const innerHtml = !ppOn && tpl.repeatHeader && !hideHeader
     ? `<table class="slip-repeat-shell"><thead><tr><td class="slip-repeat-hd">${headPart}</td></tr></thead><tbody><tr><td class="slip-repeat-bd">${bodyPart}</td></tr></tbody></table>`
     : `${headPart}\n  ${bodyPart}`;
   return `<div class="slip-wrap${ppCls}${layoutCls}" style="font-family:${PRINT_FONTS[tpl.font] || PRINT_FONTS.song};font-size:${+tpl.fontSize || 12}px${tpl.boldBody ? ';font-weight:600' : ''}${ppVars}">${d.stamp ? `<div class="slip-stamp">${d.stamp}</div>` : ''}\n  ${innerHtml}</div>`;
@@ -4644,8 +4644,16 @@ function slipPagesHtml(kind, o, { showMoney, minRows = 0, tpl = slipTpl(kind), f
     }
   }
   return chunks.map((chunk, idx) => {
-    const pageDoc = { ...withItems(chunk), discount: +(pageDiscs[idx] / 100).toFixed(2), _pageText: `${idx + 1}/${total}`, _fullDoc: o };
-    return `<div class="page">${slipRender(kind, pageDoc, { showMoney, minRows: ppOn ? maxR : 0, tpl })}${foot}</div>`;
+    const isLast = idx === total - 1;
+    const pageDoc = {
+      ...withItems(chunk),
+      discount: +(pageDiscs[idx] / 100).toFixed(2),
+      shippingFee: isLast ? (+(o.shippingFee || 0)) : 0,
+      _pageText: `${idx + 1}/${total}`,
+      _fullDoc: o,
+    };
+    const hideHeader = !ppOn && !tpl.repeatHeader && idx > 0;
+    return `<div class="page">${slipRender(kind, pageDoc, { showMoney, minRows: ppOn ? maxR : 0, tpl, hideHeader })}${foot}</div>`;
   }).join('');
 }
 const printFoot = (kind, n, tpl = slipTpl(kind)) => tpl.printer ? `<div class="foot">打印人：${esc(ME.name)} · ${fmtTime(new Date())}${n ? ' · 第 ' + n + ' 次打印' : ''}</div>` : '';
@@ -17847,7 +17855,9 @@ function printTplPage(body) {
     box.tabIndex = tpl.preprint ? 0 : -1;
     box.style.backgroundImage = tpl.preprint && tpl.preprintBg ? `url("${tpl.preprintBg}")` : '';
     box.style.backgroundSize = tpl.preprint && tpl.preprintBg ? '100% 100%' : '';
-    box.innerHTML = slipRender(kind, buildPrevSample(), {showMoney:showMoneyPrev, tpl, minRows: prevRows});
+    box.innerHTML = tpl.preprint
+      ? slipRender(kind, buildPrevSample(), {showMoney:showMoneyPrev, tpl, minRows: prevRows})
+      : slipPagesHtml(kind, buildPrevSample(), {showMoney:showMoneyPrev, tpl, minRows: prevRows});
     if (tpl.preprint) mountTableResizers(box);
     if (tpl.preprint && ppSel) {
       const selEl = box.querySelector(`[data-pp="${CSS.escape(ppSel)}"]`);
