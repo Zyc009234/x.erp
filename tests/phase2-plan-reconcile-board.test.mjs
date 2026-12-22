@@ -183,7 +183,7 @@ test('Phase 2 (#123): 歧义人工确认、计划外单独统计、手动补核�
 
   // 2. 歧义未确认直接入库 -> 绝不静默盲扣，归入计划外入库统计
   const unpDoc = (await req('POST', '/api/stockdocs', {
-    dir: 'in', type: '其他入库', date: '2026-11-12',
+    dir: 'in', type: '采购入库', date: '2026-11-12',
     items: [{ productId: p.id, qty: 4, unit: '个', price: 10 }],
   }, adminToken)).data;
   const b1 = (await req('GET', '/api/reports/purchase-plan-board?year=2026', undefined, adminToken)).data;

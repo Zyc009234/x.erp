@@ -4798,7 +4798,7 @@ function docView(id) {
   <p class="sub-t" style="margin-top:10px">开单时间 ${fmtTime(o.createdAt)} · 已打印 ${o.printCount || 0} 次${o.approver && o.status === '正常' ? appr : ''}</p>${o.status === '正常' ? '' : appr}
   ${o.dir === 'out' ? shipBlock('out', o, o.status !== '已作废') : ''}</div>
   <div class="m-foot" style="flex-wrap:wrap">
-    <span style="margin-right:auto;display:flex;gap:8px;flex-wrap:wrap">${canDocEdit(o) ? `<button class="btn" data-act="docEdit" data-id="${o.id}">修改</button>` : ''}${o.dir === 'in' && o.status === '正常' && !o.srcOrderId && !o.planNo && (can('inv.in') || can('purchase')) ? `<button class="btn" id="docReconcilePlan">手动核销采购计划</button>` : ''}${canDocVoid(o) ? `<button class="btn" style="color:var(--red)" data-act="docVoid" data-id="${o.id}">作废</button>` : ''}${canDocDel(o) ? `<button class="btn" style="color:var(--red)" data-act="docDel" data-id="${o.id}">删除</button>` : ''}${canDocRedo(o) ? `<button class="btn" data-act="docRedo" data-id="${o.id}">${o.status === '已驳回' ? '重新开单' : '复制重开'}</button>` : ''}${canDocApprove(o) ? `<button class="btn" style="color:var(--red)" data-act="docReject" data-id="${o.id}">驳回</button><button class="btn primary" data-act="docApprove" data-id="${o.id}">${ic('check')}审核通过</button>` : ''}</span>
+    <span style="margin-right:auto;display:flex;gap:8px;flex-wrap:wrap">${canDocEdit(o) ? `<button class="btn" data-act="docEdit" data-id="${o.id}">修改</button>` : ''}${o.dir === 'in' && (!o.type || ['采购入库', '采购到货', '外购入库'].includes(o.type)) && o.status === '正常' && !o.srcOrderId && !o.planNo && !(db.planReceiptLinks || []).some(l => l.stockDocId === o.id && l.status !== 'voided') && (can('inv.in') || can('purchase')) ? `<button class="btn" id="docReconcilePlan">手动核销采购计划</button>` : ''}${canDocVoid(o) ? `<button class="btn" style="color:var(--red)" data-act="docVoid" data-id="${o.id}">作废</button>` : ''}${canDocDel(o) ? `<button class="btn" style="color:var(--red)" data-act="docDel" data-id="${o.id}">删除</button>` : ''}${canDocRedo(o) ? `<button class="btn" data-act="docRedo" data-id="${o.id}">${o.status === '已驳回' ? '重新开单' : '复制重开'}</button>` : ''}${canDocApprove(o) ? `<button class="btn" style="color:var(--red)" data-act="docReject" data-id="${o.id}">驳回</button><button class="btn primary" data-act="docApprove" data-id="${o.id}">${ic('check')}审核通过</button>` : ''}</span>
     ${can('inv.print') ? `<select class="select" id="pPaper">${Object.entries(PAPERS).map(([k, v]) => `<option value="${k}" ${(prefs.paper || 'a4') === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select>${tplPickHtml(o.dir, 'pTpl')}
     ${mo ? `<label class="chk"><input type="checkbox" id="pMoney" ${prefs.slipMoney !== false ? 'checked' : ''}>打印金额</label>` : ''}
     <button class="btn" data-act="printBarcode" data-id="${esc(o.no)}|${esc((o.party || '') + ' · ' + o.date)}">条码标签</button><button class="btn primary" data-act="docPrint" data-id="${o.id}">${ic('printer')}打印</button>` : ''}
@@ -4821,20 +4821,21 @@ function docView(id) {
 async function docManualReconcileModal(o) {
   try {
     const mp = await api('POST', '/api/purchase-plans/match-preview', {
-      rows: (o.items || []).map(i => ({ productId: i.productId, qty: i.qty, useDept: o.useDept || '' })),
+      rows: (o.items || []).map(i => ({ productId: i.productId, qty: i.qty, useDept: o.useDept || '', wh: o.wh || '', storeId: o.storeId || '' })),
     });
     const res = mp.results || [];
     const candRows = [];
     res.forEach((r, idx) => {
+      const it = (o.items || [])[idx] || {};
       for (const c of (r.candidates || [])) {
-        candRows.push({ itemIdx: idx, productName: r.name, docQty: r.qty, ...c });
+        candRows.push({ itemIdx: idx, itemPrice: +it.price || 0, productName: r.name, docQty: r.qty, ...c });
       }
     });
     if (!candRows.length) return toast('当前没有匹配该入库单商品的已批准未完结采购计划', 'info');
     openModal(`${modalHead('手动核销采购计划 · ' + esc(o.no))}<div class="m-body">
       <p class="sub-t" style="margin-bottom:8px">填写本次要核销到各采购计划行的数量（基本单位），留空或填 0 表示不核销该行。</p>
-      <div class="table-wrap"><table class="tbl compact"><thead><tr><th>计划单号</th><th>计划月</th><th>需求单位</th><th>商品</th><th class="num">计划剩余</th><th class="num">本单入库</th><th class="num">本次核销数量</th></tr></thead><tbody>
-        ${candRows.map((c, k) => `<tr><td>${esc(c.requestNo)}</td><td>${esc(c.planMonth || '-')}</td><td>${esc(c.demandUnitName || '-')}</td><td>${esc(c.productName)}</td><td class="num">${num(c.remainingQty)}</td><td class="num">${num(c.docQty)}</td><td class="num"><input type="number" min="0" step="any" style="width:90px" data-mr-idx="${k}" value="${Math.min(c.remainingQty, c.docQty)}"></td></tr>`).join('')}
+      <div class="table-wrap"><table class="tbl compact"><thead><tr><th>入库行</th><th>计划单号</th><th>计划月</th><th>需求单位</th><th>商品</th><th class="num">计划剩余</th><th class="num">本行入库</th><th class="num">本次核销数量</th></tr></thead><tbody>
+        ${candRows.map((c, k) => `<tr><td>#${c.itemIdx + 1}${canCost() && c.itemPrice ? ` (${money(c.itemPrice)})` : ''}</td><td>${esc(c.requestNo)}</td><td>${esc(c.planMonth || '-')}</td><td>${esc(c.demandUnitName || '-')}</td><td>${esc(c.productName)}</td><td class="num">${num(c.remainingQty)}</td><td class="num">${num(c.docQty)}</td><td class="num"><input type="number" min="0" step="any" style="width:90px" data-mr-idx="${k}" value="${Math.min(c.remainingQty, c.docQty)}"></td></tr>`).join('')}
       </tbody></table></div>
     </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="mrSubmit">确认核销</button></div>`, 'lg');
     $('#mrSubmit').onclick = async () => {
@@ -4842,7 +4843,7 @@ async function docManualReconcileModal(o) {
       $$('[data-mr-idx]').forEach(el => {
         const q = Number(el.value || 0);
         const c = candRows[+el.dataset.mrIdx];
-        if (q > 0 && c) allocations.push({ requestId: c.requestId, requestLineId: c.requestLineId, qty: q });
+        if (q > 0 && c) allocations.push({ requestId: c.requestId, requestLineId: c.requestLineId, itemIdx: c.itemIdx, qty: q });
       });
       if (!allocations.length) return toast('请至少填写一条大于 0 的核销数量', 'error');
       try {
@@ -4999,14 +5000,35 @@ function checkOpen(id) {
   tb.querySelectorAll('tr').forEach(paint); summary();
   $('#ckQ').addEventListener('input', filter); $('#ckF').addEventListener('change', filter);
   if ($('#ckLoop')) $('#ckLoop').onchange = e => { prefs.ckLoop = e.target.checked; LS.set('prefs', prefs); $('#ckQ').focus(); };
+  let activeScanLk = '';
+  if (tb.addEventListener) {
+    tb.addEventListener('focusin', e => { const lk = e.target?.dataset?.lk || e.target?.closest?.('tr')?.dataset?.lk; if (lk) activeScanLk = lk; });
+    tb.addEventListener('click', e => { const lk = e.target?.dataset?.lk || e.target?.closest?.('tr')?.dataset?.lk; if (lk) activeScanLk = lk; });
+  }
   const addScan = (p, code, inp) => {
-    const lk = inp.dataset.lk || p.id, lineObj = lineByKey(lk) || o.lines.find(l => l.productId === p.id);
+    const lk = inp.dataset.lk || p.id;
+    const lineObj = (o.lines || []).find(l => (l.lineId || (o.byBin ? `${l.productId}|${l.binId || '__unassigned__'}` : l.productId)) === lk)
+      || (o.lines || []).find(l => l.productId === p.id);
     const add = rateOf(p, unitByCode(p, code)), cur = cnt(lineObj);
     if (cur != null && !validCount(p,cur)) return {error:'请先修正该商品的实盘数量'};
     const counted = Math.round(((cur ?? 0) + add) * 10000) / 10000;
     counts[lk] = inp.value = String(counted);
     paint(inp.closest('tr')); summary(); filter();
-    return {name:p.name, unit:p.unit, book:curBook(lineObj), counted, add};
+    return {name:p.name, unit:p.unit, book:curBook(lineObj), counted, add, bin:lineObj?.bin || ''};
+  };
+  const pickScanInput = p => {
+    if (!p) return { error: '本盘点单中没有该商品' };
+    const allIns = Array.from(tb.querySelectorAll('input[data-pid]')).filter(el => el.dataset.pid === p.id);
+    if (!allIns.length) return { error: '本盘点单中没有该商品' };
+    if (allIns.length === 1) return { inp: allIns[0] };
+    const isVis = el => { const tr = el.closest && el.closest('tr'); return !tr || !tr.style || tr.style.display !== 'none'; };
+    const visIns = allIns.filter(isVis);
+    if (typeof activeScanLk === 'string' && activeScanLk) {
+      const act = visIns.find(el => (el.dataset.lk || el.dataset.pid) === activeScanLk);
+      if (act) return { inp: act };
+    }
+    if (visIns.length === 1) return { inp: visIns[0] };
+    return { error: '该商品存在多个货位，请先筛选或点击目标货位行后再扫码' };
   };
   if ($('#ckScan')) {
     $('#ckScan').onclick = () => {
@@ -5016,26 +5038,31 @@ function checkOpen(id) {
     window.__xerpInventoryScan = (session, code) => {
       if (session !== scanSession || !tb.isConnected || !$('#mask').classList.contains('show')) return {error:'盘点单已关闭'};
       const p = findProduct(String(code || '').trim());
-      const inp = p && Array.from(tb.querySelectorAll('input[data-pid]')).find(el => el.dataset.pid === p.id);
-      if (!inp) return {error:'本盘点单中没有该商品'};
-      return addScan(p, code, inp);
+      const picked = pickScanInput(p);
+      if (picked.error) return { error: picked.error };
+      return addScan(p, code, picked.inp);
     };
   }
   $('#ckQ').addEventListener('keydown', e => {
     if (e.key !== 'Enter') return;
-    const code = e.target.value.trim(), p = findProduct(code), inp = p && tb.querySelector(`input[data-pid="${p.id}"]`);
+    const code = e.target.value.trim(), p = findProduct(code);
     if (!p || !tb.querySelector(`tr[data-pid="${p.id}"]`)) { e.target.value = ''; return toast('本盘点单中没有该商品：' + code, 'error'); }
-    if ($('#ckLoop') && $('#ckLoop').checked && inp) {  // 扫码累加：一次 +1，箱条码 + 一箱的数量
+    const picked = pickScanInput(p);
+    if ($('#ckLoop') && $('#ckLoop').checked) {  // 扫码累加：一次 +1，箱条码 + 一箱的数量
       e.target.value = '';
+      if (picked.error) return toast(picked.error, 'error');
+      const inp = picked.inp;
       const result = addScan(p, code, inp);
       if (result.error) return toast(result.error, 'error');
       const tr = inp.closest('tr'); tr.scrollIntoView({block:'center'});
       tr.style.background = 'var(--primary-soft, rgba(99,102,241,.12))'; setTimeout(() => { tr.style.background = ''; }, 600);
-      toast(`${p.name} +${result.add}，共 ${result.counted}`, 'info');
+      toast(`${p.name}${result.bin ? ' [' + result.bin + ']' : ''} +${result.add}，共 ${result.counted}`, 'info');
       e.target.value = ''; e.target.focus(); return;
     }
     e.target.value = ''; filter();
-    const tr = tb.querySelector(`tr[data-pid="${p.id}"]`); tr.scrollIntoView({block:'center'});
+    const inp = picked.inp || tb.querySelector(`input[data-pid="${p.id}"]`);
+    const tr = inp ? inp.closest('tr') : tb.querySelector(`tr[data-pid="${p.id}"]`);
+    if (tr) tr.scrollIntoView({block:'center'});
     if (inp) { inp.focus(); inp.select(); }
   });
   tb.addEventListener('input', e => { const lk = e.target.dataset.lk || e.target.dataset.pid; if (!lk) return; counts[lk] = e.target.value === '' ? '' : e.target.value; paint(e.target.closest('tr')); summary(); });
@@ -5077,18 +5104,20 @@ function checkOpen(id) {
   };
 }
 function checkPrint(id) {
-  const o = byId(db.checkDocs, id), done = o.status === '已完成', mo = canMoney() && done;
+  const o = byId(db.checkDocs, id), done = o.status === '已完成', mo = canMoney() && done, whId = o.wh || META.defaultWh;
   const rows = o.lines.map((l, n) => {
-    const p = prodOf(l.productId), cur = byId(db.products, l.productId), book = o.blind&&!done&&!isAdmin()&&!can('inv.checkpost')?undefined:done ? l.bookAtPost : cur ? whQty(cur, o.wh || META.defaultWh) : undefined;
+    const p = prodOf(l.productId), cur = byId(db.products, l.productId);
+    const liveBook = cur ? (o.byBin ? (cur.binStock && cur.binStock[whId] ? +(cur.binStock[whId][l.binId || '__unassigned__'] || 0) : l.book) : whQty(cur, whId)) : undefined;
+    const book = o.blind&&!done&&!isAdmin()&&!can('inv.checkpost')?undefined:done ? l.bookAtPost : liveBook;
     const d = book==null?null:done ? l.diff : l.counted == null ? null : Math.round((l.counted - book) * 10000) / 10000;
-    return `<tr><td class="c">${n + 1}</td><td>${esc(p.sku)}</td><td>${esc(p.name)}</td><td>${esc(p.spec || '')}</td><td class="c">${esc(p.unit)}</td><td class="r">${book ?? ''}${book != null && stockText(p, book) ? `<div style="font-size:.85em">${esc(stockText(p, book))}</div>` : ''}</td><td class="r">${l.counted ?? ''}</td><td class="r">${d == null ? '' : d > 0 ? '+' + d : d}</td>${mo ? `<td class="r">${d ? (d * (l.cost || 0)).toFixed(2) : ''}</td>` : ''}<td></td></tr>`;
+    return `<tr><td class="c">${n + 1}</td><td>${esc(p.sku)}</td><td>${esc(p.name)}</td><td>${esc(p.spec || '')}</td>${o.byBin ? `<td class="c">${esc(l.bin || '未分配货位')}</td>` : ''}<td class="c">${esc(p.unit)}</td><td class="r">${book ?? ''}${book != null && stockText(p, book) ? `<div style="font-size:.85em">${esc(stockText(p, book))}</div>` : ''}</td><td class="r">${l.counted ?? ''}</td><td class="r">${d == null ? '' : d > 0 ? '+' + d : d}</td>${mo ? `<td class="r">${d ? (d * (l.cost || 0)).toFixed(2) : ''}</td>` : ''}<td></td></tr>`;
   });
-  const s = checkStats(o);
+  const s = checkStats(o), colOffset = o.byBin ? 1 : 0;
   const body = `<div class="slip-wrap">${o.status === '已作废' ? '<div class="slip-stamp">作废</div>' : ''}<div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>${done ? '盘点盈亏表' : '盘点表'}</h2></div>
   <div class="s-meta"><span>单号：<b>${o.no}</b></span><span>范围：${esc(o.scope)}${multiWh() ? ' · ' + esc(whName(o.wh)) : ''}</span><span>日期：${done ? o.postDate || o.date : o.date}</span></div>
-  <table><thead><tr><th style="width:34px">序号</th><th>商品编码</th><th>商品名称</th><th>规格型号</th><th style="width:42px">单位</th><th style="width:62px">账面数量</th><th style="width:62px">实盘数量</th><th style="width:52px">差异</th>${mo ? '<th style="width:76px">差异金额</th>' : ''}<th>备注</th></tr></thead>
-  <tbody>${rows.join('')}${done ? `<tr><td colspan="7" class="r"><b>合计 盘盈 +${s.gq} / 盘亏 -${s.lq}</b></td><td></td>${mo ? `<td class="r"><b>${(s.ga - s.la).toFixed(2)}</b></td>` : ''}<td></td></tr>` : ''}
-  ${o.remark ? `<tr><td colspan="${mo ? 10 : 9}">备注：${esc(o.remark)}</td></tr>` : ''}</tbody></table>
+  <table><thead><tr><th style="width:34px">序号</th><th>商品编码</th><th>商品名称</th><th>规格型号</th>${o.byBin ? '<th style="width:72px">货位</th>' : ''}<th style="width:42px">单位</th><th style="width:62px">账面数量</th><th style="width:62px">实盘数量</th><th style="width:52px">差异</th>${mo ? '<th style="width:76px">差异金额</th>' : ''}<th>备注</th></tr></thead>
+  <tbody>${rows.join('')}${done ? `<tr><td colspan="${7 + colOffset}" class="r"><b>合计 盘盈 +${s.gq} / 盘亏 -${s.lq}</b></td><td></td>${mo ? `<td class="r"><b>${(s.ga - s.la).toFixed(2)}</b></td>` : ''}<td></td></tr>` : ''}
+  ${o.remark ? `<tr><td colspan="${(mo ? 10 : 9) + colOffset}">备注：${esc(o.remark)}</td></tr>` : ''}</tbody></table>
   <div class="s-sign"><span>制单：${esc(o.creator)}</span><span>盘点人：</span><span>复核人：</span><span>审核：${esc(o.poster || '')}</span></div></div>
   <div class="foot">打印人：${esc(ME.name)} · ${fmtTime(new Date())}</div>`;
   printFrame(o.no, body, 'a4');
@@ -5210,16 +5239,24 @@ function buildMaterialDetailSummary(from, to, wh = '') {
       if (bVal != null) { prev.book = +(prev.book + (+bVal || 0)).toFixed(4); prev.hasBook = true; }
       docProdSum.set(it.productId, prev);
     }
+    const isFilteredBinCheck = !!(c.byBin && (/货位：/.test(String(c.scope || ''))));
     for (const [pid, rec] of docProdSum.entries()) {
       const key = `${pid}|${cWh}`;
-      if (!checkByWh.has(key)) checkByWh.set(key, { productId: pid, actual: rec.actual, book: rec.hasBook ? rec.book : null, date: c.postDate || c.date || '' });
+      const pObj = typeof byId === 'function' ? byId(db.products || [], pid) : null;
+      const binEntries = c.byBin && pObj?.binStock?.[cWh]
+        ? Object.entries(pObj.binStock[cWh]).filter(([, q]) => Math.abs(+q || 0) > 1e-8)
+        : [];
+      const checkedBinIds = new Set((c.lines || c.items || []).filter(it => it.productId === pid && (it.counted != null || it.actual != null)).map(it => it.binId || '__unassigned__'));
+      const missedNonZeroBin = c.byBin && binEntries.some(([bk]) => !checkedBinIds.has(bk));
+      const partial = !!(isFilteredBinCheck || missedNonZeroBin);
+      if (!checkByWh.has(key)) checkByWh.set(key, { productId: pid, actual: rec.actual, book: rec.hasBook ? rec.book : null, date: c.postDate || c.date || '', byBin: !!c.byBin, partial });
     }
   }
   const checkMap = new Map();
   for (const rec of checkByWh.values()) {
     const prev = checkMap.get(rec.productId);
-    if (!prev) checkMap.set(rec.productId, { actual: rec.actual, book: rec.book, date: rec.date });
-    else checkMap.set(rec.productId, { actual: +(prev.actual + rec.actual).toFixed(4), book: prev.book != null && rec.book != null ? +(prev.book + rec.book).toFixed(4) : null, date: rec.date > prev.date ? rec.date : prev.date });
+    if (!prev) checkMap.set(rec.productId, { actual: rec.actual, book: rec.book, date: rec.date, byBin: rec.byBin, partial: rec.partial });
+    else checkMap.set(rec.productId, { actual: +(prev.actual + rec.actual).toFixed(4), book: prev.book != null && rec.book != null ? +(prev.book + rec.book).toFixed(4) : null, date: rec.date > prev.date ? rec.date : prev.date, byBin: prev.byBin || rec.byBin, partial: prev.partial || rec.partial });
   }
   return periodRows.map(r => {
     const ytd = ytdMap.get(r.p.id) || r;
@@ -5227,7 +5264,10 @@ function buildMaterialDetailSummary(from, to, wh = '') {
     const ck = checkMap.get(r.p.id);
     const checkBook = ck && ck.book != null ? ck.book : r.endQ;
     const checkDiff = ck ? +(ck.actual - checkBook).toFixed(4) : null;
-    const checkStatus = !ck ? '未盘点' : Math.abs(checkDiff) < 1e-6 ? '账实一致' : (checkDiff > 0 ? '盘盈' : '盘亏');
+    const checkPartial = !!(ck && (ck.partial || (ck.byBin && ck.book != null && ck.book + 1e-6 < r.endQ)));
+    const checkStatus = !ck ? '未盘点'
+      : checkPartial ? (Math.abs(checkDiff) < 1e-6 ? '部分盘点（未全覆盖）' : (checkDiff > 0 ? '部分盘点（盘盈）' : '部分盘点（盘亏）'))
+      : Math.abs(checkDiff) < 1e-6 ? '账实一致' : (checkDiff > 0 ? '盘盈' : '盘亏');
     const ageB = (typeof computeAgingAmountBucketsFE === 'function' ? computeAgingAmountBucketsFE : ((ls, q, a, d0) => {
       const r2 = n => Math.round((+n || 0) * 100) / 100, ec = Math.round((+a || 0) * 100);
       if ((+q || 0) <= 1e-8 || ec <= 0) return { age1Y: 0, age1_2Y: 0, age2_3Y: 0, age3YPlus: 0, ageSubTotal: 0 };
@@ -5275,6 +5315,7 @@ async function exportMaterialDetailSummary() {
       ['库龄-1年内金额', r => r.age1Y], ['库龄-1-2年金额', r => r.age1_2Y],
       ['库龄-2-3年金额', r => r.age2_3Y], ['库龄-3年以上金额', r => r.age3YPlus],
       ['库龄金额小计', r => r.ageSubTotal],
+      ['库龄说明', r => r.endQ < -1e-8 ? '负库存无法确定库龄' : (r.ageEstimated ? '含估算库龄' : '')],
     ] : []),
     ['实际盘点', r => r.checkActual], ['盘点差异', r => r.checkDiff == null ? '' : r.checkDiff],
     ['盘点状态', r => r.checkStatus], ['最近盘点日期', r => r.checkDate],
@@ -5373,11 +5414,12 @@ async function deptConsumptionModal() {
   if ($('#dcExport')) $('#dcExport').onclick = () => exportOutboundDetailList({ from: $('#dcFrom').value, to: $('#dcTo').value, dir: $('#dcDir').value, wh: $('#dcWh') ? $('#dcWh').value : '', useDept: $('#dcDept').value });
   load();
 }
-async function exportYear12MaterialSummary(year = (ui.ssFrom || today()).slice(0, 4)) {
+async function exportYear12MaterialSummary(year = (ui.ssFrom || today()).slice(0, 4), whKindOpt = '') {
   const wh = ui.ssWh || '';
+  const whKind = whKindOpt || ui.ssWhKind || '';
   try {
     busy(true);
-    const qs = new URLSearchParams({ year, ...(wh ? { wh } : {}) });
+    const qs = new URLSearchParams({ year, ...(wh ? { wh } : {}), ...(whKind && whKind !== 'all' ? { whKind } : {}) });
     const data = await api('GET', '/api/reports/material-summary-year?' + qs.toString());
     const mo = !!data.canCost;
     const cols = [
@@ -5390,7 +5432,7 @@ async function exportYear12MaterialSummary(year = (ui.ssFrom || today()).slice(0
       ['本期支出', r => r.outQ], ...(mo ? [['本期支出金额', r => r.outA ?? '']] : []),
       ['累计支出', r => r.cumOutQ], ...(mo ? [['累计支出金额', r => r.cumOutA ?? '']] : []),
       ['期末账面', r => r.endQ], ...(mo ? [['期末金额', r => r.endA ?? '']] : []),
-      ...(mo ? [['库龄-1年内', r => r.age1Y ?? ''], ['库龄-1-2年', r => r.age1_2Y ?? ''], ['库龄-2-3年', r => r.age2_3Y ?? ''], ['库龄-3年以上', r => r.age3YPlus ?? ''], ['库龄小计', r => r.ageSubTotal ?? '']] : []),
+      ...(mo ? [['库龄-1年内', r => r.age1Y ?? ''], ['库龄-1-2年', r => r.age1_2Y ?? ''], ['库龄-2-3年', r => r.age2_3Y ?? ''], ['库龄-3年以上', r => r.age3YPlus ?? ''], ['库龄小计', r => r.ageSubTotal ?? ''], ['库龄说明', r => r.ageUnknown ? '无法确定库龄' : (r.ageEstimated ? '含估算库龄' : '')]] : []),
       ['实际盘点', r => r.checkActual ?? ''], ['盘点差异', r => r.checkDiff ?? ''], ['盘点状态', r => r.checkStatus || '未盘点'], ['盘点日期', r => r.checkDate || ''],
     ];
     const X = await loadXLSX();
@@ -9147,7 +9189,7 @@ async function docImportOpen() {
       const inRows = [];
       rows.forEach((r, idx) => {
         const d = String(r.dir || '').trim().toLowerCase();
-        if (['in', '入库', '入库单'].includes(d)) { inIdx.push(idx); inRows.push({ sku: r.sku, barcode: r.barcode, name: r.name, qty: r.qty, unit: r.unit, useDept: r.useDept, planNo: r.planNo }); }
+        if (['in', '入库', '入库单'].includes(d)) { inIdx.push(idx); inRows.push({ sku: r.sku, barcode: r.barcode, name: r.name, qty: r.qty, unit: r.unit, wh: r.wh || '', useDept: r.useDept, planNo: r.planNo }); }
       });
       if (inRows.length && typeof db !== 'undefined' && (db.purchaseRequests || []).some(pr => pr.status === '批准' && !pr.closed)) {
         try {
@@ -10089,6 +10131,8 @@ function importDemandModal() {
         ${preview.map(x => `<tr><td>${x.rowNo}</td><td>${esc(x.sku)}</td><td>${esc(x.name)}</td><td>${esc(x.unit)}</td><td class="num">${x.price == null ? '-' : x.price}</td><td class="num">${Number.isFinite(x.qty) ? x.qty : '-'}</td><td>${esc(x.planMonth || '-')}</td><td>${esc(x.duName || '-')}</td><td>${esc(x.supName || '-')}</td><td>${x.errs.length ? `<span class="badge red plain">${esc(x.errs.join('；'))}</span>` : '<span class="badge green plain">可导入</span>'}</td></tr>`).join('')}
         </tbody></table></div>`;
       $('#dmOk').disabled = !parsedItems.length;
+      $('#dmOk').dataset.batchKey = safeUUID();
+      $('#dmOk').dataset.doneGroups = '';
     } catch (err) { toast(err.message || '读取文件失败', 'error'); }
   };
   $('#dmOk').onclick = async () => {
@@ -10098,24 +10142,35 @@ function importDemandModal() {
     const fallbackDuId = ($('#dmUnit')?.value || '').trim();
     const cleanItem = ({ _duName, ...x }) => ({ ...x, demandUnitId: x.demandUnitId || fallbackDuId });
     const splitByUnit = !!($('#dmSplitByUnit') && $('#dmSplitByUnit').checked);
+    const batchKey = $('#dmOk').dataset.batchKey || ($('#dmOk').dataset.batchKey = safeUUID());
     if (splitByUnit) {
       const groups = new Map();
       for (const it of parsedItems) {
         const k = it.demandUnitId || fallbackDuId || '__none__';
         const arr = groups.get(k) || []; arr.push(it); groups.set(k, arr);
       }
+      const doneSet = new Set(($('#dmOk').dataset.doneGroups || '').split(',').filter(Boolean));
       const nos = [];
-      for (const [k, arr] of groups.entries()) {
-        const duId = k === '__none__' ? '' : k;
-        const duName = arr[0]._duName || (duId ? (byId(db.demandUnits || [], duId)?.name || '') : '');
-        const r = await api('POST', '/api/purchase-requests', { purpose: duName ? `${purpose}（${duName}）` : purpose, demandUnitId: duId, refSupplierId: detectedRefSupId, needDate: $('#dmNeedDate').value || '', idempotencyKey: safeUUID(), items: arr.map(cleanItem) });
-        nos.push(r.no);
+      try {
+        for (const [k, arr] of groups.entries()) {
+          if (doneSet.has(k)) continue;
+          const duId = k === '__none__' ? '' : k;
+          const duName = arr[0]._duName || (duId ? (byId(db.demandUnits || [], duId)?.name || '') : '');
+          const grpKey = `${batchKey}:${k}`.slice(0, 100);
+          const r = await api('POST', '/api/purchase-requests', { purpose: duName ? `${purpose}（${duName}）` : purpose, demandUnitId: duId, refSupplierId: detectedRefSupId, needDate: $('#dmNeedDate').value || '', idempotencyKey: grpKey, items: arr.map(cleanItem) });
+          doneSet.add(k);
+          $('#dmOk').dataset.doneGroups = [...doneSet].join(',');
+          nos.push(r.no);
+        }
+      } catch (err) {
+        toast(`部分部门导入失败（已成功 ${doneSet.size}/${groups.size} 组，可重试未完成组，已成功组不会重复建单）：${err.message || '网络错误'}`, 'error');
+        return;
       }
       toast(`已按需求单位拆分生成 ${nos.length} 张采购申请：${nos.join('、')}`, 'success');
       await reload(); render();
     } else {
       const demandUnitId = fallbackDuId || detectedDemandUnitId || '';
-      await mutate('POST', '/api/purchase-requests', { purpose, demandUnitId, refSupplierId: detectedRefSupId, needDate: $('#dmNeedDate').value || '', idempotencyKey: safeUUID(), items: parsedItems.map(cleanItem) }, r => `已生成采购申请 ${r.no}（${parsedItems.length} 行）`);
+      await mutate('POST', '/api/purchase-requests', { purpose, demandUnitId, refSupplierId: detectedRefSupId, needDate: $('#dmNeedDate').value || '', idempotencyKey: batchKey, items: parsedItems.map(cleanItem) }, r => `已生成采购申请 ${r.no}（${parsedItems.length} 行）`);
     }
     closeModal();
   };
@@ -10183,8 +10238,8 @@ async function purchasePlanBoardModal(){
     const s1Head=['维度','期间/单位','计划项数','已转采购项','全额到货项','部分到货项','未到货项','逾期项','执行率(转采购)','到货率(已转采购)','计划完成率','种类率',...(co?['计划估算金额','实际入库金额']:[]),...allRecMonths.map(m=>`${m}到货量`)];
     const rowOf=(dim,r)=>[dim,r.key,r.totalLines,r.convertedLines,r.fullArrivedLines,r.partialArrivedLines,r.unarrivedLines,r.overdueLines,pct(r.executionRate),pct(r.poArrivalRate),pct(r.planCompletionRate),pct(r.kindCompletionRate),...(co?[r.totalPlanAmount??'',r.totalActualAmount??'']:[]),...allRecMonths.map(m=>r.arrivalMatrix?.[m]||0)];
     const s1=[s1Head,...byMonth.map(r=>rowOf('月度',r)),...byQuarter.map(r=>rowOf('季度',r)),...byDemandUnit.map(r=>rowOf('需求单位',r))];
-    const s2Head=['计划单号','计划月份','季度','需求单位','物料编码','物料描述','规格型号','单位','原需求数量','计划数量','已转采购','已到货','超收余量','未到货','执行率','到货率','计划完成率','状态',...(co?['计划估算金额','实际入库金额']:[]),...allRecMonths.map(m=>`${m}到货`),'入库核销明细'];
-    const s2=[s2Head,...lines.map(l=>[l.requestNo,l.planMonth,l.quarter,l.demandUnitName,l.sku,l.name,l.spec,l.unit,l.origQty,l.planQty,l.allocatedQty,l.arrivedQty,l.overQty,l.remainingQty,pct(l.executionRate),pct(l.poArrivalRate),pct(l.planCompletionRate),l.status,...(co?[l.planAmount??'',l.actualAmount??'']:[]),...allRecMonths.map(m=>l.arrivalByMonth?.[m]||0),(l.receipts||[]).map(rc=>`${rc.stockDocNo}(${rc.stockDocDate}:${rc.qty})`).join('；')])];
+    const s2Head=['计划单号','计划月份','季度','需求单位','物料编码','物料描述','规格型号','原需求数量','原需求单位','计划数量(基本单位)','基本单位','已转采购','已到货','超收余量','未到货','执行率','到货率','计划完成率','状态',...(co?['计划估算金额','实际入库金额']:[]),...allRecMonths.map(m=>`${m}到货`),'入库核销明细'];
+    const s2=[s2Head,...lines.map(l=>[l.requestNo,l.planMonth,l.quarter,l.demandUnitName,l.sku,l.name,l.spec,l.origQty,l.origUnit||l.unit,l.planQty,l.unit,l.allocatedQty,l.arrivedQty,l.overQty,l.remainingQty,pct(l.executionRate),pct(l.poArrivalRate),pct(l.planCompletionRate),l.status,...(co?[l.planAmount??'',l.actualAmount??'']:[]),...allRecMonths.map(m=>l.arrivalByMonth?.[m]||0),(l.receipts||[]).map(rc=>`${rc.stockDocNo}(${rc.stockDocDate}:${rc.qty})`).join('；')])];
     const s3Head=['入库单号','入库日期','入库类型','使用部门','往来单位','物料编码','物料描述','单位','计划外数量',...(co?['计划外金额']:[])];
     const s3=[s3Head,...(unplanned.items||[]).map(u=>[u.stockDocNo,u.date,u.type,u.useDept,u.party,u.sku,u.name,u.unit,u.qty,...(co?[u.amount??'']:[])])];
     const fname=`采购计划执行看板_${year}.xlsx`;
@@ -10206,9 +10261,9 @@ async function purchasePlanBoardModal(){
       const allRecMonths=[...new Set(lines.flatMap(l=>Object.keys(l.arrivalByMonth||{})))].sort();
       const kpiHtml=`<div class="grid g4" style="gap:10px;margin-bottom:14px">
         <div class="todo" style="cursor:default"><div><small>执行率（已转采购/计划）</small><b>${pct(k.executionRate)}</b><small>已转 ${k.convertedLines}/${k.totalLines} 项</small></div></div>
-        <div class="todo" style="cursor:default"><div><small>到货率（实到/已转采购）</small><b>${pct(k.poArrivalRate)}</b><small>实到 ${num(k.totalArrivedQty)} / 转采 ${num(k.totalAllocatedQty)}</small></div></div>
+        <div class="todo" style="cursor:default"><div><small>到货率（采购到货/已转采购）</small><b>${pct(k.poArrivalRate)}</b><small>采购到货 ${num(k.totalPoArrivedQty ?? k.totalArrivedQty)} / 转采 ${num(k.totalAllocatedQty)}</small></div></div>
         <div class="todo" style="cursor:default"><div><small>计划完成率（估算封顶100%）</small><b>${pct(k.planCompletionRate)}</b>${co?`<small>计划 ${money(k.totalPlanAmount||0)} · 实收 ${money(k.totalActualAmount||0)}</small>`:''}</div></div>
-        <div class="todo" style="cursor:default"><div><small>种类率（全额到货/总项数）</small><b>${pct(k.kindCompletionRate)}</b><small>全到 ${k.fullArrivedLines} · 部分 ${k.partialArrivedLines} · 未到 ${k.unarrivedLines} · 逾期 ${k.overdueLines}</small></div></div>
+        <div class="todo" style="cursor:default"><div><small>种类率（全额到货SKU/总SKU）</small><b>${pct(k.kindCompletionRate)}</b><small>SKU全到 ${k.fullSkus ?? k.fullArrivedLines}/${k.totalSkus ?? k.totalLines} · 行全到 ${k.fullArrivedLines} · 部分 ${k.partialArrivedLines} · 未到 ${k.unarrivedLines} · 逾期 ${k.overdueLines}</small></div></div>
       </div>`;
       const mTbl=byMonth.length?`<h4 style="margin:0 0 6px">逐月计划执行与到货矩阵</h4><div class="table-wrap"><table class="tbl compact"><thead><tr><th>计划月份</th><th class="num">计划项</th><th class="num">全到/部分/未到</th><th class="num">执行率</th><th class="num">到货率</th><th class="num">计划完成率</th><th class="num">种类率</th>${co?'<th class="num">计划/实收金额</th>':''}${allRecMonths.map(m=>`<th class="num">${esc(m)}到货</th>`).join('')}</tr></thead><tbody>${byMonth.map(r=>`<tr><td><b>${esc(r.key)}</b></td><td class="num">${r.totalLines}</td><td class="num">${r.fullArrivedLines} / ${r.partialArrivedLines} / ${r.unarrivedLines}</td><td class="num">${pct(r.executionRate)}</td><td class="num">${pct(r.poArrivalRate)}</td><td class="num"><b>${pct(r.planCompletionRate)}</b></td><td class="num">${pct(r.kindCompletionRate)}</td>${co?`<td class="num">${money(r.totalPlanAmount||0)}<div class="sub-t">${money(r.totalActualAmount||0)}</div></td>`:''}${allRecMonths.map(m=>`<td class="num">${r.arrivalMatrix?.[m]?num(r.arrivalMatrix[m]):'-'}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:'<p class="sub-t">当前筛选条件下暂无已批准采购计划</p>';
       const qDuTbl=(byQuarter.length||byDemandUnit.length)?`<div class="grid g2" style="gap:12px;margin-top:12px">
@@ -20376,7 +20431,7 @@ function uxCheckNew(){
 }
 function uxCheckTools(o){
  if(o.status!=='盘点中')return;
- if(can('inv.check')){const button=document.createElement('button');button.className='btn';button.textContent='导入实盘 Excel';button.onclick=()=>{formModal({title:'导入实盘数量',fields:[],onSubmit:()=>{}});$('#mOk').remove();$('#mform').innerHTML=`<p>表头：商品编码、实盘数量、单位（可选）${o.byBin?'、货位（分货位盘点必填）':''}。只更新本任务范围内商品；重复行和未知商品整批拒绝；填 0 表示实盘为零。</p><button class="btn" type="button" id="uxCountTpl">下载模板</button><label class="btn primary">选择文件<input type="file" id="uxCountFile" accept=".csv,.xlsx,.xls" hidden></label>`;$('#uxCountTpl').onclick=()=>exportCSV('实盘导入模板',o.byBin?['商品编码','货位','实盘数量','单位']:['商品编码','实盘数量','单位'],o.lines.map(l=>o.byBin?[prodOf(l.productId).sku,l.bin||'未分配货位','',prodOf(l.productId).unit]:[prodOf(l.productId).sku,'',prodOf(l.productId).unit]));$('#uxCountFile').onchange=async e=>{try{const rows=uxSheetRows(await readSheet(e.target.files[0]),[{key:'code',name:'商品编码',aliases:['编码','条码'],required:true},{key:'counted',name:'实盘数量',aliases:['数量'],required:true},{key:'unit',name:'单位'},...(o.byBin?[{key:'bin',name:'货位',aliases:['货位编码','库位']}]:[])]);await api('POST',`/api/check-tasks/${o.id}/import`,{version:o.version,rows});await reload();render();checkOpen(o.id);}catch(err){toast(err.message,'error');}};};$('#modal .m-foot').prepend(button);}
+ if(can('inv.check')){const button=document.createElement('button');button.className='btn';button.textContent='导入实盘 Excel';button.onclick=()=>{formModal({title:'导入实盘数量',fields:[],onSubmit:()=>{}});$('#mOk').remove();$('#mform').innerHTML=`<p>表头：商品编码、实盘数量、单位（可选）${o.byBin?'、货位（分货位盘点必填）':''}。只更新本任务范围内商品；重复行和未知商品整批拒绝；填 0 表示实盘为零。</p><button class="btn" type="button" id="uxCountTpl">下载模板</button><label class="btn primary">选择文件<input type="file" id="uxCountFile" accept=".csv,.xlsx,.xls" hidden></label>`;$('#uxCountTpl').onclick=()=>exportCSV('实盘导入模板',o.byBin?['商品编码','货位','实盘数量','单位']:['商品编码','实盘数量','单位'],o.lines.map(l=>o.byBin?[prodOf(l.productId).sku,l.bin||'未分配货位','',prodOf(l.productId).unit]:[prodOf(l.productId).sku,'',prodOf(l.productId).unit]));$('#uxCountFile').onchange=async e=>{try{const rows=uxSheetRows(await readSheet(e.target.files[0]),[{key:'code',name:'商品编码',aliases:['编码','条码'],required:true},{key:'counted',name:'实盘数量',aliases:['数量'],required:true},{key:'unit',name:'单位'},...(o.byBin?[{key:'bin',name:'货位',aliases:['货位编码','库位'],required:true}]:[])]);await api('POST',`/api/check-tasks/${o.id}/import`,{version:o.version,rows});await reload();render();checkOpen(o.id);}catch(err){toast(err.message,'error');}};};$('#modal .m-foot').prepend(button);}
  if(o.reviewRequired&&can('inv.checkpost')){const button=document.createElement('button');button.className='btn';button.textContent='独立复盘';button.onclick=()=>{
  const rows=o.lines.filter(l=>l.counted!=null&&l.countedBy!==ME.id);formModal({title:'复盘确认 · '+o.no,fields:[],onSubmit:async()=>{const lines=[...$$('[data-ux-review]')].filter(x=>x.closest('tr').querySelector('input[type=checkbox]').checked).map(x=>({...(x.dataset.uxReviewLine?{lineId:x.dataset.uxReviewLine}:{}),productId:x.dataset.uxReview,...(x.dataset.uxReviewBin?{binId:x.dataset.uxReviewBin}:{}),counted:Number(x.value),reason:x.closest('tr').querySelector('[data-reason]').value}));await api('POST',`/api/check-tasks/${o.id}/review`,{version:o.version,lines});await reload();render();checkOpen(o.id);}});$('#mform').innerHTML='<p>不能复盘本人初盘的商品。修改数量必须说明差异原因。</p><table class="tbl"><thead><tr><th>确认</th><th>商品</th>'+(o.byBin?'<th>货位</th>':'')+'<th>初盘</th><th>复盘</th><th>差异说明</th></tr></thead><tbody>'+rows.map(l=>`<tr><td><input type="checkbox" checked></td><td>${esc(prodLabel(prodOf(l.productId)))}</td>${o.byBin?`<td>${esc(l.bin||'未分配货位')}</td>`:''}<td>${l.counted}</td><td><input type="number" min="0" step="any" data-ux-review="${l.productId}" data-ux-review-line="${esc(l.lineId||'')}" data-ux-review-bin="${esc(l.binId||'')}" value="${l.counted}"></td><td><input data-reason></td></tr>`).join('')+'</tbody></table>';};$('#modal .m-foot').prepend(button);}
 }
