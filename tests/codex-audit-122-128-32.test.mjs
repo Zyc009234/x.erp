@@ -263,3 +263,183 @@ test('Batch 1+6+7 (B06/B12/B13/H05/H10/H11/H12): 跨店/无财务权禁付运费
   assert.equal(decRow.outQ, 0);
   assert.ok(Array.isArray(dec.byTopCat));
 });
+
+test('Re-check Batch 1+2 (R02/R03/R04/R05/R06/R07/R08/R12/R13/R14/M01): 货位防负/调拨作废/区域盘点/小数移位/退货精准行/改行唯一ID/包装单位/跨店隔离/手核禁覆盖/分价不均摊', async t => {
+  const { req, token } = await startServer(t);
+  const wh1 = (await req('POST', '/api/warehouses', { name: '货位主仓R', binQtyEnabled: true }, token)).data;
+  const wh2 = (await req('POST', '/api/warehouses', { name: '货位分仓R', binQtyEnabled: true }, token)).data;
+  const bA1 = (await req('POST', '/api/warehouse-bins', { whId: wh1.id, code: 'A-01', name: 'A区01', room: 'A区' }, token)).data;
+  const bB1 = (await req('POST', '/api/warehouse-bins', { whId: wh1.id, code: 'B-01', name: 'B区01', room: 'B区' }, token)).data;
+  const b2A = (await req('POST', '/api/warehouse-bins', { whId: wh2.id, code: 'C-01', name: 'C区01', room: 'C区' }, token)).data;
+  const p = (await req('POST', '/api/products', { sku: 'RC1', name: '复查品1', unit: '件', cost: 10, price: 20, dec: false, units: [{ name: '箱', rate: 10 }] }, token)).data;
+
+  // R02: 入库到 bA1 后移到 bB1，再作废原入库单必须 409 拦截，不能产生 -10 负货位库存
+  const in10 = (await req('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', wh: wh1.id, date: '2026-12-20', items: [{ productId: p.id, qty: 10, price: 10, bin: bA1.code }] }, token)).data;
+  // R14: dec=false 时小数移位必须 400
+  const decMove = await req('POST', '/api/warehouse-bins/move', { wh: wh1.id, fromBinId: bA1.id, toBinId: bB1.id, productId: p.id, qty: 1.5 }, token);
+  assert.equal(decMove.status, 400);
+  const okMove = await req('POST', '/api/warehouse-bins/move', { wh: wh1.id, fromBinId: bA1.id, toBinId: bB1.id, productId: p.id, qty: 10 }, token);
+  assert.equal(okMove.status, 200);
+  const voidNeg = await req('POST', `/api/stockdocs/${in10.id}/void`, { reason: '应被409拦截' }, token);
+  assert.equal(voidNeg.status, 409);
+
+  // R13: byBin + binRoom 过滤盘点必须只包含匹配区域的货位（先在 A区也入 2 件，确保两区都有库存）
+  await req('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', wh: wh1.id, date: '2026-12-20', items: [{ productId: p.id, qty: 2, price: 10, bin: bA1.code }] }, token);
+  const ckZone = (await req('POST', '/api/checkdocs', { wh: wh1.id, byBin: true, binRoom: 'A区', productIds: [p.id] }, token)).data;
+  assert.equal(ckZone.lines.length, 1);
+  assert.equal(ckZone.lines[0].binId, bA1.id);
+
+  // R03: 调拨出库（wh1 -> wh2）作废后必须精确恢复原货位库存（bA1=2, bB1=10）
+  const tr = (await req('POST', '/api/transfers', { from: wh1.id, to: wh2.id, date: '2026-12-20', items: [{ productId: p.id, qty: 4 }] }, token)).data;
+  assert.ok(Array.isArray(tr.items[0].fromBinAlloc) && tr.items[0].fromBinAlloc.length > 0);
+  const trVoid = await req('POST', `/api/transfers/${tr.id}/void`, { reason: '作废调拨' }, token);
+  assert.equal(trVoid.status, 200);
+  const dAfterTr = (await req('GET', '/api/data', undefined, token)).data.data;
+  const pAfterTr = dAfterTr.products.find(x => x.id === p.id);
+  assert.equal(pAfterTr.binStock[wh1.id][bA1.id], 2);
+  assert.equal(pAfterTr.binStock[wh1.id][bB1.id], 10);
+
+  // M01: 需求单位名称与另一单位编码冲突必须 409
+  const du1 = (await req('POST', '/api/demand-units', { code: 'DU-X1', name: '一车间X' }, token)).data;
+  const duConflict = await req('POST', '/api/demand-units', { code: 'DU-X2', name: 'DU-X1' }, token);
+  assert.equal(duConflict.status, 409);
+
+  // R05: 采购申请插入新行不传 lineId 不得复用旧位置 lineId 导致重复
+  const req1Res = await req('POST', '/api/purchase-requests', {
+    purpose: '复查改行测试', demandUnitId: du1.id, idempotencyKey: 'rc-pr-0001',
+    items: [{ productId: p.id, qty: 10, unit: '件', estimatedPrice: 10, planMonth: '2026-10' }],
+  }, token);
+  assert.equal(req1Res.status, 200, JSON.stringify(req1Res.data));
+  const req1 = req1Res.data;
+  const oldLid = req1.items[0].lineId;
+  const reqUpd = (await req('PUT', `/api/purchase-requests/${req1.id}`, {
+    version: req1.version,
+    idempotencyKey: 'rc-pr-upd-01',
+    purpose: '复查改行测试',
+    items: [
+      { productId: p.id, qty: 5, unit: '件', estimatedPrice: 10, planMonth: '2026-10' }, // 插入到第0位的新行
+      { lineId: oldLid, productId: p.id, qty: 10, unit: '件', estimatedPrice: 10, planMonth: '2026-10' },
+    ],
+  }, token)).data;
+  assert.notEqual(reqUpd.items[0].lineId, reqUpd.items[1].lineId);
+  assert.equal(reqUpd.items[1].lineId, oldLid);
+
+  // 审批人（用于批准 req1 / reqOct / reqNov）
+  const rApp = (await req('POST', '/api/roles', { name: '复查审批员', perms: ['purchase.request.approve', 'purchase.request'] }, token)).data;
+  await req('POST', '/api/users', { username: 'rcappr1', name: '复查审', password: 'Password123!', roleId: rApp.id }, token);
+  const apprToken = (await req('POST', '/api/login', { username: 'rcappr1', password: 'Password123!' })).data.token;
+  const approvePr = async (prObj, key) => {
+    const s = (await req('POST', `/api/purchase-requests/${prObj.id}/actions/submit`, { version: prObj.version, idempotencyKey: `submit-${key}-01`, steps: [{ name: '审', approvers: ['rcappr1'], mode: 'all' }] }, token)).data;
+    return (await req('POST', `/api/purchase-requests/${prObj.id}/actions/approve`, { version: s.version, idempotencyKey: `approve-${key}-01` }, apprToken)).data;
+  };
+  await approvePr(reqUpd, 'req1');
+
+  // R06: match-preview 包装单位换算（2箱=20件）+ 看板返回基本单位 unit='件'
+  const mp = await req('POST', '/api/purchase-plans/match-preview', {
+    rows: [{ productId: p.id, qty: 2, unit: '箱', planNo: req1.no }],
+  }, token);
+  assert.equal(mp.status, 200);
+  assert.equal(mp.data.results[0].qty, 20);
+  const brd0 = (await req('GET', '/api/reports/purchase-plan-board?year=2026', undefined, token)).data;
+  const brdLine = brd0.lines.find(l => l.requestId === req1.id);
+  assert.equal(brdLine.unit, '件');
+
+  // R04 + R08 + R12: 双行不同价采购单收货、手核禁覆盖明确PO入库、退货按 srcLine 精准冲回
+  const sup = (await req('POST', '/api/suppliers', { name: '供应商R', contact: '李', phone: '13800002222' }, token)).data;
+  const reqOctRaw = (await req('POST', '/api/purchase-requests', { purpose: '10月计划', demandUnitId: du1.id, idempotencyKey: 'rc-pr-oct-01', items: [{ productId: p.id, qty: 10, unit: '件', estimatedPrice: 10, planMonth: '2026-10' }] }, token)).data;
+  const reqNovRaw = (await req('POST', '/api/purchase-requests', { purpose: '11月计划', demandUnitId: du1.id, idempotencyKey: 'rc-pr-nov-01', items: [{ productId: p.id, qty: 10, unit: '件', estimatedPrice: 50, planMonth: '2026-11' }] }, token)).data;
+  const reqOct = await approvePr(reqOctRaw, 'oct');
+  const reqNov = await approvePr(reqNovRaw, 'nov');
+  const po = (await req('POST', '/api/purchase-requests/convert', {
+    supplierId: sup.id, idempotencyKey: 'conv-r04-r12-01',
+    sources: [
+      { requestId: reqOct.id, lineId: reqOct.items[0].lineId, version: reqOct.version, qty: 10 },
+      { requestId: reqNov.id, lineId: reqNov.items[0].lineId, version: reqNov.version, qty: 10 },
+    ],
+  }, token)).data;
+  await req('POST', `/api/orders/purchase/${po.id}/approve`, {}, token);
+  const rcvDoc = (await req('POST', '/api/stockdocs', {
+    dir: 'in', type: '采购入库', date: '2026-11-15',
+    srcOrderKind: 'purchase', srcOrderId: po.id,
+    items: [
+      { productId: p.id, qty: 10, unit: '件', price: 10, sourceLineId: po.items[0].lineId },
+      { productId: p.id, qty: 10, unit: '件', price: 50, sourceLineId: po.items[1].lineId },
+    ],
+  }, token)).data;
+  const brdAfterRcv = (await req('GET', '/api/reports/purchase-plan-board?year=2026', undefined, token)).data;
+  const octL = brdAfterRcv.lines.find(l => l.requestId === reqOct.id);
+  const novL = brdAfterRcv.lines.find(l => l.requestId === reqNov.id);
+  // R12: 两行不同单价 10 与 50，到货金额应分别是 100 与 500，而不是各 300
+  assert.equal(octL.actualAmount, 100);
+  assert.equal(novL.actualAmount, 500);
+
+  // R08: 禁止手动核销覆盖已有关联 PO 的入库单（409）
+  const overwriteRes = await req('POST', '/api/purchase-plans/reconcile', {
+    stockDocId: rcvDoc.id,
+    allocations: [{ planId: reqOct.id, planLineId: reqOct.items[0].lineId, productId: p.id, qty: 5 }],
+  }, token);
+  assert.equal(overwriteRes.status, 409);
+
+  // R04: 退回第 2 行（11月计划那行，srcLine=1）4 件，必须只冲回 11 月（novL=6），不误冲 10 月（octL=10）
+  const ret = await req('POST', '/api/orders/purchaseReturn', {
+    partyId: sup.id, srcId: po.id, date: '2026-11-20',
+    items: [{ productId: p.id, qty: 4, unit: '件', price: 50, srcLine: 1 }],
+  }, token);
+  assert.equal(ret.status, 200);
+  const retPost = await req('POST', `/api/orders/purchaseReturn/${ret.data.id}/post`, { note: 'R04精准行退货' }, token);
+  assert.equal(retPost.status, 200, JSON.stringify(retPost.data));
+  const brdAfterRet = (await req('GET', '/api/reports/purchase-plan-board?year=2026', undefined, token)).data;
+  assert.equal(brdAfterRet.lines.find(l => l.requestId === reqOct.id).arrivedQty, 10);
+  assert.equal(brdAfterRet.lines.find(l => l.requestId === reqNov.id).arrivedQty, 6);
+});
+
+test('Re-check Batch 3+4 (R09/R10/R11/R01/M03/M06): 跨店合批隔离、运费汇率快照不漂移、已分摊禁加段与金额一致校验、静态护栏', async t => {
+  const { req, token } = await startServer(t);
+  await req('PUT', '/api/settings', { currency: { purchase: 'CNY', sales: 'PHP', rate: 8 } }, token);
+  const whS1 = (await req('POST', '/api/warehouses', { name: '门店A仓' }, token)).data;
+  const whS2 = (await req('POST', '/api/warehouses', { name: '门店B仓' }, token)).data;
+  const rS2 = (await req('POST', '/api/roles', { name: '门店B专员', perms: ['purchase', 'prod.view', 'inv.view'] }, token)).data;
+  const uS2 = (await req('POST', '/api/users', { username: 'storeb1', name: 'B店员', password: 'Password123!', roleId: rS2.id }, token)).data;
+  await req('PUT', '/api/settings/store-scopes', { roles: {}, users: { [uS2.id]: [whS2.id] } }, token);
+  const s2Token = (await req('POST', '/api/login', { username: 'storeb1', password: 'Password123!' })).data.token;
+
+  const sup = (await req('POST', '/api/suppliers', { name: '供应商R3', contact: '赵', phone: '13600003333' }, token)).data;
+  const prod = (await req('POST', '/api/products', { sku: 'FR3', name: '合批隔离品', unit: '个', supplierPrice: 10, cost: 10, price: 200 }, token)).data;
+  const po1 = (await req('POST', '/api/orders/purchase', { partyId: sup.id, wh: whS1.id, date: '2026-12-20', items: [{ productId: prod.id, qty: 10, price: 10 }] }, token)).data;
+  const batch = (await req('POST', '/api/purchase-batches', { name: 'A店合批', code: 'BA1', shipMode: '船运' }, token)).data;
+  await req('POST', `/api/purchase-batches/${batch.id}/orders`, { orderIds: [po1.id], action: 'add' }, token);
+
+  // R09: B店用户 GET /api/data 不能看到 A店的合批
+  const s2Data = (await req('GET', '/api/data', undefined, s2Token)).data.data;
+  assert.equal((s2Data.purchaseBatches || []).some(b => b.id === batch.id), false);
+
+  // R10: 支付 800 PHP（手填汇率 10 -> 80 CNY）后修改系统汇率为 12，历史流水与账户余额仍按 10 计（不漂移）
+  const accPhp = (await req('POST', '/api/accounts', { name: 'PHP测试账户', kind: 'GCash', currency: 'PHP', opening: 0 }, token)).data;
+  const leg = (await req('POST', `/api/purchase-batches/${batch.id}/freight-legs`, {
+    stage: 'international', currency: 'PHP', amount: 800, exchangeRate: 10, carrier: '货代Y',
+  }, token)).data.leg;
+  const payRes = await req('POST', `/api/purchase-batches/${batch.id}/freight-legs/${leg.id}/pay`, { account: accPhp.id, date: '2026-12-20' }, token);
+  assert.equal(payRes.status, 200);
+  assert.equal(payRes.data.finance.exchangeRate, 10);
+  await req('PUT', '/api/settings', { currency: { purchase: 'CNY', sales: 'PHP', rate: 12 } }, token);
+  const balRes = await req('GET', '/api/accounts/balances', undefined, token);
+  assert.equal(balRes.status, 200);
+  assert.equal(Number(balRes.data[accPhp.id]), -80);
+
+  // R11: 存在运费段时手填不一致的 freight 必须 400；分摊后再新增运费段必须 409
+  const badAlloc = await req('POST', `/api/purchase-batches/${batch.id}/allocate-freight`, { method: 'amount', freight: 999 }, token);
+  assert.equal(badAlloc.status, 400);
+  const okAlloc = await req('POST', `/api/purchase-batches/${batch.id}/allocate-freight`, { method: 'amount' }, token);
+  assert.equal(okAlloc.status, 200);
+  const addAfterAlloc = await req('POST', `/api/purchase-batches/${batch.id}/freight-legs`, {
+    stage: 'domestic', currency: 'CNY', amount: 50, carrier: '顺丰',
+  }, token);
+  assert.equal(addAfterAlloc.status, 409);
+
+  // R01 / M03 / M06 静态护栏校验
+  const html = fs.readFileSync(path.join(root, 'src', 'index.html'), 'utf8');
+  const tunnelJs = fs.readFileSync(path.join(root, 'cloud', 'tunnel.js'), 'utf8');
+  assert.ok(html.includes('const lineKey = l => l.lineId'), 'R01: checkOpen 必须按 lineId/binId 建键');
+  assert.ok(html.includes('docManualReconcileModal'), 'M03: 入库单详情必须提供手动核销入口');
+  assert.ok(tunnelJs.includes('100 * 1024 * 1024'), 'M06: tunnel.js 备份路由必须放宽至 100MB');
+});

@@ -277,6 +277,7 @@ exports.createGapFeatures = function (d) {
     const salesSource=checkSalesRequest(ctx,b,old);
     const reqDate=b.date||d.today();
     const defaultPlanMonth=str(b.planMonth,7)||String(reqDate).slice(0,7);
+    const seenLineIds=new Set();
     const items=(b.items||[]).map((i,k)=>{
       const p=get('products',i.productId)||fail('请选择已建档商品');
       const l=d.unitQty(p,i);
@@ -290,14 +291,18 @@ exports.createGapFeatures = function (d) {
       if(i.demandUnitId&&str(i.demandUnitId,64)!==demandUnitId){
         const ldu=get('demandUnits',lineDuId)||fail('申请行所选需求单位不存在');
         if(ldu.storeId&&scope&&!scope.has(ldu.storeId))fail('无权选择其他门店的需求单位',403);
-        const oldLine=old?.items?.find(x=>x.lineId===i.lineId)||old?.items?.[k];
+        const oldLine=i.lineId?old?.items?.find(x=>x.lineId===i.lineId):null;
         if(ldu.enabled===false&&(!oldLine||oldLine.demandUnitId!==ldu.id))fail(`需求单位「${ldu.name}」已停用，请选择启用的需求单位`,409);
         lineDuName=ldu.name; lineDuCode=ldu.code||'';
       }
       const supId=str(i.supplierId,64);
       const supRec=supId?(get('suppliers',supId)||get('customers',supId)):null;
       const baseEstimatedPrice=estimatedPrice==null?null:+(estimatedPrice/(l.rate||1)).toFixed(6);
-      return {...(salesSource?{sourceLineId:i.sourceLineId,sourceLine:i.sourceLine}:{}),lineId:i.lineId||old?.items[k]?.lineId||uid(),productId:p.id,unit:l.unit,rate:l.rate||1,qty:l.qty,uqty:l.uqty||l.qty,origQty:origQtyRaw,planMonth:pm,demandUnitId:lineDuId,demandUnitName:lineDuName,demandUnitCode:lineDuCode,estimatedPrice,baseEstimatedPrice,taxMode:i.taxMode||'legacy',taxRate:i.taxRate??'',deductible:!!i.deductible,estimatedTax:estimateTax(i,estimatedPrice),supplierId:supId,refSupplierName:supRec?supRec.name:'',note:str(i.note,500),unitSnapshot:{unit:p.unit,rate:l.rate||1}};
+      const rawLineId=str(i.lineId,64);
+      if(rawLineId&&seenLineIds.has(rawLineId))fail('申请明细行 ID 重复，请刷新后重试',400);
+      const finalLineId=rawLineId||uid();
+      seenLineIds.add(finalLineId);
+      return {...(salesSource?{sourceLineId:i.sourceLineId,sourceLine:i.sourceLine}:{}),lineId:finalLineId,productId:p.id,unit:l.unit,rate:l.rate||1,qty:l.qty,uqty:l.uqty||l.qty,origQty:origQtyRaw,planMonth:pm,demandUnitId:lineDuId,demandUnitName:lineDuName,demandUnitCode:lineDuCode,estimatedPrice,baseEstimatedPrice,taxMode:i.taxMode||'legacy',taxRate:i.taxRate??'',deductible:!!i.deductible,estimatedTax:estimateTax(i,estimatedPrice),supplierId:supId,refSupplierName:supRec?supRec.name:'',note:str(i.note,500),unitSnapshot:{unit:p.unit,rate:l.rate||1}};
     });
     if(!items.length)fail('请至少填写一个申请行');
     const deptText=demandUnitName||str(b.dept,60);

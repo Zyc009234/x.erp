@@ -4798,7 +4798,7 @@ function docView(id) {
   <p class="sub-t" style="margin-top:10px">开单时间 ${fmtTime(o.createdAt)} · 已打印 ${o.printCount || 0} 次${o.approver && o.status === '正常' ? appr : ''}</p>${o.status === '正常' ? '' : appr}
   ${o.dir === 'out' ? shipBlock('out', o, o.status !== '已作废') : ''}</div>
   <div class="m-foot" style="flex-wrap:wrap">
-    <span style="margin-right:auto;display:flex;gap:8px">${canDocEdit(o) ? `<button class="btn" data-act="docEdit" data-id="${o.id}">修改</button>` : ''}${canDocVoid(o) ? `<button class="btn" style="color:var(--red)" data-act="docVoid" data-id="${o.id}">作废</button>` : ''}${canDocDel(o) ? `<button class="btn" style="color:var(--red)" data-act="docDel" data-id="${o.id}">删除</button>` : ''}${canDocRedo(o) ? `<button class="btn" data-act="docRedo" data-id="${o.id}">${o.status === '已驳回' ? '重新开单' : '复制重开'}</button>` : ''}${canDocApprove(o) ? `<button class="btn" style="color:var(--red)" data-act="docReject" data-id="${o.id}">驳回</button><button class="btn primary" data-act="docApprove" data-id="${o.id}">${ic('check')}审核通过</button>` : ''}</span>
+    <span style="margin-right:auto;display:flex;gap:8px;flex-wrap:wrap">${canDocEdit(o) ? `<button class="btn" data-act="docEdit" data-id="${o.id}">修改</button>` : ''}${o.dir === 'in' && o.status === '正常' && !o.srcOrderId && !o.planNo && (can('inv.in') || can('purchase')) ? `<button class="btn" id="docReconcilePlan">手动核销采购计划</button>` : ''}${canDocVoid(o) ? `<button class="btn" style="color:var(--red)" data-act="docVoid" data-id="${o.id}">作废</button>` : ''}${canDocDel(o) ? `<button class="btn" style="color:var(--red)" data-act="docDel" data-id="${o.id}">删除</button>` : ''}${canDocRedo(o) ? `<button class="btn" data-act="docRedo" data-id="${o.id}">${o.status === '已驳回' ? '重新开单' : '复制重开'}</button>` : ''}${canDocApprove(o) ? `<button class="btn" style="color:var(--red)" data-act="docReject" data-id="${o.id}">驳回</button><button class="btn primary" data-act="docApprove" data-id="${o.id}">${ic('check')}审核通过</button>` : ''}</span>
     ${can('inv.print') ? `<select class="select" id="pPaper">${Object.entries(PAPERS).map(([k, v]) => `<option value="${k}" ${(prefs.paper || 'a4') === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select>${tplPickHtml(o.dir, 'pTpl')}
     ${mo ? `<label class="chk"><input type="checkbox" id="pMoney" ${prefs.slipMoney !== false ? 'checked' : ''}>打印金额</label>` : ''}
     <button class="btn" data-act="printBarcode" data-id="${esc(o.no)}|${esc((o.party || '') + ' · ' + o.date)}">条码标签</button><button class="btn primary" data-act="docPrint" data-id="${o.id}">${ic('printer')}打印</button>` : ''}
@@ -4807,6 +4807,7 @@ function docView(id) {
   if ($('#pPaper')) $('#pPaper').onchange = e => { prefs.paper = e.target.value; LS.set('prefs', prefs); updPrev(); };
   if ($('#pTpl')) $('#pTpl').onchange = updPrev;
   if ($('#pMoney')) $('#pMoney').onchange = e => { prefs.slipMoney = e.target.checked; LS.set('prefs', prefs); updPrev(); };
+  if ($('#docReconcilePlan')) $('#docReconcilePlan').onclick = () => docManualReconcileModal(o);
   if ($('#docPickPrint')) $('#docPickPrint').onclick = () => {
     const sorted = sortItemsByBin(o.items, o.wh);
     const body = `<div class="page"><div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>出库拣货单</h2></div>
@@ -4816,6 +4817,40 @@ function docView(id) {
       </tbody></table><div class="s-sign" style="margin-top:18px"><span>拣货人：</span><span>复核人：</span></div></div>`;
     printFrame('拣货单 ' + o.no, body, 'a4');
   };
+}
+async function docManualReconcileModal(o) {
+  try {
+    const mp = await api('POST', '/api/purchase-plans/match-preview', {
+      rows: (o.items || []).map(i => ({ productId: i.productId, qty: i.qty, useDept: o.useDept || '' })),
+    });
+    const res = mp.results || [];
+    const candRows = [];
+    res.forEach((r, idx) => {
+      for (const c of (r.candidates || [])) {
+        candRows.push({ itemIdx: idx, productName: r.name, docQty: r.qty, ...c });
+      }
+    });
+    if (!candRows.length) return toast('当前没有匹配该入库单商品的已批准未完结采购计划', 'info');
+    openModal(`${modalHead('手动核销采购计划 · ' + esc(o.no))}<div class="m-body">
+      <p class="sub-t" style="margin-bottom:8px">填写本次要核销到各采购计划行的数量（基本单位），留空或填 0 表示不核销该行。</p>
+      <div class="table-wrap"><table class="tbl compact"><thead><tr><th>计划单号</th><th>计划月</th><th>需求单位</th><th>商品</th><th class="num">计划剩余</th><th class="num">本单入库</th><th class="num">本次核销数量</th></tr></thead><tbody>
+        ${candRows.map((c, k) => `<tr><td>${esc(c.requestNo)}</td><td>${esc(c.planMonth || '-')}</td><td>${esc(c.demandUnitName || '-')}</td><td>${esc(c.productName)}</td><td class="num">${num(c.remainingQty)}</td><td class="num">${num(c.docQty)}</td><td class="num"><input type="number" min="0" step="any" style="width:90px" data-mr-idx="${k}" value="${Math.min(c.remainingQty, c.docQty)}"></td></tr>`).join('')}
+      </tbody></table></div>
+    </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="mrSubmit">确认核销</button></div>`, 'lg');
+    $('#mrSubmit').onclick = async () => {
+      const allocations = [];
+      $$('[data-mr-idx]').forEach(el => {
+        const q = Number(el.value || 0);
+        const c = candRows[+el.dataset.mrIdx];
+        if (q > 0 && c) allocations.push({ requestId: c.requestId, requestLineId: c.requestLineId, qty: q });
+      });
+      if (!allocations.length) return toast('请至少填写一条大于 0 的核销数量', 'error');
+      try {
+        await api('POST', '/api/purchase-plans/reconcile', { stockDocId: o.id, allocations });
+        await reload(); render(); closeModal(); toast('已完成手动采购计划核销');
+      } catch (e) { toast(e.message, 'error'); }
+    };
+  } catch (e) { toast(e.message || '加载候选采购计划失败', 'error'); }
 }
 function docVoid(id) {
   const o = byId(db.stockDocs, id), posted = docPosted(o);
@@ -4905,10 +4940,24 @@ function checkOpen(id) {
   const canCount=l=>editable&&(!o.assignments?.[l.productId]||o.assignments[l.productId]===ME.id||o.creatorId===ME.id||isAdmin());
   const blind=!!o.blind&&o.status==='盘点中'&&!isAdmin()&&!can('inv.checkpost');
   const scanSession = uid();
-  const counts = Object.fromEntries(o.lines.map(l => [l.productId, l.counted == null ? '' : String(l.counted)]));
-  const cnt = pid => counts[pid] === '' ? null : parseQty(prodOf(pid), counts[pid]);
-  const curBook = l => { if(blind)return undefined;if (done) return l.bookAtPost; const p = byId(db.products, l.productId); return p ? whQty(p, o.wh || META.defaultWh) : l.book; };
-  const diffOf = l => { if(blind)return null;if (done) return l.diff; const c = cnt(l.productId); return c == null || Number.isNaN(c) ? null : Math.round((c - curBook(l)) * 10000) / 10000; };
+  const ckWh = o.wh || META.defaultWh;
+  const lineKey = l => l.lineId || (o.byBin ? `${l.productId}|${l.binId || '__unassigned__'}` : l.productId);
+  const lineByKey = k => o.lines.find(x => lineKey(x) === k);
+  const counts = Object.fromEntries(o.lines.map(l => [lineKey(l), l.counted == null ? '' : String(l.counted)]));
+  const cnt = l => { const k = typeof l === 'string' ? l : lineKey(l); const pid = typeof l === 'string' ? (lineByKey(k)?.productId || k) : l.productId; return counts[k] === '' ? null : parseQty(prodOf(pid), counts[k]); };
+  const curBook = l => {
+    if (blind) return undefined;
+    if (done) return l.bookAtPost;
+    const p = byId(db.products, l.productId);
+    if (!p) return l.book;
+    if (o.byBin) {
+      const bm = p.binStock && p.binStock[ckWh];
+      if (bm && typeof bm === 'object') return +(bm[l.binId || '__unassigned__'] || 0);
+      return l.book;
+    }
+    return whQty(p, ckWh);
+  };
+  const diffOf = l => { if(blind)return null;if (done) return l.diff; const c = cnt(l); return c == null || Number.isNaN(c) ? null : Math.round((c - curBook(l)) * 10000) / 10000; };
   const costOf = l => done ? (l.cost || 0) : ((byId(db.products, l.productId) || {}).cost || 0);
   openModal(`${modalHead(`盘点单 · ${o.no} ${badge(o.status, CHECK_COLOR[o.status])}`)}
   <div class="m-body">
@@ -4919,18 +4968,18 @@ function checkOpen(id) {
       ${editable ? `<label class="chk" title="开启后每扫一次，该商品实盘数 +1（扫箱条码 + 一箱的数量），适合边点边扫；安卓客户端可用连续扫码"><input type="checkbox" id="ckLoop" ${prefs.ckLoop ? 'checked' : ''}>扫码累加</label>` : ''}</div>
       <div class="tb-right">${editable ? `<button class="btn sm" id="ckFill" title="把还没录入的商品实盘数填成当前账面数">未录入的按账面填充</button>` : ''}${editable && NATIVE && NATIVE.scanInventory ? '<button class="btn sm primary" id="ckScan">连续扫码</button>' : ''}</div></div>
     <div class="table-wrap" style="max-height:52vh;overflow:auto"><table class="tbl items"><thead><tr><th>商品</th><th style="width:96px">货位</th><th style="width:50px">单位</th><th class="num" style="width:80px">${done ? '审核时账面' : '账面'}</th><th style="width:110px">实盘数量</th><th class="num" style="width:80px">差异</th>${mo ? '<th class="num" style="width:110px">差异金额</th>' : ''}</tr></thead>
-    <tbody id="ckRows">${o.lines.map(l => { const p = prodOf(l.productId), bCode = l.bin || prodBin(p, o.wh || META.defaultWh), changed = !done && curBook(l) !== l.book; return `<tr data-pid="${l.productId}" data-q="${esc((p.sku + ' ' + p.name + ' ' + (p.spec || '') + ' ' + bCode).toLowerCase())}">
+    <tbody id="ckRows">${o.lines.map(l => { const p = prodOf(l.productId), lk = lineKey(l), bCode = l.bin || prodBin(p, ckWh), changed = !done && curBook(l) !== l.book; return `<tr data-lk="${esc(lk)}" data-pid="${l.productId}" data-q="${esc((p.sku + ' ' + p.name + ' ' + (p.spec || '') + ' ' + bCode).toLowerCase())}">
       <td><b data-i18n-user>${esc(p.name)}</b><div class="sub-t">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''}</div></td><td>${bCode ? badge(bCode, 'gray plain') : '<span class="sub-t">-</span>'}</td><td>${esc(p.unit)}</td>
       <td class="num">${blind?'盲盘':curBook(l)}${!blind&&stockText(p, curBook(l)) ? `<div class="sub-t">${esc(stockText(p, curBook(l)))}</div>` : ''}${changed ? `<div class="sub-t" title="创建盘点单时的账面数">建单时 ${l.book}</div>` : ''}</td>
-      <td>${canCount(l) ? `<input inputmode="${(p.units || []).length ? 'text' : p.dec ? 'decimal' : 'numeric'}" data-pid="${l.productId}" value="${esc(counts[l.productId])}" ${(p.units || []).length ? `placeholder="如 2${esc(p.units[0].name)}3" title="可按 ${esc(unitsOf(p).map(u => u.name).join(' / '))} 录入，例如 2${esc(p.units[0].name)}3 = ${2 * p.units[0].rate + 3}"` : ''}><div class="sub-t ck-u"></div>` : l.counted == null ? '<span class="sub-t">未盘</span>' : l.counted + (stockText(p, l.counted) ? `<div class="sub-t">${esc(stockText(p, l.counted))}</div>` : '')}</td>
+      <td>${canCount(l) ? `<input inputmode="${(p.units || []).length ? 'text' : p.dec ? 'decimal' : 'numeric'}" data-lk="${esc(lk)}" data-pid="${l.productId}" value="${esc(counts[lk])}" ${(p.units || []).length ? `placeholder="如 2${esc(p.units[0].name)}3" title="可按 ${esc(unitsOf(p).map(u => u.name).join(' / '))} 录入，例如 2${esc(p.units[0].name)}3 = ${2 * p.units[0].rate + 3}"` : ''}><div class="sub-t ck-u"></div>` : l.counted == null ? '<span class="sub-t">未盘</span>' : l.counted + (stockText(p, l.counted) ? `<div class="sub-t">${esc(stockText(p, l.counted))}</div>` : '')}</td>
       <td class="num ck-d"></td>${mo ? '<td class="num ck-a"></td>' : ''}</tr>`; }).join('')}</tbody></table></div>
     <div class="o-total" id="ckSum"></div></div>
   <div class="m-foot">${can('inv.print') ? `<button class="btn" style="margin-right:auto" data-act="checkPrint" data-id="${o.id}">${ic('printer')}打印</button>` : '<span style="margin-right:auto"></span>'}
     <button class="btn" data-act="closeModal">关闭</button>${editable ? '<button class="btn" id="ckSave">保存</button>' : ''}${o.status === '盘点中' && can('inv.checkpost') ? `<button class="btn primary" id="ckPost">${ic('check')}审核生效</button>` : ''}</div>`, 'lg');
   const tb = $('#ckRows');
   const paint = tr => {
-    const l = o.lines.find(x => x.productId === tr.dataset.pid), d = diffOf(l), u = tr.querySelector('.ck-u');
-    if (u) { const c = cnt(l.productId); u.textContent = c == null ? '' : Number.isNaN(c) ? '写法不对' : /\D/.test(counts[l.productId]) ? '= ' + c + prodOf(l.productId).unit : ''; u.classList.toggle('neg', Number.isNaN(c)); }
+    const l = lineByKey(tr.dataset.lk) || o.lines.find(x => x.productId === tr.dataset.pid), lk = lineKey(l), d = diffOf(l), u = tr.querySelector('.ck-u');
+    if (u) { const c = cnt(l); u.textContent = c == null ? '' : Number.isNaN(c) ? '写法不对' : /\D/.test(counts[lk]) ? '= ' + c + prodOf(l.productId).unit : ''; u.classList.toggle('neg', Number.isNaN(c)); }
     tr.querySelector('.ck-d').innerHTML = d == null ? '' : d === 0 ? '<span class="badge green plain">账实一致</span>' : `<span class="${d > 0 ? 'pos' : 'neg'}">${d > 0 ? '盘盈 +' : '盘亏 '}${d}</span>`;
     if (mo) tr.querySelector('.ck-a').innerHTML = d ? `<span class="${d > 0 ? 'pos' : 'neg'}">${money(d * costOf(l))}</span>` : '';
   };
@@ -4943,7 +4992,7 @@ function checkOpen(id) {
   const filter = () => {
     const q = $('#ckQ').value.trim().toLowerCase(), f = $('#ckF').value;
     tb.querySelectorAll('tr').forEach(tr => {
-      const l = o.lines.find(x => x.productId === tr.dataset.pid), d = diffOf(l);
+      const l = lineByKey(tr.dataset.lk) || o.lines.find(x => x.productId === tr.dataset.pid), d = diffOf(l);
       tr.style.display = (!q || tr.dataset.q.includes(q)) && (!f || (f === 'todo' ? d == null : d != null && d !== 0)) ? '' : 'none';
     });
   };
@@ -4951,12 +5000,13 @@ function checkOpen(id) {
   $('#ckQ').addEventListener('input', filter); $('#ckF').addEventListener('change', filter);
   if ($('#ckLoop')) $('#ckLoop').onchange = e => { prefs.ckLoop = e.target.checked; LS.set('prefs', prefs); $('#ckQ').focus(); };
   const addScan = (p, code, inp) => {
-    const add = rateOf(p, unitByCode(p, code)), cur = cnt(p.id);
+    const lk = inp.dataset.lk || p.id, lineObj = lineByKey(lk) || o.lines.find(l => l.productId === p.id);
+    const add = rateOf(p, unitByCode(p, code)), cur = cnt(lineObj);
     if (cur != null && !validCount(p,cur)) return {error:'请先修正该商品的实盘数量'};
     const counted = Math.round(((cur ?? 0) + add) * 10000) / 10000;
-    counts[p.id] = inp.value = String(counted);
+    counts[lk] = inp.value = String(counted);
     paint(inp.closest('tr')); summary(); filter();
-    return {name:p.name, unit:p.unit, book:curBook(o.lines.find(l => l.productId === p.id)), counted, add};
+    return {name:p.name, unit:p.unit, book:curBook(lineObj), counted, add};
   };
   if ($('#ckScan')) {
     $('#ckScan').onclick = () => {
@@ -4988,7 +5038,7 @@ function checkOpen(id) {
     const tr = tb.querySelector(`tr[data-pid="${p.id}"]`); tr.scrollIntoView({block:'center'});
     if (inp) { inp.focus(); inp.select(); }
   });
-  tb.addEventListener('input', e => { const pid = e.target.dataset.pid; if (!pid) return; counts[pid] = e.target.value === '' ? '' : e.target.value; paint(e.target.closest('tr')); summary(); });
+  tb.addEventListener('input', e => { const lk = e.target.dataset.lk || e.target.dataset.pid; if (!lk) return; counts[lk] = e.target.value === '' ? '' : e.target.value; paint(e.target.closest('tr')); summary(); });
   // 在实盘数量框里回车跳到下一行
   tb.addEventListener('keydown', e => {
     if (e.key !== 'Enter' || !e.target.dataset.pid) return;
@@ -4996,15 +5046,15 @@ function checkOpen(id) {
     const ins = [...tb.querySelectorAll('input')].filter(x => x.closest('tr').style.display !== 'none'), i = ins.indexOf(e.target);
     if (ins[i + 1]) { ins[i + 1].focus(); ins[i + 1].select(); } else $('#ckQ').focus();
   });
-  const lines = () => o.lines.filter(canCount).map(l => ({productId:l.productId, counted:cnt(l.productId)}));
+  const lines = () => o.lines.filter(canCount).map(l => ({productId:l.productId, ...(l.lineId ? {lineId:l.lineId} : {}), ...(o.byBin ? {binId:l.binId || '__unassigned__', bin:l.bin || ''} : {}), counted:cnt(l)}));
   const bad = () => lines().some(l => l.counted != null && !validCount(prodOf(l.productId),l.counted));
   $('#ckQ').focus();
   if(blind) { $('#ckFill')?.remove();$('#ckF option[value=diff]')?.remove(); }
   uxCheckTools(o);
   if ($('#ckFill')) $('#ckFill').onclick = () => {
     let n = 0;
-    o.lines.forEach(l => { if (canCount(l)&&counts[l.productId] === '') { counts[l.productId] = String(curBook(l)); n++; } });
-    tb.querySelectorAll('input').forEach(x => { x.value = counts[x.dataset.pid]; paint(x.closest('tr')); });
+    o.lines.forEach(l => { const lk = lineKey(l); if (canCount(l)&&counts[lk] === '') { counts[lk] = String(curBook(l)); n++; } });
+    tb.querySelectorAll('input').forEach(x => { x.value = counts[x.dataset.lk || x.dataset.pid]; paint(x.closest('tr')); });
     summary(); toast(`已按账面填充 ${n} 个商品`, 'info');
   };
   if ($('#ckSave')) $('#ckSave').onclick = async () => {
@@ -5016,9 +5066,9 @@ function checkOpen(id) {
     if (bad()) return toast('实盘数量写法不对：小数商品最多四位小数，普通商品为非负整数，也可按 2箱3 录入', 'error');
     const s = summary();
     if (!s.n) return toast('还没有录入任何实盘数量', 'error');
-    const serialDiff=!blind&&o.lines.find(l=>prodOf(l.productId)?.serial && cnt(l.productId)!=null && cnt(l.productId)!==curBook(l));
+    const serialDiff=!blind&&o.lines.find(l=>prodOf(l.productId)?.serial && cnt(l)!=null && cnt(l)!==curBook(l));
     if(serialDiff)return toast(`「${prodOf(serialDiff.productId).name}」请先按序列号办理出入库调整，再复盘`,'error');
-    const books=Object.fromEntries(o.lines.map(l=>[l.lineId || (o.byBin ? `${l.productId}|${l.binId || '__unassigned__'}` : l.productId),curBook(l)]));
+    const books=Object.fromEntries(o.lines.map(l=>[lineKey(l),curBook(l)]));
     const sent = editable ? lines() : undefined;
     confirmBox(`将按 ${s.n} 个已录入商品调整库存：盘盈 <b class="pos">+${s.gq}</b>，盘亏 <b class="neg">-${s.lq}</b>。${o.lines.length - s.n ? `未录入的 ${o.lines.length - s.n} 个商品不做调整。` : ''}审核后不能修改。`, async () => {
       try { await api('POST', `/api/checkdocs/${o.id}/post`, {lines:sent,version:o.version,books}); await reload(); render(); toast('盘点单已审核，库存已调整'); checkOpen(o.id); }
@@ -5150,23 +5200,33 @@ function buildMaterialDetailSummary(from, to, wh = '') {
     .sort((a, b) => String(b.postDate || b.date || '').localeCompare(String(a.postDate || a.date || '')));
   for (const c of checks) {
     const cWh = c.wh || META.defaultWh;
+    const docProdSum = new Map();
     for (const it of (c.lines || c.items || [])) {
       const actual = it.counted != null ? it.counted : it.actual;
-      const key = `${it.productId}|${cWh}`;
-      if (actual != null && !checkByWh.has(key)) checkByWh.set(key, { productId: it.productId, actual: +actual || 0, date: c.postDate || c.date || '' });
+      if (actual == null) continue;
+      const prev = docProdSum.get(it.productId) || { actual: 0, book: 0, hasBook: false };
+      prev.actual = +(prev.actual + (+actual || 0)).toFixed(4);
+      const bVal = it.bookAtPost != null ? it.bookAtPost : (it.book != null ? it.book : null);
+      if (bVal != null) { prev.book = +(prev.book + (+bVal || 0)).toFixed(4); prev.hasBook = true; }
+      docProdSum.set(it.productId, prev);
+    }
+    for (const [pid, rec] of docProdSum.entries()) {
+      const key = `${pid}|${cWh}`;
+      if (!checkByWh.has(key)) checkByWh.set(key, { productId: pid, actual: rec.actual, book: rec.hasBook ? rec.book : null, date: c.postDate || c.date || '' });
     }
   }
   const checkMap = new Map();
   for (const rec of checkByWh.values()) {
     const prev = checkMap.get(rec.productId);
-    if (!prev) checkMap.set(rec.productId, { actual: rec.actual, date: rec.date });
-    else checkMap.set(rec.productId, { actual: +(prev.actual + rec.actual).toFixed(4), date: rec.date > prev.date ? rec.date : prev.date });
+    if (!prev) checkMap.set(rec.productId, { actual: rec.actual, book: rec.book, date: rec.date });
+    else checkMap.set(rec.productId, { actual: +(prev.actual + rec.actual).toFixed(4), book: prev.book != null && rec.book != null ? +(prev.book + rec.book).toFixed(4) : null, date: rec.date > prev.date ? rec.date : prev.date });
   }
   return periodRows.map(r => {
     const ytd = ytdMap.get(r.p.id) || r;
     const ag = ageMap.get(r.p.id);
     const ck = checkMap.get(r.p.id);
-    const checkDiff = ck ? +(ck.actual - r.endQ).toFixed(4) : null;
+    const checkBook = ck && ck.book != null ? ck.book : r.endQ;
+    const checkDiff = ck ? +(ck.actual - checkBook).toFixed(4) : null;
     const checkStatus = !ck ? '未盘点' : Math.abs(checkDiff) < 1e-6 ? '账实一致' : (checkDiff > 0 ? '盘盈' : '盘亏');
     const ageB = (typeof computeAgingAmountBucketsFE === 'function' ? computeAgingAmountBucketsFE : ((ls, q, a, d0) => {
       const r2 = n => Math.round((+n || 0) * 100) / 100, ec = Math.round((+a || 0) * 100);
@@ -9087,7 +9147,7 @@ async function docImportOpen() {
       const inRows = [];
       rows.forEach((r, idx) => {
         const d = String(r.dir || '').trim().toLowerCase();
-        if (['in', '入库', '入库单'].includes(d)) { inIdx.push(idx); inRows.push({ sku: r.sku, barcode: r.barcode, name: r.name, qty: r.qty, useDept: r.useDept, planNo: r.planNo }); }
+        if (['in', '入库', '入库单'].includes(d)) { inIdx.push(idx); inRows.push({ sku: r.sku, barcode: r.barcode, name: r.name, qty: r.qty, unit: r.unit, useDept: r.useDept, planNo: r.planNo }); }
       });
       if (inRows.length && typeof db !== 'undefined' && (db.purchaseRequests || []).some(pr => pr.status === '批准' && !pr.closed)) {
         try {
@@ -10012,13 +10072,14 @@ function importDemandModal() {
         if (duText && !du && (db.demandUnits || []).length) errs.push(`需求单位「${duText}」未建档`);
         else if (du && du.enabled === false) errs.push(`需求单位「${du.name}」已停用`);
         if (du && !detectedDemandUnitId) detectedDemandUnitId = du.id;
-        if (planMonthRaw && !/^\d{4}-\d{2}$/.test(planMonthRaw)) errs.push('计划月份应为 YYYY-MM');
+        if (planMonthRaw && !/^\d{4}-(0[1-9]|1[0-2])$/.test(planMonthRaw)) errs.push('计划月份应为 YYYY-MM（月份 01～12）');
         const sup = supName ? bySup.get(supName.toLowerCase()) : null;
         if (sup && !detectedRefSupId) detectedRefSupId = sup.id;
         if (!Number.isFinite(qty) || qty <= 0) errs.push('需求数量无效');
+        if (origQtyRaw !== '' && (!Number.isFinite(origQty) || origQty <= 0)) errs.push('原需求数量无效');
         if (price !== null && (!Number.isFinite(price) || price < 0)) errs.push('单价无效');
         preview.push({ rowNo: r + 1, sku: sku || prod?.sku || '', name: name || prod?.name || '', unit: unit || prod?.unit || '', qty, price, planMonth: planMonthRaw, duName: du ? du.name : duText, supName: sup ? sup.name : supName, note, errs });
-        if (!errs.length) parsedItems.push({ productId: prod.id, unit: unit || prod.unit, qty, origQty: Number.isFinite(origQty) && origQty > 0 ? origQty : qty, ...(planMonthRaw ? { planMonth: planMonthRaw } : {}), demandUnitId: du ? du.id : '', _duName: du ? du.name : duText, estimatedPrice: price, supplierId: sup ? sup.id : '', note });
+        if (!errs.length) parsedItems.push({ productId: prod.id, unit: unit || prod.unit, qty, origQty: origQtyRaw === '' ? qty : origQty, ...(planMonthRaw ? { planMonth: planMonthRaw } : {}), demandUnitId: du ? du.id : '', _duName: du ? du.name : duText, estimatedPrice: price, supplierId: sup ? sup.id : '', note });
       }
       if (detectedDemandUnitId && $('#dmUnit') && !$('#dmUnit').value) $('#dmUnit').value = detectedDemandUnitId;
       const distinctDus = [...new Set(parsedItems.map(x => x.demandUnitId).filter(Boolean))];
@@ -20315,9 +20376,9 @@ function uxCheckNew(){
 }
 function uxCheckTools(o){
  if(o.status!=='盘点中')return;
- if(can('inv.check')){const button=document.createElement('button');button.className='btn';button.textContent='导入实盘 Excel';button.onclick=()=>{formModal({title:'导入实盘数量',fields:[],onSubmit:()=>{}});$('#mOk').remove();$('#mform').innerHTML='<p>表头：商品编码、实盘数量、单位（可选）。只更新本任务范围内商品；重复行和未知商品整批拒绝；填 0 表示实盘为零。</p><button class="btn" type="button" id="uxCountTpl">下载模板</button><label class="btn primary">选择文件<input type="file" id="uxCountFile" accept=".csv,.xlsx,.xls" hidden></label>';$('#uxCountTpl').onclick=()=>exportCSV('实盘导入模板',['商品编码','实盘数量','单位'],o.lines.map(l=>[prodOf(l.productId).sku,'',prodOf(l.productId).unit]));$('#uxCountFile').onchange=async e=>{try{const rows=uxSheetRows(await readSheet(e.target.files[0]),[{key:'code',name:'商品编码',aliases:['编码','条码'],required:true},{key:'counted',name:'实盘数量',aliases:['数量'],required:true},{key:'unit',name:'单位'}]);await api('POST',`/api/check-tasks/${o.id}/import`,{version:o.version,rows});await reload();render();checkOpen(o.id);}catch(err){toast(err.message,'error');}};};$('#modal .m-foot').prepend(button);}
+ if(can('inv.check')){const button=document.createElement('button');button.className='btn';button.textContent='导入实盘 Excel';button.onclick=()=>{formModal({title:'导入实盘数量',fields:[],onSubmit:()=>{}});$('#mOk').remove();$('#mform').innerHTML=`<p>表头：商品编码、实盘数量、单位（可选）${o.byBin?'、货位（分货位盘点必填）':''}。只更新本任务范围内商品；重复行和未知商品整批拒绝；填 0 表示实盘为零。</p><button class="btn" type="button" id="uxCountTpl">下载模板</button><label class="btn primary">选择文件<input type="file" id="uxCountFile" accept=".csv,.xlsx,.xls" hidden></label>`;$('#uxCountTpl').onclick=()=>exportCSV('实盘导入模板',o.byBin?['商品编码','货位','实盘数量','单位']:['商品编码','实盘数量','单位'],o.lines.map(l=>o.byBin?[prodOf(l.productId).sku,l.bin||'未分配货位','',prodOf(l.productId).unit]:[prodOf(l.productId).sku,'',prodOf(l.productId).unit]));$('#uxCountFile').onchange=async e=>{try{const rows=uxSheetRows(await readSheet(e.target.files[0]),[{key:'code',name:'商品编码',aliases:['编码','条码'],required:true},{key:'counted',name:'实盘数量',aliases:['数量'],required:true},{key:'unit',name:'单位'},...(o.byBin?[{key:'bin',name:'货位',aliases:['货位编码','库位']}]:[])]);await api('POST',`/api/check-tasks/${o.id}/import`,{version:o.version,rows});await reload();render();checkOpen(o.id);}catch(err){toast(err.message,'error');}};};$('#modal .m-foot').prepend(button);}
  if(o.reviewRequired&&can('inv.checkpost')){const button=document.createElement('button');button.className='btn';button.textContent='独立复盘';button.onclick=()=>{
- const rows=o.lines.filter(l=>l.counted!=null&&l.countedBy!==ME.id);formModal({title:'复盘确认 · '+o.no,fields:[],onSubmit:async()=>{const lines=[...$$('[data-ux-review]')].filter(x=>x.closest('tr').querySelector('input[type=checkbox]').checked).map(x=>({productId:x.dataset.uxReview,counted:Number(x.value),reason:x.closest('tr').querySelector('[data-reason]').value}));await api('POST',`/api/check-tasks/${o.id}/review`,{version:o.version,lines});await reload();render();checkOpen(o.id);}});$('#mform').innerHTML='<p>不能复盘本人初盘的商品。修改数量必须说明差异原因。</p><table class="tbl"><thead><tr><th>确认</th><th>商品</th><th>初盘</th><th>复盘</th><th>差异说明</th></tr></thead><tbody>'+rows.map(l=>`<tr><td><input type="checkbox" checked></td><td>${esc(prodLabel(prodOf(l.productId)))}</td><td>${l.counted}</td><td><input type="number" min="0" step="any" data-ux-review="${l.productId}" value="${l.counted}"></td><td><input data-reason></td></tr>`).join('')+'</tbody></table>';};$('#modal .m-foot').prepend(button);}
+ const rows=o.lines.filter(l=>l.counted!=null&&l.countedBy!==ME.id);formModal({title:'复盘确认 · '+o.no,fields:[],onSubmit:async()=>{const lines=[...$$('[data-ux-review]')].filter(x=>x.closest('tr').querySelector('input[type=checkbox]').checked).map(x=>({...(x.dataset.uxReviewLine?{lineId:x.dataset.uxReviewLine}:{}),productId:x.dataset.uxReview,...(x.dataset.uxReviewBin?{binId:x.dataset.uxReviewBin}:{}),counted:Number(x.value),reason:x.closest('tr').querySelector('[data-reason]').value}));await api('POST',`/api/check-tasks/${o.id}/review`,{version:o.version,lines});await reload();render();checkOpen(o.id);}});$('#mform').innerHTML='<p>不能复盘本人初盘的商品。修改数量必须说明差异原因。</p><table class="tbl"><thead><tr><th>确认</th><th>商品</th>'+(o.byBin?'<th>货位</th>':'')+'<th>初盘</th><th>复盘</th><th>差异说明</th></tr></thead><tbody>'+rows.map(l=>`<tr><td><input type="checkbox" checked></td><td>${esc(prodLabel(prodOf(l.productId)))}</td>${o.byBin?`<td>${esc(l.bin||'未分配货位')}</td>`:''}<td>${l.counted}</td><td><input type="number" min="0" step="any" data-ux-review="${l.productId}" data-ux-review-line="${esc(l.lineId||'')}" data-ux-review-bin="${esc(l.binId||'')}" value="${l.counted}"></td><td><input data-reason></td></tr>`).join('')+'</tbody></table>';};$('#modal .m-foot').prepend(button);}
 }
 function uxStagedView(id){const o=byId(db.transferDocs,id);if(!o)return;const active=['在途','部分收货'].includes(o.status);
  openModal(modalHead('在途调拨 · '+o.no)+'<div class="m-body"><p>'+esc(whName(o.from))+' → '+esc(whName(o.to))+' · '+esc(o.status)+'</p><table class="tbl"><thead><tr><th>商品</th><th>调出</th><th>已收</th><th>退回</th><th>损耗</th><th>剩余在途</th></tr></thead><tbody>'+o.items.map(i=>`<tr><td>${esc(prodLabel(prodOf(i.productId)))}</td><td>${i.qty}</td><td>${i.receivedQty}</td><td>${i.returnedQty}</td><td>${i.lostQty}</td><td>${+(i.qty-i.receivedQty-i.returnedQty-i.lostQty).toFixed(4)}</td></tr>`).join('')+'</tbody></table><p>差异处理与运输损耗需填写原因；发出后不能直接作废，须实收、退回或损耗结清。</p>'+o.events.map(e=>'<p>'+esc(e.at)+' '+esc(({dispatch:'发出',receive:'实收',return:'退回',loss:'运输损耗',cancel:'取消'})[e.action])+' '+esc(e.reason||'')+'</p>').join('')+'</div><div class="m-foot">'+(o.status==='待调出'?'<button class="btn primary" data-staged="dispatch">确认发出</button><button class="btn" data-staged="cancel">取消调拨</button>':'')+(active?'<button class="btn primary" data-staged="receive">确认实收</button><button class="btn" data-staged="return">退回来源仓</button><button class="btn" data-staged="loss">登记运输损耗</button>':'')+'<button class="btn" data-act="closeModal">关闭</button></div>','lg');
