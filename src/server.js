@@ -276,7 +276,7 @@ function attendancePayrollGuard(old,next) {
 function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(), ctx.user ? ctx.user.name : '-', action, String(detail).slice(0, 300), ctx.ip || ''); }
 
 /* ================= 业务常量 ================= */
-const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'purchaseRequests', 'purchaseRequestLinks', 'purchaseBatches', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders', 'schedules', 'todos', 'priceMonitors', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs'];
+const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'demandUnits', 'purchaseRequests', 'purchaseRequestLinks', 'purchaseBatches', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders', 'schedules', 'todos', 'priceMonitors', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs'];
 const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders', 'outsourceOrders'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
@@ -3423,6 +3423,7 @@ function saveStockDoc(ctx, noTx = false) {
     const useSrcKind = srcOrder ? srcKind : (autoSale ? 'sales' : '');
     const custId = str(b.customerId, 64) || (autoSale ? autoSale.customerId : (srcOrder && srcKind === 'sales' ? srcOrder.customerId : ''));
     const o = { id: uid(), no: nextNo(D), dir, type: b.type, ...(useBom ? { bom: true } : {}), wh, ...(docStoreId ? { storeId: docStoreId } : {}), date, time: hhmm(), party: party || (autoSale ? (get('customers', autoSale.customerId) || {}).name || '' : ''), handler: str(b.handler, 32), remark: str(b.remark, 500),
+      ...(str(b.useDept, 60) ? { useDept: str(b.useDept, 60) } : {}),
       ...(custId ? { customerId: custId } : {}),
       ...(useSrcOrder ? { srcOrderId: useSrcOrder.id, srcOrderNo: useSrcOrder.no, srcOrderKind: useSrcKind } : {}),
       ...(str(b.project, 60) ? { project: str(b.project, 60) } : {}),
@@ -3466,6 +3467,7 @@ function updateStockDoc(ctx, id) {
     o.type = b.type;
     if (useBom) o.bom = true; else delete o.bom;
     o.wh = wh; o.date = date; o.party = party; o.handler = str(b.handler, 32); o.remark = str(b.remark, 500);
+    if (str(b.useDept, 60)) o.useDept = str(b.useDept, 60); else delete o.useDept;
     if (str(b.project, 60)) o.project = str(b.project, 60); else delete o.project;
     if (dir === 'out' && str(b.address, 200)) o.address = str(b.address, 200); else delete o.address;
     if (srcOrder) { o.srcOrderId = srcOrder.id; o.srcOrderNo = srcOrder.no; o.srcOrderKind = srcKind; }
@@ -3535,6 +3537,7 @@ function importStockDocs(ctx) {
       if (blank(raw.party)) raw.party = prev.party;
       if (sameDoc && blank(raw.type)) raw.type = prev.type;
       if (sameDoc && blank(raw.wh)) raw.wh = prev.wh;
+      if (sameDoc && blank(raw.useDept)) raw.useDept = prev.useDept;
     }
     const key = str(raw.doc, 40) || `第${line}行`;
     const dir = dirOf(raw.dir), date = String(raw.date || '').trim().replace(/\//g, '-') || today();
@@ -3544,7 +3547,8 @@ function importStockDocs(ctx) {
     const type = dir === 'in' || dir === 'out' ? (DOC_TYPES[dir].includes(rawType) ? rawType : (dir === 'in' ? '其他入库' : '其他出库')) : (dir === 'sales' ? '销售单' : '采购单');
     const whText = String(raw.wh || '').trim();
     const wh = whText ? (warehouses.find(w => w.name === whText || w.id === whText) || fail(`第 ${line} 行：仓库「${whText}」不存在`)).id : DEFAULT_WH;
-    prev = { doc: key, date, dir: raw.dir, party: str(raw.party, 100), type: rawType, wh: whText };
+    const useDeptText = str(raw.useDept ?? raw.dept ?? raw.workshop, 60);
+    prev = { doc: key, date, dir: raw.dir, party: str(raw.party, 100), type: rawType, wh: whText, useDept: useDeptText };
     const code = String(raw.sku || raw.barcode || raw.name || '').trim();
     const exact = products.find(x => x.sku === code) || products.find(x => x.barcode === code);
     const names = exact ? [] : products.filter(x => x.name === code);
@@ -3572,8 +3576,8 @@ function importStockDocs(ctx) {
     const partyText = str(raw.party, 100);
     const party = dir === 'sales' ? customers.find(x => x.name === partyText || x.id === partyText) : dir === 'purchase' ? (suppliers.find(x => x.name === partyText || x.id === partyText) || customers.find(x => x.name === partyText || x.id === partyText)) : null;
     if ((dir === 'sales' || dir === 'purchase') && !party) fail(`第 ${line} 行：${dir === 'sales' ? '客户' : '供应商'}「${partyText || '空'}」不存在`);
-    const g = groups.get(key) || { key, dir, type, date, wh, party: partyText, partyId: party ? party.id : '', address: str(raw.address, 200), handler: str(raw.handler, 32), project: str(raw.project, 60), remark: str(raw.remark, 500), landedCost: 0, items: [] };
-    for (const [k, v] of Object.entries({ dir, type, date, wh, partyId: party ? party.id : '' })) if (g[k] !== v) fail(`第 ${line} 行：同一单据编号「${key}」的${k === 'dir' ? '方向' : k === 'type' ? '业务类型' : k === 'date' ? '日期' : k === 'wh' ? '仓库' : '往来单位'}不一致`);
+    const g = groups.get(key) || { key, dir, type, date, wh, party: partyText, partyId: party ? party.id : '', address: str(raw.address, 200), handler: str(raw.handler, 32), useDept: useDeptText, project: str(raw.project, 60), remark: str(raw.remark, 500), landedCost: 0, items: [] };
+    for (const [k, v] of Object.entries({ dir, type, date, wh, partyId: party ? party.id : '', useDept: useDeptText })) if (g[k] !== v) fail(`第 ${line} 行：同一单据编号「${key}」的${k === 'dir' ? '方向' : k === 'type' ? '业务类型' : k === 'date' ? '日期' : k === 'wh' ? '仓库' : k === 'useDept' ? '使用部门/领用车间' : '往来单位'}不一致`);
     if (dir === 'purchase' && lineFreight > 0) g.landedCost = round2((g.landedCost || 0) + lineFreight);
     g.items.push(item); groups.set(key, g);
   });
@@ -3618,7 +3622,7 @@ function importStockDocs(ctx) {
         }
         created.push(ord);
       } else {
-        created.push(saveStockDoc({ ...ctx, body: { dir: g.dir, type: g.type, date: g.date, wh: g.wh, party: g.party, handler: g.handler, project: g.project, remark: g.remark, items: g.items } }, true));
+        created.push(saveStockDoc({ ...ctx, body: { dir: g.dir, type: g.type, date: g.date, wh: g.wh, party: g.party, handler: g.handler, useDept: g.useDept, project: g.project, remark: g.remark, items: g.items } }, true));
       }
       const saved = get(col, created[created.length - 1].id);
       put(col, { ...saved, importSource: { key: sourceKey, fingerprint } });
@@ -5747,7 +5751,7 @@ function visibleData(ctx) {
     salesReturns: any('sales', 'dashboard', 'reports', 'parties'), purchaseReturns: any('purchase', 'dashboard', 'reports', 'parties'),
     customers: any('sales', 'parties', 'dashboard', 'reports','grain.view','grain.contract'), suppliers: any('purchase', 'parties','grain.view','grain.contract'),
     finance: any('finance', 'sales', 'purchase', 'reports', 'grain.view','grain.pay'), partyPayments: any('finance', 'parties', 'sales', 'purchase'), projects: P.has('inv.view') || any('sales', 'purchase', 'production.view', 'project.view'), employees: P.has('hr'),
-    warehouses: true, warehouseBins: true, transferDocs: P.has('inv.view'), batches: any('inv.view', 'inv.in', 'inv.out', 'prod.view'), serials: any('inv.view', 'inv.in', 'inv.out'),
+    warehouses: true, warehouseBins: true, demandUnits: true, transferDocs: P.has('inv.view'), batches: any('inv.view', 'inv.in', 'inv.out', 'prod.view'), serials: any('inv.view', 'inv.in', 'inv.out'),
     carriers: any('ship.view', 'ship.edit', 'ship.rate'), shipments: any('ship.view', 'ship.edit'), shipBills: P.has('ship.view'), shipLabels: false,
     accounts: any('finance', 'sales', 'purchase', 'ship.bill', 'expense', 'grain.pay'), acctTransfers: P.has('finance'), expenses: enabledModules().includes('finance'),
     advances: enabledModules().includes('finance'),
@@ -5803,6 +5807,7 @@ function visibleData(ctx) {
     });
     data.warehouses = data.warehouses.filter(w => whScope.has(w.id));
     data.warehouseBins = data.warehouseBins.filter(b => whScope.has(b.whId));
+    data.demandUnits = (data.demandUnits || []).filter(u => !u.storeId || storeScope.has(u.storeId));
     data.batches = (data.batches || []).filter(b => whScope.has(b.wh || DEFAULT_WH));
     const allowedDocNos = new Set([
       ...(data.stockDocs || []).filter(o => storeScope.has(o.storeId || o.wh)).map(o => o.no),
@@ -10519,7 +10524,7 @@ const routes = [];
 const route = (method, pattern, handler, opts = {}) =>
   routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, auth: opts.auth !== false, admin: !!opts.admin, perm: opts.perm, raw:!!opts.raw });
 
-gap = require('./gap-features').createGapFeatures({ db, route, tx, get, list, put, getMeta, setMeta, uid, fail, audit, str, permKeys: PERM_KEYS, canApproveRequest:canApprovePurchaseRequest, restoring:()=>pmRestoring, unitQty, nextNo, today, isDate, salesShortageDemand, saveOrder, orderAction, maskOrder, saveContract, orderTotal, needOrderApprove, contractAccess:canSeeContract, cleanSteps:cleanPurchaseSteps, shortages:pmShortages, projectAccess:(ctx,id)=>pmProject(ctx,id,true), linkPurchaseProject:(ctx,o,line,projectId,qty)=>{pmPut('business_allocations',{id:uid(),projectId,sourceType:'purchases',sourceId:o.id,sourceLine:line,qtyUnits:pmQty(qty)});pmPurchaseSync(o);}, orderAccess:(ctx,kind,o)=>{pmBusinessAccess(ctx,o);if(kind==='salesReturn' && !allParties(ctx) && !isOwnOrder(o,ctx) && !canSeeCustomer(get('customers',o.customerId),ctx))fail('无权处理该退货单',403);}, businessVisible:pmBusinessVisible, customerVisible:(ctx,o)=>allParties(ctx)||isOwnOrder(o,ctx)||canSeeCustomer(get('customers',o.customerId),ctx) });
+gap = require('./gap-features').createGapFeatures({ db, route, tx, get, list, put, getMeta, setMeta, uid, fail, audit, str, permKeys: PERM_KEYS, userStoreScope, canApproveRequest:canApprovePurchaseRequest, restoring:()=>pmRestoring, unitQty, nextNo, today, isDate, salesShortageDemand, saveOrder, orderAction, maskOrder, saveContract, orderTotal, needOrderApprove, contractAccess:canSeeContract, cleanSteps:cleanPurchaseSteps, shortages:pmShortages, projectAccess:(ctx,id)=>pmProject(ctx,id,true), linkPurchaseProject:(ctx,o,line,projectId,qty)=>{pmPut('business_allocations',{id:uid(),projectId,sourceType:'purchases',sourceId:o.id,sourceLine:line,qtyUnits:pmQty(qty)});pmPurchaseSync(o);}, orderAccess:(ctx,kind,o)=>{pmBusinessAccess(ctx,o);if(kind==='salesReturn' && !allParties(ctx) && !isOwnOrder(o,ctx) && !canSeeCustomer(get('customers',o.customerId),ctx))fail('无权处理该退货单',403);}, businessVisible:pmBusinessVisible, customerVisible:(ctx,o)=>allParties(ctx)||isOwnOrder(o,ctx)||canSeeCustomer(get('customers',o.customerId),ctx) });
 
 route('GET', '/api/ping', () => {
   const adm = S.userByName.get('admin');
@@ -11428,6 +11433,358 @@ route('POST', '/api/categories/migrate-legacy', migrateLegacyCategories, { perm:
 route('POST', '/api/categories/import', importCategories, { perm: 'prod.edit' });
 route('POST', '/api/categories/batch-delete', batchDeleteCategories, { perm: 'prod.edit' });
 route('PUT', '/api/departments', ctx => namedList(ctx, { key: 'departments', col: 'employees', field: 'dept', label: '部门', unit: '名员工', empty: '未分配部门' }), { perm: 'hr' });
+
+// ---------- 需求单位固定主档（与领用/使用部门分开维护） ----------
+const demandUnitWritePerm = { perm: ctx => ctx.user.role === 'admin' ? null : (ctx.perms.has('purchase') ? 'purchase' : 'purchase.request') };
+const demandUnitReadPerm = { perm: ctx => ctx.user.role === 'admin' ? null : (ctx.perms.has('purchase') ? 'purchase' : ctx.perms.has('purchase.request') ? 'purchase.request' : ctx.perms.has('purchase.request.approve') ? 'purchase.request.approve' : 'inv.view') };
+function normalizeAliases(raw) {
+  const arr = Array.isArray(raw) ? raw : String(raw || '').split(/[,，;；\r\n]+/);
+  const seen = new Set(), out = [];
+  for (const x of arr) {
+    const s = str(x, 60);
+    if (!s) continue;
+    const k = s.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k); out.push(s);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+function nextDemandUnitCode() {
+  const used = new Set(list('demandUnits').map(u => String(u.code || '').toUpperCase()));
+  let n = used.size + 1;
+  while (used.has('DU' + String(n).padStart(3, '0'))) n++;
+  return 'DU' + String(n).padStart(3, '0');
+}
+function saveDemandUnit(ctx, id) {
+  return tx(() => {
+    const b = ctx.body || {};
+    const old = id ? (get('demandUnits', id) || fail('需求单位不存在', 404)) : null;
+    const scope = userStoreScope(ctx);
+    if (old && old.storeId && scope && !scope.has(old.storeId)) fail('无权操作其他门店的需求单位', 403);
+    const name = str(b.name, 60) || fail('请填写需求单位名称');
+    const code = str(b.code, 40) || (old ? old.code : nextDemandUnitCode());
+    const all = list('demandUnits');
+    if (all.some(u => u.id !== id && String(u.name || '').toLowerCase() === name.toLowerCase())) fail(`需求单位名称「${name}」已存在`, 409);
+    if (all.some(u => u.id !== id && String(u.code || '').toLowerCase() === code.toLowerCase())) fail(`需求单位编码「${code}」已存在`, 409);
+    const parentId = str(b.parentId, 64);
+    if (parentId) {
+      if (parentId === id) fail('上级需求单位不能选择自己');
+      const pRec = get('demandUnits', parentId) || fail('上级需求单位不存在');
+      if (pRec.storeId && scope && !scope.has(pRec.storeId)) fail('无权关联其他门店的上级需求单位', 403);
+      // 防止循环引用
+      let cur = pRec, guard = 0;
+      while (cur && cur.parentId && guard++ < 50) {
+        if (cur.parentId === id) fail('上级需求单位存在循环引用');
+        cur = get('demandUnits', cur.parentId);
+      }
+    }
+    const storeId = str(b.storeId, 64);
+    if (storeId) {
+      if (!get('warehouses', storeId)) fail('关联门店/仓库不存在');
+      if (scope && !scope.has(storeId)) fail('无权关联其他门店/仓库', 403);
+    }
+    const projectId = str(b.projectId, 64);
+    if (projectId && !get('projects', projectId)) fail('关联项目不存在');
+    const type = str(b.type, 20) || '部门';
+    const aliases = normalizeAliases(b.aliases);
+    const enabled = b.enabled === undefined ? (old ? old.enabled !== false : true) : !!b.enabled;
+    const dept = str(b.dept, 60);
+    const remark = str(b.remark, 200);
+    const now = new Date().toISOString();
+    const rec = {
+      id: old ? old.id : uid(),
+      code, name, parentId, type, aliases, enabled,
+      dept, storeId, projectId, remark,
+      createdAt: old ? old.createdAt : now,
+      updatedAt: now,
+    };
+    put('demandUnits', rec);
+    audit(ctx, old ? '修改需求单位' : '新建需求单位', `${rec.code} ${rec.name}${rec.enabled ? '' : '（已停用）'}`);
+    return rec;
+  });
+}
+route('GET', '/api/demand-units', ctx => {
+  const scope = userStoreScope(ctx);
+  let rows = list('demandUnits').filter(u => !scope || !u.storeId || scope.has(u.storeId));
+  const en = ctx.query?.get ? ctx.query.get('enabled') : ctx.query?.enabled;
+  if (en === '1' || en === 'true') rows = rows.filter(u => u.enabled !== false);
+  return rows.sort((a, b) => String(a.code || '').localeCompare(String(b.code || ''), 'zh-CN') || String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN'));
+}, demandUnitReadPerm);
+route('POST', '/api/demand-units', ctx => saveDemandUnit(ctx, null), demandUnitWritePerm);
+route('PUT', '/api/demand-units/:id', ctx => saveDemandUnit(ctx, ctx.params.id), demandUnitWritePerm);
+route('DELETE', '/api/demand-units/:id', ctx => tx(() => {
+  const old = get('demandUnits', ctx.params.id) || fail('需求单位不存在', 404);
+  const scope = userStoreScope(ctx);
+  if (old.storeId && scope && !scope.has(old.storeId)) fail('无权删除其他门店的需求单位', 403);
+  if (list('demandUnits').some(u => u.parentId === old.id)) fail('该需求单位存在下级单位，不能删除，请改为停用', 409);
+  if (list('purchaseRequests').some(r => r.demandUnitId === old.id)) fail('该需求单位已被采购申请引用，不能删除，请改为停用', 409);
+  if (list('purchases').some(p => p.demandUnitId === old.id || (Array.isArray(p.demandUnitIds) && p.demandUnitIds.includes(old.id)))) fail('该需求单位已被采购订单引用，不能删除，请改为停用', 409);
+  del('demandUnits', old.id);
+  audit(ctx, '删除需求单位', `${old.code} ${old.name}`);
+  return { ok: true };
+}), demandUnitWritePerm);
+
+// ---------- 按使用部门/领用车间领用消耗明细与汇总（领用成本与销售金额分列） ----------
+route('GET', '/api/reports/dept-consumption', ctx => {
+  const qget = k => (ctx.query?.get ? ctx.query.get(k) : ctx.query?.[k]) || '';
+  const from = str(qget('from'), 10) || (today().slice(0, 7) + '-01');
+  const to = str(qget('to'), 10) || today();
+  const wh = str(qget('wh'), 64);
+  const useDeptFilter = str(qget('useDept'), 60);
+  const rawDir = qget('dir');
+  const dir = ['out', 'in', 'all'].includes(rawDir) ? rawDir : 'out';
+  const scope = userStoreScope(ctx);
+  if (wh && scope && !scope.has(wh)) fail('无权查看其他门店/仓库数据', 403);
+  const hideAll = !!getMeta('settings', {}).hideStockDocPrice && ctx.user.role !== 'admin';
+  const canCost = !hideAll && seesCost(ctx.perms);
+  const canSale = !hideAll && seesSalePrice(ctx.perms);
+  const prodMap = new Map(list('products').map(p => [p.id, p]));
+  const whMap = new Map(list('warehouses').map(w => [w.id, w.name]));
+  const logCostByDoc = new Map();
+  for (const l of list('stockLogs')) {
+    if (!l.ref || !l.productId) continue;
+    const k = `${l.ref}|${l.productId}`;
+    const prev = logCostByDoc.get(k) || { qty: 0, amt: 0 };
+    const q = Math.abs(+l.qty || 0);
+    const a = l.costCents != null ? (Number(l.costCents) / 100) : q * (+l.cost || 0);
+    prev.qty += q; prev.amt += a;
+    logCostByDoc.set(k, prev);
+  }
+  const docs = list('stockDocs').filter(o => {
+    if (o.status !== '正常') return false;
+    if (dir !== 'all' && o.dir !== dir) return false;
+    if (scope && !scope.has(o.storeId || o.wh)) return false;
+    if (wh && (o.wh || DEFAULT_WH) !== wh) return false;
+    if (from && o.date < from) return false;
+    if (to && o.date > to) return false;
+    if (useDeptFilter) {
+      const ud = o.useDept || '未指定部门';
+      if (ud !== useDeptFilter) return false;
+    }
+    return true;
+  }).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || String(b.no || '').localeCompare(String(a.no || '')));
+  const details = [];
+  const deptMap = new Map();
+  for (const o of docs) {
+    const ud = o.useDept || '未指定部门';
+    let grp = deptMap.get(ud);
+    if (!grp) {
+      grp = { useDept: ud, docIds: new Set(), productIds: new Set(), units: new Set(), lineCount: 0, totalQty: 0, totalCostAmount: 0, totalSalesAmount: 0 };
+      deptMap.set(ud, grp);
+    }
+    grp.docIds.add(o.id);
+    for (const it of (o.items || [])) {
+      const p = prodMap.get(it.productId) || {};
+      const qty = round4(+it.qty || 0);
+      const lc = logCostByDoc.get(`${o.no}|${it.productId}`);
+      const rawCost = it.costCents != null ? round2(Number(it.costCents) / 100)
+        : (lc && lc.qty > 0 ? round2((lc.amt / lc.qty) * qty) : round2(qty * (+(it.cost ?? it.price ?? p.cost ?? 0))));
+      const unitCostVal = qty > 0 ? round4(rawCost / qty) : 0;
+      const hasSale = it.sale != null && it.sale !== '';
+      const rawSale = hasSale ? round2(qty * Number(it.sale))
+        : (o.type === '销售出库' ? round2(qty * (+p.price || 0)) : 0);
+      const unitSaleVal = qty > 0 ? round4(rawSale / qty) : 0;
+      grp.productIds.add(it.productId);
+      if (p.unit) grp.units.add(p.unit);
+      grp.lineCount += 1;
+      grp.totalQty = round4(grp.totalQty + qty);
+      grp.totalCostAmount = round2(grp.totalCostAmount + rawCost);
+      grp.totalSalesAmount = round2(grp.totalSalesAmount + rawSale);
+      details.push({
+        docId: o.id, docNo: o.no, date: o.date, dir: o.dir, type: o.type,
+        wh: o.wh || DEFAULT_WH, whName: whMap.get(o.wh || DEFAULT_WH) || (o.wh || DEFAULT_WH),
+        useDept: ud, party: o.party || '', handler: o.handler || '', project: o.project || '', remark: o.remark || '',
+        productId: it.productId, sku: p.sku || '', name: p.name || '', spec: p.spec || '', unit: p.unit || it.unit || '',
+        qty,
+        unitCost: canCost ? unitCostVal : null,
+        costAmount: canCost ? rawCost : null,
+        unitSale: canSale ? unitSaleVal : null,
+        salesAmount: canSale ? rawSale : null,
+      });
+    }
+  }
+  const summary = [...deptMap.values()].map(g => {
+    const mixedUnits = g.units.size > 1;
+    return {
+      useDept: g.useDept,
+      docCount: g.docIds.size,
+      itemKinds: g.productIds.size,
+      lineCount: g.lineCount,
+      mixedUnits,
+      units: [...g.units],
+      totalQty: mixedUnits ? null : g.totalQty,
+      totalCostAmount: canCost ? g.totalCostAmount : null,
+      totalSalesAmount: canSale ? g.totalSalesAmount : null,
+    };
+  }).sort((a, b) => a.useDept.localeCompare(b.useDept, 'zh-CN'));
+  return { from, to, wh, dir, canCost, canSale, summary, details };
+}, { perm: 'inv.view' });
+
+// ---------- 物资明细汇总（含盘点账实一致标识 + 库龄分档金额与期末对平） ----------
+function computeAgingAmountBuckets(layers, endQ, endA, asOf) {
+  const endACents = Math.round((+endA || 0) * 100);
+  if (endQ <= 1e-8 || endACents <= 0) {
+    return { age1Y: 0, age1_2Y: 0, age2_3Y: 0, age3YPlus: 0, ageSubTotal: 0 };
+  }
+  const now = new Date(asOf || today());
+  const daysOf = d => Math.max(0, Math.round((now - new Date(String(d || asOf || today()).slice(0, 10))) / 864e5));
+  const qBuckets = [0, 0, 0, 0];
+  for (const x of layers) {
+    const d = daysOf(x.d);
+    const idx = d <= 365 ? 0 : d <= 730 ? 1 : d <= 1095 ? 2 : 3;
+    qBuckets[idx] += (+x.q || 0);
+  }
+  const qSum = qBuckets.reduce((a, b) => a + b, 0) || endQ;
+  const cents = qBuckets.map(q => Math.floor(endACents * (q / qSum)));
+  let rem = endACents - cents.reduce((a, b) => a + b, 0);
+  if (rem !== 0) {
+    // 将尾差分配到数量最大的非零档位，保证严格对平
+    let target = 0, maxQ = -1;
+    for (let i = 0; i < 4; i++) if (qBuckets[i] > maxQ) { maxQ = qBuckets[i]; target = i; }
+    cents[target] += rem;
+  }
+  const vals = cents.map(c => round2(c / 100));
+  return {
+    age1Y: vals[0], age1_2Y: vals[1], age2_3Y: vals[2], age3YPlus: vals[3],
+    ageSubTotal: round2(vals[0] + vals[1] + vals[2] + vals[3]),
+  };
+}
+route('GET', '/api/reports/material-summary', ctx => {
+  const qget = k => (ctx.query?.get ? ctx.query.get(k) : ctx.query?.[k]) || '';
+  const from = str(qget('from'), 10) || (today().slice(0, 7) + '-01');
+  const to = str(qget('to'), 10) || today();
+  const wh = str(qget('wh'), 64);
+  const scope = userStoreScope(ctx);
+  const whScope = userWhScope(ctx) || scope;
+  if (wh && whScope && !whScope.has(wh)) fail('无权查看其他门店/仓库数据', 403);
+  const hideAll = !!getMeta('settings', {}).hideStockDocPrice && ctx.user.role !== 'admin';
+  const canCost = !hideAll && seesCost(ctx.perms);
+  const isOpening = l => l.kind === '期初库存';
+  const isTransfer = l => ['调拨出库', '调拨入库'].includes(l.kind);
+  const allLogs = list('stockLogs').filter(l => {
+    if (scope && !scope.has(l.storeId || l.wh || DEFAULT_WH)) return false;
+    return true;
+  });
+  const byProd = new Map();
+  for (const l of allLogs) {
+    const arr = byProd.get(l.productId) || [];
+    arr.push(l); byProd.set(l.productId, arr);
+  }
+  for (const arr of byProd.values()) arr.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || String(a.id || '').localeCompare(String(b.id || '')));
+  const liveQtyOf = p => {
+    if (wh) return Number((p.wh && p.wh[wh]) || 0);
+    if (whScope) return [...whScope].reduce((s, wId) => s + Number((p.wh && p.wh[wId]) || 0), 0);
+    return Number(p.stock || 0);
+  };
+  const summarize = (f, t) => list('products').map(p => {
+    let after = 0, inQ = 0, outQ = 0, inA = 0, outA = 0, costBegin = null, costEnd = null;
+    for (const l of byProd.get(p.id) || []) {
+      const lWh = l.wh || DEFAULT_WH;
+      if (wh && lWh !== wh) {
+        if (l.costAfter != null && l.date <= t) {
+          if (l.date < f || (isOpening(l) && costBegin == null)) costBegin = l.costAfter;
+          costEnd = l.costAfter;
+        }
+        continue;
+      }
+      if (l.date > t) { after += (+l.qty || 0); continue; }
+      const c = l.cost ?? p.cost ?? 0;
+      const amt = l.costCents != null ? Number(l.costCents) / 100 : Math.abs(+l.qty || 0) * c;
+      if (l.date >= f) {
+        if (isOpening(l)) { if (costBegin == null && l.costAfter != null) costBegin = l.costAfter; }
+        else if (!wh && isTransfer(l)) { /* 仓库间调拨抵消 */ }
+        else if (l.qty > 0) { inQ += (+l.qty || 0); inA += amt; }
+        else { outQ -= (+l.qty || 0); outA += amt; }
+      } else if (l.costAfter != null) costBegin = l.costAfter;
+      if (l.costAfter != null) costEnd = l.costAfter;
+    }
+    const endQ = round4(liveQtyOf(p) - after);
+    const beginQ = round4(endQ - inQ + outQ);
+    const beginA = round2(beginQ * (costBegin ?? costEnd ?? p.cost ?? 0));
+    const endA = round2(endQ * (costEnd ?? p.cost ?? 0));
+    return { p, beginQ, inQ: round4(inQ), outQ: round4(outQ), endQ, beginA, inA: round2(inA), outA: round2(outA), endA };
+  });
+  const periodRows = summarize(from, to);
+  const yearStart = String(from).slice(0, 4) + '-01-01';
+  const ytdMap = new Map(summarize(yearStart, to).map(r => [r.p.id, r]));
+  // 最新已完成盘点
+  const checkByWh = new Map();
+  const checks = list('checkDocs').filter(c => c.status === '已完成'
+    && (!scope || scope.has(c.storeId || c.wh || DEFAULT_WH))
+    && (!wh || (c.wh || DEFAULT_WH) === wh)
+    && (!to || String(c.postDate || c.date || '').slice(0, 10) <= to))
+    .sort((a, b) => String(b.postDate || b.date || '').localeCompare(String(a.postDate || a.date || '')));
+  for (const c of checks) {
+    const cWh = c.wh || DEFAULT_WH;
+    for (const it of (c.lines || c.items || [])) {
+      const actual = it.counted != null ? it.counted : it.actual;
+      const k = `${it.productId}|${cWh}`;
+      if (actual != null && !checkByWh.has(k)) checkByWh.set(k, { productId: it.productId, actual: +actual || 0, date: c.postDate || c.date || '' });
+    }
+  }
+  const checkMap = new Map();
+  for (const rec of checkByWh.values()) {
+    const prev = checkMap.get(rec.productId);
+    if (!prev) checkMap.set(rec.productId, { actual: rec.actual, date: rec.date });
+    else checkMap.set(rec.productId, { actual: round4(prev.actual + rec.actual), date: rec.date > prev.date ? rec.date : prev.date });
+  }
+  const rows = periodRows.map(r => {
+    const p = r.p;
+    const ytd = ytdMap.get(p.id) || r;
+    const ck = checkMap.get(p.id);
+    const checkActual = ck ? ck.actual : null;
+    const checkDiff = ck ? round4(ck.actual - r.endQ) : null;
+    const checkStatus = !ck ? '未盘点' : Math.abs(checkDiff) < 1e-6 ? '账实一致' : (checkDiff > 0 ? '盘盈' : '盘亏');
+    // FIFO 库龄分层
+    const layers = [];
+    if (r.endQ > 0) {
+      for (const l of byProd.get(p.id) || []) {
+        if (wh && (l.wh || DEFAULT_WH) !== wh) continue;
+        if (to && String(l.date || '').slice(0, 10) > to) continue;
+        if (!wh && isTransfer(l)) continue;
+        if (l.qty > 0) layers.push({ q: +l.qty, d: l.date });
+        else {
+          let n = -(+l.qty || 0);
+          while (n > 0 && layers.length) {
+            const t = Math.min(n, layers[0].q);
+            layers[0].q -= t; n -= t;
+            if (layers[0].q <= 1e-8) layers.shift();
+          }
+        }
+      }
+      let have = layers.reduce((s, x) => s + x.q, 0);
+      if (have > r.endQ) {
+        let n = have - r.endQ;
+        while (n > 0 && layers.length) {
+          const t = Math.min(n, layers[0].q);
+          layers[0].q -= t; n -= t;
+          if (layers[0].q <= 1e-8) layers.shift();
+        }
+      }
+      have = layers.reduce((s, x) => s + x.q, 0);
+      if (have < r.endQ - 1e-6) layers.unshift({ q: round4(r.endQ - have), d: String(p.createdAt || to).slice(0, 10) });
+    }
+    const ageB = computeAgingAmountBuckets(layers, r.endQ, r.endA, to);
+    return {
+      productId: p.id, sku: p.sku || '', name: p.name || '', spec: p.spec || '', category: p.category || '', unit: p.unit || '',
+      yearBeginQ: ytd.beginQ, yearBeginA: canCost ? ytd.beginA : null,
+      beginQ: r.beginQ, beginA: canCost ? r.beginA : null,
+      inQ: r.inQ, inA: canCost ? r.inA : null,
+      cumInQ: ytd.inQ, cumInA: canCost ? ytd.inA : null,
+      outQ: r.outQ, outA: canCost ? r.outA : null,
+      cumOutQ: ytd.outQ, cumOutA: canCost ? ytd.outA : null,
+      endQ: r.endQ, endA: canCost ? r.endA : null,
+      checkActual, checkDate: ck ? ck.date : '', checkDiff, checkStatus,
+      age1Y: canCost ? ageB.age1Y : null,
+      age1_2Y: canCost ? ageB.age1_2Y : null,
+      age2_3Y: canCost ? ageB.age2_3Y : null,
+      age3YPlus: canCost ? ageB.age3YPlus : null,
+      ageSubTotal: canCost ? ageB.ageSubTotal : null,
+    };
+  });
+  return { from, to, wh, canCost, rows };
+}, { perm: 'inv.view' });
 route('POST', '/api/customers/:id/followups', ctx => tx(() => {
   const c = get('customers', ctx.params.id) || fail('客户不存在', 404);
   if (!canSeeCustomer(c, ctx)) fail('只能操作自己负责的客户', 403);
