@@ -11662,6 +11662,7 @@ function orderView(kind, id) {
     })()}
     ${kind === 'purchase' || kind === 'sales' ? `<div style="margin-top:16px"><div class="line-head"><b>${kind === 'sales' ? '销售单凭证 / 附件' : '采购单据备查'}</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${(o.imgs || []).length ? `已上传 ${o.imgs.length} 张` : (kind === 'sales' ? '可上传送货回单、签收单、转账截图等凭证备查' : '可上传供应商送货单、发票或对账单照片备查')}</span>${can(kind) ? `<label class="btn sm">${ic('upload')}上传凭证<input type="file" id="poImgIn" accept="image/*" multiple hidden></label>` : ''}</div><div id="poImgList" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px">${(o.imgs || []).map(k => `<div style="position:relative;display:inline-block"><img data-auth-src="/api/orders/${kind}/${encodeURIComponent(o.id)}/images/${encodeURIComponent(k)}" style="width:76px;height:76px;object-fit:cover;border-radius:8px;border:1px solid var(--border);cursor:pointer" data-zoom="1">${can(kind) ? `<button type="button" data-po-rm="${esc(k)}" style="position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;border:0;background:var(--red);color:#fff;cursor:pointer;line-height:20px;font-size:12px">×</button>` : ''}</div>`).join('') || '<span class="sub-t">暂无单据照片</span>'}</div></div>` : ''}
     ${kind === 'sales' ? `<div style="margin-top:12px"><div class="line-head"><b>客户手写签字</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${o.signature ? `已签字（${fmtTime(o.signedAt || '')}）` : '支持手机触屏或鼠标手写签字，打印单据时自动输出'}</span>${o.status !== '已作废' && can('sales') ? `<button class="btn sm" id="soSignBtn">${o.signature ? '重新签字' : '手写签字'}</button>` : ''}${can('finance') && o.status !== '已作废' ? `<button class="btn sm" id="soInvBtn" style="margin-left:6px">登记发票</button>` : ''}</div>${o.signature ? `<div style="margin-top:6px"><img src="${esc(o.signature)}" style="max-height:68px;border:1px solid var(--border);border-radius:6px;background:#fff;padding:4px"></div>` : ''}</div>` : ''}
+    ${kind === 'purchase' && canCost() && o.status !== '已作废' ? `<div style="margin-top:12px"><div class="line-head"><b>运输费用 / 分段运费</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${(o.freightLegSummary || []).length ? (o.freightLegSummary || []).map(x => `${esc(x.stageLabel || x.stage)} ${money(x.amount)}`).join(' · ') + `（合计 ${money(o.landedCost || 0)}）` : (o.landedCost > 0 ? `历史合并运费 ${money(o.landedCost)}` : '尚未登记分段运费')}</span><button class="btn sm" id="poFreightBtn">${o.batchId ? '管理本批分段运费' : '登记 / 管理分段运费'}</button></div></div>` : ''}
     ${kind === 'purchase' && can('finance') && o.status !== '已作废' ? `<div style="margin-top:12px"><div class="line-head"><b>进项发票登记</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${(() => { const m = typeof orderInvoiceMeta === 'function' ? orderInvoiceMeta(kind, o) : null; return m && m.state !== 'none' ? `${m.label}（共 ${m.count} 张）` : '尚未登记进项发票'; })()}</span><button class="btn sm" id="poInvBtn">登记收票</button></div></div>` : ''}
     ${typeof orderInvoiceBanner === 'function' ? orderInvoiceBanner(kind, o) : ''}
     ${(() => { const R = ORD[kind + 'Return'], rs = R ? db[R.db].filter(r => r.srcId === o.id) : []; return rs.length ? `<h4 style="margin:18px 0 8px">退货记录</h4><table class="tbl compact"><tbody>${rs.map(r => `<tr><td><a class="link" data-act="orderView" data-id="${kind}Return|${r.id}">${r.no}</a></td><td>${r.date}</td><td>${badge(r.status)}</td><td class="num">${money(orderTotal(r))}</td></tr>`).join('')}</tbody></table>` : ''; })()}
@@ -11673,6 +11674,15 @@ function orderView(kind, id) {
     <select class="select" id="oPaper">${Object.entries(PAPERS).map(([k, v]) => `<option value="${k}" ${(prefs.paper || 'a4') === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select>${tplPickHtml(kind, 'oTpl')}
     <label class="chk" title="打印单据时是否显示单价、金额和金额大写"><input type="checkbox" id="oMoney" ${prefs.orderMoney !== false ? 'checked' : ''}>打印金额</label>
     <button class="btn" data-act="printBarcode" data-id="${esc(o.no)}|${esc((party.name || '') + ' · ' + o.date)}">条码标签</button>${kind === 'purchase' ? `<button class="btn" id="poPrintWithImg">${ic('printer')}带图打印</button><button class="btn" id="poExportWithImg">${ic('download')}带图导出(.xls)</button>` : ''}<button class="btn" data-act="orderPrint" data-id="${kind}|${o.id}">${ic('printer')}打印</button><button class="btn primary" data-act="closeModal">关闭</button></div>`, 'lg');
+  if ($('#poFreightBtn')) $('#poFreightBtn').onclick = async () => {
+    if (o.batchId) return purchaseBatchModal(o.batchId);
+    try {
+      const created = await api('POST', '/api/purchase-batches', { name: `运单批次 ${o.no}`, shipMode: '船运', status: '待发货' });
+      await api('POST', `/api/purchase-batches/${created.id}/orders`, { orderIds: [o.id], action: 'add' });
+      await reload(); render();
+      purchaseBatchModal(created.id);
+    } catch (e) { toast(e.message, 'error'); }
+  };
   if ($('#poPrintWithImg')) $('#poPrintWithImg').onclick = () => printPurchaseWithImages(o.id);
   if ($('#poExportWithImg')) $('#poExportWithImg').onclick = () => exportPurchaseWithImages(o.id);
   if ($('#oPaper')) $('#oPaper').onchange = e => { prefs.paper = e.target.value; LS.set('prefs', prefs); };
@@ -20041,20 +20051,24 @@ function purchaseBatchModal(detailId = '') {
       ${b.note ? `<p class="sub-t" style="margin-bottom:10px">备注：${esc(b.note)}</p>` : ''}
       ${canCost() ? `<div class="card" style="margin-bottom:12px;padding:10px 12px">
         <div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:8px">
-          <div><b style="font-size:13px">分段运费登记与结算（国内段 CNY + 国际段多币种）</b><span class="sub-t" style="margin-left:8px">累计折合本位币：<b>${money(legsTotalCny)}</b></span></div>
+          <div><b style="font-size:13px">分段运费登记与结算（多段独立计费 / 独立分摊 / 独立付款）</b><span class="sub-t" style="margin-left:8px">运费合计：<b>${money(legsTotalCny)}</b> · 已付 <b>${money(legs.filter(x=>x.paid).reduce((s,x)=>s+(+x.cnyAmount||0),0))}</b> · 待付 <b>${money(legs.filter(x=>!x.paid).reduce((s,x)=>s+(+x.cnyAmount||0),0))}</b> · 已摊 <b>${money(sum(linked, o=>+o.landedCost||0))}</b></span></div>
           <button type="button" class="btn sm primary" id="pbAddLegBtn">${ic('plus')}登记一段运费</button>
         </div>
-        ${legs.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>运费段</th><th>方式 / 货类</th><th>货运公司 / 运单</th><th class="num">原币金额</th><th class="num">折合本位币</th><th>结算状态</th><th>操作</th></tr></thead><tbody>${legs.map(l => `<tr>
-          <td>${badge(l.stage === 'domestic' ? '国内段' : '国际段', l.stage === 'domestic' ? 'gray' : 'blue')}</td>
-          <td>${esc(l.shipMode || '-')} · ${badge(l.cargoType || '普货', l.cargoType === '敏感货' ? 'orange plain' : 'gray plain')}</td>
+        ${legs.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>运费段</th><th>方式 / 计费</th><th>分摊口径 / 结算方</th><th>承运商 / 运单</th><th class="num">原币金额</th><th class="num">折合本位币</th><th>结算状态</th><th>操作</th></tr></thead><tbody>${legs.map(l => {
+          const mLbl = { volume_weight:'体积/重量取大', volume:'按体积', weight:'按重量', amount:'按裸货款', qty:'按数量', manual:'手动指定各单' }[l.allocationMethod || 'amount'] || l.allocationMethod;
+          const bLbl = l.billingMethod && l.billingMethod !== 'fixed' ? `${{per_cbm:'按方',per_kg:'按公斤',per_qty:'按件'}[l.billingMethod]||''} ${l.billableQty}×${l.unitRate}` : '固定金额';
+          return `<tr>
+          <td>${badge(l.stageLabel || (l.stage === 'domestic' ? '国内段' : '国际段'), l.stage === 'domestic' ? 'gray' : 'blue')}</td>
+          <td>${esc(l.shipMode || '-')} · ${badge(l.cargoType || '普货', l.cargoType === '敏感货' ? 'orange plain' : 'gray plain')}<div class="sub-t">${esc(bLbl)}</div></td>
+          <td>${esc(mLbl)}<div class="sub-t">${l.settlementParty === 'supplier' ? '供应商代收' : '独立货代'}</div></td>
           <td><b>${esc(l.carrier || '-')}</b>${l.trackingNo ? `<div class="sub-t">${esc(l.trackingNo)}</div>` : ''}</td>
-          <td class="num"><b>${money(l.amount, l.currency || 'CNY')}</b><div class="sub-t">${esc(l.currency || 'CNY')}</div></td>
+          <td class="num"><b>${money(l.amount, l.currency || 'CNY')}</b><div class="sub-t">${esc(l.currency || 'CNY')}${l.currency && l.currency !== 'CNY' ? ' @' + l.exchangeRate : ''}</div></td>
           <td class="num">${money(l.cnyAmount)}</td>
           <td>${l.paid ? `${badge('已结算', 'green')}<div class="sub-t">${esc(l.paidAt || '')} · ${esc(acctName({ account: l.paidAccount }))}</div>` : badge('待结算', 'orange plain')}</td>
           <td>${l.paid ? '<span class="sub-t">已入流水</span>' : `<button type="button" class="tbtn" data-pb-leg-pay="${esc(l.id)}">结算付款</button><button type="button" class="tbtn danger-text" data-pb-leg-del="${esc(l.id)}">删</button>`}</td>
-        </tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂无分段运费；可分别登记国内段（CNY）与国际段（CNY 或当地币种，支持普货/敏感货分承运商独立付款），汇总后一键分摊到各采购单到岸成本。</div>'}
+        </tr>`; }).join('')}</tbody></table></div>` : '<div class="sub-t">暂无分段运费；可分别登记国内段（CNY）、国际段（多币种）或其他运输段，每段可独立设置计费公式与分摊方式（含手动指定各单金额），登记后自动汇总无需手工相加。</div>'}
       </div>` : ''}
-      ${canCost() && linked.length ? `<div class="card" style="margin-bottom:12px;padding:10px 12px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:13px">整批运费分摊到岸成本</b><input id="pbFreight" type="number" min="0" step="0.01" class="select" style="width:130px" placeholder="运费总额(CNY)" value="${esc(legsTotalCny > 0 ? legsTotalCny : (b.freight ?? ''))}"><select id="pbFreightMethod" class="select" style="min-width:210px"><option value="volume_weight" ${defMethod === 'volume_weight' ? 'selected' : ''}>按体积/重量取大（船运 1m³=1000kg）</option><option value="volume" ${defMethod === 'volume' ? 'selected' : ''}>按体积（CBM，无体积兼容重量）</option><option value="weight" ${defMethod === 'weight' ? 'selected' : ''}>按重量（kg）</option><option value="amount" ${defMethod === 'amount' ? 'selected' : ''}>按商品金额</option><option value="qty" ${defMethod === 'qty' ? 'selected' : ''}>按商品数量</option></select><button type="button" class="btn primary sm" id="pbAllocBtn">分摊到各采购单</button></div><div class="sub-t" style="margin-top:4px">未入库采购单将按所选口径同步更新运杂费与每行到岸成本；已登记分段运费时自动带入折合人民币总额，老商品无体积时自动兼容按重量分摊。</div></div>` : ''}
+      ${canCost() && linked.length ? `<div class="card" style="margin-bottom:12px;padding:10px 12px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:13px">${legs.length ? '按段独立分摊到岸成本' : '整批运费分摊到岸成本'}</b><input id="pbFreight" type="number" min="0" step="0.01" class="select" style="width:130px" placeholder="运费总额(CNY)" value="${esc(legsTotalCny > 0 ? legsTotalCny : (b.freight ?? ''))}" ${legs.length ? 'readonly title="已登记分段运费，总额自动汇总防重复手填"' : ''}><select id="pbFreightMethod" class="select" style="min-width:190px" ${legs.length ? 'title="无单段配置时的兜底分摊口径"' : ''}><option value="volume_weight" ${defMethod === 'volume_weight' ? 'selected' : ''}>按体积/重量取大（船运 1m³=1000kg）</option><option value="volume" ${defMethod === 'volume' ? 'selected' : ''}>按体积（CBM）</option><option value="weight" ${defMethod === 'weight' ? 'selected' : ''}>按重量（kg）</option><option value="amount" ${defMethod === 'amount' ? 'selected' : ''}>按裸货款金额</option><option value="qty" ${defMethod === 'qty' ? 'selected' : ''}>按商品数量</option></select><button type="button" class="btn sm" id="pbPreviewBtn">预览分摊</button><button type="button" class="btn primary sm" id="pbAllocBtn">确认分摊</button><button type="button" class="btn sm" id="pbReconcileBtn">逐段对账表</button></div><div id="pbAllocPreview" style="margin-top:8px"></div></div>` : ''}
       <div class="line-head"><b>本批采购单（${linked.length}）</b></div>
       ${linked.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>供应商</th><th>供应商批号</th><th>日期</th><th class="num">金额</th><th class="num">已摊运费</th><th>状态</th><th>操作</th></tr></thead><tbody>${linked.map(o => `<tr><td><a class="link" data-act="orderView" data-id="purchase|${esc(o.id)}">${esc(o.no)}-${esc(b.code)}</a></td><td>${esc(partyName('purchase', o))}</td><td>${esc(o.supplierBatch || '-')}</td><td>${esc(o.date)}</td><td class="num">${money(orderTotal(o))}</td><td class="num">${o.landedCost > 0 ? money(o.landedCost) : '-'}</td><td>${badge(orderDisplayStatus('purchase', o))}</td><td><button class="tbtn danger-text" data-pb-rm="${esc(o.id)}">解绑</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">该批次暂无关联采购单</div>'}
       ${avail.length ? `<div style="margin-top:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><select id="pbAddOrd" class="select" style="flex:1;min-width:220px"><option value="">选择未归批的采购单加入本批…</option>${avail.map(o => `<option value="${esc(o.id)}">${esc(o.no)} · ${esc(partyName('purchase', o))} · ${money(orderTotal(o))}</option>`).join('')}</select><button type="button" class="btn primary sm" id="pbAddOrdBtn">${ic('plus')}加入本批</button></div>` : ''}
@@ -20063,17 +20077,23 @@ function purchaseBatchModal(detailId = '') {
     if ($('#pbAddLegBtn')) $('#pbAddLegBtn').onclick = () => {
       const legCurOpts = [['CNY', '人民币（CNY）'], ...(sc !== 'CNY' && CURRENCIES[sc] ? [[sc, `${CURRENCIES[sc][0]}（${sc}）`]] : []), ...Object.keys(CURRENCIES).filter(c => c !== 'CNY' && c !== sc).map(c => [c, `${CURRENCIES[c][0]}（${c}）`])];
       formModal({
-        title: `登记分段运费 · ${b.code}`,
-        data: { stage: 'domestic', shipMode: '陆运', cargoType: '普货', currency: 'CNY' },
+        title: `登记一段运费 · ${b.code}`,
+        data: { stage: 'domestic', shipMode: '陆运', cargoType: '普货', currency: 'CNY', billingMethod: 'fixed', allocationMethod: 'amount', settlementParty: 'carrier' },
         fields: [
-          { n: 'stage', l: '运费阶段', type: 'select', opts: [['domestic', '国内段（固定 CNY）'], ['international', '国际段（可选 CNY 或外币）']] },
+          { n: 'stage', l: '运费阶段', type: 'select', opts: [['domestic', '国内段（固定 CNY）'], ['international', '国际段（可选 CNY 或外币）'], ['custom', '其他自定义运输段']] },
+          { n: 'stageLabel', l: '段名称（选填，留空用默认）', ph: '如：国内段 / 海运段 / 清关派送段' },
           { n: 'currency', l: '结算币种', type: 'select', opts: legCurOpts },
           { n: 'shipMode', l: '运输方式', type: 'select', opts: ['陆运', '空运', '船运', '其他'] },
           { n: 'cargoType', l: '货品类型', type: 'select', opts: ['普货', '敏感货', '其他'] },
-          { n: 'carrier', l: '货运公司 / 承运商', ph: '如：顺丰、某国际货代（普货/敏感货可填不同公司）' },
-          { n: 'trackingNo', l: '运单号 / 提单号（选填）' },
-          { n: 'amount', l: '运费金额（原币）', type: 'number', req: 1 },
+          { n: 'billingMethod', l: '计费方式', type: 'select', opts: [['fixed', '固定金额'], ['per_cbm', '按方（体积 m³ × 单价）'], ['per_kg', '按公斤（kg × 单价）'], ['per_qty', '按件（数量 × 单价）']] },
+          { n: 'billableQty', l: '计费量（非固定金额填）', type: 'number' },
+          { n: 'unitRate', l: '计费单价（原币）', type: 'number' },
+          { n: 'amount', l: '运费总额（原币，按量计费可自动算）', type: 'number' },
           { n: 'exchangeRate', l: '汇率（外币选填，1 CNY = ? 外币，留空取系统汇率）', type: 'number' },
+          { n: 'allocationMethod', l: '本段分摊方式', type: 'select', opts: [['amount', '按裸货款金额'], ['volume_weight', '按体积/重量取大'], ['volume', '按体积(CBM)'], ['weight', '按重量(kg)'], ['qty', '按数量'], ['manual', '手动指定每采购单金额']] },
+          { n: 'settlementParty', l: '费用结算方', type: 'select', opts: [['carrier', '独立货代（不计入供应商应付）'], ['supplier', '供应商代收（计入供应商应付）']] },
+          { n: 'carrier', l: '货运公司 / 承运商', ph: '如：顺丰、某国际货代' },
+          { n: 'trackingNo', l: '运单号 / 提单号（选填）' },
           { n: 'note', l: '备注（选填）', span: 1 },
         ],
         onSubmit: async v => {
@@ -20082,13 +20102,16 @@ function purchaseBatchModal(detailId = '') {
           await reload(); render(); purchaseBatchModal(b.id); toast('分段运费已登记');
         },
       });
-      const stEl = $('#mform [name=stage]'), curEl = $('#mform [name=currency]'), smEl = $('#mform [name=shipMode]');
+      const stEl = $('#mform [name=stage]'), curEl = $('#mform [name=currency]'), smEl = $('#mform [name=shipMode]'), bmEl = $('#mform [name=billingMethod]'), qEl = $('#mform [name=billableQty]'), rEl = $('#mform [name=unitRate]'), aEl = $('#mform [name=amount]');
       const syncStage = () => {
         if (!stEl || !curEl) return;
         const isDom = stEl.value === 'domestic';
         if (isDom) { curEl.value = 'CNY'; curEl.disabled = true; } else { curEl.disabled = false; if (smEl && smEl.value === '陆运') smEl.value = b.shipMode || '船运'; }
       };
+      const syncCalc = () => { if (bmEl && bmEl.value !== 'fixed' && qEl && rEl && aEl && Number(qEl.value) > 0 && Number(rEl.value) > 0) aEl.value = (Number(qEl.value) * Number(rEl.value)).toFixed(2); };
       if (stEl) { stEl.onchange = syncStage; syncStage(); }
+      if (qEl) qEl.oninput = syncCalc;
+      if (rEl) rEl.oninput = syncCalc;
     };
     $$('[data-pb-leg-del]').forEach(btn => btn.onclick = () => confirmBox('确定删除这条未结算的分段运费吗？', async () => {
       try { await api('DELETE', `/api/purchase-batches/${b.id}/freight-legs/${btn.dataset.pbLegDel}`); await reload(); render(); purchaseBatchModal(b.id); toast('分段运费已删除'); }
@@ -20114,12 +20137,27 @@ function purchaseBatchModal(detailId = '') {
         },
       });
     });
+    if ($('#pbPreviewBtn')) $('#pbPreviewBtn').onclick = async () => {
+      const freight = Number($('#pbFreight').value || 0), method = $('#pbFreightMethod').value;
+      try {
+        const res = await api('POST', `/api/purchase-batches/${b.id}/allocate-freight`, { freight, method, dryRun: true, strictMeasure: true });
+        $('#pbAllocPreview').innerHTML = `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>采购单</th>${legs.map(l => `<th class="num">${esc(l.stageLabel || (l.stage === 'domestic' ? '国内段' : '国际段'))}</th>`).join('')}<th class="num">本单分摊合计</th></tr></thead><tbody>${(res.allocations || []).map(a => `<tr><td><b>${esc(a.no)}</b></td>${legs.map(l => { const h = (a.legSummary || []).find(x => x.legId === l.id); return `<td class="num">${h ? money(h.amount) : '-'}</td>`; }).join('')}<td class="num"><b>${money(a.landedCost)}</b></td></tr>`).join('')}</tbody></table></div>`;
+      } catch (e) { toast(e.message, 'error'); }
+    };
+    if ($('#pbReconcileBtn')) $('#pbReconcileBtn').onclick = async () => {
+      try {
+        const rec = await api('GET', `/api/purchase-batches/${b.id}/freight-reconcile`);
+        const s = rec.summary || {};
+        $('#pbAllocPreview').innerHTML = `<div class="sub-t" style="margin-bottom:6px">运费合计 <b>${money(s.legsTotalCny)}</b> · 已付 <b>${money(s.paidCny)}</b> · 未付 <b>${money(s.unpaidCny)}</b> · 已摊 <b>${money(s.allocatedCny)}</b> · 未摊 <b>${money(s.unallocatedCny)}</b> · 已入库成本 <b>${money(s.receivedCostCny)}</b> · 待入库成本 <b>${money(s.pendingCostCny)}</b> · 差额 <b>${money(s.diffCny)}</b></div>
+          <div class="table-wrap"><table class="tbl compact"><thead><tr><th>采购单</th><th>供应商</th>${(rec.legs || []).map(l => `<th class="num">${esc(l.stageLabel || (l.stage === 'domestic' ? '国内段' : '国际段'))}</th>`).join('')}<th class="num">合计</th></tr></thead><tbody>${(rec.orderMatrix || []).map(r => `<tr><td><b>${esc(r.no)}</b></td><td>${esc(r.supplierName)}</td>${(rec.legs || []).map(l => `<td class="num">${r.byLeg[l.id] != null ? money(r.byLeg[l.id]) : '-'}</td>`).join('')}<td class="num"><b>${money(r.landedCost)}</b></td></tr>`).join('')}</tbody></table></div>`;
+      } catch (e) { toast(e.message, 'error'); }
+    };
     if ($('#pbAllocBtn')) $('#pbAllocBtn').onclick = async () => {
       const freight = Number($('#pbFreight').value || 0), method = $('#pbFreightMethod').value;
       if (!Number.isFinite(freight) || freight < 0) return toast('请输入正确的运费金额', 'error');
       try {
-        await api('POST', `/api/purchase-batches/${b.id}/allocate-freight`, { freight, method });
-        await reload(); render(); purchaseBatchModal(b.id); toast('批次运费已分摊到各采购单到岸成本');
+        await api('POST', `/api/purchase-batches/${b.id}/allocate-freight`, { freight, method, strictMeasure: true });
+        await reload(); render(); purchaseBatchModal(b.id); toast('批次运费已按段分摊到各采购单到岸成本');
       } catch (e) { toast(e.message, 'error'); }
     };
     if ($('#pbAddOrdBtn')) $('#pbAddOrdBtn').onclick = async () => {
