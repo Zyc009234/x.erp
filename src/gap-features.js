@@ -126,9 +126,24 @@ exports.createGapFeatures = function (d) {
         const usedQty=used.reduce((a,x)=>a+x.qty,0)+items.slice(0,k).filter(x=>x.srcLine===i.srcLine).reduce((a,x)=>a+x.qty,0);
         if(usedQty+i.qty>sl.qty+1e-8)fail('退货超过原单行数量');
         const take=key=>money.portion(sl.tax[key]||0,usedQty+i.qty,sl.qty)-money.portion(sl.tax[key]||0,usedQty,sl.qty);
-        i.tax={...sl.tax,discountCents:0,grossCents:take('grossCents'),netCents:sl.tax.netCents==null?null:take('netCents'),deductibleCents:take('deductibleCents'),inventoryCents:take('inventoryCents')};
-        i.tax.taxCents=i.tax.netCents==null?null:i.tax.grossCents-i.tax.netCents;i.tax.deductibleCents=i.tax.deductible?(i.tax.taxCents||0):0;i.tax.inventoryCents=i.tax.grossCents-i.tax.deductibleCents;
+        const fullGross=take('grossCents'), fullInv=take('inventoryCents');
+        let excludedFreightCents=0;
+        if(kind==='purchaseReturn'){
+          const slLanded=sl.tax.landedCents||0;
+          const carrierLegCents=Array.isArray(sl.freightByLeg)&&sl.freightByLeg.length
+            ? sl.freightByLeg.filter(lg=>(lg.settlementParty||'carrier')!=='supplier').reduce((s,lg)=>s+(Number(lg.cents)||0),0)
+            : (src.landedCarrierCny>0?slLanded:0);
+          const skipTotal=b.refundFreight===false?slLanded:(!b.refundCarrierFreight?carrierLegCents:0);
+          if(skipTotal>0)excludedFreightCents=money.portion(skipTotal,usedQty+i.qty,sl.qty)-money.portion(skipTotal,usedQty,sl.qty);
+        }
+        const refundGross=Math.max(0,fullGross-excludedFreightCents);
+        const refundParts=excludedFreightCents>0
+          ? money.parts(refundGross,sl.tax.rateBps,sl.tax.deductible,sl.tax.category)
+          : {grossCents:fullGross,netCents:sl.tax.netCents==null?null:take('netCents'),taxCents:null,deductibleCents:take('deductibleCents')};
+        i.tax={...sl.tax,discountCents:0,grossCents:refundGross,netCents:refundParts.netCents,deductibleCents:refundParts.deductibleCents,inventoryCents:fullInv};
+        i.tax.taxCents=i.tax.netCents==null?null:i.tax.grossCents-i.tax.netCents;i.tax.deductibleCents=i.tax.deductible?(i.tax.taxCents||0):0;i.tax.inventoryCents=excludedFreightCents>0?fullInv:(i.tax.grossCents-i.tax.deductibleCents);
         i.price=i.tax.grossCents/100/i.qty;i.lineDiscount=0;i.cost=kind==='purchaseReturn'?i.tax.inventoryCents/100/i.qty:i.cost;
+        if(excludedFreightCents>0)i.carrierFreightUnrefunded=+(excludedFreightCents/100).toFixed(2);
         if(i.rate)i.uprice=i.price*i.rate;return i.tax.grossCents;
       }
       r=raw.taxRate===undefined?prev?.tax?.rateBps??null:money.rate(raw.taxRate);mode=raw.taxMode||b.taxMode||'inclusive';category=raw.taxCategory||prev?.tax?.category||'normal';deductible=raw.deductible??prev?.tax?.deductible??false;
@@ -156,8 +171,17 @@ exports.createGapFeatures = function (d) {
     const out={...line.tax};
     for(const key of ['grossCents','netCents','taxCents','deductibleCents','inventoryCents','freightGrossCents','freightNetCents','landedCents'])out[key]=line.tax[key]==null?null:money.portion(line.tax[key],used+qty,line.qty)-money.portion(line.tax[key],used,line.qty);
     if(Array.isArray(line.freightByLeg)&&line.freightByLeg.length){
-      out.freightByLeg=line.freightByLeg.map(lg=>{
-        const c=money.portion(lg.cents||0,used+qty,line.qty)-money.portion(lg.cents||0,used,line.qty);
+      const priorLegMap=new Map();
+      for(const pi of prior){
+        const pf=Array.isArray(pi.tax?.freightByLeg)?pi.tax.freightByLeg:(Array.isArray(pi.freightByLeg)?pi.freightByLeg:[]);
+        for(const lg of pf)priorLegMap.set(lg.legId,(priorLegMap.get(lg.legId)||0)+(Number(lg.cents)||0));
+      }
+      const targetCents=Math.max(0,Number(out.landedCents)||0);
+      const remByLeg=line.freightByLeg.map(lg=>Math.max(0,(Number(lg.cents)||0)-(priorLegMap.get(lg.legId)||0)));
+      const remSum=remByLeg.reduce((a,b)=>a+b,0);
+      const allocs=targetCents>0&&remSum>0?money.split(Math.min(targetCents,remSum),remByLeg):line.freightByLeg.map(()=>0);
+      out.freightByLeg=line.freightByLeg.map((lg,idx)=>{
+        const c=allocs[idx]||0;
         return {...lg,cents:c,amount:+(c/100).toFixed(2)};
       });
     }

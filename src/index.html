@@ -708,7 +708,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const byId = (arr, id) => arr.find(x => x.id === id);
 const sum = (arr, f) => arr.reduce((s, x) => s + (f(x) || 0), 0);
 const itemsTotal = o => o.items?.length && o.items.every(i=>i.tax) ? sum(o.items,i=>i.tax.grossCents+(i.tax.discountCents||0))/100 : sum(o.items, i => i.qty * i.price - (i.lineDiscount || 0));
-const orderTotal = o => { const sep = o?.landedPaidSeparately ? (o.taxSummary?.landedCents ?? Math.round((+o.landedCost || 0) * 100)) : 0; return o.taxSummary ? +(Math.max(0, o.taxSummary.grossCents - sep) / 100).toFixed(2) : +(itemsTotal(o) - (o.discount || 0) + (o.shippingFee || 0)).toFixed(2); };
+const orderTotal = o => { const sep = o?.landedCarrierCny > 0 ? Math.round((+o.landedCarrierCny || 0) * 100) : (o?.landedPaidSeparately ? (o.taxSummary?.landedCents ?? Math.round((+o.landedCost || 0) * 100)) : 0); return o.taxSummary ? +(Math.max(0, o.taxSummary.grossCents - sep) / 100).toFixed(2) : +(itemsTotal(o) - (o.discount || 0) + (o.shippingFee || 0)).toFixed(2); };
 // 基本单位数量换算成所选单位显示（库存、可退数量随单位切换）
 const inUnit = (q, p, unit) => { const r = rateOf(p, unit); return r > 1 ? +(q / r).toFixed(2) : q; };
 const orderCost = o => convertCurrency(sum(o.items, i => i.qty * (i.cost || 0)),'CNY',currencyFor('sales',o));
@@ -20088,10 +20088,10 @@ function purchaseBatchModal(detailId = '') {
           <td class="num"><b>${money(l.amount, l.currency || 'CNY')}</b><div class="sub-t">${esc(l.currency || 'CNY')}${l.currency && l.currency !== 'CNY' ? ' @' + l.exchangeRate : ''}</div></td>
           <td class="num">${money(l.cnyAmount)}</td>
           <td>${l.paid ? `${badge('已结算', 'green')}<div class="sub-t">${esc(l.paidAt || '')} · ${esc(acctName({ account: l.paidAccount }))}</div>` : badge('待结算', 'orange plain')}</td>
-          <td>${l.paid ? '<span class="sub-t">已入流水</span>' : `<button type="button" class="tbtn" data-pb-leg-pay="${esc(l.id)}">结算付款</button><button type="button" class="tbtn danger-text" data-pb-leg-del="${esc(l.id)}">删</button>`}</td>
+          <td>${l.settlementParty === 'supplier' ? '<span class="sub-t">随供应商货款结算</span>' : (l.paid ? `<button type="button" class="tbtn danger-text" data-pb-leg-unpay="${esc(l.id)}">撤销付款</button>` : `<button type="button" class="tbtn" data-pb-leg-pay="${esc(l.id)}">结算付款</button><button type="button" class="tbtn danger-text" data-pb-leg-del="${esc(l.id)}">删</button>`)}</td>
         </tr>`; }).join('')}</tbody></table></div>` : '<div class="sub-t">暂无分段运费；可分别登记国内段（CNY）、国际段（多币种）或其他运输段，每段可独立设置计费公式与分摊方式（含手动指定各单金额），登记后自动汇总无需手工相加。</div>'}
       </div>` : ''}
-      ${canCost() && linked.length ? `<div class="card" style="margin-bottom:12px;padding:10px 12px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:13px">${legs.length ? '按段独立分摊到岸成本' : '整批运费分摊到岸成本'}</b><input id="pbFreight" type="number" min="0" step="0.01" class="select" style="width:130px" placeholder="运费总额(CNY)" value="${esc(legsTotalCny > 0 ? legsTotalCny : (b.freight ?? ''))}" ${legs.length ? 'readonly title="已登记分段运费，总额自动汇总防重复手填"' : ''}><select id="pbFreightMethod" class="select" style="min-width:190px" ${legs.length ? 'title="无单段配置时的兜底分摊口径"' : ''}><option value="volume_weight" ${defMethod === 'volume_weight' ? 'selected' : ''}>按体积/重量取大（船运 1m³=1000kg）</option><option value="volume" ${defMethod === 'volume' ? 'selected' : ''}>按体积（CBM）</option><option value="weight" ${defMethod === 'weight' ? 'selected' : ''}>按重量（kg）</option><option value="amount" ${defMethod === 'amount' ? 'selected' : ''}>按裸货款金额</option><option value="qty" ${defMethod === 'qty' ? 'selected' : ''}>按商品数量</option></select><button type="button" class="btn sm" id="pbPreviewBtn">预览分摊</button><button type="button" class="btn primary sm" id="pbAllocBtn">确认分摊</button><button type="button" class="btn sm" id="pbReconcileBtn">逐段对账表</button></div><div id="pbAllocPreview" style="margin-top:8px"></div></div>` : ''}
+      ${canCost() && linked.length ? `<div class="card" style="margin-bottom:12px;padding:10px 12px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="font-size:13px">${legs.length ? '按段独立分摊到岸成本' : '整批运费分摊到岸成本'}</b><input id="pbFreight" type="number" min="0" step="0.01" class="select" style="width:130px" placeholder="运费总额(CNY)" value="${esc(legsTotalCny > 0 ? legsTotalCny : (b.freight ?? ''))}" ${legs.length ? 'readonly title="已登记分段运费，总额自动汇总防重复手填"' : ''}><select id="pbFreightMethod" class="select" style="min-width:190px" ${legs.length ? 'title="无单段配置时的兜底分摊口径"' : ''}><option value="volume_weight" ${defMethod === 'volume_weight' ? 'selected' : ''}>按体积/重量取大（船运 1m³=1000kg）</option><option value="volume" ${defMethod === 'volume' ? 'selected' : ''}>按体积（CBM）</option><option value="weight" ${defMethod === 'weight' ? 'selected' : ''}>按重量（kg）</option><option value="amount" ${defMethod === 'amount' ? 'selected' : ''}>按裸货款金额</option><option value="qty" ${defMethod === 'qty' ? 'selected' : ''}>按商品数量</option></select><button type="button" class="btn sm" id="pbPreviewBtn">预览分摊</button><button type="button" class="btn primary sm" id="pbAllocBtn">确认分摊</button>${(b.freight > 0 || linked.some(o => o.landedCost > 0)) ? '<button type="button" class="btn sm danger-text" id="pbClearAllocBtn">撤销分摊</button>' : ''}<button type="button" class="btn sm" id="pbReconcileBtn">逐段对账表</button></div><div id="pbAllocPreview" style="margin-top:8px"></div></div>` : ''}
       <div class="line-head"><b>本批采购单（${linked.length}）</b></div>
       ${linked.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>供应商</th><th>供应商批号</th><th>日期</th><th class="num">金额</th><th class="num">已摊运费</th><th>状态</th><th>操作</th></tr></thead><tbody>${linked.map(o => `<tr><td><a class="link" data-act="orderView" data-id="purchase|${esc(o.id)}">${esc(o.no)}-${esc(b.code)}</a></td><td>${esc(partyName('purchase', o))}</td><td>${esc(o.supplierBatch || '-')}</td><td>${esc(o.date)}</td><td class="num">${money(orderTotal(o))}</td><td class="num">${o.landedCost > 0 ? money(o.landedCost) : '-'}</td><td>${badge(orderDisplayStatus('purchase', o))}</td><td><button class="tbtn danger-text" data-pb-rm="${esc(o.id)}">解绑</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">该批次暂无关联采购单</div>'}
       ${avail.length ? `<div style="margin-top:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><select id="pbAddOrd" class="select" style="flex:1;min-width:220px"><option value="">选择未归批的采购单加入本批…</option>${avail.map(o => `<option value="${esc(o.id)}">${esc(o.no)} · ${esc(partyName('purchase', o))} · ${money(orderTotal(o))}</option>`).join('')}</select><button type="button" class="btn primary sm" id="pbAddOrdBtn">${ic('plus')}加入本批</button></div>` : ''}
@@ -20121,21 +20121,53 @@ function purchaseBatchModal(detailId = '') {
         ],
         onSubmit: async v => {
           if (v.stage === 'domestic') v.currency = 'CNY';
+          if (v.allocationMethod === 'manual') {
+            const man = {};
+            $$('[data-leg-man]').forEach(inp => { const val = Number(inp.value || 0); if (val > 0) man[inp.dataset.legMan] = +val.toFixed(2); });
+            v.manualOrderAmounts = man;
+          }
           await api('POST', `/api/purchase-batches/${b.id}/freight-legs`, v);
           await reload(); render(); purchaseBatchModal(b.id); toast('分段运费已登记');
         },
       });
-      const stEl = $('#mform [name=stage]'), curEl = $('#mform [name=currency]'), smEl = $('#mform [name=shipMode]'), bmEl = $('#mform [name=billingMethod]'), qEl = $('#mform [name=billableQty]'), rEl = $('#mform [name=unitRate]'), aEl = $('#mform [name=amount]');
+      const stEl = $('#mform [name=stage]'), curEl = $('#mform [name=currency]'), smEl = $('#mform [name=shipMode]'), bmEl = $('#mform [name=billingMethod]'), qEl = $('#mform [name=billableQty]'), rEl = $('#mform [name=unitRate]'), aEl = $('#mform [name=amount]'), amEl = $('#mform [name=allocationMethod]');
+      const manBox = document.createElement('div');
+      manBox.id = 'legManualBox';
+      manBox.className = 'span2';
+      manBox.style.cssText = 'display:none;padding:8px 10px;border:1px dashed var(--border);border-radius:8px;background:var(--panel2)';
+      manBox.innerHTML = `<div style="display:flex;justify-content:space-between;margin-bottom:6px"><b>手动指定各采购单分摊金额（CNY）</b><span id="legManDiff" class="sub-t"></span></div>${linked.length ? linked.map(o => `<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px"><span style="flex:1">${esc(o.no)} · ${esc(partyName('purchase', o))}</span><input type="number" step="0.01" min="0" data-leg-man="${esc(o.id)}" placeholder="0.00" style="width:120px"></div>`).join('') : '<div class="sub-t">本批暂无采购单，请先关联采购单后再手动指定金额</div>'}`;
+      const fg = $('#mform .form-grid');
+      if (fg) fg.appendChild(manBox);
+      const updManDiff = () => {
+        const tot = Number(aEl?.value || 0);
+        let allocated = 0;
+        $$('[data-leg-man]').forEach(inp => { allocated += Number(inp.value || 0); });
+        const diff = +(tot - allocated).toFixed(2);
+        const dEl = $('#legManDiff');
+        if (dEl) dEl.innerHTML = `已填 <b>${allocated.toFixed(2)}</b> / 目标 <b>${tot.toFixed(2)}</b> · 差额 <b style="color:${Math.abs(diff) < 0.005 ? 'var(--green)' : 'var(--red)'}">${diff.toFixed(2)}</b>`;
+      };
+      const syncManualBox = () => { manBox.style.display = amEl?.value === 'manual' ? '' : 'none'; updManDiff(); };
+      if (amEl) { amEl.onchange = syncManualBox; syncManualBox(); }
+      manBox.oninput = updManDiff;
+      if (aEl) aEl.oninput = updManDiff;
       const syncStage = () => {
         if (!stEl || !curEl) return;
         const isDom = stEl.value === 'domestic';
         if (isDom) { curEl.value = 'CNY'; curEl.disabled = true; } else { curEl.disabled = false; if (smEl && smEl.value === '陆运') smEl.value = b.shipMode || '船运'; }
       };
-      const syncCalc = () => { if (bmEl && bmEl.value !== 'fixed' && qEl && rEl && aEl && Number(qEl.value) > 0 && Number(rEl.value) > 0) aEl.value = (Number(qEl.value) * Number(rEl.value)).toFixed(2); };
+      const syncCalc = () => { if (bmEl && bmEl.value !== 'fixed' && qEl && rEl && aEl && Number(qEl.value) > 0 && Number(rEl.value) > 0) { aEl.value = (Number(qEl.value) * Number(rEl.value)).toFixed(2); updManDiff(); } };
       if (stEl) { stEl.onchange = syncStage; syncStage(); }
       if (qEl) qEl.oninput = syncCalc;
       if (rEl) rEl.oninput = syncCalc;
     };
+    $$('[data-pb-leg-unpay]').forEach(btn => btn.onclick = () => confirmBox('确定撤销该段运费付款并删除对应财务流水吗？', async () => {
+      try { await api('POST', `/api/purchase-batches/${b.id}/freight-legs/${btn.dataset.pbLegUnpay}/unpay`, {}); await reload(); render(); purchaseBatchModal(b.id); toast('已撤销分段运费付款'); }
+      catch (e) { toast(e.message, 'error'); }
+    }));
+    if ($('#pbClearAllocBtn')) $('#pbClearAllocBtn').onclick = () => confirmBox('确定撤销本批次运费分摊（清零各采购单已摊运费）吗？已入库采购单不可直接撤销。', async () => {
+      try { await api('POST', `/api/purchase-batches/${b.id}/allocate-freight`, { freight: 0, method: 'amount' }); await reload(); render(); purchaseBatchModal(b.id); toast('已撤销本批次运费分摊'); }
+      catch (e) { toast(e.message, 'error'); }
+    });
     $$('[data-pb-leg-del]').forEach(btn => btn.onclick = () => confirmBox('确定删除这条未结算的分段运费吗？', async () => {
       try { await api('DELETE', `/api/purchase-batches/${b.id}/freight-legs/${btn.dataset.pbLegDel}`); await reload(); render(); purchaseBatchModal(b.id); toast('分段运费已删除'); }
       catch (e) { toast(e.message, 'error'); }
