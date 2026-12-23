@@ -16902,6 +16902,12 @@ function invModal(id) {
       <select class="select" id="ivRatePick" style="width:84px"><option value="">速选</option>${[13, 9, 6, 3, 1, 0].map(r => `<option value="${r}">${r}%</option>`).join('')}</select></div></label>
     <label class="field span2"><span>货物 / 应税劳务内容</span><input id="ivTitle" value="${esc(d0.title || '')}" placeholder="选填"></label>
     <label class="field span2"><span>备注</span><input id="ivNote" value="${esc(d0.note || '')}"></label>
+    <div class="field span2" style="padding:8px 10px;border:1px dashed var(--border);border-radius:8px;background:var(--panel2)">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <label class="btn sm">${ic('upload')}上传发票 PDF / 图片并识别<input type="file" id="ivAutoFile" accept="application/pdf,image/*" hidden></label>
+        <span id="ivAutoHint" class="sub-t">支持直接上传电子发票 PDF/图片：自动识别发票代码、号码并置为已开具/已收票，保存时同步挂接附件</span>
+      </div>
+    </div>
   </div><div class="o-total" style="margin-top:12px">不含税金额 <b id="ivNet">¥0.00</b> &nbsp;&nbsp; 税额 <b id="ivTax">¥0.00</b></div></div>
   <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="ivSave">${ic('check')}保存</button></div>`, 'lg');
 
@@ -17003,12 +17009,44 @@ function invModal(id) {
   $('#ivRatePick').onchange = () => { if ($('#ivRatePick').value !== '') { $('#ivRate').value = $('#ivRatePick').value; calc(); } };
   $('#ivAmt').oninput = calc; $('#ivRate').oninput = calc;
   calc();
+  const pendingInvFiles = [];
+  let dateTouched = false;
+  if ($('#ivDate')) $('#ivDate').addEventListener('input', () => { dateTouched = true; });
+  if ($('#ivAutoFile')) $('#ivAutoFile').onchange = async e => {
+    const f = e.target.files?.[0]; e.target.value = ''; if (!f) return;
+    if (f.size > 2 * 1024 * 1024) return toast('发票附件不能超过 2MB', 'error');
+    const data = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(f); });
+    pendingInvFiles.push({ data, name: f.name });
+    try {
+      const r = await api('POST', '/api/invoices/parse-attachment', { data, name: f.name });
+      if (r.invCode && !$('#ivCode').value.trim()) $('#ivCode').value = r.invCode;
+      if (r.invNo && !$('#ivNo').value.trim()) $('#ivNo').value = r.invNo;
+      // M07：未手改日期时允许识别到的开票日期覆盖默认当天
+      if (r.date && !x && !dateTouched) $('#ivDate').value = r.date;
+      if (r.amount > 0 && !$('#ivAmt').value) { $('#ivAmt').value = r.amount.toFixed(2); calc(); }
+      const doneStatus = $('#ivDir').value === 'out' ? '已开具' : '已收票';
+      if (r.invNo) $('#ivStatus').value = doneStatus;
+      if ($('#ivAutoHint')) $('#ivAutoHint').textContent = `已挂接「${f.name}」· ${r.message || ''}`;
+      toast(r.recognized ? r.message : '附件已挂接，请核对发票号码');
+    } catch (err) {
+      if ($('#ivAutoHint')) $('#ivAutoHint').textContent = `已挂接「${f.name}」（自动识别失败，保存时仍会上传附件）`;
+    }
+  };
   const doSubmitInv = async (body, linksToSend, extra = {}) => {
     ui.finTab = 'inv';
     try {
       const res = await api(x ? 'PUT' : 'POST', '/api/invoices' + (x ? '/' + x.id : ''), { ...body, ...extra });
+      const uploadErrors = [];
+      if (res?.id && pendingInvFiles.length) {
+        for (const pf of pendingInvFiles) {
+          try { await api('POST', `/api/invoices/${res.id}/files`, pf); }
+          catch (upErr) { uploadErrors.push(`${pf.name}: ${upErr.message || '上传失败'}`); }
+        }
+        pendingInvFiles.length = 0;
+      }
       await reload(); closeModal(); render();
-      toast(res && res.appended ? '已将所选订单追加关联到已有发票（未重复新建）' : (x ? '发票已更新' : '发票已登记'));
+      if (uploadErrors.length) toast(`发票已保存，但附件上传失败（${uploadErrors.join('；')}），请在发票列表点「附件」重试`, 'error');
+      else toast(res && res.appended ? '已将所选订单追加关联到已有发票（未重复新建）' : (x ? '发票已更新' : '发票已登记'));
     } catch (e) {
       if (!x && e?.data?.code === 'INVOICE_DUPLICATE_SAME_PARTY' && e.data.existingInvoice && linksToSend.length) {
         const ex = e.data.existingInvoice;
@@ -17508,22 +17546,37 @@ const handlerNames = () => [...new Set([ME.name, ...(db.employees || []).filter(
 /* ---------- 客户贡献：按客户和时间段汇总销售额、退货、成本、毛利，并列出每张销售单的毛利 ---------- */
 function customerContributionData() {
   const from = ui.crFrom, to = ui.crTo, cid = ui.crCustomer || '', personal = isPersonalRpt(), who = personal ? '' : (ui.crWho || '');
+  const includeSvc = !!ui.crIncludeSvc;
   const sales = validSales().filter(o => o.date >= from && o.date <= to && (!cid || o.customerId === cid) && (!personal || isMyRptOrder(o)) && (!who || whoOf(o, 'handler') === who));
   const returns = (db.salesReturns || []).filter(o => o.status !== '已作废' && o.date >= from && o.date <= to && (!cid || o.customerId === cid) && (!personal || isMyRptOrder(o)) && (!who || whoOf(o, 'handler') === who));
-  const rows = {}, R = id => rows[id] || (rows[id] = {id, sales:0, cost:0, ret:0, retCost:0, received:0, orders:0, returns:0});
+  const rows = {}, R = id => rows[id] || (rows[id] = {id, sales:0, cost:0, ret:0, retCost:0, received:0, orders:0, returns:0, svcOrders:0, svcRev:0, svcCost:0});
   sales.forEach(o => { const r = R(o.customerId); r.orders++; r.sales += orderTotal(o); r.cost += orderCost(o); r.received += o.received || 0; });
   returns.forEach(o => { const r = R(o.customerId); r.returns++; r.ret += orderTotal(o); r.retCost += orderCost(o); });
+  if (includeSvc) {
+    (db.engJobs || []).filter(j => !['已作废', '已取消'].includes(j.status) && j.customerId && (!cid || j.customerId === cid)).forEach(j => {
+      const d = j.date || (j.createdAt || '').slice(0, 10); if (d < from || d > to) return;
+      const r = R(j.customerId); r.svcOrders++;
+      r.svcRev += +(j.totalAmount ?? j.amount ?? 0);
+      r.svcCost += sum(j.items || [], i => (+i.qty || 0) * (+i.cost || 0)) + (+j.laborCost || 0) + (+j.otherCost || 0);
+    });
+    (db.repairOrders || []).filter(rp => !['已作废', '已取消'].includes(rp.status) && rp.customerId && (!cid || rp.customerId === cid)).forEach(rp => {
+      const d = rp.date || (rp.createdAt || '').slice(0, 10); if (d < from || d > to) return;
+      const r = R(rp.customerId); r.svcOrders++;
+      r.svcRev += +rp.totalAmount || 0;
+      r.svcCost += sum(rp.parts || [], i => (+i.qty || 0) * (+i.cost || 0)) + (+rp.commissionAmount || 0);
+    });
+  }
   const hideCost = !canCost();
   const customers = Object.values(rows).map(r => {
-    r.net = r.sales - r.ret;
-    r.gp = (r.sales - r.cost) - (r.ret - r.retCost);
+    r.net = r.sales - r.ret + (includeSvc ? r.svcRev : 0);
+    r.gp = (r.sales - r.cost) - (r.ret - r.retCost) + (includeSvc ? (r.svcRev - r.svcCost) : 0);
     r.rate = r.net ? r.gp / r.net * 100 : 0;
     r.name = (byId(db.customers, r.id) || {}).name || '已删除客户';
     return r;
   }).sort((a, b) => (personal || hideCost ? b.net - a.net : b.gp - a.gp) || b.sales - a.sales);
   const orders = sales.map(o => ({o, amount:orderTotal(o), cost:orderCost(o), gp:orderGp(o), rate:orderGpRate(o)}))
     .sort((a, b) => (b.o.date + b.o.no).localeCompare(a.o.date + a.o.no));
-  return {from, to, cid, personal, customers, orders};
+  return {from, to, cid, personal, includeSvc, customers, orders};
 }
 function pageCustomerReport() {
   const money = currencyMoney('sales'), moneyK = n => globalSalesMoneyK(n);
@@ -17544,6 +17597,7 @@ function pageCustomerReport() {
     <input type="date" class="select" id="crFrom" value="${d.from}" max="${today()}"><span class="sub-t">至</span><input type="date" class="select" id="crTo" value="${d.to}" max="${today()}">
     <select class="select" id="crCustomer"><option value="">全部客户</option>${customerOpts.map(c => `<option value="${esc(c.id)}" ${ui.crCustomer === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
     ${!personal ? `<select class="select" id="crWho"><option value="">全部业务员</option>${handlerNames().map(n => `<option value="${esc(n)}" ${ui.crWho === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : ''}
+    ${!personal && showGp ? `<label class="chk" style="margin:0 4px"><input type="checkbox" id="crIncludeSvc" ${ui.crIncludeSvc ? 'checked' : ''}>含工程/维修成本（含0元售后单）</label>` : ''}
     ${range}</div><div class="tb-right"><button class="btn" data-act="crExportCustomers">${ic('download')}导出客户汇总</button>${showGp ? `<button class="btn" data-act="crExportOrders">${ic('download')}导出订单毛利</button>` : ''}</div></div>
     <p class="sub-t" style="padding:0 20px 14px">${!showGp ? '按销售与退货单计算，不含作废单据。' : '毛利 = 销售额 − 销售成本 −（退货额 − 退货成本）；按销售单上的成本快照计算，不含作废单据。'}</p></div>
   <div class="grid g4 mb">
@@ -17553,8 +17607,8 @@ function pageCustomerReport() {
     ${kpi('已收款', moneyK(T('received')), 'wallet', 'orange')}
   </div>
   <div class="card mb"><div class="card-head"><h3>${personal ? '我的客户汇总' : '客户贡献汇总'}</h3><span class="sub-t">${d.from} 至 ${d.to}</span></div><div class="table-wrap"><table class="tbl"><thead><tr>
-    <th>客户</th><th class="num">订单数</th><th class="num">销售额</th><th class="num">退货额</th><th class="num">净销售额</th>${!showGp ? '' : '<th class="num">销售成本</th><th class="num">毛利</th><th class="num">毛利率</th>'}<th class="num">已收款</th>
-  </tr></thead><tbody>${d.customers.length ? d.customers.map(r => `<tr><td><b>${esc(r.name)}</b></td><td class="num">${r.orders}</td><td class="num">${money(r.sales)}</td><td class="num">${r.ret ? '-' + money(r.ret) : '-'}</td><td class="num"><b>${money(r.net)}</b></td>${!showGp ? '' : `<td class="num">${money(r.cost - r.retCost)}</td><td class="num"><b class="${r.gp >= 0 ? 'pos' : 'neg'}">${money(r.gp)}</b></td><td class="num ${r.rate >= 0 ? 'pos' : 'neg'}">${r.net ? r.rate.toFixed(1) + '%' : '-'}</td>`}<td class="num">${money(r.received)}</td></tr>`).join('') : `<tr><td colspan="9"><div class="empty">${emptySvg}<p>这段时间没有销售单</p></div></td></tr>`}</tbody></table></div></div>
+    <th>客户</th><th class="num">订单数</th><th class="num">销售额</th><th class="num">退货额</th><th class="num">净销售额</th>${!showGp ? '' : `<th class="num">${d.includeSvc ? '综合成本(含工程/维修)' : '销售成本'}</th><th class="num">毛利</th><th class="num">毛利率</th>`}<th class="num">已收款</th>
+  </tr></thead><tbody>${d.customers.length ? d.customers.map(r => `<tr><td><b>${esc(r.name)}</b></td><td class="num">${r.orders}${d.includeSvc && r.svcOrders ? ` <span class="sub-t">+${r.svcOrders}售后</span>` : ''}</td><td class="num">${money(r.sales)}</td><td class="num">${r.ret ? '-' + money(r.ret) : '-'}</td><td class="num"><b>${money(r.net)}</b></td>${!showGp ? '' : `<td class="num">${money(r.cost - r.retCost + (d.includeSvc ? r.svcCost : 0))}</td><td class="num"><b class="${r.gp >= 0 ? 'pos' : 'neg'}">${money(r.gp)}</b></td><td class="num ${r.rate >= 0 ? 'pos' : 'neg'}">${r.net ? r.rate.toFixed(1) + '%' : '-'}</td>`}<td class="num">${money(r.received)}</td></tr>`).join('') : `<tr><td colspan="9"><div class="empty">${emptySvg}<p>这段时间没有销售单</p></div></td></tr>`}</tbody></table></div></div>
   <div class="card"><div class="card-head"><h3>${!showGp ? '销售订单明细' : '销售订单毛利'}</h3><span class="sub-t">${d.orders.length} 笔 · 点单号查看详情</span></div><div class="table-wrap"><table class="tbl"><thead><tr>
     <th>单号</th><th>日期</th><th>客户</th><th>状态</th><th class="num">金额</th>${!showGp ? '<th class="num">已收款</th>' : '<th class="num">销售成本</th><th class="num">毛利</th><th class="num">毛利率</th>'}
   </tr></thead><tbody>${d.orders.length ? d.orders.map(x => `<tr><td><a class="link" data-act="orderView" data-id="sales|${x.o.id}">${esc(x.o.no)}</a></td><td>${x.o.date}</td><td>${esc(partyName('sales', x.o))}</td><td>${badge(x.o.status)}</td><td class="num">${money(x.amount)}</td>${!showGp ? `<td class="num">${money(x.o.received || 0)}</td>` : `<td class="num">${money(x.cost)}</td><td class="num"><b class="${x.gp >= 0 ? 'pos' : 'neg'}">${money(x.gp)}</b></td><td class="num">${x.amount ? x.rate.toFixed(1) + '%' : '-'}</td>`}</tr>`).join('') : `<tr><td colspan="8"><div class="empty">${emptySvg}<p>这段时间没有销售单</p></div></td></tr>`}</tbody></table></div></div>`;
@@ -17563,9 +17617,10 @@ function pageCustomerReport() {
     if (f && t && f <= t) { ui.crFrom = f; ui.crTo = t; }
     ui.crCustomer = $('#crCustomer').value;
     if ($('#crWho')) ui.crWho = $('#crWho').value;
+    if ($('#crIncludeSvc')) ui.crIncludeSvc = $('#crIncludeSvc').checked;
     render();
   };
-  ['#crFrom', '#crTo', '#crCustomer', '#crWho'].forEach(k => { if ($(k)) $(k).onchange = set; });
+  ['#crFrom', '#crTo', '#crCustomer', '#crWho', '#crIncludeSvc'].forEach(k => { if ($(k)) $(k).onchange = set; });
 }
 function monthlyOperatingStats(so, sr, po, finance, personal = false) {
   const NON_OP_EXP = new Set(['采购付款', '供应商预付款', '销售退款']);
