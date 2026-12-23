@@ -277,8 +277,8 @@ function attendancePayrollGuard(old,next) {
 function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(), ctx.user ? ctx.user.name : '-', action, String(detail).slice(0, 300), ctx.ip || ''); }
 
 /* ================= 业务常量 ================= */
-const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'demandUnits', 'purchaseRequests', 'purchaseRequestLinks', 'planReceiptLinks', 'purchaseBatches', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders', 'schedules', 'todos', 'priceMonitors', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs'];
-const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders', 'outsourceOrders'];
+const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'demandUnits', 'purchaseRequests', 'purchaseRequestLinks', 'planReceiptLinks', 'purchaseBatches', 'landedCostAdjustments', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders', 'schedules', 'todos', 'priceMonitors', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs'];
+const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders', 'outsourceOrders', 'landedCostAdjustments'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
 const METHODS = ['银行转账', '现金', '支付宝', '微信', 'GCash', '承兑汇票'];
@@ -4003,6 +4003,10 @@ function voidStockDoc(ctx, id, inBomTransaction = false) {
     if (o.srcOrderKind === 'grain') fail('粮食收购生成的入库单请在「粮食收购」页面作废');
     if (o.srcOrderKind === 'eng') fail('工程单生成的出库单请在「工程结算」页面作废');
     if (o.srcOrderKind === 'repair') fail('维修领料单请在「维修工单」页面作废');
+    if (o.dir === 'in' && o.srcOrderKind === 'purchase' && o.srcOrderId) {
+      const hasAdj = list('landedCostAdjustments').some(a => a.purchaseId === o.srcOrderId && a.status !== '已作废');
+      if (hasAdj) fail('该采购单存在有效到岸成本调整单，请先撤销/冲销成本调整单后再作废入库单', 409);
+    }
     if (o.srcOrderId && ['sales', 'purchase'].includes(o.srcOrderKind || (o.dir === 'out' ? 'sales' : 'purchase'))) {
       const returns = o.dir === 'out' ? 'salesReturns' : 'purchaseReturns';
       if (list(returns).some(r => r.srcId === o.srcOrderId && r.status !== '已作废')) fail('来源订单已有退货单，请先作废退货单再作废出入库单', 409);
@@ -6264,7 +6268,7 @@ function visibleData(ctx) {
     data.salesReturns = data.salesReturns.map(o => ({ ...o, items: (o.items || []).map(({ cost, ...i }) => i) }));
     data.stockDocs = data.stockDocs.map(o => maskStockDoc(ctx, o));
     data.transferDocs = data.transferDocs.map(o => ({ ...o, items: o.items.map(({ cost, ...i }) => i) }));
-    data.stockLogs = data.stockLogs.map(({ cost, costAfter, costCents, ...l }) => l);
+    data.stockLogs = data.stockLogs.map(({ cost, costAfter, costCents, valueDelta, cogsDelta, ...l }) => l);
     data.checkDocs = data.checkDocs.map(o => ({ ...o, lines: o.lines.map(({ cost, ...l }) => l) }));
     data.engJobs = data.engJobs.map(o => ({ ...o, items: (o.items || []).map(({ cost, ...i }) => i) }));
     data.repairOrders = data.repairOrders.map(o => ({ ...o, parts: (o.parts || []).map(({ cost, ...i }) => i) }));
@@ -12178,8 +12182,9 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', preloa
         if (isOpening(l)) { if (costBegin == null && l.costAfter != null) costBegin = l.costAfter; }
         else if (!wh && whKind === 'all' && isTransfer(l)) { /* 全部仓库视图下调拨/移位抵消 */ }
         else if (['货位移位出', '货位移位入'].includes(l.kind)) { /* 仓内货位移位不计入出入库 */ }
+        else if (l.kind === '到岸成本调整' && l.valueDelta != null) { inA += Number(l.valueDelta) || 0; }
         else if (l.qty > 0) { inQ += (+l.qty || 0); inA += amt; }
-        else { outQ -= (+l.qty || 0); outA += amt; }
+        else if (l.qty < 0) { outQ -= (+l.qty || 0); outA += amt; }
       } else if (l.costAfter != null) costBegin = l.costAfter;
       if (l.costAfter != null) costEnd = l.costAfter;
     }
@@ -18246,67 +18251,166 @@ route('GET', '/api/reports/freight-history-audit', ctx => {
   return { legacyMergedOrders, untraceableBatches, mismatchedBatches };
 }, { perm: 'purchase' });
 
-// #142 已入库后补实际运费「采购到岸成本调整单」（兼容移动加权与 FIFO，区分未销库存调整与已销成本结转）
+// #142 已入库后补实际运费「采购到岸成本调整单」（兼容移动加权与 FIFO cost_layers，幂等保护，批次剩余追溯，门店隔离与脱敏）
 route('GET', '/api/landed-cost-adjustments', ctx => {
   if (!seesCost(ctx.perms)) fail('查看到岸成本调整单需要成本权限', 403);
   const scope = userStoreScope(ctx);
-  return list('landedCostAdjustments').filter(a => !scope || !a.storeId || scope.has(a.storeId)).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  return list('landedCostAdjustments').filter(a => !scope || scope.has(a.storeId || DEFAULT_WH)).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 }, { perm: 'purchase' });
 route('POST', '/api/landed-cost-adjustments', ctx => tx(() => {
   if (!seesCost(ctx.perms)) fail('创建到岸成本调整单需要成本权限', 403);
   const b = ctx.body || {};
+  const idemKey = str(b.idempotencyKey, 100);
+  if (idemKey) {
+    const prevByKey = list('landedCostAdjustments').find(a => a.idempotencyKey === idemKey && a.status !== '已作废');
+    if (prevByKey) {
+      assertStoreAllowed(ctx, prevByKey.storeId || DEFAULT_WH, '成本调整单');
+      return { ...prevByKey, idempotent: true };
+    }
+  }
   const po = get('purchases', str(b.purchaseId, 64)) || fail('采购单不存在', 404);
   if (po.status === '已作废') fail('已作废采购单不能做成本调整', 409);
-  assertStoreAllowed(ctx, po.storeId || DEFAULT_WH, '采购单');
+  const receiptDocs = list('stockDocs').filter(d => d.dir === 'in' && d.status === '正常' && d.srcOrderId === po.id);
+  const receiptDocNos = new Set(receiptDocs.map(d => d.no));
+  const effWh = receiptDocs[0]?.wh || po.demandWh || po.storeId || DEFAULT_WH;
+  const effStoreId = po.storeId || receiptDocs[0]?.storeId || effWh || DEFAULT_WH;
+  assertStoreAllowed(ctx, effStoreId, '采购单');
   const date = isDate(b.date) ? b.date : today();
   const receivedLines = (po.items || []).map(it => {
-    const recQ = Number(it.fulfilledQty ?? (po.status === '已入库' ? it.qty : 0));
-    return { it, recQ };
+    const ordQ = Math.max(0, Number(it.qty || 0));
+    const recQ = Math.min(ordQ, Number(it.fulfilledQty ?? (po.status === '已入库' ? ordQ : 0)));
+    return { it, ordQ, recQ };
   }).filter(x => x.recQ > 1e-8);
   if (!receivedLines.length) fail('该采购单尚未入库，请直接修改运费并重新分摊，无需走到岸成本调整单', 409);
   const hasActual = b.actualFreight !== undefined && b.actualFreight !== '' && b.actualFreight !== null;
-  const estFr = b.estimatedFreight !== undefined && b.estimatedFreight !== '' && b.estimatedFreight !== null ? round2(Number(b.estimatedFreight)) : round2(Number(po.landedCost || 0));
-  const actFr = hasActual ? round2(Number(b.actualFreight)) : null;
-  const delta = b.deltaAmount !== undefined && b.deltaAmount !== '' && b.deltaAmount !== null
-    ? round2(Number(b.deltaAmount))
-    : (actFr != null ? round2(actFr - estFr) : NaN);
-  if (!Number.isFinite(delta) || Math.abs(delta) < 0.01) fail('运费差额必须为非零金额（至少 0.01 元）');
-  const deltaCents = Math.round(delta * 100);
+  if (b.estimatedFreight !== undefined && b.estimatedFreight !== '' && b.estimatedFreight !== null && Number(b.estimatedFreight) < 0) fail('原预估运费不能为负数');
+  const currentEffectiveFreight = round2((Number(po.landedCost) || 0) + (Number(po.landedCostAdjusted) || 0));
+  let actFr = null, fullDelta = NaN;
+  if (hasActual) {
+    actFr = round2(Number(b.actualFreight));
+    if (!Number.isFinite(actFr) || actFr < 0) fail('实际运费不能为负数');
+    // B06：基于服务端最新有效运费计算增量；相同实际运费重复提交返回已处理记录，绝不重复加账
+    fullDelta = round2(actFr - currentEffectiveFreight);
+    if (Math.abs(fullDelta) < 0.01) {
+      const latest = list('landedCostAdjustments')
+        .filter(a => a.purchaseId === po.id && a.status !== '已作废')
+        .sort((x, y) => String(y.createdAt || '').localeCompare(String(x.createdAt || '')))[0];
+      if (latest && Math.abs((Number(latest.actualFreight) || 0) - actFr) < 0.01) {
+        return { ...latest, idempotent: true };
+      }
+      fail('实际运费与当前有效运费一致，无需调整');
+    }
+  } else if (b.deltaAmount !== undefined && b.deltaAmount !== '' && b.deltaAmount !== null) {
+    fullDelta = round2(Number(b.deltaAmount));
+    if (!Number.isFinite(fullDelta) || Math.abs(fullDelta) < 0.01) fail('运费差额必须为非零金额（至少 0.01 元）');
+    actFr = round2(currentEffectiveFreight + fullDelta);
+    if (actFr < 0) fail('调整后的实际运费不能为负数');
+  } else {
+    fail('请提供实际运费金额（actualFreight）');
+  }
+
+  // B07：按已到货比例只结转已入库部分，未到货部分留待后续到货（pendingDelta）
+  const totalOrdVal = (po.items || []).reduce((s, it) => s + Math.max(0, Number(it.qty || 0)) * Math.max(0.01, Number(it.supplierUnitPrice ?? it.price ?? 1)), 0);
+  const totalRecVal = receivedLines.reduce((s, x) => s + x.recQ * Math.max(0.01, Number(x.it.supplierUnitPrice ?? x.it.price ?? 1)), 0);
+  const recRatio = totalOrdVal > 0 ? Math.min(1, totalRecVal / totalOrdVal) : 1;
+  const appliedDeltaCents = Math.round(fullDelta * 100 * recRatio);
+  const pendingDeltaCents = Math.round(fullDelta * 100) - appliedDeltaCents;
+  const delta = +(appliedDeltaCents / 100).toFixed(2);
+  if (Math.abs(appliedDeltaCents) < 1) fail('已到货部分对应差额不足 0.01 元');
+
   const weights = receivedLines.map(x => Math.max(1, Math.round(x.recQ * Number(x.it.supplierUnitPrice ?? x.it.price ?? 1) * 100)));
-  const absSplits = gap.money.split(Math.abs(deltaCents), weights);
-  const sign = deltaCents >= 0 ? 1 : -1;
+  const absSplits = gap.money.split(Math.abs(appliedDeltaCents), weights);
+  const sign = appliedDeltaCents >= 0 ? 1 : -1;
+  const costMethod = getMeta('settings', {}).costMethod || 'avg';
+  const adjId = uid(), adjNo = nextNo({ col: 'landedCostAdjustments', prefix: 'LCA' });
   const lines = [];
   let totalInvCents = 0, totalCogsCents = 0;
+
+  // B07 批次剩余数量精确追溯：优先读 FIFO cost_layers(ref 命中本单入库单号)，否则按库存流水时间序扣减本批出库
+  const calcBatchUnsold = (p, recQ, wh) => {
+    const curWhStock = Math.max(0, Number((p.wh && p.wh[wh]) != null ? p.wh[wh] : (p.stock || 0)));
+    const matchingLayers = db.prepare('SELECT rowid, id, wh, qty, unit, ref FROM cost_layers WHERE product_id = ? AND qty > 0.0000001').all(p.id)
+      .filter(l => (receiptDocNos.has(l.ref) || l.ref === po.no) && (!wh || l.wh === wh));
+    if (costMethod === 'fifo' || matchingLayers.length) {
+      const remFromLayers = matchingLayers.reduce((s, l) => s + Math.max(0, Number(l.qty || 0)), 0);
+      return { unsoldQty: Math.min(recQ, curWhStock, round4(remFromLayers)), matchingLayers };
+    }
+    const allPLogs = list('stockLogs')
+      .filter(l => l.productId === p.id && !l.voided && l.kind !== '作废冲回' && (!wh || (l.wh || DEFAULT_WH) === wh))
+      .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || String(a.id || '').localeCompare(String(b.id || '')));
+    const firstRecIdx = allPLogs.findIndex(l => l.qty > 0 && (receiptDocNos.has(l.ref) || l.docNo === po.no));
+    if (firstRecIdx >= 0) {
+      let priorStock = 0;
+      for (let i = 0; i < firstRecIdx; i++) priorStock = Math.max(0, priorStock + (Number(allPLogs[i].qty) || 0));
+      let batchRem = 0;
+      for (let i = firstRecIdx; i < allPLogs.length; i++) {
+        const l = allPLogs[i], q = Number(l.qty) || 0;
+        if (q > 0 && (receiptDocNos.has(l.ref) || l.docNo === po.no)) {
+          batchRem += q;
+        } else if (q < 0) {
+          let out = -q;
+          const fromPrior = Math.min(priorStock, out);
+          priorStock -= fromPrior; out -= fromPrior;
+          const fromBatch = Math.min(batchRem, out);
+          batchRem -= fromBatch;
+        }
+      }
+      return { unsoldQty: Math.min(recQ, curWhStock, round4(Math.max(0, batchRem))), matchingLayers: [] };
+    }
+    return { unsoldQty: Math.min(recQ, curWhStock), matchingLayers: [] };
+  };
+
   receivedLines.forEach(({ it, recQ }, idx) => {
     const p = get('products', it.productId);
     if (!p) return;
     const lineDeltaCents = sign * absSplits[idx];
     const curStock = Math.max(0, Number(p.stock || 0));
-    const unsoldQty = Math.min(recQ, curStock);
+    const { unsoldQty, matchingLayers } = calcBatchUnsold(p, recQ, effWh);
     const soldQty = round4(Math.max(0, recQ - unsoldQty));
     const ratio = recQ > 0 ? unsoldQty / recQ : 0;
     const invCents = Math.round(lineDeltaCents * ratio);
     const cogsCents = lineDeltaCents - invCents;
+    const prevCost = Number(p.cost || 0);
+    // B10：禁止负向调整超过当前可冲减库存价值
+    if (curStock > 1e-8 && invCents < 0 && (curStock * prevCost + invCents / 100) < -0.005) {
+      fail(`商品「${p.name}」负向成本调整（¥${(invCents / 100).toFixed(2)}）超过当前库存价值（¥${(curStock * prevCost).toFixed(2)}），请重新核对`, 400);
+    }
     totalInvCents += invCents;
     totalCogsCents += cogsCents;
-    const prevCost = Number(p.cost || 0);
+    const layerDeltas = [];
     if (curStock > 1e-8 && invCents !== 0) {
-      const nextVal = Math.max(0, curStock * prevCost + invCents / 100);
-      p.cost = round6(nextVal / curStock);
-      // 同步调整 FIFO 成本层（若存在未消耗层）
-      if (Array.isArray(p.fifoLayers) && p.fifoLayers.length) {
-        const layerTotQ = p.fifoLayers.reduce((s, l) => s + Math.max(0, Number(l.qty || 0)), 0);
-        if (layerTotQ > 1e-8) {
-          const perUnitDelta = (invCents / 100) / layerTotQ;
-          p.fifoLayers = p.fifoLayers.map(l => ({ ...l, cost: round6(Math.max(0, Number(l.cost || 0) + perUnitDelta)) }));
+      // B08：真实更新 SQLite cost_layers 表（FIFO）
+      const targetLayers = matchingLayers.length
+        ? matchingLayers
+        : db.prepare('SELECT rowid, id, wh, qty, unit, ref FROM cost_layers WHERE product_id = ? AND wh = ? AND qty > 0.0000001').all(p.id, effWh);
+      if (targetLayers.length) {
+        const lqSum = targetLayers.reduce((s, l) => s + Math.max(0, Number(l.qty || 0)), 0);
+        if (lqSum > 1e-8) {
+          const perUnitDelta = (invCents / 100) / lqSum;
+          for (const l of targetLayers) {
+            const nextUnit = round6(Number(l.unit || 0) + perUnitDelta);
+            if (nextUnit < -1e-6) fail(`商品「${p.name}」FIFO 成本层调整后单价为负，请重新核对`, 400);
+            db.prepare('UPDATE cost_layers SET unit = ? WHERE rowid = ?').run(Math.max(0, nextUnit), l.rowid);
+            layerDeltas.push({ id: l.id, prevUnit: Number(l.unit || 0), newUnit: Math.max(0, nextUnit) });
+          }
         }
+      }
+      if (costMethod === 'fifo') {
+        const ls = S.layerSum.get(p.id);
+        p.cost = ls && ls.q > 1e-8 ? round6(ls.v / ls.q) : round6(Math.max(0, (curStock * prevCost + invCents / 100) / curStock));
+      } else {
+        p.cost = round6((curStock * prevCost + invCents / 100) / curStock);
       }
       put('products', p);
     }
+    // B09 & B11：金额单独存 valueDelta/cogsDelta（无成本权限自动脱敏），note 不泄露金额
     put('stockLogs', {
-      id: uid(), date, productId: p.id, wh: po.demandWh || po.storeId || DEFAULT_WH,
+      id: uid(), date, productId: p.id, wh: effWh, storeId: effStoreId,
       kind: '到岸成本调整', qty: 0, after: curStock, cost: p.cost, costAfter: p.cost,
-      docNo: po.no, note: str(b.note || `到岸成本补差 ${delta >= 0 ? '+' : ''}${delta.toFixed(2)}（库存 ${+(invCents / 100).toFixed(2)} / 已销 ${+(cogsCents / 100).toFixed(2)}）`, 200),
+      valueDelta: +(invCents / 100).toFixed(2),
+      cogsDelta: +(cogsCents / 100).toFixed(2),
+      docNo: adjNo, ref: adjNo,
+      note: str(b.note || `采购单 ${po.no} 到岸成本调整`, 200),
       operator: ctx.user.name,
     });
     lines.push({
@@ -18315,20 +18419,68 @@ route('POST', '/api/landed-cost-adjustments', ctx => tx(() => {
       delta: +(lineDeltaCents / 100).toFixed(2),
       inventoryDelta: +(invCents / 100).toFixed(2),
       cogsDelta: +(cogsCents / 100).toFixed(2),
-      prevCost, newCost: p.cost,
+      prevCost, newCost: p.cost, layerDeltas,
     });
   });
   const rec = {
-    id: uid(), no: nextNo({ col: 'landedCostAdjustments', prefix: 'LCA' }),
-    date, purchaseId: po.id, purchaseNo: po.no, batchId: po.batchId || '', storeId: po.storeId || '',
-    estimatedFreight: estFr, actualFreight: actFr != null ? actFr : round2(estFr + delta),
-    delta, inventoryDelta: +(totalInvCents / 100).toFixed(2), cogsDelta: +(totalCogsCents / 100).toFixed(2),
+    id: adjId, no: adjNo, status: '正常',
+    ...(idemKey ? { idempotencyKey: idemKey } : {}),
+    date, purchaseId: po.id, purchaseNo: po.no, batchId: po.batchId || '', storeId: effStoreId, wh: effWh,
+    estimatedFreight: currentEffectiveFreight, actualFreight: actFr,
+    delta, pendingDelta: +(pendingDeltaCents / 100).toFixed(2),
+    inventoryDelta: +(totalInvCents / 100).toFixed(2), cogsDelta: +(totalCogsCents / 100).toFixed(2),
     note: str(b.note, 200), lines, creator: ctx.user.name, createdAt: new Date().toISOString(),
   };
   put('landedCostAdjustments', rec);
   po.landedCostAdjusted = round2((Number(po.landedCostAdjusted) || 0) + delta);
   put('purchases', po);
   audit(ctx, '采购到岸成本调整', `${rec.no} ${po.no} 差额 ¥${delta.toFixed(2)}（库存 ¥${rec.inventoryDelta.toFixed(2)} / 已销 ¥${rec.cogsDelta.toFixed(2)}）`);
+  return rec;
+}), { perm: 'purchase' });
+route('POST', '/api/landed-cost-adjustments/:id/void', ctx => tx(() => {
+  if (!seesCost(ctx.perms)) fail('撤销到岸成本调整单需要成本权限', 403);
+  const rec = get('landedCostAdjustments', ctx.params.id) || fail('到岸成本调整单不存在', 404);
+  assertStoreAllowed(ctx, rec.storeId || DEFAULT_WH, '到岸成本调整单');
+  if (rec.status === '已作废') fail('该成本调整单已作废', 409);
+  const po = get('purchases', rec.purchaseId);
+  const costMethod = getMeta('settings', {}).costMethod || 'avg';
+  for (const ln of (rec.lines || [])) {
+    const p = get('products', ln.productId);
+    if (!p) continue;
+    const invDelta = Number(ln.inventoryDelta) || 0;
+    const curStock = Math.max(0, Number(p.stock || 0));
+    if (Array.isArray(ln.layerDeltas) && ln.layerDeltas.length) {
+      for (const ld of ln.layerDeltas) {
+        const diff = round6((Number(ld.newUnit) || 0) - (Number(ld.prevUnit) || 0));
+        const row = db.prepare('SELECT rowid, unit FROM cost_layers WHERE id = ?').get(ld.id);
+        if (row) db.prepare('UPDATE cost_layers SET unit = ? WHERE rowid = ?').run(round6(Math.max(0, Number(row.unit || 0) - diff)), row.rowid);
+      }
+    }
+    if (curStock > 1e-8 && invDelta !== 0) {
+      if (costMethod === 'fifo') {
+        const ls = S.layerSum.get(p.id);
+        p.cost = ls && ls.q > 1e-8 ? round6(ls.v / ls.q) : round6(Math.max(0, (curStock * Number(p.cost || 0) - invDelta) / curStock));
+      } else {
+        p.cost = round6(Math.max(0, (curStock * Number(p.cost || 0) - invDelta) / curStock));
+      }
+      put('products', p);
+    }
+    put('stockLogs', {
+      id: uid(), date: today(), productId: p.id, wh: rec.wh || rec.storeId || DEFAULT_WH, storeId: rec.storeId || DEFAULT_WH,
+      kind: '到岸成本调整', qty: 0, after: curStock, cost: p.cost, costAfter: p.cost,
+      valueDelta: round2(-invDelta), cogsDelta: round2(-(Number(ln.cogsDelta) || 0)),
+      docNo: rec.no, ref: rec.no, note: `冲销到岸成本调整 ${rec.no}`, operator: ctx.user.name,
+    });
+  }
+  rec.status = '已作废';
+  rec.voidAt = new Date().toISOString();
+  rec.voidBy = ctx.user.name;
+  put('landedCostAdjustments', rec);
+  if (po) {
+    po.landedCostAdjusted = round2((Number(po.landedCostAdjusted) || 0) - (Number(rec.delta) || 0));
+    put('purchases', po);
+  }
+  audit(ctx, '撤销到岸成本调整', `${rec.no} ${rec.purchaseNo}`);
   return rec;
 }), { perm: 'purchase' });
 route('POST', '/api/purchase-batches/:id/allocate-freight', ctx => tx(() => {
