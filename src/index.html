@@ -16659,6 +16659,8 @@ function invModal(id) {
   $('#ivAmt').oninput = calc; $('#ivRate').oninput = calc;
   calc();
   const pendingInvFiles = [];
+  let dateTouched = false;
+  if ($('#ivDate')) $('#ivDate').addEventListener('input', () => { dateTouched = true; });
   if ($('#ivAutoFile')) $('#ivAutoFile').onchange = async e => {
     const f = e.target.files?.[0]; e.target.value = ''; if (!f) return;
     if (f.size > 2 * 1024 * 1024) return toast('发票附件不能超过 2MB', 'error');
@@ -16668,7 +16670,8 @@ function invModal(id) {
       const r = await api('POST', '/api/invoices/parse-attachment', { data, name: f.name });
       if (r.invCode && !$('#ivCode').value.trim()) $('#ivCode').value = r.invCode;
       if (r.invNo && !$('#ivNo').value.trim()) $('#ivNo').value = r.invNo;
-      if (r.date && !$('#ivDate').value) $('#ivDate').value = r.date;
+      // M07：未手改日期时允许识别到的开票日期覆盖默认当天
+      if (r.date && !x && !dateTouched) $('#ivDate').value = r.date;
       if (r.amount > 0 && !$('#ivAmt').value) { $('#ivAmt').value = r.amount.toFixed(2); calc(); }
       const doneStatus = $('#ivDir').value === 'out' ? '已开具' : '已收票';
       if (r.invNo) $('#ivStatus').value = doneStatus;
@@ -16682,12 +16685,17 @@ function invModal(id) {
     ui.finTab = 'inv';
     try {
       const res = await api(x ? 'PUT' : 'POST', '/api/invoices' + (x ? '/' + x.id : ''), { ...body, ...extra });
+      const uploadErrors = [];
       if (res?.id && pendingInvFiles.length) {
-        for (const pf of pendingInvFiles) { try { await api('POST', `/api/invoices/${res.id}/files`, pf); } catch {} }
+        for (const pf of pendingInvFiles) {
+          try { await api('POST', `/api/invoices/${res.id}/files`, pf); }
+          catch (upErr) { uploadErrors.push(`${pf.name}: ${upErr.message || '上传失败'}`); }
+        }
         pendingInvFiles.length = 0;
       }
       await reload(); closeModal(); render();
-      toast(res && res.appended ? '已将所选订单追加关联到已有发票（未重复新建）' : (x ? '发票已更新' : '发票已登记'));
+      if (uploadErrors.length) toast(`发票已保存，但附件上传失败（${uploadErrors.join('；')}），请在发票列表点「附件」重试`, 'error');
+      else toast(res && res.appended ? '已将所选订单追加关联到已有发票（未重复新建）' : (x ? '发票已更新' : '发票已登记'));
     } catch (e) {
       if (!x && e?.data?.code === 'INVOICE_DUPLICATE_SAME_PARTY' && e.data.existingInvoice && linksToSend.length) {
         const ex = e.data.existingInvoice;

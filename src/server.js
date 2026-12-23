@@ -6609,9 +6609,10 @@ function saveInvoice(ctx, id) {
     const invNo = str(b.invNo ?? existing?.invNo, 60), invCode = str(b.invCode ?? existing?.invCode, 40);
     if (['已开具', '已收票'].includes(status) && !invNo) fail('登记为已开具／已收票时必须填写发票号码');
 
-    // 重复发票号智能处理：跳过已作废发票，绝不重复新建同号有效发票导致金额重复统计（#150）
+    // 重复发票号智能处理：跳过已作废发票，20位数电票按号码全局唯一（不因是否填代码绕过），跨店冲突不泄露他店单号（#150 M08）
     if (invNo) {
-      const dup = list('invoices').find(i => i.id !== id && i.status !== '已作废' && i.dir === dir && i.invNo === invNo && (i.invCode || '') === invCode);
+      const is20Digital = /^\d{20}$/.test(invNo);
+      const dup = list('invoices').find(i => i.id !== id && i.status !== '已作废' && i.dir === dir && i.invNo === invNo && (is20Digital || (i.invCode || '') === invCode));
       if (dup) {
         const dupLinks = invoiceOrderLinks(dup);
         const scope = userStoreScope(ctx);
@@ -6620,7 +6621,7 @@ function saveInvoice(ctx, id) {
           const ord = col ? get(col, l.orderId) : null;
           return ord && !scope.has(ord.storeId || ord.wh || DEFAULT_WH);
         });
-        if (dupStoreForbidden) fail(`发票号码「${invNo}」已被其他门店有效发票占用（冲突单号 ${dup.no}，状态：${dup.status}）`, 409);
+        if (dupStoreForbidden) fail('发票号码存在跨门店冲突，请核对后重试', 409);
         const sameParty = (dup.partyId && pt && dup.partyId === pt.id)
           || (!dup.partyId && !pt && dup.partyName === partyName);
         if (!sameParty) fail(`发票号码「${invNo}」已登记在其他往来单位（${dup.partyName || '-'}）名下（冲突单号 ${dup.no}，状态：${dup.status}），不能重复使用`, 409);
@@ -14744,6 +14745,9 @@ function repairDeptOf(o) {
 }
 function canSeeRepairOrder(o, ctx, visCustIds) {
   if (!o) return false;
+  // B12：门店边界优先于一切同部门共享，绝不允许跨门店查看或修改工单
+  const scope = userStoreScope(ctx);
+  if (scope && !scope.has(o.storeId || o.wh || DEFAULT_WH)) return false;
   if (allParties(ctx)) return true;
   if (o.customerId && (visCustIds ? visCustIds.has(o.customerId) : canSeeCustomer(get('customers', o.customerId), ctx))) return true;
   if (actorOwn(ctx, o.creatorId, o.creator)) return true;
@@ -14780,11 +14784,13 @@ route('POST', '/api/invoices/parse-attachment', ctx => {
   const no20M = clean.match(/(?:发票号码|Invoice\s*No\.?)\s*[:：]?\s*(\d{20})/i);
   const no8M = clean.match(/(?:发票号码|Invoice\s*No\.?)\s*[:：]?\s*(\d{8})/i);
   const dateM = clean.match(/(?:开票日期|Date)\s*[:：]?\s*(\d{4})[年\-/](\d{1,2})[月\-/](\d{1,2})/i);
-  const amtM = clean.match(/(?:价税合计|合\s*计|Total)[^\d¥￥]{0,40}[¥￥]\s*([\d,]+\.\d{2})/i);
+  // M07：优先匹配「价税合计」，避免被「不含税合计」截胡
+  const amtTotalM = clean.match(/价税合计[^\d¥￥]{0,40}[¥￥]\s*([\d,]+\.\d{2})/i);
+  const amtFallbackM = amtTotalM || clean.match(/(?:合\s*计|Total)[^\d¥￥]{0,40}[¥￥]\s*([\d,]+\.\d{2})/i);
   const invCode = codeM ? codeM[1] : '';
   const invNo = no20M ? no20M[1] : (no8M ? no8M[1] : '');
   const date = dateM ? `${dateM[1]}-${String(dateM[2]).padStart(2, '0')}-${String(dateM[3]).padStart(2, '0')}` : '';
-  const amount = amtM ? round2(Number(amtM[1].replace(/,/g, ''))) : 0;
+  const amount = amtFallbackM ? round2(Number(amtFallbackM[1].replace(/,/g, ''))) : 0;
   const recognized = !!(invNo || invCode);
   return {
     ok: true, recognized, name, mime, size: buf.length,
@@ -14792,7 +14798,7 @@ route('POST', '/api/invoices/parse-attachment', ctx => {
     message: recognized ? `已识别发票号 ${invNo || '-'}${invCode ? ' / 代码 ' + invCode : ''}` : '未从附件提取到电子文字（扫描件/图片），已保留附件，请手动核对填写'
   };
 }, { perm: 'finance' });
-// #138 客户贡献与利润率（支持纳入 0 元工程结算单与维修工单成本）
+// #138 H14：客户贡献与利润率（复用真实 orderTotal/税价/运费/优惠/币种换算，严格校验 inv.cost 脱敏与客户/个人范围）
 route('GET', '/api/reports/customer-contribution', ctx => {
   const q = ctx.query || new URLSearchParams();
   const qg = k => (typeof q.get === 'function' ? q.get(k) : q[k]) || '';
@@ -14802,64 +14808,81 @@ route('GET', '/api/reports/customer-contribution', ctx => {
   const includeService = qg('includeService') === '1' || qg('includeService') === 'true';
   const scope = userStoreScope(ctx);
   const inStore = o => !scope || scope.has(o.storeId || o.wh || DEFAULT_WH);
+  const personal = ctx.user.role !== 'admin' && !ctx.perms.has('reports.all');
+  const showCost = seesCost(ctx.perms) && !personal;
+  const fx = fxSettings();
+  const salesCur = FX.sales(fx);
+  const toSalesCur = cny => salesCur && salesCur !== 'CNY' && fx.currency?.rate > 0 ? round2(cny * Number(fx.currency.rate)) : round2(cny);
+  const canSeeOrd = o => {
+    if (!inStore(o)) return false;
+    if (personal && !isOwnOrder(o, ctx)) return false;
+    if (!allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) return false;
+    return true;
+  };
   const rows = {};
   const R = id => rows[id] || (rows[id] = { id, sales: 0, cost: 0, ret: 0, retCost: 0, received: 0, orders: 0, returns: 0, svcOrders: 0, svcRev: 0, svcCost: 0 });
   for (const o of list('sales')) {
-    if (o.status === '已作废' || o.status === '已驳回' || !inStore(o)) continue;
+    if (o.status === '已作废' || o.status === '已驳回' || !canSeeOrd(o)) continue;
     if (o.date < from || o.date > to || (cid && o.customerId !== cid)) continue;
     const r = R(o.customerId);
     r.orders++;
-    const tot = round2((o.items || []).reduce((s, i) => s + Number(i.qty || 0) * Number(i.price || 0), 0) - Number(o.discount || 0) + Number(o.freight || 0));
-    const cst = round2((o.items || []).reduce((s, i) => s + Number(i.qty || 0) * Number(i.cost || 0), 0));
+    const tot = round2(orderTotal(o));
+    const cstCny = round2((o.items || []).reduce((s, i) => s + Number(i.qty || 0) * Number(i.cost || 0), 0));
     r.sales = round2(r.sales + tot);
-    r.cost = round2(r.cost + cst);
+    r.cost = round2(r.cost + toSalesCur(cstCny));
     r.received = round2(r.received + Number(o.received || 0));
   }
   for (const o of list('salesReturns')) {
-    if (o.status === '已作废' || !inStore(o)) continue;
+    if (o.status === '已作废' || !canSeeOrd(o)) continue;
     if (o.date < from || o.date > to || (cid && o.customerId !== cid)) continue;
     const r = R(o.customerId);
     r.returns++;
-    const tot = round2((o.items || []).reduce((s, i) => s + Number(i.qty || 0) * Number(i.price || 0), 0));
-    const cst = round2((o.items || []).reduce((s, i) => s + Number(i.qty || 0) * Number(i.cost || 0), 0));
+    const tot = round2(orderTotal(o));
+    const cstCny = round2((o.items || []).reduce((s, i) => s + Number(i.qty || 0) * Number(i.cost || 0), 0));
     r.ret = round2(r.ret + tot);
-    r.retCost = round2(r.retCost + cst);
+    r.retCost = round2(r.retCost + toSalesCur(cstCny));
   }
   if (includeService) {
     for (const j of list('engJobs')) {
       if (['已作废', '已取消'].includes(j.status) || !j.customerId || !inStore(j)) continue;
+      if (!allParties(ctx) && !actorOwn(ctx, j.creatorId, j.creator) && !canSeeCustomer(get('customers', j.customerId), ctx)) continue;
+      if (personal && !actorOwn(ctx, j.creatorId, j.creator)) continue;
       const d = j.date || (j.createdAt || '').slice(0, 10);
       if (d < from || d > to || (cid && j.customerId !== cid)) continue;
       const r = R(j.customerId);
       r.svcOrders++;
       const rev = round2(Number(j.totalAmount ?? j.amount ?? 0));
       const partsCost = (j.items || []).reduce((s, i) => s + Number(i.qty || 0) * Number(i.cost || 0), 0);
-      const cst = round2(partsCost + Number(j.laborCost || 0) + Number(j.otherCost || 0));
-      r.svcRev = round2(r.svcRev + rev);
-      r.svcCost = round2(r.svcCost + cst);
+      const cstCny = round2(partsCost + Number(j.laborCost || 0) + Number(j.otherCost || 0));
+      r.svcRev = round2(r.svcRev + toSalesCur(rev));
+      r.svcCost = round2(r.svcCost + toSalesCur(cstCny));
     }
     for (const rp of list('repairOrders')) {
-      if (['已作废', '已取消'].includes(rp.status) || !rp.customerId || !inStore(rp)) continue;
+      if (['已作废', '已取消'].includes(rp.status) || !rp.customerId || !canSeeRepairOrder(rp, ctx)) continue;
+      if (personal && !actorOwn(ctx, rp.creatorId, rp.creator)) continue;
       const d = rp.date || (rp.createdAt || '').slice(0, 10);
       if (d < from || d > to || (cid && rp.customerId !== cid)) continue;
       const r = R(rp.customerId);
       r.svcOrders++;
       const rev = round2(Number(rp.totalAmount || 0));
       const partsCost = (rp.parts || []).reduce((s, i) => s + Number(i.qty || 0) * Number(i.cost || 0), 0);
-      const cst = round2(partsCost + Number(rp.commissionAmount || 0));
-      r.svcRev = round2(r.svcRev + rev);
-      r.svcCost = round2(r.svcCost + cst);
+      const cstCny = round2(partsCost + Number(rp.commissionAmount || 0));
+      r.svcRev = round2(r.svcRev + toSalesCur(rev));
+      r.svcCost = round2(r.svcCost + toSalesCur(cstCny));
     }
   }
   const customers = Object.values(rows).map(r => {
-    r.net = round2(r.sales - r.ret + (includeService ? r.svcRev : 0));
-    r.totalCost = round2(r.cost - r.retCost + (includeService ? r.svcCost : 0));
-    r.gp = round2(r.net - r.totalCost);
-    r.rate = r.net ? round2(r.gp / r.net * 100) : 0;
-    r.name = (get('customers', r.id) || {}).name || '已删除客户';
-    return r;
-  }).sort((a, b) => b.gp - a.gp || b.net - a.net);
-  return { from, to, includeService, customers };
+    const net = round2(r.sales - r.ret + (includeService ? r.svcRev : 0));
+    const name = (get('customers', r.id) || {}).name || '已删除客户';
+    if (!showCost) {
+      return { id: r.id, name, orders: r.orders, returns: r.returns, sales: r.sales, ret: r.ret, net, received: r.received, svcOrders: r.svcOrders, svcRev: r.svcRev };
+    }
+    const totalCost = round2(r.cost - r.retCost + (includeService ? r.svcCost : 0));
+    const gp = round2(net - totalCost);
+    const rate = net ? round2(gp / net * 100) : 0;
+    return { ...r, name, net, totalCost, gp, rate };
+  }).sort((a, b) => (showCost ? (b.gp - a.gp) : (b.net - a.net)) || b.net - a.net);
+  return { from, to, includeService, showCost, currency: salesCur || 'CNY', customers };
 }, { perm: ctx => ctx.perms.has('reports.all') ? 'reports.all' : 'reports' });
 route('POST', '/api/invoices/:id/files', ctx => {
   const { buf, mime, name } = parseDocFileUpload(ctx.body);
