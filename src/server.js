@@ -11527,9 +11527,78 @@ function parseImportCategoryRow(row) {
   return name;
 }
 
+function zhCatOrderNum(text) {
+  const m = /^([一二三四五六七八九十]{1,3})[、.．\s\-—_]/.exec(String(text || '').trim());
+  if (!m) return 0;
+  const d = '一二三四五六七八九', val = ch => { const i = d.indexOf(ch); return i >= 0 ? i + 1 : 0; }, t = m[1];
+  if (t === '十') return 10;
+  if (t.startsWith('十') && t.length === 2) return 10 + val(t[1]);
+  if (t.endsWith('十') && t.length === 2) return val(t[0]) * 10;
+  if (t.includes('十') && t.length === 3) { const [a, b] = t.split('十'); return val(a) * 10 + val(b); }
+  return t.length === 1 ? val(t) : 0;
+}
+function resolvePrefixMajorCat(leafName, existingTops, allowStandardSeed = true) {
+  const s = String(leafName || '').trim();
+  const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(s);
+  if (!cm) return null;
+  const codeNum = Number(cm[1]);
+  if (!(codeNum > 0)) return null;
+  const matchTop = listTop => listTop.find(t => {
+    if (t === s) return false;
+    const am = /^(\d{1,3})[、.．\s\-—_]/.exec(t);
+    if (am && Number(am[1]) === codeNum) return true;
+    return zhCatOrderNum(t) === codeNum;
+  });
+  const hitExisting = matchTop(existingTops);
+  if (hitExisting) return { top: hitExisting, autoCreateParent: false };
+  if (allowStandardSeed && Array.isArray(STANDARD_33_CATS)) {
+    const hitStd = matchTop(STANDARD_33_CATS);
+    if (hitStd) return { top: hitStd, autoCreateParent: true };
+  }
+  return null;
+}
+function rehomeCategoriesByPrefix(ctx) {
+  const b = ctx.body || {};
+  const dryRun = !!b.dryRun;
+  const s = getMeta('settings', {});
+  const products = list('products');
+  const existingRaw = [...(s.categories || []), ...products.map(p => p.category).filter(Boolean)];
+  const legacy = new Set(existingRaw);
+  const existingPaths = categoryPaths(existingRaw, legacy);
+  const existingTops = [...new Set(existingPaths.map(v => String(v || '').split('/')[0].trim()).filter(Boolean))];
+  const mapping = new Map();
+  const autoCreatedParents = new Set();
+  for (const pth of existingPaths) {
+    if (pth.includes('/')) continue;
+    const hit = resolvePrefixMajorCat(pth, [...existingTops, ...autoCreatedParents], true);
+    if (!hit) continue;
+    mapping.set(pth, `${hit.top}/${pth}`);
+    if (hit.autoCreateParent && !existingTops.includes(hit.top)) autoCreatedParents.add(hit.top);
+  }
+  const mappings = [...mapping.entries()].map(([from, to]) => ({
+    from, to, parent: to.split('/')[0],
+    affectedProducts: products.filter(p => p.category === from).length,
+  }));
+  if (dryRun || !mappings.length) {
+    return { dryRun, count: mappings.length, mappings, autoCreatedParents: [...autoCreatedParents], affectedProducts: mappings.reduce((a, x) => a + x.affectedProducts, 0) };
+  }
+  const remappedCats = existingPaths.map(c => mapping.get(c) || c);
+  const nextCats = categoryPaths([...remappedCats, ...autoCreatedParents], legacy);
+  let prodChanged = 0;
+  tx(() => {
+    for (const p of products) {
+      if (mapping.has(p.category)) { p.category = mapping.get(p.category); put('products', p); prodChanged++; }
+    }
+    s.categories = nextCats; setMeta('settings', s);
+  });
+  audit(ctx, '存量分类按编码前缀归位', `归位 ${mappings.length} 个分类，更新 ${prodChanged} 个商品`);
+  return { dryRun: false, count: mappings.length, mappings, autoCreatedParents: [...autoCreatedParents], affectedProducts: prodChanged, categories: nextCats };
+}
+
 function importCategories(ctx) {
   const b = ctx.body || {};
   const dryRun = !!b.dryRun;
+  const autoMountPrefix = b.autoMountPrefix !== false;
   const rawRows = Array.isArray(b.rows) ? b.rows : (Array.isArray(b.items) ? b.items : (Array.isArray(b.categories) ? b.categories : null));
   if (!rawRows || !rawRows.length) fail('请至少提供一条商品分类数据');
   if (rawRows.length > 2000) fail('单次最多导入 2000 行分类数据');
@@ -11539,11 +11608,14 @@ function importCategories(ctx) {
   const legacy = new Set(existingRaw);
   const existingPaths = categoryPaths(existingRaw, legacy);
   const existingSet = new Set(existingPaths);
+  const existingTops = [...new Set(existingPaths.map(v => String(v || '').split('/')[0].trim()).filter(Boolean))];
   const queuedSet = new Set();
   const seenRowPaths = new Set();
   const toAdd = [];
   const skipped = [];
   const errors = [];
+  const previewRows = [];
+  const autoCreatedParents = new Set();
 
   for (let i = 0; i < rawRows.length; i++) {
     const item = rawRows[i];
@@ -11560,6 +11632,15 @@ function importCategories(ctx) {
       errors.push({ row: rowNo, raw: rawText, reason: e.message });
       continue;
     }
+    let autoMounted = false, autoCreatedParent = false;
+    if (autoMountPrefix && !normalized.includes('/')) {
+      const hit = resolvePrefixMajorCat(normalized, [...existingTops, ...autoCreatedParents], true);
+      if (hit) {
+        normalized = `${hit.top}/${normalized}`;
+        autoMounted = true;
+        if (hit.autoCreateParent && !existingSet.has(hit.top)) { autoCreatedParent = true; autoCreatedParents.add(hit.top); }
+      }
+    }
     if (seenRowPaths.has(normalized)) {
       skipped.push({ row: rowNo, path: normalized, reason: '文件内重复' });
       continue;
@@ -11570,6 +11651,7 @@ function importCategories(ctx) {
       continue;
     }
     const parts = normalized.split('/');
+    previewRows.push({ row: rowNo, raw: rawText, path: normalized, level: parts.length, parent: parts.length > 1 ? parts.slice(0, -1).join('/') : '', autoMounted, autoCreatedParent });
     for (let k = 1; k <= parts.length; k++) {
       const anc = parts.slice(0, k).join('/');
       if (!existingSet.has(anc) && !queuedSet.has(anc)) {
@@ -11591,6 +11673,8 @@ function importCategories(ctx) {
       skippedCount: skipped.length,
       errors,
       errorCount: errors.length,
+      previewRows,
+      autoCreatedParents: [...autoCreatedParents],
     };
   }
   if (!toAdd.length && !skipped.length && errors.length) {
@@ -11742,6 +11826,7 @@ route('PUT', '/api/categories', saveCategories, { perm: 'prod.edit' });
 route('POST', '/api/categories/seed-33', seedStandardCategories, { perm: 'prod.edit' });
 route('POST', '/api/categories/migrate-legacy', migrateLegacyCategories, { perm: 'prod.edit' });
 route('POST', '/api/categories/import', importCategories, { perm: 'prod.edit' });
+route('POST', '/api/categories/rehome-by-prefix', rehomeCategoriesByPrefix, { perm: 'prod.edit' });
 route('POST', '/api/categories/batch-delete', batchDeleteCategories, { perm: 'prod.edit' });
 route('PUT', '/api/departments', ctx => namedList(ctx, { key: 'departments', col: 'employees', field: 'dept', label: '部门', unit: '名员工', empty: '未分配部门' }), { perm: 'hr' });
 
@@ -12207,10 +12292,22 @@ route('GET', '/api/reports/material-summary-year', ctx => {
           return zhNum(t) === codeNum;
         });
         if (matched) return matched;
+        const stdHit = resolvePrefixMajorCat(first, tops, true);
+        if (stdHit) return stdHit.top;
       }
     }
     return first;
   };
+  const firstActiveByProd = new Map();
+  for (const p of preloaded.products) {
+    const dates = [];
+    if (p.createdAt && /^\d{4}-\d{2}-\d{2}/.test(String(p.createdAt))) dates.push(String(p.createdAt).slice(0, 10));
+    for (const l of (preloaded.byProd.get(p.id) || [])) {
+      if (l.date && /^\d{4}-\d{2}-\d{2}/.test(String(l.date))) dates.push(String(l.date).slice(0, 10));
+    }
+    dates.sort();
+    firstActiveByProd.set(p.id, dates[0] || '');
+  }
   const months = [];
   let canCost = false;
   for (let m = 1; m <= 12; m++) {
@@ -12220,8 +12317,14 @@ route('GET', '/api/reports/material-summary-year', ctx => {
     const to = `${year}-${mm}-${String(lastDay).padStart(2, '0')}`;
     const res = computeMaterialSummary(ctx, { from, to, wh, whKind, preloaded });
     canCost = res.canCost;
+    const activeRows = res.rows.filter(r => {
+      const hasActivity = Math.abs(+r.yearBeginQ || 0) > 1e-8 || Math.abs(+r.beginQ || 0) > 1e-8 || Math.abs(+r.inQ || 0) > 1e-8 || Math.abs(+r.outQ || 0) > 1e-8 || Math.abs(+r.endQ || 0) > 1e-8 || r.checkActual != null;
+      if (hasActivity) return true;
+      const fa = firstActiveByProd.get(r.productId) || '';
+      return !fa || fa <= to;
+    });
     const catMap = new Map();
-    for (const r of res.rows) {
+    for (const r of activeRows) {
       const topCat = topCatOfServer(r.category);
       const g = catMap.get(topCat) || { topCat, itemCount: 0, beginA: 0, inA: 0, outA: 0, endA: 0 };
       g.itemCount += 1;
@@ -12237,7 +12340,7 @@ route('GET', '/api/reports/material-summary-year', ctx => {
       topCat: g.topCat, itemCount: g.itemCount,
       beginA: canCost ? g.beginA : null, inA: canCost ? g.inA : null, outA: canCost ? g.outA : null, endA: canCost ? g.endA : null,
     }));
-    months.push({ month: `${year}-${mm}`, from, to, rows: res.rows, byTopCat });
+    months.push({ month: `${year}-${mm}`, from, to, rows: activeRows, byTopCat });
   }
   return { year, wh, whKind, canCost, months };
 }, { perm: 'inv.view' });

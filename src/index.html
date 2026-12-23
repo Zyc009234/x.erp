@@ -814,6 +814,55 @@ const catParentChoices = values => catPaths(values).filter(v=>validCategoryPath(
 const defaultProdUnit = () => (db && db.settings && db.settings.defaultUnit && String(db.settings.defaultUnit).trim()) || '个';
 const catMatch = (cat, v) => cat === v || String(cat || '').startsWith(v + '/');
 const topCatOf = (cat, catList) => { const s = String(cat || '').trim(); if (!s) return '未分类'; const parts = s.split('/').map(x => x.trim()).filter(Boolean); if (!parts.length) return '未分类'; const first = parts[0]; if (parts.length > 1) return first; const all = Array.isArray(catList) ? catList : (typeof cats === 'function' ? (() => { try { return cats(); } catch { return []; } })() : []); if (!all.length) return first; const parentHits = [...new Set(all.filter(v => String(v || '').includes('/') && String(v).split('/').slice(1).map(x => x.trim()).includes(first)).map(v => String(v).split('/')[0].trim()).filter(Boolean))]; if (parentHits.length === 1) return parentHits[0]; const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(first); if (cm) { const codeNum = Number(cm[1]); if (codeNum > 0) { const zhNum = text => { const m = /^([一二三四五六七八九十]{1,3})[、.．\s\-—_]/.exec(String(text || '').trim()); if (!m) return 0; const d = '一二三四五六七八九', val = ch => { const i = d.indexOf(ch); return i >= 0 ? i + 1 : 0; }, t = m[1]; if (t === '十') return 10; if (t.startsWith('十') && t.length === 2) return 10 + val(t[1]); if (t.endsWith('十') && t.length === 2) return val(t[0]) * 10; if (t.includes('十') && t.length === 3) { const [a, b] = t.split('十'); return val(a) * 10 + val(b); } return t.length === 1 ? val(t) : 0; }; const tops = [...new Set(all.map(v => String(v || '').split('/')[0].trim()).filter(Boolean))]; const matched = tops.find(t => { if (t === first) return false; const am = /^(\d{1,3})[、.．\s\-—_]/.exec(t); if (am && Number(am[1]) === codeNum) return true; return zhNum(t) === codeNum; }); if (matched) return matched; } } return first; };
+function openCategoryTreePicker(currentPath, onPick) {
+  const canEdit = can('prod.edit');
+  const overlay = document.createElement('div');
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:10050;display:flex;align-items:center;justify-content:center;padding:16px';
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel);border:1px solid var(--border);border-radius:14px;width:min(620px,96vw);max-height:84vh;display:flex;flex-direction:column;box-shadow:0 20px 50px rgba(0,0,0,.25)';
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+  const close = () => overlay.remove();
+  let query = '';
+  const draw = () => {
+    const all = cats().filter(Boolean).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    const filtered = query ? all.filter(c => c.toLowerCase().includes(query.toLowerCase())) : all;
+    box.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--border)"><b>树形选择商品分类（点击任意一级直接选入）</b><button type="button" class="btn sm" id="ctClose">关闭</button></div>
+      <div style="padding:10px 18px;display:flex;gap:8px;align-items:center;border-bottom:1px solid var(--border)">
+        <input id="ctSearch" class="select" style="flex:1" placeholder="搜索分类名称 / 编码..." value="${esc(query)}">
+        ${canEdit ? '<button type="button" class="btn sm primary" id="ctAddRoot">+新建一级大类</button>' : ''}
+      </div>
+      <div style="padding:10px 18px;overflow:auto;flex:1">${filtered.length ? filtered.map(pth => {
+        const parts = pth.split('/'), lvl = parts.length, leaf = parts[lvl - 1], sel = pth === currentPath;
+        const pad = (lvl - 1) * 20;
+        return `<div style="display:flex;align-items:center;gap:6px;padding:6px 8px;padding-left:${8 + pad}px;border-radius:8px;${sel ? 'background:var(--primary-soft);font-weight:600' : ''}">
+          <span class="badge ${lvl === 1 ? 'blue' : lvl === 2 ? 'purple' : 'gray'} plain" style="font-size:11px">L${lvl}</span>
+          <a class="link" data-ct-pick="${esc(pth)}" style="flex:1">${esc(leaf)}${lvl > 1 ? ` <span class="sub-t" style="font-size:11px">(${esc(pth)})</span>` : ''}</a>
+          ${canEdit ? `<button type="button" class="tbtn" data-ct-sib="${esc(pth)}">+同级</button>${lvl < 3 ? `<button type="button" class="tbtn" data-ct-sub="${esc(pth)}">+下级</button>` : ''}` : ''}
+        </div>`;
+      }).join('') : '<div class="empty">暂无匹配分类</div>'}</div>`;
+    box.querySelector('#ctClose').onclick = close;
+    const sEl = box.querySelector('#ctSearch');
+    sEl.oninput = () => { query = sEl.value.trim(); draw(); sEl.focus(); };
+    box.querySelectorAll('[data-ct-pick]').forEach(a => a.onclick = () => { onPick(a.dataset.ctPick); close(); });
+    const quickAdd = async parent => {
+      if (!can('prod.edit')) return toast('需要商品编辑权限', 'error');
+      const nm = prompt(parent ? `在「${parent}」下新建下级分类名称：` : '新建一级大类名称：');
+      if (!nm || !nm.trim()) return;
+      const full = parent ? `${parent}/${nm.trim()}` : nm.trim();
+      try {
+        await api('POST', '/api/categories/import', { rows: [{ path: full }], autoMountPrefix: false });
+        await reload(); currentPath = full; draw(); toast('已新建分类：' + full);
+      } catch (e) { toast(e.message, 'error'); }
+    };
+    if (box.querySelector('#ctAddRoot')) box.querySelector('#ctAddRoot').onclick = () => quickAdd('');
+    box.querySelectorAll('[data-ct-sib]').forEach(b => b.onclick = () => { const ps = b.dataset.ctSib.split('/'); quickAdd(ps.slice(0, -1).join('/')); });
+    box.querySelectorAll('[data-ct-sub]').forEach(b => b.onclick = () => quickAdd(b.dataset.ctSub));
+  };
+  overlay.onclick = e => { if (e.target === overlay) close(); };
+  draw();
+}
+
 const catTopChoices = (list = cats()) => [...new Set(list.map(v => String(v || '').split('/')[0].trim()).filter(Boolean))];
 const catChildChoices = (parent, list = cats()) => {
   if (!parent) return [];
@@ -2195,10 +2244,11 @@ async function editEntity(type, id) {
       const topOpts = catTopChoices();
       if (curParts[0] && !topOpts.includes(curParts[0])) topOpts.unshift(curParts[0]);
       catInput.type = 'hidden';
-      catField.insertAdjacentHTML('beforeend', `<div id="pCatCascade" style="display:grid;grid-template-columns:1.2fr 1.2fr 1fr;gap:8px;margin-top:4px">
+      catField.insertAdjacentHTML('beforeend', `<div id="pCatCascade" style="display:grid;grid-template-columns:1.2fr 1.2fr 1fr auto;gap:8px;margin-top:4px">
         <select id="pCatL1" class="select"><option value="">选择大类（留空未分类）</option>${topOpts.map(x => `<option value="${esc(x)}" ${curParts[0] === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
         <input id="pCatL2" class="select" list="pCatL2List" value="${esc(curParts[1] || '')}" placeholder="二级分类（选已有或输入新建）"><datalist id="pCatL2List"></datalist>
         <input id="pCatL3" class="select" list="pCatL3List" value="${esc(curParts[2] || '')}" placeholder="三级分类（选填）"><datalist id="pCatL3List"></datalist>
+        <button type="button" class="btn sm" id="pCatTreeBtn" title="展开分类树选择任意一级或快捷新建">树形选择</button>
       </div><div class="sub-t" id="pCatPreview" style="margin-top:4px"></div>`);
       const syncCat = () => {
         const l1 = $('#pCatL1').value, l2 = $('#pCatL2').value.trim(), l3 = $('#pCatL3').value.trim();
@@ -2210,6 +2260,16 @@ async function editEntity(type, id) {
         catInput.value = full;
         $('#pCatPreview').textContent = full ? `最终分类路径：${full}（大类归集：${topCatOf(full)}）` : '未选择分类（归入未分类）；选好大类后输入小类会自动挂载到该大类下';
       };
+      if ($('#pCatTreeBtn')) $('#pCatTreeBtn').onclick = () => openCategoryTreePicker(catInput.value, picked => {
+        const ps = String(picked || '').split('/').map(x => x.trim()).filter(Boolean);
+        if (ps[0] && !$('#pCatL1').querySelector(`option[value="${ps[0].replace(/"/g, '\\"')}"]`)) {
+          $('#pCatL1').insertAdjacentHTML('beforeend', `<option value="${esc(ps[0])}">${esc(ps[0])}</option>`);
+        }
+        $('#pCatL1').value = ps[0] || '';
+        $('#pCatL2').value = ps[1] || '';
+        $('#pCatL3').value = ps[2] || '';
+        syncCat();
+      });
       $('#pCatL1').onchange = () => { syncCat(); };
       $('#pCatL2').oninput = syncCat;
       $('#pCatL3').oninput = syncCat;
