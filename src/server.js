@@ -10832,6 +10832,44 @@ const route = (method, pattern, handler, opts = {}) =>
 
 gap = require('./gap-features').createGapFeatures({ db, route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str, permKeys: PERM_KEYS, userStoreScope, canApproveRequest:canApprovePurchaseRequest, restoring:()=>pmRestoring, unitQty, nextNo, today, isDate, salesShortageDemand, saveOrder, orderAction, maskOrder, saveContract, orderTotal, needOrderApprove, contractAccess:canSeeContract, cleanSteps:cleanPurchaseSteps, shortages:pmShortages, projectAccess:(ctx,id)=>pmProject(ctx,id,true), linkPurchaseProject:(ctx,o,line,projectId,qty)=>{pmPut('business_allocations',{id:uid(),projectId,sourceType:'purchases',sourceId:o.id,sourceLine:line,qtyUnits:pmQty(qty)});pmPurchaseSync(o);}, orderAccess:(ctx,kind,o)=>{pmBusinessAccess(ctx,o);if(kind==='salesReturn' && !allParties(ctx) && !isOwnOrder(o,ctx) && !canSeeCustomer(get('customers',o.customerId),ctx))fail('无权处理该退货单',403);}, businessVisible:pmBusinessVisible, customerVisible:(ctx,o)=>allParties(ctx)||isOwnOrder(o,ctx)||canSeeCustomer(get('customers',o.customerId),ctx) });
 
+// #145 往来对账单打印后标记「已对账」（未打印不显示，支持管理员/财务撤销误打标记）
+route('POST', '/api/statements/mark-reconciled', ctx => tx(() => {
+  const b = ctx.body || {};
+  const undo = !!b.undo;
+  if (undo && ctx.user.role !== 'admin' && !ctx.perms.has('finance')) fail('撤销已对账标记需要管理员或财务权限', 403);
+  const refs = Array.isArray(b.orderRefs) ? b.orderRefs : [];
+  if (!refs.length) fail('当前对账单范围内没有可标记的订单');
+  const colMap = { sales: 'sales', purchase: 'purchases', salesReturn: 'salesReturns', purchaseReturn: 'purchaseReturns', repair: 'repairOrders' };
+  const scope = userStoreScope(ctx);
+  const nowStr = today();
+  let updated = 0;
+  for (const r of refs) {
+    const col = colMap[r?.kind];
+    const id = str(r?.id, 64);
+    if (!col || !id) continue;
+    const o = get(col, id);
+    if (!o || o.status === '已作废') continue;
+    if (scope && o.storeId && !scope.has(o.storeId)) continue;
+    if (undo) {
+      delete o.reconciledAt;
+      delete o.reconciledBy;
+    } else {
+      o.reconciledAt = nowStr;
+      o.reconciledBy = ctx.user.name;
+    }
+    put(col, o);
+    updated++;
+  }
+  if (!undo && updated > 0) {
+    put('statementPrints', {
+      id: uid(), partyName: str(b.partyName, 100), from: str(b.from, 10), to: str(b.to, 10),
+      count: updated, printedAt: new Date().toISOString(), printedBy: ctx.user.name,
+    });
+  }
+  audit(ctx, undo ? '撤销对账单已对账标记' : '打印对账单标记已对账', `${str(b.partyName, 60)} ${updated} 笔`);
+  return { ok: true, updated, undo, reconciledAt: undo ? '' : nowStr };
+}), { perm: ctx => ctx.body?.undo ? 'finance' : 'inv.print' });
+
 route('GET', '/api/ping', () => {
   const adm = S.userByName.get('admin');
   const defaultPwd = !!(adm && checkPwd(adm, 'admin123')) && !list('products').length && !list('sales').length && !list('purchases').length && !list('stockDocs').length;

@@ -2433,8 +2433,48 @@ function pageProducts() {
     {t:'库存', cls:'num', r:p => `<b>${num(p.stock)}</b>${stockText(p, p.stock) ? `<div class="sub-t">${esc(stockText(p, p.stock))}</div>` : ''}`, s:p => p.stock},
     {t:'状态', r:p => badge(...stockStatus(p))},
     ...visibleCustomColumns().map(f => ({t:f.name, r:p => esc(customText(p,f)),s:p => customText(p,f)})),
-    {t:'操作', r:p => `<div class="ops">${can('prod.edit') ? `<button class="icon-btn sm" data-act="imgView" data-id="${p.id}" title="商品图片">${ic('image')}</button>` : ''}${can('prod.edit') ? tbtn('编辑', 'edit', 'products|' + p.id) : ''}${can('inv.in') ? tbtn('入库', 'stock', 'in|' + p.id) : ''}${prodMoreItems(p).length ? tbtn('更多 ▾', 'prodMore', p.id) : ''}</div>`}
+    {t:'操作', r:p => `<div class="ops">${tbtn('查看', 'prodView', p.id)}${can('prod.edit') ? `<button class="icon-btn sm" data-act="imgView" data-id="${p.id}" title="商品图片">${ic('image')}</button>` : ''}${can('prod.edit') ? tbtn('编辑', 'edit', 'products|' + p.id) : ''}${can('inv.in') ? tbtn('入库', 'stock', 'in|' + p.id) : ''}${prodMoreItems(p).length ? tbtn('更多 ▾', 'prodMore', p.id) : ''}</div>`}
   ], bulk:{label:'商品', remove:id => '/api/products/' + id}, exp:{name:'商品列表', cols:[['商品编码', p => p.sku], ['商品名称', p => p.name], ['商品状态', p => p.archived ? '已停用' : '在用'], ['颜色', p => p.color || ''], ['品牌', p => p.brand], ['规格型号', p => p.spec], ['分类', p => p.category], ['默认货位', p => prodBin(p, META.defaultWh)], ['单位', p => p.unit], ['条码', p => p.barcode || ''], ['辅助单位', p => unitsToText(p.units)], ['默认采购单位', p => p.buyUnit || p.unit], ['默认销售单位', p => p.saleUnit || p.unit], ...(db.products.some(p => p.regNo || p.regHolder || p.manufacturer || p.regExp) ? [['注册证号', p => p.regNo || ''], ['注册人', p => p.regHolder || ''], ['生产厂家', p => p.manufacturer || ''], ['生产许可证号', p => p.prodLicense || ''], ['注册证有效期', p => p.regExp || '']] : []), ...(co ? [['供应商单价(CNY)', p => p.supplierPrice || ''], ['成本价(CNY)', p => p.cost], ...(multiFx ? [[`成本价(${sc})`, p => salesUnitCost(p.cost)]] : [])] : []), ...(sp ? [['销售价', p => p.price]] : []), ['库存', p => p.stock], ['安全库存', p => p.safety], ...customDefs().map(f => [f.name,p => customText(p,f)])]}});
+}
+
+function prodViewModal(id) {
+  const p = byId(db.products || [], id);
+  if (!p) return toast('商品不存在或无权查看', 'error');
+  const co = canCost(), sp = canSalePrice(), sc = salesCurrency();
+  const whRows = (db.warehouses || []).filter(w => !w.systemTransit).map(w => {
+    const qty = +(p.wh?.[w.id] || 0);
+    const bin = prodBin(p, w.id) || '';
+    return { name: w.name, qty, bin };
+  }).filter(x => x.qty !== 0 || x.bin);
+  const cbm = prodCbm(p);
+  const dimText = (p.packL || p.packW || p.packH) ? `${p.packL || 0} × ${p.packW || 0} × ${p.packH || 0} cm` : '';
+  const imgs = Array.isArray(p.imgs) ? p.imgs : (p.img ? [p.img] : []);
+  const customHtml = customDefs().map(f => { const v = customText(p, f); return v ? `<div><span class="sub-t">${esc(f.name)}：</span><b>${esc(v)}</b></div>` : ''; }).filter(Boolean).join('');
+  openModal(`${modalHead(`商品基本信息 · ${esc(p.name)}`)}<div class="m-body">
+    ${imgs.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">${imgs.map(k => `<img data-auth-src="/api/products/${encodeURIComponent(p.id)}/images/${encodeURIComponent(k)}" style="width:76px;height:76px;object-fit:cover;border-radius:8px;border:1px solid var(--border);cursor:pointer" data-zoom="1">`).join('')}</div>` : ''}
+    <div class="grid g2" style="gap:10px 18px;margin-bottom:12px">
+      <div><span class="sub-t">商品编码：</span><b>${esc(p.sku || '-')}</b>${p.archived ? ' <span class="badge gray">已停用</span>' : ''}</div>
+      <div><span class="sub-t">条码：</span><b>${esc(p.barcode || '-')}</b></div>
+      <div><span class="sub-t">规格型号：</span><b>${esc(p.spec || '-')}</b></div>
+      <div><span class="sub-t">颜色 / 品牌：</span><b>${esc([p.color, p.brand].filter(Boolean).join(' / ') || '-')}</b></div>
+      <div><span class="sub-t">商品分类：</span><b>${esc(p.category || '未分类')}</b> <span class="sub-t">（大类：${esc(topCatOf(p.category))}）</span></div>
+      <div><span class="sub-t">计量单位：</span><b>${esc(p.unit || '-')}</b>${(p.units || []).length ? ` <span class="sub-t">（${p.units.map(u => `1${esc(u.name)}=${u.rate}${esc(p.unit)}`).join('，')}）</span>` : ''}</div>
+      ${sp ? `<div><span class="sub-t">销售价：</span><b style="color:var(--primary)">${moneyPrice(p.price, sc)}</b></div>` : ''}
+      <div><span class="sub-t">当前总库存：</span><b>${num(p.stock || 0)} ${esc(p.unit || '')}</b>${p.safety ? ` <span class="sub-t">（安全库存 ${num(p.safety)}）</span>` : ''}</div>
+      <div><span class="sub-t">重量：</span><b>${p.weight > 0 ? `${p.weight} kg` : '-'}</b></div>
+      <div><span class="sub-t">体积 / 包装尺寸：</span><b>${cbm > 0 ? `${cbm} m³` : '-'}${dimText ? `（${esc(dimText)}）` : ''}</b></div>
+      <div><span class="sub-t">默认货架 / 货位编号：</span><b>${esc(prodBin(p, META.defaultWh) || p.defaultBin || '-')}</b></div>
+      ${co ? `<div><span class="sub-t">供应商单价 / 成本价：</span><b>${p.supplierPrice > 0 ? moneyPrice(p.supplierPrice) : '-'} / ${moneyPrice(p.cost || 0)}</b></div>` : ''}
+      ${customHtml}
+    </div>
+    ${whRows.length ? `<h4 style="margin:10px 0 6px">各仓库库存与货架 / 货位编号</h4><table class="tbl compact"><thead><tr><th>仓库</th><th>货架 / 货位编号</th><th class="num">库存数量</th></tr></thead><tbody>${whRows.map(w => `<tr><td>${esc(w.name)}</td><td>${w.bin ? badge(w.bin, 'gray plain') : '<span class="sub-t">-</span>'}</td><td class="num"><b>${num(w.qty)}</b> ${esc(p.unit || '')}</td></tr>`).join('')}</tbody></table>` : ''}
+    ${p.note ? `<p class="sub-t" style="margin-top:10px">备注：${esc(p.note)}</p>` : ''}
+  </div><div class="m-foot">
+    ${can('prod.edit') ? `<button class="btn" id="pvEditBtn">编辑商品</button>` : ''}
+    <button class="btn primary" data-act="closeModal">关闭</button>
+  </div>`, 'md');
+  loadAuthImgs($('#modal'));
+  if ($('#pvEditBtn')) $('#pvEditBtn').onclick = () => { closeModal(); ACT.edit('products|' + p.id); };
 }
 
 /* ---------- BOM（物料清单）：商品管理里每个商品可设；表头可选、可加自定义列；可导入 Excel；成本按物料逐项累加 ---------- */
@@ -6177,24 +6217,32 @@ function pageStatement() {
   ui.stBy = ui.stBy || 'sale';
   ui.stDateBy = ui.stDateBy || 'order';
   ui.stPayFilter = ui.stPayFilter || 'all';
+  ui.stRecFilter = ui.stRecFilter || 'all';
+  const matchedCust = ui.stName ? (db.customers || []).find(c => c.name === ui.stName || `${c.name} · ${c.id}` === ui.stName) : null;
+  const matchedSup = ui.stName ? (db.suppliers || []).find(s => s.name === ui.stName || `${s.name} · ${s.id}` === ui.stName) : null;
+  const stPayBtns = ui.stName && can('finance')
+    ? `${matchedCust ? `<button class="btn primary" id="stDirectRecv" data-act="partyPayment" data-id="customers|${esc(matchedCust.id)}">${ic('coin')}直接收款</button>` : ''}${matchedSup ? `<button class="btn primary" id="stDirectPay" data-act="partyPayment" data-id="suppliers|${esc(matchedSup.id)}">${ic('coin')}直接付款</button>` : ''}`
+    : '';
   $('#invCard').innerHTML = `<div class="toolbar" style="flex-wrap:wrap;gap:10px"><div class="tb-left" style="flex-wrap:wrap">
       <b>往来单位</b><input class="select" id="stName" data-combo="party" autocomplete="off" value="${esc(ui.stName || '')}" placeholder="选择或输入单位名称" style="width:200px">
       <b>期间</b><input type="date" class="select" id="stFrom" value="${ui.stFrom}" max="${today()}"><span>至</span><input type="date" class="select" id="stTo" value="${ui.stTo}" max="${today()}">
       <select class="select" id="stDateBy" title="切换应收/应付对账归期日期：按订单日期或按实际发货/入库日期"><option value="order" ${ui.stDateBy !== 'stock' ? 'selected' : ''}>按订单日期</option><option value="stock" ${ui.stDateBy === 'stock' ? 'selected' : ''}>按发货/入库日期</option></select>
       ${mo ? `<select class="select" id="stPayFilter" title="按收付款状态筛选账单，防止已收款账单重复对账"><option value="all" ${ui.stPayFilter === 'all' ? 'selected' : ''}>全部账单</option><option value="unpaid" ${ui.stPayFilter === 'unpaid' ? 'selected' : ''}>仅未结清（隐藏已收款）</option><option value="paid" ${ui.stPayFilter === 'paid' ? 'selected' : ''}>仅已收款 / 已付款</option></select>` : ''}
+      <select class="select" id="stRecFilter" title="按打印对账状态筛选（打印过对账单的订单标记为已对账）"><option value="all" ${ui.stRecFilter === 'all' ? 'selected' : ''}>全部对账状态</option><option value="unreconciled" ${ui.stRecFilter === 'unreconciled' ? 'selected' : ''}>仅未对账</option><option value="reconciled" ${ui.stRecFilter === 'reconciled' ? 'selected' : ''}>仅已对账</option></select>
       ${mo ? `<select class="select" id="stBy" title="按售价计：出库单填了出库单价的用出库单价，没填的用商品售价"><option value="sale" ${ui.stBy === 'sale' ? 'selected' : ''}>出库按售价计</option><option value="cost" ${ui.stBy === 'cost' ? 'selected' : ''}>出库按成本计</option></select>` : ''}
       <button class="btn sm primary" id="stGo">${ic('search')}查询</button></div>
-    <div class="tb-right">${ui.stName ? (can('inv.print') ? `<button class="btn" data-act="stPrint">${ic('printer')}打印对账单</button>` : '') + (can('inv.export') ? `<button class="btn" data-act="stExport">${ic('download')}导出</button>` : '') : ''}</div></div>
+    <div class="tb-right">${stPayBtns}${ui.stName ? (can('inv.print') ? `<button class="btn" data-act="stPrint">${ic('printer')}打印对账单</button>` : '') + (can('inv.export') ? `<button class="btn" data-act="stExport">${ic('download')}导出</button>` : '') : ''}</div></div>
     <div id="stBody" style="padding:0 20px 20px"></div>`;
   const go = () => {
     const n = $('#stName').value.trim(), f = $('#stFrom').value, t = $('#stTo').value;
     if (!n||duplicates.has(n)) return toast('请选择往来单位', 'error');
     if (!f || !t || f > t) return toast('起止日期不正确', 'error');
-    Object.assign(ui, {stName:n, stFrom:f, stTo:t, stBy:$('#stBy') ? $('#stBy').value : 'cost', stDateBy:$('#stDateBy') ? $('#stDateBy').value : 'order', stPayFilter:$('#stPayFilter') ? $('#stPayFilter').value : 'all'}); render();
+    Object.assign(ui, {stName:n, stFrom:f, stTo:t, stBy:$('#stBy') ? $('#stBy').value : 'cost', stDateBy:$('#stDateBy') ? $('#stDateBy').value : 'order', stPayFilter:$('#stPayFilter') ? $('#stPayFilter').value : 'all', stRecFilter:$('#stRecFilter') ? $('#stRecFilter').value : 'all'}); render();
   };
   $('#stGo').onclick = go; mountPartyNameCombo($('#stName'),names,go);
   if ($('#stDateBy')) $('#stDateBy').onchange = () => { ui.stDateBy = $('#stDateBy').value; if (ui.stName) render(); };
   if ($('#stPayFilter')) $('#stPayFilter').onchange = () => { ui.stPayFilter = $('#stPayFilter').value; if (ui.stName) render(); };
+  if ($('#stRecFilter')) $('#stRecFilter').onchange = () => { ui.stRecFilter = $('#stRecFilter').value; if (ui.stName) render(); };
   if (!ui.stName) { $('#stBody').innerHTML = `<div class="empty">${emptySvg}<p>选一个往来单位（供货商、客户或领用部门），列出期间内的收发货明细，可打印给对方核对盖章</p></div>`; return; }
   $('#stBody').innerHTML = statementHtml(ui.stName, ui.stFrom, ui.stTo, mo, false);
 }
@@ -6211,11 +6259,23 @@ function statementHtml(name, from, to, mo, print) {
     if (!print && o.srcOrderId && ORD[o.srcOrderKind]) return `<a class="link" data-act="orderView" data-id="${esc(o.srcOrderKind)}|${esc(o.srcOrderId)}">${esc(o.srcOrderNo)}</a>`;
     return esc(o.srcOrderNo);
   };
+  const _recOrder = (kind, id) => {
+    if (!kind || !id) return null;
+    const col = kind === 'sales' ? 'sales' : kind === 'purchase' ? 'purchases' : kind === 'salesReturn' ? 'salesReturns' : kind === 'purchaseReturn' ? 'purchaseReturns' : kind === 'repair' ? 'repairOrders' : '';
+    return col ? (db[col] || []).find(x => x.id === id) || null : null;
+  };
+  const _recBadge = (ord, pr) => {
+    if (!ord || !ord.reconciledAt) return '';
+    return pr ? '（已对账）' : ` <span class="badge green plain" title="已打印对账：${esc(ord.reconciledAt)} · ${esc(ord.reconciledBy || '')}">已对账</span>`;
+  };
+  const recFilter = ui.stRecFilter || 'all';
+  const matchRec = ord => recFilter === 'all' ? true : (recFilter === 'reconciled' ? !!(ord && ord.reconciledAt) : !(ord && ord.reconciledAt));
+  const shownLines = d.lines.filter(x => matchRec(_recOrder(x.o.srcOrderKind, x.o.srcOrderId)));
   const _invCell = (im, pr) => typeof statementInvCell === 'function' ? statementInvCell(im, pr) : '—';
-  const tbl = d.lines.length ? `<table class="${cls}"><thead><tr><th>销售/订单日期</th><th>出/入库日期</th><th>单号</th><th>关联单号</th><th>类型</th><th>商品</th><th>规格型号</th><th>单位</th><th class="num r">收货数量</th><th class="num r">发货数量</th>${mo ? '<th class="num r">单价</th><th class="num r">金额</th><th>收款状态</th>' : ''}<th>开票状态</th><th>备注</th></tr></thead><tbody>
-    ${d.lines.map(x => `<tr><td>${esc(x.orderDate || '—')}</td><td>${esc(x.stockDate || x.o.date)}</td><td>${print ? esc(x.o.no) : `<a class="link" data-act="docView" data-id="${x.o.id}">${esc(x.o.no)}</a>`}</td><td>${refCell(x.o)}</td><td>${esc(x.o.type)}</td><td>${esc(x.p.name)}</td><td>${esc(x.p.spec || '')}</td><td class="c">${esc(x.unit)}</td>
-      <td class="num r">${x.inQ || ''}</td><td class="num r">${x.outQ || ''}</td>${mo ? `<td class="num r">${money(x.price,x.currency)}</td><td class="num r">${money(x.amount,x.currency)}</td><td>${_payCell(x.payMeta, print, x.payMeta?.currency || x.currency)}</td>` : ''}<td>${_invCell(x.invMeta, print)}</td><td>${esc([x.i.note, snText(x.i.serials)].filter(Boolean).join('；'))}</td></tr>`).join('')}
-    <tr><td colspan="8" class="r"><b>合计</b></td><td class="num r"><b>${T('inQ') || ''}</b></td><td class="num r"><b>${T('outQ') || ''}</b></td>${mo ? `<td></td><td class="num r"><b>${money(sum(d.lines,x=>convertCurrency(x.amount,x.currency,'CNY')),'CNY')}（折合 CNY）</b></td><td></td>` : ''}<td></td><td>${mo && inA && outA ? `收货 ${money(inA,'CNY')} / 发货 ${money(outA,ui.stBy==='sale'?salesCurrency():'CNY')}` : ''}</td></tr></tbody></table>`
+  const tbl = shownLines.length ? `<table class="${cls}"><thead><tr><th>销售/订单日期</th><th>出/入库日期</th><th>单号</th><th>关联单号</th><th>类型</th><th>商品</th><th>规格型号</th><th>单位</th><th class="num r">收货数量</th><th class="num r">发货数量</th>${mo ? '<th class="num r">单价</th><th class="num r">金额</th><th>收款状态</th>' : ''}<th>开票状态</th><th>备注</th></tr></thead><tbody>
+    ${shownLines.map(x => { const rOrd = _recOrder(x.o.srcOrderKind, x.o.srcOrderId); return `<tr><td>${esc(x.orderDate || '—')}</td><td>${esc(x.stockDate || x.o.date)}</td><td>${print ? esc(x.o.no) : `<a class="link" data-act="docView" data-id="${x.o.id}">${esc(x.o.no)}</a>`}</td><td>${refCell(x.o)}${_recBadge(rOrd, print)}</td><td>${esc(x.o.type)}</td><td>${esc(x.p.name)}</td><td>${esc(x.p.spec || '')}</td><td class="c">${esc(x.unit)}</td>
+      <td class="num r">${x.inQ || ''}</td><td class="num r">${x.outQ || ''}</td>${mo ? `<td class="num r">${money(x.price,x.currency)}</td><td class="num r">${money(x.amount,x.currency)}</td><td>${_payCell(x.payMeta, print, x.payMeta?.currency || x.currency)}</td>` : ''}<td>${_invCell(x.invMeta, print)}</td><td>${esc([x.i.note, snText(x.i.serials)].filter(Boolean).join('；'))}</td></tr>`; }).join('')}
+    <tr><td colspan="8" class="r"><b>合计</b></td><td class="num r"><b>${sum(shownLines, x => x.inQ) || ''}</b></td><td class="num r"><b>${sum(shownLines, x => x.outQ) || ''}</b></td>${mo ? `<td></td><td class="num r"><b>${money(sum(shownLines,x=>convertCurrency(x.amount,x.currency,'CNY')),'CNY')}（折合 CNY）</b></td><td></td>` : ''}<td></td><td>${mo && inA && outA ? `收货 ${money(inA,'CNY')} / 发货 ${money(outA,ui.stBy==='sale'?salesCurrency():'CNY')}` : ''}</td></tr></tbody></table>`
     : `<p class="sub-t" style="padding:12px 0">期间内没有和「${esc(name)}」符合当前筛选条件的出入库单（只统计已生效的单据，单据上的往来单位要和这里一致）。</p>`;
   const filterTag = payFilter === 'unpaid' ? ' · 仅未结清' : payFilter === 'paid' ? ' · 仅已收/已付' : '';
   const acc = mo ? d.acc.map(a => {
@@ -6258,6 +6318,27 @@ function stPrint() {
   <div class="s-sign"><span>经办人：${esc(ME.name)}　日期：${today()}</span><span>经办人：　　　　日期：</span></div>
   <div class="foot">打印时间：${fmtTime(new Date())}</div>`;
   printFrame('往来对账单 ' + ui.stName, body, 'a4');
+  // #145 打印对账单后持久化标记本次覆盖订单为「已对账」
+  try {
+    const d = statementData(ui.stName, ui.stFrom, ui.stTo, ui.stBy, ui.stDateBy, pf);
+    const refMap = new Map();
+    for (const x of (d.lines || [])) {
+      if (x.o?.srcOrderKind && x.o?.srcOrderId) refMap.set(`${x.o.srcOrderKind}|${x.o.srcOrderId}`, { kind: x.o.srcOrderKind, id: x.o.srcOrderId });
+    }
+    for (const a of (d.acc || [])) {
+      for (const e of (a.ev || [])) {
+        if (e.orderId && e.orderKind) refMap.set(`${e.orderKind}|${e.orderId}`, { kind: e.orderKind, id: e.orderId });
+      }
+    }
+    for (const r of (d.repairLines || [])) {
+      if (r.id) refMap.set(`repair|${r.id}`, { kind: 'repair', id: r.id });
+    }
+    const orderRefs = [...refMap.values()];
+    if (orderRefs.length) {
+      api('POST', '/api/statements/mark-reconciled', { partyName: ui.stName, from: ui.stFrom, to: ui.stTo, orderRefs })
+        .then(() => reload().then(() => render())).catch(() => {});
+    }
+  } catch {}
 }
 function stExport() {
   const _payMeta = (k, o) => typeof statementPayMeta === 'function' ? statementPayMeta(k, o) : null;
@@ -21270,7 +21351,7 @@ const A = {
       ['商品编码', '商品名称', '单位', '销售数量', ...(mo ? ['销售金额'] : []), ...(P ? ['采购数量', ...(mo ? ['采购金额'] : [])] : []), '入库数量', ...(co ? ['入库金额'] : []), '出库数量', ...(mo ? ['出库金额'] : [])],
       L.rows.map(r => { const p = prodOf(r.pid); return [p.sku, p.name, p.unit, r.sq, ...(mo ? [r.sa.toFixed(2)] : []), ...(P ? [r.pq, ...(mo ? [r.pa.toFixed(2)] : [])] : []), r.iq, ...(co ? [r.ia.toFixed(2)] : []), r.oq, ...(mo ? [r.oa.toFixed(2)] : [])]; })); },
   productionNew: id => productionNew(id), productionView: id => productionView(id), productionIssue: id => productionExecute(id, 'issue'), productionComplete: id => productionExecute(id, 'complete'), productionCancel: id => productionCancel(id), productionDel: id => { const o = byId(db.productionOrders || [], id); confirmBox(`确定删除生产订单「${esc(o && o.no || '')}」吗？`, () => mutate('DELETE', '/api/production-orders/' + id, undefined, '生产订单已删除')); },
-  bomOpen: id => { closeModal(); bomModal(id); }, bomTransform: id => { closeModal(); bomTransformModal(id); }, prodMore: (id, el) => { const p = byId(db.products, id); if (p) popMenu(el, prodMoreItems(p)); }, prodStockDocs: id => { closeModal(); prodStockDocs(id); }, bomImport: () => bomImport(),
+  bomOpen: id => { closeModal(); bomModal(id); }, bomTransform: id => { closeModal(); bomTransformModal(id); }, prodView: id => prodViewModal(id), prodMore: (id, el) => { const p = byId(db.products, id); if (p) popMenu(el, prodMoreItems(p)); }, prodStockDocs: id => { closeModal(); prodStockDocs(id); }, bomImport: () => bomImport(),
   partyMore: (id, el) => { const [type, pid] = id.split('|'), isC = type === 'customers', kind = isC ? 'sales' : 'purchase'; popMenu(el, [isC && ['跟进记录', 'followup', pid], can('finance') && [isC ? '登记收款' : '登记付款', 'partyPayment', id], can(kind) && ['专属价', 'priceManage', id], ['删除', 'del', id, 'danger-text']].filter(Boolean)); },
   costAdjust: id => costAdjust(id),
   acctTrDel: id => confirmBox('确定删除这条转账记录吗？两个账户的余额会恢复。', () => mutate('DELETE', '/api/acct-transfers/' + id, undefined, '已删除')),
