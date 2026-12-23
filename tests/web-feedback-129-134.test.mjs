@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { start } from './helpers/open-api.mjs';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const HTML = fs.readFileSync(path.join(ROOT, 'src/index.html'), 'utf8');
+
+test('Batch 6 (#129-#134): round-off, farm-log payroll sync, grain invoice link, contract columns, party pool & pager jump', async () => {
+  const h = await start();
+  try {
+    await h.ok('PUT', '/api/settings', { modules: ['inventory', 'products', 'sales', 'purchase', 'finance', 'parties', 'grain', 'agri', 'field', 'farm', 'contracts', 'hr', 'invoices'], agriApproval: { grain: false, farm: false } });
+
+    // #130: Grain round-off preview API
+    const rYuan = await h.ok('POST', '/api/grain/round-off-preview', { amount: 1234.78, mode: 'yuan' });
+    assert.equal(rYuan.payable, 1234);
+    assert.equal(rYuan.roundOff, 0.78);
+
+    const rJiao = await h.ok('POST', '/api/grain/round-off-preview', { amount: 1234.78, mode: 'jiao' });
+    assert.equal(rJiao.payable, 1234.7);
+    assert.equal(rJiao.roundOff, 0.08);
+
+    const rTen = await h.ok('POST', '/api/grain/round-off-preview', { amount: 1234.78, mode: 'ten' });
+    assert.equal(rTen.payable, 1230);
+    assert.equal(rTen.roundOff, 4.78);
+
+    // #131: Farm log payroll reverse sync API
+    const emp = await h.ok('POST', '/api/employees', { name: '临工测试张', role: '临工', status: '临工', phone: '13800001111' });
+    const fl = await h.ok('POST', '/api/farm-logs', {
+      date: '2026-12-23', crop: '水稻', project: '26水稻', task: '秋收打谷',
+      workers: [{ employeeId: emp.id, name: '临工测试张', hours: 8, overtimeHours: 0, wage: 200 }]
+    });
+    const syncRes = await h.ok('POST', '/api/farm-logs/sync-payroll', {
+      farmLogId: fl.id,
+      workers: [{ employeeId: emp.id, name: '临工测试张', hours: 8, overtimeHours: 2, wage: 270 }]
+    });
+    assert.equal(syncRes.ok, true);
+    assert.equal(syncRes.changed, 1);
+    assert.equal(syncRes.laborCost, 270);
+
+    // #132: Grain order linked to invoice
+    const prod = await h.ok('POST', '/api/products', { name: '测试玉米', unit: 'kg', price: 3, cost: 2.5 });
+    const whs = (await h.ok('GET', '/api/data')).data.warehouses;
+    const gDoc = await h.ok('POST', '/api/graindocs', {
+      dir: 'in', date: '2026-12-23', farmerName: '测试农户A', productId: prod.id,
+      wh: whs[0].id, grossWeight: 1500, tareWeight: 500, moisture: 14, stdMoisture: 14, impurity: 0, unitPrice: 2.5
+    });
+    const inv = await h.ok('POST', '/api/invoices', {
+      dir: 'in', invType: '增值税普通发票', date: '2026-12-23', status: '已收票',
+      invNo: 'GR-INV-001', partyName: '测试农户A', amount: gDoc.totalAmount, taxRate: 9,
+      orderKind: 'grain', orderId: gDoc.id
+    });
+    assert.equal(inv.orderKind, 'grain');
+    assert.equal(inv.orderId, gDoc.id);
+
+    // #133: Contract layout.columns persisted on contract itself
+    const ct = await h.ok('POST', '/api/contracts', {
+      title: '双栏测试合同', kind: '通用合同', partyName: '测试甲方',
+      amount: 10000, date: '2026-12-23', status: '执行中', content: '第一条 测试内容',
+      layout: { columns: 2 }
+    });
+    assert.equal(ct.layout?.columns, 2);
+
+    // UI static checks for #129, #130, #131, #132, #133, #134
+    assert.match(HTML, /partyPool\s*=\s*\(col,\s*opts/, '#129 partyPool supports opts');
+    assert.match(HTML, /data-ptoggle-cust/, '#129 purchase party combo has role-only toggle');
+    assert.match(HTML, /id="gpRound"/, '#130 grainPay auto round-off UI');
+    assert.match(HTML, /id="flSave"[\s\S]{0,60}'xl'\)/, '#131 farmLogModal uses xl width');
+    assert.match(HTML, /data-act="grainInv"/, '#132 grainView has register invoice button');
+    assert.match(HTML, /id="ctCols"/, '#133 contract edit form has layout columns select');
+    assert.match(HTML, /data-pg-jump/, '#134 universal pager has page jump input');
+    assert.match(HTML, /title="回到首页">首页<\/button>/, '#134 universal pager has first button');
+    assert.match(HTML, /title="跳到末页">末页<\/button>/, '#134 universal pager has last button');
+  } finally {
+    await h.close();
+  }
+});

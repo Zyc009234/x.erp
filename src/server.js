@@ -10832,6 +10832,47 @@ const route = (method, pattern, handler, opts = {}) =>
 
 gap = require('./gap-features').createGapFeatures({ db, route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str, permKeys: PERM_KEYS, userStoreScope, canApproveRequest:canApprovePurchaseRequest, restoring:()=>pmRestoring, unitQty, nextNo, today, isDate, salesShortageDemand, saveOrder, orderAction, maskOrder, saveContract, orderTotal, needOrderApprove, contractAccess:canSeeContract, cleanSteps:cleanPurchaseSteps, shortages:pmShortages, projectAccess:(ctx,id)=>pmProject(ctx,id,true), linkPurchaseProject:(ctx,o,line,projectId,qty)=>{pmPut('business_allocations',{id:uid(),projectId,sourceType:'purchases',sourceId:o.id,sourceLine:line,qtyUnits:pmQty(qty)});pmPurchaseSync(o);}, orderAccess:(ctx,kind,o)=>{pmBusinessAccess(ctx,o);if(kind==='salesReturn' && !allParties(ctx) && !isOwnOrder(o,ctx) && !canSeeCustomer(get('customers',o.customerId),ctx))fail('无权处理该退货单',403);}, businessVisible:pmBusinessVisible, customerVisible:(ctx,o)=>allParties(ctx)||isOwnOrder(o,ctx)||canSeeCustomer(get('customers',o.customerId),ctx) });
 
+// #130 通用自动抹零计算辅助（支持按分/按角/按元自动计算抹零金额，用于粮食收购支付与运输结算）
+function calcAutoRoundOff(dueAmount, mode) {
+  const due = round2(Number(dueAmount) || 0);
+  if (due <= 0) return { payable: 0, roundOff: 0 };
+  if (mode === 'yuan') { const p = Math.floor(due); return { payable: p, roundOff: round2(due - p) }; }
+  if (mode === 'jiao') { const p = Math.floor(due * 10) / 10; return { payable: round2(p), roundOff: round2(due - p) }; }
+  if (mode === 'ten') { const p = Math.floor(due / 10) * 10; return { payable: round2(p), roundOff: round2(due - p) }; }
+  return { payable: due, roundOff: 0 };
+}
+route('POST', '/api/grain/round-off-preview', ctx => {
+  const b = ctx.body || {};
+  return calcAutoRoundOff(b.amount, str(b.mode, 16) || 'yuan');
+}, { perm: ctx => ctx.perms.has('finance') ? 'finance' : 'inv.view' });
+
+// #131 工资调整反向回写关联农事记录与项目成本
+route('POST', '/api/farm-logs/sync-payroll', ctx => tx(() => {
+  const b = ctx.body || {};
+  const farmLogId = str(b.farmLogId, 64);
+  const log = get('farmLogs', farmLogId) || fail('农事记录不存在', 404);
+  const updates = Array.isArray(b.workers) ? b.workers : [];
+  if (!updates.length) fail('请提供需要回写的用工工资明细');
+  const workers = Array.isArray(log.workers) ? log.workers : [];
+  let changed = 0;
+  for (const u of updates) {
+    let target = workers.find(w => (u.employeeId && w.employeeId === u.employeeId) || (u.name && w.name === u.name));
+    if (!target) {
+      target = { employeeId: str(u.employeeId, 64), name: str(u.name, 40), hours: 0, overtimeHours: 0, wage: 0 };
+      workers.push(target);
+    }
+    if (u.hours != null && Number.isFinite(Number(u.hours))) target.hours = Number(u.hours);
+    if (u.overtimeHours != null && Number.isFinite(Number(u.overtimeHours))) target.overtimeHours = Number(u.overtimeHours);
+    if (u.wage != null && Number.isFinite(Number(u.wage))) target.wage = round2(Number(u.wage));
+    changed++;
+  }
+  log.workers = workers;
+  log.laborCost = round2(workers.reduce((s, w) => s + (Number(w.wage) || 0), 0));
+  put('farmLogs', log);
+  audit(ctx, '工资回写农事记录', `${log.no || log.id} 更新 ${changed} 人，合计人工 ¥${log.laborCost}`);
+  return { ok: true, changed, laborCost: log.laborCost, farmLog: log };
+}), { perm: ctx => ctx.perms.has('hr') ? 'hr' : 'finance' });
+
 route('GET', '/api/ping', () => {
   const adm = S.userByName.get('admin');
   const defaultPwd = !!(adm && checkPwd(adm, 'admin123')) && !list('products').length && !list('sales').length && !list('purchases').length && !list('stockDocs').length;
@@ -15614,7 +15655,10 @@ function saveContract(ctx, id, noTx = false) {
       amount, date: isDate(b.date) ? b.date : (old ? old.date : today()),
       startDate: isDate(b.startDate) ? b.startDate : '', endDate: isDate(b.endDate) ? b.endDate : '',
       status: ['草稿', '执行中', '已完成', '已终止'].includes(b.status) ? b.status : (old ? old.status : '执行中'),
-      tplId: str(b.tplId, 64), content, note: str(b.note, 300)
+      tplId: str(b.tplId, 64), content, note: str(b.note, 300),
+      layout: (b.layout && typeof b.layout === 'object')
+        ? { ...(old?.layout || {}), columns: [1, 2, 3].includes(Number(b.layout.columns)) ? Number(b.layout.columns) : (old?.layout?.columns || 1) }
+        : (old?.layout || undefined)
     };
     if(rec.sourceSnapshot)rec.contentHash=gap.hash(rec.content);
     put('contracts', rec); audit(ctx, old ? '修改合同' : '新建合同', `${rec.no} ${rec.title}`); return gap?gap.maskContract(ctx,rec):rec;
