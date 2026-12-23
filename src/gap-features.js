@@ -154,7 +154,13 @@ exports.createGapFeatures = function (d) {
     const prior=docs.flatMap(x=>x.items||[]).filter(x=>x.sourceLineId?x.sourceLineId===line.lineId:x.sourceLine===index), used=prior.reduce((a,x)=>a+(x.bundleProductId?(+x.bundleQty||0):x.qty),0)+currentQty;
     if(used+qty>line.qty+1e-8)fail('税价明细不允许超量履约');
     const out={...line.tax};
-    for(const key of ['grossCents','netCents','taxCents','deductibleCents','inventoryCents','freightGrossCents','freightNetCents'])out[key]=line.tax[key]==null?null:money.portion(line.tax[key],used+qty,line.qty)-money.portion(line.tax[key],used,line.qty);
+    for(const key of ['grossCents','netCents','taxCents','deductibleCents','inventoryCents','freightGrossCents','freightNetCents','landedCents'])out[key]=line.tax[key]==null?null:money.portion(line.tax[key],used+qty,line.qty)-money.portion(line.tax[key],used,line.qty);
+    if(Array.isArray(line.freightByLeg)&&line.freightByLeg.length){
+      out.freightByLeg=line.freightByLeg.map(lg=>{
+        const c=money.portion(lg.cents||0,used+qty,line.qty)-money.portion(lg.cents||0,used,line.qty);
+        return {...lg,cents:c,amount:+(c/100).toFixed(2)};
+      });
+    }
     out.taxCents=out.netCents==null?null:out.grossCents-out.netCents;out.deductibleCents=out.deductible?(out.taxCents||0):0;out.inventoryCents=out.grossCents-out.deductibleCents;
     return out;
   }
