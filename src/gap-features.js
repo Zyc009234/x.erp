@@ -167,7 +167,7 @@ exports.createGapFeatures = function (d) {
   function request(ctx,scope,work) {
     const key=str(ctx.body.idempotencyKey,100);if(key.length<8)fail('需要 8～100 位幂等键');
     const id=hash([ctx.user.id,scope,key]), digest=hash(ctx.body);
-    return tx(()=>{const old=get('gapRequests',id);if(old){if(old.hash!==digest)fail('幂等键内容冲突',409);const r=old.result;if(r?.sourceSnapshot){const sale=get('sales',r.orderId);if(!sale||!d.customerVisible(ctx,sale)||!d.businessVisible(ctx,sale))fail('来源访问权限已变化',403);return maskContract(ctx,r);}if(r?.customerId&&(!d.customerVisible(ctx,r)||!d.businessVisible(ctx,r)))fail('客户访问权限已变化',403);if(scope.startsWith('purchase-request-save')||scope.startsWith('purchase-request-action')){const current=get('purchaseRequests',r.id);if(!current||!requestVisible(ctx,current))fail('申请访问权限已变化',403);}return r;}const result=work();put('gapRequests',{id,hash:digest,result,scope,userId:ctx.user.id,at:new Date().toISOString()});return result;});
+    return tx(()=>{const old=get('gapRequests',id);if(old){if(old.hash!==digest)fail('幂等键内容冲突',409);const r=old.result;if(r?.sourceSnapshot){const sale=get('sales',r.orderId);if(!sale||!d.customerVisible(ctx,sale)||!d.businessVisible(ctx,sale))fail('来源访问权限已变化',403);return maskContract(ctx,r);}if(r?.customerId&&(!d.customerVisible(ctx,r)||!d.businessVisible(ctx,r)))fail('客户访问权限已变化',403);if(scope.startsWith('purchase-request-save')||scope.startsWith('purchase-request-action')){const current=get('purchaseRequests',r.id);if(!current||!requestVisible(ctx,current))fail('申请访问权限已变化',403);return reqView(ctx,current);}if(scope==='purchase-request-convert'&&r&&d.maskOrder){const orders=(r.orders||[r]).map(po=>{const cur=get('purchases',po.id);return cur?d.maskOrder(ctx,'purchase',cur):d.maskOrder(ctx,'purchase',po);});return r.orders?{...r,orders,...orders[0]}:orders[0];}return r;}const result=work();put('gapRequests',{id,hash:digest,result,scope,userId:ctx.user.id,at:new Date().toISOString()});return result;});
   }
   function checkVersion(o,b){if(b.version!==o.version)fail('记录已变化，请刷新',409);}
   const reqPerm=ctx=>ctx.perms.has('purchase')?'purchase':ctx.perms.has('purchase.request.approve')?'purchase.request.approve':'purchase.request';
@@ -413,17 +413,23 @@ exports.createGapFeatures = function (d) {
       if(!converted)fail(`「${p.name}」本次数量不能用商品可用单位精确表示，请调整数量`);
       let finalPrice, priceSource=str(x.priceSource,32)||'manual', zeroPriceReason=str(x.zeroPriceReason,120);
       const hasExplicitPrice=confirmMode||('price' in x);
+      const explicitPriceUnit=str(x.priceUnit||'',32);
+      const priceIsBaseUnit=x.priceMode==='base'||(explicitPriceUnit&&explicitPriceUnit===p.unit)||(confirmMode&&x.priceMode!=='pack'&&explicitPriceUnit!==converted.unit);
       if(hasExplicitPrice){
         if(x.price===''||x.price==null)fail(`请先确认「${p.name}」的供应商单价后再转采购；如为真实赠品请填 0 并填写零价原因`);
-        finalPrice=Number(x.price);
-        if(!Number.isFinite(finalPrice)||finalPrice<0)fail(`「${p.name}」采购单价格式不正确`);
-        if(finalPrice===0&&!zeroPriceReason)fail(`「${p.name}」单价为 0，请勾选并填写零价原因（如供应商赠品、样品），避免误生成零价采购单`);
+        const rawInputPrice=Number(x.price);
+        if(!Number.isFinite(rawInputPrice)||rawInputPrice<0)fail(`「${p.name}」采购单价格式不正确`);
+        if(rawInputPrice===0&&!zeroPriceReason)fail(`「${p.name}」单价为 0，请勾选并填写零价原因（如供应商赠品、样品），避免误生成零价采购单`);
+        finalPrice=priceIsBaseUnit&&converted.rate>1?+(rawInputPrice*converted.rate).toFixed(6):rawInputPrice;
       }else{
         const q=d.purchaseBareQuote?d.purchaseBareQuote(ctx,p.id,supplier.id,converted.unit):null;
         if(q&&q.suggestedPrice!=null){finalPrice=q.suggestedPrice;priceSource=q.priceSource;}
         else if(i.estimatedPrice!=null){finalPrice=+(i.estimatedPrice/i.rate*converted.rate).toFixed(4);priceSource='request_estimate';}
-        else{finalPrice=0;priceSource='manual';}
+        else{fail(`「${p.name}」暂无供应商报价，请先确认供应商单价后再转采购；如为真实赠品请显式填 0 并填写零价原因`);}
+        if(finalPrice===0&&!zeroPriceReason)fail(`「${p.name}」单价为 0，请填写零价原因（如供应商赠品、样品），避免误生成零价采购单`);
       }
+      const baseUnitPriceCheck=+(finalPrice/(converted.rate||1)).toFixed(6);
+      if(Math.abs(converted.qty*finalPrice-qty*baseUnitPriceCheck)>0.02)fail(`「${p.name}」包装单位换算后货款不一致，请重新核对数量与单价`);
       const lineFreight=x.freight===''||x.freight==null?0:Number(x.freight);
       if(!Number.isFinite(lineFreight)||lineFreight<0)fail(`「${p.name}」预估运费不能为负数`);
       const lineFx=x.exchangeRateSnapshot!=null&&x.exchangeRateSnapshot!==''?Number(x.exchangeRateSnapshot):defaultFxRate;
@@ -463,7 +469,7 @@ exports.createGapFeatures = function (d) {
         ...(g.wh?{storeId:g.wh}:{}),
         ...(g.currency?{currency:g.currency}:{}),
         ...(g.fxRate!=null?{exchangeRateSnapshot:g.fxRate}:{}),
-        ...(confirmMode?{requireZeroPriceReason:true}:{}),
+        requireZeroPriceReason:true,
       }},'purchase',null,true);
       const full=get('purchases',po.id);
       const salesWh=g.links.map(l=>l.salesWh).find(Boolean)||g.wh;

@@ -10442,12 +10442,12 @@ function purchaseRequestConvert(rows){
   const supList=prSupOpts();
   if(!supList.length)return toast('请先在「往来单位」中新增供应商后再转采购','error');
   const defSup=prDefaultSup(selected)||supList[0]?.[0]||'';
-  const curFx=db.settings?.fx||{};
-  const defCur=curFx.purchaseCurrency||'CNY';
-  const defRate=curFx.rate>0?curFx.rate:1;
+  const curCfg=db.settings?.currency||{};
+  const defCur=curCfg.purchase||'CNY';
+  const defRate=curCfg.rate>0?curCfg.rate:1;
   const whOpts=[['','默认仓库'],...(db.warehouses||[]).filter(w=>w.enabled!==false).map(w=>[w.id,w.name])];
   const batchOpts=[['','不关联批次'],...(db.purchaseBatches||[]).filter(b=>b.status!=='已取消').map(b=>[b.id,`${b.code||''} ${b.name||''}`.trim()])];
-  const curOpts=Object.entries(typeof CURRENCIES!=='undefined'?CURRENCIES:{CNY:{name:'人民币'}}).filter(([c])=>c==='CNY'||c===curFx.currency||c===defCur).map(([c,m])=>[c,`${c} ${m.name||''}`.trim()]);
+  const curOpts=Object.entries(typeof CURRENCIES!=='undefined'?CURRENCIES:{CNY:{name:'人民币'}}).filter(([c])=>c==='CNY'||c===curCfg.sales||c===defCur).map(([c,m])=>[c,`${c} ${m.name||''}`.trim()]);
   const needDates=selected.map(o=>o.needDate).filter(Boolean).sort();
   const defExp=needDates.length?(needDates[0]<today()?today():needDates[0]):'';
   const co=canCost(), spVis=canSalePrice(), sc=salesCurrency();
@@ -10518,18 +10518,26 @@ function purchaseRequestConvert(rows){
       : `<div class="sub-t" style="color:var(--red)">请至少保留 1 行数量大于 0 的明细</div>`;
   };
 
+  const formatRefHtml=e=>{
+    const p=e.p, q=purchaseSuggestedQuote(p,p.unit,e.supplierId);
+    const qtyNum=Number(e.qty)||0, priceNum=Number(e.price)||0, frNum=Number(e.freight)||0;
+    const estLanded=qtyNum>0&&e.price!==''&&e.price!=null?(priceNum+frNum/qtyNum):null;
+    const refs=[];
+    if(co&&p.cost!=null)refs.push(`库存成本 ${moneyPrice(p.cost)}`);
+    if(estLanded!=null)refs.push(`预计到岸 <b>${moneyPrice(estLanded)}</b>`);
+    if(spVis&&p.price!=null)refs.push(`售价 ${moneyPrice(p.price,sc)}`);
+    if(q.last!=null&&q.lastNo)refs.push(`近采 ${moneyPrice(q.last)}(${esc(q.lastNo)})`);
+    return refs.join(' · ')||'—';
+  };
+  const refreshRowRef=idx=>{
+    const el=$(`[data-prc-ref="${idx}"]`);
+    if(el&&entries[idx])el.innerHTML=formatRefHtml(entries[idx]);
+  };
   const renderRows=()=>{
     $('#prcRows').innerHTML=entries.map((e,idx)=>{
-      const p=e.p, q=purchaseSuggestedQuote(p,p.unit,e.supplierId);
+      const p=e.p;
       const srcLbl=PRICE_SOURCE_LABEL[e.priceSource]||(e.price===''?'待采购确认':'手工确认');
       const isZero=e.price!==''&&e.price!=null&&Number(e.price)===0;
-      const qtyNum=Number(e.qty)||0, priceNum=Number(e.price)||0, frNum=Number(e.freight)||0;
-      const estLanded=qtyNum>0&&e.price!==''&&e.price!=null?(priceNum+frNum/qtyNum):null;
-      const refs=[];
-      if(co&&p.cost!=null)refs.push(`库存成本 ${moneyPrice(p.cost)}`);
-      if(estLanded!=null)refs.push(`预计到岸 <b>${moneyPrice(estLanded)}</b>`);
-      if(spVis&&p.price!=null)refs.push(`售价 ${moneyPrice(p.price,sc)}`);
-      if(q.last!=null&&q.lastNo)refs.push(`近采 ${moneyPrice(q.last)}(${esc(q.lastNo)})`);
       return `<tr data-prc-i="${idx}">
         <td><div><b>${esc(p.name)}</b> <span class="sub-t">${esc(p.sku||'')}</span></div><div class="sub-t">${esc(e.requestNo)}${p.spec?' · '+esc(p.spec):''} · 剩余 ${num(e.maxQty)} ${esc(p.unit||'')}</div></td>
         <td><input type="number" step="any" min="0" max="${e.maxQty}" data-prc-qty="${idx}" value="${e.qty}" style="width:82px"></td>
@@ -10539,7 +10547,7 @@ function purchaseRequestConvert(rows){
           <div data-prc-zerobox="${idx}" style="margin-top:4px;${isZero?'':'display:none'}"><input data-prc-zero="${idx}" value="${esc(e.zeroPriceReason)}" placeholder="零价必填原因（如赠品/样品）" style="width:100%;font-size:12px"></div>
         </td>
         <td><input type="number" step="0.01" min="0" data-prc-fr="${idx}" value="${e.freight}" placeholder="0" style="width:84px"></td>
-        <td class="sub-t" data-prc-ref="${idx}">${refs.join(' · ')||'—'}</td>
+        <td class="sub-t" data-prc-ref="${idx}">${formatRefHtml(e)}</td>
       </tr>`;
     }).join('');
     updateSplitTip();
@@ -10572,7 +10580,7 @@ function purchaseRequestConvert(rows){
   };
   $('#prcRows').oninput=ev=>{
     const t=ev.target;
-    if(t.dataset.prcQty!=null){entries[+t.dataset.prcQty].qty=t.value;updateSplitTip();}
+    if(t.dataset.prcQty!=null){const idx=+t.dataset.prcQty;entries[idx].qty=t.value;refreshRowRef(idx);updateSplitTip();}
     if(t.dataset.prcPrice!=null){
       const idx=+t.dataset.prcPrice, e=entries[idx];
       e.price=t.value; e.priceEdited=true; e.priceSource='manual';
@@ -10580,10 +10588,11 @@ function purchaseRequestConvert(rows){
       if(zb)zb.style.display=(t.value!==''&&Number(t.value)===0)?'':'none';
       const sb=$(`[data-prc-src="${idx}"]`);
       if(sb){sb.textContent=t.value===''?'待采购确认':'手工确认';sb.className=`badge ${t.value===''?'orange':'gray'} plain`;}
+      refreshRowRef(idx);
       updateSplitTip();
     }
     if(t.dataset.prcZero!=null)entries[+t.dataset.prcZero].zeroPriceReason=t.value;
-    if(t.dataset.prcFr!=null){entries[+t.dataset.prcFr].freight=t.value;updateSplitTip();}
+    if(t.dataset.prcFr!=null){const idx=+t.dataset.prcFr;entries[idx].freight=t.value;refreshRowRef(idx);updateSplitTip();}
   };
 
   $('#prcSubmit').onclick=async()=>{
@@ -10612,7 +10621,7 @@ function purchaseRequestConvert(rows){
       sources:active.map(e=>({
         requestId:e.requestId, lineId:e.lineId, version:e.version, qty:Number(e.qty),
         supplierId:e.supplierId, wh:e.salesLockedWh?e.wh:defWhVal, currency:curVal,
-        price:Number(e.price), priceSource:e.priceSource||'manual',
+        price:Number(e.price), priceMode:'base', priceUnit:e.p.unit||'', priceSource:e.priceSource||'manual',
         zeroPriceReason:String(e.zeroPriceReason||'').trim(),
         freight:e.freight===''?0:Number(e.freight),
         note:e.note,

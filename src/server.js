@@ -512,6 +512,21 @@ function maskProduct(ctx, p) {
   }
   return gap ? gap.maskCustom(ctx, out) : out;
 }
+function stripPurchasePrices(o) {
+  if (!o) return o;
+  const {
+    discount, landedCost, landedMethod, landedSupplierCny, landedCarrierCny, landedCostAdjusted,
+    freightLegSummary, freightAllocations, exchangeRateSnapshot, taxSummary, paid, ...rest
+  } = o;
+  return {
+    ...rest,
+    items: (o.items || []).map(({
+      price, uprice, cost, baseCost, freight, freightUnit, freightByLeg,
+      supplierUnitPrice, priceSource, salePriceSnapshot, zeroPriceReason,
+      carrierFreightUnrefunded, landedCostDelta, lineDiscount, tax, ...i
+    }) => i),
+  };
+}
 function maskOrder(ctx, kind, o) {
   if (!o || !Array.isArray(o.items)) return o;
   const policy = kind === 'sales' && openApi?.fulfillmentPolicy(o);
@@ -521,11 +536,7 @@ function maskOrder(ctx, kind, o) {
     return { ...o, items: o.items.map(({ cost, ...i }) => i) };
   }
   if ((kind === 'purchase' || kind === 'purchaseReturn') && hideCost) {
-    const { discount, landedCost, taxSummary, ...rest } = o;
-    return {
-      ...rest,
-      items: o.items.map(({ price, uprice, cost, baseCost, freight, freightUnit, lineDiscount, tax, ...i }) => i),
-    };
+    return stripPurchasePrices(o);
   }
   return o;
 }
@@ -2135,7 +2146,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
     const poFxRate = kind === 'purchase' && b.exchangeRateSnapshot != null && b.exchangeRateSnapshot !== '' ? Number(b.exchangeRateSnapshot) : (oldPurchase?.exchangeRateSnapshot ?? null);
     if (kind === 'purchase' && poFxRate != null && (!Number.isFinite(poFxRate) || poFxRate <= 0)) fail('本批汇率必须为大于 0 的数字');
     const reqCur = kind === 'purchase' && !id && b.currency ? str(b.currency, 8).toUpperCase() : '';
-    const poCurrency = reqCur && FX.CURRENCIES?.[reqCur] ? reqCur : (!id && fxSettings().currency ? FX.kind(fxSettings(), kind) : '');
+    const poCurrency = reqCur && FX.currencies?.[reqCur] ? reqCur : (!id && fxSettings().currency ? FX.kind(fxSettings(), kind) : '');
     const data = { ...(poCurrency ? {currency:poCurrency} : (!id && fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {})), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(storeId ? { storeId } : {}), ...(kind === 'purchase' ? { batchId, supplierBatch, ...(poFxRate != null ? { exchangeRateSnapshot: round6(poFxRate) } : {}), ...(isDate(b.expectedDate) ? { expectedDate: b.expectedDate } : oldPurchase?.expectedDate ? { expectedDate: oldPurchase.expectedDate } : {}) } : {}), ...(kind === 'sales' ? { address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(deposit > 0 || oldSale?.deposit != null ? { deposit } : {}), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
     Object.assign(data, uxOrderTerms(ctx, kind, data, id));
     if (id) {
@@ -6345,10 +6356,10 @@ function visibleData(ctx) {
   }
   // 仓管出库/入库最小权限关联：有 inv.out / inv.in 时无需开销售/报表/客户管理权限，也能看到待发货销售单 / 待入库采购单（价格与客户隐私自动脱敏）
   const hideDocP = !!getMeta('settings', {}).hideStockDocPrice && ctx.user.role !== 'admin';
-  const stripOrderPrice = o => ({
-    ...o, discount: 0, shippingFee: 0, received: 0, paid: 0, taxSummary: undefined,
-    items: (o.items || []).map(({ price, uprice, cost, lineDiscount, tax, ...it }) => it)
-  });
+  const stripOrderPrice = o => {
+    const base = stripPurchasePrices(o);
+    return { ...base, discount: 0, shippingFee: 0, received: 0, paid: 0, taxSummary: undefined };
+  };
   if (P.has('inv.out') && !P.has('sales')) {
     const canP = seesSalePrice(P) && !hideDocP;
     const existingIds = new Set(data.sales.map(o => o.id));
