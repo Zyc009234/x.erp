@@ -11568,11 +11568,20 @@ function rehomeCategoriesByPrefix(ctx) {
   const existingTops = [...new Set(existingPaths.map(v => String(v || '').split('/')[0].trim()).filter(Boolean))];
   const mapping = new Map();
   const autoCreatedParents = new Set();
+  const skippedTooDeep = [];
   for (const pth of existingPaths) {
     if (pth.includes('/')) continue;
     const hit = resolvePrefixMajorCat(pth, [...existingTops, ...autoCreatedParents], true);
     if (!hit) continue;
+    const desc = existingPaths.filter(c => c.startsWith(pth + '/'));
+    const maxDescDepth = desc.reduce((m, c) => Math.max(m, c.split('/').length), 1);
+    // M04：含子树时整棵子树一起迁移；若迁移后将超过 3 级则阻止自动归位
+    if (maxDescDepth + 1 > 3) {
+      skippedTooDeep.push({ from: pth, targetParent: hit.top, reason: '迁移后将超过 3 级分类上限，请先人工整理子分类' });
+      continue;
+    }
     mapping.set(pth, `${hit.top}/${pth}`);
+    for (const d of desc) mapping.set(d, `${hit.top}/${d}`);
     if (hit.autoCreateParent && !existingTops.includes(hit.top)) autoCreatedParents.add(hit.top);
   }
   const mappings = [...mapping.entries()].map(([from, to]) => ({
@@ -11580,7 +11589,7 @@ function rehomeCategoriesByPrefix(ctx) {
     affectedProducts: products.filter(p => p.category === from).length,
   }));
   if (dryRun || !mappings.length) {
-    return { dryRun, count: mappings.length, mappings, autoCreatedParents: [...autoCreatedParents], affectedProducts: mappings.reduce((a, x) => a + x.affectedProducts, 0) };
+    return { dryRun, count: mappings.length, mappings, skippedTooDeep, autoCreatedParents: [...autoCreatedParents], affectedProducts: mappings.reduce((a, x) => a + x.affectedProducts, 0) };
   }
   const remappedCats = existingPaths.map(c => mapping.get(c) || c);
   const nextCats = categoryPaths([...remappedCats, ...autoCreatedParents], legacy);
@@ -11592,7 +11601,7 @@ function rehomeCategoriesByPrefix(ctx) {
     s.categories = nextCats; setMeta('settings', s);
   });
   audit(ctx, '存量分类按编码前缀归位', `归位 ${mappings.length} 个分类，更新 ${prodChanged} 个商品`);
-  return { dryRun: false, count: mappings.length, mappings, autoCreatedParents: [...autoCreatedParents], affectedProducts: prodChanged, categories: nextCats };
+  return { dryRun: false, count: mappings.length, mappings, skippedTooDeep, autoCreatedParents: [...autoCreatedParents], affectedProducts: prodChanged, categories: nextCats };
 }
 
 function importCategories(ctx) {
@@ -11609,6 +11618,17 @@ function importCategories(ctx) {
   const existingPaths = categoryPaths(existingRaw, legacy);
   const existingSet = new Set(existingPaths);
   const existingTops = [...new Set(existingPaths.map(v => String(v || '').split('/')[0].trim()).filter(Boolean))];
+  // M05：预扫描整份导入文件中用户显式声明的一级大类，优先挂载用户自定义大类而不误建内置 33 大类
+  const fileTops = [];
+  for (let i = 0; i < rawRows.length; i++) {
+    const rawText = parseImportCategoryRow(rawRows[i]);
+    if (!rawText) continue;
+    try {
+      const n = categoryName(rawText);
+      const top = n.split('/')[0].trim();
+      if (top && !/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(top) && !fileTops.includes(top)) fileTops.push(top);
+    } catch {}
+  }
   const queuedSet = new Set();
   const seenRowPaths = new Set();
   const toAdd = [];
@@ -11634,7 +11654,7 @@ function importCategories(ctx) {
     }
     let autoMounted = false, autoCreatedParent = false;
     if (autoMountPrefix && !normalized.includes('/')) {
-      const hit = resolvePrefixMajorCat(normalized, [...existingTops, ...autoCreatedParents], true);
+      const hit = resolvePrefixMajorCat(normalized, [...existingTops, ...fileTops, ...autoCreatedParents], true);
       if (hit) {
         normalized = `${hit.top}/${normalized}`;
         autoMounted = true;

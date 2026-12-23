@@ -824,41 +824,44 @@ function openCategoryTreePicker(currentPath, onPick) {
   document.body.appendChild(overlay);
   const close = () => overlay.remove();
   let query = '';
+  // M06：保留顶部搜索栏节点不销毁，输入/中文输入法连续输入不丢焦点
+  box.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--border)"><b>树形选择商品分类（点击任意一级直接选入）</b><button type="button" class="btn sm" id="ctClose">关闭</button></div>
+    <div style="padding:10px 18px;display:flex;gap:8px;align-items:center;border-bottom:1px solid var(--border)">
+      <input id="ctSearch" class="select" style="flex:1" placeholder="搜索分类名称 / 编码...">
+      ${canEdit ? '<button type="button" class="btn sm primary" id="ctAddRoot">+新建一级大类</button>' : ''}
+    </div>
+    <div id="ctListBody" style="padding:10px 18px;overflow:auto;flex:1"></div>`;
+  const listBody = box.querySelector('#ctListBody');
+  const sEl = box.querySelector('#ctSearch');
+  box.querySelector('#ctClose').onclick = close;
+  const quickAdd = async parent => {
+    if (!can('prod.edit')) return toast('需要商品编辑权限', 'error');
+    const nm = prompt(parent ? `在「${parent}」下新建下级分类名称：` : '新建一级大类名称：');
+    if (!nm || !nm.trim()) return;
+    const full = parent ? `${parent}/${nm.trim()}` : nm.trim();
+    try {
+      await api('POST', '/api/categories/import', { rows: [{ path: full }], autoMountPrefix: false });
+      await reload(); currentPath = full; draw(); toast('已新建分类：' + full);
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  if (box.querySelector('#ctAddRoot')) box.querySelector('#ctAddRoot').onclick = () => quickAdd('');
   const draw = () => {
     const all = cats().filter(Boolean).sort((a, b) => a.localeCompare(b, 'zh-CN'));
     const filtered = query ? all.filter(c => c.toLowerCase().includes(query.toLowerCase())) : all;
-    box.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--border)"><b>树形选择商品分类（点击任意一级直接选入）</b><button type="button" class="btn sm" id="ctClose">关闭</button></div>
-      <div style="padding:10px 18px;display:flex;gap:8px;align-items:center;border-bottom:1px solid var(--border)">
-        <input id="ctSearch" class="select" style="flex:1" placeholder="搜索分类名称 / 编码..." value="${esc(query)}">
-        ${canEdit ? '<button type="button" class="btn sm primary" id="ctAddRoot">+新建一级大类</button>' : ''}
-      </div>
-      <div style="padding:10px 18px;overflow:auto;flex:1">${filtered.length ? filtered.map(pth => {
-        const parts = pth.split('/'), lvl = parts.length, leaf = parts[lvl - 1], sel = pth === currentPath;
-        const pad = (lvl - 1) * 20;
-        return `<div style="display:flex;align-items:center;gap:6px;padding:6px 8px;padding-left:${8 + pad}px;border-radius:8px;${sel ? 'background:var(--primary-soft);font-weight:600' : ''}">
-          <span class="badge ${lvl === 1 ? 'blue' : lvl === 2 ? 'purple' : 'gray'} plain" style="font-size:11px">L${lvl}</span>
-          <a class="link" data-ct-pick="${esc(pth)}" style="flex:1">${esc(leaf)}${lvl > 1 ? ` <span class="sub-t" style="font-size:11px">(${esc(pth)})</span>` : ''}</a>
-          ${canEdit ? `<button type="button" class="tbtn" data-ct-sib="${esc(pth)}">+同级</button>${lvl < 3 ? `<button type="button" class="tbtn" data-ct-sub="${esc(pth)}">+下级</button>` : ''}` : ''}
-        </div>`;
-      }).join('') : '<div class="empty">暂无匹配分类</div>'}</div>`;
-    box.querySelector('#ctClose').onclick = close;
-    const sEl = box.querySelector('#ctSearch');
-    sEl.oninput = () => { query = sEl.value.trim(); draw(); sEl.focus(); };
-    box.querySelectorAll('[data-ct-pick]').forEach(a => a.onclick = () => { onPick(a.dataset.ctPick); close(); });
-    const quickAdd = async parent => {
-      if (!can('prod.edit')) return toast('需要商品编辑权限', 'error');
-      const nm = prompt(parent ? `在「${parent}」下新建下级分类名称：` : '新建一级大类名称：');
-      if (!nm || !nm.trim()) return;
-      const full = parent ? `${parent}/${nm.trim()}` : nm.trim();
-      try {
-        await api('POST', '/api/categories/import', { rows: [{ path: full }], autoMountPrefix: false });
-        await reload(); currentPath = full; draw(); toast('已新建分类：' + full);
-      } catch (e) { toast(e.message, 'error'); }
-    };
-    if (box.querySelector('#ctAddRoot')) box.querySelector('#ctAddRoot').onclick = () => quickAdd('');
-    box.querySelectorAll('[data-ct-sib]').forEach(b => b.onclick = () => { const ps = b.dataset.ctSib.split('/'); quickAdd(ps.slice(0, -1).join('/')); });
-    box.querySelectorAll('[data-ct-sub]').forEach(b => b.onclick = () => quickAdd(b.dataset.ctSub));
+    listBody.innerHTML = filtered.length ? filtered.map(pth => {
+      const parts = pth.split('/'), lvl = parts.length, leaf = parts[lvl - 1], sel = pth === currentPath;
+      const pad = (lvl - 1) * 20;
+      return `<div style="display:flex;align-items:center;gap:6px;padding:6px 8px;padding-left:${8 + pad}px;border-radius:8px;${sel ? 'background:var(--primary-soft);font-weight:600' : ''}">
+        <span class="badge ${lvl === 1 ? 'blue' : lvl === 2 ? 'purple' : 'gray'} plain" style="font-size:11px">L${lvl}</span>
+        <a class="link" data-ct-pick="${esc(pth)}" style="flex:1">${esc(leaf)}${lvl > 1 ? ` <span class="sub-t" style="font-size:11px">(${esc(pth)})</span>` : ''}</a>
+        ${canEdit ? `<button type="button" class="tbtn" data-ct-sib="${esc(pth)}">+同级</button>${lvl < 3 ? `<button type="button" class="tbtn" data-ct-sub="${esc(pth)}">+下级</button>` : ''}` : ''}
+      </div>`;
+    }).join('') : '<div class="empty">暂无匹配分类</div>';
+    listBody.querySelectorAll('[data-ct-pick]').forEach(a => a.onclick = () => { onPick(a.dataset.ctPick); close(); });
+    listBody.querySelectorAll('[data-ct-sib]').forEach(b => b.onclick = () => { const ps = b.dataset.ctSib.split('/'); quickAdd(ps.slice(0, -1).join('/')); });
+    listBody.querySelectorAll('[data-ct-sub]').forEach(b => b.onclick = () => quickAdd(b.dataset.ctSub));
   };
+  sEl.oninput = () => { query = sEl.value.trim(); draw(); };
   overlay.onclick = e => { if (e.target === overlay) close(); };
   draw();
 }
