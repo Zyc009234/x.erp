@@ -10832,7 +10832,7 @@ const route = (method, pattern, handler, opts = {}) =>
 
 gap = require('./gap-features').createGapFeatures({ db, route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str, permKeys: PERM_KEYS, userStoreScope, canApproveRequest:canApprovePurchaseRequest, restoring:()=>pmRestoring, unitQty, nextNo, today, isDate, salesShortageDemand, saveOrder, orderAction, maskOrder, saveContract, orderTotal, needOrderApprove, contractAccess:canSeeContract, cleanSteps:cleanPurchaseSteps, shortages:pmShortages, projectAccess:(ctx,id)=>pmProject(ctx,id,true), linkPurchaseProject:(ctx,o,line,projectId,qty)=>{pmPut('business_allocations',{id:uid(),projectId,sourceType:'purchases',sourceId:o.id,sourceLine:line,qtyUnits:pmQty(qty)});pmPurchaseSync(o);}, orderAccess:(ctx,kind,o)=>{pmBusinessAccess(ctx,o);if(kind==='salesReturn' && !allParties(ctx) && !isOwnOrder(o,ctx) && !canSeeCustomer(get('customers',o.customerId),ctx))fail('无权处理该退货单',403);}, businessVisible:pmBusinessVisible, customerVisible:(ctx,o)=>allParties(ctx)||isOwnOrder(o,ctx)||canSeeCustomer(get('customers',o.customerId),ctx) });
 
-// #145 往来对账单打印后标记「已对账」（未打印不显示，支持管理员/财务撤销误打标记）
+// #145 往来对账单打印后标记「已对账」（逐单校验业务权限、客户可见性与门店隔离；支持管理员/财务撤销误打标记）
 route('POST', '/api/statements/mark-reconciled', ctx => tx(() => {
   const b = ctx.body || {};
   const undo = !!b.undo;
@@ -10841,15 +10841,33 @@ route('POST', '/api/statements/mark-reconciled', ctx => tx(() => {
   if (!refs.length) fail('当前对账单范围内没有可标记的订单');
   const colMap = { sales: 'sales', purchase: 'purchases', salesReturn: 'salesReturns', purchaseReturn: 'purchaseReturns', repair: 'repairOrders' };
   const scope = userStoreScope(ctx);
+  const P = ctx.perms;
   const nowStr = today();
-  let updated = 0;
+  const allowedTargets = [];
   for (const r of refs) {
-    const col = colMap[r?.kind];
+    const kind = str(r?.kind, 32);
+    const col = colMap[kind];
     const id = str(r?.id, 64);
     if (!col || !id) continue;
     const o = get(col, id);
     if (!o || o.status === '已作废') continue;
-    if (scope && o.storeId && !scope.has(o.storeId)) continue;
+    if (ctx.user.role !== 'admin') {
+      const hasBizPerm = (kind === 'sales' || kind === 'salesReturn')
+        ? (P.has('sales') || P.has('finance') || P.has('parties'))
+        : (kind === 'purchase' || kind === 'purchaseReturn')
+          ? (P.has('purchase') || P.has('finance') || P.has('parties'))
+          : (P.has('sales') || P.has('finance') || P.has('inv.out'));
+      if (!hasBizPerm) fail('没有权限操作该业务类型的订单对账状态', 403);
+      if (scope && !scope.has(o.storeId || o.wh || DEFAULT_WH)) fail('无权操作其他门店订单的对账状态', 403);
+      if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) {
+        fail('无权操作不可见客户的订单对账状态', 403);
+      }
+    }
+    allowedTargets.push({ col, o });
+  }
+  if (!allowedTargets.length) fail('当前对账单范围内没有可标记的有效订单');
+  let updated = 0;
+  for (const { col, o } of allowedTargets) {
     if (undo) {
       delete o.reconciledAt;
       delete o.reconciledBy;
