@@ -7112,20 +7112,23 @@ function payGrainDoc(ctx, id, noTx=false) {
     if((get('stockDocs',o.stockDocId)?.status!=='正常'||o.approval?.state&&o.approval.state!=='approved')&&!ctx.agBusinessConfirm)fail('须先由其他审批人员确认粮食单据',409);
   if(list('grainSettlements').some(x=>x.dir===o.dir&&x.docIds?.includes(id)&&x.status!=='已作废'))fail('已纳入汇总结算，请从结算单收付',409);
     const b = ctx.body || {};
-    const unpaid = round2(o.totalAmount - (o.paid || 0));
+    const unpaid = round2(Math.max(0, o.totalAmount - (o.settlementReduction || 0) - (o.paid || 0)));
     const amount = round2(Number(b.amount));
-    if (!(amount > 0) || amount > unpaid + 0.001) fail(`结算金额需在 0 ~ ${unpaid} 之间`);
+    const roundOff = b.roundOff != null && b.roundOff !== '' ? round2(Number(b.roundOff)) : 0;
+    if (!Number.isFinite(roundOff) || roundOff < 0) fail('抹零金额不能为负数');
+    if (!(amount > 0) || round2(amount + roundOff) > unpaid + 0.001) fail(`结算金额与抹零之和需在 0 ~ ${unpaid} 之间`);
     const acct = pickAccount(b);
     o.paid = round2((o.paid || 0) + amount);
+    if (roundOff > 0) o.settlementReduction = round2((o.settlementReduction || 0) + roundOff);
     const isOut = o.dir === 'out';
     const f = {
       id: uid(), date: isDate(b.date) ? b.date : today(), type: isOut ? 'income' : 'expense', category: isOut ? '粮食销售' : '农产品收购',
-      amount, account: acct.id, method: acct.kind, ref: o.no,
-      note: str(b.note, 200) || `${isOut ? '售粮收款' : '收粮结算'} · ${o.farmerName}`, operator: ctx.user.name
+      amount, ...(roundOff > 0 ? { roundOff } : {}), account: acct.id, method: acct.kind, ref: o.no,
+      note: str(b.note, 200) || `${isOut ? '售粮收款' : '收粮结算'} · ${o.farmerName}${roundOff > 0 ? `（抹零 ¥${roundOff.toFixed(2)}）` : ''}`, operator: ctx.user.name
     };
     put('finance', f);
     put('grainDocs', o);
-    audit(ctx, isOut ? '售粮结算收款' : '收粮结算付款', `${o.no} ¥${amount.toFixed(2)}`);
+    audit(ctx, isOut ? '售粮结算收款' : '收粮结算付款', `${o.no} ¥${amount.toFixed(2)}${roundOff > 0 ? ` 抹零 ¥${roundOff.toFixed(2)}` : ''}`);
     return maskGrainDoc(ctx, o);
   };return noTx?run():tx(run);
 }
@@ -7137,6 +7140,7 @@ function delGrainPay(ctx, id, fid) {
     const expectCat = o.dir === 'out' ? '粮食销售' : '农产品收购';
     if (f.ref !== o.no || f.category !== expectCat) fail('记录不属于这张粮食单据', 400);
     o.paid = round2(Math.max(0, (o.paid || 0) - f.amount));
+    if (Number(f.roundOff) > 0) o.settlementReduction = round2(Math.max(0, (o.settlementReduction || 0) - Number(f.roundOff)));
     del('finance', fid);
     put('grainDocs', o);
     audit(ctx, '删除粮食结算记录', `${o.no} ¥${f.amount.toFixed(2)}`);
@@ -11034,6 +11038,80 @@ route('POST', '/api/statements/mark-reconciled', ctx => tx(() => {
   audit(ctx, undo ? '撤销对账单已对账标记' : '打印对账单标记已对账', `${str(b.partyName, 60)} ${updated} 笔`);
   return { ok: true, updated, undo, reconciledAt: undo ? '' : nowStr };
 }), { perm: ctx => ctx.body?.undo ? 'finance' : 'inv.print' });
+
+// #130 通用自动抹零计算辅助（支持按分/按角/按元自动计算抹零金额，用于粮食收购支付与运输结算）
+function calcAutoRoundOff(dueAmount, mode) {
+  const due = round2(Number(dueAmount) || 0);
+  if (due <= 0) return { payable: 0, roundOff: 0 };
+  if (mode === 'yuan') { const p = Math.floor(due); return { payable: p, roundOff: round2(due - p) }; }
+  if (mode === 'jiao') { const p = Math.floor(due * 10) / 10; return { payable: round2(p), roundOff: round2(due - p) }; }
+  if (mode === 'ten') { const p = Math.floor(due / 10) * 10; return { payable: round2(p), roundOff: round2(due - p) }; }
+  return { payable: due, roundOff: 0 };
+}
+route('POST', '/api/grain/round-off-preview', ctx => {
+  const b = ctx.body || {};
+  return calcAutoRoundOff(b.amount, str(b.mode, 16) || 'yuan');
+}, { perm: ctx => ctx.perms.has('finance') ? 'finance' : 'inv.view' });
+
+// #131 H13：工资调整反向回写关联农事记录、用工工价与真实考勤记录（含门店/负值/去重/审批校验）
+route('POST', '/api/farm-logs/sync-payroll', ctx => tx(() => {
+  const b = ctx.body || {};
+  const farmLogId = str(b.farmLogId, 64);
+  const log = get('farmLogs', farmLogId) || fail('农事记录不存在', 404);
+  assertStoreAllowed(ctx, log.storeId || DEFAULT_WH, '农事记录');
+  if (log.draft) fail('农事草稿尚未提交确认，不能回写工资', 409);
+  const updates = Array.isArray(b.workers) ? b.workers : [];
+  if (!updates.length) fail('请提供需要回写的用工工资明细');
+  const workers = Array.isArray(log.workers) ? log.workers : [];
+  const seenKeys = new Set();
+  let changed = 0;
+  for (const u of updates) {
+    const empId = str(u.employeeId, 64), empName = str(u.name, 40);
+    const key = empId || empName;
+    if (!key) fail('用工明细缺少员工标识或姓名');
+    if (seenKeys.has(key)) fail(`用工明细存在重复人员：${empName || empId}`);
+    seenKeys.add(key);
+    const hVal = u.hours != null ? Number(u.hours) : null;
+    const otVal = u.overtimeHours != null ? Number(u.overtimeHours) : null;
+    const wVal = u.wage != null ? Number(u.wage) : null;
+    if ((hVal != null && (!Number.isFinite(hVal) || hVal < 0)) || (otVal != null && (!Number.isFinite(otVal) || otVal < 0)) || (wVal != null && (!Number.isFinite(wVal) || wVal < 0))) {
+      fail('工时、加班时长与工资金额不能为负数');
+    }
+    let target = workers.find(w => (empId && w.employeeId === empId) || (empName && w.name === empName));
+    if (!target) {
+      target = { employeeId: empId, name: empName, hours: 0, overtimeHours: 0, wage: 0 };
+      workers.push(target);
+    }
+    if (hVal != null) target.hours = hVal;
+    if (otVal != null) target.overtimeHours = otVal;
+    if (wVal != null) target.wage = round2(wVal);
+    changed++;
+  }
+  log.workers = workers;
+  const totalLabor = round2(workers.reduce((s, w) => s + (Number(w.wage) || 0), 0));
+  const totalHours = round2(workers.reduce((s, w) => s + (Number(w.hours) || 0) + (Number(w.overtimeHours) || 0), 0));
+  const totalOt = round2(workers.reduce((s, w) => s + (Number(w.overtimeHours) || 0), 0));
+  log.laborCost = totalLabor;
+  log.laborCount = workers.length;
+  log.laborHours = workers.length > 0 ? round2(totalHours / workers.length) : 0;
+  log.laborRate = totalHours > 0 ? round2(totalLabor / totalHours) : 0;
+  put('farmLogs', log);
+  let attendanceUpdated = false;
+  if (log.attendanceId) {
+    const att = get('attendance', log.attendanceId);
+    if (att) {
+      if (list('payrolls').some(p => p.status === '已发放' && payrollCoversDate(p, att.date) && (p.items || []).some(i => i.empId === att.empId))) {
+        fail('关联考勤对应月份工资单已发放锁定，不能回写修改', 409);
+      }
+      att.bonus = totalLabor;
+      att.overtime = totalOt;
+      put('attendance', att);
+      attendanceUpdated = true;
+    }
+  }
+  audit(ctx, '工资回写农事记录', `${log.no || log.id} 更新 ${changed} 人，合计人工 ¥${log.laborCost}`);
+  return { ok: true, changed, laborCost: log.laborCost, laborRate: log.laborRate, attendanceUpdated, farmLog: log };
+}), { perm: ctx => ctx.perms.has('hr') ? 'hr' : 'finance' });
 
 route('GET', '/api/ping', () => {
   const adm = S.userByName.get('admin');
@@ -16099,7 +16177,10 @@ function saveContract(ctx, id, noTx = false) {
       amount, date: isDate(b.date) ? b.date : (old ? old.date : today()),
       startDate: isDate(b.startDate) ? b.startDate : '', endDate: isDate(b.endDate) ? b.endDate : '',
       status: ['草稿', '执行中', '已完成', '已终止'].includes(b.status) ? b.status : (old ? old.status : '执行中'),
-      tplId: str(b.tplId, 64), content, note: str(b.note, 300)
+      tplId: str(b.tplId, 64), content, note: str(b.note, 300),
+      layout: (b.layout && typeof b.layout === 'object')
+        ? { ...(old?.layout || {}), columns: [1, 2, 3].includes(Number(b.layout.columns)) ? Number(b.layout.columns) : (old?.layout?.columns || 1) }
+        : (old?.layout || undefined)
     };
     if(rec.sourceSnapshot)rec.contentHash=gap.hash(rec.content);
     put('contracts', rec); audit(ctx, old ? '修改合同' : '新建合同', `${rec.no} ${rec.title}`); return gap?gap.maskContract(ctx,rec):rec;
