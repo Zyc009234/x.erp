@@ -18224,6 +18224,92 @@ route('GET', '/api/reports/freight-history-audit', ctx => {
   }
   return { legacyMergedOrders, untraceableBatches, mismatchedBatches };
 }, { perm: 'purchase' });
+
+// #142 已入库后补实际运费「采购到岸成本调整单」（兼容移动加权与 FIFO，区分未销库存调整与已销成本结转）
+route('GET', '/api/landed-cost-adjustments', ctx => {
+  if (!seesCost(ctx.perms)) fail('查看到岸成本调整单需要成本权限', 403);
+  const scope = userStoreScope(ctx);
+  return list('landedCostAdjustments').filter(a => !scope || !a.storeId || scope.has(a.storeId)).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+}, { perm: 'purchase' });
+route('POST', '/api/landed-cost-adjustments', ctx => tx(() => {
+  if (!seesCost(ctx.perms)) fail('创建到岸成本调整单需要成本权限', 403);
+  const b = ctx.body || {};
+  const po = get('purchases', str(b.purchaseId, 64)) || fail('采购单不存在', 404);
+  if (po.status === '已作废') fail('已作废采购单不能做成本调整', 409);
+  assertStoreAllowed(ctx, po.storeId || DEFAULT_WH, '采购单');
+  const date = isDate(b.date) ? b.date : today();
+  const receivedLines = (po.items || []).map(it => {
+    const recQ = Number(it.fulfilledQty ?? (po.status === '已入库' ? it.qty : 0));
+    return { it, recQ };
+  }).filter(x => x.recQ > 1e-8);
+  if (!receivedLines.length) fail('该采购单尚未入库，请直接修改运费并重新分摊，无需走到岸成本调整单', 409);
+  const hasActual = b.actualFreight !== undefined && b.actualFreight !== '' && b.actualFreight !== null;
+  const estFr = b.estimatedFreight !== undefined && b.estimatedFreight !== '' && b.estimatedFreight !== null ? round2(Number(b.estimatedFreight)) : round2(Number(po.landedCost || 0));
+  const actFr = hasActual ? round2(Number(b.actualFreight)) : null;
+  const delta = b.deltaAmount !== undefined && b.deltaAmount !== '' && b.deltaAmount !== null
+    ? round2(Number(b.deltaAmount))
+    : (actFr != null ? round2(actFr - estFr) : NaN);
+  if (!Number.isFinite(delta) || Math.abs(delta) < 0.01) fail('运费差额必须为非零金额（至少 0.01 元）');
+  const deltaCents = Math.round(delta * 100);
+  const weights = receivedLines.map(x => Math.max(1, Math.round(x.recQ * Number(x.it.supplierUnitPrice ?? x.it.price ?? 1) * 100)));
+  const absSplits = gap.money.split(Math.abs(deltaCents), weights);
+  const sign = deltaCents >= 0 ? 1 : -1;
+  const lines = [];
+  let totalInvCents = 0, totalCogsCents = 0;
+  receivedLines.forEach(({ it, recQ }, idx) => {
+    const p = get('products', it.productId);
+    if (!p) return;
+    const lineDeltaCents = sign * absSplits[idx];
+    const curStock = Math.max(0, Number(p.stock || 0));
+    const unsoldQty = Math.min(recQ, curStock);
+    const soldQty = round4(Math.max(0, recQ - unsoldQty));
+    const ratio = recQ > 0 ? unsoldQty / recQ : 0;
+    const invCents = Math.round(lineDeltaCents * ratio);
+    const cogsCents = lineDeltaCents - invCents;
+    totalInvCents += invCents;
+    totalCogsCents += cogsCents;
+    const prevCost = Number(p.cost || 0);
+    if (curStock > 1e-8 && invCents !== 0) {
+      const nextVal = Math.max(0, curStock * prevCost + invCents / 100);
+      p.cost = round6(nextVal / curStock);
+      // 同步调整 FIFO 成本层（若存在未消耗层）
+      if (Array.isArray(p.fifoLayers) && p.fifoLayers.length) {
+        const layerTotQ = p.fifoLayers.reduce((s, l) => s + Math.max(0, Number(l.qty || 0)), 0);
+        if (layerTotQ > 1e-8) {
+          const perUnitDelta = (invCents / 100) / layerTotQ;
+          p.fifoLayers = p.fifoLayers.map(l => ({ ...l, cost: round6(Math.max(0, Number(l.cost || 0) + perUnitDelta)) }));
+        }
+      }
+      put('products', p);
+    }
+    put('stockLogs', {
+      id: uid(), date, productId: p.id, wh: po.demandWh || po.storeId || DEFAULT_WH,
+      kind: '到岸成本调整', qty: 0, after: curStock, cost: p.cost, costAfter: p.cost,
+      docNo: po.no, note: str(b.note || `到岸成本补差 ${delta >= 0 ? '+' : ''}${delta.toFixed(2)}（库存 ${+(invCents / 100).toFixed(2)} / 已销 ${+(cogsCents / 100).toFixed(2)}）`, 200),
+      operator: ctx.user.name,
+    });
+    lines.push({
+      lineId: it.lineId || String(idx), productId: p.id, sku: p.sku || '', name: p.name || '',
+      receivedQty: recQ, unsoldQty, soldQty,
+      delta: +(lineDeltaCents / 100).toFixed(2),
+      inventoryDelta: +(invCents / 100).toFixed(2),
+      cogsDelta: +(cogsCents / 100).toFixed(2),
+      prevCost, newCost: p.cost,
+    });
+  });
+  const rec = {
+    id: uid(), no: nextNo({ col: 'landedCostAdjustments', prefix: 'LCA' }),
+    date, purchaseId: po.id, purchaseNo: po.no, batchId: po.batchId || '', storeId: po.storeId || '',
+    estimatedFreight: estFr, actualFreight: actFr != null ? actFr : round2(estFr + delta),
+    delta, inventoryDelta: +(totalInvCents / 100).toFixed(2), cogsDelta: +(totalCogsCents / 100).toFixed(2),
+    note: str(b.note, 200), lines, creator: ctx.user.name, createdAt: new Date().toISOString(),
+  };
+  put('landedCostAdjustments', rec);
+  po.landedCostAdjusted = round2((Number(po.landedCostAdjusted) || 0) + delta);
+  put('purchases', po);
+  audit(ctx, '采购到岸成本调整', `${rec.no} ${po.no} 差额 ¥${delta.toFixed(2)}（库存 ¥${rec.inventoryDelta.toFixed(2)} / 已销 ¥${rec.cogsDelta.toFixed(2)}）`);
+  return rec;
+}), { perm: 'purchase' });
 route('POST', '/api/purchase-batches/:id/allocate-freight', ctx => tx(() => {
   if (!seesCost(ctx.perms)) fail('分摊批次运费需要成本权限', 403);
   const batch = get('purchaseBatches', ctx.params.id) || fail('采购批次不存在', 404);

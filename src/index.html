@@ -11662,7 +11662,7 @@ function orderView(kind, id) {
     })()}
     ${kind === 'purchase' || kind === 'sales' ? `<div style="margin-top:16px"><div class="line-head"><b>${kind === 'sales' ? '销售单凭证 / 附件' : '采购单据备查'}</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${(o.imgs || []).length ? `已上传 ${o.imgs.length} 张` : (kind === 'sales' ? '可上传送货回单、签收单、转账截图等凭证备查' : '可上传供应商送货单、发票或对账单照片备查')}</span>${can(kind) ? `<label class="btn sm">${ic('upload')}上传凭证<input type="file" id="poImgIn" accept="image/*" multiple hidden></label>` : ''}</div><div id="poImgList" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px">${(o.imgs || []).map(k => `<div style="position:relative;display:inline-block"><img data-auth-src="/api/orders/${kind}/${encodeURIComponent(o.id)}/images/${encodeURIComponent(k)}" style="width:76px;height:76px;object-fit:cover;border-radius:8px;border:1px solid var(--border);cursor:pointer" data-zoom="1">${can(kind) ? `<button type="button" data-po-rm="${esc(k)}" style="position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;border:0;background:var(--red);color:#fff;cursor:pointer;line-height:20px;font-size:12px">×</button>` : ''}</div>`).join('') || '<span class="sub-t">暂无单据照片</span>'}</div></div>` : ''}
     ${kind === 'sales' ? `<div style="margin-top:12px"><div class="line-head"><b>客户手写签字</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${o.signature ? `已签字（${fmtTime(o.signedAt || '')}）` : '支持手机触屏或鼠标手写签字，打印单据时自动输出'}</span>${o.status !== '已作废' && can('sales') ? `<button class="btn sm" id="soSignBtn">${o.signature ? '重新签字' : '手写签字'}</button>` : ''}${can('finance') && o.status !== '已作废' ? `<button class="btn sm" id="soInvBtn" style="margin-left:6px">登记发票</button>` : ''}</div>${o.signature ? `<div style="margin-top:6px"><img src="${esc(o.signature)}" style="max-height:68px;border:1px solid var(--border);border-radius:6px;background:#fff;padding:4px"></div>` : ''}</div>` : ''}
-    ${kind === 'purchase' && canCost() && o.status !== '已作废' ? `<div style="margin-top:12px"><div class="line-head"><b>运输费用 / 分段运费</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${(o.freightLegSummary || []).length ? (o.freightLegSummary || []).map(x => `${esc(x.stageLabel || x.stage)} ${money(x.amount)}`).join(' · ') + `（合计 ${money(o.landedCost || 0)}）` : (o.landedCost > 0 ? `历史合并运费 ${money(o.landedCost)}` : '尚未登记分段运费')}</span><button class="btn sm" id="poFreightBtn">${o.batchId ? '管理本批分段运费' : '登记 / 管理分段运费'}</button></div></div>` : ''}
+    ${kind === 'purchase' && canCost() && o.status !== '已作废' ? `<div style="margin-top:12px"><div class="line-head"><b>运输费用 / 分段运费</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${(o.freightLegSummary || []).length ? (o.freightLegSummary || []).map(x => `${esc(x.stageLabel || x.stage)} ${money(x.amount)}`).join(' · ') + `（合计 ${money(o.landedCost || 0)}）` : (o.landedCost > 0 ? `历史合并运费 ${money(o.landedCost)}` : '尚未登记分段运费')}${o.landedCostAdjusted ? ` · 补差 ${money(o.landedCostAdjusted)}` : ''}</span><button class="btn sm" id="poFreightBtn">${o.batchId ? '管理本批分段运费' : '登记 / 管理分段运费'}</button>${o.status === '已入库' || (o.items || []).some(x => (x.fulfilledQty || 0) > 0) ? '<button class="btn sm" id="poLcaBtn" style="margin-left:6px">入库后补运费差额</button>' : ''}</div></div>` : ''}
     ${kind === 'purchase' && can('finance') && o.status !== '已作废' ? `<div style="margin-top:12px"><div class="line-head"><b>进项发票登记</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${(() => { const m = typeof orderInvoiceMeta === 'function' ? orderInvoiceMeta(kind, o) : null; return m && m.state !== 'none' ? `${m.label}（共 ${m.count} 张）` : '尚未登记进项发票'; })()}</span><button class="btn sm" id="poInvBtn">登记收票</button></div></div>` : ''}
     ${typeof orderInvoiceBanner === 'function' ? orderInvoiceBanner(kind, o) : ''}
     ${(() => { const R = ORD[kind + 'Return'], rs = R ? db[R.db].filter(r => r.srcId === o.id) : []; return rs.length ? `<h4 style="margin:18px 0 8px">退货记录</h4><table class="tbl compact"><tbody>${rs.map(r => `<tr><td><a class="link" data-act="orderView" data-id="${kind}Return|${r.id}">${r.no}</a></td><td>${r.date}</td><td>${badge(r.status)}</td><td class="num">${money(orderTotal(r))}</td></tr>`).join('')}</tbody></table>` : ''; })()}
@@ -11683,6 +11683,20 @@ function orderView(kind, id) {
       purchaseBatchModal(created.id);
     } catch (e) { toast(e.message, 'error'); }
   };
+  if ($('#poLcaBtn')) $('#poLcaBtn').onclick = () => formModal({
+    title: `入库后补运费差额 · ${o.no}`,
+    data: { estimatedFreight: o.landedCost || 0, actualFreight: o.landedCost || 0, date: today(), note: '' },
+    fields: [
+      { n: 'estimatedFreight', l: '原预估运费（CNY）', type: 'number', disabled: 1 },
+      { n: 'actualFreight', l: '实际最终运费（CNY）', type: 'number', req: 1 },
+      { n: 'date', l: '调整日期', type: 'date', req: 1 },
+      { n: 'note', l: '补差说明（如海运涨价 650→945）', span: 1 },
+    ],
+    onSubmit: async v => {
+      const rec = await api('POST', '/api/landed-cost-adjustments', { purchaseId: o.id, estimatedFreight: o.landedCost || 0, actualFreight: Number(v.actualFreight), date: v.date, note: v.note });
+      await reload(); render(); toast(`已生成调整单 ${rec.no}（库存 ${money(rec.inventoryDelta)} / 已销成本 ${money(rec.cogsDelta)}）`);
+    },
+  });
   if ($('#poPrintWithImg')) $('#poPrintWithImg').onclick = () => printPurchaseWithImages(o.id);
   if ($('#poExportWithImg')) $('#poExportWithImg').onclick = () => exportPurchaseWithImages(o.id);
   if ($('#oPaper')) $('#oPaper').onchange = e => { prefs.paper = e.target.value; LS.set('prefs', prefs); };
