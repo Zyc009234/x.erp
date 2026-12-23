@@ -21353,8 +21353,11 @@ const A = {
     };
     $('#gpSave').onclick = () => {
       const amount = +$('#gpAmt').value || 0;
-      if (amount <= 0 || amount > unpaid + 0.001) return toast('金额需在 0 ~ ' + money(unpaid) + ' 之间', 'error');
-      return mutate('POST', `/api/graindocs/${id}/pay`, { amount, date: $('#gpDate').value || today(), account: $('#gpAcct').value, note: $('#gpNote').value.trim() }, '已登记结算 ' + money(amount));
+      const m = $('#gpRound')?.value || 'none';
+      const rounded = m === 'yuan' ? Math.floor(unpaid) : m === 'jiao' ? Math.floor(unpaid * 10) / 10 : m === 'ten' ? Math.floor(unpaid / 10) * 10 : unpaid;
+      const roundOff = m !== 'none' && Math.abs(amount - rounded) < 0.005 ? +(unpaid - amount).toFixed(2) : 0;
+      if (amount <= 0 || +(amount + roundOff).toFixed(2) > unpaid + 0.001) return toast('金额需在 0 ~ ' + money(unpaid) + ' 之间', 'error');
+      return mutate('POST', `/api/graindocs/${id}/pay`, { amount, roundOff, date: $('#gpDate').value || today(), account: $('#gpAcct').value, note: $('#gpNote').value.trim() }, '已登记结算 ' + money(amount) + (roundOff > 0 ? `（抹零 ${money(roundOff)}）` : ''));
     };
   },
   grainInv: id => {

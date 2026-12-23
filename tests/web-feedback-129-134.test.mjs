@@ -25,12 +25,17 @@ test('Batch 6 (#129-#134): round-off, farm-log payroll sync, grain invoice link,
     assert.equal(rTen.payable, 1230);
     assert.equal(rTen.roundOff, 4.78);
 
-    // #131: Farm log payroll reverse sync API
+    // #131 + H13: Farm log payroll reverse sync updates laborRate & linked attendance, rejects negative wage
     const emp = await h.ok('POST', '/api/employees', { name: '临工测试张', role: '临工', status: '临工', phone: '13800001111' });
     const fl = await h.ok('POST', '/api/farm-logs', {
       date: '2026-12-23', crop: '水稻', project: '26水稻', task: '秋收打谷',
+      laborCount: 1, laborHours: 8, laborRate: 25, laborEmpId: emp.id, syncPayroll: true,
       workers: [{ employeeId: emp.id, name: '临工测试张', hours: 8, overtimeHours: 0, wage: 200 }]
     });
+    const negSync = await h.admin('POST', '/api/farm-logs/sync-payroll', {
+      farmLogId: fl.id, workers: [{ employeeId: emp.id, name: '临工测试张', hours: 8, overtimeHours: 0, wage: -50 }]
+    });
+    assert.equal(negSync.status, 400);
     const syncRes = await h.ok('POST', '/api/farm-logs/sync-payroll', {
       farmLogId: fl.id,
       workers: [{ employeeId: emp.id, name: '临工测试张', hours: 8, overtimeHours: 2, wage: 270 }]
@@ -38,14 +43,30 @@ test('Batch 6 (#129-#134): round-off, farm-log payroll sync, grain invoice link,
     assert.equal(syncRes.ok, true);
     assert.equal(syncRes.changed, 1);
     assert.equal(syncRes.laborCost, 270);
+    assert.equal(syncRes.laborRate, 27);
+    if (fl.attendanceId) {
+      assert.equal(syncRes.attendanceUpdated, true);
+      const att = (await h.ok('GET', '/api/data')).data.attendance.find(a => a.id === fl.attendanceId);
+      assert.equal(att.bonus, 270);
+    }
 
-    // #132: Grain order linked to invoice
+    // #132 + H12: Grain order payment with roundOff clears balance to 0, deleting payment restores roundOff
     const prod = await h.ok('POST', '/api/products', { name: '测试玉米', unit: 'kg', price: 3, cost: 2.5 });
     const whs = (await h.ok('GET', '/api/data')).data.warehouses;
     const gDoc = await h.ok('POST', '/api/graindocs', {
       dir: 'in', date: '2026-12-23', farmerName: '测试农户A', productId: prod.id,
-      wh: whs[0].id, grossWeight: 1500, tareWeight: 500, moisture: 14, stdMoisture: 14, impurity: 0, unitPrice: 2.5
-    });
+      wh: whs[0].id, grossWeight: 602.2, tareWeight: 500, moisture: 14, stdMoisture: 14, impurity: 0, unitPrice: 2.5
+    }); // net=102.2 * 2.5 = 255.50
+    assert.equal(gDoc.totalAmount, 255.5);
+    const gPaid = await h.ok('POST', `/api/graindocs/${gDoc.id}/pay`, { amount: 255, roundOff: 0.5, date: '2026-12-23' });
+    assert.equal(gPaid.paid, 255);
+    assert.equal(gPaid.settlementReduction, 0.5);
+    assert.equal(+(gPaid.totalAmount - gPaid.settlementReduction - gPaid.paid).toFixed(2), 0);
+    const finRec = (await h.ok('GET', '/api/data')).data.finance.find(f => f.ref === gDoc.no && f.amount === 255);
+    assert.ok(finRec && finRec.roundOff === 0.5);
+    const gRestored = await h.ok('DELETE', `/api/graindocs/${gDoc.id}/pays/${finRec.id}`);
+    assert.equal(gRestored.paid, 0);
+    assert.equal(gRestored.settlementReduction, 0);
     const inv = await h.ok('POST', '/api/invoices', {
       dir: 'in', invType: '增值税普通发票', date: '2026-12-23', status: '已收票',
       invNo: 'GR-INV-001', partyName: '测试农户A', amount: gDoc.totalAmount, taxRate: 9,
