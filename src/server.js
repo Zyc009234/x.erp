@@ -6524,6 +6524,7 @@ function assertInvoiceAccess(ctx, inv, label = '发票') {
     return;
   }
   if (inv.storeId) assertStoreAllowed(ctx, inv.storeId, label);
+  else if (inv.creatorId && inv.creatorId !== ctx.user.id) fail('无权操作其他门店的' + label, 403);
 }
 function invoiceOrderLinks(inv) {
   if (!inv) return [];
@@ -6702,18 +6703,35 @@ function saveInvoice(ctx, id) {
     const invNo = str(b.invNo ?? existing?.invNo, 60), invCode = str(b.invCode ?? existing?.invCode, 40);
     if (['已开具', '已收票'].includes(status) && !invNo) fail('登记为已开具／已收票时必须填写发票号码');
 
-    // 重复发票号智能处理：跳过已作废发票，20位数电票按号码全局唯一（不因是否填代码绕过），跨店冲突不泄露他店单号（#150 M08）
+    // 重复发票号智能处理（#150 M08）：规范化全半角与空白，跳过已作废，20位数电票同方向跨店全局唯一，跨店/孤立不可见冲突不泄露任何详情
+    const normInvDigits = s => String(s || '').replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0)).replace(/[\s\u3000-]+/g, '').trim();
     if (invNo) {
-      const is20Digital = /^\d{20}$/.test(invNo);
-      const dup = list('invoices').find(i => i.id !== id && i.status !== '已作废' && i.dir === dir && i.invNo === invNo && (is20Digital || (i.invCode || '') === invCode));
+      const nNo = normInvDigits(invNo), nCode = normInvDigits(invCode);
+      const is20Digital = /^\d{20}$/.test(nNo);
+      const dup = list('invoices').find(i => {
+        if (i.id === id || i.status === '已作废' || i.dir !== dir) return false;
+        const iNo = normInvDigits(i.invNo), iCode = normInvDigits(i.invCode);
+        if (iNo !== nNo) return false;
+        return is20Digital || iCode === nCode;
+      });
       if (dup) {
         const dupLinks = invoiceOrderLinks(dup);
         const scope = userStoreScope(ctx);
-        const dupStoreForbidden = scope && dupLinks.some(l => {
-          const col = l.orderKind === 'grain' ? 'grainDocs' : (ORD[l.orderKind]?.col);
-          const ord = col ? get(col, l.orderId) : null;
-          return ord && !scope.has(ord.storeId || ord.wh || DEFAULT_WH);
-        });
+        let dupStoreForbidden = false;
+        if (scope) {
+          if (dupLinks.length) {
+            dupStoreForbidden = dupLinks.some(l => {
+              const col = l.orderKind === 'grain' ? 'grainDocs' : (ORD[l.orderKind]?.col);
+              const ord = col ? get(col, l.orderId) : null;
+              return !ord || !scope.has(ord.storeId || ord.wh || DEFAULT_WH);
+            });
+          } else if (dup.storeId) {
+            dupStoreForbidden = !scope.has(dup.storeId);
+          } else {
+            // 无来源订单且无 storeId 的孤立发票，受门店限制用户仅可见自己创建的，防止泄露他店孤立票
+            dupStoreForbidden = dup.creatorId !== ctx.user.id;
+          }
+        }
         if (dupStoreForbidden) fail('发票号码存在跨门店冲突，请核对后重试', 409);
         const sameParty = (dup.partyId && pt && dup.partyId === pt.id)
           || (!dup.partyId && !pt && dup.partyName === partyName);
@@ -6768,11 +6786,23 @@ function saveInvoice(ctx, id) {
 
     if (existing && b.version != null && b.version !== (existing.version || 0)) fail('发票台账已变化，请刷新', 409);
     const allocatedLinks = isVoiding ? orderLinks : computeInvoiceLinkAllocations(orderLinks, amount, existing ? existing.id : '');
+    const invScope = userStoreScope(ctx);
+    const firstLinkStore = (() => {
+      for (const l of allocatedLinks) {
+        const col = l.orderKind === 'grain' ? 'grainDocs' : (ORD[l.orderKind]?.col);
+        const ord = col ? get(col, l.orderId) : null;
+        if (ord) return ord.storeId || ord.wh || DEFAULT_WH;
+      }
+      return '';
+    })();
+    const invStoreId = str(b.storeId, 40) || existing?.storeId || firstLinkStore || (invScope ? (Array.from(invScope)[0] || '') : '');
+    if (invStoreId) assertStoreAllowed(ctx, invStoreId, '发票');
     const invType = str(b.invType, 30) || (existing && existing.invType) || '增值税普通发票';
     const rec = {
       id: existing ? existing.id : uid(),
       no: existing ? existing.no : nextNo(INV),
       dir, invType, currency,
+      ...(invStoreId ? { storeId: invStoreId } : {}),
       invNo, invCode, version: (existing?.version || 0) + 1,
       history: [...(existing?.history || []), ...(existing ? [{ at: new Date().toISOString(), by: ctx.user.id, invNo: existing.invNo, taxRate: existing.taxRate, status: existing.status, amount: existing.amount }] : [])],
       date,
@@ -10933,13 +10963,25 @@ function purchaseBareQuote(ctx, productId, supplierId, unit) {
   if (!p) return null;
   const uRec = unit && unit !== p.unit ? (p.units || []).find(u => u.name === unit) : null;
   const rate = uRec ? Number(uRec.rate) || 1 : 1;
+  const P = ctx?.perms || new Set();
+  const canCostPrice = seesCost(P);
+  // B02：无 inv.cost 权限时严禁返回历史裸价、专属价、供应商价及来源单号，避免报价接口绕过列表脱敏
+  if (!canCostPrice) {
+    return {
+      productId: p.id, supplierId: supplierId || '', unit: uRec ? uRec.name : (p.unit || ''), rate,
+      suggestedPrice: null, suggestedBasePrice: null, priceSource: '',
+      specialUnitPrice: null, lastPurchaseUnitPrice: null, lastPurchaseNo: '', lastPurchaseDate: '',
+      productSupplierPrice: null, inventoryCost: null,
+      salePrice: seesSalePrice(P) && p.price != null ? round4(Number(p.price) * rate) : null,
+    };
+  }
   const sup = supplierId ? (get('suppliers', supplierId) || get('customers', supplierId)) : null;
   const specialBase = sup && sup.prices && sup.prices[p.id] != null && Number.isFinite(Number(sup.prices[p.id])) ? Number(sup.prices[p.id]) : null;
   let lastBase = null, lastOrderNo = '', lastOrderDate = '';
   if (supplierId) {
     const scope = userStoreScope(ctx);
     const pos = list('purchases')
-      .filter(o => o.supplierId === supplierId && !['已作废', '已驳回'].includes(o.status) && (!scope || !o.storeId || scope.has(o.storeId)))
+      .filter(o => o.supplierId === supplierId && !['已作废', '已驳回'].includes(o.status) && (!scope || scope.has(o.storeId || o.wh || DEFAULT_WH)))
       .sort((a, b) => (String(b.date || '') + '|' + String(b.createdAt || '') + '|' + String(b.no || '')).localeCompare(String(a.date || '') + '|' + String(a.createdAt || '') + '|' + String(a.no || '')));
     for (const o of pos) {
       const hit = (o.items || []).find(it => it.productId === p.id && !it.zeroPriceReason && Number.isFinite(Number(it.supplierUnitPrice ?? it.price)) && Number(it.supplierUnitPrice ?? it.price) > 0);
@@ -10957,7 +10999,6 @@ function purchaseBareQuote(ctx, productId, supplierId, unit) {
   else if (lastBase != null) { suggestedBase = lastBase; priceSource = 'last_purchase'; }
   else if (prodSupBase != null) { suggestedBase = prodSupBase; priceSource = 'product_supplier_price'; }
   const suggestedPrice = suggestedBase != null ? round4(suggestedBase * rate) : null;
-  const P = ctx?.perms || new Set();
   return {
     productId: p.id,
     supplierId: supplierId || '',
@@ -10971,7 +11012,7 @@ function purchaseBareQuote(ctx, productId, supplierId, unit) {
     lastPurchaseNo: lastOrderNo,
     lastPurchaseDate: lastOrderDate,
     productSupplierPrice: prodSupBase != null ? round4(prodSupBase * rate) : null,
-    inventoryCost: seesCost(P) && p.cost != null ? round4(Number(p.cost) * rate) : null,
+    inventoryCost: p.cost != null ? round4(Number(p.cost) * rate) : null,
     salePrice: seesSalePrice(P) && p.price != null ? round4(Number(p.price) * rate) : null,
   };
 }
@@ -11003,15 +11044,34 @@ route('POST', '/api/statements/mark-reconciled', ctx => tx(() => {
     const o = get(col, id);
     if (!o || o.status === '已作废') continue;
     if (ctx.user.role !== 'admin') {
+      // H10：普通往来单位权限 parties 不授予对账写权，必须具备对应业务模块或财务权限
       const hasBizPerm = (kind === 'sales' || kind === 'salesReturn')
-        ? (P.has('sales') || P.has('finance') || P.has('parties'))
+        ? (P.has('sales') || P.has('finance'))
         : (kind === 'purchase' || kind === 'purchaseReturn')
-          ? (P.has('purchase') || P.has('finance') || P.has('parties'))
+          ? (P.has('purchase') || P.has('finance'))
           : (P.has('sales') || P.has('finance') || P.has('inv.out'));
       if (!hasBizPerm) fail('没有权限操作该业务类型的订单对账状态', 403);
       if (scope && !scope.has(o.storeId || o.wh || DEFAULT_WH)) fail('无权操作其他门店订单的对账状态', 403);
       if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) {
         fail('无权操作不可见客户的订单对账状态', 403);
+      }
+      if (kind === 'repair' && !canSeeRepairOrder(o, ctx)) fail('无权操作不可见维修工单的对账状态', 403);
+    }
+    const reqParty = str(b.partyName, 100);
+    if (reqParty) {
+      const ordPartyName = kind === 'repair'
+        ? (o.customerName || (o.customerId ? (get('customers', o.customerId)?.name || '') : ''))
+        : ((kind === 'purchase' || kind === 'purchaseReturn')
+          ? ((get('suppliers', o.supplierId) || get('customers', o.supplierId))?.name || '')
+          : (get('customers', o.customerId)?.name || ''));
+      if (ordPartyName && ordPartyName !== reqParty) fail(`订单 ${o.no} 往来单位与对账单单位「${reqParty}」不符`, 400);
+    }
+    const reqFrom = isDate(b.from) ? b.from : '', reqTo = isDate(b.to) ? b.to : '';
+    if (reqFrom && reqTo) {
+      const ordDate = String(o.date || '').slice(0, 10);
+      const linkedInRange = list('stockDocs').some(d => d.srcOrderId === o.id && d.status !== '已作废' && d.date >= reqFrom && d.date <= reqTo);
+      if (ordDate && (ordDate < reqFrom || ordDate > reqTo) && !linkedInRange) {
+        fail(`订单 ${o.no} 不在对账日期区间（${reqFrom} 至 ${reqTo}）内`, 400);
       }
     }
     allowedTargets.push({ col, o });
@@ -17838,6 +17898,7 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
 }), { perm: repairPerm });
 route('DELETE', '/api/repairs/:id', ctx => tx(() => {
   const o = get('repairOrders', ctx.params.id) || fail('维修工单不存在', 404), b = ctx.body || {};
+  assertStoreAllowed(ctx, o.storeId || o.wh || DEFAULT_WH, '维修工单');
   if (!allParties(ctx) && o.creatorId !== ctx.user.id && (!o.customerId || !canSeeCustomer(get('customers',o.customerId),ctx))) fail('只能操作自己负责的维修工单',403);
   const canApproveDel = ctx.user.role === 'admin' || ctx.perms.has('inv.approve') || ctx.perms.has('settings');
   if (!canApproveDel) fail('删除维修工单需要管理员或审核权限', 403);
