@@ -10700,19 +10700,32 @@ async function purchaseRequestSubmit(o){
   $('#prAddStep').onclick=()=>{capture();steps.push({name:'申请审批',approvers:[],mode:'all'});draw();};draw();
 }
 const prDefaultSup=rows=>rows.map(o=>o.refSupplierId||(o.items||[]).find(i=>i.supplierId)?.supplierId||'').find(Boolean)||'';
-const prSupOpts=()=>partyPool('suppliers').map(s=>[s.id,s._fromCustomer?s.name+'（客户）':s.name]);
+const prSupOpts=(includeCust=false,keepIds=[])=>{
+  const pool=partyPool('suppliers',{roleOnly:!includeCust});
+  const seen=new Set(pool.map(s=>s.id));
+  for(const kid of keepIds){
+    if(kid&&!seen.has(kid)){
+      const c=partyById('suppliers',kid);
+      if(c){pool.push({...c,_fromCustomer:true});seen.add(kid);}
+    }
+  }
+  return pool.map(s=>[s.id,s._fromCustomer?s.name+'（客户）':s.name]);
+};
 function purchaseRequestConvert(rows){
   const selected=rows.filter(o=>o.status==='批准'&&!o.closed), prLineLbl=p=>[p.sku,p.name,p.spec].filter(Boolean).join(' · ');
   if(!selected.length)return toast('请选择已批准且未关闭的申请','error');
-  const supList=prSupOpts();
+  const keepSupIds=[...new Set(selected.flatMap(o=>[o.refSupplierId,...(o.items||[]).map(i=>i.supplierId)]).filter(Boolean))];
+  let includeCustSup=false;
+  let supList=prSupOpts(false,keepSupIds);
+  if(!supList.length){includeCustSup=true;supList=prSupOpts(true,keepSupIds);}
   if(!supList.length)return toast('请先在「往来单位」中新增供应商后再转采购','error');
   const defSup=prDefaultSup(selected)||supList[0]?.[0]||'';
   const curCfg=db.settings?.currency||{};
-  const defCur=curCfg.purchase||'CNY';
+  const defCur='CNY';
   const defRate=curCfg.rate>0?curCfg.rate:1;
   const whOpts=[['','默认仓库'],...(db.warehouses||[]).filter(w=>w.enabled!==false).map(w=>[w.id,w.name])];
   const batchOpts=[['','不关联批次'],...(db.purchaseBatches||[]).filter(b=>b.status!=='已取消').map(b=>[b.id,`${b.code||''} ${b.name||''}`.trim()])];
-  const curOpts=Object.entries(typeof CURRENCIES!=='undefined'?CURRENCIES:{CNY:{name:'人民币'}}).filter(([c])=>c==='CNY'||c===curCfg.sales||c===defCur).map(([c,m])=>[c,`${c} ${m.name||''}`.trim()]);
+  const curOpts=[['CNY','CNY 人民币（货款固定 CNY；外币运费请在合批登记）']];
   const needDates=selected.map(o=>o.needDate).filter(Boolean).sort();
   const defExp=needDates.length?(needDates[0]<today()?today():needDates[0]):'';
   const co=canCost(), spVis=canSalePrice(), sc=salesCurrency();
@@ -10743,11 +10756,11 @@ function purchaseRequestConvert(rows){
       取价优先级：<b>手工确认 &gt; 供应商专属价 &gt; 该供应商最近采购裸价 &gt; 商品供应商价 &gt; 留空必填</b>（绝不自动带入含运费库存成本；同次转单可按行选不同供应商自动拆成多张采购单）。
     </div>
     <div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:12px">
-      <label class="field"><span>默认供应商</span><select id="prcSup">${supList.map(([id,nm])=>`<option value="${esc(id)}" ${id===defSup?'selected':''}>${esc(nm)}</option>`).join('')}</select></label>
+      <label class="field"><span>默认供应商</span><select id="prcSup">${supList.map(([id,nm])=>`<option value="${esc(id)}" ${id===defSup?'selected':''}>${esc(nm)}</option>`).join('')}</select><label style="display:flex;align-items:center;gap:4px;font-size:11px;margin-top:4px;color:var(--muted)"><input type="checkbox" id="prcShowCustSup" ${includeCustSup?'checked':''}> 显示客户档案（跨角色采购）</label></label>
       <label class="field"><span>采购日期</span><input type="date" id="prcDate" value="${today()}"></label>
       <label class="field"><span>预计到货日</span><input type="date" id="prcExp" value="${esc(defExp)}"></label>
       <label class="field"><span>默认到货仓</span><select id="prcWh">${whOpts.map(([id,nm])=>`<option value="${esc(id)}">${esc(nm)}</option>`).join('')}</select></label>
-      <label class="field"><span>采购币种</span><select id="prcCur">${curOpts.map(([c,l])=>`<option value="${esc(c)}" ${c===defCur?'selected':''}>${esc(l)}</option>`).join('')}</select></label>
+      <label class="field"><span>采购币种</span><select id="prcCur" disabled>${curOpts.map(([c,l])=>`<option value="${esc(c)}" ${c===defCur?'selected':''}>${esc(l)}</option>`).join('')}</select></label>
       <label class="field"><span>本批参考汇率</span><input type="number" id="prcFx" min="0.0001" step="any" value="${defRate}" placeholder="如 9.65"></label>
       <label class="field"><span>采购批次 / 货柜</span><select id="prcBatch">${batchOpts.map(([id,nm])=>`<option value="${esc(id)}">${esc(nm)}</option>`).join('')}</select></label>
       <label class="field"><span>备注</span><input id="prcRemark" placeholder="选填"></label>
@@ -10834,6 +10847,14 @@ function purchaseRequestConvert(rows){
   $('#prcSup').onchange=()=>{
     const newSup=$('#prcSup').value;
     entries.forEach((e,idx)=>applySupplierReprice(idx,newSup));
+    renderRows();
+  };
+  if($('#prcShowCustSup'))$('#prcShowCustSup').onchange=()=>{
+    includeCustSup=!!$('#prcShowCustSup').checked;
+    const prevDef=$('#prcSup')?.value||defSup;
+    const curKeep=[...new Set([...keepSupIds,prevDef,...entries.map(e=>e.supplierId)].filter(Boolean))];
+    supList=prSupOpts(includeCustSup,includeCustSup?[]:curKeep);
+    if($('#prcSup'))$('#prcSup').innerHTML=supList.map(([id,nm])=>`<option value="${esc(id)}" ${id===prevDef?'selected':''}>${esc(nm)}</option>`).join('');
     renderRows();
   };
   $('#prcWh').onchange=updateSplitTip;
@@ -11815,7 +11836,7 @@ function orderModal(kind, id, srcId0, options = {}) {
     }
     if (freight() < 0 || !Number.isFinite(freight())) return toast('运费必须为非负金额', 'error');
     const hasLineFreight = kind === 'purchase' && items.some(i => (+i.freight || 0) > 0);
-    if (hasLineFreight && (!(+$('#ux_landedCost')?.value > 0) || $('#ux_landedMethod')?.value === 'line')) {
+    if (hasLineFreight && o?.landedMethod !== 'per_leg' && (!(+$('#ux_landedCost')?.value > 0) || $('#ux_landedMethod')?.value === 'line')) {
       const sumFr = +items.reduce((s, i) => s + (+i.freight || 0), 0).toFixed(2);
       if ($('#ux_landedCost')) $('#ux_landedCost').value = String(sumFr);
       if ($('#ux_landedMethod')) $('#ux_landedMethod').value = 'line';
@@ -20538,7 +20559,15 @@ function purchaseBatchModal(detailId = '') {
           if (v.stage === 'domestic') v.currency = 'CNY';
           if (v.allocationMethod === 'manual') {
             const man = {};
-            $$('[data-leg-man]').forEach(inp => { const val = Number(inp.value || 0); if (val > 0) man[inp.dataset.legMan] = +val.toFixed(2); });
+            let sumCents = 0;
+            $$('[data-leg-man]').forEach(inp => { const val = Number(inp.value || 0); if (val > 0) { const c = Math.round(val * 100); man[inp.dataset.legMan] = +(c / 100).toFixed(2); sumCents += c; } });
+            const rawAmt = Number(v.amount || 0);
+            const cur = (v.currency || 'CNY').toUpperCase();
+            const fx = Number(v.exchangeRate || 0) || (cur !== 'CNY' && cur === salesCurrency() ? Number(db.settings?.currency?.rate || 0) : 0);
+            const targetCents = Math.round((cur !== 'CNY' && fx > 0 ? rawAmt / fx : rawAmt) * 100);
+            if (sumCents !== targetCents) {
+              throw new Error(`手动指定合计（¥${(sumCents / 100).toFixed(2)}）与本段折合目标（¥${(targetCents / 100).toFixed(2)}）差额 ¥${((targetCents - sumCents) / 100).toFixed(2)}，请补齐差额后再保存`);
+            }
             v.manualOrderAmounts = man;
           }
           await api('POST', `/api/purchase-batches/${b.id}/freight-legs`, v);
@@ -20925,7 +20954,7 @@ function uxOrderEnhance(kind,o,draft,draw,options){
   if(['sales','purchase'].includes(kind)){
     const fields=[['paymentDays','账期（天）','number',o?.paymentDays??0],['dueDate','收付款到期日','date',o?.dueDate||''],...(kind==='purchase'?[['expectedDate','预计到货日','date',o?.expectedDate||''],['landedCost','运杂费（供应商收取、不抵扣；随商品入库资本化）','number',o?.landedCost||0],['landedMethod','分摊方式','text',o?.landedMethod||'amount']]:[]),...(kind==='sales'&&isAdmin()?[['creditOverrideReason','超信用额度授权理由（仅超额时填写）','text','']]:[])];
     form.insertAdjacentHTML('beforeend','<div class="form-grid">'+fields.map(([k,l,t,v])=>`<label class="field"><span>${l}</span><input id="ux_${k}" type="${t}" value="${esc(v)}" ${t==='number'?'min="0" max="3650"':''}></label>`).join('')+'</div>');
-    if(kind==='purchase'){const x=$('#ux_landedMethod'),sel=document.createElement('select');sel.id=x.id;sel.innerHTML='<option value="amount">按商品金额分摊</option><option value="qty">按基本单位数量分摊</option><option value="line">按行独立运费（空运/船运互不串摊）</option><option value="volume_weight">按体积/重量取大分摊（船运推荐：1m³=1000kg）</option><option value="volume">按体积（CBM）分摊（无体积兼容重量）</option><option value="weight">按重量（kg）分摊</option>';sel.value=x.value||'amount';x.replaceWith(sel);$('#ux_landedCost').removeAttribute('max');$('#ux_landedCost').step='0.01';$('#ux_landedCost').oninput=()=>draw();}
+    if(kind==='purchase'){const x=$('#ux_landedMethod'),sel=document.createElement('select');sel.id=x.id;sel.innerHTML=(o?.landedMethod==='per_leg'?'<option value="per_leg">按批次分段运费分摊</option>':'')+'<option value="amount">按商品金额分摊</option><option value="qty">按基本单位数量分摊</option><option value="line">按行独立运费（空运/船运互不串摊）</option><option value="volume_weight">按体积/重量取大分摊（船运推荐：1m³=1000kg）</option><option value="volume">按体积（CBM）分摊（无体积兼容重量）</option><option value="weight">按重量（kg）分摊</option>';sel.value=x.value||'amount';x.replaceWith(sel);$('#ux_landedCost').removeAttribute('max');$('#ux_landedCost').step='0.01';$('#ux_landedCost').oninput=()=>draw();}
     const partyChanged=()=>{const p=partyById(ORD[kind].party,$('#oParty').value);$('#ux_paymentDays').value=p?.paymentDays??0;$('#ux_dueDate').value='';};$('#oParty').addEventListener('change',partyChanged);if(!o)partyChanged();
     const print=document.createElement('button');print.className='btn';print.id='uxSavePrint';print.textContent='保存并打印';print.onclick=()=>{options.printAfter=true;$('#oSave').click();};footer.prepend(print);
     const localKey=uxDraftLocalKey();options.localKey=localKey;options.localEdit=uid();options.draftId=options.draftId||uid();let version=options.draftVersion,timer=null,chain=Promise.resolve();

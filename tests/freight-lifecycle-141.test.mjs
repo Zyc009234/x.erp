@@ -79,7 +79,8 @@ test('#141 T15/T16/T17/T18: 30/70 partial receipt per-leg freight split, purchas
   }, token);
   assert.equal(ret.status, 200, JSON.stringify(ret.data));
   assert.equal(ret.data.items[0].price, 3.8);
-  assert.equal(ret.data.items[0].carrierFreightUnrefunded, 3.5);
+  // freightRefundMode='none' excludes both supplier leg (1.5) and carrier leg (3.5) = 5.0 unrefunded freight (unified with priceOrder / audit-batch2-freight-return.test.mjs:62 now that allocateBatchFreightCore sets pricingVersion=1)
+  assert.equal(ret.data.items[0].carrierFreightUnrefunded, 5);
 
   // T17: Pay carrier leg then unpay (reverses finance record cleanly)
   const accts = (await req('GET', '/api/data', undefined, token)).data.data.accounts;

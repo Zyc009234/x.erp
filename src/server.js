@@ -2109,7 +2109,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
           : (totalLineQty > 0 && src.landedCarrierCny > 0 ? (src.landedCarrierCny / Math.max(1, (src.items || []).reduce((s, x) => s + (+x.qty || 0), 0))) : 0);
         if (refundMode === 'none' && (carrierLegPerUnit > 0 || supLegPerUnit > 0)) {
           baseUnitPrice = Math.min(baseUnitPrice, round6(bareBase));
-          if (carrierLegPerUnit > 0) i._carrierFreightUnrefunded = round2(carrierLegPerUnit * l.qty);
+          i._carrierFreightUnrefunded = round2((supLegPerUnit + carrierLegPerUnit) * l.qty);
         } else if ((refundMode === 'supplier_leg' || refundMode === 'all') && carrierLegPerUnit > 0) {
           baseUnitPrice = Math.min(baseUnitPrice, round6(bareBase + supLegPerUnit));
           i._carrierFreightUnrefunded = round2(carrierLegPerUnit * l.qty);
@@ -2168,30 +2168,83 @@ function saveOrder(ctx, kind, id, noTx = false) {
       }
       seenLineIds.set(it.lineId, idx);
     });
-    let poItemsChangedForFreight = false;
-    if(id){
-      const previous=get(C.col,id);
-      if (kind === 'purchase' && previous && (previous.landedCost || 0) > 0) {
+    let poPricingChanged = false;
+    let poHasAllocatedFreight = false;
+    let poNeedsBatchRealloc = false;
+    let poBatchObj = null;
+    if (id) {
+      const previous = get(C.col, id);
+      if (kind === 'purchase' && previous) {
         const prevItems = previous.items || [];
-        poItemsChangedForFreight = prevItems.length !== items.length || items.some((it, idx) => {
+        const partyChanged = !!((b.partyId || b.supplierId) && str(b.partyId || b.supplierId, 64) !== previous.supplierId);
+        const discChanged = b.discount != null && Math.abs((Number(b.discount) || 0) - (Number(previous.discount) || 0)) > 1e-6;
+        const taxModeChanged = b.taxMode != null && b.taxMode !== (previous.taxMode || 'legacy');
+        const itemsChanged = prevItems.length !== items.length || items.some((it, idx) => {
           const pr = prevItems.find(x => x.lineId === it.lineId) || prevItems[idx];
-          return !pr || pr.productId !== it.productId || Math.abs((+pr.qty || 0) - (+it.qty || 0)) > 1e-8 || Math.abs((+pr.price || 0) - (+it.price || 0)) > 1e-6 || Math.abs((+pr.lineDiscount || 0) - (+it.lineDiscount || 0)) > 1e-6 || (pr.unit || '') !== (it.unit || '');
+          const rawIt = b.items?.[idx] || {};
+          const rateChanged = rawIt.taxRate !== undefined && (rawIt.taxRate === '' || rawIt.taxRate == null ? (pr?.tax?.rateBps != null) : Math.round(Number(rawIt.taxRate) * 100) !== (pr?.tax?.rateBps ?? null));
+          const catChanged = rawIt.taxCategory !== undefined && rawIt.taxCategory !== (pr?.tax?.category || 'normal');
+          const dedChanged = rawIt.deductible !== undefined && !!rawIt.deductible !== !!pr?.tax?.deductible;
+          return !pr || pr.productId !== it.productId || Math.abs((+pr.qty || 0) - (+it.qty || 0)) > 1e-8 || Math.abs((+pr.price || 0) - (+it.price || 0)) > 1e-6 || Math.abs((+pr.lineDiscount || 0) - (+it.lineDiscount || 0)) > 1e-6 || (pr.unit || '') !== (it.unit || '') || Math.abs((+pr.rate || 1) - (+it.rate || 1)) > 1e-8 || rateChanged || catChanged || dedChanged;
         });
-      }
-      items.forEach(i=>{
-        const prior=previous?.items.find(x=>x.lineId===i.lineId);
-        if(prior?.externalLineId&&prior.productId===i.productId)i.externalLineId=prior.externalLineId;
-        if(prior?.sourceSalesLineId&&prior.productId===i.productId)i.sourceSalesLineId=prior.sourceSalesLineId;
-        if(prior?.sourceSalesLine!=null&&prior.productId===i.productId)i.sourceSalesLine=prior.sourceSalesLine;
-        if(!poItemsChangedForFreight){
-          if(prior?.freight!=null&&i.freight==null)i.freight=prior.freight;
-          if(Array.isArray(prior?.freightByLeg)&&prior.freightByLeg.length&&prior.productId===i.productId&&!i.freightByLeg)i.freightByLeg=prior.freightByLeg.map(x=>({...x}));
+        const explicitLandedChanged = b.landedCost !== undefined && b.landedCost !== '' && b.landedCost !== null && Math.round(Number(b.landedCost) * 100) !== Math.round((Number(previous.landedCost) || 0) * 100);
+        poPricingChanged = !!(partyChanged || discChanged || taxModeChanged || itemsChanged || explicitLandedChanged);
+        poBatchObj = previous.batchId ? get('purchaseBatches', previous.batchId) : null;
+        poHasAllocatedFreight = (Number(previous.landedCost) || 0) > 0
+          || (Array.isArray(previous.freightLegSummary) && previous.freightLegSummary.length > 0)
+          || !!(poBatchObj && ((Number(poBatchObj.freight) || 0) > 0));
+        // H06：已付款/已入库/已退货/已做成本调整的订单（及同批次共享运费的其他订单）禁止直接改影响计价与分摊的字段
+        if (poPricingChanged && (poHasAllocatedFreight || Number(previous.paid || 0) > 0)) {
+          const checkOrders = [previous];
+          if (poHasAllocatedFreight && poBatchObj) {
+            assertBatchStoreAccess(ctx, poBatchObj);
+            if ((poBatchObj.freightLegs || []).some(lg => lg.paid && (lg.settlementParty || 'carrier') === 'carrier')) {
+              fail('本批独立货代运费段已付款，不能直接修改影响分摊的采购单计价字段，请先撤销该段付款或新建调整', 409);
+            }
+            for (const other of list('purchases').filter(x => x.batchId === poBatchObj.id && x.status !== '已作废' && x.id !== previous.id)) {
+              checkOrders.push(other);
+            }
+          }
+          for (const poCheck of checkOrders) {
+            if (Number(poCheck.paid || 0) > 0) {
+              fail(`采购单 ${poCheck.no} 已有付款记录（¥${Number(poCheck.paid).toFixed(2)}），不能直接修改影响金额或运费分摊的字段。如需调整已入库运费请使用「入库后补差」，或先撤销付款`, 409);
+            }
+            const hasReceipt = poCheck.status === '已入库' || list('stockDocs').some(d => d.srcOrderId === poCheck.id && ['正常', '待审核'].includes(d.status));
+            if (hasReceipt) {
+              fail(`采购单 ${poCheck.no} 已入库或存在待审入库单，不能直接修改计价或分摊字段；如需补差运费请使用「入库后补差」`, 409);
+            }
+            if (list('purchaseReturns').some(r => r.srcId === poCheck.id && r.status !== '已作废')) {
+              fail(`采购单 ${poCheck.no} 已存在关联采购退货单，不能直接修改计价字段`, 409);
+            }
+            if (list('landedCostAdjustments').some(a => a.purchaseId === poCheck.id && a.status !== '已作废')) {
+              fail(`采购单 ${poCheck.no} 已存在到岸成本调整单，不能直接修改计价字段`, 409);
+            }
+          }
         }
-        if(prior&&prior.productId===i.productId&&Math.abs((+prior.qty||0)-(+i.qty||0))<1e-9){for(const f of ['lineClosed','lineClosedDocId','pendingCloseDocId','diffLog','lastDiffReason','fulfilledQty','pendingQty'])if(prior[f]!==undefined)i[f]=prior[f];}
+        poNeedsBatchRealloc = !!(poPricingChanged && poHasAllocatedFreight && poBatchObj && ((poBatchObj.freightLegs || []).length > 0 || (Number(poBatchObj.freight) || 0) > 0));
+      }
+      items.forEach(i => {
+        const prior = previous?.items.find(x => x.lineId === i.lineId);
+        if (prior?.externalLineId && prior.productId === i.productId) i.externalLineId = prior.externalLineId;
+        if (prior?.sourceSalesLineId && prior.productId === i.productId) i.sourceSalesLineId = prior.sourceSalesLineId;
+        if (prior?.sourceSalesLine != null && prior.productId === i.productId) i.sourceSalesLine = prior.sourceSalesLine;
+        if (!poPricingChanged) {
+          if (prior?.freight != null && i.freight == null) i.freight = prior.freight;
+          if (Array.isArray(prior?.freightByLeg) && prior.freightByLeg.length && prior.productId === i.productId && !i.freightByLeg) i.freightByLeg = prior.freightByLeg.map(x => ({ ...x }));
+        }
+        if (prior && prior.productId === i.productId && Math.abs((+prior.qty || 0) - (+i.qty || 0)) < 1e-9) {
+          for (const f of ['lineClosed', 'lineClosedDocId', 'pendingCloseDocId', 'diffLog', 'lastDiffReason', 'fulfilledQty', 'pendingQty']) if (prior[f] !== undefined) i[f] = prior[f];
+        }
       });
     }
-    const taxCtx = poItemsChangedForFreight && b.landedCost == null ? { ...ctx, body: { ...b, landedCost: 0 } } : ctx;
-    const taxData = gap ? uxLandedCost(taxCtx,kind,items,id ? get(C.col,id) : null,src) : {};
+    const prevPoForTax = id ? get(C.col, id) : null;
+    const taxBody = poNeedsBatchRealloc
+      ? { ...b, landedCost: 0 }
+      : (!poPricingChanged && prevPoForTax?.landedMethod === 'per_leg'
+        ? { ...b, landedMethod: 'per_leg', landedCost: prevPoForTax.landedCost, _preservePerLeg: true }
+        : b);
+    const taxCtx = taxBody === b ? ctx : { ...ctx, body: taxBody };
+    const taxData = gap ? uxLandedCost(taxCtx, kind, items, prevPoForTax, src) : {};
     if (src) {
       const left = returnable(src, id);
       for (const [pid, q] of Object.entries(qtyByProduct(items))) {
@@ -2317,7 +2370,26 @@ function saveOrder(ctx, kind, id, noTx = false) {
       let note = '';
       if (posted) note = redoPosted(ctx, kind, o, items);
       Object.assign(o, data);
-      put(C.col, o); if (linkedDocs.length) {syncOrderFulfillment(o, kind);if(kind==='sales')syncSalesSettlementDocs(o);} audit(ctx, '修改' + C.title, o.no + note);
+      if (kind === 'purchase' && !poPricingChanged && prevPoForTax && poHasAllocatedFreight) {
+        o.landedCost = prevPoForTax.landedCost;
+        o.landedMethod = prevPoForTax.landedMethod;
+        if (prevPoForTax.landedCarrierCny != null) o.landedCarrierCny = prevPoForTax.landedCarrierCny;
+        if (prevPoForTax.landedSupplierCny != null) o.landedSupplierCny = prevPoForTax.landedSupplierCny;
+        if (prevPoForTax.landedPaidSeparately != null) o.landedPaidSeparately = prevPoForTax.landedPaidSeparately;
+        if (Array.isArray(prevPoForTax.freightLegSummary)) o.freightLegSummary = prevPoForTax.freightLegSummary.map(x => ({ ...x }));
+      }
+      put(C.col, o);
+      if (kind === 'purchase' && poNeedsBatchRealloc && poBatchObj) {
+        const hasLegs = Array.isArray(poBatchObj.freightLegs) && poBatchObj.freightLegs.length > 0;
+        allocateBatchFreightCore(ctx, poBatchObj, {
+          fromLegs: hasLegs,
+          ...(hasLegs ? {} : { freight: poBatchObj.freight }),
+          method: poBatchObj.freightMethod || 'amount',
+        });
+        const refreshed = get(C.col, o.id);
+        if (refreshed) Object.assign(o, refreshed);
+      }
+      if (linkedDocs.length) {syncOrderFulfillment(o, kind);if(kind==='sales')syncSalesSettlementDocs(o);} audit(ctx, '修改' + C.title, o.no + note);
       return maskOrder(ctx, kind, o);
     }
     const initStatus = kind === 'sales' ? (needOrderApprove('sales') ? '待审核' : C.statuses[0]) : (kind === 'purchase' ? (needOrderApprove('purchase') ? '待审核' : '已审核') : C.statuses[0]);
@@ -2667,7 +2739,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
     if (m.binAlloc && m.binAlloc.length) i.binAlloc = m.binAlloc;
         if (sn) i.serials = sn;
         retDocItems.push({
-          productId: i.productId, ...(i.tax ? {tax:i.tax} : {}), ...(i.returnReason ? {returnReason:i.returnReason} : {}), sourceLineId:i.lineId,
+          productId: i.productId, ...(i.tax ? {tax:i.tax} : {}), ...(Array.isArray(i.freightByLeg) && i.freightByLeg.length ? {freightByLeg:i.freightByLeg} : {}), ...(i.returnReason ? {returnReason:i.returnReason} : {}), sourceLineId:i.lineId,
           unit: i.unit || p.unit || '',
           qty: i.qty,
           ...(i.rate ? { rate: i.rate, uqty: i.uqty } : {}),
@@ -3634,6 +3706,7 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
   const wh = pickWh(b.wh);
   const currentTaxQty=new Map();
   const currentTaxLegs=new Map();
+  const currentTaxLanded=new Map();
   const rawInItems = (Array.isArray(b.items) ? b.items : []).filter(i => i && (i.productId || (dir === 'in' && i.autoCreateProduct && str(i.productName || i.name, 100))));
   const expandedInItems = dir === 'out' && !srcOrder ? rawInItems.flatMap(i => {
     const p = i.productId ? get('products', i.productId) : null;
@@ -3668,9 +3741,10 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
       : (dir === 'in' && poUnitPrice != null ? poUnitPrice : (p.cost || 0) * (l.rate || 1));
     if (!Number.isFinite(price) || price < 0) fail(`「${p.name}」单价不正确`);
     const taxQty = i.bundleProductId ? (+i.bundleQty || 0) : l.qty;
-    const lineTax = gap && srcOrder && taxQty > 0 ? gap.taxPortion(srcOrder,source,taxQty,srcKind,excludeDocId,currentTaxQty.get(sourceLine)||0,currentTaxLegs.get(sourceLine)||null) : null;
+    const lineTax = gap && srcOrder && taxQty > 0 ? gap.taxPortion(srcOrder,source,taxQty,srcKind,excludeDocId,currentTaxQty.get(sourceLine)||0,currentTaxLegs.get(sourceLine)||null,currentTaxLanded.get(sourceLine)||0) : null;
     if(lineTax){
       currentTaxQty.set(sourceLine,round4((currentTaxQty.get(sourceLine)||0)+taxQty));
+      currentTaxLanded.set(sourceLine,(currentTaxLanded.get(sourceLine)||0)+(Number(lineTax.landedCents)||0));
       if(Array.isArray(lineTax.freightByLeg)&&lineTax.freightByLeg.length){
         const lm = currentTaxLegs.get(sourceLine) || new Map();
         for(const lg of lineTax.freightByLeg) lm.set(lg.legId, (lm.get(lg.legId)||0) + (Number(lg.cents)||0));
@@ -18915,6 +18989,7 @@ route('POST', '/api/purchase-batches/:id/freight-legs', ctx => tx(() => {
       if (n > 0) manualOrderAmounts[str(oid, 64)] = n;
     }
   }
+  validateManualOrderAmounts(batch, allocationMethod, targetOrderIds, manualOrderAmounts, cnyAmount);
   const carrier = str(b.carrier, 80);
   const trackingNo = str(b.trackingNo, 80);
   const note = str(b.note, 200);
@@ -18967,6 +19042,9 @@ route('PUT', '/api/purchase-batches/:id/freight-legs/:legId', ctx => tx(() => {
     } else delete leg.manualOrderAmounts;
   }
   if ('note' in b) leg.note = str(b.note, 200);
+  if (isStructuralChange) {
+    validateManualOrderAmounts(batch, leg.allocationMethod, leg.targetOrderIds, leg.manualOrderAmounts, leg.cnyAmount);
+  }
   put('purchaseBatches', batch);
   audit(ctx, '更新批次分段运费配置', `${batch.code} ${leg.stageLabel || leg.stage} ${leg.allocationMethod}`);
   return { ok: true, leg, batch };
@@ -19428,11 +19506,26 @@ route('POST', '/api/landed-cost-adjustments/:id/void', ctx => tx(() => {
   audit(ctx, '撤销到岸成本调整', `${rec.no} ${rec.purchaseNo}`);
   return rec;
 }), { perm: 'purchase' });
-route('POST', '/api/purchase-batches/:id/allocate-freight', ctx => tx(() => {
-  if (!seesCost(ctx.perms)) fail('分摊批次运费需要成本权限', 403);
-  const batch = get('purchaseBatches', ctx.params.id) || fail('采购批次不存在', 404);
-  assertBatchStoreAccess(ctx, batch);
-  const b = ctx.body || {};
+function validateManualOrderAmounts(batch, allocationMethod, targetOrderIds, manualOrderAmounts, cnyAmount) {
+  if (allocationMethod !== 'manual') return;
+  const linked = list('purchases').filter(o => o.batchId === batch.id && o.status !== '已作废');
+  const targets = Array.isArray(targetOrderIds) && targetOrderIds.length ? targetOrderIds : null;
+  const pool = targets ? linked.filter(o => targets.includes(o.id)) : linked;
+  if (!pool.length) fail('手动指定分摊金额前，请先为本批次关联有效采购单', 400);
+  const poolIds = new Set(pool.map(o => o.id));
+  const map = (manualOrderAmounts && typeof manualOrderAmounts === 'object') ? manualOrderAmounts : {};
+  for (const [oid, val] of Object.entries(map)) {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n < 0) fail('手动指定各采购单运费必须为非负金额', 400);
+    if (n > 0 && !poolIds.has(oid)) fail('手动指定的采购单不属于本批次目标范围，请刷新后重试', 400);
+  }
+  const sumCents = pool.reduce((s, o) => s + gap.money.cents(Number(map[o.id] || 0)), 0);
+  const targetCents = gap.money.cents(Number(cnyAmount) || 0);
+  if (sumCents !== targetCents) {
+    fail(`手动指定各采购单运费之和（¥${(sumCents / 100).toFixed(2)}）与本段折合人民币总额（¥${(targetCents / 100).toFixed(2)}）差额 ¥${((targetCents - sumCents) / 100).toFixed(2)}，请补齐差额至精确到分后再保存`, 400);
+  }
+}
+function allocateBatchFreightCore(ctx, batch, b = {}) {
   const dryRun = !!b.dryRun;
   const legs = Array.isArray(batch.freightLegs) ? batch.freightLegs : [];
   const legsSumCny = round2(legs.reduce((s, x) => s + (Number(x.cnyAmount) || 0), 0));
@@ -19445,7 +19538,7 @@ route('POST', '/api/purchase-batches/:id/allocate-freight', ctx => tx(() => {
   }
   const method = b.method || (batch.shipMode === '船运' ? 'volume_weight' : 'amount');
   if (!Number.isFinite(freight) || freight < 0) fail('运费金额必须是非负数字');
-  if (!['volume_weight', 'volume', 'weight', 'amount', 'qty', 'manual'].includes(method)) fail('不支持的分摊方式');
+  if (!['volume_weight', 'volume', 'weight', 'amount', 'qty', 'manual', 'per_leg'].includes(method)) fail('不支持的分摊方式');
   const linked = list('purchases').filter(o => o.batchId === batch.id && o.status !== '已作废');
   if (!linked.length) fail('该批次下暂无有效采购单可分摊', 409);
   for (const o of linked) {
@@ -19494,7 +19587,7 @@ route('POST', '/api/purchase-batches/:id/allocate-freight', ctx => tx(() => {
       const ov = legOverrides[leg.id] || {};
       const legMethod = ['volume_weight', 'volume', 'weight', 'amount', 'qty', 'manual'].includes(ov.allocationMethod || leg.allocationMethod)
         ? (ov.allocationMethod || leg.allocationMethod)
-        : (method === 'manual' ? 'amount' : method);
+        : (method === 'manual' || method === 'per_leg' ? 'amount' : method);
       const targets = (Array.isArray(ov.targetOrderIds) && ov.targetOrderIds.length ? ov.targetOrderIds : (Array.isArray(leg.targetOrderIds) && leg.targetOrderIds.length ? leg.targetOrderIds : null));
       const pool = targets ? linked.filter(o => targets.includes(o.id)) : linked;
       if (!pool.length) fail(`运费段「${leg.stageLabel || leg.stage}」未匹配到本批次内的有效采购单`, 400);
@@ -19547,10 +19640,11 @@ route('POST', '/api/purchase-batches/:id/allocate-freight', ctx => tx(() => {
       });
     }
   } else if (totalCents > 0) {
-    checkMissingMeasure(linked, method, '整批运费');
+    const singleMethod = method === 'per_leg' ? 'amount' : method;
+    checkMissingMeasure(linked, singleMethod, '整批运费');
     const orderMeasure = (o, m) => (o.items || []).reduce((s, i) => s + landedItemMeasure(i, m), 0);
-    let orderWeights = linked.map(o => orderMeasure(o, method));
-    if (!orderWeights.some(Boolean) && ['volume_weight', 'volume', 'weight'].includes(method)) {
+    let orderWeights = linked.map(o => orderMeasure(o, singleMethod));
+    if (!orderWeights.some(Boolean) && ['volume_weight', 'volume', 'weight'].includes(singleMethod)) {
       orderWeights = linked.map(o => orderMeasure(o, 'amount'));
       if (!orderWeights.some(Boolean)) orderWeights = linked.map(o => orderMeasure(o, 'qty'));
     }
@@ -19564,19 +19658,19 @@ route('POST', '/api/purchase-batches/:id/allocate-freight', ctx => tx(() => {
       if (legacySep) orderCarrierCents.set(o.id, oc);
       else orderSupplierCents.set(o.id, oc);
       const om = orderLegMap.get(o.id);
-      om.set('batch_single', { legId: 'batch_single', stage: 'batch', stageLabel: '批次合并运费', carrier: '', settlementParty: legacyParty, method, cents: oc, amount: +(oc / 100).toFixed(2) });
-      let lw = (o.items || []).map(i => landedItemMeasure(i, method));
+      om.set('batch_single', { legId: 'batch_single', stage: 'batch', stageLabel: '批次合并运费', carrier: '', settlementParty: legacyParty, method: singleMethod, cents: oc, amount: +(oc / 100).toFixed(2) });
+      let lw = (o.items || []).map(i => landedItemMeasure(i, singleMethod));
       if (!lw.some(Boolean)) lw = (o.items || []).map(i => landedItemMeasure(i, 'amount'));
       if (!lw.some(Boolean)) lw = (o.items || []).map(i => landedItemMeasure(i, 'qty'));
       const lSplits = gap.money.split(oc, lw);
       (o.items || []).forEach((it, li) => {
         const lc = lSplits[li];
         const lk = `${o.id}|${it.lineId || li}`;
-        lineLegMap.set(lk, [{ legId: 'batch_single', stage: 'batch', stageLabel: '批次合并运费', carrier: '', settlementParty: legacyParty, method, cents: lc, amount: +(lc / 100).toFixed(2) }]);
+        lineLegMap.set(lk, [{ legId: 'batch_single', stage: 'batch', stageLabel: '批次合并运费', carrier: '', settlementParty: legacyParty, method: singleMethod, cents: lc, amount: +(lc / 100).toFixed(2) }]);
         freightAllocations.push({
           id: uid(), legId: 'batch_single', batchId: batch.id, orderId: o.id, orderNo: o.no,
           lineId: it.lineId || String(li), productId: it.productId,
-          stage: 'batch', stageLabel: '批次合并运费', settlementParty: legacyParty, method,
+          stage: 'batch', stageLabel: '批次合并运费', settlementParty: legacyParty, method: singleMethod,
           weight: lw[li] || 0, cents: lc, amount: +(lc / 100).toFixed(2),
           receivedCents: 0, reversedCents: 0, version: nextVersion, allocatedAt,
         });
@@ -19636,7 +19730,7 @@ route('POST', '/api/purchase-batches/:id/allocate-freight', ctx => tx(() => {
         shippingFee: o.shippingFee || 0,
         shippingTaxRate: o.shippingTax?.rateBps != null ? o.shippingTax.rateBps / 100 : undefined,
         landedCost: share,
-        landedMethod: shareCents > 0 ? 'line' : method,
+        landedMethod: hasLegs && shareCents > 0 ? 'per_leg' : (shareCents > 0 ? 'line' : method),
         items: rawBodyItems,
       },
     }, 'purchase', freshItems, o);
@@ -19647,6 +19741,8 @@ route('POST', '/api/purchase-batches/:id/allocate-freight', ctx => tx(() => {
     o.landedSupplierCny = supplierShare;
     o.landedPaidSeparately = carrierShare > 0 && supplierShare === 0 && (hasLegs || b.paidSeparately === true);
     o.freightLegSummary = shareCents > 0 ? legSummary : [];
+    if (priced.pricingVersion) o.pricingVersion = priced.pricingVersion;
+    else if (priced.taxSummary) o.pricingVersion = 1;
     o.taxMode = priced.taxMode;
     o.taxSummary = priced.taxSummary;
     put('purchases', o);
@@ -19656,35 +19752,51 @@ route('POST', '/api/purchase-batches/:id/allocate-freight', ctx => tx(() => {
     return { ok: true, dryRun: true, freight: round2(freight), allocations, freightAllocations };
   }
   batch.freight = round2(freight);
-  batch.freightMethod = hasLegs && totalCents > 0 ? 'per_leg' : method;
+  batch.freightMethod = hasLegs && totalCents > 0 ? 'per_leg' : (method === 'per_leg' ? 'amount' : method);
   batch.allocationVersion = nextVersion;
   batch.freightAllocations = freightAllocations;
   put('purchaseBatches', batch);
   audit(ctx, '采购批次运费分摊', `${batch.code} 运费 ¥${round2(freight)}（${batch.freightMethod}，${linked.length} 单，v${nextVersion}）`);
   return { ok: true, batch, allocations, freightAllocations };
+}
+route('POST', '/api/purchase-batches/:id/allocate-freight', ctx => tx(() => {
+  if (!seesCost(ctx.perms)) fail('分摊批次运费需要成本权限', 403);
+  const batch = get('purchaseBatches', ctx.params.id) || fail('采购批次不存在', 404);
+  assertBatchStoreAccess(ctx, batch);
+  return allocateBatchFreightCore(ctx, batch, ctx.body || {});
 }), { perm: 'purchase' });
 route('GET', '/api/purchase-batches/:id/freight-reconcile', ctx => {
   if (!seesCost(ctx.perms)) fail('查看运费分摊对账需要成本权限', 403);
   const batch = get('purchaseBatches', ctx.params.id) || fail('采购批次不存在', 404);
   assertBatchStoreAccess(ctx, batch);
-  const legs = Array.isArray(batch.freightLegs) ? batch.freightLegs : [];
+  const rawLegs = Array.isArray(batch.freightLegs) ? batch.freightLegs : [];
   const linked = list('purchases').filter(o => o.batchId === batch.id && o.status !== '已作废');
   const allocs = Array.isArray(batch.freightAllocations) ? batch.freightAllocations : [];
-  // H07：兼容旧版单笔批次运费（无 freightLegs 但有 batch.freight）
-  const legsTotalCny = legs.length
-    ? round2(legs.reduce((s, x) => s + (Number(x.cnyAmount) || 0), 0))
+  // H07：兼容旧版单笔批次运费（无 freightLegs 但有 batch.freight），构造只读虚拟段按「先货款后代收」推导已付
+  const legsTotalCny = rawLegs.length
+    ? round2(rawLegs.reduce((s, x) => s + (Number(x.cnyAmount) || 0), 0))
     : round2(Number(batch.freight) || 0);
+  const isLegacyBatch = !rawLegs.length && legsTotalCny > 0;
+  const legacyCarrierOnly = isLegacyBatch && linked.length > 0 && linked.every(o => o.landedPaidSeparately);
+  const legs = isLegacyBatch
+    ? [{ id: 'batch_single', stage: 'batch', stageLabel: '批次合并运费', settlementParty: legacyCarrierOnly ? 'carrier' : 'supplier', currency: 'CNY', amount: legsTotalCny, cnyAmount: legsTotalCny, paid: false, virtual: true }]
+    : rawLegs;
   // B03（Zao口径#2）：供应商代收运费段的已付状态由采购单已付金额按「先冲货款，再冲供应商代收运费」派生
   const supplierLegPaidCents = new Map();
   for (const o of linked) {
-    const supFreightCents = Math.round((Number(o.landedSupplierCny) || 0) * 100);
+    const supFreightCents = isLegacyBatch && !o.landedPaidSeparately
+      ? Math.round((Number(o.landedSupplierCny || o.landedCost) || 0) * 100)
+      : Math.round((Number(o.landedSupplierCny) || 0) * 100);
     if (supFreightCents <= 0) continue;
     const grossCents = o.taxSummary?.grossCents != null ? o.taxSummary.grossCents : Math.round(orderTotal(o) * 100);
     const totalLandedCents = Math.round((Number(o.landedCost) || 0) * 100);
     const goodsCents = Math.max(0, grossCents - totalLandedCents);
     const poPaidCents = Math.round((Number(o.paid) || 0) * 100);
     let remSupPaid = Math.max(0, Math.min(supFreightCents, poPaidCents - goodsCents));
-    for (const ls of (o.freightLegSummary || [])) {
+    const legSummaries = (Array.isArray(o.freightLegSummary) && o.freightLegSummary.length)
+      ? o.freightLegSummary
+      : (isLegacyBatch && !o.landedPaidSeparately ? [{ legId: 'batch_single', settlementParty: 'supplier', cents: supFreightCents }] : []);
+    for (const ls of legSummaries) {
       if (ls.settlementParty !== 'supplier' || remSupPaid <= 0) continue;
       const take = Math.min(remSupPaid, Number(ls.cents) || Math.round((Number(ls.amount) || 0) * 100));
       supplierLegPaidCents.set(ls.legId, (supplierLegPaidCents.get(ls.legId) || 0) + take);
@@ -19703,11 +19815,13 @@ route('GET', '/api/purchase-batches/:id/freight-reconcile', ctx => {
   const unpaidCny = round2(Math.max(0, legsTotalCny - paidCny));
   const allocatedCny = round2(linked.reduce((s, o) => s + (Number(o.landedCost) || 0), 0));
   const unallocatedCny = round2(Math.max(0, legsTotalCny - allocatedCny));
-  let receivedCostCny = 0, pendingCostCny = 0;
+  let grossReceivedCostCny = 0, returnedCostCny = 0, receivedCostCny = 0, pendingCostCny = 0;
   const lineLegRecMap = new Map();
+  const lineLegRetMap = new Map();
+  const allStockDocs = list('stockDocs');
   for (const o of linked) {
     const lc = Number(o.landedCost) || 0;
-    const docs = list('stockDocs').filter(d => d.dir === 'in' && d.status === '正常' && d.srcOrderId === o.id);
+    const docs = allStockDocs.filter(d => d.dir === 'in' && d.status === '正常' && d.srcOrderId === o.id);
     let recCents = 0;
     for (const d of docs) {
       for (const it of (d.items || [])) {
@@ -19725,33 +19839,68 @@ route('GET', '/api/purchase-batches/:id/freight-reconcile', ctx => {
         }
       }
     }
-    // H07：扣除已生效采购退货冲回的到岸运费
+    // H07：仅扣减已实际生效出库的采购退货出库单（待出库退货不提前冲减已入库运费，退回也不倒算成待到货）
     const retOrders = list('purchaseReturns').filter(r => r.srcId === o.id && r.status !== '已作废');
+    const retOrderMap = new Map(retOrders.map(r => [r.id, r]));
+    const retOutDocs = allStockDocs.filter(d => d.dir === 'out' && d.status === '正常' && d.srcOrderKind === 'purchaseReturn' && retOrderMap.has(d.srcOrderId));
     let retLandedCents = 0;
-    for (const r of retOrders) {
-      for (const ri of (r.items || [])) {
-        if (ri.tax?.landedCents != null) retLandedCents += Number(ri.tax.landedCents) || 0;
+    for (const rd of retOutDocs) {
+      const rOrd = retOrderMap.get(rd.srcOrderId);
+      for (const ri of (rd.items || [])) {
+        const retLine = rOrd?.items?.find(x => (ri.sourceLineId && x.lineId === ri.sourceLineId)) || rOrd?.items?.[ri.sourceLine];
+        const poLine = retLine
+          ? (o.items?.find(x => retLine.sourceLineId && x.lineId === retLine.sourceLineId) || o.items?.[retLine.srcLine])
+          : null;
+        const poLineKey = poLine ? `${o.id}|${poLine.lineId || o.items.indexOf(poLine)}` : '';
+        const fbl = Array.isArray(ri.tax?.freightByLeg) ? ri.tax.freightByLeg : (Array.isArray(ri.freightByLeg) ? ri.freightByLeg : []);
+        if (fbl.length) {
+          for (const lg of fbl) {
+            const c = Number(lg.cents) || Math.round((Number(lg.amount) || 0) * 100);
+            retLandedCents += c;
+            if (poLineKey) {
+              const k = `${poLineKey}|${lg.legId}`;
+              lineLegRetMap.set(k, (lineLegRetMap.get(k) || 0) + c);
+            }
+          }
+        } else if (ri.tax?.landedCents != null) {
+          const rc = Number(ri.tax.landedCents) || 0;
+          retLandedCents += rc;
+          if (poLineKey && Array.isArray(poLine?.freightByLeg) && poLine.freightByLeg.length) {
+            const ws = poLine.freightByLeg.map(lg => Number(lg.cents) || Math.round((Number(lg.amount) || 0) * 100));
+            const parts = ws.some(Boolean) ? gap.money.split(rc, ws) : [];
+            poLine.freightByLeg.forEach((lg, idx) => {
+              const k = `${poLineKey}|${lg.legId}`;
+              lineLegRetMap.set(k, (lineLegRetMap.get(k) || 0) + (parts[idx] || 0));
+            });
+          }
+        }
       }
     }
-    const netRecCents = Math.max(0, recCents - retLandedCents);
-    const recAmt = round2(Math.min(lc, netRecCents / 100));
-    receivedCostCny = round2(receivedCostCny + recAmt);
-    pendingCostCny = round2(pendingCostCny + round2(Math.max(0, lc - recAmt)));
+    const grossRecAmt = round2(Math.min(lc, recCents / 100));
+    const retAmt = round2(Math.min(grossRecAmt, retLandedCents / 100));
+    const netRecAmt = round2(Math.max(0, grossRecAmt - retAmt));
+    const pendingAmt = round2(Math.max(0, lc - grossRecAmt));
+    grossReceivedCostCny = round2(grossReceivedCostCny + grossRecAmt);
+    returnedCostCny = round2(returnedCostCny + retAmt);
+    receivedCostCny = round2(receivedCostCny + netRecAmt);
+    pendingCostCny = round2(pendingCostCny + pendingAmt);
   }
   const enrichedAllocs = allocs.map(a => {
     const k = `${a.orderId}|${a.lineId}|${a.legId}`;
-    const rc = lineLegRecMap.get(k) ?? a.receivedCents ?? 0;
-    return { ...a, receivedCents: Math.min(a.cents || 0, rc) };
+    const rc = Math.min(a.cents || 0, lineLegRecMap.get(k) ?? a.receivedCents ?? 0);
+    const rv = Math.min(rc, lineLegRetMap.get(k) ?? 0);
+    return { ...a, receivedCents: rc, reversedCents: rv, netReceivedCents: Math.max(0, rc - rv) };
   });
   const diffCny = round2(legsTotalCny - allocatedCny);
   const orderMatrix = linked.map(o => {
     const byLeg = {};
     for (const ls of (o.freightLegSummary || [])) byLeg[ls.legId] = ls.amount;
+    if (!Object.keys(byLeg).length && isLegacyBatch && (Number(o.landedCost) || 0) > 0) byLeg.batch_single = Number(o.landedCost) || 0;
     return { orderId: o.id, no: o.no, supplierName: (get('suppliers', o.supplierId) || get('customers', o.supplierId) || {}).name || '', landedCost: Number(o.landedCost) || 0, carrierLandedCost: Number(o.landedCarrierCny) || 0, supplierLandedCost: Number(o.landedSupplierCny) || 0, byLeg, legSummary: o.freightLegSummary || [] };
   });
   return {
     batchId: batch.id, code: batch.code, name: batch.name, allocationVersion: batch.allocationVersion || 0,
-    summary: { legsTotalCny, paidCny, unpaidCny, allocatedCny, unallocatedCny, receivedCostCny, pendingCostCny, diffCny },
+    summary: { legsTotalCny, paidCny, unpaidCny, allocatedCny, unallocatedCny, grossReceivedCostCny, returnedCostCny, receivedCostCny, pendingCostCny, diffCny },
     legs: enrichedLegs, orderMatrix, allocations: enrichedAllocs,
   };
 }, { perm: 'purchase' });
@@ -20979,15 +21128,16 @@ function uxLandedCost(ctx,kind,items,old,src){
  const b=ctx.body;if(kind!=='purchase')return gap.priceOrder(ctx,kind,items,old,src);
  const lineFreightSum=round2(items.reduce((s,i)=>s+(+i.freight||0),0));
  const rawLanded=b.landedCost!==undefined&&b.landedCost!==''&&b.landedCost!==null?Number(b.landedCost):null;
- const autoLineFreight=lineFreightSum>0&&(rawLanded===null||rawLanded===0||b.landedMethod==='line');
+ const keepPerLeg=old?.landedMethod==='per_leg'&&(b.landedMethod==='per_leg'||(b.landedMethod==null&&b._preservePerLeg));
+ const autoLineFreight=!keepPerLeg&&lineFreightSum>0&&(rawLanded===null||rawLanded===0||b.landedMethod==='line');
  const amount=autoLineFreight?lineFreightSum:(rawLanded??Number(old?.landedCost??0));
- const method=autoLineFreight?'line':(b.landedMethod||old?.landedMethod||'amount');
+ const method=keepPerLeg?'per_leg':(autoLineFreight?'line':(b.landedMethod||old?.landedMethod||'amount'));
  if(!Number.isFinite(amount)||amount<0||!LANDED_METHODS.includes(method))fail('运杂费或分摊方式不正确');
  const cost=gap.money.cents(amount);if(cost&&(!seesCost(ctx.perms)))fail('登记入库运杂费需要成本权限',403);
  const data=gap.priceOrder(cost?{...ctx,body:{...b,taxMode:b.taxMode&&b.taxMode!=='legacy'?b.taxMode:'inclusive'}}:ctx,kind,items,old,src);
  if(cost){
   let splits;
-  if(method==='line'){
+  if(method==='line'||method==='per_leg'){
    splits=items.map((i,k)=>{const raw=Number(b.items?.[k]?.freight??i.freight??0);if(!Number.isFinite(raw)||raw<0)fail(`第 ${k+1} 行运费不能为负数`);i.freight=round2(raw);return gap.money.cents(raw);});
    const lineSum=splits.reduce((s,v)=>s+v,0);
    if(Math.abs(lineSum-cost)>1)fail(`按行运费之和（${(lineSum/100).toFixed(2)}）与运杂费总额（${(cost/100).toFixed(2)}）不一致`);

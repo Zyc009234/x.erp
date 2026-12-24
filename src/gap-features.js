@@ -111,13 +111,14 @@ exports.createGapFeatures = function (d) {
   function priceOrder(ctx,kind,items,old,src) {
     const b=ctx.body, discount=kind.endsWith('Return')?0:money.cents(b.discount||0);
     let active=old?.pricingVersion===1 || b.taxMode && b.taxMode!=='legacy' || b.items.some(i=>i.taxMode && i.taxMode!=='legacy' || i.taxRate!=null && i.taxRate!=='');
-    if(src?.pricingVersion===1)active=true;
+    const srcHasTax=src?.pricingVersion===1 || (kind==='purchaseReturn' && Array.isArray(src?.items) && src.items.some(l=>l.tax));
+    if(srcHasTax)active=true;
     if(!active)return {};
     if(old?.ecommerceOrderId && (b.taxMode && b.taxMode!=='legacy' || b.items.some(i=>i.taxRate!=null)))fail('平台来源税价需走核对，不能直接改价',409);
     const weights=items.map((i,k)=>{
       const raw=b.items[k], prev=old?.items.find((l,n)=>raw.lineId?l.lineId===raw.lineId:n===k);
       let r,mode,category,deductible;
-      if(src?.pricingVersion===1){
+      if(srcHasTax){
         const matching=src.items.filter(l=>l.productId===i.productId), sl=Number.isInteger(raw.srcLine)?src.items[raw.srcLine]:matching.length===1?matching[0]:null;
         if(raw.srcLine!=null&&(!Number.isInteger(raw.srcLine)||!sl||sl.productId!==i.productId))fail('退货来源行与商品不匹配');
         if(!sl?.tax)fail('同商品多税价行退货必须选择原单行');
@@ -126,30 +127,51 @@ exports.createGapFeatures = function (d) {
         const usedQty=used.reduce((a,x)=>a+x.qty,0)+items.slice(0,k).filter(x=>x.srcLine===i.srcLine).reduce((a,x)=>a+x.qty,0);
         if(usedQty+i.qty>sl.qty+1e-8)fail('退货超过原单行数量');
         const take=key=>money.portion(sl.tax[key]||0,usedQty+i.qty,sl.qty)-money.portion(sl.tax[key]||0,usedQty,sl.qty);
-        const fullGross=take('grossCents'), fullInv=take('inventoryCents');
-        let excludedFreightCents=0;
+        const fullInv=take('inventoryCents');
+        let refundGross=0, excludedFreightCents=0, retLandedCents=0, retFreightByLeg=[];
         if(kind==='purchaseReturn'){
+          // B05（Zao口径#2）：裸货款与每段运费各自独立按累计份额分币，再按退货模式相加，保证退款永不低于裸货款
           const slLanded=sl.tax.landedCents||0;
-          const supLegCents=Array.isArray(sl.freightByLeg)&&sl.freightByLeg.length
-            ? sl.freightByLeg.filter(lg=>lg.settlementParty==='supplier').reduce((s,lg)=>s+(Number(lg.cents)||0),0)
-            : (src.landedSupplierCny>0&&!(src.landedCarrierCny>0)?slLanded:0);
-          const carrierLegCents=Math.max(0,slLanded-supLegCents);
+          const bareGoodsTotalCents=Math.max(0,(sl.tax.grossCents||0)-slLanded);
+          const bareGoodsCents=money.portion(bareGoodsTotalCents,usedQty+i.qty,sl.qty)-money.portion(bareGoodsTotalCents,usedQty,sl.qty);
+          let supRefundCents=0, carrierPartCents=0;
+          if(Array.isArray(sl.freightByLeg)&&sl.freightByLeg.length){
+            retFreightByLeg=sl.freightByLeg.map(lg=>{
+              const lgCents=Number(lg.cents)||Math.round((Number(lg.amount)||0)*100);
+              const c=money.portion(lgCents,usedQty+i.qty,sl.qty)-money.portion(lgCents,usedQty,sl.qty);
+              if((lg.settlementParty||'carrier')==='supplier')supRefundCents+=c;
+              else carrierPartCents+=c;
+              return {...lg,cents:c,amount:+(c/100).toFixed(2)};
+            });
+          }else{
+            const supTotal=(src.landedSupplierCny>0&&!(src.landedCarrierCny>0))?slLanded:0;
+            const carrierTotal=Math.max(0,slLanded-supTotal);
+            if(supTotal>0)supRefundCents=money.portion(supTotal,usedQty+i.qty,sl.qty)-money.portion(supTotal,usedQty,sl.qty);
+            if(carrierTotal>0)carrierPartCents=money.portion(carrierTotal,usedQty+i.qty,sl.qty)-money.portion(carrierTotal,usedQty,sl.qty);
+          }
+          retLandedCents=supRefundCents+carrierPartCents;
           const refundMode=['none','supplier_leg','all'].includes(b.freightRefundMode)
             ? b.freightRefundMode
             : (b.refundCarrierFreight?'all':(b.refundFreight===true?'supplier_leg':'none'));
-          // B05（Zao口径#2）：采购退货默认不退运费(none)；supplier_leg 仅退供应商代收段；all 仍不向供应商退货代段，货代段单独记为可追偿金额
-          const skipTotal=refundMode==='none'?slLanded:carrierLegCents;
-          if(skipTotal>0)excludedFreightCents=money.portion(skipTotal,usedQty+i.qty,sl.qty)-money.portion(skipTotal,usedQty,sl.qty);
-          if(refundMode==='all'&&carrierLegCents>0){
-            const recCents=money.portion(carrierLegCents,usedQty+i.qty,sl.qty)-money.portion(carrierLegCents,usedQty,sl.qty);
-            if(recCents>0)i.carrierFreightRecoverable=+(recCents/100).toFixed(2);
+          if(refundMode==='none'){
+            refundGross=bareGoodsCents;
+            excludedFreightCents=retLandedCents;
+          }else{
+            refundGross=bareGoodsCents+supRefundCents;
+            excludedFreightCents=carrierPartCents;
+            if(refundMode==='all'&&carrierPartCents>0){
+              i.carrierFreightRecoverable=+(carrierPartCents/100).toFixed(2);
+            }
           }
+        }else{
+          refundGross=take('grossCents');
+          retLandedCents=take('landedCents');
         }
-        const refundGross=Math.max(0,fullGross-excludedFreightCents);
         const refundParts=excludedFreightCents>0
           ? money.parts(refundGross,sl.tax.rateBps,sl.tax.deductible,sl.tax.category)
-          : {grossCents:fullGross,netCents:sl.tax.netCents==null?null:take('netCents'),taxCents:null,deductibleCents:take('deductibleCents')};
-        i.tax={...sl.tax,discountCents:0,landedCents:take('landedCents'),grossCents:refundGross,netCents:refundParts.netCents,deductibleCents:refundParts.deductibleCents,inventoryCents:fullInv};
+          : {grossCents:refundGross,netCents:sl.tax.netCents==null?null:take('netCents'),taxCents:null,deductibleCents:take('deductibleCents')};
+        i.tax={...sl.tax,discountCents:0,landedCents:retLandedCents,...(retFreightByLeg.length?{freightByLeg:retFreightByLeg}:{}),grossCents:refundGross,netCents:refundParts.netCents,deductibleCents:refundParts.deductibleCents,inventoryCents:fullInv};
+        if(retFreightByLeg.length)i.freightByLeg=retFreightByLeg;
         i.tax.taxCents=i.tax.netCents==null?null:i.tax.grossCents-i.tax.netCents;i.tax.deductibleCents=i.tax.deductible?(i.tax.taxCents||0):0;i.tax.inventoryCents=excludedFreightCents>0?fullInv:(i.tax.grossCents-i.tax.deductibleCents);
         i.price=i.tax.grossCents/100/i.qty;i.lineDiscount=0;i.cost=kind==='purchaseReturn'?i.tax.inventoryCents/100/i.qty:i.cost;
         if(excludedFreightCents>0)i.carrierFreightUnrefunded=+(excludedFreightCents/100).toFixed(2);
@@ -172,13 +194,16 @@ exports.createGapFeatures = function (d) {
     const freightWeights=items.map(i=>i.tax.grossCents);const fw=freightWeights.some(Boolean)?freightWeights:items.map(()=>1);const fg=money.split(ship,fw),fn=shipRate==null?items.map(()=>null):money.split(shippingTax.netCents,fw);items.forEach((i,k)=>{i.tax.freightGrossCents=fg[k];i.tax.freightNetCents=fn[k];});
     return {pricingVersion:1,taxSummary:{grossCents:gross+ship,netCents:known&&(!ship||shipRate!=null)?items.reduce((a,i)=>a+i.tax.netCents,0)+(ship?shippingTax.netCents:0):null,taxCents:known&&(!ship||shipRate!=null)?items.reduce((a,i)=>a+i.tax.taxCents,0)+(ship?shippingTax.taxCents:0):null},...(kind==='sales'?{shippingTax}:{})};
   }
-  function taxPortion(o,line,qty,kind,exclude,currentQty=0,currentLegMap=null) {
+  function taxPortion(o,line,qty,kind,exclude,currentQty=0,currentLegMap=null,currentLandedCents=null) {
     if(!line?.tax)return null;
     const index=o.items.indexOf(line), docs=list('stockDocs').filter(x=>x.id!==exclude&&x.srcOrderId===o.id&&['正常','待审核'].includes(x.status));
     const prior=docs.flatMap(x=>x.items||[]).filter(x=>x.sourceLineId?x.sourceLineId===line.lineId:x.sourceLine===index), used=prior.reduce((a,x)=>a+(x.bundleProductId?(+x.bundleQty||0):x.qty),0)+currentQty;
     if(used+qty>line.qty+1e-8)fail('税价明细不允许超量履约');
     const out={...line.tax};
     for(const key of ['grossCents','netCents','taxCents','deductibleCents','inventoryCents','freightGrossCents','freightNetCents','landedCents'])out[key]=line.tax[key]==null?null:money.portion(line.tax[key],used+qty,line.qty)-money.portion(line.tax[key],used,line.qty);
+    // H08：按剩余有效单据实摊分值倒算余差，作废早期入库后最后一批保证结清每一分且不超摊
+    const isFinal=used+qty>=line.qty-1e-8;
+    const remQty=Math.max(qty,line.qty-used);
     if(Array.isArray(line.freightByLeg)&&line.freightByLeg.length){
       const priorLegMap=new Map();
       for(const pi of prior){
@@ -188,14 +213,36 @@ exports.createGapFeatures = function (d) {
       if(currentLegMap){
         for(const [lid,c] of currentLegMap.entries())priorLegMap.set(lid,(priorLegMap.get(lid)||0)+c);
       }
-      const targetCents=Math.max(0,Number(out.landedCents)||0);
-      const remByLeg=line.freightByLeg.map(lg=>Math.max(0,(Number(lg.cents)||0)-(priorLegMap.get(lg.legId)||0)));
+      const remByLeg=line.freightByLeg.map(lg=>Math.max(0,(Number(lg.cents)||Math.round((Number(lg.amount)||0)*100))-(priorLegMap.get(lg.legId)||0)));
       const remSum=remByLeg.reduce((a,b)=>a+b,0);
-      const allocs=targetCents>0&&remSum>0?money.split(Math.min(targetCents,remSum),remByLeg):line.freightByLeg.map(()=>0);
+      let allocs;
+      if(isFinal){
+        allocs=remByLeg;
+      }else{
+        const targetCents=remSum>0?Math.min(remSum,money.portion(remSum,qty,remQty)):0;
+        allocs=targetCents>0?money.split(targetCents,remByLeg):line.freightByLeg.map(()=>0);
+      }
+      const landedTarget=allocs.reduce((a,b)=>a+b,0);
+      const landedDiff=landedTarget-(Number(out.landedCents)||0);
+      if(landedDiff!==0){
+        out.landedCents=landedTarget;
+        out.grossCents=Math.max(0,(out.grossCents||0)+landedDiff);
+        if(out.netCents!=null)out.netCents=Math.max(0,out.netCents+landedDiff);
+      }
       out.freightByLeg=line.freightByLeg.map((lg,idx)=>{
         const c=allocs[idx]||0;
         return {...lg,cents:c,amount:+(c/100).toFixed(2)};
       });
+    }else if(line.tax.landedCents!=null){
+      const priorLanded=prior.reduce((a,pi)=>a+(Number(pi.tax?.landedCents)||0),0)+(currentLandedCents!=null?currentLandedCents:0);
+      const remLanded=Math.max(0,(Number(line.tax.landedCents)||0)-priorLanded);
+      const landedTarget=isFinal?remLanded:Math.min(remLanded,money.portion(remLanded,qty,remQty));
+      const landedDiff=landedTarget-(Number(out.landedCents)||0);
+      if(landedDiff!==0){
+        out.landedCents=landedTarget;
+        out.grossCents=Math.max(0,(out.grossCents||0)+landedDiff);
+        if(out.netCents!=null)out.netCents=Math.max(0,out.netCents+landedDiff);
+      }
     }
     out.taxCents=out.netCents==null?null:out.grossCents-out.netCents;out.deductibleCents=out.deductible?(out.taxCents||0):0;out.inventoryCents=out.grossCents-out.deductibleCents;
     return out;
