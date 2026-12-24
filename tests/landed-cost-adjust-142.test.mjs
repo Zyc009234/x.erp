@@ -71,7 +71,7 @@ test('#142 T11: post-receipt freight adjustment 650 -> 945 (+295) splits accurat
   // 40% unsold -> inventoryDelta = +118.00 (cost per remaining pc increases by 118/40 = +2.95 -> 16.50 + 2.95 = 19.45)
   // 60% sold -> cogsDelta = +177.00
   const adj = await req('POST', '/api/landed-cost-adjustments', {
-    purchaseId: po.id, estimatedFreight: 650, actualFreight: 945, date: '2026-12-23', note: '海运涨价 650->945',
+    purchaseId: po.id, estimatedFreight: 650, actualFreight: 945, note: '海运涨价 650->945',
   }, token);
   assert.equal(adj.status, 200, JSON.stringify(adj.data));
   assert.equal(adj.data.delta, 295);

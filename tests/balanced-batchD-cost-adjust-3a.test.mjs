@@ -14,7 +14,7 @@ test('Balanced Batch D (B06-B11, H09): partial-receipt idempotency, 3A ambiguous
     const sup = await h.ok('POST', '/api/suppliers', { name: 'BatchD供应商' });
     const cust = await h.ok('POST', '/api/customers', { name: 'BatchD客户' });
 
-    // --- B06: Partial receipt (2/10) + repeated actualFreight=20 is 100% idempotent ---
+    // --- B06 & B07 (3A): Partial receipt (2/10) blocked with 409; after full receipt (10/10), repeated actualFreight=20 is 100% idempotent ---
     const pB06 = await h.ok('POST', '/api/products', { name: 'B06件', unit: '个', cost: 10, price: 20 });
     const poB06 = await h.ok('POST', '/api/orders/purchase', {
       partyId: sup.id, date: '2026-12-23', wh: wh1, storeId: wh1,
@@ -24,16 +24,26 @@ test('Balanced Batch D (B06-B11, H09): partial-receipt idempotency, 3A ambiguous
       dir: 'in', type: '采购入库', date: '2026-12-23', wh: wh1, srcOrderKind: 'purchase', srcOrderId: poB06.id,
       items: [{ productId: pB06.id, sourceLine: 0, qty: 2 }],
     });
+    const partialBlock = await h.admin('POST', '/api/landed-cost-adjustments', {
+      purchaseId: poB06.id, date: '2026-12-23', actualFreight: 20,
+    });
+    assert.equal(partialBlock.status, 409, 'B07 3A: partial receipt (2/10) must be blocked with 409');
+    assert.equal(partialBlock.data.partialReceipt, true);
+
+    await h.ok('POST', '/api/stockdocs', {
+      dir: 'in', type: '采购入库', date: '2026-12-23', wh: wh1, srcOrderKind: 'purchase', srcOrderId: poB06.id,
+      items: [{ productId: pB06.id, sourceLine: 0, qty: 8 }],
+    });
     const adj1 = await h.ok('POST', '/api/landed-cost-adjustments', {
       purchaseId: poB06.id, date: '2026-12-23', actualFreight: 20,
     });
-    assert.equal(adj1.delta, 4, 'B06: 2/10 received of 20 freight -> delta 4.00');
-    assert.equal(adj1.pendingDelta, 16, 'B06: remaining 8/10 -> pendingDelta 16.00');
+    assert.equal(adj1.delta, 20, 'B06: full 10/10 received of 20 freight -> delta 20.00');
+    assert.equal(adj1.pendingDelta, 0, 'B06: full receipt leaves pendingDelta 0.00');
 
     const adj1Replay = await h.ok('POST', '/api/landed-cost-adjustments', {
       purchaseId: poB06.id, date: '2026-12-23', actualFreight: 20,
     });
-    assert.equal(adj1Replay.idempotent, true, 'B06: repeating actualFreight=20 on partial receipt must be idempotent');
+    assert.equal(adj1Replay.idempotent, true, 'B06: repeating actualFreight=20 must be idempotent');
     assert.equal(adj1Replay.id, adj1.id);
 
     // --- B07 & B08: Multi-wh consumed ambiguity blocked with 409 + read-only reconciliation ---

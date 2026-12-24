@@ -338,7 +338,19 @@ exports.createAccounting = function(d) {
     const r=report(book,new URLSearchParams({to:p.end}));if(r.balanceCents!==0)fail('试算不平衡',409);
     p.status='closed';p.version++;p.closedBy=ctx.user.id;p.closedAt=new Date().toISOString();put('glPeriods',p);audit(ctx,'期间结账',book.code+' '+p.end);return p;
   }),{perm:perm('close')});
+  function assertDateNotInClosedPeriod(docDate, label = '业务日期') {
+    const dt = date(docDate);
+    const books = list('glBooks').filter(b => b.enabled !== false);
+    if (!books.length) return;
+    const allPeriods = list('glPeriods');
+    for (const book of books) {
+      const closed = allPeriods.find(p => p.bookId === book.id && p.status === 'closed' && p.start <= dt && p.end >= dt);
+      if (closed) {
+        fail(`所选${label}（${dt}）所在会计期间（${closed.start} 至 ${closed.end}，账簿「${book.name}」）已结账关闭，禁止回填历史期间；请选择开放期间日期`, 409);
+      }
+    }
+  }
   function validateRestore(){for(const v of list('glVouchers')){const book=bookOf(v.bookId);const period=get('glPeriods',v.periodId);if(!period||period.bookId!==book.id||v.date<period.start||v.date>period.end)fail('备份凭证期间关联无效');const dr=v.lines.reduce((a,l)=>a+BigInt(l.debitCents),0n),cr=v.lines.reduce((a,l)=>a+BigInt(l.creditCents),0n);if(dr!==cr||v.lines.some(l=>!Number.isSafeInteger(l.debitCents)||!Number.isSafeInteger(l.creditCents)||l.debitCents<0||l.creditCents<0||!(l.debitCents>0^l.creditCents>0)||!subjects(book.id).some(s=>s.code===l.subjectCode)))fail('备份凭证借贷或科目无效');}}
   if(list('glBooks').length)d.tx(backfillSources);
-  return {capture,beforeDelete,removed,validateRestore};
+  return {capture,beforeDelete,removed,validateRestore,assertDateNotInClosedPeriod};
 };

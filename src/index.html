@@ -5272,7 +5272,7 @@ function checkVoid(id) {
 }
 
 /* ---------- 收发存汇总 / 明细账 ---------- */
-const logAsc = (a, b) => (a.date + (a.time || '') + a.id).localeCompare(b.date + (b.time || '') + b.id);
+const logAsc = (a, b) => String(a.date || '').localeCompare(String(b.date || '')) || ((Number(a.postingSeq) || 0) - (Number(b.postingSeq) || 0)) || String(a.time || '').localeCompare(String(b.time || '')) || String(a.id || '').localeCompare(String(b.id || ''));
 function logsByProduct(includeVoided = false) {
   const g = {}, vset = includeVoided ? null : voidedDocNos();
   db.stockLogs.forEach(l => {
@@ -5304,6 +5304,7 @@ function stockSummary(from, to, wh = '', whKind = 'all') {
         if (isOpeningLog(l)) { if (costBegin == null && l.costAfter != null) costBegin = l.costAfter; }
         else if (['货位移位出', '货位移位入'].includes(l.kind)) { /* 仓内货位移位不计入出入库 */ }
         else if (!wh && !whAllowedSet && isTransferLog(l)) { /* 仓库间移动 */ }
+        else if (l.kind === '到岸成本调整' && l.valueDelta != null) { inA += Number(l.valueDelta) || 0; }
         else if (l.qty > 0) { inQ += l.qty; inA += amount; }
         else { outQ -= l.qty; outA += amount; }
       }
@@ -11982,20 +11983,52 @@ function orderView(kind, id) {
       purchaseBatchModal(created.id);
     } catch (e) { toast(e.message, 'error'); }
   };
-  if ($('#poLcaBtn')) $('#poLcaBtn').onclick = () => formModal({
-    title: `入库后补运费差额 · ${o.no}`,
-    data: { estimatedFreight: o.landedCost || 0, actualFreight: o.landedCost || 0, date: today(), note: '' },
-    fields: [
-      { n: 'estimatedFreight', l: '原预估运费（CNY）', type: 'number', disabled: 1 },
-      { n: 'actualFreight', l: '实际最终运费（CNY）', type: 'number', req: 1 },
-      { n: 'date', l: '调整日期', type: 'date', req: 1 },
-      { n: 'note', l: '补差说明（如海运涨价 650→945）', span: 1 },
-    ],
-    onSubmit: async v => {
-      const rec = await api('POST', '/api/landed-cost-adjustments', { purchaseId: o.id, estimatedFreight: o.landedCost || 0, actualFreight: Number(v.actualFreight), date: v.date, note: v.note });
-      await reload(); render(); toast(`已生成调整单 ${rec.no}（库存 ${money(rec.inventoryDelta)} / 已销成本 ${money(rec.cogsDelta)}）`);
-    },
-  });
+  if ($('#poLcaBtn')) $('#poLcaBtn').onclick = () => {
+    const curTarget = o.confirmedFreightTargetCents != null
+      ? +(o.confirmedFreightTargetCents / 100).toFixed(2)
+      : +((Number(o.landedCost) || 0) + (Number(o.landedCostAdjusted) || 0)).toFixed(2);
+    let sessionKey = uid() + '_' + Date.now().toString(36);
+    let lastSig = '';
+    formModal({
+      title: `入库后补运费差额 · ${o.no}`,
+      data: { estimatedFreight: +(Number(o.landedCost) || 0).toFixed(2), currentTargetFreight: curTarget, actualFreight: curTarget, date: today(), note: '' },
+      fields: [
+        { n: 'estimatedFreight', l: '原预估运费（CNY）', type: 'number', disabled: 1 },
+        { n: 'currentTargetFreight', l: '当前已确认目标运费（CNY）', type: 'number', disabled: 1 },
+        { n: 'actualFreight', l: '实际最终运费（CNY）', type: 'number', req: 1 },
+        { n: 'date', l: '调整日期', type: 'date', req: 1 },
+        { n: 'note', l: '补差说明（如海运涨价 650→945）', span: 1 },
+      ],
+      onSubmit: async v => {
+        const sig = JSON.stringify([Number(v.actualFreight), v.date, v.note || '']);
+        if (lastSig && sig !== lastSig) sessionKey = uid() + '_' + Date.now().toString(36);
+        lastSig = sig;
+        try {
+          const rec = await api('POST', '/api/landed-cost-adjustments', {
+            purchaseId: o.id,
+            estimatedFreight: curTarget,
+            actualFreight: Number(v.actualFreight),
+            date: v.date,
+            note: v.note,
+            poVersion: Number(o.lcaVersion || 0),
+            idempotencyKey: sessionKey,
+          });
+          await reload(); render();
+          toast(rec.idempotent
+            ? `已幂等返回调整单 ${rec.no}（未重复入账）`
+            : `已生成调整单 ${rec.no}（库存 ${money(rec.inventoryDelta)} / 已销成本 ${money(rec.cogsDelta)}）`);
+        } catch (err) {
+          const rows = err?.data?.reconciliation || err?.reconciliation;
+          if (Array.isArray(rows) && rows.length) {
+            const tbl = `<table class="tbl compact"><thead><tr><th>商品</th><th>仓库/行</th><th class="num">入库量</th><th class="num">当前存量</th><th>拦截原因</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc(r.name || r.sku || r.productId)}</td><td>${esc(r.whName || r.wh || (r.lineNo ? '第' + r.lineNo + '行' : '-'))}${r.receiptDocNo ? '<div class="sub-t">' + esc(r.receiptDocNo) + '</div>' : ''}</td><td class="num">${num(r.receivedQty || 0)}</td><td class="num">${num(r.currentWhStock ?? r.pendingQty ?? 0)}</td><td>${esc(r.reason || '')}</td></tr>`).join('')}</tbody></table>`;
+            openModal(modalHead(`无法自动补差 · 只读核对表（${esc(o.no)}）`) + `<div class="m-body"><div class="tip-line mb">${esc(err.message || '本次未记账，请先核对明细')}</div><div class="table-wrap">${tbl}</div></div><div class="m-foot"><button class="btn primary" data-act="closeModal">知道了</button></div>`, 'lg');
+            return;
+          }
+          throw err;
+        }
+      },
+    });
+  };
   if ($('#poPrintWithImg')) $('#poPrintWithImg').onclick = () => printPurchaseWithImages(o.id);
   if ($('#poExportWithImg')) $('#poExportWithImg').onclick = () => exportPurchaseWithImages(o.id);
   if ($('#oPaper')) $('#oPaper').onchange = e => { prefs.paper = e.target.value; LS.set('prefs', prefs); };
