@@ -813,7 +813,7 @@ function validCategoryPath(value){const parts=String(value||'').trim().split('/'
 const catParentChoices = values => catPaths(values).filter(v=>validCategoryPath(v)&&v.split('/').length<3);
 const defaultProdUnit = () => (db && db.settings && db.settings.defaultUnit && String(db.settings.defaultUnit).trim()) || '个';
 const catMatch = (cat, v) => cat === v || String(cat || '').startsWith(v + '/');
-const topCatOf = (cat, catList) => { const s = String(cat || '').trim(); if (!s) return '未分类'; const parts = s.split('/').map(x => x.trim()).filter(Boolean); if (!parts.length) return '未分类'; const first = parts[0]; if (parts.length > 1) return first; const all = Array.isArray(catList) ? catList : (typeof cats === 'function' ? (() => { try { return cats(); } catch { return []; } })() : []); if (!all.length) return first; const parentHits = [...new Set(all.filter(v => String(v || '').includes('/') && String(v).split('/').slice(1).map(x => x.trim()).includes(first)).map(v => String(v).split('/')[0].trim()).filter(Boolean))]; if (parentHits.length === 1) return parentHits[0]; const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(first); if (cm) { const codeNum = Number(cm[1]); if (codeNum > 0) { const zhNum = text => { const m = /^([一二三四五六七八九十]{1,3})[、.．\s\-—_]/.exec(String(text || '').trim()); if (!m) return 0; const d = '一二三四五六七八九', val = ch => { const i = d.indexOf(ch); return i >= 0 ? i + 1 : 0; }, t = m[1]; if (t === '十') return 10; if (t.startsWith('十') && t.length === 2) return 10 + val(t[1]); if (t.endsWith('十') && t.length === 2) return val(t[0]) * 10; if (t.includes('十') && t.length === 3) { const [a, b] = t.split('十'); return val(a) * 10 + val(b); } return t.length === 1 ? val(t) : 0; }; const tops = [...new Set(all.map(v => String(v || '').split('/')[0].trim()).filter(Boolean))]; const matched = tops.find(t => { if (t === first) return false; const am = /^(\d{1,3})[、.．\s\-—_]/.exec(t); if (am && Number(am[1]) === codeNum) return true; return zhNum(t) === codeNum; }); if (matched) return matched; } } return first; };
+const topCatOf = (cat, catList) => { const s = String(cat || '').trim(); if (!s) return '未分类'; const parts = s.split('/').map(x => x.trim()).filter(Boolean); if (!parts.length) return '未分类'; const first = parts[0]; if (parts.length > 1) return first; const all = Array.isArray(catList) ? catList : (typeof cats === 'function' ? (() => { try { return cats(); } catch { return []; } })() : []); const parentHits = [...new Set(all.filter(v => String(v || '').includes('/') && String(v).split('/').slice(1).map(x => x.trim()).includes(first)).map(v => String(v).split('/')[0].trim()).filter(Boolean))]; if (parentHits.length === 1) return parentHits[0]; const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(first); if (cm) { const codeNum = Number(cm[1]); if (codeNum > 0) { const zhNum = text => { const m = /^([一二三四五六七八九十]{1,3})[、.．\s\-—_]/.exec(String(text || '').trim()); if (!m) return 0; const d = '一二三四五六七八九', val = ch => { const i = d.indexOf(ch); return i >= 0 ? i + 1 : 0; }, t = m[1]; if (t === '十') return 10; if (t.startsWith('十') && t.length === 2) return 10 + val(t[1]); if (t.endsWith('十') && t.length === 2) return val(t[0]) * 10; if (t.includes('十') && t.length === 3) { const [a, b] = t.split('十'); return val(a) * 10 + val(b); } return t.length === 1 ? val(t) : 0; }; const matchNum = listTop => listTop.find(t => { if (t === first) return false; const am = /^(\d{1,3})[、.．\s\-—_]/.exec(t); if (am && Number(am[1]) === codeNum) return true; return zhNum(t) === codeNum; }); const std33 = ['01、黑色金属','02、有色金属','03、建筑材料','04、木材及木制品','05、化工原料及产品','06、石油及燃料','07、橡胶及塑料制品','08、五金交电','09、紧固件','10、轴承及密封件','11、阀门管件','12、电气设备及材料','13、电线电缆','14、仪器仪表','15、自动化及控制','16、照明器具','17、劳动保护用品','18、消防安防器材','19、办公用品及耗材','20、包装材料','21、通用设备及配件','22、专用设备及配件','23、动力机械及配件','24、起重运输设备','25、泵风机压缩机','26、焊接切割器材','27、工具','28、量具刃具磨具','29、润滑油脂','30、过滤分离器材','31、环保水处理材料','32、电子元器件及IT','33、其他物资']; const tops = [...new Set(all.map(v => String(v || '').split('/')[0].trim()).filter(Boolean))]; const matched = matchNum(tops) || matchNum(std33); if (matched) return matched; } } return first; };
 function openCategoryTreePicker(currentPath, onPick) {
   const canEdit = can('prod.edit');
   const overlay = document.createElement('div');
@@ -1009,6 +1009,7 @@ async function reload() {
   ME = d.user; META = d.meta || META;syncBusinessClock(d.meta);
   const sig = (d.dataHash || JSON.stringify(d.data)) + JSON.stringify(d.settings) + JSON.stringify(ME.perms);
   const changed = sig !== dataSig; dataSig = sig;
+  if (changed && typeof ui !== 'undefined') ui.crLast = null;
   db = {warehouses:[], transferDocs:[], batches:[], serials:[], carriers:[], shipments:[], shipBills:[], deliveries:[], expenses:[], advances:[], partyPayments:[], projects:[], contracts:[], contractTpls:[], attendance:[], leaves:[], payrolls:[], fixedAssets:[], engJobs:[], repairOrders:[], fieldPlots:[], farmLogs:[], grainVehicles:[], grainTransports:[], grainReturns:[], grainConfirmations:[], dryingSettlements:[], grainSettlements:[], outsourceOrders:[], ...d.data, settings:{...d.settings, version:d.version, theme:db.settings.theme, pageSize:db.settings.pageSize, user:ME.name}};
   refreshI18nBusiness();
   return changed;
@@ -17890,53 +17891,35 @@ function ppDetail(n) {
 }
 // 业务员 / 经手人候选：员工、以前填过的、当前账号
 const handlerNames = () => [...new Set([ME.name, ...(db.employees || []).filter(e => e.status !== '离职').map(e => e.name), ...['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockDocs'].flatMap(c => (db[c] || []).map(o => o.handler))].filter(Boolean))];
-/* ---------- 客户贡献：按客户和时间段汇总销售额、退货、成本、毛利，并列出每张销售单的毛利 ---------- */
-function customerContributionData() {
-  const from = ui.crFrom, to = ui.crTo, cid = ui.crCustomer || '', personal = isPersonalRpt(), who = personal ? '' : (ui.crWho || '');
-  const includeSvc = !!ui.crIncludeSvc;
-  const sales = validSales().filter(o => o.date >= from && o.date <= to && (!cid || o.customerId === cid) && (!personal || isMyRptOrder(o)) && (!who || whoOf(o, 'handler') === who));
-  const returns = (db.salesReturns || []).filter(o => o.status !== '已作废' && o.date >= from && o.date <= to && (!cid || o.customerId === cid) && (!personal || isMyRptOrder(o)) && (!who || whoOf(o, 'handler') === who));
-  const rows = {}, R = id => rows[id] || (rows[id] = {id, sales:0, cost:0, ret:0, retCost:0, received:0, orders:0, returns:0, svcOrders:0, svcRev:0, svcCost:0});
-  sales.forEach(o => { const r = R(o.customerId); r.orders++; r.sales += orderTotal(o); r.cost += orderCost(o); r.received += o.received || 0; });
-  returns.forEach(o => { const r = R(o.customerId); r.returns++; r.ret += orderTotal(o); r.retCost += orderCost(o); });
-  if (includeSvc) {
-    (db.engJobs || []).filter(j => !['已作废', '已取消'].includes(j.status) && j.customerId && (!cid || j.customerId === cid) && (!personal || isMyRptOrder(j)) && (!who || whoOf(j, 'handler') === who)).forEach(j => {
-      const d = j.date || (j.createdAt || '').slice(0, 10); if (d < from || d > to) return;
-      const r = R(j.customerId); r.svcOrders++;
-      const cur = j.currency || 'CNY';
-      const toSalesCur = v => typeof convertCurrency === 'function' ? convertCurrency(v, cur, salesCurrency()) : v;
-      r.svcRev += toSalesCur(+(j.totalAmount ?? j.amount ?? 0));
-      if (canCost()) r.svcCost += toSalesCur(sum(j.items || [], i => (+i.qty || 0) * (+i.cost || 0)) + (+j.laborCost || 0) + (+j.otherCost || 0));
-    });
-    (db.repairOrders || []).filter(rp => !['已作废', '已取消'].includes(rp.status) && rp.customerId && (!cid || rp.customerId === cid) && (!personal || isMyRptOrder(rp)) && (!who || whoOf(rp, 'handler') === who)).forEach(rp => {
-      const d = rp.date || (rp.createdAt || '').slice(0, 10); if (d < from || d > to) return;
-      const r = R(rp.customerId); r.svcOrders++;
-      const cur = rp.currency || 'CNY';
-      const toSalesCur = v => typeof convertCurrency === 'function' ? convertCurrency(v, cur, salesCurrency()) : v;
-      r.svcRev += toSalesCur(+rp.totalAmount || 0);
-      if (canCost()) r.svcCost += toSalesCur(sum(rp.parts || [], i => (+i.qty || 0) * (+i.cost || 0)) + (+rp.commissionAmount || 0));
-    });
-  }
-  const hideCost = !canCost();
-  const customers = Object.values(rows).map(r => {
-    r.net = r.sales - r.ret + (includeSvc ? r.svcRev : 0);
-    r.gp = (r.sales - r.cost) - (r.ret - r.retCost) + (includeSvc ? (r.svcRev - r.svcCost) : 0);
-    r.rate = r.net ? r.gp / r.net * 100 : 0;
-    r.name = (byId(db.customers, r.id) || {}).name || '已删除客户';
-    return r;
-  }).sort((a, b) => (personal || hideCost ? b.net - a.net : b.gp - a.gp) || b.sales - a.sales);
-  const orders = sales.map(o => ({o, amount:orderTotal(o), cost:orderCost(o), gp:orderGp(o), rate:orderGpRate(o)}))
-    .sort((a, b) => (b.o.date + b.o.no).localeCompare(a.o.date + a.o.no));
-  return {from, to, cid, personal, includeSvc, customers, orders};
+/* ---------- 客户贡献：统一消费服务端 /api/reports/customer-contribution（含固化已销运费补差与冲销、严格脱敏） ---------- */
+let _crFetchSeq = 0;
+function crQueryParams() {
+  const from = ui.crFrom || monthRange(0)[0], to = ui.crTo || monthRange(0)[1];
+  const cid = ui.crCustomer || '', who = isPersonalRpt() ? '' : (ui.crWho || ''), inc = ui.crIncludeSvc ? '1' : '';
+  const qs = new URLSearchParams({ from, to });
+  if (cid) qs.set('customerId', cid);
+  if (who) qs.set('who', who);
+  if (inc) qs.set('includeService', '1');
+  return { from, to, cid, who, includeSvc: !!inc, qs: qs.toString() };
 }
-function pageCustomerReport() {
+async function fetchCustomerReportData() {
+  const q = crQueryParams();
+  const res = await api('GET', '/api/reports/customer-contribution?' + q.qs);
+  const pack = {
+    ...res,
+    cid: q.cid,
+    who: q.who,
+    personal: isPersonalRpt(),
+    _userKey: `${ME?.id || ''}|${ME?.role || ''}|${q.qs}`,
+  };
+  return pack;
+}
+function renderCustomerReportBody(d) {
   const money = currencyMoney('sales'), moneyK = n => globalSalesMoneyK(n);
-  if (!ui.crFrom) [ui.crFrom, ui.crTo] = monthRange(0);
-  if (ui.crCustomer == null) ui.crCustomer = '';
-  const d = customerContributionData(), personal = d.personal, showGp = !personal && canCost();
-  ui.crLast = d;
-  const T = (k) => sum(d.customers, r => r[k]);
-  const customerOpts = [...new Map([...(db.customers || []), ...d.customers.map(r => ({id:r.id, name:r.name}))].map(c => [c.id, c])).values()]
+  const personal = d.personal || isPersonalRpt();
+  const showGp = !personal && !!d.showCost && canCost();
+  const T = k => sum(d.customers || [], r => +r[k] || 0);
+  const customerOpts = [...new Map([...(db.customers || []), ...(d.customers || []).map(r => ({ id: r.id, name: r.name }))].map(c => [c.id, c])).values()]
     .sort((a, b) => a.name.localeCompare(b.name, 'zh'));
   const range = [['本月', 0], ['上月', -1]].map(([l, k]) => {
     const [f, t] = monthRange(k);
@@ -17944,13 +17927,14 @@ function pageCustomerReport() {
   }).join('') + `<button class="btn sm ${ui.crFrom === today().slice(0, 4) + '-01-01' && ui.crTo === today() ? 'primary' : ''}" data-act="crRange" data-id="${today().slice(0, 4)}-01-01|${today()}">今年</button>`;
   $('#view').innerHTML = pageHead('统计报表', personal ? '我的客户销售与回款统计' : showGp ? '按客户查看销售贡献与订单毛利' : '按客户查看销售贡献与回款统计') + rptTabs() + `
   ${personal ? `<div class="tip-line mb">当前仅展示 <b>${esc(ME.name)}</b> 经手的客户销售数据</div>` : ''}
+  ${showGp && d.unattributedCogsAdj ? `<div class="tip-line mb" style="background:var(--orange-soft,#fff7ed)">有一笔已销运费补差尚未核清客户归属（待核补差 <b>${money(d.unattributedCogsAdj)}</b>），未强摊给任何客户，请在成本调整单查看出库来源。</div>` : ''}
   <div class="card mb"><div class="toolbar" style="flex-wrap:wrap;gap:10px"><div class="tb-left" style="flex-wrap:wrap;gap:8px">
     <input type="date" class="select" id="crFrom" value="${d.from}" max="${today()}"><span class="sub-t">至</span><input type="date" class="select" id="crTo" value="${d.to}" max="${today()}">
     <select class="select" id="crCustomer"><option value="">全部客户</option>${customerOpts.map(c => `<option value="${esc(c.id)}" ${ui.crCustomer === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
     ${!personal ? `<select class="select" id="crWho"><option value="">全部业务员</option>${handlerNames().map(n => `<option value="${esc(n)}" ${ui.crWho === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : ''}
     ${!personal && showGp ? `<label class="chk" style="margin:0 4px"><input type="checkbox" id="crIncludeSvc" ${ui.crIncludeSvc ? 'checked' : ''}>含工程/维修成本（含0元售后单）</label>` : ''}
     ${range}</div><div class="tb-right"><button class="btn" data-act="crExportCustomers">${ic('download')}导出客户汇总</button>${showGp ? `<button class="btn" data-act="crExportOrders">${ic('download')}导出订单毛利</button>` : ''}</div></div>
-    <p class="sub-t" style="padding:0 20px 14px">${!showGp ? '按销售与退货单计算，不含作废单据。' : '毛利 = 销售额 − 销售成本 −（退货额 − 退货成本）；按销售单上的成本快照计算，不含作废单据。'}</p></div>
+    <p class="sub-t" style="padding:0 20px 14px">${!showGp ? '按销售与退货单计算，不含作废单据。' : '与服务端同源计算：毛利 = 销售额 − 销售成本（含已销运费补差及反向冲销）− 退货净额；不含作废单据。'}</p></div>
   <div class="grid g4 mb">
     ${kpi('销售额', moneyK(T('sales')), 'sales', 'primary', `<div class="trend"><span>${T('orders')} 笔销售单</span></div>`)}
     ${kpi('净销售额', moneyK(T('net')), 'coin', 'blue', `<div class="trend"><span>退货 ${moneyK(T('ret'))}</span></div>`)}
@@ -17958,20 +17942,43 @@ function pageCustomerReport() {
     ${kpi('已收款', moneyK(T('received')), 'wallet', 'orange')}
   </div>
   <div class="card mb"><div class="card-head"><h3>${personal ? '我的客户汇总' : '客户贡献汇总'}</h3><span class="sub-t">${d.from} 至 ${d.to}</span></div><div class="table-wrap"><table class="tbl"><thead><tr>
-    <th>客户</th><th class="num">订单数</th><th class="num">销售额</th><th class="num">退货额</th><th class="num">净销售额</th>${!showGp ? '' : `<th class="num">${d.includeSvc ? '综合成本(含工程/维修)' : '销售成本'}</th><th class="num">毛利</th><th class="num">毛利率</th>`}<th class="num">已收款</th>
-  </tr></thead><tbody>${d.customers.length ? d.customers.map(r => `<tr><td><b>${esc(r.name)}</b></td><td class="num">${r.orders}${d.includeSvc && r.svcOrders ? ` <span class="sub-t">+${r.svcOrders}售后</span>` : ''}</td><td class="num">${money(r.sales)}</td><td class="num">${r.ret ? '-' + money(r.ret) : '-'}</td><td class="num"><b>${money(r.net)}</b></td>${!showGp ? '' : `<td class="num">${money(r.cost - r.retCost + (d.includeSvc ? r.svcCost : 0))}</td><td class="num"><b class="${r.gp >= 0 ? 'pos' : 'neg'}">${money(r.gp)}</b></td><td class="num ${r.rate >= 0 ? 'pos' : 'neg'}">${r.net ? r.rate.toFixed(1) + '%' : '-'}</td>`}<td class="num">${money(r.received)}</td></tr>`).join('') : `<tr><td colspan="9"><div class="empty">${emptySvg}<p>这段时间没有销售单</p></div></td></tr>`}</tbody></table></div></div>
-  <div class="card"><div class="card-head"><h3>${!showGp ? '销售订单明细' : '销售订单毛利'}</h3><span class="sub-t">${d.orders.length} 笔 · 点单号查看详情</span></div><div class="table-wrap"><table class="tbl"><thead><tr>
+    <th>客户</th><th class="num">订单数</th><th class="num">销售额</th><th class="num">退货额</th><th class="num">净销售额</th>${!showGp ? '' : `<th class="num">${d.includeService ? '综合成本(含工程/维修)' : '销售成本'}</th><th class="num">毛利</th><th class="num">毛利率</th>`}<th class="num">已收款</th>
+  </tr></thead><tbody>${(d.customers || []).length ? d.customers.map(r => `<tr><td><b>${esc(r.name)}</b></td><td class="num">${r.orders}${d.includeService && r.svcOrders ? ` <span class="sub-t">+${r.svcOrders}售后</span>` : ''}</td><td class="num">${money(r.sales)}</td><td class="num">${r.ret ? '-' + money(r.ret) : '-'}</td><td class="num"><b>${money(r.net)}</b></td>${!showGp ? '' : `<td class="num">${money(r.totalCost)}</td><td class="num"><b class="${r.gp >= 0 ? 'pos' : 'neg'}">${money(r.gp)}</b></td><td class="num ${r.rate >= 0 ? 'pos' : 'neg'}">${r.net ? r.rate.toFixed(1) + '%' : '-'}</td>`}<td class="num">${money(r.received)}</td></tr>`).join('') : `<tr><td colspan="9"><div class="empty">${emptySvg}<p>这段时间没有销售单</p></div></td></tr>`}</tbody></table></div></div>
+  <div class="card"><div class="card-head"><h3>${!showGp ? '销售订单明细' : '销售订单毛利'}</h3><span class="sub-t">${(d.orders || []).length} 笔 · 点单号查看详情</span></div><div class="table-wrap"><table class="tbl"><thead><tr>
     <th>单号</th><th>日期</th><th>客户</th><th>状态</th><th class="num">金额</th>${!showGp ? '<th class="num">已收款</th>' : '<th class="num">销售成本</th><th class="num">毛利</th><th class="num">毛利率</th>'}
-  </tr></thead><tbody>${d.orders.length ? d.orders.map(x => `<tr><td><a class="link" data-act="orderView" data-id="sales|${x.o.id}">${esc(x.o.no)}</a></td><td>${x.o.date}</td><td>${esc(partyName('sales', x.o))}</td><td>${badge(x.o.status)}</td><td class="num">${money(x.amount)}</td>${!showGp ? `<td class="num">${money(x.o.received || 0)}</td>` : `<td class="num">${money(x.cost)}</td><td class="num"><b class="${x.gp >= 0 ? 'pos' : 'neg'}">${money(x.gp)}</b></td><td class="num">${x.amount ? x.rate.toFixed(1) + '%' : '-'}</td>`}</tr>`).join('') : `<tr><td colspan="8"><div class="empty">${emptySvg}<p>这段时间没有销售单</p></div></td></tr>`}</tbody></table></div></div>`;
+  </tr></thead><tbody>${(d.orders || []).length ? d.orders.map(x => `<tr><td>${x.isAdjOnly ? esc(x.no) : `<a class="link" data-act="orderView" data-id="sales|${esc(x.id)}">${esc(x.no)}</a>`}</td><td>${esc(x.date)}</td><td>${esc(x.customerName || '-')}</td><td>${badge(x.status)}</td><td class="num">${money(x.amount)}</td>${!showGp ? `<td class="num">${money(x.received || 0)}</td>` : `<td class="num">${money(x.cost)}</td><td class="num"><b class="${x.gp >= 0 ? 'pos' : 'neg'}">${money(x.gp)}</b></td><td class="num">${x.amount ? x.rate.toFixed(1) + '%' : '-'}</td>`}</tr>`).join('') : `<tr><td colspan="8"><div class="empty">${emptySvg}<p>这段时间没有销售单</p></div></td></tr>`}</tbody></table></div></div>`;
   const set = () => {
     const f = $('#crFrom').value, t = $('#crTo').value;
     if (f && t && f <= t) { ui.crFrom = f; ui.crTo = t; }
     ui.crCustomer = $('#crCustomer').value;
     if ($('#crWho')) ui.crWho = $('#crWho').value;
     if ($('#crIncludeSvc')) ui.crIncludeSvc = $('#crIncludeSvc').checked;
+    ui.crLast = null;
     render();
   };
   ['#crFrom', '#crTo', '#crCustomer', '#crWho', '#crIncludeSvc'].forEach(k => { if ($(k)) $(k).onchange = set; });
+}
+function pageCustomerReport() {
+  if (!ui.crFrom) [ui.crFrom, ui.crTo] = monthRange(0);
+  if (ui.crCustomer == null) ui.crCustomer = '';
+  const q = crQueryParams();
+  const curKey = `${ME?.id || ''}|${ME?.role || ''}|${q.qs}`;
+  if (ui.crLast && ui.crLast._userKey === curKey) {
+    renderCustomerReportBody(ui.crLast);
+    return;
+  }
+  ui.crLast = null;
+  const seq = ++_crFetchSeq;
+  $('#view').innerHTML = pageHead('统计报表', '正在从服务端加载客户贡献与订单毛利…') + rptTabs() + `<div class="card"><div class="empty"><p>正在加载…</p></div></div>`;
+  fetchCustomerReportData().then(d => {
+    if (seq !== _crFetchSeq) return;
+    if (ui.rptTab !== 'customers' || location.hash.replace(/^#\/?/, '') !== 'reports') return;
+    ui.crLast = d;
+    renderCustomerReportBody(d);
+  }).catch(err => {
+    if (seq !== _crFetchSeq) return;
+    $('#view').innerHTML = pageHead('统计报表', '加载失败') + rptTabs() + `<div class="card"><div class="empty"><p>${esc(err.message || '加载客户贡献报表失败')}</p></div></div>`;
+  });
 }
 function monthlyOperatingStats(so, sr, po, finance, personal = false) {
   const NON_OP_EXP = new Set(['采购付款', '供应商预付款', '销售退款']);
@@ -22089,16 +22096,22 @@ const A = {
   },
   gspApprove: v => { const [type, id] = split(v), rec = byId(db[type] || [], id); if (rec) mutate('PUT', '/api/' + type + '/' + id, { ...rec, firstStatus: '已通过' }, '首营已审核'); },
   ppRange: v => { [ui.ppFrom, ui.ppTo] = split(v); render(); }, ppDetail: n => ppDetail(n),
-  crRange: v => { [ui.crFrom, ui.crTo] = split(v); render(); },
-  crExportCustomers: () => {
-    const d = ui.crLast || customerContributionData(), showGp = !d.personal && canCost();
+  crRange: v => { [ui.crFrom, ui.crTo] = split(v); ui.crLast = null; render(); },
+  crExportCustomers: async () => {
+    const q = crQueryParams(), curKey = `${ME?.id || ''}|${ME?.role || ''}|${q.qs}`;
+    const d = (ui.crLast && ui.crLast._userKey === curKey) ? ui.crLast : await fetchCustomerReportData();
+    ui.crLast = d;
+    const showGp = !d.personal && !!d.showCost && canCost();
     exportCSV('客户贡献_' + d.from + '_' + d.to, ['客户', '订单数', '销售额', '退货额', '净销售额', ...(showGp ? ['销售成本', '毛利', '毛利率%'] : []), '已收款'],
-      d.customers.map(r => [r.name, r.orders, r.sales.toFixed(2), r.ret.toFixed(2), r.net.toFixed(2), ...(showGp ? [(r.cost - r.retCost).toFixed(2), r.gp.toFixed(2), r.net ? r.rate.toFixed(1) : ''] : []), r.received.toFixed(2)]));
+      (d.customers || []).map(r => [r.name, r.orders, r.sales.toFixed(2), r.ret.toFixed(2), r.net.toFixed(2), ...(showGp ? [r.totalCost.toFixed(2), r.gp.toFixed(2), r.net ? r.rate.toFixed(1) : ''] : []), r.received.toFixed(2)]));
   },
-  crExportOrders: () => {
-    const d = ui.crLast || customerContributionData();
+  crExportOrders: async () => {
+    const q = crQueryParams(), curKey = `${ME?.id || ''}|${ME?.role || ''}|${q.qs}`;
+    const d = (ui.crLast && ui.crLast._userKey === curKey) ? ui.crLast : await fetchCustomerReportData();
+    ui.crLast = d;
+    if (!d.showCost || d.personal || !canCost()) return toast('当前账号无权导出订单毛利', 'error');
     exportCSV('销售订单毛利_' + d.from + '_' + d.to, ['单号', '日期', '客户', '状态', '金额', '销售成本', '毛利', '毛利率%'],
-      d.orders.map(x => [x.o.no, x.o.date, partyName('sales', x.o), x.o.status, x.amount.toFixed(2), x.cost.toFixed(2), x.gp.toFixed(2), x.amount ? x.rate.toFixed(1) : '']));
+      (d.orders || []).map(x => [x.no, x.date, x.customerName || '', x.status, x.amount.toFixed(2), x.cost.toFixed(2), x.gp.toFixed(2), x.amount ? x.rate.toFixed(1) : '']));
   },
   ppExport: () => { const co = canCost(), sp = canSalePrice(), mo = co || sp, showGp = co && !isPersonalRpt(), P = !isPersonalRpt() && (can('purchase') || can('reports'));
     exportCSV('人员业绩_' + ui.ppFrom + '_' + ui.ppTo, ['人员', '销售单数', ...(mo ? ['销售额', '退货额', '净销售额', ...(showGp ? ['毛利'] : []), '已收款'] : []), ...(P ? ['采购单数', ...(mo ? ['采购额'] : [])] : []), '入库单数', '入库数量', ...(co ? ['入库金额'] : []), '出库单数', '出库数量', ...(mo ? ['出库金额'] : [])],

@@ -12321,6 +12321,20 @@ function resolvePrefixMajorCat(leafName, existingTops, allowStandardSeed = true)
   }
   return null;
 }
+function resolveServerTopCat(cat, allCatPaths = []) {
+  const s = String(cat || '').trim();
+  if (!s) return '未分类';
+  const parts = s.split('/').map(x => x.trim()).filter(Boolean);
+  if (!parts.length) return '未分类';
+  const first = parts[0];
+  if (parts.length > 1) return first;
+  const parentHits = [...new Set(allCatPaths.filter(v => String(v || '').includes('/') && String(v).split('/').slice(1).map(x => x.trim()).includes(first)).map(v => String(v).split('/')[0].trim()).filter(Boolean))];
+  if (parentHits.length === 1) return parentHits[0];
+  const tops = [...new Set(allCatPaths.map(v => String(v || '').split('/')[0].trim()).filter(Boolean))];
+  const stdHit = resolvePrefixMajorCat(first, tops, true);
+  if (stdHit) return stdHit.top;
+  return first;
+}
 function rehomeCategoriesByPrefix(ctx) {
   const b = ctx.body || {};
   const dryRun = !!b.dryRun;
@@ -13017,8 +13031,9 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', preloa
       }
     }
     const ageB = computeAgingAmountBuckets(layers, r.endQ, r.endA, to);
+    const allCatPathsRow = data.allCatPaths || (data.allCatPaths = [...new Set([...(getMeta('settings', {}).categories || []), ...data.products.map(pr => pr.category).filter(Boolean)])]);
     return {
-      productId: p.id, sku: p.sku || '', name: p.name || '', spec: p.spec || '', category: p.category || '', unit: p.unit || '',
+      productId: p.id, sku: p.sku || '', name: p.name || '', spec: p.spec || '', category: p.category || '', topCategory: resolveServerTopCat(p.category, allCatPathsRow), unit: p.unit || '',
       yearBeginQ: ytd.beginQ, yearBeginA: canCost ? ytd.beginA : null,
       beginQ: r.beginQ, beginA: canCost ? r.beginA : null,
       inQ: r.inQ, inA: canCost ? r.inA : null,
@@ -13035,7 +13050,24 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', preloa
       ageSubTotal: canCost ? ageB.ageSubTotal : null,
     };
   });
-  return { from, to, wh, whKind, canCost, rows };
+  const catMap = new Map();
+  for (const r of rows) {
+    const tc = r.topCategory || '未分类';
+    const g = catMap.get(tc) || { topCat: tc, itemCount: 0, beginA: 0, inA: 0, outA: 0, endA: 0 };
+    g.itemCount += 1;
+    if (canCost) {
+      g.beginA = round2(g.beginA + (+r.beginA || 0));
+      g.inA = round2(g.inA + (+r.inA || 0));
+      g.outA = round2(g.outA + (+r.outA || 0));
+      g.endA = round2(g.endA + (+r.endA || 0));
+    }
+    catMap.set(tc, g);
+  }
+  const byTopCat = [...catMap.values()].map(g => ({
+    topCat: g.topCat, itemCount: g.itemCount,
+    beginA: canCost ? g.beginA : null, inA: canCost ? g.inA : null, outA: canCost ? g.outA : null, endA: canCost ? g.endA : null,
+  }));
+  return { from, to, wh, whKind, canCost, rows, byTopCat };
 }
 route('GET', '/api/reports/material-summary', ctx => {
   const qget = k => (ctx.query?.get ? ctx.query.get(k) : ctx.query?.[k]) || '';
@@ -13053,45 +13085,9 @@ route('GET', '/api/reports/material-summary-year', ctx => {
   const wh = str(qget('wh'), 64);
   const whKind = ['all', 'main', 'dept'].includes(qget('whKind')) ? qget('whKind') : 'all';
   const preloaded = prepareMaterialData(ctx);
-  // M06：与前端 topCatOf 保持一致，兼容斜杠层级、唯一子级反查与两位编码前缀大类归集
+  // M05：月报、年报与前端 topCatOf 统一复用 resolveServerTopCat（含孤立两位编码前缀标准大类归集）
   const allCatPaths = [...new Set([...(getMeta('settings', {}).categories || []), ...preloaded.products.map(p => p.category).filter(Boolean)])];
-  const topCatOfServer = cat => {
-    const s = String(cat || '').trim();
-    if (!s) return '未分类';
-    const parts = s.split('/').map(x => x.trim()).filter(Boolean);
-    if (!parts.length) return '未分类';
-    const first = parts[0];
-    if (parts.length > 1) return first;
-    const parentHits = [...new Set(allCatPaths.filter(v => String(v || '').includes('/') && String(v).split('/').slice(1).map(x => x.trim()).includes(first)).map(v => String(v).split('/')[0].trim()).filter(Boolean))];
-    if (parentHits.length === 1) return parentHits[0];
-    const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(first);
-    if (cm) {
-      const codeNum = Number(cm[1]);
-      if (codeNum > 0) {
-        const zhNum = text => {
-          const m = /^([一二三四五六七八九十]{1,3})[、.．\s\-—_]/.exec(String(text || '').trim());
-          if (!m) return 0;
-          const d = '一二三四五六七八九', val = ch => { const i = d.indexOf(ch); return i >= 0 ? i + 1 : 0; }, t = m[1];
-          if (t === '十') return 10;
-          if (t.startsWith('十') && t.length === 2) return 10 + val(t[1]);
-          if (t.endsWith('十') && t.length === 2) return val(t[0]) * 10;
-          if (t.includes('十') && t.length === 3) { const [a, b] = t.split('十'); return val(a) * 10 + val(b); }
-          return t.length === 1 ? val(t) : 0;
-        };
-        const tops = [...new Set(allCatPaths.map(v => String(v || '').split('/')[0].trim()).filter(Boolean))];
-        const matched = tops.find(t => {
-          if (t === first) return false;
-          const am = /^(\d{1,3})[、.．\s\-—_]/.exec(t);
-          if (am && Number(am[1]) === codeNum) return true;
-          return zhNum(t) === codeNum;
-        });
-        if (matched) return matched;
-        const stdHit = resolvePrefixMajorCat(first, tops, true);
-        if (stdHit) return stdHit.top;
-      }
-    }
-    return first;
-  };
+  const topCatOfServer = cat => resolveServerTopCat(cat, allCatPaths);
   const firstActiveByProd = new Map();
   for (const p of preloaded.products) {
     const dates = [];
@@ -15694,17 +15690,18 @@ route('POST', '/api/invoices/parse-attachment', ctx => {
     message: recognized ? `已识别发票号 ${invNo || '-'}${invCode ? ' / 代码 ' + invCode : ''}` : '未从附件提取到电子文字（扫描件/图片），已保留附件，请手动核对填写'
   };
 }, { perm: 'finance' });
-// #138 H14：客户贡献与利润率（复用真实 orderTotal/税价/运费/优惠/币种换算，严格校验 inv.cost 脱敏与客户/个人范围）
+// #138 H14 / B09：客户贡献与利润率（消费不可变 cogsAllocations 与反向冲销记录；前后端、汇总、下钻、导出单一数据源；严格脱敏）
 route('GET', '/api/reports/customer-contribution', ctx => {
   const q = ctx.query || new URLSearchParams();
   const qg = k => (typeof q.get === 'function' ? q.get(k) : q[k]) || '';
   const from = isDate(qg('from')) ? qg('from') : '1970-01-01';
   const to = isDate(qg('to')) ? qg('to') : '2999-12-31';
   const cid = str(qg('customerId'), 64);
+  const personal = ctx.user.role !== 'admin' && !ctx.perms.has('reports.all');
+  const who = personal ? '' : str(qg('who'), 64);
   const includeService = qg('includeService') === '1' || qg('includeService') === 'true';
   const scope = userStoreScope(ctx);
   const inStore = o => !scope || scope.has(o.storeId || o.wh || DEFAULT_WH);
-  const personal = ctx.user.role !== 'admin' && !ctx.perms.has('reports.all');
   const showCost = seesCost(ctx.perms) && !personal;
   const fx = fxSettings();
   const salesCur = FX.sales(fx);
@@ -15716,21 +15713,28 @@ route('GET', '/api/reports/customer-contribution', ctx => {
     return true;
   };
   const rows = {};
-  const R = id => rows[id] || (rows[id] = { id, sales: 0, cost: 0, ret: 0, retCost: 0, received: 0, orders: 0, returns: 0, svcOrders: 0, svcRev: 0, svcCost: 0 });
+  const R = id => rows[id] || (rows[id] = { id, sales: 0, cost: 0, cogsAdj: 0, ret: 0, retCost: 0, received: 0, orders: 0, returns: 0, svcOrders: 0, svcRev: 0, svcCost: 0 });
+  const orderMap = new Map();
+  const custNameOf = id => (get('customers', id) || {}).name || '已删除客户';
   for (const o of list('sales')) {
     if (o.status === '已作废' || o.status === '已驳回' || !canSeeOrd(o)) continue;
-    if (o.date < from || o.date > to || (cid && o.customerId !== cid)) continue;
+    if (o.date < from || o.date > to || (cid && o.customerId !== cid) || (who && (o.handler || '') !== who)) continue;
     const r = R(o.customerId);
     r.orders++;
     const tot = round2(orderTotal(o));
     const cstCny = round2((o.items || []).reduce((s, i) => s + Number(i.qty || 0) * Number(i.cost || 0), 0));
+    const cst = toSalesCur(cstCny);
     r.sales = round2(r.sales + tot);
-    r.cost = round2(r.cost + toSalesCur(cstCny));
+    r.cost = round2(r.cost + cst);
     r.received = round2(r.received + Number(o.received || 0));
+    orderMap.set(o.id, {
+      id: o.id, no: o.no, date: o.date, customerId: o.customerId, customerName: custNameOf(o.customerId),
+      status: o.status, amount: tot, cost: cst, cogsAdj: 0, received: round2(Number(o.received || 0)), isAdjOnly: false,
+    });
   }
   for (const o of list('salesReturns')) {
     if (o.status === '已作废' || !canSeeOrd(o)) continue;
-    if (o.date < from || o.date > to || (cid && o.customerId !== cid)) continue;
+    if (o.date < from || o.date > to || (cid && o.customerId !== cid) || (who && (o.handler || '') !== who)) continue;
     const r = R(o.customerId);
     r.returns++;
     const tot = round2(orderTotal(o));
@@ -15743,6 +15747,7 @@ route('GET', '/api/reports/customer-contribution', ctx => {
       if (['已作废', '已取消'].includes(j.status) || !j.customerId || !inStore(j)) continue;
       if (!allParties(ctx) && !actorOwn(ctx, j.creatorId, j.creator) && !canSeeCustomer(get('customers', j.customerId), ctx)) continue;
       if (personal && !actorOwn(ctx, j.creatorId, j.creator)) continue;
+      if (who && (j.handler || j.creator || '') !== who) continue;
       const d = j.date || (j.createdAt || '').slice(0, 10);
       if (d < from || d > to || (cid && j.customerId !== cid)) continue;
       const r = R(j.customerId);
@@ -15756,6 +15761,7 @@ route('GET', '/api/reports/customer-contribution', ctx => {
     for (const rp of list('repairOrders')) {
       if (['已作废', '已取消'].includes(rp.status) || !rp.customerId || !canSeeRepairOrder(rp, ctx)) continue;
       if (personal && !actorOwn(ctx, rp.creatorId, rp.creator)) continue;
+      if (who && (rp.handler || rp.creator || '') !== who) continue;
       const d = rp.date || (rp.createdAt || '').slice(0, 10);
       if (d < from || d > to || (cid && rp.customerId !== cid)) continue;
       const r = R(rp.customerId);
@@ -15767,30 +15773,77 @@ route('GET', '/api/reports/customer-contribution', ctx => {
       r.svcCost = round2(r.svcCost + toSalesCur(cstCny));
     }
   }
-  // B09：客户贡献与毛利报表消费到岸成本调整单的 cogsDelta（冲销/作废后自动回退）
+  // B09：消费所有正常调整单及不可变反向冲销记录（绝不跳过 reversedById 原单，以保留已关账期间历史利润；按固化 cogsAllocations 归属，永不按筛选后 cid 重算分母）
+  let unattributedCogsCny = 0;
   if (showCost) {
-    const activeSalesInRange = list('sales').filter(o => o.status !== '已作废' && o.status !== '已驳回' && canSeeOrd(o) && o.date >= from && o.date <= to && (!cid || o.customerId === cid));
-    for (const adj of list('landedCostAdjustments')) {
+    const allShippedSales = list('sales').filter(o =>
+      !['已作废', '已驳回', '待发货', '待审核'].includes(o.status) && inStore(o) && o.date >= from && o.date <= to
+    );
+    const allAdjustments = list('landedCostAdjustments');
+    for (const adj of allAdjustments) {
       if (adj.status === '已作废' || !inStore(adj)) continue;
       if (adj.date < from || adj.date > to) continue;
-      for (const ln of (adj.lines || [])) {
-        const cogsCny = Number(ln.cogsDelta || 0);
-        if (Math.abs(cogsCny) < 0.005) continue;
-        const custQty = new Map();
-        let totalSoldQty = 0;
-        for (const o of activeSalesInRange) {
-          const q = (o.items || []).filter(i => i.productId === ln.productId).reduce((s, i) => s + Number(i.qty || 0), 0);
-          if (q > 0) {
-            custQty.set(o.customerId, (custQty.get(o.customerId) || 0) + q);
-            totalSoldQty += q;
+      if (Array.isArray(adj.cogsAllocations) && adj.cogsAllocations.length) {
+        for (const al of adj.cogsAllocations) {
+          const alCents = Number(al.cogsCents) || 0;
+          if (!alCents) continue;
+          if (al.unattributed || !al.customerId) {
+            unattributedCogsCny = round2(unattributedCogsCny + alCents / 100);
+            continue;
+          }
+          if (!allParties(ctx) && !canSeeCustomer(get('customers', al.customerId), ctx)) continue;
+          if (cid && al.customerId !== cid) continue;
+          if (who && (al.handler || '') !== who) continue;
+          const share = toSalesCur(alCents / 100);
+          const r = R(al.customerId);
+          r.cost = round2(r.cost + share);
+          r.cogsAdj = round2(r.cogsAdj + share);
+          if (al.salesId && orderMap.has(al.salesId)) {
+            const ordRow = orderMap.get(al.salesId);
+            ordRow.cost = round2(ordRow.cost + share);
+            ordRow.cogsAdj = round2(ordRow.cogsAdj + share);
+          } else {
+            const adjKey = `adj:${adj.id}:${al.salesId || al.stockDocId || al.customerId}`;
+            const prevRow = orderMap.get(adjKey);
+            if (prevRow) {
+              prevRow.cost = round2(prevRow.cost + share);
+              prevRow.cogsAdj = round2(prevRow.cogsAdj + share);
+            } else {
+              orderMap.set(adjKey, {
+                id: al.salesId || adj.id, no: `${adj.no}${al.salesNo ? ' · ' + al.salesNo : ''}`,
+                date: adj.date, customerId: al.customerId, customerName: custNameOf(al.customerId),
+                status: adj.isReversal ? '成本补差冲销' : '以前销售成本补差',
+                amount: 0, cost: share, cogsAdj: share, received: 0, isAdjOnly: true,
+              });
+            }
           }
         }
-        if (totalSoldQty > 1e-8) {
-          const cogsSales = toSalesCur(cogsCny);
-          for (const [custId, q] of custQty.entries()) {
-            const share = round2(cogsSales * (q / totalSoldQty));
-            const r = R(custId);
-            r.cost = round2(r.cost + share);
+      } else {
+        // 旧版无 cogsAllocations 历史调整单：用全量已发货销售（严禁按 cid 过滤分母！）作兼容归属，无已发货销售则列入待核补差
+        for (const ln of (adj.lines || [])) {
+          const cogsCny = Number(ln.cogsDelta || 0);
+          if (Math.abs(cogsCny) < 0.005) continue;
+          const custQty = new Map();
+          let totalSoldQty = 0;
+          for (const o of allShippedSales) {
+            const q = (o.items || []).filter(i => i.productId === ln.productId).reduce((s, i) => s + Number(i.qty || 0), 0);
+            if (q > 0) {
+              custQty.set(o.customerId, (custQty.get(o.customerId) || 0) + q);
+              totalSoldQty += q;
+            }
+          }
+          if (totalSoldQty > 1e-8) {
+            const cogsSales = toSalesCur(cogsCny);
+            for (const [custId, q] of custQty.entries()) {
+              if (cid && custId !== cid) continue;
+              if (!allParties(ctx) && !canSeeCustomer(get('customers', custId), ctx)) continue;
+              const share = round2(cogsSales * (q / totalSoldQty));
+              const r = R(custId);
+              r.cost = round2(r.cost + share);
+              r.cogsAdj = round2(r.cogsAdj + share);
+            }
+          } else {
+            unattributedCogsCny = round2(unattributedCogsCny + cogsCny);
           }
         }
       }
@@ -15798,7 +15851,7 @@ route('GET', '/api/reports/customer-contribution', ctx => {
   }
   const customers = Object.values(rows).map(r => {
     const net = round2(r.sales - r.ret + (includeService ? r.svcRev : 0));
-    const name = (get('customers', r.id) || {}).name || '已删除客户';
+    const name = custNameOf(r.id);
     if (!showCost) {
       return { id: r.id, name, orders: r.orders, returns: r.returns, sales: r.sales, ret: r.ret, net, received: r.received, svcOrders: r.svcOrders, svcRev: r.svcRev };
     }
@@ -15807,7 +15860,20 @@ route('GET', '/api/reports/customer-contribution', ctx => {
     const rate = net ? round2(gp / net * 100) : 0;
     return { ...r, name, net, totalCost, gp, rate };
   }).sort((a, b) => (showCost ? (b.gp - a.gp) : (b.net - a.net)) || b.net - a.net);
-  return { from, to, includeService, showCost, currency: salesCur || 'CNY', customers };
+  const orders = [...orderMap.values()].map(x => {
+    if (!showCost) {
+      return { id: x.id, no: x.no, date: x.date, customerId: x.customerId, customerName: x.customerName, status: x.status, amount: x.amount, received: x.received };
+    }
+    const gp = round2(x.amount - x.cost);
+    const rate = x.amount ? round2(gp / x.amount * 100) : 0;
+    return { ...x, gp, rate };
+  }).sort((a, b) => String(b.date + b.no).localeCompare(String(a.date + a.no)));
+  const out = { from, to, includeService, showCost, currency: salesCur || 'CNY', customers, orders };
+  if (showCost && Math.abs(unattributedCogsCny) >= 0.005) {
+    out.unattributedCogsCny = round2(unattributedCogsCny);
+    out.unattributedCogsAdj = toSalesCur(unattributedCogsCny);
+  }
+  return out;
 }, { perm: ctx => ctx.perms.has('reports.all') ? 'reports.all' : 'reports' });
 route('POST', '/api/invoices/:id/files', ctx => {
   const { buf, mime, name } = parseDocFileUpload(ctx.body);
