@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import {start} from './helpers/open-api.mjs';
 let h,p,su,token;
 const key=()=>crypto.randomUUID();
-before(async()=>{h=await start();await h.ok('PUT','/api/settings',{modules:['inventory','products','purchase','parties']});p=await h.ok('POST','/api/products',{name:'请购商品',unit:'个'});su=await h.ok('POST','/api/suppliers',{name:'采购方'});const role=await h.ok('POST','/api/roles',{name:'请购员工',perms:['purchase.request']});await h.ok('POST','/api/users',{username:'applicant',name:'申请人',password:'testing123',roleId:role.id});token=(await h.ok('POST','/api/login',{username:'applicant',password:'testing123'},null)).token;});
+before(async()=>{h=await start();await h.ok('PUT','/api/settings',{modules:['inventory','products','purchase','parties']});p=await h.ok('POST','/api/products',{name:'请购商品',unit:'个'});su=await h.ok('POST','/api/suppliers',{name:'采购方'});const role=await h.ok('POST','/api/roles',{name:'请购员工',perms:['purchase.request','purchase.request.price']});await h.ok('POST','/api/users',{username:'applicant',name:'申请人',password:'testing123',roleId:role.id});token=(await h.ok('POST','/api/login',{username:'applicant',password:'testing123'},null)).token;});
 after(async()=>h?.close());
 test('independent approval, idempotent conversion, partial occupancy and cancellation release',async()=>{
  const body={idempotencyKey:key(),purpose:'生产需要',items:[{productId:p.id,qty:5,estimatedPrice:2,taxMode:'exclusive',taxRate:13,deductible:true}]};

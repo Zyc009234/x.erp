@@ -110,7 +110,7 @@ test('existing request edits retain source links, cancellation releases demand, 
  assert.equal((await f.h.admin('POST',`/api/purchase-requests/${pr.id}/actions/submit`,{version:pr.version,idempotencyKey:key(),steps:[{approvers:[f.seller.username]}]},f.seller.token)).status,400);
  const submitted=await f.h.ok('POST',`/api/purchase-requests/${pr.id}/actions/submit`,{version:pr.version,idempotencyKey:key(),steps:[{approvers:['admin']}]},f.seller.token);
  const approved=await f.h.ok('POST',`/api/purchase-requests/${pr.id}/actions/approve`,{version:submitted.version,idempotencyKey:key()});
- const su=await f.h.party(true);const po=await f.h.write('/api/purchase-requests/convert',{supplierId:su.id,sources:[{requestId:pr.id,lineId:pr.items[0].lineId,version:approved.version,qty:3}]});assert.equal(po.status,'待审核');
+ const su=await f.h.party(true);const po=await f.h.write('/api/purchase-requests/convert',{supplierId:su.id,sources:[{requestId:pr.id,lineId:pr.items[0].lineId,version:approved.version,qty:3,price:5}]});assert.equal(po.status,'待审核');
  assert.equal((await f.preview()).items[0].qty,3);
  const rest=await f.request((await f.preview()).items);await f.h.write(`/api/purchase-requests/${rest.id}/actions/cancel`,{version:rest.version});assert.equal((await f.preview()).items[0].qty,3);
 });
@@ -146,7 +146,7 @@ test('received purchase stock and outstanding requests are not double counted; r
  const f=await fixture(t,{stock:0,qty:6}),pr=await f.request((await f.preview()).items);
  const submitted=await f.h.ok('POST',`/api/purchase-requests/${pr.id}/actions/submit`,{version:pr.version,idempotencyKey:key(),steps:[{approvers:['admin']}]},f.seller.token);
  const approved=await f.h.write(`/api/purchase-requests/${pr.id}/actions/approve`,{version:submitted.version});
- const su=await f.h.party(true),po=await f.h.write('/api/purchase-requests/convert',{supplierId:su.id,sources:[{requestId:pr.id,lineId:pr.items[0].lineId,version:approved.version,qty:3}]});
+ const su=await f.h.party(true),po=await f.h.write('/api/purchase-requests/convert',{supplierId:su.id,sources:[{requestId:pr.id,lineId:pr.items[0].lineId,version:approved.version,qty:3,price:5}]});
  await f.h.ok('POST',`/api/orders/purchase/${po.id}/approve`,{});await f.h.ok('POST',`/api/orders/purchase/${po.id}/inbound`,{wh:f.wh});
  assert.equal((await f.preview()).items.length,0);
  await f.h.ok('PUT',`/api/orders/sales/${f.sale.id}`,{partyId:f.c.id,date:day(),items:[{lineId:f.sale.items[0].lineId,productId:f.p.id,qty:3,price:10}]},f.seller.token);

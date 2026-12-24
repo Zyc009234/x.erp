@@ -111,13 +111,14 @@ exports.createGapFeatures = function (d) {
   function priceOrder(ctx,kind,items,old,src) {
     const b=ctx.body, discount=kind.endsWith('Return')?0:money.cents(b.discount||0);
     let active=old?.pricingVersion===1 || b.taxMode && b.taxMode!=='legacy' || b.items.some(i=>i.taxMode && i.taxMode!=='legacy' || i.taxRate!=null && i.taxRate!=='');
-    if(src?.pricingVersion===1)active=true;
+    const srcHasTax=src?.pricingVersion===1 || (kind==='purchaseReturn' && Array.isArray(src?.items) && src.items.some(l=>l.tax));
+    if(srcHasTax)active=true;
     if(!active)return {};
     if(old?.ecommerceOrderId && (b.taxMode && b.taxMode!=='legacy' || b.items.some(i=>i.taxRate!=null)))fail('平台来源税价需走核对，不能直接改价',409);
     const weights=items.map((i,k)=>{
       const raw=b.items[k], prev=old?.items.find((l,n)=>raw.lineId?l.lineId===raw.lineId:n===k);
       let r,mode,category,deductible;
-      if(src?.pricingVersion===1){
+      if(srcHasTax){
         const matching=src.items.filter(l=>l.productId===i.productId), sl=Number.isInteger(raw.srcLine)?src.items[raw.srcLine]:matching.length===1?matching[0]:null;
         if(raw.srcLine!=null&&(!Number.isInteger(raw.srcLine)||!sl||sl.productId!==i.productId))fail('退货来源行与商品不匹配');
         if(!sl?.tax)fail('同商品多税价行退货必须选择原单行');
@@ -126,9 +127,54 @@ exports.createGapFeatures = function (d) {
         const usedQty=used.reduce((a,x)=>a+x.qty,0)+items.slice(0,k).filter(x=>x.srcLine===i.srcLine).reduce((a,x)=>a+x.qty,0);
         if(usedQty+i.qty>sl.qty+1e-8)fail('退货超过原单行数量');
         const take=key=>money.portion(sl.tax[key]||0,usedQty+i.qty,sl.qty)-money.portion(sl.tax[key]||0,usedQty,sl.qty);
-        i.tax={...sl.tax,discountCents:0,grossCents:take('grossCents'),netCents:sl.tax.netCents==null?null:take('netCents'),deductibleCents:take('deductibleCents'),inventoryCents:take('inventoryCents')};
-        i.tax.taxCents=i.tax.netCents==null?null:i.tax.grossCents-i.tax.netCents;i.tax.deductibleCents=i.tax.deductible?(i.tax.taxCents||0):0;i.tax.inventoryCents=i.tax.grossCents-i.tax.deductibleCents;
+        const fullInv=take('inventoryCents');
+        let refundGross=0, excludedFreightCents=0, retLandedCents=0, retFreightByLeg=[];
+        if(kind==='purchaseReturn'){
+          // B05（Zao口径#2）：裸货款与每段运费各自独立按累计份额分币，再按退货模式相加，保证退款永不低于裸货款
+          const slLanded=sl.tax.landedCents||0;
+          const bareGoodsTotalCents=Math.max(0,(sl.tax.grossCents||0)-slLanded);
+          const bareGoodsCents=money.portion(bareGoodsTotalCents,usedQty+i.qty,sl.qty)-money.portion(bareGoodsTotalCents,usedQty,sl.qty);
+          let supRefundCents=0, carrierPartCents=0;
+          if(Array.isArray(sl.freightByLeg)&&sl.freightByLeg.length){
+            retFreightByLeg=sl.freightByLeg.map(lg=>{
+              const lgCents=Number(lg.cents)||Math.round((Number(lg.amount)||0)*100);
+              const c=money.portion(lgCents,usedQty+i.qty,sl.qty)-money.portion(lgCents,usedQty,sl.qty);
+              if((lg.settlementParty||'carrier')==='supplier')supRefundCents+=c;
+              else carrierPartCents+=c;
+              return {...lg,cents:c,amount:+(c/100).toFixed(2)};
+            });
+          }else{
+            const supTotal=(src.landedSupplierCny>0&&!(src.landedCarrierCny>0))?slLanded:0;
+            const carrierTotal=Math.max(0,slLanded-supTotal);
+            if(supTotal>0)supRefundCents=money.portion(supTotal,usedQty+i.qty,sl.qty)-money.portion(supTotal,usedQty,sl.qty);
+            if(carrierTotal>0)carrierPartCents=money.portion(carrierTotal,usedQty+i.qty,sl.qty)-money.portion(carrierTotal,usedQty,sl.qty);
+          }
+          retLandedCents=supRefundCents+carrierPartCents;
+          const refundMode=['none','supplier_leg','all'].includes(b.freightRefundMode)
+            ? b.freightRefundMode
+            : (b.refundCarrierFreight?'all':(b.refundFreight===true?'supplier_leg':'none'));
+          if(refundMode==='none'){
+            refundGross=bareGoodsCents;
+            excludedFreightCents=retLandedCents;
+          }else{
+            refundGross=bareGoodsCents+supRefundCents;
+            excludedFreightCents=carrierPartCents;
+            if(refundMode==='all'&&carrierPartCents>0){
+              i.carrierFreightRecoverable=+(carrierPartCents/100).toFixed(2);
+            }
+          }
+        }else{
+          refundGross=take('grossCents');
+          retLandedCents=take('landedCents');
+        }
+        const refundParts=excludedFreightCents>0
+          ? money.parts(refundGross,sl.tax.rateBps,sl.tax.deductible,sl.tax.category)
+          : {grossCents:refundGross,netCents:sl.tax.netCents==null?null:take('netCents'),taxCents:null,deductibleCents:take('deductibleCents')};
+        i.tax={...sl.tax,discountCents:0,landedCents:retLandedCents,...(retFreightByLeg.length?{freightByLeg:retFreightByLeg}:{}),grossCents:refundGross,netCents:refundParts.netCents,deductibleCents:refundParts.deductibleCents,inventoryCents:fullInv};
+        if(retFreightByLeg.length)i.freightByLeg=retFreightByLeg;
+        i.tax.taxCents=i.tax.netCents==null?null:i.tax.grossCents-i.tax.netCents;i.tax.deductibleCents=i.tax.deductible?(i.tax.taxCents||0):0;i.tax.inventoryCents=excludedFreightCents>0?fullInv:(i.tax.grossCents-i.tax.deductibleCents);
         i.price=i.tax.grossCents/100/i.qty;i.lineDiscount=0;i.cost=kind==='purchaseReturn'?i.tax.inventoryCents/100/i.qty:i.cost;
+        if(excludedFreightCents>0)i.carrierFreightUnrefunded=+(excludedFreightCents/100).toFixed(2);
         if(i.rate)i.uprice=i.price*i.rate;return i.tax.grossCents;
       }
       r=raw.taxRate===undefined?prev?.tax?.rateBps??null:money.rate(raw.taxRate);mode=raw.taxMode||b.taxMode||'inclusive';category=raw.taxCategory||prev?.tax?.category||'normal';deductible=raw.deductible??prev?.tax?.deductible??false;
@@ -148,20 +194,151 @@ exports.createGapFeatures = function (d) {
     const freightWeights=items.map(i=>i.tax.grossCents);const fw=freightWeights.some(Boolean)?freightWeights:items.map(()=>1);const fg=money.split(ship,fw),fn=shipRate==null?items.map(()=>null):money.split(shippingTax.netCents,fw);items.forEach((i,k)=>{i.tax.freightGrossCents=fg[k];i.tax.freightNetCents=fn[k];});
     return {pricingVersion:1,taxSummary:{grossCents:gross+ship,netCents:known&&(!ship||shipRate!=null)?items.reduce((a,i)=>a+i.tax.netCents,0)+(ship?shippingTax.netCents:0):null,taxCents:known&&(!ship||shipRate!=null)?items.reduce((a,i)=>a+i.tax.taxCents,0)+(ship?shippingTax.taxCents:0):null},...(kind==='sales'?{shippingTax}:{})};
   }
-  function taxPortion(o,line,qty,kind,exclude,currentQty=0) {
+  function taxPortion(o,line,qty,kind,exclude,currentQty=0,currentLegMap=null,currentLandedCents=null) {
     if(!line?.tax)return null;
     const index=o.items.indexOf(line), docs=list('stockDocs').filter(x=>x.id!==exclude&&x.srcOrderId===o.id&&['正常','待审核'].includes(x.status));
     const prior=docs.flatMap(x=>x.items||[]).filter(x=>x.sourceLineId?x.sourceLineId===line.lineId:x.sourceLine===index), used=prior.reduce((a,x)=>a+(x.bundleProductId?(+x.bundleQty||0):x.qty),0)+currentQty;
     if(used+qty>line.qty+1e-8)fail('税价明细不允许超量履约');
     const out={...line.tax};
-    for(const key of ['grossCents','netCents','taxCents','deductibleCents','inventoryCents','freightGrossCents','freightNetCents'])out[key]=line.tax[key]==null?null:money.portion(line.tax[key],used+qty,line.qty)-money.portion(line.tax[key],used,line.qty);
+    for(const key of ['grossCents','netCents','taxCents','deductibleCents','inventoryCents','freightGrossCents','freightNetCents','landedCents'])out[key]=line.tax[key]==null?null:money.portion(line.tax[key],used+qty,line.qty)-money.portion(line.tax[key],used,line.qty);
+    // H08：按剩余有效单据实摊分值倒算余差，作废早期入库后最后一批保证结清每一分且不超摊
+    const isFinal=used+qty>=line.qty-1e-8;
+    const remQty=Math.max(qty,line.qty-used);
+    if(Array.isArray(line.freightByLeg)&&line.freightByLeg.length){
+      const priorLegMap=new Map();
+      for(const pi of prior){
+        const pf=Array.isArray(pi.tax?.freightByLeg)?pi.tax.freightByLeg:(Array.isArray(pi.freightByLeg)?pi.freightByLeg:[]);
+        for(const lg of pf)priorLegMap.set(lg.legId,(priorLegMap.get(lg.legId)||0)+(Number(lg.cents)||0));
+      }
+      if(currentLegMap){
+        for(const [lid,c] of currentLegMap.entries())priorLegMap.set(lid,(priorLegMap.get(lid)||0)+c);
+      }
+      const remByLeg=line.freightByLeg.map(lg=>Math.max(0,(Number(lg.cents)||Math.round((Number(lg.amount)||0)*100))-(priorLegMap.get(lg.legId)||0)));
+      const remSum=remByLeg.reduce((a,b)=>a+b,0);
+      let allocs;
+      if(isFinal){
+        allocs=remByLeg;
+      }else{
+        const targetCents=remSum>0?Math.min(remSum,money.portion(remSum,qty,remQty)):0;
+        allocs=targetCents>0?money.split(targetCents,remByLeg):line.freightByLeg.map(()=>0);
+      }
+      const landedTarget=allocs.reduce((a,b)=>a+b,0);
+      const landedDiff=landedTarget-(Number(out.landedCents)||0);
+      if(landedDiff!==0){
+        out.landedCents=landedTarget;
+        out.grossCents=Math.max(0,(out.grossCents||0)+landedDiff);
+        if(out.netCents!=null)out.netCents=Math.max(0,out.netCents+landedDiff);
+      }
+      out.freightByLeg=line.freightByLeg.map((lg,idx)=>{
+        const c=allocs[idx]||0;
+        return {...lg,cents:c,amount:+(c/100).toFixed(2)};
+      });
+    }else if(line.tax.landedCents!=null){
+      const priorLanded=prior.reduce((a,pi)=>a+(Number(pi.tax?.landedCents)||0),0)+(currentLandedCents!=null?currentLandedCents:0);
+      const remLanded=Math.max(0,(Number(line.tax.landedCents)||0)-priorLanded);
+      const landedTarget=isFinal?remLanded:Math.min(remLanded,money.portion(remLanded,qty,remQty));
+      const landedDiff=landedTarget-(Number(out.landedCents)||0);
+      if(landedDiff!==0){
+        out.landedCents=landedTarget;
+        out.grossCents=Math.max(0,(out.grossCents||0)+landedDiff);
+        if(out.netCents!=null)out.netCents=Math.max(0,out.netCents+landedDiff);
+      }
+    }
     out.taxCents=out.netCents==null?null:out.grossCents-out.netCents;out.deductibleCents=out.deductible?(out.taxCents||0):0;out.inventoryCents=out.grossCents-out.deductibleCents;
     return out;
   }
   function request(ctx,scope,work) {
     const key=str(ctx.body.idempotencyKey,100);if(key.length<8)fail('需要 8～100 位幂等键');
     const id=hash([ctx.user.id,scope,key]), digest=hash(ctx.body);
-    return tx(()=>{const old=get('gapRequests',id);if(old){if(old.hash!==digest)fail('幂等键内容冲突',409);const r=old.result;if(r?.sourceSnapshot){const sale=get('sales',r.orderId);if(!sale||!d.customerVisible(ctx,sale)||!d.businessVisible(ctx,sale))fail('来源访问权限已变化',403);return maskContract(ctx,r);}if(r?.customerId&&(!d.customerVisible(ctx,r)||!d.businessVisible(ctx,r)))fail('客户访问权限已变化',403);if(scope.startsWith('purchase-request-save')||scope.startsWith('purchase-request-action')){const current=get('purchaseRequests',r.id);if(!current||!requestVisible(ctx,current))fail('申请访问权限已变化',403);}return r;}const result=work();put('gapRequests',{id,hash:digest,result,scope,userId:ctx.user.id,at:new Date().toISOString()});return result;});
+    return tx(()=>{
+      const old=get('gapRequests',id);
+      if(old){
+        if(old.hash!==digest)fail('幂等键内容冲突',409);
+        const r=old.result;
+        if(r?.sourceSnapshot){const sale=get('sales',r.orderId);if(!sale||!d.customerVisible(ctx,sale)||!d.businessVisible(ctx,sale))fail('来源访问权限已变化',403);return maskContract(ctx,r);}
+        if(r?.customerId&&(!d.customerVisible(ctx,r)||!d.businessVisible(ctx,r)))fail('客户访问权限已变化',403);
+        if(scope.startsWith('purchase-request-save')||scope.startsWith('purchase-request-action')){const current=get('purchaseRequests',r.id);if(!current||!requestVisible(ctx,current))fail('申请访问权限已变化',403);return reqView(ctx,current);}
+        if(scope==='purchase-request-convert'&&r){
+          const reqIds=[...new Set([...(Array.isArray(old.sourceRequestIds)?old.sourceRequestIds:[]),...((ctx.body?.sources||[]).map(s=>s?.requestId).filter(Boolean))])];
+          const ids=[...new Set([...(Array.isArray(old.orderIds)?old.orderIds:[]),...((r.orders||[r]).map(po=>po?.id).filter(Boolean))])];
+          const loadedOrders=ids.map(oid=>{const cur=get('purchases',oid);if(!cur)fail('关联采购单已不存在',404);return cur;});
+          for(const cur of loadedOrders){
+            for(const l of (cur.purchaseRequestSources||[]))if(l?.requestId&&!reqIds.includes(l.requestId))reqIds.push(l.requestId);
+          }
+          for(const rid of reqIds){
+            const req=get('purchaseRequests',rid);
+            if(!req||!requestVisible(ctx,req))fail('来源采购申请访问权限已变化，请切回有权限的门店或联系管理员核对权限',403);
+          }
+          for(const cur of loadedOrders){
+            const allowed=d.canViewOrder?d.canViewOrder(ctx,'purchase',cur):(!d.userStoreScope?.(ctx)||d.userStoreScope(ctx).has(cur.storeId||cur.wh||''));
+            if(!allowed)fail('当前账号无权查看原转单生成的采购单，请切回有权限的门店或联系管理员核对权限',403);
+          }
+          const orders=loadedOrders.map(cur=>d.maskOrder?d.maskOrder(ctx,'purchase',cur):cur);
+          return orders.length===1?{...orders[0],orders,count:1}:{...orders[0],no:orders.map(x=>x.no).join('、'),orders,count:orders.length};
+        }
+        if(scope.startsWith('po-receive:')&&r){
+          const poId=scope.slice('po-receive:'.length);
+          const curPo=get('purchases',poId);
+          if(!curPo)fail('关联采购单已不存在',404);
+          const poAllowed=d.canViewOrder?d.canViewOrder(ctx,'purchase',curPo):(!d.userStoreScope?.(ctx)||d.userStoreScope(ctx).has(curPo.storeId||curPo.wh||''));
+          if(!poAllowed)fail('当前账号无权查看原收货关联的采购单，请切回有权限的门店或联系管理员核对权限',403);
+          let curDoc=null;
+          if(r?.doc?.id){
+            curDoc=get('stockDocs',r.doc.id);
+            if(!curDoc)fail('关联入库单已不存在',404);
+            const docScope=d.userStoreScope?d.userStoreScope(ctx):null;
+            if(docScope&&!docScope.has(curDoc.storeId||curDoc.wh||''))fail('当前账号无权查看原收货生成的入库单，请切回有权限的门店或联系管理员核对权限',403);
+          }
+          return {...r,order:d.maskOrder?d.maskOrder(ctx,'purchase',curPo):curPo,doc:curDoc?(d.maskStockDoc?d.maskStockDoc(ctx,curDoc):curDoc):null};
+        }
+        if(scope.startsWith('sales-direct-po:')&&r){
+          const saleId=scope.slice('sales-direct-po:'.length);
+          const curSale=get('sales',saleId);
+          if(curSale){
+            const sAllowed=d.canViewOrder?d.canViewOrder(ctx,'sales',curSale):(d.customerVisible(ctx,curSale)&&d.businessVisible(ctx,curSale));
+            if(!sAllowed)fail('当前账号无权查看来源销售单，请切回有权限的门店或联系管理员核对权限',403);
+          }
+          const poId=r?.order?.id||r?.id;
+          const curPo=poId?get('purchases',poId):null;
+          if(!curPo)fail('关联采购单已不存在',404);
+          const poAllowed=d.canViewOrder?d.canViewOrder(ctx,'purchase',curPo):(!d.userStoreScope?.(ctx)||d.userStoreScope(ctx).has(curPo.storeId||curPo.wh||''));
+          if(!poAllowed)fail('当前账号无权查看原直转生成的采购单，请切回有权限的门店或联系管理员核对权限',403);
+          const maskedPo=d.maskOrder?d.maskOrder(ctx,'purchase',curPo):curPo;
+          return r.order?{...r,order:maskedPo}:maskedPo;
+        }
+        if((scope.startsWith('order-batch:')||scope.startsWith('mixed-payment:'))&&r){
+          const parts=scope.split(':');
+          const kind=parts[1];
+          const col=kind==='purchase'?'purchases':(kind==='sales'?'sales':'');
+          const oid=parts[scope.startsWith('order-batch:')?3:2]||r?.id;
+          if(col&&oid){
+            const cur=get(col,oid);
+            if(!cur)fail('关联订单已不存在',404);
+            const allowed=d.canViewOrder?d.canViewOrder(ctx,kind,cur):(!d.userStoreScope?.(ctx)||d.userStoreScope(ctx).has(cur.storeId||cur.wh||''));
+            if(!allowed)fail('当前账号无权查看原操作关联的订单，请切回有权限的门店或联系管理员核对权限',403);
+            const masked=d.maskOrder?d.maskOrder(ctx,kind,cur):cur;
+            return scope.startsWith('mixed-payment:')?{...r,...masked}:masked;
+          }
+        }
+        if(scope==='sales-save-and-ship'&&r?.id){
+          const cur=get('sales',r.id);
+          if(!cur)fail('关联销售单已不存在',404);
+          const allowed=d.canViewOrder?d.canViewOrder(ctx,'sales',cur):(d.customerVisible(ctx,cur)&&d.businessVisible(ctx,cur));
+          if(!allowed)fail('当前账号无权查看原发货关联的销售单，请切回有权限的门店或联系管理员核对权限',403);
+          const masked=d.maskOrder?d.maskOrder(ctx,'sales',cur):cur;
+          return {...masked,...(r.lastStockDocId?{lastStockDocId:r.lastStockDocId}:{}),...(r.lastStockDocStatus?{lastStockDocStatus:r.lastStockDocStatus}:{})};
+        }
+        return r;
+      }
+      const result=work();
+      const extra={};
+      if(scope==='purchase-request-convert'&&result){
+        extra.orderIds=(result.orders||[result]).map(po=>po?.id).filter(Boolean);
+        extra.sourceRequestIds=[...new Set((ctx.body?.sources||[]).map(s=>s?.requestId).filter(Boolean))];
+      }
+      put('gapRequests',{id,hash:digest,result,scope,userId:ctx.user.id,at:new Date().toISOString(),...extra});
+      return result;
+    });
   }
   function checkVersion(o,b){if(b.version!==o.version)fail('记录已变化，请刷新',409);}
   const reqPerm=ctx=>ctx.perms.has('purchase')?'purchase':ctx.perms.has('purchase.request.approve')?'purchase.request.approve':'purchase.request';
@@ -170,8 +347,17 @@ exports.createGapFeatures = function (d) {
     const scope=d.userStoreScope?d.userStoreScope(ctx):null;
     if(scope){
       const du=o.demandUnitId?get('demandUnits',o.demandUnitId):null;
-      const stId=o.wh||o.salesSource?.wh||du?.storeId||'';
-      if(stId&&!scope.has(stId))return false;
+      const stId=o.storeId||o.wh||o.salesSource?.wh||du?.storeId||'';
+      if(stId){
+        if(!scope.has(stId))return false;
+      }else{
+        const itemStores=(o.items||[]).map(it=>it.demandUnitId?get('demandUnits',it.demandUnitId)?.storeId:'').filter(Boolean);
+        if(itemStores.length){
+          if(itemStores.some(s=>!scope.has(s)))return false;
+        }else if(!scope.has(d.DEFAULT_WH||'wh_main')){
+          return false;
+        }
+      }
       for(const it of (o.items||[])){
         const lDu=it.demandUnitId?get('demandUnits',it.demandUnitId):null;
         if(lDu?.storeId&&!scope.has(lDu.storeId))return false;
@@ -188,11 +374,13 @@ exports.createGapFeatures = function (d) {
     return {arrived:Math.max(0,+(net.toFixed(4))),over:Math.max(0,+(over.toFixed(4))),links};
   }
   function reqView(ctx,o){
+    const showPrice=d.canSeeRequestPrice?d.canSeeRequestPrice(ctx):true;
     const du=o.demandUnitId?get('demandUnits',o.demandUnitId):null;
     const refSup=o.refSupplierId?(get('suppliers',o.refSupplierId)||get('customers',o.refSupplierId)):null;
     const headerDuName=du?du.name:(o.demandUnitName||o.dept||'');
     return {
       ...o,
+      ...(!showPrice?{priceHidden:true}:{}),
       demandUnitName:headerDuName,
       demandUnitCode:du?du.code:(o.demandUnitCode||''),
       demandUnitDisabled:!!(du&&du.enabled===false),
@@ -204,8 +392,9 @@ exports.createGapFeatures = function (d) {
         const arrivedQty=Math.min(i.qty,ar.arrived);
         const iDu=i.demandUnitId?get('demandUnits',i.demandUnitId):null;
         const iSup=i.supplierId?(get('suppliers',i.supplierId)||get('customers',i.supplierId)):null;
+        const baseItem=showPrice?i:(()=>{const {estimatedPrice:_ep,baseEstimatedPrice:_bep,estimatedTax:_et,taxMode:_tm,taxRate:_tr,deductible:_dd,...rest}=i;return {...rest,estimatedPrice:null,baseEstimatedPrice:null,estimatedTax:null};})();
         return {
-          ...i,
+          ...baseItem,
           demandUnitName:iDu?iDu.name:(i.demandUnitName||headerDuName),
           demandUnitCode:iDu?iDu.code:(i.demandUnitCode||(du?du.code:'')),
           demandUnitDisabled:!!(iDu&&iDu.enabled===false),
@@ -277,12 +466,32 @@ exports.createGapFeatures = function (d) {
     const salesSource=checkSalesRequest(ctx,b,old);
     const reqDate=b.date||d.today();
     const defaultPlanMonth=str(b.planMonth,7)||String(reqDate).slice(0,7);
+    const allowPrice=d.canSeeRequestPrice?d.canSeeRequestPrice(ctx):true;
     const seenLineIds=new Set();
     const items=(b.items||[]).map((i,k)=>{
       const p=get('products',i.productId)||fail('请选择已建档商品');
       const l=d.unitQty(p,i);
-      const estimatedPrice=i.estimatedPrice==null||i.estimatedPrice===''?null:Number(i.estimatedPrice);
-      if(estimatedPrice!=null&&(!Number.isFinite(estimatedPrice)||estimatedPrice<0))fail('估算单价不正确');
+      const rawLineId=str(i.lineId,64);
+      const oldLine=rawLineId?old?.items?.find(x=>x.lineId===rawLineId):null;
+      let estimatedPrice=null, baseEstimatedPrice=null, taxMode='legacy', taxRate='', deductible=false, estimatedTax=null;
+      if(allowPrice){
+        estimatedPrice=i.estimatedPrice==null||i.estimatedPrice===''?null:Number(i.estimatedPrice);
+        if(estimatedPrice!=null&&(!Number.isFinite(estimatedPrice)||estimatedPrice<0))fail('估算单价不正确');
+        baseEstimatedPrice=estimatedPrice==null?null:+(estimatedPrice/(l.rate||1)).toFixed(6);
+        taxMode=i.taxMode||'legacy';
+        taxRate=i.taxRate??'';
+        deductible=!!i.deductible;
+        estimatedTax=estimateTax({...i,taxMode,taxRate,deductible},estimatedPrice);
+      }else if(oldLine&&oldLine.productId===p.id){
+        // 无价格权限用户编辑历史有价申请时，绝不覆盖或清零原有估算单价与税价
+        const oldRate=Number(oldLine.rate)||1, curRate=Number(l.rate)||1;
+        baseEstimatedPrice=oldLine.baseEstimatedPrice!=null?oldLine.baseEstimatedPrice:(oldLine.estimatedPrice!=null?+(oldLine.estimatedPrice/oldRate).toFixed(6):null);
+        estimatedPrice=baseEstimatedPrice!=null?+(baseEstimatedPrice*curRate).toFixed(6):(oldLine.estimatedPrice??null);
+        taxMode=oldLine.taxMode||'legacy';
+        taxRate=oldLine.taxRate??'';
+        deductible=!!oldLine.deductible;
+        estimatedTax=estimateTax({qty:l.qty,taxMode,taxRate,deductible},estimatedPrice);
+      }
       // F08：原需求数量默认取实际录入的包装数量（l.uqty），避免手工申请 2 箱被放大成 20 箱
       const origQtyRaw=i.origQty==null||i.origQty===''?(l.uqty??l.qty):Number(i.origQty);
       if(!Number.isFinite(origQtyRaw)||origQtyRaw<=0)fail('原需求数量不正确');
@@ -292,22 +501,20 @@ exports.createGapFeatures = function (d) {
       if(i.demandUnitId&&str(i.demandUnitId,64)!==demandUnitId){
         const ldu=get('demandUnits',lineDuId)||fail('申请行所选需求单位不存在');
         if(ldu.storeId&&scope&&!scope.has(ldu.storeId))fail('无权选择其他门店的需求单位',403);
-        const oldLine=i.lineId?old?.items?.find(x=>x.lineId===i.lineId):null;
         if(ldu.enabled===false&&(!oldLine||oldLine.demandUnitId!==ldu.id))fail(`需求单位「${ldu.name}」已停用，请选择启用的需求单位`,409);
         lineDuName=ldu.name; lineDuCode=ldu.code||'';
       }
       const supId=str(i.supplierId,64);
       const supRec=supId?(get('suppliers',supId)||get('customers',supId)):null;
-      const baseEstimatedPrice=estimatedPrice==null?null:+(estimatedPrice/(l.rate||1)).toFixed(6);
-      const rawLineId=str(i.lineId,64);
       if(rawLineId&&seenLineIds.has(rawLineId))fail('申请明细行 ID 重复，请刷新后重试',400);
       const finalLineId=rawLineId||uid();
       seenLineIds.add(finalLineId);
-      return {...(salesSource?{sourceLineId:i.sourceLineId,sourceLine:i.sourceLine}:{}),lineId:finalLineId,productId:p.id,unit:l.unit,rate:l.rate||1,qty:l.qty,uqty:l.uqty||l.qty,origQty:origQtyRaw,planMonth:pm,demandUnitId:lineDuId,demandUnitName:lineDuName,demandUnitCode:lineDuCode,estimatedPrice,baseEstimatedPrice,taxMode:i.taxMode||'legacy',taxRate:i.taxRate??'',deductible:!!i.deductible,estimatedTax:estimateTax(i,estimatedPrice),supplierId:supId,refSupplierName:supRec?supRec.name:'',note:str(i.note,500),unitSnapshot:{unit:p.unit,rate:l.rate||1}};
+      return {...(salesSource?{sourceLineId:i.sourceLineId,sourceLine:i.sourceLine}:{}),lineId:finalLineId,productId:p.id,unit:l.unit,rate:l.rate||1,qty:l.qty,uqty:l.uqty||l.qty,origQty:origQtyRaw,planMonth:pm,demandUnitId:lineDuId,demandUnitName:lineDuName,demandUnitCode:lineDuCode,estimatedPrice,baseEstimatedPrice,taxMode,taxRate,deductible,estimatedTax,supplierId:supId,refSupplierName:supRec?supRec.name:'',note:str(i.note,500),unitSnapshot:{unit:p.unit,rate:l.rate||1}};
     });
     if(!items.length)fail('请至少填写一个申请行');
     const deptText=demandUnitName||str(b.dept,60);
-    const o={...old,...(salesSource?{salesSource,wh:salesSource.wh}:{}),id:old?.id||uid(),no:old?.no||d.nextNo({col:'purchaseRequests',prefix:'PR'}),creatorId:old?.creatorId||ctx.user.id,applicant:old?.applicant||ctx.user.name,dept:deptText,demandUnitId,demandUnitName,demandUnitCode,refSupplierId,refSupplierName,planMonth:defaultPlanMonth,date:reqDate,needDate:str(b.needDate,10),purpose:str(b.purpose,500)||fail('请填写用途'),projectId:str(b.projectId,80),taskId:str(b.taskId,80),items,status:'草稿',version:(old?.version||0)+1,approvers:b.approvers||old?.approvers||[],history:old?.history||[]};
+    const reqStoreId=salesSource?.wh||str(b.storeId||b.wh,64)||old?.storeId||(demandUnitId?get('demandUnits',demandUnitId)?.storeId:'')||(d.defaultStoreFor?d.defaultStoreFor(ctx):'');
+    const o={...old,...(salesSource?{salesSource,wh:salesSource.wh}:{}),...(reqStoreId?{storeId:reqStoreId}:{}),id:old?.id||uid(),no:old?.no||d.nextNo({col:'purchaseRequests',prefix:'PR'}),creatorId:old?.creatorId||ctx.user.id,applicant:old?.applicant||ctx.user.name,dept:deptText,demandUnitId,demandUnitName,demandUnitCode,refSupplierId,refSupplierName,planMonth:defaultPlanMonth,date:reqDate,needDate:str(b.needDate,10),purpose:str(b.purpose,500)||fail('请填写用途'),projectId:str(b.projectId,80),taskId:str(b.taskId,80),items,status:'草稿',version:(old?.version||0)+1,approvers:b.approvers||old?.approvers||[],history:old?.history||[]};
     if(!d.isDate(o.date)||o.needDate&&!d.isDate(o.needDate))fail('申请日期错误');
     put('purchaseRequests',o);audit(ctx,'保存采购申请',o.no);return reqView(ctx,o);
   };return noTx?run():request(ctx,'purchase-request-save:'+id,run);}
@@ -353,40 +560,126 @@ exports.createGapFeatures = function (d) {
   }),{perm:reqPerm});
   route('PUT','/api/purchase-request-flow',ctx=>tx(()=>{const steps=d.cleanSteps(ctx.body.steps);if(!steps.length)fail('审批流程为空');if(steps.some(s=>s.approvers.some(u=>!d.canApproveRequest(u))))fail('审批人缺少采购申请审批权限');setMeta('settings',{...getMeta('settings',{}),purchaseRequestFlow:steps});return steps;}),{admin:true,perm:'purchase'});
   route('POST','/api/purchase-requests/convert',ctx=>request(ctx,'purchase-request-convert',()=>{
-    const b=ctx.body,supplier=get('suppliers',b.supplierId)||get('customers',b.supplierId)||fail('请选择供应商'),sources=b.sources;if(!Array.isArray(sources)||!sources.length)fail('请选择申请行');
-    const items=[],links=[],seen=new Set();
-    for(const x of sources){const o=reqRecord(ctx,x.requestId);if(o.status!=='批准'||o.closed)fail('申请未批准或已关闭');if(x.version!==o.version)fail('申请已变化',409);if(o.projectId)d.projectAccess(ctx,o.projectId);
+    const b=ctx.body||{},sources=b.sources;if(!Array.isArray(sources)||!sources.length)fail('请选择需要转采购的申请行');
+    const confirmMode=!!b.confirmMode;
+    const defaultSupId=str(b.supplierId,64);
+    const defaultCurrency=str(b.currency,8).toUpperCase()||(d.fxSettings&&d.FX?d.FX.kind(d.fxSettings(),'purchase'):'CNY')||'CNY';
+    const defaultWh=str(b.wh||b.storeId,64);
+    const defaultFxRate=b.exchangeRateSnapshot!=null&&b.exchangeRateSnapshot!==''?Number(b.exchangeRateSnapshot):null;
+    if(defaultFxRate!=null&&(!Number.isFinite(defaultFxRate)||defaultFxRate<=0))fail('本批汇率必须为大于 0 的数字');
+    const batchId=str(b.batchId,64);
+    const orderDate=b.date&&d.isDate(b.date)?b.date:d.today();
+    const groups=new Map(), seen=new Set();
+    const isMultiSplit=sources.some(x=>x.supplierId&&defaultSupId&&str(x.supplierId,64)!==defaultSupId)||new Set(sources.map(x=>str(x.supplierId,64)||defaultSupId)).size>1||new Set(sources.map(x=>str(x.currency,8).toUpperCase()||defaultCurrency)).size>1||new Set(sources.map(x=>str(x.wh||x.storeId,64)||defaultWh)).size>1;
+    for(const x of sources){
+      const o=reqRecord(ctx,x.requestId);
+      if(o.status!=='批准'||o.closed)fail(`申请 ${o.no} 未批准或已关闭，不能转采购`);
+      if(x.version!==o.version)fail(`申请 ${o.no} 已发生变化，请刷新后重试`,409);
+      if(o.projectId)d.projectAccess(ctx,o.projectId);
       if(o.salesSource){const sale=get('sales',o.salesSource.orderId);if(!sale||!['待审核','待发货'].includes(sale.status)||sale.earlyClosed)fail('来源销售单已结束或作废，不能继续采购',409);}
-      const i=o.items.find(i=>i.lineId===x.lineId)||fail('申请行不存在');const qty=Number(x.qty);const k=o.id+':'+i.lineId;if(seen.has(k))fail('重复申请行');seen.add(k);
-      if(!Number.isFinite(qty)||qty<=0||qty+usedRequest(o.id,i.lineId)>i.qty+1e-8)fail('转采购数量超过申请剩余数量');
-      if(o.salesSource){const preview=salesRequestPreview({...ctx,salesRequestSource:o.salesSource.orderId},o.salesSource.orderId,o.salesSource.wh,o.id);const current=preview.items.find(x=>x.sourceLineId===i.sourceLineId&&x.productId===i.productId);if(!current||qty>current.qty+1e-8)fail('申请数量超过当前销售缺口，请重新核对',409);}
-      const p=get('products',i.productId)||fail('申请商品已删除');
+      const i=o.items.find(it=>it.lineId===x.lineId)||fail('申请行不存在');
+      const qty=Number(x.qty);
+      const k=o.id+':'+i.lineId;if(seen.has(k))fail('重复选择同一申请行，请检查后重试');seen.add(k);
+      if(!Number.isFinite(qty)||qty<=0||qty+usedRequest(o.id,i.lineId)>i.qty+1e-8)fail(`申请 ${o.no} 转采购数量超过剩余可转数量，请调整数量`);
+      if(o.salesSource){const preview=salesRequestPreview({...ctx,salesRequestSource:o.salesSource.orderId},o.salesSource.orderId,o.salesSource.wh,o.id);const current=preview.items.find(s=>s.sourceLineId===i.sourceLineId&&s.productId===i.productId);if(!current||qty>current.qty+1e-8)fail('申请数量超过当前销售缺口，请重新核对',409);}
+      const p=get('products',i.productId)||fail('申请商品已删除，请先恢复或关闭该申请行');
       if(i.unit&&i.unit!==p.unit&&!p.units?.some(u=>u.name===i.unit&&u.rate===i.rate))fail('申请单位换算已变化，请重新核对',409);
+      const lineSupId=str(x.supplierId,64)||defaultSupId;
+      const supplier=lineSupId?(get('suppliers',lineSupId)||get('customers',lineSupId)):null;
+      if(!supplier)fail(`请为「${p.name}」选择有效的供应商`);
+      const lineCurrency=str(x.currency,8).toUpperCase()||defaultCurrency;
+      if(lineCurrency&&lineCurrency!=='CNY')fail('当前版本采购单仅支持人民币（CNY）记账；外币运费请在合批「登记一段运费」中选择原币种与汇率快照',400);
+      const lineWh=o.salesSource?.wh||str(x.wh||x.storeId,64)||defaultWh||'';
       const candidates=[{name:i.unit||p.unit,rate:i.rate},{name:p.unit,rate:1},...(p.units||[])];let converted;
-      for(const u of candidates){const n=+(qty/u.rate).toFixed(8);try{const checked=d.unitQty(p,{unit:u.name,qty:n});if(Math.abs(checked.qty-qty)<1e-8){converted={unit:u.name,qty:n,price:i.estimatedPrice==null?0:i.estimatedPrice/i.rate*u.rate};break;}}catch{}}
-      if(!converted)fail('本次数量不能用商品可用单位精确表示，请调整数量');
-      items.push({productId:i.productId,...converted,...(i.taxMode&&i.taxMode!=='legacy'?{taxMode:i.taxMode,taxRate:i.taxRate,deductible:i.deductible}:{})});links.push({requestId:o.id,requestLineId:i.lineId,qty,projectId:o.projectId});
+      for(const u of candidates){const n=+(qty/u.rate).toFixed(8);try{const checked=d.unitQty(p,{unit:u.name,qty:n});if(Math.abs(checked.qty-qty)<1e-8){converted={unit:u.name,rate:u.rate,qty:n};break;}}catch{}}
+      if(!converted)fail(`「${p.name}」本次数量不能用商品可用单位精确表示，请调整数量`);
+      let finalPrice, priceSource=str(x.priceSource,32)||'manual', zeroPriceReason=str(x.zeroPriceReason,120);
+      const hasExplicitPrice=confirmMode||('price' in x);
+      const explicitPriceUnit=str(x.priceUnit||'',32);
+      const priceIsBaseUnit=x.priceMode==='base'||(explicitPriceUnit&&explicitPriceUnit===p.unit)||(confirmMode&&x.priceMode!=='pack'&&explicitPriceUnit!==converted.unit);
+      if(hasExplicitPrice){
+        if(x.price===''||x.price==null)fail(`请先确认「${p.name}」的供应商单价后再转采购；如为真实赠品请填 0 并填写零价原因`);
+        const rawInputPrice=Number(x.price);
+        if(!Number.isFinite(rawInputPrice)||rawInputPrice<0)fail(`「${p.name}」采购单价格式不正确`);
+        if(+rawInputPrice.toFixed(4)===0&&!zeroPriceReason)fail(`「${p.name}」单价为 0，请勾选并填写零价原因（如供应商赠品、样品），避免误生成零价采购单`);
+        finalPrice=priceIsBaseUnit&&converted.rate!==1?+(rawInputPrice*converted.rate).toFixed(6):rawInputPrice;
+      }else{
+        const q=d.purchaseBareQuote?d.purchaseBareQuote(ctx,p.id,supplier.id,converted.unit):null;
+        if(q&&q.suggestedPrice!=null){finalPrice=q.suggestedPrice;priceSource=q.priceSource;}
+        else if(i.estimatedPrice!=null){finalPrice=+(i.estimatedPrice/i.rate*converted.rate).toFixed(4);priceSource='request_estimate';}
+        else{fail(`「${p.name}」暂无供应商报价，请先确认供应商单价后再转采购；如为真实赠品请显式填 0 并填写零价原因`);}
+        if(+Number(finalPrice).toFixed(4)===0&&!zeroPriceReason)fail(`「${p.name}」单价为 0，请填写零价原因（如供应商赠品、样品），避免误生成零价采购单`);
+      }
+      const baseUnitPriceCheck=+(finalPrice/(converted.rate||1)).toFixed(6);
+      if(+baseUnitPriceCheck.toFixed(4)===0&&!zeroPriceReason)fail(`「${p.name}」折算基础单价为 0，请填写零价原因（如供应商赠品、样品）`);
+      if(Math.abs(converted.qty*finalPrice-qty*baseUnitPriceCheck)>0.02)fail(`「${p.name}」包装单位换算后货款不一致，请重新核对数量与单价`);
+      const lineFreight=x.freight===''||x.freight==null?0:Number(x.freight);
+      if(!Number.isFinite(lineFreight)||lineFreight<0)fail(`「${p.name}」预估运费不能为负数`);
+      const lineFx=x.exchangeRateSnapshot!=null&&x.exchangeRateSnapshot!==''?Number(x.exchangeRateSnapshot):defaultFxRate;
+      if(lineFx!=null&&(!Number.isFinite(lineFx)||lineFx<=0))fail(`「${p.name}」汇率必须大于 0`);
+      const gKey=`${supplier.id}|${lineCurrency}|${lineWh}`;
+      if(!groups.has(gKey))groups.set(gKey,{supplier,currency:lineCurrency,wh:lineWh,fxRate:lineFx,items:[],links:[],needDates:[],reqNos:new Set()});
+      const g=groups.get(gKey);
+      if(o.needDate)g.needDates.push(o.needDate);
+      g.reqNos.add(o.no);
+      const taxMode=x.taxMode||(i.taxMode&&i.taxMode!=='legacy'?i.taxMode:'');
+      const taxRate=x.taxRate!==undefined?x.taxRate:i.taxRate;
+      const deductible=x.deductible!==undefined?!!x.deductible:!!i.deductible;
+      g.items.push({
+        productId:i.productId,unit:converted.unit,qty:converted.qty,price:finalPrice,
+        supplierUnitPrice:+(finalPrice/(converted.rate||1)).toFixed(6),
+        priceSource,salePriceSnapshot:p.price!=null?+Number(p.price).toFixed(4):null,
+        ...(zeroPriceReason?{zeroPriceReason}:{}),
+        ...(lineFreight>0?{freight:+lineFreight.toFixed(2)}:{}),
+        ...(taxMode&&taxMode!=='legacy'?{taxMode,taxRate,deductible}:{}),
+        ...(x.note!=null?{note:str(x.note,500)}:(i.note?{note:i.note}:{})),
+      });
+      g.links.push({requestId:o.id,requestLineId:i.lineId,qty,projectId:o.projectId,salesWh:o.salesSource?.wh||''});
     }
-    const warehouses=[...new Set(links.map(l=>get('purchaseRequests',l.requestId).salesSource?.wh).filter(Boolean))];
-    if(warehouses.length>1)fail('需求仓库不同，请分仓转采购');
-    const needDates=links.map(l=>get('purchaseRequests',l.requestId).needDate).filter(Boolean).sort();
-    const po=d.saveOrder({...ctx,body:{partyId:supplier.id,date:d.today(),expectedDate:needDates.length?(needDates[0]<d.today()?d.today():needDates[0]):'',remark:'来源采购申请 '+[...new Set(links.map(l=>get('purchaseRequests',l.requestId).no))].join('、'),items}},'purchase',null,true);
-    const full=get('purchases',po.id);if(warehouses.length)full.demandWh=warehouses[0];
-    const duIds=[], duNames=[];
-    for(const l of links){
-      const r=get('purchaseRequests',l.requestId);if(!r)continue;
-      const line=r.items?.find(x=>x.lineId===l.requestLineId);
-      const id=line?.demandUnitId||r.demandUnitId||'';
-      const nm=(id?get('demandUnits',id)?.name:null)||line?.demandUnitName||r.demandUnitName||r.dept||'';
-      if(id&&!duIds.includes(id))duIds.push(id);
-      if(nm&&!duNames.includes(nm))duNames.push(nm);
+    if(!isMultiSplit){
+      const salesWhs=[...new Set([...groups.values()].flatMap(g=>g.links.map(l=>l.salesWh)).filter(Boolean))];
+      if(salesWhs.length>1)fail('需求仓库不同，请分仓转采购');
     }
-    if(duIds.length===1)full.demandUnitId=duIds[0];
-    if(duIds.length)full.demandUnitIds=duIds;
-    if(duNames.length)full.demandUnitName=duNames.join('、');
-    full.purchaseRequestSources=links;put('purchases',full);
-    links.forEach((l,k)=>{put('purchaseRequestLinks',{id:uid(),...l,purchaseId:po.id,purchaseLineId:full.items[k].lineId});if(l.projectId)d.linkPurchaseProject(ctx,full,k,l.projectId,l.qty);});
-    audit(ctx,'采购申请转采购',po.no);return d.maskOrder(ctx,'purchase',get('purchases',po.id));
+    const created=[];
+    for(const g of groups.values()){
+      const needDates=g.needDates.sort();
+      const expDate=b.expectedDate&&d.isDate(b.expectedDate)?b.expectedDate:(needDates.length?(needDates[0]<orderDate?orderDate:needDates[0]):'');
+      const baseRemark='来源采购申请 '+[...g.reqNos].join('、');
+      const remark=str(b.remark,300)?`${str(b.remark,300)}（${baseRemark}）`:baseRemark;
+      const po=d.saveOrder({...ctx,body:{
+        partyId:g.supplier.id,date:orderDate,expectedDate:expDate,remark,items:g.items,
+        ...(batchId?{batchId}:{}),
+        ...(g.wh?{storeId:g.wh}:{}),
+        ...(g.currency?{currency:g.currency}:{}),
+        ...(g.fxRate!=null?{exchangeRateSnapshot:g.fxRate}:{}),
+        requireZeroPriceReason:true,
+      }},'purchase',null,true);
+      const full=get('purchases',po.id);
+      const salesWh=g.links.map(l=>l.salesWh).find(Boolean)||g.wh;
+      if(salesWh)full.demandWh=salesWh;
+      const duIds=[],duNames=[];
+      for(const l of g.links){
+        const r=get('purchaseRequests',l.requestId);if(!r)continue;
+        const line=r.items?.find(x=>x.lineId===l.requestLineId);
+        const duId=line?.demandUnitId||r.demandUnitId||'';
+        const nm=(duId?get('demandUnits',duId)?.name:null)||line?.demandUnitName||r.demandUnitName||r.dept||'';
+        if(duId&&!duIds.includes(duId))duIds.push(duId);
+        if(nm&&!duNames.includes(nm))duNames.push(nm);
+      }
+      if(duIds.length===1)full.demandUnitId=duIds[0];
+      if(duIds.length)full.demandUnitIds=duIds;
+      if(duNames.length)full.demandUnitName=duNames.join('、');
+      full.purchaseRequestSources=g.links.map(({salesWh:_sw,...l})=>l);
+      put('purchases',full);
+      g.links.forEach((l,k)=>{
+        put('purchaseRequestLinks',{id:uid(),requestId:l.requestId,requestLineId:l.requestLineId,qty:l.qty,projectId:l.projectId,purchaseId:po.id,purchaseLineId:full.items[k].lineId});
+        if(l.projectId)d.linkPurchaseProject(ctx,full,k,l.projectId,l.qty);
+      });
+      audit(ctx,'采购申请转采购',po.no);
+      created.push(d.maskOrder(ctx,'purchase',get('purchases',po.id)));
+    }
+    if(created.length===1)return {...created[0],orders:created,count:1};
+    return {...created[0],no:created.map(x=>x.no).join('、'),orders:created,count:created.length};
   }),{perm:'purchase'});
   route('POST','/api/projects/:id/purchase-requests',ctx=>request(ctx,'project-purchase-request:'+ctx.params.id,()=>{
     d.projectAccess(ctx,ctx.params.id);const rows=d.shortages(ctx).filter(r=>r.shortage>0);if(!rows.length)fail('没有缺料');

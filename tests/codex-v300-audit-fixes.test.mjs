@@ -247,7 +247,7 @@ test('Group 1 (P0-01/02/04/05 & #78): PO short-close, pending approval, cost mas
 test('Group 2 (#82): real cross-day grain payment badge, filtered balance labels, deduped CSV order amounts, PHP/CNY separation & standalone doc filter', () => {
   const fns = [
     'normPartyName', 'statementIdentity', 'grainSplit', 'grainLedger', 'grainStatement',
-    'statementPayMeta', 'statementPayCell', 'statementMatchPayFilter', 'statementData', 'statementHtml', 'stExport',
+    'statementPayMeta', 'statementPayCell', 'statementMatchPayFilter', 'statementData', 'buildFilteredStatement', 'statementHtml', 'stExport',
   ].map(extractFn).join('\n');
 
   let exported = null;

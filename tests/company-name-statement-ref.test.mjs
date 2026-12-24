@@ -172,6 +172,7 @@ function makeStatementHarness(db, ui = { stBy: 'sale', stDateBy: 'order', stName
   };
   const code = [
     extractFn(HTML, 'statementData'),
+    extractFn(HTML, 'buildFilteredStatement'),
     extractFn(HTML, 'statementHtml'),
     extractFn(HTML, 'stExport'),
   ].join('\n');
