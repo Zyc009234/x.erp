@@ -35,7 +35,7 @@ test('Audit Batch 1 (B01, B02, H01, H02, H03, M01): pack-unit convert, masking, 
     const pr1Sub = await h.ok('POST', `/api/purchase-requests/${pr1.id}/actions/approve`, { version: pr1Sub0.version, idempotencyKey: crypto.randomUUID() }, tokApp);
     const conv1 = await h.ok('POST', '/api/purchase-requests/convert', {
       idempotencyKey: crypto.randomUUID(),
-      confirmMode: true, supplierId: sup.id, date: '2026-12-23', currency: 'PHP', exchangeRateSnapshot: 9.65,
+      confirmMode: true, supplierId: sup.id, date: '2026-12-23', currency: 'CNY',
       sources: [{ requestId: pr1Sub.id, lineId: pr1Sub.items[0].lineId, version: pr1Sub.version, qty: 20, price: 3.8, priceMode: 'base', priceUnit: '个', freight: 20 }]
     });
     const po1 = conv1.orders ? conv1.orders[0] : conv1;
@@ -43,9 +43,8 @@ test('Audit Batch 1 (B01, B02, H01, H02, H03, M01): pack-unit convert, masking, 
     assert.equal(po1.items[0].price, 3.8);
     assert.equal(po1.items[0].supplierUnitPrice, 3.8);
     assert.equal(+(po1.items[0].qty * po1.items[0].price + (po1.items[0].freight || 0)).toFixed(2), 96);
-    // H03: currency PHP saved accurately via FX.currencies
-    assert.equal(po1.currency, 'PHP');
-    assert.equal(po1.exchangeRateSnapshot, 9.65);
+    // H03 (Zao Policy #1): new PO currency locked to CNY
+    assert.equal(po1.currency || 'CNY', 'CNY');
 
     // H01: Legacy convert without confirmMode, no quote, no estimatedPrice -> must be rejected (no silent 0-price PO)
     const prodNoPrice = await h.ok('POST', '/api/products', { name: '无报价新品', unit: '个', cost: 10, price: 20 });

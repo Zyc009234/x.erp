@@ -20466,26 +20466,32 @@ function purchaseBatchModal(detailId = '') {
           await reload(); render(); purchaseBatchModal(b.id); toast('分段运费已登记');
         },
       });
-      const stEl = $('#mform [name=stage]'), curEl = $('#mform [name=currency]'), smEl = $('#mform [name=shipMode]'), bmEl = $('#mform [name=billingMethod]'), qEl = $('#mform [name=billableQty]'), rEl = $('#mform [name=unitRate]'), aEl = $('#mform [name=amount]'), amEl = $('#mform [name=allocationMethod]');
+      const stEl = $('#mform [name=stage]'), curEl = $('#mform [name=currency]'), fxEl = $('#mform [name=exchangeRate]'), smEl = $('#mform [name=shipMode]'), bmEl = $('#mform [name=billingMethod]'), qEl = $('#mform [name=billableQty]'), rEl = $('#mform [name=unitRate]'), aEl = $('#mform [name=amount]'), amEl = $('#mform [name=allocationMethod]');
       const manBox = document.createElement('div');
       manBox.id = 'legManualBox';
       manBox.className = 'span2';
       manBox.style.cssText = 'display:none;padding:8px 10px;border:1px dashed var(--border);border-radius:8px;background:var(--panel2)';
       manBox.innerHTML = `<div style="display:flex;justify-content:space-between;margin-bottom:6px"><b>手动指定各采购单分摊金额（CNY）</b><span id="legManDiff" class="sub-t"></span></div>${linked.length ? linked.map(o => `<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px"><span style="flex:1">${esc(o.no)} · ${esc(partyName('purchase', o))}</span><input type="number" step="0.01" min="0" data-leg-man="${esc(o.id)}" placeholder="0.00" style="width:120px"></div>`).join('') : '<div class="sub-t">本批暂无采购单，请先关联采购单后再手动指定金额</div>'}`;
-      const fg = $('#mform .form-grid');
+      // H04：#mform 本身即为 .form-grid，直接挂载到 #mform 避免 #mform .form-grid 为 null 导致手动分配框不渲染
+      const fg = $('#mform');
       if (fg) fg.appendChild(manBox);
       const updManDiff = () => {
-        const tot = Number(aEl?.value || 0);
+        const rawAmt = Number(aEl?.value || 0);
+        const cur = (curEl?.value || 'CNY').toUpperCase();
+        const fx = Number(fxEl?.value || 0) || (cur !== 'CNY' && cur === salesCurrency() ? Number(db.settings?.currency?.rate || 0) : 0);
+        const tot = cur !== 'CNY' && fx > 0 ? +(rawAmt / fx).toFixed(2) : rawAmt;
         let allocated = 0;
         $$('[data-leg-man]').forEach(inp => { allocated += Number(inp.value || 0); });
         const diff = +(tot - allocated).toFixed(2);
         const dEl = $('#legManDiff');
-        if (dEl) dEl.innerHTML = `已填 <b>${allocated.toFixed(2)}</b> / 目标 <b>${tot.toFixed(2)}</b> · 差额 <b style="color:${Math.abs(diff) < 0.005 ? 'var(--green)' : 'var(--red)'}">${diff.toFixed(2)}</b>`;
+        if (dEl) dEl.innerHTML = `已填 <b>${allocated.toFixed(2)}</b> / 目标 CNY <b>${tot.toFixed(2)}</b>${cur !== 'CNY' && fx > 0 ? `（${cur} ${rawAmt.toFixed(2)} ÷ ${fx}）` : ''} · 差额 <b style="color:${Math.abs(diff) < 0.005 ? 'var(--green)' : 'var(--red)'}">${diff.toFixed(2)}</b>`;
       };
       const syncManualBox = () => { manBox.style.display = amEl?.value === 'manual' ? '' : 'none'; updManDiff(); };
       if (amEl) { amEl.onchange = syncManualBox; syncManualBox(); }
       manBox.oninput = updManDiff;
       if (aEl) aEl.oninput = updManDiff;
+      if (curEl) curEl.onchange = updManDiff;
+      if (fxEl) fxEl.oninput = updManDiff;
       const syncStage = () => {
         if (!stEl || !curEl) return;
         const isDom = stEl.value === 'domestic';

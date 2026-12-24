@@ -1993,6 +1993,11 @@ function saveOrder(ctx, kind, id, noTx = false) {
     const partyRec = getParty(C.party, party) || fail('请选择有效的' + C.partyLabel);
     if ((kind === 'sales' || kind === 'salesReturn') && !canSeeCustomer(partyRec, ctx)) fail('只能为自己负责的客户开单', 403);
     if (!isDate(b.date)) fail('日期格式不正确');
+    // H03（Zao口径#1）：一期锁定新建采购单/采购退货单仅支持 CNY 记账；外币运费请在合批「登记一段运费」中记录原币种与汇率快照
+    if (!id && (kind === 'purchase' || kind === 'purchaseReturn')) {
+      const reqCur = str(b.currency, 8).toUpperCase();
+      if (reqCur && reqCur !== 'CNY') fail('当前版本采购单仅支持人民币（CNY）记账；外币运费请在合批「登记一段运费」中选择原币种与汇率快照', 400);
+    }
     const src = C.src && b.srcId ? returnSrc(C, str(b.srcId, 64), party) : null;
     const prevOrder = id ? get(C.col, id) : null;
     const rawItems = (Array.isArray(b.items) ? b.items : []).filter(i => i && (i.productId || (kind === 'purchase' && i.autoCreateProduct && str(i.productName || i.name, 100))));
@@ -2004,7 +2009,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
       const price = Number(i.price==null&&kind==='sales'?businessExtras?.pricing(ctx,p.id,b.partyId,i.qty,i.unit)?.price??(partyRec.prices?.[p.id]!=null?partyRec.prices[p.id]*(l.rate||1):p.units?.find(u=>u.name===l.unit)?.price??p.price*(l.rate||1)):i.price);
       if (!Number.isFinite(price) || price < 0) fail('单价不正确');
       const zeroPriceReason = kind === 'purchase' ? str(i.zeroPriceReason, 120) : '';
-      if (kind === 'purchase' && price === 0 && (b.requireZeroPriceReason || i.requireZeroPriceReason) && !zeroPriceReason) {
+      if (kind === 'purchase' && round4(price) === 0 && (b.requireZeroPriceReason || i.requireZeroPriceReason) && !zeroPriceReason) {
         fail(`「${p.name}」采购单价为 0，请勾选并填写零价原因（如供应商赠品、样品），避免误生成零价采购单`);
       }
       if(i.price==null && kind==='sales')i.price=round6(price);
@@ -2019,7 +2024,9 @@ function saveOrder(ctx, kind, id, noTx = false) {
       const srcLineIdx = hasSrcLine ? i.srcLine : (matchingLines.length === 1 && src ? src.items.indexOf(matchingLines[0]) : null);
       // #141 采购退货区分供应商退还货款与不可退货代运费：默认按裸价封顶退供应商，记录不可退货代运费承担额
       if (src && kind === 'purchaseReturn' && sl) {
-        const refundMode = ['none', 'supplier_leg', 'all'].includes(b.freightRefundMode) ? b.freightRefundMode : 'none';
+        const refundMode = ['none', 'supplier_leg', 'all'].includes(b.freightRefundMode)
+          ? b.freightRefundMode
+          : (b.refundCarrierFreight ? 'all' : (b.refundFreight === true ? 'supplier_leg' : 'none'));
         const bareBase = Number(sl.supplierUnitPrice ?? sl.price ?? 0);
         const totalLineQty = Number(sl.qty || 1);
         const supLegPerUnit = totalLineQty > 0 && Array.isArray(sl.freightByLeg)
@@ -2028,12 +2035,13 @@ function saveOrder(ctx, kind, id, noTx = false) {
         const carrierLegPerUnit = totalLineQty > 0 && Array.isArray(sl.freightByLeg)
           ? sl.freightByLeg.filter(x => (x.settlementParty || 'carrier') !== 'supplier').reduce((s, x) => s + (x.cents || 0), 0) / 100 / totalLineQty
           : (totalLineQty > 0 && src.landedCarrierCny > 0 ? (src.landedCarrierCny / Math.max(1, (src.items || []).reduce((s, x) => s + (+x.qty || 0), 0))) : 0);
-        if (refundMode === 'none' && carrierLegPerUnit > 0) {
+        if (refundMode === 'none' && (carrierLegPerUnit > 0 || supLegPerUnit > 0)) {
           baseUnitPrice = Math.min(baseUnitPrice, round6(bareBase));
-          i._carrierFreightUnrefunded = round2(carrierLegPerUnit * l.qty);
-        } else if (refundMode === 'supplier_leg' && carrierLegPerUnit > 0) {
+          if (carrierLegPerUnit > 0) i._carrierFreightUnrefunded = round2(carrierLegPerUnit * l.qty);
+        } else if ((refundMode === 'supplier_leg' || refundMode === 'all') && carrierLegPerUnit > 0) {
           baseUnitPrice = Math.min(baseUnitPrice, round6(bareBase + supLegPerUnit));
           i._carrierFreightUnrefunded = round2(carrierLegPerUnit * l.qty);
+          if (refundMode === 'all') i._carrierFreightRecoverable = round2(carrierLegPerUnit * l.qty);
         }
       }
       if(src && !src.pricingVersion && sl){const cap=orderLineEffectiveBasePrice(src,sl);baseUnitPrice=Math.min(baseUnitPrice,cap);}
@@ -2078,7 +2086,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
           ...(zeroPriceReason ? { zeroPriceReason } : {}),
         };
       }
-      return { note: str(i.note, 500), productId: p.id, lineId: str(i.lineId, 80) || (legacyKeepLineIds ? prevOrder.items[k]?.lineId : '') || uid(), ...l, price: baseUnitPrice, ...(l.rate ? { uprice: baseUnitPrice*l.rate } : {}), ...(lineDiscount ? { lineDiscount } : {}), ...(srcLineIdx != null && srcLineIdx >= 0 ? { srcLine: srcLineIdx } : {}), ...(i._carrierFreightUnrefunded > 0 ? { carrierFreightUnrefunded: i._carrierFreightUnrefunded } : {}), ...poShipExtra, cost };
+      return { note: str(i.note, 500), productId: p.id, lineId: str(i.lineId, 80) || (legacyKeepLineIds ? prevOrder.items[k]?.lineId : '') || uid(), ...l, price: baseUnitPrice, ...(l.rate ? { uprice: baseUnitPrice*l.rate } : {}), ...(lineDiscount ? { lineDiscount } : {}), ...(srcLineIdx != null && srcLineIdx >= 0 ? { srcLine: srcLineIdx } : {}), ...(i._carrierFreightUnrefunded > 0 ? { carrierFreightUnrefunded: i._carrierFreightUnrefunded } : {}), ...(i._carrierFreightRecoverable > 0 ? { carrierFreightRecoverable: i._carrierFreightRecoverable } : {}), ...poShipExtra, cost };
     });
     if (!items.length) fail('请至少添加一个商品');
     const seenLineIds = new Map();
@@ -2088,8 +2096,30 @@ function saveOrder(ctx, kind, id, noTx = false) {
       }
       seenLineIds.set(it.lineId, idx);
     });
-    if(id){const previous=get(C.col,id);items.forEach(i=>{const prior=previous?.items.find(x=>x.lineId===i.lineId);if(prior?.externalLineId&&prior.productId===i.productId)i.externalLineId=prior.externalLineId;if(prior?.sourceSalesLineId&&prior.productId===i.productId)i.sourceSalesLineId=prior.sourceSalesLineId;if(prior?.sourceSalesLine!=null&&prior.productId===i.productId)i.sourceSalesLine=prior.sourceSalesLine;if(prior?.freight!=null&&i.freight==null)i.freight=prior.freight;if(Array.isArray(prior?.freightByLeg)&&prior.freightByLeg.length&&prior.productId===i.productId&&!i.freightByLeg)i.freightByLeg=prior.freightByLeg.map(x=>({...x}));if(prior&&prior.productId===i.productId&&Math.abs((+prior.qty||0)-(+i.qty||0))<1e-9){for(const f of ['lineClosed','lineClosedDocId','pendingCloseDocId','diffLog','lastDiffReason','fulfilledQty','pendingQty'])if(prior[f]!==undefined)i[f]=prior[f];}});}
-    const taxData = gap ? uxLandedCost(ctx,kind,items,id ? get(C.col,id) : null,src) : {};
+    let poItemsChangedForFreight = false;
+    if(id){
+      const previous=get(C.col,id);
+      if (kind === 'purchase' && previous && (previous.landedCost || 0) > 0) {
+        const prevItems = previous.items || [];
+        poItemsChangedForFreight = prevItems.length !== items.length || items.some((it, idx) => {
+          const pr = prevItems.find(x => x.lineId === it.lineId) || prevItems[idx];
+          return !pr || pr.productId !== it.productId || Math.abs((+pr.qty || 0) - (+it.qty || 0)) > 1e-8 || Math.abs((+pr.price || 0) - (+it.price || 0)) > 1e-6 || Math.abs((+pr.lineDiscount || 0) - (+it.lineDiscount || 0)) > 1e-6 || (pr.unit || '') !== (it.unit || '');
+        });
+      }
+      items.forEach(i=>{
+        const prior=previous?.items.find(x=>x.lineId===i.lineId);
+        if(prior?.externalLineId&&prior.productId===i.productId)i.externalLineId=prior.externalLineId;
+        if(prior?.sourceSalesLineId&&prior.productId===i.productId)i.sourceSalesLineId=prior.sourceSalesLineId;
+        if(prior?.sourceSalesLine!=null&&prior.productId===i.productId)i.sourceSalesLine=prior.sourceSalesLine;
+        if(!poItemsChangedForFreight){
+          if(prior?.freight!=null&&i.freight==null)i.freight=prior.freight;
+          if(Array.isArray(prior?.freightByLeg)&&prior.freightByLeg.length&&prior.productId===i.productId&&!i.freightByLeg)i.freightByLeg=prior.freightByLeg.map(x=>({...x}));
+        }
+        if(prior&&prior.productId===i.productId&&Math.abs((+prior.qty||0)-(+i.qty||0))<1e-9){for(const f of ['lineClosed','lineClosedDocId','pendingCloseDocId','diffLog','lastDiffReason','fulfilledQty','pendingQty'])if(prior[f]!==undefined)i[f]=prior[f];}
+      });
+    }
+    const taxCtx = poItemsChangedForFreight && b.landedCost == null ? { ...ctx, body: { ...b, landedCost: 0 } } : ctx;
+    const taxData = gap ? uxLandedCost(taxCtx,kind,items,id ? get(C.col,id) : null,src) : {};
     if (src) {
       const left = returnable(src, id);
       for (const [pid, q] of Object.entries(qtyByProduct(items))) {
@@ -3531,6 +3561,7 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
   const canOutSale = seesSalePrice(ctx.perms) || (srcKind === 'sales' && !!srcOrder);
   const wh = pickWh(b.wh);
   const currentTaxQty=new Map();
+  const currentTaxLegs=new Map();
   const rawInItems = (Array.isArray(b.items) ? b.items : []).filter(i => i && (i.productId || (dir === 'in' && i.autoCreateProduct && str(i.productName || i.name, 100))));
   const expandedInItems = dir === 'out' && !srcOrder ? rawInItems.flatMap(i => {
     const p = i.productId ? get('products', i.productId) : null;
@@ -3565,8 +3596,15 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
       : (dir === 'in' && poUnitPrice != null ? poUnitPrice : (p.cost || 0) * (l.rate || 1));
     if (!Number.isFinite(price) || price < 0) fail(`「${p.name}」单价不正确`);
     const taxQty = i.bundleProductId ? (+i.bundleQty || 0) : l.qty;
-    const lineTax = gap && srcOrder && taxQty > 0 ? gap.taxPortion(srcOrder,source,taxQty,srcKind,excludeDocId,currentTaxQty.get(sourceLine)||0) : null;
-    if(lineTax)currentTaxQty.set(sourceLine,round4((currentTaxQty.get(sourceLine)||0)+taxQty));
+    const lineTax = gap && srcOrder && taxQty > 0 ? gap.taxPortion(srcOrder,source,taxQty,srcKind,excludeDocId,currentTaxQty.get(sourceLine)||0,currentTaxLegs.get(sourceLine)||null) : null;
+    if(lineTax){
+      currentTaxQty.set(sourceLine,round4((currentTaxQty.get(sourceLine)||0)+taxQty));
+      if(Array.isArray(lineTax.freightByLeg)&&lineTax.freightByLeg.length){
+        const lm = currentTaxLegs.get(sourceLine) || new Map();
+        for(const lg of lineTax.freightByLeg) lm.set(lg.legId, (lm.get(lg.legId)||0) + (Number(lg.cents)||0));
+        currentTaxLegs.set(sourceLine, lm);
+      }
+    }
     const lineBinExplicit = !!str(i.bin, 80);
     const lineBin = str(i.bin, 80) || productBinInWh(p, wh);
     const it = { ...(source ? {sourceLine,sourceLineId:source.lineId} : {}), ...(i.bundleProductId ? { bundleProductId: str(i.bundleProductId, 64), bundleName: str(i.bundleName, 100), bundleQty: round4(Number(i.bundleQty) || 0), bundleBomQty: round4(Number(i.bundleBomQty) || 0) } : {}), ...(lineTax ? {tax:lineTax} : {}), productId: p.id, ...l, ...(lineBin ? { bin: lineBin, ...(lineBinExplicit ? { binExplicit: true } : {}) } : {}), price: dir === 'in' ? basePrice(round6(price), l) : 0, ...(dir === 'in' && l.rate ? { uprice: round6(price) } : {}), ...(dir === 'in' && Number(i.freight) > 0 ? { freight: round2(Number(i.freight)), freightUnit: round4(Number(i.freightUnit || (Number(i.freight) / l.qty))), baseCost: round4(Number(i.baseCost ?? price)) } : {}), note: str(i.note, 100) };
@@ -18648,7 +18686,11 @@ route('PUT', '/api/purchase-batches/:id/freight-legs/:legId', ctx => tx(() => {
     || ('manualOrderAmounts' in b);
   if (isStructuralChange) {
     if (leg.paid) fail('该段运费已结算付款，请先撤销付款再修改配置', 409);
-    const linkedAllocated = list('purchases').some(o => o.batchId === batch.id && o.status !== '已作废' && (o.landedCost || 0) > 0);
+    const linkedOrders = list('purchases').filter(o => o.batchId === batch.id && o.status !== '已作废');
+    if (leg.settlementParty === 'supplier' && linkedOrders.some(o => Number(o.paid || 0) > 0)) {
+      fail('该段运费为供应商代收且关联采购单已有付款记录，不能再修改配置', 409);
+    }
+    const linkedAllocated = linkedOrders.some(o => (o.landedCost || 0) > 0);
     if ((batch.freight || 0) > 0 || linkedAllocated) fail('该批次运费已分摊，修改分摊方式、结算方或目标单据前请先撤销分摊（清零）后再重新分摊', 409);
   }
   if ('allocationMethod' in b && ['volume_weight', 'volume', 'weight', 'amount', 'qty', 'manual'].includes(b.allocationMethod)) leg.allocationMethod = b.allocationMethod;
@@ -18677,7 +18719,11 @@ route('DELETE', '/api/purchase-batches/:id/freight-legs/:legId', ctx => tx(() =>
   const legs = Array.isArray(batch.freightLegs) ? batch.freightLegs : [];
   const leg = legs.find(x => x.id === ctx.params.legId) || fail('运费明细不存在', 404);
   if (leg.paid) fail('该段运费已结算付款，不能删除', 409);
-  const linkedAllocated = list('purchases').some(o => o.batchId === batch.id && o.status !== '已作废' && (o.landedCost || 0) > 0);
+  const linkedOrdersDel = list('purchases').filter(o => o.batchId === batch.id && o.status !== '已作废');
+  if (leg.settlementParty === 'supplier' && linkedOrdersDel.some(o => Number(o.paid || 0) > 0)) {
+    fail('该段运费为供应商代收且关联采购单已有付款记录，不能删除', 409);
+  }
+  const linkedAllocated = linkedOrdersDel.some(o => (o.landedCost || 0) > 0);
   if ((batch.freight || 0) > 0 || linkedAllocated) fail('该批次运费已分摊到采购单到岸成本，不能直接删除分段运费；请先将批次分摊运费清零或重新分摊后再删', 409);
   batch.freightLegs = legs.filter(x => x.id !== leg.id);
   batch.freightTotalCny = round2(batch.freightLegs.reduce((s, x) => s + (Number(x.cnyAmount) || 0), 0));
@@ -19030,6 +19076,7 @@ route('POST', '/api/purchase-batches/:id/allocate-freight', ctx => tx(() => {
     if (!dryRun) {
       const hasReceipt = o.status === '已入库' || list('stockDocs').some(d => d.srcOrderId === o.id && ['正常', '待审核'].includes(d.status));
       if (hasReceipt) fail(`采购单 ${o.no} 已入库或存在待审入库单，不能再重新分摊批次运费`, 409);
+      if (Number(o.paid || 0) > 0) fail(`采购单 ${o.no} 已有付款记录（¥${Number(o.paid).toFixed(2)}），不能再清零或重算批次运费分摊`, 409);
     }
   }
 
@@ -19175,6 +19222,22 @@ route('POST', '/api/purchase-batches/:id/allocate-freight', ctx => tx(() => {
     allocations.push({ orderId: o.id, no: o.no, landedCost: share, carrierLandedCost: carrierShare, supplierLandedCost: supplierShare, landedMethod: hasLegs ? 'per_leg' : method, legSummary, lines: lineDetails });
     if (dryRun) return;
 
+    const rawBodyItems = (o.items || []).map((i, li) => {
+      const ld = lineDetails[li];
+      const inputQty = i.uqty != null ? i.uqty : i.qty;
+      const inputPrice = i.tax?.inputPrice != null && i.tax.inputPrice !== ''
+        ? Number(i.tax.inputPrice)
+        : (i.uprice != null ? i.uprice : (i.rate && i.rate !== 1 ? round6(i.price * i.rate) : i.price));
+      return {
+        lineId: i.lineId, productId: i.productId, unit: i.unit, qty: inputQty, price: inputPrice,
+        lineDiscount: i.lineDiscount || 0,
+        taxMode: i.tax?.inputMode || (o.taxMode && o.taxMode !== 'legacy' ? o.taxMode : 'inclusive'),
+        taxRate: i.tax?.rateBps != null ? i.tax.rateBps / 100 : undefined,
+        taxCategory: i.tax?.category || 'normal',
+        deductible: !!i.tax?.deductible,
+        freight: shareCents > 0 ? ld.freight : 0,
+      };
+    });
     const freshItems = (o.items || []).map((i, li) => {
       const c = { ...i };
       delete c.tax;
@@ -19197,7 +19260,7 @@ route('POST', '/api/purchase-batches/:id/allocate-freight', ctx => tx(() => {
         shippingTaxRate: o.shippingTax?.rateBps != null ? o.shippingTax.rateBps / 100 : undefined,
         landedCost: share,
         landedMethod: shareCents > 0 ? 'line' : method,
-        items: freshItems,
+        items: rawBodyItems,
       },
     }, 'purchase', freshItems, o);
     o.items = freshItems;
@@ -19230,9 +19293,37 @@ route('GET', '/api/purchase-batches/:id/freight-reconcile', ctx => {
   const legs = Array.isArray(batch.freightLegs) ? batch.freightLegs : [];
   const linked = list('purchases').filter(o => o.batchId === batch.id && o.status !== '已作废');
   const allocs = Array.isArray(batch.freightAllocations) ? batch.freightAllocations : [];
-  const legsTotalCny = round2(legs.reduce((s, x) => s + (Number(x.cnyAmount) || 0), 0));
-  const paidCny = round2(legs.filter(x => x.paid).reduce((s, x) => s + (Number(x.cnyAmount) || 0), 0));
-  const unpaidCny = round2(legsTotalCny - paidCny);
+  // H07：兼容旧版单笔批次运费（无 freightLegs 但有 batch.freight）
+  const legsTotalCny = legs.length
+    ? round2(legs.reduce((s, x) => s + (Number(x.cnyAmount) || 0), 0))
+    : round2(Number(batch.freight) || 0);
+  // B03（Zao口径#2）：供应商代收运费段的已付状态由采购单已付金额按「先冲货款，再冲供应商代收运费」派生
+  const supplierLegPaidCents = new Map();
+  for (const o of linked) {
+    const supFreightCents = Math.round((Number(o.landedSupplierCny) || 0) * 100);
+    if (supFreightCents <= 0) continue;
+    const grossCents = o.taxSummary?.grossCents != null ? o.taxSummary.grossCents : Math.round(orderTotal(o) * 100);
+    const totalLandedCents = Math.round((Number(o.landedCost) || 0) * 100);
+    const goodsCents = Math.max(0, grossCents - totalLandedCents);
+    const poPaidCents = Math.round((Number(o.paid) || 0) * 100);
+    let remSupPaid = Math.max(0, Math.min(supFreightCents, poPaidCents - goodsCents));
+    for (const ls of (o.freightLegSummary || [])) {
+      if (ls.settlementParty !== 'supplier' || remSupPaid <= 0) continue;
+      const take = Math.min(remSupPaid, Number(ls.cents) || Math.round((Number(ls.amount) || 0) * 100));
+      supplierLegPaidCents.set(ls.legId, (supplierLegPaidCents.get(ls.legId) || 0) + take);
+      remSupPaid -= take;
+    }
+  }
+  const enrichedLegs = legs.map(x => {
+    if ((x.settlementParty || 'carrier') !== 'supplier') return x;
+    const dPaid = round2((supplierLegPaidCents.get(x.id) || 0) / 100);
+    return { ...x, derivedPaidCny: dPaid, paid: dPaid >= (Number(x.cnyAmount) || 0) - 0.005 };
+  });
+  const paidCny = round2(enrichedLegs.reduce((s, x) => {
+    if ((x.settlementParty || 'carrier') === 'supplier') return s + (Number(x.derivedPaidCny) || 0);
+    return s + (x.paid ? (Number(x.cnyAmount) || 0) : 0);
+  }, 0));
+  const unpaidCny = round2(Math.max(0, legsTotalCny - paidCny));
   const allocatedCny = round2(linked.reduce((s, o) => s + (Number(o.landedCost) || 0), 0));
   const unallocatedCny = round2(Math.max(0, legsTotalCny - allocatedCny));
   let receivedCostCny = 0, pendingCostCny = 0;
@@ -19257,7 +19348,16 @@ route('GET', '/api/purchase-batches/:id/freight-reconcile', ctx => {
         }
       }
     }
-    const recAmt = round2(Math.min(lc, recCents / 100));
+    // H07：扣除已生效采购退货冲回的到岸运费
+    const retOrders = list('purchaseReturns').filter(r => r.srcId === o.id && r.status !== '已作废');
+    let retLandedCents = 0;
+    for (const r of retOrders) {
+      for (const ri of (r.items || [])) {
+        if (ri.tax?.landedCents != null) retLandedCents += Number(ri.tax.landedCents) || 0;
+      }
+    }
+    const netRecCents = Math.max(0, recCents - retLandedCents);
+    const recAmt = round2(Math.min(lc, netRecCents / 100));
     receivedCostCny = round2(receivedCostCny + recAmt);
     pendingCostCny = round2(pendingCostCny + round2(Math.max(0, lc - recAmt)));
   }
@@ -19275,7 +19375,7 @@ route('GET', '/api/purchase-batches/:id/freight-reconcile', ctx => {
   return {
     batchId: batch.id, code: batch.code, name: batch.name, allocationVersion: batch.allocationVersion || 0,
     summary: { legsTotalCny, paidCny, unpaidCny, allocatedCny, unallocatedCny, receivedCostCny, pendingCostCny, diffCny },
-    legs, orderMatrix, allocations: enrichedAllocs,
+    legs: enrichedLegs, orderMatrix, allocations: enrichedAllocs,
   };
 }, { perm: 'purchase' });
 
