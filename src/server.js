@@ -1129,8 +1129,10 @@ function addLog(ctx, productId, kind, qty, ref = '', note = '', date = '', extra
 const fifoOn = () => (getMeta('settings', {}).costMethod || 'avg') === 'fifo';
 /* ---------- 先进先出（FIFO）成本层：每个商品、每个仓库各自一队入库成本，出库从最早一层开始结转 ---------- */
 function addCostLayer(p, wh, qty, unit, ref = '', date = '') {
-  if (!(qty > 0)) return;
-  S.layerIns.run(uid(), p.id, wh || DEFAULT_WH, date || today(), round4(qty), unit, str(ref, 60), new Date().toISOString());
+  if (!(qty > 0)) return '';
+  const id = uid();
+  S.layerIns.run(id, p.id, wh || DEFAULT_WH, date || today(), round4(qty), unit, str(ref, 60), new Date().toISOString());
+  return id;
 }
 function takeCostLayers(p, wh, qty, matchUnit, centCost = false) {
   const rows = S.layerAll.all(p.id, wh || DEFAULT_WH).map(r => ({ ...r, left: r.qty }));
@@ -7752,15 +7754,23 @@ function backup() {
   data.openApi = openApi?.backup();
   data.ecommerceAnalytics = ecommerceAnalytics?.backup();
   const roles = db.prepare('SELECT id, name, perms, created_at FROM roles').all();
-  return { app: 'XERP', version: VERSION, legacyCategories: [...new Set([...(getMeta('settings',{}).categories||[]),...data.products.map(p=>p.category)].filter(v=>{if(!v||typeof v!=='string'||v.length>500)return false;try{categoryName(v);return false;}catch{return true;}}))], exportedAt: new Date().toISOString(), settings: getMeta('settings', {}), counters: getMeta('counters', {}), roles, data };
+  return { app: 'XERP', version: VERSION, schemaVersion: 2, legacyCategories: [...new Set([...(getMeta('settings',{}).categories||[]),...data.products.map(p=>p.category)].filter(v=>{if(!v||typeof v!=='string'||v.length>500)return false;try{categoryName(v);return false;}catch{return true;}}))], exportedAt: new Date().toISOString(), settings: getMeta('settings', {}), counters: getMeta('counters', {}), roles, data };
 }
 function restore(ctx) {
   const b = ctx.body || {};
   const src = b.data && typeof b.data === 'object' && !Array.isArray(b.data) ? b.data : b;  // 同时兼容单机版备份
   if (!Array.isArray(src.products) || !Array.isArray(src.sales)) fail('备份文件格式不正确');
-  const required=b.version===VERSION?COLS:['products','sales','purchases','stockDocs','customers','suppliers','finance','warehouses'];
+  // H09：兼容未带 schemaVersion 的旧版 v3.0.6 JSON 备份（允许省略新增的 landedCostAdjustments 表并自动默认空数组）
+  const schemaVer = Number(b.schemaVersion) || 1;
+  const LEGACY_OPT_COLS = new Set(['landedCostAdjustments']);
+  const required = b.version === VERSION
+    ? (schemaVer >= 2 ? COLS : COLS.filter(c => !LEGACY_OPT_COLS.has(c)))
+    : ['products','sales','purchases','stockDocs','customers','suppliers','finance','warehouses'];
   const missing=required.filter(k=>!Array.isArray(src[k]));
   if(missing.length)fail('备份缺少数据表：'+missing.join('、')+'，请使用原版本完整备份');
+  if (schemaVer < 2) {
+    for (const c of LEGACY_OPT_COLS) if (!Array.isArray(src[c])) src[c] = [];
+  }
   for(const k of COLS){
     if(!Array.isArray(src[k])){if(S.list.all(k).length)fail('旧备份未覆盖当前数据：'+k);continue;}
     if(src[k].some(r=>!r||typeof r!=='object'||!r.id)||new Set(src[k].map(r=>String(r.id))).size!==src[k].length)fail('备份记录缺失或重复：'+k);
@@ -15409,6 +15419,35 @@ route('GET', '/api/reports/customer-contribution', ctx => {
       r.svcCost = round2(r.svcCost + toSalesCur(cstCny));
     }
   }
+  // B09：客户贡献与毛利报表消费到岸成本调整单的 cogsDelta（冲销/作废后自动回退）
+  if (showCost) {
+    const activeSalesInRange = list('sales').filter(o => o.status !== '已作废' && o.status !== '已驳回' && canSeeOrd(o) && o.date >= from && o.date <= to && (!cid || o.customerId === cid));
+    for (const adj of list('landedCostAdjustments')) {
+      if (adj.status === '已作废' || !inStore(adj)) continue;
+      if (adj.date < from || adj.date > to) continue;
+      for (const ln of (adj.lines || [])) {
+        const cogsCny = Number(ln.cogsDelta || 0);
+        if (Math.abs(cogsCny) < 0.005) continue;
+        const custQty = new Map();
+        let totalSoldQty = 0;
+        for (const o of activeSalesInRange) {
+          const q = (o.items || []).filter(i => i.productId === ln.productId).reduce((s, i) => s + Number(i.qty || 0), 0);
+          if (q > 0) {
+            custQty.set(o.customerId, (custQty.get(o.customerId) || 0) + q);
+            totalSoldQty += q;
+          }
+        }
+        if (totalSoldQty > 1e-8) {
+          const cogsSales = toSalesCur(cogsCny);
+          for (const [custId, q] of custQty.entries()) {
+            const share = round2(cogsSales * (q / totalSoldQty));
+            const r = R(custId);
+            r.cost = round2(r.cost + share);
+          }
+        }
+      }
+    }
+  }
   const customers = Object.values(rows).map(r => {
     const net = round2(r.sales - r.ret + (includeService ? r.svcRev : 0));
     const name = (get('customers', r.id) || {}).name || '已删除客户';
@@ -18843,6 +18882,11 @@ route('POST', '/api/landed-cost-adjustments', ctx => tx(() => {
   const effWh = receiptDocs[0]?.wh || po.demandWh || po.storeId || DEFAULT_WH;
   const effStoreId = po.storeId || receiptDocs[0]?.storeId || effWh || DEFAULT_WH;
   assertStoreAllowed(ctx, effStoreId, '采购单');
+  // B11：逐仓校验所有实际入库单所属门店与实际入库仓库权限，防止跨仓调整
+  for (const rd of receiptDocs) {
+    if (rd.storeId) assertStoreAllowed(ctx, rd.storeId, '关联入库单门店');
+    assertStoreAllowed(ctx, rd.wh || DEFAULT_WH, '关联入库单仓库');
+  }
   const date = isDate(b.date) ? b.date : today();
   const receivedLines = (po.items || []).map(it => {
     const ordQ = Math.max(0, Number(it.qty || 0));
@@ -18852,13 +18896,16 @@ route('POST', '/api/landed-cost-adjustments', ctx => tx(() => {
   if (!receivedLines.length) fail('该采购单尚未入库，请直接修改运费并重新分摊，无需走到岸成本调整单', 409);
   const hasActual = b.actualFreight !== undefined && b.actualFreight !== '' && b.actualFreight !== null;
   if (b.estimatedFreight !== undefined && b.estimatedFreight !== '' && b.estimatedFreight !== null && Number(b.estimatedFreight) < 0) fail('原预估运费不能为负数');
-  const currentEffectiveFreight = round2((Number(po.landedCost) || 0) + (Number(po.landedCostAdjusted) || 0));
+  // B06：基于服务端已确认目标运费（confirmedFreightTargetCents）计算增量，部分入库下重复提交同一实际运费保持 100% 幂等
+  const currentTargetCents = po.confirmedFreightTargetCents != null
+    ? Number(po.confirmedFreightTargetCents)
+    : Math.round(((Number(po.landedCost) || 0) + (Number(po.landedCostAdjusted) || 0)) * 100);
+  const currentEffectiveFreight = round2(currentTargetCents / 100);
   let actFr = null, fullDelta = NaN;
   if (hasActual) {
     actFr = round2(Number(b.actualFreight));
     if (!Number.isFinite(actFr) || actFr < 0) fail('实际运费不能为负数');
-    // B06：基于服务端最新有效运费计算增量；相同实际运费重复提交返回已处理记录，绝不重复加账
-    fullDelta = round2(actFr - currentEffectiveFreight);
+    fullDelta = round2((Math.round(actFr * 100) - currentTargetCents) / 100);
     if (Math.abs(fullDelta) < 0.01) {
       const latest = list('landedCostAdjustments')
         .filter(a => a.purchaseId === po.id && a.status !== '已作废')
@@ -18866,7 +18913,7 @@ route('POST', '/api/landed-cost-adjustments', ctx => tx(() => {
       if (latest && Math.abs((Number(latest.actualFreight) || 0) - actFr) < 0.01) {
         return { ...latest, idempotent: true };
       }
-      fail('实际运费与当前有效运费一致，无需调整');
+      fail('实际运费与当前已确认目标运费一致，无需调整');
     }
   } else if (b.deltaAmount !== undefined && b.deltaAmount !== '' && b.deltaAmount !== null) {
     fullDelta = round2(Number(b.deltaAmount));
@@ -18875,6 +18922,36 @@ route('POST', '/api/landed-cost-adjustments', ctx => tx(() => {
     if (actFr < 0) fail('调整后的实际运费不能为负数');
   } else {
     fail('请提供实际运费金额（actualFreight）');
+  }
+
+  // B07 & B08（Zao口径#3 保守止血 3A）：检测多行同商品/多仓已消耗混同，无法唯一归属时拦截并返回只读对账表而不猜着过账
+  const receiptWhs = [...new Set(receiptDocs.map(d => d.wh || DEFAULT_WH))];
+  const prodLineCount = new Map();
+  const prodRecTotal = new Map();
+  for (const x of receivedLines) {
+    prodLineCount.set(x.it.productId, (prodLineCount.get(x.it.productId) || 0) + 1);
+    prodRecTotal.set(x.it.productId, round4((prodRecTotal.get(x.it.productId) || 0) + x.recQ));
+  }
+  const ambiguousRows = [];
+  for (const [pid, cnt] of prodLineCount.entries()) {
+    const p = get('products', pid);
+    if (!p) continue;
+    const totRec = prodRecTotal.get(pid) || 0;
+    const whStocks = receiptWhs.map(w => ({ wh: w, stock: Math.max(0, Number((p.wh && p.wh[w]) != null ? p.wh[w] : (receiptWhs.length === 1 ? (p.stock || 0) : 0))) }));
+    const totalWhStock = round4(whStocks.reduce((s, x) => s + x.stock, 0));
+    if ((cnt > 1 || receiptWhs.length > 1) && totalWhStock + 1e-8 < totRec) {
+      ambiguousRows.push({
+        productId: pid, sku: p.sku || '', name: p.name || '',
+        lineCount: cnt, warehouses: whStocks, receivedQty: totRec, currentWhStock: totalWhStock,
+        reason: cnt > 1 ? '同一采购单包含多行相同商品且已部分消耗，无法自动唯一拆分库存/已销归属' : '同一采购单分散入库至多个仓库且已部分消耗，无法自动唯一归属成本调整',
+      });
+    }
+  }
+  if (ambiguousRows.length) {
+    const err = new Error('该采购单存在多行同商品或多仓已消耗混同，无法自动唯一归属成本调整，请按对账明细手工核对处理');
+    err.status = 409;
+    err.extra = { ambiguous: true, reconciliation: ambiguousRows };
+    throw err;
   }
 
   // B07：按已到货比例只结转已入库部分，未到货部分留待后续到货（pendingDelta）
@@ -19001,6 +19078,7 @@ route('POST', '/api/landed-cost-adjustments', ctx => tx(() => {
   };
   put('landedCostAdjustments', rec);
   po.landedCostAdjusted = round2((Number(po.landedCostAdjusted) || 0) + delta);
+  po.confirmedFreightTargetCents = Math.round(actFr * 100);
   put('purchases', po);
   audit(ctx, '采购到岸成本调整', `${rec.no} ${po.no} 差额 ¥${delta.toFixed(2)}（库存 ¥${rec.inventoryDelta.toFixed(2)} / 已销 ¥${rec.cogsDelta.toFixed(2)}）`);
   return rec;
@@ -19016,27 +19094,41 @@ route('POST', '/api/landed-cost-adjustments/:id/void', ctx => tx(() => {
     const p = get('products', ln.productId);
     if (!p) continue;
     const invDelta = Number(ln.inventoryDelta) || 0;
+    const origUnsoldQty = Number(ln.unsoldQty) || 0;
     const curStock = Math.max(0, Number(p.stock || 0));
+    let remainingLayerQty = null;
     if (Array.isArray(ln.layerDeltas) && ln.layerDeltas.length) {
+      remainingLayerQty = 0;
       for (const ld of ln.layerDeltas) {
         const diff = round6((Number(ld.newUnit) || 0) - (Number(ld.prevUnit) || 0));
-        const row = db.prepare('SELECT rowid, unit FROM cost_layers WHERE id = ?').get(ld.id);
-        if (row) db.prepare('UPDATE cost_layers SET unit = ? WHERE rowid = ?').run(round6(Math.max(0, Number(row.unit || 0) - diff)), row.rowid);
+        const row = db.prepare('SELECT rowid, qty, unit FROM cost_layers WHERE id = ?').get(ld.id);
+        if (row) {
+          remainingLayerQty = round4(remainingLayerQty + Math.max(0, Number(row.qty || 0)));
+          db.prepare('UPDATE cost_layers SET unit = ? WHERE rowid = ?').run(round6(Math.max(0, Number(row.unit || 0) - diff)), row.rowid);
+        }
       }
     }
-    if (curStock > 1e-8 && invDelta !== 0) {
+    // B10：冲销时重新按当前剩余库存占比拆分：仅将仍在库部分冲减库存价值，调整后已售出部分转冲销已销成本，保证收发存恒等式平衡
+    const curRemainQty = origUnsoldQty > 1e-8
+      ? Math.min(origUnsoldQty, curStock, remainingLayerQty != null ? remainingLayerQty : curStock)
+      : 0;
+    const remainRatio = origUnsoldQty > 1e-8 ? curRemainQty / origUnsoldQty : 0;
+    const actualInvRev = round2(invDelta * remainRatio);
+    const postSaleCogsRev = round2(invDelta - actualInvRev);
+    const totalCogsRev = round2((Number(ln.cogsDelta) || 0) + postSaleCogsRev);
+    if (curStock > 1e-8 && Math.abs(actualInvRev) > 0.0001) {
       if (costMethod === 'fifo') {
         const ls = S.layerSum.get(p.id);
-        p.cost = ls && ls.q > 1e-8 ? round6(ls.v / ls.q) : round6(Math.max(0, (curStock * Number(p.cost || 0) - invDelta) / curStock));
+        p.cost = ls && ls.q > 1e-8 ? round6(ls.v / ls.q) : round6(Math.max(0, (curStock * Number(p.cost || 0) - actualInvRev) / curStock));
       } else {
-        p.cost = round6(Math.max(0, (curStock * Number(p.cost || 0) - invDelta) / curStock));
+        p.cost = round6(Math.max(0, (curStock * Number(p.cost || 0) - actualInvRev) / curStock));
       }
       put('products', p);
     }
     put('stockLogs', {
       id: uid(), date: today(), productId: p.id, wh: rec.wh || rec.storeId || DEFAULT_WH, storeId: rec.storeId || DEFAULT_WH,
       kind: '到岸成本调整', qty: 0, after: curStock, cost: p.cost, costAfter: p.cost,
-      valueDelta: round2(-invDelta), cogsDelta: round2(-(Number(ln.cogsDelta) || 0)),
+      valueDelta: round2(-actualInvRev), cogsDelta: round2(-totalCogsRev),
       docNo: rec.no, ref: rec.no, note: `冲销到岸成本调整 ${rec.no}`, operator: ctx.user.name,
     });
   }
@@ -19046,6 +19138,11 @@ route('POST', '/api/landed-cost-adjustments/:id/void', ctx => tx(() => {
   put('landedCostAdjustments', rec);
   if (po) {
     po.landedCostAdjusted = round2((Number(po.landedCostAdjusted) || 0) - (Number(rec.delta) || 0));
+    const remainAdj = list('landedCostAdjustments')
+      .filter(a => a.purchaseId === po.id && a.status !== '已作废')
+      .sort((x, y) => String(y.createdAt || '').localeCompare(String(x.createdAt || '')))[0];
+    if (remainAdj) po.confirmedFreightTargetCents = Math.round((Number(remainAdj.actualFreight) || 0) * 100);
+    else delete po.confirmedFreightTargetCents;
     put('purchases', po);
   }
   audit(ctx, '撤销到岸成本调整', `${rec.no} ${rec.purchaseNo}`);
