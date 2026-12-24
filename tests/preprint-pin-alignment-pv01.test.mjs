@@ -106,3 +106,18 @@ test('Server persists pinCropLeft in print template settings without stripping',
     await h.close();
   }
 });
+
+test('Preprint #tpApplyPinPreset only switches font to simhei without altering paperW or fontSize', () => {
+  const tipStart = HTML.indexOf("if ($('#tpPinTip')) {");
+  assert.ok(tipStart > 0, '#tpPinTip block must exist');
+  const tipBlock = HTML.slice(tipStart, tipStart + 900);
+  assert.ok(tipBlock.includes('if (tpl.preprint)'), 'tpPinTip must branch on tpl.preprint');
+  assert.ok(tipBlock.includes('切换黑体（不改纸宽）'), 'preprint tip button must clarify paperW is unchanged');
+  assert.ok(!tipBlock.slice(0, tipBlock.indexOf('} else {')).includes('tpl.paperW > 205'), 'preprint mode must not warn on paperW > 205');
+
+  const btnStart = HTML.indexOf("if (e.target.closest('#tpApplyPinPreset')) {");
+  assert.ok(btnStart > 0, '#tpApplyPinPreset handler must exist');
+  const btnBlock = HTML.slice(btnStart, btnStart + 320);
+  assert.ok(btnBlock.includes("if (!($('#tpPreprint')?.checked)) {"), '#tpApplyPinPreset must guard tpFs and tpPaperW changes behind non-preprint check');
+  assert.ok(btnBlock.includes("if ($('#tpFont')) $('#tpFont').value = 'simhei';"), '#tpApplyPinPreset must switch font to simhei');
+});

@@ -18434,10 +18434,17 @@ function printTplPage(body) {
       const tip = $('#tpPinTip');
       tip.style.display = pinOn ? '' : 'none';
       if (pinOn) {
-        const warn = tpl.font === 'song' || tpl.fontSize < 14 || (tpl.paperW && tpl.paperW > 205);
-        tip.style.background = warn ? 'var(--orange-soft)' : 'var(--blue-soft,var(--panel2))';
-        tip.innerHTML = `<span>针式打印提示：建议使用黑体或微软雅黑、字号 ≥ 14、浏览器打印缩放设 100%（选对应纸型 241×93.1/241×140/241×280），并在打印机驱动里关闭草稿/高速模式；若右侧截断可调小针式纸宽（默认 198mm）。</span>`
-          + (warn ? ` <button type="button" class="btn sm" id="tpApplyPinPreset" style="margin-left:6px">套用针式清晰预设</button>` : '');
+        if (tpl.preprint) {
+          const warn = tpl.font === 'song';
+          tip.style.background = warn ? 'var(--orange-soft)' : 'var(--blue-soft,var(--panel2))';
+          tip.innerHTML = `<span>套打打印提示：241×140 为含针孔整张纸宽；若右侧截断请点下方「去孔 215mm（推荐防裁）」，不要调小针式纸宽以免底图与坐标错位。浏览器打印边距选「无」、缩放设 100%，并在驱动里关闭草稿/高速模式。</span>`
+            + (warn ? ` <button type="button" class="btn sm" id="tpApplyPinPreset" style="margin-left:6px">切换黑体（不改纸宽）</button>` : '');
+        } else {
+          const warn = tpl.font === 'song' || tpl.fontSize < 14 || (tpl.paperW && tpl.paperW > 205);
+          tip.style.background = warn ? 'var(--orange-soft)' : 'var(--blue-soft,var(--panel2))';
+          tip.innerHTML = `<span>针式打印提示：建议使用黑体或微软雅黑、字号 ≥ 14、浏览器打印缩放设 100%（选对应纸型 241×93.1/241×140/241×280），并在打印机驱动里关闭草稿/高速模式；若右侧截断可调小针式纸宽（默认 198mm）。</span>`
+            + (warn ? ` <button type="button" class="btn sm" id="tpApplyPinPreset" style="margin-left:6px">套用针式清晰预设</button>` : '');
+        }
       }
     }
     if ($('#tpPreprintBox')) $('#tpPreprintBox').style.display = tpl.preprint ? '' : 'none';
@@ -18855,8 +18862,10 @@ function printTplPage(body) {
   body.addEventListener('click', e => {
     if (e.target.closest('#tpApplyPinPreset')) {
       if ($('#tpFont')) $('#tpFont').value = 'simhei';
-      if ($('#tpFs')) $('#tpFs').value = '14';
-      if ($('#tpPaperW') && +$('#tpPaperW').value > 198) $('#tpPaperW').value = '198';
+      if (!($('#tpPreprint')?.checked)) {
+        if ($('#tpFs')) $('#tpFs').value = '14';
+        if ($('#tpPaperW') && +$('#tpPaperW').value > 198) $('#tpPaperW').value = '198';
+      }
       prev(); return;
     }
     if (e.target.closest('#tpPinMode215')) {
