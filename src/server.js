@@ -15800,10 +15800,11 @@ route('GET', '/api/reports/customer-contribution', ctx => {
     );
     const allAdjustments = list('landedCostAdjustments');
     for (const adj of allAdjustments) {
-      if (adj.status === '已作废' || !inStore(adj)) continue;
+      if (adj.status === '已作废') continue;
       if (adj.date < from || adj.date > to) continue;
       if (Array.isArray(adj.cogsAllocations) && adj.cogsAllocations.length) {
         for (const al of adj.cogsAllocations) {
+          if (!inStore({ storeId: al.storeId || adj.storeId, wh: adj.wh })) continue;
           const alCents = Number(al.cogsCents) || 0;
           if (!alCents) continue;
           if (al.unattributed || !al.customerId) {
@@ -15838,6 +15839,7 @@ route('GET', '/api/reports/customer-contribution', ctx => {
           }
         }
       } else {
+        if (!inStore(adj)) continue;
         // 旧版无 cogsAllocations 历史调整单：用全量已发货销售（严禁按 cid 过滤分母！）作兼容归属，无已发货销售则列入待核补差
         for (const ln of (adj.lines || [])) {
           const cogsCny = Number(ln.cogsDelta || 0);
@@ -19322,6 +19324,9 @@ function collectAdjustmentScopes(po, receiptDocs = [], rec = null) {
     for (const ln of (rec.lines || [])) {
       if (ln?.wh) addWh(ln.wh);
     }
+    for (const al of (rec.cogsAllocations || [])) {
+      if (al?.storeId) addStore(al.storeId);
+    }
   }
   if (po) {
     addStore(po.storeId || po.wh);
@@ -19453,6 +19458,12 @@ function evaluateLandedCostAdjustment(ctx, po, receiptDocs, b) {
     if (targetCents < 0) fail('调整后的实际运费不能为负数', 400);
     actFr = round2(targetCents / 100);
   }
+  // B06：目标模式下未传 poVersion 且命中历史已确认目标时拦截 409，防止旧请求重放静默覆盖新目标
+  if (hasActual && appliedDeltaCents !== 0 && (expectedVer === undefined || expectedVer === null || expectedVer === '')) {
+    if (activeAdjs.some(a => a.targetCents === targetCents)) {
+      fail(`该目标运费（¥${actFr.toFixed(2)}）曾为历史调整目标，当前已确认目标为 ¥${currentEffectiveFreight.toFixed(2)}；如确认需回调运费，请刷新页面并携带最新版本号（poVersion=${Number(po.lcaVersion || 0)}）后重新提交`, 409);
+    }
+  }
   const reqDigest = buildLcaDigest({
     purchaseId: po.id,
     mode: hasActual ? 'target' : 'delta',
@@ -19501,6 +19512,7 @@ function evaluateLandedCostAdjustment(ctx, po, receiptDocs, b) {
   const allStockDocs = list('stockDocs');
   const docByNo = new Map(allStockDocs.map(d => [d.no, d]));
   const allSalesReturns = list('salesReturns').filter(r => r.status !== '已作废');
+  const callerStoreScope = userStoreScope(ctx);
 
   const ambiguousRows = [];
   const evaluatedLines = [];
@@ -19582,7 +19594,15 @@ function evaluateLandedCostAdjustment(ctx, po, receiptDocs, b) {
           const outDoc = docByNo.get(l.ref);
           if (outDoc && outDoc.status === '正常' && outDoc.srcOrderKind === 'sales' && outDoc.srcOrderId) {
             const so = get('sales', outDoc.srcOrderId);
-            if (!so) { ambiguousReason = `销售出库 ${outDoc.no} 关联的销售单已不存在`; break; }
+            if (!so) {
+              ambiguousReason = callerStoreScope ? '该共享仓存在关联异常的出库消耗，请联系管理员核对' : `销售出库 ${outDoc.no} 关联的销售单已不存在`;
+              break;
+            }
+            const soStore = so.storeId || e.wh;
+            if (callerStoreScope && !callerStoreScope.has(soStore)) {
+              ambiguousReason = '该共享仓存在其他门店的出库消耗，当前单店账号无权跨店自动分摊已销成本；请联系管理员统一核对并执行成本补差';
+              break;
+            }
             const hasRet = allSalesReturns.some(r => r.srcId === so.id && (r.items || []).some(ri => ri.productId === p.id && Number(ri.qty || 0) > 0));
             if (hasRet) {
               ambiguousReason = `销售单 ${so.no} 存在退货记录，无法自动唯一拆分已销补差`;
@@ -19590,7 +19610,7 @@ function evaluateLandedCostAdjustment(ctx, po, receiptDocs, b) {
             }
             saleOuts.push({
               salesId: so.id, salesNo: so.no, customerId: so.customerId, handler: so.handler || '',
-              storeId: so.storeId || e.wh, productId: p.id, stockDocId: outDoc.id, stockDocNo: outDoc.no,
+              storeId: soStore, productId: p.id, stockDocId: outDoc.id, stockDocNo: outDoc.no,
               date: outDoc.date || l.date, qty: take, unattributed: false,
             });
           } else {
@@ -19703,8 +19723,15 @@ route('POST', '/api/landed-cost-adjustments', ctx => tx(() => {
       const prevPo = prevByKey.purchaseId ? get('purchases', prevByKey.purchaseId) : null;
       const prevRds = prevPo ? list('stockDocs').filter(d => d.dir === 'in' && d.status === '正常' && d.srcOrderId === prevPo.id) : [];
       assertLandedCostAdjustmentAccess(ctx, prevPo, prevRds, prevByKey, '成本调整单');
+      if (prevByKey.reversedById || prevByKey.status === '已作废') {
+        fail('原到岸成本调整单已冲销，旧幂等键不可复活复用；请刷新页面使用新幂等键重新提交', 409);
+      }
       if (b.purchaseId && str(b.purchaseId, 64) !== prevByKey.purchaseId) {
         fail('幂等键已绑定其他采购单，请勿重复使用', 409);
+      }
+      const reqExpVer = b.poVersion ?? b.version;
+      if (reqExpVer !== undefined && reqExpVer !== null && reqExpVer !== '' && prevByKey.prevPoVersion != null && Number(reqExpVer) !== Number(prevByKey.prevPoVersion)) {
+        fail('采购单成本调整版本已变化，旧幂等键不可重放；请刷新页面后重新提交', 409);
       }
       const hasActual = b.actualFreight !== undefined && b.actualFreight !== '' && b.actualFreight !== null;
       const hasDelta = b.deltaAmount !== undefined && b.deltaAmount !== '' && b.deltaAmount !== null;
@@ -19804,6 +19831,7 @@ route('POST', '/api/landed-cost-adjustments', ctx => tx(() => {
     requestDigest: ev.reqDigest,
     postingSeq: adjSeq,
     prevAdjId: ev.latestActive?.id || '',
+    prevPoVersion: Number(po.lcaVersion || 0),
     poVersion: nextLcaVer,
     prevTargetCents: ev.currentTargetCents,
     targetCents: ev.targetCents,
