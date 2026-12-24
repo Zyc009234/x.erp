@@ -17202,14 +17202,28 @@ function invModal(id) {
     }
   };
   let savedInvId = x ? x.id : '';
+  let savedMainDone = false;
+  let savedBodySig = '';
+  let currentVersion = x?.version;
   const doSubmitInv = async (body, linksToSend, extra = {}) => {
     ui.finTab = 'inv';
     try {
       const targetId = savedInvId || (x ? x.id : '');
-      const res = targetId && savedInvId && !x
-        ? { id: savedInvId, retriedFilesOnly: true }
-        : await api(x ? 'PUT' : 'POST', '/api/invoices' + (x ? '/' + x.id : ''), { ...body, ...extra });
+      const bodyWithVer = { ...body, version: currentVersion };
+      const bodySig = JSON.stringify({ ...bodyWithVer, ...extra });
+      const skipMainSave = !!(savedMainDone && targetId && bodySig === savedBodySig);
+      const res = skipMainSave
+        ? { id: targetId, retriedFilesOnly: true }
+        : await api(targetId ? 'PUT' : 'POST', '/api/invoices' + (targetId ? '/' + targetId : ''), { ...bodyWithVer, ...extra });
       if (res?.id) savedInvId = res.id;
+      if (!skipMainSave) {
+        savedMainDone = true;
+        if (res?.version != null) {
+          currentVersion = res.version;
+          if (x) x.version = res.version;
+        }
+        savedBodySig = JSON.stringify({ ...body, version: currentVersion, ...extra });
+      }
       const failedFiles = [];
       const uploadErrors = [];
       if (savedInvId && pendingInvFiles.length) {
@@ -17222,8 +17236,8 @@ function invModal(id) {
       }
       await reload(); render();
       if (uploadErrors.length) {
-        if ($('#ivAutoHint')) $('#ivAutoHint').textContent = `发票已保存，${failedFiles.length} 个附件上传失败，点击保存可仅重试失败附件`;
-        toast(`发票已保存，但 ${failedFiles.length} 个附件上传失败（${uploadErrors.join('；')}），可再次点保存仅重试失败附件`, 'error');
+        if ($('#ivAutoHint')) $('#ivAutoHint').textContent = `发票已保存，${failedFiles.length} 个附件上传失败，再点保存可仅重试失败附件（不会重复新建或报版本冲突），也可关闭后从列表「附件」补传`;
+        toast(`发票已保存，但 ${failedFiles.length} 个附件上传失败（${uploadErrors.join('；')}），再次点保存可仅重试失败附件，或关闭后从列表「附件」补传`, 'error');
         return;
       }
       closeModal();

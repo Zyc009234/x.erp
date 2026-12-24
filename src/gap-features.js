@@ -203,7 +203,43 @@ exports.createGapFeatures = function (d) {
   function request(ctx,scope,work) {
     const key=str(ctx.body.idempotencyKey,100);if(key.length<8)fail('需要 8～100 位幂等键');
     const id=hash([ctx.user.id,scope,key]), digest=hash(ctx.body);
-    return tx(()=>{const old=get('gapRequests',id);if(old){if(old.hash!==digest)fail('幂等键内容冲突',409);const r=old.result;if(r?.sourceSnapshot){const sale=get('sales',r.orderId);if(!sale||!d.customerVisible(ctx,sale)||!d.businessVisible(ctx,sale))fail('来源访问权限已变化',403);return maskContract(ctx,r);}if(r?.customerId&&(!d.customerVisible(ctx,r)||!d.businessVisible(ctx,r)))fail('客户访问权限已变化',403);if(scope.startsWith('purchase-request-save')||scope.startsWith('purchase-request-action')){const current=get('purchaseRequests',r.id);if(!current||!requestVisible(ctx,current))fail('申请访问权限已变化',403);return reqView(ctx,current);}if(scope==='purchase-request-convert'&&r&&d.maskOrder){const ids=(r.orders||[r]).map(po=>po.id).filter(Boolean);const orders=ids.map(oid=>{const cur=get('purchases',oid);if(!cur)fail('关联采购单已不存在',404);return d.maskOrder(ctx,'purchase',cur);});return orders.length===1?{...orders[0],orders,count:1}:{...orders[0],no:orders.map(x=>x.no).join('、'),orders,count:orders.length};}return r;}const result=work();put('gapRequests',{id,hash:digest,result,scope,userId:ctx.user.id,at:new Date().toISOString()});return result;});
+    return tx(()=>{
+      const old=get('gapRequests',id);
+      if(old){
+        if(old.hash!==digest)fail('幂等键内容冲突',409);
+        const r=old.result;
+        if(r?.sourceSnapshot){const sale=get('sales',r.orderId);if(!sale||!d.customerVisible(ctx,sale)||!d.businessVisible(ctx,sale))fail('来源访问权限已变化',403);return maskContract(ctx,r);}
+        if(r?.customerId&&(!d.customerVisible(ctx,r)||!d.businessVisible(ctx,r)))fail('客户访问权限已变化',403);
+        if(scope.startsWith('purchase-request-save')||scope.startsWith('purchase-request-action')){const current=get('purchaseRequests',r.id);if(!current||!requestVisible(ctx,current))fail('申请访问权限已变化',403);return reqView(ctx,current);}
+        if(scope==='purchase-request-convert'&&r){
+          const reqIds=[...new Set([...(Array.isArray(old.sourceRequestIds)?old.sourceRequestIds:[]),...((ctx.body?.sources||[]).map(s=>s?.requestId).filter(Boolean))])];
+          const ids=[...new Set([...(Array.isArray(old.orderIds)?old.orderIds:[]),...((r.orders||[r]).map(po=>po?.id).filter(Boolean))])];
+          const loadedOrders=ids.map(oid=>{const cur=get('purchases',oid);if(!cur)fail('关联采购单已不存在',404);return cur;});
+          for(const cur of loadedOrders){
+            for(const l of (cur.purchaseRequestSources||[]))if(l?.requestId&&!reqIds.includes(l.requestId))reqIds.push(l.requestId);
+          }
+          for(const rid of reqIds){
+            const req=get('purchaseRequests',rid);
+            if(!req||!requestVisible(ctx,req))fail('来源采购申请访问权限已变化，请切回有权限的门店或联系管理员核对权限',403);
+          }
+          for(const cur of loadedOrders){
+            const allowed=d.canViewOrder?d.canViewOrder(ctx,'purchase',cur):(!d.userStoreScope?.(ctx)||d.userStoreScope(ctx).has(cur.storeId||cur.wh||''));
+            if(!allowed)fail('当前账号无权查看原转单生成的采购单，请切回有权限的门店或联系管理员核对权限',403);
+          }
+          const orders=loadedOrders.map(cur=>d.maskOrder?d.maskOrder(ctx,'purchase',cur):cur);
+          return orders.length===1?{...orders[0],orders,count:1}:{...orders[0],no:orders.map(x=>x.no).join('、'),orders,count:orders.length};
+        }
+        return r;
+      }
+      const result=work();
+      const extra={};
+      if(scope==='purchase-request-convert'&&result){
+        extra.orderIds=(result.orders||[result]).map(po=>po?.id).filter(Boolean);
+        extra.sourceRequestIds=[...new Set((ctx.body?.sources||[]).map(s=>s?.requestId).filter(Boolean))];
+      }
+      put('gapRequests',{id,hash:digest,result,scope,userId:ctx.user.id,at:new Date().toISOString(),...extra});
+      return result;
+    });
   }
   function checkVersion(o,b){if(b.version!==o.version)fail('记录已变化，请刷新',409);}
   const reqPerm=ctx=>ctx.perms.has('purchase')?'purchase':ctx.perms.has('purchase.request.approve')?'purchase.request.approve':'purchase.request';
@@ -212,8 +248,17 @@ exports.createGapFeatures = function (d) {
     const scope=d.userStoreScope?d.userStoreScope(ctx):null;
     if(scope){
       const du=o.demandUnitId?get('demandUnits',o.demandUnitId):null;
-      const stId=o.wh||o.salesSource?.wh||du?.storeId||'';
-      if(stId&&!scope.has(stId))return false;
+      const stId=o.storeId||o.wh||o.salesSource?.wh||du?.storeId||'';
+      if(stId){
+        if(!scope.has(stId))return false;
+      }else{
+        const itemStores=(o.items||[]).map(it=>it.demandUnitId?get('demandUnits',it.demandUnitId)?.storeId:'').filter(Boolean);
+        if(itemStores.length){
+          if(itemStores.some(s=>!scope.has(s)))return false;
+        }else if(!scope.has(d.DEFAULT_WH||'wh_main')){
+          return false;
+        }
+      }
       for(const it of (o.items||[])){
         const lDu=it.demandUnitId?get('demandUnits',it.demandUnitId):null;
         if(lDu?.storeId&&!scope.has(lDu.storeId))return false;
@@ -369,7 +414,8 @@ exports.createGapFeatures = function (d) {
     });
     if(!items.length)fail('请至少填写一个申请行');
     const deptText=demandUnitName||str(b.dept,60);
-    const o={...old,...(salesSource?{salesSource,wh:salesSource.wh}:{}),id:old?.id||uid(),no:old?.no||d.nextNo({col:'purchaseRequests',prefix:'PR'}),creatorId:old?.creatorId||ctx.user.id,applicant:old?.applicant||ctx.user.name,dept:deptText,demandUnitId,demandUnitName,demandUnitCode,refSupplierId,refSupplierName,planMonth:defaultPlanMonth,date:reqDate,needDate:str(b.needDate,10),purpose:str(b.purpose,500)||fail('请填写用途'),projectId:str(b.projectId,80),taskId:str(b.taskId,80),items,status:'草稿',version:(old?.version||0)+1,approvers:b.approvers||old?.approvers||[],history:old?.history||[]};
+    const reqStoreId=salesSource?.wh||str(b.storeId||b.wh,64)||old?.storeId||(demandUnitId?get('demandUnits',demandUnitId)?.storeId:'')||(d.defaultStoreFor?d.defaultStoreFor(ctx):'');
+    const o={...old,...(salesSource?{salesSource,wh:salesSource.wh}:{}),...(reqStoreId?{storeId:reqStoreId}:{}),id:old?.id||uid(),no:old?.no||d.nextNo({col:'purchaseRequests',prefix:'PR'}),creatorId:old?.creatorId||ctx.user.id,applicant:old?.applicant||ctx.user.name,dept:deptText,demandUnitId,demandUnitName,demandUnitCode,refSupplierId,refSupplierName,planMonth:defaultPlanMonth,date:reqDate,needDate:str(b.needDate,10),purpose:str(b.purpose,500)||fail('请填写用途'),projectId:str(b.projectId,80),taskId:str(b.taskId,80),items,status:'草稿',version:(old?.version||0)+1,approvers:b.approvers||old?.approvers||[],history:old?.history||[]};
     if(!d.isDate(o.date)||o.needDate&&!d.isDate(o.needDate))fail('申请日期错误');
     put('purchaseRequests',o);audit(ctx,'保存采购申请',o.no);return reqView(ctx,o);
   };return noTx?run():request(ctx,'purchase-request-save:'+id,run);}
