@@ -121,3 +121,62 @@ test('Preprint #tpApplyPinPreset only switches font to simhei without altering p
   assert.ok(btnBlock.includes("if (!($('#tpPreprint')?.checked)) {"), '#tpApplyPinPreset must guard tpFs and tpPaperW changes behind non-preprint check');
   assert.ok(btnBlock.includes("if ($('#tpFont')) $('#tpFont').value = 'simhei';"), '#tpApplyPinPreset must switch font to simhei');
 });
+
+test('Preprint self-check: scaled td widths match tableW, multi-page html/body height:auto, sub-5mm input & resize snapshot', () => {
+  // 1) printStyle reuses preprintPageMetrics and uses height:auto!important on html,body for multi-page preprints
+  const { printStyle } = loadPrintHelpers();
+  const pvTpl = { paper: 'half', paperW: 241, pinCropLeft: 12, marginTop: 6, preprint: true, rowH: 7, tableW: 176, pageRows: 9 };
+  const css = printStyle('half', pvTpl).css;
+  assert.ok(css.includes('html,body{width:215mm!important;height:auto!important;'), 'multi-page preprint must NOT lock html,body to single-page height');
+  assert.ok(css.includes('.page{position:relative;width:215mm;height:140mm;'), 'each .page keeps fixed 215x140mm box');
+
+  // 2) slipRender scales BOTH <col> and <td>/<th> widths proportionally when tableW=140 shrinks cols summing to 200
+  const s1 = HTML.indexOf('function slipRender(');
+  const s2 = HTML.indexOf('const slipHtml =', s1);
+  assert.ok(s1 > 0 && s2 > s1);
+  const slipCtx = {
+    SLIP_KINDS: { sales: { name: '销售单', meta: ['no', 'date'], signs: '制单', cols: [['sku', '款号'], ['name', '品名'], ['qty', '数量'], ['amount', '金额']] } },
+    SLIP_META: { no: '单号', date: '日期' },
+    PRINT_FONTS: { song: 'serif', simhei: 'sans-serif' },
+    db: { settings: { company: '测试' }, products: [] },
+    hasFeat: () => true,
+    isReceiptPaper: () => false,
+    isCustomPrintCol: () => false,
+    colLabel: (K, c) => c.label || (K.cols.find(x => x[0] === c.k) || [])[1] || c.k,
+    esc: s => String(s ?? ''),
+    sum: (a, f) => a.reduce((s, x) => s + f(x), 0),
+    fmtPrice: v => Number(v || 0).toFixed(2),
+    currencyFor: () => 'CNY',
+    currencyUpper: () => '壹佰',
+    salesCurrency: () => 'CNY',
+    slipData: () => ({
+      items: [{ p: { name: 'A', sku: 'S1' }, unit: '件', qty: 1, price: 10, amount: 10, note: '' }],
+      meta: { no: 'X1', date: '2026-12-24' },
+      creator: '管理员', handler: '', voided: '', stamp: '', payInfo: '', remark: '', discount: 0, shippingFee: 0,
+    }),
+  };
+  vm.createContext(slipCtx);
+  vm.runInContext(HTML.slice(s1, s2), slipCtx);
+  const tplScaled = {
+    preprint: true, paper: 'half', paperW: 241, tableW: 140, rowH: 7, font: 'simhei', fontSize: 12,
+    meta: { no: true, date: true }, signs: '', upper: false,
+    cols: [
+      { k: 'sku', label: '款号', on: true, w: 50, al: 'left' },
+      { k: 'name', label: '品名', on: true, w: 70, al: 'left' },
+      { k: 'qty', label: '数量', on: true, w: 30, al: 'right' },
+      { k: 'amount', label: '金额', on: true, w: 50, al: 'right' },
+    ],
+  };
+  const out = slipCtx.slipRender('sales', { no: 'X1', items: [{ qty: 1 }] }, { showMoney: true, minRows: 9, tpl: tplScaled, paper: 'half' });
+  assert.ok(out.includes('<col data-col="sku" style="width:35mm">'), 'col sku must scale 50 -> 35mm');
+  assert.ok(out.includes('<col data-col="name" style="width:49mm">'), 'col name must scale 70 -> 49mm');
+  assert.ok(out.includes('<td data-col="sku" style="width:35mm;text-align:left">'), 'td sku must also scale 50 -> 35mm');
+  assert.ok(out.includes('<td data-col="amount" style="width:35mm;text-align:right">'), 'td amount must also scale 50 -> 35mm');
+
+  // 3) [data-w] input & pointerdown allow sub-5mm (>= 2mm) with 0.1mm precision and snapScale
+  assert.ok(HTML.includes('<input data-w="${i}" type="number" min="2" max="200" step="0.1"'), '[data-w] input must allow min="2" step="0.1"');
+  const pdStart = HTML.indexOf('const rawVisCols = firstTds.map');
+  assert.ok(pdStart > 0, 'pointerdown resize snapshot must use rawVisCols');
+  const pdBlock = HTML.slice(pdStart, pdStart + 900);
+  assert.ok(pdBlock.includes('+cols[ci].w >= 2') && pdBlock.includes('snapScale'), 'pointerdown must preserve >=2mm 0.1mm precision and apply snapScale');
+});

@@ -4536,7 +4536,13 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
   };
   const safeW = w => Number.isFinite(+w) && +w >= 2 && +w <= 200 ? Math.round(+w * 10) / 10 : 0;
   const safeAl = al => ['left', 'center', 'right'].includes(al) ? al : '';
-  const colStyle = c => [safeW(c.w) ? `width:${safeW(c.w)}mm` : '', `text-align:${safeAl(c.al) || (c.k === 'idx' || c.k === 'unit' || c.k === 'img' ? 'center' : ['qty', 'price', 'amount'].includes(c.k) ? 'right' : 'left')}`].join(';');
+  const allColsFixed = cols.length > 0 && cols.every(c => safeW(c.w) > 0);
+  const colSumW = allColsFixed ? cols.reduce((s, c) => s + safeW(c.w), 0) : 0;
+  const reqTableW = +tpl.tableW >= 20 ? +tpl.tableW : 0;
+  const boxW = reqTableW || colSumW;
+  const colScale = ppOn && allColsFixed && reqTableW > 0 && colSumW > 0 && Math.abs(reqTableW - colSumW) > 0.2 ? (reqTableW / colSumW) : 1;
+  const scaledW = w => { const sw = safeW(w); return sw ? Math.round(sw * colScale * 10) / 10 : 0; };
+  const colStyle = c => [scaledW(c.w) ? `width:${scaledW(c.w)}mm` : '', `text-align:${safeAl(c.al) || (c.k === 'idx' || c.k === 'unit' || c.k === 'img' ? 'center' : ['qty', 'price', 'amount'].includes(c.k) ? 'right' : 'left')}`].join(';');
   const specCls = c => detail && !ppOn && c.k === 'spec' ? ' class="spec-col"' : '';
   const rows = d.items.map((it, n) => `<tr>${cols.map(c => `<td data-col="${c.k}"${specCls(c)} style="${colStyle(c)}">${val(c, it, n)}</td>`).join('')}</tr>`);
   // 普通打印只输出真实明细；预印纸套打保留补行和原有定位。
@@ -4590,14 +4596,9 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
     extraReason ? `<div class="pp-line"${ppAttr('reason', '事由')}>${extraReason}</div>` : '',
     extraRemark ? `<div class="pp-line"${ppAttr('remark', '备注')}>${extraRemark}</div>` : ''
   ].join('');
-  const allColsFixed = cols.length > 0 && cols.every(c => safeW(c.w) > 0);
-  const colSumW = allColsFixed ? cols.reduce((s, c) => s + safeW(c.w), 0) : 0;
-  const reqTableW = +tpl.tableW >= 20 ? +tpl.tableW : 0;
-  const boxW = reqTableW || colSumW;
-  const colScale = ppOn && allColsFixed && reqTableW > 0 && colSumW > 0 && Math.abs(reqTableW - colSumW) > 0.2 ? (reqTableW / colSumW) : 1;
   const tblExtra = (cols.some(c => c.w) || (ppOn && boxW >= 20) ? 'table-layout:fixed;' : '') + (!ppOn && reqTableW >= 20 ? `width:${reqTableW}mm;` : '');
   const showTable = cols.length > 0 && !(ppOn && tpl.hideTable);
-  const colGroup = `<colgroup>${cols.map(c => `<col data-col="${c.k}"${specCls(c)}${safeW(c.w) ? ` style="width:${Math.round(safeW(c.w) * colScale * 10) / 10}mm"` : ''}>`).join('')}</colgroup>`;
+  const colGroup = `<colgroup>${cols.map(c => `<col data-col="${c.k}"${specCls(c)}${scaledW(c.w) ? ` style="width:${scaledW(c.w)}mm"` : ''}>`).join('')}</colgroup>`;
   const tblInner = `${colGroup}<thead><tr>${cols.map(c => `<th${specCls(c)} style="${colStyle(c)}">${esc(colLabel(K, c))}</th>`).join('')}</tr></thead><tbody>${rows.join('')}${total}${tableTail}</tbody>`;
   const tblHtml = !showTable ? '' : (ppOn
     ? `<div class="pp-tbl-box"${ppAttr('table', '明细表格', boxW >= 20 ? `width:${boxW}mm;` : '')}><table style="${tblExtra}width:100%">${tblInner}</table></div>`
@@ -4694,33 +4695,21 @@ function printStyle(paperKey, tpl) {
   const autoWin = !paperKey;
   const paper = PAPERS[paperKey] || (typeof PRINT_ONLY !== 'undefined' && PRINT_ONLY[paperKey]) || PAPERS.a4;
   const isRc = isReceiptPaper(paperKey);
-  const k = paperKey || tpl?.paper || 'a4';
-  const isPin = ['half', 'full', 'third'].includes(k);
+  const m = preprintPageMetrics(paperKey, tpl);
+  const { isPin, fullW: pinW, pageW, pageH, cropL, mT, mR, mB, mL } = m;
   const isPreprint = !!(tpl && tpl.preprint && !isRc);
-  const pw = {a4:210, a4l:297, full:198, half:198, third:198, a5:210, pos58:58, pos80:80}[k] || 210;
-  const pinW = isPin && tpl && +tpl.paperW >= 120 && +tpl.paperW <= 300 ? Math.round(+tpl.paperW) : 198;
-  const fullW = isPin ? pinW : pw;
-  const pageH = {a4:297, a4l:210, full:280, half:140, third:93.1, a5:148}[k] || 297;
-  const defMY = isRc ? (k === 'pos58' ? 2 : 3) : k === 'third' ? 4 : isPin ? 6 : 8;
-  const defMX = isRc ? (k === 'pos58' ? 2 : 3) : isPin ? 4 : 10;
-  const pickM = (v, d) => !isRc && tpl && v != null && v !== '' && Number.isFinite(+v) && +v >= 0 && +v <= 60 ? +v : d;
-  const mT = pickM(tpl?.marginTop, defMY), mR = pickM(tpl?.marginRight, defMX), mB = pickM(tpl?.marginBottom, defMY), mL = pickM(tpl?.marginLeft, defMX);
-  const cropL = isPin && isPreprint && Number.isFinite(+tpl.pinCropLeft) && +tpl.pinCropLeft > 0 ? Math.min(30, Math.round(+tpl.pinCropLeft * 10) / 10) : 0;
-  const pageW = cropL > 0
-    ? (fullW >= 235 && fullW <= 245 && cropL >= 11 && cropL <= 14 ? 215 : Math.max(120, Math.round((fullW - cropL * 2) * 10) / 10))
-    : fullW;
-  const m = { fullW, pageW, pageH, cropL, mT, mR, mB, mL, pad: `${mT}mm ${mR}mm ${mB}mm ${mL}mm` };
+  const pw = {a4:210, a4l:297, full:198, half:198, third:198, a5:210, pos58:58, pos80:80}[m.k] || 210;
   const pageSize = isPreprint
-    ? `${m.pageW}mm ${m.pageH}mm`
+    ? `${pageW}mm ${pageH}mm`
     : ((autoWin || paperKey === 'half' || paperKey === 'third') ? '' : (isRc ? `${pw}mm auto` : paperKey === 'full' ? `${pinW}mm 280mm` : paper[1]));
   const pageMargin = isPreprint ? '0' : (isRc ? (paperKey === 'pos58' ? '2mm' : '3mm') : (mT === mB && mL === mR ? `${mT}mm ${mR}mm` : `${mT}mm ${mR}mm ${mB}mm ${mL}mm`));
   const contentW = isRc ? (pw - (paperKey === 'pos58' ? 4 : 6)) : Math.max(80, (isPin ? pinW : pw) - mL - mR);
   const pageRule = pageSize ? `@page{size:${pageSize};margin:${pageMargin}}` : `@page{margin:${pageMargin}}`;
   const ppBgPrint = isPreprint && tpl._testPrintBg && tpl.preprintBg
-    ? `background-image:url("${tpl.preprintBg}");background-repeat:no-repeat;background-position:${m.cropL ? -m.cropL + 'mm' : '0'} 0;background-size:${m.fullW}mm ${m.pageH}mm;print-color-adjust:exact;-webkit-print-color-adjust:exact;`
+    ? `background-image:url("${tpl.preprintBg}");background-repeat:no-repeat;background-position:${cropL ? -cropL + 'mm' : '0'} 0;background-size:${pinW}mm ${pageH}mm;print-color-adjust:exact;-webkit-print-color-adjust:exact;`
     : '';
   const bodyPrintRule = isPreprint
-    ? `@media print{html,body{width:${m.pageW}mm!important;height:${m.pageH}mm!important;margin:0!important;padding:0!important;overflow:visible!important}body{max-width:none!important}table{max-width:none!important}}.page{position:relative;width:${m.pageW}mm;height:${m.pageH}mm;padding:${m.pad};margin:0;overflow:hidden;box-sizing:border-box;${ppBgPrint}}`
+    ? `@media print{html,body{width:${pageW}mm!important;height:auto!important;margin:0!important;padding:0!important;overflow:visible!important}body{max-width:none!important}table{max-width:none!important}}.page{position:relative;width:${pageW}mm;height:${pageH}mm;padding:${m.pad};margin:0;overflow:hidden;box-sizing:border-box;${ppBgPrint}}`
     : (autoWin ? `@media print{body{width:100%!important;margin:0 auto!important}}` : `@media print{body{width:min(${contentW}mm,100%)!important;max-width:100%!important;margin:0 auto!important;overflow-x:hidden}table{max-width:100%!important}}`);
   const css = `${pageRule}*{box-sizing:border-box;margin:0;padding:0}
   ${bodyPrintRule}
@@ -18588,16 +18577,25 @@ function printTplPage(body) {
       if (!tbox || !tbl) return;
       const sc = prevScale || 1, mode = rz.dataset.rz, trs = tbl.querySelectorAll('tbody tr'), rowCount = Math.max(1, trs.length);
       const firstTds = trs[0] ? [...trs[0].children].filter(td => td.dataset.col) : [];
-      // 快照所有可见列的宽度（mm）：已有设定值直接沿用，未设定才用实测取整，避免按比例放大后的数值反写导致跳变
-      const visCols = firstTds.map(td => {
+      // 快照所有可见列的宽度（mm）：已有设定值保留 0.1mm 精度（支持 >= 2mm），若手动设了表格总宽则同步按比例换算，避免拖动瞬间跳回未缩放宽度
+      const rawVisCols = firstTds.map(td => {
         const k = td.dataset.col;
         const ci = cols.findIndex(c => c.k === k);
         if (ci < 0) return null;
-        const savedW = Number.isFinite(+cols[ci].w) && +cols[ci].w >= 5 && +cols[ci].w <= 200 ? Math.round(+cols[ci].w) : 0;
-        const w = savedW || Math.max(5, Math.min(200, Math.round(td.getBoundingClientRect().width / (PX_PER_MM * sc))));
-        return { k, ci, startW: w };
+        const savedW = Number.isFinite(+cols[ci].w) && +cols[ci].w >= 2 && +cols[ci].w <= 200 ? Math.round(+cols[ci].w * 10) / 10 : 0;
+        const w = savedW || Math.max(2, Math.min(200, Math.round((td.getBoundingClientRect().width / (PX_PER_MM * sc)) * 10) / 10));
+        return { k, ci, savedW, startW: w };
       }).filter(Boolean);
-      const startW = visCols.length ? visCols.reduce((s, x) => s + x.startW, 0) : (tbox.getBoundingClientRect().width / (PX_PER_MM * sc));
+      const reqTblW = +($('#tpTableW')?.value || 0) >= 20 ? Math.round(+$('#tpTableW').value * 10) / 10 : 0;
+      const allSaved = rawVisCols.length > 0 && rawVisCols.every(x => x.savedW > 0);
+      const savedSum = allSaved ? rawVisCols.reduce((s, x) => s + x.savedW, 0) : 0;
+      const snapScale = allSaved && reqTblW > 0 && savedSum > 0 && Math.abs(reqTblW - savedSum) > 0.2 ? (reqTblW / savedSum) : 1;
+      const visCols = rawVisCols.map(x => ({
+        k: x.k,
+        ci: x.ci,
+        startW: snapScale !== 1 ? Math.max(2, Math.round(x.savedW * snapScale * 10) / 10) : x.startW,
+      }));
+      const startW = visCols.length ? Math.round(visCols.reduce((s, x) => s + x.startW, 0) * 10) / 10 : (tbox.getBoundingClientRect().width / (PX_PER_MM * sc));
       const startH = tbl.getBoundingClientRect().height / (PX_PER_MM * sc);
       let visIdx = -1;
       if (mode === 'col') visIdx = visCols.findIndex(x => x.k === rz.dataset.col);
@@ -18773,7 +18771,7 @@ function printTplPage(body) {
       return `<div class="tp-col"><input type="checkbox" data-c="${i}" ${c.on ? 'checked' : ''} title="打印这一列">
       <input data-l="${i}" maxlength="10" value="${esc(c.label)}" placeholder="${esc(colLabel(K, {k:c.k}))}">
       ${custom ? `<input data-def="${i}" maxlength="40" value="${esc(c.def || '')}" placeholder="留空(手写/占位)" title="每行显示的固定文字，留空则打印空白单元格" style="width:92px">` : ''}
-      <input data-w="${i}" type="number" min="5" max="200" value="${c.w || ''}" placeholder="自动" title="列宽，单位 mm；留空自动">
+      <input data-w="${i}" type="number" min="2" max="200" step="0.1" value="${c.w || ''}" placeholder="自动" title="列宽，单位 mm（最小 2mm）；留空自动">
       <select data-al="${i}" title="单元格对齐"><option value="" ${!c.al ? 'selected' : ''}>默认</option><option value="left" ${c.al === 'left' ? 'selected' : ''}>左</option><option value="center" ${c.al === 'center' ? 'selected' : ''}>中</option><option value="right" ${c.al === 'right' ? 'selected' : ''}>右</option></select>
       <button class="icon-btn sm" data-mv="${i}|-1" ${i ? '' : 'disabled'} title="上移">↑</button><button class="icon-btn sm" data-mv="${i}|1" ${i < cols.length - 1 ? '' : 'disabled'} title="下移">↓</button>${custom ? `<button class="icon-btn sm danger-text" data-delc="${i}" title="删除自定义列">×</button>` : ''}</div>`;
     }).join('');
