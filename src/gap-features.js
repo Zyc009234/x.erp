@@ -276,6 +276,58 @@ exports.createGapFeatures = function (d) {
           const orders=loadedOrders.map(cur=>d.maskOrder?d.maskOrder(ctx,'purchase',cur):cur);
           return orders.length===1?{...orders[0],orders,count:1}:{...orders[0],no:orders.map(x=>x.no).join('、'),orders,count:orders.length};
         }
+        if(scope.startsWith('po-receive:')&&r){
+          const poId=scope.slice('po-receive:'.length);
+          const curPo=get('purchases',poId);
+          if(!curPo)fail('关联采购单已不存在',404);
+          const poAllowed=d.canViewOrder?d.canViewOrder(ctx,'purchase',curPo):(!d.userStoreScope?.(ctx)||d.userStoreScope(ctx).has(curPo.storeId||curPo.wh||''));
+          if(!poAllowed)fail('当前账号无权查看原收货关联的采购单，请切回有权限的门店或联系管理员核对权限',403);
+          let curDoc=null;
+          if(r?.doc?.id){
+            curDoc=get('stockDocs',r.doc.id);
+            if(!curDoc)fail('关联入库单已不存在',404);
+            const docScope=d.userStoreScope?d.userStoreScope(ctx):null;
+            if(docScope&&!docScope.has(curDoc.storeId||curDoc.wh||''))fail('当前账号无权查看原收货生成的入库单，请切回有权限的门店或联系管理员核对权限',403);
+          }
+          return {...r,order:d.maskOrder?d.maskOrder(ctx,'purchase',curPo):curPo,doc:curDoc?(d.maskStockDoc?d.maskStockDoc(ctx,curDoc):curDoc):null};
+        }
+        if(scope.startsWith('sales-direct-po:')&&r){
+          const saleId=scope.slice('sales-direct-po:'.length);
+          const curSale=get('sales',saleId);
+          if(curSale){
+            const sAllowed=d.canViewOrder?d.canViewOrder(ctx,'sales',curSale):(d.customerVisible(ctx,curSale)&&d.businessVisible(ctx,curSale));
+            if(!sAllowed)fail('当前账号无权查看来源销售单，请切回有权限的门店或联系管理员核对权限',403);
+          }
+          const poId=r?.order?.id||r?.id;
+          const curPo=poId?get('purchases',poId):null;
+          if(!curPo)fail('关联采购单已不存在',404);
+          const poAllowed=d.canViewOrder?d.canViewOrder(ctx,'purchase',curPo):(!d.userStoreScope?.(ctx)||d.userStoreScope(ctx).has(curPo.storeId||curPo.wh||''));
+          if(!poAllowed)fail('当前账号无权查看原直转生成的采购单，请切回有权限的门店或联系管理员核对权限',403);
+          const maskedPo=d.maskOrder?d.maskOrder(ctx,'purchase',curPo):curPo;
+          return r.order?{...r,order:maskedPo}:maskedPo;
+        }
+        if((scope.startsWith('order-batch:')||scope.startsWith('mixed-payment:'))&&r){
+          const parts=scope.split(':');
+          const kind=parts[1];
+          const col=kind==='purchase'?'purchases':(kind==='sales'?'sales':'');
+          const oid=parts[scope.startsWith('order-batch:')?3:2]||r?.id;
+          if(col&&oid){
+            const cur=get(col,oid);
+            if(!cur)fail('关联订单已不存在',404);
+            const allowed=d.canViewOrder?d.canViewOrder(ctx,kind,cur):(!d.userStoreScope?.(ctx)||d.userStoreScope(ctx).has(cur.storeId||cur.wh||''));
+            if(!allowed)fail('当前账号无权查看原操作关联的订单，请切回有权限的门店或联系管理员核对权限',403);
+            const masked=d.maskOrder?d.maskOrder(ctx,kind,cur):cur;
+            return scope.startsWith('mixed-payment:')?{...r,...masked}:masked;
+          }
+        }
+        if(scope==='sales-save-and-ship'&&r?.id){
+          const cur=get('sales',r.id);
+          if(!cur)fail('关联销售单已不存在',404);
+          const allowed=d.canViewOrder?d.canViewOrder(ctx,'sales',cur):(d.customerVisible(ctx,cur)&&d.businessVisible(ctx,cur));
+          if(!allowed)fail('当前账号无权查看原发货关联的销售单，请切回有权限的门店或联系管理员核对权限',403);
+          const masked=d.maskOrder?d.maskOrder(ctx,'sales',cur):cur;
+          return {...masked,...(r.lastStockDocId?{lastStockDocId:r.lastStockDocId}:{}),...(r.lastStockDocStatus?{lastStockDocStatus:r.lastStockDocStatus}:{})};
+        }
         return r;
       }
       const result=work();

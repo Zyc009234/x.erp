@@ -6268,24 +6268,24 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
       if (allocs.length) {
         const out = allocs.map(a => {
           const refOrd = a.orderId ? ordersAll.find(x => x.id === a.orderId) : orderByNo.get(a.no);
-          return { date: p.date, orderDate: String(p.date || '').slice(0, 10), stockDate: '', orderKind: refOrd ? kind : '', orderId: refOrd ? refOrd.id : '', no: a.no || refOrd?.no || '往来款', refNo: '', text: baseText, add: 0, sub: +a.amount || 0, _ord: 3, payMeta: null, invMeta: null };
+          return { date: p.date, orderDate: String(p.date || '').slice(0, 10), stockDate: '', orderKind: refOrd ? kind : '', orderId: refOrd ? refOrd.id : '', isOrderRow: false, no: a.no || refOrd?.no || '往来款', refNo: '', text: baseText, add: 0, sub: +a.amount || 0, _ord: 3, payMeta: null, invMeta: null };
         });
         const allocatedSum = +sum(allocs, a => +a.amount || 0).toFixed(2);
         const rem = +((+p.amount || 0) - allocatedSum).toFixed(2);
         if (rem > 0.005) {
-          out.push({ date: p.date, orderDate: String(p.date || '').slice(0, 10), stockDate: '', orderKind: '', orderId: '', no: '往来款（未核销）', refNo: '', text: baseText, add: 0, sub: rem, _ord: 3, payMeta: null, invMeta: null });
+          out.push({ date: p.date, orderDate: String(p.date || '').slice(0, 10), stockDate: '', orderKind: '', orderId: '', isOrderRow: false, no: '往来款（未核销）', refNo: '', text: baseText, add: 0, sub: rem, _ord: 3, payMeta: null, invMeta: null });
         }
         return out;
       }
-      return [{ date: p.date, orderDate: String(p.date || '').slice(0, 10), stockDate: '', orderKind: '', orderId: '', no: '往来款', refNo: '', text: baseText, add: 0, sub: +p.amount || 0, _ord: 3, payMeta: null, invMeta: null }];
+      return [{ date: p.date, orderDate: String(p.date || '').slice(0, 10), stockDate: '', orderKind: '', orderId: '', isOrderRow: false, no: '往来款', refNo: '', text: baseText, add: 0, sub: +p.amount || 0, _ord: 3, payMeta: null, invMeta: null }];
     });
-    const evAll = [...orders.filter(inP).map(o => ({date:o._d, orderDate:o._orderDate || String(o.date || '').slice(0, 10), stockDate:o._stockDate || '', orderKind:kind, orderId:o.id, no:o.no, refNo:o._refNo || '', text:C.doc, add:o._amount, sub:0, _ord:0, payMeta:_payMeta(kind, o), invMeta:_invMeta(kind, o)})),
-      ...repairsAll.filter(inP).map(r => ({date:r.date, orderDate:String(r.date || '').slice(0, 10), stockDate:repairStockDate(r), orderKind:'repair', orderId:r.id, no:r.no, refNo:r.stockDocNo || '', text:repairFeeDesc(r), add:toAccCur(r.totalAmount), sub:0, _ord:0, payMeta:_payMeta('repair', r), invMeta:null})),
-      ...pays.filter(inP).map(f => { const refOrd = orderByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refOrd ? kind : '', orderId:refOrd ? refOrd.id : '', no:f.ref, refNo:'', text:C.payWord + '（' + acctName(f) + '）', add:0, sub:f.amount, _ord:2, payMeta:null, invMeta:null}; }),
-      ...repairPays.filter(inP).map(f => { const refRep = repairByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRep ? 'repair' : '', orderId:refRep ? refRep.id : '', no:f.ref, refNo:'', text:'维修收款（' + acctName(f) + (accCur !== 'CNY' ? '，原币 CNY 折算' : '') + '）', add:0, sub:toAccCur(f.amount), _ord:2, payMeta:null, invMeta:null}; }),
+    const evAll = [...orders.filter(inP).map(o => ({date:o._d, orderDate:o._orderDate || String(o.date || '').slice(0, 10), stockDate:o._stockDate || '', orderKind:kind, orderId:o.id, isOrderRow:true, no:o.no, refNo:o._refNo || '', text:C.doc, add:o._amount, sub:0, _ord:0, payMeta:_payMeta(kind, o), invMeta:_invMeta(kind, o)})),
+      ...repairsAll.filter(inP).map(r => ({date:r.date, orderDate:String(r.date || '').slice(0, 10), stockDate:repairStockDate(r), orderKind:'repair', orderId:r.id, isOrderRow:true, no:r.no, refNo:r.stockDocNo || '', text:repairFeeDesc(r), add:toAccCur(r.totalAmount), sub:0, _ord:0, payMeta:_payMeta('repair', r), invMeta:null})),
+      ...pays.filter(inP).map(f => { const refOrd = orderByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refOrd ? kind : '', orderId:refOrd ? refOrd.id : '', isOrderRow:false, no:f.ref, refNo:'', text:C.payWord + '（' + acctName(f) + '）', add:0, sub:f.amount, _ord:2, payMeta:null, invMeta:null}; }),
+      ...repairPays.filter(inP).map(f => { const refRep = repairByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRep ? 'repair' : '', orderId:refRep ? refRep.id : '', isOrderRow:false, no:f.ref, refNo:'', text:'维修收款（' + acctName(f) + (accCur !== 'CNY' ? '，原币 CNY 折算' : '') + '）', add:0, sub:toAccCur(f.amount), _ord:2, payMeta:null, invMeta:null}; }),
       ...ppEvRows,
-      ...rets.filter(inP).map(o => ({date:o._d, orderDate:o._orderDate || String(o.date || '').slice(0, 10), stockDate:o._stockDate || '', orderKind:kind + 'Return', orderId:o.id, no:o.no, refNo:o._refNo || '', text:R.doc, add:0, sub:o._amount, _ord:1, payMeta:null, invMeta:_invMeta(kind + 'Return', o)})),
-      ...refunds.filter(inP).map(f => { const refRet = retByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRet ? (kind + 'Return') : '', orderId:refRet ? refRet.id : '', no:f.ref, refNo:'', text:'退款（' + acctName(f) + '）', add:f.amount, sub:0, _ord:4, payMeta:null, invMeta:null}; })].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a._ord - b._ord) || String(a.no || '').localeCompare(String(b.no || '')) || String(a.refNo || '').localeCompare(String(b.refNo || '')));
+      ...rets.filter(inP).map(o => ({date:o._d, orderDate:o._orderDate || String(o.date || '').slice(0, 10), stockDate:o._stockDate || '', orderKind:kind + 'Return', orderId:o.id, isOrderRow:true, no:o.no, refNo:o._refNo || '', text:R.doc, add:0, sub:o._amount, _ord:1, payMeta:null, invMeta:_invMeta(kind + 'Return', o)})),
+      ...refunds.filter(inP).map(f => { const refRet = retByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRet ? (kind + 'Return') : '', orderId:refRet ? refRet.id : '', isOrderRow:false, no:f.ref, refNo:'', text:'退款（' + acctName(f) + '）', add:f.amount, sub:0, _ord:4, payMeta:null, invMeta:null}; })].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a._ord - b._ord) || String(a.no || '').localeCompare(String(b.no || '')) || String(a.refNo || '').localeCompare(String(b.refNo || '')));
     let bal = open; evAll.forEach(e => { bal += e.add - e.sub; e.bal = bal; });
     const ev = payFilter === 'all' ? evAll : evAll.filter(e => e.payMeta && _matchPay(e.payMeta, payFilter));
     const filtSeen = new Set();
@@ -6308,7 +6308,7 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
     .map(r => ({ ...r, payMeta: _payMeta('repair', r) }))
     .filter(r => _matchPay(r.payMeta, payFilter))
     .sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))) : [];
-  return {lines, acc, repairLines};
+  return {lines, acc, repairLines, from, to, dateBy};
 }
 function buildFilteredStatement(d, recFilter = 'all') {
   const colOf = k => ({ sales: 'sales', purchase: 'purchases', salesReturn: 'salesReturns', purchaseReturn: 'purchaseReturns', repair: 'repairOrders' })[k] || '';
@@ -6354,13 +6354,22 @@ function buildFilteredStatement(d, recFilter = 'all') {
     };
   });
   const refMap = new Map();
+  const hasRange = !!(d.from && d.to);
+  const effDateBy = d.dateBy === 'stock' ? 'stock' : (d.dateBy === 'order' ? 'order' : '');
   for (const x of lines) {
     if (x.o?.srcOrderKind && x.o?.srcOrderId && colOf(x.o.srcOrderKind)) {
+      if (hasRange && effDateBy) {
+        const dt = effDateBy === 'stock' ? (x.stockDate || String(x.o.date || '').slice(0, 10)) : x.orderDate;
+        if (!dt || dt < d.from || dt > d.to) continue;
+      }
       refMap.set(`${x.o.srcOrderKind}|${x.o.srcOrderId}`, { kind: x.o.srcOrderKind, id: x.o.srcOrderId });
     }
   }
   for (const a of acc) {
     for (const e of (a.ev || [])) {
+      // H10/H11：仅收集业务单据本身（订单/退货/维修），绝不因跨月收付款/退款流水把范围外前月订单拉入标记集合
+      const isOrdRow = e.isOrderRow === true || (e.isOrderRow === undefined && (e._ord === 0 || e._ord === 1));
+      if (!isOrdRow) continue;
       if (e.orderKind && e.orderId && colOf(e.orderKind)) {
         refMap.set(`${e.orderKind}|${e.orderId}`, { kind: e.orderKind, id: e.orderId });
       }

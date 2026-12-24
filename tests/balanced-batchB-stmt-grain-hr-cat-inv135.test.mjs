@@ -90,9 +90,10 @@ test('Balanced Batch B (H11-H14, M04, M05, M07, #135x#133): grain round-off, far
     });
     assert.equal(foreignSync.status, 400, 'H13: foreign employee must not overwrite Employee A attendance');
 
-    // Syncing Employee A's own wage -> 200 & updates attA.bonus to 200
+    // Syncing Employee A's own wage -> 200 & updates attA.bonus to 200 (carries latest version after approval)
+    const curLog = (await h.ok('GET', '/api/data')).data.farmLogs.find(x => x.id === fl.id);
     const okSync = await h.ok('POST', '/api/farm-logs/sync-payroll', {
-      farmLogId: fl.id, workers: [{ employeeId: empA.id, name: '员工甲', hours: 8, overtimeHours: 2, wage: 200 }],
+      farmLogId: fl.id, version: curLog?.version || 1, workers: [{ employeeId: empA.id, name: '员工甲', hours: 8, overtimeHours: 2, wage: 200 }],
     });
     assert.equal(okSync.attendanceUpdated, true);
     const dataAfterSync = await h.ok('GET', '/api/data');

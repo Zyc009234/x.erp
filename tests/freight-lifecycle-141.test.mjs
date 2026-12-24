@@ -91,12 +91,16 @@ test('#141 T15/T16/T17/T18: 30/70 partial receipt per-leg freight split, purchas
   assert.equal(unpayRes.status, 200);
   assert.equal(unpayRes.data.leg.paid, false);
 
-  // T17b: Voiding an unreceived allocated PO marks its batch freightAllocations reversed and updates mismatch audit
+  // T17b (Final Audit B1 - H06 Blocker 11): Cancelling an allocated PO is blocked 409 until freight allocation is cleared
   const po2 = (await req('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-23', items: [{ productId: p.id, unit: '个', qty: 10, price: 3.8 }] }, token)).data;
   const batch2 = (await req('POST', '/api/purchase-batches', { name: '作废回滚批', shipMode: '船运' }, token)).data;
   await req('POST', `/api/purchase-batches/${batch2.id}/orders`, { orderIds: [po2.id], action: 'add' }, token);
   await req('POST', `/api/purchase-batches/${batch2.id}/freight-legs`, { stage: 'domestic', currency: 'CNY', amount: 20, allocationMethod: 'amount' }, token);
   await req('POST', `/api/purchase-batches/${batch2.id}/allocate-freight`, { fromLegs: true }, token);
+  const blockedCancel = await req('POST', `/api/orders/purchase/${po2.id}/cancel`, {}, token);
+  assert.equal(blockedCancel.status, 409);
+  const clearAlloc = await req('POST', `/api/purchase-batches/${batch2.id}/allocate-freight`, { freight: 0, method: 'amount' }, token);
+  assert.equal(clearAlloc.status, 200);
   const cancelRes = await req('POST', `/api/orders/purchase/${po2.id}/cancel`, {}, token);
   assert.equal(cancelRes.status, 200);
 
