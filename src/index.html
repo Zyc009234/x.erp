@@ -4534,7 +4534,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
       price:fmtPrice(it.price), amount:it.amount.toFixed(2), category:esc(it.category || ''), batch:esc(it.batch), regNo:esc(it.regNo), regHolder:esc(it.regHolder), manufacturer:esc(it.manufacturer), expiry:esc(it.expiry),
       note:esc(batchInNote ? [it.batch && '批次 ' + it.batch, it.note].filter(Boolean).join('；') : it.note)})[c.k];
   };
-  const safeW = w => Number.isFinite(+w) && +w >= 5 && +w <= 200 ? Math.round(+w) : 0;
+  const safeW = w => Number.isFinite(+w) && +w >= 2 && +w <= 200 ? Math.round(+w * 10) / 10 : 0;
   const safeAl = al => ['left', 'center', 'right'].includes(al) ? al : '';
   const colStyle = c => [safeW(c.w) ? `width:${safeW(c.w)}mm` : '', `text-align:${safeAl(c.al) || (c.k === 'idx' || c.k === 'unit' || c.k === 'img' ? 'center' : ['qty', 'price', 'amount'].includes(c.k) ? 'right' : 'left')}`].join(';');
   const specCls = c => detail && !ppOn && c.k === 'spec' ? ' class="spec-col"' : '';
@@ -4572,7 +4572,7 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
     : lp === 'inline' ? `<div class="s-title s-logo-inline"><div class="s-title-row"><img class="s-logo" src="${safeLogo}" alt=""><div class="s-title-txt">${headText}</div></div></div>`
     : lp === 'left' || lp === 'right' ? `<div class="s-title s-logo-${lp}"><img class="s-logo" src="${safeLogo}" alt=""><div class="s-title-txt">${headText}</div></div>`
     : `<div class="s-title s-logo-top"><img class="s-logo" src="${safeLogo}" alt="">${headText}</div>`;
-  const ppCls = ppOn ? (` slip-preprint` + (+tpl.rowH >= 4 ? ' has-rh' : '')) : '';
+  const ppCls = ppOn ? (` slip-preprint` + (+tpl.rowH >= 2.5 ? ' has-rh' : '')) : '';
   const ppVars = ppOn ? `;--ox:${+tpl.offsetX || 0}mm;--oy:${+tpl.offsetY || 0}mm;--rh:${+tpl.rowH || 0}mm` : '';
   const extraDiscount = kind!=='eng' && showMoney && (d.discount || d.shippingFee) && cols.some(c => c.k === 'amount') ? `${d.discount ? `<span class="pp-lbl">优惠 </span>-${d.discount.toFixed(2)}　` : ''}${d.shippingFee ? `<span class="pp-lbl">运费 </span>${d.shippingFee.toFixed(2)}　` : ''}<span class="pp-lbl">实际合计 </span><b>${(amt - (d.discount || 0) + (d.shippingFee || 0)).toFixed(2)}</b>` : '';
   const extraUpper = kind!=='eng' && showMoney && tpl.upper && cols.some(c => c.k === 'amount') ? `<span class="pp-lbl">金额大写：</span>${currencyUpper(amt - (d.discount || 0) + (d.shippingFee || 0),currency)}` : '';
@@ -4592,13 +4592,15 @@ function slipRender(kind, o, {showMoney, minRows = 0, tpl = slipTpl(kind), paper
   ].join('');
   const allColsFixed = cols.length > 0 && cols.every(c => safeW(c.w) > 0);
   const colSumW = allColsFixed ? cols.reduce((s, c) => s + safeW(c.w), 0) : 0;
-  const boxW = colSumW || (+tpl.tableW >= 40 ? +tpl.tableW : 0);
-  const tblExtra = (cols.some(c => c.w) || (ppOn && boxW >= 40) ? 'table-layout:fixed;' : '') + (!ppOn && +tpl.tableW >= 40 ? `width:${+tpl.tableW}mm;` : '');
+  const reqTableW = +tpl.tableW >= 20 ? +tpl.tableW : 0;
+  const boxW = reqTableW || colSumW;
+  const colScale = ppOn && allColsFixed && reqTableW > 0 && colSumW > 0 && Math.abs(reqTableW - colSumW) > 0.2 ? (reqTableW / colSumW) : 1;
+  const tblExtra = (cols.some(c => c.w) || (ppOn && boxW >= 20) ? 'table-layout:fixed;' : '') + (!ppOn && reqTableW >= 20 ? `width:${reqTableW}mm;` : '');
   const showTable = cols.length > 0 && !(ppOn && tpl.hideTable);
-  const colGroup = `<colgroup>${cols.map(c => `<col data-col="${c.k}"${specCls(c)}${safeW(c.w) ? ` style="width:${safeW(c.w)}mm"` : ''}>`).join('')}</colgroup>`;
+  const colGroup = `<colgroup>${cols.map(c => `<col data-col="${c.k}"${specCls(c)}${safeW(c.w) ? ` style="width:${Math.round(safeW(c.w) * colScale * 10) / 10}mm"` : ''}>`).join('')}</colgroup>`;
   const tblInner = `${colGroup}<thead><tr>${cols.map(c => `<th${specCls(c)} style="${colStyle(c)}">${esc(colLabel(K, c))}</th>`).join('')}</tr></thead><tbody>${rows.join('')}${total}${tableTail}</tbody>`;
   const tblHtml = !showTable ? '' : (ppOn
-    ? `<div class="pp-tbl-box"${ppAttr('table', '明细表格', boxW >= 40 ? `width:${boxW}mm;` : '')}><table style="${tblExtra}width:100%">${tblInner}</table></div>`
+    ? `<div class="pp-tbl-box"${ppAttr('table', '明细表格', boxW >= 20 ? `width:${boxW}mm;` : '')}><table style="${tblExtra}width:100%">${tblInner}</table></div>`
     : `<table style="${tblExtra}">${tblInner}</table>`);
   const layoutCls = !ppOn ? ((tpl.headerAlign === 'left' ? ' s-head-left' : '') + (tpl.compactHead ? ' s-head-compact' : '')) : '';
   const metaCls = !ppOn && (+tpl.metaCols === 2 || +tpl.metaCols === 3) ? ` s-meta-g${+tpl.metaCols}` : '';
@@ -18144,7 +18146,7 @@ function printTplPage(body) {
       if (colKeys.includes(c.k)) return seen.add(c.k);
       if (isCustomPrintCol(c.k) && customCnt < 10) { customCnt++; return seen.add(c.k); }
       return false;
-    }).map(c => ({k:c.k, label:String(c.label || '').slice(0, 10), on:!!c.on, w:Number.isFinite(+c.w) && +c.w >= 5 && +c.w <= 200 ? Math.round(+c.w) : 0, al:['left', 'center', 'right'].includes(c.al) ? c.al : '', ...(isCustomPrintCol(c.k) && c.def ? {def:String(c.def).slice(0, 40)} : {})}));
+    }).map(c => ({k:c.k, label:String(c.label || '').slice(0, 10), on:!!c.on, w:Number.isFinite(+c.w) && +c.w >= 2 && +c.w <= 200 ? Math.round(+c.w * 10) / 10 : 0, al:['left', 'center', 'right'].includes(c.al) ? c.al : '', ...(isCustomPrintCol(c.k) && c.def ? {def:String(c.def).slice(0, 40)} : {})}));
     const fullCols = savedCols.length ? [...savedCols, ...colKeys.filter(k => !seen.has(k)).map(k => ({k, label:'', on:false}))]
       : colKeys.map(k => ({k, label:'', on:!['barcode', 'brand'].includes(k)}));
     const meta = Object.fromEntries(K2.meta.map(k => [k, src.meta && k in src.meta ? !!src.meta[k] : true]));
@@ -18154,7 +18156,7 @@ function printTplPage(body) {
       header: String(src.header || '').slice(0, 300),
       footer: String(src.footer || '').slice(0, 300),
       signs: src.signs != null ? String(src.signs).slice(0, 100) : K2.signs,
-      fontSize: Math.min(24, Math.max(10, Math.round(Number(src.fontSize) || 12))),
+      fontSize: Math.min(24, Math.max(7, Math.round(Number(src.fontSize) || 12))),
       paper: ['', 'a4', 'a4l', 'full', 'half', 'third', 'a5', 'pos58', 'pos80'].includes(src.paper) ? src.paper : '',
       paperW: Number.isFinite(+src.paperW) && +src.paperW >= 120 && +src.paperW <= 300 ? Math.round(+src.paperW) : 0,
       pinCropLeft: Number.isFinite(+src.pinCropLeft) && +src.pinCropLeft >= 0 && +src.pinCropLeft <= 30 ? Math.round(+src.pinCropLeft * 10) / 10 : 0,
@@ -18173,8 +18175,8 @@ function printTplPage(body) {
       compactHead: !!src.compactHead,
       offsetX: Number.isFinite(+src.offsetX) ? Math.max(-30, Math.min(80, Math.round(+src.offsetX * 10) / 10)) : 0,
       offsetY: Number.isFinite(+src.offsetY) ? Math.max(-30, Math.min(120, Math.round(+src.offsetY * 10) / 10)) : 0,
-      rowH: Number.isFinite(+src.rowH) && +src.rowH >= 4 && +src.rowH <= 40 ? Math.round(+src.rowH * 10) / 10 : 0,
-      tableW: Number.isFinite(+src.tableW) && +src.tableW >= 40 && +src.tableW <= 300 ? Math.round(+src.tableW * 10) / 10 : 0,
+      rowH: Number.isFinite(+src.rowH) && +src.rowH >= 2.5 && +src.rowH <= 40 ? Math.round(+src.rowH * 10) / 10 : 0,
+      tableW: Number.isFinite(+src.tableW) && +src.tableW >= 20 && +src.tableW <= 300 ? Math.round(+src.tableW * 10) / 10 : 0,
       preprintBg: typeof src.preprintBg === 'string' && src.preprintBg.length <= 260000 && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(src.preprintBg) ? src.preprintBg : '',
       pos: canPreprint ? cleanPos(src.pos) : {},
       boxes: canPreprint && !!src.preprint ? cleanBoxes(src.boxes) : [],
@@ -18204,8 +18206,8 @@ function printTplPage(body) {
         <div class="form-grid" style="gap:8px 10px">
           <label class="field" style="margin:0"><span>左偏移（mm）</span><input id="tpOffX" type="number" min="-30" max="80" step="0.5" value="${t.offsetX || 0}"></label>
           <label class="field" style="margin:0"><span>上偏移（mm）</span><input id="tpOffY" type="number" min="-30" max="120" step="0.5" value="${t.offsetY || 0}"></label>
-          <label class="field" style="margin:0"><span>明细行高（mm，0=自动）</span><input id="tpRowH" type="number" min="0" max="40" step="0.5" value="${t.rowH || 0}"></label>
-          <label class="field" style="margin:0"><span>表格总宽（mm，0=自动）</span><input id="tpTableW" type="number" min="0" max="300" step="1" value="${t.tableW || 0}"></label>
+          <label class="field" style="margin:0"><span>明细行高（mm，2.5–40，0=自动）</span><input id="tpRowH" type="number" min="0" max="40" step="0.1" value="${t.rowH || 0}"></label>
+          <label class="field" style="margin:0"><span>表格总宽（mm，20–300，0=自动）</span><input id="tpTableW" type="number" min="0" max="300" step="0.5" value="${t.tableW || 0}"></label>
           <label class="field" style="margin:0;grid-column:1/-1"><span>每页最大行数（0=不分页，如填 9 超出 9 行自动打下一张）</span><input id="tpPageRows" type="number" min="0" max="50" step="1" value="${t.pageRows || 0}"></label>
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px" id="tpBgBox">${bgSrc ? '<span class="badge green plain">已上传校准底图</span>' : '<span class="sub-t">可选：上传预印单据照片辅助预览对位（不打印）</span>'}<label class="btn sm">${ic('upload')}底图<input type="file" id="tpBg" accept="image/png,image/jpeg,image/webp" hidden></label>${bgSrc ? '<button class="btn sm danger-text" id="tpBgDel">清除底图</button>' : ''}</div>
@@ -18241,7 +18243,7 @@ function printTplPage(body) {
     <p class="sub-t" style="margin:-4px 0 8px">列宽单位 mm，留空自动；A4 纵向内容宽度约 190 mm，一等分 / 二等分默认按实际可用 215 mm 排版。空白表头字段和整列都为空的可选明细列不会打印。</p>
     <label class="field"><span>签字栏（逗号分隔；「制单」「经手」会自动填上名字）</span><input id="tpSigns" maxlength="100" value="${esc(t.signs)}"></label>
     <label class="field"><span>底部说明（可多行）</span><textarea id="tpFooter" rows="2" maxlength="300" placeholder="例如：货物当面点清，质量问题请于 3 日内联系">${esc(t.footer)}</textarea></label>
-    <div style="display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center"><label class="chk">字号 <select id="tpFs" class="select" style="margin-left:6px">${[10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24].map(n => `<option ${n === +t.fontSize ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+    <div style="display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center"><label class="chk">字号 <select id="tpFs" class="select" style="margin-left:6px">${[7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24].map(n => `<option ${n === +t.fontSize ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       <label class="chk"><input type="checkbox" id="tpUpper" ${t.upper ? 'checked' : ''}>打印金额大写</label><label class="chk"><input type="checkbox" id="tpPrinter" ${t.printer ? 'checked' : ''}>页脚打印人和时间</label><label class="chk"><input type="checkbox" id="tpBoldBody" ${t.boldBody ? 'checked' : ''}>正文加粗</label></div>
     <div class="field" style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel2);margin-top:8px">
       <div style="font-weight:600;font-size:12.5px;margin-bottom:6px">自定义排版与多页打印</div>
@@ -18356,7 +18358,7 @@ function printTplPage(body) {
     headerAlign:$('#tpHeaderAlign')?.value === 'left' ? 'left' : 'center',
     metaCols:[0, 2, 3].includes(+($('#tpMetaCols')?.value || 0)) ? +($('#tpMetaCols')?.value || 0) : 0,
     compactHead:!!$('#tpCompactHead')?.checked,
-    offsetX:canPreprint ? Math.max(-30, Math.min(80, Math.round((+(($('#tpOffX') || {}).value || 0)) * 10) / 10)) : 0, offsetY:canPreprint ? Math.max(-30, Math.min(120, Math.round((+(($('#tpOffY') || {}).value || 0)) * 10) / 10)) : 0, rowH:canPreprint && (+(($('#tpRowH') || {}).value || 0)) >= 4 ? Math.min(40, Math.round((+(($('#tpRowH') || {}).value || 0)) * 10) / 10) : 0, tableW:canPreprint && (+(($('#tpTableW') || {}).value || 0)) >= 40 ? Math.min(300, Math.round((+(($('#tpTableW') || {}).value || 0)) * 10) / 10) : 0, preprintBg:canPreprint ? bgSrc : '', pos:canPreprint ? cleanPos(ppPos) : {}, boxes:canPreprint && !!$('#tpPreprint')?.checked ? cleanBoxes(ppBoxes) : [],
+    offsetX:canPreprint ? Math.max(-30, Math.min(80, Math.round((+(($('#tpOffX') || {}).value || 0)) * 10) / 10)) : 0, offsetY:canPreprint ? Math.max(-30, Math.min(120, Math.round((+(($('#tpOffY') || {}).value || 0)) * 10) / 10)) : 0, rowH:canPreprint && (+(($('#tpRowH') || {}).value || 0)) >= 2.5 ? Math.min(40, Math.round((+(($('#tpRowH') || {}).value || 0)) * 10) / 10) : 0, tableW:canPreprint && (+(($('#tpTableW') || {}).value || 0)) >= 20 ? Math.min(300, Math.round((+(($('#tpTableW') || {}).value || 0)) * 10) / 10) : 0, preprintBg:canPreprint ? bgSrc : '', pos:canPreprint ? cleanPos(ppPos) : {}, boxes:canPreprint && !!$('#tpPreprint')?.checked ? cleanBoxes(ppBoxes) : [],
     upper:$('#tpUpper').checked, printer:$('#tpPrinter').checked, meta:Object.fromEntries([...body.querySelectorAll('[data-meta]')].map(x => [x.dataset.meta, x.checked])), cols});
   const drawBoxEditor = () => {
     const ed = $('#tpBoxEditor'), cnt = $('#tpBoxCnt');
@@ -18633,42 +18635,49 @@ function printTplPage(body) {
       const sc = prevScale || 1, dx = (e.clientX - ppResize.sx) / (PX_PER_MM * sc), dy = (e.clientY - ppResize.sy) / (PX_PER_MM * sc);
       const { tbox, tbl, mode, startW, startH, rowCount, visCols, visIdx } = ppResize;
       const setColW = (vc, wMm) => {
-        const rw = Math.max(5, Math.min(200, Math.round(wMm)));
+        const rw = Math.max(2, Math.min(200, Math.round(wMm * 10) / 10));
         cols[vc.ci].w = rw;
         const inp = body.querySelector(`[data-w="${vc.ci}"]`);
         if (inp) inp.value = rw;
         tbl.querySelectorAll(`[data-col="${CSS.escape(vc.k)}"]`).forEach(el => { el.style.width = rw + 'mm'; });
       };
       if (mode === 'col' && visIdx >= 0 && visIdx < visCols.length - 1) {
-        // 拖动两列之间的分隔线：只调整相邻两列（左列 +dx、右列 -dx），其余列与表格左右外边框完全不动
+        // 拖动两列之间的分隔线：调整相邻两列（最小可缩至 2mm），其余列与表格外边框不动
         const leftC = visCols[visIdx], rightC = visCols[visIdx + 1];
         const pairSum = leftC.startW + rightC.startW;
-        const wL = Math.max(5, Math.min(pairSum - 5, Math.round(leftC.startW + dx)));
-        const wR = pairSum - wL;
-        // 把所有列都写入整数宽度，确保松手重绘后左侧列宽数字与视觉完全一致
+        const wL = Math.max(2, Math.min(pairSum - 2, Math.round((leftC.startW + dx) * 10) / 10));
+        const wR = Math.round((pairSum - wL) * 10) / 10;
         visCols.forEach((vc, idx) => {
           if (idx === visIdx) setColW(vc, wL);
           else if (idx === visIdx + 1) setColW(vc, wR);
           else setColW(vc, vc.startW);
         });
-        const totalMm = visCols.reduce((s, vc) => s + (cols[vc.ci].w || vc.startW), 0);
+        const totalMm = Math.round(visCols.reduce((s, vc) => s + (cols[vc.ci].w || vc.startW), 0) * 10) / 10;
         tbox.style.width = totalMm + 'mm';
         if ($('#tpTableW')) $('#tpTableW').value = totalMm;
       }
       if ((mode === 'w' || mode === 'se') && visCols.length) {
-        // 拖动表格右边框：前 N-1 列全部锁定不动，只拉伸/收缩最后一列与表格总宽
-        const lastIdx = visCols.length - 1;
-        const prefixW = visCols.slice(0, lastIdx).reduce((s, vc) => s + vc.startW, 0);
-        const wLast = Math.max(5, Math.min(200, Math.round(visCols[lastIdx].startW + dx)));
-        const nw = Math.max(40, Math.min(300, prefixW + wLast));
-        setColW(visCols[lastIdx], nw - prefixW);
-        tbox.style.width = nw + 'mm';
+        // 拖动右下角或右边框整体缩放：支持将整个表格与所有列按比例继续缩小（最小总宽 20mm，单列最小 2mm），不再被前 N-1 列下限卡住
+        const minTotal = Math.max(20, visCols.length * 2);
+        const nw = Math.max(minTotal, Math.min(300, Math.round((startW + dx) * 10) / 10));
+        const origSum = visCols.reduce((s, vc) => s + vc.startW, 0) || startW;
+        let used = 0;
+        visCols.forEach((vc, idx) => {
+          const isLast = idx === visCols.length - 1;
+          const w = isLast
+            ? Math.max(2, Math.round((nw - used) * 10) / 10)
+            : Math.max(2, Math.round((vc.startW / origSum) * nw * 10) / 10);
+          used = Math.round((used + w) * 10) / 10;
+          setColW(vc, w);
+        });
+        const finalW = Math.round(visCols.reduce((s, vc) => s + (cols[vc.ci].w || 2), 0) * 10) / 10;
+        tbox.style.width = finalW + 'mm';
         tbl.style.tableLayout = 'fixed';
         tbl.style.width = '100%';
-        if ($('#tpTableW')) $('#tpTableW').value = nw;
+        if ($('#tpTableW')) $('#tpTableW').value = finalW;
       }
       if (mode === 'h' || mode === 'se') {
-        const rh = Math.max(4, Math.min(40, Math.round(((startH + dy) / rowCount) * 2) / 2));
+        const rh = Math.max(2.5, Math.min(40, Math.round(((startH + dy) / rowCount) * 10) / 10));
         const wrap = prevBox.querySelector('.slip-preprint');
         if (wrap) { wrap.classList.add('has-rh'); wrap.style.setProperty('--rh', rh + 'mm'); }
         if ($('#tpRowH')) $('#tpRowH').value = rh;
@@ -18777,7 +18786,7 @@ function printTplPage(body) {
   const drawBg = () => {
     $('#tpBgBox').innerHTML = `${bgSrc ? '<span class="badge green plain">已上传校准底图</span>' : '<span class="sub-t">可选：上传预印单据照片辅助预览对位（不打印）</span>'}<label class="btn sm">${ic('upload')}底图<input type="file" id="tpBg" accept="image/png,image/jpeg,image/webp" hidden></label>${bgSrc ? '<button class="btn sm danger-text" id="tpBgDel">清除底图</button>' : ''}`;
   };
-  body.addEventListener('input', e => { const x = e.target; if (x.closest && x.closest('#tpBoxEditor')) return; if (x.dataset.l != null) cols[+x.dataset.l].label = x.value.trim(); if (x.dataset.def != null) cols[+x.dataset.def].def = x.value.slice(0, 40); if (x.dataset.w != null) cols[+x.dataset.w].w = Math.max(0, Math.min(200, Math.round(+x.value || 0))); if (x.id !== 'tpKind') prev(); });
+  body.addEventListener('input', e => { const x = e.target; if (x.closest && x.closest('#tpBoxEditor')) return; if (x.dataset.l != null) cols[+x.dataset.l].label = x.value.trim(); if (x.dataset.def != null) cols[+x.dataset.def].def = x.value.slice(0, 40); if (x.dataset.w != null) cols[+x.dataset.w].w = Math.max(0, Math.min(200, Math.round((+x.value || 0) * 10) / 10)); if (x.id !== 'tpKind') prev(); });
   body.addEventListener('change', e => {
     const x = e.target;
     if (x.closest && x.closest('#tpBoxEditor')) return;

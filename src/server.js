@@ -11258,7 +11258,7 @@ function cleanTpl(t) {
   }).slice(0, 30)
     .map(c => ({
       k: c.k, label: str(c.label, 10), on: !!c.on,
-      w: Number.isFinite(+c.w) && +c.w >= 5 && +c.w <= 200 ? Math.round(+c.w) : 0,
+      w: Number.isFinite(+c.w) && +c.w >= 2 && +c.w <= 200 ? Math.round(+c.w * 10) / 10 : 0,
       al: ['left', 'center', 'right'].includes(c.al) ? c.al : '',
       ...(isCustomPrintCol(c.k) && str(c.def, 40) ? { def: str(c.def, 40) } : {})
     }));
@@ -11285,8 +11285,8 @@ function cleanTpl(t) {
   const compactHead = !!t.compactHead;
   const offsetX = Number.isFinite(+t.offsetX) ? Math.max(-30, Math.min(80, Math.round(+t.offsetX * 10) / 10)) : 0;
   const offsetY = Number.isFinite(+t.offsetY) ? Math.max(-30, Math.min(120, Math.round(+t.offsetY * 10) / 10)) : 0;
-  const rowH = Number.isFinite(+t.rowH) && +t.rowH >= 4 && +t.rowH <= 40 ? Math.round(+t.rowH * 10) / 10 : 0;
-  const tableW = Number.isFinite(+t.tableW) && +t.tableW >= 40 && +t.tableW <= 300 ? Math.round(+t.tableW * 10) / 10 : 0;
+  const rowH = Number.isFinite(+t.rowH) && +t.rowH >= 2.5 && +t.rowH <= 40 ? Math.round(+t.rowH * 10) / 10 : 0;
+  const tableW = Number.isFinite(+t.tableW) && +t.tableW >= 20 && +t.tableW <= 300 ? Math.round(+t.tableW * 10) / 10 : 0;
   const preprintBg = typeof t.preprintBg === 'string' && t.preprintBg.length <= 260000 && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(t.preprintBg) ? t.preprintBg : '';
   const pos = {};
   if (t.pos && typeof t.pos === 'object' && !Array.isArray(t.pos)) {
@@ -11320,7 +11320,7 @@ function cleanTpl(t) {
     }
   }
   return { shopAddress: str(t.shopAddress, 200), shopPhone: str(t.shopPhone, 80), title: str(t.title, 20), header: str(t.header, 300), footer: str(t.footer, 300), signs: str(t.signs, 100),
-    fontSize: Math.min(24, Math.max(10, size)), paper, paperW, pinCropLeft, marginTop, marginRight, marginBottom, marginLeft, font, boldBody, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, normalPageRows, repeatHeader, headerAlign, metaCols, compactHead, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes, upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
+    fontSize: Math.min(24, Math.max(7, size)), paper, paperW, pinCropLeft, marginTop, marginRight, marginBottom, marginLeft, font, boldBody, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, normalPageRows, repeatHeader, headerAlign, metaCols, compactHead, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes, upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
 }
 // Product categories use canonical slash-separated paths; no IDs or inventory migration.
 function categoryName(raw,allowEmpty=false){

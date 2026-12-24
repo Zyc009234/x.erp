@@ -89,13 +89,19 @@ test('Server persists pinCropLeft in print template settings without stripping',
       kind: 'out',
       tpl: {
         paper: 'half', paperW: 241, pinCropLeft: 12,
-        marginTop: 6, font: 'song', fontSize: 12,
+        marginTop: 6, font: 'song', fontSize: 8,
+        rowH: 3.0, tableW: 28.5,
+        cols: [{ k: 'sku', label: '款号', on: true, w: 3.5, al: 'left' }],
         preprint: false,
       },
     });
     const saved = putRes.printTpl?.out || (await h.ok('GET', '/api/data')).settings?.printTpl?.out;
     assert.equal(saved.pinCropLeft, 12, 'pinCropLeft=12 must persist');
     assert.equal(saved.paperW, 241, 'paperW=241 must persist');
+    assert.equal(saved.fontSize, 8, 'fontSize down to 7/8 must persist');
+    assert.equal(saved.rowH, 3, 'rowH down to 2.5/3.0 must persist');
+    assert.equal(saved.tableW, 28.5, 'tableW down to 20/28.5 must persist');
+    assert.equal(saved.cols[0].w, 3.5, 'col width down to 2/3.5 must persist');
   } finally {
     await h.close();
   }
