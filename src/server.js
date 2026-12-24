@@ -7144,8 +7144,10 @@ function payGrainDoc(ctx, id, noTx=false) {
     const b = ctx.body || {};
     const unpaid = round2(Math.max(0, o.totalAmount - (o.settlementReduction || 0) - (o.paid || 0)));
     const amount = round2(Number(b.amount));
+    const roundMode = str(b.roundMode, 16);
     const roundOff = b.roundOff != null && b.roundOff !== '' ? round2(Number(b.roundOff)) : 0;
     if (!Number.isFinite(roundOff) || roundOff < 0) fail('抹零金额不能为负数');
+    if (roundOff > 0) validateRuleRoundOff(unpaid, roundOff, roundMode);
     if (!(amount > 0) || round2(amount + roundOff) > unpaid + 0.001) fail(`结算金额与抹零之和需在 0 ~ ${unpaid} 之间`);
     const acct = pickAccount(b);
     o.paid = round2((o.paid || 0) + amount);
@@ -11099,14 +11101,30 @@ route('POST', '/api/statements/mark-reconciled', ctx => tx(() => {
   return { ok: true, updated, undo, reconciledAt: undo ? '' : nowStr };
 }), { perm: ctx => ctx.body?.undo ? 'finance' : 'inv.print' });
 
-// #130 通用自动抹零计算辅助（支持按分/按角/按元自动计算抹零金额，用于粮食收购支付与运输结算）
+// #130 H12：通用自动抹零计算辅助（严格按分整数计算；金额不大于抹零单位时禁止自动抹成 0）
 function calcAutoRoundOff(dueAmount, mode) {
   const due = round2(Number(dueAmount) || 0);
-  if (due <= 0) return { payable: 0, roundOff: 0 };
-  if (mode === 'yuan') { const p = Math.floor(due); return { payable: p, roundOff: round2(due - p) }; }
-  if (mode === 'jiao') { const p = Math.floor(due * 10) / 10; return { payable: round2(p), roundOff: round2(due - p) }; }
-  if (mode === 'ten') { const p = Math.floor(due / 10) * 10; return { payable: round2(p), roundOff: round2(due - p) }; }
-  return { payable: due, roundOff: 0 };
+  const dueCents = Math.round(due * 100);
+  if (dueCents <= 0) return { payable: 0, roundOff: 0 };
+  const unitCents = mode === 'jiao' ? 10 : mode === 'yuan' ? 100 : mode === 'ten' ? 1000 : 0;
+  if (!unitCents || dueCents <= unitCents) return { payable: due, roundOff: 0 };
+  const remCents = dueCents % unitCents;
+  return { payable: round2((dueCents - remCents) / 100), roundOff: round2(remCents / 100) };
+}
+function validateRuleRoundOff(dueAmount, roundOff, roundMode) {
+  const ro = round2(Number(roundOff) || 0);
+  if (ro <= 0) return;
+  if (roundMode === 'none') fail('已选择不抹零（roundMode=none），抹零金额必须为 0');
+  if (roundMode && ['jiao', 'yuan', 'ten'].includes(roundMode)) {
+    const calc = calcAutoRoundOff(dueAmount, roundMode);
+    if (calc.roundOff <= 0) fail(`当前未结金额 ¥${round2(dueAmount)} 不大于抹零单位，不能抹零`);
+    if (ro > calc.roundOff + 0.0001) fail(`抹零金额 ¥${ro} 超过规则允许的最大尾数 ¥${calc.roundOff}`);
+    return;
+  }
+  const allowed = ['jiao', 'yuan', 'ten'].map(m => calcAutoRoundOff(dueAmount, m).roundOff).filter(v => v > 0);
+  if (!allowed.some(v => Math.abs(v - ro) < 0.001)) {
+    fail(`抹零金额 ¥${ro} 不符合按角/按元/按十元自动抹零规则（允许尾数：${allowed.length ? allowed.map(v => '¥' + v.toFixed(2)).join(' / ') : '无'}）`);
+  }
 }
 route('POST', '/api/grain/round-off-preview', ctx => {
   const b = ctx.body || {};
@@ -11119,9 +11137,18 @@ route('POST', '/api/farm-logs/sync-payroll', ctx => tx(() => {
   const farmLogId = str(b.farmLogId, 64);
   const log = get('farmLogs', farmLogId) || fail('农事记录不存在', 404);
   assertStoreAllowed(ctx, log.storeId || DEFAULT_WH, '农事记录');
-  if (log.draft) fail('农事草稿尚未提交确认，不能回写工资', 409);
+  if (log.draft || (log.status && !['正常', '已确认', '已审核', '已完成'].includes(log.status)) || (log.approval?.state && log.approval.state !== 'approved')) {
+    fail('农事记录尚未审核确认或已作废，不能回写工资', 409);
+  }
   const updates = Array.isArray(b.workers) ? b.workers : [];
   if (!updates.length) fail('请提供需要回写的用工工资明细');
+  const linkedAtt = log.attendanceId ? get('attendance', log.attendanceId) : null;
+  if (linkedAtt) {
+    if (ctx.user.role !== 'admin' && !ctx.perms.has('hr')) fail('修改关联考勤记录需要人事(hr)权限', 403);
+    const hasForeignEmp = updates.some(u => str(u.employeeId, 64) && str(u.employeeId, 64) !== linkedAtt.empId);
+    const hasOwnerEmp = updates.some(u => str(u.employeeId, 64) === linkedAtt.empId);
+    if (hasForeignEmp && !hasOwnerEmp) fail('回写员工与关联考勤记录归属员工不一致，禁止覆盖他人考勤', 400);
+  }
   const workers = Array.isArray(log.workers) ? log.workers : [];
   const seenKeys = new Set();
   let changed = 0;
@@ -11157,15 +11184,15 @@ route('POST', '/api/farm-logs/sync-payroll', ctx => tx(() => {
   log.laborRate = totalHours > 0 ? round2(totalLabor / totalHours) : 0;
   put('farmLogs', log);
   let attendanceUpdated = false;
-  if (log.attendanceId) {
-    const att = get('attendance', log.attendanceId);
-    if (att) {
-      if (list('payrolls').some(p => p.status === '已发放' && payrollCoversDate(p, att.date) && (p.items || []).some(i => i.empId === att.empId))) {
-        fail('关联考勤对应月份工资单已发放锁定，不能回写修改', 409);
-      }
-      att.bonus = totalLabor;
-      att.overtime = totalOt;
-      put('attendance', att);
+  if (linkedAtt) {
+    if (list('payrolls').some(p => p.status === '已发放' && payrollCoversDate(p, linkedAtt.date) && (p.items || []).some(i => i.empId === linkedAtt.empId))) {
+      fail('关联考勤对应月份工资单已发放锁定，不能回写修改', 409);
+    }
+    const ownerWorkers = workers.filter(w => w.employeeId === linkedAtt.empId);
+    if (ownerWorkers.length) {
+      linkedAtt.bonus = round2(ownerWorkers.reduce((s, w) => s + (Number(w.wage) || 0), 0));
+      linkedAtt.overtime = round2(ownerWorkers.reduce((s, w) => s + (Number(w.overtimeHours) || 0), 0));
+      put('attendance', linkedAtt);
       attendanceUpdated = true;
     }
   }
@@ -11901,15 +11928,18 @@ function resolvePrefixMajorCat(leafName, existingTops, allowStandardSeed = true)
 function rehomeCategoriesByPrefix(ctx) {
   const b = ctx.body || {};
   const dryRun = !!b.dryRun;
+  const mergeConflicts = !!b.mergeConflicts;
   const s = getMeta('settings', {});
   const products = list('products');
   const existingRaw = [...(s.categories || []), ...products.map(p => p.category).filter(Boolean)];
   const legacy = new Set(existingRaw);
   const existingPaths = categoryPaths(existingRaw, legacy);
+  const existingSet = new Set(existingPaths);
   const existingTops = [...new Set(existingPaths.map(v => String(v || '').split('/')[0].trim()).filter(Boolean))];
   const mapping = new Map();
   const autoCreatedParents = new Set();
   const skippedTooDeep = [];
+  const conflicts = [];
   for (const pth of existingPaths) {
     if (pth.includes('/')) continue;
     const hit = resolvePrefixMajorCat(pth, [...existingTops, ...autoCreatedParents], true);
@@ -11921,7 +11951,13 @@ function rehomeCategoriesByPrefix(ctx) {
       skippedTooDeep.push({ from: pth, targetParent: hit.top, reason: '迁移后将超过 3 级分类上限，请先人工整理子分类' });
       continue;
     }
-    mapping.set(pth, `${hit.top}/${pth}`);
+    const targetRoot = `${hit.top}/${pth}`;
+    const conflictTargets = [targetRoot, ...desc.map(d => `${hit.top}/${d}`)].filter(t => existingSet.has(t));
+    if (conflictTargets.length && !mergeConflicts) {
+      conflicts.push({ from: pth, to: targetRoot, existingTargets: conflictTargets, reason: '目标大类下已存在同名分类，默认跳过（勾选「合并同名冲突」后才会合并）' });
+      continue;
+    }
+    mapping.set(pth, targetRoot);
     for (const d of desc) mapping.set(d, `${hit.top}/${d}`);
     if (hit.autoCreateParent && !existingTops.includes(hit.top)) autoCreatedParents.add(hit.top);
   }
@@ -11930,7 +11966,7 @@ function rehomeCategoriesByPrefix(ctx) {
     affectedProducts: products.filter(p => p.category === from).length,
   }));
   if (dryRun || !mappings.length) {
-    return { dryRun, count: mappings.length, mappings, skippedTooDeep, autoCreatedParents: [...autoCreatedParents], affectedProducts: mappings.reduce((a, x) => a + x.affectedProducts, 0) };
+    return { dryRun, count: mappings.length, mappings, skippedTooDeep, conflicts, autoCreatedParents: [...autoCreatedParents], affectedProducts: mappings.reduce((a, x) => a + x.affectedProducts, 0) };
   }
   const remappedCats = existingPaths.map(c => mapping.get(c) || c);
   const nextCats = categoryPaths([...remappedCats, ...autoCreatedParents], legacy);
@@ -11941,8 +11977,8 @@ function rehomeCategoriesByPrefix(ctx) {
     }
     s.categories = nextCats; setMeta('settings', s);
   });
-  audit(ctx, '存量分类按编码前缀归位', `归位 ${mappings.length} 个分类，更新 ${prodChanged} 个商品`);
-  return { dryRun: false, count: mappings.length, mappings, skippedTooDeep, autoCreatedParents: [...autoCreatedParents], affectedProducts: prodChanged, categories: nextCats };
+  audit(ctx, '存量分类按编码前缀归位', `归位 ${mappings.length} 个分类，更新 ${prodChanged} 个商品${conflicts.length ? `，跳过冲突 ${conflicts.length} 个` : ''}`);
+  return { dryRun: false, count: mappings.length, mappings, skippedTooDeep, conflicts, autoCreatedParents: [...autoCreatedParents], affectedProducts: prodChanged, categories: nextCats };
 }
 
 function importCategories(ctx) {
@@ -11995,7 +12031,7 @@ function importCategories(ctx) {
     }
     let autoMounted = false, autoCreatedParent = false;
     if (autoMountPrefix && !normalized.includes('/')) {
-      const hit = resolvePrefixMajorCat(normalized, [...existingTops, ...fileTops, ...autoCreatedParents], true);
+      const hit = resolvePrefixMajorCat(normalized, [...fileTops, ...existingTops, ...autoCreatedParents], true);
       if (hit) {
         normalized = `${hit.top}/${normalized}`;
         autoMounted = true;
@@ -15248,9 +15284,9 @@ route('POST', '/api/invoices/parse-attachment', ctx => {
   const no20M = clean.match(/(?:发票号码|Invoice\s*No\.?)\s*[:：]?\s*(\d{20})/i);
   const no8M = clean.match(/(?:发票号码|Invoice\s*No\.?)\s*[:：]?\s*(\d{8})/i);
   const dateM = clean.match(/(?:开票日期|Date)\s*[:：]?\s*(\d{4})[年\-/](\d{1,2})[月\-/](\d{1,2})/i);
-  // M07：优先匹配「价税合计」，避免被「不含税合计」截胡
-  const amtTotalM = clean.match(/价税合计[^\d¥￥]{0,40}[¥￥]\s*([\d,]+\.\d{2})/i);
-  const amtFallbackM = amtTotalM || clean.match(/(?:合\s*计|Total)[^\d¥￥]{0,40}[¥￥]\s*([\d,]+\.\d{2})/i);
+  // M07：优先匹配「价税合计」（支持 PDF 断字/空格/换行，如「价 税\n合 计」），避免被「不含税合计」截胡
+  const amtTotalM = clean.match(/价\s*税\s*合\s*计[\s\S]{0,60}?[¥￥]\s*([\d,]+\.\d{2})/i);
+  const amtFallbackM = amtTotalM || clean.match(/(?:合\s*计|Total)[\s\S]{0,40}?[¥￥]\s*([\d,]+\.\d{2})/i);
   const invCode = codeM ? codeM[1] : '';
   const invNo = no20M ? no20M[1] : (no8M ? no8M[1] : '');
   const date = dateM ? `${dateM[1]}-${String(dateM[2]).padStart(2, '0')}-${String(dateM[3]).padStart(2, '0')}` : '';
@@ -15715,8 +15751,10 @@ route('POST', '/api/grain-transports/:id/pay', ctx => tx(() => {
   if (!['已审核','部分结算'].includes(o.status)) fail('请先审核运输单后再支付给司机');
   const left = round2((o.totalFee || 0) - (o.paid || 0) - (o.roundOff || 0));
   if (!(left > 0)) fail('该运输单已结清，无需重复支付');
+  const roundMode = str(b.roundMode, 16);
   const roundOffAmt = round2(Math.max(0, Number(b.roundOff ?? b.writeOff ?? 0)));
   if (!Number.isFinite(roundOffAmt) || roundOffAmt < 0) fail('抹零金额不正确');
+  if (roundOffAmt > 0) validateRuleRoundOff(left, roundOffAmt, roundMode);
   const amt = b.amount != null && b.amount !== '' ? round2(Number(b.amount)) : round2(Math.max(0, left - roundOffAmt));
   if (!Number.isFinite(amt) || amt < 0) fail('实付金额不能为负');
   const settled = round2(amt + roundOffAmt);

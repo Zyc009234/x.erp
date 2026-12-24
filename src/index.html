@@ -6479,7 +6479,8 @@ function stExport() {
       const stkDateLbl = a.kind === 'purchase' ? '入库日期' : '出库日期';
       rows.push([], [`${a.title}（${a.currency}）`], [ordDateLbl, stkDateLbl, '单号', '关联单号', '摘要', '增加', '减少', '账面余额', '收款状态', '订单币种', '订单已收/已付', '订单未结金额', '收款日期', '开票状态', '发票号码']);
       rows.push(['', '', '', '', a.filtered ? '账面期初余额（全量）' : '期初余额', '', '', a.open.toFixed(2), '', '', '', '', '', '', '']);
-      for (const e of a.ev) {
+      const accEv = (a.ev || []).filter(e => !e.orderId || matchRec(e.orderKind || a.kind, e.orderId));
+      for (const e of accEv) {
         const showAmt = !!(e.payMeta && !seenAccNos.has(e.no));
         if (e.payMeta) seenAccNos.add(e.no);
         rows.push([e.orderDate || e.date, e.stockDate || '', e.no, e.refNo || '', e.text, e.add ? e.add.toFixed(2) : '', e.sub ? e.sub.toFixed(2) : '', e.bal.toFixed(2), e.payMeta ? e.payMeta.label : '', e.payMeta ? (e.payMeta.currency || a.currency) : '', showAmt ? e.payMeta.paid.toFixed(2) : '', showAmt ? e.payMeta.unpaid.toFixed(2) : '', e.payMeta ? e.payMeta.paidDate : '', e.invMeta ? e.invMeta.label : '', e.invMeta ? e.invMeta.invNoText : '']);
@@ -6487,9 +6488,10 @@ function stExport() {
       if (a.filtered) rows.push(['', '', '', '', '筛选明细汇总', a.filteredAdd.toFixed(2), '', '', '', a.currency, a.filteredPaid.toFixed(2), a.filteredUnpaid.toFixed(2), '', '', '']);
       rows.push(['', '', '', '', a.filtered ? '账面期末余额（全量）' : '期末余额', '', '', a.close.toFixed(2), '', '', '', '', '', '', '']);
     }
-    if (d.repairLines && d.repairLines.length) {
+    const expRepairs = (d.repairLines || []).filter(r => matchRec('repair', r.id));
+    if (expRepairs.length) {
       rows.push([], ['维修工单费用明细'], ['日期', '工单号', '设备', '服务项明细', '配件费', '服务/维修费', '工时费', '其他费', '应收合计', '已收', '未收', '收款状态', '收款日期']);
-      for (const r of d.repairLines) rows.push([r.date, r.no, r.deviceName || '', (r.serviceItems || []).map(s => s.name + ':' + (+s.amount || 0).toFixed(2)).join('；'), (+r.partsTotal || 0).toFixed(2), (+r.serviceTotal || 0).toFixed(2), (+r.laborFee || 0).toFixed(2), (+r.otherFee || 0).toFixed(2), (+r.totalAmount || 0).toFixed(2), (+r.paid || 0).toFixed(2), r.payMeta ? r.payMeta.unpaid.toFixed(2) : '0.00', r.payMeta ? r.payMeta.label : '', r.payMeta ? r.payMeta.paidDate : '']);
+      for (const r of expRepairs) rows.push([r.date, r.no, r.deviceName || '', (r.serviceItems || []).map(s => s.name + ':' + (+s.amount || 0).toFixed(2)).join('；'), (+r.partsTotal || 0).toFixed(2), (+r.serviceTotal || 0).toFixed(2), (+r.laborFee || 0).toFixed(2), (+r.otherFee || 0).toFixed(2), (+r.totalAmount || 0).toFixed(2), (+r.paid || 0).toFixed(2), r.payMeta ? r.payMeta.unpaid.toFixed(2) : '0.00', r.payMeta ? r.payMeta.label : '', r.payMeta ? r.payMeta.paidDate : '']);
     }
     const g=grainStatement(ui.stName,ui.stFrom,ui.stTo);
     const gRows = (g.rows || []).map(r => ({ ...r, payMeta: _payMeta('grain', r) })).filter(r => _matchPay(r.payMeta, payFilter));
@@ -7983,7 +7985,7 @@ function nlManage(k) {
   <div class="m-body"><p class="sub-t" style="margin-bottom:10px">改名会把该${c.what}下的${c.thing}一起改过去；单条删除${c.what}后，原来的${c.thing}变成「${c.none}」，${c.thing}本身不会删除。${none ? `目前有 ${none} ${c.unit}${c.none}。` : ''}${c.parent?' 最多三级（例如：电子产品/手机/智能手机）；批量删除会保护已被商品引用或含未勾选子分类的条目。':''}</p>
   <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">${c.parent ? `<select class="select" id="nlParent" style="width:180px"><option value="">顶级分类</option>${catParentChoices(listData).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select>` : ''}<input class="select" style="flex:1;min-width:180px" id="nlNew" placeholder="${c.ph}" maxlength="40"><button class="btn primary" data-act="nlAdd" data-id="${k}">${ic('plus')}新增${c.what}</button></div>
   ${c.parent ? `<div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap;align-items:center"><button class="btn sm" id="nlCatTpl">${ic('download')}下载分类模板</button><label class="btn sm" id="nlCatImp">${ic('upload')}批量导入<input type="file" id="nlCatImpFile" accept=".xlsx,.xls,.csv,.txt" hidden></label><button class="btn sm danger-text" id="nlBatchDel" disabled>批量删除 (0)</button></div>
-  <details style="margin-bottom:12px"><summary class="sub-t" style="cursor:pointer;user-select:none">行业预设与旧分类迁移工具（可选）</summary><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn sm" id="nlSeed33">导入工矿物资 33 大类预设</button><button class="btn sm" id="nlMigLegacy">旧编码分类归并迁移</button></div></details>` : ''}
+  <details style="margin-bottom:12px"><summary class="sub-t" style="cursor:pointer;user-select:none">行业预设与旧分类迁移工具（可选）</summary><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn sm" id="nlSeed33">导入工矿物资 33 大类预设</button><button class="btn sm" id="nlMigLegacy">旧编码分类归并迁移</button><button class="btn sm" id="nlRehomePrefix">按编码前缀归位</button></div></details>` : ''}
   <div class="table-wrap"><table class="tbl"><thead><tr>${c.parent ? '<th style="width:36px;text-align:center"><input type="checkbox" id="nlAllChk" title="全选"></th>' : ''}<th>${c.what}名称（可直接修改后点改名）</th><th class="num" style="width:80px">${c.cnt}</th><th style="width:120px">操作</th></tr></thead><tbody>${rows || `<tr><td colspan="${c.parent ? 4 : 3}" class="sub-t" style="text-align:center;padding:20px">还没有${c.what}</td></tr>`}</tbody></table></div></div>
   <div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`);
   $('#nlNew').onkeydown = e => { if (e.key === 'Enter') nlAdd(k); };
@@ -8004,6 +8006,25 @@ function nlManage(k) {
     };
     document.querySelectorAll('.nl-chk').forEach(x => { x.onchange = syncBatchSel; });
     if ($('#nlCatTpl')) $('#nlCatTpl').onclick = () => downloadCatTemplate();
+    if ($('#nlRehomePrefix')) $('#nlRehomePrefix').onclick = async () => {
+      try {
+        const pre = await api('POST', '/api/categories/rehome-by-prefix', { dryRun: true });
+        if (!pre.count && !(pre.conflicts || []).length) return toast('当前没有需要按编码前缀归位的顶层分类', 'info');
+        const conflictNote = (pre.conflicts || []).length ? `\n存在 ${pre.conflicts.length} 个同名目标冲突（默认跳过，不自动合并）` : '';
+        const deepNote = (pre.skippedTooDeep || []).length ? `\n另有 ${pre.skippedTooDeep.length} 个超过 3 级上限已跳过` : '';
+        if (!pre.count && (pre.conflicts || []).length) {
+          confirmBox(`检测到 ${pre.conflicts.length} 个同名分类冲突（如 ${pre.conflicts[0].from} → ${pre.conflicts[0].to}）。是否显式合并冲突并归位？`, async () => {
+            const res = await api('POST', '/api/categories/rehome-by-prefix', { dryRun: false, mergeConflicts: true });
+            await reload(); render(); toast(`已合并归位 ${res.count} 个分类，更新 ${res.affectedProducts} 个商品`); nlManage('cat');
+          }, { title: '合并同名分类冲突', danger: true, okText: '确认合并' });
+          return;
+        }
+        confirmBox(`预计归位 ${pre.count} 个顶层编码分类，影响 ${pre.affectedProducts} 个商品。${conflictNote}${deepNote}\n确认执行按编码前缀归位吗？`, async () => {
+          const res = await api('POST', '/api/categories/rehome-by-prefix', { dryRun: false, mergeConflicts: false });
+          await reload(); render(); toast(`归位完成：处理 ${res.count} 个分类，更新 ${res.affectedProducts} 个商品`); nlManage('cat');
+        }, { title: '按编码前缀归位', danger: false, okText: '确认归位' });
+      } catch (err) { toast(err.message || '归位失败', 'error'); }
+    };
     if ($('#nlCatImpFile')) $('#nlCatImpFile').onchange = async e => {
       const file = e.target.files?.[0];
       e.target.value = '';
@@ -16564,6 +16585,22 @@ function pageContracts() {
   };
   $('#ctAddBtn').onclick = () => openCt(null);
   if(ui.ctOpenId){const target=byId(rows,ui.ctOpenId);delete ui.ctOpenId;if(target)openCt(target);else toast('合同已保存，请刷新合同台账后查看','info');}
+  ctBody.addEventListener('click', e => {
+    const cf = e.target.closest('[data-ct-files]'); if (cf) { const r = byId(rows, cf.dataset.ctFiles); if (r) docFilesModal('合同附件 · ' + r.no, `/api/contracts/${encodeURIComponent(r.id)}/files`, r.files || []); return; }
+    const a = e.target.closest('[data-ct-ed]'); if (a) openCt(byId(rows, a.dataset.ctEd));
+    const b = e.target.closest('[data-ct-del]'); if (b) confirmBox('确定删除这份合同吗？', () => mutate('DELETE', '/api/contracts/' + b.dataset.ctDel, undefined, '合同已删除'));
+    const p = e.target.closest('[data-ct-pr]');
+    if (p) {
+      const r = byId(rows, p.dataset.ctPr); if (!r) return;
+      const tpl = r.tplId ? byId(tpls, r.tplId) : null;
+      const layout = { ...(tpl?.layout || {}), ...(r.layout || {}) };
+      const titleText = layout.headerTitle || r.title;
+      printFrame(r.no, `<div class="s-title"><h1>${esc(titleText)}</h1><div class="s-head">合同编号：${esc(r.no)} · 签订日期：${r.date}</div></div><div style="margin-top:16px">${renderContractContentHtml(r.content || '', layout)}</div>${contractSignBankBlock(r)}`, 'a4');
+    }
+  });
+}
+
+// #135 通用单据附件弹窗（供合同管理、发票管理等页面共用）
 function docFilesModal(title, baseUrl, files, onReload) {
   const maxMB=/^\/api\/contracts\/[^/]+\/files$/.test(baseUrl)?20:2;
   const draw = list => {
@@ -16607,20 +16644,6 @@ function docFilesModal(title, baseUrl, files, onReload) {
     };
   };
   draw(files || []);
-}
-  ctBody.addEventListener('click', e => {
-    const cf = e.target.closest('[data-ct-files]'); if (cf) { const r = byId(rows, cf.dataset.ctFiles); if (r) docFilesModal('合同附件 · ' + r.no, `/api/contracts/${encodeURIComponent(r.id)}/files`, r.files || []); return; }
-    const a = e.target.closest('[data-ct-ed]'); if (a) openCt(byId(rows, a.dataset.ctEd));
-    const b = e.target.closest('[data-ct-del]'); if (b) confirmBox('确定删除这份合同吗？', () => mutate('DELETE', '/api/contracts/' + b.dataset.ctDel, undefined, '合同已删除'));
-    const p = e.target.closest('[data-ct-pr]');
-    if (p) {
-      const r = byId(rows, p.dataset.ctPr); if (!r) return;
-      const tpl = r.tplId ? byId(tpls, r.tplId) : null;
-      const layout = { ...(tpl?.layout || {}), ...(r.layout || {}) };
-      const titleText = layout.headerTitle || r.title;
-      printFrame(r.no, `<div class="s-title"><h1>${esc(titleText)}</h1><div class="s-head">合同编号：${esc(r.no)} · 签订日期：${r.date}</div></div><div style="margin-top:16px">${renderContractContentHtml(r.content || '', layout)}</div>${contractSignBankBlock(r)}`, 'a4');
-    }
-  });
 }
 
 /* ================= #21 工程结算（人工费 + 商品材料扣库存 + 杂项费用） ================= */
@@ -17178,21 +17201,33 @@ function invModal(id) {
       if ($('#ivAutoHint')) $('#ivAutoHint').textContent = `已挂接「${f.name}」（自动识别失败，保存时仍会上传附件）`;
     }
   };
+  let savedInvId = x ? x.id : '';
   const doSubmitInv = async (body, linksToSend, extra = {}) => {
     ui.finTab = 'inv';
     try {
-      const res = await api(x ? 'PUT' : 'POST', '/api/invoices' + (x ? '/' + x.id : ''), { ...body, ...extra });
+      const targetId = savedInvId || (x ? x.id : '');
+      const res = targetId && savedInvId && !x
+        ? { id: savedInvId, retriedFilesOnly: true }
+        : await api(x ? 'PUT' : 'POST', '/api/invoices' + (x ? '/' + x.id : ''), { ...body, ...extra });
+      if (res?.id) savedInvId = res.id;
+      const failedFiles = [];
       const uploadErrors = [];
-      if (res?.id && pendingInvFiles.length) {
+      if (savedInvId && pendingInvFiles.length) {
         for (const pf of pendingInvFiles) {
-          try { await api('POST', `/api/invoices/${res.id}/files`, pf); }
-          catch (upErr) { uploadErrors.push(`${pf.name}: ${upErr.message || '上传失败'}`); }
+          try { await api('POST', `/api/invoices/${savedInvId}/files`, pf); }
+          catch (upErr) { failedFiles.push(pf); uploadErrors.push(`${pf.name}: ${upErr.message || '上传失败'}`); }
         }
         pendingInvFiles.length = 0;
+        pendingInvFiles.push(...failedFiles);
       }
-      await reload(); closeModal(); render();
-      if (uploadErrors.length) toast(`发票已保存，但附件上传失败（${uploadErrors.join('；')}），请在发票列表点「附件」重试`, 'error');
-      else toast(res && res.appended ? '已将所选订单追加关联到已有发票（未重复新建）' : (x ? '发票已更新' : '发票已登记'));
+      await reload(); render();
+      if (uploadErrors.length) {
+        if ($('#ivAutoHint')) $('#ivAutoHint').textContent = `发票已保存，${failedFiles.length} 个附件上传失败，点击保存可仅重试失败附件`;
+        toast(`发票已保存，但 ${failedFiles.length} 个附件上传失败（${uploadErrors.join('；')}），可再次点保存仅重试失败附件`, 'error');
+        return;
+      }
+      closeModal();
+      toast(res && res.retriedFilesOnly ? '失败附件重试上传成功' : (res && res.appended ? '已将所选订单追加关联到已有发票（未重复新建）' : (x ? '发票已更新' : '发票已登记')));
     } catch (e) {
       if (!x && e?.data?.code === 'INVOICE_DUPLICATE_SAME_PARTY' && e.data.existingInvoice && linksToSend.length) {
         const ex = e.data.existingInvoice;
@@ -17493,6 +17528,7 @@ function pageEmployees() {
       <input id="prStart" type="date" class="select" style="width:136px;display:none" value="${weekStart}">
       <input id="prEnd" type="date" class="select" style="width:136px;display:none" value="${td}">
       <select id="prCur" class="select" style="width:98px"><option value="">全部币种</option><option value="CNY">CNY 人民币</option><option value="PHP">PHP 菲币</option></select>
+      ${can('hr') ? `<button class="btn" id="prSyncFarmBtn">核对 / 回写农事用工</button>` : ''}
       <button class="btn primary" id="prGenBtn">${ic('plus')}生成 / 刷新工资表</button></div></div><div class="card-body">
       ${pays.length ? pays.map(p => {
         const cur = p.currency || 'CNY', pTitle = p.periodLabel || p.month;
@@ -17522,6 +17558,38 @@ function pageEmployees() {
       $('#prStart').style.display = m === 'month' ? 'none' : '';
       $('#prEnd').style.display = m === 'month' ? 'none' : '';
       if (m === 'week') { $('#prStart').value = weekStart; $('#prEnd').value = td; }
+    };
+    if ($('#prSyncFarmBtn')) $('#prSyncFarmBtn').onclick = () => {
+      const logs = (db.farmLogs || []).filter(l => !l.draft && (!l.status || ['正常', '已确认', '已审核', '已完成'].includes(l.status)) && (!l.approval?.state || l.approval.state === 'approved'));
+      if (!logs.length) return toast('当前没有已审核确认的农事用工记录可回写', 'info');
+      openModal(modalHead('核对 / 回写农事用工到工资与考勤') + `<div class="m-body">
+        <div class="field"><label>选择已确认农事记录</label><select class="select" id="sfLogSel">${logs.map(l => `<option value="${esc(l.id)}">${esc(l.date)} · ${esc(l.task || l.no || l.id)}（人工 ¥${num(l.laborCost || 0)}）</option>`).join('')}</select></div>
+        <div id="sfWorkersBox" style="margin-top:10px"></div>
+      </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="sfSubmit">确认回写</button></div>`, 'md');
+      const renderWorkers = () => {
+        const log = logs.find(x => x.id === $('#sfLogSel').value);
+        const ws = (log?.workers && log.workers.length) ? log.workers : [{ employeeId: '', name: log?.owner || '', hours: log?.laborHours || 0, overtimeHours: 0, wage: log?.laborCost || 0 }];
+        $('#sfWorkersBox').innerHTML = ws.map((w, i) => `<div style="display:grid;grid-template-columns:1.2fr .8fr .8fr 1fr;gap:6px;margin-bottom:6px">
+          <input class="input sf-name" data-emp="${esc(w.employeeId || '')}" value="${esc(w.name || '')}" placeholder="姓名">
+          <input class="input sf-hours" type="number" step="0.5" min="0" value="${num(w.hours || 0)}" placeholder="工时">
+          <input class="input sf-ot" type="number" step="0.5" min="0" value="${num(w.overtimeHours || 0)}" placeholder="加班">
+          <input class="input sf-wage" type="number" step="0.01" min="0" value="${num(w.wage || 0)}" placeholder="工资">
+        </div>`).join('');
+      };
+      renderWorkers();
+      $('#sfLogSel').onchange = renderWorkers;
+      $('#sfSubmit').onclick = async () => {
+        const names = [...document.querySelectorAll('.sf-name')];
+        const hours = [...document.querySelectorAll('.sf-hours')];
+        const ots = [...document.querySelectorAll('.sf-ot')];
+        const wages = [...document.querySelectorAll('.sf-wage')];
+        const workers = names.map((el, i) => ({ employeeId: el.dataset.emp || '', name: el.value.trim(), hours: +hours[i].value || 0, overtimeHours: +ots[i].value || 0, wage: +wages[i].value || 0 })).filter(w => w.employeeId || w.name);
+        try {
+          const r = await api('POST', '/api/farm-logs/sync-payroll', { farmLogId: $('#sfLogSel').value, workers });
+          await reload(); closeModal(); render();
+          toast(`已回写农事用工 ${r.changed} 人，人工合计 ¥${num(r.laborCost)}${r.attendanceUpdated ? '（已同步考勤）' : ''}`);
+        } catch (err) { toast(err.message || '回写失败', 'error'); }
+      };
     };
     $('#prMode').onchange = syncPrMode;
     $('#prGenBtn').onclick = () => {
@@ -17699,17 +17767,21 @@ function customerContributionData() {
   sales.forEach(o => { const r = R(o.customerId); r.orders++; r.sales += orderTotal(o); r.cost += orderCost(o); r.received += o.received || 0; });
   returns.forEach(o => { const r = R(o.customerId); r.returns++; r.ret += orderTotal(o); r.retCost += orderCost(o); });
   if (includeSvc) {
-    (db.engJobs || []).filter(j => !['已作废', '已取消'].includes(j.status) && j.customerId && (!cid || j.customerId === cid)).forEach(j => {
+    (db.engJobs || []).filter(j => !['已作废', '已取消'].includes(j.status) && j.customerId && (!cid || j.customerId === cid) && (!personal || isMyRptOrder(j)) && (!who || whoOf(j, 'handler') === who)).forEach(j => {
       const d = j.date || (j.createdAt || '').slice(0, 10); if (d < from || d > to) return;
       const r = R(j.customerId); r.svcOrders++;
-      r.svcRev += +(j.totalAmount ?? j.amount ?? 0);
-      r.svcCost += sum(j.items || [], i => (+i.qty || 0) * (+i.cost || 0)) + (+j.laborCost || 0) + (+j.otherCost || 0);
+      const cur = j.currency || 'CNY';
+      const toSalesCur = v => typeof convertCurrency === 'function' ? convertCurrency(v, cur, salesCurrency()) : v;
+      r.svcRev += toSalesCur(+(j.totalAmount ?? j.amount ?? 0));
+      if (canCost()) r.svcCost += toSalesCur(sum(j.items || [], i => (+i.qty || 0) * (+i.cost || 0)) + (+j.laborCost || 0) + (+j.otherCost || 0));
     });
-    (db.repairOrders || []).filter(rp => !['已作废', '已取消'].includes(rp.status) && rp.customerId && (!cid || rp.customerId === cid)).forEach(rp => {
+    (db.repairOrders || []).filter(rp => !['已作废', '已取消'].includes(rp.status) && rp.customerId && (!cid || rp.customerId === cid) && (!personal || isMyRptOrder(rp)) && (!who || whoOf(rp, 'handler') === who)).forEach(rp => {
       const d = rp.date || (rp.createdAt || '').slice(0, 10); if (d < from || d > to) return;
       const r = R(rp.customerId); r.svcOrders++;
-      r.svcRev += +rp.totalAmount || 0;
-      r.svcCost += sum(rp.parts || [], i => (+i.qty || 0) * (+i.cost || 0)) + (+rp.commissionAmount || 0);
+      const cur = rp.currency || 'CNY';
+      const toSalesCur = v => typeof convertCurrency === 'function' ? convertCurrency(v, cur, salesCurrency()) : v;
+      r.svcRev += toSalesCur(+rp.totalAmount || 0);
+      if (canCost()) r.svcCost += toSalesCur(sum(rp.parts || [], i => (+i.qty || 0) * (+i.cost || 0)) + (+rp.commissionAmount || 0));
     });
   }
   const hideCost = !canCost();
