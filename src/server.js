@@ -7272,7 +7272,7 @@ function payGrainDoc(ctx, id, noTx=false) {
     const roundMode = str(b.roundMode, 16);
     const roundOff = b.roundOff != null && b.roundOff !== '' ? round2(Number(b.roundOff)) : 0;
     if (!Number.isFinite(roundOff) || roundOff < 0) fail('抹零金额不能为负数');
-    if (roundOff > 0) validateRuleRoundOff(unpaid, roundOff, roundMode);
+    if (roundOff > 0) validateRuleRoundOff(unpaid, roundOff, roundMode, amount);
     if (!(amount > 0) || round2(amount + roundOff) > unpaid + 0.001) fail(`结算金额与抹零之和需在 0 ~ ${unpaid} 之间`);
     const acct = pickAccount(b);
     o.paid = round2((o.paid || 0) + amount);
@@ -11263,19 +11263,27 @@ function calcAutoRoundOff(dueAmount, mode) {
   const remCents = dueCents % unitCents;
   return { payable: round2((dueCents - remCents) / 100), roundOff: round2(remCents / 100) };
 }
-function validateRuleRoundOff(dueAmount, roundOff, roundMode) {
-  const ro = round2(Number(roundOff) || 0);
-  if (ro <= 0) return;
+function validateRuleRoundOff(dueAmount, roundOff, roundMode, payAmount = null) {
+  const dueCents = Math.round(round2(Number(dueAmount) || 0) * 100);
+  const roCents = Math.round(round2(Number(roundOff) || 0) * 100);
+  if (roCents <= 0) return;
   if (roundMode === 'none') fail('已选择不抹零（roundMode=none），抹零金额必须为 0');
   if (roundMode && ['jiao', 'yuan', 'ten'].includes(roundMode)) {
     const calc = calcAutoRoundOff(dueAmount, roundMode);
-    if (calc.roundOff <= 0) fail(`当前未结金额 ¥${round2(dueAmount)} 不大于抹零单位，不能抹零`);
-    if (ro > calc.roundOff + 0.0001) fail(`抹零金额 ¥${ro} 超过规则允许的最大尾数 ¥${calc.roundOff}`);
-    return;
+    const calcRoCents = Math.round(round2(calc.roundOff) * 100);
+    if (calcRoCents <= 0) fail(`当前未结金额 ¥${round2(dueAmount).toFixed(2)} 不大于抹零单位，不能抹零`);
+    if (roCents !== calcRoCents) fail(`抹零金额 ¥${(roCents / 100).toFixed(2)} 与所选规则尾数 ¥${(calcRoCents / 100).toFixed(2)} 不一致，如需部分付款请选「不抹零」`);
+  } else {
+    const allowedCents = ['jiao', 'yuan', 'ten'].map(m => Math.round(round2(calcAutoRoundOff(dueAmount, m).roundOff) * 100)).filter(v => v > 0);
+    if (!allowedCents.includes(roCents)) {
+      fail(`抹零金额 ¥${(roCents / 100).toFixed(2)} 不符合按角/按元/按十元自动抹零规则（允许尾数：${allowedCents.length ? allowedCents.map(v => '¥' + (v / 100).toFixed(2)).join(' / ') : '无'}）`);
+    }
   }
-  const allowed = ['jiao', 'yuan', 'ten'].map(m => calcAutoRoundOff(dueAmount, m).roundOff).filter(v => v > 0);
-  if (!allowed.some(v => Math.abs(v - ro) < 0.001)) {
-    fail(`抹零金额 ¥${ro} 不符合按角/按元/按十元自动抹零规则（允许尾数：${allowed.length ? allowed.map(v => '¥' + v.toFixed(2)).join(' / ') : '无'}）`);
+  if (payAmount != null) {
+    const payCents = Math.round(round2(Number(payAmount) || 0) * 100);
+    if (payCents + roCents !== dueCents) {
+      fail(`使用抹零时，实付 ¥${(payCents / 100).toFixed(2)} + 抹零 ¥${(roCents / 100).toFixed(2)} 必须正好结清未结金额 ¥${(dueCents / 100).toFixed(2)}；如需部分付款请将抹零设为 0`);
+    }
   }
 }
 route('POST', '/api/grain/round-off-preview', ctx => {
@@ -11283,7 +11291,88 @@ route('POST', '/api/grain/round-off-preview', ctx => {
   return calcAutoRoundOff(b.amount, str(b.mode, 16) || 'yuan');
 }, { perm: ctx => ctx.perms.has('finance') ? 'finance' : 'inv.view' });
 
-// #131 H13：工资调整反向回写关联农事记录、用工工价与真实考勤记录（含门店/负值/去重/审批校验）
+// #131 H13：工资调整反向回写关联农事记录、用工工价与真实考勤记录（严格按已确认 employeeId 匹配，拒绝空ID/同名串账/越权/版本冲突）
+function resolveFarmLogVerifiedWorkers(log) {
+  const linkedAtt = log.attendanceId ? get('attendance', log.attendanceId) : null;
+  if (log.attendanceId && !linkedAtt) {
+    return { linkedAtt: null, workers: [], conflict: '原关联考勤记录已不存在，请先核对考勤台账后再处理' };
+  }
+  if (linkedAtt && linkedAtt.farmLogId && linkedAtt.farmLogId !== log.id) {
+    return { linkedAtt, workers: [], conflict: '关联考勤记录不属于该农事记录，请先核对考勤归属' };
+  }
+  if (log.laborEmpId && linkedAtt?.empId && log.laborEmpId !== linkedAtt.empId) {
+    return { linkedAtt, workers: [], conflict: '农事用工代表与关联考勤归属员工不一致，请先打开原单核对' };
+  }
+  const canonicalEmpId = linkedAtt?.empId || log.laborEmpId || '';
+  const origLaborCount = Number(log.laborCount) || 0;
+  if (Array.isArray(log.workers) && log.workers.length) {
+    if (log.workers.some(w => !str(w?.employeeId, 64))) {
+      return { linkedAtt, workers: [], conflict: '农事记录存在缺少员工 ID 的用工行，请打开原单核对用工人员' };
+    }
+    if (linkedAtt && log.workers.length > 1) {
+      return { linkedAtt, workers: [], conflict: '该农事记录包含多名用工但仅关联单条考勤，暂不支持自动拆薪回写，请分别在考勤台账核对' };
+    }
+    if (canonicalEmpId && log.workers.length === 1 && log.workers[0].employeeId !== canonicalEmpId) {
+      return { linkedAtt, workers: [], conflict: '农事用工人员与原关联考勤员工不一致，禁止覆盖他人考勤' };
+    }
+    const seen = new Set();
+    const workers = [];
+    for (const w of log.workers) {
+      const eid = str(w.employeeId, 64);
+      if (seen.has(eid)) {
+        return { linkedAtt, workers: [], conflict: '原农事记录存在重复员工 ID，请打开原单核对后再回写' };
+      }
+      seen.add(eid);
+      const emp = get('employees', eid);
+      workers.push({
+        employeeId: eid,
+        name: emp?.name || w.name || '',
+        code: emp?.code || emp?.empNo || '',
+        dept: emp?.dept || '',
+        storeId: emp?.storeId || '',
+        isRepresentative: origLaborCount > 1 && log.workers.length === 1,
+        hours: Number(w.hours) || 0,
+        overtimeHours: Number(w.overtimeHours) || 0,
+        wage: Number(w.wage) || 0,
+      });
+    }
+    return { linkedAtt, workers, conflict: '' };
+  }
+  if (canonicalEmpId) {
+    const emp = get('employees', canonicalEmpId);
+    return {
+      linkedAtt,
+      conflict: '',
+      workers: [{
+        employeeId: canonicalEmpId,
+        name: emp?.name || linkedAtt?.empName || log.laborEmpName || log.owner || '',
+        code: emp?.code || emp?.empNo || '',
+        dept: emp?.dept || linkedAtt?.dept || '',
+        storeId: emp?.storeId || '',
+        isRepresentative: origLaborCount > 1,
+        hours: Number(log.laborHours) || 0,
+        overtimeHours: Number(linkedAtt?.overtime) || 0,
+        wage: Number(log.laborCost) || 0,
+      }],
+    };
+  }
+  return { linkedAtt, workers: [], conflict: '该农事记录缺少明确的用工员工标识，不能直接回写工资，请打开原单补充用工人员' };
+}
+route('GET', '/api/farm-logs/:id/sync-preview', ctx => {
+  const log = get('farmLogs', ctx.params.id) || fail('农事记录不存在', 404);
+  assertStoreAllowed(ctx, log.storeId || DEFAULT_WH, '农事记录');
+  const { linkedAtt, workers, conflict } = resolveFarmLogVerifiedWorkers(log);
+  return {
+    farmLogId: log.id,
+    version: log.version || 1,
+    conflict,
+    hasAttendance: !!linkedAtt,
+    attendanceBonus: linkedAtt ? (Number(linkedAtt.bonus) || 0) : null,
+    attendanceOvertime: linkedAtt ? (Number(linkedAtt.overtime) || 0) : null,
+    laborCount: Number(log.laborCount) || 0,
+    workers,
+  };
+}, { perm: ctx => ctx.perms.has('hr') ? 'hr' : (ctx.perms.has('finance') ? 'finance' : 'farm.edit') });
 route('POST', '/api/farm-logs/sync-payroll', ctx => tx(() => {
   const b = ctx.body || {};
   const farmLogId = str(b.farmLogId, 64);
@@ -11292,65 +11381,91 @@ route('POST', '/api/farm-logs/sync-payroll', ctx => tx(() => {
   if (log.draft || (log.status && !['正常', '已确认', '已审核', '已完成'].includes(log.status)) || (log.approval?.state && log.approval.state !== 'approved')) {
     fail('农事记录尚未审核确认或已作废，不能回写工资', 409);
   }
+  if (b.version != null && Number(b.version) !== (log.version || 1)) {
+    fail('农事记录已发生变化，请关闭弹窗刷新后再回写', 409);
+  }
   const updates = Array.isArray(b.workers) ? b.workers : [];
   if (!updates.length) fail('请提供需要回写的用工工资明细');
-  const linkedAtt = log.attendanceId ? get('attendance', log.attendanceId) : null;
-  if (linkedAtt) {
-    if (ctx.user.role !== 'admin' && !ctx.perms.has('hr')) fail('修改关联考勤记录需要人事(hr)权限', 403);
-    const hasForeignEmp = updates.some(u => str(u.employeeId, 64) && str(u.employeeId, 64) !== linkedAtt.empId);
-    const hasOwnerEmp = updates.some(u => str(u.employeeId, 64) === linkedAtt.empId);
-    if (hasForeignEmp && !hasOwnerEmp) fail('回写员工与关联考勤记录归属员工不一致，禁止覆盖他人考勤', 400);
+  const { linkedAtt, workers: verifiedWorkers, conflict } = resolveFarmLogVerifiedWorkers(log);
+  if (ctx.user.role !== 'admin') {
+    if (linkedAtt || log.payrollRequested) {
+      if (!ctx.perms.has('hr')) fail('修改关联考勤记录需要人事(hr)权限', 403);
+    } else if (!ctx.perms.has('hr') && !ctx.perms.has('farm.edit')) {
+      fail('修改农事用工费用需要人事(hr)或农事编辑权限，纯财务账号不可直接修改', 403);
+    }
   }
-  const workers = Array.isArray(log.workers) ? log.workers : [];
-  const seenKeys = new Set();
+  if (conflict) fail(conflict, 409);
+  const verifiedMap = new Map(verifiedWorkers.map(w => [w.employeeId, w]));
+  const seenIds = new Set();
+  const patchMap = new Map();
   let changed = 0;
-  for (const u of updates) {
-    const empId = str(u.employeeId, 64), empName = str(u.name, 40);
-    const key = empId || empName;
-    if (!key) fail('用工明细缺少员工标识或姓名');
-    if (seenKeys.has(key)) fail(`用工明细存在重复人员：${empName || empId}`);
-    seenKeys.add(key);
+  for (let idx = 0; idx < updates.length; idx++) {
+    const u = updates[idx] || {};
+    const empId = str(u.employeeId, 64);
+    if (!empId) fail(`第 ${idx + 1} 行缺少员工标识，请打开原单核对用工人员和工号后重试`, 400);
+    if (seenIds.has(empId)) fail(`第 ${idx + 1} 行存在重复员工 ID，请核对后重试`, 400);
+    seenIds.add(empId);
+    const verified = verifiedMap.get(empId);
+    if (!verified) {
+      fail(`第 ${idx + 1} 行员工不属于这张农事记录的原用工名单，请打开原单核对用工人员和工号后再重新回写`, 400);
+    }
+    const empRec = get('employees', empId);
+    if (empRec?.storeId) assertStoreAllowed(ctx, empRec.storeId, '员工');
     const hVal = u.hours != null ? Number(u.hours) : null;
     const otVal = u.overtimeHours != null ? Number(u.overtimeHours) : null;
     const wVal = u.wage != null ? Number(u.wage) : null;
     if ((hVal != null && (!Number.isFinite(hVal) || hVal < 0)) || (otVal != null && (!Number.isFinite(otVal) || otVal < 0)) || (wVal != null && (!Number.isFinite(wVal) || wVal < 0))) {
       fail('工时、加班时长与工资金额不能为负数');
     }
-    let target = workers.find(w => (empId && w.employeeId === empId) || (empName && w.name === empName));
-    if (!target) {
-      target = { employeeId: empId, name: empName, hours: 0, overtimeHours: 0, wage: 0 };
-      workers.push(target);
-    }
-    if (hVal != null) target.hours = hVal;
-    if (otVal != null) target.overtimeHours = otVal;
-    if (wVal != null) target.wage = round2(wVal);
+    patchMap.set(empId, { hVal, otVal, wVal });
     changed++;
   }
-  log.workers = workers;
-  const totalLabor = round2(workers.reduce((s, w) => s + (Number(w.wage) || 0), 0));
-  const totalHours = round2(workers.reduce((s, w) => s + (Number(w.hours) || 0) + (Number(w.overtimeHours) || 0), 0));
-  const totalOt = round2(workers.reduce((s, w) => s + (Number(w.overtimeHours) || 0), 0));
-  log.laborCost = totalLabor;
-  log.laborCount = workers.length;
-  log.laborHours = workers.length > 0 ? round2(totalHours / workers.length) : 0;
-  log.laborRate = totalHours > 0 ? round2(totalLabor / totalHours) : 0;
-  put('farmLogs', log);
+  const origLaborCount = Number(log.laborCount) || 0;
+  const nextWorkers = verifiedWorkers.map(v => {
+    const p = patchMap.get(v.employeeId);
+    return {
+      employeeId: v.employeeId,
+      name: v.name,
+      hours: p?.hVal != null ? p.hVal : v.hours,
+      overtimeHours: p?.otVal != null ? p.otVal : v.overtimeHours,
+      wage: p?.wVal != null ? round2(p.wVal) : round2(v.wage),
+    };
+  });
   let attendanceUpdated = false;
   if (linkedAtt) {
     if (list('payrolls').some(p => p.status === '已发放' && payrollCoversDate(p, linkedAtt.date) && (p.items || []).some(i => i.empId === linkedAtt.empId))) {
       fail('关联考勤对应月份工资单已发放锁定，不能回写修改', 409);
     }
-    const ownerWorkers = workers.filter(w => w.employeeId === linkedAtt.empId);
-    if (ownerWorkers.length) {
-      linkedAtt.bonus = round2(ownerWorkers.reduce((s, w) => s + (Number(w.wage) || 0), 0));
-      linkedAtt.overtime = round2(ownerWorkers.reduce((s, w) => s + (Number(w.overtimeHours) || 0), 0));
-      put('attendance', linkedAtt);
-      attendanceUpdated = true;
-    }
+    const ownerRow = nextWorkers.find(w => w.employeeId === linkedAtt.empId);
+    if (!ownerRow) fail('未能定位关联考勤对应员工，已取消回写', 409);
+    linkedAtt.bonus = round2(ownerRow.wage);
+    linkedAtt.overtime = round2(ownerRow.overtimeHours);
+    put('attendance', linkedAtt);
+    attendanceUpdated = true;
   }
-  audit(ctx, '工资回写农事记录', `${log.no || log.id} 更新 ${changed} 人，合计人工 ¥${log.laborCost}`);
-  return { ok: true, changed, laborCost: log.laborCost, laborRate: log.laborRate, attendanceUpdated, farmLog: log };
-}), { perm: ctx => ctx.perms.has('hr') ? 'hr' : 'finance' });
+  log.workers = nextWorkers;
+  const totalLabor = round2(nextWorkers.reduce((s, w) => s + (Number(w.wage) || 0), 0));
+  const totalHours = round2(nextWorkers.reduce((s, w) => s + (Number(w.hours) || 0) + (Number(w.overtimeHours) || 0), 0));
+  log.laborCost = totalLabor;
+  // 保留旧版多人代表制的 laborCount，防止 3 人合记被误改为 1 人
+  log.laborCount = (origLaborCount > 1 && nextWorkers.length === 1) ? origLaborCount : nextWorkers.length;
+  log.laborHours = nextWorkers.length > 0 ? round2(totalHours / nextWorkers.length) : 0;
+  log.laborRate = totalHours > 0 ? round2(totalLabor / totalHours) : 0;
+  log.version = (log.version || 1) + 1;
+  put('farmLogs', log);
+  audit(ctx, '工资回写农事记录', `${log.no || log.id} 更新 ${changed} 人，合计人工 ¥${log.laborCost}${attendanceUpdated ? '（已同步考勤）' : '（无关联考勤）'}`);
+  return {
+    ok: true,
+    changed,
+    laborCost: log.laborCost,
+    laborRate: log.laborRate,
+    laborCount: log.laborCount,
+    attendanceUpdated,
+    version: log.version,
+    message: attendanceUpdated ? '已同步更新农事用工与关联考勤' : '仅更新用工费用（未生成关联考勤）',
+    farmLog: log,
+  };
+}), { perm: ctx => ctx.perms.has('hr') ? 'hr' : (ctx.perms.has('finance') ? 'finance' : 'farm.edit') });
 
 route('GET', '/api/ping', () => {
   const adm = S.userByName.get('admin');
@@ -15936,7 +16051,7 @@ route('POST', '/api/grain-transports/:id/pay', ctx => tx(() => {
   const roundOffAmt = round2(Math.max(0, Number(b.roundOff ?? b.writeOff ?? 0)));
   if (!Number.isFinite(roundOffAmt) || roundOffAmt < 0) fail('抹零金额不正确');
   // 兼容 #69 与历史运输单 <1 元小额零头抹零；显式指定 roundMode 或 >=1 元时严格按规则校验
-  if (roundOffAmt > 0 && (roundMode || roundOffAmt >= 1)) validateRuleRoundOff(left, roundOffAmt, roundMode);
+  if (roundOffAmt > 0 && (roundMode || roundOffAmt >= 1)) validateRuleRoundOff(left, roundOffAmt, roundMode, Number(b.amount != null && b.amount !== '' ? b.amount : Math.max(0, left - roundOffAmt)));
   const amt = b.amount != null && b.amount !== '' ? round2(Number(b.amount)) : round2(Math.max(0, left - roundOffAmt));
   if (!Number.isFinite(amt) || amt < 0) fail('实付金额不能为负');
   const settled = round2(amt + roundOffAmt);

@@ -71,7 +71,7 @@ function buildCtx(db) {
     printFrame: (title, body) => { printed = { title, body }; },
     exportCSV: (name, headers, rows) => { exported = { name, headers, rows }; },
   });
-  const funcs = ['statementPayMeta', 'statementPayCell', 'statementMatchPayFilter', 'orderInvoiceMeta', 'statementInvCell', 'statementData', 'statementHtml', 'stPrint', 'stExport'];
+  const funcs = ['statementPayMeta', 'statementPayCell', 'statementMatchPayFilter', 'orderInvoiceMeta', 'statementInvCell', 'statementData', 'buildFilteredStatement', 'statementHtml', 'stPrint', 'stExport'];
   vm.runInContext(funcs.map(extractFunc).join('\n'), ctx);
   return { ctx, getPrinted: () => printed, getExported: () => exported };
 }

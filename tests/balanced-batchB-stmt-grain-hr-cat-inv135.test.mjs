@@ -134,8 +134,9 @@ test('Balanced Batch B (H11-H14, M04, M05, M07, #135x#133): grain round-off, far
     assert.equal(parsed.amount, 1234.56, 'M07: spaced/newline 价 税 合 计 must beat earlier 合计');
 
     // --- Static verification of H11, H13 UI, M05 UI, M07 retry & #135x#133 top-level docFilesModal ---
-    assert.ok(HTML.includes("const accEv = (a.ev || []).filter(e => !e.orderId || matchRec(e.orderKind || a.kind, e.orderId));"), 'H11: stExport filters AR/AP events');
-    assert.ok(HTML.includes("const expRepairs = (d.repairLines || []).filter(r => matchRec('repair', r.id));"), 'H11: stExport filters repair lines');
+    assert.ok(HTML.includes('function buildFilteredStatement('), 'H11: shared buildFilteredStatement helper exists');
+    assert.ok(!HTML.includes('!e.orderId || matchRec('), 'H11: stExport must NOT let unlinked events bypass recFilter');
+    assert.ok(HTML.includes('const expRepairs = d.repairLines || [];'), 'H11: stExport uses filtered repairLines from buildFilteredStatement');
     assert.ok(HTML.includes('id="prSyncFarmBtn"'), 'H13: HR payroll UI has sync farm-log button');
     assert.ok(HTML.includes('id="nlRehomePrefix"'), 'M05: category manager UI has rehome-by-prefix button');
     assert.ok(HTML.includes('let savedInvId = x ? x.id : \'\';'), 'M07: invModal tracks savedInvId for per-file retry');
