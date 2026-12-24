@@ -155,6 +155,7 @@ function buildPrintSandbox() {
     extractFn(indexHtml, 'salesGroupNumber'),
     extractFn(indexHtml, 'salesPrintPage'),
     extractFn(indexHtml, 'salesPrintPages'),
+    extractFn(indexHtml, 'preprintPageMetrics'),
     extractFn(indexHtml, 'printStyle'),
     'this.PAPERS = PAPERS; this.isPinPaperKey = isPinPaperKey;',
   ].join('\n');

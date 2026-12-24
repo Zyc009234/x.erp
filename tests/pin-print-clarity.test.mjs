@@ -71,7 +71,7 @@ test('Dot-matrix defaults, printStyle right-clipping protection, .foot clarity, 
   vm.runInContext(extract('const PRINT_FONTS =', '\nconst SLIP_KINDS'), ctx);
   vm.runInContext(extract('function slipTpl(', '\nfunction tplPickHtml('), ctx);
   vm.runInContext(extract('const SALES_PRINT_CSS =', '\nfunction salesPrintPages('), ctx);
-  vm.runInContext(extract('function printStyle(', '\nfunction printFrame('), ctx);
+  vm.runInContext(extract('function preprintPageMetrics(', '\nfunction printFrame('), ctx);
 
   // 1) PRINT_FONTS includes simhei
   const pf = vm.runInContext('PRINT_FONTS', ctx);
@@ -160,7 +160,7 @@ test('Print footer .s-sign shifts left to leave signature space after 客户签�
   vm.runInContext(extract('const PAPERS =', '\nconst isReceiptPaper'), ctx);
   vm.runInContext(extract('const PRINT_FONTS =', '\nconst SLIP_KINDS'), ctx);
   vm.runInContext(extract('const SALES_PRINT_CSS =', '\nfunction salesPrintPages('), ctx);
-  vm.runInContext(extract('function printStyle(', '\nfunction printFrame('), ctx);
+  vm.runInContext(extract('function preprintPageMetrics(', '\nfunction printFrame('), ctx);
 
   const tpl = { font: 'simhei', fontSize: 14, signs: '制单，审核，发货，客户签收', upper: true };
   // 1) Print CSS across pin (half/full) and normal (a4/a4l/a5) papers

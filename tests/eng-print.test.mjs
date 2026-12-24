@@ -18,7 +18,7 @@ function context(extra={}){
  vm.runInContext(extract('const SLIP_COLS =','// 当前生效的模板'),c);
  vm.runInContext(source('rmbUpper')+'\n'+source('slipTpl')+'\n'+source('engSlipItems')+'\n'+source('engSettlementHtml')+'\n'+source('slipData'),c);
  vm.runInContext(extract('// 普通销售单使用紧凑版式','\nconst printFoot'),c);
- vm.runInContext(extract('function printStyle(','\n// 打印一份完整的 HTML'),c);
+ vm.runInContext(extract('function preprintPageMetrics(','\n// 打印一份完整的 HTML'),c);
  return c;
 }
 const rows=markup=>[...markup.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].filter(x=>x[1].includes('data-col='));

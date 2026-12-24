@@ -27,7 +27,7 @@ function context() {
   installCurrencyUI(ctx);
   vm.runInContext(extract('const PAPERS =', '\nconst isReceiptPaper'), ctx);
   vm.runInContext(extract('// 普通销售单使用紧凑版式', '\nconst printFoot'), ctx);
-  vm.runInContext(extract('function printStyle(', '\n// 打印一份完整的 HTML'), ctx);
+  vm.runInContext(extract('function preprintPageMetrics(', '\n// 打印一份完整的 HTML'), ctx);
   return ctx;
 }
 const detailRows = markup => [...markup.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].filter(m => m[1].includes('data-col=')).map(m => m[0]);

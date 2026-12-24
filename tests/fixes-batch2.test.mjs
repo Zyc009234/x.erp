@@ -116,10 +116,10 @@ test('1. 打印模板：logoPos、二等分纸自定义宽度 215mm、费用报�
 
   const outOfRange = await ok(admin, 'PUT', '/api/settings/print', {
     kind: 'expense',
-    tpl: { paper: 'half', paperW: 80, fontSize: 8 },
+    tpl: { paper: 'half', paperW: 80, fontSize: 5 },
   });
   assert.equal(outOfRange.expense.paperW, 0);
-  assert.equal(outOfRange.expense.fontSize, 10);
+  assert.equal(outOfRange.expense.fontSize, 7);
 
   const tooWide = await ok(admin, 'PUT', '/api/settings/print', {
     kind: 'expense',
