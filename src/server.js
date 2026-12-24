@@ -14849,26 +14849,28 @@ route('POST', '/api/orders/sales/import', ctx => tx(() => {
     if(p.archived)fail(`第 ${rowNo} 行商品已停用`);
     const qty = unitQty(p,{qty:Number(r.qty)}).qty;
     if (!(qty > 0)) fail(`第 ${rowNo} 行：数量必须大于 0`);
-    const rawAddr = str(r.address, 260);
-    const parsed = rawAddr ? parseAddr(rawAddr) : {};
-    const receiverName = str(r.receiver, 40) || parsed.name || '';
-    const receiverPhone = str(r.phone, 40) || parsed.phone || '';
-    const fullAddr = [parsed.province, parsed.city, parsed.district, parsed.detail].filter(Boolean).join('') || rawAddr;
+    // 省市识别不能代替收货地址。与销售单和面单的地址长度一致，超限时不截掉门牌。
+    const rawAddr = String(r.address ?? '').trim();
+    if (rawAddr.length > 200) fail(`第 ${rowNo} 行收货地址超过 200 个字符，请精简后重试，保留区县、街道和门牌号，收货人和电话请分列填写`);
+    const receiverName = str(r.receiver, 40);
+    const receiverPhone = str(r.phone, 40);
     const custName = str(r.customer, 80) || receiverName || '散客';
     let cust = byCustName.get(custName.toLowerCase());
     if (!cust) {
-      cust = { id: uid(), name: custName, contact: receiverName, phone: receiverPhone, address: fullAddr, remark: '批量导入自动创建', ownerId: ctx.user.id, ownerName: ctx.user.name, createdAt: new Date().toISOString() };
+      cust = { id: uid(), name: custName, contact: receiverName, phone: receiverPhone, address: rawAddr, remark: '批量导入自动创建', ownerId: ctx.user.id, ownerName: ctx.user.name, createdAt: new Date().toISOString() };
       put('customers', cust); byCustName.set(custName.toLowerCase(), cust);
     }
     if(!canSeeCustomer(cust,ctx))fail('只能为自己负责的客户导入订单',403);
     const price = r.price !== '' && r.price != null && Number.isFinite(Number(r.price))
       ? round4(Math.max(0, Number(r.price)))
       : round4(Number((cust.prices && cust.prices[p.id] != null ? cust.prices[p.id] : p.price) || 0));
-    const groupKey = str(r.orderNo, 60) || `${cust.id}|${receiverName}|${fullAddr}`;
-    if (!groups.has(groupKey)) groups.set(groupKey, { cust, importOrderNo:str(r.orderNo,60), date: isDate(r.date) ? r.date : today(), receiver: (receiverName || receiverPhone) ? { name: receiverName, phone: receiverPhone } : null, address: fullAddr, remark: str(r.remark, 300), items: [] });
-    const existing=groups.get(groupKey);
-    if(existing.cust.id!==cust.id || existing.address!==fullAddr || (existing.receiver?.name||'')!==receiverName || (existing.receiver?.phone||'')!==receiverPhone || existing.date!==(isDate(r.date)?r.date:today()))fail(`第 ${rowNo} 行与相同单号的客户、地址、收货人或日期不一致`);
-    groups.get(groupKey).items.push({ productId: p.id, unit: p.unit || '个', rate: 1, uqty: qty, qty, price, lineDiscount: 0 });
+    const importOrderNo = str(r.orderNo, 60);
+    const groupKey = importOrderNo ? 'order:' + importOrderNo : JSON.stringify([cust.id, receiverName, rawAddr]);
+    if (!groups.has(groupKey)) groups.set(groupKey, { cust, importOrderNo, date: isDate(r.date) ? r.date : today(), receiver: (receiverName || receiverPhone) ? { name: receiverName, phone: receiverPhone } : null, address: rawAddr, remark: str(r.remark, 300), items: [] });
+    const existing = groups.get(groupKey);
+    if (existing.address !== rawAddr) fail(`第 ${rowNo} 行与相同订单分组号的收货地址不一致，请核对完整地址、空格和标点。不同地址请使用不同分组号，或留空自动分单`);
+    if (existing.cust.id !== cust.id || (existing.receiver?.name || '') !== receiverName || (existing.receiver?.phone || '') !== receiverPhone || existing.date !== (isDate(r.date) ? r.date : today())) fail(`第 ${rowNo} 行与同组订单信息不一致，请核对客户、收货人、电话和日期，或填写不同的订单分组号`);
+    existing.items.push({ productId: p.id, unit: p.unit || '个', rate: 1, uqty: qty, qty, price, lineDiscount: 0 });
   });
   const created = [];
   for (const g of groups.values()) {

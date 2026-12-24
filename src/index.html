@@ -12345,13 +12345,14 @@ function exportPurchaseDetailCsv() {
   exportCSV('采购订单商品明细_' + today(), ['订单号', '日期', '供应商', '采购员', '商品编码', '商品名称', '规格', '数量', '单位', '单价', '行金额', '订单总额', '已付款', '状态', '备注'], rows);
 }
 function salesBatchImportModal() {
-  openModal(`${modalHead('批量导入销售订单（支持货品编号 / 69码 + 4级地址智能解析）')}<div class="m-body">
-    <p class="sub-t" style="margin:0 0 8px">支持 Excel / CSV 文件或直接从表格粘贴。列顺序或表头支持：<b>订单分组号(选填)、客户(选填)、收货人、电话、收货地址(单格自动解析省市区县)、货品编号或69码、数量、单价(选填)、日期(选填)、备注</b>。</p>
+  openModal(`${modalHead('批量导入销售订单（支持货品编号 / 69码）')}<div class="m-body">
+    <p class="sub-t" style="margin:0 0 8px">支持 Excel / CSV 文件或直接从表格粘贴。列顺序或表头支持：<b>订单分组号(选填)、客户(选填)、收货人、电话、收货地址(整格保留，最多200字符)、货品编号或69码、数量、单价(选填)、日期(选填)、备注</b>。</p>
+    <p class="sub-t">收货人和电话请分列填写。未填分组号时按客户、收货人和完整地址合单，地址仅去掉首尾空白，内部空格和标点不同会分单。同一分组号须使用相同地址。</p>
     <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
       <button class="btn sm" id="soImpTpl">${ic('download')}下载导入模板</button>
       <label class="btn sm primary">${ic('upload')}选择 Excel / CSV 文件<input type="file" id="soImpFile" accept=".xlsx,.xls,.csv" hidden></label>
     </div>
-    <textarea id="soImpText" rows="7" style="width:100%;font-family:monospace;font-size:12px" placeholder="也可直接从 Excel 复制多行粘贴到这里（制表符或逗号分隔），例如：&#10;货品编号,数量,单价,收货人,收货地址&#10;6901234567892,2,,张三 13800138000,广东省深圳市南山区科技园南区100号"></textarea>
+    <textarea id="soImpText" rows="7" style="width:100%;font-family:monospace;font-size:12px" placeholder="也可直接从 Excel 复制多行粘贴到这里（制表符或逗号分隔），例如：&#10;货品编号,数量,单价,收货人,电话,收货地址&#10;6901234567892,2,,张三,13800138000,广东省深圳市南山区科技园南区100号"></textarea>
   </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="soImpGo">${ic('check')}开始导入</button></div>`, 'lg');
   $('#soImpTpl').onclick = () => exportCSV('销售单批量导入模板', ['订单分组号', '客户', '收货人', '电话', '收货地址', '货品编号或69码', '数量', '单价', '日期', '备注'], [['SO-G1', '示例客户', '张三', '13800138000', '广东省深圳市南山区科技园南区100号', (db.products[0] && (db.products[0].barcode || db.products[0].sku)) || 'A1001', 2, '', today(), '代发示例']]);
   const parseAoa = aoa => {
