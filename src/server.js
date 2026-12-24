@@ -523,6 +523,7 @@ const SAFE_PO_ORDER_KEYS = [
   'externalOrderId', 'externalNo', 'checkoutId', 'refundRequestId', 'returnReason', 'returnMode',
   'refundMethod', 'freightRefundMode', '_fromCustomer', '_sourceKind', 'type', 'dir', 'salesSource',
   'needDate', 'purpose', 'planMonth', 'refSupplierId', 'refSupplierName', 'origin', 'source',
+  'remark', 'handler', 'supplierBatch', 'earlyCloseNote', 'paymentDays', 'dueDate', 'statusHistory', 'fulfillStatus',
 ];
 const SAFE_PO_ITEM_KEYS = [
   'lineId', 'productId', 'sku', 'name', 'spec', 'qty', 'uqty', 'unit', 'rate', 'baseQty',
@@ -532,6 +533,7 @@ const SAFE_PO_ITEM_KEYS = [
   'lastDiffReason', 'note', 'batchNo', 'expiryDate', 'serials', 'bundleProductId', 'bundleQty',
   'needDate', 'planQty', 'origQty', 'supplierCode', 'supplierDesc', 'planMonth', 'refSupplierName',
   'color', 'size', 'variant', 'variantId',
+  'shipMode', 'etaDate', 'transportNo', 'batches', 'binAlloc',
 ];
 function stripPurchasePrices(o) {
   if (!o) return o;
@@ -2188,7 +2190,8 @@ function saveOrder(ctx, kind, id, noTx = false) {
           return !pr || pr.productId !== it.productId || Math.abs((+pr.qty || 0) - (+it.qty || 0)) > 1e-8 || Math.abs((+pr.price || 0) - (+it.price || 0)) > 1e-6 || Math.abs((+pr.lineDiscount || 0) - (+it.lineDiscount || 0)) > 1e-6 || (pr.unit || '') !== (it.unit || '') || Math.abs((+pr.rate || 1) - (+it.rate || 1)) > 1e-8 || rateChanged || catChanged || dedChanged;
         });
         const explicitLandedChanged = b.landedCost !== undefined && b.landedCost !== '' && b.landedCost !== null && Math.round(Number(b.landedCost) * 100) !== Math.round((Number(previous.landedCost) || 0) * 100);
-        poPricingChanged = !!(partyChanged || discChanged || taxModeChanged || itemsChanged || explicitLandedChanged);
+        const landedMethodChanged = !!(b.landedMethod && previous.landedMethod && b.landedMethod !== previous.landedMethod);
+        poPricingChanged = !!(partyChanged || discChanged || taxModeChanged || itemsChanged || explicitLandedChanged || landedMethodChanged);
         poBatchObj = previous.batchId ? get('purchaseBatches', previous.batchId) : null;
         poHasAllocatedFreight = (Number(previous.landedCost) || 0) > 0
           || (Array.isArray(previous.freightLegSummary) && previous.freightLegSummary.length > 0)
@@ -11436,6 +11439,13 @@ route('GET', '/api/farm-logs/:id/sync-preview', ctx => {
   const log = get('farmLogs', ctx.params.id) || fail('农事记录不存在', 404);
   assertStoreAllowed(ctx, log.storeId || DEFAULT_WH, '农事记录');
   const { linkedAtt, workers, conflict } = resolveFarmLogVerifiedWorkers(log);
+  if (ctx.user.role !== 'admin') {
+    if (linkedAtt || log.payrollRequested) {
+      if (!ctx.perms.has('hr')) fail('修改关联考勤记录需要人事(hr)权限', 403);
+    } else if (!ctx.perms.has('hr') && !ctx.perms.has('farm.edit')) {
+      fail('查看农事用工回写预览需要人事(hr)或农事编辑权限，纯财务账号不可访问', 403);
+    }
+  }
   return {
     farmLogId: log.id,
     version: log.version || 1,
@@ -19835,7 +19845,22 @@ route('GET', '/api/purchase-batches/:id/freight-reconcile', ctx => {
             lineLegRecMap.set(k, (lineLegRecMap.get(k) || 0) + c);
           }
         } else if (it.tax?.landedCents != null) {
-          recCents += Number(it.tax.landedCents) || 0;
+          const rc = Number(it.tax.landedCents) || 0;
+          recCents += rc;
+          if (isLegacyBatch) {
+            const k = `${lineKey}|batch_single`;
+            lineLegRecMap.set(k, (lineLegRecMap.get(k) || 0) + rc);
+          } else {
+            const poLine = o.items?.find(x => it.sourceLineId && x.lineId === it.sourceLineId) || o.items?.[it.sourceLine];
+            if (Array.isArray(poLine?.freightByLeg) && poLine.freightByLeg.length) {
+              const ws = poLine.freightByLeg.map(lg => Number(lg.cents) || Math.round((Number(lg.amount) || 0) * 100));
+              const parts = ws.some(Boolean) ? gap.money.split(rc, ws) : [];
+              poLine.freightByLeg.forEach((lg, idx) => {
+                const k = `${lineKey}|${lg.legId}`;
+                lineLegRecMap.set(k, (lineLegRecMap.get(k) || 0) + (parts[idx] || 0));
+              });
+            }
+          }
         }
       }
     }

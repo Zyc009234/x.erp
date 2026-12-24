@@ -6450,7 +6450,7 @@ function statementHtml(name, from, to, mo, print) {
     return `<h4 style="margin:18px 0 6px">${a.title}（${a.currency}${filterTag}${recFilter === 'reconciled' ? ' · 仅已对账' : recFilter === 'unreconciled' ? ' · 仅未对账' : ''}）</h4>${a.unlinkedCount > 0 ? `<p class="sub-t" style="margin:2px 0 6px">另有 ${a.unlinkedCount} 笔未关联来源单据的收付款，请在「全部」视图核对。</p>` : ''}<table class="${cls}"><thead><tr><th>${ordDateLbl}</th><th>${stkDateLbl}</th><th>单号</th><th>关联单号</th><th>摘要</th><th class="num r">增加</th><th class="num r">减少</th><th class="num r">账面余额</th><th>收款状态</th><th>开票状态</th></tr></thead><tbody>
     <tr><td colspan="7"><b>${showFiltered ? '账面期初余额（全量）' : '期初余额'}</b></td><td class="num r"><b>${a.open.toFixed(2)}</b></td><td></td><td></td></tr>
     ${evShown.map(e => { const rOrd = _recOrder(e.orderKind, e.orderId); return `<tr><td>${esc(e.orderDate || e.date)}</td><td>${esc(e.stockDate || '—')}</td><td>${esc(e.no)}${_recBadge(rOrd, print)}</td><td>${esc(e.refNo || '—')}</td><td>${esc(e.text)}</td><td class="num r">${e.add ? e.add.toFixed(2) : ''}</td><td class="num r">${e.sub ? e.sub.toFixed(2) : ''}</td><td class="num r">${e.bal.toFixed(2)}</td><td>${_payCell(e.payMeta, print, e.payMeta?.currency || a.currency)}</td><td>${_invCell(e.invMeta, print)}</td></tr>`; }).join('')}
-    ${showFiltered ? `<tr><td colspan="5"><b>筛选明细汇总（不含已隐藏流水）</b></td><td class="num r"><b>${fAdd.toFixed(2)}</b></td><td class="num r"></td><td class="num r"><b>${recFiltered ? '' : '未结 ' + a.filteredUnpaid.toFixed(2)}</b></td><td>${recFiltered ? '' : '已结 ' + a.filteredPaid.toFixed(2)}</td><td></td></tr>` : ''}
+    ${showFiltered ? `<tr><td colspan="5"><b>筛选明细汇总（不含已隐藏流水）</b></td><td class="num r"><b>${fAdd.toFixed(2)}</b></td><td class="num r"></td><td class="num r"><b>未结 ${a.filteredUnpaid.toFixed(2)}</b></td><td>已结 ${a.filteredPaid.toFixed(2)}</td><td></td></tr>` : ''}
     <tr><td colspan="7"><b>${showFiltered ? '账面期末余额（全量）' : '期末余额'}</b></td><td class="num r"><b>${a.close.toFixed(2)}</b></td><td></td><td></td></tr></tbody></table>`;
   }).join('') : '';
   const repSec = mo && d.repairLines && d.repairLines.length ? `<h4 style="margin:18px 0 6px">维修工单费用明细（含配件 / 服务 / 工时 / 上门及其他费用）${filterTag}${recFilter === 'reconciled' ? ' · 仅已对账' : recFilter === 'unreconciled' ? ' · 仅未对账' : ''}</h4>
@@ -20564,9 +20564,11 @@ function purchaseBatchModal(detailId = '') {
             const rawAmt = Number(v.amount || 0);
             const cur = (v.currency || 'CNY').toUpperCase();
             const fx = Number(v.exchangeRate || 0) || (cur !== 'CNY' && cur === salesCurrency() ? Number(db.settings?.currency?.rate || 0) : 0);
-            const targetCents = Math.round((cur !== 'CNY' && fx > 0 ? rawAmt / fx : rawAmt) * 100);
-            if (sumCents !== targetCents) {
-              throw new Error(`手动指定合计（¥${(sumCents / 100).toFixed(2)}）与本段折合目标（¥${(targetCents / 100).toFixed(2)}）差额 ¥${((targetCents - sumCents) / 100).toFixed(2)}，请补齐差额后再保存`);
+            if (cur === 'CNY' || fx > 0) {
+              const targetCents = Math.round((cur !== 'CNY' ? rawAmt / fx : rawAmt) * 100);
+              if (sumCents !== targetCents) {
+                throw new Error(`手动指定合计（¥${(sumCents / 100).toFixed(2)}）与本段折合目标（¥${(targetCents / 100).toFixed(2)}）差额 ¥${((targetCents - sumCents) / 100).toFixed(2)}，请补齐差额后再保存`);
+              }
             }
             v.manualOrderAmounts = man;
           }

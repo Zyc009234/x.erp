@@ -92,6 +92,8 @@ test('Pragmatic 3A Batch 2 - H13: rejects same-name collision, syncs legacy labo
     const rFin = await h.ok('POST', '/api/roles', { name: 'B2纯财务', perms: ['finance'] });
     await h.ok('POST', '/api/users', { username: 'b2_fin', name: 'B2纯财务', password: 'Password123!', roleId: rFin.id });
     const tokFin = (await h.ok('POST', '/api/login', { username: 'b2_fin', password: 'Password123!' }, null)).token;
+    const finPrevNoAtt = await h.admin('GET', `/api/farm-logs/${flNoAtt.id}/sync-preview`, undefined, tokFin);
+    assert.equal(finPrevNoAtt.status, 403, 'H13: pure finance without hr/farm.edit must get 403 on sync-preview');
     const finNoAtt = await h.admin('POST', '/api/farm-logs/sync-payroll', {
       farmLogId: flNoAtt.id,
       workers: [{ employeeId: empA.id, name: '张三', hours: 4, overtimeHours: 0, wage: 99 }],

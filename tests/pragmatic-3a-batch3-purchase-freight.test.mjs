@@ -103,6 +103,14 @@ test('Pragmatic 3A Batch 3 - H06: remark preserves per_leg, unlocked price edit 
     assert.equal(recB2.summary.paidCny, 15, 'H06: derived supplier paid freight must stay 15');
     assert.equal(recB2.summary.unpaidCny, 35, 'H06: carrier unpaid freight must stay 35');
 
+    // Edit poB landedMethod from per_leg -> amount -> 409!
+    const blockedMethodPoB = await h.admin('PUT', `/api/orders/purchase/${poB.id}`, {
+      partyId: sup.id, date: '2026-12-23', wh: wh.id, storeId: wh.id, batchId: batch2.id,
+      landedMethod: 'amount',
+      items: [{ lineId: poB.items[0].lineId, productId: p2.id, qty: 1, price: 380 }],
+    });
+    assert.equal(blockedMethodPoB.status, 409, 'H06: changing landedMethod from per_leg to amount on paid PO must return 409');
+
     // Edit poA (unpaid, unreceived) in SAME batch where poB is paid -> 409 batch-wide lock!
     const blockedPoA = await h.admin('PUT', `/api/orders/purchase/${poA.id}`, {
       partyId: sup.id, date: '2026-12-23', wh: wh.id, storeId: wh.id, batchId: batch2.id,

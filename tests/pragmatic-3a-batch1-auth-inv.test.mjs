@@ -34,6 +34,7 @@ test('Pragmatic 3A Batch 1 - B02: explicit allowlist masks confirmedFreightTarge
 
     const po = await h.ok('POST', '/api/orders/purchase', {
       date: '2026-12-23', partyId: sup.id, partyName: sup.name, wh: wh1.id, storeId: wh1.id,
+      remark: '加急到货备注', handler: '李仓管',
       items: [{ productId: prod.id, qty: 10, price: 10 }],
     });
     await h.ok('POST', `/api/orders/purchase/${po.id}/approve`, {});
@@ -62,6 +63,8 @@ test('Pragmatic 3A Batch 1 - B02: explicit allowlist masks confirmedFreightTarge
     assert.equal(seenPo.items[0].qty, 10, 'B02: operational item qty must remain intact');
     assert.equal(seenPo.items[0].productId, prod.id, 'B02: operational productId must remain intact');
     assert.equal(seenPo.no, po.no, 'B02: operational PO no must remain intact');
+    assert.equal(seenPo.remark, '加急到货备注', 'B02: operational remark must remain intact');
+    assert.equal(seenPo.handler, '李仓管', 'B02: operational handler must remain intact');
     assertNoCostKeys(seenPo, '/api/data.purchases[po]');
 
     const ordersRes = await h.ok('GET', '/api/orders/purchase', undefined, tokNoCost);
@@ -277,6 +280,7 @@ test('Pragmatic 3A Batch 1 - B11: WH1-only user cannot list, replay, or void cro
 
     const po = await h.ok('POST', '/api/orders/purchase', {
       date: '2026-12-23', partyId: sup.id, partyName: sup.name, wh: wh1.id, storeId: wh1.id,
+      remark: '加急到货备注', handler: '李仓管',
       items: [{ productId: prod.id, qty: 10, price: 10 }],
     });
     await h.ok('POST', `/api/orders/purchase/${po.id}/approve`, {});
