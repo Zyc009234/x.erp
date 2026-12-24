@@ -418,14 +418,15 @@ body.combo-open #scanFab{visibility:hidden}
 .slip-preview .s-sign{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:14px}.slip-preview .s-sign>span{flex:1 1 0;min-width:0;text-align:left}.slip-preview .s-sign>span:last-child{flex:1.4 1 0}.slip-preview .s-foot{margin-top:8px;font-size:.92em}
 .slip-preview .slip-wrap{position:relative}.slip-preview .slip-stamp{position:absolute;right:30px;top:10px;border:3px solid #c00;color:#c00;font-size:22px;font-weight:800;padding:2px 14px;transform:rotate(-12deg);letter-spacing:.3em}
 .slip-preview.is-preprint{position:relative;background-repeat:no-repeat;background-position:0 0;background-size:100% auto;outline:none}
-.slip-preview .slip-preprint{transform:translate(var(--ox,0mm),var(--oy,0mm))}
+.slip-preview .slip-preprint{transform:translate(calc(var(--ox,0mm) - var(--crop-l,0mm)),var(--oy,0mm))}
 .slip-preview .slip-preprint .s-title,.slip-preview .slip-preprint thead,.slip-preview .slip-preprint .s-foot,.slip-preview .slip-preprint .slip-stamp{display:none}
+.slip-preview .slip-preprint .s-meta:empty{display:none;margin:0}
 .slip-preview .slip-preprint .pp-lbl{color:#cbd5e1}
 .slip-preview .slip-preprint .s-sign{justify-content:space-between}.slip-preview .slip-preprint .s-meta>span,.slip-preview .slip-preprint .s-sign>span{display:inline-block;flex:none}
 .slip-preview .slip-preprint .pp-line{margin-top:4px;padding:2px 4px;border:1px dashed #cbd5e1}
 .slip-preview .slip-preprint table,.slip-preview .slip-preprint th,.slip-preview .slip-preprint td{border:1px dashed #cbd5e1}
 .slip-preview .slip-preprint.has-rh tbody tr{height:var(--rh)}
-.slip-preview .slip-preprint.has-rh tbody td{white-space:nowrap;overflow:hidden}
+.slip-preview .slip-preprint.has-rh tbody td{white-space:nowrap;overflow:hidden;padding:0 1.2mm;line-height:1.25;vertical-align:middle}
 .slip-preview.is-preprint [data-pp]{cursor:move;user-select:none;touch-action:none;border-radius:3px}
 .slip-preview.is-preprint [data-pp]:hover{outline:1px dashed rgba(99,102,241,.65);background:rgba(99,102,241,.04)}
 .slip-preview.is-preprint [data-pp].pp-sel{outline:1.5px solid #6366f1;background:rgba(99,102,241,.08)}
@@ -4323,7 +4324,7 @@ function slipTpl(kind, tplId) {
   const cols = saved.length ? [...saved, ...colKeys.filter(k => !saved.some(c => c.k === k)).map(k => ({k, label:'', on:false}))]
     : kind==='sales'&&!t.preprint ? [...SALES_PRINT_COLUMNS.map(([k,label])=>({k,label,on:true})),...colKeys.filter(k=>!SALES_PRINT_COLUMNS.some(c=>c[0]===k)).map(k=>({k,label:'',on:false}))] : colKeys.map(k => ({k, label:'', on:!['barcode', 'brand'].includes(k)}));
   const isPinDef = ['half', 'full', 'third'].includes(t.paper);
-  return {title:'', header:'', footer:'', shopAddress:'', shopPhone:'', signs:K.signs, fontSize:isPinDef ? 14 : 12, upper:true, printer:true, paper:'', paperW:0, marginTop:null, marginRight:null, marginBottom:null, marginLeft:null, font:isPinDef ? 'simhei' : 'song', boldBody:false, logo:'', logoPos:'inline', preprint:false, hideTable:false, hideTableTotal:false, pageRows:0, normalPageRows:0, repeatHeader:false, headerAlign:'center', metaCols:0, compactHead:false, offsetX:0, offsetY:0, rowH:0, tableW:0, preprintBg:'', ...t,
+  return {title:'', header:'', footer:'', shopAddress:'', shopPhone:'', signs:K.signs, fontSize:isPinDef ? 14 : 12, upper:true, printer:true, paper:'', paperW:0, pinCropLeft:0, marginTop:null, marginRight:null, marginBottom:null, marginLeft:null, font:isPinDef ? 'simhei' : 'song', boldBody:false, logo:'', logoPos:'inline', preprint:false, hideTable:false, hideTableTotal:false, pageRows:0, normalPageRows:0, repeatHeader:false, headerAlign:'center', metaCols:0, compactHead:false, offsetX:0, offsetY:0, rowH:0, tableW:0, preprintBg:'', ...t,
     pos:t.pos && typeof t.pos === 'object' ? {...t.pos} : {},
     boxes:Array.isArray(t.boxes) ? t.boxes.map(b => ({...b})) : [],
     cols:cols.map(c => ({...c})), meta:{...Object.fromEntries(K.meta.map(k => [k, true])), ...(t.meta || {})}};
@@ -4669,22 +4670,56 @@ function slipPagesHtml(kind, o, { showMoney, minRows = 0, tpl = slipTpl(kind), f
   }).join('');
 }
 const printFoot = (kind, n, tpl = slipTpl(kind)) => tpl.printer ? `<div class="foot">打印人：${esc(ME.name)} · ${fmtTime(new Date())}${n ? ' · 第 ' + n + ' 次打印' : ''}</div>` : '';
+function preprintPageMetrics(paperKey, tpl) {
+  const k = paperKey || tpl?.paper || 'a4';
+  const isRc = isReceiptPaper(k);
+  const isPin = ['half', 'full', 'third'].includes(k);
+  const pw = { a4: 210, a4l: 297, full: 198, half: 198, third: 198, a5: 210, pos58: 58, pos80: 80 }[k] || 210;
+  const fullW = isPin && tpl && +tpl.paperW >= 120 && +tpl.paperW <= 300 ? Math.round(+tpl.paperW) : pw;
+  const pageH = { a4: 297, a4l: 210, full: 280, half: 140, third: 93.1, a5: 148 }[k] || (isRc ? 0 : 297);
+  const defMY = isRc ? (k === 'pos58' ? 2 : 3) : k === 'third' ? 4 : isPin ? 6 : 8;
+  const defMX = isRc ? (k === 'pos58' ? 2 : 3) : isPin ? 4 : 10;
+  const pickM = (v, d) => !isRc && tpl && v != null && v !== '' && Number.isFinite(+v) && +v >= 0 && +v <= 60 ? +v : d;
+  const mT = pickM(tpl?.marginTop, defMY), mR = pickM(tpl?.marginRight, defMX), mB = pickM(tpl?.marginBottom, defMY), mL = pickM(tpl?.marginLeft, defMX);
+  const cropL = isPin && tpl?.preprint && Number.isFinite(+tpl.pinCropLeft) && +tpl.pinCropLeft > 0 ? Math.min(30, Math.round(+tpl.pinCropLeft * 10) / 10) : 0;
+  // 241mm 连续纸标准左右针孔各约 12~13mm，去孔有效宽 215mm；其余宽按 fullW - 2*cropL 计算
+  const pageW = cropL > 0
+    ? (fullW >= 235 && fullW <= 245 && cropL >= 11 && cropL <= 14 ? 215 : Math.max(120, Math.round((fullW - cropL * 2) * 10) / 10))
+    : fullW;
+  return { k, isRc, isPin, fullW, pageW, pageH, cropL, mT, mR, mB, mL, pad: `${mT}mm ${mR}mm ${mB}mm ${mL}mm` };
+}
 function printStyle(paperKey, tpl) {
   const autoWin = !paperKey;
   const paper = PAPERS[paperKey] || (typeof PRINT_ONLY !== 'undefined' && PRINT_ONLY[paperKey]) || PAPERS.a4;
   const isRc = isReceiptPaper(paperKey);
-  const isPin = ['half', 'full', 'third'].includes(paperKey);
-  const pw = {a4:210, a4l:297, full:198, half:198, third:198, a5:210, pos58:58, pos80:80}[paperKey] || 210;
+  const k = paperKey || tpl?.paper || 'a4';
+  const isPin = ['half', 'full', 'third'].includes(k);
+  const isPreprint = !!(tpl && tpl.preprint && !isRc);
+  const pw = {a4:210, a4l:297, full:198, half:198, third:198, a5:210, pos58:58, pos80:80}[k] || 210;
   const pinW = isPin && tpl && +tpl.paperW >= 120 && +tpl.paperW <= 300 ? Math.round(+tpl.paperW) : 198;
-  const pageSize = (autoWin || paperKey === 'half' || paperKey === 'third') ? '' : (isRc ? `${pw}mm auto` : paperKey === 'full' ? `${pinW}mm 280mm` : paper[1]);
-  const defMY = isRc ? (paperKey === 'pos58' ? 2 : 3) : paperKey === 'third' ? 4 : isPin ? 6 : 8;
-  const defMX = isRc ? (paperKey === 'pos58' ? 2 : 3) : isPin ? 4 : 10;
+  const fullW = isPin ? pinW : pw;
+  const pageH = {a4:297, a4l:210, full:280, half:140, third:93.1, a5:148}[k] || 297;
+  const defMY = isRc ? (k === 'pos58' ? 2 : 3) : k === 'third' ? 4 : isPin ? 6 : 8;
+  const defMX = isRc ? (k === 'pos58' ? 2 : 3) : isPin ? 4 : 10;
   const pickM = (v, d) => !isRc && tpl && v != null && v !== '' && Number.isFinite(+v) && +v >= 0 && +v <= 60 ? +v : d;
   const mT = pickM(tpl?.marginTop, defMY), mR = pickM(tpl?.marginRight, defMX), mB = pickM(tpl?.marginBottom, defMY), mL = pickM(tpl?.marginLeft, defMX);
-  const pageMargin = isRc ? (paperKey === 'pos58' ? '2mm' : '3mm') : (mT === mB && mL === mR ? `${mT}mm ${mR}mm` : `${mT}mm ${mR}mm ${mB}mm ${mL}mm`);
+  const cropL = isPin && isPreprint && Number.isFinite(+tpl.pinCropLeft) && +tpl.pinCropLeft > 0 ? Math.min(30, Math.round(+tpl.pinCropLeft * 10) / 10) : 0;
+  const pageW = cropL > 0
+    ? (fullW >= 235 && fullW <= 245 && cropL >= 11 && cropL <= 14 ? 215 : Math.max(120, Math.round((fullW - cropL * 2) * 10) / 10))
+    : fullW;
+  const m = { fullW, pageW, pageH, cropL, mT, mR, mB, mL, pad: `${mT}mm ${mR}mm ${mB}mm ${mL}mm` };
+  const pageSize = isPreprint
+    ? `${m.pageW}mm ${m.pageH}mm`
+    : ((autoWin || paperKey === 'half' || paperKey === 'third') ? '' : (isRc ? `${pw}mm auto` : paperKey === 'full' ? `${pinW}mm 280mm` : paper[1]));
+  const pageMargin = isPreprint ? '0' : (isRc ? (paperKey === 'pos58' ? '2mm' : '3mm') : (mT === mB && mL === mR ? `${mT}mm ${mR}mm` : `${mT}mm ${mR}mm ${mB}mm ${mL}mm`));
   const contentW = isRc ? (pw - (paperKey === 'pos58' ? 4 : 6)) : Math.max(80, (isPin ? pinW : pw) - mL - mR);
   const pageRule = pageSize ? `@page{size:${pageSize};margin:${pageMargin}}` : `@page{margin:${pageMargin}}`;
-  const bodyPrintRule = autoWin ? `@media print{body{width:100%!important;margin:0 auto!important}}` : `@media print{body{width:min(${contentW}mm,100%)!important;max-width:100%!important;margin:0 auto!important;overflow-x:hidden}table{max-width:100%!important}}`;
+  const ppBgPrint = isPreprint && tpl._testPrintBg && tpl.preprintBg
+    ? `background-image:url("${tpl.preprintBg}");background-repeat:no-repeat;background-position:${m.cropL ? -m.cropL + 'mm' : '0'} 0;background-size:${m.fullW}mm ${m.pageH}mm;print-color-adjust:exact;-webkit-print-color-adjust:exact;`
+    : '';
+  const bodyPrintRule = isPreprint
+    ? `@media print{html,body{width:${m.pageW}mm!important;height:${m.pageH}mm!important;margin:0!important;padding:0!important;overflow:visible!important}body{max-width:none!important}table{max-width:none!important}}.page{position:relative;width:${m.pageW}mm;height:${m.pageH}mm;padding:${m.pad};margin:0;overflow:hidden;box-sizing:border-box;${ppBgPrint}}`
+    : (autoWin ? `@media print{body{width:100%!important;margin:0 auto!important}}` : `@media print{body{width:min(${contentW}mm,100%)!important;max-width:100%!important;margin:0 auto!important;overflow-x:hidden}table{max-width:100%!important}}`);
   const css = `${pageRule}*{box-sizing:border-box;margin:0;padding:0}
   ${bodyPrintRule}
   body{font-family:"SimSun","Songti SC","Microsoft YaHei",serif;color:#000;font-size:12px}
@@ -4702,8 +4737,9 @@ function printStyle(paperKey, tpl) {
   .s-sign{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:12px}.s-sign>span{flex:1 1 0;min-width:0;text-align:left}.s-sign>span:last-child{flex:1.4 1 0}.s-foot{margin-top:8px;font-size:.92em}
   .r{text-align:right}.c{text-align:center}.slip-wrap{position:relative}.page{page-break-after:always}.page:last-child{page-break-after:auto}
   .slip-stamp{position:absolute;right:30px;top:10px;border:3px solid #000;font-size:22px;font-weight:800;padding:2px 14px;transform:rotate(-12deg);letter-spacing:.3em}
-  .slip-preprint{transform:translate(var(--ox,0mm),var(--oy,0mm))}
+  .slip-preprint{transform:translate(calc(var(--ox,0mm) - ${m.cropL}mm),var(--oy,0mm))}
   .slip-preprint .s-title,.slip-preprint thead,.slip-preprint .s-foot,.slip-preprint .slip-stamp{display:none!important}
+  .slip-preprint .s-meta:empty{display:none!important;margin:0!important}
   .slip-preprint .pp-lbl{visibility:hidden}
   .slip-preprint .s-sign{justify-content:space-between}.slip-preprint .s-meta>span,.slip-preprint .s-sign>span{display:inline-block;flex:none}
   .slip-preprint .pp-line{margin-top:4px;padding:2px 4px}
@@ -4711,7 +4747,7 @@ function printStyle(paperKey, tpl) {
   .slip-preprint .pp-tbl-box{margin-left:0;margin-right:auto}
   .slip-preprint .pp-tbl-box table{width:100%;margin:0}
   .slip-preprint.has-rh tbody tr{height:var(--rh)}
-  .slip-preprint.has-rh tbody td{white-space:nowrap;overflow:hidden}
+  .slip-preprint.has-rh tbody td{white-space:nowrap;overflow:hidden;padding:0 1.2mm!important;line-height:1.25!important;vertical-align:middle!important}
   .slip-preprint .pp-free-box{position:absolute;white-space:nowrap;line-height:1.25;color:#000}
   .slip-preprint .pp-free-box .pp-tag{display:none!important}
   .slip-receipt{width:100%;color:#000;font-family:"Microsoft YaHei","PingFang SC",monospace;line-height:1.45}
@@ -18121,6 +18157,7 @@ function printTplPage(body) {
       fontSize: Math.min(24, Math.max(10, Math.round(Number(src.fontSize) || 12))),
       paper: ['', 'a4', 'a4l', 'full', 'half', 'third', 'a5', 'pos58', 'pos80'].includes(src.paper) ? src.paper : '',
       paperW: Number.isFinite(+src.paperW) && +src.paperW >= 120 && +src.paperW <= 300 ? Math.round(+src.paperW) : 0,
+      pinCropLeft: Number.isFinite(+src.pinCropLeft) && +src.pinCropLeft >= 0 && +src.pinCropLeft <= 30 ? Math.round(+src.pinCropLeft * 10) / 10 : 0,
       font: ['song', 'simhei', 'hei', 'kai'].includes(src.font) ? src.font : 'song',
       boldBody: !!src.boldBody,
       logo: typeof src.logo === 'string' && src.logo.length <= 180000 && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(src.logo) ? src.logo : '',
@@ -18172,6 +18209,11 @@ function printTplPage(body) {
           <label class="field" style="margin:0;grid-column:1/-1"><span>每页最大行数（0=不分页，如填 9 超出 9 行自动打下一张）</span><input id="tpPageRows" type="number" min="0" max="50" step="1" value="${t.pageRows || 0}"></label>
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px" id="tpBgBox">${bgSrc ? '<span class="badge green plain">已上传校准底图</span>' : '<span class="sub-t">可选：上传预印单据照片辅助预览对位（不打印）</span>'}<label class="btn sm">${ic('upload')}底图<input type="file" id="tpBg" accept="image/png,image/jpeg,image/webp" hidden></label>${bgSrc ? '<button class="btn sm danger-text" id="tpBgDel">清除底图</button>' : ''}</div>
+        <div id="tpPinCropRow" style="${isPinPaperKey(t.paper) ? 'display:flex' : 'display:none'};gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)">
+          <label class="chk" style="margin:0">去左针孔边裁切(mm)<input id="tpPinCropLeft" type="number" min="0" max="30" step="0.5" style="width:62px;margin-left:4px" value="${t.pinCropLeft || 0}" title="0=含针孔整张241mm；填12=去孔有效宽215mm（适配80列针打防右侧金额列被裁）"></label>
+          <button class="btn sm" type="button" id="tpPinMode215">去孔 215mm（推荐防裁）</button>
+          <button class="btn sm" type="button" id="tpPinMode241">含针孔整张 241mm</button>
+        </div>
         <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)">
           <div style="display:flex;gap:8px 16px;flex-wrap:wrap;margin-bottom:8px">
             <label class="chk"><input type="checkbox" id="tpHideTbl" ${t.hideTable ? 'checked' : ''}>隐藏明细表格（仅用自由数据框）</label>
@@ -18220,7 +18262,7 @@ function printTplPage(body) {
       <label class="chk">左 <input id="tpML" type="number" min="0" max="60" step="0.5" style="width:58px;margin-left:4px" value="${t.marginLeft ?? ''}" placeholder="10"></label>
       <label class="chk">右 <input id="tpMR" type="number" min="0" max="60" step="0.5" style="width:58px;margin-left:4px" value="${t.marginRight ?? ''}" placeholder="10"></label>
     </div>
-    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap">${saved[kind] ? '<button class="btn" id="tpReset">恢复默认</button>' : ''}<button class="btn" id="tpTest">${ic('printer')}打印测试样张</button><button class="btn primary" id="tpSave">${ic('check')}保存模板</button></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:16px;flex-wrap:wrap">${saved[kind] ? '<button class="btn" id="tpReset">恢复默认</button>' : ''}<label class="chk" id="tpTestBgWrap" style="${t.preprint && bgSrc ? '' : 'display:none'};margin-right:auto"><input type="checkbox" id="tpTestWithBg">试打附带底图（白纸对位用）</label><button class="btn" id="tpTest">${ic('printer')}打印测试样张</button><button class="btn primary" id="tpSave">${ic('check')}保存模板</button></div>
   </div></div>
   <div class="card" id="tpPrevCard"><div class="card-head" style="flex-wrap:wrap;gap:8px"><h3>预览</h3><span class="sub-t">${sample.no === '示例单号' ? '示例数据' : '用最近一张' + K.name + '预览'}</span><span class="badge blue plain" id="tpDim"></span><select id="tpPrevRows" class="select" style="height:28px;padding:0 6px;font-size:12px;margin-left:auto" title="预览显示的明细行数"><option value="0">跟随单据</option><option value="3">预览 3 行</option><option value="5">预览 5 行</option><option value="9">预览 9 行</option></select><label class="chk"><input type="checkbox" id="tpShowMoney" checked>显示金额</label><button class="btn sm" id="tpFloatBtn" type="button" title="悬浮固定预览框，滚动页面也能随时查看">${ui.tplFloat ? '取消浮动' : '浮动预览'}</button><button class="btn sm" id="tpWideBtn" type="button" title="切换全宽预览 / 左右分栏">${ui.tplWide ? '左右分栏' : '全宽预览'}</button></div><div class="card-body" style="padding:12px"><div class="tp-stage" id="tpStage"><div class="tp-scale-box" id="tpScaleBox"><div class="slip-preview" id="tpPrev"></div></div></div></div></div></div>`;
   if (ui.tplWide) body.querySelector('.tp-grid')?.classList.add('wide');
@@ -18268,6 +18310,10 @@ function printTplPage(body) {
   }
   const isPinPaper = isPinPaperKey;
   const paperDim = tpl => {
+    if (tpl && tpl.preprint) {
+      const m = preprintPageMetrics(tpl.paper || 'a4', tpl);
+      return { w: m.pageW, fullW: m.fullW, h: m.pageH, cropL: m.cropL, pad: m.pad, thermal: m.isRc };
+    }
     const k = tpl.paper || 'a4', isP = isPinPaperKey(k);
     const defMY = k === 'third' ? 4 : isP ? 6 : 8;
     const mT = tpl.marginTop != null && tpl.marginTop !== '' ? tpl.marginTop : defMY;
@@ -18302,7 +18348,7 @@ function printTplPage(body) {
     }
   };
   const readM = sel => { const v = $(sel)?.value; return v !== '' && v != null && Number.isFinite(+v) && +v >= 0 && +v <= 60 ? Math.round(+v * 10) / 10 : null; };
-  const read = () => ({shopAddress:$('#tpShopAddress')?.value.trim() || '', shopPhone:$('#tpShopPhone')?.value.trim() || '', title:$('#tpTitle').value.trim(), header:$('#tpHeader').value.trim(), footer:$('#tpFooter').value.trim(), signs:$('#tpSigns').value.trim(), fontSize:+$('#tpFs').value, paper:$('#tpPaper').value, paperW:isPinPaper($('#tpPaper').value) ? Math.max(120, Math.min(300, Math.round(+$('#tpPaperW').value || 198))) : 0, marginTop:readM('#tpMT'), marginRight:readM('#tpMR'), marginBottom:readM('#tpMB'), marginLeft:readM('#tpML'), font:$('#tpFont').value, boldBody:!!$('#tpBoldBody')?.checked, logo:logoSrc, logoPos:$('#tpLogoPos').value,
+  const read = () => ({shopAddress:$('#tpShopAddress')?.value.trim() || '', shopPhone:$('#tpShopPhone')?.value.trim() || '', title:$('#tpTitle').value.trim(), header:$('#tpHeader').value.trim(), footer:$('#tpFooter').value.trim(), signs:$('#tpSigns').value.trim(), fontSize:+$('#tpFs').value, paper:$('#tpPaper').value, paperW:isPinPaper($('#tpPaper').value) ? Math.max(120, Math.min(300, Math.round(+$('#tpPaperW').value || 198))) : 0, pinCropLeft:isPinPaper($('#tpPaper').value) && canPreprint && !!$('#tpPreprint')?.checked ? Math.max(0, Math.min(30, Math.round((+(($('#tpPinCropLeft') || {}).value || 0)) * 10) / 10)) : 0, marginTop:readM('#tpMT'), marginRight:readM('#tpMR'), marginBottom:readM('#tpMB'), marginLeft:readM('#tpML'), font:$('#tpFont').value, boldBody:!!$('#tpBoldBody')?.checked, logo:logoSrc, logoPos:$('#tpLogoPos').value,
     preprint:canPreprint && !!$('#tpPreprint')?.checked, hideTable:canPreprint && !!$('#tpPreprint')?.checked && !!$('#tpHideTbl')?.checked, hideTableTotal:canPreprint && !!$('#tpPreprint')?.checked && !!$('#tpHideTblTotal')?.checked,
     pageRows:canPreprint && !!$('#tpPreprint')?.checked && (+(($('#tpPageRows') || {}).value || 0)) >= 1 ? Math.min(50, Math.round(+(($('#tpPageRows') || {}).value || 0))) : 0,
     normalPageRows:!(canPreprint && !!$('#tpPreprint')?.checked) && (+(($('#tpNormalPageRows') || {}).value || 0)) >= 1 ? Math.min(50, Math.round(+(($('#tpNormalPageRows') || {}).value || 0))) : 0,
@@ -18393,18 +18439,24 @@ function printTplPage(body) {
       }
     }
     if ($('#tpPreprintBox')) $('#tpPreprintBox').style.display = tpl.preprint ? '' : 'none';
+    if ($('#tpPinCropRow')) $('#tpPinCropRow').style.display = tpl.preprint && pinOn ? 'flex' : 'none';
+    if ($('#tpTestBgWrap')) $('#tpTestBgWrap').style.display = tpl.preprint && tpl.preprintBg ? '' : 'none';
     const box = $('#tpPrev'), dim = paperDim(tpl);
     lastDim = dim;
     box.style.width = dim.w + 'mm';
+    box.style.height = tpl.preprint && dim.h ? dim.h + 'mm' : '';
     box.style.minHeight = dim.h ? dim.h + 'mm' : 'auto';
     box.style.padding = dim.pad;
     box.style.maxWidth = 'none';
     box.style.margin = '0';
+    box.style.overflow = tpl.preprint ? 'hidden' : '';
+    box.style.setProperty('--crop-l', (dim.cropL || 0) + 'mm');
     box.classList.toggle('is-preprint', !!tpl.preprint);
     box.classList.toggle('pp-placing', !!tpl.preprint && ppPlacing);
     box.tabIndex = tpl.preprint ? 0 : -1;
     box.style.backgroundImage = tpl.preprint && tpl.preprintBg ? `url("${tpl.preprintBg}")` : '';
-    box.style.backgroundSize = tpl.preprint && tpl.preprintBg ? '100% 100%' : '';
+    box.style.backgroundPosition = tpl.preprint && tpl.preprintBg ? `${dim.cropL ? -dim.cropL + 'mm' : '0'} 0` : '';
+    box.style.backgroundSize = tpl.preprint && tpl.preprintBg ? `${dim.fullW || dim.w}mm ${dim.h ? dim.h + 'mm' : '100%'}` : '';
     box.innerHTML = tpl.preprint
       ? slipRender(kind, buildPrevSample(), {showMoney:showMoneyPrev, tpl, minRows: prevRows})
       : slipPagesHtml(kind, buildPrevSample(), {showMoney:showMoneyPrev, tpl, minRows: prevRows});
@@ -18798,6 +18850,16 @@ function printTplPage(body) {
       if ($('#tpPaperW') && +$('#tpPaperW').value > 198) $('#tpPaperW').value = '198';
       prev(); return;
     }
+    if (e.target.closest('#tpPinMode215')) {
+      if ($('#tpPaperW')) $('#tpPaperW').value = '241';
+      if ($('#tpPinCropLeft')) $('#tpPinCropLeft').value = '12';
+      prev(); return;
+    }
+    if (e.target.closest('#tpPinMode241')) {
+      if ($('#tpPaperW')) $('#tpPaperW').value = '241';
+      if ($('#tpPinCropLeft')) $('#tpPinCropLeft').value = '0';
+      prev(); return;
+    }
     if (e.target.closest('#tpLogoDel')) { logoSrc = ''; drawLogo(); prev(); return; }
     if (e.target.closest('#tpBgDel')) { bgSrc = ''; drawBg(); prev(); return; }
     const delc = e.target.closest('[data-delc]');
@@ -18810,9 +18872,10 @@ function printTplPage(body) {
   $('#tpSave').onclick = () => mutate('PUT', '/api/settings/print', { kind, id: activeId || undefined, name: activeName || undefined, tpl: read() }, K.name + '打印模板已保存');
   $('#tpTest').onclick = () => {
     const paper = $('#tpPaper').value || '', tpl = read();
-    // 测试样张按真实打印的规则排版：同一套金额开关，普通打印不补行、套打保留补行
+    if (tpl.preprint && $('#tpTestWithBg')?.checked) tpl._testPrintBg = true;
+    // 测试样张按真实打印的规则排版：同一套金额开关，普通打印不补行、套打保留补行，且遵循当前预览行数（如 9 行）
     const showMoney = showMoneyPrev;
-    const minRows = (PAPERS[paper || 'a4'] || PAPERS.a4)[2];
+    const minRows = prevRows > 0 ? prevRows : (PAPERS[paper || 'a4'] || PAPERS.a4)[2];
     // 页脚必须放在 .page 里面：.page 后面带强制分页，放外面会单独打出第二张纸
     const foot = tpl.printer ? `<div class="foot">打印人：${esc(ME.name)} · ${fmtTime(new Date())}</div>` : '';
     printFrame(K.name + ' 测试样张', slipPagesHtml(kind, buildPrevSample(), { showMoney, minRows, tpl, foot, paper }), paper, tpl);
