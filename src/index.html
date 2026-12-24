@@ -5315,7 +5315,10 @@ function stockSummary(from, to, wh = '', whKind = 'all') {
     // 全部仓库时，期间内的调拨进出相互抵消，不影响期初期末；期初库存归入期初结存而非本期入库
     const liveQty = whAllowedSet ? [...whAllowedSet].reduce((s, wid) => s + whQty(p, wid), 0) : whQty(p, wh);
     const endQ = liveQty - after, beginQ = endQ - inQ + outQ;
-    return {p, beginQ, inQ, outQ, endQ, beginA:beginQ * (costBegin ?? costEnd ?? p.cost ?? 0), inA, outA, endA:endQ * (costEnd ?? p.cost ?? 0)};
+    const beginA = beginQ * (costBegin ?? costEnd ?? p.cost ?? 0);
+    const isSingleWhView = !!(wh || whAllowedSet);
+    const endA = isSingleWhView ? Math.round((beginA + inA - outA) * 100) / 100 : endQ * (costEnd ?? p.cost ?? 0);
+    return {p, beginQ, inQ, outQ, endQ, beginA, inA, outA, endA};
   });
 }
 function monthRange(offset) { const d = new Date(), a = new Date(d.getFullYear(), d.getMonth() + offset, 1), b = new Date(d.getFullYear(), d.getMonth() + offset + 1, 0); return [fmtDate(a), offset ? fmtDate(b) : today()]; }
@@ -5403,9 +5406,10 @@ function buildMaterialDetailSummary(from, to, wh = '', whKind = 'all') {
   }
   const checkMap = new Map();
   for (const rec of checkByWh.values()) {
+    const recHasDiff = rec.book != null && Math.abs(rec.actual - rec.book) >= 1e-6;
     const prev = checkMap.get(rec.productId);
-    if (!prev) checkMap.set(rec.productId, { actual: rec.actual, book: rec.book, date: rec.date, byBin: rec.byBin, partial: rec.partial });
-    else checkMap.set(rec.productId, { actual: +(prev.actual + rec.actual).toFixed(4), book: prev.book != null && rec.book != null ? +(prev.book + rec.book).toFixed(4) : null, date: rec.date > prev.date ? rec.date : prev.date, byBin: prev.byBin || rec.byBin, partial: prev.partial || rec.partial });
+    if (!prev) checkMap.set(rec.productId, { actual: rec.actual, book: rec.book, date: rec.date, byBin: rec.byBin, partial: rec.partial, hasMixedWhDiff: recHasDiff });
+    else checkMap.set(rec.productId, { actual: +(prev.actual + rec.actual).toFixed(4), book: prev.book != null && rec.book != null ? +(prev.book + rec.book).toFixed(4) : null, date: rec.date > prev.date ? rec.date : prev.date, byBin: prev.byBin || rec.byBin, partial: prev.partial || rec.partial, hasMixedWhDiff: prev.hasMixedWhDiff || recHasDiff });
   }
   return periodRows.map(r => {
     const ytd = ytdMap.get(r.p.id) || r;
@@ -5415,8 +5419,8 @@ function buildMaterialDetailSummary(from, to, wh = '', whKind = 'all') {
     const checkDiff = ck ? +(ck.actual - checkBook).toFixed(4) : null;
     const checkPartial = !!(ck && ck.partial);
     const checkStatus = !ck ? '未盘点'
-      : checkPartial ? (Math.abs(checkDiff) < 1e-6 ? '部分盘点（未全覆盖）' : (checkDiff > 0 ? '部分盘点（盘盈）' : '部分盘点（盘亏）'))
-      : Math.abs(checkDiff) < 1e-6 ? '账实一致' : (checkDiff > 0 ? '盘盈' : '盘亏');
+      : checkPartial ? (Math.abs(checkDiff) < 1e-6 ? (ck.hasMixedWhDiff ? '部分盘点（分仓盈亏互抵）' : '部分盘点（未全覆盖）') : (checkDiff > 0 ? '部分盘点（盘盈）' : '部分盘点（盘亏）'))
+      : Math.abs(checkDiff) < 1e-6 ? (ck.hasMixedWhDiff ? '分仓有差异（盈亏互抵）' : '账实一致') : (checkDiff > 0 ? '盘盈' : '盘亏');
     const ageB = (typeof computeAgingAmountBucketsFE === 'function' ? computeAgingAmountBucketsFE : ((ls, q, a, d0) => {
       const r2 = n => Math.round((+n || 0) * 100) / 100, ec = Math.round((+a || 0) * 100);
       if ((+q || 0) <= 1e-8 || ec <= 0) return { age1Y: 0, age1_2Y: 0, age2_3Y: 0, age3YPlus: 0, ageSubTotal: 0 };
@@ -5645,7 +5649,7 @@ function pageSummary() {
   const curMonth = (ui.ssFrom || '').slice(0, 7);
   const filters = [{key:'cat', label:'全部分类', options:cats(), test:(r, v) => catMatch(r.p.category, v)},
     {key:'act', label:'全部商品', options:[['1', '只看有收发的'], ['2', '只看有结存的']], test:(r, v) => v === '1' ? r.inQ || r.outQ : r.endQ !== 0},
-    {key:'ck', label:'全部盘点状态', options:['账实一致', '盘盈', '盘亏', '部分盘点（未全覆盖）', '部分盘点（盘盈）', '部分盘点（盘亏）', '未盘点'], test:(r, v) => r.checkStatus === v}];
+    {key:'ck', label:'全部盘点状态', options:['账实一致', '盘盈', '盘亏', '分仓有差异（盈亏互抵）', '部分盘点（未全覆盖）', '部分盘点（分仓盈亏互抵）', '部分盘点（盘盈）', '部分盘点（盘亏）', '未盘点'], test:(r, v) => r.checkStatus === v}];
   const btns = `<label class="chk" style="margin-right:4px"><input type="checkbox" id="ssByTopCat" ${ui.ssByTopCat ? 'checked' : ''}>按大类归集</label>`
     + `<button class="btn" id="btnDeptStockView">部门二级库</button>`
     + (can('inv.print') ? `<button class="btn" data-act="ssPrint">${ic('printer')}打印</button>` : '')
@@ -5658,7 +5662,7 @@ function pageSummary() {
     <button class="btn sm" data-act="ssRange" data-id="0">本月</button><button class="btn sm" data-act="ssRange" data-id="-1">上月</button><button class="btn sm" data-act="ssRange" data-id="y">本年</button>
     ${multiWh() ? `<select class="select" id="ssWh">${whOpts(ui.ssWh || '', true)}</select>` : ''}<select class="select" id="ssWhKind" title="按仓库类型汇总（单月与全年12个月导出同步生效）"><option value="all"${ui.ssWhKind === 'all' ? ' selected' : ''}>全部仓库类型</option><option value="main"${ui.ssWhKind === 'main' ? ' selected' : ''}>仅汇总主仓</option><option value="dept"${ui.ssWhKind === 'dept' ? ' selected' : ''}>仅汇总车间/部门仓</option></select></div></div>
     <div class="toolbar" style="padding:6px 20px 0;gap:4px;flex-wrap:wrap"><span class="sub-t" style="margin-right:4px">月报快捷切换：</span><input type="number" class="select" id="ssYear" value="${curYear}" min="2020" max="2099" style="width:82px;height:28px">${monthBtns}</div>`
-    + toolbar('ss', {placeholder:'搜索编码 / 商品 / 规格', filters, buttons:btns}) + '<div id="ssTotal" style="padding:0 20px 12px"></div><div id="ssCatRollup" style="padding:0 20px 12px"></div><div id="list-ss"></div>';
+    + toolbar('ss', {placeholder:'搜索编码 / 商品 / 规格', filters, buttons:btns}) + ((mo && (ui.ssWh || ui.ssWhKind !== 'all') && (db.settings?.costMethod || 'avg') !== 'fifo') ? '<div id="ssSingleWhAvgNote" style="margin:0 20px 10px;padding:8px 12px;border-radius:8px;background:#fff7e6;border:1px solid #ffd591;color:#ad6800;font-size:12px">当前为移动加权（AVG）模式：单仓期末金额按单仓流水结存（期初+入库-出库）计算，商品单价仍为全库移动加权均价。</div>' : '') + '<div id="ssTotal" style="padding:0 20px 12px"></div><div id="ssCatRollup" style="padding:0 20px 12px"></div><div id="list-ss"></div>';
   if ($('#ssWhKind')) $('#ssWhKind').onchange = e => { ui.ssWhKind = e.target.value; if (ui.ssWhKind !== 'all') ui.ssWh = ''; render(); };
   if ($('#btnMatDetailExp')) $('#btnMatDetailExp').onclick = () => exportMaterialDetailSummary();
   if ($('#btnExportYear12')) $('#btnExportYear12').onclick = () => exportYear12MaterialSummary($('#ssYear')?.value || curYear, ui.ssWh ? 'all' : (ui.ssWhKind || 'all'));
@@ -5682,7 +5686,7 @@ function pageSummary() {
     {t:'本期入库', cls:'num', r:r => r.inQ ? `<span class="pos">${cell(r.inQ, r.inA)}</span>` : cell(0, 0), s:r => r.inQ},
     {t:'本期出库', cls:'num', r:r => r.outQ ? `<span class="neg">${cell(r.outQ, r.outA)}</span>` : cell(0, 0), s:r => r.outQ},
     {t:'期末结存', cls:'num', r:r => `<b>${cell(r.endQ, r.endA)}</b>`, s:r => r.endQ},
-    {t:'盘点状态', r:r => r.checkStatus === '账实一致' ? '<span class="badge green plain">账实一致</span>' : r.checkStatus === '盘盈' ? `<span class="badge blue plain">盘盈 +${num(r.checkDiff)}</span>` : r.checkStatus === '盘亏' ? `<span class="badge red plain">盘亏 ${num(r.checkDiff)}</span>` : r.checkStatus === '部分盘点（盘亏）' ? `<span class="badge red plain">部分盘点（盘亏 ${num(r.checkDiff)}）</span>` : r.checkStatus === '部分盘点（盘盈）' ? `<span class="badge orange plain">部分盘点（盘盈 +${num(r.checkDiff)}）</span>` : String(r.checkStatus || '').startsWith('部分盘点') ? `<span class="badge orange plain">${esc(r.checkStatus)}</span>` : '<span class="sub-t">未盘点</span>'},
+    {t:'盘点状态', r:r => r.checkStatus === '账实一致' ? '<span class="badge green plain">账实一致</span>' : r.checkStatus === '盘盈' ? `<span class="badge blue plain">盘盈 +${num(r.checkDiff)}</span>` : r.checkStatus === '盘亏' ? `<span class="badge red plain">盘亏 ${num(r.checkDiff)}</span>` : r.checkStatus === '分仓有差异（盈亏互抵）' ? '<span class="badge orange plain">分仓有差异（盈亏互抵）</span>' : r.checkStatus === '部分盘点（盘亏）' ? `<span class="badge red plain">部分盘点（盘亏 ${num(r.checkDiff)}）</span>` : r.checkStatus === '部分盘点（盘盈）' ? `<span class="badge orange plain">部分盘点（盘盈 +${num(r.checkDiff)}）</span>` : String(r.checkStatus || '').startsWith('部分盘点') ? `<span class="badge orange plain">${esc(r.checkStatus)}</span>` : '<span class="sub-t">未盘点</span>'},
     {t:'', r:r => tbtn('明细账', 'ledger', r.p.id)}
   ], after:data => {
     const T = k => sum(data, r => r[k]);

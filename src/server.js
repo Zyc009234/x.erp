@@ -145,7 +145,7 @@ const S = {
   metaGet: db.prepare('SELECT value FROM meta WHERE key = ?'),
   metaSet: db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value'),
   audit: db.prepare('INSERT INTO audit (time, username, action, detail, ip) VALUES (?, ?, ?, ?, ?)'),
-  layerAll: db.prepare("SELECT rowid, qty, unit FROM cost_layers WHERE product_id = ? AND wh = ? AND qty > 0.0000001 ORDER BY COALESCE(date, ''), rowid"),
+  layerAll: db.prepare("SELECT rowid, id, qty, unit FROM cost_layers WHERE product_id = ? AND wh = ? AND qty > 0.0000001 ORDER BY COALESCE(date, ''), rowid"),
   layerSum: db.prepare('SELECT COALESCE(SUM(qty), 0) AS q, COALESCE(SUM(qty * unit), 0) AS v FROM cost_layers WHERE product_id = ?'),
   layerIns: db.prepare('INSERT INTO cost_layers (id, product_id, wh, date, qty, unit, ref, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
   layerUpd: db.prepare('UPDATE cost_layers SET qty = ? WHERE rowid = ?'),
@@ -1182,11 +1182,12 @@ function addCostLayer(p, wh, qty, unit, ref = '', date = '') {
 }
 function takeCostLayers(p, wh, qty, matchUnit, centCost = false) {
   const rows = S.layerAll.all(p.id, wh || DEFAULT_WH).map(r => ({ ...r, left: r.qty }));
-  let remain = qty, total = 0; const terms = [];
+  let remain = qty, total = 0; const terms = []; const consumedLayers = [];
   const take = r => {
     if (remain <= 1e-9 || r.left <= 1e-9) return;
     const n = Math.min(remain, r.left);
     total += n * r.unit; if (centCost) terms.push([n, r.unit]);
+    if (r.id) consumedLayers.push({ layerId: r.id, qty: round4(n), unit: r.unit });
     remain = round4(remain - n);
     r.left = round4(r.left - n);
   };
@@ -1198,7 +1199,7 @@ function takeCostLayers(p, wh, qty, matchUnit, centCost = false) {
   });
   if (remain > 1e-9) total += remain * (p.cost || 0);  // 旧数据没有成本层时按当前成本兜底
   if (centCost && remain > 1e-9) terms.push([remain, p.cost || 0]);
-  return { total, ...(centCost ? { costCents: productionCents(terms) } : {}) };
+  return { total, consumedLayers, ...(centCost ? { costCents: productionCents(terms) } : {}) };
 }
 function refreshFifoCost(p, fallback) {
   const stock = p.stock || 0;
@@ -1364,7 +1365,7 @@ function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice
   const binRes = qty ? applyBinStockDelta(p, wh, qty, binId || bin, { allowNeg, binAlloc }) : null;
   if (p.serial && qty) moveSerials(p, qty, wh, { serials, undo, ref, kind, date, party: note });
   const fifo = fifoOn();
-  let unit = cost0, costCents, layerId = '';
+  let unit = cost0, costCents, layerId = '', consumedLayers = null;
   if (qty > 0) {
     const priced = price != null && Number.isFinite(+price);
     if (priced) unit = +price;
@@ -1375,6 +1376,7 @@ function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice
     if (fifo) {
       const t = takeCostLayers(p, wh, -qty, reversePrice, centCost);
       if (centCost) costCents = t.costCents;
+      if (t.consumedLayers?.length) consumedLayers = t.consumedLayers;
       unit = t.total / -qty;
     } else if (reversePrice != null) {
       unit = +reversePrice;
@@ -1391,7 +1393,7 @@ function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice
   }
   put('products', p);
   if (centCost) costCents ??= productionCents([[Math.abs(qty), unit]]);
-  addLog(ctx, p.id, kind, qty, ref, note, date, { ...(centCost ? { costCents } : {}), cost: unit, costAfter: p.cost, wh, ...(storeId ? { storeId } : {}), ...(layerId ? { layerId } : {}), ...(binRes ? { binId: binRes.binId, binCode: binRes.binCode } : {}), ...(used ? { batches: used.map(({ no, expDate, qty }) => ({ no, expDate, qty })) } : {}), ...(p.serial && serials ? { serials } : {}), ...(voided ? { voided: true } : {}) });
+  addLog(ctx, p.id, kind, qty, ref, note, date, { ...(centCost ? { costCents } : {}), cost: unit, costAfter: p.cost, wh, ...(storeId ? { storeId } : {}), ...(layerId ? { layerId } : {}), ...(consumedLayers ? { consumedLayers } : {}), ...(binRes ? { binId: binRes.binId, binCode: binRes.binCode } : {}), ...(used ? { batches: used.map(({ no, expDate, qty }) => ({ no, expDate, qty })) } : {}), ...(p.serial && serials ? { serials } : {}), ...(voided ? { voided: true } : {}) });
   if (qty < 0 && ctx.reservationOwner?.type === 'sale') openApi.consumeReservation(ctx, p, wh, -qty);
   if (qty < 0 && ctx.reservationOwner?.type === 'production') pmConsumeReservations(ctx, p, wh, -qty);
   return { unit, alloc: used, ...(layerId ? { layerId } : {}), ...(binRes ? { binId: binRes.binId, binCode: binRes.binCode, binAlloc: binRes.binAlloc } : {}), ...(centCost ? { costCents } : {}) };
@@ -7968,8 +7970,9 @@ function restore(ctx) {
     fail('FIFO 账套备份缺少成本层数据（costLayers），禁止恢复', 400);
   }
   const prodIdSet = new Set(src.products.map(p => String(p.id)));
+  const seenCl = new Set();
+  const clQtyByProd = new Map();
   if (Array.isArray(src.costLayers)) {
-    const seenCl = new Set();
     for (const cl of src.costLayers) {
       if (!cl || typeof cl.id !== 'string' || !cl.id.trim() || typeof cl.product_id !== 'string' || !prodIdSet.has(cl.product_id)) {
         fail('备份成本层（costLayers）包含无效或孤立商品引用，禁止恢复', 400);
@@ -7980,6 +7983,7 @@ function restore(ctx) {
       if (!Number.isFinite(q) || q < 0 || !Number.isFinite(u) || u < 0) {
         fail('备份成本层（costLayers）数量或单价非法（须为非负数字），禁止恢复', 400);
       }
+      clQtyByProd.set(cl.product_id, round4((clQtyByProd.get(cl.product_id) || 0) + q));
     }
   }
   if (Array.isArray(src.landedCostAdjustments) && src.landedCostAdjustments.length) {
@@ -7988,6 +7992,66 @@ function restore(ctx) {
     for (const a of src.landedCostAdjustments) {
       if (a.purchaseId && !poIdSet.has(String(a.purchaseId))) fail(`备份到岸成本调整单（${a.no || a.id}）关联的采购单不存在，禁止恢复`, 400);
       if (a.reversesId && !adjIdSet.has(String(a.reversesId))) fail(`备份冲销调整单（${a.no || a.id}）关联的原调整单不存在，禁止恢复`, 400);
+    }
+  }
+  // H09：FIFO 账套严格校验有库存商品必有成本层、未冲销调整单与入库单引用的 cost_layer 完整存在（除非有完整出库耗尽流水）
+  if (schemaVer >= 2 && bkpCostMethod === 'fifo') {
+    const prodById = new Map(src.products.map(p => [String(p.id), p]));
+    for (const p of src.products) {
+      const st = Number(p.stock || 0);
+      if (st > 1e-8 && (clQtyByProd.get(String(p.id)) || 0) <= 1e-8) {
+        fail(`FIFO 账套备份中商品「${p.name || p.id}」存在库存（${st}）但缺少成本层数据，禁止恢复`, 400);
+      }
+    }
+    const outLogsByPw = new Map();
+    for (const l of (src.stockLogs || [])) {
+      if (!l || l.voided || l.kind === '作废冲回' || !(Number(l.qty || 0) < -1e-8)) continue;
+      const k = `${l.productId}|${l.wh || DEFAULT_WH}`;
+      let arr = outLogsByPw.get(k);
+      if (!arr) { arr = []; outLogsByPw.set(k, arr); }
+      arr.push(l);
+    }
+    const isLayerExhaustedByLogs = (prodId, whId, layerId, origQty, refDate, refSeq) => {
+      const logs = outLogsByPw.get(`${prodId}|${whId}`) || [];
+      if (!logs.length) return false;
+      const p = prodById.get(String(prodId));
+      const wStock = p ? (p.wh && p.wh[whId] != null ? Number(p.wh[whId]) : Number(p.stock || 0)) : 0;
+      const withConsumed = logs.filter(l => Array.isArray(l.consumedLayers));
+      if (withConsumed.length) {
+        const consumedSum = withConsumed.reduce((s, l) => s + l.consumedLayers.filter(c => String(c.layerId) === String(layerId)).reduce((cs, c) => cs + (Number(c.qty) || 0), 0), 0);
+        if (consumedSum > 1e-8 && (consumedSum >= Math.max(0, origQty) - 1e-8 || wStock <= 1e-8)) return true;
+      }
+      const afterSum = logs.reduce((s, l) => {
+        const okSeq = refSeq > 0 && Number(l.postingSeq) > 0 ? Number(l.postingSeq) > refSeq : (!refDate || String(l.date || '').slice(0, 10) >= refDate);
+        return okSeq ? s + (-Number(l.qty || 0)) : s;
+      }, 0);
+      return afterSum >= Math.max(1e-6, origQty) - 1e-8 && wStock <= 1e-8;
+    };
+    for (const a of (src.landedCostAdjustments || [])) {
+      if (a.isReversal || a.reversedById || a.status === '已作废') continue;
+      for (const ln of (a.lines || [])) {
+        for (const ld of (ln.layerDeltas || [])) {
+          if (!ld || !ld.id || seenCl.has(String(ld.id))) continue;
+          const lWh = ld.wh || ln.wh || a.wh || DEFAULT_WH;
+          const exhausted = isLayerExhaustedByLogs(String(ln.productId), lWh, String(ld.id), Number(ln.unsoldQty || ln.receivedQty || 0), String(a.date || '').slice(0, 10), Number(a.postingSeq || 0));
+          if (!exhausted) {
+            fail(`备份到岸成本调整单（${a.no || a.id}）引用的 FIFO 成本层（${ld.id}）缺失且未见对应出库耗尽记录，禁止恢复`, 400);
+          }
+        }
+      }
+    }
+    for (const d of (src.stockDocs || [])) {
+      if (d.dir !== 'in' || d.status !== '正常') continue;
+      const dWh = d.wh || DEFAULT_WH;
+      for (const it of (d.items || [])) {
+        if (!it || !it.layerId || seenCl.has(String(it.layerId))) continue;
+        const p = prodById.get(String(it.productId));
+        const dWhStock = p ? (p.wh && p.wh[dWh] != null ? Number(p.wh[dWh]) : Number(p.stock || 0)) : 0;
+        const exhausted = isLayerExhaustedByLogs(String(it.productId), dWh, String(it.layerId), Number(it.qty || 0), String(d.date || '').slice(0, 10), Number(d.postingSeq || 0));
+        if (dWhStock > 1e-8 && !exhausted) {
+          fail(`备份入库单（${d.no || d.id}）引用的 FIFO 成本层（${it.layerId}）缺失且该仓仍有结存，禁止恢复`, 400);
+        }
+      }
     }
   }
   const legacy=new Set(b.legacyCategories||[]);
@@ -12955,7 +13019,8 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', preloa
     const endQ = round4(liveQtyOf(p) - after);
     const beginQ = round4(endQ - inQ + outQ);
     const beginA = round2(beginQ * (costBegin ?? costEnd ?? p.cost ?? 0));
-    const endA = round2(endQ * (costEnd ?? p.cost ?? 0));
+    const isSingleWhView = !!(wh || (whKind && whKind !== 'all'));
+    const endA = isSingleWhView ? round2(beginA + inA - outA) : round2(endQ * (costEnd ?? p.cost ?? 0));
     return { p, beginQ, inQ: round4(inQ), outQ: round4(outQ), endQ, beginA, inA: round2(inA), outA: round2(outA), endA };
   });
   const periodRows = summarize(from, to);
@@ -12992,14 +13057,16 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', preloa
   }
   const checkMap = new Map();
   for (const rec of checkByWh.values()) {
+    const recHasDiff = rec.book != null && Math.abs(rec.actual - rec.book) >= 1e-6;
     const prev = checkMap.get(rec.productId);
-    if (!prev) checkMap.set(rec.productId, { actual: rec.actual, book: rec.book, date: rec.date, byBin: rec.byBin, partial: rec.partial });
+    if (!prev) checkMap.set(rec.productId, { actual: rec.actual, book: rec.book, date: rec.date, byBin: rec.byBin, partial: rec.partial, hasMixedWhDiff: recHasDiff });
     else checkMap.set(rec.productId, {
       actual: round4(prev.actual + rec.actual),
       book: prev.book != null && rec.book != null ? round4(prev.book + rec.book) : null,
       date: rec.date > prev.date ? rec.date : prev.date,
       byBin: prev.byBin || rec.byBin,
       partial: prev.partial || rec.partial,
+      hasMixedWhDiff: prev.hasMixedWhDiff || recHasDiff,
     });
   }
   const rows = periodRows.map(r => {
@@ -13011,8 +13078,8 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', preloa
     const checkDiff = ck ? round4(ck.actual - checkBook) : null;
     const checkPartial = !!(ck && ck.partial);
     const checkStatus = !ck ? '未盘点'
-      : checkPartial ? (Math.abs(checkDiff) < 1e-6 ? '部分盘点（未全覆盖）' : (checkDiff > 0 ? '部分盘点（盘盈）' : '部分盘点（盘亏）'))
-      : Math.abs(checkDiff) < 1e-6 ? '账实一致' : (checkDiff > 0 ? '盘盈' : '盘亏');
+      : checkPartial ? (Math.abs(checkDiff) < 1e-6 ? (ck.hasMixedWhDiff ? '部分盘点（分仓盈亏互抵）' : '部分盘点（未全覆盖）') : (checkDiff > 0 ? '部分盘点（盘盈）' : '部分盘点（盘亏）'))
+      : Math.abs(checkDiff) < 1e-6 ? (ck.hasMixedWhDiff ? '分仓有差异（盈亏互抵）' : '账实一致') : (checkDiff > 0 ? '盘盈' : '盘亏');
     const layers = [];
     let ageEstimated = false;
     const ageUnknown = r.endQ < -1e-8;
@@ -13085,7 +13152,12 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', preloa
     topCat: g.topCat, itemCount: g.itemCount,
     beginA: canCost ? g.beginA : null, inA: canCost ? g.inA : null, outA: canCost ? g.outA : null, endA: canCost ? g.endA : null,
   }));
-  return { from, to, wh, whKind, canCost, rows, byTopCat };
+  const costMethod = getMeta('settings', {}).costMethod || 'avg';
+  const isSingleWhView = !!(wh || (whKind && whKind !== 'all'));
+  const singleWhAvgNote = (isSingleWhView && costMethod !== 'fifo')
+    ? '当前为移动加权（AVG）模式：单仓期末金额按单仓流水结存（期初+入库-出库）计算，商品单价仍为全库移动加权均价'
+    : '';
+  return { from, to, wh, whKind, canCost, costMethod, singleWhAvgNote, rows, byTopCat };
 }
 route('GET', '/api/reports/material-summary', ctx => {
   const qget = k => (ctx.query?.get ? ctx.query.get(k) : ctx.query?.[k]) || '';
@@ -19649,6 +19721,16 @@ function evaluateLandedCostAdjustment(ctx, po, receiptDocs, b) {
 
     const prevCost = Number(p.cost || 0);
     const curTotalStock = Math.max(0, Number(p.stock || 0));
+    if (invCents !== 0) {
+      const negWhs = Object.entries(p.wh || {}).filter(([, q]) => Number(q) < -1e-8);
+      if (negWhs.length) {
+        const desc = negWhs.map(([wId, q]) => `${whName(wId)} ${q}`).join('、');
+        fail(`商品「${p.name}」存在负库存分仓（${desc}），跨仓正负相抵会影响成本与 FIFO 层分摊；请先修正负库存后再执行到岸成本调整`, 409);
+      }
+      if (Number(p.stock || 0) < unsoldQty - 1e-8) {
+        fail(`商品「${p.name}」全库当前库存（${round4(Number(p.stock || 0))}）小于待调整未售数量（${round4(unsoldQty)}），无法安全更新成本与成本层；请先核查分仓库存`, 409);
+      }
+    }
     if (curTotalStock > 1e-8 && invCents < 0 && (curTotalStock * prevCost + invCents / 100) < -0.005) {
       fail(`商品「${p.name}」负向成本调整（¥${(invCents / 100).toFixed(2)}）超过当前库存价值（¥${(curTotalStock * prevCost).toFixed(2)}），请重新核对`, 400);
     }
@@ -19893,8 +19975,18 @@ route('POST', '/api/landed-cost-adjustments/:id/void', ctx => tx(() => {
     const origUnsoldQty = Number(ln.unsoldQty) || 0;
     const curStock = Math.max(0, Number(p.stock || 0));
     const curWhStock = Math.max(0, Number((p.wh && p.wh[lineWh]) != null ? p.wh[lineWh] : curStock));
+    const adjDate = String(rec.date || '').slice(0, 10);
+    const adjSeq = Number(rec.postingSeq) || 0;
+    const afterAdjLogs = allActiveLogs
+      .filter(l => l.productId === p.id && (l.wh || DEFAULT_WH) === lineWh && ((Number(l.postingSeq) || 0) > adjSeq || (!l.postingSeq && String(l.date || '').slice(0, 10) > adjDate)))
+      .sort((a, b) => ((Number(a.postingSeq) || 0) - (Number(b.postingSeq) || 0)) || String(a.date || '').localeCompare(String(b.date || '')) || String(a.id || '').localeCompare(String(b.id || '')));
+
     let remainingLayerQty = null;
+    let targetLayerIds = null;
+    let avgRemainQty = null;
+    let avgOrigOuts = null;
     if (Array.isArray(ln.layerDeltas) && ln.layerDeltas.length) {
+      targetLayerIds = new Set(ln.layerDeltas.map(ld => ld.id).filter(Boolean));
       remainingLayerQty = 0;
       for (const ld of ln.layerDeltas) {
         const diff = round6((Number(ld.newUnit) || 0) - (Number(ld.prevUnit) || 0));
@@ -19904,11 +19996,33 @@ route('POST', '/api/landed-cost-adjustments/:id/void', ctx => tx(() => {
           if (nextU < -1e-6) fail(`商品「${p.name}」冲销后 FIFO 成本层单价为负，已拦截`, 409);
           remainingLayerQty = round4(remainingLayerQty + Math.max(0, Number(row.qty || 0)));
           db.prepare('UPDATE cost_layers SET unit = ? WHERE rowid = ?').run(Math.max(0, nextU), row.rowid);
+        } else {
+          const hasOutConsuming = afterAdjLogs.some(l => (Number(l.qty) || 0) < -1e-8 && (!Array.isArray(l.consumedLayers) || l.consumedLayers.some(cl => String(cl.layerId) === String(ld.id))));
+          if (!hasOutConsuming) {
+            fail(`商品「${p.name}」原 FIFO 成本层（${ld.id}）已缺失且未见对应出库记录，无法安全冲销，请先核查数据完整性`, 409);
+          }
         }
       }
+    } else if (costMethod !== 'fifo' && origUnsoldQty > 1e-8) {
+      let origRem = origUnsoldQty, seenRestock = false, mixedOutAfterRestock = false;
+      const origOuts = [];
+      for (const l of afterAdjLogs) {
+        const q = Number(l.qty) || 0;
+        if (Math.abs(q) <= 1e-8) continue;
+        if (origRem <= 1e-8) break;
+        if (q > 1e-8) { seenRestock = true; continue; }
+        if (seenRestock) { mixedOutAfterRestock = true; break; }
+        const take = Math.min(origRem, -q);
+        origOuts.push({ log: l, qty: take });
+        origRem = round4(Math.max(0, origRem - take));
+      }
+      if (mixedOutAfterRestock) fail(`商品「${p.name}」在成本调整并补货混批后又发生出库，AVG 模式下无法唯一证明原批剩余数量，请人工核对`, 409);
+      avgRemainQty = origRem;
+      avgOrigOuts = origOuts;
     }
+    const capQty = remainingLayerQty != null ? remainingLayerQty : (avgRemainQty != null ? avgRemainQty : curWhStock);
     const curRemainQty = origUnsoldQty > 1e-8
-      ? Math.min(origUnsoldQty, curWhStock, curStock, remainingLayerQty != null ? remainingLayerQty : curWhStock)
+      ? Math.min(origUnsoldQty, curWhStock, curStock, capQty)
       : 0;
     const remainRatio = origUnsoldQty > 1e-8 ? curRemainQty / origUnsoldQty : 0;
     const actualInvRevCents = Math.round(invDeltaCents * remainRatio);
@@ -19920,17 +20034,37 @@ route('POST', '/api/landed-cost-adjustments/:id/void', ctx => tx(() => {
     totalCogsRevCents += totalCogsRevLineCents;
 
     if (postSaleCogsRevCents !== 0) {
-      const postOuts = allActiveLogs.filter(l => l.productId === p.id && (l.wh || DEFAULT_WH) === lineWh && (Number(l.postingSeq) || 0) > (Number(rec.postingSeq) || 0) && (Number(l.qty) || 0) < 0 && l.kind === '销售出库');
-      const linkedOuts = postOuts.map(l => {
-        const d = docByNo.get(l.ref);
-        const so = d?.srcOrderKind === 'sales' && d?.srcOrderId ? get('sales', d.srcOrderId) : null;
-        return so ? { salesId: so.id, salesNo: so.no, customerId: so.customerId, handler: so.handler || '', storeId: so.storeId || lineWh, productId: p.id, stockDocId: d.id, stockDocNo: d.no, qty: -Number(l.qty || 0) } : null;
-      }).filter(Boolean);
-      if (linkedOuts.length) {
-        const ws = linkedOuts.map(s => Math.max(1, Math.round(s.qty * 10000)));
+      let outEntries = [];
+      if (avgOrigOuts && avgOrigOuts.length) {
+        outEntries = avgOrigOuts;
+      } else {
+        const postOuts = afterAdjLogs.filter(l => (Number(l.qty) || 0) < -1e-8);
+        const soldSinceAdj = round4(Math.max(0, origUnsoldQty - curRemainQty));
+        let legacyCap = soldSinceAdj;
+        for (const l of postOuts) {
+          if (targetLayerIds && Array.isArray(l.consumedLayers)) {
+            const take = round4(l.consumedLayers.filter(cl => targetLayerIds.has(cl.layerId)).reduce((s, cl) => s + (Number(cl.qty) || 0), 0));
+            if (take > 1e-8) outEntries.push({ log: l, qty: take });
+          } else {
+            if (legacyCap <= 1e-8) continue;
+            const take = Math.min(legacyCap, -Number(l.qty || 0));
+            if (take > 1e-8) { outEntries.push({ log: l, qty: take }); legacyCap = round4(Math.max(0, legacyCap - take)); }
+          }
+        }
+      }
+      if (outEntries.length) {
+        const ws = outEntries.map(s => Math.max(1, Math.round(s.qty * 10000)));
         const ps = gap.money.split(Math.abs(postSaleCogsRevCents), ws);
         const psign = postSaleCogsRevCents >= 0 ? -1 : 1;
-        linkedOuts.forEach((s, si) => revAllocs.push({ ...s, cogsCents: psign * ps[si], unattributed: false }));
+        outEntries.forEach(({ log: l, qty }, si) => {
+          const d = docByNo.get(l.ref);
+          const so = l.kind === '销售出库' && d?.srcOrderKind === 'sales' && d?.srcOrderId ? get('sales', d.srcOrderId) : null;
+          if (so) {
+            revAllocs.push({ salesId: so.id, salesNo: so.no, customerId: so.customerId, handler: so.handler || '', storeId: so.storeId || lineWh, productId: p.id, stockDocId: d.id, stockDocNo: d.no, qty, cogsCents: psign * ps[si], unattributed: false });
+          } else {
+            revAllocs.push({ salesId: '', salesNo: '', customerId: '', handler: '', storeId: lineWh, productId: p.id, stockDocId: d?.id || '', stockDocNo: l.ref || '', qty, cogsCents: psign * ps[si], unattributed: true });
+          }
+        });
       } else {
         revAllocs.push({ salesId: '', salesNo: '', customerId: '', handler: '', storeId: lineWh, productId: p.id, stockDocId: '', stockDocNo: '', qty: round4(origUnsoldQty - curRemainQty), cogsCents: -postSaleCogsRevCents, unattributed: true });
       }
