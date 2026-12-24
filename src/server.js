@@ -15831,7 +15831,8 @@ route('POST', '/api/grain-transports/:id/pay', ctx => tx(() => {
   const roundMode = str(b.roundMode, 16);
   const roundOffAmt = round2(Math.max(0, Number(b.roundOff ?? b.writeOff ?? 0)));
   if (!Number.isFinite(roundOffAmt) || roundOffAmt < 0) fail('抹零金额不正确');
-  if (roundOffAmt > 0) validateRuleRoundOff(left, roundOffAmt, roundMode);
+  // 兼容 #69 与历史运输单 <1 元小额零头抹零；显式指定 roundMode 或 >=1 元时严格按规则校验
+  if (roundOffAmt > 0 && (roundMode || roundOffAmt >= 1)) validateRuleRoundOff(left, roundOffAmt, roundMode);
   const amt = b.amount != null && b.amount !== '' ? round2(Number(b.amount)) : round2(Math.max(0, left - roundOffAmt));
   if (!Number.isFinite(amt) || amt < 0) fail('实付金额不能为负');
   const settled = round2(amt + roundOffAmt);
