@@ -93,15 +93,18 @@ function loadPageProductsHarness({ products = [], perms = ['prod.view', 'inv.cos
   return { ctx, store, html: capturedHtml, cfg: capturedList.cfg, allCols: [...capturedList.cfg.columns], visibleCols };
 }
 
-test('product list defaults hide both 重量 and 毛利率, and save writes known + ver', () => {
+test('product list defaults show 重量 (replacing 毛利率) and hide 毛利率, and save writes known + ver', () => {
   const products = [
     { id: 'p1', sku: 'A', name: '商品A', category: '默认', unit: '个', cost: 60, price: 100, stock: 10, weight: 1.25 },
     { id: 'p2', sku: 'B', name: '商品B', category: '默认', unit: '个', cost: 100, price: 200, stock: 5, weight: 0 },
     { id: 'p3', sku: 'C', name: '商品C', category: '默认', unit: '个', cost: 50, price: 0, stock: 0, weight: null },
   ];
   const h = loadPageProductsHarness({ products });
-  assert.ok(!h.visibleCols.some(c => c.t === '重量'), '重量 should be hidden by default');
-  assert.ok(!h.visibleCols.some(c => c.t === '毛利率'), '毛利率 should be hidden by default');
+  const visTitles = h.visibleCols.map(c => c.t);
+  assert.ok(visTitles.includes('重量'), '重量 should be visible by default');
+  assert.ok(!visTitles.includes('毛利率'), '毛利率 should be hidden by default');
+  assert.equal(visTitles.indexOf('重量'), visTitles.indexOf('销售价') + 1, '重量 sits directly after 销售价');
+  assert.equal(visTitles.indexOf('库存'), visTitles.indexOf('重量') + 1, '重量 sits directly before 库存');
   assert.ok(h.allCols.some(c => c.t === '重量'), '重量 should be available in column settings');
   assert.ok(h.allCols.some(c => c.t === '毛利率'), '毛利率 should be available for cost+price user');
   assert.ok(!h.allCols.some(c => c.t === '体积'), '体积 column must not be added');
@@ -156,7 +159,7 @@ test('KPI shows "-" when all products lack positive sale price and handles multi
   assert.match(fx.html, /<kpi data-t="平均毛利率">20\.0%<\/kpi>/);
 });
 
-test('legacy saved listCols cache upgrades safely without leaking new 重量 or keeping old 毛利率', () => {
+test('legacy saved listCols cache upgrades safely: shows 重量, hides 毛利率, and persists user hide/opt-in', () => {
   const legacyStore = {
     'listCols:legacy_u:products': {
       order: ['商品编码', '商品名称', '销售价', '毛利率', '库存', '状态', '操作'],
@@ -166,11 +169,11 @@ test('legacy saved listCols cache upgrades safely without leaking new 重量 or 
   const products = [{ id: 'p1', sku: 'A', name: 'A', category: '默认', unit: '个', cost: 60, price: 100, stock: 1, weight: 2.5 }];
   const h = loadPageProductsHarness({ products, colStore: legacyStore, userId: 'legacy_u' });
   const visTitles = h.visibleCols.map(c => c.t);
-  assert.ok(!visTitles.includes('重量'), 'new defaultHidden 重量 must stay hidden for legacy cache');
+  assert.ok(visTitles.includes('重量'), '重量 must be visible by default for legacy cache too');
   assert.ok(!visTitles.includes('毛利率'), '毛利率 with defaultHiddenVer=1 must hide for legacy ver=0 cache');
   assert.ok(!visTitles.includes('品牌'), 'existing user-hidden 品牌 must stay hidden');
 
-  // Re-opening and saving via openListColCfg writes known + ver:1, then user can opt back into 毛利率/重量
+  // Re-opening and saving via openListColCfg writes known + ver:1
   const helper = loadListColHelpers(legacyStore, 'legacy_u');
   helper.ctx.lists.products = { columns: h.allCols };
   helper.ctx.openListColCfg('products');
@@ -179,7 +182,17 @@ test('legacy saved listCols cache upgrades safely without leaking new 重量 or 
   assert.equal(saved.ver, 1);
   assert.ok(Array.isArray(saved.known) && saved.known.includes('重量') && saved.known.includes('毛利率'));
 
-  // After upgrading to ver:1, user explicitly enabling both 毛利率 and 重量 persists across reload
+  // After upgrading to ver:1, user explicitly hiding 重量 persists across reload
+  const hidWeight = {
+    'listCols:legacy_u:products': {
+      ...saved,
+      hidden: [...new Set([...saved.hidden, '重量'])],
+    },
+  };
+  const hHidden = loadPageProductsHarness({ products, colStore: hidWeight, userId: 'legacy_u' });
+  assert.ok(!hHidden.visibleCols.some(c => c.t === '重量'), 'explicitly hidden 重量 must stay hidden');
+
+  // User explicitly enabling 毛利率 persists across reload
   const optedIn = {
     'listCols:legacy_u:products': {
       ...saved,
@@ -189,6 +202,12 @@ test('legacy saved listCols cache upgrades safely without leaking new 重量 or 
   const h2 = loadPageProductsHarness({ products, colStore: optedIn, userId: 'legacy_u' });
   assert.ok(h2.visibleCols.some(c => c.t === '重量'));
   assert.ok(h2.visibleCols.some(c => c.t === '毛利率'));
+
+  // Resetting defaults brings back 重量 visible and 毛利率 hidden
+  helper.els['#lcReset'].onclick();
+  const hReset = loadPageProductsHarness({ products, colStore: helper.store, userId: 'legacy_u' });
+  assert.ok(hReset.visibleCols.some(c => c.t === '重量'));
+  assert.ok(!hReset.visibleCols.some(c => c.t === '毛利率'));
 });
 
 test('cost-only without sale-price permission hides 毛利率 column and KPI; server strips cost fields', async t => {
@@ -207,6 +226,12 @@ test('cost-only without sale-price permission hides 毛利率 column and KPI; se
   assert.equal('supplierPrice' in prod, false, 'server must strip supplierPrice');
   assert.equal('price' in prod, false, 'server must strip price without sale-price perm');
   assert.equal(prod.weight, 1.5, 'weight remains visible');
+
+  // Even with no saved config, nocost sees 重量 and never sees 毛利率/成本价/供应商单价
+  const uiDefault = loadPageProductsHarness({ products: [prod], perms: ['prod.view', 'inv.view'], userId: 'u_nocost_def' });
+  assert.ok(uiDefault.visibleCols.some(c => c.t === '重量'), '重量 should be visible by default for no-cost user');
+  assert.ok(!uiDefault.allCols.some(c => c.t === '毛利率' || c.t === '成本价' || c.t === '供应商单价'));
+  assert.match(uiDefault.html, /<kpi data-t="缺货商品">/);
 
   // Even with forged localStorage containing 毛利率, no-cost user cannot see it
   const forged = { 'listCols:u_nocost:products': { order: ['商品编码', '毛利率', '重量', '操作'], hidden: [], known: ['商品编码', '毛利率', '重量', '操作'], ver: 1 } };
