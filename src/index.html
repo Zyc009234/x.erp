@@ -9469,7 +9469,7 @@ function partyImport(type) {
 const DOC_IMPORT_COLS = [
   ['doc', '单据编号', ['单号', '单据号', '预留单号']], ['date', '日期', ['单据日期', '出库时间', '到货日期', '入库日期', '出库日期']], ['dir', '方向', ['出入库', '类型']], ['type', '业务类型', ['单据类型']],
   ['wh', '仓库', ['仓库名称']], ['party', '往来单位', ['供应商', '供应商描述', '客户', '收货单位', '供货单位']], ['useDept', '使用部门/领用车间', ['使用部门', '领用车间', '领用部门', '领用部位', '申报单位', '车间', '部门']], ['planNo', '计划单号', ['采购申请单号', '需求单号', '申请单号']], ['handler', '经手人', ['业务员', '领用人']], ['project', '项目', []], ['address', '收货地址', ['地址']],
-  ['sku', '商品编码', ['编码', 'SKU', '条码', '商品', '物资编码', '物料号', '物料编码']], ['qty', '数量', []], ['unit', '单位', []], ['price', '单价', ['金额', '商品成本']], ['freight', '运费', ['本行运费', '运费总额', '运费分摊']], ['unitFreight', '单件运费', []], ['taxRate','税率',[]], ['taxMode','计价口径',[]], ['deductible','可抵扣',[]], ['remark', '备注', []], ['note','行备注',[]],['batchNo','批号',[]],['prodDate','生产日期',[]],['expDate','有效期',[]],['serials','序列号',[]]
+  ['sku', '商品编码', ['编码', 'SKU', '条码', '商品', '物资编码', '物料号', '物料编码']], ['name', '商品名称', ['品名', '物料名称', '物料描述', '名称']], ['spec', '规格', ['规格型号', '型号']], ['category', '分类', ['商品分类', '类别']], ['qty', '数量', []], ['unit', '单位', []], ['price', '单价', ['金额', '商品成本']], ['freight', '运费', ['本行运费', '运费总额', '运费分摊']], ['unitFreight', '单件运费', []], ['taxRate','税率',[]], ['taxMode','计价口径',[]], ['deductible','可抵扣',[]], ['remark', '备注', []], ['note','行备注',[]],['batchNo','批号',[]],['prodDate','生产日期',[]],['expDate','有效期',[]],['serials','序列号',[]]
 ];
 function docSheetToRows(aoa) {
   const norm = s => String(s ?? '').replace(/[\s*＊()（）]/g, '').toLowerCase();
@@ -9505,39 +9505,78 @@ function docSheetToRows(aoa) {
   });
   return rows;
 }
+async function exportMissingProductsSheet(missingProducts, filenamePrefix = '未建档商品缺失清单') {
+  const head = ['商品编码', '商品名称', '规格型号', '分类', '单位', '供应商单价', '成本价', '期初库存', '销售价'];
+  const rows = (missingProducts || []).map(p => [p.sku || '', p.name || '', p.spec || '', p.category || '', p.unit || '个', p.supplierPrice || 0, 0, 0, 0]);
+  try {
+    const X = await loadXLSX(), ws = X.utils.aoa_to_sheet([head, ...rows]), wb = X.utils.book_new();
+    ws['!cols'] = head.map(() => ({ wch: 15 }));
+    X.utils.book_append_sheet(wb, ws, '待建档商品');
+    const fn = `${filenamePrefix}_${today()}.xlsx`;
+    if (NATIVE) saveFile(fn, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
+    else X.writeFile(wb, fn);
+  } catch (e) {
+    exportCSV(filenamePrefix, head, rows);
+    toast('Excel 组件不可用，已导出 CSV 缺失清单', 'info');
+  }
+}
 async function docImportOpen() {
-  let pending = null;
-  openModal(`${modalHead('批量导入入库单 / 出库单')}<div class="m-body">
+  let pending = null, lastPreview = null;
+  openModal(`${modalHead('批量导入采购单 / 入库单 / 出库单')}<div class="m-body">
     <p class="sub-t">同一张单据的多行可只填第一行「单据编号 / 日期 / 方向 / 往来单位」，后续留空自动向下继承；填了新值则按新单据导入。方向可填入库、出库、销售、采购。仓库留空使用默认仓库。</p>
-    <p class="sub-t">选择文件只预览，不写入；核对方向、仓库、数量后再确认导入。重复导入相同来源单不会再次扣增库存，来源单号相同但内容改变会拒绝。</p>
+    <p class="sub-t">选择文件只预览不写入，分为<b>已匹配 / 未建档 / 异常</b>三类；<b>仅采购单与入库单</b>支持勾选「自动新建未建档商品」（默认不勾选，库存为 0、单价记供应商单价、成本 0）；销售单与出库单严禁自动建档。</p>
     <div id="docImportRes" style="margin-top:10px"></div></div>
-    <div class="m-foot"><button class="btn" style="margin-right:auto" id="docTpl">${ic('download')}下载模板</button><button class="btn" data-act="closeModal">取消</button><label class="btn">${ic('upload')}选择文件<input type="file" id="docFile" accept=".xlsx,.xls,.csv" hidden></label><button class="btn primary" id="docConfirm" disabled>确认导入</button></div>`);
+    <div class="m-foot"><button class="btn" style="margin-right:auto" id="docTpl">${ic('download')}下载模板</button><button class="btn" data-act="closeModal">取消</button><label class="btn">${ic('upload')}选择文件<input type="file" id="docFile" accept=".xlsx,.xls,.csv" hidden></label><button class="btn primary" id="docConfirm" disabled>确认导入</button></div>`, 'xl');
   $('#docTpl').onclick = downloadDocTemplate;
+  const syncDocConfirm = () => {
+    const sum = lastPreview?.summary;
+    const autoOn = !!$('#docAutoCreate')?.checked;
+    const canAuto = !!lastPreview?.canAutoCreate;
+    $('#docConfirm').disabled = !pending || !sum || sum.error > 0 || (sum.missing > 0 && (!autoOn || !canAuto));
+  };
   $('#docFile').onchange = async e => {
     const file = e.target.files[0]; if (!file) return;
-    pending = null; $('#docConfirm').disabled = true;
+    pending = null; lastPreview = null; $('#docConfirm').disabled = true;
     try {
       busy(true);
       const rows = docSheetToRows(await readSheet(file));
       if (!rows.length) throw new Error('表格里没有数据行');
       if (rows.length > 5000) throw new Error('一次最多导入 5000 行');
       pending = rows;
+      const pv = await api('POST', '/api/stockdocs/import/preview', { rows });
+      lastPreview = pv;
       let matchMap = new Map();
       const inIdx = [];
       const inRows = [];
       rows.forEach((r, idx) => {
         const d = String(r.dir || '').trim().toLowerCase();
-        if (['in', '入库', '入库单'].includes(d)) { inIdx.push(idx); inRows.push({ sku: r.sku, barcode: r.barcode, name: r.name, qty: r.qty, unit: r.unit, wh: r.wh || '', useDept: r.useDept, planNo: r.planNo }); }
+        if (['in', '入库', '入库单'].includes(d) && pv.rows[idx]?.status === 'matched') { inIdx.push(idx); inRows.push({ sku: r.sku, barcode: r.barcode, name: r.name, qty: r.qty, unit: r.unit, wh: r.wh || '', useDept: r.useDept, planNo: r.planNo }); }
       });
-      // F04-1：/api/data 已按权限下发 purchaseRequests，有已批准未关闭计划时才调用 match-preview（无计划时 0 请求，不破坏导入预览契约）
       if (inRows.length && typeof db !== 'undefined' && (db.purchaseRequests || []).some(pr => pr.status === '批准' && !pr.closed)) {
         try {
           const mp = await api('POST', '/api/purchase-plans/match-preview', { rows: inRows });
           (mp.results || []).forEach((res, k) => matchMap.set(inIdx[k], res));
         } catch {}
       }
+      const sm = pv.summary;
       const ambigCount = [...matchMap.values()].filter(m => m.status === 'ambiguous').length;
       const cell = (r, k, val) => `<td>${esc(val)}${r._inherited?.[k] ? ' <span class="badge gray plain" style="font-size:10px">继承</span>' : ''}</td>`;
+      const statusBadge = pr => pr.status === 'matched'
+        ? '<span class="badge green plain">已匹配</span>'
+        : pr.status === 'missing'
+          ? '<span class="badge orange plain">未建档</span>'
+          : `<span class="badge red plain">${esc((pr.errs || []).join('；'))}</span>`;
+      const missingPanel = sm.newProductCount > 0 ? `<div class="tip-line" style="margin:8px 0;background:var(--orange-soft)">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between">
+          <label class="chk" style="margin:0"><input type="checkbox" id="docAutoCreate" ${pv.canAutoCreate ? '' : 'disabled'}> <b>自动新建这 ${sm.newProductCount} 个未建档商品并导入</b>${pv.canAutoCreate ? '<span class="sub-t">（默认不勾选；新建商品库存 0、成本 0、单价记入供应商单价）</span>' : '<span class="sub-t danger-text">（当前账号无「编辑商品」权限，可导出缺失清单交商品管理员建档）</span>'}</label>
+          <button class="btn sm" type="button" id="docExportMissing">${ic('download')}导出缺失商品清单</button>
+        </div>
+        <details style="margin-top:6px" open><summary style="cursor:pointer;font-size:12px">待新建商品清单（已按编码/名称去重，共 ${sm.newProductCount} 个）</summary>
+          <table class="tbl compact" style="margin-top:6px"><thead><tr><th>编码</th><th>商品名称</th><th>规格</th><th>分类</th><th>单位</th><th class="num">供应商单价</th><th class="num">成本/库存</th></tr></thead><tbody>
+          ${pv.missingProducts.map(mp => `<tr><td>${esc(mp.sku || '自动生成')}</td><td><b>${esc(mp.name)}</b></td><td>${esc(mp.spec || '-')}</td><td>${esc(mp.category || '-')}</td><td>${esc(mp.unit || '个')}</td><td class="num">${mp.supplierPrice || 0}</td><td class="num">0 / 0</td></tr>`).join('')}
+          </tbody></table>
+        </details>
+      </div>` : '';
       const hasFreight = rows.some(r => (+r.freight || 0) > 0 || (+r.unitFreight || 0) > 0);
       const rowCostHtml = r => {
         const q = +r.qty || 0, base = r.price === '' || r.price == null ? 0 : +r.price || 0;
@@ -9553,9 +9592,11 @@ async function docImportOpen() {
         if (m.status === 'ambiguous') return `<label class="chk" style="font-size:12px"><input type="checkbox" data-ambig-idx="${idx}" checked><span class="badge orange plain">歧义确认(FIFO)</span></label><div class="sub-t">${esc((m.allocations || []).map(a => `${a.requestNo}·${a.demandUnitName || '-'}(${a.qty})`).join('、'))}</div>`;
         return `<span class="badge gray plain">计划外入库</span>`;
       };
-      $('#docImportRes').innerHTML = `<p>待导入：${esc(file.name)} · ${rows.length} 行（尚未写入）${ambigCount ? ` · <span style="color:var(--orange)">有 ${ambigCount} 行入库存在多计划匹配歧义，请勾选确认是否按建议 FIFO 核销（取消勾选将记入计划外入库）</span>` : ''}${hasFreight ? ' · <span style="color:var(--orange)">已识别按行运费，将按「商品成本 + 运费分摊 = 到岸成本」计入库存成本；若进价已含运费请将运费留空防重复计</span>' : ''}</p><div class="table-wrap"><table class="tbl"><thead><tr><th>来源单号</th><th>日期</th><th>方向</th><th>仓库</th><th>使用部门</th><th>往来单位</th><th>商品</th><th>数量</th><th>计划核销预览</th><th class="num">商品成本</th><th class="num">运费分摊</th><th class="num">到岸成本</th></tr></thead><tbody>${rows.slice(0,100).map((r,idx)=>`<tr>${cell(r,'doc',r.doc)}${cell(r,'date',r.date)}${cell(r,'dir',r.dir)}${cell(r,'wh',r.wh||'默认仓库')}${cell(r,'useDept',r.useDept||'')}${cell(r,'party',r.party)}<td>${esc(r.sku||r.barcode||r.name)}</td><td>${esc(r.qty)}</td><td>${matchBadge(idx)}</td>${rowCostHtml(r)}</tr>`).join('')}</tbody></table></div>${rows.length>100?'<p>此处展示前 100 行；确认后校验并导入全部 '+rows.length+' 行。</p>':''}`;
+      $('#docImportRes').innerHTML = `<p>待导入：${esc(file.name)} · 共 <b>${sm.total}</b> 行 · <span class="badge green plain">已匹配 ${sm.matched}</span> <span class="badge orange plain">未建档 ${sm.missing}（${sm.newProductCount} 个新商品）</span> <span class="badge red plain">异常 ${sm.error}</span>${ambigCount ? ` · <span style="color:var(--orange)">有 ${ambigCount} 行多计划歧义</span>` : ''}${hasFreight ? ' · <span style="color:var(--orange)">已识别按行运费</span>' : ''}</p>${missingPanel}<div class="table-wrap" style="max-height:42vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>来源单号</th><th>方向</th><th>仓库</th><th>往来单位</th><th>编码 / 名称 / 规格</th><th>数量</th><th>校验状态</th><th>计划核销</th><th class="num">商品成本</th><th class="num">运费分摊</th><th class="num">到岸成本</th></tr></thead><tbody>${rows.slice(0,100).map((r,idx)=>{const pr=pv.rows[idx]||{status:'error',errs:[]};return `<tr><td>${r._row}</td>${cell(r,'doc',r.doc)}${cell(r,'dir',r.dir)}${cell(r,'wh',r.wh||'默认仓库')}${cell(r,'party',r.party)}<td>${esc(pr.sku||r.sku||r.barcode||'-')}${pr.name?`<div class="sub-t">${esc(pr.name)}${pr.spec?' · '+esc(pr.spec):''}</div>`:''}</td><td>${esc(r.qty)}</td><td>${statusBadge(pr)}</td><td>${matchBadge(idx)}</td>${rowCostHtml(r)}</tr>`;}).join('')}</tbody></table></div>${rows.length>100?'<p>此处展示前 100 行；确认后校验并导入全部 '+rows.length+' 行。</p>':''}`;
       $('#docImportRes')._matchMap = matchMap;
-      $('#docConfirm').disabled = false;
+      if ($('#docAutoCreate')) $('#docAutoCreate').onchange = syncDocConfirm;
+      if ($('#docExportMissing')) $('#docExportMissing').onclick = () => exportMissingProductsSheet(pv.missingProducts, '采购入库未建档商品清单');
+      syncDocConfirm();
     } catch (err) { $('#docImportRes').textContent = err.message; }
     finally { busy(false); e.target.value = ''; }
   };
@@ -9573,10 +9614,12 @@ async function docImportOpen() {
         }
         return r;
       });
-      const r = await api('POST', '/api/stockdocs/import', {rows:sendRows});
-      pending = null;
+      const autoCreateMissing = !!$('#docAutoCreate')?.checked;
+      const r = await api('POST', '/api/stockdocs/import', { rows: sendRows, autoCreateMissing });
+      pending = null; lastPreview = null;
       await reload(); render();
-      $('#docImportRes').innerHTML = `<div class="tip-line" style="background:var(--green-soft)">导入完成（已存在的来源单复用原单）：${r.docs} 张单据，${r.rows.length} 行；${esc(r.numbers.join('、'))}</div>`;
+      const newTip = (r.createdProducts && r.createdProducts.length) ? `；已自动新建商品 ${r.createdProducts.length} 个（库存 0、成本 0、单价已记入供应商单价）` : '';
+      $('#docImportRes').innerHTML = `<div class="tip-line" style="background:var(--green-soft)">导入完成（已存在的来源单复用原单）：${r.docs} 张单据，${r.rows.length} 行；${esc(r.numbers.join('、'))}${newTip}</div>`;
     } catch (err) { $('#docImportRes').textContent = err.message; button.disabled = false; }
     finally { busy(false); }
   };
@@ -10376,7 +10419,7 @@ async function exportDemandDetailList(rows) {
 function importDemandModal() {
   if (!can('purchase') && !can('purchase.request')) return toast('需要采购申请权限', 'error');
   openModal(`${modalHead('导入需求表生成采购申请')}<div class="m-body">
-    <p class="sub-t" style="margin-bottom:10px">支持 Excel 或 CSV，自动识别：<b>物料号/物料编码</b>、<b>物料描述/商品名称</b>、<b>单位</b>、<b>单价</b>、<b>需求数量</b>、<b>供应商</b>、<b>备注</b>，校验后一键生成采购申请草稿。</p>
+    <p class="sub-t" style="margin-bottom:10px">支持 Excel 或 CSV，自动识别：<b>物料号/物料编码</b>、<b>物料描述/商品名称</b>、<b>规格</b>、<b>分类</b>、<b>单位</b>、<b>单价</b>、<b>需求数量</b>、<b>需求单位</b>、<b>参考供应商</b>、<b>备注</b>。上传后先预览<b>已匹配 / 未建档 / 异常</b>，未建档默认不自动新建。</p>
     <div class="form-grid" style="margin-bottom:10px">
       <label class="field"><span>采购用途 <i>*</i></span><input id="dmPurpose" value="需求表批量导入采购申请"></label>
       <label class="field"><span>需求日期</span><input type="date" id="dmNeedDate"></label>
@@ -10387,15 +10430,21 @@ function importDemandModal() {
       <select id="dmUnit" class="select" style="min-width:200px"><option value="">默认需求单位（表格未填时使用）</option>${(db.demandUnits || []).filter(u => u.enabled !== false).map(u => `<option value="${esc(u.id)}">${esc(u.code ? u.code + ' · ' + u.name : u.name)}</option>`).join('')}</select>
     </div>
     <div id="dmPreview"></div>
-  </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="dmOk" disabled>生成采购申请草稿</button></div>`, 'lg');
-  let parsedItems = [], detectedDemandUnitId = '', detectedRefSupId = '';
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="dmOk" disabled>生成采购申请草稿</button></div>`, 'xl');
+  let rawSendRows = [], lastPv = null;
   const showPrice = canPrPrice();
+  const syncDmOk = () => {
+    const sm = lastPv?.summary;
+    const autoOn = !!$('#dmAutoCreate')?.checked;
+    const canAuto = !!lastPv?.canAutoCreate;
+    $('#dmOk').disabled = !rawSendRows.length || !sm || sm.total === 0 || sm.error > 0 || (sm.missing > 0 && (!autoOn || !canAuto));
+  };
   $('#dmTpl').onclick = async () => {
-    const head = ['物料号', '物料描述', '单位', ...(showPrice ? ['单价'] : []), '原需求数量', '需求数量', '计划月份', '需求单位', '参考供应商', '备注'];
-    const p0 = db.products[0] || { sku: 'SKU001', name: '示例物料', unit: '个', supplierPrice: 10 };
+    const head = ['物料号', '物料描述', '规格', '分类', '单位', ...(showPrice ? ['单价'] : []), '原需求数量', '需求数量', '计划月份', '需求单位', '参考供应商', '备注'];
+    const p0 = db.products[0] || { sku: 'SKU001', name: '示例物料', spec: '', category: '', unit: '个', supplierPrice: 10 };
     const du0 = (db.demandUnits || []).find(u => u.enabled !== false) || { name: '生产部' };
     const s0 = partyPool('suppliers')[0] || { name: '' };
-    const demo = [head, [p0.sku || 'SKU001', p0.name, p0.unit || '个', ...(showPrice ? [p0.supplierPrice > 0 ? p0.supplierPrice : ''] : []), 5, 5, today().slice(0, 7), du0.name, s0.name, '月度需求']];
+    const demo = [head, [p0.sku || 'SKU001', p0.name, p0.spec || '', p0.category || '', p0.unit || '个', ...(showPrice ? [p0.supplierPrice > 0 ? p0.supplierPrice : ''] : []), 5, 5, today().slice(0, 7), du0.name, s0.name, '月度需求']];
     try {
       const X = await loadXLSX();
       const wb = X.utils.book_new();
@@ -10407,6 +10456,7 @@ function importDemandModal() {
   $('#dmFile').onchange = async e => {
     const file = e.target.files[0]; e.target.value = '';
     if (!file) return;
+    rawSendRows = []; lastPv = null; $('#dmOk').disabled = true;
     try {
       const rows = /\.csv$/i.test(file.name) ? parseCSV(await file.text()) : await (async () => {
         const X = await loadXLSX();
@@ -10423,6 +10473,8 @@ function importDemandModal() {
       };
       const iSku = findCol(['物料号', '物料编码', '物资编码', '商品编码', 'sku', '编码'], ['物料号', '物料编码', '物资编码', '商品编码', 'sku'], ['供应商', '客户', '仓库', '货位', '分类', '需求单位']);
       const iName = findCol(['物料描述', '物料名称', '商品名称', '品名', '名称'], ['物料描述', '物料名称', '商品名称', '品名'], ['供应商', '客户', '仓库', '需求单位']);
+      const iSpec = findCol(['规格', '规格型号', '型号'], ['规格型号', '规格']);
+      const iCat = findCol(['分类', '商品分类', '类别'], ['商品分类']);
       const iUnit = findCol(['单位', '计量单位'], ['计量单位'], ['往来', '供应商', '客户', '需求']);
       const iPrice = findCol(['单价', '估算单价', '含税单价', '参考单价'], ['估算单价', '含税单价', '参考单价', '单价']);
       const iQty = findCol(['当前需求数量', '需求数量', '计划上报数量', '采购数量', '申请数量', '数量'], ['当前需求数量', '需求数量', '计划上报数量', '采购数量', '申请数量'], ['原需求', '库存', '结存', '现存', '安全', '已发', '已收', '已转', '实盘', '出库', '入库']);
@@ -10433,120 +10485,71 @@ function importDemandModal() {
       const iNote = findCol(['备注', '说明'], ['备注']);
       const effQtyIdx = iQty >= 0 ? iQty : iOrigQty;
       if (effQtyIdx < 0 || (iSku < 0 && iName < 0)) return toast('未识别到「物料号/物料描述」和「需求数量」列', 'error');
-      const bySku = new Map(db.products.filter(p => p.sku).map(p => [String(p.sku).trim().toLowerCase(), p]));
-      const byNameList = new Map();
-      for (const p of db.products) {
-        const k = String(p.name || '').trim().toLowerCase();
-        if (!k) continue;
-        const arr = byNameList.get(k) || [];
-        arr.push(p);
-        byNameList.set(k, arr);
-      }
-      const supPool = partyPool('suppliers');
-      const bySup = new Map(supPool.map(s => [String(s.name || '').trim().toLowerCase(), s]));
-      const duLookup = new Map();
-      for (const u of (db.demandUnits || [])) {
-        if (u.code) duLookup.set(String(u.code).trim().toLowerCase(), u);
-        if (u.name) duLookup.set(String(u.name).trim().toLowerCase(), u);
-        for (const al of (u.aliases || [])) duLookup.set(String(al).trim().toLowerCase(), u);
-      }
-      parsedItems = []; detectedDemandUnitId = ''; detectedRefSupId = '';
-      const preview = [];
+      const reqRows = [];
       for (let r = 1; r < rows.length; r++) {
         const line = rows[r];
         if (!line || line.every(v => !String(v ?? '').trim())) continue;
-        const sku = iSku >= 0 ? String(line[iSku] ?? '').trim() : '';
-        const name = iName >= 0 ? String(line[iName] ?? '').trim() : '';
-        const qty = Number(line[effQtyIdx]);
-        const origQtyRaw = iOrigQty >= 0 ? String(line[iOrigQty] ?? '').trim() : '';
-        const origQty = origQtyRaw === '' ? qty : Number(origQtyRaw);
-        const planMonthRaw = iPlanMonth >= 0 ? String(line[iPlanMonth] ?? '').trim().replace(/\//g, '-').slice(0, 7) : '';
-        const priceRaw = showPrice && iPrice >= 0 ? String(line[iPrice] ?? '').trim() : '';
-        const price = priceRaw === '' ? null : Number(priceRaw);
-        const unit = iUnit >= 0 ? String(line[iUnit] ?? '').trim() : '';
-        const duText = iDu >= 0 ? String(line[iDu] ?? '').trim() : '';
-        const supName = iSup >= 0 ? String(line[iSup] ?? '').trim() : '';
-        const note = iNote >= 0 ? String(line[iNote] ?? '').trim() : '';
-        const errs = [];
-        let prod = null;
-        if (sku) {
-          prod = bySku.get(sku.toLowerCase()) || null;
-          if (!prod) errs.push(`物料号「${sku}」未匹配到商品`);
-          else if (name && String(prod.name || '').trim().toLowerCase() !== name.toLowerCase()) {
-            errs.push(`物料号「${sku}」对应商品「${prod.name}」，与名称「${name}」不一致`);
-            prod = null;
-          }
-        } else if (name) {
-          const matches = byNameList.get(name.toLowerCase()) || [];
-          if (matches.length === 1) prod = matches[0];
-          else if (matches.length > 1) errs.push(`物料名「${name}」存在 ${matches.length} 个同名商品，请补充物料号`);
-          else errs.push('未匹配到商品');
-        } else {
-          errs.push('未匹配到商品');
-        }
-        const du = duText ? duLookup.get(duText.toLowerCase()) : null;
-        if (duText && !du && (db.demandUnits || []).length) errs.push(`需求单位「${duText}」未建档`);
-        else if (du && du.enabled === false) errs.push(`需求单位「${du.name}」已停用`);
-        if (du && !detectedDemandUnitId) detectedDemandUnitId = du.id;
-        if (planMonthRaw && !/^\d{4}-(0[1-9]|1[0-2])$/.test(planMonthRaw)) errs.push('计划月份应为 YYYY-MM（月份 01～12）');
-        const sup = supName ? bySup.get(supName.toLowerCase()) : null;
-        if (sup && !detectedRefSupId) detectedRefSupId = sup.id;
-        if (!Number.isFinite(qty) || qty <= 0) errs.push('需求数量无效');
-        if (origQtyRaw !== '' && (!Number.isFinite(origQty) || origQty <= 0)) errs.push('原需求数量无效');
-        if (price !== null && (!Number.isFinite(price) || price < 0)) errs.push('单价无效');
-        preview.push({ rowNo: r + 1, sku: sku || prod?.sku || '', name: name || prod?.name || '', unit: unit || prod?.unit || '', qty, price, planMonth: planMonthRaw, duName: du ? du.name : duText, supName: sup ? sup.name : supName, note, errs });
-        if (!errs.length) parsedItems.push({ productId: prod.id, unit: unit || prod.unit, qty, origQty: origQtyRaw === '' ? qty : origQty, ...(planMonthRaw ? { planMonth: planMonthRaw } : {}), demandUnitId: du ? du.id : '', _duName: du ? du.name : duText, ...(showPrice ? { estimatedPrice: price } : {}), supplierId: sup ? sup.id : '', note });
+        reqRows.push({
+          _row: r + 1,
+          sku: iSku >= 0 ? String(line[iSku] ?? '').trim() : '',
+          name: iName >= 0 ? String(line[iName] ?? '').trim() : '',
+          spec: iSpec >= 0 ? String(line[iSpec] ?? '').trim() : '',
+          category: iCat >= 0 ? String(line[iCat] ?? '').trim() : '',
+          unit: iUnit >= 0 ? String(line[iUnit] ?? '').trim() : '',
+          qty: line[effQtyIdx],
+          origQty: iOrigQty >= 0 ? String(line[iOrigQty] ?? '').trim() : '',
+          planMonth: iPlanMonth >= 0 ? String(line[iPlanMonth] ?? '').trim() : '',
+          demandUnitText: iDu >= 0 ? String(line[iDu] ?? '').trim() : '',
+          supplierText: iSup >= 0 ? String(line[iSup] ?? '').trim() : '',
+          price: showPrice && iPrice >= 0 ? String(line[iPrice] ?? '').trim() : '',
+          note: iNote >= 0 ? String(line[iNote] ?? '').trim() : ''
+        });
       }
-      if (detectedDemandUnitId && $('#dmUnit') && !$('#dmUnit').value) $('#dmUnit').value = detectedDemandUnitId;
-      const distinctDus = [...new Set(parsedItems.map(x => x.demandUnitId).filter(Boolean))];
+      if (!reqRows.length) return toast('表格没有有效数据行', 'error');
+      const pv = await api('POST', '/api/purchase-requests/import/preview', { rows: reqRows });
+      rawSendRows = reqRows; lastPv = pv;
+      if (pv.detectedDemandUnitId && $('#dmUnit') && !$('#dmUnit').value) $('#dmUnit').value = pv.detectedDemandUnitId;
+      const sm = pv.summary;
+      const distinctDus = pv.distinctDemandUnits || [];
       const splitOptHtml = distinctDus.length > 1 ? `<label class="chk" style="margin-bottom:8px;display:inline-flex"><input type="checkbox" id="dmSplitByUnit" checked> 检测到 ${distinctDus.length} 个需求单位，按需求单位自动拆分为多张采购申请（取消勾选则合并为一张申请、行级保留各自需求单位）</label>` : '';
-      $('#dmPreview').innerHTML = `<p class="sub-t" style="margin-bottom:6px">共解析 ${preview.length} 行，有效 <b>${parsedItems.length}</b> 行，异常 <b>${preview.length - parsedItems.length}</b> 行${!showPrice ? ' · 无金额请购模式（单价已自动隐藏，转采购时再由采购员核价）' : ''}</p>${splitOptHtml}
-        <div class="table-wrap" style="max-height:42vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>物料号</th><th>物料描述</th><th>单位</th>${showPrice ? '<th class="num">单价</th>' : ''}<th class="num">需求数量</th><th>计划月份</th><th>需求单位</th><th>参考供应商</th><th>状态</th></tr></thead><tbody>
-        ${preview.map(x => `<tr><td>${x.rowNo}</td><td>${esc(x.sku)}</td><td>${esc(x.name)}</td><td>${esc(x.unit)}</td>${showPrice ? `<td class="num">${x.price == null ? '-' : x.price}</td>` : ''}<td class="num">${Number.isFinite(x.qty) ? x.qty : '-'}</td><td>${esc(x.planMonth || '-')}</td><td>${esc(x.duName || '-')}</td><td>${esc(x.supName || '-')}</td><td>${x.errs.length ? `<span class="badge red plain">${esc(x.errs.join('；'))}</span>` : '<span class="badge green plain">可导入</span>'}</td></tr>`).join('')}
+      const missingPanel = sm.newProductCount > 0 ? `<div class="tip-line" style="margin:8px 0;background:var(--orange-soft)">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between">
+          <label class="chk" style="margin:0"><input type="checkbox" id="dmAutoCreate" ${pv.canAutoCreate ? '' : 'disabled'}> <b>自动新建这 ${sm.newProductCount} 个未建档商品并导入</b>${pv.canAutoCreate ? '<span class="sub-t">（默认不勾选；库存 0、成本 0、单价记入供应商单价）</span>' : '<span class="sub-t danger-text">（无「编辑商品」权限，可导出缺失清单先建档）</span>'}</label>
+          <button class="btn sm" type="button" id="dmExportMissing">${ic('download')}导出缺失商品清单</button>
+        </div>
+        <details style="margin-top:6px" open><summary style="cursor:pointer;font-size:12px">待新建商品清单（已去重，共 ${sm.newProductCount} 个）</summary>
+          <table class="tbl compact" style="margin-top:6px"><thead><tr><th>编码</th><th>商品名称</th><th>规格</th><th>分类</th><th>单位</th><th class="num">供应商单价</th><th class="num">成本/库存</th></tr></thead><tbody>
+          ${pv.missingProducts.map(mp => `<tr><td>${esc(mp.sku || '自动生成')}</td><td><b>${esc(mp.name)}</b></td><td>${esc(mp.spec || '-')}</td><td>${esc(mp.category || '-')}</td><td>${esc(mp.unit || '个')}</td><td class="num">${mp.supplierPrice || 0}</td><td class="num">0 / 0</td></tr>`).join('')}
+          </tbody></table>
+        </details>
+      </div>` : '';
+      const badgeOf = x => x.status === 'matched' ? '<span class="badge green plain">已匹配</span>' : x.status === 'missing' ? '<span class="badge orange plain">未建档</span>' : `<span class="badge red plain">${esc((x.errs || []).join('；'))}</span>`;
+      $('#dmPreview').innerHTML = `<p class="sub-t" style="margin-bottom:6px">共解析 <b>${sm.total}</b> 行 · <span class="badge green plain">已匹配 ${sm.matched}</span> <span class="badge orange plain">未建档 ${sm.missing}（${sm.newProductCount} 个新商品）</span> <span class="badge red plain">异常 ${sm.error}</span>${!showPrice ? ' · 无金额请购模式' : ''}</p>${splitOptHtml}${missingPanel}
+        <div class="table-wrap" style="max-height:42vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>物料号</th><th>物料描述 / 规格</th><th>分类</th><th>单位</th>${showPrice ? '<th class="num">单价</th>' : ''}<th class="num">需求数量</th><th>计划月份</th><th>需求单位</th><th>参考供应商</th><th>状态</th></tr></thead><tbody>
+        ${pv.rows.map(x => `<tr><td>${x.rowNo}</td><td>${esc(x.sku)}</td><td>${esc(x.name)}${x.spec ? `<div class="sub-t">${esc(x.spec)}</div>` : ''}</td><td>${esc(x.category || '-')}</td><td>${esc(x.unit)}</td>${showPrice ? `<td class="num">${x.price == null ? '-' : x.price}</td>` : ''}<td class="num">${Number.isFinite(x.qty) ? x.qty : '-'}</td><td>${esc(x.planMonth || '-')}</td><td>${esc(x.duName || '-')}</td><td>${esc(x.supName || '-')}</td><td>${badgeOf(x)}</td></tr>`).join('')}
         </tbody></table></div>`;
-      $('#dmOk').disabled = !parsedItems.length;
+      if ($('#dmAutoCreate')) $('#dmAutoCreate').onchange = syncDmOk;
+      if ($('#dmExportMissing')) $('#dmExportMissing').onclick = () => exportMissingProductsSheet(pv.missingProducts, '采购申请未建档商品清单');
       $('#dmOk').dataset.batchKey = safeUUID();
-      $('#dmOk').dataset.doneGroups = '';
+      syncDmOk();
     } catch (err) { toast(err.message || '读取文件失败', 'error'); }
   };
   $('#dmOk').onclick = async () => {
     const purpose = ($('#dmPurpose').value || '').trim();
     if (!purpose) return toast('请填写采购用途', 'error');
-    if (!parsedItems.length) return toast('没有可导入的有效需求行', 'error');
+    if (!rawSendRows.length) return toast('没有可导入的需求行', 'error');
     const fallbackDuId = ($('#dmUnit')?.value || '').trim();
-    const cleanItem = ({ _duName, ...x }) => ({ ...x, demandUnitId: x.demandUnitId || fallbackDuId });
     const splitByUnit = !!($('#dmSplitByUnit') && $('#dmSplitByUnit').checked);
+    const autoCreateMissing = !!$('#dmAutoCreate')?.checked;
     const batchKey = $('#dmOk').dataset.batchKey || ($('#dmOk').dataset.batchKey = safeUUID());
-    if (splitByUnit) {
-      const groups = new Map();
-      for (const it of parsedItems) {
-        const k = it.demandUnitId || fallbackDuId || '__none__';
-        const arr = groups.get(k) || []; arr.push(it); groups.set(k, arr);
-      }
-      const doneSet = new Set(($('#dmOk').dataset.doneGroups || '').split(',').filter(Boolean));
-      const nos = [];
-      try {
-        for (const [k, arr] of groups.entries()) {
-          if (doneSet.has(k)) continue;
-          const duId = k === '__none__' ? '' : k;
-          const duName = arr[0]._duName || (duId ? (byId(db.demandUnits || [], duId)?.name || '') : '');
-          const grpKey = `${batchKey}:${k}`.slice(0, 100);
-          const r = await api('POST', '/api/purchase-requests', { purpose: duName ? `${purpose}（${duName}）` : purpose, demandUnitId: duId, refSupplierId: detectedRefSupId, needDate: $('#dmNeedDate').value || '', idempotencyKey: grpKey, items: arr.map(cleanItem) });
-          doneSet.add(k);
-          $('#dmOk').dataset.doneGroups = [...doneSet].join(',');
-          nos.push(r.no);
-        }
-      } catch (err) {
-        toast(`部分部门导入失败（已成功 ${doneSet.size}/${groups.size} 组，可重试未完成组，已成功组不会重复建单）：${err.message || '网络错误'}`, 'error');
-        return;
-      }
-      toast(`已按需求单位拆分生成 ${nos.length} 张采购申请：${nos.join('、')}`, 'success');
-      await reload(); render();
-    } else {
-      const demandUnitId = fallbackDuId || detectedDemandUnitId || '';
-      await mutate('POST', '/api/purchase-requests', { purpose, demandUnitId, refSupplierId: detectedRefSupId, needDate: $('#dmNeedDate').value || '', idempotencyKey: batchKey, items: parsedItems.map(cleanItem) }, r => `已生成采购申请 ${r.no}（${parsedItems.length} 行）`);
-    }
-    closeModal();
+    await mutate('POST', '/api/purchase-requests/import', {
+      purpose, needDate: $('#dmNeedDate').value || '', defaultDemandUnitId: fallbackDuId,
+      refSupplierId: lastPv?.detectedRefSupId || '', splitByUnit, autoCreateMissing,
+      idempotencyKey: batchKey, rows: rawSendRows
+    }, r => {
+      const nt = (r.createdProducts && r.createdProducts.length) ? `，自动新建商品 ${r.createdProducts.length} 个` : '';
+      return `已生成 ${r.count} 张采购申请：${(r.numbers || []).join('、')}${nt}`;
+    });
   };
 }
 function demandUnitsManage(){
