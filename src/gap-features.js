@@ -521,6 +521,149 @@ exports.createGapFeatures = function (d) {
   route('GET','/api/purchase-requests',ctx=>list('purchaseRequests').filter(o=>requestVisible(ctx,o)).map(o=>reqView(ctx,o)),{perm:reqPerm});
   route('GET','/api/purchase-requests/:id',ctx=>reqView(ctx,reqRecord(ctx,ctx.params.id)),{perm:reqPerm});
   route('POST','/api/purchase-requests',ctx=>saveRequest(ctx),{perm:reqCreatePerm});
+  function parsePrImportRows(ctx, rawRows) {
+    if (!Array.isArray(rawRows) || !rawRows.length) fail('没有可导入的需求行');
+    if (rawRows.length > 5000) fail('一次最多导入 5000 行');
+    const scope = d.userStoreScope ? d.userStoreScope(ctx) : null;
+    const allowPrice = d.canSeeRequestPrice ? d.canSeeRequestPrice(ctx) : true;
+    const products = list('products');
+    const demandUnits = list('demandUnits');
+    const duLookup = new Map();
+    for (const u of demandUnits) {
+      if (u.code) duLookup.set(String(u.code).trim().toLowerCase(), u);
+      if (u.name) duLookup.set(String(u.name).trim().toLowerCase(), u);
+      for (const al of (u.aliases || [])) duLookup.set(String(al).trim().toLowerCase(), u);
+    }
+    const supPool = [...list('suppliers'), ...list('customers')];
+    const bySup = new Map(supPool.map(s => [String(s.name || '').trim().toLowerCase(), s]));
+    const batchSeen = { byKey: new Map(), byNameSpec: new Map() };
+    let detectedDemandUnitId = '', detectedRefSupId = '';
+    const parsed = [];
+    rawRows.forEach((raw, idx) => {
+      const rowNo = Number.isInteger(raw?._row) ? raw._row : idx + 2;
+      const sku = str(raw?.sku, 64);
+      const barcode = str(raw?.barcode, 64);
+      const name = str(raw?.name, 100);
+      const spec = str(raw?.spec, 80);
+      const category = str(raw?.category, 80);
+      const unit = str(raw?.unit, 20);
+      const duText = str(raw?.demandUnitText ?? raw?.duName ?? raw?.demandUnit, 80);
+      const supName = str(raw?.supplierText ?? raw?.supName ?? raw?.supplier, 100);
+      const note = str(raw?.note, 500);
+      const planMonth = str(raw?.planMonth, 7).replace(/\//g, '-');
+      const priceRaw = allowPrice && raw?.price !== '' && raw?.price != null ? raw.price : null;
+      const price = priceRaw === null ? null : Number(priceRaw);
+      const qty = Number(raw?.qty);
+      const origQtyRaw = raw?.origQty === '' || raw?.origQty == null ? qty : Number(raw.origQty);
+      const errs = [];
+      const cls = d.classifyImportProduct({ sku, barcode, name, spec, category, unit, price: price === null ? 0 : price }, { allowAutoCreate: true, batchSeen, products });
+      if (cls.status === 'error') errs.push(cls.reason);
+      const du = duText ? duLookup.get(duText.toLowerCase()) : null;
+      if (duText && !du && demandUnits.length) errs.push(`需求单位「${duText}」未建档`);
+      else if (du && du.enabled === false) errs.push(`需求单位「${du.name}」已停用`);
+      else if (du && du.storeId && scope && !scope.has(du.storeId)) errs.push(`无权选择其他门店需求单位「${du.name}」`);
+      if (du && !detectedDemandUnitId) detectedDemandUnitId = du.id;
+      if (planMonth && !/^\d{4}-(0[1-9]|1[0-2])$/.test(planMonth)) errs.push('计划月份应为 YYYY-MM（月份 01～12）');
+      const sup = supName ? bySup.get(supName.toLowerCase()) : null;
+      if (sup && !detectedRefSupId) detectedRefSupId = sup.id;
+      if (!Number.isFinite(qty) || qty <= 0) errs.push('需求数量无效');
+      if (!Number.isFinite(origQtyRaw) || origQtyRaw <= 0) errs.push('原需求数量无效');
+      if (price !== null && (!Number.isFinite(price) || price < 0)) errs.push('单价无效');
+      const p = cls.status === 'matched' ? cls.product : null;
+      parsed.push({
+        rowNo, sku: sku || p?.sku || '', barcode, name: name || p?.name || '',
+        spec: spec || p?.spec || '', category: category || p?.category || '',
+        unit: unit || p?.unit || cls.candidate?.unit || '',
+        qty, origQty: origQtyRaw, price: allowPrice ? price : null,
+        planMonth, duId: du ? du.id : '', duName: du ? du.name : duText,
+        supId: sup ? sup.id : '', supName: sup ? sup.name : supName, note,
+        status: errs.length ? 'error' : cls.status,
+        dedupKey: cls.dedupKey || '', candidate: cls.candidate || null, product: p, errs
+      });
+    });
+    const missingProducts = [...batchSeen.byKey.entries()].map(([dedupKey, c]) => ({ dedupKey, ...c }));
+    const distinctDemandUnits = [...new Set(parsed.filter(r => r.duId).map(r => r.duId))];
+    return { parsed, missingProducts, detectedDemandUnitId, detectedRefSupId, distinctDemandUnits };
+  }
+  route('POST','/api/purchase-requests/import/preview',ctx=>{
+    const { parsed, missingProducts, detectedDemandUnitId, detectedRefSupId, distinctDemandUnits } = parsePrImportRows(ctx, ctx.body?.rows);
+    const canAutoCreate = ctx.perms.has('prod.edit') || ctx.user.role === 'admin';
+    const rows = parsed.map(({ product, candidate, ...rest }) => rest);
+    return {
+      rows, missingProducts, canAutoCreate, detectedDemandUnitId, detectedRefSupId, distinctDemandUnits,
+      summary: {
+        total: rows.length,
+        matched: rows.filter(x => x.status === 'matched').length,
+        missing: rows.filter(x => x.status === 'missing').length,
+        error: rows.filter(x => x.status === 'error').length,
+        newProductCount: missingProducts.length
+      }
+    };
+  },{perm:reqCreatePerm});
+  route('POST','/api/purchase-requests/import',ctx=>request(ctx,'pr-import',()=>{
+    const b = ctx.body || {};
+    const purpose = str(b.purpose, 500) || fail('请填写采购用途');
+    const autoCreateMissing = !!b.autoCreateMissing;
+    const splitByUnit = !!b.splitByUnit;
+    const fallbackDuId = str(b.defaultDemandUnitId, 64);
+    const needDate = str(b.needDate, 10);
+    const { parsed, detectedRefSupId } = parsePrImportRows(ctx, b.rows);
+    const firstErr = parsed.find(r => r.errs.length);
+    if (firstErr) fail(`第 ${firstErr.rowNo} 行：${firstErr.errs[0]}`);
+    const missingRows = parsed.filter(r => r.status === 'missing');
+    if (missingRows.length && !autoCreateMissing) {
+      fail(`第 ${missingRows[0].rowNo} 行：商品「${missingRows[0].sku || missingRows[0].name || '空'}」未建档；请先建档或勾选「自动新建未建档商品」`);
+    }
+    if (missingRows.length && !ctx.perms.has('prod.edit') && ctx.user.role !== 'admin') {
+      fail('没有编辑商品权限，无法自动新建未建档商品', 403);
+    }
+    const createdByKey = new Map();
+    const createdProducts = [];
+    const allowPrice = d.canSeeRequestPrice ? d.canSeeRequestPrice(ctx) : true;
+    const items = parsed.map(r => {
+      let p = r.product;
+      if (!p && r.status === 'missing') {
+        if (createdByKey.has(r.dedupKey)) p = createdByKey.get(r.dedupKey);
+        else {
+          p = d.createImportedProduct(ctx, r.candidate);
+          createdByKey.set(r.dedupKey, p);
+          createdProducts.push({ id: p.id, sku: p.sku, name: p.name, spec: p.spec || '', supplierPrice: p.supplierPrice || 0 });
+        }
+      }
+      if (!p) fail(`第 ${r.rowNo} 行：商品不存在`);
+      return {
+        productId: p.id, unit: r.unit || p.unit, qty: r.qty, origQty: r.origQty,
+        ...(r.planMonth ? { planMonth: r.planMonth } : {}),
+        demandUnitId: r.duId || fallbackDuId, _duName: r.duName,
+        ...(allowPrice ? { estimatedPrice: r.price } : {}),
+        supplierId: r.supId || '', note: r.note || ''
+      };
+    });
+    const refSupplierId = str(b.refSupplierId, 64) || detectedRefSupId;
+    const saveOne = (duId, grpPurpose, grpItems) => saveRequest({
+      ...ctx,
+      body: { purpose: grpPurpose, demandUnitId: duId, refSupplierId, needDate, items: grpItems.map(({ _duName, ...x }) => x) }
+    }, null, true);
+    const createdReqs = [];
+    if (splitByUnit) {
+      const groups = new Map();
+      for (const it of items) {
+        const k = it.demandUnitId || '__none__';
+        const arr = groups.get(k) || []; arr.push(it); groups.set(k, arr);
+      }
+      for (const [k, arr] of groups.entries()) {
+        const duId = k === '__none__' ? '' : k;
+        const duName = arr[0]._duName || (duId ? (get('demandUnits', duId)?.name || '') : '');
+        createdReqs.push(saveOne(duId, duName ? `${purpose}（${duName}）` : purpose, arr));
+      }
+    } else {
+      const distinctDus = [...new Set(items.map(x => x.demandUnitId).filter(Boolean))];
+      const singleDu = distinctDus.length === 1 ? distinctDus[0] : fallbackDuId;
+      createdReqs.push(saveOne(singleDu, purpose, items));
+    }
+    audit(ctx, '导入需求表生成采购申请', `${createdReqs.map(x => x.no).join('、')}${createdProducts.length ? `，新建商品 ${createdProducts.length} 个` : ''}`);
+    return { count: createdReqs.length, requests: createdReqs, numbers: createdReqs.map(x => x.no), createdProducts };
+  }),{perm:reqCreatePerm});
   route('PUT','/api/purchase-requests/:id',ctx=>saveRequest(ctx,ctx.params.id),{perm:reqCreatePerm});
   route('DELETE','/api/purchase-requests/:id',ctx=>tx(()=>{
     const o=reqRecord(ctx,ctx.params.id);
