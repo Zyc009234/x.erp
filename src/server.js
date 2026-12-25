@@ -656,6 +656,15 @@ function sanitizePrintSettings(settings) {
     }
     out.printTplActive = cleaned;
   }
+  if (out.printTplDefault && typeof out.printTplDefault === 'object') {
+    const cleaned = {};
+    for (const [k, v] of Object.entries(out.printTplDefault)) {
+      if (!/^[a-zA-Z0-9_-]{1,32}$/.test(k)) continue;
+      const t = cleanTpl(v);
+      if (t) cleaned[k] = t;
+    }
+    out.printTplDefault = cleaned;
+  }
   return out;
 }
 function effectivePerms(u) { const mods = new Set(enabledModules()); return new Set(rawPerms(u).filter(k => mods.has(PERM_MOD[k]))); }
@@ -3097,22 +3106,54 @@ function partyPaymentDelete(ctx, id) {
     audit(ctx, '删除往来款', `${pp.partyName} ${pp.amount}`);
   });
 }
+const PROJECT_REF_COLS = [
+  ['sales', '销售单'], ['purchases', '采购单'], ['salesReturns', '销售退货'], ['purchaseReturns', '采购退货'],
+  ['stockDocs', '出入库单'], ['expenses', '报销单'], ['payrolls', '工资表'], ['fixedAssets', '固定资产'],
+  ['fieldPlots', '地块档案'], ['farmLogs', '农事记录'],
+];
+function matchProjectRef(o, p) {
+  if (!o || !p) return false;
+  if (o.projectId && o.projectId === p.id) return true;
+  if (o.project && p.name && o.project === p.name) return true;
+  return false;
+}
+function resolveProjectIdByName(name) {
+  if (!name) return '';
+  const hit = list('projects').find(p => p.name === name);
+  return hit ? hit.id : '';
+}
+function propagateProjectRename(old, newName) {
+  for (const [col] of PROJECT_REF_COLS) {
+    for (const r of list(col)) {
+      if (matchProjectRef(r, old)) {
+        r.project = newName;
+        if (!r.projectId) r.projectId = old.id;
+        put(col, r);
+      }
+    }
+  }
+  for (const r of list('productionOrders')) {
+    if (r.projectId === old.id || r.project === old.name) {
+      r.project = newName;
+      if (!r.projectId) r.projectId = old.id;
+      put('productionOrders', r);
+    }
+  }
+}
 function saveProject(ctx, id) {
-  const b = ctx.body, name = str(b.name, 60);
+  const b = ctx.body, name = str(b.name, 100);
   if (!name) fail('请填写项目名称');
   const status = ['进行中', '暂停', '已结束'].includes(b.status) ? b.status : '进行中';
   const startDate = b.startDate && !isDate(b.startDate) ? fail('开工日期格式不正确') : (b.startDate || '');
   const endDate = b.endDate && !isDate(b.endDate) ? fail('结束日期格式不正确') : (b.endDate || '');
   if (startDate && endDate && endDate < startDate) fail('结束日期不能早于开工日期');
   return tx(() => {
-    if (list('projects').some(p => p.name === name && p.id !== id)) fail('项目名称已存在');
+    if (list('projects').some(p => p.name === name && p.id !== id)) fail('项目名称已存在', 409);
     const old = id ? get('projects', id) || fail('项目不存在', 404) : null;
     const p = { ...(old || { id: uid(), createdAt: new Date().toISOString() }), name, status, startDate, endDate,
-      manager: str(b.manager, 32), remark: str(b.remark, 500), creator: old ? old.creator : ctx.user.name };
+      manager: str(b.manager, 32), remark: str(b.remark, 500), creator: old ? old.creator : ctx.user.name, version: (old?.version || 0) + 1 };
     if (old && old.name !== name) {
-      for (const col of ['stockDocs', 'sales', 'purchases', 'salesReturns', 'purchaseReturns']) {
-        for (const r of list(col)) if (r.project === old.name) { r.project = name; put(col, r); }
-      }
+      propagateProjectRename(old, name);
     }
     put('projects', p);
     audit(ctx, old ? '修改项目' : '新建项目', name);
@@ -3122,10 +3163,13 @@ function saveProject(ctx, id) {
 function deleteProject(ctx, id) {
   return tx(() => {
     const p = get('projects', id) || fail('项目不存在', 404);
-    const used = list('productionOrders').some(o => o.projectId === id) || ['stockDocs', 'sales', 'purchases', 'salesReturns', 'purchaseReturns'].some(col => list(col).some(o => o.project === p.name));
-    if (used) fail('这个项目已被单据引用，不能删除');
+    const b = ctx.body || {};
+    if (b.version != null && p.version != null && p.version !== b.version) fail('数据已变更，请刷新后重试', 409);
+    const blockers = pmProjectBlockers(p);
+    if (blockers.length) fail(`这个项目已被单据引用（${blockers.join('、')}），不能删除`, 409);
     del('projects', id);
     audit(ctx, '删除项目', p.name);
+    return { id: p.id, deleted: true };
   });
 }
 const PRICE_COL = { customers: { perm: 'sales', name: '客户' }, suppliers: { perm: 'purchase', name: '供应商' } };
@@ -3922,7 +3966,7 @@ function saveStockDoc(ctx, noTx = false) {
       ...(dir === 'in' && Array.isArray(b.planAllocations) && b.planAllocations.length ? { planAllocations: b.planAllocations } : {}),
       ...(custId ? { customerId: custId } : {}),
       ...(useSrcOrder ? { srcOrderId: useSrcOrder.id, srcOrderNo: useSrcOrder.no, srcOrderKind: useSrcKind } : {}),
-      ...(str(b.project, 60) ? { project: str(b.project, 60) } : {}),
+      ...(str(b.project, 100) ? { project: str(b.project, 100), ...(str(b.projectId, 64) || resolveProjectIdByName(str(b.project, 100)) ? { projectId: str(b.projectId, 64) || resolveProjectIdByName(str(b.project, 100)) } : {}) } : {}),
       ...(dir === 'out' && (str(b.address, 200) || useSrcOrder?.address) ? { address: str(b.address, 200) || useSrcOrder.address } : {}),
       ...(dir === 'out' && useSrcOrder?.receiver ? { receiver: useSrcOrder.receiver } : {}), ...(dir === 'in' && b.syncBin === false ? { syncBin: false } : {}), items, status: pending ? '待审核' : '正常', creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(), printCount: 0 };
     if (!pending) {
@@ -3966,7 +4010,7 @@ function updateStockDoc(ctx, id) {
     if (str(b.useDept, 60)) o.useDept = str(b.useDept, 60); else delete o.useDept;
     if (dir === 'in' && str(b.planNo, 64)) o.planNo = str(b.planNo, 64); else delete o.planNo;
     if (dir === 'in' && Array.isArray(b.planAllocations) && b.planAllocations.length) o.planAllocations = b.planAllocations; else delete o.planAllocations;
-    if (str(b.project, 60)) o.project = str(b.project, 60); else delete o.project;
+    if (str(b.project, 100)) { o.project = str(b.project, 100); const pid = str(b.projectId, 64) || resolveProjectIdByName(o.project); if (pid) o.projectId = pid; else delete o.projectId; } else { delete o.project; delete o.projectId; }
     if (dir === 'out' && str(b.address, 200)) o.address = str(b.address, 200); else delete o.address;
     if (srcOrder) { o.srcOrderId = srcOrder.id; o.srcOrderNo = srcOrder.no; o.srcOrderKind = srcKind; }
     else { delete o.srcOrderId; delete o.srcOrderNo; delete o.srcOrderKind; }
@@ -7576,7 +7620,8 @@ function cleanExpense(b) {
   const allowCustomCc = flow.allowCustomCc !== false;
   const userCc = (Array.isArray(b.cc) ? b.cc : String(b.cc || '').split(/[,，\s]+/)).map(x => String(x).trim()).filter(Boolean);
   const cc = [...new Set(allowCustomCc ? [...defCc, ...userCc] : defCc)].slice(0, 20);
-  return { date, applicant, dept, project: str(b.project, 80), reason: str(b.reason, 300) || fail('请填写报销事由'),
+  const expProj = str(b.project, 100), expProjId = str(b.projectId, 64) || resolveProjectIdByName(expProj);
+  return { date, applicant, dept, project: expProj, ...(expProjId ? { projectId: expProjId } : {}), reason: str(b.reason, 300) || fail('请填写报销事由'),
     lines, amount, advanceId: advanceId || '', advanceOffset, cc };
 }
 function buildExpenseApproval(v, user) {
@@ -8343,7 +8388,7 @@ function pmSum(values) {
 function pmVersion(o, b) {
   if (o.version !== b.version) fail('数据已变更，请刷新后重试', 409);
 }
-function pmRequest(ctx, projectId, action, fn) {
+function pmRequest(ctx, projectId, action, fn, opts = {}) {
   const key = ctx.body.idempotencyKey;
   if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(key)) fail('需要 8～100 位 idempotencyKey');
   const canon = (v) =>
@@ -8368,7 +8413,7 @@ function pmRequest(ctx, projectId, action, fn) {
     const old = pmGet('requests', id);
     if (old) {
       if (old.hash !== hash) fail('幂等键内容冲突', 409);
-      if (old.projectId) pmProject(ctx, old.projectId);
+      if (!opts.skipProjectCheck && old.projectId) pmProject(ctx, old.projectId);
       return old.result;
     }
     const result = fn();
@@ -8394,13 +8439,24 @@ function pmSaveProject(ctx, id) {
     const name = str(b.name, 100);
     if (!name) fail('项目名称不能为空');
     if (list('projects').some((p) => p.name === name && p.id !== id)) fail('项目名称重复', 409);
-    const managerId = str(b.managerId, 64) || old?.managerId || ctx.user.id;
+    const isApprovedActive = old && ['执行中', '进行中', '暂停'].includes(old.status);
+    if (isApprovedActive && b.renameOnly !== true) {
+      const nextManagerId = 'managerId' in b ? (str(b.managerId, 64) || old.managerId) : old.managerId;
+      const nextCustomerId = 'customerId' in b ? str(b.customerId, 64) : (old.customerId || '');
+      const nextStart = 'startDate' in b ? pmDate(b.startDate) : (old.startDate || '');
+      const nextEnd = 'endDate' in b ? pmDate(b.endDate) : (old.endDate || '');
+      const nextPriority = 'priority' in b && ['低', '普通', '高', '紧急'].includes(b.priority) ? b.priority : (old.priority || '普通');
+      if (nextManagerId !== old.managerId || nextCustomerId !== (old.customerId || '') || nextStart !== (old.startDate || '') || nextEnd !== (old.endDate || '') || nextPriority !== (old.priority || '普通')) {
+        fail('已批准执行中/暂停的项目仅允许重命名；修改负责人、客户、计划日期或优先级请通过计划变更审批流程', 409);
+      }
+    }
+    const managerId = isApprovedActive ? old.managerId : (str(b.managerId, 64) || old?.managerId || ctx.user.id);
     const manager = S.userById.get(managerId);
     if (!manager || manager.disabled) fail('负责人不存在');
-    const customerId = str(b.customerId, 64);
-    if (customerId && !canSeeCustomer(get('customers', customerId), ctx)) fail('无权关联客户', 403);
-    const startDate = pmDate(b.startDate),
-      endDate = pmDate(b.endDate);
+    const customerId = isApprovedActive ? (old.customerId || '') : str(b.customerId, 64);
+    if (!isApprovedActive && customerId && !canSeeCustomer(get('customers', customerId), ctx)) fail('无权关联客户', 403);
+    const startDate = isApprovedActive ? (old.startDate || '') : pmDate(b.startDate),
+      endDate = isApprovedActive ? (old.endDate || '') : pmDate(b.endDate);
     if (startDate && endDate && endDate < startDate) fail('结束日期早于开始日期');
     const p = {
       ...old,
@@ -8418,17 +8474,15 @@ function pmSaveProject(ctx, id) {
       creatorId: old?.creatorId || ctx.user.id,
       creator: old?.creator || ctx.user.name,
       createdAt: old?.createdAt || new Date().toISOString(),
-      remark: str(b.remark, 1000),
-      priority: ['低', '普通', '高', '紧急'].includes(b.priority) ? b.priority : '普通',
-      contact: str(b.contact, 100),
-      address: str(b.address, 300),
-      category: str(b.category, 60),
+      remark: isApprovedActive && b.renameOnly ? (old.remark || '') : str(b.remark, 1000),
+      priority: isApprovedActive ? (old.priority || '普通') : (['低', '普通', '高', '紧急'].includes(b.priority) ? b.priority : '普通'),
+      contact: isApprovedActive && b.renameOnly ? (old.contact || '') : str(b.contact, 100),
+      address: isApprovedActive && b.renameOnly ? (old.address || '') : str(b.address, 300),
+      category: isApprovedActive && b.renameOnly ? (old.category || '') : str(b.category, 60),
     };
     put('projects', p);
     if (old && old.name && old.name !== name) {
-      for (const col of ['stockDocs', 'sales', 'purchases', 'salesReturns', 'purchaseReturns']) {
-        for (const r of list(col)) if (r.project === old.name) { r.project = name; put(col, r); }
-      }
+      propagateProjectRename(old, name);
       audit(ctx, '项目重命名', `${old.name} → ${name}`);
     } else {
       audit(ctx, old ? '修改项目' : '新建项目', name);
@@ -8451,28 +8505,31 @@ function pmProjectBlockers(p) {
     const cnt = pmRows(k, p.id).length;
     if (cnt) reasons.push(`${labels[k] || k} ${cnt} 条`);
   }
-  const prodCnt = list('productionOrders').filter((o) => o.projectId === p.id).length;
+  const prodCnt = list('productionOrders').filter((o) => o.projectId === p.id || (p.name && o.project === p.name)).length;
   if (prodCnt) reasons.push(`生产订单 ${prodCnt} 条`);
-  for (const [col, label] of [['sales', '销售单'], ['purchases', '采购单'], ['salesReturns', '销售退货'], ['purchaseReturns', '采购退货'], ['stockDocs', '出入库单']]) {
-    const cnt = list(col).filter((o) => o.project === p.name || o.projectId === p.id).length;
+  for (const [col, label] of PROJECT_REF_COLS) {
+    const cnt = list(col).filter((o) => matchProjectRef(o, p)).length;
     if (cnt) reasons.push(`${label} ${cnt} 条`);
   }
   return reasons;
 }
 function pmDeleteProject(ctx) {
   pmPerm(ctx, 'edit');
-  const p = pmProject(ctx, ctx.params.id);
-  return pmRequest(ctx, p.id, 'delete-project', () => {
+  const pid = ctx.params.id;
+  return pmRequest(ctx, pid, 'delete-project', () => {
+    const p = pmProject(ctx, pid);
+    if (ctx.body && ctx.body.version != null && p.version !== ctx.body.version) {
+      fail('数据已变更，请刷新后重试', 409);
+    }
     const blockers = pmProjectBlockers(p);
     if (blockers.length) {
       fail(`该项目已关联业务数据，无法删除（${blockers.join('、')}），请先解绑或清理后再删除`, 409);
     }
     del('projects', p.id);
     db.prepare('DELETE FROM project_members WHERE project_id=?').run(p.id);
-    db.prepare('DELETE FROM project_requests WHERE project_id=?').run(p.id);
     audit(ctx, '删除项目', p.name);
-    return { id: p.id, deleted: true };
-  });
+    return { id: p.id, name: p.name, deleted: true };
+  }, { skipProjectCheck: true });
 }
 function pmOpenItems(p) {
   return [
@@ -14711,31 +14768,56 @@ route('POST','/api/projects/:id/production-orders',ctx=>{const p=pmProject(ctx,c
 
 route('POST', '/api/projects', ctx => enabledModules().includes('projects') ? pmSaveProject(ctx) : saveProject(ctx, null), { perm: ctx => enabledModules().includes('projects') ? 'project.create' : ctx.perms.has('inv.in') ? 'inv.in' : 'inv.out' });
 route('PUT', '/api/projects/:id', ctx => get('projects', ctx.params.id)?.pmVersion || enabledModules().includes('projects') ? pmSaveProject(ctx, ctx.params.id) : saveProject(ctx, ctx.params.id), { perm: ctx => get('projects', ctx.params.id)?.pmVersion || enabledModules().includes('projects') ? 'project.edit' : ctx.perms.has('inv.in') ? 'inv.in' : 'inv.out' });
-route('DELETE', '/api/projects/:id', ctx => get('projects', ctx.params.id)?.pmVersion ? pmDeleteProject(ctx) : deleteProject(ctx, ctx.params.id), { perm: ctx => get('projects', ctx.params.id)?.pmVersion ? 'project.edit' : ctx.perms.has('inv.in') ? 'inv.in' : 'inv.out' });
+route('DELETE', '/api/projects/:id', ctx => {
+  const existing = get('projects', ctx.params.id);
+  const hasIdem = typeof ctx.body?.idempotencyKey === 'string' && ctx.body.idempotencyKey.length >= 8;
+  return (existing?.pmVersion || (!existing && hasIdem && enabledModules().includes('projects'))) ? pmDeleteProject(ctx) : deleteProject(ctx, ctx.params.id);
+}, { perm: ctx => {
+  const existing = get('projects', ctx.params.id);
+  return (existing?.pmVersion || (!existing && enabledModules().includes('projects'))) ? 'project.edit' : ctx.perms.has('inv.in') ? 'inv.in' : 'inv.out';
+} });
 
 route('PUT', '/api/settings/print', ctx => {
   const kind = ctx.body.kind;
   if (!PRINT_KINDS[kind]) fail('单据类型不正确');
   const s = getMeta('settings', {}), all = { ...(s.printTpl || {}) };
+  const defaults = { ...(s.printTplDefault || {}) };
   const lists = { ...(s.printTplList || {}) }, actives = { ...(s.printTplActive || {}) };
+  if (!(kind in defaults) && !actives[kind] && all[kind]) defaults[kind] = all[kind];
   const list = Array.isArray(lists[kind]) ? [...lists[kind]] : [];
   const id = str(ctx.body.id, 40), name = str(ctx.body.name, 30);
+  const normName = n => String(n || '').trim().toLowerCase();
   const save = () => {
-    lists[kind] = list; s.printTplList = lists; s.printTplActive = actives; s.printTpl = all;
+    lists[kind] = list; s.printTplList = lists; s.printTplActive = actives; s.printTpl = all; s.printTplDefault = defaults;
     setMeta('settings', s);
-    return { ...all, list, active: actives[kind] || '', defaultTpl: all[kind] || null };
+    return { ...all, list, active: actives[kind] || '', defaultTpl: defaults[kind] || null };
   };
   if (ctx.body.del) {
     const i = list.findIndex(x => x.id === ctx.body.del);
     if (i >= 0) list.splice(i, 1);
-    if (actives[kind] === ctx.body.del) { delete actives[kind]; delete all[kind]; }
+    if (actives[kind] === ctx.body.del) {
+      delete actives[kind];
+      if (defaults[kind]) all[kind] = defaults[kind]; else delete all[kind];
+    }
     audit(ctx, '删除打印模板', PRINT_KINDS[kind]);
+    return save();
+  }
+  if (ctx.body.switchOnly) {
+    if (id) {
+      const e = list.find(x => x.id === id) || fail('模板不存在', 404);
+      actives[kind] = id;
+      if (e.tpl) all[kind] = e.tpl; else delete all[kind];
+    } else {
+      delete actives[kind];
+      if (defaults[kind]) all[kind] = defaults[kind]; else delete all[kind];
+    }
     return save();
   }
   const t = cleanTpl(ctx.body.tpl);
   if (t && t.preprint && !hasFeature('preprint')) fail('套打模板功能尚未激活，请先在「系统设置 → 常规设置 → 功能激活」中输入激活码', 403);
   if (ctx.body.create) {
     if (!name) fail('请填写模板名称');
+    if (list.some(x => normName(x.name) === normName(name))) fail(`模板名称「${name}」已存在，请换一个名称`, 409);
     if (list.length >= 10) fail('每种单据最多 10 套模板');
     const nid = 'tp' + uid();
     list.push({ id: nid, name, tpl: t || null });
@@ -14743,12 +14825,14 @@ route('PUT', '/api/settings/print', ctx => {
     if (t) all[kind] = t; else delete all[kind];
   } else if (id) {
     const e = list.find(x => x.id === id) || fail('模板不存在', 404);
+    if (name && list.some(x => x.id !== id && normName(x.name) === normName(name))) fail(`模板名称「${name}」已存在，请换一个名称`, 409);
     if (name) e.name = name;
     e.tpl = t;
     actives[kind] = id;
     if (t) all[kind] = t; else delete all[kind];
   } else {
-    if (t) all[kind] = t; else delete all[kind];
+    if (t) { defaults[kind] = t; all[kind] = t; }
+    else { delete defaults[kind]; delete all[kind]; }
     delete actives[kind];
   }
   audit(ctx, '修改打印模板', PRINT_KINDS[kind] + (name ? '：' + name : ''));
@@ -17248,17 +17332,19 @@ route('POST', '/api/payrolls/generate', ctx => tx(() => {
     return { empId: e.id, empName: e.name, idCard: e.idCard || '', nationality: e.nationality || '中国大陆', payType: isDaily ? '日薪' : '月薪', payCurrency: e.payCurrency || 'CNY', dept: e.dept || '', project: e.project || '', bankName: e.bankName || '', bankAccount: e.bankAccount || '', status: e.status || '在职', tempRep: isTemp ? (e.tempRep || '') : '', days, basePay, overtime, bonus, commission, fine, netPay, note: (existing && existing.items && (existing.items.find(x => x.empId === e.id) || {}).note) || '' };
   });
   const totalPay = round2(items.reduce((n, i) => n + i.netPay, 0));
+  const prProjName = str(b.project, 100) || (existing ? existing.project || '' : '');
+  const prProjId = str(b.projectId, 64) || resolveProjectIdByName(prProjName) || (existing ? existing.projectId || '' : '');
   const rec = {
     ...(existing || { id: uid(), no: 'GZ' + (customRange ? pStart.replace(/-/g, '') : month.replace('-', '')) + (cur === 'CNY' ? '' : cur === 'PHP' ? 'P' : '-' + cur), createdAt: new Date().toISOString() }),
     needsRegenerate:false, month, periodKey, periodLabel, periodStart: rangeStart, periodEnd: rangeEnd, payCycle: reqCycle || (customRange ? '周结' : '月结'), currency: cur,
-    date: today(), project: str(b.project, 80) || (existing ? existing.project || '' : ''), items, totalPay, paid: false, status: '待发放', creator: ctx.user.name
+    date: today(), project: prProjName, ...(prProjId ? { projectId: prProjId } : {}), items, totalPay, paid: false, status: '待发放', creator: ctx.user.name
   };
   put('payrolls', rec); audit(ctx, '生成工资表', `${periodLabel} 共 ${items.length} 人 ${cur} ${totalPay.toFixed(2)}`); return rec;
 }), { perm: 'hr' });
 route('PUT', '/api/payrolls/:id', ctx => tx(() => {
   const p = get('payrolls', ctx.params.id) || fail('工资表不存在', 404);
   const b = ctx.body || {};
-  if ('project' in b) p.project = str(b.project, 80);
+  if ('project' in b) { p.project = str(b.project, 100); const pid = str(b.projectId, 64) || resolveProjectIdByName(p.project); if (pid) p.projectId = pid; else delete p.projectId; }
   if (b.notes && typeof b.notes === 'object') {
     p.items = (p.items || []).map(it => ({ ...it, note: b.notes[it.empId] != null ? str(b.notes[it.empId], 200) : (it.note || '') }));
   }
@@ -17311,7 +17397,7 @@ function saveFixedAsset(ctx, id) {
       date: isDate(b.buyDate || b.date) ? (b.buyDate || b.date) : today(),
       buyDate: isDate(b.buyDate || b.date) ? (b.buyDate || b.date) : today(),
       origValue, salvageRate, lifeMonths, accumDep, netValue,
-      dept: str(b.dept, 40), keeper: str(b.keeper, 40), project: str(b.project, 80),
+      dept: str(b.dept, 40), keeper: str(b.keeper, 40), project: str(b.project, 100), ...(resolveProjectIdByName(str(b.project, 100)) ? { projectId: resolveProjectIdByName(str(b.project, 100)) } : {}),
       status: ['使用中', '闲置', '已报废'].includes(b.status) ? b.status : '使用中',
       note: str(b.note, 300)
     };
@@ -17824,7 +17910,7 @@ route('POST', '/api/field-plots/batch', ctx => tx(() => {
     const p = get('fieldPlots', id);
     if (!p) continue;
     if ('color' in b) p.color = str(b.color, 20);
-    if ('project' in b) p.project = str(b.project, 80);
+    if ('project' in b) { p.project = str(b.project, 100); const pid = str(b.projectId, 64) || resolveProjectIdByName(p.project); if (pid) p.projectId = pid; else delete p.projectId; }
     if ('crop' in b && b.crop !== '') p.crop = str(b.crop, 60);
     put('fieldPlots', p);
     updated.push(p);
@@ -17917,7 +18003,8 @@ route('PUT', '/api/farm-logs/:id', ctx => tx(() => {
     task, date,
     crop: 'crop' in b ? str(b.crop, 60) : o.crop,
     owner: 'owner' in b ? (str(b.owner, 40) || o.owner) : o.owner,
-    project: 'project' in b ? str(b.project, 60) : o.project,
+    project: 'project' in b ? str(b.project, 100) : o.project,
+    ...(resolveProjectIdByName('project' in b ? str(b.project, 100) : o.project) ? { projectId: resolveProjectIdByName('project' in b ? str(b.project, 100) : o.project) } : {}),
     note: 'note' in b ? str(b.note, 400) : o.note,
     laborCount, laborHours, laborRate, laborCost,
     laborEmpId: laborEmp ? laborEmp.id : '',
@@ -21595,7 +21682,9 @@ function uxOrderTerms(ctx,kind,data,id) {
   const out={paymentDays:days,dueDate};
   if(kind==='purchase') {
     const expectedDate=b.expectedDate??old?.expectedDate??'';
-    if(expectedDate&&(!isDate(expectedDate)||expectedDate<data.date))fail('预计到货日不能早于采购日期');out.expectedDate=expectedDate;
+    if(expectedDate&&!isDate(expectedDate))fail('预计到货日期无效，请填写实际存在的日期');
+    if(expectedDate&&expectedDate<data.date)fail(`预计到货日不能早于采购日期（${data.date}）`);
+    out.expectedDate=expectedDate;
   }
   if(kind==='sales'&&party?.creditLimit>0) {
     const open=list('sales').filter(o=>o.customerId===party.id&&o.status!=='已作废'&&o.id!==id);

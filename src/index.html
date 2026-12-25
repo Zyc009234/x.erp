@@ -1722,8 +1722,8 @@ function prodCbm(p) {
   const m = /^(\d+(?:\.\d+)?)\s*[x×*Xｘ✕]\s*(\d+(?:\.\d+)?)\s*[x×*Xｘ✕]\s*(\d+(?:\.\d+)?)$/.exec(String(p.size || '').trim().replace(/(cm|厘米)$/i, ''));
   return m && +m[1] > 0 && +m[2] > 0 && +m[3] > 0 ? Math.round((+m[1] * +m[2] * +m[3] / 1e6) * 1e6) / 1e6 : 0;
 }
-function formModal({title, fields, data = {}, onSubmit, okText = '保存', size = ''}) {
-  openModal(`${modalHead(title)}<form id="mform" class="m-body form-grid" onsubmit="return false">${fields.map(f => fieldHtml(f, data)).join('')}</form>
+function formModal({title, fields, data = {}, onSubmit, okText = '保存', size = '', note = ''}) {
+  openModal(`${modalHead(title)}<form id="mform" class="m-body form-grid" onsubmit="return false">${note ? `<div class="span2 tip-line" style="margin-bottom:4px">${note}</div>` : ''}${fields.map(f => fieldHtml(f, data)).join('')}</form>
   <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="mOk">${okText}</button></div>`, size);
   wireFormCombos($('#mform'));
   const szIn = $('#mform [name="size"]'), volIn = $('#mform [name="volume"]');
@@ -3964,7 +3964,7 @@ function docModal(dir, productId, type0, src, editDoc) {
     <label class="field"><span>使用部门 / 领用车间（选填）</span><input id="dUseDept" list="dUseDeptList" maxlength="60" placeholder="例如：一车间、维修班、行政部" value="${esc(pre ? (pre.useDept || '') : '')}"><datalist id="dUseDeptList">${[...new Set([...(db.departments || []), ...(db.stockDocs || []).map(x => x.useDept)].filter(Boolean))].map(u => `<option value="${esc(u)}">`).join('')}</datalist></label>
     ${dir === 'in' ? `<label class="field"><span>关联采购计划单号（选填，用于自动核销）</span><input id="dPlanNo" maxlength="64" placeholder="如 PR0001（留空按来源或唯一计划自动匹配）" value="${esc(pre ? (pre.planNo || '') : '')}"></label>` : ''}
     <label class="field"><span>${dir === 'out' ? '经手人 / 领用人' : '经手人'}</span><input id="dHandler" value="${esc(pre ? pre.handler : ME.name)}"></label>
-    <label class="field"><span>项目（选填）</span><input id="dProject" list="dProjList" maxlength="60" placeholder="例如：XX 小区装修、3 号工地，可按项目统计" value="${esc(pre ? pre.project || '' : '')}"><datalist id="dProjList">${projects().map(x => `<option value="${esc(x)}">`).join('')}</datalist></label>
+    <label class="field"><span>项目（选填）</span><input id="dProject" list="dProjList" maxlength="100" placeholder="例如：XX 小区装修、3 号工地，可按项目统计" value="${esc(pre ? pre.project || '' : '')}"><datalist id="dProjList">${projects().map(x => `<option value="${esc(x)}">`).join('')}</datalist></label>
     ${multiWh() ? `<label class="field"><span>${dir === 'in' ? '入库' : '出库'}仓库 <i>*</i></span><select id="dWh">${whOpts(draft.wh)}</select></label>` : ''}
     ${dir === 'out' ? `<label class="field span2"><span>收货地址${estOn ? '（填了自动估算运费）' : ''}</span><input id="dAddr" value="${esc(pre ? pre.address || '' : '')}" placeholder="省 市 区 详细地址；选了客户会自动带出"></label>` : ''}
   </div>
@@ -4446,13 +4446,26 @@ function resolveFreeBox(box, bctx) {
   }
   return String(getPath(box.bind || '') ?? '');
 }
+function repairChargeItems(o) {
+  return [
+    ...(o.parts || []).map(i => ({ p: { sku: '', barcode: '', name: i.name || (byId(db.products, i.productId) || {}).name || i.productId, spec: '' }, category: '配件', unit: i.unit || '个', qty: +(i.uqty ?? i.qty) || 0, price: +i.price || 0, amount: +i.amount || 0, note: i.warranty || '', batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' })),
+    ...(o.serviceItems || []).map(i => ({ p: { sku: '', barcode: '', name: i.name || '', spec: '' }, category: '维修项', unit: '项', qty: 1, price: +i.amount || 0, amount: +i.amount || 0, note: [i.warranty, i.note].filter(Boolean).join(' · '), batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' })),
+    ...(o.repairItems || []).map(i => ({ p: { sku: '', barcode: '', name: i.name || '', spec: i.serialNo ? 'SN:' + i.serialNo : '' }, category: '维修内容', unit: '项', qty: 1, price: +(i.fee ?? i.amount) || 0, amount: +(i.fee ?? i.amount) || 0, note: [i.fault, i.process, i.warranty].filter(Boolean).join(' · '), batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' })),
+    ...(o.laborFee > 0 ? [{ p: { sku: '', barcode: '', name: '工时费', spec: '' }, category: '工时', unit: '项', qty: 1, price: +o.laborFee, amount: +o.laborFee, note: '', batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' }] : []),
+    ...(o.otherFee > 0 ? [{ p: { sku: '', barcode: '', name: '其他费用', spec: '' }, category: '杂费', unit: '项', qty: 1, price: +o.otherFee, amount: +o.otherFee, note: '', batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' }] : [])
+  ];
+}
 function slipTpl(kind, tplId) {
   const K = SLIP_KINDS[kind], activeId = (db.settings.printTplActive || {})[kind] || '';
   const colKeys = K.allowedCols || Object.keys(SLIP_COLS).filter(k => k !== 'category');
   const activeEntry = activeId ? ((db.settings.printTplList || {})[kind] || []).find(x => x.id === activeId) : null;
-  const t = tplId === undefined || tplId === activeId
-    ? (activeEntry?.tpl || (db.settings.printTpl || {})[kind] || {})
-    : (tplId ? (((db.settings.printTplList || {})[kind] || []).find(x => x.id === tplId)?.tpl || {}) : {});
+  const savedDefault = (db.settings.printTplDefault || {})[kind] || (!activeId ? (db.settings.printTpl || {})[kind] : null) || {};
+  const isDefaultReq = tplId === '' || tplId === '__default__';
+  const t = isDefaultReq
+    ? savedDefault
+    : (tplId === undefined || tplId === activeId
+      ? (activeEntry?.tpl || savedDefault)
+      : (((db.settings.printTplList || {})[kind] || []).find(x => x.id === tplId)?.tpl || savedDefault));
   const saved = (t.cols || []).filter(c => colKeys.includes(c.k) || isCustomPrintCol(c.k));
   const cols = saved.length ? [...saved, ...colKeys.filter(k => !saved.some(c => c.k === k)).map(k => ({k, label:'', on:false}))]
     : kind==='sales'&&!t.preprint ? [...SALES_PRINT_COLUMNS.map(([k,label])=>({k,label,on:true})),...colKeys.filter(k=>!SALES_PRINT_COLUMNS.some(c=>c[0]===k)).map(k=>({k,label:'',on:false}))] : colKeys.map(k => ({k, label:'', on:!['barcode', 'brand'].includes(k)}));
@@ -4497,13 +4510,7 @@ function slipData(kind, o, showMoney = true) {
     return {meta:{no:o.no,project:['工程名称',full.name || ''],type:['状态',full.status || ''],date:o.date,party:['客户',full.partyName || party.name || ''],contact:[party.contact,party.phone].filter(Boolean).join(' '),address:party.address || '',wh:whName(full.wh),handler:full.creator || ''},items:o._engPageItems || engSlipItems(o),creator:full.creator || '',handler:full.creator || '',remark:[full.note,full.stockDocNo && '关联出库单：'+full.stockDocNo].filter(Boolean).join('；'),discount:Number(o.discount || 0),voided,stamp};
   }
   if (kind === 'repair') {
-    const repairItems = [
-      ...(o.parts || []).map(i => ({ p: { sku: '', barcode: '', name: i.name || (byId(db.products, i.productId) || {}).name || i.productId, spec: '' }, category: '配件', unit: i.unit || '个', qty: +(i.uqty ?? i.qty) || 0, price: +i.price || 0, amount: +i.amount || 0, note: i.warranty || '', batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' })),
-      ...(o.serviceItems || []).map(i => ({ p: { sku: '', barcode: '', name: i.name || '', spec: '' }, category: '维修项', unit: '项', qty: 1, price: +i.amount || 0, amount: +i.amount || 0, note: [i.warranty, i.note].filter(Boolean).join(' · '), batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' })),
-      ...(o.repairItems || []).map(i => ({ p: { sku: '', barcode: '', name: i.name || '', spec: i.serialNo ? 'SN:' + i.serialNo : '' }, category: '维修内容', unit: '项', qty: 1, price: +(i.fee ?? i.amount) || 0, amount: +(i.fee ?? i.amount) || 0, note: [i.fault, i.process, i.warranty].filter(Boolean).join(' · '), batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' })),
-      ...(o.laborFee > 0 ? [{ p: { sku: '', barcode: '', name: '工时费', spec: '' }, category: '工时', unit: '项', qty: 1, price: +o.laborFee, amount: +o.laborFee, note: '', batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' }] : []),
-      ...(o.otherFee > 0 ? [{ p: { sku: '', barcode: '', name: '其他费用', spec: '' }, category: '杂费', unit: '项', qty: 1, price: +o.otherFee, amount: +o.otherFee, note: '', batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' }] : [])
-    ];
+    const repairItems = repairChargeItems(o);
     return { meta: { no: o.no, type: ['状态', o.status || ''], date: o.date, party: ['客户', o.customerName || '-'], contact: o.phone || '', handler: o.technician || o.creator || '' },
       items: Array.isArray(o._repairPageItems) ? o._repairPageItems : repairItems, creator: o.creator || '', handler: o.technician || o.creator || '',
       remark: [o.deviceName && ('设备：' + o.deviceName + (o.deviceModel ? ' ' + o.deviceModel : '') + (o.serialNo ? ' SN:' + o.serialNo : '')), o.faultDesc && ('故障：' + o.faultDesc), o.diagnosis && ('诊断：' + o.diagnosis)].filter(Boolean).join('；'),
@@ -6727,44 +6734,51 @@ async function pageProjectManagement() {
         ${kpi('延期任务', overdueSum, 'alert', overdueSum > 0 ? 'red' : 'gray')}
       </div>
       <div class="card"><div class="toolbar"><div class="tb-left"><span class="sub-t">点击项目名称查看详情、任务、图纸与成本追溯；未关联业务的项目可直接重命名或删除</span></div><div class="tb-right"><button class="btn primary" id="pmNew" ${can('project.create') ? '' : 'disabled'}>${ic('plus')}新建项目</button></div></div>
-      <div class="table-wrap"><table class="tbl"><thead><tr><th>编号 / 项目名称</th><th>负责人</th><th>状态</th><th>计划周期</th><th>进度</th><th>操作</th></tr></thead><tbody>${rows.length ? rows.map((p) => `<tr><td><button class="link" data-pm-open="${esc(p.id)}"><b>${esc(p.name)}</b></button><div class="sub-t">${esc(p.no || '历史项目')}</div></td><td>${esc(p.manager || '-')}</td><td>${badge(p.status, pmStColor(p.status))}</td><td class="sub-t">${esc(p.startDate || '-')} ~ ${esc(p.endDate || '-')}</td><td><div style="min-width:96px"><b>${p.progress.percent}%</b>${p.progress.overdue ? ` <span class="badge red plain">延期 ${p.progress.overdue}</span>` : ''}</div></td><td><div class="ops">${tbtn('详情', 'pmOpenRow', p.id)}${canEditPrj ? `<button class="tbtn" data-pm-rename="${esc(p.id)}">重命名</button><button class="tbtn danger-text" data-act="projectDel" data-id="${esc(p.id)}">删除</button>` : ''}</div></td></tr>`).join('') : `<tr><td colspan="6" class="empty">暂无项目，点右上角「新建项目」开始立项</td></tr>`}</tbody></table></div></div><div id="pmDetail"></div>`;
+      <div class="table-wrap"><table class="tbl"><thead><tr><th>编号 / 项目名称</th><th>负责人</th><th>状态</th><th>计划周期</th><th>进度</th><th>操作</th></tr></thead><tbody>${rows.length ? rows.map((p) => { const canDelSt = ['草稿', '已取消'].includes(p.status) || !p.pmVersion; return `<tr><td style="min-width:140px;max-width:340px"><button class="link" style="text-align:left;overflow-wrap:anywhere;word-break:break-word;white-space:normal" data-pm-open="${esc(p.id)}"><b>${esc(p.name)}</b></button><div class="sub-t">${esc(p.no || '历史项目')}</div><div class="pm-mob-ops" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">${tbtn('详情', 'pmOpenRow', p.id)}${canEditPrj ? `<button class="tbtn" data-pm-rename="${esc(p.id)}">重命名</button>${canDelSt ? `<button class="tbtn danger-text" data-act="projectDel" data-id="${esc(p.id)}">删除</button>` : ''}` : ''}</div></td><td>${esc(p.manager || '-')}</td><td>${badge(p.status, pmStColor(p.status))}</td><td class="sub-t">${esc(p.startDate || '-')} ~ ${esc(p.endDate || '-')}</td><td><div style="min-width:96px"><b>${p.progress.percent}%</b>${p.progress.overdue ? ` <span class="badge red plain">延期 ${p.progress.overdue}</span>` : ''}</div></td><td><div class="ops">${tbtn('详情', 'pmOpenRow', p.id)}${canEditPrj ? `<button class="tbtn" data-pm-rename="${esc(p.id)}">重命名</button>${canDelSt ? `<button class="tbtn danger-text" data-act="projectDel" data-id="${esc(p.id)}">删除</button>` : ''}` : ''}</div></td></tr>`; }).join('') : `<tr><td colspan="6" class="empty">暂无项目，点右上角「新建项目」开始立项</td></tr>`}</tbody></table></div></div><div id="pmDetail"></div>`;
     $('#pmNew').onclick = () => pmProjectForm();
     $('#pmRoot').onclick = (e) => {
       const b = e.target.closest('[data-pm-open],[data-act="pmOpenRow"]');
       if (b) { pmShow(b.dataset.pmOpen || b.dataset.id); return; }
       const rn = e.target.closest('[data-pm-rename]');
-      if (rn) { const p = rows.find((x) => x.id === rn.dataset.pmRename); if (p) pmProjectForm(p); }
+      if (rn) { const p = rows.find((x) => x.id === rn.dataset.pmRename); if (p) pmProjectForm(p, true); }
     };
     if (pmSelected && rows.some((p) => p.id === pmSelected)) pmShow(pmSelected);
   } catch (e) {
     if (epoch === pmPageEpoch && $('#pmRoot')) $('#pmRoot').textContent = e.message;
   }
 }
-async function pmProjectForm(p) {
+async function pmProjectForm(p, renameOnly = false) {
   await loadPeople();
   const requestKey = pmKey();
+  const isApprovedActive = p && ['执行中', '进行中', '暂停'].includes(p.status);
+  const onlyName = !!(p && (renameOnly || isApprovedActive));
   formModal({
-    title: p ? '编辑项目' : '项目立项',
+    title: onlyName ? '重命名项目' : (p ? '编辑项目' : '项目立项'),
     data: p || {},
-    fields: [
-      { n: 'name', l: '项目名称', req: 1, span: 1 },
-      {
-        n: 'customerId',
-        l: '客户',
-        type: 'select',
-        opts: [['', '内部项目'], ...db.customers.map((c) => [c.id, c.name])],
-      },
-      { n: 'managerId', l: '项目负责人', type: 'select', opts: [['', '本人'], ...pmPeopleOptions()] },
-      { n: 'startDate', l: '计划开始', type: 'date' },
-      { n: 'endDate', l: '计划结束', type: 'date' },
-      { n: 'contact', l: '客户联系人' },
-      { n: 'address', l: '交付地点' },
-      { n: 'priority', l: '优先级', type: 'select', opts: ['普通', '高', '紧急', '低'] },
-      { n: 'remark', l: '项目说明', type: 'textarea', span: 1 },
-    ],
+    fields: onlyName
+      ? [
+          { n: 'name', l: '项目名称（修改后同步关联单据；计划与负责人需走变更审批）', req: 1, span: 1 },
+        ]
+      : [
+          { n: 'name', l: '项目名称', req: 1, span: 1 },
+          {
+            n: 'customerId',
+            l: '客户',
+            type: 'select',
+            opts: [['', '内部项目'], ...db.customers.map((c) => [c.id, c.name])],
+          },
+          { n: 'managerId', l: '项目负责人', type: 'select', opts: [['', '本人'], ...pmPeopleOptions()] },
+          { n: 'startDate', l: '计划开始', type: 'date' },
+          { n: 'endDate', l: '计划结束', type: 'date' },
+          { n: 'contact', l: '客户联系人' },
+          { n: 'address', l: '交付地点' },
+          { n: 'priority', l: '优先级', type: 'select', opts: ['普通', '高', '紧急', '低'] },
+          { n: 'remark', l: '项目说明', type: 'textarea', span: 1 },
+        ],
     onSubmit: async (v) => {
       await api(p ? 'PUT' : 'POST', '/api/projects' + (p ? '/' + p.id : ''), {
         ...v,
+        ...(onlyName ? { renameOnly: true } : {}),
         version: p?.version,
         idempotencyKey: requestKey,
       });
@@ -6798,7 +6812,7 @@ async function pmShow(id) {
       ['cancel', '取消', 'close'],
     ];
     $('#pmDetail').innerHTML =
-      `<div class="card" style="margin-top:16px;padding:18px 20px"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between;margin-bottom:10px"><div><h3 style="margin:0;display:inline-flex;align-items:center;gap:8px">${esc(p.name)} ${badge(p.status, 'blue plain')}</h3><div class="sub-t" style="margin-top:4px">编号：${esc(p.no || '历史项目')} · 负责人：${esc(p.manager || '-')} · 计划：${esc(p.startDate || '-')} ~ ${esc(p.endDate || '-')}</div></div><div class="ops" style="flex-wrap:wrap">${can('project.edit') ? '<button class="btn" id="pmEdit">重命名 / 编辑</button><button class="btn danger-text" data-act="projectDel" data-id="' + esc(p.id) + '">删除项目</button>' : ''}${actions
+      `<div class="card" style="margin-top:16px;padding:18px 20px;max-width:100%;overflow:hidden;box-sizing:border-box"><div style="display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;justify-content:space-between;margin-bottom:10px"><div style="min-width:0;flex:1 1 220px"><div style="display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap;min-width:0"><h3 style="margin:0;min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word;white-space:normal">${esc(p.name)}</h3>${badge(p.status, 'blue plain')}</div><div class="sub-t" style="margin-top:4px;overflow-wrap:anywhere">编号：${esc(p.no || '历史项目')} · 负责人：${esc(p.manager || '-')} · 计划：${esc(p.startDate || '-')} ~ ${esc(p.endDate || '-')}</div></div><div class="ops" style="flex-wrap:wrap;min-width:0">${can('project.edit') ? `<button class="btn" id="pmEdit">${['执行中', '进行中', '暂停'].includes(p.status) ? '重命名' : '重命名 / 编辑'}</button>${['草稿', '已取消'].includes(p.status) || !p.pmVersion ? '<button class="btn danger-text" data-act="projectDel" data-id="' + esc(p.id) + '">删除项目</button>' : ''}` : ''}${actions
         .filter(
           (a) =>
             can('project.' + a[2]) &&
@@ -7853,11 +7867,13 @@ function pmDeleteProjectForm(p) {
   const key = pmKey(),
     actor = LS.get('token');
   formModal({
-    title: '删除未引用的草稿项目',
+    title: '确认删除项目',
+    okText: '确认删除',
     fields: [],
+    note: `即将删除项目「${esc(p.name || '')}」（编号：${esc(p.no || '历史项目')}，状态：${esc(p.status || '-')}）。仅无任务、单据、报销等关联数据时允许删除，删除后不可恢复。`,
     onSubmit: async () => {
       if (actor !== LS.get('token')) throw Error('账号已切换');
-      await api('DELETE', '/api/projects/' + p.id, { idempotencyKey: key });
+      await api('DELETE', '/api/projects/' + p.id, { idempotencyKey: key, version: p.version });
       pmSelected = '';
       closeModal();
       await reload();
@@ -16263,22 +16279,23 @@ function fmtRepairTime(t) {
 }
 function printRepairSlip(o, tplId) {
   const activeId = (db.settings && db.settings.printTplActive && db.settings.printTplActive.repair) || '';
+  const isDefaultReq = tplId === '' || tplId === '__default__';
   const useTplId = tplId !== undefined ? tplId : activeId;
   const tplList = (db.settings && db.settings.printTplList && db.settings.printTplList.repair) || [];
   const chosenEntry = useTplId ? tplList.find(x => x.id === useTplId) : null;
-  const hasCustomTpl = !!(chosenEntry?.tpl || (tplId === undefined && db.settings && db.settings.printTpl && db.settings.printTpl.repair) || (useTplId && useTplId === activeId && db.settings && db.settings.printTpl && db.settings.printTpl.repair));
+  const savedDefault = (db.settings && db.settings.printTplDefault && db.settings.printTplDefault.repair) || (!activeId && db.settings && db.settings.printTpl && db.settings.printTpl.repair) || null;
+  const hasCustomTpl = !!(chosenEntry?.tpl || (isDefaultReq && savedDefault) || (tplId === undefined && (savedDefault || (activeId && db.settings?.printTpl?.repair))));
   if (hasCustomTpl) {
-    const tpl = slipTpl('repair', useTplId || undefined), paper = tpl.paper || prefs.paper || 'a4';
+    const tpl = slipTpl('repair', isDefaultReq ? '__default__' : (useTplId || undefined)), paper = tpl.paper || prefs.paper || 'a4';
     printFrame('维修工单 ' + o.no, slipPagesHtml('repair', o, { showMoney: true, minRows: PAPERS[paper]?.[2] || 0, tpl, paper, foot: printFoot('repair', 0, tpl) }), paper, tpl);
     return;
   }
   const comp = (db.settings && db.settings.company) || 'x.erp';
-  const rows = [
-    ...(o.parts || []).map(i => `<tr><td>配件：${esc(i.name || i.productId)}</td><td style="text-align:center">${esc(i.unit || '个')}</td><td style="text-align:right">${i.uqty ?? i.qty}</td><td style="text-align:right">${money(i.price || 0)}</td><td style="text-align:right">${money(i.amount || 0)}</td><td>${esc(i.warranty || '-')}</td></tr>`),
-    ...(o.serviceItems || []).map(i => `<tr><td>维修项：${esc(i.name)}${i.note ? '（' + esc(i.note) + '）' : ''}</td><td style="text-align:center">项</td><td style="text-align:right">1</td><td style="text-align:right">${money(i.amount || 0)}</td><td style="text-align:right">${money(i.amount || 0)}</td><td>${esc(i.warranty || '-')}</td></tr>`),
-    ...(o.laborFee > 0 ? [`<tr><td>工时费</td><td style="text-align:center">项</td><td style="text-align:right">1</td><td style="text-align:right">${money(o.laborFee)}</td><td style="text-align:right">${money(o.laborFee)}</td><td>-</td></tr>`] : []),
-    ...(o.otherFee > 0 ? [`<tr><td>其他费用</td><td style="text-align:center">项</td><td style="text-align:right">1</td><td style="text-align:right">${money(o.otherFee)}</td><td style="text-align:right">${money(o.otherFee)}</td><td>-</td></tr>`] : [])
-  ].join('') || '<tr><td colspan="6" style="text-align:center;color:#666">暂无收费明细</td></tr>';
+  const unified = repairChargeItems(o);
+  const rows = unified.map(it => {
+    const label = it.category === '配件' ? '配件：' + it.p.name : it.category === '维修项' ? '维修项：' + it.p.name : it.category === '维修内容' ? '维修内容：' + it.p.name + (it.p.spec ? '（' + it.p.spec + '）' : '') : it.p.name;
+    return `<tr><td>${esc(label)}${it.note && it.category !== '配件' ? '（' + esc(it.note) + '）' : ''}</td><td style="text-align:center">${esc(it.unit || '项')}</td><td style="text-align:right">${it.qty}</td><td style="text-align:right">${money(it.price || 0)}</td><td style="text-align:right">${money(it.amount || 0)}</td><td>${esc(it.category === '配件' ? (it.note || '-') : '-')}</td></tr>`;
+  }).join('') || '<tr><td colspan="6" style="text-align:center;color:#666">暂无收费明细</td></tr>';
   const body = `<div style="font-family:'SimSun',serif;font-size:12px;color:#000;padding:8px">
     <h2 style="text-align:center;margin:0 0 8px">${esc(comp)} · 维修工单</h2>
     <div style="display:flex;justify-content:space-between;margin-bottom:6px"><span>工单号：${esc(o.no)}</span><span>日期：${esc(o.date || '')}</span><span>状态：${esc(o.status)}</span></div>
@@ -19873,7 +19890,7 @@ function printTplPage(body) {
   $('#tpPick').onchange = async e => {
     const id = e.target.value, it = tplList.find(x => x.id === id);
     try {
-      await api('PUT', '/api/settings/print', { kind, id: id || undefined, name: it ? it.name : undefined, tpl: it ? it.tpl : null });
+      await api('PUT', '/api/settings/print', { kind, id: id || undefined, name: it ? it.name : undefined, switchOnly: true });
       await reload(); render();
     } catch (err) { toast(err.message, 'error'); }
   };
