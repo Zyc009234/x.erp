@@ -1649,7 +1649,7 @@ function saveEntity(ctx, col, id, noTx = false) {
     const init = !rec && col === 'products' ? r.stock : 0;
     if (!rec && col === 'products') { r.stock = 0; r.wh = { [DEFAULT_WH]: 0 }; }
     put(col, r);
-    // #167 客商合一双向绑定同步（支持解绑清理脏指针）
+    // #167 客商合一双向绑定同步（支持解绑清理脏指针 + 双向权限检查 #167-03）
     if (col === 'customers' && 'linkedSupplierId' in (ctx.body || {})) {
       const oldSupId = rec?.linkedSupplierId || '', newSupId = r.linkedSupplierId || '';
       if (oldSupId && oldSupId !== newSupId) {
@@ -1661,6 +1661,7 @@ function saveEntity(ctx, col, id, noTx = false) {
         if (!newSup) fail('关联的供应商档案不存在', 400);
         if (newSup.linkedCustomerId && newSup.linkedCustomerId !== r.id) {
           const prevCust = get('customers', newSup.linkedCustomerId);
+          if (prevCust && !canSeeCustomer(prevCust, ctx)) fail('该供应商已关联其他员工负责的客户，无权改绑', 403);
           if (prevCust && prevCust.linkedSupplierId === newSup.id) { delete prevCust.linkedSupplierId; put('customers', prevCust); }
         }
         if (newSup.linkedCustomerId !== r.id) { newSup.linkedCustomerId = r.id; put('suppliers', newSup); }
@@ -1669,11 +1670,13 @@ function saveEntity(ctx, col, id, noTx = false) {
       const oldCustId = rec?.linkedCustomerId || '', newCustId = r.linkedCustomerId || '';
       if (oldCustId && oldCustId !== newCustId) {
         const oldCust = get('customers', oldCustId);
+        if (oldCust && !canSeeCustomer(oldCust, ctx)) fail('原关联客户不在你的权限范围内，无权解绑或改绑', 403);
         if (oldCust && oldCust.linkedSupplierId === r.id) { delete oldCust.linkedSupplierId; put('customers', oldCust); }
       }
       if (newCustId) {
         const newCust = get('customers', newCustId);
         if (!newCust) fail('关联的客户档案不存在', 400);
+        if (!canSeeCustomer(newCust, ctx)) fail('无权关联其他员工负责的客户', 403);
         if (newCust.linkedSupplierId && newCust.linkedSupplierId !== r.id) {
           const prevSup = get('suppliers', newCust.linkedSupplierId);
           if (prevSup && prevSup.linkedCustomerId === newCust.id) { delete prevSup.linkedCustomerId; put('suppliers', prevSup); }
@@ -1683,19 +1686,26 @@ function saveEntity(ctx, col, id, noTx = false) {
     }
     if (col === 'customers' && rec && rec.name && rec.name !== r.name && ctx.body?.syncOpenRepairs) {
       const includeDone = !!ctx.body.syncDoneRepairs;
-      let syncCnt = 0;
+      const canApproveDone = ctx.user.role === 'admin' || ctx.perms.has('inv.approve') || ctx.perms.has('settings');
+      const scope = userStoreScope(ctx);
+      let syncCnt = 0, skipCnt = 0;
       for (const ro of list('repairOrders')) {
         if (ro.customerId !== r.id || ro.status === '已作废') continue;
-        if (!includeDone && ['已完工', '已交付'].includes(ro.status)) continue;
+        const roWh = ro.storeId || ro.wh || DEFAULT_WH;
+        if ((scope && !scope.has(roWh)) || !canSeeRepairOrder(ro, ctx)) { skipCnt++; continue; }
+        const isDone = ['已完工', '已交付'].includes(ro.status);
+        if (isDone && (!includeDone || !canApproveDone || !ctx.body?.approvedSyncDone)) { skipCnt++; continue; }
         if (ro.customerName !== r.name) {
           const oldCName = ro.customerName || '';
           ro.customerName = r.name;
           ro.logs = [...(Array.isArray(ro.logs) ? ro.logs : []), { at: new Date().toISOString(), by: ctx.user.name, action: '客户改名同步', note: `${oldCName || '-'} → ${r.name}` }];
+          ro.version = (ro.version || 0) + 1;
           put('repairOrders', ro);
           syncCnt++;
         }
       }
-      if (syncCnt) audit(ctx, '客户改名同步维修工单', `${rec.name} → ${r.name}（${syncCnt} 单）`);
+      if (syncCnt || skipCnt) audit(ctx, '客户改名同步维修工单', `${rec.name} → ${r.name}（更新 ${syncCnt} 单，跳过 ${skipCnt} 单）`);
+      r._repairSyncResult = { updated: syncCnt, skipped: skipCnt };
     }
     if (init > 0) moveStock(ctx, r, init, '期初库存', '', '新建商品', { price: r.cost || 0, wh: pickWh(ctx.body.wh), batch: { no: '期初' } });
     audit(ctx, (rec ? '修改' : '新增') + E.name, r.name);
@@ -1769,6 +1779,13 @@ function deleteEntity(ctx, col, id) {
       }
     }
     del(col, id);
+    if (col === 'customers' && rec.linkedSupplierId) {
+      const sup = get('suppliers', rec.linkedSupplierId);
+      if (sup && sup.linkedCustomerId === id) { delete sup.linkedCustomerId; put('suppliers', sup); }
+    } else if (col === 'suppliers' && rec.linkedCustomerId) {
+      const cust = get('customers', rec.linkedCustomerId);
+      if (cust && cust.linkedSupplierId === id) { delete cust.linkedSupplierId; put('customers', cust); }
+    }
     if (col === 'products') setBatchMode(rec, false);
     audit(ctx, '删除' + E.name, rec.name + (delUserName ? `（同步删除账号 ${delUserName}）` : ''));
   });
@@ -6626,6 +6643,7 @@ function visibleData(ctx) {
   if (!allParties(ctx)) {
     const visCustIds = new Set(data.customers.filter(c => canSeeCustomer(c, ctx)).map(c => c.id));
     data.customers = data.customers.filter(c => visCustIds.has(c.id));
+    data.suppliers = data.suppliers.map(s => (s.linkedCustomerId && !visCustIds.has(s.linkedCustomerId)) ? (({ linkedCustomerId, ...rest }) => ({ ...rest, linkedCustomerHidden: true }))(s) : s);
     data.sales = data.sales.filter(o => visCustIds.has(o.customerId) || isOwnOrder(o, ctx));
     data.salesReturns = data.salesReturns.filter(o => visCustIds.has(o.customerId) || isOwnOrder(o, ctx));
     data.deliveries = data.deliveries.filter(o => canAccessDelivery(o, ctx));
@@ -10954,19 +10972,28 @@ function pmDocumentAction(ctx) {
     return pmPut('document_versions', v);
   });
 }
+function pmCanViewDocVersion(ctx, doc, v) {
+  if (!doc || !v) return false;
+  if (doc.confidential && !ctx.perms.has('project.download')) return false;
+  return v.status === '已发布' || v.creatorId === ctx.user.id || ctx.perms.has('project.publish') || ctx.perms.has('project.download');
+}
 function pmDocuments(ctx) {
   pmPerm(ctx, 'document');
   const p = pmProject(ctx, ctx.params.id),
-    docs = pmRows('documents', p.id).filter((d) => !d.confidential || ctx.perms.has('project.download'));
+    allDocs = pmRows('documents', p.id).filter((d) => !d.confidential || ctx.perms.has('project.download')),
+    allVers = pmRows('document_versions', p.id),
+    vers = allVers.filter((v) => {
+      const doc = allDocs.find((d) => d.id === v.documentId);
+      return pmCanViewDocVersion(ctx, doc, v);
+    }),
+    visDocIds = new Set(vers.map((v) => v.documentId)),
+    docs = allDocs.filter((d) => visDocIds.has(d.id) || d.creatorId === ctx.user.id || ctx.perms.has('project.publish') || ctx.perms.has('project.download')),
+    visFileIds = new Set(vers.map((v) => v.fileId));
   return {
     hasCadConverter: Boolean(process.env.XERP_CAD_CONVERTER),
     documents: docs,
-    versions: pmRows('document_versions', p.id).filter((v) => docs.some((d) => d.id === v.documentId)),
-    files: pmRows('file_objects', p.id).filter((f) =>
-      pmRows('document_versions', p.id).some(
-        (v) => v.fileId === f.id && docs.some((d) => d.id === v.documentId),
-      ),
-    ),
+    versions: vers,
+    files: pmRows('file_objects', p.id).filter((f) => visFileIds.has(f.id)),
   };
 }
 function pmVersionFile(ctx) {
@@ -18602,7 +18629,7 @@ route('POST', '/api/repairs', ctx => tx(() => {
   const status = REPAIR_STATUSES.includes(b.status) ? b.status : '待检测';
   const shareToken = crypto.randomBytes(8).toString('hex');
   const rec = {
-    id, no, date, wh, shareToken,
+    id, no, date, wh, shareToken, version: 1,
     customerId: cust ? cust.id : '', customerName, phone: str(b.phone, 40) || (cust ? cust.phone || '' : ''),
     deviceName, deviceModel: str(b.deviceModel, 80), serialNo: str(b.serialNo, 64),
     faultDesc: str(b.faultDesc, 400), diagnosis: str(b.diagnosis, 400),
@@ -18623,6 +18650,8 @@ route('POST', '/api/repairs', ctx => tx(() => {
 route('PUT', '/api/repairs/:id', ctx => tx(() => {
   const o = get('repairOrders', ctx.params.id) || fail('维修工单不存在', 404), b = ctx.body || {};
   if (!canSeeRepairOrder(o, ctx)) fail('只能操作自己负责或同部门共享的维修工单', 403);
+  if (b.version != null && (o.version || 0) !== b.version) fail('工单已被其他人修改，请刷新后重试', 409);
+  if (b.expectedVersion != null && (o.version || 0) !== b.expectedVersion) fail('工单已被其他人修改，请刷新后重试', 409);
   if (b.deptShared !== undefined) o.deptShared = !!b.deptShared;
   if (b.dept !== undefined) o.dept = str(b.dept, 40);
   if (o.status === '已作废') fail('已作废维修工单不能修改');
@@ -18644,21 +18673,40 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
   if ('diagnosis' in b) o.diagnosis = str(b.diagnosis, 400);
   if ('faultDesc' in b) o.faultDesc = str(b.faultDesc, 400);
   if ('customerId' in b || 'customerName' in b) {
-    const prevName = o.customerName || '';
+    const prevCustId = o.customerId || '', prevName = o.customerName || '';
+    const nextCustId = 'customerId' in b ? str(b.customerId, 64) : prevCustId;
+    const custChanged = 'customerId' in b && nextCustId !== prevCustId;
+    if (custChanged && Number(o.paid || 0) > 0) {
+      if (!ctx.perms.has('finance') && ctx.user.role !== 'admin') fail('该维修工单已有收款记录，变更客户需要财务权限并确认应收归属', 409);
+      if (!b.confirmPaidCustomerChange || !str(b.changeReason, 120)) fail('该维修工单已收款，请勾选确认并填写变更客户原因', 409);
+    }
     if ('customerId' in b) {
-      const cid = str(b.customerId, 64);
-      if (cid) {
-        const cust = get('customers', cid) || fail('所选客户不存在', 400);
+      if (nextCustId) {
+        const cust = get('customers', nextCustId) || fail('所选客户不存在', 400);
         if (!allParties(ctx) && !canSeeCustomer(cust, ctx)) fail('只能关联自己负责的客户', 403);
         o.customerId = cust.id;
-        if (!('customerName' in b) || !str(b.customerName, 80)) o.customerName = cust.name;
-        if (!('phone' in b) && cust.phone && !o.phone) o.phone = cust.phone;
+        const rawCName = 'customerName' in b ? str(b.customerName, 80) : '';
+        o.customerName = rawCName || cust.name;
+        if (custChanged && !('phone' in b)) o.phone = cust.phone || '';
+        else if (!('phone' in b) && cust.phone && !o.phone) o.phone = cust.phone;
       } else {
         o.customerId = '';
+        if ('customerName' in b) o.customerName = str(b.customerName, 80);
       }
+    } else if ('customerName' in b) {
+      const rawCName = str(b.customerName, 80);
+      if (rawCName) o.customerName = rawCName;
+      else if (o.customerId) { const cust = get('customers', o.customerId); o.customerName = cust ? cust.name : ''; }
+      else o.customerName = '';
     }
-    if ('customerName' in b) o.customerName = str(b.customerName, 80);
-    if (o.customerName !== prevName) changes.push(`客户：${prevName || '-'} → ${o.customerName || '-'}`);
+    if (custChanged && Number(o.paid || 0) > 0) {
+      const unpaidAmt = round2(Math.max(0, Number(o.totalAmount || 0) - Number(o.paid || 0)));
+      const reason = str(b.changeReason, 120);
+      changes.push(`已收款变更客户：${prevName || '-'} → ${o.customerName || '-'}（已收 ${o.paid}，未收 ${unpaidAmt}，原因：${reason}）`);
+      audit(ctx, '已收款维修工单变更客户', `${o.no} ${prevCustId || '-'}→${o.customerId || '-'} 已收${o.paid} 未收${unpaidAmt} 原因:${reason}`);
+    } else if (o.customerName !== prevName) {
+      changes.push(`客户：${prevName || '-'} → ${o.customerName || '-'}`);
+    }
   }
   if ('phone' in b) o.phone = str(b.phone, 30);
   const techChanged = ('technicianId' in b && b.technicianId !== o.technicianId) || ('technician' in b && b.technician !== o.technician);
@@ -18772,6 +18820,7 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
   o.totalAmount = nextTotal;
   o.commissionAmount = round2(nextTotal * (o.commissionPct || 0) / 100);
   o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: changes.length ? changes.join('；') : '更新工单', note: str(b.logNote, 200) || (b.diagnosis ? str(b.diagnosis, 80) : '') }].slice(-40);
+  o.version = (o.version || 0) + 1;
   put('repairOrders', o); audit(ctx, '更新维修工单', `${o.no} ${o.status}`); return maskRepair(ctx, o);
 }), { perm: repairPerm });
 route('DELETE', '/api/repairs/:id', ctx => tx(() => {
@@ -18843,6 +18892,7 @@ route('POST', '/api/repairs/:id/pay', ctx => tx(() => {
   o.paid = round2((o.paid || 0) + amount);
   put('finance', { id: uid(), date: isDate(b.date) ? b.date : today(), type: 'income', category: '维修收款', amount, account: acct.id, method: acct.kind, ref: o.no, storeId: o.storeId || o.wh || DEFAULT_WH, note: str(b.note, 200) || `维修工单 · ${o.deviceName}`, operator: ctx.user.name });
   o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `收款 ¥${amount.toFixed(2)}`, note: acct.name }].slice(-40);
+  o.version = (o.version || 0) + 1;
   put('repairOrders', o); audit(ctx, '维修工单收款', `${o.no} ¥${amount.toFixed(2)}`); return maskRepair(ctx, o);
 }), { perm: repairPerm });
 route('POST', '/api/repairs/:id/void', ctx => tx(() => {
