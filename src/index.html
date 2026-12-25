@@ -21383,23 +21383,24 @@ async function uxTrackedBatch(ids,fn,refresh,options={}){
 }
 function uxFinanceRef(f){
   const ref = f.ref || '';
+  const hasPerm = p => typeof can === 'function' ? can(p) : true;
   if (ref) {
     const ordEntries=[['sales',db.sales,'sales'],['purchase',db.purchases,'purchase'],['salesReturn',db.salesReturns,'sales'],['purchaseReturn',db.purchaseReturns,'purchase']];
-    for(const [kind,rows,perm] of ordEntries){const o=(rows||[]).find(x=>x.no===ref);if(o)return can(perm)?`<button class="tbtn" data-act="orderView" data-id="${kind}|${esc(o.id)}">${esc(o.no)}</button>`:esc(o.no);}
+    for(const [kind,rows,perm] of ordEntries){const o=(rows||[]).find(x=>x.no===ref);if(o)return hasPerm(perm)?`<button class="tbtn" data-act="orderView" data-id="${kind}|${esc(o.id)}">${esc(o.no)}</button>`:esc(o.no);}
     const exp=(db.expenses||[]).find(x=>x.id===f.exp||x.no===ref);
-    if(exp)return (can('finance')||can('expense')||can('exp.approve'))?`<button class="tbtn" data-act="expView" data-id="${esc(exp.id)}">${esc(exp.no||ref)}</button>`:esc(exp.no||ref);
+    if(exp)return (hasPerm('finance')||hasPerm('expense')||hasPerm('exp.approve'))?`<button class="tbtn" data-act="expView" data-id="${esc(exp.id)}">${esc(exp.no||ref)}</button>`:esc(exp.no||ref);
     const adv=(db.advances||[]).find(x=>x.no===ref);
-    if(adv)return (can('finance')||can('expense')||can('exp.approve'))?`<button class="tbtn" data-act="advView" data-id="${esc(adv.id)}">${esc(adv.no)}</button>`:esc(adv.no);
+    if(adv)return (hasPerm('finance')||hasPerm('expense')||hasPerm('exp.approve'))?`<button class="tbtn" data-act="advView" data-id="${esc(adv.id)}">${esc(adv.no)}</button>`:esc(adv.no);
     const ro=(db.repairOrders||[]).find(x=>x.no===ref);
-    if(ro)return (can('sales')||can('inv.out')||can('finance'))?`<button class="tbtn" data-act="repairView" data-id="${esc(ro.id)}">${esc(ro.no)}</button>`:esc(ro.no);
+    if(ro)return (hasPerm('sales')||hasPerm('inv.out')||hasPerm('finance'))?`<button class="tbtn" data-act="repairView" data-id="${esc(ro.id)}">${esc(ro.no)}</button>`:esc(ro.no);
     const eg=(db.engJobs||[]).find(x=>x.no===ref);
-    if(eg)return (can('sales')||can('inv.out')||can('finance'))?`<button class="tbtn" data-act="engView" data-id="${esc(eg.id)}">${esc(eg.no)}</button>`:esc(eg.no);
+    if(eg)return (hasPerm('sales')||hasPerm('inv.out')||hasPerm('finance'))?`<button class="tbtn" data-act="engView" data-id="${esc(eg.id)}">${esc(eg.no)}</button>`:esc(eg.no);
     const sd=(db.stockDocs||[]).find(x=>x.no===ref);
-    if(sd)return can('inv.view')?`<button class="tbtn" data-act="docView" data-id="${esc(sd.id)}">${esc(sd.no)}</button>`:esc(sd.no);
+    if(sd)return hasPerm('inv.view')?`<button class="tbtn" data-act="docView" data-id="${esc(sd.id)}">${esc(sd.no)}</button>`:esc(sd.no);
     const gd=(db.grainDocs||[]).find(x=>x.no===ref);
-    if(gd)return (can('grain.view')||can('grain.approve')||can('finance'))?`<button class="tbtn" data-act="grainView" data-id="${esc(gd.id)}">${esc(gd.no)}</button>`:esc(gd.no);
+    if(gd)return (hasPerm('grain.view')||hasPerm('grain.approve')||hasPerm('finance'))?`<button class="tbtn" data-act="grainView" data-id="${esc(gd.id)}">${esc(gd.no)}</button>`:esc(gd.no);
   }
-  if(f.partyType&&f.partyId)return (can('parties')||can('finance'))?`<button class="tbtn" data-act="partyPayment" data-id="${f.partyType==='supplier'?'suppliers':'customers'}|${esc(f.partyId)}">${esc(ref||'往来款')}</button>`:esc(ref||'往来款');
+  if(f.partyType&&f.partyId)return (hasPerm('parties')||hasPerm('finance'))?`<button class="tbtn" data-act="partyPayment" data-id="${f.partyType==='supplier'?'suppliers':'customers'}|${esc(f.partyId)}">${esc(ref||'往来款')}</button>`:esc(ref||'往来款');
   return esc(ref||'-');
 }
 function uxPendingDocs(kind,o){

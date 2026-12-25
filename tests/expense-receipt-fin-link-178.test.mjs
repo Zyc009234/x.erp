@@ -54,5 +54,5 @@ test('#178: expense payment receipt syncs to linked finance payment images & uxF
   assert.match(HTML, /data-act="engView"/);
   assert.match(HTML, /data-act="docView"/);
   assert.match(HTML, /data-act="grainView"/);
-  assert.match(HTML, /can\('finance'\)\|\|can\('expense'\)\|\|can\('exp\.approve'\)/);
+  assert.match(HTML, /hasPerm\('finance'\)\|\|hasPerm\('expense'\)\|\|hasPerm\('exp\.approve'\)/);
 });
