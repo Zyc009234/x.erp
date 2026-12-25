@@ -12327,11 +12327,11 @@ function orderModal(kind, id, srcId0, options = {}) {
   else if (!o && !srcOf() && !comboMobile()) tb.querySelector('[data-k=product]').focus();
 }
 function orderView(kind, id) {
-  const money = currencyMoney(kind);
   const C = ORD[kind];
   if (!C) return toast('不支持的订单类型', 'error');
   const o = byId(db[C.db], id);
   if (!o) return toast('关联订单不存在或无权查看', 'error');
+  const money = currencyMoney(kind, o);
   const party = partyById(C.party, o[C.partyKey]) || {};
   const total = orderTotal(o), paid = o[C.paidKey] || 0;
   const ppPays = [];
@@ -13984,8 +13984,8 @@ async function trackAllUi() {
 /* ================= 页面：客户 / 供应商 ================= */
 /* ---------- 收付款记录：修改 / 删除 ---------- */
 function payEdit(kind, oid, fid) {
-  const money=currencyMoney(kind);
   const C = ORD[kind], o = byId(db[C.db], oid), f = db.finance.find(x => x.id === fid); if (!o || !f) return;
+  const money = currencyMoney(kind, o);
   const max = orderTotal(o) - ((o[C.paidKey] || 0) - f.amount);
   closeModal();
   formModal({title:'修改' + C.payWord + '记录 · ' + o.no, okText:'保存', fields:[
@@ -13997,8 +13997,8 @@ function payEdit(kind, oid, fid) {
     }});
 }
 function payDel(kind, oid, fid) {
-  const money=currencyMoney(kind);
   const C = ORD[kind], o = byId(db[C.db], oid), f = db.finance.find(x => x.id === fid); if (!o || !f) return;
+  const money = currencyMoney(kind, o);
   confirmBox(`删除 ${o.no} 在 ${f.date} 的这笔${C.payWord} ${money(f.amount)} 吗？单据的已${C.payWord}会减掉这笔，资金账户余额也会跟着变。`,
     () => mutate('DELETE', `/api/orders/${kind}/${oid}/pays/${fid}`, undefined, '已删除这笔' + C.payWord), {title:'删除' + C.payWord + '记录', okText:'删除'});
 }
