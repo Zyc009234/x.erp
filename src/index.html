@@ -22966,7 +22966,7 @@ const A = {
       } else toast(err.message || '关闭外币失败', 'error');
     }
   }),
-  payRedo: val => { const [kind, oid, fid] = split(val); const f = byId(db.finance, fid); confirmBox(`确定撤销这笔 ${f ? money(f.amount, financeCurrency(f)) : ''} 收款并立即重新选择账户收款吗？`, async () => { await api('DELETE', `/api/orders/${kind}/${oid}/pay/${fid}`); await reload(); render(); orderPay(kind, oid); toast('原收款已撤销，请选择新账户重新收款'); }); },
+  payRedo: val => { const [kind, oid, fid] = split(val); const f = byId(db.finance, fid); confirmBox(`确定撤销这笔 ${f ? money(f.amount, financeCurrency(f)) : ''} 收款并立即重新选择账户收款吗？`, async () => { await api('DELETE', `/api/orders/${kind}/${oid}/pays/${fid}`); await reload(); render(); orderPay(kind, oid); toast('原收款已撤销，请选择新账户重新收款'); }); },
   saveCostMethod: () => mutate('PUT', '/api/settings', {costMethod:$('#costMethod').value}, '成本核算口径已保存'),
   updateCheck: () => updateCheck(),
   apkUpdate: () => { if (NATIVE && NATIVE.checkAppUpdate) NATIVE.checkAppUpdate(); else toast('请在安卓客户端里检查客户端更新', 'error'); },
