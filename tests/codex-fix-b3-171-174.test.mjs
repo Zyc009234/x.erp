@@ -108,6 +108,25 @@ test('Batch3 #173: grain remark edit preserves approval, non-weight/archived pro
   assert.equal(chg.stockQty, 1800);
   const sd = (await h.ok('GET', '/api/data')).data.stockDocs.find(x => x.id === chg.stockDocId);
   assert.match(sd.remark, /净重 900kg（入库 1800斤）/);
+
+  // 173-11: approved grain doc note-only edit keeps approval & stock, core product edit returns 409
+  await h.ok('PUT', '/api/agri-approval', { farm: false, grain: true });
+  const roleAppr = await h.ok('POST', '/api/roles', { name: '粮审员', perms: ['inv.view', 'grain.view', 'grain.approve'] });
+  const uAppr = await h.ok('POST', '/api/users', { username: 'gappr173', name: '粮审', roleId: roleAppr.id, password: 'Password123!' });
+  const loginAppr = await h.ok('POST', '/api/login', { username: 'gappr173', password: 'Password123!' }, null);
+  const gd2 = await h.ok('POST', '/api/graindocs', {
+    dir: 'in', date: '2026-12-20', wh: whA.id, farmerName: '农户甲', productId: corn.id,
+    grossWeight: 600, tareWeight: 100, moisture: 14, stdMoisture: 14, impurity: 0, unitPrice: 2,
+  });
+  const appr = await h.ok('POST', `/api/graindocs/${gd2.id}/approval`, { action: 'approve', version: gd2.version || 0, idempotencyKey: 'g-appr-17311' }, loginAppr.token);
+  assert.equal(appr.approval?.state, 'approved');
+  const noteEdit = await h.ok('PUT', `/api/graindocs/${gd2.id}`, { note: '仅改备注不退审', version: appr.version });
+  assert.equal(noteEdit.approval?.state, 'approved');
+  assert.equal(noteEdit.note, '仅改备注不退审');
+  const sd2 = (await h.ok('GET', '/api/data')).data.stockDocs.find(x => x.id === noteEdit.stockDocId);
+  assert.equal(sd2.status, '正常');
+  const blockedProd = await h.admin('PUT', `/api/graindocs/${gd2.id}`, { productId: jin.id, version: noteEdit.version });
+  assert.equal(blockedProd.status, 409);
 });
 
 test('Batch3 #174: strict mode preserves legacy category on remark edit, blocks empty presets, merge scoped & strict checked', async t => {
