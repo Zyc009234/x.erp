@@ -42,7 +42,7 @@ test('#57 product master price, cost, unit price and import preserve 3-4 decimal
 });
 
 test('#36 & #52 printRepairSlip uses slipPagesHtml and printFrame without broken slipHtml call', () => {
-  const m = HTML.match(/function printRepairSlip\(o\)\s*\{[\s\S]*?\n\}/);
+  const m = HTML.match(/function printRepairSlip\([^)]*\)\s*\{[\s\S]*?\n\}/);
   assert.ok(m, 'printRepairSlip function should exist');
   const fn = m[0];
   assert.doesNotMatch(fn, /slipHtml\('repair'/);
