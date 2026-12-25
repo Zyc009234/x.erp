@@ -1509,6 +1509,8 @@ function fieldHtml(f, d) {
   } else if (f.type === 'combo') {
     const opts = typeof f.opts === 'function' ? f.opts() : f.opts;
     input = `<div class="pcombo fcombo" data-fcombo="${f.n}"><input name="${f.n}" value="${esc(v)}" placeholder="${esc(f.ph || '')}" autocomplete="off" ${dis}>${dis ? '' : '<button type="button" class="pcombo-clr fcombo-tog" tabindex="-1" aria-label="展开选项">▾</button>'}<datalist id="dl-${f.n}">${opts.map(o => `<option value="${esc(o)}">`).join('')}</datalist><div class="pcombo-drop"></div></div>`;
+  } else if (f.type === 'html' || f.type === 'readonly') {
+    return `<div class="field${f.span ? ' span2' : ''}" data-readonly-field="${esc(f.n)}"><span>${esc(f.l)}</span><div style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2)">${f.html != null ? f.html : esc(v)}</div></div>`;
   } else if (f.type === 'textarea') input = `<textarea name="${f.n}" rows="3" ${dis}>${esc(v)}</textarea>`;
   else input = `<input name="${f.n}" type="${f.type || 'text'}" value="${esc(v)}" ${f.type === 'number' ? 'step="any"' : ''} placeholder="${esc(f.ph || '')}" ${dis}>`;
   const tag=f.type==='multiselect'?'div':'label';
@@ -2218,7 +2220,9 @@ async function editEntity(type, id) {
       });
     }
   }
-  if (type === 'products' && !rec && multiWh()) fields.splice(fields.findIndex(f => f.n === 'stock') + 1, 0, {n:'wh', l:'期初库存放在', type:'select', opts:whs().map(w => [w.id, w.name])});
+  if (type === 'products' && !rec && db.settings?.productMasterOnly) {
+    fields = fields.filter(f => f.n !== 'stock');
+  } else if (type === 'products' && !rec && multiWh()) fields.splice(fields.findIndex(f => f.n === 'stock') + 1, 0, {n:'wh', l:'期初库存放在', type:'select', opts:whs().map(w => [w.id, w.name])});
   if (type === 'customers' && can('parties.all')) {
     const pOpts = [['', '未指派 / 公海'], ...(PEOPLE || []).map(p => [p.id || p.username, `${p.name} (${p.username})`])];
     fields.push({n:'ownerId', l:'负责业务员', type:'select', opts:pOpts});
@@ -2890,6 +2894,7 @@ function mesQrModal(wo) {
 function mesReportModal(wo, reports = []) {
   const procs = wo.processes || [];
   if (!procs.length) return toast('工单无可用工序', 'error');
+  const repIdemKey = (typeof safeUUID === 'function' ? safeUUID() : ('mes-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10)));
   formModal({
     title: `工序报工 · ${wo.code}（${wo.productName}）`,
     okText: '提交报工',
@@ -2903,7 +2908,7 @@ function mesReportModal(wo, reports = []) {
       { n: 'remark', l: '备注', span: 1 },
       ...(reports.length ? [{ n: '_hist', l: '近期报工记录', type: 'html', span: 1, html: `<div style="max-height:140px;overflow:auto;font-size:12px">${reports.slice(0, 10).map(r => `<div>${esc(r.date)} · <b>${esc(r.process)}</b> · 良${num(r.goodQty)}/废${num(r.scrapQty)} · ${esc(r.worker)}</div>`).join('')}</div>` }] : [])
     ],
-    onSubmit: v => mutate('POST', `/api/mes/workorders/${wo.id}/report`, v, r => `报工成功：${r.workOrder.code}（当前状态：${r.workOrder.status}）`)
+    onSubmit: v => mutate('POST', `/api/mes/workorders/${wo.id}/report`, { ...v, idemKey: repIdemKey }, r => `报工成功：${r.workOrder.code}（当前状态：${r.workOrder.status}）`)
   });
 }
 function renderOutsourceOrders(tabHtml) {
@@ -3157,10 +3162,10 @@ function pageInventory() {
   const totalQty = sum(db.products, p => p.stock), co = canCost(), sp = canSalePrice(), vset = voidedDocNos();
   const m = monthKey(today()), ml = db.stockLogs.filter(l => monthKey(l.date) === m && !isVoidedLog(l, vset));
   const tl = ml.filter(l => l.date === today());
-  const mIn = sum(ml.filter(l => l.qty > 0 && !/^调拨/.test(l.kind)), l => l.qty);
-  const mOut = -sum(ml.filter(l => l.qty < 0 && !/^调拨/.test(l.kind)), l => l.qty);
-  const tIn = sum(tl.filter(l => l.qty > 0 && !/^调拨/.test(l.kind)), l => l.qty);
-  const tOut = -sum(tl.filter(l => l.qty < 0 && !/^调拨/.test(l.kind)), l => l.qty);
+  const mIn = sum(ml.filter(l => l.qty > 0 && !/^调拨/.test(l.kind) && !isOpeningLog(l)), l => l.qty);
+  const mOut = -sum(ml.filter(l => l.qty < 0 && !/^调拨/.test(l.kind) && !isOpeningLog(l)), l => l.qty);
+  const tIn = sum(tl.filter(l => l.qty > 0 && !/^调拨/.test(l.kind) && !isOpeningLog(l)), l => l.qty);
+  const tOut = -sum(tl.filter(l => l.qty < 0 && !/^调拨/.test(l.kind) && !isOpeningLog(l)), l => l.qty);
   const head = (can('inv.in') ? `<button class="btn primary" data-act="docNew" data-id="in">${ic('download')}新建入库单</button>` : '')
     + (can('inv.out') ? `<button class="btn primary" data-act="docNew" data-id="out">${ic('upload')}新建出库单</button>` : '')
     + (can('inv.in') && can('inv.out') ? `<button class="btn" data-act="assembleOpen">${ic('box')}组装 / 拆卸</button>` : '')
@@ -5455,13 +5460,13 @@ function stockSummary(from, to, wh = '', whKind = 'all') {
     : null;
   const matchWh = wId => wh ? wId === wh : (whAllowedSet ? whAllowedSet.has(wId) : true);
   return db.products.map(p => {
-    let after = 0, inQ = 0, outQ = 0, inA = 0, outA = 0, costBegin = null, costEnd = null;
+    let after = 0, inQ = 0, outQ = 0, inA = 0, outA = 0, openQ = 0, openA = 0, costBegin = null, costEnd = null;
     for (const l of g[p.id] || []) {
       if (!matchWh(logWh(l))) { if (l.costAfter != null && l.date <= to) { if (l.date < from || (isOpeningLog(l) && costBegin == null)) costBegin = l.costAfter; costEnd = l.costAfter; } continue; }
       if (l.date > to) { after += l.qty; continue; }
       const c = l.cost ?? p.cost ?? 0, amount = l.costCents != null ? l.costCents / 100 : Math.abs(l.qty) * c;
       if (l.date >= from) {
-        if (isOpeningLog(l)) { if (costBegin == null && l.costAfter != null) costBegin = l.costAfter; }
+        if (isOpeningLog(l)) { openQ += l.qty; openA += (l.qty >= 0 ? 1 : -1) * amount; if (costBegin == null && l.costAfter != null) costBegin = l.costAfter; }
         else if (['货位移位出', '货位移位入'].includes(l.kind)) { /* 仓内货位移位不计入出入库 */ }
         else if (!wh && !whAllowedSet && isTransferLog(l)) { /* 仓库间移动 */ }
         else if (l.kind === '到岸成本调整' && l.valueDelta != null) { inA += Number(l.valueDelta) || 0; }
@@ -5474,9 +5479,10 @@ function stockSummary(from, to, wh = '', whKind = 'all') {
     // 全部仓库时，期间内的调拨进出相互抵消，不影响期初期末；期初库存归入期初结存而非本期入库
     const liveQty = whAllowedSet ? [...whAllowedSet].reduce((s, wid) => s + whQty(p, wid), 0) : whQty(p, wh);
     const endQ = liveQty - after, beginQ = endQ - inQ + outQ;
-    const beginA = beginQ * (costBegin ?? costEnd ?? p.cost ?? 0);
+    const preOpenQ = beginQ - openQ;
+    const beginA = Math.round((preOpenQ * (costBegin ?? costEnd ?? p.cost ?? 0) + openA) * 100) / 100;
     const isSingleWhView = !!(wh || whAllowedSet);
-    const endA = isSingleWhView ? Math.round((beginA + inA - outA) * 100) / 100 : endQ * (costEnd ?? p.cost ?? 0);
+    const endA = (isSingleWhView || openQ > 0 || (Math.abs(inQ) < 1e-8 && Math.abs(outQ) < 1e-8)) ? Math.round((beginA + inA - outA) * 100) / 100 : endQ * (costEnd ?? p.cost ?? 0);
     return {p, beginQ, inQ, outQ, endQ, beginA, inA, outA, endA};
   });
 }
@@ -9490,7 +9496,7 @@ function importOpen() {
   openModal(`${modalHead('导入商品 / 期初库存')}<div class="m-body">
     <ol style="padding-left:18px;line-height:2">
       <li>下载模板，按列填写（只有「商品编码」必填；新商品还要填「商品名称」）</li>
-      <li>编码不存在的行会<b>新建商品</b>，「期初库存」「成本价」作为期初结存入账</li>
+      <li>编码不存在的行会<b>新建商品</b>${db.settings?.productMasterOnly ? '（已开启纯商品数据库模式：期初库存请留空或填 0，建档后到「入库管理」录期初入库）' : '，「期初库存」「成本价」作为期初结存入账'}</li>
       <li>编码已存在的行会<b>更新档案</b>（名称、规格、分类、单位、售价、安全库存、备注、条码、辅助单位），不改动库存数量</li>
       <li>「辅助单位」写法如 <code>中包装=10/中包装条码@32；外箱=100/外箱条码@300</code>，<code>@</code> 后是该单位销售价，留空按基本价自动换算</li>
       <li>支持 .xlsx / .xls / .csv；任何一行出错都不会导入，先预览确认</li></ol>
@@ -9659,7 +9665,8 @@ async function docImportOpen() {
       const inRows = [];
       rows.forEach((r, idx) => {
         const d = String(r.dir || '').trim().toLowerCase();
-        if (['in', '入库', '入库单'].includes(d)) { inIdx.push(idx); inRows.push({ sku: r.sku, barcode: r.barcode, name: r.name, qty: r.qty, unit: r.unit, wh: r.wh || '', useDept: r.useDept, planNo: r.planNo }); }
+        const t = String(r.type || '').trim();
+        if (['in', '入库', '入库单'].includes(d) && t !== '期初入库') { inIdx.push(idx); inRows.push({ sku: r.sku, barcode: r.barcode, name: r.name, qty: r.qty, unit: r.unit, wh: r.wh || '', useDept: r.useDept, planNo: r.planNo }); }
       });
       // F04-1：/api/data 已按权限下发 purchaseRequests，有已批准未关闭计划时才调用 match-preview（无计划时 0 请求，不破坏导入预览契约）
       if (inRows.length && typeof db !== 'undefined' && (db.purchaseRequests || []).some(pr => pr.status === '批准' && !pr.closed)) {
@@ -9679,6 +9686,7 @@ async function docImportOpen() {
         return `<td class="num">${r.price === '' || r.price == null ? '' : base}</td><td class="num">${lf > 0 ? `${lf.toFixed(2)}<div class="sub-t">单件 +${fu}</div>` : '-'}</td><td class="num"><b>${lf > 0 ? landed : (r.price === '' || r.price == null ? '' : base)}</b></td>`;
       };
       const matchBadge = idx => {
+        if (String(rows[idx]?.type || '').trim() === '期初入库') return '<span class="badge blue plain">期初结存，不参与采购计划核销</span>';
         const m = matchMap.get(idx);
         if (!m) return '<span class="sub-t">-</span>';
         if (m.status === 'matched') return `<span class="badge green plain">自动核销</span><div class="sub-t">${esc((m.allocations || []).map(a => `${a.requestNo}(${a.qty})`).join('、'))}</div>`;
@@ -12623,7 +12631,7 @@ function finVoucherModal(fid) {
   openModal(`${modalHead('支付单 / 凭证备查 · ' + esc(f.ref || f.category || ''))}
   <div class="m-body">
     <div class="sub-t mb">${esc(f.date)} · ${esc(acctName(f))} · <b>${money(f.amount)}</b>${f.note ? ' · ' + esc(f.note) : ''}</div>
-    <div id="finImgList" style="display:flex;flex-wrap:wrap;gap:10px;margin:10px 0">${(f.imgs || []).map(k => `<div style="position:relative;display:inline-block"><img data-auth-src="/api/finance/${encodeURIComponent(f.id)}/images/${encodeURIComponent(k)}" style="width:110px;height:110px;object-fit:cover;border-radius:8px;border:1px solid var(--border);cursor:pointer" data-zoom="1">${canUp ? `<button type="button" data-fin-rm="${esc(k)}" style="position:absolute;top:-6px;right:-6px;width:22px;height:22px;border-radius:50%;border:0;background:var(--red);color:#fff;cursor:pointer;line-height:22px">×</button>` : ''}</div>`).join('') || '<div class="empty">暂未上传支付单 / 付款回单凭证</div>'}</div>
+    <div id="finImgList" style="display:flex;flex-wrap:wrap;gap:10px;margin:10px 0">${(f.imgs || []).map(k => { const isSynced = String(k).startsWith('bx_'); return `<div style="position:relative;display:inline-block"><img data-auth-src="/api/finance/${encodeURIComponent(f.id)}/images/${encodeURIComponent(k)}" style="width:110px;height:110px;object-fit:cover;border-radius:8px;border:1px solid var(--border);cursor:pointer" data-zoom="1">${isSynced ? '<span class="badge blue plain" style="position:absolute;bottom:4px;left:4px;font-size:10px;padding:1px 4px" title="由报销单自动同步，请在原报销单增删">报销同步</span>' : (canUp ? `<button type="button" data-fin-rm="${esc(k)}" style="position:absolute;top:-6px;right:-6px;width:22px;height:22px;border-radius:50%;border:0;background:var(--red);color:#fff;cursor:pointer;line-height:22px">×</button>` : '')}</div>`; }).join('') || '<div class="empty">暂未上传支付单 / 付款回单凭证</div>'}</div>
   </div>
   <div class="m-foot">
     ${canUp ? `<label class="btn primary" style="margin-right:auto">${ic('upload')}上传支付单（最多 6 张）<input type="file" id="finImgIn" accept="image/*" multiple hidden></label>` : '<span style="margin-right:auto"></span>'}

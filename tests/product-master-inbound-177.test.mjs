@@ -77,4 +77,30 @@ test('#177: productMasterOnly mode, 期初入库 type, opening balance separatio
   assert.match(HTML, /纯商品数据库模式/);
   assert.match(HTML, /入库管理/);
   assert.match(HTML, /新建期初入库/);
+
+  // 177-17: default DOC_TYPES.in[0] must be 采购入库
+  const dMeta = await h.ok('GET', '/api/data');
+  assert.equal((dMeta.meta?.docTypes?.in || [])[0], '采购入库');
+
+  // 177-18: multi-price opening stock-in exact valuation across all-wh, single-wh, and after void
+  const p2 = await h.ok('POST', '/api/products', { sku: 'RX-MP', name: '多价期初', unit: '件', price: 30, cost: 10, stock: 0 });
+  const o1 = await h.ok('POST', '/api/stockdocs', { dir: 'in', type: '期初入库', date: '2026-12-10', wh: w2.id, items: [{ productId: p2.id, qty: 10, price: 10 }] });
+  await h.ok('POST', '/api/stockdocs', { dir: 'in', type: '期初入库', date: '2026-12-11', wh: w2.id, items: [{ productId: p2.id, qty: 10, price: 20 }] });
+  const mpAll = (await h.ok('GET', '/api/reports/material-summary?from=2026-12-01&to=2026-12-31')).rows.find(r => r.productId === p2.id || r.sku === 'RX-MP');
+  assert.equal(mpAll.beginQ, 20);
+  assert.equal(mpAll.beginA, 300);
+  assert.equal(mpAll.endA, 300);
+  const mpWh = (await h.ok('GET', `/api/reports/material-summary?from=2026-12-01&to=2026-12-31&wh=${w2.id}`)).rows.find(r => r.productId === p2.id || r.sku === 'RX-MP');
+  assert.equal(mpWh.beginA, 300);
+  assert.equal(mpWh.endA, 300);
+  await h.ok('POST', `/api/stockdocs/${o1.id}/void`, { reason: '作废第一笔' });
+  const mpVoid = (await h.ok('GET', `/api/reports/material-summary?from=2026-12-01&to=2026-12-31&wh=${w2.id}`)).rows.find(r => r.productId === p2.id || r.sku === 'RX-MP');
+  assert.equal(mpVoid.beginQ, 10);
+  assert.equal(mpVoid.beginA, 200);
+  assert.equal(mpVoid.endA, 200);
+
+  // 177-19, 177-20, 177-21 UI guards
+  assert.match(HTML, /期初结存，不参与采购计划核销/);
+  assert.match(HTML, /!isOpeningLog\(l\)/);
+  assert.match(HTML, /fields = fields\.filter\(f => f\.n !== 'stock'\)/);
 });
