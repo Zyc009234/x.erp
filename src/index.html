@@ -1519,8 +1519,9 @@ function fieldHtml(f, d) {
 function readForm(fields) {
   const out = {};
   for (const f of fields) {
-    if (f.disabled) continue;
+    if (f.disabled || f.type === 'html' || f.type === 'readonly') continue;
     const el = document.querySelector(`#mform [name="${f.n}"]`);
+    if (!el) continue;
     const v = f.type === 'multiselect' ? [...document.querySelectorAll(`#mform [name="${f.n}"]`)].filter(e=>e.checked).map(e=>e.value) : el.value.trim();
     if (f.req && (Array.isArray(v)?!v.length:v === '')) {
       const target = el.type === 'hidden' ? (el.closest('.fselect')?.querySelector('.fselect-in') || el) : el;
@@ -2221,7 +2222,8 @@ async function editEntity(type, id) {
     }
   }
   if (type === 'products' && !rec && db.settings?.productMasterOnly) {
-    fields = fields.filter(f => f.n !== 'stock');
+    const si = fields.findIndex(f => f.n === 'stock');
+    if (si >= 0) fields.splice(si, 1);
   } else if (type === 'products' && !rec && multiWh()) fields.splice(fields.findIndex(f => f.n === 'stock') + 1, 0, {n:'wh', l:'期初库存放在', type:'select', opts:whs().map(w => [w.id, w.name])});
   if (type === 'customers' && can('parties.all')) {
     const pOpts = [['', '未指派 / 公海'], ...(PEOPLE || []).map(p => [p.id || p.username, `${p.name} (${p.username})`])];

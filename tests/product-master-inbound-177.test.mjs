@@ -102,5 +102,5 @@ test('#177: productMasterOnly mode, 期初入库 type, opening balance separatio
   // 177-19, 177-20, 177-21 UI guards
   assert.match(HTML, /期初结存，不参与采购计划核销/);
   assert.match(HTML, /!isOpeningLog\(l\)/);
-  assert.match(HTML, /fields = fields\.filter\(f => f\.n !== 'stock'\)/);
+  assert.match(HTML, /productMasterOnly[\s\S]{0,120}fields\.splice\(si, 1\)/);
 });
