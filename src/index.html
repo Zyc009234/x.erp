@@ -3101,7 +3101,7 @@ function pageInventory() {
     $('#invCard').innerHTML = toolbar('inv', {placeholder:'搜索编码 / 商品 / 颜色 / 规格', filters, buttons:btns}) + '<div id="list-inv"></div>';
     if ($('#invWh')) $('#invWh').onchange = e => { ui.invWh = e.target.value; getState('inv').page = 1; render(); };
     const whSplit = p => multiWh() && !W ? `<div class="sub-t">${db.warehouses.filter(w => whQty(p, w.id)).map(w => esc(w.name) + ' ' + whQty(p, w.id)).join(' · ') || '各仓均无库存'}</div>` : '';
-    mountList('inv', {rows:() => invStockRows(db.products, W), search:p => prodSearchText(p), filters, columns:[
+    mountList('inv', {rows:() => invStockRows(db.products, W), search:p => typeof prodSearchText === 'function' ? prodSearchText(p) : (p.sku + (p.barcode || '') + p.name + (p.color || '') + (p.spec || '')), filters, columns:[
       {t:'商品', r:p => `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${p.color ? ` <span class="badge purple plain">${esc(p.color)}</span>` : ''}${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}<div class="sub-t">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''} · ${esc(p.category)}</div></div></div>`, s:p => p.name},
       {t:W ? whName(W) + '库存' : '当前库存', th:W ? `<span data-i18n-user>${esc(whName(W))}</span> <span>库存</span>` : '', cls:'num', r:p => `<b>${num(q(p))}</b> ${esc(p.unit)}${stockText(p, q(p)) ? `<div class="sub-t">${esc(stockText(p, q(p)))}</div>` : ''}${whSplit(p)}`, s:q},
       {t:'安全库存', cls:'num', r:p => num(p.safety)},
@@ -3109,8 +3109,8 @@ function pageInventory() {
       ...(co ? [{t:'成本单价', cls:'num', r:p => money(p.cost)}, {t:'库存金额', cls:'num', r:p => money(q(p) * p.cost), s:p => q(p) * p.cost}] : sp ? [{t:'销售价', cls:'num', r:p => money(p.price,salesCurrency()), s:p => p.price}] : []),
       {t:'状态', r:p => badge(...st(p))},
       {t:'操作', r:p => `<div class="ops">${can('inv.in') ? tbtn('入库', 'stock', 'in|' + p.id) : ''}${can('inv.out') ? tbtn('出库', 'stock', 'out|' + p.id) : ''}${can('inv.checkpost') ? tbtn('调整', 'stock', 'check|' + p.id) : ''}${tbtn('流水', 'prodLogs', p.id)}</div>`}
-    ], exp:{name:'库存清单' + (W ? '_' + whName(W) : ''), cols:[['编码', p => p.sku], ['商品', p => p.name], ['颜色', p => p.color || ''], ['规格型号', p => p.spec], ['分类', p => p.category], ['单位', p => p.unit], ['库存', q],
-      ...(multiWh() && !W ? db.warehouses.map(w => [w.name, p => whQty(p, w.id)]) : []), ['安全库存', p => p.safety], ...(co ? [['成本', p => p.cost], ['库存金额', p => (q(p) * p.cost).toFixed(2)]] : sp ? [['销售价', p => p.price]] : []), ['状态', p => st(p)[0]]]}});
+    ], exp:{name:'库存清单' + (W ? '_' + whName(W) : ''), cols:[['编码', p => p.sku], ['商品', p => p.name], ['规格型号', p => p.spec], ['分类', p => p.category], ['单位', p => p.unit], ['库存', q],
+      ...(multiWh() && !W ? db.warehouses.map(w => [w.name, p => whQty(p, w.id)]) : []), ['安全库存', p => p.safety], ...(co ? [['成本', p => p.cost], ['库存金额', p => (q(p) * p.cost).toFixed(2)]] : sp ? [['销售价', p => p.price]] : []), ['状态', p => st(p)[0]], ['颜色', p => p.color || '']]}});
   } else if (ui.invTab === 'docs') {
     const mo = co || sp;
     const useDepts = [...new Set(db.stockDocs.map(o => o.useDept).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
@@ -10256,9 +10256,12 @@ async function pageAccounting(){
   const subjectDepth=s=>{let d=0,pc=s.parentCode;const seen=new Set([s.code]);while(pc&&!seen.has(pc)){seen.add(pc);const p=subjects.find(x=>x.code===pc);if(!p)break;d++;pc=p.parentCode;}if(!d&&s.code.length>4)d=Math.min(3,Math.floor((s.code.length-4)/2));return d;};
   const sortedSubjects=[...subjects].sort((a,b)=>a.code.localeCompare(b.code));
   const sortedPeriods=[...periods].sort((a,b)=>a.start.localeCompare(b.start));
-  $('#glBody').innerHTML=`<div class="ops" style="margin-top:16px">${glCan('edit')?'<button class="btn" id="glRules">核算规则</button><button class="btn" id="glSubjectNew">新增科目</button><button class="btn" id="glVoucherNew">录入凭证／期初</button><button class="btn" id="glGenerate">生成业务凭证／重试异常</button>':''}${glCan('close')?'<button class="btn" id="glPeriodNew">新建期间</button>':''}<button class="btn" id="glReport">总账／明细账／试算平衡</button><button class="btn primary" id="glStatements">三大财务报表</button></div><h4>会计期间</h4>${sortedPeriods.map((p,idx)=>{const laterClosed=sortedPeriods.slice(idx+1).some(x=>x.status==='closed');return `<p>${esc(p.start)} ～ ${esc(p.end)} · ${p.status==='closed'?'已结账':'开放'} ${p.status==='open'&&glCan('close')?`<button class="btn sm" data-gl-close="${p.id}">结账</button>`:''}${p.status==='closed'&&isAdmin()?`<button class="btn sm${laterClosed?'':' danger-text'}" data-gl-unclose="${p.id}" ${laterClosed?'disabled title="请先按倒序反结账后续已结账期间"':''}>反结账</button>`:''}</p>`;}).join('')||'<p>尚未建立期间</p>'}<h4>凭证</h4><div id="list-glVouchers"></div><h4>生成异常（${errors.length}）</h4>${errors.map(e=>`<p>${esc(e.sourceKey)}：${esc(e.message)}</p>`).join('')||'<p>暂无已检测异常；结账前请先生成业务凭证。</p>'}<details open><summary>科目（共 ${sortedSubjects.length} 个）</summary><div class="ops" style="margin:8px 0"><input class="input" id="glSubSearch" placeholder="按科目编码或名称筛选" style="max-width:220px">${glCan('edit')?'<button class="btn sm" id="glSubBatchOn">批量启用</button><button class="btn sm" id="glSubBatchOff">批量停用</button>':''}</div><div id="glSubList">${sortedSubjects.map(s=>`<p data-gl-sub-row="${esc((s.code+' '+s.name).toLowerCase())}" style="padding-left:${subjectDepth(s)*20}px">${glCan('edit')?`<input type="checkbox" data-gl-sub-chk="${s.id}" style="margin-right:6px">`:''}${subjectDepth(s)?'└ ':''}<code>${esc(s.code)}</code> ${esc(s.name)} · ${badge(s.enabled?'启用':'停用',s.enabled?'green':'gray')} ${glCan('edit')?`<button class="btn sm" data-gl-subject-edit="${s.id}">编辑</button>`:''}</p>`).join('')}</div></details>`;
-  if($('#glSubSearch'))$('#glSubSearch').oninput=e=>{const q=e.target.value.trim().toLowerCase();$$('[data-gl-sub-row]').forEach(el=>{el.style.display=!q||el.dataset.glSubRow.includes(q)?'':'none';});};
-  const glSubBatch=enabled=>async()=>{const ids=[...$$('[data-gl-sub-chk]:checked')].map(el=>el.dataset.glSubChk);if(!ids.length)return toast('请先勾选科目','error');await glWrite('/api/accounting/subjects/batch-toggle',{bookId:book.id,ids,enabled},enabled?'已批量启用科目':'已批量停用科目');pageAccounting();};
+  $('#glBody').innerHTML=`<div class="ops" style="margin-top:16px">${glCan('edit')?'<button class="btn" id="glRules">核算规则</button><button class="btn" id="glSubjectNew">新增科目</button><button class="btn" id="glVoucherNew">录入凭证／期初</button><button class="btn" id="glGenerate">生成业务凭证／重试异常</button>':''}${glCan('close')?'<button class="btn" id="glPeriodNew">新建期间</button>':''}<button class="btn" id="glReport">总账／明细账／试算平衡</button><button class="btn primary" id="glStatements">三大财务报表</button></div><h4>会计期间</h4>${sortedPeriods.map((p,idx)=>{const laterClosed=sortedPeriods.slice(idx+1).some(x=>x.status==='closed');return `<p>${esc(p.start)} ～ ${esc(p.end)} · ${p.status==='closed'?'已结账':'开放'} ${p.status==='open'&&glCan('close')?`<button class="btn sm" data-gl-close="${p.id}">结账</button>`:''}${p.status==='closed'&&isAdmin()?`<button class="btn sm${laterClosed?'':' danger-text'}" data-gl-unclose="${p.id}" ${laterClosed?'disabled title="请先按倒序反结账后续已结账期间"':''}>反结账</button>`:''}</p>`;}).join('')||'<p>尚未建立期间</p>'}<h4>凭证</h4><div id="list-glVouchers"></div><h4>生成异常（${errors.length}）</h4>${errors.map(e=>`<p>${esc(e.sourceKey)}：${esc(e.message)}</p>`).join('')||'<p>暂无已检测异常；结账前请先生成业务凭证。</p>'}<details open><summary>科目（共 ${sortedSubjects.length} 个）</summary><div class="ops" style="margin:8px 0"><input class="input" id="glSubSearch" placeholder="按科目编码或名称筛选" style="max-width:220px"><span class="sub-t" id="glSubSelInfo"></span>${glCan('edit')?'<button class="btn sm" id="glSubClearSel" style="display:none">清空选择</button><button class="btn sm" id="glSubBatchOn">批量启用</button><button class="btn sm" id="glSubBatchOff">批量停用</button>':''}</div><div id="glSubList">${sortedSubjects.map(s=>`<p data-gl-sub-row="${esc((s.code+' '+s.name).toLowerCase())}" style="padding-left:${subjectDepth(s)*20}px">${glCan('edit')?`<input type="checkbox" data-gl-sub-chk="${s.id}" data-gl-sub-label="${esc(s.code+' '+s.name)}" style="margin-right:6px">`:''}${subjectDepth(s)?'└ ':''}<code>${esc(s.code)}</code> ${esc(s.name)} · ${badge(s.enabled?'启用':'停用',s.enabled?'green':'gray')} ${glCan('edit')?`<button class="btn sm" data-gl-subject-edit="${s.id}">编辑</button>`:''}</p>`).join('')}</div></details>`;
+  const updGlSubSelInfo=()=>{const all=[...$$('[data-gl-sub-chk]:checked')],hidden=all.filter(el=>el.closest('[data-gl-sub-row]')?.style.display==='none').length;const info=$('#glSubSelInfo'),clr=$('#glSubClearSel');if(info)info.textContent=all.length?`已选 ${all.length} 项${hidden?`（其中 ${hidden} 项被筛选隐藏）`:''}`:'';if(clr)clr.style.display=all.length?'':'none';};
+  if($('#glSubSearch'))$('#glSubSearch').oninput=e=>{const q=e.target.value.trim().toLowerCase();$$('[data-gl-sub-row]').forEach(el=>{el.style.display=!q||el.dataset.glSubRow.includes(q)?'':'none';});updGlSubSelInfo();};
+  $$('[data-gl-sub-chk]').forEach(el=>el.onchange=updGlSubSelInfo);
+  if($('#glSubClearSel'))$('#glSubClearSel').onclick=()=>{$$('[data-gl-sub-chk]:checked').forEach(el=>{el.checked=false;});updGlSubSelInfo();};
+  const glSubBatch=enabled=>()=>{const checked=[...$$('[data-gl-sub-chk]:checked')],ids=checked.map(el=>el.dataset.glSubChk);if(!ids.length)return toast('请先勾选科目','error');const labels=checked.slice(0,12).map(el=>el.dataset.glSubLabel).join('、')+(checked.length>12?` 等共 ${checked.length} 项`:'');confirmBox(`确认批量${enabled?'启用':'停用'}以下 ${checked.length} 个科目？<br>${esc(labels)}`,async()=>{await glWrite('/api/accounting/subjects/batch-toggle',{bookId:book.id,ids,enabled},enabled?'已批量启用科目':'已批量停用科目');pageAccounting();},{danger:!enabled,okText:enabled?'确认启用':'确认停用'});};
   if($('#glSubBatchOn'))$('#glSubBatchOn').onclick=glSubBatch(true);
   if($('#glSubBatchOff'))$('#glSubBatchOff').onclick=glSubBatch(false);
   const glFilters=[{key:'status',label:'全部状态',options:[['draft','草稿'],['approved','已审核'],['posted','已记账'],['cancelled','已作废']],test:(v,x)=>v.status===x}];
@@ -10360,7 +10363,7 @@ function glVoucherView(v){
   const trailHtml=(v.auditTrail||[]).length?`<details style="margin-top:10px"><summary>流转留痕（${v.auditTrail.length} 条）</summary>${v.auditTrail.map(t=>`<div class="sub-t">${esc(t.at.slice(0,19).replace('T',' '))} · ${esc(t.by||'')} · ${esc(t.action)}${t.note?' · '+esc(t.note):''}</div>`).join('')}</details>`:'';
   openModal(modalHead('凭证 '+esc(v.no))+`<div class="m-body"><p>${esc(v.date)} · ${esc(v.summary)}</p><table class="tbl"><tr><th>科目</th><th>借方</th><th>贷方</th><th>摘要／辅助核算</th></tr>${v.lines.map(l=>`<tr><td>${esc(l.subjectCode)} ${esc(l.subjectName)}</td><td>${money(l.debitCents/100)}</td><td>${money(l.creditCents/100)}</td><td>${esc(l.summary||'')}<div>${esc(glAuxText(l.aux))}</div></td></tr>`).join('')}</table><p>来源：${esc(v.sourceKey||'手工录入')}</p>${trailHtml}<button class="btn" id="glSource">查看来源单据</button><div id="glVoucherActions" class="ops" style="margin-top:8px"></div></div>`,'lg');
   $('#glSource').onclick=async()=>{const r=await api('GET',`/api/accounting/vouchers/${v.id}/source`);openModal(modalHead('凭证来源')+'<div class="m-body">'+glSourceLinks(r.event?.snapshot)+'<details><summary>查看来源快照</summary><pre style="white-space:pre-wrap">'+esc(JSON.stringify(r,null,2))+'</pre></details></div>','lg');};
-  const button=(label,action,cls='')=>{const b=document.createElement('button');b.className='btn'+(cls?' '+cls:'');b.textContent=label;$('#glVoucherActions').append(b);b.onclick=()=>{if(action==='edit')return glVoucherEdit(v);if(action==='delete')return confirmBox(`确认永久删除手工草稿凭证「${esc(v.no)}」？`,()=>mutate('DELETE',`/api/accounting/vouchers/${v.id}`,undefined,'已删除草稿凭证').then(()=>pageAccounting()));if(action==='unpost'||action==='unapprove')return formModal({title:action==='unpost'?'反记账回草稿':'反审核回草稿',fields:[{n:'reason',l:'原因（留痕记录）'}],onSubmit:x=>glWrite(`/api/accounting/vouchers/${v.id}/actions/${action}`,{...x,version:v.version},action==='unpost'?'已反记账回草稿':'已反审核回草稿')});if(action==='reverse')return formModal({title:'冲回凭证',fields:[{n:'reason',l:'冲回原因',req:1},{n:'date',l:'调整日期',type:'date',def:today()}],onSubmit:x=>glWrite(`/api/accounting/vouchers/${v.id}/actions/reverse`,{...x,version:v.version},'已生成反向凭证，请审核并记账')});return glWrite(`/api/accounting/vouchers/${v.id}/actions/${action}`,{version:v.version});};};
+  const button=(label,action,cls='')=>{const b=document.createElement('button');b.className='btn'+(cls?' '+cls:'');b.textContent=label;$('#glVoucherActions').append(b);b.onclick=()=>{if(action==='edit')return glVoucherEdit(v);if(action==='delete')return confirmBox(`确认永久删除手工草稿凭证「${esc(v.no)}」？`,()=>mutate('DELETE',`/api/accounting/vouchers/${v.id}`,{version:v.version},'已删除草稿凭证').then(()=>pageAccounting()));if(action==='unpost'||action==='unapprove')return formModal({title:action==='unpost'?'反记账回草稿':'反审核回草稿',fields:[{n:'reason',l:'原因（留痕记录）'}],onSubmit:x=>glWrite(`/api/accounting/vouchers/${v.id}/actions/${action}`,{...x,version:v.version},action==='unpost'?'已反记账回草稿':'已反审核回草稿')});if(action==='reverse')return formModal({title:'冲回凭证',fields:[{n:'reason',l:'冲回原因',req:1},{n:'date',l:'调整日期',type:'date',def:today()}],onSubmit:x=>glWrite(`/api/accounting/vouchers/${v.id}/actions/reverse`,{...x,version:v.version},'已生成反向凭证，请审核并记账')});return glWrite(`/api/accounting/vouchers/${v.id}/actions/${action}`,{version:v.version});};};
   if(v.status==='draft'&&!v.sourceKey&&['manual','opening'].includes(v.kind)&&glCan('edit')){button('编辑草稿','edit');button('删除草稿','delete','danger-text');}
   if(v.status==='draft'&&glCan('audit'))button('审核','approve','primary');
   if(v.status==='approved'&&glCan('audit'))button('反审核','unapprove');
@@ -16605,12 +16608,12 @@ function pageRepairs() {
     <button type="button" class="tab ${rpTab === 'all' ? 'active' : ''}" data-rp-tab="all">全部工单 (${rows.length})</button>
   </div>
   <div class="card">${toolbar('repairList', { placeholder: '搜索工单号 / 客户 / 电话 / 设备 / 序列号 / 故障', filters, buttons: `<button class="btn" id="rpStatsBtn">维修统计报表</button><button class="btn" id="rpTraceBtn">${ic('search')}序列号全链路追溯</button>${isAdmin() ? `<button class="btn" id="rpPresetBtn">自定义故障 / 收费项</button>` : ''}<button class="btn primary" id="rpAddBtn">${ic('plus')}新建维修工单</button>` })}<div id="list-repairList"></div></div>`;
-  $$('[data-rp-tab]').forEach(b => b.onclick = () => { ui.repairViewTab = b.dataset.rpTab; pageRepairs(); });
+  $$('[data-rp-tab]').forEach(b => b.onclick = () => { ui.repairViewTab = b.dataset.rpTab; const st = getState('repairList'); if (st && st.f && st.f.status) { delete st.f.status; } pageRepairs(); });
   mountList('repairList', {
     rows: tabRows,
-    search: r => r.no + (r.customerName || '') + (r.phone || '') + (r.deviceName || '') + (r.serialNo || '') + (r.faultDesc || '') + (r.technician || ''),
+    search: r => r.no + (r.customerName || '') + (r.phone || '') + (r.deviceName || '') + (r.deviceModel || '') + (r.serialNo || '') + (r.faultDesc || '') + (r.technician || ''),
     filters,
-    empty: '暂无维修工单，点击右上角「新建维修工单」登记报修',
+    empty: '暂无匹配维修工单（如筛选条件过严可点上方清空筛选）',
     columns: [
       { t: '工单号', r: r => `<a class="link" data-act="repairView" data-id="${r.id}"><b>${esc(r.no)}</b></a><div class="sub-t">${esc(r.date || '')}</div>`, s: r => r.no },
       { t: '客户', r: r => `<b>${esc(r.customerName || '-')}</b><div class="sub-t">${esc(r.phone || '')}</div>` },
@@ -16706,23 +16709,31 @@ function pageRepairs() {
           return;
         }
         const sg = r.suggestedCustomer || null;
+        const cands = Array.isArray(r.candidates) ? r.candidates : [];
         box.style.display = '';
         box.innerHTML = `<div style="padding:10px 12px;border-radius:8px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4)">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <div><b>${r.repeatRepair ? `检测到历史送修 ${r.repairCount} 次（二次/多次送修）` : sg ? '检测到精确匹配的历史进销存序列号记录' : '检测到模糊匹配的相似序列号/型号记录（请查看追溯确认）'}</b>${sg?.customerName ? ` · 客户：<b>${esc(sg.customerName)}</b> ${esc(sg.phone || '')}` : ''}${sg?.deviceName ? ` · 设备：${esc(sg.deviceName)}` : ''}</div>
-            <div style="display:flex;gap:6px">${sg ? '<button type="button" class="btn sm primary" id="rpFillHist">一键带出客户与设备</button>' : ''}<button type="button" class="btn sm" id="rpOpenTrace">查看全链路追溯</button></div>
+            <div><b>${cands.length > 1 ? `该序列号匹配到 ${cands.length} 条不同客户/设备记录，请手动确认（禁止自动串客）` : r.repeatRepair ? `检测到历史送修 ${r.repairCount} 次（二次/多次送修）` : sg ? '检测到精确匹配的历史进销存序列号记录' : '检测到模糊匹配的相似序列号/型号记录（请查看追溯确认）'}</b>${sg?.customerName ? ` · 客户：<b>${esc(sg.customerName)}</b> ${esc(sg.phone || '')}` : ''}${sg?.deviceName ? ` · 设备：${esc(sg.deviceName)}` : ''}</div>
+            <div style="display:flex;gap:6px">${sg && cands.length <= 1 ? '<button type="button" class="btn sm primary" id="rpFillHist">一键带出客户与设备</button>' : ''}<button type="button" class="btn sm" id="rpOpenTrace">查看全链路追溯</button></div>
           </div>
-          ${r.repairs.length ? `<div class="sub-t" style="margin-top:6px">相关维修：${r.repairs.slice(0, 3).map(x => `${esc(x.date)} ${esc(x.no)}（${esc(x.faultDesc || x.status)}）`).join('；')}</div>` : ''}
+          ${cands.length > 1 ? `<div style="display:flex;flex-direction:column;gap:4px;margin-top:6px">${cands.map((cd, ci) => `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px"><span>${esc(cd.date || '')} ${esc(cd.refNo || '')} · 客户：<b>${esc(cd.customerName || '散客')}</b> ${esc(cd.phone || '')} · ${esc(cd.deviceName || '')}</span><button type="button" class="btn sm" data-rp-pick-cand="${ci}">选此客户</button></div>`).join('')}</div>` : (r.repairs.length ? `<div class="sub-t" style="margin-top:6px">相关维修：${r.repairs.slice(0, 3).map(x => `${esc(x.date)} ${esc(x.no)}（${esc(x.faultDesc || x.status)}）`).join('；')}</div>` : '')}
         </div>`;
-        if (sg && $('#rpFillHist')) $('#rpFillHist').onclick = () => {
-          if (sg.customerId && byId(db.customers, sg.customerId)) $('#rpCust').value = sg.customerId;
-          if (sg.customerName) $('#rpCName').value = sg.customerName;
-          if (sg.phone) $('#rpPhone').value = sg.phone;
-          if (sg.deviceName) $('#rpDev').value = sg.deviceName;
-          if (sg.deviceModel) $('#rpMod').value = sg.deviceModel;
+        const applyHist = info => {
+          $('#rpCust').value = '';
+          $('#rpCName').value = '';
+          $('#rpPhone').value = '';
+          $('#rpMod').value = '';
+          sourceRef = '';
+          if (info.customerId && byId(db.customers, info.customerId)) $('#rpCust').value = info.customerId;
+          if (info.customerName) $('#rpCName').value = info.customerName;
+          if (info.phone) $('#rpPhone').value = info.phone;
+          if (info.deviceName) $('#rpDev').value = info.deviceName;
+          if (info.deviceModel) $('#rpMod').value = info.deviceModel;
           syncCustWrap(); syncSrcOpts();
-          toast('已自动带出历史客户与设备资料');
+          toast('已带出所选历史客户与设备资料');
         };
+        if (sg && cands.length <= 1 && $('#rpFillHist')) $('#rpFillHist').onclick = () => applyHist(sg);
+        $$('[data-rp-pick-cand]').forEach(btn => btn.onclick = () => { const cd = cands[+btn.dataset.rpPickCand]; if (cd) applyHist(cd); });
         if ($('#rpOpenTrace')) $('#rpOpenTrace').onclick = () => serialTraceModal(q);
       } catch (err) {
         if (seq === snLookupSeq && explicit) toast('查询历史记录失败：' + (err?.message || '请稍后重试'), 'error');
@@ -16770,7 +16781,13 @@ function pageRepairs() {
       const ch = e.target.closest('[data-rp-chip]');
       if (ch) { const el = $('#rpFault'); el.value = el.value.trim() ? el.value.trim() + '；' + ch.dataset.rpChip : ch.dataset.rpChip; }
     });
+    if ($('#rpCreateSave')) $('#rpCreateSave').dataset.ready = '1';
+    const origCheckCust = () => {
+      const cid = $('#rpCust').value, cn = $('#rpCName').value.trim();
+      if (cid) { const c = byId(db.customers, cid); if (c && cn && cn !== c.name) { $('#rpCust').value = ''; } }
+    };
     $('#rpCreateSave').onclick = () => {
+      origCheckCust();
       const deviceName = $('#rpDev').value.trim(); if (!deviceName) return toast('请填写维修设备名称', 'error');
       return mutate('POST', '/api/repairs', {
         deviceName, deviceModel: $('#rpMod').value.trim(), customerId: $('#rpCust').value, customerName: $('#rpCName').value.trim(),
@@ -17323,16 +17340,19 @@ const finCats = type => {
   return [...new Set([...preset, ...db.finance.filter(f => f.type === type && !f.ref).map(f => f.category)])].filter(c => !AUTO_CATS.includes(c));
 };
 function finCatManage() {
+  const canEditDict = isAdmin();
   const draft = { income: finPresetList('income').map(x => ({ ...x })), expense: finPresetList('expense').map(x => ({ ...x })) };
   let strict = !!db.settings?.finCatStrict;
   const renderModal = () => {
     const histOf = t => [...new Set(db.finance.filter(f => f.type === t && !f.ref).map(f => f.category))].filter(c => !AUTO_CATS.includes(c));
-    const tableOf = t => `<table class="tbl compact"><thead><tr><th>启用</th><th>科目名称</th><th style="width:90px">排序</th><th style="width:70px">操作</th></tr></thead><tbody>${draft[t].map((x, i) => `<tr><td><input type="checkbox" data-fc-en="${t}|${i}" ${x.enabled ? 'checked' : ''}></td><td><input class="input" data-fc-name="${t}|${i}" value="${esc(x.name)}" style="min-width:120px"></td><td><input class="input" type="number" data-fc-sort="${t}|${i}" value="${x.sort}" style="width:76px"></td><td><button class="tbtn danger-text" type="button" data-fc-del="${t}|${i}">移除</button></td></tr>`).join('')}</tbody></table><div class="ops" style="margin-top:8px"><input class="input" id="fcNew_${t}" placeholder="新增${t === 'income' ? '收入' : '支出'}科目" style="max-width:180px"><button class="btn sm" type="button" data-fc-add="${t}">添加</button></div>`;
-    openModal(modalHead('收支科目字典管理') + `<div class="m-body">
-      <label class="chk" style="margin-bottom:12px;display:flex;gap:8px;align-items:center"><input type="checkbox" id="fcStrict" ${strict ? 'checked' : ''}> <b>防手填严格模式</b><span class="sub-t">（开启后「记一笔」只能选择下方已启用预设科目，防止随意手填导致统计分散）</span></label>
+    const tableOf = t => `<table class="tbl compact"><thead><tr><th>启用</th><th>科目名称</th><th style="width:90px">排序</th>${canEditDict ? '<th style="width:70px">操作</th>' : ''}</tr></thead><tbody>${draft[t].map((x, i) => `<tr><td><input type="checkbox" data-fc-en="${t}|${i}" ${x.enabled ? 'checked' : ''} ${canEditDict ? '' : 'disabled'}></td><td><input class="input" data-fc-name="${t}|${i}" value="${esc(x.name)}" style="min-width:120px" ${canEditDict ? '' : 'disabled'}></td><td><input class="input" type="number" data-fc-sort="${t}|${i}" value="${x.sort}" style="width:76px" ${canEditDict ? '' : 'disabled'}></td>${canEditDict ? `<td><button class="tbtn danger-text" type="button" data-fc-del="${t}|${i}">移除</button></td>` : ''}</tr>`).join('')}</tbody></table>${canEditDict ? `<div class="ops" style="margin-top:8px"><input class="input" id="fcNew_${t}" placeholder="新增${t === 'income' ? '收入' : '支出'}科目" style="max-width:180px"><button class="btn sm" type="button" data-fc-add="${t}">添加</button></div>` : ''}`;
+    openModal(modalHead('收支科目字典管理' + (canEditDict ? '' : '（只读）')) + `<div class="m-body">
+      ${!canEditDict ? '<div class="tip-line">当前账号非管理员，仅可查看预设科目；如需修改字典或开启严格模式，请联系管理员操作。</div>' : ''}
+      <label class="chk" style="margin-bottom:12px;display:flex;gap:8px;align-items:center"><input type="checkbox" id="fcStrict" ${strict ? 'checked' : ''} ${canEditDict ? '' : 'disabled'}> <b>防手填严格模式</b><span class="sub-t">（开启后「记一笔」只能选择下方已启用预设科目，防止随意手填导致统计分散）</span></label>
       <div class="grid g2"><div><h4>支出科目</h4>${tableOf('expense')}</div><div><h4>收入科目</h4>${tableOf('income')}</div></div>
-      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border)"><h4>合并历史手工科目</h4><div class="ops" style="flex-wrap:wrap"><select class="select" id="fcMergeType"><option value="expense">支出</option><option value="income">收入</option></select><input class="input" id="fcMergeFrom" list="fcMergeFromList" placeholder="原科目名称" style="max-width:160px"><datalist id="fcMergeFromList">${histOf('expense').map(c => `<option value="${esc(c)}">`).join('')}</datalist><span>→</span><input class="input" id="fcMergeTo" placeholder="合并至目标科目" style="max-width:160px"><button class="btn sm" type="button" id="fcMergeBtn">执行合并</button></div></div>
-    </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="fcSaveBtn">保存字典设置</button></div>`, 'lg');
+      ${canEditDict ? `<div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border)"><h4>合并历史手工科目</h4><div class="ops" style="flex-wrap:wrap"><select class="select" id="fcMergeType"><option value="expense">支出</option><option value="income">收入</option></select><input class="input" id="fcMergeFrom" list="fcMergeFromList" placeholder="原科目名称" style="max-width:160px"><datalist id="fcMergeFromList">${histOf('expense').map(c => `<option value="${esc(c)}">`).join('')}</datalist><span>→</span><input class="input" id="fcMergeTo" placeholder="合并至目标科目" style="max-width:160px"><button class="btn sm" type="button" id="fcMergeBtn">执行合并</button></div></div>` : ''}
+    </div><div class="m-foot">${canEditDict ? '<button class="btn" type="button" id="fcRestoreDef">恢复默认预设</button>' : ''}<button class="btn" data-act="closeModal">${canEditDict ? '取消' : '关闭'}</button>${canEditDict ? '<button class="btn primary" id="fcSaveBtn">保存字典设置</button>' : ''}</div>`, 'lg');
+    if (!canEditDict) return;
     const sync = () => {
       strict = !!$('#fcStrict')?.checked;
       ['income', 'expense'].forEach(t => draft[t].forEach((x, i) => {
@@ -17342,16 +17362,33 @@ function finCatManage() {
         if (st) x.sort = Number(st.value) || 0;
       }));
     };
+    if ($('#fcRestoreDef')) $('#fcRestoreDef').onclick = () => {
+      ['income', 'expense'].forEach(t => { draft[t] = (FIN_CATS[t] || []).filter(c => !AUTO_CATS.includes(c)).map((name, i) => ({ name, sort: (i + 1) * 10, enabled: true })); });
+      renderModal();
+    };
     $('#fcMergeType').onchange = e => { $('#fcMergeFromList').innerHTML = histOf(e.target.value).map(c => `<option value="${esc(c)}">`).join(''); };
     $$('[data-fc-add]').forEach(b => b.onclick = () => { sync(); const t = b.dataset.fcAdd, v = ($('#fcNew_' + t).value || '').trim(); if (!v) return; if (AUTO_CATS.includes(v)) return toast('系统自动科目不能添加', 'error'); if (draft[t].some(x => x.name === v)) return toast('科目已存在', 'error'); draft[t].push({ name: v, sort: (draft[t].length + 1) * 10, enabled: true }); renderModal(); });
     $$('[data-fc-del]').forEach(b => b.onclick = () => { sync(); const [t, i] = b.dataset.fcDel.split('|'); draft[t].splice(+i, 1); renderModal(); });
-    $('#fcMergeBtn').onclick = async () => {
+    $('#fcMergeBtn').onclick = () => {
+      sync();
       const type = $('#fcMergeType').value, from = ($('#fcMergeFrom').value || '').trim(), to = ($('#fcMergeTo').value || '').trim();
       if (!from || !to) return toast('请填写原科目和目标科目', 'error');
-      const r = await mutate('POST', '/api/finance/categories/merge', { type, from, to }, x => `已合并 ${x.updated} 笔历史记录`);
-      if (r) renderModal();
+      const cnt = db.finance.filter(f => f.type === type && !f.ref && f.category === from).length;
+      if (!cnt) return toast(`未找到可合并的「${from}」历史流水`, 'info');
+      confirmBox(`确认将 ${cnt} 笔${type === 'income' ? '收入' : '支出'}历史流水的科目从「${esc(from)}」合并为「${esc(to)}」吗？`, async () => {
+        try {
+          const r = await api('POST', '/api/finance/categories/merge', { type, from, to });
+          await reload(); toast(`已合并 ${r.updated} 笔历史记录`); renderModal();
+        } catch (err) { toast(err.message, 'error'); }
+      }, { title: '确认合并历史科目', danger: false, okText: '确认合并' });
     };
-    $('#fcSaveBtn').onclick = () => { sync(); mutate('PUT', '/api/settings', { finCatStrict: strict, finCatPresets: draft }, '财务科目字典已保存'); };
+    $('#fcSaveBtn').onclick = () => {
+      sync();
+      if (strict && (!draft.income.some(x => x.enabled && x.name) || !draft.expense.some(x => x.enabled && x.name))) {
+        return toast('开启严格模式时，收入和支出预设科目须各至少保留 1 个启用项', 'error');
+      }
+      mutate('PUT', '/api/settings', { finCatStrict: strict, finCatPresets: draft }, '财务科目字典已保存');
+    };
   };
   renderModal();
 }
@@ -17382,10 +17419,17 @@ function finAdd(id) {
   const defCur = f ? financeCurrency(f) : salesCurrency();
   const strict = !!db.settings?.finCatStrict;
   const initType = f ? f.type : 'expense';
+  const strictOptsFor = t => {
+    const base = finCats(t).map(c => [c, c]);
+    if (f && f.type === t && f.category && !base.some(x => x[0] === f.category)) {
+      return [[f.category, `${f.category}（历史/未在预设）`], ...base];
+    }
+    return base;
+  };
   formModal({title:f ? '修改记账' : '记一笔', fields:[
     {n:'type', l:'收支类型', type:'select', opts:[['expense', '支出'], ['income', '收入']]},
     strict
-      ? {n:'category', l:'科目（已开启防手填，仅可选预设）', type:'select', opts:finCats(initType).map(c => [c, c]), req:1}
+      ? {n:'category', l:'科目（已开启防手填，仅可选预设）', type:'select', opts:strictOptsFor(initType), req:1}
       : {n:'category', l:'科目（可选择或直接输入新科目）', type:'combo', opts:() => finCats(initType), ph:'如：房租、物流费'},
     {n:'currency', l:'币种', type:'select', opts:(() => { const sc = salesCurrency(); const list = [['CNY', '人民币 (CNY ¥)']]; if (sc && sc !== 'CNY' && CURRENCIES[sc]) list.push([sc, `${CURRENCIES[sc][0]} (${sc} ${CURRENCIES[sc][1]})`]); return list; })()},
     {n:'amount', l:'金额', type:'number', req:1}, {n:'date', l:'日期', type:'date', req:1},
@@ -22557,7 +22601,7 @@ const A = {
       data: { version:o.version, productId:o.productId, grainType:o.grainType,wetDeductionPerJin:o.wetDeductionPerJin??.02,wetUnitPrice:o.wetUnitPrice??'',date: o.date, farmerName: o.farmerName, farmerPhone: o.farmerPhone || '', plateNo: o.plateNo || '', grossWeight: o.grossWeight, tareWeight: o.tareWeight, moisture: o.moisture, stdMoisture: o.stdMoisture ?? 14, impurity: o.impurity, unitPrice: o.baseUnitPrice ?? o.unitPrice, freightFee: o.freightFee || 0, note: o.note || '' },
       fields: [
         {n:'date', l:'过磅日期', type:'date', req:1}, {n:'farmerName', l:'往来方 / 农户', req:1},
-        {n:'productId', l:canEditVariety ? '粮食种类（未审核/未结算前可改）' : '粮食种类（已审核/已结算不可改）', type:'select', disabled:!canEditVariety, opts:(db.products || []).map(p => [p.id, `${p.name}${p.sku ? ' (' + p.sku + ')' : ''}`])},
+        {n:'productId', l:canEditVariety ? '粮食种类（未审核/未结算前可改）' : '粮食种类（已审核/已结算不可改）', type:'select', disabled:!canEditVariety, opts:(db.products || []).filter(p => p.id === o.productId || (!p.archived && !p.serial && ['kg','公斤','千克','斤','吨'].includes(p.unit))).map(p => [p.id, `${p.name}${p.sku ? ' (' + p.sku + ')' : ''}${p.unit ? ' · ' + p.unit : ''}`])},
         {n:'farmerPhone', l:'电话'}, {n:'plateNo', l:'车牌号'},
         {n:'grossWeight', l:'毛重（kg）', type:'number', req:1}, {n:'tareWeight', l:'皮重（kg）', type:'number'},
         {n:'moisture', l:'实测水分（%）', type:'number'}, {n:'stdMoisture', l:'标准水分（%）', type:'number'},

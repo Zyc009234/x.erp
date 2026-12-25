@@ -63,7 +63,7 @@ exports.createAccounting = function(d) {
     const code=old?.code||str(b.code,30);if(!/^\d{3,20}$/.test(code)||!str(b.name,80)||subjects(book.id).some(s=>s.id!==old?.id&&s.code===code))fail('科目编码或名称错误');
     const used=list('glVouchers').some(v=>v.bookId===book.id&&v.lines.some(l=>l.subjectCode===code));if(old&&used&&(b.parentCode!==undefined&&b.parentCode!==old.parentCode||b.requiredAux&&hash(b.requiredAux)!==hash(old.requiredAux)))fail('已使用科目不可改变核算结构');
     const parentCode=str(b.parentCode??old?.parentCode,30);if(parentCode&&(parentCode===code||!code.startsWith(parentCode)||!subjects(book.id).some(s=>s.code===parentCode)))fail('上级科目错误');
-    if(parentCode&&subjects(book.id).find(s=>s.code===parentCode)?.enabled&&list('glVouchers').some(v=>v.bookId===book.id&&v.status!=='cancelled'&&v.lines.some(l=>l.subjectCode===parentCode)))fail('上级科目已用于凭证，不能改为非末级科目');
+    if(parentCode&&list('glVouchers').some(v=>v.bookId===book.id&&v.status!=='cancelled'&&v.lines.some(l=>l.subjectCode===parentCode)))fail('上级科目已用于凭证（含停用状态），不能改为非末级科目');
     const requiredAux=b.requiredAux||old?.requiredAux||[];if(!Array.isArray(requiredAux)||requiredAux.some(k=>!['customerId','supplierId','projectId','department','warehouseId','accountId'].includes(k)))fail('辅助核算配置错误');
     const s={id:old?.id||uid(),bookId:book.id,code,name:str(b.name,80),role:old?.role||'',parentCode,requiredAux,enabled:b.enabled!==false,version:(old?.version||0)+1};put('glSubjects',s);return s;
   }),{perm:perm('edit')});
@@ -74,10 +74,11 @@ exports.createAccounting = function(d) {
     if(used&&((b.parentCode!==undefined&&str(b.parentCode,30)!==(old.parentCode||''))||(b.requiredAux!==undefined&&hash(b.requiredAux)!==hash(old.requiredAux||[]))))fail('已使用科目不可改变核算结构');
     const parentCode=b.parentCode!==undefined?str(b.parentCode,30):(old.parentCode||'');
     if(parentCode&&(parentCode===old.code||!old.code.startsWith(parentCode)||!subjects(book.id).some(s=>s.code===parentCode)))fail('上级科目错误');
-    if(parentCode&&subjects(book.id).find(s=>s.code===parentCode)?.enabled&&list('glVouchers').some(v=>v.bookId===book.id&&v.status!=='cancelled'&&v.lines.some(l=>l.subjectCode===parentCode)))fail('上级科目已用于凭证，不能改为非末级科目');
+    if(parentCode&&list('glVouchers').some(v=>v.bookId===book.id&&v.status!=='cancelled'&&v.lines.some(l=>l.subjectCode===parentCode)))fail('上级科目已用于凭证（含停用状态），不能改为非末级科目');
     const requiredAux=b.requiredAux!==undefined?b.requiredAux:(old.requiredAux||[]);
     if(!Array.isArray(requiredAux)||requiredAux.some(k=>!['customerId','supplierId','projectId','department','warehouseId','accountId'].includes(k)))fail('辅助核算配置错误');
     const enabled=b.enabled!==undefined?!!b.enabled:old.enabled!==false;
+    if(enabled&&!old.enabled&&subjects(book.id).some(c=>c.parentCode===old.code)&&list('glVouchers').some(v=>v.bookId===book.id&&v.status!=='cancelled'&&v.lines.some(l=>l.subjectCode===old.code)))fail('该科目已有历史凭证且存在子科目，不能重新启用为非末级科目',409);
     const s={...old,name,parentCode,requiredAux,enabled,version:(old.version||0)+1};put('glSubjects',s);audit(ctx,'编辑科目',`${s.code} ${s.name}`);return s;
   }),{perm:perm('edit')});
   route('POST','/api/accounting/subjects/batch-toggle',ctx=>request(ctx,'gl-subject-batch',()=>{
@@ -87,6 +88,7 @@ exports.createAccounting = function(d) {
     for(const id of ids){
       const s=get('glSubjects',id);if(!s||s.bookId!==book.id)continue;
       if(s.enabled===enabled)continue;
+      if(enabled&&subjects(book.id).some(c=>c.parentCode===s.code)&&list('glVouchers').some(v=>v.bookId===book.id&&v.status!=='cancelled'&&v.lines.some(l=>l.subjectCode===s.code)))fail(`科目 ${s.code} 已有历史凭证且存在子科目，不能重新启用`,409);
       s.enabled=enabled;s.version=(s.version||0)+1;put('glSubjects',s);updated++;
     }
     audit(ctx,enabled?'批量启用科目':'批量停用科目',`${book.code} ${updated}项`);
@@ -105,11 +107,13 @@ exports.createAccounting = function(d) {
   route('PUT','/api/accounting/vouchers/:id',ctx=>request(ctx,'gl-voucher-edit:'+ctx.params.id,()=>{
     const v=get('glVouchers',ctx.params.id)||fail('凭证不存在',404),book=bookOf(v.bookId),b=ctx.body;checkVersion(v,b);
     if(v.status!=='draft'||v.sourceKey)fail('只能修改手工凭证草稿');
-    const p=periodFor(book.id,date(b.date));v.periodId=p.period.id;v.date=p.date;v.lines=linesOf(book,b.lines);v.summary=str(b.summary,200);v.version++;put('glVouchers',v);audit(ctx,'修改凭证草稿',v.no);return v;
+    const p=periodFor(book.id,date(b.date));v.periodId=p.period.id;v.date=p.date;v.lines=linesOf(book,b.lines);v.summary=str(b.summary,200);v.lastEditorId=ctx.user.id;v.version++;put('glVouchers',v);audit(ctx,'修改凭证草稿',v.no);return v;
   }),{perm:perm('edit')});
   route('DELETE','/api/accounting/vouchers/:id',ctx=>d.tx(()=>{
-    const v=get('glVouchers',ctx.params.id)||fail('凭证不存在',404);
-    if(v.status!=='draft'||v.sourceKey)fail('只能删除手工凭证草稿，已审核/已记账/业务生成凭证请走反审核或冲回流程',409);
+    const v=get('glVouchers',ctx.params.id)||fail('凭证不存在',404),b=ctx.body||{};
+    if(b.version!=null&&v.version!==b.version)fail('凭证已变更，请刷新后重试',409);
+    if(v.reversesId||v.kind==='reversal')fail('反向冲回凭证草稿不能直接删除，请走作废流程以解除原凭证关联',409);
+    if(v.status!=='draft'||v.sourceKey)fail('只能删除普通手工凭证草稿，已审核/已记账/业务生成凭证请走反审核或冲回流程',409);
     d.del('glVouchers',v.id);audit(ctx,'删除凭证草稿',v.no);return {ok:true,id:v.id,no:v.no};
   }),{perm:perm('edit')});
   route('GET','/api/accounting/vouchers/:id/source',ctx=>{
@@ -123,7 +127,7 @@ exports.createAccounting = function(d) {
       if(v.status!=='posted'||v.reversedBy)fail('只能冲回尚未冲回的已记账凭证');if(!str(b.reason,500))fail('请填写冲回原因');
       const r=makeVoucher(ctx,book,{date:b.date||today(),originalDate:v.date,kind:'reversal',reversesId:v.id,sourceKey:v.sourceKey,sourceEventId:v.sourceEventId,summary:str(b.reason,200),adjust:true,lines:v.lines.map(l=>({...l,debitCents:l.creditCents,creditCents:l.debitCents}))});v.reversedBy=r.id;addTrail('reverse',str(b.reason,120));v.version++;put('glVouchers',v);return r;
     }
-    if(a==='approve'){if(v.status!=='draft')fail('只有草稿可审核');if(book.independentReview&&v.creatorId===ctx.user.id)fail('请由其他审核人审核',403);linesOf(book,v.lines);v.status='approved';v.approverId=ctx.user.id;addTrail('approve');}
+    if(a==='approve'){if(v.status!=='draft')fail('只有草稿可审核');if(book.independentReview&&(v.creatorId===ctx.user.id||v.lastEditorId===ctx.user.id))fail('请由其他审核人审核（制单人及最后修改人不能自行审核）',403);linesOf(book,v.lines);v.status='approved';v.approverId=ctx.user.id;addTrail('approve');}
     else if(a==='unapprove'){if(v.status!=='approved')fail('只有已审核凭证可反审核',409);const period=get('glPeriods',v.periodId);if(period?.status==='closed')fail('所在会计期间已结账，不能反审核',409);v.status='draft';delete v.approverId;addTrail('unapprove',str(b.reason,120));}
     else if(a==='post'){if(v.sourceKey&&!v.reversesId){const latest=list('glEvents').filter(e=>e.sourceKey===v.sourceKey).sort((a,b)=>b.revision-a.revision)[0];if(latest&&latest.id!==v.sourceEventId)fail('来源已变化，请重新生成凭证',409);}if(v.status!=='approved')fail('先审核后记账');periodFor(book.id,v.date);linesOf(book,v.lines);v.status='posted';v.postedBy=ctx.user.id;v.postedAt=new Date().toISOString();addTrail('post');}
     else if(a==='unpost'){

@@ -3183,7 +3183,7 @@ function deleteProject(ctx, id) {
     const b = ctx.body || {};
     if (b.version != null && p.version != null && p.version !== b.version) fail('数据已变更，请刷新后重试', 409);
     const blockers = pmProjectBlockers(p);
-    if (blockers.length) fail(`这个项目已被单据引用（${blockers.join('、')}），不能删除`, 409);
+    if (blockers.length) fail(`这个项目已被单据引用（${blockers.join('、')}），不能删除`);
     del('projects', id);
     audit(ctx, '删除项目', p.name);
     return { id: p.id, deleted: true };
@@ -6552,7 +6552,7 @@ function visibleData(ctx) {
       return { ...p, wh: whMap, stock: scopedStock, whBins: whBinsMap, binStock: binStockMap, defaultBin: scopedDefBin };
     });
   }
-  for(const col of ['sales','purchases','salesReturns','purchaseReturns','stockDocs','stockLogs','contracts'])data[col]=data[col].filter(o=>pmBusinessVisible(ctx,o));
+  for(const col of ['sales','purchases','salesReturns','purchaseReturns','stockDocs','stockLogs','contracts','grainDocs'])data[col]=data[col].filter(o=>pmBusinessVisible(ctx,o));
   data.repairTechnicians=any('sales','inv.out','finance')?list('employees').map(({id,name,no,status})=>({id,name,no,status})):[];
   data.leaves = data.leaves.filter(l=>P.has('hr') || l.creatorId===ctx.user.id);
   data.projects = data.projects.filter(p => !p.pmVersion || pmCanSee(ctx, p)).map(p => pmMaskProject(ctx, p));
@@ -6786,13 +6786,13 @@ function effectiveFinCats(type, s = getMeta('settings', {})) {
   }
   return [...(FIN_CATS[type] || [])];
 }
-function cleanFinance(b, keep, previousCurrency = 'CNY', isManual = false) {
+function cleanFinance(b, keep, previousCurrency = 'CNY', isManual = false, existingCategory = '') {
   const type = b.type === 'income' ? 'income' : b.type === 'expense' ? 'expense' : fail('收支类型不正确');
   const category = str(b.category, 20) || fail('请填写科目');
   if (AUTO_CATS.includes(category)) fail(`「${category}」由单据自动生成，请到对应单据里登记`);
   if (isManual) {
     const s = getMeta('settings', {});
-    if (s.finCatStrict) {
+    if (s.finCatStrict && !(existingCategory && category === existingCategory)) {
       const allowed = effectiveFinCats(type, s);
       if (!allowed.includes(category)) fail(`当前已开启「防手填严格模式」，科目「${category}」不在${type === 'income' ? '收入' : '支出'}预设字典中，请先到「财务 → 科目管理」添加或启用`);
     }
@@ -6825,7 +6825,7 @@ function editFinance(ctx, id) {
     const storeId = 'storeId' in (ctx.body || {}) ? str(ctx.body.storeId, 64) : (f.storeId || '');
     if (storeId && !get('warehouses', storeId)) fail('所选门店不存在', 404);
     if (storeId) assertStoreAllowed(ctx, storeId, '财务流水');
-    Object.assign(f, cleanFinance(ctx.body, f.account, FX.finance(fxSettings(), f), true), ...(storeId ? [{ storeId }] : []), { editor: ctx.user.name });
+    Object.assign(f, cleanFinance(ctx.body, f.account, FX.finance(fxSettings(), f), true, f.category), ...(storeId ? [{ storeId }] : []), { editor: ctx.user.name });
     put('finance', f); audit(ctx, '修改记账', `${f.type === 'income' ? '收入' : '支出'} ${f.category} ${f.amount}`);
     return f;
   });
@@ -12135,6 +12135,11 @@ route('PUT', '/api/settings', ctx => {
     s.finCatPresets = { income: inc || [], expense: exp || [] };
     changes.push('财务收支科目预设字典已更新');
   }
+  if (s.finCatStrict) {
+    if (!effectiveFinCats('income', s).length || !effectiveFinCats('expense', s).length) {
+      fail('开启「防手填严格模式」时，收入和支出预设科目须各至少保留 1 个启用项');
+    }
+  }
   if (b.basicDicts && typeof b.basicDicts === 'object' && !Array.isArray(b.basicDicts)) {
     const allowedDicts = ['maintTypes', 'units', 'warranties', 'docCats', 'brands', 'carriers', 'servicePrices'];
     const next = { ...(s.basicDicts && typeof s.basicDicts === 'object' ? s.basicDicts : {}) };
@@ -14824,7 +14829,7 @@ route('PUT', '/api/settings/print', ctx => {
     if (i >= 0) list.splice(i, 1);
     if (actives[kind] === ctx.body.del) {
       delete actives[kind];
-      if (defaults[kind]) all[kind] = defaults[kind]; else delete all[kind];
+      delete all[kind];
     }
     audit(ctx, '删除打印模板', PRINT_KINDS[kind]);
     return save();
@@ -15883,17 +15888,24 @@ route('POST', '/api/finance/categories/merge', ctx => tx(() => {
   const to = str(b.to, 20) || fail('请选择目标科目');
   if (from === to) fail('原科目与目标科目不能相同');
   if (AUTO_CATS.includes(from) || AUTO_CATS.includes(to)) fail('不能合并系统单据自动生成的科目');
-  let updated = 0;
-  for (const f of list('finance')) {
-    if (f.type === type && !f.ref && f.category === from) {
-      f.category = to;
-      f.editor = ctx.user.name;
-      put('finance', f);
-      updated++;
-    }
+  const s = getMeta('settings', {});
+  if (s.finCatStrict) {
+    const allowed = effectiveFinCats(type, s);
+    if (!allowed.includes(to)) fail(`当前已开启「防手填严格模式」，目标科目「${to}」不在${type === 'income' ? '收入' : '支出'}已启用预设字典中`);
   }
-  audit(ctx, '合并财务科目', `${type === 'income' ? '收入' : '支出'}：${from} → ${to}（${updated} 笔）`);
-  return { ok: true, type, from, to, updated };
+  const scope = userStoreScope(ctx);
+  let updated = 0, skipped = 0;
+  for (const f of list('finance')) {
+    if (f.type !== type || f.ref || f.category !== from) continue;
+    if (scope && (!f.storeId || !scope.has(f.storeId))) { skipped++; continue; }
+    if (list('partyPayments').some(pp => pp.financeId === f.id)) { skipped++; continue; }
+    f.category = to;
+    f.editor = ctx.user.name;
+    put('finance', f);
+    updated++;
+  }
+  audit(ctx, '合并财务科目', `${type === 'income' ? '收入' : '支出'}：${from} → ${to}（更新 ${updated} 笔，跳过 ${skipped} 笔）`);
+  return { ok: true, type, from, to, updated, skipped };
 }), { perm: 'finance' });
 route('POST', '/api/accounts', ctx => saveAccount(ctx, null), { perm: 'finance' });
 route('PUT', '/api/accounts/:id', ctx => saveAccount(ctx, ctx.params.id), { perm: 'finance' });
@@ -16260,12 +16272,24 @@ function grainCreateOnce(ctx, scope, col, create) {
 route('POST', '/api/graindocs', ctx => grainCreateOnce(ctx,'graindoc-create','grainDocs',nested=>createGrainDoc(ctx,nested)), { perm: 'grain.create' });
 route('PUT', '/api/graindocs/:id', ctx => tx(() => {
   const o = get('grainDocs', ctx.params.id) || fail('粮食过磅单不存在', 404), b = ctx.body || {};if(b.version!=null&&b.version!==(o.version||0))fail('过磅单已变化，请刷新',409);
+  assertStoreAllowed(ctx, o.storeId || o.wh || DEFAULT_WH, '粮食过磅单');
+  if (o.stockDocId) { const chkSd = get('stockDocs', o.stockDocId); if (chkSd) assertStoreAllowed(ctx, chkSd.storeId || chkSd.wh || DEFAULT_WH, '关联出入库单'); }
   if (o.status === '已作废') fail('已作废单据不能修改', 409);
   if ((o.paid || 0) > 0.001 || o.status === '已结算') fail('已发生结算收付款，不能直接修改过磅单', 409);
   const oldProductId = o.productId, oldProductName = o.productName || '';
   const targetProductId = ('productId' in b && str(b.productId, 64)) ? str(b.productId, 64) : oldProductId;
   const productChanged = targetProductId !== oldProductId;
-  if (productChanged && o.approval?.state === 'approved') fail('已审核粮食过磅单不能修改粮食种类，请先作废或反审后重开', 409);
+  if (o.approval?.state === 'approved') {
+    const coreChanged = productChanged || ('grossWeight' in b && Number(b.grossWeight) !== o.grossWeight) || ('tareWeight' in b && Number(b.tareWeight) !== o.tareWeight) || ('moisture' in b && Number(b.moisture) !== o.moisture) || ('impurity' in b && Number(b.impurity) !== o.impurity) || ('unitPrice' in b && Number(b.unitPrice) !== (o.baseUnitPrice ?? o.unitPrice));
+    if (coreChanged) fail('已审核粮食过磅单不能直接修改品种、重量或价格，请先反审核后再修改', 409);
+    if ('farmerPhone' in b) o.farmerPhone = str(b.farmerPhone, 30);
+    if ('plateNo' in b) o.plateNo = str(b.plateNo, 20);
+    if ('driverName' in b) o.driverName = str(b.driverName, 40);
+    if ('driverPhone' in b) o.driverPhone = str(b.driverPhone, 30);
+    if ('note' in b) o.note = str(b.note, 400);
+    o.version = (o.version || 0) + 1;
+    put('grainDocs', o); audit(ctx, '修改粮食过磅单备注', o.no); return o;
+  }
   if (b.date && isDate(b.date)) o.date = b.date;
   if ('farmerName' in b && str(b.farmerName, 60)) o.farmerName = str(b.farmerName, 60);
   if ('farmerPhone' in b) o.farmerPhone = str(b.farmerPhone, 30);
@@ -16323,11 +16347,17 @@ route('PUT', '/api/graindocs/:id', ctx => tx(() => {
   if (!(netWeight > 0)) fail('结算净重必须大于 0');
   const oldP = get('products', oldProductId);
   const p = get('products', targetProductId) || fail('粮食品种不存在', 404);
+  if (productChanged) {
+    if (p.archived) fail('不能将粮食品种改为已停用商品', 400);
+    if (p.serial) fail('粮食过磅单不支持序列号管理商品', 400);
+    if (!grainKg(p.unit)) fail('粮食商品基本单位须为 kg、公斤、千克、斤或吨', 400);
+  }
   const terms=AGRI.grainTerms({...o,...b,unitPrice:baseUnitPrice},rawNet,p,fail);if(terms){netWeight=terms.settlementWeight;unitPrice=terms.settlementPrice;deductWeight=round3(Math.max(0,rawNet-netWeight));}
   const businessPending=AGRI.approvalEnabled(getMeta('settings',{}),'grain');
   const sd = o.stockDocId && get('stockDocs',o.stockDocId);
   if (!sd || sd.status === '已作废') fail('关联库存单缺失或已作废，请核对后重开',409);
-  const stockQty = grainQuantity(p,terms?.stockWeight??netWeight,o.weightUnit || o.unit);
+  const weighUnit = o.weightUnit || 'kg';
+  const stockQty = grainQuantity(p,terms?.stockWeight??netWeight,weighUnit);
   const stockPrice = netWeight * unitPrice / stockQty;
   const changed = productChanged || (businessPending&&sd.status==='正常') || Math.abs(stockQty-sd.items[0].qty)>0.00001 || (o.dir!=='out' && Math.abs(stockPrice-sd.items[0].price)>1e-9);
   if (changed && sd.status === '正常') {
@@ -16350,7 +16380,8 @@ route('PUT', '/api/graindocs/:id', ctx => tx(() => {
     if (sd.status === '正常') postStockDoc(ctx,sd);
   } else if (o.dir === 'out') sd.items[0].sale=stockPrice;
   sd.date=o.date; sd.party=o.farmerName; sd.plateNo=o.plateNo || ''; sd.plateStoredSeparately=true;
-  sd.remark = `${o.dir==='out'?'售粮单':'收购单'} ${o.no}${o.category?' · '+o.category:''}${sd.plateNo?' · 车牌 '+sd.plateNo:''} · 净重 ${netWeight}${p.unit||''}`;
+  sd.remark = `${o.dir==='out'?'售粮单':'收购单'} ${o.no}${o.category?' · '+o.category:''}${sd.plateNo?' · 车牌 '+sd.plateNo:''} · 净重 ${netWeight}${weighUnit}（入库 ${stockQty}${p.unit||''}）`;
+  o.weightUnit = weighUnit;
   put('stockDocs',sd);
   o.stockQty=stockQty; o.stockUnit=p.unit; o.unitCost=sd.items[0].price; o.status=businessPending?'待确认':'正常';if(businessPending){o.creatorId=ctx.user.id;o.creator=ctx.user.name;o.approval={state:'pending',submittedBy:ctx.user.id};if(o.deferredPayment?.amount>netWeight*unitPrice)fail('修改后总额低于预登记结算金额，请先作废重开');}else{delete o.approval;delete o.deferredPayment;}o.version=(o.version||0)+1;Object.assign(o,terms||{});delete o.rejectReason;
   const grossAmount = round2(netWeight * unitPrice);
@@ -18334,23 +18365,46 @@ route('GET', '/api/serials/trace', ctx => {
   }
   const stageOrd = { inbound: 1, outbound: 2, repair: 3 };
   timeline.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (stageOrd[a.stage] || 9) - (stageOrd[b.stage] || 9));
-  // H07: 仅精确序列号匹配时才自动推荐客户与设备，模糊命中或多设备命中不自动带出避免覆盖错误设备
+  // H07 + #172-07: 仅精确序列号匹配且客户身份唯一时才自动推荐，多客户或模糊命中标 ambiguous 禁自动绑定
   const exactRepairs = repairs.filter(r => exactSn(r.serialNo));
-  const exactOut = [...timeline].reverse().find(x => x.stage === 'outbound' && (x.serials || []).some(exactSn)) || null;
+  const exactOutList = timeline.filter(x => x.stage === 'outbound' && (x.serials || []).some(exactSn));
   const exactIn = [...timeline].reverse().find(x => x.stage === 'inbound' && (x.serials || []).some(exactSn)) || null;
+  const distinctCustKeys = new Set([
+    ...exactRepairs.map(r => r.customerId || r.customerName).filter(Boolean),
+    ...exactOutList.map(x => x.customerId || x.partyName).filter(Boolean),
+  ]);
+  const multiCustAmbiguous = distinctCustKeys.size > 1;
+  const candidates = [];
+  if (multiCustAmbiguous) {
+    const seenCand = new Set();
+    for (const r of exactRepairs) {
+      const ck = `${r.customerId || ''}|${r.customerName || ''}|${r.deviceName || ''}`;
+      if (seenCand.has(ck)) continue; seenCand.add(ck);
+      candidates.push({ source: 'repair', customerId: r.customerId, customerName: r.customerName, phone: r.phone, deviceName: r.deviceName, deviceModel: r.deviceModel, serialNo: r.serialNo, refNo: r.no, date: r.date });
+    }
+    for (const x of [...exactOutList].reverse()) {
+      const ck = `${x.customerId || ''}|${x.partyName || ''}|${x.productName || ''}`;
+      if (seenCand.has(ck)) continue; seenCand.add(ck);
+      candidates.push({ source: 'sales', customerId: x.customerId, customerName: x.partyName, phone: x.phone, deviceName: x.productName, deviceModel: x.spec, serialNo: x.serials.find(exactSn) || q, refNo: x.refNo, date: x.date });
+    }
+  }
   const latestRepair = exactRepairs[0] || null;
-  const suggestedCustomer = latestRepair
-    ? { source: 'repair', customerId: latestRepair.customerId, customerName: latestRepair.customerName, phone: latestRepair.phone, deviceName: latestRepair.deviceName, deviceModel: latestRepair.deviceModel, serialNo: latestRepair.serialNo }
-    : exactOut
-      ? { source: 'sales', customerId: exactOut.customerId, customerName: exactOut.partyName, phone: exactOut.phone, deviceName: exactOut.productName, deviceModel: exactOut.spec, serialNo: exactOut.serials.find(exactSn) || q }
-      : exactIn
-        ? { source: 'inbound', customerId: '', customerName: '', phone: '', deviceName: exactIn.productName, deviceModel: exactIn.spec, serialNo: exactIn.serials.find(exactSn) || q }
-        : null;
+  const exactOut = exactOutList.length ? exactOutList[exactOutList.length - 1] : null;
+  const suggestedCustomer = multiCustAmbiguous
+    ? null
+    : latestRepair
+      ? { source: 'repair', customerId: latestRepair.customerId, customerName: latestRepair.customerName, phone: latestRepair.phone, deviceName: latestRepair.deviceName, deviceModel: latestRepair.deviceModel, serialNo: latestRepair.serialNo }
+      : exactOut
+        ? { source: 'sales', customerId: exactOut.customerId, customerName: exactOut.partyName, phone: exactOut.phone, deviceName: exactOut.productName, deviceModel: exactOut.spec, serialNo: exactOut.serials.find(exactSn) || q }
+        : exactIn
+          ? { source: 'inbound', customerId: '', customerName: '', phone: '', deviceName: exactIn.productName, deviceModel: exactIn.spec, serialNo: exactIn.serials.find(exactSn) || q }
+          : null;
   const distinctSns = [...new Set([...matchedSerials.map(s => s.sn), ...repairs.map(r => r.serialNo).filter(Boolean)])];
   return {
     query: q,
     exactMatch: !!suggestedCustomer,
-    ambiguous: !suggestedCustomer && distinctSns.length > 0,
+    ambiguous: multiCustAmbiguous || (!suggestedCustomer && distinctSns.length > 0),
+    candidates,
     matchedSerials,
     repairs,
     repeatRepair: exactRepairs.length > 0,
