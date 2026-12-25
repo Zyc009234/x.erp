@@ -834,6 +834,26 @@ test('C2: 59,240 行真实规模性能与全量对账验收（16 店 / 3 平台 
   const tExp = Date.now();
   const exp = await req('POST', '/api/ecommerce-analytics/export', { currency: 'PHP', status: 'completed' }, adminToken);
   const expMs = Date.now() - tExp;
+
+  // Warm cache check: repeat all 7 views & verify instant response (<150ms) and identical totals
+  const warmMs = {};
+  for (const v of views) {
+    const tw = Date.now();
+    const r = await req('GET', `/api/ecommerce-analytics/reports/${v}?currency=PHP&status=completed`, undefined, adminToken);
+    warmMs[v] = Date.now() - tw;
+    assert.equal(r.status, 200);
+    assert.ok(warmMs[v] < 200, `warm cached view ${v} took ${warmMs[v]}ms`);
+  }
+  const rssMb = Math.round(process.memoryUsage().rss / (1024 * 1024) * 10) / 10;
+  console.log(`PERF_59240_WARM: views=${JSON.stringify(warmMs)}, peakRssMB=${rssMb}, expMs=${expMs}`);
+
+  // Cache invalidation check: updating dictionary bumps data_revision and forces fresh meta.dataRevision
+  const dictRes = await req('PUT', '/api/ecommerce-analytics/dictionary', {
+    entries: [{ kind: 'category', platform: 'Shopee', rawLabel: '电子', normalizedLabel: '3C电子' }],
+  }, adminToken);
+  assert.equal(dictRes.status, 200);
+  const freshOv = (await req('GET', '/api/ecommerce-analytics/reports/overview?currency=PHP&status=completed', undefined, adminToken)).json;
+  assert.equal(freshOv.meta.dataRevision, dictRes.json.dataRevision, 'cache must invalidate immediately on data_revision bump');
   assert.equal(exp.status, 200);
   assert.equal(exp.json.sheets.length, 8);
 

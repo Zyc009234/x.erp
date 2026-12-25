@@ -427,15 +427,52 @@ function create(d) {
     CREATE INDEX IF NOT EXISTS idx_ea_stage_batch ON ea_stage(batch_id, order_key);
     CREATE INDEX IF NOT EXISTS idx_ea_orders_ver ON ea_orders(current_version_id);
     CREATE INDEX IF NOT EXISTS idx_ea_orders_shop ON ea_orders(shop_id, external_order_id);
+    CREATE INDEX IF NOT EXISTS idx_ea_orders_shop_ver ON ea_orders(shop_id, current_version_id);
     CREATE INDEX IF NOT EXISTS idx_ea_ver_day ON ea_order_versions(order_day_ph, status, currency);
+    CREATE INDEX IF NOT EXISTS idx_ea_ver_filter ON ea_order_versions(currency, status, order_day_ph);
     CREATE INDEX IF NOT EXISTS idx_ea_ver_buyer ON ea_order_versions(buyer_token, order_day_ph);
     CREATE INDEX IF NOT EXISTS idx_ea_lines_ver ON ea_lines(version_id, shop_sku);
     CREATE INDEX IF NOT EXISTS idx_ea_lines_sku ON ea_lines(shop_sku, version_id);
     CREATE INDEX IF NOT EXISTS idx_ea_lines_cat ON ea_lines(version_id, category_1, category_2);
+    CREATE INDEX IF NOT EXISTS idx_ea_parcels_ver ON ea_parcels(version_id);
     CREATE INDEX IF NOT EXISTS idx_ea_sources_batch ON ea_sources(batch_id, order_id);
     CREATE INDEX IF NOT EXISTS idx_ea_sources_order ON ea_sources(order_id, accepted_seq);
     CREATE INDEX IF NOT EXISTS idx_ea_dict_kind ON ea_dictionary(kind, version, platform);
   `);
+
+  // Bounded LRU caches keyed by data_revision + metric_version + mapping_version + filter signature
+  let cachedRevKey = '';
+  const dataCache = new Map();
+  const reportCache = new Map();
+  const MAX_DATA_CACHE = 4;
+  const MAX_REPORT_CACHE = 32;
+  function clearAnalyticsCaches() {
+    dataCache.clear();
+    reportCache.clear();
+  }
+  function syncCacheRevision(settings) {
+    const revKey = `${settings.data_revision}|${settings.metric_version}|${settings.mapping_version}`;
+    if (revKey !== cachedRevKey) {
+      clearAnalyticsCaches();
+      cachedRevKey = revKey;
+    }
+    return revKey;
+  }
+  function lruSet(map, key, value, max) {
+    if (map.has(key)) map.delete(key);
+    map.set(key, value);
+    if (map.size > max) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+  }
+  function lruGet(map, key) {
+    if (!map.has(key)) return undefined;
+    const v = map.get(key);
+    map.delete(key);
+    map.set(key, v);
+    return v;
+  }
 
   function ensureSettings() {
     let row = db.prepare("SELECT * FROM ea_settings WHERE id = 'default'").get();
@@ -454,6 +491,7 @@ function create(d) {
   }
 
   function bumpRevision() {
+    clearAnalyticsCaches();
     const now = new Date().toISOString();
     db.prepare("UPDATE ea_settings SET data_revision = data_revision + 1, updated_at = ? WHERE id = 'default'").run(now);
     return db.prepare("SELECT data_revision FROM ea_settings WHERE id = 'default'").get().data_revision;
@@ -1138,157 +1176,233 @@ function create(d) {
     return { allowedShops, allowedMap, shopIds, platform, from, to, status, currency, batchId, sku, granularity, mode, dictVersion };
   }
 
-  // Fetch filtered unique active order versions + matching lines
-  function queryFilteredData(f) {
-    if (!f.shopIds.length) {
-      return { orders: [], lines: [], missingDateCount: 0, nonCurrencyCount: 0 };
-    }
+  function buildFilterSql(f) {
     const phShops = f.shopIds.map(() => '?').join(',');
+    const conds = ["o.current_version_id != ''", `o.shop_id IN (${phShops})`];
     const params = [...f.shopIds];
-    let sql = `
+    if (f.batchId) {
+      conds.push("EXISTS (SELECT 1 FROM ea_sources src JOIN ea_batches b ON b.id = src.batch_id WHERE src.order_id = o.id AND src.version_id = o.current_version_id AND src.batch_id = ? AND b.status = 'committed')");
+      params.push(f.batchId);
+    }
+    const baseWhere = conds.join(' AND ');
+    const baseParams = [...params];
+    if (f.currency !== 'ALL') { conds.push('v.currency = ?'); params.push(f.currency); }
+    if (f.status && f.status !== 'all') {
+      if (f.status === 'shipped_or_completed') conds.push("v.status IN ('completed','shipped')");
+      else { conds.push('v.status = ?'); params.push(f.status); }
+    }
+    if (f.from) { conds.push("v.order_day_ph != '' AND v.order_day_ph >= ?"); params.push(f.from); }
+    if (f.to) { conds.push("v.order_day_ph != '' AND v.order_day_ph <= ?"); params.push(f.to); }
+    return { where: conds.join(' AND '), params, baseWhere, baseParams };
+  }
+
+  function indexLines(lines) {
+    const linesByVer = new Map();
+    const goodsByVer = new Map();
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+      const vid = l.version_id;
+      let arr = linesByVer.get(vid);
+      if (arr) { arr.push(l); goodsByVer.set(vid, goodsByVer.get(vid) + l.subtotal_cents); }
+      else { linesByVer.set(vid, [l]); goodsByVer.set(vid, l.subtotal_cents); }
+    }
+    return { linesByVer, goodsByVer };
+  }
+
+  // Fetch filtered unique active order versions + matching lines in single SQL JOIN queries
+  function queryFilteredData(f, settings = null) {
+    if (!f.shopIds.length) {
+      return { orders: [], lines: [], missingDateCount: 0, nonCurrencyCount: 0, skuFiltered: false, linesByVer: new Map(), goodsByVer: new Map(), sqlParts: null };
+    }
+    const revKey = settings ? syncCacheRevision(settings) : '';
+    const dKey = revKey ? `${revKey}|${f.shopIds.join(',')}|${f.from}|${f.to}|${f.status}|${f.currency}|${f.batchId}|${f.sku}` : '';
+    if (dKey) {
+      const cached = lruGet(dataCache, dKey);
+      if (cached) return cached;
+    }
+
+    const sqlParts = buildFilterSql(f);
+    // Compute excluded counts in one fast SQL aggregate instead of loading rejected orders into JS
+    let nonCurrencyCount = 0, missingDateCount = 0;
+    const hasDateFilter = !!(f.from || f.to);
+    const hasCurFilter = f.currency !== 'ALL';
+    if (hasCurFilter || hasDateFilter) {
+      const exclParams = [];
+      const nonCurExpr = hasCurFilter ? (exclParams.push(f.currency), 'COALESCE(SUM(CASE WHEN v.currency != ? THEN 1 ELSE 0 END), 0)') : '0';
+      let missDtExpr = '0';
+      if (hasDateFilter) {
+        const missConds = ["v.order_day_ph = ''"];
+        if (hasCurFilter) { missConds.push('v.currency = ?'); exclParams.push(f.currency); }
+        if (f.status && f.status !== 'all') {
+          if (f.status === 'shipped_or_completed') missConds.push("v.status IN ('completed','shipped')");
+          else { missConds.push('v.status = ?'); exclParams.push(f.status); }
+        }
+        missDtExpr = `COALESCE(SUM(CASE WHEN (${missConds.join(' AND ')}) THEN 1 ELSE 0 END), 0)`;
+      }
+      exclParams.push(...sqlParts.baseParams);
+      const exclRow = db.prepare(`
+        SELECT ${nonCurExpr} AS non_cur, ${missDtExpr} AS miss_dt
+        FROM ea_orders o
+        JOIN ea_order_versions v ON v.id = o.current_version_id
+        WHERE ${sqlParts.baseWhere}
+      `).get(...exclParams);
+      nonCurrencyCount = exclRow?.non_cur || 0;
+      missingDateCount = exclRow?.miss_dt || 0;
+    }
+
+    const filteredOrders = db.prepare(`
       SELECT o.id AS order_id, o.shop_id, o.external_order_id, s.platform, s.display_name AS shop_name, v.*
       FROM ea_orders o
       JOIN ea_shops s ON s.id = o.shop_id
       JOIN ea_order_versions v ON v.id = o.current_version_id
-      WHERE o.current_version_id != '' AND o.shop_id IN (${phShops})
-    `;
-    if (f.batchId) {
-      sql += ` AND EXISTS (SELECT 1 FROM ea_sources src JOIN ea_batches b ON b.id = src.batch_id WHERE src.order_id = o.id AND src.version_id = o.current_version_id AND src.batch_id = ? AND b.status = 'committed')`;
-      params.push(f.batchId);
-    }
-    const allShopOrders = db.prepare(sql).all(...params);
-
-    let missingDateCount = 0;
-    let nonCurrencyCount = 0;
-    const filteredOrders = [];
-
-    for (const o of allShopOrders) {
-      if (f.currency !== 'ALL' && o.currency !== f.currency) { nonCurrencyCount++; continue; }
-      if (f.status && f.status !== 'all') {
-        if (f.status === 'shipped_or_completed') {
-          if (o.status !== 'completed' && o.status !== 'shipped') continue;
-        } else if (o.status !== f.status) continue;
-      }
-      if (f.from || f.to) {
-        if (!o.order_day_ph) { missingDateCount++; continue; }
-        if (f.from && o.order_day_ph < f.from) continue;
-        if (f.to && o.order_day_ph > f.to) continue;
-      }
-      filteredOrders.push(o);
-    }
+      WHERE ${sqlParts.where}
+    `).all(...sqlParts.params);
 
     if (!filteredOrders.length) {
-      return { orders: [], lines: [], missingDateCount, nonCurrencyCount };
+      const empty = { orders: [], lines: [], missingDateCount, nonCurrencyCount, skuFiltered: false, linesByVer: new Map(), goodsByVer: new Map(), sqlParts };
+      if (dKey) lruSet(dataCache, dKey, empty, MAX_DATA_CACHE);
+      return empty;
     }
 
-    // Batch fetch lines in chunks of 400 version IDs to stay well under SQLite variable limit
-    const verIds = filteredOrders.map(o => o.id);
-    const allLines = [];
-    for (let i = 0; i < verIds.length; i += 400) {
-      const slice = verIds.slice(i, i + 400);
-      const ph = slice.map(() => '?').join(',');
-      const rows = db.prepare(`SELECT * FROM ea_lines WHERE version_id IN (${ph})`).all(...slice);
-      for (const r of rows) allLines.push(r);
-    }
+    // Single SQL JOIN fetches all matching lines (replaces hundreds of chunked IN queries)
+    const lineParams = f.sku ? [...sqlParts.params, f.sku] : sqlParts.params;
+    const allLines = db.prepare(`
+      SELECT l.*
+      FROM ea_lines l
+      JOIN ea_orders o ON o.current_version_id = l.version_id
+      JOIN ea_order_versions v ON v.id = o.current_version_id
+      WHERE ${sqlParts.where}${f.sku ? ' AND l.shop_sku = ?' : ''}
+    `).all(...lineParams);
 
-    // If SKU filter is specified, restrict lines to matched SKU and orders to matched orders
+    const { linesByVer, goodsByVer } = indexLines(allLines);
+    let finalOrders = filteredOrders;
+    let skuFiltered = false;
     if (f.sku) {
-      const matchedLines = allLines.filter(l => l.shop_sku === f.sku);
-      const matchedVerIds = new Set(matchedLines.map(l => l.version_id));
-      const matchedOrders = filteredOrders.filter(o => matchedVerIds.has(o.id));
-      return { orders: matchedOrders, lines: matchedLines, missingDateCount, nonCurrencyCount, skuFiltered: true };
+      skuFiltered = true;
+      finalOrders = filteredOrders.filter(o => linesByVer.has(o.id));
     }
 
-    return { orders: filteredOrders, lines: allLines, missingDateCount, nonCurrencyCount, skuFiltered: false };
+    const result = { orders: finalOrders, lines: allLines, missingDateCount, nonCurrencyCount, skuFiltered, linesByVer, goodsByVer, sqlParts };
+    if (dKey) lruSet(dataCache, dKey, result, MAX_DATA_CACHE);
+    return result;
   }
 
-  function computeMetrics(orders, lines, skuFiltered = false) {
+  function computeMetrics(orders, lines, skuFiltered = false, preIdx = null) {
     const orderCount = orders.length;
-    const orderNoOnlyCount = new Set(orders.map(o => o.external_order_id)).size;
     const lineCount = lines.length;
-    const qtyScaled = lines.reduce((s, l) => s + l.qty_scaled, 0);
+    let qtyScaled = 0, goodsCents = 0;
+    for (let i = 0; i < lineCount; i++) {
+      const l = lines[i];
+      qtyScaled += l.qty_scaled;
+      goodsCents += l.subtotal_cents;
+    }
     const qty = round2(qtyScaled / 10000);
-    const goodsCents = lines.reduce((s, l) => s + l.subtotal_cents, 0);
     const goodsSales = round2(goodsCents / 100);
-    const orderAmountCents = orders.reduce((s, o) => s + (o.order_cents != null ? o.order_cents : o.goods_cents), 0);
-    const orderAmount = round2(orderAmountCents / 100);
+    let orderAmountCents = 0;
+    let sellerDiscountCents = 0, platformDiscountCents = 0, sellerVoucherCents = 0, platformVoucherCents = 0, freightCents = 0;
+    const orderNoSet = new Set();
+    const shopSet = new Set();
+    const platSet = new Set();
 
-    // Per-order goods sum (respecting SKU filter if active)
-    const goodsByVer = new Map();
-    const linesByVer = new Map();
-    for (const l of lines) {
-      goodsByVer.set(l.version_id, (goodsByVer.get(l.version_id) || 0) + l.subtotal_cents);
-      if (!linesByVer.has(l.version_id)) linesByVer.set(l.version_id, []);
-      linesByVer.get(l.version_id).push(l);
+    let linesByVer = preIdx?.linesByVer;
+    let goodsByVer = preIdx?.goodsByVer;
+    if (!linesByVer || !goodsByVer) {
+      const built = indexLines(lines);
+      linesByVer = built.linesByVer;
+      goodsByVer = built.goodsByVer;
     }
 
-    const perOrderGoods = orders.map(o => (goodsByVer.get(o.id) || 0) / 100).sort((a, b) => a - b);
-    const medianOrderAmount = perOrderGoods.length ? round2(percentile(perOrderGoods, 0.5)) : null;
-    const aov = orderCount ? round2(goodsSales / orderCount) : null;
-    const unitPrice = qty > 0 ? round2(goodsSales / qty) : null;
-    const avgQtyPerOrder = orderCount ? round2(qty / orderCount) : null;
+    const perOrderGoods = new Float64Array(orderCount);
+    const shipHoursBuf = new Float64Array(orderCount);
+    const completeDaysBuf = new Float64Array(orderCount);
+    let shipLen = 0, completeLen = 0;
+    let shipExcludedMissing = 0, shipExcludedNegative = 0;
+    let completeExcludedMissing = 0, completeExcludedNegative = 0;
 
     let multiSkuOrders = 0, multiLineOrders = 0, multiQtyOrders = 0, unknownSkuOrders = 0;
     let codOrders = 0, prepaidOrders = 0, unknownPayOrders = 0;
 
-    for (const o of orders) {
-      const ls = linesByVer.get(o.id) || [];
-      if (ls.length >= 2) multiLineOrders++;
-      const oQty = ls.reduce((s, l) => s + l.qty_scaled, 0);
-      if (oQty > 10000) multiQtyOrders++;
-      const distinctItems = new Set();
-      let hasBlank = false;
-      for (const l of ls) {
-        const key = l.shop_sku ? (l.shop_sku + (l.variant ? '|' + l.variant : '')) : (l.platform_product_id ? ('PID:' + l.platform_product_id + (l.variant ? '|' + l.variant : '')) : '');
-        if (!key) hasBlank = true; else distinctItems.add(key);
+    const officialBuyers = new Map();
+    const estBuyers = new Map();
+    let officialBuyerOrders = 0, estBuyerOrders = 0, noBuyerOrders = 0;
+
+    for (let i = 0; i < orderCount; i++) {
+      const o = orders[i];
+      orderNoSet.add(o.external_order_id);
+      shopSet.add(o.shop_id);
+      platSet.add(o.platform);
+      orderAmountCents += (o.order_cents != null ? o.order_cents : o.goods_cents);
+      sellerDiscountCents += (o.seller_discount_cents || 0);
+      platformDiscountCents += (o.platform_discount_cents || 0);
+      sellerVoucherCents += (o.seller_voucher_cents || 0);
+      platformVoucherCents += (o.platform_voucher_cents || 0);
+      freightCents += (o.freight_cents || 0);
+
+      const oGoodsCents = goodsByVer.get(o.id) || 0;
+      perOrderGoods[i] = oGoodsCents / 100;
+
+      const ls = linesByVer.get(o.id);
+      if (ls && ls.length === 1) {
+        if (ls[0].qty_scaled > 10000) multiQtyOrders++;
+      } else if (ls && ls.length >= 2) {
+        multiLineOrders++;
+        let oQty = 0;
+        const distinctItems = new Set();
+        let hasBlank = false;
+        for (let j = 0; j < ls.length; j++) {
+          const l = ls[j];
+          oQty += l.qty_scaled;
+          const key = l.shop_sku ? (l.shop_sku + (l.variant ? '|' + l.variant : '')) : (l.platform_product_id ? ('PID:' + l.platform_product_id + (l.variant ? '|' + l.variant : '')) : '');
+          if (!key) hasBlank = true; else distinctItems.add(key);
+        }
+        if (oQty > 10000) multiQtyOrders++;
+        if (distinctItems.size >= 2) multiSkuOrders++;
+        else if (hasBlank) unknownSkuOrders++;
       }
-      if (distinctItems.size >= 2) multiSkuOrders++;
-      else if (hasBlank && ls.length >= 2) unknownSkuOrders++;
 
       if (o.payment_type === 'COD') codOrders++;
       else if (o.payment_type === 'Prepaid') prepaidOrders++;
       else if (o.payment_type === 'unknown') unknownPayOrders++;
-    }
 
-    // Phase 2: Lead times (ship hours: ordered -> shipped; complete days: shipped -> completed)
-    const shipHours = [], completeDays = [];
-    let shipExcludedMissing = 0, shipExcludedNegative = 0;
-    let completeExcludedMissing = 0, completeExcludedNegative = 0;
-    for (const o of orders) {
       if (o.ordered_at != null && o.shipped_at != null) {
         if (o.shipped_at < o.ordered_at) shipExcludedNegative++;
-        else shipHours.push((o.shipped_at - o.ordered_at) / 3600000);
+        else shipHoursBuf[shipLen++] = (o.shipped_at - o.ordered_at) / 3600000;
       } else shipExcludedMissing++;
       if (o.shipped_at != null && o.completed_at != null) {
         if (o.completed_at < o.shipped_at) completeExcludedNegative++;
-        else completeDays.push((o.completed_at - o.shipped_at) / 86400000);
+        else completeDaysBuf[completeLen++] = (o.completed_at - o.shipped_at) / 86400000;
       } else completeExcludedMissing++;
-    }
-    shipHours.sort((a, b) => a - b);
-    completeDays.sort((a, b) => a - b);
 
-    // Phase 2: Buyer & Repeat (strictly separate official account_id vs optional shop_name_est)
-    const officialBuyers = new Map();
-    const estBuyers = new Map();
-    let officialBuyerOrders = 0, estBuyerOrders = 0, noBuyerOrders = 0;
-    for (const o of orders) {
-      const oGoodsCents = goodsByVer.get(o.id) || 0;
       if (o.buyer_token && o.buyer_scope === 'account_id') {
         officialBuyerOrders++;
         const k = o.shop_id + '|' + o.buyer_token;
-        const b = officialBuyers.get(k) || { orders: 0, goodsCents: 0 };
-        b.orders++; b.goodsCents += oGoodsCents;
-        officialBuyers.set(k, b);
+        const b = officialBuyers.get(k);
+        if (b) { b.orders++; b.goodsCents += oGoodsCents; }
+        else officialBuyers.set(k, { orders: 1, goodsCents: oGoodsCents });
       } else if (o.buyer_token && o.buyer_scope === 'shop_name_est') {
         estBuyerOrders++;
         const k = o.shop_id + '|' + o.buyer_token;
-        const b = estBuyers.get(k) || { orders: 0, goodsCents: 0 };
-        b.orders++; b.goodsCents += oGoodsCents;
-        estBuyers.set(k, b);
+        const b = estBuyers.get(k);
+        if (b) { b.orders++; b.goodsCents += oGoodsCents; }
+        else estBuyers.set(k, { orders: 1, goodsCents: oGoodsCents });
       } else {
         noBuyerOrders++;
       }
     }
+
+    const orderNoOnlyCount = orderNoSet.size;
+    const orderAmount = round2(orderAmountCents / 100);
+    if (orderCount > 1) perOrderGoods.sort();
+    const medianOrderAmount = orderCount ? round2(percentile(perOrderGoods, 0.5)) : null;
+    const aov = orderCount ? round2(goodsSales / orderCount) : null;
+    const unitPrice = qty > 0 ? round2(goodsSales / qty) : null;
+    const avgQtyPerOrder = orderCount ? round2(qty / orderCount) : null;
+
+    const shipHours = shipHoursBuf.subarray(0, shipLen);
+    if (shipLen > 1) shipHours.sort();
+    const completeDays = completeDaysBuf.subarray(0, completeLen);
+    if (completeLen > 1) completeDays.sort();
+
     const summarizeBuyers = (map, validOrdCount) => {
       const uniqueBuyers = map.size;
       let repeatBuyers = 0, repeatOrders = 0, repeatCents = 0;
@@ -1319,16 +1433,17 @@ function create(d) {
     let listPriceTotalRaw = 0, validDiscountGoodsCents = 0, validListPriceLines = 0;
     let missingListPriceLines = 0, missingListPriceGoodsCents = 0;
     let belowCostListPriceLines = 0, belowCostListPriceGoodsCents = 0;
-    const lineDiscounts = [];
-    for (const l of lines) {
+    let discPctSum = 0, discPctCount = 0;
+    for (let i = 0; i < lineCount; i++) {
+      const l = lines[i];
       const lp = parseRawDecimal(l.list_price_raw);
-      const q = l.qty_scaled / 10000;
-      const sub = l.subtotal_cents / 100;
       if (lp == null || lp <= 0) {
         missingListPriceLines++;
         missingListPriceGoodsCents += l.subtotal_cents;
         continue;
       }
+      const q = l.qty_scaled / 10000;
+      const sub = l.subtotal_cents / 100;
       const origLine = lp * q;
       if (origLine < sub - 0.005) {
         belowCostListPriceLines++;
@@ -1338,16 +1453,16 @@ function create(d) {
       validListPriceLines++;
       listPriceTotalRaw += origLine;
       validDiscountGoodsCents += l.subtotal_cents;
-      if (origLine > 0) lineDiscounts.push((origLine - sub) / origLine);
+      if (origLine > 0) { discPctSum += (origLine - sub) / origLine; discPctCount++; }
     }
     const listPriceTotal = round2(listPriceTotalRaw);
     const weightedDiscountPct = listPriceTotalRaw > 0 ? round1((listPriceTotalRaw - validDiscountGoodsCents / 100) / listPriceTotalRaw * 100) : null;
-    const simpleAvgDiscountPct = lineDiscounts.length ? round1(lineDiscounts.reduce((a, b) => a + b, 0) / lineDiscounts.length * 100) : null;
-    const sellerDiscountTotal = round2(orders.reduce((s, o) => s + (o.seller_discount_cents || 0), 0) / 100);
-    const platformDiscountTotal = round2(orders.reduce((s, o) => s + (o.platform_discount_cents || 0), 0) / 100);
-    const sellerVoucherTotal = round2(orders.reduce((s, o) => s + (o.seller_voucher_cents || 0), 0) / 100);
-    const platformVoucherTotal = round2(orders.reduce((s, o) => s + (o.platform_voucher_cents || 0), 0) / 100);
-    const freightTotal = round2(orders.reduce((s, o) => s + (o.freight_cents || 0), 0) / 100);
+    const simpleAvgDiscountPct = discPctCount ? round1(discPctSum / discPctCount * 100) : null;
+    const sellerDiscountTotal = round2(sellerDiscountCents / 100);
+    const platformDiscountTotal = round2(platformDiscountCents / 100);
+    const sellerVoucherTotal = round2(sellerVoucherCents / 100);
+    const platformVoucherTotal = round2(platformVoucherCents / 100);
+    const freightTotal = round2(freightCents / 100);
 
     return {
       goodsSales,
@@ -1372,8 +1487,8 @@ function create(d) {
       codRate: orderCount ? round1(codOrders / orderCount * 100) : null,
       prepaidOrders,
       unknownPayOrders,
-      activeShops: new Set(orders.map(o => o.shop_id)).size,
-      activePlatforms: new Set(orders.map(o => o.platform)).size,
+      activeShops: shopSet.size,
+      activePlatforms: platSet.size,
       // Phase 2 lead times
       shipHoursP50: shipHours.length ? round2(percentile(shipHours, 0.5)) : null,
       shipHoursP90: shipHours.length ? round2(percentile(shipHours, 0.9)) : null,
@@ -1960,8 +2075,23 @@ function create(d) {
     };
   }
 
-  function fetchParcelsByVersion(verIds) {
+  function fetchParcelsByVersion(verIds, sqlParts = null) {
     const map = new Map();
+    if (sqlParts) {
+      const rows = db.prepare(`
+        SELECT p.*
+        FROM ea_parcels p
+        JOIN ea_orders o ON o.current_version_id = p.version_id
+        JOIN ea_order_versions v ON v.id = o.current_version_id
+        WHERE ${sqlParts.where}
+      `).all(...sqlParts.params);
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        let arr = map.get(r.version_id);
+        if (arr) arr.push(r); else map.set(r.version_id, [r]);
+      }
+      return map;
+    }
     for (let i = 0; i < verIds.length; i += 400) {
       const slice = verIds.slice(i, i + 400);
       const ph = slice.map(() => '?').join(',');
@@ -1976,6 +2106,8 @@ function create(d) {
 
   function buildReportView(page, f, data, settings) {
     const { orders, lines, missingDateCount, nonCurrencyCount, skuFiltered } = data;
+    const preIdx = (data.linesByVer && data.goodsByVer) ? data : indexLines(lines);
+    const { linesByVer, goodsByVer } = preIdx;
     const dictVer = f.dictVersion || settings.mapping_version || 1;
     const baseMeta = {
       dataRevision: settings.data_revision,
@@ -1989,34 +2121,30 @@ function create(d) {
     };
 
     if (page === 'overview') {
-      const m = computeMetrics(orders, lines, skuFiltered);
+      const m = computeMetrics(orders, lines, skuFiltered, preIdx);
       return { page, meta: baseMeta, summary: m };
     }
 
     if (page === 'platforms') {
-      const total = computeMetrics(orders, lines, skuFiltered);
+      const total = computeMetrics(orders, lines, skuFiltered, preIdx);
       const totalGoodsCents = total.goodsCents;
       const byPlatform = new Map();
-      const linesByVer = new Map();
-      for (const l of lines) {
-        if (!linesByVer.has(l.version_id)) linesByVer.set(l.version_id, []);
-        linesByVer.get(l.version_id).push(l);
-      }
-      for (const o of orders) {
-        if (!byPlatform.has(o.platform)) byPlatform.set(o.platform, { platform: o.platform, orders: [], lines: [], shops: new Map() });
-        const pg = byPlatform.get(o.platform);
+      for (let i = 0; i < orders.length; i++) {
+        const o = orders[i];
+        let pg = byPlatform.get(o.platform);
+        if (!pg) { pg = { platform: o.platform, orders: [], lines: [], shops: new Map() }; byPlatform.set(o.platform, pg); }
         const oLines = linesByVer.get(o.id) || [];
         pg.orders.push(o);
-        for (const l of oLines) pg.lines.push(l);
-        if (!pg.shops.has(o.shop_id)) pg.shops.set(o.shop_id, { shopId: o.shop_id, shopName: o.shop_name, platform: o.platform, orders: [], lines: [] });
-        const sg = pg.shops.get(o.shop_id);
+        for (let j = 0; j < oLines.length; j++) pg.lines.push(oLines[j]);
+        let sg = pg.shops.get(o.shop_id);
+        if (!sg) { sg = { shopId: o.shop_id, shopName: o.shop_name, platform: o.platform, orders: [], lines: [] }; pg.shops.set(o.shop_id, sg); }
         sg.orders.push(o);
-        for (const l of oLines) sg.lines.push(l);
+        for (let j = 0; j < oLines.length; j++) sg.lines.push(oLines[j]);
       }
       const platforms = [...byPlatform.values()].map(pg => {
-        const pm = computeMetrics(pg.orders, pg.lines, skuFiltered);
+        const pm = computeMetrics(pg.orders, pg.lines, skuFiltered, preIdx);
         const shops = [...pg.shops.values()].map(sg => {
-          const sm = computeMetrics(sg.orders, sg.lines, skuFiltered);
+          const sm = computeMetrics(sg.orders, sg.lines, skuFiltered, preIdx);
           return {
             shopId: sg.shopId,
             shopName: sg.shopName,
@@ -2038,41 +2166,48 @@ function create(d) {
 
     if (page === 'trends') {
       const coveredDays = getCoveredDaysSet(f.shopIds);
-      const linesByVer = new Map();
-      for (const l of lines) {
-        if (!linesByVer.has(l.version_id)) linesByVer.set(l.version_id, []);
-        linesByVer.get(l.version_id).push(l);
-      }
       const buckets = new Map();
-      let noDateOrders = 0, noDateGoodsCents = 0;
-      for (const o of orders) {
-        const oLines = linesByVer.get(o.id) || [];
-        if (!o.order_day_ph) {
+      let noDateOrders = 0, noDateGoodsCents = 0, maxOrderDay = '';
+      for (let i = 0; i < orders.length; i++) {
+        const o = orders[i];
+        const oLines = linesByVer.get(o.id);
+        let oGoods = 0, oQtyScaled = 0;
+        if (oLines) {
+          for (let j = 0; j < oLines.length; j++) {
+            oGoods += oLines[j].subtotal_cents;
+            oQtyScaled += oLines[j].qty_scaled;
+          }
+        }
+        const day = o.order_day_ph;
+        if (!day) {
           noDateOrders++;
-          noDateGoodsCents += oLines.reduce((s, l) => s + l.subtotal_cents, 0);
+          noDateGoodsCents += oGoods;
           continue;
         }
+        if (day > maxOrderDay) maxOrderDay = day;
         let key, startDate, endDate;
         if (f.granularity === 'month') {
-          key = o.order_day_ph.slice(0, 7);
+          key = day.slice(0, 7);
           const [y, m] = key.split('-').map(Number);
           startDate = `${key}-01`;
           const lastD = new Date(Date.UTC(y, m, 0)).getUTCDate();
           endDate = `${key}-${String(lastD).padStart(2, '0')}`;
         } else {
-          startDate = mondayOf(o.order_day_ph);
+          startDate = mondayOf(day);
           endDate = addDays(startDate, 6);
           key = `${startDate}~${endDate}`;
         }
-        if (!buckets.has(key)) buckets.set(key, { key, startDate, endDate, orders: [], lines: [], activeDaySet: new Set() });
-        const bk = buckets.get(key);
-        bk.orders.push(o);
-        bk.activeDaySet.add(o.order_day_ph);
-        for (const l of oLines) bk.lines.push(l);
+        let bk = buckets.get(key);
+        if (!bk) { bk = { key, startDate, endDate, orders: 0, qtyScaled: 0, goodsCents: 0, activeDaySet: new Set() }; buckets.set(key, bk); }
+        bk.orders++;
+        bk.qtyScaled += oQtyScaled;
+        bk.goodsCents += oGoods;
+        bk.activeDaySet.add(day);
       }
-      const maxOrderDay = orders.map(o => o.order_day_ph).filter(Boolean).sort().pop() || '';
       const rows = [...buckets.values()].sort((a, b) => a.startDate.localeCompare(b.startDate)).map((bk, idx, arr) => {
-        const m = computeMetrics(bk.orders, bk.lines, skuFiltered);
+        const goodsSales = round2(bk.goodsCents / 100);
+        const qty = round2(bk.qtyScaled / 10000);
+        const aov = bk.orders ? round2(goodsSales / bk.orders) : null;
         const totalCalDays = daysBetweenInclusive(bk.startDate, bk.endDate);
         let coveredCount = 0;
         if (coveredDays.size) {
@@ -2082,16 +2217,16 @@ function create(d) {
         }
         const isLast = idx === arr.length - 1;
         const incomplete = (coveredDays.size > 0 && coveredCount < totalCalDays) || (isLast && maxOrderDay && maxOrderDay < bk.endDate);
-        const dailyAvg = coveredCount > 0 ? round2(m.goodsSales / coveredCount) : null;
+        const dailyAvg = coveredCount > 0 ? round2(goodsSales / coveredCount) : null;
         return {
           periodKey: bk.key,
           startDate: bk.startDate,
           endDate: bk.endDate,
-          orders: m.orders,
-          qty: m.qty,
-          goodsSales: m.goodsSales,
-          goodsCents: m.goodsCents,
-          aov: m.aov,
+          orders: bk.orders,
+          qty,
+          goodsSales,
+          goodsCents: bk.goodsCents,
+          aov,
           activeDays: bk.activeDaySet.size,
           coveredDays: coveredCount,
           calendarDays: totalCalDays,
@@ -2267,13 +2402,8 @@ function create(d) {
 
     if (page === 'fulfillment') {
       const dictLog = f.mode === 'normalized' ? loadDictLookup('logistics', dictVer) : null;
-      const linesByVer = new Map();
-      for (const l of lines) {
-        if (!linesByVer.has(l.version_id)) linesByVer.set(l.version_id, []);
-        linesByVer.get(l.version_id).push(l);
-      }
-      const parcelsByVer = fetchParcelsByVersion(orders.map(o => o.id));
-      const overall = computeMetrics(orders, lines, skuFiltered);
+      const parcelsByVer = fetchParcelsByVersion(orders.map(o => o.id), data.sqlParts || null);
+      const overall = computeMetrics(orders, lines, skuFiltered, preIdx);
       const totalGoodsCents = overall.goodsCents;
 
       // 1. Platform fulfillment summary
@@ -2322,7 +2452,7 @@ function create(d) {
       }
 
       const platforms = [...byPlat.values()].map(pg => {
-        const m = computeMetrics(pg.orders, pg.lines, skuFiltered);
+        const m = computeMetrics(pg.orders, pg.lines, skuFiltered, preIdx);
         return {
           platform: pg.platform, orders: m.orders, goodsSales: m.goodsSales, codRate: m.codRate,
           shipHoursP50: m.shipHoursP50, shipHoursP90: m.shipHoursP90, shipValidOrders: m.shipValidOrders,
@@ -2333,7 +2463,7 @@ function create(d) {
       }).sort((a, b) => b.orders - a.orders);
 
       const logistics = [...byService.values()].map(sg => {
-        const m = computeMetrics(sg.orders, sg.lines, skuFiltered);
+        const m = computeMetrics(sg.orders, sg.lines, skuFiltered, preIdx);
         return {
           service: sg.service, orders: m.orders, parcels: sg.parcelCount, goodsSales: m.goodsSales, goodsCents: m.goodsCents,
           orderSharePct: orders.length ? round1(m.orders / orders.length * 100) : null,
@@ -2426,9 +2556,15 @@ function create(d) {
     const page = ctx.params.page;
     if (!['overview', 'platforms', 'trends', 'top50', 'categories', 'regions', 'fulfillment'].includes(page)) fail('不支持的报表视图：' + page, 404);
     const settings = ensureSettings();
+    const revKey = syncCacheRevision(settings);
     const f = parseFilters(ctx, ctx.query);
-    const data = queryFilteredData(f);
-    return buildReportView(page, f, data, settings);
+    const rKey = `${revKey}|${page}|${f.shopIds.join(',')}|${f.platform}|${f.from}|${f.to}|${f.status}|${f.currency}|${f.batchId}|${f.sku}|${f.granularity}|${f.mode}|${f.dictVersion || ''}`;
+    const cached = lruGet(reportCache, rKey);
+    if (cached) return cached;
+    const data = queryFilteredData(f, settings);
+    const out = buildReportView(page, f, data, settings);
+    lruSet(reportCache, rKey, out, MAX_REPORT_CACHE);
+    return out;
   });
 
   // ---------- Phase 3: Full Reconciliation ----------
@@ -2436,7 +2572,7 @@ function create(d) {
     requirePerm(ctx, 'ea.view');
     const settings = ensureSettings();
     const f = parseFilters(ctx, ctx.query);
-    const data = queryFilteredData(f);
+    const data = queryFilteredData(f, settings);
 
     // 1. DB-level line sum vs order_versions.goods_cents check
     const lineMismatches = db.prepare(`
@@ -2502,7 +2638,7 @@ function create(d) {
       if (b[k] != null && b[k] !== '') q.set(k, String(b[k]));
     }
     const f = parseFilters(ctx, q);
-    const data = queryFilteredData(f);
+    const data = queryFilteredData(f, settings);
 
     const ov = buildReportView('overview', f, data, settings);
     const pl = buildReportView('platforms', f, data, settings);
