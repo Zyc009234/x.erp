@@ -4340,13 +4340,13 @@ const PRINT_ONLY = {a4l:['A4 横向', '297mm 210mm', 0]};
 /* ---------- 单据打印：入库 / 出库 / 调拨 / 销售 / 采购 / 费用报销单共用一套排版，样式在 系统设置 → 打印模板 里调整 ---------- */
 const SLIP_COLS = {idx:'序号', img:'商品图片', sku:'商品编码', barcode:'条码', name:'商品名称', color:'颜色', brand:'品牌', spec:'规格型号', unit:'单位', qty:'数量', price:'单价', amount:'金额', category:'类别', batch:'批次', regNo:'注册证号', regHolder:'注册人', manufacturer:'生产厂家', expiry:'失效日期', note:'备注'};
 const PRINT_FONTS = {song:"'SimSun','Songti SC','Microsoft YaHei',serif", simhei:"'SimHei','Heiti SC','Microsoft YaHei',sans-serif", hei:"'Microsoft YaHei','PingFang SC',sans-serif", kai:"'KaiTi','STKaiti',serif"};
-const SLIP_META = {no:'单号', type:'类型', date:'日期', party:'往来单位', contact:'联系人', address:'地址', wh:'仓库', handler:'经手人', express:'快递', project:'项目', applicant:'报销人', dept:'部门'};
+const SLIP_META = {no:'单号', type:'类型', date:'日期', expectedDate:'预计到货日期', party:'往来单位', contact:'联系人', address:'地址', wh:'仓库', handler:'经手人', express:'快递', project:'项目', applicant:'报销人', dept:'部门'};
 const SLIP_KINDS = {
   in:{name:'入库单', meta:['no', 'type', 'date', 'party', 'project', 'wh', 'handler'], party:'供货单位', signs:'制单，经手，仓管，送货人'},
   out:{name:'出库单', meta:['no', 'type', 'date', 'party', 'project', 'address', 'express', 'wh', 'handler'], party:'领用 / 收货单位', signs:'制单，经手，仓管，领用 / 收货人'},
   transfer:{name:'调拨单', meta:['no', 'date', 'wh', 'handler'], signs:'制单，调出仓管，调入仓管，经手', price:'成本单价', amount:'成本金额'},
   sales:{name:'销售单', meta:['no', 'date', 'party', 'contact', 'address', 'wh', 'express'], party:'客户', signs:'制单，审核，发货，客户签收'},
-  purchase:{name:'采购单', meta:['no', 'date', 'party', 'contact', 'wh'], party:'供应商', signs:'制单，审核，收货'},
+  purchase:{name:'采购单', meta:['no', 'date', 'expectedDate', 'party', 'contact', 'wh'], party:'供应商', signs:'制单，审核，收货'},
   salesReturn:{name:'销售退货单', meta:['no', 'date', 'party', 'contact', 'wh'], party:'客户', signs:'制单，审核，收货，客户'},
   purchaseReturn:{name:'采购退货单', meta:['no', 'date', 'party', 'contact', 'address', 'wh'], party:'供应商', signs:'制单，审核，发货，供应商签收'},
   eng:{name:'工程结算单', meta:['no','project','type','date','party','contact','address','wh','handler'], party:'客户', signs:'制单，经手，客户签收', allowedCols:['idx','category','name','spec','sku','unit','qty','price','amount','note']},
@@ -4358,7 +4358,7 @@ const colLabel = (K, c) => c.label || (c.k === 'price' && K.price) || (c.k === '
 // 当前生效的模板（可传指定模板 id）：保存过的设置 + 默认值；以后新增的列补在后面（默认不打印）
 const PP_FREE_FIELDS = [
   { group: '单据信息', items: [
-    ['order.no', '单据编号 (NO.)'], ['order.date', '单据日期'], ['order.pageNo', '页码 (如 1/2)'], ['order.creator', '制单人'],
+    ['order.no', '单据编号 (NO.)'], ['order.date', '单据日期'], ['order.expectedDate', '预计到货日期'], ['order.pageNo', '页码 (如 1/2)'], ['order.creator', '制单人'],
     ['order.approver', '审核人'], ['order.handler', '经手人'], ['order.wh', '仓库'],
     ['order.express', '快递/物流单号'], ['order.project', '项目'], ['order.remark', '单据备注']
   ]},
@@ -4395,6 +4395,7 @@ function buildFreeBoxCtx(kind, o, d, amt, showMoney) {
     order: {
       no: metaVal('no') || o.no || '',
       date: metaVal('date') || o.date || '',
+      expectedDate: metaVal('expectedDate') || o.expectedDate || '',
       pageNo: o._pageText || '1/1',
       creator: d.creator || '',
       approver: d.approver || '',
@@ -4439,8 +4440,9 @@ function resolveFreeBox(box, bctx) {
 function slipTpl(kind, tplId) {
   const K = SLIP_KINDS[kind], activeId = (db.settings.printTplActive || {})[kind] || '';
   const colKeys = K.allowedCols || Object.keys(SLIP_COLS).filter(k => k !== 'category');
+  const activeEntry = activeId ? ((db.settings.printTplList || {})[kind] || []).find(x => x.id === activeId) : null;
   const t = tplId === undefined || tplId === activeId
-    ? ((db.settings.printTpl || {})[kind] || {})
+    ? (activeEntry?.tpl || (db.settings.printTpl || {})[kind] || {})
     : (tplId ? (((db.settings.printTplList || {})[kind] || []).find(x => x.id === tplId)?.tpl || {}) : {});
   const saved = (t.cols || []).filter(c => colKeys.includes(c.k) || isCustomPrintCol(c.k));
   const cols = saved.length ? [...saved, ...colKeys.filter(k => !saved.some(c => c.k === k)).map(k => ({k, label:'', on:false}))]
@@ -4489,6 +4491,7 @@ function slipData(kind, o, showMoney = true) {
     const repairItems = [
       ...(o.parts || []).map(i => ({ p: { sku: '', barcode: '', name: i.name || (byId(db.products, i.productId) || {}).name || i.productId, spec: '' }, category: '配件', unit: i.unit || '个', qty: +(i.uqty ?? i.qty) || 0, price: +i.price || 0, amount: +i.amount || 0, note: i.warranty || '', batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' })),
       ...(o.serviceItems || []).map(i => ({ p: { sku: '', barcode: '', name: i.name || '', spec: '' }, category: '维修项', unit: '项', qty: 1, price: +i.amount || 0, amount: +i.amount || 0, note: [i.warranty, i.note].filter(Boolean).join(' · '), batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' })),
+      ...(o.repairItems || []).map(i => ({ p: { sku: '', barcode: '', name: i.name || '', spec: i.serialNo ? 'SN:' + i.serialNo : '' }, category: '维修内容', unit: '项', qty: 1, price: +(i.fee ?? i.amount) || 0, amount: +(i.fee ?? i.amount) || 0, note: [i.fault, i.process, i.warranty].filter(Boolean).join(' · '), batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' })),
       ...(o.laborFee > 0 ? [{ p: { sku: '', barcode: '', name: '工时费', spec: '' }, category: '工时', unit: '项', qty: 1, price: +o.laborFee, amount: +o.laborFee, note: '', batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' }] : []),
       ...(o.otherFee > 0 ? [{ p: { sku: '', barcode: '', name: '其他费用', spec: '' }, category: '杂费', unit: '项', qty: 1, price: +o.otherFee, amount: +o.otherFee, note: '', batch: '', regNo: '', regHolder: '', manufacturer: '', expiry: '' }] : [])
     ];
@@ -4508,7 +4511,7 @@ function slipData(kind, o, showMoney = true) {
     items:o.items.map(i => row(i, (i.cost || 0) * (i.rate || 1))), creator:o.creator, handler:o.handler, remark:o.remark, voided, stamp};
   if (ORD[kind]) {
     const C = ORD[kind], party = o._party || partyById(C.party, o[C.partyKey]) || {};
-    return {meta:{no:o.no, date:o.date, party:[K.party, party.name || ''], contact:kind === 'sales' && o.receiver ? [o.receiver.name, o.receiver.phone].filter(Boolean).join(' ') : [party.contact, party.phone].filter(Boolean).join(' '), address:kind === 'sales' ? (o.address || party.address || '') : (party.address || ''), wh:o.wh && multiWh() ? whName(o.wh) : '', express:kind === 'sales' ? shipText('sales', o.id) : ''},
+    return {meta:{no:o.no, date:o.date, ...(kind === 'purchase' ? { expectedDate: o.expectedDate || '' } : {}), party:[K.party, party.name || ''], contact:kind === 'sales' && o.receiver ? [o.receiver.name, o.receiver.phone].filter(Boolean).join(' ') : [party.contact, party.phone].filter(Boolean).join(' '), address:kind === 'sales' ? (o.address || party.address || '') : (party.address || ''), wh:o.wh && multiWh() ? whName(o.wh) : '', express:kind === 'sales' ? shipText('sales', o.id) : ''},
       items:o.items.map(i => row(i, linePrice(i))), creator:o.creator, handler:'', approver:o.approver || '', remark:[o.remark, showMoney !== false && o.taxSummary && o.taxSummary.netCents != null && o.taxSummary.taxCents != null && ('价税合计 '+money(o.taxSummary.grossCents/100)+'；未税 '+money(o.taxSummary.netCents/100)+'；税额 '+money(o.taxSummary.taxCents/100))].filter(Boolean).join('；'), voided:o.status === '已作废' ? '作废：' : '', stamp:o.status === '已作废' ? '作废' : '', discount:o.discount || 0, shippingFee:o.shippingFee || 0};
   }
   return {meta:{no:o.no, type:o.type, date:o.date, party:[K.party, o.party || ''], project:o.project || '', wh:multiWh() || (o.wh && o.wh !== META.defaultWh) ? whName(o.wh) : '', handler:o.handler,
@@ -9157,7 +9160,7 @@ function labelStyle(tpl) { const [, w, h] = LABELS[tpl], sheet = tpl === 'a4', f
       .lb-co{font-size:${(6.5 * fs).toFixed(1)}pt;color:#333;${tc}white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lb-name{font-size:${(9 * fs).toFixed(1)}pt;font-weight:700;${tc}line-height:${is4020 ? '1.22' : '1.15'};max-height:${is4020 ? '1.3em' : (compact ? '1.2em' : '2.3em')};${is4020 ? 'white-space:nowrap;text-overflow:ellipsis;' : ''}overflow:hidden}.lb-spec{font-size:${(7 * fs).toFixed(1)}pt;${tc}white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .lb-price{font-size:${(11 * fs).toFixed(1)}pt;font-weight:800;${tc}line-height:1.1}.lb-price small{font-size:.6em;font-weight:400}.lb-bar svg{width:100%;height:100%}.lb-bar{height:${barH.toFixed(1)}mm;flex-shrink:0;margin-top:${compact ? '0.4mm' : '1mm'};display:flex;align-items:center;justify-content:center}.lb-code{font:${(7 * fs).toFixed(1)}pt/${is4020 ? '1.15' : '1'} Consolas,monospace;text-align:center;letter-spacing:.5px;${is4020 ? 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;' : ''}}
       .lb-meta{font-size:${(6 * fs).toFixed(1)}pt;color:#222;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-      ${sheet ? '.sheet{display:grid;grid-template-columns:repeat(3,70mm);grid-auto-rows:37mm;width:210mm}.sheet .lb{border:0}' : ''}`; }
+      ${sheet ? '.sheet{display:grid;grid-template-columns:repeat(3,70mm);grid-auto-rows:37mm;width:210mm}.sheet .lb{border:0}.sheet-page{display:grid;grid-template-columns:repeat(3,70mm);grid-template-rows:repeat(8,37mm);width:210mm;height:296mm;padding-top:0.5mm;overflow:hidden;page-break-after:always;break-after:page}.sheet-page:last-child{page-break-after:auto;break-after:auto}.sheet-page .lb{width:70mm;height:37mm;border:0;break-inside:avoid;page-break-inside:avoid}' : ''}`; }
 
 function prodVariantModal() {
   formModal({
@@ -9268,9 +9271,17 @@ function labelOpen() {
   $('#lbStock').onclick=()=>{for(const x of labels)x.n=Math.max(0,Math.floor((x.p.stock||0)/(x.u?.rate||1)));page();};
   const doPrint = (o, ps) => {
     prefs.label = o; LS.set('prefs', prefs);
-    const labels = ps.flatMap(x => Array(x.n).fill(labelHtml(x.p, o, x.u))).join('');
+    const items = ps.flatMap(x => Array(x.n).fill(labelHtml(x.p, o, x.u)));
     const [, w, h] = LABELS[o.tpl], sheet = o.tpl === 'a4';
-    printLabels(`<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0}@page{size:${sheet ? 'A4 portrait' : w + 'mm ' + h + 'mm'};margin:${sheet ? '10mm 0 0 0' : '0'}}${labelStyle(o.tpl)}</style>${sheet ? `<div class="sheet">${labels}</div>` : labels}`);
+    let bodyHtml;
+    if (sheet) {
+      const pages = [];
+      for (let i = 0; i < items.length; i += 24) pages.push(`<div class="sheet-page">${items.slice(i, i + 24).join('')}</div>`);
+      bodyHtml = pages.join('');
+    } else {
+      bodyHtml = items.join('');
+    }
+    printLabels(`<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0}@page{size:${sheet ? 'A4 portrait' : w + 'mm ' + h + 'mm'};margin:0}${labelStyle(o.tpl)}</style>${bodyHtml}`);
   };
   $('#lbGo').onclick = () => {
     const o = opts(), ps = picks(), total = sum(ps, x => x.n);
@@ -16165,11 +16176,15 @@ function fmtRepairTime(t) {
   if (Number.isNaN(d.getTime())) return String(t).slice(0, 16).replace('T', ' ');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
-function printRepairSlip(o) {
-  const hasCustomTpl = !!((db.settings && db.settings.printTpl && db.settings.printTpl.repair) || ((db.settings && db.settings.printTplActive && db.settings.printTplActive.repair)));
+function printRepairSlip(o, tplId) {
+  const activeId = (db.settings && db.settings.printTplActive && db.settings.printTplActive.repair) || '';
+  const useTplId = tplId !== undefined ? tplId : activeId;
+  const tplList = (db.settings && db.settings.printTplList && db.settings.printTplList.repair) || [];
+  const chosenEntry = useTplId ? tplList.find(x => x.id === useTplId) : null;
+  const hasCustomTpl = !!(chosenEntry?.tpl || (tplId === undefined && db.settings && db.settings.printTpl && db.settings.printTpl.repair) || (useTplId && useTplId === activeId && db.settings && db.settings.printTpl && db.settings.printTpl.repair));
   if (hasCustomTpl) {
-    const tpl = slipTpl('repair'), paper = tpl.paper || prefs.paper || 'a4';
-    printFrame('维修工单 ' + o.no, slipPagesHtml('repair', o, { showMoney: true, minRows: PAPERS[paper]?.[2] || 0, tpl, paper }), paper, tpl);
+    const tpl = slipTpl('repair', useTplId || undefined), paper = tpl.paper || prefs.paper || 'a4';
+    printFrame('维修工单 ' + o.no, slipPagesHtml('repair', o, { showMoney: true, minRows: PAPERS[paper]?.[2] || 0, tpl, paper, foot: printFoot('repair', 0, tpl) }), paper, tpl);
     return;
   }
   const comp = (db.settings && db.settings.company) || 'x.erp';
@@ -16239,6 +16254,7 @@ function repairView(id) {
   </div>
   <div class="m-foot">
     ${o.status !== '已作废' && unpaid > 0.001 ? `<button class="btn primary" id="rpPayBtn" style="margin-right:auto">登记收款（待收 ${money(unpaid)}）</button>` : '<span style="margin-right:auto"></span>'}
+    ${tplPickHtml('repair', 'rpTplPick')}
     <button class="btn" id="rpPrintBtn">${ic('printer')}打印工单</button>
     ${o.shareToken ? `<button class="btn" id="rpShareBtn">分享客户进度</button>` : ''}
     ${o.status !== '已作废' && !(o.paid > 0) && !isDone ? `<button class="btn danger-text" id="rpVoidBtn">作废工单</button>` : ''}
@@ -16310,7 +16326,7 @@ function repairView(id) {
   if ($('#rpDelBtn')) $('#rpDelBtn').onclick = () => formModal({ title: '审核删除维修工单 · ' + esc(o.no), fields: [{ n: 'reason', l: '删除原因', req: 1, span: 1 }], okText: '确认审核删除', onSubmit: v => mutate('DELETE', '/api/repairs/' + o.id, v, '维修工单已审核删除') });
   if ($('#rpSaveUpd')) $('#rpSaveUpd').onclick = () => mutate('PUT', '/api/repairs/' + o.id, buildUpd($('#rpSt').value), '维修工单已更新').then(r => { if (r) repairView(o.id, approvedEditReason); });
   if ($('#rpNextSt')) $('#rpNextSt').onclick = () => mutate('PUT', '/api/repairs/' + o.id, buildUpd(nextSt), '工单已流转至 ' + nextSt).then(r => { if (r) repairView(o.id); });
-  if ($('#rpPrintBtn')) $('#rpPrintBtn').onclick = () => printRepairSlip(o);
+  if ($('#rpPrintBtn')) $('#rpPrintBtn').onclick = () => printRepairSlip(o, $('#rpTplPick')?.value);
   if ($('#rpShareBtn')) $('#rpShareBtn').onclick = async () => {
     const comp = (db.settings && db.settings.company) || 'x.erp';
     const url = location.origin + '/api/public/repair/' + encodeURIComponent(o.shareToken);
@@ -18863,7 +18879,7 @@ function printTplPage(body) {
   const rawSample = sampleDoc(kind);
   const sample = kind === 'expense' || kind==='eng' || kind==='repair'
     ? { ...rawSample, no: '示例单号', date: today() }
-    : { ...rawSample, no: '示例单号', date: today(), remark: '测试打印样张', party: '张三', _party: { name: '张三', contact: '138 0000 0000', address: '广东省深圳市南山区示例路 1 号' },
+    : { ...rawSample, no: '示例单号', date: today(), ...(kind === 'purchase' ? { expectedDate: rawSample.expectedDate || today() } : {}), remark: '测试打印样张', party: '张三', _party: { name: '张三', contact: '138 0000 0000', address: '广东省深圳市南山区示例路 1 号' },
         items: (Array.isArray(rawSample.items) && rawSample.items.length ? rawSample.items : [{ qty: 2, price: 10, cost: 6, note: '' }]).map(shortItem) };
   const saved = db.settings.printTpl || {};
   const tplList = (db.settings.printTplList || {})[kind] || [];
