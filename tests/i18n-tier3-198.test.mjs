@@ -72,8 +72,9 @@ test('#198 P2-11: audit-cited phrases translate as natural whole phrases in EN/Z
 });
 
 test('payRedo route regression: uses plural /api/orders/:kind/:id/pays/:fid and live DELETE returns 200', async t => {
-  assert.match(html, /payRedo:[\s\S]*DELETE', `\/api\/orders\/\$\{kind\}\/\$\{oid\}\/pays\/\$\{fid\}`/);
+  assert.match(html, /payRedo:[\s\S]*DELETE', `\/api\/orders\/\$\{kind\}\/\$\{oid\}\/pays\/\$\{fid\}`[\s\S]*orderAct\('pay', kind, oid\)/);
   assert.doesNotMatch(html, /payRedo:[\s\S]*\/pay\/\$\{fid\}`/);
+  assert.doesNotMatch(html, /payRedo:[\s\S]*orderPay\(/);
   const h = await start();
   t.after(() => h.close());
   await h.ok('PUT', '/api/settings', { modules: ['inventory', 'products', 'sales', 'purchase', 'parties', 'finance'], docApprove: { in: false, out: false } });
