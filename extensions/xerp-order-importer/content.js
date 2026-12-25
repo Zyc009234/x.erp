@@ -3,6 +3,7 @@
   function detectPlatform(host) {
     if (/taobao\.com|tmall\.com/i.test(host)) return 'taobao';
     if (/pinduoduo\.com|yangkeduo\.com/i.test(host)) return 'pdd';
+    if (/(?:^|\.)bigseller\.com$/i.test(host)) return 'bigseller';
     return '';
   }
 
@@ -72,7 +73,11 @@
 
   window.__XERP_EXTRACT_ORDERS__ = function () {
     const platform = detectPlatform(location.hostname);
-    if (!platform) return { platform: '', orders: [], error: '当前页面不是淘宝卖家中心或拼多多商家后台' };
+    if (!platform) return { platform: '', orders: [], error: '当前页面不是淘宝卖家中心、拼多多商家后台或 BigSeller 后台' };
+    if (platform === 'bigseller') {
+      if (window.__XERP_BIGSELLER_PARSER__) return window.__XERP_BIGSELLER_PARSER__.extractBigSellerPage(document, location);
+      return { platform: 'bigseller', orders: [], needsDomSample: true, error: 'BigSeller 解析模块未加载，请刷新重试或改用文件导入' };
+    }
     const orders = platform === 'taobao' ? extractTaobao() : extractPdd();
     return { platform, orders };
   };

@@ -1,5 +1,13 @@
 # x.erp 浏览器插件（淘宝/拼多多订单导入 + 1688 价格自动采价）
 
+## BigSeller 订单导入（v1.2.0 框架版）
+- **状态说明**：当前尚未收到真实 BigSeller 订单列表页 HTML/DOM 样例，插件内 `bigseller-parser.js` 为通用启发式解析框架，已在 `manifest.json` 开通 `https://*.bigseller.com/*` 权限并接入插件抓取与推送流程。
+- **使用方式**：
+  1. 在 BigSeller 后台订单列表页点击「抓取当前页订单」；若命中通用选择器会弹出订单预览一键推送。
+  2. 若实时 DOM 未命中，插件会提示 `needsDomSample` 并提供「BigSeller 粘贴 CSV/TSV 兜底导入」文本框（直接复制导出表带表头内容即可解析预览推送）。
+  3. 也可直接使用 x.erp 网页端内置「电商订单导入 → Excel/CSV 导入」完成 BigSeller 订单导入。
+- **待补充样例**：拿到真实 BigSeller 订单列表页（脱敏后）HTML 片段或导出表表头样例后，只需调整 `bigseller-parser.js` 中的选择器即可精准一键抓取。
+
 ## 安装方式（Chrome / Edge）
 1. 打开 `chrome://extensions/`（或 `edge://extensions/`），开启右上角「开发者模式」。
 2. 点击「加载已解压的扩展程序」，选择本目录 `extensions/xerp-order-importer`。

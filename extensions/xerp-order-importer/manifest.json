@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "x.erp 电商助手（订单导入 + 1688 价格采价）",
-  "version": "1.1.0",
-  "description": "淘宝/拼多多订单一键导入 + 1688 商品页登录态自动读价回推与一键批量刷新报价，复用 x.erp 可吊销插件令牌。",
+  "version": "1.2.0",
+  "description": "淘宝/拼多多/BigSeller 订单一键导入（BigSeller 为通用框架，待实页 DOM 样例校准）+ 1688 商品页登录态自动读价回推。",
   "permissions": ["activeTab", "storage", "scripting", "tabs"],
   "host_permissions": [
     "https://*.taobao.com/*",
     "https://*.tmall.com/*",
     "https://*.pinduoduo.com/*",
     "https://*.yangkeduo.com/*",
+    "https://*.bigseller.com/*",
     "https://*.1688.com/*",
     "http://*/*",
     "https://*/*"

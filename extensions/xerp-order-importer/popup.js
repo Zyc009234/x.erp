@@ -53,32 +53,72 @@ $('#saveBtn').onclick = () => {
   });
 };
 
+function clearScrapedPreview() {
+  scrapedPlatform = '';
+  scrapedOrders = [];
+  const tb = $('#previewTbl tbody');
+  if (tb) tb.innerHTML = '';
+  if ($('#previewCard')) $('#previewCard').style.display = 'none';
+  if ($('#pushBtn')) $('#pushBtn').disabled = true;
+}
+
+function renderScrapedPreview(titlePrefix) {
+  $('#previewCard').style.display = '';
+  $('#previewTitle').textContent = `${titlePrefix}（${scrapedOrders.length} 单）`;
+  const tb = $('#previewTbl tbody');
+  tb.innerHTML = scrapedOrders.map((o, i) => {
+    const canAuto = !o.cancelled && !(o.errors && o.errors.length) && !o.priceNeedsReview;
+    const summary = o.items.map(it => `${it.sku ? `[${it.sku}] ` : ''}${it.title || ''} ×${it.qty}`).join('；');
+    const totalQty = o.items.reduce((s, it) => s + (+it.qty || 0), 0);
+    const totalAmt = o.items.reduce((s, it) => s + (+it.qty || 0) * (+it.price || 0), 0).toFixed(2);
+    const tag = o.cancelled ? ' [已取消/不可导]' : (o.errors?.length ? ` [异常:${o.errors.join(',')}]` : (o.priceNeedsReview ? ' [待核对单价]' : ''));
+    return `<tr><td><input type="checkbox" class="ordChk" data-i="${i}" ${canAuto ? 'checked' : 'disabled'}></td><td>${o.externalOrderId}${o.status ? ` (${o.status})` : ''}${o.currency ? ` ${o.currency}` : ''}${tag}</td><td>${summary}</td><td>${totalQty}</td><td>${totalAmt}</td></tr>`;
+  }).join('');
+  $('#pushBtn').disabled = !document.querySelector('.ordChk:checked');
+  $('#chkAll').checked = !![...document.querySelectorAll('.ordChk:not(:disabled)')].length;
+  $('#chkAll').onchange = e => {
+    document.querySelectorAll('.ordChk:not(:disabled)').forEach(c => { c.checked = e.target.checked; });
+    $('#pushBtn').disabled = !document.querySelector('.ordChk:checked');
+  };
+  document.querySelectorAll('.ordChk').forEach(c => {
+    c.onchange = () => { $('#pushBtn').disabled = !document.querySelector('.ordChk:checked'); };
+  });
+}
+
 $('#scrapeBtn').onclick = async () => {
+  clearScrapedPreview();
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab || !tab.id) return setStatus('#connStatus', '无法获取当前标签页', 'err');
   try {
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['bigseller-parser.js', 'content.js'] });
     const [{ result }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: () => (window.__XERP_EXTRACT_ORDERS__ ? window.__XERP_EXTRACT_ORDERS__() : { error: '抓取脚本未就绪' })
     });
-    if (!result || result.error) return setStatus('#connStatus', result?.error || '抓取失败', 'err');
+    if (!result || result.error) return setStatus('#connStatus', result?.fallbackHint || result?.error || '抓取失败', result?.needsDomSample ? 'warn' : 'err');
     scrapedPlatform = result.platform;
     scrapedOrders = result.orders || [];
-    if (!scrapedOrders.length) return setStatus('#connStatus', '当前页未识别到订单，请打开淘宝/拼多多「已卖出/订单列表」页面后重试', 'err');
-    $('#previewCard').style.display = '';
-    $('#previewTitle').textContent = `${scrapedPlatform === 'taobao' ? '淘宝' : '拼多多'}订单预览（${scrapedOrders.length} 单）`;
-    const tb = $('#previewTbl tbody');
-    tb.innerHTML = scrapedOrders.map((o, i) => {
-      const it = o.items[0] || {};
-      return `<tr><td><input type="checkbox" class="ordChk" data-i="${i}" checked></td><td>${o.externalOrderId}</td><td>${it.sku ? `[${it.sku}] ` : ''}${it.title || ''}</td><td>${it.qty || 1}</td><td>${it.price || 0}</td></tr>`;
-    }).join('');
-    $('#chkAll').checked = true;
-    $('#chkAll').onchange = e => document.querySelectorAll('.ordChk').forEach(c => { c.checked = e.target.checked; });
+    if (!scrapedOrders.length) return setStatus('#connStatus', '当前页未识别到订单，请打开淘宝/拼多多/BigSeller 订单列表页后重试', 'err');
+    const pLabel = scrapedPlatform === 'taobao' ? '淘宝' : scrapedPlatform === 'bigseller' ? 'BigSeller' : '拼多多';
+    renderScrapedPreview(`${pLabel}订单预览`);
     setStatus('#connStatus', `已识别 ${scrapedOrders.length} 笔订单，核对后点击「一键推送到 x.erp」`, 'ok');
   } catch (e) {
     setStatus('#connStatus', '抓取失败：' + e.message, 'err');
   }
+};
+
+if ($('#bsParseBtn')) $('#bsParseBtn').onclick = () => {
+  clearScrapedPreview();
+  const txt = ($('#bsPaste')?.value || '').trim();
+  if (!txt) return setStatus('#connStatus', '请先粘贴 BigSeller 导出表内容（含表头）', 'err');
+  const parser = window.__XERP_BIGSELLER_PARSER__;
+  if (!parser) return setStatus('#connStatus', 'BigSeller 解析模块未加载', 'err');
+  const res = parser.parseBigSellerCsv(txt);
+  if (!res.orders.length) return setStatus('#connStatus', res.errors?.length ? `解析失败：${res.errors[0]}` : '未解析到有效订单行，请确认第一行为表头（如：订单号,SKU,商品名称,数量,单价）', 'err');
+  scrapedPlatform = 'bigseller';
+  scrapedOrders = res.orders;
+  renderScrapedPreview('BigSeller 粘贴预览');
+  setStatus('#connStatus', `已从粘贴数据解析 ${scrapedOrders.length} 笔 BigSeller 订单${res.errors?.length ? `（含 ${res.errors.length} 条异常已禁用自动勾选）` : ''}，核对后点击「一键推送到 x.erp」`, res.errors?.length ? 'warn' : 'ok');
 };
 
 $('#pushBtn').onclick = () => {
