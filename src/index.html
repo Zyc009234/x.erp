@@ -1785,6 +1785,18 @@ function tagListCols(cols) {
     return { id, label: c.t || `第 ${idx + 1} 列`, c };
   });
 }
+function resolveListColHidden(tagged, saved) {
+  if (!saved || !Array.isArray(saved.hidden)) return new Set(tagged.filter(x => x.c.defaultHidden).map(x => x.id));
+  const hiddenSet = new Set(saved.hidden);
+  const knownSet = new Set(Array.isArray(saved.known) ? saved.known : [...(Array.isArray(saved.order) ? saved.order : []), ...saved.hidden]);
+  const savedVer = Number(saved.ver || 0);
+  for (const x of tagged) {
+    if (!x.c.defaultHidden) continue;
+    const colVer = Number(x.c.defaultHiddenVer || 0);
+    if (!knownSet.has(x.id) || colVer > savedVer) hiddenSet.add(x.id);
+  }
+  return hiddenSet;
+}
 function resolveListCols(key, cols) {
   const saved = getListColCfg(key);
   const tagged = tagListCols(cols);
@@ -1797,9 +1809,7 @@ function resolveListCols(key, cols) {
     for (const x of tagged) { if (!used.has(x.id)) next.push(x); }
     ordered = next;
   }
-  const hiddenSet = saved && Array.isArray(saved.hidden)
-    ? new Set(saved.hidden)
-    : new Set(tagged.filter(x => x.c.defaultHidden).map(x => x.id));
+  const hiddenSet = resolveListColHidden(tagged, saved);
   const visible = ordered.filter(x => !hiddenSet.has(x.id)).map(x => x.c);
   return visible.length ? visible : ordered.slice(0, 1).map(x => x.c);
 }
@@ -1808,7 +1818,7 @@ function openListColCfg(key) {
   const cols = cfg.columns;
   const tagged = tagListCols(cols);
   const saved = getListColCfg(key);
-  const hiddenSet = new Set(saved && Array.isArray(saved.hidden) ? saved.hidden : tagged.filter(x => x.c.defaultHidden).map(x => x.id));
+  const hiddenSet = resolveListColHidden(tagged, saved);
   const byIdMap = new Map(tagged.map(x => [x.id, x]));
   let order = [];
   if (saved && Array.isArray(saved.order) && saved.order.length) {
@@ -1831,7 +1841,8 @@ function openListColCfg(key) {
   $('#lcReset').onclick = () => { LS.set(listColKey(key), null); const st = getState(key); st.sort = null; closeModal(); renderList(key); toast('已恢复默认列设置'); };
   $('#lcSave').onclick = () => {
     if (order.every(id => hiddenSet.has(id))) return toast('请至少保留一列显示', 'error');
-    LS.set(listColKey(key), { order, hidden: [...hiddenSet] });
+    const maxVer = tagged.reduce((m, x) => Math.max(m, Number(x.c.defaultHiddenVer || 0)), 0);
+    LS.set(listColKey(key), { order, hidden: [...hiddenSet], known: order.slice(), ...(maxVer ? { ver: maxVer } : {}) });
     const st = getState(key); st.sort = null;
     closeModal(); renderList(key); toast('列设置已保存');
   };
@@ -2513,11 +2524,15 @@ function pageProducts() {
   const btns = (customDefs().length?'<button class="btn" data-act="productColumnSettings">扩展列</button>':'') + (isAdmin() ? '<button class="btn" data-act="customFieldManage">字段设置</button>' : '') + `<button class="btn" data-act="priceMonitorModal">外部比价监控</button><button class="btn" data-act="labelOpen">${ic('tag')}打印标签</button>`
     + (can('inv.export') || isAdmin() ? `<button class="btn" data-act="export" data-id="products">${ic('download')}导出</button><button class="btn" data-act="exportProductsWithImages">${ic('download')}带图导出(.xls)</button>` : '')
     + (can('prod.edit') ? `<button class="btn" data-act="catManage">${ic('box')}分类</button><button class="btn" data-act="importOpen">${ic('upload')}导入</button>${can('bom') ? `<button class="btn" data-act="bomImport">${ic('upload')}导入 BOM</button>` : ''}<button class="btn" data-act="prodVariantModal">${ic('plus')}多色多码建档</button><button class="btn primary" data-act="add" data-id="products">${ic('plus')}新增商品</button>` : '');
+  const pricedProds = db.products.filter(p => Number(p.price) > 0);
+  const avgMarginText = pricedProds.length
+    ? (sum(pricedProds, p => (p.price - salesUnitCost(p.cost)) / p.price) / pricedProds.length * 100).toFixed(1) + '%'
+    : '-';
   $('#view').innerHTML = pageHead('商品管理', '维护商品档案、规格与安全库存') + `
   <div class="grid g4 mb">
     ${kpi('商品总数', db.products.length, 'box', 'primary')}
     ${kpi('商品分类', new Set(db.products.map(p => p.category)).size, 'dashboard', 'purple')}
-    ${co ? kpi('平均毛利率', (sum(db.products, p => p.price ? (p.price - salesUnitCost(p.cost)) / p.price : 0) / (db.products.length || 1) * 100).toFixed(1) + '%', 'coin', 'green') : kpi('缺货商品', db.products.filter(p => p.stock <= 0).length, 'coin', 'orange')}
+    ${co && sp ? kpi('平均毛利率', avgMarginText, 'coin', 'green') : kpi('缺货商品', db.products.filter(p => p.stock <= 0).length, 'coin', 'orange')}
     ${kpi('库存预警', lowStock().length, 'alert', 'red')}
   </div>
   <div class="card">${toolbar('products', {placeholder:'搜索编码 / 名称 / 品牌 / 规格', filters, buttons:btns})}<div id="list-products"></div></div>`;
@@ -2532,12 +2547,13 @@ function pageProducts() {
     ...(co ? [{t:'供应商单价', cls:'num', r:p => p.supplierPrice > 0 ? moneyPrice(p.supplierPrice) : '<span class="sub-t">-</span>', s:p => p.supplierPrice || 0}] : []),
     ...(co ? [{t:'成本价', cls:'num', r:p => multiFx ? `<div>${moneyPrice(salesUnitCost(p.cost), sc)}</div><div class="sub-t">${moneyPrice(p.cost)}</div>` : moneyPrice(p.cost), s:p => p.cost}] : []),
     ...(sp ? [{t:'销售价', cls:'num', r:p => moneyPrice(p.price, sc), s:p => p.price}] : []),
-    ...(co ? [{t:'毛利率', cls:'num', r:p => p.price ? ((p.price - salesUnitCost(p.cost)) / p.price * 100).toFixed(1) + '%' : '-', s:p => p.price ? (p.price - salesUnitCost(p.cost)) / p.price : 0}] : []),
+    {t:'重量', cls:'num', r:p => p.weight > 0 ? `${p.weight} kg` : '<span class="sub-t">-</span>', s:p => Number(p.weight) || 0},
+    ...(co && sp ? [{t:'毛利率', cls:'num', defaultHidden:true, defaultHiddenVer:1, r:p => p.price > 0 ? ((p.price - salesUnitCost(p.cost)) / p.price * 100).toFixed(1) + '%' : '<span class="sub-t">-</span>', s:p => p.price > 0 ? (p.price - salesUnitCost(p.cost)) / p.price : -Infinity}] : []),
     {t:'库存', cls:'num', r:p => `<b>${num(p.stock)}</b>${stockText(p, p.stock) ? `<div class="sub-t">${esc(stockText(p, p.stock))}</div>` : ''}`, s:p => p.stock},
     {t:'状态', r:p => badge(...stockStatus(p))},
     ...visibleCustomColumns().map(f => ({t:f.name, r:p => esc(customText(p,f)),s:p => customText(p,f)})),
     {t:'操作', r:p => `<div class="ops">${tbtn('查看', 'prodView', p.id)}${can('prod.edit') ? `<button class="icon-btn sm" data-act="imgView" data-id="${p.id}" title="商品图片">${ic('image')}</button>` : ''}${can('prod.edit') ? tbtn('编辑', 'edit', 'products|' + p.id) : ''}${can('inv.in') ? tbtn('入库', 'stock', 'in|' + p.id) : ''}${prodMoreItems(p).length ? tbtn('更多 ▾', 'prodMore', p.id) : ''}</div>`}
-  ], bulk:{label:'商品', remove:id => '/api/products/' + id}, exp:{name:'商品列表', cols:[['商品编码', p => p.sku], ['商品名称', p => p.name], ['商品状态', p => p.archived ? '已停用' : '在用'], ['颜色', p => p.color || ''], ['品牌', p => p.brand], ['规格型号', p => p.spec], ['分类', p => p.category], ['默认货位', p => prodBin(p, META.defaultWh)], ['单位', p => p.unit], ['条码', p => p.barcode || ''], ['辅助单位', p => unitsToText(p.units)], ['默认采购单位', p => p.buyUnit || p.unit], ['默认销售单位', p => p.saleUnit || p.unit], ...(db.products.some(p => p.regNo || p.regHolder || p.manufacturer || p.regExp) ? [['注册证号', p => p.regNo || ''], ['注册人', p => p.regHolder || ''], ['生产厂家', p => p.manufacturer || ''], ['生产许可证号', p => p.prodLicense || ''], ['注册证有效期', p => p.regExp || '']] : []), ...(co ? [['供应商单价(CNY)', p => p.supplierPrice || ''], ['成本价(CNY)', p => p.cost], ...(multiFx ? [[`成本价(${sc})`, p => salesUnitCost(p.cost)]] : [])] : []), ...(sp ? [['销售价', p => p.price]] : []), ['库存', p => p.stock], ['安全库存', p => p.safety], ...customDefs().map(f => [f.name,p => customText(p,f)])]}});
+  ], bulk:{label:'商品', remove:id => '/api/products/' + id}, exp:{name:'商品列表', cols:[['商品编码', p => p.sku], ['商品名称', p => p.name], ['商品状态', p => p.archived ? '已停用' : '在用'], ['颜色', p => p.color || ''], ['品牌', p => p.brand], ['规格型号', p => p.spec], ['分类', p => p.category], ['默认货位', p => prodBin(p, META.defaultWh)], ['单位', p => p.unit], ['条码', p => p.barcode || ''], ['辅助单位', p => unitsToText(p.units)], ['默认采购单位', p => p.buyUnit || p.unit], ['默认销售单位', p => p.saleUnit || p.unit], ['重量(kg)', p => p.weight > 0 ? p.weight : ''], ...(db.products.some(p => p.regNo || p.regHolder || p.manufacturer || p.regExp) ? [['注册证号', p => p.regNo || ''], ['注册人', p => p.regHolder || ''], ['生产厂家', p => p.manufacturer || ''], ['生产许可证号', p => p.prodLicense || ''], ['注册证有效期', p => p.regExp || '']] : []), ...(co ? [['供应商单价(CNY)', p => p.supplierPrice || ''], ['成本价(CNY)', p => p.cost], ...(multiFx ? [[`成本价(${sc})`, p => salesUnitCost(p.cost)]] : [])] : []), ...(sp ? [['销售价', p => p.price]] : []), ['库存', p => p.stock], ['安全库存', p => p.safety], ...customDefs().map(f => [f.name,p => customText(p,f)])]}});
 }
 
 function prodViewModal(id) {
