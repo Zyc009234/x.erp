@@ -25,7 +25,7 @@
 </style>
 </head>
 <body>
-  <h2><span>x.erp 电商助手</span><small style="color:#6b7280;font-weight:400">淘宝/拼多多导入 · 1688 采价</small></h2>
+  <h2><span>x.erp 电商助手</span><small style="color:#6b7280;font-weight:400">淘宝/拼多多/BigSeller · 1688 采价</small></h2>
   <div class="card">
     <label><span>x.erp 服务器地址（如 http://192.168.1.10:8686）</span><input id="serverUrl" placeholder="http://127.0.0.1:8686"></label>
     <label><span>插件专用令牌（在 x.erp 系统设置 → 数据 → 浏览器插件令牌生成）</span><input id="token" type="password" placeholder="xerp_pt_..."></label>
@@ -34,6 +34,7 @@
       <button id="scrapeBtn" class="primary" style="margin-left:auto">抓取当前页订单</button>
     </div>
     <div id="connStatus" class="status"></div>
+    <details style="margin-top:8px;font-size:12px;color:#4b5563"><summary style="cursor:pointer">BigSeller 粘贴 CSV/TSV 兜底导入</summary><textarea id="bsPaste" rows="3" style="width:100%;box-sizing:border-box;margin-top:6px;font-size:11px" placeholder="从 BigSeller 导出表复制含表头的行（订单号,SKU,商品名称,数量,单价）"></textarea><button id="bsParseBtn" style="margin-top:4px">解析并预览 BigSeller 行</button></details>
   </div>
 
   <div class="card">
@@ -66,6 +67,7 @@
     <div class="scroll"><table id="previewTbl"><thead><tr><th><input type="checkbox" id="chkAll" checked></th><th>外部单号</th><th>SKU / 商品</th><th>数量</th><th>单价</th></tr></thead><tbody></tbody></table></div>
     <div id="pushStatus" class="status"></div>
   </div>
+<script src="bigseller-parser.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>
