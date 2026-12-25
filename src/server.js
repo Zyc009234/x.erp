@@ -2926,6 +2926,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
         });
       });
       o.status = C.statuses[1]; o.postDate = today(); o.wh = wh;
+      if (o.preRefunded) o.preRefunded = false;
       o.approveNote = approveNote;
       o.approver = ctx.user.name; o.approvedAt = new Date().toISOString();
       const dir = kind === 'salesReturn' ? 'in' : 'out';
@@ -3009,7 +3010,9 @@ function orderAction(ctx, kind, id, action, noTx = false) {
         const srcForCur = C.src && o.srcId ? get(ORD[C.src].col, o.srcId) : null;
         const payCur = o.currency || (srcForCur && srcForCur.currency) || FX.kind(fxSettings(), kind, o);
         const payRate = payCur !== 'CNY' ? (Number(o.exchangeRate) || Number(srcForCur?.exchangeRate) || FX.resolveRate('CNY', payCur, fxSettings()) || 0) : 0;
-        const noteText = [str(b.note), discount > 0 ? `优惠/抹零 ${FX.format(discount, payCur)}` : ''].filter(Boolean).join(' · ');
+        const isPreRefund = !!(C.src && o.status === C.statuses[0]);
+        if (isPreRefund) { o.preRefunded = true; if (!o.preRefundAt) o.preRefundAt = new Date().toISOString(); }
+        const noteText = [str(b.note), isPreRefund && !/预退款/.test(str(b.note)) ? '预退款（退货待过账）' : '', discount > 0 ? `优惠/抹零 ${FX.format(discount, payCur)}` : ''].filter(Boolean).join(' · ');
         put('finance', { id: finId, date: isDate(b.date) ? b.date : today(), type: C.fin[0], category: C.fin[1],
           amount, currency: payCur, ...(payRate > 0 ? { exchangeRate: payRate } : {}), account: acct.id, method: acct.kind, ref: o.no, ...(o.storeId || o.wh ? { storeId: o.storeId || o.wh } : {}), note: noteText, operator: ctx.user.name,
           ...(payKey ? { payKey } : {}), ...(pMeta ? { paymentMeta: pMeta } : {}) });
@@ -3039,6 +3042,7 @@ function editPay(ctx, kind, id, fid, remove) {
     const rest = round2((o[C.paidKey] || 0) - f.amount);
     if (remove) {
       o[C.paidKey] = Math.max(0, rest); del('finance', f.id);
+      if (C.src && o[C.paidKey] <= 0.001) { o.preRefunded = false; delete o.preRefundAt; }
       if (f.category === '销售定金') o.deposit = round2(sum(list('finance').filter(x => x.ref === o.no && x.category === '销售定金'), x => x.amount));
       put(C.col, o, { keepVersion: true });
       audit(ctx, '删除' + C.payWord + '记录', `${o.no} ${f.amount}`);
@@ -22913,10 +22917,15 @@ server.on('error', e => {
 });
 server.listen(config.port, listenHost, () => {
   activeListenHost = listenHost;
-  const nics = Object.values(os.networkInterfaces()).flat().filter(i => i && !i.internal);
-  const ips = nics.filter(i => i.family === 'IPv4' || i.family === 4).map(i => i.address);
-  // IPv6 只列公网 / 唯一本地地址，fe80 链路本地地址浏览器里要带网卡号，列出来也用不了
-  if (listenHost === '::') ips.push(...nics.filter(i => (i.family === 'IPv6' || i.family === 6) && !/^fe80/i.test(i.address)).slice(0, 2).map(i => '[' + i.address + ']'));
+  let nics = [], ips = [];
+  try {
+    nics = Object.values(os.networkInterfaces()).flat().filter(i => i && !i.internal);
+    ips = nics.filter(i => i.family === 'IPv4' || i.family === 4).map(i => i.address);
+    // IPv6 只列公网 / 唯一本地地址，fe80 链路本地地址浏览器里要带网卡号，列出来也用不了
+    if (listenHost === '::') ips.push(...nics.filter(i => (i.family === 'IPv6' || i.family === 6) && !/^fe80/i.test(i.address)).slice(0, 2).map(i => '[' + i.address + ']'));
+  } catch (e) {
+    log('读取本机网卡信息失败，已跳过局域网地址展示：' + e.message);
+  }
   log(`x.erp 服务端 v${VERSION} 已启动（${listenHost === '::' ? 'IPv4/IPv6 双栈，公网 IPv6 已开启' : '仅 IPv4 ' + listenHost + '，公网 IPv6 已关闭'}）`);
   log('数据目录：' + DATA_DIR);
   log('访问地址：' + ['127.0.0.1', ...ips].map(ip => `http://${ip}:${config.port}`).join('  '));

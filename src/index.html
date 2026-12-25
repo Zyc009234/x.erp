@@ -888,7 +888,7 @@ const depts = () => [...new Set([...deptBase(), ...db.employees.map(e => e.dept)
 const METHODS = ['银行转账', '现金', '支付宝', '微信', 'GCash', '承兑汇票'];
 const FIN_CATS = {income: ['销售收款', '采购退款', '其他收入', '投资收益', '退款'], expense: ['采购付款', '销售退款', '工资', '房租', '水电', '办公费', '差旅', '营销推广', '快递费', '其他支出']};
 const AUTO_CATS = ['销售收款', '采购付款', '销售退款', '采购退款', '农产品收购'];  // 单据自动生成的科目，手工记账不能选
-const STATUS_COLOR = {'待发货':'orange','部分发货':'blue','已发货':'blue','已完成':'green','已作废':'gray','待审核':'orange','部分入库':'blue','已审核':'blue','已入库':'green','待入库':'orange','待出库':'orange','已出库':'green','在职':'green','试用期':'blue','离职':'gray','待开具':'orange','已开具':'green','待收票':'orange','已收票':'green','正常':'green'};
+const STATUS_COLOR = {'待发货':'orange','部分发货':'blue','已发货':'blue','已完成':'green','已作废':'gray','待审核':'orange','部分入库':'blue','已审核':'blue','已入库':'green','待入库':'orange','待出库':'orange','已出库':'green','预退款待入库':'orange','预退款待出库':'orange','在职':'green','试用期':'blue','离职':'gray','待开具':'orange','已开具':'green','待收票':'orange','已收票':'green','正常':'green'};
 const ORD = {
   sales:    {db:'sales', title:'销售订单', doc:'销售单', prefix:'SO', party:'customers', partyKey:'customerId', partyLabel:'客户', priceKey:'price', paidKey:'received', payWord:'收款', statuses:['待发货','已发货','已完成','已作废']},
   purchase: {db:'purchases', title:'采购订单', doc:'采购单', prefix:'PO', party:'suppliers', partyKey:'supplierId', partyLabel:'供应商', priceKey:'cost', paidKey:'paid', payWord:'付款', statuses:['待审核','已审核','已入库','已作废']},
@@ -1222,8 +1222,10 @@ const partyPool = (col, opts = {}) => {
 };
 const partyName = (kind, o) => { const C = ORD[kind]; return (partyById(C.party, o[C.partyKey]) || {}).name || '-'; };
 const unpaidOf = (kind, o) => +(orderTotal(o) - (o[ORD[kind].paidKey] || 0)).toFixed(2);
-// 往来单位的应收（销售）/ 应付（采购）= 订单未结 - 退货单还没退的款（冲抵、退款都会让它变小）
-const retUnpaid = (kind, pid) => { const R = ORD[kind + 'Return']; return sum(db[R.db].filter(r => r.status !== '已作废' && (!pid || r[R.partyKey] === pid)), r => unpaidOf(kind + 'Return', r)); };
+// 往来单位的应收（销售）/ 应付（采购）= 订单未结 - 已过账退货单还没退的款（未过账退货单单独列为预计/在途退货）
+const isReturnPosted = r => !!(r && ['已入库', '已出库'].includes(r.status));
+const retUnpaid = (kind, pid) => { const R = ORD[kind + 'Return']; return sum((db[R.db] || []).filter(r => isReturnPosted(r) && (!pid || r[R.partyKey] === pid)), r => unpaidOf(kind + 'Return', r)); };
+const retPendingUnpaid = (kind, pid) => { const R = ORD[kind + 'Return']; return sum((db[R.db] || []).filter(r => ['待入库', '待出库'].includes(r.status) && (!pid || r[R.partyKey] === pid)), r => unpaidOf(kind + 'Return', r)); };
 const ppAllocs = p => (Array.isArray(p.appliedOrders) && p.appliedOrders.length) ? p.appliedOrders : (p.appliedOrderId ? [{orderId:p.appliedOrderId, no:p.appliedOrderNo || '', amount:+p.amount || 0, date:p.date}] : []);
 const ppApplied = p => +sum(ppAllocs(p), a => +a.amount || 0).toFixed(2);
 const ppRemaining = p => +Math.max(0, (+p.amount || 0) - ppApplied(p)).toFixed(2);
@@ -1363,6 +1365,9 @@ const lineDoneQty = (kind, o, i) => {
 const linePendingQty = (kind, o, i) => (kind === 'sales' && ['已发货', '已完成'].includes(o.status) || kind === 'purchase' && o.status === '已入库') ? 0 : (+i.pendingQty || 0);
 const lineLeftQty = (kind, o, i) => Math.max(0, +(+i.qty - lineDoneQty(kind, o, i) - linePendingQty(kind, o, i)).toFixed(4));
 const orderDisplayStatus = (kind, o) => {
+  if ((kind === 'salesReturn' || kind === 'purchaseReturn') && ['待入库', '待出库'].includes(o.status) && ((+o.refunded || 0) > 0.001 || o.preRefunded)) {
+    return kind === 'salesReturn' ? '预退款待入库' : '预退款待出库';
+  }
   const postedLeft = (o.items || []).reduce((n, i) => n + Math.max(0, +i.qty - lineDoneQty(kind, o, i)), 0);
   const done = (o.items || []).some(i => lineDoneQty(kind, o, i) > 1e-8);
   if (done && postedLeft > 1e-8) return isSalesKind(kind) ? '部分发货' : '部分入库';
@@ -6441,39 +6446,60 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
   };
   // 应收 / 应付：客户看销售单与收款，供应商看采购单与付款
   const acc = [];
+  const _isRetPosted = typeof isReturnPosted === 'function' ? isReturnPosted : (r => !!(r && ['已入库', '已出库'].includes(r.status)));
   for (const [kind, coll] of [['sales', 'customers'], ['purchase', 'suppliers']]) {
-    const C = ORD[kind], party = can(kind) && db[coll].find(x => chosen?x.id===chosen.id:x.name===name); if (!party) continue;
+    const C = ORD[kind];
+    if (!C || !can(kind)) continue;
+    let party = (db[coll] || []).find(x => chosen ? x.id === chosen.id : x.name === name);
+    let dualRoleCompat = false;
+    if (!party && kind === 'purchase') {
+      const custAsSup = (db.customers || []).find(x => chosen ? x.id === chosen.id : x.name === name);
+      if (custAsSup) {
+        const hasPurchActivity = (db[C.db] || []).some(o => o[C.partyKey] === custAsSup.id && o.status !== '已作废')
+          || (db[ORD[kind + 'Return'].db] || []).some(o => o[ORD[kind + 'Return'].partyKey] === custAsSup.id && o.status !== '已作废')
+          || (db.partyPayments || []).some(p => p.partyType === 'supplier' && p.partyId === custAsSup.id);
+        if (hasPurchActivity) { party = custAsSup; dualRoleCompat = true; }
+      }
+    }
+    if (!party) continue;
     const oDir = kind === 'sales' ? 'out' : 'in', rDir = kind === 'sales' ? 'in' : 'out';
     const defaultCur = currencyFor(kind);
-    const ordersAllRaw = db[C.db].filter(o => o[C.partyKey] === party.id && !['已作废','待审核','已驳回'].includes(o.status));
+    const ordersAllRaw = (db[C.db] || []).filter(o => o[C.partyKey] === party.id && !['已作废','待审核','已驳回'].includes(o.status));
     const ppsAll = (db.partyPayments || []).filter(p => p.partyType === (kind === 'sales' ? 'customer' : 'supplier') && p.partyId === party.id);
     const ppFinIdsAll = new Set(ppsAll.map(p => p.financeId).filter(Boolean));
     const allOrderNos = new Set(ordersAllRaw.map(o => o.no));
     const orderCurByNo = new Map(ordersAllRaw.map(o => [o.no, o.currency || defaultCur]));
-    const paysAll = db.finance.filter(f => !ppFinIdsAll.has(f.id) && allOrderNos.has(f.ref) && (kind==='sales'?['销售收款','销售定金'].includes(f.category):f.category==='采购付款'));
+    const paysAll = (db.finance || []).filter(f => !ppFinIdsAll.has(f.id) && allOrderNos.has(f.ref) && (kind==='sales'?['销售收款','销售定金'].includes(f.category):f.category==='采购付款'));
     const R = ORD[kind + 'Return'];
-    const retsAllRaw = db[R.db].filter(o => o[R.partyKey] === party.id && !['已作废','待审核','已驳回'].includes(o.status));
-    const allRetNos = new Set(retsAllRaw.map(o => o.no));
-    const retCurByNo = new Map(retsAllRaw.map(o => [o.no, o.currency || defaultCur]));
-    const refundsAll = db.finance.filter(f => allRetNos.has(f.ref) && f.category === (kind === 'sales' ? '销售退款' : '采购退款'));
+    const retsNonVoidRaw = R ? (db[R.db] || []).filter(o => o[R.partyKey] === party.id && !['已作废','待审核','已驳回'].includes(o.status)) : [];
+    // #191 P1-04: 仅已过账退货单（已入库/已出库）冲减已确认应收/应付；未过账退货单单列「预计/在途退货」
+    const retsAllRaw = retsNonVoidRaw.filter(_isRetPosted);
+    const pendingRetsRaw = retsNonVoidRaw.filter(o => !_isRetPosted(o));
+    const allRetNos = new Set(retsNonVoidRaw.map(o => o.no));
+    const pendingRetNos = new Set(pendingRetsRaw.map(o => o.no));
+    const retCurByNo = new Map(retsNonVoidRaw.map(o => [o.no, o.currency || defaultCur]));
+    const refundsAll = (db.finance || []).filter(f => allRetNos.has(f.ref) && f.category === (kind === 'sales' ? '销售退款' : '采购退款'));
     const recCur = (x, map) => x.currency || (map && map.get(x.ref)) || defaultCur;
+    const partyOpenBal = dualRoleCompat ? 0 : (+party.openingBalance || 0);
     const curSet = new Set();
     ordersAllRaw.forEach(o => curSet.add(o.currency || defaultCur));
-    retsAllRaw.forEach(o => curSet.add(o.currency || defaultCur));
+    retsNonVoidRaw.forEach(o => curSet.add(o.currency || defaultCur));
     paysAll.forEach(f => curSet.add(recCur(f, orderCurByNo)));
     refundsAll.forEach(f => curSet.add(recCur(f, retCurByNo)));
     ppsAll.forEach(p => curSet.add(p.currency || defaultCur));
-    if (!curSet.size || (+party.openingBalance || 0) !== 0) curSet.add(defaultCur);
+    if (!curSet.size || partyOpenBal !== 0) curSet.add(defaultCur);
     const buckets = [...curSet].sort((a, b) => (a === defaultCur ? -1 : b === defaultCur ? 1 : a.localeCompare(b)));
     const primaryCur = buckets.includes(defaultCur) ? defaultCur : buckets[0];
     const repairsAllFull = kind === 'sales' ? (db.repairOrders || []).filter(r => r.customerId === party.id && r.status !== '已作废') : [];
     const repairCurBucket = buckets.includes('CNY') ? 'CNY' : primaryCur;
+    const dualRoleNote = dualRoleCompat ? '该应付台账兼容历史单档案客户 ID，应付期初按 0 计（不借用客户应收期初）' : '';
     for (const accCur of buckets) {
       const ordersAll = ordersAllRaw.filter(o => (o.currency || defaultCur) === accCur);
       const orders = datedOrders(ordersAll, oDir);
       const pps = ppsAll.filter(p => (p.currency || defaultCur) === accCur);
       const pays = paysAll.filter(f => recCur(f, orderCurByNo) === accCur);
       const retsAll = retsAllRaw.filter(o => (o.currency || defaultCur) === accCur);
+      const pendingRets = pendingRetsRaw.filter(o => (o.currency || defaultCur) === accCur);
       const rets = datedOrders(retsAll, rDir);
       const refunds = refundsAll.filter(f => recCur(f, retCurByNo) === accCur);
       const canConv = (amt, from, to) => { if (from === to) return +amt || 0; try { return +convertCurrency(+amt || 0, from, to).toFixed(2); } catch { return 0; } };
@@ -6481,8 +6507,8 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
       const includeRepairs = kind === 'sales' && accCur === repairCurBucket;
       const repairsAll = includeRepairs ? repairsAllFull : [];
       const repairNos = new Set(repairsAll.map(r => r.no));
-      const repairPays = includeRepairs ? db.finance.filter(f => repairNos.has(f.ref) && f.category === '维修收款') : [];
-      const openBal = accCur === primaryCur ? (+party.openingBalance || 0) : 0;
+      const repairPays = includeRepairs ? (db.finance || []).filter(f => repairNos.has(f.ref) && f.category === '维修收款') : [];
+      const openBal = accCur === primaryCur ? partyOpenBal : 0;
       const open = openBal + sum(orders.filter(o => o._d < from), o=>o._amount) + sum(repairsAll.filter(r => r.date < from), r => toAccCur(r.totalAmount)) - sum(pays.filter(f => f.date < from), f => f.amount) - sum(repairPays.filter(f => f.date < from), f => toAccCur(f.amount)) - sum(pps.filter(p => p.date < from), p => +p.amount || 0) - sum(rets.filter(o => o._d < from), o=>o._amount) + sum(refunds.filter(f => f.date < from), f => f.amount);
       const inP = x => (x._d || x.date) >= from && (x._d || x.date) <= to;
       const repairFeeDesc = r => {
@@ -6498,7 +6524,7 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
         return [...new Set(ds)].join('、');
       };
       const orderByNo = new Map(ordersAll.map(o => [o.no, o]));
-      const retByNo = new Map(retsAll.map(o => [o.no, o]));
+      const retByNo = new Map([...retsAll, ...pendingRets].map(o => [o.no, o]));
       const repairByNo = new Map(repairsAll.map(r => [r.no, r]));
       const ppEvRows = pps.filter(inP).flatMap(p => {
         const allocs = ppAllocs(p);
@@ -6523,7 +6549,7 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
         ...repairPays.filter(inP).map(f => { const refRep = repairByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRep ? 'repair' : '', orderId:refRep ? refRep.id : '', isOrderRow:false, no:f.ref, refNo:'', text:'维修收款（' + acctName(f) + (accCur !== 'CNY' ? '，原币 CNY 折算' : '') + '）', add:0, sub:toAccCur(f.amount), _ord:2, payMeta:null, invMeta:null}; }),
         ...ppEvRows,
         ...rets.filter(inP).map(o => ({date:o._d, orderDate:o._orderDate || String(o.date || '').slice(0, 10), stockDate:o._stockDate || '', orderKind:kind + 'Return', orderId:o.id, isOrderRow:true, no:o.no, refNo:o._refNo || '', text:R.doc, add:0, sub:o._amount, _ord:1, payMeta:null, invMeta:_invMeta(kind + 'Return', o)})),
-        ...refunds.filter(inP).map(f => { const refRet = retByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRet ? (kind + 'Return') : '', orderId:refRet ? refRet.id : '', isOrderRow:false, no:f.ref, refNo:'', text:'退款（' + acctName(f) + '）', add:f.amount, sub:0, _ord:4, payMeta:null, invMeta:null}; })].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a._ord - b._ord) || String(a.no || '').localeCompare(String(b.no || '')) || String(a.refNo || '').localeCompare(String(b.refNo || '')));
+        ...refunds.filter(inP).map(f => { const refRet = retByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRet ? (kind + 'Return') : '', orderId:refRet ? refRet.id : '', isOrderRow:false, no:f.ref, refNo:'', text:(pendingRetNos.has(f.ref) ? '预退款（退货未过账 · ' : '退款（') + acctName(f) + '）', add:f.amount, sub:0, _ord:4, payMeta:null, invMeta:null}; })].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a._ord - b._ord) || String(a.no || '').localeCompare(String(b.no || '')) || String(a.refNo || '').localeCompare(String(b.refNo || '')));
       let bal = open; evAll.forEach(e => { bal += e.add - e.sub; e.bal = bal; });
       const ev = payFilter === 'all' ? evAll : evAll.filter(e => e.payMeta && _matchPay(e.payMeta, payFilter));
       const filtSeen = new Set();
@@ -6538,7 +6564,9 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
           filteredUnpaid += conv(e.payMeta.unpaid);
         }
       }
-      acc.push({kind, currency:accCur,title:kind === 'sales' ? '应收账款' : '应付账款', open, ev, close:bal, filtered: payFilter !== 'all', filteredAdd:+filteredAdd.toFixed(2), filteredPaid:+filteredPaid.toFixed(2), filteredUnpaid:+filteredUnpaid.toFixed(2)});
+      const pendingReturns = pendingRets.map(o => ({ id: o.id, no: o.no, date: String(o.date || '').slice(0, 10), status: o.status, amount: +orderTotal(o).toFixed(2), refunded: +(+o[R.paidKey] || 0).toFixed(2), preRefunded: !!o.preRefunded || (+o[R.paidKey] || 0) > 0.001 }));
+      const pendingReturnTotal = +sum(pendingReturns, r => r.amount).toFixed(2);
+      acc.push({kind, currency:accCur,title:kind === 'sales' ? '应收账款' : '应付账款', open, ev, close:bal, filtered: payFilter !== 'all', filteredAdd:+filteredAdd.toFixed(2), filteredPaid:+filteredPaid.toFixed(2), filteredUnpaid:+filteredUnpaid.toFixed(2), pendingReturns, pendingReturnTotal, dualRoleCompat, dualRoleNote});
     }
   }
   const custRec = db.customers.find(x => chosen ? x.id === chosen.id : x.name === name);
@@ -6727,11 +6755,11 @@ function statementHtml(name, from, to, mo, print) {
     const recFiltered = recFilter !== 'all';
     const showFiltered = a.filtered || recFiltered;
     const fAdd = a.filteredAdd;
-    return `<h4 style="margin:18px 0 6px">${a.title}（${a.currency}${filterTag}${recFilter === 'reconciled' ? ' · 仅已对账' : recFilter === 'unreconciled' ? ' · 仅未对账' : ''}）</h4>${a.unlinkedCount > 0 ? `<p class="sub-t" style="margin:2px 0 6px">另有 ${a.unlinkedCount} 笔未关联来源单据的收付款，请在「全部」视图核对。</p>` : ''}<table class="${cls}"><thead><tr><th>${ordDateLbl}</th><th>${stkDateLbl}</th><th>单号</th><th>关联单号</th><th>摘要</th><th class="num r">增加</th><th class="num r">减少</th><th class="num r">账面余额</th><th>收款状态</th><th>开票状态</th></tr></thead><tbody>
+    return `<h4 style="margin:18px 0 6px">${a.title}（${a.currency}${filterTag}${recFilter === 'reconciled' ? ' · 仅已对账' : recFilter === 'unreconciled' ? ' · 仅未对账' : ''}）</h4>${a.dualRoleNote ? `<p class="sub-t" style="margin:2px 0 6px;color:var(--orange)">${esc(a.dualRoleNote)}</p>` : ''}${a.unlinkedCount > 0 ? `<p class="sub-t" style="margin:2px 0 6px">另有 ${a.unlinkedCount} 笔未关联来源单据的收付款，请在「全部」视图核对。</p>` : ''}<table class="${cls}"><thead><tr><th>${ordDateLbl}</th><th>${stkDateLbl}</th><th>单号</th><th>关联单号</th><th>摘要</th><th class="num r">增加</th><th class="num r">减少</th><th class="num r">账面余额</th><th>收款状态</th><th>开票状态</th></tr></thead><tbody>
     <tr><td colspan="7"><b>${showFiltered ? '账面期初余额（全量）' : '期初余额'}</b></td><td class="num r"><b>${a.open.toFixed(2)}</b></td><td></td><td></td></tr>
     ${evShown.map(e => { const rOrd = _recOrder(e.orderKind, e.orderId); return `<tr><td>${esc(e.orderDate || e.date)}</td><td>${esc(e.stockDate || '—')}</td><td>${esc(e.no)}${_recBadge(rOrd, print)}</td><td>${esc(e.refNo || '—')}</td><td>${esc(e.text)}</td><td class="num r">${e.add ? e.add.toFixed(2) : ''}</td><td class="num r">${e.sub ? e.sub.toFixed(2) : ''}</td><td class="num r">${e.bal.toFixed(2)}</td><td>${_payCell(e.payMeta, print, e.payMeta?.currency || a.currency)}</td><td>${_invCell(e.invMeta, print)}</td></tr>`; }).join('')}
     ${showFiltered ? `<tr><td colspan="5"><b>筛选明细汇总（不含已隐藏流水）</b></td><td class="num r"><b>${fAdd.toFixed(2)}</b></td><td class="num r"></td><td class="num r"><b>未结 ${a.filteredUnpaid.toFixed(2)}</b></td><td>已结 ${a.filteredPaid.toFixed(2)}</td><td></td></tr>` : ''}
-    <tr><td colspan="7"><b>${showFiltered ? '账面期末余额（全量）' : '期末余额'}</b></td><td class="num r"><b>${a.close.toFixed(2)}</b></td><td></td><td></td></tr></tbody></table>`;
+    <tr><td colspan="7"><b>${showFiltered ? '账面期末余额（全量）' : '期末余额'}</b></td><td class="num r"><b>${a.close.toFixed(2)}</b></td><td></td><td></td></tr></tbody></table>${(a.pendingReturns && a.pendingReturns.length) ? `<p class="sub-t" style="margin:6px 0 4px"><b>预计/在途退货（未过账，尚未冲减上述账面余额）：</b>合计 ${money(a.pendingReturnTotal || 0, a.currency)}（${a.pendingReturns.map(r => `${esc(r.no)} ${money(r.amount, a.currency)}${r.preRefunded ? ' · 预退款 ' + money(r.refunded, a.currency) : ''}`).join('；')}）</p>` : ''}`;
   }).join('') : '';
   const repSec = mo && d.repairLines && d.repairLines.length ? `<h4 style="margin:18px 0 6px">维修工单费用明细（含配件 / 服务 / 工时 / 上门及其他费用）${filterTag}${recFilter === 'reconciled' ? ' · 仅已对账' : recFilter === 'unreconciled' ? ' · 仅未对账' : ''}</h4>
     <table class="${cls}"><thead><tr><th>日期</th><th>工单号</th><th>设备 / 维修项</th><th class="num r">配件费</th><th class="num r">服务/维修费</th><th class="num r">工时费</th><th class="num r">其他费</th><th class="num r">应收合计</th><th class="num r">已收</th><th class="num r">未收</th><th>收款状态</th></tr></thead><tbody>
@@ -6800,7 +6828,7 @@ function stExport() {
       const seenAccNos = new Set();
       const ordDateLbl = a.kind === 'purchase' ? '采购/业务日期' : '销售/业务日期';
       const stkDateLbl = a.kind === 'purchase' ? '入库日期' : '出库日期';
-      rows.push([], [`${a.title}（${a.currency}）`], [ordDateLbl, stkDateLbl, '单号', '关联单号', '摘要', '增加', '减少', '账面余额', '收款状态', '订单币种', '订单已收/已付', '订单未结金额', '收款日期', '开票状态', '发票号码']);
+      rows.push([], [`${a.title}（${a.currency}）`], ...(a.dualRoleNote ? [[a.dualRoleNote]] : []), [ordDateLbl, stkDateLbl, '单号', '关联单号', '摘要', '增加', '减少', '账面余额', '收款状态', '订单币种', '订单已收/已付', '订单未结金额', '收款日期', '开票状态', '发票号码']);
       rows.push(['', '', '', '', a.filtered ? '账面期初余额（全量）' : '期初余额', '', '', a.open.toFixed(2), '', '', '', '', '', '', '']);
       const accEv = a.ev || [];
       for (const e of accEv) {
@@ -6811,6 +6839,9 @@ function stExport() {
       if (a.unlinkedCount > 0) rows.push(['', '', '', '', `另有 ${a.unlinkedCount} 笔未关联来源单据的收付款，请在「全部」视图核对`, '', '', '', '', '', '', '', '', '', '']);
       if (a.filtered) rows.push(['', '', '', '', '筛选明细汇总', a.filteredAdd.toFixed(2), '', '', '', a.currency, a.filteredPaid.toFixed(2), a.filteredUnpaid.toFixed(2), '', '', '']);
       rows.push(['', '', '', '', a.filtered ? '账面期末余额（全量）' : '期末余额', '', '', a.close.toFixed(2), '', '', '', '', '', '', '']);
+      if (a.pendingReturns && a.pendingReturns.length) {
+        rows.push(['', '', '', '', `预计/在途退货（未过账，未冲减账面余额）`, '', '', (a.pendingReturnTotal || 0).toFixed(2), a.pendingReturns.map(r => `${r.no}:${r.amount.toFixed(2)}${r.preRefunded ? '(预退' + r.refunded.toFixed(2) + ')' : ''}`).join('；'), a.currency, '', '', '', '', '']);
+      }
     }
     const expRepairs = d.repairLines || [];
     if (expRepairs.length) {
@@ -12335,7 +12366,7 @@ function orderView(kind, id) {
     ${o.approveNote ? `<p style="margin-top:8px;color:var(--muted)">审核备注：${esc(o.approveNote)}${o.approver ? ' · ' + esc(o.approver) : ''}${o.postDate ? ' · ' + esc(o.postDate) : ''}</p>` : ''}
     ${(() => { const ds = kind==='sales'&&o.dispatchSummary ? o.dispatchSummary.docs.map(d=>byId(db.stockDocs,d.id)||d) : ['sales', 'purchase', 'salesReturn', 'purchaseReturn'].includes(kind) ? db.stockDocs.filter(d => d.srcOrderId === o.id || (o.stockDocId && d.id === o.stockDocId)) : []; return ds.length ? `<h4 style="margin:18px 0 8px">${kind === 'sales' || kind === 'purchaseReturn' ? '出库单' : '入库单'}</h4><table class="tbl compact"><tbody>${ds.map(d => {const full=byId(db.stockDocs,d.id);return `<tr><td>${full?`<a class="link" data-act="docView" data-id="${d.id}">${esc(d.no)}</a>`:esc(d.no)}</td><td>${esc(d.date)}</td><td>${badge(d.status)}</td>${d.items?`<td class="num">${sum(d.items,x=>x.qty)}</td>`:''}<td><div class="ops">${full?tbtn('查看','docView',d.id)+(can('inv.print')?tbtn('打印','docPrint',d.id):''):''}</div></td></tr>`;}).join('')}</tbody></table>` : ''; })()}
 
-    ${pays.length || ppPays.length || o.offset ? `<h4 style="margin:18px 0 8px">${C.payWord}记录</h4><table class="tbl compact"><tbody>${pays.map(f => `<tr><td>${f.date}</td><td>${esc(acctName(f))}</td><td class="num">${money(f.amount)}</td><td class="sub-t">${esc(f.note || '')}</td><td style="width:1%"><div class="ops">${tbtn((f.imgs && f.imgs.length) ? `支付单(${f.imgs.length})` : '传支付单', 'finImgs', f.id)}${tbtn('打印', 'payPrint', kind.replace('Return', '') + '|' + f.id)}${can(kind.replace('Return', '')) && o.status !== '已作废' ? tbtn('编辑', 'payEdit', kind + '|' + o.id + '|' + f.id) + (kind === 'sales' ? tbtn('撤销重收', 'payRedo', kind + '|' + o.id + '|' + f.id) : '') + tbtn('删除', 'payDel', kind + '|' + o.id + '|' + f.id, 'danger-text') : ''}</div></td></tr>`).join('')}
+    ${pays.length || ppPays.length || o.offset ? `<h4 style="margin:18px 0 8px">${C.payWord}记录</h4>${C.src && ['待入库', '待出库'].includes(o.status) && (+o[C.paidKey] || 0) > 0.001 ? `<div class="note orange" style="margin-bottom:8px">该退货单已预退款 <b>${money(o[C.paidKey])}</b> 但尚未过账入/出库；如需作废单据，请先点击下方「撤回预退款」撤销流水（保留审计日志）。</div>` : ''}<table class="tbl compact"><tbody>${pays.map(f => { const isPreRef = C.src && ['待入库', '待出库'].includes(o.status); return `<tr><td>${f.date}</td><td>${esc(acctName(f))}${isPreRef ? ' ' + badge('预退款', 'orange') : ''}</td><td class="num">${money(f.amount)}</td><td class="sub-t">${esc(f.note || '')}</td><td style="width:1%"><div class="ops">${tbtn((f.imgs && f.imgs.length) ? `支付单(${f.imgs.length})` : '传支付单', 'finImgs', f.id)}${tbtn('打印', 'payPrint', kind.replace('Return', '') + '|' + f.id)}${can(kind.replace('Return', '')) && o.status !== '已作废' ? tbtn('编辑', 'payEdit', kind + '|' + o.id + '|' + f.id) + (kind === 'sales' ? tbtn('撤销重收', 'payRedo', kind + '|' + o.id + '|' + f.id) : '') + tbtn(isPreRef ? '撤回预退款' : '删除', 'payDel', kind + '|' + o.id + '|' + f.id, 'danger-text') : ''}</div></td></tr>`; }).join('')}
       ${ppPays.map(({p, a}) => `<tr><td>${a.date || p.date}</td><td>${esc(acctName({account:p.account}))} ${badge('往来款核销', 'blue')}</td><td class="num">${money(a.amount)}</td><td class="sub-t">${esc(p.note || '')}${Math.abs((+a.amount || 0) - (+p.amount || 0)) > 0.001 ? `${p.note ? ' · ' : ''}往来款总额 ${money(p.amount)}` : ''}</td><td style="width:1%"><div class="ops">${p.financeId ? tbtn((byId(db.finance, p.financeId)?.imgs?.length) ? `支付单(${byId(db.finance, p.financeId).imgs.length})` : '传支付单', 'finImgs', p.financeId) : ''}${tbtn('打印', 'payPrint', kind.replace('Return', '') + '|' + (p.financeId || p.id))}${can('finance') ? tbtn('往来款', 'partyPayment', C.party + '|' + o[C.partyKey]) : ''}</div></td></tr>`).join('')}
       ${o.offset ? `<tr><td>-</td><td>退货冲抵</td><td class="num">${money(o.offset)}</td><td class="sub-t">${C.src ? '抵扣原单 ' + esc(o.srcNo) + ' 的欠款' : '由退货单抵扣'}</td><td></td></tr>` : ''}</tbody></table>` : ''}
     ${(() => { const files = typeof agDocFilesOf === 'function' ? agDocFilesOf(C.db, o.id) : []; return `<div style="margin-top:16px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><b>单据附件（${files.length}）</b><button type="button" class="btn sm" data-act="agFiles" data-id="${C.db}|${o.id}">${files.length ? '查看 / 管理附件' : '上传附件 / 拍照'}</button></div>${files.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${files.map(f => `<button type="button" class="tbtn" data-act="agFiles" data-id="${C.db}|${o.id}" title="${esc(f.name)}">📎 ${esc(f.name)} (${(f.size / 1024).toFixed(1)}KB)</button>`).join('')}</div>` : '<div class="sub-t" style="margin-top:4px">暂无附件，可点击右侧按钮上传图片或 PDF 凭证</div>'}</div>`; })()}
@@ -14228,7 +14259,7 @@ function pageParty(type) {
     ...(isC ? [{t:'负责人', r:r => esc(r.ownerName || r.creator || '-'), s:r => r.ownerName || r.creator || ''}] : []),
     {t:'订单数', cls:'num', r:r => { const gn = gOrders(r.id).length; return `${partyOrderCount(r.id)}${gn ? `<div class="sub-t">含粮食 ${gn}</div>` : ''}`; }, s:r => partyOrderCount(r.id)},
     {t:isC ? '累计消费' : '累计采购', cls:'num', r:r => money(partyAmount(r.id)), s:r => partyAmount(r.id)},
-    {t:isC ? '应收' : '应付', cls:'num', r:r => { const u = partyDue(kind, r.id), gd = grainPartyDue(kind, r.id), rd = isC ? repairPartyDue(r.id) : 0; return `${u > 0 ? `<span class="neg">${money(u)}</span>` : money(u)}${gd > 0.001 ? `<div class="sub-t">含粮食 ${money(gd)}</div>` : ''}${rd > 0.001 ? `<div class="sub-t">含维修 ${money(rd)}</div>` : ''}`; }, s:r => partyDue(kind, r.id)},
+    {t:isC ? '应收' : '应付', cls:'num', r:r => { const u = partyDue(kind, r.id), gd = grainPartyDue(kind, r.id), rd = isC ? repairPartyDue(r.id) : 0, pend = typeof retPendingUnpaid === 'function' ? retPendingUnpaid(kind, r.id) : 0; return `${u > 0 ? `<span class="neg">${money(u)}</span>` : money(u)}${pend > 0.005 ? `<div class="sub-t">在途退货 ${money(pend)}</div>` : ''}${gd > 0.001 ? `<div class="sub-t">含粮食 ${money(gd)}</div>` : ''}${rd > 0.001 ? `<div class="sub-t">含维修 ${money(rd)}</div>` : ''}`; }, s:r => partyDue(kind, r.id)},
     {t:'最近交易', r:r => partyLastDate(r.id), s:r => partyLastDate(r.id)},
     {t:'专属价', cls:'num', r:r => { const n = Object.keys(r.prices || {}).length; return n ? `<a class="link" data-act="priceManage" data-id="${type}|${r.id}">${n} 个商品</a>` : '<span class="sub-t">-</span>'; }, s:r => Object.keys(r.prices || {}).length},
     {t:'操作', r:r => `<div class="ops">${tbtn('订单', 'partyOrders', type + '|' + r.id)}${tbtn('编辑', 'edit', type + '|' + r.id)}${tbtn('更多 ▾', 'partyMore', type + '|' + r.id)}</div>`}
@@ -18342,8 +18373,27 @@ function pageEmployees() {
       if (ex) {
         const p = byId(pays, ex.dataset.prExp); if (!p) return;
         const cur = p.currency || 'CNY', pTitle = p.periodLabel || p.month;
-        exportCSV(`工资表_${pTitle}_${cur}`, ['周期', '发薪方式', '币种', '姓名', '国籍', '证件号', '部门', '关联项目', '状态', '计薪方式', '临工代表', '开户行', '银行卡号', '出勤天', '基本薪资', '加班', '奖金', '维修提成', '罚款', '实发工资', '备注'],
-          (p.items || []).map(i => [pTitle, p.payCycle || '月结', cur, i.empName, i.nationality || '中国大陆', i.idCard || '未留存', i.dept || '', i.project || '', i.status || '', i.payType || '月薪', i.tempRep || '', i.bankName || '', i.bankAccount || '', i.days, i.basePay, i.overtime, i.bonus, i.commission || 0, i.fine, i.netPay, i.note || '']));
+        const headers = ['周期', '发薪方式', '币种', '姓名', '国籍', '证件号', '部门', '关联项目', '状态', '计薪方式', '临工代表', '开户行', '银行卡号', '出勤天', '基本薪资', '加班', '奖金', '维修提成', '罚款', '实发工资', '备注'];
+        const dataRows = (p.items || []).map(i => [pTitle, p.payCycle || '月结', cur, i.empName, i.nationality || '中国大陆', String(i.idCard || '未留存'), i.dept || '', i.project || '', i.status || '', i.payType || '月薪', i.tempRep || '', i.bankName || '', String(i.bankAccount || ''), i.days, i.basePay, i.overtime, i.bonus, i.commission || 0, i.fine, i.netPay, i.note || '']);
+        const fileName = `工资表_${pTitle}_${cur}.xlsx`;
+        (async () => {
+          const X = typeof loadXLSX === 'function' ? await loadXLSX() : (typeof XLSX !== 'undefined' ? XLSX : null);
+          if (!X) return exportCSV(`工资表_${pTitle}_${cur}`, headers, dataRows);
+          const ws = X.utils.aoa_to_sheet([headers, ...dataRows]);
+          // #194 显式锁定证件号(col 5)与银行卡号(col 12)为文本格式，防 Excel/WPS 截断18位身份证与吞掉前导0
+          for (let r = 1; r <= dataRows.length; r++) {
+            for (const c of [5, 12]) {
+              const addr = X.utils.encode_cell({ r, c });
+              const rawVal = String(dataRows[r - 1][c] ?? '');
+              ws[addr] = { t: 's', v: rawVal, z: '@' };
+            }
+          }
+          ws['!cols'] = headers.map((h, i) => ({ wch: i === 5 ? 22 : i === 12 ? 24 : Math.max(10, String(h).length * 2 + 2) }));
+          const wb = X.utils.book_new();
+          X.utils.book_append_sheet(wb, ws, '工资表');
+          if (NATIVE) saveFile(fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
+          else X.writeFile(wb, fileName);
+        })().catch(err => toast(err?.message || '导出工资表失败', 'error'));
         return;
       }
       const pb = e.target.closest('[data-pr-pay]');
