@@ -290,6 +290,15 @@ const ORD = {
   salesReturn: { col: 'salesReturns', prefix: 'XT', title: '销售退货单', party: 'customers', partyKey: 'customerId', partyLabel: '客户', paidKey: 'refunded', payWord: '退款', statuses: ['待入库', '已入库', '已作废'], perm: 'sales', fin: ['expense', '销售退款'], src: 'sales', srcOk: ['已发货', '已完成'] },
   purchaseReturn: { col: 'purchaseReturns', prefix: 'CT', title: '采购退货单', party: 'suppliers', partyKey: 'supplierId', partyLabel: '供应商', paidKey: 'refunded', payWord: '退款', statuses: ['待出库', '已出库', '已作废'], perm: 'purchase', fin: ['income', '采购退款'], src: 'purchase', srcOk: ['已入库'] }
 };
+const INVOICE_REQS = ['需要开票', '不开票', '先票后款', '款后可开', '等通知开票'];
+const DOC_PREFIX_KEYS = { sales: 'SO', purchase: 'PO', quotation: 'QT', salesReturn: 'XT', purchaseReturn: 'CT', stockIn: 'RK', stockOut: 'CK' };
+function docPrefixFor(col, fallback) {
+  const map = { sales: 'sales', purchases: 'purchase', quotations: 'quotation', salesReturns: 'salesReturn', purchaseReturns: 'purchaseReturn' };
+  const key = col === 'stockDocs' ? (fallback === 'RK' ? 'stockIn' : fallback === 'CK' ? 'stockOut' : '') : map[col];
+  if (!key) return fallback;
+  const custom = getMeta('settings', {}).docPrefixes?.[key];
+  return (typeof custom === 'string' && /^[A-Za-z0-9_-]{1,12}$/.test(custom)) ? custom : fallback;
+}
 const ENTITY = {
   products: { name: '商品', required: { name: '商品名称' },
     fields: { sku: ['s', '商品编码'], barcode: ['s', '条码'], name: ['s', '商品名称'], spec: ['s'], color: ['s', '颜色'], brand: ['s', '品牌'], category: ['s'], unit: ['s'], buyUnit: ['s', '默认采购单位'], saleUnit: ['s', '默认销售单位'], supplierPrice: ['p', '供应商单价'], cost: ['p', '成本价'], price: ['p', '销售价'], stock: ['n', '期初库存'], safety: ['n', '安全库存'],
@@ -297,7 +306,7 @@ const ENTITY = {
       udiDi: ['s', 'UDI-DI'], regNo: ['s', '注册证号 / 备案号'], regHolder: ['s', '注册人 / 备案人'], manufacturer: ['s', '生产厂家'], prodLicense: ['s', '生产许可证号'], regExp: ['s', '注册证有效期'], firstStatus: ['s', '首营状态'] } },
   customers: { name: '客户', required: { name: '客户名称' },
     fields: { paymentDays: ['n'], creditLimit: ['n'], name: ['s'], contact: ['s'], phone: ['s'], email: ['s'], level: ['s'], address: ['s'], remark: ['s'], ownerId: ['s', '负责业务员ID'], ownerName: ['s', '负责业务员'],
-      openingBalance: ['n', '期初应收'], invoiceTitle: ['s', '开票抬头'], taxId: ['s', '纳税人识别号'], bankName: ['s', '开户银行'], bankAccount: ['s', '银行账号'], regAddress: ['s', '注册地址'], regPhone: ['s', '注册电话'],
+      openingBalance: ['n', '期初应收'], invoiceTitle: ['s', '开票抬头'], invoiceReq: ['s', '默认开票要求'], taxId: ['s', '纳税人识别号'], bankName: ['s', '开户银行'], bankAccount: ['s', '银行账号'], regAddress: ['s', '注册地址'], regPhone: ['s', '注册电话'],
       bizLicense: ['s', '营业执照号'], licenseNo: ['s', '经营许可证 / 备案号'], licenseExp: ['s', '许可证有效期'], firstStatus: ['s', '首营状态'] } },
   suppliers: { name: '供应商', required: { name: '供应商名称' },
     fields: { paymentDays: ['n'], name: ['s'], contact: ['s'], phone: ['s'], email: ['s'], category: ['s'], address: ['s'], remark: ['s'],
@@ -1399,7 +1408,8 @@ function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice
   return { unit, alloc: used, ...(layerId ? { layerId } : {}), ...(binRes ? { binId: binRes.binId, binCode: binRes.binCode, binAlloc: binRes.binAlloc } : {}), ...(centCost ? { costCents } : {}) };
 }
 function nextNo(C) {
-  const k = C.prefix + today().replace(/-/g, ''), counters = getMeta('counters', {});
+  const prefix = docPrefixFor(C.col, C.prefix);
+  const k = prefix + today().replace(/-/g, ''), counters = getMeta('counters', {});
   let n = counters[k] || 0, no;
   do { n++; no = k + String(n).padStart(3, '0'); } while (S.noExists.get(C.col, no));
   counters[k] = n; setMeta('counters', counters);
@@ -1537,6 +1547,7 @@ function saveEntity(ctx, col, id, noTx = false) {
         if (u) { r.username = u.username; r.name = u.name; }
       }
     }
+    if (col === 'customers' && r.invoiceReq && !INVOICE_REQS.includes(r.invoiceReq)) fail('默认开票要求选项不正确');
     if (col === 'customers' && !rec) {
       r.creatorId = ctx.user.id;
       r.creator = ctx.user.name;
@@ -2316,7 +2327,16 @@ function saveOrder(ctx, kind, id, noTx = false) {
     if (kind === 'purchase' && poFxRate != null && (!Number.isFinite(poFxRate) || poFxRate <= 0)) fail('本批汇率必须为大于 0 的数字');
     const reqCur = kind === 'purchase' && !id && b.currency ? str(b.currency, 8).toUpperCase() : '';
     const poCurrency = reqCur && FX.currencies?.[reqCur] ? reqCur : (!id && fxSettings().currency ? FX.kind(fxSettings(), kind) : '');
-    const data = { ...(poCurrency ? {currency:poCurrency} : (!id && fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {})), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(storeId ? { storeId } : {}), ...(kind === 'purchase' ? { batchId, supplierBatch, ...(poFxRate != null ? { exchangeRateSnapshot: round6(poFxRate) } : {}), ...(oldPurchase && oldPurchase.landedCarrierCny != null ? { landedCarrierCny: oldPurchase.landedCarrierCny, landedSupplierCny: oldPurchase.landedSupplierCny || 0, landedPaidSeparately: !!oldPurchase.landedPaidSeparately, freightLegSummary: oldPurchase.freightLegSummary || [] } : {}), ...(isDate(b.expectedDate) ? { expectedDate: b.expectedDate } : oldPurchase?.expectedDate ? { expectedDate: oldPurchase.expectedDate } : {}) } : {}), ...(kind === 'sales' ? { address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(deposit > 0 || oldSale?.deposit != null ? { deposit } : {}), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
+    const salesInvReq = kind === 'sales' ? (() => {
+      if ('invoiceReq' in b) {
+        const rv = str(b.invoiceReq, 20);
+        if (rv && !INVOICE_REQS.includes(rv)) fail('开票要求选项不正确');
+        return rv || '需要开票';
+      }
+      if (!id) return (partyRec && partyRec.invoiceReq && INVOICE_REQS.includes(partyRec.invoiceReq)) ? partyRec.invoiceReq : '需要开票';
+      return (prevOrder && prevOrder.invoiceReq) || '';
+    })() : '';
+    const data = { ...(poCurrency ? {currency:poCurrency} : (!id && fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {})), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(storeId ? { storeId } : {}), ...(kind === 'purchase' ? { batchId, supplierBatch, ...(poFxRate != null ? { exchangeRateSnapshot: round6(poFxRate) } : {}), ...(oldPurchase && oldPurchase.landedCarrierCny != null ? { landedCarrierCny: oldPurchase.landedCarrierCny, landedSupplierCny: oldPurchase.landedSupplierCny || 0, landedPaidSeparately: !!oldPurchase.landedPaidSeparately, freightLegSummary: oldPurchase.freightLegSummary || [] } : {}), ...(isDate(b.expectedDate) ? { expectedDate: b.expectedDate } : oldPurchase?.expectedDate ? { expectedDate: oldPurchase.expectedDate } : {}) } : {}), ...(kind === 'sales' ? { ...(salesInvReq ? { invoiceReq: salesInvReq } : {}), address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(deposit > 0 || oldSale?.deposit != null ? { deposit } : {}), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
     Object.assign(data, uxOrderTerms(ctx, kind, data, id));
     if (id) {
       const o = get(C.col, id) || fail('单据不存在', 404);
@@ -5649,11 +5669,12 @@ function saveKdn(ctx) {
 function importProducts(ctx) {
   const rows = Array.isArray(ctx.body.rows) ? ctx.body.rows : fail('没有可导入的数据');
   if (rows.length > 5000) fail('一次最多导入 5000 行');
-  const update = ctx.body.update !== false, canC = seesCost(ctx.perms), canP = seesSalePrice(ctx.perms);
+  const update = ctx.body.update !== false, forceCostUpdate = ctx.body.forceCostUpdate === true, canC = seesCost(ctx.perms), canP = seesSalePrice(ctx.perms);
+  if (forceCostUpdate && ctx.user.role !== 'admin') fail('仅管理员可强制覆盖有库存商品的成本价', 403);
   return tx(() => {
     const bySku = new Map(list('products').map(p => [p.sku, p])), seen = new Set(), errors = [];
     const codeOwner = new Map(list('products').flatMap(p => codesOf(p).filter(c => c !== p.sku).map(c => [c, p.sku])));
-    let created = 0, updated = 0, skipped = 0;
+    let created = 0, updated = 0, skipped = 0, costOverridden = 0;
     rows.forEach((raw, i) => {
       const line = Number.isInteger(raw._row) ? raw._row : i + 2, sku = str(raw.sku, 64), name = str(raw.name, 200);
       const err = m => errors.push(`第 ${line} 行：${m}`);
@@ -5666,14 +5687,14 @@ function importProducts(ctx) {
         if (!Number.isFinite(n) || n < 0 || (int && !Number.isInteger(n))) { err(`${label}「${raw[k]}」不正确`); return null; }
         return round4(n);
       };
-      const cost = num('cost', '成本价'), price = num('price', '销售价'), stock = num('stock', '期初库存'), safety = num('safety', '安全库存'), weight = num('weight', '重量');
+      const cost = num('cost', '成本价'), supplierPrice = num('supplierPrice', '供应商单价'), price = num('price', '销售价'), stock = num('stock', '期初库存'), safety = num('safety', '安全库存'), weight = num('weight', '重量');
       let volume;
       if (raw.volume !== undefined && raw.volume !== null && raw.volume !== '') {
         const vn = Number(raw.volume);
         if (!Number.isFinite(vn) || vn < 0 || vn > 10000) { err(`体积「${raw.volume}」不正确`); volume = null; }
         else volume = Math.round(vn * 1e6) / 1e6;
       }
-      if ([cost, price, stock, safety, weight, volume].includes(null)) return;
+      if ([cost, supplierPrice, price, stock, safety, weight, volume].includes(null)) return;
       const fields = {};
       for (const k of ['name', 'spec', 'color', 'brand', 'udiDi', 'category', 'unit', 'buyUnit', 'saleUnit', 'remark']) if (raw[k] !== undefined && raw[k] !== null && String(raw[k]).trim() !== '') fields[k] = str(raw[k], k === 'remark' ? 500 : 200);
       if(fields.category!==undefined){try{fields.category=categoryName(fields.category,true);}catch(e){return err(e.message);}}
@@ -5716,18 +5737,23 @@ function importProducts(ctx) {
       if (p) {
         if (!update) { skipped++; return; }
         Object.assign(p, fields);
-        if (canC && cost !== undefined && p.stock === 0) p.cost = cost;  // 有库存时成本由成本口径决定，不覆盖
+        if (canC && supplierPrice !== undefined) p.supplierPrice = supplierPrice;
+        if (canC && cost !== undefined && (p.stock === 0 || forceCostUpdate)) {
+          if (p.stock !== 0 && forceCostUpdate && p.cost !== cost) costOverridden++;
+          p.cost = cost;
+        }
         put('products', p); updated++;
         return;
       }
       if (!name) return err('新商品必须填写商品名称');
-      const np = { id: uid(), sku, name, spec: '', color: '', brand: '', category: '', unit: '个', price: 0, safety: 0, remark: '', ...fields, cost: canC && cost !== undefined ? cost : 0, stock: 0, createdAt: today() };
+      const np = { id: uid(), sku, name, spec: '', color: '', brand: '', category: '', unit: '个', price: 0, safety: 0, remark: '', ...fields, supplierPrice: canC && supplierPrice !== undefined ? supplierPrice : 0, cost: canC && cost !== undefined ? cost : 0, stock: 0, createdAt: today() };
       put('products', np); bySku.set(sku, np); created++;
       if (stock > 0) moveStock(ctx, np, stock, '期初库存', '', 'Excel 导入', { price: np.cost });
     });
     if (errors.length) fail('导入失败，数据未做任何改动：\n' + errors.slice(0, 20).join('\n') + (errors.length > 20 ? `\n……共 ${errors.length} 处错误` : ''));
-    audit(ctx, '导入商品', `新增 ${created}，更新 ${updated}，跳过 ${skipped}`);
-    return { created, updated, skipped };
+    if (costOverridden > 0) audit(ctx, '导入强制覆盖成本价', `${costOverridden} 个有库存商品成本价被管理员强制覆盖`);
+    audit(ctx, '导入商品', `新增 ${created}，更新 ${updated}，跳过 ${skipped}${costOverridden ? `（覆盖成本 ${costOverridden}）` : ''}`);
+    return { created, updated, skipped, costOverridden };
   });
 }
 
@@ -11937,6 +11963,18 @@ route('PUT', '/api/settings', ctx => {
     s.repairRequireSn = !!b.repairRequireSn;
     changes.push('维修序列号必填：' + (s.repairRequireSn ? '开启' : '关闭'));
   }
+  if (b.docPrefixes && typeof b.docPrefixes === 'object' && !Array.isArray(b.docPrefixes)) {
+    const next = { ...(s.docPrefixes && typeof s.docPrefixes === 'object' ? s.docPrefixes : {}) };
+    for (const k of Object.keys(DOC_PREFIX_KEYS)) {
+      if (!(k in b.docPrefixes)) continue;
+      const val = String(b.docPrefixes[k] ?? '').trim().toUpperCase();
+      if (!val) { delete next[k]; continue; }
+      if (!/^[A-Za-z0-9_-]{1,12}$/.test(val)) fail(`单据编号前缀「${val}」格式不正确（仅限 1～12 位字母、数字、- 或 _）`);
+      next[k] = val;
+    }
+    s.docPrefixes = next;
+    changes.push('单据编号前缀已更新：' + (Object.entries(next).map(([k, v]) => `${k}=${v}`).join('、') || '全部默认'));
+  }
   if (b.basicDicts && typeof b.basicDicts === 'object' && !Array.isArray(b.basicDicts)) {
     const allowedDicts = ['maintTypes', 'units', 'warranties', 'docCats', 'brands', 'carriers', 'servicePrices'];
     const next = { ...(s.basicDicts && typeof s.basicDicts === 'object' ? s.basicDicts : {}) };
@@ -15662,6 +15700,19 @@ route('DELETE', '/api/finance/:id', ctx => deleteFinance(ctx, ctx.params.id), { 
 route('POST', '/api/invoices', ctx => saveInvoice(ctx, null), { perm: 'finance' });
 route('PUT', '/api/invoices/:id', ctx => saveInvoice(ctx, ctx.params.id), { perm: 'finance' });
 route('DELETE', '/api/invoices/:id', ctx => deleteInvoice(ctx, ctx.params.id), { perm: 'finance' });
+route('GET', '/api/doc-no/preview', ctx => {
+  const kind = str(ctx.query.get('kind') || 'sales', 32);
+  if (!(kind in DOC_PREFIX_KEYS)) fail('不支持的单据类型', 400);
+  const colMap = { sales: 'sales', purchase: 'purchases', quotation: 'quotations', salesReturn: 'salesReturns', purchaseReturn: 'purchaseReturns', stockIn: 'stockDocs', stockOut: 'stockDocs' };
+  const col = colMap[kind];
+  const prefix = docPrefixFor(col, DOC_PREFIX_KEYS[kind]);
+  const dStr = today().replace(/-/g, '');
+  const k = prefix + dStr;
+  const counters = getMeta('counters', {});
+  let n = counters[k] || 0, no;
+  do { n++; no = k + String(n).padStart(3, '0'); } while (S.noExists.get(col, no));
+  return { kind, prefix, date: today(), nextNo: no };
+});
 route('GET', '/api/invoices/pending', ctx => {
   const scope = userStoreScope(ctx);
   const invs = list('invoices').filter(i => ['已开具','已收票'].includes(i.status));
@@ -15676,10 +15727,12 @@ route('GET', '/api/invoices/pending', ctx => {
   for (const o of list('sales')) {
     if (o.status === '已作废') continue;
     if (scope && !scope.has(o.storeId || o.wh || DEFAULT_WH)) continue;
+    const c = get('customers', o.customerId) || {};
+    const invReq = o.invoiceReq || c.invoiceReq || '需要开票';
+    if (invReq === '不开票') continue;
     const tot = orderTotal(o), done = invSum.get('sales|' + o.id) || 0, left = round2(tot - done);
     if (left <= 0.001) continue;
-    const c = get('customers', o.customerId) || {};
-    out.push({ dir: 'out', orderKind: 'sales', orderId: o.id, orderNo: o.no, date: o.date, partyId: c.id || '', partyName: c.invoiceTitle || c.name || '', taxId: c.taxId || '', orderAmount: tot, invoicedAmount: done, pendingAmount: left, status: o.status });
+    out.push({ dir: 'out', orderKind: 'sales', orderId: o.id, orderNo: o.no, date: o.date, partyId: c.id || '', partyName: c.invoiceTitle || c.name || '', taxId: c.taxId || '', orderAmount: tot, invoicedAmount: done, pendingAmount: left, status: o.status, invoiceReq: invReq });
   }
   for (const o of list('purchases')) {
     if (o.status === '已作废' || o.status === '待审核' || o.status === '已驳回') continue;
