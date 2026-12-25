@@ -3167,7 +3167,7 @@ function pageInventory() {
     + (can('inv.transfer') ? `<button class="btn" data-act="transferNew">${ic('swap')}调拨</button>` : '');
   const hasBatch = db.products.some(p => p.batch), exp = db.batches.filter(b => expState(b)[1] !== 'green' && b.expDate).length;
   const pend = db.stockDocs.filter(o => o.status === '待审核').length;
-  const tabList = [['stock', '库存总览'], ['docs', '出入库单' + (pend ? ` <span class="nav-badge" style="position:static;margin-left:4px">${pend}</span>` : '')], ['transfer', '调拨单'], ['check', '盘点单'],
+  const tabList = [['stock', '库存总览'], ['inbound', '入库管理'], ['docs', '出入库单' + (pend ? ` <span class="nav-badge" style="position:static;margin-left:4px">${pend}</span>` : '')], ['transfer', '调拨单'], ['check', '盘点单'],
     ...(hasBatch ? [['batch', '批次 / 保质期' + (exp ? ` <span class="nav-badge" style="position:static;margin-left:4px">${exp}</span>` : '')]] : []), ['summary', '收发存汇总'], ['logs', '出入库流水'], ['aging', '库龄 / 呆滞'], ['statement', '往来对账'], ...(can('sales') || can('inv.view') ? [['custody', '客户存货']] : []), ['projects', '项目'],
     ...(db.products.some(p => p.serial) || db.serials.length ? [['serial', '序列号']] : []), ['replenish', '补货建议']];
   if (!tabList.some(t => t[0] === ui.invTab)) ui.invTab = 'stock';
@@ -3203,6 +3203,32 @@ function pageInventory() {
       {t:'操作', r:p => `<div class="ops">${can('inv.in') ? tbtn('入库', 'stock', 'in|' + p.id) : ''}${can('inv.out') ? tbtn('出库', 'stock', 'out|' + p.id) : ''}${can('inv.checkpost') ? tbtn('调整', 'stock', 'check|' + p.id) : ''}${tbtn('流水', 'prodLogs', p.id)}</div>`}
     ], exp:{name:'库存清单' + (W ? '_' + whName(W) : ''), cols:[['编码', p => p.sku], ['商品', p => p.name], ['规格型号', p => p.spec], ['分类', p => p.category], ['单位', p => p.unit], ['库存', q],
       ...(multiWh() && !W ? db.warehouses.map(w => [w.name, p => whQty(p, w.id)]) : []), ['安全库存', p => p.safety], ...(co ? [['成本', p => p.cost], ['库存金额', p => (q(p) * p.cost).toFixed(2)]] : sp ? [['销售价', p => p.price]] : []), ['状态', p => st(p)[0]]]}});
+  } else if (ui.invTab === 'inbound') {
+    const mo = co || sp;
+    const inTypes = META.docTypes.in.filter(t => t !== '农产品收购' || hasMod('agri'));
+    const filters = [
+      {key:'type', label:'全部入库类型', options:inTypes, test:(o, v) => o.type === v},
+      ...(multiWh() ? [{key:'wh', label:'全部仓库', options:whs().map(w => [w.id, w.name]), test:(o, v) => (o.wh || META.defaultWh) === v}] : []),
+      {key:'st', label:'全部状态', options:['待审核', '正常', '已驳回', '已作废'], test:(o, v) => o.status === v},
+      {key:'month', label:'全部月份', options:lastMonths(12).reverse(), test:(o, v) => monthKey(o.date) === v}
+    ];
+    const inBtns = (can('inv.in') ? `<button class="btn primary" data-act="docNewType" data-id="in|期初入库">${ic('plus')}新建期初入库</button><button class="btn" data-act="docNewType" data-id="in|采购入库">${ic('download')}新建采购入库</button><button class="btn" data-act="docImport">${ic('upload')}批量导入入库</button>` : '');
+    const modeBanner = db.settings.productMasterOnly
+      ? `<div class="tip-line" style="margin:0 0 12px;background:var(--primary-soft)">已开启「纯商品数据库模式」：商品档案仅维护基础资料（不直接录库存），请在这里按仓库录入「期初入库」（计入期初结存，不计入本期入库）、「采购入库」或其他入库。</div>`
+      : `<div class="sub-t" style="margin:0 0 10px">独立入库视图：集中管理「期初入库」（只进期初结存、不冲销采购计划）与「采购入库」等全部入库单据。</div>`;
+    $('#invCard').innerHTML = modeBanner + toolbar('inbound', {placeholder:'搜索入库单号 / 供应商 / 仓库 / 商品', filters, buttons:inBtns}) + '<div id="list-inbound"></div>';
+    mountList('inbound', {rows:() => db.stockDocs.filter(o => o.dir === 'in' && (getState('inbound').f.st === '已作废' || o.status !== '已作废')), search:o => o.no + o.party + (o.remark || '') + whName(o.wh) + o.items.map(i => prodOf(i.productId).name).join(''), filters, empty:'暂无入库单，点击右上角「新建期初入库」或「新建采购入库」', columns:[
+      {t:'单号', r:o => `<a class="link" data-act="docView" data-id="${o.id}">${o.no}</a>`, s:o => o.no},
+      {t:'入库类型', r:o => badge(o.type, o.type === '期初入库' ? 'blue' : 'green')},
+      {t:'库房', r:o => esc(whName(o.wh))},
+      {t:'日期', r:o => `${o.date} <span class="sub-t">${o.time || ''}</span>`, s:o => o.date + o.time},
+      {t:'来源 / 往来单位', r:o => esc(o.party || '-') + (o.srcOrderNo ? `<div class="sub-t">来源：${esc(o.srcOrderNo)}</div>` : '')},
+      {t:'商品', r:o => esc(prodOf(o.items[0]?.productId).name) + (o.items.length > 1 ? `<span class="sub-t"> 等${o.items.length}项</span>` : '')},
+      {t:'数量', cls:'num', r:o => num(docQty(o)), s:docQty},
+      ...(mo ? [{t:'金额', cls:'num', r:o => co ? money(docShown(o), currencyFor('in', o)) : '<span class="sub-t">-</span>', s:o => co ? docShown(o) : 0}] : []),
+      {t:'状态', r:o => docBadge(o)},
+      {t:'操作', r:o => `<div class="ops">${tbtn('查看', 'docView', o.id)}${canDocEdit(o) ? tbtn('修改', 'docEdit', o.id) : ''}${can('inv.print') ? tbtn('打印', 'docPrint', o.id) : ''}${canDocVoid(o) ? tbtn('作废', 'docVoid', o.id, 'danger-text') : ''}</div>`}
+    ]});
   } else if (ui.invTab === 'docs') {
     const mo = co || sp;
     const useDepts = [...new Set(db.stockDocs.map(o => o.useDept).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
@@ -5420,7 +5446,7 @@ function logsByProduct(includeVoided = false) {
 // 金额：入 / 出按流水上的计价单价；期初 / 期末按当时的移动加权单位成本
 // wh：只统计该仓库（含调拨进出）；不传则统计全部仓库，此时调拨只是仓库间移动，不计入收发
 const isTransferLog = l => l.kind === '调拨出库' || l.kind === '调拨入库' || (l.kind === '作废冲回' && /^DB/.test(l.ref || ''));
-const isOpeningLog = l => l.kind === '期初库存';
+const isOpeningLog = l => ['期初库存', '期初入库', '期初冲回'].includes(l.kind);
 const logWh = l => l.wh || META.defaultWh;
 function stockSummary(from, to, wh = '', whKind = 'all') {
   const g = logsByProduct();
@@ -18875,7 +18901,7 @@ function pageSettings() {
       <div style="display:flex;flex-wrap:wrap;gap:6px 22px"><label class="chk"><input type="checkbox" id="apIn" ${(st.docApprove || {}).in ? 'checked' : ''}>入库单需要审核</label><label class="chk"><input type="checkbox" id="apOut" ${(st.docApprove || {}).out ? 'checked' : ''}>出库单需要审核</label><label class="chk"><input type="checkbox" id="apPurchase" ${(st.orderApprove && typeof st.orderApprove.purchase === 'boolean' ? st.orderApprove.purchase : true) ? 'checked' : ''}>采购单需要审核</label><label class="chk"><input type="checkbox" id="apSales" ${(st.orderApprove && typeof st.orderApprove.sales === 'boolean' ? st.orderApprove.sales : !!st.salesApproval) ? 'checked' : ''}>销售订单需要审核（审核后才可发货）</label></div>
       <div style="margin-top:14px;text-align:right"><button class="btn primary" data-act="saveApprove">${ic('check')}保存审核设置</button></div>
       <div class="setting-row" style="margin-top:14px;border-top:1px solid var(--border)"><div class="sr-group" style="flex:1"><b>出入库超量容差（%）、负库存与价格脱敏</b><small>采购分批入库 / 销售分批发货时允许超出订单数量的误差比例（0 表示不允许超量；开启「出入库单隐藏价格」后，非管理员在入库/出库单中只看数量、批次与库位，不暴露采购/销售价）</small>
-        <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap"><input class="select" type="number" min="0" max="100" step="0.5" id="sOverTol" style="width:120px" value="${st.overTolerancePct ?? 0}"><span class="sub-t">%</span><label class="chk" style="margin-left:10px"><input type="checkbox" id="sAllowNeg" ${st.allowNegativeStock ? 'checked' : ''}>允许负库存出库（关闭发货库存校验）</label><label class="chk" style="margin-left:10px"><input type="checkbox" id="sHideDocPrice" ${st.hideStockDocPrice ? 'checked' : ''}>出入库单隐藏价格</label><label class="chk" style="margin-left:10px"><input type="checkbox" id="sAllowExpiredSale" ${st.allowExpiredBatchSale ? 'checked' : ''}>允许销售过期批次</label><button class="btn primary" data-act="saveOverTol">保存</button></div></div></div>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap"><input class="select" type="number" min="0" max="100" step="0.5" id="sOverTol" style="width:120px" value="${st.overTolerancePct ?? 0}"><span class="sub-t">%</span><label class="chk" style="margin-left:10px"><input type="checkbox" id="sAllowNeg" ${st.allowNegativeStock ? 'checked' : ''}>允许负库存出库（关闭发货库存校验）</label><label class="chk" style="margin-left:10px"><input type="checkbox" id="sHideDocPrice" ${st.hideStockDocPrice ? 'checked' : ''}>出入库单隐藏价格</label><label class="chk" style="margin-left:10px"><input type="checkbox" id="sAllowExpiredSale" ${st.allowExpiredBatchSale ? 'checked' : ''}>允许销售过期批次</label><label class="chk" style="margin-left:10px"><input type="checkbox" id="sProdMasterOnly" ${st.productMasterOnly ? 'checked' : ''}>纯商品数据库模式（建档不录期初库存，统一走入库管理）</label><button class="btn primary" data-act="saveOverTol">保存</button></div></div></div>
     </div></div>
     <div class="card" style="margin-top:16px"><div class="card-head"><h3>成本核算</h3></div><div class="card-body">
       <p class="sub-t" style="margin-bottom:10px">移动加权平均：每次入库后按总结存重算平均成本，出库按当前平均成本结转。先进先出 FIFO：每次入库记一层成本，出库从最早入库的那层开始结转，更接近实际进货批次成本。</p>
@@ -21729,6 +21755,7 @@ const A = {
   stock: v => { const [m, id] = split(v); $('#bellDrop').classList.remove('show'); stockModal(m, id); },
   prodLogs: id => { closeModal(); prodLogs(id); },
   docNew: dir => docModal(dir),
+  docNewType: v => { const [dir, t0] = split(v); docModal(dir, null, t0); },
   scrap: pid => docModal('out', pid, '报损出库'),
   docView: id => { closeModal(); docView(id); },
   docPrint: id => docPrint(id),
@@ -22427,7 +22454,7 @@ const A = {
   saveApprove: () => mutate('PUT', '/api/settings', {docApprove:{in:$('#apIn').checked, out:$('#apOut').checked}, orderApprove:{purchase:!!($('#apPurchase') && $('#apPurchase').checked), sales:!!($('#apSales') && $('#apSales').checked)}, salesApproval:!!($('#apSales') && $('#apSales').checked)}, '审核设置已保存'),
   saveDefaultUnit: () => mutate('PUT', '/api/settings', {defaultUnit:($('#sDefaultUnit').value || '').trim() || '个'}, '商品默认单位已保存'),
   basicDictManage: () => basicDictManage(),
-  saveOverTol: () => mutate('PUT', '/api/settings', {overTolerancePct:+$('#sOverTol').value || 0, allowNegativeStock:!!($('#sAllowNeg') && $('#sAllowNeg').checked), hideStockDocPrice:!!($('#sHideDocPrice') && $('#sHideDocPrice').checked), allowExpiredBatchSale:!!($('#sAllowExpiredSale') && $('#sAllowExpiredSale').checked)}, '容差与仓库设置已保存'),
+  saveOverTol: () => mutate('PUT', '/api/settings', {overTolerancePct:+$('#sOverTol').value || 0, allowNegativeStock:!!($('#sAllowNeg') && $('#sAllowNeg').checked), hideStockDocPrice:!!($('#sHideDocPrice') && $('#sHideDocPrice').checked), allowExpiredBatchSale:!!($('#sAllowExpiredSale') && $('#sAllowExpiredSale').checked), productMasterOnly:!!($('#sProdMasterOnly') && $('#sProdMasterOnly').checked)}, '容差与仓库设置已保存'),
   expFlowModal: () => expFlowModal(),
   saveCompanyProfile: () => mutate('PUT', '/api/settings', {
     invoiceTitle: $('#sInvTitle')?.value.trim() || '',

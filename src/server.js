@@ -308,7 +308,7 @@ const ENTITY = {
   deliveries: { name: '门店配送 / 临时送货', required: { driver: '司机 / 送货人' },
     fields: { date: ['d', '日期'], mode: ['s'], status: ['s'], driver: ['s'], empId: ['s'], phone: ['s'], party: ['s'], customerId: ['s'], address: ['s'], srcType: ['s'], srcId: ['s'], srcNo: ['s'], amount: ['n', '运费'], paid: ['b'], note: ['s'] } }
 };
-const DOC_TYPES = { in: ['采购入库', '生产入库', '组装入库', '拆卸入库', '退货入库', '销售退货', '农产品收购', '其他入库'], out: ['领料出库', '组装出库', '销售出库', '拆卸出库', '报损出库', '采购退货', '其他出库'] };
+const DOC_TYPES = { in: ['期初入库', '采购入库', '生产入库', '组装入库', '拆卸入库', '退货入库', '销售退货', '农产品收购', '其他入库'], out: ['领料出库', '组装出库', '销售出库', '拆卸出库', '报损出库', '采购退货', '其他出库'] };
 const DOC = { in: { col: 'stockDocs', prefix: 'RK', title: '入库单' }, out: { col: 'stockDocs', prefix: 'CK', title: '出库单' } };
 const TRANSFER = { col: 'transferDocs', prefix: 'DB', title: '调拨单' };
 const DEFAULT_WH = 'w1';
@@ -1574,6 +1574,7 @@ function saveEntity(ctx, col, id, noTx = false) {
       if (new Set(mine).size < mine.length) fail('条码重复：商品条码和各单位条码不能相同');
       if (mine.some(c => used.has(c)||others.some(p=>p.sku?.toLowerCase()===c.toLowerCase()))) fail('条码已被其他商品使用');
       r.stock = rec ? rec.stock : r.dec ? round4(r.stock || 0) : Math.round(r.stock || 0);
+      if (!rec && r.stock > 0 && getMeta('settings', {}).productMasterOnly) fail('当前已开启「纯商品数据库模式」，建档不能直接录入期初库存，请先保存商品后到「库存管理 → 入库管理 → 新建期初入库」选择库房录入', 400);
       r.wh = rec ? rec.wh : undefined;
       r.safety = r.dec ? round4(r.safety || 0) : Math.round(r.safety || 0);
       r.shelfDays = Math.round(r.shelfDays || 0);
@@ -3717,6 +3718,7 @@ function autoCreateInboundProduct(ctx, i) {
 function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
   const D = DOC[dir];
   if (!DOC_TYPES[dir].includes(b.type)) fail('请选择' + D.title.slice(0, 2) + '类型');
+  if (dir === 'in' && b.type === '期初入库' && b.srcOrderId) fail('「期初入库」用于建账初始化，不能关联采购订单或销售订单', 400);
   const date = isDate(b.date) ? b.date : today();
   if (date > today()) fail('单据日期不能晚于今天');
   if (date !== today() && !ctx.perms.has('inv.backdate')) fail('没有补录权限，只能开当天的单据', 403);
@@ -4235,7 +4237,8 @@ function voidStockDoc(ctx, id, inBomTransaction = false) {
     o.items.forEach(i => {
       const p = get('products', i.productId); if (!p) return;
       const alloc = p.batch && i.batches ? i.batches : undefined;
-      moveStock(ctx, p, o.dir === 'in' ? -i.qty : i.qty, '作废冲回', o.no, reason, o.dir === 'in' ? { reversePrice: i.price, wh, storeId: o.storeId || o.wh, bin: i.bin, binAlloc: i.binAlloc, alloc, undo: undoRef, voided: true } : { price: i.price, wh, storeId: o.storeId || o.wh, bin: i.bin, binAlloc: i.binAlloc, alloc, undo: undoRef, voided: true });
+      const undoKind = o.dir === 'in' && o.type === '期初入库' ? '期初冲回' : '作废冲回';
+      moveStock(ctx, p, o.dir === 'in' ? -i.qty : i.qty, undoKind, o.no, reason, o.dir === 'in' ? { reversePrice: i.price, wh, storeId: o.storeId || o.wh, bin: i.bin, binAlloc: i.binAlloc, alloc, undo: undoRef, voided: true } : { price: i.price, wh, storeId: o.storeId || o.wh, bin: i.bin, binAlloc: i.binAlloc, alloc, undo: undoRef, voided: true });
     });
     if (o.dir === 'in' && o.bom) bomReturn(ctx, o, reason);  // 生产入库：领用的原料退回
     if (retOrd && retOrd.status !== '已作废') {
@@ -5721,6 +5724,7 @@ function importProducts(ctx) {
         return;
       }
       if (!name) return err('新商品必须填写商品名称');
+      if (stock > 0 && getMeta('settings', {}).productMasterOnly) return err('已开启「纯商品数据库模式」，导入商品不能填期初库存，请改为导入商品资料后到「入库管理 → 期初入库」批量导入');
       const np = { id: uid(), sku, name, spec: '', color: '', brand: '', category: '', unit: '个', price: 0, safety: 0, remark: '', ...fields, cost: canC && cost !== undefined ? cost : 0, stock: 0, createdAt: today() };
       put('products', np); bySku.set(sku, np); created++;
       if (stock > 0) moveStock(ctx, np, stock, '期初库存', '', 'Excel 导入', { price: np.cost });
@@ -11902,6 +11906,10 @@ route('PUT', '/api/settings', ctx => {
     s.allowExpiredBatchSale = b.allowExpiredBatchSale;
     changes.push('允许销售过期批次：' + (s.allowExpiredBatchSale ? '开启' : '关闭'));
   }
+  if ('productMasterOnly' in b) {
+    s.productMasterOnly = !!b.productMasterOnly;
+    changes.push('纯商品数据库模式：' + (s.productMasterOnly ? '开启（建档不录期初库存，统一走入库管理）' : '关闭'));
+  }
   if ('salesApproval' in b && !(b.orderApprove && typeof b.orderApprove === 'object')) {
     s.salesApproval = !!b.salesApproval;
     const prevP = s.orderApprove && typeof s.orderApprove.purchase === 'boolean' ? s.orderApprove.purchase : true;
@@ -12984,7 +12992,7 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', preloa
   if (wh && whScope && !whScope.has(wh)) fail('无权查看其他门店/仓库数据', 403);
   const hideAll = !!getMeta('settings', {}).hideStockDocPrice && ctx.user.role !== 'admin';
   const canCost = !hideAll && seesCost(ctx.perms);
-  const isOpening = l => l.kind === '期初库存';
+  const isOpening = l => ['期初库存', '期初入库', '期初冲回'].includes(l.kind);
   const isTransfer = l => ['调拨出库', '调拨入库', '货位移位出', '货位移位入'].includes(l.kind);
   const allWhs = data.allWarehouses.filter(w => !w.systemTransit && (!whScope || whScope.has(w.id)));
   const targetWhIds = wh
@@ -13475,7 +13483,7 @@ function reconcileStockDocWithPlans(ctx, o) {
   };
   // B02 + H02 + F03：严格限定采购入库业务才参与自动/手动核销（planNo 本身不能把其他入库变成采购入库）
   const hasExplicitAllocs = Array.isArray(o.planAllocations) && o.planAllocations.length > 0;
-  const isPurchaseInbound = o.srcOrderKind === 'purchase' || ['采购入库', '采购到货', '外购入库'].includes(o.type || '');
+  const isPurchaseInbound = o.type !== '期初入库' && (o.srcOrderKind === 'purchase' || ['采购入库', '采购到货', '外购入库'].includes(o.type || ''));
   if (!isPurchaseInbound) {
     if (hasExplicitAllocs || o.planNo) fail('仅采购入库单可核销采购计划，其他入库不能消耗采购计划', 400);
     return;
