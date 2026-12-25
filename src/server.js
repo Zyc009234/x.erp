@@ -8328,7 +8328,7 @@ function pmSaveProject(ctx, id) {
     const b = ctx.body,
       old = id ? get('projects', id) : null;
     if (old?.pmVersion) pmVersion(old, b);
-    if (old && !['草稿', '进行中', '暂停'].includes(old.status)) fail('请通过计划变更修改已批准档案', 409);
+    if (old && !['草稿', '执行中', '进行中', '暂停'].includes(old.status)) fail('请通过计划变更修改已批准档案', 409);
     const name = str(b.name, 100);
     if (!name) fail('项目名称不能为空');
     if (list('projects').some((p) => p.name === name && p.id !== id)) fail('项目名称重复', 409);
@@ -8363,22 +8363,52 @@ function pmSaveProject(ctx, id) {
       category: str(b.category, 60),
     };
     put('projects', p);
+    if (old && old.name && old.name !== name) {
+      for (const col of ['stockDocs', 'sales', 'purchases', 'salesReturns', 'purchaseReturns']) {
+        for (const r of list(col)) if (r.project === old.name) { r.project = name; put(col, r); }
+      }
+      audit(ctx, '项目重命名', `${old.name} → ${name}`);
+    } else {
+      audit(ctx, old ? '修改项目' : '新建项目', name);
+    }
     return p;
   });
   return pmMaskProject(ctx, result);
+}
+function pmProjectBlockers(p) {
+  const labels = {
+    tasks: '任务', dependencies: '任务依赖', baselines: '计划基线', links: '关联单据',
+    approvals: '审批记录', worklogs: '工时记录', allocations: '费用归集', cost_events: '成本事件',
+    cost_entries: '成本明细', documents: '项目文档', document_versions: '文档版本', file_objects: '文档附件',
+    reservations: '物料预留', conversion_jobs: '转换任务', uploads: '上传任务', resources: '项目资源',
+    business_allocations: '业务分摊',
+  };
+  const reasons = [];
+  for (const k of PM_TABLES) {
+    if (['requests', 'members'].includes(k)) continue;
+    const cnt = pmRows(k, p.id).length;
+    if (cnt) reasons.push(`${labels[k] || k} ${cnt} 条`);
+  }
+  const prodCnt = list('productionOrders').filter((o) => o.projectId === p.id).length;
+  if (prodCnt) reasons.push(`生产订单 ${prodCnt} 条`);
+  for (const [col, label] of [['sales', '销售单'], ['purchases', '采购单'], ['salesReturns', '销售退货'], ['purchaseReturns', '采购退货'], ['stockDocs', '出入库单']]) {
+    const cnt = list(col).filter((o) => o.project === p.name || o.projectId === p.id).length;
+    if (cnt) reasons.push(`${label} ${cnt} 条`);
+  }
+  return reasons;
 }
 function pmDeleteProject(ctx) {
   pmPerm(ctx, 'edit');
   const p = pmProject(ctx, ctx.params.id);
   return pmRequest(ctx, p.id, 'delete-project', () => {
-    if (
-      !['草稿', '已取消'].includes(p.status) ||
-      PM_TABLES.filter((k) => !['requests', 'members'].includes(k)).some((k) => pmRows(k, p.id).length) ||
-      list('productionOrders').some((o) => o.projectId === p.id)
-    )
-      fail('仅可删除未发生业务的草稿或已取消项目', 409);
+    const blockers = pmProjectBlockers(p);
+    if (blockers.length) {
+      fail(`该项目已关联业务数据，无法删除（${blockers.join('、')}），请先解绑或清理后再删除`, 409);
+    }
     del('projects', p.id);
-    for (const k of ['members']) db.prepare(`DELETE FROM project_${k} WHERE project_id=?`).run(p.id);
+    db.prepare('DELETE FROM project_members WHERE project_id=?').run(p.id);
+    db.prepare('DELETE FROM project_requests WHERE project_id=?').run(p.id);
+    audit(ctx, '删除项目', p.name);
     return { id: p.id, deleted: true };
   });
 }
@@ -10838,11 +10868,11 @@ function pmVersionFile(ctx) {
     file = pmGet('file_objects', preview && v.previewFileId ? v.previewFileId : v.fileId);
   if (!file) fail('附件不存在', 404);
   if (!preview) pmPerm(ctx, 'download');
-  if (preview && !['pdf', 'png', 'jpg', 'jpeg', 'webp', 'glb', 'gltf', 'stl'].includes(file.ext))
+  if (preview && !['pdf', 'png', 'jpg', 'jpeg', 'webp', 'txt', 'glb', 'gltf', 'stl'].includes(file.ext))
     fail('该格式需下载或提交预览转换', 415);
   return {
     [RAW]: {
-      type: preview ? file.mime : 'application/octet-stream',
+      type: preview ? (file.ext === 'txt' ? 'text/plain; charset=utf-8' : file.mime) : 'application/octet-stream',
       body: pmReadFile(file),
       headers: {
         'Cache-Control': 'no-store',

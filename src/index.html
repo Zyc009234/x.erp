@@ -6694,12 +6694,26 @@ async function pageProjectManagement() {
   try {
     const rows = await api('GET', '/api/projects');
     if (epoch !== pmPageEpoch || token !== LS.get('token') || current() !== 'projects') return;
+    const cntBy = st => rows.filter(p => p.status === st).length;
+    const overdueSum = sum(rows, p => +(p.progress?.overdue || 0));
+    const avgPct = rows.length ? Math.round(sum(rows, p => +(p.progress?.percent || 0)) / rows.length) : 0;
+    const pmStColor = st => ({'草稿':'gray plain','待批准':'orange plain','执行中':'blue plain','进行中':'blue plain','暂停':'orange plain','待验收':'purple plain','已完结':'green plain','已取消':'red plain'}[st] || 'gray plain');
+    const canEditPrj = can('project.edit');
     $('#pmRoot').innerHTML =
-      `<div class="toolbar"><button class="btn primary" id="pmNew" ${can('project.create') ? '' : 'disabled'}>新建项目</button><span class="sub-t">按项目成员及业务权限查看</span></div><div class="table-wrap"><table class="tbl"><thead><tr><th>编号 / 名称</th><th>负责人</th><th>状态</th><th>计划</th><th>进度</th></tr></thead><tbody>${rows.map((p) => `<tr><td><button class="link" data-pm-open="${esc(p.id)}">${esc(p.no || '历史项目')} · ${esc(p.name)}</button></td><td>${esc(p.manager || '')}</td><td>${esc(p.status)}</td><td>${esc(p.startDate)} ~ ${esc(p.endDate)}</td><td>${p.progress.percent}% / 延期 ${p.progress.overdue}</td></tr>`).join('')}</tbody></table></div><div id="pmDetail"></div>`;
+      `<div class="grid g4 mb" style="margin-bottom:14px">
+        ${kpi('项目总数', rows.length, 'file', 'primary')}
+        ${kpi('执行中', cntBy('执行中') + cntBy('进行中'), 'clock', 'blue')}
+        ${kpi('平均进度', avgPct + '%', 'chart', 'green')}
+        ${kpi('延期任务', overdueSum, 'alert', overdueSum > 0 ? 'red' : 'gray')}
+      </div>
+      <div class="card"><div class="toolbar"><div class="tb-left"><span class="sub-t">点击项目名称查看详情、任务、图纸与成本追溯；未关联业务的项目可直接重命名或删除</span></div><div class="tb-right"><button class="btn primary" id="pmNew" ${can('project.create') ? '' : 'disabled'}>${ic('plus')}新建项目</button></div></div>
+      <div class="table-wrap"><table class="tbl"><thead><tr><th>编号 / 项目名称</th><th>负责人</th><th>状态</th><th>计划周期</th><th>进度</th><th>操作</th></tr></thead><tbody>${rows.length ? rows.map((p) => `<tr><td><button class="link" data-pm-open="${esc(p.id)}"><b>${esc(p.name)}</b></button><div class="sub-t">${esc(p.no || '历史项目')}</div></td><td>${esc(p.manager || '-')}</td><td>${badge(p.status, pmStColor(p.status))}</td><td class="sub-t">${esc(p.startDate || '-')} ~ ${esc(p.endDate || '-')}</td><td><div style="min-width:96px"><b>${p.progress.percent}%</b>${p.progress.overdue ? ` <span class="badge red plain">延期 ${p.progress.overdue}</span>` : ''}</div></td><td><div class="ops">${tbtn('详情', 'pmOpenRow', p.id)}${canEditPrj ? `<button class="tbtn" data-pm-rename="${esc(p.id)}">重命名</button><button class="tbtn danger-text" data-act="projectDel" data-id="${esc(p.id)}">删除</button>` : ''}</div></td></tr>`).join('') : `<tr><td colspan="6" class="empty">暂无项目，点右上角「新建项目」开始立项</td></tr>`}</tbody></table></div></div><div id="pmDetail"></div>`;
     $('#pmNew').onclick = () => pmProjectForm();
     $('#pmRoot').onclick = (e) => {
-      const b = e.target.closest('[data-pm-open]');
-      if (b) pmShow(b.dataset.pmOpen);
+      const b = e.target.closest('[data-pm-open],[data-act="pmOpenRow"]');
+      if (b) { pmShow(b.dataset.pmOpen || b.dataset.id); return; }
+      const rn = e.target.closest('[data-pm-rename]');
+      if (rn) { const p = rows.find((x) => x.id === rn.dataset.pmRename); if (p) pmProjectForm(p); }
     };
     if (pmSelected && rows.some((p) => p.id === pmSelected)) pmShow(pmSelected);
   } catch (e) {
@@ -6764,7 +6778,7 @@ async function pmShow(id) {
       ['cancel', '取消', 'close'],
     ];
     $('#pmDetail').innerHTML =
-      `<h3 style="margin-top:24px">${esc(p.name)} · ${esc(p.status)}</h3><div class="ops" style="flex-wrap:wrap">${can('project.edit') ? '<button class="btn" id="pmEdit">编辑档案</button>' : ''}${['草稿', '已取消'].includes(p.status) && can('project.edit') ? `<button class="btn danger-text" data-act="projectDel" data-id="${esc(p.id)}">删除项目</button>` : ''}${actions
+      `<div class="card" style="margin-top:16px;padding:18px 20px"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between;margin-bottom:10px"><div><h3 style="margin:0;display:inline-flex;align-items:center;gap:8px">${esc(p.name)} ${badge(p.status, 'blue plain')}</h3><div class="sub-t" style="margin-top:4px">编号：${esc(p.no || '历史项目')} · 负责人：${esc(p.manager || '-')} · 计划：${esc(p.startDate || '-')} ~ ${esc(p.endDate || '-')}</div></div><div class="ops" style="flex-wrap:wrap">${can('project.edit') ? '<button class="btn" id="pmEdit">重命名 / 编辑</button><button class="btn danger-text" data-act="projectDel" data-id="' + esc(p.id) + '">删除项目</button>' : ''}${actions
         .filter(
           (a) =>
             can('project.' + a[2]) &&
@@ -6786,7 +6800,15 @@ async function pmShow(id) {
         .map((a) => `<button class="btn" data-pm-action="${a[0]}">${a[1]}</button>`)
         .join(
           '',
-        )}<button class="btn" id="pmRefresh">刷新</button></div><p>进度 ${d.progress.percent}% · 已完成 ${d.progress.completed}/${d.progress.tasks} · 基线 ${d.baselines.length} 版</p><p class="sub-t">未结事项：${esc(d.openItems.join('；') || '无')}</p><div class="ops" style="flex-wrap:wrap">${[
+        )}<button class="btn" id="pmRefresh">刷新</button></div></div>
+        <div class="grid g4 mb" style="margin:12px 0;gap:10px">
+          <div style="padding:10px 12px;background:var(--panel2);border-radius:10px"><div class="sub-t">项目进度</div><b style="font-size:18px">${d.progress.percent}%</b></div>
+          <div style="padding:10px 12px;background:var(--panel2);border-radius:10px"><div class="sub-t">完成任务</div><b style="font-size:18px">${d.progress.completed}/${d.progress.tasks}</b></div>
+          <div style="padding:10px 12px;background:var(--panel2);border-radius:10px"><div class="sub-t">基线版本</div><b style="font-size:18px">${d.baselines.length} 版</b></div>
+          <div style="padding:10px 12px;background:var(--panel2);border-radius:10px"><div class="sub-t">项目成员</div><b style="font-size:18px">${d.members.length} 人</b></div>
+        </div>
+        <p class="sub-t" style="margin:8px 0 12px">未结事项：${esc(d.openItems.join('；') || '无')}</p>
+        <div class="ops" style="flex-wrap:wrap;margin-bottom:10px">${[
         ['pmMember', '成员', 'edit'],
         ['pmTask', '新增任务', 'task'],
         ['pmDep', '任务依赖', 'task'],
@@ -6796,7 +6818,7 @@ async function pmShow(id) {
         .map((a) => `<button class="btn" id="${a[0]}">${a[1]}</button>`)
         .join(
           '',
-        )}</div><p>${d.members.map((m) => esc(m.name) + '（' + esc(m.role) + '）').join('、')}</p><div class="table-wrap"><table class="tbl"><thead><tr><th>任务</th><th>日期</th><th>权重 / 进度</th><th>状态</th><th>操作</th></tr></thead><tbody>${d.tasks.map((t) => `<tr><td>${esc(t.name)}<div class="sub-t">${esc(t.kind)}</div></td><td>${esc(t.startDate)} ~ ${esc(t.endDate)}</td><td>${t.weight} / ${t.progress}%</td><td>${esc(t.status)}</td><td><button class="tbtn" data-pm-task="${esc(t.id)}">更新 / 验收</button>${can('production.create') ? `<button class="tbtn" data-pm-produce="${esc(t.id)}">创建生产订单</button>` : ''}</td></tr>`).join('')}</tbody></table></div>${(d.productionSummary || []).map((g) => `<p>生产进度：${esc(g.name)} · ${g.completedQty}/${g.plannedQty} ${esc(g.unit)} · ${g.percent}%</p>`).join('')}<p>关联单据：${d.links.map(pmBusinessLink).join('、') || '无'}</p><div id="pmExtras"></div>`;
+        )}</div><p class="sub-t" style="margin:0 0 10px">成员：${d.members.map((m) => esc(m.name) + '（' + esc(m.role) + '）').join('、') || '暂无'}</p><div class="table-wrap"><table class="tbl"><thead><tr><th>任务</th><th>日期</th><th>权重 / 进度</th><th>状态</th><th>操作</th></tr></thead><tbody>${d.tasks.length ? d.tasks.map((t) => `<tr><td>${esc(t.name)}<div class="sub-t">${esc(t.kind)}</div></td><td>${esc(t.startDate)} ~ ${esc(t.endDate)}</td><td>${t.weight} / ${t.progress}%</td><td>${esc(t.status)}</td><td><button class="tbtn" data-pm-task="${esc(t.id)}">更新 / 验收</button>${can('production.create') ? `<button class="tbtn" data-pm-produce="${esc(t.id)}">创建生产订单</button>` : ''}</td></tr>`).join('') : `<tr><td colspan="5" class="empty">暂无任务</td></tr>`}</tbody></table></div>${(d.productionSummary || []).map((g) => `<p>生产进度：${esc(g.name)} · ${g.completedQty}/${g.plannedQty} ${esc(g.unit)} · ${g.percent}%</p>`).join('')}<p style="margin-top:12px">关联单据：${d.links.map(pmBusinessLink).join('、') || '无'}</p><div id="pmExtras" style="margin-top:16px"></div></div>`;
     const el = $('#pmDetail');
     el.onclick = async (e) => {
       const a = e.target.closest('[data-pm-action]'),
@@ -7186,8 +7208,19 @@ async function pmOpenFile(v, file, preview) {
       headers: { Authorization: 'Bearer ' + token },
     });
   if (!r.ok) {
-    const d = await r.json();
-    throw Error(d.error);
+    const d = await r.json().catch(() => ({}));
+    if (preview && r.status === 415) {
+      const ext = String(file?.ext || '').toLowerCase();
+      const isOffice = ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'].includes(ext);
+      openModal(
+        modalHead('暂不支持在线预览 · ' + esc(file.name)) +
+          `<div class="m-body"><div class="card" style="padding:18px;text-align:center"><b>${esc(file.name)}</b><p class="sub-t" style="margin:10px 0 14px">${isOffice ? 'Office 文档（.' + esc(ext) + '）需下载到本地软件查看，或另存为 PDF 后上传以支持在线预览。' : '该格式（.' + esc(ext || '未知') + '）暂不支持浏览器直接预览，请下载原件查看，或转换/上传 PDF 预览版。'}</p><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">${can('project.download') ? `<button type="button" class="btn primary" id="pmDlOrig">下载原件</button>` : ''}<button type="button" class="btn" data-act="closeModal">关闭</button></div></div></div>`,
+        'md',
+      );
+      if ($('#pmDlOrig')) $('#pmDlOrig').onclick = () => pmOpenFile(v, file, false).catch(e => toast(e.message, 'error'));
+      return;
+    }
+    throw Error(d.error || '文件加载失败');
   }
   const buffer = await r.arrayBuffer();
   if (token !== LS.get('token') || pmSelected !== id) return;
@@ -7213,8 +7246,18 @@ async function pmOpenFile(v, file, preview) {
     return;
   }
   const ctype = (r.headers.get('content-type') || '').toLowerCase();
-  if (!ctype.startsWith('image/') && !ctype.includes('pdf') && !ctype.startsWith('text/')) {
-    return toast('该格式暂不支持网页直接预览，请点「下载原件」用本地 CAD 打开，或上传 PDF 版本在线预览', 'info');
+  if (ctype.startsWith('text/')) {
+    const text = new TextDecoder('utf-8').decode(buffer);
+    openModal(
+      modalHead('文本预览 · ' + esc(file.name)) +
+        `<div class="m-body"><pre style="max-height:60vh;overflow:auto;background:var(--panel2);padding:12px;border-radius:8px;white-space:pre-wrap;word-break:break-word;margin:0">${esc(text.slice(0, 200000))}</pre>${text.length > 200000 ? '<p class="sub-t">内容较长，仅预览前 20 万字符，请下载查看完整文件。</p>' : ''}</div><div class="m-foot">${can('project.download') ? '<button type="button" class="btn" id="pmPvDl">下载原件</button>' : ''}<button type="button" class="btn primary" data-act="closeModal">关闭</button></div>`,
+      'lg',
+    );
+    if ($('#pmPvDl')) $('#pmPvDl').onclick = () => saveFile(file.name, 'application/octet-stream', buffer);
+    return;
+  }
+  if (!ctype.startsWith('image/') && !ctype.includes('pdf')) {
+    return toast('该格式暂不支持网页直接预览，请点「下载原件」查看，或上传 PDF 版本在线预览', 'info');
   }
   if (ctype.includes('pdf') && isAndroidWebView()) {
     const hasNativeOpen = !!(NATIVE && typeof NATIVE.openFile === 'function');
@@ -7228,12 +7271,20 @@ async function pmOpenFile(v, file, preview) {
     if (hasNativeOpen) openPdfBytes(file.name, 'application/pdf', buffer);
     return;
   }
-  const url = URL.createObjectURL(new Blob([buffer], { type: r.headers.get('content-type') }));
+  const url = URL.createObjectURL(new Blob([buffer], { type: ctype.split(';')[0] }));
+  const isImg = ctype.startsWith('image/');
   openModal(
-    modalHead(esc(file.name)) +
-      `<div class="m-body">${file.mime.startsWith('image/') ? `<img style="max-width:100%" src="${url}">` : `<iframe sandbox style="width:100%;height:60vh" src="${url}"></iframe>`}</div>`,
+    modalHead((isImg ? '图片预览 · ' : 'PDF 预览 · ') + esc(file.name)) +
+      `<div class="m-body" style="text-align:center">${isImg ? `<div style="overflow:auto;max-height:65vh"><img id="pmPvImg" style="max-width:100%;transform-origin:center;transition:transform .15s" src="${url}"></div>` : `<iframe style="width:100%;height:65vh;border:1px solid var(--border);border-radius:8px" src="${url}"></iframe>`}</div>
+      <div class="m-foot">${isImg ? '<button type="button" class="btn" id="pmPvRot">旋转 90°</button><button type="button" class="btn" id="pmPvZoom">放大 / 还原</button>' : `<a class="btn" href="${url}" target="_blank" rel="noopener">新窗口打开</a>`}${can('project.download') ? '<button type="button" class="btn" id="pmPvDl">下载原件</button>' : ''}<button type="button" class="btn primary" data-act="closeModal">关闭</button></div>`,
     'lg',
   );
+  if (isImg) {
+    let deg = 0, zoomed = false;
+    $('#pmPvRot').onclick = () => { deg = (deg + 90) % 360; $('#pmPvImg').style.transform = `rotate(${deg}deg)${zoomed ? ' scale(1.6)' : ''}`; };
+    $('#pmPvZoom').onclick = () => { zoomed = !zoomed; $('#pmPvImg').style.transform = `rotate(${deg}deg)${zoomed ? ' scale(1.6)' : ''}`; };
+  }
+  if ($('#pmPvDl')) $('#pmPvDl').onclick = () => saveFile(file.name, 'application/octet-stream', buffer);
   setTimeout(() => URL.revokeObjectURL(url), 300000);
 }
 function pmMeshPositions(buffer, ext) {
