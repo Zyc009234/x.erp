@@ -6717,10 +6717,24 @@ function visibleData(ctx) {
 }
 
 const AUTO_CATS = [...Object.values(ORD).map(C => C.fin[1]), '农产品收购'];  // 单据自动生成的科目，手工不能记
-function cleanFinance(b, keep, previousCurrency = 'CNY') {
+function effectiveFinCats(type, s = getMeta('settings', {})) {
+  const raw = s?.finCatPresets?.[type];
+  if (Array.isArray(raw)) {
+    return raw.filter(x => x && x.enabled !== false && str(x.name, 20)).sort((a, b) => (Number(a.sort) || 0) - (Number(b.sort) || 0)).map(x => str(x.name, 20));
+  }
+  return [...(FIN_CATS[type] || [])];
+}
+function cleanFinance(b, keep, previousCurrency = 'CNY', isManual = false) {
   const type = b.type === 'income' ? 'income' : b.type === 'expense' ? 'expense' : fail('收支类型不正确');
   const category = str(b.category, 20) || fail('请填写科目');
   if (AUTO_CATS.includes(category)) fail(`「${category}」由单据自动生成，请到对应单据里登记`);
+  if (isManual) {
+    const s = getMeta('settings', {});
+    if (s.finCatStrict) {
+      const allowed = effectiveFinCats(type, s);
+      if (!allowed.includes(category)) fail(`当前已开启「防手填严格模式」，科目「${category}」不在${type === 'income' ? '收入' : '支出'}预设字典中，请先到「财务 → 科目管理」添加或启用`);
+    }
+  }
   const amount = round2(Number(b.amount));
   if (!Number.isFinite(amount) || !(amount > 0) || !Number.isSafeInteger(Math.round(amount * 100))) fail('金额必须大于 0 且不能超出安全范围');
   if (!isDate(b.date)) fail('日期格式不正确');
@@ -6737,7 +6751,7 @@ function addFinance(ctx) {
     const storeId = 'storeId' in (ctx.body || {}) ? str(ctx.body.storeId, 64) : defaultStoreFor(ctx);
     if (storeId && !get('warehouses', storeId)) fail('所选门店不存在', 404);
     assertStoreAllowed(ctx, storeId, '财务流水');
-    const r = { id: uid(), ...cleanFinance(ctx.body), ...(storeId ? { storeId } : {}), ref: '', operator: ctx.user.name }; put('finance', r); audit(ctx, '记账', `${r.type === 'income' ? '收入' : '支出'} ${r.category} ${r.amount}`);
+    const r = { id: uid(), ...cleanFinance(ctx.body, undefined, 'CNY', true), ...(storeId ? { storeId } : {}), ref: '', operator: ctx.user.name }; put('finance', r); audit(ctx, '记账', `${r.type === 'income' ? '收入' : '支出'} ${r.category} ${r.amount}`);
     return r;
   });
 }
@@ -6749,7 +6763,7 @@ function editFinance(ctx, id) {
     const storeId = 'storeId' in (ctx.body || {}) ? str(ctx.body.storeId, 64) : (f.storeId || '');
     if (storeId && !get('warehouses', storeId)) fail('所选门店不存在', 404);
     if (storeId) assertStoreAllowed(ctx, storeId, '财务流水');
-    Object.assign(f, cleanFinance(ctx.body, f.account, FX.finance(fxSettings(), f)), ...(storeId ? [{ storeId }] : []), { editor: ctx.user.name });
+    Object.assign(f, cleanFinance(ctx.body, f.account, FX.finance(fxSettings(), f), true), ...(storeId ? [{ storeId }] : []), { editor: ctx.user.name });
     put('finance', f); audit(ctx, '修改记账', `${f.type === 'income' ? '收入' : '支出'} ${f.category} ${f.amount}`);
     return f;
   });
@@ -12015,6 +12029,28 @@ route('PUT', '/api/settings', ctx => {
     s.repairRequireSn = !!b.repairRequireSn;
     changes.push('维修序列号必填：' + (s.repairRequireSn ? '开启' : '关闭'));
   }
+  if ('finCatStrict' in b) {
+    s.finCatStrict = !!b.finCatStrict;
+    changes.push('财务记一笔防手填模式：' + (s.finCatStrict ? '开启' : '关闭'));
+  }
+  if (b.finCatPresets && typeof b.finCatPresets === 'object' && !Array.isArray(b.finCatPresets)) {
+    const cleanSide = (arr, type) => {
+      if (!Array.isArray(arr)) return undefined;
+      const seen = new Set(), out = [];
+      arr.forEach((x, idx) => {
+        const name = str(typeof x === 'string' ? x : x?.name, 20);
+        if (!name || AUTO_CATS.includes(name) || seen.has(name)) return;
+        seen.add(name);
+        out.push({ name, sort: Number.isFinite(Number(x?.sort)) ? Math.round(Number(x.sort)) : (idx + 1) * 10, enabled: x?.enabled !== false });
+      });
+      return out;
+    };
+    const prev = s.finCatPresets && typeof s.finCatPresets === 'object' ? s.finCatPresets : {};
+    const inc = 'income' in b.finCatPresets ? cleanSide(b.finCatPresets.income, 'income') : (Array.isArray(prev.income) ? prev.income : FIN_CATS.income.map((name, i) => ({ name, sort: (i + 1) * 10, enabled: true })));
+    const exp = 'expense' in b.finCatPresets ? cleanSide(b.finCatPresets.expense, 'expense') : (Array.isArray(prev.expense) ? prev.expense : FIN_CATS.expense.map((name, i) => ({ name, sort: (i + 1) * 10, enabled: true })));
+    s.finCatPresets = { income: inc || [], expense: exp || [] };
+    changes.push('财务收支科目预设字典已更新');
+  }
   if (b.basicDicts && typeof b.basicDicts === 'object' && !Array.isArray(b.basicDicts)) {
     const allowedDicts = ['maintTypes', 'units', 'warranties', 'docCats', 'brands', 'carriers', 'servicePrices'];
     const next = { ...(s.basicDicts && typeof s.basicDicts === 'object' ? s.basicDicts : {}) };
@@ -15729,6 +15765,25 @@ route('POST', '/api/warehouses', ctx => saveWarehouse(ctx, null), { admin: true 
 route('PUT', '/api/warehouses/:id', ctx => saveWarehouse(ctx, ctx.params.id), { admin: true });
 route('DELETE', '/api/warehouses/:id', ctx => deleteWarehouse(ctx, ctx.params.id), { admin: true });
 route('POST', '/api/finance', ctx => addFinance(ctx), { perm: 'finance' });
+route('POST', '/api/finance/categories/merge', ctx => tx(() => {
+  const b = ctx.body || {};
+  const type = b.type === 'income' ? 'income' : b.type === 'expense' ? 'expense' : fail('收支类型不正确');
+  const from = str(b.from, 20) || fail('请选择原科目');
+  const to = str(b.to, 20) || fail('请选择目标科目');
+  if (from === to) fail('原科目与目标科目不能相同');
+  if (AUTO_CATS.includes(from) || AUTO_CATS.includes(to)) fail('不能合并系统单据自动生成的科目');
+  let updated = 0;
+  for (const f of list('finance')) {
+    if (f.type === type && !f.ref && f.category === from) {
+      f.category = to;
+      f.editor = ctx.user.name;
+      put('finance', f);
+      updated++;
+    }
+  }
+  audit(ctx, '合并财务科目', `${type === 'income' ? '收入' : '支出'}：${from} → ${to}（${updated} 笔）`);
+  return { ok: true, type, from, to, updated };
+}), { perm: 'finance' });
 route('POST', '/api/accounts', ctx => saveAccount(ctx, null), { perm: 'finance' });
 route('PUT', '/api/accounts/:id', ctx => saveAccount(ctx, ctx.params.id), { perm: 'finance' });
 route('DELETE', '/api/accounts/:id', ctx => deleteAccount(ctx, ctx.params.id), { perm: 'finance' });
@@ -16094,8 +16149,12 @@ function grainCreateOnce(ctx, scope, col, create) {
 route('POST', '/api/graindocs', ctx => grainCreateOnce(ctx,'graindoc-create','grainDocs',nested=>createGrainDoc(ctx,nested)), { perm: 'grain.create' });
 route('PUT', '/api/graindocs/:id', ctx => tx(() => {
   const o = get('grainDocs', ctx.params.id) || fail('粮食过磅单不存在', 404), b = ctx.body || {};if(b.version!=null&&b.version!==(o.version||0))fail('过磅单已变化，请刷新',409);
-  if (o.status === '已作废') fail('已作废单据不能修改');
-  if ((o.paid || 0) > 0.001) fail('已发生结算收付款，不能直接修改过磅单');
+  if (o.status === '已作废') fail('已作废单据不能修改', 409);
+  if ((o.paid || 0) > 0.001 || o.status === '已结算') fail('已发生结算收付款，不能直接修改过磅单', 409);
+  const oldProductId = o.productId, oldProductName = o.productName || '';
+  const targetProductId = ('productId' in b && str(b.productId, 64)) ? str(b.productId, 64) : oldProductId;
+  const productChanged = targetProductId !== oldProductId;
+  if (productChanged && o.approval?.state === 'approved') fail('已审核粮食过磅单不能修改粮食种类，请先作废或反审后重开', 409);
   if (b.date && isDate(b.date)) o.date = b.date;
   if ('farmerName' in b && str(b.farmerName, 60)) o.farmerName = str(b.farmerName, 60);
   if ('farmerPhone' in b) o.farmerPhone = str(b.farmerPhone, 30);
@@ -16151,20 +16210,27 @@ route('PUT', '/api/graindocs/:id', ctx => tx(() => {
     netWeight = round3(rawNet - deductWeight + (o.deviation || 0));
   }
   if (!(netWeight > 0)) fail('结算净重必须大于 0');
-  const terms=AGRI.grainTerms({...o,...b,unitPrice:baseUnitPrice},rawNet,get('products',o.productId),fail);if(terms){netWeight=terms.settlementWeight;unitPrice=terms.settlementPrice;deductWeight=round3(Math.max(0,rawNet-netWeight));}
+  const oldP = get('products', oldProductId);
+  const p = get('products', targetProductId) || fail('粮食品种不存在', 404);
+  const terms=AGRI.grainTerms({...o,...b,unitPrice:baseUnitPrice},rawNet,p,fail);if(terms){netWeight=terms.settlementWeight;unitPrice=terms.settlementPrice;deductWeight=round3(Math.max(0,rawNet-netWeight));}
   const businessPending=AGRI.approvalEnabled(getMeta('settings',{}),'grain');
   const sd = o.stockDocId && get('stockDocs',o.stockDocId);
   if (!sd || sd.status === '已作废') fail('关联库存单缺失或已作废，请核对后重开',409);
-  const p = get('products',o.productId) || fail('粮食品种不存在');
   const stockQty = grainQuantity(p,terms?.stockWeight??netWeight,o.weightUnit || o.unit);
   const stockPrice = netWeight * unitPrice / stockQty;
-  const changed = (businessPending&&sd.status==='正常') || Math.abs(stockQty-sd.items[0].qty)>0.00001 || (o.dir!=='out' && Math.abs(stockPrice-sd.items[0].price)>1e-9);
+  const changed = productChanged || (businessPending&&sd.status==='正常') || Math.abs(stockQty-sd.items[0].qty)>0.00001 || (o.dir!=='out' && Math.abs(stockPrice-sd.items[0].price)>1e-9);
   if (changed && sd.status === '正常') {
     if (needApprove(o.dir||'in') && !ctx.perms.has('inv.approve')) fail('修改已生效粮食单需要库存审核权限',403);
-    const logs = list('stockLogs').filter(l=>l.productId===p.id && !l.voided);
+    const logs = list('stockLogs').filter(l=>l.productId===(oldP?.id||oldProductId) && !l.voided);
     const ix = logs.findIndex(l=>[o.no,sd.no].includes(l.ref));
-    if (o.dir!=='out' && (ix<0 || logs.slice(0,ix).some(l=>l.qty<0))) fail('收粮后已有后续出库，不能直接改重量或价格，请先处理关联库存',409);
+    if (o.dir!=='out' && (ix<0 || logs.slice(0,ix).some(l=>l.qty<0))) fail('收粮后已有后续出库，不能直接改重量、价格或品种，请先处理关联库存',409);
     grainUndo(ctx,o,sd);
+  }
+  if (productChanged) {
+    o.productId = p.id;
+    o.productName = p.name;
+    o.productCode = p.code || p.sku || '';
+    o.unit = p.unit;
   }
   if (changed || sd.status !== '正常') {
     sd.items = [{productId:p.id,unit:p.unit,qty:stockQty,price:stockPrice,...(o.dir==='out'?{sale:stockPrice}:{})}];
@@ -16180,7 +16246,7 @@ route('PUT', '/api/graindocs/:id', ctx => tx(() => {
   const totalAmount = freightPayer === 'self' && freightFee > 0 ? round2(Math.max(0, grossAmount - freightFee)) : grossAmount;
   Object.assign(o, { baseUnitPrice, grossWeight, tareWeight, rawNet, moisture, stdMoisture, impurity, extraDeduct, deductWeight, netWeight, estDryWeight, unitPrice, freightFee, freightPayer, grossAmount, totalAmount });
   if(o.splits?.length){const weights=o.splits.map(x=>pmQty(x.selfWeight)), amounts=pmSplit(Math.round(grossAmount*100),weights), quantities=pmSplit(Math.round(netWeight*1000),weights);o.splits=o.splits.map((x,k)=>({...x,allocAmount:amounts[k]/100,allocWeight:quantities[k]/1000,settleAmount:round2(Math.max(0,amounts[k]/100-(x.freightPayer==='self'?x.freightFee||0:0)))}));}
-  put('grainDocs', o); audit(ctx, '修改粮食过磅单', `${o.no} 净重 ${netWeight} ¥${totalAmount}`); return o;
+  put('grainDocs', o); audit(ctx, '修改粮食过磅单', `${o.no}${productChanged ? ` 品种 ${oldProductName}→${p.name}` : ''} 净重 ${netWeight} ¥${totalAmount}`); return o;
 }), { perm: 'grain.create' });
 route('PUT', '/api/graindocs/:id/party', ctx => tx(() => {
   const o = get('grainDocs', ctx.params.id) || fail('粮食单据不存在', 404), b = ctx.body || {};
