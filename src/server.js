@@ -298,11 +298,11 @@ const ENTITY = {
   customers: { name: '客户', required: { name: '客户名称' },
     fields: { paymentDays: ['n'], creditLimit: ['n'], name: ['s'], contact: ['s'], phone: ['s'], email: ['s'], level: ['s'], address: ['s'], remark: ['s'], ownerId: ['s', '负责业务员ID'], ownerName: ['s', '负责业务员'],
       openingBalance: ['n', '期初应收'], invoiceTitle: ['s', '开票抬头'], taxId: ['s', '纳税人识别号'], bankName: ['s', '开户银行'], bankAccount: ['s', '银行账号'], regAddress: ['s', '注册地址'], regPhone: ['s', '注册电话'],
-      bizLicense: ['s', '营业执照号'], licenseNo: ['s', '经营许可证 / 备案号'], licenseExp: ['s', '许可证有效期'], firstStatus: ['s', '首营状态'] } },
+      bizLicense: ['s', '营业执照号'], licenseNo: ['s', '经营许可证 / 备案号'], licenseExp: ['s', '许可证有效期'], firstStatus: ['s', '首营状态'], linkedSupplierId: ['s', '关联供应商ID'] } },
   suppliers: { name: '供应商', required: { name: '供应商名称' },
     fields: { paymentDays: ['n'], name: ['s'], contact: ['s'], phone: ['s'], email: ['s'], category: ['s'], address: ['s'], remark: ['s'],
       openingBalance: ['n', '期初应付'], invoiceTitle: ['s', '开票抬头'], taxId: ['s', '纳税人识别号'], bankName: ['s', '开户银行'], bankAccount: ['s', '银行账号'], regAddress: ['s', '注册地址'], regPhone: ['s', '注册电话'],
-      bizLicense: ['s', '营业执照号'], licenseNo: ['s', '经营 / 生产许可证号'], licenseExp: ['s', '许可证有效期'], firstStatus: ['s', '首营状态'] } },
+      bizLicense: ['s', '营业执照号'], licenseNo: ['s', '经营 / 生产许可证号'], licenseExp: ['s', '许可证有效期'], firstStatus: ['s', '首营状态'], linkedCustomerId: ['s', '关联客户ID'] } },
   employees: { name: '员工', required: { name: '姓名' },
     fields: { no: ['s'], name: ['s'], userId: ['s'], gender: ['s'], nationality: ['s', '国籍/地区'], birthday: ['s', '出生日期'], dept: ['s'], position: ['s'], phone: ['s'], idCard: ['s'], bankName: ['s', '开户行'], bankAccount: ['s', '银行卡号'], project: ['s', '关联项目'], payType: ['s', '计薪方式'], payCurrency: ['s', '工资币种'], payCycle: ['s', '发薪周期'], salary: ['n', '月薪'], dailyWage: ['n', '日薪'], commissionPct: ['n', '维修提成比例(%)'], tempRep: ['s', '临工代表'], joinDate: ['s'], status: ['s'] } },
   deliveries: { name: '门店配送 / 临时送货', required: { driver: '司机 / 送货人' },
@@ -1640,6 +1640,38 @@ function saveEntity(ctx, col, id, noTx = false) {
     const init = !rec && col === 'products' ? r.stock : 0;
     if (!rec && col === 'products') { r.stock = 0; r.wh = { [DEFAULT_WH]: 0 }; }
     put(col, r);
+    // #167 客商合一双向绑定同步（支持解绑清理脏指针）
+    if (col === 'customers' && 'linkedSupplierId' in (ctx.body || {})) {
+      const oldSupId = rec?.linkedSupplierId || '', newSupId = r.linkedSupplierId || '';
+      if (oldSupId && oldSupId !== newSupId) {
+        const oldSup = get('suppliers', oldSupId);
+        if (oldSup && oldSup.linkedCustomerId === r.id) { delete oldSup.linkedCustomerId; put('suppliers', oldSup); }
+      }
+      if (newSupId) {
+        const newSup = get('suppliers', newSupId);
+        if (!newSup) fail('关联的供应商档案不存在', 400);
+        if (newSup.linkedCustomerId && newSup.linkedCustomerId !== r.id) {
+          const prevCust = get('customers', newSup.linkedCustomerId);
+          if (prevCust && prevCust.linkedSupplierId === newSup.id) { delete prevCust.linkedSupplierId; put('customers', prevCust); }
+        }
+        if (newSup.linkedCustomerId !== r.id) { newSup.linkedCustomerId = r.id; put('suppliers', newSup); }
+      }
+    } else if (col === 'suppliers' && 'linkedCustomerId' in (ctx.body || {})) {
+      const oldCustId = rec?.linkedCustomerId || '', newCustId = r.linkedCustomerId || '';
+      if (oldCustId && oldCustId !== newCustId) {
+        const oldCust = get('customers', oldCustId);
+        if (oldCust && oldCust.linkedSupplierId === r.id) { delete oldCust.linkedSupplierId; put('customers', oldCust); }
+      }
+      if (newCustId) {
+        const newCust = get('customers', newCustId);
+        if (!newCust) fail('关联的客户档案不存在', 400);
+        if (newCust.linkedSupplierId && newCust.linkedSupplierId !== r.id) {
+          const prevSup = get('suppliers', newCust.linkedSupplierId);
+          if (prevSup && prevSup.linkedCustomerId === newCust.id) { delete prevSup.linkedCustomerId; put('suppliers', prevSup); }
+        }
+        if (newCust.linkedSupplierId !== r.id) { newCust.linkedSupplierId = r.id; put('customers', newCust); }
+      }
+    }
     if (col === 'customers' && rec && rec.name && rec.name !== r.name && ctx.body?.syncOpenRepairs) {
       const includeDone = !!ctx.body.syncDoneRepairs;
       let syncCnt = 0;
