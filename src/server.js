@@ -277,7 +277,7 @@ function attendancePayrollGuard(old,next) {
 function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(), ctx.user ? ctx.user.name : '-', action, String(detail).slice(0, 300), ctx.ip || ''); }
 
 /* ================= 业务常量 ================= */
-const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'demandUnits', 'purchaseRequests', 'purchaseRequestLinks', 'planReceiptLinks', 'purchaseBatches', 'landedCostAdjustments', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders', 'schedules', 'todos', 'priceMonitors', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs'];
+const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'demandUnits', 'purchaseRequests', 'purchaseRequestLinks', 'planReceiptLinks', 'purchaseBatches', 'landedCostAdjustments', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders', 'mesWorkOrders', 'mesReports', 'schedules', 'todos', 'priceMonitors', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs'];
 const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders', 'outsourceOrders', 'landedCostAdjustments'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
@@ -6328,6 +6328,8 @@ function visibleData(ctx) {
     glVouchers:any('gl.view','finance'),
     productionOrders: P.has('production.view'),
     outsourceOrders: P.has('production.view'),
+    mesWorkOrders: P.has('production.view'),
+    mesReports: P.has('production.view'),
     schedules: true,
     todos: true,
     adminSeals: true,
@@ -11937,6 +11939,12 @@ route('PUT', '/api/settings', ctx => {
     s.repairRequireSn = !!b.repairRequireSn;
     changes.push('维修序列号必填：' + (s.repairRequireSn ? '开启' : '关闭'));
   }
+  if (Array.isArray(b.mesProcesses)) {
+    const clean = [...new Set(b.mesProcesses.map(x => str(typeof x === 'string' ? x : x?.name, 30)).filter(Boolean))].slice(0, 30);
+    if (!clean.length) fail('请至少保留一道工序');
+    s.mesProcesses = clean;
+    changes.push('MES 工序字典：' + clean.join(' → '));
+  }
   if (b.basicDicts && typeof b.basicDicts === 'object' && !Array.isArray(b.basicDicts)) {
     const allowedDicts = ['maintTypes', 'units', 'warranties', 'docCats', 'brands', 'carriers', 'servicePrices'];
     const next = { ...(s.basicDicts && typeof s.basicDicts === 'object' ? s.basicDicts : {}) };
@@ -15535,6 +15543,121 @@ route('DELETE', '/api/outsource-orders/:id', ctx => tx(() => {
   if (o.status !== '待发料' || o.issueDocId || o.receiptDocId || (o.paid || 0) > 0) fail('仅可删除尚未发料、收货和付款的「待发料」外协单', 409);
   del('outsourceOrders', o.id); audit(ctx, '删除外协加工单', `${o.no} ${o.productName}`);
   return { ok: true };
+}), { perm: 'production.create' });
+/* ================= #175 轻量可配置 MES 生产报工 ================= */
+const MES_DEFAULT_PROCESSES = ['领料', '加工', '清洗', '包装'];
+const mesProcessDict = () => {
+  const raw = getMeta('settings', {}).mesProcesses;
+  return Array.isArray(raw) && raw.length ? raw : MES_DEFAULT_PROCESSES;
+};
+function enrichMesWorkOrder(wo, allReports) {
+  const reps = (allReports || list('mesReports')).filter(r => r.workOrderId === wo.id);
+  const byProc = new Map();
+  for (const r of reps) {
+    const cur = byProc.get(r.process) || { goodQty: 0, scrapQty: 0, reportCount: 0 };
+    cur.goodQty = round3(cur.goodQty + (+r.goodQty || 0));
+    cur.scrapQty = round3(cur.scrapQty + (+r.scrapQty || 0));
+    cur.reportCount += 1;
+    byProc.set(r.process, cur);
+  }
+  const processes = (wo.processes || []).map((p, idx) => {
+    const stat = byProc.get(p.name) || { goodQty: 0, scrapQty: 0, reportCount: 0 };
+    const pct = wo.planQty > 0 ? Math.min(100, Math.round((stat.goodQty / wo.planQty) * 100)) : 0;
+    return { ...p, sort: idx + 1, ...stat, pct };
+  });
+  const totalGoodQty = round3(reps.reduce((a, r) => a + (+r.goodQty || 0), 0));
+  const totalScrapQty = round3(reps.reduce((a, r) => a + (+r.scrapQty || 0), 0));
+  const lastProc = processes[processes.length - 1];
+  return { ...wo, processes, totalGoodQty, totalScrapQty, finalGoodQty: lastProc ? lastProc.goodQty : 0, reportCount: reps.length };
+}
+route('GET', '/api/mes/workorders', () => {
+  const reps = list('mesReports');
+  const rows = list('mesWorkOrders').sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')).map(wo => enrichMesWorkOrder(wo, reps));
+  return { items: rows, processes: mesProcessDict() };
+}, { perm: 'production.view' });
+route('GET', '/api/mes/workorders/by-code/:code', ctx => {
+  const code = str(ctx.params.code, 64).toUpperCase();
+  const wo = list('mesWorkOrders').find(x => String(x.code || '').toUpperCase() === code) || fail('未找到对应工单码：' + code, 404);
+  const reps = list('mesReports').filter(r => r.workOrderId === wo.id).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  return { workOrder: enrichMesWorkOrder(wo, reps), reports: reps };
+}, { perm: 'production.view' });
+route('POST', '/api/mes/workorders', ctx => tx(() => {
+  const b = ctx.body || {};
+  let productId = str(b.productId, 64), productName = '', unit = '', planQty = round3(Number(b.planQty || 0)), orderId = str(b.orderId, 64), orderNo = '', project = str(b.project, 80);
+  if (orderId) {
+    const mo = get('productionOrders', orderId) || fail('关联生产订单不存在', 404);
+    if (mo.status === '已取消') fail('已取消的生产订单不能转工单', 409);
+    productId = mo.productId;
+    productName = mo.productName || '';
+    unit = mo.unit || '';
+    if (!(planQty > 0)) planQty = round3(Number(mo.qty || 0));
+    orderNo = mo.no || '';
+    if (!project) project = mo.project || '';
+  }
+  const prod = productId ? get('products', productId) : null;
+  if (!prod && !str(b.productName, 100)) fail('请选择成品商品');
+  if (!productName) productName = prod?.name || str(b.productName, 100);
+  if (!unit) unit = prod?.unit || str(b.unit, 20) || '件';
+  if (!(planQty > 0)) fail('计划数量必须大于 0');
+  const rawProcs = Array.isArray(b.processes) && b.processes.length ? b.processes : mesProcessDict();
+  const seen = new Set(), processes = [];
+  rawProcs.forEach((x, idx) => {
+    const name = str(typeof x === 'string' ? x : x?.name, 30);
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    processes.push({ name, assignee: str(typeof x === 'object' ? x?.assignee : '', 40), sort: idx + 1 });
+  });
+  if (!processes.length) fail('请至少配置一道工序');
+  const code = nextNo({ col: 'mesWorkOrders', prefix: 'WO' });
+  const wo = {
+    id: uid(), code, orderId, orderNo, productId: prod?.id || productId, productName, unit, planQty, project,
+    date: isDate(b.date) ? b.date : today(), dueDate: isDate(b.dueDate) ? b.dueDate : '',
+    remark: str(b.remark, 300), processes, status: '待开工',
+    creatorId: ctx.user.id, creator: ctx.user.name, createdAt: new Date().toISOString()
+  };
+  put('mesWorkOrders', wo);
+  audit(ctx, '创建生产工单', `${wo.code} ${wo.productName} ×${wo.planQty}`);
+  return enrichMesWorkOrder(wo, []);
+}), { perm: 'production.create' });
+route('POST', '/api/mes/workorders/:id/report', ctx => tx(() => {
+  const wo = get('mesWorkOrders', ctx.params.id) || fail('生产工单不存在', 404);
+  if (wo.status === '已取消') fail('已取消的工单不能报工', 409);
+  if (wo.status === '已完工') fail('已完工的工单不能继续报工', 409);
+  const b = ctx.body || {};
+  const procName = str(b.process, 30) || fail('请选择报工工序');
+  if (!(wo.processes || []).some(p => p.name === procName)) fail(`工序「${procName}」不在当前工单工艺路线中`);
+  const goodQty = round3(Math.max(0, Number(b.goodQty || 0)));
+  const scrapQty = round3(Math.max(0, Number(b.scrapQty || 0)));
+  if (!Number.isFinite(goodQty) || !Number.isFinite(scrapQty) || !(goodQty + scrapQty > 0)) fail('合格数与不良数之和必须大于 0');
+  const rep = {
+    id: uid(), workOrderId: wo.id, code: wo.code, process: procName,
+    worker: str(b.worker, 40) || ctx.user.name, goodQty, scrapQty,
+    date: isDate(b.date) ? b.date : today(), remark: str(b.remark, 200),
+    creatorId: ctx.user.id, createdAt: new Date().toISOString()
+  };
+  put('mesReports', rep);
+  const enriched = enrichMesWorkOrder(wo, list('mesReports'));
+  const lastProc = enriched.processes[enriched.processes.length - 1];
+  const nextStatus = lastProc && lastProc.goodQty >= wo.planQty ? '已完工' : '进行中';
+  if (wo.status !== nextStatus) {
+    wo.status = nextStatus;
+    if (nextStatus === '已完工') wo.completedAt = new Date().toISOString();
+    put('mesWorkOrders', wo);
+  }
+  audit(ctx, 'MES工序报工', `${wo.code} ${procName} 合格${goodQty}/不良${scrapQty} (${rep.worker})`);
+  return { report: rep, workOrder: enrichMesWorkOrder(wo, list('mesReports')) };
+}), { perm: ctx => ctx.perms.has('production.complete') ? 'production.complete' : ctx.perms.has('production.create') ? 'production.create' : 'production.issue' });
+route('POST', '/api/mes/workorders/:id/cancel', ctx => tx(() => {
+  const wo = get('mesWorkOrders', ctx.params.id) || fail('生产工单不存在', 404);
+  if (wo.status === '已完工') fail('已完工工单不能取消', 409);
+  if (wo.status === '已取消') fail('工单已取消', 409);
+  wo.status = '已取消';
+  wo.cancelReason = str((ctx.body || {}).reason, 200);
+  wo.cancelledBy = ctx.user.name;
+  wo.cancelledAt = new Date().toISOString();
+  put('mesWorkOrders', wo);
+  audit(ctx, '取消生产工单', `${wo.code}${wo.cancelReason ? ' · ' + wo.cancelReason : ''}`);
+  return enrichMesWorkOrder(wo, list('mesReports'));
 }), { perm: 'production.create' });
 route('POST', '/api/bom/import', ctx => importBoms(ctx), { perm: 'bom' });
 route('PUT', '/api/bom/cols', ctx => saveBomCols(ctx), { perm: 'bom' });

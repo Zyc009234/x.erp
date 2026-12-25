@@ -2779,8 +2779,9 @@ async function bomTpl(p) {
 /* ================= 页面：生产订单 ================= */
 function pageProduction() {
   if (!ui.prodTab) ui.prodTab = 'mo';
-  const tabHtml = tabs('prodTab', [['mo', '生产订单'], ['outsource', '外协加工']]);
+  const tabHtml = tabs('prodTab', [['mo', '生产订单'], ['mes', '工序报工(MES)'], ['outsource', '外协加工']]);
   if (ui.prodTab === 'outsource') return renderOutsourceOrders(tabHtml);
+  if (ui.prodTab === 'mes') return renderMesWorkOrders(tabHtml);
   const rows = db.productionOrders || [], filters = [{key:'status', label:'全部状态', options:['待领料', '生产中', '已完成', '已取消'], test:(o, v) => o.status === v}];
   $('#view').innerHTML = pageHead('生产与外协', '从商品 BOM 创建生产订单，或委托外协加工商发料、收货与结算加工费。') + tabHtml + `
     <div class="grid g4 mb">${kpi('待领料', rows.filter(o => o.status === '待领料').length, 'box', 'orange')}${kpi('生产中', rows.filter(o => o.status === '生产中').length, 'box', 'blue')}${kpi('已完成', rows.filter(o => o.status === '已完成').length, 'check', 'green')}${canCost() ? kpi('在制成本', money(sum(rows, o => o.costs.wipCents) / 100), 'coin', 'purple') : kpi('订单数', rows.length, 'box', 'primary')}</div>
@@ -2796,9 +2797,114 @@ function pageProduction() {
       const isPm = !!(o.projectId && byId(db.projects || [], o.projectId)?.pmVersion);
       const canUndo = ['生产中', '已完成'].includes(o.status) && can('inv.void') && !isPm;
       const canDel = ['待领料', '已取消'].includes(o.status) && (can('production.create') || isAdmin());
-      return `<div class="ops">${tbtn('详情', 'productionView', o.id)}${o.status === '待领料' && can('production.issue') && can('inv.out') ? tbtn('领料', 'productionIssue', o.id) : ''}${o.status === '生产中' && can('production.complete') && can('inv.in') ? tbtn('完工入库', 'productionComplete', o.id) : ''}${canUndo ? tbtn('撤销', 'productionCancel', o.id, 'danger-text') : ''}${canDel ? tbtn('删除', 'productionDel', o.id, 'danger-text') : ''}</div>`;
+      return `<div class="ops">${tbtn('详情', 'productionView', o.id)}${o.status !== '已取消' && can('production.create') ? tbtn('转工单', 'productionToMes', o.id) : ''}${o.status === '待领料' && can('production.issue') && can('inv.out') ? tbtn('领料', 'productionIssue', o.id) : ''}${o.status === '生产中' && can('production.complete') && can('inv.in') ? tbtn('完工入库', 'productionComplete', o.id) : ''}${canUndo ? tbtn('撤销', 'productionCancel', o.id, 'danger-text') : ''}${canDel ? tbtn('删除', 'productionDel', o.id, 'danger-text') : ''}</div>`;
     }}
   ]});
+}
+function renderMesWorkOrders(tabHtml) {
+  const defaultProcs = Array.isArray(db.settings?.mesProcesses) && db.settings.mesProcesses.length ? db.settings.mesProcesses : ['领料', '加工', '清洗', '包装'];
+  const allReports = db.mesReports || [];
+  const rows = (db.mesWorkOrders || []).map(wo => {
+    const reps = allReports.filter(r => r.workOrderId === wo.id);
+    const byProc = new Map();
+    reps.forEach(r => { const c = byProc.get(r.process) || { goodQty: 0, scrapQty: 0 }; c.goodQty += +r.goodQty || 0; c.scrapQty += +r.scrapQty || 0; byProc.set(r.process, c); });
+    const processes = (wo.processes || []).map(p => { const s = byProc.get(p.name) || { goodQty: 0, scrapQty: 0 }; return { ...p, ...s, pct: wo.planQty > 0 ? Math.min(100, Math.round(s.goodQty / wo.planQty * 100)) : 0 }; });
+    return { ...wo, processes, totalGoodQty: sum(reps, r => +r.goodQty || 0), totalScrapQty: sum(reps, r => +r.scrapQty || 0), reportCount: reps.length };
+  });
+  const canReport = can('production.complete') || can('production.create') || can('production.issue');
+  $('#view').innerHTML = pageHead('生产与外协', '轻量可配置工序报工：转生产工单 → 打印工单二维码 → 车间扫码/录码分工序报工（合格数/不良数实时进度）。') + tabHtml + `
+    <div class="grid g4 mb">
+      ${kpi('待开工', rows.filter(o => o.status === '待开工').length, 'box', 'orange')}
+      ${kpi('进行中', rows.filter(o => o.status === '进行中').length, 'box', 'blue')}
+      ${kpi('已完工', rows.filter(o => o.status === '已完工').length, 'check', 'green')}
+      ${kpi('报工记录 / 不良', `${allReports.length} / ${num(sum(allReports, r => +r.scrapQty || 0))}`, 'alert', 'purple')}
+    </div>
+    <div class="card"><div class="card-head" style="flex-wrap:wrap;gap:8px">
+      <h3>MES 工序工单</h3>
+      <div class="ops" style="margin-left:auto;flex-wrap:wrap">
+        <input class="input" id="mesScanInput" placeholder="扫码或输入工单号 WO-... 回车报工" style="width:230px">
+        <button class="btn" id="mesScanBtn">查询报工</button>
+        ${isAdmin() ? '<button class="btn" id="mesProcCfgBtn">工序字典配置</button>' : ''}
+        ${can('production.create') ? '<button class="btn primary sm" id="mesNewBtn">' + ic('plus') + '新建工单</button>' : ''}
+      </div>
+    </div><div class="card-body">
+      ${rows.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>工单号 / 来源</th><th>成品 / 项目</th><th class="num">计划数</th><th>各工序进度</th><th>状态</th><th>操作</th></tr></thead><tbody>
+        ${rows.map(o => `<tr>
+          <td><b>${esc(o.code)}</b><div class="sub-t">${o.orderNo ? '来源 ' + esc(o.orderNo) : '独立工单'} · ${esc(o.date || '')}</div></td>
+          <td><b>${esc(o.productName)}</b><div class="sub-t">${esc(o.project || '')}</div></td>
+          <td class="num">${num(o.planQty)} ${esc(o.unit || '')}</td>
+          <td style="min-width:260px">${(o.processes || []).map(p => `<div style="display:flex;align-items:center;gap:6px;margin:2px 0;font-size:12px"><span style="min-width:56px">${esc(p.name)}</span><div class="bar" style="flex:1;height:6px;background:var(--border);border-radius:4px;overflow:hidden"><i style="display:block;height:100%;width:${p.pct}%;background:var(--${p.pct >= 100 ? 'green' : 'primary'})"></i></div><span style="min-width:86px;text-align:right">良${num(p.goodQty)}/废${num(p.scrapQty)}</span></div>`).join('')}</td>
+          <td>${badge(o.status, o.status === '已完工' ? 'green' : o.status === '进行中' ? 'blue' : o.status === '已取消' ? 'gray' : 'orange')}</td>
+          <td><div class="ops">
+            <button class="tbtn" data-mes-qr="${esc(o.id)}">流转码</button>
+            ${canReport && !['已完工', '已取消'].includes(o.status) ? `<button class="tbtn primary" data-mes-rep="${esc(o.id)}">报工</button>` : ''}
+            ${can('production.create') && !['已完工', '已取消'].includes(o.status) ? `<button class="tbtn danger-text" data-mes-cancel="${esc(o.id)}">取消</button>` : ''}
+          </div></td>
+        </tr>`).join('')}
+      </tbody></table></div>` : `<div class="empty">暂无生产工单，可在「生产订单」点击「转工单」或点右上角「新建工单」。默认工序：${esc(defaultProcs.join(' → '))}</div>`}
+    </div></div>`;
+  const runScan = async () => {
+    const code = ($('#mesScanInput')?.value || '').trim();
+    if (!code) return toast('请扫描或输入工单码 WO-...', 'error');
+    try { const r = await api('GET', '/api/mes/workorders/by-code/' + encodeURIComponent(code)); mesReportModal(r.workOrder, r.reports); } catch (e) { toast(e.message, 'error'); }
+  };
+  if ($('#mesScanBtn')) $('#mesScanBtn').onclick = runScan;
+  if ($('#mesScanInput')) $('#mesScanInput').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); runScan(); } };
+  if ($('#mesProcCfgBtn')) $('#mesProcCfgBtn').onclick = () => formModal({
+    title: 'MES 工序字典配置（通用可自定义）',
+    data: { procs: defaultProcs.join('\n') },
+    fields: [{ n: 'procs', l: '工序名称（每行一道，按顺序排列）', type: 'textarea', req: 1, span: 1, ph: '领料\n加工\n清洗\n包装' }],
+    onSubmit: v => mutate('PUT', '/api/settings', { mesProcesses: String(v.procs || '').split(/\n+/).map(x => x.trim()).filter(Boolean) }, '工序字典已保存')
+  });
+  if ($('#mesNewBtn')) $('#mesNewBtn').onclick = () => mesCreateModal();
+  $$('[data-mes-qr]').forEach(b => b.onclick = () => { const wo = rows.find(x => x.id === b.dataset.mesQr); if (wo) mesQrModal(wo); });
+  $$('[data-mes-rep]').forEach(b => b.onclick = () => { const wo = rows.find(x => x.id === b.dataset.mesRep); if (wo) mesReportModal(wo, allReports.filter(r => r.workOrderId === wo.id)); });
+  $$('[data-mes-cancel]').forEach(b => b.onclick = () => { const wo = rows.find(x => x.id === b.dataset.mesCancel); if (wo) formModal({ title: '取消工单 · ' + wo.code, fields: [{ n: 'reason', l: '取消原因' }], onSubmit: v => mutate('POST', `/api/mes/workorders/${wo.id}/cancel`, v, '工单已取消') }); });
+}
+function mesCreateModal(orderId) {
+  const mo = orderId ? byId(db.productionOrders || [], orderId) : null;
+  const defaultProcs = Array.isArray(db.settings?.mesProcesses) && db.settings.mesProcesses.length ? db.settings.mesProcesses : ['领料', '加工', '清洗', '包装'];
+  formModal({
+    title: mo ? `从生产订单 ${mo.no} 转工单` : '新建 MES 生产工单',
+    data: { productId: mo?.productId || db.products[0]?.id || '', planQty: mo?.qty || 1, date: today(), project: mo?.project || '', procs: defaultProcs.join(',') },
+    fields: [
+      ...(mo ? [{ n: '_src', l: '来源生产订单', type: 'html', html: `<div><b>${esc(mo.no)}</b> · ${esc(mo.productName)} × ${num(mo.qty)}</div>`, span: 1 }] : [{ n: 'productId', l: '成品商品', type: 'select', searchable: true, req: 1, opts: prodSearchOpts(db.products) }]),
+      { n: 'planQty', l: '计划数量', type: 'number', req: 1 },
+      { n: 'date', l: '日期', type: 'date', req: 1 },
+      { n: 'project', l: '关联项目（选填）' },
+      { n: 'procs', l: '工艺路线（逗号分隔，可改）', req: 1, span: 1 },
+      { n: 'remark', l: '备注', span: 1 }
+    ],
+    onSubmit: v => mutate('POST', '/api/mes/workorders', {
+      orderId: mo?.id || '', productId: mo?.productId || v.productId, planQty: v.planQty, date: v.date, project: v.project, remark: v.remark,
+      processes: String(v.procs || '').split(/[，,]+/).map(x => x.trim()).filter(Boolean).map(name => ({ name }))
+    }, r => { ui.prodTab = 'mes'; return '已创建生产工单：' + r.code; })
+  });
+}
+function mesQrModal(wo) {
+  const qrHtml = typeof barcodeSvg === 'function' ? barcodeSvg(wo.code, 180, { symbology: 'qr' }) : (typeof code128Svg === 'function' ? code128Svg(wo.code, { height: 60 }) : esc(wo.code));
+  const cardHtml = `<div style="text-align:center;padding:12px"><h3>${esc(db.settings?.company || 'x.erp')} · 工单流转卡</h3><div style="margin:10px auto">${qrHtml}</div><div style="font-size:18px;font-weight:700;letter-spacing:1px">${esc(wo.code)}</div><p>${esc(wo.productName)} · 计划 ${num(wo.planQty)} ${esc(wo.unit || '')}</p><p class="sub-t">工序：${(wo.processes || []).map(p => esc(p.name)).join(' → ')}</p></div>`;
+  openModal(modalHead('工单二维码 · ' + esc(wo.code)) + `<div class="m-body">${cardHtml}</div><div class="m-foot"><button class="btn" id="mesPrintCard">打印流转卡</button><button class="btn primary" data-act="closeModal">关闭</button></div>`);
+  $('#mesPrintCard').onclick = () => printFrame('工单流转卡 ' + wo.code, cardHtml, 'a4');
+}
+function mesReportModal(wo, reports = []) {
+  const procs = wo.processes || [];
+  if (!procs.length) return toast('工单无可用工序', 'error');
+  formModal({
+    title: `工序报工 · ${wo.code}（${wo.productName}）`,
+    okText: '提交报工',
+    data: { process: procs[0].name, goodQty: 1, scrapQty: 0, worker: ME?.name || '', date: today() },
+    fields: [
+      { n: 'process', l: '报工工序', type: 'select', req: 1, opts: procs.map(p => [p.name, `${p.name}（已良 ${num(p.goodQty || 0)} / 计划 ${num(wo.planQty)}）`]) },
+      { n: 'worker', l: '报工人员', req: 1 },
+      { n: 'goodQty', l: '合格数量', type: 'number', req: 1 },
+      { n: 'scrapQty', l: '不良数量', type: 'number' },
+      { n: 'date', l: '报工日期', type: 'date', req: 1 },
+      { n: 'remark', l: '备注', span: 1 },
+      ...(reports.length ? [{ n: '_hist', l: '近期报工记录', type: 'html', span: 1, html: `<div style="max-height:140px;overflow:auto;font-size:12px">${reports.slice(0, 10).map(r => `<div>${esc(r.date)} · <b>${esc(r.process)}</b> · 良${num(r.goodQty)}/废${num(r.scrapQty)} · ${esc(r.worker)}</div>`).join('')}</div>` }] : [])
+    ],
+    onSubmit: v => mutate('POST', `/api/mes/workorders/${wo.id}/report`, v, r => `报工成功：${r.workOrder.code}（当前状态：${r.workOrder.status}）`)
+  });
 }
 function renderOutsourceOrders(tabHtml) {
   const rows = db.outsourceOrders || [];
@@ -22214,7 +22320,7 @@ const A = {
     exportCSV(L.n + '_经手明细_' + ui.ppFrom + '_' + ui.ppTo,
       ['商品编码', '商品名称', '单位', '销售数量', ...(mo ? ['销售金额'] : []), ...(P ? ['采购数量', ...(mo ? ['采购金额'] : [])] : []), '入库数量', ...(co ? ['入库金额'] : []), '出库数量', ...(mo ? ['出库金额'] : [])],
       L.rows.map(r => { const p = prodOf(r.pid); return [p.sku, p.name, p.unit, r.sq, ...(mo ? [r.sa.toFixed(2)] : []), ...(P ? [r.pq, ...(mo ? [r.pa.toFixed(2)] : [])] : []), r.iq, ...(co ? [r.ia.toFixed(2)] : []), r.oq, ...(mo ? [r.oa.toFixed(2)] : [])]; })); },
-  productionNew: id => productionNew(id), productionView: id => productionView(id), productionIssue: id => productionExecute(id, 'issue'), productionComplete: id => productionExecute(id, 'complete'), productionCancel: id => productionCancel(id), productionDel: id => { const o = byId(db.productionOrders || [], id); confirmBox(`确定删除生产订单「${esc(o && o.no || '')}」吗？`, () => mutate('DELETE', '/api/production-orders/' + id, undefined, '生产订单已删除')); },
+  productionNew: id => productionNew(id), productionToMes: id => mesCreateModal(id), productionView: id => productionView(id), productionIssue: id => productionExecute(id, 'issue'), productionComplete: id => productionExecute(id, 'complete'), productionCancel: id => productionCancel(id), productionDel: id => { const o = byId(db.productionOrders || [], id); confirmBox(`确定删除生产订单「${esc(o && o.no || '')}」吗？`, () => mutate('DELETE', '/api/production-orders/' + id, undefined, '生产订单已删除')); },
   bomOpen: id => { closeModal(); bomModal(id); }, bomTransform: id => { closeModal(); bomTransformModal(id); }, prodView: id => prodViewModal(id), prodMore: (id, el) => { const p = byId(db.products, id); if (p) popMenu(el, prodMoreItems(p)); }, prodStockDocs: id => { closeModal(); prodStockDocs(id); }, bomImport: () => bomImport(),
   partyMore: (id, el) => { const [type, pid] = id.split('|'), isC = type === 'customers', kind = isC ? 'sales' : 'purchase'; popMenu(el, [isC && ['跟进记录', 'followup', pid], can('finance') && [isC ? '登记收款' : '登记付款', 'partyPayment', id], can(kind) && ['专属价', 'priceManage', id], ['删除', 'del', id, 'danger-text']].filter(Boolean)); },
   costAdjust: id => costAdjust(id),
