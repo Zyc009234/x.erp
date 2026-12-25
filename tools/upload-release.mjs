@@ -69,14 +69,15 @@ export async function uploadRelease({
   }
 
   async function downloadAndVerify(asset, item) {
-    const dlUrl = asset.browser_download_url || asset.url;
+    const useApiUrl = Boolean(asset.url);
+    const dlUrl = asset.url || asset.browser_download_url;
     if (!dlUrl) {
       if (!asset.digest) throw new Error('Cannot verify uploaded asset (no digest or download URL): ' + item.name);
       return;
     }
-    const dlHeaders = asset.browser_download_url
-      ? { Authorization: 'Bearer ' + token, Accept: 'application/octet-stream' }
-      : { ...headers, Accept: 'application/octet-stream' };
+    const dlHeaders = useApiUrl
+      ? { ...headers, Accept: 'application/octet-stream' }
+      : { Authorization: 'Bearer ' + token, Accept: 'application/octet-stream' };
     const resp = await fetchImpl(dlUrl, { method: 'GET', headers: dlHeaders });
     if (!resp.ok) throw new Error('Asset download verification failed (' + resp.status + '): ' + item.name);
     const bytes = Buffer.from(await resp.arrayBuffer());
