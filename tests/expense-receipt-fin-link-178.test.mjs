@@ -59,6 +59,15 @@ test('#178: expense payment receipt syncs to linked finance payment images & uxF
   const d9 = (await h.ok('GET', '/api/data')).data.finance.find(f => f.exp === exp.id);
   assert.equal((d9.imgs || []).filter(x => x.startsWith('bx_')).length, 9);
 
+  // 178-24 (independent cap): 9 synced bx_ receipts must NOT block uploading independent finance vouchers
+  const indepUp = await h.admin('POST', `/api/finance/${finRec.id}/images`, { data: PNG_DATA });
+  assert.equal(indepUp.status, 200);
+  const indepKey = indepUp.data.key;
+  const indepDel = await h.admin('DELETE', `/api/finance/${finRec.id}/images/${indepKey}`);
+  assert.equal(indepDel.status, 200);
+  const bxStillRo = await h.admin('DELETE', `/api/finance/${finRec.id}/images/bx_${up2.payImgs[0]}`);
+  assert.equal(bxStillRo.status, 409);
+
   // 178-23: unpay then repay does NOT auto-attach old receipts
   await h.ok('POST', `/api/expenses/${exp.id}/unpay`, {});
   await h.ok('POST', `/api/expenses/${exp.id}/pay`, { account: acctId, date: '2026-12-21' });

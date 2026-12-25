@@ -18937,7 +18937,7 @@ route('POST', '/api/finance/:id/images', ctx => {
   return tx(() => {
     const f = financeAttachment(ctx,true);
     const imgs = f.imgs || [];
-    if (imgs.length >= 6) fail('每笔支付记录最多上传 6 张支付单凭证');
+    if (imgs.filter(x => !x.startsWith('bx_')).length >= 6) fail('每笔支付记录最多上传 6 张独立支付单凭证');
     const k = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
     db.prepare('INSERT OR REPLACE INTO images (id, mime, data, updated_at) VALUES (?, ?, ?, ?)').run(`fin_${f.id}_${k}`, mime, buf, new Date().toISOString());
     f.imgs = [...imgs, k];
