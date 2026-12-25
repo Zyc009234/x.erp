@@ -96,11 +96,15 @@ docker run -d --name xerp --restart unless-stopped \
   ghcr.io/zyc009234/xerp:latest
 ```
 
-或者用仓库里的 [`docker-compose.yml`](docker-compose.yml)：`docker compose up -d`。浏览器打开 `http://NAS地址:8686`，账号 `admin`，密码是 `XERP_ADMIN_PASSWORD`（不设置则为 `admin123`，登录后请及时修改；这个变量只在第一次启动时生效）。
+或者用仓库里的 [`docker-compose.yml`](docker-compose.yml)：`docker compose up -d`。浏览器打开 `http://NAS地址:8686`，账号 `admin`：
+- 若设置了 `XERP_ADMIN_PASSWORD`（至少 6 位，仅首次启动生效），使用该密码登录；若设置为弱默认密码 `admin123`，首次登录会强制修改密码。
+- 若未设置 `XERP_ADMIN_PASSWORD`（且未启用演示模式 `XERP_DEMO=1`），Docker 首次启动会**随机生成 12 位一次性初始密码**，打印在 `docker logs xerp` 并保存至 `./xerp-data/initial-admin-password.txt`（权限 `0600`），首次登录后**强制修改密码**并自动删除该文件。
+- **演示环境**：仅设置 `XERP_DEMO=1` 时保留示例账号 `admin` / `admin123`。
+- **公网部署提示**：建议将端口改为 `127.0.0.1:8686:8686` 并通过反向代理启用 HTTPS，或务必配置独立强密码。
 
 - **升级**：`docker pull ghcr.io/zyc009234/xerp:latest` 后重建容器（compose：`docker compose pull && docker compose up -d`）
 - **国内拉不动 ghcr.io**：到 [Releases](https://github.com/Zyc009234/x.erp/releases/latest) 或官网下载离线镜像包 `xerp-<版本>-docker-amd64.tar.gz`（ARM 设备用 `arm64`），执行 `docker load -i xerp-<版本>-docker-amd64.tar.gz` 导入，之后同上
-- **环境变量**：`XERP_ADMIN_PASSWORD` 首次启动的管理员密码；`XERP_STATS_URL=`（留空）关闭匿名使用统计，也可以在 系统设置 里关；`TZ` 默认 `Asia/Shanghai`
+- **环境变量**：`XERP_ADMIN_PASSWORD` 首次启动的管理员密码；`XERP_DEMO=1` 仅演示站开启；`XERP_STATS_URL=`（留空）关闭匿名使用统计，也可以在 系统设置 里关；`TZ` 默认 `Asia/Shanghai`
 - **Unraid**：Docker 页面底部的 Template Repositories 里加上 `https://github.com/Zyc009234/x.erp` 并保存，然后 Add Container → Template 选 x.erp；模板见 [`unraid/xerp.xml`](unraid/xerp.xml)
 - **CasaOS / ZimaOS**：已提交到官方应用商店，上架后在应用商店搜索 x.erp 即可安装
 - 镜像由 [GitHub Actions](.github/workflows/docker.yml) 在每次发版时自动构建

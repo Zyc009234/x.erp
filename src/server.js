@@ -1136,7 +1136,31 @@ function checkPwd(u, pwd) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 const roleName = u => u.role === 'admin' ? '管理员' : ((u.role_id && roleById.get(u.role_id)) || {}).name || '未分配角色';
-const publicUser = u => ({ id: u.id, username: u.username, name: u.name, role: u.role, roleId: u.role === 'admin' ? 'admin' : u.role_id, roleName: roleName(u), perms: rawPerms(u), createdAt: u.created_at, lastLogin: u.last_login });
+function isMustChangePwd(u) {
+  if (!u || !u.id) return false;
+  const map = getMeta('mustChangePwdUsers', {});
+  return !!(map && map[u.id]);
+}
+function setMustChangePwd(userId, flag) {
+  if (!userId) return;
+  const map = { ...(getMeta('mustChangePwdUsers', {}) || {}) };
+  if (flag) map[userId] = true; else delete map[userId];
+  setMeta('mustChangePwdUsers', map);
+}
+function randomInitPwd(len = 12) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = crypto.randomBytes(len * 2);
+  let out = '';
+  for (let i = 0; i < bytes.length && out.length < len; i++) {
+    const b = bytes[i];
+    if (b >= Math.floor(256 / chars.length) * chars.length) continue;
+    out += chars[b % chars.length];
+  }
+  while (out.length < len) out += chars[crypto.randomBytes(1)[0] % chars.length];
+  return out;
+}
+const INIT_PWD_FILE = path.join(DATA_DIR, 'initial-admin-password.txt');
+const publicUser = u => ({ id: u.id, username: u.username, name: u.name, role: u.role, roleId: u.role === 'admin' ? 'admin' : u.role_id, roleName: roleName(u), perms: rawPerms(u), createdAt: u.created_at, lastLogin: u.last_login, ...(isMustChangePwd(u) ? { mustChangePwd: true } : {}) });
 // roleId 为 'admin' 表示管理员，否则为角色 id
 function pickRole(roleId) {
   if (roleId === 'admin') return { role: 'admin', roleId: null };
@@ -11847,12 +11871,35 @@ if (arg('admin-password-file') && fs.existsSync(arg('admin-password-file'))) {
   catch (e) { filePwdErr = true; log('读取管理员初始密码文件失败', arg('admin-password-file'), e.message); }
 }
 if (!db.prepare('SELECT COUNT(*) AS n FROM users').get().n) {
-  let pwd = filePwd;
+  let pwd = filePwd, mustChange = false, generatedRandom = false;
   if (pwd.length < 6) pwd = String(process.env.XERP_ADMIN_PASSWORD || '').replace(/^\uFEFF/, '').replace(/[\r\n]+$/, '');  // Docker：环境变量仅在首次空库建号时生效
+  if (pwd.length >= 6 && !filePwd && process.env.XERP_PLAT === 'docker' && pwd === 'admin123' && process.env.XERP_DEMO !== '1') {
+    mustChange = true;
+  }
   if (pwd.length < 6 && process.env.XERP_REQUIRE_INIT_PASSWORD === '1') throw Error('首次安装必须成功设置管理员密码');
-  if (pwd.length < 6) pwd = 'admin123';
-  createUser({ username: 'admin', name: '管理员', roleId: 'admin', password: pwd });
-  log(pwd === 'admin123' ? '已创建默认管理员账号 admin / admin123' : '已创建管理员账号 admin（密码为安装时设置的密码）');
+  if (pwd.length < 6 && process.env.XERP_DEMO === '1') {
+    pwd = 'admin123';
+    mustChange = false;
+  } else if (pwd.length < 6 && process.env.XERP_PLAT === 'docker') {
+    pwd = randomInitPwd(12);
+    mustChange = true;
+    generatedRandom = true;
+  } else if (pwd.length < 6) {
+    pwd = 'admin123';
+    mustChange = process.env.XERP_FORCE_PWD_CHANGE === '1';
+  }
+  const admId = createUser({ username: 'admin', name: '管理员', roleId: 'admin', password: pwd });
+  if (mustChange) setMustChangePwd(admId, true);
+  if (generatedRandom) {
+    try { fs.writeFileSync(INIT_PWD_FILE, pwd + '\n', { mode: 0o600 }); } catch (e) { log('写入随机初始密码文件失败', e.message); }
+    log('============================================================');
+    log(`Docker 首次启动已生成随机管理员初始密码（首次登录须强制修改）：`);
+    log(`  账号：admin    初始密码：${pwd}`);
+    log(`  密码文件：${INIT_PWD_FILE}（权限 0600，改密后自动删除）`);
+    log('============================================================');
+  } else {
+    log(pwd === 'admin123' ? '已创建默认管理员账号 admin / admin123' : '已创建管理员账号 admin（密码为安装时设置的密码）');
+  }
 } else if (filePwd.length >= 6) {
   const adm = db.prepare("SELECT id FROM users WHERE username = 'admin' AND disabled = 0").get();
   if (adm) {
@@ -12261,7 +12308,8 @@ route('POST', '/api/farm-logs/sync-payroll', ctx => tx(() => {
 route('GET', '/api/ping', () => {
   const adm = S.userByName.get('admin');
   const defaultPwd = !!(adm && checkPwd(adm, 'admin123')) && !list('products').length && !list('sales').length && !list('purchases').length && !list('stockDocs').length;
-  return { ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '', defaultPwd };
+  const dockerRandomPwd = fs.existsSync(INIT_PWD_FILE);
+  return { ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '', defaultPwd, dockerRandomPwd };
 }, { auth: false });
 route('POST', '/api/login', ctx => login(ctx, ctx.body), { auth: false });
 route('POST', '/api/logout', ctx => { db.prepare('DELETE FROM sessions WHERE token = ?').run(ctx.user.token); });
@@ -19710,10 +19758,21 @@ route('POST', '/api/advances/:id/void', ctx => voidAdvance(ctx, ctx.params.id), 
 route('POST', '/api/password', ctx => {
   const { oldPassword, newPassword } = ctx.body;
   if (!checkPwd(ctx.user, oldPassword)) fail('当前密码不正确');
-  if (String(newPassword || '').length < 6) fail('新密码至少 6 位');
-  const { salt, hash } = hashPwd(newPassword);
+  const next = String(newPassword || '');
+  if (next.length < 6) fail('新密码至少 6 位');
+  if (isMustChangePwd(ctx.user)) {
+    if (next === String(oldPassword || '')) fail('新密码不能与初始密码相同，请设置新的强密码');
+    if (process.env.XERP_PLAT === 'docker' && process.env.XERP_DEMO !== '1' && next === 'admin123') {
+      fail('不能将初始密码修改为弱默认密码 admin123');
+    }
+  }
+  const { salt, hash } = hashPwd(next);
   db.prepare('UPDATE users SET salt = ?, hash = ? WHERE id = ?').run(salt, hash, ctx.user.id);
   db.prepare('DELETE FROM sessions WHERE user_id = ? AND token <> ?').run(ctx.user.id, ctx.user.token);
+  if (isMustChangePwd(ctx.user)) {
+    setMustChangePwd(ctx.user.id, false);
+    if (ctx.user.username === 'admin') { try { if (fs.existsSync(INIT_PWD_FILE)) fs.unlinkSync(INIT_PWD_FILE); } catch (e) {} }
+  }
   audit(ctx, '修改密码');
 });
 route('GET', '/api/users', () => db.prepare('SELECT * FROM users WHERE disabled = 0 ORDER BY created_at').all().map(publicUser), { admin: true });
@@ -22880,6 +22939,12 @@ const server = http.createServer(async (req, res) => {
     ctx.params = Object.fromEntries(Object.entries(url.pathname.match(r.re).groups || {}).map(([k, v]) => [k, decodeURIComponent(v)]));
     if (r.auth) {
       ctx.user = authUser(req) || fail('登录已过期，请重新登录', 401);
+      if (isMustChangePwd(ctx.user) && !['/api/ping', '/api/me', '/api/data', '/api/password', '/api/logout'].includes(url.pathname)) {
+        const err = new Error('首次登录须先修改初始密码后才能继续操作');
+        err.status = 403;
+        err.extra = { code: 'MUST_CHANGE_PASSWORD' };
+        throw err;
+      }
       if (r.admin && ctx.user.role !== 'admin') fail('需要管理员权限', 403);
       ctx.perms = effectivePerms(ctx.user);
     }

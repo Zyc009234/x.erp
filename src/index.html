@@ -1090,6 +1090,40 @@ async function doLogin() {
   } catch (e) { toast(e.message, 'error'); }
   finally { btn.disabled = false; btn.textContent = '登 录'; }
 }
+function openForceChangePwdModal() {
+  if ($('#forcePwdForm')) return;
+  openModal(`<div class="m-head"><h3>首次登录 · 请修改初始密码</h3></div>
+    <form id="forcePwdForm"><div class="m-body">
+      <div class="note orange mb">为保障账套安全，使用初始密码首次登录后必须先修改为新密码（至少 6 位，且不可与初始密码相同）才能继续操作。</div>
+      <div class="field mb"><span>当前初始密码</span><input class="select" type="password" name="oldPassword" id="fpOld" required autocomplete="current-password"></div>
+      <div class="field mb"><span>新密码（至少 6 位）</span><input class="select" type="password" name="newPassword" id="fpNew" required minlength="6" autocomplete="new-password"></div>
+      <div class="field"><span>确认新密码</span><input class="select" type="password" name="confirmPassword" id="fpConfirm" required minlength="6" autocomplete="new-password"></div>
+    </div><div class="m-foot">
+      <button type="button" class="btn" id="fpLogout">退出登录</button>
+      <button type="submit" class="btn primary" id="fpSave">确认修改并进入系统</button>
+    </div></form>`, 'sm');
+  const mask = $('#mask');
+  if (mask) mask.dataset.locked = '1';
+  $('#fpLogout').onclick = () => { if (mask) delete mask.dataset.locked; actions.logout(); };
+  $('#forcePwdForm').onsubmit = async e => {
+    e.preventDefault();
+    const oldPassword = $('#fpOld').value, newPassword = $('#fpNew').value, confirmPassword = $('#fpConfirm').value;
+    if (newPassword.length < 6) return toast('新密码至少 6 位', 'error');
+    if (newPassword !== confirmPassword) return toast('两次输入的新密码不一致', 'error');
+    const btn = $('#fpSave'); btn.disabled = true;
+    try {
+      await api('POST', '/api/password', { oldPassword, newPassword });
+      if (mask) delete mask.dataset.locked;
+      if (ME) delete ME.mustChangePwd;
+      closeModal();
+      await reload();
+      render();
+      toast('初始密码已修改，欢迎使用 x.erp');
+    } catch (err) {
+      toast(err.message || '修改密码失败', 'error');
+    } finally { btn.disabled = false; }
+  };
+}
 async function enterApp() {
   PEOPLE = null; ROLES = [];
   setupPortalUI(true);
@@ -1097,6 +1131,7 @@ async function enterApp() {
   $('#login').classList.remove('show');
   applyTheme(); render();
   if (typeof syncScanFab === 'function') syncScanFab();
+  if (ME && ME.mustChangePwd) openForceChangePwdModal();
 }
 function setupPortalUI(initial = false) {
   const btn = document.getElementById('portalCo');
@@ -1180,7 +1215,10 @@ async function boot() {
       const pr0 = await fetch('/api/ping');
       if (pr0.ok) {
         const pd = await pr0.json();
-        if (pd && pd.defaultPwd === false && $('#loginHint')) $('#loginHint').style.display = 'none';
+        if (pd && pd.dockerRandomPwd && $('#loginHint')) {
+          $('#loginHint').style.display = '';
+          $('#loginHint').textContent = 'Docker 首次启动已生成随机初始密码：请执行 docker logs xerp 或查看 /data/initial-admin-password.txt；首次登录后需修改密码';
+        } else if (pd && pd.defaultPwd === false && $('#loginHint')) $('#loginHint').style.display = 'none';
       }
     } catch (e) {}
   }
@@ -1443,6 +1481,7 @@ function requestCloseModal() {
   closeModal();return true;
 }
 function closeModal() {
+  if ($('#mask')?.dataset.locked === '1') return;
   closePicker(); $('#mask').classList.remove('show'); const m = $('#modal'); m.style.width = ''; m.style.height = ''; m.innerHTML = '';
   syncScanFab();
 }
