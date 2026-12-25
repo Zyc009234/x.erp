@@ -7832,15 +7832,53 @@ function payExpense(ctx, id) {
       o.advanceApplied = true;
     }
     Object.assign(o, { status: '已付款', payer: ctx.user.name, paidAt: new Date().toISOString(), payDate: date, account: a.id });
-    put('expenses', o); audit(ctx, '报销付款', `${o.no} ${o.amount} ${a.name}`);
+    put('expenses', o);
+    if (Array.isArray(o.payImgs) && o.payImgs.length) syncExpensePayImagesToFinance(o);
+    audit(ctx, '报销付款', `${o.no} ${o.amount} ${a.name}`);
     return o;
   });
+}
+function syncExpensePayImagesToFinance(o) {
+  const allLinked = list('finance').filter(f => f.exp === o.id);
+  if (!allLinked.length) return;
+  const cashLinked = allLinked.filter(f => !f.nonCash);
+  const targets = cashLinked.length ? cashLinked : allLinked;
+  const payKeys = Array.isArray(o.payImgs) ? o.payImgs : [];
+  const paySet = new Set(payKeys.map(k => 'bx_' + k));
+  const now = new Date().toISOString();
+  for (const f of targets) {
+    let imgs = Array.isArray(f.imgs) ? [...f.imgs] : [];
+    let changed = false;
+    // Remove stale synced keys that were deleted from expense payImgs
+    for (const key of [...imgs]) {
+      if (key.startsWith('bx_') && !paySet.has(key)) {
+        db.prepare('DELETE FROM images WHERE id = ?').run(`fin_${f.id}_${key}`);
+        imgs = imgs.filter(x => x !== key);
+        changed = true;
+      }
+    }
+    // Add missing synced receipt images (respect max 6 cap per finance record)
+    for (const k of payKeys) {
+      const fKey = 'bx_' + k;
+      if (imgs.includes(fKey)) continue;
+      if (imgs.length >= 6) break;
+      const srcImg = db.prepare('SELECT mime, data FROM images WHERE id = ?').get(`py_${o.id}_${k}`);
+      if (!srcImg) continue;
+      db.prepare('INSERT OR REPLACE INTO images (id, mime, data, updated_at) VALUES (?, ?, ?, ?)').run(`fin_${f.id}_${fKey}`, srcImg.mime, srcImg.data, now);
+      imgs.push(fKey);
+      changed = true;
+    }
+    if (changed) { f.imgs = imgs; put('finance', f); }
+  }
 }
 function unpayExpense(ctx, id) {
   return tx(() => {
     const o = get('expenses', id) || fail('报销单不存在', 404);
     if (o.status !== '已付款') fail('报销单还没付款');
-    list('finance').filter(f => f.exp === o.id).forEach(f => del('finance', f.id));
+    list('finance').filter(f => f.exp === o.id).forEach(f => {
+      for (const k of (f.imgs || [])) db.prepare('DELETE FROM images WHERE id = ?').run(`fin_${f.id}_${k}`);
+      del('finance', f.id);
+    });
     if (o.advanceId && o.advanceApplied) {
       const adv = get('advances', o.advanceId);
       if (adv) {
@@ -7917,6 +7955,7 @@ function addExpensePayImage(ctx, id) {
     const k = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
     db.prepare('INSERT OR REPLACE INTO images (id, mime, data, updated_at) VALUES (?, ?, ?, ?)').run(`py_${o.id}_${k}`, mime, buf, new Date().toISOString());
     o.payImgs = [...imgs, k]; put('expenses', o);
+    syncExpensePayImagesToFinance(o);
     return { payImgs: o.payImgs };
   });
 }
@@ -7926,6 +7965,7 @@ function delExpensePayImage(ctx, id, k) {
     if (!(o.payImgs || []).includes(k)) fail('付款回单不存在', 404);
     db.prepare('DELETE FROM images WHERE id = ?').run(`py_${o.id}_${k}`);
     o.payImgs = o.payImgs.filter(x => x !== k); put('expenses', o);
+    syncExpensePayImagesToFinance(o);
     return { payImgs: o.payImgs };
   });
 }

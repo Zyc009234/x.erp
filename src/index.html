@@ -21382,10 +21382,25 @@ async function uxTrackedBatch(ids,fn,refresh,options={}){
   const results=ids.map(id=>trace.results.find(r=>r.id===id)||{id,ok:!error,error:error?'未执行（前项失败）':''});try{await refresh();}catch(e){toast('列表刷新失败，请稍后刷新，不要重复提交','error');}uxBatchResult(results,failed=>uxTrackedBatch(failed,fn,refresh,options));
 }
 function uxFinanceRef(f){
-  const entries=[['sales',db.sales],['purchase',db.purchases],['salesReturn',db.salesReturns],['purchaseReturn',db.purchaseReturns]];
-  for(const [kind,rows] of entries){const o=rows.find(o=>o.no===f.ref);if(o)return `<button class="tbtn" data-act="orderView" data-id="${kind}|${o.id}">${esc(o.no)}</button>`;}
-  if(f.partyType&&f.partyId)return `<button class="tbtn" data-act="partyPayment" data-id="${f.partyType==='supplier'?'suppliers':'customers'}|${esc(f.partyId)}">${esc(f.ref||'往来款')}</button>`;
-  return esc(f.ref||'-');
+  const ref = f.ref || '';
+  if (ref) {
+    const ordEntries=[['sales',db.sales,'sales'],['purchase',db.purchases,'purchase'],['salesReturn',db.salesReturns,'sales'],['purchaseReturn',db.purchaseReturns,'purchase']];
+    for(const [kind,rows,perm] of ordEntries){const o=(rows||[]).find(x=>x.no===ref);if(o)return can(perm)?`<button class="tbtn" data-act="orderView" data-id="${kind}|${esc(o.id)}">${esc(o.no)}</button>`:esc(o.no);}
+    const exp=(db.expenses||[]).find(x=>x.id===f.exp||x.no===ref);
+    if(exp)return (can('finance')||can('expense')||can('exp.approve'))?`<button class="tbtn" data-act="expView" data-id="${esc(exp.id)}">${esc(exp.no||ref)}</button>`:esc(exp.no||ref);
+    const adv=(db.advances||[]).find(x=>x.no===ref);
+    if(adv)return (can('finance')||can('expense')||can('exp.approve'))?`<button class="tbtn" data-act="advView" data-id="${esc(adv.id)}">${esc(adv.no)}</button>`:esc(adv.no);
+    const ro=(db.repairOrders||[]).find(x=>x.no===ref);
+    if(ro)return (can('sales')||can('inv.out')||can('finance'))?`<button class="tbtn" data-act="repairView" data-id="${esc(ro.id)}">${esc(ro.no)}</button>`:esc(ro.no);
+    const eg=(db.engJobs||[]).find(x=>x.no===ref);
+    if(eg)return (can('sales')||can('inv.out')||can('finance'))?`<button class="tbtn" data-act="engView" data-id="${esc(eg.id)}">${esc(eg.no)}</button>`:esc(eg.no);
+    const sd=(db.stockDocs||[]).find(x=>x.no===ref);
+    if(sd)return can('inv.view')?`<button class="tbtn" data-act="docView" data-id="${esc(sd.id)}">${esc(sd.no)}</button>`:esc(sd.no);
+    const gd=(db.grainDocs||[]).find(x=>x.no===ref);
+    if(gd)return (can('grain.view')||can('grain.approve')||can('finance'))?`<button class="tbtn" data-act="grainView" data-id="${esc(gd.id)}">${esc(gd.no)}</button>`:esc(gd.no);
+  }
+  if(f.partyType&&f.partyId)return (can('parties')||can('finance'))?`<button class="tbtn" data-act="partyPayment" data-id="${f.partyType==='supplier'?'suppliers':'customers'}|${esc(f.partyId)}">${esc(ref||'往来款')}</button>`:esc(ref||'往来款');
+  return esc(ref||'-');
 }
 function uxPendingDocs(kind,o){
   const docs=db.stockDocs.filter(d=>d.srcOrderId===o.id&&d.status==='待审核');
