@@ -3998,7 +3998,7 @@ function classifyImportProduct(raw, { allowAutoCreate = false, batchSeen = null,
   if (!name && sku) {
     const allByName = products.filter(p => norm(p.name) === norm(sku) && (!spec || norm(p.spec) === norm(spec)));
     const active = allByName.filter(p => !p.archived);
-    if (active.length > 1) return { status: 'error', reason: `商品「${sku}」存在多个同名规格，请填写唯一编码或规格` };
+    if (active.length > 1) return { status: 'error', reason: `商品「${sku}」存在多个同名规格，请填写唯一编码或条码` };
     if (active.length === 1) return { status: 'matched', product: active[0] };
     if (allByName.some(p => p.archived)) return { status: 'error', reason: `商品「${sku}」已停用，请先启用或更换编码` };
   }
@@ -4007,7 +4007,7 @@ function classifyImportProduct(raw, { allowAutoCreate = false, batchSeen = null,
     const allByName = products.filter(p => norm(p.name) === norm(name) && (!spec || norm(p.spec) === norm(spec)));
     const active = allByName.filter(p => !p.archived);
     if (!sku && !barcode) {
-      if (active.length > 1) return { status: 'error', reason: `商品「${name}」存在多个同名规格，请补充商品编码或规格` };
+      if (active.length > 1) return { status: 'error', reason: `商品「${name}」存在多个同名规格，请补充唯一编码或条码（或规格）` };
       if (active.length === 1) return { status: 'matched', product: active[0] };
       if (allByName.some(p => p.archived)) return { status: 'error', reason: `商品「${name}」已停用，请先启用或更换名称` };
     } else {

@@ -9543,7 +9543,13 @@ async function docImportOpen() {
       if (!rows.length) throw new Error('表格里没有数据行');
       if (rows.length > 5000) throw new Error('一次最多导入 5000 行');
       pending = rows;
-      const pv = await api('POST', '/api/stockdocs/import/preview', { rows });
+      let pv = null;
+      if (typeof db !== 'undefined' && Array.isArray(db.products)) {
+        pv = await api('POST', '/api/stockdocs/import/preview', { rows });
+      } else {
+        const localRows = rows.map((r, i) => ({ rowNo: r._row || i + 2, doc: r.doc || '', dir: r.dir || '', dirCode: '', type: r.type || '', wh: r.wh || '默认仓库', useDept: r.useDept || '', party: r.party || '', sku: r.sku || '', name: r.name || '', spec: r.spec || '', qty: r.qty, price: r.price ?? '', status: 'matched', errs: [] }));
+        pv = { rows: localRows, missingProducts: [], canAutoCreate: false, summary: { total: localRows.length, matched: localRows.length, missing: 0, error: 0, newProductCount: 0 } };
+      }
       lastPreview = pv;
       let matchMap = new Map();
       const inIdx = [];
