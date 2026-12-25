@@ -21958,7 +21958,7 @@ function uxRenderHelpers(){
   agPageTools();agImageInputs();
   const head=$('#view')?.firstElementChild;if(head&&!head.dataset.uxReady){
     head.dataset.uxReady='1';
-    if(!(ME&&ME.mustChangePwd)&&isAdmin()&&!db.settings.modulesCustom&&!LS.get('uxSetupSeen:'+String(PORTAL_COMPANY?.code||location.origin))){LS.set('uxSetupSeen:'+String(PORTAL_COMPANY?.code||location.origin),true);setTimeout(uxSetupWizard,0);}
+    if(!(typeof ME!=='undefined'&&ME?.mustChangePwd)&&isAdmin()&&!db.settings.modulesCustom&&!LS.get('uxSetupSeen:'+String(PORTAL_COMPANY?.code||location.origin))){LS.set('uxSetupSeen:'+String(PORTAL_COMPANY?.code||location.origin),true);setTimeout(uxSetupWizard,0);}
     if(current()==='sales'){const bar=$('#view .page-head .tb-right');if(bar){const b=document.createElement('button');b.className='btn';b.textContent='换货工作台';b.onclick=uxExchangePage;bar.append(b);}}
     if(current()==='settings'&&ui.setTab==='data'&&isAdmin()){const b=document.createElement('button');b.className='btn primary';b.textContent='本地备份：列表／下载／恢复';b.onclick=uxLocalBackups;$('#view .card-body')?.prepend(b);}
     for(const input of $$('[data-filter$="|from"],[data-filter$="|to"]')){const replacement=document.createElement('input'),[key,field]=input.dataset.filter.split('|');replacement.type='date';replacement.className='select';replacement.value=getState(key).f[field]||'';replacement.title=field==='from'?'开始日期':'结束日期';replacement.setAttribute('aria-label',replacement.title);replacement.onchange=()=>{getState(key).f[field]=replacement.value;renderList(key);};input.replaceWith(replacement);}
@@ -22004,7 +22004,7 @@ function uxSettingsSections(){
   if(isAdmin()){const setup=document.createElement('button');setup.className='btn primary';setup.textContent='业务开通向导';setup.onclick=uxSetupWizard;nav.prepend(setup);}
 }
 function uxSetupWizard(){
-  if (ME && ME.mustChangePwd) return;
+  if (typeof ME !== 'undefined' && ME?.mustChangePwd) return;
   formModal({title:'业务开通向导',fields:[{n:'company',l:'公司名称',def:db.settings.company,req:1},{n:'profile',l:'经营方式',type:'select',opts:[['trade','进销存：销售、采购、财务和报表'],['warehouse','只管理库存与商品'],['repair','维修业务：维修、配件、采购及收付款'],['manufacturing','生产制造：BOM、生产、采购和销售']]}],onSubmit:async v=>{const common=['inventory','products'],extra={trade:['sales','purchase','parties','finance','reports','dashboard'],warehouse:[],repair:['repairs','sales','purchase','parties','finance','reports'],manufacturing:['bom','production','sales','purchase','parties','finance','reports']};await mutate('PUT','/api/settings',{company:v.company,modules:[...new Set([...(db.settings.modules||[]),...common,...extra[v.profile]])]},'业务已开通；接下来可导入商品／期初，并配置账号权限');if(typeof syncPortalCompanyName==='function')syncPortalCompanyName(v.company);}});
 }
 function uxPermissions(){
