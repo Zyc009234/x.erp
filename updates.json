@@ -1,57 +1,57 @@
 {
   "schema": 1,
-  "latest": "3.0.7",
+  "latest": "3.0.8",
   "notes": [
-    "采购取价止血、转单确认拆分与无价请购权限（#139）：修复采购裸价/含税价混用并强化无成本权账号进价脱敏（含复制单、历史价、供应商专属价与冲突报错），支持按供应商拆分转单与仓库无价请购",
-    "多段运费全生命周期与 3A 到岸成本调整（#140–#142）：国内段/国际段独立结算与银行精确勾对、分批入库拆分、入库后补运费差额（幂等防重放、LIFO 栈式冲销、AVG/FIFO 补货后冲销与负仓拦截）、已分摊采购单作废保护，共享仓跨店拦截与客户贡献利润精准归属销售门店",
-    "发票附件修复与财务报表升级（#129–#138/#144–#150）：修复登记发票后附件点击无反应（#135）并支持 PDF/电子发票识别与全角字母归一、跨月对账单严格按日期口径过滤标记、列表分页跳转、0 元工程/维修单成本并入、AVG 单仓流水结存与提示、分仓盘点盈亏互抵标识、粮食抹零与考勤工资并发保护",
-    "专属针式套打 pv_v01 对齐与缩放及销售地址导入（#162）：统一整张 241×140 / 有效 215mm 预览与打印坐标、解除明细表缩小下限并保留清晰预设边界；销售批量导入按完整收货地址分单并完整保留区县门牌"
+    "业务功能与体验批量上线（#163–#184）：修复维修工单全状态自定义打印模板未生效并新增客户改名同步、模糊搜索与 SN 回车带出、待修/完工分栏与状态优先级排序；采购单打印预计到货日期；项目管理优化与文档在线预览；客商合一、全模块商品颜色、总账凭证修改删除与逆序反结账、粮食未审核改品种、记一笔预设科目字典；纯商品数据库模式与独立入库管理（含期初入库）、报销回单同步财务支付单及流水关联单据点击跳转、商品列表默认显示重量列与回导成本价修复、采购/入库/请购未建档商品预览勾选新建、客户默认开票要求与自定义单据编号前缀",
+    "v3.0.7 全面代码审计修复（#186–#196、#198–#201）：多币种关闭保护、原币/汇率继承、分币种对账与热敏小票原币符号；退货仓库启停权限校验与固定套餐历史构成冲回；未过账退货拆列「预计/在途退货」与预退款徽标/撤回预退款闭环；历史单档案客户兼供应商对账应付期初按 0 计算；工资表导出 .xlsx 锁定身份证/银行卡文本格式；SheetJS 升级 0.20.3；云网关对齐 140MiB 单帧 / 100MiB 请求体 / 180s 超时",
+    "安全性、国际化与性能升级：Docker 首次启动随机 12 位一次性初始密码并强制首登改密（演示模式仍 admin/admin123）；EN/ZH-TW/ES 三语词典补齐（+3,044 条）；低配 NAS 大规模电商分析接口加速；发版脚本原子暂存校验与回滚加固",
+    "AI 知识库同步更新至 64 条（本地离线与云端中转同步）"
   ],
   "packages": {
     "fnos": {
-      "version": "3.0.7",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.7/xerp-3.0.7.fpk",
-      "sha256": "7895b858970bfd2d3c22c6134c70e918dbc970bd51c80a834f3752972695abb6",
-      "size": 2369105,
-      "file": "xerp-3.0.7.fpk",
+      "version": "3.0.8",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.8/xerp-3.0.8.fpk",
+      "sha256": "da58e427779ad8f793a32c591dd458bc51fd86ed5432ed6918d675d9b383388e",
+      "size": 2603507,
+      "file": "xerp-3.0.8.fpk",
       "kind": "fpk"
     },
     "windows": {
-      "version": "3.0.7",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.7/xerp-3.0.7-windows-x64-setup.exe",
-      "sha256": "77bd2f156ea5104a0ca5e7921299d138711e1debf9158cc9582b0500f0bd4ef8",
-      "size": 24870827,
-      "file": "xerp-3.0.7-windows-x64-setup.exe",
+      "version": "3.0.8",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.8/xerp-3.0.8-windows-x64-setup.exe",
+      "sha256": "4bfdbc71b4dedbf1ec80a4b3b7c326ac50c6529a7ccd4ab8eef751cae078cd11",
+      "size": 25021271,
+      "file": "xerp-3.0.8-windows-x64-setup.exe",
       "kind": "exe"
     },
     "android": {
-      "version": "3.0.7",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.7/xerp-3.0.7-android.apk",
-      "sha256": "b8ce36cd4d5178f7c148e2ea9df8c732896828355eea660d38869a2d3df13430",
+      "version": "3.0.8",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.8/xerp-3.0.8-android.apk",
+      "sha256": "06af434ef7b18948c627fb856e352585de86c2b4e2b3e9b41a097fa4206d132c",
       "size": 287521,
-      "file": "xerp-3.0.7-android.apk",
+      "file": "xerp-3.0.8-android.apk",
       "kind": "apk",
-      "versionCode": 30007
+      "versionCode": 30008
     },
     "scanner": {
-      "version": "3.0.7",
-      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.7/xerp-scanner-3.0.7-android.apk",
-      "sha256": "61b2d8350640ef10fd9a30e9d2e35f56bead21077301f1704e7d84db1890bc2d",
+      "version": "3.0.8",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/v3.0.8/xerp-scanner-3.0.8-android.apk",
+      "sha256": "74108f88b69ace4362f838dda7347de04f3f2d6800875201e3b994b2396e60ca",
       "size": 799592,
-      "file": "xerp-scanner-3.0.7-android.apk",
+      "file": "xerp-scanner-3.0.8-android.apk",
       "kind": "apk",
-      "versionCode": 30007
+      "versionCode": 30008
     },
     "docker": {
-      "version": "3.0.7",
+      "version": "3.0.8",
       "kind": "docker",
-      "image": "ghcr.io/zyc009234/xerp:3.0.7",
+      "image": "ghcr.io/zyc009234/xerp:3.0.8",
       "offline": [
-        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.7/xerp-3.0.7-docker-amd64.tar.gz",
-        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.7/xerp-3.0.7-docker-arm64.tar.gz"
+        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.8/xerp-3.0.8-docker-amd64.tar.gz",
+        "https://github.com/Zyc009234/x.erp/releases/download/v3.0.8/xerp-3.0.8-docker-arm64.tar.gz"
       ],
       "note": "也可以下载离线包 docker load"
     }
   },
-  "publishedAt": "2026-12-24T11:14:56+08:00"
+  "publishedAt": "2026-12-26T05:47:31+08:00"
 }
