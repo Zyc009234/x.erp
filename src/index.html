@@ -608,6 +608,58 @@ html.mobile .spec-sub{display:block;margin-top:2px}
 @media screen and (max-width:560px){
  .topbar{min-width:0;flex-wrap:wrap;height:auto;min-height:58px}.topbar #uxHelpTools{max-width:100%}#uxHelpTools .btn{padding:4px;font-size:11px}#uxHelpTools{gap:2px}.modal .m-foot{flex-wrap:wrap;gap:6px}.modal .m-foot .btn{flex:1;min-width:90px}.modal .m-body .tbl.items{min-width:0!important;width:100%;display:block}.modal .tbl.items thead{display:none}.modal .tbl.items tbody{display:block}.modal .tbl.items tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border:1px solid var(--border);border-radius:8px;margin-bottom:10px;padding:8px;gap:8px}.modal .tbl.items td{display:block;min-width:0;width:auto!important;padding:3px;white-space:normal}.modal .tbl.items td:first-child{grid-column:1/-1}.modal .tbl.items td::before{content:attr(data-label);display:block;font-size:12px;color:var(--muted);margin-bottom:4px}.modal .tbl.items input,.modal .tbl.items select,.modal .tbl.items textarea{width:100%;min-width:0!important;box-sizing:border-box}.modal .tbl.items td>div{min-width:0!important;flex-wrap:wrap}.modal .tbl.items .item-in{min-width:0!important;width:100%}.ux-mobile-list{display:block;min-width:0!important}.ux-mobile-list thead{display:none}.ux-mobile-list tbody{display:block}.ux-mobile-list tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;border-bottom:1px solid var(--border);padding:12px}.ux-mobile-list td{display:block;white-space:normal;padding:0;min-width:0}.ux-mobile-list td[data-label]::before{content:attr(data-label);display:block;font-size:12px;color:var(--muted)}.ux-mobile-list td:last-child{grid-column:1/-1}.ux-mobile-list .ops{flex-wrap:wrap;gap:8px}.ux-mobile-list .tbtn{padding:8px}.m-body .form-grid{grid-template-columns:1fr}.bulkbar{flex-wrap:wrap}.bulkbar .ops{flex-wrap:wrap}
 }
+/* ================= x.erp 移动版（第一期：独立壳专属，仅 html.mobile-edition 生效） ================= */
+#mobTopbar,#mobTabbar{display:none}
+html.mobile-edition{--mob-teal:#0d9488;--mob-teal-2:#14b8a6;--mob-tabbar-h:58px}
+html.mobile-edition[data-theme=dark]{--mob-teal:#0f766e;--mob-teal-2:#0d9488}
+html.mobile-edition .topbar{display:none!important}
+html.mobile-edition #mobTopbar{display:flex;align-items:center;gap:8px;padding:8px 10px;background:linear-gradient(90deg,var(--mob-teal),var(--mob-teal-2));color:#fff;position:sticky;top:0;z-index:32;min-height:54px;box-shadow:0 2px 10px rgba(13,148,136,.22)}
+html.mobile-edition .mob-top-btn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;min-width:44px;height:40px;border-radius:10px;color:#fff;font-size:10px;line-height:1.1;position:relative;flex-shrink:0;padding:0 4px}
+html.mobile-edition .mob-top-btn:active{background:rgba(255,255,255,.18)}
+html.mobile-edition .mob-top-btn svg.i{width:20px;height:20px}
+html.mobile-edition .mob-top-dot{position:absolute;top:2px;right:4px;min-width:8px;height:8px;border-radius:99px;background:#ef4444;border:1.5px solid #fff;display:none}
+html.mobile-edition .mob-top-dot.show{display:block}
+html.mobile-edition .mob-search-wrap{flex:1;min-width:0;display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.96);color:#334155;border-radius:999px;padding:0 12px;height:36px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+html.mobile-edition[data-theme=dark] .mob-search-wrap{background:#0f172a;color:#e2e8f0;border:1px solid var(--border)}
+html.mobile-edition .mob-search-wrap svg.i{width:16px;height:16px;color:#64748b;flex-shrink:0}
+html.mobile-edition .mob-search-wrap input{border:none;outline:none;background:none;flex:1;min-width:0;font-size:13px;color:inherit}
+html.mobile-edition .content{padding:12px 12px calc(var(--mob-tabbar-h) + 20px + env(safe-area-inset-bottom,0px))}
+html.mobile-edition.mob-grid-page .content{padding:0 0 calc(var(--mob-tabbar-h) + 16px + env(safe-area-inset-bottom,0px))}
+html.mobile-edition #mobTabbar{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);position:fixed;left:0;right:0;bottom:0;z-index:34;background:var(--panel);border-top:1px solid var(--border);padding:4px 4px calc(4px + env(safe-area-inset-bottom,0px));min-height:var(--mob-tabbar-h);box-shadow:0 -2px 12px rgba(15,23,42,.06)}
+html.mobile-edition .mob-tab{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:var(--muted);padding:4px 2px;border-radius:10px;position:relative;min-width:0}
+html.mobile-edition .mob-tab svg.i{width:21px;height:21px}
+html.mobile-edition .mob-tab.on{color:var(--mob-teal);font-weight:600}
+html.mobile-edition .mob-tab .mob-tbadge{position:absolute;top:1px;left:55%;min-width:16px;height:16px;border-radius:99px;background:#ef4444;color:#fff;font-size:10px;line-height:16px;padding:0 4px;font-weight:600}
+html.mobile-edition.printing #mobTopbar,html.mobile-edition.printing #mobTabbar{display:none!important}
+html.mobile-edition body.mob-modal-open #mobTabbar,html.mobile-edition body.mob-kb-open #mobTabbar,html.mobile-edition body.combo-open #mobTabbar,html.mobile-edition body:not(.mob-authed) #mobTabbar,html.mobile-edition body:not(.mob-authed) #mobTopbar{display:none!important}
+html.mobile-edition #scanFab:not(.in-modal){display:none!important}
+html.mobile-edition .mob-todo-bar{display:flex;align-items:center;gap:8px;overflow-x:auto;padding:10px 12px;background:var(--panel);border-bottom:1px solid var(--border);scrollbar-width:none;-webkit-overflow-scrolling:touch}
+html.mobile-edition .mob-todo-bar::-webkit-scrollbar{display:none}
+html.mobile-edition .mob-todo-lbl{font-size:12px;font-weight:600;color:var(--mob-teal);white-space:nowrap;flex-shrink:0;display:flex;align-items:center;gap:4px}
+html.mobile-edition .mob-todo-chip{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;flex-shrink:0;padding:4px 10px;border-radius:999px;background:var(--panel2);border:1px solid var(--border);font-size:12px;color:var(--text)}
+html.mobile-edition .mob-todo-chip b{color:#ef4444}
+html.mobile-edition .mob-grid-sec{background:var(--panel);margin-top:8px;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+html.mobile-edition .mob-grid-sec:first-child{margin-top:0;border-top:none}
+html.mobile-edition .mob-grid-sec-h{padding:10px 14px 6px;font-size:12px;font-weight:600;color:var(--muted)}
+html.mobile-edition .mob-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+html.mobile-edition .mob-tile{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:18px 6px;border-right:1px solid var(--border);border-bottom:1px solid var(--border);position:relative;background:var(--panel);min-width:0;text-align:center}
+html.mobile-edition .mob-tile:nth-child(3n){border-right:none}
+html.mobile-edition .mob-tile:active{background:var(--panel2)}
+html.mobile-edition .mob-tile-ic{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;color:#fff;flex-shrink:0;box-shadow:0 3px 10px rgba(15,23,42,.10)}
+html.mobile-edition .mob-tile-ic svg.i{width:23px;height:23px;stroke-width:2}
+html.mobile-edition .mob-tile-nm{font-size:13px;line-height:1.25;color:var(--text);font-weight:500;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+html.mobile-edition .mob-tile-badge{position:absolute;top:10px;right:16%;min-width:18px;height:18px;border-radius:99px;background:#ef4444;color:#fff;font-size:10.5px;line-height:18px;padding:0 5px;font-weight:700;box-shadow:0 1px 4px rgba(239,68,68,.35)}
+html.mobile-edition .mob-grid-foot{padding:12px;display:flex;gap:8px;align-items:center;justify-content:center}
+html.mobile-edition .mob-classic-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;margin-bottom:10px;background:var(--panel);border:1px solid var(--border);border-radius:12px;font-size:12.5px}
+html.mobile-edition .mob-hub-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+html.mobile-edition .mob-hub-btn{display:flex;align-items:center;gap:10px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--panel2);text-align:left;font-size:13px;font-weight:500;min-width:0}
+html.mobile-edition .mob-hub-btn svg.i{width:19px;height:19px;color:var(--mob-teal);flex-shrink:0}
+@media (max-width:340px){
+  html.mobile-edition .mob-tile{padding:14px 4px;gap:6px}
+  html.mobile-edition .mob-tile-ic{width:40px;height:40px;border-radius:12px}
+  html.mobile-edition .mob-tile-nm{font-size:12px}
+  html.mobile-edition .mob-top-btn{min-width:38px}
+}
 </style>
 </head>
 <body>
@@ -653,9 +705,25 @@ html.mobile .spec-sub{display:block;margin-top:2px}
         <div class="user" data-act="go" data-id="settings" title="账户设置"><div class="avatar" id="avatar">管</div><div><b id="userName">管理员</b><small id="userRole">系统管理员</small></div></div>
       </div>
     </header>
+    <header class="mob-topbar" id="mobTopbar">
+      <button type="button" class="mob-top-btn" data-act="toggleSide" aria-label="更多菜单">
+        <svg class="i" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+        <span>更多</span>
+        <span class="mob-top-dot" id="mobMoreDot"></span>
+      </button>
+      <div class="mob-search-wrap">
+        <svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+        <input id="mobSearchIn" type="search" placeholder="商品、功能、客户、单号" autocomplete="off">
+      </div>
+      <button type="button" class="mob-top-btn" data-act="mobScan" aria-label="扫一扫">
+        <svg class="i" viewBox="0 0 24 24"><path d="M4 7V5a1 1 0 011-1h2M17 4h2a1 1 0 011 1v2M20 17v2a1 1 0 01-1 1h-2M7 20H5a1 1 0 01-1-1v-2M4 12h16"/></svg>
+        <span>扫一扫</span>
+      </button>
+    </header>
     <main class="content" id="view"></main>
   </div>
 </div>
+<nav class="mob-tabbar" id="mobTabbar" aria-label="底部导航"></nav>
 <div class="modal-mask" id="mask"><div class="modal" id="modal"></div></div>
 <div class="toasts" id="toasts"></div>
 <input type="file" id="importFile" accept=".json" hidden>
@@ -901,8 +969,11 @@ const LS = {
   get(k, d) { try { const v = localStorage.getItem('erp_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem('erp_' + k, JSON.stringify(v)); return true; } catch (e) {return false;} }
 };
-const prefs = Object.assign({theme:'light', side:'dark', pageSize:10, language:'zh-CN'}, LS.get('prefs', {}));
+const prefs = Object.assign({theme:'light', side:'dark', pageSize:10, language:'zh-CN', mobileHome:'grid'}, LS.get('prefs', {}));
 const NATIVE = window.XerpApp || null;  // 在 x.erp 安卓客户端里运行时，由客户端注入（扫码、保存文件、打印、切换服务器）
+const IS_MOBILE_EDITION = !!(NATIVE && typeof NATIVE.edition === 'function' && NATIVE.edition() === 'mobile') || /XerpMobile\//i.test(String(navigator.userAgent || '')) || new URLSearchParams(location.search).get('mobileApp') === '1';
+const isMobileEdition = () => IS_MOBILE_EDITION;
+const mobHomeMode = () => (prefs.mobileHome === 'classic' ? 'classic' : 'grid');
 let db = {settings:{theme:prefs.theme, pageSize:prefs.pageSize}, products:[], customers:[], suppliers:[], employees:[], sales:[], purchases:[], salesReturns:[], purchaseReturns:[], stockLogs:[], stockDocs:[], checkDocs:[], finance:[], partyPayments:[], projects:[], warehouses:[], transferDocs:[], batches:[], serials:[], carriers:[], shipments:[], shipBills:[], deliveries:[], invoices:[], grainDocs:[], grainVehicles:[], grainTransports:[], grainReturns:[], grainConfirmations:[], dryingSettlements:[], grainSettlements:[], outsourceOrders:[]};
 let ME = null, META = {modules:{}, perms:[], templates:{}, docTypes:{in:[], out:[]}, defaultWh:'w1'}, CLIENT_MODE = false, SERVER_ADDR = '', pending = 0, dataSig = '', PORTAL = null, PORTAL_COMPANIES = [], PORTAL_COMPANY = null, PORTAL_ADMIN = false;
 /* ---------- 仓库 / 批次 ---------- */
@@ -1043,6 +1114,7 @@ function isQtyInvalid(i) {
 function showLogin(msg) {
   closeSearchCombo(); comboCache = null;
   $('#login').classList.add('show');
+  document.body.classList.remove('mob-authed');
   if (typeof syncScanFab === 'function') syncScanFab();
   $('#lPass').value = window.XERP_DEMO ? 'admin123' : '';
   if (msg) toast(msg, 'error');
@@ -1422,10 +1494,15 @@ function syncScanFab() {
   const vv = window.visualViewport;
   const kbOpen = !hide && !!vv && vv.height > 0 && vv.height < 420;
   fab.classList.toggle('kb-open', kbOpen);
+  if (document.body?.classList) {
+    document.body.classList.toggle('mob-kb-open', kbOpen);
+    document.body.classList.toggle('mob-modal-open', maskOpen || pickOpen);
+  }
 }
 function openModal(html, size = '') {
   closeSearchCombo();
   const m = $('#modal'); const revision=Symbol(); m._dirtyRevision=revision; m._dirtyBase = null; m.style.width = ''; m.style.height = ''; m.className = 'modal ' + size; m.innerHTML = html; $('#mask').classList.add('show');
+  document.body?.classList?.add('mob-modal-open');
   queueMicrotask(() => { if(m._dirtyRevision===revision)m._dirtyBase=modalFormState(m); });
   syncScanFab();
 }
@@ -1439,6 +1516,7 @@ function requestCloseModal() {
 }
 function closeModal() {
   closePicker(); $('#mask').classList.remove('show'); const m = $('#modal'); m.style.width = ''; m.style.height = ''; m.innerHTML = '';
+  document.body?.classList?.remove('mob-modal-open');
   syncScanFab();
 }
 function modalHead(title) { return `<div class="m-head"><h3>${title}</h3><button class="icon-btn sm" data-act="closeModal">${ic('x')}</button></div>`; }
@@ -1964,6 +2042,7 @@ function toggleDashMoneyVisible() {
 }
 function validSales() { return db.sales.filter(o => !['已作废','待审核','已驳回'].includes(o.status)); }
 function pageDashboard() {
+  if (typeof isMobileEdition === 'function' && isMobileEdition() && (mobHomeMode() === 'grid' || (!isAdmin() && !can('dashboard')))) { renderMobileGridHome(); return; }
   const money = currencyMoney('sales'), moneyK = n => globalSalesMoneyK(n);
   const [prev, cur] = lastMonths(2), S = validSales(), co = canCost();
   const canSalesCard = isAdmin() || can('sales') || can('reports.all');
@@ -2030,7 +2109,7 @@ function pageDashboard() {
       </tbody></table></div></div></div>`);
   }
 
-  $('#view').innerHTML = `
+  $('#view').innerHTML = `${typeof isMobileEdition === 'function' && isMobileEdition() ? `<div class="mob-classic-bar"><span>当前为经典工作台（含 KPI 与图表）</span><button type="button" class="btn sm primary" data-act="mobHomeMode" data-id="grid">返回宫格首页</button></div>` : ''}
   <div class="card welcome mb"><div><h2>${greet}，${esc(db.settings.user)} 👋</h2><p>今天是 ${new Date().toLocaleDateString(globalThis.XerpI18n?.getLocale?.()||'zh-CN', {year:'numeric', month:'long', day:'numeric', weekday:'long'})}，您有 ${toShip + toApprove + toIn} 项订单待办${low.length ? `、${low.length} 项库存预警` : ''}。</p></div>
     <div class="tb-right">${eyeBtn}${can('sales') ? `<button class="btn" data-act="orderNew" data-id="sales">${ic('plus')}新建销售单</button>` : ''}${can('purchase') ? `<button class="btn" data-act="orderNew" data-id="purchase">${ic('plus')}新建采购单</button>` : ''}</div></div>
   ${kpiCards.length ? `<div class="grid g${kpiCards.length} mb">${kpiCards.join('')}</div>` : ''}
@@ -21084,7 +21163,107 @@ const NAV = [
   {id:'settings', label:'系统设置', icon:'settings', fn:pageSettings}
 ];
 const PAGES = Object.fromEntries(NAV.filter(n => n.id).map(n => [n.id, n]));
-const visiblePage = n => (!n.adminOnly || isAdmin()) && (!n.demoHide || !window.XERP_DEMO) && (!n.mod || (db.settings.modules || []).includes(n.mod)) && (!n.perm || [].concat(n.perm).some(can) || (n.id === 'expenses' && ((db.expenses || []).length > 0 || (db.advances || []).length > 0)));
+const visiblePage = n => (n.id === 'dashboard' && typeof isMobileEdition === 'function' && isMobileEdition() && mobHomeMode() === 'grid') || ((!n.adminOnly || isAdmin()) && (!n.demoHide || !window.XERP_DEMO) && (!n.mod || (db.settings.modules || []).includes(n.mod)) && (!n.perm || [].concat(n.perm).some(can) || (n.id === 'expenses' && ((db.expenses || []).length > 0 || (db.advances || []).length > 0))));
+/* ================= x.erp 移动版：第一期动态宫格首页 / 底部五栏 / 基础页 ================= */
+function mobTileAllowed(t) {
+  if (t.mod && !(db.settings.modules || []).includes(t.mod)) return false;
+  if (t.adminOnly && !isAdmin()) return false;
+  if (t.page && PAGES[t.page] && !visiblePage(PAGES[t.page])) return false;
+  if (t.perm && ![].concat(t.perm).some(can)) return false;
+  return true;
+}
+function mobGridCatalog() {
+  const lowCnt = (isAdmin() || can('inv.view') || can('prod.view')) ? lowStock().length : 0;
+  const toShipCnt = can('sales') ? (db.sales || []).filter(o => o.status === '待发货').length : 0;
+  const toApprCnt = can('purchase') ? (db.purchases || []).filter(o => o.status === '待审核').length : 0;
+  const repOpenCnt = ((db.settings.modules || []).includes('repairs') && ['sales','inv.out','finance'].some(can)) ? (db.repairOrders || []).filter(r => !['已交付','已作废'].includes(r.status)).length : 0;
+  const expBadgeCnt = typeof expCount === 'function' ? expCount() : 0;
+  const core = [
+    { id: 'suppliers', label: '供应商管理', icon: 'truck', bg: '#f59e0b', page: 'suppliers', perm: 'parties', run: () => go('suppliers') },
+    { id: 'customers', label: '客户管理', icon: 'users', bg: '#14b8a6', page: 'customers', perm: 'parties', run: () => go('customers') },
+    { id: 'accounts', label: '结算账户', icon: 'wallet', bg: '#f97316', page: 'finance', perm: 'finance', run: () => { ui.finTab = 'acct'; go('finance'); } },
+    { id: 'statement', label: '往来对账', icon: 'file', bg: '#0ea5e9', page: 'inventory', perm: ['inv.view','sales','purchase','finance'], run: () => { ui.invTab = 'statement'; go('inventory'); } },
+    { id: 'overview', label: '经营概况', icon: 'chart', bg: '#eab308', page: 'dashboard', perm: 'dashboard', run: () => A.mobHomeMode('classic') },
+    { id: 'purchase', label: '采购单', icon: 'cart', bg: '#fb923c', page: 'purchase', perm: 'purchase', badge: toApprCnt, run: () => go('purchase') },
+    { id: 'sales', label: '销售单', icon: 'sales', bg: '#ef4444', page: 'sales', perm: 'sales', badge: toShipCnt, run: () => go('sales') },
+    { id: 'finflow', label: '账户流水', icon: 'coin', bg: '#06b6d4', page: 'finance', perm: 'finance', run: () => { ui.finTab = 'flow'; go('finance'); } },
+    { id: 'products', label: '商品管理', icon: 'box', bg: '#6366f1', page: 'products', perm: 'prod.view', badge: lowCnt, run: () => go('products') },
+    { id: 'invcheck', label: '库存盘点', icon: 'check', bg: '#22c55e', page: 'inventory', perm: ['inv.check','inv.checkpost','inv.view'], run: () => { ui.invTab = 'check'; go('inventory'); } },
+    { id: 'invsummary', label: '进销存汇总', icon: 'warehouse', bg: '#10b981', page: 'inventory', perm: 'inv.view', run: () => { ui.invTab = 'summary'; go('inventory'); } },
+    { id: 'reports', label: '统计报表', icon: 'chart', bg: '#f59e0b', page: 'reports', perm: 'reports', run: () => go('reports') },
+    { id: 'finadd', label: '记一笔', icon: 'plus', bg: '#8b5cf6', perm: 'finance', run: () => A.finAdd() },
+    { id: 'newsale', label: '新建销售单', icon: 'sales', bg: '#ec4899', perm: 'sales', run: () => A.orderNew('sales') },
+    { id: 'newpo', label: '新建采购单', icon: 'cart', bg: '#0284c7', perm: 'purchase', run: () => A.orderNew('purchase') },
+  ];
+  const ext = [
+    { id: 'repairs', label: '维修工单', icon: 'wrench', bg: '#0d9488', page: 'repairs', mod: 'repairs', badge: repOpenCnt, run: () => go('repairs') },
+    { id: 'engjobs', label: '工程结算', icon: 'dashboard', bg: '#475569', page: 'engjobs', mod: 'engineering', run: () => go('engjobs') },
+    { id: 'projects', label: '项目管理', icon: 'file', bg: '#4f46e5', page: 'projects', perm: 'project.view', run: () => go('projects') },
+    { id: 'production', label: '生产订单', icon: 'box', bg: '#0891b2', page: 'production', perm: 'production.view', run: () => go('production') },
+    { id: 'pr', label: '采购申请', icon: 'cart', bg: '#d97706', page: 'purchaseRequests', perm: ['purchase','purchase.request','purchase.request.approve'], run: () => go('purchaseRequests') },
+    { id: 'agri', label: '农业/粮食', icon: 'box', bg: '#65a30d', page: 'agri', perm: ['field.view','farm.view','farm.approve','grain.view','grain.approve','grain.contract'], run: () => go('agri') },
+    { id: 'contracts', label: '合同管理', icon: 'file', bg: '#7c3aed', page: 'contracts', perm: ['sales','purchase','grain.contract','finance'], run: () => go('contracts') },
+    { id: 'expenses', label: '报销管理', icon: 'coin', bg: '#db2777', page: 'expenses', badge: expBadgeCnt, run: () => go('expenses') },
+    { id: 'shipping', label: '物流运费', icon: 'truck', bg: '#2563eb', page: 'shipping', perm: 'ship.view', run: () => go('shipping') },
+    { id: 'accounting', label: '多分录核算', icon: 'wallet', bg: '#334155', page: 'accounting', perm: ['finance','gl.view'], run: () => go('accounting') },
+  ];
+  return { core: core.filter(mobTileAllowed), ext: ext.filter(mobTileAllowed) };
+}
+function mobTodoChips() {
+  const chips = [];
+  if (can('sales')) { const n = (db.sales || []).filter(o => o.status === '待发货').length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goFilter" data-id="sales|status|待发货">待发货 <b>${n}</b></button>`); }
+  if (can('purchase') || can('purchase.approve')) { const n = (db.purchases || []).filter(o => o.status === '待审核').length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goFilter" data-id="purchase|status|待审核">待审采购 <b>${n}</b></button>`); }
+  if (can('purchase') || can('inv.in')) { const n = (db.purchases || []).filter(o => o.status === '已审核').length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goFilter" data-id="purchase|status|已审核">待入库 <b>${n}</b></button>`); }
+  if (isAdmin() || can('inv.view') || can('prod.view')) { const n = lowStock().length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goFilter" data-id="products|stock|预警">库存预警 <b>${n}</b></button>`); }
+  if ((db.settings.modules || []).includes('repairs') && ['sales','inv.out','finance'].some(can)) { const n = (db.repairOrders || []).filter(r => !['已交付','已作废'].includes(r.status)).length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="go" data-id="repairs">待处理维修 <b>${n}</b></button>`); }
+  return chips;
+}
+function renderMobTileHtml(t) {
+  return `<button type="button" class="mob-tile" data-act="mobTile" data-id="${esc(t.id)}"><span class="mob-tile-ic" style="background:${t.bg}">${ic(t.icon)}</span><span class="mob-tile-nm">${esc(t.label)}</span>${t.badge ? `<span class="mob-tile-badge">${t.badge > 99 ? '99+' : t.badge}</span>` : ''}</button>`;
+}
+function renderMobileGridHome() {
+  const { core, ext } = mobGridCatalog();
+  const chips = mobTodoChips();
+  const todoHtml = chips.length ? `<div class="mob-todo-bar" id="mobTodoBar"><span class="mob-todo-lbl">${ic('bell')}待办</span>${chips.join('')}</div>` : '';
+  const coreHtml = core.length ? `<section class="mob-grid-sec" id="mobGridHome"><div class="mob-grid">${core.map(renderMobTileHtml).join('')}</div></section>` : `<section class="mob-grid-sec" id="mobGridHome"><div class="empty"><p>当前账号暂无常用快捷入口，请点击左上角「更多」或底部「基础」查看可用菜单。</p></div></section>`;
+  const extHtml = ext.length ? `<section class="mob-grid-sec"><div class="mob-grid-sec-h">更多业务模块</div><div class="mob-grid">${ext.map(renderMobTileHtml).join('')}</div></section>` : '';
+  const classicBtn = (isAdmin() || can('dashboard')) ? `<div class="mob-grid-foot"><button type="button" class="btn sm" data-act="mobHomeMode" data-id="classic">${ic('chart')}切换经典工作台（KPI 与图表）</button></div>` : '';
+  $('#view').innerHTML = todoHtml + coreHtml + extHtml + classicBtn;
+}
+function renderMobileTabbar() {
+  const bar = document.getElementById('mobTabbar');
+  if (!bar || !isMobileEdition() || !ME) return;
+  const p = current();
+  const lowCnt = (isAdmin() || can('inv.view') || can('prod.view')) ? lowStock().length : 0;
+  const toShip = can('sales') ? (db.sales || []).filter(o => o.status === '待发货').length : 0;
+  const tabs = [
+    { id: 'home', label: '首页', icon: 'dashboard', active: p === 'dashboard', run: () => go('dashboard') },
+    (PAGES.inventory && visiblePage(PAGES.inventory)) ? { id: 'inv', label: '库存', icon: 'warehouse', active: p === 'inventory', badge: lowCnt, run: () => go('inventory') }
+      : (PAGES.products && visiblePage(PAGES.products)) ? { id: 'inv', label: '商品', icon: 'box', active: p === 'products', badge: lowCnt, run: () => go('products') } : null,
+    (PAGES.sales && visiblePage(PAGES.sales)) ? { id: 'sales', label: '销售', icon: 'sales', active: p === 'sales', badge: toShip, run: () => go('sales') }
+      : (PAGES.purchase && visiblePage(PAGES.purchase)) ? { id: 'sales', label: '采购', icon: 'cart', active: p === 'purchase', run: () => go('purchase') } : null,
+    (PAGES.reports && visiblePage(PAGES.reports)) ? { id: 'stats', label: '统计', icon: 'chart', active: p === 'reports', run: () => go('reports') } : null,
+    { id: 'base', label: '基础', icon: 'settings', active: ['customers','suppliers','settings'].includes(p), run: () => mobBaseHub() },
+  ].filter(Boolean);
+  bar.innerHTML = tabs.map(t => `<button type="button" class="mob-tab ${t.active ? 'on' : ''}" data-mob-tab="${t.id}">${ic(t.icon)}<span>${t.label}</span>${t.badge ? `<span class="mob-tbadge">${t.badge > 99 ? '99+' : t.badge}</span>` : ''}</button>`).join('');
+  tabs.forEach(t => { const b = bar.querySelector(`[data-mob-tab="${t.id}"]`); if (b) b.onclick = t.run; });
+  const dot = document.getElementById('mobMoreDot');
+  if (dot) dot.classList.toggle('show', mobTodoChips().length > 0 || !!(db.settings && db.settings.feedbackUnread));
+}
+function mobBaseHub() {
+  const items = [
+    PAGES.products && visiblePage(PAGES.products) ? ['商品管理', 'box', 'go', 'products'] : null,
+    PAGES.customers && visiblePage(PAGES.customers) ? ['客户管理', 'users', 'go', 'customers'] : null,
+    PAGES.suppliers && visiblePage(PAGES.suppliers) ? ['供应商管理', 'truck', 'go', 'suppliers'] : null,
+    PAGES.finance && visiblePage(PAGES.finance) ? ['结算账户', 'wallet', 'mobTile', 'accounts'] : null,
+    ['AI 助手', 'info', 'openAiHelper', ''],
+    ['系统设置', 'settings', 'go', 'settings'],
+    isMobileEdition() && (isAdmin() || can('dashboard')) ? [mobHomeMode() === 'grid' ? '切换经典工作台' : '切换宫格首页', 'chart', 'mobHomeMode', mobHomeMode() === 'grid' ? 'classic' : 'grid'] : null,
+    NATIVE ? ['切换服务器', 'cloud', 'nativeServer', ''] : null,
+  ].filter(Boolean);
+  openModal(`${modalHead('基础资料与系统')}<div class="m-body"><div class="mob-hub-grid">${items.map(([l, icon, act, id]) => `<button type="button" class="mob-hub-btn" data-act="${act}" data-id="${esc(id)}" data-hub-close="1">${ic(icon)}<span>${esc(l)}</span></button>`).join('')}</div><p class="sub-t" style="margin-top:12px;text-align:center">x.erp 移动版 · ${esc(ME?.name || '')}（${esc(isAdmin() ? '系统管理员' : (ME?.roleName || '操作员'))}）</p></div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`);
+  $$('[data-hub-close]').forEach(b => b.addEventListener('click', () => { closeModal(); }, { once: true }));
+}
 const current = () => { const p = location.hash.replace('#/', ''); return PAGES[p] && visiblePage(PAGES[p]) ? p : (NAV.find(n => n.id && visiblePage(n)) || PAGES.settings).id; };
 function go(p) { if (location.hash === '#/' + p) render(); else location.hash = '#/' + p; }
 function applyTheme() {
@@ -21108,13 +21287,18 @@ function render() {
     return false;
   });
   $('#nav').innerHTML = vis.map(n => n.group ? `<div class="nav-group">${n.group}</div>`
-    : `<div class="nav-item ${n.id === p ? 'on' : ''}" data-act="go" data-id="${n.id}" title="${n.label}">${ic(n.icon)}<span class="nav-label">${n.label}</span>${n.badge && n.badge() ? `<span class="nav-badge">${n.badge()}</span>` : ''}</div>`).join('');
+    : `<div class="nav-item ${n.id === p ? 'on' : ''}" data-act="go" data-id="${n.id}" title="${n.label}">${ic(n.icon)}<span class="nav-label">${n.label}</span>${n.badge && n.badge() ? `<span class="nav-badge">${n.badge()}</span>` : ''}</div>`).join('')
+    + (isMobileEdition() && (isAdmin() || can('dashboard')) ? `<div class="nav-group">移动版显示</div><div class="nav-item" data-act="mobHomeMode" data-id="${mobHomeMode() === 'grid' ? 'classic' : 'grid'}">${ic('chart')}<span class="nav-label">${mobHomeMode() === 'grid' ? '切换经典工作台' : '切换宫格首页'}</span></div>` : '');
   $('#crumb').innerHTML = `${page.label}<small>${esc(db.settings.company)}</small>`;
   $('#userName').textContent = ME.name; $('#avatar').textContent = ME.name.slice(0, 1);
   $('#userRole').textContent = isAdmin() ? '系统管理员' : (ME.roleName || '操作员');
+  document.body.classList.add('mob-authed');
+  document.documentElement.classList.toggle('mob-grid-page', isMobileEdition() && p === 'dashboard' && mobHomeMode() === 'grid');
   refreshI18nBusiness();
   page.fn();
   updateBell();
+  renderMobileTabbar();
+  syncScanFab();
   globalThis.XerpI18n?.translateRoot();
   $('#app').classList.remove('open');
 }
@@ -21985,8 +22169,26 @@ async function uxExchangeView(id){const e=await api('GET','/api/exchanges/'+id);
 function uxGlobalSearch(q,limits={}){
  q=String(q).trim().toLowerCase();if(!q)return;const hit=values=>values.join(' ').toLowerCase().includes(q),orderHit=(kind,o)=>hit([o.no,partyName(kind,o),o.remark,...o.items.map(i=>{const p=prodOf(i.productId);return [p.name,p.sku,p.color,p.barcode,p.spec,p.brand,i.note].join(' ');})]);
  const groups=[['销售订单','sales',can('sales')?db.sales.filter(o=>orderHit('sales',o)):[],o=>['orderView','sales|'+o.id,o.no,partyName('sales',o)]],['采购订单','purchase',can('purchase')?db.purchases.filter(o=>orderHit('purchase',o)):[],o=>['orderView','purchase|'+o.id,o.no,partyName('purchase',o)]],...['salesReturn','purchaseReturn'].map(kind=>[ORD[kind].title,kind,can(ORD[kind].perm)?db[ORD[kind].db].filter(o=>orderHit(kind,o)):[],o=>['orderView',kind+'|'+o.id,o.no,partyName(kind,o)]]),['商品','products',db.products.filter(p=>hit([p.name,p.sku,p.barcode,p.spec])),p=>[can('prod.edit')?'edit':'prodLogs',can('prod.edit')?'products|'+p.id:p.id,p.name,p.sku]],...['customers','suppliers'].map(col=>[col==='customers'?'客户':'供应商',col,can('parties')?db[col].filter(p=>hit([p.name,p.phone,p.contact,p.address])):[],p=>['edit',col+'|'+p.id,p.name,[p.contact,p.phone].join(' ')]]),['出入库单','stockDocs',db.stockDocs.filter(o=>hit([o.no,o.party,o.remark])),o=>['docView',o.id,o.no,o.type+' '+o.status]],['序列号','serials',db.serials.filter(o=>hit([o.sn])),o=>['snView',o.id,o.sn,prodOf(o.productId).name]],['快递单','shipments',db.shipments.filter(o=>hit([o.trackNo,o.srcNo])),o=>['shipView',o.id,o.trackNo,o.status]],['采购申请','purchaseRequests',(db.purchaseRequests||[]).filter(o=>hit([o.no,o.dept,o.remark,...o.items.map(i=>prodOf(i.productId).name)])),o=>['purchaseRequestOpen',o.id,o.no,o.status]],['合同','contracts',(db.contracts||[]).filter(o=>hit([o.no,o.title,o.partyName,o.remark])),o=>['contractView',o.id,o.no,o.title]],['报价单','quotations',(db.quotations||[]).filter(o=>hit([o.no,partyName('sales',o),o.remark])),o=>['uxQuotePreview',o.id,o.no,o.status]]];
- const html=groups.filter(([, ,rows])=>rows.length).map(([label,key,rows,view])=>'<h4>'+label+'（'+rows.length+'）</h4>'+rows.slice(0,limits[key]||20).map(o=>{const[a,id,main,sub]=view(o);return `<button class="dd-item" data-act="${a}" data-id="${esc(id)}"><div>${esc(main)}<small>${esc(sub||'')}</small></div></button>`;}).join('')+(rows.length>(limits[key]||20)?`<button class="btn" data-more-search="${key}">继续显示 ${Math.min(20,rows.length-(limits[key]||20))} 条</button>`:'')).join('');
- openModal(modalHead('搜索：'+esc(q))+'<div class="m-body">'+(html||'<p>未找到相关结果</p>')+'</div>','lg');$$('[data-more-search]').forEach(b=>b.onclick=()=>uxGlobalSearch(q,{...limits,[b.dataset.moreSearch]:(limits[b.dataset.moreSearch]||20)+20}));
+ const funcHits = [];
+ if (typeof isMobileEdition === 'function' && isMobileEdition()) {
+   const seenF = new Set();
+   const { core, ext } = mobGridCatalog();
+   for (const t of [...core, ...ext]) {
+     if (t.label.toLowerCase().includes(q) && !seenF.has(t.label)) {
+       seenF.add(t.label);
+       funcHits.push(['mobTile', t.id, t.label, '功能直达']);
+     }
+   }
+   for (const n of NAV) {
+     if (n.id && visiblePage(n) && n.label.toLowerCase().includes(q) && !seenF.has(n.label)) {
+       seenF.add(n.label);
+       funcHits.push(['go', n.id, n.label, '导航页面']);
+     }
+   }
+ }
+ const funcHtml = funcHits.length ? '<h4>功能直达（' + funcHits.length + '）</h4>' + funcHits.slice(0, 12).map(([a, id, main, sub]) => `<button class="dd-item" data-act="${a}" data-id="${esc(id)}" data-mob-sclose="1"><div><b>${esc(main)}</b><small>${esc(sub)}</small></div></button>`).join('') : '';
+ const html=funcHtml + groups.filter(([, ,rows])=>rows.length).map(([label,key,rows,view])=>'<h4>'+label+'（'+rows.length+'）</h4>'+rows.slice(0,limits[key]||20).map(o=>{const[a,id,main,sub]=view(o);return `<button class="dd-item" data-act="${a}" data-id="${esc(id)}"><div>${esc(main)}<small>${esc(sub||'')}</small></div></button>`;}).join('')+(rows.length>(limits[key]||20)?`<button class="btn" data-more-search="${key}">继续显示 ${Math.min(20,rows.length-(limits[key]||20))} 条</button>`:'')).join('');
+ openModal(modalHead('搜索：'+esc(q))+'<div class="m-body">'+(html||'<p>未找到相关结果</p>')+'</div>','lg');$$('[data-more-search]').forEach(b=>b.onclick=()=>uxGlobalSearch(q,{...limits,[b.dataset.moreSearch]:(limits[b.dataset.moreSearch]||20)+20}));if(funcHits.length)$$('[data-mob-sclose]').forEach(b=>{if(b.addEventListener)b.addEventListener('click',()=>closeModal(),{once:true});});
 }
 function uxReportMonths(from,to){if(!from||!to||from>to)return [];const out=[],d=new Date(from.slice(0,7)+'-01T00:00:00Z');while(d.toISOString().slice(0,7)<=to.slice(0,7)&&out.length<120){out.push(d.toISOString().slice(0,7));d.setUTCMonth(d.getUTCMonth()+1);}return out;}
 function uxReportDrill(orders,title){openModal(modalHead(title)+'<div class="m-body"><p>共 '+orders.length+' 张，合计 '+money(sum(orders,orderTotal))+'</p><table class="tbl"><thead><tr><th>单号</th><th>日期</th><th>往来单位</th><th>金额</th></tr></thead><tbody>'+orders.map(o=>{const kind=(db.purchases||[]).some(p=>p.id===o.id)?'purchase':(db.salesReturns||[]).some(p=>p.id===o.id)?'salesReturn':'sales';return `<tr><td><button class="tbtn" data-act="orderView" data-id="${kind}|${o.id}">${esc(o.no)}</button></td><td>${esc(o.date)}</td><td>${esc(partyName(kind,o))}</td><td>${money(orderTotal(o))}</td></tr>`;}).join('')+'</tbody></table></div>','lg');}
@@ -22138,7 +22340,20 @@ const split = v => String(v).split('|');
 const A = {
   imgView: id => imgView(id),
   closeModal: requestCloseModal, go,
-  toggleSide: () => { const app = $('#app'); if (innerWidth <= 768) app.classList.toggle('open'); else app.classList.toggle('collapsed'); },
+  toggleSide: () => { const app = $('#app'); if (innerWidth <= 768 || isMobileEdition()) app.classList.toggle('open'); else app.classList.toggle('collapsed'); },
+  mobHomeMode: m => {
+    const next = (m === 'classic' ? 'classic' : 'grid');
+    if (next === 'classic' && !isAdmin() && !can('dashboard')) return toast('当前账号无经典工作台查看权限', 'error');
+    prefs.mobileHome = next; LS.set('prefs', prefs); if (current() !== 'dashboard') go('dashboard'); else render();
+  },
+  mobBaseHub: () => mobBaseHub(),
+  mobTile: id => { const { core, ext } = mobGridCatalog(); const t = [...core, ...ext].find(x => x.id === id); if (t) t.run(); },
+  mobScan: () => {
+    if (!ME) return toast('请先登录', 'error');
+    if (NATIVE && typeof NATIVE.scan === 'function') { lastInput = null; pendingComboScan = null; NATIVE.scan(); return; }
+    const inp = $('#mobSearchIn');
+    if (inp) { inp.focus(); toast('网页预览无相机扫码，请直接输入或用扫码枪录入条码/单号后回车', 'info'); }
+  },
   toggleTheme: () => { db.settings.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; savePrefs(); applyTheme(); render(); },
   toggleBell: () => $('#bellDrop').classList.toggle('show'),
   goFilter: v => { const [page, f, val] = split(v); const st = getState(page); st.f = {[f]:val}; st.q = ''; st.page = 1; $('#bellDrop').classList.remove('show'); closeModal(); go(page); },
@@ -22950,6 +23165,7 @@ document.addEventListener('change', e => { const f = e.target.dataset.filter; if
 $('#mask').addEventListener('mousedown', e => { if (e.target.id === 'mask') requestCloseModal(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !closePicker()) requestCloseModal(); });
 $('#gsearch').addEventListener('keydown', e => { if (e.key === 'Enter') globalSearch(e.target.value); });
+if ($('#mobSearchIn')) $('#mobSearchIn').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); globalSearch(e.target.value); } });
 $('#importFile').addEventListener('change', e => {
   const file = e.target.files[0]; if (!file) return;
   const r = new FileReader();
@@ -22967,7 +23183,8 @@ window.addEventListener('hashchange', render);
 // 手机布局兜底：用屏幕物理宽度判断，避免浏览器不按 viewport 算宽度时仍显示桌面版
 const syncMobile = () => {
   const w = Math.min(screen.width || 9999, innerWidth || 9999);
-  document.documentElement.classList.toggle('mobile', w <= 768);
+  document.documentElement.classList.toggle('mobile', w <= 768 || isMobileEdition());
+  document.documentElement.classList.toggle('mobile-edition', isMobileEdition());
 };
 syncMobile();
 window.addEventListener('resize', syncMobile);
@@ -23047,6 +23264,7 @@ if (NATIVE) {
     if ($('#mask').classList.contains('show')) { requestCloseModal(); return true; }
     if ($('#bellDrop').classList.contains('show')) { $('#bellDrop').classList.remove('show'); return true; }
     if ($('#app').classList.contains('open')) { $('#app').classList.remove('open'); return true; }
+    if (isMobileEdition() && ME && current() !== 'dashboard') { go('dashboard'); return true; }
     return false;
   };
   $('#lBtn').insertAdjacentHTML('afterend', `<p style="text-align:center;margin-top:14px;font-size:13px"><span class="sub-t">服务器 ${esc(NATIVE.server().replace(/^https?:\/\//, ''))}</span> · <a class="link" data-act="nativeServer">切换</a></p>`);
