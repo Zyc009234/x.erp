@@ -1640,6 +1640,22 @@ function saveEntity(ctx, col, id, noTx = false) {
     const init = !rec && col === 'products' ? r.stock : 0;
     if (!rec && col === 'products') { r.stock = 0; r.wh = { [DEFAULT_WH]: 0 }; }
     put(col, r);
+    if (col === 'customers' && rec && rec.name && rec.name !== r.name && ctx.body?.syncOpenRepairs) {
+      const includeDone = !!ctx.body.syncDoneRepairs;
+      let syncCnt = 0;
+      for (const ro of list('repairOrders')) {
+        if (ro.customerId !== r.id || ro.status === '已作废') continue;
+        if (!includeDone && ['已完工', '已交付'].includes(ro.status)) continue;
+        if (ro.customerName !== r.name) {
+          const oldCName = ro.customerName || '';
+          ro.customerName = r.name;
+          ro.logs = [...(Array.isArray(ro.logs) ? ro.logs : []), { at: new Date().toISOString(), by: ctx.user.name, action: '客户改名同步', note: `${oldCName || '-'} → ${r.name}` }];
+          put('repairOrders', ro);
+          syncCnt++;
+        }
+      }
+      if (syncCnt) audit(ctx, '客户改名同步维修工单', `${rec.name} → ${r.name}（${syncCnt} 单）`);
+    }
     if (init > 0) moveStock(ctx, r, init, '期初库存', '', '新建商品', { price: r.cost || 0, wh: pickWh(ctx.body.wh), batch: { no: '期初' } });
     audit(ctx, (rec ? '修改' : '新增') + E.name, r.name);
     return col === 'products' ? maskProduct(ctx, r) : r;
@@ -18442,6 +18458,24 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
   }
   if ('diagnosis' in b) o.diagnosis = str(b.diagnosis, 400);
   if ('faultDesc' in b) o.faultDesc = str(b.faultDesc, 400);
+  if ('customerId' in b || 'customerName' in b) {
+    const prevName = o.customerName || '';
+    if ('customerId' in b) {
+      const cid = str(b.customerId, 64);
+      if (cid) {
+        const cust = get('customers', cid) || fail('所选客户不存在', 400);
+        if (!allParties(ctx) && !canSeeCustomer(cust, ctx)) fail('只能关联自己负责的客户', 403);
+        o.customerId = cust.id;
+        if (!('customerName' in b) || !str(b.customerName, 80)) o.customerName = cust.name;
+        if (!('phone' in b) && cust.phone && !o.phone) o.phone = cust.phone;
+      } else {
+        o.customerId = '';
+      }
+    }
+    if ('customerName' in b) o.customerName = str(b.customerName, 80);
+    if (o.customerName !== prevName) changes.push(`客户：${prevName || '-'} → ${o.customerName || '-'}`);
+  }
+  if ('phone' in b) o.phone = str(b.phone, 30);
   const techChanged = ('technicianId' in b && b.technicianId !== o.technicianId) || ('technician' in b && b.technician !== o.technician);
   Object.assign(o,repairTechnician(b,o,ctx));
   if ('remark' in b) o.remark = str(b.remark, 400);

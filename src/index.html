@@ -2219,6 +2219,9 @@ async function editEntity(type, id) {
     }
   }
   if (type === 'products' && !rec && multiWh()) fields.splice(fields.findIndex(f => f.n === 'stock') + 1, 0, {n:'wh', l:'期初库存放在', type:'select', opts:whs().map(w => [w.id, w.name])});
+  if (type === 'customers' && rec) {
+    fields.push({ n: 'syncOpenRepairs', l: '客户改名同步到维修工单', type: 'select', opts: [['', '不同步（保留工单历史快照）'], ['1', '同步更新未结案维修工单的客户名称']] });
+  }
   if (type === 'customers' && can('parties.all')) {
     const pOpts = [['', '未指派 / 公海'], ...(PEOPLE || []).map(p => [p.id || p.username, `${p.name} (${p.username})`])];
     fields.push({n:'ownerId', l:'负责业务员', type:'select', opts:pOpts});
@@ -16289,6 +16292,9 @@ function repairView(id) {
       <div class="form-grid">
         <label class="field"><span>当前状态</span><select id="rpSt">${REPAIR_STEPS.map(st => `<option ${st === o.status ? 'selected' : ''}>${st}</option>`).join('')}</select></label>
         <label class="field"><span>维修员</span><select id="rpTech"><option value="">${esc(o.technician || ME.name)}（当前）</option>${(db.repairTechnicians || db.employees || []).filter(e=>e.status!=='离职' || approvedEditReason || e.id===o.technicianId).map(e=>`<option value="${esc(e.id)}" ${e.id===o.technicianId?'selected':''}>${esc(e.name)} · ${esc(e.no || e.id)}</option>`).join('')}</select></label>
+        <label class="field"><span>关联客户（选填）</span><select id="rpEditCust"><option value="">-- 散客 / 仅保留手填客户名 --</option>${(db.customers || []).map(c => `<option value="${esc(c.id)}" ${c.id === o.customerId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+        <label class="field"><span>客户显示名称</span><input id="rpEditCName" value="${esc(o.customerName || '')}" placeholder="可修改工单客户名称"></label>
+        <label class="field"><span>联系电话</span><input id="rpEditPhone" value="${esc(o.phone || '')}" placeholder="选填"></label>
         <label class="field span2"><span>检测诊断 / 维修说明</span><input id="rpDiag" value="${esc(o.diagnosis || '')}" placeholder="填写检测结论、维修方案或报价说明"></label>
       </div>
       <div class="line-head" style="margin-top:10px"><b>服务内容 / 收费项（可点选下方常用收费项一键插入）</b><button type="button" class="btn sm" id="rpAddSvc">${ic('plus')}添加服务项</button></div>
@@ -16371,7 +16377,14 @@ function repairView(id) {
       confirmBox(`确定删除已领配件「${esc(pt.name || '')}」×${pt.qty} 并退回库存吗？`, () => mutate('PUT', '/api/repairs/' + o.id, { ...approvePayload(), partsVersion:o.partsVersion||0, removePartIndex: idx }, '配件已删除并退回库存').then(r => { if (r) repairView(o.id, approvedEditReason); }));
     }
   });
-  const buildUpd = st => ({ ...approvePayload(), status: st, ...($('#rpTech').value ? {technicianId:$('#rpTech').value} : {}), serviceItems: serviceItems.filter(x => x.name.trim()), repairItems: repairItems.filter(x => (x.name || '').trim()), diagnosis: $('#rpDiag').value.trim() });
+  const buildUpd = st => ({ ...approvePayload(), status: st, ...($('#rpTech').value ? {technicianId:$('#rpTech').value} : {}), ...($('#rpEditCust') ? { customerId: $('#rpEditCust').value } : {}), ...($('#rpEditCName') ? { customerName: $('#rpEditCName').value.trim() } : {}), ...($('#rpEditPhone') ? { phone: $('#rpEditPhone').value.trim() } : {}), serviceItems: serviceItems.filter(x => x.name.trim()), repairItems: repairItems.filter(x => (x.name || '').trim()), diagnosis: $('#rpDiag').value.trim() });
+  if ($('#rpEditCust')) $('#rpEditCust').onchange = e => {
+    const c = byId(db.customers || [], e.target.value);
+    if (c) {
+      if ($('#rpEditCName')) $('#rpEditCName').value = c.name;
+      if ($('#rpEditPhone') && c.phone) $('#rpEditPhone').value = c.phone;
+    }
+  };
   if ($('#rpDeliverBtn')) $('#rpDeliverBtn').onclick = () => mutate('PUT', '/api/repairs/' + o.id, { status: '已交付' }, '工单已推进至已交付').then(r => { if (r) repairView(o.id); });
   if ($('#rpUnlockBtn')) $('#rpUnlockBtn').onclick = () => formModal({ title: '审核解锁修改 · ' + esc(o.no), fields: [{ n: 'reason', l: '审核修改原因', req: 1, span: 1, ph: '如：客户补充维修项 / 调整配件价格' }], okText: '审核通过并解锁', onSubmit: v => { closeModal(); repairView(o.id, v.reason); } });
   if ($('#rpDelBtn')) $('#rpDelBtn').onclick = () => formModal({ title: '审核删除维修工单 · ' + esc(o.no), fields: [{ n: 'reason', l: '删除原因', req: 1, span: 1 }], okText: '确认审核删除', onSubmit: v => mutate('DELETE', '/api/repairs/' + o.id, v, '维修工单已审核删除') });
@@ -16495,6 +16508,12 @@ function pageRepairs() {
   const activeCnt = ok.filter(r => !['已完工', '已交付'].includes(r.status)).length;
   const doneCnt = ok.filter(r => ['已完工', '已交付'].includes(r.status)).length;
   const totUnpaid = sum(ok, r => Math.max(0, (r.totalAmount || 0) - (r.paid || 0)));
+  const rpTab = ui.repairViewTab || 'active';
+  const tabRows = () => {
+    if (rpTab === 'active') return rows.filter(r => !['已完工', '已交付', '已作废'].includes(r.status));
+    if (rpTab === 'done') return rows.filter(r => ['已完工', '已交付'].includes(r.status)).sort((a, b) => String(b.completedAt || b.date || '').localeCompare(String(a.completedAt || a.date || '')));
+    return rows;
+  };
   const filters = [{ key: 'status', label: '全部状态', options: [...REPAIR_STEPS, '已作废'].map(s => [s, s]), test: (r, v) => r.status === v }];
   $('#view').innerHTML = pageHead('维修工单', '客户报修登记、检测报价、配件领料扣库、流转完工与收款结算') + `
   <div class="grid g4 mb">
@@ -16503,9 +16522,15 @@ function pageRepairs() {
     ${kpi('已完工 / 交付', doneCnt, 'check', 'green')}
     ${kpi('待收维修款', moneyK(totUnpaid), 'wallet', 'blue')}
   </div>
+  <div class="tabs mb" style="margin-bottom:10px">
+    <button type="button" class="tab ${rpTab === 'active' ? 'active' : ''}" data-rp-tab="active">待修工单 (${activeCnt})</button>
+    <button type="button" class="tab ${rpTab === 'done' ? 'active' : ''}" data-rp-tab="done">完工工单 (${doneCnt})</button>
+    <button type="button" class="tab ${rpTab === 'all' ? 'active' : ''}" data-rp-tab="all">全部工单 (${rows.length})</button>
+  </div>
   <div class="card">${toolbar('repairList', { placeholder: '搜索工单号 / 客户 / 电话 / 设备 / 序列号 / 故障', filters, buttons: `<button class="btn" id="rpStatsBtn">维修统计报表</button><button class="btn" id="rpTraceBtn">${ic('search')}序列号全链路追溯</button>${isAdmin() ? `<button class="btn" id="rpPresetBtn">自定义故障 / 收费项</button>` : ''}<button class="btn primary" id="rpAddBtn">${ic('plus')}新建维修工单</button>` })}<div id="list-repairList"></div></div>`;
+  $$('[data-rp-tab]').forEach(b => b.onclick = () => { ui.repairViewTab = b.dataset.rpTab; pageRepairs(); });
   mountList('repairList', {
-    rows: () => rows,
+    rows: tabRows,
     search: r => r.no + (r.customerName || '') + (r.phone || '') + (r.deviceName || '') + (r.serialNo || '') + (r.faultDesc || '') + (r.technician || ''),
     filters,
     empty: '暂无维修工单，点击右上角「新建维修工单」登记报修',
@@ -16551,18 +16576,22 @@ function pageRepairs() {
         srcItems.push({ ref: '工程单 ' + g.no, label: `[工程 ${g.no}] ${g.partyName || (cust && cust.name) || ''} · ${name}${p.spec ? ' (' + p.spec + ')' : ''}`, deviceName: name, deviceModel: p.spec || g.name || '', customerId: g.customerId || '', customerName: g.partyName || (cust && cust.name) || '', phone: (cust && cust.phone) || '', serialNo: '' });
       });
     });
+    const custNameOpts = [...new Set([...(db.customers || []).map(c => c.name), ...(db.repairOrders || []).map(r => r.customerName)].filter(Boolean))];
+    const devOpts = [...new Set([...(db.products || []).map(p => p.name), ...(db.repairOrders || []).map(r => r.deviceName)].filter(Boolean))];
+    const modOpts = [...new Set([...(db.products || []).map(p => p.spec), ...(db.repairOrders || []).map(r => r.deviceModel)].filter(Boolean))];
+    const snOpts = [...new Set([...(db.repairOrders || []).map(r => r.serialNo)].filter(Boolean))];
     openModal(`${modalHead('新建维修工单')}<div class="m-body"><div class="form-grid">
-      <label class="field"><span>客户</span><select id="rpCust"><option value="">-- 散客 / 手填 --</option>${db.customers.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>
-      <label class="field"><span>客户姓名（散客可手填）</span><input id="rpCName" placeholder="选客户自动带出"></label>
-      <label class="field span2"><span>从销售 / 工程单带入售后商品（选填，先选客户后自动筛选该客户记录）</span><select id="rpFromSrc"><option value="">-- 请先选择客户再带入售后商品 --</option></select></label>
-      <label class="field"><span>维修设备 / 商品 <i>*</i></span><input id="rpDev" placeholder="如：激光打印机、电动车控制器"></label>
-      <label class="field"><span>型号 / 规格</span><input id="rpMod" placeholder="选填"></label>
-      <label class="field"><span>联系电话</span><input id="rpPhone" placeholder="选填"></label>
-      <label class="field"><span>设备序列号${db.settings.repairRequireSn ? ' <i>*</i>' : ''}</span><div style="display:flex;gap:6px"><input id="rpSn" placeholder="输入序列号自动识别历史送修/销售记录" style="flex:1"><button type="button" class="btn sm" id="rpSnScan" title="手机端摄像头扫码录入序列号">扫码</button><button type="button" class="btn sm" id="rpSnLookup">查历史</button></div></label>
+      <label class="field span2"><span>设备序列号（SN 优先，输入或扫码按回车自动带出客户与设备）${db.settings.repairRequireSn ? ' <i>*</i>' : ''}</span><div style="display:flex;gap:6px"><input id="rpSn" list="rpSnDl" placeholder="扫入/输入序列号回车自动带出历史客户与设备" style="flex:1"><datalist id="rpSnDl">${snOpts.map(s => `<option value="${esc(s)}">`).join('')}</datalist><button type="button" class="btn sm" id="rpSnScan" title="手机端摄像头扫码录入序列号">扫码</button><button type="button" class="btn sm" id="rpSnLookup">查历史</button></div></label>
       <div id="rpRepeatBox" class="span2" style="display:none"></div>
+      <label class="field"><span>维修设备 / 商品 <i>*</i></span><input id="rpDev" list="rpDevDl" placeholder="输入关键词筛选或手填"><datalist id="rpDevDl">${devOpts.map(s => `<option value="${esc(s)}">`).join('')}</datalist></label>
+      <label class="field"><span>型号 / 规格</span><input id="rpMod" list="rpModDl" placeholder="选填，输入关键词筛选"><datalist id="rpModDl">${modOpts.map(s => `<option value="${esc(s)}">`).join('')}</datalist></label>
+      <label class="field"><span>客户</span><select id="rpCust"><option value="">-- 散客 / 手填 --</option>${db.customers.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>客户姓名（散客可手填 / 模糊匹配）</span><input id="rpCName" list="rpCustDl" placeholder="输入关键词筛选或手填"><datalist id="rpCustDl">${custNameOpts.map(s => `<option value="${esc(s)}">`).join('')}</datalist></label>
+      <label class="field"><span>联系电话</span><input id="rpPhone" placeholder="选填"></label>
+      <label class="field"><span>日期</span><input type="date" id="rpDate" value="${today()}"></label>
+      <label class="field span2"><span>从销售 / 工程单带入售后商品（选填，先选客户后自动筛选该客户记录）</span><select id="rpFromSrc"><option value="">-- 请先选择客户再带入售后商品 --</option></select></label>
       <label class="field span2" id="rpSaveCustWrap"><label class="chk"><input type="checkbox" id="rpSaveCust" checked>手填新客户时同步添加到「客户管理 → 新增客户」</label></label>
       <label class="field"><span>维修员</span><select id="rpTechNew"><option value="">${esc(ME.name)}（当前账号）</option>${(db.repairTechnicians || db.employees || []).filter(e=>e.status!=='离职').map(e=>`<option value="${esc(e.id)}">${esc(e.name)} · ${esc(e.no || e.id)}</option>`).join('')}</select></label>
-      <label class="field"><span>日期</span><input type="date" id="rpDate" value="${today()}"></label>
       <label class="field span2"><span>故障现象描述（可点选下方常用故障话术一键插入）</span>
         <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px">${repairFaultChips().map(f => `<button type="button" class="btn sm" data-rp-chip="${esc(f)}">${esc(f)}</button>`).join('')}</div>
         <textarea id="rpFault" rows="2" placeholder="客户反馈的故障现象"></textarea></label>
@@ -16631,7 +16660,22 @@ function pageRepairs() {
     if ($('#rpSn')) {
       $('#rpSn').onblur = () => runSnLookup(false);
       $('#rpSn').oninput = () => { clearTimeout(snLookupTimer); snLookupTimer = setTimeout(() => runSnLookup(false), 450); };
+      $('#rpSn').onkeydown = async e => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        await runSnLookup(true);
+        if ($('#rpFillHist')) $('#rpFillHist').click();
+      };
     }
+    if ($('#rpCName')) $('#rpCName').onchange = () => {
+      const val = $('#rpCName').value.trim();
+      const matched = (db.customers || []).find(c => c.name === val);
+      if (matched) {
+        $('#rpCust').value = matched.id;
+        if (matched.phone && !$('#rpPhone').value) $('#rpPhone').value = matched.phone;
+        syncCustWrap(); syncSrcOpts();
+      }
+    };
     $('#rpCust').onchange = e => { const c = byId(db.customers, e.target.value); if (c) { $('#rpCName').value = c.name; if (c.phone) $('#rpPhone').value = c.phone; } sourceRef = ''; syncCustWrap(); syncSrcOpts(); };
     if ($('#rpFromSrc')) $('#rpFromSrc').onchange = e => {
       const idx = e.target.value === '' ? -1 : +e.target.value, x = filteredSrc[idx];
