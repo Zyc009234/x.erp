@@ -1,5 +1,8 @@
 # x.erp：docker compose up -d，然后浏览器打开 http://NAS地址:8686
-# 首次登录账号 admin，密码见 XERP_ADMIN_PASSWORD（不设置则为 admin123，登录后请及时修改）
+# 首次登录账号 admin：
+# - 推荐设置强密码 XERP_ADMIN_PASSWORD（至少 6 位）；
+# - 若留空，Docker 首次启动会随机生成 12 位一次性初始密码（打印到 docker logs xerp，并写入 ./xerp-data/initial-admin-password.txt，权限 0600），首次登录后强制改密并自动删除该文件。
+# - 如仅作局域网/公网反代部署，建议绑定 127.0.0.1:8686:8686 后通过反向代理提供 HTTPS。
 services:
   xerp:
     image: ghcr.io/zyc009234/xerp:latest
@@ -10,5 +13,6 @@ services:
     volumes:
       - ./xerp-data:/data          # 数据库、每日自动备份、日志都在这里，升级不丢
     environment:
-      - XERP_ADMIN_PASSWORD=       # 首次启动时的管理员密码（至少 6 位），之后改这里不再生效
+      - XERP_ADMIN_PASSWORD=       # 首次启动时的管理员密码（至少 6 位）；留空则随机生成一次性初始密码并要求首登改密
+      # - XERP_DEMO=1              # 仅演示站启用示例账号 admin / admin123，生产环境勿开
       # - XERP_STATS_URL=          # 取消注释即关闭匿名使用统计（也可在 系统设置 里关）

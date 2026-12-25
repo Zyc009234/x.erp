@@ -396,9 +396,24 @@ function sessionOf(req) {
   if (!s || s.expires < now()) return null;
   return s;
 }
-function loginPayload(user, c) {
+function loginPayload(user, c, companyUserId = null) {
   const list = memberships(user.id).map(x => ({ code: x.code, name: x.name }));
-  return { token: '', company: { code: c.code, name: c.name }, user: { username: user.username, name: user.name || user.username, admin: !!user.admin }, companies: list };
+  let mustChangePwd = false;
+  try {
+    const cdb = companyDb(c);
+    try {
+      const row = cdb.prepare("SELECT value FROM meta WHERE key = 'mustChangePwdUsers'").get();
+      if (row?.value) {
+        const map = JSON.parse(row.value) || {};
+        if (companyUserId && map[companyUserId]) mustChangePwd = true;
+        else {
+          const cu = cdb.prepare('SELECT id FROM users WHERE username = ? AND disabled = 0').get(user.username);
+          if (cu && map[cu.id]) mustChangePwd = true;
+        }
+      }
+    } finally { cdb.close(); }
+  } catch {}
+  return { token: '', mustChangePwd, company: { code: c.code, name: c.name }, user: { username: user.username, name: user.name || user.username, admin: !!user.admin, ...(mustChangePwd ? { mustChangePwd: true } : {}) }, companies: list };
 }
 
 const loginFails = new Map();
@@ -493,7 +508,7 @@ const server = http.createServer(async (req, res) => {
       const ct = mintCompanyToken(c, cu.id);
       const t = rnd(32);
       reg.prepare('INSERT INTO sessions (token, user_id, company_id, company_token, expires) VALUES (?,?,?,?,?)').run(t, user.id, c.id, ct, now() + SESSION_DAYS * 86400);
-      const out = loginPayload(user, c);
+      const out = loginPayload(user, c, cu.id);
       out.token = t;
       return json(res, 200, out);
     }

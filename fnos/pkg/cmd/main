@@ -60,7 +60,15 @@ start_process() {
     while [ $count -lt 15 ]; do
         sleep 1
         if ! status; then
-            fail_msg "x.erp 启动失败，请查看日志 ${LOG_FILE}（常见原因：端口 ${PORT} 被占用）"
+            local err_tail=""
+            if [ -r "${LOG_FILE}" ]; then
+                err_tail=$(grep -v '^[[:space:]]*$' "${LOG_FILE}" 2>/dev/null | tail -n 3 | tr '\n' ' ' | cut -c1-240)
+            fi
+            if [ -n "${err_tail}" ]; then
+                fail_msg "x.erp 启动失败：${err_tail}（完整日志：${LOG_FILE}）"
+            else
+                fail_msg "x.erp 启动失败，请查看日志 ${LOG_FILE}"
+            fi
             return 1
         fi
         if (exec 3<>/dev/tcp/127.0.0.1/${PORT}) 2>/dev/null; then

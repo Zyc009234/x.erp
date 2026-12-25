@@ -607,7 +607,7 @@ function wsRead(socket, onMessage) {
       else if (len === 127) {
         if (buf.length < 10) return;
         const big = buf.readBigUInt64BE(2);
-        if (big > 30n * 1024n * 1024n) { socket.destroy(); return; }
+        if (big > 140n * 1024n * 1024n) { socket.destroy(); return; }
         len = Number(big); off = 10;
       }
       let mask = null;
@@ -647,7 +647,7 @@ function tunnelStreamResponse(socket,msg) {
       if(!item.started||msg.seq!==item.seq||msg.bytes!==item.bytes){fail();return;}
       tunnelPending.delete(msg.id);res.end();return;
     }else{fail();return;}
-    item.timer=setTimeout(()=>{if(tunnelPending.get(msg.id)===item)fail();},30000);
+    item.timer=setTimeout(()=>{if(tunnelPending.get(msg.id)===item)fail();},item.timeoutMs||30000);
   }catch{fail();}
 }
 async function remoteProxy(req, res, host) {
@@ -663,7 +663,9 @@ async function remoteProxy(req, res, host) {
   let reqBody;
   // Base64 expands 20 MiB single / 30 MiB batch uploads. Keep other routes capped.
   const route=req.url.split('?')[0],post=req.method==='POST';
-  const limit=post&&/^\/api\/document-files\/contracts\/[^/]+$/.test(route)?41:
+  const isBackupRoute=/^\/api\/(cloud|backup|restore|local-backups)(\/|$)/.test(route);
+  const limit=post&&/^\/api\/(cloud|backup|restore|local-backups)/.test(route)?100:
+    post&&/^\/api\/document-files\/contracts\/[^/]+$/.test(route)?41:
     post&&/^\/api\/contracts\/[^/]+\/files$/.test(route)?28:25;
   if(+req.headers['content-length']>limit*1024*1024){req.resume();res.writeHead(413);return res.end('请求太大');}
   try { reqBody = await body(req, limit * 1024 * 1024); }
@@ -674,11 +676,12 @@ async function remoteProxy(req, res, host) {
     if (['host', 'connection', 'content-length', 'transfer-encoding', 'upgrade', 'keep-alive'].includes(k)) continue;
     headers[k] = v;
   }
-  const item = { res, socket:tun.socket, timer: null };
+  const timeoutMs = isBackupRoute ? 180000 : 30000;
+  const item = { res, socket:tun.socket, timer: null, timeoutMs };
   item.timer = setTimeout(() => {
     tunnelPending.delete(id);
     if (!res.headersSent) { res.writeHead(504, { 'Content-Type': 'text/html; charset=utf-8' }); res.end('<h1>远程访问超时</h1>'); }
-  }, 30000);
+  }, timeoutMs);
   tunnelPending.set(id, item);
   res.once('close',()=>{if(tunnelPending.get(id)===item){tunnelPending.delete(id);clearTimeout(item.timer);tun.socket.resume();wsSend(tun.socket,{type:'cancel',id});}});
   wsSend(tun.socket, { type: 'req', id, stream:true, method: req.method, path: req.url, headers, body: reqBody.toString('base64') });

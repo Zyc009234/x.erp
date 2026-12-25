@@ -1,6 +1,7 @@
 # x.erp Docker 镜像：群晖、威联通、Unraid、绿联、极空间等任何能跑 Docker 的机器都能用
 #   docker run -d --name xerp -p 8686:8686 -v ./xerp-data:/data --restart unless-stopped ghcr.io/zyc009234/xerp
 # 数据全部在 /data（数据库、每日自动备份、日志），升级镜像不丢数据。
+# 初始密码：推荐通过 -e XERP_ADMIN_PASSWORD=... 指定强密码；若未设置，首次启动将随机生成 12 位一次性初始密码（见 docker logs 与 /data/initial-admin-password.txt），首次登录后强制修改。
 FROM node:22-alpine
 
 WORKDIR /app

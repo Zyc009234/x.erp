@@ -239,7 +239,7 @@ test('前端 XSS / 逻辑 / 手机布局关键修复静态检查', () => {
   assert.ok(html.includes('批准 ${esc(a.applicant)} 的备用金'), 'XSS-4 备用金审批确认框应转义');
   assert.ok(html.includes('sanitizeLabelHtmlClient'), 'XSS-8 前端打印面单应二次净化');
   assert.ok(html.includes('sum(db[C.party], p => +p.openingBalance || 0)'), 'Logic-3 应收应付汇总应包含期初余额');
-  assert.ok(html.includes('const ppFinIds = new Set(pps.map(p => p.financeId)'), 'Logic-4 往来对账单应包含合并收付款且不重复计算');
+  assert.ok(/const ppFinIds(?:All)? = new Set\(pps(?:All)?\.map\(p => p\.financeId\)/.test(html), 'Logic-4 往来对账单应包含合并收付款且不重复计算');
   assert.ok(html.includes('html.mobile.native .content{padding-bottom:84px}'), 'Mobile-1 原生扫码按钮底部安全边距');
   assert.ok(html.includes('overflow-wrap:anywhere'), 'Mobile-6/7 卡片金额与长 Toast 自动折行');
 });

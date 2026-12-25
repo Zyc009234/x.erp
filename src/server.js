@@ -1136,7 +1136,31 @@ function checkPwd(u, pwd) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 const roleName = u => u.role === 'admin' ? '管理员' : ((u.role_id && roleById.get(u.role_id)) || {}).name || '未分配角色';
-const publicUser = u => ({ id: u.id, username: u.username, name: u.name, role: u.role, roleId: u.role === 'admin' ? 'admin' : u.role_id, roleName: roleName(u), perms: rawPerms(u), createdAt: u.created_at, lastLogin: u.last_login });
+function isMustChangePwd(u) {
+  if (!u || !u.id) return false;
+  const map = getMeta('mustChangePwdUsers', {});
+  return !!(map && map[u.id]);
+}
+function setMustChangePwd(userId, flag) {
+  if (!userId) return;
+  const map = { ...(getMeta('mustChangePwdUsers', {}) || {}) };
+  if (flag) map[userId] = true; else delete map[userId];
+  setMeta('mustChangePwdUsers', map);
+}
+function randomInitPwd(len = 12) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = crypto.randomBytes(len * 2);
+  let out = '';
+  for (let i = 0; i < bytes.length && out.length < len; i++) {
+    const b = bytes[i];
+    if (b >= Math.floor(256 / chars.length) * chars.length) continue;
+    out += chars[b % chars.length];
+  }
+  while (out.length < len) out += chars[crypto.randomBytes(1)[0] % chars.length];
+  return out;
+}
+const INIT_PWD_FILE = path.join(DATA_DIR, 'initial-admin-password.txt');
+const publicUser = u => ({ id: u.id, username: u.username, name: u.name, role: u.role, roleId: u.role === 'admin' ? 'admin' : u.role_id, roleName: roleName(u), perms: rawPerms(u), createdAt: u.created_at, lastLogin: u.last_login, ...(isMustChangePwd(u) ? { mustChangePwd: true } : {}) });
 // roleId 为 'admin' 表示管理员，否则为角色 id
 function pickRole(roleId) {
   if (roleId === 'admin') return { role: 'admin', roleId: null };
@@ -2402,7 +2426,9 @@ function saveOrder(ctx, kind, id, noTx = false) {
     const poFxRate = kind === 'purchase' && b.exchangeRateSnapshot != null && b.exchangeRateSnapshot !== '' ? Number(b.exchangeRateSnapshot) : (oldPurchase?.exchangeRateSnapshot ?? null);
     if (kind === 'purchase' && poFxRate != null && (!Number.isFinite(poFxRate) || poFxRate <= 0)) fail('本批汇率必须为大于 0 的数字');
     const reqCur = kind === 'purchase' && !id && b.currency ? str(b.currency, 8).toUpperCase() : '';
-    const poCurrency = reqCur && FX.currencies?.[reqCur] ? reqCur : (!id && fxSettings().currency ? FX.kind(fxSettings(), kind) : '');
+    const srcCur = C.src && src ? (src.currency || FX.kind(fxSettings(), C.src, src)) : '';
+    const srcRate = C.src && src && Number(src.exchangeRate) > 0 ? Number(src.exchangeRate) : (C.src && src && Number(src.exchangeRateSnapshot) > 0 ? Number(src.exchangeRateSnapshot) : 0);
+    const poCurrency = reqCur && FX.currencies?.[reqCur] ? reqCur : (srcCur || (!id && fxSettings().currency ? FX.kind(fxSettings(), kind) : ''));
     const salesInvReq = kind === 'sales' ? (() => {
       if ('invoiceReq' in b) {
         const rv = str(b.invoiceReq, 20);
@@ -2412,7 +2438,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
       if (!id) return (partyRec && partyRec.invoiceReq && INVOICE_REQS.includes(partyRec.invoiceReq)) ? partyRec.invoiceReq : '需要开票';
       return (prevOrder && prevOrder.invoiceReq) || '';
     })() : '';
-    const data = { ...(poCurrency ? {currency:poCurrency} : (!id && fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {})), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(storeId ? { storeId } : {}), ...(kind === 'purchase' ? { batchId, supplierBatch, ...(poFxRate != null ? { exchangeRateSnapshot: round6(poFxRate) } : {}), ...(oldPurchase && oldPurchase.landedCarrierCny != null ? { landedCarrierCny: oldPurchase.landedCarrierCny, landedSupplierCny: oldPurchase.landedSupplierCny || 0, landedPaidSeparately: !!oldPurchase.landedPaidSeparately, freightLegSummary: oldPurchase.freightLegSummary || [] } : {}), ...(isDate(b.expectedDate) ? { expectedDate: b.expectedDate } : oldPurchase?.expectedDate ? { expectedDate: oldPurchase.expectedDate } : {}) } : {}), ...(kind === 'sales' ? { ...(salesInvReq ? { invoiceReq: salesInvReq } : {}), address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(deposit > 0 || oldSale?.deposit != null ? { deposit } : {}), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
+    const data = { ...(poCurrency ? {currency:poCurrency} : (!id && fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {})), ...(C.src && src && srcRate > 0 ? { exchangeRate: srcRate } : {}), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(storeId ? { storeId } : {}), ...(kind === 'purchase' ? { batchId, supplierBatch, ...(poFxRate != null ? { exchangeRateSnapshot: round6(poFxRate) } : {}), ...(oldPurchase && oldPurchase.landedCarrierCny != null ? { landedCarrierCny: oldPurchase.landedCarrierCny, landedSupplierCny: oldPurchase.landedSupplierCny || 0, landedPaidSeparately: !!oldPurchase.landedPaidSeparately, freightLegSummary: oldPurchase.freightLegSummary || [] } : {}), ...(isDate(b.expectedDate) ? { expectedDate: b.expectedDate } : oldPurchase?.expectedDate ? { expectedDate: oldPurchase.expectedDate } : {}) } : {}), ...(kind === 'sales' ? { ...(salesInvReq ? { invoiceReq: salesInvReq } : {}), address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(deposit > 0 || oldSale?.deposit != null ? { deposit } : {}), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
     Object.assign(data, uxOrderTerms(ctx, kind, data, id));
     if (id) {
       const o = get(C.col, id) || fail('单据不存在', 404);
@@ -2811,30 +2837,92 @@ function orderAction(ctx, kind, id, action, noTx = false) {
           if (q > left[pid] + 1e-9) fail(`「${p ? p.name : pid}」最多还能退 ${left[pid]}（原单 ${src.no}）`);
         }
       }
-      const wh = pickWh(b.wh), bi = b.batches && typeof b.batches === 'object' ? b.batches : {}, pname = (getParty(C.party, o[C.partyKey]) || {}).name || '';
+      const wh = activeWh(b.wh), bi = b.batches && typeof b.batches === 'object' ? b.batches : {}, pname = (getParty(C.party, o[C.partyKey]) || {}).name || '';
+      assertWhAllowed(ctx, wh, kind === 'salesReturn' ? '销售退货入库' : '采购退货出库');
+      const docStoreId = resolveDocStoreId(ctx, wh, o);
       const approveNote = str(b.note, 200) || fail('请填写审核备注');
       const returnDir = kind === 'salesReturn' ? 'in' : 'out';
       if (!ctx.perms.has('inv.'+returnDir)) fail('退货过账需要库存'+(returnDir==='in'?'入库':'出库')+'权限',403);
       if (needApprove(returnDir) && !ctx.perms.has('inv.approve')) fail('已开启库存审核，退货过账需要审核权限',403);
       if (kind === 'purchaseReturn') { const lack = lackOf(o.items, wh); if (lack.length) fail(lackText(lack, wh)); }
+      const srcOrderForRet = kind === 'salesReturn' && o.srcId ? get('sales', o.srcId) : null;
+      const srcOutDocsForRet = kind === 'salesReturn' && o.srcId ? list('stockDocs').filter(d => d.status === '正常' && d.dir === 'out' && d.srcOrderId === o.srcId) : [];
       const retDocItems = [];
       o.items.forEach((i, k) => {
         const p = get('products', i.productId) || fail('商品不存在或已删除');
-        if (kind === 'salesReturn' && p.isBundle && Array.isArray(p.bom) && p.bom.length) {
-          const comps = p.bom.map(bm => ({ comp: get('products', bm.productId), bomQty: round4(Number(bm.qty) || 0) })).filter(c => c.comp && c.bomQty > 0);
-          if (!comps.length) fail(`固定套餐「${p.name}」未配置有效子商品 BOM`);
+        const hasHistBundleLines = kind === 'salesReturn' && srcOutDocsForRet.some(d => (d.items || []).some(it => it.bundleProductId === p.id));
+        if (kind === 'salesReturn' && (p.isBundle || hasHistBundleLines)) {
+          if (!o.srcId) fail(`固定套餐「${p.name}」退货须关联原销售单以按历史出库构成与成本冲回，无原单请按实际退回的子商品逐行录入`, 409);
+          const srcLine = i.srcLine != null && srcOrderForRet?.items?.[i.srcLine] ? srcOrderForRet.items[i.srcLine] : null;
+          const matchLine = it => {
+            if (it.bundleProductId !== p.id) return false;
+            if (srcLine?.lineId && it.sourceLineId) return it.sourceLineId === srcLine.lineId;
+            if (i.srcLine != null && it.sourceLine != null) return it.sourceLine === i.srcLine;
+            return true;
+          };
+          const perDoc = srcOutDocsForRet.map(d => {
+            const matched = (d.items || []).filter(matchLine);
+            if (!matched.length) return null;
+            const docBQty = round4(matched.reduce((s, it) => s + (+it.bundleQty || 0), 0));
+            const comps = new Map();
+            for (const it of matched) {
+              const cur = comps.get(it.productId) || { qty: 0, costSum: 0, batches: [] };
+              cur.qty = round4(cur.qty + (+it.qty || 0));
+              cur.costSum += (+it.qty || 0) * (+it.price || 0);
+              if (Array.isArray(it.batches)) cur.batches.push(...it.batches);
+              comps.set(it.productId, cur);
+            }
+            return { docNo: d.no, docBQty, comps };
+          }).filter(Boolean);
+          if (!perDoc.length) fail(`固定套餐「${p.name}」未找到原销售出库单的子件展开记录，无法按历史构成与成本自动冲回，请核对原出库明细后人工处理`, 409);
+          let shippedBundleQty = 0;
+          const agg = new Map();
+          let refRatios = null;
+          for (const dg of perDoc) {
+            if (!(dg.docBQty > 0)) fail(`固定套餐「${p.name}」原出库单 ${dg.docNo} 缺少有效套餐数量，无法自动冲回，请人工核对处理`, 409);
+            const curRatios = new Map();
+            for (const [cid, info] of dg.comps) {
+              curRatios.set(cid, info.qty / dg.docBQty);
+            }
+            if (!refRatios) {
+              refRatios = curRatios;
+            } else {
+              if (refRatios.size !== curRatios.size || [...refRatios.entries()].some(([cid, rq]) => !curRatios.has(cid) || Math.abs(curRatios.get(cid) - rq) > 1e-4)) {
+                fail(`固定套餐「${p.name}」存在多批不同子件构成的发货记录，系统无法自动判定本次退回对应哪批构成，请核对后人工按子商品退货入库`, 409);
+              }
+            }
+            shippedBundleQty = round4(shippedBundleQty + dg.docBQty);
+            for (const [cid, info] of dg.comps) {
+              const tot = agg.get(cid) || { qty: 0, costSum: 0, batches: [] };
+              tot.qty = round4(tot.qty + info.qty);
+              tot.costSum += info.costSum;
+              tot.batches.push(...info.batches);
+              agg.set(cid, tot);
+            }
+          }
+          if (!(shippedBundleQty > 0)) fail(`固定套餐「${p.name}」原出库数量异常，无法自动冲回`, 409);
+          const comps = [...agg.entries()].map(([cid, info]) => {
+            const comp = get('products', cid);
+            if (!comp) fail(`原出库套餐「${p.name}」的子商品（${cid}）已删除，无法自动冲回，请人工核对处理`, 409);
+            const histBomQty = round4(info.qty / shippedBundleQty);
+            const histUnitCost = info.qty > 0 ? round6(info.costSum / info.qty) : 0;
+            if (!(histBomQty > 0)) fail(`固定套餐「${p.name}」子商品「${comp.name}」历史配比异常，请人工核对处理`, 409);
+            return { comp, histBomQty, histUnitCost, histBatch: info.batches[0] || null };
+          });
           let totalCost = 0;
           const lineSaleUnit = round6((i.price || 0) - (i.lineDiscount || 0) / i.qty);
           comps.forEach((c, idx) => {
-            const cq = round4(i.qty * c.bomQty);
-            const m = moveStock(ctx, c.comp, cq, '销售退货', o.no, pname, { price: c.comp.cost || 0, wh, batch: { no: o.no, ...(bi[c.comp.id] || {}) } });
+            const cq = round4(i.qty * c.histBomQty);
+            const batchInfo = { no: c.histBatch?.no || o.no, ...(c.histBatch?.prodDate ? { prodDate: c.histBatch.prodDate } : {}), ...(c.histBatch?.expDate ? { expDate: c.histBatch.expDate } : {}), ...(bi[c.comp.id] || {}) };
+            const m = moveStock(ctx, c.comp, cq, '销售退货', o.no, pname, { price: c.histUnitCost, wh, batch: batchInfo });
             totalCost += cq * m.unit;
             retDocItems.push({
               productId: c.comp.id, ...(idx === 0 && i.tax ? { tax: i.tax } : {}), ...(i.returnReason ? { returnReason: i.returnReason } : {}), sourceLineId: i.lineId,
               unit: c.comp.unit || '', qty: cq, price: m.unit,
               sale: idx === 0 && cq > 0 ? round6((i.qty * lineSaleUnit) / cq) : 0,
-              bundleProductId: p.id, bundleName: p.name, bundleQty: idx === 0 ? i.qty : 0, bundleBomQty: c.bomQty,
-              note: `退货单 ${o.no}（套餐展开：${p.name} × ${i.qty}）`
+              bundleProductId: p.id, bundleName: p.name, bundleQty: idx === 0 ? i.qty : 0, bundleBomQty: c.histBomQty,
+              ...(m.alloc ? { batches: m.alloc } : {}),
+              note: `退货单 ${o.no}（按原出库构成冲回：${p.name} × ${i.qty}）`
             });
           });
           i.cost = i.qty > 0 ? round6(totalCost / i.qty) : 0;
@@ -2862,12 +2950,13 @@ function orderAction(ctx, kind, id, action, noTx = false) {
         });
       });
       o.status = C.statuses[1]; o.postDate = today(); o.wh = wh;
+      if (o.preRefunded) o.preRefunded = false;
       o.approveNote = approveNote;
       o.approver = ctx.user.name; o.approvedAt = new Date().toISOString();
       const dir = kind === 'salesReturn' ? 'in' : 'out';
       const retDoc = {
         id: uid(), no: nextNo(DOC[dir]), dir, type: kind === 'salesReturn' ? '销售退货' : '采购退货',
-        wh, date: today(), time: hhmm(), party: pname, handler: o.handler || ctx.user.name,
+        wh, ...(docStoreId ? { storeId: docStoreId } : {}), date: today(), time: hhmm(), party: pname, handler: o.handler || ctx.user.name,
         remark: (approveNote ? approveNote + ' · ' : '') + '来源退货单 ' + o.no,
         srcOrderId: o.id, srcOrderNo: o.no, srcOrderKind: kind,
         items: retDocItems,
@@ -2881,6 +2970,9 @@ function orderAction(ctx, kind, id, action, noTx = false) {
       // 冲抵：对方原单还有没结清的款，退货款直接抵掉，不走现金
       if (o.status !== C.statuses[1]) fail('退货审核过账后才能冲抵');
       const S0 = ORD[C.src], src = o.srcId && get(S0.col, o.srcId) || fail('这张退货单没有关联原单，不能冲抵');
+      const retCur = o.currency || FX.kind(fxSettings(), kind, o);
+      const srcCur = src.currency || FX.kind(fxSettings(), C.src, src);
+      if (retCur !== srcCur) fail(`退货单（${retCur}）与原单（${srcCur}）币种不一致，不能跨币种冲抵`, 409);
       const max = round2(Math.min(orderTotal(o) - (o.refunded || 0), orderTotal(src) - (src[S0.paidKey] || 0))), amount = round2(Number(b.amount));
       if (!(amount > 0) || amount > max + 0.001) fail(`冲抵金额需在 0 ~ ${max} 之间`);
       o.refunded = round2((o.refunded || 0) + amount); o.offset = round2((o.offset || 0) + amount);
@@ -2939,9 +3031,14 @@ function orderAction(ctx, kind, id, action, noTx = false) {
       if (amount > 0) {
         const acct = pickAccount(b);
         const finId = uid();
-        const noteText = [str(b.note), discount > 0 ? `优惠/抹零 ${FX.format(discount,FX.kind(fxSettings(),kind,o))}` : ''].filter(Boolean).join(' · ');
+        const srcForCur = C.src && o.srcId ? get(ORD[C.src].col, o.srcId) : null;
+        const payCur = o.currency || (srcForCur && srcForCur.currency) || FX.kind(fxSettings(), kind, o);
+        const payRate = payCur !== 'CNY' ? (Number(o.exchangeRate) || Number(srcForCur?.exchangeRate) || FX.resolveRate('CNY', payCur, fxSettings()) || 0) : 0;
+        const isPreRefund = !!(C.src && o.status === C.statuses[0]);
+        if (isPreRefund) { o.preRefunded = true; if (!o.preRefundAt) o.preRefundAt = new Date().toISOString(); }
+        const noteText = [str(b.note), isPreRefund && !/预退款/.test(str(b.note)) ? '预退款（退货待过账）' : '', discount > 0 ? `优惠/抹零 ${FX.format(discount, payCur)}` : ''].filter(Boolean).join(' · ');
         put('finance', { id: finId, date: isDate(b.date) ? b.date : today(), type: C.fin[0], category: C.fin[1],
-          amount, currency:FX.kind(fxSettings(),kind,o), account: acct.id, method: acct.kind, ref: o.no, ...(o.storeId || o.wh ? { storeId: o.storeId || o.wh } : {}), note: noteText, operator: ctx.user.name,
+          amount, currency: payCur, ...(payRate > 0 ? { exchangeRate: payRate } : {}), account: acct.id, method: acct.kind, ref: o.no, ...(o.storeId || o.wh ? { storeId: o.storeId || o.wh } : {}), note: noteText, operator: ctx.user.name,
           ...(payKey ? { payKey } : {}), ...(pMeta ? { paymentMeta: pMeta } : {}) });
         o._lastFinanceId = finId;
       }
@@ -2969,6 +3066,7 @@ function editPay(ctx, kind, id, fid, remove) {
     const rest = round2((o[C.paidKey] || 0) - f.amount);
     if (remove) {
       o[C.paidKey] = Math.max(0, rest); del('finance', f.id);
+      if (C.src && o[C.paidKey] <= 0.001) { o.preRefunded = false; delete o.preRefundAt; }
       if (f.category === '销售定金') o.deposit = round2(sum(list('finance').filter(x => x.ref === o.no && x.category === '销售定金'), x => x.amount));
       put(C.col, o, { keepVersion: true });
       audit(ctx, '删除' + C.payWord + '记录', `${o.no} ${f.amount}`);
@@ -3009,12 +3107,14 @@ function partyPaymentCreate(ctx) {
   if (storeId) assertStoreAllowed(ctx, storeId, '往来收付款');
   const acct = pickAccount(b);
   return tx(() => {
+    const ordCur = order ? (order.currency || FX.kind(fxSettings(), kind, order)) : (b.currency && FX.currencies?.[String(b.currency).toUpperCase()] ? String(b.currency).toUpperCase() : FX.finance(fxSettings(), { partyType: type }));
+    const ordRate = ordCur !== 'CNY' ? (Number(order?.exchangeRate) || FX.resolveRate('CNY', ordCur, fxSettings()) || 0) : 0;
     const f = { id: uid(), date, type: type === 'supplier' ? 'expense' : 'income',
       category: order ? C.fin[1] : (type === 'supplier' ? '供应商预付款' : '客户预收款'),
-      amount, account: acct.id, method: acct.kind, ref: order ? order.no : '', note: str(b.note, 200),
+      amount, currency: ordCur, ...(ordRate > 0 ? { exchangeRate: ordRate } : {}), account: acct.id, method: acct.kind, ref: order ? order.no : '', note: str(b.note, 200),
       partyType: type, partyId: party.id, partyName: party.name, ...(storeId ? { storeId } : {}), operator: ctx.user.name };
     put('finance', f);
-    const pp = { id: uid(), partyType: type, partyId: party.id, partyName: party.name, amount, date,
+    const pp = { id: uid(), partyType: type, partyId: party.id, partyName: party.name, amount, currency: ordCur, ...(ordRate > 0 ? { exchangeRate: ordRate } : {}), date,
       account: acct.id, method: acct.kind, note: f.note, financeId: f.id, ...(storeId ? { storeId } : {}),
       ...(order ? { appliedOrderId: order.id, appliedOrderNo: order.no } : {}), creator: ctx.user.name, createdAt: new Date().toISOString() };
     if (order) { order[C.paidKey] = round2((order[C.paidKey] || 0) + amount); put(C.col, order, { keepVersion: true }); }
@@ -3065,14 +3165,18 @@ function partyPaymentBatch(ctx) {
     });
     const ref = allocs.map(a => a.no).slice(0, 3).join('、') + (allocs.length > 3 ? `等 ${allocs.length} 张` : '');
     const batchStoreId = orders[0]?.storeId || orders[0]?.wh || defaultStoreFor(ctx);
+    const batchCurs = new Set(orders.map(o => o.currency || FX.kind(fxSettings(), kind, o)));
+    if (batchCurs.size > 1) fail(`所选订单包含多种币种（${[...batchCurs].join('、')}），不能合并收付款，请按币种分开操作`, 409);
+    const batchCur = [...batchCurs][0] || FX.finance(fxSettings(), { partyType: type });
+    const batchRate = batchCur !== 'CNY' ? (Number(orders[0]?.exchangeRate) || FX.resolveRate('CNY', batchCur, fxSettings()) || 0) : 0;
     const f = {
       id: uid(), date, type: type === 'supplier' ? 'expense' : 'income', category: C.fin[1],
-      amount, account: acct.id, method: acct.kind, ref, note: str(b.note, 200),
+      amount, currency: batchCur, ...(batchRate > 0 ? { exchangeRate: batchRate } : {}), account: acct.id, method: acct.kind, ref, note: str(b.note, 200),
       partyType: type, partyId: party.id, partyName: party.name, ...(batchStoreId ? { storeId: batchStoreId } : {}), operator: ctx.user.name,
     };
     put('finance', f);
     const pp = {
-      id: uid(), partyType: type, partyId: party.id, partyName: party.name, amount, date,
+      id: uid(), partyType: type, partyId: party.id, partyName: party.name, amount, currency: batchCur, ...(batchRate > 0 ? { exchangeRate: batchRate } : {}), date,
       account: acct.id, method: acct.kind, note: f.note, financeId: f.id, appliedOrders: allocs, ...(batchStoreId ? { storeId: batchStoreId } : {}),
       creator: ctx.user.name, createdAt: new Date().toISOString(),
     };
@@ -3100,6 +3204,9 @@ function partyPaymentApply(ctx, id) {
     assertStoreAllowed(ctx, order.storeId || order.wh, C.title);
     if (order[C.partyKey] !== pp.partyId) fail(`订单不是这个${C.partyLabel}的`);
     if (order.status === '已作废') fail('已作废订单不能核销');
+    const ppCur = pp.currency || FX.finance(fxSettings(), pp);
+    const ordCur = order.currency || FX.kind(fxSettings(), kind, order);
+    if (ppCur !== ordCur) fail(`往来收付款币种（${ppCur}）与目标订单币种（${ordCur}）不一致，不能跨币种核销`, 409);
     const due = round2(orderTotal(order) - (order[C.paidKey] || 0));
     if (due <= 0.001) fail('该订单已结清，无需核销');
     const maxTake = round2(Math.min(rem, due));
@@ -11764,12 +11871,35 @@ if (arg('admin-password-file') && fs.existsSync(arg('admin-password-file'))) {
   catch (e) { filePwdErr = true; log('读取管理员初始密码文件失败', arg('admin-password-file'), e.message); }
 }
 if (!db.prepare('SELECT COUNT(*) AS n FROM users').get().n) {
-  let pwd = filePwd;
+  let pwd = filePwd, mustChange = false, generatedRandom = false;
   if (pwd.length < 6) pwd = String(process.env.XERP_ADMIN_PASSWORD || '').replace(/^\uFEFF/, '').replace(/[\r\n]+$/, '');  // Docker：环境变量仅在首次空库建号时生效
+  if (pwd.length >= 6 && !filePwd && process.env.XERP_PLAT === 'docker' && pwd === 'admin123' && process.env.XERP_DEMO !== '1') {
+    mustChange = true;
+  }
   if (pwd.length < 6 && process.env.XERP_REQUIRE_INIT_PASSWORD === '1') throw Error('首次安装必须成功设置管理员密码');
-  if (pwd.length < 6) pwd = 'admin123';
-  createUser({ username: 'admin', name: '管理员', roleId: 'admin', password: pwd });
-  log(pwd === 'admin123' ? '已创建默认管理员账号 admin / admin123' : '已创建管理员账号 admin（密码为安装时设置的密码）');
+  if (pwd.length < 6 && process.env.XERP_DEMO === '1') {
+    pwd = 'admin123';
+    mustChange = false;
+  } else if (pwd.length < 6 && process.env.XERP_PLAT === 'docker') {
+    pwd = randomInitPwd(12);
+    mustChange = true;
+    generatedRandom = true;
+  } else if (pwd.length < 6) {
+    pwd = 'admin123';
+    mustChange = process.env.XERP_FORCE_PWD_CHANGE === '1';
+  }
+  const admId = createUser({ username: 'admin', name: '管理员', roleId: 'admin', password: pwd });
+  if (mustChange) setMustChangePwd(admId, true);
+  if (generatedRandom) {
+    try { fs.writeFileSync(INIT_PWD_FILE, pwd + '\n', { mode: 0o600 }); } catch (e) { log('写入随机初始密码文件失败', e.message); }
+    log('============================================================');
+    log(`Docker 首次启动已生成随机管理员初始密码（首次登录须强制修改）：`);
+    log(`  账号：admin    初始密码：${pwd}`);
+    log(`  密码文件：${INIT_PWD_FILE}（权限 0600，改密后自动删除）`);
+    log('============================================================');
+  } else {
+    log(pwd === 'admin123' ? '已创建默认管理员账号 admin / admin123' : '已创建管理员账号 admin（密码为安装时设置的密码）');
+  }
 } else if (filePwd.length >= 6) {
   const adm = db.prepare("SELECT id FROM users WHERE username = 'admin' AND disabled = 0").get();
   if (adm) {
@@ -12178,7 +12308,8 @@ route('POST', '/api/farm-logs/sync-payroll', ctx => tx(() => {
 route('GET', '/api/ping', () => {
   const adm = S.userByName.get('admin');
   const defaultPwd = !!(adm && checkPwd(adm, 'admin123')) && !list('products').length && !list('sales').length && !list('purchases').length && !list('stockDocs').length;
-  return { ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '', defaultPwd };
+  const dockerRandomPwd = fs.existsSync(INIT_PWD_FILE);
+  return { ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '', defaultPwd, dockerRandomPwd };
 }, { auth: false });
 route('POST', '/api/login', ctx => login(ctx, ctx.body), { auth: false });
 route('POST', '/api/logout', ctx => { db.prepare('DELETE FROM sessions WHERE token = ?').run(ctx.user.token); });
@@ -12339,9 +12470,18 @@ route('PUT', '/api/settings', ctx => {
       s.historicalRates = { ...(s.historicalRates || {}), [s.currency.sales]: Number(s.currency.rate ?? s.currency.cnyToPhp) };
     }
     if (!currency) {
+      const fxUnsettled = [
+        ...list('sales').filter(o => o.status !== '已作废' && o.currency && o.currency !== 'CNY' && (orderTotal(o) - (o.received || 0)) > 0.005),
+        ...list('salesReturns').filter(o => o.status !== '已作废' && o.currency && o.currency !== 'CNY' && (orderTotal(o) - (o.refunded || 0)) > 0.005),
+        ...list('partyPayments').filter(p => p.partyType === 'customer' && p.currency && p.currency !== 'CNY' && ppRemaining(p) > 0.005),
+      ];
+      if (fxUnsettled.length && b.confirmDisableForeignCurrency !== true) {
+        fail(`仍有 ${fxUnsettled.length} 笔未结清的外币销售/退货/往来款，直接关闭外币易导致混币；请先结清，或二次确认保留历史汇率并按原币独立对账`, 409);
+      }
+      if (s.legacySalesPHP && s.currency?.sales) s.legacySalesCurrency = s.currency.sales;
       delete s.currency;
       delete s.legacySalesPHP;
-      changes.push('已关闭外币并恢复默认人民币（CNY）');
+      changes.push('已关闭外币并恢复默认人民币（CNY）' + (fxUnsettled.length ? `（已保留历史汇率，尚有 ${fxUnsettled.length} 笔未结外币单按原币独立核算）` : ''));
     } else {
       const targetCur = currency.sales;
       if (!s.legacySalesPHP) {
@@ -19618,10 +19758,21 @@ route('POST', '/api/advances/:id/void', ctx => voidAdvance(ctx, ctx.params.id), 
 route('POST', '/api/password', ctx => {
   const { oldPassword, newPassword } = ctx.body;
   if (!checkPwd(ctx.user, oldPassword)) fail('当前密码不正确');
-  if (String(newPassword || '').length < 6) fail('新密码至少 6 位');
-  const { salt, hash } = hashPwd(newPassword);
+  const next = String(newPassword || '');
+  if (next.length < 6) fail('新密码至少 6 位');
+  if (isMustChangePwd(ctx.user)) {
+    if (next === String(oldPassword || '')) fail('新密码不能与初始密码相同，请设置新的强密码');
+    if (process.env.XERP_PLAT === 'docker' && process.env.XERP_DEMO !== '1' && next === 'admin123') {
+      fail('不能将初始密码修改为弱默认密码 admin123');
+    }
+  }
+  const { salt, hash } = hashPwd(next);
   db.prepare('UPDATE users SET salt = ?, hash = ? WHERE id = ?').run(salt, hash, ctx.user.id);
   db.prepare('DELETE FROM sessions WHERE user_id = ? AND token <> ?').run(ctx.user.id, ctx.user.token);
+  if (isMustChangePwd(ctx.user)) {
+    setMustChangePwd(ctx.user.id, false);
+    if (ctx.user.username === 'admin') { try { if (fs.existsSync(INIT_PWD_FILE)) fs.unlinkSync(INIT_PWD_FILE); } catch (e) {} }
+  }
   audit(ctx, '修改密码');
 });
 route('GET', '/api/users', () => db.prepare('SELECT * FROM users WHERE disabled = 0 ORDER BY created_at').all().map(publicUser), { admin: true });
@@ -22788,6 +22939,12 @@ const server = http.createServer(async (req, res) => {
     ctx.params = Object.fromEntries(Object.entries(url.pathname.match(r.re).groups || {}).map(([k, v]) => [k, decodeURIComponent(v)]));
     if (r.auth) {
       ctx.user = authUser(req) || fail('登录已过期，请重新登录', 401);
+      if (isMustChangePwd(ctx.user) && !['/api/ping', '/api/me', '/api/data', '/api/password', '/api/logout'].includes(url.pathname)) {
+        const err = new Error('首次登录须先修改初始密码后才能继续操作');
+        err.status = 403;
+        err.extra = { code: 'MUST_CHANGE_PASSWORD' };
+        throw err;
+      }
       if (r.admin && ctx.user.role !== 'admin') fail('需要管理员权限', 403);
       ctx.perms = effectivePerms(ctx.user);
     }
@@ -22825,10 +22982,15 @@ server.on('error', e => {
 });
 server.listen(config.port, listenHost, () => {
   activeListenHost = listenHost;
-  const nics = Object.values(os.networkInterfaces()).flat().filter(i => i && !i.internal);
-  const ips = nics.filter(i => i.family === 'IPv4' || i.family === 4).map(i => i.address);
-  // IPv6 只列公网 / 唯一本地地址，fe80 链路本地地址浏览器里要带网卡号，列出来也用不了
-  if (listenHost === '::') ips.push(...nics.filter(i => (i.family === 'IPv6' || i.family === 6) && !/^fe80/i.test(i.address)).slice(0, 2).map(i => '[' + i.address + ']'));
+  let nics = [], ips = [];
+  try {
+    nics = Object.values(os.networkInterfaces()).flat().filter(i => i && !i.internal);
+    ips = nics.filter(i => i.family === 'IPv4' || i.family === 4).map(i => i.address);
+    // IPv6 只列公网 / 唯一本地地址，fe80 链路本地地址浏览器里要带网卡号，列出来也用不了
+    if (listenHost === '::') ips.push(...nics.filter(i => (i.family === 'IPv6' || i.family === 6) && !/^fe80/i.test(i.address)).slice(0, 2).map(i => '[' + i.address + ']'));
+  } catch (e) {
+    log('读取本机网卡信息失败，已跳过局域网地址展示：' + e.message);
+  }
   log(`x.erp 服务端 v${VERSION} 已启动（${listenHost === '::' ? 'IPv4/IPv6 双栈，公网 IPv6 已开启' : '仅 IPv4 ' + listenHost + '，公网 IPv6 已关闭'}）`);
   log('数据目录：' + DATA_DIR);
   log('访问地址：' + ['127.0.0.1', ...ips].map(ip => `http://${ip}:${config.port}`).join('  '));
