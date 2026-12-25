@@ -6407,7 +6407,7 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
     const orderDate = srcOrd ? String(srcOrd.date || '').slice(0, 10) : '';
     const stockDate = String(o.date || '').slice(0, 10);
     return o.items.map(i => { const p = prodOf(i.productId), up = o.dir === 'out' && priceBy === 'sale' ? (i.sale != null ? linePrice(saleItem(i)) : (p.price || 0) * (i.rate || 1)) : linePrice(i);
-      return {currency:srcOrd?.currency||(o.dir==='out'&&priceBy==='sale'?salesCurrency():'CNY'),o, i, p, orderDate, stockDate, payMeta, invMeta, inQ:o.dir === 'in' ? lineQty(i) : 0, outQ:o.dir === 'out' ? lineQty(i) : 0, unit:lineUnit(i, p), price:up, amount:lineQty(i) * up}; });
+      return {currency:o.dir==='out'&&priceBy==='sale'?(srcOrd?.currency||salesCurrency()):'CNY',o, i, p, orderDate, stockDate, payMeta, invMeta, inQ:o.dir === 'in' ? lineQty(i) : 0, outQ:o.dir === 'out' ? lineQty(i) : 0, unit:lineUnit(i, p), price:up, amount:lineQty(i) * up}; });
   });
   const linkedDocsOf = (o, dir) => {
     const found = db.stockDocs.filter(d => d.status === '正常' && d.dir === dir && (d.srcOrderId === o.id || o.stockDocId === d.id)).sort(cmpDoc);
