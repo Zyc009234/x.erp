@@ -97,9 +97,9 @@ test('#10 + #16 + #17 + #18 前端静态与 BOM 回归验证', () => {
   // #16 往来对账导出与页面表格均含双日期列及规格型号列
   assert.match(indexHtml, /\['销售\/订单日期', '出\/入库日期', '单号', '关联单号', '类型', '商品编码', '商品', '规格型号', '单位'/);
   assert.match(indexHtml, /<th>商品<\/th><th>规格型号<\/th><th>单位<\/th>/);
-  // #17 销售单登记发票传 orderId/orderKind/partyId
+  // #17 销售单登记发票传 orderId/orderKind/partyId（UX-03 统一走 invModal）
   assert.match(indexHtml, /ui\._invPrefill = \{ dir: 'out', orderId: o\.id, orderKind: kind, orderNo: o\.no, partyId: o\.customerId \|\| ''/);
-  assert.match(indexHtml, /\.\.\.\(pf\.orderId \? \{ orderId: pf\.orderId \} : \{\}\)/);
+  assert.match(indexHtml, /invModal\(\{\s*dir: pf\.dir \|\| 'out',[\s\S]{0,220}orderKind: pf\.orderKind \|\| '', orderId: pf\.orderId \|\| ''/);
   // #18 Windows BOM 修复
   assert.match(portalJs, /replace\(\/\^\\uFEFF\/, ''\)/);
   assert.match(xerpIss, /if not SaveStringsToUTF8FileWithoutBOM\(/);
