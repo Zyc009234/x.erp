@@ -610,8 +610,90 @@ html.mobile .spec-sub{display:block;margin-top:2px}
 </style>
 <style>
 .ux-order-tools{padding:8px 0;gap:8px;flex-wrap:wrap}.ux-settings-nav{display:flex;gap:8px;flex-wrap:wrap;position:sticky;top:0;background:var(--panel);padding:12px;z-index:3}.ux-settings-nav span{margin-left:auto}.card details>summary{cursor:pointer;font-weight:600;padding:16px}.toast.error{max-width:min(680px,94vw);white-space:pre-wrap;align-items:flex-start}.toast.error button{flex:none;margin-left:12px}
+.ops-more{position:relative;display:inline-block}
+.ops-more>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:2px;user-select:none}
+.ops-more>summary::-webkit-details-marker{display:none}
+.ops-more-pop{position:absolute;right:0;top:calc(100% + 4px);min-width:136px;background:var(--panel);border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 24px rgba(15,23,42,.16);padding:4px;z-index:45;display:flex;flex-direction:column;gap:2px}
+.ops-more-pop .tbtn{width:100%;text-align:left;justify-content:flex-start;padding:7px 10px;white-space:nowrap}
+.ops-more-pop .tbtn:hover{background:var(--panel2)}
+.tbl.list-tbl td.col-ops:has(details[open]){z-index:20}
+.tbl.list-tbl th.col-ops,.tbl.list-tbl td.col-ops{max-width:240px}
+.order-fold{margin-top:10px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)}
+.order-fold>summary{cursor:pointer;padding:9px 12px;font-weight:600;font-size:13px;display:flex;align-items:center;gap:8px;list-style:none;user-select:none}
+.order-fold>summary::-webkit-details-marker{display:none}
+.order-fold>summary::before{content:"▸";font-size:11px;color:var(--muted);transition:transform .15s}
+.order-fold[open]>summary::before{transform:rotate(90deg)}
+.order-fold-sum{margin-left:auto;font-weight:400;font-size:12px;color:var(--muted);max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.order-fold-body{padding:0 12px 12px;border-top:1px solid var(--border)}
+.order-fold-body>.form-grid:first-child{margin-top:10px}
+.mob-filter-bar{display:none}
+.mob-filter-drawer{display:contents}
 @media screen and (max-width:560px){
- .topbar{min-width:0;flex-wrap:wrap;height:auto;min-height:58px}.topbar #uxHelpTools{max-width:100%}#uxHelpTools .btn{padding:4px;font-size:11px}#uxHelpTools{gap:2px}.modal .m-foot{flex-wrap:wrap;gap:6px}.modal .m-foot .btn{flex:1;min-width:90px}.modal .m-body .tbl.items{min-width:0!important;width:100%;display:block}.modal .tbl.items thead{display:none}.modal .tbl.items tbody{display:block}.modal .tbl.items tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border:1px solid var(--border);border-radius:8px;margin-bottom:10px;padding:8px;gap:8px}.modal .tbl.items td{display:block;min-width:0;width:auto!important;padding:3px;white-space:normal}.modal .tbl.items td:first-child{grid-column:1/-1}.modal .tbl.items td::before{content:attr(data-label);display:block;font-size:12px;color:var(--muted);margin-bottom:4px}.modal .tbl.items input,.modal .tbl.items select,.modal .tbl.items textarea{width:100%;min-width:0!important;box-sizing:border-box}.modal .tbl.items td>div{min-width:0!important;flex-wrap:wrap}.modal .tbl.items .item-in{min-width:0!important;width:100%}.ux-mobile-list{display:block;min-width:0!important}.ux-mobile-list thead{display:none}.ux-mobile-list tbody{display:block}.ux-mobile-list tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;border-bottom:1px solid var(--border);padding:12px}.ux-mobile-list td{display:block;white-space:normal;padding:0;min-width:0}.ux-mobile-list td[data-label]::before{content:attr(data-label);display:block;font-size:12px;color:var(--muted)}.ux-mobile-list td.col-ops{grid-column:1/-1}.ux-mobile-list .ops{flex-wrap:wrap;gap:8px}.ux-mobile-list .tbtn{padding:8px}.m-body .form-grid{grid-template-columns:1fr}.bulkbar{flex-wrap:wrap}.bulkbar .ops{flex-wrap:wrap}
+ .topbar{min-width:0;flex-wrap:nowrap;height:46px;min-height:46px;padding:4px 10px;gap:6px}
+ .topbar #uxHelpTools,.topbar .conn span,.topbar .user,.topbar .crumb small,.topbar .gsearch{display:none!important}
+ .topbar .top-actions{flex-wrap:nowrap;gap:4px;margin-left:auto}
+ .topbar .top-actions .select{max-width:100px;height:30px;font-size:12px;padding:0 4px}
+ .content{padding:10px}
+ .page-head{margin-bottom:8px;gap:6px}
+ .page-head h1{font-size:17px}
+ .page-head p{display:none}
+ .grid.g4,.grid.g5{gap:6px;margin-bottom:8px}
+ .kpi{padding:6px 8px;gap:6px;align-items:center}
+ .kpi-ic{width:24px;height:24px;border-radius:7px}
+ .kpi-ic svg.i{width:13px;height:13px}
+ .kpi label{font-size:10.5px;line-height:1.2}
+ .kpi .v{font-size:14px;margin:0;line-height:1.25}
+ .kpi .trend{display:none}
+ .tabs{margin-bottom:8px}
+ .ux-order-tools{flex-wrap:nowrap;overflow-x:auto;padding:4px 0 6px;gap:6px;-webkit-overflow-scrolling:touch}
+ .ux-order-tools .btn{height:30px;padding:0 10px;font-size:12px;flex:none;white-space:nowrap}
+ .toolbar{padding:8px 10px;gap:6px}
+ .toolbar .tb-left{gap:6px;flex-wrap:nowrap;align-items:center}
+ .toolbar .tb-left.has-mob-drawer{flex-wrap:wrap}
+ .toolbar .tb-left .search{flex:1 1 auto;min-width:0;height:32px}
+ .toolbar .tb-right{flex-wrap:nowrap;overflow-x:auto;gap:6px;padding-bottom:2px;-webkit-overflow-scrolling:touch}
+ .toolbar .tb-right .btn{height:30px;padding:0 10px;font-size:12px;flex:none;white-space:nowrap}
+ .mob-filter-btn{height:32px;padding:0 10px;font-size:12px;flex:none;white-space:nowrap;display:inline-flex;align-items:center;gap:4px}
+ .mob-filter-drawer{display:none;width:100%;flex-direction:column;gap:8px;padding:10px;margin-top:4px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)}
+ .mob-filter-drawer.open{display:flex}
+ .mob-filter-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;width:100%}
+ .mob-filter-grid .select,.mob-filter-grid .ux-date-lbl{width:100%;min-width:0;flex:none}
+ .mob-filter-foot{display:flex;justify-content:flex-end;gap:8px}
+ .modal .m-foot{flex-wrap:nowrap!important;justify-content:flex-start!important;gap:5px;overflow-x:auto!important;padding:8px 10px;-webkit-overflow-scrolling:touch;align-items:center}
+ .modal .m-foot .btn{flex:0 0 auto!important;min-width:0;padding:0 9px;height:34px;font-size:12px;white-space:nowrap}
+ .modal .m-foot #uxDraftStatus{display:none}
+ .modal .m-body .tbl.items{min-width:0!important;width:100%;display:block}
+ .modal .tbl.items thead{display:none}.modal .tbl.items tbody{display:block}
+ .modal .tbl.items tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border:1px solid var(--border);border-radius:8px;margin-bottom:8px;padding:8px;gap:6px}
+ .modal .tbl.items td{display:block;min-width:0;width:auto!important;padding:2px;white-space:normal}
+ .modal .tbl.items td:first-child{grid-column:1/-1}
+ .modal .tbl.items td::before{content:attr(data-label);display:block;font-size:11px;color:var(--muted);margin-bottom:2px}
+ .modal .tbl.items input,.modal .tbl.items select,.modal .tbl.items textarea{width:100%;min-width:0!important;box-sizing:border-box}
+ .modal .tbl.items td>div{min-width:0!important;flex-wrap:wrap}
+ .modal .tbl.items .item-in{min-width:0!important;width:100%}
+ .ux-mobile-list{display:block;min-width:0!important}
+ .ux-mobile-list thead{display:none}.ux-mobile-list tbody{display:block}
+ .ux-mobile-list tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:3px 8px;border-bottom:1px solid var(--border);padding:8px 10px;align-items:center;position:relative}
+ .ux-mobile-list td{display:block;white-space:normal;padding:0;min-width:0;font-size:12.5px;line-height:1.25;text-align:left!important;position:static!important;box-shadow:none!important;background:transparent!important}
+ .ux-mobile-list tr>td:first-child:has(input[data-bulk-row]){position:absolute!important;top:8px!important;right:10px!important;left:auto!important;width:auto!important;z-index:2}
+ .ux-mobile-list td[data-label]::before{content:attr(data-label);display:inline;font-size:10.5px;color:var(--muted);margin-right:4px}
+ .ux-mobile-list td[data-label="单号"],.ux-mobile-list td[data-label="名称"],.ux-mobile-list td[data-label="商品"],.ux-mobile-list td.col-ops{grid-column:1/-1}
+ .ux-mobile-list td[data-label="单号"]::before{display:none}
+ .ux-mobile-list td[data-label="单号"]{font-weight:600;display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding-right:26px}
+ .ux-mobile-list td[data-label="单号"] .sub-t{display:none}
+ .ux-mobile-list td[data-label="商品"],.ux-mobile-list td[data-label="到期日"],.ux-mobile-list td[data-label="预计到货"],.ux-mobile-list td[data-label="收款进度"],.ux-mobile-list td[data-label="付款进度"],.ux-mobile-list td[data-label="退款进度"],.ux-mobile-list td[data-label="折扣 / 整单优惠"],.ux-mobile-list td[data-label="运费"],.ux-mobile-list td[data-label="备注"]{display:none!important}
+ .ux-mobile-list[data-list-key="products"] td[data-label="商品"],.ux-mobile-list[data-list-key="inv"] td[data-label="商品"]{display:block!important}
+ .ux-mobile-list[data-list-key="products"] td[data-label="商品"]::before,.ux-mobile-list[data-list-key="inv"] td[data-label="商品"]::before{display:none}
+ .ux-mobile-list td[data-label="状态"] .sub-t{display:none}
+ .ux-mobile-list td[data-label="状态"] .badge{padding:1px 6px;font-size:11px}
+ .ux-mobile-list td.col-ops{grid-column:1/-1;margin-top:2px}
+ .ux-mobile-list td.col-ops::before{display:none}
+ .ux-mobile-list .ops{flex-wrap:nowrap;gap:6px}
+ .ux-mobile-list .tbtn{padding:4px 9px;font-size:12px}
+ .ux-mobile-list .ops-more-pop{right:0;left:auto;max-width:calc(100vw - 36px)}
+ .m-body .form-grid{grid-template-columns:1fr}.bulkbar{flex-wrap:wrap}.bulkbar .ops{flex-wrap:wrap}
+ .order-fold>summary{padding:8px 10px;font-size:12.5px}
+ .order-fold-body{padding:0 10px 10px}
 }
 /* ================= x.erp 移动版（第一期：独立壳专属，仅 html.mobile-edition 生效） ================= */
 #mobTopbar,#mobTabbar{display:none}
@@ -2006,7 +2088,7 @@ function renderList(key) {
   for (let i = s0; i <= e0; i++) btns += `<button class="pg ${i === st.page ? 'on' : ''}" data-act="page" data-id="${key}|${i}">${i}</button>`;
   const hasOps = visCols.some(isOps);
   const colCfgBtn = cfg.columns.length >= 4 ? `<button type="button" class="btn sm" data-list-colcfg="${esc(key)}" style="margin-left:8px" title="自定义显示隐藏列与列顺序">列设置</button>` : '';
-  el.innerHTML = `${bulk ? `<div class="bulkbar${st.sel.size ? '' : ' hidden'}"><label class="chk"><input type="checkbox" data-bulk-all="1" ${pageIds.length && pageIds.every(id => st.sel.has(id)) ? 'checked' : ''}>全选本页</label><span>已选 <b>${st.sel.size}</b> 条</span><div class="ops">${(bulk.actions || []).map((a, i) => `<button class="btn sm" data-bulk-act="${i}" ${st.sel.size ? '' : 'disabled'}>${esc(a.label)}</button>`).join('')}${bulk.remove ? `<button class="btn sm danger-text" data-bulk-del="1" ${st.sel.size ? '' : 'disabled'}>批量删除</button>` : ''}${colCfgBtn}</div></div>` : ''}${colCfgBtn && (!bulk || !st.sel.size) ? `<div style="display:flex;justify-content:flex-end;padding:6px 12px 0">${colCfgBtn}</div>` : ''}<div class="table-wrap"><table class="tbl ${cfg.compact ? 'compact' : ''} ${hasOps ? 'list-tbl' : ''} ${['sales','purchase','salesReturn','purchaseReturn','fin'].includes(key)?'ux-mobile-list':''}"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>
+  el.innerHTML = `${bulk ? `<div class="bulkbar${st.sel.size ? '' : ' hidden'}"><label class="chk"><input type="checkbox" data-bulk-all="1" ${pageIds.length && pageIds.every(id => st.sel.has(id)) ? 'checked' : ''}>全选本页</label><span>已选 <b>${st.sel.size}</b> 条</span><div class="ops">${(bulk.actions || []).map((a, i) => `<button class="btn sm" data-bulk-act="${i}" ${st.sel.size ? '' : 'disabled'}>${esc(a.label)}</button>`).join('')}${bulk.remove ? `<button class="btn sm danger-text" data-bulk-del="1" ${st.sel.size ? '' : 'disabled'}>批量删除</button>` : ''}${colCfgBtn}</div></div>` : ''}${colCfgBtn && (!bulk || !st.sel.size) ? `<div style="display:flex;justify-content:flex-end;padding:6px 12px 0">${colCfgBtn}</div>` : ''}<div class="table-wrap"><table class="tbl ${cfg.compact ? 'compact' : ''} ${hasOps ? 'list-tbl' : ''} ${['sales','purchase','salesReturn','purchaseReturn','fin','products','inv'].includes(key)?'ux-mobile-list':''}" data-list-key="${esc(key)}"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>
   ${cfg.noPager ? '' : `<div class="pager"><span>共 ${total} 条 · 第 ${st.page}/${pages} 页</span><div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap"><button class="pg" data-act="page" data-id="${key}|1" ${st.page <= 1 ? 'disabled' : ''} title="回到首页">首页</button><button class="pg" data-act="page" data-id="${key}|${st.page - 1}" ${st.page <= 1 ? 'disabled' : ''}>‹</button>${btns}<button class="pg" data-act="page" data-id="${key}|${st.page + 1}" ${st.page >= pages ? 'disabled' : ''}>›</button><button class="pg" data-act="page" data-id="${key}|${pages}" ${st.page >= pages ? 'disabled' : ''} title="跳到末页">末页</button>${pages > 1 ? `<input type="number" class="select pg-jump" data-pg-jump="${esc(key)}" data-pg-max="${pages}" min="1" max="${pages}" value="${st.page}" style="width:62px;height:28px;padding:2px 6px;font-size:12px" aria-label="跳转页码"><button type="button" class="pg" data-pg-go="${esc(key)}">跳转</button>` : ''}</div></div>`}`;
   const pgIn = el.querySelector ? el.querySelector('[data-pg-jump]') : null;
   const pgGo = el.querySelector ? el.querySelector('[data-pg-go]') : null;
@@ -11760,70 +11842,99 @@ function payListPrint(base) {
   <div class="foot">打印时间：${fmtTime(new Date())}</div>`;
   printFrame(C.payWord + '明细', body, 'a4');
 }
+function renderOpsMenu(primaryBtns, moreBtns, label = '更多') {
+  const prim = (primaryBtns || []).filter(Boolean);
+  const more = (moreBtns || []).filter(Boolean);
+  if (!more.length) return prim.join('');
+  return `${prim.join('')}<details class="ops-more"><summary class="tbtn" title="${esc(label)}">${esc(label)} ▾</summary><div class="ops-more-pop">${more.join('')}</div></details>`;
+}
+if (typeof document !== 'undefined' && !window._opsMoreBound) {
+  window._opsMoreBound = true;
+  document.addEventListener('click', e => {
+    const sum = e.target.closest?.('.ops-more>summary');
+    if (sum) {
+      const cur = sum.parentElement;
+      document.querySelectorAll('.ops-more[open]').forEach(d => { if (d !== cur) d.open = false; });
+      return;
+    }
+    const actBtn = e.target.closest?.('.ops-more-pop [data-act], .ops-more-pop button');
+    if (actBtn) {
+      const d = actBtn.closest('.ops-more');
+      if (d) setTimeout(() => { d.open = false; }, 0);
+      return;
+    }
+    document.querySelectorAll('.ops-more[open]').forEach(d => { if (!d.contains(e.target)) d.open = false; });
+  });
+}
 function orderOps(kind, o) {
-  const C = ORD[kind], id = kind + '|' + o.id, b = [];
+  const C = ORD[kind], id = kind + '|' + o.id, p = [], m = [];
+  const _menu = (prim, more) => typeof renderOpsMenu === 'function' ? renderOpsMenu(prim, more) : [...prim, ...more].join('');
   const needPay = o.status !== '已作废' && o.status !== '已驳回' && unpaidOf(kind, o) > 0.001 && can(kind.replace('Return', ''));
   const canRet = ORD[kind + 'Return'] && (ORD[kind + 'Return'].srcOk.includes(o.status) || o.status !== '已作废' && (o.items || []).some(i => (i.fulfilledQty || 0) > 0)) && can(kind);
   const cancellable = !orderHasDocs(o) && (C.src ? o.status === C.statuses[0] : kind === 'sales' ? o.status === '待发货' : ['待审核', '已驳回', '已审核'].includes(o.status));
   if (kind === 'sales') {
-    b.push(tbtn('查看', 'orderView', id));
+    p.push(tbtn('查看', 'orderView', id));
     if (o.status === '待审核') {
-      if (!orderApproveOn('sales') && can('inv.out')) b.push(tbtn('发货', 'ship', id, 'primary'));
-      else if (orderApproveOn('sales') && (isAdmin() || can('sales.approve') || can('inv.approve'))) b.push(tbtn('审核', 'approve', id, 'primary'));
-      b.push(tbtn('编辑', 'orderEdit', id));
-      if (needPay) b.push(tbtn(C.payWord, 'pay', id), tbtn('组合收款', 'uxMixed', id));
+      if (!orderApproveOn('sales') && can('inv.out')) p.push(tbtn('发货', 'ship', id, 'primary'));
+      else if (orderApproveOn('sales') && (isAdmin() || can('sales.approve') || can('inv.approve'))) p.push(tbtn('审核', 'approve', id, 'primary'));
+      m.push(tbtn('编辑', 'orderEdit', id));
+      if (needPay) m.push(tbtn(C.payWord, 'pay', id), tbtn('组合收款', 'uxMixed', id));
     } else if (o.status === '待发货') {
-      if (can('inv.out')) b.push(tbtn('发货', 'ship', id, 'primary'));
-      b.push(tbtn('编辑', 'orderEdit', id));
-      if (needPay) b.push(tbtn(C.payWord, 'pay', id), tbtn('组合收款', 'uxMixed', id));
-      if ((o.dispatchSummary?.docs.some(d => d.status === '正常') || o.items?.some(l => l.fulfilledQty > 0) || db.stockDocs.some(d => d.srcOrderId === o.id && d.status === '正常'))) b.push(tbtn('完成发货', 'finish-fulfill', id));
+      if (can('inv.out')) p.push(tbtn('发货', 'ship', id, 'primary'));
+      m.push(tbtn('编辑', 'orderEdit', id));
+      if (needPay) m.push(tbtn(C.payWord, 'pay', id), tbtn('组合收款', 'uxMixed', id));
+      if ((o.dispatchSummary?.docs.some(d => d.status === '正常') || o.items?.some(l => l.fulfilledQty > 0) || db.stockDocs.some(d => d.srcOrderId === o.id && d.status === '正常'))) m.push(tbtn('完成发货', 'finish-fulfill', id));
     } else if (o.status === '已发货') {
-      b.push(tbtn('完成', 'complete', id, 'primary'), tbtn('编辑', 'orderEdit', id));
-      if (needPay) b.push(tbtn(C.payWord, 'pay', id), tbtn('组合收款', 'uxMixed', id));
-      if (canRet) b.push(tbtn('退货', 'orderReturn', id));
+      p.push(tbtn('完成', 'complete', id, 'primary'));
+      m.push(tbtn('编辑', 'orderEdit', id));
+      if (needPay) m.push(tbtn(C.payWord, 'pay', id), tbtn('组合收款', 'uxMixed', id));
+      if (canRet) m.push(tbtn('退货', 'orderReturn', id));
     } else if (o.status === '已完成') {
-      if (needPay) b.push(tbtn(C.payWord, 'pay', id), tbtn('组合收款', 'uxMixed', id));
-      if (canRet) b.push(tbtn('退货', 'orderReturn', id));
+      if (needPay) { p.push(tbtn(C.payWord, 'pay', id, 'primary')); m.push(tbtn('组合收款', 'uxMixed', id)); }
+      if (canRet) m.push(tbtn('退货', 'orderReturn', id));
     }
-    b.push(tbtn('复制复购', 'uxCopyOrder', id));
-    if (o.status !== '已作废') b.push(tbtn('生成销售合同', 'generateSalesContract', o.id));
-    if (['待审核', '待发货'].includes(o.status) && !o.earlyClosed && can('purchase')) b.push(tbtn('直转采购单', 'salesDirectPurchase', o.id));
-    if (['待审核', '待发货'].includes(o.status) && !o.earlyClosed && (can('purchase') || can('purchase.request'))) b.push(tbtn('生成采购申请', 'salesShortageRequest', o.id));
-    if (canRet && !['已发货', '已完成'].includes(o.status)) b.push(tbtn('退货', 'orderReturn', id));
-    if (cancellable && !(o[C.paidKey] > 0) && can('sales')) b.push(tbtn('作废', 'cancel', id, 'danger-text'));
-    if (o.status === '已作废' && can('sales')) b.push(tbtn('删除', 'orderDel', id, 'danger-text'));
-    return b.join('');
+    m.push(tbtn('复制复购', 'uxCopyOrder', id));
+    if (o.status !== '已作废') m.push(tbtn('生成销售合同', 'generateSalesContract', o.id));
+    if (['待审核', '待发货'].includes(o.status) && !o.earlyClosed && can('purchase')) m.push(tbtn('直转采购单', 'salesDirectPurchase', o.id));
+    if (['待审核', '待发货'].includes(o.status) && !o.earlyClosed && (can('purchase') || can('purchase.request'))) m.push(tbtn('生成采购申请', 'salesShortageRequest', o.id));
+    if (canRet && !['已发货', '已完成'].includes(o.status)) m.push(tbtn('退货', 'orderReturn', id));
+    if (cancellable && !(o[C.paidKey] > 0) && can('sales')) m.push(tbtn('作废', 'cancel', id, 'danger-text'));
+    if (o.status === '已作废' && can('sales')) m.push(tbtn('删除', 'orderDel', id, 'danger-text'));
+    return _menu(p, m);
   }
-  b.push(tbtn('查看', 'orderView', id));
-  if (kind === 'purchase') b.push(tbtn('复制复购', 'uxCopyOrder', id));
+  p.push(tbtn('查看', 'orderView', id));
+  if (kind === 'purchase') m.push(tbtn('复制复购', 'uxCopyOrder', id));
   if (C.src) {
-    if (o.status !== '已作废') b.push(tbtn('更正原因', 'correctReturnReason', id));
-    if (o.status === C.statuses[0]) b.push(tbtn(kind === 'salesReturn' ? '审核入库' : '审核出库', 'post', id, 'primary'), tbtn('编辑', 'orderEdit', id));
+    if (o.status === C.statuses[0]) {
+      p.push(tbtn(kind === 'salesReturn' ? '审核入库' : '审核出库', 'post', id, 'primary'));
+      m.push(tbtn('编辑', 'orderEdit', id));
+    }
+    if (o.status !== '已作废') m.push(tbtn('更正原因', 'correctReturnReason', id));
     const src = o.srcId && byId(db[ORD[C.src].db], o.srcId);
-    if (src && o.status !== '已作废' && unpaidOf(kind, o) > 0.001 && unpaidOf(C.src, src) > 0.001) b.push(tbtn('冲抵', 'offset', id));
+    if (src && o.status !== '已作废' && unpaidOf(kind, o) > 0.001 && unpaidOf(C.src, src) > 0.001) m.push(tbtn('冲抵', 'offset', id));
   } else {
     const hasFlow = !!(o.approval && Array.isArray(o.approval.steps) && o.approval.steps.length);
     if (o.status === '待审核') {
       if (!orderApproveOn('purchase')) {
-        if (can('purchase') && can('inv.in')) b.push(tbtn('入库', 'inbound', id, 'primary'));
-      } else if (hasFlow) b.push(tbtn('去签字', 'orderView', id, 'primary'));
-      else if (isAdmin() || can('purchase.approve')) b.push(tbtn('审核', 'approve', id, 'primary'));
-      if (can('purchase')) b.push(tbtn('编辑', 'orderEdit', id));
+        if (can('purchase') && can('inv.in')) p.push(tbtn('入库', 'inbound', id, 'primary'));
+      } else if (hasFlow) p.push(tbtn('去签字', 'orderView', id, 'primary'));
+      else if (isAdmin() || can('purchase.approve')) p.push(tbtn('审核', 'approve', id, 'primary'));
+      if (can('purchase')) m.push(tbtn('编辑', 'orderEdit', id));
     }
-    if (o.status === '已驳回' && can('purchase')) b.push(tbtn('修改重提', 'orderEdit', id, 'primary'));
+    if (o.status === '已驳回' && can('purchase')) p.push(tbtn('修改重提', 'orderEdit', id, 'primary'));
     if (o.status === '已审核') {
-      if (can('purchase') && can('inv.in')) b.push(tbtn('到货核销', 'purchaseReceive', o.id, 'primary'), tbtn('入库', 'inbound', id));
-      if (can('purchase')) b.push(tbtn('编辑', 'orderEdit', id));
-      if (isAdmin() || can('purchase.approve')) b.push(tbtn('反审核', 'unapprove', id));
-      if (can('purchase') && (o.dispatchSummary?.docs.some(d => d.status === '正常') || o.items?.some(l => l.fulfilledQty > 0) || db.stockDocs.some(d => d.srcOrderId === o.id && d.status === '正常'))) b.push(tbtn('完成收货', 'finish-fulfill', id));
+      if (can('purchase') && can('inv.in')) { p.push(tbtn('到货核销', 'purchaseReceive', o.id, 'primary')); m.push(tbtn('入库', 'inbound', id)); }
+      if (can('purchase')) m.push(tbtn('编辑', 'orderEdit', id));
+      if (isAdmin() || can('purchase.approve')) m.push(tbtn('反审核', 'unapprove', id));
+      if (can('purchase') && (o.dispatchSummary?.docs.some(d => d.status === '正常') || o.items?.some(l => l.fulfilledQty > 0) || db.stockDocs.some(d => d.srcOrderId === o.id && d.status === '正常'))) m.push(tbtn('完成收货', 'finish-fulfill', id));
     }
-    if (o.status === '已入库' && can('purchase')) b.push(tbtn('编辑', 'orderEdit', id));
+    if (o.status === '已入库' && can('purchase')) m.push(tbtn('编辑', 'orderEdit', id));
   }
-  if (needPay) b.push(tbtn(C.payWord, 'pay', id));
-  if (canRet) b.push(tbtn('退货', 'orderReturn', id));
-  if (cancellable && !(o[C.paidKey] > 0) && can(kind.replace('Return', ''))) b.push(tbtn('作废', 'cancel', id, 'danger-text'));
-  if (o.status === '已作废' && can(kind.replace('Return', ''))) b.push(tbtn('删除', 'orderDel', id, 'danger-text'));
-  return b.join('');
+  if (needPay) m.push(tbtn(C.payWord, 'pay', id));
+  if (canRet) m.push(tbtn('退货', 'orderReturn', id));
+  if (cancellable && !(o[C.paidKey] > 0) && can(kind.replace('Return', ''))) m.push(tbtn('作废', 'cancel', id, 'danger-text'));
+  if (o.status === '已作废' && can(kind.replace('Return', ''))) m.push(tbtn('删除', 'orderDel', id, 'danger-text'));
+  return _menu(p, m);
 }
 // 可搜索的客户 / 供应商下拉选择器（支持按名称、联系人、电话过滤，有往来单位权限时可直接输入快捷新建）
 function mountPartyCombo({ box, col, label }) {
@@ -11994,47 +12105,67 @@ function orderModal(kind, id, srcId0, options = {}) {
     .map(s => `<option value="${s.id}" ${s.id === draft.srcId ? 'selected' : ''}>${s.no} · ${s.date} · ${money(orderTotal(s))}</option>`).join('');
   const isEdit = !!(id && o);
   openModal(`${modalHead((isEdit ? '编辑' : '新建') + C.title + (isEdit && o.no ? ' · ' + o.no : ''))}
-  <div class="m-body">${!isEdit ? `<div class="sub-t" id="oSugNoBox" style="margin-bottom:8px">建议单号（按系统前缀预览）：<b id="oSugNo">${esc(previewDocNo(sugKind, o ? o.date : today()))}</b></div>` : ''}<div id="oConflictBox"></div>${o && o.status === '已审核' ? '<div class="sub-t" style="margin-bottom:10px">这张采购单已审核，保存修改后会退回「待审核」，需要重新审核才能入库。</div>' : ''}${o && (o.status === '已发货' || o.status === '已入库') ? `<div class="tip-line">这张单已${o.status.slice(1)}。只改${kind === 'sales' ? '单价、' : ''}优惠或备注不影响库存；改了商品、数量${kind === 'purchase' ? '或单价' : ''}，保存时会把原来的${kind === 'sales' ? '出库' : '入库'}冲回，按新明细重新${kind === 'sales' ? '出库' : '入库'}（库存流水里能看到「改单冲回」）。${kind === 'purchase' ? '货已经卖出去一部分的，就不能再改数量或单价了。' : ''}</div>` : ''}<div class="form-grid">
+  <div class="m-body">${!isEdit ? `<div class="sub-t" id="oSugNoBox" style="margin-bottom:6px">建议单号（按系统前缀预览）：<b id="oSugNo">${esc(previewDocNo(sugKind, o ? o.date : today()))}</b></div>` : ''}<div id="oConflictBox"></div>${o && o.status === '已审核' ? '<div class="sub-t" style="margin-bottom:8px">这张采购单已审核，保存修改后会退回「待审核」，需要重新审核才能入库。</div>' : ''}${o && (o.status === '已发货' || o.status === '已入库') ? `<div class="tip-line">这张单已${o.status.slice(1)}。只改${kind === 'sales' ? '单价、' : ''}优惠或备注不影响库存；改了商品、数量${kind === 'purchase' ? '或单价' : ''}，保存时会把原来的${kind === 'sales' ? '出库' : '入库'}冲回，按新明细重新${kind === 'sales' ? '出库' : '入库'}（库存流水里能看到「改单冲回」）。${kind === 'purchase' ? '货已经卖出去一部分的，就不能再改数量或单价了。' : ''}</div>` : ''}<div class="form-grid">
     <div class="field"><span>${C.partyLabel} <i>*</i></span><div class="pcombo" id="oPartyBox"><input type="hidden" id="oParty" value="${esc(party0)}"><input id="oPartyIn" autocomplete="off" value="${esc((partyById(C.party, party0) || {}).name || '')}" placeholder="搜索${C.partyLabel}名称 / 联系人 / 电话${can('parties') ? '，或直接输入新建' : ''}"><button type="button" class="pcombo-clr" title="清空" ${party0 ? '' : 'hidden'}>×</button><div class="pcombo-drop"></div></div></div>
     <label class="field"><span>单据日期 <i>*</i></span><input type="date" id="oDate" value="${o ? o.date : today()}"></label>
-    <label class="field"><span>${kind === 'sales' ? '业务员' : kind === 'purchase' ? '采购员' : '经手人'}</span><input id="oHandler" list="oHList" maxlength="32" value="${esc(o ? o.handler || o.creator || '' : ME.name)}" placeholder="默认开单人"><datalist id="oHList">${handlerNames().map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
-    ${whs().length > 1 || (ME.allowedStores && ME.allowedStores.length) ? `<label class="field"><span>所属门店 / 仓库</span><select id="oStoreId">${ME.allowedStores?.length ? '' : '<option value="">未指定</option>'}${whs().map(w => `<option value="${esc(w.id)}" ${(o?.storeId || o?.wh || (ME.allowedStores?.[0] || '')) === w.id ? 'selected' : ''}>${esc(w.name)}${w.kind === 'store' ? '（门店）' : ''}</option>`).join('')}</select></label>` : ''}
-    ${kind === 'sales' ? `<label class="field"><span>客户订单号 / 外部单号（选填）</span><input id="oCustNo" maxlength="64" value="${esc(o ? o.customerOrderNo || '' : '')}" placeholder="如客户发来的 PO 单号，支持搜索与打印"></label>` : ''}
-    ${kind === 'sales' && !options.quote ? `<label class="field"><span>开票要求</span><select id="oInvReq">${['需要开票', '不开票', '先票后款', '款后可开', '等通知开票'].map(x => `<option value="${x}" ${invReq0 === x ? 'selected' : ''}>${x}${x === '需要开票' ? '（默认）' : ''}</option>`).join('')}</select></label>` : ''}
-    ${kind === 'purchase' ? `<label class="field"><span>采购合批 / 货柜批次（选填）</span><select id="oBatchId"><option value="">不归入批次</option>${(db.purchaseBatches || []).map(b => `<option value="${esc(b.id)}" ${o?.batchId === b.id ? 'selected' : ''}>${esc(b.code)} · ${esc(b.name)}（${esc(b.shipMode || '船运')}）</option>`).join('')}</select></label><label class="field"><span>供应商批号（选填）</span><input id="oSupBatch" maxlength="64" value="${esc(o ? o.supplierBatch || '' : '')}" placeholder="如 BB459"></label>` : ''}
-    ${kind === 'sales' && !id && !options.quote ? `<label class="field"><span>已收定金（选填，保存自动计入收款）</span><input id="oDeposit" type="number" min="0" step="0.01" value="${esc(o?.deposit??0)}"></label><label class="field"><span>定金收款账户</span><select id="oDepAcct">${acctOpts().map(([v, l]) => `<option value="${v}" ${v === (o?.depositAccount||acctDefault()) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>` : ''}
-    ${kind === 'sales' ? `<div class="field span2"><div class="order-address-head"><span>收货地址（选填）</span><div class="order-address-tools"><input id="oAddrPaste" class="select" placeholder="粘贴姓名+电话+地址，自动识别"><button type="button" class="btn sm" id="oAddrParse">智能识别</button></div></div><input id="oAddress" maxlength="200" value="${esc(o ? o.address || '' : '')}" placeholder="默认带出客户档案地址，可改成这次订单的收货地址"></div>` : ''}
     ${C.src ? `<label class="field span2"><span>关联原${S0.doc}（含分批已执行订单；按实际已发货 / 已入库的剩余可退数量带出）</span><select id="oSrc">${srcOpts(party0)}</select></label>` : ''}
   </div>
-  <div class="form-grid"><label class="field"><span>单价口径</span><select id="oTaxMode"><option value="legacy" ${o&&!o.pricingVersion?'selected':''}>历史口径（不拆税）</option><option value="inclusive" ${!o||o.pricingVersion?'selected':''}>含税录入</option><option value="exclusive">未税录入</option></select></label>${kind==='sales'?`<label class="field"><span>运费税率 %（未知留空）</span><input id="oFreightRate" type="number" value="${o?.shippingTax?.rateBps!=null?o.shippingTax.rateBps/100:esc(o?.shippingTaxRate??'')}"></label>`:''}</div>
-  <div class="line-head"><b>${C.src ? '退货明细'  : '商品明细'}</b><span class="sub-t" style="margin-left:10px;margin-right:auto">可输入编码 / 条码 / 名称搜索，支持扫码枪录入后回车；表头右缘可拖拽调宽并自动保存</span><button type="button" class="btn sm" id="oColCfgBtn" title="勾选显示或隐藏明细列（如税率、类别、备注等）">列设置</button><button type="button" class="btn sm" id="oWideBtn" title="切换宽屏视图，展开更多列">宽屏</button><button class="btn sm" id="oPick">${ic('search')}选择商品</button><button class="btn sm" id="oAdd">${ic('plus')}添加一行</button></div>
+  <div class="line-head" style="margin-top:8px"><b>${C.src ? '退货明细'  : '商品明细'}</b><span class="sub-t" style="margin-left:10px;margin-right:auto">可输入编码 / 条码 / 名称搜索，支持扫码枪录入后回车；表头右缘可拖拽调宽并自动保存</span><button type="button" class="btn sm" id="oColCfgBtn" title="勾选显示或隐藏明细列（如税率、类别、备注等）">列设置</button><button type="button" class="btn sm" id="oWideBtn" title="切换宽屏视图，展开更多列">宽屏</button><button type="button" class="btn sm" id="oPick">${ic('search')}选择商品</button><button type="button" class="btn sm" id="oAdd">${ic('plus')}添加一行</button></div>
 
   <div class="table-wrap" style="max-width:100%;overflow-x:auto"><table class="tbl items" id="oItemTbl"><thead><tr><th data-ocol="product" style="min-width:300px;width:360px">商品</th><th data-ocol="unit" style="width:52px">单位</th><th data-ocol="stock" class="num" style="width:58px">库存</th><th data-ocol="qty" style="width:74px">数量</th><th data-ocol="price" style="width:92px">${C.src ? '退货单价' : '单价'}</th>${kind === 'sales' && canCost() ? '<th data-ocol="cost" class="num" style="width:82px">参考成本</th>' : ''}<th data-ocol="lineDiscount" style="width:72px">行调整</th><th data-ocol="lineAmount" class="num" style="width:92px">小计（可改）</th><th data-ocol="tax" style="min-width:128px">税率 %／类别</th>${kind.startsWith('purchase') ? '<th data-ocol="deductible" style="width:56px;text-align:center">进项抵扣</th>' : ''}${kind === 'purchase' ? '<th data-ocol="shipMode" style="min-width:190px">运输方式 / 预计到货 / 运费</th>' : ''}<th data-ocol="note">行备注</th>${C.src ? '<th data-ocol="reason" style="min-width:130px">行退货原因</th>' : ''}<th data-ocol="del" style="width:36px"></th></tr></thead><tbody id="oItems"></tbody></table></div>
-  <div class="sub-t" style="margin-top:6px">同一商品可以添加多行；赠品行把单价填 0 即可${kind === 'purchase' ? '，采购入库成本会按各行金额加权' : ''}。单价后的 <b style="color:var(--red)">*</b> 表示用的是这个${C.partyLabel}的专属价；灰色 * 表示设了专属价但单价被改过，点一下恢复。</div>
-  ${C.src ? `<div class="form-grid"><label class="field"><span>默认退货原因</span><select id="oReason">${reasonOptions(kind,o?.returnReason?.reasonId)}</select></label><label class="field"><span>原因说明</span><input id="oReasonNote" value="${esc(o?.returnReason?.reasonNote || '')}"></label></div>` : ''}
-  <label class="field" style="margin-top:16px"><span>备注</span><textarea id="oRemark" rows="2">${esc(o ? o.remark : '')}</textarea></label>
-  ${kind === 'purchase' ? `<div style="margin-top:14px;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)">
-    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-      <b>审核方式</b>
-      <select class="select" id="poFlowMode" style="width:auto">
-        <option value="simple">普通单步审核（默认）</option>
-        <option value="flow">启用会签 / 签字流程</option>
-      </select>
-      <span class="sub-t" id="poFlowTip">支持多级签字、会签（全员同意）或或签（任一人同意）</span>
-      ${isAdmin() ? `<button type="button" class="btn sm" id="poFlowSaveDef" style="margin-left:auto;display:none" title="将当前节点保存为新建采购单的默认会签流程">设为默认流程</button>` : ''}
-    </div>
-    <div id="poFlowBox" style="display:none;margin-top:10px">
-      <div id="poFlowSteps" style="display:flex;flex-direction:column;gap:8px"></div>
-      <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <button type="button" class="btn sm" id="poFlowAddStep">${ic('plus')}添加签字节点</button>
-        <span class="sub-t">抄送人（可选）：</span>
-        <div id="poFlowCc" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+  <div class="sub-t" style="margin-top:4px">同一商品可以添加多行；赠品行把单价填 0 即可${kind === 'purchase' ? '，采购入库成本会按各行金额加权' : ''}。单价后的 <b style="color:var(--red)">*</b> 表示用的是这个${C.partyLabel}的专属价；灰色 * 表示设了专属价但单价被改过，点一下恢复。</div>
+  ${C.src ? '' : `<div class="o-disc"><span>明细合计 <b id="oSub">¥0.00</b></span><label>优惠 / 抹零 <input type="number" id="oDisc" min="0" step="0.01" value="${o && o.discount ? o.discount : ''}" placeholder="0"></label><button class="btn sm" id="oRound" title="先抹掉角分；没有角分就抹掉 10 元以下的零头">抹零</button></div>`}
+  <div class="o-total">合计数量<b id="oQty">0</b>&nbsp;&nbsp;${C.src ? '合计金额' : '应' + C.payWord}<b id="oTotal">¥0.00</b></div>
+  <details class="order-fold" id="oFoldLogistics" ${isEdit && (o?.address || (+o?.shippingFee || 0) > 0 || o?.batchId || o?.supplierBatch || o?.receiver || (+o?.landedCost || 0) > 0 || o?.expectedDate) ? 'open' : ''}>
+    <summary><span>${kind === 'purchase' ? '物流、批次与运费' : '物流与收货地址'}</span><span class="order-fold-sum" id="oFoldLogisticsSum"></span></summary>
+    <div class="order-fold-body" id="oFoldLogisticsBody">
+      <div class="form-grid">
+        ${kind === 'sales' ? `<div class="field span2"><div class="order-address-head"><span>收货地址（选填）</span><div class="order-address-tools"><input id="oAddrPaste" class="select" placeholder="粘贴姓名+电话+地址，自动识别"><button type="button" class="btn sm" id="oAddrParse">智能识别</button></div></div><input id="oAddress" maxlength="200" value="${esc(o ? o.address || '' : '')}" placeholder="默认带出客户档案地址，可改成这次订单的收货地址"></div><label class="field"><span>买家支付运费</span><input id="oShippingFee" type="number" min="0" step="0.01" value="${o?.shippingFee || 0}"></label><label class="field"><span>运费税率 %（未知留空）</span><input id="oFreightRate" type="number" value="${o?.shippingTax?.rateBps!=null?o.shippingTax.rateBps/100:esc(o?.shippingTaxRate??'')}"></label>${o?.receiver ? `<label class="field"><span>收货人</span><input id="oReceiverName" maxlength="100" value="${esc(o.receiver.name)}"></label><label class="field"><span>收货电话</span><input id="oReceiverPhone" maxlength="40" value="${esc(o.receiver.phone)}"></label>` : ''}` : ''}
+        ${kind === 'purchase' ? `<label class="field"><span>采购合批 / 货柜批次（选填）</span><select id="oBatchId"><option value="">不归入批次</option>${(db.purchaseBatches || []).map(b => `<option value="${esc(b.id)}" ${o?.batchId === b.id ? 'selected' : ''}>${esc(b.code)} · ${esc(b.name)}（${esc(b.shipMode || '船运')}）</option>`).join('')}</select></label><label class="field"><span>供应商批号（选填）</span><input id="oSupBatch" maxlength="64" value="${esc(o ? o.supplierBatch || '' : '')}" placeholder="如 BB459"></label>` : ''}
       </div>
     </div>
-  </div>` : ''}
-  ${C.src ? '' : `<div class="o-disc"><span>明细合计 <b id="oSub">¥0.00</b></span><label>优惠 / 抹零 <input type="number" id="oDisc" min="0" step="0.01" value="${o && o.discount ? o.discount : ''}" placeholder="0"></label><button class="btn sm" id="oRound" title="先抹掉角分；没有角分就抹掉 10 元以下的零头">抹零</button></div>`}
-  ${kind === 'sales' ? `<label class="field" style="margin-top:12px"><span>买家支付运费</span><input id="oShippingFee" type="number" min="0" step="0.01" value="${o?.shippingFee || 0}"></label>${o?.receiver ? `<div class="form-grid"><label class="field"><span>收货人</span><input id="oReceiverName" maxlength="100" value="${esc(o.receiver.name)}"></label><label class="field"><span>收货电话</span><input id="oReceiverPhone" maxlength="40" value="${esc(o.receiver.phone)}"></label></div>` : ''}` : ''}
-  <div class="o-total">合计数量<b id="oQty">0</b>&nbsp;&nbsp;${C.src ? '合计金额' : '应' + C.payWord}<b id="oTotal">¥0.00</b></div></div>
+  </details>
+  <details class="order-fold" id="oFoldPayTax" ${isEdit && (invReq0 && invReq0 !== '需要开票' || (+o?.deposit || 0) > 0 || (o?.taxMode && o.taxMode === 'exclusive')) ? 'open' : ''}>
+    <summary><span>收款、开票与税务</span><span class="order-fold-sum" id="oFoldPayTaxSum"></span></summary>
+    <div class="order-fold-body" id="oFoldPayTaxBody">
+      <div class="form-grid">
+        ${kind === 'sales' && !options.quote ? `<label class="field"><span>开票要求</span><select id="oInvReq">${['需要开票', '不开票', '先票后款', '款后可开', '等通知开票'].map(x => `<option value="${x}" ${invReq0 === x ? 'selected' : ''}>${x}${x === '需要开票' ? '（默认）' : ''}</option>`).join('')}</select></label>` : ''}
+        ${kind === 'sales' && !id && !options.quote ? `<label class="field"><span>已收定金（选填，保存自动计入收款）</span><input id="oDeposit" type="number" min="0" step="0.01" value="${esc(o?.deposit??0)}"></label><label class="field"><span>定金收款账户</span><select id="oDepAcct">${acctOpts().map(([v, l]) => `<option value="${v}" ${v === (o?.depositAccount||acctDefault()) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>` : ''}
+        <label class="field"><span>单价口径</span><select id="oTaxMode"><option value="legacy" ${o&&!o.pricingVersion?'selected':''}>历史口径（不拆税）</option><option value="inclusive" ${!o||o.pricingVersion?'selected':''}>含税录入</option><option value="exclusive">未税录入</option></select></label>
+      </div>
+    </div>
+  </details>
+  <details class="order-fold" id="oFoldAdv" ${isEdit && (o?.customerOrderNo || o?.remark || o?.useFlow || (C.src && o?.returnReason?.reasonId)) ? 'open' : ''}>
+    <summary><span>高级与业务归属</span><span class="order-fold-sum" id="oFoldAdvSum"></span></summary>
+    <div class="order-fold-body" id="oFoldAdvBody">
+      <div class="form-grid">
+        <label class="field"><span>${kind === 'sales' ? '业务员' : kind === 'purchase' ? '采购员' : '经手人'}</span><input id="oHandler" list="oHList" maxlength="32" value="${esc(o ? o.handler || o.creator || '' : ME.name)}" placeholder="默认开单人"><datalist id="oHList">${handlerNames().map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
+        ${whs().length > 1 || (ME.allowedStores && ME.allowedStores.length) ? `<label class="field"><span>所属门店 / 仓库</span><select id="oStoreId">${ME.allowedStores?.length ? '' : '<option value="">未指定</option>'}${whs().map(w => `<option value="${esc(w.id)}" ${(o?.storeId || o?.wh || (ME.allowedStores?.[0] || '')) === w.id ? 'selected' : ''}>${esc(w.name)}${w.kind === 'store' ? '（门店）' : ''}</option>`).join('')}</select></label>` : ''}
+        ${kind === 'sales' ? `<label class="field"><span>客户订单号 / 外部单号（选填）</span><input id="oCustNo" maxlength="64" value="${esc(o ? o.customerOrderNo || '' : '')}" placeholder="如客户发来的 PO 单号，支持搜索与打印"></label>` : ''}
+        ${C.src ? `<label class="field"><span>默认退货原因</span><select id="oReason">${reasonOptions(kind,o?.returnReason?.reasonId)}</select></label><label class="field"><span>原因说明</span><input id="oReasonNote" value="${esc(o?.returnReason?.reasonNote || '')}"></label>` : ''}
+      </div>
+      <label class="field" style="margin-top:10px"><span>备注</span><textarea id="oRemark" rows="2">${esc(o ? o.remark : '')}</textarea></label>
+      ${kind === 'purchase' ? `<div style="margin-top:12px;padding:10px;border:1px solid var(--border);border-radius:10px;background:var(--panel)">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <b>审核方式</b>
+          <select class="select" id="poFlowMode" style="width:auto">
+            <option value="simple">普通单步审核（默认）</option>
+            <option value="flow">启用会签 / 签字流程</option>
+          </select>
+          <span class="sub-t" id="poFlowTip">支持多级签字、会签（全员同意）或或签（任一人同意）</span>
+          ${isAdmin() ? `<button type="button" class="btn sm" id="poFlowSaveDef" style="margin-left:auto;display:none" title="将当前节点保存为新建采购单的默认会签流程">设为默认流程</button>` : ''}
+        </div>
+        <div id="poFlowBox" style="display:none;margin-top:10px">
+          <div id="poFlowSteps" style="display:flex;flex-direction:column;gap:8px"></div>
+          <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button type="button" class="btn sm" id="poFlowAddStep">${ic('plus')}添加签字节点</button>
+            <span class="sub-t">抄送人（可选）：</span>
+            <div id="poFlowCc" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+          </div>
+        </div>
+      </div>` : ''}
+    </div>
+  </details></div>
   <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="oSave">保存${C.src ? '' : '订单'}</button>${kind==='sales'&&can('inv.out')&&(o?(o.status==='待发货'||(!orderApproveOn('sales')&&o.status==='待审核')):!orderApproveOn('sales'))?`<button class="btn primary" id="oSaveShip">${docApproveOn('out')?'保存并提交出库审核':'保存并发货'}</button>`:''}</div>`, 'xl');
   const tb = $('#oItems');
   const sub = it => orderLineAmount(it,$('#oTaxMode')?.value);
@@ -21931,7 +22062,45 @@ function uxOrderEnhance(kind,o,draft,draw,options){
   const footer=$('#modal .m-foot'),form=$('#modal .m-body'),actor=LS.get('token');options.kind=kind;
   if(['sales','purchase'].includes(kind)){
     const fields=[['paymentDays','账期（天）','number',o?.paymentDays??0],['dueDate','收付款到期日','date',o?.dueDate||''],...(kind==='purchase'?[['expectedDate','预计到货日','date',o?.expectedDate||''],['landedCost','运杂费（供应商收取、不抵扣；随商品入库资本化）','number',o?.landedCost||0],['landedMethod','分摊方式','text',o?.landedMethod||'amount']]:[]),...(kind==='sales'&&isAdmin()?[['creditOverrideReason','超信用额度授权理由（仅超额时填写）','text','']]:[])];
-    form.insertAdjacentHTML('beforeend','<div class="form-grid">'+fields.map(([k,l,t,v])=>`<label class="field"><span>${l}</span><input id="ux_${k}" type="${t}" value="${esc(v)}" ${t==='number'?'min="0" max="3650"':''}></label>`).join('')+'</div>');
+    const _uxTarget = $('#oFoldPayTaxBody') || form;
+    const _uxPayFields = fields.filter(([k]) => ['paymentDays','dueDate','creditOverrideReason'].includes(k));
+    const _uxLogFields = fields.filter(([k]) => ['expectedDate','landedCost','landedMethod'].includes(k));
+    if (_uxPayFields.length) _uxTarget.insertAdjacentHTML('beforeend','<div class="form-grid" style="margin-top:10px">'+_uxPayFields.map(([k,l,t,v])=>`<label class="field"><span>${l}</span><input id="ux_${k}" type="${t}" value="${esc(v)}" ${t==='number'?'min="0" max="3650"':''}></label>`).join('')+'</div>');
+    if (_uxLogFields.length) ($('#oFoldLogisticsBody') || form).insertAdjacentHTML('beforeend','<div class="form-grid" style="margin-top:10px">'+_uxLogFields.map(([k,l,t,v])=>`<label class="field"><span>${l}</span><input id="ux_${k}" type="${t}" value="${esc(v)}" ${t==='number'?'min="0" max="3650"':''}></label>`).join('')+'</div>');
+    const _syncFoldSums = () => {
+      const ls = $('#oFoldLogisticsSum'), ps = $('#oFoldPayTaxSum'), adv = $('#oFoldAdvSum');
+      if (ls) {
+        const parts = [];
+        if ($('#oAddress')?.value?.trim()) parts.push('已填地址');
+        if ((+$('#oShippingFee')?.value || 0) > 0) parts.push('运费 ' + (+$('#oShippingFee').value));
+        if ($('#oBatchId')?.value) parts.push('已选批次');
+        if ($('#oSupBatch')?.value?.trim()) parts.push('批号');
+        if ($('#ux_expectedDate')?.value) parts.push('预计 ' + $('#ux_expectedDate').value);
+        if ((+$('#ux_landedCost')?.value || 0) > 0) parts.push('运杂费 ' + (+$('#ux_landedCost').value));
+        ls.textContent = parts.join(' · ') || '默认';
+      }
+      if (ps) {
+        const parts = [];
+        const ir = $('#oInvReq')?.value;
+        if (ir && ir !== '需要开票') parts.push(ir);
+        if ((+$('#oDeposit')?.value || 0) > 0) parts.push('定金 ' + (+$('#oDeposit').value));
+        if ($('#oTaxMode')?.value === 'exclusive') parts.push('未税录入');
+        if ((+$('#ux_paymentDays')?.value || 0) > 0) parts.push('账期 ' + (+$('#ux_paymentDays').value) + '天');
+        if ($('#ux_dueDate')?.value) parts.push('到期 ' + $('#ux_dueDate').value);
+        ps.textContent = parts.join(' · ') || '默认';
+      }
+      if (adv) {
+        const parts = [];
+        if ($('#oHandler')?.value?.trim()) parts.push($('#oHandler').value.trim());
+        if ($('#oCustNo')?.value?.trim()) parts.push('客单号');
+        if ($('#oRemark')?.value?.trim()) parts.push('已填备注');
+        if ($('#poFlowMode')?.value === 'flow') parts.push('会签流程');
+        adv.textContent = parts.join(' · ') || '默认';
+      }
+    };
+    form.addEventListener('input', _syncFoldSums);
+    form.addEventListener('change', _syncFoldSums);
+    setTimeout(_syncFoldSums, 0);
     if(kind==='purchase'){const x=$('#ux_landedMethod'),sel=document.createElement('select');sel.id=x.id;sel.innerHTML=(o?.landedMethod==='per_leg'?'<option value="per_leg">按批次分段运费分摊</option>':'')+'<option value="amount">按商品金额分摊</option><option value="qty">按基本单位数量分摊</option><option value="line">按行独立运费（空运/船运互不串摊）</option><option value="volume_weight">按体积/重量取大分摊（船运推荐：1m³=1000kg）</option><option value="volume">按体积（CBM）分摊（无体积兼容重量）</option><option value="weight">按重量（kg）分摊</option>';sel.value=x.value||'amount';x.replaceWith(sel);$('#ux_landedCost').removeAttribute('max');$('#ux_landedCost').step='0.01';$('#ux_landedCost').oninput=()=>draw();}
     const partyChanged=()=>{const p=partyById(ORD[kind].party,$('#oParty').value);$('#ux_paymentDays').value=p?.paymentDays??0;$('#ux_dueDate').value='';if(kind==='sales'&&!o&&$('#oInvReq'))$('#oInvReq').value=p?.invoiceReq||'需要开票';};$('#oParty').addEventListener('change',partyChanged);if(!o)partyChanged();
   if(!o&&$('#oDate')&&$('#oSugNo')){const updSugNo=()=>{const k=options?.quote?'quotation':kind,defs={sales:['SO','sales'],purchase:['PO','purchases'],quotation:['QT','quotations'],salesReturn:['XT','salesReturns'],purchaseReturn:['CT','purchaseReturns']},[defP,col]=defs[k]||['SO','sales'],pfx=db.settings?.docPrefixes?.[k]||defP,ds=String($('#oDate').value||today()).replace(/-/g,'').slice(0,8);let mx=0;(db[col]||[]).forEach(x=>{const no=String(x.no||'');if(no.startsWith(pfx+ds)){const t=parseInt(no.slice((pfx+ds).length),10);if(Number.isFinite(t)&&t>mx)mx=t;}});$('#oSugNo').textContent=pfx+ds+String(mx+1).padStart(3,'0');};$('#oDate').addEventListener('change',updSugNo);}
@@ -22177,6 +22346,7 @@ function uxRenderHelpers(){
     if(current()==='settings'&&ui.setTab==='general')uxSettingsSections();
     if(current()==='purchaseRequests')uxRequestListFilters();
     if(['sales','purchase'].includes(current()))uxOrderTermColumns(current());
+    if (typeof uxEnhanceMobileToolbars === 'function') uxEnhanceMobileToolbars();
   }
   const modalHead=$('#modal .m-head');
   if(modalHead&&!modalHead.dataset.uxTools){
@@ -22198,6 +22368,55 @@ function uxRenderHelpers(){
   if(!$('#uxHelpTools')){
     const bar=$('.topbar')||$('#conn')?.parentElement;if(bar){const tools=document.createElement('span');tools.className='ops';tools.id='uxHelpTools';tools.innerHTML='<button class="btn sm" id="uxSearchButton">搜索</button><button class="btn sm" id="uxNotices">提示记录</button><button class="btn sm" id="uxKeyboard">快捷键</button>';bar.append(tools);$('#uxSearchButton').onclick=()=>uxSearchPrompt();$('#uxNotices').onclick=()=>uxOverlay('最近提示',uxNoticeHistory.map(x=>'<p>'+esc(x.at)+' '+esc(x.message)+'</p>').join('')||'<p>没有提示</p>');$('#uxKeyboard').onclick=()=>uxOverlay('快捷键','<p>Ctrl / Cmd + S：保存当前表单</p><p>Ctrl / Cmd + Shift + Enter：保存并打印</p><p>Alt + N：新建当前业务单据</p><p>Ctrl / Cmd + K：全局搜索</p><p>Esc：关闭当前弹窗（未保存会提示）</p>');}
   }
+}
+function uxEnhanceMobileToolbars(){
+  if (typeof window === 'undefined') return;
+  const isMob = window.innerWidth <= 560 || document.documentElement.classList.contains('mobile');
+  if (!isMob) return;
+  document.querySelectorAll('#view .toolbar').forEach(tb => {
+    const left = tb.querySelector('.tb-left');
+    if (!left || left.dataset.mobDrawer === '1') return;
+    const extras = [...left.children].filter(el => !el.classList.contains('search') && !el.matches('[data-act="scanDoc"]'));
+    if (!extras.length) return;
+    left.dataset.mobDrawer = '1';
+    left.classList.add('has-mob-drawer');
+    const drawer = document.createElement('div');
+    drawer.className = 'mob-filter-drawer';
+    const grid = document.createElement('div');
+    grid.className = 'mob-filter-grid';
+    extras.forEach(el => grid.append(el));
+    const foot = document.createElement('div');
+    foot.className = 'mob-filter-foot';
+    const clrBtn = document.createElement('button');
+    clrBtn.type = 'button'; clrBtn.className = 'btn sm'; clrBtn.textContent = '清空筛选';
+    const doneBtn = document.createElement('button');
+    doneBtn.type = 'button'; doneBtn.className = 'btn sm primary'; doneBtn.textContent = '完成';
+    foot.append(clrBtn, doneBtn);
+    drawer.append(grid, foot);
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button'; toggleBtn.className = 'btn mob-filter-btn';
+    const countActive = () => {
+      let n = 0;
+      grid.querySelectorAll('select,input').forEach(inp => { if (inp.classList.contains('ux-date-preset')) return; if (String(inp.value || '').trim()) n++; });
+      toggleBtn.textContent = n ? `筛选 (${n})` : '筛选';
+    };
+    toggleBtn.onclick = () => drawer.classList.toggle('open');
+    doneBtn.onclick = () => drawer.classList.remove('open');
+    clrBtn.onclick = () => {
+      grid.querySelectorAll('select,input').forEach(inp => {
+        if (!inp.value) return;
+        inp.value = '';
+        inp.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      countActive();
+    };
+    grid.addEventListener('change', countActive);
+    grid.addEventListener('input', countActive);
+    const search = left.querySelector('.search');
+    if (search) search.after(toggleBtn); else left.prepend(toggleBtn);
+    left.append(drawer);
+    countActive();
+  });
 }
 function uxSearchPrompt(){formModal({title:'全局搜索',fields:[{n:'q',l:'单号／商品／往来单位／合同／采购申请',req:1}],onSubmit:v=>globalSearch(v.q)});}
 function uxSettingsSections(){
