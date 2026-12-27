@@ -1039,7 +1039,7 @@ function fefoOrder(list, kind) {
   const ok = list.filter(b => !expired(b)).sort(fefo), bad = list.filter(expired).sort(fefo);
   return kind === '报损出库' ? [...bad, ...ok] : [...ok, ...bad];
 }
-function takeBatches(p, wh, qty, alloc, kind, prefer) {
+function takeBatches(p, wh, qty, alloc, kind, prefer, batchAlloc) {
   const out = [];
   if (alloc) {  // 冲回指定批次（作废入库单 / 调拨单）
     for (const a of alloc) {
@@ -1055,12 +1055,40 @@ function takeBatches(p, wh, qty, alloc, kind, prefer) {
   const allowExpiredSale = getMeta('settings', {}).allowExpiredBatchSale === true;
   const tToday = today();
   const available = batchesOf(p.id, wh);
+  if (Array.isArray(batchAlloc) && batchAlloc.length) {
+    let totalAlloc = 0;
+    const seen = new Set();
+    const resolved = batchAlloc.map(a => {
+      const bid = str(a && a.id, 64), aq = round4(Number(a && a.qty));
+      if (!bid || !(aq > 0)) fail(`「${p.name}」手动指定批号或数量不正确`);
+      if (seen.has(bid)) fail(`「${p.name}」手动指定批次存在重复选择`);
+      seen.add(bid);
+      const b = get('batches', bid) || fail(`「${p.name}」所选批次不存在，请重新选择`, 409);
+      if (b.productId !== p.id || b.wh !== wh) fail(`「${p.name}」所选批次不在当前仓库`, 409);
+      if (kind === '销售出库' && !allowExpiredSale && b.expDate && b.expDate < tToday) fail(`「${p.name}」批次 ${b.no} 已过期，不能销售出库`, 409);
+      if (round4(b.qty - aq) < 0) fail(`「${p.name}」批次 ${b.no} 可用数量不足（需 ${aq}，余 ${b.qty}）`, 409);
+      totalAlloc = round4(totalAlloc + aq);
+      return { b, aq };
+    });
+    if (Math.abs(totalAlloc - round4(qty)) > 1e-6) fail(`「${p.name}」手动分配批次合计（${totalAlloc}）与出库数量（${round4(qty)}）不一致`, 400);
+    for (const { b, aq } of resolved) {
+      b.qty = round4(b.qty - aq);
+      b.qty > 0.0000001 ? put('batches', b) : del('batches', b.id);
+      out.push({ id: b.id, no: b.no, prodDate: b.prodDate || '', expDate: b.expDate || '', qty: aq, ...(b.expDate && b.expDate < tToday ? { expired: true } : {}) });
+    }
+    return out;
+  }
   if (kind === '销售出库' && !allowExpiredSale && available.filter(b=>!b.expDate || b.expDate >= tToday).reduce((n,b)=>n+b.qty,0) + 1e-8 < qty) fail(`「${p.name}」未过期批次库存不足，不能销售出库`,409);
   if (kind === '销售出库' && !allowExpiredSale && prefer?.id && (get('batches',prefer.id)?.expDate||'9999-12-31') < tToday) fail('不能销售已过期批次',409);
   let left = qty;
-  // 手动指定批次：先从这个批次扣，不够的再按先到期先出补
+  // 手动指定批次：严格模式不足直接报错，否则先从该批次扣，不够再按先到期先出补
   if (prefer && prefer.id && left > 0) {
     const b = get('batches', prefer.id);
+    if (prefer.strict) {
+      if (!b || b.productId !== p.id || b.wh !== wh) fail(`「${p.name}」所选批次不在当前仓库或不存在`, 409);
+      if (kind === '销售出库' && !allowExpiredSale && b.expDate && b.expDate < tToday) fail(`「${p.name}」批次 ${b.no} 已过期，不能销售出库`, 409);
+      if (round4(b.qty - left) < 0) fail(`「${p.name}」批次 ${b.no} 可用数量不足（需 ${left}，余 ${b.qty}）`, 409);
+    }
     if (b && b.productId === p.id && b.wh === wh && b.qty > 0) {
       const n = round4(Math.min(left, b.qty));
       b.qty = round4(b.qty - n); left = round4(left - n);
@@ -1393,7 +1421,7 @@ function applyBinStockDelta(p, wh, qty, binInput, { allowNeg = false, binAlloc =
   for (const k of Object.keys(map)) if (Math.abs(+map[k] || 0) <= 1e-8) delete map[k];
   return { binId: key, binCode: binCodeOf(wh, key), binAlloc: allocs };
 }
-function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice, date, wh = DEFAULT_WH, storeId, bin, binId, binAlloc, batch, alloc, serials, undo, preferBatch, voided, centCost = false, allowNeg = false } = {}) {
+function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice, date, wh = DEFAULT_WH, storeId, bin, binId, binAlloc, batch, alloc, serials, undo, preferBatch, batchAlloc, voided, centCost = false, allowNeg = false } = {}) {
   qty = round4(qty);
   const warehouse=get('warehouses',wh);
   if(warehouse?.systemTransit && ctx.uxTransitId!==warehouse.transferId)fail('系统在途仓只能通过对应调拨处理',403);
@@ -1431,7 +1459,7 @@ function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice
   let used;
   if (p.batch && qty) {
     if (qty > 0) used = alloc ? alloc.map(a => addBatch(p, wh, a.qty, a, ref, date)) : [addBatch(p, wh, qty, batch, ref, date)];
-    else used = takeBatches(p, wh, -qty, alloc, kind, preferBatch);
+    else used = takeBatches(p, wh, -qty, alloc, kind, preferBatch, batchAlloc);
   }
   put('products', p);
   if (centCost) costCents ??= productionCents([[Math.abs(qty), unit]]);
@@ -2022,6 +2050,8 @@ function createOrderFulfillment(ctx, kind, o, b) {
     return { productId:p.id, sourceLine:sourceIndex, unit, qty:l.uqty || l.qty, ...(l.rate ? { rate:l.rate, uqty:l.uqty } : {}),
       ...(kind === 'sales' ? { sale:unitPrice } : { price:unitPrice }), note:'',
       ...(x.batchNo ? { batchNo:str(x.batchNo, 40), prodDate:isDate(x.prodDate) ? x.prodDate : '', expDate:isDate(x.expDate) ? x.expDate : '' } : {}),
+      ...(kind === 'sales' && x.preferBatch ? { preferBatch: x.preferBatch } : {}),
+      ...(kind === 'sales' && Array.isArray(x.batchAlloc) && x.batchAlloc.length ? { batchAlloc: x.batchAlloc } : {}),
       ...(Array.isArray(x.serials) && x.serials.length ? { serials:x.serials } : {}) };
   });
   validateSourceItems(o, kind, items.map(i => ({ ...i, qty:i.qty * (i.rate || 1) })), !!b.allowOver);
@@ -2952,9 +2982,16 @@ function orderAction(ctx, kind, id, action, noTx = false) {
           return;
         }
         const sn = lineSerials(b, p, i, k);
+        const retBatchOpt = kind === 'purchaseReturn' && p.batch ? (() => {
+          const bc = (b.batchChoices && typeof b.batchChoices === 'object' ? (b.batchChoices[k] || b.batchChoices[p.id]) : null) || (bi[p.id] && (bi[p.id].id || Array.isArray(bi[p.id].batchAlloc)) ? bi[p.id] : null);
+          if (!bc) return {};
+          if (Array.isArray(bc.batchAlloc) && bc.batchAlloc.length) return { batchAlloc: bc.batchAlloc };
+          if (bc.id) return { preferBatch: { id: str(bc.id, 64), strict: !!bc.strict } };
+          return {};
+        })() : {};
         const m = kind === 'salesReturn'
           ? moveStock(ctx, p, i.qty, '销售退货', o.no, pname, { price: i.cost != null ? i.cost : p.cost || 0, wh, batch: { no: o.no, ...(bi[p.id] || {}) }, serials: sn })
-          : moveStock(ctx, p, -i.qty, '采购退货', o.no, pname, { reversePrice: i.cost != null ? i.cost : undefined, wh, serials: sn });
+          : moveStock(ctx, p, -i.qty, '采购退货', o.no, pname, { reversePrice: i.cost != null ? i.cost : undefined, wh, serials: sn, ...retBatchOpt });
         i.cost = m.unit;
         if (m.alloc) i.batches = m.alloc;
     if (m.binAlloc && m.binAlloc.length) i.binAlloc = m.binAlloc;
@@ -3719,7 +3756,7 @@ function postStockDoc(ctx, o) {
   else if (ctx.productionOrderId) ctx.reservationOwner = { type: 'production', id: ctx.productionOrderId };
   if (o.dir === 'in' && o.bom) bomConsume(ctx, o);
   o.items.forEach(i => {
-    const m = moveStock(ctx, get('products', i.productId), o.dir === 'in' ? i.qty : -i.qty, o.type, o.no, i.note || o.party, { price: o.dir === 'in' ? i.price : undefined, date: o.date, wh: o.wh, storeId: o.storeId || o.wh, bin: i.bin, batch: i.batch, serials: i.serials, preferBatch: i.preferBatch, centCost: !!(o.productionOrderId||o.projectReturnOf) });
+    const m = moveStock(ctx, get('products', i.productId), o.dir === 'in' ? i.qty : -i.qty, o.type, o.no, i.note || o.party, { price: o.dir === 'in' ? i.price : undefined, date: o.date, wh: o.wh, storeId: o.storeId || o.wh, bin: i.bin, batch: i.batch, serials: i.serials, preferBatch: i.preferBatch, batchAlloc: i.batchAlloc, centCost: !!(o.productionOrderId||o.projectReturnOf) });
     if (o.productionOrderId||o.projectReturnOf) i.costCents = m.costCents;
     if (o.dir === 'out') { i.price = m.unit; if (i.rate) i.uprice = m.unit * i.rate; }
     if (o.dir === 'in' && m.layerId) i.layerId = m.layerId;
@@ -4079,14 +4116,50 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
       it.batch = { no: str(i.batchNo, 40), prodDate: isDate(i.prodDate) ? i.prodDate : '', expDate: isDate(i.expDate) ? i.expDate : '' };
       if (it.batch.expDate && it.batch.prodDate && it.batch.expDate < it.batch.prodDate) fail(`「${p.name}」有效期早于生产日期`);
     }
-    const preferId = i.preferBatch && typeof i.preferBatch === 'object' ? i.preferBatch.id : i.preferBatch;
-    if (dir === 'out' && p.batch && preferId) {
-      const bt = get('batches', str(preferId, 64)) || fail(`「${p.name}」所选批次不存在，请重新选择`);
-      if (bt.productId !== p.id || bt.wh !== wh) fail(`「${p.name}」所选批次不在当前仓库`);
-      it.preferBatch = { id: bt.id, no: bt.no, expDate: bt.expDate || '' };
+    if (dir === 'out' && p.batch && Array.isArray(i.batchAlloc) && i.batchAlloc.length) {
+      let tot = 0;
+      const seenB = new Set();
+      it.batchAlloc = i.batchAlloc.map(a => {
+        const bid = str(a && a.id, 64), aq = round4(Number(a && a.qty));
+        if (!bid || !(aq > 0)) fail(`「${p.name}」手动批号分配格式不正确`);
+        if (seenB.has(bid)) fail(`「${p.name}」同一行不能重复选择同一批次`);
+        seenB.add(bid);
+        const bt = get('batches', bid) || fail(`「${p.name}」所选批次不存在，请重新选择`, 409);
+        if (bt.productId !== p.id || bt.wh !== wh) fail(`「${p.name}」所选批次不在当前仓库`, 409);
+        if (round4(bt.qty - aq) < 0) fail(`「${p.name}」批次 ${bt.no} 可用数量不足（需 ${aq}，余 ${bt.qty}）`, 409);
+        tot = round4(tot + aq);
+        return { id: bt.id, no: bt.no, expDate: bt.expDate || '', qty: aq };
+      });
+      if (Math.abs(tot - round4(l.qty)) > 1e-6) fail(`「${p.name}」手动批号分配合计（${tot}）与出库数量（${round4(l.qty)}）不一致`);
+    } else {
+      const preferId = i.preferBatch && typeof i.preferBatch === 'object' ? i.preferBatch.id : i.preferBatch;
+      if (dir === 'out' && p.batch && preferId) {
+        const bt = get('batches', str(preferId, 64)) || fail(`「${p.name}」所选批次不存在，请重新选择`);
+        if (bt.productId !== p.id || bt.wh !== wh) fail(`「${p.name}」所选批次不在当前仓库`);
+        const strict = !!(i.preferBatch && typeof i.preferBatch === 'object' && i.preferBatch.strict);
+        if (strict && round4(bt.qty - l.qty) < 0) fail(`「${p.name}」批次 ${bt.no} 可用数量不足（需 ${l.qty}，余 ${bt.qty}）`, 409);
+        it.preferBatch = { id: bt.id, no: bt.no, expDate: bt.expDate || '', ...(strict ? { strict: true } : {}) };
+      }
     }
     return it;
   });
+  if (dir === 'out') {
+    const batchDemand = new Map();
+    for (const it of items) {
+      if (Array.isArray(it.batchAlloc)) {
+        for (const a of it.batchAlloc) batchDemand.set(a.id, round4((batchDemand.get(a.id) || 0) + a.qty));
+      } else if (it.preferBatch && it.preferBatch.strict && it.preferBatch.id) {
+        batchDemand.set(it.preferBatch.id, round4((batchDemand.get(it.preferBatch.id) || 0) + it.qty));
+      }
+    }
+    for (const [bid, reqQty] of batchDemand) {
+      const bt = get('batches', bid);
+      if (!bt || round4(bt.qty - reqQty) < 0) {
+        const prod = bt ? get('products', bt.productId) : null;
+        fail(`「${prod ? prod.name : bid}」批次 ${bt ? bt.no : bid} 本单累计需求 ${reqQty}，超出可用库存 ${bt ? bt.qty : 0}`, 409);
+      }
+    }
+  }
   if (!items.length) fail('请至少添加一个商品');
   let party = str(b.party, 100);
   if (srcOrder) {
@@ -12725,7 +12798,23 @@ route('PUT', '/api/settings', ctx => {
   }
   if (profChanged) changes.push('公司开票与合同签章资料已更新');
   if ('tiandituKey' in b) { s.tiandituKey = cleanTdtKey(b.tiandituKey); changes.push('天地图Key已更新'); }
-  if (Array.isArray(b.repairFaultChips)) { s.repairFaultChips = [...new Set(b.repairFaultChips.map(x => str(x, 40)).filter(Boolean))].slice(0, 40); changes.push('常用故障话术已更新'); }
+  if ('repairFaultChips' in b && Array.isArray(b.repairFaultChips)) { s.repairFaultChips = [...new Set(b.repairFaultChips.map(x => str(x, 40)).filter(Boolean))].slice(0, 40); changes.push('常用故障话术已更新'); }
+  if ('printHeaders' in b && Array.isArray(b.printHeaders)) {
+    const seenPh = new Set();
+    const cleanHeaders = [];
+    for (const h of b.printHeaders.slice(0, 20)) {
+      if (!h || typeof h !== 'object') continue;
+      const cn = str(h.companyName, 100);
+      if (!cn) continue;
+      const hid = str(h.id, 40) && /^[a-zA-Z0-9_-]{1,40}$/.test(str(h.id, 40)) ? str(h.id, 40) : ('ph' + uid().slice(0, 8));
+      if (seenPh.has(hid)) continue;
+      seenPh.add(hid);
+      const logo = typeof h.logo === 'string' && h.logo.length <= 180000 && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(h.logo) ? h.logo : '';
+      cleanHeaders.push({ id: hid, name: str(h.name, 40) || cn, companyName: cn, header: str(h.header, 300), shopAddress: str(h.shopAddress, 200), shopPhone: str(h.shopPhone, 80), ...(logo ? { logo } : {}) });
+    }
+    s.printHeaders = cleanHeaders;
+    changes.push(`打印公司抬头预设已更新（${cleanHeaders.length} 个）`);
+  }
   if (Array.isArray(b.repairServicePresets)) { s.repairServicePresets = b.repairServicePresets.filter(x => x && str(x.name, 60)).slice(0, 40).map(x => ({ name: str(x.name, 60), amount: round2(Math.max(0, Number(x.amount || 0))), warranty: str(x.warranty, 60), note: str(x.note, 120) })); changes.push('常用维修收费项已更新'); }
   if(b.agriApproval){if(typeof b.agriApproval.farm!=='boolean'||typeof b.agriApproval.grain!=='boolean')fail('农业粮食审批开关不正确');s.agriApproval={farm:b.agriApproval.farm,grain:b.agriApproval.grain};changes.push('农业粮食审批配置');}
   if (b.purchaseFlow && typeof b.purchaseFlow === 'object') { s.purchaseFlow = cleanPurchaseFlow(b.purchaseFlow); changes.push('采购单默认会签流程已更新'); }
@@ -13062,7 +13151,7 @@ function cleanTpl(t) {
       });
     }
   }
-  return { shopAddress: str(t.shopAddress, 200), shopPhone: str(t.shopPhone, 80), title: str(t.title, 20), header: str(t.header, 300), footer: str(t.footer, 300), signs: str(t.signs, 100),
+  return { companyName: str(t.companyName, 100), shopAddress: str(t.shopAddress, 200), shopPhone: str(t.shopPhone, 80), title: str(t.title, 20), header: str(t.header, 300), footer: str(t.footer, 300), signs: str(t.signs, 100),
     fontSize: Math.min(24, Math.max(7, size)), paper, paperW, pinCropLeft, marginTop, marginRight, marginBottom, marginLeft, font, boldBody, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, normalPageRows, repeatHeader, headerAlign, metaCols, compactHead, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes, upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
 }
 // Product categories use canonical slash-separated paths; no IDs or inventory migration.
@@ -19749,7 +19838,7 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
     const {sd,n}=repairLine(o,idx);
     const [pt] = o.parts.splice(idx, 1);o.removedParts=true;
     const p = get('products', pt.productId);
-    if (p) moveStock(ctx, p, pt.qty, '退料入库', o.no, o.deviceName, { price: pt.cost != null ? pt.cost : (p.cost || 0), wh: o.wh || DEFAULT_WH, ...(p.batch && pt.batches ? { alloc: pt.batches } : {}) });
+    if (p) moveStock(ctx, p, pt.qty, '退料入库', o.no, o.deviceName, { price: pt.cost != null ? pt.cost : (p.cost || 0), wh: o.wh || DEFAULT_WH, ...(p.batch && pt.batches ? { alloc: pt.batches } : {}), ...(pt.binAlloc && pt.binAlloc.length ? { binAlloc: pt.binAlloc } : {}) });
     if(sd){
       if(sd.items.length===1){
         Object.assign(sd,{status:'已作废',voidBy:ctx.user.name,voidAt:new Date().toISOString()});
@@ -19803,7 +19892,7 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
     changes.push(`领用配件 ${added.length} 项` + (autoPo ? `（缺料已生成采购单 ${autoPo.no}）` : ''));
   }
   const nextTotal = round2((o.partsTotal || 0) + (o.serviceTotal || 0) + (o.laborFee || 0) + (o.otherFee || 0));
-  if (nextTotal + 0.001 < (o.paid || 0)) fail(`工单已收款 ¥${(o.paid || 0).toFixed(2)}，修改后总额不能低于已收金额`);
+  if (nextTotal + 0.001 < (o.paid || 0)) fail(`工单已收款 ¥${(o.paid || 0).toFixed(2)}，修改后总额 ¥${nextTotal.toFixed(2)} 低于已收金额；请先登记维修退款 ¥${round2((o.paid || 0) - nextTotal).toFixed(2)} 后再退料或降价`, 409);
   o.totalAmount = nextTotal;
   o.commissionAmount = round2(nextTotal * (o.commissionPct || 0) / 100);
   o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: changes.length ? changes.join('；') : '更新工单', note: str(b.logNote, 200) || (b.diagnosis ? str(b.diagnosis, 80) : '') }].slice(-40);
@@ -19816,13 +19905,13 @@ route('DELETE', '/api/repairs/:id', ctx => tx(() => {
   if (!allParties(ctx) && o.creatorId !== ctx.user.id && (!o.customerId || !canSeeCustomer(get('customers',o.customerId),ctx))) fail('只能操作自己负责的维修工单',403);
   const canApproveDel = ctx.user.role === 'admin' || ctx.perms.has('inv.approve') || ctx.perms.has('settings');
   if (!canApproveDel) fail('删除维修工单需要管理员或审核权限', 403);
-  if ((o.paid || 0) > 0) fail('已有收款记录，无法删除');
+  if ((o.paid || 0) > 0) fail(`已有收款 ¥${(+o.paid || 0).toFixed(2)}，请先登记维修退款后再删除`, 409);
   if (o.status !== '已作废' && ((o.parts && o.parts.length) || o.stockDocId)) {
     const sd = o.stockDocId ? get('stockDocs', o.stockDocId) : null;
     if (!sd || sd.status !== '已作废') {
       for (const i of (o.parts || [])) {
         const p = get('products', i.productId);
-        if (p) moveStock(ctx, p, i.qty, '删除冲回', o.no, o.deviceName, { price: i.cost != null ? i.cost : (p.cost || 0), wh: o.wh || DEFAULT_WH, ...(p.batch && i.batches ? { alloc: i.batches } : {}), voided: true });
+        if (p) moveStock(ctx, p, i.qty, '删除冲回', o.no, o.deviceName, { price: i.cost != null ? i.cost : (p.cost || 0), wh: o.wh || DEFAULT_WH, ...(p.batch && i.batches ? { alloc: i.batches } : {}), ...(i.binAlloc && i.binAlloc.length ? { binAlloc: i.binAlloc } : {}), voided: true });
       }
       for(const issue of repairIssues(o))put('stockDocs',{...issue,status:'已作废',voidBy:ctx.user.name,voidAt:new Date().toISOString()});
     }
@@ -19882,12 +19971,78 @@ route('POST', '/api/repairs/:id/pay', ctx => tx(() => {
   o.version = (o.version || 0) + 1;
   put('repairOrders', o); audit(ctx, '维修工单收款', `${o.no} ¥${amount.toFixed(2)}`); return maskRepair(ctx, o);
 }), { perm: repairPerm });
+route('POST', '/api/repairs/:id/refund', ctx => tx(() => {
+  if (!ctx.perms.has('finance') && !ctx.perms.has('sales')) fail('退款需要财务或销售权限', 403);
+  const o = get('repairOrders', ctx.params.id) || fail('维修工单不存在', 404), b = ctx.body || {};
+  assertStoreAllowed(ctx, o.storeId || o.wh || DEFAULT_WH, '维修工单');
+  if (!canSeeRepairOrder(o, ctx)) fail('只能操作自己负责或同部门共享的维修工单', 403);
+  if (o.status === '已作废') fail('已作废维修工单不能退款');
+  if (b.version != null && (o.version || 0) !== b.version) fail('工单已被其他人修改，请刷新后重试', 409);
+  const paid = round2(+(o.paid || 0)), amount = round2(Number(b.amount));
+  if (!(paid > 0)) fail('该维修工单暂无可退收款', 409);
+  if (!(amount > 0) || amount > paid + 0.001) fail(`退款金额需在 0 ~ ${paid.toFixed(2)} 之间`);
+  const acct = pickAccount(b);
+  const note = str(b.note, 200) || `维修工单退款 · ${o.deviceName}`;
+  let returnNote = '';
+  if (b.removePartIndex != null && b.removePartIndex !== '') {
+    if (!ctx.perms.has('inv.out') && !ctx.perms.has('inv.void')) fail('退回已领配件需要出库或作废权限', 403);
+    if (b.partsVersion != null && b.partsVersion !== (o.partsVersion || 0)) fail('配件已变化，请重新打开维修工单核对明细', 409);
+    const idx = Number(b.removePartIndex);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= (o.parts || []).length) fail('配件行不存在');
+    const { sd, n } = repairLine(o, idx);
+    const [pt] = o.parts.splice(idx, 1);
+    o.removedParts = true;
+    o.partsVersion = (o.partsVersion || 0) + 1;
+    const p = get('products', pt.productId);
+    if (p) moveStock(ctx, p, pt.qty, '退料入库', o.no, o.deviceName, { price: pt.cost != null ? pt.cost : (p.cost || 0), wh: o.wh || DEFAULT_WH, ...(p.batch && pt.batches ? { alloc: pt.batches } : {}), ...(pt.binAlloc && pt.binAlloc.length ? { binAlloc: pt.binAlloc } : {}) });
+    if (sd) {
+      if (sd.items.length === 1) {
+        Object.assign(sd, { status: '已作废', voidBy: ctx.user.name, voidAt: new Date().toISOString() });
+        if (o.stockDocId === sd.id) {
+          o.stockDocId = o.parts.at(-1)?.issueId || '';
+          o.stockDocNo = get('stockDocs', o.stockDocId)?.no || '';
+        }
+      } else sd.items.splice(n, 1);
+      put('stockDocs', sd);
+    }
+    o.partsTotal = round2(o.parts.reduce((s, i) => s + i.amount, 0));
+    const nextTotal = round2((o.partsTotal || 0) + (o.serviceTotal || 0) + (o.laborFee || 0) + (o.otherFee || 0));
+    if (round2(paid - amount) > nextTotal + 0.001) fail(`退料后工单总额 ¥${nextTotal.toFixed(2)}，本次退款 ¥${amount.toFixed(2)} 不足以使已收款不高于总额（至少需退 ¥${round2(paid - nextTotal).toFixed(2)}）`, 409);
+    o.totalAmount = nextTotal;
+    o.commissionAmount = round2(nextTotal * (o.commissionPct || 0) / 100);
+    returnNote = `，并退回配件「${pt.name}」×${pt.qty}`;
+  }
+  o.paid = round2(Math.max(0, paid - amount));
+  const finRec = { id: uid(), date: isDate(b.date) ? b.date : today(), type: 'expense', category: '维修退款', amount, account: acct.id, method: acct.kind, ref: o.no, storeId: o.storeId || o.wh || DEFAULT_WH, note, operator: ctx.user.name };
+  put('finance', finRec);
+  o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `退款 ¥${amount.toFixed(2)}${returnNote}`, note: `${acct.name}${b.note ? ' · ' + str(b.note, 80) : ''}` }].slice(-40);
+  o.version = (o.version || 0) + 1;
+  put('repairOrders', o);
+  audit(ctx, '维修工单退款', `${o.no} ¥${amount.toFixed(2)}${returnNote}`);
+  return maskRepair(ctx, o);
+}), { perm: repairPerm });
+route('DELETE', '/api/repairs/:id/pays/:fid', ctx => tx(() => {
+  if (!ctx.perms.has('finance') && ctx.user.role !== 'admin') fail('撤销收款记录需要财务或管理员权限', 403);
+  const o = get('repairOrders', ctx.params.id) || fail('维修工单不存在', 404);
+  assertStoreAllowed(ctx, o.storeId || o.wh || DEFAULT_WH, '维修工单');
+  if (o.status === '已作废') fail('已作废维修工单不能撤销收款');
+  const f = get('finance', ctx.params.fid) || fail('收款记录不存在', 404);
+  if (f.ref !== o.no || f.category !== '维修收款' || f.type !== 'income') fail('该流水不是本工单的维修收款记录', 400);
+  const amt = round2(+(f.amount || 0));
+  o.paid = round2(Math.max(0, (+(o.paid || 0)) - amt));
+  del('finance', f.id);
+  o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `撤销收款 ¥${amt.toFixed(2)}`, note: str((ctx.body || {}).reason, 80) || '财务更正' }].slice(-40);
+  o.version = (o.version || 0) + 1;
+  put('repairOrders', o);
+  audit(ctx, '撤销维修收款', `${o.no} ¥${amt.toFixed(2)}`);
+  return maskRepair(ctx, o);
+}), { perm: repairPerm });
 route('POST', '/api/repairs/:id/void', ctx => tx(() => {
   const o = get('repairOrders', ctx.params.id) || fail('维修工单不存在', 404);
   assertStoreAllowed(ctx, o.storeId || o.wh || DEFAULT_WH, '维修工单');
   if (!allParties(ctx) && o.creatorId !== ctx.user.id && (!o.customerId || !canSeeCustomer(get('customers', o.customerId), ctx))) fail('只能操作自己负责的维修工单', 403);
   if (o.status === '已作废') fail('维修工单已作废');
-  if ((o.paid || 0) > 0) fail('已有收款记录，无法直接作废');
+  if ((o.paid || 0) > 0) fail(`已有收款 ¥${(+o.paid || 0).toFixed(2)}，请先登记维修退款后再作废`, 409);
   const sd = o.stockDocId ? get('stockDocs', o.stockDocId) : null;
   if (((o.parts && o.parts.length) || sd) && (!sd || sd.status !== '已作废')) {
     if (!ctx.perms.has('inv.void') && !ctx.perms.has('inv.out')) fail('作废含配件领料的维修工单需要库存出库或作废权限', 403);
