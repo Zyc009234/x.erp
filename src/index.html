@@ -1165,6 +1165,8 @@ const prefs = Object.assign({theme:'light', side:'dark', pageSize:10, language:'
 const NATIVE = window.XerpApp || null;  // 在 x.erp 安卓客户端里运行时，由客户端注入（扫码、保存文件、打印、切换服务器）
 const IS_MOBILE_EDITION = !!(NATIVE && typeof NATIVE.edition === 'function' && NATIVE.edition() === 'mobile') || /XerpMobile\//i.test(String(navigator.userAgent || '')) || new URLSearchParams(location.search).get('mobileApp') === '1';
 const isMobileEdition = () => IS_MOBILE_EDITION;
+const NATIVE_PLATFORM = (NATIVE && typeof NATIVE.platform === 'function') ? String(NATIVE.platform() || '').toLowerCase() : (/XerpHarmony\//i.test(String(navigator.userAgent || '')) ? 'harmony' : (NATIVE || /XerpAndroid\//i.test(String(navigator.userAgent || '')) ? 'android' : ''));
+const isHarmonyClient = () => NATIVE_PLATFORM === 'harmony';
 const _mobHomeScopeKey = () => { const co = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY?.code) ? PORTAL_COMPANY.code : 'default'; const uid0 = (typeof ME !== 'undefined' && ME?.id) ? ME.id : 'anon'; return co + '|' + uid0; };
 const _dashAllowed = () => (isAdmin() || can('dashboard')) && (!(db.settings?.modules) || (db.settings.modules || []).includes('dashboard') || (isAdmin() && !db.settings?.modules));
 const mobHomeMode = () => { const map = prefs.mobileHomeByUser; const scoped = map && typeof map === 'object' ? map[_mobHomeScopeKey()] : null; const m = scoped === 'classic' || scoped === 'grid' ? scoped : 'grid'; return m === 'classic' && _dashAllowed() ? 'classic' : 'grid'; };
@@ -2062,6 +2064,9 @@ function requestCloseModal() {
 }
 function closeModal() {
   if ($('#mask')?.dataset.locked === '1') return;
+  if (typeof _activeInvScanReq !== 'undefined' && _activeInvScanReq && typeof _cancelPendingScan === 'function') {
+    _cancelPendingScan(String(_activeInvScanReq.id));
+  }
   closePicker(); $('#mask').classList.remove('show'); const m = $('#modal'); m.style.width = ''; m.style.height = ''; m.innerHTML = '';
   document.body?.classList?.remove('mob-modal-open');
   syncScanFab();
@@ -5870,9 +5875,9 @@ function printFrame(title, body, paperKey, tpl, job) {
 // 打印一份完整的 HTML：浏览器里用隐藏 iframe；安卓客户端里交给系统打印
 function printHtml(title, html, job) {
   if(globalThis.XerpI18n){refreshI18nBusiness();title=globalThis.XerpI18n.text(title);html=globalThis.XerpI18n.translateHTML(html);}
-  if (NATIVE) return NATIVE.print(title, html);
+  if (NATIVE && typeof NATIVE.print === 'function') return NATIVE.print(title, html);
   // 手机浏览器：iOS 上新开窗口写 document 常常是空白页，改成在当前页面铺一层打印内容再调系统打印
-  if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) {
+  if (/iPhone|iPad|iPod|Android|Harmony|OpenHarmony/i.test(navigator.userAgent)) {
     let box = document.getElementById('printRoot');
     if (!box) { box = document.createElement('div'); box.id = 'printRoot'; document.body.appendChild(box); }
     const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -5929,7 +5934,7 @@ function bytesToBase64(data) {
   return btoa(bin);
 }
 function isAndroidWebView() {
-  return !!(NATIVE || /XerpAndroid|;\s*wv\)/i.test(String(navigator.userAgent || '')));
+  return !!((NATIVE && (typeof NATIVE.openFile === 'function' || typeof NATIVE.saveFile === 'function')) || /XerpAndroid|XerpHarmony|;\s*wv\)/i.test(String(navigator.userAgent || '')));
 }
 function openPdfBytes(name, mime, data) {
   const safeName = /\.pdf$/i.test(String(name || '')) ? String(name) : (String(name || 'attachment') + '.pdf');
@@ -5940,7 +5945,7 @@ function openPdfBytes(name, mime, data) {
   return saveFile(safeName, safeMime, data);
 }
 function saveFile(name, mime, data) {
-  if (NATIVE) {
+  if (NATIVE && typeof NATIVE.saveFile === 'function') {
     return NATIVE.saveFile(name, mime, bytesToBase64(data));
   }
   const a = document.createElement('a');
@@ -18238,6 +18243,11 @@ function openRepairCreateModal(intake = null) {
     if ($('#rpSnLookup')) $('#rpSnLookup').onclick = () => runSnLookup(true);
     if ($('#rpSnScan')) $('#rpSnScan').onclick = () => {
       if (typeof openCameraScan === 'function') openCameraScan(code => { if ($('#rpSn')) { $('#rpSn').value = code; runSnLookup(true); } });
+      else if (NATIVE && (typeof NATIVE.scanWithReq === 'function' || typeof NATIVE.scan === 'function')) {
+        if (!ME) return toast('请先登录', 'error');
+        pendingComboScan = { receive: code => { if ($('#rpSn')) { $('#rpSn').value = code; runSnLookup(true); } } };
+        _beginNativeScan();
+      }
       else if (NATIVE && typeof NATIVE.scanBarcode === 'function') { window._onNativeScan = code => { if ($('#rpSn')) { $('#rpSn').value = code; runSnLookup(true); } }; NATIVE.scanBarcode(); }
       else toast('请在手机 App 或支持摄像头的浏览器中使用扫码，或直接用扫码枪扫描', 'info');
     };
@@ -20795,7 +20805,9 @@ function pageSettings() {
     </div></div>
     <div class="card" data-set-scope="instance" style="margin-top:16px"><div class="card-head"><h3>版本更新</h3></div><div class="card-body">
       <div class="setting-row"><div class="sr-group"><b>当前版本</b><small>v${esc(st.version || '-')} · ${esc(platLabel)}</small></div><button class="btn" data-act="updateCheck" id="updCheck">${ic('refresh')}检查更新</button></div>
-      ${NATIVE ? `<div class="setting-row"><div class="sr-group"><b>安卓客户端</b><small>当前 v${esc(NATIVE.version ? NATIVE.version() : '')} · 下载后由系统确认安装</small></div><button class="btn" data-act="apkUpdate">${ic('download')}检查客户端更新</button></div>` : ''}
+      ${NATIVE ? (typeof isHarmonyClient === 'function' && isHarmonyClient()
+        ? `<div class="setting-row"><div class="sr-group"><b>鸿蒙客户端</b><small>当前 v${esc(NATIVE.version ? NATIVE.version() : '')} · 独立配置隔离，请通过华为应用市场或内测渠道更新</small></div><button class="btn" data-act="apkUpdate">${ic('refresh')}更新说明</button></div>`
+        : `<div class="setting-row"><div class="sr-group"><b>安卓客户端</b><small>当前 v${esc(NATIVE.version ? NATIVE.version() : '')} · 下载后由系统确认安装</small></div><button class="btn" data-act="apkUpdate">${ic('download')}检查客户端更新</button></div>`) : ''}
       <div id="updBox"><p class="sub-t">只检查版本、下载安装包，不会自动安装。下载前会再次向你确认，安装仍由你在应用中心或安装程序里完成。</p></div>
     </div></div>
     <div class="card" data-set-scope="instance" style="margin-top:16px"><div class="card-head"><h3>网络与公网 IPv6 访问</h3></div><div class="card-body">
@@ -24272,7 +24284,7 @@ const A = {
   mobTile: id => { const { core, ext } = mobGridCatalog(); const t = [...core, ...ext].find(x => x.id === id); if (t) t.run(); },
   mobScan: () => {
     if (!ME) return toast('请先登录', 'error');
-    if (NATIVE && typeof NATIVE.scan === 'function') { lastInput = null; pendingComboScan = null; _beginNativeScan(); return; }
+    if (NATIVE && (typeof NATIVE.scanWithReq === 'function' || typeof NATIVE.scan === 'function')) { lastInput = null; pendingComboScan = null; _beginNativeScan(); return; }
     const inp = $('#mobSearchIn');
     if (inp) { inp.focus(); toast('网页预览无相机扫码，请直接输入或用扫码枪录入条码/单号后回车', 'info'); }
   },
@@ -24936,7 +24948,7 @@ const A = {
   engPrint: id => engPrint(id),
   printBarcode: v => { const [no, sub] = split(v); printDocBarcode(no, sub); },
   scanDoc: () => {
-    if (NATIVE && typeof NATIVE.scanDocument === 'function') {
+    if (NATIVE && (typeof NATIVE.scanDocumentWithReq === 'function' || typeof NATIVE.scanDocument === 'function')) {
       if (!ME) return toast('请先登录', 'error');
       try { _beginNativeDocScan(); return; } catch {}
     }
@@ -25042,7 +25054,15 @@ const A = {
   payRedo: val => { const [kind, oid, fid] = split(val); const f = byId(db.finance, fid); confirmBox(`确定撤销这笔 ${f ? money(f.amount, financeCurrency(f)) : ''} 收款并立即重新选择账户收款吗？`, async () => { await api('DELETE', `/api/orders/${kind}/${oid}/pays/${fid}`); await reload(); render(); orderAct('pay', kind, oid); toast('原收款已撤销，请选择新账户重新收款'); }); },
   saveCostMethod: () => mutate('PUT', '/api/settings', {costMethod:$('#costMethod').value}, '成本核算口径已保存'),
   updateCheck: () => updateCheck(),
-  apkUpdate: () => { if (NATIVE && NATIVE.checkAppUpdate) NATIVE.checkAppUpdate(); else toast('请在安卓客户端里检查客户端更新', 'error'); },
+  apkUpdate: () => {
+    if (typeof isHarmonyClient === 'function' && isHarmonyClient()) {
+      if (NATIVE && typeof NATIVE.checkAppUpdate === 'function') NATIVE.checkAppUpdate();
+      else toast('鸿蒙客户端请通过华为应用市场或内测渠道更新', 'info');
+      return;
+    }
+    if (NATIVE && NATIVE.checkAppUpdate) NATIVE.checkAppUpdate();
+    else toast('请在安卓客户端里检查客户端更新', 'error');
+  },
   updateDownload: v => confirmBox(`确认下载 x.erp ${esc(v)} 安装包？<br><br>下载后不会自动安装；升级前请先导出备份。`, async () => {
     const box = $('#updBox'); if (box) box.innerHTML = '<p class="sub-t">正在下载并校验安装包…</p>';
     try {
@@ -25202,6 +25222,12 @@ if (NATIVE) {
     if (!rid) return;
     if (typeof _activeDocScanReq !== 'undefined' && _activeDocScanReq && String(_activeDocScanReq.id) === rid) {
       _activeDocScanReq = null;
+    }
+  };
+  window.__xerpInventoryScanEnd = session => {
+    const sid = session != null ? String(session).trim() : '';
+    if (typeof _activeInvScanReq !== 'undefined' && _activeInvScanReq && (!sid || String(_activeInvScanReq.id) === sid)) {
+      _activeInvScanReq = null;
     }
   };
   window.__xerpDocScan = (code, reqId) => {

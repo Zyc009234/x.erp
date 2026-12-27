@@ -1,0 +1,7 @@
+{
+  "name": "entry",
+  "version": "3.1.0",
+  "description": "x.erp HarmonyOS NEXT prototype entry module",
+  "main": "",
+  "dependencies": {}
+}
