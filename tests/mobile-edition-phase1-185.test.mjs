@@ -72,9 +72,9 @@ test('#185 Phase 1 mobile grid-home UI shell is strictly scoped to html.mobile-e
   }
 
   // Android back key returns to grid dashboard before double-back exit
-  assert.match(html, /if \(isMobileEdition\(\) && ME && current\(\) !== 'dashboard'\) \{ go\('dashboard'\); return true; \}/);
+  assert.match(html, /if \(isMobileEdition\(\) && ME && current\(\) !== 'dashboard'\) \{ guardDirtySettings\(\(/);
 
   // Restricted roles without dashboard KPI permission still access grid home launcher, cannot enter classic KPI view
   assert.match(html, /n\.id === 'dashboard' && typeof isMobileEdition === 'function' && isMobileEdition\(\) && mobHomeMode\(\) === 'grid'/);
-  assert.match(html, /if \(next === 'classic' && !isAdmin\(\) && !can\('dashboard'\)\) return toast/);
+  assert.match(html, /if \(next === 'classic' && !_dashAllowed\(\)\) return toast/);
 });

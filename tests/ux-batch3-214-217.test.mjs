@@ -20,7 +20,7 @@ test('UX-08 (#214): orderView renders parallel 3-status header, 5 grouped DOM pa
   for (const pane of ['items', 'fulfill', 'pay', 'files', 'flow']) {
     assert.ok(ov.includes(`data-ov-pane="${pane}"`), `missing pane ${pane}`);
   }
-  assert.ok(ov.includes('立即撤回预退款'));
+  assert.ok(ov.includes('ovPreRefTopAlert') && ov.includes('撤回此笔'));
   assert.ok(ov.includes('ov-prerefund-banner'));
   // Dynamic bindings preserved in DOM
   for (const id of ['poFreightBtn', 'poLcaBtn', 'soSignBtn', 'soInvBtn', 'poInvBtn', 'poImgIn', 'ordLinksBox']) {
@@ -43,7 +43,7 @@ test('UX-12 (#215): pageFinance has dynamic top-right button, hides g5 KPIs on i
   assert.ok(pf.includes('进项台账 ('));
   assert.ok(pf.includes('待开·待收订单 ('));
   assert.ok(pf.includes('id="invPendingBox"'));
-  assert.ok(pf.includes("if (subTab !== 'pending') mountList('invlist'"));
+  assert.ok(pf.includes("mountList(listKey") || pf.includes("mountList(invKey"));
   assert.ok(html.includes("invNewOut: () => invModal({ dir: 'out', status: '待开具' })"));
   assert.ok(html.includes("invNewIn: () => invModal({ dir: 'in', status: '待收票' })"));
 });
@@ -79,7 +79,7 @@ test('UX-13 (#217): pageSettings general tab uses single-column stack, search in
   assert.ok(fn.includes('id="uxSettingsSearch"'));
   assert.ok(fn.includes('仅本机'));
   assert.ok(fn.includes('当前公司'));
-  assert.ok(fn.includes('全局账套'));
+  assert.ok(fn.includes('本机服务实例') && fn.includes('当前公司账套'));
   assert.ok(!fn.includes("createElement('input')"), 'must not call createElement(input) to keep U27 mock compatible');
   assert.ok(!fn.includes("createElement('span')"), 'must not call createElement(span) to keep U27 mock compatible');
 });

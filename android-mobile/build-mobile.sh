@@ -159,4 +159,9 @@ APK="$DIST/xerp-mobile-$VERSION-android.apk"
 step "Signing & verifying"
 "$BT/apksigner" sign --ks "$KS" --ks-key-alias xerp-mobile --ks-pass "pass:$PW" --key-pass "pass:$PW" --out "$APK" "$B/aligned.apk"
 "$BT/apksigner" verify --verbose "$APK"
+BADGING="$("$BT/aapt2" dump badging "$APK" | head -n 5)"
+echo "$BADGING"
+grep -q "package: name='com.xerp.mobile'" <<< "$BADGING" || { echo "包名校验失败" >&2; exit 1; }
+grep -q "versionCode='$VERSION_CODE'" <<< "$BADGING" || { echo "versionCode 校验失败，期望 $VERSION_CODE" >&2; exit 1; }
+grep -q "versionName='$VERSION'" <<< "$BADGING" || { echo "versionName 校验失败，期望 $VERSION" >&2; exit 1; }
 step "Done: $APK ($(wc -c < "$APK" | tr -d ' ') bytes)"

@@ -89,4 +89,9 @@ $Apk = Join-Path $Dist "xerp-mobile-$Version-android.apk"
 Step 'Signing'
 Run (Join-Path $Bt 'apksigner.bat') sign --ks $Ks --ks-key-alias xerp-mobile --ks-pass "pass:$pw" --key-pass "pass:$pw" --out $Apk "$B\aligned.apk"
 Run (Join-Path $Bt 'apksigner.bat') verify $Apk
+$badging = (& (Join-Path $Bt 'aapt2.exe') dump badging $Apk | Select-Object -First 5) -join "`n"
+Write-Host $badging
+if ($badging -notmatch "package: name='com\.xerp\.mobile'") { throw "包名校验失败" }
+if ($badging -notmatch "versionCode='$VersionCode'") { throw "versionCode 校验失败，期望 $VersionCode" }
+if ($badging -notmatch "versionName='$Version'") { throw "versionName 校验失败，期望 $Version" }
 Step ("Done: $Apk ({0:N1} MB)" -f ((Get-Item $Apk).Length / 1MB))
