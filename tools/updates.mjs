@@ -17,8 +17,11 @@ const pkg = (file, kind) => {
   const buf = fs.readFileSync(f);
   return { version: ver, url: base + file, sha256: crypto.createHash('sha256').update(buf).digest('hex'), size: buf.length, file, kind };
 };
+const optPkg = (file, kind, extra = {}) => (fs.existsSync(path.join(ROOT, 'dist', file)) ? { ...pkg(file, kind), ...extra } : null);
 const notes = String(manifest.changelog || '').replace(/^.*?：/, '').split(/[；;]\s*/).map(s => s.replace(/^\d+）\s*/, '').trim()).filter(Boolean);
 const vp = ver.split('.').map(Number), versionCode = (vp[0] || 0) * 10000 + (vp[1] || 0) * 100 + (vp[2] || 0);
+const mobilePkg = optPkg(`xerp-mobile-${ver}-android.apk`, 'apk', { versionCode });
+const scannerPkg = optPkg(`xerp-scanner-${ver}-android.apk`, 'apk', { versionCode });
 const out = {
   schema: 1,
   latest: ver,
@@ -28,6 +31,8 @@ const out = {
     fnos: pkg(`xerp-${ver}.fpk`, 'fpk'),
     windows: pkg(`xerp-${ver}-windows-x64-setup.exe`, 'exe'),
     android: { ...pkg(`xerp-${ver}-android.apk`, 'apk'), versionCode },
+    ...(mobilePkg ? { androidMobile: mobilePkg } : {}),
+    ...(scannerPkg ? { scanner: scannerPkg } : {}),
     docker: { version: ver, kind: 'docker', image: `ghcr.io/zyc009234/xerp:${ver}`,
       offline: [base + `xerp-${ver}-docker-amd64.tar.gz`, base + `xerp-${ver}-docker-arm64.tar.gz`],
       note: '也可以下载离线包 docker load' }
