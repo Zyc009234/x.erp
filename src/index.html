@@ -6283,7 +6283,8 @@ function pageSummary() {
   $('#ssFrom').onchange = onDate; $('#ssTo').onchange = onDate;
   if ($('#ssWh')) $('#ssWh').onchange = e => { ui.ssWh = e.target.value; render(); };
 }
-function buildSsPrintBody(rows, { from = ui.ssFrom, to = ui.ssTo, wh = ui.ssWh || '', byTopCat = !!ui.ssByTopCat, mo = canMoney() } = {}) {
+const whScopeLabel = (wh, whKind) => wh ? whName(wh) : whKind === 'main' ? '仅主仓' : whKind === 'dept' ? '仅车间/部门仓' : '全部仓库';
+function buildSsPrintBody(rows, { from = ui.ssFrom, to = ui.ssTo, wh = ui.ssWh || '', whKind = (ui.ssWh ? 'all' : (ui.ssWhKind || 'all')), byTopCat = !!ui.ssByTopCat, mo = canMoney() } = {}) {
   const list = Array.isArray(rows) ? rows : [];
   const T = k => sum(list, r => +r[k] || 0);
   const c = (q, a) => `<td class="r">${q == null ? '—' : q}</td>${mo ? `<td class="r">${(+a || 0).toFixed(2)}</td>` : ''}`;
@@ -6307,7 +6308,7 @@ function buildSsPrintBody(rows, { from = ui.ssFrom, to = ui.ssTo, wh = ui.ssWh |
     ? list.map((r, n) => `<tr><td class="c">${n + 1}</td><td>${esc(r.p.sku)}</td><td>${esc(r.p.name)}</td><td>${esc(r.p.color || '')}</td><td>${esc(r.p.spec || '')}</td><td class="c">${esc(r.p.unit)}</td>${c(r.beginQ, r.beginA)}${c(r.inQ, r.inA)}${c(r.outQ, r.outA)}${c(r.endQ, r.endA)}</tr>`).join('')
     : `<tr><td colspan="${6 + (mo ? 8 : 4)}" class="c">暂无数据</td></tr>`;
   return `<div class="s-title"><h1>${esc(db.settings.company)}</h1><h2>收发存汇总表${byTopCat ? '（含大类归集）' : ''}</h2></div>
-  <div class="s-meta"><span>期间：${from} 至 ${to}</span>${multiWh() ? `<span>仓库：${wh ? esc(whName(wh)) : '全部仓库'}</span>` : ''}<span>共 ${list.length} 个商品</span></div>
+  <div class="s-meta"><span>期间：${from} 至 ${to}</span>${multiWh() ? `<span>仓库：${esc(whScopeLabel(wh, whKind))}</span>` : ''}<span>共 ${list.length} 个商品</span></div>
   ${catBlock}
   <table><thead><tr><th rowspan="${mo ? 2 : 1}" style="width:34px">序号</th><th rowspan="${mo ? 2 : 1}">商品编码</th><th rowspan="${mo ? 2 : 1}">商品名称</th><th rowspan="${mo ? 2 : 1}">颜色</th><th rowspan="${mo ? 2 : 1}">规格型号</th><th rowspan="${mo ? 2 : 1}" style="width:40px">单位</th>${h('期初结存')}${h('本期入库')}${h('本期出库')}${h('期末结存')}</tr>
   ${mo ? `<tr>${'<th>数量</th><th>金额</th>'.repeat(4)}</tr>` : ''}</thead>
@@ -6322,9 +6323,13 @@ function ssPrint() {
 function ledger(pid) {
   const p = byId(db.products, pid); if (!p) return;
   const from = ui.ssFrom || monthRange(0)[0], to = ui.ssTo || today(), mo = canMoney(), wh = ui.ssWh || '';
-  const r = stockSummary(from, to, wh).find(x => x.p.id === pid);
+  const whKind = wh ? 'all' : (ui.ssWhKind || 'all');
+  const whAllowedSet = !wh && whKind !== 'all'
+    ? new Set((db.warehouses || []).filter(w => whKind === 'dept' ? w.kind === 'dept' : w.kind !== 'dept').map(w => w.id))
+    : null;
+  const r = stockSummary(from, to, wh, whKind).find(x => x.p.id === pid);
   // 全部仓库视角下调拨只是换个地方放，不进明细账；期初库存已计入首行期初结存，不再重复计入本期入库
-  const logs = (logsByProduct()[pid] || []).filter(l => l.date >= from && l.date <= to && !isOpeningLog(l) && (wh ? logWh(l) === wh : !isTransferLog(l)));
+  const logs = (logsByProduct()[pid] || []).filter(l => l.date >= from && l.date <= to && !isOpeningLog(l) && (wh ? logWh(l) === wh : (whAllowedSet ? whAllowedSet.has(logWh(l)) : !isTransferLog(l))));
   let bal = r.beginQ;
   const rows = logs.map(l => {
     bal += l.qty;
@@ -6334,7 +6339,7 @@ function ledger(pid) {
       ${mo ? `<td class="num">${l.cost != null ? money(l.cost) : '-'}</td><td class="num">${l.costAfter != null ? money(l.costAfter) : '-'}</td>` : ''}<td class="sub-t">${esc(l.note || '')} ${esc(l.operator || '')}</td></tr>`;
   });
   openModal(`${modalHead('库存明细账 · ' + esc(p.name))}<div class="m-body" style="padding-top:12px">
-    <p class="sub-t" style="margin-bottom:10px">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''} · 期间 ${from} 至 ${to}${multiWh() ? ' · ' + (wh ? esc(whName(wh)) : '全部仓库') : ''}（在「收发存汇总」里修改期间${multiWh() ? '和仓库' : ''}）</p>
+    <p class="sub-t" style="margin-bottom:10px">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''} · 期间 ${from} 至 ${to}${multiWh() ? ' · ' + esc(whScopeLabel(wh, whKind)) : ''}（在「收发存汇总」里修改期间${multiWh() ? '和仓库' : ''}）</p>
     <div class="table-wrap"><table class="tbl compact"><thead><tr><th>日期</th><th>类型</th><th>单据</th><th class="num">入库</th><th class="num">出库</th><th class="num">结存</th>${mo ? '<th class="num">计价单价</th><th class="num">结存单位成本</th>' : ''}<th>摘要 / 操作人</th></tr></thead><tbody>
     <tr style="background:var(--panel2)"><td colspan="5"><b>期初结存</b></td><td class="num"><b>${r.beginQ}</b></td>${mo ? `<td></td><td class="num">${money(r.beginQ ? r.beginA / r.beginQ : 0)}</td>` : ''}<td></td></tr>
     ${rows.join('') || `<tr><td colspan="${mo ? 9 : 7}"><div class="empty">本期无收发</div></td></tr>`}
@@ -11925,7 +11930,7 @@ function pageOrders(base) {
       {t:'毛利', cls:'num', r:o => o.status === '已作废' ? '-' : `<b class="${orderGp(o) >= 0 ? 'pos' : 'neg'}">${money(orderGp(o))}</b>`, s:o => o.status === '已作废' ? 0 : orderGp(o)},
       {t:'毛利率', cls:'num', r:o => o.status === '已作废' || !orderTotal(o) ? '-' : orderGpRate(o).toFixed(1) + '%', s:o => o.status === '已作废' ? 0 : orderGpRate(o)}
     ] : []),
-    {t:'未结金额',cls:'num',r:o=>o.status==='已作废'?'-':money(unpaidOf(kind,o)),s:o=>unpaidOf(kind,o)},
+    {t:'未结金额',cls:'num',r:o=>(o._priceMasked || ((kind==='purchase'||kind==='purchaseReturn') && !(typeof canCost==='function'?canCost():true) && !can('finance')) || ((kind==='sales'||kind==='salesReturn') && !(typeof canSalePrice==='function'?canSalePrice():true) && !can('finance'))) ? '<span class="sub-t">无权限</span>' : (o.status==='已作废'?'-':money(unpaidOf(kind,o))),s:o=>o._priceMasked?0:unpaidOf(kind,o)},
     {t:C.payWord + '进度', r:o => { if (o._priceMasked || ((kind==='purchase'||kind==='purchaseReturn') && !(typeof canCost==='function'?canCost():true) && !can('finance')) || ((kind==='sales'||kind==='salesReturn') && !(typeof canSalePrice==='function'?canSalePrice():true) && !can('finance'))) return '<span class="sub-t">无权限</span>'; const t = orderTotal(o), pct = t ? (o[C.paidKey] || 0) / t * 100 : 0; return o.status === '已作废' ? '-' : `<div class="prog"><div class="bar"><i style="width:${pct}%"></i></div><small>${pct.toFixed(0)}%</small></div>`; }},
     {t:'状态', r:o => { const pl = kind === 'sales' ? o.purchaseLinkSummary : null; const plb = pl && pl.status === 'arrived_ready' ? ' <span class="badge green plain">已到货可发</span>' : pl && pl.status === 'partial_arrived' ? ` <span class="badge orange plain">部分到货 ${pl.arrivalPct}%</span>` : pl && pl.status === 'purchasing' ? ' <span class="badge blue plain">采购中</span>' : ''; const invReq = kind === 'sales' ? (o.invoiceReq || (byId(db.customers || [], o.customerId) || {}).invoiceReq || '') : ''; const irb = invReq === '不开票' ? ' <span class="badge gray plain">不开票</span>' : ['先票后款', '款后可开', '等通知开票'].includes(invReq) ? ` <span class="badge orange plain">${esc(invReq)}</span>` : ''; const pa = kind === 'purchase' && !['已作废', '已驳回'].includes(o.status) ? poArrivalStats(o) : null; const sm = kind === 'purchase' ? poShipModeText(o) : ''; const pab = pa ? `<div class="sub-t">种类 ${pa.arrivedKinds}/${pa.totalKinds} (${pa.kindPct}%) · 数量 ${pa.qtyPct}%${pa.overdue ? ' <span style="color:var(--red)">逾期</span>' : ''}</div>${sm ? `<div class="sub-t">${esc(sm)}</div>` : ''}` : ''; return badge(orderDisplayStatus(kind, o)) + irb + plb + pab; }},
     {t:'操作', r:o => `<div class="ops">${orderOps(kind, o)}</div>`}
@@ -12766,13 +12771,20 @@ function orderModal(kind, id, srcId0, options = {}) {
     };
     const onOrderErr = e => {
       if (e.status === 409 && e.data?.code === 'ORDER_VERSION_CONFLICT') { showOrderConflict(e); return true; }
+      if (e.status === 409 && (e.data?.code === 'CREDIT_OVERRIDE_REQUIRED' || /信用额度|超额理由/.test(String(e.message || '')))) {
+        const cr = $('#ux_creditOverrideReason');
+        const fold = cr?.closest?.('details.order-fold') || $('#oFoldPayTax');
+        if (fold) fold.open = true;
+        cr?.scrollIntoView?.({ block: 'nearest' });
+        cr?.focus?.();
+      }
       return false;
     };
     if(shipping){const shipItems=[...$$('[data-oship-qty]')].map(el=>{const k=+el.dataset.oshipQty,i=items[k];if(!i||i.productId!==el.dataset.oshipProduct)throw new Error('商品已变化，请重新打开本次发货');return {line:k,productId:i.productId,qty:+el.value,unit:i.unit,serials:snList($(`[data-oship-sn="${k}"]`)?.value||'')};}).filter(i=>i.qty>0);if(!shipItems.length)return toast('请填写本次发货数量','error');const payload={...body,id:o?.id,fulfillment:{wh:$('#oShipWh').value,items:shipItems}};const hash=JSON.stringify(payload);if(shipRequest?.hash!==hash)shipRequest={hash,key:safeUUID()};payload.idempotencyKey=shipRequest.key;$('#oSave').disabled=true;$('#oSaveShip').disabled=true;mutate('POST','/api/orders/sales/save-and-ship',payload,r=>r.lastStockDocStatus==='待审核'?'订单已保存，出库待审核':'订单已保存并发货',onOrderErr).then(r=>uxOrderSaved(r,kind,options)).finally(()=>{if($('#oSave'))$('#oSave').disabled=false;if($('#oSaveShip'))$('#oSaveShip').disabled=false;});return;}
     const b = $('#oSave'); b.disabled = true;
     const target=options.exchange?'/api/exchanges':options.quote ? '/api/quotations'+(options.quoteId?'/'+options.quoteId:'') : '/api/orders/'+kind+(id?'/'+id:'');
     const outgoing={...body,...(typeof uxOrderExtra==='function'?uxOrderExtra():{}),...(options.quote?{validUntil:$('#uxValidUntil').value,version:options.quoteVersion}: {})};
-    mutate((options.quote?!!options.quoteId:!!id)?'PUT':'POST', target, options.exchange?{...options.exchange,salePayload:outgoing}:outgoing, r => options.quote?'报价已保存：'+r.no:(id?'已更新：':'已创建：')+r.no, id && !options.quote && !options.exchange ? onOrderErr : null).then(async r=>{if(r&&typeof uxOrderSaved==='function')await uxOrderSaved(r,kind,options);})
+    mutate((options.quote?!!options.quoteId:!!id)?'PUT':'POST', target, options.exchange?{...options.exchange,salePayload:outgoing}:outgoing, r => options.quote?'报价已保存：'+r.no:(id?'已更新：':'已创建：')+r.no, !options.quote && !options.exchange ? onOrderErr : null).then(async r=>{if(r&&typeof uxOrderSaved==='function')await uxOrderSaved(r,kind,options);})
       .finally(() => { b.disabled = false; });
   };
   renderItems();
@@ -22503,12 +22515,17 @@ function uxOrderExtra(){
 }
 function uxOrderPayload(kind,draft){
   const val=id=>document.getElementById(id)?.value||'';
-  return {partyId:val('oParty'),date:val('oDate'),handler:val('oHandler'),storeId:val('oStoreId'),remark:val('oRemark'),address:val('oAddress'),...(kind==='sales'?{invoiceReq:val('oInvReq'),customerOrderNo:val('oCustNo'),deposit:val('oDeposit'),depositAccount:val('oDepAcct')}:{}),...(kind==='purchase'?{batchId:val('oBatchId'),supplierBatch:val('oSupBatch')}:{}),taxMode:val('oTaxMode'),shippingTaxRate:val('oFreightRate'),discount:Number(val('oDisc')||0),shippingFee:Number(val('oShippingFee')||0),...uxOrderExtra(),...(kind==='purchase'?draft.captureApproval?.()||{}:{}),
+  return {schemaVersion:2,partyId:val('oParty'),date:val('oDate'),handler:val('oHandler'),storeId:val('oStoreId'),remark:val('oRemark'),address:val('oAddress'),...(kind==='sales'?{invoiceReq:val('oInvReq'),customerOrderNo:val('oCustNo'),deposit:val('oDeposit'),depositAccount:val('oDepAcct')}:{}),...(kind==='purchase'?{batchId:val('oBatchId'),supplierBatch:val('oSupBatch')}:{}),taxMode:val('oTaxMode'),shippingTaxRate:val('oFreightRate'),discount:Number(val('oDisc')||0),shippingFee:Number(val('oShippingFee')||0),...uxOrderExtra(),...(kind==='purchase'?draft.captureApproval?.()||{}:{}),
     items:draft.items.filter(i=>i.productId || (kind==='purchase' && i.autoCreateProduct && i.productName)).map(i=>({...i,qty:Number(i.qty),emptyPrice:i.price==='',price:Number(i.price||0),lineDiscount:Number(i.lineDiscount||0)}))};
 }
 function uxSeed(kind,payload){
   const hadCredit = !!payload.creditOverrideReason;
-  return {...payload,creditOverrideReason:'',_hadCreditOverride:hadCredit,approval:payload.approvalSteps?{steps:structuredClone(payload.approvalSteps)}:undefined,[ORD[kind].partyKey]:payload.partyId,pricingVersion:payload.taxMode&&payload.taxMode!=='legacy'?1:undefined,
+  const _legacyMissing = [];
+  if (!payload.schemaVersion) {
+    if (kind === 'sales' && !payload.invoiceReq) _legacyMissing.push('开票要求');
+    if (!('storeId' in payload)) _legacyMissing.push('门店/仓库');
+  }
+  return {...payload,creditOverrideReason:'',_hadCreditOverride:hadCredit,_legacyMissing,approval:payload.approvalSteps?{steps:structuredClone(payload.approvalSteps)}:undefined,[ORD[kind].partyKey]:payload.partyId,pricingVersion:payload.taxMode&&payload.taxMode!=='legacy'?1:undefined,
     items:(payload.items||[]).map(i=>{
       const p=i.productId ? prodOf(i.productId) : null;
       const unit=p ? lineUnit(i,p) : i.unit, rate=p ? rateOf(p,unit) : 1;
@@ -22543,6 +22560,8 @@ function uxOrderEnhance(kind,o,draft,draw,options){
         if (ir && ir !== '需要开票') parts.push(ir);
         if ((+$('#oDeposit')?.value || 0) > 0) parts.push('定金 ' + (+$('#oDeposit').value));
         if ($('#oTaxMode')?.value === 'exclusive') parts.push('未税录入');
+        if ($('#oFreightRate')?.value !== '' && $('#oFreightRate')?.value != null) parts.push('运费税率 ' + $('#oFreightRate').value + '%');
+        if ($('#oStoreId')?.value && adv) { const stOpt = $('#oStoreId').selectedOptions?.[0]?.textContent; if (stOpt) parts.push('门店 ' + stOpt); }
         if ((+$('#ux_paymentDays')?.value || 0) > 0) parts.push('账期 ' + (+$('#ux_paymentDays').value) + '天');
         if ($('#ux_dueDate')?.value) parts.push('到期 ' + $('#ux_dueDate').value);
         if ($('#ux_creditOverrideReason')?.value?.trim()) parts.push('已填授权理由');
@@ -22594,7 +22613,12 @@ function uxOrderEnhance(kind,o,draft,draw,options){
     if (o) {
       if ($('#oFoldLogistics') && ($('#oAddress')?.value?.trim() || (+$('#oShippingFee')?.value || 0) > 0 || $('#oBatchId')?.value || $('#oSupBatch')?.value?.trim() || (+$('#ux_landedCost')?.value || 0) > 0 || $('#ux_expectedDate')?.value)) $('#oFoldLogistics').open = true;
       if ($('#oFoldPayTax') && (($('#oInvReq')?.value && $('#oInvReq').value !== '需要开票') || (+$('#oDeposit')?.value || 0) > 0 || (+$('#ux_paymentDays')?.value || 0) > 0 || $('#ux_dueDate')?.value)) $('#oFoldPayTax').open = true;
-      if ($('#oFoldAdv') && ($('#oCustNo')?.value?.trim() || $('#oRemark')?.value?.trim() || $('#poFlowMode')?.value === 'flow')) $('#oFoldAdv').open = true;
+      if ($('#oFoldAdv') && ($('#oCustNo')?.value?.trim() || $('#oRemark')?.value?.trim() || $('#oStoreId')?.value || $('#poFlowMode')?.value === 'flow')) $('#oFoldAdv').open = true;
+      if ($('#oFoldPayTax') && ($('#oTaxMode')?.value === 'exclusive' || ($('#oFreightRate')?.value || '') !== '' || (o._legacyMissing || []).includes('开票要求'))) $('#oFoldPayTax').open = true;
+      if (o._legacyMissing && o._legacyMissing.length) {
+        form.insertAdjacentHTML('afterbegin', `<div class="tip-line" style="margin-bottom:8px;background:var(--orange-soft,#fff7ed);border:1px solid var(--orange,#f59e0b)">历史草稿缺少部分字段（${esc(o._legacyMissing.join('、'))}），已标为待确认，请核对后再保存</div>`);
+        if (o._legacyMissing.includes('门店/仓库') && $('#oFoldAdv')) $('#oFoldAdv').open = true;
+      }
       setTimeout(_syncFoldSums, 0);
     }
   if(!o&&$('#oDate')&&$('#oSugNo')){const updSugNo=()=>{const k=options?.quote?'quotation':kind,defs={sales:['SO','sales'],purchase:['PO','purchases'],quotation:['QT','quotations'],salesReturn:['XT','salesReturns'],purchaseReturn:['CT','purchaseReturns']},[defP,col]=defs[k]||['SO','sales'],pfx=db.settings?.docPrefixes?.[k]||defP,ds=String(today()).replace(/-/g,'').slice(0,8);let mx=0;(db[col]||[]).forEach(x=>{const no=String(x.no||'');if(no.startsWith(pfx+ds)){const t=parseInt(no.slice((pfx+ds).length),10);if(Number.isFinite(t)&&t>mx)mx=t;}});$('#oSugNo').textContent=pfx+ds+String(mx+1).padStart(3,'0');};$('#oDate').addEventListener('change',updSugNo);}

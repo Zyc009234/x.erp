@@ -2404,7 +2404,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
     const shippingFee = kind === 'sales' ? ecMoney(b.shippingFee ?? oldSale?.shippingFee ?? 0, '运费') / 100 : 0;
     const deposit = kind === 'sales' ? round2(Math.max(0, Number(b.deposit ?? oldSale?.deposit ?? 0))) : 0;
     if (kind === 'sales' && deposit > orderTotal({ items, discount, shippingFee }) + 0.001) fail('已收定金不能超过订单总额');
-    const receiver = kind === 'sales' && b.receiver != null ? ecReceiver(b.receiver) : oldSale?.receiver;
+    const receiver = kind === 'sales' ? (b.receiver != null ? ecReceiver(b.receiver) : (oldSale && oldSale.customerId === party ? oldSale.receiver : undefined)) : undefined;
     const paymentLinks = Array.isArray(b.paymentLinks) ? b.paymentLinks.map(cleanPaymentMeta).filter(Boolean).slice(0, 12) : null;
     const poFlowRes = kind === 'purchase' && needOrderApprove('purchase') ? buildPurchaseApproval(b, !id) : null;
     const oldPurchase = kind === 'purchase' && id ? get('purchases', id) : null;
@@ -2444,6 +2444,15 @@ function saveOrder(ctx, kind, id, noTx = false) {
       const o = get(C.col, id) || fail('单据不存在', 404);
       if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能修改自己负责的单据', 403);
       const linkedDocs = kind === 'sales' || kind === 'purchase' ? list('stockDocs').filter(d => d.srcOrderId === id && ['正常', '待审核'].includes(d.status)) : [];
+      if (data[C.partyKey] !== o[C.partyKey]) {
+        const hasMoney = (Number(o[C.paidKey]) || 0) > 0.001 || (Number(o.deposit) || 0) > 0.001 || (Number(o.offset) || 0) > 0.001
+          || list('finance').some(f => f.ref === o.no);
+        const hasRet = !C.src && list(kind + 'Returns').some(r => r.srcId === o.id && r.status !== '已作废');
+        const hasInv = list('invoices').some(inv => inv.status !== '已作废' && invoiceOrderLinks(inv).some(l => l.orderKind === kind && l.orderId === o.id));
+        if (hasMoney || linkedDocs.length > 0 || hasRet || hasInv) {
+          fail(`该单据已有${[hasMoney ? '收付款/定金' : '', linkedDocs.length ? '出入库' : '', hasRet ? '退货' : '', hasInv ? '发票' : ''].filter(Boolean).join('、')}等关联记录，不允许直接更换${C.partyLabel}，请先冲销或作废重开`, 409);
+        }
+      }
       if(o.purchaseRequestSources && JSON.stringify(o.items.map(i=>[i.productId,i.qty]))!==JSON.stringify(items.map(i=>[i.productId,i.qty])))fail('申请来源采购不能直接修改数量，请作废后重新转单',409);
       if (linkedDocs.length) {
         if(kind==='sales' && list('salesReturns').some(r=>r.srcId===o.id && r.status!=='已作废') && (items.some((i,k)=>i.price!==o.items[k]?.price || (i.lineDiscount||0)!==(o.items[k]?.lineDiscount||0)) || discount!==(o.discount||0) || shippingFee!==(o.shippingFee||0))) fail('已有退货单，修改金额前请先处理关联退货',409);
@@ -22688,10 +22697,25 @@ function uxOrderTerms(ctx,kind,data,id) {
     exposure-=sum(list('salesReturns').filter(o=>o.customerId===party.id&&o.status==='已入库'),o=>Math.max(0,orderTotal(o)-(o.refunded||0)));
     exposure-=sum(list('partyPayments').filter(p=>p.partyType==='customer'&&p.partyId===party.id),p=>Math.max(0,p.amount-sum(p.appliedOrders||(p.appliedOrderId?[{amount:p.amount}]:[]),a=>a.amount)));
     const next=Math.max(0,orderTotal(data)-(old ? old.received||0 : data.deposit||0));
-    if(exposure+next>party.creditLimit+0.001&&(!old||next>Math.max(0,orderTotal(old)-(old.received||0))+0.001)) {
-      if(b.creditOverrideReason&&b.creditOverrideForParty&&b.creditOverrideForParty!==party.id)fail('超信用额度授权理由与当前客户不一致，请核对后重新填写',409);
-      if(ctx.user.role!=='admin'||!str(b.creditOverrideReason,200))fail(`客户信用额度 ${party.creditLimit} 元，本单后未结 ${round2(exposure+next)} 元，需管理员填写超额理由`,409);
-      out.creditOverrideReason=str(b.creditOverrideReason,200);audit(ctx,'超额赊销授权',party.name+' '+out.creditOverrideReason);
+    const sameParty = !!(old && old.customerId === party.id);
+    if(exposure+next>party.creditLimit+0.001&&(!sameParty||next>Math.max(0,orderTotal(old)-(old.received||0))+0.001)) {
+      const reasonStr = str(b.creditOverrideReason, 200);
+      const bindParty = str(b.creditOverrideForParty, 64);
+      if(!reasonStr || ctx.user.role!=='admin') {
+        const cErr = new Error(`客户信用额度 ${party.creditLimit} 元，本单后未结 ${round2(exposure+next)} 元，需管理员填写超额理由`);
+        cErr.status = 409;
+        cErr.extra = { code: 'CREDIT_OVERRIDE_REQUIRED', partyId: party.id };
+        throw cErr;
+      }
+      if(!bindParty || bindParty !== party.id) {
+        const cErr = new Error('超信用额度授权理由必须明确绑定当前目标客户，请核对后重新填写');
+        cErr.status = 409;
+        cErr.extra = { code: 'CREDIT_OVERRIDE_REQUIRED', partyId: party.id };
+        throw cErr;
+      }
+      out.creditOverrideReason=reasonStr;
+      out.creditOverrideForParty=party.id;
+      audit(ctx,'超额赊销授权',party.name+' '+out.creditOverrideReason);
     }
   }
   return out;
@@ -22717,7 +22741,25 @@ function uxDraft(ctx,id) {
   const o=get('orderDrafts',id)||fail('草稿不存在',404);
   if(o.creatorId!==ctx.user.id||!ctx.perms.has(o.kind))fail('无权访问该草稿',403);return o;
 }
-route('GET','/api/order-drafts',ctx=>list('orderDrafts').filter(o=>o.creatorId===ctx.user.id&&ctx.perms.has(o.kind)));
+function maskDraftPayload(ctx, o) {
+  if (!o || !o.payload) return o;
+  const hideCost = o.kind === 'purchase' && !seesCost(ctx.perms);
+  const hideSale = o.kind === 'sales' && !seesSalePrice(ctx.perms);
+  if (!hideCost && !hideSale) return o;
+  const p = { ...o.payload, _priceMasked: true };
+  if (hideCost) { delete p.landedCost; delete p.discount; }
+  if (Array.isArray(p.items)) {
+    p.items = p.items.map(it => {
+      if (!it || typeof it !== 'object') return it;
+      const copy = { ...it };
+      if (hideCost || hideSale) { delete copy.price; delete copy.lineDiscount; }
+      if (hideCost) { delete copy.freight; }
+      return copy;
+    });
+  }
+  return { ...o, payload: p, _priceMasked: true };
+}
+route('GET','/api/order-drafts',ctx=>list('orderDrafts').filter(o=>o.creatorId===ctx.user.id&&ctx.perms.has(o.kind)).map(o=>maskDraftPayload(ctx,o)));
 route('POST','/api/order-drafts',ctx=>tx(()=>{
   const b=ctx.body;if(!['sales','purchase'].includes(b.kind)||!ctx.perms.has(b.kind))fail('无权保存此类草稿',403);
   const id=str(b.id,64)||uid(),old=get('orderDrafts',id);if(old)uxDraft(ctx,id);else if(b.version!=null)fail('草稿已删除，请另存新草稿',409);uxVersion(old,b);
