@@ -48,16 +48,16 @@ test('Dot R3 — 2/4 B01: classic & mobile Android bridge & ScanActivity carry u
   for (const v of variants) {
     checkJavaBalance(v.main, `${v.name} MainActivity.java`);
     checkJavaBalance(v.scan, `${v.name} ScanActivity.java`);
-    // Bridge contract
-    assert.match(v.main, /@JavascriptInterface public void scan\(String reqId\)/, `${v.name}: scan(reqId) required`);
-    assert.match(v.main, /@JavascriptInterface public void scanDocument\(String reqId\)/, `${v.name}: scanDocument(reqId) required`);
-    assert.match(v.main, /@JavascriptInterface public void cancelScan\(\)/, `${v.name}: cancelScan() required`);
+    // Bridge v2 contract (zero @JavascriptInterface overloading)
+    assert.match(v.main, /@JavascriptInterface public int scanBridgeVersion\(\) \{ return 2; \}/, `${v.name}: scanBridgeVersion() == 2 required`);
+    assert.match(v.main, /@JavascriptInterface public void scanWithReq\(String reqId\)/, `${v.name}: scanWithReq(reqId) required`);
+    assert.match(v.main, /@JavascriptInterface public void scanDocumentWithReq\(String reqId\)/, `${v.name}: scanDocumentWithReq(reqId) required`);
     assert.match(v.main, /@JavascriptInterface public void cancelScan\(String reqId\)/, `${v.name}: cancelScan(reqId) required`);
     assert.match(v.main, /REQ_INVENTORY_SCAN/, `${v.name}: inventory scan must use distinct request code`);
     assert.match(v.main, /myGen != scanGen \|\| !sess\.equals\(activeInventorySession\)/, `${v.name}: inventory receiver must reject cancelled/stale session`);
-    // No unvalidated no-arg scan() / scanDocument() bypass left in Bridge
-    assert.doesNotMatch(v.main, /@JavascriptInterface public void scan\(\)\s*\{/, `${v.name}: unvalidated scan() must be removed`);
-    assert.doesNotMatch(v.main, /@JavascriptInterface public void scanDocument\(\)\s*\{/, `${v.name}: unvalidated scanDocument() must be removed`);
+    // Legacy 0-arg scan()/scanDocument() must strictly route through session-guarded startLegacyCompatibleScan
+    assert.match(v.main, /@JavascriptInterface public void scan\(\)\s*\{\s*startLegacyCompatibleScan\(false\);/, `${v.name}: scan() must use legacy session guard`);
+    assert.match(v.main, /@JavascriptInterface public void scanDocument\(\)\s*\{\s*startLegacyCompatibleScan\(true\);/, `${v.name}: scanDocument() must use legacy session guard`);
     // onActivityResult strict reqId matching & cancel callback
     assert.match(v.main, /if \(returnedId == null \|\| !returnedId\.equals\(currentId\)\) return;/, `${v.name}: mismatched result must drop without clearing active id`);
     assert.match(v.main, /window\.__xerpScanResult&&window\.__xerpScanResult\(/, `${v.name}: scan result callback`);

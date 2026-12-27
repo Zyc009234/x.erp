@@ -64,7 +64,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
- * x.erp 安卓客户端：用 WebView 打开局域网里的 x.erp 服务端，并给页面提供手机能力
+ * x.erp 移动版：独立包名 com.xerp.mobile，与原安卓客户端同机共存，默认进入宫格首页与底部五栏，并给页面提供手机能力
  * （扫码、保存导出文件、选择导入文件、打印）。页面通过 window.XerpApp 调用这些能力。
  */
 public class MainActivity extends Activity {
@@ -97,7 +97,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        prefs = getSharedPreferences("xerp", MODE_PRIVATE);
+        prefs = getSharedPreferences("xerp_mobile", MODE_PRIVATE);
         server = prefs.getString("server", "");
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
@@ -123,6 +123,7 @@ public class MainActivity extends Activity {
     /* ---------- 连接：先显示「正在连接」页（随时可以更换服务器），5 秒探测服务端，通了再打开；打开超过 15 秒也提示 ---------- */
     private void connect() {
         invalidateAllNativeScans();
+        legacyServerScanWarned = false;
         int seq = ++connSeq;
         String url = server;
         showConnecting();
@@ -173,8 +174,8 @@ public class MainActivity extends Activity {
             b.setText("更换服务器");
             b.setTextSize(16);
             b.setAllCaps(false);
-            b.setTextColor(0xFF4F46E5);
-            b.setBackgroundColor(0xFFEEF2FF);
+            b.setTextColor(0xFF0D9488);
+            b.setBackgroundColor(0xFFF0FDFA);
             b.setOnClickListener(v -> askServer(false));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(280), dp(48));
             lp.topMargin = dp(32);
@@ -226,7 +227,7 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setTextZoom(100);
         s.setAllowFileAccess(false);
-        s.setUserAgentString(s.getUserAgentString() + " XerpAndroid/" + VERSION);
+        s.setUserAgentString(s.getUserAgentString() + " XerpMobile/" + VERSION + " XerpAndroid/" + VERSION);
         web.addJavascriptInterface(new Bridge(), "XerpApp");
         web.setWebViewClient(new WebViewClient() {
             @Override
@@ -333,9 +334,9 @@ public class MainActivity extends Activity {
     public void onBackPressed() { handleBack(); }
 
     private void handleBack() {
-        web.evaluateJavascript("(window.__xerpBack&&window.__xerpBack())?1:0", r -> {
+        web.evaluateJavascript("(window.__xerpBackAction?window.__xerpBackAction():((window.__xerpBack&&window.__xerpBack())?1:0))", r -> {
             if ("1".equals(r)) return;
-            if (web.canGoBack()) { web.goBack(); return; }
+            if (!"2".equals(r) && web.canGoBack()) { web.goBack(); return; }
             long now = System.currentTimeMillis();
             if (now - lastBack < 2000) finish();
             else { lastBack = now; toast("再按一次退出"); }
@@ -420,7 +421,7 @@ public class MainActivity extends Activity {
         box.addView(tip);
         box.addView(in);
         AlertDialog d = new AlertDialog.Builder(this)
-                .setTitle(first ? "连接 x.erp 服务器" : "切换服务器")
+                .setTitle(first ? "连接 x.erp 服务器（移动版）" : "切换服务器（移动版）")
                 .setView(box)
                 .setPositiveButton("连接", null)
                 .setNeutralButton("自动查找", null)
@@ -549,8 +550,8 @@ public class MainActivity extends Activity {
         String html = "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'><meta charset='utf-8'>"
                 + "<style>body{font-family:sans-serif;padding:48px 24px;text-align:center;color:#1f2937}h2{margin:12px 0}p{color:#6b7280;line-height:1.6}"
                 + "button{display:block;width:100%;max-width:320px;margin:12px auto;height:46px;border:0;border-radius:10px;font-size:16px}"
-                + ".a{background:#4f46e5;color:#fff}.b{background:#eef2ff;color:#4f46e5}</style></head><body>"
-                + "<div style='font-size:48px'>📡</div><h2>连不上 x.erp 服务器</h2><p>" + escape(server) + "<br>" + escape(why) + "</p>"
+                + ".a{background:#0d9488;color:#fff}.b{background:#f0fdfa;color:#0d9488}</style></head><body>"
+                + "<div style='font-size:48px'>📡</div><h2>连不上 x.erp 服务器（移动版）</h2><p>" + escape(server) + "<br>" + escape(why) + "</p>"
                 + "<p>请确认手机连着店里 / 公司的 Wi-Fi，服务器已开机。</p>"
                 + "<button class='a' onclick='XerpApp.retry()'>重试</button><button class='b' onclick='XerpApp.changeServer()'>更换服务器</button></body></html>";
         web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
@@ -574,13 +575,13 @@ public class MainActivity extends Activity {
                 c = (HttpURLConnection) new URL(UPDATE_MANIFEST).openConnection();
                 c.setConnectTimeout(8000);
                 c.setReadTimeout(8000);
-                c.setRequestProperty("User-Agent", "x.erp/" + VERSION);
+                c.setRequestProperty("User-Agent", "x.erp-mobile/" + VERSION);
                 int code = c.getResponseCode();
                 if (code != 200) throw new Exception("HTTP " + code);
                 JSONObject j = new JSONObject(readText(c.getInputStream()));
                 JSONObject pkgs = j.optJSONObject("packages");
-                JSONObject p = pkgs == null ? null : pkgs.optJSONObject("android");
-                if (p == null) throw new Exception("更新清单里没有安卓版本");
+                JSONObject p = pkgs == null ? null : pkgs.optJSONObject("androidMobile");
+                if (p == null) throw new Exception("更新清单里暂未发布移动版独立更新");
                 String latest = p.optString("version", "");
                 int latestCode = p.optInt("versionCode", 0);
                 boolean newer = latestCode > 0 ? latestCode > versionCode : compareVersion(latest, VERSION) > 0;
@@ -634,9 +635,9 @@ public class MainActivity extends Activity {
         if (base == null) base = getFilesDir();
         File dir = new File(base, "updates");
         if (!dir.exists() && !dir.mkdirs()) { toast("无法创建下载目录"); return; }
-        File file = new File(dir, "xerp-" + version + ".apk");
+        File file = new File(dir, "xerp-mobile-" + version + ".apk");
         ProgressDialog pd = new ProgressDialog(this);
-        pd.setTitle("下载 x.erp " + version);
+        pd.setTitle("下载 x.erp 移动版 " + version);
         pd.setMessage("准备下载…");
         pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
         pd.setMax(100);
@@ -648,7 +649,7 @@ public class MainActivity extends Activity {
                 c = (HttpURLConnection) new URL(url).openConnection();
                 c.setConnectTimeout(10000);
                 c.setReadTimeout(30000);
-                c.setRequestProperty("User-Agent", "x.erp/" + VERSION);
+                c.setRequestProperty("User-Agent", "x.erp-mobile/" + VERSION);
                 int code = c.getResponseCode();
                 if (code != 200) throw new Exception("HTTP " + code);
                 long total = c.getContentLengthLong();
@@ -699,14 +700,14 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
             pendingInstall = file;
             prefs.edit().putString("pendingApk", file.getAbsolutePath()).apply();
-            toast("请允许 x.erp 安装未知应用，返回后会继续安装");
+            toast("请允许 x.erp 移动版 安装未知应用，返回后会继续安装");
             try { startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()))); }
             catch (Exception e) { toast("请在系统设置里允许安装未知应用"); }
             return;
         }
         pendingInstall = null;
         prefs.edit().remove("pendingApk").apply();
-        Uri uri = Uri.parse("content://com.xerp.client.updates/" + Uri.encode(file.getName()));
+        Uri uri = Uri.parse("content://com.xerp.mobile.updates/" + Uri.encode(file.getName()));
         Intent i = new Intent(Intent.ACTION_VIEW);
         i.setDataAndType(uri, "application/vnd.android.package-archive");
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -736,46 +737,120 @@ public class MainActivity extends Activity {
     private boolean inventoryScanOpen;
     private String activeScanReqId;
     private String activeDocScanReqId;
+    private String activeScanLegacySnap;
+    private String activeDocLegacySnap;
     private String activeInventorySession;
+    private boolean legacyServerScanWarned;
     private long scanGen;
 
     private void invalidateAllNativeScans() {
         scanGen++;
         activeScanReqId = null;
         activeDocScanReqId = null;
+        activeScanLegacySnap = null;
+        activeDocLegacySnap = null;
         activeInventorySession = null;
         inventoryScanOpen = false;
+    }
+
+    private static String decodeJsString(String raw) {
+        if (raw == null || "null".equals(raw)) return "";
+        try {
+            Object v = new org.json.JSONTokener(raw).nextValue();
+            return v instanceof String ? (String) v : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static final String LEGACY_SESSION_EXPR =
+            "JSON.stringify(["
+            + "String((typeof ME!=='undefined'&&ME&&(ME.id||ME.username))||''),"
+            + "String((typeof LS!=='undefined'&&LS&&typeof LS.get==='function'&&LS.get('token'))||(typeof localStorage!=='undefined'&&localStorage?localStorage.getItem('erp_token'):'')||''),"
+            + "String((typeof PORTAL_COMPANY!=='undefined'&&PORTAL_COMPANY&&PORTAL_COMPANY.code)||''),"
+            + "String(location.origin||'')"
+            + "])";
+
+    private static final String LEGACY_SESSION_PROBE_JS =
+            "(function(){try{"
+            + "if(typeof _beginNativeScan==='function'||typeof _hasReqIdScanBridge==='function')return 'V2';"
+            + "var me=(typeof ME!=='undefined'&&ME)?ME:null;"
+            + "if(!me||!(me.id||me.username))return 'NO_AUTH';"
+            + "return 'OK:'+" + LEGACY_SESSION_EXPR + ";"
+            + "}catch(e){return 'ERR';}})()";
+
+    private void startLegacyCompatibleScan(final boolean isDoc) {
+        ui.post(() -> {
+            if (web == null || isDestroyed() || isFinishing()) return;
+            final long probeGen = ++scanGen;
+            web.evaluateJavascript(LEGACY_SESSION_PROBE_JS, raw -> {
+                if (isDestroyed() || isFinishing() || probeGen != scanGen) return;
+                String res = decodeJsString(raw);
+                if ("V2".equals(res)) {
+                    return;
+                }
+                if ("NO_AUTH".equals(res)) {
+                    toast("请先登录");
+                    return;
+                }
+                if (!res.startsWith("OK:")) {
+                    toast("当前服务端版本较旧且状态无法校验，请升级服务端或手动输入条码/单号");
+                    return;
+                }
+                String snap = res.substring(3);
+                String rid = (isDoc ? "legacy_doc_" : "legacy_scan_") + (++scanGen);
+                if (isDoc) {
+                    activeDocScanReqId = rid;
+                    activeDocLegacySnap = snap;
+                } else {
+                    activeScanReqId = rid;
+                    activeScanLegacySnap = snap;
+                }
+                if (!legacyServerScanWarned) {
+                    legacyServerScanWarned = true;
+                    toast("服务端版本较旧，已启用会话隔离兼容扫码；建议尽快升级服务端");
+                }
+                startActivityForResult(new Intent(MainActivity.this, ScanActivity.class)
+                        .putExtra("scanReqId", rid), isDoc ? REQ_DOC_SCAN : REQ_SCAN);
+            });
+        });
     }
 
     class Bridge {
         @JavascriptInterface public String version() { return VERSION; }
         @JavascriptInterface public String server() { return server; }
+        @JavascriptInterface public int scanBridgeVersion() { return 2; }
         @JavascriptInterface public void checkAppUpdate() { runUpdateCheck(true); }
 
-        @JavascriptInterface public void scanDocument(String reqId) {
+        @JavascriptInterface public void scanDocumentWithReq(String reqId) {
             final String rid = reqId == null ? "" : reqId.trim();
             if (rid.isEmpty()) return;
             ui.post(() -> {
                 activeDocScanReqId = rid;
+                activeDocLegacySnap = null;
                 scanGen++;
                 startActivityForResult(new Intent(MainActivity.this, ScanActivity.class)
                         .putExtra("scanReqId", rid), REQ_DOC_SCAN);
             });
         }
-        @JavascriptInterface public void scan(String reqId) {
+        @JavascriptInterface public void scanWithReq(String reqId) {
             final String rid = reqId == null ? "" : reqId.trim();
             if (rid.isEmpty()) return;
             ui.post(() -> {
                 activeScanReqId = rid;
+                activeScanLegacySnap = null;
                 scanGen++;
                 startActivityForResult(new Intent(MainActivity.this, ScanActivity.class)
                         .putExtra("scanReqId", rid), REQ_SCAN);
             });
         }
-
-        @JavascriptInterface public void cancelScan() {
-            cancelScan("");
+        @JavascriptInterface public void scanDocument() {
+            startLegacyCompatibleScan(true);
         }
+        @JavascriptInterface public void scan() {
+            startLegacyCompatibleScan(false);
+        }
+
         @JavascriptInterface public void cancelScan(String reqId) {
             final String rid = reqId == null ? "" : reqId.trim();
             ui.post(() -> {
@@ -783,12 +858,20 @@ public class MainActivity extends Activity {
                 if (rid.isEmpty()) {
                     activeScanReqId = null;
                     activeDocScanReqId = null;
+                    activeScanLegacySnap = null;
+                    activeDocLegacySnap = null;
                     activeInventorySession = null;
                     inventoryScanOpen = false;
                     return;
                 }
-                if (rid.equals(activeScanReqId)) activeScanReqId = null;
-                if (rid.equals(activeDocScanReqId)) activeDocScanReqId = null;
+                if (rid.equals(activeScanReqId)) {
+                    activeScanReqId = null;
+                    activeScanLegacySnap = null;
+                }
+                if (rid.equals(activeDocScanReqId)) {
+                    activeDocScanReqId = null;
+                    activeDocLegacySnap = null;
+                }
                 if (rid.equals(activeInventorySession)) {
                     activeInventorySession = null;
                     inventoryScanOpen = false;
@@ -972,9 +1055,29 @@ public class MainActivity extends Activity {
         if (req == REQ_DOC_SCAN) {
             final String returnedId = data != null ? data.getStringExtra("scanReqId") : null;
             final String currentId = activeDocScanReqId;
+            final String legacySnap = activeDocLegacySnap;
             if (currentId == null || currentId.isEmpty()) return;
             if (returnedId == null || !returnedId.equals(currentId)) return;
             activeDocScanReqId = null;
+            activeDocLegacySnap = null;
+            if (legacySnap != null) {
+                if (res == RESULT_OK && data != null) {
+                    String code = data.getStringExtra("code");
+                    String script = "(function(code,rid,expected){try{"
+                            + "if(typeof _beginNativeScan==='function'||typeof _hasReqIdScanBridge==='function')return;"
+                            + "var me=(typeof ME!=='undefined'&&ME)?ME:null;"
+                            + "if(!me||" + LEGACY_SESSION_EXPR + "!==expected){"
+                            + "if(typeof toast==='function')toast('登录状态或公司已变更，扫码结果已取消','error');"
+                            + "return;}"
+                            + "if(window.__xerpDocScan)window.__xerpDocScan(code,rid);"
+                            + "}catch(e){}})("
+                            + JSONObject.quote(code) + ","
+                            + JSONObject.quote(currentId) + ","
+                            + JSONObject.quote(legacySnap) + ")";
+                    web.evaluateJavascript(script, null);
+                }
+                return;
+            }
             if (res == RESULT_OK && data != null) {
                 web.evaluateJavascript("window.__xerpDocScan&&window.__xerpDocScan("
                         + JSONObject.quote(data.getStringExtra("code")) + ","
@@ -986,9 +1089,36 @@ public class MainActivity extends Activity {
         } else if (req == REQ_SCAN) {
             final String returnedId = data != null ? data.getStringExtra("scanReqId") : null;
             final String currentId = activeScanReqId;
+            final String legacySnap = activeScanLegacySnap;
             if (currentId == null || currentId.isEmpty()) return;
             if (returnedId == null || !returnedId.equals(currentId)) return;
             activeScanReqId = null;
+            activeScanLegacySnap = null;
+            if (legacySnap != null) {
+                if (res == RESULT_OK && data != null) {
+                    String code = data.getStringExtra("code");
+                    String script = "(function(code,rid,expected){try{"
+                            + "if(typeof _beginNativeScan==='function'||typeof _hasReqIdScanBridge==='function')return;"
+                            + "var me=(typeof ME!=='undefined'&&ME)?ME:null;"
+                            + "if(!me||" + LEGACY_SESSION_EXPR + "!==expected){"
+                            + "if(typeof pendingComboScan!=='undefined')pendingComboScan=null;"
+                            + "if(typeof toast==='function')toast('登录状态或公司已变更，扫码结果已取消','error');"
+                            + "return;}"
+                            + "if(window.__xerpScanResult)window.__xerpScanResult(code,rid);"
+                            + "}catch(e){}})("
+                            + JSONObject.quote(code) + ","
+                            + JSONObject.quote(currentId) + ","
+                            + JSONObject.quote(legacySnap) + ")";
+                    web.evaluateJavascript(script, null);
+                } else {
+                    String script = "(function(expected){try{"
+                            + "if(typeof _beginNativeScan==='function'||typeof _hasReqIdScanBridge==='function')return;"
+                            + "if(" + LEGACY_SESSION_EXPR + "===expected&&typeof pendingComboScan!=='undefined')pendingComboScan=null;"
+                            + "}catch(e){}})(" + JSONObject.quote(legacySnap) + ")";
+                    web.evaluateJavascript(script, null);
+                }
+                return;
+            }
             if (res == RESULT_OK && data != null) {
                 String code = data.getStringExtra("code");
                 web.evaluateJavascript("window.__xerpScanResult&&window.__xerpScanResult("

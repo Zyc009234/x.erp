@@ -1386,22 +1386,144 @@ function _cancelPendingScan(reqId) {
     try { NATIVE.cancelScan(''); } catch {}
   }
 }
+function _hasReqIdScanBridge() {
+  if (typeof NATIVE === 'undefined' || !NATIVE) return false;
+  if (typeof NATIVE.scanBridgeVersion === 'function') {
+    try { return Number(NATIVE.scanBridgeVersion()) >= 2; } catch { return false; }
+  }
+  if (typeof NATIVE.scanWithReq === 'function') return true;
+  return typeof NATIVE.cancelScan === 'function';
+}
+function _nativeClientVer() {
+  if (typeof NATIVE === 'undefined' || !NATIVE || typeof NATIVE.version !== 'function') return '';
+  try { return String(NATIVE.version() || '').trim(); } catch { return ''; }
+}
+function _deliverValidatedScanValue(rawCode, pending, targetEl, contSnap, allowAutoLoop) {
+  const code = String(rawCode || '').trim(); if (!code) return;
+  if (pending) return pending.receive(code);
+  const el = targetEl && targetEl.isConnected && targetEl.offsetParent !== null ? targetEl : null;
+  if (el) {
+    el.focus(); el.value = el.tagName === 'TEXTAREA' && el.value.trim() ? el.value.replace(/\s*$/, '\n') + code : code;
+    el.dispatchEvent(new Event('input', {bubbles:true}));
+    el.dispatchEvent(new Event('change', {bubbles:true}));
+    if (el.isConnected) el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}));
+    if (allowAutoLoop) {
+      if (el.id === 'ckQ' && $('#ckLoop') && $('#ckLoop').checked) setTimeout(() => { if (ME && _isScanSessionCurrent(contSnap) && $('#ckQ') && $('#ckQ').isConnected) { lastInput = $('#ckQ'); _beginNativeScan(); } }, 500);  // 盘点扫码累加：连续扫
+      if (el.id === 'dSnIn') setTimeout(() => { if (ME && _isScanSessionCurrent(contSnap) && $('#dSnIn') && $('#dSnIn').isConnected) { lastInput = $('#dSnIn'); _beginNativeScan(); } }, 450);  // 序列号连续扫码：自动续扫
+    }
+    return;
+  }
+  // 没有正在填的输入框：优先匹配有权限的单号，再查商品条码/编码，仅真实农资二维码走农资建档
+  const hitCode = code.toLowerCase();
+  const ordMatch = [['sales', 'sales'], ['purchase', 'purchases'], ['salesReturn', 'salesReturns'], ['purchaseReturn', 'purchaseReturns']]
+    .filter(([k]) => PAGES[k === 'salesReturn' ? 'sales' : k === 'purchaseReturn' ? 'purchase' : k] && visiblePage(PAGES[k === 'salesReturn' ? 'sales' : k === 'purchaseReturn' ? 'purchase' : k]))
+    .map(([k, col]) => ({ k, o: (db[col] || []).find(x => String(x.no || '').toLowerCase() === hitCode) }))
+    .find(x => x.o);
+  if (ordMatch) { orderView(ordMatch.k, ordMatch.o.id); return; }
+  const directP = findProduct(code);
+  const isGenuineAgriQr = /^https?:\/\//i.test(code) || /^(AGRI:|NY:|[A-Z]{2}\d{18,})/i.test(code);
+  const qr = !directP && isGenuineAgriQr ? parseAgriQr(code) : null;
+  const p = directP || (qr && findProductByAgriQr(qr));
+  if (p && can('inv.view')) { prodLogs(p.id); toast(p.name + ' · 当前库存 ' + p.stock, 'info'); }
+  else if (qr && !p && can('prod.edit')) { editEntity('products').then(() => { if ($('#pAgriQr')) { $('#pAgriQr').value = code; $('#pAgriBtn').click(); } }); }
+  else globalSearch(code);
+}
+function _openLegacyApkScanFallback(opts = {}) {
+  const mode = opts.mode === 'doc' ? 'doc' : 'scan';
+  const req = opts.req || _makeScanReq(mode === 'doc' ? 'legacy_doc_ui' : 'legacy_ui');
+  const pending = opts.pending || null;
+  const targetEl = opts.targetEl || null;
+  const rawVer = _nativeClientVer();
+  const verText = rawVer ? ('v' + rawVer.replace(/^v/i, '')) : '旧版';
+  const canUpd = typeof NATIVE !== 'undefined' && NATIVE && typeof NATIVE.checkAppUpdate === 'function';
+  if (typeof document === 'undefined' || !document.createElement || !document.body || !document.body.append) {
+    if (typeof toast === 'function') toast(`当前安卓客户端（${verText}）需升级后才能使用相机扫码，请更新客户端或手动输入条码/单号`, 'error');
+    return { id: req.id, legacyFallback: true };
+  }
+  const prev = document.getElementById('legacyScanDlg');
+  if (prev) { try { prev.close(); } catch {} prev.remove(); }
+  const dlg = document.createElement('dialog');
+  dlg.id = 'legacyScanDlg';
+  dlg.style.cssText = 'max-width:min(460px,94vw);width:94vw;background:var(--panel);color:inherit;border:1px solid var(--border);border-radius:16px;padding:20px;box-shadow:0 20px 50px rgba(15,23,42,.25)';
+  const desc = mode === 'doc'
+    ? `当前安卓客户端（${esc(verText)}）不支持新版安全扫码会话校验，相机扫单据已停用。请升级客户端；升级前可在下方直接输入单号，或用扫码枪扫描录入。`
+    : `当前安卓客户端（${esc(verText)}）不支持新版安全扫码会话校验，相机直扫已停用。请升级客户端；升级前可在下方直接输入条码、商品编码或单据号，或用扫码枪扫描录入。`;
+  const ph = mode === 'doc' ? '输入或扫码枪录入单号 / 客户订单号（如 SO2026...）' : '输入或扫码枪录入条码 / 商品编码 / 单据号';
+  const okLabel = mode === 'doc' ? '查找并打开' : (pending || targetEl ? '确认带入' : '查找并打开');
+  dlg.innerHTML = `<h3 style="margin-bottom:8px">安卓客户端需升级（${esc(verText)}）</h3>`
+    + `<p style="color:var(--muted);line-height:1.6;margin-bottom:10px">${desc}</p>`
+    + `<input id="legacyScanIn" class="select" style="width:100%;min-height:44px" placeholder="${esc(ph)}">`
+    + `<div id="legacyScanErr" style="color:var(--red);font-size:12px;min-height:18px;margin-top:4px"></div>`
+    + `<div class="m-foot" style="padding:10px 0 0;border:0;display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end">`
+    + `<button type="button" class="btn" id="legacyScanCancel" style="min-height:44px">取消</button>`
+    + (canUpd ? `<button type="button" class="btn" id="legacyScanUpd" style="min-height:44px">检查客户端更新</button>` : '')
+    + `<button type="button" class="btn primary" id="legacyScanOk" style="min-height:44px">${esc(okLabel)}</button>`
+    + `</div>`;
+  dlg.onkeydown = e => e.stopPropagation();
+  document.body.append(dlg);
+  dlg.onclose = () => dlg.remove();
+  const inp = dlg.querySelector('#legacyScanIn');
+  const errBox = dlg.querySelector('#legacyScanErr');
+  const submit = () => {
+    if (typeof ME !== 'undefined' && !ME) { dlg.close(); return; }
+    if (!_isScanSessionCurrent(req)) {
+      dlg.close();
+      if (typeof toast === 'function') toast('登录状态或公司已变更，请重新操作', 'error');
+      return;
+    }
+    const val = String(inp?.value || '').trim();
+    if (!val) {
+      if (errBox) errBox.textContent = '请输入或用扫码枪录入条码 / 单号';
+      if (inp) inp.focus();
+      return;
+    }
+    dlg.close();
+    if (mode === 'doc') openDocByScan(val);
+    else _deliverValidatedScanValue(val, pending, targetEl, req, false);
+  };
+  dlg.querySelector('#legacyScanCancel').onclick = () => dlg.close();
+  const updBtn = dlg.querySelector('#legacyScanUpd');
+  if (updBtn) updBtn.onclick = () => {
+    try { NATIVE.checkAppUpdate(); } catch {}
+    if (typeof toast === 'function') toast('正在检查安卓客户端更新…', 'info');
+  };
+  dlg.querySelector('#legacyScanOk').onclick = submit;
+  if (inp) inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } };
+  if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+  setTimeout(() => { try { inp && inp.focus(); } catch {} }, 30);
+  return { id: req.id, legacyFallback: true };
+}
 function _beginNativeScan() {
+  if (typeof NATIVE !== 'undefined' && NATIVE && !_hasReqIdScanBridge()) {
+    const pending = typeof pendingComboScan !== 'undefined' ? pendingComboScan : null;
+    if (typeof pendingComboScan !== 'undefined') pendingComboScan = null;
+    const targetEl = typeof lastInput !== 'undefined' && lastInput && lastInput.isConnected && lastInput.offsetParent !== null ? lastInput : null;
+    return _openLegacyApkScanFallback({ mode: 'scan', pending, targetEl });
+  }
   if (_activeScanReq && typeof NATIVE !== 'undefined' && NATIVE && typeof NATIVE.cancelScan === 'function') {
     try { NATIVE.cancelScan(String(_activeScanReq.id)); } catch {}
   }
   const req = _makeScanReq('scan');
   _activeScanReq = req;
-  if (typeof NATIVE !== 'undefined' && NATIVE && typeof NATIVE.scan === 'function') NATIVE.scan(req.id);
+  if (typeof NATIVE !== 'undefined' && NATIVE) {
+    if (typeof NATIVE.scanWithReq === 'function') NATIVE.scanWithReq(req.id);
+    else if (typeof NATIVE.scan === 'function') NATIVE.scan(req.id);
+  }
   return req;
 }
 function _beginNativeDocScan() {
+  if (typeof NATIVE !== 'undefined' && NATIVE && !_hasReqIdScanBridge()) {
+    return _openLegacyApkScanFallback({ mode: 'doc' });
+  }
   if (_activeDocScanReq && typeof NATIVE !== 'undefined' && NATIVE && typeof NATIVE.cancelScan === 'function') {
     try { NATIVE.cancelScan(String(_activeDocScanReq.id)); } catch {}
   }
   const req = _makeScanReq('doc');
   _activeDocScanReq = req;
-  if (typeof NATIVE !== 'undefined' && NATIVE && typeof NATIVE.scanDocument === 'function') NATIVE.scanDocument(req.id);
+  if (typeof NATIVE !== 'undefined' && NATIVE) {
+    if (typeof NATIVE.scanDocumentWithReq === 'function') NATIVE.scanDocumentWithReq(req.id);
+    else if (typeof NATIVE.scanDocument === 'function') NATIVE.scanDocument(req.id);
+  }
   return req;
 }
 function _beginNativeInventoryScan(session, warehouse) {
@@ -24565,10 +24687,14 @@ if (NATIVE) {
   };
   window.__xerpDocScan = (code, reqId) => {
     if (!ME) return;
+    const rid = reqId != null ? String(reqId).trim() : '';
+    if (!rid && typeof NATIVE !== 'undefined' && NATIVE && !_hasReqIdScanBridge()) {
+      if (typeof toast === 'function') toast('当前安卓客户端版本较旧，相机扫码未通过安全会话校验，请升级客户端或使用输入替代框', 'error');
+      return;
+    }
     const req = typeof _activeDocScanReq !== 'undefined' ? _activeDocScanReq : null;
     if (!req) return;
     if (!_isScanSessionCurrent(req)) { _activeDocScanReq = null; return; }
-    const rid = reqId != null ? String(reqId).trim() : '';
     if (!rid || rid !== String(req.id)) return;
     _activeDocScanReq = null;
     const v = String(code || '').trim(); if (!v) return;
@@ -24576,6 +24702,11 @@ if (NATIVE) {
   };
   window.__xerpScanResult = (code, reqId) => {
     if (!ME) return;
+    const rid = reqId != null ? String(reqId).trim() : '';
+    if (!rid && typeof NATIVE !== 'undefined' && NATIVE && !_hasReqIdScanBridge()) {
+      if (typeof toast === 'function') toast('当前安卓客户端版本较旧，相机扫码未通过安全会话校验，请升级客户端或使用输入替代框', 'error');
+      return;
+    }
     const req = typeof _activeScanReq !== 'undefined' ? _activeScanReq : null;
     if (!req) return;
     if (!_isScanSessionCurrent(req)) {
@@ -24583,42 +24714,17 @@ if (NATIVE) {
       pendingComboScan = null;
       return;
     }
-    const rid = reqId != null ? String(reqId).trim() : '';
     if (!rid || rid !== String(req.id)) return;
     _activeScanReq = null;
     const pending = pendingComboScan;
     pendingComboScan = null;
-    code = String(code || '').trim(); if (!code) return;
-    if (pending) return pending.receive(code);
     const el = lastInput && lastInput.isConnected && lastInput.offsetParent !== null ? lastInput : null;
-    if (el) {
-      const contSnap = {
-        seq: typeof _sessionSeq === 'number' ? _sessionSeq : 0,
-        tok: typeof LS !== 'undefined' ? (LS.get('token') || '') : '',
-        co: typeof _curSessionCo === 'function' ? _curSessionCo() : ''
-      };
-      el.focus(); el.value = el.tagName === 'TEXTAREA' && el.value.trim() ? el.value.replace(/\s*$/, '\n') + code : code;
-      el.dispatchEvent(new Event('input', {bubbles:true}));
-      el.dispatchEvent(new Event('change', {bubbles:true}));
-      if (el.isConnected) el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}));
-      if (el.id === 'ckQ' && $('#ckLoop') && $('#ckLoop').checked) setTimeout(() => { if (ME && _isScanSessionCurrent(contSnap) && $('#ckQ') && $('#ckQ').isConnected) { lastInput = $('#ckQ'); _beginNativeScan(); } }, 500);  // 盘点扫码累加：连续扫
-      if (el.id === 'dSnIn') setTimeout(() => { if (ME && _isScanSessionCurrent(contSnap) && $('#dSnIn') && $('#dSnIn').isConnected) { lastInput = $('#dSnIn'); _beginNativeScan(); } }, 450);  // 序列号连续扫码：自动续扫
-      return;
-    }
-    // 没有正在填的输入框：优先匹配有权限的单号，再查商品条码/编码，仅真实农资二维码走农资建档
-    const hitCode = code.toLowerCase();
-    const ordMatch = [['sales', 'sales'], ['purchase', 'purchases'], ['salesReturn', 'salesReturns'], ['purchaseReturn', 'purchaseReturns']]
-      .filter(([k]) => PAGES[k === 'salesReturn' ? 'sales' : k === 'purchaseReturn' ? 'purchase' : k] && visiblePage(PAGES[k === 'salesReturn' ? 'sales' : k === 'purchaseReturn' ? 'purchase' : k]))
-      .map(([k, col]) => ({ k, o: (db[col] || []).find(x => String(x.no || '').toLowerCase() === hitCode) }))
-      .find(x => x.o);
-    if (ordMatch) { orderView(ordMatch.k, ordMatch.o.id); return; }
-    const directP = findProduct(code);
-    const isGenuineAgriQr = /^https?:\/\//i.test(code) || /^(AGRI:|NY:|[A-Z]{2}\d{18,})/i.test(code);
-    const qr = !directP && isGenuineAgriQr ? parseAgriQr(code) : null;
-    const p = directP || (qr && findProductByAgriQr(qr));
-    if (p && can('inv.view')) { prodLogs(p.id); toast(p.name + ' · 当前库存 ' + p.stock, 'info'); }
-    else if (qr && !p && can('prod.edit')) { editEntity('products').then(() => { if ($('#pAgriQr')) { $('#pAgriQr').value = code; $('#pAgriBtn').click(); } }); }
-    else globalSearch(code);
+    const contSnap = {
+      seq: typeof _sessionSeq === 'number' ? _sessionSeq : 0,
+      tok: typeof LS !== 'undefined' ? (LS.get('token') || '') : '',
+      co: typeof _curSessionCo === 'function' ? _curSessionCo() : ''
+    };
+    _deliverValidatedScanValue(code, pending, el, contSnap, true);
   };
   // 返回键：先关弹窗、下拉、侧栏，处理了返回 true
   window.__xerpBack = () => {
