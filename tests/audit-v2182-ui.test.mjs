@@ -38,7 +38,7 @@ const esc=value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;'
 test('P2-36 invoice and contract selection includes older than 200/80 orders and searches without losing the selected association',()=>{
  const sales=Array.from({length:250},(_,i)=>({id:'s'+i,no:'ORDER'+i,status:'待发货'}));
  const ctx=vm.createContext({db:{sales,salesReturns:[],purchases:[],purchaseReturns:[],grainDocs:[]},d0:{},esc,partyName:()=>'',money:()=>'',orderTotal:()=>1});
- vm.runInContext(extract('  const orderOptsFor = dir => {','  const statusOpts = dir =>')+"result=orderOptsFor('out');",ctx);assert.match(ctx.result,/sales\|s249/);
+ vm.runInContext(extract('  const orderOptsFor = dir => {','  const statusOpts = (dir')+"result=orderOptsFor('out');",ctx);assert.match(ctx.result,/sales\|s249/);
  vm.runInContext(extract('    const orderOpts = [','    if (c && c.orderId')+'result=orderOpts;',ctx);assert.ok(ctx.result.some(x=>x[0]==='sales|s249'));
  let input;const select={value:'a',options:[{value:'',textContent:'不关联'},{value:'a',textContent:'已选单'},{value:'b',textContent:'旧单249'},{value:'c',textContent:'其他'}],before:e=>input=e};
  const c=vm.createContext({esc,document:{getElementById:()=>select,createElement:()=>({setAttribute(){}})}});vm.runInContext(extract('function searchableSelect(','function invModal('),c);const refresh=c.searchableSelect('ivOrder');

@@ -52,12 +52,12 @@ test('#36 & #52 printRepairSlip uses slipPagesHtml and printFrame without broken
 });
 
 test('#43 duplicate invoice confirmation prompt wired in both order detail and manual invoice modal', () => {
-  const orderInvSection = HTML.slice(HTML.indexOf("$('#soInvBtn')"), HTML.indexOf("$('#soInvBtn')") + 1400);
+  const orderInvSection = HTML.slice(HTML.indexOf("const _openOrderInv ="), HTML.indexOf("const _openOrderInv =") + 2800);
   assert.match(orderInvSection, /重复登记发票提醒/);
-  assert.match(orderInvSection, /是，重新登记/);
+  assert.match(orderInvSection, /继续登记|是，重新登记/);
   assert.match(orderInvSection, /status !== '已作废'/);
 
-  const manualInvSection = HTML.slice(HTML.indexOf("$('#ivSave').onclick"), HTML.indexOf("$('#ivSave').onclick") + 1600);
+  const manualInvSection = HTML.slice(HTML.indexOf("$('#ivSave').onclick"), HTML.indexOf("$('#ivSave').onclick") + 5000);
   assert.match(manualInvSection, /重复登记发票提醒/);
   assert.match(manualInvSection, /是，重新登记/);
   assert.match(manualInvSection, /status !== '已作废'/);

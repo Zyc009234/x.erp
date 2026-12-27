@@ -9,6 +9,9 @@
 !src/agri-grain.js
 !src/ecommerce-analytics.js
 !src/ai-helper.js
+!src/public-image-sanitize.js
+!src/qr-svg.js
+!src/xlsx-cell-patch.js
 !src/help-kb.json
 !src/index.html
 !src/vendor/

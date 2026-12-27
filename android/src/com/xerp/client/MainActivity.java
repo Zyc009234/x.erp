@@ -69,7 +69,7 @@ import java.util.concurrent.TimeUnit;
  */
 public class MainActivity extends Activity {
     static String VERSION = "";
-    private static final int REQ_DOC_SCAN = 621, REQ_SCAN = 1, REQ_FILE = 2, REQ_SAVE = 3, REQ_CAMERA_PERMISSION = 4;
+    private static final int REQ_DOC_SCAN = 621, REQ_SCAN = 1, REQ_FILE = 2, REQ_SAVE = 3, REQ_CAMERA_PERMISSION = 4, REQ_INVENTORY_SCAN = 5;
     private static final int DEFAULT_PORT = 8686;
     private static final String UPDATE_MANIFEST = "https://www.zhaoyoucai.xyz/xerp/updates.json";
 
@@ -122,6 +122,8 @@ public class MainActivity extends Activity {
 
     /* ---------- 连接：先显示「正在连接」页（随时可以更换服务器），5 秒探测服务端，通了再打开；打开超过 15 秒也提示 ---------- */
     private void connect() {
+        invalidateAllNativeScans();
+        legacyServerScanWarned = false;
         int seq = ++connSeq;
         String url = server;
         showConnecting();
@@ -733,29 +735,170 @@ public class MainActivity extends Activity {
 
     /* ---------- 页面调用的手机能力 ---------- */
     private boolean inventoryScanOpen;
+    private String activeScanReqId;
+    private String activeDocScanReqId;
+    private String activeScanLegacySnap;
+    private String activeDocLegacySnap;
+    private String activeInventorySession;
+    private boolean legacyServerScanWarned;
+    private long scanGen;
+
+    private void invalidateAllNativeScans() {
+        scanGen++;
+        activeScanReqId = null;
+        activeDocScanReqId = null;
+        activeScanLegacySnap = null;
+        activeDocLegacySnap = null;
+        activeInventorySession = null;
+        inventoryScanOpen = false;
+    }
+
+    private static String decodeJsString(String raw) {
+        if (raw == null || "null".equals(raw)) return "";
+        try {
+            Object v = new org.json.JSONTokener(raw).nextValue();
+            return v instanceof String ? (String) v : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static final String LEGACY_SESSION_EXPR =
+            "JSON.stringify(["
+            + "String((typeof ME!=='undefined'&&ME&&(ME.id||ME.username))||''),"
+            + "String((typeof LS!=='undefined'&&LS&&typeof LS.get==='function'&&LS.get('token'))||(typeof localStorage!=='undefined'&&localStorage?localStorage.getItem('erp_token'):'')||''),"
+            + "String((typeof PORTAL_COMPANY!=='undefined'&&PORTAL_COMPANY&&PORTAL_COMPANY.code)||''),"
+            + "String(location.origin||'')"
+            + "])";
+
+    private static final String LEGACY_SESSION_PROBE_JS =
+            "(function(){try{"
+            + "if(typeof _beginNativeScan==='function'||typeof _hasReqIdScanBridge==='function')return 'V2';"
+            + "var me=(typeof ME!=='undefined'&&ME)?ME:null;"
+            + "if(!me||!(me.id||me.username))return 'NO_AUTH';"
+            + "return 'OK:'+" + LEGACY_SESSION_EXPR + ";"
+            + "}catch(e){return 'ERR';}})()";
+
+    private void startLegacyCompatibleScan(final boolean isDoc) {
+        ui.post(() -> {
+            if (web == null || isDestroyed() || isFinishing()) return;
+            final long probeGen = ++scanGen;
+            web.evaluateJavascript(LEGACY_SESSION_PROBE_JS, raw -> {
+                if (isDestroyed() || isFinishing() || probeGen != scanGen) return;
+                String res = decodeJsString(raw);
+                if ("V2".equals(res)) {
+                    return;
+                }
+                if ("NO_AUTH".equals(res)) {
+                    toast("请先登录");
+                    return;
+                }
+                if (!res.startsWith("OK:")) {
+                    toast("当前服务端版本较旧且状态无法校验，请升级服务端或手动输入条码/单号");
+                    return;
+                }
+                String snap = res.substring(3);
+                String rid = (isDoc ? "legacy_doc_" : "legacy_scan_") + (++scanGen);
+                if (isDoc) {
+                    activeDocScanReqId = rid;
+                    activeDocLegacySnap = snap;
+                } else {
+                    activeScanReqId = rid;
+                    activeScanLegacySnap = snap;
+                }
+                if (!legacyServerScanWarned) {
+                    legacyServerScanWarned = true;
+                    toast("服务端版本较旧，已启用会话隔离兼容扫码；建议尽快升级服务端");
+                }
+                startActivityForResult(new Intent(MainActivity.this, ScanActivity.class)
+                        .putExtra("scanReqId", rid), isDoc ? REQ_DOC_SCAN : REQ_SCAN);
+            });
+        });
+    }
 
     class Bridge {
         @JavascriptInterface public String version() { return VERSION; }
         @JavascriptInterface public String server() { return server; }
+        @JavascriptInterface public int scanBridgeVersion() { return 2; }
         @JavascriptInterface public void checkAppUpdate() { runUpdateCheck(true); }
 
+        @JavascriptInterface public void scanDocumentWithReq(String reqId) {
+            final String rid = reqId == null ? "" : reqId.trim();
+            if (rid.isEmpty()) return;
+            ui.post(() -> {
+                activeDocScanReqId = rid;
+                activeDocLegacySnap = null;
+                scanGen++;
+                startActivityForResult(new Intent(MainActivity.this, ScanActivity.class)
+                        .putExtra("scanReqId", rid), REQ_DOC_SCAN);
+            });
+        }
+        @JavascriptInterface public void scanWithReq(String reqId) {
+            final String rid = reqId == null ? "" : reqId.trim();
+            if (rid.isEmpty()) return;
+            ui.post(() -> {
+                activeScanReqId = rid;
+                activeScanLegacySnap = null;
+                scanGen++;
+                startActivityForResult(new Intent(MainActivity.this, ScanActivity.class)
+                        .putExtra("scanReqId", rid), REQ_SCAN);
+            });
+        }
         @JavascriptInterface public void scanDocument() {
-            ui.post(() -> startActivityForResult(new Intent(MainActivity.this, ScanActivity.class), REQ_DOC_SCAN));
+            startLegacyCompatibleScan(true);
         }
         @JavascriptInterface public void scan() {
-            ui.post(() -> startActivityForResult(new Intent(MainActivity.this, ScanActivity.class), REQ_SCAN));
+            startLegacyCompatibleScan(false);
+        }
+
+        @JavascriptInterface public void cancelScan(String reqId) {
+            final String rid = reqId == null ? "" : reqId.trim();
+            ui.post(() -> {
+                scanGen++;
+                if (rid.isEmpty()) {
+                    activeScanReqId = null;
+                    activeDocScanReqId = null;
+                    activeScanLegacySnap = null;
+                    activeDocLegacySnap = null;
+                    activeInventorySession = null;
+                    inventoryScanOpen = false;
+                    return;
+                }
+                if (rid.equals(activeScanReqId)) {
+                    activeScanReqId = null;
+                    activeScanLegacySnap = null;
+                }
+                if (rid.equals(activeDocScanReqId)) {
+                    activeDocScanReqId = null;
+                    activeDocLegacySnap = null;
+                }
+                if (rid.equals(activeInventorySession)) {
+                    activeInventorySession = null;
+                    inventoryScanOpen = false;
+                }
+            });
         }
 
         @JavascriptInterface public void scanInventory(String session, String warehouse) {
+            final String sess = session == null ? "" : session.trim();
+            if (sess.isEmpty()) return;
             ui.post(() -> {
-                if (inventoryScanOpen) return;
+                if (inventoryScanOpen && sess.equals(activeInventorySession)) return;
                 inventoryScanOpen = true;
+                activeInventorySession = sess;
+                final long myGen = ++scanGen;
                 ResultReceiver receiver = new ResultReceiver(ui) {
                     @Override protected void onReceiveResult(int ignored, Bundle data) {
                         ResultReceiver reply = data.getParcelable("reply");
                         if (reply == null) return;
+                        if (myGen != scanGen || !sess.equals(activeInventorySession)) {
+                            Bundle response = new Bundle();
+                            response.putString("result", "{\"error\":\"扫码会话已取消\"}");
+                            reply.send(0, response);
+                            return;
+                        }
                         String script = "window.__xerpInventoryScan && window.__xerpInventoryScan("
-                                + JSONObject.quote(session) + "," + JSONObject.quote(data.getString("code")) + ")";
+                                + JSONObject.quote(sess) + "," + JSONObject.quote(data.getString("code")) + ")";
                         web.evaluateJavascript(script, result -> {
                             Bundle response = new Bundle();
                             response.putString("result", result);
@@ -764,7 +907,9 @@ public class MainActivity extends Activity {
                     }
                 };
                 startActivityForResult(new Intent(MainActivity.this, ScanActivity.class)
-                        .putExtra("inventoryReceiver", receiver).putExtra("warehouse", warehouse), REQ_SCAN);
+                        .putExtra("inventoryReceiver", receiver)
+                        .putExtra("warehouse", warehouse)
+                        .putExtra("inventorySession", sess), REQ_INVENTORY_SCAN);
             });
         }
 
@@ -908,13 +1053,86 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (req == REQ_DOC_SCAN) {
-            if (res == RESULT_OK && data != null)
-                web.evaluateJavascript("window.__xerpDocScan&&window.__xerpDocScan(" + JSONObject.quote(data.getStringExtra("code")) + ")", null);
+            final String returnedId = data != null ? data.getStringExtra("scanReqId") : null;
+            final String currentId = activeDocScanReqId;
+            final String legacySnap = activeDocLegacySnap;
+            if (currentId == null || currentId.isEmpty()) return;
+            if (returnedId == null || !returnedId.equals(currentId)) return;
+            activeDocScanReqId = null;
+            activeDocLegacySnap = null;
+            if (legacySnap != null) {
+                if (res == RESULT_OK && data != null) {
+                    String code = data.getStringExtra("code");
+                    String script = "(function(code,rid,expected){try{"
+                            + "if(typeof _beginNativeScan==='function'||typeof _hasReqIdScanBridge==='function')return;"
+                            + "var me=(typeof ME!=='undefined'&&ME)?ME:null;"
+                            + "if(!me||" + LEGACY_SESSION_EXPR + "!==expected){"
+                            + "if(typeof toast==='function')toast('登录状态或公司已变更，扫码结果已取消','error');"
+                            + "return;}"
+                            + "if(window.__xerpDocScan)window.__xerpDocScan(code,rid);"
+                            + "}catch(e){}})("
+                            + JSONObject.quote(code) + ","
+                            + JSONObject.quote(currentId) + ","
+                            + JSONObject.quote(legacySnap) + ")";
+                    web.evaluateJavascript(script, null);
+                }
+                return;
+            }
+            if (res == RESULT_OK && data != null) {
+                web.evaluateJavascript("window.__xerpDocScan&&window.__xerpDocScan("
+                        + JSONObject.quote(data.getStringExtra("code")) + ","
+                        + JSONObject.quote(currentId) + ")", null);
+            } else {
+                web.evaluateJavascript("window.__xerpDocScanCancel&&window.__xerpDocScanCancel("
+                        + JSONObject.quote(currentId) + ")", null);
+            }
         } else if (req == REQ_SCAN) {
-            inventoryScanOpen = false;
+            final String returnedId = data != null ? data.getStringExtra("scanReqId") : null;
+            final String currentId = activeScanReqId;
+            final String legacySnap = activeScanLegacySnap;
+            if (currentId == null || currentId.isEmpty()) return;
+            if (returnedId == null || !returnedId.equals(currentId)) return;
+            activeScanReqId = null;
+            activeScanLegacySnap = null;
+            if (legacySnap != null) {
+                if (res == RESULT_OK && data != null) {
+                    String code = data.getStringExtra("code");
+                    String script = "(function(code,rid,expected){try{"
+                            + "if(typeof _beginNativeScan==='function'||typeof _hasReqIdScanBridge==='function')return;"
+                            + "var me=(typeof ME!=='undefined'&&ME)?ME:null;"
+                            + "if(!me||" + LEGACY_SESSION_EXPR + "!==expected){"
+                            + "if(typeof pendingComboScan!=='undefined')pendingComboScan=null;"
+                            + "if(typeof toast==='function')toast('登录状态或公司已变更，扫码结果已取消','error');"
+                            + "return;}"
+                            + "if(window.__xerpScanResult)window.__xerpScanResult(code,rid);"
+                            + "}catch(e){}})("
+                            + JSONObject.quote(code) + ","
+                            + JSONObject.quote(currentId) + ","
+                            + JSONObject.quote(legacySnap) + ")";
+                    web.evaluateJavascript(script, null);
+                } else {
+                    String script = "(function(expected){try{"
+                            + "if(typeof _beginNativeScan==='function'||typeof _hasReqIdScanBridge==='function')return;"
+                            + "if(" + LEGACY_SESSION_EXPR + "===expected&&typeof pendingComboScan!=='undefined')pendingComboScan=null;"
+                            + "}catch(e){}})(" + JSONObject.quote(legacySnap) + ")";
+                    web.evaluateJavascript(script, null);
+                }
+                return;
+            }
             if (res == RESULT_OK && data != null) {
                 String code = data.getStringExtra("code");
-                web.evaluateJavascript("window.__xerpScanResult&&window.__xerpScanResult(" + JSONObject.quote(code) + ")", null);
+                web.evaluateJavascript("window.__xerpScanResult&&window.__xerpScanResult("
+                        + JSONObject.quote(code) + ","
+                        + JSONObject.quote(currentId) + ")", null);
+            } else {
+                web.evaluateJavascript("window.__xerpScanCancel&&window.__xerpScanCancel("
+                        + JSONObject.quote(currentId) + ")", null);
+            }
+        } else if (req == REQ_INVENTORY_SCAN) {
+            final String returnedSess = data != null ? data.getStringExtra("inventorySession") : null;
+            if (returnedSess == null || returnedSess.equals(activeInventorySession)) {
+                inventoryScanOpen = false;
+                activeInventorySession = null;
             }
         } else if (req == REQ_FILE) {
             Uri[] values = null;
@@ -986,6 +1204,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        invalidateAllNativeScans();
         releasePrintView(printView);
         if (pendingSave != null) pendingSave.delete();
         if (web != null) web.destroy();

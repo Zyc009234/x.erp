@@ -1,0 +1,32 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "x.erp 鸿蒙版移动客户端样机"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "连接企业自有 x.erp 服务器，提供扫码、盘点、打印与导出能力"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "x.erp"
+    },
+    {
+      "name": "perm_internet_reason",
+      "value": "用于连接您配置的 x.erp 服务器并同步业务数据"
+    },
+    {
+      "name": "perm_camera_reason",
+      "value": "用于扫描商品条码、单据条码、连续盘点及拍照上传单据附件"
+    },
+    {
+      "name": "perm_print_reason",
+      "value": "用于调起鸿蒙系统打印服务打印销售单、出入库单及标签"
+    },
+    {
+      "name": "perm_vibrate_reason",
+      "value": "用于在连续扫码盘点识别成功时提供震动反馈"
+    }
+  ]
+}
