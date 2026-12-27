@@ -277,7 +277,7 @@ function attendancePayrollGuard(old,next) {
 function audit(ctx, action, detail = '') { S.audit.run(new Date().toISOString(), ctx.user ? ctx.user.name : '-', action, String(detail).slice(0, 300), ctx.ip || ''); }
 
 /* ================= 业务常量 ================= */
-const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'demandUnits', 'purchaseRequests', 'purchaseRequestLinks', 'planReceiptLinks', 'purchaseBatches', 'landedCostAdjustments', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'productionOrders', 'productionRequests', 'outsourceOrders', 'mesWorkOrders', 'mesReports', 'schedules', 'todos', 'priceMonitors', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs'];
+const COLS = ['documentFiles','priceRules','kits','contractConfirmations','orderDrafts', 'quotations', 'bankStatements', 'exchanges', 'productFields', 'returnReasons', 'gapRequests', 'demandUnits', 'purchaseRequests', 'purchaseRequestLinks', 'planReceiptLinks', 'purchaseBatches', 'landedCostAdjustments', 'glBooks', 'glSubjects', 'glPeriods', 'glVouchers', 'glEvents', 'glMappings', 'products', 'customers', 'suppliers', 'employees', 'sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'warehouses', 'warehouseBins', 'transferDocs', 'batches', 'serials', 'carriers', 'shipments', 'shipBills', 'shipLabels', 'accounts', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'projects', 'deliveries', 'invoices', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'contractTpls', 'attendance', 'leaves', 'payrolls', 'fixedAssets', 'engJobs', 'fieldPlots', 'farmLogs', 'repairOrders', 'repairIntakeEntries', 'repairIntakes', 'productionOrders', 'productionRequests', 'outsourceOrders', 'mesWorkOrders', 'mesReports', 'schedules', 'todos', 'priceMonitors', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs'];
 const DATED = ['sales', 'purchases', 'salesReturns', 'purchaseReturns', 'stockLogs', 'stockDocs', 'checkDocs', 'finance', 'transferDocs', 'shipments', 'shipBills', 'acctTransfers', 'expenses', 'advances', 'partyPayments', 'deliveries', 'invoices', 'grainDocs', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'contracts', 'attendance', 'payrolls', 'fixedAssets', 'engJobs', 'farmLogs', 'repairOrders', 'productionOrders', 'outsourceOrders', 'landedCostAdjustments'];
 const CATS = ['电子产品', '办公用品', '家居用品', '食品饮料'];
 const LEVELS = ['VIP', 'A级', 'B级', 'C级'];
@@ -352,6 +352,7 @@ const PERMS = [
   ['ship.rate', '维护快递公司与报价', 'shipping'], ['ship.bill', '导入快递账单、对账确认', 'shipping'],
   ...AGRI.permissions.map(([k,n])=>[k,n,'agri']),
   ['agri', '旧版农业权限（兼容原角色；请使用下方分项授权）', 'agri'],
+  ['repair.intake', '客户自助报修受理与二维码设置', 'repairs'],
   ...EA.permissions
 ];
 const PERM_KEYS = PERMS.map(p => p[0]);
@@ -371,7 +372,7 @@ const DEFAULT_ROLES = [
   ['r_acct', '成本会计', '查看全部单据与金额，导出对账', ['inv.view', 'inv.cost', 'inv.price', 'inv.export', 'inv.print', 'inv.others', 'prod.view', 'finance', 'reports', 'ship.view', 'ship.bill']],
   ['r_read', '只读查询', '只能查看和打印，不能改动库存', ['inv.view', 'inv.print', 'inv.export', 'inv.others', 'prod.view']],
   ['r_sales', '销售业务员', '只看自己负责的客户、开销售单与个人业绩报表', ['dashboard', 'sales', 'parties', 'prod.view', 'reports', 'expense']],
-  ['r_staff', '业务员', '旧版「业务员」：全部业务功能（不含用户与数据管理）', PERM_KEYS.filter(k => !k.startsWith('ea.'))]
+  ['r_staff', '业务员', '旧版「业务员」：全部业务功能（不含用户与数据管理）', PERM_KEYS.filter(k => !k.startsWith('ea.') && k !== 'repair.intake' && k !== 'ec.product_sync')]
 ];
 db.exec('CREATE TABLE IF NOT EXISTS roles (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, descr TEXT, perms TEXT NOT NULL, builtin INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0, created_at TEXT)');
 try { db.exec('ALTER TABLE users ADD COLUMN role_id TEXT'); } catch (e) {}
@@ -6906,6 +6907,8 @@ function visibleData(ctx) {
     advances: enabledModules().includes('finance'),
     deliveries: any('ship.view', 'ship.edit', 'sales'),
     invoices: P.has('finance'),
+    repairIntakes: ctx.user.role === 'admin' || P.has('repair.intake'),
+    repairIntakeEntries: ctx.user.role === 'admin' || P.has('repair.intake'),
     grainDocs: any('grain.view','grain.approve', 'finance', 'reports'),
     grainVehicles: any('grain.view', 'grain.create', 'grain.pay', 'finance'),
     grainTransports: any('grain.view', 'grain.create', 'grain.approve', 'grain.pay', 'finance'),
@@ -19676,6 +19679,14 @@ route('POST', '/api/repairs', ctx => tx(() => {
   const parts = cleanRepairParts(ctx, b.parts);
   if (parts.length && !ctx.perms.has('inv.out')) fail('领用维修配件需要「开出库单」权限', 403);
   if (parts.length && needApprove('out') && !ctx.perms.has('inv.approve')) fail('已开启出库审核，维修领料还需要审核权限', 403);
+  let pendingIntake = null;
+  if (b.intakeId) {
+    if (ctx.user.role !== 'admin' && !ctx.perms.has('repair.intake')) fail('受理客户自助报修需要「客户自助报修受理与二维码设置」权限', 403);
+    pendingIntake = get('repairIntakes', str(b.intakeId, 64)) || fail('待受理报修单不存在', 404);
+    assertStoreAllowed(ctx, pendingIntake.storeId || pendingIntake.wh || DEFAULT_WH, '待受理报修');
+    if (pendingIntake.status === '已转工单') fail(`该报修单已转为正式工单 ${pendingIntake.repairOrderNo}`, 409);
+    if (pendingIntake.status !== '待受理') fail(`报修单当前状态为「${pendingIntake.status}」，不能转工单`, 409);
+  }
   const id = uid(), no = nextNo(REPAIR);
   let stockDocId = '', stockDocNo = '', autoPo = null;
   if (parts.length) {
@@ -19725,11 +19736,39 @@ route('POST', '/api/repairs', ctx => tx(() => {
     status, ...(['已完工', '已交付'].includes(status) ? { completedAt: date } : {}),
     dept: str(b.dept, 40) || (techEmp?.dept ? String(techEmp.dept).trim() : '') || userDeptOf(ctx.user),
     deptShared: b.deptShared !== false,
+    ...(pendingIntake ? { intakeSnapshot: { intakeId: pendingIntake.id, intakeNo: pendingIntake.no, customerContactDept: pendingIntake.customerContactDept || '', address: pendingIntake.address || '', urgency: pendingIntake.urgency || '普通' } } : {}),
     remark: str(b.remark, 400),
-    logs: [{ at: new Date().toISOString(), by: ctx.user.name, action: '接单登记', note: `${deviceName}${b.faultDesc ? ' · ' + str(b.faultDesc, 80) : ''}${autoPo ? '（缺料已自动生成采购单 ' + autoPo.no + '）' : ''}` }],
+    logs: [{ at: new Date().toISOString(), by: ctx.user.name, action: pendingIntake ? `受理报修转单（${pendingIntake.no}）` : '接单登记', note: `${deviceName}${b.faultDesc ? ' · ' + str(b.faultDesc, 80) : ''}${autoPo ? '（缺料已自动生成采购单 ' + autoPo.no + '）' : ''}` }],
     creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
   };
-  put('repairOrders', rec); audit(ctx, '新建维修工单', `${no} ${deviceName}`); return maskRepair(ctx, rec);
+  put('repairOrders', rec);
+  if (pendingIntake) {
+    const movedFiles = [];
+    for (let idx = 0; idx < (pendingIntake.photos || []).length; idx++) {
+      const ph = pendingIntake.photos[idx];
+      const row = db.prepare('SELECT mime, data FROM images WHERE id = ?').get('rpi_' + ph.id);
+      if (!row) continue;
+      const newFileId = uid();
+      db.prepare('INSERT INTO images (id, mime, data, updated_at) VALUES (?, ?, ?, ?)').run('doc_' + newFileId, row.mime, row.data, new Date().toISOString());
+      db.prepare('DELETE FROM images WHERE id = ?').run('rpi_' + ph.id);
+      put('documentFiles', {
+        id: newFileId, col: 'repairOrders', recordId: rec.id, by: ctx.user.id, uploaderName: '客户报修上传',
+        at: new Date().toISOString(), name: ph.name || (`报修照片-${idx + 1}.jpg`), mime: row.mime, size: ph.size || row.data.length,
+      });
+      movedFiles.push(newFileId);
+    }
+    pendingIntake.status = '已转工单';
+    pendingIntake.repairOrderId = rec.id;
+    pendingIntake.repairOrderNo = rec.no;
+    pendingIntake.handledBy = ctx.user.name;
+    pendingIntake.handledAt = new Date().toISOString();
+    pendingIntake.photosPurged = true;
+    pendingIntake.transferredFileIds = movedFiles;
+    pendingIntake.version = (pendingIntake.version || 0) + 1;
+    put('repairIntakes', pendingIntake);
+  }
+  audit(ctx, '新建维修工单', `${no} ${deviceName}${pendingIntake ? ' ← 报修 ' + pendingIntake.no : ''}`);
+  return maskRepair(ctx, rec);
 }), { perm: repairPerm });
 route('PUT', '/api/repairs/:id', ctx => tx(() => {
   const o = get('repairOrders', ctx.params.id) || fail('维修工单不存在', 404), b = ctx.body || {};
@@ -19926,6 +19965,11 @@ route('DELETE', '/api/repairs/:id', ctx => tx(() => {
   }
   list('stockLogs').filter(l=>[o.no,o.stockDocNo].includes(l.ref)&&!l.voided).forEach(l=>put('stockLogs',{...l,voided:true}));
   cancelRepairAutoPurchases(ctx, o, `关联维修工单 ${o.no} 删除自动取消`);
+  for (const ik of list('repairIntakes').filter(x => x.repairOrderId === o.id)) {
+    ik.linkedOrderVoided = true;
+    ik.version = (ik.version || 0) + 1;
+    put('repairIntakes', ik);
+  }
   del('repairOrders', o.id);
   audit(ctx, '审核删除维修工单', `${o.no}${b.reason ? ' · ' + str(b.reason, 120) : ''}`);
   return { ok: true };
@@ -20083,10 +20127,327 @@ route('POST', '/api/repairs/:id/void', ctx => tx(() => {
   }
   const voidedPos = cancelRepairAutoPurchases(ctx, o, `关联维修工单 ${o.no} 作废自动取消`);
   o.status = '已作废';
+  for (const ik of list('repairIntakes').filter(x => x.repairOrderId === o.id)) {
+    ik.linkedOrderVoided = true;
+    ik.version = (ik.version || 0) + 1;
+    put('repairIntakes', ik);
+  }
   const noteParts = [str((ctx.body || {}).reason, 120), voidedPos.length ? `已同步取消缺料采购单：${voidedPos.join('、')}` : ''].filter(Boolean).join('；');
   o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: '作废工单', note: noteParts }].slice(-40);
   put('repairOrders', o); audit(ctx, '作废维修工单', o.no); return maskRepair(ctx, o);
 }), { perm: repairPerm });
+
+/* ---------- #218 客户自助报修页（瘦身版：扫码免登录进待受理、确认才建单） ---------- */
+const { sanitizePublicImage } = require('./public-image-sanitize');
+const { qrSvg } = require('./qr-svg');
+const INTAKE_OPEN_CAP = 200;
+const INTAKE_POOL_CAP_BYTES = 100 * 1024 * 1024;
+const INTAKE_MAX_PHOTOS = 3;
+const INTAKE_MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+const INTAKE_MAX_TOTAL_BYTES = 6 * 1024 * 1024;
+const INTAKE_TICKET_TTL_MS = 30 * 60 * 1000;
+const INTAKE_CLOSE_PURGE_MS = 30 * 24 * 3600 * 1000;
+const intakeRateEntry = new Map();
+const intakeRatePhone = new Map();
+const intakeRateIp = new Map();
+function intakeHmacSecret() {
+  let sec = getMeta('intakeHmacSecret', '');
+  if (!sec || sec.length < 32) {
+    sec = crypto.randomBytes(32).toString('hex');
+    setMeta('intakeHmacSecret', sec);
+  }
+  return sec;
+}
+function intakeMintTicket(entryId) {
+  const ts = Date.now();
+  const sig = crypto.createHmac('sha256', intakeHmacSecret()).update(`${entryId}:${ts}`).digest('hex').slice(0, 32);
+  return `${ts}.${sig}`;
+}
+function intakeVerifyTicket(entryId, ticket) {
+  const m = /^(\d{10,16})\.([a-f0-9]{32})$/.exec(String(ticket || '').trim());
+  if (!m) return false;
+  const ts = Number(m[1]);
+  if (!Number.isFinite(ts) || Date.now() - ts > INTAKE_TICKET_TTL_MS || ts - Date.now() > 60_000) return false;
+  const expected = crypto.createHmac('sha256', intakeHmacSecret()).update(`${entryId}:${ts}`).digest('hex').slice(0, 32);
+  const a = Buffer.from(m[2], 'hex'), b = Buffer.from(expected, 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+function intakeRateCheck(map, key, maxCount, winMs) {
+  const nowMs = Date.now();
+  const arr = (map.get(key) || []).filter(t => nowMs - t < winMs);
+  if (arr.length >= maxCount) return false;
+  arr.push(nowMs);
+  map.set(key, arr);
+  if (map.size > 4000) {
+    for (const [k, v] of map) if (!v.length || nowMs - v[v.length - 1] > winMs) map.delete(k);
+  }
+  return true;
+}
+function intakePhotoPoolBytes() {
+  return Number(db.prepare("SELECT COALESCE(SUM(LENGTH(data)), 0) AS n FROM images WHERE id LIKE 'rpi_%'").get().n || 0);
+}
+function intakePurgePhotos(intake) {
+  let removed = 0;
+  for (const ph of intake.photos || []) {
+    const r = db.prepare('DELETE FROM images WHERE id = ?').run('rpi_' + ph.id);
+    removed += Number(r.changes || 0);
+  }
+  return removed;
+}
+function intakePurgeExpiredClosed() {
+  const cutoff = Date.now() - INTAKE_CLOSE_PURGE_MS;
+  for (const ik of list('repairIntakes')) {
+    if (ik.status === '已关闭' && !ik.photosPurged && ik.closedAt && new Date(ik.closedAt).getTime() < cutoff) {
+      intakePurgePhotos(ik);
+      ik.photosPurged = true;
+      put('repairIntakes', ik);
+    }
+  }
+}
+function intakeCompanyCode(ctx) {
+  return str(ctx?.headers?.['x-xerp-company-code'], 64) || String(getMeta('companyCode', 'default') || 'default');
+}
+function intakeEntryView(ctx, e) {
+  const cc = intakeCompanyCode(ctx);
+  const pathUrl = `/r/${encodeURIComponent(cc)}/${encodeURIComponent(e.entryToken)}`;
+  let svg = '';
+  try { svg = qrSvg(pathUrl, { size: 168 }); } catch {}
+  return { ...e, pathUrl, qrSvg: svg };
+}
+function notifyIntakeWebhook(entry, intake) {
+  if (DEMO || !entry.notifyWebhookUrl) return;
+  let u;
+  try { u = new URL(entry.notifyWebhookUrl); } catch { return; }
+  if (u.protocol !== 'https:') return;
+  // Desensitized notification ONLY: never include customer name, phone, address, or photos!
+  const text = `【新报修待受理】入口：${entry.name}｜单号：${intake.no}｜紧急度：${intake.urgency}｜请登录 x.erp 维修工单「待受理报修」处理`;
+  const payload = JSON.stringify({ msgtype: 'text', text: { content: text }, content: text });
+  try {
+    const https = require('node:https');
+    const req = https.request(u, { method: 'POST', timeout: 4000, headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } }, res => { res.resume(); });
+    req.on('error', () => {});
+    req.on('timeout', () => req.destroy());
+    req.write(payload);
+    req.end();
+  } catch {}
+}
+const hasIntakePerm = ctx => ctx.user.role === 'admin' || ctx.perms.has('repair.intake');
+route('GET', '/api/repair-intake/entries', ctx => {
+  if (!hasIntakePerm(ctx)) fail('没有报修入口管理权限', 403);
+  const scope = userStoreScope(ctx);
+  return list('repairIntakeEntries').filter(e => !scope || scope.has(e.storeId || e.wh || DEFAULT_WH)).map(e => intakeEntryView(ctx, e));
+}, { perm: ctx => hasIntakePerm(ctx) ? undefined : 'repair.intake' });
+route('POST', '/api/repair-intake/entries', ctx => tx(() => {
+  if (!hasIntakePerm(ctx)) fail('没有报修入口管理权限', 403);
+  const b = ctx.body || {};
+  const name = str(b.name, 60) || fail('请填写报修入口名称（如：总店售后台 / 1号设备）');
+  const wh = pickWh(b.wh);
+  assertStoreAllowed(ctx, wh, '自助报修入口');
+  const hook = str(b.notifyWebhookUrl, 300);
+  if (hook && !/^https:\/\//i.test(hook)) fail('通知 Webhook 必须为 HTTPS 地址');
+  const tok = crypto.randomBytes(16).toString('hex');
+  const rec = {
+    id: uid(), name, enabled: b.enabled !== false, wh, storeId: wh,
+    defaultDeviceCategory: str(b.defaultDeviceCategory, 60),
+    welcomeText: str(b.welcomeText, 300) || '请填写设备与故障信息，工作人员受理确认后将尽快联系您。',
+    requireSerialNo: !!b.requireSerialNo,
+    notifyWebhookUrl: hook,
+    entryToken: tok,
+    tokenHash: crypto.createHash('sha256').update(tok).digest('hex'),
+    version: 1, creatorId: ctx.user.id, createdAt: new Date().toISOString(),
+  };
+  put('repairIntakeEntries', rec);
+  audit(ctx, '新建自助报修入口', name);
+  return intakeEntryView(ctx, rec);
+}));
+route('PUT', '/api/repair-intake/entries/:id', ctx => tx(() => {
+  if (!hasIntakePerm(ctx)) fail('没有报修入口管理权限', 403);
+  const e = get('repairIntakeEntries', ctx.params.id) || fail('报修入口不存在', 404);
+  const b = ctx.body || {};
+  assertStoreAllowed(ctx, e.storeId || e.wh || DEFAULT_WH, '自助报修入口');
+  if ('name' in b) e.name = str(b.name, 60) || fail('名称不能为空');
+  if ('enabled' in b) e.enabled = !!b.enabled;
+  if ('wh' in b) { const wh = pickWh(b.wh); assertStoreAllowed(ctx, wh, '自助报修入口'); e.wh = wh; e.storeId = wh; }
+  if ('defaultDeviceCategory' in b) e.defaultDeviceCategory = str(b.defaultDeviceCategory, 60);
+  if ('welcomeText' in b) e.welcomeText = str(b.welcomeText, 300);
+  if ('requireSerialNo' in b) e.requireSerialNo = !!b.requireSerialNo;
+  if ('notifyWebhookUrl' in b) {
+    const hook = str(b.notifyWebhookUrl, 300);
+    if (hook && !/^https:\/\//i.test(hook)) fail('通知 Webhook 必须为 HTTPS 地址');
+    e.notifyWebhookUrl = hook;
+  }
+  e.version = (e.version || 0) + 1;
+  put('repairIntakeEntries', e);
+  audit(ctx, '更新自助报修入口', e.name);
+  return intakeEntryView(ctx, e);
+}));
+route('POST', '/api/repair-intake/entries/:id/rotate', ctx => tx(() => {
+  if (!hasIntakePerm(ctx)) fail('没有报修入口管理权限', 403);
+  const e = get('repairIntakeEntries', ctx.params.id) || fail('报修入口不存在', 404);
+  assertStoreAllowed(ctx, e.storeId || e.wh || DEFAULT_WH, '自助报修入口');
+  const tok = crypto.randomBytes(16).toString('hex');
+  e.entryToken = tok;
+  e.tokenHash = crypto.createHash('sha256').update(tok).digest('hex');
+  e.rotatedAt = new Date().toISOString();
+  e.version = (e.version || 0) + 1;
+  put('repairIntakeEntries', e);
+  audit(ctx, '重置自助报修二维码', e.name);
+  return intakeEntryView(ctx, e);
+}));
+route('GET', '/api/public/repair-intake/:entryToken', ctx => {
+  const tok = str(ctx.params.entryToken, 80);
+  const tokHash = tok ? crypto.createHash('sha256').update(tok).digest('hex') : '';
+  const entry = tokHash ? list('repairIntakeEntries').find(e => e.enabled !== false && (e.tokenHash === tokHash || e.entryToken === tok)) : null;
+  if (!entry) fail('报修入口不存在或已停用', 404);
+  const s = getMeta('settings', {});
+  const compName = s.company || 'x.erp';
+  const chips = Array.isArray(s.repairFaultChips) && s.repairFaultChips.length ? s.repairFaultChips : ['无法开机', '异响/异常振动', '显示异常', '漏水/漏油', '常规保养'];
+  const submitTicket = intakeMintTicket(entry.id);
+  const wantJson = ctx.query.get('format') === 'json' || String(ctx.headers.accept || '').includes('application/json');
+  const hdrs = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' };
+  if (wantJson) {
+    return { [RAW]: { status: 200, type: 'application/json; charset=utf-8', body: Buffer.from(JSON.stringify({ companyName: compName, entryName: entry.name, welcomeText: entry.welcomeText || '', faultChips: chips, requireSerialNo: !!entry.requireSerialNo, submitTicket, maxPhotos: INTAKE_MAX_PHOTOS }), 'utf8'), headers: hdrs } };
+  }
+  const escH = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const cc = intakeCompanyCode(ctx);
+  const submitPath = `/api/public/c/${encodeURIComponent(cc)}/repair-intake/${encodeURIComponent(tok)}/submit`;
+  const receiptBase = `/api/public/c/${encodeURIComponent(cc)}/repair-intake-receipt/`;
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><title>客户自助报修 · ${escH(compName)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#f1f5f9;margin:0;padding:14px;color:#0f172a}.card{max-width:520px;margin:0 auto;background:#fff;border-radius:16px;padding:18px;box-shadow:0 4px 18px rgba(15,23,42,.08)}h1{margin:0 0 4px;font-size:19px}.sub{color:#64748b;font-size:13px;line-height:1.5;margin-bottom:14px}.f{margin-bottom:12px}.f label{display:block;font-size:13px;font-weight:600;margin-bottom:4px}.f i{color:#dc2626;font-style:normal}input,textarea,select{width:100%;box-sizing:border-box;border:1px solid #cbd5e1;border-radius:10px;padding:10px 12px;font-size:15px;font-family:inherit}.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}.chip{border:1px solid #cbd5e1;background:#f8fafc;border-radius:99px;padding:4px 10px;font-size:12px;cursor:pointer}.btn{width:100%;border:0;border-radius:12px;padding:12px;font-size:16px;font-weight:600;background:#4f46e5;color:#fff;cursor:pointer}.btn:disabled{opacity:.6}.hp{position:absolute;left:-9999px;top:-9999px;opacity:0}.err{color:#dc2626;font-size:13px;margin:8px 0}.ok{text-align:center;padding:12px 0}.ok h2{color:#059669;margin:0 0 8px}.thumb{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}.thumb img{width:64px;height:64px;object-fit:cover;border-radius:8px;border:1px solid #e2e8f0}</style></head><body><div class="card" id="app"><h1>${escH(compName)} · 自助报修</h1><div class="sub"><b>${escH(entry.name)}</b>｜${escH(entry.welcomeText || '')}</div><form id="fm"><div class="hp" aria-hidden="true"><label>Website<input name="website" tabindex="-1" autocomplete="off"></label></div><div class="f"><label>联系人 <i>*</i></label><input name="contactName" required maxlength="60" placeholder="您的称呼"></div><div class="f"><label>联系电话 <i>*</i></label><input name="phone" required maxlength="30" inputmode="tel" placeholder="方便工程师联系您"></div><div class="f"><label>所属部门/门店（选填，供联系参考）</label><input name="customerDept" maxlength="60" placeholder="如：二楼前台 / 销售部"></div><div class="f"><label>报修设备/商品名称 <i>*</i></label><input name="deviceName" required maxlength="100" value="${escH(entry.defaultDeviceCategory || '')}" placeholder="如：空调、打印机、主板"></div><div class="f"><label>型号 / 规格</label><input name="deviceModel" maxlength="80" placeholder="选填"></div><div class="f"><label>设备序列号 SN ${entry.requireSerialNo ? '<i>*</i>' : ''}</label><input name="serialNo" ${entry.requireSerialNo ? 'required' : ''} maxlength="64" placeholder="选填"></div><div class="f"><label>故障描述 <i>*</i></label><div class="chips">${chips.map(c => `<button type="button" class="chip" data-c="${escH(c)}">${escH(c)}</button>`).join('')}</div><textarea name="faultDesc" required rows="3" maxlength="500" placeholder="请简单描述故障现象"></textarea></div><div class="f"><label>紧急程度</label><select name="urgency"><option value="普通">普通</option><option value="紧急">紧急</option></select></div><div class="f"><label>现场地址（选填）</label><input name="address" maxlength="200" placeholder="如需上门请填写"></div><div class="f"><label>故障照片（最多 3 张，自动压缩）</label><input type="file" id="phIn" accept="image/jpeg,image/png,image/webp" multiple><div class="thumb" id="phPrev"></div></div><div class="err" id="err"></div><button class="btn" id="subBtn" type="submit">提交报修申请</button></form></div><script>(function(){var tk=${JSON.stringify(submitTicket)},subUrl=${JSON.stringify(submitPath)},rcBase=${JSON.stringify(receiptBase)},idem='rk_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,10),photos=[];document.querySelectorAll('[data-c]').forEach(function(b){b.onclick=function(){var ta=document.querySelector('[name=faultDesc]');ta.value=ta.value.trim()?ta.value.trim()+'；'+b.dataset.c:b.dataset.c;};});function compress(f){return new Promise(function(res,rej){var rd=new FileReader();rd.onload=function(){var im=new Image();im.onload=function(){var w=im.width,h=im.height,mx=1600;if(w>mx||h>mx){var s=mx/Math.max(w,h);w=Math.round(w*s);h=Math.round(h*s);}var cv=document.createElement('canvas');cv.width=w;cv.height=h;cv.getContext('2d').drawImage(im,0,0,w,h);res({name:(f.name||'photo').replace(/\\.[^.]+$/,'')+'.jpg',data:cv.toDataURL('image/jpeg',0.82)});};im.onerror=function(){rej(new Error('图片读取失败'));};im.src=rd.result;};rd.onerror=function(){rej(new Error('图片读取失败'));};rd.readAsDataURL(f);});}document.getElementById('phIn').onchange=function(e){var fs=[].slice.call(e.target.files||[]).slice(0,3);photos=[];var box=document.getElementById('phPrev');box.innerHTML='';Promise.all(fs.map(compress)).then(function(arr){photos=arr;arr.forEach(function(p){var i=document.createElement('img');i.src=p.data;box.appendChild(i);});}).catch(function(err){document.getElementById('err').textContent=err.message;});};document.getElementById('fm').onsubmit=function(e){e.preventDefault();var f=e.target,btn=document.getElementById('subBtn'),err=document.getElementById('err');err.textContent='';btn.disabled=true;var body={submitTicket:tk,idempotencyKey:idem,website:f.website.value,contactName:f.contactName.value.trim(),phone:f.phone.value.trim(),customerDept:f.customerDept.value.trim(),deviceName:f.deviceName.value.trim(),deviceModel:f.deviceModel.value.trim(),serialNo:f.serialNo.value.trim(),faultDesc:f.faultDesc.value.trim(),urgency:f.urgency.value,address:f.address.value.trim(),photos:photos};fetch(subUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});}).then(function(x){if(!x.ok)throw new Error(x.d.error||'提交失败');document.getElementById('app').innerHTML='<div class="ok"><h2>报修已提交，等待受理</h2><p>报修回执号：<b>'+x.d.intakeNo+'</b></p><p class="sub">工作人员确认受理后将正式建单并联系您。</p><p><a href="'+rcBase+encodeURIComponent(x.d.receiptToken)+'">查看报修回执状态</a></p></div>';}).catch(function(er){err.textContent=er.message;btn.disabled=false;});};})();</script></body></html>`;
+  return { [RAW]: { status: 200, type: 'text/html; charset=utf-8', body: Buffer.from(html, 'utf8'), headers: hdrs } };
+}, { auth: false });
+route('POST', '/api/public/repair-intake/:entryToken/submit', ctx => {
+  intakePurgeExpiredClosed();
+  const tok = str(ctx.params.entryToken, 80);
+  const tokHash = tok ? crypto.createHash('sha256').update(tok).digest('hex') : '';
+  const entry = tokHash ? list('repairIntakeEntries').find(e => e.enabled !== false && (e.tokenHash === tokHash || e.entryToken === tok)) : null;
+  if (!entry) fail('报修入口不存在或已停用', 404);
+  const b = ctx.body || {};
+  if (str(b.website, 80)) fail('提交无效', 400);
+  if (!intakeVerifyTicket(entry.id, b.submitTicket)) fail('报修表单已过期或校验失败，请刷新页面后重试', 403);
+  const idem = str(b.idempotencyKey, 100);
+  if (idem.length < 8) fail('缺少提交幂等键，请刷新页面重试', 400);
+  const dup = list('repairIntakes').find(x => x.entryId === entry.id && x.idempotencyKey === idem);
+  if (dup) return { intakeNo: dup.no, receiptToken: dup.receiptToken, status: dup.status, idempotent: true };
+  const contactName = str(b.contactName, 60) || fail('请填写联系人姓名');
+  const phone = str(b.phone, 30);
+  if (!phone || phone.replace(/[^\d]/g, '').length < 6) fail('请填写有效的联系电话');
+  const deviceName = str(b.deviceName, 100) || fail('请填写报修设备名称');
+  const faultDesc = str(b.faultDesc, 500) || fail('请填写故障描述');
+  const serialNo = str(b.serialNo, 64);
+  if (entry.requireSerialNo && !serialNo) fail('当前入口要求填写设备序列号（SN）');
+  // Multi-layer anti-spam limits
+  const phoneDigest = crypto.createHash('sha256').update(phone.replace(/[^\d]/g, '')).digest('hex').slice(0, 24);
+  if (!intakeRateCheck(intakeRateEntry, entry.id, 30, 10 * 60_000)) fail('该报修入口当前提交过于频繁，请稍后再试', 429);
+  if (!intakeRateCheck(intakeRateIp, ctx.ip || 'local', 15, 10 * 60_000)) fail('提交过于频繁，请稍后再试', 429);
+  if (!intakeRateCheck(intakeRatePhone, phoneDigest, 5, 60 * 60_000)) fail('同一手机号 1 小时内提交次数已达上限，请等待受理', 429);
+  const openCount = list('repairIntakes').filter(x => x.status === '待受理').length;
+  if (openCount >= INTAKE_OPEN_CAP) fail('当前待受理报修队列已满，请直接联系门店客服', 429);
+  const rawPhotos = Array.isArray(b.photos) ? b.photos : [];
+  if (rawPhotos.length > INTAKE_MAX_PHOTOS) fail(`最多上传 ${INTAKE_MAX_PHOTOS} 张故障照片`);
+  const sanitizedPhotos = [];
+  let totalPhotoBytes = 0;
+  for (let i = 0; i < rawPhotos.length; i++) {
+    const rp = rawPhotos[i];
+    let sp;
+    try { sp = sanitizePublicImage(rp && rp.data, { maxBytes: INTAKE_MAX_PHOTO_BYTES }); }
+    catch (e) { fail(`第 ${i + 1} 张照片校验失败：${e.message}`, 400); }
+    totalPhotoBytes += sp.size;
+    if (totalPhotoBytes > INTAKE_MAX_TOTAL_BYTES) fail('本次上传照片总大小不能超过 6 MB', 400);
+    sanitizedPhotos.push({ ...sp, name: str(rp && rp.name, 80).replace(/[\\/:*?"<>|\r\n]+/g, '_') || (`报修照片-${i + 1}${sp.ext}`) });
+  }
+  if (totalPhotoBytes > 0 && intakePhotoPoolBytes() + totalPhotoBytes > INTAKE_POOL_CAP_BYTES) {
+    fail('待受理照片存储已满（上限 100 MB），请暂不附图提交或联系客服', 429);
+  }
+  const saved = tx(() => {
+    const id = uid();
+    const no = nextNo({ col: 'repairIntakes', prefix: 'BX' });
+    const receiptToken = crypto.randomBytes(16).toString('hex');
+    const photosMeta = [];
+    for (const sp of sanitizedPhotos) {
+      const pid = uid();
+      db.prepare('INSERT INTO images (id, mime, data, updated_at) VALUES (?, ?, ?, ?)').run('rpi_' + pid, sp.mime, sp.data, new Date().toISOString());
+      photosMeta.push({ id: pid, mime: sp.mime, size: sp.size, width: sp.width, height: sp.height, name: sp.name });
+    }
+    const rec = {
+      id, no, entryId: entry.id, entryName: entry.name,
+      wh: entry.wh || DEFAULT_WH, storeId: entry.storeId || entry.wh || DEFAULT_WH,
+      status: '待受理', contactName, phone,
+      customerContactDept: str(b.customerDept, 60), // NEVER mapped to internal rec.dept!
+      deviceName, deviceModel: str(b.deviceModel, 80), serialNo,
+      faultDesc, address: str(b.address, 200),
+      urgency: b.urgency === '紧急' ? '紧急' : '普通',
+      photos: photosMeta, photosPurged: false,
+      idempotencyKey: idem, receiptToken,
+      version: 1, createdAt: new Date().toISOString(),
+    };
+    put('repairIntakes', rec);
+    return rec;
+  });
+  notifyIntakeWebhook(entry, saved);
+  return { intakeNo: saved.no, receiptToken: saved.receiptToken, status: saved.status };
+}, { auth: false });
+route('GET', '/api/public/repair-intake-receipt/:receiptToken', ctx => {
+  const tok = str(ctx.params.receiptToken, 80);
+  const ik = tok && tok.length >= 16 ? list('repairIntakes').find(x => x.receiptToken === tok) : null;
+  if (!ik) fail('报修回执不存在或已失效', 404);
+  const ro = ik.repairOrderId ? get('repairOrders', ik.repairOrderId) : null;
+  const cc = intakeCompanyCode(ctx);
+  const statusLabel = ik.status === '已转工单' ? (ik.linkedOrderVoided ? '原工单已作废' : '已受理转工单') : ik.status === '已关闭' ? '不受理关闭' : '待受理';
+  const payload = {
+    intakeNo: ik.no, deviceName: ik.deviceName, status: statusLabel, createdAt: ik.createdAt,
+    ...(ik.status === '已关闭' ? { closeNote: ik.closeReason || '' } : {}),
+    ...(ro && !ik.linkedOrderVoided && ro.shareToken ? { repairOrderNo: ro.no, progressUrl: `/api/public/repair/${encodeURIComponent(ro.shareToken)}?c=${encodeURIComponent(cc)}` } : {}),
+  };
+  const hdrs = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' };
+  if (ctx.query.get('format') === 'json' || String(ctx.headers.accept || '').includes('application/json')) {
+    return { [RAW]: { status: 200, type: 'application/json; charset=utf-8', body: Buffer.from(JSON.stringify(payload), 'utf8'), headers: hdrs } };
+  }
+  const escH = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>报修回执 · ${escH(ik.no)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#f1f5f9;padding:20px;margin:0;color:#0f172a}.card{max-width:480px;margin:20px auto;background:#fff;border-radius:14px;padding:20px;box-shadow:0 4px 16px rgba(15,23,42,.08)}.row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #e2e8f0;font-size:14px}</style></head><body><div class="card"><h2 style="margin:0 0 12px">报修回执 ${escH(payload.intakeNo)}</h2><div class="row"><span>设备</span><b>${escH(payload.deviceName)}</b></div><div class="row"><span>状态</span><b>${escH(payload.status)}</b></div>${payload.closeNote ? `<div class="row"><span>关闭说明</span><span>${escH(payload.closeNote)}</span></div>` : ''}${payload.repairOrderNo ? `<div class="row"><span>正式工单号</span><b>${escH(payload.repairOrderNo)}</b></div><p style="margin-top:14px"><a href="${escH(payload.progressUrl)}">点击查看正式维修工单进度</a></p>` : ''}</div></body></html>`;
+  return { [RAW]: { status: 200, type: 'text/html; charset=utf-8', body: Buffer.from(html, 'utf8'), headers: hdrs } };
+}, { auth: false });
+route('GET', '/api/repair-intakes', ctx => {
+  if (!hasIntakePerm(ctx)) fail('没有报修受理权限', 403);
+  intakePurgeExpiredClosed();
+  const scope = userStoreScope(ctx);
+  const rows = list('repairIntakes').filter(ik => !scope || scope.has(ik.storeId || ik.wh || DEFAULT_WH)).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  return {
+    items: rows,
+    pendingCount: rows.filter(x => x.status === '待受理').length,
+    photoPoolBytes: intakePhotoPoolBytes(),
+    photoPoolCapBytes: INTAKE_POOL_CAP_BYTES,
+  };
+});
+route('GET', '/api/repair-intakes/:id/photos/:pid', ctx => {
+  if (!hasIntakePerm(ctx)) fail('没有报修受理权限', 403);
+  const ik = get('repairIntakes', ctx.params.id) || fail('报修单不存在', 404);
+  assertStoreAllowed(ctx, ik.storeId || ik.wh || DEFAULT_WH, '待受理报修');
+  const ph = (ik.photos || []).find(p => p.id === ctx.params.pid) || fail('照片不存在', 404);
+  const row = db.prepare('SELECT mime, data FROM images WHERE id = ?').get('rpi_' + ph.id) || fail('照片已清理或已转挂至正式工单', 404);
+  return {
+    [RAW]: {
+      status: 200, type: row.mime, body: Buffer.from(row.data),
+      headers: { 'Content-Security-Policy': "default-src 'none'; sandbox", 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'inline', 'Cache-Control': 'private, no-store' },
+    },
+  };
+});
+route('POST', '/api/repair-intakes/:id/close', ctx => tx(() => {
+  if (!hasIntakePerm(ctx)) fail('没有报修受理权限', 403);
+  const ik = get('repairIntakes', ctx.params.id) || fail('报修单不存在', 404);
+  assertStoreAllowed(ctx, ik.storeId || ik.wh || DEFAULT_WH, '待受理报修');
+  if (ik.status !== '待受理') fail(`报修单当前状态为「${ik.status}」，不能关闭`, 409);
+  const reason = str((ctx.body || {}).reason, 200) || fail('请填写不受理/关闭原因');
+  intakePurgePhotos(ik);
+  ik.status = '已关闭';
+  ik.closeReason = reason;
+  ik.closedBy = ctx.user.name;
+  ik.closedAt = new Date().toISOString();
+  ik.photosPurged = true;
+  ik.version = (ik.version || 0) + 1;
+  put('repairIntakes', ik);
+  audit(ctx, '关闭待受理报修', `${ik.no} · ${reason}`);
+  return ik;
+}));
 function financeAttachment(ctx, write = false) {
   const f=get('finance',ctx.params.id)||fail('收支记录不存在',404),P=ctx.perms;
   const scope = userStoreScope(ctx);

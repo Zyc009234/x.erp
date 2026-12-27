@@ -17996,6 +17996,9 @@ function pageRepairs() {
   });
   const activeCnt = ok.filter(r => !['已完工', '已交付'].includes(r.status)).length;
   const doneCnt = ok.filter(r => ['已完工', '已交付'].includes(r.status)).length;
+  const canIntake = isAdmin() || can('repair.intake');
+  const intakeRows = canIntake ? (db.repairIntakes || []) : [];
+  const pendingIntakeCnt = intakeRows.filter(r => r.status === '待受理').length;
   const totUnpaid = sum(ok, r => Math.max(0, (r.totalAmount || 0) - (r.paid || 0)));
   const rpTab = ui.repairViewTab || 'active';
   const tabRows = () => {
@@ -18016,10 +18019,30 @@ function pageRepairs() {
     <button type="button" class="tab ${rpTab === 'active' ? 'active' : ''}" data-rp-tab="active">待修工单 (${activeCnt})</button>
     <button type="button" class="tab ${rpTab === 'done' ? 'active' : ''}" data-rp-tab="done">完工工单 (${doneCnt})</button>
     <button type="button" class="tab ${rpTab === 'all' ? 'active' : ''}" data-rp-tab="all">全部工单 (${rows.length})</button>
+    ${canIntake ? `<button type="button" class="tab ${rpTab === 'intake' ? 'active' : ''}" data-rp-tab="intake">待受理报修 (${pendingIntakeCnt})</button>` : ''}
   </div>
-  <div class="card">${toolbar('repairList', { placeholder: '搜索工单号 / 客户 / 电话 / 设备 / 序列号 / 故障', filters, buttons: `${sortSel}<button class="btn" id="rpStatsBtn">维修统计报表</button><button class="btn" id="rpTraceBtn">${ic('search')}序列号全链路追溯</button>${isAdmin() ? `<button class="btn" id="rpPresetBtn">自定义故障 / 收费项</button>` : ''}<button class="btn primary" id="rpAddBtn">${ic('plus')}新建维修工单</button>` })}<div id="list-repairList"></div></div>`;
+  ${rpTab === 'intake' && canIntake ? `<div class="card"><div class="toolbar"><div class="tb-left"><b>客户自助报修待受理队列</b><span class="sub-t" style="margin-left:8px">确认受理后才生成正式维修工单；关闭将自动清理现场照片</span></div><div class="tb-right"><button class="btn" id="rpIntakeCfgBtn">自助报修二维码设置</button></div></div><div class="table-wrap"><table class="tbl compact"><thead><tr><th>回执号 / 时间</th><th>联系人 / 电话</th><th>设备 / 序列号 / 故障</th><th>紧急度</th><th>状态</th><th>操作</th></tr></thead><tbody id="rpIntakeRows">${intakeRows.length ? intakeRows.sort((a, b) => (a.status === '待受理' ? 0 : 1) - (b.status === '待受理' ? 0 : 1) || String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).map(ik => `<tr><td><b>${esc(ik.no)}</b><div class="sub-t">${esc(fmtRepairTime(ik.createdAt))}</div></td><td><b>${esc(ik.contactName)}</b><div class="sub-t">${esc(ik.phone)}${ik.customerContactDept ? ' · ' + esc(ik.customerContactDept) : ''}</div></td><td><b>${esc(ik.deviceName)}</b>${ik.deviceModel ? ' · ' + esc(ik.deviceModel) : ''}${ik.serialNo ? `<div class="sub-t">SN:${esc(ik.serialNo)}</div>` : ''}<div class="sub-t">${esc(ik.faultDesc || '')}</div>${(ik.photos || []).length ? `<div class="sub-t">${ik.photosPurged ? '照片已清理/转挂' : `附图 ${ik.photos.length} 张`}</div>` : ''}</td><td><span class="badge ${ik.urgency === '紧急' ? 'red' : 'gray'} plain">${esc(ik.urgency || '普通')}</span></td><td><span class="badge ${ik.status === '待受理' ? 'orange' : ik.status === '已转工单' ? 'green' : 'gray'} plain">${esc(ik.status)}${ik.linkedOrderVoided ? '（原单已作废）' : ''}</span></td><td><div class="ops">${ik.status === '待受理' ? `<button class="tbtn primary" data-ik-accept="${esc(ik.id)}">确认受理建单</button><button class="tbtn danger-text" data-ik-close="${esc(ik.id)}">关闭</button>` : ik.repairOrderId ? `<button class="tbtn" data-act="repairView" data-id="${esc(ik.repairOrderId)}">${esc(ik.repairOrderNo || '查看工单')}</button>` : esc(ik.closeReason || '-')}</div></td></tr>`).join('') : '<tr><td colspan="6" class="sub-t" style="text-align:center;padding:24px">暂无客户自助报修记录，可点击右上角「自助报修二维码设置」生成二维码</td></tr>'}</tbody></table></div></div>`
+  : `<div class="card">${toolbar('repairList', { placeholder: '搜索工单号 / 客户 / 电话 / 设备 / 序列号 / 故障', filters, buttons: `${sortSel}${canIntake ? `<button class="btn" id="rpIntakeCfgBtn">自助报修二维码</button>` : ''}<button class="btn" id="rpStatsBtn">维修统计报表</button><button class="btn" id="rpTraceBtn">${ic('search')}序列号全链路追溯</button>${isAdmin() ? `<button class="btn" id="rpPresetBtn">自定义故障 / 收费项</button>` : ''}<button class="btn primary" id="rpAddBtn">${ic('plus')}新建维修工单</button>` })}<div id="list-repairList"></div></div>`}`;
   $$('[data-rp-tab]').forEach(b => b.onclick = () => { ui.repairViewTab = b.dataset.rpTab; const st = getState('repairList'); if (st && st.f && st.f.status) { delete st.f.status; } pageRepairs(); });
   if ($('#rpSort')) $('#rpSort').onchange = e => { ui.repairSort = e.target.value; pageRepairs(); };
+  if ($('#rpIntakeCfgBtn')) $('#rpIntakeCfgBtn').onclick = repairIntakeEntriesModal;
+  if ($('#rpIntakeRows')) {
+    $('#rpIntakeRows').addEventListener('click', e => {
+      const acc = e.target.closest('[data-ik-accept]');
+      if (acc) {
+        const ik = byId(db.repairIntakes || [], acc.dataset.ikAccept);
+        if (ik) openRepairCreateModal(ik);
+        return;
+      }
+      const cl = e.target.closest('[data-ik-close]');
+      if (cl) {
+        const ik = byId(db.repairIntakes || [], cl.dataset.ikClose);
+        if (!ik) return;
+        formModal({ title: '关闭待受理报修 · ' + esc(ik.no), fields: [{ n: 'reason', l: '不受理/关闭原因', req: 1, ph: '如：重复报修 / 非本店设备' }], okText: '确认关闭并清理照片', onSubmit: v => mutate('POST', `/api/repair-intakes/${ik.id}/close`, v, '报修单已关闭并清理照片') });
+      }
+    });
+  }
+  if (rpTab === 'intake' && canIntake) return;
   mountList('repairList', {
     rows: tabRows,
     search: r => r.no + (r.customerName || '') + (r.phone || '') + (r.deviceName || '') + (r.deviceModel || '') + (r.serialNo || '') + (r.faultDesc || '') + (r.technician || ''),
@@ -18047,7 +18070,67 @@ function pageRepairs() {
   };
   if ($('#rpTraceBtn')) $('#rpTraceBtn').onclick = () => serialTraceModal('');
   if ($('#rpPresetBtn')) $('#rpPresetBtn').onclick = openRepairPresetsModal;
-  $('#rpAddBtn').onclick = () => {
+  $('#rpAddBtn').onclick = () => openRepairCreateModal(null);
+}
+async function repairIntakeEntriesModal() {
+  let entries = [];
+  try { entries = await api('GET', '/api/repair-intake/entries'); } catch (e) { return toast(e.message, 'error'); }
+  const render = () => {
+    openModal(`${modalHead('客户自助报修二维码设置')}<div class="m-body">
+      <p class="sub-t" style="margin:0 0 10px">客户扫码免登录提交报修，进入「待受理报修」队列；内部人员确认后才创建正式维修工单。二维码已绑定当前账套编码。</p>
+      <div id="riList" style="display:flex;flex-direction:column;gap:10px">${entries.length ? entries.map(e => {
+        const fullUrl = location.origin + e.pathUrl;
+        return `<div style="border:1px solid var(--border);border-radius:10px;padding:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+          <div style="flex:none;border:1px solid var(--border);border-radius:8px;padding:4px;background:#fff">${e.qrSvg || ''}</div>
+          <div style="flex:1;min-width:200px">
+            <div><b>${esc(e.name)}</b> ${e.enabled ? '<span class="badge green plain">启用中</span>' : '<span class="badge gray plain">已停用</span>'}</div>
+            <div class="sub-t" style="word-break:break-all;margin:4px 0">${esc(fullUrl)}</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+              <button class="btn sm" data-ri-copy="${esc(fullUrl)}">复制链接</button>
+              <a class="btn sm" href="${esc(fullUrl)}" target="_blank" rel="noopener">预览报修页</a>
+              <button class="btn sm" data-ri-toggle="${esc(e.id)}">${e.enabled ? '停用' : '启用'}</button>
+              <button class="btn sm danger-text" data-ri-rotate="${esc(e.id)}">重置二维码</button>
+            </div>
+          </div>
+        </div>`;
+      }).join('') : '<div class="sub-t">暂未配置自助报修入口，点击下方新增。</div>'}</div>
+    </div><div class="m-foot"><button class="btn" id="riAddBtn">${ic('plus')}新建报修入口</button><button class="btn primary" data-act="closeModal">关闭</button></div>`, 'lg');
+    $('#riList').addEventListener('click', async e => {
+      const cp = e.target.closest('[data-ri-copy]');
+      if (cp) { try { await navigator.clipboard.writeText(cp.dataset.riCopy); toast('已复制报修链接'); } catch { prompt('请复制：', cp.dataset.riCopy); } return; }
+      const tg = e.target.closest('[data-ri-toggle]');
+      if (tg) {
+        const ent = entries.find(x => x.id === tg.dataset.riToggle); if (!ent) return;
+        const r = await api('PUT', `/api/repair-intake/entries/${ent.id}`, { enabled: !ent.enabled });
+        entries = entries.map(x => x.id === r.id ? r : x); render(); return;
+      }
+      const rt = e.target.closest('[data-ri-rotate]');
+      if (rt) {
+        confirmBox('重置后旧二维码立即失效，确定继续吗？', async () => {
+          const r = await api('POST', `/api/repair-intake/entries/${rt.dataset.riRotate}/rotate`, {});
+          entries = entries.map(x => x.id === r.id ? r : x); render(); toast('已重置二维码');
+        });
+      }
+    });
+    $('#riAddBtn').onclick = () => formModal({
+      title: '新建自助报修入口',
+      fields: [
+        { n: 'name', l: '入口名称（如：总店售后 / 1号设备）', req: 1 },
+        ...(multiWh() ? [{ n: 'wh', l: '归属门店 / 仓库', type: 'select', opts: whs().map(w => [w.id, w.name]) }] : []),
+        { n: 'welcomeText', l: '页面欢迎语（选填）' },
+        { n: 'requireSerialNo', l: '序列号必填', type: 'select', opts: [['', '选填'], ['1', '必填']] },
+      ],
+      okText: '创建并生成二维码',
+      onSubmit: async v => {
+        const r = await api('POST', '/api/repair-intake/entries', { ...v, requireSerialNo: v.requireSerialNo === '1' });
+        await reload(); entries.push(r); render(); toast('报修入口已创建');
+      }
+    });
+  };
+  render();
+}
+function openRepairCreateModal(intake = null) {
+  {
     const srcItems = [];
     (db.sales || []).filter(s => s.status !== '已作废').forEach(s => {
       const cust = byId(db.customers || [], s.customerId);
@@ -18206,9 +18289,19 @@ function pageRepairs() {
         date: $('#rpDate').value || today(),
         faultDesc: $('#rpFault').value.trim(),
         saveToCustomers: !$('#rpCust').value && !!($('#rpSaveCust') && $('#rpSaveCust').checked),
-        ...(sourceRef ? { sourceRef } : {})
+        ...(sourceRef ? { sourceRef } : {}),
+        ...(intake ? { intakeId: intake.id } : {})
       }, r => '维修工单已创建：' + r.no);
     };
+    if (intake) {
+      if ($('#rpDev')) $('#rpDev').value = intake.deviceName || '';
+      if ($('#rpMod')) $('#rpMod').value = intake.deviceModel || '';
+      if ($('#rpCName')) $('#rpCName').value = intake.contactName || '';
+      if ($('#rpPhone')) $('#rpPhone').value = intake.phone || '';
+      if ($('#rpSn')) $('#rpSn').value = intake.serialNo || '';
+      if ($('#rpFault')) $('#rpFault').value = intake.faultDesc || '';
+      $('#modal .m-body').insertAdjacentHTML('afterbegin', `<div class="tip-line" style="margin-bottom:8px">正在受理客户自助报修 <b>${esc(intake.no)}</b>${intake.customerContactDept ? `（客户填报部门：${esc(intake.customerContactDept)}，不会写入内部权限部门）` : ''}；保存后将自动转挂附件照片。</div>`);
+    }
   };
 }
 /* ================= #8 合同管理 ================= */
@@ -22523,7 +22616,7 @@ const NAV = [
   {id:'sales', label:'销售管理', icon:'sales', fn:() => pageOrders('sales'), badge:() => db.sales.filter(o => o.status === '待发货').length, perm:'sales'},
   {id:'purchase', label:'采购管理', icon:'cart', fn:() => pageOrders('purchase'), badge:() => db.purchases.filter(o => o.status === '待审核').length, perm:'purchase'},
   {id:'engjobs', label:'工程结算', icon:'dashboard', fn:pageEngJobs, mod:'engineering', perm:['sales', 'inv.out', 'finance']},
-  {id:'repairs', label:'维修工单', icon:'wrench', fn:pageRepairs, mod:'repairs', badge:() => (db.repairOrders || []).filter(r => !['已交付', '已作废'].includes(r.status)).length, perm:['sales', 'inv.out', 'finance']},
+  {id:'repairs', label:'维修工单', icon:'wrench', fn:pageRepairs, mod:'repairs', badge:() => (db.repairOrders || []).filter(r => !['已交付', '已作废'].includes(r.status)).length + ((isAdmin() || can('repair.intake')) ? (db.repairIntakes || []).filter(r => r.status === '待受理').length : 0), perm:['sales', 'inv.out', 'finance', 'repair.intake']},
   {id:'purchaseRequests', label:'采购申请',icon:'cart',fn:pagePurchaseRequests,perm:['purchase','purchase.request','purchase.request.approve']},
   {id:'contracts', label:'合同管理', icon:'file', fn:pageContracts, perm:['sales', 'purchase', 'grain.contract', 'finance']},
   {id:'agri', label:'农业 / 粮食', icon:'box', fn:pageAgri, perm:['field.view','farm.view','farm.approve','grain.view','grain.approve','grain.contract']},
