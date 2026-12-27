@@ -824,9 +824,10 @@ html.mobile-edition .mob-hub-btn svg.i{width:19px;height:19px;color:var(--mob-te
  .page-head .btn{min-height:44px;min-width:44px;padding:0 10px;font-size:12px}
  .ux-order-kpis,.ux-kpi-scope-note{display:none!important}
  #view:has(.ux-order-tools){display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px}
- #view:has(.ux-order-tools)>.tabs{flex:0 1 auto;margin:0}
- #view:has(.ux-order-tools)>.ux-order-tools{flex:1 1 auto;margin:0;justify-content:flex-end}
- #view:has(.ux-order-tools)>.card{flex:1 0 100%;min-width:0;margin:0}
+ #view:has(.ux-order-tools)>.page-head{flex:0 0 auto;margin:0;order:2}
+ #view:has(.ux-order-tools)>.tabs{flex:0 1 auto;margin:0;order:1}
+ #view:has(.ux-order-tools)>.ux-order-tools{flex:1 1 auto;margin:0;justify-content:flex-end;order:3}
+ #view:has(.ux-order-tools)>.card{flex:1 0 100%;min-width:0;margin:0;order:4}
  .ux-order-tools{margin:1px 0;gap:4px;flex-wrap:nowrap;overflow-x:auto;padding:0;-webkit-overflow-scrolling:touch}
  .ux-order-tools .btn{min-height:44px;min-width:44px;padding:0 10px;font-size:12px;white-space:nowrap;flex:none;display:inline-flex;align-items:center;justify-content:center}
  .tabs{margin-bottom:2px;padding:2px;gap:2px}
