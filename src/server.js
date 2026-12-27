@@ -7372,6 +7372,11 @@ function saveInvoice(ctx, id) {
     const b = ctx.body || {};
     const existing = id ? (get('invoices', id) || fail('发票记录不存在', 404)) : null;
     if (existing) assertInvoiceAccess(ctx, existing, '修改发票');
+    const idemKey = !existing ? str(b.idempotencyKey, 80) : '';
+    if (idemKey) {
+      const prior = list('invoices').find(i => i.idempotencyKey === idemKey && i.creatorId === ctx.user.id);
+      if (prior) return { ...prior, idempotentReplay: true };
+    }
     const dir = b.dir === 'in' ? 'in' : b.dir === 'out' ? 'out' : (existing ? existing.dir : fail('请选择发票类型（销项/进项）'));
     const date = isDate(b.date) ? b.date : (existing ? existing.date : today());
     const amount = round2(Number(b.amount));
@@ -7388,6 +7393,7 @@ function saveInvoice(ctx, id) {
     const taxId = str(b.taxId || (pt && pt.taxId) || '', 40);
     const defaultStatus = dir === 'out' ? '待开具' : '待收票';
     const status = b.status ? (INV_STATUSES.includes(b.status) ? b.status : fail('发票状态不正确')) : (existing ? existing.status : defaultStatus);
+    if (!existing && status === '已作废') fail('不能直接新建已作废发票，请先登记后再执行作废');
     const isVoiding = !!(existing && status === '已作废');
 
     // 解析并校验关联订单（兼容单单 orderKind/orderId 与多单 orderLinks）
@@ -7410,7 +7416,7 @@ function saveInvoice(ctx, id) {
         if (rl.orderKind === 'purchase' && ord.status === '待审核' && needOrderApprove('purchase')) fail('待审核采购单尚未生效，不能登记已收票');
         if (rl.orderKind === 'grain' && ord.approval?.state === 'pending') fail('待确认粮食单尚未生效，不能登记发票');
       }
-      linkCurrencies.add(ord.currency || 'CNY');
+      linkCurrencies.add(ord.currency || FX.kind(fxSettings(), rl.orderKind === 'grain' ? (ord.dir === 'out' ? 'sales' : 'purchase') : rl.orderKind, ord));
       const sourceId = rl.orderKind === 'grain' ? ord.partyId : ord[ORD[rl.orderKind].partyKey];
       if (sourceId && pt && sourceId !== pt.id) fail('多笔关联订单必须属于同一往来单位，且与发票往来单位一致');
       if (sourceId && !pt) {
@@ -7422,7 +7428,7 @@ function saveInvoice(ctx, id) {
       orderLinks.push({ orderKind: rl.orderKind, orderId: rl.orderId, orderNo: ord.no });
     }
     if (linkCurrencies.size > 1) fail('不同币种的订单不能合并开具同一张发票，请按币种分别登记');
-    const currency = linkCurrencies.size === 1 ? [...linkCurrencies][0] : (str(b.currency, 8) || existing?.currency || 'CNY');
+    const currency = linkCurrencies.size === 1 ? [...linkCurrencies][0] : (str(b.currency, 8) || existing?.currency || (dir === 'out' ? (fxSettings()?.sales || 'CNY') : 'CNY'));
     const orderKind = orderLinks[0]?.orderKind || '';
     const orderId = orderLinks[0]?.orderId || '';
     const orderNo = orderLinks.map(l => l.orderNo).filter(Boolean).join('、');
@@ -7483,7 +7489,17 @@ function saveInvoice(ctx, id) {
           || (!dup.partyId && !pt && dup.partyName === partyName);
         if (!sameParty) fail(`发票号码「${invNo}」已登记在其他往来单位（${dup.partyName || '-'}）名下（冲突单号 ${dup.no}，状态：${dup.status}），不能重复使用`, 409);
         if (!existing && b.appendToExisting === true) {
-          if (b.version != null && b.version !== (dup.version || 0)) fail('已有发票已变化，请刷新后再追加', 409);
+          if (b.appendInvoiceId && b.appendInvoiceId !== dup.id) fail('目标发票已变化，请刷新后再追加', 409);
+          const expectedVer = b.appendVersion != null ? b.appendVersion : b.version;
+          if (expectedVer != null && Number(expectedVer) !== Number(dup.version || 0)) {
+            const cErr = new Error('已有发票已变化（金额或关联订单已更新），请刷新核对后再确认追加');
+            cErr.status = 409;
+            cErr.extra = {
+              code: 'INVOICE_DUPLICATE_SAME_PARTY',
+              existingInvoice: { id: dup.id, no: dup.no, invNo: dup.invNo, invCode: dup.invCode || '', amount: dup.amount, status: dup.status, partyName: dup.partyName, version: dup.version || 0, orderLinks: dupLinks },
+            };
+            throw cErr;
+          }
           if ((dup.currency || 'CNY') !== currency) fail('追加订单的币种与已有发票币种不一致，不能合开', 409);
           if (!orderLinks.length) fail('追加关联到已有发票时请至少选择一笔订单');
           const merged = [...dupLinks];
@@ -7560,6 +7576,7 @@ function saveInvoice(ctx, id) {
       title: str(b.title, 120),
       taxRate, amount, netAmount, taxAmount, status,
       note: str(b.note, 300),
+      ...(idemKey ? { idempotencyKey: idemKey } : {}),
       ...(existing?.files?.length ? { files: existing.files } : {}),
       creator: existing ? existing.creator : ctx.user.name,
       creatorId: existing ? existing.creatorId : ctx.user.id,

@@ -1696,17 +1696,24 @@ function closeModal() {
   syncScanFab();
 }
 function modalHead(title) { return `<div class="m-head"><h3>${title}</h3><button class="icon-btn sm" data-act="closeModal">${ic('x')}</button></div>`; }
-function confirmBox(msg, onOk, {title = '确认操作', danger = true, okText = '确定'} = {}) {
-  if($('#mask').classList.contains('show')&&($('#lbRows')||$('#ofRows'))){
-    const dlg=document.createElement('dialog');
-    dlg.style.cssText='max-width:min(430px,94vw);background:var(--panel);color:inherit;border:0;border-radius:16px;padding:20px';
-    dlg.innerHTML='<h3>'+esc(title)+'</h3><p>'+msg+'</p><div class="m-foot"><button class="btn">取消</button><button class="btn primary">'+esc(okText)+'</button></div>';
-    dlg.onkeydown=e=>e.stopPropagation();document.body.append(dlg);dlg.onclose=()=>dlg.remove();
-    const [cancel,yes]=dlg.querySelectorAll('button');cancel.onclick=()=>dlg.close();
-    yes.onclick=()=>{dlg.close();closeModal();onOk();};dlg.showModal();return;
+function confirmBox(msg, onOk, {title = '确认操作', danger = true, okText = '确定', cancelText = '取消', keepModal = false} = {}) {
+  const maskOpen = $('#mask')?.classList?.contains('show');
+  if (maskOpen && (keepModal || $('#lbRows') || $('#ofRows') || $('#ivSave'))) {
+    const closeParent = !keepModal && !$('#ivSave');
+    const dlg = document.createElement('dialog');
+    dlg.style.cssText = 'max-width:min(450px,94vw);background:var(--panel);color:inherit;border:1px solid var(--border);border-radius:16px;padding:20px;box-shadow:0 20px 50px rgba(15,23,42,.25)';
+    dlg.innerHTML = `<h3 style="margin-bottom:8px">${esc(title)}</h3><p style="color:var(--muted);line-height:1.6">${msg}</p><div class="m-foot" style="padding:14px 0 0;border:0"><button type="button" class="btn">${esc(cancelText)}</button><button type="button" class="btn ${danger ? 'danger' : 'primary'}">${esc(okText)}</button></div>`;
+    dlg.onkeydown = e => e.stopPropagation();
+    document.body.append(dlg);
+    dlg.onclose = () => dlg.remove();
+    const [cancel, yes] = dlg.querySelectorAll('button');
+    cancel.onclick = () => dlg.close();
+    yes.onclick = () => { dlg.close(); if (closeParent) closeModal(); onOk(); };
+    dlg.showModal();
+    return;
   }
   openModal(`<div class="m-body" style="padding-top:26px"><div class="confirm-ic ${danger ? 'c-red' : 'c-primary'}">${ic(danger ? 'alert' : 'info')}</div><h3 style="margin-bottom:6px">${title}</h3><p style="color:var(--muted)">${msg}</p></div>
-  <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn ${danger ? 'danger' : 'primary'}" id="cOk">${okText}</button></div>`, 'sm');
+  <div class="m-foot"><button class="btn" data-act="closeModal">${esc(cancelText)}</button><button class="btn ${danger ? 'danger' : 'primary'}" id="cOk">${okText}</button></div>`, 'sm');
   $('#cOk').onclick = () => { closeModal(); onOk(); };
 }
 function prodSearchText(p) {
@@ -2027,7 +2034,7 @@ function toolbar(key, {placeholder = '搜索...', filters = [], buttons = ''} = 
   ${filters.map(f => `<select class="select" data-filter="${key}|${f.key}"><option value="">${f.label}</option>${f.options.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${st.f[f.key] === v ? 'selected' : ''}>${esc(l)}</option>`; }).join('')}</select>`).join('')}
   </div><div class="tb-right">${buttons}</div></div>`;
 }
-function listColKey(key) { return `listCols:${ME?.id || 'anon'}:${key}`; }
+function listColKey(key) { const k = (key === 'invlist_out' || key === 'invlist_in') ? 'invlist' : key; return `listCols:${ME?.id || 'anon'}:${k}`; }
 function getListColCfg(key) { return LS.get(listColKey(key), null); }
 function listColId(c, idx) { return c.key || (c.t ? c.t : '__col_' + idx); }
 function tagListCols(cols) {
@@ -6589,12 +6596,28 @@ function orderInvoiceMeta(kind, o) {
     ...(showMoney && s.invoicedAmount != null ? { invoicedAmount: +s.invoicedAmount, orderAmount: +(s.orderAmount || 0) } : {})
   };
 }
+function invCurrencyOf(inv) {
+  if (!inv) return 'CNY';
+  if (inv.currency) return inv.currency;
+  const links = typeof invoiceLinksOf === 'function' ? invoiceLinksOf(inv) : [];
+  for (const l of links) {
+    const col = l.orderKind === 'grain' ? 'grainDocs' : (ORD[l.orderKind]?.db);
+    const o = col ? byId(db[col] || [], l.orderId) : null;
+    if (o) return o.currency || (typeof currencyFor === 'function' ? currencyFor(l.orderKind, o) : 'CNY');
+  }
+  return inv.dir === 'out' && typeof salesCurrency === 'function' ? salesCurrency() : 'CNY';
+}
 function orderInvoiceBanner(kind, o) {
   const m = orderInvoiceMeta(kind, o);
   if (!m || m.state === 'none') return '';
   const titlePrefix = m.isPurchase
     ? (m.state === 'partial' ? '发票已部分收到' : '发票已收到')
     : (m.state === 'partial' ? '发票已部分开具' : '发票已开具');
+  const canOpenInv = typeof can === 'function' && can('finance') && Array.isArray(db.invoices);
+  const invLinksHtml = canOpenInv && m.invNos.length ? m.invNos.map(no => {
+    const rec = db.invoices.find(i => i.invNo === no && i.status !== '已作废' && (typeof invoiceLinksOf === 'function' ? invoiceLinksOf(i).some(l => l.orderId === o.id) : i.orderId === o.id));
+    return rec ? `<a class="link" style="color:inherit;text-decoration:underline" data-act="invEdit" data-id="${esc(rec.id)}">${esc(no)}</a>` : esc(no);
+  }).join('、') : esc(m.invNoText);
   const mainText = m.invNoText ? `${titlePrefix}：${m.invNoText}` : titlePrefix;
   const metaParts = [`共 ${m.count} 张`];
   if (m.sharedOrders) metaParts.push('多单共用');
@@ -6603,9 +6626,10 @@ function orderInvoiceBanner(kind, o) {
     const amtCur = m.isPurchase ? 'CNY' : (typeof currencyFor === 'function' ? currencyFor(kind, o) : 'CNY');
     metaParts.push(`${m.isPurchase ? '已收票' : '已开票'} ${money(m.invoicedAmount, amtCur)}${m.state === 'partial' && m.orderAmount > 0 ? ` / 订单 ${money(m.orderAmount, amtCur)}` : ''}`);
   }
+  const openLinksRow = canOpenInv && m.invNos.length ? `<div class="sub-t" style="margin-top:4px">直达台账：${invLinksHtml}</div>` : '';
   return `<div class="inv-issued-banner" style="margin-top:12px;padding:10px 14px;border-radius:10px;background:rgba(220,38,38,.08);border:1.5px solid rgba(220,38,38,.45)">
     <div style="color:#dc2626;font-size:17px;font-weight:800;line-height:1.35;word-break:break-all">${esc(mainText)}</div>
-    <div class="sub-t" style="margin-top:4px;color:#b91c1c">${esc(metaParts.join(' · '))}</div>
+    <div class="sub-t" style="margin-top:4px;color:#b91c1c">${esc(metaParts.join(' · '))}</div>${openLinksRow}
   </div>`;
 }
 function statementInvCell(im, print) {
@@ -12931,36 +12955,28 @@ function orderView(kind, id) {
     await api('PUT', `/api/orders/sales/${o.id}/signature`, { signature: sig });
     await reload(); render(); orderView(kind, o.id); toast('签字已保存');
   });
-  if ($('#soInvBtn')) $('#soInvBtn').onclick = () => {
-    const cust = byId(db.customers, o.customerId) || {};
-    const existing = (db.invoices || []).filter(x => x.orderId === o.id && x.status !== '已作废');
+  const _openOrderInv = (dir, partyObj, pId, pName) => {
+    const linked = (db.invoices || []).filter(x => x.status !== '已作废' && invoiceLinksOf(x).some(l => l.orderId === o.id && (!l.orderKind || l.orderKind === kind)));
+    const effAmt = +sum(linked.filter(x => ['已开具', '已收票'].includes(x.status)), x => invoiceOrderShare(x, kind, o.id)).toFixed(2);
+    const draftAmt = +sum(linked.filter(x => !['已开具', '已收票'].includes(x.status)), x => invoiceOrderShare(x, kind, o.id)).toFixed(2);
+    const remAmt = Math.max(0, +(orderTotal(o) - effAmt - draftAmt).toFixed(2));
+    const curCode = dir === 'out' ? currencyFor(kind, o) : 'CNY';
     const goInv = () => {
-      const doneAmt = sum(existing, x => +x.amount || 0);
-      const remAmt = Math.max(0, +(orderTotal(o) - doneAmt).toFixed(2));
-      closeModal(); ui.finTab = 'inv'; ui._invPrefill = { dir: 'out', orderId: o.id, orderKind: kind, orderNo: o.no, partyId: o.customerId || '', partyName: partyName('sales', o), taxId: cust.taxId || '', amount: existing.length && remAmt > 0 ? remAmt : orderTotal(o) }; go('finance');
+      closeModal();
+      ui.finTab = 'inv';
+      ui.invSubTab = dir === 'in' ? 'in' : 'out';
+      ui._invPrefill = { dir, currency: curCode, orderId: o.id, orderKind: kind, orderNo: o.no, partyId: pId || '', partyName: pName, taxId: partyObj.taxId || '', amount: linked.length ? (remAmt > 0.001 ? remAmt : '') : orderTotal(o) };
+      go('finance');
     };
-    if (existing.length) {
-      const doneAmt = sum(existing, x => +x.amount || 0);
-      const nos = existing.map(x => x.invNo || x.no).filter(Boolean).slice(0, 3).join('、');
-      return confirmBox(`该订单已开过发票（已登记 ${existing.length} 张${nos ? '：' + esc(nos) : ''}，合计 ${money(doneAmt)}）。是否重新登记？`, goInv, { title: '重复登记发票提醒', okText: '是，重新登记', cancelText: '否，取消', danger: false });
+    if (linked.length) {
+      const nos = linked.map(x => x.invNo || x.no).filter(Boolean).slice(0, 3).join('、');
+      const tip = remAmt <= 0.001 ? '本单金额已被已生效/待处理发票全额覆盖，请勿重复开具。' : `剩余待登记金额：${money(remAmt, curCode)}。`;
+      return confirmBox(`本单已关联 ${linked.length} 张发票${nos ? '（' + esc(nos) + '）' : ''}：已生效分摊 ${money(effAmt, curCode)}，待处理分摊 ${money(draftAmt, curCode)}。${tip}<br>是否继续打开登记？`, goInv, { title: '重复登记发票提醒', okText: '继续登记', cancelText: '否，取消', danger: remAmt <= 0.001, keepModal: true });
     }
     goInv();
   };
-  if ($('#poInvBtn')) $('#poInvBtn').onclick = () => {
-    const sup = byId(db.suppliers, o.supplierId) || {};
-    const existing = (db.invoices || []).filter(x => x.orderId === o.id && x.status !== '已作废');
-    const goInv = () => {
-      const doneAmt = sum(existing, x => +x.amount || 0);
-      const remAmt = Math.max(0, +(orderTotal(o) - doneAmt).toFixed(2));
-      closeModal(); ui.finTab = 'inv'; ui._invPrefill = { dir: 'in', orderId: o.id, orderKind: kind, orderNo: o.no, partyId: o.supplierId || '', partyName: partyName('purchase', o), taxId: sup.taxId || '', amount: existing.length && remAmt > 0 ? remAmt : orderTotal(o) }; go('finance');
-    };
-    if (existing.length) {
-      const doneAmt = sum(existing, x => +x.amount || 0);
-      const nos = existing.map(x => x.invNo || x.no).filter(Boolean).slice(0, 3).join('、');
-      return confirmBox(`该采购单已登记过发票（已登记 ${existing.length} 张${nos ? '：' + esc(nos) : ''}，合计 ${money(doneAmt)}）。是否继续登记？`, goInv, { title: '重复登记发票提醒', okText: '是，继续登记', cancelText: '否，取消', danger: false });
-    }
-    goInv();
-  };
+  if ($('#soInvBtn')) $('#soInvBtn').onclick = () => _openOrderInv('out', byId(db.customers, o.customerId) || {}, o.customerId, partyName('sales', o));
+  if ($('#poInvBtn')) $('#poInvBtn').onclick = () => _openOrderInv('in', byId(db.suppliers, o.supplierId) || {}, o.supplierId, partyName('purchase', o));
 }
 async function loadAuthImgs(root) {
   if (!root) return;
@@ -17794,7 +17810,9 @@ function pageFinance() {
   const finHeadBtns = ui.finTab === 'acct'
     ? `<button class="btn" data-act="acctTransfer">${ic('swap')}账户转账</button><button class="btn primary" data-act="acctEdit">${ic('plus')}新增账户</button>`
     : ui.finTab === 'inv'
-    ? `<button class="btn" data-act="invNewIn">${ic('plus')}登记进项发票</button><button class="btn primary" data-act="invNewOut">${ic('plus')}登记销项发票</button>`
+    ? (ui.invSubTab === 'in'
+      ? `<button class="btn" data-act="invNewOut">${ic('plus')}登记销项发票</button><button class="btn primary" data-act="invNewIn">${ic('plus')}登记进项发票</button>`
+      : `<button class="btn" data-act="invNewIn">${ic('plus')}登记进项发票</button><button class="btn primary" data-act="invNewOut">${ic('plus')}登记销项发票</button>`)
     : `<button class="btn" data-act="finCatManage">${ic('settings')}科目管理</button><button class="btn primary" data-act="finAdd">${ic('plus')}记一笔</button>`;
   $('#view').innerHTML = pageHead('财务管理', ui.finTab === 'inv' ? '销项/进项发票台账与待开票订单拆分管理' : '收支流水、应收应付与资金概览', finHeadBtns) + (ui.finTab === 'inv' ? '' : `
   <div class="grid g5 mb">
@@ -17866,61 +17884,87 @@ function pageFinance() {
     const outInvs = invs.filter(x => x.dir === 'out'), inInvs = invs.filter(x => x.dir === 'in');
     if (!['out', 'in', 'pending'].includes(ui.invSubTab)) ui.invSubTab = 'out';
     const subTab = ui.invSubTab;
-    const outAmt = sum(outInvs.filter(x => x.status === '已开具'), x => x.amount);
-    const inAmt = sum(inInvs.filter(x => x.status === '已收票'), x => x.amount);
-    const waitCnt = invs.filter(x => x.status === '待开具' || x.status === '待收票').length;
-    const taxSum = sum(invs.filter(x => x.status !== '已作废'), x => x.taxAmount);
+    const listKey = subTab === 'in' ? 'invlist_in' : 'invlist_out';
+    const groupByCur = (rows, field) => {
+      const m = new Map();
+      rows.forEach(r => { const c = invCurrencyOf(r); m.set(c, +((m.get(c) || 0) + (+r[field] || 0)).toFixed(2)); });
+      if (!m.size) return money(0, 'CNY');
+      return [...m.entries()].map(([c, v]) => money(v, c)).join(' / ');
+    };
+    const effOut = outInvs.filter(x => x.status === '已开具');
+    const effIn = inInvs.filter(x => x.status === '已收票');
+    const effAll = [...effOut, ...effIn];
+    const waitAll = invs.filter(x => x.status === '待开具' || x.status === '待收票');
+    const outAmtTxt = groupByCur(effOut, 'amount');
+    const inAmtTxt = groupByCur(effIn, 'amount');
+    const effTaxTxt = groupByCur(effAll, 'taxAmount');
+    const waitTaxTxt = groupByCur(waitAll, 'taxAmount');
     const filters = [
       {key:'st', label:'全部状态', options:subTab === 'in' ? ['待收票', '已收票', '已作废'] : ['待开具', '已开具', '已作废'], test:(x, v) => x.status === v}
     ];
-    const btns = `<button class="btn" data-act="export" data-id="invlist">${ic('download')}导出</button><button class="btn primary" data-act="${subTab === 'in' ? 'invNewIn' : 'invNewOut'}">${ic('plus')}${subTab === 'in' ? '登记进项发票' : '登记销项发票'}</button>`;
+    const btns = `<button class="btn" data-act="export" data-id="${listKey}">${ic('download')}导出</button><button class="btn primary" data-act="${subTab === 'in' ? 'invNewIn' : 'invNewOut'}">${ic('plus')}${subTab === 'in' ? '登记进项发票' : '登记销项发票'}</button>`;
     const subTabBar = `<div class="inv-subtabs" id="invSubTabs">
       <button type="button" class="inv-subtab ${subTab === 'out' ? 'on' : ''}" data-inv-sub="out">销项台账 (${outInvs.length})</button>
       <button type="button" class="inv-subtab ${subTab === 'in' ? 'on' : ''}" data-inv-sub="in">进项台账 (${inInvs.length})</button>
       <button type="button" class="inv-subtab ${subTab === 'pending' ? 'on' : ''}" data-inv-sub="pending" id="invPendingSubTab">待开·待收订单 (${ui._invPendingCnt ?? '…'})</button>
     </div>`;
     card.innerHTML = `<div class="grid g4" style="gap:12px;padding:16px 20px 0">
-      <div class="todo" style="cursor:default"><div><small>销项已开总额</small><b>${money(outAmt)}</b></div></div>
-      <div class="todo" style="cursor:default"><div><small>进项已收总额</small><b>${money(inAmt)}</b></div></div>
-      <div class="todo" style="cursor:default"><div><small>待开 / 待收发票</small><b class="${waitCnt ? 'neg' : ''}">${waitCnt} 笔</b></div></div>
-      <div class="todo" style="cursor:default"><div><small>有效税额合计</small><b>${money(taxSum)}</b></div></div></div>`
+      <div class="todo" style="cursor:default"><div><small>销项已开总额（分币种）</small><b>${outAmtTxt}</b></div></div>
+      <div class="todo" style="cursor:default"><div><small>进项已收总额（分币种）</small><b>${inAmtTxt}</b></div></div>
+      <div class="todo" style="cursor:default"><div><small>待开 / 待收发票</small><b class="${waitAll.length ? 'neg' : ''}">${waitAll.length} 笔</b>${waitAll.length ? `<div class="sub-t">待处理税额 ${waitTaxTxt}</div>` : ''}</div></div>
+      <div class="todo" style="cursor:default"><div><small>已生效税额合计（不含待开）</small><b>${effTaxTxt}</b></div></div></div>`
       + subTabBar
       + (subTab === 'pending'
         ? `<div id="invPendingBox" style="padding:12px 20px 20px"><div class="sub-t">正在加载待开票 / 待收票订单…</div></div>`
-        : `<div id="invPendingBox" style="display:none"></div>` + toolbar('invlist', {placeholder:'搜索发票号码 / 单位 / 税号 / 订单', filters, buttons:btns}) + '<div id="list-invlist"></div>');
+        : `<div id="invPendingBox" style="display:none"></div>` + toolbar(listKey, {placeholder:'搜索发票号码 / 单位 / 税号 / 订单', filters, buttons:btns}) + `<div id="list-${listKey}"></div>`);
     const stWrap = $('#invSubTabs');
     if (stWrap) stWrap.onclick = e => {
       const b = e.target.closest('[data-inv-sub]'); if (!b) return;
       ui.invSubTab = b.dataset.invSub;
       render();
     };
-    api('GET', '/api/invoices/pending').then(res => {
-      const items = (res && res.items) || [];
-      ui._invPendingCnt = items.length;
-      const tabBtn = $('#invPendingSubTab');
-      if (tabBtn) tabBtn.textContent = `待开·待收订单 (${items.length})`;
-      const box = $('#invPendingBox'); if (!box || subTab !== 'pending') return;
-      if (!items.length) { box.innerHTML = '<div class="empty">当前没有待开票 / 待收票订单</div>'; return; }
-      box.innerHTML = `<div class="sub-t" style="margin-bottom:8px">共 ${items.length} 单未足额开票，点击「快捷登记发票」可直接关联订单开具/登记。</div>
-        <div class="table-wrap"><table class="tbl compact"><thead><tr><th>方向</th><th>单号</th><th>日期</th><th>往来单位</th><th class="num">订单金额</th><th class="num">待开金额</th><th>操作</th></tr></thead><tbody>
-        ${items.map((it, idx) => `<tr><td>${badge(it.dir === 'out' ? '应开销项' : '待收进项', it.dir === 'out' ? 'blue' : 'orange')}${it.invoiceReq && it.invoiceReq !== '需要开票' ? ` <span class="badge orange plain">${esc(it.invoiceReq)}</span>` : ''}</td><td><b>${esc(it.orderNo)}</b></td><td>${esc(it.date)}</td><td>${esc(it.partyName)}</td><td class="num">${money(it.orderAmount)}</td><td class="num"><b>${money(it.pendingAmount)}</b></td><td><button class="tbtn primary" data-inv-quick="${idx}">快捷登记发票</button></td></tr>`).join('')}
-        </tbody></table></div>`;
-      box.onclick = e => {
-        const b = e.target.closest('[data-inv-quick]'); if (!b) return;
-        const it = items[+b.dataset.invQuick]; if (!it) return;
-        invModal({
-          dir: it.dir, invType: '增值税普通发票', date: today(),
-          partyId: it.partyId || '', partyName: it.partyName || '', taxId: it.taxId || '',
-          orderKind: it.orderKind || '', orderId: it.orderId || '', orderNo: it.orderNo || '',
-          amount: it.pendingAmount, taxRate: 13,
-          status: it.dir === 'out' ? '待开具' : '待收票'
-        });
-      };
-    }).catch(() => {});
+    const loadPendingInvs = () => {
+      const myReq = (ui._invPendingSeq = (ui._invPendingSeq || 0) + 1);
+      const mySes = _sessionSeq;
+      api('GET', '/api/invoices/pending').then(res => {
+        if (mySes !== _sessionSeq || myReq !== ui._invPendingSeq) return;
+        const items = (res && res.items) || [];
+        ui._invPendingCnt = items.length;
+        const tabBtn = $('#invPendingSubTab');
+        if (tabBtn) tabBtn.textContent = `待开·待收订单 (${items.length})`;
+        const box = $('#invPendingBox'); if (!box || ui.invSubTab !== 'pending') return;
+        if (!items.length) { box.innerHTML = '<div class="empty">当前没有待开票 / 待收票订单</div>'; return; }
+        box.innerHTML = `<div class="sub-t" style="margin-bottom:8px">共 ${items.length} 单未足额开票；已登记待处理部分请优先「续办待开票」，避免重复新建。</div>
+          <div class="table-wrap"><table class="tbl compact"><thead><tr><th>方向</th><th>单号</th><th>日期</th><th>往来单位</th><th class="num">订单金额</th><th class="num">已生效</th><th class="num">已登记待办</th><th class="num">仍需新登记</th><th>操作</th></tr></thead><tbody>
+          ${items.map((it, idx) => { const cur = it.currency || 'CNY'; const drafted = +it.draftedPendingAmount || 0; const netRem = it.netUnregisteredAmount != null ? +it.netUnregisteredAmount : Math.max(0, +((+it.pendingAmount || 0) - drafted).toFixed(2)); const draftId = (it.draftInvoiceIds || [])[0] || ''; return `<tr><td>${badge(it.dir === 'out' ? '应开销项' : '待收进项', it.dir === 'out' ? 'blue' : 'orange')}${it.invoiceReq && it.invoiceReq !== '需要开票' ? ` <span class="badge orange plain">${esc(it.invoiceReq)}</span>` : ''}</td><td><b>${esc(it.orderNo)}</b></td><td>${esc(it.date)}</td><td>${esc(it.partyName)}</td><td class="num">${money(it.orderAmount, cur)}</td><td class="num">${money(it.invoicedAmount || 0, cur)}</td><td class="num">${drafted > 0 ? `<span style="color:var(--orange)">${money(drafted, cur)}</span>` : '-'}</td><td class="num"><b>${money(netRem, cur)}</b></td><td><div class="ops">${draftId ? `<button class="tbtn primary" data-inv-resume="${esc(draftId)}">${it.dir === 'in' ? '续办待收票' : '续办待开票'}</button>` : ''}${netRem > 0.001 ? `<button class="tbtn ${draftId ? '' : 'primary'}" data-inv-quick="${idx}">快捷登记发票</button>` : (!draftId ? '<span class="sub-t">已覆盖</span>' : '')}</div></td></tr>`; }).join('')}
+          </tbody></table></div>`;
+        box.onclick = e => {
+          const rb = e.target.closest('[data-inv-resume]');
+          if (rb) { invModal(rb.dataset.invResume); return; }
+          const b = e.target.closest('[data-inv-quick]'); if (!b) return;
+          const it = items[+b.dataset.invQuick]; if (!it) return;
+          const cur = it.currency || 'CNY';
+          const netRem = it.netUnregisteredAmount != null ? +it.netUnregisteredAmount : Math.max(0, +it.pendingAmount || 0);
+          invModal({
+            dir: it.dir, currency: cur, invType: '增值税普通发票', date: today(),
+            partyId: it.partyId || '', partyName: it.partyName || '', taxId: it.taxId || '',
+            orderKind: it.orderKind || '', orderId: it.orderId || '', orderNo: it.orderNo || '',
+            amount: netRem > 0.001 ? netRem : '', taxRate: 13,
+            status: it.dir === 'out' ? '待开具' : '待收票'
+          });
+        };
+      }).catch(err => {
+        if (mySes !== _sessionSeq || myReq !== ui._invPendingSeq) return;
+        const box = $('#invPendingBox'); if (!box || ui.invSubTab !== 'pending') return;
+        box.innerHTML = `<div class="note orange">加载待开票订单失败：${esc(err?.message || '网络或服务异常')} <button type="button" class="btn sm" id="invPendingRetry" style="margin-left:8px">重试</button></div>`;
+        const rt = $('#invPendingRetry'); if (rt) rt.onclick = loadPendingInvs;
+      });
+    };
+    loadPendingInvs();
     if (ui._invPrefill) {
       const pf = ui._invPrefill; delete ui._invPrefill;
       setTimeout(() => invModal({
-        dir: pf.dir || 'out', invType: '增值税普通发票', date: today(),
+        dir: pf.dir || 'out', currency: pf.currency || (pf.dir === 'in' ? 'CNY' : salesCurrency()), invType: '增值税普通发票', date: today(),
         partyId: pf.partyId || '', partyName: pf.partyName || '', taxId: pf.taxId || '',
         orderKind: pf.orderKind || '', orderId: pf.orderId || '', orderNo: pf.orderNo || '',
         amount: pf.amount ?? '', taxRate: 13,
@@ -17928,17 +17972,17 @@ function pageFinance() {
         note: pf.orderNo ? '关联订单 ' + pf.orderNo : ''
       }), 50);
     }
-    if (subTab !== 'pending') mountList('invlist', {rows:() => subTab === 'in' ? inInvs : outInvs, search:x => (x.no || '') + (x.invNo || '') + (x.partyName || '') + (x.taxId || '') + (x.orderNo || '') + (x.title || ''), filters, empty:'暂无发票记录，点击「登记发票」添加销项或进项发票', columns:[
+    if (subTab !== 'pending') mountList(listKey, {rows:() => subTab === 'in' ? inInvs : outInvs, search:x => (x.no || '') + (x.invNo || '') + (x.partyName || '') + (x.taxId || '') + (x.orderNo || '') + (x.title || ''), filters, empty:'暂无发票记录，点击「登记发票」添加销项或进项发票', columns:[
       {t:'编号 / 发票号', r:x => `<b>${esc(x.no)}</b>${x.invNo ? `<div class="sub-t">${esc(x.invNo)}${x.invCode ? ' · ' + esc(x.invCode) : ''}</div>` : ''}`, s:x => x.no},
       {t:'方向', r:x => badge(x.dir === 'out' ? '销项' : '进项', x.dir === 'out' ? 'blue' : 'orange') + `<div class="sub-t">${esc(x.invType || '')}</div>`},
       {t:'日期', r:x => x.date, s:x => x.date},
       {t:'往来单位', r:x => `<b>${esc(x.partyName)}</b>${x.taxId ? `<div class="sub-t">${esc(x.taxId)}</div>` : ''}`},
       {t:'关联订单', r:x => x.orderId ? `<a class="link" data-act="${x.orderKind === 'grain' ? 'grainView' : 'orderView'}" data-id="${x.orderKind === 'grain' ? x.orderId : x.orderKind + '|' + x.orderId}">${esc(x.orderNo)}</a>` : '<span class="sub-t">-</span>'},
-      {t:'含税金额', cls:'num', r:x => `<b>${money(x.amount)}</b>${x.orderTaxCheck?.status==='difference'?'<div class="sub-t danger-text">订单税额／金额待核对</div>':''}<div class="sub-t">${x.taxRate}% · 不含税 ${money(x.netAmount)}</div>`, s:x => x.amount},
-      {t:'税额', cls:'num', r:x => money(x.taxAmount), s:x => x.taxAmount},
+      {t:'含税金额', cls:'num', r:x => { const c = invCurrencyOf(x); return `<b>${money(x.amount, c)}</b>${x.orderTaxCheck?.status==='difference'?'<div class="sub-t danger-text">订单税额／金额待核对</div>':''}<div class="sub-t">${x.taxRate}% · 不含税 ${money(x.netAmount, c)}</div>`; }, s:x => x.amount},
+      {t:'税额', cls:'num', r:x => money(x.taxAmount, invCurrencyOf(x)), s:x => x.taxAmount},
       {t:'状态', r:x => badge(x.status)},
       {t:'操作', r:x => `<div class="ops">${tbtn(`附件${(x.files || []).length ? '(' + x.files.length + ')' : ''}`, 'invFiles', x.id)}${x.status !== '已作废' ? tbtn('编辑', 'invEdit', x.id) : ''}${x.status === '待开具' ? tbtn('已开具', 'invDone', x.id, 'primary') : ''}${x.status === '待收票' ? tbtn('已收票', 'invDone', x.id, 'primary') : ''}${x.status === '已开具' || x.status === '已收票' ? tbtn('作废', 'invVoid', x.id, 'danger-text') : tbtn('删除', 'invDel', x.id, 'danger-text')}</div>`}
-    ], exp:{name:'发票台账', cols:[['系统编号', x => x.no], ['方向', x => x.dir === 'out' ? '销项' : '进项'], ['类型', x => x.invType], ['发票号码', x => x.invNo], ['发票代码', x => x.invCode], ['日期', x => x.date], ['往来单位', x => x.partyName], ['税号', x => x.taxId], ['关联订单', x => x.orderNo], ['税率%', x => x.taxRate], ['含税金额', x => x.amount], ['不含税金额', x => x.netAmount], ['税额', x => x.taxAmount], ['状态', x => x.status], ['备注', x => x.note]]}});
+    ], exp:{name:subTab === 'in' ? '进项发票台账' : '销项发票台账', cols:[['系统编号', x => x.no], ['方向', x => x.dir === 'out' ? '销项' : '进项'], ['类型', x => x.invType], ['币种', x => invCurrencyOf(x)], ['发票号码', x => x.invNo], ['发票代码', x => x.invCode], ['日期', x => x.date], ['往来单位', x => x.partyName], ['税号', x => x.taxId], ['关联订单', x => x.orderNo], ['税率%', x => x.taxRate], ['含税金额', x => x.amount], ['不含税金额', x => x.netAmount], ['税额', x => x.taxAmount], ['状态', x => x.status], ['备注', x => x.note]]}});
   } else if (ui.finTab === 'assets') {
     const assets = db.fixedAssets || [];
     const origSum = sum(assets, a => a.origValue), depSum = sum(assets, a => a.accumDep || 0), netSum = sum(assets, a => a.netValue ?? (a.origValue - (a.accumDep || 0)));
@@ -18172,16 +18216,20 @@ function invModal(id) {
       return `<option value="${esc(val)}" ${d0.orderId === r.o.id && d0.orderKind === r.k ? 'selected' : ''}>${esc(label)}</option>`;
     }).join('');
   };
-  const statusOpts = dir => dir === 'out' ? ['待开具', '已开具', '已作废'] : ['待收票', '已收票', '已作废'];
+  const statusOpts = (dir, isEdit = !!x) => dir === 'out' ? (isEdit ? ['待开具', '已开具', '已作废'] : ['待开具', '已开具']) : (isEdit ? ['待收票', '已收票', '已作废'] : ['待收票', '已收票']);
+  const invTypeBase = ['增值税普通发票', '增值税专用发票', '电子普通发票', '电子专用发票', '电子发票', '收据/其他'];
+  const invTypeOpts = d0.invType && !invTypeBase.includes(d0.invType) ? [d0.invType, ...invTypeBase] : invTypeBase;
+  const lockDir = !!((isPreset && d0.orderId) || (x && (x.files || []).length));
   openModal(`${modalHead(x ? '编辑发票 · ' + x.no : '登记发票')}<div class="m-body"><div class="form-grid">
     <div class="field span2" style="padding:8px 10px;border:1px dashed var(--border);border-radius:8px;background:var(--panel2)">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <label class="btn sm">${ic('upload')}上传发票 PDF / 图片并识别<input type="file" id="ivAutoFile" accept="application/pdf,image/*" hidden></label>
         <span id="ivAutoHint" class="sub-t">支持直接上传电子发票 PDF/图片：自动识别发票代码、号码并置为已开具/已收票，保存时同步挂接附件</span>
       </div>
+      ${x && (x.files || []).length ? `<div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center"><span class="sub-t">已有附件（${x.files.length}）：</span>${x.files.map(f => `<button type="button" class="tbtn" data-act="invFiles" data-id="${esc(x.id)}">📎 ${esc(f.name || '附件')}</button>`).join('')}</div>` : ''}
     </div>
-    <label class="field"><span>发票方向 <i>*</i></span><select id="ivDir"><option value="out" ${d0.dir === 'out' ? 'selected' : ''}>销项发票（开给客户）</option><option value="in" ${d0.dir === 'in' ? 'selected' : ''}>进项发票（供应商开来）</option></select></label>
-    <label class="field"><span>发票类型</span><select id="ivType">${['增值税普通发票', '增值税专用发票', '电子发票', '收据/其他'].map(t => `<option ${d0.invType === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    <label class="field"><span>发票方向 <i>*</i></span><select id="ivDir" ${lockDir ? 'disabled title="已关联订单或已有附件时锁定方向，避免串单"' : ''}><option value="out" ${d0.dir === 'out' ? 'selected' : ''}>销项发票（开给客户）</option><option value="in" ${d0.dir === 'in' ? 'selected' : ''}>进项发票（供应商开来）</option></select></label>
+    <label class="field"><span>发票类型</span><select id="ivType">${invTypeOpts.map(t => `<option value="${esc(t)}" ${d0.invType === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
     <label class="field"><span>开票 / 收票日期 <i>*</i></span><input type="date" id="ivDate" value="${esc(d0.date || today())}"></label>
     <label class="field"><span>状态</span><select id="ivStatus">${statusOpts(d0.dir).map(s => `<option ${d0.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
     <label class="field"><span>发票号码</span><input id="ivNo" value="${esc(d0.invNo || '')}" placeholder="税控发票号"></label>
@@ -18230,16 +18278,28 @@ function invModal(id) {
     const useBtn = box.querySelector('#ivUseOrdSum');
     if (useBtn) useBtn.onclick = () => { $('#ivAmt').value = sumOrd.toFixed(2); calc(); };
   };
+  let _ivOcrSeq = 0;
+  let _ivOcrPending = false;
+  const _ivModalEl = $('#modal');
+  const _ivModalToken = Symbol('invModal');
+  if (_ivModalEl) _ivModalEl._invModalToken = _ivModalToken;
   $('#ivDir').onchange = () => {
+    _ivOcrSeq++;
+    _ivOcrPending = false;
+    if ($('#ivSave')) $('#ivSave').disabled = false;
     const dir = $('#ivDir').value;
     $('#ivPartyId').innerHTML = partyListHtml(dir);
     $('#ivOrder').innerHTML = orderOptsFor(dir);
     refreshOrderSearch();
-    $('#ivStatus').innerHTML = statusOpts(dir).map(s => `<option>${s}</option>`).join('');
+    $('#ivStatus').innerHTML = statusOpts(dir, !!x).map(s => `<option>${s}</option>`).join('');
     $('#ivStatus').value = dir === 'out' ? '待开具' : '待收票';
     if (typeof selectedLinks !== 'undefined') selectedLinks.length = 0;
-    $('#ivPartyId').value='';$('#ivOrder').value='';applyParty(null);
+    $('#ivPartyId').value = ''; $('#ivOrder').value = ''; applyParty(null);
+    $('#ivAmt').value = ''; $('#ivNo').value = ''; $('#ivCode').value = '';
+    if (typeof pendingInvFiles !== 'undefined') pendingInvFiles.length = 0;
+    if ($('#ivAutoHint')) $('#ivAutoHint').textContent = '已切换方向，已清空原单金额、票号与待传附件';
     if (typeof renderOrderChips === 'function') renderOrderChips();
+    calc();
   };
   const showPartyInvInfo = p => {
     const box = $('#ivCustInfo'); if (!box) return;
@@ -18304,13 +18364,21 @@ function invModal(id) {
   if ($('#ivAutoFile')) $('#ivAutoFile').onchange = async e => {
     const f = e.target.files?.[0]; e.target.value = ''; if (!f) return;
     if (f.size > 2 * 1024 * 1024) return toast('发票附件不能超过 2MB', 'error');
-    const data = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(f); });
-    pendingInvFiles.push({ data, name: f.name });
+    const mySeq = ++_ivOcrSeq;
+    const myDir = $('#ivDir')?.value;
+    const mySes = _sessionSeq;
+    _ivOcrPending = true;
+    const saveBtn = $('#ivSave'); if (saveBtn) saveBtn.disabled = true;
+    if ($('#ivAutoHint')) $('#ivAutoHint').textContent = `正在识别「${f.name}」…`;
+    const isAlive = () => _sessionSeq === mySes && _ivModalEl?.isConnected && _ivModalEl._invModalToken === _ivModalToken && mySeq === _ivOcrSeq && $('#ivDir')?.value === myDir;
     try {
+      const data = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(f); });
+      if (!isAlive()) return;
+      pendingInvFiles.push({ data, name: f.name });
       const r = await api('POST', '/api/invoices/parse-attachment', { data, name: f.name });
+      if (!isAlive()) return;
       if (r.invCode && !$('#ivCode').value.trim()) $('#ivCode').value = r.invCode;
       if (r.invNo && !$('#ivNo').value.trim()) $('#ivNo').value = r.invNo;
-      // M07：未手改日期时允许识别到的开票日期覆盖默认当天
       if (r.date && !x && !dateTouched) $('#ivDate').value = r.date;
       if (r.amount > 0 && !$('#ivAmt').value) { $('#ivAmt').value = r.amount.toFixed(2); calc(); }
       const doneStatus = $('#ivDir').value === 'out' ? '已开具' : '已收票';
@@ -18318,18 +18386,27 @@ function invModal(id) {
       if ($('#ivAutoHint')) $('#ivAutoHint').textContent = `已挂接「${f.name}」· ${r.message || ''}`;
       toast(r.recognized ? r.message : '附件已挂接，请核对发票号码');
     } catch (err) {
+      if (!isAlive()) return;
       if ($('#ivAutoHint')) $('#ivAutoHint').textContent = `已挂接「${f.name}」（自动识别失败，保存时仍会上传附件）`;
+    } finally {
+      if (isAlive()) { _ivOcrPending = false; if ($('#ivSave')) $('#ivSave').disabled = false; }
     }
   };
   let savedInvId = x ? x.id : '';
   let savedMainDone = false;
   let savedBodySig = '';
   let currentVersion = x?.version;
+  let _invInFlight = false;
+  const _invIdemKey = uid();
   const doSubmitInv = async (body, linksToSend, extra = {}) => {
+    if (_invInFlight) return;
+    _invInFlight = true;
+    const sb = $('#ivSave'); if (sb) sb.disabled = true;
     ui.finTab = 'inv';
+    ui.invSubTab = body.dir === 'in' ? 'in' : 'out';
     try {
       const targetId = savedInvId || (x ? x.id : '');
-      const bodyWithVer = { ...body, version: currentVersion };
+      const bodyWithVer = { ...body, version: currentVersion, ...(targetId ? {} : { idempotencyKey: _invIdemKey }) };
       const bodySig = JSON.stringify({ ...bodyWithVer, ...extra });
       const skipMainSave = !!(savedMainDone && targetId && bodySig === savedBodySig);
       const res = skipMainSave
@@ -18342,7 +18419,7 @@ function invModal(id) {
           currentVersion = res.version;
           if (x) x.version = res.version;
         }
-        savedBodySig = JSON.stringify({ ...body, version: currentVersion, ...extra });
+        savedBodySig = JSON.stringify({ ...body, version: currentVersion, ...(targetId ? {} : { idempotencyKey: _invIdemKey }), ...extra });
       }
       const failedFiles = [];
       const uploadErrors = [];
@@ -18367,30 +18444,34 @@ function invModal(id) {
         const ex = e.data.existingInvoice;
         const exNos = (ex.orderLinks || []).map(l => l.orderNo).filter(Boolean).join('、') || '暂无';
         return confirmBox(
-          `发票号码「${esc(ex.invNo)}」已登记在「${esc(ex.partyName)}」名下（当前金额 ${money(ex.amount)}，已关联：${esc(exNos)}）。<br><br>是否将当前所选订单直接<b>追加关联</b>到该已有发票？（不会重复新建发票、不会重复统计金额）`,
-          () => doSubmitInv(body, linksToSend, { appendToExisting: true }),
-          { title: '多笔订单共用同一张发票', danger: false, okText: '追加关联到已有发票' }
+          `发票号码「${esc(ex.invNo)}」已登记在「${esc(ex.partyName)}」名下（当前金额 ${money(ex.amount, body.currency || 'CNY')}，版本 v${ex.version || 0}，已关联：${esc(exNos)}）。<br><br>是否将当前所选订单直接<b>追加关联</b>到该已有发票？（不会重复新建发票、不会重复统计金额）`,
+          () => doSubmitInv(body, linksToSend, { appendToExisting: true, appendInvoiceId: ex.id, appendVersion: ex.version || 0 }),
+          { title: '多笔订单共用同一张发票', danger: false, okText: '追加关联到已有发票', keepModal: true }
         );
       }
       toast(e.message || '保存失败', 'error');
+    } finally {
+      _invInFlight = false;
+      if ($('#ivSave') && !_ivOcrPending) $('#ivSave').disabled = false;
     }
   };
   const collectInvLinks = () => selectedLinks.length ? selectedLinks.map(l => ({ orderKind: l.orderKind, orderId: l.orderId, orderNo: l.orderNo })) : ($('#ivOrder').value ? (() => { const [k, id0] = split($('#ivOrder').value); return [{ orderKind: k, orderId: id0 }]; })() : []);
-  const buildInvBody = (linksToSend, amt, partyNameVal) => ({ version: x?.version, dir: $('#ivDir').value, invType: $('#ivType').value, date: $('#ivDate').value || today(), status: $('#ivStatus').value, invNo: $('#ivNo').value.trim(), invCode: $('#ivCode').value.trim(), partyId: $('#ivPartyId').value, partyName: partyNameVal, taxId: $('#ivTaxId').value.trim(), orderKind: linksToSend[0]?.orderKind || '', orderId: linksToSend[0]?.orderId || '', orderLinks: linksToSend, amount: amt, taxRate: Math.max(0, +$('#ivRate').value || 0), title: $('#ivTitle').value.trim(), note: $('#ivNote').value.trim() });
+  const buildInvBody = (linksToSend, amt, partyNameVal) => ({ version: x?.version, currency: d0.currency || ($('#ivDir').value === 'in' ? 'CNY' : salesCurrency()), dir: $('#ivDir').value, invType: $('#ivType').value, date: $('#ivDate').value || today(), status: $('#ivStatus').value, invNo: $('#ivNo').value.trim(), invCode: $('#ivCode').value.trim(), partyId: $('#ivPartyId').value, partyName: partyNameVal, taxId: $('#ivTaxId').value.trim(), orderKind: linksToSend[0]?.orderKind || '', orderId: linksToSend[0]?.orderId || '', orderLinks: linksToSend, amount: amt, taxRate: Math.max(0, +$('#ivRate').value || 0), title: $('#ivTitle').value.trim(), note: $('#ivNote').value.trim() });
   $('#ivSave').onclick = () => {
+    if (_invInFlight || _ivOcrPending) return;
     const amt = +$('#ivAmt').value; if (!(amt > 0)) return toast('含税金额必须大于 0', 'error');
     const partyNameVal = $('#ivPartyName').value.trim(); if (!partyNameVal) return toast('请填写往来单位名称', 'error');
     const linksToSend = collectInvLinks();
     if (['已开具', '已收票'].includes($('#ivStatus').value) && !$('#ivNo').value.trim()) return toast('请填写已开具／已收到发票的号码', 'error');
     const body = buildInvBody(linksToSend, amt, partyNameVal);
     const submitInv = () => doSubmitInv(body, linksToSend);
-    if (!x && linksToSend.length) {
+    if (!x && !savedMainDone && linksToSend.length) {
       const linkedIds = new Set(linksToSend.map(l => `${l.orderKind}|${l.orderId}`));
-      const existing = (db.invoices || []).filter(inv => inv.status !== '已作废' && (!body.invNo || inv.invNo !== body.invNo) && invoiceLinksOf(inv).some(l => linkedIds.has(`${l.orderKind}|${l.orderId}`)));
+      const existing = (db.invoices || []).filter(inv => inv.id !== savedInvId && inv.status !== '已作废' && (!body.invNo || inv.invNo !== body.invNo) && invoiceLinksOf(inv).some(l => linkedIds.has(`${l.orderKind}|${l.orderId}`)));
       if (existing.length) {
         const nos = existing.map(inv => inv.invNo || inv.no).filter(Boolean).join('、');
-        const sumAmt = existing.reduce((s, inv) => s + (+inv.amount || 0), 0);
-        return confirmBox(`所选订单中已有开票记录（共 ${existing.length} 张${nos ? '：' + esc(nos) : ''}，已登记金额 ${money(sumAmt)}）。<br>是否重新登记？`, submitInv, { title: '重复登记发票提醒', danger: true, okText: '是，重新登记' });
+        const shareSum = +sum(existing, inv => sum(linksToSend.filter(l => invoiceLinksOf(inv).some(x0 => x0.orderKind === l.orderKind && x0.orderId === l.orderId)), l => invoiceOrderShare(inv, l.orderKind, l.orderId))).toFixed(2);
+        return confirmBox(`所选订单中已有开票记录（共 ${existing.length} 张${nos ? '：' + esc(nos) : ''}，对应本组订单分摊合计 ${money(shareSum, body.currency || 'CNY')}）。<br>是否重新登记？`, submitInv, { title: '重复登记发票提醒', danger: true, okText: '是，重新登记', cancelText: '否，取消', keepModal: true });
       }
     }
     return submitInv();
