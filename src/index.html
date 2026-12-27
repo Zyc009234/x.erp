@@ -1189,18 +1189,36 @@ const moneyPrice = (v, code = 'CNY') => {
 function savePrefs() { prefs.theme = db.settings.theme; prefs.pageSize = db.settings.pageSize; LS.set('prefs', prefs); }
 function busy(on) { pending += on ? 1 : -1; $('#lbar').classList.toggle('on', pending > 0); }
 function setConn(ok) { const c = $('#conn'); c.classList.toggle('bad', !ok); c.querySelector('span').textContent = ok ? '已连接' : '连接中断'; }
+function _curSessionCo() { return (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY?.code) ? String(PORTAL_COMPANY.code) : ''; }
+function _isStaleSession(seq, tok, co) {
+  if (typeof _sessionSeq === 'number' && seq !== _sessionSeq) return true;
+  if (tok !== (LS.get('token') || '')) return true;
+  if (co !== _curSessionCo()) return true;
+  return false;
+}
+function _staleSessionErr() {
+  const err = new Error('会话已切换');
+  err.staleSession = true;
+  return err;
+}
 async function api(method, path, body, opts = {}) {
+  const _checkStale = !opts.allowStale && !path.endsWith('/login') && path !== '/api/ping' && !path.startsWith('/api/portal/');
+  const _reqSeq = typeof _sessionSeq === 'number' ? _sessionSeq : 0;
+  const _reqTok = LS.get('token') || '';
+  const _reqCo = _curSessionCo();
   busy(true);
   try {
     let res;
-    const headers = {'Content-Type':'application/json', ...(opts.headers || {})}, token = LS.get('token');
-    if (typeof PORTAL_COMPANY!=='undefined' && PORTAL_COMPANY?.code && !path.startsWith('/api/portal/')) headers['X-Xerp-Company']=encodeURIComponent(PORTAL_COMPANY.code);
+    const headers = {'Content-Type':'application/json', ...(opts.headers || {})}, token = _reqTok;
+    if (_reqCo && !path.startsWith('/api/portal/')) headers['X-Xerp-Company']=encodeURIComponent(_reqCo);
     if (token) headers.Authorization = 'Bearer ' + token;
     try { res = await fetch(path, {method, headers, body:body === undefined ? undefined : JSON.stringify(body)}); }
-    catch (e) { setConn(false); throw new Error('无法连接到服务器，请检查网络'); }
+    catch (e) { if (_checkStale && _isStaleSession(_reqSeq, _reqTok, _reqCo)) throw _staleSessionErr(); setConn(false); throw new Error('无法连接到服务器，请检查网络'); }
+    if (_checkStale && _isStaleSession(_reqSeq, _reqTok, _reqCo)) throw _staleSessionErr();
     let data = {};
-    try { const text = await res.text(); data = JSON.parse(text); if (opts.onText) opts.onText(text); }
-    catch (e) {throw new Error('未收到完整响应，请刷新核对结果后再操作（HTTP '+res.status+'）');}
+    try { const text = await res.text(); if (_checkStale && _isStaleSession(_reqSeq, _reqTok, _reqCo)) throw _staleSessionErr(); data = JSON.parse(text); if (opts.onText) opts.onText(text); }
+    catch (e) { if (e && e.staleSession) throw e; throw new Error('未收到完整响应，请刷新核对结果后再操作（HTTP '+res.status+'）'); }
+    if (_checkStale && _isStaleSession(_reqSeq, _reqTok, _reqCo)) throw _staleSessionErr();
     if(data==null)throw new Error('未收到完整响应，请刷新核对结果后再操作');
     setConn(res.status !== 502);
     if (res.status === 401 && !path.endsWith('/login') && ME) { LS.set('token', null); ME = null; lastDataText = null; lastDataHash = ''; showLogin('登录已过期，请重新登录'); }
@@ -1211,8 +1229,18 @@ async function api(method, path, body, opts = {}) {
 }
 let lastDataText = null, lastDataHash = '';
 async function reload() {
+  const _reqSeq = typeof _sessionSeq === 'number' ? _sessionSeq : 0;
+  const _reqTok = LS.get('token') || '';
+  const _reqCo = _curSessionCo();
   let text = null;
-  let d = await api('GET', '/api/data', undefined, {headers: lastDataHash && lastDataText ? {'X-Data-Hash': lastDataHash} : {}, onText: t => { text = t; }});
+  let d;
+  try {
+    d = await api('GET', '/api/data', undefined, {headers: lastDataHash && lastDataText ? {'X-Data-Hash': lastDataHash} : {}, onText: t => { text = t; }});
+  } catch (e) {
+    if (e && e.staleSession) return false;
+    throw e;
+  }
+  if (_isStaleSession(_reqSeq, _reqTok, _reqCo)) return false;
   if (d.dataUnchanged && lastDataText) d = {...d, data: JSON.parse(lastDataText).data};
   else if (d.dataHash) { lastDataText = text; lastDataHash = d.dataHash; }
   comboCache = null;
@@ -1229,7 +1257,7 @@ async function mutate(method, path, body, msg, onError) {
   let r;
   try {
     r = await api(method, path, body);
-  } catch (e) { if (typeof onError === 'function' && onError(e) === true) return null; toast(e.message, 'error'); return null; }
+  } catch (e) { if (e && e.staleSession) return null; if (typeof onError === 'function' && onError(e) === true) return null; toast(e.message, 'error'); return null; }
   if (/^\/api\/(users|employees|departments)/.test(path)) PEOPLE = null;
   try {
     const _otherDirty = current() === 'settings' && ui.setTab === 'general' ? captureDirtySettingsSnapshot(path) : null;
@@ -1250,18 +1278,30 @@ function isQtyInvalid(i) {
 }
 
 /* ---------- 登录 ---------- */
-let _sessionSeq = 0;
+let _sessionSeq = 0, _scanSessionSeq = 0;
 function clearCrossUserUiState() {
   _sessionSeq++;
+  _scanSessionSeq = -1;
+  lastDataText = null;
+  lastDataHash = '';
+  if (typeof dataSig !== 'undefined') dataSig = '';
+  if (typeof PEOPLE !== 'undefined') PEOPLE = null;
+  if (typeof USERS !== 'undefined') USERS = null;
+  if (typeof ROLES !== 'undefined') ROLES = [];
   const ms = document.getElementById('mobSearchIn'); if (ms) ms.value = '';
   const gs = document.getElementById('gsearch'); if (gs) gs.value = '';
+  const ts = document.getElementById('toasts'); if (ts) ts.innerHTML = '';
+  if (typeof uxNoticeHistory !== 'undefined' && Array.isArray(uxNoticeHistory)) uxNoticeHistory.length = 0;
   if (typeof lastInput !== 'undefined') lastInput = null;
   if (typeof pendingComboScan !== 'undefined') pendingComboScan = null;
   if (typeof closeSearchCombo === 'function') closeSearchCombo();
+  if (typeof closePicker === 'function') closePicker();
   if (typeof comboCache !== 'undefined') comboCache = null;
-  if (typeof ui === 'object' && ui) { delete ui._invPendingCnt; delete ui._invPendingItems; delete ui._invPrefill; }
-  const bell = document.getElementById('bellDrop'); if (bell) bell.classList.remove('show');
+  if (typeof ui === 'object' && ui) { Object.keys(ui).forEach(k => delete ui[k]); }
+  if (typeof lists === 'object' && lists) { Object.keys(lists).forEach(k => delete lists[k]); }
+  const bell = document.getElementById('bellDrop'); if (bell) { bell.classList.remove('show'); bell.innerHTML = ''; }
   const mask = document.getElementById('mask'); if (mask && !mask.dataset.locked) { mask.classList.remove('show'); const m = document.getElementById('modal'); if (m) m.innerHTML = ''; }
+  if (typeof document !== 'undefined') document.querySelectorAll('dialog[open]').forEach(d => { try { d.close(); d.remove(); } catch {} });
 }
 function showLogin(msg) {
   clearCrossUserUiState();
@@ -2661,7 +2701,7 @@ async function editEntity(type, id) {
       <button type="button" class="btn sm" id="pAgriCam">${ic('scan')}扫码</button>
       <button type="button" class="btn sm" id="pAgriBtn">解析填充</button></div>`);
     $('#pAgriCam').onclick = async () => {
-      if (NATIVE) { pendingComboScan = null; lastInput = $('#pAgriQr'); $('#pAgriQr').focus(); NATIVE.scan(); return; }
+      if (NATIVE) { pendingComboScan = null; lastInput = $('#pAgriQr'); $('#pAgriQr').focus(); _scanSessionSeq = _sessionSeq; NATIVE.scan(); return; }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         return toast('当前网页为非 HTTPS 地址，手机浏览器出于安全限制禁止调用摄像头；请改用 HTTPS 访问或安装 x.erp 安卓客户端，也可扫码后粘贴到左侧输入框', 'error');
       }
@@ -4068,7 +4108,7 @@ function mountSearchCombo(root, config) {
         query.value = code;
         confirm('scan');
       }};
-      NATIVE.scan();
+      _scanSessionSeq = _sessionSeq; NATIVE.scan();
     }
     const session = activeCombo = {anchor:input,close,scan,product:cfg.product,onKey,confirm,
       changed(value,ime) {query.value=value;composing=ime;schedule();}};
@@ -23234,7 +23274,7 @@ const A = {
   mobTile: id => { const { core, ext } = mobGridCatalog(); const t = [...core, ...ext].find(x => x.id === id); if (t) t.run(); },
   mobScan: () => {
     if (!ME) return toast('请先登录', 'error');
-    if (NATIVE && typeof NATIVE.scan === 'function') { lastInput = null; pendingComboScan = null; NATIVE.scan(); return; }
+    if (NATIVE && typeof NATIVE.scan === 'function') { lastInput = null; pendingComboScan = null; _scanSessionSeq = _sessionSeq; NATIVE.scan(); return; }
     const inp = $('#mobSearchIn');
     if (inp) { inp.focus(); toast('网页预览无相机扫码，请直接输入或用扫码枪录入条码/单号后回车', 'info'); }
   },
@@ -24144,7 +24184,7 @@ if (NATIVE) {
     const owner = lastInput?.closest('[data-combo]') && (comboOwners.get(lastInput) || comboOwners.get(lastInput.closest('tbody')));
     if (owner && lastInput.dataset.combo!=='party') return owner(lastInput).scan();
     pendingComboScan = null;
-    NATIVE.scan();
+    _scanSessionSeq = _sessionSeq; NATIVE.scan();
   });
   document.body.appendChild(fab);
   syncScanFab();
@@ -24153,6 +24193,8 @@ if (NATIVE) {
   window.__xerpScanResult = code => {
     const pending = pendingComboScan;
     pendingComboScan = null;
+    if (_scanSessionSeq >= 0 && _scanSessionSeq !== _sessionSeq) return;
+    if (!ME) return;
     code = String(code || '').trim(); if (!code) return;
     if (pending) return pending.receive(code);
     const el = lastInput && lastInput.isConnected && lastInput.offsetParent !== null ? lastInput : null;
@@ -24161,8 +24203,8 @@ if (NATIVE) {
       el.dispatchEvent(new Event('input', {bubbles:true}));
       el.dispatchEvent(new Event('change', {bubbles:true}));
       if (el.isConnected) el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}));
-      if (el.id === 'ckQ' && $('#ckLoop') && $('#ckLoop').checked) setTimeout(() => { if ($('#ckQ')) { lastInput = $('#ckQ'); NATIVE.scan(); } }, 500);  // 盘点扫码累加：连续扫
-      if (el.id === 'dSnIn') setTimeout(() => { if ($('#dSnIn')) { lastInput = $('#dSnIn'); NATIVE.scan(); } }, 450);  // 序列号连续扫码：自动续扫
+      if (el.id === 'ckQ' && $('#ckLoop') && $('#ckLoop').checked) setTimeout(() => { if ($('#ckQ')) { lastInput = $('#ckQ'); _scanSessionSeq = _sessionSeq; NATIVE.scan(); } }, 500);  // 盘点扫码累加：连续扫
+      if (el.id === 'dSnIn') setTimeout(() => { if ($('#dSnIn')) { lastInput = $('#dSnIn'); _scanSessionSeq = _sessionSeq; NATIVE.scan(); } }, 450);  // 序列号连续扫码：自动续扫
       return;
     }
     // 没有正在填的输入框：优先匹配有权限的单号，再查商品条码/编码，仅真实农资二维码走农资建档
