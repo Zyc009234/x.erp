@@ -12781,7 +12781,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   const C = ORD[kind], S0 = C.src && ORD[C.src];
   let o = id ? byId(db[C.db], id) : options.seed || null;
   const blank = () => ({productId:'', unit:'', qty:1, price:'', lineDiscount:'',note:'', shipMode:'', etaDate:'', transportNo:'', freight:''});
-  const draft = {items:o ? o.items.map(i => ({productId:i.productId, ...(kind==='purchase' && !i.productId && i.autoCreateProduct ? {autoCreateProduct:true, productName:i.productName} : {}), unit:lineUnit(i, prodOf(i.productId)), qty:lineQty(i), price:i.emptyPrice?'':i.tax?.inputPrice??linePrice(i), priceEdited:i.priceEdited??true, lineDiscount:i.lineDiscount || '',note:i.note||'',lineId:i.lineId,srcLine:i.srcLine,shipMode:i.shipMode||'',etaDate:i.etaDate||'',transportNo:i.transportNo||'',freight:i.freight||'',taxRate:i.tax?.rateBps!=null?i.tax.rateBps/100:'',taxCategory:i.tax?.category||'normal',deductible:!!i.tax?.deductible,reasonId:i.returnReason?.reasonId || '',reasonNote:i.returnReason?.reasonNote || ''})) : [], srcId:o ? o.srcId || '' : srcId0 || ''};
+  const draft = {items:o ? o.items.map(i => ({productId:i.productId, ...(kind==='purchase' && !i.productId && i.autoCreateProduct ? {autoCreateProduct:true, productName:i.productName} : {}), unit:lineUnit(i, prodOf(i.productId)), qty:lineQty(i), price:i.emptyPrice?'':i.tax?.inputPrice??linePrice(i), priceEdited:i.priceEdited??true, lineDiscount:i.lineDiscount || '',note:i.note||'',lineId:i.lineId,srcLine:i.srcLine,shipMode:i.shipMode||'',etaDate:i.etaDate||'',transportNo:i.transportNo||'',freight:i.freight||'',taxRate:i.tax?.rateBps!=null?i.tax.rateBps/100:'',taxCategory:i.tax?.category||'normal',deductible:!!i.tax?.deductible,reasonId:i.returnReason?.reasonId || '',reasonNote:i.returnReason?.reasonNote || ''})) : [], srcId:o ? o.srcId || '' : srcId0 || '', srcQuoteId: options.srcQuoteId || (o && o.srcQuoteId) || ''};
   const srcOf = () => draft.srcId ? byId(db[S0.db], draft.srcId) : null;
   const party0 = o ? o[C.partyKey] : srcOf() ? srcOf()[S0.partyKey] : '';
   const partyAddr = pid => (partyById(C.party, pid) || {}).address || '';
@@ -17866,7 +17866,7 @@ function repairView(id) {
   if ($('#rpPrintBtn')) $('#rpPrintBtn').onclick = () => printRepairSlip(o, $('#rpTplPick')?.value, $('#rpHeaderPick')?.value);
   if ($('#rpShareBtn')) $('#rpShareBtn').onclick = async () => {
     const comp = (db.settings && db.settings.company) || 'x.erp';
-    const url = location.origin + '/api/public/repair/' + encodeURIComponent(o.shareToken);
+    const url = location.origin + '/api/public/repair/' + encodeURIComponent(o.shareToken) + (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY && PORTAL_COMPANY.code ? '?c=' + encodeURIComponent(PORTAL_COMPANY.code) : '');
     const shareText = [
       `【${comp}】尊敬的${o.customerName || '客户'}您好！`,
       `您的维修工单进度已更新，基本信息如下：`,
@@ -23225,7 +23225,7 @@ function uxOrderExtra(){
 }
 function uxOrderPayload(kind,draft){
   const val=id=>document.getElementById(id)?.value||'';
-  return {schemaVersion:2,partyId:val('oParty'),date:val('oDate'),handler:val('oHandler'),storeId:val('oStoreId'),remark:val('oRemark'),address:val('oAddress'),...(kind==='sales'?{invoiceReq:val('oInvReq'),customerOrderNo:val('oCustNo'),deposit:val('oDeposit'),depositAccount:val('oDepAcct')}:{}),...(kind==='purchase'?{batchId:val('oBatchId'),supplierBatch:val('oSupBatch')}:{}),taxMode:val('oTaxMode'),shippingTaxRate:val('oFreightRate'),discount:Number(val('oDisc')||0),shippingFee:Number(val('oShippingFee')||0),...uxOrderExtra(),...(kind==='purchase'?draft.captureApproval?.()||{}:{}),
+  return {schemaVersion:2,partyId:val('oParty'),date:val('oDate'),handler:val('oHandler'),storeId:val('oStoreId'),remark:val('oRemark'),address:val('oAddress'),...(kind==='sales'?{invoiceReq:val('oInvReq'),customerOrderNo:val('oCustNo'),deposit:val('oDeposit'),depositAccount:val('oDepAcct')}:{}),...(kind==='purchase'?{batchId:val('oBatchId'),supplierBatch:val('oSupBatch'),...(draft.srcQuoteId?{srcQuoteId:draft.srcQuoteId}:{})}:{}),taxMode:val('oTaxMode'),shippingTaxRate:val('oFreightRate'),discount:Number(val('oDisc')||0),shippingFee:Number(val('oShippingFee')||0),...uxOrderExtra(),...(kind==='purchase'?draft.captureApproval?.()||{}:{}),
     items:draft.items.filter(i=>i.productId || (kind==='purchase' && i.autoCreateProduct && i.productName)).map(i=>({...i,qty:Number(i.qty),emptyPrice:i.price==='',price:Number(i.price||0),lineDiscount:Number(i.lineDiscount||0)}))};
 }
 function uxSeed(kind,payload){
@@ -23526,9 +23526,24 @@ function uxQuotesPage(){
   mountList('uxQuotes',{rows:()=>db.quotations||[],search:q=>q.no+q.remark+partyName('sales',q),columns:[{t:'报价单号',r:q=>`<button class="tbtn" data-act="uxQuotePreview" data-id="${q.id}">${esc(q.no)}</button>`},{t:'客户',r:q=>esc(partyName('sales',q))},{t:'有效期',r:q=>esc(q.validUntil)},{t:'版本',r:q=>q.revision},{t:'金额',r:q=>money(orderTotal(q))},{t:'状态',r:q=>esc(q.status)},{t:'操作',r:q=>`<button class="tbtn" data-act="uxQuotePrint" data-id="${q.id}">打印报价</button>`+(['草稿','已发送','已拒绝'].includes(q.status)?`<button class="tbtn" data-act="uxQuoteEdit" data-id="${q.id}">修改／修订</button><button class="tbtn" data-act="uxQuoteState" data-id="send|${q.id}">标记已发送</button><button class="tbtn" data-act="uxQuoteConfirm" data-id="${q.id}">客户确认</button><button class="tbtn" data-act="uxQuoteState" data-id="reject|${q.id}">客户拒绝</button><button class="tbtn" data-act="uxQuoteState" data-id="cancel|${q.id}">取消</button>`:q.status==='已确认'?`<button class="tbtn" data-act="uxQuoteConvert" data-id="${q.id}">转销售订单</button>`:q.saleId?`<button class="tbtn" data-act="orderView" data-id="sales|${q.saleId}">查看销售单</button>`:esc(q.status))}]});
 }
 function uxQuoteDetail(q){
- return '<p>客户：'+esc(partyName('sales',q))+'　日期：'+esc(q.date)+'　有效期至：'+esc(q.validUntil)+'　'+esc(q.status)+' · 版本 '+q.revision+'</p><div class="table-wrap"><table class="tbl"><tr><th>商品／编号</th><th>规格</th><th>单位</th><th>数量</th><th>单价</th><th>行调整</th><th>行金额</th><th>行备注</th></tr>'+q.items.map(i=>{const p=prodOf(i.productId);return '<tr><td>'+esc(p.name)+' / '+esc(p.sku)+'</td><td>'+esc(p.spec||'')+'</td><td>'+esc(i.unit||p.unit)+'</td><td>'+lineQty(i)+'</td><td>'+money(linePrice(i))+'</td><td>'+money(i.lineDiscount||0)+'</td><td>'+money(i.tax?i.tax.grossCents/100:i.qty*i.price-(i.lineDiscount||0))+'</td><td>'+esc(i.note||'')+'</td></tr>';}).join('')+'</table></div><p>整单优惠：'+money(q.discount||0)+'　运费：'+money(q.shippingFee??(q.shippingTax?.grossCents||0)/100)+'　合计：'+money(orderTotal(q))+'</p><p>'+esc(q.remark||'')+'</p>';
+ const links=[];
+ if(q.saleId)links.push(`<button class="tbtn" data-act="orderView" data-id="sales|${esc(q.saleId)}">销售单</button>`);
+ if(q.shareToken&&!q.shareRevoked)links.push(`<span class="badge blue plain">已开在线分享（至 ${esc(q.shareExpiresAt||q.validUntil||'')}）</span>`);
+ if(q.projectId)links.push(`<span class="badge green plain">项目：${esc(q.project||q.projectId)}</span>`);
+ (q.contractIds||[]).forEach(cid=>links.push(`<button class="tbtn" data-act="contractView" data-id="${esc(cid)}">合同</button>`));
+ (q.purchaseRequestIds||[]).forEach(pid=>links.push(`<button class="tbtn" data-act="purchaseRequestOpen" data-id="${esc(pid)}">采购申请</button>`));
+ (q.purchaseIds||[]).forEach(poid=>links.push(`<button class="tbtn" data-act="orderView" data-id="purchase|${esc(poid)}">采购单</button>`));
+ const acts=[];
+ if(q.status!=='已取消')acts.push(`<button class="btn sm" data-act="uxQuoteShare" data-id="${esc(q.id)}">在线分享</button>`);
+ if(!['已取消','已拒绝'].includes(q.status)){
+  acts.push(`<button class="btn sm" data-act="uxQuoteToContract" data-id="${esc(q.id)}">生成合同</button>`);
+  acts.push(`<button class="btn sm" data-act="uxQuoteToProject" data-id="${esc(q.id)}">转项目</button>`);
+  if(can('purchase.request')||can('purchase'))acts.push(`<button class="btn sm" data-act="uxQuoteToPr" data-id="${esc(q.id)}">转采购申请</button>`);
+  if(can('purchase'))acts.push(`<button class="btn sm" data-act="uxQuoteToPo" data-id="${esc(q.id)}">引用建采购单</button>`);
+ }
+ return '<p>客户：'+esc(partyName('sales',q))+'　日期：'+esc(q.date)+'　有效期至：'+esc(q.validUntil)+'　'+esc(q.status)+' · 版本 '+q.revision+'</p>'+(links.length?'<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0"><span class="sub-t">关联下游：</span>'+links.join('')+'</div>':'')+'<div class="table-wrap"><table class="tbl"><tr><th>商品／编号</th><th>规格</th><th>单位</th><th>数量</th><th>单价</th><th>行调整</th><th>行金额</th><th>行备注</th></tr>'+q.items.map(i=>{const p=prodOf(i.productId);return '<tr><td>'+esc(p.name)+' / '+esc(p.sku)+'</td><td>'+esc(p.spec||'')+'</td><td>'+esc(i.unit||p.unit)+'</td><td>'+lineQty(i)+'</td><td>'+money(linePrice(i))+'</td><td>'+money(i.lineDiscount||0)+'</td><td>'+money(i.tax?i.tax.grossCents/100:i.qty*i.price-(i.lineDiscount||0))+'</td><td>'+esc(i.note||'')+'</td></tr>';}).join('')+'</table></div><p>整单优惠：'+money(q.discount||0)+'　运费：'+money(q.shippingFee??(q.shippingTax?.grossCents||0)/100)+'　合计：'+money(orderTotal(q))+'</p><p>'+esc(q.remark||'')+'</p>'+(acts.length?'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">'+acts.join('')+'</div>':'');
 }
-function uxQuotePrint(q){printFrame('报价单 '+q.no,'<h1>'+esc(db.settings.company)+'</h1><h2>报价单 '+esc(q.no)+'</h2>'+uxQuoteDetail(q),'a4');}
+function uxQuotePrint(q){const hdr=typeof printHeaderChoices==='function'?printHeaderChoices().find(h=>h.id===((typeof prefs!=='undefined'&&prefs&&prefs.printHeaderId)||'')):null;const comp=(hdr&&hdr.companyName)||db.settings.company;printFrame('报价单 '+q.no,'<h1>'+esc(comp)+'</h1><h2>报价单 '+esc(q.no)+'</h2>'+uxQuoteDetail(q),'a4');}
 function uxPaymentSummary(rows,discount,due){
  const cents=n=>Math.round(Number(n||0)*100),paid=rows.reduce((n,r)=>n+cents(r.amount),0),off=cents(discount);
  let change=0,error='';for(const r of rows){const amount=cents(r.amount),tendered=r.tendered===''?amount:cents(r.tendered),account=byId(db.accounts,r.account);if(!Number.isSafeInteger(amount)||amount<=0||!Number.isSafeInteger(tendered)||tendered<amount||tendered!==amount&&account?.kind!=='现金')error='请检查各笔金额及现金实收';change+=tendered-amount;}
@@ -23554,6 +23569,42 @@ function uxActions(){return {
   uxQuoteState:value=>{const[action,id]=split(value),q=byId(db.quotations,id);confirmBox('确认更新报价状态？',()=>mutate('POST',`/api/quotations/${id}/actions/${action}`,{version:q.version},'报价状态已更新'),{danger:false});},
   uxQuoteConfirm:id=>{const q=byId(db.quotations,id);formModal({title:'记录客户确认依据',fields:[{n:'confirmation',l:'确认依据（联系人、日期、确认方式等）',req:1}],onSubmit:v=>mutate('POST',`/api/quotations/${id}/actions/accept`,{...v,version:q.version},'报价已确认')});},
   uxQuoteConvert:async id=>{const q=byId(db.quotations,id),r=await mutate('POST',`/api/quotations/${id}/actions/convert`,{version:q.version},'已转销售订单');if(r){ui.uxOrderMode='orders';render();orderView('sales',r.id);}},uxQuotePreview:id=>uxOverlay('报价单 '+byId(db.quotations,id).no,uxQuoteDetail(byId(db.quotations,id))),uxQuotePrint:id=>uxQuotePrint(byId(db.quotations,id)),
+  uxQuoteShare:async id=>{
+    const q=byId(db.quotations,id);if(!q)return;
+    const renderShare=data=>{
+      const cc=typeof PORTAL_COMPANY!=='undefined'&&PORTAL_COMPANY&&PORTAL_COMPANY.code?PORTAL_COMPANY.code:'default';
+      const url=data.shareToken?`${location.origin}/q/${encodeURIComponent(cc)}/${encodeURIComponent(data.shareToken)}`:'';
+      openModal(`${modalHead('在线报价单分享 · '+esc(q.no))}<div class="m-body">
+        <p class="sub-t" style="margin:0 0 10px">客户无需登录即可只读查看与打印/另存 PDF，绝不泄露成本价、毛利或内部备注；支持有效期控制与一键撤销。</p>
+        ${url?`<label class="field"><span>客户只读链接</span><input id="qsUrl" readonly value="${esc(url)}"></label><div style="display:flex;gap:8px;flex-wrap:wrap;margin:6px 0"><button class="btn sm primary" id="qsCopy">复制链接</button><a class="btn sm" href="${esc(url)}" target="_blank" rel="noopener">新窗口预览</a><button class="btn sm" id="qsRefresh">重置新链接</button><button class="btn sm danger-text" id="qsRevoke">撤销链接</button></div><div class="sub-t">当前有效期至：<b>${esc(data.shareExpiresAt||q.validUntil||'')}</b></div>`:`<div class="sub-t" style="margin-bottom:8px">当前未开启在线分享链接（或已撤销）。</div>`}
+        <label class="field" style="margin-top:10px"><span>链接有效期至</span><input id="qsExp" type="date" value="${esc(data.shareExpiresAt||q.validUntil||today())}"></label>
+      </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button><button class="btn primary" id="qsEnable">${url?'更新有效期':'生成在线链接'}</button></div>`);
+      if($('#qsCopy'))$('#qsCopy').onclick=async()=>{try{await navigator.clipboard.writeText(url);toast('已复制在线报价链接');}catch{prompt('请复制链接：',url);}};
+      $('#qsEnable').onclick=async()=>{const r=await api('POST',`/api/quotations/${q.id}/share`,{action:'enable',expiresAt:$('#qsExp').value});await reload();render();renderShare(r);toast('在线报价链接已生效');};
+      if($('#qsRefresh'))$('#qsRefresh').onclick=async()=>{const r=await api('POST',`/api/quotations/${q.id}/share`,{action:'refresh',expiresAt:$('#qsExp').value});await reload();render();renderShare(r);toast('已更换为新链接，旧链接立即失效');};
+      if($('#qsRevoke'))$('#qsRevoke').onclick=async()=>{const r=await api('POST',`/api/quotations/${q.id}/share`,{action:'revoke'});await reload();render();renderShare(r);toast('在线报价链接已撤销');};
+    };
+    renderShare({shareToken:q.shareRevoked?'':(q.shareToken||''),shareExpiresAt:q.shareExpiresAt||q.validUntil||''});
+  },
+  uxQuoteToContract:async id=>{
+    const q=byId(db.quotations,id);if(!q)return;
+    try{const c=await api('POST','/api/contracts/from-documents',{links:[{kind:'quotation',id:q.id}],idempotencyKey:typeof safeUUID==='function'?safeUUID():('qtct_'+q.id+'_'+Date.now())});await reload();render();toast('已从报价单生成合同草稿 '+c.no);ui.ctOpenId=c.id;ui.ctTab='list';closeModal();go('contracts');}
+    catch(e){toast(e.message,'error');}
+  },
+  uxQuoteToProject:async id=>{
+    const q=byId(db.quotations,id);if(!q)return;
+    formModal({title:'报价单转项目 · '+esc(q.no),data:{name:`${partyName('sales',q)} · ${q.no}`},fields:[{n:'name',l:'新项目名称（或留空选择下方已有项目）'},{n:'projectId',l:'关联已有项目（选填）',type:'select',opts:[['','-- 新建项目 --'],...(db.projects||[]).map(p=>[p.id,p.name])]}],okText:'确认关联/创建',onSubmit:v=>mutate('POST',`/api/quotations/${q.id}/to-project`,v,'报价单已关联项目')});
+  },
+  uxQuoteToPr:async id=>{
+    const q=byId(db.quotations,id);if(!q)return;
+    const r=await mutate('POST',`/api/quotations/${q.id}/to-purchase-request`,{purpose:`报价单 ${q.no} 备货申请`},r=>'已生成采购申请草稿 '+r.no);
+    if(r)closeModal();
+  },
+  uxQuoteToPo:async id=>{
+    const q=byId(db.quotations,id);if(!q)return;
+    try{const seed=await api('GET',`/api/quotations/${q.id}/purchase-seed`);closeModal();orderModal('purchase',null,null,{seed:uxSeed('purchase',seed),srcQuoteId:q.id});}
+    catch(e){toast(e.message,'error');}
+  },
   uxMixed:value=>uxMixedPayment(...split(value))
 };}
 

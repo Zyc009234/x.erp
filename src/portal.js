@@ -372,8 +372,8 @@ function syncCompanyUsers(c, liveMutation = false, actor = null, targetUsername 
   } catch (e) { log('同步账套账号失败', c.code, e.message); }
   finally { db.close(); }
 }
-function proxy(req, res, company, companyToken, onOk) {
-  const headers = { ...req.headers, host: '127.0.0.1:' + company.port, 'x-xerp-client-ip': String(req.socket.remoteAddress || '') };
+function proxy(req, res, company, companyToken, onOk, extraHeaders = null) {
+  const headers = { ...req.headers, host: '127.0.0.1:' + company.port, 'x-xerp-client-ip': portalClientIp(req), ...(extraHeaders || {}) };
   if (companyToken) headers.authorization = 'Bearer ' + companyToken;
   const pr = http.request({ host: '127.0.0.1', port: company.port, path: req.url, method: req.method, headers }, r => {
     if (onOk && r.statusCode >= 200 && r.statusCode < 300) {
@@ -816,8 +816,36 @@ const server = http.createServer(async (req, res) => {
       syncCompanyMember(c, u, 'user', { disable: true, revoke: true });
       return json(res, 200, { ok: true });
     }
+    const mPubShort = /^\/(r|q)\/([^/]+)\/([^/]+)(\/.*)?$/.exec(p);
+    if (mPubShort) {
+      const kind = mPubShort[1], cCode = decodeURIComponent(mPubShort[2]), tok = mPubShort[3], rest = mPubShort[4] || '';
+      const target = companyByCode(cCode);
+      if (!target || !target.enabled) {
+        const msg = '链接不存在或账套已停用';
+        if ((req.headers.accept || '').includes('application/json') || url.searchParams.get('format') === 'json') return json(res, 404, { error: msg });
+        res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(`<!doctype html><meta charset="utf-8"><title>404</title><p style="font-family:system-ui;padding:24px">${msg}</p>`);
+      }
+      const mappedPath = kind === 'r' ? `/api/public/repair-intake/${tok}${rest}` : `/api/public/quote/${tok}${rest}`;
+      req.url = mappedPath + url.search;
+      return proxy(req, res, target, null, null, { 'x-xerp-company-code': target.code });
+    }
     const company = sess ? companyById(sess.company_id) : null;
     if (p.startsWith('/api/')) {
+      const mPubScoped = /^\/api\/public\/c\/([^/]+)(\/.*)$/.exec(p);
+      if (mPubScoped) {
+        const cCode = decodeURIComponent(mPubScoped[1]);
+        const target = companyByCode(cCode);
+        if (!target || !target.enabled) return json(res, 404, { error: '账套不存在或已停用' });
+        req.url = '/api/public' + mPubScoped[2] + url.search;
+        return proxy(req, res, target, null, null, { 'x-xerp-company-code': target.code });
+      }
+      if (p.startsWith('/api/public/') && url.searchParams.has('c')) {
+        const cCode = String(url.searchParams.get('c') || '').trim();
+        const target = cCode ? companyByCode(cCode) : null;
+        if (!target || !target.enabled) return json(res, 404, { error: '账套不存在或已停用' });
+        return proxy(req, res, target, null, null, { 'x-xerp-company-code': target.code });
+      }
       if (p === '/api/ping' || p.startsWith('/api/public/')) return proxy(req, res, company || ensureDefaultCompany(), null);
       if (p.startsWith('/api/plugin/') || p === '/api/ecommerce/plugin-ping' || p === '/api/ecommerce/plugin-import') {
         const hAuth = String(req.headers.authorization || '');
