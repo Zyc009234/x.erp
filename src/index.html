@@ -1347,22 +1347,72 @@ function isQtyInvalid(i) {
 }
 
 /* ---------- 登录 ---------- */
-let _sessionSeq = 0, _scanReqSeq = 0, _activeScanReq = null;
-function _cancelPendingScan() {
+let _sessionSeq = 0, _scanReqSeq = 0, _activeScanReq = null, _activeDocScanReq = null, _activeInvScanReq = null;
+function _makeScanReq(prefix) {
+  const seq = typeof _sessionSeq === 'number' ? _sessionSeq : 0;
+  return {
+    id: `${prefix || 'scan'}_${seq}_${++_scanReqSeq}_${Date.now().toString(36)}`,
+    seq,
+    tok: typeof LS !== 'undefined' ? (LS.get('token') || '') : '',
+    co: typeof _curSessionCo === 'function' ? _curSessionCo() : ''
+  };
+}
+function _isScanSessionCurrent(req) {
+  if (!req) return false;
+  if (typeof _sessionSeq === 'number' && req.seq !== _sessionSeq) return false;
+  if (typeof LS !== 'undefined' && req.tok !== (LS.get('token') || '')) return false;
+  if (typeof _curSessionCo === 'function' && req.co !== _curSessionCo()) return false;
+  return true;
+}
+function _cancelPendingScan(reqId) {
+  const rid = reqId != null ? String(reqId).trim() : '';
+  if (rid) {
+    if (_activeScanReq && String(_activeScanReq.id) === rid) {
+      _activeScanReq = null;
+      if (typeof pendingComboScan !== 'undefined') pendingComboScan = null;
+    }
+    if (_activeDocScanReq && String(_activeDocScanReq.id) === rid) _activeDocScanReq = null;
+    if (_activeInvScanReq && String(_activeInvScanReq.id) === rid) _activeInvScanReq = null;
+    if (typeof NATIVE !== 'undefined' && NATIVE && typeof NATIVE.cancelScan === 'function') {
+      try { NATIVE.cancelScan(rid); } catch {}
+    }
+    return;
+  }
   _activeScanReq = null;
+  _activeDocScanReq = null;
+  _activeInvScanReq = null;
+  if (typeof pendingComboScan !== 'undefined') pendingComboScan = null;
   if (typeof NATIVE !== 'undefined' && NATIVE && typeof NATIVE.cancelScan === 'function') {
-    try { NATIVE.cancelScan(); } catch {}
+    try { NATIVE.cancelScan(''); } catch {}
   }
 }
 function _beginNativeScan() {
+  if (_activeScanReq && typeof NATIVE !== 'undefined' && NATIVE && typeof NATIVE.cancelScan === 'function') {
+    try { NATIVE.cancelScan(String(_activeScanReq.id)); } catch {}
+  }
+  const req = _makeScanReq('scan');
+  _activeScanReq = req;
+  if (typeof NATIVE !== 'undefined' && NATIVE && typeof NATIVE.scan === 'function') NATIVE.scan(req.id);
+  return req;
+}
+function _beginNativeDocScan() {
+  if (_activeDocScanReq && typeof NATIVE !== 'undefined' && NATIVE && typeof NATIVE.cancelScan === 'function') {
+    try { NATIVE.cancelScan(String(_activeDocScanReq.id)); } catch {}
+  }
+  const req = _makeScanReq('doc');
+  _activeDocScanReq = req;
+  if (typeof NATIVE !== 'undefined' && NATIVE && typeof NATIVE.scanDocument === 'function') NATIVE.scanDocument(req.id);
+  return req;
+}
+function _beginNativeInventoryScan(session, warehouse) {
   const req = {
-    id: ++_scanReqSeq,
+    id: String(session || ''),
     seq: typeof _sessionSeq === 'number' ? _sessionSeq : 0,
     tok: typeof LS !== 'undefined' ? (LS.get('token') || '') : '',
     co: typeof _curSessionCo === 'function' ? _curSessionCo() : ''
   };
-  _activeScanReq = req;
-  if (typeof NATIVE !== 'undefined' && NATIVE && typeof NATIVE.scan === 'function') NATIVE.scan();
+  _activeInvScanReq = req;
+  if (typeof NATIVE !== 'undefined' && NATIVE && typeof NATIVE.scanInventory === 'function') NATIVE.scanInventory(req.id, warehouse);
   return req;
 }
 function clearCrossUserUiState() {
@@ -1898,18 +1948,19 @@ function confirmBox(msg, onOk, {title = '确认操作', danger = true, okText = 
     const closeParent = !keepModal && !$('#ivSave');
     const dlg = document.createElement('dialog');
     dlg.style.cssText = 'max-width:min(450px,94vw);background:var(--panel);color:inherit;border:1px solid var(--border);border-radius:16px;padding:20px;box-shadow:0 20px 50px rgba(15,23,42,.25)';
-    dlg.innerHTML = `<h3 style="margin-bottom:8px">${esc(title)}</h3><p style="color:var(--muted);line-height:1.6">${msg}</p><div class="m-foot" style="padding:14px 0 0;border:0"><button type="button" class="btn">${esc(cancelText)}</button><button type="button" class="btn ${danger ? 'danger' : 'primary'}">${esc(okText)}</button></div>`;
+    dlg.innerHTML = `<h3 style="margin-bottom:8px">${esc(title)}</h3><p style="color:var(--muted);line-height:1.6">${msg}</p><div class="m-foot" style="padding:14px 0 0;border:0">${cancelText ? `<button type="button" class="btn">${esc(cancelText)}</button>` : ''}<button type="button" class="btn ${danger ? 'danger' : 'primary'}">${esc(okText)}</button></div>`;
     dlg.onkeydown = e => e.stopPropagation();
     document.body.append(dlg);
     dlg.onclose = () => dlg.remove();
-    const [cancel, yes] = dlg.querySelectorAll('button');
-    cancel.onclick = () => dlg.close();
+    const btns = dlg.querySelectorAll('button');
+    if (cancelText) { btns[0].onclick = () => dlg.close(); }
+    const yes = cancelText ? btns[1] : btns[0];
     yes.onclick = () => { dlg.close(); if (closeParent) closeModal(); onOk(); };
     dlg.showModal();
     return;
   }
   openModal(`<div class="m-body" style="padding-top:26px"><div class="confirm-ic ${danger ? 'c-red' : 'c-primary'}">${ic(danger ? 'alert' : 'info')}</div><h3 style="margin-bottom:6px">${title}</h3><p style="color:var(--muted)">${msg}</p></div>
-  <div class="m-foot"><button class="btn" data-act="closeModal">${esc(cancelText)}</button><button class="btn ${danger ? 'danger' : 'primary'}" id="cOk">${okText}</button></div>`, 'sm');
+  <div class="m-foot">${cancelText ? `<button class="btn" data-act="closeModal">${esc(cancelText)}</button>` : ''}<button class="btn ${danger ? 'danger' : 'primary'}" id="cOk">${okText}</button></div>`, 'sm');
   $('#cOk').onclick = () => { closeModal(); onOk(); };
 }
 function prodSearchText(p) {
@@ -2820,7 +2871,7 @@ async function editEntity(type, id) {
       <button type="button" class="btn sm" id="pAgriCam">${ic('scan')}扫码</button>
       <button type="button" class="btn sm" id="pAgriBtn">解析填充</button></div>`);
     $('#pAgriCam').onclick = async () => {
-      if (NATIVE) { pendingComboScan = null; lastInput = $('#pAgriQr'); $('#pAgriQr').focus(); if (typeof _beginNativeScan === 'function') _beginNativeScan(); else NATIVE.scan(); return; }
+      if (NATIVE) { pendingComboScan = null; lastInput = $('#pAgriQr'); $('#pAgriQr').focus(); _beginNativeScan(); return; }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         return toast('当前网页为非 HTTPS 地址，手机浏览器出于安全限制禁止调用摄像头；请改用 HTTPS 访问或安装 x.erp 安卓客户端，也可扫码后粘贴到左侧输入框', 'error');
       }
@@ -4244,8 +4295,7 @@ function mountSearchCombo(root, config) {
         query.value = code;
         confirm('scan');
       }};
-      if (typeof _beginNativeScan === 'function') _beginNativeScan();
-      else { if (typeof _scanSessionSeq === 'number' && typeof _sessionSeq === 'number') _scanSessionSeq = _sessionSeq; NATIVE.scan(); }
+      _beginNativeScan();
     }
     const session = activeCombo = {anchor:input,close,scan,product:cfg.product,onKey,confirm,
       changed(value,ime) {query.value=value;composing=ime;schedule();}};
@@ -5885,11 +5935,23 @@ function checkOpen(id) {
     return { error: '该商品存在多个货位，请先筛选或点击目标货位行后再扫码' };
   };
   if ($('#ckScan')) {
+    const invScanSnap = {
+      seq: typeof _sessionSeq === 'number' ? _sessionSeq : null,
+      tok: typeof LS !== 'undefined' ? (LS.get('token') || '') : null,
+      co: typeof _curSessionCo === 'function' ? _curSessionCo() : null
+    };
     $('#ckScan').onclick = () => {
       const warehouse = whs().find(w => w.id === (o.wh || META.defaultWh));
-      NATIVE.scanInventory(scanSession, warehouse?.name || '已删除仓库');
+      const whName = warehouse?.name || '已删除仓库';
+      if (typeof _beginNativeInventoryScan === 'function') _beginNativeInventoryScan(scanSession, whName);
+      else NATIVE.scanInventory(scanSession, whName);
     };
     window.__xerpInventoryScan = (session, code) => {
+      if (typeof ME !== 'undefined' && !ME) return { error: '请先登录' };
+      if (invScanSnap.seq !== null && typeof _sessionSeq === 'number' && invScanSnap.seq !== _sessionSeq) return { error: '盘点会话已失效' };
+      if (invScanSnap.tok !== null && typeof LS !== 'undefined' && invScanSnap.tok !== (LS.get('token') || '')) return { error: '盘点会话已失效' };
+      if (invScanSnap.co !== null && typeof _curSessionCo === 'function' && invScanSnap.co !== _curSessionCo()) return { error: '盘点会话已失效' };
+      if (typeof _activeInvScanReq !== 'undefined' && _activeInvScanReq && String(_activeInvScanReq.id) !== String(session)) return { error: '盘点单已关闭' };
       if (session !== scanSession || !tb.isConnected || !$('#mask').classList.contains('show')) return {error:'盘点单已关闭'};
       const p = findProduct(String(code || '').trim());
       const picked = pickScanInput(p);
@@ -18794,14 +18856,25 @@ function invModal(id) {
       closeModal();
       toast(res && res.retriedFilesOnly ? '失败附件重试上传成功' : (res && res.appended ? '已将所选订单追加关联到已有发票（未重复新建）' : (x ? '发票已更新' : '发票已登记')));
     } catch (e) {
-      if (!x && e?.data?.code === 'INVOICE_DUPLICATE_SAME_PARTY' && e.data.existingInvoice && linksToSend.length) {
+      if (!x && e?.data?.code === 'INVOICE_DUPLICATE_SAME_PARTY' && e.data.existingInvoice) {
         const ex = e.data.existingInvoice;
+        const exCur = ex.currency || 'CNY';
+        const reqCur = body.currency || 'CNY';
         const exNos = (ex.orderLinks || []).map(l => l.orderNo).filter(Boolean).join('、') || '暂无';
-        return confirmBox(
-          `发票号码「${esc(ex.invNo)}」已登记在「${esc(ex.partyName)}」名下（当前金额 ${money(ex.amount, ex.currency || body.currency || 'CNY')}，版本 v${ex.version || 0}，已关联：${esc(exNos)}）。<br><br>是否将当前所选订单直接<b>追加关联</b>到该已有发票？（不会重复新建发票、不会重复统计金额）`,
-          () => doSubmitInv(body, linksToSend, { appendToExisting: true, appendInvoiceId: ex.id, appendVersion: ex.version || 0 }),
-          { title: '多笔订单共用同一张发票', danger: false, okText: '追加关联到已有发票', keepModal: true }
-        );
+        if (e.data.currencyMismatch || exCur !== reqCur) {
+          return confirmBox(
+            `发票号码「${esc(ex.invNo)}」已登记在「${esc(ex.partyName)}」名下（原票币种 ${esc(exCur)}，当前金额 ${money(ex.amount, exCur)}，版本 v${ex.version || 0}，已关联：${esc(exNos)}）。<br><br>本次登记币种为 <b>${esc(reqCur)}</b>，与原票币种 <b>${esc(exCur)}</b> 不一致，<b>不能追加关联到同一张发票</b>。请核对发票号码或按币种分别登记。`,
+            () => {},
+            { title: '发票币种不一致，无法追加', danger: false, okText: '我知道了', cancelText: '', keepModal: true }
+          );
+        }
+        if (linksToSend.length) {
+          return confirmBox(
+            `发票号码「${esc(ex.invNo)}」已登记在「${esc(ex.partyName)}」名下（原票币种 ${esc(exCur)}，当前金额 ${money(ex.amount, exCur)}，版本 v${ex.version || 0}，已关联：${esc(exNos)}）。<br><br>是否将当前所选订单直接<b>追加关联</b>到该已有发票？（不会重复新建发票、不会重复统计金额）`,
+            () => doSubmitInv(body, linksToSend, { appendToExisting: true, appendInvoiceId: ex.id, appendVersion: ex.version || 0 }),
+            { title: '多笔订单共用同一张发票', danger: false, okText: '追加关联到已有发票', keepModal: true }
+          );
+        }
       }
       toast(e.message || '保存失败', 'error');
     } finally {
@@ -18824,8 +18897,14 @@ function invModal(id) {
       const existing = (db.invoices || []).filter(inv => inv.id !== savedInvId && inv.status !== '已作废' && (!body.invNo || inv.invNo !== body.invNo) && invoiceLinksOf(inv).some(l => linkedIds.has(`${l.orderKind}|${l.orderId}`)));
       if (existing.length) {
         const nos = existing.map(inv => inv.invNo || inv.no).filter(Boolean).join('、');
-        const shareSum = +sum(existing, inv => sum(linksToSend.filter(l => invoiceLinksOf(inv).some(x0 => x0.orderKind === l.orderKind && x0.orderId === l.orderId)), l => invoiceOrderShare(inv, l.orderKind, l.orderId))).toFixed(2);
-        return confirmBox(`所选订单中已有开票记录（共 ${existing.length} 张${nos ? '：' + esc(nos) : ''}，对应本组订单分摊合计 ${money(shareSum, body.currency || 'CNY')}）。<br>是否重新登记？`, submitInv, { title: '重复登记发票提醒', danger: true, okText: '是，重新登记', cancelText: '否，取消', keepModal: true });
+        const byCur = new Map();
+        for (const inv of existing) {
+          const ic = inv.currency || 'CNY';
+          const sh = sum(linksToSend.filter(l => invoiceLinksOf(inv).some(x0 => x0.orderKind === l.orderKind && x0.orderId === l.orderId)), l => invoiceOrderShare(inv, l.orderKind, l.orderId));
+          byCur.set(ic, +((byCur.get(ic) || 0) + sh).toFixed(2));
+        }
+        const shareText = [...byCur.entries()].map(([c, v]) => money(v, c)).join(' + ');
+        return confirmBox(`所选订单中已有开票记录（共 ${existing.length} 张${nos ? '：' + esc(nos) : ''}，对应本组订单分摊合计 ${shareText}）。<br>是否重新登记？`, submitInv, { title: '重复登记发票提醒', danger: true, okText: '是，重新登记', cancelText: '否，取消', keepModal: true });
       }
     }
     return submitInv();
@@ -23552,7 +23631,7 @@ const A = {
   mobTile: id => { const { core, ext } = mobGridCatalog(); const t = [...core, ...ext].find(x => x.id === id); if (t) t.run(); },
   mobScan: () => {
     if (!ME) return toast('请先登录', 'error');
-    if (NATIVE && typeof NATIVE.scan === 'function') { lastInput = null; pendingComboScan = null; if (typeof _beginNativeScan === 'function') _beginNativeScan(); else NATIVE.scan(); return; }
+    if (NATIVE && typeof NATIVE.scan === 'function') { lastInput = null; pendingComboScan = null; _beginNativeScan(); return; }
     const inp = $('#mobSearchIn');
     if (inp) { inp.focus(); toast('网页预览无相机扫码，请直接输入或用扫码枪录入条码/单号后回车', 'info'); }
   },
@@ -24217,8 +24296,8 @@ const A = {
   printBarcode: v => { const [no, sub] = split(v); printDocBarcode(no, sub); },
   scanDoc: () => {
     if (NATIVE && typeof NATIVE.scanDocument === 'function') {
-      window.__xerpDocScan = code => openDocByScan(code);
-      try { NATIVE.scanDocument(); return; } catch {}
+      if (!ME) return toast('请先登录', 'error');
+      try { _beginNativeDocScan(); return; } catch {}
     }
     formModal({ title: '扫码 / 输入单号直达单据', okText: '查找并打开', fields: [{ n: 'code', l: '请用扫码枪扫描单据条码，或直接输入单号 / 客户订单号', req: 1, ph: '如 SO2026... / RK2026...' }], onSubmit: v => { closeModal(); openDocByScan(v.code); } });
   },
@@ -24463,34 +24542,67 @@ if (NATIVE) {
     const owner = lastInput?.closest('[data-combo]') && (comboOwners.get(lastInput) || comboOwners.get(lastInput.closest('tbody')));
     if (owner && lastInput.dataset.combo!=='party') return owner(lastInput).scan();
     pendingComboScan = null;
-    if (typeof _beginNativeScan === 'function') _beginNativeScan();
-    else { if (typeof _scanSessionSeq === 'number' && typeof _sessionSeq === 'number') _scanSessionSeq = _sessionSeq; NATIVE.scan(); }
+    _beginNativeScan();
   });
   document.body.appendChild(fab);
   syncScanFab();
   if (window.visualViewport) window.visualViewport.addEventListener('resize', syncScanFab);
   window.addEventListener('resize', syncScanFab);
+  window.__xerpScanCancel = reqId => {
+    const rid = reqId != null ? String(reqId).trim() : '';
+    if (!rid) return;
+    if (typeof _activeScanReq !== 'undefined' && _activeScanReq && String(_activeScanReq.id) === rid) {
+      _activeScanReq = null;
+      pendingComboScan = null;
+    }
+  };
+  window.__xerpDocScanCancel = reqId => {
+    const rid = reqId != null ? String(reqId).trim() : '';
+    if (!rid) return;
+    if (typeof _activeDocScanReq !== 'undefined' && _activeDocScanReq && String(_activeDocScanReq.id) === rid) {
+      _activeDocScanReq = null;
+    }
+  };
+  window.__xerpDocScan = (code, reqId) => {
+    if (!ME) return;
+    const req = typeof _activeDocScanReq !== 'undefined' ? _activeDocScanReq : null;
+    if (!req) return;
+    if (!_isScanSessionCurrent(req)) { _activeDocScanReq = null; return; }
+    const rid = reqId != null ? String(reqId).trim() : '';
+    if (!rid || rid !== String(req.id)) return;
+    _activeDocScanReq = null;
+    const v = String(code || '').trim(); if (!v) return;
+    openDocByScan(v);
+  };
   window.__xerpScanResult = (code, reqId) => {
+    if (!ME) return;
     const req = typeof _activeScanReq !== 'undefined' ? _activeScanReq : null;
-    if (typeof _activeScanReq !== 'undefined') _activeScanReq = null;
+    if (!req) return;
+    if (!_isScanSessionCurrent(req)) {
+      _activeScanReq = null;
+      pendingComboScan = null;
+      return;
+    }
+    const rid = reqId != null ? String(reqId).trim() : '';
+    if (!rid || rid !== String(req.id)) return;
+    _activeScanReq = null;
     const pending = pendingComboScan;
     pendingComboScan = null;
-    if (!ME) return;
-    if (!req) return;
-    if (typeof _sessionSeq === 'number' && req.seq !== _sessionSeq) return;
-    if (typeof LS !== 'undefined' && req.tok !== (LS.get('token') || '')) return;
-    if (typeof _curSessionCo === 'function' && req.co !== _curSessionCo()) return;
-    if (reqId != null && String(reqId) !== String(req.id)) return;
     code = String(code || '').trim(); if (!code) return;
     if (pending) return pending.receive(code);
     const el = lastInput && lastInput.isConnected && lastInput.offsetParent !== null ? lastInput : null;
     if (el) {
+      const contSnap = {
+        seq: typeof _sessionSeq === 'number' ? _sessionSeq : 0,
+        tok: typeof LS !== 'undefined' ? (LS.get('token') || '') : '',
+        co: typeof _curSessionCo === 'function' ? _curSessionCo() : ''
+      };
       el.focus(); el.value = el.tagName === 'TEXTAREA' && el.value.trim() ? el.value.replace(/\s*$/, '\n') + code : code;
       el.dispatchEvent(new Event('input', {bubbles:true}));
       el.dispatchEvent(new Event('change', {bubbles:true}));
       if (el.isConnected) el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}));
-      if (el.id === 'ckQ' && $('#ckLoop') && $('#ckLoop').checked) setTimeout(() => { if ($('#ckQ')) { lastInput = $('#ckQ'); if (typeof _beginNativeScan === 'function') _beginNativeScan(); else NATIVE.scan(); } }, 500);  // 盘点扫码累加：连续扫
-      if (el.id === 'dSnIn') setTimeout(() => { if ($('#dSnIn')) { lastInput = $('#dSnIn'); if (typeof _beginNativeScan === 'function') _beginNativeScan(); else NATIVE.scan(); } }, 450);  // 序列号连续扫码：自动续扫
+      if (el.id === 'ckQ' && $('#ckLoop') && $('#ckLoop').checked) setTimeout(() => { if (ME && _isScanSessionCurrent(contSnap) && $('#ckQ') && $('#ckQ').isConnected) { lastInput = $('#ckQ'); _beginNativeScan(); } }, 500);  // 盘点扫码累加：连续扫
+      if (el.id === 'dSnIn') setTimeout(() => { if (ME && _isScanSessionCurrent(contSnap) && $('#dSnIn') && $('#dSnIn').isConnected) { lastInput = $('#dSnIn'); _beginNativeScan(); } }, 450);  // 序列号连续扫码：自动续扫
       return;
     }
     // 没有正在填的输入框：优先匹配有权限的单号，再查商品条码/编码，仅真实农资二维码走农资建档

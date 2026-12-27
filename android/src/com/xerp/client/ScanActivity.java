@@ -61,6 +61,8 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
     private static final long REARM_MS = 700;
     private Camera camera;
     private ResultReceiver inventoryReceiver;
+    private String scanReqId;
+    private String inventorySession;
     private String lastCode;
     private long absentSince = -1;
     private boolean awaitingResult;
@@ -75,10 +77,20 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
     private int frame;
     private final MultiFormatReader reader = new MultiFormatReader();
 
+    private Intent baseResultIntent() {
+        Intent i = new Intent();
+        if (scanReqId != null) i.putExtra("scanReqId", scanReqId);
+        if (inventorySession != null) i.putExtra("inventorySession", inventorySession);
+        return i;
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         inventoryReceiver = getIntent().getParcelableExtra("inventoryReceiver");
+        scanReqId = getIntent().getStringExtra("scanReqId");
+        inventorySession = getIntent().getStringExtra("inventorySession");
+        setResult(RESULT_CANCELED, baseResultIntent());
         Map<DecodeHintType, Object> hints = new EnumMap<>(DecodeHintType.class);
         hints.put(DecodeHintType.POSSIBLE_FORMATS, Arrays.asList(BarcodeFormat.EAN_13, BarcodeFormat.EAN_8, BarcodeFormat.UPC_A, BarcodeFormat.UPC_E,
                 BarcodeFormat.CODE_128, BarcodeFormat.CODE_39, BarcodeFormat.CODE_93, BarcodeFormat.ITF, BarcodeFormat.CODABAR, BarcodeFormat.QR_CODE, BarcodeFormat.DATA_MATRIX));
@@ -112,7 +124,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
         Button light = button("手电筒");
         light.setOnClickListener(v -> toggleTorch());
         Button cancel = button("取消");
-        cancel.setOnClickListener(v -> { setResult(RESULT_CANCELED); finish(); });
+        cancel.setOnClickListener(v -> { setResult(RESULT_CANCELED, baseResultIntent()); finish(); });
         bar.addView(light);
         bar.addView(cancel);
         FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
@@ -130,7 +142,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.setBackgroundColor(0x88000000);
-        top.addView(inventoryButton("返回", Color.TRANSPARENT, v -> finish()),
+        top.addView(inventoryButton("返回", Color.TRANSPARENT, v -> { setResult(RESULT_CANCELED, baseResultIntent()); finish(); }),
                 new LinearLayout.LayoutParams(dp(64), dp(48)));
         TextView title = label("扫码盘点", 19, Color.WHITE, true);
         title.setGravity(Gravity.CENTER);
@@ -265,7 +277,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
             if (surface.getHolder().getSurface().isValid()) openCamera(surface.getHolder());
         } else {
             Toast.makeText(this, "需要相机权限才能扫码，可在系统设置 → 应用 → x.erp 里开启", Toast.LENGTH_LONG).show();
-            setResult(RESULT_CANCELED);
+            setResult(RESULT_CANCELED, baseResultIntent());
             finish();
         }
     }
@@ -313,6 +325,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
             if (Camera.Parameters.FOCUS_MODE_AUTO.equals(p.getFocusMode())) autoFocusLoop();
         } catch (Exception e) {
             Toast.makeText(this, "打不开相机：" + e.getMessage(), Toast.LENGTH_LONG).show();
+            setResult(RESULT_CANCELED, baseResultIntent());
             closeCamera();
             finish();
         }
@@ -452,7 +465,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback, Ca
 
     private void finishWith(String code) {
         signalScan();
-        setResult(RESULT_OK, new Intent().putExtra("code", code));
+        setResult(RESULT_OK, baseResultIntent().putExtra("code", code));
         finish();
     }
 

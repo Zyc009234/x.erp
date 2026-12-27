@@ -7467,11 +7467,12 @@ function saveInvoice(ctx, id) {
         assertInvoiceAccess(ctx, prior, '发票');
         const storedDigest = idemRec?.digest || prior.idempotencyDigest || '';
         if (storedDigest && storedDigest !== reqDigest) {
-          const cErr = new Error(`该提交已生成发票 ${prior.no}（金额 ${Number(prior.amount || 0).toFixed(2)}），本次修改了内容，请刷新台账核对后再编辑或新建`);
+          const priorCur = prior.currency || 'CNY';
+          const cErr = new Error(`该提交已生成发票 ${prior.no}（币种 ${priorCur}，金额 ${FX.format(Number(prior.amount || 0), priorCur)}），本次修改了内容，请刷新台账核对后再编辑或新建`);
           cErr.status = 409;
           cErr.extra = {
             code: 'INVOICE_IDEMPOTENCY_CONFLICT',
-            existingInvoice: { id: prior.id, no: prior.no, amount: prior.amount, status: prior.status, version: prior.version || 0 },
+            existingInvoice: { id: prior.id, no: prior.no, currency: priorCur, amount: prior.amount, status: prior.status, version: prior.version || 0 },
           };
           throw cErr;
         }
@@ -7575,14 +7576,15 @@ function saveInvoice(ctx, id) {
       }
       const samePt = (target.partyId && pt && target.partyId === pt.id) || (!target.partyId && !pt && target.partyName === partyName);
       if (!samePt) fail('目标发票往来单位不一致，不能追加关联', 409);
-      if ((target.currency || 'CNY') !== currency) fail('追加订单的币种与已有发票币种不一致，不能合开', 409);
+      const targetCur = target.currency || 'CNY';
+      if (targetCur !== currency) fail(`追加订单的币种（${currency}）与已有发票币种（${targetCur}，当前金额 ${FX.format(Number(target.amount || 0), targetCur)}）不一致，不能合开`, 409);
       const targetLinks = invoiceOrderLinks(target);
       if (Number(b.appendVersion) !== Number(target.version || 0)) {
         const cErr = new Error('已有发票已变化（金额或关联订单已更新），请刷新核对后再确认追加');
         cErr.status = 409;
         cErr.extra = {
           code: 'INVOICE_DUPLICATE_SAME_PARTY',
-          existingInvoice: { id: target.id, no: target.no, invNo: target.invNo, invCode: target.invCode || '', amount: target.amount, status: target.status, partyName: target.partyName, version: target.version || 0, orderLinks: targetLinks },
+          existingInvoice: { id: target.id, no: target.no, invNo: target.invNo, invCode: target.invCode || '', currency: targetCur, amount: target.amount, status: target.status, partyName: target.partyName, version: target.version || 0, orderLinks: targetLinks },
         };
         throw cErr;
       }
@@ -7648,6 +7650,8 @@ function saveInvoice(ctx, id) {
         const sameParty = (dup.partyId && pt && dup.partyId === pt.id)
           || (!dup.partyId && !pt && dup.partyName === partyName);
         if (!sameParty) fail(`发票号码「${invNo}」已登记在其他往来单位（${dup.partyName || '-'}）名下（冲突单号 ${dup.no}，状态：${dup.status}），不能重复使用`, 409);
+        const dupCur = dup.currency || 'CNY';
+        const dupAmtText = FX.format(Number(dup.amount || 0), dupCur);
         if (!existing && b.appendToExisting === true) {
           if (b.appendInvoiceId && b.appendInvoiceId !== dup.id) fail('目标发票已变化，请刷新后再追加', 409);
           const expectedVer = b.appendVersion != null ? b.appendVersion : b.version;
@@ -7656,11 +7660,11 @@ function saveInvoice(ctx, id) {
             cErr.status = 409;
             cErr.extra = {
               code: 'INVOICE_DUPLICATE_SAME_PARTY',
-              existingInvoice: { id: dup.id, no: dup.no, invNo: dup.invNo, invCode: dup.invCode || '', amount: dup.amount, status: dup.status, partyName: dup.partyName, version: dup.version || 0, orderLinks: dupLinks },
+              existingInvoice: { id: dup.id, no: dup.no, invNo: dup.invNo, invCode: dup.invCode || '', currency: dupCur, amount: dup.amount, status: dup.status, partyName: dup.partyName, version: dup.version || 0, orderLinks: dupLinks },
             };
             throw cErr;
           }
-          if ((dup.currency || 'CNY') !== currency) fail('追加订单的币种与已有发票币种不一致，不能合开', 409);
+          if (dupCur !== currency) fail(`追加订单的币种（${currency}）与已有发票币种（${dupCur}，当前金额 ${dupAmtText}）不一致，不能合开`, 409);
           if (!orderLinks.length) fail('追加关联到已有发票时请至少选择一笔订单');
           const merged = [...dupLinks];
           const existsSet = new Set(dupLinks.map(l => `${l.orderKind}|${l.orderId}`));
@@ -7691,12 +7695,19 @@ function saveInvoice(ctx, id) {
           audit(ctx, '发票追加关联订单', `${updated.no} (${invNo}) 新增 ${added} 笔订单，共 ${allocatedMerged.length} 笔`);
           return { ...updated, appended: true };
         }
-        const err = new Error(`发票号码「${invNo}」已登记（冲突单号 ${dup.no}，状态：${dup.status}，共关联 ${dupLinks.length} 笔订单，金额 ¥${Number(dup.amount || 0).toFixed(2)}），多笔订单共用同一张发票请直接追加关联到已有发票`);
+        const currencyMismatch = dupCur !== currency;
+        const err = new Error(currencyMismatch
+          ? `发票号码「${invNo}」已登记（冲突单号 ${dup.no}，原票币种 ${dupCur}，状态：${dup.status}，共关联 ${dupLinks.length} 笔订单，金额 ${dupAmtText}），与当前币种（${currency}）不一致，不能追加关联到同一张发票`
+          : `发票号码「${invNo}」已登记（冲突单号 ${dup.no}，原票币种 ${dupCur}，状态：${dup.status}，共关联 ${dupLinks.length} 笔订单，金额 ${dupAmtText}），多笔订单共用同一张发票请直接追加关联到已有发票`);
         err.status = 409;
         err.extra = {
           code: 'INVOICE_DUPLICATE_SAME_PARTY',
+          currencyMismatch,
+          existingCurrency: dupCur,
+          requestedCurrency: currency,
           existingInvoice: {
             id: dup.id, no: dup.no, invNo: dup.invNo, invCode: dup.invCode || '',
+            currency: dupCur,
             amount: dup.amount, status: dup.status, partyName: dup.partyName,
             version: dup.version || 0,
             orderLinks: dupLinks,

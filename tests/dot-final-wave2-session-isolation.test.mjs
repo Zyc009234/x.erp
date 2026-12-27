@@ -114,5 +114,5 @@ test('Dot W2 — 2/4 B01: delayed native scan callback checks _activeScanReq and
   assert.ok(html.includes('function _beginNativeScan()'), 'must create unique scan request via _beginNativeScan');
   assert.ok(html.includes('_cancelPendingScan();'), 'clearCrossUserUiState must cancel pending scan');
   assert.ok(html.includes('if (!req) return;'), 'scan callback must reject unassociated/cancelled scan');
-  assert.ok(html.includes('if (reqId != null && String(reqId) !== String(req.id)) return;'), 'scan callback must validate reqId when supplied');
+  assert.ok(html.includes('if (!rid || rid !== String(req.id)) return;'), 'scan callback must strictly require matching non-empty reqId');
 });

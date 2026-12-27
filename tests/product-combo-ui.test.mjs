@@ -33,7 +33,8 @@ function mount({mobile=false,create=false,parties=false,permissions=false}={}){
   input.querySelector=()=>input;
   Object.assign(view,{width:mobile?390:1024,height:mobile?800:600,offsetLeft:0,offsetTop:0});
   window.visualViewport=view;window.matchMedia=()=>({matches:mobile});
-  const ctx=vm.createContext({document,window,ME:{id:'u'},PORTAL_COMPANY:{code:'one'},NATIVE:mobile?{scan(){}}:null,
+  const ctx=vm.createContext({document,window,ME:{id:'u'},PORTAL_COMPANY:{code:'one'},NATIVE:mobile?{scan(id){ctx.lastScanReqId=id}}:null,
+    _beginNativeScan(){const id='combo_test_req_1';if(ctx.NATIVE&&ctx.NATIVE.scan)ctx.NATIVE.scan(id);return {id}},
     db:{products},can:k=>k==='prod.edit'?create:permissions,canSalePrice:()=>permissions,whQty:p=>p.stock,num:String,money:n=>'PRICE'+n,salesCurrency:()=>'',esc:String,
     toast:m=>errors.push(m),MutationObserver:class {observe(){}disconnect(){}},setTimeout,clearTimeout,URL,Event});
   vm.runInContext(source,ctx);
@@ -133,6 +134,7 @@ test('combo UI 往来单位点击回填、手输回车查询、失焦保留自�
 });
 test('combo UI 摄像头回调精确命中、关闭后迟到数据丢弃',()=>{
   const a=mount({mobile:true});vm.runInContext("activeCombo.scan();pendingComboScan.receive('A100')",a.ctx);
+  assert.equal(a.ctx.lastScanReqId,'combo_test_req_1');
   assert.equal(a.calls.length,1);
   const b=mount({mobile:true});vm.runInContext("activeCombo.scan();activeCombo.close();pendingComboScan.receive('B200')",b.ctx);
   assert.equal(b.calls.length,0);assert.equal(b.errors.length,1);

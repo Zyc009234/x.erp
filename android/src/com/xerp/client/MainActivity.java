@@ -69,7 +69,7 @@ import java.util.concurrent.TimeUnit;
  */
 public class MainActivity extends Activity {
     static String VERSION = "";
-    private static final int REQ_DOC_SCAN = 621, REQ_SCAN = 1, REQ_FILE = 2, REQ_SAVE = 3, REQ_CAMERA_PERMISSION = 4;
+    private static final int REQ_DOC_SCAN = 621, REQ_SCAN = 1, REQ_FILE = 2, REQ_SAVE = 3, REQ_CAMERA_PERMISSION = 4, REQ_INVENTORY_SCAN = 5;
     private static final int DEFAULT_PORT = 8686;
     private static final String UPDATE_MANIFEST = "https://www.zhaoyoucai.xyz/xerp/updates.json";
 
@@ -122,6 +122,7 @@ public class MainActivity extends Activity {
 
     /* ---------- 连接：先显示「正在连接」页（随时可以更换服务器），5 秒探测服务端，通了再打开；打开超过 15 秒也提示 ---------- */
     private void connect() {
+        invalidateAllNativeScans();
         int seq = ++connSeq;
         String url = server;
         showConnecting();
@@ -733,29 +734,88 @@ public class MainActivity extends Activity {
 
     /* ---------- 页面调用的手机能力 ---------- */
     private boolean inventoryScanOpen;
+    private String activeScanReqId;
+    private String activeDocScanReqId;
+    private String activeInventorySession;
+    private long scanGen;
+
+    private void invalidateAllNativeScans() {
+        scanGen++;
+        activeScanReqId = null;
+        activeDocScanReqId = null;
+        activeInventorySession = null;
+        inventoryScanOpen = false;
+    }
 
     class Bridge {
         @JavascriptInterface public String version() { return VERSION; }
         @JavascriptInterface public String server() { return server; }
         @JavascriptInterface public void checkAppUpdate() { runUpdateCheck(true); }
 
-        @JavascriptInterface public void scanDocument() {
-            ui.post(() -> startActivityForResult(new Intent(MainActivity.this, ScanActivity.class), REQ_DOC_SCAN));
+        @JavascriptInterface public void scanDocument(String reqId) {
+            final String rid = reqId == null ? "" : reqId.trim();
+            if (rid.isEmpty()) return;
+            ui.post(() -> {
+                activeDocScanReqId = rid;
+                scanGen++;
+                startActivityForResult(new Intent(MainActivity.this, ScanActivity.class)
+                        .putExtra("scanReqId", rid), REQ_DOC_SCAN);
+            });
         }
-        @JavascriptInterface public void scan() {
-            ui.post(() -> startActivityForResult(new Intent(MainActivity.this, ScanActivity.class), REQ_SCAN));
+        @JavascriptInterface public void scan(String reqId) {
+            final String rid = reqId == null ? "" : reqId.trim();
+            if (rid.isEmpty()) return;
+            ui.post(() -> {
+                activeScanReqId = rid;
+                scanGen++;
+                startActivityForResult(new Intent(MainActivity.this, ScanActivity.class)
+                        .putExtra("scanReqId", rid), REQ_SCAN);
+            });
+        }
+
+        @JavascriptInterface public void cancelScan() {
+            cancelScan("");
+        }
+        @JavascriptInterface public void cancelScan(String reqId) {
+            final String rid = reqId == null ? "" : reqId.trim();
+            ui.post(() -> {
+                scanGen++;
+                if (rid.isEmpty()) {
+                    activeScanReqId = null;
+                    activeDocScanReqId = null;
+                    activeInventorySession = null;
+                    inventoryScanOpen = false;
+                    return;
+                }
+                if (rid.equals(activeScanReqId)) activeScanReqId = null;
+                if (rid.equals(activeDocScanReqId)) activeDocScanReqId = null;
+                if (rid.equals(activeInventorySession)) {
+                    activeInventorySession = null;
+                    inventoryScanOpen = false;
+                }
+            });
         }
 
         @JavascriptInterface public void scanInventory(String session, String warehouse) {
+            final String sess = session == null ? "" : session.trim();
+            if (sess.isEmpty()) return;
             ui.post(() -> {
-                if (inventoryScanOpen) return;
+                if (inventoryScanOpen && sess.equals(activeInventorySession)) return;
                 inventoryScanOpen = true;
+                activeInventorySession = sess;
+                final long myGen = ++scanGen;
                 ResultReceiver receiver = new ResultReceiver(ui) {
                     @Override protected void onReceiveResult(int ignored, Bundle data) {
                         ResultReceiver reply = data.getParcelable("reply");
                         if (reply == null) return;
+                        if (myGen != scanGen || !sess.equals(activeInventorySession)) {
+                            Bundle response = new Bundle();
+                            response.putString("result", "{\"error\":\"扫码会话已取消\"}");
+                            reply.send(0, response);
+                            return;
+                        }
                         String script = "window.__xerpInventoryScan && window.__xerpInventoryScan("
-                                + JSONObject.quote(session) + "," + JSONObject.quote(data.getString("code")) + ")";
+                                + JSONObject.quote(sess) + "," + JSONObject.quote(data.getString("code")) + ")";
                         web.evaluateJavascript(script, result -> {
                             Bundle response = new Bundle();
                             response.putString("result", result);
@@ -764,7 +824,9 @@ public class MainActivity extends Activity {
                     }
                 };
                 startActivityForResult(new Intent(MainActivity.this, ScanActivity.class)
-                        .putExtra("inventoryReceiver", receiver).putExtra("warehouse", warehouse), REQ_SCAN);
+                        .putExtra("inventoryReceiver", receiver)
+                        .putExtra("warehouse", warehouse)
+                        .putExtra("inventorySession", sess), REQ_INVENTORY_SCAN);
             });
         }
 
@@ -908,13 +970,39 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (req == REQ_DOC_SCAN) {
-            if (res == RESULT_OK && data != null)
-                web.evaluateJavascript("window.__xerpDocScan&&window.__xerpDocScan(" + JSONObject.quote(data.getStringExtra("code")) + ")", null);
+            final String returnedId = data != null ? data.getStringExtra("scanReqId") : null;
+            final String currentId = activeDocScanReqId;
+            if (currentId == null || currentId.isEmpty()) return;
+            if (returnedId == null || !returnedId.equals(currentId)) return;
+            activeDocScanReqId = null;
+            if (res == RESULT_OK && data != null) {
+                web.evaluateJavascript("window.__xerpDocScan&&window.__xerpDocScan("
+                        + JSONObject.quote(data.getStringExtra("code")) + ","
+                        + JSONObject.quote(currentId) + ")", null);
+            } else {
+                web.evaluateJavascript("window.__xerpDocScanCancel&&window.__xerpDocScanCancel("
+                        + JSONObject.quote(currentId) + ")", null);
+            }
         } else if (req == REQ_SCAN) {
-            inventoryScanOpen = false;
+            final String returnedId = data != null ? data.getStringExtra("scanReqId") : null;
+            final String currentId = activeScanReqId;
+            if (currentId == null || currentId.isEmpty()) return;
+            if (returnedId == null || !returnedId.equals(currentId)) return;
+            activeScanReqId = null;
             if (res == RESULT_OK && data != null) {
                 String code = data.getStringExtra("code");
-                web.evaluateJavascript("window.__xerpScanResult&&window.__xerpScanResult(" + JSONObject.quote(code) + ")", null);
+                web.evaluateJavascript("window.__xerpScanResult&&window.__xerpScanResult("
+                        + JSONObject.quote(code) + ","
+                        + JSONObject.quote(currentId) + ")", null);
+            } else {
+                web.evaluateJavascript("window.__xerpScanCancel&&window.__xerpScanCancel("
+                        + JSONObject.quote(currentId) + ")", null);
+            }
+        } else if (req == REQ_INVENTORY_SCAN) {
+            final String returnedSess = data != null ? data.getStringExtra("inventorySession") : null;
+            if (returnedSess == null || returnedSess.equals(activeInventorySession)) {
+                inventoryScanOpen = false;
+                activeInventorySession = null;
             }
         } else if (req == REQ_FILE) {
             Uri[] values = null;
@@ -986,6 +1074,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        invalidateAllNativeScans();
         releasePrintView(printView);
         if (pendingSave != null) pendingSave.delete();
         if (web != null) web.destroy();
