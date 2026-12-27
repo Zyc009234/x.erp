@@ -698,7 +698,7 @@ html.mobile-edition,html.mobile-edition body{max-width:100vw;overflow-x:clip}
  .toolbar .tb-left.has-mob-drawer{flex-wrap:wrap}
  .toolbar .tb-left .search{flex:1 1 auto;min-width:0;height:32px}
  .toolbar .tb-right{flex-wrap:nowrap;overflow-x:auto;gap:6px;padding-bottom:2px;-webkit-overflow-scrolling:touch}
- .toolbar .tb-right .btn{min-height:44px;padding:0 12px;font-size:12.5px;flex:none;white-space:nowrap}
+ .toolbar .tb-left .btn,.toolbar .tb-right .btn{min-width:44px;min-height:44px;padding:0 12px;font-size:12.5px;flex:none;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center}
  .mob-filter-btn{min-height:44px;padding:0 12px;font-size:12.5px;flex:none;white-space:nowrap;display:inline-flex;align-items:center;gap:4px}
  .mob-filter-drawer{display:none;width:100%;flex-direction:column;gap:8px;padding:10px;margin-top:4px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)}
  .mob-filter-drawer.open{display:flex}
@@ -804,6 +804,10 @@ html.mobile-edition .mob-hub-btn svg.i{width:19px;height:19px;color:var(--mob-te
   html.mobile-edition .mob-top-btn{min-width:38px}
 }
 @media screen and (max-height:460px) and (orientation:landscape){
+ .app:not(.open) .sidebar{width:56px}
+ .app:not(.open) .main{margin-left:56px}
+ .app:not(.open) .nav-label,.app:not(.open) .nav-group,.app:not(.open) .brand-name,.app:not(.open) .side-foot,.app:not(.open) .nav-badge,.app:not(.open) .nav-role-wrap,.app:not(.open) .nav-ext-fold>summary .nav-ext-txt{display:none}
+ .app:not(.open) .nav-item,.app:not(.open) .nav-ext-fold>summary{justify-content:center;padding:8px 0}
  .topbar{height:44px;min-height:44px;padding:0 10px}
  html.mobile-edition{--mob-tabbar-h:44px}
  html.mobile-edition #mobTopbar{min-height:44px;height:44px;padding:0 8px}
@@ -819,13 +823,17 @@ html.mobile-edition .mob-hub-btn svg.i{width:19px;height:19px;color:var(--mob-te
  .page-head>div:first-child{display:none}
  .page-head .btn{min-height:44px;min-width:44px;padding:0 10px;font-size:12px}
  .ux-order-kpis,.ux-kpi-scope-note{display:none!important}
+ #view:has(.ux-order-tools){display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px}
+ #view:has(.ux-order-tools)>.tabs{flex:0 1 auto;margin:0}
+ #view:has(.ux-order-tools)>.ux-order-tools{flex:1 1 auto;margin:0;justify-content:flex-end}
+ #view:has(.ux-order-tools)>.card{flex:1 0 100%;min-width:0;margin:0}
  .ux-order-tools{margin:1px 0;gap:4px;flex-wrap:nowrap;overflow-x:auto;padding:0;-webkit-overflow-scrolling:touch}
  .ux-order-tools .btn{min-height:44px;min-width:44px;padding:0 10px;font-size:12px;white-space:nowrap;flex:none;display:inline-flex;align-items:center;justify-content:center}
  .tabs{margin-bottom:2px;padding:2px;gap:2px}
  .tabs .tab{min-height:44px;min-width:44px;padding:0 10px;font-size:12px;display:inline-flex;align-items:center;justify-content:center}
- .toolbar{padding:2px 6px;gap:4px;flex-wrap:nowrap;overflow-x:auto;align-items:center;-webkit-overflow-scrolling:touch}
- .toolbar .tb-left,.toolbar .tb-right{flex-wrap:nowrap;flex-shrink:0;gap:4px;width:auto}
- .toolbar .tb-left .search,.toolbar .tb-left .select,.toolbar .tb-right .btn,.mob-filter-btn{min-height:44px;min-width:44px;font-size:12px;flex:none}
+ .toolbar{padding:2px 6px;gap:4px;flex-direction:row!important;flex-wrap:nowrap!important;overflow-x:auto;align-items:center!important;-webkit-overflow-scrolling:touch}
+ .toolbar .tb-left,.toolbar .tb-right{flex:0 0 auto!important;flex-wrap:nowrap!important;flex-shrink:0;gap:4px;width:auto!important;margin:0!important;align-items:center}
+ .toolbar .btn,.toolbar .tb-left .btn,.toolbar .tb-left .search,.toolbar .tb-left .select,.toolbar .tb-right .btn,.mob-filter-btn{min-height:44px;min-width:44px;font-size:12px;flex:none;display:inline-flex;align-items:center;justify-content:center}
  .list-colcfg-bar{padding:2px 6px 0!important}
  .list-colcfg-bar [data-list-colcfg]{min-height:44px;min-width:44px;padding:0 10px;font-size:12px;display:inline-flex;align-items:center;justify-content:center}
  .tbl.list-tbl th,.tbl.list-tbl td{padding:2px 5px;font-size:11.5px;line-height:1.2}

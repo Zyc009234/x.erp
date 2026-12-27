@@ -122,7 +122,7 @@ test('2/4 I07, 3/4 I02, 3/4 G05, 3/4 I08: inline modal scan, draft bar above foo
   assert.match(html, /footer\.before\(draftBar\)/);
   assert.match(html, /id="oMobileTotalBar"/);
   assert.match(html, /#oMobileTotalVal[\s\S]{0,60}textContent = totalTxt/);
-  assert.match(html, /\.toolbar \.tb-right \.btn\{min-height:44px/);
+  assert.match(html, /\.toolbar \.tb-left \.btn,\.toolbar \.tb-right \.btn\{min-width:44px;min-height:44px;/);
   assert.match(html, /\.modal \.m-foot \.btn\{[^}]*min-height:44px/);
   assert.match(html, /matchMedia\('\(max-width:560px\)'\)\.matches/);
   assert.match(html, /html\.mobile-edition,html\.mobile-edition body\{max-width:100vw;overflow-x:clip\}/);

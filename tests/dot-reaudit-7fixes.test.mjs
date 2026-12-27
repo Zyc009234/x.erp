@@ -213,7 +213,7 @@ test('Dot re-audit 1/4 G05 + 3/4 G05: landscape single-row toolbar & 44x44px tou
   const lsIdx = html.indexOf('@media screen and (max-height:460px) and (orientation:landscape)');
   const lsBlock = html.slice(lsIdx, html.indexOf('/* ================= end landscape overrides', lsIdx));
   assert.match(lsBlock, /\.page-head:not\(:has\(\.btn\)\)\{display:none\}/);
-  assert.match(lsBlock, /\.toolbar\{[^}]*flex-wrap:nowrap;overflow-x:auto/);
+  assert.match(lsBlock, /\.toolbar\{[^}]*flex-wrap:nowrap!important;overflow-x:auto/);
   assert.match(lsBlock, /\.ux-order-tools \.btn\{min-height:44px;min-width:44px;/);
   assert.match(lsBlock, /\.tabs \.tab\{min-height:44px;min-width:44px;/);
   assert.match(lsBlock, /\.tbl\.list-tbl \.tbtn,\.tbl\.list-tbl \.ops-more>summary\.tbtn\{min-height:44px;min-width:44px;/);
