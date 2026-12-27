@@ -7,7 +7,7 @@
 | 变量名 | 默认值 | 允许范围 | 优先级与说明 |
 | --- | --- | --- | --- |
 | `XERP_CORS_ORIGINS` | `*`（未设置或包含 `*` 时均允许通配） | `*` 或逗号分隔的源白名单，如 `https://erp.example.com,https://app.example.com` | 设为 `*` 或留空时输出 `Access-Control-Allow-Origin: *`；设为具体白名单时仅回显匹配的 `Origin` 并附加 `Vary: Origin`，非白名单不下发 `Access-Control-Allow-Origin` |
-| `XERP_MIN_PWD_LEN` | `6` | `6`–`64` | 统一作用于独立服务端建号、管理员改密、`POST /api/password` 用户自助改密以及 Portal 网关创建账号/批量分配账号；环境变量立即生效 |
+| `XERP_MIN_PWD_LEN` | `6` | `6`–`64` | 统一作用于独立服务端建号、管理员改密、`POST /api/password` 用户自助改密、Portal 网关创建/批量分配账号以及首次安装与保留数据重装的管理员密码文件 / `XERP_ADMIN_PASSWORD`；低于策略时安全阻断并保留密码文件，环境变量立即生效 |
 | `XERP_SESSION_DAYS` | `7` | `1`–`30` | **优先级：`XERP_SESSION_DAYS` 环境变量 > 已有 `config.json` 的 `sessionDays` > 默认 `7`**；同时作用于独立服务端与 Portal 网关登录会话 |
 
 ## 2. 已内置的 HTTP 与账号安全控制

@@ -263,7 +263,7 @@ test('E-03: pageDailyReport with REAL orderCost aligns historical CNY sale cost 
   const r = exported.rows[0];
   assert.equal(r[exported.head.indexOf('销售额(PHP)')], '800.00'); // USD 10 NOT polluted into PHP!
   assert.equal(r[exported.head.indexOf('毛利(PHP)')], '400.00'); // 800 - (50 * 8) = 400 (NOT 750!)
-  assert.equal(r[exported.head.indexOf('汇率状态')], '缺汇率(未计入换算)');
+  assert.equal(r[exported.head.indexOf('汇率状态')], '缺汇率(已成对排除)');
 });
 
 test('D-01: delayed replay of original create request after deleting project returns 410 and never resurrects project', async () => {

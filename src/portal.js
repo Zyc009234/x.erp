@@ -935,7 +935,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 function resetAdminPassword(pwd) {
-  if (!pwd || pwd.length < 6) return;
+  if (!pwd || pwd.length < MIN_PWD_LEN) throw Error(`管理员密码长度不足（当前安全策略要求至少 ${MIN_PWD_LEN} 位），已保留初始化文件`);
   const p = hashPwd(pwd);
   const adm = userByName('admin');
   let changed = false, failed=false;
@@ -972,8 +972,8 @@ async function boot() {
       break;
     }
   }
-  if(pwdReadErr||(adminPwd.length<6&&pwdFiles.some(f=>f&&fs.existsSync(f)))){
-    log('管理员密码文件无效，已停止启动');
+  if(pwdReadErr||(adminPwd.length<MIN_PWD_LEN&&pwdFiles.some(f=>f&&fs.existsSync(f)))){
+    log(`管理员密码文件无效（当前安全策略要求至少 ${MIN_PWD_LEN} 位），已保留密码文件并停止启动`);
     // Provide diagnostics without initializing any database or enabling login.
     setupBlocked=true;
     return listenPortal();
@@ -981,7 +981,7 @@ async function boot() {
   const initOk = initCompany(def, adminPwd);
   if(!initOk)throw Error('默认账套初始化失败，已保留密码文件');
   migrateDefaultUsers(def);
-  if (adminPwd.length >= 6) resetAdminPassword(adminPwd);
+  if (adminPwd.length >= MIN_PWD_LEN) resetAdminPassword(adminPwd);
   if (!pwdReadErr && initOk) {
     for (const f of pwdFiles) { try { if (f && fs.existsSync(f)) fs.unlinkSync(f); } catch (e) {} }
   }

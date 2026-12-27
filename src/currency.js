@@ -46,6 +46,17 @@ function resolveRate(from, to, settings, fallbackRate = 0) {
 function convertCents(cents, from, to, settings, fallbackRate = 0) {
   if (!Number.isSafeInteger(cents)) throw new Error('换算金额须为安全整数分');
   if (from === to) return cents;
+  if (from !== 'CNY' && to !== 'CNY') {
+    const rFrom = resolveRate(from, 'CNY', settings, fallbackRate);
+    const rTo = resolveRate('CNY', to, settings, 0);
+    if (!(rFrom > 0) || !(rTo > 0)) throw new Error('未配置 ' + from + ' → ' + to + ' 汇率');
+    const rateFrom = BigInt(Math.round(rFrom * 1000000));
+    const rateTo = BigInt(Math.round(rTo * 1000000));
+    const num = BigInt(Math.abs(cents)) * rateTo;
+    const result = (cents < 0 ? -1 : 1) * Number((num + rateFrom / 2n) / rateFrom);
+    if (!Number.isSafeInteger(result)) throw new Error('换算金额超出精确范围');
+    return result;
+  }
   const r = resolveRate(from, to, settings, fallbackRate);
   if (!(r > 0)) throw new Error('未配置 '+from+' → '+to+' 汇率');
   const rate = BigInt(Math.round(r * 1000000));

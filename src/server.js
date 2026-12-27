@@ -2937,6 +2937,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
       const srcOrderForRet = kind === 'salesReturn' && o.srcId ? get('sales', o.srcId) : null;
       const srcOutDocsForRet = kind === 'salesReturn' && o.srcId ? list('stockDocs').filter(d => d.status === '正常' && d.dir === 'out' && d.srcOrderId === o.srcId) : [];
       const retDocItems = [];
+      const inOrderBatchUsed = new Map();
       o.items.forEach((i, k) => {
         const p = get('products', i.productId) || fail('商品不存在或已删除');
         const hasHistBundleLines = kind === 'salesReturn' && srcOutDocsForRet.some(d => (d.items || []).some(it => it.bundleProductId === p.id));
@@ -3019,6 +3020,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
             if (srcBundleLineCount <= 1) return true;
             fail(`固定套餐「${p.name}」存在缺少原销售行映射的历史退货单，为防止多行批次串退请先人工核对`, 409);
           };
+          const origSalesLineKey = srcLine?.lineId || (i.srcLine != null ? `idx:${i.srcLine}` : 'all');
           const comps = [...agg.entries()].map(([cid, info]) => {
             const comp = get('products', cid);
             if (!comp) fail(`原出库套餐「${p.name}」的子商品（${cid}）已删除，无法自动冲回，请人工核对处理`, 409);
@@ -3039,7 +3041,8 @@ function orderAction(ctx, kind, id, action, noTx = false) {
               }
             }
             const remBatches = shippedMerged.map(bt => {
-              const used = returnedMap.get(batchKey(bt)) || 0;
+              const bk = batchKey(bt);
+              const used = round4((returnedMap.get(bk) || 0) + (inOrderBatchUsed.get(`${origSalesLineKey}|${p.id}|${cid}|${bk}`) || 0));
               return { ...bt, qty: round4(Math.max(0, bt.qty - used)) };
             }).filter(bt => bt.qty > 1e-6);
             return { comp, histBomQty, histUnitCost, shippedBatches: shippedMerged, remBatches };
@@ -3086,6 +3089,8 @@ function orderAction(ctx, kind, id, action, noTx = false) {
                 throw err;
               }
               for (const bt of chosenBatches) {
+                const ik = `${origSalesLineKey}|${p.id}|${c.comp.id}|${batchKey(bt)}`;
+                inOrderBatchUsed.set(ik, round4((inOrderBatchUsed.get(ik) || 0) + bt.qty));
                 const biObj = { no: bt.no || o.no, ...(bt.prodDate ? { prodDate: bt.prodDate } : {}), ...(bt.expDate ? { expDate: bt.expDate } : {}) };
                 const m = moveStock(ctx, c.comp, bt.qty, '销售退货', o.no, pname, { price: c.histUnitCost, wh, batch: biObj });
                 moveCostSum += bt.qty * m.unit;
@@ -9037,11 +9042,11 @@ function voidExpense(ctx, id) {
 }
 // 附件（发票、小票照片）：存在 images 表，id = bx_报销单id_序号，随备份一起走
 function addExpenseImage(ctx, id) {
-  const m = /^data:image\/[a-z+]+;base64,([A-Za-z0-9+/=]+)$/.exec(String(ctx.body.data || '')) || fail('图片格式不正确');
-  const buf = Buffer.from(m[1], 'base64');
-  if (buf.length > IMG_MAX) fail('图片太大（最大 800 KB），请换一张或压缩后再传');
-  const mime = imgMime(buf) || fail('只支持 JPG、PNG、WebP 图片');
-  return tx(() => {
+  const work = () => {
+    const m = /^data:image\/[a-z+]+;base64,([A-Za-z0-9+/=]+)$/.exec(String(ctx.body.data || '')) || fail('图片格式不正确');
+    const buf = Buffer.from(m[1], 'base64');
+    if (buf.length > IMG_MAX) fail('图片太大（最大 800 KB），请换一张或压缩后再传');
+    const mime = imgMime(buf) || fail('只支持 JPG、PNG、WebP 图片');
     const o = expGet(ctx, id);
     if (o.creatorId !== ctx.user.id && !expAll(ctx.perms)) fail('只能修改自己提交的报销单附件', 403);
     if (o.status === '已作废' || o.status === '已付款') fail(`报销单已${o.status.replace('已', '')}，不能再加附件`);
@@ -9051,7 +9056,8 @@ function addExpenseImage(ctx, id) {
     db.prepare('INSERT OR REPLACE INTO images (id, mime, data, updated_at) VALUES (?, ?, ?, ?)').run(`bx_${o.id}_${k}`, mime, buf, new Date().toISOString());
     o.imgs = [...imgs, k]; put('expenses', o);
     return { imgs: o.imgs };
-  });
+  };
+  return ctx.body?.idempotencyKey ? runIdempotent(ctx, `exp-img:${id}`, work) : tx(work);
 }
 function delExpenseImage(ctx, id, k) {
   return tx(() => {
@@ -12546,25 +12552,43 @@ tx(ensureAccounts);  // v2.0.11 升级：补资金账户，旧流水按收付方
 tx(ensureOrderFulfillment);  // v2.14.8 升级：同步分批关联出入库单的订单已执行 / 待审数量
 // --admin-password-file：安装向导写入的一次性管理员密码，读取后删除；空库时用于创建 admin，保留旧数据重装时重置 admin 密码
 let filePwd = '', filePwdErr = false;
-if (arg('admin-password-file') && fs.existsSync(arg('admin-password-file'))) {
-  try { filePwd = fs.readFileSync(arg('admin-password-file'), 'utf8').replace(/^\uFEFF/, '').replace(/[\r\n]+$/, ''); }
-  catch (e) { filePwdErr = true; log('读取管理员初始密码文件失败', arg('admin-password-file'), e.message); }
+const adminPwdFile = arg('admin-password-file');
+const hasAdminPwdFile = !!(adminPwdFile && fs.existsSync(adminPwdFile));
+if (hasAdminPwdFile) {
+  try { filePwd = fs.readFileSync(adminPwdFile, 'utf8').replace(/^\uFEFF/, '').replace(/[\r\n]+$/, ''); }
+  catch (e) { filePwdErr = true; log('读取管理员初始密码文件失败', adminPwdFile, e.message); }
+  if (!filePwdErr && filePwd.length < MIN_PWD_LEN) {
+    filePwdErr = true;
+    log(`管理员密码文件长度不足（当前安全策略要求至少 ${MIN_PWD_LEN} 位），已保留密码文件并停止初始化`);
+    throw Error(`${process.env.XERP_REQUIRE_INIT_PASSWORD === '1' ? '首次安装必须成功设置管理员密码：' : ''}管理员初始密码长度不足（当前安全策略要求至少 ${MIN_PWD_LEN} 位），已保留密码文件并停止初始化`);
+  }
 }
 if (!db.prepare('SELECT COUNT(*) AS n FROM users').get().n) {
   let pwd = filePwd, mustChange = false, generatedRandom = false;
-  if (pwd.length < 6) pwd = String(process.env.XERP_ADMIN_PASSWORD || '').replace(/^\uFEFF/, '').replace(/[\r\n]+$/, '');  // Docker：环境变量仅在首次空库建号时生效
-  if (pwd.length >= 6 && !filePwd && process.env.XERP_PLAT === 'docker' && pwd === 'admin123' && process.env.XERP_DEMO !== '1') {
+  const envPwd = String(process.env.XERP_ADMIN_PASSWORD || '').replace(/^\uFEFF/, '').replace(/[\r\n]+$/, '');
+  if (pwd.length < MIN_PWD_LEN && envPwd) {
+    const isDemoDefault = process.env.XERP_DEMO === '1' && envPwd === 'admin123';
+    if (!isDemoDefault && envPwd.length < MIN_PWD_LEN) {
+      throw Error(`${process.env.XERP_REQUIRE_INIT_PASSWORD === '1' ? '首次安装必须成功设置管理员密码：' : ''}环境变量 XERP_ADMIN_PASSWORD 长度不足（当前安全策略要求至少 ${MIN_PWD_LEN} 位），请调整后重新启动`);
+    }
+    pwd = envPwd;  // Docker：环境变量仅在首次空库建号时生效
+  }
+  if (pwd.length >= MIN_PWD_LEN && !filePwd && process.env.XERP_PLAT === 'docker' && pwd === 'admin123' && process.env.XERP_DEMO !== '1') {
     mustChange = true;
   }
-  if (pwd.length < 6 && process.env.XERP_REQUIRE_INIT_PASSWORD === '1') throw Error('首次安装必须成功设置管理员密码');
-  if (pwd.length < 6 && process.env.XERP_DEMO === '1') {
+  if (pwd.length < MIN_PWD_LEN && process.env.XERP_REQUIRE_INIT_PASSWORD === '1') throw Error(`首次安装必须成功设置管理员密码（当前安全策略要求至少 ${MIN_PWD_LEN} 位）`);
+  if (pwd.length < MIN_PWD_LEN && process.env.XERP_DEMO === '1' && envPwd === 'admin123') {
     pwd = 'admin123';
     mustChange = false;
-  } else if (pwd.length < 6 && process.env.XERP_PLAT === 'docker') {
-    pwd = randomInitPwd(12);
+  } else if (pwd.length < MIN_PWD_LEN && process.env.XERP_DEMO === '1') {
+    pwd = MIN_PWD_LEN <= 8 ? 'admin123' : randomInitPwd(Math.max(12, MIN_PWD_LEN));
+    mustChange = false;
+  } else if (pwd.length < MIN_PWD_LEN && process.env.XERP_PLAT === 'docker') {
+    pwd = randomInitPwd(Math.max(12, MIN_PWD_LEN));
     mustChange = true;
     generatedRandom = true;
-  } else if (pwd.length < 6) {
+  } else if (pwd.length < MIN_PWD_LEN) {
+    if (MIN_PWD_LEN > 8) throw Error(`当前安全策略要求管理员密码至少 ${MIN_PWD_LEN} 位，请通过 XERP_ADMIN_PASSWORD 或 --admin-password-file 提供初始密码`);
     pwd = 'admin123';
     mustChange = process.env.XERP_FORCE_PWD_CHANGE === '1';
   }
@@ -12580,7 +12604,7 @@ if (!db.prepare('SELECT COUNT(*) AS n FROM users').get().n) {
   } else {
     log(pwd === 'admin123' ? '已创建默认管理员账号 admin / admin123' : '已创建管理员账号 admin（密码为安装时设置的密码）');
   }
-} else if (filePwd.length >= 6) {
+} else if (filePwd.length >= MIN_PWD_LEN) {
   const adm = db.prepare("SELECT id FROM users WHERE username = 'admin' AND disabled = 0").get();
   if (adm) {
     const { salt, hash } = hashPwd(filePwd);
@@ -12589,7 +12613,7 @@ if (!db.prepare('SELECT COUNT(*) AS n FROM users').get().n) {
     log('已按安装向导重置管理员 admin 密码');
   }
 }
-if (!filePwdErr) { try { if (arg('admin-password-file')) fs.unlinkSync(arg('admin-password-file')); } catch (e) {} }
+if (!filePwdErr) { try { if (adminPwdFile) fs.unlinkSync(adminPwdFile); } catch (e) {} }
 if (argv.includes('--init')) { log('账套初始化完成'); process.exit(0); }
 
 /* ================= 路由 ================= */
@@ -16285,7 +16309,7 @@ route('GET', '/api/orders/salesReturn/:id/bundle-batch-options', ctx => {
       const remBatches = shippedMerged.map(bt => ({ ...bt, qty: round4(Math.max(0, bt.qty - (returnedMap.get(batchKey(bt)) || 0))) })).filter(bt => bt.qty > 1e-6);
       if (remBatches.length) components.push({ productId: comp.id, productName: comp.name, requiredQty, remBatches });
     }
-    if (components.length) lines.push({ lineIdx: k, productId: p.id, productName: p.name, qty: i.qty, components });
+    if (components.length) lines.push({ lineIdx: k, origSalesLineKey: srcLine?.lineId || (i.srcLine != null ? `idx:${i.srcLine}` : 'all'), productId: p.id, productName: p.name, qty: i.qty, components });
   });
   return { lines };
 }, { perm: ctx => (ctx.perms.has('sales') ? 'sales' : 'inv.in') });
@@ -18322,6 +18346,20 @@ route('POST', '/api/grain-returns/:id/approve', ctx => runIdempotent(ctx, `grain
       unit: o.unit,
     };
     throw err;
+  }
+  if (ctx.body?.confirmRecomputed && (ctx.body.expectedBaseReturnWeight != null || ctx.body.expectedScaleSurplusWeight != null)) {
+    const expB = Number(ctx.body.expectedBaseReturnWeight), expS = Number(ctx.body.expectedScaleSurplusWeight);
+    if (!Number.isFinite(expB) || !Number.isFinite(expS) || Math.abs(expB - limitInfo.baseReturnWeight) > 1e-4 || Math.abs(expS - limitInfo.scaleSurplusWeight) > 1e-4) {
+      const err = new Error(`确认期间关联出库单剩余可退重量再次变化：已确认（正常回冲 ${expB}${o.unit} / 正磅差 ${expS}${o.unit}）→ 最新重算（正常回冲 ${limitInfo.baseReturnWeight}${o.unit} / 正磅差 ${limitInfo.scaleSurplusWeight}${o.unit}），请重新核对确认`);
+      err.status = 409;
+      err.extra = {
+        code: 'GRAIN_RETURN_SPLIT_CHANGED',
+        prev: { baseReturnWeight: expB, scaleSurplusWeight: expS },
+        recomputed: { baseReturnWeight: limitInfo.baseReturnWeight, scaleSurplusWeight: limitInfo.scaleSurplusWeight },
+        unit: o.unit,
+      };
+      throw err;
+    }
   }
   const grainType = o.grainType || outDoc?.grainType || '';
   const stdMoisture = Number(o.stdMoisture ?? outDoc?.stdMoisture ?? 14);

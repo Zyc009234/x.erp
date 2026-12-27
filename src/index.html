@@ -950,6 +950,20 @@ const currencyFor = (kind,o={}) => o.currency || (/^sales/.test(kind)||kind==='q
 const financeCurrency = f => f.currency || (f.partyType==='customer'||['销售收款','销售退款','销售定金','客户预收款'].includes(f.category)?salesCurrency():'CNY');
 function convertCurrency(amount,from,to,digits=2,fallbackRate=0) {
   if(from===to)return +amount||0;
+  if(from!=='CNY'&&to!=='CNY'){
+    const active=db.settings.currency?.sales;
+    const activeR=Number(db.settings.currency?.rate ?? db.settings.currency?.cnyToPhp);
+    const rateOf=code=>(active===code&&activeR>0)?activeR:(Number(db.settings.historicalRates?.[code]||0));
+    const rFrom=Number(fallbackRate)>0?Number(fallbackRate):rateOf(from);
+    const rTo=rateOf(to);
+    if(!(rFrom>0)||!(rTo>0))throw new Error('未配置 '+from+' → '+to+' 汇率');
+    const scale=10**digits,cents=Math.round((Math.abs(+amount||0)+Number.EPSILON)*scale);
+    if(!Number.isSafeInteger(cents))throw new Error('换算金额超出精确范围');
+    const rateFrom=BigInt(Math.round(rFrom*1000000)),rateTo=BigInt(Math.round(rTo*1000000));
+    const converted=Number((BigInt(cents)*rateTo+rateFrom/2n)/rateFrom);
+    if(!Number.isSafeInteger(converted))throw new Error('换算金额超出精确范围');
+    return (+amount<0?-1:1)*converted/scale;
+  }
   const foreign = from==='CNY'?to:to==='CNY'?from:'';
   const active=db.settings.currency?.sales;
   const activeR=Number(db.settings.currency?.rate ?? db.settings.currency?.cnyToPhp);
@@ -993,7 +1007,7 @@ const itemsTotal = o => o.items?.length && o.items.every(i=>i.tax) ? sum(o.items
 const orderTotal = o => { const sep = o?.landedCarrierCny > 0 ? Math.round((+o.landedCarrierCny || 0) * 100) : (o?.landedPaidSeparately ? (o.taxSummary?.landedCents ?? Math.round((+o.landedCost || 0) * 100)) : 0); return o.taxSummary ? +(Math.max(0, o.taxSummary.grossCents - sep) / 100).toFixed(2) : +(itemsTotal(o) - (o.discount || 0) + (o.shippingFee || 0)).toFixed(2); };
 // 基本单位数量换算成所选单位显示（库存、可退数量随单位切换）
 const inUnit = (q, p, unit) => { const r = rateOf(p, unit); return r > 1 ? +(q / r).toFixed(2) : q; };
-const orderCost = o => convertCurrency(sum(o.items, i => i.qty * (i.cost || 0)),'CNY',currencyFor('sales',o));
+const orderCost = o => convertCurrency(sum(o.items, i => i.qty * (i.cost || 0)),'CNY',currencyFor('sales',o),2,o?.exchangeRate||0);
 const orderGp = o => orderTotal(o) - orderCost(o);
 const orderGpRate = o => { const t = orderTotal(o); return t ? orderGp(o) / t * 100 : 0; };
 const monthKey = d => String(d).slice(0, 7);
@@ -14192,7 +14206,7 @@ function orderStockModal({title, okText, desc, o, dir, wh0, check, onOk, bundleB
       const autoFull = Math.abs(c.requiredQty - remSum) <= 1e-4 || c.remBatches.length === 1;
       return `<tr><td><b>${esc(ln.productName)}</b><div class="sub-t">子件：${esc(c.productName)}</div></td><td class="num">${c.requiredQty}</td><td>${c.remBatches.map((bt, bi) => {
         const defVal = autoFull ? (c.remBatches.length === 1 ? c.requiredQty : bt.qty) : 0;
-        return `<label style="display:inline-flex;align-items:center;gap:4px;margin:2px 8px 2px 0;font-size:12px"><span>${esc(bt.no || '默认')}${bt.expDate ? '（效期' + esc(bt.expDate) + '）' : ''} 余${bt.qty}</span><input type="number" min="0" max="${bt.qty}" step="any" style="width:72px" data-bb-line="${ln.lineIdx}" data-bb-comp="${esc(c.productId)}" data-bb-no="${esc(bt.no || '')}" data-bb-exp="${esc(bt.expDate || '')}" data-bb-prod="${esc(bt.prodDate || '')}" data-bb-req="${c.requiredQty}" data-bb-cname="${esc(c.productName)}" value="${defVal}"></label>`;
+        return `<label style="display:inline-flex;align-items:center;gap:4px;margin:2px 8px 2px 0;font-size:12px"><span>${esc(bt.no || '默认')}${bt.expDate ? '（效期' + esc(bt.expDate) + '）' : ''} 余${bt.qty}</span><input type="number" min="0" max="${bt.qty}" step="any" style="width:72px" data-bb-line="${ln.lineIdx}" data-bb-srckey="${esc(ln.origSalesLineKey || ('line:' + ln.lineIdx))}" data-bb-max="${bt.qty}" data-bb-comp="${esc(c.productId)}" data-bb-no="${esc(bt.no || '')}" data-bb-exp="${esc(bt.expDate || '')}" data-bb-prod="${esc(bt.prodDate || '')}" data-bb-req="${c.requiredQty}" data-bb-cname="${esc(c.productName)}" value="${defVal}"></label>`;
       }).join('')}</td></tr>`;
     }).join('')).join('')}</tbody></table></div>` : ''}
     ${obProds.length ? `<div class="line-head"><b>指定出库批号（选填）</b><span class="sub-t" style="margin-left:10px;margin-right:auto">默认按先到期先出自动分配</span></div>
@@ -14246,6 +14260,7 @@ function orderStockModal({title, okText, desc, o, dir, wh0, check, onOk, bundleB
     const bundleBatchAlloc = {};
     if (bbLines.length) {
       const checks = new Map();
+      const sharedChecks = new Map();
       for (const inp of document.querySelectorAll('#modal [data-bb-line]')) {
         const q = +inp.value || 0;
         const lk = inp.dataset.bbLine, cid = inp.dataset.bbComp;
@@ -14254,6 +14269,10 @@ function orderStockModal({title, okText, desc, o, dir, wh0, check, onOk, bundleB
         cur.sum = +(cur.sum + q).toFixed(4);
         checks.set(key, cur);
         if (q > 0) {
+          const sk = `${inp.dataset.bbSrckey || lk}||${cid}||${inp.dataset.bbNo || ''}||${inp.dataset.bbExp || ''}||${inp.dataset.bbProd || ''}`;
+          const sc = sharedChecks.get(sk) || { sum: 0, max: +inp.dataset.bbMax || 0, cname: inp.dataset.bbCname, no: inp.dataset.bbNo || '默认' };
+          sc.sum = +(sc.sum + q).toFixed(4);
+          sharedChecks.set(sk, sc);
           bundleBatchAlloc[lk] = bundleBatchAlloc[lk] || {};
           bundleBatchAlloc[lk][cid] = bundleBatchAlloc[lk][cid] || [];
           bundleBatchAlloc[lk][cid].push({ no: inp.dataset.bbNo, ...(inp.dataset.bbExp ? { expDate: inp.dataset.bbExp } : {}), ...(inp.dataset.bbProd ? { prodDate: inp.dataset.bbProd } : {}), qty: q });
@@ -14261,6 +14280,9 @@ function orderStockModal({title, okText, desc, o, dir, wh0, check, onOk, bundleB
       }
       for (const [, info] of checks) {
         if (Math.abs(info.sum - info.req) > 1e-4) return toast(`子件「${info.cname}」指定批号合计 ${info.sum} 与应退数量 ${info.req} 不一致`, 'error');
+      }
+      for (const [, sc] of sharedChecks) {
+        if (sc.sum > sc.max + 1e-4) return toast(`子件「${sc.cname}」批次 ${sc.no} 跨行合计 ${sc.sum} 超过原销售剩余可退数量 ${sc.max}`, 'error');
       }
     }
     onOk(wh, {serials:Object.fromEntries(sLines.map(x => [x.k, snList(sn[x.k])])), batches, ...(Object.keys(batchChoices).length ? { batchChoices } : {}), ...(Object.keys(bundleBatchAlloc).length ? { bundleBatchAlloc } : {})});
@@ -16712,12 +16734,12 @@ function renderGrainReturns(body) {
     const plates = [...new Set(outDocs.map(d => d.plateNo).filter(Boolean))];
     openModal(`${modalHead('新建粮食退货单（返仓过磅）')}<div class="m-body"><div class="form-grid">
       <label class="field span2"><span>按车牌号筛选出库单（输入车牌自动匹配相关单据）</span><input id="gretPlateFilter" list="gretPlateDl" placeholder="输入车牌号快速定位关联出库单"><datalist id="gretPlateDl">${plates.map(p => `<option value="${esc(p)}">`).join('')}</datalist></label>
-      <label class="field span2"><span>选择关联的粮食出库单 *</span><select id="gretOutSel">${outDocs.map(d => `<option value="${esc(d.id)}">${esc(d.no)} · ${esc(d.date)} · ${esc(d.plateNo || '无车牌')} · ${esc(d.farmerName)}${d.stationName ? ' → ' + esc(d.stationName) : ''} · ${esc(d.productName)}（出库 ${num(d.netWeight)}kg）</option>`).join('')}</select></label>
+      <label class="field span2"><span>选择关联的粮食出库单 *</span><select id="gretOutSel">${outDocs.map(d => `<option value="${esc(d.id)}">${esc(d.no)} · ${esc(d.date)} · ${esc(d.plateNo || '无车牌')} · ${esc(d.farmerName)}${d.stationName ? ' → ' + esc(d.stationName) : ''} · ${esc(d.productName)}（出库 ${num(d.netWeight)}${esc(d.weightUnit || d.unit || 'kg')}）</option>`).join('')}</select></label>
       <label class="field"><span>退货日期</span><input id="gretDate" type="date" value="${today()}"></label>
       <label class="field"><span>退回入库仓库</span><select id="gretWh">${(db.warehouses || []).map(w => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join('')}</select></label>
-      <label class="field"><span>退回毛重（kg）</span><input id="gretGross" type="number" step="0.001" min="0" value="0"></label>
-      <label class="field"><span>退回皮重（kg）</span><input id="gretTare" type="number" step="0.001" min="0" value="0"></label>
-      <label class="field"><span>退回净重（kg，可自动算或直填）</span><input id="gretNet" type="number" step="0.001" min="0" value="0"></label>
+      <label class="field"><span>退回毛重（<span id="gretGrossUnit">kg</span>）</span><input id="gretGross" type="number" step="0.001" min="0" value="0"></label>
+      <label class="field"><span>退回皮重（<span id="gretTareUnit">kg</span>）</span><input id="gretTare" type="number" step="0.001" min="0" value="0"></label>
+      <label class="field"><span>退回净重（<span id="gretNetUnit">kg</span>，可自动算或直填）</span><input id="gretNet" type="number" step="0.001" min="0" value="0"></label>
       <label class="field"><span>退回水分%（湿粮复检，选填）</span><input id="gretMoisture" type="number" step="0.01" min="0" max="99.9" placeholder="留空沿用原出库水分"></label>
       <label class="field"><span>退货原因</span><input id="gretReason" value="粮站拒收/扦样退货"></label>
       <label class="field span2"><span style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="gretScaleDiff"> 允许受控正磅差溢余（默认仅容差内，溢余部分零成本入库）</span></label>
@@ -16730,6 +16752,10 @@ function renderGrainReturns(body) {
     const calcDry = (w, gt, moist, stdM) => gt === 'wet' && stdM < 100 ? +(Math.max(0, w) * (100 - moist) / (100 - stdM)).toFixed(3) : +w.toFixed(3);
     const syncOut = () => {
       const o = curOut(); if (!o) return;
+      const u = o.weightUnit || o.unit || 'kg';
+      if ($('#gretGrossUnit')) $('#gretGrossUnit').textContent = u;
+      if ($('#gretTareUnit')) $('#gretTareUnit').textContent = u;
+      if ($('#gretNetUnit')) $('#gretNetUnit').textContent = u;
       if (o.wh) $('#gretWh').value = o.wh;
       $('#gretTare').value = o.tareWeight || 0;
       $('#gretGross').value = o.grossWeight || 0;
@@ -16751,7 +16777,7 @@ function renderGrainReturns(body) {
     if ($('#gretPlateFilter')) $('#gretPlateFilter').oninput = () => {
       const kw = $('#gretPlateFilter').value.trim().toLowerCase();
       const matched = kw ? outDocs.filter(d => (d.plateNo || '').toLowerCase().includes(kw) || (d.no || '').toLowerCase().includes(kw)) : outDocs;
-      $('#gretOutSel').innerHTML = (matched.length ? matched : outDocs).map(d => `<option value="${esc(d.id)}">${esc(d.no)} · ${esc(d.date)} · ${esc(d.plateNo || '无车牌')} · ${esc(d.farmerName)}${d.stationName ? ' → ' + esc(d.stationName) : ''} · ${esc(d.productName)}（出库 ${num(d.netWeight)}kg）</option>`).join('');
+      $('#gretOutSel').innerHTML = (matched.length ? matched : outDocs).map(d => `<option value="${esc(d.id)}">${esc(d.no)} · ${esc(d.date)} · ${esc(d.plateNo || '无车牌')} · ${esc(d.farmerName)}${d.stationName ? ' → ' + esc(d.stationName) : ''} · ${esc(d.productName)}（出库 ${num(d.netWeight)}${esc(d.weightUnit || d.unit || 'kg')}）</option>`).join('');
       syncOut();
     };
     $('#gretGross').oninput = $('#gretTare').oninput = () => {
@@ -16782,15 +16808,29 @@ function renderGrainReturns(body) {
     const ap = e.target.closest('[data-gret-app]');
     if (ap) {
       const gid = ap.dataset.gretApp;
-      const doApprove = async (confirmRecomputed = false) => {
+      const doApprove = async (confirmRecomputed = false, expectedSplit = null) => {
         try {
-          const reqKey = confirmRecomputed ? `gret-app-rc-${gid}-${Date.now()}` : `gret-app-${gid}`;
-          await api('POST', `/api/grain-returns/${gid}/approve`, { idempotencyKey: reqKey, ...(confirmRecomputed ? { confirmRecomputed: true } : {}) });
+          const reqKey = confirmRecomputed && expectedSplit
+            ? `gret-app-rc-${gid}-${expectedSplit.baseReturnWeight}-${expectedSplit.scaleSurplusWeight}`
+            : `gret-app-${gid}`;
+          await api('POST', `/api/grain-returns/${gid}/approve`, {
+            idempotencyKey: reqKey,
+            ...(confirmRecomputed ? {
+              confirmRecomputed: true,
+              ...(expectedSplit ? {
+                expectedBaseReturnWeight: expectedSplit.baseReturnWeight,
+                expectedScaleSurplusWeight: expectedSplit.scaleSurplusWeight,
+              } : {}),
+            } : {}),
+          });
           await reload(); render(); toast('退货已入库');
         } catch (err) {
-          if (err && err.code === 'GRAIN_RETURN_SPLIT_CHANGED' && err.recomputed) {
-            const u = err.unit || 'kg';
-            confirmBox(`${esc(err.message)}<br>是否按最新重算（正常回冲 <b>${num(err.recomputed.baseReturnWeight)} ${esc(u)}</b> / 正磅差 <b>${num(err.recomputed.scaleSurplusWeight)} ${esc(u)}</b>）继续审核入库？`, () => doApprove(true), { title: '可退重量已变化', okText: '按最新重算确认入库' });
+          const ed = (err && err.data) || err;
+          if (ed && ed.code === 'GRAIN_RETURN_SPLIT_CHANGED' && ed.recomputed) {
+            const u = ed.unit || 'kg';
+            const prevTxt = ed.prev ? `原快照：正常回冲 <b>${num(ed.prev.baseReturnWeight)} ${esc(u)}</b> / 正磅差 <b>${num(ed.prev.scaleSurplusWeight)} ${esc(u)}</b><br>` : '';
+            const rec = ed.recomputed;
+            confirmBox(`${prevTxt}${esc(err.message)}<br>是否按最新重算（正常回冲 <b>${num(rec.baseReturnWeight)} ${esc(u)}</b> / 正磅差 <b>${num(rec.scaleSurplusWeight)} ${esc(u)}</b>）继续审核入库？`, () => doApprove(true, rec), { title: '可退重量已变化', okText: '按最新重算确认入库' });
           } else {
             toast(err.message || '审核失败', 'error');
           }
@@ -20443,14 +20483,77 @@ function pageCustomerReport() {
     $('#view').innerHTML = pageHead('统计报表', '加载失败') + rptTabs() + `<div class="card"><div class="empty"><p>${esc(err.message || '加载客户贡献报表失败')}</p></div></div>`;
   });
 }
+function rptTryConv(amt, fromCur, toCur, o) {
+  if (fromCur === toCur) return { ok: true, val: +amt || 0 };
+  try { return { ok: true, val: convertCurrency(amt, fromCur, toCur, 2, o?.exchangeRate || 0) }; }
+  catch { return { ok: false, pair: `${fromCur}→${toCur}`, val: 0 }; }
+}
+function rptOrderRawCnyCost(o) {
+  const rawCny = sum(o.items || [], i => (+i.qty || 0) * (+i.cost || 0));
+  if (rawCny === 0 && typeof orderCost === 'function' && (!o.items || !o.items.length)) {
+    try { return convertCurrency(orderCost(o), currencyFor('sales', o), 'CNY', 2, o?.exchangeRate || 0); } catch { return 0; }
+  }
+  return rawCny;
+}
+function rptOrderPairIn(kind, o, targetCur) {
+  const rev = rptTryConv(orderTotal(o), currencyFor(kind, o), targetCur, o);
+  if (!rev.ok) return { ok: false, pair: rev.pair, rev: 0, cost: 0 };
+  const cost = rptTryConv(rptOrderRawCnyCost(o), 'CNY', targetCur, o);
+  if (!cost.ok) return { ok: false, pair: cost.pair, rev: 0, cost: 0 };
+  return { ok: true, rev: rev.val, cost: cost.val };
+}
 function monthlyOperatingStats(so, sr, po, finance, personal = false) {
   const NON_OP_EXP = new Set(['采购付款', '供应商预付款', '销售退款']);
-  const sales = sum(so, orderTotal), ret = sum(sr, orderTotal), netSales = sales - ret;
-  const cost = sum(so, orderCost) - sum(sr, orderCost), gp = netSales - cost;
-  const exp = personal ? 0 : sum(finance.filter(f => f.type === 'expense' && !f.nonExpense && !NON_OP_EXP.has(f.category) && f.category !== '备用金发放' && f.category !== '农产品收购'), f => financeSales(f));
-  return { count: so.length, sales, ret, netSales, recv: sum(so, o => o.received || 0),
-    unpaid: sum(so, o => Math.max(0, orderTotal(o) - (o.received || 0))), cost, gp,
-    rate: netSales ? gp / netSales * 100 : 0, purchase: sum(po, orderTotal), exp, net: gp - exp };
+  const sCur = typeof salesCurrency === 'function' ? salesCurrency() : 'CNY';
+  const curOf = (kind, o) => typeof currencyFor === 'function' ? currencyFor(kind, o) : 'CNY';
+  const finCur = f => typeof financeCurrency === 'function' ? financeCurrency(f) : 'CNY';
+  const tryConv = (amt, fromCur, toCur, o) => {
+    if (fromCur === toCur || typeof convertCurrency !== 'function') return { ok: true, val: +amt || 0 };
+    try { return { ok: true, val: convertCurrency(amt, fromCur, toCur, 2, o?.exchangeRate || 0) }; }
+    catch { return { ok: false, pair: `${fromCur}→${toCur}`, val: 0 }; }
+  };
+  const pairOrder = (kind, o, targetCur) => {
+    const rev = tryConv(orderTotal(o), curOf(kind, o), targetCur, o);
+    if (!rev.ok) return { ok: false, pair: rev.pair, rev: 0, cost: 0 };
+    const rawCny = sum(o.items || [], i => (+i.qty || 0) * (+i.cost || 0));
+    const fallbackCny = (rawCny === 0 && typeof orderCost === 'function' && (!o.items || !o.items.length))
+      ? (typeof convertCurrency === 'function' ? (() => { try { return convertCurrency(orderCost(o), curOf('sales', o), 'CNY', 2, o?.exchangeRate || 0); } catch { return 0; } })() : orderCost(o))
+      : rawCny;
+    const cost = tryConv(fallbackCny, 'CNY', targetCur, o);
+    if (!cost.ok) return { ok: false, pair: cost.pair, rev: 0, cost: 0 };
+    return { ok: true, rev: rev.val, cost: cost.val };
+  };
+  const fxWarns = [];
+  let fxExcluded = 0;
+  let sales = 0, costS = 0, ret = 0, costR = 0, recv = 0, unpaid = 0, purchase = 0, exp = 0;
+  for (const o of so) {
+    const pr = pairOrder('sales', o, sCur);
+    if (!pr.ok) { fxWarns.push(pr.pair); fxExcluded++; continue; }
+    sales += pr.rev; costS += pr.cost;
+    const rc = tryConv(o.received || 0, curOf('sales', o), sCur, o);
+    if (rc.ok) recv += rc.val; else fxWarns.push(rc.pair);
+    const up = tryConv(Math.max(0, orderTotal(o) - (o.received || 0)), curOf('sales', o), sCur, o);
+    if (up.ok) unpaid += up.val; else fxWarns.push(up.pair);
+  }
+  for (const o of sr) {
+    const pr = pairOrder('salesReturn', o, sCur);
+    if (!pr.ok) { fxWarns.push(pr.pair); fxExcluded++; continue; }
+    ret += pr.rev; costR += pr.cost;
+  }
+  for (const o of po) {
+    const pc = tryConv(orderTotal(o), curOf('purchase', o), 'CNY', o);
+    if (pc.ok) purchase += pc.val; else fxWarns.push(pc.pair);
+  }
+  if (!personal) {
+    for (const f of finance.filter(f => f.type === 'expense' && !f.nonExpense && !NON_OP_EXP.has(f.category) && f.category !== '备用金发放' && f.category !== '农产品收购')) {
+      const fc = tryConv(f.amount, finCur(f), sCur, f);
+      if (fc.ok) exp += fc.val; else fxWarns.push(fc.pair);
+    }
+  }
+  const netSales = sales - ret, cost = costS - costR, gp = netSales - cost;
+  return { count: so.length, sales, ret, netSales, recv, unpaid, cost, gp,
+    rate: netSales ? gp / netSales * 100 : 0, purchase, exp, net: gp - exp,
+    fxMissing: fxWarns.length > 0, fxExcluded, fxWarns: [...new Set(fxWarns)] };
 }
 function pageDailyReport() {
   const sCur = salesCurrency(), pCur = 'CNY';
@@ -20469,38 +20572,55 @@ function pageDailyReport() {
   const DOCS = personal ? [] : (db.stockDocs || []).filter(o => o.status === '正常');
   const FIN = personal ? [] : (db.finance || []).filter(f => !f.nonCash);
   const rateWarn = new Set();
-  const convSafe = (amt, fromCur, toCur, o, warnFlag) => {
-    if (fromCur === toCur) return +amt || 0;
-    try { return convertCurrency(amt, fromCur, toCur, 2, o?.exchangeRate || 0); }
-    catch {
-      rateWarn.add(`${fromCur}→${toCur}`);
-      if (warnFlag) warnFlag.missing = true;
-      return 0;
-    }
+  let totalFxExcluded = 0;
+  const tryConv = (amt, fromCur, toCur, o) => {
+    if (fromCur === toCur) return { ok: true, val: +amt || 0 };
+    try { return { ok: true, val: convertCurrency(amt, fromCur, toCur, 2, o?.exchangeRate || 0) }; }
+    catch { return { ok: false, pair: `${fromCur}→${toCur}`, val: 0 }; }
   };
-  const orderCostIn = (o, targetCur, warnFlag) => {
+  const convSafe = (amt, fromCur, toCur, o, wf) => {
+    const res = tryConv(amt, fromCur, toCur, o);
+    if (!res.ok) { rateWarn.add(res.pair); if (wf) wf.missing = true; return 0; }
+    return res.val;
+  };
+  const pairOrder = (kind, o, targetCur) => {
+    const rev = tryConv(orderTotal(o), currencyFor(kind, o), targetCur, o);
+    if (!rev.ok) return { ok: false, pair: rev.pair, rev: 0, cost: 0 };
     const rawCny = sum(o.items || [], i => (+i.qty || 0) * (+i.cost || 0));
-    const fallbackCny = (rawCny === 0 && typeof orderCost === 'function' && (!o.items || !o.items.length)) ? (() => { try { return convertCurrency(orderCost(o), currencyFor('sales', o), 'CNY', 2, o?.exchangeRate || 0); } catch { return 0; } })() : rawCny;
-    return convSafe(fallbackCny, 'CNY', targetCur, o, warnFlag);
+    const fallbackCny = (rawCny === 0 && typeof orderCost === 'function' && (!o.items || !o.items.length))
+      ? (() => { try { return convertCurrency(orderCost(o), currencyFor('sales', o), 'CNY', 2, o?.exchangeRate || 0); } catch { return 0; } })()
+      : rawCny;
+    const cost = tryConv(fallbackCny, 'CNY', targetCur, o);
+    if (!cost.ok) return { ok: false, pair: cost.pair, rev: 0, cost: 0 };
+    return { ok: true, rev: rev.val, cost: cost.val };
   };
   const rows = days.map(day => {
     const so = S.filter(o => o.date === day), sr = SR.filter(o => o.date === day), po = PO.filter(o => o.date === day);
-    const wf = { missing: false };
-    const sales = sum(so, o => convSafe(orderTotal(o), currencyFor('sales', o), sCur, o, wf));
-    const ret = sum(sr, o => convSafe(orderTotal(o), currencyFor('salesReturn', o), sCur, o, wf));
+    const wf = { missing: false, excluded: 0 };
+    let sales = 0, costS = 0, ret = 0, costR = 0;
+    for (const o of so) {
+      const pr = pairOrder('sales', o, sCur);
+      if (!pr.ok) { rateWarn.add(pr.pair); wf.missing = true; wf.excluded++; totalFxExcluded++; continue; }
+      sales += pr.rev; costS += pr.cost;
+    }
+    for (const o of sr) {
+      const pr = pairOrder('salesReturn', o, sCur);
+      if (!pr.ok) { rateWarn.add(pr.pair); wf.missing = true; wf.excluded++; totalFxExcluded++; continue; }
+      ret += pr.rev; costR += pr.cost;
+    }
     const netSales = sales - ret;
-    const cost = sum(so, o => orderCostIn(o, sCur, wf)) - sum(sr, o => orderCostIn(o, sCur, wf));
+    const cost = costS - costR;
     const gp = netSales - cost;
     const purchase = sum(po, o => convSafe(orderTotal(o), currencyFor('purchase', o), pCur, o, wf));
     const inCnt = DOCS.filter(d => d.date === day && d.dir === 'in').length;
     const outCnt = DOCS.filter(d => d.date === day && d.dir === 'out').length;
     const inc = sum(FIN.filter(f => f.date === day && f.type === 'income'), f => convSafe(f.amount, financeCurrency(f), sCur, f, wf));
     const exp = sum(FIN.filter(f => f.date === day && f.type === 'expense'), f => convSafe(f.amount, financeCurrency(f), sCur, f, wf));
-    return { day, count: so.length, sales, ret, netSales, cost, gp, purchase, inCnt, outCnt, inc, exp, netCash: inc - exp, fxMissing: wf.missing };
+    return { day, count: so.length, sales, ret, netSales, cost, gp, purchase, inCnt, outCnt, inc, exp, netCash: inc - exp, fxMissing: wf.missing, fxExcluded: wf.excluded };
   });
   const T = k => sum(rows, r => r[k]);
   const ctrls = `<input class="select" type="date" id="drFrom" value="${from}"><input class="select" type="date" id="drTo" value="${to}"><button class="btn sm" id="drToday">今日</button><button class="btn sm" id="dr7">近7天</button><button class="btn sm" id="dr30">本月</button><button class="btn" id="drExport">${ic('download')}导出日报</button>`;
-  const curWarn = rateWarn.size ? `<div class="tip-line mb" style="color:var(--red)">部分历史单据缺少 ${esc([...rateWarn].join('、'))} 汇率，相关外币金额未计入目标币种合计，请在币种设置中补充历史汇率后再核对。</div>` : '';
+  const curWarn = rateWarn.size ? `<div class="tip-line mb" style="color:var(--red)">部分历史单据缺少 ${esc([...rateWarn].join('、'))} 汇率，${totalFxExcluded ? `已成对排除 ${totalFxExcluded} 笔缺汇率单据的收入与成本，` : '相关外币金额未计入目标币种合计，'}当前合计仅反映可换算部分，请在币种设置中补充历史汇率后再核对。</div>` : '';
   const curHint = sCur !== pCur ? `（销售/成本/现金流按 ${sCur}，采购按 ${pCur}）` : `（币种：${sCur}）`;
   $('#view').innerHTML = pageHead('统计报表 · 日报表', '按日汇总销售、采购、出入库单据与现金收支' + curHint, ctrls) + rptTabs() + curWarn + `
     <div class="grid g4 mb">
@@ -20520,7 +20640,7 @@ function pageDailyReport() {
   $('#drToday').onclick = () => apply(today(), today());
   $('#dr7').onclick = () => apply(fmtDate(new Date(Date.now() - 6 * 86400000)), today());
   $('#dr30').onclick = () => apply(monthRange(0)[0], today());
-  $('#drExport').onclick = () => exportCSV('经营日报表', ['日期', '销售币种', '采购币种', '汇率状态', '销售单数', `销售额(${sCur})`, `退货额(${sCur})`, `净销售额(${sCur})`, ...(showGp ? [`毛利(${sCur})`] : []), `采购额(${pCur})`, '入库单数', '出库单数', `现金收入(${sCur})`, `现金支出(${sCur})`, `净现金流(${sCur})`], rows.map(r => [r.day, sCur, pCur, r.fxMissing ? '缺汇率(未计入换算)' : '完整', r.count, r.sales.toFixed(2), r.ret.toFixed(2), r.netSales.toFixed(2), ...(showGp ? [r.gp.toFixed(2)] : []), r.purchase.toFixed(2), r.inCnt, r.outCnt, r.inc.toFixed(2), r.exp.toFixed(2), r.netCash.toFixed(2)]));
+  $('#drExport').onclick = () => exportCSV('经营日报表', ['日期', '销售币种', '采购币种', '汇率状态', '销售单数', `销售额(${sCur})`, `退货额(${sCur})`, `净销售额(${sCur})`, ...(showGp ? [`毛利(${sCur})`] : []), `采购额(${pCur})`, '入库单数', '出库单数', `现金收入(${sCur})`, `现金支出(${sCur})`, `净现金流(${sCur})`], rows.map(r => [r.day, sCur, pCur, r.fxMissing ? '缺汇率(已成对排除)' : '完整', r.count, r.sales.toFixed(2), r.ret.toFixed(2), r.netSales.toFixed(2), ...(showGp ? [r.gp.toFixed(2)] : []), r.purchase.toFixed(2), r.inCnt, r.outCnt, r.inc.toFixed(2), r.exp.toFixed(2), r.netCash.toFixed(2)]));
 }
 function pageReports() {
   const money = currencyMoney('sales'), moneyK = n => globalSalesMoneyK(n);
@@ -20541,25 +20661,44 @@ function pageReports() {
     const po = personal ? [] : db.purchases.filter(dateIn).filter(storeIn).filter(o => o.status !== '已作废' && monthKey(o.date) === mk);
     return { mk, ...monthlyOperatingStats(so, sr, po, db.finance.filter(dateIn).filter(storeIn).filter(f => monthKey(f.date) === mk), personal) };
   });
+  const sCur = salesCurrency();
   const inRange = S.filter(o => months.includes(monthKey(o.date)));
   const pAmt = {}, cAmt = {};
-  inRange.forEach(o => { cAmt[o.customerId] = (cAmt[o.customerId] || 0) + orderTotal(o); o.items.forEach(i => { pAmt[i.productId] = pAmt[i.productId] || {amt:0, qty:0, gp:0}; pAmt[i.productId].amt += i.qty * i.price; pAmt[i.productId].qty += i.qty; pAmt[i.productId].gp += i.qty * i.price - salesCost(i.qty * (i.cost || 0)); }); });
+  inRange.forEach(o => {
+    const pr = rptOrderPairIn('sales', o, sCur);
+    if (!pr.ok) return;
+    cAmt[o.customerId] = (cAmt[o.customerId] || 0) + pr.rev;
+    o.items.forEach(i => {
+      const rv = rptTryConv(i.qty * i.price, currencyFor('sales', o), sCur, o);
+      const cs = rptTryConv(i.qty * (i.cost || 0), 'CNY', sCur, o);
+      if (!rv.ok || !cs.ok) return;
+      pAmt[i.productId] = pAmt[i.productId] || {amt:0, qty:0, gp:0};
+      pAmt[i.productId].amt += rv.val;
+      pAmt[i.productId].qty += i.qty;
+      pAmt[i.productId].gp += rv.val - cs.val;
+    });
+  });
   const topP = Object.entries(pAmt).sort((a, b) => b[1].amt - a[1].amt).slice(0, 10);
   const topC = Object.entries(cAmt).sort((a, b) => b[1] - a[1]).slice(0, 8), cMax = topC[0] ? topC[0][1] : 1;
   const T = {sales:sum(stats, s => s.sales), ret:sum(stats, s => s.ret), netSales:sum(stats, s => s.netSales), recv:sum(stats, s => s.recv), unpaid:sum(stats, s => s.unpaid), gp:sum(stats, s => s.gp), exp:sum(stats, s => s.exp), net:sum(stats, s => s.net)};
+  const rptFxWarns = [...new Set(stats.flatMap(s => s.fxWarns || []))];
+  const rptFxExcl = sum(stats, s => s.fxExcluded || 0);
+  const rptFxBanner = rptFxWarns.length ? `<div class="tip-line mb" style="color:var(--red)">部分历史单据缺少 ${esc(rptFxWarns.join('、'))} 汇率，${rptFxExcl ? `已成对排除 ${rptFxExcl} 笔缺汇率单据的收入与成本，` : ''}当前合计仅反映可换算部分。</div>` : '';
   ui.rptStats = stats; ui.rptPersonal = !showGp;
   const headCtrls = `<input class="select" type="date" id="uxRptFrom" aria-label="统计开始日期" value="${ui.uxRptFrom||''}"><input class="select" type="date" id="uxRptTo" aria-label="统计结束日期" value="${ui.uxRptTo||''}">${whs().length > 1 ? `<select class="select" id="rptStore"><option value="">全部门店 / 仓库</option>${whs().map(w => `<option value="${esc(w.id)}" ${storeF === w.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>` : ''}${!personal ? `<select class="select" id="rptWho"><option value="">全部业务员</option>${handlerNames().map(n => `<option value="${esc(n)}" ${whoF === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : ''}<select class="select" id="rptN"><option value="3" ${ui.rptN == 3 ? 'selected' : ''}>近 3 个月</option><option value="6" ${ui.rptN == 6 ? 'selected' : ''}>近 6 个月</option><option value="12" ${ui.rptN == 12 ? 'selected' : ''}>近 12 个月</option></select><button class="btn" data-act="rptExport">${ic('download')}导出报表</button>`;
   const storeCompareHtml = whs().length > 1 ? (() => {
     const allS = validSales().filter(dateIn).filter(o => months.includes(monthKey(o.date)) && (!personal || isMyRptOrder(o)));
     const allSR = (db.salesReturns || []).filter(dateIn).filter(o => o.status !== '已作废' && months.includes(monthKey(o.date)) && (!personal || isMyRptOrder(o)));
-    return `<div class="card mb"><div class="card-head"><h3>多门店 / 仓库经营对比</h3></div><div class="card-body"><div class="table-wrap"><table class="tbl compact"><thead><tr><th>门店 / 仓库</th><th class="num">销售单数</th><th class="num">销售额</th><th class="num">退货额</th><th class="num">净销售额</th><th class="num">已收款</th><th class="num">当前库存数</th>${showGp ? '<th class="num">库存货值</th>' : ''}</tr></thead><tbody>${whs().map(w => {
+    return `<div class="card mb"><div class="card-head"><h3>多门店 / 仓库经营对比</h3></div><div class="card-body"><div class="table-wrap"><table class="tbl compact"><thead><tr><th>门店 / 仓库</th><th class="num">销售单数</th><th class="num">销售额</th><th class="num">退货额</th><th class="num">净销售额</th><th class="num">已收款</th><th class="num">当前库存数</th>${showGp ? '<th class="num">库存货值(CNY)</th>' : ''}</tr></thead><tbody>${whs().map(w => {
       const ws = allS.filter(o => (o.storeId || o.wh) === w.id), wsr = allSR.filter(o => (o.storeId || o.wh) === w.id);
-      const sAmt = sum(ws, orderTotal), rAmt = sum(wsr, orderTotal), recAmt = sum(ws, o => +o.received || 0);
+      const sAmt = sum(ws, o => { const r = rptTryConv(orderTotal(o), currencyFor('sales', o), sCur, o); return r.ok ? r.val : 0; });
+      const rAmt = sum(wsr, o => { const r = rptTryConv(orderTotal(o), currencyFor('salesReturn', o), sCur, o); return r.ok ? r.val : 0; });
+      const recAmt = sum(ws, o => { const r = rptTryConv(+o.received || 0, currencyFor('sales', o), sCur, o); return r.ok ? r.val : 0; });
       const sq = sum(db.products, p => whQty(p, w.id)), sv = sum(db.products, p => whQty(p, w.id) * (p.cost || 0));
-      return `<tr><td><b>${esc(w.name)}</b> ${w.kind === 'store' ? badge('门店', 'blue plain') : ''}</td><td class="num">${ws.length}</td><td class="num">${money(sAmt)}</td><td class="num">${money(rAmt)}</td><td class="num"><b>${money(sAmt - rAmt)}</b></td><td class="num">${money(recAmt)}</td><td class="num">${num(sq)}</td>${showGp ? `<td class="num">${money(sv)}</td>` : ''}</tr>`;
+      return `<tr><td><b>${esc(w.name)}</b> ${w.kind === 'store' ? badge('门店', 'blue plain') : ''}</td><td class="num">${ws.length}</td><td class="num">${money(sAmt)}</td><td class="num">${money(rAmt)}</td><td class="num"><b>${money(sAmt - rAmt)}</b></td><td class="num">${money(recAmt)}</td><td class="num">${num(sq)}</td>${showGp ? `<td class="num">${globalCnyMoney(sv)}</td>` : ''}</tr>`;
     }).join('')}</tbody></table></div></div></div>`;
   })() : '';
-  $('#view').innerHTML = pageHead('统计报表', !showGp ? '销售与回款统计' : '经营数据多维度分析', headCtrls) + rptTabs() + storeCompareHtml + `
+  $('#view').innerHTML = pageHead('统计报表', !showGp ? '销售与回款统计' : '经营数据多维度分析', headCtrls) + rptTabs() + rptFxBanner + storeCompareHtml + `
   ${personal ? `<div class="tip-line mb">当前仅展示 <b>${esc(ME.name)}</b> 的个人销售与回款业绩（无「全部统计报表」权限，已隐藏公司整体采购成本、运营费用与利润率）</div>` : !showGp ? `<div class="tip-line mb">当前账号未开启「查看成本价」权限，已隐藏销售成本、毛利与净利润。</div>` : ''}
   <div class="grid g4 mb">
     ${kpi(personal ? '个人销售额' : '销售总额', moneyK(T.sales), 'sales', 'primary', `<div class="trend"><span>${inRange.length} 笔订单</span></div>`)}
@@ -20579,10 +20718,10 @@ function pageReports() {
   </div>
   <div class="card"><div class="card-head"><h3>${!showGp ? '月度销售明细' : '月度经营明细'}</h3></div><div class="card-body" style="padding:12px 0 0"><div class="table-wrap"><table class="tbl">
     ${!showGp ? `<thead><tr><th>月份</th><th class="num">订单数</th><th class="num">销售额</th><th class="num">退货额</th><th class="num">净销售额</th><th class="num">已收款</th><th class="num">待收款</th></tr></thead>
-    <tbody>${stats.map(s => `<tr><td>${s.mk}</td><td class="num">${s.count}</td><td class="num">${money(s.sales)}</td><td class="num">${money(s.ret)}</td><td class="num">${money(s.netSales)}</td><td class="num">${money(s.recv)}</td><td class="num">${money(s.unpaid)}</td></tr>`).join('')}
+    <tbody>${stats.map(s => `<tr><td>${s.mk}${s.fxMissing ? ' <span class="badge orange plain">缺汇率</span>' : ''}</td><td class="num">${s.count}</td><td class="num">${money(s.sales)}</td><td class="num">${money(s.ret)}</td><td class="num">${money(s.netSales)}</td><td class="num">${money(s.recv)}</td><td class="num">${money(s.unpaid)}</td></tr>`).join('')}
     <tr style="font-weight:700;background:var(--panel2)"><td>合计</td><td class="num">${sum(stats, s => s.count)}</td><td class="num">${money(T.sales)}</td><td class="num">${money(T.ret)}</td><td class="num">${money(T.netSales)}</td><td class="num">${money(T.recv)}</td><td class="num">${money(T.unpaid)}</td></tr></tbody>`
     : `<thead><tr><th>月份</th><th class="num">订单数</th><th class="num">销售额</th><th class="num">销售成本</th><th class="num">毛利</th><th class="num">毛利率</th><th class="num">采购额</th><th class="num">运营费用</th><th class="num">净利润</th></tr></thead>
-    <tbody>${stats.map(s => `<tr><td>${s.mk}</td><td class="num">${s.count}</td><td class="num">${money(s.sales)}</td><td class="num">${money(s.cost)}</td><td class="num">${money(s.gp)}</td><td class="num">${s.rate.toFixed(1)}%</td><td class="num">${globalCnyMoney(s.purchase)}</td><td class="num">${money(s.exp)}</td><td class="num ${s.net >= 0 ? 'pos' : 'neg'}">${money(s.net)}</td></tr>`).join('')}
+    <tbody>${stats.map(s => `<tr><td>${s.mk}${s.fxMissing ? ' <span class="badge orange plain">缺汇率</span>' : ''}</td><td class="num">${s.count}</td><td class="num">${money(s.sales)}</td><td class="num">${money(s.cost)}</td><td class="num">${money(s.gp)}</td><td class="num">${s.rate.toFixed(1)}%</td><td class="num">${globalCnyMoney(s.purchase)}</td><td class="num">${money(s.exp)}</td><td class="num ${s.net >= 0 ? 'pos' : 'neg'}">${money(s.net)}</td></tr>`).join('')}
     <tr style="font-weight:700;background:var(--panel2)"><td>合计</td><td class="num">${sum(stats, s => s.count)}</td><td class="num">${money(T.sales)}</td><td class="num">${money(sum(stats, s => s.cost))}</td><td class="num">${money(T.gp)}</td><td class="num">${T.netSales ? (T.gp / T.netSales * 100).toFixed(1) : 0}%</td><td class="num">${globalCnyMoney(sum(stats, s => s.purchase))}</td><td class="num">${money(T.exp)}</td><td class="num ${T.net >= 0 ? 'pos' : 'neg'}">${money(T.net)}</td></tr></tbody>`}
   </table></div></div></div>`;
   $('#rptN').onchange = e => { ui.uxRptFrom='';ui.uxRptTo='';ui.rptN = +e.target.value; render(); };
@@ -22841,9 +22980,11 @@ function expModal(id) {
   const initDept = o ? (o.dept || '') : (ME.dept || deptOfPerson(ME.id) || '');
   const advs = (db.advances || []).filter(a => ['已发放', '部分核销'].includes(a.status) && advRemainingUI(a) > 0);
   const lines = (o && Array.isArray(o.lines) && o.lines.length) ? o.lines.map(l => ({...l})) : [{category:'', amount:'', note:''}];
-  let imgs = [];  // 新建时先选好的照片，保存后再上传
-  let pdfs = [];  // PDF 发票附件，保存后上传至单据附件库
+  let imgs = [];  // 新建时先选好的照片，保存后再上传（每张带独立 uploadKey 防重试重复）
+  let pdfs = [];  // PDF 发票附件，保存后上传至单据附件库（每个带独立 uploadKey）
   let savedExp = o;
+  let lastSavedSig = '';
+  let attachRetryMode = false;
   const flow = db.settings.expenseFlow || {};
   const fixedCc = [...new Set([].concat(flow.cc || []).filter(Boolean))], allowCustomCc = flow.allowCustomCc !== false;
   const customCcSet = new Set([].concat((o && o.cc) || []).filter(u => !fixedCc.includes(u)));
@@ -22889,11 +23030,14 @@ function expModal(id) {
     const cur = savedExp ? (byId(db.expenses, savedExp.id) || savedExp) : null;
     const old = cur ? cur.imgs || [] : [];
     const oldPdfs = cur && typeof agDocFilesOf === 'function' ? agDocFilesOf('expenses', cur.id) : [];
-    $('#xImgs').innerHTML = old.map(k => `<div class="exp-img"><img data-ximg="${cur.id}/${k}" alt=""><button class="icon-btn sm" data-rmold="${k}" title="删除">${ic('x')}</button></div>`).join('')
-      + imgs.map((d, i) => `<div class="exp-img"><img src="${d}" alt=""><button class="icon-btn sm" data-rmnew="${i}" title="删除">${ic('x')}</button></div>`).join('')
+    const pendingItems = imgs.length + pdfs.length;
+    $('#xImgs').innerHTML = (old.map(k => `<div class="exp-img"><img data-ximg="${cur.id}/${k}" alt=""><button class="icon-btn sm" data-rmold="${k}" title="删除">${ic('x')}</button></div>`).join('')
+      + imgs.map((im, i) => `<div class="exp-img"><img src="${im.data}" alt=""><button class="icon-btn sm" data-rmnew="${i}" title="删除">${ic('x')}</button></div>`).join('')
       + oldPdfs.map(f => `<div class="badge blue plain" style="display:inline-flex;align-items:center;gap:4px">PDF ${esc(f.name)}</div>`).join('')
       + pdfs.map((f, i) => `<div class="badge orange plain" style="display:inline-flex;align-items:center;gap:4px">待上传 PDF ${esc(f.name)}<button type="button" class="icon-btn sm" data-rmpdf="${i}" title="删除">${ic('x')}</button></div>`).join('')
+      + (attachRetryMode && pendingItems ? `<div style="flex-basis:100%;margin-top:4px"><button type="button" class="btn sm primary" id="xRetryAtt">重试上传失败附件（${pendingItems}）</button></div>` : ''))
       || '<span class="sub-t">没有附件</span>';
+    if ($('#xRetryAtt')) $('#xRetryAtt').onclick = () => submitExp(savedExp ? savedExp.status === '草稿' : true);
     loadXimgs($('#xImgs'));
   };
   const drawCcPick = (accs) => {
@@ -22938,14 +23082,14 @@ function expModal(id) {
     const curOld = savedExp ? (byId(db.expenses, savedExp.id) || savedExp).imgs || [] : [];
     const have = curOld.length + imgs.length, files = imgIn.slice(0, Math.max(0, 9 - have));
     if (files.length < imgIn.length) toast('每张报销单最多 9 张照片附件', 'error');
-    for (const f of files) { try { imgs.push(await shrinkImage(f, 1400)); } catch (err) { toast(err.message, 'error'); } }
+    for (const f of files) { try { imgs.push({ data: await shrinkImage(f, 1400), uploadKey: typeof safeUUID === 'function' ? safeUUID() : ('eimg-' + Date.now() + '-' + Math.random().toString(36).slice(2)) }); } catch (err) { toast(err.message, 'error'); } }
     const oldPdfCnt = savedExp && typeof agDocFilesOf === 'function' ? agDocFilesOf('expenses', savedExp.id).length : 0;
     const pdfRoom = Math.max(0, 6 - oldPdfCnt - pdfs.length);
     for (const f of pdfIn.slice(0, pdfRoom)) {
       if (f.size > 2 * 1024 * 1024) { toast(`PDF「${f.name}」超过 2MB 上限`, 'error'); continue; }
       try {
         const dataUrl = await new Promise((ok, bad) => { const rd = new FileReader(); rd.onload = () => ok(rd.result); rd.onerror = () => bad(new Error('读取 PDF 失败')); rd.readAsDataURL(f); });
-        pdfs.push({ name: f.name, mime: 'application/pdf', data: dataUrl });
+        pdfs.push({ name: f.name, mime: 'application/pdf', data: dataUrl, uploadKey: typeof safeUUID === 'function' ? safeUUID() : ('epdf-' + Date.now() + '-' + Math.random().toString(36).slice(2)) });
       } catch (err) { toast(err.message, 'error'); }
     }
     if (pdfIn.length > pdfRoom) toast('每张报销单最多 6 个 PDF/单据附件', 'error');
@@ -22970,10 +23114,8 @@ function expModal(id) {
       if (bad >= 0) return toast(`第 ${bad + 1} 行请填写类别和金额`, 'error');
     }
     const ccOut = allowCustomCc ? [...new Set([...fixedCc, ...customCcSet])] : fixedCc;
-    const body = {
+    const mainFields = {
       draft: !!asDraft,
-      ...(savedExp && savedExp.version != null ? { version: savedExp.version } : {}),
-      idempotencyKey: asDraft ? (expSubmitKey + '-draft') : expSubmitKey,
       applicant: $('#xWho').value.trim() || ME.name,
       dept: $('#xDept').value.trim(),
       project: $('#xProj') ? $('#xProj').value.trim() : '',
@@ -22984,29 +23126,46 @@ function expModal(id) {
       advanceId: $('#xAdv').value,
       advanceOffset: +$('#xAdvAmt').value || 0
     };
+    const curSig = JSON.stringify(mainFields);
+    const sigHash = (() => { let h = 0; for (let i = 0; i < curSig.length; i++) h = ((h << 5) - h + curSig.charCodeAt(i)) | 0; return (h >>> 0).toString(36); })();
+    const skipMainSave = !!(savedExp && lastSavedSig === curSig && (asDraft ? savedExp.status === '草稿' : savedExp.status !== '草稿'));
+    const body = {
+      ...mainFields,
+      ...(savedExp && savedExp.version != null ? { version: savedExp.version } : {}),
+      idempotencyKey: `${expSubmitKey}-${savedExp?.id || 'new'}-v${savedExp?.version ?? 0}-${asDraft ? 'd' : 's'}-${sigHash}`,
+    };
     const btnS = $('#xSave'), btnD = $('#xDraft');
     if (btnS) btnS.disabled = true;
     if (btnD) btnD.disabled = true;
     try {
-      const r = await api(savedExp ? 'PUT' : 'POST', '/api/expenses' + (savedExp ? '/' + savedExp.id : ''), body);
-      savedExp = r;
+      let r = savedExp;
+      if (!skipMainSave) {
+        r = await api(savedExp ? 'PUT' : 'POST', '/api/expenses' + (savedExp ? '/' + savedExp.id : ''), body);
+        savedExp = r;
+        lastSavedSig = curSig;
+      }
       const keepImgs = [];
-      for (const data of imgs) { try { await api('POST', `/api/expenses/${r.id}/images`, {data}); } catch (e) { keepImgs.push(data); } }
+      for (const im of imgs) {
+        try { await api('POST', `/api/expenses/${r.id}/images`, { data: im.data, idempotencyKey: im.uploadKey }); }
+        catch (e) { keepImgs.push(im); }
+      }
       imgs = keepImgs;
       const keepPdfs = [];
       for (const pf of pdfs) {
-        try { await api('POST', `/api/document-files/expenses/${r.id}`, { idempotencyKey: typeof safeUUID === 'function' ? safeUUID() : ('epdf-' + Date.now() + '-' + Math.random().toString(36).slice(2)), files: [pf] }); }
+        try { await api('POST', `/api/document-files/expenses/${r.id}`, { idempotencyKey: pf.uploadKey, files: [{ name: pf.name, mime: pf.mime, data: pf.data }] }); }
         catch (e) { keepPdfs.push(pf); }
       }
       pdfs = keepPdfs;
       await reload();
       if (imgs.length || pdfs.length) {
+        attachRetryMode = true;
         drawImgs();
         if (btnS) btnS.disabled = false;
         if (btnD) btnD.disabled = false;
         toast(`单据已保存（${r.no}），但有 ${imgs.length + pdfs.length} 个附件上传失败，请留在本窗口重试上传`, 'error');
         return;
       }
+      attachRetryMode = false;
       closeModal(); render();
       const actLabel = asDraft ? '草稿已保存：' : (o && o.status !== '草稿' ? '报销单已重新提交：' : '报销单已提交：');
       toast(actLabel + r.no);
