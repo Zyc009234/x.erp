@@ -2048,7 +2048,6 @@ function createOrderFulfillment(ctx, kind, o, b) {
   const targetWh = activeWh(b.wh || o.demandWh || (extPolicy ? extPolicy.warehouseId : (o.ecommerceOrderId ? o.wh : undefined)));
   assertStoreAllowed(ctx, o.storeId || o.wh, kind === 'sales' ? '销售单' : '采购单');
   assertWhAllowed(ctx, targetWh, kind === 'sales' ? '销售出库' : '采购入库');
-  assertStoreAllowed(ctx, targetWh, kind === 'sales' ? '销售出库' : '采购入库');
   return saveStockDoc({ ...ctx, body: { dir, type:kind === 'sales' ? '销售出库' : '采购入库', date:b.date || today(), wh: targetWh, party,
     handler:o.handler, remark:'来源订单 ' + o.no, items: finalItems, srcOrderId:o.id, srcOrderKind:kind, allowOver: !!b.allowOver } }, true);
 }

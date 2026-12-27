@@ -18521,7 +18521,7 @@ function invModal(id) {
       : [...db.purchases.map(o => ({k:'purchase', o})), ...db.purchaseReturns.map(o => ({k:'purchaseReturn', o})), ...(db.grainDocs || []).filter(o => o.dir !== 'out').map(o => ({k:'grain', o}))];
     return '<option value="">不关联订单</option>' + src.filter(r => r.o.status !== '已作废' && r.o.status !== '已驳回' && !(['sales', 'purchase'].includes(r.k) && r.o.status === '待审核' && orderApproveOn(r.k))).map(r => {
       const val = r.k + '|' + r.o.id;
-      const ordCur = invOrdCurrency(r.k, r.o);
+      const ordCur = typeof invOrdCurrency === 'function' ? invOrdCurrency(r.k, r.o) : (r.k === 'grain' ? 'CNY' : (typeof currencyFor === 'function' ? currencyFor(r.k, r.o || {}) : (r.o?.currency || 'CNY')));
       const label = `${r.o.no} · ${r.k === 'grain' ? r.o.farmerName : partyName(r.k, r.o)} · ${money(r.k === 'grain' ? r.o.totalAmount : orderTotal(r.o), ordCur)}`;
       return `<option value="${esc(val)}" ${d0.orderId === r.o.id && d0.orderKind === r.k ? 'selected' : ''}>${esc(label)}</option>`;
     }).join('');

@@ -133,7 +133,7 @@ test('Dot re-audit 2/4 B01: late native scan callback after logout/account-switc
 test('Dot re-audit 4/4 B04: invModal formats PHP currency consistently across net, tax, order opts, chips & dup dialogs', () => {
   assert.ok(html.includes('id="ivCurrency"'), 'invModal must include explicit currency select');
   assert.ok(html.includes('id="ivAmtLbl"'), 'invModal amount label must update with resolved currency');
-  assert.ok(html.includes("const ordCur = invOrdCurrency(r.k, r.o);"), 'orderOptsFor must format each order with its own currency');
+  assert.ok(html.includes("const ordCur = typeof invOrdCurrency === 'function' ? invOrdCurrency(r.k, r.o)"), 'orderOptsFor must format each order with its own currency');
   assert.ok(html.includes("$('#ivNet').textContent = money(net, cur); $('#ivTax').textContent = money(tax, cur);"), 'calc must use resolved original currency');
   assert.ok(html.includes('money(sumOrd, cur)'), 'order chips total must use resolved original currency');
   assert.ok(html.includes('不同币种的订单不能合并关联同一张发票'), 'mixed-currency link must be rejected in invModal');
