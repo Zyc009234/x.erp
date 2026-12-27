@@ -1770,28 +1770,35 @@ function saveEntity(ctx, col, id, noTx = false) {
         if (newCust.linkedSupplierId !== r.id) { newCust.linkedSupplierId = r.id; put('customers', newCust); }
       }
     }
-    if (col === 'customers' && rec && rec.name && rec.name !== r.name && ctx.body?.syncOpenRepairs) {
+    if (col === 'customers' && rec && ctx.body?.syncOpenRepairs) {
       const includeDone = !!ctx.body.syncDoneRepairs;
       const canApproveDone = ctx.user.role === 'admin' || ctx.perms.has('inv.approve') || ctx.perms.has('settings');
       const scope = userStoreScope(ctx);
-      let syncCnt = 0, skipCnt = 0;
+      let syncCnt = 0, skipCnt = 0, skipDoneCnt = 0;
       for (const ro of list('repairOrders')) {
         if (ro.customerId !== r.id || ro.status === '已作废') continue;
         const roWh = ro.storeId || ro.wh || DEFAULT_WH;
         if ((scope && !scope.has(roWh)) || !canSeeRepairOrder(ro, ctx)) { skipCnt++; continue; }
         const isDone = ['已完工', '已交付'].includes(ro.status);
-        if (isDone && (!includeDone || !canApproveDone || !ctx.body?.approvedSyncDone)) { skipCnt++; continue; }
-        if (ro.customerName !== r.name) {
-          const oldCName = ro.customerName || '';
+        if (isDone && (!includeDone || !canApproveDone || !ctx.body?.approvedSyncDone)) { skipCnt++; skipDoneCnt++; continue; }
+        const syncChanges = [];
+        if (r.name && ro.customerName !== r.name) {
+          syncChanges.push(`客户名称：${ro.customerName || '-'} → ${r.name}`);
           ro.customerName = r.name;
-          ro.logs = [...(Array.isArray(ro.logs) ? ro.logs : []), { at: new Date().toISOString(), by: ctx.user.name, action: '客户改名同步', note: `${oldCName || '-'} → ${r.name}` }];
+        }
+        if ('phone' in v && (ro.phone || '') !== (r.phone || '')) {
+          syncChanges.push(`联系电话：${ro.phone || '-'} → ${r.phone || '-'}`);
+          ro.phone = r.phone || '';
+        }
+        if (syncChanges.length) {
+          ro.logs = [...(Array.isArray(ro.logs) ? ro.logs : []), { at: new Date().toISOString(), by: ctx.user.name, action: '客户资料同步', note: syncChanges.join('；') }];
           ro.version = (ro.version || 0) + 1;
           put('repairOrders', ro);
           syncCnt++;
         }
       }
-      if (syncCnt || skipCnt) audit(ctx, '客户改名同步维修工单', `${rec.name} → ${r.name}（更新 ${syncCnt} 单，跳过 ${skipCnt} 单）`);
-      r._repairSyncResult = { updated: syncCnt, skipped: skipCnt };
+      if (syncCnt || skipCnt) audit(ctx, '客户资料同步维修工单', `${r.name}（更新 ${syncCnt} 单，跳过 ${skipCnt} 单${skipDoneCnt ? `，其中已完工/已交付 ${skipDoneCnt} 单` : ''}）`);
+      r._repairSyncResult = { updated: syncCnt, skipped: skipCnt, skippedDone: skipDoneCnt };
     }
     if (init > 0) moveStock(ctx, r, init, '期初库存', '', '新建商品', { price: r.cost || 0, wh: pickWh(ctx.body.wh), batch: { no: '期初' } });
     audit(ctx, (rec ? '修改' : '新增') + E.name, r.name);

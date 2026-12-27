@@ -570,7 +570,8 @@ html.mobile .main,html.mobile .app.collapsed .main{margin-left:0}
 html.mobile .app.collapsed .sidebar{width:236px}
 html.mobile .content{padding:16px}
 html.mobile.native .content{padding-bottom:84px}
-html.mobile .tabs{width:100%;max-width:100%;box-sizing:border-box;-webkit-overflow-scrolling:touch}
+html.mobile .tabs{width:100%;max-width:100%;box-sizing:border-box;-webkit-overflow-scrolling:touch;flex-wrap:wrap;gap:5px;padding:5px}
+html.mobile .tabs .tab{padding:6px 10px;font-size:12.5px;min-height:36px;display:inline-flex;align-items:center;justify-content:center}
 html.mobile .topbar{padding:6px 12px;gap:6px 8px}
 html.mobile .dropdown{position:fixed;left:12px;right:12px;top:60px;width:auto;max-width:none}
 html.mobile .g2,html.mobile .g4,html.mobile .g5{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -584,8 +585,17 @@ html.mobile .modal,html.mobile .modal.sm,html.mobile .modal.lg,html.mobile .moda
 html.mobile .m-head{padding:12px 14px;flex:none}
 html.mobile .m-head h3{font-size:15px}
 html.mobile .m-body{flex:1 1 auto;max-height:none;overflow:auto;padding:12px;-webkit-overflow-scrolling:touch}
-html.mobile .m-foot{padding:10px 12px;flex:none;flex-wrap:wrap;gap:8px}
-html.mobile .m-foot .btn{height:36px}
+html.mobile .m-foot{padding:8px 10px;flex:none;flex-wrap:wrap;justify-content:flex-start;gap:6px;overflow-x:hidden;overflow-y:auto;max-height:36vh;-webkit-overflow-scrolling:touch;align-items:center}
+html.mobile .m-foot>span[style*="margin-right:auto"],html.mobile .m-foot>div[style*="margin-right:auto"]{flex:1 1 100%;width:100%;margin-right:0!important;display:flex;flex-wrap:wrap;gap:6px}
+html.mobile .m-foot .select,html.mobile .m-foot select{flex:1 1 120px;min-width:0;max-width:100%;min-height:44px;font-size:12.5px}
+html.mobile .m-foot .btn{height:36px;min-height:44px;flex:0 0 auto;white-space:nowrap}
+html.mobile .slip-preview:not(.is-preprint){padding:10px;font-size:12px;max-width:100%;box-sizing:border-box;overflow-x:auto;-webkit-overflow-scrolling:touch}
+html.mobile .slip-preview:not(.is-preprint) table{min-width:0;width:100%;table-layout:auto}
+html.mobile .slip-preview:not(.is-preprint) th,html.mobile .slip-preview:not(.is-preprint) td{padding:4px 3px;font-size:11.5px;word-break:break-word}
+html.mobile .slip-preview:not(.is-preprint) .s-title h1{font-size:1.15em}
+html.mobile .slip-preview:not(.is-preprint) .s-title h2{font-size:1.05em;letter-spacing:.15em;margin:2px 0 6px}
+html.mobile .slip-preview:not(.is-preprint) .s-logo-left,html.mobile .slip-preview:not(.is-preprint) .s-logo-right{padding:0 64px}
+html.mobile .slip-preview:not(.is-preprint) .s-meta{gap:2px 8px}
 html.mobile .form-grid{gap:10px}
 html.mobile .tbl.items th,html.mobile .tbl.items td{padding:6px 8px;font-size:12.5px}
 html.mobile .tbl.items input,html.mobile .tbl.items select{height:32px}
@@ -693,7 +703,8 @@ html.mobile-edition,html.mobile-edition body{max-width:100vw;overflow-x:clip}
  .kpi label{font-size:10.5px;line-height:1.2}
  .kpi .v{font-size:14px;margin:0;line-height:1.25}
  .kpi .trend{display:none}
- .tabs{margin-bottom:8px}
+ .tabs{width:100%;max-width:100%;box-sizing:border-box;flex-wrap:wrap;gap:5px;padding:5px;margin-bottom:8px;overflow-x:visible}
+ .tabs .tab{padding:6px 10px;font-size:12.5px;min-height:36px;display:inline-flex;align-items:center;justify-content:center}
  .ux-order-tools{flex-wrap:nowrap;overflow-x:auto;padding:4px 0 6px;gap:6px;-webkit-overflow-scrolling:touch}
  .ux-order-tools .btn{min-height:36px;padding:0 12px;font-size:12.5px;flex:none;white-space:nowrap}
  .toolbar{padding:8px 10px;gap:6px}
@@ -717,8 +728,17 @@ html.mobile-edition,html.mobile-edition body{max-width:100vw;overflow-x:clip}
  .ux-draft-bar #uxDraftStatus{display:flex;align-items:center;flex-wrap:wrap;gap:6px;width:100%;white-space:normal;word-break:break-word;max-width:100%}
  .ux-draft-bar #uxDraftStatus.draft-err{color:var(--red);font-weight:600}
  .ux-draft-bar #uxDraftRetryBtn{min-width:44px;min-height:44px;padding:0 14px;display:inline-flex;align-items:center;justify-content:center;flex:none}
- .modal .m-foot{flex-wrap:nowrap!important;justify-content:flex-start!important;gap:5px;overflow-x:auto!important;padding:8px 10px;-webkit-overflow-scrolling:touch;align-items:center}
+ .modal .m-foot{flex-wrap:wrap!important;justify-content:flex-start!important;gap:6px;overflow-x:hidden!important;overflow-y:auto;max-height:36vh;padding:8px 10px;-webkit-overflow-scrolling:touch;align-items:center}
+ .modal .m-foot>span[style*="margin-right:auto"],.modal .m-foot>div[style*="margin-right:auto"]{flex:1 1 100%;width:100%;margin-right:0!important;display:flex;flex-wrap:wrap;gap:6px}
+ .modal .m-foot .select,.modal .m-foot select{flex:1 1 120px;min-width:0;max-width:100%;min-height:44px;font-size:12.5px}
  .modal .m-foot .btn{flex:0 0 auto!important;min-width:44px;padding:0 12px;min-height:44px;font-size:12.5px;white-space:nowrap}
+ .slip-preview:not(.is-preprint){padding:10px;font-size:12px;max-width:100%;box-sizing:border-box;overflow-x:auto;-webkit-overflow-scrolling:touch}
+ .slip-preview:not(.is-preprint) table{min-width:0;width:100%;table-layout:auto}
+ .slip-preview:not(.is-preprint) th,.slip-preview:not(.is-preprint) td{padding:4px 3px;font-size:11.5px;word-break:break-word}
+ .slip-preview:not(.is-preprint) .s-title h1{font-size:1.15em}
+ .slip-preview:not(.is-preprint) .s-title h2{font-size:1.05em;letter-spacing:.15em;margin:2px 0 6px}
+ .slip-preview:not(.is-preprint) .s-logo-left,.slip-preview:not(.is-preprint) .s-logo-right{padding:0 64px}
+ .slip-preview:not(.is-preprint) .s-meta{gap:2px 8px}
  .modal .m-body .tbl.items{min-width:0!important;width:100%;display:block}
  .modal .tbl.items thead{display:none}.modal .tbl.items tbody{display:block}
  .modal .tbl.items tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border:1px solid var(--border);border-radius:8px;margin-bottom:8px;padding:8px;gap:6px}
@@ -833,7 +853,7 @@ html.mobile-edition .mob-hub-btn svg.i{width:19px;height:19px;color:var(--mob-te
  #view:has(.ux-order-tools)>.card{flex:1 0 100%;min-width:0;margin:0;order:4}
  .ux-order-tools{margin:1px 0;gap:4px;flex-wrap:nowrap;overflow-x:auto;padding:0;-webkit-overflow-scrolling:touch}
  .ux-order-tools .btn{min-height:44px;min-width:44px;padding:0 10px;font-size:12px;white-space:nowrap;flex:none;display:inline-flex;align-items:center;justify-content:center}
- .tabs{margin-bottom:2px;padding:2px;gap:2px}
+ .tabs{flex-wrap:nowrap;overflow-x:auto;margin-bottom:2px;padding:2px;gap:2px}
  .tabs .tab{min-height:44px;min-width:44px;padding:0 10px;font-size:12px;display:inline-flex;align-items:center;justify-content:center}
  .toolbar{padding:2px 6px;gap:4px;flex-direction:row!important;flex-wrap:nowrap!important;overflow-x:auto;align-items:center!important;-webkit-overflow-scrolling:touch}
  .toolbar .tb-left,.toolbar .tb-right{flex:0 0 auto!important;flex-wrap:nowrap!important;flex-shrink:0;gap:4px;width:auto!important;margin:0!important;align-items:center}
@@ -2910,7 +2930,11 @@ async function editEntity(type, id) {
     if (si >= 0) fields.splice(si, 1);
   } else if (type === 'products' && !rec && multiWh()) fields.splice(fields.findIndex(f => f.n === 'stock') + 1, 0, {n:'wh', l:'期初库存放在', type:'select', opts:whs().map(w => [w.id, w.name])});
   if (type === 'customers' && rec) {
-    fields.push({ n: 'syncOpenRepairs', l: '客户改名同步到维修工单', type: 'select', opts: [['', '不同步（保留工单历史快照）'], ['1', '同步更新未结案维修工单的客户名称']] });
+    const repairSyncOpts = [['', '不同步（保留工单历史快照）'], ['open', '同步更新未结案维修工单的客户名称与电话']];
+    if (isAdmin() || can('inv.approve') || can('settings')) {
+      repairSyncOpts.push(['all', '同步更新全部维修工单（含已完工/已交付，需审核留痕）']);
+    }
+    fields.push({ n: 'syncOpenRepairs', l: '客户改名/改电话同步到维修工单', type: 'select', opts: repairSyncOpts });
   }
   if (type === 'customers' && (db.suppliers || []).length) {
     fields.push({ n: 'linkedSupplierId', l: '客商合一：关联对应供应商（合并对账参考）', type: 'select', opts: [['', '不关联（独立客户）'], ...(db.suppliers || []).map(s => [s.id, s.name])] });
@@ -2950,7 +2974,32 @@ async function editEntity(type, id) {
     if (type === 'products' && rec && rec.batch && !v.batch && batchesOf(rec.id).length) {
       return new Promise(ok => confirmBox('关闭后会清除该商品现有的批次记录（库存数量不变），之后重新开启会把当时的库存记为「期初」批次。确定关闭？', () => ok(mutate('PUT', '/api/products/' + rec.id, v, '已更新商品')), {title:'关闭批次管理'}));
     }
-    const msg = rec ? '已更新' + cfg.title : type === 'products' ? r => '已新增商品 · 编码 ' + r.sku : '已新增' + cfg.title;
+    let wantRepairSync = false;
+    if (type === 'customers' && rec) {
+      const sm = v.syncOpenRepairs;
+      if (sm === 'all') {
+        wantRepairSync = true;
+        v.syncOpenRepairs = true;
+        v.syncDoneRepairs = true;
+        v.approvedSyncDone = true;
+      } else if (sm) {
+        wantRepairSync = true;
+        v.syncOpenRepairs = true;
+      } else {
+        delete v.syncOpenRepairs;
+      }
+    }
+    const msg = rec ? (type === 'customers' && wantRepairSync ? r => {
+      const sr = r && r._repairSyncResult;
+      if (!sr) return '已更新' + cfg.title;
+      const parts = [];
+      if (sr.updated) parts.push(`同步维修工单 ${sr.updated} 单`);
+      else parts.push('未结案维修工单无变化');
+      if (sr.skippedDone) parts.push(`另有 ${sr.skippedDone} 单已完工/已交付未同步`);
+      const otherSkip = Math.max(0, (sr.skipped || 0) - (sr.skippedDone || 0));
+      if (otherSkip) parts.push(`跳过其他门店/无权 ${otherSkip} 单`);
+      return `已更新${cfg.title}（${parts.join('，')}）`;
+    } : '已更新' + cfg.title) : type === 'products' ? r => '已新增商品 · 编码 ' + r.sku : '已新增' + cfg.title;
     const r = await mutate(rec ? 'PUT' : 'POST', '/api/' + type + (rec ? '/' + rec.id : ''), v, msg);
     if (r && v.account && v.account.newRole) { try { ROLES = await api('GET', '/api/roles'); } catch (e) {} }
     if (type === 'products' && !rec && r && r.id && can('prod.edit')) imgView(r.id);
@@ -23308,6 +23357,9 @@ function render() {
   syncScanFab();
   globalThis.XerpI18n?.translateRoot();
   $('#app').classList.remove('open');
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => document.querySelectorAll('.tabs .tab.on').forEach(el => el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })));
+  }
 }
 async function pluginTokenModal(newTokenInfo = null) {
   let list = [];
