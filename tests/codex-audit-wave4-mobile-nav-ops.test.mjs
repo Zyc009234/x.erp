@@ -55,7 +55,7 @@ test('Wave 4 — 2/4 I06–I08: scan order-first routing, modal scan-fab gating,
   assert.ok(html.includes('const ordMatch = [[\'sales\', \'sales\']'), 'scanResult must check authorized orders first');
   assert.ok(html.includes('const isGenuineAgriQr ='), 'scanResult must guard agri QR parsing');
   const fabFn = extractFn('syncScanFab');
-  assert.ok(fabFn.includes("modalHasScan = maskOpen && !!m && !!m.querySelector('input.item-in"), 'syncScanFab must check scan-capable input inside modal');
+  assert.ok(fabFn.includes("modalHasScan = maskOpen && !!m && !!m.querySelector?.('input.item-in") || fabFn.includes("modalHasScan = maskOpen && !!m && !!m.querySelector('input.item-in"), 'syncScanFab must check scan-capable input inside modal');
   assert.ok(fabFn.includes('_calcMobKbOpen()'), 'syncScanFab must use orientation-aware _calcMobKbOpen');
   const kbFn = extractFn('_calcMobKbOpen');
   assert.ok(kbFn.includes("oriKey !== _mobOriKey"), 'must rebuild baseline height on orientation change');

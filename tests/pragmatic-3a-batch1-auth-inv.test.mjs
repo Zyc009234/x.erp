@@ -429,7 +429,7 @@ test('Pragmatic 3A Batch 1 - M07: edit invoice retries failed attachments withou
   assert.equal(closed, false, 'M07: modal must stay open after attachment failure');
   assert.equal(pendingInvFiles.length, 1, 'M07: failed file must remain queued');
   assert.equal(x.version, 2, 'M07: x.version must update to server version 2');
-  assert.ok(hintEl.textContent.includes('不会重复新建或报版本冲突'));
+  assert.ok(hintEl.textContent.includes('不会改写主票或变更关联'));
 
   // 2nd click (unchanged body): MUST skip PUT completely (no 409!) and retry only failed attachment
   await ctx.__doSubmitInv(baseBody, []);
@@ -438,11 +438,11 @@ test('Pragmatic 3A Batch 1 - M07: edit invoice retries failed attachments withou
   assert.equal(closed, true, 'M07: modal must close after retry succeeds');
   assert.equal(pendingInvFiles.length, 0);
 
-  // Edge case: user changes note after attachment failure -> sends PUT with refreshed version 2 (not stale 1)
+  // Dot 1/4 I03: once main invoice save succeeded, retry stays strictly file-only (never sends PUT even if caller passes mutated body)
   pendingInvFiles.push({ name: 'fapiao2.png', data: 'data:image/png;base64,BB==' });
   failFirstFile = false;
   await ctx.__doSubmitInv({ ...baseBody, version: 1, note: 'edited-after-fail' }, []);
   const putCalls = calls.filter(c => c.method === 'PUT');
-  assert.equal(putCalls.length, 2, 'M07: edited body must issue PUT');
-  assert.equal(putCalls[1].body.version, 2, 'M07: edited PUT must use refreshed version 2 (never stale 1)');
+  assert.equal(putCalls.length, 1, '1/4 I03: once main invoice saved, subsequent retry must stay strictly file-only');
+  assert.equal(calls.filter(c => c.method === 'POST').length, 3, '1/4 I03: queued attachment still uploads');
 });

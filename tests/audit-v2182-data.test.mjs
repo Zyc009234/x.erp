@@ -43,7 +43,8 @@ test('P2-25 invoice party and direction must match its order; mismatches leave n
  assert.equal((await h.admin('POST','/api/invoices',{...body,partyId:'',partyName:a.name})).status,400);
  const good=await h.ok('POST','/api/invoices',{...body,partyId:b.id});assert.equal(good.partyId,b.id);
  assert.equal((await h.admin('POST','/api/invoices',{...body,dir:'in',partyId:s.id})).status,400);
- const inferred=await h.ok('POST','/api/invoices',{...body,partyId:'',partyName:b.name});assert.equal(inferred.partyId,b.id);
+ const o2=await h.ok('POST','/api/orders/sales',{partyId:b.id,date:day(),items:[{productId:p.id,qty:1,price:10}]});
+ const inferred=await h.ok('POST','/api/invoices',{...body,orderId:o2.id,partyId:'',partyName:b.name});assert.equal(inferred.partyId,b.id);
 });
 
 test('P2-24 generated effective contracts cannot return to draft and require an explicit new revision',async t=>{

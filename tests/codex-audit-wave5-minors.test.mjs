@@ -66,7 +66,7 @@ test('Wave 5 — 3/4 G04–G07 & 1/4 G05: semantic data-col-key mobile cards, to
   assert.ok(html.includes('.ux-mobile-list td[data-col-key="items"],.ux-mobile-list td[data-col-key="dueDate"]'), 'mobile card hide CSS must use stable data-col-key');
   assert.ok(!html.includes('.ux-mobile-list td[data-label="商品"],.ux-mobile-list td[data-label="到期日"]'), 'old Chinese data-label hide rule must be replaced');
   assert.ok(html.includes('@media screen and (max-height:460px) and (orientation:landscape)'), 'landscape compact CSS must exist');
-  assert.ok(html.includes('.toolbar .tb-right .btn{min-height:36px;'), 'mobile touch targets must be enlarged');
+  assert.ok(html.includes('.toolbar .tb-right .btn{min-height:44px;'), 'mobile touch targets must be enlarged');
   assert.ok(html.includes("${(kind === 'sales' || kind === 'purchase') ? `<details class=\"order-fold\" id=\"oFoldLogistics\""), 'return orders must omit empty oFoldLogistics');
   assert.ok(html.includes("if (pfFold) { pfFold.open = true;"), 'missing approver validation must open parent fold');
   assert.ok(html.includes('统计口径：本月 / 全期汇总，不随下方列表筛选变化'), 'order KPI scope label must exist');

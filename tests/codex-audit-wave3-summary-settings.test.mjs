@@ -72,7 +72,7 @@ test('Wave 3 — 4/4 B05: all settings cards explicitly declare data-set-scope a
 
 test('Wave 3 — 1/4 I04–I06 & 1/4 G04: dirty snapshot preservation, same-hash guard, approval/print dirty tracking, confirmBox cancelText', () => {
   const mutateIdx = html.indexOf('async function mutate(');
-  const mutateSlice = html.slice(mutateIdx, mutateIdx + 1200);
+  const mutateSlice = html.slice(mutateIdx, mutateIdx + 2000);
   assert.ok(mutateSlice.includes('captureDirtySettingsSnapshot(path)'), 'mutate must capture other dirty cards');
   assert.ok(mutateSlice.includes('restoreDirtySettingsSnapshot(_otherDirty)'), 'mutate must restore other dirty cards');
 
@@ -86,7 +86,7 @@ test('Wave 3 — 1/4 I04–I06 & 1/4 G04: dirty snapshot preservation, same-hash
   const helperFn = extractFn('uxRenderHelpers');
   assert.ok(helperFn.includes("ui.setTab==='approval'||ui.setTab==='print'"), 'approval and print tabs must track dirty state');
   assert.ok(!helperFn.includes("setTimeout(()=>{card.dataset.dirty='';},400)"), 'must not blindly clear dirty after click timeout');
-  assert.ok(html.includes("const _efCard = box.closest?.('.card'); if (_efCard) _efCard.dataset.dirty = '';"), 'expFlow must clear dirty only after save resolves');
+  assert.ok(html.includes("if (efCard) efCard.dataset.dirty = '';") || html.includes("const _efCard = box.closest?.('.card'); if (_efCard) _efCard.dataset.dirty = '';"), 'expFlow must clear dirty only after save resolves');
 
   const confirmFn = extractFn('confirmBox');
   assert.ok(confirmFn.includes("cancelText = '取消'"), 'confirmBox must accept cancelText');
@@ -103,7 +103,7 @@ test('Wave 3 — 4/4 I09: navRolePreset refreshes desktop nav only without wipin
 test('Wave 3 — 3/4 I07 & 3/4 I08: uxEnhanceMobileToolbars strictly uses <=560px, unwraps on resize, and skips period bars', () => {
   const fn = extractFn('uxEnhanceMobileToolbars');
   assert.ok(!fn.includes("classList.contains('mobile')"), 'must not trigger mobile drawer solely from .mobile class');
-  assert.ok(fn.includes('window.innerWidth <= 560'), 'must use <=560px breakpoint');
+  assert.ok(fn.includes('vw <= 560') || fn.includes('window.innerWidth <= 560'), 'must use <=560px breakpoint');
   assert.ok(fn.includes("left.querySelector('[data-filter],[data-ux-date],.ux-date-lbl,.ux-date-preset')"), 'must only collapse declared list filter controls');
   assert.ok(fn.includes("left.classList.remove('has-mob-drawer')"), 'must unwrap drawers when resized >560px');
 
