@@ -62,14 +62,15 @@ test('Dot W4 — 4/4 B01: pre-refund DELETE requires full confirmation snapshot 
 test('Dot W4 — 4/4 B04: pageFinance money() respects explicit currency arg (no shadowing)', () => {
   const fnIdx = html.indexOf('function pageFinance() {');
   const slice = html.slice(fnIdx, fnIdx + 260);
-  assert.ok(slice.includes('const _gMoney = globalThis.money || money;'), 'must preserve global 2-arg money');
+  assert.ok(slice.includes('const _gMoney = typeof _rootMoney === \'function\' ? _rootMoney : globalThis.money;'), 'must preserve global 2-arg money without TDZ');
   assert.ok(slice.includes('const money = (v, cur) => (cur ? _gMoney(v, cur) : _finTabMoney(v));'), 'local money must pass explicit cur to global formatter');
 
-  // Functional check
+  // Functional check simulating real browser top-level const (globalThis.money is undefined, _rootMoney is defined)
   const ctx = vm.createContext({
     ui: { finTab: 'inv' },
     currencyMoney: () => v => `¥${Number(v).toFixed(2)}`,
-    globalThis: { money: (v, cur) => `${cur === 'PHP' ? '₱' : '¥'}${Number(v).toFixed(2)}` },
+    _rootMoney: (v, cur) => `${cur === 'PHP' ? '₱' : '¥'}${Number(v).toFixed(2)}`,
+    globalThis: {},
   });
   vm.runInContext(`${slice.split('\n').slice(1, 4).join('\n')}; res=[money(100,'CNY'), money(80,'PHP'), money(50)];`, ctx);
   assert.deepEqual(Array.from(ctx.res), ['¥100.00', '₱80.00', '¥50.00']);

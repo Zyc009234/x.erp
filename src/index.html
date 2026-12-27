@@ -660,6 +660,17 @@ html.mobile .spec-sub{display:block;margin-top:2px}
 .inv-subtab{padding:6px 12px;border-radius:8px;font-size:13px;border:1px solid var(--border);background:var(--panel2);color:var(--muted);cursor:pointer;font-weight:500}
 .inv-subtab.on{background:var(--primary);color:#fff;border-color:var(--primary)}
 @media print{.ov-pane.ov-hidden{display:block!important}.ov-tabs,.ov-status-bar{display:none!important}}
+.o-mob-total-bar,.ux-draft-bar:empty{display:none}
+.ux-draft-bar{padding:6px 22px;border-top:1px solid var(--border);background:var(--panel2);font-size:12px}
+.ux-draft-bar #uxDraftStatus{display:flex;align-items:center;flex-wrap:wrap;gap:6px;width:100%}
+.ux-draft-bar #uxDraftStatus.draft-err{color:var(--red);font-weight:600}
+.tbl.list-tbl td[data-col-key="status"]{min-width:84px}
+@media screen and (max-width:1360px) and (min-width:561px){
+ .tbl.list-tbl th,.tbl.list-tbl td{padding:6px 5px;font-size:12.5px}
+ .tbl.list-tbl .ops{gap:2px}
+ .tbl.list-tbl .tbtn{padding:2px 6px;font-size:12px}
+}
+html.mobile-edition,html.mobile-edition body{max-width:100vw;overflow-x:clip}
 @media screen and (max-width:560px){.ov-status-bar{grid-template-columns:1fr;gap:5px}}
 @media screen and (max-width:560px){
  .topbar{min-width:0;flex-wrap:nowrap;height:46px;min-height:46px;padding:4px 10px;gap:6px}
@@ -740,34 +751,6 @@ html.mobile .spec-sub{display:block;margin-top:2px}
  .order-fold>summary{padding:8px 10px;font-size:12.5px}
  .order-fold-body{padding:0 10px 10px}
 }
-@media screen and (max-height:460px) and (orientation:landscape){
- .topbar{height:34px;min-height:34px;padding:2px 10px}
- html.mobile-edition{--mob-tabbar-h:42px}
- html.mobile-edition #mobTopbar{min-height:34px;height:34px;padding:2px 8px}
- html.mobile-edition .mob-top-btn{height:30px;min-width:38px;font-size:9px}
- html.mobile-edition .mob-search-wrap{height:28px}
- html.mobile-edition #mobTabbar{min-height:42px;padding:2px 4px}
- html.mobile-edition .mob-tab{padding:2px;font-size:10px;gap:1px}
- html.mobile-edition .mob-tab svg.i{width:17px;height:17px}
- .content{padding:4px 8px}
- html.mobile-edition .content{padding:4px 8px calc(var(--mob-tabbar-h) + 8px)}
- .page-head{margin-bottom:2px;gap:4px;min-height:0}.page-head h1{font-size:14px;line-height:1.15}.page-head p{display:none}
- .ux-order-kpis,.ux-kpi-scope-note{display:none!important}
- .ux-order-tools{margin:2px 0;gap:4px;flex-wrap:nowrap;overflow-x:auto;padding-bottom:1px}
- .ux-order-tools .btn{height:26px;min-height:26px;padding:0 8px;font-size:11.5px;white-space:nowrap;flex:none}
- .tabs{margin-bottom:2px;padding:3px}.tabs .tab{padding:3px 9px;font-size:12px}
- .toolbar{padding:3px 8px;gap:4px}
- .toolbar .tb-left .search,.toolbar .tb-left .select,.toolbar .tb-right .btn,.mob-filter-btn{height:28px;min-height:28px;font-size:12px}
- .tbl.list-tbl th,.tbl.list-tbl td{padding:4px 6px;font-size:12px}
- .ux-mobile-list tr{padding:4px 8px}
- .ux-mobile-list .tbtn,.ux-mobile-list .ops-more>summary.tbtn{min-height:28px;padding:2px 8px}
-}
-.o-mob-total-bar,.ux-draft-bar:empty{display:none}
-.ux-draft-bar{padding:6px 22px;border-top:1px solid var(--border);background:var(--panel2);font-size:12px}
-.ux-draft-bar #uxDraftStatus{display:flex;align-items:center;flex-wrap:wrap;gap:6px;width:100%}
-.ux-draft-bar #uxDraftStatus.draft-err{color:var(--red);font-weight:600}
-.tbl.list-tbl td[data-col-key="status"]{min-width:108px}
-html.mobile-edition,html.mobile-edition body{max-width:100vw;overflow-x:clip}
 /* ================= x.erp 移动版（第一期：独立壳专属，仅 html.mobile-edition 生效） ================= */
 #mobTopbar,#mobTabbar{display:none}
 html.mobile-edition{--mob-teal:#0d9488;--mob-teal-2:#14b8a6;--mob-tabbar-h:58px}
@@ -820,6 +803,33 @@ html.mobile-edition .mob-hub-btn svg.i{width:19px;height:19px;color:var(--mob-te
   html.mobile-edition .mob-tile-nm{font-size:12px}
   html.mobile-edition .mob-top-btn{min-width:38px}
 }
+@media screen and (max-height:460px) and (orientation:landscape){
+ .topbar{height:34px;min-height:34px;padding:2px 10px}
+ html.mobile-edition{--mob-tabbar-h:42px}
+ html.mobile-edition #mobTopbar{min-height:34px;height:34px;padding:2px 8px}
+ html.mobile-edition .mob-top-btn{height:30px;min-width:38px;font-size:9px}
+ html.mobile-edition .mob-search-wrap{height:28px}
+ html.mobile-edition #mobTabbar{min-height:42px;height:42px;padding:2px 4px}
+ html.mobile-edition .mob-tab{padding:2px;font-size:10px;gap:1px}
+ html.mobile-edition .mob-tab svg.i{width:17px;height:17px}
+ .content{padding:4px 8px}
+ html.mobile-edition .content{padding:4px 8px calc(var(--mob-tabbar-h) + 8px)}
+ .page-head{margin-bottom:2px;gap:4px;min-height:0}.page-head h1{font-size:14px;line-height:1.15}.page-head p{display:none}
+ .ux-order-kpis,.ux-kpi-scope-note{display:none!important}
+ .ux-order-tools{margin:2px 0;gap:4px;flex-wrap:nowrap;overflow-x:auto;padding-bottom:1px}
+ .ux-order-tools .btn{height:26px;min-height:26px;padding:0 8px;font-size:11.5px;white-space:nowrap;flex:none}
+ .tabs{margin-bottom:2px;padding:3px}.tabs .tab{padding:3px 9px;font-size:12px}
+ .toolbar{padding:3px 8px;gap:4px}
+ .toolbar .tb-left .search,.toolbar .tb-left .select,.toolbar .tb-right .btn,.mob-filter-btn{height:28px;min-height:28px;font-size:12px}
+ .tbl.list-tbl th,.tbl.list-tbl td{padding:4px 5px;font-size:11.5px}
+ .tbl.list-tbl th.col-ops,.tbl.list-tbl td.col-ops{min-width:116px}
+ .tbl.list-tbl th[data-col-key="items"],.tbl.list-tbl td[data-col-key="items"],
+ .tbl.list-tbl th[data-col-key="unpaid"],.tbl.list-tbl td[data-col-key="unpaid"],
+ .tbl.list-tbl th[data-col-key="date"],.tbl.list-tbl td[data-col-key="date"]{display:none}
+ .ux-mobile-list tr{padding:4px 8px}
+ .ux-mobile-list .tbtn,.ux-mobile-list .ops-more>summary.tbtn{min-height:28px;padding:2px 8px}
+}
+/* ================= end landscape overrides ================= */
 </style>
 </head>
 <body>
@@ -911,6 +921,7 @@ function convertCurrency(amount,from,to,digits=2,fallbackRate=0) {
   return (+amount<0?-1:1)*converted/scale;
 }
 const money = (n,code='CNY') => {const v=+n||0,c=CURRENCIES[code]||CURRENCIES.CNY;return (v<0?'-':'')+c[1]+Math.abs(v).toLocaleString(c[2],{minimumFractionDigits:2,maximumFractionDigits:2});};
+const _rootMoney = money;
 const moneyK = (n,code='CNY') => {const v=+n||0;return Math.abs(v)>=10000?(v<0?'-':'')+(CURRENCIES[code]||CURRENCIES.CNY)[1]+(Math.abs(v)/10000).toFixed(2)+'万':money(v,code);};
 const currencyMoney = (kind,o) => n => money(n,currencyFor(kind,o));
 const currencyMoneyK = kind => n => moneyK(n,currencyFor(kind));
@@ -1300,6 +1311,7 @@ async function mutate(method, path, body, msg, onError) {
         _pendingApprovalDraft.expFlow = _efBox._captureDraft();
       }
     }
+    if (_otherDirty) { _pendingDirtySettingsSnap = _otherDirty; }
     await reload(); closeModal();
     if (msg) toast(typeof msg === 'function' ? msg(r) : msg);
     render();
@@ -2292,7 +2304,7 @@ function renderList(key) {
   const pageIds = bulk ? rows.map(rowId).filter(Boolean) : [];
   if (bulk && st.sel.size) {const visible=new Set(data.map(rowId));for(const id of st.sel)if(!visible.has(id))st.sel.delete(id);}
   const isOps = c => !!(c && (c.key === 'ops' || c.t === '操作'));
-  const head = (bulk ? '<th style="width:36px"><input type="checkbox" data-bulk-all="1" aria-label="全选本页"></th>' : '') + visCols.map((c, i) => `<th class="${c.cls || ''} ${isOps(c) ? 'col-ops' : ''} ${c.s ? 'sortable' : ''}" ${c.s ? `data-act="sort" data-id="${key}|${i}"` : ''}>${c.th || c.t}${st.sort && st.sort.i === i ? (st.sort.dir > 0 ? ' ↑' : ' ↓') : ''}</th>`).join('');
+  const head = (bulk ? '<th style="width:36px"><input type="checkbox" data-bulk-all="1" aria-label="全选本页"></th>' : '') + visCols.map((c, i) => `<th data-col-key="${esc(typeof listColSemanticKey==='function'?listColSemanticKey(c):(c&&c.key?c.key:''))}" class="${c.cls || ''} ${isOps(c) ? 'col-ops' : ''} ${c.s ? 'sortable' : ''}" ${c.s ? `data-act="sort" data-id="${key}|${i}"` : ''}>${c.th || c.t}${st.sort && st.sort.i === i ? (st.sort.dir > 0 ? ' ↑' : ' ↓') : ''}</th>`).join('');
   const body = rows.length ? rows.map(r => `<tr>${bulk ? `<td><input type="checkbox" data-bulk-row="1" data-id="${esc(rowId(r))}" ${st.sel.has(rowId(r)) ? 'checked' : ''} aria-label="选择本行"></td>` : ''}${(() => { const _noIdx = visCols.findIndex(x => /单号|编号|订单号|报价单号/.test(x.t || '')); const _clipIdx = _noIdx >= 0 ? _noIdx : 0; return visCols.map((c, ci) => `<td data-label="${esc(c.t)}" data-col-key="${esc(typeof listColSemanticKey==='function'?listColSemanticKey(c):(c&&c.key?c.key:({'单号':'docNo','名称':'name','客户':'party','供应商':'party','日期':'date','商品':'items','金额':'amount','未结金额':'unpaid','到期日':'dueDate','预计到货':'eta','收款进度':'payProg','付款进度':'payProg','退款进度':'payProg','折扣 / 整单优惠':'discount','运费':'freight','备注':'remark','状态':'status','操作':'ops'}[String(c&&c.t||'').trim()]||'')))}" class="${c.cls || ''} ${isOps(c) ? 'col-ops' : ''}">${c.r(r)}${ci === _clipIdx && cfg._fileCol && typeof agClipBtn === 'function' ? agClipBtn(cfg._fileCol, r) : ''}</td>`).join(''); })()}</tr>`).join('')
     : `<tr><td colspan="${visCols.length + (bulk ? 1 : 0)}"><div class="empty">${emptySvg}<p>${cfg.empty || '暂无数据'}</p></div></td></tr>`;
   let btns = ''; const s0 = Math.max(1, Math.min(st.page - 2, pages - 4)), e0 = Math.min(pages, s0 + 4);
@@ -18060,7 +18072,7 @@ function pageEngJobs() {
 
 /* ================= 页面：财务 ================= */
 function pageFinance() {
-  const _gMoney = globalThis.money || money;
+  const _gMoney = typeof _rootMoney === 'function' ? _rootMoney : globalThis.money;
   const _finTabMoney = currencyMoney(ui.finTab==='recv'?'sales':'purchase');
   const money = (v, cur) => (cur ? _gMoney(v, cur) : _finTabMoney(v));
   if (!ui.finTab) ui.finTab = 'flow';
@@ -23134,6 +23146,7 @@ function captureDirtySettingsSnapshot(savedPath) {
   });
   return snap.length ? snap : null;
 }
+let _pendingDirtySettingsSnap = null;
 function restoreDirtySettingsSnapshot(snap) {
   if (!snap || !snap.length) return;
   snap.forEach(({ title, fields }) => {
@@ -23170,6 +23183,11 @@ function uxSettingsSections(){
   const searchEl=nav.querySelector?.('#uxSettingsSearch');
   if(searchEl)searchEl.oninput=e=>{const q=String(e.target.value||'').trim().toLowerCase();entries.forEach(({card,details,title,body,button})=>{const hay=(title+' '+(body.textContent||'')).toLowerCase();const ok=!q||hay.includes(q);card.hidden=!ok;button.hidden=!ok;if(q&&ok)details.open=true;});};
   if(isAdmin()){const setup=document.createElement('button');setup.className='btn primary';setup.textContent='业务开通向导';setup.onclick=uxSetupWizard;nav.prepend(setup);}
+  if (typeof _pendingDirtySettingsSnap !== 'undefined' && _pendingDirtySettingsSnap) {
+    const _snap = _pendingDirtySettingsSnap;
+    _pendingDirtySettingsSnap = null;
+    restoreDirtySettingsSnapshot(_snap);
+  }
 }
 function uxSetupWizard(){
   if (typeof ME !== 'undefined' && ME?.mustChangePwd) return;
@@ -24198,7 +24216,7 @@ const A = {
   rptExport: () => ui.rptPersonal
     ? exportCSV('个人月度业绩报表', ['月份', '订单数', '销售额', '退货额', '净销售额', '已收款', '待收款'], ui.rptStats.map(s => [s.mk, s.count, s.sales.toFixed(2), s.ret.toFixed(2), s.netSales.toFixed(2), s.recv.toFixed(2), s.unpaid.toFixed(2)]))
     : exportCSV('月度经营报表', ['月份', '订单数', '销售额', '销售成本', '毛利', '毛利率%', '采购额', '运营费用', '净利润'], ui.rptStats.map(s => [s.mk, s.count, s.sales.toFixed(2), s.cost.toFixed(2), s.gp.toFixed(2), s.rate.toFixed(1), s.purchase.toFixed(2), s.exp.toFixed(2), s.net.toFixed(2)])),
-  savePrefs: async () => { const _otherDirty = current() === 'settings' && ui.setTab === 'general' ? captureDirtySettingsSnapshot('/api/prefs') : null; try { await setInterfaceLanguage($('#sLanguage').value); } catch(e) { return toast(e.message,'error'); } db.settings.theme = $('#sTheme').value; prefs.side = $('#sSide').value; db.settings.pageSize = +$('#sPs').value; savePrefs(); applyTheme(); toast('偏好已保存'); render(); if (_otherDirty) restoreDirtySettingsSnapshot(_otherDirty); },
+  savePrefs: async () => { const _otherDirty = current() === 'settings' && ui.setTab === 'general' ? captureDirtySettingsSnapshot('/api/prefs') : null; try { await setInterfaceLanguage($('#sLanguage').value); } catch(e) { return toast(e.message,'error'); } db.settings.theme = $('#sTheme').value; prefs.side = $('#sSide').value; db.settings.pageSize = +$('#sPs').value; savePrefs(); applyTheme(); toast('偏好已保存'); if (_otherDirty) _pendingDirtySettingsSnap = _otherDirty; render(); if (_otherDirty) restoreDirtySettingsSnapshot(_otherDirty); },
   saveStats: on => mutate('PUT', '/api/settings', {stats:on}, on ? '已开启匿名使用统计' : '已关闭匿名使用统计'),
   saveApprove: () => mutate('PUT', '/api/settings', {docApprove:{in:$('#apIn').checked, out:$('#apOut').checked}, orderApprove:{purchase:!!($('#apPurchase') && $('#apPurchase').checked), sales:!!($('#apSales') && $('#apSales').checked)}, salesApproval:!!($('#apSales') && $('#apSales').checked)}, '审核设置已保存'),
   saveDefaultUnit: () => mutate('PUT', '/api/settings', {defaultUnit:($('#sDefaultUnit').value || '').trim() || '个'}, '商品默认单位已保存'),

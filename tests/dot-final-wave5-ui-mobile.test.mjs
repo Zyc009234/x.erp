@@ -38,7 +38,7 @@ test('1/4 I04: restoreDirtySettingsSnapshot updates #uxSettingsDirty accurately 
   assert.equal(syncedArg, true);
   assert.equal(dirtyBadge.textContent, '1 组设置未保存');
 
-  assert.match(html, /savePrefs:[\s\S]{0,200}captureDirtySettingsSnapshot\('\/api\/prefs'\)[\s\S]{0,300}restoreDirtySettingsSnapshot\(_otherDirty\)/);
+  assert.match(html, /savePrefs:[\s\S]{0,200}captureDirtySettingsSnapshot\('\/api\/prefs'\)[\s\S]{0,420}restoreDirtySettingsSnapshot\(_otherDirty\)/);
 });
 
 test('1/4 I06: print template switch guards dirty state and approval editors track/preserve sibling drafts', () => {
@@ -54,10 +54,10 @@ test('1/4 I06: print template switch guards dirty state and approval editors tra
 
 test('1/4 I10, 1/4 N04, 1/4 G05: order progress defaultHidden, landscape scoped KPI hide keeping .ux-order-tools, compact chrome', () => {
   assert.match(html, /\{t:C\.payWord \+ '进度',\s*defaultHidden:true/);
-  assert.match(html, /\.tbl\.list-tbl td\[data-col-key="status"\]\{min-width:108px\}/);
+  assert.match(html, /\.tbl\.list-tbl td\[data-col-key="status"\]\{min-width:84px\}/);
   const landscapeIdx = html.indexOf('@media screen and (max-height:460px) and (orientation:landscape)');
   assert.ok(landscapeIdx > 0);
-  const landscapeBlock = html.slice(landscapeIdx, html.indexOf('/* ================= x.erp 移动版', landscapeIdx));
+  const landscapeBlock = html.slice(landscapeIdx, html.indexOf('/* ================= end landscape overrides', landscapeIdx));
   assert.match(landscapeBlock, /\.ux-order-kpis,\.ux-kpi-scope-note\{display:none!important\}/);
   assert.doesNotMatch(landscapeBlock, /\.grid\.g4,\.grid\.g5/);
   assert.doesNotMatch(landscapeBlock, /\.ux-order-tools\{display:none/);
