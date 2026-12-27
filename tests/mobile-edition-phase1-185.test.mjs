@@ -29,10 +29,21 @@ test('#185 android-mobile is an isolated app coexisting with android/ (com.xerp.
   assert.doesNotMatch(mainJava, /com\.xerp\.client/);
 
   // Existing Android app untouched
+  const origMainJava = read('android/src/com/xerp/client/MainActivity.java');
   assert.match(origManifest, /package="com\.xerp\.client"/);
   assert.match(origManifest, /android:authorities="com\.xerp\.client\.attachments"/);
   assert.match(origManifest, /android:authorities="com\.xerp\.client\.updates"/);
   assert.match(origStrings, /<string name="app_name">x\.erp<\/string>/);
+  assert.match(origMainJava, /package com\.xerp\.client;/);
+  assert.match(origMainJava, /getSharedPreferences\("xerp", MODE_PRIVATE\)/);
+  assert.match(origMainJava, /s\.getUserAgentString\(\) \+ " XerpAndroid\/" \+ VERSION/);
+  assert.match(origMainJava, /optJSONObject\("android"\)/);
+  assert.match(origMainJava, /content:\/\/com\.xerp\.client\.updates\//);
+  assert.doesNotMatch(origMainJava, /xerp_mobile/);
+  assert.doesNotMatch(origMainJava, /XerpMobile/);
+  assert.doesNotMatch(origMainJava, /androidMobile/);
+  assert.doesNotMatch(origMainJava, /com\.xerp\.mobile/);
+  assert.doesNotMatch(origMainJava, /public String edition\(\)/);
 });
 
 test('#185 Phase 1 mobile grid-home UI shell is strictly scoped to html.mobile-edition', () => {

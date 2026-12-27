@@ -64,7 +64,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
- * x.erp 移动版：独立包名 com.xerp.mobile，与原安卓客户端同机共存，默认进入宫格首页与底部五栏，并给页面提供手机能力
+ * x.erp 安卓客户端：用 WebView 打开局域网里的 x.erp 服务端，并给页面提供手机能力
  * （扫码、保存导出文件、选择导入文件、打印）。页面通过 window.XerpApp 调用这些能力。
  */
 public class MainActivity extends Activity {
@@ -97,7 +97,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        prefs = getSharedPreferences("xerp_mobile", MODE_PRIVATE);
+        prefs = getSharedPreferences("xerp", MODE_PRIVATE);
         server = prefs.getString("server", "");
         try {
             PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
@@ -174,8 +174,8 @@ public class MainActivity extends Activity {
             b.setText("更换服务器");
             b.setTextSize(16);
             b.setAllCaps(false);
-            b.setTextColor(0xFF0D9488);
-            b.setBackgroundColor(0xFFF0FDFA);
+            b.setTextColor(0xFF4F46E5);
+            b.setBackgroundColor(0xFFEEF2FF);
             b.setOnClickListener(v -> askServer(false));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(280), dp(48));
             lp.topMargin = dp(32);
@@ -227,7 +227,7 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setTextZoom(100);
         s.setAllowFileAccess(false);
-        s.setUserAgentString(s.getUserAgentString() + " XerpMobile/" + VERSION + " XerpAndroid/" + VERSION);
+        s.setUserAgentString(s.getUserAgentString() + " XerpAndroid/" + VERSION);
         web.addJavascriptInterface(new Bridge(), "XerpApp");
         web.setWebViewClient(new WebViewClient() {
             @Override
@@ -334,9 +334,9 @@ public class MainActivity extends Activity {
     public void onBackPressed() { handleBack(); }
 
     private void handleBack() {
-        web.evaluateJavascript("(window.__xerpBackAction?window.__xerpBackAction():((window.__xerpBack&&window.__xerpBack())?1:0))", r -> {
+        web.evaluateJavascript("(window.__xerpBack&&window.__xerpBack())?1:0", r -> {
             if ("1".equals(r)) return;
-            if (!"2".equals(r) && web.canGoBack()) { web.goBack(); return; }
+            if (web.canGoBack()) { web.goBack(); return; }
             long now = System.currentTimeMillis();
             if (now - lastBack < 2000) finish();
             else { lastBack = now; toast("再按一次退出"); }
@@ -421,7 +421,7 @@ public class MainActivity extends Activity {
         box.addView(tip);
         box.addView(in);
         AlertDialog d = new AlertDialog.Builder(this)
-                .setTitle(first ? "连接 x.erp 服务器（移动版）" : "切换服务器（移动版）")
+                .setTitle(first ? "连接 x.erp 服务器" : "切换服务器")
                 .setView(box)
                 .setPositiveButton("连接", null)
                 .setNeutralButton("自动查找", null)
@@ -550,8 +550,8 @@ public class MainActivity extends Activity {
         String html = "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'><meta charset='utf-8'>"
                 + "<style>body{font-family:sans-serif;padding:48px 24px;text-align:center;color:#1f2937}h2{margin:12px 0}p{color:#6b7280;line-height:1.6}"
                 + "button{display:block;width:100%;max-width:320px;margin:12px auto;height:46px;border:0;border-radius:10px;font-size:16px}"
-                + ".a{background:#0d9488;color:#fff}.b{background:#f0fdfa;color:#0d9488}</style></head><body>"
-                + "<div style='font-size:48px'>📡</div><h2>连不上 x.erp 服务器（移动版）</h2><p>" + escape(server) + "<br>" + escape(why) + "</p>"
+                + ".a{background:#4f46e5;color:#fff}.b{background:#eef2ff;color:#4f46e5}</style></head><body>"
+                + "<div style='font-size:48px'>📡</div><h2>连不上 x.erp 服务器</h2><p>" + escape(server) + "<br>" + escape(why) + "</p>"
                 + "<p>请确认手机连着店里 / 公司的 Wi-Fi，服务器已开机。</p>"
                 + "<button class='a' onclick='XerpApp.retry()'>重试</button><button class='b' onclick='XerpApp.changeServer()'>更换服务器</button></body></html>";
         web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
@@ -575,13 +575,13 @@ public class MainActivity extends Activity {
                 c = (HttpURLConnection) new URL(UPDATE_MANIFEST).openConnection();
                 c.setConnectTimeout(8000);
                 c.setReadTimeout(8000);
-                c.setRequestProperty("User-Agent", "x.erp-mobile/" + VERSION);
+                c.setRequestProperty("User-Agent", "x.erp/" + VERSION);
                 int code = c.getResponseCode();
                 if (code != 200) throw new Exception("HTTP " + code);
                 JSONObject j = new JSONObject(readText(c.getInputStream()));
                 JSONObject pkgs = j.optJSONObject("packages");
-                JSONObject p = pkgs == null ? null : pkgs.optJSONObject("androidMobile");
-                if (p == null) throw new Exception("更新清单里暂未发布移动版独立更新");
+                JSONObject p = pkgs == null ? null : pkgs.optJSONObject("android");
+                if (p == null) throw new Exception("更新清单里没有安卓版本");
                 String latest = p.optString("version", "");
                 int latestCode = p.optInt("versionCode", 0);
                 boolean newer = latestCode > 0 ? latestCode > versionCode : compareVersion(latest, VERSION) > 0;
@@ -635,9 +635,9 @@ public class MainActivity extends Activity {
         if (base == null) base = getFilesDir();
         File dir = new File(base, "updates");
         if (!dir.exists() && !dir.mkdirs()) { toast("无法创建下载目录"); return; }
-        File file = new File(dir, "xerp-mobile-" + version + ".apk");
+        File file = new File(dir, "xerp-" + version + ".apk");
         ProgressDialog pd = new ProgressDialog(this);
-        pd.setTitle("下载 x.erp 移动版 " + version);
+        pd.setTitle("下载 x.erp " + version);
         pd.setMessage("准备下载…");
         pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
         pd.setMax(100);
@@ -649,7 +649,7 @@ public class MainActivity extends Activity {
                 c = (HttpURLConnection) new URL(url).openConnection();
                 c.setConnectTimeout(10000);
                 c.setReadTimeout(30000);
-                c.setRequestProperty("User-Agent", "x.erp-mobile/" + VERSION);
+                c.setRequestProperty("User-Agent", "x.erp/" + VERSION);
                 int code = c.getResponseCode();
                 if (code != 200) throw new Exception("HTTP " + code);
                 long total = c.getContentLengthLong();
@@ -700,14 +700,14 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
             pendingInstall = file;
             prefs.edit().putString("pendingApk", file.getAbsolutePath()).apply();
-            toast("请允许 x.erp 移动版 安装未知应用，返回后会继续安装");
+            toast("请允许 x.erp 安装未知应用，返回后会继续安装");
             try { startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()))); }
             catch (Exception e) { toast("请在系统设置里允许安装未知应用"); }
             return;
         }
         pendingInstall = null;
         prefs.edit().remove("pendingApk").apply();
-        Uri uri = Uri.parse("content://com.xerp.mobile.updates/" + Uri.encode(file.getName()));
+        Uri uri = Uri.parse("content://com.xerp.client.updates/" + Uri.encode(file.getName()));
         Intent i = new Intent(Intent.ACTION_VIEW);
         i.setDataAndType(uri, "application/vnd.android.package-archive");
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
