@@ -12424,7 +12424,7 @@ function pageOrders(base) {
   </div>
   <div class="sub-t ux-kpi-scope-note" style="margin:-10px 0 10px;font-size:12px">统计口径：本月 / 全期汇总，不随下方列表筛选变化</div>
   ${tabBar}<div class="ops ux-order-tools"><button class="btn" data-act="uxDraftList" data-id="${base}">草稿／挂单</button>${base==='sales'?'<button class="btn" data-act="uxQuotes">报价单</button>':''}${kind==='purchase'?'<button class="btn" data-act="purchaseBatchModal">合批 / 货柜管理</button>':''}</div>
-  <div class="card">${toolbar(kind, {placeholder:'搜索单号 / ' + C.partyLabel + (kind === 'purchase' ? ' / 批号' : ''), filters, buttons:`${kind==='purchase'?`<button class="btn" data-act="docImportOpen">导入采购单／入库单</button><button class="btn" data-act="exportPurchaseDetail">${ic('download')}导出明细</button>`:''}${ret?'<button class="btn" data-act="returnReasonReport">原因统计</button>'+ (isAdmin()?'<button class="btn" data-act="returnReasonManage">原因设置</button>':''):''}${kind === 'sales' ? `<button class="btn" data-act="salesBatchImport">${ic('upload')}批量导入订单</button><button class="btn" data-act="ecommerceImport">${ic('upload')}电商订单导入</button><button class="btn" data-act="exportSalesDetail">${ic('download')}导出明细(含物流)</button><button class="btn" data-act="salesStatement">客户对账单</button>` : ''}<button class="btn" data-act="export" data-id="${kind}">${ic('download')}导出</button><button class="btn primary" data-act="orderNew" data-id="${kind}">${ic('plus')}新建${C.title}</button>`})}<div id="list-${kind}"></div></div>`;
+  <div class="card">${toolbar(kind, {placeholder:'搜索单号 / ' + C.partyLabel + (kind === 'purchase' ? ' / 批号' : ''), filters, buttons:`${kind==='purchase'?`<button class="btn" data-act="docImportOpen">导入采购单／入库单</button><button class="btn" data-act="exportPurchaseDetail">${ic('download')}导出明细</button>`:''}${ret?'<button class="btn" data-act="returnReasonReport">原因统计</button>'+ (isAdmin()?'<button class="btn" data-act="returnReasonManage">原因设置</button>':''):''}${kind === 'sales' ? `<button class="btn" data-act="salesBatchImport">${ic('upload')}批量导入订单</button><button class="btn" data-act="ecommerceImport">${ic('upload')}电商订单导入</button>${isAdmin() || can('ec.product_sync') ? `<button class="btn" data-act="bigSellerSync">BigSeller 产品同步(PoC)</button>` : ''}<button class="btn" data-act="exportSalesDetail">${ic('download')}导出明细(含物流)</button><button class="btn" data-act="salesStatement">客户对账单</button>` : ''}<button class="btn" data-act="export" data-id="${kind}">${ic('download')}导出</button><button class="btn primary" data-act="orderNew" data-id="${kind}">${ic('plus')}新建${C.title}</button>`})}<div id="list-${kind}"></div></div>`;
   mountList(kind, {rows:() => db[C.db], search:o => { const pb = poBatchOf(o); return o.no + (pb ? '-' + pb.code + ' ' + pb.name + ' ' + (pb.transportNo || '') : '') + (o.supplierBatch || '') + (o.customerOrderNo || '') + partyName(kind, o) + o.remark + (o.items||[]).map(i=>{const p=prodOf(i.productId);return [p.name,p.sku,p.color,p.barcode,p.spec,p.brand,i.note,i.returnReason?.reasonName].join(' ');}).join(' '); }, filters, columns:[
     {t:'单号', r:o => { const pb = poBatchOf(o); return `<a class="link" data-act="orderView" data-id="${kind}|${o.id}">${o.no}${pb ? `-${esc(pb.code)}` : ''}</a>${pb ? `<div class="sub-t">${badge(pb.shipMode || '船运', 'blue plain')} ${esc(pb.name)}</div>` : ''}${o.supplierBatch ? `<div class="sub-t">供批 ${esc(o.supplierBatch)}</div>` : ''}${o.customerOrderNo ? `<div class="sub-t">客单 ${esc(o.customerOrderNo)}</div>` : ''}`; }, s:o => o.no},
     {t:C.partyLabel, r:o => esc(partyName(kind, o))},
@@ -23618,6 +23618,107 @@ function uxQuotesPage(){
   $('#view').innerHTML=pageHead('报价单','报价独立保存；客户确认后转销售订单','<button class="btn" data-act="uxQuotesBack">返回销售</button><button class="btn primary" data-act="uxQuoteNew">新增报价</button>')+'<div class="card">'+toolbar('uxQuotes')+'<div id="list-uxQuotes"></div></div>';
   mountList('uxQuotes',{rows:()=>db.quotations||[],search:q=>q.no+q.remark+partyName('sales',q),columns:[{t:'报价单号',r:q=>`<button class="tbtn" data-act="uxQuotePreview" data-id="${q.id}">${esc(q.no)}</button>`},{t:'客户',r:q=>esc(partyName('sales',q))},{t:'有效期',r:q=>esc(q.validUntil)},{t:'版本',r:q=>q.revision},{t:'金额',r:q=>money(orderTotal(q))},{t:'状态',r:q=>esc(q.status)},{t:'操作',r:q=>`<button class="tbtn" data-act="uxQuotePrint" data-id="${q.id}">打印报价</button>`+(['草稿','已发送','已拒绝'].includes(q.status)?`<button class="tbtn" data-act="uxQuoteEdit" data-id="${q.id}">修改／修订</button><button class="tbtn" data-act="uxQuoteState" data-id="send|${q.id}">标记已发送</button><button class="tbtn" data-act="uxQuoteConfirm" data-id="${q.id}">客户确认</button><button class="tbtn" data-act="uxQuoteState" data-id="reject|${q.id}">客户拒绝</button><button class="tbtn" data-act="uxQuoteState" data-id="cancel|${q.id}">取消</button>`:q.status==='已确认'?`<button class="tbtn" data-act="uxQuoteConvert" data-id="${q.id}">转销售订单</button>`:q.saleId?`<button class="tbtn" data-act="orderView" data-id="sales|${q.saleId}">查看销售单</button>`:esc(q.status))}]});
 }
+async function bigSellerSyncModal() {
+  let info;
+  try { info = await api('GET', '/api/ecommerce/bigseller-sync/shops'); } catch (e) { return toast(e.message, 'error'); }
+  const shops = info.shops || [];
+  let state = { shopId: shops[0]?.id || '', fileName: '', fileBase64: '', preview: null, bindings: [], selected: new Set(), batches: [] };
+  const loadShopMeta = async () => {
+    if (!state.shopId) { state.bindings = []; state.batches = []; return; }
+    try {
+      const [br, bt] = await Promise.all([
+        api('GET', `/api/ecommerce/bigseller-sync/bindings?shopId=${encodeURIComponent(state.shopId)}`),
+        api('GET', `/api/ecommerce/bigseller-sync/batches?shopId=${encodeURIComponent(state.shopId)}`),
+      ]);
+      state.bindings = br.bindings || [];
+      state.batches = bt.batches || [];
+    } catch {}
+  };
+  await loadShopMeta();
+  const draw = () => {
+    const pv = state.preview;
+    openModal(`${modalHead('BigSeller 产品同步（试点框架 PoC）')}<div class="m-body">
+      <div class="tip-line" style="margin-bottom:10px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.45)">
+        <b>【试点 PoC · 缺口说明】</b>${esc(info.notice || '')}
+      </div>
+      <div class="form-grid">
+        <label class="field"><span>选择店铺（切换会清空当前预览）</span><select id="bsShopSel">${shops.length ? shops.map(s => `<option value="${esc(s.id)}" ${s.id === state.shopId ? 'selected' : ''}>${esc(s.name)}（${esc(s.platform)}）</option>`).join('') : '<option value="">请先在电商导单中新建店铺</option>'}</select></label>
+        <label class="field"><span>上传原始产品调价表（.xlsx，未经 Excel 另存）</span><input type="file" id="bsFileIn" accept=".xlsx" ${state.shopId ? '' : 'disabled'}></label>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 12px">
+        <button type="button" class="btn sm" id="bsAddBindBtn" ${state.shopId ? '' : 'disabled'}>新增商品 ID 绑定（当前 ${state.bindings.length} 条）</button>
+        <button type="button" class="btn sm primary" id="bsPreviewBtn" ${state.fileBase64 ? '' : 'disabled'}>解析并预览校验</button>
+        <button type="button" class="btn sm" id="bsExportBtn" ${pv && state.selected.size ? '' : 'disabled'}>导出已勾选调价副本（${state.selected.size}）</button>
+      </div>
+      ${pv ? `<div class="sub-t" style="margin-bottom:6px">工作表：<b>${esc(pv.sheetName)}</b> · 可调价 <b>${pv.eligibleCount}</b> 行 / 已拦截 <b>${pv.blockedCount}</b> 行（默认全不勾选）</div>
+      <div class="table-wrap" style="max-height:240px;overflow:auto"><table class="tbl compact"><thead><tr><th style="width:36px">选</th><th>行</th><th>Item ID / 变种ID / 活动ID</th><th class="num">原价</th><th class="num">现促销价</th><th class="num">目标促销价</th><th>校验结果</th></tr></thead><tbody id="bsPvBody">${(pv.rows || []).map(r => `<tr><td class="c">${r.status === 'eligible' ? `<input type="checkbox" data-bs-row="${r.rowNum}" ${state.selected.has(r.rowNum) ? 'checked' : ''}>` : '-'}</td><td>${r.rowNum}</td><td>${esc(r.itemId)}${r.variationId ? ' / ' + esc(r.variationId) : ''}${r.campaignId ? `<div class="sub-t">活动:${esc(r.campaignId)}</div>` : ''}</td><td class="num">${r.originalPrice || '-'}</td><td class="num">${r.currentPromoPrice ?? '-'}</td><td class="num">${r.targetPromoText ? esc(r.targetPromoText + ' ' + r.currency) : '-'}</td><td><span class="badge ${r.status === 'eligible' ? 'green' : r.status === 'blocked' ? 'red' : 'gray'} plain">${esc(r.status)}</span> <span class="sub-t">${esc(r.reason || '')}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
+      <div class="line-head" style="margin-top:12px"><b>近期导出 / 复核批次</b></div>
+      <div class="table-wrap"><table class="tbl compact"><thead><tr><th>文件名</th><th>状态</th><th class="num">勾选行数</th><th>导出时间</th><th>回导复核</th></tr></thead><tbody id="bsBatchBody">${state.batches.length ? state.batches.map(bt => `<tr><td>${esc(bt.file_name)}</td><td><span class="badge ${bt.status === 'verified' ? 'green' : bt.status === 'exported' ? 'blue' : bt.status === 'verify_failed' ? 'red' : 'gray'} plain">${esc(bt.status)}</span></td><td class="num">${bt.selected_rows || 0}</td><td>${esc(bt.exported_at ? fmtTime(bt.exported_at) : '-')}</td><td>${['exported', 'verify_failed'].includes(bt.status) ? `<label class="btn sm">上传重导表复核<input type="file" accept=".xlsx" data-bs-verify="${esc(bt.id)}" hidden></label>` : '-'}</td></tr>`).join('') : '<tr><td colspan="5" class="sub-t">暂无同步批次记录</td></tr>'}</tbody></table></div>
+    </div><div class="m-foot"><button class="btn primary" data-act="closeModal">关闭</button></div>`, 'xl');
+    $('#bsShopSel').onchange = async e => {
+      state.shopId = e.target.value; state.fileName = ''; state.fileBase64 = ''; state.preview = null; state.selected.clear();
+      await loadShopMeta(); draw();
+    };
+    $('#bsFileIn').onchange = e => {
+      const f = e.target.files && e.target.files[0]; if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => { state.fileName = f.name; state.fileBase64 = String(rd.result || ''); state.preview = null; state.selected.clear(); draw(); };
+      rd.readAsDataURL(f);
+    };
+    if ($('#bsAddBindBtn')) $('#bsAddBindBtn').onclick = () => formModal({
+      title: '新增 BigSeller 商品绑定',
+      fields: [
+        { n: 'externalItemId', l: '平台 Item ID（完整文本）', req: 1 },
+        { n: 'externalVariationId', l: '变种 Variation ID（单规格留空）' },
+        { n: 'campaignId', l: '活动 Campaign ID（可选）' },
+        { n: 'productId', l: '对应 x.erp 商品', type: 'select', req: 1, opts: (db.products || []).filter(p => !p.archived).slice(0, 200).map(p => [p.id, `${p.sku || ''} ${p.name}`]) },
+        { n: 'currency', l: '站点币种', type: 'select', opts: [['PHP', 'PHP'], ['MYR', 'MYR'], ['VND', 'VND'], ['IDR', 'IDR'], ['THB', 'THB'], ['SGD', 'SGD'], ['TWD', 'TWD']] },
+        { n: 'priceDecimals', l: '价格小数位', type: 'select', opts: [['2', '2 位小数（PHP/MYR/SGD）'], ['0', '整数（VND/IDR/TWD）']] },
+        { n: 'promoTargetPrice', l: '目标促销价（站点原币）', type: 'number', req: 1 },
+        { n: 'minMarginPct', l: '最低毛利率红线（%）', type: 'number' },
+      ],
+      okText: '保存绑定',
+      onSubmit: async v => {
+        await api('POST', '/api/ecommerce/bigseller-sync/bindings', { ...v, shopId: state.shopId, priceDecimals: +v.priceDecimals, minMarginPct: +(v.minMarginPct || 0) });
+        await loadShopMeta(); draw(); toast('商品绑定已保存');
+      },
+    });
+    if ($('#bsPreviewBtn')) $('#bsPreviewBtn').onclick = async () => {
+      try {
+        state.preview = await api('POST', '/api/ecommerce/bigseller-sync/preview', { shopId: state.shopId, fileName: state.fileName, fileBase64: state.fileBase64 });
+        state.selected.clear(); await loadShopMeta(); draw();
+      } catch (e) { toast(e.message, 'error'); }
+    };
+    if ($('#bsPvBody')) $('#bsPvBody').addEventListener('change', e => {
+      if (e.target.dataset.bsRow == null) return;
+      const rn = +e.target.dataset.bsRow;
+      if (e.target.checked) state.selected.add(rn); else state.selected.delete(rn);
+      if ($('#bsExportBtn')) { $('#bsExportBtn').disabled = !state.selected.size; $('#bsExportBtn').textContent = `导出已勾选调价副本（${state.selected.size}）`; }
+    });
+    if ($('#bsExportBtn')) $('#bsExportBtn').onclick = async () => {
+      try {
+        const res = await api('POST', '/api/ecommerce/bigseller-sync/export', { shopId: state.shopId, batchId: state.preview.batchId, fileBase64: state.fileBase64, selectedRowNums: [...state.selected] });
+        const bin = Uint8Array.from(atob(res.fileBase64), c => c.charCodeAt(0));
+        saveFile(res.fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', bin);
+        await loadShopMeta(); draw(); toast('已导出调价副本（状态：已导出待上传）');
+      } catch (e) { toast(e.message, 'error'); }
+    };
+    if ($('#bsBatchBody')) $('#bsBatchBody').addEventListener('change', e => {
+      const bid = e.target.dataset.bsVerify; if (!bid) return;
+      const f = e.target.files && e.target.files[0]; if (!f) return;
+      const rd = new FileReader();
+      rd.onload = async () => {
+        try {
+          const vr = await api('POST', '/api/ecommerce/bigseller-sync/verify', { shopId: state.shopId, batchId: bid, fileBase64: String(rd.result || '') });
+          await loadShopMeta(); draw();
+          toast(vr.status === 'verified' ? `复核通过（${vr.matchedCount}/${vr.checkedCount} 行一致）` : `存在 ${vr.diffs.length} 行差异未生效`, vr.status === 'verified' ? 'success' : 'error');
+        } catch (err) { toast(err.message, 'error'); }
+      };
+      rd.readAsDataURL(f);
+    });
+  };
+  draw();
+}
 function uxQuoteDetail(q){
  const links=[];
  if(q.saleId)links.push(`<button class="tbtn" data-act="orderView" data-id="sales|${esc(q.saleId)}">销售单</button>`);
@@ -23698,6 +23799,7 @@ function uxActions(){return {
     try{const seed=await api('GET',`/api/quotations/${q.id}/purchase-seed`);closeModal();orderModal('purchase',null,null,{seed:uxSeed('purchase',seed),srcQuoteId:q.id});}
     catch(e){toast(e.message,'error');}
   },
+  bigSellerSync:()=>bigSellerSyncModal(),
   uxMixed:value=>uxMixedPayment(...split(value))
 };}
 

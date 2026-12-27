@@ -114,6 +114,22 @@ db.exec(`
     line_allocations TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(order_id, split_key));
   CREATE INDEX IF NOT EXISTS idx_ec_orders_shop ON ec_orders(shop_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_ec_batches_shop ON ec_import_batches(shop_id, created_at);
+  CREATE TABLE IF NOT EXISTS ec_product_bindings (
+    id TEXT PRIMARY KEY, shop_id TEXT NOT NULL, platform TEXT NOT NULL DEFAULT 'bigseller',
+    site TEXT NOT NULL DEFAULT 'PH', currency TEXT NOT NULL DEFAULT 'PHP', price_decimals INTEGER NOT NULL DEFAULT 2,
+    external_item_id TEXT NOT NULL, external_variation_id TEXT NOT NULL DEFAULT '', campaign_id TEXT NOT NULL DEFAULT '',
+    shop_sku TEXT NOT NULL DEFAULT '', product_id TEXT NOT NULL, promo_target_price REAL,
+    min_margin_pct REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active',
+    version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE(shop_id, external_item_id, external_variation_id, campaign_id));
+  CREATE TABLE IF NOT EXISTS ec_product_sync_batches (
+    id TEXT PRIMARY KEY, shop_id TEXT NOT NULL, creator_id TEXT NOT NULL, file_name TEXT NOT NULL,
+    source_sha256 TEXT NOT NULL, exported_sha256 TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'previewed',
+    total_rows INTEGER NOT NULL DEFAULT 0, selected_rows INTEGER NOT NULL DEFAULT 0,
+    summary TEXT NOT NULL DEFAULT '[]', verify_result TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL, exported_at TEXT, verified_at TEXT);
+  CREATE INDEX IF NOT EXISTS idx_ec_prod_bind_shop ON ec_product_bindings(shop_id);
+  CREATE INDEX IF NOT EXISTS idx_ec_prod_sync_shop ON ec_product_sync_batches(shop_id, created_at);
 `);
 // 历史淘宝、四平台文件导入、开放 API 双平台及五平台库的 CHECK 不能通过 ALTER COLUMN 放宽；原子重建两表，保留其余三表及来源身份。
 // 不重算来源摘要、不重放销售或库存，启动失败则整个迁移回滚，下次启动可重试。
@@ -353,6 +369,7 @@ const PERMS = [
   ...AGRI.permissions.map(([k,n])=>[k,n,'agri']),
   ['agri', '旧版农业权限（兼容原角色；请使用下方分项授权）', 'agri'],
   ['repair.intake', '客户自助报修受理与二维码设置', 'repairs'],
+  ['ec.product_sync', 'BigSeller 产品价格同步（试点 PoC）', 'sales'],
   ...EA.permissions
 ];
 const PERM_KEYS = PERMS.map(p => p[0]);
@@ -6337,6 +6354,8 @@ const EC_TABLES = {
   ec_import_batches: 'id shop_id creator_id file_name file_hash template_version status source_rows preview result created_at committed_at',
   ec_orders: 'id shop_id platform external_shop_id external_order_id source_updated_at source_hash raw_data normalized_data status created_at',
   ec_sales_links: 'id order_id split_key sale_id line_allocations created_at',
+  ec_product_bindings: 'id shop_id platform site currency price_decimals external_item_id external_variation_id campaign_id shop_sku product_id promo_target_price min_margin_pct status version created_at updated_at',
+  ec_product_sync_batches: 'id shop_id creator_id file_name source_sha256 exported_sha256 status total_rows selected_rows summary verify_result created_at exported_at verified_at',
 };
 function ecommerceBackup() {
   return Object.fromEntries(Object.keys(EC_TABLES).map(t => [t, db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all()]));
@@ -6359,7 +6378,7 @@ function restoreEcommerce(data) {
   for (const s of db.prepare('SELECT * FROM ec_shops').all()) {
     if (!get('customers', s.customer_id) || !get('warehouses', s.warehouse_id)) fail('电商备份店铺关联的客户或仓库不存在');
   }
-  for (const t of ['ec_sku_mappings', 'ec_import_batches', 'ec_orders']) {
+  for (const t of ['ec_sku_mappings', 'ec_import_batches', 'ec_orders', 'ec_product_bindings', 'ec_product_sync_batches']) {
     if (db.prepare(`SELECT 1 FROM ${t} x LEFT JOIN ec_shops s ON s.id = x.shop_id WHERE s.id IS NULL LIMIT 1`).get()) fail('电商备份店铺关联不完整');
   }
   for (const link of db.prepare('SELECT * FROM ec_sales_links').all()) {
@@ -8797,7 +8816,8 @@ function restore(ctx) {
     fail('备份 schemaVersion 格式不正确，禁止恢复', 400);
   }
   const schemaVer = b.schemaVersion != null ? Number(b.schemaVersion) : 1;
-  const LEGACY_OPT_COLS = new Set(['landedCostAdjustments']);
+  const LEGACY_OPT_COLS = new Set(['landedCostAdjustments', 'repairIntakeEntries', 'repairIntakes']);
+  for (const c of ['repairIntakeEntries', 'repairIntakes']) if (src[c] === undefined) src[c] = [];
   const CORE_LEGACY_COLS = ['products', 'sales', 'purchases', 'stockDocs', 'stockLogs', 'customers', 'suppliers', 'finance', 'warehouses'];
   const required = schemaVer >= 2
     ? COLS
@@ -20448,6 +20468,285 @@ route('POST', '/api/repair-intakes/:id/close', ctx => tx(() => {
   audit(ctx, '关闭待受理报修', `${ik.no} · ${reason}`);
   return ik;
 }));
+
+/* ---------- #219 BigSeller 产品同步（试点 PoC：纯 Node ZIP/XML 无损补丁，库存同步暂不投入） ---------- */
+const { readWorkbook, patchNumericCells } = require('./xlsx-cell-patch');
+const BS_POC_NOTICE = '试点框架 PoC：尚缺未重存的原始 BigSeller 产品导出 .xlsx 样本与导入勾选项截图；仅支持已有活动促销价无损数值补丁，导出仅记「已导出待上传」（回导复核通过才记「已同步」）；库存同步暂不投入。';
+const BS_MAX_XLSX_BYTES = 8 * 1024 * 1024;
+const hasBsPerm = ctx => ctx.user.role === 'admin' || ctx.perms.has('ec.product_sync');
+function bsDecodeXlsx(b64) {
+  const clean = String(b64 || '').replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+  if (!clean) fail('请上传 .xlsx 工作簿文件');
+  const buf = Buffer.from(clean, 'base64');
+  if (!buf.length) fail('文件内容为空');
+  if (buf.length > BS_MAX_XLSX_BYTES) fail('工作簿文件过大（最大 8 MB）');
+  return buf;
+}
+function bsIsScientificOrTruncated(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return false;
+  return /[eE][+-]?\d+/.test(s) || (/^\d{16,}$/.test(s) && /000$/.test(s) && s.length >= 18);
+}
+function bsFindCols(rows) {
+  const aliases = {
+    itemId: ['item id', 'item_id', '产品id', '商品id', '商品编码(item id)'],
+    varId: ['variation id', 'variation_id', 'model id', '变种id', '规格id', 'sku id'],
+    campaignId: ['campaign id', 'campaign_id', 'promotion id', '活动id', '促销活动id'],
+    shopSku: ['shop sku', 'seller sku', 'sku', '店铺sku', '变种sku', '规格sku'],
+    origPrice: ['original price', 'normal price', 'price', '原价', '普通价', '售价'],
+    promoPrice: ['promo price', 'promotion price', 'discount price', '活动价', '折扣价', '促销价'],
+  };
+  const norm = v => String(v || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  for (let ri = 0; ri < Math.min(rows.length, 10); ri++) {
+    const r = rows[ri];
+    const map = {};
+    const names = r.cells.map(c => norm(c.value));
+    const looksOrder = names.some(n => ['order id', '订单号', '订单编号'].includes(n)) && names.some(n => ['buyer', '买家', '收件人', '订单状态', 'order status'].includes(n));
+    for (const c of r.cells) {
+      const nv = norm(c.value);
+      for (const [k, listA] of Object.entries(aliases)) {
+        if (!map[k] && listA.includes(nv)) map[k] = c.colLetters;
+      }
+    }
+    if (looksOrder && !map.promoPrice && !map.itemId) fail('检测到订单导出表，请上传 BigSeller 在线产品调价模板（.xlsx）', 400);
+    if (map.itemId && map.promoPrice) return { headerRowIdx: ri, headerRowNum: r.rowNum, cols: map };
+  }
+  fail('未识别到 BigSeller 产品调价表头（需至少包含 Item ID/产品ID 与 Promo Price/促销价 列）', 400);
+}
+function bsRoundDec(val, dec) {
+  const f = dec === 0 ? 1 : 100;
+  return dec === 0 ? String(Math.round(val)) : (Math.round(val * f) / f).toFixed(2);
+}
+function bsFloorPrice(prod, currency, rateOverride, minMarginPct) {
+  const costCny = Number(prod?.cost || 0);
+  if (!(costCny > 0)) return 0;
+  const s = getMeta('settings', {});
+  const cur = String(currency || 'PHP').toUpperCase();
+  let fxRate = Number(rateOverride || 0);
+  if (!(fxRate > 0)) {
+    if (cur === 'CNY') fxRate = 1;
+    else if (s.currency?.sales === cur && (s.currency.rate ?? s.currency.cnyToPhp) > 0) fxRate = Number(s.currency.rate ?? s.currency.cnyToPhp);
+    else if (s.historicalRates?.[cur] > 0) fxRate = Number(s.historicalRates[cur]);
+    else return -1; // missing rate -> block safely when cost > 0
+  }
+  const baseCurCost = costCny * fxRate;
+  const m = Math.min(95, Math.max(0, Number(minMarginPct || 0))) / 100;
+  return baseCurCost / (1 - m);
+}
+route('GET', '/api/ecommerce/bigseller-sync/shops', ctx => {
+  if (!hasBsPerm(ctx)) fail('没有 BigSeller 产品同步权限', 403);
+  return {
+    notice: BS_POC_NOTICE,
+    shops: db.prepare("SELECT id, platform, external_shop_id, name, enabled FROM ec_shops ORDER BY created_at DESC").all(),
+  };
+});
+route('GET', '/api/ecommerce/bigseller-sync/bindings', ctx => {
+  if (!hasBsPerm(ctx)) fail('没有 BigSeller 产品同步权限', 403);
+  const shopId = str(ctx.query.get('shopId'), 64) || fail('请指定店铺');
+  const rows = db.prepare('SELECT * FROM ec_product_bindings WHERE shop_id = ? ORDER BY updated_at DESC').all(shopId);
+  return { notice: BS_POC_NOTICE, bindings: rows };
+});
+route('POST', '/api/ecommerce/bigseller-sync/bindings', ctx => tx(() => {
+  if (!hasBsPerm(ctx)) fail('没有 BigSeller 产品同步权限', 403);
+  const b = ctx.body || {};
+  const shopId = str(b.shopId, 64) || fail('请选择店铺');
+  const shop = db.prepare('SELECT * FROM ec_shops WHERE id = ?').get(shopId) || fail('店铺不存在', 404);
+  const itemId = str(b.externalItemId, 64) || fail('请填写平台 Item ID（产品ID）');
+  const varId = str(b.externalVariationId, 64);
+  const campaignId = str(b.campaignId, 64);
+  if (bsIsScientificOrTruncated(itemId) || bsIsScientificOrTruncated(varId)) fail('ID 含科学计数法或疑似截断，请填入完整文本 ID', 400);
+  const prodId = str(b.productId, 64);
+  const prod = get('products', prodId) || fail('请选择有效的 x.erp 商品', 404);
+  const dec = Number(b.priceDecimals) === 0 ? 0 : 2;
+  const currency = str(b.currency, 8).toUpperCase() || 'PHP';
+  const promoTarget = b.promoTargetPrice === '' || b.promoTargetPrice == null ? null : Number(b.promoTargetPrice);
+  if (promoTarget != null && (!Number.isFinite(promoTarget) || promoTarget <= 0)) fail('目标促销价必须大于 0');
+  const minMargin = Math.min(95, Math.max(0, Number(b.minMarginPct || 0)));
+  const nowIso = new Date().toISOString();
+  const existing = db.prepare('SELECT * FROM ec_product_bindings WHERE shop_id=? AND external_item_id=? AND external_variation_id=? AND campaign_id=?').get(shop.id, itemId, varId, campaignId);
+  const id = existing ? existing.id : uid();
+  if (existing) {
+    db.prepare(`UPDATE ec_product_bindings SET site=?, currency=?, price_decimals=?, shop_sku=?, product_id=?, promo_target_price=?, min_margin_pct=?, status=?, version=version+1, updated_at=? WHERE id=?`)
+      .run(str(b.site, 16) || 'PH', currency, dec, str(b.shopSku, 80), prod.id, promoTarget, minMargin, b.status === 'disabled' ? 'disabled' : 'active', nowIso, id);
+  } else {
+    db.prepare(`INSERT INTO ec_product_bindings (id, shop_id, platform, site, currency, price_decimals, external_item_id, external_variation_id, campaign_id, shop_sku, product_id, promo_target_price, min_margin_pct, status, version, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(id, shop.id, shop.platform || 'bigseller', str(b.site, 16) || 'PH', currency, dec, itemId, varId, campaignId, str(b.shopSku, 80), prod.id, promoTarget, minMargin, b.status === 'disabled' ? 'disabled' : 'active', 1, nowIso, nowIso);
+  }
+  audit(ctx, '维护 BigSeller 商品绑定', `${shop.name} ${itemId}/${varId} -> ${prod.sku || prod.name}`);
+  return db.prepare('SELECT * FROM ec_product_bindings WHERE id = ?').get(id);
+}));
+route('GET', '/api/ecommerce/bigseller-sync/batches', ctx => {
+  if (!hasBsPerm(ctx)) fail('没有 BigSeller 产品同步权限', 403);
+  const shopId = str(ctx.query.get('shopId'), 64);
+  const rows = shopId
+    ? db.prepare('SELECT id, shop_id, file_name, source_sha256, exported_sha256, status, total_rows, selected_rows, verify_result, created_at, exported_at, verified_at FROM ec_product_sync_batches WHERE shop_id=? ORDER BY created_at DESC LIMIT 50').all(shopId)
+    : db.prepare('SELECT id, shop_id, file_name, source_sha256, exported_sha256, status, total_rows, selected_rows, verify_result, created_at, exported_at, verified_at FROM ec_product_sync_batches ORDER BY created_at DESC LIMIT 50').all();
+  return { notice: BS_POC_NOTICE, batches: rows };
+});
+route('POST', '/api/ecommerce/bigseller-sync/preview', ctx => {
+  if (!hasBsPerm(ctx)) fail('没有 BigSeller 产品同步权限', 403);
+  const b = ctx.body || {};
+  const shopId = str(b.shopId, 64) || fail('请选择店铺');
+  const shop = db.prepare('SELECT * FROM ec_shops WHERE id = ?').get(shopId) || fail('店铺不存在', 404);
+  const buf = bsDecodeXlsx(b.fileBase64);
+  const sourceSha = crypto.createHash('sha256').update(buf).digest('hex');
+  let wb;
+  try { wb = readWorkbook(buf); } catch (e) { fail('读取 .xlsx 失败：' + e.message, 400); }
+  const { headerRowIdx, cols } = bsFindCols(wb.rows);
+  const bindings = db.prepare("SELECT * FROM ec_product_bindings WHERE shop_id=? AND status='active'").all(shop.id);
+  const bindMap = new Map(bindings.map(x => [`${x.external_item_id}|${x.external_variation_id || ''}|${x.campaign_id || ''}`, x]));
+  const canCost = seesCost(ctx.perms);
+  const previewRows = [];
+  for (let i = headerRowIdx + 1; i < wb.rows.length; i++) {
+    const r = wb.rows[i];
+    const cellOf = col => col ? r.cells.find(c => c.colLetters === col) : null;
+    const itemIdCell = cellOf(cols.itemId), varIdCell = cellOf(cols.varId), campCell = cellOf(cols.campaignId);
+    const skuCell = cellOf(cols.shopSku), origCell = cellOf(cols.origPrice), promoCell = cellOf(cols.promoPrice);
+    const itemId = String(itemIdCell?.value || '').trim();
+    const varId = String(varIdCell?.value || '').trim();
+    const campId = String(campCell?.value || '').trim();
+    if (!itemId && !varId && !promoCell?.value) continue;
+    const origPrice = Number(origCell?.value || 0);
+    const curPromoRaw = String(promoCell?.value ?? '').trim();
+    const curPromo = Number(curPromoRaw);
+    const base = {
+      rowNum: r.rowNum,
+      promoCellRef: promoCell?.ref || (cols.promoPrice + r.rowNum),
+      itemId, variationId: varId, campaignId: campId,
+      shopSku: String(skuCell?.value || '').trim(),
+      originalPrice: Number.isFinite(origPrice) ? origPrice : 0,
+      currentPromoPrice: curPromoRaw !== '' && Number.isFinite(curPromo) ? curPromo : null,
+      targetPromoPrice: null, currency: '', status: 'skipped', reason: '', defaultChecked: false,
+    };
+    if (bsIsScientificOrTruncated(itemId) || bsIsScientificOrTruncated(itemIdCell?.type === 's' ? '' : itemIdCell?.rawText) || bsIsScientificOrTruncated(varId) || bsIsScientificOrTruncated(varIdCell?.type === 's' ? '' : varIdCell?.rawText)) {
+      previewRows.push({ ...base, status: 'blocked', reason: '长数字 ID 疑似科学计数法或精度截断，禁止改价' });
+      continue;
+    }
+    if (!campId || curPromoRaw === '' || !Number.isFinite(curPromo) || curPromo <= 0) {
+      previewRows.push({ ...base, status: 'skipped', reason: '首期仅修改已有活动促销价的非空行（空白/无活动行保持原样）' });
+      continue;
+    }
+    const bind = bindMap.get(`${itemId}|${varId}|${campId}`) || bindMap.get(`${itemId}|${varId}|`);
+    if (!bind) {
+      previewRows.push({ ...base, status: 'skipped', reason: '未在绑定表中精确匹配 Item_ID+Variation_ID（不按商品名猜绑）' });
+      continue;
+    }
+    const prod = get('products', bind.product_id);
+    if (!prod) {
+      previewRows.push({ ...base, status: 'blocked', reason: '绑定的 x.erp 商品已删除' });
+      continue;
+    }
+    const rawTarget = b.priceOverrides?.[r.rowNum] != null ? Number(b.priceOverrides[r.rowNum]) : (bind.promo_target_price != null ? Number(bind.promo_target_price) : null);
+    if (rawTarget == null || !Number.isFinite(rawTarget) || rawTarget <= 0) {
+      previewRows.push({ ...base, currency: bind.currency, status: 'skipped', reason: '未配置目标促销价' });
+      continue;
+    }
+    const targetText = bsRoundDec(rawTarget, bind.price_decimals);
+    const targetNum = Number(targetText);
+    base.targetPromoPrice = targetNum;
+    base.targetPromoText = targetText;
+    base.currency = bind.currency;
+    base.priceDecimals = bind.price_decimals;
+    if (base.originalPrice > 0 && targetNum >= base.originalPrice) {
+      previewRows.push({ ...base, status: 'blocked', reason: `目标促销价（${targetText}）须低于原价（${base.originalPrice}）` });
+      continue;
+    }
+    const floor = bsFloorPrice(prod, bind.currency, Number(b.exchangeRate || 0), bind.min_margin_pct);
+    if (floor < 0) {
+      previewRows.push({ ...base, status: 'blocked', reason: `缺少 CNY→${bind.currency} 汇率配置，无法校验毛利底线` });
+      continue;
+    }
+    if (floor > 0 && targetNum + 1e-6 < floor) {
+      previewRows.push({
+        ...base, status: 'blocked',
+        reason: canCost ? `低于毛利红线底价（底价 ${bsRoundDec(floor, bind.price_decimals)} ${bind.currency}）` : '低于毛利红线底价（已拦截，联系管理员核对成本）',
+      });
+      continue;
+    }
+    previewRows.push({ ...base, status: 'eligible', reason: '可导出调价' });
+  }
+  const batchId = uid();
+  db.prepare(`INSERT INTO ec_product_sync_batches (id, shop_id, creator_id, file_name, source_sha256, status, total_rows, selected_rows, summary, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`)
+    .run(batchId, shop.id, ctx.user.id, str(b.fileName, 160) || 'bigseller.xlsx', sourceSha, 'previewed', previewRows.length, 0, JSON.stringify({ sheetZipPath: wb.sheet.zipPath, rows: previewRows }), new Date().toISOString());
+  return {
+    notice: BS_POC_NOTICE, batchId, shopId: shop.id, shopName: shop.name, sheetName: wb.sheet.name,
+    sourceSha256: sourceSha, rows: previewRows,
+    eligibleCount: previewRows.filter(x => x.status === 'eligible').length,
+    blockedCount: previewRows.filter(x => x.status === 'blocked').length,
+  };
+});
+route('POST', '/api/ecommerce/bigseller-sync/export', ctx => {
+  if (!hasBsPerm(ctx)) fail('没有 BigSeller 产品同步权限', 403);
+  const b = ctx.body || {};
+  const shopId = str(b.shopId, 64) || fail('请选择店铺');
+  const batch = db.prepare('SELECT * FROM ec_product_sync_batches WHERE id=?').get(str(b.batchId, 64)) || fail('预览批次不存在', 404);
+  if (batch.shop_id !== shopId) fail('店铺与预览批次不匹配，请重新预览', 409);
+  const buf = bsDecodeXlsx(b.fileBase64);
+  const sha = crypto.createHash('sha256').update(buf).digest('hex');
+  if (sha !== batch.source_sha256) fail('工作簿内容与预览时不一致，请重新上传预览', 409);
+  const selected = new Set((Array.isArray(b.selectedRowNums) ? b.selectedRowNums : []).map(Number));
+  if (!selected.size) fail('请至少勾选一行待导出调价的商品', 400);
+  const parsed = JSON.parse(batch.summary || '{}');
+  const rows = Array.isArray(parsed.rows) ? parsed.rows : [];
+  const edits = [];
+  const exportedItems = [];
+  for (const r of rows) {
+    if (!selected.has(r.rowNum)) continue;
+    if (r.status !== 'eligible') fail(`第 ${r.rowNum} 行状态为「${r.status}」，不能导出调价`, 400);
+    edits.push({ ref: r.promoCellRef, valueText: String(r.targetPromoText) });
+    exportedItems.push({ rowNum: r.rowNum, itemId: r.itemId, variationId: r.variationId, campaignId: r.campaignId, expectedPromoPrice: Number(r.targetPromoText) });
+  }
+  if (!edits.length) fail('没有有效的已勾选可调价行', 400);
+  let outBuf;
+  try { outBuf = patchNumericCells(buf, parsed.sheetZipPath, edits); }
+  catch (e) { fail('无损补丁失败：' + e.message, 400); }
+  const exportedSha = crypto.createHash('sha256').update(outBuf).digest('hex');
+  const nowIso = new Date().toISOString();
+  db.prepare('UPDATE ec_product_sync_batches SET status=?, selected_rows=?, exported_sha256=?, summary=?, exported_at=? WHERE id=?')
+    .run('exported', edits.length, exportedSha, JSON.stringify({ ...parsed, exportedItems }), nowIso, batch.id);
+  audit(ctx, '导出 BigSeller 调价表(待上传)', `${batch.file_name} · ${edits.length} 行`);
+  return {
+    notice: BS_POC_NOTICE,
+    batchId: batch.id, status: 'exported', statusLabel: '已导出待上传（未同步）',
+    exportedSha256: exportedSha, selectedCount: edits.length,
+    fileName: String(batch.file_name || 'bigseller.xlsx').replace(/\.xlsx$/i, '') + '-patched.xlsx',
+    fileBase64: outBuf.toString('base64'),
+  };
+});
+route('POST', '/api/ecommerce/bigseller-sync/verify', ctx => {
+  if (!hasBsPerm(ctx)) fail('没有 BigSeller 产品同步权限', 403);
+  const b = ctx.body || {};
+  const shopId = str(b.shopId, 64) || fail('请选择店铺');
+  const batch = db.prepare('SELECT * FROM ec_product_sync_batches WHERE id=?').get(str(b.batchId, 64)) || fail('导出批次不存在', 404);
+  if (batch.shop_id !== shopId) fail('店铺与批次不匹配', 409);
+  const parsed = JSON.parse(batch.summary || '{}');
+  const expected = Array.isArray(parsed.exportedItems) ? parsed.exportedItems : [];
+  if (!expected.length) fail('该批次尚未执行导出，无法回导复核', 409);
+  const buf = bsDecodeXlsx(b.fileBase64);
+  const wb = readWorkbook(buf);
+  const { headerRowIdx, cols } = bsFindCols(wb.rows);
+  const actualMap = new Map();
+  for (let i = headerRowIdx + 1; i < wb.rows.length; i++) {
+    const r = wb.rows[i];
+    const getV = col => String(col ? (r.cells.find(c => c.colLetters === col)?.value ?? '') : '').trim();
+    const key = `${getV(cols.itemId)}|${getV(cols.varId)}|${getV(cols.campaignId)}`;
+    actualMap.set(key, Number(getV(cols.promoPrice)));
+  }
+  const diffs = [];
+  for (const exp of expected) {
+    const key = `${exp.itemId}|${exp.variationId || ''}|${exp.campaignId || ''}`;
+    const act = actualMap.get(key);
+    if (act === undefined || !Number.isFinite(act) || Math.abs(act - exp.expectedPromoPrice) > 1e-4) {
+      diffs.push({ itemId: exp.itemId, variationId: exp.variationId, campaignId: exp.campaignId, expected: exp.expectedPromoPrice, actual: act === undefined ? null : act });
+    }
+  }
+  const status = diffs.length === 0 ? 'verified' : 'verify_failed';
+  const result = { checkedCount: expected.length, matchedCount: expected.length - diffs.length, diffs };
+  db.prepare('UPDATE ec_product_sync_batches SET status=?, verify_result=?, verified_at=? WHERE id=?')
+    .run(status, JSON.stringify(result), new Date().toISOString(), batch.id);
+  audit(ctx, 'BigSeller 调价回导复核', `${batch.id} · ${status}`);
+  return { batchId: batch.id, status, ...result };
+});
 function financeAttachment(ctx, write = false) {
   const f=get('finance',ctx.params.id)||fail('收支记录不存在',404),P=ctx.perms;
   const scope = userStoreScope(ctx);
