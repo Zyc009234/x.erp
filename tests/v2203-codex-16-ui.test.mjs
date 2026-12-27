@@ -55,8 +55,9 @@ test('09 purchase form fills customer-supplier terms instead of explicitly sendi
   const ctx = { kind: 'purchase', o: null, ORD: { purchase: { party: 'suppliers' } }, db: { suppliers: [], customers: [{ id: 'c', paymentDays: 30 }] },
     byId, $: id => nodes[id] };
   vm.createContext(ctx); vm.runInContext(html.match(/^const partyById = .*$/m)[0], ctx);
-  const line = html.split('\n').find(x => x.includes('const partyChanged=()=>'));
-  vm.runInContext(line, ctx); assert.equal(nodes['#ux_paymentDays'].value, 30);
+  const _s = html.indexOf('    const partyChanged = () => {'), _e = html.indexOf("\n    $('#oParty').addEventListener('change', partyChanged);", _s);
+  ctx.isEdit = false; ctx._lastEnhParty = ''; ctx.toast = () => {}; ctx.$$ = () => [];
+  vm.runInContext(html.slice(_s, _e) + '; partyChanged();', ctx); assert.equal(nodes['#ux_paymentDays'].value, 30);
   assert.equal(nodes['#ux_dueDate'].value, '');
 });
 

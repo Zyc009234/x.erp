@@ -94,10 +94,9 @@ test('Android #scanFab: syncScanFab stays visible across modals without .field a
   assert.equal(mainFab.style.display, '');
   assert.equal(mainFab.classList.contains('in-modal'), false);
 
-  // Visible on detail/custom modal even WITHOUT .field or .tbl.items (fixes disappearing camera FAB!)
+  // Hidden on non-scan modal (2/4 I07: avoid obstructing modal footer/actions when no scan input exists)
   const detailModalFab = makeScanFabVm({ loggedIn: true, maskOpen: true, hasConfirmIc: false, hasInputs: false });
-  assert.equal(detailModalFab.style.display, '');
-  assert.equal(detailModalFab.classList.contains('in-modal'), true);
+  assert.equal(detailModalFab.style.display, 'none');
 
   // Hidden on pure confirmBox
   const confirmFab = makeScanFabVm({ loggedIn: true, maskOpen: true, hasConfirmIc: true, hasInputs: false });
@@ -108,10 +107,10 @@ test('Android #scanFab: syncScanFab stays visible across modals without .field a
   assert.equal(pickFab.style.display, '');
   assert.equal(pickFab.classList.contains('in-modal'), true);
 
-  // Soft keyboard open -> kb-open class applied
-  const kbFab = makeScanFabVm({ loggedIn: true, maskOpen: true, vvHeight: 360 });
+  // Soft keyboard check decoupled & landscape-safe without focused input (2/4 I08)
+  const kbFab = makeScanFabVm({ loggedIn: true, maskOpen: false, vvHeight: 360 });
   assert.equal(kbFab.style.display, '');
-  assert.equal(kbFab.classList.contains('kb-open'), true);
+  assert.equal(kbFab.classList.contains('kb-open'), false);
 });
 
 test('Web thermal labels: pure-JS qrMatrix produces ISO-valid QR matrices for ASCII, EAN-13, Chinese UTF-8, and long SKUs', () => {

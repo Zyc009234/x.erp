@@ -54,7 +54,7 @@ test('UX-02 (#207): mountList uses paperclip badge, renderList uses stable col-o
   assert.equal(ctx.isOpsCol({ key: 'ops', t: 'Actions' }), true);
   assert.equal(ctx.isOpsCol({ t: '金额' }), false);
   const resolved = ctx.resolveListCols('sales', [{ t: '单号' }, { t: '金额' }, { t: '操作' }]);
-  assert.deepEqual(Array.from(resolved.map(c => c.t)), ['单号', '操作', '金额']);
+  assert.deepEqual(Array.from(resolved.map(c => c.t)), ['单号', '金额', '操作']); // 1/4 I10 pins ops at end
 });
 
 test('UX-03 (#208): invoice pending quick & _invPrefill route to invModal; upload block sits above ivDir', () => {
@@ -67,13 +67,13 @@ test('UX-03 (#208): invoice pending quick & _invPrefill route to invModal; uploa
   const upIdx = invCode.indexOf('id="ivAutoFile"');
   const dirIdx = invCode.indexOf('id="ivDir"');
   assert.ok(upIdx > 0 && dirIdx > 0 && upIdx < dirIdx, 'upload PDF/image block must appear above ivDir');
-  assert.ok(invCode.includes("dir === 'out' ? ['待开具', '已开具', '已作废'] : ['待收票', '已收票', '已作废']"));
+  assert.ok(invCode.includes("dir === 'out' ? (isEdit ? ['待开具', '已开具', '已作废'] : ['待开具', '已开具']) : (isEdit ? ['待收票', '已收票', '已作废'] : ['待收票', '已收票'])"));
 });
 
 test('UX-04 (#209): settings dirty guard intercepts go(), setTab, hashchange, and beforeunload', () => {
   assert.ok(HTML.includes('function getDirtySettingsTitles()'));
   assert.ok(HTML.includes('function guardDirtySettings(proceed)'));
-  assert.ok(HTML.includes("if (k === 'setTab' && ui[k] !== t) { guardDirtySettings"));
+  assert.ok(HTML.includes("if (ui[k] === t) return; if (k === 'setTab') { guardDirtySettings"));
   assert.ok(HTML.includes("window.addEventListener('beforeunload'"));
   assert.ok(HTML.includes("card.addEventListener('change',syncDirty)"));
 

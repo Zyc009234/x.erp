@@ -100,8 +100,8 @@ test('UX-07: orderOps returns max 2 visible primary buttons and preserves orderV
 test('UX-07: products and inv are included in mobile cardify list with data-list-key', () => {
   assert.match(html, /\['sales','purchase','salesReturn','purchaseReturn','fin','products','inv'\]\.includes\(key\)/);
   assert.ok(html.includes('data-list-key="${esc(key)}"'));
-  assert.ok(html.includes('.ux-mobile-list[data-list-key="products"] td[data-label="商品"]'));
-  assert.ok(html.includes('.ux-mobile-list[data-list-key="inv"] td[data-label="商品"]'));
+  assert.ok(html.includes('.ux-mobile-list[data-list-key="products"] td[data-col-key="items"]'));
+  assert.ok(html.includes('.ux-mobile-list[data-list-key="inv"] td[data-col-key="items"]'));
 });
 
 test('UX-05: mobile toolbar drawer CSS & helper are present and wired', () => {

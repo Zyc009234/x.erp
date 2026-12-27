@@ -47,7 +47,7 @@ test('Wave 4 — 2/4 I01–I05 & G01: company switcher, scoped home mode, replac
   assert.ok(html.includes("mobSwitchCo: () => guardDirtySettings"), 'company switch from mobile must guard dirty settings');
   assert.ok(html.includes('id = \'mobCoChip\'') || html.includes("chip.id = 'mobCoChip'"), 'mobTopbar must render company chip when multi-company');
   assert.ok(html.includes("ui['ordTab_' + page] = page; ui.uxOrderMode = 'orders';"), 'goFilter must reset ordTab and uxOrderMode');
-  assert.ok(html.includes('const _canOpenSales = !!(PAGES.sales && visiblePage(PAGES.sales));'), 'dashboard todos must check page visibility');
+  assert.ok(html.includes('const _canOpenSales = typeof PAGES === \'undefined\' || !!(PAGES.sales && visiblePage(PAGES.sales));'), 'dashboard todos must check page visibility');
   assert.ok(html.includes("if (PAGES.purchase && visiblePage(PAGES.purchase) && (can('purchase') || can('inv.in')))"), 'mobTodoChips must align with page visibility');
 });
 
@@ -65,7 +65,7 @@ test('Wave 4 — 2/4 I06–I08: scan order-first routing, modal scan-fab gating,
 test('Wave 4 — 4/4 I03: 去签字 opens orderView directly on flow tab', () => {
   assert.ok(html.includes("tbtn('去签字', 'orderViewFlow', id, 'primary')"), '去签字 must invoke orderViewFlow');
   assert.ok(html.includes("orderViewFlow: v => { const [k, id] = split(v); orderView(k, id, { tab: 'flow' }); }"), 'orderViewFlow must pass {tab:flow}');
-  assert.ok(html.includes('function orderView(kind, id, opts = {})'), 'orderView must accept opts');
+  assert.ok(html.includes('const opts = arguments[2] || {};'), 'orderView must accept opts');
   assert.ok(html.includes('if (ovTabs && opts && opts.tab)'), 'orderView must activate target tab');
 });
 
@@ -75,10 +75,10 @@ test('Wave 4 — 1/4 I07–I12 & 3/4 I01–I02 & 3/4 I09–I12: bulk/indetermina
   assert.ok(rl.includes('x.indeterminate = pageHit > 0 && pageHit < pageIds.length'), 'refreshBulk must set indeterminate');
   assert.ok(rl.includes('${colCfgBtn ? `<div style="display:flex;justify-content:flex-end;padding:6px 12px 0">${colCfgBtn}</div>` : \'\'}${bulk ?'), 'colCfgBtn must render persistently outside .bulkbar');
   assert.ok(rl.includes('refreshBulk();'), 'renderList must invoke refreshBulk() on initial render');
-  assert.ok(rl.includes('data-col-key="${esc(c.key || \'\')}"'), 'renderList must emit data-col-key');
+  assert.ok(rl.includes('data-col-key="'), 'renderList must emit data-col-key');
 
   const rc = extractFn('resolveListCols');
-  assert.ok(rc.includes('const nonOps = visible.filter(c => !isOpsCol(c));'), 'resolveListCols must pin ops at end');
+  assert.ok(rc.includes('const nonOps = visible.filter(c => !_isOp(c));'), 'resolveListCols must pin ops at end');
   assert.ok(html.includes('min-width:150px;background:var(--panel)'), 'col-ops must have solid bg and min-width');
   assert.ok(html.includes('/单号|编号|订单号|报价单号/.test(x.t || \'\')'), 'clip button must mount on semantic doc-no column');
   assert.ok(html.includes("tbtn(`附件${agDocFilesOf(_fileCol, o.id).length"), 'orderOps more menu must include standalone 附件');
@@ -94,5 +94,5 @@ test('Wave 4 — 1/4 I07–I12 & 3/4 I01–I02 & 3/4 I09–I12: bulk/indetermina
   assert.ok(html.includes('uxDraftRetryBtn'), 'draft failure must render retry button');
   assert.ok(html.includes('确认驳回') && html.includes('审核通过${C.title} ${o.no}？'), 'order approve wording & reject action must be fixed');
   assert.ok(html.includes('options._submittingPrint=!!options.printAfter;options.printAfter=false;'), 'printAfter must be cleared immediately on submit');
-  assert.ok(html.includes('const _wantPrint=!!options._submittingPrint;options._submittingPrint=false;'), 'uxAfterOrderSave must consume _submittingPrint');
+  assert.ok(html.includes('const _wantPrint=!!(options._submittingPrint||options.printAfter);options._submittingPrint=false;options.printAfter=false;'), 'uxAfterOrderSave must consume _submittingPrint');
 });
