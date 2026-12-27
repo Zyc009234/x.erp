@@ -687,17 +687,24 @@ html.mobile .spec-sub{display:block;margin-top:2px}
  .toolbar .tb-left.has-mob-drawer{flex-wrap:wrap}
  .toolbar .tb-left .search{flex:1 1 auto;min-width:0;height:32px}
  .toolbar .tb-right{flex-wrap:nowrap;overflow-x:auto;gap:6px;padding-bottom:2px;-webkit-overflow-scrolling:touch}
- .toolbar .tb-right .btn{min-height:36px;padding:0 12px;font-size:12.5px;flex:none;white-space:nowrap}
- .mob-filter-btn{min-height:36px;padding:0 12px;font-size:12.5px;flex:none;white-space:nowrap;display:inline-flex;align-items:center;gap:4px}
+ .toolbar .tb-right .btn{min-height:44px;padding:0 12px;font-size:12.5px;flex:none;white-space:nowrap}
+ .mob-filter-btn{min-height:44px;padding:0 12px;font-size:12.5px;flex:none;white-space:nowrap;display:inline-flex;align-items:center;gap:4px}
  .mob-filter-drawer{display:none;width:100%;flex-direction:column;gap:8px;padding:10px;margin-top:4px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)}
  .mob-filter-drawer.open{display:flex}
  .mob-filter-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;width:100%}
  .mob-filter-grid .select,.mob-filter-grid .ux-date-lbl{width:100%;min-width:0;flex:none}
  .mob-filter-foot{display:flex;justify-content:flex-end;gap:8px}
+ html,body{max-width:100vw;overflow-x:clip}
+ .content,.card,.toolbar{max-width:100%;box-sizing:border-box}
+ .o-mob-total-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;border-top:1px solid var(--border);background:var(--panel2);font-size:13px;position:sticky;bottom:0;z-index:3}
+ .o-mob-total-bar b{font-size:16px;color:var(--primary)}
+ .ux-draft-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:6px 12px;border-top:1px solid var(--border);background:var(--panel2);font-size:12px}
+ .ux-draft-bar:empty{display:none;padding:0;border:0}
+ .ux-draft-bar #uxDraftStatus{display:flex;align-items:center;flex-wrap:wrap;gap:6px;width:100%;white-space:normal;word-break:break-word;max-width:100%}
+ .ux-draft-bar #uxDraftStatus.draft-err{color:var(--red);font-weight:600}
+ .ux-draft-bar #uxDraftRetryBtn{min-height:44px;padding:0 14px;flex:none}
  .modal .m-foot{flex-wrap:nowrap!important;justify-content:flex-start!important;gap:5px;overflow-x:auto!important;padding:8px 10px;-webkit-overflow-scrolling:touch;align-items:center}
- .modal .m-foot .btn{flex:0 0 auto!important;min-width:0;padding:0 11px;min-height:38px;font-size:12.5px;white-space:nowrap}
- .modal .m-foot #uxDraftStatus{display:inline-flex;align-items:center;gap:4px;font-size:11px;white-space:nowrap;flex:0 0 auto;max-width:170px;overflow:hidden;text-overflow:ellipsis}
- .modal .m-foot #uxDraftStatus.draft-err{color:var(--red);font-weight:600}
+ .modal .m-foot .btn{flex:0 0 auto!important;min-width:0;padding:0 12px;min-height:44px;font-size:12.5px;white-space:nowrap}
  .modal .m-body .tbl.items{min-width:0!important;width:100%;display:block}
  .modal .tbl.items thead{display:none}.modal .tbl.items tbody{display:block}
  .modal .tbl.items tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border:1px solid var(--border);border-radius:8px;margin-bottom:8px;padding:8px;gap:6px}
@@ -709,7 +716,7 @@ html.mobile .spec-sub{display:block;margin-top:2px}
  .modal .tbl.items .item-in{min-width:0!important;width:100%}
  .ux-mobile-list{display:block;min-width:0!important}
  .ux-mobile-list thead{display:none}.ux-mobile-list tbody{display:block}
- .ux-mobile-list tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:2px 6px;border-bottom:1px solid var(--border);padding:6px 9px;align-items:center;position:relative}
+ .ux-mobile-list tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:2px 6px;border-bottom:1px solid var(--border);padding:5px 9px;align-items:center;position:relative}
  .ux-mobile-list td{display:block;white-space:normal;padding:0;min-width:0;font-size:12px;line-height:1.2;text-align:left!important;position:static!important;box-shadow:none!important;background:transparent!important}
  .ux-mobile-list td[data-col-key="unpaid"],.ux-mobile-list td[data-col-key="date"],.ux-mobile-list td[data-col-key="amount"]{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
  .ux-mobile-list tr>td:first-child:has(input[data-bulk-row]){position:absolute!important;top:6px!important;right:9px!important;left:auto!important;width:auto!important;z-index:2}
@@ -727,22 +734,40 @@ html.mobile .spec-sub{display:block;margin-top:2px}
  .ux-mobile-list td.col-ops{grid-column:1/-1;margin-top:2px}
  .ux-mobile-list td.col-ops::before{display:none}
  .ux-mobile-list .ops{flex-wrap:nowrap;gap:6px}
- .ux-mobile-list .tbtn{min-height:30px;padding:3px 9px;font-size:12px}
+ .ux-mobile-list .tbtn,.ux-mobile-list .ops-more>summary.tbtn{min-height:44px;padding:3px 10px;font-size:12px;display:inline-flex;align-items:center}
  .ux-mobile-list .ops-more-pop{right:0;left:auto;max-width:calc(100vw - 36px)}
  .m-body .form-grid{grid-template-columns:1fr}.bulkbar{flex-wrap:wrap}.bulkbar .ops{flex-wrap:wrap}
  .order-fold>summary{padding:8px 10px;font-size:12.5px}
  .order-fold-body{padding:0 10px 10px}
 }
 @media screen and (max-height:460px) and (orientation:landscape){
- .topbar{height:36px;min-height:36px;padding:2px 10px}
- html.mobile-edition #mobTopbar{min-height:38px;padding:2px 10px}
- .content{padding:4px 10px}
- .page-head{margin-bottom:2px;gap:4px;min-height:0}.page-head h1{font-size:14px;line-height:1.2}.page-head p{display:none}
- .grid.g4,.grid.g5,.ux-kpi-scope-note,.ux-order-tools{display:none!important}
- .tabs{margin-bottom:4px}.tabs .tab{padding:5px 10px;font-size:12.5px}
- .toolbar{padding:4px 8px;gap:4px}
- .toolbar .tb-left .search,.toolbar .tb-left .select,.toolbar .tb-right .btn{height:28px;font-size:12px}
+ .topbar{height:34px;min-height:34px;padding:2px 10px}
+ html.mobile-edition{--mob-tabbar-h:42px}
+ html.mobile-edition #mobTopbar{min-height:34px;height:34px;padding:2px 8px}
+ html.mobile-edition .mob-top-btn{height:30px;min-width:38px;font-size:9px}
+ html.mobile-edition .mob-search-wrap{height:28px}
+ html.mobile-edition #mobTabbar{min-height:42px;padding:2px 4px}
+ html.mobile-edition .mob-tab{padding:2px;font-size:10px;gap:1px}
+ html.mobile-edition .mob-tab svg.i{width:17px;height:17px}
+ .content{padding:4px 8px}
+ html.mobile-edition .content{padding:4px 8px calc(var(--mob-tabbar-h) + 8px)}
+ .page-head{margin-bottom:2px;gap:4px;min-height:0}.page-head h1{font-size:14px;line-height:1.15}.page-head p{display:none}
+ .ux-order-kpis,.ux-kpi-scope-note{display:none!important}
+ .ux-order-tools{margin:2px 0;gap:4px;flex-wrap:nowrap;overflow-x:auto;padding-bottom:1px}
+ .ux-order-tools .btn{height:26px;min-height:26px;padding:0 8px;font-size:11.5px;white-space:nowrap;flex:none}
+ .tabs{margin-bottom:2px;padding:3px}.tabs .tab{padding:3px 9px;font-size:12px}
+ .toolbar{padding:3px 8px;gap:4px}
+ .toolbar .tb-left .search,.toolbar .tb-left .select,.toolbar .tb-right .btn,.mob-filter-btn{height:28px;min-height:28px;font-size:12px}
+ .tbl.list-tbl th,.tbl.list-tbl td{padding:4px 6px;font-size:12px}
+ .ux-mobile-list tr{padding:4px 8px}
+ .ux-mobile-list .tbtn,.ux-mobile-list .ops-more>summary.tbtn{min-height:28px;padding:2px 8px}
 }
+.o-mob-total-bar,.ux-draft-bar:empty{display:none}
+.ux-draft-bar{padding:6px 22px;border-top:1px solid var(--border);background:var(--panel2);font-size:12px}
+.ux-draft-bar #uxDraftStatus{display:flex;align-items:center;flex-wrap:wrap;gap:6px;width:100%}
+.ux-draft-bar #uxDraftStatus.draft-err{color:var(--red);font-weight:600}
+.tbl.list-tbl td[data-col-key="status"]{min-width:108px}
+html.mobile-edition,html.mobile-edition body{max-width:100vw;overflow-x:clip}
 /* ================= x.erp 移动版（第一期：独立壳专属，仅 html.mobile-edition 生效） ================= */
 #mobTopbar,#mobTabbar{display:none}
 html.mobile-edition{--mob-teal:#0d9488;--mob-teal-2:#14b8a6;--mob-tabbar-h:58px}
@@ -1202,10 +1227,13 @@ function _staleSessionErr() {
   return err;
 }
 async function api(method, path, body, opts = {}) {
+  const _curCoFn = () => (typeof _curSessionCo === 'function' ? _curSessionCo() : ((typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY?.code) ? String(PORTAL_COMPANY.code) : ''));
+  const _staleFn = (s, t, c) => (typeof _isStaleSession === 'function' ? _isStaleSession(s, t, c) : ((typeof _sessionSeq === 'number' && s !== _sessionSeq) || t !== (LS.get('token') || '') || c !== _curCoFn()));
+  const _staleErrFn = () => (typeof _staleSessionErr === 'function' ? _staleSessionErr() : Object.assign(new Error('会话已切换'), { staleSession: true }));
   const _checkStale = !opts.allowStale && !path.endsWith('/login') && path !== '/api/ping' && !path.startsWith('/api/portal/');
   const _reqSeq = typeof _sessionSeq === 'number' ? _sessionSeq : 0;
   const _reqTok = LS.get('token') || '';
-  const _reqCo = _curSessionCo();
+  const _reqCo = _curCoFn();
   busy(true);
   try {
     let res;
@@ -1213,12 +1241,12 @@ async function api(method, path, body, opts = {}) {
     if (_reqCo && !path.startsWith('/api/portal/')) headers['X-Xerp-Company']=encodeURIComponent(_reqCo);
     if (token) headers.Authorization = 'Bearer ' + token;
     try { res = await fetch(path, {method, headers, body:body === undefined ? undefined : JSON.stringify(body)}); }
-    catch (e) { if (_checkStale && _isStaleSession(_reqSeq, _reqTok, _reqCo)) throw _staleSessionErr(); setConn(false); throw new Error('无法连接到服务器，请检查网络'); }
-    if (_checkStale && _isStaleSession(_reqSeq, _reqTok, _reqCo)) throw _staleSessionErr();
+    catch (e) { if (_checkStale && _staleFn(_reqSeq, _reqTok, _reqCo)) throw _staleErrFn(); setConn(false); throw new Error('无法连接到服务器，请检查网络'); }
+    if (_checkStale && _staleFn(_reqSeq, _reqTok, _reqCo)) throw _staleErrFn();
     let data = {};
-    try { const text = await res.text(); if (_checkStale && _isStaleSession(_reqSeq, _reqTok, _reqCo)) throw _staleSessionErr(); data = JSON.parse(text); if (opts.onText) opts.onText(text); }
+    try { const text = await res.text(); if (_checkStale && _staleFn(_reqSeq, _reqTok, _reqCo)) throw _staleErrFn(); data = JSON.parse(text); if (opts.onText) opts.onText(text); }
     catch (e) { if (e && e.staleSession) throw e; throw new Error('未收到完整响应，请刷新核对结果后再操作（HTTP '+res.status+'）'); }
-    if (_checkStale && _isStaleSession(_reqSeq, _reqTok, _reqCo)) throw _staleSessionErr();
+    if (_checkStale && _staleFn(_reqSeq, _reqTok, _reqCo)) throw _staleErrFn();
     if(data==null)throw new Error('未收到完整响应，请刷新核对结果后再操作');
     setConn(res.status !== 502);
     if (res.status === 401 && !path.endsWith('/login') && ME) { LS.set('token', null); ME = null; lastDataText = null; lastDataHash = ''; showLogin('登录已过期，请重新登录'); }
@@ -1260,7 +1288,18 @@ async function mutate(method, path, body, msg, onError) {
   } catch (e) { if (e && e.staleSession) return null; if (typeof onError === 'function' && onError(e) === true) return null; toast(e.message, 'error'); return null; }
   if (/^\/api\/(users|employees|departments)/.test(path)) PEOPLE = null;
   try {
-    const _otherDirty = current() === 'settings' && ui.setTab === 'general' ? captureDirtySettingsSnapshot(path) : null;
+    const _inGenSet = current() === 'settings' && ui.setTab === 'general';
+    const _inApprSet = current() === 'settings' && ui.setTab === 'approval';
+    const _otherDirty = _inGenSet ? captureDirtySettingsSnapshot(path) : null;
+    if (_inApprSet) {
+      const _poBox = document.getElementById('poFlowCardBody'), _efBox = document.getElementById('expFlowCardBody');
+      if (_poBox && _poBox.closest?.('.card')?.dataset?.dirty === '1' && _poBox.closest?.('.card')?.dataset?.justSaved !== '1' && typeof _poBox._captureDraft === 'function') {
+        _pendingApprovalDraft.poFlow = _poBox._captureDraft();
+      }
+      if (_efBox && _efBox.closest?.('.card')?.dataset?.dirty === '1' && _efBox.closest?.('.card')?.dataset?.justSaved !== '1' && typeof _efBox._captureDraft === 'function') {
+        _pendingApprovalDraft.expFlow = _efBox._captureDraft();
+      }
+    }
     await reload(); closeModal();
     if (msg) toast(typeof msg === 'function' ? msg(r) : msg);
     render();
@@ -1719,12 +1758,21 @@ function toast(msg, type = 'success') {
 let _mobOriKey = '', _mobBaseH = 0;
 function _calcMobKbOpen() {
   const vv = window.visualViewport;
-  const curW = window.innerWidth || 0;
   const curH = (vv && vv.height) ? vv.height : (window.innerHeight || 0);
-  const oriKey = curW > curH ? 'L' : 'P';
-  if (oriKey !== _mobOriKey || curH > _mobBaseH) { _mobOriKey = oriKey; _mobBaseH = curH; }
+  const soType = (typeof screen !== 'undefined' && screen?.orientation?.type) ? String(screen.orientation.type) : '';
+  const oriKey = soType
+    ? (/landscape/i.test(soType) ? 'L' : 'P')
+    : ((window.screen?.width && window.screen?.height)
+      ? (window.screen.width > window.screen.height ? 'L' : 'P')
+      : ((window.innerWidth || 0) > (window.innerHeight || 0) ? 'L' : 'P'));
   const ae = document.activeElement;
   const focusedEditable = !!ae && (ae.tagName === 'TEXTAREA' || (ae.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|file|date|color|range)$/i.test(ae.type || 'text')) || ae.isContentEditable);
+  if (oriKey !== _mobOriKey) {
+    _mobOriKey = oriKey;
+    _mobBaseH = Math.max(window.innerHeight || 0, curH);
+  } else if (!focusedEditable || curH > _mobBaseH) {
+    _mobBaseH = Math.max(_mobBaseH, curH);
+  }
   return focusedEditable && _mobBaseH > 0 && (_mobBaseH - curH) > Math.max(110, _mobBaseH * 0.22);
 }
 function syncScanFab() {
@@ -1734,7 +1782,7 @@ function syncScanFab() {
   const maskOpen = !!($('#mask') && $('#mask').classList.contains('show'));
   const pickOpen = !!document.getElementById('pickMask');
   const m = $('#modal');
-  const modalHasScan = maskOpen && !!m && !!m.querySelector('input.item-in,[data-scan-input],input[name*="barcode"],#ckQ,#dSnIn,#pkKw');
+  const modalHasScan = maskOpen && !!m && !!m.querySelector?.('input.item-in,[data-scan-input],input[name*="barcode"],#ckQ,#dSnIn,#pkKw');
   const kbOpen = !!(ME && !loginOpen && !printing) && (() => {
     if (typeof _calcMobKbOpen === 'function') return _calcMobKbOpen();
     const vv = window.visualViewport, ae = document.activeElement;
@@ -1745,10 +1793,33 @@ function syncScanFab() {
     document.body.classList.toggle('mob-kb-open', kbOpen);
     document.body.classList.toggle('mob-modal-open', maskOpen || pickOpen);
   }
+  if (typeof NATIVE !== 'undefined' && NATIVE && maskOpen && m) {
+    const head = m.querySelector?.('.m-head');
+    let inlineBtn = m.querySelector?.('#modalInlineScanBtn');
+    if (modalHasScan && head) {
+      if (!inlineBtn) {
+        inlineBtn = document.createElement?.('button');
+        if (inlineBtn) {
+          inlineBtn.type = 'button';
+          inlineBtn.id = 'modalInlineScanBtn';
+          inlineBtn.className = 'btn sm';
+          inlineBtn.dataset.act = 'scan';
+          inlineBtn.style.marginLeft = 'auto';
+          inlineBtn.style.marginRight = '8px';
+          inlineBtn.innerHTML = (typeof ic === 'function' ? ic('scan') : '') + '扫码';
+          const closeB = head.querySelector?.('.icon-btn,[data-act="closeModal"]');
+          if (closeB && head.insertBefore) head.insertBefore(inlineBtn, closeB);
+          else head.append?.(inlineBtn);
+        }
+      }
+    } else if (inlineBtn?.remove) {
+      inlineBtn.remove();
+    }
+  }
   if (!fab) return;
-  const hide = !ME || loginOpen || printing || (maskOpen && !pickOpen && !modalHasScan);
+  const hide = !ME || loginOpen || printing || maskOpen || pickOpen;
   fab.style.display = hide ? 'none' : '';
-  fab.classList.toggle('in-modal', !hide && (maskOpen || pickOpen));
+  fab.classList.toggle('in-modal', false);
   fab.classList.toggle('kb-open', !hide && kbOpen);
 }
 function openModal(html, size = '') {
@@ -2371,11 +2442,11 @@ function pageDashboard() {
   const _canOpenPur = typeof PAGES === 'undefined' || !!(PAGES.purchase && visiblePage(PAGES.purchase));
   const _canOpenInv = typeof PAGES === 'undefined' || !!(PAGES.inventory && visiblePage(PAGES.inventory));
   if (_canOpenSales && (canSalesCard || can('inv.out'))) todoItems.push(`<div class="todo" data-act="goFilter" data-id="sales|status|待发货"><div class="kpi-ic c-orange">${ic('truck')}</div><div><b>${toShip}</b><small>待发货订单</small></div></div>`);
-  else if (!_canOpenSales && _canOpenInv && can('inv.out')) todoItems.push(`<div class="todo" data-act="go" data-id="inventory"><div class="kpi-ic c-orange">${ic('truck')}</div><div><b>${toShip}</b><small>待出库任务</small></div></div>`);
+  else if (!_canOpenSales && _canOpenInv && can('inv.out')) todoItems.push(`<div class="todo" data-act="goInvTodo" data-id="out"><div class="kpi-ic c-orange">${ic('truck')}</div><div><b>${toShip}</b><small>待出库任务</small></div></div>`);
   if (_canOpenPur && (canPurBtn || can('purchase.approve'))) todoItems.push(`<div class="todo" data-act="goFilter" data-id="purchase|status|待审核"><div class="kpi-ic c-purple">${ic('check')}</div><div><b>${toApprove}</b><small>待审核采购</small></div></div>`);
   if (_canOpenPur && (canPurBtn || can('inv.in'))) todoItems.push(`<div class="todo" data-act="goFilter" data-id="purchase|status|已审核"><div class="kpi-ic c-blue">${ic('box')}</div><div><b>${toIn}</b><small>待入库采购</small></div></div>`);
-  else if (!_canOpenPur && _canOpenInv && can('inv.in')) todoItems.push(`<div class="todo" data-act="go" data-id="inventory"><div class="kpi-ic c-blue">${ic('box')}</div><div><b>${toIn}</b><small>待入库任务</small></div></div>`);
-  if (canInvCard) todoItems.push(`<div class="todo" data-act="goFilter" data-id="products|stock|预警"><div class="kpi-ic c-red">${ic('alert')}</div><div><b>${low.length}</b><small>库存预警</small></div></div>`);
+  else if (!_canOpenPur && _canOpenInv && can('inv.in')) todoItems.push(`<div class="todo" data-act="goInvTodo" data-id="in"><div class="kpi-ic c-blue">${ic('box')}</div><div><b>${toIn}</b><small>待入库任务</small></div></div>`);
+  if (canInvCard) todoItems.push(`<div class="todo" data-act="${(typeof PAGES === 'undefined' || (PAGES.products && visiblePage(PAGES.products))) ? 'goFilter" data-id="products|stock|预警' : 'goInvTodo" data-id="low'}"><div class="kpi-ic c-red">${ic('alert')}</div><div><b>${low.length}</b><small>库存预警</small></div></div>`);
   const quickItems = [];
   if (isAdmin() || can('prod.edit')) quickItems.push(`<div class="quick" data-act="add" data-id="products"><div class="kpi-ic c-primary">${ic('box')}</div>新增商品</div>`);
   if (isAdmin() || can('parties')) quickItems.push(`<div class="quick" data-act="add" data-id="customers"><div class="kpi-ic c-green">${ic('users')}</div>新增客户</div>`);
@@ -2399,10 +2470,10 @@ function pageDashboard() {
   <div class="card welcome mb"><div><h2>${greet}，${esc(db.settings.user)} 👋</h2><p>今天是 ${new Date().toLocaleDateString(globalThis.XerpI18n?.getLocale?.()||'zh-CN', {year:'numeric', month:'long', day:'numeric', weekday:'long'})}，您有 ${toShip + toApprove + toIn} 项订单待办${low.length ? `、${low.length} 项库存预警` : ''}。</p></div>
     <div class="tb-right">${eyeBtn}${can('sales') ? `<button class="btn" data-act="orderNew" data-id="sales">${ic('plus')}新建销售单</button>` : ''}${can('purchase') ? `<button class="btn" data-act="orderNew" data-id="purchase">${ic('plus')}新建采购单</button>` : ''}</div></div>
   ${todoItems.length ? `<div class="card mb dash-todo-bar" id="dashTodayTodoBar"><b>截至今日待处理</b>${[
-    _canOpenSales && (canSalesCard || can('inv.out')) ? `<button type="button" class="dash-todo-chip" data-act="goFilter" data-id="sales|status|待发货">待发货 <b>${toShip}</b></button>` : (!_canOpenSales && _canOpenInv && can('inv.out') ? `<button type="button" class="dash-todo-chip" data-act="go" data-id="inventory">待出库 <b>${toShip}</b></button>` : ''),
+    _canOpenSales && (canSalesCard || can('inv.out')) ? `<button type="button" class="dash-todo-chip" data-act="goFilter" data-id="sales|status|待发货">待发货 <b>${toShip}</b></button>` : (!_canOpenSales && _canOpenInv && can('inv.out') ? `<button type="button" class="dash-todo-chip" data-act="goInvTodo" data-id="out">待出库 <b>${toShip}</b></button>` : ''),
     _canOpenPur && (canPurBtn || can('purchase.approve')) ? `<button type="button" class="dash-todo-chip" data-act="goFilter" data-id="purchase|status|待审核">待审采购 <b>${toApprove}</b></button>` : '',
-    _canOpenPur && (canPurBtn || can('inv.in')) ? `<button type="button" class="dash-todo-chip" data-act="goFilter" data-id="purchase|status|已审核">待入库 <b>${toIn}</b></button>` : (!_canOpenPur && _canOpenInv && can('inv.in') ? `<button type="button" class="dash-todo-chip" data-act="go" data-id="inventory">待入库 <b>${toIn}</b></button>` : ''),
-    canInvCard && (typeof PAGES === 'undefined' || (PAGES.products && visiblePage(PAGES.products))) ? `<button type="button" class="dash-todo-chip" data-act="goFilter" data-id="products|stock|预警">库存预警 <b>${low.length}</b></button>` : ''
+    _canOpenPur && (canPurBtn || can('inv.in')) ? `<button type="button" class="dash-todo-chip" data-act="goFilter" data-id="purchase|status|已审核">待入库 <b>${toIn}</b></button>` : (!_canOpenPur && _canOpenInv && can('inv.in') ? `<button type="button" class="dash-todo-chip" data-act="goInvTodo" data-id="in">待入库 <b>${toIn}</b></button>` : ''),
+    canInvCard ? ((typeof PAGES === 'undefined' || (PAGES.products && visiblePage(PAGES.products))) ? `<button type="button" class="dash-todo-chip" data-act="goFilter" data-id="products|stock|预警">库存预警 <b>${low.length}</b></button>` : `<button type="button" class="dash-todo-chip" data-act="goInvTodo" data-id="low">库存预警 <b>${low.length}</b></button>`) : ''
   ].filter(Boolean).join('')}</div>` : ''}
   ${kpiCards.length ? `<div class="grid g${kpiCards.length} mb">${kpiCards.join('')}</div>` : ''}
   <div class="grid ${canTrendCard ? 'g-2-1' : 'g1'} mb">
@@ -3571,7 +3642,11 @@ function pageInventory() {
     + (can('inv.transfer') ? `<button class="btn" data-act="transferNew">${ic('swap')}调拨</button>` : '');
   const hasBatch = db.products.some(p => p.batch), exp = db.batches.filter(b => expState(b)[1] !== 'green' && b.expDate).length;
   const pend = db.stockDocs.filter(o => o.status === '待审核').length;
-  const tabList = [['stock', '库存总览'], ['inbound', '入库管理'], ['docs', '出入库单' + (pend ? ` <span class="nav-badge" style="position:static;margin-left:4px">${pend}</span>` : '')], ['transfer', '调拨单'], ['check', '盘点单'],
+  const pendInPos = can('inv.in') ? (db.purchases || []).filter(o => o.status === '已审核') : [];
+  const pendOutSos = can('inv.out') ? (db.sales || []).filter(o => o.status === '待发货') : [];
+  const lowProds = can('inv.view') ? lowStock() : [];
+  const invTodoCnt = pendInPos.length + pendOutSos.length + lowProds.length;
+  const tabList = [['stock', '库存总览'], ['todo', '待办任务' + (invTodoCnt ? ` <span class="nav-badge" style="position:static;margin-left:4px">${invTodoCnt}</span>` : '')], ['inbound', '入库管理'], ['docs', '出入库单' + (pend ? ` <span class="nav-badge" style="position:static;margin-left:4px">${pend}</span>` : '')], ['transfer', '调拨单'], ['check', '盘点单'],
     ...(hasBatch ? [['batch', '批次 / 保质期' + (exp ? ` <span class="nav-badge" style="position:static;margin-left:4px">${exp}</span>` : '')]] : []), ['summary', '收发存汇总'], ['logs', '出入库流水'], ['aging', '库龄 / 呆滞'], ['statement', '往来对账'], ...(can('sales') || can('inv.view') ? [['custody', '客户存货']] : []), ['projects', '项目'],
     ...(db.products.some(p => p.serial) || db.serials.length ? [['serial', '序列号']] : []), ['replenish', '补货建议']];
   if (!tabList.some(t => t[0] === ui.invTab)) ui.invTab = 'stock';
@@ -3607,6 +3682,19 @@ function pageInventory() {
       {t:'操作', r:p => `<div class="ops">${can('inv.in') ? tbtn('入库', 'stock', 'in|' + p.id) : ''}${can('inv.out') ? tbtn('出库', 'stock', 'out|' + p.id) : ''}${can('inv.checkpost') ? tbtn('调整', 'stock', 'check|' + p.id) : ''}${tbtn('流水', 'prodLogs', p.id)}</div>`}
     ], exp:{name:'库存清单' + (W ? '_' + whName(W) : ''), cols:[['编码', p => p.sku], ['商品', p => p.name], ['规格型号', p => p.spec], ['分类', p => p.category], ['单位', p => p.unit], ['库存', q],
       ...(multiWh() && !W ? db.warehouses.map(w => [w.name, p => whQty(p, w.id)]) : []), ['安全库存', p => p.safety], ...(co ? [['成本', p => p.cost], ['库存金额', p => (q(p) * p.cost).toFixed(2)]] : sp ? [['销售价', p => p.price]] : []), ['状态', p => st(p)[0]], ['颜色', p => p.color || '']]}});
+  } else if (ui.invTab === 'todo') {
+    const sec = ui.invTodoSec || '';
+    const renderItemsBrief = o => {
+      const its = Array.isArray(o.items) ? o.items : [];
+      if (!its.length) return '-';
+      const first = prodOf(its[0].productId);
+      return `${esc(first.name)} × ${num(+its[0].qty || 0)}${its.length > 1 ? ` 等 ${its.length} 项` : ''}`;
+    };
+    const inSec = can('inv.in') ? `<div class="inv-todo-sec${sec === 'in' ? ' highlight' : ''}" id="invTodoIn" style="padding:12px 16px;border-bottom:1px solid var(--border)"><div class="line-head" style="margin-bottom:8px"><b>待入库采购单（${pendInPos.length}）</b><span class="sub-t" style="margin-left:8px">已审核待收货入库</span><button type="button" class="btn sm" data-act="docNew" data-id="in" style="margin-left:auto">新建入库单</button></div>${pendInPos.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>供应商</th><th>日期</th><th>商品</th><th>操作</th></tr></thead><tbody>${pendInPos.map(o => `<tr><td><b>${esc(o.no)}</b></td><td>${esc(partyName('purchase', o))}</td><td>${esc(o.date || '')}</td><td>${renderItemsBrief(o)}</td><td><button type="button" class="tbtn primary" data-act="inbound" data-id="purchase|${esc(o.id)}">去入库</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂无待入库采购单</div>'}</div>` : '';
+    const outSec = can('inv.out') ? `<div class="inv-todo-sec${sec === 'out' ? ' highlight' : ''}" id="invTodoOut" style="padding:12px 16px;border-bottom:1px solid var(--border)"><div class="line-head" style="margin-bottom:8px"><b>待出库销售单（${pendOutSos.length}）</b><span class="sub-t" style="margin-left:8px">待发货出库任务</span><button type="button" class="btn sm" data-act="docNew" data-id="out" style="margin-left:auto">新建出库单</button></div>${pendOutSos.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>客户</th><th>日期</th><th>商品</th><th>操作</th></tr></thead><tbody>${pendOutSos.map(o => `<tr><td><b>${esc(o.no)}</b></td><td>${esc(partyName('sales', o))}</td><td>${esc(o.date || '')}</td><td>${renderItemsBrief(o)}</td><td><button type="button" class="tbtn primary" data-act="ship" data-id="sales|${esc(o.id)}">去出库</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂无待出库销售单</div>'}</div>` : '';
+    const lowSec = can('inv.view') ? `<div class="inv-todo-sec${sec === 'low' ? ' highlight' : ''}" id="invTodoLow" style="padding:12px 16px"><div class="line-head" style="margin-bottom:8px"><b>库存预警商品（${lowProds.length}）</b><span class="sub-t" style="margin-left:8px">低于或等于安全库存</span></div>${lowProds.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品</th><th class="num">当前库存</th><th class="num">安全库存</th><th>状态</th><th>操作</th></tr></thead><tbody>${lowProds.map(p => `<tr><td><b>${esc(p.name)}</b><div class="sub-t">${esc(p.sku || '')}</div></td><td class="num">${num(p.stock)} ${esc(p.unit || '')}</td><td class="num">${num(p.safety)}</td><td>${badge(...stockStatus(p))}</td><td><div class="ops">${can('inv.in') ? tbtn('去入库', 'stock', 'in|' + p.id, 'primary') : ''}${tbtn('流水', 'prodLogs', p.id)}</div></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">库存充足，暂无预警商品</div>'}</div>` : '';
+    $('#invCard').innerHTML = (inSec + outSec + lowSec) || '<div class="empty">暂无待办任务</div>';
+    if (sec) setTimeout(() => { const el = $('#invTodo' + ({in:'In',out:'Out',low:'Low'}[sec] || '')); el?.scrollIntoView?.({ block: 'nearest' }); }, 0);
   } else if (ui.invTab === 'inbound') {
     const mo = co || sp;
     const inTypes = META.docTypes.in.filter(t => t !== '农产品收购' || hasMod('agri'));
@@ -11905,7 +11993,7 @@ function pageOrders(base) {
     {key:'pay', label:C.payWord + '状态', options:['未结清', '已结清'], test:(o, v) => (unpaidOf(kind, o) > 0.001) === (v === '未结清')}
   ];
   $('#view').innerHTML = pageHead(base === 'sales' ? '销售管理' : '采购管理', base === 'sales' ? '销售订单、发货、收款与退货' : '采购订单、审核、入库、付款与退货') + `
-  <div class="grid g4 mb">
+  <div class="grid g4 mb ux-order-kpis">
     ${kpi(ret ? '本月退货单数' : '本月订单数', monthO.length, 'cart', 'primary')}
     ${kpi('本月' + (ret ? '退货' : base === 'sales' ? '销售' : '采购') + '额', moneyK(sum(monthO, orderTotal)), 'sales', 'green')}
     ${kpi(C.statuses[0], list.filter(o => o.status === C.statuses[0]).length, 'clock', 'orange')}
@@ -11931,7 +12019,7 @@ function pageOrders(base) {
       {t:'毛利率', cls:'num', r:o => o.status === '已作废' || !orderTotal(o) ? '-' : orderGpRate(o).toFixed(1) + '%', s:o => o.status === '已作废' ? 0 : orderGpRate(o)}
     ] : []),
     {t:'未结金额',cls:'num',r:o=>(o._priceMasked || ((kind==='purchase'||kind==='purchaseReturn') && !(typeof canCost==='function'?canCost():true) && !can('finance')) || ((kind==='sales'||kind==='salesReturn') && !(typeof canSalePrice==='function'?canSalePrice():true) && !can('finance'))) ? '<span class="sub-t">无权限</span>' : (o.status==='已作废'?'-':money(unpaidOf(kind,o))),s:o=>o._priceMasked?0:unpaidOf(kind,o)},
-    {t:C.payWord + '进度', r:o => { if (o._priceMasked || ((kind==='purchase'||kind==='purchaseReturn') && !(typeof canCost==='function'?canCost():true) && !can('finance')) || ((kind==='sales'||kind==='salesReturn') && !(typeof canSalePrice==='function'?canSalePrice():true) && !can('finance'))) return '<span class="sub-t">无权限</span>'; const t = orderTotal(o), pct = t ? (o[C.paidKey] || 0) / t * 100 : 0; return o.status === '已作废' ? '-' : `<div class="prog"><div class="bar"><i style="width:${pct}%"></i></div><small>${pct.toFixed(0)}%</small></div>`; }},
+    {t:C.payWord + '进度', defaultHidden:true, r:o => { if (o._priceMasked || ((kind==='purchase'||kind==='purchaseReturn') && !(typeof canCost==='function'?canCost():true) && !can('finance')) || ((kind==='sales'||kind==='salesReturn') && !(typeof canSalePrice==='function'?canSalePrice():true) && !can('finance'))) return '<span class="sub-t">无权限</span>'; const t = orderTotal(o), pct = t ? (o[C.paidKey] || 0) / t * 100 : 0; return o.status === '已作废' ? '-' : `<div class="prog"><div class="bar"><i style="width:${pct}%"></i></div><small>${pct.toFixed(0)}%</small></div>`; }},
     {t:'状态', r:o => { const pl = kind === 'sales' ? o.purchaseLinkSummary : null; const plb = pl && pl.status === 'arrived_ready' ? ' <span class="badge green plain">已到货可发</span>' : pl && pl.status === 'partial_arrived' ? ` <span class="badge orange plain">部分到货 ${pl.arrivalPct}%</span>` : pl && pl.status === 'purchasing' ? ' <span class="badge blue plain">采购中</span>' : ''; const invReq = kind === 'sales' ? (o.invoiceReq || (byId(db.customers || [], o.customerId) || {}).invoiceReq || '') : ''; const irb = invReq === '不开票' ? ' <span class="badge gray plain">不开票</span>' : ['先票后款', '款后可开', '等通知开票'].includes(invReq) ? ` <span class="badge orange plain">${esc(invReq)}</span>` : ''; const pa = kind === 'purchase' && !['已作废', '已驳回'].includes(o.status) ? poArrivalStats(o) : null; const sm = kind === 'purchase' ? poShipModeText(o) : ''; const pab = pa ? `<div class="sub-t">种类 ${pa.arrivedKinds}/${pa.totalKinds} (${pa.kindPct}%) · 数量 ${pa.qtyPct}%${pa.overdue ? ' <span style="color:var(--red)">逾期</span>' : ''}</div>${sm ? `<div class="sub-t">${esc(sm)}</div>` : ''}` : ''; return badge(orderDisplayStatus(kind, o)) + irb + plb + pab; }},
     {t:'操作', r:o => `<div class="ops">${orderOps(kind, o)}</div>`}
   ], bulk:{label:C.title, remove:id => `/api/orders/${kind}/${id}`,actions:typeof uxOrderBatchActions==='function'?uxOrderBatchActions(kind):[]}, exp:{name:C.title, cols:[['单号', o => { const pb = poBatchOf(o); return o.no + (pb ? '-' + pb.code : ''); }], ...(kind === 'purchase' ? [['采购批次', o => { const pb = poBatchOf(o); return pb ? `${pb.code} ${pb.name} (${pb.shipMode || ''})` : ''; }], ['运输方式/在途汇总', o => poShipModeText(o)], ['供应商批号', o => o.supplierBatch || '']] : []), [C.partyLabel, o => partyName(kind, o)], ['日期', o => o.date], ['金额', o => orderTotal(o).toFixed(2)], ...(showGp ? [['销售成本', o => orderCost(o).toFixed(2)], ['毛利', o => orderGp(o).toFixed(2)], ['毛利率%', o => orderGpRate(o).toFixed(1)]] : []), ['已' + C.payWord, o => o[C.paidKey] || 0], ['状态', o => orderDisplayStatus(kind, o)], ['备注', o => o.remark], ...(ret ? [['退货原因',o=>(o.items||[]).map(i=>i.returnReason?.reasonName||'历史未记录').join('、')],['原因说明',o=>(o.items||[]).map(i=>i.returnReason?.reasonNote||'').join('；')]] : [])]}});
@@ -11958,7 +12046,7 @@ function pagePays(base, tabBar) {
     {key:'type', label:C.payWord + '和退款', options:PAY_CATS[base].map(c => [c[0], c[1]]), test:(r, v) => r.f.category === v}
   ];
   $('#view').innerHTML = pageHead(base === 'sales' ? '销售管理' : '采购管理', base === 'sales' ? '销售订单、发货、收款与退货' : '采购订单、审核、入库、付款与退货') + `
-  <div class="grid g4 mb">
+  <div class="grid g4 mb ux-order-kpis">
     ${kpi('本月' + C.payWord, moneyK(sum(mon.filter(r => r.sign > 0), r => r.f.amount)), 'wallet', 'green')}
     ${kpi('本月退款', moneyK(sum(mon.filter(r => r.sign < 0), r => r.f.amount)), 'wallet', 'orange')}
     ${kpi('本月净' + C.payWord, moneyK(net(mon)), 'sales', 'primary')}
@@ -12368,6 +12456,7 @@ function orderModal(kind, id, srcId0, options = {}) {
       </div>` : ''}
     </div>
   </details></div>
+  <div class="o-mob-total-bar" id="oMobileTotalBar"><span>本单合计</span><b id="oMobileTotalVal"></b></div>
   <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="oSave">保存${C.src ? '' : '订单'}</button>${kind==='sales'&&can('inv.out')&&(o&&o.id?(o.status==='待发货'||(!orderApproveOn('sales')&&o.status==='待审核')):!orderApproveOn('sales'))?`<button class="btn primary" id="oSaveShip">${docApproveOn('out')?'保存并提交出库审核':'保存并发货'}</button>`:''}</div>`, 'xl');
   const tb = $('#oItems');
   const sub = it => orderLineAmount(it,$('#oTaxMode')?.value);
@@ -12377,7 +12466,9 @@ function orderModal(kind, id, srcId0, options = {}) {
     const t = sum(draft.items, sub);
     $('#oQty').textContent = num(sum(draft.items.filter(i => i.productId || i.autoCreateProduct), i => +i.qty || 0));
     if ($('#oSub')) $('#oSub').textContent = money(t);
-    $('#oTotal').textContent = money(t - disc() + freight() + (kind==='purchase'?Number($('#ux_landedCost')?.value??o?.landedCost??0):0));
+    const totalTxt = money(t - disc() + freight() + (kind==='purchase'?Number($('#ux_landedCost')?.value??o?.landedCost??0):0));
+    $('#oTotal').textContent = totalTxt;
+    if ($('#oMobileTotalVal')) $('#oMobileTotalVal').textContent = totalTxt;
   };
   const initialMode=o?.taxMode||o?.items?.[0]?.tax?.inputMode;
   if(initialMode)$('#oTaxMode').value=initialMode;
@@ -20075,8 +20166,8 @@ function pageSettings() {
       if (card) card.dataset.justSaved = '1';
     });
   } else if (ui.setTab === 'approval') {
-    body.innerHTML = `${isAdmin() ? `<div class="card"><div class="card-head"><h3>采购单审核会签流程</h3><span class="sub-t">配置新建采购单的默认多级签字节点（单张采购单新建时仍可自由切换或调整）</span></div><div class="card-body" id="poFlowCardBody"><div class="empty">加载成员中…</div></div></div>` : ''}
-    ${isAdmin() || can('exp.flow') ? `<div class="card" style="${isAdmin() ? 'margin-top:16px' : ''}"><div class="card-head"><h3>报销审批流程</h3><span class="sub-t">统一指定所有报销单由谁审批、固定抄送给谁</span></div><div class="card-body" id="expFlowCardBody"><div class="empty">加载成员中…</div></div></div>` : ''}`;
+    body.innerHTML = `${isAdmin() ? `<div class="card" data-set-scope="company"><div class="card-head"><h3>采购单审核会签流程</h3><span class="sub-t">配置新建采购单的默认多级签字节点（单张采购单新建时仍可自由切换或调整）</span></div><div class="card-body" id="poFlowCardBody"><div class="empty">加载成员中…</div></div></div>` : ''}
+    ${isAdmin() || can('exp.flow') ? `<div class="card" data-set-scope="company" style="${isAdmin() ? 'margin-top:16px' : ''}"><div class="card-head"><h3>报销审批流程</h3><span class="sub-t">统一指定所有报销单由谁审批、固定抄送给谁</span></div><div class="card-body" id="expFlowCardBody"><div class="empty">加载成员中…</div></div></div>` : ''}`;
     if ($('#poFlowCardBody')) renderPoFlowEditor($('#poFlowCardBody'));
     if ($('#expFlowCardBody')) renderExpFlowEditor($('#expFlowCardBody'));
   } else if (ui.setTab === 'users') {
@@ -20228,7 +20319,7 @@ function printTplPage(body) {
     };
   };
   body.innerHTML = `<div class="tp-grid">
-  <div class="card"><div class="card-body tp-form">
+  <div class="card" id="tpFormCard"><div class="card-head" style="padding:10px 16px"><h3 style="font-size:14px">打印模板</h3><span class="sub-t" id="tpDirtyBadge"></span></div><div class="card-body tp-form">
     <label class="field"><span>单据</span><select id="tpKind">${Object.entries(SLIP_KINDS).map(([k, v]) => `<option value="${k}" ${k === kind ? 'selected' : ''}>${v.name}${saved[k] ? '（已自定义）' : ''}</option>`).join('')}</select></label>
     <div class="field span2"><span>模板</span><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
       <select id="tpPick" class="select" style="min-width:180px"><option value="">默认模板</option>${tplList.map(x => `<option value="${x.id}" ${x.id === activeId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
@@ -20939,8 +21030,29 @@ function printTplPage(body) {
     const [i, d] = b.dataset.mv.split('|').map(Number);
     [cols[i], cols[i + d]] = [cols[i + d], cols[i]]; drawCols();
   });
-  $('#tpKind').onchange = e => { ui.tplKind = e.target.value; render(); };
-  $('#tpSave').onclick = () => mutate('PUT', '/api/settings/print', { kind, id: activeId || undefined, name: activeName || undefined, tpl: read() }, K.name + '打印模板已保存');
+  const tpCard = body.querySelector('#tpFormCard');
+  let initTplSnap = '';
+  const markTpDirty = () => {
+    if (!tpCard || !initTplSnap) return;
+    const d = JSON.stringify(read()) !== initTplSnap;
+    tpCard.dataset.dirty = d ? '1' : '';
+    const bdg = $('#tpDirtyBadge');
+    if (bdg) bdg.textContent = d ? '未保存' : '';
+  };
+  body.addEventListener('input', e => { if (e.target.id !== 'tpKind' && e.target.id !== 'tpPick') setTimeout(markTpDirty, 0); });
+  body.addEventListener('change', e => { if (e.target.id !== 'tpKind' && e.target.id !== 'tpPick') setTimeout(markTpDirty, 0); });
+  body.addEventListener('click', e => { if (e.target.closest('#tpApplyPinPreset,#tpPinMode215,#tpPinMode241,#tpLogoDel,#tpBgDel,[data-delc],[data-mv],#tpAddCol,#tpPosReset,#bxDel')) setTimeout(markTpDirty, 0); });
+  $('#tpKind').onchange = e => {
+    const nextKind = e.target.value;
+    if (nextKind === kind) return;
+    if (tpCard && tpCard.dataset.dirty === '1') {
+      e.target.value = kind;
+      guardDirtySettings(() => { ui.tplKind = nextKind; render(); });
+      return;
+    }
+    ui.tplKind = nextKind; render();
+  };
+  $('#tpSave').onclick = () => { if (tpCard) tpCard.dataset.dirty = ''; return mutate('PUT', '/api/settings/print', { kind, id: activeId || undefined, name: activeName || undefined, tpl: read() }, K.name + '打印模板已保存'); };
   $('#tpTest').onclick = () => {
     const paper = $('#tpPaper').value || '', tpl = read();
     if (tpl.preprint && $('#tpTestWithBg')?.checked) tpl._testPrintBg = true;
@@ -20953,10 +21065,19 @@ function printTplPage(body) {
   };
   $('#tpPick').onchange = async e => {
     const id = e.target.value, it = tplList.find(x => x.id === id);
-    try {
-      await api('PUT', '/api/settings/print', { kind, id: id || undefined, name: it ? it.name : undefined, switchOnly: true });
-      await reload(); render();
-    } catch (err) { toast(err.message, 'error'); }
+    if (id === activeId) return;
+    const doSwitch = async () => {
+      try {
+        await api('PUT', '/api/settings/print', { kind, id: id || undefined, name: it ? it.name : undefined, switchOnly: true });
+        await reload(); render();
+      } catch (err) { toast(err.message, 'error'); }
+    };
+    if (tpCard && tpCard.dataset.dirty === '1') {
+      e.target.value = activeId;
+      guardDirtySettings(doSwitch);
+      return;
+    }
+    await doSwitch();
   };
   $('#tpNew').onclick = () => {
     const cur = read();
@@ -21020,6 +21141,7 @@ function printTplPage(body) {
   });
   if ($('#tpReset')) $('#tpReset').onclick = () => confirmBox(K.name + '的打印模板恢复成默认样式？', () => mutate('PUT', '/api/settings/print', {kind, tpl:null}, '已恢复默认'), {title:'恢复默认', danger:false, okText:'恢复'});
   drawCols();
+  initTplSnap = JSON.stringify(read());
 }
 let USERS = [];
 const fmtTime = t => t ? new Date(t).toLocaleString('zh-CN', {hour12:false}) : '-';
@@ -21191,14 +21313,23 @@ function mountPeopleMulti(host, { people = [], selected, placeholder = '点击�
   $('[data-pmdone]', wrap).addEventListener('click', close);
   renderTags();
 }
+const _pendingApprovalDraft = { poFlow: null, expFlow: null };
 async function renderPoFlowEditor(box) {
   const people = await loadPeople(true);
+  const restored = _pendingApprovalDraft.poFlow;
+  _pendingApprovalDraft.poFlow = null;
   const st = (db.settings && db.settings.purchaseFlow) || {};
-  let enabled = !!st.enabled;
-  const steps = Array.isArray(st.steps) && st.steps.length
+  let enabled = restored ? !!restored.enabled : !!st.enabled;
+  const steps = restored && Array.isArray(restored.steps) && restored.steps.length
+    ? restored.steps.map(s => ({ name: s.name || '', approvers: [...(s.approvers || [])], mode: s.mode === 'any' ? 'any' : 'all' }))
+    : Array.isArray(st.steps) && st.steps.length
     ? st.steps.map(s => ({ name: s.name || '', approvers: [...(s.approvers || [])], mode: s.mode === 'any' ? 'any' : 'all' }))
     : [{ name: '采购主管审核', approvers: [], mode: 'all' }];
-  let cc = [...(st.cc || [])];
+  let cc = restored && Array.isArray(restored.cc) ? [...restored.cc] : [...(st.cc || [])];
+  const card = box.closest?.('.card');
+  const markDirty = () => { if (card) card.dataset.dirty = '1'; };
+  box._captureDraft = () => ({ enabled, steps: steps.map(s => ({ name: s.name, approvers: [...s.approvers], mode: s.mode })), cc: [...cc] });
+  if (restored && card) card.dataset.dirty = '1';
   const draw = () => {
     box.innerHTML = `<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px">
       <label class="chk" style="margin:0"><input type="checkbox" id="pfSetOn" ${enabled ? 'checked' : ''}><b>新建采购单默认启用会签 / 签字流程</b></label>
@@ -21226,32 +21357,34 @@ async function renderPoFlowEditor(box) {
     </div>
     <div style="margin-top:14px;text-align:right"><button type="button" class="btn primary" id="pfSetSave">${ic('check')}保存采购会签流程</button></div>`;
   };
-  box.oninput = e => { if (e.target.dataset.pfsN != null) steps[+e.target.dataset.pfsN].name = e.target.value; };
+  box.oninput = e => { if (e.target.dataset.pfsN != null) { steps[+e.target.dataset.pfsN].name = e.target.value; markDirty(); } };
   box.onchange = e => {
-    if (e.target.id === 'pfSetOn') enabled = e.target.checked;
-    if (e.target.dataset.pfsM != null) steps[+e.target.dataset.pfsM].mode = e.target.value;
+    if (e.target.id === 'pfSetOn') { enabled = e.target.checked; markDirty(); }
+    if (e.target.dataset.pfsM != null) { steps[+e.target.dataset.pfsM].mode = e.target.value; markDirty(); }
     if (e.target.dataset.pfsU != null) {
       const idx = +e.target.dataset.pfsU, set = new Set(steps[idx].approvers);
       if (e.target.checked) set.add(e.target.value); else set.delete(e.target.value);
-      steps[idx].approvers = [...set];
+      steps[idx].approvers = [...set]; markDirty();
     }
     if (e.target.dataset.pfsCc) {
       const set = new Set(cc);
       if (e.target.checked) set.add(e.target.value); else set.delete(e.target.value);
-      cc = [...set];
+      cc = [...set]; markDirty();
     }
   };
   box.onclick = async e => {
     if (e.target.closest('#pfSetAdd')) {
       if (steps.length >= 8) return toast('最多 8 级签字节点', 'error');
       steps.push({ name: `第 ${steps.length + 1} 级签字`, approvers: [], mode: 'all' });
-      draw(); return;
+      markDirty(); draw(); return;
     }
     const rm = e.target.closest('[data-pfs-rm]');
-    if (rm) { steps.splice(+rm.dataset.pfsRm, 1); draw(); return; }
+    if (rm) { steps.splice(+rm.dataset.pfsRm, 1); markDirty(); draw(); return; }
     if (e.target.closest('#pfSetSave')) {
       const valid = steps.filter(s => s.approvers.length > 0);
       if (enabled && !valid.length) return toast('开启默认会签时，请至少为 1 个节点勾选签字人', 'error');
+      $$('#view .card').forEach(c => delete c.dataset.justSaved);
+      if (card) { card.dataset.justSaved = '1'; card.dataset.dirty = ''; }
       await mutate('PUT', '/api/settings', { purchaseFlow: { enabled, steps: valid, cc } }, '采购会签流程已保存');
     }
   };
@@ -21259,14 +21392,25 @@ async function renderPoFlowEditor(box) {
 }
 async function renderExpFlowEditor(box, { onSaved, saveBtn } = {}) {
   const people = await loadPeople(true);
+  const restored = !saveBtn ? _pendingApprovalDraft.expFlow : null;
+  if (!saveBtn) _pendingApprovalDraft.expFlow = null;
   const st = db.settings.expenseFlow || {};
-  const modes = { dept: st.modes?.dept === 'any' ? 'any' : 'all', finance: st.modes?.finance === 'any' ? 'any' : 'all', gm: st.modes?.gm === 'any' ? 'any' : 'all' };
-  const finSet = new Set([].concat(st.finance || []).filter(Boolean));
-  const gmSet = new Set([].concat(st.gm || []).filter(Boolean));
-  const ccSet = new Set([].concat(st.cc || []).filter(Boolean));
-  let allowCustomCc = st.allowCustomCc !== false, gmThreshold = Number(st.gmThreshold) || 0;
-  const deptRows = Object.entries(st.deptHeads || {}).map(([dept, who]) => ({ dept, who: new Set([].concat(who).filter(Boolean)) }));
+  const modes = restored ? { ...restored.modes } : { dept: st.modes?.dept === 'any' ? 'any' : 'all', finance: st.modes?.finance === 'any' ? 'any' : 'all', gm: st.modes?.gm === 'any' ? 'any' : 'all' };
+  const finSet = new Set(restored ? restored.fin : [].concat(st.finance || []).filter(Boolean));
+  const gmSet = new Set(restored ? restored.gm : [].concat(st.gm || []).filter(Boolean));
+  const ccSet = new Set(restored ? restored.cc : [].concat(st.cc || []).filter(Boolean));
+  let allowCustomCc = restored ? !!restored.allowCustomCc : st.allowCustomCc !== false;
+  let gmThreshold = restored ? (Number(restored.gmThreshold) || 0) : (Number(st.gmThreshold) || 0);
+  const deptRows = restored && Array.isArray(restored.deptRows) && restored.deptRows.length
+    ? restored.deptRows.map(r => ({ dept: r.dept || '', who: new Set(r.who || []) }))
+    : Object.entries(st.deptHeads || {}).map(([dept, who]) => ({ dept, who: new Set([].concat(who).filter(Boolean)) }));
   if (!deptRows.length) deptRows.push({ dept: '', who: new Set() });
+  const efCard = !saveBtn ? box.closest?.('.card') : null;
+  const markEfDirty = () => { if (efCard) efCard.dataset.dirty = '1'; };
+  if (!saveBtn) {
+    box._captureDraft = () => ({ modes: { ...modes }, fin: [...finSet], gm: [...gmSet], cc: [...ccSet], allowCustomCc, gmThreshold, deptRows: deptRows.map(r => ({ dept: r.dept, who: [...r.who] })) });
+    if (restored && efCard) efCard.dataset.dirty = '1';
+  }
   const updPrev = () => {
     const dh = {};
     deptRows.forEach(r => { if (r.dept.trim() && r.who.size) dh[r.dept.trim()] = [...r.who]; });
@@ -21314,20 +21458,20 @@ async function renderExpFlowEditor(box, { onSaved, saveBtn } = {}) {
   mountPeopleMulti(box.querySelector('#efCcPick'), { people, selected: ccSet, placeholder: '选择固定抄送人（可不选）', onChange: updPrev });
   drawDepts(); updPrev();
   box.addEventListener('input', e => {
-    if (e.target.id === 'efThreshold') { gmThreshold = Math.max(0, +e.target.value || 0); updPrev(); }
+    if (e.target.id === 'efThreshold') { gmThreshold = Math.max(0, +e.target.value || 0); markEfDirty(); updPrev(); }
   });
   box.addEventListener('change', e => {
     const t = e.target;
-    if (t.dataset.dk === 'dept') { deptRows[+t.closest('.ef-dept-row').dataset.di].dept = t.value; updPrev(); }
-    if (t.id === 'efAllowCustomCc') { allowCustomCc = t.checked; updPrev(); }
-    if (t.id === 'efModeDept') { modes.dept = t.value; updPrev(); }
-    if (t.id === 'efModeFinance') { modes.finance = t.value; updPrev(); }
-    if (t.id === 'efModeGm') { modes.gm = t.value; updPrev(); }
+    if (t.dataset.dk === 'dept') { deptRows[+t.closest('.ef-dept-row').dataset.di].dept = t.value; markEfDirty(); updPrev(); }
+    if (t.id === 'efAllowCustomCc') { allowCustomCc = t.checked; markEfDirty(); updPrev(); }
+    if (t.id === 'efModeDept') { modes.dept = t.value; markEfDirty(); updPrev(); }
+    if (t.id === 'efModeFinance') { modes.finance = t.value; markEfDirty(); updPrev(); }
+    if (t.id === 'efModeGm') { modes.gm = t.value; markEfDirty(); updPrev(); }
   });
   box.addEventListener('click', e => {
-    if (e.target.closest('#efAddDept')) { deptRows.push({ dept: '', who: new Set() }); drawDepts(); updPrev(); return; }
+    if (e.target.closest('#efAddDept')) { deptRows.push({ dept: '', who: new Set() }); markEfDirty(); drawDepts(); updPrev(); return; }
     const del = e.target.closest('[data-ddel]');
-    if (del) { deptRows.splice(+del.dataset.ddel, 1); if (!deptRows.length) deptRows.push({ dept: '', who: new Set() }); drawDepts(); updPrev(); }
+    if (del) { deptRows.splice(+del.dataset.ddel, 1); if (!deptRows.length) deptRows.push({ dept: '', who: new Set() }); markEfDirty(); drawDepts(); updPrev(); }
   });
   const btn = saveBtn || box.querySelector('#efSaveBtn');
   if (btn) btn.onclick = async () => {
@@ -21336,9 +21480,14 @@ async function renderExpFlowEditor(box, { onSaved, saveBtn } = {}) {
     btn.disabled = true;
     try {
       await api('PUT', '/api/settings/expense-flow', { deptHeads: heads, finance: [...finSet], gm: [...gmSet], gmThreshold, modes, cc: [...ccSet], allowCustomCc });
-      const _efCard = box.closest?.('.card'); if (_efCard) _efCard.dataset.dirty = '';
+      if (efCard) efCard.dataset.dirty = '';
+      const _poBox = !saveBtn ? document.getElementById('poFlowCardBody') : null;
+      if (_poBox && _poBox.closest?.('.card')?.dataset?.dirty === '1' && typeof _poBox._captureDraft === 'function') {
+        _pendingApprovalDraft.poFlow = _poBox._captureDraft();
+      }
       await reload(); toast('报销审批流程已保存');
       if (onSaved) onSaved();
+      else if (current() === 'settings' && ui.setTab === 'approval') render();
     } catch (err) { toast(err.message, 'error'); }
     finally { btn.disabled = false; }
   };
@@ -21861,8 +22010,8 @@ function mobGridCatalog() {
     { id: 'accounts', label: '结算账户', icon: 'wallet', bg: '#f97316', page: 'finance', perm: 'finance', run: () => { ui.finTab = 'acct'; go('finance'); } },
     { id: 'statement', label: '往来对账', icon: 'file', bg: '#0ea5e9', page: 'inventory', perm: ['inv.view','sales','purchase','finance'], run: () => { ui.invTab = 'statement'; go('inventory'); } },
     { id: 'overview', label: '经营概况', icon: 'chart', bg: '#eab308', page: 'dashboard', perm: 'dashboard', run: () => A.mobHomeMode('classic') },
-    { id: 'purchase', label: '采购单', icon: 'cart', bg: '#fb923c', page: 'purchase', perm: 'purchase', badge: toApprCnt, run: () => go('purchase') },
-    { id: 'sales', label: '销售单', icon: 'sales', bg: '#ef4444', page: 'sales', perm: 'sales', badge: toShipCnt, run: () => go('sales') },
+    { id: 'purchase', label: '采购单', icon: 'cart', bg: '#fb923c', page: 'purchase', perm: 'purchase', badge: toApprCnt, run: () => { ui.ordTab_purchase = 'purchase'; go('purchase'); } },
+    { id: 'sales', label: '销售单', icon: 'sales', bg: '#ef4444', page: 'sales', perm: 'sales', badge: toShipCnt, run: () => { ui.ordTab_sales = 'sales'; ui.uxOrderMode = 'orders'; go('sales'); } },
     { id: 'finflow', label: '账户流水', icon: 'coin', bg: '#06b6d4', page: 'finance', perm: 'finance', run: () => { ui.finTab = 'flow'; go('finance'); } },
     { id: 'products', label: '商品管理', icon: 'box', bg: '#6366f1', page: 'products', perm: 'prod.view', badge: lowCnt, run: () => go('products') },
     { id: 'invcheck', label: '库存盘点', icon: 'check', bg: '#22c55e', page: 'inventory', perm: ['inv.check','inv.checkpost','inv.view'], run: () => { ui.invTab = 'check'; go('inventory'); } },
@@ -21889,10 +22038,12 @@ function mobGridCatalog() {
 function mobTodoChips() {
   const chips = [];
   if (can('sales')) { const n = (db.sales || []).filter(o => o.status === '待发货').length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goFilter" data-id="sales|status|待发货">待发货 <b>${n}</b></button>`); }
+  else if (PAGES.inventory && visiblePage(PAGES.inventory) && can('inv.out')) { const n = (db.sales || []).filter(o => o.status === '待发货').length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goInvTodo" data-id="out">待出库 <b>${n}</b></button>`); }
   if (can('purchase') || can('purchase.approve')) { const n = (db.purchases || []).filter(o => o.status === '待审核').length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goFilter" data-id="purchase|status|待审核">待审采购 <b>${n}</b></button>`); }
   if (PAGES.purchase && visiblePage(PAGES.purchase) && (can('purchase') || can('inv.in'))) { const n = (db.purchases || []).filter(o => o.status === '已审核').length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goFilter" data-id="purchase|status|已审核">待入库 <b>${n}</b></button>`); }
-  else if (PAGES.inventory && visiblePage(PAGES.inventory) && can('inv.in')) { const n = (db.purchases || []).filter(o => o.status === '已审核').length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="go" data-id="inventory">待入库 <b>${n}</b></button>`); }
+  else if (PAGES.inventory && visiblePage(PAGES.inventory) && can('inv.in')) { const n = (db.purchases || []).filter(o => o.status === '已审核').length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goInvTodo" data-id="in">待入库 <b>${n}</b></button>`); }
   if (PAGES.products && visiblePage(PAGES.products) && (isAdmin() || can('inv.view') || can('prod.view'))) { const n = lowStock().length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goFilter" data-id="products|stock|预警">库存预警 <b>${n}</b></button>`); }
+  else if (PAGES.inventory && visiblePage(PAGES.inventory) && can('inv.view')) { const n = lowStock().length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goInvTodo" data-id="low">库存预警 <b>${n}</b></button>`); }
   if ((db.settings.modules || []).includes('repairs') && ['sales','inv.out','finance'].some(can)) { const n = (db.repairOrders || []).filter(r => !['已交付','已作废'].includes(r.status)).length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="go" data-id="repairs">待处理维修 <b>${n}</b></button>`); }
   return chips;
 }
@@ -22627,7 +22778,10 @@ function uxOrderEnhance(kind,o,draft,draw,options){
   if(!o&&$('#oDate')&&$('#oSugNo')){const updSugNo=()=>{const k=options?.quote?'quotation':kind,defs={sales:['SO','sales'],purchase:['PO','purchases'],quotation:['QT','quotations'],salesReturn:['XT','salesReturns'],purchaseReturn:['CT','purchaseReturns']},[defP,col]=defs[k]||['SO','sales'],pfx=db.settings?.docPrefixes?.[k]||defP,ds=String(today()).replace(/-/g,'').slice(0,8);let mx=0;(db[col]||[]).forEach(x=>{const no=String(x.no||'');if(no.startsWith(pfx+ds)){const t=parseInt(no.slice((pfx+ds).length),10);if(Number.isFinite(t)&&t>mx)mx=t;}});$('#oSugNo').textContent=pfx+ds+String(mx+1).padStart(3,'0');};$('#oDate').addEventListener('change',updSugNo);}
     const print=document.createElement('button');print.className='btn';print.id='uxSavePrint';print.textContent='保存并打印';print.onclick=()=>{options.printAfter=true;$('#oSave').click();};footer.prepend(print);
     const localKey=uxDraftLocalKey();options.localKey=localKey;options.localEdit=uid();options.draftId=options.draftId||uid();let version=options.draftVersion,timer=null,chain=Promise.resolve();
-    const status=document.createElement('span');status.className='sub-t';status.id='uxDraftStatus';footer.prepend(status);
+    const draftBar=document.createElement('div');draftBar.id='uxDraftBar';draftBar.className='ux-draft-bar';
+    const status=document.createElement('span');status.className='sub-t';status.id='uxDraftStatus';
+    draftBar.append(status);
+    footer.before(draftBar);
     const saveDraft=()=>{
       if(options.finished||actor!==LS.get('token'))return Promise.resolve();
       const payload=uxOrderPayload(kind,draft),local=LS.get(localKey,{});local[options.draftId]={id:options.draftId,edit:options.localEdit,kind,version,payload,updatedAt:new Date().toISOString()};const stored=LS.set(localKey,local);
@@ -22902,7 +23056,8 @@ function uxRenderHelpers(){
 if (typeof window !== 'undefined' && !window._xerpMobTbResizeBound) { window._xerpMobTbResizeBound = true; let _mobTbRz = null; window.addEventListener('resize', () => { clearTimeout(_mobTbRz); _mobTbRz = setTimeout(() => { if (typeof uxEnhanceMobileToolbars === 'function') uxEnhanceMobileToolbars(); }, 120); }); }
 function uxEnhanceMobileToolbars(){
   if (typeof window === 'undefined') return;
-  const isMob = window.innerWidth <= 560;
+  const vw = Math.min(window.innerWidth || 9999, (typeof document !== 'undefined' && document.documentElement?.clientWidth) || 9999, (window.visualViewport && window.visualViewport.width) || 9999);
+  const isMob = vw <= 560 || (typeof window.matchMedia === 'function' && window.matchMedia('(max-width:560px)').matches);
   if (!isMob) {
     document.querySelectorAll('#view .toolbar .tb-left[data-mob-drawer="1"]').forEach(left => {
       const grid = left.querySelector('.mob-filter-grid');
@@ -22991,8 +23146,11 @@ function restoreDirtySettingsSnapshot(snap) {
       else el.value = f.val;
     });
     card.dataset.dirty = '1';
-    card.dispatchEvent(new Event('change', { bubbles: true }));
+    if (typeof card._syncDirtyUI === 'function') card._syncDirtyUI(true);
+    else card.dispatchEvent(new Event('change', { bubbles: true }));
   });
+  const n = [...$$('#view .card[data-dirty="1"]')].length;
+  if ($('#uxSettingsDirty')) $('#uxSettingsDirty').textContent = n ? n + ' 组设置未保存' : '均已保存';
 }
 function uxSettingsSections(){
   const cards=[...$$('#view .card')],nav=document.createElement('div');nav.className='ux-settings-nav';nav.innerHTML='<b>设置导航</b> <input type="search" id="uxSettingsSearch" class="select" placeholder="搜索设置项…" style="max-width:190px;height:30px"> <span id="uxSettingsDirty">均已保存</span>';
@@ -23006,7 +23164,7 @@ function uxSettingsSections(){
   cards.forEach((card,k)=>{const title=card.querySelector('h3')?.textContent;if(!title)return;const body=card.querySelector('.card-body');if(!body)return;const details=document.createElement('details');details.open=k===0;const summary=document.createElement('summary');const scKey=card.dataset?.setScope||'';const scInfo=scopeMeta[scKey]||null;const renderSum=dirty=>{const base=title+(dirty?' · 未保存':'');summary.textContent=base;if(summary.dataset){summary.dataset.scope=scInfo?scInfo[0]:'';summary.innerHTML=`<span>${typeof esc==='function'?esc(base):base}</span>`+(scInfo?`<span class="set-scope-badge ${scInfo[1]}">${scInfo[0]}</span>`:'');}};renderSum(false);details.append(summary);body.before(details);details.append(body);card.querySelector('.card-head').hidden=true;
     const button=document.createElement('button');button.className='btn sm';button.textContent=title;button.onclick=()=>{details.open=true;card.hidden=false;card.scrollIntoView({block:'start'});};nav.append(button);
     entries.push({card,details,title,body,button});
-    const initial=()=>JSON.stringify([...card.querySelectorAll('input,select,textarea')].map(x=>[x.id,x.type==='checkbox'?x.checked:x.value]));const original=initial();const syncDirty=()=>{card.dataset.dirty=initial()===original?'':'1';renderSum(!!card.dataset.dirty);const n=[...$$('#view .card[data-dirty="1"]')].length;$('#uxSettingsDirty').textContent=n?n+' 组设置未保存':'均已保存';};card.addEventListener('input',syncDirty);card.addEventListener('change',syncDirty);
+    const initial=()=>JSON.stringify([...card.querySelectorAll('input,select,textarea')].map(x=>[x.id,x.type==='checkbox'?x.checked:x.value]));const original=initial();const syncDirty=forceDirty=>{const d=forceDirty===true?true:(initial()!==original);card.dataset.dirty=d?'1':'';renderSum(d);const n=[...$$('#view .card[data-dirty="1"]')].length;if($('#uxSettingsDirty'))$('#uxSettingsDirty').textContent=n?n+' 组设置未保存':'均已保存';};card._syncDirtyUI=syncDirty;card.addEventListener('input',syncDirty);card.addEventListener('change',syncDirty);
   });$('#view .page-head').after(nav);
   const searchEl=nav.querySelector?.('#uxSettingsSearch');
   if(searchEl)searchEl.oninput=e=>{const q=String(e.target.value||'').trim().toLowerCase();entries.forEach(({card,details,title,body,button})=>{const hay=(title+' '+(body.textContent||'')).toLowerCase();const ok=!q||hay.includes(q);card.hidden=!ok;button.hidden=!ok;if(q&&ok)details.open=true;});};
@@ -23307,6 +23465,7 @@ const A = {
   },
   toggleTheme: () => { db.settings.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; savePrefs(); applyTheme(); render(); },
   toggleBell: () => $('#bellDrop').classList.toggle('show'),
+  goInvTodo: sec => { ui.invTab = 'todo'; ui.invTodoSec = sec || ''; $('#bellDrop')?.classList?.remove('show'); closeModal(); go('inventory'); },
   goFilter: v => {
     const [page, f, val] = split(v);
     if (page === 'sales' || page === 'purchase') { ui['ordTab_' + page] = page; ui.uxOrderMode = 'orders'; }
@@ -24038,7 +24197,7 @@ const A = {
   rptExport: () => ui.rptPersonal
     ? exportCSV('个人月度业绩报表', ['月份', '订单数', '销售额', '退货额', '净销售额', '已收款', '待收款'], ui.rptStats.map(s => [s.mk, s.count, s.sales.toFixed(2), s.ret.toFixed(2), s.netSales.toFixed(2), s.recv.toFixed(2), s.unpaid.toFixed(2)]))
     : exportCSV('月度经营报表', ['月份', '订单数', '销售额', '销售成本', '毛利', '毛利率%', '采购额', '运营费用', '净利润'], ui.rptStats.map(s => [s.mk, s.count, s.sales.toFixed(2), s.cost.toFixed(2), s.gp.toFixed(2), s.rate.toFixed(1), s.purchase.toFixed(2), s.exp.toFixed(2), s.net.toFixed(2)])),
-  savePrefs: async () => { try { await setInterfaceLanguage($('#sLanguage').value); } catch(e) { return toast(e.message,'error'); } db.settings.theme = $('#sTheme').value; prefs.side = $('#sSide').value; db.settings.pageSize = +$('#sPs').value; savePrefs(); applyTheme(); toast('偏好已保存'); render(); },
+  savePrefs: async () => { const _otherDirty = current() === 'settings' && ui.setTab === 'general' ? captureDirtySettingsSnapshot('/api/prefs') : null; try { await setInterfaceLanguage($('#sLanguage').value); } catch(e) { return toast(e.message,'error'); } db.settings.theme = $('#sTheme').value; prefs.side = $('#sSide').value; db.settings.pageSize = +$('#sPs').value; savePrefs(); applyTheme(); toast('偏好已保存'); render(); if (_otherDirty) restoreDirtySettingsSnapshot(_otherDirty); },
   saveStats: on => mutate('PUT', '/api/settings', {stats:on}, on ? '已开启匿名使用统计' : '已关闭匿名使用统计'),
   saveApprove: () => mutate('PUT', '/api/settings', {docApprove:{in:$('#apIn').checked, out:$('#apOut').checked}, orderApprove:{purchase:!!($('#apPurchase') && $('#apPurchase').checked), sales:!!($('#apSales') && $('#apSales').checked)}, salesApproval:!!($('#apSales') && $('#apSales').checked)}, '审核设置已保存'),
   saveDefaultUnit: () => mutate('PUT', '/api/settings', {defaultUnit:($('#sDefaultUnit').value || '').trim() || '个'}, '商品默认单位已保存'),
@@ -24259,6 +24418,11 @@ if (NATIVE) {
     if ($('#app').classList.contains('open')) { $('#app').classList.remove('open'); return true; }
     if (isMobileEdition() && ME && current() !== 'dashboard') { guardDirtySettings(() => { _lastSafeHash = '#/dashboard'; try { history.replaceState(null, '', '#/dashboard'); } catch {} render(); }); return true; }
     return false;
+  };
+  window.__xerpBackAction = () => {
+    if (window.__xerpBack && window.__xerpBack()) return 1;
+    if (typeof isMobileEdition === 'function' && isMobileEdition() && ME && current() === 'dashboard') return 2;
+    return 0;
   };
   $('#lBtn').insertAdjacentHTML('afterend', `<p style="text-align:center;margin-top:14px;font-size:13px"><span class="sub-t">服务器 ${esc(NATIVE.server().replace(/^https?:\/\//, ''))}</span> · <a class="link" data-act="nativeServer">切换</a></p>`);
 }

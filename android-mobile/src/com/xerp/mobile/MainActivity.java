@@ -332,9 +332,9 @@ public class MainActivity extends Activity {
     public void onBackPressed() { handleBack(); }
 
     private void handleBack() {
-        web.evaluateJavascript("(window.__xerpBack&&window.__xerpBack())?1:0", r -> {
+        web.evaluateJavascript("(window.__xerpBackAction?window.__xerpBackAction():((window.__xerpBack&&window.__xerpBack())?1:0))", r -> {
             if ("1".equals(r)) return;
-            if (web.canGoBack()) { web.goBack(); return; }
+            if (!"2".equals(r) && web.canGoBack()) { web.goBack(); return; }
             long now = System.currentTimeMillis();
             if (now - lastBack < 2000) finish();
             else { lastBack = now; toast("再按一次退出"); }

@@ -94,7 +94,7 @@ test('Android #scanFab: syncScanFab stays visible across modals without .field a
   assert.equal(mainFab.style.display, '');
   assert.equal(mainFab.classList.contains('in-modal'), false);
 
-  // Hidden on non-scan modal (2/4 I07: avoid obstructing modal footer/actions when no scan input exists)
+  // Hidden on non-scan modal (2/4 I07: avoid obstructing modal footer/actions)
   const detailModalFab = makeScanFabVm({ loggedIn: true, maskOpen: true, hasConfirmIc: false, hasInputs: false });
   assert.equal(detailModalFab.style.display, 'none');
 
@@ -102,10 +102,9 @@ test('Android #scanFab: syncScanFab stays visible across modals without .field a
   const confirmFab = makeScanFabVm({ loggedIn: true, maskOpen: true, hasConfirmIc: true, hasInputs: false });
   assert.equal(confirmFab.style.display, 'none');
 
-  // Visible on #pickMask
+  // Hidden on #pickMask too (2/4 I07: floating #scanFab never covers modal/picker buttons)
   const pickFab = makeScanFabVm({ loggedIn: true, pickOpen: true });
-  assert.equal(pickFab.style.display, '');
-  assert.equal(pickFab.classList.contains('in-modal'), true);
+  assert.equal(pickFab.style.display, 'none');
 
   // Soft keyboard check decoupled & landscape-safe without focused input (2/4 I08)
   const kbFab = makeScanFabVm({ loggedIn: true, maskOpen: false, vvHeight: 360 });
