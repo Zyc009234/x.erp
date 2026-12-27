@@ -145,6 +145,11 @@ KEY_DIR="$HOME/.xerp-android-mobile"
 KS="$KEY_DIR/release.jks"
 KS_PROPS="$KEY_DIR/keystore.properties"
 if [[ ! -f "$KS" ]]; then
+  if [[ "${XERP_ALLOW_NEW_MOBILE_KEYSTORE:-}" != "1" ]]; then
+    echo "错误：未找到移动版签名密钥 $KS。正式发版必须使用已备份的同一签名密钥，禁止静默生成新密钥。" >&2
+    echo "如确为首次本地开发测试且需生成新测试密钥，请显式设置 XERP_ALLOW_NEW_MOBILE_KEYSTORE=1" >&2
+    exit 1
+  fi
   step "Creating isolated release keystore for x.erp 移动版 (~/.xerp-android-mobile/release.jks)"
   mkdir -p "$KEY_DIR"
   PW="$(python3 -c "import secrets,string; a=string.ascii_letters+string.digits; print(''.join(secrets.choice(a) for _ in range(24)))")"
@@ -158,7 +163,17 @@ APK="$DIST/xerp-mobile-$VERSION-android.apk"
 
 step "Signing & verifying"
 "$BT/apksigner" sign --ks "$KS" --ks-key-alias xerp-mobile --ks-pass "pass:$PW" --key-pass "pass:$PW" --out "$APK" "$B/aligned.apk"
-"$BT/apksigner" verify --verbose "$APK"
+CERT_INFO="$("$BT/apksigner" verify --verbose --print-certs "$APK")"
+echo "$CERT_INFO"
+if [[ -n "${XERP_MOBILE_EXPECTED_SHA256:-}" ]]; then
+  EXP_FP="$(echo "$XERP_MOBILE_EXPECTED_SHA256" | tr -d ': ' | tr '[:upper:]' '[:lower:]')"
+  ACT_FP="$(echo "$CERT_INFO" | grep -i 'certificate SHA-256 digest:' | head -n1 | sed 's/.*digest:[[:space:]]*//' | tr -d ': ' | tr '[:upper:]' '[:lower:]')"
+  if [[ -z "$ACT_FP" || "$ACT_FP" != "$EXP_FP" ]]; then
+    echo "移动版签名证书指纹不匹配！期望: $EXP_FP，实际: ${ACT_FP:-未读取}" >&2
+    exit 1
+  fi
+  echo "证书 SHA-256 指纹核验通过: $ACT_FP"
+fi
 BADGING="$("$BT/aapt2" dump badging "$APK" | head -n 5)"
 echo "$BADGING"
 grep -q "package: name='com.xerp.mobile'" <<< "$BADGING" || { echo "包名校验失败" >&2; exit 1; }

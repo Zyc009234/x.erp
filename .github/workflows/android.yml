@@ -64,6 +64,35 @@ jobs:
         shell: powershell
         run: .\android\build-android.ps1
 
+      - name: 还原移动版签名证书并校验
+        id: mobile_ks
+        shell: powershell
+        env:
+          MOBILE_KS_B64: ${{ secrets.ANDROID_MOBILE_KEYSTORE_B64 }}
+          MOBILE_PROPS_B64: ${{ secrets.ANDROID_MOBILE_KEYSTORE_PROPS_B64 }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && 'true' || 'false' }}
+        run: |
+          if (-not $env:MOBILE_KS_B64 -or -not $env:MOBILE_PROPS_B64) {
+            if ($env:IS_TAG -eq 'true') {
+              throw '正式标签构建缺少 ANDROID_MOBILE_KEYSTORE_B64 或 ANDROID_MOBILE_KEYSTORE_PROPS_B64，拒绝静默生成新密钥发布。'
+            }
+            Write-Host '未配置移动版密钥 secrets（非 tag 试构建），跳过移动版签名打包。'
+            Add-Content -Path $env:GITHUB_OUTPUT -Value 'ready=false'
+            exit 0
+          }
+          $dir = Join-Path $env:USERPROFILE '.xerp-android-mobile'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          [IO.File]::WriteAllBytes((Join-Path $dir 'release.jks'), [Convert]::FromBase64String($env:MOBILE_KS_B64))
+          [IO.File]::WriteAllBytes((Join-Path $dir 'keystore.properties'), [Convert]::FromBase64String($env:MOBILE_PROPS_B64))
+          Add-Content -Path $env:GITHUB_OUTPUT -Value 'ready=true'
+
+      - name: 打包并签名移动版 APK（com.xerp.mobile）
+        if: steps.mobile_ks.outputs.ready == 'true'
+        shell: powershell
+        env:
+          XERP_MOBILE_EXPECTED_SHA256: ${{ secrets.ANDROID_MOBILE_EXPECTED_SHA256 }}
+        run: .\android-mobile\build-mobile.ps1
+
       - name: 打包并签名收款助手 APK
         if: inputs.build_payrelay == true
         shell: powershell
@@ -81,10 +110,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $apk = Get-ChildItem dist\xerp-*-android.apk | Select-Object -First 1
+          $apk = Get-ChildItem dist\xerp-*-android.apk | Where-Object { $_.Name -notlike 'xerp-mobile-*' -and $_.Name -notlike 'xerp-scanner-*' } | Select-Object -First 1
           if (-not $apk) { throw 'Android APK not found' }
           node tools/upload-release.mjs "$env:TAG" $apk.FullName
           if ($LASTEXITCODE -ne 0) { throw 'Android APK upload failed' }
+          $mobileApk = Get-ChildItem dist\xerp-mobile-*-android.apk -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($mobileApk) {
+            node tools/upload-release.mjs "$env:TAG" $mobileApk.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'Android Mobile APK upload failed' }
+          } elseif ('${{ steps.mobile_ks.outputs.ready }}' -eq 'true') {
+            throw 'Android Mobile APK expected but not found'
+          }
           if ('${{ inputs.build_payrelay }}' -eq 'true') {
             $relay = Get-ChildItem dist\xerp-payrelay-*.apk | Select-Object -First 1
             if (-not $relay) { throw 'Payrelay APK not found' }

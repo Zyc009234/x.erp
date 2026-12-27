@@ -78,6 +78,9 @@ Run (Join-Path $Bt 'zipalign.exe') -f -p 4 "$B\unsigned.apk" "$B\aligned.apk"
 $KeyDir = Join-Path $env:USERPROFILE '.xerp-android-mobile'
 $Ks = Join-Path $KeyDir 'release.jks'; $KsProps = Join-Path $KeyDir 'keystore.properties'
 if (-not (Test-Path $Ks)) {
+  if ($env:XERP_ALLOW_NEW_MOBILE_KEYSTORE -ne '1') {
+    throw "未找到移动版签名密钥 $Ks。正式发版必须使用已备份的同一签名密钥，禁止静默生成新密钥。如确为首次本地开发测试，请设置 `$env:XERP_ALLOW_NEW_MOBILE_KEYSTORE='1'。"
+  }
   Step 'Creating isolated release keystore (~/.xerp-android-mobile/release.jks)'
   New-Item -ItemType Directory -Force -Path $KeyDir | Out-Null
   $pw = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })
@@ -88,7 +91,16 @@ $pw = (@(Get-Content $KsProps | Where-Object { $_ -match '^storePassword=' })[0]
 $Apk = Join-Path $Dist "xerp-mobile-$Version-android.apk"
 Step 'Signing'
 Run (Join-Path $Bt 'apksigner.bat') sign --ks $Ks --ks-key-alias xerp-mobile --ks-pass "pass:$pw" --key-pass "pass:$pw" --out $Apk "$B\aligned.apk"
-Run (Join-Path $Bt 'apksigner.bat') verify $Apk
+$certInfo = (& (Join-Path $Bt 'apksigner.bat') verify --verbose --print-certs $Apk) -join "`n"
+if ($LASTEXITCODE -ne 0) { throw "apksigner verify 失败" }
+Write-Host $certInfo
+if ($env:XERP_MOBILE_EXPECTED_SHA256) {
+  $expFp = ($env:XERP_MOBILE_EXPECTED_SHA256 -replace '[:\s]', '').ToLowerInvariant()
+  $m = [regex]::Match($certInfo, 'certificate SHA-256 digest:\s*([0-9a-fA-F:]+)')
+  $actFp = if ($m.Success) { ($m.Groups[1].Value -replace '[:\s]', '').ToLowerInvariant() } else { '' }
+  if (-not $actFp -or $actFp -ne $expFp) { throw "移动版签名证书指纹不匹配！期望: $expFp，实际: $actFp" }
+  Write-Host "证书 SHA-256 指纹核验通过: $actFp" -ForegroundColor Green
+}
 $badging = (& (Join-Path $Bt 'aapt2.exe') dump badging $Apk | Select-Object -First 5) -join "`n"
 Write-Host $badging
 if ($badging -notmatch "package: name='com\.xerp\.mobile'") { throw "包名校验失败" }
