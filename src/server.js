@@ -546,7 +546,7 @@ const SAFE_PO_ITEM_KEYS = [
 ];
 function stripPurchasePrices(o) {
   if (!o) return o;
-  const out = {};
+  const out = { _priceMasked: true };
   for (const k of SAFE_PO_ORDER_KEYS) {
     if (o[k] !== undefined) out[k] = o[k];
   }
@@ -3007,6 +3007,8 @@ function orderAction(ctx, kind, id, action, noTx = false) {
         }
       }
     } else if (action === 'pay') {
+      if ((kind === 'purchase' || kind === 'purchaseReturn') && !ctx.perms.has('finance') && !seesCost(ctx.perms)) fail('无权操作采购资金流水（需要财务或查看成本价权限）', 403);
+      if ((kind === 'sales' || kind === 'salesReturn') && !ctx.perms.has('finance') && !seesSalePrice(ctx.perms)) fail('无权操作销售资金流水', 403);
       if (o.status === '已作废') fail(`已作废单据不能${C.payWord}`);
       const payKey = str(b.payKey, 80);
       const receiptHash = crypto.createHash('sha256').update(JSON.stringify({amount:round2(Number(b.amount)||0),discount:C.src?0:round2(Number(b.discount)||0),date:b.date||'',account:b.account||'',method:b.method||'',note:str(b.note),paymentMeta:cleanPaymentMeta(b.paymentMeta)||null})).digest('hex');
@@ -3057,26 +3059,37 @@ function orderAction(ctx, kind, id, action, noTx = false) {
 function editPay(ctx, kind, id, fid, remove) {
   const C = ORD[kind] || fail('接口不存在', 404), b = ctx.body || {};
   return tx(() => {
+    if ((kind === 'purchase' || kind === 'purchaseReturn') && !ctx.perms.has('finance') && !seesCost(ctx.perms)) fail('无权查看或操作采购资金流水（需要财务或查看成本价权限）', 403);
+    if ((kind === 'sales' || kind === 'salesReturn') && !ctx.perms.has('finance') && !seesSalePrice(ctx.perms)) fail('无权查看或操作销售资金流水', 403);
     const o = get(C.col, id) || fail('单据不存在', 404);
     assertStoreAllowed(ctx, o.storeId || o.wh, C.title);
     if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能操作自己负责的单据', 403);
+    const removeKey = remove ? str(b.removeKey, 80) : '';
+    if (remove && removeKey && Array.isArray(o.removedPayKeys) && o.removedPayKeys.includes(removeKey)) return maskOrder(ctx, kind, o);
     const f = get('finance', fid);
     if (!f || f.ref !== o.no || !(f.category === C.fin[1] || kind === 'sales' && f.category === '销售定金')) fail(`${C.payWord}记录不存在`, 404);
     if (list('partyPayments').some(pp => pp.financeId === f.id)) fail('该笔流水由往来收付款核销生成，请到往来收付款中修改或删除');
     const rest = round2((o[C.paidKey] || 0) - f.amount);
     if (remove) {
+      if (b.mode === 'preRefund' && (!C.src || o.status !== C.statuses[0])) fail('该退货单已过账或状态已变化，不能按预退款撤回，请刷新核对', 409);
+      if (b.expectedOrderStatus && b.expectedOrderStatus !== o.status) fail('单据状态已变更，请刷新后重新确认', 409);
+      if (b.expectedVersion != null && Number(b.expectedVersion) !== Number(f.version || 0)) fail('该笔流水版本已变更，请刷新后重新确认', 409);
+      if (b.expectedAmount != null && Math.abs(round2(Number(b.expectedAmount)) - round2(Number(f.amount))) > 0.001) fail('该笔流水金额已变更，请刷新后重新确认', 409);
+      if (b.expectedAccount && b.expectedAccount !== f.account) fail('该笔流水账户已变更，请刷新后重新确认', 409);
+      if (b.expectedCurrency && b.expectedCurrency !== (f.currency || 'CNY')) fail('该笔流水币种已变更，请刷新后重新确认', 409);
       o[C.paidKey] = Math.max(0, rest); del('finance', f.id);
+      if (removeKey) o.removedPayKeys = [...new Set([...(o.removedPayKeys || []), removeKey])].slice(-50);
       if (C.src && o[C.paidKey] <= 0.001) { o.preRefunded = false; delete o.preRefundAt; }
       if (f.category === '销售定金') o.deposit = round2(sum(list('finance').filter(x => x.ref === o.no && x.category === '销售定金'), x => x.amount));
       put(C.col, o, { keepVersion: true });
-      audit(ctx, '删除' + C.payWord + '记录', `${o.no} ${f.amount}`);
+      audit(ctx, (b.mode === 'preRefund' ? '撤回预退款' : '删除' + C.payWord + '记录'), `${o.no} ${f.amount}`);
       return maskOrder(ctx, kind, o);
     }
     const amount = round2(Number(b.amount)), max = round2(orderTotal(o) - rest);
     if (!(amount > 0) || amount > max + 0.001) fail(`${C.payWord}金额需在 0 ~ ${max} 之间`);
     if (b.date != null && !isDate(b.date)) fail('日期格式不正确');
     const acct = pickAccount(b, f.account);
-    Object.assign(f, { amount, ...(f.category === '销售定金' ? { currency: FX.kind(fxSettings(), kind, o) } : {}), date: b.date || f.date, account: acct.id, method: acct.kind, note: str(b.note) });
+    Object.assign(f, { amount, version: (f.version || 0) + 1, ...(f.category === '销售定金' ? { currency: FX.kind(fxSettings(), kind, o) } : {}), date: b.date || f.date, account: acct.id, method: acct.kind, note: str(b.note) });
     put('finance', f);
     o[C.paidKey] = round2(rest + amount);
     if (f.category === '销售定金') o.deposit = round2(sum(list('finance').filter(x => x.ref === o.no && x.category === '销售定金'), x => x.amount));
@@ -7046,7 +7059,15 @@ function visibleData(ctx) {
       data.grainDocs = data.grainDocs.filter(o => o.creatorId === ctx.user.id);
     }
     if (!P.has('finance')) {
-      const visOrderNos = new Set([...data.sales, ...data.salesReturns, ...data.purchases, ...data.purchaseReturns, ...data.grainDocs, ...data.repairOrders].map(o => o.no));
+      const _canSaleAmt = seesSalePrice(P), _canCostAmt = seesCost(P);
+      const visOrderNos = new Set([
+        ...(_canSaleAmt ? data.sales : []),
+        ...(_canSaleAmt ? data.salesReturns : []),
+        ...(_canCostAmt ? data.purchases : []),
+        ...(_canCostAmt ? data.purchaseReturns : []),
+        ...data.grainDocs.filter(o => o.dir === 'out' ? _canSaleAmt : _canCostAmt),
+        ...(_canSaleAmt ? data.repairOrders : [])
+      ].map(o => o.no));
       data.partyPayments = data.partyPayments.filter(pp => actorOwn(ctx,pp.creatorId,pp.operator) || (pp.partyType === 'customer' && visCustIds.has(pp.partyId)));
       const visPpNos = new Set(data.partyPayments.map(pp => pp.no));
       data.finance = data.finance.filter(f => (f.ref && (visOrderNos.has(f.ref) || visPpNos.has(f.ref))) || (['销售收款', '销售退款', '销售收款(核销)'].includes(f.category) && actorOwn(ctx,f.creatorId||f.operatorId,f.operator)));
@@ -16605,39 +16626,67 @@ route('GET', '/api/doc-no/preview', ctx => {
 });
 route('GET', '/api/invoices/pending', ctx => {
   const scope = userStoreScope(ctx);
-  const invs = list('invoices').filter(i => ['已开具','已收票'].includes(i.status));
-  const invSum = new Map();
-  invs.forEach(i => {
+  const P = ctx.perms;
+  const isFin = P.has('finance');
+  const canOut = isFin || (P.has('sales') && seesSalePrice(P));
+  const canIn = isFin || (P.has('purchase') && seesCost(P));
+  const canGrain = isFin || ['grain.view', 'grain.approve', 'grain.pay', 'grain.contract'].some(p => P.has(p));
+  const allInvs = list('invoices').filter(i => i.status !== '已作废');
+  const invSum = new Map(), draftSum = new Map(), draftIds = new Map();
+  allInvs.forEach(i => {
+    const isEff = ['已开具', '已收票'].includes(i.status);
     for (const link of invoiceOrderLinks(i)) {
       const k = link.orderKind + '|' + link.orderId;
-      invSum.set(k, round2((invSum.get(k) || 0) + invoiceAllocatedAmountForOrder(i, link.orderKind, link.orderId)));
+      const sh = invoiceAllocatedAmountForOrder(i, link.orderKind, link.orderId);
+      if (isEff) invSum.set(k, round2((invSum.get(k) || 0) + sh));
+      else {
+        draftSum.set(k, round2((draftSum.get(k) || 0) + sh));
+        if (!draftIds.has(k)) draftIds.set(k, []);
+        draftIds.get(k).push(i.id);
+      }
     }
   });
   const out = [];
-  for (const o of list('sales')) {
-    if (o.status === '已作废') continue;
-    if (scope && !scope.has(o.storeId || o.wh || DEFAULT_WH)) continue;
-    const c = get('customers', o.customerId) || {};
-    const invReq = o.invoiceReq || c.invoiceReq || '需要开票';
-    if (invReq === '不开票') continue;
-    const tot = orderTotal(o), done = invSum.get('sales|' + o.id) || 0, left = round2(tot - done);
-    if (left <= 0.001) continue;
-    out.push({ dir: 'out', orderKind: 'sales', orderId: o.id, orderNo: o.no, date: o.date, partyId: c.id || '', partyName: c.invoiceTitle || c.name || '', taxId: c.taxId || '', orderAmount: tot, invoicedAmount: done, pendingAmount: left, status: o.status, invoiceReq: invReq });
+  if (canOut) {
+    for (const o of list('sales')) {
+      if (o.status === '已作废') continue;
+      if (scope && !scope.has(o.storeId || o.wh || DEFAULT_WH)) continue;
+      const c = get('customers', o.customerId) || {};
+      if (!isFin && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(c, ctx)) continue;
+      const invReq = o.invoiceReq || c.invoiceReq || '需要开票';
+      if (invReq === '不开票') continue;
+      const tot = orderTotal(o), done = invSum.get('sales|' + o.id) || 0, drafted = draftSum.get('sales|' + o.id) || 0;
+      const left = round2(tot - done);
+      if (left <= 0.001) continue;
+      const netRem = Math.max(0, round2(left - drafted));
+      out.push({ dir: 'out', orderKind: 'sales', orderId: o.id, orderNo: o.no, date: o.date, currency: o.currency || FX.kind(fxSettings(), 'sales', o), partyId: c.id || '', partyName: c.invoiceTitle || c.name || '', taxId: c.taxId || '', orderAmount: tot, invoicedAmount: done, draftedPendingAmount: drafted, draftInvoiceIds: draftIds.get('sales|' + o.id) || [], netUnregisteredAmount: netRem, pendingAmount: left, status: o.status, invoiceReq: invReq });
+    }
   }
-  for (const o of list('purchases')) {
-    if (o.status === '已作废' || o.status === '待审核' || o.status === '已驳回') continue;
-    if (scope && !scope.has(o.storeId || o.wh || DEFAULT_WH)) continue;
-    const tot = orderTotal(o), done = invSum.get('purchase|' + o.id) || 0, left = round2(tot - done);
-    if (left <= 0.001) continue;
-    const s = getParty('suppliers', o.supplierId) || {};
-    out.push({ dir: 'in', orderKind: 'purchase', orderId: o.id, orderNo: o.no, date: o.date, partyId: s.id || '', partyName: s.invoiceTitle || s.name || '', taxId: s.taxId || '', orderAmount: tot, invoicedAmount: done, pendingAmount: left, status: o.status });
+  if (canIn) {
+    for (const o of list('purchases')) {
+      if (o.status === '已作废' || o.status === '待审核' || o.status === '已驳回') continue;
+      if (scope && !scope.has(o.storeId || o.wh || DEFAULT_WH)) continue;
+      const tot = orderTotal(o), done = invSum.get('purchase|' + o.id) || 0, drafted = draftSum.get('purchase|' + o.id) || 0;
+      const left = round2(tot - done);
+      if (left <= 0.001) continue;
+      const netRem = Math.max(0, round2(left - drafted));
+      const s = getParty('suppliers', o.supplierId) || {};
+      out.push({ dir: 'in', orderKind: 'purchase', orderId: o.id, orderNo: o.no, date: o.date, currency: o.currency || 'CNY', partyId: s.id || '', partyName: s.invoiceTitle || s.name || '', taxId: s.taxId || '', orderAmount: tot, invoicedAmount: done, draftedPendingAmount: drafted, draftInvoiceIds: draftIds.get('purchase|' + o.id) || [], netUnregisteredAmount: netRem, pendingAmount: left, status: o.status });
+    }
   }
-  for (const g of list('grainDocs')) {
-    if (g.status !== '正常') continue;
-    if (scope && !scope.has(g.storeId || g.wh || DEFAULT_WH)) continue;
-    const tot = round2(g.totalAmount || 0), done = invSum.get('grain|' + g.id) || 0, left = round2(tot - done);
-    if (left <= 0.001) continue;
-    out.push({ dir: g.dir === 'out' ? 'out' : 'in', orderKind: 'grain', orderId: g.id, orderNo: g.no, date: g.date, partyId: g.partyId || '', partyName: g.farmerName || '', taxId: '', orderAmount: tot, invoicedAmount: done, pendingAmount: left, status: g.status });
+  if (canGrain) {
+    for (const g of list('grainDocs')) {
+      if (g.status !== '正常') continue;
+      if (scope && !scope.has(g.storeId || g.wh || DEFAULT_WH)) continue;
+      const gDir = g.dir === 'out' ? 'out' : 'in';
+      if (!isFin && gDir === 'out' && !seesSalePrice(P)) continue;
+      if (!isFin && gDir === 'in' && !seesCost(P)) continue;
+      const tot = round2(g.totalAmount || 0), done = invSum.get('grain|' + g.id) || 0, drafted = draftSum.get('grain|' + g.id) || 0;
+      const left = round2(tot - done);
+      if (left <= 0.001) continue;
+      const netRem = Math.max(0, round2(left - drafted));
+      out.push({ dir: gDir, orderKind: 'grain', orderId: g.id, orderNo: g.no, date: g.date, currency: g.currency || 'CNY', partyId: g.partyId || '', partyName: g.farmerName || '', taxId: '', orderAmount: tot, invoicedAmount: done, draftedPendingAmount: drafted, draftInvoiceIds: draftIds.get('grain|' + g.id) || [], netUnregisteredAmount: netRem, pendingAmount: left, status: g.status });
+    }
   }
   return { items: out.sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))) };
 }, { perm: ctx => ctx.perms.has('finance') ? 'finance' : 'sales' });
@@ -22512,6 +22561,7 @@ function uxOrderTerms(ctx,kind,data,id) {
     exposure-=sum(list('partyPayments').filter(p=>p.partyType==='customer'&&p.partyId===party.id),p=>Math.max(0,p.amount-sum(p.appliedOrders||(p.appliedOrderId?[{amount:p.amount}]:[]),a=>a.amount)));
     const next=Math.max(0,orderTotal(data)-(old ? old.received||0 : data.deposit||0));
     if(exposure+next>party.creditLimit+0.001&&(!old||next>Math.max(0,orderTotal(old)-(old.received||0))+0.001)) {
+      if(b.creditOverrideReason&&b.creditOverrideForParty&&b.creditOverrideForParty!==party.id)fail('超信用额度授权理由与当前客户不一致，请核对后重新填写',409);
       if(ctx.user.role!=='admin'||!str(b.creditOverrideReason,200))fail(`客户信用额度 ${party.creditLimit} 元，本单后未结 ${round2(exposure+next)} 元，需管理员填写超额理由`,409);
       out.creditOverrideReason=str(b.creditOverrideReason,200);audit(ctx,'超额赊销授权',party.name+' '+out.creditOverrideReason);
     }
