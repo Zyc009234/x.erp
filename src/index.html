@@ -6658,7 +6658,7 @@ function orderInvoiceMeta(kind, o) {
   const isPurchase = kind === 'purchase' || kind === 'purchaseReturn';
   const showMoney = isPurchase ? (typeof canCost === 'function' ? canCost() : true) : (typeof canMoney === 'function' ? canMoney() : true);
   const canFin = typeof can === 'function' ? can('finance') : true;
-  const invList = canFin && Array.isArray(db.invoices) ? db.invoices : null;
+  const invList = canFin && !o._priceMasked && Array.isArray(db.invoices) ? db.invoices : null;
   const _links = inv => typeof invoiceLinksOf === 'function' ? invoiceLinksOf(inv) : (Array.isArray(inv?.orderLinks) && inv.orderLinks.length ? inv.orderLinks : (inv?.orderId ? [{ orderKind: inv.orderKind || '', orderId: inv.orderId, orderNo: inv.orderNo || '' }] : []));
   const _share = (inv, k, oid) => typeof invoiceOrderShare === 'function' ? invoiceOrderShare(inv, k, oid) : (+inv.amount || 0);
   if (invList) {
@@ -12822,8 +12822,9 @@ function orderView(kind, id) {
   const ovStockDocs = kind==='sales'&&o.dispatchSummary ? o.dispatchSummary.docs.map(d=>byId(db.stockDocs,d.id)||d) : ['sales', 'purchase', 'salesReturn', 'purchaseReturn'].includes(kind) ? db.stockDocs.filter(d => d.srcOrderId === o.id || (o.stockDocId && d.id === o.stockDocId)) : [];
   const ovRetList = (() => { const R = ORD[kind + 'Return']; return R ? db[R.db].filter(r => r.srcId === o.id) : []; })();
   const ovFiles = typeof agDocFilesOf === 'function' ? agDocFilesOf(C.db, o.id) : [];
-  const ovPreRefPays = !priceMasked && C.src && o.status === C.statuses[0] && (+o[C.paidKey] || 0) > 0.001 ? pays : [];
-  const ovPayCount = priceMasked ? ovRetList.length : (pays.length + ppPays.length + ovRetList.length + (o.offset ? 1 : 0));
+  const canViewPays = !priceMasked || can('finance');
+  const ovPreRefPays = canViewPays && C.src && o.status === C.statuses[0] && (+o[C.paidKey] || 0) > 0.001 ? pays : [];
+  const ovPayCount = !canViewPays ? ovRetList.length : (pays.length + ppPays.length + ovRetList.length + (o.offset ? 1 : 0));
   const ovFileCount = ovFiles.length + (o.imgs || []).length + (ovInvMeta && ovInvMeta.count ? ovInvMeta.count : 0);
   const ovHasFlow = !!(o.rejectReason || (kind === 'purchase' && o.approval && Array.isArray(o.approval.steps) && o.approval.steps.length) || kind === 'sales' || kind === 'purchase');
   openModal(`${modalHead(C.title + '详情')}
@@ -12869,7 +12870,7 @@ function orderView(kind, id) {
       ${(kind === 'sales' || kind === 'salesReturn') ? deliveryBlock(kind, o, o.status !== '已作废') : ''}
     </div>
     <div class="ov-pane ov-hidden" data-ov-pane="pay">
-      ${priceMasked ? '<div class="sub-t" style="padding:12px 0">当前账号无权查看或操作本单资金流水（需要财务或对应金额查看权限）。</div>' : `${ovPreRefPays.length ? `<div class="ov-prerefund-banner"><span>该退货单共有 <b>${ovPreRefPays.length}</b> 笔预退款（合计 <b>${money(o[C.paidKey])}</b>），尚未过账入/出库。请按下面列表逐笔核对日期、账户与金额后撤回：</span></div>` : ''}
+      ${!canViewPays ? '<div class="sub-t" style="padding:12px 0">当前账号无权查看或操作本单资金流水（需要财务或对应金额查看权限）。</div>' : `${ovPreRefPays.length ? `<div class="ov-prerefund-banner"><span>该退货单共有 <b>${ovPreRefPays.length}</b> 笔预退款（合计 <b>${money(o[C.paidKey])}</b>），尚未过账入/出库。请按下面列表逐笔核对日期、账户与金额后撤回：</span></div>` : ''}
       ${pays.length || ppPays.length || o.offset ? `<h4 style="margin:8px 0">${C.payWord}记录</h4><table class="tbl compact"><tbody>${pays.map(f => { const isPreRef = C.src && o.status === C.statuses[0]; const remIfDel = Math.max(0, +((+o[C.paidKey] || 0) - (+f.amount || 0)).toFixed(2)); return `<tr><td>${f.date}</td><td>${esc(acctName(f))}${isPreRef ? ' ' + badge('预退款', 'orange') : ''}</td><td class="num">${money(f.amount)}${isPreRef && pays.length > 1 ? `<div class="sub-t">撤后余额 ${money(remIfDel)}</div>` : ''}</td><td class="sub-t">${esc(f.note || '')}</td><td style="width:1%"><div class="ops">${tbtn((f.imgs && f.imgs.length) ? `支付单(${f.imgs.length})` : '传支付单', 'finImgs', f.id)}${tbtn('打印', 'payPrint', kind.replace('Return', '') + '|' + f.id)}${can(kind.replace('Return', '')) && o.status !== '已作废' ? tbtn('编辑', 'payEdit', kind + '|' + o.id + '|' + f.id) + (kind === 'sales' ? tbtn('撤销重收', 'payRedo', kind + '|' + o.id + '|' + f.id) : '') + tbtn(isPreRef ? (pays.length > 1 ? '撤回此笔' : '撤回预退款') : '删除', 'payDel', kind + '|' + o.id + '|' + f.id, 'danger-text') : ''}</div></td></tr>`; }).join('')}
         ${ppPays.map(({p, a}) => `<tr><td>${a.date || p.date}</td><td>${esc(acctName({account:p.account}))} ${badge('往来款核销', 'blue')}</td><td class="num">${money(a.amount)}</td><td class="sub-t">${esc(p.note || '')}${Math.abs((+a.amount || 0) - (+p.amount || 0)) > 0.001 ? `${p.note ? ' · ' : ''}往来款总额 ${money(p.amount)}` : ''}</td><td style="width:1%"><div class="ops">${p.financeId ? tbtn((byId(db.finance, p.financeId)?.imgs?.length) ? `支付单(${byId(db.finance, p.financeId).imgs.length})` : '传支付单', 'finImgs', p.financeId) : ''}${tbtn('打印', 'payPrint', kind.replace('Return', '') + '|' + (p.financeId || p.id))}${can('finance') ? tbtn('往来款', 'partyPayment', C.party + '|' + o[C.partyKey]) : ''}</div></td></tr>`).join('')}
         ${o.offset ? `<tr><td>-</td><td>退货冲抵</td><td class="num">${money(o.offset)}</td><td class="sub-t">${C.src ? '抵扣原单 ' + esc(o.srcNo) + ' 的欠款' : '由退货单抵扣'}</td><td></td></tr>` : ''}</tbody></table>` : '<div class="sub-t" style="padding:8px 0">暂无收付款记录</div>'}` }
@@ -17967,7 +17968,9 @@ function pageEngJobs() {
 
 /* ================= 页面：财务 ================= */
 function pageFinance() {
-  const money=currencyMoney(ui.finTab==='recv'?'sales':'purchase');
+  const _gMoney = globalThis.money || money;
+  const _finTabMoney = currencyMoney(ui.finTab==='recv'?'sales':'purchase');
+  const money = (v, cur) => (cur ? _gMoney(v, cur) : _finTabMoney(v));
   if (!ui.finTab) ui.finTab = 'flow';
   const m = monthKey(today()), mf = db.finance.filter(f => monthKey(f.date) === m && !f.nonCash && f.category !== '固定资产折旧');
   const inc = sum(mf.filter(f => f.type === 'income'), f => financeBase(f)), exp = sum(mf.filter(f => f.type === 'expense'), f => financeBase(f));

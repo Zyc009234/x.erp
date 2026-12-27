@@ -52,9 +52,9 @@ test('Wave 1 API: 1/4 B01 sales-only pending invoice never leaks purchases; 4/4 
     const staleVer = await h.admin('DELETE', `/api/orders/purchaseReturn/${pret.id}/pays/${fid}`, { mode: 'preRefund', expectedAmount: 10, expectedVersion: 0, expectedOrderStatus: '待出库' });
     assert.equal(staleVer.status, 409);
     const rmKey = 'rm-key-123';
-    const okDel = await h.admin('DELETE', `/api/orders/purchaseReturn/${pret.id}/pays/${fid}`, { mode: 'preRefund', expectedAmount: 20, expectedVersion: 1, expectedOrderStatus: '待出库', removeKey: rmKey });
+    const okDel = await h.admin('DELETE', `/api/orders/purchaseReturn/${pret.id}/pays/${fid}`, { mode: 'preRefund', expectedAmount: 20, expectedVersion: 1, expectedOrderStatus: '待出库', expectedAccount: acct.id, expectedCurrency: 'CNY', removeKey: rmKey });
     assert.equal(okDel.status, 200);
-    const idemDel = await h.admin('DELETE', `/api/orders/purchaseReturn/${pret.id}/pays/${fid}`, { mode: 'preRefund', expectedAmount: 20, expectedVersion: 1, expectedOrderStatus: '待出库', removeKey: rmKey });
+    const idemDel = await h.admin('DELETE', `/api/orders/purchaseReturn/${pret.id}/pays/${fid}`, { mode: 'preRefund', expectedAmount: 20, expectedVersion: 1, expectedOrderStatus: '待出库', expectedAccount: acct.id, expectedCurrency: 'CNY', removeKey: rmKey });
     assert.equal(idemDel.status, 200);
 
     // 3/4 B02: creditOverrideForParty mismatch returns 409

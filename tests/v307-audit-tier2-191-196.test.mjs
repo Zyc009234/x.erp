@@ -162,7 +162,8 @@ test('#192 P1-05: pre-refund allowed on unposted return with badge & withdraw cl
   assert.equal((await h.admin('POST', `/api/orders/salesReturn/${ret.id}/cancel`, {})).status, 400);
 
   // Withdraw pre-refund via DELETE /api/orders/salesReturn/:id/pays/:fid
-  const afterDel = await h.ok('DELETE', `/api/orders/salesReturn/${ret.id}/pays/${preRes.lastFinanceId}`);
+  const fin0 = (await h.ok('GET', '/api/data')).data.finance.find(f => f.id === preRes.lastFinanceId);
+  const afterDel = await h.ok('DELETE', `/api/orders/salesReturn/${ret.id}/pays/${preRes.lastFinanceId}`, { mode: 'preRefund', expectedOrderStatus: ret.status, expectedVersion: fin0.version || 0, expectedAmount: fin0.amount, expectedAccount: fin0.account, expectedCurrency: fin0.currency || 'CNY' });
   assert.equal(afterDel.refunded, 0);
   assert.equal(afterDel.preRefunded, false);
 

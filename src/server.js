@@ -3082,7 +3082,13 @@ function editPay(ctx, kind, id, fid, remove) {
     if (list('partyPayments').some(pp => pp.financeId === f.id)) fail('该笔流水由往来收付款核销生成，请到往来收付款中修改或删除');
     const rest = round2((o[C.paidKey] || 0) - f.amount);
     if (remove) {
+      const isPreRefundOrder = !!(C.src && (o.status === C.statuses[0] || o.preRefunded));
       if (b.mode === 'preRefund' && (!C.src || o.status !== C.statuses[0])) fail('该退货单已过账或状态已变化，不能按预退款撤回，请刷新核对', 409);
+      if (b.mode === 'preRefund' || isPreRefundOrder) {
+        if (!b.expectedOrderStatus || b.expectedVersion == null || b.expectedAmount == null || !b.expectedAccount || !b.expectedCurrency) {
+          fail('撤回预退款必须携带完整的单据状态、版本、金额、账户与币种确认快照，请刷新后重试', 409);
+        }
+      }
       if (b.expectedOrderStatus && b.expectedOrderStatus !== o.status) fail('单据状态已变更，请刷新后重新确认', 409);
       if (b.expectedVersion != null && Number(b.expectedVersion) !== Number(f.version || 0)) fail('该笔流水版本已变更，请刷新后重新确认', 409);
       if (b.expectedAmount != null && Math.abs(round2(Number(b.expectedAmount)) - round2(Number(f.amount))) > 0.001) fail('该笔流水金额已变更，请刷新后重新确认', 409);
