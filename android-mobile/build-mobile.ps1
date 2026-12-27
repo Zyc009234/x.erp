@@ -94,6 +94,9 @@ Run (Join-Path $Bt 'apksigner.bat') sign --ks $Ks --ks-key-alias xerp-mobile --k
 $certInfo = (& (Join-Path $Bt 'apksigner.bat') verify --verbose --print-certs $Apk) -join "`n"
 if ($LASTEXITCODE -ne 0) { throw "apksigner verify 失败" }
 Write-Host $certInfo
+if ($env:XERP_REQUIRE_MOBILE_FINGERPRINT -eq '1' -and -not $env:XERP_MOBILE_EXPECTED_SHA256) {
+  throw '正式发布模式（XERP_REQUIRE_MOBILE_FINGERPRINT=1）必须配置 XERP_MOBILE_EXPECTED_SHA256 固定证书指纹。'
+}
 if ($env:XERP_MOBILE_EXPECTED_SHA256) {
   $expFp = ($env:XERP_MOBILE_EXPECTED_SHA256 -replace '[:\s]', '').ToLowerInvariant()
   $m = [regex]::Match($certInfo, 'certificate SHA-256 digest:\s*([0-9a-fA-F:]+)')

@@ -5,6 +5,7 @@
 !src/gap-features.js
 !src/tax-money.js
 !src/currency.js
+!src/security-config.js
 !src/accounting.js
 !src/agri-grain.js
 !src/ecommerce-analytics.js

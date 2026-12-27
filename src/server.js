@@ -45,13 +45,13 @@ function log(...msg) {
 }
 
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
-const envMinPwdLen = Number.parseInt(process.env.XERP_MIN_PWD_LEN || '', 10);
-const envSessionDays = Number.parseInt(process.env.XERP_SESSION_DAYS || '', 10);
-const MIN_PWD_LEN = Number.isFinite(envMinPwdLen) ? Math.min(64, Math.max(6, envMinPwdLen)) : 6;
-const CORS_ALLOWED_ORIGINS = String(process.env.XERP_CORS_ORIGINS || '').split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean);
-const config = { port: 8686, host: '0.0.0.0', sessionDays: Number.isFinite(envSessionDays) ? Math.min(30, Math.max(1, envSessionDays)) : 7, allowPublicIpv6: false };
+const { parseMinPwdLen, parseSessionDays, parseCorsConfig, applySecurityHeaders } = require('./security-config');
+const MIN_PWD_LEN = parseMinPwdLen();
+const CORS_CFG = parseCorsConfig();
+const config = { port: 8686, host: '0.0.0.0', sessionDays: parseSessionDays(process.env, 7), allowPublicIpv6: false };
 try { Object.assign(config, JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8').replace(/^﻿/, ''))); }
 catch (e) { fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2)); }
+config.sessionDays = parseSessionDays(process.env, config.sessionDays);
 config.allowPublicIpv6 = config.allowPublicIpv6 === true;
 if (arg('port')) config.port = +arg('port');
 const CLI_HOST = String(arg('host', process.env.ERP_HOST || '') || '').trim();
@@ -2984,8 +2984,11 @@ function orderAction(ctx, kind, id, action, noTx = false) {
           }
           if (!(shippedBundleQty > 0)) fail(`固定套餐「${p.name}」原出库数量异常，无法自动冲回`, 409);
           // B-03：统计同源销售单历史已生效的套餐退货批次，避免重复回冲或全部塞进首个批次
-          const priorRetOrderIds = new Set(list('salesReturns').filter(r => r.srcId === o.srcId && r.id !== o.id && r.status !== '已作废').map(r => r.id));
+          const priorRetOrders = list('salesReturns').filter(r => r.srcId === o.srcId && r.id !== o.id && r.status !== '已作废');
+          const priorRetOrderMap = new Map(priorRetOrders.map(r => [r.id, r]));
+          const priorRetOrderIds = new Set(priorRetOrders.map(r => r.id));
           const priorRetDocs = list('stockDocs').filter(d => d.status === '正常' && d.dir === 'in' && d.srcOrderKind === 'salesReturn' && priorRetOrderIds.has(d.srcOrderId));
+          const srcBundleLineCount = (srcOrderForRet?.items || []).filter(it => it.productId === p.id).length;
           const batchKey = bt => `${str(bt?.no, 40)}||${str(bt?.expDate, 20)}||${str(bt?.prodDate, 20)}`;
           const mergeBatchList = rawList => {
             const m = new Map();
@@ -2999,6 +3002,16 @@ function orderAction(ctx, kind, id, action, noTx = false) {
             }
             return [...m.values()];
           };
+          const matchesOrigSalesLine = (rit, retOrder) => {
+            if (rit.origSalesLineId && srcLine?.lineId) return rit.origSalesLineId === srcLine.lineId;
+            if (rit.origSalesLineIdx != null && i.srcLine != null) return Number(rit.origSalesLineIdx) === Number(i.srcLine);
+            const priorRetLine = retOrder && Array.isArray(retOrder.items)
+              ? retOrder.items.find(x => (rit.sourceLineId && x.lineId === rit.sourceLineId) || (x.productId === p.id && x.srcLine != null))
+              : null;
+            if (priorRetLine && priorRetLine.srcLine != null && i.srcLine != null) return Number(priorRetLine.srcLine) === Number(i.srcLine);
+            if (srcBundleLineCount <= 1) return true;
+            fail(`固定套餐「${p.name}」存在缺少原销售行映射的历史退货单，为防止多行批次串退请先人工核对`, 409);
+          };
           const comps = [...agg.entries()].map(([cid, info]) => {
             const comp = get('products', cid);
             if (!comp) fail(`原出库套餐「${p.name}」的子商品（${cid}）已删除，无法自动冲回，请人工核对处理`, 409);
@@ -3008,9 +3021,10 @@ function orderAction(ctx, kind, id, action, noTx = false) {
             const shippedMerged = mergeBatchList(info.batches);
             const returnedMap = new Map();
             for (const rd of priorRetDocs) {
+              const retOrder = priorRetOrderMap.get(rd.srcOrderId);
               for (const rit of (rd.items || [])) {
                 if (rit.bundleProductId !== p.id || rit.productId !== cid) continue;
-                if (srcLine?.lineId && rit.sourceLineId && rit.sourceLineId !== srcLine.lineId) continue;
+                if (!matchesOrigSalesLine(rit, retOrder)) continue;
                 for (const bt of (Array.isArray(rit.batches) ? rit.batches : [])) {
                   const bk = batchKey(bt);
                   returnedMap.set(bk, round4((returnedMap.get(bk) || 0) + (Number(bt?.qty) || 0)));
@@ -3080,7 +3094,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
             const effUnit = cq > 0 ? round6(moveCostSum / cq) : c.histUnitCost;
             totalCost += moveCostSum;
             retDocItems.push({
-              productId: c.comp.id, ...(idx === 0 && i.tax ? { tax: i.tax } : {}), ...(i.returnReason ? { returnReason: i.returnReason } : {}), sourceLineId: i.lineId,
+              productId: c.comp.id, ...(idx === 0 && i.tax ? { tax: i.tax } : {}), ...(i.returnReason ? { returnReason: i.returnReason } : {}), sourceLineId: i.lineId, origSalesLineId: srcLine?.lineId || '', origSalesLineIdx: i.srcLine ?? null,
               unit: c.comp.unit || '', qty: cq, price: effUnit,
               sale: idx === 0 && cq > 0 ? round6((i.qty * lineSaleUnit) / cq) : 0,
               bundleProductId: p.id, bundleName: p.name, bundleQty: idx === 0 ? i.qty : 0, bundleBomQty: c.histBomQty,
@@ -3500,10 +3514,11 @@ function pmCleanupEmptyProjectRows(projectId, keepRequestId = '') {
   for (const tbl of ['members', 'approvals', 'baselines']) {
     db.prepare(`DELETE FROM project_${tbl} WHERE project_id=?`).run(projectId);
   }
+  // D-01: 保留轻量级幂等墓碑，防止已删项目的原创建请求延迟重放时复活项目
   if (keepRequestId) {
-    db.prepare('DELETE FROM project_requests WHERE project_id=? AND id<>?').run(projectId, keepRequestId);
+    db.prepare("UPDATE project_requests SET data = json_object('id', id, 'projectId', project_id, 'hash', json_extract(data, '$.hash'), 'creatorId', json_extract(data, '$.creatorId'), 'deleted', json('true')) WHERE project_id=? AND id<>?").run(projectId, keepRequestId);
   } else {
-    db.prepare('DELETE FROM project_requests WHERE project_id=?').run(projectId);
+    db.prepare("UPDATE project_requests SET data = json_object('id', id, 'projectId', project_id, 'hash', json_extract(data, '$.hash'), 'creatorId', json_extract(data, '$.creatorId'), 'deleted', json('true')) WHERE project_id=?").run(projectId);
   }
 }
 function deleteProject(ctx, id) {
@@ -6364,7 +6379,9 @@ function importProducts(ctx) {
       const line = Number.isInteger(raw._row) ? raw._row : i + 2, sku = str(raw.sku, 64), name = str(raw.name, 200);
       const err = m => errors.push(`第 ${line} 行：${m}`);
       if (!sku) return err('商品编码为空');
-      if (typeof raw.sku === 'number' && !Number.isSafeInteger(raw.sku)) return err(`商品编码「${raw.sku}」为超长数字，已发生精度丢失，请在 Excel 将该列设为文本格式后重新填写`);
+      const unsafeCols = Array.isArray(raw._unsafeCodeCols) ? raw._unsafeCodeCols : [];
+      if (unsafeCols.includes('sku')) return err(`商品编码「${sku}」已发生数字精度丢失（Excel 数字超过 15 位有效数字），请在 Excel 将该列设为文本格式后重新填写`);
+      if (typeof raw.sku === 'number' && (!Number.isSafeInteger(raw.sku) || Math.abs(raw.sku) >= 1e15)) return err(`商品编码「${raw.sku}」为超长数字，已发生精度丢失，请在 Excel 将该列设为文本格式后重新填写`);
       if (/^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(sku)) return err(`商品编码「${sku}」为科学计数法，可能丢失原始精度，请在 Excel 将该列设为文本格式后重新填写`);
       if (seen.has(sku)) return err(`商品编码 ${sku} 在表格中重复`);
       seen.add(sku);
@@ -6388,7 +6405,8 @@ function importProducts(ctx) {
       const old = bySku.get(sku);
       if (old && fields.unit && fields.unit !== old.unit && productBaseUnitUsed(old)) return err('基本单位已经使用过，不能修改');
       if (raw.barcode !== undefined && raw.barcode !== null && String(raw.barcode).trim() !== '') {
-        if (typeof raw.barcode === 'number' && !Number.isSafeInteger(raw.barcode)) return err(`条码「${raw.barcode}」为超长数字，已发生精度丢失，请在 Excel 将该列设为文本格式后重新填写`);
+        if (unsafeCols.includes('barcode')) return err(`条码「${str(raw.barcode, 64)}」已发生数字精度丢失（Excel 数字超过 15 位有效数字），请在 Excel 将该列设为文本格式后重新填写`);
+        if (typeof raw.barcode === 'number' && (!Number.isSafeInteger(raw.barcode) || Math.abs(raw.barcode) >= 1e15)) return err(`条码「${raw.barcode}」为超长数字，已发生精度丢失，请在 Excel 将该列设为文本格式后重新填写`);
         const bcStr = str(raw.barcode, 64);
         if (/^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(bcStr)) return err(`条码「${bcStr}」为科学计数法，可能丢失原始精度，请在 Excel 将该列设为文本格式后重新填写`);
         fields.barcode = bcStr;
@@ -8588,6 +8606,10 @@ function deleteExpense(ctx, id) {
     if (o.creatorId !== ctx.user.id && ctx.user.role !== 'admin') fail('只能删除自己暂存的报销草稿', 403);
     for (const k of (o.imgs || [])) db.prepare('DELETE FROM images WHERE id = ?').run(`bx_${o.id}_${k}`);
     for (const k of (o.payImgs || [])) db.prepare('DELETE FROM images WHERE id = ?').run(`py_${o.id}_${k}`);
+    for (const f of list('documentFiles').filter(x => x.col === 'expenses' && x.recordId === o.id)) {
+      db.prepare('DELETE FROM images WHERE id = ?').run('doc_' + f.id);
+      del('documentFiles', f.id);
+    }
     del('expenses', o.id);
     audit(ctx, '删除报销草稿', o.no);
     return { id: o.id, deleted: true };
@@ -9455,6 +9477,7 @@ function pmRequest(ctx, projectId, action, fn, opts = {}) {
     const old = pmGet('requests', id);
     if (old) {
       if (old.hash !== hash) fail('幂等键内容冲突', 409);
+      if (old.deleted === true) fail('该项目已删除，无法重复创建或重放原请求', 410);
       if (!opts.skipProjectCheck && old.projectId) pmProject(ctx, old.projectId);
       return old.result;
     }
@@ -16174,6 +16197,91 @@ function orderConflictDetail(C, cur, b, hideMoney = false) {
 }
 route('GET', '/api/orders/:kind', ctx => listOrders(ctx, ctx.params.kind), orderPerm);
 route('GET', '/api/orders/purchase/arrival-tracker', ctx => purchaseArrivalTracker(ctx), { perm: ctx => ctx.perms.has('purchase') ? 'purchase' : 'inv.in' });
+route('GET', '/api/orders/salesReturn/:id/bundle-batch-options', ctx => {
+  const o = get('salesReturns', ctx.params.id) || fail('销售退货单不存在', 404);
+  assertStoreAllowed(ctx, o.storeId || o.wh, '销售退货单');
+  if (!o.srcId) return { lines: [] };
+  const srcOrder = get('sales', o.srcId);
+  const srcOutDocs = list('stockDocs').filter(d => d.status === '正常' && d.dir === 'out' && d.srcOrderId === o.srcId);
+  const priorRetOrders = list('salesReturns').filter(r => r.srcId === o.srcId && r.id !== o.id && r.status !== '已作废');
+  const priorRetOrderMap = new Map(priorRetOrders.map(r => [r.id, r]));
+  const priorRetOrderIds = new Set(priorRetOrders.map(r => r.id));
+  const priorRetDocs = list('stockDocs').filter(d => d.status === '正常' && d.dir === 'in' && d.srcOrderKind === 'salesReturn' && priorRetOrderIds.has(d.srcOrderId));
+  const batchKey = bt => `${str(bt?.no, 40)}||${str(bt?.expDate, 20)}||${str(bt?.prodDate, 20)}`;
+  const mergeBatches = rawList => {
+    const m = new Map();
+    for (const bt of rawList) {
+      const q = round4(Number(bt?.qty) || 0);
+      if (!(q > 0)) continue;
+      const k2 = batchKey(bt);
+      const prev = m.get(k2) || { no: str(bt?.no, 40) || '', prodDate: str(bt?.prodDate, 20) || '', expDate: str(bt?.expDate, 20) || '', qty: 0 };
+      prev.qty = round4(prev.qty + q);
+      m.set(k2, prev);
+    }
+    return [...m.values()];
+  };
+  const lines = [];
+  o.items.forEach((i, k) => {
+    const p = get('products', i.productId);
+    if (!p) return;
+    const hasHistBundle = srcOutDocs.some(d => (d.items || []).some(it => it.bundleProductId === p.id));
+    if (!p.isBundle && !hasHistBundle) return;
+    const srcLine = i.srcLine != null && srcOrder?.items?.[i.srcLine] ? srcOrder.items[i.srcLine] : null;
+    const srcBundleLineCount = (srcOrder?.items || []).filter(it => it.productId === p.id).length;
+    const matchLine = it => {
+      if (it.bundleProductId !== p.id) return false;
+      if (srcLine?.lineId && it.sourceLineId) return it.sourceLineId === srcLine.lineId;
+      if (i.srcLine != null && it.sourceLine != null) return it.sourceLine === i.srcLine;
+      return true;
+    };
+    let shippedBQty = 0;
+    const agg = new Map();
+    for (const d of srcOutDocs) {
+      const matched = (d.items || []).filter(matchLine);
+      if (!matched.length) continue;
+      shippedBQty = round4(shippedBQty + matched.reduce((s, it) => s + (+it.bundleQty || 0), 0));
+      for (const it of matched) {
+        const cur = agg.get(it.productId) || { qty: 0, batches: [] };
+        cur.qty = round4(cur.qty + (+it.qty || 0));
+        if (Array.isArray(it.batches)) cur.batches.push(...it.batches);
+        agg.set(it.productId, cur);
+      }
+    }
+    if (!(shippedBQty > 0)) return;
+    const matchesOrig = (rit, retOrder) => {
+      if (rit.origSalesLineId && srcLine?.lineId) return rit.origSalesLineId === srcLine.lineId;
+      if (rit.origSalesLineIdx != null && i.srcLine != null) return Number(rit.origSalesLineIdx) === Number(i.srcLine);
+      const prl = retOrder && Array.isArray(retOrder.items)
+        ? retOrder.items.find(x => (rit.sourceLineId && x.lineId === rit.sourceLineId) || (x.productId === p.id && x.srcLine != null))
+        : null;
+      if (prl && prl.srcLine != null && i.srcLine != null) return Number(prl.srcLine) === Number(i.srcLine);
+      return srcBundleLineCount <= 1;
+    };
+    const components = [];
+    for (const [cid, info] of agg) {
+      const comp = get('products', cid);
+      if (!comp || !comp.batch) continue;
+      const requiredQty = round4(i.qty * round4(info.qty / shippedBQty));
+      const shippedMerged = mergeBatches(info.batches);
+      const returnedMap = new Map();
+      for (const rd of priorRetDocs) {
+        const retOrder = priorRetOrderMap.get(rd.srcOrderId);
+        for (const rit of (rd.items || [])) {
+          if (rit.bundleProductId !== p.id || rit.productId !== cid) continue;
+          if (!matchesOrig(rit, retOrder)) continue;
+          for (const bt of (Array.isArray(rit.batches) ? rit.batches : [])) {
+            const bk = batchKey(bt);
+            returnedMap.set(bk, round4((returnedMap.get(bk) || 0) + (Number(bt?.qty) || 0)));
+          }
+        }
+      }
+      const remBatches = shippedMerged.map(bt => ({ ...bt, qty: round4(Math.max(0, bt.qty - (returnedMap.get(batchKey(bt)) || 0))) })).filter(bt => bt.qty > 1e-6);
+      if (remBatches.length) components.push({ productId: comp.id, productName: comp.name, requiredQty, remBatches });
+    }
+    if (components.length) lines.push({ lineIdx: k, productId: p.id, productName: p.name, qty: i.qty, components });
+  });
+  return { lines };
+}, { perm: ctx => (ctx.perms.has('sales') ? 'sales' : 'inv.in') });
 route('GET', '/api/orders/:kind/:id', ctx => getOrder(ctx, ctx.params.kind, ctx.params.id), orderPerm);
 route('POST', '/api/orders/:kind', ctx => saveOrder(ctx, ctx.params.kind, null), orderPerm);
 route('PUT', '/api/orders/:kind/:id', ctx => saveOrder(ctx, ctx.params.kind, ctx.params.id), orderPerm);
@@ -18194,20 +18302,60 @@ route('POST', '/api/grain-returns/:id/approve', ctx => runIdempotent(ctx, `grain
     allowScaleDiff: !!o.allowScaleDiff,
     scaleDiffReason: str(o.scaleDiffReason || o.reason, 200),
   });
+  const snapBase = o.baseReturnWeight != null ? round3(o.baseReturnWeight) : limitInfo.baseReturnWeight;
+  const snapSurplus = o.scaleSurplusWeight != null ? round3(o.scaleSurplusWeight) : limitInfo.scaleSurplusWeight;
+  const splitChanged = Math.abs(limitInfo.baseReturnWeight - snapBase) > 1e-4 || Math.abs(limitInfo.scaleSurplusWeight - snapSurplus) > 1e-4;
+  if (splitChanged && !ctx.body?.confirmRecomputed) {
+    const err = new Error(`关联出库单剩余可退重量已变化：原快照（正常回冲 ${snapBase}${o.unit} / 正磅差 ${snapSurplus}${o.unit}）→ 最新重算（正常回冲 ${limitInfo.baseReturnWeight}${o.unit} / 正磅差 ${limitInfo.scaleSurplusWeight}${o.unit}），请确认最新分类后再审核入库`);
+    err.status = 409;
+    err.extra = {
+      code: 'GRAIN_RETURN_SPLIT_CHANGED',
+      prev: { baseReturnWeight: snapBase, scaleSurplusWeight: snapSurplus },
+      recomputed: { baseReturnWeight: limitInfo.baseReturnWeight, scaleSurplusWeight: limitInfo.scaleSurplusWeight },
+      unit: o.unit,
+    };
+    throw err;
+  }
   const grainType = o.grainType || outDoc?.grainType || '';
   const stdMoisture = Number(o.stdMoisture ?? outDoc?.stdMoisture ?? 14);
   const moisture = Number(o.moisture ?? outDoc?.moisture ?? 0);
-  const baseWeightW = o.baseReturnWeight != null ? o.baseReturnWeight : limitInfo.baseReturnWeight;
-  const surplusWeightW = o.scaleSurplusWeight != null ? o.scaleSurplusWeight : limitInfo.scaleSurplusWeight;
-  const baseStockW = o.baseStockWeight != null ? o.baseStockWeight : calcGrainStockWeight(baseWeightW, grainType, moisture, stdMoisture);
-  const surplusStockW = o.surplusStockWeight != null ? o.surplusStockWeight : calcGrainStockWeight(surplusWeightW, grainType, moisture, stdMoisture);
+  // B-01: 审核始终使用最新重算拆分，绝不复用已过期的创建时旧快照
+  const baseWeightW = limitInfo.baseReturnWeight;
+  const surplusWeightW = limitInfo.scaleSurplusWeight;
+  const baseStockW = calcGrainStockWeight(baseWeightW, grainType, moisture, stdMoisture);
+  const surplusStockW = calcGrainStockWeight(surplusWeightW, grainType, moisture, stdMoisture);
+  const refOutStockForBase = calcGrainStockWeight(baseWeightW, grainType, outDoc?.moisture ?? 0, stdMoisture);
+  const moistureDiffWeight = grainType === 'wet' ? round3(baseStockW - refOutStockForBase) : 0;
   const baseStockQty = grainQuantity(p, baseStockW, o.unit);
   const surplusStockQty = surplusStockW > 0 ? grainQuantity(p, surplusStockW, o.unit) : 0;
-  const unitCost = outDoc?.unitCost || p.cost || 0;
+  // B-02: 严格保留合法历史零成本（绝不用 || 把 0 替换成当前商品现价）
+  const outSd = outDoc?.stockDocId ? get('stockDocs', outDoc.stockDocId) : null;
+  const outSdMatched = outSd && Array.isArray(outSd.items) ? outSd.items.filter(it => it.productId === p.id && Number.isFinite(Number(it.price)) && Number(it.price) >= 0) : [];
+  const outSdQty = outSdMatched.reduce((s, it) => s + (Number(it.qty) || 0), 0);
+  let unitCost;
+  if (outSdMatched.length && outSdQty > 0) {
+    unitCost = round6(outSdMatched.reduce((s, it) => s + (Number(it.qty) || 0) * Number(it.price), 0) / outSdQty);
+  } else if (outDoc && outDoc.unitCost != null && outDoc.unitCost !== '' && Number.isFinite(Number(outDoc.unitCost)) && Number(outDoc.unitCost) >= 0) {
+    unitCost = Number(outDoc.unitCost);
+  } else {
+    fail('原粮食出库单缺少有效历史成本快照，无法自动回冲，请先核对原出库成本', 409);
+  }
   // 按原出库成本封顶回冲，正磅差溢余以 0 成本单独记入库存明细与流水，不虚增资产总成本
   const priorApproved = list('grainReturns').filter(x => x.outDocId === o.outDocId && x.id !== o.id && x.status === '已入库');
-  const priorBaseCost = priorApproved.reduce((s, x) => s + (Number(x.baseReturnCost) || 0), 0);
-  const origTotalCost = round2((Number(outDoc?.stockQty || outDoc?.netWeight || 0)) * unitCost);
+  let priorBaseCost = 0;
+  for (const x of priorApproved) {
+    if (x.baseReturnCost != null && x.baseReturnCost !== '' && Number.isFinite(Number(x.baseReturnCost)) && Number(x.baseReturnCost) >= 0) {
+      priorBaseCost += Number(x.baseReturnCost);
+    } else if (x.stockDocId) {
+      const psd = get('stockDocs', x.stockDocId);
+      if (!psd || !Array.isArray(psd.items)) fail(`历史已入库退货单 ${x.no} 缺少关联入库单成本记录，请先人工核对`, 409);
+      priorBaseCost += psd.items.filter(it => it.productId === p.id).reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.price) || 0), 0);
+    } else {
+      fail(`历史已入库退货单 ${x.no} 缺少 baseReturnCost 与入库单快照，请先人工核对成本`, 409);
+    }
+  }
+  priorBaseCost = round2(priorBaseCost);
+  const origTotalCost = round2((Number(outDoc?.stockQty ?? outDoc?.netWeight ?? 0)) * unitCost);
   const cappedUnitCost = baseStockQty > 0 ? round6(Math.min(unitCost, Math.max(0, origTotalCost - priorBaseCost) / baseStockQty)) : unitCost;
   moveStock(ctx, p, baseStockQty, '粮食退货入库', o.no, o.stationName || o.farmerName, { price: cappedUnitCost, wh: o.wh, date: o.date });
   const items = [{ productId: p.id, unit: p.unit || '', qty: baseStockQty, price: cappedUnitCost, note: `${grainType === 'wet' ? `湿粮折干 ${baseWeightW}→${baseStockW}${o.unit}（水分${moisture}%/标${stdMoisture}%）；` : ''}损耗差值 ${o.lossWeight}${o.unit}` }];
@@ -18224,6 +18372,10 @@ route('POST', '/api/grain-returns/:id/approve', ctx => runIdempotent(ctx, `grain
     status: '正常', creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(), printCount: 0
   };
   put('stockDocs', sd);
+  o.baseReturnWeight = baseWeightW; o.scaleSurplusWeight = surplusWeightW;
+  o.baseStockWeight = baseStockW; o.surplusStockWeight = surplusStockW;
+  o.returnStockWeight = round3(baseStockW + surplusStockW);
+  if (grainType === 'wet') o.moistureDiffWeight = moistureDiffWeight;
   o.status = '已入库'; o.stockDocId = sd.id; o.stockDocNo = sd.no;
   o.stockQty = round4(baseStockQty + surplusStockQty);
   o.baseStockQty = baseStockQty; o.surplusStockQty = surplusStockQty;
@@ -21504,7 +21656,7 @@ route('POST', '/api/password', ctx => {
   const { oldPassword, newPassword } = ctx.body;
   if (!checkPwd(ctx.user, oldPassword)) fail('当前密码不正确');
   const next = String(newPassword || '');
-  if (next.length < 6) fail('新密码至少 6 位');
+  if (next.length < MIN_PWD_LEN) fail(`新密码至少 ${MIN_PWD_LEN} 位`);
   if (isMustChangePwd(ctx.user)) {
     if (next === String(oldPassword || '')) fail('新密码不能与初始密码相同，请设置新的强密码');
     if (process.env.XERP_PLAT === 'docker' && process.env.XERP_DEMO !== '1' && next === 'admin123') {
@@ -24956,15 +25108,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
   }
-  const reqOrigin = String(req.headers.origin || '').replace(/\/+$/, '');
-  if (!CORS_ALLOWED_ORIGINS.length) {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-  } else if (reqOrigin && CORS_ALLOWED_ORIGINS.includes(reqOrigin)) {
-    res.setHeader('Access-Control-Allow-Origin', reqOrigin);
-    res.setHeader('Vary', 'Origin');
-  }
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'same-origin');
+  applySecurityHeaders(req, res, CORS_CFG);
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Plugin-Token');
   res.setHeader('Access-Control-Allow-Private-Network', 'true');

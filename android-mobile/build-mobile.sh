@@ -165,6 +165,10 @@ step "Signing & verifying"
 "$BT/apksigner" sign --ks "$KS" --ks-key-alias xerp-mobile --ks-pass "pass:$PW" --key-pass "pass:$PW" --out "$APK" "$B/aligned.apk"
 CERT_INFO="$("$BT/apksigner" verify --verbose --print-certs "$APK")"
 echo "$CERT_INFO"
+if [[ "${XERP_REQUIRE_MOBILE_FINGERPRINT:-}" == "1" && -z "${XERP_MOBILE_EXPECTED_SHA256:-}" ]]; then
+  echo "错误：正式发布模式（XERP_REQUIRE_MOBILE_FINGERPRINT=1）必须配置 XERP_MOBILE_EXPECTED_SHA256 固定证书指纹。" >&2
+  exit 1
+fi
 if [[ -n "${XERP_MOBILE_EXPECTED_SHA256:-}" ]]; then
   EXP_FP="$(echo "$XERP_MOBILE_EXPECTED_SHA256" | tr -d ': ' | tr '[:upper:]' '[:lower:]')"
   ACT_FP="$(echo "$CERT_INFO" | grep -i 'certificate SHA-256 digest:' | head -n1 | sed 's/.*digest:[[:space:]]*//' | tr -d ': ' | tr '[:upper:]' '[:lower:]')"

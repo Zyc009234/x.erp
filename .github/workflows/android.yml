@@ -70,15 +70,19 @@ jobs:
         env:
           MOBILE_KS_B64: ${{ secrets.ANDROID_MOBILE_KEYSTORE_B64 }}
           MOBILE_PROPS_B64: ${{ secrets.ANDROID_MOBILE_KEYSTORE_PROPS_B64 }}
-          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && 'true' || 'false' }}
+          MOBILE_FP: ${{ secrets.ANDROID_MOBILE_EXPECTED_SHA256 }}
+          IS_RELEASE: ${{ env.TAG != '' && 'true' || 'false' }}
         run: |
           if (-not $env:MOBILE_KS_B64 -or -not $env:MOBILE_PROPS_B64) {
-            if ($env:IS_TAG -eq 'true') {
-              throw '正式标签构建缺少 ANDROID_MOBILE_KEYSTORE_B64 或 ANDROID_MOBILE_KEYSTORE_PROPS_B64，拒绝静默生成新密钥发布。'
+            if ($env:IS_RELEASE -eq 'true') {
+              throw '正式发布构建（push tag 或 workflow_dispatch 填写 tag）缺少 ANDROID_MOBILE_KEYSTORE_B64 或 ANDROID_MOBILE_KEYSTORE_PROPS_B64，拒绝发布不完整版本。'
             }
-            Write-Host '未配置移动版密钥 secrets（非 tag 试构建），跳过移动版签名打包。'
+            Write-Host '未配置移动版密钥 secrets（非发布试构建），跳过移动版签名打包。'
             Add-Content -Path $env:GITHUB_OUTPUT -Value 'ready=false'
             exit 0
+          }
+          if ($env:IS_RELEASE -eq 'true' -and -not $env:MOBILE_FP) {
+            throw '正式发布构建必须配置 ANDROID_MOBILE_EXPECTED_SHA256 固定移动版签名指纹。'
           }
           $dir = Join-Path $env:USERPROFILE '.xerp-android-mobile'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -91,12 +95,18 @@ jobs:
         shell: powershell
         env:
           XERP_MOBILE_EXPECTED_SHA256: ${{ secrets.ANDROID_MOBILE_EXPECTED_SHA256 }}
+          XERP_REQUIRE_MOBILE_FINGERPRINT: ${{ env.TAG != '' && '1' || '0' }}
         run: .\android-mobile\build-mobile.ps1
 
       - name: 打包并签名收款助手 APK
         if: inputs.build_payrelay == true
         shell: powershell
         run: .\payrelay\build-payrelay.ps1
+
+      - name: 校验发布清单与双端独立性
+        if: env.TAG != ''
+        shell: powershell
+        run: node tools/verify-release-manifest.mjs --check-current
 
       - uses: actions/upload-artifact@v4
         with:
