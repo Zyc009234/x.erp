@@ -15,6 +15,7 @@ test('Wave 2 API: 1/4 B02 idempotencyKey prevents duplicate blank invoice; 1/4 B
     const prod = await h.ok('POST', '/api/products', { name: 'W2商品', unit: '个', cost: 20, price: 50 });
     const s1 = await h.ok('POST', '/api/orders/sales', { partyId: cust.id, date: '2026-12-20', items: [{ productId: prod.id, unit: prod.unit, qty: 1, price: 50 }] });
     const s2 = await h.ok('POST', '/api/orders/sales', { partyId: cust.id, date: '2026-12-20', items: [{ productId: prod.id, unit: prod.unit, qty: 1, price: 50 }] });
+    const s3 = await h.ok('POST', '/api/orders/sales', { partyId: cust.id, date: '2026-12-20', items: [{ productId: prod.id, unit: prod.unit, qty: 1, price: 50 }] });
 
     // 1/4 G03: cannot directly create 已作废 invoice
     const voidCreate = await h.admin('POST', '/api/invoices', { dir: 'out', partyId: cust.id, partyName: cust.name, amount: 15, status: '已作废' });
@@ -26,13 +27,13 @@ test('Wave 2 API: 1/4 B02 idempotencyKey prevents duplicate blank invoice; 1/4 B
     assert.equal(r1.id, r2.id);
 
     // 1/4 B04: appendToExisting enforces appendInvoiceId & appendVersion
-    const issued = await h.ok('POST', '/api/invoices', { dir: 'out', partyId: cust.id, partyName: cust.name, orderKind: 'sales', orderId: s1.id, amount: 40, taxRate: 13, invNo: 'FP-B04-001', status: '已开具' });
+    const issued = await h.ok('POST', '/api/invoices', { dir: 'out', partyId: cust.id, partyName: cust.name, orderKind: 'sales', orderId: s2.id, amount: 40, taxRate: 13, invNo: 'FP-B04-001', status: '已开具' });
     const bumped = await h.ok('PUT', `/api/invoices/${issued.id}`, { ...issued, amount: 45 });
     assert.equal(bumped.version, issued.version + 1);
-    const staleAppend = await h.admin('POST', '/api/invoices', { dir: 'out', partyId: cust.id, partyName: cust.name, orderKind: 'sales', orderId: s2.id, amount: 40, taxRate: 13, invNo: 'FP-B04-001', status: '已开具', appendToExisting: true, appendInvoiceId: issued.id, appendVersion: issued.version });
+    const staleAppend = await h.admin('POST', '/api/invoices', { dir: 'out', partyId: cust.id, partyName: cust.name, orderKind: 'sales', orderId: s3.id, amount: 40, taxRate: 13, invNo: 'FP-B04-001', status: '已开具', appendToExisting: true, appendInvoiceId: issued.id, appendVersion: issued.version });
     assert.equal(staleAppend.status, 409);
     assert.equal(staleAppend.data.code, 'INVOICE_DUPLICATE_SAME_PARTY');
-    const okAppend = await h.ok('POST', '/api/invoices', { dir: 'out', partyId: cust.id, partyName: cust.name, orderKind: 'sales', orderId: s2.id, amount: 45, taxRate: 13, invNo: 'FP-B04-001', status: '已开具', appendToExisting: true, appendInvoiceId: issued.id, appendVersion: bumped.version });
+    const okAppend = await h.ok('POST', '/api/invoices', { dir: 'out', partyId: cust.id, partyName: cust.name, orderKind: 'sales', orderId: s3.id, amount: 45, taxRate: 13, invNo: 'FP-B04-001', status: '已开具', appendToExisting: true, appendInvoiceId: issued.id, appendVersion: bumped.version });
     assert.equal(okAppend.appended, true);
     assert.equal(okAppend.orderLinks.length, 2);
 

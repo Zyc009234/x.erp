@@ -12826,8 +12826,8 @@ function orderView(kind, id) {
     <div class="ov-pane ov-hidden" data-ov-pane="files">
       ${(() => { const files = ovFiles; return `<div style="margin-top:6px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><b>单据附件（${files.length}）</b><button type="button" class="btn sm" data-act="agFiles" data-id="${C.db}|${o.id}">${files.length ? '查看 / 管理附件' : '上传附件 / 拍照'}</button></div>${files.length ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${files.map(f => `<button type="button" class="tbtn" data-act="agFiles" data-id="${C.db}|${o.id}" title="${esc(f.name)}">📎 ${esc(f.name)} (${(f.size / 1024).toFixed(1)}KB)</button>`).join('')}</div>` : '<div class="sub-t" style="margin-top:4px">暂无附件，可点击右侧按钮上传图片或 PDF 凭证</div>'}</div>`; })()}
       ${kind === 'purchase' || kind === 'sales' ? `<div style="margin-top:12px"><div class="line-head"><b>${kind === 'sales' ? '销售单凭证 / 附件' : '采购单据备查'}</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${(o.imgs || []).length ? `已上传 ${o.imgs.length} 张` : (kind === 'sales' ? '可上传送货回单、签收单、转账截图等凭证备查' : '可上传供应商送货单、发票或对账单照片备查')}</span>${can(kind) ? `<label class="btn sm">${ic('upload')}上传凭证<input type="file" id="poImgIn" accept="image/*" multiple hidden></label>` : ''}</div><div id="poImgList" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px">${(o.imgs || []).map(k => `<div style="position:relative;display:inline-block"><img data-auth-src="/api/orders/${kind}/${encodeURIComponent(o.id)}/images/${encodeURIComponent(k)}" style="width:76px;height:76px;object-fit:cover;border-radius:8px;border:1px solid var(--border);cursor:pointer" data-zoom="1">${can(kind) ? `<button type="button" data-po-rm="${esc(k)}" style="position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;border:0;background:var(--red);color:#fff;cursor:pointer;line-height:20px;font-size:12px">×</button>` : ''}</div>`).join('') || '<span class="sub-t">暂无单据照片</span>'}</div></div>` : ''}
-      ${kind === 'sales' ? `<div style="margin-top:12px"><div class="line-head"><b>客户手写签字</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${o.signature ? `已签字（${fmtTime(o.signedAt || '')}）` : '支持手机触屏或鼠标手写签字，打印单据时自动输出'}</span>${o.status !== '已作废' && can('sales') ? `<button class="btn sm" id="soSignBtn">${o.signature ? '重新签字' : '手写签字'}</button>` : ''}${can('finance') && o.status !== '已作废' ? `<button class="btn sm" id="soInvBtn" style="margin-left:6px">登记发票</button>` : ''}</div>${o.signature ? `<div style="margin-top:6px"><img src="${esc(o.signature)}" style="max-height:68px;border:1px solid var(--border);border-radius:6px;background:#fff;padding:4px"></div>` : ''}</div>` : ''}
-      ${kind === 'purchase' && can('finance') && o.status !== '已作废' ? `<div style="margin-top:12px"><div class="line-head"><b>进项发票登记</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${ovInvMeta && ovInvMeta.state !== 'none' ? `${ovInvMeta.label}（共 ${ovInvMeta.count} 张）` : '尚未登记进项发票'}</span><button class="btn sm" id="poInvBtn">登记收票</button></div></div>` : ''}
+      ${kind === 'sales' ? `<div style="margin-top:12px"><div class="line-head"><b>客户手写签字</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${o.signature ? `已签字（${fmtTime(o.signedAt || '')}）` : '支持手机触屏或鼠标手写签字，打印单据时自动输出'}</span>${o.status !== '已作废' && can('sales') ? `<button class="btn sm" id="soSignBtn">${o.signature ? '重新签字' : '手写签字'}</button>` : ''}${can('finance') && o.status !== '已作废' ? ((o.status === '待审核' && orderApproveOn('sales')) ? `<span class="sub-t" style="margin-left:6px">待审核通过后可开票</span>` : `<button class="btn sm" id="soInvBtn" style="margin-left:6px">登记发票</button>`) : ''}</div>${o.signature ? `<div style="margin-top:6px"><img src="${esc(o.signature)}" style="max-height:68px;border:1px solid var(--border);border-radius:6px;background:#fff;padding:4px"></div>` : ''}</div>` : ''}
+      ${kind === 'purchase' && can('finance') && o.status !== '已作废' ? `<div style="margin-top:12px"><div class="line-head"><b>进项发票登记</b><span class="sub-t" style="margin-left:8px;margin-right:auto">${ovInvMeta && ovInvMeta.state !== 'none' ? `${ovInvMeta.label}（共 ${ovInvMeta.count} 张）` : '尚未登记进项发票'}</span>${(o.status === '待审核' && orderApproveOn('purchase')) ? `<span class="sub-t">待审核通过后可收票</span>` : `<button class="btn sm" id="poInvBtn">登记收票</button>`}</div></div>` : ''}
       ${typeof orderInvoiceBanner === 'function' ? orderInvoiceBanner(kind, o) : ''}
     </div>
     <div class="ov-pane ov-hidden" data-ov-pane="flow">
@@ -17719,17 +17719,33 @@ function pageContracts() {
 // #135 通用单据附件弹窗（供合同管理、发票管理等页面共用）
 function docFilesModal(title, baseUrl, files, onReload) {
   const maxMB=/^\/api\/contracts\/[^/]+\/files$/.test(baseUrl)?20:2;
+  const useOverlay = !!(document.getElementById('mask')?.classList?.contains('show') && document.getElementById('ivSave'));
+  let overlayDlg = null;
+  const closeOverlay = () => { if (overlayDlg) { try { overlayDlg.close(); } catch {} overlayDlg.remove(); overlayDlg = null; } };
   const draw = list => {
-    openModal(`${modalHead(title)}<div class="m-body">
-      <div id="dfList" style="display:flex;flex-direction:column;gap:8px">${(list || []).length ? list.map(f => `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px">
+    const bodyHtml = `<div id="dfList" style="display:flex;flex-direction:column;gap:8px">${(list || []).length ? list.map(f => `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px">
         <div><b>${esc(f.name)}</b> <span class="sub-t">${(f.size / 1024).toFixed(1)} KB · ${f.mime === 'application/pdf' ? 'PDF' : '图片'}</span></div>
-        <div class="ops"><button class="btn sm" data-df-open="${esc(f.key)}">查看 / 下载</button><button class="btn sm danger-text" data-df-del="${esc(f.key)}">删除</button></div>
-      </div>`).join('') : '<div class="empty">暂无附件（支持 JPG / PNG / WebP 图片或 PDF，单个不超过 '+maxMB+'MB）</div>'}</div>
-    </div><div class="m-foot">
-      <label class="btn primary" style="margin-right:auto">${ic('upload')}上传图片 / PDF<input type="file" id="dfIn" accept="image/*,.pdf,application/pdf" multiple hidden></label>
-      <button class="btn" data-act="closeModal">关闭</button>
-    </div>`, 'md');
-    $('#dfIn').onchange = async e => {
+        <div class="ops"><button type="button" class="btn sm" data-df-open="${esc(f.key)}">查看 / 下载</button><button type="button" class="btn sm danger-text" data-df-del="${esc(f.key)}">删除</button></div>
+      </div>`).join('') : '<div class="empty">暂无附件（支持 JPG / PNG / WebP 图片或 PDF，单个不超过 '+maxMB+'MB）</div>'}</div>`;
+    const footHtml = `<label class="btn primary" style="margin-right:auto">${ic('upload')}上传图片 / PDF<input type="file" id="dfIn" accept="image/*,.pdf,application/pdf" multiple hidden></label><button type="button" class="btn" id="dfCloseBtn" ${useOverlay ? '' : 'data-act="closeModal"'}>关闭</button>`;
+    const rootEl = () => useOverlay && overlayDlg ? overlayDlg : document;
+    if (useOverlay) {
+      if (!overlayDlg) {
+        overlayDlg = document.createElement('dialog');
+        overlayDlg.style.cssText = 'max-width:min(620px,94vw);width:94vw;background:var(--panel);color:inherit;border:1px solid var(--border);border-radius:16px;padding:0;box-shadow:0 20px 50px rgba(15,23,42,.25)';
+        overlayDlg.onkeydown = e => e.stopPropagation();
+        overlayDlg.onclose = () => { overlayDlg?.remove(); overlayDlg = null; };
+        document.body.append(overlayDlg);
+        overlayDlg.showModal();
+      }
+      overlayDlg.innerHTML = `<div class="m-head"><h3>${esc(title)}</h3><button type="button" class="icon-btn" id="dfXBtn" aria-label="关闭">×</button></div><div class="m-body">${bodyHtml}</div><div class="m-foot">${footHtml}</div>`;
+      overlayDlg.querySelector('#dfCloseBtn').onclick = closeOverlay;
+      overlayDlg.querySelector('#dfXBtn').onclick = closeOverlay;
+    } else openModal(`${modalHead(title)}<div class="m-body">
+      ${bodyHtml}
+    </div><div class="m-foot">${footHtml}</div>`, 'md');
+    const _dfIn = rootEl().querySelector('#dfIn'), _dfList = rootEl().querySelector('#dfList');
+    _dfIn.onchange = async e => {
       const fs = [...e.target.files].slice(0, Math.max(0, 6 - (list || []).length)); e.target.value = '';
       if (!fs.length) return toast('最多上传 6 个附件', 'error');
       let next = list, uploaded=0;
@@ -17746,7 +17762,7 @@ function docFilesModal(title, baseUrl, files, onReload) {
       }
       await reload(); render(); if (onReload) onReload(); draw(next); if(uploaded)toast('已上传 '+uploaded+' 个附件');
     };
-    $('#dfList').onclick = async e => {
+    _dfList.onclick = async e => {
       const op = e.target.closest('[data-df-open]');
       if (op) {
         const file=(list||[]).find(f=>f.key===op.dataset.dfOpen);if(file)await agAttachmentView(file,baseUrl+'/'+encodeURIComponent(op.dataset.dfOpen),()=>draw(list));
@@ -18307,7 +18323,7 @@ function invModal(id) {
     const src = dir === 'out'
       ? [...db.sales.map(o => ({k:'sales', o})), ...db.salesReturns.map(o => ({k:'salesReturn', o})), ...(db.grainDocs || []).filter(o => o.dir === 'out').map(o => ({k:'grain', o}))]
       : [...db.purchases.map(o => ({k:'purchase', o})), ...db.purchaseReturns.map(o => ({k:'purchaseReturn', o})), ...(db.grainDocs || []).filter(o => o.dir !== 'out').map(o => ({k:'grain', o}))];
-    return '<option value="">不关联订单</option>' + src.filter(r => r.o.status !== '已作废').map(r => {
+    return '<option value="">不关联订单</option>' + src.filter(r => r.o.status !== '已作废' && r.o.status !== '已驳回' && !(['sales', 'purchase'].includes(r.k) && r.o.status === '待审核' && orderApproveOn(r.k))).map(r => {
       const val = r.k + '|' + r.o.id;
       const label = `${r.o.no} · ${r.k === 'grain' ? r.o.farmerName : partyName(r.k, r.o)} · ${money(r.k === 'grain' ? r.o.totalAmount : orderTotal(r.o))}`;
       return `<option value="${esc(val)}" ${d0.orderId === r.o.id && d0.orderKind === r.k ? 'selected' : ''}>${esc(label)}</option>`;
@@ -18393,6 +18409,13 @@ function invModal(id) {
     if (typeof selectedLinks !== 'undefined') selectedLinks.length = 0;
     $('#ivPartyId').value = ''; $('#ivOrder').value = ''; applyParty(null);
     if ($('#ivAmt')) $('#ivAmt').value = ''; if ($('#ivNo')) $('#ivNo').value = ''; if ($('#ivCode')) $('#ivCode').value = '';
+    if ($('#ivDate')) $('#ivDate').value = today();
+    if ($('#ivRate')) $('#ivRate').value = '13';
+    if ($('#ivType')) $('#ivType').value = '增值税普通发票';
+    if ($('#ivTitle')) $('#ivTitle').value = '';
+    if ($('#ivNote')) $('#ivNote').value = '';
+    if ($('#ivPartyName')) $('#ivPartyName').value = '';
+    if ($('#ivTaxId')) $('#ivTaxId').value = '';
     if (typeof pendingInvFiles !== 'undefined') pendingInvFiles.length = 0;
     if ($('#ivAutoHint')) $('#ivAutoHint').textContent = '已切换方向，已清空原单金额、票号与待传附件';
     if (typeof renderOrderChips === 'function') renderOrderChips();
@@ -18504,10 +18527,9 @@ function invModal(id) {
     try {
       const targetId = savedInvId || (x ? x.id : '');
       const bodyWithVer = { ...body, version: currentVersion, ...(targetId ? {} : { idempotencyKey: _invIdemKey }) };
-      const bodySig = JSON.stringify({ ...bodyWithVer, ...extra });
-      const skipMainSave = !!(savedMainDone && targetId && bodySig === savedBodySig);
+      const skipMainSave = !!(savedMainDone && savedInvId);
       const res = skipMainSave
-        ? { id: targetId, retriedFilesOnly: true }
+        ? { id: savedInvId, retriedFilesOnly: true }
         : await api(targetId ? 'PUT' : 'POST', '/api/invoices' + (targetId ? '/' + targetId : ''), { ...bodyWithVer, ...extra });
       if (res?.id) savedInvId = res.id;
       if (!skipMainSave) {
@@ -18530,8 +18552,10 @@ function invModal(id) {
       }
       await reload(); render();
       if (uploadErrors.length) {
-        if ($('#ivAutoHint')) $('#ivAutoHint').textContent = `发票已保存，${failedFiles.length} 个附件上传失败，再点保存可仅重试失败附件（不会重复新建或报版本冲突），也可关闭后从列表「附件」补传`;
-        toast(`发票已保存，但 ${failedFiles.length} 个附件上传失败（${uploadErrors.join('；')}），再次点保存可仅重试失败附件，或关闭后从列表「附件」补传`, 'error');
+        document.querySelectorAll('#modal input, #modal select, #modal textarea').forEach(el => { if (el.id !== 'ivAutoFile') el.disabled = true; });
+        if ($('#ivSave')) $('#ivSave').textContent = `重试上传失败附件（${failedFiles.length}）`;
+        if ($('#ivAutoHint')) $('#ivAutoHint').textContent = `主发票已保存，仅 ${failedFiles.length} 个附件上传失败；主票字段已锁定，点击下方按钮仅重试失败附件（不会改写主票或变更关联）`;
+        toast(`主发票已保存，但 ${failedFiles.length} 个附件上传失败（${uploadErrors.join('；')}），再点按钮仅重试失败附件，不会改写主票`, 'error');
         return;
       }
       closeModal();

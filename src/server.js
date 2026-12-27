@@ -2675,6 +2675,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
     } else if (action === 'reject' && kind === 'sales') {
       need('待审核');
       if (ctx.user.role !== 'admin' && !ctx.perms.has('sales.approve') && !ctx.perms.has('inv.approve')) fail('没有销售订单审核权限', 403);
+      if (list('invoices').some(inv => ['已开具', '已收票'].includes(inv.status) && invoiceOrderLinks(inv).some(l => l.orderKind === 'sales' && l.orderId === o.id))) fail('该销售单已关联有效发票，请先作废关联发票后再驳回', 409);
       if(o.received>0)fail('已收款，请先退款或冲销后再驳回',409);
       o.status = '已作废';
       if (kind === 'purchase' && o.batchId) {
@@ -2983,6 +2984,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
       if (!ok.includes(o.status)) fail(`单据当前状态为「${o.status}」，不能作废`);
       if ((kind === 'sales' || kind === 'purchase') && list('stockDocs').some(d => d.srcOrderId === id && ['正常', '待审核'].includes(d.status))) fail('这张订单已经生成出入库单，请先作废对应单据');
       if (o[C.paidKey] > 0) fail(`单据已有${C.payWord}记录，不能作废`);
+      if (['sales', 'purchase'].includes(kind) && list('invoices').some(inv => ['已开具', '已收票'].includes(inv.status) && invoiceOrderLinks(inv).some(l => l.orderKind === kind && l.orderId === o.id))) fail('该单据已关联有效发票，请先作废关联发票后再作废单据', 409);
       if (kind === 'purchase') {
         const pb = o.batchId ? get('purchaseBatches', o.batchId) : null;
         const hasAllocatedBatchFreight = (Number(o.landedCost) || 0) > 0
@@ -7313,15 +7315,15 @@ function invoiceAllocatedAmountForOrder(inv, kind, orderId) {
 function computeInvoiceLinkAllocations(links, invAmt, excludeInvId = '') {
   if (!links.length) return [];
   const invCents = Math.round(Math.max(0, Number(invAmt || 0)) * 100);
-  const activeInvs = list('invoices').filter(i => i.id !== excludeInvId && ['已开具', '已收票'].includes(i.status));
+  const activeInvs = list('invoices').filter(i => i.id !== excludeInvId && i.status !== '已作废');
   const remCentsList = links.map(l => {
     const ordCents = Math.round(invoiceLinkOrderAmount(l) * 100);
     const already = Math.round(sum(activeInvs, i => invoiceAllocatedAmountForOrder(i, l.orderKind, l.orderId)) * 100);
     return Math.max(0, ordCents - already);
   });
   const totalRem = remCentsList.reduce((s, c) => s + c, 0);
-  if (links.length > 1 && totalRem > 0 && invCents > totalRem + 1) {
-    fail(`多单合开发票金额（${(invCents / 100).toFixed(2)}）超过所选订单剩余可开票合计（${(totalRem / 100).toFixed(2)}），请核对金额`);
+  if (invCents > totalRem + 1) {
+    fail(`本次登记发票金额（${(invCents / 100).toFixed(2)}）超过所选订单剩余可开票金额（${(totalRem / 100).toFixed(2)}，已扣减已生效与待处理发票），请核对金额`, 400);
   }
   const weights = totalRem > 0 ? remCentsList : links.map(l => Math.max(1, Math.round(invoiceLinkOrderAmount(l) * 100)));
   const sumW = weights.reduce((s, w) => s + w, 0) || links.length;
@@ -7367,15 +7369,62 @@ function refreshInvoiceOrderTaxChecks(links, targetRec) {
     }
   }
 }
+function invoiceRequestDigest(b, normLinks, opts = {}) {
+  const sortedLinks = [...(normLinks || [])]
+    .map(l => `${l.orderKind}|${l.orderId}`)
+    .filter(Boolean)
+    .sort();
+  return JSON.stringify({
+    dir: b.dir === 'in' ? 'in' : 'out',
+    invType: str(b.invType, 30) || '增值税普通发票',
+    currency: str(b.currency, 8) || '',
+    invNo: str(b.invNo, 60),
+    invCode: str(b.invCode, 40),
+    date: isDate(b.date) ? b.date : '',
+    partyId: str(b.partyId, 64),
+    partyName: str(b.partyName, 100),
+    taxId: str(b.taxId, 40),
+    links: sortedLinks,
+    amount: round2(Number(b.amount) || 0),
+    taxRate: round2(Number(b.taxRate) || 0),
+    status: str(b.status, 20),
+    title: str(b.title, 120),
+    note: str(b.note, 300),
+    appendToExisting: !!opts.appendToExisting,
+    appendInvoiceId: str(opts.appendInvoiceId || b.appendInvoiceId, 64),
+  });
+}
 function saveInvoice(ctx, id) {
   return tx(() => {
     const b = ctx.body || {};
     const existing = id ? (get('invoices', id) || fail('发票记录不存在', 404)) : null;
     if (existing) assertInvoiceAccess(ctx, existing, '修改发票');
     const idemKey = !existing ? str(b.idempotencyKey, 80) : '';
+    const idemRecId = idemKey ? `${ctx.user.id}|${idemKey}` : '';
+    const _rawLinksForDigest = Array.isArray(b.orderLinks)
+      ? b.orderLinks.filter(l => l && l.orderId && l.orderKind).map(l => ({ orderKind: str(l.orderKind, 30), orderId: str(l.orderId, 64) }))
+      : (b.orderId && b.orderKind ? [{ orderKind: str(b.orderKind, 30), orderId: str(b.orderId, 64) }] : []);
+    const reqDigest = idemKey ? invoiceRequestDigest(b, _rawLinksForDigest) : '';
     if (idemKey) {
-      const prior = list('invoices').find(i => i.idempotencyKey === idemKey && i.creatorId === ctx.user.id);
-      if (prior) return { ...prior, idempotentReplay: true };
+      const idemRec = get('invoiceIdemKeys', idemRecId);
+      const prior = idemRec
+        ? get('invoices', idemRec.invoiceId)
+        : list('invoices').find(i => i.idempotencyKey === idemKey && i.creatorId === ctx.user.id);
+      if (prior) {
+        // 1/4 N01: MUST re-check current user's store/order authorization BEFORE returning anything!
+        assertInvoiceAccess(ctx, prior, '发票');
+        const storedDigest = idemRec?.digest || prior.idempotencyDigest || '';
+        if (storedDigest && storedDigest !== reqDigest) {
+          const cErr = new Error(`该提交已生成发票 ${prior.no}（金额 ${Number(prior.amount || 0).toFixed(2)}），本次修改了内容，请刷新台账核对后再编辑或新建`);
+          cErr.status = 409;
+          cErr.extra = {
+            code: 'INVOICE_IDEMPOTENCY_CONFLICT',
+            existingInvoice: { id: prior.id, no: prior.no, amount: prior.amount, status: prior.status, version: prior.version || 0 },
+          };
+          throw cErr;
+        }
+        return { ...prior, idempotentReplay: true };
+      }
     }
     const dir = b.dir === 'in' ? 'in' : b.dir === 'out' ? 'out' : (existing ? existing.dir : fail('请选择发票类型（销项/进项）'));
     const date = isDate(b.date) ? b.date : (existing ? existing.date : today());
@@ -7413,7 +7462,8 @@ function saveInvoice(ctx, id) {
       if (!validKind) fail('发票方向与关联单据不一致');
       if (!isVoiding) {
         if (ord.status === '已作废' || ord.status === '已驳回') fail('不能关联已作废或已驳回单据');
-        if (rl.orderKind === 'purchase' && ord.status === '待审核' && needOrderApprove('purchase')) fail('待审核采购单尚未生效，不能登记已收票');
+        if (rl.orderKind === 'purchase' && ord.status === '待审核' && needOrderApprove('purchase')) fail('待审核采购单尚未审核生效，按财务规范不能登记发票，请先审核通过', 400);
+        if (rl.orderKind === 'sales' && ord.status === '待审核' && needOrderApprove('sales')) fail('待审核销售单尚未审核生效，按财务规范不能登记发票，请先审核通过', 400);
         if (rl.orderKind === 'grain' && ord.approval?.state === 'pending') fail('待确认粮食单尚未生效，不能登记发票');
       }
       linkCurrencies.add(ord.currency || FX.kind(fxSettings(), rl.orderKind === 'grain' ? (ord.dir === 'out' ? 'sales' : 'purchase') : rl.orderKind, ord));
@@ -7457,6 +7507,64 @@ function saveInvoice(ctx, id) {
     if (b.invCode !== undefined) sanitizeInvField(b.invCode, '发票代码');
     sanitizeInvField(invNo, '发票号码');
     sanitizeInvField(invCode, '发票代码');
+    if (!existing && b.appendToExisting === true) {
+      const targetId = str(b.appendInvoiceId, 64);
+      if (!targetId || b.appendVersion == null) fail('追加关联缺少目标发票标识或版本，请刷新页面后重新确认', 409);
+      const target = get('invoices', targetId);
+      if (!target) fail('目标发票不存在或已删除，不能按旧确认追加，请刷新核对', 409);
+      assertInvoiceAccess(ctx, target, '追加关联发票');
+      if (target.status === '已作废') fail('目标发票已作废，不能按旧确认追加，请刷新核对', 409);
+      if (target.dir !== dir) fail('目标发票方向已变化，不能按旧确认追加', 409);
+      const tNo = normInvDigits(target.invNo), tCode = normInvDigits(target.invCode);
+      const rNo = normInvDigits(invNo), rCode = normInvDigits(invCode);
+      const is20 = /^\d{20}$/.test(rNo);
+      if (!rNo || tNo !== rNo || (!is20 && tCode !== rCode)) {
+        fail('目标发票号码已变更，不能按旧确认追加（已阻止误新建），请刷新核对后再操作', 409);
+      }
+      const samePt = (target.partyId && pt && target.partyId === pt.id) || (!target.partyId && !pt && target.partyName === partyName);
+      if (!samePt) fail('目标发票往来单位不一致，不能追加关联', 409);
+      if ((target.currency || 'CNY') !== currency) fail('追加订单的币种与已有发票币种不一致，不能合开', 409);
+      const targetLinks = invoiceOrderLinks(target);
+      if (Number(b.appendVersion) !== Number(target.version || 0)) {
+        const cErr = new Error('已有发票已变化（金额或关联订单已更新），请刷新核对后再确认追加');
+        cErr.status = 409;
+        cErr.extra = {
+          code: 'INVOICE_DUPLICATE_SAME_PARTY',
+          existingInvoice: { id: target.id, no: target.no, invNo: target.invNo, invCode: target.invCode || '', amount: target.amount, status: target.status, partyName: target.partyName, version: target.version || 0, orderLinks: targetLinks },
+        };
+        throw cErr;
+      }
+      if (!orderLinks.length) fail('追加关联到已有发票时请至少选择一笔订单');
+      const merged = [...targetLinks];
+      const existsSet = new Set(targetLinks.map(l => `${l.orderKind}|${l.orderId}`));
+      let added = 0;
+      for (const l of orderLinks) {
+        const k = `${l.orderKind}|${l.orderId}`;
+        if (!existsSet.has(k)) { existsSet.add(k); merged.push(l); added++; }
+      }
+      if (!added) fail('所选订单已关联在发票「' + invNo + '」中，无需重复关联', 409);
+      const nextAmount = b.updateAmount === true && amount > target.amount ? amount : target.amount;
+      const nextNet = round2(nextAmount / (1 + (target.taxRate || 0) / 100));
+      const nextTax = round2(nextAmount - nextNet);
+      const allocatedMerged = computeInvoiceLinkAllocations(merged, nextAmount, target.id);
+      const updated = {
+        ...target,
+        currency,
+        orderLinks: allocatedMerged,
+        orderKind: allocatedMerged[0]?.orderKind || '',
+        orderId: allocatedMerged[0]?.orderId || '',
+        orderNo: allocatedMerged.map(l => l.orderNo).filter(Boolean).join('、'),
+        amount: nextAmount, netAmount: nextNet, taxAmount: nextTax,
+        version: (target.version || 0) + 1,
+        history: [...(target.history || []), { at: new Date().toISOString(), by: ctx.user.id, invNo: target.invNo, taxRate: target.taxRate, status: target.status, amount: target.amount, action: 'appendOrders' }],
+        editor: ctx.user.name, editedAt: new Date().toISOString(),
+      };
+      put('invoices', updated);
+      if (idemKey) put('invoiceIdemKeys', { id: idemRecId, creatorId: ctx.user.id, key: idemKey, invoiceId: updated.id, digest: reqDigest, createdAt: new Date().toISOString() });
+      refreshInvoiceOrderTaxChecks(allocatedMerged, updated);
+      audit(ctx, '发票追加关联订单', `${updated.no} (${invNo}) 新增 ${added} 笔订单，共 ${allocatedMerged.length} 笔`);
+      return { ...updated, appended: true };
+    }
     if (invNo) {
       const nNo = normInvDigits(invNo), nCode = normInvDigits(invCode);
       const is20Digital = /^\d{20}$/.test(nNo);
@@ -7576,7 +7684,8 @@ function saveInvoice(ctx, id) {
       title: str(b.title, 120),
       taxRate, amount, netAmount, taxAmount, status,
       note: str(b.note, 300),
-      ...(idemKey ? { idempotencyKey: idemKey } : {}),
+      ...(existing?.idempotencyKey ? { idempotencyKey: existing.idempotencyKey } : (idemKey ? { idempotencyKey: idemKey } : {})),
+      ...(existing?.idempotencyDigest ? { idempotencyDigest: existing.idempotencyDigest } : (idemKey ? { idempotencyDigest: reqDigest } : {})),
       ...(existing?.files?.length ? { files: existing.files } : {}),
       creator: existing ? existing.creator : ctx.user.name,
       creatorId: existing ? existing.creatorId : ctx.user.id,
@@ -7584,6 +7693,7 @@ function saveInvoice(ctx, id) {
       ...(existing ? { editor: ctx.user.name, editedAt: new Date().toISOString() } : {})
     };
     put('invoices', rec);
+    if (!existing && idemKey) put('invoiceIdemKeys', { id: idemRecId, creatorId: ctx.user.id, key: idemKey, invoiceId: rec.id, digest: reqDigest, createdAt: new Date().toISOString() });
     refreshInvoiceOrderTaxChecks([...allocatedLinks, ...invoiceOrderLinks(existing)], rec);
     audit(ctx, (existing ? '修改' : '登记') + (dir === 'out' ? '销项发票' : '进项发票'), `${rec.no} ${rec.partyName} ¥${rec.amount.toFixed(2)}${allocatedLinks.length > 1 ? `（关联 ${allocatedLinks.length} 笔订单）` : ''}`);
     return rec;
@@ -16666,7 +16776,8 @@ route('GET', '/api/invoices/pending', ctx => {
   const out = [];
   if (canOut) {
     for (const o of list('sales')) {
-      if (o.status === '已作废') continue;
+      if (o.status === '已作废' || o.status === '已驳回') continue;
+      if (o.status === '待审核' && needOrderApprove('sales')) continue;
       if (scope && !scope.has(o.storeId || o.wh || DEFAULT_WH)) continue;
       const c = get('customers', o.customerId) || {};
       if (!isFin && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(c, ctx)) continue;

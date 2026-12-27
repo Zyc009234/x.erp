@@ -115,6 +115,8 @@ test('多笔订单共用同一张发票：直接多选关联、重复同号智�
     dir: 'out', date: '2026-12-06', status: '已开具', invNo: 'FP-MULTI-001',
     partyId: c1.id, partyName: c1.name, amount: 150, taxRate: 13,
     orderKind: 'sales', orderId: soC.id, appendToExisting: true,
+    appendInvoiceId: dupWarn.data.existingInvoice.id,
+    appendVersion: dupWarn.data.existingInvoice.version,
   }, token);
   assert.equal(appended.status, 200, JSON.stringify(appended.data));
   assert.equal(appended.data.appended, true);
