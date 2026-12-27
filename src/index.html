@@ -5371,11 +5371,12 @@ function applyPrintHeaderToTpl(tpl, headerId) {
   if (!hit || !hit.id) return tpl;
   return {
     ...tpl,
-    _companyName: hit.companyName,
-    ...(hit.header ? { header: hit.header } : {}),
-    ...(hit.shopAddress ? { shopAddress: hit.shopAddress } : {}),
-    ...(hit.shopPhone ? { shopPhone: hit.shopPhone } : {}),
-    ...(hit.logo ? { logo: hit.logo } : {}),
+    companyName: String(hit.companyName || ''),
+    _companyName: String(hit.companyName || ''),
+    header: String(hit.header || ''),
+    shopAddress: String(hit.shopAddress || ''),
+    shopPhone: String(hit.shopPhone || ''),
+    logo: typeof hit.logo === 'string' ? hit.logo : '',
   };
 }
 function printHeaderPickHtml(id) {
@@ -5385,17 +5386,22 @@ function printHeaderPickHtml(id) {
   return `<select class="select" id="${id}" title="切换打印公司抬头">${list.map(h => `<option value="${esc(h.id)}" ${h.id === cur ? 'selected' : ''}>抬头：${esc(h.name || h.companyName)}</option>`).join('')}</select>`;
 }
 function printHeadersModal() {
-  const rows = (Array.isArray(db.settings.printHeaders) ? db.settings.printHeaders : []).map(h => ({ ...h }));
+  const rows = (Array.isArray(db.settings.printHeaders) ? db.settings.printHeaders : []).map(h => ({ logo: '', ...h }));
   const draw = () => {
     openModal(`${modalHead('多公司打印抬头预设')}<div class="m-body">
-      <p class="sub-t" style="margin:0 0 10px">多公司共用仓库时，配置各主体公司抬头后，电脑端与手机端打印单据前均可一键切换。</p>
+      <p class="sub-t" style="margin:0 0 10px">多公司共用仓库时，配置各主体公司抬头后，电脑端与手机端打印单据前均可一键切换；切换时按所选主体完整替换抬头字段（留空项即为空，不继承其他公司信息）。</p>
       <div id="phList">${rows.length ? rows.map((h, i) => `<div style="border:1px solid var(--border);border-radius:10px;padding:10px;margin-bottom:8px;display:grid;grid-template-columns:1fr 1fr;gap:8px">
         <label class="field" style="margin:0"><span>简称（按钮显示）</span><input data-ph-i="${i}" data-ph-k="name" maxlength="40" value="${esc(h.name || '')}" placeholder="如：总公司 / 分店A"></label>
         <label class="field" style="margin:0"><span>公司全称 <i>*</i></span><input data-ph-i="${i}" data-ph-k="companyName" maxlength="100" value="${esc(h.companyName || '')}" placeholder="打印在单据顶部"></label>
         <label class="field" style="margin:0"><span>店铺 / 公司地址</span><input data-ph-i="${i}" data-ph-k="shopAddress" maxlength="200" value="${esc(h.shopAddress || '')}"></label>
         <label class="field" style="margin:0"><span>联系电话</span><input data-ph-i="${i}" data-ph-k="shopPhone" maxlength="80" value="${esc(h.shopPhone || '')}"></label>
         <label class="field span2" style="margin:0"><span>抬头附加信息（可多行）</span><input data-ph-i="${i}" data-ph-k="header" maxlength="300" value="${esc(h.header || '')}" placeholder="可选，如开票信息、服务热线"></label>
-        <div class="span2" style="text-align:right"><button type="button" class="btn sm danger-text" data-ph-del="${i}">删除</button></div>
+        <div class="span2" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          ${h.logo ? `<img src="${esc(h.logo)}" alt="LOGO" style="max-height:30px;max-width:90px;object-fit:contain">` : '<span class="sub-t">无独立 LOGO</span>'}
+          <label class="btn sm">上传 LOGO<input type="file" accept="image/png,image/jpeg,image/webp" data-ph-logo="${i}" hidden></label>
+          ${h.logo ? `<button type="button" class="btn sm" data-ph-logo-del="${i}">清除 LOGO</button>` : ''}
+          <button type="button" class="btn sm danger-text" style="margin-left:auto" data-ph-del="${i}">删除</button>
+        </div>
       </div>`).join('') : '<div class="sub-t">暂无附加公司抬头，当前仅使用系统默认公司名称。</div>'}</div>
       <button type="button" class="btn sm" id="phAdd">${ic('plus')}添加公司抬头</button>
     </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="phSave">保存抬头预设</button></div>`, 'lg');
@@ -5403,11 +5409,21 @@ function printHeadersModal() {
       const t = e.target; if (t.dataset.phI == null) return;
       rows[+t.dataset.phI][t.dataset.phK] = t.value;
     });
+    $('#phList').addEventListener('change', e => {
+      const idxRaw = e.target?.dataset?.phLogo; if (idxRaw == null) return;
+      const f = e.target.files && e.target.files[0]; if (!f) return;
+      if (f.size > 120 * 1024) return toast('LOGO 图片最大 120 KB', 'error');
+      const rd = new FileReader();
+      rd.onload = () => { rows[+idxRaw].logo = String(rd.result || ''); draw(); };
+      rd.readAsDataURL(f);
+    });
     $('#phList').addEventListener('click', e => {
+      const ld = e.target.closest('[data-ph-logo-del]');
+      if (ld) { rows[+ld.dataset.phLogoDel].logo = ''; draw(); return; }
       const d = e.target.closest('[data-ph-del]'); if (!d) return;
       rows.splice(+d.dataset.phDel, 1); draw();
     });
-    $('#phAdd').onclick = () => { rows.push({ id: 'ph' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: '', companyName: '', header: '', shopAddress: '', shopPhone: '' }); draw(); };
+    $('#phAdd').onclick = () => { rows.push({ id: 'ph' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: '', companyName: '', header: '', shopAddress: '', shopPhone: '', logo: '' }); draw(); };
     $('#phSave').onclick = () => mutate('PUT', '/api/settings', { printHeaders: rows.filter(x => (x.companyName || '').trim()) }, '公司抬头预设已保存');
   };
   draw();
@@ -12429,7 +12445,7 @@ function pageOrders(base) {
   </div>
   <div class="sub-t ux-kpi-scope-note" style="margin:-10px 0 10px;font-size:12px">统计口径：本月 / 全期汇总，不随下方列表筛选变化</div>
   ${tabBar}<div class="ops ux-order-tools"><button class="btn" data-act="uxDraftList" data-id="${base}">草稿／挂单</button>${base==='sales'?'<button class="btn" data-act="uxQuotes">报价单</button>':''}${kind==='purchase'?'<button class="btn" data-act="purchaseBatchModal">合批 / 货柜管理</button>':''}</div>
-  <div class="card">${toolbar(kind, {placeholder:'搜索单号 / ' + C.partyLabel + (kind === 'purchase' ? ' / 批号' : ''), filters, buttons:`${kind==='purchase'?`<button class="btn" data-act="docImportOpen">导入采购单／入库单</button><button class="btn" data-act="exportPurchaseDetail">${ic('download')}导出明细</button>`:''}${ret?'<button class="btn" data-act="returnReasonReport">原因统计</button>'+ (isAdmin()?'<button class="btn" data-act="returnReasonManage">原因设置</button>':''):''}${kind === 'sales' ? `<button class="btn" data-act="salesBatchImport">${ic('upload')}批量导入订单</button><button class="btn" data-act="ecommerceImport">${ic('upload')}电商订单导入</button>${isAdmin() || can('ec.product_sync') ? `<button class="btn" data-act="bigSellerSync">BigSeller 产品同步(PoC)</button>` : ''}<button class="btn" data-act="exportSalesDetail">${ic('download')}导出明细(含物流)</button><button class="btn" data-act="salesStatement">客户对账单</button>` : ''}<button class="btn" data-act="export" data-id="${kind}">${ic('download')}导出</button><button class="btn primary" data-act="orderNew" data-id="${kind}">${ic('plus')}新建${C.title}</button>`})}<div id="list-${kind}"></div></div>`;
+  <div class="card">${toolbar(kind, {placeholder:'搜索单号 / ' + C.partyLabel + (kind === 'purchase' ? ' / 批号' : ''), filters, buttons:`${kind==='purchase'?`<button class="btn" data-act="docImportOpen">导入采购单／入库单</button><button class="btn" data-act="exportPurchaseDetail">${ic('download')}导出明细</button>`:''}${ret?'<button class="btn" data-act="returnReasonReport">原因统计</button>'+ (isAdmin()?'<button class="btn" data-act="returnReasonManage">原因设置</button>':''):''}${kind === 'sales' ? `<button class="btn" data-act="salesBatchImport">${ic('upload')}批量导入订单</button><button class="btn" data-act="ecommerceImport">${ic('upload')}电商订单导入</button>${db.settings?.bigSellerPocEnabled && (isAdmin() || can('ec.product_sync')) ? `<button class="btn" data-act="bigSellerSync">BigSeller 产品同步(PoC)</button>` : ''}<button class="btn" data-act="exportSalesDetail">${ic('download')}导出明细(含物流)</button><button class="btn" data-act="salesStatement">客户对账单</button>` : ''}<button class="btn" data-act="export" data-id="${kind}">${ic('download')}导出</button><button class="btn primary" data-act="orderNew" data-id="${kind}">${ic('plus')}新建${C.title}</button>`})}<div id="list-${kind}"></div></div>`;
   mountList(kind, {rows:() => db[C.db], search:o => { const pb = poBatchOf(o); return o.no + (pb ? '-' + pb.code + ' ' + pb.name + ' ' + (pb.transportNo || '') : '') + (o.supplierBatch || '') + (o.customerOrderNo || '') + partyName(kind, o) + o.remark + (o.items||[]).map(i=>{const p=prodOf(i.productId);return [p.name,p.sku,p.color,p.barcode,p.spec,p.brand,i.note,i.returnReason?.reasonName].join(' ');}).join(' '); }, filters, columns:[
     {t:'单号', r:o => { const pb = poBatchOf(o); return `<a class="link" data-act="orderView" data-id="${kind}|${o.id}">${o.no}${pb ? `-${esc(pb.code)}` : ''}</a>${pb ? `<div class="sub-t">${badge(pb.shipMode || '船运', 'blue plain')} ${esc(pb.name)}</div>` : ''}${o.supplierBatch ? `<div class="sub-t">供批 ${esc(o.supplierBatch)}</div>` : ''}${o.customerOrderNo ? `<div class="sub-t">客单 ${esc(o.customerOrderNo)}</div>` : ''}`; }, s:o => o.no},
     {t:C.partyLabel, r:o => esc(partyName(kind, o))},
@@ -17726,7 +17742,7 @@ function repairView(id) {
   const partsHtml = (o.parts || []).length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>配件商品</th><th style="width:64px">单位</th><th class="num">数量</th><th class="num">单价</th><th class="num">小计</th><th>保修期</th>${editable ? '<th style="width:140px">操作</th>' : ''}</tr></thead><tbody>${o.parts.map((i, idx) => `<tr><td>${esc(i.name || (byId(db.products, i.productId) || {}).name || i.productId)}</td><td>${esc(i.unit || '-')}</td><td class="num">${i.uqty ?? i.qty}</td><td class="num">${money(i.price || 0)}</td><td class="num">${money(i.amount || 0)}</td><td>${esc(i.warranty || '-')}</td>${editable ? `<td><div class="ops"><button type="button" class="tbtn" data-rp-pe="${idx}">改价/保修</button><button type="button" class="tbtn danger-text" data-rp-pd="${idx}">删除退料</button></div></td>` : ''}</tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂未领用配件</div>';
   const logsHtml = (o.logs || []).length ? `<div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">${[...o.logs].reverse().map(l => `<div style="font-size:12px;padding:6px 8px;border-radius:6px;background:var(--panel2)"><b>${esc(l.action)}</b> · ${esc(l.by)} <span class="sub-t">${esc(fmtRepairTime(l.at))}</span>${l.note ? `<div class="sub-t">${esc(l.note)}</div>` : ''}</div>`).join('')}</div>` : '';
   const payLogs = (db.finance || []).filter(f => f.ref === o.no && ['维修收款', '维修退款'].includes(f.category));
-  const payLogsHtml = payLogs.length ? `<div class="line-head" style="margin-top:12px"><b>收款 / 退款记录</b></div><div class="table-wrap"><table class="tbl compact"><thead><tr><th>日期</th><th>类型</th><th>账户</th><th class="num">金额</th><th>备注</th><th>经办人</th>${(isAdmin() || can('finance')) && o.status !== '已作废' ? '<th>操作</th>' : ''}</tr></thead><tbody>${payLogs.map(f => `<tr><td>${esc(f.date || '')}</td><td><span class="badge ${f.category === '维修退款' ? 'orange' : 'green'} plain">${esc(f.category)}</span></td><td>${esc(acctName(f))}</td><td class="num ${f.category === '维修退款' ? 'neg' : 'pos'}">${f.category === '维修退款' ? '-' : '+'}${money(f.amount || 0)}</td><td>${esc(f.note || '-')}</td><td>${esc(f.operator || '-')}</td>${(isAdmin() || can('finance')) && o.status !== '已作废' ? `<td>${f.category === '维修收款' ? `<button type="button" class="tbtn danger-text" data-rp-pay-del="${esc(f.id)}">撤销</button>` : '-'}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : '';
+  const payLogsHtml = payLogs.length ? `<div class="line-head" style="margin-top:12px"><b>收款 / 退款记录</b></div><div class="table-wrap"><table class="tbl compact"><thead><tr><th>日期</th><th>类型</th><th>账户</th><th class="num">金额</th><th>备注</th><th>经办人</th>${(isAdmin() || can('finance')) && o.status !== '已作废' ? '<th>操作</th>' : ''}</tr></thead><tbody>${payLogs.map(f => `<tr><td>${esc(f.date || '')}</td><td><span class="badge ${f.category === '维修退款' ? 'orange' : 'green'} plain">${esc(f.category)}</span></td><td>${esc(acctName(f))}</td><td class="num ${f.category === '维修退款' ? 'neg' : 'pos'}">${f.category === '维修退款' ? '-' : '+'}${money(f.amount || 0)}</td><td>${esc(f.note || '-')}</td><td>${esc(f.operator || '-')}</td>${(isAdmin() || can('finance')) && o.status !== '已作废' ? `<td>${f.category === '维修收款' ? `<button type="button" class="tbtn danger-text" data-rp-pay-del="${esc(f.id)}">撤销收款</button>` : `<button type="button" class="tbtn danger-text" data-rp-refund-del="${esc(f.id)}">冲销退款</button>`}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : '';
   const approvePayload = () => approvedEditReason ? { approvedEdit: true, approveReason: approvedEditReason } : {};
   openModal(`${modalHead('维修工单 · ' + esc(o.no) + ' ' + repairBadge(o.status))}
   <div class="m-body">
@@ -17831,7 +17847,13 @@ function repairView(id) {
     const payDel = e.target.closest('[data-rp-pay-del]');
     if (payDel) {
       const fid = payDel.dataset.rpPayDel;
-      confirmBox('确定撤销这笔维修收款记录吗？工单已收金额将同步扣减。', () => mutate('DELETE', `/api/repairs/${o.id}/pays/${encodeURIComponent(fid)}`, { reason: '界面撤销更正' }, '维修收款已撤销').then(r => { if (r) repairView(o.id, approvedEditReason); }));
+      confirmBox('确定撤销这笔维修收款记录吗？工单已收金额将同步扣减（如已关联维修退款需先冲销退款）。', () => mutate('DELETE', `/api/repairs/${o.id}/pays/${encodeURIComponent(fid)}`, { reason: '界面撤销更正', version: o.version }, '维修收款已撤销').then(r => { if (r) repairView(o.id, approvedEditReason); }));
+      return;
+    }
+    const refDel = e.target.closest('[data-rp-refund-del]');
+    if (refDel) {
+      const fid = refDel.dataset.rpRefundDel;
+      confirmBox('确定冲销这笔维修退款记录吗？工单已收金额将同步恢复。', () => mutate('DELETE', `/api/repairs/${o.id}/pays/${encodeURIComponent(fid)}`, { reason: '界面冲销退款更正', version: o.version }, '维修退款已冲销').then(r => { if (r) repairView(o.id, approvedEditReason); }));
       return;
     }
     const pd = e.target.closest('[data-rp-pd]');
@@ -18028,13 +18050,19 @@ function pageRepairs() {
     <button type="button" class="tab ${rpTab === 'all' ? 'active' : ''}" data-rp-tab="all">全部工单 (${rows.length})</button>
     ${canIntake ? `<button type="button" class="tab ${rpTab === 'intake' ? 'active' : ''}" data-rp-tab="intake">待受理报修 (${pendingIntakeCnt})</button>` : ''}
   </div>
-  ${rpTab === 'intake' && canIntake ? `<div class="card"><div class="toolbar"><div class="tb-left"><b>客户自助报修待受理队列</b><span class="sub-t" style="margin-left:8px">确认受理后才生成正式维修工单；关闭将自动清理现场照片</span></div><div class="tb-right"><button class="btn" id="rpIntakeCfgBtn">自助报修二维码设置</button></div></div><div class="table-wrap"><table class="tbl compact"><thead><tr><th>回执号 / 时间</th><th>联系人 / 电话</th><th>设备 / 序列号 / 故障</th><th>紧急度</th><th>状态</th><th>操作</th></tr></thead><tbody id="rpIntakeRows">${intakeRows.length ? intakeRows.sort((a, b) => (a.status === '待受理' ? 0 : 1) - (b.status === '待受理' ? 0 : 1) || String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).map(ik => `<tr><td><b>${esc(ik.no)}</b><div class="sub-t">${esc(fmtRepairTime(ik.createdAt))}</div></td><td><b>${esc(ik.contactName)}</b><div class="sub-t">${esc(ik.phone)}${ik.customerContactDept ? ' · ' + esc(ik.customerContactDept) : ''}</div></td><td><b>${esc(ik.deviceName)}</b>${ik.deviceModel ? ' · ' + esc(ik.deviceModel) : ''}${ik.serialNo ? `<div class="sub-t">SN:${esc(ik.serialNo)}</div>` : ''}<div class="sub-t">${esc(ik.faultDesc || '')}</div>${(ik.photos || []).length ? `<div class="sub-t">${ik.photosPurged ? '照片已清理/转挂' : `附图 ${ik.photos.length} 张`}</div>` : ''}</td><td><span class="badge ${ik.urgency === '紧急' ? 'red' : 'gray'} plain">${esc(ik.urgency || '普通')}</span></td><td><span class="badge ${ik.status === '待受理' ? 'orange' : ik.status === '已转工单' ? 'green' : 'gray'} plain">${esc(ik.status)}${ik.linkedOrderVoided ? '（原单已作废）' : ''}</span></td><td><div class="ops">${ik.status === '待受理' ? `<button class="tbtn primary" data-ik-accept="${esc(ik.id)}">确认受理建单</button><button class="tbtn danger-text" data-ik-close="${esc(ik.id)}">关闭</button>` : ik.repairOrderId ? `<button class="tbtn" data-act="repairView" data-id="${esc(ik.repairOrderId)}">${esc(ik.repairOrderNo || '查看工单')}</button>` : esc(ik.closeReason || '-')}</div></td></tr>`).join('') : '<tr><td colspan="6" class="sub-t" style="text-align:center;padding:24px">暂无客户自助报修记录，可点击右上角「自助报修二维码设置」生成二维码</td></tr>'}</tbody></table></div></div>`
+  ${rpTab === 'intake' && canIntake ? `<div class="card"><div class="toolbar"><div class="tb-left"><b>客户自助报修待受理队列</b><span class="sub-t" style="margin-left:8px">确认受理后才生成正式维修工单；关闭将自动清理现场照片</span></div><div class="tb-right"><button class="btn" id="rpIntakeCfgBtn">自助报修二维码设置</button></div></div><div class="table-wrap"><table class="tbl compact"><thead><tr><th>回执号 / 时间</th><th>归属门店</th><th>联系人 / 电话</th><th>设备 / 序列号 / 故障</th><th>紧急度</th><th>状态</th><th>操作</th></tr></thead><tbody id="rpIntakeRows">${intakeRows.length ? intakeRows.sort((a, b) => (a.status === '待受理' ? 0 : 1) - (b.status === '待受理' ? 0 : 1) || String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).map(ik => `<tr><td><b>${esc(ik.no)}</b><div class="sub-t">${esc(fmtRepairTime(ik.createdAt))}</div></td><td><span class="badge gray plain">${esc(whName(ik.storeId || ik.wh || META.defaultWh))}</span></td><td><b>${esc(ik.contactName)}</b><div class="sub-t">${esc(ik.phone)}${ik.customerContactDept ? ' · ' + esc(ik.customerContactDept) : ''}</div></td><td><b>${esc(ik.deviceName)}</b>${ik.deviceModel ? ' · ' + esc(ik.deviceModel) : ''}${ik.serialNo ? `<div class="sub-t">SN:${esc(ik.serialNo)}</div>` : ''}<div class="sub-t">${esc(ik.faultDesc || '')}</div>${(ik.photos || []).length ? `<div class="sub-t">${ik.photosPurged ? '照片已清理/转挂' : `<button type="button" class="tbtn" data-ik-photos="${esc(ik.id)}">查看附图 (${ik.photos.length})</button>`}</div>` : ''}</td><td><span class="badge ${ik.urgency === '紧急' ? 'red' : 'gray'} plain">${esc(ik.urgency || '普通')}</span></td><td><span class="badge ${ik.status === '待受理' ? 'orange' : ik.status === '已转工单' ? 'green' : 'gray'} plain">${esc(ik.status)}${ik.linkedOrderVoided ? '（原单已作废）' : ''}</span></td><td><div class="ops">${ik.status === '待受理' ? `<button class="tbtn primary" data-ik-accept="${esc(ik.id)}">确认受理建单</button><button class="tbtn danger-text" data-ik-close="${esc(ik.id)}">关闭</button>` : ik.repairOrderId ? `<button class="tbtn" data-act="repairView" data-id="${esc(ik.repairOrderId)}">${esc(ik.repairOrderNo || '查看工单')}</button>` : esc(ik.closeReason || '-')}</div></td></tr>`).join('') : '<tr><td colspan="7" class="sub-t" style="text-align:center;padding:24px">暂无客户自助报修记录，可点击右上角「自助报修二维码设置」生成二维码</td></tr>'}</tbody></table></div></div>`
   : `<div class="card">${toolbar('repairList', { placeholder: '搜索工单号 / 客户 / 电话 / 设备 / 序列号 / 故障', filters, buttons: `${sortSel}${canIntake ? `<button class="btn" id="rpIntakeCfgBtn">自助报修二维码</button>` : ''}<button class="btn" id="rpStatsBtn">维修统计报表</button><button class="btn" id="rpTraceBtn">${ic('search')}序列号全链路追溯</button>${isAdmin() ? `<button class="btn" id="rpPresetBtn">自定义故障 / 收费项</button>` : ''}<button class="btn primary" id="rpAddBtn">${ic('plus')}新建维修工单</button>` })}<div id="list-repairList"></div></div>`}`;
   $$('[data-rp-tab]').forEach(b => b.onclick = () => { ui.repairViewTab = b.dataset.rpTab; const st = getState('repairList'); if (st && st.f && st.f.status) { delete st.f.status; } pageRepairs(); });
   if ($('#rpSort')) $('#rpSort').onchange = e => { ui.repairSort = e.target.value; pageRepairs(); };
   if ($('#rpIntakeCfgBtn')) $('#rpIntakeCfgBtn').onclick = repairIntakeEntriesModal;
   if ($('#rpIntakeRows')) {
     $('#rpIntakeRows').addEventListener('click', e => {
+      const phBtn = e.target.closest('[data-ik-photos]');
+      if (phBtn) {
+        const ik = byId(db.repairIntakes || [], phBtn.dataset.ikPhotos);
+        if (ik) previewRepairIntakePhotos(ik);
+        return;
+      }
       const acc = e.target.closest('[data-ik-accept]');
       if (acc) {
         const ik = byId(db.repairIntakes || [], acc.dataset.ikAccept);
@@ -18079,18 +18107,54 @@ function pageRepairs() {
   if ($('#rpPresetBtn')) $('#rpPresetBtn').onclick = openRepairPresetsModal;
   $('#rpAddBtn').onclick = () => openRepairCreateModal(null);
 }
+async function previewRepairIntakePhotos(ik) {
+  const photos = (ik && ik.photos) || [];
+  if (!photos.length) return toast('暂无附图', 'info');
+  const urls = [];
+  try {
+    const cards = [];
+    for (let i = 0; i < photos.length; i++) {
+      const ph = photos[i];
+      const r = await fetch(`/api/repair-intakes/${encodeURIComponent(ik.id)}/photos/${encodeURIComponent(ph.id)}`, {
+        headers: { Authorization: 'Bearer ' + (LS.get('token') || '') },
+      });
+      if (!r.ok) {
+        cards.push(`<div class="sub-t">照片 ${i + 1}（${esc(ph.name || ph.id)}）已清理或无权查看</div>`);
+        continue;
+      }
+      const blob = await r.blob();
+      const objUrl = URL.createObjectURL(blob);
+      urls.push(objUrl);
+      cards.push(`<div style="border:1px solid var(--border);border-radius:10px;padding:8px;text-align:center"><img src="${objUrl}" alt="${esc(ph.name || '报修照片')}" style="max-width:100%;max-height:360px;object-fit:contain;border-radius:6px"><div class="sub-t" style="margin-top:4px">${esc(ph.name || ('报修照片-' + (i + 1)))}</div></div>`);
+    }
+    openModal(`${modalHead('待受理报修附图 · ' + esc(ik.no))}<div class="m-body" style="display:flex;flex-direction:column;gap:10px">${cards.join('')}</div><div class="m-foot"><button class="btn primary" id="riPhClose">关闭</button></div>`, 'lg');
+    if ($('#riPhClose')) $('#riPhClose').onclick = () => { urls.forEach(u => URL.revokeObjectURL(u)); closeModal(); };
+  } catch (e) {
+    urls.forEach(u => URL.revokeObjectURL(u));
+    toast('加载报修照片失败：' + (e?.message || '网络错误'), 'error');
+  }
+}
 async function repairIntakeEntriesModal() {
   let entries = [];
   try { entries = await api('GET', '/api/repair-intake/entries'); } catch (e) { return toast(e.message, 'error'); }
   const render = () => {
+    const curBase = (entries[0] && entries[0].publicBaseUrl) || db.settings.publicBaseUrl || '';
+    const autoLocal = entries.some(e => e.qrUrlSource === 'auto_local');
     openModal(`${modalHead('客户自助报修二维码设置')}<div class="m-body">
-      <p class="sub-t" style="margin:0 0 10px">客户扫码免登录提交报修，进入「待受理报修」队列；内部人员确认后才创建正式维修工单。二维码已绑定当前账套编码。</p>
+      <div class="tip-line" style="margin:0 0 10px">
+        <div style="margin-bottom:6px"><b>对外扫码访问域名 / 基址</b>（二维码将编码完整绝对 URL，客户手机直扫即可打开）${autoLocal ? ' <span class="badge orange plain">当前为自动本机地址</span>' : ' <span class="badge green plain">已配置可信域名</span>'}</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <input class="select" id="riBaseUrlIn" style="flex:1;min-width:220px" value="${esc(curBase)}" placeholder="如 https://erp.yourcompany.com">
+          <button type="button" class="btn sm" id="riBaseUseCur">设为当前地址</button>
+          <button type="button" class="btn sm primary" id="riBaseSave">保存域名</button>
+        </div>
+      </div>
       <div id="riList" style="display:flex;flex-direction:column;gap:10px">${entries.length ? entries.map(e => {
-        const fullUrl = location.origin + e.pathUrl;
+        const fullUrl = e.publicUrl || (location.origin + e.pathUrl);
         return `<div style="border:1px solid var(--border);border-radius:10px;padding:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap">
           <div style="flex:none;border:1px solid var(--border);border-radius:8px;padding:4px;background:#fff">${e.qrSvg || ''}</div>
           <div style="flex:1;min-width:200px">
-            <div><b>${esc(e.name)}</b> ${e.enabled ? '<span class="badge green plain">启用中</span>' : '<span class="badge gray plain">已停用</span>'}</div>
+            <div><b>${esc(e.name)}</b> <span class="badge gray plain">${esc(whName(e.storeId || e.wh || META.defaultWh))}</span> ${e.enabled ? '<span class="badge green plain">启用中</span>' : '<span class="badge gray plain">已停用</span>'}</div>
             <div class="sub-t" style="word-break:break-all;margin:4px 0">${esc(fullUrl)}</div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
               <button class="btn sm" data-ri-copy="${esc(fullUrl)}">复制链接</button>
@@ -18102,6 +18166,16 @@ async function repairIntakeEntriesModal() {
         </div>`;
       }).join('') : '<div class="sub-t">暂未配置自助报修入口，点击下方新增。</div>'}</div>
     </div><div class="m-foot"><button class="btn" id="riAddBtn">${ic('plus')}新建报修入口</button><button class="btn primary" data-act="closeModal">关闭</button></div>`, 'lg');
+    if ($('#riBaseUseCur')) $('#riBaseUseCur').onclick = () => { if ($('#riBaseUrlIn')) $('#riBaseUrlIn').value = location.origin; };
+    if ($('#riBaseSave')) $('#riBaseSave').onclick = async () => {
+      try {
+        await api('PUT', '/api/repair-intake/public-base', { publicBaseUrl: $('#riBaseUrlIn').value.trim() });
+        await reload();
+        entries = await api('GET', '/api/repair-intake/entries');
+        render();
+        toast('对外扫码域名已保存，二维码已重新生成');
+      } catch (err) { toast(err.message, 'error'); }
+    };
     $('#riList').addEventListener('click', async e => {
       const cp = e.target.closest('[data-ri-copy]');
       if (cp) { try { await navigator.clipboard.writeText(cp.dataset.riCopy); toast('已复制报修链接'); } catch { prompt('请复制：', cp.dataset.riCopy); } return; }
@@ -18170,8 +18244,9 @@ function openRepairCreateModal(intake = null) {
       <label class="field"><span>客户姓名（散客可手填 / 模糊匹配）</span><input id="rpCName" list="rpCustDl" placeholder="输入关键词筛选或手填"><datalist id="rpCustDl">${custNameOpts.map(s => `<option value="${esc(s)}">`).join('')}</datalist></label>
       <label class="field"><span>联系电话</span><input id="rpPhone" placeholder="选填"></label>
       <label class="field"><span>日期</span><input type="date" id="rpDate" value="${today()}"></label>
+      ${multiWh() ? `<label class="field"><span>归属门店 / 仓库</span><select id="rpWh">${whs().map(w => `<option value="${esc(w.id)}" ${w.id === (intake ? (intake.storeId || intake.wh || META.defaultWh) : (META.defaultWh || w.id)) ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>` : ''}
       <label class="field span2"><span>从销售 / 工程单带入售后商品（选填，先选客户后自动筛选该客户记录）</span><select id="rpFromSrc"><option value="">-- 请先选择客户再带入售后商品 --</option></select></label>
-      <label class="field span2" id="rpSaveCustWrap"><label class="chk"><input type="checkbox" id="rpSaveCust" checked>手填新客户时同步添加到「客户管理 → 新增客户」</label></label>
+      ${isAdmin() || can('parties') || can('sales') ? `<label class="field span2" id="rpSaveCustWrap"><label class="chk"><input type="checkbox" id="rpSaveCust" checked>手填新客户时同步添加到「客户管理 → 新增客户」</label></label>` : ''}
       <label class="field"><span>维修员</span><select id="rpTechNew"><option value="">${esc(ME.name)}（当前账号）</option>${(db.repairTechnicians || db.employees || []).filter(e=>e.status!=='离职').map(e=>`<option value="${esc(e.id)}">${esc(e.name)} · ${esc(e.no || e.id)}</option>`).join('')}</select></label>
       <label class="field span2"><span>故障现象描述（可点选下方常用故障话术一键插入）</span>
         <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px">${repairFaultChips().map(f => `<button type="button" class="btn sm" data-rp-chip="${esc(f)}">${esc(f)}</button>`).join('')}</div>
@@ -18299,8 +18374,9 @@ function openRepairCreateModal(intake = null) {
         deviceName, deviceModel: $('#rpMod').value.trim(), customerId: $('#rpCust').value, customerName: $('#rpCName').value.trim(),
         phone: $('#rpPhone').value.trim(), serialNo: $('#rpSn').value.trim(), ...($('#rpTechNew').value ? {technicianId:$('#rpTechNew').value} : {}),
         date: $('#rpDate').value || today(),
+        wh: $('#rpWh')?.value || (intake ? (intake.storeId || intake.wh || '') : ''),
         faultDesc: $('#rpFault').value.trim(),
-        saveToCustomers: !$('#rpCust').value && !!($('#rpSaveCust') && $('#rpSaveCust').checked),
+        saveToCustomers: (isAdmin() || can('parties') || can('sales')) && !$('#rpCust').value && !!($('#rpSaveCust') && $('#rpSaveCust').checked),
         ...(sourceRef ? { sourceRef } : {}),
         ...(intake ? { intakeId: intake.id } : {})
       }, r => '维修工单已创建：' + r.no);
@@ -20775,6 +20851,7 @@ function pageSettings() {
       <p class="sub-t" style="margin-bottom:10px">未启用的模块对所有账号（包括管理员）隐藏，相关接口也会拒绝访问；数据不会删除，重新启用即可恢复。</p>
       <div style="display:flex;flex-wrap:wrap;gap:6px 22px">${Object.entries(META.modules).map(([k, l]) => `<label class="chk"><input type="checkbox" name="mod" value="${k}" ${(st.modules || []).includes(k) ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div>
       <div style="margin-top:14px;text-align:right"><button class="btn primary" data-act="saveModules">${ic('check')}保存模块设置</button></div>
+      <div class="setting-row" style="margin-top:12px;border-top:1px solid var(--border);padding-top:12px"><div class="sr-group"><b>BigSeller 产品调价试点 PoC（默认关闭）</b><small>尚缺原始未重存产品表样本，仅用于内部隔离试点调价导出与文件内容核对；库存同步暂不投入</small></div><label class="chk"><input type="checkbox" id="sBsPoc" ${st.bigSellerPocEnabled ? 'checked' : ''} data-act="toggleBsPoc">开启试点入口</label></div>
     </div></div>
     <div class="card" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>基础资料</h3></div><div class="card-body">
       <div class="setting-row"><div class="sr-group"><b>仓库</b><small>新增、编辑、删除仓库；有两个以上仓库就能调拨、按仓库看库存（库存管理页的「仓库」按钮也能进）</small></div><button class="btn" data-act="whManage">${ic('warehouse')}管理仓库</button></div>
@@ -23669,7 +23746,7 @@ async function bigSellerSyncModal() {
       ${pv ? `<div class="sub-t" style="margin-bottom:6px">工作表：<b>${esc(pv.sheetName)}</b> · 可调价 <b>${pv.eligibleCount}</b> 行 / 已拦截 <b>${pv.blockedCount}</b> 行（默认全不勾选）</div>
       <div class="table-wrap" style="max-height:240px;overflow:auto"><table class="tbl compact"><thead><tr><th style="width:36px">选</th><th>行</th><th>Item ID / 变种ID / 活动ID</th><th class="num">原价</th><th class="num">现促销价</th><th class="num">目标促销价</th><th>校验结果</th></tr></thead><tbody id="bsPvBody">${(pv.rows || []).map(r => `<tr><td class="c">${r.status === 'eligible' ? `<input type="checkbox" data-bs-row="${r.rowNum}" ${state.selected.has(r.rowNum) ? 'checked' : ''}>` : '-'}</td><td>${r.rowNum}</td><td>${esc(r.itemId)}${r.variationId ? ' / ' + esc(r.variationId) : ''}${r.campaignId ? `<div class="sub-t">活动:${esc(r.campaignId)}</div>` : ''}</td><td class="num">${r.originalPrice || '-'}</td><td class="num">${r.currentPromoPrice ?? '-'}</td><td class="num">${r.targetPromoText ? esc(r.targetPromoText + ' ' + r.currency) : '-'}</td><td><span class="badge ${r.status === 'eligible' ? 'green' : r.status === 'blocked' ? 'red' : 'gray'} plain">${esc(r.status)}</span> <span class="sub-t">${esc(r.reason || '')}</span></td></tr>`).join('')}</tbody></table></div>` : ''}
       <div class="line-head" style="margin-top:12px"><b>近期导出 / 复核批次</b></div>
-      <div class="table-wrap"><table class="tbl compact"><thead><tr><th>文件名</th><th>状态</th><th class="num">勾选行数</th><th>导出时间</th><th>回导复核</th></tr></thead><tbody id="bsBatchBody">${state.batches.length ? state.batches.map(bt => `<tr><td>${esc(bt.file_name)}</td><td><span class="badge ${bt.status === 'verified' ? 'green' : bt.status === 'exported' ? 'blue' : bt.status === 'verify_failed' ? 'red' : 'gray'} plain">${esc(bt.status)}</span></td><td class="num">${bt.selected_rows || 0}</td><td>${esc(bt.exported_at ? fmtTime(bt.exported_at) : '-')}</td><td>${['exported', 'verify_failed'].includes(bt.status) ? `<label class="btn sm">上传重导表复核<input type="file" accept=".xlsx" data-bs-verify="${esc(bt.id)}" hidden></label>` : '-'}</td></tr>`).join('') : '<tr><td colspan="5" class="sub-t">暂无同步批次记录</td></tr>'}</tbody></table></div>
+      <div class="table-wrap"><table class="tbl compact"><thead><tr><th>文件名</th><th>状态</th><th class="num">勾选行数</th><th>导出时间</th><th>回导核对（不代表平台已生效）</th></tr></thead><tbody id="bsBatchBody">${state.batches.length ? state.batches.map(bt => `<tr><td>${esc(bt.file_name)}</td><td><span class="badge ${bt.status === 'verified' ? 'green' : bt.status === 'exported' ? 'blue' : bt.status === 'verify_failed' ? 'red' : 'gray'} plain">${esc(bt.status === 'verified' ? '文件内容一致（平台未验）' : bt.status === 'exported' ? '已导出待上传' : bt.status === 'verify_failed' ? '内容有差异' : bt.status)}</span></td><td class="num">${bt.selected_rows || 0}</td><td>${esc(bt.exported_at ? fmtTime(bt.exported_at) : '-')}</td><td>${['exported', 'verify_failed'].includes(bt.status) ? `<label class="btn sm">上传重导表核对<input type="file" accept=".xlsx" data-bs-verify="${esc(bt.id)}" hidden></label>` : '-'}</td></tr>`).join('') : '<tr><td colspan="5" class="sub-t">暂无同步批次记录</td></tr>'}</tbody></table></div>
     </div><div class="m-foot"><button class="btn primary" data-act="closeModal">关闭</button></div>`, 'xl');
     $('#bsShopSel').onchange = async e => {
       state.shopId = e.target.value; state.fileName = ''; state.fileBase64 = ''; state.preview = null; state.selected.clear();
@@ -23725,9 +23802,9 @@ async function bigSellerSyncModal() {
       const rd = new FileReader();
       rd.onload = async () => {
         try {
-          const vr = await api('POST', '/api/ecommerce/bigseller-sync/verify', { shopId: state.shopId, batchId: bid, fileBase64: String(rd.result || '') });
+          const vr = await api('POST', '/api/ecommerce/bigseller-sync/verify', { shopId: state.shopId, batchId: bid, fileName: f.name, fileBase64: String(rd.result || '') });
           await loadShopMeta(); draw();
-          toast(vr.status === 'verified' ? `复核通过（${vr.matchedCount}/${vr.checkedCount} 行一致）` : `存在 ${vr.diffs.length} 行差异未生效`, vr.status === 'verified' ? 'success' : 'error');
+          toast(vr.status === 'verified' ? `文件内容一致（${vr.matchedCount}/${vr.checkedCount} 行），平台实际生效未验证` : `存在 ${vr.diffs.length} 行差异未匹配`, vr.status === 'verified' ? 'info' : 'error');
         } catch (err) { toast(err.message, 'error'); }
       };
       rd.readAsDataURL(f);
@@ -24740,6 +24817,10 @@ const A = {
     const modules = [...document.querySelectorAll('input[name=mod]:checked')].map(x => x.value);
     if (!modules.length) return toast('至少启用一个模块', 'error');
     mutate('PUT', '/api/settings', {modules}, '模块设置已保存');
+  },
+  toggleBsPoc: () => {
+    const on = !!$('#sBsPoc')?.checked;
+    mutate('PUT', '/api/settings', { bigSellerPocEnabled: on }, on ? 'BigSeller 试点 PoC 已开启' : 'BigSeller 试点 PoC 已关闭');
   },
   partyOrders: v => { const [t, id] = split(v); if (grainPartyEntries(t, id).length) return partyOrdersModal(t, id); const page = t === 'customers' ? 'sales' : 'purchase'; const st = getState(page); st.f = {party:id}; st.q = ''; st.page = 1; go(page); },
   grainLinkParty: id => grainLinkPartyModal(id),

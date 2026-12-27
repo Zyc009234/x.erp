@@ -18,6 +18,8 @@ const BRIDGE_METHODS: Array<string> = [
   'scanBridgeVersion',
   'scanWithReq',
   'scanDocumentWithReq',
+  'scan',
+  'scanDocument',
   'scanInventory',
   'cancelScan',
   'print',
@@ -138,9 +140,13 @@ struct Index {
     HarmonyConfigStore.saveServerUrl(parsed.url);
     this.serverUrl = parsed.url;
     this.currentUrl = parsed.url;
+    this.bridge?.resetLegacyWarning();
     this.bridge?.coordinator.bindServerOrigin(parsed.url);
     this.statusMsg = ping.message;
     this.showWeb = true;
+    if (ping.isLegacyServer) {
+      this.bridge?.toast(ping.message);
+    }
   }
 
   private disconnectToSetup(): void {
@@ -219,11 +225,11 @@ struct Index {
           })
       } else {
         Column({ space: 16 }) {
-          Text('x.erp 鸿蒙版')
+          Text('x.erp')
             .fontSize(26)
             .fontWeight(FontWeight.Bold)
             .fontColor('#0F766E')
-          Text('技术样机 · 独立配置隔离（xerp_harmony_mobile）')
+          Text('技术样机 · 独立配置隔离（xerp_app_ohos）')
             .fontSize(13)
             .fontColor('#64748B')
           TextInput({ text: this.inputUrl, placeholder: '如 192.168.1.10 或 https://erp.example.com' })

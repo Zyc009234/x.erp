@@ -6942,7 +6942,7 @@ function visibleData(ctx) {
     payrolls: any('hr', 'finance'),
     fixedAssets: P.has('finance'),
     engJobs: any('sales', 'inv.out', 'finance'),
-    repairOrders: any('sales', 'inv.out', 'finance'),
+    repairOrders: any('sales', 'inv.out', 'finance', 'repair.intake'),
     fieldPlots: any('field.view','field.edit'),
     farmLogs: any('farm.view','farm.edit','farm.approve'),
     glVouchers:any('gl.view','finance'),
@@ -12841,10 +12841,18 @@ route('PUT', '/api/settings', ctx => {
       if (seenPh.has(hid)) continue;
       seenPh.add(hid);
       const logo = typeof h.logo === 'string' && h.logo.length <= 180000 && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(h.logo) ? h.logo : '';
-      cleanHeaders.push({ id: hid, name: str(h.name, 40) || cn, companyName: cn, header: str(h.header, 300), shopAddress: str(h.shopAddress, 200), shopPhone: str(h.shopPhone, 80), ...(logo ? { logo } : {}) });
+      cleanHeaders.push({ id: hid, name: str(h.name, 40) || cn, companyName: cn, header: str(h.header, 300), shopAddress: str(h.shopAddress, 200), shopPhone: str(h.shopPhone, 80), logo });
     }
     s.printHeaders = cleanHeaders;
     changes.push(`打印公司抬头预设已更新（${cleanHeaders.length} 个）`);
+  }
+  if ('publicBaseUrl' in b) {
+    s.publicBaseUrl = cleanPublicBaseUrl(b.publicBaseUrl);
+    changes.push(s.publicBaseUrl ? `对外扫码域名已更新：${s.publicBaseUrl}` : '对外扫码域名已清空');
+  }
+  if ('bigSellerPocEnabled' in b) {
+    s.bigSellerPocEnabled = !!b.bigSellerPocEnabled;
+    changes.push(`BigSeller 产品同步试点开关：${s.bigSellerPocEnabled ? '开启' : '关闭'}`);
   }
   if (Array.isArray(b.repairServicePresets)) { s.repairServicePresets = b.repairServicePresets.filter(x => x && str(x.name, 60)).slice(0, 40).map(x => ({ name: str(x.name, 60), amount: round2(Math.max(0, Number(x.amount || 0))), warranty: str(x.warranty, 60), note: str(x.note, 120) })); changes.push('常用维修收费项已更新'); }
   if(b.agriApproval){if(typeof b.agriApproval.farm!=='boolean'||typeof b.agriApproval.grain!=='boolean')fail('农业粮食审批开关不正确');s.agriApproval={farm:b.agriApproval.farm,grain:b.agriApproval.grain};changes.push('农业粮食审批配置');}
@@ -19676,7 +19684,10 @@ route('POST', '/api/repairs', ctx => tx(() => {
   if (cust && !allParties(ctx) && !canSeeCustomer(cust, ctx)) fail('只能为自己负责的客户新建维修工单', 403);
   const customerName = cust ? cust.name : str(b.customerName, 80);
   const reqPhone = str(b.phone, 40);
-  if (!cust && b.saveToCustomers && customerName) {
+  const hasIntakeOnlyCheck = ctx.user.role !== 'admin' && !ctx.perms.has('sales') && !ctx.perms.has('inv.out') && !ctx.perms.has('finance');
+  if (hasIntakeOnlyCheck && !b.intakeId) fail('没有新建普通维修工单权限', 403);
+  const canCreateCustomer = ctx.user.role === 'admin' || ctx.perms.has('parties') || ctx.perms.has('sales');
+  if (!cust && b.saveToCustomers && customerName && canCreateCustomer) {
     const existing = list('customers').find(c => c.name === customerName && (!reqPhone || !c.phone || c.phone === reqPhone));
     if (existing) {
       if(!canSeeCustomer(existing,ctx))fail('该客户不在授权范围内',403);
@@ -19694,7 +19705,6 @@ route('POST', '/api/repairs', ctx => tx(() => {
     }
   }
   const date = isDate(b.date) ? b.date : today();
-  const wh = pickWh(b.wh);
   if (getMeta('settings', {}).repairRequireSn && !str(b.serialNo, 80)) fail('系统已开启「维修序列号必填」，请填写设备序列号');
   const parts = cleanRepairParts(ctx, b.parts);
   if (parts.length && !ctx.perms.has('inv.out')) fail('领用维修配件需要「开出库单」权限', 403);
@@ -19707,6 +19717,11 @@ route('POST', '/api/repairs', ctx => tx(() => {
     if (pendingIntake.status === '已转工单') fail(`该报修单已转为正式工单 ${pendingIntake.repairOrderNo}`, 409);
     if (pendingIntake.status !== '待受理') fail(`报修单当前状态为「${pendingIntake.status}」，不能转工单`, 409);
   }
+  const intakeWh = pendingIntake ? (pendingIntake.storeId || pendingIntake.wh || DEFAULT_WH) : '';
+  const hasExplicitWh = b.wh != null && String(b.wh).trim() !== '';
+  const wh = pendingIntake ? (hasExplicitWh ? pickWh(b.wh) : pickWh(intakeWh)) : pickWh(b.wh);
+  assertStoreAllowed(ctx, wh, '维修工单');
+  const reassignedFromWh = pendingIntake && wh !== intakeWh ? intakeWh : '';
   const id = uid(), no = nextNo(REPAIR);
   let stockDocId = '', stockDocNo = '', autoPo = null;
   if (parts.length) {
@@ -19736,6 +19751,7 @@ route('POST', '/api/repairs', ctx => tx(() => {
   const partsTotal = round2(parts.reduce((s, i) => s + i.amount, 0));
   const laborFee = round2(Math.max(0, Number(b.laborFee || 0)));
   const otherFee = round2(Math.max(0, Number(b.otherFee || 0)));
+  if (hasIntakeOnlyCheck && (serviceItems.length || laborFee > 0 || otherFee > 0)) fail('录入维修收费项目需要销售或财务权限', 403);
   const totalAmount = round2(partsTotal + serviceTotal + laborFee + otherFee);
   const tech = repairTechnician(b,null,ctx), techName=tech.technician;
   const techEmp = tech.technicianId ? get('employees',tech.technicianId) : null;
@@ -19744,7 +19760,7 @@ route('POST', '/api/repairs', ctx => tx(() => {
   const status = REPAIR_STATUSES.includes(b.status) ? b.status : '待检测';
   const shareToken = crypto.randomBytes(8).toString('hex');
   const rec = {
-    id, no, date, wh, shareToken, version: 1,
+    id, no, date, wh, storeId: wh, shareToken, version: 1,
     customerId: cust ? cust.id : '', customerName, phone: str(b.phone, 40) || (cust ? cust.phone || '' : ''),
     deviceName, deviceModel: str(b.deviceModel, 80), serialNo: str(b.serialNo, 64),
     faultDesc: str(b.faultDesc, 400), diagnosis: str(b.diagnosis, 400),
@@ -19756,9 +19772,9 @@ route('POST', '/api/repairs', ctx => tx(() => {
     status, ...(['已完工', '已交付'].includes(status) ? { completedAt: date } : {}),
     dept: str(b.dept, 40) || (techEmp?.dept ? String(techEmp.dept).trim() : '') || userDeptOf(ctx.user),
     deptShared: b.deptShared !== false,
-    ...(pendingIntake ? { intakeSnapshot: { intakeId: pendingIntake.id, intakeNo: pendingIntake.no, customerContactDept: pendingIntake.customerContactDept || '', address: pendingIntake.address || '', urgency: pendingIntake.urgency || '普通' } } : {}),
+    ...(pendingIntake ? { intakeSnapshot: { intakeId: pendingIntake.id, intakeNo: pendingIntake.no, customerContactDept: pendingIntake.customerContactDept || '', address: pendingIntake.address || '', urgency: pendingIntake.urgency || '普通', originalWh: intakeWh, ...(reassignedFromWh ? { reassignedFromWh } : {}) } } : {}),
     remark: str(b.remark, 400),
-    logs: [{ at: new Date().toISOString(), by: ctx.user.name, action: pendingIntake ? `受理报修转单（${pendingIntake.no}）` : '接单登记', note: `${deviceName}${b.faultDesc ? ' · ' + str(b.faultDesc, 80) : ''}${autoPo ? '（缺料已自动生成采购单 ' + autoPo.no + '）' : ''}` }],
+    logs: [{ at: new Date().toISOString(), by: ctx.user.name, action: pendingIntake ? `受理报修转单（${pendingIntake.no}）` : '接单登记', note: `${deviceName}${b.faultDesc ? ' · ' + str(b.faultDesc, 80) : ''}${reassignedFromWh ? `（门店重分配：${reassignedFromWh} → ${wh}）` : ''}${autoPo ? '（缺料已自动生成采购单 ' + autoPo.no + '）' : ''}` }],
     creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString()
   };
   put('repairOrders', rec);
@@ -19787,9 +19803,12 @@ route('POST', '/api/repairs', ctx => tx(() => {
     pendingIntake.version = (pendingIntake.version || 0) + 1;
     put('repairIntakes', pendingIntake);
   }
+  if (reassignedFromWh && pendingIntake) {
+    audit(ctx, '报修受理跨门店重分配', `${pendingIntake.no} ${reassignedFromWh} -> ${wh} (${no})`);
+  }
   audit(ctx, '新建维修工单', `${no} ${deviceName}${pendingIntake ? ' ← 报修 ' + pendingIntake.no : ''}`);
   return maskRepair(ctx, rec);
-}), { perm: repairPerm });
+}), { perm: ctx => (ctx.body && ctx.body.intakeId && hasIntakePerm(ctx)) ? 'repair.intake' : repairPerm(ctx) });
 route('PUT', '/api/repairs/:id', ctx => tx(() => {
   const o = get('repairOrders', ctx.params.id) || fail('维修工单不存在', 404), b = ctx.body || {};
   if (!canSeeRepairOrder(o, ctx)) fail('只能操作自己负责或同部门共享的维修工单', 403);
@@ -20028,17 +20047,25 @@ route('GET', '/api/public/repair/:token', ctx => {
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>维修进度查询 · ${escH(o.no)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#f5f6f8;margin:0;padding:16px;color:#111}.card{max-width:520px;margin:0 auto;background:#fff;border-radius:14px;padding:18px;box-shadow:0 2px 12px rgba(0,0,0,.06)}h2{margin:0 0 6px;font-size:18px}.badge{display:inline-block;padding:2px 10px;border-radius:99px;background:#e8f0fe;color:#1a73e8;font-size:12px;font-weight:600}.row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eee;font-size:14px}.tl{margin-top:14px;border-left:2px solid #1a73e8;padding-left:12px}.tl div{margin-bottom:10px;font-size:13px}.muted{color:#666;font-size:12px}</style></head><body><div class="card"><div class="muted">${escH(comp)} · 维修进度查询</div><h2>${escH(o.deviceName)} <span class="badge">${escH(o.status)}</span></h2><div class="row"><span>工单号</span><b>${escH(o.no)}</b></div><div class="row"><span>接单日期</span><span>${escH(o.date || '')}</span></div>${o.deviceModel ? `<div class="row"><span>型号</span><span>${escH(o.deviceModel)}</span></div>` : ''}<div class="row"><span>故障描述</span><span>${escH(o.faultDesc || '-')}</span></div>${o.diagnosis ? `<div class="row"><span>检测结论</span><span>${escH(o.diagnosis)}</span></div>` : ''}<div class="row"><span>费用合计</span><b>¥${(+o.totalAmount || 0).toFixed(2)}（已付 ¥${(+o.paid || 0).toFixed(2)}）</b></div>${(o.serviceItems && o.serviceItems.length) ? `<div style="margin-top:10px;font-size:13px"><b>维修收费项：</b>${o.serviceItems.map(i => `${escH(i.name)} ¥${(+i.amount || 0).toFixed(2)}${i.warranty ? `（${escH(i.warranty)}）` : ''}`).join('、')}</div>` : ''}<div class="tl">${(o.logs || []).slice().reverse().map(l => `<div><b>${escH(l.action)}</b> <span class="muted" data-iso="${escH(l.at || '')}">${escH(fmtRepairLocalTime(l.at))}</span>${l.note ? `<div class="muted">${escH(l.note)}</div>` : ''}</div>`).join('')}</div></div><script>document.querySelectorAll('[data-iso]').forEach(function(el){var v=el.getAttribute('data-iso');if(!v)return;var d=new Date(v);if(isNaN(d.getTime()))return;var p=function(n){return String(n).padStart(2,'0');};el.textContent=d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());});</script></body></html>`;
   return { [RAW]: { type: 'text/html; charset=utf-8', body: Buffer.from(html, 'utf8') } };
 }, { auth: false });
+function repairFinanceTotals(no) {
+  const rows = list('finance').filter(x => x.ref === no);
+  const incomeTotal = round2(rows.filter(x => x.category === '维修收款' && x.type === 'income').reduce((s, x) => s + (+x.amount || 0), 0));
+  const refundTotal = round2(rows.filter(x => x.category === '维修退款' && x.type === 'expense').reduce((s, x) => s + (+x.amount || 0), 0));
+  return { incomeTotal, refundTotal, netPaid: round2(incomeTotal - refundTotal) };
+}
 route('POST', '/api/repairs/:id/pay', ctx => tx(() => {
   if(!ctx.perms.has('finance')&&!ctx.perms.has('sales'))fail('收款需要财务或销售权限',403);
   const o = get('repairOrders', ctx.params.id) || fail('维修工单不存在', 404), b = ctx.body || {};
   assertStoreAllowed(ctx, o.storeId || o.wh || DEFAULT_WH, '维修工单');
   if (!allParties(ctx) && o.creatorId !== ctx.user.id && (!o.customerId || !canSeeCustomer(get('customers', o.customerId), ctx))) fail('只能操作自己负责的维修工单', 403);
   if (o.status === '已作废') fail('已作废维修工单不能收款');
+  if (b.version != null && (o.version || 0) !== Number(b.version)) fail('工单已被其他人修改，请刷新后重试', 409);
   const unpaid = round2(o.totalAmount - (o.paid || 0)), amount = round2(Number(b.amount));
   if (!(amount > 0) || amount > unpaid + 0.001) fail(`收款金额需在 0 ~ ${unpaid} 之间`);
   const acct = pickAccount(b);
+  const cur = o.currency || getMeta('settings', {}).currency?.sales || 'CNY';
   o.paid = round2((o.paid || 0) + amount);
-  put('finance', { id: uid(), date: isDate(b.date) ? b.date : today(), type: 'income', category: '维修收款', amount, account: acct.id, method: acct.kind, ref: o.no, storeId: o.storeId || o.wh || DEFAULT_WH, note: str(b.note, 200) || `维修工单 · ${o.deviceName}`, operator: ctx.user.name });
+  put('finance', { id: uid(), date: isDate(b.date) ? b.date : today(), type: 'income', category: '维修收款', amount, currency: cur, account: acct.id, method: acct.kind, ref: o.no, storeId: o.storeId || o.wh || DEFAULT_WH, note: str(b.note, 200) || `维修工单 · ${o.deviceName}`, operator: ctx.user.name });
   o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `收款 ¥${amount.toFixed(2)}`, note: acct.name }].slice(-40);
   o.version = (o.version || 0) + 1;
   put('repairOrders', o); audit(ctx, '维修工单收款', `${o.no} ¥${amount.toFixed(2)}`); return maskRepair(ctx, o);
@@ -20049,11 +20076,12 @@ route('POST', '/api/repairs/:id/refund', ctx => tx(() => {
   assertStoreAllowed(ctx, o.storeId || o.wh || DEFAULT_WH, '维修工单');
   if (!canSeeRepairOrder(o, ctx)) fail('只能操作自己负责或同部门共享的维修工单', 403);
   if (o.status === '已作废') fail('已作废维修工单不能退款');
-  if (b.version != null && (o.version || 0) !== b.version) fail('工单已被其他人修改，请刷新后重试', 409);
+  if (b.version != null && (o.version || 0) !== Number(b.version)) fail('工单已被其他人修改，请刷新后重试', 409);
   const paid = round2(+(o.paid || 0)), amount = round2(Number(b.amount));
   if (!(paid > 0)) fail('该维修工单暂无可退收款', 409);
   if (!(amount > 0) || amount > paid + 0.001) fail(`退款金额需在 0 ~ ${paid.toFixed(2)} 之间`);
   const acct = pickAccount(b);
+  const cur = o.currency || getMeta('settings', {}).currency?.sales || 'CNY';
   const note = str(b.note, 200) || `维修工单退款 · ${o.deviceName}`;
   let returnNote = '';
   if (b.removePartIndex != null && b.removePartIndex !== '') {
@@ -20084,8 +20112,8 @@ route('POST', '/api/repairs/:id/refund', ctx => tx(() => {
     o.commissionAmount = round2(nextTotal * (o.commissionPct || 0) / 100);
     returnNote = `，并退回配件「${pt.name}」×${pt.qty}`;
   }
-  o.paid = round2(Math.max(0, paid - amount));
-  const finRec = { id: uid(), date: isDate(b.date) ? b.date : today(), type: 'expense', category: '维修退款', amount, account: acct.id, method: acct.kind, ref: o.no, storeId: o.storeId || o.wh || DEFAULT_WH, note, operator: ctx.user.name };
+  o.paid = round2(paid - amount);
+  const finRec = { id: uid(), date: isDate(b.date) ? b.date : today(), type: 'expense', category: '维修退款', amount, currency: cur, account: acct.id, method: acct.kind, ref: o.no, storeId: o.storeId || o.wh || DEFAULT_WH, note, operator: ctx.user.name };
   put('finance', finRec);
   o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `退款 ¥${amount.toFixed(2)}${returnNote}`, note: `${acct.name}${b.note ? ' · ' + str(b.note, 80) : ''}` }].slice(-40);
   o.version = (o.version || 0) + 1;
@@ -20094,19 +20122,43 @@ route('POST', '/api/repairs/:id/refund', ctx => tx(() => {
   return maskRepair(ctx, o);
 }), { perm: repairPerm });
 route('DELETE', '/api/repairs/:id/pays/:fid', ctx => tx(() => {
-  if (!ctx.perms.has('finance') && ctx.user.role !== 'admin') fail('撤销收款记录需要财务或管理员权限', 403);
+  if (!ctx.perms.has('finance') && ctx.user.role !== 'admin') fail('冲销维修收退款记录需要财务或管理员权限', 403);
   const o = get('repairOrders', ctx.params.id) || fail('维修工单不存在', 404);
+  const b = ctx.body || {};
   assertStoreAllowed(ctx, o.storeId || o.wh || DEFAULT_WH, '维修工单');
-  if (o.status === '已作废') fail('已作废维修工单不能撤销收款');
-  const f = get('finance', ctx.params.fid) || fail('收款记录不存在', 404);
-  if (f.ref !== o.no || f.category !== '维修收款' || f.type !== 'income') fail('该流水不是本工单的维修收款记录', 400);
+  if (o.status === '已作废') fail('已作废维修工单不能冲销收退款记录', 409);
+  if (b.version != null && (o.version || 0) !== Number(b.version)) fail('工单已被其他人修改，请刷新后重试', 409);
+  const f = get('finance', ctx.params.fid) || fail('收退款记录不存在', 404);
+  const isIncome = f.category === '维修收款' && f.type === 'income';
+  const isRefund = f.category === '维修退款' && f.type === 'expense';
+  if (f.ref !== o.no || (!isIncome && !isRefund)) fail('该流水不是本工单的维修收退款记录', 400);
   const amt = round2(+(f.amount || 0));
-  o.paid = round2(Math.max(0, (+(o.paid || 0)) - amt));
+  const curPaid = round2(+(o.paid || 0));
+  const { incomeTotal, refundTotal } = repairFinanceTotals(o.no);
+  const reason = str(b.reason, 80) || '财务更正';
+  if (isIncome) {
+    if (amt > curPaid + 0.001 || round2(incomeTotal - amt) < refundTotal - 0.001) {
+      fail(`该工单已发生维修退款 ¥${refundTotal.toFixed(2)}（当前净收 ¥${curPaid.toFixed(2)}），不能直接撤销 ¥${amt.toFixed(2)} 收款；请先冲销关联维修退款记录后再撤销收款`, 409);
+    }
+    o.paid = round2(curPaid - amt);
+    del('finance', f.id);
+    o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `撤销收款 ¥${amt.toFixed(2)}`, note: `${f.date || ''} · ${reason}` }].slice(-40);
+    o.version = (o.version || 0) + 1;
+    put('repairOrders', o);
+    audit(ctx, '撤销维修收款', `${o.no} ¥${amt.toFixed(2)} (原流水 ${f.id})`);
+    return maskRepair(ctx, o);
+  }
+  const nextPaid = round2(curPaid + amt);
+  const maxAllowed = round2(+(o.totalAmount || 0));
+  if (nextPaid > maxAllowed + 0.001) {
+    fail(`冲销该笔退款 ¥${amt.toFixed(2)} 后已收款（¥${nextPaid.toFixed(2)}）将超过当前工单应收总额（¥${maxAllowed.toFixed(2)}，可能已退料减费），请先核对工单明细`, 409);
+  }
+  o.paid = nextPaid;
   del('finance', f.id);
-  o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `撤销收款 ¥${amt.toFixed(2)}`, note: str((ctx.body || {}).reason, 80) || '财务更正' }].slice(-40);
+  o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `冲销退款 ¥${amt.toFixed(2)}`, note: `${f.date || ''} · ${reason}` }].slice(-40);
   o.version = (o.version || 0) + 1;
   put('repairOrders', o);
-  audit(ctx, '撤销维修收款', `${o.no} ¥${amt.toFixed(2)}`);
+  audit(ctx, '冲销维修退款', `${o.no} ¥${amt.toFixed(2)} (原流水 ${f.id})`);
   return maskRepair(ctx, o);
 }), { perm: repairPerm });
 route('POST', '/api/repairs/:id/void', ctx => tx(() => {
@@ -20224,16 +20276,82 @@ function intakePurgeExpiredClosed() {
     }
   }
 }
+function cleanPublicBaseUrl(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (s.length > 140) fail('对外扫码域名地址过长（最长 140 字符）', 400);
+  let u;
+  try { u = new URL(s); } catch { fail('对外扫码域名地址格式不正确（须为 http:// 或 https:// 开头）', 400); }
+  if (!['http:', 'https:'].includes(u.protocol)) fail('对外扫码域名地址仅支持 http:// 或 https://', 400);
+  if (u.username || u.password || u.search || u.hash) fail('对外扫码域名地址不能包含账号密码、查询参数或锚点', 400);
+  const p = (u.pathname || '').replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+  return u.origin + p;
+}
+function trustedLocalIpv4Set() {
+  const set = new Set(['127.0.0.1', 'localhost', '::1']);
+  try {
+    for (const ifs of Object.values(os.networkInterfaces() || {})) {
+      for (const info of ifs || []) {
+        if (info && info.family === 'IPv4' && info.address) set.add(info.address);
+      }
+    }
+  } catch {}
+  return set;
+}
+function resolveIntakePublicBaseUrl(ctx) {
+  const configured = cleanPublicBaseUrl(getMeta('settings', {}).publicBaseUrl || '');
+  if (configured) return { baseUrl: configured, source: 'configured' };
+  const envRaw = String(process.env.XERP_PUBLIC_URL || '').trim();
+  if (envRaw) {
+    try { const ev = cleanPublicBaseUrl(envRaw); if (ev) return { baseUrl: ev, source: 'env' }; } catch {}
+  }
+  const port = (() => {
+    try { const addr = typeof server !== 'undefined' && server && server.address ? server.address() : null; if (addr && typeof addr === 'object' && addr.port) return addr.port; } catch {}
+    return config.port;
+  })();
+  const localSet = trustedLocalIpv4Set();
+  const hostHdr = String(ctx?.headers?.host || '').trim();
+  if (hostHdr) {
+    try {
+      const parsed = new URL('http://' + hostHdr);
+      const hn = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+      if (localSet.has(hn) && (!parsed.port || (+parsed.port >= 1 && +parsed.port <= 65535))) {
+        return { baseUrl: `http://${parsed.host}`, source: 'auto_local' };
+      }
+    } catch {}
+  }
+  let primaryLan = '127.0.0.1';
+  try {
+    for (const ifs of Object.values(os.networkInterfaces() || {})) {
+      for (const info of ifs || []) {
+        if (info && info.family === 'IPv4' && !info.internal && info.address) { primaryLan = info.address; break; }
+      }
+      if (primaryLan !== '127.0.0.1') break;
+    }
+  } catch {}
+  return { baseUrl: `http://${primaryLan}:${port}`, source: 'auto_local' };
+}
 function intakeCompanyCode(ctx) {
   return str(ctx?.headers?.['x-xerp-company-code'], 64) || String(getMeta('companyCode', 'default') || 'default');
 }
 function intakeEntryView(ctx, e) {
   const cc = intakeCompanyCode(ctx);
   const pathUrl = `/r/${encodeURIComponent(cc)}/${encodeURIComponent(e.entryToken)}`;
+  const { baseUrl, source: qrUrlSource } = resolveIntakePublicBaseUrl(ctx);
+  const publicUrl = `${baseUrl}${pathUrl}`;
   let svg = '';
-  try { svg = qrSvg(pathUrl, { size: 168 }); } catch {}
-  return { ...e, pathUrl, qrSvg: svg };
+  try { svg = qrSvg(publicUrl, { size: 168 }); } catch {}
+  return { ...e, pathUrl, publicUrl, publicBaseUrl: getMeta('settings', {}).publicBaseUrl || '', qrUrlSource, qrSvg: svg };
 }
+route('PUT', '/api/repair-intake/public-base', ctx => tx(() => {
+  if (!hasIntakePerm(ctx)) fail('没有报修入口管理权限', 403);
+  const url = cleanPublicBaseUrl((ctx.body || {}).publicBaseUrl);
+  const s = getMeta('settings', {});
+  s.publicBaseUrl = url;
+  setMeta('settings', s);
+  audit(ctx, '配置报修扫码对外域名', url || '(已清空)');
+  return { publicBaseUrl: url };
+}));
 function notifyIntakeWebhook(entry, intake) {
   if (DEMO || !entry.notifyWebhookUrl) return;
   let u;
@@ -20471,9 +20589,22 @@ route('POST', '/api/repair-intakes/:id/close', ctx => tx(() => {
 
 /* ---------- #219 BigSeller 产品同步（试点 PoC：纯 Node ZIP/XML 无损补丁，库存同步暂不投入） ---------- */
 const { readWorkbook, patchNumericCells } = require('./xlsx-cell-patch');
-const BS_POC_NOTICE = '试点框架 PoC：尚缺未重存的原始 BigSeller 产品导出 .xlsx 样本与导入勾选项截图；仅支持已有活动促销价无损数值补丁，导出仅记「已导出待上传」（回导复核通过才记「已同步」）；库存同步暂不投入。';
+const BS_POC_NOTICE = '试点框架 PoC（默认关闭）：尚缺未重存的原始 BigSeller 产品导出 .xlsx 样本与导入勾选项截图；仅支持已有活动促销价无损数值补丁。导出状态仅记「已导出待上传」，回导核对仅验证「文件内容一致，平台实际生效未验证」（不能凭本地文件断言平台已修改）；库存同步暂不投入。';
 const BS_MAX_XLSX_BYTES = 8 * 1024 * 1024;
 const hasBsPerm = ctx => ctx.user.role === 'admin' || ctx.perms.has('ec.product_sync');
+function bsRequirePilot(ctx) {
+  if (!hasBsPerm(ctx)) fail('没有 BigSeller 产品同步权限', 403);
+  if (!getMeta('settings', {}).bigSellerPocEnabled) fail('BigSeller 产品同步（试点 PoC）默认关闭，请先由管理员在「系统设置」开启试点开关', 403);
+}
+function bsVisibleShops(ctx) {
+  const scope = userStoreScope(ctx);
+  return ecShops(ctx).filter(s => !scope || scope.has(s.warehouse_id || DEFAULT_WH));
+}
+function bsRequireShop(ctx, shopId, active = true) {
+  const s = ecShop(ctx, shopId, active);
+  assertStoreAllowed(ctx, s.warehouse_id || DEFAULT_WH, '电商店铺');
+  return s;
+}
 function bsDecodeXlsx(b64) {
   const clean = String(b64 || '').replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
   if (!clean) fail('请上传 .xlsx 工作簿文件');
@@ -20534,23 +20665,22 @@ function bsFloorPrice(prod, currency, rateOverride, minMarginPct) {
   return baseCurCost / (1 - m);
 }
 route('GET', '/api/ecommerce/bigseller-sync/shops', ctx => {
-  if (!hasBsPerm(ctx)) fail('没有 BigSeller 产品同步权限', 403);
+  bsRequirePilot(ctx);
   return {
     notice: BS_POC_NOTICE,
-    shops: db.prepare("SELECT id, platform, external_shop_id, name, enabled FROM ec_shops ORDER BY created_at DESC").all(),
+    shops: bsVisibleShops(ctx).map(s => ({ id: s.id, platform: s.platform, external_shop_id: s.external_shop_id, name: s.name, enabled: s.enabled, warehouse_id: s.warehouse_id })),
   };
 });
 route('GET', '/api/ecommerce/bigseller-sync/bindings', ctx => {
-  if (!hasBsPerm(ctx)) fail('没有 BigSeller 产品同步权限', 403);
-  const shopId = str(ctx.query.get('shopId'), 64) || fail('请指定店铺');
-  const rows = db.prepare('SELECT * FROM ec_product_bindings WHERE shop_id = ? ORDER BY updated_at DESC').all(shopId);
+  bsRequirePilot(ctx);
+  const shop = bsRequireShop(ctx, ctx.query.get('shopId'), false);
+  const rows = db.prepare('SELECT * FROM ec_product_bindings WHERE shop_id = ? ORDER BY updated_at DESC').all(shop.id);
   return { notice: BS_POC_NOTICE, bindings: rows };
 });
 route('POST', '/api/ecommerce/bigseller-sync/bindings', ctx => tx(() => {
-  if (!hasBsPerm(ctx)) fail('没有 BigSeller 产品同步权限', 403);
+  bsRequirePilot(ctx);
   const b = ctx.body || {};
-  const shopId = str(b.shopId, 64) || fail('请选择店铺');
-  const shop = db.prepare('SELECT * FROM ec_shops WHERE id = ?').get(shopId) || fail('店铺不存在', 404);
+  const shop = bsRequireShop(ctx, b.shopId, true);
   const itemId = str(b.externalItemId, 64) || fail('请填写平台 Item ID（产品ID）');
   const varId = str(b.externalVariationId, 64);
   const campaignId = str(b.campaignId, 64);
@@ -20576,18 +20706,22 @@ route('POST', '/api/ecommerce/bigseller-sync/bindings', ctx => tx(() => {
   return db.prepare('SELECT * FROM ec_product_bindings WHERE id = ?').get(id);
 }));
 route('GET', '/api/ecommerce/bigseller-sync/batches', ctx => {
-  if (!hasBsPerm(ctx)) fail('没有 BigSeller 产品同步权限', 403);
+  bsRequirePilot(ctx);
+  const visIds = new Set(bsVisibleShops(ctx).map(s => s.id));
   const shopId = str(ctx.query.get('shopId'), 64);
-  const rows = shopId
-    ? db.prepare('SELECT id, shop_id, file_name, source_sha256, exported_sha256, status, total_rows, selected_rows, verify_result, created_at, exported_at, verified_at FROM ec_product_sync_batches WHERE shop_id=? ORDER BY created_at DESC LIMIT 50').all(shopId)
-    : db.prepare('SELECT id, shop_id, file_name, source_sha256, exported_sha256, status, total_rows, selected_rows, verify_result, created_at, exported_at, verified_at FROM ec_product_sync_batches ORDER BY created_at DESC LIMIT 50').all();
+  let rows;
+  if (shopId) {
+    bsRequireShop(ctx, shopId, false);
+    rows = db.prepare('SELECT id, shop_id, file_name, source_sha256, exported_sha256, status, total_rows, selected_rows, verify_result, created_at, exported_at, verified_at FROM ec_product_sync_batches WHERE shop_id=? ORDER BY created_at DESC LIMIT 50').all(shopId);
+  } else {
+    rows = db.prepare('SELECT id, shop_id, file_name, source_sha256, exported_sha256, status, total_rows, selected_rows, verify_result, created_at, exported_at, verified_at FROM ec_product_sync_batches ORDER BY created_at DESC LIMIT 100').all().filter(r => visIds.has(r.shop_id)).slice(0, 50);
+  }
   return { notice: BS_POC_NOTICE, batches: rows };
 });
 route('POST', '/api/ecommerce/bigseller-sync/preview', ctx => {
-  if (!hasBsPerm(ctx)) fail('没有 BigSeller 产品同步权限', 403);
+  bsRequirePilot(ctx);
   const b = ctx.body || {};
-  const shopId = str(b.shopId, 64) || fail('请选择店铺');
-  const shop = db.prepare('SELECT * FROM ec_shops WHERE id = ?').get(shopId) || fail('店铺不存在', 404);
+  const shop = bsRequireShop(ctx, b.shopId, true);
   const buf = bsDecodeXlsx(b.fileBase64);
   const sourceSha = crypto.createHash('sha256').update(buf).digest('hex');
   let wb;
@@ -20663,11 +20797,19 @@ route('POST', '/api/ecommerce/bigseller-sync/preview', ctx => {
       });
       continue;
     }
-    previewRows.push({ ...base, status: 'eligible', reason: '可导出调价' });
+    previewRows.push({
+      ...base,
+      bindingId: bind.id,
+      bindingVersion: bind.version,
+      productId: prod.id,
+      usedPriceOverride: b.priceOverrides?.[r.rowNum] != null,
+      status: 'eligible',
+      reason: '可导出调价',
+    });
   }
   const batchId = uid();
   db.prepare(`INSERT INTO ec_product_sync_batches (id, shop_id, creator_id, file_name, source_sha256, status, total_rows, selected_rows, summary, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`)
-    .run(batchId, shop.id, ctx.user.id, str(b.fileName, 160) || 'bigseller.xlsx', sourceSha, 'previewed', previewRows.length, 0, JSON.stringify({ sheetZipPath: wb.sheet.zipPath, rows: previewRows }), new Date().toISOString());
+    .run(batchId, shop.id, ctx.user.id, str(b.fileName, 160) || 'bigseller.xlsx', sourceSha, 'previewed', previewRows.length, 0, JSON.stringify({ sheetZipPath: wb.sheet.zipPath, exchangeRateOverride: Number(b.exchangeRate || 0), rows: previewRows }), new Date().toISOString());
   return {
     notice: BS_POC_NOTICE, batchId, shopId: shop.id, shopName: shop.name, sheetName: wb.sheet.name,
     sourceSha256: sourceSha, rows: previewRows,
@@ -20676,11 +20818,11 @@ route('POST', '/api/ecommerce/bigseller-sync/preview', ctx => {
   };
 });
 route('POST', '/api/ecommerce/bigseller-sync/export', ctx => {
-  if (!hasBsPerm(ctx)) fail('没有 BigSeller 产品同步权限', 403);
+  bsRequirePilot(ctx);
   const b = ctx.body || {};
-  const shopId = str(b.shopId, 64) || fail('请选择店铺');
+  const shop = bsRequireShop(ctx, b.shopId, true);
   const batch = db.prepare('SELECT * FROM ec_product_sync_batches WHERE id=?').get(str(b.batchId, 64)) || fail('预览批次不存在', 404);
-  if (batch.shop_id !== shopId) fail('店铺与预览批次不匹配，请重新预览', 409);
+  if (batch.shop_id !== shop.id) fail('店铺与预览批次不匹配，请重新预览', 409);
   const buf = bsDecodeXlsx(b.fileBase64);
   const sha = crypto.createHash('sha256').update(buf).digest('hex');
   if (sha !== batch.source_sha256) fail('工作簿内容与预览时不一致，请重新上传预览', 409);
@@ -20688,13 +20830,44 @@ route('POST', '/api/ecommerce/bigseller-sync/export', ctx => {
   if (!selected.size) fail('请至少勾选一行待导出调价的商品', 400);
   const parsed = JSON.parse(batch.summary || '{}');
   const rows = Array.isArray(parsed.rows) ? parsed.rows : [];
+  const canCost = seesCost(ctx.perms);
+  const fxOverride = Number(parsed.exchangeRateOverride || 0);
   const edits = [];
   const exportedItems = [];
   for (const r of rows) {
     if (!selected.has(r.rowNum)) continue;
     if (r.status !== 'eligible') fail(`第 ${r.rowNum} 行状态为「${r.status}」，不能导出调价`, 400);
+    const liveBind = r.bindingId
+      ? db.prepare("SELECT * FROM ec_product_bindings WHERE id=? AND shop_id=? AND status='active'").get(r.bindingId, shop.id)
+      : null;
+    if (!liveBind || liveBind.version !== r.bindingVersion) {
+      fail(`第 ${r.rowNum} 行的商品绑定、目标促销价或毛利红线在预览后已变更，旧预览已失效，请重新解析预览后再导出`, 409);
+    }
+    const liveProd = get('products', liveBind.product_id);
+    if (!liveProd || liveProd.archived) {
+      fail(`第 ${r.rowNum} 行绑定的 x.erp 商品已删除或停用，旧预览已失效，请重新预览`, 409);
+    }
+    if (!r.usedPriceOverride) {
+      const liveTargetText = bsRoundDec(Number(liveBind.promo_target_price), liveBind.price_decimals);
+      if (liveTargetText !== String(r.targetPromoText)) {
+        fail(`第 ${r.rowNum} 行目标促销价已变更，旧预览已失效，请重新预览`, 409);
+      }
+    }
+    const targetNum = Number(r.targetPromoText);
+    if (r.originalPrice > 0 && targetNum >= r.originalPrice) {
+      fail(`第 ${r.rowNum} 行目标促销价（${r.targetPromoText}）须低于原价（${r.originalPrice}），请重新预览`, 409);
+    }
+    const liveFloor = bsFloorPrice(liveProd, liveBind.currency, fxOverride, liveBind.min_margin_pct);
+    if (liveFloor < 0) {
+      fail(`第 ${r.rowNum} 行缺少最新 CNY→${liveBind.currency} 汇率配置，旧预览已失效，请重新预览`, 409);
+    }
+    if (liveFloor > 0 && targetNum + 1e-6 < liveFloor) {
+      fail(canCost
+        ? `第 ${r.rowNum} 行低于最新毛利红线底价（底价 ${bsRoundDec(liveFloor, liveBind.price_decimals)} ${liveBind.currency}），旧预览已失效，请重新预览`
+        : `第 ${r.rowNum} 行低于最新毛利红线底价，旧预览已失效，请重新预览`, 409);
+    }
     edits.push({ ref: r.promoCellRef, valueText: String(r.targetPromoText) });
-    exportedItems.push({ rowNum: r.rowNum, itemId: r.itemId, variationId: r.variationId, campaignId: r.campaignId, expectedPromoPrice: Number(r.targetPromoText) });
+    exportedItems.push({ rowNum: r.rowNum, itemId: r.itemId, variationId: r.variationId, campaignId: r.campaignId, expectedPromoPrice: targetNum });
   }
   if (!edits.length) fail('没有有效的已勾选可调价行', 400);
   let outBuf;
@@ -20707,22 +20880,29 @@ route('POST', '/api/ecommerce/bigseller-sync/export', ctx => {
   audit(ctx, '导出 BigSeller 调价表(待上传)', `${batch.file_name} · ${edits.length} 行`);
   return {
     notice: BS_POC_NOTICE,
-    batchId: batch.id, status: 'exported', statusLabel: '已导出待上传（未同步）',
+    batchId: batch.id, status: 'exported', statusLabel: '已导出待上传（未同步平台）',
     exportedSha256: exportedSha, selectedCount: edits.length,
     fileName: String(batch.file_name || 'bigseller.xlsx').replace(/\.xlsx$/i, '') + '-patched.xlsx',
     fileBase64: outBuf.toString('base64'),
   };
 });
 route('POST', '/api/ecommerce/bigseller-sync/verify', ctx => {
-  if (!hasBsPerm(ctx)) fail('没有 BigSeller 产品同步权限', 403);
+  bsRequirePilot(ctx);
   const b = ctx.body || {};
-  const shopId = str(b.shopId, 64) || fail('请选择店铺');
+  const shop = bsRequireShop(ctx, b.shopId, true);
   const batch = db.prepare('SELECT * FROM ec_product_sync_batches WHERE id=?').get(str(b.batchId, 64)) || fail('导出批次不存在', 404);
-  if (batch.shop_id !== shopId) fail('店铺与批次不匹配', 409);
+  if (batch.shop_id !== shop.id) fail('店铺与批次不匹配', 409);
   const parsed = JSON.parse(batch.summary || '{}');
   const expected = Array.isArray(parsed.exportedItems) ? parsed.exportedItems : [];
   if (!expected.length) fail('该批次尚未执行导出，无法回导复核', 409);
   const buf = bsDecodeXlsx(b.fileBase64);
+  const reimportSha = crypto.createHash('sha256').update(buf).digest('hex');
+  if (batch.exported_sha256 && reimportSha === batch.exported_sha256) {
+    fail('上传文件与本地刚导出的补丁文件哈希完全一致（未经平台重新导出），请从 BigSeller 后台重新导出最新产品表后再做文件内容核对', 409);
+  }
+  if (batch.source_sha256 && reimportSha === batch.source_sha256) {
+    fail('上传文件与调价前原始文件哈希完全一致，请上传从平台重新导出的最新产品表', 409);
+  }
   const wb = readWorkbook(buf);
   const { headerRowIdx, cols } = bsFindCols(wb.rows);
   const actualMap = new Map();
@@ -20741,10 +20921,19 @@ route('POST', '/api/ecommerce/bigseller-sync/verify', ctx => {
     }
   }
   const status = diffs.length === 0 ? 'verified' : 'verify_failed';
-  const result = { checkedCount: expected.length, matchedCount: expected.length - diffs.length, diffs };
+  const statusLabel = diffs.length === 0 ? '文件内容一致，平台实际生效未验证' : '文件内容存在差异';
+  const result = {
+    checkedCount: expected.length,
+    matchedCount: expected.length - diffs.length,
+    diffs,
+    statusLabel,
+    platformEffectVerified: false,
+    reimportSha256: reimportSha,
+    verifyFileName: str(b.fileName, 160) || '',
+  };
   db.prepare('UPDATE ec_product_sync_batches SET status=?, verify_result=?, verified_at=? WHERE id=?')
     .run(status, JSON.stringify(result), new Date().toISOString(), batch.id);
-  audit(ctx, 'BigSeller 调价回导复核', `${batch.id} · ${status}`);
+  audit(ctx, 'BigSeller 调价文件内容核对', `${batch.id} · ${statusLabel}`);
   return { batchId: batch.id, status, ...result };
 });
 function financeAttachment(ctx, write = false) {
@@ -23669,6 +23858,27 @@ route('GET','/api/order-price-history',ctx=>{
 });
 route('POST','/api/quotations',ctx=>uxSaveQuote(ctx),{perm:'sales'});
 route('PUT','/api/quotations/:id',ctx=>uxSaveQuote(ctx,ctx.params.id),{perm:'sales'});
+function uxQuoteCommercialSig(q) {
+  const items = (q?.items || []).map(i => ({
+    productId: i.productId || '',
+    unit: i.unit || '',
+    qty: Number(i.qty || 0),
+    uqty: Number(i.uqty ?? i.qty ?? 0),
+    rate: Number(i.rate || 1),
+    price: round4(Number(i.price || 0)),
+    lineDiscount: round2(Number(i.lineDiscount || 0)),
+    note: String(i.note || ''),
+  }));
+  return JSON.stringify({
+    customerId: q?.customerId || '',
+    date: q?.date || '',
+    validUntil: q?.validUntil || '',
+    currency: q?.currency || '',
+    discount: round2(Number(q?.discount || 0)),
+    shippingFee: round2(Number(q?.shippingFee ?? ((q?.shippingTax?.grossCents || 0) / 100))),
+    items,
+  });
+}
 function uxSaveQuote(ctx,id) {
   return tx(()=>{
     const b=ctx.body,old=id?get('quotations',id)||fail('报价不存在',404):null;
@@ -23682,7 +23892,22 @@ function uxSaveQuote(ctx,id) {
     const shippingFee=ecMoney(b.shippingFee??old?.shippingFee??0,'运费')/100;
     const q={...old,shippingFee,id:old?.id||uid(),no:old?.no||nextNo({col:'quotations',prefix:'QT'}),customerId:customer.id,date:b.date,validUntil:b.validUntil,items,...priced,discount,remark:str(b.remark,1000),status:'草稿',revision:(old?.revision||0)+1,version:(old?.version||0)+1,creatorId:old?.creatorId||ctx.user.id,creator:old?.creator||ctx.user.name,
       revisions:[...(old?.revisions||[]),...(old?[{revision:old.revision,items:old.items,discount:old.discount,validUntil:old.validUntil,at:new Date().toISOString()}]:[])]};
-    put('quotations',q);audit(ctx,'保存报价单',q.no);return q;
+    let shareAutoRevoked = '';
+    if (old && old.shareToken && !old.shareRevoked) {
+      if (old.customerId !== customer.id) shareAutoRevoked = 'customer_changed';
+      else if (uxQuoteCommercialSig(old) !== uxQuoteCommercialSig(q)) shareAutoRevoked = 'content_revised';
+      if (shareAutoRevoked) {
+        delete q.shareToken;
+        delete q.shareSnapshot;
+        delete q.shareCustomerId;
+        delete q.shareRevision;
+        q.shareRevoked = true;
+        q.shareRevokedReason = shareAutoRevoked;
+      }
+    }
+    put('quotations',q);audit(ctx,'保存报价单',q.no);
+    if (shareAutoRevoked) audit(ctx,'报价变更自动撤销分享链接',`${q.no} (${shareAutoRevoked})`);
+    return q;
   });
 }
 route('POST','/api/quotations/:id/actions/:action',ctx=>tx(()=>{
@@ -23699,7 +23924,12 @@ route('POST','/api/quotations/:id/actions/:action',ctx=>tx(()=>{
   const target={send:'已发送',accept:'已确认',reject:'已拒绝',cancel:'已取消'}[action];
   if(!target||q.saleId||['已取消','已确认'].includes(q.status))fail('报价状态不允许该操作');
   if(action==='accept'&&(q.validUntil<today()||!str(ctx.body.confirmation,500)))fail('请在有效期内填写客户确认依据');
-  q.status=target;q.confirmation=str(ctx.body.confirmation,500);q.version++;put('quotations',q);audit(ctx,'报价'+target,q.no);return q;
+  q.status=target;q.confirmation=str(ctx.body.confirmation,500);
+  if (action === 'cancel' && q.shareToken) {
+    delete q.shareToken; delete q.shareSnapshot; delete q.shareCustomerId; delete q.shareRevision;
+    q.shareRevoked = true; q.shareRevokedReason = 'canceled';
+  }
+  q.version++;put('quotations',q);audit(ctx,'报价'+target,q.no);return q;
 }),{perm:'sales'});
 const quotePublicHits = new Map();
 function quoteRateOk(ip) {
@@ -23719,6 +23949,9 @@ route('POST', '/api/quotations/:id/share', ctx => tx(() => {
   if (action === 'revoke') {
     q.shareRevoked = true;
     delete q.shareToken;
+    delete q.shareSnapshot;
+    delete q.shareCustomerId;
+    delete q.shareRevision;
     q.version = (q.version || 0) + 1;
     put('quotations', q);
     audit(ctx, '撤销在线报价链接', q.no);
@@ -23727,8 +23960,26 @@ route('POST', '/api/quotations/:id/share', ctx => tx(() => {
   if (action === 'refresh' || !q.shareToken || q.shareRevoked) {
     q.shareToken = crypto.randomBytes(16).toString('hex');
   }
+  const shareCust = get('customers', q.customerId);
+  const shareExp = isDate(b.expiresAt) ? b.expiresAt : (q.validUntil || today());
   q.shareRevoked = false;
-  q.shareExpiresAt = isDate(b.expiresAt) ? b.expiresAt : (q.validUntil || today());
+  delete q.shareRevokedReason;
+  q.shareExpiresAt = shareExp;
+  q.shareCustomerId = q.customerId;
+  q.shareRevision = q.revision || 1;
+  q.shareSnapshot = {
+    revision: q.revision || 1,
+    customerId: q.customerId,
+    customerName: shareCust ? shareCust.name : '',
+    date: q.date,
+    validUntil: shareExp,
+    currency: q.currency || getMeta('settings', {}).currency?.sales || 'CNY',
+    items: structuredClone(q.items || []),
+    discount: round2(q.discount || 0),
+    shippingFee: round2(q.shippingFee ?? ((q.shippingTax?.grossCents || 0) / 100)),
+    totalAmount: round2(orderTotal(q)),
+    remark: q.remark || '',
+  };
   q.sharedAt = new Date().toISOString();
   q.version = (q.version || 0) + 1;
   put('quotations', q);
@@ -23741,10 +23992,12 @@ route('GET', '/api/public/quote/:token', ctx => {
   const wantJson = ctx.query.get('format') === 'json' || String(ctx.headers.accept || '').includes('application/json');
   const q = tok && tok.length >= 16 ? list('quotations').find(x => x.shareToken === tok && !x.shareRevoked && x.status !== '已取消') : null;
   if (!q) fail('报价单链接不存在或已撤销', 404);
-  const exp = q.shareExpiresAt || q.validUntil;
+  if (q.shareCustomerId && q.shareCustomerId !== q.customerId) fail('报价单链接不存在或已撤销', 404);
+  const snap = q.shareSnapshot && typeof q.shareSnapshot === 'object' ? q.shareSnapshot : null;
+  const exp = q.shareExpiresAt || snap?.validUntil || q.validUntil;
   const s = getMeta('settings', {});
   const compName = s.company || 'x.erp';
-  const cur = q.currency || s.currency?.sales || 'CNY';
+  const cur = snap?.currency || q.currency || s.currency?.sales || 'CNY';
   const fmtC = n => `${cur === 'CNY' ? '¥' : cur === 'PHP' ? '₱' : cur + ' '}${(+n || 0).toFixed(2)}`;
   const hdrs = { 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:", 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' };
   if (exp && exp < today()) {
@@ -23754,8 +24007,8 @@ route('GET', '/api/public/quote/:token', ctx => {
     const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>报价单已过期</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:24px}.card{max-width:520px;margin:40px auto;background:#fff;border-radius:14px;padding:24px;box-shadow:0 4px 16px rgba(15,23,42,.08);text-align:center}h2{margin:0 0 10px;color:#b45309}</style></head><body><div class="card"><h2>报价单已过期</h2><p>${escH(msg)}</p></div></body></html>`;
     return { [RAW]: { status: 410, type: 'text/html; charset=utf-8', body: Buffer.from(html, 'utf8'), headers: hdrs } };
   }
-  const cust = get('customers', q.customerId);
-  const pubItems = (q.items || []).map(i => {
+  const cust = snap ? null : get('customers', q.customerId);
+  const pubItems = (snap?.items || q.items || []).map(i => {
     const p = get('products', i.productId) || {};
     const uq = i.uqty ?? i.qty;
     const up = i.uprice ?? ((+i.price || 0) * (i.rate || 1));
@@ -23764,13 +24017,13 @@ route('GET', '/api/public/quote/:token', ctx => {
   });
   const payload = {
     companyName: compName,
-    no: q.no, date: q.date, validUntil: exp || q.validUntil, revision: q.revision || 1, status: q.status,
-    customerName: cust ? cust.name : '', currency: cur,
+    no: q.no, date: snap?.date || q.date, validUntil: exp || q.validUntil, revision: snap?.revision || q.revision || 1, status: q.status,
+    customerName: snap ? (snap.customerName || '') : (cust ? cust.name : ''), currency: cur,
     items: pubItems,
-    discount: round2(q.discount || 0),
-    shippingFee: round2(q.shippingFee ?? ((q.shippingTax?.grossCents || 0) / 100)),
-    totalAmount: round2(orderTotal(q)),
-    remark: q.remark || '',
+    discount: round2(snap?.discount ?? q.discount ?? 0),
+    shippingFee: round2(snap?.shippingFee ?? q.shippingFee ?? ((q.shippingTax?.grossCents || 0) / 100)),
+    totalAmount: round2(snap?.totalAmount ?? orderTotal(q)),
+    remark: snap?.remark ?? q.remark ?? '',
   };
   if (wantJson) return { [RAW]: { status: 200, type: 'application/json; charset=utf-8', body: Buffer.from(JSON.stringify(payload), 'utf8'), headers: hdrs } };
   const escH = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

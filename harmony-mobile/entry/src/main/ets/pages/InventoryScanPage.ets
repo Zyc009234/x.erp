@@ -14,6 +14,8 @@ struct InventoryScanPage {
   private warehouse: string = '仓库';
   private gen: number = 0;
   private scanning: boolean = false;
+  private unsubscribeCancel: (() => void) | null = null;
+  private pageActive: boolean = false;
 
   @State continuous: boolean = true;
   @State torchOn: boolean = false;
@@ -30,32 +32,51 @@ struct InventoryScanPage {
       this.warehouse = String(params.warehouse || '仓库');
       this.gen = Number(params.gen || 0);
     }
-    this.ensureCameraPermissionAndStart();
+    this.pageActive = true;
+    const bridge = HarmonyRuntimeHolder.activeBridge;
+    if (!bridge) {
+      router.back();
+      return;
+    }
+    this.unsubscribeCancel = bridge.coordinator.subscribeInventoryCancel(this.session, this.gen, (reason: string) => {
+      if (reason === 'permission_denied') {
+        promptAction.showToast({ message: '需要相机权限才能连续扫码盘点' });
+      }
+      this.teardownAndExit(true);
+    });
+    this.requestCameraPermission();
   }
 
   aboutToDisappear(): void {
-    this.stopCustomScan(true);
+    this.pageActive = false;
+    if (this.unsubscribeCancel) {
+      this.unsubscribeCancel();
+      this.unsubscribeCancel = null;
+    }
+    this.teardownAndExit(false);
   }
 
-  private async ensureCameraPermissionAndStart(): Promise<void> {
+  private async requestCameraPermission(): Promise<void> {
     const ctx = getContext(this) as common.UIAbilityContext;
     const atMgr = abilityAccessCtrl.createAtManager();
     try {
       const res = await atMgr.requestPermissionsFromUser(ctx, ['ohos.permission.CAMERA']);
-      if (res.authResults[0] !== 0) {
-        promptAction.showToast({ message: '需要相机权限才能连续扫码盘点' });
-        router.back();
-        return;
+      const bridge = HarmonyRuntimeHolder.activeBridge;
+      if (!bridge || !this.pageActive) return;
+      const granted = res.authResults[0] === 0;
+      const next = bridge.coordinator.markInventoryPermission(this.session, this.gen, granted);
+      if (next.startNow) {
+        this.startCustomScan(next.surfaceId);
       }
-      this.startCustomScanIfReady();
     } catch {
-      promptAction.showToast({ message: '无法申请相机权限' });
-      router.back();
+      const bridge = HarmonyRuntimeHolder.activeBridge;
+      if (bridge) bridge.coordinator.markInventoryPermission(this.session, this.gen, false);
+      else this.teardownAndExit(true);
     }
   }
 
-  private startCustomScanIfReady(): void {
-    if (!this.surfaceId || this.scanning) return;
+  private startCustomScan(surfaceId: string): void {
+    if (!surfaceId || this.scanning || !this.pageActive) return;
     this.scanning = true;
     try {
       const options: scanBarcode.ScanOptions = {
@@ -65,7 +86,7 @@ struct InventoryScanPage {
       };
       customScan.init(options);
       customScan.start(
-        { surfaceId: this.surfaceId, width: 1080, height: 1440 },
+        { surfaceId, width: 1080, height: 1440 },
         (err: BusinessError, results: Array<scanBarcode.ScanResult>) => {
           this.handleScanFrame(err, results);
         }
@@ -126,16 +147,20 @@ struct InventoryScanPage {
     }
   }
 
-  private stopCustomScan(notifyEnd: boolean): void {
+  private teardownAndExit(popRoute: boolean): void {
     if (this.scanning) {
       this.scanning = false;
       try { customScan.stop(); } catch { /* ignore */ }
       try { customScan.release(); } catch { /* ignore */ }
     }
     const bridge = HarmonyRuntimeHolder.activeBridge;
-    if (bridge && notifyEnd) {
-      bridge.coordinator.endInventoryScan(this.session);
+    const claimed = bridge ? bridge.coordinator.claimInventoryTeardown(this.session, this.gen) : false;
+    if (bridge && claimed) {
       bridge.notifyInventoryScanEnd(this.session);
+    }
+    if (popRoute && this.pageActive) {
+      this.pageActive = false;
+      try { router.back(); } catch { /* ignore */ }
     }
   }
 
@@ -162,7 +187,12 @@ struct InventoryScanPage {
           .height('100%')
           .onLoad(() => {
             this.surfaceId = this.xComponentCtrl.getXComponentSurfaceId();
-            this.startCustomScanIfReady();
+            const bridge = HarmonyRuntimeHolder.activeBridge;
+            if (!bridge || !this.pageActive) return;
+            const next = bridge.coordinator.markInventorySurface(this.session, this.gen, this.surfaceId);
+            if (next.startNow) {
+              this.startCustomScan(next.surfaceId);
+            }
           })
         Row() {
           Button('返回')

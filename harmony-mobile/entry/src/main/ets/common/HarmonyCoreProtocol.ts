@@ -4,14 +4,68 @@
  * mode and Node.js 24 automated verification execute the exact same logic.
  */
 
-export const HARMONY_APP_ID = 'com.xerp.harmony.mobile';
-export const HARMONY_PREFS_NAME = 'xerp_harmony_mobile';
+export const HARMONY_APP_ID = 'com.xerp.app';
+export const HARMONY_PREFS_NAME = 'xerp_app_ohos';
 export const HARMONY_UA_TOKEN = 'XerpHarmony';
 export const HARMONY_VERSION = '3.1.0';
+export const MIN_RECOMMENDED_SERVER_VERSION = '3.1.0';
 export const HARMONY_SCAN_BRIDGE_VERSION = 2;
 export const DEFAULT_SERVER_PORT = 8686;
 export const SCAN_KIT_ERR_USER_CANCELED = 1000500002;
 export const INVENTORY_REARM_MS = 700;
+
+export const LEGACY_SESSION_EXPR =
+  "JSON.stringify(["
+  + "String((typeof ME!=='undefined'&&ME&&(ME.id||ME.username))||''),"
+  + "String((typeof LS!=='undefined'&&LS&&typeof LS.get==='function'&&LS.get('token'))||(typeof localStorage!=='undefined'&&localStorage?localStorage.getItem('erp_token'):'')||''),"
+  + "String((typeof PORTAL_COMPANY!=='undefined'&&PORTAL_COMPANY&&PORTAL_COMPANY.code)||''),"
+  + "String(location.origin||'')"
+  + "])";
+
+export const LEGACY_SESSION_PROBE_JS =
+  "(function(){try{"
+  + "if(typeof _beginNativeScan==='function'||typeof _hasReqIdScanBridge==='function')return 'V2';"
+  + "var me=(typeof ME!=='undefined'&&ME)?ME:null;"
+  + "if(!me||!(me.id||me.username))return 'NO_AUTH';"
+  + "return 'OK:'+" + LEGACY_SESSION_EXPR + ";"
+  + "}catch(e){return 'ERR';}})()";
+
+export function compareSemver(a: string, b: string): number {
+  const pa = String(a || '').replace(/^v/i, '').split('.').map(x => Number.parseInt(x, 10) || 0);
+  const pb = String(b || '').replace(/^v/i, '').split('.').map(x => Number.parseInt(x, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da !== db) return da < db ? -1 : 1;
+  }
+  return 0;
+}
+
+export function isLegacyServerVersion(serverVersion: string): boolean {
+  const v = String(serverVersion || '').trim();
+  if (!v) return false;
+  return compareSemver(v, MIN_RECOMMENDED_SERVER_VERSION) < 0;
+}
+
+export function buildLegacyDeliveryScript(mode: SingleScanMode, rawCode: string, reqId: string, expectedSnap: string): string {
+  const fnName = mode === 'doc' ? '__xerpDocScan' : '__xerpScanResult';
+  const clearCombo = mode === 'item' ? "if(typeof pendingComboScan!=='undefined')pendingComboScan=null;" : '';
+  return `(function(code,rid,expected){try{`
+    + `if(typeof _beginNativeScan==='function'||typeof _hasReqIdScanBridge==='function')return;`
+    + `var me=(typeof ME!=='undefined'&&ME)?ME:null;`
+    + `if(!me||${LEGACY_SESSION_EXPR}!==expected){${clearCombo}`
+    + `if(typeof toast==='function')toast('登录状态或公司已变更，扫码结果已取消','error');return;}`
+    + `if(window.${fnName})window.${fnName}(code,rid);`
+    + `}catch(e){}})(${JSON.stringify(rawCode)},${JSON.stringify(reqId)},${JSON.stringify(expectedSnap)})`;
+}
+
+export function buildLegacyCancelClearScript(expectedSnap: string): string {
+  return `(function(expected){try{`
+    + `if(typeof _beginNativeScan==='function'||typeof _hasReqIdScanBridge==='function')return;`
+    + `if(${LEGACY_SESSION_EXPR}===expected&&typeof pendingComboScan!=='undefined')pendingComboScan=null;`
+    + `}catch(e){}})(${JSON.stringify(expectedSnap)})`;
+}
 
 export type SingleScanMode = 'item' | 'doc';
 
@@ -30,6 +84,7 @@ export interface ActiveSingleScan {
   gen: number;
   serverOrigin: string;
   consumed: boolean;
+  legacySnapshot: string;
 }
 
 export interface ActiveInventorySession {
@@ -40,7 +95,16 @@ export interface ActiveInventorySession {
   awaitingAck: boolean;
   lastCode: string;
   absentSinceMs: number;
+  cameraGranted: boolean;
+  surfaceId: string;
+  cameraStarted: boolean;
+  tornDown: boolean;
 }
+
+export type LegacyProbeOutcome =
+  | { action: 'start'; bound: ActiveSingleScan }
+  | { action: 'ignore_v2' }
+  | { action: 'error'; message: string };
 
 export type SingleScanOutcome =
   | { action: 'deliverItem'; reqId: string; code: string }
@@ -193,6 +257,7 @@ export class ScanSessionCoordinator {
   private activeDoc: ActiveSingleScan | null = null;
   private activeInv: ActiveInventorySession | null = null;
   private activeServerOrigin: string = '';
+  private invCancelListeners: Map<string, (reason: string) => void> = new Map();
 
   public bindServerOrigin(serverUrl: string): void {
     const cfg = normalizeServerUrl(serverUrl);
@@ -222,10 +287,45 @@ export class ScanSessionCoordinator {
       gen: ++this.gen,
       serverOrigin: scope,
       consumed: false,
+      legacySnapshot: '',
     };
     if (mode === 'doc') this.activeDoc = next;
     else this.activeItem = next;
     return next;
+  }
+
+  public beginLegacyCompatibleScan(mode: SingleScanMode, serverUrl: string, probeRaw: string): LegacyProbeOutcome {
+    const res = String(probeRaw || '').trim();
+    if (res === 'V2') {
+      return { action: 'ignore_v2' };
+    }
+    if (res === 'NO_AUTH') {
+      return { action: 'error', message: '请先登录' };
+    }
+    if (!res.startsWith('OK:')) {
+      return { action: 'error', message: `当前服务端版本较旧（建议升级至 v${MIN_RECOMMENDED_SERVER_VERSION}+）且会话无法校验，请升级服务端或手动输入条码/单号` };
+    }
+    const cfg = normalizeServerUrl(serverUrl);
+    if (!cfg.ok) {
+      return { action: 'error', message: cfg.error };
+    }
+    const scope = `${cfg.origin}${cfg.basePath}`;
+    if (this.activeServerOrigin && scope !== this.activeServerOrigin) {
+      this.invalidateOnSessionChange();
+    }
+    this.activeServerOrigin = scope;
+    const gen = ++this.gen;
+    const bound: ActiveSingleScan = {
+      reqId: (mode === 'doc' ? 'legacy_doc_' : 'legacy_scan_') + String(gen),
+      mode,
+      gen,
+      serverOrigin: scope,
+      consumed: false,
+      legacySnapshot: res.slice(3),
+    };
+    if (mode === 'doc') this.activeDoc = bound;
+    else this.activeItem = bound;
+    return { action: 'start', bound };
   }
 
   public resolveSingleScan(mode: SingleScanMode, boundReqId: string, boundGen: number, rawCode: string): SingleScanOutcome {
@@ -288,27 +388,68 @@ export class ScanSessionCoordinator {
     let canceledInventorySession = '';
     if (this.activeInv && this.activeInv.session === rid) {
       canceledInventorySession = this.activeInv.session;
+      const prevGen = this.activeInv.gen;
+      this.activeInv.tornDown = true;
       this.activeInv = null;
       this.gen++;
+      this.fireInventoryCancel(canceledInventorySession, prevGen, 'canceled_by_web');
     }
     return { canceledInventorySession };
   }
 
   public invalidateOnSessionChange(): void {
+    const prevInv = this.activeInv;
     this.gen++;
     if (this.activeItem) this.activeItem.consumed = true;
     if (this.activeDoc) this.activeDoc.consumed = true;
     this.activeItem = null;
     this.activeDoc = null;
-    this.activeInv = null;
+    if (prevInv) {
+      prevInv.tornDown = true;
+      this.activeInv = null;
+      this.fireInventoryCancel(prevInv.session, prevInv.gen, 'session_changed');
+    }
+  }
+
+  private invListenerKey(session: string, gen: number): string {
+    return `${session}|${gen}`;
+  }
+
+  private fireInventoryCancel(session: string, gen: number, reason: string): void {
+    const key = this.invListenerKey(session, gen);
+    const fn = this.invCancelListeners.get(key);
+    if (fn) {
+      this.invCancelListeners.delete(key);
+      fn(reason);
+    }
+  }
+
+  public subscribeInventoryCancel(session: string, gen: number, onCancel: (reason: string) => void): () => void {
+    const key = this.invListenerKey(session, gen);
+    if (!this.activeInv || this.activeInv.session !== session || this.activeInv.gen !== gen || this.activeInv.tornDown) {
+      onCancel('already_canceled');
+      return () => {};
+    }
+    this.invCancelListeners.set(key, onCancel);
+    return () => {
+      if (this.invCancelListeners.get(key) === onCancel) {
+        this.invCancelListeners.delete(key);
+      }
+    };
   }
 
   public beginInventoryScan(session: string, warehouse: string, serverUrl: string): ActiveInventorySession | null {
     const sid = String(session || '').trim();
     const cfg = normalizeServerUrl(serverUrl);
     if (!sid || !cfg.ok) return null;
-    if (this.activeInv && this.activeInv.session === sid) {
+    if (this.activeInv && this.activeInv.session === sid && !this.activeInv.tornDown) {
       return this.activeInv;
+    }
+    if (this.activeInv) {
+      const prev = this.activeInv;
+      prev.tornDown = true;
+      this.activeInv = null;
+      this.fireInventoryCancel(prev.session, prev.gen, 'replaced_by_new_session');
     }
     const scope = `${cfg.origin}${cfg.basePath}`;
     this.activeServerOrigin = scope;
@@ -320,9 +461,62 @@ export class ScanSessionCoordinator {
       awaitingAck: false,
       lastCode: '',
       absentSinceMs: -1,
+      cameraGranted: false,
+      surfaceId: '',
+      cameraStarted: false,
+      tornDown: false,
     };
     this.activeInv = next;
     return next;
+  }
+
+  public markInventoryPermission(session: string, gen: number, granted: boolean): { startNow: boolean; surfaceId: string } {
+    const inv = this.activeInv;
+    if (!inv || inv.session !== session || inv.gen !== gen || inv.tornDown) {
+      return { startNow: false, surfaceId: '' };
+    }
+    inv.cameraGranted = !!granted;
+    if (!granted) {
+      inv.tornDown = true;
+      this.activeInv = null;
+      this.fireInventoryCancel(session, gen, 'permission_denied');
+      return { startNow: false, surfaceId: '' };
+    }
+    if (inv.surfaceId && !inv.cameraStarted) {
+      inv.cameraStarted = true;
+      return { startNow: true, surfaceId: inv.surfaceId };
+    }
+    return { startNow: false, surfaceId: '' };
+  }
+
+  public markInventorySurface(session: string, gen: number, surfaceId: string): { startNow: boolean; surfaceId: string } {
+    const inv = this.activeInv;
+    if (!inv || inv.session !== session || inv.gen !== gen || inv.tornDown) {
+      return { startNow: false, surfaceId: '' };
+    }
+    inv.surfaceId = String(surfaceId || '').trim();
+    if (inv.cameraGranted && inv.surfaceId && !inv.cameraStarted) {
+      inv.cameraStarted = true;
+      return { startNow: true, surfaceId: inv.surfaceId };
+    }
+    return { startNow: false, surfaceId: '' };
+  }
+
+  public claimInventoryTeardown(session: string, gen: number): boolean {
+    const inv = this.activeInv;
+    const key = this.invListenerKey(session, gen);
+    this.invCancelListeners.delete(key);
+    if (!inv || inv.session !== session || inv.gen !== gen) {
+      return false;
+    }
+    if (inv.tornDown) {
+      this.activeInv = null;
+      return false;
+    }
+    inv.tornDown = true;
+    this.activeInv = null;
+    this.gen++;
+    return true;
   }
 
   public getActiveInventorySession(): ActiveInventorySession | null {
@@ -392,9 +586,13 @@ export class ScanSessionCoordinator {
 
   public endInventoryScan(session?: string): void {
     const sid = String(session || '').trim();
-    if (!sid || (this.activeInv && this.activeInv.session === sid)) {
+    if (!this.activeInv) return;
+    if (!sid || this.activeInv.session === sid) {
+      const prev = this.activeInv;
+      prev.tornDown = true;
       this.activeInv = null;
       this.gen++;
+      this.invCancelListeners.delete(this.invListenerKey(prev.session, prev.gen));
     }
   }
 }
@@ -493,5 +691,5 @@ export class ExportTransactionGuard {
  */
 export function resolveHarmonyUpdateNotice(version: string): string {
   const ver = String(version || HARMONY_VERSION).trim();
-  return `x.erp 鸿蒙版 v${ver} 使用独立应用身份（${HARMONY_APP_ID}），请通过华为应用市场或 AppTest 内测渠道更新；本客户端不会下载安卓 APK。`;
+  return `x.erp v${ver} 使用独立应用身份（${HARMONY_APP_ID}），请通过华为应用市场或 AppTest 内测渠道更新；本客户端不会下载安卓 APK。`;
 }

@@ -3,6 +3,8 @@ import { preferences } from '@kit.ArkData';
 import { http } from '@kit.NetworkKit';
 import {
   HARMONY_PREFS_NAME,
+  MIN_RECOMMENDED_SERVER_VERSION,
+  isLegacyServerVersion,
   normalizeServerUrl,
   scopedStorageKey
 } from './HarmonyCoreProtocol';
@@ -11,11 +13,12 @@ export interface PingResult {
   ok: boolean;
   serverVersion: string;
   httpCode: number;
+  isLegacyServer: boolean;
   message: string;
 }
 
 /**
- * Isolated HarmonyOS preferences store ("xerp_harmony_mobile").
+ * Isolated HarmonyOS preferences store ("xerp_app_ohos").
  * Strictly separated from Android Classic ("xerp") and Android Mobile ("xerp_mobile").
  */
 export class HarmonyConfigStore {
@@ -66,7 +69,7 @@ export class HarmonyConfigStore {
   static async pingServer(rawUrl: string): Promise<PingResult> {
     const parsed = normalizeServerUrl(rawUrl);
     if (!parsed.ok) {
-      return { ok: false, serverVersion: '', httpCode: 0, message: parsed.error };
+      return { ok: false, serverVersion: '', httpCode: 0, isLegacyServer: false, message: parsed.error };
     }
     const pingBase = parsed.basePath === '/' ? parsed.origin : `${parsed.origin}${parsed.basePath}`;
     const pingUrl = `${pingBase}/api/ping`;
@@ -88,6 +91,7 @@ export class HarmonyConfigStore {
           ok: false,
           serverVersion: '',
           httpCode: code,
+          isLegacyServer: false,
           message: `服务器响应异常（HTTP ${code}），请核对地址或反向代理路径`
         };
       }
@@ -99,18 +103,22 @@ export class HarmonyConfigStore {
       } catch {
         // non-JSON 200 may be a proxy splash page
       }
+      const legacy = isLegacyServerVersion(ver);
       return {
         ok: true,
         serverVersion: ver,
         httpCode: code,
-        message: ver ? `连接成功（服务端 v${ver}）` : '连接成功'
+        isLegacyServer: legacy,
+        message: legacy
+          ? `连接成功（服务端 v${ver} 低于推荐 v${MIN_RECOMMENDED_SERVER_VERSION}）：单扫启用会话隔离兼容，连续扫码盘点等新能力请升级服务端或改用手工/扫码枪`
+          : (ver ? `连接成功（服务端 v${ver}）` : '连接成功')
       };
     } catch (err) {
       const detail = err ? String((err as Error).message || err) : '网络不可达';
       const hint = parsed.isHttps
         ? '请确认公网 HTTPS 证书有效、域名与端口可访问'
         : '请确认手机与 x.erp 服务器在同一局域网，且服务已启动';
-      return { ok: false, serverVersion: '', httpCode: 0, message: `${detail}；${hint}` };
+      return { ok: false, serverVersion: '', httpCode: 0, isLegacyServer: false, message: `${detail}；${hint}` };
     } finally {
       req.destroy();
     }

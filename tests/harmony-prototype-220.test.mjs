@@ -36,7 +36,7 @@ test('#220 HarmonyOS NEXT Stage-model project contract & 3-client isolation', ()
   const mobileMain = read('android-mobile/src/com/xerp/mobile/MainActivity.java');
 
   // Harmony identity & Stage permissions
-  assert.match(appJson, /"bundleName":\s*"com\.xerp\.harmony\.mobile"/);
+  assert.match(appJson, /"bundleName":\s*"com\.xerp\.app"/);
   assert.match(buildProfile, /"signingConfigs":\s*\[\s*\]/); // no secrets in repo
   for (const perm of ['INTERNET', 'CAMERA', 'PRINT', 'VIBRATE']) {
     assert.match(modJson, new RegExp(`ohos\\.permission\\.${perm}`));
@@ -57,15 +57,82 @@ test('#220 HarmonyOS NEXT Stage-model project contract & 3-client isolation', ()
   assert.match(invEts, /customScan\.rescan/);
   assert.match(invEts, /notifyInventoryScanEnd/);
 
-  // 3-client isolated prefs & identifiers
-  assert.equal(HARMONY_APP_ID, 'com.xerp.harmony.mobile');
-  assert.equal(HARMONY_PREFS_NAME, 'xerp_harmony_mobile');
+  assert.equal(HARMONY_APP_ID, 'com.xerp.app');
+  assert.equal(HARMONY_PREFS_NAME, 'xerp_app_ohos');
   assert.equal(HARMONY_UA_TOKEN, 'XerpHarmony');
   assert.equal(HARMONY_SCAN_BRIDGE_VERSION, 2);
+  assert.match(appJson, /"bundleName":\s*"com\.xerp\.app"/);
+  assert.doesNotMatch(appJson, /harmony/i);
   assert.match(classicMain, /getSharedPreferences\("xerp", MODE_PRIVATE\)/);
   assert.match(mobileMain, /getSharedPreferences\("xerp_mobile", MODE_PRIVATE\)/);
   assert.doesNotMatch(buildHarmonyUserAgent('ArkWeb/1.0'), /XerpAndroid/i);
   assert.match(resolveHarmonyUpdateNotice('3.1.0'), /不会下载安卓 APK/);
+
+  // H3: verify every $media:app_icon PNG resource exists and is a valid non-empty PNG
+  for (const iconRel of [
+    'harmony-mobile/AppScope/resources/base/media/app_icon.png',
+    'harmony-mobile/entry/src/main/resources/base/media/app_icon.png',
+  ]) {
+    const iconBuf = fs.readFileSync(path.join(root, iconRel));
+    assert.deepEqual([...iconBuf.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], `${iconRel} must be valid PNG`);
+    assert.ok(iconBuf.length > 200, `${iconRel} non-empty`);
+    assert.ok(iconBuf.includes(Buffer.from('IHDR')) && iconBuf.includes(Buffer.from('IEND')), `${iconRel} valid chunks`);
+  }
+  assert.ok(fs.existsSync(path.join(root, 'harmony-mobile/entry/src/main/resources/base/profile/main_pages.json')));
+  assert.ok(fs.existsSync(path.join(root, 'harmony-mobile/entry/src/main/resources/base/element/color.json')));
+});
+
+test('#220 H1 legacy server scan compatibility & H2 cancel-driven stocktake lifecycle', async () => {
+  const proto = await import('../harmony-mobile/entry/src/main/ets/common/HarmonyCoreProtocol.ts');
+  const coord = new proto.ScanSessionCoordinator();
+  const bridgeEts = read('harmony-mobile/entry/src/main/ets/bridge/XerpHarmonyBridge.ets');
+  const indexEts = read('harmony-mobile/entry/src/main/ets/pages/Index.ets');
+  const invEts = read('harmony-mobile/entry/src/main/ets/pages/InventoryScanPage.ets');
+
+  // H1: bridge exposes guarded 0-arg scan()/scanDocument() and flags <3.1.0 servers
+  assert.match(indexEts, /'scan',\s*'scanDocument',/);
+  assert.match(bridgeEts, /scan\(\):\s*void\s*\{\s*this\.startLegacyCompatibleScan\('item'\);/);
+  assert.match(bridgeEts, /scanDocument\(\):\s*void\s*\{\s*this\.startLegacyCompatibleScan\('doc'\);/);
+  assert.equal(proto.isLegacyServerVersion('3.0.8'), true);
+  assert.equal(proto.isLegacyServerVersion('3.1.0'), false);
+  assert.equal(coord.beginLegacyCompatibleScan('item', 'http://127.0.0.1:8686', 'V2').action, 'ignore_v2');
+  assert.equal(coord.beginLegacyCompatibleScan('item', 'http://127.0.0.1:8686', 'NO_AUTH').action, 'error');
+  const errLeg = coord.beginLegacyCompatibleScan('item', 'http://127.0.0.1:8686', 'ERR');
+  assert.equal(errLeg.action, 'error');
+  assert.match(errLeg.message, /3\.1\.0/);
+  const okLeg = coord.beginLegacyCompatibleScan('item', 'http://127.0.0.1:8686', 'OK:["u1","tok","coA","http://127.0.0.1:8686"]');
+  assert.equal(okLeg.action, 'start');
+  const deliverJs = proto.buildLegacyDeliveryScript('item', 'BAR-OLD', okLeg.bound.reqId, okLeg.bound.legacySnapshot);
+  assert.match(deliverJs, /_beginNativeScan==='function'/);
+  assert.match(deliverJs, /pendingComboScan=null/);
+
+  // H2: permission-first & surface-first ordering + cancel-driven teardown once
+  assert.match(invEts, /subscribeInventoryCancel/);
+  assert.match(invEts, /markInventoryPermission/);
+  assert.match(invEts, /markInventorySurface/);
+  assert.match(invEts, /claimInventoryTeardown/);
+
+  // Order A: permission granted before surface loaded -> starts only on surface load
+  const s1 = coord.beginInventoryScan('ck-A', '主仓', 'http://127.0.0.1:8686');
+  const cancelsA = [];
+  coord.subscribeInventoryCancel(s1.session, s1.gen, r => cancelsA.push(r));
+  assert.equal(coord.markInventoryPermission(s1.session, s1.gen, true).startNow, false);
+  const startA = coord.markInventorySurface(s1.session, s1.gen, 'surf-1');
+  assert.equal(startA.startNow, true);
+  assert.equal(startA.surfaceId, 'surf-1');
+  assert.equal(coord.markInventorySurface(s1.session, s1.gen, 'surf-1').startNow, false);
+  coord.cancelScan('ck-A');
+  assert.deepEqual(cancelsA, ['canceled_by_web']);
+  assert.equal(coord.claimInventoryTeardown(s1.session, s1.gen), false); // already torn down by cancel
+
+  // Order B: surface loaded first, canceled while permission pending -> must NOT start camera
+  const s2 = coord.beginInventoryScan('ck-B', '主仓', 'http://127.0.0.1:8686');
+  const cancelsB = [];
+  coord.subscribeInventoryCancel(s2.session, s2.gen, r => cancelsB.push(r));
+  assert.equal(coord.markInventorySurface(s2.session, s2.gen, 'surf-2').startNow, false);
+  coord.cancelScan('');
+  assert.deepEqual(cancelsB, ['session_changed']);
+  assert.equal(coord.markInventoryPermission(s2.session, s2.gen, true).startNow, false);
 });
 
 test('#220 server URL normalization, trusted origin guard & scoped storage isolation', () => {

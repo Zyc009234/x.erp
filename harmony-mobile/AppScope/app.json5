@@ -1,6 +1,6 @@
 {
   "app": {
-    "bundleName": "com.xerp.harmony.mobile",
+    "bundleName": "com.xerp.app",
     "vendor": "x.erp",
     "versionCode": 3010000,
     "versionName": "3.1.0",

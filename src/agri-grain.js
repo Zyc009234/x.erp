@@ -27,7 +27,7 @@ exports.create=function(d){
   if(col==='finance'){d.financeAccess(ctx,o,write);if(write&&!has(ctx,'finance')&&!['sales','purchase','grain.pay'].some(p=>has(ctx,p)))fail('没有上传付款凭证权限',403);return o;}
   const visible=d.visibleData(ctx)[col]||[];if(!visible.some(x=>x.id===id))fail('无权查看该单据',403);
   if(col==='leaves'&&o.creatorId===ctx.user.id)return o;
-  const p=spec[col][write?1:0];const alternatives={stockDocs:[o.dir==='out'?'inv.out':'inv.in'],checkDocs:['inv.view','inv.checkpost'],purchaseRequests:['purchase'],glVouchers:['finance'],expenses:['finance','exp.approve'],advances:['finance','exp.approve'],engJobs:['finance','inv.out'],repairOrders:['finance','inv.out'],deliveries:['sales'],customers:['sales'],suppliers:['purchase']};
+  const p=spec[col][write?1:0];const alternatives={stockDocs:[o.dir==='out'?'inv.out':'inv.in'],checkDocs:['inv.view','inv.checkpost'],purchaseRequests:['purchase'],glVouchers:['finance'],expenses:['finance','exp.approve'],advances:['finance','exp.approve'],engJobs:['finance','inv.out'],repairOrders:write?['finance','inv.out']:['finance','inv.out','repair.intake'],deliveries:['sales'],customers:['sales'],suppliers:['purchase']};
   if(!has(ctx,p)&&!(alternatives[col]||[]).some(k=>has(ctx,k)))fail('无权操作该模块',403);
   if(write&&o.creatorId&&o.creatorId!==ctx.user.id&&ctx.user.role!=='admin'&&!has(ctx,'inv.others')&&!has(ctx,'finance')&&!['hr','field.edit','farm.approve','grain.approve','project.upload'].includes(p))fail('只能为本人或获授权单据上传附件',403);
   if(write&&['expenses','advances'].includes(col)&&['已作废','已付款','已还清'].includes(o.status)&&!has(ctx,'finance'))fail('该状态附件仅由财务维护',409);

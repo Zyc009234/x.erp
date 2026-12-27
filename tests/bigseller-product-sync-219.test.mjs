@@ -11,7 +11,7 @@ const HIDDEN_SHEET_XML = `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns
 const WB_XML = `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Products" sheetId="1" r:id="rId1"/><sheet name="HiddenDict" sheetId="2" state="hidden" r:id="rId2"/></sheets></workbook>`;
 const RELS_XML = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>`;
 
-function makeProductXlsx({ promoRow2 = '99.00', promoRow3 = '150.00', includeOrderCols = false } = {}) {
+function makeProductXlsx({ promoRow2 = '99.00', promoRow3 = '150.00', includeOrderCols = false, reexportTag = '' } = {}) {
   const sstStrings = includeOrderCols
     ? ['Order ID', 'Buyer', 'Order Status']
     : ['Item ID', 'Variation ID', 'Campaign ID', 'Shop SKU', 'Original Price', 'Promo Price',
@@ -34,15 +34,21 @@ function makeProductXlsx({ promoRow2 = '99.00', promoRow3 = '150.00', includeOrd
     'xl/sharedStrings.xml': sstXml,
     'xl/worksheets/sheet1.xml': sheet1,
     'xl/worksheets/sheet2.xml': HIDDEN_SHEET_XML,
+    ...(reexportTag ? { 'docProps/core.xml': `<?xml version="1.0" encoding="UTF-8"?><cp:coreProperties>${reexportTag}</cp:coreProperties>` } : {}),
   });
 }
 
 test('#219 BigSeller product sync PoC: guards, lossless ZIP/XML patch, verify, cost masking & backup round-trip', async t => {
   const srv = await start();
   t.after(srv.close);
+  // 0) Pilot PoC is default OFF -> returns 403 until admin enables bigSellerPocEnabled
+  const offRes = await srv.admin('GET', '/api/ecommerce/bigseller-sync/shops');
+  assert.equal(offRes.status, 403);
+
   await srv.ok('PUT', '/api/settings', {
     modules: ['inventory', 'products', 'sales', 'parties', 'finance'],
     currency: { sales: 'PHP', rate: 8 },
+    bigSellerPocEnabled: true,
   });
   const boot = (await srv.ok('GET', '/api/data')).data;
   const wh = boot.warehouses[0].id;
@@ -71,8 +77,8 @@ test('#219 BigSeller product sync PoC: guards, lossless ZIP/XML patch, verify, c
   assert.equal(ordFail.status, 400);
   assert.match(ordFail.data.error, /订单/);
 
-  // 2) Create non-cost user with ec.product_sync -> floor block must NOT leak cost
-  const role = await srv.ok('POST', '/api/roles', { name: '电商调价员', perms: ['ec.product_sync', 'prod.view'] });
+  // 2) Create non-cost user with ec.product_sync + parties.all (unified ecShop auth) -> floor block must NOT leak cost
+  const role = await srv.ok('POST', '/api/roles', { name: '电商调价员', perms: ['ec.product_sync', 'prod.view', 'parties.all'] });
   const op = await srv.ok('POST', '/api/users', { username: 'ecop', name: '电商员', password: 'pw-12345', roleId: role.id });
   assert.ok(op.id);
   const opLogin = await srv.ok('POST', '/api/login', { username: 'ecop', password: 'pw-12345' }, null);
@@ -106,18 +112,26 @@ test('#219 BigSeller product sync PoC: guards, lossless ZIP/XML patch, verify, c
   assert.match(outSheet1, /<c r="F2" s="3"><v>95\.00<\/v><\/c>/);
   assert.match(outSheet1, /<c r="F3" s="3"><v>150\.00<\/v><\/c>/); // untouched row
 
-  // 4) Verify mismatch -> verify_failed; match -> verified
+  // 4) Verbatim re-upload of local export rejected 409; distinct re-export mismatch -> verify_failed; distinct match -> honest statusLabel
+  const sameHash = await srv.admin('POST', '/api/ecommerce/bigseller-sync/verify', {
+    shopId: shop.id, batchId: pvOp.batchId, fileBase64: outBuf.toString('base64'),
+  }, opLogin.token);
+  assert.equal(sameHash.status, 409);
+
   const vf = await srv.ok('POST', '/api/ecommerce/bigseller-sync/verify', {
-    shopId: shop.id, batchId: pvOp.batchId, fileBase64: makeProductXlsx({ promoRow2: '99.00' }).toString('base64'),
+    shopId: shop.id, batchId: pvOp.batchId, fileBase64: makeProductXlsx({ promoRow2: '99.00', reexportTag: 'platform-v1' }).toString('base64'),
   }, opLogin.token);
   assert.equal(vf.status, 'verify_failed');
   assert.equal(vf.diffs.length, 1);
 
   const okV = await srv.ok('POST', '/api/ecommerce/bigseller-sync/verify', {
-    shopId: shop.id, batchId: pvOp.batchId, fileBase64: outBuf.toString('base64'),
+    shopId: shop.id, batchId: pvOp.batchId, fileBase64: makeProductXlsx({ promoRow2: '95.00', reexportTag: 'platform-v2' }).toString('base64'),
   }, opLogin.token);
   assert.equal(okV.status, 'verified');
   assert.equal(okV.matchedCount, 1);
+  assert.equal(okV.platformEffectVerified, false);
+  assert.equal(okV.statusLabel, '文件内容一致，平台实际生效未验证');
+  assert.ok(!JSON.stringify(okV).includes('已同步'));
 
   // 5) Backup & restore preserves ec_product_bindings and ec_product_sync_batches
   const backup = await srv.ok('GET', '/api/backup');

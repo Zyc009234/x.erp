@@ -6,11 +6,16 @@ import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import {
+  ActiveSingleScan,
   ExportTransactionGuard,
   HARMONY_SCAN_BRIDGE_VERSION,
   HARMONY_VERSION,
+  LEGACY_SESSION_PROBE_JS,
+  MIN_RECOMMENDED_SERVER_VERSION,
   ScanSessionCoordinator,
   SingleScanMode,
+  buildLegacyCancelClearScript,
+  buildLegacyDeliveryScript,
   isTrustedErpUrl,
   parsePrintPageSpec,
   resolveHarmonyUpdateNotice
@@ -48,6 +53,7 @@ export class XerpHarmonyBridge {
   private readonly exportGuard: ExportTransactionGuard = new ExportTransactionGuard();
   private readonly base64Helper: util.Base64Helper = new util.Base64Helper();
   private printBusy: boolean = false;
+  private legacyScanWarned: boolean = false;
 
   constructor(context: common.UIAbilityContext, cb: HarmonyBridgeCallbacks) {
     this.context = context;
@@ -106,13 +112,23 @@ export class XerpHarmonyBridge {
     }
   }
 
-  // ---------- ① Single Scan (Scan Kit default UI + reqId + 1000500002 cancel) ----------
+  // ---------- ① Single Scan (Scan Kit default UI + reqId + 1000500002 cancel + H1 guarded legacy compat) ----------
   scanWithReq(reqId: string): void {
     this.startSingleScan('item', reqId);
   }
 
   scanDocumentWithReq(reqId: string): void {
     this.startSingleScan('doc', reqId);
+  }
+
+  // H1: Guarded legacy 0-arg scan() / scanDocument() strictly for pre-v3.1.0 servers.
+  // Never delivers results without session snapshot verification; refuses v2 pages.
+  scan(): void {
+    this.startLegacyCompatibleScan('item');
+  }
+
+  scanDocument(): void {
+    this.startLegacyCompatibleScan('doc');
   }
 
   cancelScan(reqId: string): void {
@@ -123,11 +139,51 @@ export class XerpHarmonyBridge {
     }
   }
 
+  resetLegacyWarning(): void {
+    this.legacyScanWarned = false;
+  }
+
+  private decodeJsString(raw: string): string {
+    const s = String(raw || '').trim();
+    if (!s || s === 'null') return '';
+    try {
+      const parsed = JSON.parse(s) as Object;
+      return typeof parsed === 'string' ? parsed : '';
+    } catch {
+      return '';
+    }
+  }
+
+  private startLegacyCompatibleScan(mode: SingleScanMode): void {
+    if (!this.assertTrusted()) return;
+    const probeGen = this.coordinator.getGeneration();
+    this.cb.evalJsAsync(LEGACY_SESSION_PROBE_JS).then((raw: string) => {
+      if (this.coordinator.getGeneration() !== probeGen) return;
+      const probe = this.decodeJsString(raw);
+      const outcome = this.coordinator.beginLegacyCompatibleScan(mode, this.cb.getServerUrl(), probe);
+      if (outcome.action === 'ignore_v2') return;
+      if (outcome.action === 'error') {
+        this.toast(outcome.message);
+        return;
+      }
+      if (!this.legacyScanWarned) {
+        this.legacyScanWarned = true;
+        this.toast(`服务端低于 v${MIN_RECOMMENDED_SERVER_VERSION}，已启用会话隔离兼容扫码；建议升级服务端`);
+      }
+      this.runScanKitDefault(outcome.bound);
+    }).catch(() => {
+      this.toast(`当前服务端版本较旧（建议升级至 v${MIN_RECOMMENDED_SERVER_VERSION}+），请手动输入条码/单号或使用扫码枪`);
+    });
+  }
+
   private startSingleScan(mode: SingleScanMode, reqId: string): void {
     if (!this.assertTrusted()) return;
     const bound = this.coordinator.beginSingleScan(mode, reqId, this.cb.getServerUrl());
     if (!bound) return;
+    this.runScanKitDefault(bound);
+  }
 
+  private runScanKitDefault(bound: ActiveSingleScan): void {
     const options: scanBarcode.ScanOptions = {
       scanTypes: [scanCore.ScanType.ALL],
       enableMultiMode: false,
@@ -140,7 +196,7 @@ export class XerpHarmonyBridge {
         bound.gen,
         result?.originalValue || ''
       );
-      this.dispatchSingleScanOutcome(outcome);
+      this.dispatchSingleScanOutcome(outcome, bound.legacySnapshot);
     }).catch((err: BusinessError) => {
       const outcome = this.coordinator.handleScanErrorOrCancel(
         bound.mode,
@@ -149,12 +205,26 @@ export class XerpHarmonyBridge {
         Number(err?.code || 0),
         String(err?.message || '')
       );
-      this.dispatchSingleScanOutcome(outcome);
+      this.dispatchSingleScanOutcome(outcome, bound.legacySnapshot);
     });
   }
 
-  private dispatchSingleScanOutcome(outcome: ReturnType<ScanSessionCoordinator['resolveSingleScan']>): void {
+  private dispatchSingleScanOutcome(
+    outcome: ReturnType<ScanSessionCoordinator['resolveSingleScan']>,
+    legacySnapshot: string
+  ): void {
     if (outcome.action === 'drop') return;
+    if (legacySnapshot) {
+      if (outcome.action === 'deliverItem') {
+        this.cb.evalJs(buildLegacyDeliveryScript('item', outcome.code, outcome.reqId, legacySnapshot));
+      } else if (outcome.action === 'deliverDoc') {
+        this.cb.evalJs(buildLegacyDeliveryScript('doc', outcome.code, outcome.reqId, legacySnapshot));
+      } else {
+        this.cb.evalJs(buildLegacyCancelClearScript(legacySnapshot));
+        if (outcome.action === 'error') this.toast(outcome.message);
+      }
+      return;
+    }
     if (outcome.action === 'deliverItem') {
       this.cb.evalJs(`window.__xerpScanResult&&window.__xerpScanResult(${JSON.stringify(outcome.code)},${JSON.stringify(outcome.reqId)})`);
     } else if (outcome.action === 'deliverDoc') {

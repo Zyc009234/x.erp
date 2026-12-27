@@ -6,8 +6,8 @@
 
 | 维度 | 安卓经典版 (`android/`) | 安卓移动版 (`android-mobile/`) | 鸿蒙移动版 (`harmony-mobile/`) |
 |---|---|---|---|
-| 应用标识 | `com.xerp.client` | `com.xerp.mobile` | `com.xerp.harmony.mobile` |
-| 原生配置名 | `xerp` | `xerp_mobile` | `xerp_harmony_mobile` |
+| 应用标识 | `com.xerp.client` | `com.xerp.mobile` | `com.xerp.app` |
+| 原生配置名 | `xerp` | `xerp_mobile` | `xerp_app_ohos` |
 | User-Agent | `XerpAndroid/<ver>` | `XerpMobile/<ver> XerpAndroid/<ver>` | `XerpHarmony/<ver>`（不伪装 Android） |
 | 桥能力标识 | 无 `edition()` | `edition()="mobile"` | `edition()="mobile"`, `platform()="harmony"`, `scanBridgeVersion()=2` |
 | 默认首页 | 经典工作台 | 宫格首页（可切经典） | 宫格首页（可切经典） |
@@ -34,7 +34,7 @@
 
 1. 本仓库未提交签名密钥与 Profile，`build-profile.json5` 的 `signingConfigs` 留空。
 2. 在 DevEco Studio NEXT 中打开 `harmony-mobile/` 目录，同步 `oh-package.json5`。
-3. 需在 AppGallery Connect 创建 `com.xerp.harmony.mobile` 应用（先核查包名唯一性），配置调试/发布证书与 Profile 后真机安装 HAP 验证。
+3. 需在 AppGallery Connect 创建 `com.xerp.app` 应用（规避华为敏感词 `harmony`，商店占位已建此包名），配置调试/发布证书与 Profile 后真机安装 HAP 验证。
 4. 协议核心逻辑位于 `entry/src/main/ets/common/HarmonyCoreProtocol.ts`，零 SDK 依赖，可直接在 Node.js 24 下执行自动化测试：
    `node --test tests/harmony-prototype-220.test.mjs`。
 
