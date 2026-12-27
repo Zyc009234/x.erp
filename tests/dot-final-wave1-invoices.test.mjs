@@ -213,6 +213,6 @@ test('Dot W1 — 1/4 I03 / I02 / N03 UI guards in index.html', () => {
   assert.ok(html.includes('重试上传失败附件（${failedFiles.length}）'), 'retry button must relabel clearly');
   assert.ok(html.includes("if ($('#ivTitle')) $('#ivTitle').value = '';") && html.includes("if ($('#ivNote')) $('#ivNote').value = '';"), 'dir switch must clear title/note');
   assert.ok(html.includes("if ($('#ivDate')) $('#ivDate').value = today();") && html.includes("if ($('#ivRate')) $('#ivRate').value = '13';"), 'dir switch must reset date/rate');
-  assert.ok(html.includes("const useOverlay = !!(document.getElementById('mask')?.classList?.contains('show') && document.getElementById('ivSave'));"), 'docFilesModal must use overlay dialog when invModal is open');
+  assert.ok(html.includes("const useOverlay = typeof document !== 'undefined' && !!(document.getElementById?.('mask')?.classList?.contains('show') && document.getElementById?.('ivSave'));"), 'docFilesModal must use overlay dialog when invModal is open');
   assert.ok(html.includes('待审核通过后可开票') && html.includes('待审核通过后可收票'), 'orderView must block invoicing unapproved orders');
 });

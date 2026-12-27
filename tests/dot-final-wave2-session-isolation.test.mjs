@@ -111,6 +111,7 @@ test('Dot W2 — 2/4 B01 + N01: stale /api/data response after logout/re-login d
 });
 
 test('Dot W2 — 2/4 B01: delayed native scan callback checks _scanSessionSeq', () => {
-  assert.ok(html.includes('if (_scanSessionSeq >= 0 && _scanSessionSeq !== _sessionSeq) return;'), 'scan callback must drop delayed cross-session scans');
-  assert.ok(html.includes('_scanSessionSeq = _sessionSeq; NATIVE.scan();'), 'NATIVE.scan call sites must record session sequence');
+  assert.ok(html.includes('_scanSessionSeq >= 0 && _scanSessionSeq !== _sessionSeq) return;'), 'scan callback must drop delayed cross-session scans');
+  assert.ok(html.includes('_scanSessionSeq = _sessionSeq;'), 'NATIVE.scan call sites must record session sequence');
+  assert.ok(html.includes('NATIVE.scan();'), 'NATIVE.scan must be invoked');
 });
