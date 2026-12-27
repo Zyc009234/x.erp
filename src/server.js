@@ -3010,16 +3010,6 @@ function orderAction(ctx, kind, id, action, noTx = false) {
             }
             return [...m.values()];
           };
-          const matchesOrigSalesLine = (rit, retOrder) => {
-            if (rit.origSalesLineId && srcLine?.lineId) return rit.origSalesLineId === srcLine.lineId;
-            if (rit.origSalesLineIdx != null && i.srcLine != null) return Number(rit.origSalesLineIdx) === Number(i.srcLine);
-            const priorRetLine = retOrder && Array.isArray(retOrder.items)
-              ? retOrder.items.find(x => (rit.sourceLineId && x.lineId === rit.sourceLineId) || (x.productId === p.id && x.srcLine != null))
-              : null;
-            if (priorRetLine && priorRetLine.srcLine != null && i.srcLine != null) return Number(priorRetLine.srcLine) === Number(i.srcLine);
-            if (srcBundleLineCount <= 1) return true;
-            fail(`固定套餐「${p.name}」存在缺少原销售行映射的历史退货单，为防止多行批次串退请先人工核对`, 409);
-          };
           const origSalesLineKey = srcLine?.lineId || (i.srcLine != null ? `idx:${i.srcLine}` : 'all');
           const comps = [...agg.entries()].map(([cid, info]) => {
             const comp = get('products', cid);
@@ -3033,7 +3023,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
               const retOrder = priorRetOrderMap.get(rd.srcOrderId);
               for (const rit of (rd.items || [])) {
                 if (rit.bundleProductId !== p.id || rit.productId !== cid) continue;
-                if (!matchesOrigSalesLine(rit, retOrder)) continue;
+                if (!matchPriorBundleReturnLine({ rit, retOrder, bundleProductId: p.id, bundleProductName: p.name, srcLine, srcLineIdx: i.srcLine, srcBundleLineCount })) continue;
                 for (const bt of (Array.isArray(rit.batches) ? rit.batches : [])) {
                   const bk = batchKey(bt);
                   returnedMap.set(bk, round4((returnedMap.get(bk) || 0) + (Number(bt?.qty) || 0)));
@@ -16228,6 +16218,26 @@ function orderConflictDetail(C, cur, b, hideMoney = false) {
 }
 route('GET', '/api/orders/:kind', ctx => listOrders(ctx, ctx.params.kind), orderPerm);
 route('GET', '/api/orders/purchase/arrival-tracker', ctx => purchaseArrivalTracker(ctx), { perm: ctx => ctx.perms.has('purchase') ? 'purchase' : 'inv.in' });
+function matchPriorBundleReturnLine({ rit, retOrder, bundleProductId, bundleProductName, srcLine, srcLineIdx, srcBundleLineCount }) {
+  if (rit.origSalesLineId && srcLine?.lineId) return rit.origSalesLineId === srcLine.lineId;
+  if (rit.origSalesLineIdx != null && srcLineIdx != null) return Number(rit.origSalesLineIdx) === Number(srcLineIdx);
+  // 精确优先：先按历史退货明细的 sourceLineId 在退货单里查唯一对应的 lineId，不得用 OR 提前命中首行
+  let exactMatched = false;
+  if (rit.sourceLineId && retOrder && Array.isArray(retOrder.items)) {
+    const exact = retOrder.items.find(x => x.lineId === rit.sourceLineId);
+    if (exact) {
+      exactMatched = true;
+      if (exact.srcLine != null && srcLineIdx != null) return Number(exact.srcLine) === Number(srcLineIdx);
+    }
+  }
+  // 后备仅当不存在精确 lineId 匹配且同套餐候选源行唯一时启用；多行歧义必须 409 人工核对
+  if (!exactMatched && retOrder && Array.isArray(retOrder.items)) {
+    const uniqSrc = [...new Set(retOrder.items.filter(x => x.productId === bundleProductId && x.srcLine != null).map(x => Number(x.srcLine)))];
+    if (uniqSrc.length === 1 && srcLineIdx != null) return uniqSrc[0] === Number(srcLineIdx);
+  }
+  if (srcBundleLineCount <= 1) return true;
+  fail(`固定套餐「${bundleProductName}」存在缺少原销售行映射的历史退货单，为防止多行批次串退请先人工核对`, 409);
+}
 route('GET', '/api/orders/salesReturn/:id/bundle-batch-options', ctx => {
   const o = get('salesReturns', ctx.params.id) || fail('销售退货单不存在', 404);
   assertStoreAllowed(ctx, o.storeId || o.wh, '销售退货单');
@@ -16279,15 +16289,6 @@ route('GET', '/api/orders/salesReturn/:id/bundle-batch-options', ctx => {
       }
     }
     if (!(shippedBQty > 0)) return;
-    const matchesOrig = (rit, retOrder) => {
-      if (rit.origSalesLineId && srcLine?.lineId) return rit.origSalesLineId === srcLine.lineId;
-      if (rit.origSalesLineIdx != null && i.srcLine != null) return Number(rit.origSalesLineIdx) === Number(i.srcLine);
-      const prl = retOrder && Array.isArray(retOrder.items)
-        ? retOrder.items.find(x => (rit.sourceLineId && x.lineId === rit.sourceLineId) || (x.productId === p.id && x.srcLine != null))
-        : null;
-      if (prl && prl.srcLine != null && i.srcLine != null) return Number(prl.srcLine) === Number(i.srcLine);
-      return srcBundleLineCount <= 1;
-    };
     const components = [];
     for (const [cid, info] of agg) {
       const comp = get('products', cid);
@@ -16299,7 +16300,7 @@ route('GET', '/api/orders/salesReturn/:id/bundle-batch-options', ctx => {
         const retOrder = priorRetOrderMap.get(rd.srcOrderId);
         for (const rit of (rd.items || [])) {
           if (rit.bundleProductId !== p.id || rit.productId !== cid) continue;
-          if (!matchesOrig(rit, retOrder)) continue;
+          if (!matchPriorBundleReturnLine({ rit, retOrder, bundleProductId: p.id, bundleProductName: p.name, srcLine, srcLineIdx: i.srcLine, srcBundleLineCount })) continue;
           for (const bt of (Array.isArray(rit.batches) ? rit.batches : [])) {
             const bk = batchKey(bt);
             returnedMap.set(bk, round4((returnedMap.get(bk) || 0) + (Number(bt?.qty) || 0)));

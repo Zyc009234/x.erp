@@ -14470,7 +14470,7 @@ function orderAct(action, kind, id) {
       return p && (p.isBundle || (db.stockDocs || []).some(d => d.status === '正常' && d.dir === 'out' && d.srcOrderId === o.srcId && (d.items || []).some(x => x.bundleProductId === p.id)));
     });
     if (mayHaveBundle) {
-      api('GET', `/api/orders/salesReturn/${o.id}/bundle-batch-options`).then(res => openPostModal(res?.lines || [])).catch(() => openPostModal([]));
+      api('GET', `/api/orders/salesReturn/${o.id}/bundle-batch-options`).then(res => openPostModal(res?.lines || [])).catch(err => err?.status === 409 ? toast(err.message || '历史退货行映射存在歧义，请先人工核对', 'error') : openPostModal([]));
     } else {
       openPostModal([]);
     }
