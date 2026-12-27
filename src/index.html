@@ -1212,9 +1212,11 @@ async function mutate(method, path, body, msg, onError) {
   } catch (e) { if (typeof onError === 'function' && onError(e) === true) return null; toast(e.message, 'error'); return null; }
   if (/^\/api\/(users|employees|departments)/.test(path)) PEOPLE = null;
   try {
+    const _otherDirty = current() === 'settings' && ui.setTab === 'general' ? captureDirtySettingsSnapshot(path) : null;
     await reload(); closeModal();
     if (msg) toast(typeof msg === 'function' ? msg(r) : msg);
     render();
+    if (_otherDirty) restoreDirtySettingsSnapshot(_otherDirty);
   } catch (e) {
     closeModal();
     toast((msg ? (typeof msg === 'function' ? msg(r) : msg) : '保存成功') + '，但刷新界面失败，请手动刷新', 'error');
@@ -6182,7 +6184,7 @@ function pageSummary() {
   const onDate = () => {
     const f = $('#ssFrom').value, t = $('#ssTo').value;
     if (!f || !t || f > t) return toast('起止日期不正确', 'error');
-    ui.ssFrom = f; ui.ssTo = t; ui.ssRows = buildMaterialDetailSummary(f, t, ui.ssWh || ''); renderList('ss');
+    ui.ssFrom = f; ui.ssTo = t; ui.ssRows = buildMaterialDetailSummary(f, t, ui.ssWh || '', ui.ssWh ? 'all' : (ui.ssWhKind || 'all')); renderList('ss');
   };
   $('#ssFrom').onchange = onDate; $('#ssTo').onchange = onDate;
   if ($('#ssWh')) $('#ssWh').onchange = e => { ui.ssWh = e.target.value; render(); };
@@ -14331,7 +14333,7 @@ const trackBadge = s => s.track ? badge(s.track.stateText, TRACK_COLOR[s.track.s
 const KDN_CODES = [['ZTO', '中通'], ['YTO', '圆通'], ['YD', '韵达'], ['STO', '申通'], ['JTSD', '极兔'], ['SF', '顺丰'], ['EMS', 'EMS'], ['YZPY', '邮政快递包裹'], ['JD', '京东'], ['DBL', '德邦'], ['HTKY', '百世'], ['ZJS', '宅急送']];
 function kdnCard(k) {
   const sd = k.sender || {}, inp = (id, label, v, extra = '') => `<label class="field"><span>${label}</span><input id="${id}" value="${esc(v || '')}" ${extra}></label>`;
-  return `<div class="card" style="margin-top:16px"><div class="card-head"><h3>快递鸟（电子面单 / 物流轨迹）</h3>${k.ready ? badge(k.sandbox ? '已配置 · 沙箱' : '已配置', k.sandbox ? 'orange' : 'green') : badge('未配置', 'gray')}</div><div class="card-body">
+  return `<div class="card" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>快递鸟（电子面单 / 物流轨迹）</h3>${k.ready ? badge(k.sandbox ? '已配置 · 沙箱' : '已配置', k.sandbox ? 'orange' : 'green') : badge('未配置', 'gray')}</div><div class="card-body">
     <p class="sub-t" style="margin-bottom:10px">在 kdniao.com 注册并实名后，在「我的服务」里看商户 ID 和 AppKey。电子面单还要在「快递报价」里给每家快递填快递鸟编码和网点给的电子面单账号。服务器需要能连外网；轨迹查询每天最多 500 次。</p>
     <div class="form-grid fg4">
       ${inp('kdEbid', '商户 ID（EBusinessID）', k.ebid)}${inp('kdKey', 'AppKey', '', `type="password" placeholder="${k.keySet ? '已保存，不改请留空' : '必填'}" autocomplete="new-password"`)}
@@ -19475,7 +19477,7 @@ function notifyCard(st) {
   const wh = { enabled: !!nf.url, url: nf.url || '', ...(nf.webhook || {}) };
   const ml = { enabled: false, host: '', port: 465, user: '', from: '', to: '', hasPass: false, ...(nf.mail || {}) };
   const LABEL = { lowStock: '库存预警', overdue: '应收逾期', birthday: '生日提醒', pendingApproval: '待审批', daily: '经营日报', license: '证照到期' };
-  return `<div class="card" style="margin-top:16px"><div class="card-head"><h3>消息通知</h3><span class="sub-t">每天定时推送到群机器人和邮箱</span></div><div class="card-body">
+  return `<div class="card" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>消息通知</h3><span class="sub-t">每天定时推送到群机器人和邮箱</span></div><div class="card-body">
     <p class="sub-t" style="margin-bottom:10px">每天早上把要处理的事推给老板、财务或仓管。群机器人支持企业微信、钉钉、飞书，也能填任意接收 JSON 的地址；邮件支持 QQ / 163 / 企业邮箱。需要服务器能连外网。</p>
     <div class="form-grid">
       <label class="field"><span>每天推送时间</span><input type="time" id="nfTime" value="${esc(nf.time || '08:30')}"></label>
@@ -19791,14 +19793,14 @@ function pageSettings() {
   else if (ui.setTab === 'integrations') openApiSettingsPage(body);
   else if (ui.setTab === 'general') {
     body.innerHTML = `<div class="settings-stack">
-    <div class="card"><div class="card-head"><h3>我的账户</h3></div><div class="card-body">
+    <div class="card" data-set-scope="account"><div class="card-head"><h3>我的账户</h3></div><div class="card-body">
       <div style="display:flex;gap:14px;align-items:center;margin-bottom:6px"><div class="avatar" style="width:52px;height:52px;font-size:20px">${esc(ME.name.slice(0, 1))}</div>
         <div><b style="font-size:16px">${esc(ME.name)}</b><div class="sub-t">账号：${esc(ME.username)} · ${isAdmin() ? '系统管理员' : esc(ME.roleName || '操作员')}</div></div></div>
       <div class="setting-row"><div class="sr-group"><b>登录密码</b><small>定期修改密码可提升账户安全</small></div><button class="btn" data-act="changePwd">修改密码</button></div>
       <div class="setting-row"><div class="sr-group"><b>退出登录</b><small>${CLIENT_MODE ? '退出后可切换账号或服务器地址' : '退出当前账号'}</small></div><button class="btn" data-act="logout">退出登录</button></div>
       <div class="setting-row"><div class="sr-group"><b>服务器</b><small>${esc(SERVER_ADDR)}</small></div><span style="display:flex;gap:8px;align-items:center"><span class="badge green">服务端 v${esc(st.version || '-')}</span>${NATIVE ? `<button class="btn sm" data-act="nativeServer">切换服务器</button>` : ''}</span></div>
     </div></div>
-    <div class="card"><div class="card-head"><h3>界面偏好（仅本机）</h3></div><div class="card-body">
+    <div class="card" data-set-scope="local"><div class="card-head"><h3>界面偏好</h3></div><div class="card-body">
       <div class="form-grid">
         <label class="field"><span>界面语言 / Language</span><select id="sLanguage">${Object.entries(globalThis.XerpI18n?.languages?.()||{'zh-CN':{label:'简体中文'},'zh-TW':{label:'繁體中文'},'en':{label:'English'}}).map(([code,cfg])=>`<option value="${code}" translate="no" ${(prefs.language||'zh-CN')===code?'selected':''}>${esc(cfg.label||code)}</option>`).join('')}</select><small>默认简体中文；保存后立即生效，仅保存本机偏好，不会修改业务数据。</small></label>
         <label class="field"><span>界面主题</span><select id="sTheme"><option value="light" ${st.theme === 'light' ? 'selected' : ''}>浅色</option><option value="dark" ${st.theme === 'dark' ? 'selected' : ''}>深色</option><option value="auto" ${st.theme === 'auto' ? 'selected' : ''}>跟随系统</option></select></label>
@@ -19806,7 +19808,9 @@ function pageSettings() {
         <label class="field"><span>每页显示条数</span><select id="sPs">${[10, 15, 20, 50].map(n => `<option ${+st.pageSize === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       </div>
       <div style="margin-top:16px;text-align:right"><button class="btn" data-act="savePrefs">${ic('check')}保存偏好</button></div>
-      ${isAdmin() ? `<div class="setting-row" style="margin-top:12px;border-top:1px solid var(--border)"><div class="sr-group" style="flex:1"><b>公司名称</b><small>显示在单据抬头，所有用户共享</small>
+    </div></div>
+    ${isAdmin() ? `<div class="card" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>公司资料、开票签章与单号规则</h3></div><div class="card-body">
+      <div class="setting-row" style="border-top:0;padding-top:0"><div class="sr-group" style="flex:1"><b>公司名称</b><small>显示在单据抬头，所有用户共享</small>
         <div style="display:flex;gap:8px;margin-top:6px"><input class="select" style="flex:1" id="sCompany" value="${esc(st.company)}"><button class="btn primary" data-act="saveCompany">保存</button></div></div></div>
         <div class="setting-row" style="margin-top:12px;border-top:1px solid var(--border)"><div class="sr-group" style="flex:1"><b>公司开票与合同签章资料</b><small>自动填充合同打印甲方/乙方双栏签章与银行账户信息</small>
         <div class="form-grid" style="margin-top:8px">
@@ -19830,9 +19834,10 @@ function pageSettings() {
           <label class="field"><span>入库单前缀</span><input id="dp_stockIn" maxlength="12" value="${esc(st.docPrefixes?.stockIn || '')}" placeholder="默认 RK"></label>
           <label class="field"><span>出库单前缀</span><input id="dp_stockOut" maxlength="12" value="${esc(st.docPrefixes?.stockOut || '')}" placeholder="默认 CK"></label>
         </div>
-        <div style="margin-top:8px;text-align:right"><button class="btn primary" data-act="saveDocPrefixes">保存编号前缀</button></div></div></div>` : ''}
-    </div></div></div>
-    ${isAdmin() ? `<div class="card" style="margin-top:16px"><div class="card-head"><h3>多币种与汇率（采购 CNY / 销售外币）</h3></div><div class="card-body">
+        <div style="margin-top:8px;text-align:right"><button class="btn primary" data-act="saveDocPrefixes">保存编号前缀</button></div></div></div>
+    </div></div>` : ''}
+    </div>
+    ${isAdmin() ? `<div class="card" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>多币种与汇率（采购 CNY / 销售外币）</h3></div><div class="card-body">
       <p>采购、入库和库存成本：CNY；销售、销售退货、商品售价和标签可切换为 PHP / USD / EUR 等外币，也可随时一键恢复默认人民币（CNY）。</p>
       <p class="sub-t">已有销售金额数字不变；汇率变化只重算成本、利润和跨币种汇总，不改原始单据金额或库存成本。记账凭证使用生成时的汇率，已记账凭证不追改。</p>
       <div class="form-grid"><label class="field"><span>采购 / 入库币种</span><select id="fxPurchase" disabled>${Object.entries(CURRENCIES).map(([c,v])=>`<option value="${c}" ${c==='CNY'?'selected':''}>${c} · ${v[0]}</option>`).join('')}</select></label>
@@ -19841,12 +19846,12 @@ function pageSettings() {
       ${!st.legacySalesPHP?'<label class="chk"><input type="checkbox" id="fxLegacy">已核对全部未标币种的销售、退货、报价和收款均为所选外币。若有人民币或混合币种，请勿勾选。</label>':''}
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px"><button class="btn primary" data-act="saveCurrency" id="fxSave">保存币种与汇率</button>${st.currency?'<button class="btn danger-text" data-act="resetCurrency" id="fxReset">关闭外币 / 恢复人民币 (CNY)</button>':''}</div><p class="sub-t">${st.currency?'当前：1 CNY = '+(st.currency.rate??st.currency.cnyToPhp)+' '+st.currency.sales:'当前为默认人民币（CNY）；如需外币销售请选择目标外币并填写汇率。'}</p>
     </div></div>`:''}
-    ${isAdmin() ? `<div class="card" style="margin-top:16px"><div class="card-head"><h3>启用的功能模块</h3></div><div class="card-body">
+    ${isAdmin() ? `<div class="card" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>启用的功能模块</h3></div><div class="card-body">
       <p class="sub-t" style="margin-bottom:10px">未启用的模块对所有账号（包括管理员）隐藏，相关接口也会拒绝访问；数据不会删除，重新启用即可恢复。</p>
       <div style="display:flex;flex-wrap:wrap;gap:6px 22px">${Object.entries(META.modules).map(([k, l]) => `<label class="chk"><input type="checkbox" name="mod" value="${k}" ${(st.modules || []).includes(k) ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div>
       <div style="margin-top:14px;text-align:right"><button class="btn primary" data-act="saveModules">${ic('check')}保存模块设置</button></div>
     </div></div>
-    <div class="card" style="margin-top:16px"><div class="card-head"><h3>基础资料</h3></div><div class="card-body">
+    <div class="card" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>基础资料</h3></div><div class="card-body">
       <div class="setting-row"><div class="sr-group"><b>仓库</b><small>新增、编辑、删除仓库；有两个以上仓库就能调拨、按仓库看库存（库存管理页的「仓库」按钮也能进）</small></div><button class="btn" data-act="whManage">${ic('warehouse')}管理仓库</button></div>
       <div class="setting-row"><div class="sr-group"><b>商品分类</b><small>新增、改名、删除商品分类；改名会同步修改该分类下的商品（商品管理页的「分类」按钮也能进）</small></div><button class="btn" data-act="catManage">${ic('box')}管理分类</button></div>
       <div class="setting-row"><div class="sr-group" style="flex:1"><b>商品默认单位</b><small>新建商品时基本单位默认填入的值（例如 PCS、件、套，留空默认为「个」）</small></div><div style="display:flex;gap:8px;align-items:center"><input class="select" id="sDefaultUnit" list="dlDefUnit" value="${esc(st.defaultUnit || '个')}" maxlength="20" style="width:120px"><datalist id="dlDefUnit">${(typeof units === 'function' ? units() : ['个']).map(u => `<option value="${esc(u)}">`).join('')}</datalist><button class="btn primary" data-act="saveDefaultUnit">保存</button></div></div>
@@ -19855,39 +19860,46 @@ function pageSettings() {
     </div></div>
     ${notifyCard(st)}
     ${shipOn() ? kdnCard(st.kdn || {}) : ''}
-    <div class="card" style="margin-top:16px"><div class="card-head"><h3>出入库审核与订单容差</h3></div><div class="card-body">
+    <div class="card" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>出入库审核与订单容差</h3></div><div class="card-body">
       <p class="sub-t" style="margin-bottom:10px">开启后，新开的单据先是「待审核」，由有「审核出入库单」权限的账号审核通过后才改库存；驳回的单据不影响库存，制单人可以修改后重新开单。已经开好的单据不受影响。</p>
       <div style="display:flex;flex-wrap:wrap;gap:6px 22px"><label class="chk"><input type="checkbox" id="apIn" ${(st.docApprove || {}).in ? 'checked' : ''}>入库单需要审核</label><label class="chk"><input type="checkbox" id="apOut" ${(st.docApprove || {}).out ? 'checked' : ''}>出库单需要审核</label><label class="chk"><input type="checkbox" id="apPurchase" ${(st.orderApprove && typeof st.orderApprove.purchase === 'boolean' ? st.orderApprove.purchase : true) ? 'checked' : ''}>采购单需要审核</label><label class="chk"><input type="checkbox" id="apSales" ${(st.orderApprove && typeof st.orderApprove.sales === 'boolean' ? st.orderApprove.sales : !!st.salesApproval) ? 'checked' : ''}>销售订单需要审核（审核后才可发货）</label></div>
       <div style="margin-top:14px;text-align:right"><button class="btn primary" data-act="saveApprove">${ic('check')}保存审核设置</button></div>
       <div class="setting-row" style="margin-top:14px;border-top:1px solid var(--border)"><div class="sr-group" style="flex:1"><b>出入库超量容差（%）、负库存与价格脱敏</b><small>采购分批入库 / 销售分批发货时允许超出订单数量的误差比例（0 表示不允许超量；开启「出入库单隐藏价格」后，非管理员在入库/出库单中只看数量、批次与库位，不暴露采购/销售价）</small>
         <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap"><input class="select" type="number" min="0" max="100" step="0.5" id="sOverTol" style="width:120px" value="${st.overTolerancePct ?? 0}"><span class="sub-t">%</span><label class="chk" style="margin-left:10px"><input type="checkbox" id="sAllowNeg" ${st.allowNegativeStock ? 'checked' : ''}>允许负库存出库（关闭发货库存校验）</label><label class="chk" style="margin-left:10px"><input type="checkbox" id="sHideDocPrice" ${st.hideStockDocPrice ? 'checked' : ''}>出入库单隐藏价格</label><label class="chk" style="margin-left:10px"><input type="checkbox" id="sAllowExpiredSale" ${st.allowExpiredBatchSale ? 'checked' : ''}>允许销售过期批次</label><label class="chk" style="margin-left:10px"><input type="checkbox" id="sProdMasterOnly" ${st.productMasterOnly ? 'checked' : ''}>纯商品数据库模式（建档不录期初库存，统一走入库管理）</label><button class="btn primary" data-act="saveOverTol">保存</button></div></div></div>
     </div></div>
-    <div class="card" style="margin-top:16px"><div class="card-head"><h3>成本核算</h3></div><div class="card-body">
+    <div class="card" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>成本核算</h3></div><div class="card-body">
       <p class="sub-t" style="margin-bottom:10px">移动加权平均：每次入库后按总结存重算平均成本，出库按当前平均成本结转。先进先出 FIFO：每次入库记一层成本，出库从最早入库的那层开始结转，更接近实际进货批次成本。</p>
       <label class="field" style="max-width:420px"><span>成本口径</span><select id="costMethod"><option value="avg" ${(st.costMethod || 'avg') !== 'fifo' ? 'selected' : ''}>移动加权平均（默认）</option><option value="fifo" ${st.costMethod === 'fifo' ? 'selected' : ''}>先进先出 FIFO</option></select></label>
       <div class="tip-line" style="margin-top:12px">切换为 FIFO 时，现有库存会按当前成本价生成期初成本层；历史单据和已结转成本不重算，只影响切换之后的出入库。</div>
       <div style="margin-top:14px;text-align:right"><button class="btn primary" data-act="saveCostMethod">${ic('check')}保存成本设置</button></div>
     </div></div>
-    <div class="card" style="margin-top:16px"><div class="card-head"><h3>功能激活</h3>${st.deviceCode ? `<span class="sub-t">设备码：<code>${esc(st.deviceCode)}</code></span>` : ''}</div><div class="card-body">
+    <div class="card" data-set-scope="instance" style="margin-top:16px"><div class="card-head"><h3>功能激活</h3>${st.deviceCode ? `<span class="sub-t">设备码：<code>${esc(st.deviceCode)}</code></span>` : ''}</div><div class="card-body">
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><span class="sub-t">已激活功能：</span>${(st.features || []).length ? st.features.map(f => { const fd = st.featureDetails && st.featureDetails[f]; const expTxt = fd && fd.expiresAt ? `（有效期至 ${fd.expiresAt.slice(0, 10)}）` : ''; return `<span class="badge green plain">${esc((FEAT_NAMES[f] || f) + expTxt)}</span>`; }).join('') : '<span class="sub-t">暂无</span>'}</div>
       <div style="display:flex;gap:8px;max-width:460px"><input class="select" style="flex:1" id="sRedeemCode" placeholder="输入激活码（XP-... 或 PT-...）" autocomplete="off"><button class="btn primary" data-act="redeemCode" id="sRedeemBtn">激活</button></div>
       <p class="sub-t" style="margin-top:8px">激活码一次有效并绑定本机，激活成功后可离线使用。收银台微信/支付宝直连收款提供 15 天免费试用，超期后需激活码激活（99 元/年）。</p>
     </div></div>
-    <div class="card" style="margin-top:16px"><div class="card-head"><h3>版本更新</h3></div><div class="card-body">
+    <div class="card" data-set-scope="instance" style="margin-top:16px"><div class="card-head"><h3>版本更新</h3></div><div class="card-body">
       <div class="setting-row"><div class="sr-group"><b>当前版本</b><small>v${esc(st.version || '-')} · ${esc(platLabel)}</small></div><button class="btn" data-act="updateCheck" id="updCheck">${ic('refresh')}检查更新</button></div>
       ${NATIVE ? `<div class="setting-row"><div class="sr-group"><b>安卓客户端</b><small>当前 v${esc(NATIVE.version ? NATIVE.version() : '')} · 下载后由系统确认安装</small></div><button class="btn" data-act="apkUpdate">${ic('download')}检查客户端更新</button></div>` : ''}
       <div id="updBox"><p class="sub-t">只检查版本、下载安装包，不会自动安装。下载前会再次向你确认，安装仍由你在应用中心或安装程序里完成。</p></div>
     </div></div>
-    <div class="card" style="margin-top:16px"><div class="card-head"><h3>网络与公网 IPv6 访问</h3></div><div class="card-body">
+    <div class="card" data-set-scope="instance" style="margin-top:16px"><div class="card-head"><h3>网络与公网 IPv6 访问</h3></div><div class="card-body">
       <p class="sub-t" style="margin-bottom:10px">默认仅监听 IPv4（0.0.0.0），满足局域网、本机与反向代理访问需求，默认关闭公网 IPv6 监听以降低服务直接暴露风险。如确有通过公网 IPv6 直连的业务需要，可在此手动开启。</p>
       <div id="netIpv6Box"><span class="sub-t">正在读取网络监听状态…</span></div>
     </div></div>
-    <div class="card" style="margin-top:16px"><div class="card-head"><h3>匿名使用统计</h3></div><div class="card-body">
+    <div class="card" data-set-scope="instance" style="margin-top:16px"><div class="card-head"><h3>匿名使用统计</h3></div><div class="card-body">
       <p class="sub-t" style="margin-bottom:10px">每天向 x.erp 作者的服务器报一次：随机生成的安装编号、软件版本号、系统类型（Windows / Linux），用来了解有多少人在用、该维护哪些版本。不包含公司名、账号、商品、单据等任何业务数据。统计服务不保存 IP 原文：只用它识别大致所在城市，并做不可逆加密后用来把同一网络下的多台设备合并计数。连不上外网时自动跳过，不影响使用。</p>
       <label class="chk"><input type="checkbox" id="statsOn" ${st.stats !== false ? 'checked' : ''}>参与匿名使用统计</label>
     </div></div>` : ''}`;
     if ($('#statsOn')) $('#statsOn').onchange = e => A.saveStats(e.target.checked);
     if ($('#netIpv6Box')) loadNetworkIpv6Setting();
+    $('#setBody')?.addEventListener('click', e => {
+      const btn = e.target.closest?.('[data-act^="save"], #fxSave, #fxReset');
+      if (!btn) return;
+      $$('#view .card').forEach(c => delete c.dataset.justSaved);
+      const card = btn.closest('.card');
+      if (card) card.dataset.justSaved = '1';
+    });
   } else if (ui.setTab === 'approval') {
     body.innerHTML = `${isAdmin() ? `<div class="card"><div class="card-head"><h3>采购单审核会签流程</h3><span class="sub-t">配置新建采购单的默认多级签字节点（单张采购单新建时仍可自由切换或调整）</span></div><div class="card-body" id="poFlowCardBody"><div class="empty">加载成员中…</div></div></div>` : ''}
     ${isAdmin() || can('exp.flow') ? `<div class="card" style="${isAdmin() ? 'margin-top:16px' : ''}"><div class="card-head"><h3>报销审批流程</h3><span class="sub-t">统一指定所有报销单由谁审批、固定抄送给谁</span></div><div class="card-body" id="expFlowCardBody"><div class="empty">加载成员中…</div></div></div>` : ''}`;
@@ -21150,6 +21162,7 @@ async function renderExpFlowEditor(box, { onSaved, saveBtn } = {}) {
     btn.disabled = true;
     try {
       await api('PUT', '/api/settings/expense-flow', { deptHeads: heads, finance: [...finSet], gm: [...gmSet], gmThreshold, modes, cc: [...ccSet], allowCustomCc });
+      const _efCard = box.closest?.('.card'); if (_efCard) _efCard.dataset.dirty = '';
       await reload(); toast('报销审批流程已保存');
       if (onSaved) onSaved();
     } catch (err) { toast(err.message, 'error'); }
@@ -21768,7 +21781,7 @@ function guardDirtySettings(proceed) {
 }
 function go(p) {
   const nextHash = '#/' + p;
-  if (location.hash === nextHash) { render(); return; }
+  if (location.hash === nextHash) { if (getDirtySettingsTitles().length) return; render(); return; }
   guardDirtySettings(() => { _lastSafeHash = nextHash; location.hash = nextHash; });
 }
 function applyTheme() {
@@ -21784,6 +21797,7 @@ function render() {
   if (sv && db.settings && db.settings.version) sv.textContent = 'v' + db.settings.version;
   charts.forEach(c => c.destroy()); charts = [];
   const p = current(), page = PAGES[p];
+  if (!_lastSafeHash) _lastSafeHash = location.hash || ('#/' + p);
   if (p !== lastPageId) { lastPageId = p; window.scrollTo(0, 0); }
   // 分组标题只在组内有可见菜单时显示；桌面端拆分常用核心 + 可折叠行业与扩展 + 本地视角预设
   const NAV_CORE_IDS = new Set(['dashboard','inventory','products','sales','purchase','customers','suppliers','finance','reports','settings','cloud','feedback']);
@@ -21805,20 +21819,24 @@ function render() {
     $('#nav').innerHTML = vis.map(n => n.group ? `<div class="nav-group">${n.group}</div>` : renderNavItem(n)).join('')
       + ((isAdmin() || can('dashboard')) ? `<div class="nav-group">移动版显示</div><div class="nav-item" data-act="mobHomeMode" data-id="${mobHomeMode() === 'grid' ? 'classic' : 'grid'}">${ic('chart')}<span class="nav-label">${mobHomeMode() === 'grid' ? '切换经典工作台' : '切换宫格首页'}</span></div>` : '');
   } else {
-    const presetKey = NAV_ROLE_PRESETS[prefs.navRolePreset] ? prefs.navRolePreset : 'all';
-    const presetIds = NAV_ROLE_PRESETS[presetKey].ids;
-    const visPages = NAV.filter(n => !n.group && visiblePage(n));
-    const coreSet = presetIds ? new Set(presetIds) : NAV_CORE_IDS;
-    const corePages = visPages.filter(n => coreSet.has(n.id));
-    const extPages = visPages.filter(n => !coreSet.has(n.id));
-    const extOpen = !!prefs.navExtOpen || extPages.some(n => n.id === p);
-    $('#nav').innerHTML = `<div class="nav-role-wrap"><select id="navRolePreset" aria-label="侧栏视角预设">${Object.entries(NAV_ROLE_PRESETS).map(([k, v]) => `<option value="${k}" ${k === presetKey ? 'selected' : ''}>${v.label}</option>`).join('')}</select></div>`
-      + (corePages.length ? `<div class="nav-group">常用核心</div>${corePages.map(renderNavItem).join('')}` : '')
-      + (extPages.length ? `<details class="nav-ext-fold" id="navExtFold" ${extOpen ? 'open' : ''}><summary><span>行业与扩展 (${extPages.length})</span><span>▾</span></summary>${extPages.map(renderNavItem).join('')}</details>` : '');
-    const rp = $('#navRolePreset');
-    if (rp) rp.onchange = e => { prefs.navRolePreset = e.target.value; LS.set('prefs', prefs); render(); };
-    const ef = $('#navExtFold');
-    if (ef) ef.addEventListener('toggle', () => { prefs.navExtOpen = ef.open; LS.set('prefs', prefs); });
+    const drawDesktopNav = () => {
+      const presetKey = NAV_ROLE_PRESETS[prefs.navRolePreset] ? prefs.navRolePreset : 'all';
+      const presetIds = NAV_ROLE_PRESETS[presetKey].ids;
+      const visPages = NAV.filter(n => !n.group && visiblePage(n));
+      const coreSet = presetIds ? new Set(presetIds) : NAV_CORE_IDS;
+      const corePages = visPages.filter(n => coreSet.has(n.id));
+      const extPages = visPages.filter(n => !coreSet.has(n.id));
+      const extOpen = !!prefs.navExtOpen || extPages.some(n => n.id === p);
+      $('#nav').innerHTML = `<div class="nav-role-wrap"><select id="navRolePreset" aria-label="侧栏视角预设">${Object.entries(NAV_ROLE_PRESETS).map(([k, v]) => `<option value="${k}" ${k === presetKey ? 'selected' : ''}>${v.label}</option>`).join('')}</select></div>`
+        + (corePages.length ? `<div class="nav-group">常用核心</div>${corePages.map(renderNavItem).join('')}` : '')
+        + (extPages.length ? `<details class="nav-ext-fold" id="navExtFold" ${extOpen ? 'open' : ''}><summary title="行业与扩展"><span>行业与扩展 (${extPages.length})</span><span class="nav-ext-ic">▾</span></summary>${extPages.map(renderNavItem).join('')}</details>` : '');
+      const rp = $('#navRolePreset');
+      if (rp) rp.onchange = e => { prefs.navRolePreset = e.target.value; LS.set('prefs', prefs); drawDesktopNav(); globalThis.XerpI18n?.translateRoot?.($('#nav')); };
+      const ef = $('#navExtFold');
+      const efSum = ef?.querySelector('summary');
+      if (efSum) efSum.addEventListener('click', () => { setTimeout(() => { prefs.navExtOpen = !!ef.open; LS.set('prefs', prefs); }, 0); });
+    };
+    drawDesktopNav();
   }
   $('#crumb').innerHTML = `${page.label}<small>${esc(db.settings.company)}</small>`;
   $('#userName').textContent = ME.name; $('#avatar').textContent = ME.name.slice(0, 1);
@@ -22648,6 +22666,14 @@ function uxRenderHelpers(){
     }
     if(current()==='products'&&can('prod.edit'))uxArchiveButtons('products');
     if(current()==='settings'&&ui.setTab==='general')uxSettingsSections();
+    if(current()==='settings'&&(ui.setTab==='approval'||ui.setTab==='print')){
+      $$('#setBody .card').forEach(card=>{
+        const mark=()=>{card.dataset.dirty='1';};
+        card.addEventListener('input',e=>{if(e.target.type==='search'||e.target.id==='ptPreviewPaper')return;mark();});
+        card.addEventListener('change',e=>{if(e.target.type==='search'||e.target.id==='ptPreviewPaper')return;mark();});
+        // Dirty flag is cleared only on resolved save success (never blindly after a click timeout).
+      });
+    }
     if(current()==='purchaseRequests')uxRequestListFilters();
     if(['sales','purchase'].includes(current()))uxOrderTermColumns(current());
     if (typeof uxEnhanceMobileToolbars === 'function') uxEnhanceMobileToolbars();
@@ -22673,14 +22699,27 @@ function uxRenderHelpers(){
     const bar=$('.topbar')||$('#conn')?.parentElement;if(bar){const tools=document.createElement('span');tools.className='ops';tools.id='uxHelpTools';tools.innerHTML='<button class="btn sm" id="uxSearchButton">搜索</button><button class="btn sm" id="uxNotices">提示记录</button><button class="btn sm" id="uxKeyboard">快捷键</button>';bar.append(tools);$('#uxSearchButton').onclick=()=>uxSearchPrompt();$('#uxNotices').onclick=()=>uxOverlay('最近提示',uxNoticeHistory.map(x=>'<p>'+esc(x.at)+' '+esc(x.message)+'</p>').join('')||'<p>没有提示</p>');$('#uxKeyboard').onclick=()=>uxOverlay('快捷键','<p>Ctrl / Cmd + S：保存当前表单</p><p>Ctrl / Cmd + Shift + Enter：保存并打印</p><p>Alt + N：新建当前业务单据</p><p>Ctrl / Cmd + K：全局搜索</p><p>Esc：关闭当前弹窗（未保存会提示）</p>');}
   }
 }
+if (typeof window !== 'undefined' && !window._xerpMobTbResizeBound) { window._xerpMobTbResizeBound = true; let _mobTbRz = null; window.addEventListener('resize', () => { clearTimeout(_mobTbRz); _mobTbRz = setTimeout(() => { if (typeof uxEnhanceMobileToolbars === 'function') uxEnhanceMobileToolbars(); }, 120); }); }
 function uxEnhanceMobileToolbars(){
   if (typeof window === 'undefined') return;
-  const isMob = window.innerWidth <= 560 || document.documentElement.classList.contains('mobile');
-  if (!isMob) return;
+  const isMob = window.innerWidth <= 560;
+  if (!isMob) {
+    document.querySelectorAll('#view .toolbar .tb-left[data-mob-drawer="1"]').forEach(left => {
+      const grid = left.querySelector('.mob-filter-grid');
+      if (grid) [...grid.children].forEach(el => left.append(el));
+      left.querySelector('.mob-filter-btn')?.remove();
+      left.querySelector('.mob-filter-drawer')?.remove();
+      left.classList.remove('has-mob-drawer');
+      delete left.dataset.mobDrawer;
+    });
+    return;
+  }
   document.querySelectorAll('#view .toolbar').forEach(tb => {
     const left = tb.querySelector('.tb-left');
     if (!left || left.dataset.mobDrawer === '1') return;
-    const extras = [...left.children].filter(el => !el.classList.contains('search') && !el.matches('[data-act="scanDoc"]'));
+    // Only collapse declared list filter controls (never required period bars like pageSummary #ssFrom/#ssTo)
+    if (!left.querySelector('[data-filter],[data-ux-date],.ux-date-lbl,.ux-date-preset')) return;
+    const extras = [...left.children].filter(el => !el.classList.contains('search') && !el.matches('[data-act="scanDoc"]') && (el.matches('select,input,.ux-date-lbl,.ux-date-preset') || el.querySelector?.('[data-filter],[data-ux-date]')));
     if (!extras.length) return;
     left.dataset.mobDrawer = '1';
     left.classList.add('has-mob-drawer');
@@ -22723,11 +22762,48 @@ function uxEnhanceMobileToolbars(){
   });
 }
 function uxSearchPrompt(){formModal({title:'全局搜索',fields:[{n:'q',l:'单号／商品／往来单位／合同／采购申请',req:1}],onSubmit:v=>globalSearch(v.q)});}
+function captureDirtySettingsSnapshot(savedPath) {
+  const skipLocal = /\/api\/prefs/.test(String(savedPath || ''));
+  const snap = [];
+  $$('#view .card[data-dirty="1"]').forEach(card => {
+    const scope = card.dataset?.setScope || '';
+    const title = card.querySelector('h3')?.textContent?.trim() || '';
+    if (skipLocal && scope === 'local') return;
+    if (/\/api\/settings/.test(String(savedPath || '')) && (scope === 'company' || scope === 'instance')) {
+      // Only skip the single card whose button was last clicked
+      if (card.dataset.justSaved === '1') return;
+    }
+    const fields = [...card.querySelectorAll('input,select,textarea')].filter(x => x.id).map(x => ({ id: x.id, type: x.type, val: x.type === 'checkbox' ? x.checked : x.value }));
+    if (fields.length) snap.push({ title, fields });
+  });
+  return snap.length ? snap : null;
+}
+function restoreDirtySettingsSnapshot(snap) {
+  if (!snap || !snap.length) return;
+  snap.forEach(({ title, fields }) => {
+    const card = [...$$('#view .card')].find(c => c.querySelector('h3')?.textContent?.trim() === title);
+    if (!card) return;
+    const det = card.querySelector('details'); if (det) det.open = true;
+    fields.forEach(f => {
+      const el = document.getElementById(f.id);
+      if (!el) return;
+      if (f.type === 'checkbox') el.checked = !!f.val;
+      else el.value = f.val;
+    });
+    card.dataset.dirty = '1';
+    card.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
 function uxSettingsSections(){
   const cards=[...$$('#view .card')],nav=document.createElement('div');nav.className='ux-settings-nav';nav.innerHTML='<b>设置导航</b> <input type="search" id="uxSettingsSearch" class="select" placeholder="搜索设置项…" style="max-width:190px;height:30px"> <span id="uxSettingsDirty">均已保存</span>';
-  const scopeOf = t => /界面偏好|我的账户/.test(t) ? ['仅本机', 'local'] : /公司|开票|签章|前缀/.test(t) ? ['当前公司', 'company'] : ['全局账套', 'global'];
+  const scopeMeta = {
+    account: ['当前账号', 'local'],
+    local: ['仅本机', 'local'],
+    company: ['当前公司账套', 'company'],
+    instance: ['本机服务实例', 'global']
+  };
   const entries = [];
-  cards.forEach((card,k)=>{const title=card.querySelector('h3')?.textContent;if(!title)return;const body=card.querySelector('.card-body');if(!body)return;const details=document.createElement('details');details.open=k===0;const summary=document.createElement('summary');const [scLabel,scCls]=scopeOf(title);const renderSum=dirty=>{const base=title+(dirty?' · 未保存':'');summary.textContent=base;if(summary.dataset){summary.dataset.scope=scLabel;summary.innerHTML=`<span>${typeof esc==='function'?esc(base):base}</span><span class="set-scope-badge ${scCls}">${scLabel}</span>`;}};renderSum(false);details.append(summary);body.before(details);details.append(body);card.querySelector('.card-head').hidden=true;
+  cards.forEach((card,k)=>{const title=card.querySelector('h3')?.textContent;if(!title)return;const body=card.querySelector('.card-body');if(!body)return;const details=document.createElement('details');details.open=k===0;const summary=document.createElement('summary');const scKey=card.dataset?.setScope||'';const scInfo=scopeMeta[scKey]||null;const renderSum=dirty=>{const base=title+(dirty?' · 未保存':'');summary.textContent=base;if(summary.dataset){summary.dataset.scope=scInfo?scInfo[0]:'';summary.innerHTML=`<span>${typeof esc==='function'?esc(base):base}</span>`+(scInfo?`<span class="set-scope-badge ${scInfo[1]}">${scInfo[0]}</span>`:'');}};renderSum(false);details.append(summary);body.before(details);details.append(body);card.querySelector('.card-head').hidden=true;
     const button=document.createElement('button');button.className='btn sm';button.textContent=title;button.onclick=()=>{details.open=true;card.hidden=false;card.scrollIntoView({block:'start'});};nav.append(button);
     entries.push({card,details,title,body,button});
     const initial=()=>JSON.stringify([...card.querySelectorAll('input,select,textarea')].map(x=>[x.id,x.type==='checkbox'?x.checked:x.value]));const original=initial();const syncDirty=()=>{card.dataset.dirty=initial()===original?'':'1';renderSum(!!card.dataset.dirty);const n=[...$$('#view .card[data-dirty="1"]')].length;$('#uxSettingsDirty').textContent=n?n+' 组设置未保存':'均已保存';};card.addEventListener('input',syncDirty);card.addEventListener('change',syncDirty);
@@ -23026,7 +23102,7 @@ const A = {
   goFilter: v => { const [page, f, val] = split(v); const st = getState(page); st.f = {[f]:val}; st.q = ''; st.page = 1; $('#bellDrop').classList.remove('show'); closeModal(); go(page); },
   page: v => { const [k, n] = split(v); getState(k).page = +n; renderList(k); },
   sort: v => { const [k, i] = split(v), st = getState(k); st.sort = st.sort && st.sort.i === +i ? {i:+i, dir:-st.sort.dir} : {i:+i, dir:1}; renderList(k); },
-  tab: v => { const [k, t] = split(v); if (k === 'setTab' && ui[k] !== t) { guardDirtySettings(() => { ui[k] = t; render(); }); return; } ui[k] = t; render(); },
+  tab: v => { const [k, t] = split(v); if (ui[k] === t) return; if (k === 'setTab') { guardDirtySettings(() => { ui[k] = t; render(); }); return; } ui[k] = t; render(); },
   refreshOrderContract:id=>{const c=byId(db.contracts,id);confirmBox('刷新将替换合同草稿正文和来源快照，是否继续？',()=>mutate('POST',`/api/contracts/${id}/refresh-from-order`,{version:c.version,idempotencyKey:safeUUID()},'合同草稿已刷新'),{danger:false});},
   generateSalesContract,
   uxReplenishTransfer,
