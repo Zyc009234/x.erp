@@ -20047,10 +20047,25 @@ route('GET', '/api/public/repair/:token', ctx => {
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>维修进度查询 · ${escH(o.no)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;background:#f5f6f8;margin:0;padding:16px;color:#111}.card{max-width:520px;margin:0 auto;background:#fff;border-radius:14px;padding:18px;box-shadow:0 2px 12px rgba(0,0,0,.06)}h2{margin:0 0 6px;font-size:18px}.badge{display:inline-block;padding:2px 10px;border-radius:99px;background:#e8f0fe;color:#1a73e8;font-size:12px;font-weight:600}.row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #eee;font-size:14px}.tl{margin-top:14px;border-left:2px solid #1a73e8;padding-left:12px}.tl div{margin-bottom:10px;font-size:13px}.muted{color:#666;font-size:12px}</style></head><body><div class="card"><div class="muted">${escH(comp)} · 维修进度查询</div><h2>${escH(o.deviceName)} <span class="badge">${escH(o.status)}</span></h2><div class="row"><span>工单号</span><b>${escH(o.no)}</b></div><div class="row"><span>接单日期</span><span>${escH(o.date || '')}</span></div>${o.deviceModel ? `<div class="row"><span>型号</span><span>${escH(o.deviceModel)}</span></div>` : ''}<div class="row"><span>故障描述</span><span>${escH(o.faultDesc || '-')}</span></div>${o.diagnosis ? `<div class="row"><span>检测结论</span><span>${escH(o.diagnosis)}</span></div>` : ''}<div class="row"><span>费用合计</span><b>¥${(+o.totalAmount || 0).toFixed(2)}（已付 ¥${(+o.paid || 0).toFixed(2)}）</b></div>${(o.serviceItems && o.serviceItems.length) ? `<div style="margin-top:10px;font-size:13px"><b>维修收费项：</b>${o.serviceItems.map(i => `${escH(i.name)} ¥${(+i.amount || 0).toFixed(2)}${i.warranty ? `（${escH(i.warranty)}）` : ''}`).join('、')}</div>` : ''}<div class="tl">${(o.logs || []).slice().reverse().map(l => `<div><b>${escH(l.action)}</b> <span class="muted" data-iso="${escH(l.at || '')}">${escH(fmtRepairLocalTime(l.at))}</span>${l.note ? `<div class="muted">${escH(l.note)}</div>` : ''}</div>`).join('')}</div></div><script>document.querySelectorAll('[data-iso]').forEach(function(el){var v=el.getAttribute('data-iso');if(!v)return;var d=new Date(v);if(isNaN(d.getTime()))return;var p=function(n){return String(n).padStart(2,'0');};el.textContent=d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());});</script></body></html>`;
   return { [RAW]: { type: 'text/html; charset=utf-8', body: Buffer.from(html, 'utf8') } };
 }, { auth: false });
-function repairFinanceTotals(no) {
+function repairOrderCurrency(o) {
+  return FX.kind(fxSettings(), 'repair', o || {});
+}
+function repairMoneyText(amount, cur = 'CNY') {
+  const n = +amount || 0;
+  return cur === 'CNY' ? `¥${n.toFixed(2)}` : FX.format(n, cur);
+}
+function repairFinanceTotals(oOrNo, explicitCur) {
+  const isObj = oOrNo && typeof oOrNo === 'object';
+  const no = isObj ? oOrNo.no : oOrNo;
+  const orderCur = explicitCur || (isObj ? repairOrderCurrency(oOrNo) : 'CNY');
+  const toOrderCur = x => {
+    const fCur = FX.finance(fxSettings(), x);
+    const amt = +x.amount || 0;
+    return fCur === orderCur ? amt : fxConvert(amt, fCur, orderCur, x.exchangeRate || 0);
+  };
   const rows = list('finance').filter(x => x.ref === no);
-  const incomeTotal = round2(rows.filter(x => x.category === '维修收款' && x.type === 'income').reduce((s, x) => s + (+x.amount || 0), 0));
-  const refundTotal = round2(rows.filter(x => x.category === '维修退款' && x.type === 'expense').reduce((s, x) => s + (+x.amount || 0), 0));
+  const incomeTotal = round2(rows.filter(x => x.category === '维修收款' && x.type === 'income').reduce((s, x) => s + toOrderCur(x), 0));
+  const refundTotal = round2(rows.filter(x => x.category === '维修退款' && x.type === 'expense').reduce((s, x) => s + toOrderCur(x), 0));
   return { incomeTotal, refundTotal, netPaid: round2(incomeTotal - refundTotal) };
 }
 route('POST', '/api/repairs/:id/pay', ctx => tx(() => {
@@ -20063,12 +20078,12 @@ route('POST', '/api/repairs/:id/pay', ctx => tx(() => {
   const unpaid = round2(o.totalAmount - (o.paid || 0)), amount = round2(Number(b.amount));
   if (!(amount > 0) || amount > unpaid + 0.001) fail(`收款金额需在 0 ~ ${unpaid} 之间`);
   const acct = pickAccount(b);
-  const cur = o.currency || getMeta('settings', {}).currency?.sales || 'CNY';
+  const cur = repairOrderCurrency(o);
   o.paid = round2((o.paid || 0) + amount);
   put('finance', { id: uid(), date: isDate(b.date) ? b.date : today(), type: 'income', category: '维修收款', amount, currency: cur, account: acct.id, method: acct.kind, ref: o.no, storeId: o.storeId || o.wh || DEFAULT_WH, note: str(b.note, 200) || `维修工单 · ${o.deviceName}`, operator: ctx.user.name });
-  o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `收款 ¥${amount.toFixed(2)}`, note: acct.name }].slice(-40);
+  o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `收款 ${repairMoneyText(amount, cur)}`, note: acct.name }].slice(-40);
   o.version = (o.version || 0) + 1;
-  put('repairOrders', o); audit(ctx, '维修工单收款', `${o.no} ¥${amount.toFixed(2)}`); return maskRepair(ctx, o);
+  put('repairOrders', o); audit(ctx, '维修工单收款', `${o.no} ${repairMoneyText(amount, cur)}`); return maskRepair(ctx, o);
 }), { perm: repairPerm });
 route('POST', '/api/repairs/:id/refund', ctx => tx(() => {
   if (!ctx.perms.has('finance') && !ctx.perms.has('sales')) fail('退款需要财务或销售权限', 403);
@@ -20081,7 +20096,7 @@ route('POST', '/api/repairs/:id/refund', ctx => tx(() => {
   if (!(paid > 0)) fail('该维修工单暂无可退收款', 409);
   if (!(amount > 0) || amount > paid + 0.001) fail(`退款金额需在 0 ~ ${paid.toFixed(2)} 之间`);
   const acct = pickAccount(b);
-  const cur = o.currency || getMeta('settings', {}).currency?.sales || 'CNY';
+  const cur = repairOrderCurrency(o);
   const note = str(b.note, 200) || `维修工单退款 · ${o.deviceName}`;
   let returnNote = '';
   if (b.removePartIndex != null && b.removePartIndex !== '') {
@@ -20107,7 +20122,7 @@ route('POST', '/api/repairs/:id/refund', ctx => tx(() => {
     }
     o.partsTotal = round2(o.parts.reduce((s, i) => s + i.amount, 0));
     const nextTotal = round2((o.partsTotal || 0) + (o.serviceTotal || 0) + (o.laborFee || 0) + (o.otherFee || 0));
-    if (round2(paid - amount) > nextTotal + 0.001) fail(`退料后工单总额 ¥${nextTotal.toFixed(2)}，本次退款 ¥${amount.toFixed(2)} 不足以使已收款不高于总额（至少需退 ¥${round2(paid - nextTotal).toFixed(2)}）`, 409);
+    if (round2(paid - amount) > nextTotal + 0.001) fail(`退料后工单总额 ${repairMoneyText(nextTotal, cur)}，本次退款 ${repairMoneyText(amount, cur)} 不足以使已收款不高于总额（至少需退 ${repairMoneyText(round2(paid - nextTotal), cur)}）`, 409);
     o.totalAmount = nextTotal;
     o.commissionAmount = round2(nextTotal * (o.commissionPct || 0) / 100);
     returnNote = `，并退回配件「${pt.name}」×${pt.qty}`;
@@ -20115,10 +20130,10 @@ route('POST', '/api/repairs/:id/refund', ctx => tx(() => {
   o.paid = round2(paid - amount);
   const finRec = { id: uid(), date: isDate(b.date) ? b.date : today(), type: 'expense', category: '维修退款', amount, currency: cur, account: acct.id, method: acct.kind, ref: o.no, storeId: o.storeId || o.wh || DEFAULT_WH, note, operator: ctx.user.name };
   put('finance', finRec);
-  o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `退款 ¥${amount.toFixed(2)}${returnNote}`, note: `${acct.name}${b.note ? ' · ' + str(b.note, 80) : ''}` }].slice(-40);
+  o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `退款 ${repairMoneyText(amount, cur)}${returnNote}`, note: `${acct.name}${b.note ? ' · ' + str(b.note, 80) : ''}` }].slice(-40);
   o.version = (o.version || 0) + 1;
   put('repairOrders', o);
-  audit(ctx, '维修工单退款', `${o.no} ¥${amount.toFixed(2)}${returnNote}`);
+  audit(ctx, '维修工单退款', `${o.no} ${repairMoneyText(amount, cur)}${returnNote}`);
   return maskRepair(ctx, o);
 }), { perm: repairPerm });
 route('DELETE', '/api/repairs/:id/pays/:fid', ctx => tx(() => {
@@ -20132,33 +20147,36 @@ route('DELETE', '/api/repairs/:id/pays/:fid', ctx => tx(() => {
   const isIncome = f.category === '维修收款' && f.type === 'income';
   const isRefund = f.category === '维修退款' && f.type === 'expense';
   if (f.ref !== o.no || (!isIncome && !isRefund)) fail('该流水不是本工单的维修收退款记录', 400);
+  const cur = repairOrderCurrency(o);
+  const fCur = FX.finance(fxSettings(), f);
+  if (fCur !== cur) fail(`该流水币种（${fCur}）与维修工单原币（${cur}）不一致，请先在财务流水中核对`, 409);
   const amt = round2(+(f.amount || 0));
   const curPaid = round2(+(o.paid || 0));
-  const { incomeTotal, refundTotal } = repairFinanceTotals(o.no);
+  const { incomeTotal, refundTotal } = repairFinanceTotals(o, cur);
   const reason = str(b.reason, 80) || '财务更正';
   if (isIncome) {
     if (amt > curPaid + 0.001 || round2(incomeTotal - amt) < refundTotal - 0.001) {
-      fail(`该工单已发生维修退款 ¥${refundTotal.toFixed(2)}（当前净收 ¥${curPaid.toFixed(2)}），不能直接撤销 ¥${amt.toFixed(2)} 收款；请先冲销关联维修退款记录后再撤销收款`, 409);
+      fail(`该工单已发生维修退款 ${repairMoneyText(refundTotal, cur)}（当前净收 ${repairMoneyText(curPaid, cur)}），不能直接撤销 ${repairMoneyText(amt, cur)} 收款；请先冲销关联维修退款记录后再撤销收款`, 409);
     }
     o.paid = round2(curPaid - amt);
     del('finance', f.id);
-    o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `撤销收款 ¥${amt.toFixed(2)}`, note: `${f.date || ''} · ${reason}` }].slice(-40);
+    o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `撤销收款 ${repairMoneyText(amt, cur)}`, note: `${f.date || ''} · ${reason}` }].slice(-40);
     o.version = (o.version || 0) + 1;
     put('repairOrders', o);
-    audit(ctx, '撤销维修收款', `${o.no} ¥${amt.toFixed(2)} (原流水 ${f.id})`);
+    audit(ctx, '撤销维修收款', `${o.no} ${repairMoneyText(amt, cur)} (原流水 ${f.id})`);
     return maskRepair(ctx, o);
   }
   const nextPaid = round2(curPaid + amt);
   const maxAllowed = round2(+(o.totalAmount || 0));
   if (nextPaid > maxAllowed + 0.001) {
-    fail(`冲销该笔退款 ¥${amt.toFixed(2)} 后已收款（¥${nextPaid.toFixed(2)}）将超过当前工单应收总额（¥${maxAllowed.toFixed(2)}，可能已退料减费），请先核对工单明细`, 409);
+    fail(`冲销该笔退款 ${repairMoneyText(amt, cur)} 后已收款（${repairMoneyText(nextPaid, cur)}）将超过当前工单应收总额（${repairMoneyText(maxAllowed, cur)}，可能已退料减费），请先核对工单明细`, 409);
   }
   o.paid = nextPaid;
   del('finance', f.id);
-  o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `冲销退款 ¥${amt.toFixed(2)}`, note: `${f.date || ''} · ${reason}` }].slice(-40);
+  o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: `冲销退款 ${repairMoneyText(amt, cur)}`, note: `${f.date || ''} · ${reason}` }].slice(-40);
   o.version = (o.version || 0) + 1;
   put('repairOrders', o);
-  audit(ctx, '冲销维修退款', `${o.no} ¥${amt.toFixed(2)} (原流水 ${f.id})`);
+  audit(ctx, '冲销维修退款', `${o.no} ${repairMoneyText(amt, cur)} (原流水 ${f.id})`);
   return maskRepair(ctx, o);
 }), { perm: repairPerm });
 route('POST', '/api/repairs/:id/void', ctx => tx(() => {

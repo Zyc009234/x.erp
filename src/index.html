@@ -2049,7 +2049,8 @@ function syncScanFab() {
 }
 function openModal(html, size = '') {
   closeSearchCombo();
-  const m = $('#modal'); const revision=Symbol(); m._dirtyRevision=revision; m._dirtyBase = null; m.style.width = ''; m.style.height = ''; m.className = 'modal ' + size; m.innerHTML = html; $('#mask').classList.add('show');
+  const m = $('#modal'); if (typeof m._onClose === 'function') { const fn = m._onClose; m._onClose = null; try { fn(); } catch {} }
+  const revision=Symbol(); m._dirtyRevision=revision; m._dirtyBase = null; m.style.width = ''; m.style.height = ''; m.className = 'modal ' + size; m.innerHTML = html; $('#mask').classList.add('show');
   document.body?.classList?.add('mob-modal-open');
   queueMicrotask(() => { if(m._dirtyRevision===revision)m._dirtyBase=modalFormState(m); });
   syncScanFab();
@@ -2067,7 +2068,7 @@ function closeModal() {
   if (typeof _activeInvScanReq !== 'undefined' && _activeInvScanReq && typeof _cancelPendingScan === 'function') {
     _cancelPendingScan(String(_activeInvScanReq.id));
   }
-  closePicker(); $('#mask').classList.remove('show'); const m = $('#modal'); m.style.width = ''; m.style.height = ''; m.innerHTML = '';
+  closePicker(); $('#mask').classList.remove('show'); const m = $('#modal'); if (typeof m._onClose === 'function') { const fn = m._onClose; m._onClose = null; try { fn(); } catch {} } m.style.width = ''; m.style.height = ''; m.innerHTML = '';
   document.body?.classList?.remove('mob-modal-open');
   syncScanFab();
 }
@@ -7057,7 +7058,7 @@ function statementPayMeta(kind, o) {
     const label = state === 'paid' ? '已收款' : state === 'partial' ? '部分收款' : '未收款';
     const finDates = (db.finance || []).filter(f => f.ref === o.no && (f.category === '维修收款' || f.category === '维修退款')).map(f => String(f.date || '').slice(0, 10));
     const paidDate = paid > 0.001 ? maxDate(finDates) : '';
-    return { state, label, total, paid, unpaid, paidDate, currency: 'CNY' };
+    return { state, label, total, paid, unpaid, paidDate, currency: o.currency || 'CNY' };
   }
   if (kind === 'grain') {
     const total = +(o.docTotal != null ? +o.docTotal : (+o.amount || 0)).toFixed(2);
@@ -7070,7 +7071,7 @@ function statementPayMeta(kind, o) {
       : (state === 'paid' ? '已收款' : state === 'partial' ? '部分收款' : '未收款');
     const finDates = (db.finance || []).filter(f => f.ref === o.no).map(f => String(f.date || '').slice(0, 10));
     const paidDate = paid > 0.001 ? (String(o.paidDate || '').slice(0, 10) || maxDate(finDates)) : '';
-    return { state, label, total, paid, unpaid, paidDate, currency: 'CNY' };
+    return { state, label, total, paid, unpaid, paidDate, currency: o.currency || 'CNY' };
   }
   return null;
 }
@@ -17742,7 +17743,8 @@ function repairView(id) {
   const partsHtml = (o.parts || []).length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>配件商品</th><th style="width:64px">单位</th><th class="num">数量</th><th class="num">单价</th><th class="num">小计</th><th>保修期</th>${editable ? '<th style="width:140px">操作</th>' : ''}</tr></thead><tbody>${o.parts.map((i, idx) => `<tr><td>${esc(i.name || (byId(db.products, i.productId) || {}).name || i.productId)}</td><td>${esc(i.unit || '-')}</td><td class="num">${i.uqty ?? i.qty}</td><td class="num">${money(i.price || 0)}</td><td class="num">${money(i.amount || 0)}</td><td>${esc(i.warranty || '-')}</td>${editable ? `<td><div class="ops"><button type="button" class="tbtn" data-rp-pe="${idx}">改价/保修</button><button type="button" class="tbtn danger-text" data-rp-pd="${idx}">删除退料</button></div></td>` : ''}</tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂未领用配件</div>';
   const logsHtml = (o.logs || []).length ? `<div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">${[...o.logs].reverse().map(l => `<div style="font-size:12px;padding:6px 8px;border-radius:6px;background:var(--panel2)"><b>${esc(l.action)}</b> · ${esc(l.by)} <span class="sub-t">${esc(fmtRepairTime(l.at))}</span>${l.note ? `<div class="sub-t">${esc(l.note)}</div>` : ''}</div>`).join('')}</div>` : '';
   const payLogs = (db.finance || []).filter(f => f.ref === o.no && ['维修收款', '维修退款'].includes(f.category));
-  const payLogsHtml = payLogs.length ? `<div class="line-head" style="margin-top:12px"><b>收款 / 退款记录</b></div><div class="table-wrap"><table class="tbl compact"><thead><tr><th>日期</th><th>类型</th><th>账户</th><th class="num">金额</th><th>备注</th><th>经办人</th>${(isAdmin() || can('finance')) && o.status !== '已作废' ? '<th>操作</th>' : ''}</tr></thead><tbody>${payLogs.map(f => `<tr><td>${esc(f.date || '')}</td><td><span class="badge ${f.category === '维修退款' ? 'orange' : 'green'} plain">${esc(f.category)}</span></td><td>${esc(acctName(f))}</td><td class="num ${f.category === '维修退款' ? 'neg' : 'pos'}">${f.category === '维修退款' ? '-' : '+'}${money(f.amount || 0)}</td><td>${esc(f.note || '-')}</td><td>${esc(f.operator || '-')}</td>${(isAdmin() || can('finance')) && o.status !== '已作废' ? `<td>${f.category === '维修收款' ? `<button type="button" class="tbtn danger-text" data-rp-pay-del="${esc(f.id)}">撤销收款</button>` : `<button type="button" class="tbtn danger-text" data-rp-refund-del="${esc(f.id)}">冲销退款</button>`}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : '';
+  const rCur = o.currency || 'CNY';
+  const payLogsHtml = payLogs.length ? `<div class="line-head" style="margin-top:12px"><b>收款 / 退款记录</b></div><div class="table-wrap"><table class="tbl compact"><thead><tr><th>日期</th><th>类型</th><th>账户</th><th class="num">金额</th><th>备注</th><th>经办人</th>${(isAdmin() || can('finance')) && o.status !== '已作废' ? '<th>操作</th>' : ''}</tr></thead><tbody>${payLogs.map(f => `<tr><td>${esc(f.date || '')}</td><td><span class="badge ${f.category === '维修退款' ? 'orange' : 'green'} plain">${esc(f.category)}</span></td><td>${esc(acctName(f))}</td><td class="num ${f.category === '维修退款' ? 'neg' : 'pos'}">${f.category === '维修退款' ? '-' : '+'}${money(f.amount || 0, financeCurrency(f))}</td><td>${esc(f.note || '-')}</td><td>${esc(f.operator || '-')}</td>${(isAdmin() || can('finance')) && o.status !== '已作废' ? `<td>${f.category === '维修收款' ? `<button type="button" class="tbtn danger-text" data-rp-pay-del="${esc(f.id)}">撤销收款</button>` : `<button type="button" class="tbtn danger-text" data-rp-refund-del="${esc(f.id)}">冲销退款</button>`}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : '';
   const approvePayload = () => approvedEditReason ? { approvedEdit: true, approveReason: approvedEditReason } : {};
   openModal(`${modalHead('维修工单 · ' + esc(o.no) + ' ' + repairBadge(o.status))}
   <div class="m-body">
@@ -17751,7 +17753,7 @@ function repairView(id) {
       <div><span class="sub-t">客户 / 电话：</span><b>${esc(o.customerName || '-')}</b> ${esc(o.phone || '')}</div>
       <div><span class="sub-t">维修设备：</span><b>${esc(o.deviceName)}</b> ${esc(o.deviceModel || '')}${o.serialNo ? ` · SN:${esc(o.serialNo)}` : ''}</div>
       <div><span class="sub-t">登记日期 / 维修员：</span>${esc(o.date || '')} · ${esc(o.technician || '-')}</div>
-      <div><span class="sub-t">费用合计 / 已收：</span><b>${money(o.totalAmount || 0)}</b>（配 ${money(o.partsTotal || 0)} + 项 ${money(o.serviceTotal || 0)}${o.laborFee ? ' + 工 ' + money(o.laborFee) : ''}${o.otherFee ? ' + 杂 ' + money(o.otherFee) : ''}） / <span class="pos">${money(o.paid || 0)}</span></div>
+      <div><span class="sub-t">费用合计 / 已收：</span><b>${money(o.totalAmount || 0, rCur)}</b>（配 ${money(o.partsTotal || 0, rCur)} + 项 ${money(o.serviceTotal || 0, rCur)}${o.laborFee ? ' + 工 ' + money(o.laborFee, rCur) : ''}${o.otherFee ? ' + 杂 ' + money(o.otherFee, rCur) : ''}） / <span class="pos">${money(o.paid || 0, rCur)}</span></div>
       <div class="span2"><span class="sub-t">故障现象：</span>${esc(o.faultDesc || '-')}</div>
       <div class="span2"><span class="sub-t">检测诊断：</span>${esc(o.diagnosis || '-')}</div>
     </div>
@@ -17960,14 +17962,14 @@ function repairView(id) {
   if ($('#rpPayBtn')) $('#rpPayBtn').onclick = () => formModal({
     title: '维修工单收款 · ' + esc(o.no),
     data: { amount: unpaid, date: today(), account: acctDefault() },
-    fields: [{ n: 'amount', l: `收款金额（待收 ${money(unpaid)}）`, type: 'number', req: 1 }, { n: 'date', l: '日期', type: 'date', req: 1 }, { n: 'account', l: '资金账户', type: 'select', opts: acctOpts() }, { n: 'note', l: '备注' }],
+    fields: [{ n: 'amount', l: `收款金额（待收 ${money(unpaid, rCur)}）`, type: 'number', req: 1 }, { n: 'date', l: '日期', type: 'date', req: 1 }, { n: 'account', l: '资金账户', type: 'select', opts: acctOpts() }, { n: 'note', l: '备注' }],
     okText: '确认收款',
     onSubmit: v => mutate('POST', `/api/repairs/${o.id}/pay`, v, '维修收款已入账').then(r => { if (r) repairView(o.id); })
   });
   if ($('#rpRefundBtn')) $('#rpRefundBtn').onclick = () => formModal({
     title: '维修工单退款 · ' + esc(o.no),
     data: { amount: +(+o.paid || 0).toFixed(2), date: today(), account: acctDefault(), note: '' },
-    fields: [{ n: 'amount', l: `退款金额（最多可退 ${money(o.paid || 0)}）`, type: 'number', req: 1 }, { n: 'date', l: '退款日期', type: 'date', req: 1 }, { n: 'account', l: '退款账户', type: 'select', opts: acctOpts() }, { n: 'note', l: '退款原因 / 备注' }],
+    fields: [{ n: 'amount', l: `退款金额（最多可退 ${money(o.paid || 0, rCur)}）`, type: 'number', req: 1 }, { n: 'date', l: '退款日期', type: 'date', req: 1 }, { n: 'account', l: '退款账户', type: 'select', opts: acctOpts() }, { n: 'note', l: '退款原因 / 备注' }],
     okText: '确认退款',
     onSubmit: v => mutate('POST', `/api/repairs/${o.id}/refund`, { ...v, version: o.version || 0 }, '维修退款已入账').then(r => { if (r) repairView(o.id, approvedEditReason); })
   });
@@ -18088,7 +18090,7 @@ function pageRepairs() {
       { t: '客户', r: r => `<b>${esc(r.customerName || '-')}</b><div class="sub-t">${esc(r.phone || '')}</div>` },
       { t: '维修设备 / 故障', r: r => `<b>${esc(r.deviceName)}</b>${r.deviceModel ? ' · ' + esc(r.deviceModel) : ''}${r.serialNo ? `<div class="sub-t">SN: ${esc(r.serialNo)}</div>` : ''}<div class="sub-t">${esc(r.faultDesc || '')}</div>` },
       { t: '维修员', r: r => esc(r.technician || '-') },
-      { t: '费用 / 已收', cls: 'num', r: r => `<b>${money(r.totalAmount || 0)}</b><div class="sub-t pos">已收 ${money(r.paid || 0)}</div>`, s: r => r.totalAmount || 0 },
+      { t: '费用 / 已收', cls: 'num', r: r => `<b>${money(r.totalAmount || 0, r.currency || 'CNY')}</b><div class="sub-t pos">已收 ${money(r.paid || 0, r.currency || 'CNY')}</div>`, s: r => r.totalAmount || 0 },
       { t: '状态', r: r => repairBadge(r.status), s: r => REPAIR_STATUS_ORDER[r.status] ?? 2 },
       { t: '操作', r: r => `<div class="ops">${tbtn('流转/详情', 'repairView', r.id, 'primary')}</div>` }
     ]
@@ -18110,28 +18112,44 @@ function pageRepairs() {
 async function previewRepairIntakePhotos(ik) {
   const photos = (ik && ik.photos) || [];
   if (!photos.length) return toast('暂无附图', 'info');
+  const reqSeq = typeof _sessionSeq === 'number' ? _sessionSeq : 0;
+  const reqTok = LS.get('token') || '';
+  const reqCo = typeof _curSessionCo === 'function' ? _curSessionCo() : '';
+  const isStale = () => (typeof _isStaleSession === 'function' ? _isStaleSession(reqSeq, reqTok, reqCo) : (reqTok !== (LS.get('token') || '')));
   const urls = [];
+  const revokeAll = () => {
+    while (urls.length) {
+      const u = urls.pop();
+      try { URL.revokeObjectURL(u); } catch {}
+    }
+  };
   try {
     const cards = [];
+    const reqHeaders = { Authorization: 'Bearer ' + reqTok };
+    if (reqCo) reqHeaders['X-Xerp-Company'] = encodeURIComponent(reqCo);
     for (let i = 0; i < photos.length; i++) {
       const ph = photos[i];
       const r = await fetch(`/api/repair-intakes/${encodeURIComponent(ik.id)}/photos/${encodeURIComponent(ph.id)}`, {
-        headers: { Authorization: 'Bearer ' + (LS.get('token') || '') },
+        headers: reqHeaders,
       });
+      if (isStale()) { revokeAll(); return; }
       if (!r.ok) {
         cards.push(`<div class="sub-t">照片 ${i + 1}（${esc(ph.name || ph.id)}）已清理或无权查看</div>`);
         continue;
       }
       const blob = await r.blob();
+      if (isStale()) { revokeAll(); return; }
       const objUrl = URL.createObjectURL(blob);
       urls.push(objUrl);
       cards.push(`<div style="border:1px solid var(--border);border-radius:10px;padding:8px;text-align:center"><img src="${objUrl}" alt="${esc(ph.name || '报修照片')}" style="max-width:100%;max-height:360px;object-fit:contain;border-radius:6px"><div class="sub-t" style="margin-top:4px">${esc(ph.name || ('报修照片-' + (i + 1)))}</div></div>`);
     }
+    if (isStale()) { revokeAll(); return; }
     openModal(`${modalHead('待受理报修附图 · ' + esc(ik.no))}<div class="m-body" style="display:flex;flex-direction:column;gap:10px">${cards.join('')}</div><div class="m-foot"><button class="btn primary" id="riPhClose">关闭</button></div>`, 'lg');
-    if ($('#riPhClose')) $('#riPhClose').onclick = () => { urls.forEach(u => URL.revokeObjectURL(u)); closeModal(); };
+    if ($('#modal')) $('#modal')._onClose = revokeAll;
+    if ($('#riPhClose')) $('#riPhClose').onclick = () => closeModal();
   } catch (e) {
-    urls.forEach(u => URL.revokeObjectURL(u));
-    toast('加载报修照片失败：' + (e?.message || '网络错误'), 'error');
+    revokeAll();
+    if (!isStale()) toast('加载报修照片失败：' + (e?.message || '网络错误'), 'error');
   }
 }
 async function repairIntakeEntriesModal() {

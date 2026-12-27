@@ -135,7 +135,7 @@ export class XerpHarmonyBridge {
     if (!this.assertTrusted()) return;
     const res = this.coordinator.cancelScan(reqId);
     if (res.canceledInventorySession) {
-      this.notifyInventoryScanEnd(res.canceledInventorySession);
+      this.notifyInventoryScanEnd(res.canceledInventorySession, res.canceledInventoryGen);
     }
   }
 
@@ -244,6 +244,9 @@ export class XerpHarmonyBridge {
     if (!this.assertTrusted()) return;
     const active = this.coordinator.beginInventoryScan(session, warehouse, this.cb.getServerUrl());
     if (!active) return;
+    if (!this.coordinator.claimInventoryRoutePush(active.session, active.gen)) {
+      return;
+    }
     router.pushUrl({
       url: 'pages/InventoryScanPage',
       params: {
@@ -253,7 +256,7 @@ export class XerpHarmonyBridge {
       }
     }).catch(() => {
       this.coordinator.endInventoryScan(active.session);
-      this.notifyInventoryScanEnd(active.session);
+      this.notifyInventoryScanEnd(active.session, active.gen);
       this.toast('无法打开连续扫码盘点页，请重试');
     });
   }
@@ -264,7 +267,10 @@ export class XerpHarmonyBridge {
     );
   }
 
-  notifyInventoryScanEnd(session: string): void {
+  notifyInventoryScanEnd(session: string, gen: number = 0): void {
+    if (gen > 0 && !this.coordinator.claimInventoryEndNotify(session, gen)) {
+      return;
+    }
     this.cb.evalJs(`window.__xerpInventoryScanEnd&&window.__xerpInventoryScanEnd(${JSON.stringify(session)})`);
   }
 

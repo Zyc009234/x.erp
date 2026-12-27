@@ -99,6 +99,7 @@ export interface ActiveInventorySession {
   surfaceId: string;
   cameraStarted: boolean;
   tornDown: boolean;
+  routePushed: boolean;
 }
 
 export type LegacyProbeOutcome =
@@ -258,6 +259,7 @@ export class ScanSessionCoordinator {
   private activeInv: ActiveInventorySession | null = null;
   private activeServerOrigin: string = '';
   private invCancelListeners: Map<string, (reason: string) => void> = new Map();
+  private invEndNotified: Set<string> = new Set();
 
   public bindServerOrigin(serverUrl: string): void {
     const cfg = normalizeServerUrl(serverUrl);
@@ -368,12 +370,13 @@ export class ScanSessionCoordinator {
     };
   }
 
-  public cancelScan(reqId: string): { canceledInventorySession: string } {
+  public cancelScan(reqId: string): { canceledInventorySession: string; canceledInventoryGen: number } {
     const rid = String(reqId || '').trim();
     if (!rid) {
       const invSession = this.activeInv ? this.activeInv.session : '';
+      const invGen = this.activeInv ? this.activeInv.gen : 0;
       this.invalidateOnSessionChange();
-      return { canceledInventorySession: invSession };
+      return { canceledInventorySession: invSession, canceledInventoryGen: invGen };
     }
     if (this.activeItem && this.activeItem.reqId === rid) {
       this.activeItem.consumed = true;
@@ -386,15 +389,16 @@ export class ScanSessionCoordinator {
       this.gen++;
     }
     let canceledInventorySession = '';
+    let canceledInventoryGen = 0;
     if (this.activeInv && this.activeInv.session === rid) {
       canceledInventorySession = this.activeInv.session;
-      const prevGen = this.activeInv.gen;
+      canceledInventoryGen = this.activeInv.gen;
       this.activeInv.tornDown = true;
       this.activeInv = null;
       this.gen++;
-      this.fireInventoryCancel(canceledInventorySession, prevGen, 'canceled_by_web');
+      this.fireInventoryCancel(canceledInventorySession, canceledInventoryGen, 'canceled_by_web');
     }
-    return { canceledInventorySession };
+    return { canceledInventorySession, canceledInventoryGen };
   }
 
   public invalidateOnSessionChange(): void {
@@ -465,9 +469,32 @@ export class ScanSessionCoordinator {
       surfaceId: '',
       cameraStarted: false,
       tornDown: false,
+      routePushed: false,
     };
     this.activeInv = next;
     return next;
+  }
+
+  public claimInventoryRoutePush(session: string, gen: number): boolean {
+    const inv = this.activeInv;
+    if (!inv || inv.session !== session || inv.gen !== gen || inv.tornDown || inv.routePushed) {
+      return false;
+    }
+    inv.routePushed = true;
+    return true;
+  }
+
+  public claimInventoryEndNotify(session: string, gen: number): boolean {
+    const sid = String(session || '').trim();
+    if (!sid || !(gen > 0)) return false;
+    const key = this.invListenerKey(sid, gen);
+    if (this.invEndNotified.has(key)) return false;
+    if (this.invEndNotified.size >= 128) {
+      const oldest = this.invEndNotified.values().next().value;
+      if (oldest !== undefined) this.invEndNotified.delete(oldest);
+    }
+    this.invEndNotified.add(key);
+    return true;
   }
 
   public markInventoryPermission(session: string, gen: number, granted: boolean): { startNow: boolean; surfaceId: string } {

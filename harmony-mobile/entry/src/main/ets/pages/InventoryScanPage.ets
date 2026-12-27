@@ -154,9 +154,9 @@ struct InventoryScanPage {
       try { customScan.release(); } catch { /* ignore */ }
     }
     const bridge = HarmonyRuntimeHolder.activeBridge;
-    const claimed = bridge ? bridge.coordinator.claimInventoryTeardown(this.session, this.gen) : false;
-    if (bridge && claimed) {
-      bridge.notifyInventoryScanEnd(this.session);
+    if (bridge) {
+      bridge.coordinator.claimInventoryTeardown(this.session, this.gen);
+      bridge.notifyInventoryScanEnd(this.session, this.gen);
     }
     if (popRoute && this.pageActive) {
       this.pageActive = false;
