@@ -62,8 +62,8 @@ test('1/4 I10, 1/4 N04, 1/4 G05: order progress defaultHidden, landscape scoped 
   assert.doesNotMatch(landscapeBlock, /\.grid\.g4,\.grid\.g5/);
   assert.doesNotMatch(landscapeBlock, /\.ux-order-tools\{display:none/);
   assert.match(landscapeBlock, /\.ux-order-tools\{[^}]*flex-wrap:nowrap/);
-  assert.match(landscapeBlock, /#mobTopbar\{[^}]*height:34px/);
-  assert.match(landscapeBlock, /--mob-tabbar-h:42px/);
+  assert.match(landscapeBlock, /#mobTopbar\{[^}]*height:44px/);
+  assert.match(landscapeBlock, /--mob-tabbar-h:44px/);
   const kpiMatches = html.match(/ux-order-kpis/g) || [];
   assert.equal(kpiMatches.length, 3, 'ux-order-kpis only in CSS + pageOrders + pagePays');
 });

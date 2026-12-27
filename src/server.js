@@ -2045,7 +2045,11 @@ function createOrderFulfillment(ctx, kind, o, b) {
   }) : items;
   const party = (getParty(kind === 'sales' ? 'customers' : 'suppliers', o[kind === 'sales' ? 'customerId' : 'supplierId']) || {}).name || '';
   const extPolicy = kind === 'sales' ? openApi?.fulfillmentPolicy(o) : null;
-  return saveStockDoc({ ...ctx, body: { dir, type:kind === 'sales' ? '销售出库' : '采购入库', date:b.date || today(), wh:b.wh || o.demandWh || (extPolicy ? extPolicy.warehouseId : (o.ecommerceOrderId ? o.wh : undefined)), party,
+  const targetWh = activeWh(b.wh || o.demandWh || (extPolicy ? extPolicy.warehouseId : (o.ecommerceOrderId ? o.wh : undefined)));
+  assertStoreAllowed(ctx, o.storeId || o.wh, kind === 'sales' ? '销售单' : '采购单');
+  assertWhAllowed(ctx, targetWh, kind === 'sales' ? '销售出库' : '采购入库');
+  assertStoreAllowed(ctx, targetWh, kind === 'sales' ? '销售出库' : '采购入库');
+  return saveStockDoc({ ...ctx, body: { dir, type:kind === 'sales' ? '销售出库' : '采购入库', date:b.date || today(), wh: targetWh, party,
     handler:o.handler, remark:'来源订单 ' + o.no, items: finalItems, srcOrderId:o.id, srcOrderKind:kind, allowOver: !!b.allowOver } }, true);
 }
 function cleanPaymentMeta(m) {
@@ -2652,7 +2656,17 @@ function orderAction(ctx, kind, id, action, noTx = false) {
     const o = get(C.col, id) || fail('单据不存在', 404);
     assertStoreAllowed(ctx, o.storeId || o.wh, C.title);
     ctx.projectId=o.projectId;
-    if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能操作自己负责的单据', 403);
+    const isWhShipOnly = kind === 'sales' && action === 'ship' && ctx.perms.has('inv.out') && !ctx.perms.has('sales');
+    const maskResultOrder = rec => {
+      if (isWhShipOnly) {
+        const hideDocP = !!getMeta('settings', {}).hideStockDocPrice && ctx.user.role !== 'admin';
+        if (!seesSalePrice(ctx.perms) || hideDocP) {
+          return maskOrder(ctx, kind, { ...stripPurchasePrices(rec), discount: 0, shippingFee: 0, received: 0, paid: 0, taxSummary: undefined });
+        }
+      }
+      return maskOrder(ctx, kind, rec);
+    };
+    if ((kind === 'sales' || kind === 'salesReturn') && !isWhShipOnly && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('只能操作自己负责的单据', 403);
     const need = st => { if (o.status !== st) fail(`单据当前状态为「${o.status}」，无法执行此操作`); };
     const idem = !!b.idempotent || !!o.checkoutId || !!o.refundRequestId;
     let lastStockDoc = null;
@@ -2663,11 +2677,11 @@ function orderAction(ctx, kind, id, action, noTx = false) {
         const dupDoc = linkedOrderDocs(o, 'sales', true).find(d => d.shipKey === reqShipKey);
         if (dupDoc) {
           if((dupDoc.dispatchFingerprint||b.lightTrackNo!==undefined) && dupDoc.dispatchFingerprint!==dispatchFingerprint(b))fail('幂等键内容冲突',409);
-          return { ...maskOrder(ctx, kind, o), lastStockDocId: dupDoc.id, lastStockDocStatus: dupDoc.status };
+          return { ...maskResultOrder(o), lastStockDocId: dupDoc.id, lastStockDocStatus: dupDoc.status };
         }
       }
       if (isWholeOrderPosShip && ['已发货', '已完成'].includes(o.status)) {
-        return maskOrder(ctx, kind, o);
+        return maskResultOrder(o);
       }
       if (o.status === '待审核' && !needOrderApprove('sales')) { o.status = '待发货'; put(C.col, o); }
       need('待发货');
@@ -3061,7 +3075,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
     delete o._lastFinanceId;
     put(C.col, o, action === 'pay' ? { keepVersion: true } : null);
     audit(ctx, { ship: '发货', complete: '完成订单', approve: '审核采购', reject: '驳回采购', addsigner: '采购加签', transfer: '采购转交', unapprove: '反审核采购', inbound: '采购入库', 'finish-fulfill': kind === 'sales' ? '提前完成发货' : '提前完成收货', post: kind === 'salesReturn' ? '销售退货审核入库' : '采购退货审核出库', offset: '退货冲抵', cancel: '作废单据', pay: C.payWord }[action] || action, o.no + (action === 'pay' || action === 'offset' ? ' ' + b.amount : '') + (action === 'post' && b.note ? ' · ' + str(b.note, 200) : ''));
-    const out = maskOrder(ctx, kind, o);
+    const out = maskResultOrder(o);
     return { ...out, ...(lastFinanceId ? { lastFinanceId } : {}), ...(lastStockDoc ? { lastStockDocId: lastStockDoc.id, lastStockDocStatus: lastStockDoc.status } : {}) };
   };
   return noTx ? run() : tx(run);
@@ -7331,25 +7345,49 @@ function computeInvoiceLinkAllocations(links, invAmt, excludeInvId = '') {
   if (!links.length) return [];
   const invCents = Math.round(Math.max(0, Number(invAmt || 0)) * 100);
   const activeInvs = list('invoices').filter(i => i.id !== excludeInvId && i.status !== '已作废');
-  const remCentsList = links.map(l => {
+  const caps = links.map(l => {
     const ordCents = Math.round(invoiceLinkOrderAmount(l) * 100);
     const already = Math.round(sum(activeInvs, i => invoiceAllocatedAmountForOrder(i, l.orderKind, l.orderId)) * 100);
     return Math.max(0, ordCents - already);
   });
-  const totalRem = remCentsList.reduce((s, c) => s + c, 0);
-  if (invCents > totalRem + 1) {
+  const totalRem = caps.reduce((s, c) => s + c, 0);
+  if (invCents > totalRem) {
     fail(`本次登记发票金额（${(invCents / 100).toFixed(2)}）超过所选订单剩余可开票金额（${(totalRem / 100).toFixed(2)}，已扣减已生效与待处理发票），请核对金额`, 400);
   }
-  const weights = totalRem > 0 ? remCentsList : links.map(l => Math.max(1, Math.round(invoiceLinkOrderAmount(l) * 100)));
-  const sumW = weights.reduce((s, w) => s + w, 0) || links.length;
-  let assigned = 0;
-  return links.map((l, idx) => {
-    const c = idx === links.length - 1
-      ? Math.max(0, invCents - assigned)
-      : Math.min(weights[idx], Math.floor(invCents * weights[idx] / sumW));
-    assigned += c;
-    return { ...l, allocatedAmount: round2(c / 100) };
+  if (invCents === 0) return links.map(l => ({ ...l, allocatedAmount: 0 }));
+  // Capacity-capped Largest Remainder (Hamilton) cent allocation using BigInt for exact precision
+  const totalRemBig = BigInt(totalRem);
+  const invCentsBig = BigInt(invCents);
+  const alloc = caps.map(cap => {
+    const capBig = BigInt(cap);
+    const base = Number((invCentsBig * capBig) / totalRemBig);
+    return Math.min(cap, base);
   });
+  const remNums = caps.map((cap, i) => invCentsBig * BigInt(cap) - BigInt(alloc[i]) * totalRemBig);
+  let left = invCents - alloc.reduce((s, c) => s + c, 0);
+  while (left > 0) {
+    const eligible = [];
+    for (let i = 0; i < caps.length; i++) {
+      if (alloc[i] < caps[i]) eligible.push(i);
+    }
+    if (!eligible.length) {
+      fail(`本次登记发票金额（${(invCents / 100).toFixed(2)}）超过所选订单剩余可开票上限（${(totalRem / 100).toFixed(2)}）`, 400);
+    }
+    eligible.sort((a, b) => {
+      if (remNums[b] !== remNums[a]) return remNums[b] > remNums[a] ? 1 : -1;
+      const ca = caps[a] - alloc[a], cb = caps[b] - alloc[b];
+      if (cb !== ca) return cb - ca;
+      return a - b;
+    });
+    for (const idx of eligible) {
+      if (left <= 0) break;
+      if (alloc[idx] < caps[idx]) {
+        alloc[idx] += 1;
+        left -= 1;
+      }
+    }
+  }
+  return links.map((l, idx) => ({ ...l, allocatedAmount: round2(alloc[idx] / 100) }));
 }
 function refreshInvoiceOrderTaxChecks(links, targetRec) {
   const seen = new Set();
@@ -15861,6 +15899,12 @@ route('DELETE', '/api/shipments/orphan-labels/:id', ctx => tx(() => {
   return { ok: true };
 }), { perm: 'ship.edit' });
 const orderActionPerm = { perm: ctx => {
+  if (ctx.params.kind === 'sales' && ctx.params.action === 'ship') {
+    return ctx.perms.has('inv.out') ? 'inv.out' : 'sales';
+  }
+  if (ctx.params.kind === 'purchase' && ctx.params.action === 'inbound') {
+    return ctx.perms.has('inv.in') ? 'inv.in' : 'purchase';
+  }
   if (ctx.params.kind === 'sales' && ['approve', 'reject'].includes(ctx.params.action)) {
     return ctx.perms.has('sales.approve') ? 'sales.approve' : ctx.perms.has('inv.approve') ? 'inv.approve' : 'sales';
   }

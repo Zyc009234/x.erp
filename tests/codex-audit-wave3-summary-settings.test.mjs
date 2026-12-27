@@ -108,7 +108,7 @@ test('Wave 3 — 3/4 I07 & 3/4 I08: uxEnhanceMobileToolbars strictly uses <=560p
   assert.ok(fn.includes("left.classList.remove('has-mob-drawer')"), 'must unwrap drawers when resized >560px');
 
   // Ensure resize listener is outside `if (NATIVE)`
-  const nativeIdx = html.indexOf('window.__xerpScanResult = code =>');
+  const nativeIdx = html.indexOf('window.__xerpScanResult = ');
   const tbIdx = html.indexOf('_xerpMobTbResizeBound');
   assert.ok(tbIdx > 0 && tbIdx < nativeIdx, 'toolbar resize listener must be bound globally (not only inside NATIVE)');
 

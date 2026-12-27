@@ -73,7 +73,7 @@ test('Wave 4 — 1/4 I07–I12 & 3/4 I01–I02 & 3/4 I09–I12: bulk/indetermina
   const rl = extractFn('renderList');
   assert.ok(rl.includes("bar.classList.toggle('hidden', !st.sel.size)"), 'refreshBulk must toggle .hidden');
   assert.ok(rl.includes('x.indeterminate = pageHit > 0 && pageHit < pageIds.length'), 'refreshBulk must set indeterminate');
-  assert.ok(rl.includes('${colCfgBtn ? `<div style="display:flex;justify-content:flex-end;padding:6px 12px 0">${colCfgBtn}</div>` : \'\'}${bulk ?'), 'colCfgBtn must render persistently outside .bulkbar');
+  assert.ok(rl.includes('${colCfgBtn ? `<div class="list-colcfg-bar" style="display:flex;justify-content:flex-end;padding:6px 12px 0">${colCfgBtn}</div>` : \'\'}${bulk ?') || rl.includes('${colCfgBtn ? `<div style="display:flex;justify-content:flex-end;padding:6px 12px 0">${colCfgBtn}</div>` : \'\'}${bulk ?'), 'colCfgBtn must render persistently outside .bulkbar');
   assert.ok(rl.includes('refreshBulk();'), 'renderList must invoke refreshBulk() on initial render');
   assert.ok(rl.includes('data-col-key="'), 'renderList must emit data-col-key');
 

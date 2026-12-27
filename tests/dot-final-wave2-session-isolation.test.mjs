@@ -110,8 +110,9 @@ test('Dot W2 — 2/4 B01 + N01: stale /api/data response after logout/re-login d
   assert.equal(store.token, 'tok-user3', 'stale 401 must NOT clear new token');
 });
 
-test('Dot W2 — 2/4 B01: delayed native scan callback checks _scanSessionSeq', () => {
-  assert.ok(html.includes('_scanSessionSeq >= 0 && _scanSessionSeq !== _sessionSeq) return;'), 'scan callback must drop delayed cross-session scans');
-  assert.ok(html.includes('_scanSessionSeq = _sessionSeq;'), 'NATIVE.scan call sites must record session sequence');
-  assert.ok(html.includes('NATIVE.scan();'), 'NATIVE.scan must be invoked');
+test('Dot W2 — 2/4 B01: delayed native scan callback checks _activeScanReq and cancels on session switch', () => {
+  assert.ok(html.includes('function _beginNativeScan()'), 'must create unique scan request via _beginNativeScan');
+  assert.ok(html.includes('_cancelPendingScan();'), 'clearCrossUserUiState must cancel pending scan');
+  assert.ok(html.includes('if (!req) return;'), 'scan callback must reject unassociated/cancelled scan');
+  assert.ok(html.includes('if (reqId != null && String(reqId) !== String(req.id)) return;'), 'scan callback must validate reqId when supplied');
 });

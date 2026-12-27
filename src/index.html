@@ -713,9 +713,9 @@ html.mobile-edition,html.mobile-edition body{max-width:100vw;overflow-x:clip}
  .ux-draft-bar:empty{display:none;padding:0;border:0}
  .ux-draft-bar #uxDraftStatus{display:flex;align-items:center;flex-wrap:wrap;gap:6px;width:100%;white-space:normal;word-break:break-word;max-width:100%}
  .ux-draft-bar #uxDraftStatus.draft-err{color:var(--red);font-weight:600}
- .ux-draft-bar #uxDraftRetryBtn{min-height:44px;padding:0 14px;flex:none}
+ .ux-draft-bar #uxDraftRetryBtn{min-width:44px;min-height:44px;padding:0 14px;display:inline-flex;align-items:center;justify-content:center;flex:none}
  .modal .m-foot{flex-wrap:nowrap!important;justify-content:flex-start!important;gap:5px;overflow-x:auto!important;padding:8px 10px;-webkit-overflow-scrolling:touch;align-items:center}
- .modal .m-foot .btn{flex:0 0 auto!important;min-width:0;padding:0 12px;min-height:44px;font-size:12.5px;white-space:nowrap}
+ .modal .m-foot .btn{flex:0 0 auto!important;min-width:44px;padding:0 12px;min-height:44px;font-size:12.5px;white-space:nowrap}
  .modal .m-body .tbl.items{min-width:0!important;width:100%;display:block}
  .modal .tbl.items thead{display:none}.modal .tbl.items tbody{display:block}
  .modal .tbl.items tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border:1px solid var(--border);border-radius:8px;margin-bottom:8px;padding:8px;gap:6px}
@@ -745,7 +745,7 @@ html.mobile-edition,html.mobile-edition body{max-width:100vw;overflow-x:clip}
  .ux-mobile-list td.col-ops{grid-column:1/-1;margin-top:2px}
  .ux-mobile-list td.col-ops::before{display:none}
  .ux-mobile-list .ops{flex-wrap:nowrap;gap:6px}
- .ux-mobile-list .tbtn,.ux-mobile-list .ops-more>summary.tbtn{min-height:44px;padding:3px 10px;font-size:12px;display:inline-flex;align-items:center}
+ .ux-mobile-list .tbtn,.ux-mobile-list .ops-more>summary.tbtn{min-width:44px;min-height:44px;padding:3px 10px;font-size:12px;display:inline-flex;align-items:center;justify-content:center}
  .ux-mobile-list .ops-more-pop{right:0;left:auto;max-width:calc(100vw - 36px)}
  .m-body .form-grid{grid-template-columns:1fr}.bulkbar{flex-wrap:wrap}.bulkbar .ops{flex-wrap:wrap}
  .order-fold>summary{padding:8px 10px;font-size:12.5px}
@@ -804,30 +804,39 @@ html.mobile-edition .mob-hub-btn svg.i{width:19px;height:19px;color:var(--mob-te
   html.mobile-edition .mob-top-btn{min-width:38px}
 }
 @media screen and (max-height:460px) and (orientation:landscape){
- .topbar{height:34px;min-height:34px;padding:2px 10px}
- html.mobile-edition{--mob-tabbar-h:42px}
- html.mobile-edition #mobTopbar{min-height:34px;height:34px;padding:2px 8px}
- html.mobile-edition .mob-top-btn{height:30px;min-width:38px;font-size:9px}
- html.mobile-edition .mob-search-wrap{height:28px}
- html.mobile-edition #mobTabbar{min-height:42px;height:42px;padding:2px 4px}
- html.mobile-edition .mob-tab{padding:2px;font-size:10px;gap:1px}
+ .topbar{height:44px;min-height:44px;padding:0 10px}
+ html.mobile-edition{--mob-tabbar-h:44px}
+ html.mobile-edition #mobTopbar{min-height:44px;height:44px;padding:0 8px}
+ html.mobile-edition .mob-top-btn{height:44px;min-width:44px;font-size:10px}
+ html.mobile-edition .mob-search-wrap{height:36px}
+ html.mobile-edition #mobTabbar{min-height:44px;height:44px;padding:0 4px}
+ html.mobile-edition .mob-tab{min-height:44px;min-width:44px;padding:2px;font-size:10px;gap:1px}
  html.mobile-edition .mob-tab svg.i{width:17px;height:17px}
- .content{padding:4px 8px}
- html.mobile-edition .content{padding:4px 8px calc(var(--mob-tabbar-h) + 8px)}
- .page-head{margin-bottom:2px;gap:4px;min-height:0}.page-head h1{font-size:14px;line-height:1.15}.page-head p{display:none}
+ .content{padding:2px 6px}
+ html.mobile-edition .content{padding:2px 6px calc(var(--mob-tabbar-h) + 6px)}
+ .page-head{margin:0;padding:0;min-height:0;gap:4px}
+ .page-head:not(:has(.btn)){display:none}
+ .page-head>div:first-child{display:none}
+ .page-head .btn{min-height:44px;min-width:44px;padding:0 10px;font-size:12px}
  .ux-order-kpis,.ux-kpi-scope-note{display:none!important}
- .ux-order-tools{margin:2px 0;gap:4px;flex-wrap:nowrap;overflow-x:auto;padding-bottom:1px}
- .ux-order-tools .btn{height:26px;min-height:26px;padding:0 8px;font-size:11.5px;white-space:nowrap;flex:none}
- .tabs{margin-bottom:2px;padding:3px}.tabs .tab{padding:3px 9px;font-size:12px}
- .toolbar{padding:3px 8px;gap:4px}
- .toolbar .tb-left .search,.toolbar .tb-left .select,.toolbar .tb-right .btn,.mob-filter-btn{height:28px;min-height:28px;font-size:12px}
- .tbl.list-tbl th,.tbl.list-tbl td{padding:4px 5px;font-size:11.5px}
- .tbl.list-tbl th.col-ops,.tbl.list-tbl td.col-ops{min-width:116px}
+ .ux-order-tools{margin:1px 0;gap:4px;flex-wrap:nowrap;overflow-x:auto;padding:0;-webkit-overflow-scrolling:touch}
+ .ux-order-tools .btn{min-height:44px;min-width:44px;padding:0 10px;font-size:12px;white-space:nowrap;flex:none;display:inline-flex;align-items:center;justify-content:center}
+ .tabs{margin-bottom:2px;padding:2px;gap:2px}
+ .tabs .tab{min-height:44px;min-width:44px;padding:0 10px;font-size:12px;display:inline-flex;align-items:center;justify-content:center}
+ .toolbar{padding:2px 6px;gap:4px;flex-wrap:nowrap;overflow-x:auto;align-items:center;-webkit-overflow-scrolling:touch}
+ .toolbar .tb-left,.toolbar .tb-right{flex-wrap:nowrap;flex-shrink:0;gap:4px;width:auto}
+ .toolbar .tb-left .search,.toolbar .tb-left .select,.toolbar .tb-right .btn,.mob-filter-btn{min-height:44px;min-width:44px;font-size:12px;flex:none}
+ .list-colcfg-bar{padding:2px 6px 0!important}
+ .list-colcfg-bar [data-list-colcfg]{min-height:44px;min-width:44px;padding:0 10px;font-size:12px;display:inline-flex;align-items:center;justify-content:center}
+ .tbl.list-tbl th,.tbl.list-tbl td{padding:2px 5px;font-size:11.5px;line-height:1.2}
+ .tbl.list-tbl th.col-ops,.tbl.list-tbl td.col-ops{min-width:140px}
  .tbl.list-tbl th[data-col-key="items"],.tbl.list-tbl td[data-col-key="items"],
  .tbl.list-tbl th[data-col-key="unpaid"],.tbl.list-tbl td[data-col-key="unpaid"],
  .tbl.list-tbl th[data-col-key="date"],.tbl.list-tbl td[data-col-key="date"]{display:none}
+ .tbl.list-tbl .tbtn,.tbl.list-tbl .ops-more>summary.tbtn{min-height:44px;min-width:44px;padding:0 8px;font-size:12px;display:inline-flex;align-items:center;justify-content:center}
+ .ag-clip-btn{min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center;padding:0 6px}
  .ux-mobile-list tr{padding:4px 8px}
- .ux-mobile-list .tbtn,.ux-mobile-list .ops-more>summary.tbtn{min-height:28px;padding:2px 8px}
+ .ux-mobile-list .tbtn,.ux-mobile-list .ops-more>summary.tbtn{min-height:44px;min-width:44px;padding:0 8px;display:inline-flex;align-items:center;justify-content:center}
 }
 /* ================= end landscape overrides ================= */
 </style>
@@ -1329,10 +1338,28 @@ function isQtyInvalid(i) {
 }
 
 /* ---------- 登录 ---------- */
-let _sessionSeq = 0, _scanSessionSeq = 0;
+let _sessionSeq = 0, _scanReqSeq = 0, _activeScanReq = null;
+function _cancelPendingScan() {
+  _activeScanReq = null;
+  if (typeof NATIVE !== 'undefined' && NATIVE && typeof NATIVE.cancelScan === 'function') {
+    try { NATIVE.cancelScan(); } catch {}
+  }
+}
+function _beginNativeScan() {
+  const req = {
+    id: ++_scanReqSeq,
+    seq: typeof _sessionSeq === 'number' ? _sessionSeq : 0,
+    tok: typeof LS !== 'undefined' ? (LS.get('token') || '') : '',
+    co: typeof _curSessionCo === 'function' ? _curSessionCo() : ''
+  };
+  _activeScanReq = req;
+  if (typeof NATIVE !== 'undefined' && NATIVE && typeof NATIVE.scan === 'function') NATIVE.scan();
+  return req;
+}
 function clearCrossUserUiState() {
   _sessionSeq++;
-  _scanSessionSeq = -1;
+  if (typeof _cancelPendingScan === 'function') _cancelPendingScan();
+  else if (typeof _activeScanReq !== 'undefined') _activeScanReq = null;
   lastDataText = null;
   lastDataHash = '';
   if (typeof dataSig !== 'undefined') dataSig = '';
@@ -2311,7 +2338,7 @@ function renderList(key) {
   for (let i = s0; i <= e0; i++) btns += `<button class="pg ${i === st.page ? 'on' : ''}" data-act="page" data-id="${key}|${i}">${i}</button>`;
   const hasOps = visCols.some(isOps);
   const colCfgBtn = cfg.columns.length >= 4 ? `<button type="button" class="btn sm" data-list-colcfg="${esc(key)}" style="margin-left:8px" title="自定义显示隐藏列与列顺序">列设置</button>` : '';
-  el.innerHTML = `${colCfgBtn ? `<div style="display:flex;justify-content:flex-end;padding:6px 12px 0">${colCfgBtn}</div>` : ''}${bulk ? `<div class="bulkbar${st.sel.size ? '' : ' hidden'}"><label class="chk"><input type="checkbox" data-bulk-all="1" ${pageIds.length && pageIds.every(id => st.sel.has(id)) ? 'checked' : ''}>全选本页</label><span>已选 <b>${st.sel.size}</b> 条</span><div class="ops">${(bulk.actions || []).map((a, i) => `<button class="btn sm" data-bulk-act="${i}" ${st.sel.size ? '' : 'disabled'}>${esc(a.label)}</button>`).join('')}${bulk.remove ? `<button class="btn sm danger-text" data-bulk-del="1" ${st.sel.size ? '' : 'disabled'}>批量删除</button>` : ''}</div></div>` : ''}<div class="table-wrap"><table class="tbl ${cfg.compact ? 'compact' : ''} ${hasOps ? 'list-tbl' : ''} ${['sales','purchase','salesReturn','purchaseReturn','fin','products','inv'].includes(key)?'ux-mobile-list':''}" data-list-key="${esc(key)}"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>
+  el.innerHTML = `${colCfgBtn ? `<div class="list-colcfg-bar" style="display:flex;justify-content:flex-end;padding:6px 12px 0">${colCfgBtn}</div>` : ''}${bulk ? `<div class="bulkbar${st.sel.size ? '' : ' hidden'}"><label class="chk"><input type="checkbox" data-bulk-all="1" ${pageIds.length && pageIds.every(id => st.sel.has(id)) ? 'checked' : ''}>全选本页</label><span>已选 <b>${st.sel.size}</b> 条</span><div class="ops">${(bulk.actions || []).map((a, i) => `<button class="btn sm" data-bulk-act="${i}" ${st.sel.size ? '' : 'disabled'}>${esc(a.label)}</button>`).join('')}${bulk.remove ? `<button class="btn sm danger-text" data-bulk-del="1" ${st.sel.size ? '' : 'disabled'}>批量删除</button>` : ''}</div></div>` : ''}<div class="table-wrap"><table class="tbl ${cfg.compact ? 'compact' : ''} ${hasOps ? 'list-tbl' : ''} ${['sales','purchase','salesReturn','purchaseReturn','fin','products','inv'].includes(key)?'ux-mobile-list':''}" data-list-key="${esc(key)}"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>
   ${cfg.noPager ? '' : `<div class="pager"><span>共 ${total} 条 · 第 ${st.page}/${pages} 页</span><div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap"><button class="pg" data-act="page" data-id="${key}|1" ${st.page <= 1 ? 'disabled' : ''} title="回到首页">首页</button><button class="pg" data-act="page" data-id="${key}|${st.page - 1}" ${st.page <= 1 ? 'disabled' : ''}>‹</button>${btns}<button class="pg" data-act="page" data-id="${key}|${st.page + 1}" ${st.page >= pages ? 'disabled' : ''}>›</button><button class="pg" data-act="page" data-id="${key}|${pages}" ${st.page >= pages ? 'disabled' : ''} title="跳到末页">末页</button>${pages > 1 ? `<input type="number" class="select pg-jump" data-pg-jump="${esc(key)}" data-pg-max="${pages}" min="1" max="${pages}" value="${st.page}" style="width:62px;height:28px;padding:2px 6px;font-size:12px" aria-label="跳转页码"><button type="button" class="pg" data-pg-go="${esc(key)}">跳转</button>` : ''}</div></div>`}`;
   const pgIn = el.querySelector ? el.querySelector('[data-pg-jump]') : null;
   const pgGo = el.querySelector ? el.querySelector('[data-pg-go]') : null;
@@ -2784,7 +2811,7 @@ async function editEntity(type, id) {
       <button type="button" class="btn sm" id="pAgriCam">${ic('scan')}扫码</button>
       <button type="button" class="btn sm" id="pAgriBtn">解析填充</button></div>`);
     $('#pAgriCam').onclick = async () => {
-      if (NATIVE) { pendingComboScan = null; lastInput = $('#pAgriQr'); $('#pAgriQr').focus(); if (typeof _scanSessionSeq === 'number' && typeof _sessionSeq === 'number') _scanSessionSeq = _sessionSeq; NATIVE.scan(); return; }
+      if (NATIVE) { pendingComboScan = null; lastInput = $('#pAgriQr'); $('#pAgriQr').focus(); if (typeof _beginNativeScan === 'function') _beginNativeScan(); else NATIVE.scan(); return; }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         return toast('当前网页为非 HTTPS 地址，手机浏览器出于安全限制禁止调用摄像头；请改用 HTTPS 访问或安装 x.erp 安卓客户端，也可扫码后粘贴到左侧输入框', 'error');
       }
@@ -4208,8 +4235,8 @@ function mountSearchCombo(root, config) {
         query.value = code;
         confirm('scan');
       }};
-      if (typeof _scanSessionSeq === 'number' && typeof _sessionSeq === 'number') _scanSessionSeq = _sessionSeq;
-      NATIVE.scan();
+      if (typeof _beginNativeScan === 'function') _beginNativeScan();
+      else { if (typeof _scanSessionSeq === 'number' && typeof _sessionSeq === 'number') _scanSessionSeq = _sessionSeq; NATIVE.scan(); }
     }
     const session = activeCombo = {anchor:input,close,scan,product:cfg.product,onKey,confirm,
       changed(value,ime) {query.value=value;composing=ime;schedule();}};
@@ -18477,6 +18504,16 @@ function invModal(id) {
   const x = typeof id === 'string' ? byId(db.invoices || [], id) : null;
   const d0 = x ? { ...x } : { dir:'out', invType:'增值税普通发票', date:today(), taxRate:13, status:'待开具', ...(isPreset ? id : {}) };
   if (isPreset && d0.dir === 'in' && !id.status) d0.status = '待收票';
+  const invOrdCurrency = (ok, o) => ok === 'grain' ? 'CNY' : (typeof currencyFor === 'function' ? currencyFor(ok, o || {}) : (o?.currency || 'CNY'));
+  const initLinks = x ? invoiceLinksOf(x).map(l => ({ ...l })) : (isPreset && d0.orderId && d0.orderKind ? [{ orderKind: d0.orderKind, orderId: d0.orderId, orderNo: d0.orderNo || '' }] : []);
+  const findLinkOrd = l => {
+    const col = l.orderKind === 'grain' ? 'grainDocs' : (ORD[l.orderKind]?.db);
+    return col ? byId(db[col] || [], l.orderId) : null;
+  };
+  const initCur = (initLinks.length && findLinkOrd(initLinks[0]) ? invOrdCurrency(initLinks[0].orderKind, findLinkOrd(initLinks[0])) : '') || d0.currency || (d0.dir === 'in' ? 'CNY' : salesCurrency());
+  const curOpts = Object.keys(typeof CURRENCIES !== 'undefined' ? CURRENCIES : { CNY: ['人民币', '¥', 'zh-CN'] });
+  if (!curOpts.includes(initCur)) curOpts.unshift(initCur);
+  const curLabel = c => (typeof CURRENCIES !== 'undefined' && CURRENCIES[c]) ? `${CURRENCIES[c][0]} ${c}` : c;
   const partyListHtml = dir => '<option value="">选择往来单位（或手动填写名称）</option>' + (dir === 'out' ? db.customers : db.suppliers).map(p => `<option value="${esc(p.id)}" ${d0.partyId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
   const orderOptsFor = dir => {
     const src = dir === 'out'
@@ -18484,7 +18521,8 @@ function invModal(id) {
       : [...db.purchases.map(o => ({k:'purchase', o})), ...db.purchaseReturns.map(o => ({k:'purchaseReturn', o})), ...(db.grainDocs || []).filter(o => o.dir !== 'out').map(o => ({k:'grain', o}))];
     return '<option value="">不关联订单</option>' + src.filter(r => r.o.status !== '已作废' && r.o.status !== '已驳回' && !(['sales', 'purchase'].includes(r.k) && r.o.status === '待审核' && orderApproveOn(r.k))).map(r => {
       const val = r.k + '|' + r.o.id;
-      const label = `${r.o.no} · ${r.k === 'grain' ? r.o.farmerName : partyName(r.k, r.o)} · ${money(r.k === 'grain' ? r.o.totalAmount : orderTotal(r.o))}`;
+      const ordCur = invOrdCurrency(r.k, r.o);
+      const label = `${r.o.no} · ${r.k === 'grain' ? r.o.farmerName : partyName(r.k, r.o)} · ${money(r.k === 'grain' ? r.o.totalAmount : orderTotal(r.o), ordCur)}`;
       return `<option value="${esc(val)}" ${d0.orderId === r.o.id && d0.orderKind === r.k ? 'selected' : ''}>${esc(label)}</option>`;
     }).join('');
   };
@@ -18512,24 +18550,40 @@ function invModal(id) {
     <div class="span2" id="ivCustInfo" style="display:none;padding:8px 12px;border-radius:8px;background:var(--panel2);font-size:12px;color:var(--muted);line-height:1.6"></div>
     <label class="field"><span>关联订单（选填，可连续选多笔同单位订单）</span><select id="ivOrder">${orderOptsFor(d0.dir)}</select></label>
     <div class="span2" id="ivOrderChips" style="display:none;padding:8px 10px;border-radius:8px;background:var(--panel2);font-size:12px"></div>
-    <label class="field"><span>含税金额（元） <i>*</i></span><input type="number" step="0.01" min="0.01" id="ivAmt" value="${d0.amount ?? ''}"></label>
+    <label class="field"><span>币种</span><select id="ivCurrency" ${initLinks.length ? 'disabled title="已关联订单时锁定为订单原币"' : ''}>${curOpts.map(c => `<option value="${esc(c)}" ${c === initCur ? 'selected' : ''}>${esc(curLabel(c))}</option>`).join('')}</select></label>
+    <label class="field"><span id="ivAmtLbl">含税金额（${esc(initCur)}） <i>*</i></span><input type="number" step="0.01" min="0.01" id="ivAmt" value="${d0.amount ?? ''}"></label>
     <label class="field"><span>税率（%）</span><div style="display:flex;gap:6px"><input type="number" step="0.1" min="0" max="100" id="ivRate" value="${d0.taxRate ?? 13}" style="flex:1">
       <select class="select" id="ivRatePick" style="width:84px"><option value="">速选</option>${[13, 9, 6, 3, 1, 0].map(r => `<option value="${r}">${r}%</option>`).join('')}</select></div></label>
     <label class="field span2"><span>货物 / 应税劳务内容</span><input id="ivTitle" value="${esc(d0.title || '')}" placeholder="选填"></label>
     <label class="field span2"><span>备注</span><input id="ivNote" value="${esc(d0.note || '')}"></label>
-  </div><div class="o-total" style="margin-top:12px">不含税金额 <b id="ivNet">¥0.00</b> &nbsp;&nbsp; 税额 <b id="ivTax">¥0.00</b></div></div>
+  </div><div class="o-total" style="margin-top:12px">不含税金额 <b id="ivNet">${esc(money(0, initCur))}</b> &nbsp;&nbsp; 税额 <b id="ivTax">${esc(money(0, initCur))}</b></div></div>
   <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="ivSave">${ic('check')}保存</button></div>`, 'lg');
 
   const refreshOrderSearch=searchableSelect('ivOrder');
+  const selectedLinks = initLinks;
+  const linkOrderObj = findLinkOrd;
+  const resolveInvCur = () => {
+    if (selectedLinks.length) {
+      const lo = linkOrderObj(selectedLinks[0]);
+      if (lo) return invOrdCurrency(selectedLinks[0].orderKind, lo);
+    }
+    return $('#ivCurrency')?.value || d0.currency || ($('#ivDir')?.value === 'in' ? 'CNY' : salesCurrency());
+  };
+  const syncInvCurUI = () => {
+    const cur = resolveInvCur();
+    const sel = $('#ivCurrency');
+    if (sel) {
+      sel.value = cur;
+      sel.disabled = selectedLinks.length > 0;
+    }
+    const lbl = $('#ivAmtLbl');
+    if (lbl) lbl.innerHTML = `含税金额（${esc(cur)}） <i>*</i>`;
+  };
   const calc = () => {
+    const cur = resolveInvCur();
     const a = +$('#ivAmt').value || 0, r = Math.max(0, +$('#ivRate').value || 0);
     const net = +(a / (1 + r / 100)).toFixed(2), tax = +(a - net).toFixed(2);
-    $('#ivNet').textContent = money(net); $('#ivTax').textContent = money(tax);
-  };
-  const selectedLinks = x ? invoiceLinksOf(x).map(l => ({ ...l })) : (isPreset && d0.orderId && d0.orderKind ? [{ orderKind: d0.orderKind, orderId: d0.orderId, orderNo: d0.orderNo || '' }] : []);
-  const linkOrderObj = l => {
-    const col = l.orderKind === 'grain' ? 'grainDocs' : (ORD[l.orderKind]?.db);
-    return col ? byId(db[col] || [], l.orderId) : null;
+    $('#ivNet').textContent = money(net, cur); $('#ivTax').textContent = money(tax, cur);
   };
   const linkOrderAmt = l => {
     const o = linkOrderObj(l);
@@ -18537,15 +18591,18 @@ function invModal(id) {
   };
   const renderOrderChips = () => {
     const box = $('#ivOrderChips'); if (!box) return;
+    syncInvCurUI();
     if (!selectedLinks.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    const cur = resolveInvCur();
     const sumOrd = +selectedLinks.reduce((s, l) => s + linkOrderAmt(l), 0).toFixed(2);
     box.style.display = '';
-    box.innerHTML = `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="sub-t">已关联订单（${selectedLinks.length} 笔，合计 <b>${money(sumOrd)}</b>）：</span>${selectedLinks.map((l, idx) => `<span class="badge blue plain" style="display:inline-flex;align-items:center;gap:4px">${esc(l.orderNo || l.orderId)} (${money(linkOrderAmt(l))})<button type="button" data-iv-rm="${idx}" style="border:0;background:none;color:inherit;cursor:pointer;padding:0 2px;font-weight:700">×</button></span>`).join('')}<button type="button" class="btn sm" id="ivUseOrdSum">按订单合计填金额</button></div>`;
+    box.innerHTML = `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="sub-t">已关联订单（${selectedLinks.length} 笔，合计 <b>${money(sumOrd, cur)}</b>）：</span>${selectedLinks.map((l, idx) => `<span class="badge blue plain" style="display:inline-flex;align-items:center;gap:4px">${esc(l.orderNo || l.orderId)} (${money(linkOrderAmt(l), invOrdCurrency(l.orderKind, linkOrderObj(l)))})<button type="button" data-iv-rm="${idx}" style="border:0;background:none;color:inherit;cursor:pointer;padding:0 2px;font-weight:700">×</button></span>`).join('')}<button type="button" class="btn sm" id="ivUseOrdSum">按订单合计填金额</button></div>`;
     box.querySelectorAll('[data-iv-rm]').forEach(b => b.onclick = () => {
       selectedLinks.splice(+b.dataset.ivRm, 1);
       if (selectedLinks.length) $('#ivOrder').value = `${selectedLinks[0].orderKind}|${selectedLinks[0].orderId}`;
       else $('#ivOrder').value = '';
       renderOrderChips();
+      calc();
     });
     const useBtn = box.querySelector('#ivUseOrdSum');
     if (useBtn) useBtn.onclick = () => { $('#ivAmt').value = sumOrd.toFixed(2); calc(); };
@@ -18575,11 +18632,14 @@ function invModal(id) {
     if ($('#ivNote')) $('#ivNote').value = '';
     if ($('#ivPartyName')) $('#ivPartyName').value = '';
     if ($('#ivTaxId')) $('#ivTaxId').value = '';
+    if ($('#ivCurrency')) { $('#ivCurrency').disabled = false; $('#ivCurrency').value = dir === 'in' ? 'CNY' : salesCurrency(); }
     if (typeof pendingInvFiles !== 'undefined') pendingInvFiles.length = 0;
     if ($('#ivAutoHint')) $('#ivAutoHint').textContent = '已切换方向，已清空原单金额、票号与待传附件';
     if (typeof renderOrderChips === 'function') renderOrderChips();
+    if (typeof syncInvCurUI === 'function') syncInvCurUI();
     if (typeof calc === 'function') calc();
   };
+  if ($('#ivCurrency')) $('#ivCurrency').onchange = () => { syncInvCurUI(); calc(); };
   const showPartyInvInfo = p => {
     const box = $('#ivCustInfo'); if (!box) return;
     const parts = p ? [p.bankName && '开户行：' + p.bankName, p.bankAccount && '账号：' + p.bankAccount, p.regAddress && '注册地址：' + p.regAddress, p.regPhone && '电话：' + p.regPhone].filter(Boolean) : [];
@@ -18610,6 +18670,11 @@ function invModal(id) {
     const curPid = $('#ivPartyId').value;
     if (selectedLinks.length && curPid && ordPid && ordPid !== curPid) {
       toast('多笔关联订单必须属于同一往来单位', 'error');
+      $('#ivOrder').value = `${selectedLinks[0].orderKind}|${selectedLinks[0].orderId}`;
+      return;
+    }
+    if (selectedLinks.length && invOrdCurrency(ok, o) !== resolveInvCur()) {
+      toast('不同币种的订单不能合并关联同一张发票', 'error');
       $('#ivOrder').value = `${selectedLinks[0].orderKind}|${selectedLinks[0].orderId}`;
       return;
     }
@@ -18724,7 +18789,7 @@ function invModal(id) {
         const ex = e.data.existingInvoice;
         const exNos = (ex.orderLinks || []).map(l => l.orderNo).filter(Boolean).join('、') || '暂无';
         return confirmBox(
-          `发票号码「${esc(ex.invNo)}」已登记在「${esc(ex.partyName)}」名下（当前金额 ${money(ex.amount, body.currency || 'CNY')}，版本 v${ex.version || 0}，已关联：${esc(exNos)}）。<br><br>是否将当前所选订单直接<b>追加关联</b>到该已有发票？（不会重复新建发票、不会重复统计金额）`,
+          `发票号码「${esc(ex.invNo)}」已登记在「${esc(ex.partyName)}」名下（当前金额 ${money(ex.amount, ex.currency || body.currency || 'CNY')}，版本 v${ex.version || 0}，已关联：${esc(exNos)}）。<br><br>是否将当前所选订单直接<b>追加关联</b>到该已有发票？（不会重复新建发票、不会重复统计金额）`,
           () => doSubmitInv(body, linksToSend, { appendToExisting: true, appendInvoiceId: ex.id, appendVersion: ex.version || 0 }),
           { title: '多笔订单共用同一张发票', danger: false, okText: '追加关联到已有发票', keepModal: true }
         );
@@ -18736,7 +18801,7 @@ function invModal(id) {
     }
   };
   const collectInvLinks = () => selectedLinks.length ? selectedLinks.map(l => ({ orderKind: l.orderKind, orderId: l.orderId, orderNo: l.orderNo })) : ($('#ivOrder').value ? (() => { const [k, id0] = split($('#ivOrder').value); return [{ orderKind: k, orderId: id0 }]; })() : []);
-  const buildInvBody = (linksToSend, amt, partyNameVal) => ({ version: x?.version, currency: d0.currency || ($('#ivDir').value === 'in' ? 'CNY' : salesCurrency()), dir: $('#ivDir').value, invType: $('#ivType').value, date: $('#ivDate').value || today(), status: $('#ivStatus').value, invNo: $('#ivNo').value.trim(), invCode: $('#ivCode').value.trim(), partyId: $('#ivPartyId').value, partyName: partyNameVal, taxId: $('#ivTaxId').value.trim(), orderKind: linksToSend[0]?.orderKind || '', orderId: linksToSend[0]?.orderId || '', orderLinks: linksToSend, amount: amt, taxRate: Math.max(0, +$('#ivRate').value || 0), title: $('#ivTitle').value.trim(), note: $('#ivNote').value.trim() });
+  const buildInvBody = (linksToSend, amt, partyNameVal) => ({ version: x?.version, currency: resolveInvCur(), dir: $('#ivDir').value, invType: $('#ivType').value, date: $('#ivDate').value || today(), status: $('#ivStatus').value, invNo: $('#ivNo').value.trim(), invCode: $('#ivCode').value.trim(), partyId: $('#ivPartyId').value, partyName: partyNameVal, taxId: $('#ivTaxId').value.trim(), orderKind: linksToSend[0]?.orderKind || '', orderId: linksToSend[0]?.orderId || '', orderLinks: linksToSend, amount: amt, taxRate: Math.max(0, +$('#ivRate').value || 0), title: $('#ivTitle').value.trim(), note: $('#ivNote').value.trim() });
   $('#ivSave').onclick = () => {
     if (_invInFlight || _ivOcrPending) return;
     const amt = +$('#ivAmt').value; if (!(amt > 0)) return toast('含税金额必须大于 0', 'error');
@@ -23478,7 +23543,7 @@ const A = {
   mobTile: id => { const { core, ext } = mobGridCatalog(); const t = [...core, ...ext].find(x => x.id === id); if (t) t.run(); },
   mobScan: () => {
     if (!ME) return toast('请先登录', 'error');
-    if (NATIVE && typeof NATIVE.scan === 'function') { lastInput = null; pendingComboScan = null; if (typeof _scanSessionSeq === 'number' && typeof _sessionSeq === 'number') _scanSessionSeq = _sessionSeq; NATIVE.scan(); return; }
+    if (NATIVE && typeof NATIVE.scan === 'function') { lastInput = null; pendingComboScan = null; if (typeof _beginNativeScan === 'function') _beginNativeScan(); else NATIVE.scan(); return; }
     const inp = $('#mobSearchIn');
     if (inp) { inp.focus(); toast('网页预览无相机扫码，请直接输入或用扫码枪录入条码/单号后回车', 'info'); }
   },
@@ -24389,18 +24454,24 @@ if (NATIVE) {
     const owner = lastInput?.closest('[data-combo]') && (comboOwners.get(lastInput) || comboOwners.get(lastInput.closest('tbody')));
     if (owner && lastInput.dataset.combo!=='party') return owner(lastInput).scan();
     pendingComboScan = null;
-    if (typeof _scanSessionSeq === 'number' && typeof _sessionSeq === 'number') _scanSessionSeq = _sessionSeq;
-    NATIVE.scan();
+    if (typeof _beginNativeScan === 'function') _beginNativeScan();
+    else { if (typeof _scanSessionSeq === 'number' && typeof _sessionSeq === 'number') _scanSessionSeq = _sessionSeq; NATIVE.scan(); }
   });
   document.body.appendChild(fab);
   syncScanFab();
   if (window.visualViewport) window.visualViewport.addEventListener('resize', syncScanFab);
   window.addEventListener('resize', syncScanFab);
-  window.__xerpScanResult = code => {
+  window.__xerpScanResult = (code, reqId) => {
+    const req = typeof _activeScanReq !== 'undefined' ? _activeScanReq : null;
+    if (typeof _activeScanReq !== 'undefined') _activeScanReq = null;
     const pending = pendingComboScan;
     pendingComboScan = null;
-    if (typeof _scanSessionSeq === 'number' && typeof _sessionSeq === 'number' && _scanSessionSeq >= 0 && _scanSessionSeq !== _sessionSeq) return;
     if (!ME) return;
+    if (!req) return;
+    if (typeof _sessionSeq === 'number' && req.seq !== _sessionSeq) return;
+    if (typeof LS !== 'undefined' && req.tok !== (LS.get('token') || '')) return;
+    if (typeof _curSessionCo === 'function' && req.co !== _curSessionCo()) return;
+    if (reqId != null && String(reqId) !== String(req.id)) return;
     code = String(code || '').trim(); if (!code) return;
     if (pending) return pending.receive(code);
     const el = lastInput && lastInput.isConnected && lastInput.offsetParent !== null ? lastInput : null;
@@ -24409,8 +24480,8 @@ if (NATIVE) {
       el.dispatchEvent(new Event('input', {bubbles:true}));
       el.dispatchEvent(new Event('change', {bubbles:true}));
       if (el.isConnected) el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}));
-      if (el.id === 'ckQ' && $('#ckLoop') && $('#ckLoop').checked) setTimeout(() => { if ($('#ckQ')) { lastInput = $('#ckQ'); if (typeof _scanSessionSeq === 'number' && typeof _sessionSeq === 'number') _scanSessionSeq = _sessionSeq; NATIVE.scan(); } }, 500);  // 盘点扫码累加：连续扫
-      if (el.id === 'dSnIn') setTimeout(() => { if ($('#dSnIn')) { lastInput = $('#dSnIn'); if (typeof _scanSessionSeq === 'number' && typeof _sessionSeq === 'number') _scanSessionSeq = _sessionSeq; NATIVE.scan(); } }, 450);  // 序列号连续扫码：自动续扫
+      if (el.id === 'ckQ' && $('#ckLoop') && $('#ckLoop').checked) setTimeout(() => { if ($('#ckQ')) { lastInput = $('#ckQ'); if (typeof _beginNativeScan === 'function') _beginNativeScan(); else NATIVE.scan(); } }, 500);  // 盘点扫码累加：连续扫
+      if (el.id === 'dSnIn') setTimeout(() => { if ($('#dSnIn')) { lastInput = $('#dSnIn'); if (typeof _beginNativeScan === 'function') _beginNativeScan(); else NATIVE.scan(); } }, 450);  // 序列号连续扫码：自动续扫
       return;
     }
     // 没有正在填的输入框：优先匹配有权限的单号，再查商品条码/编码，仅真实农资二维码走农资建档
