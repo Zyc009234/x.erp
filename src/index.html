@@ -8291,9 +8291,9 @@ let pmPageEpoch = 0,
   pmPageDocuments = null;
 const pmKey = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) => x.toString(16).padStart(2, '0')).join('');
-async function pmWrite(path, body = {}) {
+async function pmWrite(path, body = {}, method = 'POST') {
   const key = pmKey();
-  return api('POST', path, { ...body, idempotencyKey: key });
+  return api(method, path, { ...body, idempotencyKey: key });
 }
 async function pageProjectManagement() {
   const epoch = ++pmPageEpoch,
@@ -8698,7 +8698,8 @@ async function pmDocumentView(d, epoch, token) {
           file = files.files.find((x) => x.id === v.fileId),
           ext = String(file?.ext || '').toLowerCase(),
           canConvert = can('project.upload') && (ext === 'stl' || (files.hasCadConverter && !['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'glb', 'gltf'].includes(ext)));
-        return `<tr><td>${esc(doc.title)} · ${esc(file?.name || '')}</td><td>${esc(v.revision)}${doc.currentVersionId === v.id ? '（当前发布）' : ''}</td><td>${esc(v.status)}</td><td><div class="ops"><button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="preview">预览</button>${can('project.download') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="download">下载原件</button>` : ''}<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="impact">使用情况</button>${canConvert ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="convert">生成预览</button>` : ''}${v.status === '草稿' && v.creatorId===ME.id && can('project.upload') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="submit">提交审核</button>` : ''}${v.status === '待审核' && v.creatorId!==ME.id && can('project.publish') ? `<button class="tbtn primary" data-pm-doc="${esc(v.id)}" data-mode="publish">通过并发布</button><button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="reject">驳回</button>` : ''}${v.status==='已驳回' && v.creatorId===ME.id && can('project.upload') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="revise">更正重提</button><span class="sub-t">${esc(v.rejectReason||'')}</span>` : ''}${v.status === '已发布' && can('project.publish') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="void">作废</button>` : ''}</div></td></tr>`;
+        const canDelDoc = v.status !== '已发布' && ((v.creatorId === ME.id && can('project.upload') && ['草稿', '已驳回'].includes(v.status)) || can('project.edit') || can('project.publish') || isAdmin());
+        return `<tr><td>${esc(doc.title)} · ${esc(file?.name || '')}</td><td>${esc(v.revision)}${doc.currentVersionId === v.id ? '（当前发布）' : ''}</td><td>${esc(v.status)}</td><td><div class="ops"><button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="preview">预览</button>${can('project.download') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="download">下载原件</button>` : ''}<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="impact">使用情况</button>${canConvert ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="convert">生成预览</button>` : ''}${v.status === '草稿' && v.creatorId===ME.id && can('project.upload') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="submit">提交审核</button>` : ''}${v.status === '待审核' && v.creatorId!==ME.id && can('project.publish') ? `<button class="tbtn primary" data-pm-doc="${esc(v.id)}" data-mode="publish">通过并发布</button><button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="reject">驳回</button>` : ''}${v.status==='已驳回' && v.creatorId===ME.id && can('project.upload') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="revise">更正重提</button><span class="sub-t">${esc(v.rejectReason||'')}</span>` : ''}${v.status === '已发布' && can('project.publish') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="void">作废</button>` : ''}${canDelDoc ? `<button class="tbtn danger-text" data-pm-doc="${esc(v.id)}" data-mode="delete">删除</button>` : ''}</div></td></tr>`;
       })
       .join('')}</tbody></table></div><div id="pmCosts"></div><div id="pmResources"></div>`;
   if ($('#pmUploadDoc')) $('#pmUploadDoc').onclick = () => pmUploadDialog(files.documents);
@@ -8740,6 +8741,12 @@ async function pmDocumentView(d, epoch, token) {
         pmForm('作废发布版本', 'document-versions/' + v.id + '/actions/void', [
           { n: 'reason', l: '原因及影响说明', type: 'textarea', req: 1 },
         ]);
+      } else if (mode === 'delete') {
+        confirmBox('确定删除该文档版本吗？删除后不可恢复。', async () => {
+          await pmWrite(`/api/projects/${id}/document-versions/${v.id}`, {}, 'DELETE');
+          toast('文档版本已删除');
+          await pmShow(id);
+        });
       } else {
         b.disabled = true;
         await pmWrite(`/api/projects/${id}/document-versions/${v.id}/actions/${mode}`);
@@ -8757,7 +8764,7 @@ function pmUploadDialog(documents, rejectedVersion=null) {
     token = LS.get('token');
   openModal(
     modalHead('上传图纸 / 文档') +
-      `<div class="m-body"><label class="field"><span>原始文件（最大100MB）</span><input id="pmFileInput" type="file"></label><label class="field"><span>文档标题</span><input id="pmFileTitle"></label><label class="field"><span>已有文档（空为新文档）</span><select id="pmFileDoc"><option value="">新文档</option>${documents.map((d) => `<option value="${esc(d.id)}">${esc(d.title)}</option>`).join('')}</select></label><label class="field"><span>版本号</span><input id="pmFileRev" value="A"></label><label class="field"><span>变更说明</span><textarea id="pmFileNote"></textarea></label><p id="pmUploadProgress"></p></div><div class="m-foot"><button class="btn primary" id="pmUploadGo">上传并创建草稿版本</button></div>`,
+      `<div class="m-body"><label class="field"><span>原始文件（支持 PDF / 图片 / .doc / .docx / .xls / .xlsx / .ppt / .pptx / .csv / .txt / CAD 与 3D 模型，最大 100MB）</span><input id="pmFileInput" type="file"></label><label class="field"><span>文档标题</span><input id="pmFileTitle"></label><label class="field"><span>已有文档（空为新文档）</span><select id="pmFileDoc"><option value="">新文档</option>${documents.map((d) => `<option value="${esc(d.id)}">${esc(d.title)}</option>`).join('')}</select></label><label class="field"><span>版本号</span><input id="pmFileRev" value="A"></label><label class="field"><span>变更说明</span><textarea id="pmFileNote"></textarea></label><p id="pmUploadProgress"></p></div><div class="m-foot"><button class="btn primary" id="pmUploadGo">上传并创建草稿版本</button></div>`,
   );
   if(rejectedVersion){$('#pmFileDoc').value=rejectedVersion.documentId;$('#pmFileDoc').disabled=true;$('#pmFileRev').value=rejectedVersion.revision;$('#pmFileRev').disabled=true;$('#pmUploadGo').textContent='上传更正文件并重新提交审核';}
   $('#pmUploadGo').onclick = async () => {
@@ -8866,7 +8873,7 @@ async function pmOpenFile(v, file, preview) {
     const d = await r.json().catch(() => ({}));
     if (preview && r.status === 415) {
       const ext = String(file?.ext || '').toLowerCase();
-      const isOffice = ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'].includes(ext);
+      const isOffice = ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'csv'].includes(ext);
       openModal(
         modalHead('暂不支持在线预览 · ' + esc(file.name)) +
           `<div class="m-body"><div class="card" style="padding:18px;text-align:center"><b>${esc(file.name)}</b><p class="sub-t" style="margin:10px 0 14px">${isOffice ? 'Office 文档（.' + esc(ext) + '）需下载到本地软件查看，或另存为 PDF 后上传以支持在线预览。' : '该格式（.' + esc(ext || '未知') + '）暂不支持浏览器直接预览，请下载原件查看，或转换/上传 PDF 预览版。'}</p><div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">${can('project.download') ? `<button type="button" class="btn primary" id="pmDlOrig">下载原件</button>` : ''}<button type="button" class="btn" data-act="closeModal">关闭</button></div></div></div>`,
@@ -14540,6 +14547,22 @@ function salesBatchImportModal() {
     <textarea id="soImpText" rows="7" style="width:100%;font-family:monospace;font-size:12px" placeholder="也可直接从 Excel 复制多行粘贴到这里（制表符或逗号分隔），例如：&#10;货品编号,数量,单价,收货人,电话,收货地址&#10;6901234567892,2,,张三,13800138000,广东省深圳市南山区科技园南区100号"></textarea>
   </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="soImpGo">${ic('check')}开始导入</button></div>`, 'lg');
   $('#soImpTpl').onclick = () => exportCSV('销售单批量导入模板', ['订单分组号', '客户', '收货人', '电话', '收货地址', '货品编号或69码', '数量', '单价', '日期', '备注'], [['SO-G1', '示例客户', '张三', '13800138000', '广东省深圳市南山区科技园南区100号', (db.products[0] && (db.products[0].barcode || db.products[0].sku)) || 'A1001', 2, '', today(), '代发示例']]);
+  const normSoDate = v => {
+    if (v == null) return '';
+    if (v instanceof Date) return Number.isFinite(v.getTime()) ? v.toISOString().slice(0, 10) : String(v);
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 80000) {
+      return new Date(Date.UTC(1899, 11, 30) + Math.floor(v) * 864e5).toISOString().slice(0, 10);
+    }
+    const raw = String(v).replace(/^[\uFEFF\s']+/, '').trim();
+    if (!raw) return '';
+    const norm = raw.replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).replace(/[／]/g, '/').replace(/[－—]/g, '-').replace(/[．。]/g, '.');
+    if (/^\d{4,5}(?:\.\d+)?$/.test(norm)) {
+      const n = Number(norm);
+      if (Number.isFinite(n) && n >= 1 && n <= 80000) return new Date(Date.UTC(1899, 11, 30) + Math.floor(n) * 864e5).toISOString().slice(0, 10);
+    }
+    const m = /^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?(?:[ T]+\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})?)?$/.exec(norm);
+    return m ? `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}` : raw;
+  };
   const parseAoa = aoa => {
     if (!aoa || aoa.length < 2) return [];
     const head = aoa[0].map(x => String(x || '').trim());
@@ -14553,7 +14576,7 @@ function salesBatchImportModal() {
       receiver: iRecv >= 0 ? r[iRecv] : '', phone: iPhone >= 0 ? r[iPhone] : '',
       address: iAddr >= 0 ? r[iAddr] : '', code: iCode >= 0 ? r[iCode] : iName>=0?'':r[0],
       productName: iName >= 0 ? r[iName] : '', qty: iQty >= 0 ? r[iQty] : r[1],
-      price: iPrice >= 0 ? r[iPrice] : '', date: iDate >= 0 ? r[iDate] : '', remark: iRem >= 0 ? r[iRem] : ''
+      price: iPrice >= 0 ? r[iPrice] : '', date: iDate >= 0 ? normSoDate(r[iDate]) : '', remark: iRem >= 0 ? r[iRem] : ''
     }));
   };
   let fileRows = null;
@@ -18640,7 +18663,7 @@ function repairView(id) {
     </div>
     <div class="line-head"><b>配件领料清单</b><span style="display:flex;gap:10px;align-items:center;margin-left:auto">${o.stockDocNo ? `<a class="link" data-act="docView" data-id="${esc(o.stockDocId)}">关联出库单 ${esc(o.stockDocNo)}</a>` : ''}${o.autoPurchaseNo ? `<span class="badge orange plain">缺料已生采购单 ${esc(o.autoPurchaseNo)}</span>` : ''}${editable && can('inv.out') ? `<button type="button" class="btn sm" id="rpAddPart">${ic('plus')}追加领料配件</button>` : ''}</span></div>
     ${partsHtml}
-    ${isDone && !approvedEditReason ? `<div class="tip-line" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span>工单已${o.status}，如需修改或删除需经过审核确认。</span><span style="display:flex;gap:6px">${o.status === '已完工' ? `<button class="btn sm primary" id="rpDeliverBtn">推进至「已交付」</button>` : ''}${canApproveEdit ? `<button class="btn sm" id="rpUnlockBtn">审核后修改</button>` : ''}${canApproveEdit && !(o.paid > 0) ? `<button class="btn sm danger-text" id="rpDelBtn">审核删除工单</button>` : ''}</span></div>` : ''}
+    ${isDone && !approvedEditReason ? `<div class="tip-line" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span>工单${o.status}，如需修改或删除需经过审核确认。</span><span style="display:flex;gap:6px">${o.status === '已完工' ? `<button class="btn sm primary" id="rpDeliverBtn">推进至「已交付」</button>` : ''}${canApproveEdit ? `<button class="btn sm" id="rpUnlockBtn">审核后修改</button>` : ''}${canApproveEdit && !(o.paid > 0) ? `<button class="btn sm danger-text" id="rpDelBtn">审核删除工单</button>` : ''}</span></div>` : ''}
     ${editable ? `<div style="margin-top:12px;padding:10px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)">
       <div style="font-weight:600;margin-bottom:8px">维修明细收费项 / 诊断与状态流转${approvedEditReason ? ` <span class="badge orange plain">已审核解锁修改：${esc(approvedEditReason)}</span>` : ''}</div>
       <div class="form-grid">
@@ -25373,7 +25396,67 @@ function renderContractContentHtml(text, layout = {}) {
   }
   return `<div class="ct-rendered" style="font-size:${fontSize}px;line-height:1.8;${cols > 1 ? `column-count:${cols};column-gap:24px;` : ''}">${out.join('')}</div>`;
 }
-function agInlinePhoto(src){let deg=0;const mask=document.createElement('div');mask.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.88);z-index:20000;display:flex;flex-direction:column;padding:20px';mask.innerHTML='<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><button class="btn" data-photo-close>关闭大图</button><button class="btn" data-photo-rot="-90">向左旋转</button><button class="btn" data-photo-rot="90">向右旋转</button><button class="btn" data-photo-print>打印图片</button><input aria-label="图片缩放" data-photo-zoom type="range" min="50" max="400" value="100"></div><div style="overflow:auto;flex:1;margin-top:10px;display:flex;align-items:center;justify-content:center"><img alt="单据照片大图" src="'+esc(src)+'" style="width:100%;max-width:none;transition:transform .2s"></div>';document.body.append(mask);const im=mask.querySelector('img');mask.querySelector('[data-photo-close]').onclick=()=>mask.remove();(mask.querySelectorAll?.('[data-photo-rot]')||[]).forEach(b=>b.onclick=()=>{deg=(deg+(+b.dataset.photoRot)+360)%360;im.style.transform=`rotate(${deg}deg)`;});mask.querySelector('[data-photo-zoom]').oninput=e=>im.style.width=e.target.value+'%';mask.querySelector('[data-photo-print]').onclick=()=>printFrame('单据图片','<img src="'+esc(src)+'" style="max-width:100%;'+(deg?`transform:rotate(${deg}deg)`:'')+'">','a4');}
+function bindImageZoomViewer(wrap, im, slider, { fitBtn, actualBtn, minusBtn, plusBtn, pctEl, maxFitH = '62vh' } = {}) {
+  let mode = 'fit', zoom = 100, deg = 0, pinchStartDist = 0, pinchStartZoom = 100;
+  const clamp = v => Math.max(50, Math.min(400, Math.round(v)));
+  const apply = () => {
+    if (slider) slider.value = String(zoom);
+    if (pctEl) pctEl.textContent = mode === 'fit' && zoom === 100 ? '适应' : zoom + '%';
+    if (mode === 'fit') {
+      im.style.width = 'auto';
+      im.style.height = 'auto';
+      im.style.maxWidth = '100%';
+      im.style.maxHeight = maxFitH;
+    } else if (mode === 'actual') {
+      im.style.width = 'auto';
+      im.style.height = 'auto';
+      im.style.maxWidth = 'none';
+      im.style.maxHeight = 'none';
+    } else {
+      im.style.width = zoom + '%';
+      im.style.height = 'auto';
+      im.style.maxWidth = 'none';
+      im.style.maxHeight = 'none';
+    }
+    im.style.transform = deg ? `rotate(${deg}deg)` : '';
+    if (wrap) wrap.style.alignItems = (mode === 'fit') ? 'center' : 'flex-start';
+    if (wrap) wrap.style.justifyContent = (mode === 'fit') ? 'center' : 'flex-start';
+  };
+  const setZoom = z => { mode = 'zoom'; zoom = clamp(z); apply(); };
+  if (slider) slider.oninput = e => setZoom(Number(e.target.value) || 100);
+  if (fitBtn) fitBtn.onclick = () => { mode = 'fit'; zoom = 100; apply(); };
+  if (actualBtn) actualBtn.onclick = () => { mode = 'actual'; zoom = 100; apply(); };
+  if (minusBtn) minusBtn.onclick = () => setZoom(zoom - 25);
+  if (plusBtn) plusBtn.onclick = () => setZoom(zoom + 25);
+  im.ondblclick = () => { if (mode === 'fit') { mode = 'zoom'; zoom = 200; } else { mode = 'fit'; zoom = 100; } apply(); };
+  if (wrap && typeof wrap.addEventListener === 'function') {
+    wrap.addEventListener('wheel', e => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      setZoom(zoom + (e.deltaY < 0 ? 25 : -25));
+    }, { passive: false });
+    const dist = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+    wrap.addEventListener('touchstart', e => {
+      if (e.touches && e.touches.length === 2) {
+        pinchStartDist = dist(e.touches);
+        pinchStartZoom = mode === 'fit' ? 100 : zoom;
+      }
+    }, { passive: true });
+    wrap.addEventListener('touchmove', e => {
+      if (e.touches && e.touches.length === 2 && pinchStartDist > 0) {
+        e.preventDefault();
+        const ratio = dist(e.touches) / pinchStartDist;
+        setZoom(pinchStartZoom * ratio);
+      }
+    }, { passive: false });
+    wrap.addEventListener('touchend', e => {
+      if (!e.touches || e.touches.length < 2) pinchStartDist = 0;
+    }, { passive: true });
+  }
+  apply();
+  return { rotate: d => { deg = (deg + d + 360) % 360; apply(); }, getDeg: () => deg, setZoom, fit: () => { mode = 'fit'; zoom = 100; apply(); }, actual: () => { mode = 'actual'; zoom = 100; apply(); } };
+}
+function agInlinePhoto(src){const mask=document.createElement('div');mask.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:20000;display:flex;flex-direction:column;padding:12px';mask.innerHTML='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button type="button" class="btn sm" data-photo-close>关闭大图</button><button type="button" class="btn sm" data-photo-fit>适应窗口</button><button type="button" class="btn sm" data-photo-actual>100%原图</button><button type="button" class="btn sm" data-photo-minus>-</button><input aria-label="图片缩放" data-photo-zoom type="range" min="50" max="400" step="25" value="100" style="width:120px"><button type="button" class="btn sm" data-photo-plus>+</button><span data-photo-pct style="color:#fff;font-size:12px;min-width:36px">适应</span><button type="button" class="btn sm" data-photo-rot="-90">向左旋转</button><button type="button" class="btn sm" data-photo-rot="90">向右旋转</button><button type="button" class="btn sm" data-photo-print>打印图片</button></div><div data-photo-wrap style="overflow:auto;flex:1;margin-top:10px;display:flex;align-items:center;justify-content:center;touch-action:pan-x pan-y pinch-zoom"><img alt="单据照片大图" src="'+esc(src)+'" style="max-width:100%;max-height:calc(100vh - 96px);width:auto;height:auto;object-fit:contain;transform-origin:center center;transition:transform .2s"></div>';document.body.append(mask);const im=mask.querySelector('img'),wrap=mask.querySelector('[data-photo-wrap]');let deg=0;const viewer=typeof bindImageZoomViewer==='function'?bindImageZoomViewer(wrap,im,mask.querySelector('[data-photo-zoom]'),{fitBtn:mask.querySelector('[data-photo-fit]'),actualBtn:mask.querySelector('[data-photo-actual]'),minusBtn:mask.querySelector('[data-photo-minus]'),plusBtn:mask.querySelector('[data-photo-plus]'),pctEl:mask.querySelector('[data-photo-pct]'),maxFitH:'calc(100vh - 96px)'}):null;if(!viewer){const z=mask.querySelector('[data-photo-zoom]');if(z)z.oninput=e=>{im.style.width=e.target.value+'%';im.style.maxWidth='none';};}mask.querySelector('[data-photo-close]').onclick=()=>mask.remove();(mask.querySelectorAll?.('[data-photo-rot]')||[]).forEach(b=>b.onclick=()=>{if(viewer)viewer.rotate(+b.dataset.photoRot);else{deg=(deg+(+b.dataset.photoRot)+360)%360;im.style.transform=`rotate(${deg}deg)`;}});mask.querySelector('[data-photo-print]').onclick=()=>{const d=viewer?viewer.getDeg():deg;printFrame('单据图片','<img src="'+esc(src)+'" style="max-width:100%;'+(d?`transform:rotate(${d}deg)`:'')+'">','a4');};}
 const AG_DOCUMENTS={products:'商品',customers:'客户',suppliers:'供应商',employees:'员工',sales:'销售订单',purchases:'采购订单',salesReturns:'销售退货',purchaseReturns:'采购退货',stockDocs:'出入库单',transferDocs:'调拨单',checkDocs:'盘点单',productionOrders:'生产单',purchaseRequests:'采购申请',quotations:'报价单',finance:'收付款流水',partyPayments:'往来收付款',acctTransfers:'账户转账',invoices:'发票',expenses:'报销',advances:'备用金',payrolls:'工资表',attendance:'考勤',leaves:'请假',grainDocs:'粮食过磅',fieldPlots:'地块',farmLogs:'农事记录',engJobs:'工程单',repairOrders:'维修工单',shipments:'运单',shipBills:'运费账单',deliveries:'配送单',projects:'项目',contracts:'合同',glVouchers:'会计凭证'};
 function agFileCollection(key){return ({exp:'expenses',purchase:'purchases',salesReturn:'salesReturns',purchaseReturn:'purchaseReturns',docs:'stockDocs',transfers:'transferDocs',checks:'checkDocs',production:'productionOrders',prList:'purchaseRequests',purchaseRequests:'purchaseRequests',uxQuotes:'quotations',fin:'finance',ctList:'contracts',grain:'grainDocs',grainList:'grainDocs',agri:'grainDocs',engList:'engJobs',repairs:'repairOrders',repairList:'repairOrders',emp:'employees'})[key]||(AG_DOCUMENTS[key]?key:'');}
 function agImageInputs(){
@@ -25431,12 +25514,12 @@ async function agAttachmentView(file,url,back){
   if(hasNativeOpen)openPdfBytes(file.name,'application/pdf',buf);
   return;
  }
- const objectURL=URL.createObjectURL(new Blob([buf],{type:pdf?'application/pdf':(file.mime||respType||'application/octet-stream')}));let deg=0;
- openModal(modalHead(esc(file.name))+'<div class="m-body">'+(pdf?`<iframe id="agPdf" title="PDF 在线预览" src="${objectURL}" style="width:100%;height:65vh;border:0"></iframe>`:`<div style="overflow:auto;max-height:65vh;text-align:center"><img id="agBigImage" src="${objectURL}" alt="${esc(file.name)}" style="max-width:100%;transform-origin:center center;transition:transform .2s"></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"><button type="button" class="btn sm" id="agImgRotL">向左旋转</button><button type="button" class="btn sm" id="agImgRotR">向右旋转</button><label class="field" style="flex:1;min-width:160px">图片缩放<input id="agImageZoom" type="range" min="50" max="400" step="25" value="100"></label></div>`)+'</div><div class="m-foot"><button class="btn" id="agAttachmentBack">返回附件</button>'+(pdf?'<button class="btn" id="agAttachmentDownload">下载 PDF</button>':'')+'<button class="btn primary" id="agAttachmentPrint">打印</button><button class="btn" data-act="closeModal">关闭</button></div>','xl');
- if(!pdf){const im=$('#agBigImage');$('#agImageZoom').oninput=e=>{im.style.width=e.target.value+'%';im.style.maxWidth='none';};const rot=d=>{deg=(deg+d+360)%360;im.style.transform=`rotate(${deg}deg)`;};$('#agImgRotL').onclick=()=>rot(-90);$('#agImgRotR').onclick=()=>rot(90);}
+ const objectURL=URL.createObjectURL(new Blob([buf],{type:pdf?'application/pdf':(file.mime||respType||'application/octet-stream')}));let viewer=null;
+ openModal(modalHead(esc(file.name))+'<div class="m-body">'+(pdf?`<iframe id="agPdf" title="PDF 在线预览" src="${objectURL}" style="width:100%;height:65vh;border:0"></iframe>`:`<div id="agImgWrap" style="overflow:auto;max-height:62vh;min-height:240px;display:flex;align-items:center;justify-content:center;touch-action:pan-x pan-y pinch-zoom"><img id="agBigImage" src="${objectURL}" alt="${esc(file.name)}" style="max-width:100%;max-height:62vh;width:auto;height:auto;object-fit:contain;transform-origin:center center;transition:transform .2s"></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px"><button type="button" class="btn sm" id="agImgFit">适应窗口</button><button type="button" class="btn sm" id="agImgActual">100%原图</button><button type="button" class="btn sm" id="agImgMinus">-</button><input id="agImageZoom" aria-label="图片缩放" type="range" min="50" max="400" step="25" value="100" style="width:140px"><button type="button" class="btn sm" id="agImgPlus">+</button><span id="agImgPct" class="sub-t" style="min-width:36px">适应</span><button type="button" class="btn sm" id="agImgRotL">向左旋转</button><button type="button" class="btn sm" id="agImgRotR">向右旋转</button></div>`)+'</div><div class="m-foot"><button class="btn" id="agAttachmentBack">返回附件</button>'+(pdf?'<button class="btn" id="agAttachmentDownload">下载 PDF</button>':'')+'<button class="btn primary" id="agAttachmentPrint">打印</button><button class="btn" data-act="closeModal">关闭</button></div>','xl');
+ if(!pdf){let deg=0;viewer=typeof bindImageZoomViewer==='function'?bindImageZoomViewer($('#agImgWrap'),$('#agBigImage'),$('#agImageZoom'),{fitBtn:$('#agImgFit'),actualBtn:$('#agImgActual'),minusBtn:$('#agImgMinus'),plusBtn:$('#agImgPlus'),pctEl:$('#agImgPct'),maxFitH:'62vh'}):null;if(!viewer){const im=$('#agBigImage');if($('#agImageZoom'))$('#agImageZoom').oninput=e=>{im.style.width=e.target.value+'%';im.style.maxWidth='none';};const rot=d=>{deg=(deg+d+360)%360;im.style.transform=`rotate(${deg}deg)`;};if($('#agImgRotL'))$('#agImgRotL').onclick=()=>rot(-90);if($('#agImgRotR'))$('#agImgRotR').onclick=()=>rot(90);}else{$('#agImgRotL').onclick=()=>viewer.rotate(-90);$('#agImgRotR').onclick=()=>viewer.rotate(90);}}
  if(pdf&&$('#agAttachmentDownload'))$('#agAttachmentDownload').onclick=()=>saveFile(file.name,'application/pdf',buf);
  $('#agAttachmentBack').onclick=()=>{URL.revokeObjectURL(objectURL);back();};
- $('#agAttachmentPrint').onclick=()=>{if(pdf){try{$('#agPdf').contentWindow.focus();$('#agPdf').contentWindow.print();}catch{saveFile(file.name,'application/pdf',buf);}}else printFrame(file.name,`<img src="${objectURL}" style="max-width:100%;${deg?`transform:rotate(${deg}deg)`:''}">`,'a4');};
+ $('#agAttachmentPrint').onclick=()=>{const deg=viewer?viewer.getDeg():0;if(pdf){try{$('#agPdf').contentWindow.focus();$('#agPdf').contentWindow.print();}catch{saveFile(file.name,'application/pdf',buf);}}else printFrame(file.name,`<img src="${objectURL}" style="max-width:100%;${deg?`transform:rotate(${deg}deg)`:''}">`,'a4');};
 }
 function agApprovalSettings(){const s=db.settings.agriApproval||{farm:true,grain:true};formModal({title:'农业／粮食独立审批',data:{farm:s.farm!==false?'1':'',grain:s.grain!==false?'1':''},fields:[{n:'farm',l:'农事确认',type:'select',opts:[['1','由其他审批人员确认（默认）'],['','直接生效']]},{n:'grain',l:'粮食库存与结算确认',type:'select',opts:[['1','由其他审批人员确认（默认）'],['','直接生效']]}],onSubmit:v=>mutate('PUT','/api/agri-approval',{farm:v.farm==='1',grain:v.grain==='1'},'审批设置已更新')});}
 function agApprovalBoard(){const rows=[...(can('farm.approve')?db.farmLogs||[]:[]).map(o=>({...o,agKind:'farm'})),...(can('grain.approve')?db.grainDocs||[]:[]).map(o=>({...o,agKind:'grain'}))].filter(o=>o.approval?.state==='pending');openModal(modalHead('待确认农事／粮食单据')+'<div class="m-body"><p>制单人与确认人必须为不同人员。粮食确认后才执行库存与预登记结算；农事确认后才同步工资。</p>'+rows.map(o=>`<div class="card" style="padding:12px;margin:8px 0"><b>${esc(o.no||o.task)}</b><p>${esc(o.plotName||o.farmerName||'')} · ${esc(o.date)} · ${o.agKind==='grain'?money(o.totalAmount)+'；折干库存 '+num(o.stockQty)+' '+esc(o.stockUnit):'用工 '+money(o.laborCost||0)}</p><button class="btn" data-ag-review-detail="${o.agKind}|${o.id}">查看原单</button>${o.creatorId!==ME.id?`<button class="btn primary" data-ag-approve="approve|${o.agKind}|${o.id}">确认</button><button class="btn" data-ag-approve="reject|${o.agKind}|${o.id}">驳回</button>`:'<span>待其他审批人员确认</span>'}</div>`).join('')+(!rows.length?'<p>暂无待确认记录</p>':'')+'</div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>','lg');$$('[data-ag-review-detail]').forEach(b=>b.onclick=()=>{const[k,id]=split(b.dataset.agReviewDetail);if(k==='grain')grainView(id);else agFarmReview(id);});$$('[data-ag-approve]').forEach(b=>b.onclick=()=>{const[action,kind,id]=split(b.dataset.agApprove),o=rows.find(x=>x.id===id);formModal({title:action==='approve'?'独立确认业务':'驳回单据',fields:[{n:'reason',l:'说明',req:action==='reject'}],onSubmit:async v=>{await api('POST',`/api/${kind==='grain'?'graindocs':'farm-logs'}/${id}/approval`,{...v,action,version:o.version||0,idempotencyKey:safeUUID()});await reload();render();agApprovalBoard();}});});}

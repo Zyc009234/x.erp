@@ -17916,5 +17916,13 @@
   "已保留原核销记录不自动纠正": "original reconciliation records are preserved without automatic correction",
   "实时校验采购单状态": "Validate PO status in real time",
   "精确行与转采额度": "exact line and converted quota",
-  "已跳过自动补建或纠正": "skipped automatic backfill or correction"
+  "已跳过自动补建或纠正": "skipped automatic backfill or correction",
+  "确定删除该文档版本吗": "Delete this document version?",
+  "文档版本已删除": "Document version deleted",
+  "适应": "Fit",
+  "原图": "Actual",
+  "无权删除该文档版本": "No permission to delete this document version",
+  "已发布版本请先作废后再删除": "Void published versions before deleting",
+  "无权删除他人待审核版本": "No permission to delete another user's pending version",
+  "删除项目文档版本": "Delete project document version"
 }

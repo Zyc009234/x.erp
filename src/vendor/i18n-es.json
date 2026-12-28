@@ -17916,5 +17916,13 @@
   "已保留原核销记录不自动纠正": "se conservan los registros de conciliación originales sin corrección automática",
   "实时校验采购单状态": "Validar estado de OC en tiempo real",
   "精确行与转采额度": "línea exacta y cuota convertida",
-  "已跳过自动补建或纠正": "se omitió el relleno o la corrección automática"
+  "已跳过自动补建或纠正": "se omitió el relleno o la corrección automática",
+  "确定删除该文档版本吗": "¿Eliminar esta versión del documento?",
+  "文档版本已删除": "Versión del documento eliminada",
+  "适应": "Ajustar",
+  "原图": "Original",
+  "无权删除该文档版本": "Sin permiso para eliminar esta versión del documento",
+  "已发布版本请先作废后再删除": "Anule las versiones publicadas antes de eliminarlas",
+  "无权删除他人待审核版本": "Sin permiso para eliminar la versión pendiente de otro usuario",
+  "删除项目文档版本": "Eliminar versión del documento del proyecto"
 }
