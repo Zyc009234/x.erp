@@ -17880,5 +17880,21 @@
   "入库补正差额": "inbound positive delta backfill",
   "退货补负差额": "return negative delta backfill",
   "单遍按真实发生时间顺序重放闭环采购单的入库与退货": "Single-pass chronological replay of receipts and returns for closed-PR POs",
-  "纠正错归属": "correct misattribution"
+  "纠正错归属": "correct misattribution",
+  "无权操作其他门店的导入目标仓库": "Not authorized to operate the import target warehouse of another store",
+  "请先修正表格或默认仓库中的错误": "Please fix errors in the spreadsheet or default warehouse first",
+  "原单存在多条同商品明细行": "The source document has multiple lines for the same product",
+  "行必须明确指定对应的原单行": "line must explicitly specify the corresponding source document line",
+  "不能省略": "cannot be omitted",
+  "历史待过账退货单第": "Legacy pending return line ",
+  "缺少原单行标识且原单存在多条同商品明细行": "is missing the source line reference and the source document has multiple lines for the same product",
+  "已阻断过账": "posting has been blocked",
+  "请人工核对后重新指定原单行": "please manually verify and specify the source document line",
+  "原单存在多条": "The source document has multiple",
+  "成本受保护": "Cost protected",
+  "非目标单据的历史关联与目标单据合并按真实时间序重放": "Merge historical links of non-target documents with target documents and replay in chronological order",
+  "防止未来关联抢占早期计划额度": "prevent future links from consuming earlier plan quota",
+  "检测到历史核销归属或数量与真实时序不一致": "Detected historical reconciliation attribution or quantity inconsistent with chronological order",
+  "已列入纠正清单请核对": "added to correction list for verification",
+  "单遍按真实发生时间顺序重放非目标关联与闭环采购单的入库与退货": "Single-pass chronological replay of non-target links and closed-PR PO receipts and returns"
 }

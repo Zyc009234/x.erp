@@ -11247,6 +11247,7 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
   let checked = [];
   let defWhLabel = '';
   let defWhErr = '';
+  let srvCanConfirm = null;
   if (typeof api === 'function') {
     let srv;
     try {
@@ -11256,6 +11257,7 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
     }
     defWhErr = srv?.defaultWhError || '';
     defWhLabel = srv?.defaultWhName || '主仓';
+    srvCanConfirm = srv?.canConfirm;
     const srvRows = Array.isArray(srv?.rows) ? srv.rows : [];
     checked = rows.map((r, i) => {
       const sr = srvRows[i] || {};
@@ -11287,10 +11289,10 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       if (hits.length > 1) return { error: `目标仓库「${q}」存在重名或歧义，请改填唯一仓库ID明确指定` };
       if (!hits.length) return { error: `目标仓库「${q}」不存在` };
       const hit = hits[0];
-      if (hit.archived || hit.systemTransit) return { error: `目标仓库「${hit.name}」已停用或为系统在途仓，不能作为导入目标仓库` };
       if (typeof isAdmin === 'function' && !isAdmin() && allowedWhIds.size > 0 && !allowedWhIds.has(String(hit.id))) {
-        return { error: `无权操作目标仓库「${hit.name}」` };
+        return { error: '无权操作其他门店的导入目标仓库' };
       }
+      if (hit.archived || hit.systemTransit) return { error: `目标仓库「${hit.name}」已停用或为系统在途仓，不能作为导入目标仓库` };
       return { wh: hit, explicit: true };
     };
     const defRes = targetWh ? resolvePreviewWh(targetWh) : resolvePreviewWh(META.defaultWh || '');
@@ -11353,14 +11355,17 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
     });
   }
   const cnt = k => checked.filter(x => x.st === k).length, errs = cnt('错误');
+  const hasBlockingErr = errs > 0 || !!defWhErr || srvCanConfirm === false;
+  const errBadgeCount = errs > 0 ? errs : (defWhErr ? 1 : 0);
   const colSpan = 14 + (co ? 2 : 0) + (sp ? 1 : 0);
   openModal(`${modalHead('导入预览 · ' + esc(fileName))}<div class="m-body" style="padding-top:12px">
-    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">${badge('新增 ' + cnt('新增'), 'green')}${badge('更新 ' + cnt('更新'), 'blue')}${cnt('跳过') ? badge('跳过 ' + cnt('跳过'), 'gray') : ''}${errs ? badge('错误 ' + errs, 'red') : ''}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">${badge('新增 ' + cnt('新增'), 'green')}${badge('更新 ' + cnt('更新'), 'blue')}${cnt('跳过') ? badge('跳过 ' + cnt('跳过'), 'gray') : ''}${errBadgeCount ? badge('错误 ' + errBadgeCount, 'red') : ''}
       <span class="sub-t">共 ${rows.length} 行${targetWh ? ` · 默认仓库：<b>${esc(defWhErr ? defWhErr : defWhLabel)}</b>` : ''}${!co && !sp ? '；你没有查看价格的权限，价格列不会导入' : !co ? '；无成本权限，成本列不会导入' : ''}${forceCostUpdate ? ' · <b class="neg">已开启覆盖有库存商品成本价</b>' : ''}</span>
       <label class="chk" style="margin-left:auto"><input type="checkbox" id="imOnlyErr" ${errs > 0 ? 'checked' : ''}>只看错误${errs ? `（${errs}）` : ''}</label></div>
+    ${defWhErr ? `<div class="note red" style="margin-bottom:10px">${esc(defWhErr)}</div>` : ''}
     <div class="table-wrap" style="max-height:52vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>结果</th><th>编码</th><th>名称</th><th>规格</th><th>品牌</th><th>分类</th><th>单位</th>${co ? '<th class="num">供应商单价</th><th class="num">成本价</th>' : ''}${sp ? '<th class="num">销售价</th>' : ''}<th class="num">期初库存</th><th>目标仓库</th><th class="num">安全库存</th><th>条码</th><th>辅助单位</th><th>说明</th></tr></thead><tbody id="imRows"></tbody></table></div></div>
     <div class="m-foot"><button class="btn" style="margin-right:auto" data-act="importOpen">重新选择</button><button class="btn" data-act="closeModal">取消</button>
-    <button class="btn primary" id="imGo" ${errs ? 'disabled title="请先修正表格中的错误"' : ''}>确认导入</button></div>`, 'lg');
+    <button class="btn primary" id="imGo" ${hasBlockingErr ? 'disabled title="请先修正表格或默认仓库中的错误"' : ''}>确认导入</button></div>`, 'lg');
   const drawPreview = onlyErr => {
     const list = onlyErr ? checked.filter(x => x.st === '错误') : checked;
     const tb = $('#imRows'); if (!tb) return;

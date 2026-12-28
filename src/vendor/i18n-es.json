@@ -17880,5 +17880,21 @@
   "入库补正差额": "relleno de diferencia positiva de entrada",
   "退货补负差额": "relleno de diferencia negativa de devolución",
   "单遍按真实发生时间顺序重放闭环采购单的入库与退货": "Reproducción cronológica de una sola pasada de recepciones y devoluciones para OC cerradas",
-  "纠正错归属": "corregir atribución errónea"
+  "纠正错归属": "corregir atribución errónea",
+  "无权操作其他门店的导入目标仓库": "No autorizado para operar el almacén de destino de importación de otra tienda",
+  "请先修正表格或默认仓库中的错误": "Corrija primero los errores en la hoja o en el almacén predeterminado",
+  "原单存在多条同商品明细行": "El documento de origen tiene varias líneas del mismo producto",
+  "行必须明确指定对应的原单行": "la línea debe especificar explícitamente la línea correspondiente del documento de origen",
+  "不能省略": "no se puede omitir",
+  "历史待过账退货单第": "Línea de devolución pendiente heredada ",
+  "缺少原单行标识且原单存在多条同商品明细行": "carece de referencia de línea de origen y el documento de origen tiene varias líneas del mismo producto",
+  "已阻断过账": "se ha bloqueado la contabilización",
+  "请人工核对后重新指定原单行": "verifique manualmente y vuelva a especificar la línea de origen",
+  "原单存在多条": "El documento de origen tiene varias",
+  "成本受保护": "Costo protegido",
+  "非目标单据的历史关联与目标单据合并按真实时间序重放": "Combinar vínculos históricos de documentos no objetivo con documentos objetivo y reproducir en orden cronológico",
+  "防止未来关联抢占早期计划额度": "evitar que vínculos futuros consuman la cuota del plan anterior",
+  "检测到历史核销归属或数量与真实时序不一致": "Se detectó atribución o cantidad de conciliación histórica inconsistente con el orden cronológico",
+  "已列入纠正清单请核对": "agregado a la lista de correcciones para verificar",
+  "单遍按真实发生时间顺序重放非目标关联与闭环采购单的入库与退货": "Reproducción cronológica de una sola pasada de vínculos no objetivo y recepciones/devoluciones de OC cerradas"
 }
