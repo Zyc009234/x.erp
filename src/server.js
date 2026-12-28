@@ -1755,6 +1755,9 @@ function saveEntity(ctx, col, id, noTx = false) {
       if (!rec && r.stock > 0 && getMeta('settings', {}).productMasterOnly) fail('当前已开启「纯商品数据库模式」，建档不能直接录入期初库存，请先保存商品后到「库存管理 → 入库管理 → 新建期初入库」选择库房录入', 400);
       r.wh = rec ? rec.wh : undefined;
       r.safety = (!rec || 'safety' in ctx.body) ? cleanProductQty('safety' in ctx.body ? ctx.body.safety : (rec ? rec.safety : 0), !!r.dec, '安全库存') : (rec.safety || 0);
+      if (rec && rec.dec && !r.dec && Math.abs(Number(r.safety || 0) - Math.round(Number(r.safety || 0))) > 1e-9) {
+        fail('该商品当前安全库存为小数，请先将安全库存修改为整数后再关闭「允许小数数量」', 409);
+      }
       r.shelfDays = Math.round(r.shelfDays || 0);
       if (r.regExp && !isDate(r.regExp)) fail('注册证有效期格式应为 YYYY-MM-DD');
       if (rec && rec.stock !== 0) r.cost = rec.cost;  // 有库存时成本由成本口径自动计算
@@ -2308,12 +2311,34 @@ function saveOrder(ctx, kind, id, noTx = false) {
     const checkoutId = rawCheckoutId;
     const refundRequestId = rawRefundId;
     const retIdemKey = rawRetIdem;
-    const retIdemFp = retIdemKey
-      ? crypto.createHash('sha256').update(JSON.stringify({
-          partyId: str(b.partyId, 64), srcId: str(b.srcId, 64), date: str(b.date, 20),
-          items: (Array.isArray(b.items) ? b.items : []).map(x => [str(x?.productId, 64), Number(x?.qty), str(x?.unit, 32), x?.price == null || x?.price === '' ? null : Number(x.price), x?.srcLine ?? null]),
-        })).digest('hex')
-      : '';
+    const canonicalForFp = val => {
+      if (val === undefined) return null;
+      if (val === null || typeof val !== 'object') return val;
+      if (Array.isArray(val)) return val.map(canonicalForFp);
+      const out = {};
+      for (const k of Object.keys(val).sort()) {
+        if (val[k] !== undefined) out[k] = canonicalForFp(val[k]);
+      }
+      return out;
+    };
+    const buildRetFp = bodyObj => {
+      const copy = { ...(bodyObj || {}) };
+      delete copy.idempotencyKey;
+      delete copy.version;
+      if (Array.isArray(copy.items)) {
+        copy.items = copy.items.map(it => {
+          if (!it || typeof it !== 'object') return it;
+          const ic = { ...it };
+          if (ic.qty !== undefined && ic.qty !== null && ic.qty !== '') ic.qty = Number(ic.qty);
+          if (ic.price !== undefined && ic.price !== null && ic.price !== '') ic.price = Number(ic.price);
+          if (ic.lineDiscount !== undefined && ic.lineDiscount !== null && ic.lineDiscount !== '') ic.lineDiscount = Number(ic.lineDiscount);
+          if (typeof ic.srcLine === 'string' && /^\d+$/.test(ic.srcLine.trim())) ic.srcLine = Number(ic.srcLine.trim());
+          return ic;
+        });
+      }
+      return crypto.createHash('sha256').update(JSON.stringify(canonicalForFp(copy))).digest('hex');
+    };
+    const retIdemFp = retIdemKey ? buildRetFp(b) : '';
     if (!id && retIdemKey) {
       const existing = list(C.col).find(x => x.idempotencyKey === retIdemKey);
       if (existing) {
@@ -2369,9 +2394,9 @@ function saveOrder(ctx, kind, id, noTx = false) {
         if (!ri || !str(ri.productId, 64)) fail(`第 ${idx + 1} 行退货明细缺少商品`, 400);
         const qv = Number(ri.qty);
         if (ri.qty === '' || ri.qty == null || !Number.isFinite(qv) || qv <= 0) fail(`第 ${idx + 1} 行退货数量必须大于 0`, 400);
-        if (src && ri.srcLine != null && ri.srcLine !== '') {
-          const slIdx = Number(ri.srcLine);
-          if (!Number.isInteger(slIdx) || !src.items[slIdx] || src.items[slIdx].productId !== str(ri.productId, 64)) {
+        if (ri.srcLine !== undefined && ri.srcLine !== null && ri.srcLine !== '') {
+          const slIdx = parseSrcLineIndex(ri.srcLine, idx + 1);
+          if (src && (!src.items[slIdx] || src.items[slIdx].productId !== str(ri.productId, 64))) {
             fail(`第 ${idx + 1} 行指定的原单行无效或商品不匹配`, 400);
           }
         }
@@ -2396,9 +2421,10 @@ function saveOrder(ctx, kind, id, noTx = false) {
       if (b.taxMode!=='exclusive' && i.taxMode!=='exclusive' && lineDiscount > round2(l.qty * baseUnitPrice) + 0.001) fail(`「${p.name}」小计不能小于 0`);
       // 退货的 cost：销售退货按原单发货成本（同商品多行时按加权平均）入库，采购退货按原采购加权净单价冲减库存价值；没关联原单按当前成本
       const matchingLines = src ? (src.items || []).filter(x => x.productId === p.id) : [];
-      const hasSrcLine = Number.isInteger(i.srcLine) && src && src.items[i.srcLine] && src.items[i.srcLine].productId === p.id;
-      const sl = hasSrcLine ? src.items[i.srcLine] : (matchingLines.length === 1 ? matchingLines[0] : null);
-      const srcLineIdx = hasSrcLine ? i.srcLine : (matchingLines.length === 1 && src ? src.items.indexOf(matchingLines[0]) : null);
+      const parsedSrcLine = C.src ? parseSrcLineIndex(i.srcLine, k + 1) : (Number.isInteger(i.srcLine) ? i.srcLine : null);
+      const hasSrcLine = parsedSrcLine !== null && src && src.items[parsedSrcLine] && src.items[parsedSrcLine].productId === p.id;
+      const sl = hasSrcLine ? src.items[parsedSrcLine] : (matchingLines.length === 1 ? matchingLines[0] : null);
+      const srcLineIdx = hasSrcLine ? parsedSrcLine : (matchingLines.length === 1 && src ? src.items.indexOf(matchingLines[0]) : null);
       // #141 采购退货区分供应商退还货款与不可退货代运费：默认按裸价封顶退供应商，记录不可退货代运费承担额
       if (src && kind === 'purchaseReturn' && sl) {
         const refundMode = ['none', 'supplier_leg', 'all'].includes(b.freightRefundMode)
@@ -2774,13 +2800,52 @@ function returnable(src, exceptId) {
   for (const k in left) left[k] = Math.max(0, round4(left[k]));
   return left;
 }
-function validateReturnItems(ctx, C, kind, src, items, excludeId) {
+function parseSrcLineIndex(rawVal, rowNo = null) {
+  if (rawVal === undefined || rawVal === null || rawVal === '') return null;
+  const prefix = rowNo ? `第 ${rowNo} 行` : '';
+  if (typeof rawVal === 'number') {
+    if (!Number.isInteger(rawVal) || rawVal < 0) fail(`${prefix}指定的原单行无效`, 400);
+    return rawVal;
+  }
+  if (typeof rawVal === 'string') {
+    const s = rawVal.trim();
+    if (!s) return null;
+    if (!/^\d+$/.test(s)) fail(`${prefix}指定的原单行无效`, 400);
+    const n = Number(s);
+    if (!Number.isSafeInteger(n) || n < 0) fail(`${prefix}指定的原单行无效`, 400);
+    return n;
+  }
+  fail(`${prefix}指定的原单行无效`, 400);
+}
+function validateReturnItems(ctx, C, kind, src, items, excludeId, opts = {}) {
   if (!Array.isArray(items) || !items.length) fail('退货单至少需要一条有效明细', 400);
+  const fromSnapshot = !!opts.fromSnapshot;
   items.forEach((it, idx) => {
     const p = get('products', it.productId) || fail(`第 ${idx + 1} 行退货商品不存在或已删除`, 404);
-    unitQty(p, { qty: it.uqty != null ? it.uqty : it.qty, unit: it.unit || p.unit }, idx + 1);
-    if (src && it.srcLine != null && it.srcLine !== '') {
-      if (!Number.isInteger(it.srcLine) || !src.items[it.srcLine] || src.items[it.srcLine].productId !== it.productId) {
+    if (fromSnapshot) {
+      // 历史单据过账按保存时的单位/换算率/数量快照校验，禁止按现行单位重新解释
+      const q = Number(it.qty);
+      if (!Number.isFinite(q) || q <= 0) fail(`第 ${idx + 1} 行「${p.name}」退货数量必须大于 0`, 400);
+      safeScaled(q, 10000, '数量');
+      if (p.serial && Math.abs(q - Math.round(q)) > 1e-6) fail(`「${p.name}」启用了序列号，数量必须为整数`, 400);
+      if (!p.dec && Math.abs(q - Math.round(q)) > 1e-6) fail(`「${p.name}」数量必须为正整数`, 400);
+      if (p.dec && Math.abs(q * 10000 - Math.round(q * 10000)) > 1e-6) fail(`「${p.name}」数量最多四位小数`, 400);
+      if (it.uqty != null) {
+        const uq = Number(it.uqty);
+        if (!Number.isFinite(uq) || uq <= 0) fail(`第 ${idx + 1} 行「${p.name}」历史单位数量异常`, 400);
+        if (it.rate != null) {
+          const rt = Number(it.rate);
+          if (!Number.isFinite(rt) || rt <= 0 || Math.abs(round4(uq * rt) - round4(q)) > 1e-4) {
+            fail(`第 ${idx + 1} 行「${p.name}」历史单位换算快照不一致，请核对原退货单`, 400);
+          }
+        }
+      }
+    } else {
+      unitQty(p, { qty: it.uqty != null ? it.uqty : it.qty, unit: it.unit || p.unit }, idx + 1);
+    }
+    const slIdx = parseSrcLineIndex(it.srcLine, idx + 1);
+    if (src && slIdx !== null) {
+      if (!src.items[slIdx] || src.items[slIdx].productId !== it.productId) {
         fail(`第 ${idx + 1} 行指定的原单行无效或商品不匹配`, 400);
       }
     }
@@ -2795,20 +2860,22 @@ function validateReturnItems(ctx, C, kind, src, items, excludeId) {
   const prevLineUsed = {};
   for (const ro of list(C.col).filter(r => r.srcId === src.id && r.status !== '已作废' && r.id !== excludeId)) {
     for (const ri of ro.items || []) {
-      if (Number.isInteger(ri.srcLine)) prevLineUsed[ri.srcLine] = round4((prevLineUsed[ri.srcLine] || 0) + (+ri.qty || 0));
+      const rlIdx = parseSrcLineIndex(ri.srcLine);
+      if (rlIdx !== null) prevLineUsed[rlIdx] = round4((prevLineUsed[rlIdx] || 0) + (+ri.qty || 0));
     }
   }
   const hasDocs = linkedOrderDocs(src, C.src, false).length > 0;
   const byLine = hasDocs ? orderFulfilledByLine(src, C.src, false) : null;
   const curLineUse = {};
   for (const it of items) {
-    if (Number.isInteger(it.srcLine) && src.items[it.srcLine]) {
-      curLineUse[it.srcLine] = round4((curLineUse[it.srcLine] || 0) + (+it.qty || 0));
-      const executed = hasDocs ? byLine[it.srcLine].qty : src.items[it.srcLine].qty;
-      const maxLine = round4(Math.max(0, executed - (prevLineUsed[it.srcLine] || 0)));
-      if (curLineUse[it.srcLine] > maxLine + 1e-9) {
+    const slIdx = parseSrcLineIndex(it.srcLine);
+    if (slIdx !== null && src.items[slIdx]) {
+      curLineUse[slIdx] = round4((curLineUse[slIdx] || 0) + (+it.qty || 0));
+      const executed = hasDocs ? byLine[slIdx].qty : src.items[slIdx].qty;
+      const maxLine = round4(Math.max(0, executed - (prevLineUsed[slIdx] || 0)));
+      if (curLineUse[slIdx] > maxLine + 1e-9) {
         const p = get('products', it.productId) || {};
-        fail(`「${p.name || it.productId}」第 ${it.srcLine + 1} 行最多还能退 ${maxLine}（原单 ${src.no}）`, 400);
+        fail(`「${p.name || it.productId}」第 ${slIdx + 1} 行最多还能退 ${maxLine}（原单 ${src.no}）`, 400);
       }
     }
   }
@@ -3051,7 +3118,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
       if (idem && o.status === C.statuses[1]) return maskOrder(ctx, kind, o);
       need(C.statuses[0]);
       if (o.reasonVersion === 1 && o.items.some(i => !i.returnReason)) fail('请先填写每行退货原因');
-      validateReturnItems(ctx, C, kind, o.srcId ? returnSrc(C, o.srcId, o[C.partyKey]) : null, o.items, o.id);
+      validateReturnItems(ctx, C, kind, o.srcId ? returnSrc(C, o.srcId, o[C.partyKey]) : null, o.items, o.id, { fromSnapshot: true });
       const wh = activeWh(b.wh), bi = b.batches && typeof b.batches === 'object' ? b.batches : {}, pname = (getParty(C.party, o[C.partyKey]) || {}).name || '';
       assertWhAllowed(ctx, wh, kind === 'salesReturn' ? '销售退货入库' : '采购退货出库');
       const docStoreId = resolveDocStoreId(ctx, wh, o);
@@ -5382,7 +5449,7 @@ function resolveStrictImportWh(rawVal, warehouses) {
       if (!seen.has(idStr)) { seen.add(idStr); hits.push(w); }
     }
   }
-  if (hits.length > 1) return { error: `目标仓库「${q}」存在重名或歧义（匹配到 ${hits.length} 个仓库），请改填唯一仓库ID明确指定`, status: 400 };
+  if (hits.length > 1) return { error: `目标仓库「${q}」存在重名或歧义，请改填唯一仓库ID明确指定`, status: 400 };
   if (hits.length === 0) return { error: `目标仓库「${q}」不存在`, status: 400 };
   const hit = hits[0];
   if (hit.archived || hit.systemTransit) return { error: `目标仓库「${hit.name}」已停用或为系统在途仓，不能作为导入目标仓库`, status: 400 };
@@ -6522,37 +6589,50 @@ function saveKdn(ctx) {
 }
 
 /* ---------- 导入商品与期初库存 ---------- */
-function importProducts(ctx) {
+function importProducts(ctx, opts = {}) {
+  const dryRun = !!opts.dryRun;
   const rows = Array.isArray(ctx.body.rows) ? ctx.body.rows : fail('没有可导入的数据');
   if (rows.length > 5000) fail('一次最多导入 5000 行');
   const update = ctx.body.update !== false, forceCostUpdate = ctx.body.forceCostUpdate === true, canC = seesCost(ctx.perms), canP = seesSalePrice(ctx.perms);
   if (forceCostUpdate && ctx.user.role !== 'admin') fail('仅管理员可强制覆盖有库存商品的成本价', 403);
   const bodyWhRaw = ctx.body.wh !== undefined && ctx.body.wh !== null ? str(ctx.body.wh, 80) : '';
-  return tx(() => {
+  const execute = () => {
     const allWhs = list('warehouses');
     const whById = new Map(allWhs.map(w => [String(w.id), w]));
     const resolveImportWh = (rawVal, lineNo, isExplicit) => {
       const q = str(rawVal, 80);
-      if (!q) return { whId: DEFAULT_WH, explicit: false };
+      if (!q) return { whId: DEFAULT_WH, wh: whById.get(DEFAULT_WH) || null, explicit: false };
       const res = resolveStrictImportWh(q, allWhs);
       if (res.error) return res;
       try { assertWhAllowed(ctx, res.wh.id, '导入目标仓库'); } catch (e) { return { error: e.message, status: 403 }; }
-      return { whId: res.wh.id, explicit: !!isExplicit };
+      return { whId: res.wh.id, wh: res.wh, explicit: !!isExplicit };
     };
-    const defaultResolved = bodyWhRaw ? resolveImportWh(bodyWhRaw, 0, true) : { whId: DEFAULT_WH, explicit: false };
-    if (defaultResolved.error) fail(defaultResolved.error, defaultResolved.status || 400);
-    const bySku = new Map(list('products').map(p => [p.sku, p])), seen = new Set(), errors = [];
+    const defaultResolved = bodyWhRaw ? resolveImportWh(bodyWhRaw, 0, true) : { whId: DEFAULT_WH, wh: whById.get(DEFAULT_WH) || null, explicit: false };
+    if (!dryRun && defaultResolved.error) fail(defaultResolved.error, defaultResolved.status || 400);
+    const bySku = new Map(list('products').map(p => [p.sku, p])), seen = new Set(), errors = [], previewRows = [];
     const codeOwner = new Map(list('products').flatMap(p => codesOf(p).filter(c => c !== p.sku).map(c => [c, p.sku])));
     let created = 0, updated = 0, skipped = 0, costOverridden = 0, firstErrStatus = 400;
     rows.forEach((raw, i) => {
       const line = Number.isInteger(raw._row) ? raw._row : i + 2, sku = str(raw.sku, 64), name = str(raw.name, 200);
-      const err = m => errors.push(`第 ${line} 行：${m}`);
-      if (!sku) return err('商品编码为空');
+      const rowErrs = [], rowNotes = [];
+      let rowStatus = '错误', rowWhName = '', rowWhId = '', rowWhShared = false;
+      const err = m => { rowErrs.push(m); errors.push(`第 ${line} 行：${m}`); };
+      const finishPreview = () => {
+        if (dryRun) {
+          previewRows.push({
+            rowNo: line, sku, name,
+            status: rowErrs.length ? '错误' : rowStatus,
+            whId: rowWhId, whName: rowWhName || (rowErrs.length ? '' : '主仓'), whShared: rowWhShared,
+            errors: rowErrs, notes: rowNotes,
+          });
+        }
+      };
+      if (!sku) { err('商品编码为空'); return finishPreview(); }
       const unsafeCols = Array.isArray(raw._unsafeCodeCols) ? raw._unsafeCodeCols : [];
-      if (unsafeCols.includes('sku')) return err(`商品编码「${sku}」已发生数字精度丢失（Excel 数字超过 15 位有效数字），请在 Excel 将该列设为文本格式后重新填写`);
-      if (typeof raw.sku === 'number' && (!Number.isSafeInteger(raw.sku) || Math.abs(raw.sku) >= 1e15)) return err(`商品编码「${raw.sku}」为超长数字，已发生精度丢失，请在 Excel 将该列设为文本格式后重新填写`);
-      if (/^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(sku)) return err(`商品编码「${sku}」为科学计数法，可能丢失原始精度，请在 Excel 将该列设为文本格式后重新填写`);
-      if (seen.has(sku)) return err(`商品编码 ${sku} 在表格中重复`);
+      if (unsafeCols.includes('sku')) { err(`商品编码「${sku}」已发生数字精度丢失（Excel 数字超过 15 位有效数字），请在 Excel 将该列设为文本格式后重新填写`); return finishPreview(); }
+      if (typeof raw.sku === 'number' && (!Number.isSafeInteger(raw.sku) || Math.abs(raw.sku) >= 1e15)) { err(`商品编码「${raw.sku}」为超长数字，已发生精度丢失，请在 Excel 将该列设为文本格式后重新填写`); return finishPreview(); }
+      if (/^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(sku)) { err(`商品编码「${sku}」为科学计数法，可能丢失原始精度，请在 Excel 将该列设为文本格式后重新填写`); return finishPreview(); }
+      if (seen.has(sku)) { err(`商品编码 ${sku} 在表格中重复`); return finishPreview(); }
       seen.add(sku);
       const num = (k, label, int) => {
         if (raw[k] === undefined || raw[k] === null || raw[k] === '') return undefined;
@@ -6568,32 +6648,32 @@ function importProducts(ctx) {
         if (!Number.isFinite(vn) || vn < 0 || vn > 10000) { err(`体积「${raw.volume}」不正确`); volume = null; }
         else volume = Math.round(vn * 1e6) / 1e6;
       }
-      if ([cost, supplierPrice, price, stock, safety, weight, volume].includes(null)) return;
+      if ([cost, supplierPrice, price, stock, safety, weight, volume].includes(null)) return finishPreview();
       const fields = {};
       for (const k of ['name', 'spec', 'color', 'brand', 'udiDi', 'category', 'unit', 'buyUnit', 'saleUnit', 'remark']) if (raw[k] !== undefined && raw[k] !== null && String(raw[k]).trim() !== '') fields[k] = str(raw[k], k === 'remark' ? 500 : 200);
-      if(fields.category!==undefined){try{fields.category=categoryName(fields.category,true);}catch(e){return err(e.message);}}
+      if (fields.category !== undefined) { try { fields.category = categoryName(fields.category, true); } catch (e) { err(e.message); return finishPreview(); } }
       const old = bySku.get(sku);
-      if (old && fields.unit && fields.unit !== old.unit && productBaseUnitUsed(old)) return err('基本单位已经使用过，不能修改');
+      if (old && fields.unit && fields.unit !== old.unit && productBaseUnitUsed(old)) { err('基本单位已经使用过，不能修改'); return finishPreview(); }
       if (raw.barcode !== undefined && raw.barcode !== null && String(raw.barcode).trim() !== '') {
-        if (unsafeCols.includes('barcode')) return err(`条码「${str(raw.barcode, 64)}」已发生数字精度丢失（Excel 数字超过 15 位有效数字），请在 Excel 将该列设为文本格式后重新填写`);
-        if (typeof raw.barcode === 'number' && (!Number.isSafeInteger(raw.barcode) || Math.abs(raw.barcode) >= 1e15)) return err(`条码「${raw.barcode}」为超长数字，已发生精度丢失，请在 Excel 将该列设为文本格式后重新填写`);
+        if (unsafeCols.includes('barcode')) { err(`条码「${str(raw.barcode, 64)}」已发生数字精度丢失（Excel 数字超过 15 位有效数字），请在 Excel 将该列设为文本格式后重新填写`); return finishPreview(); }
+        if (typeof raw.barcode === 'number' && (!Number.isSafeInteger(raw.barcode) || Math.abs(raw.barcode) >= 1e15)) { err(`条码「${raw.barcode}」为超长数字，已发生精度丢失，请在 Excel 将该列设为文本格式后重新填写`); return finishPreview(); }
         const bcStr = str(raw.barcode, 64);
-        if (/^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(bcStr)) return err(`条码「${bcStr}」为科学计数法，可能丢失原始精度，请在 Excel 将该列设为文本格式后重新填写`);
+        if (/^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(bcStr)) { err(`条码「${bcStr}」为科学计数法，可能丢失原始精度，请在 Excel 将该列设为文本格式后重新填写`); return finishPreview(); }
         fields.barcode = bcStr;
       }
       if (raw.units !== undefined && raw.units !== null && String(raw.units).trim() !== '') {
-        try { fields.units = cleanUnits(parseUnitsText(raw.units), fields.unit || (old && old.unit) || '个'); } catch (e) { return err(e.message); }
+        try { fields.units = cleanUnits(parseUnitsText(raw.units), fields.unit || (old && old.unit) || '个'); } catch (e) { err(e.message); return finishPreview(); }
       }
       const unitNames = new Set([fields.unit || (old && old.unit) || '个', ...((fields.units || (old && old.units) || []).map(u => u.name))]);
       for (const [k, label] of [['buyUnit', '默认采购单位'], ['saleUnit', '默认销售单位']]) {
-        const name = fields[k] || (old && old[k]);
-        if (name && !unitNames.has(name)) return err(`${label}「${name}」不在该商品的单位设置里`);
+        const nm = fields[k] || (old && old[k]);
+        if (nm && !unitNames.has(nm)) { err(`${label}「${nm}」不在该商品的单位设置里`); return finishPreview(); }
       }
       // 条码（含辅助单位条码）不能和别的商品重复
       const mine = [fields.barcode ?? (old && old.barcode), ...(fields.units || (old && old.units) || []).map(u => u.barcode)].filter(Boolean);
-      if (new Set(mine).size < mine.length) return err('条码重复：商品条码和各单位条码不能相同');
+      if (new Set(mine).size < mine.length) { err('条码重复：商品条码和各单位条码不能相同'); return finishPreview(); }
       const clash = mine.find(c => codeOwner.has(c) && codeOwner.get(c) !== sku);
-      if (clash) return err(`条码 ${clash} 已被商品 ${codeOwner.get(clash)} 使用`);
+      if (clash) { err(`条码 ${clash} 已被商品 ${codeOwner.get(clash)} 使用`); return finishPreview(); }
       mine.forEach(c => codeOwner.set(c, sku));
       if (safety !== undefined) fields.safety = safety;
       let decExplicit = null;
@@ -6601,64 +6681,98 @@ function importProducts(ctx) {
         const dv = String(raw.dec).trim().toLowerCase();
         if (['true', '是', '1', 'yes', 'y'].includes(dv)) { fields.dec = true; decExplicit = true; }
         else if (['false', '否', '0', 'no', 'n'].includes(dv)) { fields.dec = false; decExplicit = false; }
-        else return err(`允许小数「${raw.dec}」不正确，请填「是」或「否」`);
+        else { err(`允许小数「${raw.dec}」不正确，请填「是」或「否」`); return finishPreview(); }
       }
       const effDec = decExplicit !== null ? decExplicit : (old ? !!old.dec : false);
       if (old && old.dec && !effDec) {
         const fracReason = productHasFractionalState(old);
-        if (fracReason) { firstErrStatus = 409; return err(`该商品${fracReason}，不能通过导入关闭「允许小数数量」`); }
+        if (fracReason) { firstErrStatus = 409; err(`该商品${fracReason}，不能通过导入关闭「允许小数数量」`); return finishPreview(); }
       }
+      const mergedSafety = safety !== undefined ? safety : (old ? Number(old.safety || 0) : 0);
       if (!effDec) {
-        if (!old && stock !== undefined && Math.abs(stock - Math.round(stock)) > 1e-9) return err(`期初库存「${raw.stock}」必须为整数（该商品未开启允许小数数量，如需小数请将「允许小数」列填「是」）`);
-        if (safety !== undefined && Math.abs(safety - Math.round(safety)) > 1e-9) return err(`安全库存「${raw.safety}」必须为整数（该商品未开启允许小数数量，如需小数请将「允许小数」列填「是」）`);
+        if (!old && stock !== undefined && Math.abs(stock - Math.round(stock)) > 1e-9) { err(`期初库存「${raw.stock}」必须为整数（该商品未开启允许小数数量，如需小数请将「允许小数」列填「是」）`); return finishPreview(); }
+        if (Math.abs(mergedSafety - Math.round(mergedSafety)) > 1e-9) {
+          if (old && old.dec && !effDec) firstErrStatus = 409;
+          err(`安全库存「${mergedSafety}」为小数，未开启或关闭「允许小数数量」时安全库存必须为整数`);
+          return finishPreview();
+        }
       }
       if (weight !== undefined) fields.weight = round3(weight);
       if (raw.size !== undefined && raw.size !== null && String(raw.size).trim() !== '') {
         const sd = parseSize(str(raw.size, 40));
-        if (!sd) return err(`包装尺寸「${raw.size}」格式应为 长×宽×高（厘米）`);
+        if (!sd) { err(`包装尺寸「${raw.size}」格式应为 长×宽×高（厘米）`); return finishPreview(); }
         fields.size = sd.join('×');
       }
       if (volume !== undefined) fields.volume = volume;
       else if (fields.size) fields.volume = productVolumeCbm({ size: fields.size });
       const rowWhRaw = raw.wh !== undefined && raw.wh !== null ? str(raw.wh, 80) : '';
       const rowWhRes = rowWhRaw ? resolveImportWh(rowWhRaw, line, true) : defaultResolved;
-      if (rowWhRes.error) { if (rowWhRes.status === 403) firstErrStatus = 403; return err(rowWhRes.error); }
-      const rowWhId = rowWhRes.whId;
+      if (rowWhRes.error) { if (rowWhRes.status === 403) firstErrStatus = 403; err(rowWhRes.error); return finishPreview(); }
+      rowWhId = rowWhRes.whId;
+      const wObj = rowWhRes.wh || whById.get(rowWhId) || null;
+      rowWhName = wObj ? `${wObj.name}${wObj.shared ? '（共享仓）' : ''}` : '主仓';
+      rowWhShared = !!(wObj && wObj.shared);
       const rowBin = raw.defaultBin !== undefined && String(raw.defaultBin).trim() ? str(raw.defaultBin, 80) : '';
       if (rowBin) fields.defaultBin = rowBin;
       if (!rowWhRes.explicit && ((stock !== undefined && stock > 0) || rowBin)) {
         const wCheck = whById.get(rowWhId);
-        if (wCheck && (wCheck.archived || wCheck.systemTransit)) return err(`目标仓库「${wCheck.name}」已停用或为系统在途仓`);
-        try { assertWhAllowed(ctx, rowWhId, '导入目标仓库'); } catch (e) { firstErrStatus = 403; return err(e.message); }
+        if (wCheck && (wCheck.archived || wCheck.systemTransit)) { err(`目标仓库「${wCheck.name}」已停用或为系统在途仓`); return finishPreview(); }
+        try { assertWhAllowed(ctx, rowWhId, '导入目标仓库'); } catch (e) { firstErrStatus = 403; err(e.message); return finishPreview(); }
       }
       if (canP && price !== undefined) fields.price = round4(price);
-      try { if (gap) fields.customValues = gap.cleanCustom(ctx, raw, old); } catch (e) { return err(e.message); }
+      try { if (gap) fields.customValues = gap.cleanCustom(ctx, raw, old); } catch (e) { err(e.message); return finishPreview(); }
       const p = bySku.get(sku);
       if (p) {
-        if (!update) { skipped++; return; }
-        Object.assign(p, fields);
-        if (rowBin) p.whBins = { ...(p.whBins || {}), [rowWhId]: rowBin };
-        if (canC && supplierPrice !== undefined) p.supplierPrice = supplierPrice;
-        if (canC && cost !== undefined && (p.stock === 0 || forceCostUpdate)) {
-          if (p.stock !== 0 && forceCostUpdate && p.cost !== cost) costOverridden++;
-          p.cost = cost;
+        if (!update) { skipped++; rowStatus = '跳过'; return finishPreview(); }
+        rowStatus = '更新';
+        if (stock !== undefined && +stock !== +p.stock) rowNotes.push(`已有商品不改库存（当前 ${p.stock}）`);
+        if (canC && p.stock > 0 && cost !== undefined && +cost !== +p.cost) rowNotes.push(forceCostUpdate ? '将强制覆盖原成本' : `有库存保护：保留原成本 ${p.cost}`);
+        if (!dryRun) {
+          Object.assign(p, fields);
+          if (rowBin) p.whBins = { ...(p.whBins || {}), [rowWhId]: rowBin };
+          if (canC && supplierPrice !== undefined) p.supplierPrice = supplierPrice;
+          if (canC && cost !== undefined && (p.stock === 0 || forceCostUpdate)) {
+            if (p.stock !== 0 && forceCostUpdate && p.cost !== cost) costOverridden++;
+            p.cost = cost;
+          }
+          put('products', p);
         }
-        put('products', p); updated++;
-        return;
+        updated++;
+        return finishPreview();
       }
-      if (!name) return err('新商品必须填写商品名称');
-      if (stock > 0 && getMeta('settings', {}).productMasterOnly) return err('已开启「纯商品数据库模式」，导入商品不能填期初库存，请改为导入商品资料后到「入库管理 → 期初入库」批量导入');
-      const whBinsInit = rowBin ? { [rowWhId]: rowBin } : undefined;
-      const np = { id: uid(), sku, name, spec: '', color: '', brand: '', category: '', unit: '个', price: 0, safety: 0, remark: '', ...fields, ...(whBinsInit ? { whBins: whBinsInit } : {}), supplierPrice: canC && supplierPrice !== undefined ? supplierPrice : 0, cost: canC && cost !== undefined ? cost : 0, stock: 0, createdAt: today() };
-      put('products', np); bySku.set(sku, np); created++;
-      const rowStoreId = resolveDocStoreId(ctx, rowWhId);
-      if (stock > 0) moveStock(ctx, np, stock, '期初库存', '', 'Excel 导入', { wh: rowWhId, storeId: rowStoreId, bin: rowBin || undefined, price: np.cost });
+      if (!name) { err('新商品必须填写商品名称'); return finishPreview(); }
+      if (stock > 0 && getMeta('settings', {}).productMasterOnly) { err('已开启「纯商品数据库模式」，导入商品不能填期初库存，请改为导入商品资料后到「入库管理 → 期初入库」批量导入'); return finishPreview(); }
+      rowStatus = '新增';
+      created++;
+      if (!dryRun) {
+        const whBinsInit = rowBin ? { [rowWhId]: rowBin } : undefined;
+        const np = { id: uid(), sku, name, spec: '', color: '', brand: '', category: '', unit: '个', price: 0, safety: 0, remark: '', ...fields, ...(whBinsInit ? { whBins: whBinsInit } : {}), supplierPrice: canC && supplierPrice !== undefined ? supplierPrice : 0, cost: canC && cost !== undefined ? cost : 0, stock: 0, createdAt: today() };
+        put('products', np); bySku.set(sku, np);
+        const rowStoreId = resolveDocStoreId(ctx, rowWhId);
+        if (stock > 0) moveStock(ctx, np, stock, '期初库存', '', 'Excel 导入', { wh: rowWhId, storeId: rowStoreId, bin: rowBin || undefined, price: np.cost });
+      }
+      finishPreview();
     });
+    if (dryRun) {
+      return {
+        defaultWhError: defaultResolved.error || '',
+        defaultWhName: defaultResolved.wh ? `${defaultResolved.wh.name}${defaultResolved.wh.shared ? '（共享仓）' : ''}` : '',
+        rows: previewRows,
+        summary: {
+          total: previewRows.length,
+          created: previewRows.filter(x => x.status === '新增').length,
+          updated: previewRows.filter(x => x.status === '更新').length,
+          skipped: previewRows.filter(x => x.status === '跳过').length,
+          error: previewRows.filter(x => x.status === '错误').length,
+        },
+      };
+    }
     if (errors.length) fail('导入失败，数据未做任何改动：\n' + errors.slice(0, 20).join('\n') + (errors.length > 20 ? `\n……共 ${errors.length} 处错误` : ''), firstErrStatus);
     if (costOverridden > 0) audit(ctx, '导入强制覆盖成本价', `${costOverridden} 个有库存商品成本价被管理员强制覆盖`);
     audit(ctx, '导入商品', `新增 ${created}，更新 ${updated}，跳过 ${skipped}${costOverridden ? `（覆盖成本 ${costOverridden}）` : ''}`);
     return { created, updated, skipped, costOverridden };
-  });
+  };
+  return dryRun ? execute() : tx(execute);
 }
 
 /* ================= 电商文件导入：共用预览/销售/库存管线，平台仅适配来源数据 ================= */
@@ -15576,11 +15690,22 @@ route('POST', '/api/purchase-plans/match-preview', ctx => {
       const pStore = (du && du.storeId) || pr?.storeId || pr?.wh || '';
       return !pStore || pStore === rowStoreId;
     });
-    // 1. 采购单关联（已关联采购单即使原申请已关闭余量也允许继续匹配核销）
+    // 1. 采购单关联（已关联采购单即使原申请已关闭余量也允许继续匹配核销；实时校验转采额度）
     if (srcOrderId) {
       const poLinks = list('purchaseRequestLinks').filter(l => l.purchaseId === srcOrderId);
+      const exactLinks = raw.sourceLineId ? poLinks.filter(pl => pl.purchaseLineId === raw.sourceLineId) : [];
+      const candLinks = exactLinks.length ? exactLinks : poLinks;
+      const poLinkArrived = (reqId, reqLineId, poLineId) => {
+        let net = 0;
+        for (const l of list('planReceiptLinks')) {
+          if (l.requestId === reqId && l.requestLineId === reqLineId && l.purchaseId === srcOrderId && (!poLineId || l.purchaseLineId === poLineId)) {
+            net += (+l.qty || 0);
+          }
+        }
+        return Math.max(0, round4(net));
+      };
       const poCands = [];
-      for (const pl of poLinks) {
+      for (const pl of candLinks) {
         const pr = get('purchaseRequests', pl.requestId);
         if (!pr || pr.status !== '批准') continue;
         const line = (pr.items || []).find(x => x.lineId === pl.requestLineId && x.productId === prod.id);
@@ -15590,13 +15715,19 @@ route('POST', '/api/purchase-plans/match-preview', ctx => {
         if (!prLineAllowedInScope(pr, line, userStoreScope(ctx))) continue;
         const planQty = round4(+line.qty || 0);
         const arrivedQty = planLineArrivedQty(pr.id, line.lineId);
+        const planRem = round4(Math.max(0, planQty - arrivedQty));
+        const allocatedQty = round4(+pl.qty || 0);
+        const poArrived = poLinkArrived(pr.id, line.lineId, pl.purchaseLineId || '');
+        const poRem = allocatedQty > 0 ? round4(Math.max(0, allocatedQty - poArrived)) : planRem;
         poCands.push({
           requestId: pr.id, requestNo: pr.no, requestLineId: line.lineId,
+          purchaseLineId: pl.purchaseLineId || '',
           productId: prod.id, demandUnitId: duId,
           demandUnitName: du ? du.name : (line.demandUnitName || pr.demandUnitName || pr.dept || ''),
           planMonth: line.planMonth || pr.planMonth || String(pr.date || '').slice(0, 7),
-          date: pr.date || '', planQty, arrivedQty,
-          remainingQty: round4(Math.max(0, planQty - arrivedQty)),
+          date: pr.date || '', planQty, arrivedQty, allocatedQty,
+          planRemainingQty: planRem, poRemainingQty: poRem,
+          remainingQty: round4(Math.min(planRem, poRem)),
         });
       }
       poCands.sort((a, b) => a.planMonth.localeCompare(b.planMonth) || a.date.localeCompare(b.date) || a.requestNo.localeCompare(b.requestNo));
@@ -15604,12 +15735,21 @@ route('POST', '/api/purchase-plans/match-preview', ctx => {
       if (cands.length) {
         let left = qty; const allocations = [];
         for (const c of cands) {
-          const r = getSimRem(c); if (r <= 1e-6 || left <= 1e-6) continue;
+          const r = round4(Math.min(getSimRem(c), c.poRemainingQty));
+          if (r <= 1e-6 || left <= 1e-6) continue;
           const eff = round4(Math.min(left, r));
-          allocations.push({ requestId: c.requestId, requestNo: c.requestNo, requestLineId: c.requestLineId, demandUnitName: c.demandUnitName, planMonth: c.planMonth, qty: eff });
+          allocations.push({ requestId: c.requestId, requestNo: c.requestNo, requestLineId: c.requestLineId, purchaseLineId: c.purchaseLineId, demandUnitName: c.demandUnitName, planMonth: c.planMonth, qty: eff });
           consumeSim(c, eff); left = round4(left - eff);
         }
-        return { idx, productId: prod.id, sku: prod.sku, name: prod.name, qty, status: 'matched', matchMode: 'po_link', candidates: cands, allocations, overQty: left, unplannedQty: 0 };
+        const overPoQuota = left > 1e-6;
+        return {
+          idx, productId: prod.id, sku: prod.sku, name: prod.name, qty,
+          status: overPoQuota ? 'over_quota' : 'matched',
+          matchMode: 'po_link',
+          overPoQuota,
+          ...(overPoQuota ? { reason: `超过采购单已转采可核销额度（可核销 ${round4(qty - left)}，超出 ${left}）` } : {}),
+          candidates: cands, allocations, overQty: left, unplannedQty: 0,
+        };
       }
     }
     // 2. 显式计划单号
@@ -15696,22 +15836,50 @@ route('POST', '/api/purchase-plans/reconcile', ctx => tx(() => {
   return { ok: true, links: seesCost(ctx.perms) ? retLinks : retLinks.map(({ unitPrice, amount, cost, ...l }) => l) };
 }), { perm: ctx => ctx.user.role === 'admin' ? null : (ctx.perms.has('inv.in') ? 'inv.in' : 'purchase') });
 
-// 历史漏关联精准追溯补建接口（仅补建因「关闭余量」漏建的已关联采购入库与采购退货冲销 planReceiptLinks，绝不动库存/单据/财务）
+// 历史漏关联精准追溯补建与差额/错归属纠正接口（按真实时间序重放闭环采购单的入库与退货，绝不动库存/单据/财务）
 route('POST', '/api/purchase-plans/backfill-closed-po-links', ctx => tx(() => {
   const dryRun = ctx.body?.dryRun !== false;
   const now = new Date().toISOString();
   const allPoLinks = list('purchaseRequestLinks');
   const existing = list('planReceiptLinks');
-  const simLinks = existing.map(l => ({ ...l }));
-  const linkedByDocIdx = new Set();
-  const linkedByDocProd = new Set();
-  for (const l of existing) {
-    if (l.stockItemIdx != null && Number.isInteger(Number(l.stockItemIdx))) linkedByDocIdx.add(`${l.stockDocId}|${Number(l.stockItemIdx)}`);
-    else linkedByDocProd.add(`${l.stockDocId}|${l.productId}`);
+  const docSort = (a, b) => String(a.date || '').localeCompare(String(b.date || ''))
+    || ((Number(a.postingSeq) || 0) - (Number(b.postingSeq) || 0))
+    || String(a.time || '').localeCompare(String(b.time || ''))
+    || String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+    || String(a.id || '').localeCompare(String(b.id || ''));
+
+  const closedPoIds = new Set();
+  for (const pl of allPoLinks) {
+    const pr = get('purchaseRequests', pl.requestId);
+    if (pr && pr.status === '批准' && !!pr.closed) closedPoIds.add(pl.purchaseId);
   }
+  const targetDocIds = new Set();
+  const docPoMap = new Map(); // doc.id -> poId
+  const allDocs = list('stockDocs').slice().sort(docSort);
+  const replayDocs = [];
+  for (const doc of allDocs) {
+    if (doc.status !== '正常') continue;
+    if (doc.dir === 'in' && doc.srcOrderKind === 'purchase' && doc.srcOrderId && closedPoIds.has(doc.srcOrderId)) {
+      targetDocIds.add(doc.id);
+      docPoMap.set(doc.id, doc.srcOrderId);
+      replayDocs.push(doc);
+    } else if (doc.dir === 'out' && doc.srcOrderKind === 'purchaseReturn' && doc.srcOrderId) {
+      const ret = get('purchaseReturns', doc.srcOrderId);
+      const poId = ret?.srcId || '';
+      if (poId && closedPoIds.has(poId)) {
+        targetDocIds.add(doc.id);
+        docPoMap.set(doc.id, poId);
+        replayDocs.push(doc);
+      }
+    }
+  }
+
+  // 非目标单据的历史关联作为只读初始状态
+  const baseLinks = existing.filter(l => !targetDocIds.has(l.stockDocId));
+  const simLinks = baseLinks.map(l => ({ ...l }));
   const planArrivedMap = new Map();
   const poLinkArrivedMap = new Map();
-  for (const l of existing) {
+  for (const l of baseLinks) {
     const pk = `${l.requestId}|${l.requestLineId}`;
     planArrivedMap.set(pk, round4((planArrivedMap.get(pk) || 0) + (+l.qty || 0)));
     if (l.purchaseId) {
@@ -15719,166 +15887,249 @@ route('POST', '/api/purchase-plans/backfill-closed-po-links', ctx => tx(() => {
       poLinkArrivedMap.set(lk, round4((poLinkArrivedMap.get(lk) || 0) + (+l.qty || 0)));
     }
   }
-  const docSort = (a, b) => String(a.date || '').localeCompare(String(b.date || ''))
-    || ((Number(a.postingSeq) || 0) - (Number(b.postingSeq) || 0))
-    || String(a.id || '').localeCompare(String(b.id || ''));
+
   const items = [];
   const returnItems = [];
+  const corrections = [];
   const skipped = [];
+  const warnings = [];
   let createdCount = 0;
   let returnCreatedCount = 0;
-  const allDocs = list('stockDocs').slice().sort(docSort);
-  const closedPoIds = new Set();
-  for (const pl of allPoLinks) {
-    const pr = get('purchaseRequests', pl.requestId);
-    if (pr && pr.status === '批准' && !!pr.closed) closedPoIds.add(pl.purchaseId);
-  }
-  // Step 1: 补建漏关联的采购入库正向核销
-  for (const doc of allDocs) {
-    if (doc.dir !== 'in' || doc.status !== '正常' || doc.srcOrderKind !== 'purchase' || !doc.srcOrderId) continue;
-    if (!closedPoIds.has(doc.srcOrderId)) continue;
-    const poLinks = allPoLinks.filter(l => l.purchaseId === doc.srcOrderId);
-    if (!poLinks.length) continue;
+  let correctedCount = 0;
+
+  // 按单据行精确比对并生成：差额补建 或 错归属替换
+  const reconcileDiffForItem = (doc, itemIdx, it, expectedList, isRet) => {
+    const existingForItem = existing.filter(l => l.stockDocId === doc.id && l.productId === it.productId && (l.stockItemIdx != null ? Number(l.stockItemIdx) === itemIdx : true));
+    // 对无 stockItemIdx 的旧数据：若同单同商品有多行，不盲目删改
+    const sameProdCount = (doc.items || []).filter(x => x.productId === it.productId).length;
+    if (sameProdCount > 1 && existingForItem.some(l => l.stockItemIdx == null)) {
+      warnings.push({ stockDocId: doc.id, stockDocNo: doc.no, itemIdx, productId: it.productId, reason: '旧关联缺少 stockItemIdx 且同单同商品存在多行，需人工核对' });
+      return;
+    }
+    const keyOf = l => `${l.requestId}|${l.requestLineId}|${l.purchaseLineId || ''}`;
+    const expMap = new Map();
+    for (const e of expectedList) {
+      const k = keyOf(e);
+      const prev = expMap.get(k);
+      if (prev) {
+        prev.qty = round4(prev.qty + e.qty);
+        prev.overQty = round4(prev.overQty + e.overQty);
+      } else {
+        expMap.set(k, { ...e });
+      }
+    }
+    const curMap = new Map();
+    for (const l of existingForItem) {
+      const k = keyOf(l);
+      const prev = curMap.get(k) || { qty: 0, overQty: 0, rows: [] };
+      prev.qty = round4(prev.qty + (+l.qty || 0));
+      prev.overQty = round4(prev.overQty + (+l.overQty || 0));
+      prev.rows.push(l);
+      curMap.set(k, prev);
+    }
+
+    // 判定是否存在错归属（现有记录落在非预期行、符号错误或绝对值超出预期）
+    let misattributed = false;
+    for (const [k, cur] of curMap.entries()) {
+      const exp = expMap.get(k);
+      if (!exp) {
+        if (Math.abs(cur.qty) > 1e-6 || Math.abs(cur.overQty) > 1e-6) { misattributed = true; break; }
+      } else if (!isRet) {
+        if (cur.qty > exp.qty + 1e-6 || cur.overQty > exp.overQty + 1e-6 || cur.qty < -1e-6 || cur.overQty < -1e-6) { misattributed = true; break; }
+      } else {
+        if (cur.qty < exp.qty - 1e-6 || cur.overQty < exp.overQty - 1e-6 || cur.qty > 1e-6 || cur.overQty > 1e-6) { misattributed = true; break; }
+      }
+    }
+
+    if (misattributed) {
+      const toReplaceIds = existingForItem.map(l => l.id);
+      const expEntries = [...expMap.values()].filter(e => Math.abs(e.qty) > 1e-6 || Math.abs(e.overQty) > 1e-6);
+      corrections.push({
+        action: 'reclassify',
+        stockDocId: doc.id, stockDocNo: doc.no, itemIdx, productId: it.productId, isReturn: isRet,
+        replacedLinkIds: toReplaceIds,
+        from: [...curMap.entries()].map(([k, v]) => ({ key: k, qty: v.qty, overQty: v.overQty })),
+        to: expEntries.map(e => ({ key: keyOf(e), qty: e.qty, overQty: e.overQty })),
+      });
+      if (!dryRun) {
+        for (const lid of toReplaceIds) del('planReceiptLinks', lid);
+        for (const e of expEntries) {
+          put('planReceiptLinks', { id: uid(), ...e, createdAt: now });
+        }
+        correctedCount++;
+      }
+      for (const e of expEntries) {
+        if (isRet) returnItems.push(e); else items.push(e);
+      }
+      return;
+    }
+
+    // 无错归属：按行精确补差额（入库补正差额，退货补负差额）
+    for (const [k, exp] of expMap.entries()) {
+      const cur = curMap.get(k) || { qty: 0, overQty: 0 };
+      const dQty = round4(exp.qty - cur.qty);
+      const dOver = round4(exp.overQty - cur.overQty);
+      const needDelta = isRet ? (dQty < -1e-6 || dOver < -1e-6) : (dQty > 1e-6 || dOver > 1e-6);
+      if (!needDelta) continue;
+      const deltaEntry = {
+        ...exp,
+        qty: dQty,
+        overQty: dOver,
+        matchMode: isRet ? 'po_link_backfill_return' : 'po_link_backfill',
+      };
+      if (isRet) returnItems.push(deltaEntry); else items.push(deltaEntry);
+      if (!dryRun) {
+        put('planReceiptLinks', { id: uid(), ...deltaEntry, createdAt: now });
+        if (isRet) returnCreatedCount++; else createdCount++;
+      }
+    }
+  };
+
+  // 单遍按真实发生时间顺序重放闭环采购单的入库与退货
+  for (const doc of replayDocs) {
+    const poId = docPoMap.get(doc.id);
     const docStoreId = doc.storeId || doc.wh || DEFAULT_WH;
     const wh = doc.wh || DEFAULT_WH;
-    for (let itemIdx = 0; itemIdx < (doc.items || []).length; itemIdx++) {
-      const it = doc.items[itemIdx];
-      if (linkedByDocIdx.has(`${doc.id}|${itemIdx}`) || linkedByDocProd.has(`${doc.id}|${it.productId}`)) continue;
-      let qty = round4(+it.qty || 0);
-      if (qty <= 1e-6) continue;
-      const bySrcLine = it.sourceLineId ? poLinks.filter(pl => pl.purchaseLineId === it.sourceLineId) : [];
-      let candLinks = bySrcLine;
-      if (!candLinks.length) {
-        const byProd = poLinks.filter(pl => {
-          const pr = get('purchaseRequests', pl.requestId);
-          return pr && pr.status === '批准' && (pr.items || []).some(x => x.lineId === pl.requestLineId && x.productId === it.productId);
-        });
-        if (byProd.length > 1) {
-          skipped.push({ stockDocId: doc.id, stockDocNo: doc.no, itemIdx, productId: it.productId, qty, reason: '缺少 sourceLineId 且匹配多个申请行，跳过人工核对' });
+    const poLinks = allPoLinks.filter(l => l.purchaseId === poId);
+    if (!poLinks.length) continue;
+
+    if (doc.dir === 'in') {
+      for (let itemIdx = 0; itemIdx < (doc.items || []).length; itemIdx++) {
+        const it = doc.items[itemIdx];
+        let qty = round4(+it.qty || 0);
+        if (qty <= 1e-6) continue;
+        const bySrcLine = it.sourceLineId ? poLinks.filter(pl => pl.purchaseLineId === it.sourceLineId) : [];
+        let candLinks = bySrcLine;
+        if (!candLinks.length) {
+          const byProd = poLinks.filter(pl => {
+            const pr = get('purchaseRequests', pl.requestId);
+            return pr && pr.status === '批准' && (pr.items || []).some(x => x.lineId === pl.requestLineId && x.productId === it.productId);
+          });
+          if (byProd.length > 1) {
+            const msg = { stockDocId: doc.id, stockDocNo: doc.no, itemIdx, productId: it.productId, qty, reason: '缺少 sourceLineId 且匹配多个申请行，跳过人工核对' };
+            skipped.push(msg); warnings.push(msg);
+            continue;
+          }
+          candLinks = byProd;
+        }
+        if (!candLinks.length) continue;
+        const pl = candLinks[0];
+        const pr = get('purchaseRequests', pl.requestId);
+        if (!pr || pr.status !== '批准') continue;
+        const line = (pr.items || []).find(x => x.lineId === pl.requestLineId && x.productId === it.productId);
+        if (!line) continue;
+        const duId = line.demandUnitId || pr.demandUnitId || '';
+        const du = duId ? get('demandUnits', duId) : null;
+        const pStore = (du && du.storeId) || pr.storeId || pr.wh || '';
+        if (pStore && docStoreId && pStore !== docStoreId) {
+          const msg = { stockDocId: doc.id, stockDocNo: doc.no, itemIdx, productId: it.productId, qty, reason: '入库门店与采购计划门店不一致' };
+          skipped.push(msg); warnings.push(msg);
           continue;
         }
-        candLinks = byProd;
-      }
-      if (!candLinks.length) continue;
-      const pl = candLinks[0];
-      const pr = get('purchaseRequests', pl.requestId);
-      if (!pr || pr.status !== '批准') continue;
-      const line = (pr.items || []).find(x => x.lineId === pl.requestLineId && x.productId === it.productId);
-      if (!line) continue;
-      const duId = line.demandUnitId || pr.demandUnitId || '';
-      const du = duId ? get('demandUnits', duId) : null;
-      const pStore = (du && du.storeId) || pr.storeId || pr.wh || '';
-      if (pStore && docStoreId && pStore !== docStoreId) {
-        skipped.push({ stockDocId: doc.id, stockDocNo: doc.no, itemIdx, productId: it.productId, qty, reason: '入库门店与采购计划门店不一致' });
-        continue;
-      }
-      const pk = `${pr.id}|${line.lineId}`;
-      const lk = `${pk}|${doc.srcOrderId}|${pl.purchaseLineId || ''}`;
-      const planRem = round4(Math.max(0, (+line.qty || 0) - Math.max(0, planArrivedMap.get(pk) || 0)));
-      const plQty = round4(+pl.qty || 0);
-      const poRem = plQty > 0 ? round4(Math.max(0, plQty - Math.max(0, poLinkArrivedMap.get(lk) || 0))) : planRem;
-      const effQty = round4(Math.min(qty, planRem, poRem));
-      const overQty = round4(Math.max(0, qty - effQty));
-      const entry = {
-        requestId: pr.id, requestNo: pr.no, requestLineId: line.lineId,
-        purchaseId: doc.srcOrderId, purchaseLineId: pl.purchaseLineId || '',
-        stockDocId: doc.id, stockDocNo: doc.no, stockDocDate: doc.date,
-        stockItemIdx: itemIdx, wh, storeId: docStoreId, productId: it.productId,
-        demandUnitId: duId, demandUnitName: du ? du.name : (line.demandUnitName || pr.demandUnitName || pr.dept || ''),
-        qty: effQty, overQty, unitPrice: +it.price || 0,
-        matchMode: 'po_link_backfill',
-      };
-      items.push(entry);
-      const recObj = { id: dryRun ? `dry-${doc.id}-${itemIdx}` : uid(), ...entry, createdAt: now };
-      simLinks.push(recObj);
-      planArrivedMap.set(pk, round4((planArrivedMap.get(pk) || 0) + effQty));
-      poLinkArrivedMap.set(lk, round4((poLinkArrivedMap.get(lk) || 0) + effQty));
-      linkedByDocIdx.add(`${doc.id}|${itemIdx}`);
-      if (!dryRun) {
-        put('planReceiptLinks', recObj);
-        createdCount++;
-      }
-    }
-  }
-  // Step 2: 同步补建关联采购退货单的负向冲销（先冲 overQty，再冲 qty），避免回填后丢失退货导致到货率错误固化
-  for (const doc of allDocs) {
-    if (doc.dir !== 'out' || doc.status !== '正常' || doc.srcOrderKind !== 'purchaseReturn' || !doc.srcOrderId) continue;
-    const ret = get('purchaseReturns', doc.srcOrderId);
-    const poId = ret?.srcId || '';
-    if (!poId || !closedPoIds.has(poId)) continue;
-    const po = get('purchases', poId);
-    const docStoreId = doc.storeId || doc.wh || DEFAULT_WH;
-    const wh = doc.wh || DEFAULT_WH;
-    for (let itemIdx = 0; itemIdx < (doc.items || []).length; itemIdx++) {
-      const it = doc.items[itemIdx];
-      if (linkedByDocIdx.has(`${doc.id}|${itemIdx}`) || linkedByDocProd.has(`${doc.id}|${it.productId}`)) continue;
-      let need = round4(+it.qty || 0);
-      if (need <= 1e-6) continue;
-      const allPoSimLinks = simLinks.filter(l => l.purchaseId === poId && l.productId === it.productId);
-      if (!allPoSimLinks.length) continue;
-      const retLine = (ret.items || []).find(x => x.lineId === it.sourceLineId);
-      const poLineId = (retLine && Number.isInteger(retLine.srcLine) && po?.items?.[retLine.srcLine]?.lineId)
-        || retLine?.srcLineId
-        || (allPoSimLinks.some(l => l.purchaseLineId === it.sourceLineId) ? it.sourceLineId : '');
-      const exactLineLinks = poLineId ? allPoSimLinks.filter(l => l.purchaseLineId === poLineId) : [];
-      const linkPool = exactLineLinks.length ? exactLineLinks : allPoSimLinks;
-      const byLine = new Map();
-      for (const l of linkPool) {
-        const k = `${l.requestId}|${l.requestLineId}|${l.purchaseLineId || ''}`;
-        const prev = byLine.get(k) || { requestId: l.requestId, requestNo: l.requestNo, requestLineId: l.requestLineId, purchaseLineId: l.purchaseLineId || '', demandUnitId: l.demandUnitId, demandUnitName: l.demandUnitName, net: 0, over: 0, lastAt: '' };
-        prev.net = round4(prev.net + (+l.qty || 0));
-        prev.over = round4(prev.over + (+l.overQty || 0));
-        if (String(l.createdAt || '') > prev.lastAt) prev.lastAt = String(l.createdAt || '');
-        byLine.set(k, prev);
-      }
-      const targets = [...byLine.values()].filter(x => x.net > 1e-6 || x.over > 1e-6).sort((a, b) => b.lastAt.localeCompare(a.lastAt));
-      if (!targets.length) continue;
-      if (!poLineId && targets.length > 1) {
-        skipped.push({ stockDocId: doc.id, stockDocNo: doc.no, itemIdx, productId: it.productId, qty: need, reason: '退货明细缺少来源行标识且对应多个计划行，跳过人工核对' });
-        continue;
-      }
-      for (const t of targets) {
-        if (need <= 1e-6) break;
-        const revOver = round4(Math.min(need, Math.max(0, t.over)));
-        need = round4(need - revOver);
-        const revNet = round4(Math.min(need, Math.max(0, t.net)));
-        need = round4(need - revNet);
-        if (revOver <= 1e-6 && revNet <= 1e-6) continue;
+        const pk = `${pr.id}|${line.lineId}`;
+        const lk = `${pk}|${poId}|${pl.purchaseLineId || ''}`;
+        const planRem = round4(Math.max(0, (+line.qty || 0) - Math.max(0, planArrivedMap.get(pk) || 0)));
+        const plQty = round4(+pl.qty || 0);
+        const poRem = plQty > 0 ? round4(Math.max(0, plQty - Math.max(0, poLinkArrivedMap.get(lk) || 0))) : planRem;
+        const effQty = round4(Math.min(qty, planRem, poRem));
+        const overQty = round4(Math.max(0, qty - effQty));
         const entry = {
-          requestId: t.requestId, requestNo: t.requestNo, requestLineId: t.requestLineId,
-          purchaseId: poId, ...(t.purchaseLineId ? { purchaseLineId: t.purchaseLineId } : {}),
+          requestId: pr.id, requestNo: pr.no, requestLineId: line.lineId,
+          purchaseId: poId, purchaseLineId: pl.purchaseLineId || '',
           stockDocId: doc.id, stockDocNo: doc.no, stockDocDate: doc.date,
           stockItemIdx: itemIdx, wh, storeId: docStoreId, productId: it.productId,
-          demandUnitId: t.demandUnitId || '', demandUnitName: t.demandUnitName || '',
-          qty: -revNet, overQty: -revOver, unitPrice: +it.price || 0,
-          matchMode: 'po_link_backfill_return',
+          demandUnitId: duId, demandUnitName: du ? du.name : (line.demandUnitName || pr.demandUnitName || pr.dept || ''),
+          qty: effQty, overQty, unitPrice: +it.price || 0,
+          matchMode: 'po_link_backfill',
         };
-        returnItems.push(entry);
-        const recObj = { id: dryRun ? `dry-ret-${doc.id}-${itemIdx}-${t.requestLineId}` : uid(), ...entry, createdAt: now };
-        simLinks.push(recObj);
-        if (!dryRun) {
-          put('planReceiptLinks', recObj);
-          returnCreatedCount++;
-        }
+        const simObj = { id: `sim-${doc.id}-${itemIdx}`, ...entry, createdAt: doc.date + 'T' + (doc.time || '00:00') };
+        simLinks.push(simObj);
+        planArrivedMap.set(pk, round4((planArrivedMap.get(pk) || 0) + effQty));
+        poLinkArrivedMap.set(lk, round4((poLinkArrivedMap.get(lk) || 0) + effQty));
+        reconcileDiffForItem(doc, itemIdx, it, (effQty > 1e-6 || overQty > 1e-6) ? [entry] : [], false);
       }
-      linkedByDocIdx.add(`${doc.id}|${itemIdx}`);
+    } else if (doc.dir === 'out' && doc.srcOrderKind === 'purchaseReturn') {
+      const ret = get('purchaseReturns', doc.srcOrderId);
+      const po = get('purchases', poId);
+      for (let itemIdx = 0; itemIdx < (doc.items || []).length; itemIdx++) {
+        const it = doc.items[itemIdx];
+        let need = round4(+it.qty || 0);
+        if (need <= 1e-6) continue;
+        const allPoSimLinks = simLinks.filter(l => l.purchaseId === poId && l.productId === it.productId);
+        if (!allPoSimLinks.length) continue;
+        const retLine = (ret?.items || []).find(x => x.lineId === it.sourceLineId)
+          || ((ret?.items || []).length === 1 && ret.items[0].productId === it.productId ? ret.items[0] : null)
+          || (ret?.items?.[itemIdx]?.productId === it.productId ? ret.items[itemIdx] : null);
+        const retSrcLineIdx = retLine ? parseSrcLineIndex(retLine.srcLine) : null;
+        const poLineId = (retSrcLineIdx !== null && po?.items?.[retSrcLineIdx]?.lineId)
+          || retLine?.srcLineId
+          || (allPoSimLinks.some(l => l.purchaseLineId === it.sourceLineId) ? it.sourceLineId : '');
+        const exactLineLinks = poLineId ? allPoSimLinks.filter(l => l.purchaseLineId === poLineId) : [];
+        const linkPool = exactLineLinks.length ? exactLineLinks : allPoSimLinks;
+        const byLine = new Map();
+        for (const l of linkPool) {
+          const k = `${l.requestId}|${l.requestLineId}|${l.purchaseLineId || ''}`;
+          const prev = byLine.get(k) || { requestId: l.requestId, requestNo: l.requestNo, requestLineId: l.requestLineId, purchaseLineId: l.purchaseLineId || '', demandUnitId: l.demandUnitId, demandUnitName: l.demandUnitName, net: 0, over: 0, lastAt: '' };
+          prev.net = round4(prev.net + (+l.qty || 0));
+          prev.over = round4(prev.over + (+l.overQty || 0));
+          if (String(l.createdAt || '') > prev.lastAt) prev.lastAt = String(l.createdAt || '');
+          byLine.set(k, prev);
+        }
+        const targets = [...byLine.values()].filter(x => x.net > 1e-6 || x.over > 1e-6).sort((a, b) => b.lastAt.localeCompare(a.lastAt));
+        if (!targets.length) continue;
+        if (!poLineId && targets.length > 1) {
+          const msg = { stockDocId: doc.id, stockDocNo: doc.no, itemIdx, productId: it.productId, qty: need, reason: '退货明细缺少来源行标识且对应多个计划行，跳过人工核对' };
+          skipped.push(msg); warnings.push(msg);
+          continue;
+        }
+        const expectedRet = [];
+        for (const t of targets) {
+          if (need <= 1e-6) break;
+          const revOver = round4(Math.min(need, Math.max(0, t.over)));
+          need = round4(need - revOver);
+          const revNet = round4(Math.min(need, Math.max(0, t.net)));
+          need = round4(need - revNet);
+          if (revOver <= 1e-6 && revNet <= 1e-6) continue;
+          const entry = {
+            requestId: t.requestId, requestNo: t.requestNo, requestLineId: t.requestLineId,
+            purchaseId: poId, ...(t.purchaseLineId ? { purchaseLineId: t.purchaseLineId } : {}),
+            stockDocId: doc.id, stockDocNo: doc.no, stockDocDate: doc.date,
+            stockItemIdx: itemIdx, wh, storeId: docStoreId, productId: it.productId,
+            demandUnitId: t.demandUnitId || '', demandUnitName: t.demandUnitName || '',
+            qty: -revNet, overQty: -revOver, unitPrice: +it.price || 0,
+            matchMode: 'po_link_backfill_return',
+          };
+          expectedRet.push(entry);
+          simLinks.push({ id: `sim-ret-${doc.id}-${itemIdx}-${t.requestLineId}`, ...entry, createdAt: doc.date + 'T' + (doc.time || '00:00') });
+          const pk = `${t.requestId}|${t.requestLineId}`;
+          const lk = `${pk}|${poId}|${t.purchaseLineId || ''}`;
+          planArrivedMap.set(pk, round4((planArrivedMap.get(pk) || 0) - revNet));
+          poLinkArrivedMap.set(lk, round4((poLinkArrivedMap.get(lk) || 0) - revNet));
+        }
+        reconcileDiffForItem(doc, itemIdx, it, expectedRet, true);
+      }
     }
   }
-  if (!dryRun && (createdCount + returnCreatedCount) > 0) {
-    audit(ctx, '补建已关闭申请采购核销关联', `新增入库 ${createdCount} 条、退货冲销 ${returnCreatedCount} 条，跳过 ${skipped.length} 条`);
+  if (!dryRun && (createdCount + returnCreatedCount + correctedCount) > 0) {
+    audit(ctx, '补建已关闭申请采购核销关联', `新增入库 ${createdCount} 条、退货冲销 ${returnCreatedCount} 条、纠正错归属 ${correctedCount} 处，跳过 ${skipped.length} 条`);
   }
   return {
     dryRun,
     candidateCount: items.length + returnItems.length,
     receiptCandidateCount: items.length,
     returnCandidateCount: returnItems.length,
-    createdCount: createdCount + returnCreatedCount,
+    correctionCount: corrections.length,
+    createdCount: createdCount + returnCreatedCount + correctedCount,
     receiptCreatedCount: createdCount,
     returnCreatedCount,
+    correctedCount,
     skippedCount: skipped.length,
+    warningCount: warnings.length,
     items,
     returnItems,
+    corrections,
     skipped,
+    warnings,
   };
 }), { admin: true });
 
@@ -17512,6 +17763,7 @@ route('POST', '/api/checkdocs', ctx => createCheck(ctx), { perm: 'inv.check' });
 route('PUT', '/api/checkdocs/:id', ctx => saveCheck(ctx, ctx.params.id), { perm: 'inv.check' });
 route('POST', '/api/checkdocs/:id/post', ctx => postCheck(ctx, ctx.params.id), { perm: 'inv.checkpost' });
 route('POST', '/api/checkdocs/:id/void', ctx => voidCheck(ctx, ctx.params.id), { perm: 'inv.check' });
+route('POST', '/api/products/import/preview', ctx => importProducts(ctx, { dryRun: true }), { perm: 'prod.edit' });
 route('POST', '/api/products/import', ctx => importProducts(ctx), { perm: 'prod.edit' });
 route('POST', '/api/products/variants', ctx => tx(() => {
   const b = ctx.body || {};
