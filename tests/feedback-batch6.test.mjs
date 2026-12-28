@@ -277,11 +277,17 @@ test('采购提交与审批权限拆分：普通采购员不能自审采购单�
   assert.equal(prApp.json.status, '批准');
 });
 
-test('商品导入支持整数与小数期初库存/安全库存，小数期初自动开启允许小数', async () => {
+test('商品导入支持整数与显式开启小数期初库存/安全库存，未开启小数拒绝静默写入', async () => {
+  const silentReject = await req('POST', '/api/products/import', {
+    rows: [{ sku: 'IMP-SILENT-REJECT', name: '未开小数大米', unit: '公斤', cost: 5.5, price: 8, stock: 100.5, safety: 10.25 }],
+    update: true
+  });
+  assert.equal(silentReject.status, 400);
+
   const res = await req('POST', '/api/products/import', {
     rows: [
       { sku: 'IMP-INT-01', name: '整数商品', unit: '个', cost: 10, price: 20, stock: 100, safety: 10 },
-      { sku: 'IMP-DEC-01', name: '散装大米', unit: '公斤', cost: 5.5, price: 8, stock: 100.5, safety: 10.25 }
+      { sku: 'IMP-DEC-01', name: '散装大米', unit: '公斤', dec: '是', cost: 5.5, price: 8, stock: 100.5, safety: 10.25 }
     ],
     update: true
   });
@@ -300,7 +306,7 @@ test('商品导入支持整数与小数期初库存/安全库存，小数期初�
 
   // 负数期初仍应被拒绝
   const bad = await req('POST', '/api/products/import', {
-    rows: [{ sku: 'IMP-BAD-01', name: '负数商品', unit: '公斤', stock: -1.5 }],
+    rows: [{ sku: 'IMP-BAD-01', name: '负数商品', unit: '公斤', dec: '是', stock: -1.5 }],
     update: true
   });
   assert.equal(bad.status, 400);

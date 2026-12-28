@@ -19,8 +19,8 @@ test('P1-03 actual subtotal editing uses taxed base; tax changes refresh subtota
 
  const h=await setup(t,false),p=await h.product(),c=await h.party();const o=await sale(h,c,p,{taxMode:'exclusive',items:[{productId:p.id,qty:1,price:100,taxRate:13,lineDiscount:105}]});assert.equal(o.taxSummary.grossCents,800);
 });
-test('P1-04 decimal opening stock and value retain two places; ordinary quantities still round',async t=>{
- const h=await setup(t,false),p=await h.product({dec:true,stock:1.25,cost:4});assert.equal(p.stock,1.25);assert.equal(Object.values(p.wh)[0],1.25);assert.equal(p.stock*p.cost,5);const q=await h.product({stock:1.25});assert.equal(q.stock,1);
+test('P1-04 decimal opening stock and value retain precision; non-decimal products reject fractional stock',async t=>{
+ const h=await setup(t,false),p=await h.product({dec:true,stock:1.25,cost:4});assert.equal(p.stock,1.25);assert.equal(Object.values(p.wh)[0],1.25);assert.equal(p.stock*p.cost,5);const bad=await h.admin('POST','/api/products',{name:key(),unit:'个',stock:1.25,cost:5});assert.equal(bad.status,400);
 });
 test('P1-05 extreme source and calculated values are rejected without corrupting documents or inventory',async t=>{
  const h=await setup(t,false),p=await h.product(),c=await h.party();for(const stock of [1e308,1e20])assert.equal((await h.admin('POST','/api/products',{name:key(),unit:'个',stock,cost:5})).status,400);

@@ -75,6 +75,14 @@ test('Final Audit B1 - H02: po-receive replay after store move & cost revoke ret
     const prev = await h.ok('GET', '/api/settings/store-scopes');
     await h.ok('PUT', '/api/settings/store-scopes', { roles: prev.roles || {}, users: { ...(prev.users || {}), [u.user.id]: [wh2] } });
 
+    // C-01: changing a user's role revokes their existing session immediately (401)
+    const staleReplay = await h.admin('POST', `/api/orders/purchase/${po.id}/receive`, {
+      date: '2026-12-10', wh: wh1, idempotencyKey: key, items: [{ productId: prod.id, sourceLine: 0, qty: 10 }],
+    }, u.token);
+    assert.equal(staleReplay.status, 401, 'old session token must be revoked after role change');
+    const relogin = await h.ok('POST', '/api/login', { username: 'u_h02_b1', password: 'Password123!' }, null);
+    u.token = relogin.token;
+
     const replay = await h.admin('POST', `/api/orders/purchase/${po.id}/receive`, {
       date: '2026-12-10', wh: wh1, idempotencyKey: key, items: [{ productId: prod.id, sourceLine: 0, qty: 10 }],
     }, u.token);

@@ -108,6 +108,16 @@ exports.createGapFeatures = function (d) {
     } return [...out.values()];
   });
   const money = require('./tax-money');
+  const parseGapSrcLine = v => {
+    if (v === undefined || v === null || v === '') return null;
+    if (typeof v === 'number') return (Number.isInteger(v) && v >= 0) ? v : NaN;
+    if (typeof v === 'string') {
+      const s = v.trim();
+      if (!s) return null;
+      return /^\d+$/.test(s) ? Number(s) : NaN;
+    }
+    return NaN;
+  };
   function priceOrder(ctx,kind,items,old,src) {
     const b=ctx.body, discount=kind.endsWith('Return')?0:money.cents(b.discount||0);
     let active=old?.pricingVersion===1 || b.taxMode && b.taxMode!=='legacy' || b.items.some(i=>i.taxMode && i.taxMode!=='legacy' || i.taxRate!=null && i.taxRate!=='');
@@ -119,12 +129,34 @@ exports.createGapFeatures = function (d) {
       const raw=b.items[k], prev=old?.items.find((l,n)=>raw.lineId?l.lineId===raw.lineId:n===k);
       let r,mode,category,deductible;
       if(srcHasTax){
-        const matching=src.items.filter(l=>l.productId===i.productId), sl=Number.isInteger(raw.srcLine)?src.items[raw.srcLine]:matching.length===1?matching[0]:null;
-        if(raw.srcLine!=null&&(!Number.isInteger(raw.srcLine)||!sl||sl.productId!==i.productId))fail('退货来源行与商品不匹配');
+        const matching=src.items.filter(l=>l.productId===i.productId);
+        const rawSlIdx=parseGapSrcLine(raw.srcLine);
+        if(Number.isNaN(rawSlIdx))fail('退货来源行与商品不匹配');
+        const sl=rawSlIdx!==null?src.items[rawSlIdx]:(matching.length===1?matching[0]:null);
+        if(rawSlIdx!==null&&(!sl||sl.productId!==i.productId))fail('退货来源行与商品不匹配');
         if(!sl?.tax)fail('同商品多税价行退货必须选择原单行');
         i.srcLine=src.items.indexOf(sl);i.sourceLineId=sl.lineId;
-        const used=list(kind==='salesReturn'?'salesReturns':'purchaseReturns').filter(o=>o.id!==old?.id&&o.srcId===src.id&&o.status!=='已作废').flatMap(o=>o.items).filter(x=>x.srcLine===i.srcLine);
-        const usedQty=used.reduce((a,x)=>a+x.qty,0)+items.slice(0,k).filter(x=>x.srcLine===i.srcLine).reduce((a,x)=>a+x.qty,0);
+        const priorReturns=list(kind==='salesReturn'?'salesReturns':'purchaseReturns').filter(o=>o.id!==old?.id&&o.srcId===src.id&&o.status!=='已作废');
+        const priorUsedItems=[];
+        for(const po of priorReturns){
+          for(const x of po.items||[]){
+            if(x.productId!==i.productId)continue;
+            let xLineIdx=parseGapSrcLine(x.srcLine);
+            if(xLineIdx===null||Number.isNaN(xLineIdx)){
+              if(x.sourceLineId){
+                const idxById=src.items.findIndex(l=>l.lineId===x.sourceLineId&&l.productId===i.productId);
+                if(idxById>=0)xLineIdx=idxById;
+              }else if(matching.length===1){
+                xLineIdx=i.srcLine;
+              }
+            }
+            if(matching.length>1&&(xLineIdx===null||Number.isNaN(xLineIdx))){
+              fail(`原单 ${src.no} 的商品存在多条税价明细行且已有历史退货单（${po.no||po.id}）缺少原单行标识，已阻断后续退货，请先人工核对`,409);
+            }
+            if(xLineIdx===i.srcLine)priorUsedItems.push(x);
+          }
+        }
+        const usedQty=priorUsedItems.reduce((a,x)=>a+x.qty,0)+items.slice(0,k).filter(x=>x.srcLine===i.srcLine).reduce((a,x)=>a+x.qty,0);
         if(usedQty+i.qty>sl.qty+1e-8)fail('退货超过原单行数量');
         const take=key=>money.portion(sl.tax[key]||0,usedQty+i.qty,sl.qty)-money.portion(sl.tax[key]||0,usedQty,sl.qty);
         const fullInv=take('inventoryCents');
