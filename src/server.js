@@ -312,6 +312,20 @@ const ORD = {
 };
 const INVOICE_REQS = ['需要开票', '不开票', '先票后款', '款后可开', '等通知开票'];
 const DOC_PREFIX_KEYS = { sales: 'SO', purchase: 'PO', quotation: 'QT', salesReturn: 'XT', purchaseReturn: 'CT', stockIn: 'RK', stockOut: 'CK' };
+const DASHBOARD_CARD_KEYS = ['month_sales', 'month_profit', 'receivable', 'stock_value', 'month_in', 'month_out', 'cum_in', 'cum_out', 'stock_qty', 'low_stock', 'month_purchase', 'payable'];
+const DEFAULT_DASHBOARD_CARDS = ['month_sales', 'month_profit', 'receivable', 'stock_value'];
+function cleanDashboardCards(val) {
+  if (!Array.isArray(val) || val.length < 1 || val.length > 8) fail('工作台指标卡片配置无效（需选择 1～8 个有效指标）', 400);
+  const seen = new Set(), out = [];
+  for (const k of val) {
+    const key = String(k || '').trim();
+    if (!DASHBOARD_CARD_KEYS.includes(key)) fail(`工作台指标卡片键无效：${key}`, 400);
+    if (seen.has(key)) fail(`工作台指标卡片重复：${key}`, 400);
+    seen.add(key);
+    out.push(key);
+  }
+  return out;
+}
 function docPrefixFor(col, fallback) {
   const map = { sales: 'sales', purchases: 'purchase', quotations: 'quotation', salesReturns: 'salesReturn', purchaseReturns: 'purchaseReturn' };
   const key = col === 'stockDocs' ? (fallback === 'RK' ? 'stockIn' : fallback === 'CK' ? 'stockOut' : '') : map[col];
@@ -6441,10 +6455,37 @@ function importProducts(ctx) {
   if (rows.length > 5000) fail('一次最多导入 5000 行');
   const update = ctx.body.update !== false, forceCostUpdate = ctx.body.forceCostUpdate === true, canC = seesCost(ctx.perms), canP = seesSalePrice(ctx.perms);
   if (forceCostUpdate && ctx.user.role !== 'admin') fail('仅管理员可强制覆盖有库存商品的成本价', 403);
+  const bodyWhRaw = ctx.body.wh !== undefined && ctx.body.wh !== null ? str(ctx.body.wh, 80) : '';
   return tx(() => {
+    const allWhs = list('warehouses');
+    const whById = new Map(allWhs.map(w => [String(w.id), w]));
+    const whByCode = new Map(allWhs.filter(w => w.code).map(w => [String(w.code).trim(), w]));
+    const whByName = new Map();
+    for (const w of allWhs) {
+      const nm = String(w.name || '').trim();
+      if (!nm) continue;
+      if (!whByName.has(nm)) whByName.set(nm, []);
+      whByName.get(nm).push(w);
+    }
+    const resolveImportWh = (rawVal, lineNo, isExplicit) => {
+      const q = str(rawVal, 80);
+      if (!q) return { whId: DEFAULT_WH, explicit: false };
+      let hit = whById.get(q) || whByCode.get(q) || null;
+      if (!hit) {
+        const byNm = whByName.get(q) || [];
+        if (byNm.length > 1) return { error: `仓库名称「${q}」存在重名，请改填仓库编码或仓库ID` };
+        hit = byNm[0] || null;
+      }
+      if (!hit) return { error: `目标仓库「${q}」不存在` };
+      if (hit.archived || hit.systemTransit) return { error: `目标仓库「${hit.name}」已停用或为系统在途仓，不能作为导入目标仓库` };
+      try { assertWhAllowed(ctx, hit.id, '导入目标仓库'); } catch (e) { return { error: e.message, status: 403 }; }
+      return { whId: hit.id, explicit: !!isExplicit };
+    };
+    const defaultResolved = bodyWhRaw ? resolveImportWh(bodyWhRaw, 0, true) : { whId: DEFAULT_WH, explicit: false };
+    if (defaultResolved.error) fail(defaultResolved.error, defaultResolved.status || 400);
     const bySku = new Map(list('products').map(p => [p.sku, p])), seen = new Set(), errors = [];
     const codeOwner = new Map(list('products').flatMap(p => codesOf(p).filter(c => c !== p.sku).map(c => [c, p.sku])));
-    let created = 0, updated = 0, skipped = 0, costOverridden = 0;
+    let created = 0, updated = 0, skipped = 0, costOverridden = 0, firstErrStatus = 400;
     rows.forEach((raw, i) => {
       const line = Number.isInteger(raw._row) ? raw._row : i + 2, sku = str(raw.sku, 64), name = str(raw.name, 200);
       const err = m => errors.push(`第 ${line} 行：${m}`);
@@ -6517,13 +6558,24 @@ function importProducts(ctx) {
       }
       if (volume !== undefined) fields.volume = volume;
       else if (fields.size) fields.volume = productVolumeCbm({ size: fields.size });
-      if (raw.defaultBin !== undefined && String(raw.defaultBin).trim()) fields.defaultBin = str(raw.defaultBin, 80);
+      const rowWhRaw = raw.wh !== undefined && raw.wh !== null ? str(raw.wh, 80) : '';
+      const rowWhRes = rowWhRaw ? resolveImportWh(rowWhRaw, line, true) : defaultResolved;
+      if (rowWhRes.error) { if (rowWhRes.status === 403) firstErrStatus = 403; return err(rowWhRes.error); }
+      const rowWhId = rowWhRes.whId;
+      const rowBin = raw.defaultBin !== undefined && String(raw.defaultBin).trim() ? str(raw.defaultBin, 80) : '';
+      if (rowBin) fields.defaultBin = rowBin;
+      if (!rowWhRes.explicit && ((stock !== undefined && stock > 0) || rowBin)) {
+        const wCheck = whById.get(rowWhId);
+        if (wCheck && (wCheck.archived || wCheck.systemTransit)) return err(`目标仓库「${wCheck.name}」已停用或为系统在途仓`);
+        try { assertWhAllowed(ctx, rowWhId, '导入目标仓库'); } catch (e) { firstErrStatus = 403; return err(e.message); }
+      }
       if (canP && price !== undefined) fields.price = round4(price);
       try { if (gap) fields.customValues = gap.cleanCustom(ctx, raw, old); } catch (e) { return err(e.message); }
       const p = bySku.get(sku);
       if (p) {
         if (!update) { skipped++; return; }
         Object.assign(p, fields);
+        if (rowBin) p.whBins = { ...(p.whBins || {}), [rowWhId]: rowBin };
         if (canC && supplierPrice !== undefined) p.supplierPrice = supplierPrice;
         if (canC && cost !== undefined && (p.stock === 0 || forceCostUpdate)) {
           if (p.stock !== 0 && forceCostUpdate && p.cost !== cost) costOverridden++;
@@ -6534,11 +6586,12 @@ function importProducts(ctx) {
       }
       if (!name) return err('新商品必须填写商品名称');
       if (stock > 0 && getMeta('settings', {}).productMasterOnly) return err('已开启「纯商品数据库模式」，导入商品不能填期初库存，请改为导入商品资料后到「入库管理 → 期初入库」批量导入');
-      const np = { id: uid(), sku, name, spec: '', color: '', brand: '', category: '', unit: '个', price: 0, safety: 0, remark: '', ...fields, supplierPrice: canC && supplierPrice !== undefined ? supplierPrice : 0, cost: canC && cost !== undefined ? cost : 0, stock: 0, createdAt: today() };
+      const whBinsInit = rowBin ? { [rowWhId]: rowBin } : undefined;
+      const np = { id: uid(), sku, name, spec: '', color: '', brand: '', category: '', unit: '个', price: 0, safety: 0, remark: '', ...fields, ...(whBinsInit ? { whBins: whBinsInit } : {}), supplierPrice: canC && supplierPrice !== undefined ? supplierPrice : 0, cost: canC && cost !== undefined ? cost : 0, stock: 0, createdAt: today() };
       put('products', np); bySku.set(sku, np); created++;
-      if (stock > 0) moveStock(ctx, np, stock, '期初库存', '', 'Excel 导入', { price: np.cost });
+      if (stock > 0) moveStock(ctx, np, stock, '期初库存', '', 'Excel 导入', { wh: rowWhId, storeId: whById.get(rowWhId)?.storeId || rowWhId, bin: rowBin || undefined, price: np.cost });
     });
-    if (errors.length) fail('导入失败，数据未做任何改动：\n' + errors.slice(0, 20).join('\n') + (errors.length > 20 ? `\n……共 ${errors.length} 处错误` : ''));
+    if (errors.length) fail('导入失败，数据未做任何改动：\n' + errors.slice(0, 20).join('\n') + (errors.length > 20 ? `\n……共 ${errors.length} 处错误` : ''), firstErrStatus);
     if (costOverridden > 0) audit(ctx, '导入强制覆盖成本价', `${costOverridden} 个有库存商品成本价被管理员强制覆盖`);
     audit(ctx, '导入商品', `新增 ${created}，更新 ${updated}，跳过 ${skipped}${costOverridden ? `（覆盖成本 ${costOverridden}）` : ''}`);
     return { created, updated, skipped, costOverridden };
@@ -7111,7 +7164,7 @@ function visibleData(ctx) {
   const want = {
     productFields: true, returnReasons: true,
     products: any('inv.in','inv.out','inv.check','inv.checkpost','purchase.request', 'production.create', 'inv.view', 'prod.view', 'sales', 'purchase', 'grain.view','grain.create','farm.edit', 'dashboard', 'reports'),
-    stockLogs: any('inv.view', 'dashboard'), stockDocs: any('inv.view', 'inv.in', 'inv.out'), checkDocs: any('inv.view','inv.check','inv.checkpost'),
+    stockLogs: any('inv.view', 'inv.in', 'inv.out', 'dashboard'), stockDocs: any('inv.view', 'inv.in', 'inv.out'), checkDocs: any('inv.view','inv.check','inv.checkpost'),
     sales: any('sales', 'sales.approve', 'dashboard', 'reports', 'parties'), purchases: any('purchase', 'purchase.approve', 'dashboard', 'reports', 'parties'),
     purchaseBatches: any('purchase', 'purchase.approve', 'reports'),
     purchaseRequests: any('purchase', 'purchase.request', 'purchase.request.approve', 'inv.in', 'inv.view'),
@@ -9347,6 +9400,10 @@ function restore(ctx) {
       next.purchaseRequestFlow=cleanPurchaseSteps(inc.purchaseRequestFlow||[]);
       next.hideStockDocPrice=!!inc.hideStockDocPrice;
       next.allowExpiredBatchSale = inc.allowExpiredBatchSale === true;
+      if (Array.isArray(inc.dashboardCards)) {
+        const validDc = [...new Set(inc.dashboardCards.filter(k => DASHBOARD_CARD_KEYS.includes(k)))].slice(0, 8);
+        if (validDc.length) next.dashboardCards = validDc;
+      }
       for(const k of ['allowNegativeStock','defaultUnit','defaultWh','inventoryMode','pricePrecision','stockWarning','printSettings'])if(Object.hasOwn(inc,k)&&['string','number','boolean'].includes(typeof inc[k]))next[k]=inc[k];
       setMeta('settings', next);
     }
@@ -13462,6 +13519,15 @@ route('PUT', '/api/settings', ctx => {
     }
     s.docPrefixes = next;
     changes.push('单据编号前缀已更新：' + (Object.entries(next).map(([k, v]) => `${k}=${v}`).join('、') || '全部默认'));
+  }
+  if ('dashboardCards' in b) {
+    if (b.dashboardCards === null) {
+      delete s.dashboardCards;
+      changes.push('工作台指标卡片已恢复默认');
+    } else {
+      s.dashboardCards = cleanDashboardCards(b.dashboardCards);
+      changes.push('工作台指标卡片：' + s.dashboardCards.join(','));
+    }
   }
   if (b.basicDicts && typeof b.basicDicts === 'object' && !Array.isArray(b.basicDicts)) {
     const allowedDicts = ['maintTypes', 'units', 'warranties', 'docCats', 'brands', 'carriers', 'servicePrices'];
