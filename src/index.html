@@ -2252,7 +2252,25 @@ function toast(msg, type = 'success') {
   el.innerHTML = ic(type === 'success' ? 'check' : type === 'error' ? 'alert' : 'info') + esc(msg);
   $('#toasts').appendChild(el);
   if(typeof uxNoticeHistory!=='undefined'){uxNoticeHistory.unshift({at:fmtTime(new Date()),message:String(msg)});if(uxNoticeHistory.length>100)uxNoticeHistory.pop();}
-  if(type==='error'){el.dataset.message=String(msg);el.parentNode.prepend(el);el.parentNode.scrollTop=0;el.setAttribute('role','alert');const close=document.createElement('button');close.textContent='关闭';close.onclick=()=>el.remove();el.append(close);}else setTimeout(() => { el.style.transition = '.3s'; el.style.opacity = 0; setTimeout(() => el.remove(), 300); }, 3000);
+  if(type==='error'){
+    el.dataset.message=String(msg);el.parentNode.prepend(el);el.parentNode.scrollTop=0;el.setAttribute('role','alert');
+    try {
+      const mStr = String(msg || '');
+      if (/未开启.?允许小数|必须为整数/.test(mStr) && typeof can === 'function' && can('prod.edit') && typeof db !== 'undefined' && Array.isArray(db?.products)) {
+        const quoted = [...mStr.matchAll(/[「"“]([^」"”]+)[」"”]/g)].map(x => x[1].trim()).filter(Boolean);
+        const target = db.products.find(p => !p.dec && quoted.some(q => p.name === q || p.sku === q));
+        if (target && typeof edit === 'function') {
+          const jump = document.createElement('button');
+          jump.className = 'btn sm';
+          jump.textContent = '前往开启小数数量';
+          jump.style.marginLeft = '8px';
+          jump.onclick = () => { el.remove(); edit('products|' + target.id); };
+          el.append(jump);
+        }
+      }
+    } catch {}
+    const close=document.createElement('button');close.textContent='关闭';close.onclick=()=>el.remove();el.append(close);
+  }else setTimeout(() => { el.style.transition = '.3s'; el.style.opacity = 0; setTimeout(() => el.remove(), 300); }, 3000);
 }
 let _mobOriKey = '', _mobBaseH = 0;
 function _calcMobKbOpen() {
@@ -3262,6 +3280,30 @@ async function editEntity(type, id) {
   }});
   if (type === 'products') {
     readPack = mountPackEditor(rec);
+    if (!rec) {
+      const unitInput = $('#mform [name=unit]');
+      const decInput = $('#mform [name=dec]');
+      if (unitInput && decInput) {
+        let decUserTouched = false;
+        decInput.addEventListener('change', () => { decUserTouched = true; const h = $('#pDecSuggestHint'); if (h) h.remove(); });
+        const checkWeightUnit = () => {
+          if (decUserTouched) return;
+          const u = String(unitInput.value || '').trim();
+          const isMeasure = /^(kg|g|t|吨|斤|公斤|克|千克|米|m|cm|厘米|mm|毫米|l|升|ml|毫升|㎡|m2|平方米|m3|m³|立方米)$/i.test(u);
+          let h = $('#pDecSuggestHint');
+          if (isMeasure) {
+            decInput.value = '1';
+            if (!h && decInput.closest('label')) {
+              decInput.closest('label').insertAdjacentHTML('beforeend', '<small id="pDecSuggestHint" class="sub-t" style="color:var(--primary)">已按计量单位建议开启小数数量（可手动关闭）</small>');
+            }
+          } else if (h) {
+            h.remove();
+          }
+        };
+        unitInput.addEventListener('input', checkWeightUnit);
+        unitInput.addEventListener('change', checkWeightUnit);
+      }
+    }
     const catInput = $('#mform [name=category]');
     if (catInput && catInput.closest('label')) {
       const catField = catInput.closest('label');
@@ -12366,11 +12408,12 @@ async function purchasePlanBoardModal(){
     if(!lastData)return toast('请先查询看板数据','info');
     const {year,canCost:co,byMonth=[],byQuarter=[],byDemandUnit=[],lines=[],unplanned={items:[]}}=lastData;
     const allRecMonths=[...new Set(lines.flatMap(l=>Object.keys(l.arrivalByMonth||{})))].sort();
+    const poPct=r=>(r&&r.poArrivalApplicable===false||r?.poArrivalRate==null)?'— 未转采购':pct(r.poArrivalRate);
     const s1Head=['维度','期间/单位','计划项数','已转采购项','全额到货项','部分到货项','未到货项','逾期项','执行率(转采购)','到货率(已转采购)','计划完成率','种类率',...(co?['计划估算金额','实际入库金额']:[]),...allRecMonths.map(m=>`${m}到货量`)];
-    const rowOf=(dim,r)=>[dim,r.key,r.totalLines,r.convertedLines,r.fullArrivedLines,r.partialArrivedLines,r.unarrivedLines,r.overdueLines,pct(r.executionRate),pct(r.poArrivalRate),pct(r.planCompletionRate),pct(r.kindCompletionRate),...(co?[r.totalPlanAmount??'',r.totalActualAmount??'']:[]),...allRecMonths.map(m=>r.arrivalMatrix?.[m]||0)];
+    const rowOf=(dim,r)=>[dim,r.key,r.totalLines,r.convertedLines,r.fullArrivedLines,r.partialArrivedLines,r.unarrivedLines,r.overdueLines,pct(r.executionRate),poPct(r),pct(r.planCompletionRate),pct(r.kindCompletionRate),...(co?[r.totalPlanAmount??'',r.totalActualAmount??'']:[]),...allRecMonths.map(m=>r.arrivalMatrix?.[m]||0)];
     const s1=[s1Head,...byMonth.map(r=>rowOf('月度',r)),...byQuarter.map(r=>rowOf('季度',r)),...byDemandUnit.map(r=>rowOf('需求单位',r))];
     const s2Head=['计划单号','计划月份','季度','需求单位','物料编码','物料描述','规格型号','原需求数量','原需求单位','计划数量(基本单位)','基本单位','已转采购','已到货','超收余量','未到货','执行率','到货率','计划完成率','状态',...(co?['计划估算金额','实际入库金额']:[]),...allRecMonths.map(m=>`${m}到货`),'入库核销明细'];
-    const s2=[s2Head,...lines.map(l=>[l.requestNo,l.planMonth,l.quarter,l.demandUnitName,l.sku,l.name,l.spec,l.origQty,l.origUnit||l.unit,l.planQty,l.unit,l.allocatedQty,l.arrivedQty,l.overQty,l.remainingQty,pct(l.executionRate),pct(l.poArrivalRate),pct(l.planCompletionRate),l.status,...(co?[l.planAmount??'',l.actualAmount??'']:[]),...allRecMonths.map(m=>l.arrivalByMonth?.[m]||0),(l.receipts||[]).map(rc=>`${rc.stockDocNo}(${rc.stockDocDate}:${rc.qty})`).join('；')])];
+    const s2=[s2Head,...lines.map(l=>[l.requestNo,l.planMonth,l.quarter,l.demandUnitName,l.sku,l.name,l.spec,l.origQty,l.origUnit||l.unit,l.planQty,l.unit,l.allocatedQty,l.arrivedQty,l.overQty,l.remainingQty,pct(l.executionRate),poPct(l),pct(l.planCompletionRate),l.status,...(co?[l.planAmount??'',l.actualAmount??'']:[]),...allRecMonths.map(m=>l.arrivalByMonth?.[m]||0),(l.receipts||[]).map(rc=>`${rc.stockDocNo}(${rc.stockDocDate}:${rc.qty})`).join('；')])];
     const s3Head=['入库单号','入库日期','入库类型','使用部门','往来单位','物料编码','物料描述','单位','计划外数量',...(co?['计划外金额']:[])];
     const s3=[s3Head,...(unplanned.items||[]).map(u=>[u.stockDocNo,u.date,u.type,u.useDept,u.party,u.sku,u.name,u.unit,u.qty,...(co?[u.amount??'']:[])])];
     const fname=`采购计划执行看板_${year}.xlsx`;
@@ -12390,13 +12433,15 @@ async function purchasePlanBoardModal(){
       lastData=d;
       const {kpis:k,byMonth=[],byQuarter=[],byDemandUnit=[],lines=[],unplanned={docCount:0,lineCount:0,totalAmount:null,items:[]},canCost:co}=d;
       const allRecMonths=[...new Set(lines.flatMap(l=>Object.keys(l.arrivalByMonth||{})))].sort();
+      const poPct=r=>(r&&r.poArrivalApplicable===false||r?.poArrivalRate==null)?'— 未转采购':pct(r.poArrivalRate);
+      const unitHint=k.mixedUnits&&Array.isArray(k.unitBreakdown)&&k.unitBreakdown.length?`<div class="sub-t" style="margin:-8px 0 12px">多单位按行归一化：${k.unitBreakdown.map(u=>`${esc(u.unit)} ${num(u.arrivedQty)}/${num(u.planQty)}（转采${num(u.allocatedQty)}，到货率${u.poArrivalApplicable===false||u.poArrivalRate==null?'— 未转采购':pct(u.poArrivalRate)}）`).join(' · ')}</div>`:'';
       const kpiHtml=`<div class="grid g4" style="gap:10px;margin-bottom:14px">
         <div class="todo" style="cursor:default"><div><small>执行率（已转采购/计划）</small><b>${pct(k.executionRate)}</b><small>已转 ${k.convertedLines}/${k.totalLines} 项</small></div></div>
-        <div class="todo" style="cursor:default"><div><small>到货率（采购到货/已转采购）</small><b>${pct(k.poArrivalRate)}</b><small>采购到货 ${num(k.totalPoArrivedQty ?? k.totalArrivedQty)} / 转采 ${num(k.totalAllocatedQty)}</small></div></div>
+        <div class="todo" style="cursor:default"><div><small>到货率（采购到货/已转采购）</small><b>${poPct(k)}</b><small>${k.poArrivalApplicable===false?'尚无已转采购记录':`采购到货 ${num(k.totalPoArrivedQty ?? k.totalArrivedQty)} / 转采 ${num(k.totalAllocatedQty)}${k.poMixedUnits?'（多单位按行平均）':''}`}</small></div></div>
         <div class="todo" style="cursor:default"><div><small>计划完成率（估算封顶100%）</small><b>${pct(k.planCompletionRate)}</b>${co?`<small>计划 ${money(k.totalPlanAmount||0)} · 实收 ${money(k.totalActualAmount||0)}</small>`:''}</div></div>
         <div class="todo" style="cursor:default"><div><small>种类率（全额到货SKU/总SKU）</small><b>${pct(k.kindCompletionRate)}</b><small>SKU全到 ${k.fullSkus ?? k.fullArrivedLines}/${k.totalSkus ?? k.totalLines} · 行全到 ${k.fullArrivedLines} · 部分 ${k.partialArrivedLines} · 未到 ${k.unarrivedLines} · 逾期 ${k.overdueLines}</small></div></div>
-      </div>`;
-      const mTbl=byMonth.length?`<h4 style="margin:0 0 6px">逐月计划执行与到货矩阵</h4><div class="table-wrap"><table class="tbl compact"><thead><tr><th>计划月份</th><th class="num">计划项</th><th class="num">全到/部分/未到</th><th class="num">执行率</th><th class="num">到货率</th><th class="num">计划完成率</th><th class="num">种类率</th>${co?'<th class="num">计划/实收金额</th>':''}${allRecMonths.map(m=>`<th class="num">${esc(m)}到货</th>`).join('')}</tr></thead><tbody>${byMonth.map(r=>`<tr><td><b>${esc(r.key)}</b></td><td class="num">${r.totalLines}</td><td class="num">${r.fullArrivedLines} / ${r.partialArrivedLines} / ${r.unarrivedLines}</td><td class="num">${pct(r.executionRate)}</td><td class="num">${pct(r.poArrivalRate)}</td><td class="num"><b>${pct(r.planCompletionRate)}</b></td><td class="num">${pct(r.kindCompletionRate)}</td>${co?`<td class="num">${money(r.totalPlanAmount||0)}<div class="sub-t">${money(r.totalActualAmount||0)}</div></td>`:''}${allRecMonths.map(m=>`<td class="num">${r.arrivalMatrix?.[m]?num(r.arrivalMatrix[m]):'-'}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:'<p class="sub-t">当前筛选条件下暂无已批准采购计划</p>';
+      </div>${unitHint}`;
+      const mTbl=byMonth.length?`<h4 style="margin:0 0 6px">逐月计划执行与到货矩阵</h4><div class="table-wrap"><table class="tbl compact"><thead><tr><th>计划月份</th><th class="num">计划项</th><th class="num">全到/部分/未到</th><th class="num">执行率</th><th class="num">到货率</th><th class="num">计划完成率</th><th class="num">种类率</th>${co?'<th class="num">计划/实收金额</th>':''}${allRecMonths.map(m=>`<th class="num">${esc(m)}到货</th>`).join('')}</tr></thead><tbody>${byMonth.map(r=>`<tr><td><b>${esc(r.key)}</b></td><td class="num">${r.totalLines}</td><td class="num">${r.fullArrivedLines} / ${r.partialArrivedLines} / ${r.unarrivedLines}</td><td class="num">${pct(r.executionRate)}</td><td class="num">${poPct(r)}</td><td class="num"><b>${pct(r.planCompletionRate)}</b></td><td class="num">${pct(r.kindCompletionRate)}</td>${co?`<td class="num">${money(r.totalPlanAmount||0)}<div class="sub-t">${money(r.totalActualAmount||0)}</div></td>`:''}${allRecMonths.map(m=>`<td class="num">${r.arrivalMatrix?.[m]?num(r.arrivalMatrix[m]):'-'}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:'<p class="sub-t">当前筛选条件下暂无已批准采购计划</p>';
       const qDuTbl=(byQuarter.length||byDemandUnit.length)?`<div class="grid g2" style="gap:12px;margin-top:12px">
         <div><h4 style="margin:0 0 6px">季度汇总</h4><div class="table-wrap"><table class="tbl compact"><thead><tr><th>季度</th><th class="num">项数</th><th class="num">执行率</th><th class="num">完成率</th><th class="num">种类率</th></tr></thead><tbody>${byQuarter.map(r=>`<tr><td><b>${esc(r.key)}</b></td><td class="num">${r.totalLines}</td><td class="num">${pct(r.executionRate)}</td><td class="num">${pct(r.planCompletionRate)}</td><td class="num">${pct(r.kindCompletionRate)}</td></tr>`).join('')}</tbody></table></div></div>
         <div><h4 style="margin:0 0 6px">按需求单位汇总</h4><div class="table-wrap"><table class="tbl compact"><thead><tr><th>需求单位</th><th class="num">项数</th><th class="num">执行率</th><th class="num">完成率</th><th class="num">种类率</th></tr></thead><tbody>${byDemandUnit.map(r=>`<tr><td><b>${esc(r.key)}</b></td><td class="num">${r.totalLines}</td><td class="num">${pct(r.executionRate)}</td><td class="num">${pct(r.planCompletionRate)}</td><td class="num">${pct(r.kindCompletionRate)}</td></tr>`).join('')}</tbody></table></div></div>
@@ -12438,7 +12483,28 @@ function purchaseRequestEdit(o,initial=[],source=null){
     ? {n:'demandUnitId',l:'需求单位',type:'select',opts:[['','不指定'],...duList.map(u=>[u.id,(u.code?u.code+' · ':'')+u.name+(u.enabled===false?'（已停用）':'')])]}
     : {n:'dept',l:'需求部门（建议先在「需求单位主档」建档）'};
   formModal({title:o?'修改申请':'新增采购申请',size:'lg',data:o||{purpose:source?'销售单 '+source.orderNo+' 缺货申请':''},fields:[{n:'purpose',l:'采购用途',req:1},duField,{n:'refSupplierId',l:'参考供应商（选填）',type:'select',opts:supOpts},{n:'date',l:'申请日期',type:'date',def:today()},{n:'needDate',l:'需求日期',type:'date'},{n:'projectId',l:'项目',type:'select',opts:[['','不关联'],...(db.projects||[]).map(p=>[p.id,p.name])]}],onSubmit:v=>{
-    const items=[...$('#prLines').querySelectorAll('tr')].map((tr,k)=>{
+    const trs=[...$('#prLines').querySelectorAll('tr')];
+    trs.forEach(tr=>{tr.style.outline='';tr.style.background='';tr.removeAttribute('data-pr-err');});
+    if(!trs.length){toast('请至少添加一条采购明细行','error');return;}
+    for(let k=0;k<trs.length;k++){
+      const tr=trs[k];
+      const pid=tr.querySelector('[data-pr-product]')?.value||'';
+      const qRaw=tr.querySelector('[data-pr-qty]')?.value??'';
+      const qNum=Number(qRaw);
+      const isBlank=!pid && (qRaw==='' || !(qNum>0));
+      if(isBlank || !pid || !Number.isFinite(qNum) || qNum<=0){
+        tr.style.outline='2px solid var(--red, #dc2626)';
+        tr.style.background='rgba(239,68,68,.08)';
+        tr.setAttribute('data-pr-err','1');
+        try{tr.scrollIntoView({block:'center',behavior:'smooth'});}catch{}
+        const focusEl=!pid?tr.querySelector('[data-pr-product]'):tr.querySelector('[data-pr-qty]');
+        try{focusEl?.focus();}catch{}
+        const reason=isBlank?'为空白明细行':!pid?'未选择商品':'数量必须大于 0';
+        toast(`第 ${k+1} 行${reason}，请补充商品和数量，或点击右侧删除该行后再保存`,'error');
+        return;
+      }
+    }
+    const items=trs.map((tr,k)=>{
       const prev=lines[k]||{};
       const priceFields=showPrice?{estimatedPrice:tr.querySelector('[data-pr-price]')?.value??'',taxRate:tr.querySelector('[data-pr-taxrate]')?.value??'',taxMode:tr.querySelector('[data-pr-taxmode]')?.value||'legacy',deductible:!!tr.querySelector('[data-pr-deductible]')?.checked}:{};
       return {...((source&&prev.sourceLineId)?{sourceLineId:prev.sourceLineId}:{}),...(prev.lineId?{lineId:prev.lineId}:{}),...(prev.origQty!=null?{origQty:prev.origQty}:{}),...(prev.planMonth?{planMonth:prev.planMonth}:{}),...(prev.demandUnitId?{demandUnitId:prev.demandUnitId}:{}),productId:tr.querySelector('[data-pr-product]').value,qty:tr.querySelector('[data-pr-qty]').value,unit:tr.querySelector('[data-pr-unit]').value||prodOf(tr.querySelector('[data-pr-product]').value).unit,...priceFields,supplierId:tr.querySelector('[data-pr-supplier]')?.value||'',note:tr.querySelector('[data-pr-note]').value};
@@ -12450,7 +12516,7 @@ function purchaseRequestEdit(o,initial=[],source=null){
   if(source)$('#mform').insertAdjacentHTML('afterbegin','<p class="span2">来源销售单：'+esc(source.orderNo)+' · 需求仓库：'+esc(whName(source.wh))+'；数量为基本单位缺口，保存时服务器重新校验。仅生成草稿，不动库存或应付。</p>');
   if(!showPrice)$('#mform').insertAdjacentHTML('afterbegin','<p class="span2 sub-t" style="padding:8px 10px;border-radius:8px;background:var(--panel2);margin:0">当前账号为无金额请购模式：只需填写商品与数量，正式转采购时由采购人员核定供应商单价与运费。</p>');
   $('#mform').insertAdjacentHTML('beforeend',`<div class="span2" style="min-width:0;max-width:100%"><button class="btn" type="button" id="prAdd">添加明细</button><button class="btn" type="button" id="prPick">批量选品</button><div class="table-wrap"><table class="tbl"><thead><tr><th>商品</th><th>单位</th><th>数量</th>${showPrice?'<th>估算单价</th>':''}<th>参考供应商</th>${showPrice?'<th>税价估算</th>':''}<th>备注</th><th></th></tr></thead><tbody id="prLines"></tbody></table></div></div>`);
-  const capture=()=>{$$('#prLines tr').forEach((tr,k)=>{const patch={productId:tr.querySelector('[data-pr-product]').value,unit:tr.querySelector('[data-pr-unit]').value,qty:tr.querySelector('[data-pr-qty]').value,supplierId:tr.querySelector('[data-pr-supplier]')?.value||'',note:tr.querySelector('[data-pr-note]').value};if(showPrice)Object.assign(patch,{estimatedPrice:tr.querySelector('[data-pr-price]')?.value??'',taxRate:tr.querySelector('[data-pr-taxrate]')?.value??'',taxMode:tr.querySelector('[data-pr-taxmode]')?.value||'legacy',deductible:!!tr.querySelector('[data-pr-deductible]')?.checked});Object.assign(lines[k],patch);});};
+  const capture=()=>{$$('#prLines tr').forEach((tr,k)=>{tr.style.outline='';tr.style.background='';tr.removeAttribute('data-pr-err');const patch={productId:tr.querySelector('[data-pr-product]').value,unit:tr.querySelector('[data-pr-unit]').value,qty:tr.querySelector('[data-pr-qty]').value,supplierId:tr.querySelector('[data-pr-supplier]')?.value||'',note:tr.querySelector('[data-pr-note]').value};if(showPrice)Object.assign(patch,{estimatedPrice:tr.querySelector('[data-pr-price]')?.value??'',taxRate:tr.querySelector('[data-pr-taxrate]')?.value??'',taxMode:tr.querySelector('[data-pr-taxmode]')?.value||'legacy',deductible:!!tr.querySelector('[data-pr-deductible]')?.checked});Object.assign(lines[k],patch);});};
   const pick=$('#prPick');
   if(pick){
     pick.hidden=!!source;
