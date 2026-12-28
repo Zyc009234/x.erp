@@ -49,7 +49,7 @@ function loadFrontendCatVm(categories = [], products = [], logs = []) {
   vm.runInContext(mainScript.slice(catStart, catEnd), ctx);
   vm.runInContext(mainScript.slice(ssStart, ssEnd), ctx);
   vm.runInContext(
-    'this.catPaths = catPaths; this.cats = cats; this.catFilterOpts = catFilterOpts; this.catMatch = catMatch; this.topCatOf = topCatOf; this.resolveCategory = resolveCategory; this.buildCatCtx = buildCatCtx;',
+    'this.catPaths = catPaths; this.cats = cats; this.catFilterOpts = catFilterOpts; this.catMatch = catMatch; this.topCatOf = topCatOf; this.resolveCategory = resolveCategory; this.buildCatCtx = buildCatCtx; this.getCatCtx = getCatCtx; this.invalidateCatCtx = invalidateCatCtx;',
     ctx
   );
   return ctx;
@@ -365,4 +365,194 @@ test('Old ledger upgrade with empty settings.categories resolves multi-segment p
   assert.equal(grp.itemCount, 2);
   assert.equal(grp.endQ, 10);
   assert.equal(grp.endA, 100);
+});
+
+test('P1-01: explicit registered special-char categories stay independent from slash paths; ambiguous unregistered legacy separators emit manual check notice', async t => {
+  const h = await start();
+  t.after(() => h.close());
+  await h.ok('PUT', '/api/settings', { modules: ['inventory', 'products', 'reports'] });
+  const wh1 = (await h.ok('GET', '/api/data')).data.warehouses[0].id;
+
+  const explicitCats = [
+    '尺寸>50mm', '尺寸/50mm',
+    '电源／测试', '电源/测试',
+    '型号A\\B', '型号A/B',
+    '设备/尺寸>50mm', '设备/尺寸/50mm',
+  ];
+  await h.ok('PUT', '/api/categories', { list: explicitCats });
+
+  const specs = [
+    ['SZ1', '尺寸大于号独立', '尺寸>50mm'],
+    ['SZ2', '尺寸斜杠路径', '尺寸/50mm'],
+    ['PW1', '电源全角斜杠独立', '电源／测试'],
+    ['PW2', '电源斜杠路径', '电源/测试'],
+    ['MD1', '型号反斜杠独立', '型号A\\B'],
+    ['MD2', '型号斜杠路径', '型号A/B'],
+    ['EQ1', '二级合法大于号', '设备/尺寸>50mm'],
+    ['EQ2', '二级斜杠子路径', '设备/尺寸/50mm'],
+  ];
+  const created = {};
+  for (const [sku, name, category] of specs) {
+    created[sku] = await h.ok('POST', '/api/products', { sku, name, category, unit: '件', cost: 5, price: 10, stock: 8 });
+  }
+
+  const y = new Date().getFullYear();
+  const m = String(new Date().getMonth() + 1).padStart(2, '0');
+  const lastDay = new Date(y, Number(m), 0).getDate();
+  const from = `${y}-${m}-01`, to = `${y}-${m}-${String(lastDay).padStart(2, '0')}`;
+
+  // Server monthly & annual reports must keep each pair strictly separate (8件 / ¥40, NOT 16件 / ¥80)
+  const ms = await h.ok('GET', `/api/reports/material-summary?from=${from}&to=${to}`);
+  const yr = await h.ok('GET', `/api/reports/material-summary-year?year=${y}`);
+  const curMo = yr.months.find(x => x.month === `${y}-${m}`);
+
+  for (const top of ['尺寸>50mm', '尺寸', '电源／测试', '电源', '型号A\\B', '型号A']) {
+    const mg = ms.byTopCat.find(g => g.topCat === top);
+    const yg = curMo.byTopCat.find(g => g.topCat === top);
+    assert.ok(mg, `monthly byTopCat missing ${top}`);
+    assert.equal(mg.itemCount, 1, `monthly ${top} must have 1 item, not merged`);
+    assert.equal(mg.endQ, 8, `monthly ${top} must have 8 qty`);
+    assert.equal(mg.endA, 40, `monthly ${top} must have ¥40`);
+    assert.ok(yg, `annual byTopCat missing ${top}`);
+    assert.equal(yg.itemCount, 1);
+    assert.equal(yg.endQ, 8);
+    assert.equal(yg.endA, 40);
+  }
+  assert.equal(ms.rows.find(r => r.productId === created.EQ1.id).resolvedCategory, '设备/尺寸>50mm');
+  assert.equal(ms.rows.find(r => r.productId === created.EQ2.id).resolvedCategory, '设备/尺寸/50mm');
+
+  // Stocktake filter must isolate exact registered names
+  for (const [cat, expId] of [['尺寸>50mm', created.SZ1.id], ['尺寸', created.SZ2.id], ['电源／测试', created.PW1.id], ['电源', created.PW2.id], ['型号A\\B', created.MD1.id], ['型号A', created.MD2.id]]) {
+    const ck = await h.ok('POST', '/api/checkdocs', { category: cat, wh: wh1 });
+    assert.deepEqual(ck.lines.map(l => l.productId), [expId], `checkdoc ${cat} must stay isolated`);
+  }
+
+  // Frontend VM + standalone topCatOf + print must match strictly
+  const snap = await h.ok('GET', '/api/data');
+  const fe = loadFrontendCatVm(snap.settings.categories, snap.data.products, snap.data.stockLogs);
+  const standaloneTopCat = loadStandaloneTopCat();
+  const sv = loadServerCatVm();
+
+  for (const [raw, expTop] of [['尺寸>50mm', '尺寸>50mm'], ['尺寸/50mm', '尺寸'], ['电源／测试', '电源／测试'], ['电源/测试', '电源'], ['型号A\\B', '型号A\\B'], ['型号A/B', '型号A']]) {
+    assert.equal(fe.topCatOf(raw), expTop, `FE topCatOf(${raw})`);
+    assert.equal(standaloneTopCat(raw, explicitCats), expTop, `Standalone topCatOf(${raw})`);
+    assert.equal(sv.resolveServerTopCat(raw, explicitCats, []), expTop, `SV topCatOf(${raw})`);
+  }
+  assert.equal(snap.data.products.filter(p => fe.catMatch(p.category, '尺寸>50mm')).length, 1);
+  assert.equal(snap.data.products.filter(p => fe.catMatch(p.category, '尺寸')).length, 1);
+  assert.equal(snap.data.products.filter(p => fe.catMatch(p.category, '电源／测试')).length, 1);
+  assert.equal(snap.data.products.filter(p => fe.catMatch(p.category, '电源')).length, 1);
+  assert.equal(snap.data.products.filter(p => fe.catMatch(p.category, '型号A\\B')).length, 1);
+  assert.equal(snap.data.products.filter(p => fe.catMatch(p.category, '型号A')).length, 1);
+
+  const ssRows = fe.stockSummary(from, to, '');
+  const gs = fe.rollupSummaryByTopCat(ssRows);
+  for (const top of ['尺寸>50mm', '尺寸', '电源／测试', '电源', '型号A\\B', '型号A']) {
+    const g = gs.find(x => x.cat === top);
+    assert.ok(g, `FE rollup missing ${top}`);
+    assert.equal(g.count, 1);
+    assert.equal(g.endQ, 8);
+    assert.equal(g.endA, 40);
+  }
+  const printed = fe.buildSsPrintBody(ssRows, { from, to, byTopCat: true, mo: true });
+  assert.match(printed, /<b>尺寸&gt;50mm<\/b><\/td><td class="r">1<\/td>[\s\S]*?<td class="r">8<\/td><td class="r">40\.00<\/td>/);
+  assert.match(printed, /<b>尺寸<\/b><\/td><td class="r">1<\/td>[\s\S]*?<td class="r">8<\/td><td class="r">40\.00<\/td>/);
+
+  // Ambiguous unregistered legacy separator conflicts MUST stay unmerged & emit manual check notice
+  const ambCats = ['尺寸/50mm', '历史/尺寸>50mm', 'A/B/C', 'A/B>C'];
+  const ambFe = loadFrontendCatVm(ambCats);
+  const ambSv = loadServerCatVm();
+  const r1 = ambFe.resolveCategory('尺寸>50mm', ambCats);
+  const s1 = ambSv.resolveServerCategory('尺寸>50mm', ambCats, []);
+  assert.equal(r1.ambiguous, true);
+  assert.equal(s1.ambiguous, true);
+  assert.deepEqual(Array.from(r1.candidates).sort(), ['历史/尺寸>50mm', '尺寸/50mm'].sort());
+  assert.deepEqual(Array.from(s1.candidates).sort(), ['历史/尺寸>50mm', '尺寸/50mm'].sort());
+  assert.equal(standaloneTopCat('尺寸>50mm', ambCats), '尺寸>50mm');
+
+  const r2 = ambFe.resolveCategory('A > B > C', ambCats);
+  const s2 = ambSv.resolveServerCategory('A > B > C', ambCats, []);
+  assert.equal(r2.ambiguous, true);
+  assert.equal(s2.ambiguous, true);
+  assert.deepEqual(Array.from(r2.candidates).sort(), ['A/B/C', 'A/B>C'].sort());
+  assert.deepEqual(Array.from(s2.candidates).sort(), ['A/B/C', 'A/B>C'].sort());
+  assert.equal(standaloneTopCat('A > B > C', ambCats), 'A > B > C');
+});
+
+test('P1-02: cache invalidation correctness and O(N) performance regression at 1,000 / 5,000 / 10,000 products', () => {
+  // 1) Cache invalidation correctness (in-place mutation on small list + explicit invalidateCatCtx on replaced/large list)
+  const smallCats = ['工具', '设备/工具/专用'];
+  const smallProds = [{ id: 'p1', category: '工具', unit: '件', stock: 1, cost: 1 }];
+  const cFe = loadFrontendCatVm(smallCats, smallProds);
+  assert.equal(cFe.topCatOf('工具'), '工具');
+  assert.equal(cFe.catFilterOpts().includes('未分类'), false);
+  // In-place mutation detected automatically via exact signature for small arrays
+  smallProds.push({ id: 'p2', category: '', unit: '件', stock: 1, cost: 1 });
+  assert.equal(cFe.catFilterOpts().includes('未分类'), true);
+  smallCats.push('历史大类/中类/小类');
+  assert.equal(cFe.topCatOf('小类'), '历史大类');
+  // Explicit invalidateCatCtx clears cached context immediately
+  cFe.invalidateCatCtx();
+  assert.equal(cFe.topCatOf('小类'), '历史大类');
+
+  // 2) O(N) benchmarks at N = 1,000 / 5,000 / 10,000
+  const sv = loadServerCatVm();
+  const benchResults = [];
+  for (const N of [1000, 5000, 10000]) {
+    const categories = [];
+    for (let i = 0; i < 30; i++) {
+      const l1 = `大类${i}`;
+      categories.push(l1);
+      for (let j = 0; j < 4; j++) {
+        const l2 = `${l1}/中类${j}`;
+        categories.push(l2);
+        categories.push(`${l2}/小类${i}_${j}`);
+      }
+    }
+    const products = [];
+    const logs = [];
+    for (let i = 0; i < N; i++) {
+      const g = i % 30;
+      const s = i % 4;
+      let cat = `大类${g}/中类${s}/小类${g}_${s}`;
+      if (i % 17 === 0) cat = ` 历史/中类/小类 `;
+      else if (i % 19 === 0) cat = `尺寸>50mm`;
+      else if (i % 23 === 0) cat = `小类${g}_${s}`;
+      else if (i % 29 === 0) cat = '';
+      products.push({ id: `p${i}`, sku: `S${i}`, name: `商品${i}`, category: cat, unit: '件', cost: 5, stock: 8 });
+      logs.push({ productId: `p${i}`, date: '2026-12-01', kind: '期初库存', qty: 8, cost: 5, costAfter: 5, wh: 'w1' });
+    }
+    categories.push('历史/中类/小类', '尺寸>50mm', '尺寸/50mm');
+
+    const fe = loadFrontendCatVm(categories, products, logs);
+    const t0 = performance.now();
+    const opts = fe.catFilterOpts();
+    const matched = products.filter(p => fe.catMatch(p.category, '大类0'));
+    const rows = products.map(p => ({ p, beginQ: 8, beginA: 40, inQ: 0, inA: 0, outQ: 0, outA: 0, endQ: 8, endA: 40 }));
+    const rollup = fe.rollupSummaryByTopCat(rows);
+    const t1 = performance.now();
+    const feMs = Number((t1 - t0).toFixed(1));
+
+    const ts0 = performance.now();
+    const sCtx = sv.buildServerCategoryContext(categories, products.map(p => p.category));
+    let sHit = 0;
+    for (const p of products) {
+      sv.resolveServerCategory(p.category, sCtx);
+      if (sv.serverCategoryMatch(p.category, '大类0', sCtx)) sHit++;
+    }
+    const ts1 = performance.now();
+    const svMs = Number((ts1 - ts0).toFixed(1));
+
+    assert.ok(opts.length > 100);
+    assert.equal(matched.length, sHit, `N=${N} FE/SV filter count parity`);
+    assert.ok(rollup.reduce((a, g) => a + g.count, 0) === N);
+    benchResults.push({ N, feMs, svMs });
+  }
+  const b5k = benchResults.find(b => b.N === 5000);
+  const b10k = benchResults.find(b => b.N === 10000);
+  console.log('P1-02 benchmark (ms):', JSON.stringify(benchResults));
+  assert.ok(b5k.feMs < 500, `5000 products FE too slow: ${b5k.feMs}ms (must be < 500ms)`);
+  assert.ok(b5k.svMs < 500, `5000 products SV too slow: ${b5k.svMs}ms (must be < 500ms)`);
+  assert.ok(b10k.feMs < 1000, `10000 products FE too slow: ${b10k.feMs}ms (must be < 1000ms)`);
+  assert.ok(b10k.svMs < 1000, `10000 products SV too slow: ${b10k.svMs}ms (must be < 1000ms)`);
 });

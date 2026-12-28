@@ -13898,8 +13898,21 @@ function buildServerCategoryContext(configuredCats = [], productCats = []) {
     }
   }
   const explicitTopSet = new Set();
+  const allTopsSet = new Set();
+  const leafMap = new Map();
   for (const p of knownCanonicalPaths) {
-    if (p.includes('/')) { const top = p.split('/')[0].trim(); if (top) explicitTopSet.add(top); }
+    const idx = p.indexOf('/');
+    if (idx < 0) {
+      if (p) allTopsSet.add(p);
+      continue;
+    }
+    const top = p.slice(0, idx).trim();
+    if (top) { explicitTopSet.add(top); allTopsSet.add(top); }
+    const ps = p.split('/');
+    const leaf = ps[ps.length - 1];
+    let arr = leafMap.get(leaf);
+    if (!arr) { arr = []; leafMap.set(leaf, arr); }
+    arr.push(p);
   }
   for (const v of configured) {
     if (!v || typeof v !== 'string') continue;
@@ -13907,65 +13920,85 @@ function buildServerCategoryContext(configuredCats = [], productCats = []) {
     if (!n.valid || n.parts.length !== 1) continue;
     const s = n.canonical;
     if (/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(s)) continue;
-    if (/[／\\>＞]/.test(s)) {
-      const lp = s.split(/[\/／\\>＞]/).map(x => x.trim());
-      if (lp.length >= 2 && lp.length <= 3 && lp.every(x => x && x.length <= 40) && knownCanonicalPaths.has(lp.join('/'))) continue;
-    }
     explicitTopSet.add(s);
+    allTopsSet.add(s);
   }
-  const leafMap = new Map();
-  for (const p of knownCanonicalPaths) {
-    const ps = p.split('/');
-    if (ps.length < 2) continue;
-    const leaf = ps[ps.length - 1];
-    let arr = leafMap.get(leaf);
-    if (!arr) { arr = []; leafMap.set(leaf, arr); }
-    if (!arr.includes(p)) arr.push(p);
-  }
-  const allTops = [...new Set([...explicitTopSet, ...[...knownCanonicalPaths].map(p => p.split('/')[0].trim()).filter(Boolean)])];
-  return { knownCanonicalPaths, configuredCanonical, explicitTopSet, leafMap, allTops };
+  return { knownCanonicalPaths, configuredCanonical, explicitTopSet, leafMap, allTops: [...allTopsSet], cache: new Map() };
 }
 function resolveServerCategory(cat, ctxOrList = [], productCats) {
   const ctx = (ctxOrList && !Array.isArray(ctxOrList) && ctxOrList.knownCanonicalPaths)
     ? ctxOrList
     : buildServerCategoryContext(Array.isArray(ctxOrList) ? ctxOrList : [], Array.isArray(productCats) ? productCats : []);
   const rawStr = cat == null ? '' : String(cat);
+  if (ctx.cache && ctx.cache.has(rawStr)) return ctx.cache.get(rawStr);
+  const memo = res => { if (ctx.cache) ctx.cache.set(rawStr, res); return res; };
   const s = rawStr.trim();
-  if (!s) return { raw: rawStr, path: '', topCat: '未分类', parts: [], ambiguous: false, candidates: [], legacyMatched: false, reason: 'empty' };
-  const tryLegacySep = str => {
-    if (!/[／\\>＞]/.test(str)) return null;
-    const lp = str.split(/[\/／\\>＞]/).map(x => x.trim());
-    if (lp.length < 2 || lp.length > 3 || !lp.every(x => x && x.length <= 40)) return null;
-    const cand = lp.join('/');
-    if (ctx.knownCanonicalPaths.has(cand)) return { raw: rawStr, path: cand, topCat: lp[0], parts: lp, ambiguous: false, candidates: [], legacyMatched: true, reason: 'legacy_sep' };
-    return null;
+  if (!s) return memo({ raw: rawStr, path: '', topCat: '未分类', parts: [], ambiguous: false, candidates: [], legacyMatched: false, reason: 'empty' });
+  const findLegacySepCandidates = str => {
+    if (!/[／\\>＞]/.test(str)) return [];
+    const out = new Set();
+    const check = parts => {
+      if (parts.length < 2 || parts.length > 3) return;
+      if (!parts.every(x => x && x.length <= 40 && !x.includes('/'))) return;
+      const cand = parts.join('/');
+      if (ctx.knownCanonicalPaths.has(cand)) out.add(cand);
+    };
+    check(str.split(/[\/／\\>＞]/).map(x => x.trim()));
+    const idxs = [];
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === '/' || ch === '／' || ch === '\\' || ch === '>' || ch === '＞') { idxs.push(i); if (idxs.length > 6) break; }
+    }
+    if (idxs.length >= 2 && idxs.length <= 6) {
+      const tight = x => x.trim().replace(/\s*([／\\>＞])\s*/g, '$1');
+      for (let a = 0; a < idxs.length; a++) {
+        const i1 = idxs[a];
+        const l1 = str.slice(0, i1), r1 = str.slice(i1 + 1);
+        check([l1.trim(), r1.trim()]);
+        const tl1 = tight(l1), tr1 = tight(r1);
+        if (tl1 !== l1.trim() || tr1 !== r1.trim()) check([tl1, tr1]);
+        for (let b = a + 1; b < idxs.length; b++) {
+          const i2 = idxs[b];
+          const p1 = str.slice(0, i1), p2 = str.slice(i1 + 1, i2), p3 = str.slice(i2 + 1);
+          check([p1.trim(), p2.trim(), p3.trim()]);
+          const tp1 = tight(p1), tp2 = tight(p2), tp3 = tight(p3);
+          if (tp1 !== p1.trim() || tp2 !== p2.trim() || tp3 !== p3.trim()) check([tp1, tp2, tp3]);
+        }
+      }
+    }
+    return [...out];
   };
   if (s.includes('/')) {
     const n = normalizeSlashCatServer(rawStr);
-    if (!n.valid || (/[／\\>＞]/.test(s) && !ctx.configuredCanonical.has(n.canonical))) {
-      const sepHit = tryLegacySep(s);
-      if (sepHit) return sepHit;
-    }
     if (n.valid && n.parts.length >= 2) {
-      return { raw: rawStr, path: n.canonical, topCat: n.parts[0], parts: n.parts, ambiguous: false, candidates: [], legacyMatched: n.canonical !== s, reason: n.canonical === s ? 'canonical' : 'trimmed' };
+      return memo({ raw: rawStr, path: n.canonical, topCat: n.parts[0], parts: n.parts, ambiguous: false, candidates: [], legacyMatched: n.canonical !== s, reason: n.canonical === s ? 'canonical' : 'trimmed' });
     }
     if (!n.valid) {
+      const sepCands = findLegacySepCandidates(s);
+      if (sepCands.length === 1) {
+        const t = sepCands[0], ps = t.split('/');
+        return memo({ raw: rawStr, path: t, topCat: ps[0], parts: ps, ambiguous: false, candidates: sepCands, legacyMatched: true, reason: 'legacy_sep' });
+      }
+      if (sepCands.length > 1) {
+        return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: sepCands, legacyMatched: false, reason: 'ambiguous_legacy' });
+      }
       const first = n.parts[0] || s;
-      return { raw: rawStr, path: s, topCat: first, parts: n.parts.length ? n.parts : [s], ambiguous: false, candidates: [], legacyMatched: false, reason: 'malformed' };
+      return memo({ raw: rawStr, path: s, topCat: first, parts: n.parts.length ? n.parts : [s], ambiguous: false, candidates: [], legacyMatched: false, reason: 'malformed' });
     }
   }
-  const sepHit = tryLegacySep(s);
-  if (sepHit) return sepHit;
-  if (ctx.explicitTopSet.has(s)) {
-    return { raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'explicit_top' };
+  // Explicit registered top-level path takes strict priority over legacy separator or leaf matching
+  if (ctx.explicitTopSet.has(s) || (ctx.configuredCanonical.has(s) && !/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(s))) {
+    return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'explicit_top' });
   }
-  const cands = ctx.leafMap.get(s) || [];
-  if (cands.length === 1) {
-    const t = cands[0], ps = t.split('/');
-    return { raw: rawStr, path: t, topCat: ps[0], parts: ps, ambiguous: false, candidates: cands, legacyMatched: true, reason: 'unique_leaf' };
+  const sepCands = findLegacySepCandidates(s);
+  const leafCands = ctx.leafMap.get(s) || [];
+  const allCands = sepCands.length && leafCands.length ? [...new Set([...sepCands, ...leafCands])] : (sepCands.length ? sepCands : leafCands);
+  if (allCands.length === 1) {
+    const t = allCands[0], ps = t.split('/');
+    return memo({ raw: rawStr, path: t, topCat: ps[0], parts: ps, ambiguous: false, candidates: allCands, legacyMatched: true, reason: sepCands.length === 1 && !leafCands.length ? 'legacy_sep' : 'unique_leaf' });
   }
-  if (cands.length > 1) {
-    return { raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: [...cands], legacyMatched: false, reason: 'ambiguous_leaf' };
+  if (allCands.length > 1) {
+    return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: [...allCands], legacyMatched: false, reason: sepCands.length ? 'ambiguous_legacy' : 'ambiguous_leaf' });
   }
   const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(s);
   if (cm) {
@@ -13978,13 +14011,13 @@ function resolveServerCategory(cat, ctxOrList = [], productCats) {
         return zhCatOrderNum(t) === codeNum;
       });
       const hits = matchAll(ctx.allTops);
-      if (hits.length === 1) return { raw: rawStr, path: hits[0] + '/' + s, topCat: hits[0], parts: [hits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' };
-      if (hits.length > 1) return { raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: hits.map(h => h + '/' + s), legacyMatched: false, reason: 'ambiguous_coded' };
+      if (hits.length === 1) return memo({ raw: rawStr, path: hits[0] + '/' + s, topCat: hits[0], parts: [hits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' });
+      if (hits.length > 1) return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: hits.map(h => h + '/' + s), legacyMatched: false, reason: 'ambiguous_coded' });
       const stdHits = matchAll(STANDARD_33_CATS);
-      if (stdHits.length >= 1) return { raw: rawStr, path: stdHits[0] + '/' + s, topCat: stdHits[0], parts: [stdHits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' };
+      if (stdHits.length >= 1) return memo({ raw: rawStr, path: stdHits[0] + '/' + s, topCat: stdHits[0], parts: [stdHits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' });
     }
   }
-  return { raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'literal' };
+  return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'literal' });
 }
 function serverCategoryMatch(cat, filterVal, ctxOrList = [], productCats) {
   if (filterVal == null || filterVal === '') return true;

@@ -1163,8 +1163,21 @@ function buildCatCtx(catList, prodCats) {
     }
   }
   const explicitTopSet = new Set();
+  const allTopsSet = new Set();
+  const leafMap = new Map();
   for (const p of knownCanonicalPaths) {
-    if (p.includes('/')) { const top = p.split('/')[0].trim(); if (top) explicitTopSet.add(top); }
+    const idx = p.indexOf('/');
+    if (idx < 0) {
+      if (p) allTopsSet.add(p);
+      continue;
+    }
+    const top = p.slice(0, idx).trim();
+    if (top) { explicitTopSet.add(top); allTopsSet.add(top); }
+    const ps = p.split('/');
+    const leaf = ps[ps.length - 1];
+    let arr = leafMap.get(leaf);
+    if (!arr) { arr = []; leafMap.set(leaf, arr); }
+    arr.push(p);
   }
   for (const v of configured) {
     if (!v || typeof v !== 'string') continue;
@@ -1172,63 +1185,122 @@ function buildCatCtx(catList, prodCats) {
     if (!n.valid || n.parts.length !== 1) continue;
     const s = n.canonical;
     if (/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(s)) continue;
-    if (/[／\\>＞]/.test(s)) {
-      const lp = s.split(/[\/／\\>＞]/).map(x => x.trim());
-      if (lp.length >= 2 && lp.length <= 3 && lp.every(x => x && x.length <= 40) && knownCanonicalPaths.has(lp.join('/'))) continue;
-    }
     explicitTopSet.add(s);
+    allTopsSet.add(s);
   }
-  const leafMap = new Map();
-  for (const p of knownCanonicalPaths) {
-    const ps = p.split('/');
-    if (ps.length < 2) continue;
-    const leaf = ps[ps.length - 1];
-    let arr = leafMap.get(leaf);
-    if (!arr) { arr = []; leafMap.set(leaf, arr); }
-    if (!arr.includes(p)) arr.push(p);
+  return { knownCanonicalPaths, configuredCanonical, explicitTopSet, leafMap, allTops: [...allTopsSet], cache: new Map(), catsList: null, filterOpts: null };
+}
+let _catCtxCache = null, _catCtxEpoch = 0;
+const _catArrCtxCache = new WeakMap();
+function invalidateCatCtx() { _catCtxCache = null; _catCtxEpoch++; }
+function _catArrSig(arr) {
+  if (!Array.isArray(arr)) return '';
+  const len = arr.length;
+  if (!len) return '0';
+  const valOf = v => typeof v === 'string' ? v : (v && typeof v === 'object' ? String(v.category ?? '') : '');
+  if (len <= 64) {
+    let s = len + '|';
+    for (let i = 0; i < len; i++) s += valOf(arr[i]) + '\u0001';
+    return s;
   }
-  const allTops = [...new Set([...explicitTopSet, ...[...knownCanonicalPaths].map(p => p.split('/')[0].trim()).filter(Boolean)])];
-  return { knownCanonicalPaths, configuredCanonical, explicitTopSet, leafMap, allTops };
+  return len + '|' + valOf(arr[0]) + '\u0001' + valOf(arr[len >> 1]) + '\u0001' + valOf(arr[len - 1]);
+}
+function getCatCtx(catList, prodCats) {
+  if (catList && !Array.isArray(catList) && catList.knownCanonicalPaths) return catList;
+  if (Array.isArray(catList) && prodCats === undefined) {
+    const sig = _catArrSig(catList);
+    const hit = _catArrCtxCache.get(catList);
+    if (hit && hit.sig === sig) return hit.ctx;
+    const ctx = buildCatCtx(catList);
+    _catArrCtxCache.set(catList, { sig, ctx });
+    return ctx;
+  }
+  if (catList === undefined && prodCats === undefined) {
+    const cfgRef = typeof catBase === 'function' ? (() => { try { return catBase(); } catch { return []; } })() : [];
+    const prodRef = (typeof db !== 'undefined' && db && Array.isArray(db.products)) ? db.products : null;
+    const cfgSig = _catArrSig(cfgRef);
+    const prodSig = _catArrSig(prodRef);
+    if (_catCtxCache && _catCtxCache.epoch === _catCtxEpoch && _catCtxCache.cfgRef === cfgRef && _catCtxCache.prodRef === prodRef && _catCtxCache.cfgSig === cfgSig && _catCtxCache.prodSig === prodSig) {
+      return _catCtxCache.ctx;
+    }
+    const ctx = buildCatCtx(cfgRef, prodRef ? prodRef.map(p => p?.category).filter(Boolean) : []);
+    _catCtxCache = { epoch: _catCtxEpoch, cfgRef, prodRef, cfgSig, prodSig, ctx };
+    return ctx;
+  }
+  return buildCatCtx(catList, prodCats);
 }
 function resolveCategory(cat, catList, prodCats) {
-  const ctx = (catList && !Array.isArray(catList) && catList.knownCanonicalPaths) ? catList : buildCatCtx(catList, prodCats);
+  const ctx = getCatCtx(catList, prodCats);
   const rawStr = cat == null ? '' : String(cat);
+  if (ctx.cache && ctx.cache.has(rawStr)) return ctx.cache.get(rawStr);
+  const memo = res => { if (ctx.cache) ctx.cache.set(rawStr, res); return res; };
   const s = rawStr.trim();
-  if (!s) return { raw: rawStr, path: '', topCat: '未分类', parts: [], ambiguous: false, candidates: [], legacyMatched: false, reason: 'empty' };
-  const tryLegacySep = str => {
-    if (!/[／\\>＞]/.test(str)) return null;
-    const lp = str.split(/[\/／\\>＞]/).map(x => x.trim());
-    if (lp.length < 2 || lp.length > 3 || !lp.every(x => x && x.length <= 40)) return null;
-    const cand = lp.join('/');
-    if (ctx.knownCanonicalPaths.has(cand)) return { raw: rawStr, path: cand, topCat: lp[0], parts: lp, ambiguous: false, candidates: [], legacyMatched: true, reason: 'legacy_sep' };
-    return null;
+  if (!s) return memo({ raw: rawStr, path: '', topCat: '未分类', parts: [], ambiguous: false, candidates: [], legacyMatched: false, reason: 'empty' });
+  const findLegacySepCandidates = str => {
+    if (!/[／\\>＞]/.test(str)) return [];
+    const out = new Set();
+    const check = parts => {
+      if (parts.length < 2 || parts.length > 3) return;
+      if (!parts.every(x => x && x.length <= 40 && !x.includes('/'))) return;
+      const cand = parts.join('/');
+      if (ctx.knownCanonicalPaths.has(cand)) out.add(cand);
+    };
+    check(str.split(/[\/／\\>＞]/).map(x => x.trim()));
+    const idxs = [];
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === '/' || ch === '／' || ch === '\\' || ch === '>' || ch === '＞') { idxs.push(i); if (idxs.length > 6) break; }
+    }
+    if (idxs.length >= 2 && idxs.length <= 6) {
+      const tight = x => x.trim().replace(/\s*([／\\>＞])\s*/g, '$1');
+      for (let a = 0; a < idxs.length; a++) {
+        const i1 = idxs[a];
+        const l1 = str.slice(0, i1), r1 = str.slice(i1 + 1);
+        check([l1.trim(), r1.trim()]);
+        const tl1 = tight(l1), tr1 = tight(r1);
+        if (tl1 !== l1.trim() || tr1 !== r1.trim()) check([tl1, tr1]);
+        for (let b = a + 1; b < idxs.length; b++) {
+          const i2 = idxs[b];
+          const p1 = str.slice(0, i1), p2 = str.slice(i1 + 1, i2), p3 = str.slice(i2 + 1);
+          check([p1.trim(), p2.trim(), p3.trim()]);
+          const tp1 = tight(p1), tp2 = tight(p2), tp3 = tight(p3);
+          if (tp1 !== p1.trim() || tp2 !== p2.trim() || tp3 !== p3.trim()) check([tp1, tp2, tp3]);
+        }
+      }
+    }
+    return [...out];
   };
   if (s.includes('/')) {
     const n = normalizeSlashCat(rawStr);
-    if (!n.valid || (/[／\\>＞]/.test(s) && !ctx.configuredCanonical.has(n.canonical))) {
-      const sepHit = tryLegacySep(s);
-      if (sepHit) return sepHit;
-    }
     if (n.valid && n.parts.length >= 2) {
-      return { raw: rawStr, path: n.canonical, topCat: n.parts[0], parts: n.parts, ambiguous: false, candidates: [], legacyMatched: n.canonical !== s, reason: n.canonical === s ? 'canonical' : 'trimmed' };
+      return memo({ raw: rawStr, path: n.canonical, topCat: n.parts[0], parts: n.parts, ambiguous: false, candidates: [], legacyMatched: n.canonical !== s, reason: n.canonical === s ? 'canonical' : 'trimmed' });
     }
     if (!n.valid) {
+      const sepCands = findLegacySepCandidates(s);
+      if (sepCands.length === 1) {
+        const t = sepCands[0], ps = t.split('/');
+        return memo({ raw: rawStr, path: t, topCat: ps[0], parts: ps, ambiguous: false, candidates: sepCands, legacyMatched: true, reason: 'legacy_sep' });
+      }
+      if (sepCands.length > 1) {
+        return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: sepCands, legacyMatched: false, reason: 'ambiguous_legacy' });
+      }
       const first = n.parts[0] || s;
-      return { raw: rawStr, path: s, topCat: first, parts: n.parts.length ? n.parts : [s], ambiguous: false, candidates: [], legacyMatched: false, reason: 'malformed' };
+      return memo({ raw: rawStr, path: s, topCat: first, parts: n.parts.length ? n.parts : [s], ambiguous: false, candidates: [], legacyMatched: false, reason: 'malformed' });
     }
   }
-  const sepHit = tryLegacySep(s);
-  if (sepHit) return sepHit;
-  if (ctx.explicitTopSet.has(s)) {
-    return { raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'explicit_top' };
+  // Explicit registered top-level path takes strict priority over legacy separator or leaf matching
+  if (ctx.explicitTopSet.has(s) || (ctx.configuredCanonical.has(s) && !/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(s))) {
+    return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'explicit_top' });
   }
-  const cands = ctx.leafMap.get(s) || [];
-  if (cands.length === 1) {
-    const t = cands[0], ps = t.split('/');
-    return { raw: rawStr, path: t, topCat: ps[0], parts: ps, ambiguous: false, candidates: cands, legacyMatched: true, reason: 'unique_leaf' };
+  const sepCands = findLegacySepCandidates(s);
+  const leafCands = ctx.leafMap.get(s) || [];
+  const allCands = sepCands.length && leafCands.length ? [...new Set([...sepCands, ...leafCands])] : (sepCands.length ? sepCands : leafCands);
+  if (allCands.length === 1) {
+    const t = allCands[0], ps = t.split('/');
+    return memo({ raw: rawStr, path: t, topCat: ps[0], parts: ps, ambiguous: false, candidates: allCands, legacyMatched: true, reason: sepCands.length === 1 && !leafCands.length ? 'legacy_sep' : 'unique_leaf' });
   }
-  if (cands.length > 1) {
-    return { raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: [...cands], legacyMatched: false, reason: 'ambiguous_leaf' };
+  if (allCands.length > 1) {
+    return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: [...allCands], legacyMatched: false, reason: sepCands.length ? 'ambiguous_legacy' : 'ambiguous_leaf' });
   }
   const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(s);
   if (cm) {
@@ -1241,37 +1313,42 @@ function resolveCategory(cat, catList, prodCats) {
         return catZhOrderNum(t) === codeNum;
       });
       const hits = matchAll(ctx.allTops);
-      if (hits.length === 1) return { raw: rawStr, path: hits[0] + '/' + s, topCat: hits[0], parts: [hits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' };
-      if (hits.length > 1) return { raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: hits.map(h => h + '/' + s), legacyMatched: false, reason: 'ambiguous_coded' };
+      if (hits.length === 1) return memo({ raw: rawStr, path: hits[0] + '/' + s, topCat: hits[0], parts: [hits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' });
+      if (hits.length > 1) return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: hits.map(h => h + '/' + s), legacyMatched: false, reason: 'ambiguous_coded' });
       const stdHits = matchAll(CAT_STD33);
-      if (stdHits.length >= 1) return { raw: rawStr, path: stdHits[0] + '/' + s, topCat: stdHits[0], parts: [stdHits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' };
+      if (stdHits.length >= 1) return memo({ raw: rawStr, path: stdHits[0] + '/' + s, topCat: stdHits[0], parts: [stdHits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' });
     }
   }
-  return { raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'literal' };
+  return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'literal' });
 }
 const cats = () => {
-  const ctx = buildCatCtx();
+  const ctx = getCatCtx();
+  if (ctx.catsList) return [...ctx.catsList];
   const base = catBase().filter(Boolean).map(v => {
-    const r = resolveCategory(v, ctx);
-    if (r.reason === 'legacy_sep') return r.path;
     const n = normalizeSlashCat(v);
     return n.valid ? n.canonical : String(v);
   });
   const prods = (typeof db !== 'undefined' && db && Array.isArray(db.products) ? db.products : [])
     .map(p => resolveCategory(p?.category, ctx).path)
     .filter(Boolean);
-  return catPaths([...base, ...prods]);
+  const res = catPaths([...base, ...prods]);
+  ctx.catsList = res;
+  return [...res];
 };
 const catFilterOpts = () => {
+  const ctx = getCatCtx();
+  if (ctx.filterOpts) return [...ctx.filterOpts];
   const list = cats();
-  if (typeof db !== 'undefined' && db && Array.isArray(db.products) && db.products.some(p => !String(p?.category || '').trim()) && !list.includes('未分类')) return [...list, '未分类'];
-  return list;
+  const hasEmpty = typeof db !== 'undefined' && db && Array.isArray(db.products) && db.products.some(p => !String(p?.category || '').trim());
+  const res = (hasEmpty && !list.includes('未分类')) ? [...list, '未分类'] : list;
+  ctx.filterOpts = res;
+  return [...res];
 };
 function validCategoryPath(value){const parts=String(value||'').trim().split('/').map(x=>x.trim());return !/[\x00-\x1f\x7f]/.test(String(value))&&parts.length<=3&&parts.every(x=>x&&x.length<=40);}
 const catParentChoices = values => catPaths(values).filter(v=>validCategoryPath(v)&&v.split('/').length<3);
 const defaultProdUnit = () => (db && db.settings && db.settings.defaultUnit && String(db.settings.defaultUnit).trim()) || '个';
 const catMatch = (cat, v, catList) => { if (v == null || v === '') return true; const res = resolveCategory(cat, catList); const vTrim = String(v).trim(); if (vTrim === '未分类') return !res.path || res.path === '未分类'; const tn = normalizeSlashCat(v); const target = tn.valid ? tn.canonical : vTrim; if (!target) return true; if (res.path === target || res.path.startsWith(target + '/')) return true; const rn = normalizeSlashCat(cat); const rawKey = rn.valid ? rn.canonical : String(cat ?? '').trim(); return !!(rawKey && (rawKey === target || rawKey.startsWith(target + '/'))); };
-const topCatOf = (cat, catList) => { if (typeof resolveCategory === 'function') return resolveCategory(cat, catList).topCat; const s = String(cat ?? '').trim(); if (!s) return '未分类'; const isValid = v => { const ps = String(v || '').trim().split('/').map(x => x.trim()); return !/[\x00-\x1f\x7f]/.test(String(v)) && ps.length <= 3 && ps.every(x => x && x.length <= 40); }; const all = Array.isArray(catList) ? catList : (typeof cats === 'function' ? (() => { try { return cats(); } catch { return []; } })() : []); const known = new Set(); const explicitTops = new Set(); const leafMap = new Map(); for (const v of all) { if (!v || typeof v !== 'string') continue; if (isValid(v)) { const ps = v.trim().split('/').map(x => x.trim()); for (let i = 1; i <= ps.length; i++) known.add(ps.slice(0, i).join('/')); if (ps.length > 1) explicitTops.add(ps[0]); } } for (const v of all) { if (!v || typeof v !== 'string' || !isValid(v)) continue; const ps = v.trim().split('/').map(x => x.trim()); if (ps.length !== 1) continue; const t = ps[0]; if (/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(t)) continue; if (/[／\\>＞]/.test(t)) { const lp = t.split(/[\/／\\>＞]/).map(x => x.trim()); if (lp.length >= 2 && lp.length <= 3 && lp.every(x => x && x.length <= 40) && known.has(lp.join('/'))) continue; } explicitTops.add(t); } for (const p of known) { const ps = p.split('/'); if (ps.length < 2) continue; const leaf = ps[ps.length - 1]; const arr = leafMap.get(leaf) || []; if (!arr.includes(p)) arr.push(p); leafMap.set(leaf, arr); } const trySep = str => { if (!/[／\\>＞]/.test(str)) return ''; const lp = str.split(/[\/／\\>＞]/).map(x => x.trim()); if (lp.length < 2 || lp.length > 3 || !lp.every(x => x && x.length <= 40)) return ''; const c = lp.join('/'); return known.has(c) ? lp[0] : ''; }; if (s.includes('/')) { const ok = isValid(s); if (!ok && /[／\\>＞]/.test(s)) { const h = trySep(s); if (h) return h; } const ps = s.split('/').map(x => x.trim()).filter(Boolean); if (ps.length >= 1) return ps[0]; } const sh = trySep(s); if (sh) return sh; if (explicitTops.has(s)) return s; const lc = leafMap.get(s) || []; if (lc.length === 1) return lc[0].split('/')[0]; if (lc.length > 1) return s; const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(s); if (cm && Number(cm[1]) > 0) { const codeNum = Number(cm[1]); const zhNum = text => { const m = /^([一二三四五六七八九十]{1,3})[、.．\s\-—_]/.exec(String(text || '').trim()); if (!m) return 0; const d = '一二三四五六七八九', val = ch => { const i = d.indexOf(ch); return i >= 0 ? i + 1 : 0; }, t = m[1]; if (t === '十') return 10; if (t.startsWith('十') && t.length === 2) return 10 + val(t[1]); if (t.endsWith('十') && t.length === 2) return val(t[0]) * 10; if (t.includes('十') && t.length === 3) { const [a, b] = t.split('十'); return val(a) * 10 + val(b); } return t.length === 1 ? val(t) : 0; }; const matchAll = ls => ls.filter(t => { if (t === s) return false; const am = /^(\d{1,3})[、.．\s\-—_]/.exec(t); if (am && Number(am[1]) === codeNum) return true; return zhNum(t) === codeNum; }); const tops = [...new Set([...explicitTops, ...[...known].map(v => v.split('/')[0].trim()).filter(Boolean)])]; const hits = matchAll(tops); if (hits.length === 1) return hits[0]; if (hits.length > 1) return s; const std33 = ['01、黑色金属','02、有色金属','03、建筑材料','04、木材及木制品','05、化工原料及产品','06、石油及燃料','07、橡胶及塑料制品','08、五金交电','09、紧固件','10、轴承及密封件','11、阀门管件','12、电气设备及材料','13、电线电缆','14、仪器仪表','15、自动化及控制','16、照明器具','17、劳动保护用品','18、消防安防器材','19、办公用品及耗材','20、包装材料','21、通用设备及配件','22、专用设备及配件','23、动力机械及配件','24、起重运输设备','25、泵风机压缩机','26、焊接切割器材','27、工具','28、量具刃具磨具','29、润滑油脂','30、过滤分离器材','31、环保水处理材料','32、电子元器件及IT','33、其他物资']; const sh33 = matchAll(std33); if (sh33.length >= 1) return sh33[0]; } return s; };
+const topCatOf = (cat, catList) => { if (typeof resolveCategory === 'function') return resolveCategory(cat, catList).topCat; const s = String(cat ?? '').trim(); if (!s) return '未分类'; const isValid = v => { const ps = String(v || '').trim().split('/').map(x => x.trim()); return !/[\x00-\x1f\x7f]/.test(String(v)) && ps.length <= 3 && ps.every(x => x && x.length <= 40); }; const all = Array.isArray(catList) ? catList : (typeof cats === 'function' ? (() => { try { return cats(); } catch { return []; } })() : []); const known = new Set(); const explicitTops = new Set(); const leafMap = new Map(); for (const v of all) { if (!v || typeof v !== 'string') continue; if (isValid(v)) { const ps = v.trim().split('/').map(x => x.trim()); for (let i = 1; i <= ps.length; i++) known.add(ps.slice(0, i).join('/')); if (ps.length > 1) explicitTops.add(ps[0]); } } for (const v of all) { if (!v || typeof v !== 'string' || !isValid(v)) continue; const ps = v.trim().split('/').map(x => x.trim()); if (ps.length !== 1) continue; const t = ps[0]; if (/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(t)) continue; explicitTops.add(t); } for (const p of known) { const ps = p.split('/'); if (ps.length < 2) continue; const leaf = ps[ps.length - 1]; const arr = leafMap.get(leaf) || []; if (!arr.includes(p)) arr.push(p); leafMap.set(leaf, arr); } const sepCands = str => { if (!/[／\\>＞]/.test(str)) return []; const out = new Set(); const ck = ps => { if (ps.length < 2 || ps.length > 3 || !ps.every(x => x && x.length <= 40 && !x.includes('/'))) return; const c = ps.join('/'); if (known.has(c)) out.add(c); }; ck(str.split(/[\/／\\>＞]/).map(x => x.trim())); const idxs = []; for (let i = 0; i < str.length; i++) { const ch = str[i]; if (ch === '/' || ch === '／' || ch === '\\' || ch === '>' || ch === '＞') { idxs.push(i); if (idxs.length > 6) break; } } if (idxs.length >= 2 && idxs.length <= 6) { const tg = x => x.trim().replace(/\s*([／\\>＞])\s*/g, '$1'); for (let a = 0; a < idxs.length; a++) { const i1 = idxs[a], l1 = str.slice(0, i1), r1 = str.slice(i1 + 1); ck([l1.trim(), r1.trim()]); ck([tg(l1), tg(r1)]); for (let b = a + 1; b < idxs.length; b++) { const i2 = idxs[b], p1 = str.slice(0, i1), p2 = str.slice(i1 + 1, i2), p3 = str.slice(i2 + 1); ck([p1.trim(), p2.trim(), p3.trim()]); ck([tg(p1), tg(p2), tg(p3)]); } } } return [...out]; }; if (s.includes('/')) { const ok = isValid(s); if (!ok && /[／\\>＞]/.test(s)) { const sc = sepCands(s); if (sc.length === 1) return sc[0].split('/')[0]; if (sc.length > 1) return s; } const ps = s.split('/').map(x => x.trim()).filter(Boolean); if (ps.length >= 1) return ps[0]; } if (explicitTops.has(s)) return s; const sc = sepCands(s), lc = leafMap.get(s) || []; const ac = [...new Set([...sc, ...lc])]; if (ac.length === 1) return ac[0].split('/')[0]; if (ac.length > 1) return s; const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(s); if (cm && Number(cm[1]) > 0) { const codeNum = Number(cm[1]); const zhNum = text => { const m = /^([一二三四五六七八九十]{1,3})[、.．\s\-—_]/.exec(String(text || '').trim()); if (!m) return 0; const d = '一二三四五六七八九', val = ch => { const i = d.indexOf(ch); return i >= 0 ? i + 1 : 0; }, t = m[1]; if (t === '十') return 10; if (t.startsWith('十') && t.length === 2) return 10 + val(t[1]); if (t.endsWith('十') && t.length === 2) return val(t[0]) * 10; if (t.includes('十') && t.length === 3) { const [a, b] = t.split('十'); return val(a) * 10 + val(b); } return t.length === 1 ? val(t) : 0; }; const matchAll = ls => ls.filter(t => { if (t === s) return false; const am = /^(\d{1,3})[、.．\s\-—_]/.exec(t); if (am && Number(am[1]) === codeNum) return true; return zhNum(t) === codeNum; }); const tops = [...new Set([...explicitTops, ...[...known].map(v => v.split('/')[0].trim()).filter(Boolean)])]; const hits = matchAll(tops); if (hits.length === 1) return hits[0]; if (hits.length > 1) return s; const std33 = ['01、黑色金属','02、有色金属','03、建筑材料','04、木材及木制品','05、化工原料及产品','06、石油及燃料','07、橡胶及塑料制品','08、五金交电','09、紧固件','10、轴承及密封件','11、阀门管件','12、电气设备及材料','13、电线电缆','14、仪器仪表','15、自动化及控制','16、照明器具','17、劳动保护用品','18、消防安防器材','19、办公用品及耗材','20、包装材料','21、通用设备及配件','22、专用设备及配件','23、动力机械及配件','24、起重运输设备','25、泵风机压缩机','26、焊接切割器材','27、工具','28、量具刃具磨具','29、润滑油脂','30、过滤分离器材','31、环保水处理材料','32、电子元器件及IT','33、其他物资']; const sh33 = matchAll(std33); if (sh33.length >= 1) return sh33[0]; } return s; };
 function openCategoryTreePicker(currentPath, onPick) {
   const canEdit = can('prod.edit');
   const overlay = document.createElement('div');
@@ -1502,6 +1579,7 @@ async function reload() {
   if (d.dataUnchanged && lastDataText) d = {...d, data: JSON.parse(lastDataText).data};
   else if (d.dataHash) { lastDataText = text; lastDataHash = d.dataHash; }
   comboCache = null;
+  if (typeof invalidateCatCtx === 'function') invalidateCatCtx();
   ME = d.user; META = d.meta || META;syncBusinessClock(d.meta);
   const sig = (d.dataHash || JSON.stringify(d.data)) + JSON.stringify(d.settings) + JSON.stringify(ME.perms);
   const changed = sig !== dataSig; dataSig = sig;
@@ -2927,7 +3005,8 @@ function pageDashboard() {
 }
 function catStats(orders) {
   const r = {};
-  orders.forEach(o => o.items.forEach(i => { const p = byId(db.products, i.productId); const c = p ? topCatOf(p.category) : '未分类'; r[c] = (r[c] || 0) + i.qty * i.price; }));
+  const _cCtx = typeof getCatCtx === 'function' ? getCatCtx() : null;
+  orders.forEach(o => o.items.forEach(i => { const p = byId(db.products, i.productId); const c = p ? topCatOf(p.category, _cCtx) : '未分类'; r[c] = (r[c] || 0) + i.qty * i.price; }));
   return r;
 }
 
@@ -3421,7 +3500,7 @@ function pageProducts() {
   const avgMarginText = pricedProds.length
     ? (sum(pricedProds, p => (p.price - salesUnitCost(p.cost)) / p.price) / pricedProds.length * 100).toFixed(1) + '%'
     : '-';
-  const catCtx = typeof buildCatCtx === 'function' ? buildCatCtx() : null;
+  const catCtx = typeof getCatCtx === 'function' ? getCatCtx() : (typeof buildCatCtx === 'function' ? buildCatCtx() : null);
   const ambMap = new Map();
   if (typeof resolveCategory === 'function') {
     for (const p of db.products) {
@@ -4885,7 +4964,8 @@ function productPicker({wh, have = [], onPick, newName}) {
   const pr = db.products.some(p => p.price != null);
   const qOf = p => wh ? whQty(p, wh) : p.stock;
   const available=db.products.filter(p=>!p.archived);
-  const catList = catPaths(available.map(p => resolveCategory(p.category).path || '未分类')).sort((a, b) => a.localeCompare(b, 'zh'));
+  const _pkCatCtx = typeof getCatCtx === 'function' ? getCatCtx() : null;
+  const catList = catPaths(available.map(p => resolveCategory(p.category, _pkCatCtx).path || '未分类')).sort((a, b) => a.localeCompare(b, 'zh'));
   let cat = '', kw = '';
   const hay = p => [p.sku, p.barcode, p.name, p.color, p.brand, p.spec, p.category, ...(p.units || []).map(u => u.barcode)].filter(Boolean).join(' ').toLowerCase();
   const rows = () => { const ks = kw.toLowerCase().split(/\s+/).filter(Boolean); return db.products.filter(p => !p.archived && (!cat || catMatch(p.category || '未分类',cat)) && ks.every(k => hay(p).includes(k))); };
@@ -4905,7 +4985,7 @@ function productPicker({wh, have = [], onPick, newName}) {
   const drawCats = () => {
     const counts=new Map();
     for(const p of available){
-      const parts=(resolveCategory(p.category).path||'未分类').split('/');
+      const parts=(resolveCategory(p.category,_pkCatCtx).path||'未分类').split('/');
       for(let j=1;j<=parts.length;j++){const key=parts.slice(0,j).join('/');counts.set(key,(counts.get(key)||0)+1);}
     }
     const n=c=>counts.get(c)||0;
@@ -6630,9 +6710,10 @@ function monthRange(offset) { const d = new Date(), a = new Date(d.getFullYear()
 function rollupSummaryByTopCat(rows) {
   const r2 = n => Math.round((+n || 0) * 100) / 100;
   const r4 = n => Math.round((+n || 0) * 10000) / 10000;
+  const _catCtx = typeof getCatCtx === 'function' ? getCatCtx() : (typeof buildCatCtx === 'function' ? buildCatCtx() : null);
   const map = new Map();
   for (const r of (rows || [])) {
-    const info = typeof resolveCategory === 'function' ? resolveCategory(r.p?.category) : { topCat: topCatOf(r.p?.category), ambiguous: false, candidates: [] };
+    const info = typeof resolveCategory === 'function' ? resolveCategory(r.p?.category, _catCtx) : { topCat: topCatOf(r.p?.category), ambiguous: false, candidates: [] };
     const cat = info.topCat || '未分类';
     const g = map.get(cat) || { cat, count: 0, units: new Set(), beginQ: 0, beginA: 0, inQ: 0, inA: 0, outQ: 0, outA: 0, endQ: 0, endA: 0, ambiguous: false, candidates: new Set() };
     g.count += 1;
@@ -6719,6 +6800,7 @@ function buildMaterialDetailSummary(from, to, wh = '', whKind = 'all') {
     if (!prev) checkMap.set(rec.productId, { actual: rec.actual, book: rec.book, date: rec.date, byBin: rec.byBin, partial: rec.partial, hasMixedWhDiff: recHasDiff });
     else checkMap.set(rec.productId, { actual: +(prev.actual + rec.actual).toFixed(4), book: prev.book != null && rec.book != null ? +(prev.book + rec.book).toFixed(4) : null, date: rec.date > prev.date ? rec.date : prev.date, byBin: prev.byBin || rec.byBin, partial: prev.partial || rec.partial, hasMixedWhDiff: prev.hasMixedWhDiff || recHasDiff });
   }
+  const _catCtx = typeof getCatCtx === 'function' ? getCatCtx() : null;
   return periodRows.map(r => {
     const ytd = ytdMap.get(r.p.id) || r;
     const ag = ageMap.get(r.p.id);
@@ -6742,7 +6824,7 @@ function buildMaterialDetailSummary(from, to, wh = '', whKind = 'all') {
     }))(ag ? ag.layers : [], r.endQ, r.endA, to);
     return {
       ...r,
-      topCategory: topCatOf(r.p.category),
+      topCategory: topCatOf(r.p.category, _catCtx),
       yearBeginQ: ytd.beginQ, yearBeginA: ytd.beginA,
       cumInQ: ytd.inQ, cumInA: ytd.inA,
       cumOutQ: ytd.outQ, cumOutA: ytd.outA,
