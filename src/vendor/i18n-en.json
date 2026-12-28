@@ -17913,5 +17913,8 @@
   "时间戳": "timestamp",
   "业务日期仅作报表不抢占额度": "business date is for reporting only and does not reserve quota",
   "历史单据缺少可靠的实际过账顺序": "Historical document lacks reliable actual posting order",
-  "已保留原核销记录不自动纠正": "original reconciliation records are preserved without automatic correction"
+  "已保留原核销记录不自动纠正": "original reconciliation records are preserved without automatic correction",
+  "实时校验采购单状态": "Validate PO status in real time",
+  "精确行与转采额度": "exact line and converted quota",
+  "已跳过自动补建或纠正": "skipped automatic backfill or correction"
 }

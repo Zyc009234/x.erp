@@ -2366,16 +2366,18 @@ function saveOrder(ctx, kind, id, noTx = false) {
         && srcOrder
         && (srcOrder.pricingVersion === 1 || (kind === 'purchaseReturn' && Array.isArray(srcOrder.items) && srcOrder.items.some(l => l.tax)))
       );
-      if (kind === 'purchaseReturn' && bodyObj?.freightRefundMode !== undefined) {
-        const reqMode = ['none', 'supplier_leg', 'all'].includes(bodyObj.freightRefundMode) ? bodyObj.freightRefundMode : 'none';
-        const exHasRecov = (existing?.items || []).some(x => (+x.carrierFreightRecoverable || 0) > 0);
-        const exHasUnref = (existing?.items || []).some(x => (+x.carrierFreightUnrefunded || 0) > 0);
-        if (reqMode === 'all' && exHasUnref && !exHasRecov) return false;
-        if (reqMode === 'none' && exHasRecov) return false;
-      }
       const inItems = Array.isArray(bodyObj?.items) ? bodyObj.items : [];
       const exItems = Array.isArray(existing?.items) ? existing.items : [];
       if (inItems.length !== exItems.length) return false;
+      const reqRefundMode = ['none', 'supplier_leg', 'all'].includes(bodyObj?.freightRefundMode)
+        ? bodyObj.freightRefundMode
+        : (bodyObj?.refundCarrierFreight ? 'all' : (bodyObj?.refundFreight === true ? 'supplier_leg' : 'none'));
+      const srcHasAnyFreight = kind === 'purchaseReturn' && srcOrder && (
+        (+srcOrder.landedCarrierCny || 0) > 0
+        || (+srcOrder.landedSupplierCny || 0) > 0
+        || (srcOrder.items || []).some(l => (Array.isArray(l?.freightByLeg) && l.freightByLeg.length > 0) || (+l?.tax?.landedCents || 0) > 0)
+      );
+      const taxMoneyHelper = (kind === 'purchaseReturn' && normalizedTaxReturn) ? require('./tax-money') : null;
       for (let k = 0; k < inItems.length; k++) {
         if (normalizedTaxReturn) {
           if (round2(Number(exItems[k]?.lineDiscount) || 0) !== 0) return false;
@@ -2387,6 +2389,86 @@ function saveOrder(ctx, kind, id, noTx = false) {
         const exLineRid = str(exItems[k]?.returnReason?.reasonId, 64);
         if (inLineRid !== exLineRid) return false;
         if (inItems[k]?.reasonId && str(inItems[k]?.reasonNote, 500) !== str(exItems[k]?.returnReason?.reasonNote, 500)) return false;
+        if (kind === 'purchaseReturn' && srcOrder) {
+          const inIt = inItems[k] || {};
+          const exIt = exItems[k] || {};
+          const exUnref = round2(+exIt.carrierFreightUnrefunded || 0);
+          const exRecov = round2(+exIt.carrierFreightRecoverable || 0);
+          let slIdx = parseSrcLineIndex(inIt.srcLine);
+          if (slIdx === null) slIdx = parseSrcLineIndex(exIt.srcLine);
+          let sl = slIdx !== null ? srcOrder.items?.[slIdx] : null;
+          if (!sl) {
+            const matches = (srcOrder.items || []).filter(x => x.productId === exIt.productId);
+            if (matches.length === 1) sl = matches[0];
+          }
+          if (!sl && srcHasAnyFreight && (reqRefundMode !== 'none' || exUnref > 0 || exRecov > 0)) return false;
+          if (sl) {
+            const lineHasFreight = (Array.isArray(sl.freightByLeg) && sl.freightByLeg.length > 0)
+              || (+srcOrder.landedCarrierCny || 0) > 0
+              || (+srcOrder.landedSupplierCny || 0) > 0
+              || (+sl.tax?.landedCents || 0) > 0;
+            if (lineHasFreight) {
+              const qty = Number(exIt.qty || 0);
+              if (normalizedTaxReturn && sl.tax && taxMoneyHelper) {
+                const priorUsed = list('purchaseReturns')
+                  .filter(o => o.id !== existing.id && o.srcId === srcOrder.id && o.status !== '已作废')
+                  .flatMap(o => o.items || [])
+                  .filter(x => x.srcLine === srcOrder.items.indexOf(sl) || (x.sourceLineId && x.sourceLineId === sl.lineId))
+                  .reduce((s, x) => s + (+x.qty || 0), 0);
+                const slLanded = sl.tax.landedCents || 0;
+                const bareGoodsTotalCents = Math.max(0, (sl.tax.grossCents || 0) - slLanded);
+                const bareGoodsCents = taxMoneyHelper.portion(bareGoodsTotalCents, priorUsed + qty, sl.qty) - taxMoneyHelper.portion(bareGoodsTotalCents, priorUsed, sl.qty);
+                let supRefundCents = 0, carrierPartCents = 0;
+                if (Array.isArray(sl.freightByLeg) && sl.freightByLeg.length) {
+                  for (const lg of sl.freightByLeg) {
+                    const lgCents = Number(lg.cents) || Math.round((Number(lg.amount) || 0) * 100);
+                    const c = taxMoneyHelper.portion(lgCents, priorUsed + qty, sl.qty) - taxMoneyHelper.portion(lgCents, priorUsed, sl.qty);
+                    if ((lg.settlementParty || 'carrier') === 'supplier') supRefundCents += c;
+                    else carrierPartCents += c;
+                  }
+                } else {
+                  const supTotal = (srcOrder.landedSupplierCny > 0 && !(srcOrder.landedCarrierCny > 0)) ? slLanded : 0;
+                  const carrierTotal = Math.max(0, slLanded - supTotal);
+                  if (supTotal > 0) supRefundCents = taxMoneyHelper.portion(supTotal, priorUsed + qty, sl.qty) - taxMoneyHelper.portion(supTotal, priorUsed, sl.qty);
+                  if (carrierTotal > 0) carrierPartCents = taxMoneyHelper.portion(carrierTotal, priorUsed + qty, sl.qty) - taxMoneyHelper.portion(carrierTotal, priorUsed, sl.qty);
+                }
+                const expGrossCents = reqRefundMode === 'none' ? bareGoodsCents : (bareGoodsCents + supRefundCents);
+                const expUnref = reqRefundMode === 'none' ? round2((supRefundCents + carrierPartCents) / 100) : round2(carrierPartCents / 100);
+                const expRecov = reqRefundMode === 'all' ? round2(carrierPartCents / 100) : 0;
+                const exGrossCents = exIt.tax?.grossCents ?? Math.round((+exIt.price || 0) * qty * 100);
+                if (Math.abs(exGrossCents - expGrossCents) > 1) return false;
+                if (Math.abs(exUnref - expUnref) > 0.01) return false;
+                if (Math.abs(exRecov - expRecov) > 0.01) return false;
+              } else {
+                const bareBase = Number(sl.supplierUnitPrice ?? sl.price ?? 0);
+                const totalLineQty = Number(sl.qty || 1);
+                const supLegPerUnit = totalLineQty > 0 && Array.isArray(sl.freightByLeg)
+                  ? sl.freightByLeg.filter(x => x.settlementParty === 'supplier').reduce((s, x) => s + (x.cents || 0), 0) / 100 / totalLineQty
+                  : 0;
+                const carrierLegPerUnit = totalLineQty > 0 && Array.isArray(sl.freightByLeg)
+                  ? sl.freightByLeg.filter(x => (x.settlementParty || 'carrier') !== 'supplier').reduce((s, x) => s + (x.cents || 0), 0) / 100 / totalLineQty
+                  : (totalLineQty > 0 && srcOrder.landedCarrierCny > 0 ? (srcOrder.landedCarrierCny / Math.max(1, (srcOrder.items || []).reduce((s, x) => s + (+x.qty || 0), 0))) : 0);
+                const inBasePrice = basePrice(round4(Number(inIt.price)), exIt);
+                let expPrice = inBasePrice, expUnref = 0, expRecov = 0;
+                if (reqRefundMode === 'none' && (carrierLegPerUnit > 0 || supLegPerUnit > 0)) {
+                  expPrice = Math.min(expPrice, round6(bareBase));
+                  expUnref = round2((supLegPerUnit + carrierLegPerUnit) * qty);
+                } else if ((reqRefundMode === 'supplier_leg' || reqRefundMode === 'all') && carrierLegPerUnit > 0) {
+                  expPrice = Math.min(expPrice, round6(bareBase + supLegPerUnit));
+                  expUnref = round2(carrierLegPerUnit * qty);
+                  if (reqRefundMode === 'all') expRecov = round2(carrierLegPerUnit * qty);
+                } else if ((reqRefundMode === 'supplier_leg' || reqRefundMode === 'all') && supLegPerUnit > 0) {
+                  expPrice = Math.min(expPrice, round6(bareBase + supLegPerUnit));
+                  expUnref = 0;
+                }
+                if (!srcOrder.pricingVersion) expPrice = Math.min(expPrice, orderLineEffectiveBasePrice(srcOrder, sl));
+                if (Math.abs(round2(expPrice * qty) - round2((+exIt.price || 0) * qty)) > 0.01) return false;
+                if (Math.abs(exUnref - expUnref) > 0.01) return false;
+                if (Math.abs(exRecov - expRecov) > 0.01) return false;
+              }
+            }
+          }
+        }
       }
       return true;
     };
@@ -15812,6 +15894,36 @@ function checkPoReceivable(po, line = null) {
   }
   return { ok: true };
 }
+function resolvePoLineIndex(po, { lineId = '', lineIndex = null, productId = '' } = {}) {
+  const lines = Array.isArray(po?.items) ? po.items : [];
+  if (lineId !== undefined && lineId !== null && String(lineId).trim() !== '') {
+    const lid = String(lineId).trim();
+    const idx = lines.findIndex(x => x.lineId === lid);
+    if (idx < 0) return { idx: -1, error: '到货核销行不存在于该采购单' };
+    if (productId && lines[idx].productId !== productId) return { idx: -1, error: `第 ${idx + 1} 行商品与 lineId 不匹配` };
+    return { idx };
+  }
+  if (Number.isInteger(lineIndex)) {
+    if (lineIndex < 0 || !lines[lineIndex]) return { idx: -1, error: '到货核销行不存在于该采购单' };
+    if (productId && lines[lineIndex].productId !== productId) return { idx: -1, error: `第 ${lineIndex + 1} 行商品与 lineId 不匹配` };
+    return { idx: lineIndex };
+  }
+  if (productId) {
+    const matches = lines.reduce((acc, x, k) => (x.productId === productId ? acc.concat(k) : acc), []);
+    if (matches.length > 1) return { idx: -1, ambiguous: true, error: '同商品存在多条采购明细行（如空运/船运拆行），必须提供 lineId 精确指定核销行' };
+    if (matches.length === 1) return { idx: matches[0] };
+  }
+  return { idx: -1, error: '到货核销行不存在于该采购单' };
+}
+function poLineReceivableRemaining(po, poLineIdx, poFulfilledByLine = null, tolPct = null) {
+  if (!po || !Number.isInteger(poLineIdx) || !po.items?.[poLineIdx]) return 0;
+  const poLine = po.items[poLineIdx];
+  if (poLine.lineClosed || poLine.pendingCloseDocId) return 0;
+  const pct = tolPct != null ? tolPct : orderTolerancePct();
+  const fulfilled = poFulfilledByLine || orderFulfilledByLine(po, 'purchase', true);
+  const poMax = round4((+poLine.qty || 0) * (1 + pct / 100));
+  return round4(Math.max(0, poMax - (fulfilled[poLineIdx]?.qty || 0)));
+}
 
 // 匹配预览接口（用于手动入库与批量导入入库：识别明确来源 / 歧义待人工确认 / 计划外）
 route('POST', '/api/purchase-plans/match-preview', ctx => {
@@ -15869,17 +15981,15 @@ route('POST', '/api/purchase-plans/match-preview', ctx => {
       const pStore = (du && du.storeId) || pr?.storeId || pr?.wh || '';
       return !pStore || pStore === rowStoreId;
     });
-    // 1. 采购单关联（已关联采购单即使原申请已关闭余量也允许继续匹配核销；实时校验采购单状态与转采额度）
+    // 1. 采购单关联（已关联采购单即使原申请已关闭余量也允许继续匹配核销；实时校验采购单状态、精确行与转采额度）
     if (srcOrderId) {
       const srcPo = get('purchases', srcOrderId);
+      const reqLineId = str(raw.sourceLineId || raw.lineId, 80);
+      const reqPoLineRes = srcPo
+        ? resolvePoLineIndex(srcPo, { lineId: reqLineId, lineIndex: Number.isInteger(raw.lineIndex) ? raw.lineIndex : null, productId: prod.id })
+        : { idx: -1 };
       if (srcPo) {
-        let matchedPoLine = null;
-        if (raw.sourceLineId) {
-          matchedPoLine = (srcPo.items || []).find(x => x.lineId === raw.sourceLineId) || null;
-        } else {
-          const sameProdLines = (srcPo.items || []).filter(x => x.productId === prod.id);
-          if (sameProdLines.length === 1) matchedPoLine = sameProdLines[0];
-        }
+        const matchedPoLine = reqPoLineRes.idx >= 0 ? srcPo.items[reqPoLineRes.idx] : null;
         const poChk = checkPoReceivable(srcPo, matchedPoLine);
         if (!poChk.ok) {
           return {
@@ -15893,8 +16003,9 @@ route('POST', '/api/purchase-plans/match-preview', ctx => {
       const poFulfilledByLine = srcPo ? orderFulfilledByLine(srcPo, 'purchase', true) : null;
       const tolPct = orderTolerancePct();
       const poLinks = list('purchaseRequestLinks').filter(l => l.purchaseId === srcOrderId);
-      const exactLinks = raw.sourceLineId ? poLinks.filter(pl => pl.purchaseLineId === raw.sourceLineId) : [];
-      const candLinks = exactLinks.length ? exactLinks : poLinks;
+      const candLinks = reqLineId
+        ? poLinks.filter(pl => pl.purchaseLineId === reqLineId)
+        : poLinks;
       const poLinkArrived = (reqId, reqLineId, poLineId) => {
         let net = 0;
         for (const l of list('planReceiptLinks')) {
@@ -15920,11 +16031,9 @@ route('POST', '/api/purchase-plans/match-preview', ctx => {
         const poArrived = poLinkArrived(pr.id, line.lineId, pl.purchaseLineId || '');
         let poRem = allocatedQty > 0 ? round4(Math.max(0, allocatedQty - poArrived)) : planRem;
         if (srcPo && poFulfilledByLine) {
-          const poLineIdx = (srcPo.items || []).findIndex(x => (pl.purchaseLineId && x.lineId === pl.purchaseLineId) || x.productId === prod.id);
-          if (poLineIdx >= 0) {
-            const poLine = srcPo.items[poLineIdx];
-            const poMax = round4((+poLine.qty || 0) * (1 + tolPct / 100));
-            const poLineRem = round4(Math.max(0, poMax - (poFulfilledByLine[poLineIdx]?.qty || 0)));
+          const plLineRes = resolvePoLineIndex(srcPo, { lineId: pl.purchaseLineId || '', productId: prod.id });
+          if (plLineRes.idx >= 0) {
+            const poLineRem = poLineReceivableRemaining(srcPo, plLineRes.idx, poFulfilledByLine, tolPct);
             poRem = round4(Math.min(poRem, poLineRem));
           }
         }
@@ -15941,6 +16050,15 @@ route('POST', '/api/purchase-plans/match-preview', ctx => {
       }
       poCands.sort((a, b) => a.planMonth.localeCompare(b.planMonth) || a.date.localeCompare(b.date) || a.requestNo.localeCompare(b.requestNo));
       const cands = filterByRowStore(poCands);
+      if (srcPo && !reqLineId && !Number.isInteger(raw.lineIndex) && reqPoLineRes.ambiguous) {
+        return {
+          idx, productId: prod.id, sku: prod.sku, name: prod.name, qty,
+          status: 'ambiguous', matchMode: 'po_link',
+          needLineSelection: true,
+          reason: reqPoLineRes.error,
+          candidates: cands, allocations: [], overQty: qty, unplannedQty: 0,
+        };
+      }
       if (cands.length) {
         let left = qty; const allocations = [];
         for (const c of cands) {
@@ -16101,6 +16219,7 @@ route('POST', '/api/purchase-plans/backfill-closed-po-links', ctx => tx(() => {
     }
     return best;
   };
+  const isBackfillLink = l => String(l?.matchMode || '').includes('backfill');
   const resolveDocOrderMeta = (doc, fallbackLink = null) => {
     const retNo = doc?.srcOrderKind === 'purchaseReturn'
       ? (doc.srcOrderNo || (doc.srcOrderId ? get('purchaseReturns', doc.srcOrderId)?.no : '') || '')
@@ -16109,8 +16228,9 @@ route('POST', '/api/purchase-plans/backfill-closed-po-links', ctx => tx(() => {
       || (doc?.no ? (logSeqByRef.get(String(doc.no)) || 0) : 0)
       || (retNo ? (logSeqByRef.get(String(retNo)) || 0) : 0)
       || 0;
-    const docLinkTs = doc ? existing.filter(x => x.stockDocId === doc.id).map(x => x.createdAt) : [];
-    const effTs = earliestIsoOf([doc?.createdAt, doc?.approvedAt, fallbackLink?.createdAt, ...docLinkTs]);
+    const docLinkTs = doc ? existing.filter(x => x.stockDocId === doc.id && !isBackfillLink(x)).map(x => x.createdAt) : [];
+    const fbTs = fallbackLink && !isBackfillLink(fallbackLink) ? fallbackLink.createdAt : '';
+    const effTs = earliestIsoOf([doc?.createdAt, doc?.approvedAt, fbTs, ...docLinkTs]);
     return { effSeq, effTs };
   };
   const baseLinks = existing.filter(l => !targetDocIds.has(l.stockDocId));
@@ -16161,9 +16281,15 @@ route('POST', '/api/purchase-plans/backfill-closed-po-links', ctx => tx(() => {
     }
   }
   for (const [pk, evs] of eventsByPlanKey.entries()) {
-    if (evs.length <= 1) continue;
-    const allHaveSeq = evs.every(e => e.effSeq > 0);
-    const allHaveTs = evs.every(e => Boolean(e.effTs));
+    const byDoc = new Map();
+    for (const ev of evs) {
+      const dk = ev.kind === 'replay' ? String(ev.doc?.id || '') : String(ev.link?.stockDocId || ev.link?.id || '');
+      if (dk && !byDoc.has(dk)) byDoc.set(dk, ev);
+    }
+    const distinctDocs = [...byDoc.values()];
+    if (distinctDocs.length <= 1) continue;
+    const allHaveSeq = distinctDocs.every(e => e.effSeq > 0) && new Set(distinctDocs.map(e => e.effSeq)).size === distinctDocs.length;
+    const allHaveTs = distinctDocs.every(e => Boolean(e.effTs)) && new Set(distinctDocs.map(e => e.effTs)).size === distinctDocs.length;
     if (!allHaveSeq && !allHaveTs) uncertainPlanLines.add(pk);
   }
   timeline.sort((a, b) => {
@@ -16229,19 +16355,34 @@ route('POST', '/api/purchase-plans/backfill-closed-po-links', ctx => tx(() => {
       }
     }
 
-    if (misattributed) {
-      const hasUncertainOrder = existingForItem.length > 0 && [...curMap.keys(), ...expMap.keys()].some(k => {
-        const parts = k.split('|');
-        return uncertainPlanLines.has(`${parts[0]}|${parts[1]}`);
-      });
-      if (hasUncertainOrder) {
-        warnings.push({
-          type: 'uncertain_order',
-          stockDocId: doc.id, stockDocNo: doc.no, itemIdx, productId: it.productId, isReturn: isRet,
-          reason: '历史单据缺少可靠的实际过账顺序，已保留原核销记录不自动纠正，请人工核对',
-        });
-        return;
+    const pendingDeltas = [];
+    if (!misattributed) {
+      for (const [k, exp] of expMap.entries()) {
+        const cur = curMap.get(k) || { qty: 0, overQty: 0 };
+        const dQty = round4(exp.qty - cur.qty);
+        const dOver = round4(exp.overQty - cur.overQty);
+        const needDelta = isRet ? (dQty < -1e-6 || dOver < -1e-6) : (dQty > 1e-6 || dOver > 1e-6);
+        if (needDelta) pendingDeltas.push({ exp, dQty, dOver });
       }
+    }
+    if (!misattributed && !pendingDeltas.length) return;
+
+    const hasUncertainOrder = [...curMap.keys(), ...expMap.keys()].some(k => {
+      const parts = k.split('|');
+      return uncertainPlanLines.has(`${parts[0]}|${parts[1]}`);
+    });
+    if (hasUncertainOrder) {
+      const wObj = {
+        type: 'uncertain_order',
+        stockDocId: doc.id, stockDocNo: doc.no, itemIdx, productId: it.productId, isReturn: isRet,
+        reason: '历史单据缺少可靠的实际过账顺序，已跳过自动补建或纠正，请人工核对',
+      };
+      warnings.push(wObj);
+      skipped.push(wObj);
+      return;
+    }
+
+    if (misattributed) {
       const toReplaceIds = existingForItem.map(l => l.id);
       const expEntries = [...expMap.values()].filter(e => Math.abs(e.qty) > 1e-6 || Math.abs(e.overQty) > 1e-6);
       corrections.push({
@@ -16272,12 +16413,7 @@ route('POST', '/api/purchase-plans/backfill-closed-po-links', ctx => tx(() => {
     }
 
     // 无错归属：按行精确补差额（入库补正差额，退货补负差额）
-    for (const [k, exp] of expMap.entries()) {
-      const cur = curMap.get(k) || { qty: 0, overQty: 0 };
-      const dQty = round4(exp.qty - cur.qty);
-      const dOver = round4(exp.overQty - cur.overQty);
-      const needDelta = isRet ? (dQty < -1e-6 || dOver < -1e-6) : (dQty > 1e-6 || dOver > 1e-6);
-      if (!needDelta) continue;
+    for (const { exp, dQty, dOver } of pendingDeltas) {
       const deltaEntry = {
         ...exp,
         qty: dQty,
@@ -17921,18 +18057,9 @@ function receivePurchaseOrder(ctx, poId) {
     const nowIso = new Date().toISOString();
     const docDate = isDate(b.date) ? b.date : today();
     for (const row of rawItems) {
-      let idx = -1;
-      if (row.lineId != null && row.lineId !== '') {
-        idx = (po.items || []).findIndex(x => x.lineId === row.lineId);
-      } else if (Number.isInteger(row.lineIndex)) {
-        idx = row.lineIndex;
-      } else {
-        const matches = (po.items || []).reduce((acc, x, k) => (x.productId === row.productId ? acc.concat(k) : acc), []);
-        if (matches.length > 1) fail('同商品存在多条采购明细行（如空运/船运拆行），必须提供 lineId 精确指定核销行');
-        idx = matches.length === 1 ? matches[0] : -1;
-      }
-      if (idx < 0 || !po.items[idx]) fail('到货核销行不存在于该采购单');
-      if (row.productId && po.items[idx].productId !== row.productId) fail(`第 ${idx + 1} 行商品与 lineId 不匹配`);
+      const lineRes = resolvePoLineIndex(po, { lineId: row.lineId, lineIndex: row.lineIndex, productId: row.productId });
+      if (lineRes.idx < 0) fail(lineRes.error);
+      const idx = lineRes.idx;
       if (seenLineIdx.has(idx)) fail(`同一采购行不能重复核销（第 ${idx + 1} 行）`);
       seenLineIdx.add(idx);
       const line = po.items[idx];

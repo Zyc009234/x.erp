@@ -17913,5 +17913,8 @@
   "时间戳": "marca de tiempo",
   "业务日期仅作报表不抢占额度": "la fecha comercial es solo para informes y no reserva cuota",
   "历史单据缺少可靠的实际过账顺序": "El documento histórico carece de un orden real confiable de contabilización",
-  "已保留原核销记录不自动纠正": "se conservan los registros de conciliación originales sin corrección automática"
+  "已保留原核销记录不自动纠正": "se conservan los registros de conciliación originales sin corrección automática",
+  "实时校验采购单状态": "Validar estado de OC en tiempo real",
+  "精确行与转采额度": "línea exacta y cuota convertida",
+  "已跳过自动补建或纠正": "se omitió el relleno o la corrección automática"
 }
