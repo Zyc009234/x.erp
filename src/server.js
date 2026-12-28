@@ -523,6 +523,8 @@ if (getMeta('permsVersion', 1) < 7) {
 }
 const rawPerms = u => { if (u.role === 'admin') return PERM_KEYS; const r = u.role_id && roleById.get(u.role_id); return r ? rolePerms(r) : []; };
 function enabledModules() {
+  const wp = typeof activeWorkspaceProfile === 'function' ? activeWorkspaceProfile() : null;
+  if (wp && Array.isArray(wp.modules) && wp.modules.length) return [...wp.modules];
   const s = getMeta('settings', {});
   const m = s.modules;
   if (!Array.isArray(m) || !m.length) return DEFAULT_MODULES;
@@ -7619,6 +7621,11 @@ function visibleData(ctx) {
     adminVehicles: true,
     adminVehicleLogs: true
   };
+  const wp = typeof activeWorkspaceProfile === 'function' ? activeWorkspaceProfile() : null;
+  if (wp && Array.isArray(wp.allowedCols)) {
+    const allow = new Set(wp.allowedCols);
+    for (const k of Object.keys(want)) if (!allow.has(k)) want[k] = false;
+  }
   const byDate = (a, b) => ((b.date || '') + (b.time || '')).localeCompare((a.date || '') + (a.time || ''));
   const data = {};
   COLS.forEach(c => { data[c] = want[c] ? list(c) : []; if (DATED.includes(c)) data[c].sort(byDate); });
@@ -7966,6 +7973,11 @@ function visibleData(ctx) {
     } : o);
   }
   data.exchanges = P.has('sales') ? list('exchanges').filter(o=>uxSaleVisible(ctx,get('sales',o.saleId))) : [];
+  const wpFinal = typeof activeWorkspaceProfile === 'function' ? activeWorkspaceProfile() : null;
+  if (wpFinal && Array.isArray(wpFinal.allowedCols)) {
+    const allowFinal = new Set(wpFinal.allowedCols);
+    for (const k of Object.keys(data)) if (!allowFinal.has(k)) data[k] = [];
+  }
   return data;
 }
 
@@ -13583,7 +13595,7 @@ route('GET', '/api/ping', () => {
   const adm = S.userByName.get('admin');
   const defaultPwd = !!(adm && checkPwd(adm, 'admin123')) && !list('products').length && !list('sales').length && !list('purchases').length && !list('stockDocs').length;
   const dockerRandomPwd = fs.existsSync(INIT_PWD_FILE);
-  return { ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '', defaultPwd, dockerRandomPwd };
+  return { ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '', defaultPwd, dockerRandomPwd, hideDonate: isDonateHidden() };
 }, { auth: false });
 route('POST', '/api/login', ctx => login(ctx, ctx.body), { auth: false });
 route('POST', '/api/logout', ctx => { db.prepare('DELETE FROM sessions WHERE token = ?').run(ctx.user.token); });
@@ -13594,8 +13606,135 @@ const publicSettings = ctx => {
   const safeNotify = notify ? { ...notify, mail: notify.mail ? { ...notify.mail, pass: '', hasPass: !!notify.mail.pass } : undefined } : notify;
   return ctx.user.role === 'admin' ? { ...s, backupPath: BACKUP_DIR, notify: safeNotify, expenseFlow: expenseFlow || {}, kdn: { ...pub, ebid: k.ebid || '', keySet: !!k.key, sender: k.sender || {} } } : { ...s, expenseFlow: expenseFlow || {}, kdn: pub };
 };
-const FEATURE_PUBKEY = '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA5LC5WoojcHAYW6IgpJSE9hoR3FeyO9wXvg0SPJkZrGY=\n-----END PUBLIC KEY-----';
+const FEATURE_PUBKEY = process.env.XERP_FEATURE_PUBKEY || '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA5LC5WoojcHAYW6IgpJSE9hoR3FeyO9wXvg0SPJkZrGY=\n-----END PUBLIC KEY-----';
 const REDEEM_URL = process.env.XERP_REDEEM_URL ?? 'https://www.zhaoyoucai.xyz/xerp/api/redeem';
+// 通用工作区预设注册表：通过一次性绑机激活码解锁，支持暂停/恢复/取消；未激活默认全显示，不写死任何单用户
+const WORKSPACE_PROFILES = {
+  inventory_lite: {
+    id: 'inventory_lite',
+    feature: 'mod_inventory_lite',
+    name: '精简库存工作区',
+    descr: '仅保留基础资料（商品管理、计量单位、仓库管理、人员、分类）、商品入库、商品出库、盘点与进销存明细，隐藏财务、生产等其余模块及打赏入口',
+    modules: ['inventory', 'products', 'hr'],
+    pages: ['inventory', 'products', 'employees', 'settings'],
+    defaultPage: 'inventory',
+    invTabs: ['stock', 'inbound', 'outbound', 'docs', 'transfer', 'check', 'summary', 'logs', 'batch', 'serial'],
+    hrTabs: ['list'],
+    settingsTabs: ['general', 'print', 'companies', 'users', 'roles', 'data', 'audit'],
+    allowedCols: ['productFields', 'returnReasons', 'products', 'stockLogs', 'stockDocs', 'checkDocs', 'employees', 'warehouses', 'warehouseBins', 'demandUnits', 'transferDocs', 'batches', 'serials'],
+    allowedDocFileCols: ['stockDocs', 'checkDocs', 'transferDocs', 'products', 'employees'],
+    allowedReportPaths: ['/api/reports/material-summary', '/api/reports/material-summary-year', '/api/reports/dept-consumption', '/api/reports/dept-stock'],
+    blockedPrefixes: [
+      '/api/finance', '/api/accounts', '/api/acct-transfers', '/api/expenses', '/api/advances', '/api/invoices',
+      '/api/accounting', '/api/gl', '/api/fixed-assets', '/api/party-payments', '/api/statements', '/api/bank-statements',
+      '/api/mixed-payments', '/api/exchanges', '/api/landed-cost-adjustments',
+      '/api/production-orders', '/api/outsource-orders', '/api/mes', '/api/bom', '/api/kits', '/api/projects', '/api/project-reports',
+      '/api/orders/', '/api/sales', '/api/purchases', '/api/purchase', '/api/quotations', '/api/returns', '/api/return-reason-report',
+      '/api/contracts', '/api/contract-tpls', '/api/contract-layouts', '/api/customers', '/api/customer-custody', '/api/suppliers',
+      '/api/price-monitors', '/api/price-quote', '/api/price-rules', '/api/prices', '/api/order-batches', '/api/order-drafts', '/api/order-price-history', '/api/staged-transfers',
+      '/api/payrolls', '/api/attendance', '/api/leaves',
+      '/api/admin/seal', '/api/admin/vehicle',
+      '/api/repairs', '/api/repair-intake', '/api/engjobs',
+      '/api/shipments', '/api/shipbills', '/api/ship', '/api/carriers', '/api/deliveries',
+      '/api/agri-approval', '/api/grain', '/api/farm-logs', '/api/field',
+      '/api/ecommerce', '/api/plugin', '/api/cloud', '/api/feedback',
+      '/api/schedules', '/api/todos', '/api/replenishment'
+    ],
+    hideDonate: true,
+    navGroups: [
+      { group: '基础资料', items: [
+        { key: 'products', label: '商品管理', icon: 'box', page: 'products', perm: 'prod.view' },
+        { key: 'units', label: '计量单位', icon: 'tag', action: 'unitManage', perm: ['prod.view', 'prod.edit'] },
+        { key: 'warehouses', label: '仓库管理', icon: 'warehouse', action: 'whManage', adminOnly: true },
+        { key: 'employees', label: '人员', icon: 'id', page: 'employees', perm: 'hr' },
+        { key: 'categories', label: '分类', icon: 'box', action: 'catManage', perm: 'prod.edit' }
+      ]},
+      { group: '库存管理', items: [
+        { key: 'inbound', label: '商品入库', icon: 'download', page: 'inventory', invTab: 'inbound', perm: ['inv.view', 'inv.in'] },
+        { key: 'outbound', label: '商品出库', icon: 'upload', page: 'inventory', invTab: 'outbound', perm: ['inv.view', 'inv.out'] },
+        { key: 'check', label: '盘点', icon: 'check', page: 'inventory', invTab: 'check', perm: ['inv.view', 'inv.check', 'inv.checkpost'] },
+        { key: 'logs', label: '进销存明细', icon: 'chart', page: 'inventory', invTab: 'logs', perm: ['inv.view', 'inv.in', 'inv.out'] },
+        { key: 'stock', label: '库存总览', icon: 'warehouse', page: 'inventory', invTab: 'stock', perm: 'inv.view' }
+      ]},
+      { group: '系统', items: [
+        { key: 'settings', label: '系统设置', icon: 'settings', page: 'settings' }
+      ]}
+    ]
+  }
+};
+const FEATURE_TO_PROFILE = Object.fromEntries(Object.values(WORKSPACE_PROFILES).map(p => [p.feature, p.id]));
+function activeWorkspaceProfile() {
+  const s = getMeta('settings', {});
+  const wp = s && s.workspaceProfile;
+  if (!wp || wp.enabled === false || !wp.id) return null;
+  const def = WORKSPACE_PROFILES[wp.id];
+  if (!def) return null;
+  return hasFeature(def.feature) ? def : null;
+}
+function isDonateHidden() {
+  const wp = activeWorkspaceProfile();
+  return Boolean(wp && wp.hideDonate);
+}
+function workspaceProfileMeta() {
+  const s = getMeta('settings', {});
+  const raw = s && s.workspaceProfile;
+  const active = activeWorkspaceProfile();
+  const unlocked = Object.values(WORKSPACE_PROFILES)
+    .filter(def => hasFeature(def.feature))
+    .map(def => ({ id: def.id, feature: def.feature, name: def.name, descr: def.descr, hideDonate: !!def.hideDonate }));
+  return {
+    active: active ? {
+      id: active.id, feature: active.feature, name: active.name, descr: active.descr,
+      pages: active.pages, defaultPage: active.defaultPage, invTabs: active.invTabs,
+      hrTabs: active.hrTabs, settingsTabs: active.settingsTabs, hideDonate: !!active.hideDonate,
+      navGroups: active.navGroups, activatedAt: raw?.activatedAt || ''
+    } : null,
+    enabled: !!active,
+    savedId: raw && WORKSPACE_PROFILES[raw.id] ? raw.id : '',
+    savedEnabled: raw ? raw.enabled !== false : false,
+    unlocked
+  };
+}
+function workspaceProfileRouteAccess(ctx, pathname) {
+  const wp = activeWorkspaceProfile();
+  if (!wp) return;
+  const p = String(pathname || '');
+  if (!p.startsWith('/api/')) return;
+  // 永远放行的基础鉴权、设置与数据接口
+  if (/^\/api\/(ping|login|logout|me|data|password|audit|backup|local-backups|restore|clear|users|roles|settings|update|ai-helper|integrations|people|products|warehouses|warehouse-bins|demand-units|categories|departments|stockdocs|stock|checkdocs|check-tasks|transfers|batches|serials|inventory|udi|doc-no|import|catalog|product-fields|return-reasons|employees)(\/|$)/.test(p)) {
+    return;
+  }
+  const denyMsg = `当前已启用「${wp.name}」，该模块已隐藏并禁止访问；如需恢复请由管理员在「系统设置 → 功能激活」中停用该模式`;
+  // /api/reports 仅放行库存/收发存/部门领用相关报表
+  if (p === '/api/reports' || p.startsWith('/api/reports/')) {
+    if ((wp.allowedReportPaths || []).includes(p)) return;
+    fail(denyMsg, 403);
+  }
+  // /api/document-files/:col/... 仅放行库存与基础资料集合
+  const mDoc = /^\/api\/document-files\/([^/]+)/.exec(p);
+  if (mDoc) {
+    if ((wp.allowedDocFileCols || []).includes(decodeURIComponent(mDoc[1]))) return;
+    fail(denyMsg, 403);
+  }
+  // 其余黑名单模块前缀一律 403
+  if ((wp.blockedPrefixes || []).some(pref => p === pref || (pref.endsWith('/') ? p.startsWith(pref) : (p.startsWith(pref + '/') || p.startsWith(pref + '-') || p.startsWith(pref))))) {
+    if (prefMatchBlocked(wp.blockedPrefixes, p)) fail(denyMsg, 403);
+  }
+}
+function prefMatchBlocked(prefixes, p) {
+  for (const pref of (prefixes || [])) {
+    if (pref.endsWith('/')) { if (p.startsWith(pref)) return true; }
+    else if (p === pref || p.startsWith(pref + '/')) return true;
+    else if (pref === '/api/admin/seal' && /^\/api\/admin\/seals?(-logs)?(\/|$)/.test(p)) return true;
+    else if (pref === '/api/admin/vehicle' && /^\/api\/admin\/vehicles?(-logs)?(\/|$)/.test(p)) return true;
+    else if (pref === '/api/grain' && /^\/api\/grain(docs|-)/.test(p)) return true;
+    else if (pref === '/api/field' && /^\/api\/field(\/|-plots)/.test(p)) return true;
+    else if (pref === '/api/repair-intake' && /^\/api\/repair-intakes?(\/|$)/.test(p)) return true;
+    else if (pref === '/api/purchase' && /^\/api\/purchase(-|\/|$)/.test(p)) return true;
+    else if (pref === '/api/ship' && /^\/api\/ship(\/|$)/.test(p)) return true;
+  }
+  return false;
+}
 function ensureInstallId() {
   let id = getMeta('installId', '');
   if (!/^[0-9a-f]{32}$/.test(id)) { id = crypto.randomBytes(16).toString('hex'); setMeta('installId', id); }
@@ -13672,7 +13811,7 @@ const dbRevision = () => S_REV.tc.get().t + '.' + S_REV.dv.get().data_version;
 const apiDataCache = new Map();
 function apiDataFor(ctx) {
   const sc = userStoreScope(ctx);
-  const key = [dbRevision(), today(), ctx.user.id, ctx.user.role, ctx.user.role_id || '', sc ? [...sc].sort().join(',') : '*', [...ctx.perms].sort().join(',')].join('|');
+  const key = [dbRevision(), today(), ctx.user.id, ctx.user.role, ctx.user.role_id || '', activeWorkspaceProfile()?.id || '', sc ? [...sc].sort().join(',') : '*', [...ctx.perms].sort().join(',')].join('|');
   const hit = apiDataCache.get(ctx.user.id);
   if (hit && hit.key === key && Date.now() - hit.at < 30e3) return hit;
   const json = JSON.stringify(visibleData(ctx));
@@ -13682,7 +13821,7 @@ function apiDataFor(ctx) {
   return entry;
 }
 const apiDataHead = ctx => ({
-  version: VERSION, settings: { ...publicSettings(ctx), modules: enabledModules(), feedbackUnread: fbUnread(), platform: PLAT, features: unlockedFeatures(), featureDetails: featureDetails(), ...(ctx.user.role === 'admin' ? { deviceCode: ensureInstallId().slice(0, 12).toUpperCase() } : {}) },
+  version: VERSION, settings: { ...publicSettings(ctx), modules: enabledModules(), feedbackUnread: fbUnread(), platform: PLAT, features: unlockedFeatures(), featureDetails: featureDetails(), hideDonate: isDonateHidden(), workspaceProfile: workspaceProfileMeta(), ...(ctx.user.role === 'admin' ? { deviceCode: ensureInstallId().slice(0, 12).toUpperCase() } : {}) },
   user: { ...publicUser(ctx.user), dept: userDept(ctx.user), perms: [...ctx.perms], allowedStores: (() => { const s = userStoreScope(ctx); return s ? [...s] : null; })() },
   meta: { ecommerce: EC_SCHEMA, modules: MODULES, perms: PERMS, docTypes: DOC_TYPES, expCats: EXP_CATS, defaultWh: DEFAULT_WH, provinces: PROVINCES, regions: REGIONS, businessDate:today(), serverTime:new Date().toISOString(), timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone }
 });
@@ -13727,8 +13866,55 @@ route('POST', '/api/settings/redeem', async ctx => {
   if (!parsedCert) fail('激活凭证校验失败或已过期');
   const all = { ...(getMeta('features', {}) || {}), [j.feature]: cert };
   setMeta('features', all);
+  const profileId = FEATURE_TO_PROFILE[j.feature];
+  let activatedProfile = null;
+  if (profileId && WORKSPACE_PROFILES[profileId]) {
+    const s = getMeta('settings', {});
+    s.workspaceProfile = { id: profileId, feature: j.feature, enabled: true, activatedAt: new Date().toISOString() };
+    setMeta('settings', s);
+    activatedProfile = { id: profileId, name: WORKSPACE_PROFILES[profileId].name, feature: j.feature, enabled: true };
+  }
+  apiDataCache.clear();
   audit(ctx, '功能激活', `${j.feature}（${code}）`);
-  return { ok: true, feature: j.feature, expiresAt: parsedCert.expiresAtTs ? new Date(parsedCert.expiresAtTs).toISOString() : null, features: unlockedFeatures(), featureDetails: featureDetails() };
+  return { ok: true, feature: j.feature, expiresAt: parsedCert.expiresAtTs ? new Date(parsedCert.expiresAtTs).toISOString() : null, features: unlockedFeatures(), featureDetails: featureDetails(), workspaceProfile: activatedProfile, hideDonate: isDonateHidden() };
+}, { admin: true });
+route('PUT', '/api/settings/workspace-profile', ctx => {
+  const b = ctx.body || {};
+  const s = getMeta('settings', {});
+  if (b.action === 'deactivate') {
+    const targetFeat = str(b.feature, 40) || s.workspaceProfile?.feature || '';
+    const profileId = FEATURE_TO_PROFILE[targetFeat] || s.workspaceProfile?.id || '';
+    if (!profileId || !WORKSPACE_PROFILES[profileId]) fail('未找到可取消的工作区预设');
+    const feat = WORKSPACE_PROFILES[profileId].feature;
+    const all = { ...(getMeta('features', {}) || {}) };
+    delete all[feat];
+    setMeta('features', all);
+    delete s.workspaceProfile;
+    setMeta('settings', s);
+    apiDataCache.clear();
+    audit(ctx, '取消工作区激活', `${WORKSPACE_PROFILES[profileId].name}（${feat}）`);
+    return { ok: true, workspaceProfile: workspaceProfileMeta(), hideDonate: isDonateHidden(), modules: enabledModules(), features: unlockedFeatures() };
+  }
+  if (b.enabled === false) {
+    if (!s.workspaceProfile?.id || !WORKSPACE_PROFILES[s.workspaceProfile.id]) fail('当前未启用任何工作区模式');
+    s.workspaceProfile = { ...s.workspaceProfile, enabled: false, disabledAt: new Date().toISOString() };
+    setMeta('settings', s);
+    apiDataCache.clear();
+    audit(ctx, '停用工作区模式', WORKSPACE_PROFILES[s.workspaceProfile.id].name);
+    return { ok: true, workspaceProfile: workspaceProfileMeta(), hideDonate: isDonateHidden(), modules: enabledModules(), features: unlockedFeatures() };
+  }
+  if (b.enabled === true) {
+    const profileId = str(b.profileId, 40) || s.workspaceProfile?.id || '';
+    const def = WORKSPACE_PROFILES[profileId];
+    if (!def) fail('未找到指定的工作区预设');
+    if (!hasFeature(def.feature)) fail('该工作区模式尚未在本机激活，请先在「功能激活」中输入激活码', 403);
+    s.workspaceProfile = { id: profileId, feature: def.feature, enabled: true, activatedAt: s.workspaceProfile?.activatedAt || new Date().toISOString() };
+    setMeta('settings', s);
+    apiDataCache.clear();
+    audit(ctx, '启用工作区模式', def.name);
+    return { ok: true, workspaceProfile: workspaceProfileMeta(), hideDonate: isDonateHidden(), modules: enabledModules(), features: unlockedFeatures() };
+  }
+  fail('无效操作，请指定 enabled 或 action=deactivate');
 }, { admin: true });
 route('PUT', '/api/settings/expiry', ctx => {
   const n = Math.round(Number(ctx.body.days));
@@ -13817,6 +14003,8 @@ route('PUT', '/api/settings', ctx => {
   if(b.agriApproval){if(typeof b.agriApproval.farm!=='boolean'||typeof b.agriApproval.grain!=='boolean')fail('农业粮食审批开关不正确');s.agriApproval={farm:b.agriApproval.farm,grain:b.agriApproval.grain};changes.push('农业粮食审批配置');}
   if (b.purchaseFlow && typeof b.purchaseFlow === 'object') { s.purchaseFlow = cleanPurchaseFlow(b.purchaseFlow); changes.push('采购单默认会签流程已更新'); }
   if (Array.isArray(b.modules)) {
+    const wp = activeWorkspaceProfile();
+    if (wp) fail(`当前已启用「${wp.name}」，模块范围由激活预设控制；如需手动调整请先到「系统设置 → 功能激活」停用该模式`, 400);
     s.modules = b.modules.filter(m => m in MODULES);
     if (!s.modules.length) fail('至少启用一个模块');
     s.modulesCustom = true;
@@ -26590,6 +26778,7 @@ const server = http.createServer(async (req, res) => {
     if (need && !ctx.perms.has(need)) fail(`没有权限：${PERM_LABEL[need] || need}${enabledModules().includes(PERM_MOD[need]) ? '' : '（该模块未启用）'}`, 403);
     uxRouteAccess(ctx,url.pathname);
     pmRouteAccess(ctx,url.pathname);
+    workspaceProfileRouteAccess(ctx,url.pathname);
     const out = await pmContexts.run(ctx, () => r.handler(ctx));
     if((req.method==='PUT'&&url.pathname==='/api/settings')||(req.method==='POST'&&url.pathname==='/api/restore'))pmMigrateProjects();
     if (out && out[RAW]) {
