@@ -17896,5 +17896,22 @@
   "防止未来关联抢占早期计划额度": "evitar que vínculos futuros consuman la cuota del plan anterior",
   "检测到历史核销归属或数量与真实时序不一致": "Se detectó atribución o cantidad de conciliación histórica inconsistente con el orden cronológico",
   "已列入纠正清单请核对": "agregado a la lista de correcciones para verificar",
-  "单遍按真实发生时间顺序重放非目标关联与闭环采购单的入库与退货": "Reproducción cronológica de una sola pasada de vínculos no objetivo y recepciones/devoluciones de OC cerradas"
+  "单遍按真实发生时间顺序重放非目标关联与闭环采购单的入库与退货": "Reproducción cronológica de una sola pasada de vínculos no objetivo y recepciones/devoluciones de OC cerradas",
+  "的商品存在多条税价明细行且已有历史退货单": "el producto tiene múltiples líneas con impuestos y una devolución histórica existente",
+  "缺少原单行标识": "carece de referencia de línea de origen",
+  "已阻断后续退货": "se han bloqueado las devoluciones posteriores",
+  "存在小数库存余额": "tiene saldo de inventario decimal",
+  "存在小数货位库存余额": "tiene saldo de inventario decimal por ubicación",
+  "的商品": "producto",
+  "存在多条明细行且已有历史退货单": "tiene múltiples líneas y una devolución histórica existente",
+  "无法安全确认各行剩余可退额度": "no se puede verificar de forma segura la cuota restante por línea",
+  "请先人工核对原退货单": "revise manualmente el documento de devolución original primero",
+  "成本价更新受系统库存成本保护规则约束": "Las actualizaciones de costo están sujetas a las reglas de protección de costos del inventario",
+  "该采购明细行已差额结案或有待审核结案单": "Esta línea de orden de compra está cerrada por diferencia o tiene un cierre pendiente",
+  "实时校验采购单状态与转采额度": "Validar estado de OC y cuota convertida en tiempo real",
+  "非目标单据的历史关联与目标单据合并按真实过账顺序": "Combinar vínculos históricos de documentos no objetivo con documentos objetivo por orden real de contabilización",
+  "时间戳": "marca de tiempo",
+  "业务日期仅作报表不抢占额度": "la fecha comercial es solo para informes y no reserva cuota",
+  "历史单据缺少可靠的实际过账顺序": "El documento histórico carece de un orden real confiable de contabilización",
+  "已保留原核销记录不自动纠正": "se conservan los registros de conciliación originales sin corrección automática"
 }

@@ -17896,5 +17896,22 @@
   "防止未来关联抢占早期计划额度": "prevent future links from consuming earlier plan quota",
   "检测到历史核销归属或数量与真实时序不一致": "Detected historical reconciliation attribution or quantity inconsistent with chronological order",
   "已列入纠正清单请核对": "added to correction list for verification",
-  "单遍按真实发生时间顺序重放非目标关联与闭环采购单的入库与退货": "Single-pass chronological replay of non-target links and closed-PR PO receipts and returns"
+  "单遍按真实发生时间顺序重放非目标关联与闭环采购单的入库与退货": "Single-pass chronological replay of non-target links and closed-PR PO receipts and returns",
+  "的商品存在多条税价明细行且已有历史退货单": "product has multiple taxed lines and an existing historical return",
+  "缺少原单行标识": "is missing the source line reference",
+  "已阻断后续退货": "subsequent returns have been blocked",
+  "存在小数库存余额": "has fractional stock balance",
+  "存在小数货位库存余额": "has fractional bin stock balance",
+  "的商品": "product",
+  "存在多条明细行且已有历史退货单": "has multiple lines and an existing historical return",
+  "无法安全确认各行剩余可退额度": "cannot safely verify remaining returnable quota per line",
+  "请先人工核对原退货单": "please manually review the original return document first",
+  "成本价更新受系统库存成本保护规则约束": "Cost updates are governed by system inventory cost protection rules",
+  "该采购明细行已差额结案或有待审核结案单": "This purchase order line is short-closed or has a pending close document",
+  "实时校验采购单状态与转采额度": "Validate PO status and converted quota in real time",
+  "非目标单据的历史关联与目标单据合并按真实过账顺序": "Merge historical links of non-target docs with target docs and replay by actual posting order",
+  "时间戳": "timestamp",
+  "业务日期仅作报表不抢占额度": "business date is for reporting only and does not reserve quota",
+  "历史单据缺少可靠的实际过账顺序": "Historical document lacks reliable actual posting order",
+  "已保留原核销记录不自动纠正": "original reconciliation records are preserved without automatic correction"
 }

@@ -230,7 +230,20 @@ test('P1-② 多行退货缺原行(省略/null/空串)新建与过账双拦截 +
   assert.equal(afterBak.data.salesReturns.find(x => x.id === sRetLeg.id).status, '待入库');
   assert.equal(afterBak.data.purchaseReturns.find(x => x.id === pRetLeg.id).status, '待出库');
 
-  // 合法退货：明确原行（销售 0 退 1、采购 1 退 1）均 200
+  // 既有歧义待过账退货单未作废前，新建同商品退货必须保守阻断 409（Ext-P1-②）
+  assert.equal((await req('POST', '/api/orders/salesReturn', {
+    partyId: cust.id, srcId: sale.id, date: '2026-12-03',
+    items: [{ productId: p.id, qty: 1, price: 10, srcLine: '0' }],
+  }, adminToken)).status, 409);
+  assert.equal((await req('POST', '/api/orders/purchaseReturn', {
+    partyId: sup.id, srcId: po.id, date: '2026-12-03',
+    items: [{ productId: p.id, qty: 1, price: 100, srcLine: 1 }],
+  }, adminToken)).status, 409);
+
+  // 人工作废历史歧义待过账单后，明确原行的合法退货（销售 0 退 1、采购 1 退 1）恢复 200
+  assert.equal((await req('POST', `/api/orders/salesReturn/${sRetLeg.id}/cancel`, { note: '作废旧歧义单' }, adminToken)).status, 200);
+  assert.equal((await req('POST', `/api/orders/purchaseReturn/${pRetLeg.id}/cancel`, { note: '作废旧歧义单' }, adminToken)).status, 200);
+
   const sOk = await req('POST', '/api/orders/salesReturn', {
     partyId: cust.id, srcId: sale.id, date: '2026-12-03',
     items: [{ productId: p.id, qty: 1, price: 10, srcLine: '0' }],
