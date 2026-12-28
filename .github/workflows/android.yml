@@ -75,14 +75,14 @@ jobs:
         run: |
           if (-not $env:MOBILE_KS_B64 -or -not $env:MOBILE_PROPS_B64) {
             if ($env:IS_RELEASE -eq 'true') {
-              throw '正式发布构建（push tag 或 workflow_dispatch 填写 tag）缺少 ANDROID_MOBILE_KEYSTORE_B64 或 ANDROID_MOBILE_KEYSTORE_PROPS_B64，拒绝发布不完整版本。'
+              throw 'Release build requires ANDROID_MOBILE_KEYSTORE_B64 and ANDROID_MOBILE_KEYSTORE_PROPS_B64.'
             }
-            Write-Host '未配置移动版密钥 secrets（非发布试构建），跳过移动版签名打包。'
+            Write-Host 'Mobile keystore secrets not configured (non-release build); skipping mobile APK signing.'
             Add-Content -Path $env:GITHUB_OUTPUT -Value 'ready=false'
             exit 0
           }
           if ($env:IS_RELEASE -eq 'true' -and -not $env:MOBILE_FP) {
-            throw '正式发布构建必须配置 ANDROID_MOBILE_EXPECTED_SHA256 固定移动版签名指纹。'
+            throw 'Release build requires ANDROID_MOBILE_EXPECTED_SHA256 mobile signing fingerprint.'
           }
           $dir = Join-Path $env:USERPROFILE '.xerp-android-mobile'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
