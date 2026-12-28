@@ -1103,13 +1103,175 @@ function sortCatPaths(list) {
     return ap.length - bp.length;
   });
 }
-const catPaths = values => sortCatPaths([...new Set(values.filter(Boolean).flatMap(value=>{const parts=String(value).split('/');return parts.map((_,i)=>parts.slice(0,i+1).join('/')).filter(path=>path===String(value)||validCategoryPath(path));}))]);
-const cats = () => catPaths([...catBase(),...db.products.map(p=>p.category).filter(Boolean)]);
+const catPaths = values => sortCatPaths([...new Set(values.filter(Boolean).flatMap(value => {
+  const n = normalizeSlashCat(value);
+  if (n.valid) return n.parts.map((_, i) => n.parts.slice(0, i + 1).join('/'));
+  const raw = String(value), parts = raw.split('/');
+  return parts.map((_, i) => parts.slice(0, i + 1).join('/')).filter(path => path === raw || validCategoryPath(path));
+}))]);
+const CAT_STD33 = ['01、黑色金属','02、有色金属','03、建筑材料','04、木材及木制品','05、化工原料及产品','06、石油及燃料','07、橡胶及塑料制品','08、五金交电','09、紧固件','10、轴承及密封件','11、阀门管件','12、电气设备及材料','13、电线电缆','14、仪器仪表','15、自动化及控制','16、照明器具','17、劳动保护用品','18、消防安防器材','19、办公用品及耗材','20、包装材料','21、通用设备及配件','22、专用设备及配件','23、动力机械及配件','24、起重运输设备','25、泵风机压缩机','26、焊接切割器材','27、工具','28、量具刃具磨具','29、润滑油脂','30、过滤分离器材','31、环保水处理材料','32、电子元器件及IT','33、其他物资'];
+function normalizeSlashCat(raw) {
+  const rawStr = raw == null ? '' : String(raw);
+  const trimmed = rawStr.trim();
+  if (!trimmed) return { empty: true, raw: rawStr, trimmed: '', canonical: '', parts: [], valid: false };
+  const hasCtrl = /[\x00-\x1f\x7f]/.test(rawStr);
+  const rawParts = trimmed.split('/').map(x => x.trim());
+  if (!hasCtrl && rawParts.length <= 3 && rawParts.every(x => x && x.length <= 40)) {
+    return { empty: false, raw: rawStr, trimmed, canonical: rawParts.join('/'), parts: rawParts, valid: true };
+  }
+  return { empty: false, raw: rawStr, trimmed, canonical: trimmed, parts: rawParts.filter(Boolean), valid: false };
+}
+function catZhOrderNum(text) {
+  const m = /^([一二三四五六七八九十]{1,3})[、.．\s\-—_]/.exec(String(text || '').trim());
+  if (!m) return 0;
+  const d = '一二三四五六七八九', val = ch => { const i = d.indexOf(ch); return i >= 0 ? i + 1 : 0; }, t = m[1];
+  if (t === '十') return 10;
+  if (t.startsWith('十') && t.length === 2) return 10 + val(t[1]);
+  if (t.endsWith('十') && t.length === 2) return val(t[0]) * 10;
+  if (t.includes('十') && t.length === 3) { const [a, b] = t.split('十'); return val(a) * 10 + val(b); }
+  return t.length === 1 ? val(t) : 0;
+}
+function buildCatCtx(catList, prodCats) {
+  const configured = Array.isArray(catList)
+    ? catList
+    : (typeof catBase === 'function' ? (() => { try { return catBase(); } catch { return []; } })() : []);
+  const products = Array.isArray(prodCats)
+    ? prodCats
+    : (Array.isArray(catList) ? [] : (typeof db !== 'undefined' && db && Array.isArray(db.products) ? db.products.map(p => p?.category).filter(Boolean) : []));
+  const knownCanonicalPaths = new Set();
+  const configuredCanonical = new Set();
+  for (const v of configured) {
+    if (!v || typeof v !== 'string') continue;
+    const n = normalizeSlashCat(v);
+    if (n.empty) continue;
+    if (n.valid) {
+      configuredCanonical.add(n.canonical);
+      for (let i = 1; i <= n.parts.length; i++) knownCanonicalPaths.add(n.parts.slice(0, i).join('/'));
+    } else {
+      const rp = v.split('/');
+      for (let i = 1; i < rp.length; i++) {
+        const pn = normalizeSlashCat(rp.slice(0, i).join('/'));
+        if (pn.valid) knownCanonicalPaths.add(pn.canonical);
+      }
+    }
+  }
+  for (const v of products) {
+    if (!v || typeof v !== 'string') continue;
+    const n = normalizeSlashCat(v);
+    if (n.valid && n.parts.length >= 2) {
+      for (let i = 1; i <= n.parts.length; i++) knownCanonicalPaths.add(n.parts.slice(0, i).join('/'));
+    }
+  }
+  const explicitTopSet = new Set();
+  for (const p of knownCanonicalPaths) {
+    if (p.includes('/')) { const top = p.split('/')[0].trim(); if (top) explicitTopSet.add(top); }
+  }
+  for (const v of configured) {
+    if (!v || typeof v !== 'string') continue;
+    const n = normalizeSlashCat(v);
+    if (!n.valid || n.parts.length !== 1) continue;
+    const s = n.canonical;
+    if (/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(s)) continue;
+    if (/[／\\>＞]/.test(s)) {
+      const lp = s.split(/[\/／\\>＞]/).map(x => x.trim());
+      if (lp.length >= 2 && lp.length <= 3 && lp.every(x => x && x.length <= 40) && knownCanonicalPaths.has(lp.join('/'))) continue;
+    }
+    explicitTopSet.add(s);
+  }
+  const leafMap = new Map();
+  for (const p of knownCanonicalPaths) {
+    const ps = p.split('/');
+    if (ps.length < 2) continue;
+    const leaf = ps[ps.length - 1];
+    let arr = leafMap.get(leaf);
+    if (!arr) { arr = []; leafMap.set(leaf, arr); }
+    if (!arr.includes(p)) arr.push(p);
+  }
+  const allTops = [...new Set([...explicitTopSet, ...[...knownCanonicalPaths].map(p => p.split('/')[0].trim()).filter(Boolean)])];
+  return { knownCanonicalPaths, configuredCanonical, explicitTopSet, leafMap, allTops };
+}
+function resolveCategory(cat, catList, prodCats) {
+  const ctx = (catList && !Array.isArray(catList) && catList.knownCanonicalPaths) ? catList : buildCatCtx(catList, prodCats);
+  const rawStr = cat == null ? '' : String(cat);
+  const s = rawStr.trim();
+  if (!s) return { raw: rawStr, path: '', topCat: '未分类', parts: [], ambiguous: false, candidates: [], legacyMatched: false, reason: 'empty' };
+  const tryLegacySep = str => {
+    if (!/[／\\>＞]/.test(str)) return null;
+    const lp = str.split(/[\/／\\>＞]/).map(x => x.trim());
+    if (lp.length < 2 || lp.length > 3 || !lp.every(x => x && x.length <= 40)) return null;
+    const cand = lp.join('/');
+    if (ctx.knownCanonicalPaths.has(cand)) return { raw: rawStr, path: cand, topCat: lp[0], parts: lp, ambiguous: false, candidates: [], legacyMatched: true, reason: 'legacy_sep' };
+    return null;
+  };
+  if (s.includes('/')) {
+    const n = normalizeSlashCat(rawStr);
+    if (!n.valid || (/[／\\>＞]/.test(s) && !ctx.configuredCanonical.has(n.canonical))) {
+      const sepHit = tryLegacySep(s);
+      if (sepHit) return sepHit;
+    }
+    if (n.valid && n.parts.length >= 2) {
+      return { raw: rawStr, path: n.canonical, topCat: n.parts[0], parts: n.parts, ambiguous: false, candidates: [], legacyMatched: n.canonical !== s, reason: n.canonical === s ? 'canonical' : 'trimmed' };
+    }
+    if (!n.valid) {
+      const first = n.parts[0] || s;
+      return { raw: rawStr, path: s, topCat: first, parts: n.parts.length ? n.parts : [s], ambiguous: false, candidates: [], legacyMatched: false, reason: 'malformed' };
+    }
+  }
+  const sepHit = tryLegacySep(s);
+  if (sepHit) return sepHit;
+  if (ctx.explicitTopSet.has(s)) {
+    return { raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'explicit_top' };
+  }
+  const cands = ctx.leafMap.get(s) || [];
+  if (cands.length === 1) {
+    const t = cands[0], ps = t.split('/');
+    return { raw: rawStr, path: t, topCat: ps[0], parts: ps, ambiguous: false, candidates: cands, legacyMatched: true, reason: 'unique_leaf' };
+  }
+  if (cands.length > 1) {
+    return { raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: [...cands], legacyMatched: false, reason: 'ambiguous_leaf' };
+  }
+  const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(s);
+  if (cm) {
+    const codeNum = Number(cm[1]);
+    if (codeNum > 0) {
+      const matchAll = listTop => listTop.filter(t => {
+        if (t === s) return false;
+        const am = /^(\d{1,3})[、.．\s\-—_]/.exec(t);
+        if (am && Number(am[1]) === codeNum) return true;
+        return catZhOrderNum(t) === codeNum;
+      });
+      const hits = matchAll(ctx.allTops);
+      if (hits.length === 1) return { raw: rawStr, path: hits[0] + '/' + s, topCat: hits[0], parts: [hits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' };
+      if (hits.length > 1) return { raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: hits.map(h => h + '/' + s), legacyMatched: false, reason: 'ambiguous_coded' };
+      const stdHits = matchAll(CAT_STD33);
+      if (stdHits.length >= 1) return { raw: rawStr, path: stdHits[0] + '/' + s, topCat: stdHits[0], parts: [stdHits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' };
+    }
+  }
+  return { raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'literal' };
+}
+const cats = () => {
+  const ctx = buildCatCtx();
+  const base = catBase().filter(Boolean).map(v => {
+    const r = resolveCategory(v, ctx);
+    if (r.reason === 'legacy_sep') return r.path;
+    const n = normalizeSlashCat(v);
+    return n.valid ? n.canonical : String(v);
+  });
+  const prods = (typeof db !== 'undefined' && db && Array.isArray(db.products) ? db.products : [])
+    .map(p => resolveCategory(p?.category, ctx).path)
+    .filter(Boolean);
+  return catPaths([...base, ...prods]);
+};
+const catFilterOpts = () => {
+  const list = cats();
+  if (typeof db !== 'undefined' && db && Array.isArray(db.products) && db.products.some(p => !String(p?.category || '').trim()) && !list.includes('未分类')) return [...list, '未分类'];
+  return list;
+};
 function validCategoryPath(value){const parts=String(value||'').trim().split('/').map(x=>x.trim());return !/[\x00-\x1f\x7f]/.test(String(value))&&parts.length<=3&&parts.every(x=>x&&x.length<=40);}
 const catParentChoices = values => catPaths(values).filter(v=>validCategoryPath(v)&&v.split('/').length<3);
 const defaultProdUnit = () => (db && db.settings && db.settings.defaultUnit && String(db.settings.defaultUnit).trim()) || '个';
-const catMatch = (cat, v) => cat === v || String(cat || '').startsWith(v + '/');
-const topCatOf = (cat, catList) => { const s = String(cat || '').trim(); if (!s) return '未分类'; const parts = s.split('/').map(x => x.trim()).filter(Boolean); if (!parts.length) return '未分类'; const first = parts[0]; if (parts.length > 1) return first; const all = Array.isArray(catList) ? catList : (typeof cats === 'function' ? (() => { try { return cats(); } catch { return []; } })() : []); const parentHits = [...new Set(all.filter(v => String(v || '').includes('/') && String(v).split('/').slice(1).map(x => x.trim()).includes(first)).map(v => String(v).split('/')[0].trim()).filter(Boolean))]; if (parentHits.length === 1) return parentHits[0]; const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(first); if (cm) { const codeNum = Number(cm[1]); if (codeNum > 0) { const zhNum = text => { const m = /^([一二三四五六七八九十]{1,3})[、.．\s\-—_]/.exec(String(text || '').trim()); if (!m) return 0; const d = '一二三四五六七八九', val = ch => { const i = d.indexOf(ch); return i >= 0 ? i + 1 : 0; }, t = m[1]; if (t === '十') return 10; if (t.startsWith('十') && t.length === 2) return 10 + val(t[1]); if (t.endsWith('十') && t.length === 2) return val(t[0]) * 10; if (t.includes('十') && t.length === 3) { const [a, b] = t.split('十'); return val(a) * 10 + val(b); } return t.length === 1 ? val(t) : 0; }; const matchNum = listTop => listTop.find(t => { if (t === first) return false; const am = /^(\d{1,3})[、.．\s\-—_]/.exec(t); if (am && Number(am[1]) === codeNum) return true; return zhNum(t) === codeNum; }); const std33 = ['01、黑色金属','02、有色金属','03、建筑材料','04、木材及木制品','05、化工原料及产品','06、石油及燃料','07、橡胶及塑料制品','08、五金交电','09、紧固件','10、轴承及密封件','11、阀门管件','12、电气设备及材料','13、电线电缆','14、仪器仪表','15、自动化及控制','16、照明器具','17、劳动保护用品','18、消防安防器材','19、办公用品及耗材','20、包装材料','21、通用设备及配件','22、专用设备及配件','23、动力机械及配件','24、起重运输设备','25、泵风机压缩机','26、焊接切割器材','27、工具','28、量具刃具磨具','29、润滑油脂','30、过滤分离器材','31、环保水处理材料','32、电子元器件及IT','33、其他物资']; const tops = [...new Set(all.map(v => String(v || '').split('/')[0].trim()).filter(Boolean))]; const matched = matchNum(tops) || matchNum(std33); if (matched) return matched; } } return first; };
+const catMatch = (cat, v, catList) => { if (v == null || v === '') return true; const res = resolveCategory(cat, catList); const vTrim = String(v).trim(); if (vTrim === '未分类') return !res.path || res.path === '未分类'; const tn = normalizeSlashCat(v); const target = tn.valid ? tn.canonical : vTrim; if (!target) return true; if (res.path === target || res.path.startsWith(target + '/')) return true; const rn = normalizeSlashCat(cat); const rawKey = rn.valid ? rn.canonical : String(cat ?? '').trim(); return !!(rawKey && (rawKey === target || rawKey.startsWith(target + '/'))); };
+const topCatOf = (cat, catList) => { if (typeof resolveCategory === 'function') return resolveCategory(cat, catList).topCat; const s = String(cat ?? '').trim(); if (!s) return '未分类'; const isValid = v => { const ps = String(v || '').trim().split('/').map(x => x.trim()); return !/[\x00-\x1f\x7f]/.test(String(v)) && ps.length <= 3 && ps.every(x => x && x.length <= 40); }; const all = Array.isArray(catList) ? catList : (typeof cats === 'function' ? (() => { try { return cats(); } catch { return []; } })() : []); const known = new Set(); const explicitTops = new Set(); const leafMap = new Map(); for (const v of all) { if (!v || typeof v !== 'string') continue; if (isValid(v)) { const ps = v.trim().split('/').map(x => x.trim()); for (let i = 1; i <= ps.length; i++) known.add(ps.slice(0, i).join('/')); if (ps.length > 1) explicitTops.add(ps[0]); } } for (const v of all) { if (!v || typeof v !== 'string' || !isValid(v)) continue; const ps = v.trim().split('/').map(x => x.trim()); if (ps.length !== 1) continue; const t = ps[0]; if (/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(t)) continue; if (/[／\\>＞]/.test(t)) { const lp = t.split(/[\/／\\>＞]/).map(x => x.trim()); if (lp.length >= 2 && lp.length <= 3 && lp.every(x => x && x.length <= 40) && known.has(lp.join('/'))) continue; } explicitTops.add(t); } for (const p of known) { const ps = p.split('/'); if (ps.length < 2) continue; const leaf = ps[ps.length - 1]; const arr = leafMap.get(leaf) || []; if (!arr.includes(p)) arr.push(p); leafMap.set(leaf, arr); } const trySep = str => { if (!/[／\\>＞]/.test(str)) return ''; const lp = str.split(/[\/／\\>＞]/).map(x => x.trim()); if (lp.length < 2 || lp.length > 3 || !lp.every(x => x && x.length <= 40)) return ''; const c = lp.join('/'); return known.has(c) ? lp[0] : ''; }; if (s.includes('/')) { const ok = isValid(s); if (!ok && /[／\\>＞]/.test(s)) { const h = trySep(s); if (h) return h; } const ps = s.split('/').map(x => x.trim()).filter(Boolean); if (ps.length >= 1) return ps[0]; } const sh = trySep(s); if (sh) return sh; if (explicitTops.has(s)) return s; const lc = leafMap.get(s) || []; if (lc.length === 1) return lc[0].split('/')[0]; if (lc.length > 1) return s; const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(s); if (cm && Number(cm[1]) > 0) { const codeNum = Number(cm[1]); const zhNum = text => { const m = /^([一二三四五六七八九十]{1,3})[、.．\s\-—_]/.exec(String(text || '').trim()); if (!m) return 0; const d = '一二三四五六七八九', val = ch => { const i = d.indexOf(ch); return i >= 0 ? i + 1 : 0; }, t = m[1]; if (t === '十') return 10; if (t.startsWith('十') && t.length === 2) return 10 + val(t[1]); if (t.endsWith('十') && t.length === 2) return val(t[0]) * 10; if (t.includes('十') && t.length === 3) { const [a, b] = t.split('十'); return val(a) * 10 + val(b); } return t.length === 1 ? val(t) : 0; }; const matchAll = ls => ls.filter(t => { if (t === s) return false; const am = /^(\d{1,3})[、.．\s\-—_]/.exec(t); if (am && Number(am[1]) === codeNum) return true; return zhNum(t) === codeNum; }); const tops = [...new Set([...explicitTops, ...[...known].map(v => v.split('/')[0].trim()).filter(Boolean)])]; const hits = matchAll(tops); if (hits.length === 1) return hits[0]; if (hits.length > 1) return s; const std33 = ['01、黑色金属','02、有色金属','03、建筑材料','04、木材及木制品','05、化工原料及产品','06、石油及燃料','07、橡胶及塑料制品','08、五金交电','09、紧固件','10、轴承及密封件','11、阀门管件','12、电气设备及材料','13、电线电缆','14、仪器仪表','15、自动化及控制','16、照明器具','17、劳动保护用品','18、消防安防器材','19、办公用品及耗材','20、包装材料','21、通用设备及配件','22、专用设备及配件','23、动力机械及配件','24、起重运输设备','25、泵风机压缩机','26、焊接切割器材','27、工具','28、量具刃具磨具','29、润滑油脂','30、过滤分离器材','31、环保水处理材料','32、电子元器件及IT','33、其他物资']; const sh33 = matchAll(std33); if (sh33.length >= 1) return sh33[0]; } return s; };
 function openCategoryTreePicker(currentPath, onPick) {
   const canEdit = can('prod.edit');
   const overlay = document.createElement('div');
@@ -3245,7 +3407,7 @@ function pageProducts() {
   const colors = [...new Set(db.products.map(p => p.color).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh'));
   const filters = [
     ...customDefs().map(f=>({key:'cf_'+f.id,label:'全部'+f.name,options:[...new Set(db.products.map(p=>customText(p,f)).filter(Boolean))].slice(0,200),test:(p,v)=>customText(p,f)===v})),
-    {key:'cat', label:'全部分类', options:cats(), test:(p, v) => catMatch(p.category, v)},
+    {key:'cat', label:'全部分类', options:(typeof catFilterOpts === 'function' ? catFilterOpts() : cats()), test:(p, v) => catMatch(p.category, v)},
     ...(brands.length ? [{key:'brand', label:'全部品牌', options:brands, test:(p, v) => p.brand === v}] : []),
     ...(colors.length ? [{key:'color', label:'全部颜色', options:colors, test:(p, v) => p.color === v}] : []),
     {key:'stock', label:'库存状态', options:['正常', '预警', '缺货'], test:(p, v) => v === '预警' ? p.stock < p.safety : stockStatus(p)[0] === v},
@@ -3259,20 +3421,31 @@ function pageProducts() {
   const avgMarginText = pricedProds.length
     ? (sum(pricedProds, p => (p.price - salesUnitCost(p.cost)) / p.price) / pricedProds.length * 100).toFixed(1) + '%'
     : '-';
+  const catCtx = typeof buildCatCtx === 'function' ? buildCatCtx() : null;
+  const ambMap = new Map();
+  if (typeof resolveCategory === 'function') {
+    for (const p of db.products) {
+      const ci = resolveCategory(p.category, catCtx);
+      if (ci.ambiguous) ambMap.set(ci.path, ci.candidates);
+    }
+  }
+  const ambBanner = ambMap.size
+    ? `<div style="margin:0 20px 10px;padding:8px 12px;border-radius:8px;background:#fff7e6;border:1px solid #ffd591;color:#ad6800;font-size:12px">存在多候选同名分类未自动归并，请人工核对：${[...ambMap.entries()].map(([k, cs]) => `<b>${esc(k)}</b>（候选：${esc(cs.join(' / '))}）`).join('；')}</div>`
+    : '';
   $('#view').innerHTML = pageHead('商品管理', '维护商品档案、规格与安全库存') + `
   <div class="grid g4 mb">
     ${kpi('商品总数', db.products.length, 'box', 'primary')}
-    ${kpi('商品分类', new Set(db.products.map(p => p.category)).size, 'dashboard', 'purple')}
+    ${kpi('商品分类', new Set(db.products.map(p => (typeof resolveCategory === 'function' ? resolveCategory(p.category, catCtx).path : p.category) || '未分类')).size, 'dashboard', 'purple')}
     ${co && sp ? kpi('平均毛利率', avgMarginText, 'coin', 'green') : kpi('缺货商品', db.products.filter(p => p.stock <= 0).length, 'coin', 'orange')}
     ${kpi('库存预警', lowStock().length, 'alert', 'red')}
   </div>
-  <div class="card">${toolbar('products', {placeholder:'搜索编码 / 名称 / 品牌 / 规格', filters, buttons:btns})}<div id="list-products"></div></div>`;
+  <div class="card">${toolbar('products', {placeholder:'搜索编码 / 名称 / 品牌 / 规格', filters, buttons:btns})}${ambBanner}<div id="list-products"></div></div>`;
   mountList('products', {rows:() => db.products, search:p => p.sku + (p.barcode || '') + p.name + (p.color || '') + (p.brand || '') + (p.spec || '') + p.category + (p.defaultBin || '') + Object.values(p.whBins || {}).join(' ') + (p.regNo || '') + (p.regHolder || '') + (p.manufacturer || '') + customDefs().map(f => customText(p,f)).join(' '), filters, columns:[
     {t:'商品编码', r:p => `<span class="sub-t">${esc(p.sku)}</span>${p.barcode ? `<div class="sub-t">${ic('barcode')} ${esc(p.barcode)}</div>` : ''}`, s:p => p.sku},
     {t:'商品名称', r:p => { const b = prodBin(p, META.defaultWh); return `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${p.archived ? ' <span class="badge gray">已停用</span>' : ''}${p.isBundle ? ' <span class="badge orange plain" title="固定套餐：销售发货自动展开扣减 BOM 子商品库存">套餐</span>' : ''}${b ? ` <span class="badge gray plain" title="存放货位">${esc(b)}</span>` : ''}${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}${can('bom') && (p.bom || []).length ? ` <a class="badge purple plain" data-act="bomOpen" data-id="${p.id}" title="BOM 物料清单">BOM ${p.bom.length}</a>` : ''}${p.spec || p.color ? `<div class="sub-t">${[p.spec, p.color].filter(Boolean).map(esc).join(' · ')}</div>` : ''}</div></div>`; }, s:p => p.name},
     ...(colors.length ? [{t:'颜色', r:p => p.color ? badge(p.color, 'purple plain') : '<span class="sub-t">-</span>', s:p => p.color || ''}] : []),
     {t:'品牌', r:p => p.brand ? badge(p.brand, 'blue plain') : '<span class="sub-t">-</span>', s:p => p.brand || ''},
-    {t:'分类', r:p => badge(p.category, 'primary plain')},
+    {t:'分类', r:p => { const ci = typeof resolveCategory === 'function' ? resolveCategory(p.category, catCtx) : { ambiguous: false, candidates: [] }; return badge(p.category || '未分类', 'primary plain') + (ci.ambiguous ? ` <span class="badge orange plain" title="存在多候选同名分类，请人工核对：${esc(ci.candidates.join(' / '))}">需核对</span>` : ''); }},
     {t:'货位', defaultHidden:true, r:p => { const b = prodBin(p, META.defaultWh); return b ? badge(b, 'gray plain') : '<span class="sub-t">-</span>'; }, s:p => prodBin(p, META.defaultWh)},
     {t:'单位', r:p => esc(p.unit) + ((p.units || []).length ? `<div class="sub-t">${p.units.map(u => '1' + esc(u.name) + '=' + u.rate + esc(p.unit)).join(' ')}</div>` : '')},
     ...(co ? [{t:'供应商单价', cls:'num', r:p => p.supplierPrice > 0 ? moneyPrice(p.supplierPrice) : '<span class="sub-t">-</span>', s:p => p.supplierPrice || 0}] : []),
@@ -3307,7 +3480,7 @@ function prodViewModal(id) {
       <div><span class="sub-t">条码：</span><b>${esc(p.barcode || '-')}</b></div>
       <div><span class="sub-t">规格型号：</span><b>${esc(p.spec || '-')}</b></div>
       <div><span class="sub-t">颜色 / 品牌：</span><b>${esc([p.color, p.brand].filter(Boolean).join(' / ') || '-')}</b></div>
-      <div><span class="sub-t">商品分类：</span><b>${esc(p.category || '未分类')}</b> <span class="sub-t">（大类：${esc(topCatOf(p.category))}）</span></div>
+      <div><span class="sub-t">商品分类：</span><b>${esc(p.category || '未分类')}</b> <span class="sub-t">（大类：${esc(topCatOf(p.category))}）</span>${(() => { const ci = typeof resolveCategory === 'function' ? resolveCategory(p.category) : { ambiguous: false, candidates: [] }; return ci.ambiguous ? `<div style="margin-top:4px;font-size:12px;color:#ad6800">存在多候选同名分类未自动归并，请人工核对：${esc(ci.candidates.join(' / '))}</div>` : ''; })()}</div>
       <div><span class="sub-t">计量单位：</span><b>${esc(p.unit || '-')}</b>${(p.units || []).length ? ` <span class="sub-t">（${p.units.map(u => `1${esc(u.name)}=${u.rate}${esc(p.unit)}`).join('，')}）</span>` : ''}</div>
       ${sp ? `<div><span class="sub-t">销售价：</span><b style="color:var(--primary)">${moneyPrice(p.price, sc)}</b></div>` : ''}
       <div><span class="sub-t">当前总库存：</span><b>${num(p.stock || 0)} ${esc(p.unit || '')}</b>${p.safety ? ` <span class="sub-t">（安全库存 ${num(p.safety)}）</span>` : ''}</div>
@@ -3955,7 +4128,7 @@ function pageInventory() {
   if (ui.invTab === 'stock') {
     const W = multiWh() && ui.invWh && byId(db.warehouses, ui.invWh) ? ui.invWh : '';
     const q = p => whQty(p, W), st = p => stockStatus({...p, stock:q(p)});
-    const filters = [{key:'cat', label:'全部分类', options:cats(), test:(p, v) => catMatch(p.category, v)}, {key:'st', label:'库存状态', options:['正常', '预警', '缺货'], test:(p, v) => st(p)[0] === v}];
+    const filters = [{key:'cat', label:'全部分类', options:(typeof catFilterOpts === 'function' ? catFilterOpts() : cats()), test:(p, v) => catMatch(p.category, v)}, {key:'st', label:'库存状态', options:['正常', '预警', '缺货'], test:(p, v) => st(p)[0] === v}];
     const btns = (multiWh() ? `<select class="select" id="invWh">${whOpts(W, true)}</select>` : '')
       + (isAdmin() ? `<button class="btn" data-act="whManage">${ic('warehouse')}仓库管理</button>` : '')
       + (can('prod.edit') ? `<button class="btn" data-act="importOpen">${ic('upload')}导入商品 / 期初</button>` : '')
@@ -4712,7 +4885,7 @@ function productPicker({wh, have = [], onPick, newName}) {
   const pr = db.products.some(p => p.price != null);
   const qOf = p => wh ? whQty(p, wh) : p.stock;
   const available=db.products.filter(p=>!p.archived);
-  const catList = catPaths(available.map(p => p.category || '未分类')).sort((a, b) => a.localeCompare(b, 'zh'));
+  const catList = catPaths(available.map(p => resolveCategory(p.category).path || '未分类')).sort((a, b) => a.localeCompare(b, 'zh'));
   let cat = '', kw = '';
   const hay = p => [p.sku, p.barcode, p.name, p.color, p.brand, p.spec, p.category, ...(p.units || []).map(u => u.barcode)].filter(Boolean).join(' ').toLowerCase();
   const rows = () => { const ks = kw.toLowerCase().split(/\s+/).filter(Boolean); return db.products.filter(p => !p.archived && (!cat || catMatch(p.category || '未分类',cat)) && ks.every(k => hay(p).includes(k))); };
@@ -4732,7 +4905,7 @@ function productPicker({wh, have = [], onPick, newName}) {
   const drawCats = () => {
     const counts=new Map();
     for(const p of available){
-      const parts=(p.category||'未分类').split('/');
+      const parts=(resolveCategory(p.category).path||'未分类').split('/');
       for(let j=1;j<=parts.length;j++){const key=parts.slice(0,j).join('/');counts.set(key,(counts.get(key)||0)+1);}
     }
     const n=c=>counts.get(c)||0;
@@ -6459,9 +6632,11 @@ function rollupSummaryByTopCat(rows) {
   const r4 = n => Math.round((+n || 0) * 10000) / 10000;
   const map = new Map();
   for (const r of (rows || [])) {
-    const cat = topCatOf(r.p?.category);
-    const g = map.get(cat) || { cat, count: 0, units: new Set(), beginQ: 0, beginA: 0, inQ: 0, inA: 0, outQ: 0, outA: 0, endQ: 0, endA: 0 };
+    const info = typeof resolveCategory === 'function' ? resolveCategory(r.p?.category) : { topCat: topCatOf(r.p?.category), ambiguous: false, candidates: [] };
+    const cat = info.topCat || '未分类';
+    const g = map.get(cat) || { cat, count: 0, units: new Set(), beginQ: 0, beginA: 0, inQ: 0, inA: 0, outQ: 0, outA: 0, endQ: 0, endA: 0, ambiguous: false, candidates: new Set() };
     g.count += 1;
+    if (info.ambiguous) { g.ambiguous = true; for (const c of (info.candidates || [])) g.candidates.add(c); }
     if (r.p?.unit) g.units.add(r.p.unit);
     g.beginQ += +r.beginQ || 0; g.beginA += +r.beginA || 0;
     g.inQ += +r.inQ || 0; g.inA += +r.inA || 0;
@@ -6473,6 +6648,7 @@ function rollupSummaryByTopCat(rows) {
     const mixedUnits = g.units.size > 1;
     return {
       cat: g.cat, count: g.count, mixedUnits, units: [...g.units],
+      ambiguous: g.ambiguous, candidates: [...g.candidates],
       beginQ: mixedUnits ? null : r4(g.beginQ), beginA: r2(g.beginA),
       inQ: mixedUnits ? null : r4(g.inQ), inA: r2(g.inA),
       outQ: mixedUnits ? null : r4(g.outQ), outA: r2(g.outA),
@@ -6711,7 +6887,7 @@ async function exportYear12MaterialSummary(year = (ui.ssFrom || today()).slice(0
     const mo = !!data.canCost;
     const cols = [
       ['物料编码', r => r.sku || ''], ['物料描述', r => r.name || ''], ['规格型号', r => r.spec || ''],
-      ['完整分类', r => r.category || '未分类'], ['单位', r => r.unit || ''],
+      ['大类', r => r.topCategory || topCatOf(r.category)], ['完整分类', r => r.category || '未分类'], ['单位', r => r.unit || ''],
       ['年初库存', r => r.yearBeginQ], ...(mo ? [['年初金额', r => r.yearBeginA ?? '']] : []),
       ['期初结存', r => r.beginQ], ...(mo ? [['期初金额', r => r.beginA ?? '']] : []),
       ['本期收入', r => r.inQ], ...(mo ? [['本期收入金额', r => r.inA ?? '']] : []),
@@ -6779,7 +6955,7 @@ function pageSummary() {
   ui.ssRows = buildMaterialDetailSummary(ui.ssFrom, ui.ssTo, ui.ssWh || '', ui.ssWh ? 'all' : ui.ssWhKind);
   const curYear = (ui.ssFrom || today()).slice(0, 4);
   const curMonth = (ui.ssFrom || '').slice(0, 7);
-  const filters = [{key:'cat', label:'全部分类', options:cats(), test:(r, v) => catMatch(r.p.category, v)},
+  const filters = [{key:'cat', label:'全部分类', options:(typeof catFilterOpts === 'function' ? catFilterOpts() : cats()), test:(r, v) => catMatch(r.p.category, v)},
     {key:'act', label:'全部商品', options:[['1', '只看有收发的'], ['2', '只看有结存的']], test:(r, v) => v === '1' ? r.inQ || r.outQ : r.endQ !== 0},
     {key:'ck', label:'全部盘点状态', options:['账实一致', '盘盈', '盘亏', '分仓有差异（盈亏互抵）', '部分盘点（未全覆盖）', '部分盘点（分仓盈亏互抵）', '部分盘点（盘盈）', '部分盘点（盘亏）', '未盘点'], test:(r, v) => r.checkStatus === v}];
   const btns = `<label class="chk" style="margin-right:4px"><input type="checkbox" id="ssByTopCat" ${ui.ssByTopCat ? 'checked' : ''}>按大类归集</label>`
@@ -6826,9 +7002,11 @@ function pageSummary() {
       `<div class="todo" style="cursor:default"><div><small>${l}（${data.length} 个商品）</small><b>${num(T(q))}</b>${mo ? `<small>${money(T(a))}</small>` : ''}</div></div>`).join('')}</div>`;
     const box = $('#ssCatRollup');
     if (box) {
-      if (!ui.ssByTopCat) { box.innerHTML = ''; return; }
       const gs = rollupSummaryByTopCat(data);
-      box.innerHTML = `<div class="card" style="padding:12px"><div style="font-weight:600;margin-bottom:8px">按大类归集汇总（共 ${gs.length} 个大类，合计与明细严格对平）</div><div class="table-wrap"><table class="tbl compact"><thead><tr><th>大类</th><th class="num">商品数</th><th class="num">期初结存</th><th class="num">本期入库</th><th class="num">本期出库</th><th class="num">期末结存</th></tr></thead><tbody>${gs.map(g => `<tr><td><b>${esc(g.cat)}</b></td><td class="num">${g.count}</td><td class="num">${cell(g.beginQ, g.beginA)}</td><td class="num">${cell(g.inQ, g.inA)}</td><td class="num">${cell(g.outQ, g.outA)}</td><td class="num"><b>${cell(g.endQ, g.endA)}</b></td></tr>`).join('')}</tbody></table></div></div>`;
+      const ambGs = gs.filter(g => g.ambiguous);
+      const ambHtml = ambGs.length ? `<div style="margin-bottom:8px;padding:8px 12px;border-radius:8px;background:#fff7e6;border:1px solid #ffd591;color:#ad6800;font-size:12px">存在多候选同名分类未自动归并，请人工核对：${ambGs.map(g => `<b>${esc(g.cat)}</b>（候选：${esc(g.candidates.join(' / '))}）`).join('；')}</div>` : '';
+      if (!ui.ssByTopCat) { box.innerHTML = ambHtml; return; }
+      box.innerHTML = `${ambHtml}<div class="card" style="padding:12px"><div style="font-weight:600;margin-bottom:8px">按大类归集汇总（共 ${gs.length} 个大类，合计与明细严格对平）</div><div class="table-wrap"><table class="tbl compact"><thead><tr><th>大类</th><th class="num">商品数</th><th class="num">期初结存</th><th class="num">本期入库</th><th class="num">本期出库</th><th class="num">期末结存</th></tr></thead><tbody>${gs.map(g => `<tr><td><b>${esc(g.cat)}</b>${g.ambiguous ? ` <span class="badge orange plain" title="存在多候选同名分类，请人工核对：${esc(g.candidates.join(' / '))}">需核对</span>` : ''}</td><td class="num">${g.count}</td><td class="num">${cell(g.beginQ, g.beginA)}</td><td class="num">${cell(g.inQ, g.inA)}</td><td class="num">${cell(g.outQ, g.outA)}</td><td class="num"><b>${cell(g.endQ, g.endA)}</b></td></tr>`).join('')}</tbody></table></div></div>`;
     }
   }, exp:{name:`收发存汇总_${ui.ssFrom}_${ui.ssTo}`, cols:[['商品编码', r => r.p.sku], ['商品名称', r => r.p.name], ['颜色', r => r.p.color || ''], ['规格型号', r => r.p.spec], ['大类', r => topCatOf(r.p.category)], ['完整分类', r => r.p.category], ['单位', r => r.p.unit],
     ['期初数量', r => r.beginQ], ...(mo ? [['期初金额', r => r.beginA.toFixed(2)]] : []), ['入库数量', r => r.inQ], ...(mo ? [['入库金额', r => r.inA.toFixed(2)]] : []),
@@ -6852,10 +7030,11 @@ function buildSsPrintBody(rows, { from = ui.ssFrom, to = ui.ssTo, wh = ui.ssWh |
   let catBlock = '';
   if (byTopCat) {
     const gs = rollupSummaryByTopCat(list);
+    const hasAmb = gs.some(g => g.ambiguous);
     const catBody = gs.length
-      ? gs.map((g, idx) => `<tr><td class="c">${idx + 1}</td><td><b>${esc(g.cat)}</b></td><td class="r">${g.count}</td>${c(g.beginQ, g.beginA)}${c(g.inQ, g.inA)}${c(g.outQ, g.outA)}${c(g.endQ, g.endA)}</tr>`).join('')
+      ? gs.map((g, idx) => `<tr><td class="c">${idx + 1}</td><td><b>${esc(g.cat)}</b>${g.ambiguous ? '（需核对）' : ''}</td><td class="r">${g.count}</td>${c(g.beginQ, g.beginA)}${c(g.inQ, g.inA)}${c(g.outQ, g.outA)}${c(g.endQ, g.endA)}</tr>`).join('')
       : `<tr><td colspan="${3 + (mo ? 8 : 4)}" class="c">暂无数据</td></tr>`;
-    catBlock = `<h3 style="margin:8px 0 4px;font-size:13px">按大类归集汇总（共 ${gs.length} 个大类${mixedAll ? (mo ? '；含不同单位的大类数量以「—」表示，金额严格加总' : '；含不同单位的大类数量以「—」表示') : ''}）</h3>
+    catBlock = `<h3 style="margin:8px 0 4px;font-size:13px">按大类归集汇总（共 ${gs.length} 个大类${mixedAll ? (mo ? '；含不同单位的大类数量以「—」表示，金额严格加总' : '；含不同单位的大类数量以「—」表示') : ''}${hasAmb ? '；含多候选同名分类未自动归并，请人工核对' : ''}）</h3>
     <table class="ss-cat-print"><thead><tr><th rowspan="${mo ? 2 : 1}" style="width:34px">序号</th><th rowspan="${mo ? 2 : 1}">大类</th><th rowspan="${mo ? 2 : 1}" style="width:58px">商品数</th>${h('期初结存')}${h('本期入库')}${h('本期出库')}${h('期末结存')}</tr>
     ${mo ? `<tr>${'<th>数量</th><th>金额</th>'.repeat(4)}</tr>` : ''}</thead>
     <tbody>${catBody}
@@ -6947,7 +7126,7 @@ function pageAging() {
   const o = ui.age || (ui.age = {stale:90}), mo = canMoney(), rows = agingRows(o.stale);
   ui.ageRows = rows;
   const st = rows.filter(r => r.stale);
-  const filters = [{key:'st', label:'全部有库存商品', options:[['1', `只看呆滞（${o.stale} 天未出库）`]], test:r => r.stale}, {key:'cat', label:'全部分类', options:cats(), test:(r, v) => catMatch(r.p.category, v)}];
+  const filters = [{key:'st', label:'全部有库存商品', options:[['1', `只看呆滞（${o.stale} 天未出库）`]], test:r => r.stale}, {key:'cat', label:'全部分类', options:(typeof catFilterOpts === 'function' ? catFilterOpts() : cats()), test:(r, v) => catMatch(r.p.category, v)}];
   $('#invCard').innerHTML = `<div class="toolbar" style="padding-bottom:0"><div class="tb-left"><span>超过</span><input type="number" class="select" id="agStale" value="${o.stale}" min="7" max="1000" style="width:76px"><span>天没有出库算呆滞</span></div></div>
     <div class="grid g4" style="gap:12px;padding:12px 20px 0">
       <div class="todo" style="cursor:default"><div><small>有库存商品</small><b>${rows.length}</b>${mo ? `<small>${money(sum(rows, r => r.amount))}</small>` : ''}</div></div>
@@ -9520,7 +9699,7 @@ function nlRename(k, i) {
   if (!to) return toast('请填写' + c.what + '名称', 'error'), el.focus();
   if (to === from) return toast('名称没有变化，直接在输入框里改好再点「改名」', 'info'), el.focus();
   if(c.parent){
-    const bad=[to,...c.list().filter(v=>catMatch(v,from)).map(v=>to+v.slice(from.length))].find(v=>!validCategoryPath(v));
+    const bad=[to,...c.list().filter(v=>v===from||v.startsWith(from+'/')).map(v=>to+v.slice(from.length))].find(v=>!validCategoryPath(v));
     if(bad!==undefined)return toast('分类「'+JSON.stringify(bad)+'」：分类最多三级，每级 1～40 字，不能有空层级或控制字符','error');
     if(to.startsWith(from+'/'))return toast('分类「'+JSON.stringify(to)+'」：不能把分类移动到自身或自己的子分类下面','error');
   }
@@ -24737,7 +24916,7 @@ function uxCheckNew(){
  const _bins=(typeof db!=='undefined'&&db&&db.warehouseBins)||[];
  const rooms=[...new Set(_bins.map(b=>b.room).filter(Boolean))];
  const shelves=[...new Set(_bins.map(b=>b.shelf).filter(Boolean))];
- formModal({title:'新建盘点任务',okText:'创建任务',fields:[{n:'wh',l:'盘点仓库',type:'select',opts:whs().map(w=>[w.id,w.name])},{n:'category',l:'分类（选择商品后以商品为准）',type:'select',opts:[['','全部分类'],...cats().map(c=>[c,c])]},{n:'byBin',l:'盘点维度（仓库开启货位级数量后可用）',type:'select',opts:[['','按商品汇总盘点'],['yes','按货位分项盘点']]},...(rooms.length?[{n:'binRoom',l:'按区域盘点（选填）',type:'select',opts:[['','全部区域'],...rooms.map(r=>[r,r])]}]:[]),...(shelves.length?[{n:'binShelf',l:'按货架盘点（选填）',type:'select',opts:[['','全部货架'],...shelves.map(s=>[s,s])]}]:[]),{n:'blind',l:'录入方式',type:'select',opts:[['','显示账面数'],['yes','盲盘：录入者不显示账面及差异']]},{n:'reviewRequired',l:'复盘要求',type:'select',opts:[['','普通审核'],['yes','每项须由另一人复盘确认']]},{n:'remark',l:'备注',span:1}],onSubmit:async v=>{
+ formModal({title:'新建盘点任务',okText:'创建任务',fields:[{n:'wh',l:'盘点仓库',type:'select',opts:whs().map(w=>[w.id,w.name])},{n:'category',l:'分类（选择商品后以商品为准）',type:'select',opts:[['','全部分类'],...(typeof catFilterOpts === 'function' ? catFilterOpts() : cats()).map(c=>[c,c])]},{n:'byBin',l:'盘点维度（仓库开启货位级数量后可用）',type:'select',opts:[['','按商品汇总盘点'],['yes','按货位分项盘点']]},...(rooms.length?[{n:'binRoom',l:'按区域盘点（选填）',type:'select',opts:[['','全部区域'],...rooms.map(r=>[r,r])]}]:[]),...(shelves.length?[{n:'binShelf',l:'按货架盘点（选填）',type:'select',opts:[['','全部货架'],...shelves.map(s=>[s,s])]}]:[]),{n:'blind',l:'录入方式',type:'select',opts:[['','显示账面数'],['yes','盲盘：录入者不显示账面及差异']]},{n:'reviewRequired',l:'复盘要求',type:'select',opts:[['','普通审核'],['yes','每项须由另一人复盘确认']]},{n:'remark',l:'备注',span:1}],onSubmit:async v=>{
  const assigns=Object.fromEntries([...$$('[data-ux-assignee]')].filter(x=>x.value).map(x=>[x.dataset.uxAssignee,x.value]));const r=await api('POST','/api/checkdocs',{...v,productIds:selected,assignments:assigns,byBin:v.byBin==='yes',blind:!!v.blind,reviewRequired:!!v.reviewRequired});await reload();ui.invTab='check';render();checkOpen(r.id);
  }});const wrap=document.createElement('div');wrap.className='field span2';wrap.innerHTML='<button class="btn" type="button" id="uxCheckPick">选择指定 SKU（不选则按分类）</button><div id="uxCheckSelected"></div>';$('#mform').append(wrap);
  let users=[];if(isAdmin())api('GET','/api/users').then(us=>{users=us.filter(u=>u.role==='admin'||u.perms?.includes('inv.check'));}).catch(e=>toast(e.message,'error'));

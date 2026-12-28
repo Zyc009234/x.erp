@@ -5030,7 +5030,8 @@ function applyCounts(o, lines) {
   }
 }
 function createCheck(ctx) {
-  const b = ctx.body, cat = categoryName(b.category??'',true), empty = !!b.empty;
+  const b = ctx.body, rawCatInput = String(b.category ?? '').trim();
+  const cat = rawCatInput === '未分类' ? '未分类' : categoryName(b.category??'',true), empty = !!b.empty;
   const wh = activeWh(b.wh);
   assertWhAllowed(ctx, wh, '盘点单');
   const checkStoreId = resolveDocStoreId(ctx, wh);
@@ -5056,7 +5057,10 @@ function createCheck(ctx) {
   };
   let ps = empty ? [] : list('products').filter(p=>!p.archived);
   if (!empty) {
-    if (cat) ps = ps.filter(p => categoryMatch(p.category,cat));
+    if (cat) {
+      const catCtx = buildServerCategoryContext(getMeta('settings', {}).categories || [], list('products').map(p => p.category));
+      ps = ps.filter(p => serverCategoryMatch(p.category, cat, catCtx));
+    }
     if (hasBinFilter) {
       ps = ps.filter(p => {
         if (binMatchesFilter(productBinInWh(p, wh))) return true;
@@ -13855,19 +13859,148 @@ function resolvePrefixMajorCat(leafName, existingTops, allowStandardSeed = true)
   }
   return null;
 }
-function resolveServerTopCat(cat, allCatPaths = []) {
-  const s = String(cat || '').trim();
-  if (!s) return '未分类';
-  const parts = s.split('/').map(x => x.trim()).filter(Boolean);
-  if (!parts.length) return '未分类';
-  const first = parts[0];
-  if (parts.length > 1) return first;
-  const parentHits = [...new Set(allCatPaths.filter(v => String(v || '').includes('/') && String(v).split('/').slice(1).map(x => x.trim()).includes(first)).map(v => String(v).split('/')[0].trim()).filter(Boolean))];
-  if (parentHits.length === 1) return parentHits[0];
-  const tops = [...new Set(allCatPaths.map(v => String(v || '').split('/')[0].trim()).filter(Boolean))];
-  const stdHit = resolvePrefixMajorCat(first, tops, true);
-  if (stdHit) return stdHit.top;
-  return first;
+function normalizeSlashCatServer(raw) {
+  const rawStr = raw == null ? '' : String(raw);
+  const trimmed = rawStr.trim();
+  if (!trimmed) return { empty: true, raw: rawStr, trimmed: '', canonical: '', parts: [], valid: false };
+  const hasCtrl = /[\x00-\x1f\x7f]/.test(rawStr);
+  const rawParts = trimmed.split('/').map(x => x.trim());
+  if (!hasCtrl && rawParts.length <= 3 && rawParts.every(x => x && x.length <= 40)) {
+    return { empty: false, raw: rawStr, trimmed, canonical: rawParts.join('/'), parts: rawParts, valid: true };
+  }
+  return { empty: false, raw: rawStr, trimmed, canonical: trimmed, parts: rawParts.filter(Boolean), valid: false };
+}
+function buildServerCategoryContext(configuredCats = [], productCats = []) {
+  const configured = Array.isArray(configuredCats) ? configuredCats : [];
+  const products = Array.isArray(productCats) ? productCats : [];
+  const knownCanonicalPaths = new Set();
+  const configuredCanonical = new Set();
+  for (const v of configured) {
+    if (!v || typeof v !== 'string') continue;
+    const n = normalizeSlashCatServer(v);
+    if (n.empty) continue;
+    if (n.valid) {
+      configuredCanonical.add(n.canonical);
+      for (let i = 1; i <= n.parts.length; i++) knownCanonicalPaths.add(n.parts.slice(0, i).join('/'));
+    } else {
+      const rp = v.split('/');
+      for (let i = 1; i < rp.length; i++) {
+        const pn = normalizeSlashCatServer(rp.slice(0, i).join('/'));
+        if (pn.valid) knownCanonicalPaths.add(pn.canonical);
+      }
+    }
+  }
+  for (const v of products) {
+    if (!v || typeof v !== 'string') continue;
+    const n = normalizeSlashCatServer(v);
+    if (n.valid && n.parts.length >= 2) {
+      for (let i = 1; i <= n.parts.length; i++) knownCanonicalPaths.add(n.parts.slice(0, i).join('/'));
+    }
+  }
+  const explicitTopSet = new Set();
+  for (const p of knownCanonicalPaths) {
+    if (p.includes('/')) { const top = p.split('/')[0].trim(); if (top) explicitTopSet.add(top); }
+  }
+  for (const v of configured) {
+    if (!v || typeof v !== 'string') continue;
+    const n = normalizeSlashCatServer(v);
+    if (!n.valid || n.parts.length !== 1) continue;
+    const s = n.canonical;
+    if (/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(s)) continue;
+    if (/[／\\>＞]/.test(s)) {
+      const lp = s.split(/[\/／\\>＞]/).map(x => x.trim());
+      if (lp.length >= 2 && lp.length <= 3 && lp.every(x => x && x.length <= 40) && knownCanonicalPaths.has(lp.join('/'))) continue;
+    }
+    explicitTopSet.add(s);
+  }
+  const leafMap = new Map();
+  for (const p of knownCanonicalPaths) {
+    const ps = p.split('/');
+    if (ps.length < 2) continue;
+    const leaf = ps[ps.length - 1];
+    let arr = leafMap.get(leaf);
+    if (!arr) { arr = []; leafMap.set(leaf, arr); }
+    if (!arr.includes(p)) arr.push(p);
+  }
+  const allTops = [...new Set([...explicitTopSet, ...[...knownCanonicalPaths].map(p => p.split('/')[0].trim()).filter(Boolean)])];
+  return { knownCanonicalPaths, configuredCanonical, explicitTopSet, leafMap, allTops };
+}
+function resolveServerCategory(cat, ctxOrList = [], productCats) {
+  const ctx = (ctxOrList && !Array.isArray(ctxOrList) && ctxOrList.knownCanonicalPaths)
+    ? ctxOrList
+    : buildServerCategoryContext(Array.isArray(ctxOrList) ? ctxOrList : [], Array.isArray(productCats) ? productCats : []);
+  const rawStr = cat == null ? '' : String(cat);
+  const s = rawStr.trim();
+  if (!s) return { raw: rawStr, path: '', topCat: '未分类', parts: [], ambiguous: false, candidates: [], legacyMatched: false, reason: 'empty' };
+  const tryLegacySep = str => {
+    if (!/[／\\>＞]/.test(str)) return null;
+    const lp = str.split(/[\/／\\>＞]/).map(x => x.trim());
+    if (lp.length < 2 || lp.length > 3 || !lp.every(x => x && x.length <= 40)) return null;
+    const cand = lp.join('/');
+    if (ctx.knownCanonicalPaths.has(cand)) return { raw: rawStr, path: cand, topCat: lp[0], parts: lp, ambiguous: false, candidates: [], legacyMatched: true, reason: 'legacy_sep' };
+    return null;
+  };
+  if (s.includes('/')) {
+    const n = normalizeSlashCatServer(rawStr);
+    if (!n.valid || (/[／\\>＞]/.test(s) && !ctx.configuredCanonical.has(n.canonical))) {
+      const sepHit = tryLegacySep(s);
+      if (sepHit) return sepHit;
+    }
+    if (n.valid && n.parts.length >= 2) {
+      return { raw: rawStr, path: n.canonical, topCat: n.parts[0], parts: n.parts, ambiguous: false, candidates: [], legacyMatched: n.canonical !== s, reason: n.canonical === s ? 'canonical' : 'trimmed' };
+    }
+    if (!n.valid) {
+      const first = n.parts[0] || s;
+      return { raw: rawStr, path: s, topCat: first, parts: n.parts.length ? n.parts : [s], ambiguous: false, candidates: [], legacyMatched: false, reason: 'malformed' };
+    }
+  }
+  const sepHit = tryLegacySep(s);
+  if (sepHit) return sepHit;
+  if (ctx.explicitTopSet.has(s)) {
+    return { raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'explicit_top' };
+  }
+  const cands = ctx.leafMap.get(s) || [];
+  if (cands.length === 1) {
+    const t = cands[0], ps = t.split('/');
+    return { raw: rawStr, path: t, topCat: ps[0], parts: ps, ambiguous: false, candidates: cands, legacyMatched: true, reason: 'unique_leaf' };
+  }
+  if (cands.length > 1) {
+    return { raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: [...cands], legacyMatched: false, reason: 'ambiguous_leaf' };
+  }
+  const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(s);
+  if (cm) {
+    const codeNum = Number(cm[1]);
+    if (codeNum > 0) {
+      const matchAll = listTop => listTop.filter(t => {
+        if (t === s) return false;
+        const am = /^(\d{1,3})[、.．\s\-—_]/.exec(t);
+        if (am && Number(am[1]) === codeNum) return true;
+        return zhCatOrderNum(t) === codeNum;
+      });
+      const hits = matchAll(ctx.allTops);
+      if (hits.length === 1) return { raw: rawStr, path: hits[0] + '/' + s, topCat: hits[0], parts: [hits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' };
+      if (hits.length > 1) return { raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: hits.map(h => h + '/' + s), legacyMatched: false, reason: 'ambiguous_coded' };
+      const stdHits = matchAll(STANDARD_33_CATS);
+      if (stdHits.length >= 1) return { raw: rawStr, path: stdHits[0] + '/' + s, topCat: stdHits[0], parts: [stdHits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' };
+    }
+  }
+  return { raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'literal' };
+}
+function serverCategoryMatch(cat, filterVal, ctxOrList = [], productCats) {
+  if (filterVal == null || filterVal === '') return true;
+  const res = resolveServerCategory(cat, ctxOrList, productCats);
+  const vTrim = String(filterVal).trim();
+  if (vTrim === '未分类') return !res.path || res.path === '未分类';
+  const tn = normalizeSlashCatServer(filterVal);
+  const target = tn.valid ? tn.canonical : vTrim;
+  if (!target) return true;
+  if (res.path === target || res.path.startsWith(target + '/')) return true;
+  const rn = normalizeSlashCatServer(cat);
+  const rawKey = rn.valid ? rn.canonical : String(cat ?? '').trim();
+  return !!(rawKey && (rawKey === target || rawKey.startsWith(target + '/')));
+}
+function resolveServerTopCat(cat, allCatPaths = [], productCats) {
+  return resolveServerCategory(cat, allCatPaths, productCats).topCat;
 }
 function rehomeCategoriesByPrefix(ctx) {
   const b = ctx.body || {};
@@ -14420,7 +14553,7 @@ function prepareMaterialData(ctx) {
     .sort((a, b) => String(b.postDate || b.date || '').localeCompare(String(a.postDate || a.date || '')));
   return { scope, byProd, products, allWarehouses, allChecks };
 }
-function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', preloaded = null } = {}) {
+function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', category = '', preloaded = null } = {}) {
   const data = preloaded || prepareMaterialData(ctx);
   const scope = data.scope;
   const whScope = userWhScope(ctx) || scope;
@@ -14527,7 +14660,8 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', preloa
       hasMixedWhDiff: prev.hasMixedWhDiff || recHasDiff,
     });
   }
-  const rows = periodRows.map(r => {
+  const catCtx = data.catCtx || (data.catCtx = buildServerCategoryContext(getMeta('settings', {}).categories || [], data.products.map(pr => pr.category)));
+  const allRows = periodRows.map(r => {
     const p = r.p;
     const ytd = ytdMap.get(p.id) || r;
     const ck = checkMap.get(p.id);
@@ -14574,9 +14708,12 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', preloa
       }
     }
     const ageB = computeAgingAmountBuckets(layers, r.endQ, r.endA, to);
-    const allCatPathsRow = data.allCatPaths || (data.allCatPaths = [...new Set([...(getMeta('settings', {}).categories || []), ...data.products.map(pr => pr.category).filter(Boolean)])]);
+    const catInfo = resolveServerCategory(p.category, catCtx);
     return {
-      productId: p.id, sku: p.sku || '', name: p.name || '', spec: p.spec || '', category: p.category || '', topCategory: resolveServerTopCat(p.category, allCatPathsRow), unit: p.unit || '',
+      productId: p.id, sku: p.sku || '', name: p.name || '', spec: p.spec || '',
+      category: p.category || '', resolvedCategory: catInfo.path, topCategory: catInfo.topCat,
+      categoryAmbiguous: catInfo.ambiguous, categoryCandidates: catInfo.candidates,
+      unit: p.unit || '',
       yearBeginQ: ytd.beginQ, yearBeginA: canCost ? ytd.beginA : null,
       beginQ: r.beginQ, beginA: canCost ? r.beginA : null,
       inQ: r.inQ, inA: canCost ? r.inA : null,
@@ -14593,11 +14730,23 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', preloa
       ageSubTotal: canCost ? ageB.ageSubTotal : null,
     };
   });
+  const rows = category ? allRows.filter(r => serverCategoryMatch(r.category, category, catCtx)) : allRows;
   const catMap = new Map();
+  const ambMap = new Map();
   for (const r of rows) {
     const tc = r.topCategory || '未分类';
-    const g = catMap.get(tc) || { topCat: tc, itemCount: 0, beginA: 0, inA: 0, outA: 0, endA: 0 };
+    const g = catMap.get(tc) || { topCat: tc, itemCount: 0, units: new Set(), beginQ: 0, inQ: 0, outQ: 0, endQ: 0, beginA: 0, inA: 0, outA: 0, endA: 0, ambiguous: false, candidates: new Set() };
     g.itemCount += 1;
+    if (r.unit) g.units.add(r.unit);
+    g.beginQ += +r.beginQ || 0; g.inQ += +r.inQ || 0; g.outQ += +r.outQ || 0; g.endQ += +r.endQ || 0;
+    if (r.categoryAmbiguous) {
+      g.ambiguous = true;
+      for (const c of (r.categoryCandidates || [])) g.candidates.add(c);
+      const ak = String(r.category || '').trim() || tc;
+      const ae = ambMap.get(ak) || { raw: ak, candidates: r.categoryCandidates || [], itemCount: 0 };
+      ae.itemCount += 1;
+      ambMap.set(ak, ae);
+    }
     if (canCost) {
       g.beginA = round2(g.beginA + (+r.beginA || 0));
       g.inA = round2(g.inA + (+r.inA || 0));
@@ -14606,16 +14755,23 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', preloa
     }
     catMap.set(tc, g);
   }
-  const byTopCat = [...catMap.values()].map(g => ({
-    topCat: g.topCat, itemCount: g.itemCount,
-    beginA: canCost ? g.beginA : null, inA: canCost ? g.inA : null, outA: canCost ? g.outA : null, endA: canCost ? g.endA : null,
-  }));
+  const byTopCat = [...catMap.values()].map(g => {
+    const mixedUnits = g.units.size > 1;
+    return {
+      topCat: g.topCat, itemCount: g.itemCount, mixedUnits,
+      ambiguous: g.ambiguous, candidates: [...g.candidates],
+      beginQ: mixedUnits ? null : round4(g.beginQ), inQ: mixedUnits ? null : round4(g.inQ),
+      outQ: mixedUnits ? null : round4(g.outQ), endQ: mixedUnits ? null : round4(g.endQ),
+      beginA: canCost ? g.beginA : null, inA: canCost ? g.inA : null, outA: canCost ? g.outA : null, endA: canCost ? g.endA : null,
+    };
+  }).sort((a, b) => a.topCat.localeCompare(b.topCat, 'zh-CN'));
+  const ambiguousCategories = [...ambMap.values()];
   const costMethod = getMeta('settings', {}).costMethod || 'avg';
   const isSingleWhView = !!(wh || (whKind && whKind !== 'all'));
   const singleWhAvgNote = (isSingleWhView && costMethod !== 'fifo')
     ? '当前为移动加权（AVG）模式：单仓期末金额按单仓流水结存（期初+入库-出库）计算，商品单价仍为全库移动加权均价'
     : '';
-  return { from, to, wh, whKind, canCost, costMethod, singleWhAvgNote, rows, byTopCat };
+  return { from, to, wh, whKind, category, canCost, costMethod, singleWhAvgNote, rows, byTopCat, ambiguousCategories };
 }
 route('GET', '/api/reports/material-summary', ctx => {
   const qget = k => (ctx.query?.get ? ctx.query.get(k) : ctx.query?.[k]) || '';
@@ -14623,7 +14779,8 @@ route('GET', '/api/reports/material-summary', ctx => {
   const to = str(qget('to'), 10) || today();
   const wh = str(qget('wh'), 64);
   const whKind = ['all', 'main', 'dept'].includes(qget('whKind')) ? qget('whKind') : 'all';
-  return computeMaterialSummary(ctx, { from, to, wh, whKind });
+  const category = str(qget('category'), 130);
+  return computeMaterialSummary(ctx, { from, to, wh, whKind, category });
 }, { perm: 'inv.view' });
 
 // #124 全年 12 个月盘点表随时查导 API（M07 单次预加载流水复用 + M05 附带每月大类汇总）
@@ -14632,10 +14789,10 @@ route('GET', '/api/reports/material-summary-year', ctx => {
   const year = /^\d{4}$/.test(qget('year')) ? qget('year') : today().slice(0, 4);
   const wh = str(qget('wh'), 64);
   const whKind = ['all', 'main', 'dept'].includes(qget('whKind')) ? qget('whKind') : 'all';
+  const category = str(qget('category'), 130);
   const preloaded = prepareMaterialData(ctx);
-  // M05：月报、年报与前端 topCatOf 统一复用 resolveServerTopCat（含孤立两位编码前缀标准大类归集）
-  const allCatPaths = [...new Set([...(getMeta('settings', {}).categories || []), ...preloaded.products.map(p => p.category).filter(Boolean)])];
-  const topCatOfServer = cat => resolveServerTopCat(cat, allCatPaths);
+  // M05：月报、年报与前端 topCatOf 统一复用同一分类解析上下文（显式一级优先、唯一末级映射、旧分隔符仅匹配已知路径、歧义保留提示）
+  preloaded.catCtx = buildServerCategoryContext(getMeta('settings', {}).categories || [], preloaded.products.map(p => p.category));
   const firstActiveByProd = new Map();
   for (const p of preloaded.products) {
     const dates = [];
@@ -14647,13 +14804,14 @@ route('GET', '/api/reports/material-summary-year', ctx => {
     firstActiveByProd.set(p.id, dates[0] || '');
   }
   const months = [];
+  const yearAmbMap = new Map();
   let canCost = false;
   for (let m = 1; m <= 12; m++) {
     const mm = String(m).padStart(2, '0');
     const lastDay = new Date(Number(year), m, 0).getDate();
     const from = `${year}-${mm}-01`;
     const to = `${year}-${mm}-${String(lastDay).padStart(2, '0')}`;
-    const res = computeMaterialSummary(ctx, { from, to, wh, whKind, preloaded });
+    const res = computeMaterialSummary(ctx, { from, to, wh, whKind, category, preloaded });
     canCost = res.canCost;
     const activeRows = res.rows.filter(r => {
       const hasActivity = Math.abs(+r.yearBeginQ || 0) > 1e-8 || Math.abs(+r.beginQ || 0) > 1e-8 || Math.abs(+r.inQ || 0) > 1e-8 || Math.abs(+r.outQ || 0) > 1e-8 || Math.abs(+r.endQ || 0) > 1e-8 || r.checkActual != null;
@@ -14663,9 +14821,17 @@ route('GET', '/api/reports/material-summary-year', ctx => {
     });
     const catMap = new Map();
     for (const r of activeRows) {
-      const topCat = topCatOfServer(r.category);
-      const g = catMap.get(topCat) || { topCat, itemCount: 0, beginA: 0, inA: 0, outA: 0, endA: 0 };
+      const topCat = r.topCategory || '未分类';
+      const g = catMap.get(topCat) || { topCat, itemCount: 0, units: new Set(), beginQ: 0, inQ: 0, outQ: 0, endQ: 0, beginA: 0, inA: 0, outA: 0, endA: 0, ambiguous: false, candidates: new Set() };
       g.itemCount += 1;
+      if (r.unit) g.units.add(r.unit);
+      g.beginQ += +r.beginQ || 0; g.inQ += +r.inQ || 0; g.outQ += +r.outQ || 0; g.endQ += +r.endQ || 0;
+      if (r.categoryAmbiguous) {
+        g.ambiguous = true;
+        for (const c of (r.categoryCandidates || [])) g.candidates.add(c);
+        const ak = String(r.category || '').trim() || topCat;
+        if (!yearAmbMap.has(ak)) yearAmbMap.set(ak, { raw: ak, candidates: r.categoryCandidates || [], itemCount: 0 });
+      }
       if (canCost) {
         g.beginA = round2(g.beginA + (+r.beginA || 0));
         g.inA = round2(g.inA + (+r.inA || 0));
@@ -14674,13 +14840,19 @@ route('GET', '/api/reports/material-summary-year', ctx => {
       }
       catMap.set(topCat, g);
     }
-    const byTopCat = [...catMap.values()].map(g => ({
-      topCat: g.topCat, itemCount: g.itemCount,
-      beginA: canCost ? g.beginA : null, inA: canCost ? g.inA : null, outA: canCost ? g.outA : null, endA: canCost ? g.endA : null,
-    }));
+    const byTopCat = [...catMap.values()].map(g => {
+      const mixedUnits = g.units.size > 1;
+      return {
+        topCat: g.topCat, itemCount: g.itemCount, mixedUnits,
+        ambiguous: g.ambiguous, candidates: [...g.candidates],
+        beginQ: mixedUnits ? null : round4(g.beginQ), inQ: mixedUnits ? null : round4(g.inQ),
+        outQ: mixedUnits ? null : round4(g.outQ), endQ: mixedUnits ? null : round4(g.endQ),
+        beginA: canCost ? g.beginA : null, inA: canCost ? g.inA : null, outA: canCost ? g.outA : null, endA: canCost ? g.endA : null,
+      };
+    }).sort((a, b) => a.topCat.localeCompare(b.topCat, 'zh-CN'));
     months.push({ month: `${year}-${mm}`, from, to, rows: activeRows, byTopCat });
   }
-  return { year, wh, whKind, canCost, months };
+  return { year, wh, whKind, category, canCost, months, ambiguousCategories: [...yearAmbMap.values()] };
 }, { perm: 'inv.view' });
 
 // #125 货位级独立库存查询与仓内货位移位（不影响仓库总库存与成本，流水严格对平）
