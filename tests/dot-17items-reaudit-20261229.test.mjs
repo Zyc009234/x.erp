@@ -425,7 +425,7 @@ test('I6 #243: 部署实例 ID 与账套 ID 分离 + 克隆不复制部署身份
   // 显式迁移部署身份：才更新 deploymentId
   const s3 = await startServer(t);
   const tok3 = (await s3.ok('POST', '/api/login', { username: 'admin', password: 'admin123' })).token;
-  await s3.ok('POST', '/api/restore', { ...backup, migrateDeploymentIdentity: true }, tok3);
+  await s3.ok('POST', '/api/restore', { ...backup, migrateDeploymentIdentity: true, confirmDeploymentMigration: true }, tok3);
   const p3After = await s3.ok('GET', '/api/ping');
   assert.equal(p3After.deploymentId, p1.deploymentId, 'explicit migration updates deploymentId');
 

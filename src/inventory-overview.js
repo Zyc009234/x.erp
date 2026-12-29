@@ -80,11 +80,28 @@ function createInventoryOverview(deps) {
     if (EXCLUDE_CONSUME_TYPES.has(String(d.type || '').trim())) return false;
     return true;
   };
-  const docItemAmount = (d, it, prodMap, logCostByDoc) => {
+  const docItemAmount = (d, it, prodMap, logCostByDoc, skuLineIdx = 0) => {
     const qty = round4(+it.qty || 0);
     if (it.costCents != null) return round2(Number(it.costCents) / 100);
+    const allSameSku = (d.items || []).filter(x => x && x.productId === it.productId);
     const lc = logCostByDoc.get(`${d.no}|${it.productId}`);
-    if (lc && lc.qty > 0) return round2((lc.amt / lc.qty) * qty);
+    if (lc && lc.qty > 0) {
+      if (allSameSku.length <= 1) {
+        return round2((lc.amt / lc.qty) * qty);
+      }
+      // P1-I2: 同单同 SKU 多行时严禁跨行均摊 stockLogs 成本！优先按稳定 stockLineId 精确匹配
+      const entries = Array.isArray(lc.entries) ? lc.entries : [];
+      if (it.lineId) {
+        const hit = entries.find(e => e.stockLineId && e.stockLineId === it.lineId);
+        if (hit && hit.qty > 0) return round2((hit.amt / hit.qty) * qty);
+      }
+      if (entries.length === allSameSku.length) {
+        const pos = entries[skuLineIdx];
+        if (pos && pos.qty > 0 && Math.abs(pos.qty - qty) <= 1e-6) {
+          return round2(pos.amt);
+        }
+      }
+    }
     if (it.price != null && Number.isFinite(+it.price) && +it.price > 0) return round2(qty * (+it.price));
     if (it.cost != null && Number.isFinite(+it.cost) && +it.cost > 0) return round2(qty * (+it.cost));
     const p = prodMap.get(it.productId);
@@ -192,13 +209,15 @@ function createInventoryOverview(deps) {
     const allDocs = list('stockDocs');
     const allLogs = list('stockLogs');
     const logCostByDoc = new Map();
-    for (const l of allLogs) {
+    // list() returns rowid DESC; reverse so per-doc entries match stockDoc.items insertion order
+    for (const l of [...allLogs].reverse()) {
       if (!l || l.voided || l.kind === '作废冲回' || !l.ref || !l.productId) continue;
       const k = `${l.ref}|${l.productId}`;
-      const prev = logCostByDoc.get(k) || { qty: 0, amt: 0 };
+      const prev = logCostByDoc.get(k) || { qty: 0, amt: 0, entries: [] };
       const q = Math.abs(+l.qty || 0);
       const a = l.costCents != null ? (Number(l.costCents) / 100) : q * (+l.cost || 0);
       prev.qty += q; prev.amt += a;
+      prev.entries.push({ stockLineId: l.stockLineId || '', qty: q, amt: a, unitPrice: q > 0 ? a / q : (+l.cost || 0) });
       logCostByDoc.set(k, prev);
     }
 
@@ -519,14 +538,76 @@ function createInventoryOverview(deps) {
       }
       return headerMatchesDemandUnit(d);
     };
-    const itemAmtRatio = (d, pid, qty, purchaseLineId = '', stockLineId = '') => {
+    let estimatedDuAttributionCount = 0;
+    const skuOccIdx = (doc, idx) => {
+      const target = (doc.items || [])[idx];
+      if (!target) return 0;
+      let occ = 0;
+      for (let i = 0; i < idx; i++) {
+        if ((doc.items || [])[i]?.productId === target.productId) occ++;
+      }
+      return occ;
+    };
+    const itemAmtRatio = (d, pid, qty, purchaseLineId = '', stockLineId = '', stockItemIdx = null, linkUnitPrice = null) => {
       const allItems = d.items || [];
-      let items = stockLineId ? allItems.filter(x => x.lineId === stockLineId || x.sourceLineId === stockLineId) : [];
-      if (!items.length && purchaseLineId) items = allItems.filter(x => x.sourceLineId === purchaseLineId || x.purchaseLineId === purchaseLineId);
-      if (!items.length) items = allItems.filter(x => x.productId === pid);
-      const totQ = items.reduce((s, x) => s + (+x.qty || 0), 0);
+      const lineIdxPairs = allItems.map((x, idx) => ({ x, idx })).filter(p => p.x && p.x.productId === pid);
+      // 1) 稳定库存明细行 ID 精确匹配
+      if (stockLineId) {
+        const hits = lineIdxPairs.filter(p => p.x.lineId === stockLineId || p.x.sourceLineId === stockLineId);
+        if (hits.length) {
+          const totQ = hits.reduce((s, p) => s + (+p.x.qty || 0), 0);
+          if (totQ > 0) {
+            const totA = hits.reduce((s, p) => s + docItemAmount(d, p.x, prodMap, logCostByDoc, skuOccIdx(d, p.idx)), 0);
+            return round2(totA * (qty / totQ));
+          }
+        }
+      }
+      // 2) 库存明细行索引精确匹配
+      if (Number.isInteger(stockItemIdx) && stockItemIdx >= 0 && stockItemIdx < allItems.length) {
+        const it = allItems[stockItemIdx];
+        if (it && it.productId === pid) {
+          const totQ = +it.qty || 0;
+          if (totQ > 0) {
+            const totA = docItemAmount(d, it, prodMap, logCostByDoc, skuOccIdx(d, stockItemIdx));
+            return round2(totA * (qty / totQ));
+          }
+        }
+      }
+      // 3) 关联采购行 ID 精确匹配
+      if (purchaseLineId) {
+        const hits = lineIdxPairs.filter(p => p.x.purchaseLineId === purchaseLineId || p.x.sourceLineId === purchaseLineId);
+        if (hits.length) {
+          const totQ = hits.reduce((s, p) => s + (+p.x.qty || 0), 0);
+          if (totQ > 0) {
+            const totA = hits.reduce((s, p) => s + docItemAmount(d, p.x, prodMap, logCostByDoc, skuOccIdx(d, p.idx)), 0);
+            return round2(totA * (qty / totQ));
+          }
+        }
+      }
+      // 4) 同 SKU 多行且异价时：若有真实成交/过账单价，直接按精确单价计价，避免均摊污染
+      const unitPrices = lineIdxPairs.map(p => {
+        const q0 = +p.x.qty || 0;
+        const a0 = docItemAmount(d, p.x, prodMap, logCostByDoc, skuOccIdx(d, p.idx));
+        return q0 > 0 ? a0 / q0 : 0;
+      });
+      const distinctPrices = unitPrices.length > 1 && (Math.max(...unitPrices) - Math.min(...unitPrices) > 0.005);
+      if (distinctPrices && linkUnitPrice != null && Number.isFinite(+linkUnitPrice) && +linkUnitPrice > 0) {
+        const exactPriceHits = lineIdxPairs.filter((p, i) => Math.abs(unitPrices[i] - (+linkUnitPrice)) <= 0.01);
+        if (exactPriceHits.length === 1) {
+          const hit = exactPriceHits[0];
+          const totQ = +hit.x.qty || 0;
+          if (totQ > 0) {
+            const totA = docItemAmount(d, hit.x, prodMap, logCostByDoc, skuOccIdx(d, hit.idx));
+            return round2(totA * (qty / totQ));
+          }
+        }
+        return round2(qty * (+linkUnitPrice));
+      }
+      // 5) 历史数据缺少明细行标识且存在异价时：比例估算并明确标记警告
+      if (distinctPrices) estimatedDuAttributionCount++;
+      const totQ = lineIdxPairs.reduce((s, p) => s + (+p.x.qty || 0), 0);
       if (!(totQ > 0)) return 0;
-      const totA = items.reduce((s, x) => s + docItemAmount(d, x, prodMap, logCostByDoc), 0);
+      const totA = lineIdxPairs.reduce((s, p) => s + docItemAmount(d, p.x, prodMap, logCostByDoc, skuOccIdx(d, p.idx)), 0);
       return round2(totA * (qty / totQ));
     };
     const poShareForProduct = (poId, pid) => {
@@ -568,7 +649,7 @@ function createInventoryOverview(deps) {
             addUnitMap(recQtyMap, u, q);
             addUnitMap(docQtyMap, u, q);
             if (canCost) {
-              const a = itemAmtRatio(d, rl.productId, q, rl.purchaseLineId || '', rl.stockLineId || '');
+              const a = itemAmtRatio(d, rl.productId, q, rl.purchaseLineId || '', rl.stockLineId || '', Number.isInteger(rl.stockItemIdx) ? rl.stockItemIdx : null, rl.unitPrice != null ? +rl.unitPrice : null);
               docAmt = round2(docAmt + a);
               recAmount = round2(recAmount + a);
             }
@@ -646,7 +727,7 @@ function createInventoryOverview(deps) {
             docMatched = true;
             addUnitMap(retQtyMap, p.unit || rl.unit || '件', q);
             if (canCost) {
-              const a = itemAmtRatio(d, rl.productId, q, rl.purchaseLineId || '', rl.stockLineId || '');
+              const a = itemAmtRatio(d, rl.productId, q, rl.purchaseLineId || '', rl.stockLineId || '', Number.isInteger(rl.stockItemIdx) ? rl.stockItemIdx : null, rl.unitPrice != null ? +rl.unitPrice : null);
               retAmount = round2(retAmount + a);
             }
           }
@@ -716,8 +797,8 @@ function createInventoryOverview(deps) {
     const matSummary = computeMaterialSummary(ctx, { from, to, wh: singleWh, whIds: singleWh ? null : effectiveWhIds, whKind: 'all', category, preloaded });
     const endQtyMap = new Map();
     const endSkuSet = new Set();
-    let endValue = 0, positiveEndValue = 0, negativeEndValue = 0, negSkuCount = 0, lowStockCount = 0;
-    const lowStockAlerts = [], negStockAlerts = [], checkDiffAlerts = [];
+    let endValue = 0, positiveEndValue = 0, negativeEndValue = 0, zeroQtyResidualValue = 0, negSkuCount = 0, zeroQtyResidualSkuCount = 0, lowStockCount = 0;
+    const lowStockAlerts = [], negStockAlerts = [], zeroQtyResidualAlerts = [], checkDiffAlerts = [];
 
     for (const r of matSummary.rows) {
       if (r.endQ > 1e-8) {
@@ -728,6 +809,11 @@ function createInventoryOverview(deps) {
         negSkuCount++;
         negStockAlerts.push({ productId: r.productId, sku: r.sku, name: r.name, unit: r.unit, endQ: r.endQ, endA: canCost ? r.endA : null });
         if (canCost) negativeEndValue = round2(negativeEndValue + (+r.endA || 0));
+      } else if (canCost && Math.abs(+r.endA || 0) > 0.004) {
+        // P2-I10: 零数量非零货值残差（如跨仓 AVG 均价出库导致的单仓残差）单独列示，绝不隐藏
+        zeroQtyResidualSkuCount++;
+        zeroQtyResidualValue = round2(zeroQtyResidualValue + (+r.endA || 0));
+        zeroQtyResidualAlerts.push({ productId: r.productId, sku: r.sku, name: r.name, unit: r.unit, endQ: 0, endA: r.endA, reason: 'zero_qty_nonzero_value' });
       }
       if (canCost) endValue = round2(endValue + (+r.endA || 0));
       const p = prodMap.get(r.productId);
@@ -853,14 +939,16 @@ function createInventoryOverview(deps) {
       };
     }).sort((a, b) => (b.completionRate ?? -1) - (a.completionRate ?? -1) || b.approvedLines - a.approvedLines);
 
-    // I10 + Dot P1-5: 正库存分类图与负库存分类汇总分开列示，确保正负贡献与期末货值 KPI 可对平
+    // I10 + P2-I10: 正库存分类图、负库存分类汇总与零数量非零货值残差三栏分开列示，确保与期末货值 KPI 严格对平
     const topCatMap = new Map();
     const negTopCatMap = new Map();
+    const zeroQtyResCatMap = new Map();
     for (const r of matSummary.rows) {
       const isPos = r.endQ > 1e-8;
       const isNeg = r.endQ < -1e-8;
-      if (!isPos && !isNeg) continue;
-      const targetMap = isPos ? topCatMap : negTopCatMap;
+      const isZeroRes = !isPos && !isNeg && canCost && Math.abs(+r.endA || 0) > 0.004;
+      if (!isPos && !isNeg && !isZeroRes) continue;
+      const targetMap = isPos ? topCatMap : (isNeg ? negTopCatMap : zeroQtyResCatMap);
       const tc = r.topCategory || '未分类';
       const g = targetMap.get(tc) || { topCat: tc, itemCount: 0, units: new Set(), qMap: new Map(), endA: 0 };
       g.itemCount += 1;
@@ -884,14 +972,17 @@ function createInventoryOverview(deps) {
     }).sort((a, b) => compareTopCatNatural ? compareTopCatNatural(a.topCat, b.topCat) : String(a.topCat).localeCompare(String(b.topCat), 'zh-CN'));
     const byTopCategory = fmtCatList(topCatMap);
     const negativeByTopCategory = fmtCatList(negTopCatMap);
+    const zeroQtyResidualByTopCategory = fmtCatList(zeroQtyResCatMap);
     const categoryValueReconciliation = {
-      rule: 'positive_only_with_negative_separate',
-      label: '分类占比按正库存货值统计，负库存单独列示以便与期末库存货值对平',
+      rule: 'positive_negative_and_zero_qty_residual_reconciled',
+      label: '分类占比按正库存货值统计，负库存与零数量非零货值残差单独列示以严格对平期末库存货值',
       positiveEndValue: canCost ? positiveEndValue : null,
       negativeEndValue: canCost ? negativeEndValue : null,
+      zeroQtyResidualValue: canCost ? zeroQtyResidualValue : null,
       netEndValue: canCost ? endValue : null,
       negativeSkuCount: negSkuCount,
-      matchesKpi: !canCost || Math.abs(round2(positiveEndValue + negativeEndValue) - endValue) < 0.01,
+      zeroQtyResidualSkuCount,
+      matchesKpi: !canCost || Math.abs(round2(positiveEndValue + negativeEndValue + zeroQtyResidualValue) - endValue) < 0.01,
     };
 
     const consumptionTop10 = [...consumeMap.values()]
@@ -925,6 +1016,7 @@ function createInventoryOverview(deps) {
     if (legacyEstimatedSubmits > 0) notes.push(`有 ${legacyEstimatedSubmits} 张历史采购申请缺少提交操作记录，已按申请日期兼容统计。`);
     if (unattributedPlans > 0) notes.push(`有 ${unattributedPlans} 条采购计划未明确绑定单一仓库（仅管理员可见，未向受限仓库账号暴露）。`);
     if (crossWhRestrictedLines > 0) notes.push(`有 ${crossWhRestrictedLines} 条采购计划存在跨仓集中收货，仅计入聚合完成状态，已隐藏未授权收货仓单号与金额。`);
+    if (estimatedDuAttributionCount > 0) notes.push('部分历史收退货关联缺少明细行标识，需求单位金额按同单同商品均价估算。');
     if ((matSummary.ambiguousCategories || []).length > 0) notes.push(`存在 ${matSummary.ambiguousCategories.length} 个多候选同名分类，请人工核对。`);
 
     const result = {
@@ -962,6 +1054,8 @@ function createInventoryOverview(deps) {
           endingValue: canCost ? endValue : null,
           positiveEndValue: canCost ? positiveEndValue : null,
           negativeEndValue: canCost ? negativeEndValue : null,
+          zeroQtyResidualValue: canCost ? zeroQtyResidualValue : null,
+          zeroQtyResidualSkuCount,
           isToday: to >= td,
         },
       },
@@ -969,16 +1063,20 @@ function createInventoryOverview(deps) {
       byDemandUnit, byMonth, byMonthTotal,
       byTopCategory,
       negativeByTopCategory,
+      zeroQtyResidualByTopCategory,
       categoryValueReconciliation,
       rankings: { consumptionTop10 },
       alerts: {
         overduePlans: overdueAlerts.slice(0, 100),
         lowStock: lowStockAlerts.slice(0, 100),
         negativeStock: negStockAlerts.slice(0, 100),
+        zeroQtyValueResiduals: zeroQtyResidualAlerts.slice(0, 100),
         checkDiffs: checkDiffAlerts.slice(0, 100),
       },
       warnings: {
         legacyEstimatedSubmits, unattributedPlans, crossWhRestrictedLines,
+        estimatedDemandUnitAttribution: estimatedDuAttributionCount > 0,
+        estimatedDuAttributionCount,
         ambiguousCategories: matSummary.ambiguousCategories || [],
         singleWhAvgNote: matSummary.singleWhAvgNote || '',
         notes,
