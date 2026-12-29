@@ -76,6 +76,56 @@ function validatePathWithinRoot(candidatePath, realRoot, lexicalRoot = '') {
   return { ok: true, resolved, realResolved, reason: '' };
 }
 
+function fsyncFile(filePath) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    fs.fsyncSync(fd);
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch {}
+  }
+}
+
+function fsyncDir(dirPath) {
+  let fd;
+  try {
+    fd = fs.openSync(dirPath, 'r');
+    fs.fsyncSync(fd);
+  } catch {
+    // Some platforms (notably Windows NTFS) do not support fsync on directory fds
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch {}
+  }
+}
+
+function computeDbStateDigest(dbPath) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const parts = [];
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map(r => r.name);
+    parts.push('tables:' + tables.join(','));
+    for (const tbl of tables) {
+      try {
+        const cnt = db.prepare(`SELECT COUNT(*) AS n FROM "${String(tbl).replace(/"/g, '""')}"`).get().n;
+        parts.push(`cnt:${tbl}=${cnt}`);
+      } catch {}
+    }
+    if (tables.includes('users')) {
+      const cols = new Set(db.prepare('PRAGMA table_info(users)').all().map(c => c.name));
+      const selCols = ['id', 'username', 'salt', 'hash', ...(cols.has('role') ? ['role'] : []), ...(cols.has('disabled') ? ['disabled'] : []), ...(cols.has('admin') ? ['admin'] : [])];
+      const rows = db.prepare(`SELECT ${selCols.join(', ')} FROM users ORDER BY username, id`).all();
+      parts.push('users:' + JSON.stringify(rows));
+    }
+    if (tables.includes('sessions')) {
+      const sRows = db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n;
+      parts.push('sessions:' + sRows);
+    }
+    return crypto.createHash('sha256').update(parts.join('\n')).digest('hex');
+  } finally {
+    db.close();
+  }
+}
+
 function writeAtomicJsonFile(filePath, obj, mode = 0o600) {
   const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   const data = JSON.stringify(obj, null, 2) + '\n';
@@ -88,6 +138,7 @@ function writeAtomicJsonFile(filePath, obj, mode = 0o600) {
   }
   fs.renameSync(tmpPath, filePath);
   try { fs.chmodSync(filePath, mode); } catch {}
+  fsyncDir(path.dirname(filePath));
 }
 
 function readRecoveryState(dataDir) {
@@ -102,7 +153,7 @@ function readRecoveryState(dataDir) {
   }
 }
 
-// W6: 尽力清零并删除敏感临时文件，且强制校验文件确实已不存在
+// W6: 尽力清零并递归删除敏感临时文件/目录，且强制校验确实已不存在
 function secureDeleteAndVerify(filePath, opts = {}) {
   if (!filePath || !fs.existsSync(filePath)) return true;
   if (typeof opts.unlinkHook === 'function') {
@@ -112,37 +163,106 @@ function secureDeleteAndVerify(filePath, opts = {}) {
     }
     return true;
   }
-  try {
-    const st = fs.lstatSync(filePath);
-    if (st.isFile() && st.size > 0 && st.size <= 1024 * 1024) {
-      const fd = fs.openSync(filePath, 'r+');
-      try {
-        fs.writeSync(fd, Buffer.alloc(st.size, 0), 0, st.size, 0);
-        try { fs.fsyncSync(fd); } catch {}
-      } finally {
-        fs.closeSync(fd);
+  const zeroFile = fp => {
+    try {
+      const st = fs.lstatSync(fp);
+      if (st.isFile() && st.size > 0 && st.size <= 1024 * 1024) {
+        const fd = fs.openSync(fp, 'r+');
+        try {
+          fs.writeSync(fd, Buffer.alloc(st.size, 0), 0, st.size, 0);
+          try { fs.fsyncSync(fd); } catch {}
+        } finally {
+          fs.closeSync(fd);
+        }
       }
+    } catch {}
+    try {
+      fs.unlinkSync(fp);
+    } catch (e) {
+      throw new RecoveryError('CLEANUP_FAILED', `临时敏感文件删除失败（${path.basename(fp)}）: ${e.message}`);
     }
-  } catch {}
-  try {
-    fs.unlinkSync(filePath);
-  } catch (e) {
-    throw new RecoveryError('CLEANUP_FAILED', `临时敏感文件删除失败（${path.basename(filePath)}）: ${e.message}`);
+    if (fs.existsSync(fp)) {
+      throw new RecoveryError('CLEANUP_FAILED', `临时敏感文件删除后仍存在（${path.basename(fp)}）`);
+    }
+  };
+  const stTop = fs.lstatSync(filePath);
+  if (stTop.isDirectory()) {
+    for (const ent of fs.readdirSync(filePath, { withFileTypes: true })) {
+      const child = path.join(filePath, ent.name);
+      if (ent.isDirectory()) secureDeleteAndVerify(child, opts);
+      else zeroFile(child);
+    }
+    try {
+      fs.rmSync(filePath, { recursive: true, force: true });
+    } catch (e) {
+      throw new RecoveryError('CLEANUP_FAILED', `临时敏感目录删除失败（${path.basename(filePath)}）: ${e.message}`);
+    }
+    if (fs.existsSync(filePath)) {
+      throw new RecoveryError('CLEANUP_FAILED', `临时敏感目录删除后仍存在（${path.basename(filePath)}）`);
+    }
+    return true;
   }
-  if (fs.existsSync(filePath)) {
-    throw new RecoveryError('CLEANUP_FAILED', `临时敏感文件删除后仍存在（${path.basename(filePath)}）`);
+  zeroFile(filePath);
+  return true;
+}
+
+// P2-W7: 校验最终生效的访问控制策略（Windows 验证 Get-Acl 保护继承关闭且仅允许 Administrators/SYSTEM FullControl；POSIX 验证非符号链接、属主及 0700/0600）
+function verifyPathAdminOnlyAcl(targetPath, { isDir = false, aclVerifyHook = null } = {}) {
+  if (typeof aclVerifyHook === 'function') {
+    const res = aclVerifyHook(targetPath, { isDir });
+    if (res === false) {
+      throw new RecoveryError('ACL_VERIFY_FAILED', `最终有效访问控制策略校验未通过: ${path.basename(targetPath)}`);
+    }
+    return true;
+  }
+  if (process.platform === 'win32') {
+    const escaped = String(targetPath).replace(/'/g, "''");
+    const psCmd = [
+      `$acl = Get-Acl -LiteralPath '${escaped}';`,
+      `if (-not $acl.AreAccessRulesProtected) { exit 2 };`,
+      `$allowed = @('S-1-5-32-544','S-1-5-18');`,
+      `$seen = @{};`,
+      `foreach ($r in $acl.Access) {`,
+      `  try { $sid = $r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { exit 3 };`,
+      `  if ($allowed -notcontains $sid) { exit 4 };`,
+      `  if ($r.AccessControlType -eq 'Allow' -and (($r.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl)) { $seen[$sid] = $true }`,
+      `};`,
+      `if (-not ($seen.ContainsKey('S-1-5-32-544') -and $seen.ContainsKey('S-1-5-18'))) { exit 5 };`,
+      `exit 0`,
+    ].join(' ');
+    try {
+      execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (e) {
+      throw new RecoveryError('ACL_VERIFY_FAILED', `NTFS 有效 ACL 策略校验失败（${path.basename(targetPath)}）: ${e.message}`);
+    }
+    return true;
+  }
+  try {
+    const lst = fs.lstatSync(targetPath);
+    if (lst.isSymbolicLink()) throw new Error('目标路径不能为符号链接');
+    if (typeof process.getuid === 'function' && lst.uid !== process.getuid()) {
+      throw new Error(`属主不匹配 (${lst.uid} !== ${process.getuid()})`);
+    }
+    const actual = lst.mode & 0o777;
+    if ((actual & 0o077) !== 0) {
+      throw new Error(`权限位仍对组/其他用户开放 (${actual.toString(8)})`);
+    }
+  } catch (e) {
+    throw new RecoveryError('ACL_VERIFY_FAILED', `有效访问控制策略校验失败（${path.basename(targetPath)}）: ${e.message}`);
   }
   return true;
 }
 
-// W7: 在写入任何备份数据或凭据之前先收紧目录/文件权限；失败即中止并清理
-function restrictPathToAdminOnly(targetPath, { isDir = false, aclHook = null } = {}) {
+// W7 + P2-W7: 在写入任何备份数据或凭据之前先收紧目录/文件权限并验证最终生效 ACL；失败即中止并清理
+function restrictPathToAdminOnly(targetPath, { isDir = false, aclHook = null, aclVerifyHook = null } = {}) {
   if (typeof aclHook === 'function') {
     const res = aclHook(targetPath, { isDir });
     if (res === false) {
       throw new RecoveryError('ACL_PROTECT_FAILED', `无法收紧敏感路径访问权限: ${path.basename(targetPath)}`);
     }
-    return true;
+    return verifyPathAdminOnlyAcl(targetPath, { isDir, aclVerifyHook });
   }
   if (process.platform === 'win32') {
     const grant = isDir
@@ -155,19 +275,15 @@ function restrictPathToAdminOnly(targetPath, { isDir = false, aclHook = null } =
     } catch (e) {
       throw new RecoveryError('ACL_PROTECT_FAILED', `icacls 收紧权限失败（${path.basename(targetPath)}）: ${e.message}`);
     }
-    return true;
+    return verifyPathAdminOnlyAcl(targetPath, { isDir, aclVerifyHook });
   }
   try {
     const wantMode = isDir ? 0o700 : 0o600;
     fs.chmodSync(targetPath, wantMode);
-    const actual = fs.statSync(targetPath).mode & 0o777;
-    if ((actual & 0o077) !== 0) {
-      throw new Error(`权限位未收紧 (${actual.toString(8)})`);
-    }
   } catch (e) {
     throw new RecoveryError('ACL_PROTECT_FAILED', `收紧权限失败（${path.basename(targetPath)}）: ${e.message}`);
   }
-  return true;
+  return verifyPathAdminOnlyAcl(targetPath, { isDir, aclVerifyHook });
 }
 
 function getRecoveryMinPwdLen(env = process.env) {
@@ -444,13 +560,8 @@ function inspectDataDir(dataDir, opts = {}) {
           });
           continue;
         }
-        let dbPath = checkCand.realResolved;
-        if (!fs.existsSync(dbPath) && rawDir) {
-          const checkFb = validatePathWithinRoot(expectedFallback, disc.realDataDir, disc.dataDir);
-          if (checkFb.ok && fs.existsSync(checkFb.realResolved)) {
-            dbPath = checkFb.realResolved;
-          }
-        }
+        // P1-W2: 绝不静默用默认路径替代缺失的登记路径，保持与 portal.js 启动校验完全一致
+        const dbPath = checkCand.realResolved;
         seenDbPaths.add(dbPath);
         rawLedgers.push({
           code,
@@ -752,9 +863,9 @@ function createConsistentBackup(dbTargets, dataDir, meta, opts = {}) {
   fs.mkdirSync(backupRoot, { recursive: true });
   const backupDir = path.join(backupRoot, `admin-recovery-${safeTimestamp()}-${crypto.randomBytes(2).toString('hex')}`);
   fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
-  // W7: 在写入任何备份数据库或清单文件前先收紧 ACL；失败即销毁目录并中止
+  // W7 + P2-W7: 在写入任何备份数据库或清单文件前先收紧并验证最终生效 ACL；失败即销毁目录并中止
   try {
-    restrictPathToAdminOnly(backupDir, { isDir: true, aclHook: opts.aclHook });
+    restrictPathToAdminOnly(backupDir, { isDir: true, aclHook: opts.aclHook, aclVerifyHook: opts.aclVerifyHook });
   } catch (e) {
     try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch {}
     throw e;
@@ -768,11 +879,15 @@ function createConsistentBackup(dbTargets, dataDir, meta, opts = {}) {
     try {
       db = new DatabaseSync(t.livePath);
       db.exec('PRAGMA busy_timeout = 3000;');
-      try { db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
+      const cp = db.prepare('PRAGMA wal_checkpoint(TRUNCATE);').get();
+      if (cp && Number(cp.busy) !== 0) {
+        throw new RecoveryError('DB_LOCKED', `数据库 [${t.code}] WAL 检查点被占用，请确认服务已完全停止`);
+      }
       db.exec(`VACUUM INTO ${sqlQuote(backupPath)};`);
     } finally {
       try { if (db) db.close(); } catch {}
     }
+    fsyncFile(backupPath);
     let verifyDb;
     try {
       verifyDb = new DatabaseSync(backupPath, { readOnly: true });
@@ -790,6 +905,7 @@ function createConsistentBackup(dbTargets, dataDir, meta, opts = {}) {
       livePath: t.livePath,
       backupPath,
       sha256: sha256File(backupPath),
+      preStateDigest: computeDbStateDigest(backupPath),
       bytes: stat.size,
     });
   }
@@ -803,50 +919,64 @@ function createConsistentBackup(dbTargets, dataDir, meta, opts = {}) {
   };
   const manifestPath = path.join(backupDir, 'manifest.json');
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fsyncFile(manifestPath);
   try {
-    restrictPathToAdminOnly(manifestPath, { isDir: false, aclHook: opts.aclHook });
+    restrictPathToAdminOnly(manifestPath, { isDir: false, aclHook: opts.aclHook, aclVerifyHook: opts.aclVerifyHook });
   } catch (e) {
     try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch {}
     throw e;
   }
-  return { backupDir, manifest, manifestPath };
+  fsyncDir(backupDir);
+  const manifestSha256 = sha256File(manifestPath);
+  return { backupDir, manifest, manifestPath, manifestSha256 };
 }
 
-function rollbackAll(manifest) {
-  if (!manifest || !Array.isArray(manifest.files)) return false;
-  let allOk = true;
+function rollbackAll(manifest, opts = {}) {
+  if (!manifest || !Array.isArray(manifest.files)) return { ok: false, failedTargets: ['manifest'] };
+  const failedTargets = [];
   for (const f of manifest.files) {
     try {
-      if (!fs.existsSync(f.backupPath)) { allOk = false; continue; }
+      if (!fs.existsSync(f.backupPath)) { failedTargets.push(`${f.code}:backup_missing`); continue; }
       const bHash = sha256File(f.backupPath);
-      if (bHash !== f.sha256) { allOk = false; continue; }
-      for (const suffix of ['-wal', '-shm']) {
+      if (bHash !== f.sha256) { failedTargets.push(`${f.code}:backup_sha_mismatch`); continue; }
+      // P1-W4: 必须删除并校验 -wal/-shm/-journal 辅助文件全部不存在
+      let auxFailed = false;
+      for (const suffix of ['-wal', '-shm', '-journal']) {
         const side = f.livePath + suffix;
-        if (fs.existsSync(side)) {
-          try { fs.unlinkSync(side); } catch {}
-        }
+        if (!fs.existsSync(side)) continue;
+        try { fs.unlinkSync(side); } catch { auxFailed = true; }
+        if (fs.existsSync(side)) auxFailed = true;
       }
+      if (auxFailed) { failedTargets.push(`${f.code}:aux_cleanup_failed`); continue; }
       const tmpRestore = f.livePath + '.rollback-tmp';
       fs.copyFileSync(f.backupPath, tmpRestore);
+      fsyncFile(tmpRestore);
       const rHash = sha256File(tmpRestore);
       if (rHash !== f.sha256) {
         try { fs.unlinkSync(tmpRestore); } catch {}
-        allOk = false;
+        failedTargets.push(`${f.code}:tmp_sha_mismatch`);
         continue;
       }
       fs.renameSync(tmpRestore, f.livePath);
+      fsyncDir(path.dirname(f.livePath));
+      if (sha256File(f.livePath) !== f.sha256) { failedTargets.push(`${f.code}:live_sha_mismatch`); continue; }
       const verifyDb = new DatabaseSync(f.livePath, { readOnly: true });
       try {
         const ic = checkIntegrity(verifyDb, false);
-        if (!ic.ok) allOk = false;
+        if (!ic.ok) { failedTargets.push(`${f.code}:integrity_failed`); continue; }
       } finally {
         verifyDb.close();
       }
-    } catch {
-      allOk = false;
+      if (f.preStateDigest && computeDbStateDigest(f.livePath) !== f.preStateDigest) {
+        failedTargets.push(`${f.code}:state_digest_mismatch`);
+        continue;
+      }
+    } catch (e) {
+      failedTargets.push(`${f.code}:${e.message || 'error'}`);
     }
   }
-  return allOk;
+  const ok = failedTargets.length === 0;
+  return opts.detailed ? { ok, failedTargets } : ok;
 }
 
 function clearMustChangePwd(db, userId) {
@@ -933,24 +1063,26 @@ function applyAdminRecovery(options = {}) {
   // 停服、读写权限、锁与完整完整性预检
   const dbTargets = verifyServiceAndPermissions(inspection, options);
 
-  // 一致性备份（先收紧 ACL 再写入备份数据）
-  const { backupDir, manifest, manifestPath } = createConsistentBackup(dbTargets, dataDir, {
+  // 一致性备份（先收紧并校验最终 ACL，再写入备份数据并 fsync）
+  const { backupDir, manifest, manifestPath, manifestSha256 } = createConsistentBackup(dbTargets, dataDir, {
     username: targetUsername,
     actor,
     mode: inspection.mode,
-  }, { aclHook: options.aclHook });
+  }, { aclHook: options.aclHook, aclVerifyHook: options.aclVerifyHook });
 
-  // W4: 写入任何数据库前，先原子持久化事务状态文件（不含任何密码）
+  // W4: 写入任何数据库前，先原子持久化事务状态文件（不含任何密码，含 manifestSha256 校验值）
   const statePath = getRecoveryStatePath(dataDir);
   const recoveryState = {
-    version: 1,
+    version: 2,
     status: 'in_progress',
+    phase: 'applying',
     startedAt: new Date().toISOString(),
     username: targetUsername,
     actor,
     mode: inspection.mode,
     backupDir,
     manifestPath,
+    manifestSha256,
     affectedTargets: dbTargets.map(t => t.code),
   };
   writeAtomicJsonFile(statePath, recoveryState, 0o600);
@@ -1133,14 +1265,17 @@ function applyAdminRecovery(options = {}) {
       }
     }
 
-    // 4. 全部校验通过后，清理遗留的一次性初始密码文件（W6：删除失败必抛错并触发回滚，绝不谎报成功）
-    const staleFiles = [
+    // 4. 全部校验通过后，清理遗留的一次性初始密码文件及 .recovery-tmp-* 临时凭据目录（W6：删除失败必抛错并触发回滚，绝不谎报成功）
+    const stalePaths = [
       path.join(dataDir, 'admin-password.txt'),
       path.join(dataDir, 'admin-password'),
       path.join(dataDir, 'initial-admin-password.txt'),
       ...updatedActiveLedgerPaths.map(l => path.join(path.dirname(l.dbPath), 'initial-admin-password.txt')),
     ];
-    for (const sf of new Set(staleFiles)) {
+    for (const ent of fs.readdirSync(dataDir, { withFileTypes: true })) {
+      if (ent.name.startsWith('.recovery-tmp-')) stalePaths.push(path.join(dataDir, ent.name));
+    }
+    for (const sf of new Set(stalePaths)) {
       if (fs.existsSync(sf)) {
         secureDeleteAndVerify(sf, { unlinkHook: options.cleanupUnlinkHook });
       }
@@ -1166,7 +1301,8 @@ function applyAdminRecovery(options = {}) {
     if (err instanceof RecoveryError && err.code === 'SIMULATED_CRASH') {
       throw err;
     }
-    const rolledBack = rollbackAll(manifest);
+    const rbRes = rollbackAll(manifest, { detailed: true });
+    const rolledBack = rbRes.ok;
     let stateCleared = false;
     if (rolledBack) {
       try {
@@ -1181,6 +1317,7 @@ function applyAdminRecovery(options = {}) {
         writeAtomicJsonFile(statePath, {
           ...recoveryState,
           status: rolledBack ? 'state_cleanup_failed' : 'rollback_failed',
+          failedTargets: rbRes.failedTargets || [],
           failedAt: new Date().toISOString(),
           code: err instanceof RecoveryError ? err.code : 'RECOVERY_FAILED',
         }, 0o600);
@@ -1198,7 +1335,7 @@ function applyAdminRecovery(options = {}) {
   }
 }
 
-// W4: 针对中断/回滚失败残留的 .admin-recovery-state.json 执行离线全量回滚
+// W4 + P1-W4: 针对中断/回滚失败残留的 .admin-recovery-state.json 执行离线全量回滚（含 manifest 完整性、辅助文件清理、数据摘要校验）
 function rollbackPendingRecovery(options = {}) {
   const dataDir = path.resolve(String(options.dataDir || ''));
   if (!dataDir) throw new RecoveryError('INVALID_DATA_DIR', '未指定数据目录');
@@ -1220,13 +1357,21 @@ function rollbackPendingRecovery(options = {}) {
   if (!checkManifest.ok || !fs.existsSync(checkManifest.realResolved)) {
     throw new RecoveryError('MANIFEST_INVALID', '备份清单路径无效或超出授权数据目录');
   }
+  if (stateInfo.state.manifestSha256 && sha256File(checkManifest.realResolved) !== stateInfo.state.manifestSha256) {
+    throw new RecoveryError('MANIFEST_TAMPERED', '备份清单 SHA-256 校验失败，已保留事务状态文件并拒绝盲目回滚', { rolledBack: false, backupDir: stateInfo.state.backupDir || '' });
+  }
   const manifest = JSON.parse(fs.readFileSync(checkManifest.realResolved, 'utf8'));
-  const ok = rollbackAll(manifest);
-  if (!ok) {
+  const rbRes = rollbackAll(manifest, { detailed: true });
+  if (!rbRes.ok) {
     try {
-      writeAtomicJsonFile(stateInfo.path, { ...stateInfo.state, status: 'rollback_failed', lastRollbackAttemptAt: new Date().toISOString() }, 0o600);
+      writeAtomicJsonFile(stateInfo.path, {
+        ...stateInfo.state,
+        status: 'rollback_failed',
+        failedTargets: rbRes.failedTargets,
+        lastRollbackAttemptAt: new Date().toISOString(),
+      }, 0o600);
     } catch {}
-    throw new RecoveryError('ROLLBACK_FAILED', `回滚备份失败，已保留事务状态文件以阻止启动（备份目录: ${stateInfo.state.backupDir || ''}）`, { rolledBack: false, backupDir: stateInfo.state.backupDir || '' });
+    throw new RecoveryError('ROLLBACK_FAILED', `回滚备份失败（${rbRes.failedTargets.join(', ')}），已保留事务状态文件以阻止启动（备份目录: ${stateInfo.state.backupDir || ''}）`, { rolledBack: false, backupDir: stateInfo.state.backupDir || '' });
   }
   secureDeleteAndVerify(stateInfo.path);
   return {
@@ -1395,6 +1540,8 @@ module.exports = {
   getRecoveryMinPwdLen,
   validatePathWithinRoot,
   restrictPathToAdminOnly,
+  verifyPathAdminOnlyAcl,
+  computeDbStateDigest,
   secureDeleteAndVerify,
   hashPwd,
   checkPwd,

@@ -65,7 +65,7 @@ function Stop-Xerp {
 }
 
 function Overwrite-AndRemoveFile([string]$FilePath) {
-  if (-not $FilePath -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return }
+  if (-not $FilePath -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $true }
   try {
     $len = (Get-Item -LiteralPath $FilePath -Force).Length
     if ($len -gt 0) {
@@ -85,14 +85,16 @@ function Overwrite-AndRemoveFile([string]$FilePath) {
     }
   } catch {}
   try { Remove-Item -LiteralPath $FilePath -Force -ErrorAction SilentlyContinue } catch {}
+  return (-not (Test-Path -LiteralPath $FilePath))
 }
 
 function Remove-SecretSecurely([string]$TargetPath) {
-  if (-not $TargetPath) { return }
+  if (-not $TargetPath) { return $true }
+  $allOk = $true
   $dirToClean = ''
   if (Test-Path -LiteralPath $TargetPath -PathType Leaf) {
     $parent = Split-Path -Parent $TargetPath
-    Overwrite-AndRemoveFile $TargetPath
+    if (-not (Overwrite-AndRemoveFile $TargetPath)) { $allOk = $false }
     if ($parent -and (Split-Path -Leaf $parent) -like '.recovery-tmp-*') {
       $dirToClean = $parent
     }
@@ -102,15 +104,36 @@ function Remove-SecretSecurely([string]$TargetPath) {
   }
   if ($dirToClean -and (Test-Path -LiteralPath $dirToClean -PathType Container)) {
     Get-ChildItem -LiteralPath $dirToClean -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
-      Overwrite-AndRemoveFile $_.FullName
+      if (-not (Overwrite-AndRemoveFile $_.FullName)) { $allOk = $false }
     }
     try { Remove-Item -LiteralPath $dirToClean -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+    if (Test-Path -LiteralPath $dirToClean) { $allOk = $false }
   }
+  return $allOk
 }
 
 function Write-ResultText([string]$PathToWrite, [string]$Text) {
   if (-not $PathToWrite) { return }
   [IO.File]::WriteAllText($PathToWrite, $Text, $Utf8Bom)
+}
+
+function Test-PathAdminSystemAcl([string]$TargetPath) {
+  try {
+    $acl = Get-Acl -LiteralPath $TargetPath -ErrorAction Stop
+    if (-not $acl.AreAccessRulesProtected) { return $false }
+    $allowedSids = @('S-1-5-32-544', 'S-1-5-18')
+    $seenFull = @{}
+    foreach ($rule in $acl.Access) {
+      $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+      if ($allowedSids -notcontains $sid) { return $false }
+      if ($rule.AccessControlType -eq 'Allow' -and (($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl)) {
+        $seenFull[$sid] = $true
+      }
+    }
+    return ($seenFull.ContainsKey('S-1-5-32-544') -and $seenFull.ContainsKey('S-1-5-18'))
+  } catch {
+    return $false
+  }
 }
 
 function Protect-PathAdminSystem([string]$TargetPath, [bool]$IsDirectory) {
@@ -119,13 +142,17 @@ function Protect-PathAdminSystem([string]$TargetPath, [bool]$IsDirectory) {
   } else {
     & icacls.exe $TargetPath /inheritance:r /grant:r '*S-1-5-32-544:F' '*S-1-5-18:F' | Out-Null
   }
-  return ($LASTEXITCODE -eq 0)
+  if ($LASTEXITCODE -ne 0) { return $false }
+  return (Test-PathAdminSystemAcl $TargetPath)
 }
 
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 
 if ($Action -eq 'cleanup-secret') {
-  Remove-SecretSecurely $SecretPath
+  if (-not (Remove-SecretSecurely $SecretPath)) {
+    Log 'cleanup-secret failed: secret target still exists'
+    exit 1
+  }
   exit 0
 }
 
@@ -236,9 +263,14 @@ if ($Action -eq 'recover-admin') {
       Write-ResultText $ResultFile "OK=0`nCODE=SECRET_MISSING`nROLLED_BACK=0`nERROR=secret input file missing`n"
       exit 1
     }
-    # Read secret into memory and immediately overwrite + delete the temp file before spawning node
+    # Read secret into memory and immediately overwrite + delete + verify removal BEFORE spawning node
     $pwdText = [IO.File]::ReadAllText($SecretFile, $Utf8NoBom)
-    Remove-SecretSecurely $SecretFile
+    $origSecretFile = $SecretFile
+    if (-not (Remove-SecretSecurely $origSecretFile)) {
+      Log 'recover-admin aborted: failed to delete temporary secret file before spawn'
+      Write-ResultText $ResultFile "OK=0`nCODE=CLEANUP_FAILED`nROLLED_BACK=0`nERROR=failed to remove temporary secret file before recovery`n"
+      exit 1
+    }
     $SecretFile = ''
 
     # Ensure no running x.erp server holds locks on databases
@@ -287,6 +319,13 @@ if ($Action -eq 'recover-admin') {
     if (-not $stdout -and $stderr) {
       $stdout = "OK=0`nCODE=RECOVERY_FAILED`nROLLED_BACK=0`nERROR=" + ($stderr -replace '[\r\n]+', ' ') + "`n"
     }
+    $cleanupOk = $true
+    if ($origSecretFile -and -not (Remove-SecretSecurely $origSecretFile)) { $cleanupOk = $false }
+    if (-not $cleanupOk) {
+      Log 'admin password recovery cleanup failed: temporary secret remains on disk'
+      Write-ResultText $ResultFile "OK=0`nCODE=CLEANUP_FAILED`nROLLED_BACK=0`nERROR=temporary secret file or directory cleanup failed`n"
+      exit 1
+    }
     Write-ResultText $ResultFile $stdout
     if ($proc.ExitCode -eq 0) {
       Log ('admin password recovery succeeded for user ' + $Username)
@@ -300,7 +339,7 @@ if ($Action -eq 'recover-admin') {
       [Array]::Clear($pwdBytes, 0, $pwdBytes.Length)
       $pwdBytes = $null
     }
-    if ($SecretFile) { Remove-SecretSecurely $SecretFile }
+    if ($SecretFile) { [void](Remove-SecretSecurely $SecretFile) }
   }
 }
 

@@ -132,14 +132,21 @@ begin
   if RecoveryConfirmCheck <> nil then RecoveryConfirmCheck.Checked := False;
 end;
 
-procedure CleanupSecretPath(const PsScript, TargetPath: String);
+function CleanupSecretPath(const PsScript, TargetPath: String): Boolean;
 var
   Code: Integer;
 begin
-  if (TargetPath = '') or (PsScript = '') or (not FileExists(PsScript)) then Exit;
-  Exec('powershell.exe',
+  Result := True;
+  if TargetPath = '' then Exit;
+  if (PsScript = '') or (not FileExists(PsScript)) then
+  begin
+    Result := (not DirExists(TargetPath)) and (not FileExists(TargetPath));
+    Exit;
+  end;
+  Code := -1;
+  Result := Exec('powershell.exe',
     '-NoProfile -ExecutionPolicy Bypass -File "' + PsScript + '" -Action cleanup-secret -SecretPath "' + TargetPath + '"',
-    '', SW_HIDE, ewWaitUntilTerminated, Code);
+    '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) and (not DirExists(TargetPath)) and (not FileExists(TargetPath));
 end;
 
 procedure PopulateAdminsCombo(const CsvAdmins, DefaultUser: String);
@@ -489,6 +496,7 @@ var
   PsScript, DirOutFile, ResultFile, SecretDir, SecretFile, TargetUser: String;
   DirLines, ResLines, PwdLines: TArrayOfString;
   Code: Integer;
+  CleanupOk: Boolean;
 begin
   Result := False;
   BackupDirOut := '';
@@ -523,8 +531,8 @@ begin
   begin
     PwdLines[0] := '';
     ClearRecoveryInputs();
-    CleanupSecretPath(PsScript, SecretDir);
-    PendingSecretDir := '';
+    if CleanupSecretPath(PsScript, SecretDir) then
+      PendingSecretDir := '';
     ErrorOut := '写入临时凭据文件失败，已中止重置。';
     Exit;
   end;
@@ -537,20 +545,29 @@ begin
     '-NoProfile -ExecutionPolicy Bypass -File "' + PsScript + '" -Action recover-admin -AppDir "' + ExpandConstant('{app}') + '" -DataDir "' + DataDir() + '" -Username "' + TargetUser + '" -SecretFile "' + SecretFile + '" -ResultFile "' + ResultFile + '"',
     '', SW_HIDE, ewWaitUntilTerminated, Code);
 
-  // 双重清理受保护临时目录
-  CleanupSecretPath(PsScript, SecretDir);
-  PendingSecretDir := '';
+  // 双重清理受保护临时目录并强制校验成功（P1-W6：清理失败绝不报成功）
+  CleanupOk := CleanupSecretPath(PsScript, SecretDir) and (not DirExists(SecretDir)) and (not FileExists(SecretFile));
+  if CleanupOk then
+    PendingSecretDir := '';
 
   if LoadStringsFromFile(ResultFile, ResLines) then
   begin
     BackupDirOut := GetKvValue(ResLines, 'BACKUP_DIR');
     ErrorOut := GetKvValue(ResLines, 'ERROR');
     RolledBackOut := (GetKvValue(ResLines, 'ROLLED_BACK') = '1');
-    Result := (Code = 0) and (GetKvValue(ResLines, 'OK') = '1');
+    Result := (Code = 0) and (GetKvValue(ResLines, 'OK') = '1') and CleanupOk;
+    if not CleanupOk then
+    begin
+      Result := False;
+      ErrorOut := '临时凭据文件或目录未能确认彻底删除，已阻止报成功并暂停启动服务。';
+    end;
   end else
   begin
     Result := False;
-    ErrorOut := '未获取到恢复结果文件（退出码 ' + IntToStr(Code) + '）。';
+    if not CleanupOk then
+      ErrorOut := '未获取到恢复结果文件且临时凭据未能确认删除（退出码 ' + IntToStr(Code) + '）。'
+    else
+      ErrorOut := '未获取到恢复结果文件（退出码 ' + IntToStr(Code) + '）。';
   end;
   DeleteFile(ResultFile);
 end;
@@ -648,8 +665,8 @@ begin
     PsScript := ExpandConstant('{app}\xerp-service.ps1');
     if not FileExists(PsScript) then
       PsScript := ExpandConstant('{tmp}\xerp-service.ps1');
-    CleanupSecretPath(PsScript, PendingSecretDir);
-    PendingSecretDir := '';
+    if CleanupSecretPath(PsScript, PendingSecretDir) then
+      PendingSecretDir := '';
   end;
   DeleteFile(ExpandConstant('{tmp}\xerp-inspect.txt'));
   DeleteFile(ExpandConstant('{tmp}\xerp-secret-dir.txt'));

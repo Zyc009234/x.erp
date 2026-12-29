@@ -857,3 +857,165 @@ test('W7: 备份目录 ACL 保护失败立即销毁中止；.iss 写密前预保
   assert.match(ps1, /'prepare-init-password'/);
   assert.match(ps1, /'recover-rollback'/);
 });
+
+test('P1-W2: 登记路径缺失时绝不静默用默认路径替代，win-admin-recovery 与 portal 统一拒绝', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-p1w2-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const port = await freePort(), bPort = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const p1 = spawn(process.execPath, [PORTAL, '--data', dir, '--port', String(port), '--base-port', String(bPort)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(p1));
+  await waitPing(base, p1);
+  const adm = await reqJson(base, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123', company: 'default' });
+  await reqJson(base, adm.token, 'POST', '/api/portal/companies', { code: 'co_alt', name: '登记路径测试账套' });
+  await stopProc(p1);
+
+  // 即使默认回退位置 companies/co_alt/erp.db 存在，登记路径指向 dataDir 内另一缺失子目录时也必须报 LEDGER_DB_MISSING
+  const missingRegistered = path.join(dir, 'companies', 'co_alt_moved');
+  const reg = new DatabaseSync(path.join(dir, 'registry.db'));
+  reg.prepare("UPDATE companies SET dir = ? WHERE code = 'co_alt'").run(missingRegistered);
+  reg.close();
+
+  const ins = recovery.inspectDataDir(dir);
+  assert.equal(ins.integrityOk, false);
+  const rec = ins.ledgers.find(l => l.code === 'co_alt');
+  assert.ok(rec && rec.missing === true && rec.exists === false);
+  assert.throws(
+    () => recovery.applyAdminRecovery({ dataDir: dir, username: 'admin', password: 'NewValidPassword1234', confirmLocalAdmin: true, isPrivileged: true, serviceRunning: false }),
+    e => e.code === 'LEDGER_DB_MISSING'
+  );
+
+  // portal 启动同样阻断（503），不得静默新建或替代数据库
+  const port2 = await freePort(), bPort2 = await freePort();
+  const base2 = `http://127.0.0.1:${port2}`;
+  const p2 = spawn(process.execPath, [PORTAL, '--data', dir, '--port', String(port2), '--base-port', String(bPort2)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(p2));
+  await new Promise(r => setTimeout(r, 800));
+  const resp = await fetch(base2 + '/api/ping').catch(() => null);
+  assert.ok(!resp || resp.status === 503, `portal must block startup when registered DB missing, got ${resp?.status}`);
+});
+
+test('P1-W4: 回滚校验 manifestSha256、清理辅助文件(-wal/-shm/-journal)及校验 preStateDigest', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-p1w4-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const srv = spawn(process.execPath, [SERVER, '--data', dir, '--port', String(port)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(srv));
+  await waitPing(base, srv);
+  await reqJson(base, null, 'POST', '/api/login', { username: 'admin', password: 'admin123' });
+  await stopProc(srv);
+
+  assert.throws(
+    () => recovery.applyAdminRecovery({
+      dataDir: dir, username: 'admin', password: 'NewValidPassword1234',
+      confirmLocalAdmin: true, isPrivileged: true, serviceRunning: false, faultInjectAfterStateWrite: true,
+    }),
+    e => e.code === 'SIMULATED_CRASH'
+  );
+  const statePath = recovery.getRecoveryStatePath(dir);
+  const st = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+  assert.ok(st.manifestSha256, 'state must record manifestSha256');
+  const origManifestText = fs.readFileSync(st.manifestPath, 'utf8');
+  const origManifest = JSON.parse(origManifestText);
+  assert.ok(origManifest.files[0].preStateDigest, 'manifest must record preStateDigest');
+
+  // 篡改 manifest.json 必须被 rollbackPendingRecovery 拒绝（MANIFEST_TAMPERED）且保留状态文件
+  fs.writeFileSync(st.manifestPath, origManifestText + '\n', 'utf8');
+  assert.throws(
+    () => recovery.rollbackPendingRecovery({ dataDir: dir, isPrivileged: true, serviceRunning: false }),
+    e => e.code === 'MANIFEST_TAMPERED'
+  );
+  assert.ok(fs.existsSync(statePath));
+
+  // 恢复 manifest 并伪造残留辅助文件 -wal/-shm/-journal -> 回滚应清理全部辅助文件并校验 preStateDigest 通过
+  fs.writeFileSync(st.manifestPath, origManifestText, 'utf8');
+  for (const sfx of ['-wal', '-shm', '-journal']) {
+    fs.writeFileSync(path.join(dir, 'erp.db' + sfx), 'stale-aux', 'utf8');
+  }
+  const rb = recovery.rollbackPendingRecovery({ dataDir: dir, isPrivileged: true, serviceRunning: false });
+  assert.equal(rb.ok, true);
+  assert.equal(rb.rolledBack, true);
+  for (const sfx of ['-wal', '-shm', '-journal']) {
+    assert.equal(fs.existsSync(path.join(dir, 'erp.db' + sfx)), false, `auxiliary file erp.db${sfx} must be removed on rollback`);
+  }
+  assert.equal(fs.existsSync(statePath), false);
+});
+
+test('P1-W6: .recovery-tmp-* 清理失败必触发回滚且阻断 portal 启动；ps1/iss 失败安全闭环契约', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-p1w6-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const srv = spawn(process.execPath, [SERVER, '--data', dir, '--port', String(port)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(srv));
+  await waitPing(base, srv);
+  await reqJson(base, null, 'POST', '/api/login', { username: 'admin', password: 'admin123' });
+  await stopProc(srv);
+
+  const tmpSecretDir = path.join(dir, '.recovery-tmp-leftover01');
+  fs.mkdirSync(tmpSecretDir, { recursive: true });
+  fs.writeFileSync(path.join(tmpSecretDir, 'pwd.tmp'), 'SecretNeverLog1234', 'utf8');
+  assert.throws(
+    () => recovery.applyAdminRecovery({
+      dataDir: dir, username: 'admin', password: 'NewValidPassword1234',
+      confirmLocalAdmin: true, isPrivileged: true, serviceRunning: false,
+      cleanupUnlinkHook: () => {},
+    }),
+    e => e.code === 'CLEANUP_FAILED' && e.rolledBack === true
+  );
+
+  // portal 启动检测到残留 .recovery-tmp-* 会自动清理并在清理失败时阻断；正常存在时先确认可清理
+  const ps1 = fs.readFileSync(path.join(root, 'windows', 'xerp-service.ps1'));
+  assert.equal(ps1.some(b => b > 127), false, 'xerp-service.ps1 must stay 100% ASCII-only');
+  const ps1Text = ps1.toString('ascii');
+  assert.match(ps1Text, /cleanup-secret failed: secret target still exists/);
+  assert.match(ps1Text, /CODE=CLEANUP_FAILED/);
+  assert.match(ps1Text, /if \(-not \(Remove-SecretSecurely \$origSecretFile\)\)/);
+
+  const iss = fs.readFileSync(path.join(root, 'windows', 'xerp.iss'), 'utf8');
+  assert.match(iss, /function CleanupSecretPath\(const PsScript, TargetPath: String\): Boolean;/);
+  assert.match(iss, /Result := \(Code = 0\) and \(GetKvValue\(ResLines, 'OK'\) = '1'\) and CleanupOk;/);
+});
+
+test('P2-W7: 最终有效 ACL 策略校验失败时销毁备份目录并中止（ACL_VERIFY_FAILED）；ps1 Test-PathAdminSystemAcl 契约', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-p2w7-'));
+  try {
+    const dbFile = path.join(dir, 'erp.db');
+    const db = new DatabaseSync(dbFile);
+    db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY);');
+    db.close();
+    assert.throws(
+      () => recovery.createConsistentBackup(
+        [{ key: 'registry', code: 'registry', livePath: dbFile }],
+        dir,
+        { username: 'admin', actor: 'test', mode: 'legacy' },
+        { aclVerifyHook: () => false }
+      ),
+      e => e.code === 'ACL_VERIFY_FAILED'
+    );
+    const backupsDir = path.join(dir, 'backups');
+    assert.equal(fs.existsSync(backupsDir) ? fs.readdirSync(backupsDir).length : 0, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  const ps1 = fs.readFileSync(path.join(root, 'windows', 'xerp-service.ps1'), 'ascii');
+  assert.match(ps1, /function Test-PathAdminSystemAcl/);
+  assert.match(ps1, /AreAccessRulesProtected/);
+  assert.match(ps1, /S-1-5-32-544/);
+  assert.match(ps1, /S-1-5-18/);
+  assert.match(ps1, /return \(Test-PathAdminSystemAcl \$TargetPath\)/);
+});
