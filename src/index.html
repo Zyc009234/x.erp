@@ -1700,7 +1700,19 @@ const acctOpts = keep => accts(true).filter(a => !a.off || a.id === keep).map(a 
 const acctDefault = () => (accts().find(a => a.kind === '银行转账') || accts()[0] || {}).id || '';
 const whQty = (p, w) => !w ? p.stock : ((p.wh || {})[w] || 0);
 const invStockRows = (products, w) => w ? (products || []).filter(p => Math.abs(whQty(p, w)) > 1e-9) : (products || []);
+const whsWritable = () => {
+  const all = whs();
+  if (typeof ME === 'undefined' || !ME || ME.role === 'admin') return all;
+  if (Array.isArray(ME.allowedWriteWhs)) return all.filter(w => ME.allowedWriteWhs.includes(w.id));
+  return all;
+};
 const whOpts = (sel, all) => (all ? `<option value="">全部仓库</option>` : '') + whs().map(w => `<option value="${w.id}" ${w.id === sel ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
+const whOptsWritable = sel => {
+  const list = whsWritable();
+  if (!list.length) return `<option value="">无授权可写仓库（仅只读）</option>`;
+  const picked = list.some(w => w.id === sel) ? sel : list[0].id;
+  return list.map(w => `<option value="${w.id}" ${w.id === picked ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
+};
 const batchesOf = (pid, wh) => db.batches.filter(b => b.productId === pid && (!wh || b.wh === wh) && b.qty > 0);
 const daysLeft = d => d ? daysBetween(today(), d) : null;
 const expiryDays = () => +db.settings.expiryDays || 30;
@@ -5630,8 +5642,53 @@ function findProductByAgriQr(qr) {
   if (qr.name) { const hit = db.products.find(p => p.name === qr.name || p.name.includes(qr.name)); if (hit) return hit; }
   return null;
 }
+function parseScanCodeByRules(rawCode, rules) {
+  const code = String(rawCode || '').trim();
+  if (!code) return { matched: false, sku: '', batchNo: '', ruleName: '' };
+  const list = Array.isArray(rules) ? rules : ((typeof db !== 'undefined' && db?.settings?.scanParseRules) || []);
+  for (const r of list) {
+    if (!r || r.enabled === false) continue;
+    if (r.minLen > 0 && code.length < r.minLen) continue;
+    if (r.maxLen > 0 && code.length > r.maxLen) continue;
+    if (r.prefix && !code.startsWith(r.prefix)) continue;
+    let sku = '', batchNo = '';
+    if (r.mode === 'slice') {
+      if (r.skuLen > 0 && r.skuStart + r.skuLen <= code.length) sku = code.slice(r.skuStart, r.skuStart + r.skuLen).trim();
+      if (r.batchLen > 0 && r.batchStart + r.batchLen <= code.length) batchNo = code.slice(r.batchStart, r.batchStart + r.batchLen).trim();
+      if (!sku) continue;
+    } else if (r.mode === 'delimiter') {
+      if (!r.delimiter || !code.includes(r.delimiter)) continue;
+      const parts = code.split(r.delimiter);
+      sku = (parts[r.skuIndex] || '').trim();
+      if (r.batchIndex >= 0) batchNo = (parts[r.batchIndex] || '').trim();
+      if (!sku) continue;
+    } else if (r.mode === 'regex' && r.pattern) {
+      if (/(\([^)]*[+*][^)]*\)|\[[^\]]*[+*]\])[+*]/.test(r.pattern)) continue;
+      try {
+        const m = new RegExp(r.pattern).exec(code);
+        if (!m) continue;
+        sku = (m[r.skuGroup || 1] || '').trim();
+        if (r.batchGroup > 0) batchNo = (m[r.batchGroup] || '').trim();
+        if (!sku) continue;
+      } catch { continue; }
+    } else { continue; }
+    return { matched: true, ruleId: r.id, ruleName: r.name, sku, batchNo };
+  }
+  return { matched: false, sku: code, batchNo: '', ruleName: '' };
+}
 function findProduct(v) {
   v = String(v || '').trim(); if (!v) return null;
+  const parsed = typeof parseScanCodeByRules === 'function' ? parseScanCodeByRules(v) : { matched: false, sku: v, batchNo: '' };
+  if (parsed.matched && parsed.sku) {
+    const rHit = db.products.find(p => p.sku === parsed.sku || p.barcode === parsed.sku) || db.products.find(p => p.sku.toLowerCase() === parsed.sku.toLowerCase());
+    if (rHit) {
+      if (typeof window !== 'undefined') window._lastParsedScan = { raw: v, sku: parsed.sku, batchNo: parsed.batchNo, ruleName: parsed.ruleName, productId: rHit.id, at: Date.now() };
+      return rHit;
+    }
+    if (typeof toast === 'function' && typeof db !== 'undefined' && db?.settings?.scanParseRules?.length) {
+      toast(`已按规则「${parsed.ruleName}」解析出编码 ${parsed.sku}${parsed.batchNo ? ' / 批次 ' + parsed.batchNo : ''}，但未找到对应商品`, 'info');
+    }
+  }
   return db.products.find(p => p.sku === v || p.barcode === v || prodLabel(p) === v) || db.products.find(p => unitByCode(p, v)) || db.products.find(p => p.sku.toLowerCase() === v.toLowerCase() || p.name === v) || null;
 }
 // Index the current snapshot only. Exact matches include conflicts beyond the display limit.
@@ -6288,7 +6345,7 @@ function docModal(dir, productId, type0, src, editDoc) {
     ${dir === 'in' ? `<label class="field"><span>关联采购计划单号（选填，用于自动核销）</span><input id="dPlanNo" maxlength="64" placeholder="如 PR0001（留空按来源或唯一计划自动匹配）" value="${esc(pre ? (pre.planNo || '') : '')}"></label>` : ''}
     <label class="field"><span>${dir === 'out' ? '经手人 / 领用人' : '经手人'}</span><input id="dHandler" value="${esc(pre ? pre.handler : ME.name)}"></label>
     <label class="field"><span>项目（选填）</span><input id="dProject" list="dProjList" maxlength="100" placeholder="例如：XX 小区装修、3 号工地，可按项目统计" value="${esc(pre ? pre.project || '' : '')}"><datalist id="dProjList">${projects().map(x => `<option value="${esc(x)}">`).join('')}</datalist></label>
-    ${activeDocWhs.length === 0 ? `<div class="field span2"><span style="color:var(--red)">当前账号未绑定可用仓库，无法开单；请联系管理员在「系统设置 → 多仓库数据权限」绑定仓库。</span></div>` : (multiWh() || activeDocWhs.length === 1) ? `<label class="field"><span>${dir === 'in' ? '入库' : '出库'}仓库 <i>*</i></span><select id="dWh"${activeDocWhs.length === 1 ? ' disabled' : ''}>${whOpts(draft.wh)}</select></label>` : ''}
+    ${activeDocWhs.length === 0 ? `<div class="field span2"><span style="color:var(--red)">当前账号未绑定可用仓库，无法开单；请联系管理员在「系统设置 → 多仓库数据权限」绑定仓库。</span></div>` : (multiWh() || activeDocWhs.length === 1) ? `<label class="field"><span>${dir === 'in' ? '入库' : '出库'}仓库 <i>*</i></span><select id="dWh"${activeDocWhs.length === 1 ? ' disabled' : ''}>${whOptsWritable(draft.wh)}</select></label>` : ''}
     ${dir === 'out' ? `<label class="field span2"><span>收货地址${estOn ? '（填了自动估算运费）' : ''}</span><input id="dAddr" value="${esc(pre ? pre.address || '' : '')}" placeholder="省 市 区 详细地址；选了客户会自动带出"></label>` : ''}
   </div>
   <div class="line-head"><b>商品明细</b><span class="sub-t" style="margin-left:10px;margin-right:auto">可输入编码 / 条码 / 名称搜索，支持扫码枪录入后回车</span>${dir === 'in' ? '<input id="dUdiIn" class="select" style="width:200px" placeholder="扫/粘医疗 UDI 码回车入库">' : ''}<button class="btn sm" id="dPick">${ic('search')}选择商品</button><button class="btn sm" id="dAdd">${ic('plus')}添加一行</button></div>
@@ -8368,6 +8425,7 @@ function pageSummary() {
     {key:'ck', label:'全部盘点状态', options:['账实一致', '盘盈', '盘亏', '分仓有差异（盈亏互抵）', '部分盘点（未全覆盖）', '部分盘点（分仓盈亏互抵）', '部分盘点（盘盈）', '部分盘点（盘亏）', '未盘点'], test:(r, v) => r.checkStatus === v}];
   const btns = `<label class="chk" style="margin-right:4px"><input type="checkbox" id="ssByTopCat" ${ui.ssByTopCat ? 'checked' : ''}>按大类归集</label>`
     + `<button class="btn" id="btnDeptStockView">部门二级库</button>`
+    + `<button class="btn" id="btnCenterSummary">按车间/中心汇总</button>`
     + (can('inv.print') ? `<button class="btn" data-act="ssPrint">${ic('printer')}打印</button>` : '')
     + (can('inv.export') ? `<button class="btn" data-act="export" data-id="ss">${ic('download')}导出</button><button class="btn" id="btnMatExportCfg">${ic('download')}导出配置 / 按大类分组</button><button class="btn primary" id="btnMatDetailExp">${ic('download')}导出物资明细汇总</button><button class="btn" id="btnExportYear12">${ic('download')}导出全年12个月</button>` : '');
   const monthBtns = Array.from({length:12}, (_, i) => {
@@ -8384,6 +8442,7 @@ function pageSummary() {
   if ($('#btnMatExportCfg')) $('#btnMatExportCfg').onclick = () => openMaterialExportModal();
   if ($('#btnExportYear12')) $('#btnExportYear12').onclick = () => exportYear12MaterialSummary($('#ssYear')?.value || curYear, ui.ssWh ? 'all' : (ui.ssWhKind || 'all'));
   if ($('#btnDeptStockView')) $('#btnDeptStockView').onclick = () => deptStockModal();
+  if ($('#btnCenterSummary')) $('#btnCenterSummary').onclick = () => openCenterSummaryModal();
   $$('[data-ss-month]').forEach(b => b.onclick = () => {
     const ym = b.dataset.ssMonth, [y, m] = ym.split('-').map(Number);
     const lastDay = new Date(y, m, 0).getDate();
@@ -11652,6 +11711,7 @@ function whEdit(id) {
     {n:'binQtyEnabled', l:'货位级独立数量管理（默认关，开启后按货位单独记数）', type:'select', opts:[['', '否（按仓库汇总记数，兼容原模式）'], ['1', '是（按货位单独记数，支持移位与分货位盘点）']]},
     {n:'demandUnitId', l:'关联需求单位主档（二级库选填）', type:'select', opts:duOpts},
     {n:'linkedDept', l:'关联使用部门名称（二级库选填）', ph:'例如：生产一部、维修班'},
+    {n:'groupName', l:'所属分组 / 中心（选填，用于多仓汇总）', ph:'例如：一中心、华东区'},
     {n:'shared', l:'多门店共享仓（共享库存，单据与流水按门店隔离）', type:'select', opts:[['', '否（仅所属门店 / 管理员可见）'], ['1', '是（所有门店共享库存）']]},
     {n:'phone', l:'联系电话（门店选填）'},
     {n:'address', l:'地址（门店选填）', span:1},
@@ -12985,32 +13045,49 @@ function partyImport(type) {
 }
 const DOC_IMPORT_COLS = [
   ['doc', '单据编号', ['单号', '单据号', '预留单号']], ['date', '日期', ['单据日期', '出库时间', '到货日期', '入库日期', '出库日期']], ['dir', '方向', ['出入库', '类型']], ['type', '业务类型', ['单据类型']],
-  ['wh', '仓库', ['仓库名称']], ['party', '往来单位', ['供应商', '供应商描述', '客户', '收货单位', '供货单位']], ['useDept', '使用部门/领用车间', ['使用部门', '领用车间', '领用部门', '领用部位', '申报单位', '车间', '部门']], ['planNo', '计划单号', ['采购申请单号', '需求单号', '申请单号']], ['handler', '经手人', ['业务员', '领用人']], ['project', '项目', []], ['address', '收货地址', ['地址']],
-  ['sku', '商品编码', ['编码', 'SKU', '条码', '商品', '物资编码', '物料号', '物料编码']], ['name', '商品名称', ['品名', '物料名称', '物料描述', '名称']], ['spec', '规格', ['规格型号', '型号']], ['category', '分类', ['商品分类', '类别']], ['qty', '数量', []], ['unit', '单位', []], ['price', '单价', ['金额', '商品成本']], ['freight', '运费', ['本行运费', '运费总额', '运费分摊']], ['unitFreight', '单件运费', []], ['taxRate','税率',[]], ['taxMode','计价口径',[]], ['deductible','可抵扣',[]], ['remark', '备注', []], ['note','行备注',[]],['batchNo','批号',[]],['prodDate','生产日期',[]],['expDate','有效期',[]],['serials','序列号',[]]
+  ['wh', '仓库', ['仓库名称']], ['party', '往来单位', ['供应商', '供应商描述', '客户', '收货单位', '供货单位']], ['useDept', '使用部门/领用车间', ['使用部门', '领用车间', '领用部门', '领用部位', '申报单位', '车间', '部门', '成本中心']], ['planNo', '计划单号', ['采购申请单号', '需求单号', '申请单号']], ['handler', '经手人', ['业务员', '领用人']], ['project', '项目', []], ['address', '收货地址', ['地址']],
+  ['sku', '商品编码', ['编码', 'SKU', '条码', '商品', '物资编码', '物料号', '物料编码']], ['name', '商品名称', ['品名', '物料名称', '物料描述', '物资描述', '名称']], ['spec', '规格', ['规格型号', '型号']], ['category', '分类', ['商品分类', '物资分类', '类别']], ['qty', '数量', []], ['unit', '单位', ['计量单位']], ['price', '单价', ['不含税单价', '含税单价', '商品成本']], ['amount', '金额', ['合计金额', '总金额']], ['freight', '运费', ['本行运费', '运费总额', '运费分摊']], ['unitFreight', '单件运费', []], ['taxRate','税率',[]], ['taxMode','计价口径',[]], ['deductible','可抵扣',[]], ['remark', '备注', []], ['note','行备注',[]],['batchNo','批号',[]],['prodDate','生产日期',[]],['expDate','有效期',[]],['serials','序列号',[]]
 ];
-function docSheetToRows(aoa) {
+function detectDocDirFromTitle(aoa, hi) {
+  for (let i = 0; i < hi; i++) {
+    const line = (aoa[i] || []).map(c => String(c ?? '')).join(' ');
+    if (/入库/.test(line) && !/出库/.test(line)) return '入库';
+    if (/(出库|领用|领料)/.test(line) && !/入库/.test(line)) return '出库';
+  }
+  return '';
+}
+function docSheetToRows(aoa, opts = {}) {
   const norm = s => String(s ?? '').replace(/[\s*＊()（）]/g, '').toLowerCase();
-  const hi = aoa.findIndex(r => r.some(c => DOC_IMPORT_COLS[0][2].concat(DOC_IMPORT_COLS[0][1]).map(norm).includes(norm(c))));
-  if (hi < 0) throw new Error('没找到表头，第一行需要包含「单据编号」列，建议下载模板填写');
+  const docHdrAliases = DOC_IMPORT_COLS[0][2].concat(DOC_IMPORT_COLS[0][1]).map(norm);
+  const skuHdrAliases = (DOC_IMPORT_COLS.find(c => c[0] === 'sku')?.[2] || []).concat('商品编码').map(norm);
+  const qtyHdrAliases = ['数量', 'qty'].map(norm);
+  let hi = aoa.findIndex(r => Array.isArray(r) && r.some(c => docHdrAliases.includes(norm(c))));
+  if (hi < 0) hi = aoa.findIndex(r => Array.isArray(r) && r.some(c => skuHdrAliases.includes(norm(c))) && r.some(c => qtyHdrAliases.includes(norm(c))));
+  if (hi < 0) throw new Error('没找到表头，第一行需要包含「单据编号」或「商品编码/物资编码 + 数量」列，建议下载模板填写');
+  const titleDir = detectDocDirFromTitle(aoa, hi);
   const map = {};
   aoa[hi].forEach((h, i) => { const col = DOC_IMPORT_COLS.find(([, l, al]) => [l, ...al].map(norm).includes(norm(h))); if (col && !(col[0] in map)) map[col[0]] = i; });
-  const rows = aoa.slice(hi + 1).map((r, j) => { const o = {}; for (const [k, i] of Object.entries(map)) { const v = r[i]; o[k] = v instanceof Date ? fmtDate(v) : (typeof v === 'string' ? v.trim() : v); } return { ...o, _row: hi + 2 + j }; })
-    .filter(o => Object.values(o).some(v => v !== '' && v != null && v !== o._row));
+  const fallbackDir = opts.defaultDir || titleDir || '';
+  const fallbackDate = opts.defaultDate || '';
+  const rows = aoa.slice(hi + 1).map((r, j) => { const o = {}; for (const [k, i] of Object.entries(map)) { const v = r[i]; o[k] = v instanceof Date ? fmtDate(v) : (typeof v === 'string' ? v.trim() : v); } return { ...o, _row: hi + 2 + j, _titleDir: titleDir }; })
+    .filter(o => Object.entries(o).some(([k, v]) => !k.startsWith('_') && v !== '' && v != null));
   const blank = v => v === undefined || v === null || String(v).trim() === '';
   let prev = null;
   rows.forEach((r, idx) => {
     const inh = {};
+    if (blank(r.dir) && fallbackDir) { r.dir = fallbackDir; inh.dirTitle = !!titleDir && !opts.defaultDir; }
+    if (blank(r.date) && fallbackDate) { r.date = fallbackDate; inh.date = true; }
     if (idx === 0) {
       const missing = [];
-      if ('doc' in map && blank(r.doc)) missing.push('单据编号');
-      if ('date' in map && blank(r.date)) missing.push('日期');
-      if ('dir' in map && blank(r.dir)) missing.push('方向');
+      if ('doc' in map && blank(r.doc) && !fallbackDir) missing.push('单据编号');
+      if ('date' in map && blank(r.date) && !fallbackDate) missing.push('日期');
+      if ('dir' in map && blank(r.dir) && !fallbackDir) missing.push('方向');
       if (missing.length) throw new Error(`第 ${r._row} 行：第一行缺少必填项（${missing.join('、')}）`);
     } else if (prev) {
       const sameDoc = blank(r.doc);
-      if (sameDoc) { r.doc = prev.doc; inh.doc = true; }
-      if (blank(r.date)) { r.date = prev.date; inh.date = true; }
-      if (blank(r.dir)) { r.dir = prev.dir; inh.dir = true; }
+      if (sameDoc && !blank(prev.doc)) { r.doc = prev.doc; inh.doc = true; }
+      if (blank(r.date) && !blank(prev.date)) { r.date = prev.date; inh.date = true; }
+      if (blank(r.dir) && !blank(prev.dir)) { r.dir = prev.dir; inh.dir = true; }
       if (blank(r.party) && !blank(prev.party)) { r.party = prev.party; inh.party = true; }
       if (sameDoc && blank(r.type) && !blank(prev.type)) { r.type = prev.type; inh.type = true; }
       if (sameDoc && blank(r.wh) && !blank(prev.wh)) { r.wh = prev.wh; inh.wh = true; }
@@ -13043,7 +13120,11 @@ async function docImportOpen() {
   const defWhName = activeWhs.find(w => w.id === META.defaultWh)?.name || activeWhs[0]?.name || '默认仓库';
   openModal(`${modalHead('批量导入采购单 / 入库单 / 出库单')}<div class="m-body">
     ${activeWhs.length === 0 ? '<p style="color:var(--red);font-size:12px;margin:0 0 8px">当前账号未绑定可用仓库，请联系管理员在「系统设置 → 多仓库数据权限」绑定仓库后再导入。</p>' : ''}
-    <p class="sub-t">同一张单据的多行可只填第一行「单据编号 / 日期 / 方向 / 往来单位」，后续留空自动向下继承；填了新值则按新单据导入。方向可填入库、出库、销售、采购。仓库留空使用当前账号默认仓库（${esc(defWhName)}）。</p>
+    <p class="sub-t">同一张单据的多行可只填第一行「单据编号 / 日期 / 方向 / 往来单位」，后续留空自动向下继承；按表头名称识别列，兼容题头自动区分入库/出库。仓库留空使用当前账号默认仓库（${esc(defWhName)}）。</p>
+    <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:8px 0">
+      <label class="field" style="margin:0;min-width:170px"><span>单据方向（默认自动识别题头）</span><select id="docImpDir" class="select"><option value="">自动识别（按题头/方向列）</option><option value="入库">强制按入库单</option><option value="出库">强制按出库单</option></select></label>
+      <label class="field" style="margin:0;min-width:170px"><span>空日期回退默认日期</span><input type="date" id="docImpDefDate" class="select" value="${typeof today === 'function' ? today() : ''}" max="${typeof today === 'function' ? today() : ''}"></label>
+    </div>
     <p class="sub-t">选择文件只预览不写入，分为<b>已匹配 / 未建档 / 异常</b>三类；<b>仅采购单与入库单</b>支持勾选「自动新建未建档商品」（默认不勾选，库存为 0、单价记供应商单价、成本 0）；销售单与出库单严禁自动建档。</p>
     <div id="docImportRes" style="margin-top:10px"></div></div>
     <div class="m-foot"><button class="btn" style="margin-right:auto" id="docTpl">${ic('download')}下载模板</button><button class="btn" data-act="closeModal">取消</button><label class="btn">${ic('upload')}选择文件<input type="file" id="docFile" accept=".xlsx,.xls,.csv" hidden></label><button class="btn primary" id="docConfirm" disabled>确认导入</button></div>`, 'xl');
@@ -13059,13 +13140,15 @@ async function docImportOpen() {
     pending = null; lastPreview = null; $('#docConfirm').disabled = true;
     try {
       busy(true);
-      const rows = docSheetToRows(await readSheet(file));
+      const defaultDir = $('#docImpDir')?.value || '';
+      const defaultDate = $('#docImpDefDate')?.value || '';
+      const rows = docSheetToRows(await readSheet(file), { defaultDir, defaultDate });
       if (!rows.length) throw new Error('表格里没有数据行');
       if (rows.length > 5000) throw new Error('一次最多导入 5000 行');
       pending = rows;
       let pv = null;
       if (typeof db !== 'undefined' && Array.isArray(db.products)) {
-        pv = await api('POST', '/api/stockdocs/import/preview', { rows });
+        pv = await api('POST', '/api/stockdocs/import/preview', { rows, defaultDir, defaultDate });
       } else {
         const localRows = rows.map((r, i) => ({ rowNo: r._row || i + 2, doc: r.doc || '', dir: r.dir || '', dirCode: '', type: r.type || '', wh: r.wh || '默认仓库', useDept: r.useDept || '', party: r.party || '', sku: r.sku || '', name: r.name || '', spec: r.spec || '', qty: r.qty, price: r.price ?? '', status: 'matched', errs: [] }));
         pv = { rows: localRows, missingProducts: [], canAutoCreate: false, summary: { total: localRows.length, matched: localRows.length, missing: 0, error: 0, newProductCount: 0 } };
@@ -13089,9 +13172,9 @@ async function docImportOpen() {
       const ambigCount = [...matchMap.values()].filter(m => m.status === 'ambiguous').length;
       const cell = (r, k, val) => `<td>${esc(val)}${r._inherited?.[k] ? ' <span class="badge gray plain" style="font-size:10px">继承</span>' : ''}</td>`;
       const statusBadge = pr => pr.status === 'matched'
-        ? '<span class="badge green plain">已匹配</span>'
+        ? `<span class="badge green plain">已匹配</span>${pr.amountWarning ? `<div class="sub-t" style="color:var(--orange)">${esc(pr.amountWarning)}</div>` : ''}`
         : pr.status === 'missing'
-          ? '<span class="badge orange plain">未建档</span>'
+          ? `<span class="badge orange plain">未建档</span>${pr.amountWarning ? `<div class="sub-t" style="color:var(--orange)">${esc(pr.amountWarning)}</div>` : ''}`
           : `<span class="badge red plain">${esc((pr.errs || []).join('；'))}</span>`;
       const missingPanel = sm.newProductCount > 0 ? `<div class="tip-line" style="margin:8px 0;background:var(--orange-soft)">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between">
@@ -13143,7 +13226,7 @@ async function docImportOpen() {
         return r;
       });
       const autoCreateMissing = !!$('#docAutoCreate')?.checked;
-      const r = await api('POST', '/api/stockdocs/import', { rows: sendRows, autoCreateMissing });
+      const r = await api('POST', '/api/stockdocs/import', { rows: sendRows, autoCreateMissing, defaultDir: $('#docImpDir')?.value || '', defaultDate: $('#docImpDefDate')?.value || '' });
       pending = null; lastPreview = null;
       await reload(); render();
       const newTip = (r.createdProducts && r.createdProducts.length) ? `；已自动新建商品 ${r.createdProducts.length} 个（库存 0、成本 0、单价已记入供应商单价）` : '';
@@ -24033,6 +24116,8 @@ function pageSettings() {
       <div class="setting-row"><div class="sr-group" style="flex:1"><b>商品默认单位</b><small>新建商品时基本单位默认填入的值（例如 PCS、件、套，留空默认为「个」）</small></div><div style="display:flex;gap:8px;align-items:center"><input class="select" id="sDefaultUnit" list="dlDefUnit" value="${esc(st.defaultUnit || '个')}" maxlength="20" style="width:120px"><datalist id="dlDefUnit">${(typeof units === 'function' ? units() : ['个']).map(u => `<option value="${esc(u)}">`).join('')}</datalist><button class="btn primary" data-act="saveDefaultUnit">保存</button></div></div>
       <div class="setting-row"><div class="sr-group" style="flex:1"><b>新建商品默认允许小数数量</b><small>默认关闭；开启后新建商品、多规格生成及导入未填写该列的新商品将自动开启允许小数数量（最多 4 位小数）。关闭仅影响之后新建，不会关闭已有商品。</small></div><div style="display:flex;gap:10px;align-items:center"><label class="chk" style="margin:0"><input type="checkbox" id="sDefaultProductDec" ${st.defaultProductDec ? 'checked' : ''}>默认开启</label><button class="btn primary" data-act="saveDefaultProductDec">保存</button></div></div>
       <div class="setting-row"><div class="sr-group"><b>常用信息字典</b><small>维护类型、单位、保修期、文档分类、品牌、物流快递、服务维修价格（供维修工单与基础资料统一引用）</small></div><button class="btn" data-act="basicDictManage">${ic('settings')}管理常用信息</button></div>
+      <div class="setting-row"><div class="sr-group"><b>扫码解析规则</b><small>配置复合二维码/条码提取规则（定长切片、分隔符或正则），自动提取商品编码与批次号带入出入库</small></div><button class="btn" id="btnScanRulesCfg" data-act="openScanRules">${ic('barcode')}配置规则（${(st.scanParseRules || []).length}）</button></div>
+      <div class="setting-row"><div class="sr-group"><b>功能模块自定义排序</b><small>调整桌面侧栏、移动宫格首页与快捷入口的显示顺序（个人或全员默认）</small></div><button class="btn" id="btnModuleOrderCfg" data-act="openModuleOrder">${ic('list')}调整排序</button></div>
       ${(st.modules || []).includes('hr') ? `<div class="setting-row"><div class="sr-group"><b>部门</b><small>新增、改名、删除员工部门；改名会同步修改该部门下的员工（人事管理页的「部门」按钮也能进）</small></div><button class="btn" data-act="deptManage">${ic('dashboard')}管理部门</button></div>` : ''}
     </div></div>
     ${notifyCard(st)}
@@ -25143,12 +25228,30 @@ function userEdit(id) {
   formModal({title:u ? '编辑用户' : '新增用户', fields, data:u || {roleId:(ROLES.find(r => r.id === 'r_wh') || ROLES[0] || {}).id}, onSubmit:v => {
     if (v.password && v.password.length < 6) return toast('密码至少 6 位', 'error');
     if (u && u.id === ME.id && v.roleId !== 'admin') return toast('不能取消自己的管理员身份', 'error');
-    return mutate(u ? 'PUT' : 'POST', '/api/users' + (u ? '/' + u.id : ''), v, u ? '用户已更新' : '用户已创建');
+    const rChecks = [...$$('#mform [name=_readWh]:checked')].map(el => el.value);
+    const wChecks = [...$$('#mform [name=_writeWh]:checked')].map(el => el.value);
+    const payload = { ...v };
+    if ($('#whScopeWrap')) {
+      payload.readWhIds = rChecks;
+      payload.writeWhIds = wChecks;
+      if (!rChecks.length && !wChecks.length) payload.clearWhScope = true;
+    }
+    return mutate(u ? 'PUT' : 'POST', '/api/users' + (u ? '/' + u.id : ''), payload, u ? '用户已更新' : '用户已创建');
   }});
   $('#mform').insertAdjacentHTML('beforeend', '<div class="span2" id="rolePrev"></div>');
   const sel = $('#mform [name=roleId]');
   const prev = () => { const r = ROLES.find(x => x.id === sel.value); $('#rolePrev').innerHTML = `<span class="sub-t">该角色权限：</span>${r ? permBrief(r.perms) + (r.descr ? `<div class="sub-t" style="margin-top:4px">${esc(r.descr)}</div>` : '') : '全部权限'}`; };
   sel.onchange = prev; prev();
+  const activeWhs = (db.warehouses || []).filter(w => w && !w.systemTransit && !w.archived);
+  if (activeWhs.length > 0 && (!u || u.role !== 'admin')) {
+    const curR = new Set((u && Array.isArray(u.readWhIds)) ? u.readWhIds : []);
+    const curW = new Set((u && Array.isArray(u.writeWhIds)) ? u.writeWhIds : []);
+    $('#mform').insertAdjacentHTML('beforeend', `<div class="field span2" id="whScopeWrap" style="margin-top:6px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2)">
+      <span><b>仓库读写权限隔离（选填，全不选=默认全部可读写）</b></span>
+      <div class="sub-t" style="margin:4px 0 8px">可跨仓勾选「只读可见」，同时严格锁定「可写操作」到本仓，服务端强制拦截跨仓写入（403）</div>
+      <div style="display:flex;flex-direction:column;gap:4px">${activeWhs.map(w => `<div style="display:flex;gap:12px;align-items:center;font-size:12.5px"><span style="min-width:140px">${esc(w.name)}${w.groupName ? ` <span class="sub-t">(${esc(w.groupName)})</span>` : ''}</span><label class="chk"><input type="checkbox" name="_readWh" value="${esc(w.id)}" ${curR.has(w.id) ? 'checked' : ''}>只读可见</label><label class="chk"><input type="checkbox" name="_writeWh" value="${esc(w.id)}" ${curW.has(w.id) ? 'checked' : ''}>可写操作</label></div>`).join('')}</div>
+    </div>`);
+  }
 }
 function roleEdit(id, copy) {
   const r = id ? ROLES.find(x => x.id === id) : null, isNew = !r || copy;
@@ -26140,12 +26243,167 @@ function mobTodoChips() {
 function renderMobTileHtml(t) {
   return `<button type="button" class="mob-tile" data-act="mobTile" data-id="${esc(t.id)}"><span class="mob-tile-ic" style="background:${t.bg}">${ic(t.icon)}</span><span class="mob-tile-nm">${esc(t.label)}</span>${t.badge ? `<span class="mob-tile-badge">${t.badge > 99 ? '99+' : t.badge}</span>` : ''}</button>`;
 }
+function getEffectiveModuleOrder() {
+  const userOrd = (typeof prefs !== 'undefined' && prefs && Array.isArray(prefs.moduleOrder) && prefs.moduleOrder.length) ? prefs.moduleOrder : null;
+  const siteOrd = (typeof db !== 'undefined' && Array.isArray(db?.settings?.moduleOrder) && db.settings.moduleOrder.length) ? db.settings.moduleOrder : null;
+  return userOrd || siteOrd || [];
+}
+function applyModuleOrder(list, keyFn) {
+  const ord = getEffectiveModuleOrder();
+  if (!ord.length || !Array.isArray(list)) return list;
+  const rank = new Map(ord.map((k, i) => [k, i]));
+  return list.slice().sort((a, b) => {
+    const ka = keyFn(a), kb = keyFn(b);
+    const ra = rank.has(ka) ? rank.get(ka) : 9999;
+    const rb = rank.has(kb) ? rank.get(kb) : 9999;
+    return ra - rb;
+  });
+}
+function openModuleOrderModal() {
+  const all = NAV.filter(n => !n.group && n.id && visiblePage(n));
+  let cur = applyModuleOrder(all, n => n.id);
+  const draw = () => {
+    openModal(`${modalHead('功能模块自定义排序')}<div class="m-body">
+      <p class="sub-t">调整后同步作用于桌面侧栏、移动版宫格首页与底部快捷入口。</p>
+      <div style="display:flex;flex-direction:column;gap:6px;margin-top:10px;max-height:55vh;overflow:auto">${cur.map((n, i) => `<div style="display:flex;align-items:center;gap:8px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2)">
+        <span style="min-width:24px;color:var(--muted);font-size:12px">${i + 1}</span>
+        <span style="flex:1;font-weight:500">${esc(n.label)}</span>
+        <button type="button" class="btn sm" data-mo-up="${i}" ${i === 0 ? 'disabled' : ''}>上移</button>
+        <button type="button" class="btn sm" data-mo-dn="${i}" ${i === cur.length - 1 ? 'disabled' : ''}>下移</button>
+      </div>`).join('')}</div></div>
+      <div class="m-foot">
+        <button type="button" class="btn" id="moReset" style="margin-right:auto">恢复默认顺序</button>
+        ${isAdmin() ? `<button type="button" class="btn" id="moSaveSite">设为全员默认排序</button>` : ''}
+        <button type="button" class="btn" data-act="closeModal">取消</button>
+        <button type="button" class="btn primary" id="moSaveMine">保存我的排序</button>
+      </div>`);
+    $$('[data-mo-up]').forEach(b => b.onclick = () => { const i = +b.dataset.moUp; if (i > 0) { [cur[i - 1], cur[i]] = [cur[i], cur[i - 1]]; draw(); } });
+    $$('[data-mo-dn]').forEach(b => b.onclick = () => { const i = +b.dataset.moDn; if (i < cur.length - 1) { [cur[i], cur[i + 1]] = [cur[i + 1], cur[i]]; draw(); } });
+    $('#moReset').onclick = async () => {
+      delete prefs.moduleOrder; LS.set('prefs', prefs);
+      if (isAdmin()) { try { await api('PUT', '/api/settings', { moduleOrder: null }); await reload(); } catch {} }
+      closeModal(); render(); toast('已恢复默认模块排序');
+    };
+    $('#moSaveMine').onclick = () => { prefs.moduleOrder = cur.map(n => n.id); LS.set('prefs', prefs); closeModal(); render(); toast('已保存个人模块排序'); };
+    if ($('#moSaveSite')) $('#moSaveSite').onclick = async () => {
+      const ids = cur.map(n => n.id);
+      if (await mutate('PUT', '/api/settings', { moduleOrder: ids }, '已设为全员默认模块排序')) { closeModal(); render(); }
+    };
+  };
+  draw();
+}
+function openScanRulesModal() {
+  let rules = JSON.parse(JSON.stringify((db.settings && Array.isArray(db.settings.scanParseRules)) ? db.settings.scanParseRules : []));
+  const draw = () => {
+    openModal(`${modalHead('扫码解析规则配置')}<div class="m-body">
+      <p class="sub-t">支持定长切片（slice）、分隔符拆分（delimiter）或正则（regex）从复合条码/二维码提取商品编码与批次号；未命中时自动回退普通条码匹配。</p>
+      <div id="srList" style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
+        ${rules.length ? rules.map((r, i) => `<div style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--panel2)">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <label class="chk" style="margin:0"><input type="checkbox" data-sr-en="${i}" ${r.enabled !== false ? 'checked' : ''}>启用</label>
+            <input class="select" data-sr-name="${i}" value="${esc(r.name || '')}" placeholder="规则名称" style="width:140px">
+            <select class="select" data-sr-mode="${i}" style="width:120px">
+              <option value="slice" ${r.mode === 'slice' ? 'selected' : ''}>定长切片</option>
+              <option value="delimiter" ${r.mode === 'delimiter' ? 'selected' : ''}>分隔符</option>
+              <option value="regex" ${r.mode === 'regex' ? 'selected' : ''}>正则表达式</option>
+            </select>
+            <input class="select" data-sr-pfx="${i}" value="${esc(r.prefix || '')}" placeholder="前缀(选填)" style="width:95px">
+            <button type="button" class="btn sm danger-text" data-sr-del="${i}" style="margin-left:auto">删除</button>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:12px">
+            ${r.mode === 'slice'
+              ? `<span>编码起点</span><input type="number" class="select" data-sr-f="${i}|skuStart" value="${r.skuStart || 0}" style="width:60px"><span>长度</span><input type="number" class="select" data-sr-f="${i}|skuLen" value="${r.skuLen || 8}" style="width:60px"><span>批次起点</span><input type="number" class="select" data-sr-f="${i}|batchStart" value="${r.batchStart || 0}" style="width:60px"><span>长度</span><input type="number" class="select" data-sr-f="${i}|batchLen" value="${r.batchLen || 0}" style="width:60px">`
+              : r.mode === 'delimiter'
+                ? `<span>分隔符</span><input class="select" data-sr-fs="${i}|delimiter" value="${esc(r.delimiter || '-')}" style="width:60px"><span>编码段下标</span><input type="number" class="select" data-sr-f="${i}|skuIndex" value="${r.skuIndex || 0}" style="width:60px"><span>批次段下标(-1无)</span><input type="number" class="select" data-sr-f="${i}|batchIndex" value="${r.batchIndex ?? -1}" style="width:60px">`
+                : `<span>正则</span><input class="select" data-sr-fs="${i}|pattern" value="${esc(r.pattern || '')}" placeholder="如 ^(\\w+)-(\\d+)$" style="width:200px"><span>编码组</span><input type="number" class="select" data-sr-f="${i}|skuGroup" value="${r.skuGroup || 1}" style="width:55px"><span>批次组(0无)</span><input type="number" class="select" data-sr-f="${i}|batchGroup" value="${r.batchGroup || 0}" style="width:55px">`}
+          </div>
+        </div>`).join('') : '<div class="empty"><p>暂无规则，当前全部走普通条码/SKU 匹配</p></div>'}
+      </div>
+      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button type="button" class="btn sm" id="srAdd">+ 新增规则</button>
+        <input class="select" id="srTestIn" placeholder="输入样例扫码字符串测试解析" style="flex:1;min-width:200px">
+        <button type="button" class="btn sm" id="srTestBtn">试扫测试</button>
+      </div>
+      <div id="srTestOut" class="sub-t" style="margin-top:6px"></div></div>
+      <div class="m-foot"><button type="button" class="btn" data-act="closeModal">取消</button><button type="button" class="btn primary" id="srSave">保存规则</button></div>`, 'lg');
+    $$('[data-sr-en]').forEach(el => el.onchange = () => { rules[+el.dataset.srEn].enabled = el.checked; });
+    $$('[data-sr-name]').forEach(el => el.oninput = () => { rules[+el.dataset.srName].name = el.value; });
+    $$('[data-sr-pfx]').forEach(el => el.oninput = () => { rules[+el.dataset.srPfx].prefix = el.value; });
+    $$('[data-sr-mode]').forEach(el => el.onchange = () => { rules[+el.dataset.srMode].mode = el.value; draw(); });
+    $$('[data-sr-f]').forEach(el => el.oninput = () => { const [i, k] = el.dataset.srF.split('|'); rules[+i][k] = +el.value || 0; });
+    $$('[data-sr-fs]').forEach(el => el.oninput = () => { const [i, k] = el.dataset.srFs.split('|'); rules[+i][k] = el.value; });
+    $$('[data-sr-del]').forEach(el => el.onclick = () => { rules.splice(+el.dataset.srDel, 1); draw(); });
+    $('#srAdd').onclick = () => { rules.push({ name: `规则${rules.length + 1}`, enabled: true, mode: 'slice', prefix: '', skuStart: 0, skuLen: 8, batchStart: 8, batchLen: 4 }); draw(); };
+    $('#srTestBtn').onclick = async () => {
+      const code = ($('#srTestIn').value || '').trim();
+      if (!code) return;
+      try {
+        const res = await api('POST', '/api/scan-rules/test', { code, rules });
+        $('#srTestOut').innerHTML = `<span class="badge ${res.found ? 'green' : res.matched ? 'orange' : 'gray'} plain">${esc(res.message)}</span>`;
+      } catch (e) { $('#srTestOut').textContent = e.message; }
+    };
+    $('#srSave').onclick = async () => {
+      if (await mutate('PUT', '/api/settings', { scanParseRules: rules }, '扫码解析规则已保存')) closeModal();
+    };
+  };
+  draw();
+}
+async function openCenterSummaryModal() {
+  let groupBy = 'whGroup', from = ui.ssFrom || (today().slice(0, 7) + '-01'), to = ui.ssTo || today(), selected = [];
+  let lastData = null;
+  const load = async () => {
+    const qs = new URLSearchParams({ from, to, groupBy });
+    if (selected.length) qs.set('centers', selected.join(','));
+    lastData = await api('GET', '/api/reports/center-summary?' + qs.toString());
+    if (!selected.length) selected = (lastData.availableCenters || []).map(c => c.key);
+    draw();
+  };
+  const draw = () => {
+    const d = lastData;
+    const avail = d?.availableCenters || [];
+    const gt = d?.grandTotal?.totals || {};
+    const cRows = (d?.centers || []).map(c => `<tr><td><b>${esc(c.name)}</b></td><td class="num">${c.totals.openQty}</td>${d.canCost ? `<td class="num">${money(c.totals.openAmt)}</td>` : ''}<td class="num">${c.totals.inQty}</td>${d.canCost ? `<td class="num">${money(c.totals.inAmt)}</td>` : ''}<td class="num">${c.totals.outQty}</td>${d.canCost ? `<td class="num">${money(c.totals.outAmt)}</td>` : ''}<td class="num"><b>${c.totals.closeQty}</b></td>${d.canCost ? `<td class="num"><b>${money(c.totals.closeAmt)}</b></td>` : ''}</tr>`).join('');
+    openModal(`${modalHead('按车间 / 中心维度汇总与合总表')}<div class="m-body">
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+        <select class="select" id="csGroup"><option value="whGroup" ${groupBy === 'whGroup' ? 'selected' : ''}>按仓库分组/中心</option><option value="demandUnit" ${groupBy === 'demandUnit' ? 'selected' : ''}>按需求单位/部门</option><option value="warehouse" ${groupBy === 'warehouse' ? 'selected' : ''}>按独立仓库</option></select>
+        <input type="date" class="select" id="csFrom" value="${esc(from)}"><span>至</span><input type="date" class="select" id="csTo" value="${esc(to)}">
+        <button type="button" class="btn sm primary" id="csQuery">查询</button>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px">${avail.map(c => `<label class="chk" style="margin:0"><input type="checkbox" data-cs-k="${esc(c.key)}" ${selected.includes(c.key) ? 'checked' : ''}>${esc(c.name)}</label>`).join('') || '<span class="sub-t">暂无可选中心/部门</span>'}</div>
+      <div class="table-wrap" style="max-height:45vh;overflow:auto"><table class="tbl compact"><thead><tr><th>中心 / 部门 / 仓库</th><th class="num">期初数量</th>${d?.canCost ? '<th class="num">期初金额</th>' : ''}<th class="num">入库数量</th>${d?.canCost ? '<th class="num">入库金额</th>' : ''}<th class="num">出库数量</th>${d?.canCost ? '<th class="num">出库金额</th>' : ''}<th class="num">期末数量</th>${d?.canCost ? '<th class="num">期末金额</th>' : ''}</tr></thead>
+      <tbody>${cRows || '<tr><td colspan="9" class="empty">无数据</td></tr>'}</tbody>
+      ${d?.centers?.length ? `<tfoot><tr style="font-weight:700;background:var(--panel2)"><td>总计（合总表）</td><td class="num">${gt.openQty}</td>${d.canCost ? `<td class="num">${money(gt.openAmt)}</td>` : ''}<td class="num">${gt.inQty}</td>${d.canCost ? `<td class="num">${money(gt.inAmt)}</td>` : ''}<td class="num">${gt.outQty}</td>${d.canCost ? `<td class="num">${money(gt.outAmt)}</td>` : ''}<td class="num">${gt.closeQty}</td>${d.canCost ? `<td class="num">${money(gt.closeAmt)}</td>` : ''}</tr></tfoot>` : ''}</table></div>
+    </div><div class="m-foot"><button type="button" class="btn" id="csExport">${ic('download')}导出多表 Excel（含总计合总表）</button><button type="button" class="btn" data-act="closeModal">关闭</button></div>`, 'xl');
+    $('#csGroup').onchange = () => { groupBy = $('#csGroup').value; selected = []; load(); };
+    $('#csQuery').onclick = () => {
+      from = $('#csFrom').value || from; to = $('#csTo').value || to;
+      selected = [...$$('[data-cs-k]:checked')].map(el => el.dataset.csK);
+      load();
+    };
+    $('#csExport').onclick = async () => {
+      if (!lastData || !lastData.centers.length) return toast('没有可导出的数据', 'error');
+      const X = await loadXLSX(), wb = X.utils.book_new();
+      const head = lastData.canCost ? ['编码', '商品名称', '规格', '单位', '期初数量', '期初金额', '入库数量', '入库金额', '出库数量', '出库金额', '期末数量', '期末金额'] : ['编码', '商品名称', '规格', '单位', '期初数量', '入库数量', '出库数量', '期末数量'];
+      const toRows = (items, totals) => [head, ...items.map(r => lastData.canCost ? [r.sku, r.name, r.spec, r.unit, r.openQty, r.openAmt, r.inQty, r.inAmt, r.outQty, r.outAmt, r.closeQty, r.closeAmt] : [r.sku, r.name, r.spec, r.unit, r.openQty, r.inQty, r.outQty, r.closeQty]), lastData.canCost ? ['合计', '', '', '', totals.openQty, totals.openAmt, totals.inQty, totals.inAmt, totals.outQty, totals.outAmt, totals.closeQty, totals.closeAmt] : ['合计', '', '', '', totals.openQty, totals.inQty, totals.outQty, totals.closeQty]];
+      X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(toRows(lastData.grandTotal.items, lastData.grandTotal.totals)), '总计合总表');
+      lastData.centers.forEach((c, idx) => {
+        const sName = (c.name || `中心${idx + 1}`).replace(/[\\/?*[\]:]/g, '_').slice(0, 28) || `中心${idx + 1}`;
+        X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(toRows(c.items, c.totals)), sName);
+      });
+      X.writeFile(wb, `中心汇总合总表_${from}_${to}.xlsx`);
+      toast('已导出多表 Excel（含总计合总表）');
+    };
+  };
+  await load();
+}
 function renderMobileGridHome() {
   const { core, ext } = mobGridCatalog();
+  const orderedCore = applyModuleOrder(core, t => t.page || t.id);
+  const orderedExt = applyModuleOrder(ext, t => t.page || t.id);
   const chips = mobTodoChips();
   const todoHtml = chips.length ? `<div class="mob-todo-bar" id="mobTodoBar"><span class="mob-todo-lbl">${ic('bell')}待办</span>${chips.join('')}</div>` : '';
-  const coreHtml = core.length ? `<section class="mob-grid-sec" id="mobGridHome"><div class="mob-grid">${core.map(renderMobTileHtml).join('')}</div></section>` : `<section class="mob-grid-sec" id="mobGridHome"><div class="empty"><p>当前账号暂无常用快捷入口，请点击左上角「更多」或底部「基础」查看可用菜单。</p></div></section>`;
-  const extHtml = ext.length ? `<section class="mob-grid-sec"><div class="mob-grid-sec-h">更多业务模块</div><div class="mob-grid">${ext.map(renderMobTileHtml).join('')}</div></section>` : '';
+  const coreHtml = orderedCore.length ? `<section class="mob-grid-sec" id="mobGridHome"><div class="mob-grid">${orderedCore.map(renderMobTileHtml).join('')}</div></section>` : `<section class="mob-grid-sec" id="mobGridHome"><div class="empty"><p>当前账号暂无常用快捷入口，请点击左上角「更多」或底部「基础」查看可用菜单。</p></div></section>`;
+  const extHtml = orderedExt.length ? `<section class="mob-grid-sec"><div class="mob-grid-sec-h">更多业务模块</div><div class="mob-grid">${orderedExt.map(renderMobTileHtml).join('')}</div></section>` : '';
   const classicBtn = ((!activeWp() || wpAllowsPage('dashboard')) && (isAdmin() || can('dashboard'))) ? `<div class="mob-grid-foot"><button type="button" class="btn sm" data-act="mobHomeMode" data-id="classic">${ic('chart')}切换经典工作台（KPI 与图表）</button></div>` : '';
   $('#view').innerHTML = todoHtml + coreHtml + extHtml + classicBtn;
 }
@@ -26196,6 +26454,7 @@ function mobBaseHub() {
     PAGES.suppliers && visiblePage(PAGES.suppliers) ? ['供应商管理', 'truck', 'go', 'suppliers'] : null,
     PAGES.finance && visiblePage(PAGES.finance) ? ['结算账户', 'wallet', 'mobTile', 'accounts'] : null,
     ['AI 助手', 'info', 'openAiHelper', ''],
+    ['模块排序', 'list', 'openModuleOrder', ''],
     ['系统设置', 'settings', 'go', 'settings'],
     isMobileEdition() && (isAdmin() || can('dashboard')) ? [mobHomeMode() === 'grid' ? '切换经典工作台' : '切换宫格首页', 'chart', 'mobHomeMode', mobHomeMode() === 'grid' ? 'classic' : 'grid'] : null,
     PORTAL_COMPANIES.length > 1 ? ['切换公司账套', 'warehouse', 'mobSwitchCo', ''] : null,
@@ -26300,7 +26559,7 @@ function render() {
     const drawDesktopNav = () => {
       const presetKey = NAV_ROLE_PRESETS[prefs.navRolePreset] ? prefs.navRolePreset : 'all';
       const presetIds = NAV_ROLE_PRESETS[presetKey].ids;
-      const visPages = NAV.filter(n => !n.group && visiblePage(n));
+      const visPages = applyModuleOrder(NAV.filter(n => !n.group && visiblePage(n)), n => n.id);
       const coreSet = presetIds ? new Set(presetIds) : NAV_CORE_IDS;
       const corePages = visPages.filter(n => coreSet.has(n.id));
       const extPages = visPages.filter(n => !coreSet.has(n.id));
@@ -28345,6 +28604,8 @@ const A = {
   whBins: id => whBinsModal(id),
   webdavModal: () => webdavModal(),
   purchaseReceive: id => purchaseReceiveModal(id),
+  openScanRules: () => openScanRulesModal(),
+  openModuleOrder: () => openModuleOrderModal(),
   openAiHelper: async () => {
     const cfg = await api('GET', '/api/ai-helper/config').catch(() => ({ mode: 'local', dailyLimit: 30, remainingToday: 0, cloudEntitled: false, cloudReason: 'not_activated' }));
     const modeLabel = cfg.mode === 'byok'
