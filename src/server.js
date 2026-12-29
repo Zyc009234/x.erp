@@ -2559,6 +2559,12 @@ function saveOrder(ctx, kind, id, noTx = false) {
       if (headReasonId !== exHeadReasonId) return false;
       if (headReasonId && str(bodyObj?.reasonNote, 500) !== str(existing?.returnReason?.reasonNote, 500)) return false;
       const srcOrder = existing?.srcId ? get(ORD[C.src].col, existing.srcId) : null;
+      const reqRefundMode = ['none', 'supplier_leg', 'all'].includes(bodyObj?.freightRefundMode)
+        ? bodyObj.freightRefundMode
+        : (bodyObj?.refundCarrierFreight ? 'all' : (bodyObj?.refundFreight === true ? 'supplier_leg' : 'none'));
+      if (kind === 'purchaseReturn' && existing?.freightRefundMode && ['none', 'supplier_leg', 'all'].includes(existing.freightRefundMode)) {
+        if (reqRefundMode !== existing.freightRefundMode) return false;
+      }
       const normalizedTaxReturn = !!(
         existing?.pricingVersion === 1
         && srcOrder
@@ -2567,9 +2573,6 @@ function saveOrder(ctx, kind, id, noTx = false) {
       const inItems = Array.isArray(bodyObj?.items) ? bodyObj.items : [];
       const exItems = Array.isArray(existing?.items) ? existing.items : [];
       if (inItems.length !== exItems.length) return false;
-      const reqRefundMode = ['none', 'supplier_leg', 'all'].includes(bodyObj?.freightRefundMode)
-        ? bodyObj.freightRefundMode
-        : (bodyObj?.refundCarrierFreight ? 'all' : (bodyObj?.refundFreight === true ? 'supplier_leg' : 'none'));
       const srcHasAnyFreight = kind === 'purchaseReturn' && srcOrder && (
         (+srcOrder.landedCarrierCny || 0) > 0
         || (+srcOrder.landedSupplierCny || 0) > 0
@@ -2608,20 +2611,34 @@ function saveOrder(ctx, kind, id, noTx = false) {
             if (lineHasFreight) {
               const qty = Number(exIt.qty || 0);
               if (normalizedTaxReturn && sl.tax && taxMoneyHelper) {
-                const allSrcRets = [...list('purchaseReturns')].reverse()
-                  .filter(o => o.srcId === srcOrder.id && o.status !== '已作废')
+                // I9 #242: 优先使用原单快照；旧数据按真实创建/过账顺序（createdAtIso / SQLite 插入序）计算，绝不按回填业务日期或随机单号排序
+                const exSnap = exIt.freightAllocSnapshot;
+                const exGrossCents = exIt.tax?.grossCents ?? Math.round((+exIt.price || 0) * qty * 100);
+                if (exSnap && existing?.freightRefundMode) {
+                  if (exGrossCents !== exSnap.grossCents) return false;
+                  if (Math.abs(exUnref - exSnap.unref) > 0.001) return false;
+                  if (Math.abs(exRecov - exSnap.recov) > 0.001) return false;
+                  continue;
+                }
+                const allSrcRetsOrdered = [...list('purchaseReturns')].reverse()
+                  .filter(o => o.srcId === srcOrder.id)
                   .map((o, rowIdx) => ({ o, rowIdx }))
                   .sort((a, b2) => {
-                    const da = String(a.o.date || a.o.createdAt || '');
-                    const db2 = String(b2.o.date || b2.o.createdAt || '');
-                    if (da !== db2) return da.localeCompare(db2);
-                    const na = String(a.o.no || ''), nb = String(b2.o.no || '');
-                    if (na && nb && na !== nb) return na.localeCompare(nb, 'en', { numeric: true });
+                    const ca = a.o.createdAtIso || '';
+                    const cb = b2.o.createdAtIso || '';
+                    if (ca && cb && ca !== cb) return ca.localeCompare(cb);
                     return a.rowIdx - b2.rowIdx;
                   })
                   .map(x => x.o);
-                const exOrderIdx = allSrcRets.findIndex(o => o.id === existing.id);
-                const strictlyPriorRets = exOrderIdx > 0 ? allSrcRets.slice(0, exOrderIdx) : [];
+                const exOrderIdx = allSrcRetsOrdered.findIndex(o => o.id === existing.id);
+                const priorOrders = exOrderIdx > 0 ? allSrcRetsOrdered.slice(0, exOrderIdx) : [];
+                let orderingUncertain = false;
+                const exStamp = existing.createdAtIso || existing.createdAt || '';
+                const strictlyPriorRets = priorOrders.filter(po => {
+                  if (po.status !== '已作废') return true;
+                  if (!po.voidedAt || !exStamp) { orderingUncertain = true; return false; }
+                  return String(po.voidedAt) > String(exStamp);
+                });
                 const slIdxReal = srcOrder.items.indexOf(sl);
                 const matchingLineCount = (srcOrder.items || []).filter(x => x.productId === exIt.productId).length;
                 const matchesSl = x => {
@@ -2654,13 +2671,17 @@ function saveOrder(ctx, kind, id, noTx = false) {
                   if (supTotal > 0) supRefundCents = taxMoneyHelper.portion(supTotal, priorUsed + qty, sl.qty) - taxMoneyHelper.portion(supTotal, priorUsed, sl.qty);
                   if (carrierTotal > 0) carrierPartCents = taxMoneyHelper.portion(carrierTotal, priorUsed + qty, sl.qty) - taxMoneyHelper.portion(carrierTotal, priorUsed, sl.qty);
                 }
-                const expGrossCents = reqRefundMode === 'none' ? bareGoodsCents : (bareGoodsCents + supRefundCents);
-                const expUnref = reqRefundMode === 'none' ? round2((supRefundCents + carrierPartCents) / 100) : round2(carrierPartCents / 100);
-                const expRecov = reqRefundMode === 'all' ? round2(carrierPartCents / 100) : 0;
-                const exGrossCents = exIt.tax?.grossCents ?? Math.round((+exIt.price || 0) * qty * 100);
-                if (exGrossCents !== expGrossCents) return false;
-                if (Math.abs(exUnref - expUnref) > 0.001) return false;
-                if (Math.abs(exRecov - expRecov) > 0.001) return false;
+                const matchesMode = m => {
+                  const eG = m === 'none' ? bareGoodsCents : (bareGoodsCents + supRefundCents);
+                  const eU = m === 'none' ? round2((supRefundCents + carrierPartCents) / 100) : round2(carrierPartCents / 100);
+                  const eR = m === 'all' ? round2(carrierPartCents / 100) : 0;
+                  return exGrossCents === eG && Math.abs(exUnref - eU) <= 0.001 && Math.abs(exRecov - eR) <= 0.001;
+                };
+                if (!matchesMode(reqRefundMode)) return false;
+                if (orderingUncertain) {
+                  const matchedModes = ['none', 'supplier_leg', 'all'].filter(matchesMode);
+                  if (matchedModes.length !== 1) return false;
+                }
               } else {
                 const bareBase = Number(sl.supplierUnitPrice ?? sl.price ?? 0);
                 const totalLineQty = Number(sl.qty || 1);
@@ -3101,7 +3122,12 @@ function saveOrder(ctx, kind, id, noTx = false) {
     const srcQuote = srcQuoteId ? get('quotations', srcQuoteId) : null;
     if (srcQuoteId && !srcQuote) fail('关联报价单不存在', 404);
     const manualNo = ['sales', 'purchase'].includes(kind) && b.no ? resolveManualDocNo(C.col, b.no) : '';
-    const o = { id: uid(), no: manualNo || nextNo(C), ...(manualNo ? { manualNo: true } : {}), ...data, ...(retIdemKey ? { idempotencyKey: retIdemKey, idempotencyFingerprint: retIdemFp, idempotencyFingerprintVersion: 2 } : {}), ...(srcQuote ? { srcQuoteId: srcQuote.id, srcQuoteNo: srcQuote.no, ...(srcQuote.projectId ? { projectId: srcQuote.projectId, project: srcQuote.project || '' } : {}) } : {}), status: initStatus, [C.paidKey]: initPaid, createdAt: today(), creator: ctx.user.name, creatorId: ctx.user.id };
+    const purchaseReturnRefundMode = (kind === 'purchaseReturn')
+      ? (['none', 'supplier_leg', 'all'].includes(b.freightRefundMode)
+        ? b.freightRefundMode
+        : (b.refundCarrierFreight ? 'all' : (b.refundFreight === true ? 'supplier_leg' : 'none')))
+      : '';
+    const o = { id: uid(), no: manualNo || nextNo(C), ...(manualNo ? { manualNo: true } : {}), ...data, ...(purchaseReturnRefundMode ? { freightRefundMode: purchaseReturnRefundMode } : {}), ...(retIdemKey ? { idempotencyKey: retIdemKey, idempotencyFingerprint: retIdemFp, idempotencyFingerprintVersion: 2 } : {}), ...(srcQuote ? { srcQuoteId: srcQuote.id, srcQuoteNo: srcQuote.no, ...(srcQuote.projectId ? { projectId: srcQuote.projectId, project: srcQuote.project || '' } : {}) } : {}), status: initStatus, [C.paidKey]: initPaid, createdAt: today(), createdAtIso: new Date().toISOString(), creator: ctx.user.name, creatorId: ctx.user.id };
     put(C.col, o);
     if (srcQuote) {
       srcQuote.purchaseIds = [...new Set([...(srcQuote.purchaseIds || []), o.id])];
@@ -3390,6 +3416,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
       if (list('invoices').some(inv => ['已开具', '已收票'].includes(inv.status) && invoiceOrderLinks(inv).some(l => l.orderKind === 'sales' && l.orderId === o.id))) fail('该销售单已关联有效发票，请先作废关联发票后再驳回', 409);
       if(o.received>0)fail('已收款，请先退款或冲销后再驳回',409);
       o.status = '已作废';
+      o.voidedAt = new Date().toISOString();
       if (kind === 'purchase' && o.batchId) {
         const pb = get('purchaseBatches', o.batchId);
         if (pb && Array.isArray(pb.freightAllocations) && pb.freightAllocations.length) {
@@ -3795,6 +3822,7 @@ function orderAction(ctx, kind, id, action, noTx = false) {
         }
       }
       o.status = '已作废';
+      o.voidedAt = new Date().toISOString();
       if (kind === 'purchase' && o.batchId) {
         const pb = get('purchaseBatches', o.batchId);
         if (pb && Array.isArray(pb.freightAllocations) && pb.freightAllocations.length) {
@@ -5238,15 +5266,20 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
     const raw = { ...raw0 };
     const errs = [];
     if (prev) {
-      const sameDoc = blank(raw.doc);
-      if (sameDoc) raw.doc = prev.doc;
-      if (blank(raw.date)) raw.date = prev.date;
-      if (blank(raw.dir)) raw.dir = prev.dir;
-      if (blank(raw.party)) raw.party = prev.party;
-      if (sameDoc && blank(raw.type)) raw.type = prev.type;
-      if (sameDoc && blank(raw.wh)) raw.wh = prev.wh;
-      if (sameDoc && blank(raw.useDept)) raw.useDept = prev.useDept;
-      if (sameDoc && blank(raw.planNo)) raw.planNo = prev.planNo;
+      const rawDocTrim = str(raw.doc, 40);
+      const prevHead = rawDocTrim && docHeads.has(rawDocTrim) ? docHeads.get(rawDocTrim).rawHead : null;
+      const sameDoc = blank(raw.doc) || rawDocTrim === prev.doc;
+      const inheritSrc = sameDoc ? prev : prevHead;
+      if (inheritSrc) {
+        if (blank(raw.doc)) raw.doc = inheritSrc.doc;
+        if (blank(raw.date)) raw.date = inheritSrc.date;
+        if (blank(raw.dir)) raw.dir = inheritSrc.dir;
+        if (blank(raw.party)) raw.party = inheritSrc.party;
+        if (blank(raw.type)) raw.type = inheritSrc.type;
+        if (blank(raw.wh)) raw.wh = inheritSrc.wh;
+        if (blank(raw.useDept)) raw.useDept = inheritSrc.useDept;
+        if (blank(raw.planNo)) raw.planNo = inheritSrc.planNo;
+      }
     }
     if (blank(raw.dir) && fallbackDir) raw.dir = fallbackDir;
     if (blank(raw.date) && fallbackDate) raw.date = fallbackDate;
@@ -5365,7 +5398,7 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
         }
       }
     } else {
-      docHeads.set(key, headSnap);
+      docHeads.set(key, { ...headSnap, rawHead: { doc: key, date, dir: raw.dir, party: str(raw.party, 100), type: rawType, wh: whText, useDept: useDeptText, planNo: planNoText } });
     }
 
     const resolvedWhDisplay = whRes.error
@@ -6075,14 +6108,32 @@ function todoAllowedInScope(ctx, t) {
 }
 function assertStoreAllowed(ctx, storeId, label = '单据') {
   const scope = userStoreScope(ctx);
-  if (!scope) return;
-  if (scope.size === 0) fail(formatWhScopeHint(ctx, storeId, label), 403);
-  if (!storeId || !scope.has(storeId)) fail(formatWhScopeHint(ctx, storeId, label), 403);
+  if (scope) {
+    if (scope.size === 0) fail(formatWhScopeHint(ctx, storeId, label), 403);
+    if (!storeId || !scope.has(storeId)) fail(formatWhScopeHint(ctx, storeId, label), 403);
+  }
+  if (userWhAccessEntry(ctx)) {
+    const wScope = userWhWriteScope(ctx);
+    if (wScope && (wScope.size === 0 || !storeId || !wScope.has(storeId))) {
+      fail(formatWhScopeHint(ctx, storeId, label), 403);
+    }
+  }
 }
 function isSharedWarehouse(whId) {
   if (!whId) return false;
   const w = get('warehouses', whId);
   return !!(w && w.shared && !w.archived && !w.systemTransit);
+}
+function intersectScopeSets(...sets) {
+  const active = sets.filter(s => s != null);
+  if (!active.length) return null;
+  const out = new Set(active[0]);
+  for (let i = 1; i < active.length; i++) {
+    for (const id of [...out]) {
+      if (!active[i].has(id)) out.delete(id);
+    }
+  }
+  return out;
 }
 function userWhScope(ctx) {
   const pol = resolveUserWhPolicy(ctx);
@@ -6102,26 +6153,52 @@ function userWhAccessEntry(ctx) {
   if (!map || typeof map !== 'object') return null;
   const entry = map[ctx.user.id];
   if (!entry || typeof entry !== 'object') return null;
-  const hasR = Array.isArray(entry.readWhIds) && entry.readWhIds.length > 0;
-  const hasW = Array.isArray(entry.writeWhIds) && entry.writeWhIds.length > 0;
-  if (!hasR && !hasW) return null;
-  return { readWhIds: Array.isArray(entry.readWhIds) ? entry.readWhIds : [], writeWhIds: Array.isArray(entry.writeWhIds) ? entry.writeWhIds : [] };
+  if (!Array.isArray(entry.readWhIds) && !Array.isArray(entry.writeWhIds)) return null;
+  return {
+    readWhIds: Array.isArray(entry.readWhIds) ? entry.readWhIds : [],
+    writeWhIds: Array.isArray(entry.writeWhIds) ? entry.writeWhIds : [],
+  };
 }
 function userWhReadScope(ctx) {
   const base = userWhScope(ctx);
+  const store = userStoreScope(ctx);
   const entry = userWhAccessEntry(ctx);
   if (!entry) return base;
   const acc = new Set([...entry.readWhIds, ...entry.writeWhIds]);
-  if (!base) return acc;
-  return new Set([...acc].filter(id => base.has(id)));
+  return intersectScopeSets(base, store, acc);
 }
 function userWhWriteScope(ctx) {
   const base = userWhScope(ctx);
+  const store = userStoreScope(ctx);
   const entry = userWhAccessEntry(ctx);
   if (!entry) return base;
   const acc = new Set(entry.writeWhIds);
-  if (!base) return acc;
-  return new Set([...acc].filter(id => base.has(id)));
+  return intersectScopeSets(base, store, acc);
+}
+function effectiveCombinedReadScope(ctx) {
+  const store = userStoreScope(ctx);
+  const readWh = userWhReadScope(ctx);
+  if (userWhAccessEntry(ctx)) return intersectScopeSets(store, readWh);
+  return store || readWh;
+}
+function invoiceAllowedInScope(ctx, inv, scope) {
+  if (!scope) return true;
+  if (!inv) return false;
+  if (scope.size === 0) return false;
+  const links = invoiceOrderLinks(inv);
+  if (links.length) {
+    return links.every(l => {
+      const col = invoiceLinkCol(l.orderKind);
+      const o = col ? get(col, l.orderId) : null;
+      if (!o) return false;
+      if (['grainDocs', 'dryingSettlements', 'grainSettlements'].includes(col)) {
+        return grainDocScopeAllowed(o, col, scope);
+      }
+      return scope.has(o.storeId || o.wh || DEFAULT_WH);
+    });
+  }
+  if (inv.storeId || inv.wh) return scope.has(inv.storeId || inv.wh);
+  return inv.creatorId === ctx.user.id || inv.creator === ctx.user.name;
 }
 function assertWhAllowed(ctx, whId, label = '单据') {
   const scope = userWhWriteScope(ctx);
@@ -8302,16 +8379,17 @@ function visibleData(ctx) {
   }
   const storeScope = userStoreScope(ctx);
   const whPolVis = resolveUserWhPolicy(ctx);
+  const hasWhAccess = !!userWhAccessEntry(ctx);
   const readWhScope = userWhReadScope(ctx);
-  const effWhScope = readWhScope || userWhScope(ctx) || storeScope;
-  const effStoreScope = storeScope || effWhScope;
+  const effWhScope = hasWhAccess ? readWhScope : (readWhScope || userWhScope(ctx) || storeScope);
+  const effStoreScope = hasWhAccess ? intersectScopeSets(storeScope, effWhScope) : (storeScope || effWhScope);
   if (effStoreScope) {
     const whScope = effWhScope || effStoreScope;
     const matchDocScope = o => {
       if (!o) return false;
       const whId = o.wh || o.storeId || DEFAULT_WH;
       const stId = o.storeId || o.wh || DEFAULT_WH;
-      if (storeScope && !storeScope.has(stId)) return false;
+      if (effStoreScope && !effStoreScope.has(stId)) return false;
       return whScope.has(whId);
     };
     data.todos = data.todos.filter(t => todoAllowedInScope(ctx, t));
@@ -8376,9 +8454,10 @@ function visibleData(ctx) {
     data.grainDocs = (data.grainDocs || []).filter(d => grainDocScopeAllowed(d, 'grainDocs', effStoreScope));
     data.dryingSettlements = (data.dryingSettlements || []).filter(d => grainDocScopeAllowed(d, 'dryingSettlements', effStoreScope));
     data.grainSettlements = (data.grainSettlements || []).filter(d => grainDocScopeAllowed(d, 'grainSettlements', effStoreScope));
-    data.finance = data.finance.filter(f => (f.storeId && effStoreScope.has(f.storeId)) || (!f.storeId && f.operator === ctx.user.name));
-    data.shipments = data.shipments.filter(s => { const sid = shipmentStoreId(s); return sid ? effStoreScope.has(sid) : s.creatorId === ctx.user.id; });
+    data.finance = data.finance.filter(f => effStoreScope.size > 0 && ((f.storeId && effStoreScope.has(f.storeId)) || (!f.storeId && f.operator === ctx.user.name)));
+    data.shipments = data.shipments.filter(s => { if (effStoreScope.size === 0) return false; const sid = shipmentStoreId(s); return sid ? effStoreScope.has(sid) : s.creatorId === ctx.user.id; });
     data.partyPayments = data.partyPayments.filter(pp => {
+      if (effStoreScope.size === 0) return false;
       if (pp.storeId) return effStoreScope.has(pp.storeId);
       const allocs = ppAllocs(pp);
       if (allocs.length) {
@@ -8387,18 +8466,7 @@ function visibleData(ctx) {
       }
       return pp.creator === ctx.user.name;
     });
-    data.invoices = data.invoices.filter(inv => {
-      const links = invoiceOrderLinks(inv);
-      if (links.length) {
-        return links.every(l => {
-          const col = invoiceLinkCol(l.orderKind);
-          const o = col ? get(col, l.orderId) : null;
-          return o ? effStoreScope.has(o.storeId || o.wh || DEFAULT_WH) : false;
-        });
-      }
-      if (inv.storeId) return effStoreScope.has(inv.storeId);
-      return inv.creatorId === ctx.user.id || inv.creator === ctx.user.name;
-    });
+    data.invoices = data.invoices.filter(inv => invoiceAllowedInScope(ctx, inv, effStoreScope));
     data.products = data.products.map(p => {
       const whMap = {};
       const whBinsMap = {};
@@ -10378,7 +10446,7 @@ function backup() {
   data.openApi = openApi?.backup();
   data.ecommerceAnalytics = ecommerceAnalytics?.backup();
   const roles = db.prepare('SELECT id, name, perms, created_at FROM roles').all();
-  return { app: 'XERP', version: VERSION, schemaVersion: 2, serverInstanceId: getServerInstanceId(), legacyCategories: [...new Set([...(getMeta('settings',{}).categories||[]),...data.products.map(p=>p.category)].filter(v=>{if(!v||typeof v!=='string'||v.length>500)return false;try{categoryName(v);return false;}catch{return true;}}))], exportedAt: new Date().toISOString(), settings: getMeta('settings', {}), counters: getMeta('counters', {}), usedDocNos: getMeta('usedDocNos', {}), roles, data };
+  return { app: 'XERP', version: VERSION, schemaVersion: 2, ledgerId: getLedgerId(), sourceDeploymentId: getDeploymentId(), serverInstanceId: getLedgerId(), legacyCategories: [...new Set([...(getMeta('settings',{}).categories||[]),...data.products.map(p=>p.category)].filter(v=>{if(!v||typeof v!=='string'||v.length>500)return false;try{categoryName(v);return false;}catch{return true;}}))], exportedAt: new Date().toISOString(), settings: getMeta('settings', {}), counters: getMeta('counters', {}), usedDocNos: getMeta('usedDocNos', {}), roles, data };
 }
 function restore(ctx) {
   const b = ctx.body || {};
@@ -10579,7 +10647,18 @@ function restore(ctx) {
       ? Object.fromEntries(Object.entries(b.usedDocNos).filter(([k, v]) => typeof k === 'string' && Array.isArray(v)).map(([k, v]) => [k, [...new Set(v.map(x => String(x)).filter(Boolean))]]))
       : {};
     setMeta('usedDocNos', nextUsedDocNos);
-    if (typeof b.serverInstanceId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.serverInstanceId)) setMeta('serverInstanceId', b.serverInstanceId);
+    const incomingLedgerId = (typeof b.ledgerId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.ledgerId))
+      ? b.ledgerId
+      : ((typeof b.serverInstanceId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.serverInstanceId)) ? b.serverInstanceId : '');
+    if (incomingLedgerId) {
+      setMeta('ledgerId', incomingLedgerId);
+      setMeta('serverInstanceId', incomingLedgerId);
+    }
+    // I6 #243: 普通备份克隆绝不覆盖部署实例 ID（.deployment-id）；仅在管理员显式迁移部署身份时更新
+    if (b.migrateDeploymentIdentity === true && typeof b.sourceDeploymentId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.sourceDeploymentId)) {
+      setDeploymentId(b.sourceDeploymentId);
+      audit(ctx, '显式迁移部署身份', b.sourceDeploymentId);
+    }
     audit(ctx, '导入备份', `商品 ${src.products.length}，销售单 ${src.sales.length}`);
   });
 }
@@ -10769,7 +10848,13 @@ function pmRequest(ctx, projectId, action, fn, opts = {}) {
   return tx(() => {
     const old = pmGet('requests', id);
     if (old) {
-      if (old.hash !== hash) fail('幂等键内容冲突', 409);
+      const legacyMatched = old.hash !== hash
+        && Array.isArray(opts.legacyActions)
+        && old.projectId === projectId
+        && old.creatorId === ctx.user.id
+        && opts.legacyActions.some(la => crypto.createHash('sha256').update(JSON.stringify([projectId, la, canon(ctx.body)])).digest('hex') === old.hash)
+        && (!opts.verifyLegacyMatch || opts.verifyLegacyMatch(old));
+      if (old.hash !== hash && !legacyMatched) fail('幂等键内容冲突', 409);
       if (old.deleted === true) fail('该项目已删除，无法重复创建或重放原请求', 410);
       if (!opts.skipProjectCheck && old.projectId) pmProject(ctx, old.projectId);
       return old.result;
@@ -13435,6 +13520,9 @@ function pmDeleteDocumentVersion(ctx) {
     }
     audit(ctx, '删除项目文档版本', `${p.name} / ${doc ? doc.title : v.documentId} · ${v.revision}`);
     return { id: v.id, documentId: v.documentId, deleted: true };
+  }, {
+    legacyActions: ['document-delete'],
+    verifyLegacyMatch: old => Boolean(old && old.result && old.result.deleted === true && old.result.id === vid && old.creatorId === ctx.user.id),
   });
 }
 function pmCanViewDocVersion(ctx, doc, v) {
@@ -14398,13 +14486,35 @@ route('POST', '/api/farm-logs/sync-payroll', ctx => tx(() => {
   };
 }), { perm: ctx => ctx.perms.has('hr') ? 'hr' : (ctx.perms.has('finance') ? 'finance' : 'farm.edit') });
 
-function getServerInstanceId() {
-  let sid = getMeta('serverInstanceId', '');
-  if (!sid || typeof sid !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(sid)) {
-    sid = crypto.randomUUID();
-    setMeta('serverInstanceId', sid);
+const DEPLOYMENT_ID_FILE = path.join(DATA_DIR, '.deployment-id');
+function getLedgerId() {
+  let lid = getMeta('ledgerId', '') || getMeta('serverInstanceId', '');
+  if (!lid || typeof lid !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(lid)) {
+    lid = 'led_' + crypto.randomBytes(12).toString('hex');
   }
-  return sid;
+  if (getMeta('ledgerId', '') !== lid) setMeta('ledgerId', lid);
+  if (getMeta('serverInstanceId', '') !== lid) setMeta('serverInstanceId', lid);
+  return lid;
+}
+function getDeploymentId() {
+  const envDep = String(process.env.XERP_DEPLOYMENT_ID || '').trim();
+  if (/^[A-Za-z0-9_-]{8,64}$/.test(envDep)) return envDep;
+  try {
+    if (fs.existsSync(DEPLOYMENT_ID_FILE)) {
+      const fromFile = fs.readFileSync(DEPLOYMENT_ID_FILE, 'utf8').trim();
+      if (/^[A-Za-z0-9_-]{8,64}$/.test(fromFile)) return fromFile;
+    }
+  } catch {}
+  const next = 'dep_' + crypto.randomBytes(12).toString('hex');
+  try { fs.writeFileSync(DEPLOYMENT_ID_FILE, next + '\n', { encoding: 'utf8', mode: 0o600 }); } catch {}
+  return next;
+}
+function setDeploymentId(nextId) {
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(String(nextId || ''))) return;
+  fs.writeFileSync(DEPLOYMENT_ID_FILE, String(nextId).trim() + '\n', { encoding: 'utf8', mode: 0o600 });
+}
+function getServerInstanceId() {
+  return getLedgerId();
 }
 function grainDocScopeAllowed(d, col, effStoreScope) {
   if (!effStoreScope) return true;
@@ -14423,12 +14533,14 @@ function grainDocScopeAllowed(d, col, effStoreScope) {
   }
   return true;
 }
-route('GET', '/api/ping', () => {
+route('GET', '/api/ping', ctx => {
   const adm = S.userByName.get('admin');
   const defaultPwd = !!(adm && checkPwd(adm, 'admin123')) && !list('products').length && !list('sales').length && !list('purchases').length && !list('stockDocs').length;
   const dockerRandomPwd = fs.existsSync(INIT_PWD_FILE);
-  const serverId = getServerInstanceId();
-  return { ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '', serverId, instanceId: serverId, defaultPwd, dockerRandomPwd, hideDonate: isDonateHidden() };
+  const hdrDep = String(ctx?.req?.headers?.['x-xerp-deployment-id'] || '').trim();
+  const deploymentId = /^[A-Za-z0-9_-]{8,64}$/.test(hdrDep) ? hdrDep : getDeploymentId();
+  const ledgerId = getLedgerId();
+  return { ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '', deploymentId, ledgerId, serverId: deploymentId, instanceId: deploymentId, defaultPwd, dockerRandomPwd, hideDonate: isDonateHidden() };
 }, { auth: false });
 route('POST', '/api/login', ctx => login(ctx, ctx.body), { auth: false });
 route('POST', '/api/logout', ctx => { db.prepare('DELETE FROM sessions WHERE token = ?').run(ctx.user.token); });
@@ -17437,6 +17549,7 @@ function reconcileStockDocWithPlans(ctx, o) {
           requestId: t.requestId, requestNo: t.requestNo, requestLineId: t.requestLineId,
           purchaseId: poId, ...(t.purchaseLineId ? { purchaseLineId: t.purchaseLineId } : {}),
           stockDocId: o.id, stockDocNo: o.no, stockDocDate: o.date,
+          ...(it.lineId || it.sourceLineId ? { stockLineId: it.lineId || it.sourceLineId } : {}),
           wh, storeId, productId: it.productId,
           demandUnitId: t.demandUnitId || '', demandUnitName: t.demandUnitName || '',
           qty: -revNet, overQty: -revOver, unitPrice: +it.price || 0,
@@ -20895,7 +21008,7 @@ route('GET', '/api/doc-no/preview', ctx => {
   return { kind, prefix, date: today(), rule, nextNo: no };
 });
 route('GET', '/api/invoices/reminders', ctx => {
-  const scope = userStoreScope(ctx);
+  const scope = effectiveCombinedReadScope(ctx);
   const P = ctx.perms;
   const isFin = P.has('finance');
   if (!isFin && !(P.has('sales') && seesSalePrice(P))) return { count: 0, items: [] };
@@ -20928,7 +21041,7 @@ route('GET', '/api/invoices/reminders', ctx => {
   return { count: items.length, items };
 });
 route('GET', '/api/invoices/pending', ctx => {
-  const scope = userStoreScope(ctx);
+  const scope = effectiveCombinedReadScope(ctx);
   const P = ctx.perms;
   const isFin = P.has('finance');
   const canOut = isFin || (P.has('sales') && seesSalePrice(P));
@@ -22679,29 +22792,14 @@ route('DELETE', '/api/payrolls/:id', ctx => tx(() => {
 const ASSET = { col: 'fixedAssets', prefix: 'ZC', title: '固定资产' };
 route('GET', '/api/grain/invoice-status', ctx => {
   const P = ctx.perms;
-  const storeScope = userStoreScope(ctx);
-  const readWhScope = userWhReadScope(ctx);
-  const whScope = readWhScope || userWhScope(ctx) || storeScope;
-  const effStoreScope = storeScope || whScope;
+  const effStoreScope = effectiveCombinedReadScope(ctx);
   const isFin = ctx.user.role === 'admin' || P.has('finance');
   const canMoneyFor = (col, d) => {
     if (isFin) return true;
     if (col === 'dryingSettlements') return seesSalePrice(P);
     return d.dir === 'out' ? seesSalePrice(P) : seesCost(P);
   };
-  const invVisible = inv => {
-    if (!effStoreScope) return true;
-    const links = invoiceOrderLinks(inv);
-    if (links.length) {
-      return links.every(l => {
-        const lcol = invoiceLinkCol(l.orderKind);
-        const o = lcol ? get(lcol, l.orderId) : null;
-        return o ? effStoreScope.has(o.storeId || o.wh || DEFAULT_WH) : false;
-      });
-    }
-    if (inv.storeId) return effStoreScope.has(inv.storeId);
-    return inv.creatorId === ctx.user.id || inv.creator === ctx.user.name;
-  };
+  const invVisible = inv => invoiceAllowedInScope(ctx, inv, effStoreScope);
   const activeInvs = list('invoices').filter(i => i.status !== '已作废' && invVisible(i));
   const ownOnlyGrain = ctx.user.role !== 'admin' && !P.has('reports.all') && !['grain.view', 'grain.approve', 'grain.pay', 'grain.contract'].some(k => P.has(k));
   const build = (col, kind) => {
@@ -23879,14 +23977,71 @@ function computeRepairGrossMargin(o) {
   const repCost = (o.repairItems || []).reduce((s, i) => s + (+i.cost || 0), 0);
   return round2((+o.totalAmount || 0) - partsCost - svcCost - repCost - (+o.outsourceCost || 0));
 }
+function ensureRepairLineIds(arr, prefix) {
+  if (!Array.isArray(arr)) return arr;
+  return arr.map((it, idx) => it ? { ...it, lineId: str(it.lineId, 64) || `${prefix}_legacy_${idx}` } : it);
+}
+function mergeProtectedRepairLines({ incoming, existing, prefix, canSeeCost, mapRow }) {
+  const filtered = (Array.isArray(incoming) ? incoming : []).filter(x => x && str(x.name, 80));
+  if (!canSeeCost && filtered.some(x => Object.prototype.hasOwnProperty.call(x, 'cost') && x.cost !== undefined && x.cost !== null && x.cost !== '')) {
+    fail('修改维修项目成本需要成本查看权限', 403);
+  }
+  const oldArr = Array.isArray(existing) ? existing : [];
+  const oldById = new Map();
+  oldArr.forEach((it, idx) => {
+    if (!it) return;
+    const lid = str(it.lineId, 64) || `${prefix}_legacy_${idx}`;
+    oldById.set(lid, { ...it, _resolvedLineId: lid });
+  });
+  const usedOldIds = new Set();
+  const next = filtered.map(x => {
+    const rawLid = str(x.lineId, 64);
+    let finalLid = '';
+    let cost = 0;
+    if (rawLid) {
+      if (usedOldIds.has(rawLid)) fail('重复的维修明细行标识，请刷新后重试', 400);
+      if (oldById.has(rawLid)) {
+        usedOldIds.add(rawLid);
+        const oldIt = oldById.get(rawLid);
+        finalLid = str(oldIt.lineId, 64) || uid(prefix);
+        cost = canSeeCost ? round2(Math.max(0, Number(x.cost || 0))) : round2(Math.max(0, Number(oldIt.cost || 0)));
+      } else {
+        if (!canSeeCost) fail('维修明细行标识无效，请刷新工单后重试', 400);
+        finalLid = uid(prefix);
+        cost = round2(Math.max(0, Number(x.cost || 0)));
+      }
+    } else {
+      finalLid = uid(prefix);
+      cost = canSeeCost ? round2(Math.max(0, Number(x.cost || 0))) : 0;
+    }
+    return mapRow(x, finalLid, cost);
+  });
+  if (!canSeeCost) {
+    for (const [oldId, oldIt] of oldById.entries()) {
+      if (!usedOldIds.has(oldId) && Number(oldIt.cost || 0) > 0) {
+        fail('该维修明细行包含已登记成本，删除需要成本查看权限', 403);
+      }
+    }
+  }
+  return next;
+}
 function maskRepair(ctx, rec) {
-  if (!rec || seesCost(ctx.perms)) return rec;
-  const { outsourceCost, grossMargin, outsourcePaid, outsourcePaidDate, outsourceFinId, ...rest } = rec;
+  if (!rec) return rec;
+  const svcWithIds = ensureRepairLineIds(rec.serviceItems, 'rs');
+  const repWithIds = ensureRepairLineIds(rec.repairItems, 'rr');
+  if (seesCost(ctx.perms)) {
+    return {
+      ...rec,
+      ...(Array.isArray(rec.serviceItems) ? { serviceItems: svcWithIds } : {}),
+      ...(Array.isArray(rec.repairItems) ? { repairItems: repWithIds } : {}),
+    };
+  }
+  const { outsourceCost, grossMargin, outsourcePaid, outsourcePaidDate, outsourcePaidVendor, outsourceFinId, ...rest } = rec;
   return {
     ...rest,
     parts: (rec.parts || []).map(({ cost, ...i }) => i),
-    ...(Array.isArray(rec.serviceItems) ? { serviceItems: rec.serviceItems.map(({ cost, ...i }) => i) } : {}),
-    ...(Array.isArray(rec.repairItems) ? { repairItems: rec.repairItems.map(({ cost, ...i }) => i) } : {}),
+    ...(Array.isArray(rec.serviceItems) ? { serviceItems: svcWithIds.map(({ cost, ...i }) => i) } : {}),
+    ...(Array.isArray(rec.repairItems) ? { repairItems: repWithIds.map(({ cost, ...i }) => i) } : {}),
     ...(Array.isArray(rec.logs) ? {
       logs: rec.logs.map(l => (l && ['外协费用结算', '撤销外协结算'].includes(l.action))
         ? { ...l, note: rec.outsourceVendor || '第三方外协维修' }
@@ -24069,8 +24224,9 @@ route('POST', '/api/repairs', ctx => tx(() => {
   }
   const canSeeCost = seesCost(ctx.perms);
   if (!canSeeCost && Number(b.outsourceCost || 0) > 0) fail('录入外协成本需要成本查看权限', 403);
-  if (!canSeeCost && Array.isArray(b.serviceItems) && b.serviceItems.some(x => x && Number(x.cost || 0) > 0)) fail('录入维修项目成本需要成本查看权限', 403);
+  if (!canSeeCost && Array.isArray(b.serviceItems) && b.serviceItems.some(x => x && Object.prototype.hasOwnProperty.call(x, 'cost') && x.cost !== undefined && x.cost !== null && x.cost !== '')) fail('录入维修项目成本需要成本查看权限', 403);
   const cleanServiceItems = arr => (Array.isArray(arr) ? arr : []).filter(x => x && str(x.name, 80)).map(x => ({
+    lineId: uid('rs'),
     name: str(x.name, 80),
     amount: round2(Math.max(0, Number(x.amount || 0))),
     ...(x.cost != null ? { cost: canSeeCost ? round2(Math.max(0, Number(x.cost || 0))) : 0 } : {}),
@@ -24164,6 +24320,7 @@ route('POST', '/api/repairs/:id/outsource-pay', ctx => tx(() => {
   const fin = { id: uid(), date: payDate, type: 'expense', category: '外协维修费', amount: cost, currency: cur, account: acct.id, method: acct.kind, ref: o.no, storeId: o.storeId || o.wh || DEFAULT_WH, note: `外协维修结算 · ${vendor}（${o.no}）`, operator: ctx.user.name };
   put('finance', fin);
   o.outsourceVendor = vendor;
+  o.outsourcePaidVendor = vendor;
   o.outsourceCost = cost;
   o.outsourcePaid = true;
   o.outsourcePaidDate = payDate;
@@ -24195,6 +24352,7 @@ route('DELETE', '/api/repairs/:id/outsource-pay', ctx => tx(() => {
   const vendor = o.outsourceVendor || '第三方外协维修';
   o.outsourcePaid = false;
   delete o.outsourcePaidDate;
+  delete o.outsourcePaidVendor;
   delete o.outsourceFinId;
   o.grossMargin = computeRepairGrossMargin(o);
   o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: '撤销外协结算', note: `${vendor} ${repairMoneyText(prevCost, cur)}` }].slice(-40);
@@ -24271,7 +24429,13 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
   if ('laborFee' in b) o.laborFee = round2(Math.max(0, Number(b.laborFee || 0)));
   if ('otherFee' in b) o.otherFee = round2(Math.max(0, Number(b.otherFee || 0)));
   const canSeeCost = seesCost(ctx.perms);
-  if ('outsourceVendor' in b) o.outsourceVendor = str(b.outsourceVendor, 80);
+  if ('outsourceVendor' in b) {
+    const nextOutVendor = str(b.outsourceVendor, 80);
+    if (o.outsourcePaid && nextOutVendor !== str(o.outsourcePaidVendor ?? o.outsourceVendor, 80)) {
+      fail('外协费用已结算入账，不能直接修改外协维修商；如需变更请先撤销外协结算', 409);
+    }
+    o.outsourceVendor = nextOutVendor;
+  }
   if ('outsourceCost' in b) {
     if (!canSeeCost) fail('修改外协成本需要成本查看权限', 403);
     const nextOutCost = round2(Math.max(0, Number(b.outsourceCost || 0)));
@@ -24281,52 +24445,37 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
   if ('outsourceNote' in b) o.outsourceNote = str(b.outsourceNote, 200);
   if ('outsourcePaid' in b && !!b.outsourcePaid !== !!o.outsourcePaid) fail('请通过外协费用结算/撤销接口操作结算状态', 409);
   if (Array.isArray(b.serviceItems)) {
-    const filteredSvc = b.serviceItems.filter(x => x && str(x.name, 80));
-    if (!canSeeCost && filteredSvc.some(x => Number(x.cost || 0) > 0)) fail('修改维修项目成本需要成本查看权限', 403);
-    const oldSvc = Array.isArray(o.serviceItems) ? o.serviceItems : [];
-    const oldSvcByName = new Map();
-    for (const it of oldSvc) {
-      const k = str(it?.name, 80);
-      if (k) oldSvcByName.set(k, oldSvcByName.has(k) ? null : round2(Math.max(0, Number(it.cost || 0))));
-    }
-    o.serviceItems = filteredSvc.map((x, idx) => {
-      const nm = str(x.name, 80);
-      let cost = 0;
-      if (canSeeCost) cost = round2(Math.max(0, Number(x.cost || 0)));
-      else if (oldSvc[idx] && str(oldSvc[idx].name, 80) === nm) cost = round2(Math.max(0, Number(oldSvc[idx].cost || 0)));
-      else if (oldSvcByName.get(nm) != null) cost = oldSvcByName.get(nm);
-      return {
-        name: nm, amount: round2(Math.max(0, Number(x.amount || 0))), cost,
-        technician: str(x.technician, 40), warranty: str(x.warranty, 60), note: str(x.note, 120)
-      };
+    o.serviceItems = mergeProtectedRepairLines({
+      incoming: b.serviceItems,
+      existing: o.serviceItems,
+      prefix: 'rs',
+      canSeeCost,
+      mapRow: (x, lineId, cost) => ({
+        lineId,
+        name: str(x.name, 80), amount: round2(Math.max(0, Number(x.amount || 0))), cost,
+        technician: str(x.technician, 40), warranty: str(x.warranty, 60), note: str(x.note, 120),
+      }),
     });
   }
   if (Array.isArray(b.repairItems)) {
-    const filteredRep = b.repairItems.filter(x => x && str(x.name, 80));
-    if (!canSeeCost && filteredRep.some(x => Number(x.cost || 0) > 0)) fail('修改维修项目成本需要成本查看权限', 403);
-    const oldRep = Array.isArray(o.repairItems) ? o.repairItems : [];
-    const oldRepByName = new Map();
-    for (const it of oldRep) {
-      const k = str(it?.name, 80);
-      if (k) oldRepByName.set(k, oldRepByName.has(k) ? null : round2(Math.max(0, Number(it.cost || 0))));
-    }
-    o.repairItems = filteredRep.map((x, idx) => {
-      const nm = str(x.name, 80);
-      let cost = 0;
-      if (canSeeCost) cost = round2(Math.max(0, Number(x.cost || 0)));
-      else if (oldRep[idx] && str(oldRep[idx].name, 80) === nm) cost = round2(Math.max(0, Number(oldRep[idx].cost || 0)));
-      else if (oldRepByName.get(nm) != null) cost = oldRepByName.get(nm);
-      return {
-        name: nm, fee: round2(Math.max(0, Number(x.fee || 0))), cost,
+    o.repairItems = mergeProtectedRepairLines({
+      incoming: b.repairItems,
+      existing: o.repairItems,
+      prefix: 'rr',
+      canSeeCost,
+      mapRow: (x, lineId, cost) => ({
+        lineId,
+        name: str(x.name, 80), fee: round2(Math.max(0, Number(x.fee || 0))), cost,
         technician: str(x.technician, 40), fault: str(x.fault, 160), process: str(x.process, 200),
-        serialNo: str(x.serialNo, 60), warranty: str(x.warranty, 60), handleMode: str(x.handleMode, 40), tag: str(x.tag, 40)
-      };
+        serialNo: str(x.serialNo, 60), warranty: str(x.warranty, 60), handleMode: str(x.handleMode, 40), tag: str(x.tag, 40),
+      }),
     });
   }
   if (Array.isArray(b.serviceItems) || Array.isArray(b.repairItems)) {
     const svcSum = (o.serviceItems || []).reduce((s, i) => s + Number(i.amount || 0), 0);
     const repSum = (o.repairItems || []).reduce((s, i) => s + Number(i.fee || 0), 0);
     o.serviceTotal = round2(svcSum + repSum);
+    o.grossMargin = computeRepairGrossMargin(o);
   }
   if ('commissionPct' in b) o.commissionPct = round2(Math.min(100, Math.max(0, Number(b.commissionPct || 0))));
   else if (techChanged) {
@@ -28229,7 +28378,7 @@ invOverview = require('./inventory-overview').createInventoryOverview({
   list, get, getMeta, fail, str, today, round2, round4, round6,
   DEFAULT_WH,
   userWhScope: ctx => userWhReadScope(ctx) || userWhScope(ctx),
-  userStoreScope: ctx => userStoreScope(ctx) || userWhReadScope(ctx),
+  userStoreScope: ctx => effectiveCombinedReadScope(ctx),
   resolveUserWhPolicy, seesCost,
   prepareMaterialData, computeMaterialSummary, compareTopCatNatural,
   resolveServerCategory, buildServerCategoryContext,
@@ -28254,7 +28403,7 @@ businessExtras=AGRI.create({route,get,list,put,del,tx,fail,uid,str,today,audit,g
 const specialMaterials = require('./special-materials').createSpecialMaterials({
   route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str,
   today, isDate, round2, round4, DEFAULT_WH,
-  userStoreScope: ctx => userStoreScope(ctx) || userWhReadScope(ctx),
+  userStoreScope: ctx => effectiveCombinedReadScope(ctx),
   userWhScope: ctx => userWhReadScope(ctx) || userWhScope(ctx),
   assertWhAllowed, seesCost, computeMaterialSummary, prepareMaterialData,
 });

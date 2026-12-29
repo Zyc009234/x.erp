@@ -440,7 +440,8 @@ function createSpecialMaterials(deps) {
       const normalWhIds = authWhIds.filter(id => !designatedWhSet.has(id));
       const spBase = specialWhIds.length ? computeMaterialSummary(ctx, { from, to, whIds: specialWhIds, whKind: 'all', ...(preloaded ? { preloaded } : {}) }) : null;
       const nmBase = normalWhIds.length ? computeMaterialSummary(ctx, { from, to, whIds: normalWhIds, whKind: 'all', ...(preloaded ? { preloaded } : {}) }) : null;
-      baseCanCost = spBase ? spBase.canCost : (nmBase ? nmBase.canCost : seesCost(ctx.perms));
+      const allBase = authWhIds.length ? computeMaterialSummary(ctx, { from, to, whIds: authWhIds, whKind: 'all', ...(preloaded ? { preloaded } : {}) }) : null;
+      baseCanCost = allBase ? allBase.canCost : (spBase ? spBase.canCost : (nmBase ? nmBase.canCost : seesCost(ctx.perms)));
       if (spBase) {
         for (const r of spBase.rows) {
           if (!isNonZeroRow(r)) continue;
@@ -455,6 +456,7 @@ function createSpecialMaterials(deps) {
           enriched.push({ ...r, isSpecial: false, specialTag: '', partition: 'normal' });
         }
       }
+      var unionRowsForReconcile = allBase ? allBase.rows.filter(isNonZeroRow) : [];
     } else {
       const base = computeMaterialSummary(ctx, { from, to, wh, whKind: 'all', ...(preloaded ? { preloaded } : {}) });
       baseCanCost = base.canCost;
@@ -504,13 +506,37 @@ function createSpecialMaterials(deps) {
       tagMap.set(k, arr);
     }
     const byTag = [...tagMap.entries()].map(([tag, rows]) => ({ tag, ...mkSub(rows) }));
+    const specialTotal = mkSub(enriched.filter(x => x.isSpecial));
+    const normalTotal = mkSub(enriched.filter(x => !x.isSpecial));
+    const isUnionMode = cfg.mode === 'warehouse' && !wh;
+    const reconciledTotal = isUnionMode ? mkSub(unionRowsForReconcile || []) : mkSub(enriched);
+    const diffUnitSplit = (aSplit, bSplit, cSplit) => {
+      const m = new Map();
+      const add = (sp, sign) => {
+        const listSp = Array.isArray(sp?.breakdown) ? sp.breakdown : [];
+        for (const b of listSp) {
+          const u = String(b.unit || '件');
+          m.set(u, round4((m.get(u) || 0) + sign * (+b.qty || 0)));
+        }
+      };
+      add(aSplit, 1); add(bSplit, 1); add(cSplit, -1);
+      const breakdown = [...m.entries()].filter(([, q]) => Math.abs(q) > 1e-8).map(([unit, qty]) => ({ unit, qty }));
+      return { breakdown, text: breakdown.length ? breakdown.map(x => `${x.qty}${x.unit}`).join(' + ') : '0' };
+    };
+    const internalTransferOffset = isUnionMode ? {
+      inQ: diffUnitSplit(specialTotal.inQ, normalTotal.inQ, reconciledTotal.inQ),
+      outQ: diffUnitSplit(specialTotal.outQ, normalTotal.outQ, reconciledTotal.outQ),
+      inA: baseCanCost ? round2((specialTotal.inA || 0) + (normalTotal.inA || 0) - (reconciledTotal.inA || 0)) : null,
+      outA: baseCanCost ? round2((specialTotal.outA || 0) + (normalTotal.outA || 0) - (reconciledTotal.outA || 0)) : null,
+    } : null;
     return {
       config: cfg,
       from, to, wh, scope: filterScope, specialTag,
       canCost: baseCanCost,
-      reconciledTotal: mkSub(enriched),
-      specialTotal: mkSub(enriched.filter(x => x.isSpecial)),
-      normalTotal: mkSub(enriched.filter(x => !x.isSpecial)),
+      reconciledTotal,
+      specialTotal,
+      normalTotal,
+      ...(isUnionMode ? { partitionSumTotal: mkSub(enriched), internalTransferOffset } : {}),
       filteredTotal: mkSub(filtered),
       byTag,
       rows: filtered,

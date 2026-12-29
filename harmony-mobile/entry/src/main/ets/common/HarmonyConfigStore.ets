@@ -93,7 +93,7 @@ export class HarmonyConfigStore {
     const curEntry = history.find(e => e.url === curKey);
     const curCompany = curEntry ? curEntry.companyName : '';
     const curServerId = curEntry && curEntry.serverId ? curEntry.serverId : '';
-    if (!curServerId && !curCompany) return null;
+    if (!curServerId) return null;
     const others = history.filter(e => e.url !== curKey);
     if (!others.length) return null;
     const probes: ServerProbeResult[] = await Promise.all(others.map(async (e): Promise<ServerProbeResult> => {
@@ -164,7 +164,8 @@ export class HarmonyConfigStore {
         if (body && body.version) ver = String(body.version);
         if (body && body.company) companyName = String(body.company);
         else if (body && body.companyName) companyName = String(body.companyName);
-        if (body && body.serverId) serverId = String(body.serverId);
+        if (body && body.deploymentId) serverId = String(body.deploymentId);
+        else if (body && body.serverId) serverId = String(body.serverId);
         else if (body && body.instanceId) serverId = String(body.instanceId);
       } catch {
         // non-JSON 200 may be a proxy splash page

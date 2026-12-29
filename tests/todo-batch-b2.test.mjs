@@ -24,8 +24,10 @@ test('#44 stockdoc import auto-inherits blank doc/date/dir/party and rejects row
   assert.equal(bad1.status, 400);
   assert.match(bad1.data?.error || '', /第 2 行/);
 
-  // Subsequent rows inherit doc/date/dir/party; new doc splits new document
+  // Same-doc blank rows inherit doc/date/dir/party; new doc uses explicit defaults instead of inheriting previous doc (I5 #151)
   const okRes = await h.ok('POST', '/api/stockdocs/import', {
+    defaultDir: '入库',
+    defaultDate: '2026-11-06',
     rows: [
       { _row: 2, doc: 'RK-INH-01', date: '2026-11-05', dir: '入库', type: '采购入库', party: '甲供应商', sku: 'INH-1', qty: 3, price: 5 },
       { _row: 3, doc: '', date: '', dir: '', party: '', sku: 'INH-2', qty: 4, price: 8 },
@@ -41,7 +43,7 @@ test('#44 stockdoc import auto-inherits blank doc/date/dir/party and rejects row
   assert.equal(doc1.party, '甲供应商');
   assert.equal(doc2.items.length, 1);
   assert.equal(doc2.party, '乙供应商');
-  assert.equal(doc2.date, '2026-11-05');
+  assert.equal(doc2.date, '2026-11-06');
 });
 
 test('#46 product opening cost currency converts PHP to 4-decimal CNY and blocks PHP when rate unconfigured', async t => {

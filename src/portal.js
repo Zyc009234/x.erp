@@ -39,6 +39,25 @@ const getPortalMeta = (key, def = null) => {
   return row ? row.value : def;
 };
 const setPortalMeta = (key, val) => reg.prepare('INSERT OR REPLACE INTO portal_meta (key, value) VALUES (?, ?)').run(key, String(val));
+const DEPLOYMENT_ID_FILE = path.join(DATA_DIR, '.deployment-id');
+const RECOVERY_STATE_FILE = path.join(DATA_DIR, '.admin-recovery-state.json');
+function getPortalDeploymentId() {
+  try {
+    if (fs.existsSync(DEPLOYMENT_ID_FILE)) {
+      const fromFile = fs.readFileSync(DEPLOYMENT_ID_FILE, 'utf8').trim();
+      if (/^[A-Za-z0-9_-]{8,64}$/.test(fromFile)) {
+        if (getPortalMeta('deploymentId', '') !== fromFile) setPortalMeta('deploymentId', fromFile);
+        return fromFile;
+      }
+    }
+  } catch {}
+  let id = getPortalMeta('deploymentId', '');
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) id = 'dep_' + crypto.randomBytes(12).toString('hex');
+  try { fs.writeFileSync(DEPLOYMENT_ID_FILE, id + '\n', { encoding: 'utf8', mode: 0o600 }); } catch {}
+  try { setPortalMeta('deploymentId', id); } catch {}
+  return id;
+}
+const PORTAL_DEPLOYMENT_ID = getPortalDeploymentId();
 const getAllowPublicIpv6 = () => getPortalMeta('allowPublicIpv6', '0') === '1';
 let activeListenHost = EXPLICIT_HOST || (getAllowPublicIpv6() ? '::' : '0.0.0.0');
 const portalNetworkStatus = () => {
@@ -81,7 +100,20 @@ const companyDb = c => { const db = new DatabaseSync(path.join(c.dir, 'erp.db'))
 const childOf = new Map();
 let stopping = false;
 
-function ensureCompanyUser(c, u, role, roleId = null) {
+function isUserDisabledInCompany(c, username) {
+  if (!c || !username || !fs.existsSync(path.join(c.dir, 'erp.db'))) return false;
+  const db = companyDb(c);
+  try {
+    const row = db.prepare('SELECT disabled FROM users WHERE username = ?').get(username);
+    return !!(row && Number(row.disabled) !== 0);
+  } catch {
+    return false;
+  } finally {
+    db.close();
+  }
+}
+function ensureCompanyUser(c, u, role, roleId = null, opts = {}) {
+  const allowReenable = !!opts.allowReenable;
   const db = companyDb(c);
   try {
     const wantRole = role === 'admin' ? 'admin' : 'user';
@@ -96,14 +128,20 @@ function ensureCompanyUser(c, u, role, roleId = null) {
         .run(id, u.username, u.name || u.username, wantRole, targetRoleId, p.salt, p.hash, new Date().toISOString());
       row = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
     } else {
+      if (Number(row.disabled) !== 0 && !allowReenable) {
+        const err = new Error('该账号在当前账套中已禁用，无法登录或切换');
+        err.status = 403;
+        err.code = 'COMPANY_USER_DISABLED';
+        throw err;
+      }
       if (u.salt && u.hash && (row.salt !== u.salt || row.hash !== u.hash)) {
         db.prepare('UPDATE users SET salt = ?, hash = ? WHERE id = ?').run(u.salt, u.hash, row.id);
         row.salt = u.salt; row.hash = u.hash;
       }
       const nextRoleId = wantRole === 'admin' ? null : (validRoleId || row.role_id || (db.prepare("SELECT id FROM roles WHERE id = 'r_staff'").get() || {}).id || null);
-      if (row.role !== wantRole || row.role_id !== nextRoleId || row.disabled) {
-        db.prepare('UPDATE users SET role = ?, role_id = ?, disabled = 0 WHERE id = ?').run(wantRole, nextRoleId, row.id);
-        row.role = wantRole; row.role_id = nextRoleId; row.disabled = 0;
+      if (row.role !== wantRole || row.role_id !== nextRoleId || (allowReenable && row.disabled)) {
+        db.prepare('UPDATE users SET role = ?, role_id = ?, disabled = ? WHERE id = ?').run(wantRole, nextRoleId, allowReenable ? 0 : row.disabled, row.id);
+        row.role = wantRole; row.role_id = nextRoleId; if (allowReenable) row.disabled = 0;
       }
     }
     if (row.role !== 'admin' && !row.role_id) {
@@ -137,7 +175,7 @@ function syncCompanyMember(c, u, role, { disable = false, revoke = false, roleId
   if (!c || !u || !fs.existsSync(path.join(c.dir, 'erp.db'))) return;
   if (!disable) {
     try {
-      const row = ensureCompanyUser(c, u, role, roleId);
+      const row = ensureCompanyUser(c, u, role, roleId, { allowReenable: true });
       if (revoke && row) {
         const db = companyDb(c);
         try { db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.id); } finally { db.close(); }
@@ -202,7 +240,7 @@ function startCompany(c) {
   if (!c || !c.enabled || stopping) return;
   if (childOf.has(c.id)) return;
   const child = spawn(process.execPath, [...CHILD_EXEC_ARGS, SERVER, '--data', c.dir, '--port', String(c.port), '--host', '127.0.0.1'], {
-    stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, XERP_PORTAL_CHILD: '1', XERP_COMPANY_CODE: c.code, XERP_PORTAL_PARENT: String(process.pid) },
+    stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, XERP_PORTAL_CHILD: '1', XERP_COMPANY_CODE: c.code, XERP_PORTAL_PARENT: String(process.pid), XERP_DEPLOYMENT_ID: PORTAL_DEPLOYMENT_ID },
   });
   child.stdout.on('data', d => process.stdout.write(`[${c.code}] ${d}`));
   child.stderr.on('data', d => process.stderr.write(`[${c.code}] ${d}`));
@@ -400,7 +438,7 @@ function sessionOf(req) {
   return s;
 }
 function loginPayload(user, c, companyUserId = null) {
-  const list = memberships(user.id).map(x => ({ code: x.code, name: x.name }));
+  const list = memberships(user.id).filter(x => !isUserDisabledInCompany(x, user.username)).map(x => ({ code: x.code, name: x.name }));
   let mustChangePwd = false;
   try {
     const cdb = companyDb(c);
@@ -455,6 +493,7 @@ function recordPortalLoginFail(key) {
 }
 
 let setupBlocked=false;
+let setupBlockedReason='';
 const server = http.createServer(async (req, res) => {
   applySecurityHeaders(req, res, CORS_CFG);
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
@@ -462,7 +501,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   if(setupBlocked){
     if(req.method==='GET'&&req.url==='/api/portal/info')return json(res,200,{portal:true,ready:false,companies:[]});
-    return json(res,503,{error:'管理员密码文件无效，请联系管理员查看日志'});
+    return json(res,503,{error:setupBlockedReason||'管理员密码文件无效，请联系管理员查看日志'});
   }
   let url;
   try { url = new URL(req.url, 'http://localhost'); }
@@ -504,14 +543,21 @@ const server = http.createServer(async (req, res) => {
       if (b.company) {
         c = companyByCode(String(b.company));
         if (!c) return json(res, 404, { error: '公司不存在或已停用，请核对公司代码或联系管理员启用' });
+        if (isUserDisabledInCompany(c, user.username)) return json(res, 403, { error: '该账号在当前账套中已禁用，无法登录' });
       } else {
-        const ms = memberships(user.id);
-        c = ms.find(x => x.code === 'default') || ms[0] || (user.admin ? companyByCode('default') : null);
+        const ms = memberships(user.id).filter(x => !isUserDisabledInCompany(x, user.username));
+        const defCo = companyByCode('default');
+        c = ms.find(x => x.code === 'default') || ms[0] || (user.admin && defCo && !isUserDisabledInCompany(defCo, user.username) ? defCo : null);
       }
-      if (!c) return json(res, 403, { error: '当前账号暂无可访问的公司账套，请联系管理员分配' });
+      if (!c) {
+        const anyDisabled = memberships(user.id).some(x => isUserDisabledInCompany(x, user.username)) || (user.admin && companyByCode('default') && isUserDisabledInCompany(companyByCode('default'), user.username));
+        return json(res, 403, { error: anyDisabled ? '该账号在所属账套中已禁用，无法登录' : '当前账号暂无可访问的公司账套，请联系管理员分配' });
+      }
       const m = memberOf(user.id, c.id);
       if (!m && !user.admin) return json(res, 403, { error: '这个账号没有加入该公司' });
-      const cu = ensureCompanyUser(c, user, m ? m.role : 'admin');
+      let cu;
+      try { cu = ensureCompanyUser(c, user, m ? m.role : 'admin'); }
+      catch (err) { if (err.code === 'COMPANY_USER_DISABLED') return json(res, 403, { error: err.message }); throw err; }
       const ct = mintCompanyToken(c, cu.id);
       const t = rnd(32);
       reg.prepare('INSERT INTO sessions (token, user_id, company_id, company_token, expires) VALUES (?,?,?,?,?)').run(t, user.id, c.id, ct, now() + SESSION_DAYS * 86400);
@@ -549,9 +595,12 @@ const server = http.createServer(async (req, res) => {
       if (!c) return json(res, 404, { error: '公司不存在' });
       const m = memberOf(user.id, c.id);
       if (!m && !user.admin) return json(res, 403, { error: '这个账号没有加入该公司' });
+      if (isUserDisabledInCompany(c, user.username)) return json(res, 403, { error: '该账号在目标账套中已禁用，无法切换' });
+      let cu;
+      try { cu = ensureCompanyUser(c, user, m ? m.role : 'admin'); }
+      catch (err) { if (err.code === 'COMPANY_USER_DISABLED') return json(res, 403, { error: err.message }); throw err; }
       const oldCompany = companyById(sess.company_id);
       if (oldCompany) revokeCompanyToken(oldCompany, sess.company_token);
-      const cu = ensureCompanyUser(c, user, m ? m.role : 'admin');
       const ct = mintCompanyToken(c, cu.id);
       reg.prepare('UPDATE sessions SET company_id = ?, company_token = ? WHERE token = ?').run(c.id, ct, sess.token);
       const out = loginPayload(user, c);
@@ -853,7 +902,7 @@ const server = http.createServer(async (req, res) => {
         if (!target || !target.enabled) return json(res, 404, { error: '账套不存在或已停用' });
         return proxy(req, res, target, null, null, { 'x-xerp-company-code': target.code });
       }
-      if (p === '/api/ping' || p.startsWith('/api/public/')) return proxy(req, res, company || ensureDefaultCompany(), null);
+      if (p === '/api/ping' || p.startsWith('/api/public/')) return proxy(req, res, company || ensureDefaultCompany(), null, null, p === '/api/ping' ? { 'x-xerp-deployment-id': PORTAL_DEPLOYMENT_ID } : null);
       if (p.startsWith('/api/plugin/') || p === '/api/ecommerce/plugin-ping' || p === '/api/ecommerce/plugin-import') {
         const hAuth = String(req.headers.authorization || '');
         const rawTok = String(req.headers['x-plugin-token'] || (hAuth.startsWith('Bearer xerp_pt_') ? hAuth.slice(7) : '')).trim();
@@ -962,6 +1011,12 @@ function resetAdminPassword(pwd) {
 }
 
 async function boot() {
+  if (fs.existsSync(RECOVERY_STATE_FILE)) {
+    setupBlockedReason = '检测到未完成或失败的管理员密码恢复事务，已禁止启动服务以保护多账套数据一致性，请先完成回滚或检查备份';
+    log(setupBlockedReason);
+    setupBlocked = true;
+    return listenPortal();
+  }
   const def = ensureDefaultCompany();
   let adminPwd = '', pwdReadErr = false;
   const pwdFiles = [arg('admin-password-file'), path.join(DATA_DIR, 'admin-password'), path.join(DATA_DIR, 'admin-password.txt')];
@@ -973,6 +1028,7 @@ async function boot() {
     }
   }
   if(pwdReadErr||(adminPwd.length<MIN_PWD_LEN&&pwdFiles.some(f=>f&&fs.existsSync(f)))){
+    setupBlockedReason = '管理员密码文件无效，请联系管理员查看日志';
     log(`管理员密码文件无效（当前安全策略要求至少 ${MIN_PWD_LEN} 位），已保留密码文件并停止启动`);
     // Provide diagnostics without initializing any database or enabling login.
     setupBlocked=true;
@@ -983,7 +1039,18 @@ async function boot() {
   migrateDefaultUsers(def);
   if (adminPwd.length >= MIN_PWD_LEN) resetAdminPassword(adminPwd);
   if (!pwdReadErr && initOk) {
-    for (const f of pwdFiles) { try { if (f && fs.existsSync(f)) fs.unlinkSync(f); } catch (e) {} }
+    const leftover = [];
+    for (const f of new Set(pwdFiles.filter(Boolean))) {
+      if (!fs.existsSync(f)) continue;
+      try { fs.unlinkSync(f); } catch (e) { log('删除临时管理员密码文件失败', f, e.message); }
+      if (fs.existsSync(f)) leftover.push(f);
+    }
+    if (leftover.length) {
+      setupBlockedReason = '临时管理员密码文件清理失败，已禁止启动服务以免泄露敏感凭据';
+      log(setupBlockedReason, leftover.join(', '));
+      setupBlocked = true;
+      return listenPortal();
+    }
   }
   for (const c of reg.prepare('SELECT * FROM companies WHERE enabled = 1').all()) {
     if (c.id !== def.id) initCompany(c);

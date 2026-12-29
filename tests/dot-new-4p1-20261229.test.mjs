@@ -266,10 +266,10 @@ test('#244 outsourced repair settlement, gross margin recomputation, reversal, a
   assert.ok(rNoCost);
   assertMasked(rNoCost);
 
-  // u_nocost PUT diagnosis succeeds, preserves hidden costs & returns masked object
+  // u_nocost PUT diagnosis succeeds using stable lineId (I4 #244), preserves hidden costs & returns masked object
   const uNoCost = await req('PUT', `/api/repairs/${ro.id}`, {
     version: ro.version, diagnosis: '新诊断结论',
-    serviceItems: [{ name: '检测费', amount: 50 }],
+    serviceItems: [{ lineId: rNoCost.serviceItems[0].lineId, name: '检测费', amount: 50 }],
   }, tokNoCost);
   assert.equal(uNoCost.status, 200, JSON.stringify(uNoCost.data));
   assertMasked(uNoCost.data);
