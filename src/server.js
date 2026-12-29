@@ -347,7 +347,7 @@ const ENTITY = {
       openingBalance: ['n', '期初应付'], invoiceTitle: ['s', '开票抬头'], taxId: ['s', '纳税人识别号'], bankName: ['s', '开户银行'], bankAccount: ['s', '银行账号'], regAddress: ['s', '注册地址'], regPhone: ['s', '注册电话'],
       bizLicense: ['s', '营业执照号'], licenseNo: ['s', '经营 / 生产许可证号'], licenseExp: ['s', '许可证有效期'], firstStatus: ['s', '首营状态'], linkedCustomerId: ['s', '关联客户ID'] } },
   employees: { name: '员工', required: { name: '姓名' },
-    fields: { no: ['s'], name: ['s'], userId: ['s'], gender: ['s'], nationality: ['s', '国籍/地区'], birthday: ['s', '出生日期'], dept: ['s'], position: ['s'], phone: ['s'], idCard: ['s'], bankName: ['s', '开户行'], bankAccount: ['s', '银行卡号'], project: ['s', '关联项目'], payType: ['s', '计薪方式'], payCurrency: ['s', '工资币种'], payCycle: ['s', '发薪周期'], salary: ['n', '月薪'], dailyWage: ['n', '日薪'], commissionPct: ['n', '维修提成比例(%)'], tempRep: ['s', '临工代表'], joinDate: ['s'], status: ['s'] } },
+    fields: { no: ['s'], name: ['s'], userId: ['s'], gender: ['s'], nationality: ['s', '国籍/地区'], birthday: ['s', '出生日期'], dept: ['s'], position: ['s'], phone: ['s'], idCard: ['s'], bankName: ['s', '开户行'], bankAccount: ['s', '银行卡号'], project: ['s', '关联项目'], payType: ['s', '计薪方式'], payCurrency: ['s', '工资币种'], payCycle: ['s', '发薪周期'], salary: ['n', '月薪'], dailyWage: ['n', '日薪'], commissionPct: ['n', '维修提成比例(%)'], insured: ['b', '是否参保'], ssBase: ['n', '社保缴费基数'], ssEmpPct: ['n', '社保个人比例(%)'], ssCoPct: ['n', '社保单位比例(%)'], hfBase: ['n', '公积金基数'], hfEmpPct: ['n', '公积金个人比例(%)'], hfCoPct: ['n', '公积金单位比例(%)'], tempRep: ['s', '临工代表'], joinDate: ['s'], status: ['s'] } },
   deliveries: { name: '门店配送 / 临时送货', required: { driver: '司机 / 送货人' },
     fields: { date: ['d', '日期'], mode: ['s'], status: ['s'], driver: ['s'], empId: ['s'], phone: ['s'], party: ['s'], customerId: ['s'], address: ['s'], srcType: ['s'], srcId: ['s'], srcNo: ['s'], amount: ['n', '运费'], paid: ['b'], note: ['s'] } }
 };
@@ -20510,8 +20510,19 @@ route('POST', '/api/payrolls/generate', ctx => tx(() => {
         : (customRange && (spanDays < 28 || spanDays > 31)
           ? round2(days > 0 ? (+e.salary || 0) / 26 * days : (+e.salary || 0) * spanDays / 30)
           : round2(+e.salary || 0)));
-    const netPay = round2(Math.max(0, basePay + overtime + bonus + commission - fine));
-    return { empId: e.id, empName: e.name, idCard: e.idCard || '', nationality: e.nationality || '中国大陆', payType: isDaily ? '日薪' : '月薪', payCurrency: e.payCurrency || 'CNY', dept: e.dept || '', project: e.project || '', bankName: e.bankName || '', bankAccount: e.bankAccount || '', status: e.status || '在职', tempRep: isTemp ? (e.tempRep || '') : '', days, basePay, overtime, bonus, commission, fine, netPay, note: (existing && existing.items && (existing.items.find(x => x.empId === e.id) || {}).note) || '' };
+    const grossPay = round2(basePay + overtime + bonus + commission - fine);
+    const prevIt = (existing && existing.items && existing.items.find(x => x.empId === e.id)) || null;
+    const isIns = !!e.insured;
+    const ssBase = isIns ? round2(Math.max(0, Number(e.ssBase || 0))) : 0;
+    const hfBase = isIns ? round2(Math.max(0, Number(e.hfBase || 0))) : 0;
+    const ssEmp = prevIt && prevIt.ssEmpOverride != null ? round2(prevIt.ssEmpOverride) : round2(ssBase * Math.min(100, Math.max(0, Number(e.ssEmpPct || 0))) / 100);
+    const hfEmp = prevIt && prevIt.hfEmpOverride != null ? round2(prevIt.hfEmpOverride) : round2(hfBase * Math.min(100, Math.max(0, Number(e.hfEmpPct || 0))) / 100);
+    const ssCo = round2(ssBase * Math.min(100, Math.max(0, Number(e.ssCoPct || 0))) / 100);
+    const hfCo = round2(hfBase * Math.min(100, Math.max(0, Number(e.hfCoPct || 0))) / 100);
+    const incomeTax = prevIt && prevIt.incomeTax != null ? round2(Math.max(0, Number(prevIt.incomeTax || 0))) : 0;
+    const totalDeduct = round2(ssEmp + hfEmp + incomeTax);
+    const netPay = round2(Math.max(0, grossPay - totalDeduct));
+    return { empId: e.id, empName: e.name, idCard: e.idCard || '', nationality: e.nationality || '中国大陆', payType: isDaily ? '日薪' : '月薪', payCurrency: e.payCurrency || 'CNY', dept: e.dept || '', project: e.project || '', bankName: e.bankName || '', bankAccount: e.bankAccount || '', status: e.status || '在职', tempRep: isTemp ? (e.tempRep || '') : '', days, basePay, overtime, bonus, commission, fine, grossPay, ssEmp, hfEmp, ssCo, hfCo, incomeTax, totalDeduct, netPay, note: (prevIt && prevIt.note) || '' };
   });
   const totalPay = round2(items.reduce((n, i) => n + i.netPay, 0));
   const prProjName = str(b.project, 100) || (existing ? existing.project || '' : '');
@@ -20530,7 +20541,21 @@ route('PUT', '/api/payrolls/:id', ctx => tx(() => {
   if (b.notes && typeof b.notes === 'object') {
     p.items = (p.items || []).map(it => ({ ...it, note: b.notes[it.empId] != null ? str(b.notes[it.empId], 200) : (it.note || '') }));
   }
-  put('payrolls', p); audit(ctx, '更新工资表备注', p.periodLabel || p.month); return p;
+  if (b.deductions && typeof b.deductions === 'object' && !p.paid) {
+    p.items = (p.items || []).map(it => {
+      const d = b.deductions[it.empId];
+      if (!d || typeof d !== 'object') return it;
+      const ssEmp = d.ssEmp !== undefined ? round2(Math.max(0, Number(d.ssEmp || 0))) : round2(it.ssEmp || 0);
+      const hfEmp = d.hfEmp !== undefined ? round2(Math.max(0, Number(d.hfEmp || 0))) : round2(it.hfEmp || 0);
+      const incomeTax = d.incomeTax !== undefined ? round2(Math.max(0, Number(d.incomeTax || 0))) : round2(it.incomeTax || 0);
+      const grossPay = it.grossPay != null ? round2(it.grossPay) : round2((+it.basePay || 0) + (+it.overtime || 0) + (+it.bonus || 0) + (+it.commission || 0) - (+it.fine || 0));
+      const totalDeduct = round2(ssEmp + hfEmp + incomeTax);
+      const netPay = round2(Math.max(0, grossPay - totalDeduct));
+      return { ...it, grossPay, ssEmp, hfEmp, incomeTax, totalDeduct, netPay, ...(d.ssEmp !== undefined ? { ssEmpOverride: ssEmp } : {}), ...(d.hfEmp !== undefined ? { hfEmpOverride: hfEmp } : {}) };
+    });
+    p.totalPay = round2(p.items.reduce((n, i) => n + (+i.netPay || 0), 0));
+  }
+  put('payrolls', p); audit(ctx, '更新工资表备注与扣缴', p.periodLabel || p.month); return p;
 }), { perm: 'hr' });
 route('POST', '/api/payrolls/:id/pay', ctx => tx(() => {
   const p = get('payrolls', ctx.params.id) || fail('工资表不存在', 404);
@@ -21814,8 +21839,14 @@ route('POST', '/api/repairs', ctx => tx(() => {
   const partsTotal = round2(parts.reduce((s, i) => s + i.amount, 0));
   const laborFee = round2(Math.max(0, Number(b.laborFee || 0)));
   const otherFee = round2(Math.max(0, Number(b.otherFee || 0)));
+  const outsourceVendor = str(b.outsourceVendor, 80);
+  const outsourceCost = round2(Math.max(0, Number(b.outsourceCost || 0)));
+  const outsourceNote = str(b.outsourceNote, 200);
+  const outsourcePaid = !!b.outsourcePaid && outsourceCost > 0;
   if (hasIntakeOnlyCheck && (serviceItems.length || laborFee > 0 || otherFee > 0)) fail('录入维修收费项目需要销售或财务权限', 403);
   const totalAmount = round2(partsTotal + serviceTotal + laborFee + otherFee);
+  const partsCostSum = round2(parts.reduce((s, i) => s + (+i.cost || 0) * (+i.qty || 0), 0));
+  const grossMargin = round2(totalAmount - partsCostSum - outsourceCost);
   const tech = repairTechnician(b,null,ctx), techName=tech.technician;
   const techEmp = tech.technicianId ? get('employees',tech.technicianId) : null;
   const commissionPct = round2(Math.min(100, Math.max(0, Number(b.commissionPct != null ? b.commissionPct : (techEmp ? techEmp.commissionPct || 0 : 0)))));
@@ -21829,6 +21860,7 @@ route('POST', '/api/repairs', ctx => tx(() => {
     faultDesc: str(b.faultDesc, 400), diagnosis: str(b.diagnosis, 400),
     ...tech,
     parts, partsTotal, serviceItems, serviceTotal, laborFee, otherFee, totalAmount,
+    ...(outsourceVendor || outsourceCost > 0 || outsourceNote ? { outsourceVendor, outsourceCost, outsourceNote, outsourcePaid, grossMargin } : { grossMargin }),
     commissionPct, commissionAmount, paid: 0,
     stockDocId, stockDocNo, ...(autoPo ? { autoPurchaseId: autoPo.id, autoPurchaseNo: autoPo.no, autoPurchaseIds: [autoPo.id] } : {}),
     ...(b.sourceRef ? { sourceRef: str(b.sourceRef, 80) } : {}),
@@ -21872,6 +21904,28 @@ route('POST', '/api/repairs', ctx => tx(() => {
   audit(ctx, '新建维修工单', `${no} ${deviceName}${pendingIntake ? ' ← 报修 ' + pendingIntake.no : ''}`);
   return maskRepair(ctx, rec);
 }), { perm: ctx => (ctx.body && ctx.body.intakeId && hasIntakePerm(ctx)) ? 'repair.intake' : repairPerm(ctx) });
+route('POST', '/api/repairs/:id/outsource-pay', ctx => tx(() => {
+  const o = get('repairOrders', ctx.params.id) || fail('维修工单不存在', 404);
+  if (!canSeeRepairOrder(o, ctx)) fail('无权操作该维修工单', 403);
+  const cost = round2(Number(ctx.body?.amount ?? o.outsourceCost ?? 0));
+  if (!(cost > 0)) fail('外协成本金额必须大于 0');
+  if (o.outsourcePaid) fail('该工单外协费用已结算，请勿重复付款', 409);
+  const acct = pickAccount(ctx.body || {});
+  const vendor = str(ctx.body?.vendor ?? o.outsourceVendor, 80) || '第三方外协维修';
+  const payDate = isDate(ctx.body?.date) ? ctx.body.date : today();
+  const fin = { id: uid(), date: payDate, type: 'expense', category: '外协维修费', amount: cost, account: acct.id, method: acct.kind, ref: o.no, ...(o.storeId ? { storeId: o.storeId } : {}), note: `外协维修结算 · ${vendor}（${o.no}）`, operator: ctx.user.name };
+  put('finance', fin);
+  o.outsourceVendor = vendor;
+  o.outsourceCost = cost;
+  o.outsourcePaid = true;
+  o.outsourcePaidDate = payDate;
+  o.outsourceFinId = fin.id;
+  o.grossMargin = round2((+o.totalAmount || 0) - (o.parts || []).reduce((s, i) => s + (+i.cost || 0) * (+i.qty || 0), 0) - cost);
+  o.logs = [...(o.logs || []), { at: new Date().toISOString(), by: ctx.user.name, action: '外协费用结算', note: `${vendor} ¥${cost.toFixed(2)}` }];
+  put('repairOrders', o);
+  audit(ctx, '维修外协结算', `${o.no} ${vendor} ¥${cost.toFixed(2)}`);
+  return o;
+}), { perm: ctx => ctx.perms.has('finance') ? 'finance' : 'sales' });
 route('PUT', '/api/repairs/:id', ctx => tx(() => {
   const o = get('repairOrders', ctx.params.id) || fail('维修工单不存在', 404), b = ctx.body || {};
   if (!canSeeRepairOrder(o, ctx)) fail('只能操作自己负责或同部门共享的维修工单', 403);
@@ -21939,6 +21993,11 @@ route('PUT', '/api/repairs/:id', ctx => tx(() => {
   if ('remark' in b) o.remark = str(b.remark, 400);
   if ('laborFee' in b) o.laborFee = round2(Math.max(0, Number(b.laborFee || 0)));
   if ('otherFee' in b) o.otherFee = round2(Math.max(0, Number(b.otherFee || 0)));
+  if ('outsourceVendor' in b) o.outsourceVendor = str(b.outsourceVendor, 80);
+  if ('outsourceCost' in b) o.outsourceCost = round2(Math.max(0, Number(b.outsourceCost || 0)));
+  if ('outsourceNote' in b) o.outsourceNote = str(b.outsourceNote, 200);
+  if ('outsourcePaid' in b) o.outsourcePaid = !!b.outsourcePaid && (+o.outsourceCost || 0) > 0;
+  o.grossMargin = round2((+o.totalAmount || 0) - (o.parts || []).reduce((s, i) => s + (+i.cost || 0) * (+i.qty || 0), 0) - (+o.outsourceCost || 0));
   if (Array.isArray(b.serviceItems)) {
     o.serviceItems = b.serviceItems.filter(x => x && str(x.name, 80)).map(x => ({
       name: str(x.name, 80), amount: round2(Math.max(0, Number(x.amount || 0))), cost: round2(Math.max(0, Number(x.cost || 0))),
