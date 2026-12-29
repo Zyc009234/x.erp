@@ -8,6 +8,7 @@ const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { keyCompany, transportAllowed } = require('./open-api');
 const { parseMinPwdLen, parseSessionDays, parseCorsConfig, applySecurityHeaders } = require('./security-config');
+const { validatePathWithinRoot, validatePortalLedgers } = require('./ledger-paths');
 const { DatabaseSync } = require('node:sqlite');
 
 const argv = process.argv.slice(2);
@@ -41,53 +42,70 @@ const getPortalMeta = (key, def = null) => {
 const setPortalMeta = (key, val) => reg.prepare('INSERT OR REPLACE INTO portal_meta (key, value) VALUES (?, ?)').run(key, String(val));
 const DEPLOYMENT_ID_FILE = path.join(DATA_DIR, '.deployment-id');
 const DEPLOYMENT_META_FILE = path.join(DATA_DIR, '.deployment-meta.json');
+const DEPLOYMENT_MIGRATION_STATE_FILE = path.join(DATA_DIR, '.deployment-migration-state.json');
 const RECOVERY_STATE_FILE = path.join(DATA_DIR, '.admin-recovery-state.json');
+let PORTAL_DEPLOYMENT_UNCERTAIN = false;
+let PORTAL_DEPLOYMENT_UNCERTAIN_REASON = '';
 function portalHostFp() {
   let realDir = DATA_DIR;
   try { realDir = fs.realpathSync(DATA_DIR); } catch {}
   return crypto.createHash('sha256').update(`${os.hostname()}|${realDir}`).digest('hex');
 }
 function isPathInsidePortalRoot(targetDir, rootDir = DATA_DIR) {
-  if (!targetDir) return false;
-  let realRoot = path.resolve(rootDir);
-  try { realRoot = fs.realpathSync(realRoot); } catch {}
-  const resolved = path.resolve(targetDir);
-  const norm = p => (process.platform === 'win32' ? p.toLowerCase() : p);
-  const lexRel = path.relative(norm(path.resolve(rootDir)), norm(resolved));
-  const realRootRel = path.relative(norm(realRoot), norm(resolved));
-  const inLex = (lexRel === '' || (!lexRel.startsWith('..') && !path.isAbsolute(lexRel)))
-    || (realRootRel === '' || (!realRootRel.startsWith('..') && !path.isAbsolute(realRootRel)));
-  if (!inLex) return false;
-  let cur = resolved;
-  const missing = [];
-  while (!fs.existsSync(cur)) {
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    missing.unshift(path.basename(cur));
-    cur = parent;
-  }
-  const realTarget = path.join(fs.existsSync(cur) ? fs.realpathSync(cur) : cur, ...missing);
-  const rRel = path.relative(norm(realRoot), norm(realTarget));
-  return rRel === '' || (!rRel.startsWith('..') && !path.isAbsolute(rRel));
+  return validatePathWithinRoot(targetDir, rootDir).ok;
 }
 function writePortalDeploymentMeta(id) {
   try {
     fs.writeFileSync(DEPLOYMENT_META_FILE, JSON.stringify({ deploymentId: id, hostFp: portalHostFp(), updatedAt: new Date().toISOString() }, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
   } catch {}
 }
+function readPortalMigrationState() {
+  try {
+    if (!fs.existsSync(DEPLOYMENT_MIGRATION_STATE_FILE)) return null;
+    return JSON.parse(fs.readFileSync(DEPLOYMENT_MIGRATION_STATE_FILE, 'utf8'));
+  } catch {
+    return { phase: 'corrupt_state', error: '迁移状态文件无法解析' };
+  }
+}
+function writePortalMigrationState(obj) {
+  const tmp = DEPLOYMENT_MIGRATION_STATE_FILE + '.tmp.' + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmp, DEPLOYMENT_MIGRATION_STATE_FILE);
+}
 function getPortalDeploymentId() {
+  PORTAL_DEPLOYMENT_UNCERTAIN = false;
+  PORTAL_DEPLOYMENT_UNCERTAIN_REASON = '';
+  if (fs.existsSync(DEPLOYMENT_MIGRATION_STATE_FILE)) {
+    PORTAL_DEPLOYMENT_UNCERTAIN = true;
+    PORTAL_DEPLOYMENT_UNCERTAIN_REASON = '检测到未完成的部署身份迁移事务';
+  }
   const curFp = portalHostFp();
   let meta = null;
+  let metaCorrupt = false;
   try {
     if (fs.existsSync(DEPLOYMENT_META_FILE)) meta = JSON.parse(fs.readFileSync(DEPLOYMENT_META_FILE, 'utf8'));
-  } catch {}
+  } catch {
+    metaCorrupt = true;
+  }
   let fromFile = '';
   try {
     if (fs.existsSync(DEPLOYMENT_ID_FILE)) {
       const raw = fs.readFileSync(DEPLOYMENT_ID_FILE, 'utf8').trim();
       if (/^[A-Za-z0-9_-]{8,64}$/.test(raw)) fromFile = raw;
+      else if (raw) { PORTAL_DEPLOYMENT_UNCERTAIN = true; PORTAL_DEPLOYMENT_UNCERTAIN_REASON = '部署身份文件内容格式非法'; }
     }
   } catch {}
+  const metaDbId = getPortalMeta('deploymentId', '');
+  if (metaCorrupt) {
+    PORTAL_DEPLOYMENT_UNCERTAIN = true;
+    PORTAL_DEPLOYMENT_UNCERTAIN_REASON = '部署元数据文件损坏';
+  } else if (meta && fromFile && meta.deploymentId && meta.deploymentId !== fromFile) {
+    PORTAL_DEPLOYMENT_UNCERTAIN = true;
+    PORTAL_DEPLOYMENT_UNCERTAIN_REASON = '部署身份文件与元数据不一致';
+  } else if (metaDbId && fromFile && metaDbId !== fromFile) {
+    PORTAL_DEPLOYMENT_UNCERTAIN = true;
+    PORTAL_DEPLOYMENT_UNCERTAIN_REASON = '部署身份文件与门户数据库登记不一致';
+  }
   const storedFp = meta?.hostFp || getPortalMeta('deploymentHostFp', '');
   if (fromFile && storedFp && storedFp !== curFp) {
     if (process.env.XERP_CONFIRM_DEPLOYMENT_MIGRATION === '1') {
@@ -105,12 +123,14 @@ function getPortalDeploymentId() {
     return reid;
   }
   if (fromFile) {
-    if (getPortalMeta('deploymentId', '') !== fromFile) setPortalMeta('deploymentId', fromFile);
+    if (PORTAL_DEPLOYMENT_UNCERTAIN) return fromFile;
+    if (metaDbId !== fromFile) setPortalMeta('deploymentId', fromFile);
     if (getPortalMeta('deploymentHostFp', '') !== curFp) setPortalMeta('deploymentHostFp', curFp);
     if (!meta || meta.deploymentId !== fromFile || meta.hostFp !== curFp) writePortalDeploymentMeta(fromFile);
     return fromFile;
   }
-  let id = getPortalMeta('deploymentId', '');
+  if (PORTAL_DEPLOYMENT_UNCERTAIN) return metaDbId || '';
+  let id = metaDbId;
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(id) || (storedFp && storedFp !== curFp && process.env.XERP_CONFIRM_DEPLOYMENT_MIGRATION !== '1')) {
     id = 'dep_' + crypto.randomBytes(12).toString('hex');
   }
@@ -120,21 +140,136 @@ function getPortalDeploymentId() {
   return id;
 }
 let PORTAL_DEPLOYMENT_ID = getPortalDeploymentId();
+function probeChildPing(port, timeout = 3000) {
+  return new Promise(resolve => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/api/ping', timeout }, res => {
+      let raw = '';
+      res.on('data', d => { raw += d; });
+      res.on('end', () => {
+        if (res.statusCode !== 200) return resolve({ ok: false, reason: `HTTP ${res.statusCode}` });
+        try {
+          const j = JSON.parse(raw);
+          resolve({ ok: true, data: j });
+        } catch (e) {
+          resolve({ ok: false, reason: 'JSON parse failed' });
+        }
+      });
+    });
+    req.on('timeout', () => { req.destroy(); resolve({ ok: false, reason: 'ping timeout' }); });
+    req.on('error', e => resolve({ ok: false, reason: e.message }));
+  });
+}
 async function setPortalDeploymentIdAndRestart(nextId) {
-  if (!/^[A-Za-z0-9_-]{8,64}$/.test(String(nextId || ''))) throw new Error('部署身份格式不正确');
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(String(nextId || ''))) {
+    const err = new Error('部署身份格式不正确'); err.status = 400; throw err;
+  }
   const clean = String(nextId).trim();
-  const curFp = portalHostFp();
-  fs.writeFileSync(DEPLOYMENT_ID_FILE, clean + '\n', { encoding: 'utf8', mode: 0o600 });
-  setPortalMeta('deploymentId', clean);
-  setPortalMeta('deploymentHostFp', curFp);
-  writePortalDeploymentMeta(clean);
-  PORTAL_DEPLOYMENT_ID = clean;
   const enabled = reg.prepare('SELECT * FROM companies WHERE enabled = 1').all();
-  for (const c of enabled) {
-    if (!isPathInsidePortalRoot(c.dir) || !fs.existsSync(path.join(c.dir, 'erp.db'))) continue;
-    await stopCompany(c);
-    startCompany(c);
-    await waitCompany(c.port);
+  // I6/W2: 迁移前强制验证全部启用账套路径合法、无重复、数据库存在
+  const ledgerCheck = validatePortalLedgers(enabled, DATA_DIR, { requireExistingForEnabled: true });
+  if (!ledgerCheck.ok) {
+    const err = new Error('存在异常或缺失的启用账套，已拒绝迁移部署身份：' + ledgerCheck.violations.map(v => v.reason).join('；'));
+    err.status = 409;
+    err.violations = ledgerCheck.violations;
+    throw err;
+  }
+  const prevId = PORTAL_DEPLOYMENT_ID;
+  const prevFp = getPortalMeta('deploymentHostFp', portalHostFp());
+  const curFp = portalHostFp();
+  const writeIdentityFiles = (id, fp) => {
+    fs.writeFileSync(DEPLOYMENT_ID_FILE, id + '\n', { encoding: 'utf8', mode: 0o600 });
+    setPortalMeta('deploymentId', id);
+    setPortalMeta('deploymentHostFp', fp);
+    fs.writeFileSync(DEPLOYMENT_META_FILE, JSON.stringify({ deploymentId: id, hostFp: fp, updatedAt: new Date().toISOString() }, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    PORTAL_DEPLOYMENT_ID = id;
+  };
+  writePortalMigrationState({
+    phase: 'migrating',
+    prevDeploymentId: prevId,
+    prevHostFp: prevFp,
+    targetDeploymentId: clean,
+    targetHostFp: curFp,
+    companies: enabled.map(c => c.code),
+    startedAt: new Date().toISOString(),
+  });
+  const savedUncertain = PORTAL_DEPLOYMENT_UNCERTAIN;
+  const savedUncertainReason = PORTAL_DEPLOYMENT_UNCERTAIN_REASON;
+  const verifiedCompanies = [];
+  let failedCompany = '';
+  let failReason = '';
+  try {
+    PORTAL_DEPLOYMENT_UNCERTAIN = false;
+    PORTAL_DEPLOYMENT_UNCERTAIN_REASON = '';
+    writeIdentityFiles(clean, curFp);
+    for (const c of enabled) {
+      await stopCompany(c);
+      startCompany(c);
+      const ready = await waitCompany(c.port);
+      if (!ready) { failedCompany = c.code; failReason = `账套 [${c.code}] 重启后未就绪`; throw new Error(failReason); }
+      const ping = await probeChildPing(c.port);
+      if (!ping.ok || ping.data?.deploymentId !== clean || ping.data?.deploymentIdentityCertain === false) {
+        failedCompany = c.code;
+        failReason = `账套 [${c.code}] 部署身份校验失败 (${ping.ok ? `actual=${ping.data?.deploymentId}, certain=${ping.data?.deploymentIdentityCertain}` : ping.reason})`;
+        throw new Error(failReason);
+      }
+      verifiedCompanies.push(c.code);
+    }
+    try { fs.unlinkSync(DEPLOYMENT_MIGRATION_STATE_FILE); } catch {}
+    return { ok: true, deploymentId: clean, verifiedCompanies };
+  } catch (e) {
+    // 异常一致性回滚：恢复旧部署身份并逐一校验全部启用账套恢复就绪
+    writePortalMigrationState({
+      phase: 'rolling_back',
+      prevDeploymentId: prevId,
+      prevHostFp: prevFp,
+      targetDeploymentId: clean,
+      failedCompany,
+      reason: e.message,
+      at: new Date().toISOString(),
+    });
+    const rollbackFailures = [];
+    try {
+      PORTAL_DEPLOYMENT_UNCERTAIN = savedUncertain;
+      PORTAL_DEPLOYMENT_UNCERTAIN_REASON = savedUncertainReason;
+      if (prevId) writeIdentityFiles(prevId, prevFp);
+      for (const c of enabled) {
+        await stopCompany(c);
+        startCompany(c);
+        const ready = await waitCompany(c.port);
+        if (!ready) { rollbackFailures.push(`${c.code}:not_ready`); continue; }
+        const ping = await probeChildPing(c.port);
+        if (!ping.ok || (prevId && ping.data?.deploymentId !== prevId)) {
+          rollbackFailures.push(`${c.code}:identity_mismatch`);
+        }
+      }
+    } catch (rbErr) {
+      rollbackFailures.push(`exception:${rbErr.message}`);
+    }
+    if (rollbackFailures.length === 0) {
+      try { fs.unlinkSync(DEPLOYMENT_MIGRATION_STATE_FILE); } catch {}
+      const outErr = new Error(`部署身份迁移失败，已自动回滚至原身份：${e.message}`);
+      outErr.status = 500;
+      outErr.rolledBack = true;
+      outErr.failedCompany = failedCompany;
+      throw outErr;
+    }
+    writePortalMigrationState({
+      phase: 'rollback_failed',
+      prevDeploymentId: prevId,
+      targetDeploymentId: clean,
+      failedCompany,
+      rollbackFailures,
+      reason: e.message,
+      at: new Date().toISOString(),
+    });
+    setupBlocked = true;
+    setupBlockedReason = '部署身份迁移失败且自动回滚未全部就绪，已阻断服务以保护账套一致性，请核对 .deployment-migration-state.json';
+    const outErr = new Error(setupBlockedReason);
+    outErr.status = 500;
+    outErr.rolledBack = false;
+    outErr.recoveryRequired = true;
+    outErr.rollbackFailures = rollbackFailures;
+    throw outErr;
   }
 }
 const getAllowPublicIpv6 = () => getPortalMeta('allowPublicIpv6', '0') === '1';
@@ -319,7 +454,7 @@ function startCompany(c) {
   if (!c || !c.enabled || stopping) return;
   if (childOf.has(c.id)) return;
   const child = spawn(process.execPath, [...CHILD_EXEC_ARGS, SERVER, '--data', c.dir, '--port', String(c.port), '--host', '127.0.0.1'], {
-    stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, XERP_PORTAL_CHILD: '1', XERP_COMPANY_CODE: c.code, XERP_PORTAL_PARENT: String(process.pid), XERP_DEPLOYMENT_ID: PORTAL_DEPLOYMENT_ID },
+    stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, XERP_PORTAL_CHILD: '1', XERP_COMPANY_CODE: c.code, XERP_PORTAL_PARENT: String(process.pid), XERP_DEPLOYMENT_ID: PORTAL_DEPLOYMENT_ID, ...(PORTAL_DEPLOYMENT_UNCERTAIN ? { XERP_DEPLOYMENT_UNCERTAIN: '1' } : { XERP_DEPLOYMENT_UNCERTAIN: '0' }) },
   });
   child.stdout.on('data', d => process.stdout.write(`[${c.code}] ${d}`));
   child.stderr.on('data', d => process.stderr.write(`[${c.code}] ${d}`));
@@ -702,7 +837,14 @@ const server = http.createServer(async (req, res) => {
       const me = reg.prepare('SELECT * FROM users WHERE id = ?').get(sess.user_id);
       if (!me || !me.admin) return json(res, 403, { error: '仅全局管理员可查看部署身份' });
       const companiesCount = reg.prepare('SELECT COUNT(*) AS n FROM companies WHERE enabled = 1').get().n;
-      return json(res, 200, { deploymentId: PORTAL_DEPLOYMENT_ID, hostFp: portalHostFp(), companiesCount });
+      return json(res, 200, {
+        deploymentId: PORTAL_DEPLOYMENT_ID,
+        hostFp: portalHostFp(),
+        companiesCount,
+        identityUncertain: PORTAL_DEPLOYMENT_UNCERTAIN,
+        uncertainReason: PORTAL_DEPLOYMENT_UNCERTAIN_REASON,
+        migrationState: readPortalMigrationState(),
+      });
     }
     if (p === '/api/portal/deployment-identity' && req.method === 'POST') {
       if (!sess) return json(res, 401, { error: '登录已失效' });
@@ -719,8 +861,19 @@ const server = http.createServer(async (req, res) => {
       } else {
         return json(res, 400, { error: '操作类型仅支持 reidentify 或 migrate' });
       }
-      await setPortalDeploymentIdAndRestart(nextId);
-      return json(res, 200, { ok: true, deploymentId: PORTAL_DEPLOYMENT_ID, action });
+      try {
+        const resMig = await setPortalDeploymentIdAndRestart(nextId);
+        return json(res, 200, { ok: true, deploymentId: resMig.deploymentId, verifiedCompanies: resMig.verifiedCompanies, action });
+      } catch (migErr) {
+        return json(res, migErr.status || 500, {
+          error: migErr.message,
+          rolledBack: !!migErr.rolledBack,
+          recoveryRequired: !!migErr.recoveryRequired,
+          ...(migErr.failedCompany ? { failedCompany: migErr.failedCompany } : {}),
+          ...(migErr.violations ? { violations: migErr.violations } : {}),
+          ...(migErr.rollbackFailures ? { rollbackFailures: migErr.rollbackFailures } : {}),
+        });
+      }
     }
     if (p === '/api/portal/companies' && req.method === 'GET') {
       if (!sess) return json(res, 401, { error: '登录已失效' });
@@ -1156,6 +1309,33 @@ async function boot() {
     setupBlocked = true;
     return listenPortal();
   }
+  if (fs.existsSync(DEPLOYMENT_MIGRATION_STATE_FILE)) {
+    setupBlockedReason = '检测到未完成或失败的部署身份迁移事务，已禁止启动服务以保护多账套一致性，请核对 .deployment-migration-state.json';
+    log(setupBlockedReason);
+    setupBlocked = true;
+    return listenPortal();
+  }
+  // W6: 初始化/启动任何账套前先检查并清理残留 .recovery-tmp-* 目录；清理失败立即阻断启动（503）
+  try {
+    const tmpLeftover = [];
+    for (const ent of fs.readdirSync(DATA_DIR, { withFileTypes: true })) {
+      if (ent.name.startsWith('.recovery-tmp-')) {
+        const full = path.join(DATA_DIR, ent.name);
+        if (!secureRemoveSecretPath(full)) tmpLeftover.push(ent.name);
+      }
+    }
+    if (tmpLeftover.length) {
+      setupBlockedReason = '残留临时凭据目录清理失败，已禁止启动服务以免泄露敏感凭据';
+      log(setupBlockedReason, tmpLeftover.join(', '));
+      setupBlocked = true;
+      return listenPortal();
+    }
+  } catch (e) {
+    setupBlockedReason = '无法扫描或清理残留临时凭据目录，已禁止启动服务';
+    log(setupBlockedReason, e.message);
+    setupBlocked = true;
+    return listenPortal();
+  }
   const existingUserCount = reg.prepare('SELECT COUNT(*) AS n FROM users').get().n;
   const def = ensureDefaultCompany();
   if (!isPathInsidePortalRoot(def.dir)) {
@@ -1165,19 +1345,13 @@ async function boot() {
     return listenPortal();
   }
   if (existingUserCount > 0) {
-    for (const c of reg.prepare('SELECT * FROM companies WHERE enabled = 1').all()) {
-      if (!isPathInsidePortalRoot(c.dir)) {
-        setupBlockedReason = `账套 [${c.code}] 路径超出授权数据目录根目录，已禁止启动服务`;
-        log(setupBlockedReason);
-        setupBlocked = true;
-        return listenPortal();
-      }
-      if (!fs.existsSync(path.join(c.dir, 'erp.db'))) {
-        setupBlockedReason = `已启用账套 [${c.code}] 数据库文件缺失，已禁止启动服务以防数据不一致`;
-        log(setupBlockedReason);
-        setupBlocked = true;
-        return listenPortal();
-      }
+    const enabled = reg.prepare('SELECT * FROM companies WHERE enabled = 1').all();
+    const check = validatePortalLedgers(enabled, DATA_DIR, { requireExistingForEnabled: true });
+    if (!check.ok) {
+      setupBlockedReason = check.violations.map(v => v.reason).join('；') + '，已禁止启动服务以防数据不一致';
+      log(setupBlockedReason);
+      setupBlocked = true;
+      return listenPortal();
     }
   }
   let adminPwd = '', pwdReadErr = false;
@@ -1224,13 +1398,15 @@ async function boot() {
       return listenPortal();
     }
   }
-  for (const c of reg.prepare('SELECT * FROM companies WHERE enabled = 1').all()) {
-    if (!isPathInsidePortalRoot(c.dir)) {
-      setupBlockedReason = `账套 [${c.code}] 路径超出授权数据目录根目录，已禁止启动服务`;
-      log(setupBlockedReason);
-      setupBlocked = true;
-      return listenPortal();
-    }
+  const enabledAll = reg.prepare('SELECT * FROM companies WHERE enabled = 1').all();
+  const postCheck = validatePortalLedgers(enabledAll, DATA_DIR, { requireExistingForEnabled: false });
+  if (!postCheck.ok) {
+    setupBlockedReason = postCheck.violations.map(v => v.reason).join('；') + '，已禁止启动服务';
+    log(setupBlockedReason);
+    setupBlocked = true;
+    return listenPortal();
+  }
+  for (const c of enabledAll) {
     if (c.id !== def.id && !fs.existsSync(path.join(c.dir, 'erp.db'))) initCompany(c);
     if (!fs.existsSync(path.join(c.dir, 'erp.db'))) {
       setupBlockedReason = `已启用账套 [${c.code}] 数据库文件缺失，已禁止启动服务以防数据不一致`;
@@ -1244,7 +1420,13 @@ async function boot() {
       c.port = port;
     }
     startCompany(c);
-    await waitCompany(c.port);
+    const ready = await waitCompany(c.port);
+    if (!ready) {
+      setupBlockedReason = `已启用账套 [${c.code}] 启动超时或未就绪，已阻断对外服务`;
+      log(setupBlockedReason);
+      setupBlocked = true;
+      return listenPortal();
+    }
     syncCompanyUsers(c, false);
   }
   listenPortal();
