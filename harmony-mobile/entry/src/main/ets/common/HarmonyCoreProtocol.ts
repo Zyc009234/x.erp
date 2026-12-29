@@ -814,9 +814,10 @@ export function pickAutoSwitchCandidate(
   probes: ServerProbeResult[],
   currentServerId: string = ''
 ): ServerProbeResult | null {
-  const curCo = String(currentCompanyName || '').trim();
   const curSid = String(currentServerId || '').trim();
-  if (!curSid && !curCo) return null;
+  // I6 #243: strict deployment-identity check — forbid unconfirmed auto-switch when
+  // either side lacks a deploymentId or when deploymentIds differ/are uncertain.
+  if (!curSid) return null;
   const curNorm = normalizeServerUrl(currentUrl);
   const curKey = curNorm.ok ? curNorm.url : String(currentUrl || '').trim();
   const matches = (Array.isArray(probes) ? probes : []).filter(p => {
@@ -825,12 +826,7 @@ export function pickAutoSwitchCandidate(
     const pKey = pNorm.ok ? pNorm.url : String(p.url || '').trim();
     if (pKey === curKey) return false;
     const pSid = String(p.serverId || '').trim();
-    if (curSid) {
-      return pSid.length > 0 && pSid === curSid;
-    }
-    if (pSid.length > 0) return false;
-    const pCo = String(p.companyName || '').trim();
-    return pCo.length > 0 && pCo === curCo;
+    return pSid.length > 0 && pSid === curSid;
   });
   if (!matches.length) return null;
   const lan = matches.find(m => m.isLan || isLanServerUrl(m.url));

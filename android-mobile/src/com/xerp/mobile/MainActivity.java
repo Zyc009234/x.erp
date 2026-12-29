@@ -582,7 +582,7 @@ public class MainActivity extends Activity {
             try {
                 org.json.JSONObject jo = new org.json.JSONObject(body);
                 co = jo.optString("company", jo.optString("companyName", ""));
-                sid = jo.optString("serverId", jo.optString("instanceId", ""));
+                sid = jo.optString("deploymentId", jo.optString("serverId", jo.optString("instanceId", "")));
             } catch (Exception ignored) { }
             return new String[]{ url, co, sid };
         } catch (Exception e) { return null; }
@@ -603,7 +603,8 @@ public class MainActivity extends Activity {
         }
         final String targetCo = curCo;
         final String targetSid = curSid;
-        if ((targetSid.isEmpty() && targetCo.isEmpty()) || hist.size() < 2) { if (onNone != null) onNone.run(); return; }
+        // I6 #243: 仅在双方均存在非空部署实例 ID 且完全一致时才允许无确认自动切换；旧无 ID、身份不确定或不同实例一律禁止自动切换
+        if (targetSid.isEmpty() || hist.size() < 2) { if (onNone != null) onNone.run(); return; }
         new Thread(() -> {
             List<String[]> ok = Collections.synchronizedList(new ArrayList<>());
             ExecutorService pool = Executors.newFixedThreadPool(Math.min(4, hist.size()));
@@ -614,9 +615,7 @@ public class MainActivity extends Activity {
                     String[] info = pingInfo(cand, 2500);
                     if (info == null) return;
                     String cSid = info.length > 2 ? info[2] : "";
-                    boolean matched = !targetSid.isEmpty()
-                            ? (!cSid.isEmpty() && targetSid.equals(cSid))
-                            : (cSid.isEmpty() && !targetCo.isEmpty() && targetCo.equals(info[1]));
+                    boolean matched = !cSid.isEmpty() && targetSid.equals(cSid);
                     if (matched) ok.add(info);
                 });
             }

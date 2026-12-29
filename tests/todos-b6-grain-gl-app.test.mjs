@@ -143,21 +143,24 @@ test('#243 pure client server history: dedup, max-8 cap, legacy migrate, LAN pre
   // Remove
   assert.equal(removeServerHistory(list, 'http://192.168.1.10:8686').length, 7);
 
-  // Auto-switch prefers LAN when both LAN and WAN match same companyName
+  // Auto-switch prefers LAN when both LAN and WAN match the same deploymentId/serverId (I6 #243 strict policy)
   const pickLan = pickAutoSwitchCandidate('https://wan.example.com', '我的公司', [
-    { url: 'https://wan2.example.com', ok: true, companyName: '我的公司', isLan: false },
-    { url: 'http://192.168.1.20:8686', ok: true, companyName: '我的公司', isLan: true },
-    { url: 'http://192.168.1.30:8686', ok: true, companyName: '别的公司', isLan: true },
-  ]);
+    { url: 'https://wan2.example.com', ok: true, companyName: '我的公司', isLan: false, serverId: 'dep_match_1' },
+    { url: 'http://192.168.1.20:8686', ok: true, companyName: '我的公司', isLan: true, serverId: 'dep_match_1' },
+    { url: 'http://192.168.1.30:8686', ok: true, companyName: '我的公司', isLan: true, serverId: 'dep_other_2' },
+  ], 'dep_match_1');
   assert.equal(pickLan?.url, 'http://192.168.1.20:8686');
 
-  // Anti-cross-company guard blocks switching when companyName mismatches or current companyName is empty
+  // Strict identity guard blocks switching when deploymentId/serverId is missing, legacy, or mismatched
   assert.equal(pickAutoSwitchCandidate('https://wan.example.com', '我的公司', [
-    { url: 'http://192.168.1.30:8686', ok: true, companyName: '别的公司', isLan: true }
-  ]), null);
-  assert.equal(pickAutoSwitchCandidate('https://wan.example.com', '', [
     { url: 'http://192.168.1.20:8686', ok: true, companyName: '我的公司', isLan: true }
   ]), null);
+  assert.equal(pickAutoSwitchCandidate('https://wan.example.com', '我的公司', [
+    { url: 'http://192.168.1.30:8686', ok: true, companyName: '我的公司', isLan: true, serverId: 'dep_other_2' }
+  ], 'dep_match_1'), null);
+  assert.equal(pickAutoSwitchCandidate('https://wan.example.com', '', [
+    { url: 'http://192.168.1.20:8686', ok: true, companyName: '我的公司', isLan: true, serverId: 'dep_match_1' }
+  ], ''), null);
 
   // Static isolation audit across all 4 native client trees
   const classic = fs.readFileSync(new URL('../android/src/com/xerp/client/MainActivity.java', import.meta.url), 'utf8');
