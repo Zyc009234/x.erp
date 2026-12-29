@@ -6826,15 +6826,45 @@ function importProducts(ctx, opts = {}) {
     };
     const defaultResolved = bodyWhRaw ? resolveImportWh(bodyWhRaw, 0, true) : { whId: DEFAULT_WH, wh: whById.get(DEFAULT_WH) || null, explicit: false };
     if (!dryRun && defaultResolved.error) fail(defaultResolved.error, defaultResolved.status || 400);
+    const catMatcher = buildCategoryImportMatcher(getMeta('settings', {}).categories || [], list('products').map(p => p.category));
+    const strictCategoryMatch = ctx.body.strictCategoryMatch === true;
+    const categoryResolutions = (ctx.body.categoryResolutions && typeof ctx.body.categoryResolutions === 'object' && !Array.isArray(ctx.body.categoryResolutions)) ? ctx.body.categoryResolutions : {};
+    const categoriesToCreate = new Set();
+    const catGroupMap = new Map();
     const bySku = new Map(list('products').map(p => [p.sku, p])), seen = new Set(), errors = [], previewRows = [];
     const codeOwner = new Map(list('products').flatMap(p => codesOf(p).filter(c => c !== p.sku).map(c => [c, p.sku])));
     let created = 0, updated = 0, skipped = 0, costOverridden = 0, firstErrStatus = 400;
     rows.forEach((raw, i) => {
       const line = Number.isInteger(raw._row) ? raw._row : i + 2, sku = str(raw.sku, 64), name = str(raw.name, 200);
+      const rawCat = raw.category !== undefined && raw.category !== null ? String(raw.category).trim() : '';
+      let catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: rawCat ? 'unmatched' : 'empty_new', catStatusLabel: rawCat ? '未匹配待处理' : '未分类', catCandidates: [], catReason: '', catBlocking: false };
       const rowErrs = [], rowNotes = [];
       let rowStatus = '错误', rowWhName = '', rowWhId = '', rowWhShared = false;
       const err = m => { rowErrs.push(m); errors.push(`第 ${line} 行：${m}`); };
+      const recordCatGroup = () => {
+        if (!dryRun || !rawCat) return;
+        let g = catGroupMap.get(rawCat);
+        if (!g) {
+          g = {
+            rawCategory: rawCat,
+            count: 0,
+            rowNos: [],
+            status: catInfo.catStatus,
+            statusLabel: catInfo.catStatusLabel,
+            matchedCategory: catInfo.matchedCategory,
+            candidates: [...(catInfo.catCandidates || [])],
+            reason: catInfo.catReason || '',
+            blocking: !!catInfo.catBlocking,
+            resolution: Object.prototype.hasOwnProperty.call(categoryResolutions, rawCat) ? categoryResolutions[rawCat] : null,
+          };
+          catGroupMap.set(rawCat, g);
+        }
+        g.count++;
+        if (g.rowNos.length < 20) g.rowNos.push(line);
+        if (catInfo.catBlocking) g.blocking = true;
+      };
       const finishPreview = () => {
+        recordCatGroup();
         if (dryRun) {
           const visWh = rowWhId && isWhVisible(rowWhId);
           previewRows.push({
@@ -6843,6 +6873,13 @@ function importProducts(ctx, opts = {}) {
             whId: visWh ? rowWhId : '',
             whName: visWh ? (rowWhName || '主仓') : (rowErrs.length ? '' : '主仓'),
             whShared: visWh ? rowWhShared : false,
+            rawCategory: catInfo.rawCategory,
+            matchedCategory: catInfo.matchedCategory,
+            catStatus: catInfo.catStatus,
+            catStatusLabel: catInfo.catStatusLabel,
+            catCandidates: catInfo.catCandidates,
+            catReason: catInfo.catReason,
+            catBlocking: !!catInfo.catBlocking,
             errors: rowErrs, notes: rowNotes,
           });
         }
@@ -6870,9 +6907,70 @@ function importProducts(ctx, opts = {}) {
       }
       if ([cost, supplierPrice, price, stock, safety, weight, volume].includes(null)) return finishPreview();
       const fields = {};
-      for (const k of ['name', 'spec', 'color', 'brand', 'udiDi', 'category', 'unit', 'buyUnit', 'saleUnit', 'remark']) if (raw[k] !== undefined && raw[k] !== null && String(raw[k]).trim() !== '') fields[k] = str(raw[k], k === 'remark' ? 500 : 200);
-      if (fields.category !== undefined) { try { fields.category = categoryName(fields.category, true); } catch (e) { err(e.message); return finishPreview(); } }
+      for (const k of ['name', 'spec', 'color', 'brand', 'udiDi', 'unit', 'buyUnit', 'saleUnit', 'remark']) if (raw[k] !== undefined && raw[k] !== null && String(raw[k]).trim() !== '') fields[k] = str(raw[k], k === 'remark' ? 500 : 200);
       const old = bySku.get(sku);
+      const catRes = rawCat && Object.prototype.hasOwnProperty.call(categoryResolutions, rawCat) ? categoryResolutions[rawCat] : null;
+      if (rawCat && catRes && typeof catRes === 'object') {
+        const act = String(catRes.action || '').trim();
+        if (act === 'map') {
+          let target = '';
+          try { target = categoryName(str(catRes.target, 200), true); } catch (e) { catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: e.message, catBlocking: true }; err(e.message); return finishPreview(); }
+          if (!target || !catMatcher.exactSet.has(target)) {
+            const msg = `指定的目标分类「${target || ''}」不存在于当前分类树中`;
+            catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: msg, catBlocking: true };
+            err(msg); return finishPreview();
+          }
+          fields.category = target;
+          catInfo = { rawCategory: rawCat, matchedCategory: target, catStatus: 'resolved_map', catStatusLabel: '已人工指定', catCandidates: [], catReason: '', catBlocking: false };
+        } else if (act === 'create') {
+          let target = '';
+          try { target = categoryName(str(catRes.target || rawCat, 200), true); } catch (e) { catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: e.message, catBlocking: true }; err(e.message); return finishPreview(); }
+          if (!target) {
+            const msg = '新建分类名称不能为空';
+            catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: msg, catBlocking: true };
+            err(msg); return finishPreview();
+          }
+          fields.category = target;
+          categoriesToCreate.add(target);
+          catInfo = { rawCategory: rawCat, matchedCategory: target, catStatus: 'resolved_create', catStatusLabel: '将新建分类', catCandidates: [], catReason: '', catBlocking: false };
+        } else if (act === 'uncategorized') {
+          fields.category = '';
+          catInfo = { rawCategory: rawCat, matchedCategory: '未分类', catStatus: 'resolved_uncategorized', catStatusLabel: '设为未分类', catCandidates: [], catReason: '', catBlocking: false };
+        } else if (act === 'keep') {
+          catInfo = { rawCategory: rawCat, matchedCategory: old ? (old.category || '未分类') : '未分类', catStatus: 'resolved_keep', catStatusLabel: old ? '保留原分类' : '设为未分类', catCandidates: [], catReason: '', catBlocking: false };
+        } else {
+          const msg = `分类处理动作「${act}」无效`;
+          catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: msg, catBlocking: true };
+          err(msg); return finishPreview();
+        }
+      } else {
+        const cm = matchImportCategory(rawCat, catMatcher, { isUpdate: !!old, existingCategory: old?.category || '', strictUnmatched: strictCategoryMatch });
+        if (cm.error) {
+          catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: cm.error, catBlocking: true };
+          err(cm.error); return finishPreview();
+        }
+        catInfo = {
+          rawCategory: rawCat,
+          matchedCategory: cm.status === 'empty_new' ? '未分类' : (cm.status === 'empty_keep' ? (old?.category || '未分类') : cm.matchedPath),
+          catStatus: cm.status,
+          catStatusLabel: cm.statusLabel,
+          catCandidates: cm.candidates || [],
+          catReason: cm.reason || '',
+          catBlocking: !!cm.blocking,
+        };
+        if (cm.blocking) {
+          err(cm.reason || `分类「${rawCat}」需人工确认`);
+        } else if (cm.status === 'empty_keep') {
+          // preserve existing category on update
+        } else if (cm.status === 'empty_new') {
+          fields.category = '';
+        } else if (cm.matchedPath) {
+          try { fields.category = categoryName(cm.matchedPath, true); } catch (e) { catInfo.catStatus = 'error'; catInfo.catStatusLabel = '分类错误'; catInfo.catReason = e.message; catInfo.catBlocking = true; err(e.message); return finishPreview(); }
+          if (cm.status !== 'exact' && cm.status !== 'unmatched' && cm.matchedPath !== rawCat) {
+            rowNotes.push(`分类已自动匹配：${rawCat} → ${fields.category}`);
+          }
+        }
+      }
       if (old && fields.unit && fields.unit !== old.unit && productBaseUnitUsed(old)) { err('基本单位已经使用过，不能修改'); return finishPreview(); }
       if (raw.barcode !== undefined && raw.barcode !== null && String(raw.barcode).trim() !== '') {
         if (unsafeCols.includes('barcode')) { err(`条码「${str(raw.barcode, 64)}」已发生数字精度丢失（Excel 数字超过 15 位有效数字），请在 Excel 将该列设为文本格式后重新填写`); return finishPreview(); }
@@ -6984,6 +7082,12 @@ function importProducts(ctx, opts = {}) {
     if (dryRun) {
       const rowErrCount = previewRows.filter(x => x.status === '错误').length;
       const hasDefWhErr = !!defaultResolved.error;
+      const categoryGroups = [...catGroupMap.values()].sort((a, b) => (b.blocking ? 1 : 0) - (a.blocking ? 1 : 0) || b.count - a.count || String(a.rawCategory).localeCompare(String(b.rawCategory), 'zh-CN'));
+      const catAutoMatched = categoryGroups.filter(g => ['exact', 'matched_leaf', 'matched_code', 'matched_name', 'resolved_map', 'resolved_create', 'resolved_uncategorized', 'resolved_keep'].includes(g.status)).length;
+      const catNeedAction = categoryGroups.filter(g => g.blocking).length;
+      const catConflict = categoryGroups.filter(g => g.status === 'conflict').length;
+      const catAmbiguous = categoryGroups.filter(g => g.status === 'ambiguous').length;
+      const catUnmatched = categoryGroups.filter(g => g.status === 'unmatched').length;
       return {
         defaultWhError: defaultResolved.error || '',
         defaultWhStatus: hasDefWhErr ? (defaultResolved.status || 400) : 0,
@@ -6992,6 +7096,8 @@ function importProducts(ctx, opts = {}) {
           : `${defaultResolved.wh.name}${defaultResolved.wh.shared ? '（共享仓）' : ''}`,
         canConfirm: !hasDefWhErr && rowErrCount === 0,
         rows: previewRows,
+        categoryGroups,
+        existingCategories: catMatcher.sortedPaths,
         summary: {
           total: previewRows.length,
           created: previewRows.filter(x => x.status === '新增').length,
@@ -7000,13 +7106,28 @@ function importProducts(ctx, opts = {}) {
           rowError: rowErrCount,
           defaultWhError: hasDefWhErr ? 1 : 0,
           error: rowErrCount > 0 ? rowErrCount : (hasDefWhErr ? 1 : 0),
+          catAutoMatched,
+          catNeedAction,
+          catConflict,
+          catAmbiguous,
+          catUnmatched,
         },
       };
     }
     if (errors.length) fail('导入失败，数据未做任何改动：\n' + errors.slice(0, 20).join('\n') + (errors.length > 20 ? `\n……共 ${errors.length} 处错误` : ''), firstErrStatus);
+    let createdCatsCount = 0;
+    if (categoriesToCreate.size > 0) {
+      const s = getMeta('settings', {});
+      const prevCats = Array.isArray(s.categories) ? s.categories : [];
+      const mergedCats = categoryPaths([...prevCats, ...categoriesToCreate], new Set(prevCats));
+      if (mergedCats.length > 1000) fail(`导入后分类总数将达 ${mergedCats.length} 个，超出上限 1000 个（含父级）`);
+      createdCatsCount = mergedCats.length - prevCats.length;
+      s.categories = mergedCats;
+      setMeta('settings', s);
+    }
     if (costOverridden > 0) audit(ctx, '导入强制覆盖成本价', `${costOverridden} 个有库存商品成本价被管理员强制覆盖`);
-    audit(ctx, '导入商品', `新增 ${created}，更新 ${updated}，跳过 ${skipped}${costOverridden ? `（覆盖成本 ${costOverridden}）` : ''}`);
-    return { created, updated, skipped, costOverridden };
+    audit(ctx, '导入商品', `新增 ${created}，更新 ${updated}，跳过 ${skipped}${costOverridden ? `（覆盖成本 ${costOverridden}）` : ''}${createdCatsCount ? `（新建分类 ${createdCatsCount}）` : ''}`);
+    return { created, updated, skipped, costOverridden, createdCategories: createdCatsCount };
   };
   return dryRun ? execute() : tx(execute);
 }
@@ -14785,6 +14906,296 @@ function serverCategoryMatch(cat, filterVal, ctxOrList = [], productCats) {
 function resolveServerTopCat(cat, allCatPaths = [], productCats) {
   return resolveServerCategory(cat, allCatPaths, productCats).topCat;
 }
+
+/* ---------- 分类导入自动匹配与历史重新匹配（通用、严格防误归） ---------- */
+function splitCatCodeAndName(seg) {
+  const s = String(seg || '').trim();
+  if (!s) return { code: '', name: '' };
+  if (/^\d{2,16}$/.test(s)) return { code: s, name: '' };
+  let m = /^(\d{2,16}|[A-Za-z]{1,4}\d{2,12})\s*[-_—–·.．、\s]\s*(.+)$/.exec(s);
+  if (m && m[2].trim()) return { code: m[1].toUpperCase(), name: m[2].trim() };
+  m = /^(\d{4,16})([\u4e00-\u9fa5].+)$/.exec(s);
+  if (m && m[2].trim()) return { code: m[1], name: m[2].trim() };
+  return { code: '', name: s };
+}
+function normCatToken(s) {
+  return String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+function buildCategoryImportMatcher(configuredCats = [], productCats = [], opts = {}) {
+  const preferDeeper = !!opts.preferDeeper;
+  const exactSet = new Set();
+  const configuredSet = new Set();
+  const addAncestors = p => {
+    const n = normalizeSlashCatServer(p);
+    if (!n.valid) return false;
+    for (let i = 1; i <= n.parts.length; i++) exactSet.add(n.parts.slice(0, i).join('/'));
+    return n.canonical;
+  };
+  for (const v of (Array.isArray(configuredCats) ? configuredCats : [])) {
+    if (!v || typeof v !== 'string') continue;
+    const c = addAncestors(v);
+    if (c) configuredSet.add(c);
+  }
+  for (const v of (Array.isArray(productCats) ? productCats : [])) {
+    if (!v || typeof v !== 'string') continue;
+    const n = normalizeSlashCatServer(v);
+    if (n.valid && n.parts.length >= 2) {
+      for (let i = 1; i <= n.parts.length; i++) exactSet.add(n.parts.slice(0, i).join('/'));
+    }
+  }
+  const exactLowerMap = new Map();
+  const leafExactMap = new Map();
+  const codeMap = new Map();
+  const nameMap = new Map();
+  const metaByPath = new Map();
+  const push = (m, k, val) => {
+    if (!k) return;
+    let arr = m.get(k);
+    if (!arr) { arr = []; m.set(k, arr); }
+    if (!arr.includes(val)) arr.push(val);
+  };
+  const sortedPaths = [...exactSet].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
+  for (const p of sortedPaths) {
+    const parts = p.split('/');
+    const leaf = parts[parts.length - 1];
+    const { code, name } = splitCatCodeAndName(leaf);
+    const normName = normCatToken(name);
+    metaByPath.set(p, { path: p, leaf, code, name, normName, depth: parts.length });
+    const pk = parts.map(normCatToken).join('/');
+    if (!exactLowerMap.has(pk)) exactLowerMap.set(pk, p);
+    if (preferDeeper && parts.length < 2) continue;
+    push(leafExactMap, normCatToken(leaf), p);
+    if (code) push(codeMap, code, p);
+    if (normName) push(nameMap, normName, p);
+  }
+  return { exactSet, configuredSet, exactLowerMap, leafExactMap, codeMap, nameMap, metaByPath, sortedPaths };
+}
+function matchImportCategory(rawCat, matcher, opts = {}) {
+  const { isUpdate = false, existingCategory = '', strictUnmatched = false, forRematch = false } = opts;
+  const rawStr = rawCat == null ? '' : String(rawCat);
+  const rawTrim = rawStr.trim();
+  if (!rawTrim) {
+    return {
+      raw: '', status: isUpdate ? 'empty_keep' : 'empty_new',
+      statusLabel: isUpdate ? '保留原分类' : '未分类',
+      matchedPath: isUpdate ? (existingCategory || '') : '',
+      candidates: [], reason: '', auto: true, blocking: false,
+    };
+  }
+  if (rawTrim.includes('/')) {
+    let normPath = '';
+    try { normPath = categoryName(rawTrim, true); } catch (e) { return { raw: rawTrim, error: e.message }; }
+    const normKey = normPath.split('/').map(normCatToken).join('/');
+    const hit = matcher.exactLowerMap.get(normKey);
+    if (hit) {
+      return { raw: rawTrim, status: 'exact', statusLabel: '完整路径', matchedPath: hit, candidates: [], reason: '', auto: true, blocking: false };
+    }
+    if (strictUnmatched) {
+      return { raw: rawTrim, status: 'unmatched', statusLabel: '未匹配待处理', matchedPath: '', candidates: [], reason: `分类路径「${normPath}」在现有分类树中不存在，请选择已有分类或明确新建`, auto: false, blocking: true };
+    }
+    return { raw: rawTrim, status: 'unmatched', statusLabel: '未匹配(将按原路径写入)', matchedPath: normPath, candidates: [], reason: '', auto: false, blocking: false };
+  }
+  if (/[／\\>＞]/.test(rawTrim)) {
+    const legacyNorm = rawTrim.split(/[／\\>＞]/).map(x => x.trim()).filter(Boolean);
+    if (legacyNorm.length >= 2 && legacyNorm.length <= 3) {
+      const legacyKey = legacyNorm.map(normCatToken).join('/');
+      const legacyHit = matcher.exactLowerMap.get(legacyKey);
+      if (legacyHit) {
+        return { raw: rawTrim, status: 'exact', statusLabel: '完整路径', matchedPath: legacyHit, candidates: [], reason: '', auto: true, blocking: false };
+      }
+    }
+  }
+  // Exact single-level match (skip self-match when rematching orphan top-level categories into deeper tree)
+  const selfExact = matcher.exactLowerMap.get(normCatToken(rawTrim));
+  if (selfExact && !forRematch) {
+    return { raw: rawTrim, status: 'exact', statusLabel: '完整路径', matchedPath: selfExact, candidates: [], reason: '', auto: true, blocking: false };
+  }
+  const notSelf = arr => forRematch ? arr.filter(p => p !== rawTrim) : arr;
+  const leafKey = normCatToken(rawTrim);
+  const { code, name } = splitCatCodeAndName(rawTrim);
+  const normName = normCatToken(name);
+  const leafHits = notSelf(matcher.leafExactMap.get(leafKey) || []);
+  const codeHits = code ? notSelf(matcher.codeMap.get(code) || []) : [];
+  const nameHits = normName ? notSelf(matcher.nameMap.get(normName) || []) : [];
+
+  // Priority 2: unique exact leaf match
+  if (leafHits.length === 1) {
+    return { raw: rawTrim, status: 'matched_leaf', statusLabel: '自动匹配(末级)', matchedPath: leafHits[0], candidates: leafHits, reason: '', auto: true, blocking: false };
+  }
+  if (leafHits.length > 1) {
+    return { raw: rawTrim, status: 'ambiguous', statusLabel: '多候选待选', matchedPath: '', candidates: leafHits, reason: `存在 ${leafHits.length} 个同名末级分类，请人工选择`, auto: false, blocking: true };
+  }
+
+  // Priority 3: strict code vs name conflict guard
+  if (code && normName) {
+    const both = codeHits.filter(p => nameHits.includes(p));
+    const codeNameMismatch = codeHits.length > 0 && codeHits.every(p => {
+      const m = matcher.metaByPath.get(p);
+      return m && m.normName && m.normName !== normName;
+    });
+    const disjointHits = codeHits.length > 0 && nameHits.length > 0 && both.length === 0;
+    const nameHasOtherCode = codeHits.length === 0 && nameHits.some(p => {
+      const m = matcher.metaByPath.get(p);
+      return m && m.code && m.code !== code;
+    });
+    if (codeNameMismatch || disjointHits || nameHasOtherCode) {
+      const cands = [...new Set([...codeHits, ...nameHits])];
+      return {
+        raw: rawTrim, status: 'conflict', statusLabel: '编码名称冲突',
+        matchedPath: '', candidates: cands,
+        reason: `编码「${code}」与名称「${name}」在现有分类树中存在冲突，禁止自动归类，请人工选择`,
+        auto: false, blocking: true,
+      };
+    }
+    if (both.length === 1) {
+      return { raw: rawTrim, status: 'matched_code', statusLabel: '自动匹配(编码+名称)', matchedPath: both[0], candidates: both, reason: '', auto: true, blocking: false };
+    }
+    if (both.length > 1) {
+      return { raw: rawTrim, status: 'ambiguous', statusLabel: '多候选待选', matchedPath: '', candidates: both, reason: `编码与名称匹配到 ${both.length} 个候选分类，请人工选择`, auto: false, blocking: true };
+    }
+  }
+
+  // Priority 4: unique code match
+  if (codeHits.length === 1) {
+    return { raw: rawTrim, status: 'matched_code', statusLabel: '自动匹配(唯一编码)', matchedPath: codeHits[0], candidates: codeHits, reason: '', auto: true, blocking: false };
+  }
+  if (codeHits.length > 1) {
+    return { raw: rawTrim, status: 'ambiguous', statusLabel: '多候选待选', matchedPath: '', candidates: codeHits, reason: `编码「${code}」匹配到 ${codeHits.length} 个候选分类，请人工选择`, auto: false, blocking: true };
+  }
+
+  // Priority 5: unique stripped-code name match
+  if (nameHits.length === 1) {
+    return { raw: rawTrim, status: 'matched_name', statusLabel: '自动匹配(去编码名称)', matchedPath: nameHits[0], candidates: nameHits, reason: '', auto: true, blocking: false };
+  }
+  if (nameHits.length > 1) {
+    return { raw: rawTrim, status: 'ambiguous', statusLabel: '多候选待选', matchedPath: '', candidates: nameHits, reason: `名称「${name}」匹配到 ${nameHits.length} 个候选分类，请人工选择`, auto: false, blocking: true };
+  }
+
+  // Priority 6: unmatched
+  if (selfExact && forRematch) {
+    return { raw: rawTrim, status: 'exact', statusLabel: '已归位', matchedPath: selfExact, candidates: [], reason: '', auto: true, blocking: false };
+  }
+  return {
+    raw: rawTrim, status: 'unmatched', statusLabel: '未匹配待处理',
+    matchedPath: strictUnmatched ? '' : rawTrim,
+    candidates: [],
+    reason: `现有分类树中未找到「${rawTrim}」的匹配项，请选择已有分类或明确新建`,
+    auto: false, blocking: !!strictUnmatched,
+  };
+}
+function rematchProductCategories(ctx) {
+  const b = ctx.body || {};
+  const dryRun = b.dryRun !== false && b.dryRun !== 'false';
+  const s = getMeta('settings', {});
+  const products = list('products');
+  const matcher = buildCategoryImportMatcher(s.categories || [], [], { preferDeeper: true });
+  const configuredSet = matcher.exactSet;
+
+  if (dryRun) {
+    const byCat = new Map();
+    for (const p of products) {
+      const c = p && p.category != null ? String(p.category).trim() : '';
+      if (!c) continue;
+      let arr = byCat.get(c);
+      if (!arr) { arr = []; byCat.set(c, arr); }
+      arr.push(p);
+    }
+    const groups = [];
+    for (const [rawCat, prods] of byCat.entries()) {
+      const norm = normalizeSlashCatServer(rawCat);
+      if (norm.valid && norm.parts.length >= 2 && configuredSet.has(norm.canonical)) continue;
+      const m = matchImportCategory(rawCat, matcher, { forRematch: true, strictUnmatched: true });
+      if (m.error) {
+        groups.push({
+          rawCategory: rawCat, productCount: prods.length,
+          sampleSkus: prods.slice(0, 5).map(p => p.sku),
+          sampleNames: prods.slice(0, 3).map(p => p.name),
+          status: 'error', statusLabel: '路径异常', suggestedPath: '', candidates: [], reason: m.error, canAutoApply: false,
+        });
+        continue;
+      }
+      if (m.status === 'exact' && configuredSet.has(m.matchedPath)) continue;
+      if (m.status === 'unmatched' && configuredSet.has(rawCat) && !rawCat.includes('/')) continue;
+      groups.push({
+        rawCategory: rawCat, productCount: prods.length,
+        sampleSkus: prods.slice(0, 5).map(p => p.sku),
+        sampleNames: prods.slice(0, 3).map(p => p.name),
+        status: m.status, statusLabel: m.statusLabel,
+        suggestedPath: m.auto ? m.matchedPath : '',
+        candidates: m.candidates || [],
+        reason: m.reason || '',
+        canAutoApply: !!(m.auto && m.matchedPath && m.matchedPath !== rawCat),
+      });
+    }
+    groups.sort((a, b2) => (b2.canAutoApply ? 1 : 0) - (a.canAutoApply ? 1 : 0) || b2.productCount - a.productCount || a.rawCategory.localeCompare(b2.rawCategory, 'zh-CN'));
+    const affectedProducts = groups.reduce((acc, g) => acc + g.productCount, 0);
+    return {
+      dryRun: true,
+      totalProducts: products.length,
+      groupCount: groups.length,
+      affectedProducts,
+      autoCount: groups.filter(g => g.canAutoApply).length,
+      needManualCount: groups.filter(g => !g.canAutoApply).length,
+      conflictCount: groups.filter(g => g.status === 'conflict').length,
+      ambiguousCount: groups.filter(g => g.status === 'ambiguous').length,
+      unmatchedCount: groups.filter(g => g.status === 'unmatched').length,
+      groups,
+      existingCategories: matcher.sortedPaths,
+    };
+  }
+
+  const selections = Array.isArray(b.selections) ? b.selections : fail('请提供要归位的分类映射清单');
+  if (!selections.length) fail('请至少勾选一项要归位的分类');
+  const validated = [];
+  const toCreate = new Set();
+  for (const sel of selections) {
+    if (!sel || typeof sel !== 'object') fail('归位参数格式不正确');
+    const rawCat = String(sel.rawCategory ?? '').trim();
+    const action = String(sel.action || 'map').trim();
+    if (!rawCat) fail('原分类名称不能为空');
+    if (action === 'map') {
+      const target = categoryName(str(sel.target, 200), true);
+      if (!target || !configuredSet.has(target)) fail(`目标分类「${target || ''}」不存在于当前分类树中`, 400);
+      validated.push({ rawCategory: rawCat, action: 'map', target });
+    } else if (action === 'create') {
+      const target = categoryName(str(sel.target || rawCat, 200), true);
+      if (!target) fail('新建分类名称不能为空', 400);
+      toCreate.add(target);
+      validated.push({ rawCategory: rawCat, action: 'create', target });
+    } else {
+      fail(`不支持的归位动作：${action}`, 400);
+    }
+  }
+  const mapByRaw = new Map(validated.map(v => [v.rawCategory, v.target]));
+  let updatedProducts = 0;
+  let updatedGroups = 0;
+  let createdCategories = 0;
+  tx(() => {
+    if (toCreate.size > 0) {
+      const prevCats = Array.isArray(s.categories) ? s.categories : [];
+      const mergedCats = categoryPaths([...prevCats, ...toCreate], new Set(prevCats));
+      if (mergedCats.length > 1000) fail(`归位后分类总数将达 ${mergedCats.length} 个，超出上限 1000 个（含父级）`);
+      createdCategories = mergedCats.length - prevCats.length;
+      s.categories = mergedCats;
+      setMeta('settings', s);
+    }
+    const touchedGroups = new Set();
+    for (const p of products) {
+      const pc = p && p.category != null ? String(p.category).trim() : '';
+      if (pc && mapByRaw.has(pc)) {
+        const nextCat = mapByRaw.get(pc);
+        if (p.category !== nextCat) {
+          put('products', { ...p, category: nextCat });
+          updatedProducts++;
+        }
+        touchedGroups.add(pc);
+      }
+    }
+    updatedGroups = touchedGroups.size;
+  });
+  audit(ctx, '商品历史分类重新匹配', `归位 ${updatedGroups} 组分类，更新 ${updatedProducts} 个商品${createdCategories ? `，新建分类 ${createdCategories} 个` : ''}（仅改分类归属，未动库存/成本/单据）`);
+  return { ok: true, dryRun: false, updatedGroups, updatedProducts, createdCategories };
+}
 function rehomeCategoriesByPrefix(ctx) {
   const b = ctx.body || {};
   const dryRun = !!b.dryRun;
@@ -15084,6 +15495,7 @@ route('POST', '/api/categories/seed-33', seedStandardCategories, { perm: 'prod.e
 route('POST', '/api/categories/migrate-legacy', migrateLegacyCategories, { perm: 'prod.edit' });
 route('POST', '/api/categories/import', importCategories, { perm: 'prod.edit' });
 route('POST', '/api/categories/rehome-by-prefix', rehomeCategoriesByPrefix, { perm: 'prod.edit' });
+route('POST', '/api/categories/rematch-products', rematchProductCategories, { perm: 'prod.edit' });
 route('POST', '/api/categories/batch-delete', batchDeleteCategories, { perm: 'prod.edit' });
 route('PUT', '/api/departments', ctx => namedList(ctx, { key: 'departments', col: 'employees', field: 'dept', label: '部门', unit: '名员工', empty: '未分配部门' }), { perm: 'hr' });
 
