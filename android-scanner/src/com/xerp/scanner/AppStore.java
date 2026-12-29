@@ -268,7 +268,6 @@ public final class AppStore {
         }
         return wanMatch;
     }
-    }
 
     public List<String> getRecentServers() {
         List<String> out = new ArrayList<>();
