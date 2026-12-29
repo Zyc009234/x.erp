@@ -16386,20 +16386,38 @@ function planLineArrivedQty(requestId, requestLineId) {
   }
   return Math.max(0, round4(net));
 }
+function resolvePrHeaderStoreId(pr) {
+  if (!pr) return '';
+  const du = pr.demandUnitId ? get('demandUnits', pr.demandUnitId) : null;
+  return pr.salesSource?.wh || du?.storeId || pr.storeId || pr.wh || '';
+}
+function resolvePrLineStoreId(pr, it) {
+  if (!pr) return '';
+  const lDu = it?.demandUnitId ? get('demandUnits', it.demandUnitId) : null;
+  if (lDu && lDu.storeId) return lDu.storeId;
+  return resolvePrHeaderStoreId(pr);
+}
 function prAllowedInScope(pr, scope) {
   if (!scope) return true;
-  const du = pr.demandUnitId ? get('demandUnits', pr.demandUnitId) : null;
-  const stId = pr.wh || pr.salesSource?.wh || du?.storeId || '';
-  return !stId || scope.has(stId);
+  const stId = resolvePrHeaderStoreId(pr);
+  if (stId) {
+    if (!scope.has(stId)) return false;
+  } else {
+    const itemStores = (pr.items || []).map(it => it?.demandUnitId ? (get('demandUnits', it.demandUnitId)?.storeId || '') : '').filter(Boolean);
+    if (!itemStores.length) return false;
+    if (itemStores.some(s => !scope.has(s))) return false;
+  }
+  for (const it of (pr.items || [])) {
+    const lDu = it?.demandUnitId ? get('demandUnits', it.demandUnitId) : null;
+    if (lDu?.storeId && !scope.has(lDu.storeId)) return false;
+  }
+  return true;
 }
 function prLineAllowedInScope(pr, it, scope) {
   if (!scope) return true;
   if (!prAllowedInScope(pr, scope)) return false;
-  const lDuId = it?.demandUnitId || '';
-  if (lDuId) {
-    const lDu = get('demandUnits', lDuId);
-    if (lDu?.storeId && !scope.has(lDu.storeId)) return false;
-  }
+  const lineStId = resolvePrLineStoreId(pr, it);
+  if (!lineStId || !scope.has(lineStId)) return false;
   return true;
 }
 function demandUnitNameMatches(duId, fallbackName, text) {
@@ -17479,10 +17497,11 @@ route('GET', '/api/reports/purchase-plan-board', ctx => {
   for (const pr of list('purchaseRequests')) {
     if (pr.status !== '批准') continue;
     if (!prAllowedInScope(pr, scope)) continue;
-    if (wh && pr.wh && pr.wh !== wh) continue;
     const hDu = pr.demandUnitId ? get('demandUnits', pr.demandUnitId) : null;
     const hDuName = hDu ? hDu.name : (pr.demandUnitName || pr.dept || '未指定单位');
     for (const it of (pr.items || [])) {
+      const lineWh = resolvePrLineStoreId(pr, it);
+      if (wh && lineWh !== wh) continue;
       const pm = it.planMonth || pr.planMonth || String(pr.date || '').slice(0, 7);
       if (year && !pm.startsWith(year + '-')) continue;
       if (month && pm !== month) continue;
@@ -17498,11 +17517,14 @@ route('GET', '/api/reports/purchase-plan-board', ctx => {
       const origQty = round4(+(it.origQty ?? it.qty) || 0);
       const allocatedQty = round4(allPoLinks.filter(l => {
         const po = get('purchases', l.purchaseId);
-        return l.requestId === pr.id && l.requestLineId === it.lineId && po && po.status !== '已作废';
+        if (!po || po.status === '已作废') return false;
+        if (wh && (po.storeId || po.wh) && (po.storeId || po.wh) !== wh) return false;
+        return l.requestId === pr.id && l.requestLineId === it.lineId;
       }).reduce((s, l) => s + (+l.qty || 0), 0));
 
       const rLinks = allReceiptLinks.filter(l => {
         if (l.requestId !== pr.id || l.requestLineId !== it.lineId) return false;
+        if (wh && (l.wh || l.storeId) && (l.wh || l.storeId) !== wh) return false;
         if (scope) {
           if ((l.storeId || l.wh) && !scope.has(l.storeId || l.wh)) return false;
           const sd = l.stockDocId ? get('stockDocs', l.stockDocId) : null;

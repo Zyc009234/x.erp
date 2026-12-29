@@ -13834,10 +13834,10 @@ async function purchasePlanBoardModal(){
       </div>${unitHint}`;
       const mTbl=byMonth.length?`<h4 style="margin:0 0 6px">逐月计划执行与到货矩阵</h4><div class="table-wrap"><table class="tbl compact"><thead><tr><th>计划月份</th><th class="num">计划项</th><th class="num">全到/部分/未到</th><th class="num">执行率</th><th class="num">到货率</th><th class="num">计划完成率</th><th class="num">种类率</th>${co?'<th class="num">计划/实收金额</th>':''}${allRecMonths.map(m=>`<th class="num">${esc(m)}到货</th>`).join('')}</tr></thead><tbody>${byMonth.map(r=>`<tr><td><b>${esc(r.key)}</b></td><td class="num">${r.totalLines}</td><td class="num">${r.fullArrivedLines} / ${r.partialArrivedLines} / ${r.unarrivedLines}</td><td class="num">${pct(r.executionRate)}</td><td class="num">${poPct(r)}</td><td class="num"><b>${pct(r.planCompletionRate)}</b></td><td class="num">${pct(r.kindCompletionRate)}</td>${co?`<td class="num">${money(r.totalPlanAmount||0)}<div class="sub-t">${money(r.totalActualAmount||0)}</div></td>`:''}${allRecMonths.map(m=>`<td class="num">${r.arrivalMatrix?.[m]?num(r.arrivalMatrix[m]):'-'}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:'<p class="sub-t">当前筛选条件下暂无已批准采购计划</p>';
       const qDuTbl=(byQuarter.length||byDemandUnit.length)?`<div class="grid g2" style="gap:12px;margin-top:12px">
-        <div><h4 style="margin:0 0 6px">季度汇总</h4><div class="table-wrap"><table class="tbl compact"><thead><tr><th>季度</th><th class="num">项数</th><th class="num">执行率</th><th class="num">完成率</th><th class="num">种类率</th></tr></thead><tbody>${byQuarter.map(r=>`<tr><td><b>${esc(r.key)}</b></td><td class="num">${r.totalLines}</td><td class="num">${pct(r.executionRate)}</td><td class="num">${pct(r.planCompletionRate)}</td><td class="num">${pct(r.kindCompletionRate)}</td></tr>`).join('')}</tbody></table></div></div>
-        <div><h4 style="margin:0 0 6px">按需求单位汇总</h4><div class="table-wrap"><table class="tbl compact"><thead><tr><th>需求单位</th><th class="num">项数</th><th class="num">执行率</th><th class="num">完成率</th><th class="num">种类率</th></tr></thead><tbody>${byDemandUnit.map(r=>`<tr><td><b>${esc(r.key)}</b></td><td class="num">${r.totalLines}</td><td class="num">${pct(r.executionRate)}</td><td class="num">${pct(r.planCompletionRate)}</td><td class="num">${pct(r.kindCompletionRate)}</td></tr>`).join('')}</tbody></table></div></div>
+        <div><h4 style="margin:0 0 6px">季度汇总</h4><div class="table-wrap"><table class="tbl compact"><thead><tr><th>季度</th><th class="num">项数</th><th class="num">执行率</th><th class="num">到货率</th><th class="num">完成率</th><th class="num">种类率</th></tr></thead><tbody>${byQuarter.map(r=>`<tr><td><b>${esc(r.key)}</b></td><td class="num">${r.totalLines}</td><td class="num">${pct(r.executionRate)}</td><td class="num">${poPct(r)}</td><td class="num">${pct(r.planCompletionRate)}</td><td class="num">${pct(r.kindCompletionRate)}</td></tr>`).join('')}</tbody></table></div></div>
+        <div><h4 style="margin:0 0 6px">按需求单位汇总</h4><div class="table-wrap"><table class="tbl compact"><thead><tr><th>需求单位</th><th class="num">项数</th><th class="num">执行率</th><th class="num">到货率</th><th class="num">完成率</th><th class="num">种类率</th></tr></thead><tbody>${byDemandUnit.map(r=>`<tr><td><b>${esc(r.key)}</b></td><td class="num">${r.totalLines}</td><td class="num">${pct(r.executionRate)}</td><td class="num">${poPct(r)}</td><td class="num">${pct(r.planCompletionRate)}</td><td class="num">${pct(r.kindCompletionRate)}</td></tr>`).join('')}</tbody></table></div></div>
       </div>`:'';
-      const lineTbl=lines.length?`<h4 style="margin:12px 0 6px">计划行明细与到货核销下钻（共 ${lines.length} 行）</h4><div class="table-wrap" style="max-height:260px;overflow:auto"><table class="tbl compact"><thead><tr><th>计划单号</th><th>计划月</th><th>需求单位</th><th>物料</th><th class="num">计划/已转/已到</th><th class="num">超收</th><th>状态</th><th>核销入库单（含滞后到货）</th></tr></thead><tbody>${lines.slice(0,200).map(l=>`<tr><td>${esc(l.requestNo)}</td><td>${esc(l.planMonth)}</td><td>${esc(l.demandUnitName)}</td><td>${esc(l.name)}<div class="sub-t">${esc(l.sku)}</div></td><td class="num">${num(l.planQty)} / ${num(l.allocatedQty)} / <b>${num(l.arrivedQty)}</b> ${esc(l.unit)}</td><td class="num">${l.overQty>0?`<span class="badge orange plain">+${num(l.overQty)}</span>`:'-'}</td><td><span class="badge ${l.status==='已全额到货'?'green':l.status==='已逾期'?'red':l.status==='部分到货'?'blue':'gray'} plain">${esc(l.status)}</span></td><td>${(l.receipts||[]).length?(l.receipts||[]).map(rc=>`${esc(rc.stockDocNo)}(${esc(rc.stockDocDate)}:${num(rc.qty)})`).join('；'):'<span class="sub-t">-</span>'}</td></tr>`).join('')}</tbody></table></div>`:'';
+      const lineTbl=lines.length?`<h4 style="margin:12px 0 6px">计划行明细与到货核销下钻（共 ${lines.length} 行）</h4><div class="table-wrap" style="max-height:260px;overflow:auto"><table class="tbl compact"><thead><tr><th>计划单号</th><th>计划月</th><th>需求单位</th><th>物料</th><th class="num">计划/已转/已到</th><th class="num">到货率</th><th class="num">超收</th><th>状态</th><th>核销入库单（含滞后到货）</th></tr></thead><tbody>${lines.slice(0,200).map(l=>`<tr><td>${esc(l.requestNo)}</td><td>${esc(l.planMonth)}</td><td>${esc(l.demandUnitName)}</td><td>${esc(l.name)}<div class="sub-t">${esc(l.sku)}</div></td><td class="num">${num(l.planQty)} / ${num(l.allocatedQty)} / <b>${num(l.arrivedQty)}</b> ${esc(l.unit)}</td><td class="num">${poPct(l)}</td><td class="num">${l.overQty>0?`<span class="badge orange plain">+${num(l.overQty)}</span>`:'-'}</td><td><span class="badge ${l.status==='已全额到货'?'green':l.status==='已逾期'?'red':l.status==='部分到货'?'blue':'gray'} plain">${esc(l.status)}</span></td><td>${(l.receipts||[]).length?(l.receipts||[]).map(rc=>`${esc(rc.stockDocNo)}(${esc(rc.stockDocDate)}:${num(rc.qty)})`).join('；'):'<span class="sub-t">-</span>'}</td></tr>`).join('')}</tbody></table></div>`:'';
       const unpHtml=`<div class="card" style="margin-top:12px;padding:10px 14px;background:var(--bg)"><b>计划外入库单独统计（不计入计划完成率）</b>：${unplanned.docCount} 张入库单，${unplanned.lineCount} 行${co?`，合计金额 ${money(unplanned.totalAmount||0)}`:''}</div>`;
       $('#pbBody').innerHTML=kpiHtml+mTbl+qDuTbl+lineTbl+unpHtml;
     }catch(e){$('#pbBody').innerHTML=`<p class="neg">${esc(e.message||'加载看板失败')}</p>`;}
@@ -14048,7 +14048,7 @@ function purchaseRequestConvert(rows){
   const curCfg=db.settings?.currency||{};
   const defCur='CNY';
   const defRate=curCfg.rate>0?curCfg.rate:1;
-  const whOpts=[['','默认仓库'],...(db.warehouses||[]).filter(w=>w.enabled!==false).map(w=>[w.id,w.name])];
+  const whOpts=[['','按申请归属分仓'],...(db.warehouses||[]).filter(w=>w.enabled!==false).map(w=>[w.id,w.name])];
   const batchOpts=[['','不关联批次'],...(db.purchaseBatches||[]).filter(b=>b.status!=='已取消').map(b=>[b.id,`${b.code||''} ${b.name||''}`.trim()])];
   const curOpts=[['CNY','CNY 人民币（货款固定 CNY；外币运费请在合批登记）']];
   const needDates=selected.map(o=>o.needDate).filter(Boolean).sort();
@@ -14057,14 +14057,17 @@ function purchaseRequestConvert(rows){
 
   const entries=[];
   for(const o of selected){
+    const headDu=o.demandUnitId?(db.demandUnits||[]).find(u=>u.id===o.demandUnitId):null;
     for(const i of (o.items||[]).filter(x=>x.remainingQty>0)){
+      const lineDu=i.demandUnitId?(db.demandUnits||[]).find(u=>u.id===i.demandUnitId):null;
+      const planWh=o.salesSource?.wh||lineDu?.storeId||headDu?.storeId||o.storeId||o.wh||'';
       const p=prodOf(i.productId), lbl=[p.sku,p.name,p.spec].filter(Boolean).join(' · ');
       const lineSup=i.supplierId||o.refSupplierId||defSup;
       const q=purchaseSuggestedQuote(p,p.unit,lineSup);
       entries.push({
         requestId:o.id, requestNo:o.no, version:o.version, lineId:i.lineId,
         productId:i.productId, p, lbl, maxQty:i.remainingQty, qty:i.remainingQty,
-        supplierId:lineSup, wh:o.salesSource?.wh||'', salesLockedWh:!!o.salesSource?.wh,
+        supplierId:lineSup, wh:planWh, planWh, salesLockedWh:!!o.salesSource?.wh,
         price:q.price, priceSource:q.source||'manual', priceEdited:false,
         zeroPriceReason:'', freight:'', note:i.note||'',
         estimatedPrice:i.estimatedPrice, taxMode:i.taxMode, taxRate:i.taxRate, deductible:!!i.deductible,
@@ -14072,6 +14075,8 @@ function purchaseRequestConvert(rows){
     }
   }
   if(!entries.length)return toast('所选申请已全部转完采购，没有剩余可转数量','info');
+  const distinctPlanWhs=[...new Set(entries.map(e=>e.planWh).filter(Boolean))];
+  const defWhSel=distinctPlanWhs.length===1?distinctPlanWhs[0]:'';
 
   const supNameOf=id=>supList.find(x=>x[0]===id)?.[1]||'未选供应商';
   const whNameOf=id=>id?whName(id):'默认仓库';
@@ -14084,7 +14089,7 @@ function purchaseRequestConvert(rows){
       <label class="field"><span>默认供应商</span><select id="prcSup">${supList.map(([id,nm])=>`<option value="${esc(id)}" ${id===defSup?'selected':''}>${esc(nm)}</option>`).join('')}</select><label style="display:flex;align-items:center;gap:4px;font-size:11px;margin-top:4px;color:var(--muted)"><input type="checkbox" id="prcShowCustSup" ${includeCustSup?'checked':''}> 显示客户档案（跨角色采购）</label></label>
       <label class="field"><span>采购日期</span><input type="date" id="prcDate" value="${today()}"></label>
       <label class="field"><span>预计到货日</span><input type="date" id="prcExp" value="${esc(defExp)}"></label>
-      <label class="field"><span>默认到货仓</span><select id="prcWh">${whOpts.map(([id,nm])=>`<option value="${esc(id)}">${esc(nm)}</option>`).join('')}</select></label>
+      <label class="field"><span>默认到货仓</span><select id="prcWh">${whOpts.map(([id,nm])=>`<option value="${esc(id)}" ${id===defWhSel?'selected':''}>${esc(nm)}</option>`).join('')}</select></label>
       <label class="field"><span>采购币种</span><select id="prcCur" disabled>${curOpts.map(([c,l])=>`<option value="${esc(c)}" ${c===defCur?'selected':''}>${esc(l)}</option>`).join('')}</select></label>
       <label class="field"><span>本批参考汇率</span><input type="number" id="prcFx" min="0.0001" step="any" value="${defRate}" placeholder="如 9.65"></label>
       <label class="field"><span>采购批次 / 货柜</span><select id="prcBatch">${batchOpts.map(([id,nm])=>`<option value="${esc(id)}">${esc(nm)}</option>`).join('')}</select></label>
@@ -14109,7 +14114,7 @@ function purchaseRequestConvert(rows){
     const active=entries.filter(e=>Number(e.qty)>0);
     const gm=new Map();
     for(const e of active){
-      const wh=e.salesLockedWh?e.wh:(e.wh||defWhVal);
+      const wh=e.planWh||e.wh||defWhVal;
       const k=`${e.supplierId}|${cur}|${wh}`;
       const g=gm.get(k)||{sup:supNameOf(e.supplierId),cur,wh:whNameOf(wh),n:0,amt:0};
       g.n++; g.amt+=(Number(e.qty)||0)*(Number(e.price)||0)+(Number(e.freight)||0);
@@ -14142,7 +14147,7 @@ function purchaseRequestConvert(rows){
       const srcLbl=PRICE_SOURCE_LABEL[e.priceSource]||(e.price===''?'待采购确认':'手工确认');
       const isZero=e.price!==''&&e.price!=null&&Number(e.price)===0;
       return `<tr data-prc-i="${idx}">
-        <td><div><b>${esc(p.name)}</b> <span class="sub-t">${esc(p.sku||'')}</span></div><div class="sub-t">${esc(e.requestNo)}${p.spec?' · '+esc(p.spec):''} · 剩余 ${num(e.maxQty)} ${esc(p.unit||'')}</div></td>
+        <td><div><b>${esc(p.name)}</b> <span class="sub-t">${esc(p.sku||'')}</span></div><div class="sub-t">${esc(e.requestNo)}${p.spec?' · '+esc(p.spec):''} · 剩余 ${num(e.maxQty)} ${esc(p.unit||'')}${e.planWh?` · <span class="badge gray plain">归属仓：${esc(whNameOf(e.planWh))}</span>`:''}</div></td>
         <td><input type="number" step="any" min="0" max="${e.maxQty}" data-prc-qty="${idx}" value="${e.qty}" style="width:82px"></td>
         <td><select data-prc-sup="${idx}" style="max-width:170px">${supList.map(([id,nm])=>`<option value="${esc(id)}" ${id===e.supplierId?'selected':''}>${esc(nm)}</option>`).join('')}</select></td>
         <td>
@@ -14218,6 +14223,11 @@ function purchaseRequestConvert(rows){
     const fxVal=$('#prcFx').value===''?null:Number($('#prcFx').value);
     if(fxVal!=null&&(!Number.isFinite(fxVal)||fxVal<=0))return toast('本批参考汇率必须大于 0','error');
     const defWhVal=$('#prcWh').value||'', curVal=$('#prcCur').value||'CNY';
+    for(const e of active){
+      if(e.planWh&&defWhVal&&defWhVal!==e.planWh){
+        return toast(`申请 ${e.requestNo} 归属仓库「${whNameOf(e.planWh)}」，不能转成仓库「${whNameOf(defWhVal)}」的采购单（避免入库时跨仓核销被拒）；请改为「${whNameOf(e.planWh)}」或选「按申请归属分仓」`,'error');
+      }
+    }
     const payload={
       confirmMode:true,
       supplierId:$('#prcSup').value,
@@ -14231,7 +14241,7 @@ function purchaseRequestConvert(rows){
       idempotencyKey:safeUUID(),
       sources:active.map(e=>({
         requestId:e.requestId, lineId:e.lineId, version:e.version, qty:Number(e.qty),
-        supplierId:e.supplierId, wh:e.salesLockedWh?e.wh:defWhVal, currency:curVal,
+        supplierId:e.supplierId, wh:e.planWh||defWhVal, currency:curVal,
         price:Number(e.price), priceMode:'base', priceUnit:e.p.unit||'', priceSource:e.priceSource||'manual',
         zeroPriceReason:String(e.zeroPriceReason||'').trim(),
         freight:e.freight===''?0:Number(e.freight),

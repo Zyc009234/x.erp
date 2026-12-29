@@ -18505,5 +18505,15 @@
   "整单备注（有填显示）": "Order remark (if filled)",
   "店铺地址（有填显示）": "Store address (if filled)",
   "店铺电话（有填显示）": "Store phone (if filled)",
-  "可自由填写门市/仓库地址、联系电话、售后或签收须知（支持多行）": "Freely enter storefront/warehouse address, phone, after-sales or receipt notes (multi-line supported)"
+  "可自由填写门市/仓库地址、联系电话、售后或签收须知（支持多行）": "Freely enter storefront/warehouse address, phone, after-sales or receipt notes (multi-line supported)",
+  "按申请归属分仓": "Split by request warehouse",
+  "不能转成仓库": "cannot convert to warehouse",
+  "的采购单": "purchase order",
+  "避免入库时跨仓核销被拒": "to prevent cross-warehouse rejection on receipt",
+  "请改为": "please change to",
+  "或选": "or select",
+  "请将目标仓库改为": "please set target warehouse to",
+  "或留空按申请归属分仓转采购": "or leave blank to split by request warehouse",
+  "无权向仓库": "No permission for warehouse",
+  "转采购单": "convert to PO"
 }

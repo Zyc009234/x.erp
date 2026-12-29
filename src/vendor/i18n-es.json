@@ -18505,5 +18505,15 @@
   "整单备注（有填显示）": "Observaciones (si tiene valor)",
   "店铺地址（有填显示）": "Dirección de tienda (si tiene valor)",
   "店铺电话（有填显示）": "Teléfono de tienda (si tiene valor)",
-  "可自由填写门市/仓库地址、联系电话、售后或签收须知（支持多行）": "Escriba libremente dirección de tienda/almacén, teléfono y notas de posventa o recepción (varias líneas)"
+  "可自由填写门市/仓库地址、联系电话、售后或签收须知（支持多行）": "Escriba libremente dirección de tienda/almacén, teléfono y notas de posventa o recepción (varias líneas)",
+  "按申请归属分仓": "Dividir por almacén de solicitud",
+  "不能转成仓库": "no se puede convertir al almacén",
+  "的采购单": "orden de compra",
+  "避免入库时跨仓核销被拒": "para evitar rechazo entre almacenes al recibir",
+  "请改为": "cambie a",
+  "或选": "o seleccione",
+  "请将目标仓库改为": "cambie el almacén destino a",
+  "或留空按申请归属分仓转采购": "o deje vacío para dividir por almacén de solicitud",
+  "无权向仓库": "Sin permiso para el almacén",
+  "转采购单": "convertir a orden de compra"
 }
