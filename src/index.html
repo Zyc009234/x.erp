@@ -12694,10 +12694,10 @@ async function exportMissingProductsSheet(missingProducts, filenamePrefix = '未
 }
 async function docImportOpen(opts = {}) {
   let pending = null, lastPreview = null, lastAoa = null, lastFileName = '';
-  const activeWhs = (typeof whsWritable === 'function' ? whsWritable() : (typeof whs === 'function' ? whs() : (db.warehouses || []))).filter(w => !w.archived && !w.systemTransit);
+  const activeWhs = (typeof whsWritable === 'function' ? whsWritable() : (typeof whs === 'function' ? whs() : (typeof db !== 'undefined' && Array.isArray(db?.warehouses) ? db.warehouses : []))).filter(w => !w.archived && !w.systemTransit);
   const initWhId = (opts.defaultWh && activeWhs.some(w => w.id === opts.defaultWh))
     ? opts.defaultWh
-    : (activeWhs.some(w => w.id === META?.defaultWh) ? META.defaultWh : (activeWhs[0]?.id || ''));
+    : (activeWhs.some(w => typeof META !== 'undefined' && w.id === META?.defaultWh) ? META.defaultWh : (activeWhs[0]?.id || ''));
   const defWhName = activeWhs.find(w => w.id === initWhId)?.name || '默认仓库';
   const initDir = opts.defaultDir === '入库' || opts.defaultDir === '出库' ? opts.defaultDir : '';
   const whSelHtml = activeWhs.length
@@ -12715,17 +12715,18 @@ async function docImportOpen(opts = {}) {
     <div id="docImportRes" style="margin-top:10px"></div></div>
     <div class="m-foot"><button class="btn" style="margin-right:auto" id="docTpl">${ic('download')}下载模板</button><button class="btn" data-act="closeModal">取消</button><label class="btn">${ic('upload')}选择文件<input type="file" id="docFile" accept=".xlsx,.xls,.csv" hidden></label><button class="btn primary" id="docConfirm" disabled>确认导入</button></div>`, 'xl');
   $('#docTpl').onclick = downloadDocTemplate;
+  const whRestricted = (typeof db !== 'undefined' && Array.isArray(db?.warehouses)) && activeWhs.length === 0;
   const syncDocConfirm = () => {
     const sum = lastPreview?.summary;
     const autoOn = !!$('#docAutoCreate')?.checked;
     const canAuto = !!lastPreview?.canAutoCreate;
-    const disabled = !pending || !sum || sum.error > 0 || (sum.missing > 0 && (!autoOn || !canAuto)) || activeWhs.length === 0;
+    const disabled = !pending || !sum || sum.error > 0 || (sum.missing > 0 && (!autoOn || !canAuto)) || whRestricted;
     $('#docConfirm').disabled = disabled;
     const tipEl = $('#docBlockReason');
     if (!tipEl) return;
     if (!disabled) { tipEl.style.display = 'none'; tipEl.textContent = ''; return; }
     let msg = '';
-    if (activeWhs.length === 0) msg = '当前无法导入：账号没有可用的已授权写入仓库，请联系管理员在「系统设置 → 仓库管理」核对仓库权限配置。';
+    if (whRestricted) msg = '当前账号没有可用的已授权写入仓库，请联系管理员在「系统设置 → 仓库管理」核对仓库权限配置。';
     else if (sum?.error > 0) {
       const firstErr = (lastPreview?.rows || []).find(r => r.status === 'error' && r.errs?.length);
       msg = `当前无法导入：共 ${sum.error} 行异常` + (firstErr ? `（第 ${firstErr.rowNo} 行：${firstErr.errs.join('；')}）` : '');
@@ -12819,12 +12820,13 @@ async function docImportOpen(opts = {}) {
   if ($('#docImpDefDate')) $('#docImpDefDate').onchange = () => { if (lastAoa) runPreview(); };
   $('#docFile').onchange = async e => {
     const file = e.target.files[0]; if (!file) return;
+    pending = null; lastPreview = null; lastAoa = null; $('#docConfirm').disabled = true;
     try {
       busy(true);
       lastAoa = await readSheet(file);
       lastFileName = file.name;
       await runPreview();
-    } catch (err) { $('#docImportRes').textContent = err.message; }
+    } catch (err) { pending = null; lastPreview = null; lastAoa = null; $('#docConfirm').disabled = true; $('#docImportRes').textContent = err.message; }
     finally { busy(false); e.target.value = ''; }
   };
   $('#docConfirm').onclick = async () => {

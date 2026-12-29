@@ -18593,5 +18593,6 @@
   "导致所有仓库均无权操作": "leaving no warehouse accessible for",
   "同时核对": "Review both",
   "并保持一致": "and keep them consistent",
-  "绑定目标仓库": "bind target warehouse"
+  "绑定目标仓库": "bind target warehouse",
+  "当前账号没有可用的已授权写入仓库": "This account has no authorized writable warehouses"
 }

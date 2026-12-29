@@ -18593,5 +18593,6 @@
   "导致所有仓库均无权操作": "dejando ningún almacén accesible para",
   "同时核对": "Revisar ambos",
   "并保持一致": "y mantenerlos consistentes",
-  "绑定目标仓库": "vincular almacén destino"
+  "绑定目标仓库": "vincular almacén destino",
+  "当前账号没有可用的已授权写入仓库": "Esta cuenta no tiene almacenes autorizados de escritura"
 }
