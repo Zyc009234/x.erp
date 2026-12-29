@@ -2,10 +2,13 @@
 !src/server.js
 !src/portal.js
 !src/open-api.js
+!src/inventory-overview.js
+!src/special-materials.js
 !src/gap-features.js
 !src/tax-money.js
 !src/currency.js
 !src/security-config.js
+!src/ledger-paths.js
 !src/accounting.js
 !src/agri-grain.js
 !src/ecommerce-analytics.js

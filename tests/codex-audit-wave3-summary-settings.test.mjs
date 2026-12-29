@@ -95,7 +95,8 @@ test('Wave 3 — 1/4 I04–I06 & 1/4 G04: dirty snapshot preservation, same-hash
 
 test('Wave 3 — 4/4 I09: navRolePreset refreshes desktop nav only without wiping unsaved settings', () => {
   const renderIdx = html.indexOf('function render() {');
-  const renderSlice = html.slice(renderIdx, renderIdx + 4000);
+  const nextFnIdx = html.indexOf('\nfunction ', renderIdx + 10);
+  const renderSlice = html.slice(renderIdx, nextFnIdx > renderIdx ? nextFnIdx : renderIdx + 8000);
   assert.ok(renderSlice.includes('const drawDesktopNav = () =>'), 'drawDesktopNav must be extracted');
   assert.ok(renderSlice.includes('rp.onchange = e => { prefs.navRolePreset = e.target.value; LS.set(\'prefs\', prefs); drawDesktopNav();'), 'navRolePreset must call drawDesktopNav instead of full render');
 });

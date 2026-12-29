@@ -111,21 +111,23 @@ test('topCatOf generic rollup: 27xxxx (剪刀/钳子/钻头) -> 二十七、工�
   const ctx = { cats: () => [] };
   vm.runInNewContext(mainScript.slice(fnStart, fnEnd) + '\nthis.topCatOf = topCatOf;', ctx);
 
-  // 1. User has Chinese-numeral top categories (e.g. 二十七、工具, 二十一、通用设备及配件)
-  const zhList = ['一、黑色金属', '二十一、通用设备及配件', '二十七、工具', '270104-剪刀', '270320-钳子', '271102-钻头', '210902-减速器', '食品饮料/饮品'];
+  // 1. User has explicit leaf paths under Chinese-numeral top categories -> resolves via unique leaf mapping
+  const zhList = ['一、黑色金属/010203-钢板', '二十一、通用设备及配件/210902-减速器', '二十七、工具/270104-剪刀', '二十七、工具/270320-钳子', '二十七、工具/271102-钻头', '13、电线电缆', '食品饮料/饮品'];
   assert.equal(ctx.topCatOf('270104-剪刀', zhList), '二十七、工具');
   assert.equal(ctx.topCatOf('270320-钳子', zhList), '二十七、工具');
   assert.equal(ctx.topCatOf('271102-钻头', zhList), '二十七、工具');
   assert.equal(ctx.topCatOf('210902-减速器', zhList), '二十一、通用设备及配件');
   assert.equal(ctx.topCatOf('010203-钢板', zhList), '一、黑色金属');
 
-  // 2. User has Arabic-numeral top categories (e.g. 27、工具, 01、黑色金属)
-  const arList = ['01、黑色金属', '27、工具', '电子产品/智能手机'];
+  // 2. User has explicit leaf paths under Arabic-numeral top categories -> resolves via unique leaf mapping
+  const arList = ['01、黑色金属', '27、工具/270104-剪刀', '27、工具/270320-钳子', '电子产品/智能手机'];
   assert.equal(ctx.topCatOf('270104-剪刀', arList), '27、工具');
   assert.equal(ctx.topCatOf('270320-钳子', arList), '27、工具');
   assert.equal(ctx.topCatOf('智能手机', arList), '电子产品');
 
-  // 3. Unmatched code & plain uncoded categories fallback cleanly
+  // 3. Unmapped coded categories must NEVER be guessed by first 2 digits (132902 弯头 != 13、电线电缆)
+  assert.equal(ctx.topCatOf('132902 弯头', zhList), '132902 弯头');
+  assert.equal(ctx.topCatOf('132902-弯头', zhList), '132902-弯头');
   assert.equal(ctx.topCatOf('880101-未知物资', zhList), '880101-未知物资');
   assert.equal(ctx.topCatOf('日用百货', zhList), '日用百货');
   assert.equal(ctx.topCatOf('食品饮料/饮品', zhList), '食品饮料');

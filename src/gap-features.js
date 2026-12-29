@@ -182,17 +182,20 @@ exports.createGapFeatures = function (d) {
             if(carrierTotal>0)carrierPartCents=money.portion(carrierTotal,usedQty+i.qty,sl.qty)-money.portion(carrierTotal,usedQty,sl.qty);
           }
           retLandedCents=supRefundCents+carrierPartCents;
-          const refundMode=['none','supplier_leg','all'].includes(b.freightRefundMode)
+          const refundMode = ['none','supplier_leg','all'].includes(b.freightRefundMode)
             ? b.freightRefundMode
-            : (b.refundCarrierFreight?'all':(b.refundFreight===true?'supplier_leg':'none'));
+            : (b.refundCarrierFreight===true?'all':(b.refundFreight===true?'supplier_leg':((b.refundFreight===false||b.refundCarrierFreight===false)?'none':(['none','supplier_leg','all'].includes(old?.freightRefundMode)?old.freightRefundMode:'none'))));
           if(refundMode==='none'){
             refundGross=bareGoodsCents;
             excludedFreightCents=retLandedCents;
+            delete i.carrierFreightRecoverable;
           }else{
             refundGross=bareGoodsCents+supRefundCents;
             excludedFreightCents=carrierPartCents;
             if(refundMode==='all'&&carrierPartCents>0){
               i.carrierFreightRecoverable=+(carrierPartCents/100).toFixed(2);
+            }else{
+              delete i.carrierFreightRecoverable;
             }
           }
         }else{
@@ -207,6 +210,7 @@ exports.createGapFeatures = function (d) {
         i.tax.taxCents=i.tax.netCents==null?null:i.tax.grossCents-i.tax.netCents;i.tax.deductibleCents=i.tax.deductible?(i.tax.taxCents||0):0;i.tax.inventoryCents=excludedFreightCents>0?fullInv:(i.tax.grossCents-i.tax.deductibleCents);
         i.price=i.tax.grossCents/100/i.qty;i.lineDiscount=0;i.cost=kind==='purchaseReturn'?i.tax.inventoryCents/100/i.qty:i.cost;
         if(excludedFreightCents>0)i.carrierFreightUnrefunded=+(excludedFreightCents/100).toFixed(2);
+        else delete i.carrierFreightUnrefunded;
         if(i.rate)i.uprice=i.price*i.rate;return i.tax.grossCents;
       }
       r=raw.taxRate===undefined?prev?.tax?.rateBps??null:money.rate(raw.taxRate);mode=raw.taxMode||b.taxMode||'inclusive';category=raw.taxCategory||prev?.tax?.category||'normal';deductible=raw.deductible??prev?.tax?.deductible??false;
@@ -379,16 +383,13 @@ exports.createGapFeatures = function (d) {
     const scope=d.userStoreScope?d.userStoreScope(ctx):null;
     if(scope){
       const du=o.demandUnitId?get('demandUnits',o.demandUnitId):null;
-      const stId=o.storeId||o.wh||o.salesSource?.wh||du?.storeId||'';
+      const stId=o.salesSource?.wh||du?.storeId||o.storeId||o.wh||'';
       if(stId){
         if(!scope.has(stId))return false;
       }else{
         const itemStores=(o.items||[]).map(it=>it.demandUnitId?get('demandUnits',it.demandUnitId)?.storeId:'').filter(Boolean);
-        if(itemStores.length){
-          if(itemStores.some(s=>!scope.has(s)))return false;
-        }else if(!scope.has(d.DEFAULT_WH||'wh_main')){
-          return false;
-        }
+        if(!itemStores.length)return false;
+        if(itemStores.some(s=>!scope.has(s)))return false;
       }
       for(const it of (o.items||[])){
         const lDu=it.demandUnitId?get('demandUnits',it.demandUnitId):null;
@@ -712,7 +713,12 @@ exports.createGapFeatures = function (d) {
     if(a==='submit'){
       if(o.creatorId!==ctx.user.id||!['草稿','驳回','撤回'].includes(o.status))fail('不能提交申请');
       if(o.salesSource)checkSalesRequest(ctx,{...o,items:o.items.map(i=>({...i,qty:i.uqty||i.qty}))},o);
-      const fixed=getMeta('settings',{}).purchaseRequestFlow;const raw=fixed?.length?fixed:b.steps||[];o.steps=d.cleanSteps(raw);
+      const fixed=getMeta('settings',{}).purchaseRequestFlow;
+      const cleanFixed=fixed?.length?d.cleanSteps(fixed):[];
+      const fixedSelfBlocked=cleanFixed.some(s=>s.approvers.includes(ctx.user.username)&&!(s.mode==='any'&&s.approvers.some(u=>u!==ctx.user.username)));
+      const manualSteps=Array.isArray(b.steps)&&b.steps.length?d.cleanSteps(b.steps):[];
+      const raw=(cleanFixed.length&&!fixedSelfBlocked)?cleanFixed:(manualSteps.length?manualSteps:cleanFixed);
+      o.steps=raw.map(s=>({...s,approvers:[...s.approvers]}));
       if(!o.steps.length)fail('请配置申请审批人，请管理员到采购申请 → 默认审批流程设置其他审批人');
       const invalid=o.steps.flatMap(s=>s.approvers).find(u=>!d.canApproveRequest(u));if(invalid)fail('审批人缺少采购申请权限：'+invalid);
       for(const s of o.steps){
@@ -745,7 +751,13 @@ exports.createGapFeatures = function (d) {
     const batchId=str(b.batchId,64);
     const orderDate=b.date&&d.isDate(b.date)?b.date:d.today();
     const groups=new Map(), seen=new Set();
-    const isMultiSplit=sources.some(x=>x.supplierId&&defaultSupId&&str(x.supplierId,64)!==defaultSupId)||new Set(sources.map(x=>str(x.supplierId,64)||defaultSupId)).size>1||new Set(sources.map(x=>str(x.currency,8).toUpperCase()||defaultCurrency)).size>1||new Set(sources.map(x=>str(x.wh||x.storeId,64)||defaultWh)).size>1;
+    const whLabel=id=>get('warehouses',id)?.name||id;
+    const planWhOf=(o,i)=>{
+      const lDu=i?.demandUnitId?get('demandUnits',i.demandUnitId):null;
+      const hDu=o?.demandUnitId?get('demandUnits',o.demandUnitId):null;
+      return o?.salesSource?.wh||lDu?.storeId||hDu?.storeId||o?.storeId||o?.wh||'';
+    };
+    const isMultiSplit=sources.some(x=>x.supplierId&&defaultSupId&&str(x.supplierId,64)!==defaultSupId)||new Set(sources.map(x=>str(x.supplierId,64)||defaultSupId)).size>1||new Set(sources.map(x=>str(x.currency,8).toUpperCase()||defaultCurrency)).size>1||new Set(sources.map(x=>{const ro=get('purchaseRequests',x.requestId);const ri=ro?.items?.find(it=>it.lineId===x.lineId);return planWhOf(ro,ri)||str(x.wh||x.storeId,64)||defaultWh;})).size>1;
     for(const x of sources){
       const o=reqRecord(ctx,x.requestId);
       if(o.status!=='批准'||o.closed)fail(`申请 ${o.no} 未批准或已关闭，不能转采购`);
@@ -764,7 +776,16 @@ exports.createGapFeatures = function (d) {
       if(!supplier)fail(`请为「${p.name}」选择有效的供应商`);
       const lineCurrency=str(x.currency,8).toUpperCase()||defaultCurrency;
       if(lineCurrency&&lineCurrency!=='CNY')fail('当前版本采购单仅支持人民币（CNY）记账；外币运费请在合批「登记一段运费」中选择原币种与汇率快照',400);
-      const lineWh=o.salesSource?.wh||str(x.wh||x.storeId,64)||defaultWh||'';
+      const planWh=planWhOf(o,i);
+      const requestedWh=str(x.wh||x.storeId,64)||defaultWh||'';
+      if(planWh&&requestedWh&&requestedWh!==planWh){
+        fail(`申请 ${o.no} 归属仓库「${whLabel(planWh)}」，不能转成仓库「${whLabel(requestedWh)}」的采购单（避免入库时跨仓核销被拒）；请将目标仓库改为「${whLabel(planWh)}」或留空按申请归属分仓转采购`,400);
+      }
+      const lineWh=planWh||requestedWh||'';
+      if(lineWh&&d.userStoreScope){
+        const sc=d.userStoreScope(ctx);
+        if(sc&&!sc.has(lineWh))fail(`无权向仓库「${whLabel(lineWh)}」转采购单`,403);
+      }
       const candidates=[{name:i.unit||p.unit,rate:i.rate},{name:p.unit,rate:1},...(p.units||[])];let converted;
       for(const u of candidates){const n=+(qty/u.rate).toFixed(8);try{const checked=d.unitQty(p,{unit:u.name,qty:n});if(Math.abs(checked.qty-qty)<1e-8){converted={unit:u.name,rate:u.rate,qty:n};break;}}catch{}}
       if(!converted)fail(`「${p.name}」本次数量不能用商品可用单位精确表示，请调整数量`);
@@ -809,7 +830,7 @@ exports.createGapFeatures = function (d) {
         ...(taxMode&&taxMode!=='legacy'?{taxMode,taxRate,deductible}:{}),
         ...(x.note!=null?{note:str(x.note,500)}:(i.note?{note:i.note}:{})),
       });
-      g.links.push({requestId:o.id,requestLineId:i.lineId,qty,projectId:o.projectId,salesWh:o.salesSource?.wh||''});
+      g.links.push({requestId:o.id,requestLineId:i.lineId,qty,projectId:o.projectId,salesWh:o.salesSource?.wh||'',planWh});
     }
     if(!isMultiSplit){
       const salesWhs=[...new Set([...groups.values()].flatMap(g=>g.links.map(l=>l.salesWh)).filter(Boolean))];
@@ -830,7 +851,7 @@ exports.createGapFeatures = function (d) {
         requireZeroPriceReason:true,
       }},'purchase',null,true);
       const full=get('purchases',po.id);
-      const salesWh=g.links.map(l=>l.salesWh).find(Boolean)||g.wh;
+      const salesWh=g.links.map(l=>l.planWh||l.salesWh).find(Boolean)||g.wh;
       if(salesWh)full.demandWh=salesWh;
       const duIds=[],duNames=[];
       for(const l of g.links){
@@ -844,7 +865,7 @@ exports.createGapFeatures = function (d) {
       if(duIds.length===1)full.demandUnitId=duIds[0];
       if(duIds.length)full.demandUnitIds=duIds;
       if(duNames.length)full.demandUnitName=duNames.join('、');
-      full.purchaseRequestSources=g.links.map(({salesWh:_sw,...l})=>l);
+      full.purchaseRequestSources=g.links.map(({salesWh:_sw,planWh:_pw,...l})=>l);
       put('purchases',full);
       g.links.forEach((l,k)=>{
         put('purchaseRequestLinks',{id:uid(),requestId:l.requestId,requestLineId:l.requestLineId,qty:l.qty,projectId:l.projectId,purchaseId:po.id,purchaseLineId:full.items[k].lineId});

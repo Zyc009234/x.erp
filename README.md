@@ -132,6 +132,15 @@ node --test tests/api.test.mjs
 - 自动在防火墙放行该端口，仅限同一局域网；局域网其他电脑访问 `http://本机IP:8686`
 - 数据在 `C:\ProgramData\XERP`；覆盖安装新版即可升级，升级和卸载都不删数据
 
+### 保留数据恢复管理员密码（仅限本机 Windows 管理员）
+
+若仍有其他管理员账号，请直接在「系统设置 → 用户管理」中重置。若忘记了唯一 `admin` 密码，可使用 Windows 安装包覆盖安装恢复：
+
+1. 以本机 Windows 管理员身份重新运行 `xerp-<版本>-windows-x64-setup.exe`。
+2. 检测到已有数据（兼容单账套 `erp.db` 与多账套 `registry.db` / `companies\`）后，向导默认选中 **「正常升级（保留原用户名和密码）」**，正常升级或取消安装均不会触发恢复。
+3. 如确需重置，请显式选择 **「保留数据并重置管理员密码」**，核对向导检测到的目标管理员账号、涉及账套、禁用账号提示及旧会话失效提示，勾选本机管理员确认框后设置新密码（遵循安全策略，至少 12 位）。
+4. **安全与原子性**：系统不提供任何远程免登录恢复接口；执行时通过本机受保护流程停服、通过 `stdin` 传递新密码（绝不经命令行参数或写入日志）；重置前自动生成一致性备份（`C:\ProgramData\XERP\backups\admin-recovery-*`）；仅重置所选启用状态的管理员密码并使旧会话失效，其余账号、角色、商品、单据、库存、附件、备份和授权状态完整保留；**已禁用的管理员账号不会被隐式重新启用**；若多账套中途失败会自动全量回滚。
+
 构建：`powershell -ExecutionPolicy Bypass -File windows\build-windows.ps1`（需要 x64 Node.js 22.13+ 和 Inno Setup 6：`winget install JRSoftware.InnoSetup`），产物为 `dist\xerp-<版本>-windows-x64-setup.exe`。
 
 ## 安卓客户端

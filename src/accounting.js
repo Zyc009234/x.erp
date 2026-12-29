@@ -1,7 +1,7 @@
 'use strict';
 // Local company books share business facts, never inventory balances. Events and vouchers are durable.
 exports.createAccounting = function(d) {
-  const {route, get, list, put, uid, fail, str, audit, today, isDate, nextNo, request, checkVersion, hash} = d;
+  const {route, get, list, put, del, uid, fail, str, audit, today, isDate, nextNo, request, checkVersion, hash} = d;
   const m = require('./tax-money'),fx=require('./currency');
   const settings=()=>d.getMeta('settings',{});
   const converted=(cents,from,to)=>fx.convertCents(cents,from,to,settings());
@@ -44,12 +44,68 @@ exports.createAccounting = function(d) {
       exchangeRate:b.eventRate??settings().currency?.cnyToPhp??null,currency:book.currency,lines:linesOf(book,b.lines),summary:str(b.summary,200),status:'draft',version:1,creatorId:ctx.user.id,at:new Date().toISOString(),...(b.reversesId?{reversesId:b.reversesId}:{})};
     put('glVouchers',v);return v;
   }
+  const GENERAL_EXTRAS=[
+    ['1101','交易性金融资产',''],
+    ['1601','固定资产',''],
+    ['1701','无形资产',''],
+    ['1702','累计摊销','accumAmort'],
+    ['6601','销售费用','expense'],
+    ['6603','财务费用','expense'],
+  ];
+  const SMALL_EXTRAS=[
+    ['1101','短期投资',''],
+    ['1601','固定资产',''],
+    ['1701','无形资产',''],
+    ['1702','累计摊销','accumAmort'],
+    ['5601','销售费用','expense'],
+    ['5603','财务费用','expense'],
+  ];
   route('GET','/api/accounting/books',()=>list('glBooks'),{perm:perm('view')});
   route('POST','/api/accounting/books',ctx=>request(ctx,'gl-book',()=>{
     const b=ctx.body,code=str(b.code,30),name=str(b.name,80);if(!/^[A-Za-z0-9_-]{1,30}$/.test(code)||!name||list('glBooks').some(x=>x.code===code))fail('账簿编码重复或名称不正确');
     if(b.currency&&!fx.currencies[b.currency])fail('账簿币种不支持');
-    const book={id:uid(),code,name,currency:b.currency||'CNY',startDate:date(b.startDate||today()),independentReview:b.independentReview!==false,legacyPolicy:b.legacyPolicy==='grossAsNet'?'grossAsNet':'review',enabled:true,version:1,rules:Object.fromEntries(Object.entries(defaults).map(([k,v])=>[k,v[0]])),categoryMap:{},accountMap:{}};
-    put('glBooks',book);backfillSources();for(const [role,[code,name]] of Object.entries(defaults))put('glSubjects',{id:uid(),bookId:book.id,code,name,role,enabled:true,parentCode:'',requiredAux:[],version:1});audit(ctx,'建立核算账簿',name);return book;
+    const standard=b.standard==='general'?'general':'small';
+    const book={id:uid(),code,name,standard,currency:b.currency||'CNY',startDate:date(b.startDate||today()),independentReview:b.independentReview!==false,legacyPolicy:b.legacyPolicy==='grossAsNet'?'grossAsNet':'review',enabled:true,version:1,rules:Object.fromEntries(Object.entries(defaults).map(([k,v])=>[k,v[0]])),categoryMap:{},accountMap:{},openingBalances:{}};
+    put('glBooks',book);backfillSources();
+    const seeded=new Set();
+    for(const [role,[sc,sn]] of Object.entries(defaults)){seeded.add(sc);put('glSubjects',{id:uid(),bookId:book.id,code:sc,name:sn,role,enabled:true,parentCode:'',requiredAux:[],version:1});}
+    for(const [sc,sn,role] of (standard==='general'?GENERAL_EXTRAS:SMALL_EXTRAS)){if(!seeded.has(sc)){seeded.add(sc);put('glSubjects',{id:uid(),bookId:book.id,code:sc,name:sn,role,enabled:true,parentCode:'',requiredAux:[],version:1});}}
+    audit(ctx,'建立核算账簿',`${name}（${standard==='general'?'企业会计准则':'小企业会计准则'}）`);return book;
+  }),{perm:perm('edit')});
+  route('DELETE','/api/accounting/books/:id',ctx=>d.tx(()=>{
+    const book=bookOf(ctx.params.id);
+    if(list('glBooks').length<=1)fail('至少保留一个核算账簿',409);
+    if(list('glVouchers').some(v=>v.bookId===book.id&&v.status==='posted'))fail('账簿存在已记账凭证，不能删除',409);
+    for(const v of list('glVouchers').filter(x=>x.bookId===book.id))del('glVouchers',v.id);
+    for(const p of list('glPeriods').filter(x=>x.bookId===book.id))del('glPeriods',p.id);
+    for(const s of list('glSubjects').filter(x=>x.bookId===book.id))del('glSubjects',s.id);
+    for(const m of list('glMappings').filter(x=>x.bookId===book.id))del('glMappings',m.id);
+    del('glBooks',book.id);
+    audit(ctx,'删除核算账簿',book.code+' '+book.name);
+    return {ok:true};
+  }),{perm:perm('edit')});
+  route('GET','/api/accounting/books/:id/opening-balances',ctx=>{
+    const book=bookOf(ctx.params.id),obs=book.openingBalances&&typeof book.openingBalances==='object'?book.openingBalances:{};
+    const items=subjects(book.id).sort((a,b)=>a.code.localeCompare(b.code)).map(s=>{const row=obs[s.code]||{};return {subjectCode:s.code,subjectName:s.name,debitCents:Math.max(0,Math.round(Number(row.debitCents)||0)),creditCents:Math.max(0,Math.round(Number(row.creditCents)||0))};});
+    const totalDebitCents=items.reduce((a,x)=>a+x.debitCents,0),totalCreditCents=items.reduce((a,x)=>a+x.creditCents,0),diffCents=totalDebitCents-totalCreditCents;
+    return {bookId:book.id,items,totalDebitCents,totalCreditCents,diffCents,balanced:diffCents===0};
+  },{perm:perm('view')});
+  route('PUT','/api/accounting/books/:id/opening-balances',ctx=>request(ctx,'gl-opening:'+ctx.params.id,()=>{
+    const book=bookOf(ctx.params.id),rows=Array.isArray(ctx.body?.items)?ctx.body.items:fail('请提供期初余额列表');
+    if(list('glPeriods').some(p=>p.bookId===book.id&&p.status==='closed'))fail('该账簿存在已结账期间，期初余额已锁定不可修改；如需调整请先由管理员按倒序反结账',409);
+    const valid=new Set(subjects(book.id).map(s=>s.code));
+    const next={};let totalDebitCents=0,totalCreditCents=0;
+    for(const r of rows){
+      if(!r||!valid.has(r.subjectCode))continue;
+      const dr=Math.round(Number(r.debitCents)||0),cr=Math.round(Number(r.creditCents)||0);
+      if(!Number.isSafeInteger(dr)||!Number.isSafeInteger(cr)||dr<0||cr<0)fail('期初余额必须为非负整数分');
+      if(dr>0&&cr>0)fail(`科目 ${r.subjectCode} 期初不能同时填写借方和贷方`);
+      if(dr===0&&cr===0)continue;
+      next[r.subjectCode]={debitCents:dr,creditCents:cr};totalDebitCents+=dr;totalCreditCents+=cr;
+    }
+    book.openingBalances=next;book.version++;put('glBooks',book);
+    audit(ctx,'设置期初余额',`${book.code} 借${totalDebitCents/100} 贷${totalCreditCents/100}`);
+    return {bookId:book.id,totalDebitCents,totalCreditCents,diffCents:totalDebitCents-totalCreditCents,balanced:totalDebitCents===totalCreditCents,saved:Object.keys(next).length};
   }),{perm:perm('edit')});
   route('PUT','/api/accounting/books/:id',ctx=>request(ctx,'gl-book-edit:'+ctx.params.id,()=>{
     const book=bookOf(ctx.params.id),b=ctx.body;checkVersion(book,b);
@@ -307,7 +363,16 @@ exports.createAccounting = function(d) {
   route('GET','/api/accounting/books/:id/report',ctx=>report(bookOf(ctx.params.id),ctx.query),{perm:perm('view')});
   function report(book,q){
     const from=q.get('from')||'',to=q.get('to')||'',code=q.get('subjectCode')||'';if(from)date(from);if(to)date(to);if(from&&to&&from>to)fail('期间不正确');
-    let trialBalanceCents=0;const out=new Map(),detail=[];for(const v of list('glVouchers').filter(v=>v.bookId===book.id&&v.status==='posted'&&(!to||v.date<=to)).sort((a,b)=>a.date.localeCompare(b.date)||a.no.localeCompare(b.no)))for(const l of v.lines){trialBalanceCents+=l.debitCents-l.creditCents;if(code&&l.subjectCode!==code)continue;const r=out.get(l.subjectCode)||{subjectCode:l.subjectCode,subjectName:l.subjectName,openingCents:0,debitCents:0,creditCents:0,balanceCents:0};if(from&&v.date<from)r.openingCents+=l.debitCents-l.creditCents;else{r.debitCents+=l.debitCents;r.creditCents+=l.creditCents;detail.push({...l,voucherId:v.id,voucherNo:v.no,date:v.date,sourceKey:v.sourceKey});}r.balanceCents=r.openingCents+r.debitCents-r.creditCents;out.set(l.subjectCode,r);}
+    let trialBalanceCents=0;const out=new Map(),detail=[];
+    const obs=book.openingBalances&&typeof book.openingBalances==='object'?book.openingBalances:{};
+    const subMapForOb=new Map(subjects(book.id).map(s=>[s.code,s.name]));
+    for(const [sc,ob] of Object.entries(obs)){
+      const net=(Math.round(Number(ob?.debitCents)||0))-(Math.round(Number(ob?.creditCents)||0));
+      trialBalanceCents+=net;
+      if(net===0||(code&&sc!==code))continue;
+      out.set(sc,{subjectCode:sc,subjectName:subMapForOb.get(sc)||sc,openingCents:net,debitCents:0,creditCents:0,balanceCents:net});
+    }
+    for(const v of list('glVouchers').filter(v=>v.bookId===book.id&&v.status==='posted'&&(!to||v.date<=to)).sort((a,b)=>a.date.localeCompare(b.date)||a.no.localeCompare(b.no)))for(const l of v.lines){trialBalanceCents+=l.debitCents-l.creditCents;if(code&&l.subjectCode!==code)continue;const r=out.get(l.subjectCode)||{subjectCode:l.subjectCode,subjectName:l.subjectName,openingCents:0,debitCents:0,creditCents:0,balanceCents:0};if(from&&v.date<from)r.openingCents+=l.debitCents-l.creditCents;else{r.debitCents+=l.debitCents;r.creditCents+=l.creditCents;detail.push({...l,voucherId:v.id,voucherNo:v.no,date:v.date,sourceKey:v.sourceKey});}r.balanceCents=r.openingCents+r.debitCents-r.creditCents;out.set(l.subjectCode,r);}
     const rows=[...out.values()].sort((a,b)=>a.subjectCode.localeCompare(b.subjectCode)),pending=list('glVouchers').filter(v=>v.bookId===book.id&&['draft','approved'].includes(v.status)).length,errors=list('glMappings').filter(x=>x.bookId===book.id&&x.status==='error').length;
     const unprocessed=list('glEvents').filter(e=>e.date>=book.startDate&&(!get('glMappings',hash([book.id,e.id]))||get('glMappings',hash([book.id,e.id])).status==='pending')).length;
     return {unprocessed,trialBalanceCents,bookId:book.id,currency:book.currency,from,to,rows,detail,debitCents:rows.reduce((a,r)=>a+r.debitCents,0),creditCents:rows.reduce((a,r)=>a+r.creditCents,0),balanceCents:rows.reduce((a,r)=>a+r.balanceCents,0),pending,errors};
@@ -315,13 +380,14 @@ exports.createAccounting = function(d) {
   route('GET','/api/accounting/books/:id/statements',ctx=>statements(bookOf(ctx.params.id),ctx.query),{perm:perm('view')});
   function statements(book,q){
     const r=report(book,q),subMap=new Map(subjects(book.id).map(s=>[s.code,s]));
+    const isSmall=book.standard==='small';
     const roleOf=code=>subMap.get(code)?.role||'';
-    const isRev=c=>roleOf(c)==='revenue'||/^6[013]/.test(c);
-    const isCost=c=>roleOf(c)==='cogs'||/^64/.test(c);
-    const isExp=c=>roleOf(c)==='expense'||/^6[678]/.test(c);
-    const isAsset=c=>['cash','bank','receivable','prepay','advance','inventory','accumDep','inventoryVariance','wip'].includes(roleOf(c))||/^[15]/.test(c);
-    const isLiab=c=>['payable','preReceipt','otherPayable','inputTax','outputTax'].includes(roleOf(c))||/^2/.test(c);
-    const isEq=c=>roleOf(c)==='equity'||/^[34]/.test(c);
+    const isRev=c=>roleOf(c)==='revenue'||(!roleOf(c)&&(isSmall?/^5[013]|^6[013]/.test(c):/^6[013]/.test(c)));
+    const isCost=c=>roleOf(c)==='cogs'||(!roleOf(c)&&(isSmall?/^54|^64/.test(c):/^64/.test(c)));
+    const isExp=c=>roleOf(c)==='expense'||(!roleOf(c)&&(isSmall?/^5[678]|^6[678]/.test(c):/^6[678]/.test(c)));
+    const isLiab=c=>['payable','preReceipt','otherPayable','inputTax','outputTax'].includes(roleOf(c))||(!roleOf(c)&&/^2/.test(c));
+    const isEq=c=>roleOf(c)==='equity'||(!roleOf(c)&&/^[34]/.test(c));
+    const isAsset=c=>['cash','bank','receivable','prepay','advance','inventory','accumDep','accumAmort','inventoryVariance','wip'].includes(roleOf(c))||(!roleOf(c)&&!isRev(c)&&!isCost(c)&&!isExp(c)&&!isLiab(c)&&!isEq(c)&&(isSmall?/^1/.test(c):/^[15]/.test(c)));
     const pick=(pred,fn)=>r.rows.filter(x=>pred(x.subjectCode)).map(x=>({code:x.subjectCode,name:x.subjectName,amountCents:fn(x)})).filter(x=>x.amountCents!==0);
     // 1. 利润表（本期发生额：收入贷-借，成本/费用借-贷）
     const revItems=pick(isRev,x=>x.creditCents-x.debitCents);
@@ -340,6 +406,11 @@ exports.createAccounting = function(d) {
     const cashCodes=new Set(subjects(book.id).filter(s=>['cash','bank'].includes(s.role)||s.code.startsWith('1001')||s.code.startsWith('1002')).map(s=>s.code));
     const from=r.from,to=r.to;
     let openingCashCents=0,opInCents=0,opOutCents=0,invInCents=0,invOutCents=0,finInCents=0,finOutCents=0;
+    const obsCash=book.openingBalances&&typeof book.openingBalances==='object'?book.openingBalances:{};
+    for(const [sc,ob] of Object.entries(obsCash)){
+      if(!cashCodes.has(sc))continue;
+      openingCashCents+=(Math.round(Number(ob?.debitCents)||0))-(Math.round(Number(ob?.creditCents)||0));
+    }
     for(const v of list('glVouchers').filter(v=>v.bookId===book.id&&v.status==='posted'&&(!to||v.date<=to))){
       const cashLines=v.lines.filter(l=>cashCodes.has(l.subjectCode));if(!cashLines.length)continue;
       const netCash=cashLines.reduce((a,l)=>a+l.debitCents-l.creditCents,0);
