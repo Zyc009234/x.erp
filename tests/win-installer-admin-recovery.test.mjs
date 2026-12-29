@@ -1,0 +1,573 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
+
+const require = createRequire(import.meta.url);
+const root = path.resolve(import.meta.dirname, '..');
+const SERVER = path.join(root, 'src', 'server.js');
+const PORTAL = path.join(root, 'src', 'portal.js');
+const RECOVERY_SCRIPT = path.join(root, 'windows', 'win-admin-recovery.js');
+const recovery = require(RECOVERY_SCRIPT);
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
+  });
+}
+
+async function waitPing(base, child) {
+  for (let i = 0; i < 120; i++) {
+    try {
+      const r = await fetch(base + '/api/ping');
+      if (r.ok) return await r.json();
+    } catch {}
+    if (child && child.exitCode !== null) return null;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  return null;
+}
+
+async function reqJson(base, token, method, url, body, expectStatus = 200) {
+  const r = await fetch(base + url, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => ({}));
+  assert.equal(r.status, expectStatus, `${method} ${url} -> ${r.status} ${JSON.stringify(data)}`);
+  return data;
+}
+
+async function stopProc(proc) {
+  if (!proc || proc.exitCode !== null) return;
+  await new Promise(resolve => {
+    const t = setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} resolve(); }, 4000);
+    proc.once('exit', () => { clearTimeout(t); resolve(); });
+    try { proc.kill('SIGTERM'); } catch { clearTimeout(t); resolve(); }
+  });
+  await new Promise(r => setTimeout(r, 400));
+}
+
+function runRecoveryCli(args, { input, env } = {}) {
+  return spawnSync(process.execPath, [RECOVERY_SCRIPT, ...args], {
+    encoding: 'utf8',
+    input,
+    env: { ...process.env, ...(env || {}) },
+  });
+}
+
+function checkAllBytesFreeOf(filePath, secret) {
+  const buf = fs.readFileSync(filePath);
+  assert.equal(buf.includes(Buffer.from(secret, 'utf8')), false, `plaintext password leaked in ${filePath}`);
+}
+
+test('1. 全新空目录检测为 fresh（无已有数据），不触发恢复', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-fresh-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const r = runRecoveryCli(['inspect', '--data', dir, '--json']);
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.ok, true);
+  assert.equal(out.hasExistingData, false);
+  assert.equal(out.mode, 'fresh');
+  assert.ok(out.minPwdLen >= 12);
+
+  const kv = runRecoveryCli(['inspect', '--data', dir, '--format', 'kv']);
+  assert.equal(kv.status, 0);
+  assert.match(kv.stdout, /^HAS_EXISTING_DATA=0$/m);
+  assert.match(kv.stdout, /^MODE=fresh$/m);
+});
+
+test('2. 单账套旧版数据库：正常升级不改密；保留数据恢复仅重置 admin 并完整保留全部数据/附件/备份/授权', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-legacy-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const port1 = await freePort();
+  const base1 = `http://127.0.0.1:${port1}`;
+  const srv = spawn(process.execPath, [SERVER, '--data', dir, '--port', String(port1)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(srv));
+  await waitPing(base1, srv);
+
+  const admLogin = await reqJson(base1, null, 'POST', '/api/login', { username: 'admin', password: 'admin123' });
+  await reqJson(base1, admLogin.token, 'PUT', '/api/settings', { modules: ['inventory', 'products', 'sales', 'parties'] });
+  const prod = await reqJson(base1, admLogin.token, 'POST', '/api/products', { sku: 'LEG-001', name: '旧版保留商品', unit: '个', stock: 15, cost: 8, price: 20 });
+  const cust = await reqJson(base1, admLogin.token, 'POST', '/api/customers', { name: '旧版客户甲' });
+  const so = await reqJson(base1, admLogin.token, 'POST', '/api/orders/sales', {
+    partyId: cust.id,
+    date: '2026-12-20',
+    items: [{ productId: prod.id, qty: 2, price: 20 }],
+  });
+  const role = await reqJson(base1, admLogin.token, 'POST', '/api/roles', { name: '只读查库角色', perms: ['inventory', 'products'] });
+  await reqJson(base1, admLogin.token, 'POST', '/api/users', { username: 'staff1', name: '员工一', roleId: role.id, password: 'StaffOldPassword123' });
+  const staffLogin = await reqJson(base1, null, 'POST', '/api/login', { username: 'staff1', password: 'StaffOldPassword123' });
+  await stopProc(srv);
+
+  // 写入测试附件（images 表）、授权激活状态 meta 与历史备份文件
+  const dbPath = path.join(dir, 'erp.db');
+  const db = new DatabaseSync(dbPath);
+  const imgBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03]);
+  db.prepare('INSERT OR REPLACE INTO images (id, mime, data, updated_at) VALUES (?, ?, ?, ?)').run('img-keep-1', 'image/png', imgBytes, new Date().toISOString());
+  db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('workspaceProfile', ?)").run(JSON.stringify({ id: 'inventory-lite', licenseCode: 'LIC-KEEP-MOCK', activated: true }));
+  const staffRowBefore = db.prepare("SELECT salt, hash FROM users WHERE username = 'staff1'").get();
+  db.close();
+
+  const backupDirExisting = path.join(dir, 'backups');
+  fs.mkdirSync(backupDirExisting, { recursive: true });
+  const sentinelBackup = path.join(backupDirExisting, 'daily-old-backup.json');
+  fs.writeFileSync(sentinelBackup, '{"keep":true}', 'utf8');
+
+  // 模拟正常升级：不调用 recovery，直接以 portal.js 启动，原密码与数据保留
+  const pPort0 = await freePort(), bPort0 = await freePort();
+  const baseP0 = `http://127.0.0.1:${pPort0}`;
+  const portal0 = spawn(process.execPath, [PORTAL, '--data', dir, '--port', String(pPort0), '--base-port', String(bPort0)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(portal0));
+  await waitPing(baseP0, portal0);
+  const normAdm = await reqJson(baseP0, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123', company: 'default' });
+  assert.ok(normAdm.token, 'normal upgrade must preserve old admin password');
+  await stopProc(portal0);
+
+  // 现在删掉 registry.db 回归纯单账套旧库场景，验证 legacy 恢复
+  fs.rmSync(path.join(dir, 'registry.db'), { force: true });
+  fs.rmSync(path.join(dir, 'registry.db-wal'), { force: true });
+  fs.rmSync(path.join(dir, 'registry.db-shm'), { force: true });
+
+  const insp = runRecoveryCli(['inspect', '--data', dir, '--json']);
+  assert.equal(insp.status, 0, insp.stderr);
+  const inspJson = JSON.parse(insp.stdout);
+  assert.equal(inspJson.mode, 'legacy');
+  assert.equal(inspJson.defaultUsername, 'admin');
+  assert.equal(inspJson.activeAdmins.length, 1);
+  assert.equal(inspJson.activeAdmins[0].username, 'admin');
+  assert.ok(inspJson.activeAdmins[0].sessionCount >= 1);
+
+  // 执行保留数据恢复
+  const newPwd = 'WinRecovLegacy!2026';
+  const rec = runRecoveryCli(
+    ['apply', '--data', dir, '--username', 'admin', '--confirm-local-admin', '--password-stdin', '--actor', 'TEST\\Admin', '--json'],
+    { input: newPwd + '\n' }
+  );
+  assert.equal(rec.status, 0, rec.stdout + rec.stderr);
+  assert.equal(rec.stdout.includes(newPwd), false, 'stdout must not leak password');
+  assert.equal(rec.stderr.includes(newPwd), false, 'stderr must not leak password');
+  const recJson = JSON.parse(rec.stdout);
+  assert.equal(recJson.ok, true);
+  assert.equal(recJson.verified, true);
+  assert.deepEqual(recJson.affectedLedgers, ['default']);
+  assert.ok(fs.existsSync(recJson.backupDir));
+  assert.ok(fs.existsSync(path.join(recJson.backupDir, 'manifest.json')));
+  checkAllBytesFreeOf(path.join(recJson.backupDir, 'manifest.json'), newPwd);
+
+  // 验证数据库层面：仅 admin 改密且会话失效，staff1 密码/会话未变，附件/授权/审计脱敏
+  const dbAfter = new DatabaseSync(dbPath, { readOnly: true });
+  const staffRowAfter = dbAfter.prepare("SELECT salt, hash FROM users WHERE username = 'staff1'").get();
+  assert.deepEqual(staffRowAfter, staffRowBefore);
+  const admRowAfter = dbAfter.prepare("SELECT id FROM users WHERE username = 'admin'").get();
+  const staffId = dbAfter.prepare("SELECT id FROM users WHERE username = 'staff1'").get().id;
+  assert.equal(dbAfter.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?').get(admRowAfter.id).n, 0);
+  assert.ok(dbAfter.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?').get(staffId).n >= 1);
+  const imgAfter = dbAfter.prepare("SELECT data FROM images WHERE id = 'img-keep-1'").get();
+  assert.deepEqual(Buffer.from(imgAfter.data), imgBytes);
+  const wpMeta = JSON.parse(dbAfter.prepare("SELECT value FROM meta WHERE key = 'workspaceProfile'").get().value);
+  assert.equal(wpMeta.licenseCode, 'LIC-KEEP-MOCK');
+  const auditText = JSON.stringify(dbAfter.prepare('SELECT * FROM audit').all());
+  assert.equal(auditText.includes(newPwd), false, 'audit must not contain plaintext password');
+  assert.match(auditText, /安装器重置管理员密码/);
+  dbAfter.close();
+  assert.equal(fs.readFileSync(sentinelBackup, 'utf8'), '{"keep":true}');
+
+  // 升级后启动真实 portal.js 验证登录、旧会话与业务数据
+  const pPort = await freePort(), bPort = await freePort();
+  const baseP = `http://127.0.0.1:${pPort}`;
+  const portal = spawn(process.execPath, [PORTAL, '--data', dir, '--port', String(pPort), '--base-port', String(bPort)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(portal));
+  await waitPing(baseP, portal);
+
+  await reqJson(baseP, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123', company: 'default' }, 401);
+  const newLogin = await reqJson(baseP, null, 'POST', '/api/portal/login', { username: 'admin', password: newPwd, company: 'default' }, 200);
+  const data = await reqJson(baseP, newLogin.token, 'GET', '/api/data', undefined, 200);
+  assert.ok(data.data.products.some(p => p.sku === 'LEG-001' && p.stock === 15));
+  assert.ok(data.data.sales.some(o => o.id === so.id));
+  await reqJson(baseP, null, 'POST', '/api/portal/login', { username: 'staff1', password: 'StaffOldPassword123', company: 'default' }, 200);
+});
+
+test('3. 多账套（含启用与停用账套）恢复、重复恢复与真实 portal.js 会话失效验证', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-portal-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const pPort1 = await freePort(), bPort1 = await freePort();
+  const base1 = `http://127.0.0.1:${pPort1}`;
+  let portal = spawn(process.execPath, [PORTAL, '--data', dir, '--port', String(pPort1), '--base-port', String(bPort1)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(portal));
+  await waitPing(base1, portal);
+
+  const adm1 = await reqJson(base1, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123', company: 'default' });
+  await reqJson(base1, adm1.token, 'POST', '/api/portal/companies', { code: 'co_a', name: '甲公司' });
+  await reqJson(base1, adm1.token, 'POST', '/api/portal/companies', { code: 'co_b', name: '乙公司' });
+  await reqJson(base1, adm1.token, 'POST', '/api/portal/companies', { code: 'co_c', name: '停用丙公司' });
+
+  // 在各个账套写入独立数据
+  await reqJson(base1, adm1.token, 'POST', '/api/products', { sku: 'DEF-1', name: '默认公司品', unit: '件', stock: 5 });
+  await reqJson(base1, adm1.token, 'POST', '/api/portal/switch', { company: 'co_a' });
+  await reqJson(base1, adm1.token, 'POST', '/api/products', { sku: 'COA-1', name: '甲公司品', unit: '箱', stock: 7 });
+  await reqJson(base1, adm1.token, 'POST', '/api/portal/switch', { company: 'co_b' });
+  await reqJson(base1, adm1.token, 'POST', '/api/products', { sku: 'COB-1', name: '乙公司品', unit: '包', stock: 9 });
+  await reqJson(base1, adm1.token, 'POST', '/api/portal/switch', { company: 'co_c' });
+  await reqJson(base1, adm1.token, 'POST', '/api/products', { sku: 'COC-1', name: '丙公司品', unit: '桶', stock: 11 });
+
+  // 创建普通用户 ops1（保留原密码）和停用 co_c
+  await reqJson(base1, adm1.token, 'POST', '/api/portal/members/batch', { username: 'ops1', name: '运营一', password: 'OpsOldPassword123', companies: ['default', 'co_a'] });
+  const opsLogin = await reqJson(base1, null, 'POST', '/api/portal/login', { username: 'ops1', password: 'OpsOldPassword123', company: 'default' });
+  assert.ok(opsLogin.token);
+  await reqJson(base1, adm1.token, 'POST', '/api/portal/switch', { company: 'default' });
+  await reqJson(base1, adm1.token, 'PUT', '/api/portal/companies/co_c', { enabled: false });
+
+  await stopProc(portal);
+
+  // 追加另一个全局管理员 admin2 验证不会被顺带重置
+  const regDb = new DatabaseSync(path.join(dir, 'registry.db'));
+  const adm2Hp = recovery.hashPwd('AdminTwoKeep!999');
+  regDb.prepare('INSERT INTO users (id, username, name, salt, hash, admin, created) VALUES (?,?,?,?,?,1,?)')
+    .run('gu-admin2', 'admin2', '第二管理员', adm2Hp.salt, adm2Hp.hash, new Date().toISOString());
+  const opsBefore = regDb.prepare("SELECT salt, hash FROM users WHERE username = 'ops1'").get();
+  regDb.close();
+
+  // 执行第一次恢复
+  const pwd1 = 'PortalRecovFirst!2026';
+  const rec1 = runRecoveryCli(
+    ['apply', '--data', dir, '--username', 'admin', '--confirm-local-admin', '--password-stdin', '--format', 'kv'],
+    { input: pwd1 }
+  );
+  assert.equal(rec1.status, 0, rec1.stdout + rec1.stderr);
+  assert.match(rec1.stdout, /^OK=1$/m);
+  assert.match(rec1.stdout, /^MODE=portal$/m);
+  assert.match(rec1.stdout, /^VERIFIED=1$/m);
+  assert.match(rec1.stdout, /co_a/);
+  assert.match(rec1.stdout, /co_b/);
+  assert.match(rec1.stdout, /co_c/);
+  assert.equal(rec1.stdout.includes(pwd1), false);
+  const backup1 = (/^BACKUP_DIR=(.+)$/m.exec(rec1.stdout) || [])[1];
+  assert.ok(backup1 && fs.existsSync(backup1));
+
+  // 执行重复恢复（第二次覆盖安装重置）
+  await new Promise(r => setTimeout(r, 20));
+  const pwd2 = 'PortalRecovSecond!2026';
+  const rec2 = runRecoveryCli(
+    ['apply', '--data', dir, '--username', 'admin', '--confirm-local-admin', '--password-stdin', '--json'],
+    { input: pwd2 }
+  );
+  assert.equal(rec2.status, 0, rec2.stdout + rec2.stderr);
+  const rec2Json = JSON.parse(rec2.stdout);
+  assert.equal(rec2Json.ok, true);
+  assert.notEqual(rec2Json.backupDir, backup1, 'repeated recovery must create distinct backup dir');
+
+  // 确认 ops1 与 admin2 未被改动
+  const regAfter = new DatabaseSync(path.join(dir, 'registry.db'), { readOnly: true });
+  assert.deepEqual(regAfter.prepare("SELECT salt, hash FROM users WHERE username = 'ops1'").get(), opsBefore);
+  assert.equal(regAfter.prepare("SELECT hash FROM users WHERE username = 'admin2'").get().hash, adm2Hp.hash);
+  const metaRec = regAfter.prepare("SELECT value FROM portal_meta WHERE key = 'lastAdminRecovery'").get().value;
+  assert.equal(metaRec.includes(pwd2), false);
+  regAfter.close();
+
+  // 启动 portal.js 实测：旧会话、旧密码、第一次密码全部失效，最新密码可登全部启用账套
+  const pPort2 = await freePort(), bPort2 = await freePort();
+  const base2 = `http://127.0.0.1:${pPort2}`;
+  portal = spawn(process.execPath, [PORTAL, '--data', dir, '--port', String(pPort2), '--base-port', String(bPort2)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(portal));
+  await waitPing(base2, portal);
+
+  await reqJson(base2, adm1.token, 'GET', '/api/data', undefined, 401);
+  await reqJson(base2, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123', company: 'default' }, 401);
+  await reqJson(base2, null, 'POST', '/api/portal/login', { username: 'admin', password: pwd1, company: 'default' }, 401);
+
+  const okNew = await reqJson(base2, null, 'POST', '/api/portal/login', { username: 'admin', password: pwd2, company: 'default' }, 200);
+  const dDef = await reqJson(base2, okNew.token, 'GET', '/api/data', undefined, 200);
+  assert.ok(dDef.data.products.some(p => p.sku === 'DEF-1' && p.stock === 5));
+  await reqJson(base2, okNew.token, 'POST', '/api/portal/switch', { company: 'co_a' }, 200);
+  const dA = await reqJson(base2, okNew.token, 'GET', '/api/data', undefined, 200);
+  assert.ok(dA.data.products.some(p => p.sku === 'COA-1' && p.stock === 7));
+  await reqJson(base2, okNew.token, 'POST', '/api/portal/switch', { company: 'co_b' }, 200);
+  const dB = await reqJson(base2, okNew.token, 'GET', '/api/data', undefined, 200);
+  assert.ok(dB.data.products.some(p => p.sku === 'COB-1' && p.stock === 9));
+
+  // ops1 和 admin2 原密码继续可用
+  await reqJson(base2, null, 'POST', '/api/portal/login', { username: 'ops1', password: 'OpsOldPassword123', company: 'default' }, 200);
+  await reqJson(base2, null, 'POST', '/api/portal/login', { username: 'admin2', password: 'AdminTwoKeep!999', company: 'default' }, 200);
+});
+
+test('4. 禁用管理员账号规则：单账套拒绝且不隐式启用；多账套部分禁用跳过并保持 disabled=1', async t => {
+  // Case A: 单账套 admin 已禁用
+  const dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-dis-single-'));
+  t.after(() => fs.rmSync(dirA, { recursive: true, force: true }));
+  const portA = await freePort();
+  const srvA = spawn(process.execPath, [SERVER, '--data', dirA, '--port', String(portA)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(srvA));
+  await waitPing(`http://127.0.0.1:${portA}`, srvA);
+  await stopProc(srvA);
+
+  const dbA = new DatabaseSync(path.join(dirA, 'erp.db'));
+  dbA.prepare("UPDATE users SET disabled = 1 WHERE username = 'admin'").run();
+  const beforeA = dbA.prepare("SELECT salt, hash, disabled FROM users WHERE username = 'admin'").get();
+  dbA.close();
+
+  const inspA = recovery.inspectDataDir(dirA);
+  assert.equal(inspA.activeAdmins.length, 0);
+  assert.equal(inspA.disabledAdmins[0].username, 'admin');
+  assert.throws(
+    () => recovery.applyAdminRecovery({ dataDir: dirA, username: 'admin', password: 'ShouldNotWork!2026', confirmLocalAdmin: true }),
+    e => e.code === 'TARGET_DISABLED'
+  );
+  const dbACheck = new DatabaseSync(path.join(dirA, 'erp.db'), { readOnly: true });
+  assert.deepEqual(dbACheck.prepare("SELECT salt, hash, disabled FROM users WHERE username = 'admin'").get(), beforeA);
+  dbACheck.close();
+
+  // Case B: 多账套 admin 在 co_b 被禁用，在 default/co_a 正常
+  const dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-dis-multi-'));
+  t.after(() => fs.rmSync(dirB, { recursive: true, force: true }));
+  const pPort = await freePort(), bPort = await freePort();
+  const base = `http://127.0.0.1:${pPort}`;
+  const portal = spawn(process.execPath, [PORTAL, '--data', dirB, '--port', String(pPort), '--base-port', String(bPort)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(portal));
+  await waitPing(base, portal);
+  const adm = await reqJson(base, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123', company: 'default' });
+  await reqJson(base, adm.token, 'POST', '/api/portal/companies', { code: 'co_a', name: '甲' });
+  await reqJson(base, adm.token, 'POST', '/api/portal/companies', { code: 'co_b', name: '乙' });
+  await reqJson(base, adm.token, 'POST', '/api/portal/switch', { company: 'co_b' });
+  await reqJson(base, adm.token, 'POST', '/api/portal/members/batch', { username: 'staff_b', name: '普通用户', password: 'StaffBPassword123', companies: ['co_b'] });
+  await stopProc(portal);
+
+  const coBDbPath = path.join(dirB, 'companies', 'co_b', 'erp.db');
+  const coBDb = new DatabaseSync(coBDbPath);
+  const admB = coBDb.prepare("SELECT id, salt, hash FROM users WHERE username = 'admin'").get();
+  coBDb.prepare('UPDATE users SET disabled = 1 WHERE id = ?').run(admB.id);
+  coBDb.prepare('INSERT INTO sessions (token, user_id, expires) VALUES (?, ?, ?)').run('stale-disabled-tok', admB.id, Date.now() + 864e5);
+  coBDb.close();
+
+  const resB = recovery.applyAdminRecovery({
+    dataDir: dirB,
+    username: 'admin',
+    password: 'MultiSkipDisabled!2026',
+    confirmLocalAdmin: true,
+  });
+  assert.equal(resB.ok, true);
+  assert.deepEqual(resB.skippedDisabledLedgers, ['co_b']);
+  assert.ok(resB.affectedLedgers.includes('default'));
+  assert.ok(resB.affectedLedgers.includes('co_a'));
+  assert.ok(!resB.affectedLedgers.includes('co_b'));
+
+  const coBCheck = new DatabaseSync(coBDbPath, { readOnly: true });
+  const admBAfter = coBCheck.prepare("SELECT salt, hash, disabled FROM users WHERE username = 'admin'").get();
+  assert.equal(admBAfter.disabled, 1, 'disabled admin must stay disabled');
+  assert.equal(admBAfter.hash, admB.hash, 'disabled admin hash must not be altered');
+  assert.equal(coBCheck.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?').get(admB.id).n, 0, 'residual session must be purged');
+  coBCheck.close();
+
+  // Case C: 非管理员目标拒绝
+  assert.throws(
+    () => recovery.applyAdminRecovery({ dataDir: dirB, username: 'staff_b', password: 'NonAdminReject!2026', confirmLocalAdmin: true }),
+    e => e.code === 'TARGET_NOT_FOUND' || e.code === 'TARGET_NOT_ADMIN'
+  );
+});
+
+test('5. 密码策略、禁止 argv 传密、非授权/非管理员拒绝与服务运行拦截', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-policy-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const rInit = spawnSync(process.execPath, [SERVER, '--data', dir, '--port', '0', '--init'], {
+    encoding: 'utf8',
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  assert.equal(rInit.status, 0, rInit.stderr);
+  const dbPath = path.join(dir, 'erp.db');
+  const db0 = new DatabaseSync(dbPath, { readOnly: true });
+  const hashBefore = db0.prepare("SELECT hash FROM users WHERE username = 'admin'").get().hash;
+  db0.close();
+
+  // 禁止通过 CLI argv 传密
+  const badArgv = runRecoveryCli(['apply', '--data', dir, '--password', 'ArgvLeakPassword123', '--confirm-local-admin']);
+  assert.equal(badArgv.status, 2);
+  assert.match(badArgv.stdout, /PASSWORD_VIA_ARGV_FORBIDDEN/);
+
+  // 密码策略：< 12 位与全空白拒绝
+  for (const weak of ['', '           ', 'Abc12345678']) {
+    assert.throws(
+      () => recovery.applyAdminRecovery({ dataDir: dir, username: 'admin', password: weak, confirmLocalAdmin: true }),
+      e => e.code === 'WEAK_PASSWORD'
+    );
+  }
+  // 自定义更严策略 XERP_MIN_PWD_LEN=16
+  assert.throws(
+    () => recovery.applyAdminRecovery({ dataDir: dir, username: 'admin', password: 'TwelveChar!1', confirmLocalAdmin: true, env: { XERP_MIN_PWD_LEN: '16' } }),
+    e => e.code === 'WEAK_PASSWORD'
+  );
+
+  // 非本机管理员拒绝（CLI 模拟 + API 注入）
+  const nonAdm = runRecoveryCli(
+    ['apply', '--data', dir, '--username', 'admin', '--confirm-local-admin', '--password-stdin'],
+    { input: 'ValidLongPass!2026', env: { XERP_RECOVERY_SIMULATE_NON_ADMIN: '1' } }
+  );
+  assert.equal(nonAdm.status, 5);
+  assert.match(nonAdm.stdout, /NOT_LOCAL_ADMIN/);
+
+  // 缺少显式确认拒绝
+  assert.throws(
+    () => recovery.applyAdminRecovery({ dataDir: dir, username: 'admin', password: 'ValidLongPass!2026', confirmLocalAdmin: false }),
+    e => e.code === 'CONFIRMATION_REQUIRED'
+  );
+
+  // 服务仍在运行拒绝
+  assert.throws(
+    () => recovery.applyAdminRecovery({ dataDir: dir, username: 'admin', password: 'ValidLongPass!2026', confirmLocalAdmin: true, serviceRunning: true }),
+    e => e.code === 'SERVICE_RUNNING'
+  );
+
+  // 以上失败均未改动原数据库、未生成备份
+  const db1 = new DatabaseSync(dbPath, { readOnly: true });
+  assert.equal(db1.prepare("SELECT hash FROM users WHERE username = 'admin'").get().hash, hashBefore);
+  db1.close();
+  assert.equal(fs.existsSync(path.join(dir, 'backups')), false);
+});
+
+test('6. 多账套中途失败自动全量回滚（无部分改密、原会话/密码/数据 100% 恢复）+ 损坏库预检拦截', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-rollback-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const pPort = await freePort(), bPort = await freePort();
+  const base = `http://127.0.0.1:${pPort}`;
+  const portal = spawn(process.execPath, [PORTAL, '--data', dir, '--port', String(pPort), '--base-port', String(bPort)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(portal));
+  await waitPing(base, portal);
+  const adm = await reqJson(base, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123', company: 'default' });
+  await reqJson(base, adm.token, 'POST', '/api/portal/companies', { code: 'co_a', name: '甲' });
+  await reqJson(base, adm.token, 'POST', '/api/portal/companies', { code: 'co_b', name: '乙' });
+  await stopProc(portal);
+
+  const regBefore = new DatabaseSync(path.join(dir, 'registry.db'), { readOnly: true });
+  const regUserBefore = regBefore.prepare("SELECT salt, hash FROM users WHERE username = 'admin'").get();
+  const regSessBefore = regBefore.prepare('SELECT COUNT(*) AS n FROM sessions').get().n;
+  regBefore.close();
+
+  const defBefore = new DatabaseSync(path.join(dir, 'erp.db'), { readOnly: true });
+  const defUserBefore = defBefore.prepare("SELECT salt, hash FROM users WHERE username = 'admin'").get();
+  defBefore.close();
+
+  // 在 registry.db 和 default/erp.db 已提交后，对 co_a 注入故障
+  let caught = null;
+  try {
+    recovery.applyAdminRecovery({
+      dataDir: dir,
+      username: 'admin',
+      password: 'ShouldRollback!2026',
+      confirmLocalAdmin: true,
+      faultInjectOnLedgerCode: 'co_a',
+    });
+  } catch (e) {
+    caught = e;
+  }
+  assert.ok(caught, 'must throw on simulated ledger failure');
+  assert.equal(caught.rolledBack, true, 'must automatically roll back all ledgers');
+  assert.ok(caught.backupDir && fs.existsSync(caught.backupDir));
+
+  // 验证全部数据库与会话恢复到故障前精确状态
+  const regAfter = new DatabaseSync(path.join(dir, 'registry.db'), { readOnly: true });
+  assert.deepEqual(regAfter.prepare("SELECT salt, hash FROM users WHERE username = 'admin'").get(), regUserBefore);
+  assert.equal(regAfter.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, regSessBefore);
+  assert.equal(regAfter.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  regAfter.close();
+
+  const defAfter = new DatabaseSync(path.join(dir, 'erp.db'), { readOnly: true });
+  assert.deepEqual(defAfter.prepare("SELECT salt, hash FROM users WHERE username = 'admin'").get(), defUserBefore);
+  assert.equal(defAfter.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  defAfter.close();
+
+  // 预检拦截损坏数据库（写前失败）
+  const corruptDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-corrupt-'));
+  t.after(() => fs.rmSync(corruptDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(corruptDir, 'erp.db'), 'not a valid sqlite database');
+  const inspBad = recovery.inspectDataDir(corruptDir);
+  assert.equal(inspBad.integrityOk, false);
+  assert.throws(
+    () => recovery.applyAdminRecovery({ dataDir: corruptDir, username: 'admin', password: 'ValidLongPass!2026', confirmLocalAdmin: true }),
+    e => e.code === 'DB_CORRUPT'
+  );
+});
+
+test('7. 安装器脚本、PowerShell、构建清单、README 契约核查 & 无远程免登录恢复接口', () => {
+  const ps1 = fs.readFileSync(path.join(root, 'windows', 'xerp-service.ps1'), 'utf8');
+  // PowerShell 5.1 必须纯 ASCII
+  assert.equal(/[^\x00-\x7F]/.test(ps1), false, 'xerp-service.ps1 must be ASCII-only');
+  assert.match(ps1, /Test-IsLocalAdmin/);
+  assert.match(ps1, /icacls\.exe.*S-1-5-32-544.*S-1-5-18/s);
+  assert.match(ps1, /Overwrite-AndRemoveFile/);
+  assert.match(ps1, /--password-stdin/);
+  assert.match(ps1, /StandardInput\.BaseStream\.Write/);
+  assert.match(ps1, /Array\]::Clear\(\$pwdBytes/);
+  assert.doesNotMatch(ps1, /--password\s+/);
+
+  const iss = fs.readFileSync(path.join(root, 'windows', 'xerp.iss'), 'utf8');
+  assert.match(iss, /PrivilegesRequired=admin/);
+  assert.match(iss, /registry\.db/);
+  assert.match(iss, /companies/);
+  assert.match(iss, /正常升级（保留原用户名和密码）/);
+  assert.match(iss, /保留数据并重置管理员密码/);
+  assert.match(iss, /ModePage\.SelectedValueIndex := 0/);
+  assert.match(iss, /ShouldSkipPage/);
+  assert.match(iss, /TPasswordEdit/);
+  assert.match(iss, /RecoveryConfirmCheck/);
+  assert.match(iss, /IsAdmin/);
+  assert.match(iss, /DeinitializeSetup/);
+  assert.match(iss, /CurUninstallStepChanged/);
+  assert.match(iss, /not HasExistingData/);
+
+  const buildPs1 = fs.readFileSync(path.join(root, 'windows', 'build-windows.ps1'), 'utf8');
+  assert.match(buildPs1, /win-admin-recovery\.js/);
+  assert.match(buildPs1, /保留数据并重置管理员密码/);
+  assert.match(buildPs1, /admin-recovery-/);
+
+  const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+  assert.match(readme, /保留数据恢复管理员密码/);
+  assert.match(readme, /至少 12 位/);
+
+  // 严禁任何远程免登录恢复接口
+  const serverJs = fs.readFileSync(SERVER, 'utf8');
+  const portalJs = fs.readFileSync(PORTAL, 'utf8');
+  assert.doesNotMatch(serverJs, /\/api\/.*(recover|reset-admin|forgot-password)/i);
+  assert.doesNotMatch(portalJs, /\/api\/.*(recover|reset-admin|forgot-password)/i);
+});

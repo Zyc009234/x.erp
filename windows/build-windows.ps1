@@ -32,7 +32,7 @@ else {  # Node.js 安装目录里没有 LICENSE 时，从官方仓库取对应�
 }
 Copy-Item (Join-Path $Root 'src\server.js'), (Join-Path $Root 'src\portal.js'), (Join-Path $Root 'src\open-api.js'), (Join-Path $Root 'src\gap-features.js'), (Join-Path $Root 'src\tax-money.js'), (Join-Path $Root 'src\currency.js'), (Join-Path $Root 'src\security-config.js'), (Join-Path $Root 'src\accounting.js'), (Join-Path $Root 'src\agri-grain.js'), (Join-Path $Root 'src\ecommerce-analytics.js'), (Join-Path $Root 'src\ai-helper.js'), (Join-Path $Root 'src\public-image-sanitize.js'), (Join-Path $Root 'src\qr-svg.js'), (Join-Path $Root 'src\xlsx-cell-patch.js'), (Join-Path $Root 'src\inventory-overview.js'), (Join-Path $Root 'src\special-materials.js'), (Join-Path $Root 'src\help-kb.json'), (Join-Path $Root 'src\index.html') $App
 Copy-Item (Join-Path $Root 'src\vendor') $App -Recurse
-Copy-Item (Join-Path $Win 'xerp-service.ps1') $App
+Copy-Item (Join-Path $Win 'xerp-service.ps1'), (Join-Path $Win 'win-admin-recovery.js') $App
 Copy-Item (Join-Path $Win 'ChineseSimplified.isl') $Stage
 
 $readme = @"
@@ -50,8 +50,8 @@ x.erp 以后台服务运行（任务计划程序里名为「x.erp」的任务，
 
 【数据】
 全部数据保存在 C:\ProgramData\XERP：
-  erp.db       数据库
-  backups\     每日自动备份（保留 30 天）
+  erp.db       数据库（多账套另有 registry.db 和 companies\）
+  backups\     每日自动备份（保留 30 天）；通过安装器恢复管理员密码前会自动生成 backups\admin-recovery-*\ 一致性备份
   logs\        运行日志
 升级（直接运行新版安装包覆盖安装）和卸载都不会删除数据。
 
@@ -59,7 +59,12 @@ x.erp 以后台服务运行（任务计划程序里名为「x.erp」的任务，
 打不开页面：浏览器访问 http://127.0.0.1:端口/api/ping，能看到 {"ok":true,"app":"XERP",...} 说明服务正常；
   否则查看 C:\ProgramData\XERP\logs 和 install.log。
 端口被占用：重新运行安装包，在「服务设置」里换一个端口。
-忘记管理员密码：用另一个管理员账号在 系统设置 → 用户管理 里重置。
+忘记管理员密码：
+  - 仍有其他管理员账号：用另一个管理员账号在 系统设置 → 用户管理 里重置。
+  - 忘记唯一管理员密码：以本机 Windows 管理员身份重新运行 x.erp 安装包，向导检测到已有数据后默认「正常升级（保留原用户名和密码）」；
+    如需重置，请显式选择「保留数据并重置管理员密码」，核对涉及的管理员账号与账套并勾选确认，设置至少 12 位新密码。
+    说明：恢复前会自动停服并做一致性备份，仅重置所选启用状态的管理员密码并使旧会话失效，其他账号/角色/业务数据/附件/授权均完整保留；
+    已禁用的管理员账号不会被隐式重新启用；如中途失败会自动回滚。严禁或不存在任何远程免登录恢复接口。
 
 反馈与更新：http://101.201.141.121/xerp/
 "@
