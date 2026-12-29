@@ -18555,5 +18555,13 @@
   "货位移位抵消": "movimientos de ubicación se compensan",
   "跨授权集边界调拨如实计入": "Las transferencias fuera del alcance se incluyen exactamente",
   "子集仓库期末金额按流水结存": "El valor final del subconjunto de almacenes usa el flujo del libro",
-  "无权操作其他门店或未授权仓库的待办": "Sin autorización para modificar tareas de otra tienda o almacén no autorizado"
+  "无权操作其他门店或未授权仓库的待办": "Sin autorización para modificar tareas de otra tienda o almacén no autorizado",
+  "确定删除该文档版本吗": "¿Eliminar esta versión del documento?",
+  "文档版本已删除": "Versión del documento eliminada",
+  "适应": "Ajustar",
+  "原图": "Original",
+  "无权删除该文档版本": "Sin permiso para eliminar esta versión del documento",
+  "已发布版本请先作废后再删除": "Anule las versiones publicadas antes de eliminarlas",
+  "无权删除他人待审核版本": "Sin permiso para eliminar la versión pendiente de otro usuario",
+  "删除项目文档版本": "Eliminar versión del documento del proyecto"
 }

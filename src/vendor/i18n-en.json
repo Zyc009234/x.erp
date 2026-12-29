@@ -18555,5 +18555,13 @@
   "货位移位抵消": "bin moves cancel out",
   "跨授权集边界调拨如实计入": "Cross-boundary transfers are included accurately",
   "子集仓库期末金额按流水结存": "Subset warehouse ending value uses ledger flow balance",
-  "无权操作其他门店或未授权仓库的待办": "Not authorized to modify todos from another store or unbound warehouse"
+  "无权操作其他门店或未授权仓库的待办": "Not authorized to modify todos from another store or unbound warehouse",
+  "确定删除该文档版本吗": "Delete this document version?",
+  "文档版本已删除": "Document version deleted",
+  "适应": "Fit",
+  "原图": "Actual",
+  "无权删除该文档版本": "No permission to delete this document version",
+  "已发布版本请先作废后再删除": "Void published versions before deleting",
+  "无权删除他人待审核版本": "No permission to delete another user's pending version",
+  "删除项目文档版本": "Delete project document version"
 }

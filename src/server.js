@@ -3910,6 +3910,7 @@ function pmCleanupEmptyProjectRows(projectId, keepRequestId = '') {
   for (const tbl of ['members', 'approvals', 'baselines']) {
     db.prepare(`DELETE FROM project_${tbl} WHERE project_id=?`).run(projectId);
   }
+  db.prepare(`DELETE FROM project_uploads WHERE project_id=? AND coalesce(json_extract(data, '$.status'), '') <> '上传中'`).run(projectId);
   // D-01: 保留轻量级幂等墓碑，防止已删项目的原创建请求延迟重放时复活项目
   if (keepRequestId) {
     db.prepare("UPDATE project_requests SET data = json_object('id', id, 'projectId', project_id, 'hash', json_extract(data, '$.hash'), 'creatorId', json_extract(data, '$.creatorId'), 'deleted', json('true')) WHERE project_id=? AND id<>?").run(projectId, keepRequestId);
@@ -10281,6 +10282,9 @@ function pmPut(kind, o) {
   if (kind === 'reservations' && !pmRestoring) openApi?.changed('inventory', o.productId);
   return o;
 }
+function pmDel(kind, id) {
+  return db.prepare(`DELETE FROM project_${kind} WHERE id=?`).run(String(id || ''));
+}
 function pmPerm(ctx, perm) {
   if (!ctx.perms.has('project.' + perm)) fail('没有项目权限：' + perm, 403);
 }
@@ -10452,7 +10456,11 @@ function pmProjectBlockers(p) {
     // D-01: 内部生命周期表（requests/members/approvals）不是外部业务引用；空自动初始计划基线不阻断删除
     if (['requests', 'members', 'approvals'].includes(k)) continue;
     const rows = pmRows(k, p.id);
-    const cnt = k === 'baselines' ? rows.filter(pmHasMeaningfulBaseline).length : rows.length;
+    const cnt = k === 'baselines'
+      ? rows.filter(pmHasMeaningfulBaseline).length
+      : k === 'uploads'
+        ? rows.filter(u => u.status === '上传中' && (!u.expires || u.expires >= Date.now())).length
+        : rows.length;
     if (cnt) reasons.push(`${labels[k] || k} ${cnt} 条`);
   }
   const prodCnt = list('productionOrders').filter((o) => o.projectId === p.id || (p.name && o.project === p.name)).length;
@@ -12659,7 +12667,12 @@ const PM_FORMATS = {
   dwg: 'application/octet-stream',
   dxf: 'application/octet-stream',
   docx: 'application/octet-stream',
+  doc: 'application/msword',
   xlsx: 'application/octet-stream',
+  xls: 'application/vnd.ms-excel',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  ppt: 'application/vnd.ms-powerpoint',
+  csv: 'text/csv',
   txt: 'text/plain',
 };
 function pmHash(buf) {
@@ -12947,6 +12960,67 @@ function pmDocumentAction(ctx) {
       at: new Date().toISOString(),
     });
     return pmPut('document_versions', v);
+  });
+}
+function pmDeleteDocumentVersion(ctx) {
+  const p = pmProject(ctx, ctx.params.id, true),
+    v = pmGet('document_versions', ctx.params.versionId);
+  if (!v || v.projectId !== p.id) fail('文档版本不存在', 404);
+  const canManageAny = ctx.user.role === 'admin' || ctx.perms.has('project.edit') || ctx.perms.has('project.publish');
+  const isOwnerEditable = v.creatorId === ctx.user.id && ctx.perms.has('project.upload') && ['草稿', '已驳回'].includes(v.status);
+  if (!canManageAny && !isOwnerEditable) fail('无权删除该文档版本', 403);
+  if (v.status === '已发布') fail('已发布版本请先作废后再删除', 409);
+  if (v.status === '待审核' && !canManageAny && v.creatorId !== ctx.user.id) fail('无权删除他人待审核版本', 403);
+  if (
+    list('productionOrders').some(
+      (o) =>
+        o.projectId === p.id &&
+        !['已完成', '已取消'].includes(o.status) &&
+        (o.documentVersionIds || []).includes(v.id),
+    )
+  )
+    fail('该版本仍被未结束生产订单引用，无法删除', 409);
+  return pmRequest(ctx, p.id, 'document-delete', () => {
+    const doc = pmGet('documents', v.documentId);
+    pmDel('document_versions', v.id);
+    for (const job of pmRows('conversion_jobs', p.id).filter(j => j.versionId === v.id)) {
+      pmDel('conversion_jobs', job.id);
+    }
+    const candidateFileIds = [...new Set([v.fileId, v.previewFileId, ...(v.previousFiles || []).map(x => x && x.fileId)].filter(Boolean))];
+    const remainVersions = pmRows('document_versions', p.id);
+    const stillUsedInProj = fid => remainVersions.some(rv =>
+      rv.fileId === fid || rv.previewFileId === fid || (rv.previousFiles || []).some(pf => pf && pf.fileId === fid)
+    );
+    const deletedHashes = [];
+    for (const fid of candidateFileIds) {
+      if (stillUsedInProj(fid)) continue;
+      const fo = pmGet('file_objects', fid);
+      if (fo && fo.projectId === p.id) {
+        if (fo.sha256) deletedHashes.push(fo.sha256);
+        pmDel('file_objects', fid);
+      }
+      for (const u of pmRows('uploads', p.id).filter(x => x.fileId === fid)) {
+        pmDel('uploads', u.id);
+      }
+    }
+    const allFiles = pmRows('file_objects');
+    for (const hash of new Set(deletedHashes)) {
+      if (!/^[a-f0-9]{64}$/.test(hash)) continue;
+      if (!allFiles.some(f => f.sha256 === hash)) {
+        try { fs.unlinkSync(pmFilePath(hash)); } catch {}
+      }
+    }
+    if (doc) {
+      const docRemain = remainVersions.filter(rv => rv.documentId === doc.id);
+      if (!docRemain.length) {
+        pmDel('documents', doc.id);
+      } else if (doc.currentVersionId === v.id) {
+        doc.currentVersionId = '';
+        pmPut('documents', doc);
+      }
+    }
+    audit(ctx, '删除项目文档版本', `${p.name} / ${doc ? doc.title : v.documentId} · ${v.revision}`);
+    return { id: v.id, documentId: v.documentId, deleted: true };
   });
 }
 function pmCanViewDocVersion(ctx, doc, v) {
@@ -18411,6 +18485,7 @@ route('POST','/api/projects/:id/uploads/:uploadId/complete',pmUploadComplete,{pe
 route('GET','/api/projects/:id/documents',pmDocuments,{perm:'project.document'});
 route('POST','/api/projects/:id/documents',pmDocument,{perm:'project.upload'});
 route('POST','/api/projects/:id/document-versions/:versionId/actions/:action',pmDocumentAction,{perm:'project.document'});
+route('DELETE','/api/projects/:id/document-versions/:versionId',pmDeleteDocumentVersion,{perm:'project.document'});
 route('GET','/api/projects/:id/document-versions/:versionId/file',pmVersionFile,{perm:'project.document'});
 route('GET','/api/projects/:id/document-versions/:versionId/impact',pmDocumentImpact,{perm:'project.document'});
 pmMigrateProjects();pmUploadCleanup();setInterval(pmUploadCleanup,3600000).unref();
@@ -18774,6 +18849,36 @@ route('PUT', '/api/orders/sales/:id/signature', ctx => tx(() => {
   put('sales', o, { keepVersion: true }); audit(ctx, '销售单手写签字', o.no);
   return maskOrder(ctx,'sales',o);
 }), { perm: 'sales' });
+function normalizeImportDate(v) {
+  if (v == null) return '';
+  if (v instanceof Date) {
+    if (!Number.isFinite(v.getTime())) return null;
+    const s = v.toISOString().slice(0, 10);
+    return isDate(s) ? s : null;
+  }
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v) || v < 1 || v > 80000) return null;
+    const s = new Date(Date.UTC(1899, 11, 30) + Math.floor(v) * 864e5).toISOString().slice(0, 10);
+    return isDate(s) ? s : null;
+  }
+  let s = String(v).replace(/^[\uFEFF\s']+/, '').trim();
+  if (!s) return '';
+  // Normalize fullwidth digits and separators commonly produced by Chinese IME / WPS / Excel
+  s = s.replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .replace(/[／]/g, '/')
+    .replace(/[－—]/g, '-')
+    .replace(/[．。]/g, '.');
+  if (/^\d{4,5}(?:\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    if (!Number.isFinite(n) || n < 1 || n > 80000) return null;
+    const ds = new Date(Date.UTC(1899, 11, 30) + Math.floor(n) * 864e5).toISOString().slice(0, 10);
+    return isDate(ds) ? ds : null;
+  }
+  const m = /^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?(?:[ T]+\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})?)?$/.exec(s);
+  if (!m) return null;
+  const iso = `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+  return isDate(iso) ? iso : null;
+}
 route('POST', '/api/orders/sales/import', ctx => tx(() => {
   const rows = Array.isArray((ctx.body || {}).rows) ? ctx.body.rows : [];
   if (!rows.length) fail('没有可导入的订单行');
@@ -18797,7 +18902,9 @@ route('POST', '/api/orders/sales/import', ctx => tx(() => {
     if(!code&&byName.get(nameKey)===null)fail('第 '+rowNo+' 行商品重名，请指定编号');
     const p=code?(bySku.get(code.toLowerCase())||byBarcode.get(code)):byName.get(nameKey);
     if(r.price!=null&&r.price!==''&&(!String(r.price).trim()||!Number.isFinite(Number(r.price))||Number(r.price)<0))fail('第 '+rowNo+' 行价格无效');
-    if(r.date&&!isDate(r.date))fail('第 '+rowNo+' 行日期无效');
+    const normDate = normalizeImportDate(r.date);
+    if(normDate === null)fail('第 '+rowNo+' 行日期无效');
+    const effDate = normDate || today();
     if(priorOrders.has(str(r.orderNo,60)))fail('第 '+rowNo+' 行来源单号已导入',409);
     if (!p) fail(`第 ${rowNo} 行：未找到商品「${code || r.productName || ''}」（请填货品编号或 69 条码）`);
     if(p.archived)fail(`第 ${rowNo} 行商品已停用`);
@@ -18820,10 +18927,10 @@ route('POST', '/api/orders/sales/import', ctx => tx(() => {
       : round4(Number((cust.prices && cust.prices[p.id] != null ? cust.prices[p.id] : p.price) || 0));
     const importOrderNo = str(r.orderNo, 60);
     const groupKey = importOrderNo ? 'order:' + importOrderNo : JSON.stringify([cust.id, receiverName, rawAddr]);
-    if (!groups.has(groupKey)) groups.set(groupKey, { cust, importOrderNo, date: isDate(r.date) ? r.date : today(), receiver: (receiverName || receiverPhone) ? { name: receiverName, phone: receiverPhone } : null, address: rawAddr, remark: str(r.remark, 300), items: [] });
+    if (!groups.has(groupKey)) groups.set(groupKey, { cust, importOrderNo, date: effDate, receiver: (receiverName || receiverPhone) ? { name: receiverName, phone: receiverPhone } : null, address: rawAddr, remark: str(r.remark, 300), items: [] });
     const existing = groups.get(groupKey);
     if (existing.address !== rawAddr) fail(`第 ${rowNo} 行与相同订单分组号的收货地址不一致，请核对完整地址、空格和标点。不同地址请使用不同分组号，或留空自动分单`);
-    if (existing.cust.id !== cust.id || (existing.receiver?.name || '') !== receiverName || (existing.receiver?.phone || '') !== receiverPhone || existing.date !== (isDate(r.date) ? r.date : today())) fail(`第 ${rowNo} 行与同组订单信息不一致，请核对客户、收货人、电话和日期，或填写不同的订单分组号`);
+    if (existing.cust.id !== cust.id || (existing.receiver?.name || '') !== receiverName || (existing.receiver?.phone || '') !== receiverPhone || existing.date !== effDate) fail(`第 ${rowNo} 行与同组订单信息不一致，请核对客户、收货人、电话和日期，或填写不同的订单分组号`);
     existing.items.push({ productId: p.id, unit: p.unit || '个', rate: 1, uqty: qty, qty, price, lineDiscount: 0 });
   });
   const created = [];
