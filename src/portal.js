@@ -72,6 +72,18 @@ function writePortalMigrationState(obj) {
   fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmp, DEPLOYMENT_MIGRATION_STATE_FILE);
 }
+function removePortalMigrationStateStrict() {
+  if (!fs.existsSync(DEPLOYMENT_MIGRATION_STATE_FILE)) return { ok: true, error: '' };
+  try {
+    fs.unlinkSync(DEPLOYMENT_MIGRATION_STATE_FILE);
+  } catch (e) {
+    return { ok: false, error: e.message || String(e) };
+  }
+  if (fs.existsSync(DEPLOYMENT_MIGRATION_STATE_FILE)) {
+    return { ok: false, error: '迁移状态文件删除后仍存在' };
+  }
+  return { ok: true, error: '' };
+}
 function getPortalDeploymentId() {
   PORTAL_DEPLOYMENT_UNCERTAIN = false;
   PORTAL_DEPLOYMENT_UNCERTAIN_REASON = '';
@@ -107,6 +119,14 @@ function getPortalDeploymentId() {
     PORTAL_DEPLOYMENT_UNCERTAIN_REASON = '部署身份文件与门户数据库登记不一致';
   }
   const storedFp = meta?.hostFp || getPortalMeta('deploymentHostFp', '');
+  if (meta && (!meta.hostFp || !meta.deploymentId)) {
+    PORTAL_DEPLOYMENT_UNCERTAIN = true;
+    PORTAL_DEPLOYMENT_UNCERTAIN_REASON = '部署元数据不完整，部署身份待管理员确认';
+  }
+  if (fromFile && !meta && !storedFp && process.env.XERP_CONFIRM_DEPLOYMENT_MIGRATION !== '1') {
+    PORTAL_DEPLOYMENT_UNCERTAIN = true;
+    PORTAL_DEPLOYMENT_UNCERTAIN_REASON = '缺少部署主机指纹元数据，部署身份待管理员确认';
+  }
   if (fromFile && storedFp && storedFp !== curFp) {
     if (process.env.XERP_CONFIRM_DEPLOYMENT_MIGRATION === '1') {
       setPortalMeta('deploymentId', fromFile);
@@ -214,8 +234,31 @@ async function setPortalDeploymentIdAndRestart(nextId) {
       }
       verifiedCompanies.push(c.code);
     }
-    try { fs.unlinkSync(DEPLOYMENT_MIGRATION_STATE_FILE); } catch {}
-    return { ok: true, deploymentId: clean, verifiedCompanies };
+    const rmState = removePortalMigrationStateStrict();
+    if (!rmState.ok) {
+      try {
+        writePortalMigrationState({
+          phase: 'cleanup_failed',
+          prevDeploymentId: prevId,
+          targetDeploymentId: clean,
+          verifiedCompanies,
+          error: rmState.error,
+          at: new Date().toISOString(),
+        });
+      } catch {}
+      PORTAL_DEPLOYMENT_UNCERTAIN = true;
+      PORTAL_DEPLOYMENT_UNCERTAIN_REASON = '部署身份迁移状态文件清理未确认';
+      setupBlocked = true;
+      setupBlockedReason = '部署身份迁移状态文件（.deployment-migration-state.json）清理未确认，已阻断服务以保护多账套一致性';
+      const outErr = new Error(setupBlockedReason + (rmState.error ? `：${rmState.error}` : ''));
+      outErr.status = 500;
+      outErr.rolledBack = false;
+      outErr.cleanupOk = false;
+      outErr.startupBlocked = true;
+      outErr.recoveryRequired = true;
+      throw outErr;
+    }
+    return { ok: true, deploymentId: clean, verifiedCompanies, cleanupOk: true, startupBlocked: false };
   } catch (e) {
     // 异常一致性回滚：恢复旧部署身份并逐一校验全部启用账套恢复就绪
     writePortalMigrationState({
@@ -246,10 +289,35 @@ async function setPortalDeploymentIdAndRestart(nextId) {
       rollbackFailures.push(`exception:${rbErr.message}`);
     }
     if (rollbackFailures.length === 0) {
-      try { fs.unlinkSync(DEPLOYMENT_MIGRATION_STATE_FILE); } catch {}
+      const rmState = removePortalMigrationStateStrict();
+      if (!rmState.ok) {
+        try {
+          writePortalMigrationState({
+            phase: 'rollback_cleanup_failed',
+            prevDeploymentId: prevId,
+            targetDeploymentId: clean,
+            failedCompany,
+            error: rmState.error,
+            at: new Date().toISOString(),
+          });
+        } catch {}
+        PORTAL_DEPLOYMENT_UNCERTAIN = true;
+        PORTAL_DEPLOYMENT_UNCERTAIN_REASON = '部署身份回滚后迁移状态文件清理未确认';
+        setupBlocked = true;
+        setupBlockedReason = '部署身份迁移已回滚，但状态文件（.deployment-migration-state.json）清理未确认，已阻断服务以保护多账套一致性';
+        const outErr = new Error(setupBlockedReason + (rmState.error ? `：${rmState.error}` : ''));
+        outErr.status = 500;
+        outErr.rolledBack = false;
+        outErr.cleanupOk = false;
+        outErr.startupBlocked = true;
+        outErr.recoveryRequired = true;
+        throw outErr;
+      }
       const outErr = new Error(`部署身份迁移失败，已自动回滚至原身份：${e.message}`);
       outErr.status = 500;
       outErr.rolledBack = true;
+      outErr.cleanupOk = true;
+      outErr.startupBlocked = false;
       outErr.failedCompany = failedCompany;
       throw outErr;
     }
@@ -868,6 +936,8 @@ const server = http.createServer(async (req, res) => {
         return json(res, migErr.status || 500, {
           error: migErr.message,
           rolledBack: !!migErr.rolledBack,
+          cleanupOk: migErr.cleanupOk !== false,
+          startupBlocked: !!migErr.startupBlocked,
           recoveryRequired: !!migErr.recoveryRequired,
           ...(migErr.failedCompany ? { failedCompany: migErr.failedCompany } : {}),
           ...(migErr.violations ? { violations: migErr.violations } : {}),
@@ -1304,13 +1374,13 @@ function secureRemoveSecretPath(targetPath) {
 
 async function boot() {
   if (fs.existsSync(RECOVERY_STATE_FILE)) {
-    setupBlockedReason = '检测到未完成或失败的管理员密码恢复事务，已禁止启动服务以保护多账套数据一致性，请先完成回滚或检查备份';
+    setupBlockedReason = '检测到未完成或失败的管理员密码恢复事务（.admin-recovery-state.json），已禁止启动服务以保护多账套数据一致性，请先完成回滚或检查备份';
     log(setupBlockedReason);
     setupBlocked = true;
     return listenPortal();
   }
   if (fs.existsSync(DEPLOYMENT_MIGRATION_STATE_FILE)) {
-    setupBlockedReason = '检测到未完成或失败的部署身份迁移事务，已禁止启动服务以保护多账套一致性，请核对 .deployment-migration-state.json';
+    setupBlockedReason = '检测到未完成或失败的部署身份迁移事务（.deployment-migration-state.json），已禁止启动服务以保护多账套一致性，请核对事务状态后恢复';
     log(setupBlockedReason);
     setupBlocked = true;
     return listenPortal();

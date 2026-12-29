@@ -12577,16 +12577,20 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
     defWhLabel = whLabelOf(defRes);
     const isNum = (v, int) => v === '' || v == null || (Number.isFinite(+v) && +v >= 0 && (!int || Number.isInteger(+v)));
     checked = rows.map(r => {
+      const PROD_CODE_MAX = { sku: 64, barcode: 64, regNo: 64, prodLicense: 64, defaultBin: 64, wh: 80 };
       const sku = String(r.sku ?? '').trim(), ex = bySku.get(sku), msg = [];
       const unsafeCols = Array.isArray(r._unsafeCodeCols) ? r._unsafeCodeCols : [];
+      const overlongCols = Array.isArray(r._overlongCodeCols) ? r._overlongCodeCols : [];
       if (!sku) msg.push('编码为空'); else if (seen.has(sku)) msg.push('编码重复'); seen.add(sku);
       const isUnsafeNum = v => typeof v === 'number' && (!Number.isSafeInteger(v) || Math.abs(v) >= 1e15);
       const isSciStr = v => typeof v === 'string' && /^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$/.test(v.trim());
       [['sku', '编码'], ['barcode', '条码'], ['regNo', '注册证号'], ['prodLicense', '许可证号'], ['defaultBin', '默认货位'], ['wh', '仓库编码']].forEach(([ck, cl]) => {
         const cv = r[ck];
+        const cvStr = String(cv ?? '').trim();
         if (unsafeCols.includes(ck)) msg.push(`${cl}数字超过15位已发生精度丢失，请在Excel设为文本格式后重新导出`);
         else if (isUnsafeNum(cv)) msg.push(`${cl}数字超过安全整数精度，请在Excel设为文本格式`);
-        else if (isSciStr(String(cv ?? '').trim())) msg.push(`${cl}为科学计数法，请在Excel设为文本格式`);
+        else if (isSciStr(cvStr)) msg.push(`${cl}为科学计数法，请在Excel设为文本格式`);
+        else if (overlongCols.includes(ck) || (PROD_CODE_MAX[ck] && cvStr.length > PROD_CODE_MAX[ck])) msg.push(`${cl}长度(${cvStr.length})超过系统上限 ${PROD_CODE_MAX[ck]} 位，禁止截断合并`);
       });
       if (!ex && !String(r.name ?? '').trim()) msg.push('新商品缺少名称');
       [['supplierPrice', '供应商单价'], ['cost', '成本价'], ['price', '销售价'], ['weight', '重量'], ['volume', '体积']].forEach(([k, l]) => { if (!isNum(r[k])) msg.push(l + '不正确'); });
@@ -12724,10 +12728,11 @@ function docSheetToRows(aoa, opts = {}) {
   const fallbackDir = opts.defaultDir || '';
   const fallbackDate = opts.defaultDate || '';
   const docCodeKeys = new Set(['doc', 'sku', 'barcode', 'wh', 'planNo', 'batchNo', 'serials']);
+  const docCodeMax = { doc: 40, sku: 64, barcode: 64, wh: 80, planNo: 64, batchNo: 64, serials: 64 };
   const isUnsafeNumVal = v => typeof v === 'number' && (!Number.isSafeInteger(v) || Math.abs(v) >= 1e15);
   const isSciCodeStr = v => typeof v === 'string' && /^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$/.test(v.trim());
   const rows = aoa.slice(hi + 1).map((r, j) => {
-    const o = {}, unsafeCols = [];
+    const o = {}, unsafeCols = [], overlongCols = [];
     for (const [k, i] of Object.entries(map)) {
       const v = r[i];
       if (v && typeof v === 'object' && v.__unsafeCode) {
@@ -12736,11 +12741,22 @@ function docSheetToRows(aoa, opts = {}) {
       } else if (v instanceof Date) o[k] = fmtDate(v);
       else if (['date', 'prodDate', 'expDate'].includes(k) && typeof v === 'number' && v >= 20000 && v < 100000) o[k] = excelSerialToYmd(v, !!opts.is1904);
       else {
-        if (docCodeKeys.has(k) && (isUnsafeNumVal(v) || isSciCodeStr(v))) unsafeCols.push(k);
+        if (docCodeKeys.has(k)) {
+          if (isUnsafeNumVal(v) || isSciCodeStr(v)) unsafeCols.push(k);
+          else if (typeof v === 'string') {
+            const tv = v.trim();
+            if (k === 'serials' && tv) {
+              if (tv.split(/[\r\n;；,，]+/).some(tok => tok.trim().length > docCodeMax.serials)) overlongCols.push(k);
+            } else if (docCodeMax[k] && tv.length > docCodeMax[k]) {
+              overlongCols.push(k);
+            }
+          }
+        }
         o[k] = typeof v === 'string' ? v.trim() : v;
       }
     }
     if (unsafeCols.length) o._unsafeCodeCols = unsafeCols;
+    if (overlongCols.length) o._overlongCodeCols = overlongCols;
     return { ...o, _row: hi + 2 + j };
   })
     .filter(o => Object.entries(o).some(([k, v]) => !k.startsWith('_') && v !== '' && v != null));
@@ -12750,11 +12766,13 @@ function docSheetToRows(aoa, opts = {}) {
   rows.forEach((r, idx) => {
     const inh = {};
     const docUnsafe = Array.isArray(r._unsafeCodeCols) && r._unsafeCodeCols.includes('doc');
-    const prevDocUnsafe = !!(prev && Array.isArray(prev._unsafeCodeCols) && prev._unsafeCodeCols.includes('doc'));
+    const docOverlong = Array.isArray(r._overlongCodeCols) && r._overlongCodeCols.includes('doc');
+    const docInvalid = docUnsafe || docOverlong;
+    const prevDocInvalid = !!(prev && ((Array.isArray(prev._unsafeCodeCols) && prev._unsafeCodeCols.includes('doc')) || (Array.isArray(prev._overlongCodeCols) && prev._overlongCodeCols.includes('doc'))));
     const rawDoc = String(r.doc ?? '').trim();
-    const prevDocHead = !docUnsafe && rawDoc && headsByDoc.has(rawDoc) ? headsByDoc.get(rawDoc) : null;
-    // P1-I5: 超长数字单号（精度不可信）禁止隐式归并到同单号，也不写入 headsByDoc
-    const sameDoc = !docUnsafe && !prevDocUnsafe && idx > 0 && prev && (blank(rawDoc) || (!blank(prev.doc) && rawDoc === String(prev.doc).trim()));
+    const prevDocHead = !docInvalid && rawDoc && headsByDoc.has(rawDoc) ? headsByDoc.get(rawDoc) : null;
+    // P1-I5: 超长数字/超长文本单号禁止隐式归并到同单号，也不写入 headsByDoc
+    const sameDoc = !docInvalid && !prevDocInvalid && idx > 0 && prev && (blank(rawDoc) || (!blank(prev.doc) && rawDoc === String(prev.doc).trim()));
     const inheritSrc = sameDoc ? prev : prevDocHead;
     if (inheritSrc) {
       if (blank(r.doc) && !blank(inheritSrc.doc)) { r.doc = inheritSrc.doc; inh.doc = true; }
@@ -12777,7 +12795,7 @@ function docSheetToRows(aoa, opts = {}) {
     }
     r._inherited = inh;
     const finalDoc = String(r.doc ?? '').trim();
-    if (!docUnsafe && finalDoc && !headsByDoc.has(finalDoc)) {
+    if (!docInvalid && finalDoc && !headsByDoc.has(finalDoc)) {
       headsByDoc.set(finalDoc, {
         doc: finalDoc,
         date: inh.date ? '' : r.date,

@@ -618,3 +618,90 @@ test('RX-Dot9: I2无lineId异价30 / I5超长数字不归并+0012保留 / I6元�
   assert.equal(edited.freightRefundMode, 'none');
   assert.equal(edited.items[0].freightAllocSnapshot?.mode, 'none');
 });
+
+test('RX-Dot7: I2三行100.00+1分拆2DU / I5 41位单号报错不截断 / I9只改备注保留supplier_leg 12-3 / I6缺元数据保守不确定', async t => {
+  const { createRequire } = await import('node:module');
+  const { DatabaseSync } = await import('node:sqlite');
+  const req = createRequire(import.meta.url);
+  const td = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+  const s = await startServer(t);
+  const tok = (await s.ok('POST', '/api/login', { username: 'admin', password: 'admin123' })).token;
+  await s.ok('PUT', '/api/settings', { modules: ['inventory', 'products', 'parties', 'purchase', 'finance', 'reports'], costMethod: 'avg', purchaseFreight: true }, tok);
+
+  // I2: 3行无lineId同SKU (1/2/3, 日志 1×10, 3×20, 2×15 = 100.00) + 1分拆两需求单位得0.01
+  const p = await s.ok('POST', '/api/products', { sku: 'RX-D7-3L', name: '三行料', unit: '件', cost: 10, price: 20 }, tok);
+  const p1c = await s.ok('POST', '/api/products', { sku: 'RX-D7-1C', name: '一分料', unit: '件', cost: 0.01, price: 0.01 }, tok);
+  const duA = await s.ok('POST', '/api/demand-units', { name: 'RX甲', code: 'RXA7' }, tok);
+  const duB = await s.ok('POST', '/api/demand-units', { name: 'RX乙', code: 'RXB7' }, tok);
+  const db = new DatabaseSync(path.join(s.dir, 'erp.db'));
+  db.prepare('INSERT INTO docs (col, id, data, updated_at) VALUES (?,?,?,?)').run('stockDocs', 'rxd7-3l', JSON.stringify({
+    id: 'rxd7-3l', no: 'RK-RXD7-3L', date: td, dir: 'in', type: '采购入库', wh: 'main', status: '正常',
+    items: [{ productId: p.id, qty: 1, unit: '件' }, { productId: p.id, qty: 2, unit: '件' }, { productId: p.id, qty: 3, unit: '件' }],
+  }), new Date().toISOString());
+  [[1, 10], [3, 20], [2, 15]].forEach(([qty, cost], idx) => {
+    db.prepare('INSERT INTO docs (col, id, data, updated_at) VALUES (?,?,?,?)').run('stockLogs', `rxd7-log-${idx}`, JSON.stringify({
+      id: `rxd7-log-${idx}`, date: td, productId: p.id, wh: 'main', qty, cost, costCents: Math.round(qty * cost * 100), kind: '采购入库', ref: 'RK-RXD7-3L',
+    }), new Date().toISOString());
+  });
+  db.prepare('INSERT INTO docs (col, id, data, updated_at) VALUES (?,?,?,?)').run('purchaseRequests', 'rxd7-pra', JSON.stringify({
+    id: 'rxd7-pra', no: 'PR-RX7A', date: td, status: '已批准', demandUnitId: duA.id, items: [{ lineId: 'la1', productId: p1c.id, qty: 1, unit: '件' }],
+  }), new Date().toISOString());
+  db.prepare('INSERT INTO docs (col, id, data, updated_at) VALUES (?,?,?,?)').run('purchaseRequests', 'rxd7-prb', JSON.stringify({
+    id: 'rxd7-prb', no: 'PR-RX7B', date: td, status: '已批准', demandUnitId: duB.id, items: [{ lineId: 'lb1', productId: p1c.id, qty: 1, unit: '件' }],
+  }), new Date().toISOString());
+  db.prepare('INSERT INTO docs (col, id, data, updated_at) VALUES (?,?,?,?)').run('stockDocs', 'rxd7-1c', JSON.stringify({
+    id: 'rxd7-1c', no: 'RK-RXD7-1C', date: td, dir: 'in', type: '采购入库', wh: 'main', status: '正常',
+    items: [{ productId: p1c.id, qty: 2, unit: '件', costCents: 1 }],
+  }), new Date().toISOString());
+  db.prepare('INSERT INTO docs (col, id, data, updated_at) VALUES (?,?,?,?)').run('planReceiptLinks', 'rxd7-rla', JSON.stringify({
+    id: 'rxd7-rla', requestId: 'rxd7-pra', requestLineId: 'la1', stockDocId: 'rxd7-1c', productId: p1c.id, qty: 1, overQty: 0,
+  }), new Date().toISOString());
+  db.prepare('INSERT INTO docs (col, id, data, updated_at) VALUES (?,?,?,?)').run('planReceiptLinks', 'rxd7-rlb', JSON.stringify({
+    id: 'rxd7-rlb', requestId: 'rxd7-prb', requestLineId: 'lb1', stockDocId: 'rxd7-1c', productId: p1c.id, qty: 1, overQty: 0,
+  }), new Date().toISOString());
+  db.close();
+  const ovAll = await s.ok('GET', `/api/reports/inventory-overview?from=${td}&to=${td}`, undefined, tok);
+  assert.equal(ovAll.kpis.purchaseReceipt.amount, 100.01);
+  assert.equal(ovAll.warnings?.estimatedDemandUnitAttribution, true);
+  const ovA = await s.ok('GET', `/api/reports/inventory-overview?from=${td}&to=${td}&demandUnitId=${duA.id}`, undefined, tok);
+  const ovB = await s.ok('GET', `/api/reports/inventory-overview?from=${td}&to=${td}&demandUnitId=${duB.id}`, undefined, tok);
+  assert.equal(Math.round((ovA.kpis.purchaseReceipt.amount + ovB.kpis.purchaseReceipt.amount) * 100), 1);
+
+  // I5: 41位两个不同末位文本单号报错且不截断
+  const docA = 'R'.repeat(40) + '1', docB = 'R'.repeat(40) + '2';
+  const pv = await s.ok('POST', '/api/stockdocs/import/preview', {
+    rows: [
+      { doc: docA, date: td, dir: '入库', wh: '', sku: 'RX-D7-3L', qty: 1, price: 10 },
+      { doc: docB, date: td, dir: '入库', wh: '', sku: 'RX-D7-3L', qty: 1, price: 10 },
+    ],
+  }, tok);
+  assert.equal(pv.summary.error, 2);
+  assert.equal(pv.summary.matched, 0);
+  assert.equal(pv.rows[0].doc, docA);
+  assert.equal(pv.rows[1].doc, docB);
+
+  // I9: 仅改备注省略模式保留 supplier_leg 与金额 12/3
+  const sup = await s.ok('POST', '/api/suppliers', { name: 'RX-D7供应商' }, tok);
+  const batch = await s.ok('POST', '/api/purchase-batches', { name: 'RXD7批', date: td }, tok);
+  const po = await s.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: td, batchId: batch.id, taxMode: 'inclusive', items: [{ productId: p.id, qty: 1, price: 10, taxRate: 0, deductible: false }] }, tok);
+  await s.ok('POST', `/api/purchase-batches/${batch.id}/freight-legs`, { stage: '国内段', settlementParty: 'supplier', currency: 'CNY', amount: 2, exchangeRate: 1, date: td }, tok);
+  await s.ok('POST', `/api/purchase-batches/${batch.id}/freight-legs`, { stage: '货代段', settlementParty: 'carrier', currency: 'CNY', amount: 3, exchangeRate: 1, date: td }, tok);
+  await s.ok('POST', `/api/purchase-batches/${batch.id}/allocate-freight`, { fromLegs: true, method: 'qty' }, tok);
+  await s.ok('POST', `/api/orders/purchase/${po.id}/approve`, {}, tok);
+  await s.ok('POST', `/api/orders/purchase/${po.id}/receive`, { date: td, items: [{ productId: p.id, qty: 1 }] }, tok);
+  const pr = await s.ok('POST', '/api/orders/purchaseReturn', { partyId: sup.id, srcId: po.id, date: td, freightRefundMode: 'supplier_leg', items: [{ productId: p.id, srcLine: 0, qty: 1, price: 12 }] }, tok);
+  const editedNote = await s.ok('PUT', `/api/orders/purchaseReturn/${pr.id}`, { partyId: sup.id, srcId: po.id, date: td, remark: '只改备注', items: [{ productId: p.id, srcLine: 0, qty: 1, price: 12 }] }, tok);
+  assert.equal(editedNote.freightRefundMode, 'supplier_leg');
+  assert.equal(editedNote.items[0].price, 12);
+  assert.equal(editedNote.items[0].carrierFreightUnrefunded, 3);
+  assert.equal(editedNote.items[0].freightAllocSnapshot.mode, 'supplier_leg');
+
+  // I6: 删除 .deployment-meta.json 后保守返回不确定且禁止自动切换
+  const dDir = s.dir;
+  await s.stop();
+  fs.unlinkSync(path.join(dDir, '.deployment-meta.json'));
+  const sMeta = await startServer(t, { dataDir: dDir });
+  assert.equal(sMeta.ping.deploymentIdentityCertain, false);
+  assert.equal(sMeta.ping.autoSwitchAllowed, false);
+  void req;
+});

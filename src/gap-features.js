@@ -182,17 +182,20 @@ exports.createGapFeatures = function (d) {
             if(carrierTotal>0)carrierPartCents=money.portion(carrierTotal,usedQty+i.qty,sl.qty)-money.portion(carrierTotal,usedQty,sl.qty);
           }
           retLandedCents=supRefundCents+carrierPartCents;
-          const refundMode=['none','supplier_leg','all'].includes(b.freightRefundMode)
+          const refundMode = ['none','supplier_leg','all'].includes(b.freightRefundMode)
             ? b.freightRefundMode
-            : (b.refundCarrierFreight?'all':(b.refundFreight===true?'supplier_leg':'none'));
+            : (b.refundCarrierFreight===true?'all':(b.refundFreight===true?'supplier_leg':((b.refundFreight===false||b.refundCarrierFreight===false)?'none':(['none','supplier_leg','all'].includes(old?.freightRefundMode)?old.freightRefundMode:'none'))));
           if(refundMode==='none'){
             refundGross=bareGoodsCents;
             excludedFreightCents=retLandedCents;
+            delete i.carrierFreightRecoverable;
           }else{
             refundGross=bareGoodsCents+supRefundCents;
             excludedFreightCents=carrierPartCents;
             if(refundMode==='all'&&carrierPartCents>0){
               i.carrierFreightRecoverable=+(carrierPartCents/100).toFixed(2);
+            }else{
+              delete i.carrierFreightRecoverable;
             }
           }
         }else{
@@ -207,6 +210,7 @@ exports.createGapFeatures = function (d) {
         i.tax.taxCents=i.tax.netCents==null?null:i.tax.grossCents-i.tax.netCents;i.tax.deductibleCents=i.tax.deductible?(i.tax.taxCents||0):0;i.tax.inventoryCents=excludedFreightCents>0?fullInv:(i.tax.grossCents-i.tax.deductibleCents);
         i.price=i.tax.grossCents/100/i.qty;i.lineDiscount=0;i.cost=kind==='purchaseReturn'?i.tax.inventoryCents/100/i.qty:i.cost;
         if(excludedFreightCents>0)i.carrierFreightUnrefunded=+(excludedFreightCents/100).toFixed(2);
+        else delete i.carrierFreightUnrefunded;
         if(i.rate)i.uprice=i.price*i.rate;return i.tax.grossCents;
       }
       r=raw.taxRate===undefined?prev?.tax?.rateBps??null:money.rate(raw.taxRate);mode=raw.taxMode||b.taxMode||'inclusive';category=raw.taxCategory||prev?.tax?.category||'normal';deductible=raw.deductible??prev?.tax?.deductible??false;

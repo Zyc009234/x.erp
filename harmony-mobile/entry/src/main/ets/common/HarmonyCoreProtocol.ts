@@ -720,3 +720,125 @@ export function resolveHarmonyUpdateNotice(version: string): string {
   const ver = String(version || HARMONY_VERSION).trim();
   return `x.erp v${ver} 使用独立应用身份（${HARMONY_APP_ID}），请通过华为应用市场或 AppTest 内测渠道更新；本客户端不会下载安卓 APK。`;
 }
+
+export const MAX_SERVER_HISTORY = 8;
+
+export interface ServerHistoryEntry {
+  url: string;
+  companyName: string;
+  lastUsedAt: string;
+  isLan: boolean;
+  serverId?: string;
+  deploymentIdentityCertain?: boolean;
+  autoSwitchAllowed?: boolean;
+}
+
+export interface ServerProbeResult {
+  url: string;
+  ok: boolean;
+  companyName: string;
+  isLan: boolean;
+  serverId?: string;
+  deploymentIdentityCertain?: boolean;
+  autoSwitchAllowed?: boolean;
+}
+
+export function isLanServerUrl(rawUrl: string): boolean {
+  const parsed = normalizeServerUrl(rawUrl);
+  if (!parsed.ok) return false;
+  let host = '';
+  try {
+    const m = /^https?:\/\/(\[[^\]]+\]|[^/:?#]+)/i.exec(parsed.origin);
+    host = m ? m[1].toLowerCase() : '';
+  } catch {
+    return false;
+  }
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.local') || host === '127.0.0.1' || host === '[::1]') return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  const m172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
+  if (m172) {
+    const oct = Number.parseInt(m172[1], 10);
+    if (oct >= 16 && oct <= 31) return true;
+  }
+  return false;
+}
+
+export function upsertServerHistory(
+  existing: ServerHistoryEntry[],
+  rawUrl: string,
+  companyName: string,
+  nowIso: string = new Date().toISOString(),
+  maxLen: number = MAX_SERVER_HISTORY,
+  serverId: string = '',
+  autoSwitchAllowed: boolean = false
+): ServerHistoryEntry[] {
+  const parsed = normalizeServerUrl(rawUrl);
+  if (!parsed.ok) return Array.isArray(existing) ? existing.slice(0, maxLen) : [];
+  const norm = parsed.url;
+  const prev = Array.isArray(existing) ? existing.find(e => e && e.url === norm) : undefined;
+  const cleanCo = String(companyName || (prev ? prev.companyName : '') || '').trim();
+  const cleanSid = String(serverId || (prev && prev.serverId ? prev.serverId : '') || '').trim();
+  const allowAuto = cleanSid.length > 0 && autoSwitchAllowed === true;
+  const entry: ServerHistoryEntry = {
+    url: norm,
+    companyName: cleanCo,
+    lastUsedAt: nowIso,
+    isLan: isLanServerUrl(norm),
+    ...(cleanSid ? { serverId: cleanSid } : {}),
+    deploymentIdentityCertain: allowAuto,
+    autoSwitchAllowed: allowAuto
+  };
+  const rest = (Array.isArray(existing) ? existing : []).filter(e => e && e.url && e.url !== norm);
+  return [entry, ...rest].slice(0, Math.max(1, maxLen));
+}
+
+export function migrateLegacyServerHistory(
+  legacyUrl: string,
+  existing: ServerHistoryEntry[],
+  legacyCompanyName: string = ''
+): ServerHistoryEntry[] {
+  if (Array.isArray(existing) && existing.length > 0) return existing.slice(0, MAX_SERVER_HISTORY);
+  if (!String(legacyUrl || '').trim()) return [];
+  return upsertServerHistory([], legacyUrl, legacyCompanyName, new Date().toISOString(), MAX_SERVER_HISTORY);
+}
+
+export function removeServerHistory(existing: ServerHistoryEntry[], rawUrl: string): ServerHistoryEntry[] {
+  const parsed = normalizeServerUrl(rawUrl);
+  const target = parsed.ok ? parsed.url : String(rawUrl || '').trim();
+  return (Array.isArray(existing) ? existing : []).filter(e => e && e.url !== target);
+}
+
+/**
+ * Picks the best fallback server when the active server fails to connect.
+ * Strict anti-cross-company guard: auto-switch ONLY considers candidates whose
+ * non-empty /api/ping companyName matches the active server's saved companyName.
+ * When both LAN and WAN candidates match, LAN is preferred.
+ */
+export function pickAutoSwitchCandidate(
+  currentUrl: string,
+  currentCompanyName: string,
+  probes: ServerProbeResult[],
+  currentServerId: string = '',
+  currentAutoSwitchAllowed: boolean = false
+): ServerProbeResult | null {
+  const curSid = String(currentServerId || '').trim();
+  // I6 #243: strict deployment-identity check — forbid unconfirmed auto-switch when
+  // either side lacks a deploymentId, confidence is uncertain, or autoSwitchAllowed !== true.
+  if (!curSid || currentAutoSwitchAllowed !== true) return null;
+  const curNorm = normalizeServerUrl(currentUrl);
+  const curKey = curNorm.ok ? curNorm.url : String(currentUrl || '').trim();
+  const matches = (Array.isArray(probes) ? probes : []).filter(p => {
+    if (!p || !p.ok) return false;
+    if (p.deploymentIdentityCertain !== true || p.autoSwitchAllowed !== true) return false;
+    const pNorm = normalizeServerUrl(p.url);
+    const pKey = pNorm.ok ? pNorm.url : String(p.url || '').trim();
+    if (pKey === curKey) return false;
+    const pSid = String(p.serverId || '').trim();
+    return pSid.length > 0 && pSid === curSid;
+  });
+  if (!matches.length) return null;
+  const lan = matches.find(m => m.isLan || isLanServerUrl(m.url));
+  return lan || matches[0];
+}
