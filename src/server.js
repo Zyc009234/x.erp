@@ -315,7 +315,7 @@ const ORD = {
 };
 const INVOICE_REQS = ['需要开票', '不开票', '先票后款', '款后可开', '等通知开票'];
 const DOC_PREFIX_KEYS = { sales: 'SO', purchase: 'PO', quotation: 'QT', salesReturn: 'XT', purchaseReturn: 'CT', stockIn: 'RK', stockOut: 'CK' };
-const DASHBOARD_CARD_KEYS = ['month_sales', 'month_profit', 'receivable', 'stock_value', 'month_in', 'month_out', 'cum_in', 'cum_out', 'stock_qty', 'low_stock', 'month_purchase', 'payable', 'plan_submitted_lines', 'purchase_receipt_docs', 'plan_pending_lines', 'plan_completion_rate', 'stock_sku_count', 'plan_overdue_lines'];
+const DASHBOARD_CARD_KEYS = ['month_sales', 'month_profit', 'receivable', 'stock_value', 'month_in', 'month_out', 'cum_in', 'cum_out', 'stock_qty', 'low_stock', 'month_purchase', 'payable', 'plan_submitted_lines', 'purchase_receipt_docs', 'plan_pending_lines', 'plan_completion_rate', 'stock_sku_count', 'plan_overdue_lines', 'aging_over_1y', 'stale_alert'];
 const DEFAULT_DASHBOARD_CARDS = ['month_sales', 'month_profit', 'receivable', 'stock_value'];
 function cleanDashboardCards(val) {
   if (!Array.isArray(val) || val.length < 1 || val.length > 8) fail('工作台指标卡片配置无效（需选择 1～8 个有效指标）', 400);
@@ -339,7 +339,7 @@ function docPrefixFor(col, fallback) {
 const ENTITY = {
   products: { name: '商品', required: { name: '商品名称' },
     fields: { sku: ['s', '商品编码'], barcode: ['s', '条码'], name: ['s', '商品名称'], spec: ['s'], color: ['s', '颜色'], brand: ['s', '品牌'], category: ['s'], unit: ['s'], buyUnit: ['s', '默认采购单位'], saleUnit: ['s', '默认销售单位'], supplierPrice: ['p', '供应商单价'], cost: ['p', '成本价'], price: ['p', '销售价'], stock: ['q', '期初库存'], safety: ['q', '安全库存'],
-      batch: ['b'], serial: ['b'], dec: ['b'], isBundle: ['b', '固定套餐'], shelfDays: ['n', '保质期天数'], weight: ['w', '重量'], volume: ['vol', '体积'], size: ['z'], defaultBin: ['s', '默认货位'], remark: ['s'],
+      batch: ['b'], serial: ['b'], dec: ['b'], isBundle: ['b', '固定套餐'], shelfDays: ['n', '保质期天数'], weight: ['w', '重量'], volume: ['vol', '体积'], size: ['z'], defaultBin: ['s', '默认货位'], purchaseUrl: ['s', '采购链接'], initAgeBucket: ['s', '期初库龄分档'], initAgeDate: ['s', '期初库龄基准日期'], remark: ['s'],
       udiDi: ['s', 'UDI-DI'], regNo: ['s', '注册证号 / 备案号'], regHolder: ['s', '注册人 / 备案人'], manufacturer: ['s', '生产厂家'], prodLicense: ['s', '生产许可证号'], regExp: ['s', '注册证有效期'], firstStatus: ['s', '首营状态'] } },
   customers: { name: '客户', required: { name: '客户名称' },
     fields: { paymentDays: ['n'], creditLimit: ['n'], name: ['s'], contact: ['s'], phone: ['s'], email: ['s'], level: ['s'], address: ['s'], remark: ['s'], ownerId: ['s', '负责业务员ID'], ownerName: ['s', '负责业务员'],
@@ -549,6 +549,60 @@ function canNegStock() {
 const seesCost = P => P.has('inv.cost');
 const seesSalePrice = P => ['inv.price', 'inv.cost', 'sales', 'purchase', 'finance', 'reports', 'dashboard'].some(k => P.has(k));
 const seesPrice = seesSalePrice;
+const canSeePurchaseUrl = ctx => ctx?.user?.role === 'admin' || ['prod.edit', 'purchase', 'purchase.request'].some(k => ctx?.perms?.has(k)) || seesCost(ctx?.perms || new Set());
+const canEditPurchaseUrl = ctx => ctx?.user?.role === 'admin' || ['prod.edit', 'purchase', 'purchase.request'].some(k => ctx?.perms?.has(k));
+function cleanPurchaseUrl(raw) {
+  if (raw === undefined || raw === null) return '';
+  const s = String(raw).trim();
+  if (!s) return '';
+  if (s.length > 500) fail('采购链接长度不能超过 500 字符');
+  let parsed;
+  try { parsed = new URL(s); } catch { fail('采购链接格式无效，请输入完整的 http:// 或 https:// 网址'); }
+  if (!['http:', 'https:'].includes(parsed.protocol)) fail('采购链接仅支持 http:// 或 https:// 网址');
+  return parsed.href.length <= 500 ? s : fail('采购链接长度不能超过 500 字符');
+}
+const AGE_BUCKET_OFFSET_DAYS = { '1年内': 180, '1-2年': 540, '2-3年': 900, '3年以上': 1260 };
+function normalizeInitAge(bucketRaw, dateRaw, refDate = today()) {
+  let b = String(bucketRaw ?? '').trim().replace(/[–—－]/g, '-');
+  let d = String(dateRaw ?? '').trim().slice(0, 10);
+  if (b && !Object.hasOwn(AGE_BUCKET_OFFSET_DAYS, b)) fail('期初库龄分档仅支持：1年内、1-2年、2-3年、3年以上');
+  if (d) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) fail('期初库龄基准日期格式无效（应为 YYYY-MM-DD）');
+    const dt = new Date(d + 'T00:00:00Z');
+    if (Number.isNaN(dt.getTime()) || dt.toISOString().slice(0, 10) !== d) fail('期初库龄基准日期无效');
+    if (d > String(refDate).slice(0, 10)) fail('期初库龄基准日期不能晚于今天');
+  } else if (b) {
+    const base = new Date(String(refDate).slice(0, 10) + 'T00:00:00Z');
+    base.setUTCDate(base.getUTCDate() - AGE_BUCKET_OFFSET_DAYS[b]);
+    d = base.toISOString().slice(0, 10);
+  }
+  return { initAgeBucket: b, initAgeDate: d };
+}
+function cleanInventoryAlertConfig(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('库存预警配置格式无效');
+  const clampDays = (v, def, label) => {
+    if (v === undefined || v === null || v === '') return def;
+    const n = Math.round(Number(v));
+    if (!Number.isFinite(n) || n < 7 || n > 3650) fail(`${label}须为 7–3650 天的整数`);
+    return n;
+  };
+  const cleanMap = (obj, label) => {
+    const out = {};
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+    for (const [k, v] of Object.entries(obj).slice(0, 100)) {
+      const key = str(k, 80);
+      if (!key || v === '' || v == null) continue;
+      out[key] = clampDays(v, 90, label);
+    }
+    return out;
+  };
+  return {
+    staleDays: clampDays(raw.staleDays, 90, '呆滞预警天数'),
+    idleDays: clampDays(raw.idleDays, 180, '长期未消耗天数'),
+    catStaleDays: cleanMap(raw.catStaleDays, '分类呆滞天数'),
+    whStaleDays: cleanMap(raw.whStaleDays, '仓库呆滞天数'),
+  };
+}
 function maskProduct(ctx, p) {
   if (!p || typeof p !== 'object') return p;
   let out = p;
@@ -558,6 +612,10 @@ function maskProduct(ctx, p) {
   }
   if (!seesSalePrice(ctx.perms)) {
     const { price, ...rest } = out;
+    out = rest;
+  }
+  if (!canSeePurchaseUrl(ctx) && 'purchaseUrl' in out) {
+    const { purchaseUrl, ...rest } = out;
     out = rest;
   }
   return gap ? gap.maskCustom(ctx, out) : out;
@@ -1663,6 +1721,15 @@ function saveEntity(ctx, col, id, noTx = false) {
   const E = ENTITY[col] || fail('接口不存在', 404), v = clean(col, ctx.body);
   if (col === 'products') {
     if('category' in v)v.category=categoryName(v.category,true);
+    if (ctx.body && 'purchaseUrl' in ctx.body) {
+      if (!canEditPurchaseUrl(ctx)) delete v.purchaseUrl;
+      else v.purchaseUrl = cleanPurchaseUrl(ctx.body.purchaseUrl);
+    }
+    if ('initAgeBucket' in v || 'initAgeDate' in v) {
+      const ia = normalizeInitAge(v.initAgeBucket, v.initAgeDate);
+      v.initAgeBucket = ia.initAgeBucket;
+      v.initAgeDate = ia.initAgeDate;
+    }
     if (!seesCost(ctx.perms)) { delete v.cost; delete v.supplierPrice; }
     else if (!id && ctx.body && ctx.body.costCurrency && ctx.body.costCurrency !== 'CNY') {
       const cur = String(ctx.body.costCurrency).trim().toUpperCase();
@@ -7079,6 +7146,22 @@ function importProducts(ctx, opts = {}) {
       if ([cost, supplierPrice, price, stock, safety, weight, volume].includes(null)) return finishPreview();
       const fields = {};
       for (const k of ['name', 'spec', 'color', 'brand', 'udiDi', 'unit', 'buyUnit', 'saleUnit', 'remark']) if (raw[k] !== undefined && raw[k] !== null && String(raw[k]).trim() !== '') fields[k] = str(raw[k], k === 'remark' ? 500 : 200);
+      if (Object.hasOwn(raw, 'purchaseUrl')) {
+        if (canEditPurchaseUrl(ctx)) {
+          try { fields.purchaseUrl = cleanPurchaseUrl(raw.purchaseUrl); } catch (e) { err(e.message); return finishPreview(); }
+        }
+      }
+      if (Object.hasOwn(raw, 'initAgeBucket') || Object.hasOwn(raw, 'initAgeDate')) {
+        const bRaw = raw.initAgeBucket !== undefined && raw.initAgeBucket !== null ? String(raw.initAgeBucket).trim() : '';
+        const dRaw = raw.initAgeDate !== undefined && raw.initAgeDate !== null ? String(raw.initAgeDate).trim() : '';
+        if (bRaw || dRaw) {
+          try {
+            const ia = normalizeInitAge(bRaw, dRaw);
+            fields.initAgeBucket = ia.initAgeBucket;
+            fields.initAgeDate = ia.initAgeDate;
+          } catch (e) { err(e.message); return finishPreview(); }
+        }
+      }
       const old = bySku.get(sku);
       const catRes = rawCat && Object.prototype.hasOwnProperty.call(categoryResolutions, rawCat) ? categoryResolutions[rawCat] : null;
       if (rawCat && catRes && typeof catRes === 'object') {
@@ -8102,6 +8185,9 @@ function visibleData(ctx) {
         return i;
       })
     }));
+  }
+  if (!canSeePurchaseUrl(ctx)) {
+    data.products = data.products.map(({ purchaseUrl, ...p }) => p);
   }
   const invByOrder = new Map();
   for (const inv of list('invoices')) {
@@ -10147,6 +10233,9 @@ function restore(ctx) {
       if (inc.storeScopes && typeof inc.storeScopes === 'object') next.storeScopes = inc.storeScopes;
       if (inc.whScopes && typeof inc.whScopes === 'object') next.whScopes = inc.whScopes;
       if (inc.materialExportConfig && typeof inc.materialExportConfig === 'object') next.materialExportConfig = inc.materialExportConfig;
+      if (inc.inventoryAlertConfig && typeof inc.inventoryAlertConfig === 'object' && !Array.isArray(inc.inventoryAlertConfig)) {
+        try { next.inventoryAlertConfig = cleanInventoryAlertConfig(inc.inventoryAlertConfig); } catch {}
+      }
       for(const k of ['allowNegativeStock','defaultUnit','defaultProductDec','productMasterOnly','defaultWh','inventoryMode','pricePrecision','stockWarning','printSettings'])if(Object.hasOwn(inc,k)&&['string','number','boolean'].includes(typeof inc[k]))next[k]=inc[k];
       setMeta('settings', next);
     }
@@ -14562,6 +14651,15 @@ route('PUT', '/api/settings', ctx => {
       changes.push('收发存默认导出模式：' + m);
     } else fail('收发存导出配置格式无效', 400);
   }
+  if ('inventoryAlertConfig' in b) {
+    if (b.inventoryAlertConfig === null) {
+      delete s.inventoryAlertConfig;
+      changes.push('库存预警阈值已恢复默认');
+    } else {
+      s.inventoryAlertConfig = cleanInventoryAlertConfig(b.inventoryAlertConfig);
+      changes.push(`库存预警阈值：呆滞 ${s.inventoryAlertConfig.staleDays} 天，长期未消耗 ${s.inventoryAlertConfig.idleDays} 天`);
+    }
+  }
   if (b.basicDicts && typeof b.basicDicts === 'object' && !Array.isArray(b.basicDicts)) {
     const allowedDicts = ['maintTypes', 'units', 'warranties', 'docCats', 'brands', 'carriers', 'servicePrices'];
     const next = { ...(s.basicDicts && typeof s.basicDicts === 'object' ? s.basicDicts : {}) };
@@ -16190,7 +16288,10 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whIds = null, whKind =
         if (!whMatches(l.wh || DEFAULT_WH)) continue;
         if (to && String(l.date || '').slice(0, 10) > to) continue;
         if (isInternalTransfer(l)) continue;
-        if (l.qty > 0) layers.push({ q: +l.qty, d: l.date });
+        if (l.qty > 0) {
+          const effDate = isOpening(l) && p.initAgeDate ? p.initAgeDate : l.date;
+          layers.push({ q: +l.qty, d: effDate });
+        }
         else {
           let n = -(+l.qty || 0);
           while (n > 0 && layers.length) {
@@ -16211,9 +16312,9 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whIds = null, whKind =
       }
       have = layers.reduce((s, x) => s + x.q, 0);
       if (have < r.endQ - 1e-6) {
-        // M04：历史流水缺失时明确标记估算
-        ageEstimated = true;
-        layers.unshift({ q: round4(r.endQ - have), d: String(p.createdAt || to).slice(0, 10) });
+        // M04：历史流水缺失时明确标记估算；若商品配置了期初库龄基准日期则优先使用并随年度自动滚动
+        ageEstimated = !p.initAgeDate;
+        layers.unshift({ q: round4(r.endQ - have), d: String(p.initAgeDate || p.createdAt || to).slice(0, 10) });
       }
     }
     const ageB = computeAgingAmountBuckets(layers, r.endQ, r.endA, to);
@@ -19308,6 +19409,15 @@ route('POST', '/api/checkdocs/:id/post', ctx => postCheck(ctx, ctx.params.id), {
 route('POST', '/api/checkdocs/:id/void', ctx => voidCheck(ctx, ctx.params.id), { perm: 'inv.check' });
 route('POST', '/api/products/import/preview', ctx => importProducts(ctx, { dryRun: true }), { perm: 'prod.edit' });
 route('POST', '/api/products/import', ctx => importProducts(ctx), { perm: 'prod.edit' });
+route('PATCH', '/api/products/:id/purchase-url', ctx => {
+  if (!canEditPurchaseUrl(ctx)) fail('无权限修改商品采购链接', 403);
+  const p = get('products', ctx.params.id) || fail('商品不存在', 404);
+  const nextUrl = cleanPurchaseUrl(ctx.body?.purchaseUrl);
+  p.purchaseUrl = nextUrl;
+  put('products', p);
+  audit(ctx, '修改商品采购链接', `${p.name}${nextUrl ? ' → ' + nextUrl : '（已清除）'}`);
+  return { id: p.id, purchaseUrl: nextUrl };
+});
 route('POST', '/api/products/variants', ctx => tx(() => {
   const b = ctx.body || {};
   const baseSku = str(b.baseSku, 40) || fail('请填写基础编码（SKU 前缀）');
@@ -27733,7 +27843,7 @@ const server = http.createServer(async (req, res) => {
     }
   }
   applySecurityHeaders(req, res, CORS_CFG);
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Plugin-Token');
   res.setHeader('Access-Control-Allow-Private-Network', 'true');
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
@@ -27766,7 +27876,7 @@ const server = http.createServer(async (req, res) => {
       ctx.perms = effectivePerms(ctx.user);
     }
     if(r.raw)ctx.rawFile=await pmReadArchive(req);
-    else if (req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE') ctx.body = await readBody(req);
+    else if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE') ctx.body = await readBody(req);
     const need = typeof r.perm === 'function' ? r.perm(ctx) : r.perm;
     if (need && !ctx.perms.has(need)) fail(`没有权限：${PERM_LABEL[need] || need}${enabledModules().includes(PERM_MOD[need]) ? '' : '（该模块未启用）'}`, 403);
     uxRouteAccess(ctx,url.pathname);

@@ -1453,8 +1453,144 @@ const catFilterOpts = () => {
 function validCategoryPath(value){const parts=String(value||'').trim().split('/').map(x=>x.trim());return !/[\x00-\x1f\x7f]/.test(String(value))&&parts.length<=3&&parts.every(x=>x&&x.length<=40);}
 const catParentChoices = values => catPaths(values).filter(v=>validCategoryPath(v)&&v.split('/').length<3);
 const defaultProdUnit = () => (db && db.settings && db.settings.defaultUnit && String(db.settings.defaultUnit).trim()) || '个';
-const catMatch = (cat, v, catList) => { if (v == null || v === '') return true; const res = resolveCategory(cat, catList); const vTrim = String(v).trim(); if (vTrim === '未分类') return !res.path || res.path === '未分类'; const tn = normalizeSlashCat(v); const target = tn.valid ? tn.canonical : vTrim; if (!target) return true; if (res.path === target || res.path.startsWith(target + '/')) return true; const rn = normalizeSlashCat(cat); const rawKey = rn.valid ? rn.canonical : String(cat ?? '').trim(); return !!(rawKey && (rawKey === target || rawKey.startsWith(target + '/'))); };
+const catMatch = (cat, v, catList) => { if (v == null || v === '') return true; const res = resolveCategory(cat, catList); const vTrim = String(v).trim(); if (vTrim === '未分类' || vTrim === '__uncategorized__') return !res.path || res.path === '未分类'; const tn = normalizeSlashCat(v); const target = tn.valid ? tn.canonical : vTrim; if (!target) return true; if (res.path === target || res.path.startsWith(target + '/')) return true; const rn = normalizeSlashCat(cat); const rawKey = rn.valid ? rn.canonical : String(cat ?? '').trim(); return !!(rawKey && (rawKey === target || rawKey.startsWith(target + '/'))); };
 const topCatOf = (cat, catList) => { if (typeof resolveCategory === 'function') return resolveCategory(cat, catList).topCat; const s = String(cat ?? '').trim(); if (!s) return '未分类'; const isValid = v => { const ps = String(v || '').trim().split('/').map(x => x.trim()); return !/[\x00-\x1f\x7f]/.test(String(v)) && ps.length <= 3 && ps.every(x => x && x.length <= 40); }; const all = Array.isArray(catList) ? catList : (typeof cats === 'function' ? (() => { try { return cats(); } catch { return []; } })() : []); const known = new Set(); const explicitTops = new Set(); const leafMap = new Map(); for (const v of all) { if (!v || typeof v !== 'string') continue; if (isValid(v)) { const ps = v.trim().split('/').map(x => x.trim()); for (let i = 1; i <= ps.length; i++) known.add(ps.slice(0, i).join('/')); if (ps.length > 1) explicitTops.add(ps[0]); } } for (const v of all) { if (!v || typeof v !== 'string' || !isValid(v)) continue; const ps = v.trim().split('/').map(x => x.trim()); if (ps.length !== 1) continue; explicitTops.add(ps[0]); } for (const p of known) { const ps = p.split('/'); if (ps.length < 2) continue; const leaf = ps[ps.length - 1]; const arr = leafMap.get(leaf) || []; if (!arr.includes(p)) arr.push(p); leafMap.set(leaf, arr); } const sepCands = str => { if (!/[／\\>＞]/.test(str)) return []; const out = new Set(); const ck = ps => { if (ps.length < 2 || ps.length > 3 || !ps.every(x => x && x.length <= 40 && !x.includes('/'))) return; const c = ps.join('/'); if (known.has(c)) out.add(c); }; ck(str.split(/[\/／\\>＞]/).map(x => x.trim())); const idxs = []; for (let i = 0; i < str.length; i++) { const ch = str[i]; if (ch === '/' || ch === '／' || ch === '\\' || ch === '>' || ch === '＞') { idxs.push(i); if (idxs.length > 6) break; } } if (idxs.length >= 2 && idxs.length <= 6) { const tg = x => x.trim().replace(/\s*([／\\>＞])\s*/g, '$1'); for (let a = 0; a < idxs.length; a++) { const i1 = idxs[a], l1 = str.slice(0, i1), r1 = str.slice(i1 + 1); ck([l1.trim(), r1.trim()]); ck([tg(l1), tg(r1)]); for (let b = a + 1; b < idxs.length; b++) { const i2 = idxs[b], p1 = str.slice(0, i1), p2 = str.slice(i1 + 1, i2), p3 = str.slice(i2 + 1); ck([p1.trim(), p2.trim(), p3.trim()]); ck([tg(p1), tg(p2), tg(p3)]); } } } return [...out]; }; if (s.includes('/')) { const ok = isValid(s); if (!ok && /[／\\>＞]/.test(s)) { const sc = sepCands(s); if (sc.length === 1) return sc[0].split('/')[0]; if (sc.length > 1) return s; } const ps = s.split('/').map(x => x.trim()).filter(Boolean); if (ps.length >= 1) return ps[0]; } if (explicitTops.has(s)) return s; const sc = sepCands(s), lc = leafMap.get(s) || []; const ac = [...new Set([...sc, ...lc])]; if (ac.length === 1) return ac[0].split('/')[0]; return s; };
+function renderCollapsibleCatTree({ catList = [], counts = new Map(), totalCount = 0, uncatCount = 0, activeCat = '', expandedSet = new Set(), prefix = 'ct' } = {}) {
+  const roots = new Map();
+  const addNode = path => {
+    const parts = String(path || '').split('/').filter(Boolean);
+    if (!parts.length || (parts.length === 1 && parts[0] === '未分类')) return;
+    let map = roots, cur = '';
+    for (const part of parts) {
+      cur = cur ? `${cur}/${part}` : part;
+      if (!map.has(cur)) map.set(cur, { path: cur, name: part, children: new Map() });
+      map = map.get(cur).children;
+    }
+  };
+  for (const c of catList) addNode(c);
+  if (activeCat && activeCat !== '未分类' && activeCat !== '__uncategorized__') {
+    const ps = String(activeCat).split('/').filter(Boolean);
+    let acc = '';
+    for (let i = 0; i < ps.length - 1; i++) { acc = acc ? `${acc}/${ps[i]}` : ps[i]; expandedSet.add(acc); }
+  }
+  const renderLevel = (map, depth) => {
+    let html = '';
+    const entries = [...map.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+    for (const node of entries) {
+      const hasKids = node.children.size > 0;
+      const isExp = expandedSet.has(node.path);
+      const isOn = activeCat === node.path;
+      const cnt = counts.get(node.path) || 0;
+      html += `<div class="pk-cat-node" style="display:flex;align-items:center;padding-left:${depth * 14}px">
+        ${hasKids ? `<button type="button" class="icon-btn sm" data-${prefix}-toggle="${esc(node.path)}" style="width:20px;height:20px;min-width:20px;padding:0;font-size:13px;line-height:1" title="${isExp ? '收起' : '展开'}">${isExp ? '−' : '+'}</button>` : `<span style="display:inline-block;width:20px;min-width:20px"></span>`}
+        <button type="button" class="pk-cat ${isOn ? 'on' : ''}" data-cat="${esc(node.path)}" data-${prefix}-cat="${esc(node.path)}" style="flex:1;min-width:0"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(node.name)}</span><small>${cnt}</small></button>
+      </div>`;
+      if (hasKids && isExp) html += renderLevel(node.children, depth + 1);
+    }
+    return html;
+  };
+  return `<button type="button" class="pk-cat ${!activeCat ? 'on' : ''}" data-cat="" data-${prefix}-cat=""><span>全部商品</span><small>${totalCount}</small></button>
+    <button type="button" class="pk-cat ${activeCat === '未分类' || activeCat === '__uncategorized__' ? 'on' : ''}" data-cat="未分类" data-${prefix}-cat="未分类"><span>未分类</span><small>${uncatCount}</small></button>
+    ${renderLevel(roots, 0)}`;
+}
+const canViewPurchaseUrl = () => (typeof isAdmin === 'function' && isAdmin()) || ['prod.edit', 'purchase', 'purchase.request'].some(k => typeof can === 'function' && can(k)) || (typeof canCost === 'function' && canCost());
+const canEditPurchaseUrl = () => (typeof isAdmin === 'function' && isAdmin()) || ['prod.edit', 'purchase', 'purchase.request'].some(k => typeof can === 'function' && can(k));
+function safeHttpUrl(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s || s.length > 500) return '';
+  try {
+    const u = new URL(s);
+    return (u.protocol === 'http:' || u.protocol === 'https:') ? s : '';
+  } catch { return ''; }
+}
+const AGE_YEAR_BUCKETS = [
+  { key: '1y', label: '1年内', min: 0, max: 365 },
+  { key: '1_2y', label: '1–2年', min: 366, max: 730 },
+  { key: '2_3y', label: '2–3年', min: 731, max: 1095 },
+  { key: '3y_plus', label: '3年以上', min: 1096, max: Infinity },
+];
+const AGE_BUCKET_OFFSETS = { '1年内': 180, '1-2年': 540, '2-3年': 900, '3年以上': 1260 };
+function invAlertCfg() {
+  const raw = (typeof db !== 'undefined' && db?.settings?.inventoryAlertConfig) || {};
+  const d = (v, def) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n >= 7 && n <= 3650 ? n : def; };
+  return {
+    staleDays: d(raw.staleDays, 90),
+    idleDays: d(raw.idleDays, 180),
+    catStaleDays: raw.catStaleDays && typeof raw.catStaleDays === 'object' ? raw.catStaleDays : {},
+    whStaleDays: raw.whStaleDays && typeof raw.whStaleDays === 'object' ? raw.whStaleDays : {},
+  };
+}
+function effectiveStaleDays(p, cfg = invAlertCfg(), wh = '') {
+  if (wh && cfg.whStaleDays && Number(cfg.whStaleDays[wh]) >= 7) return Math.round(Number(cfg.whStaleDays[wh]));
+  if (p?.category && cfg.catStaleDays) {
+    if (Number(cfg.catStaleDays[p.category]) >= 7) return Math.round(Number(cfg.catStaleDays[p.category]));
+    const tc = typeof topCatOf === 'function' ? topCatOf(p.category) : String(p.category).split('/')[0];
+    if (tc && Number(cfg.catStaleDays[tc]) >= 7) return Math.round(Number(cfg.catStaleDays[tc]));
+  }
+  return cfg.staleDays;
+}
+function summarizeAgingYearBuckets(rows) {
+  const out = AGE_YEAR_BUCKETS.map(b => ({ key: b.key, label: b.label, skuCount: 0, qty: 0, amount: 0, pct: 0 }));
+  let totalAmount = 0;
+  for (const r of (rows || [])) {
+    const yb = r.yBuckets || [0, 0, 0, 0];
+    const ya = r.yAmounts || [0, 0, 0, 0];
+    for (let i = 0; i < 4; i++) {
+      if ((+yb[i] || 0) > 1e-8) out[i].skuCount++;
+      out[i].qty = Math.round((out[i].qty + (+yb[i] || 0)) * 10000) / 10000;
+      out[i].amount = Math.round((out[i].amount + (+ya[i] || 0)) * 100) / 100;
+    }
+    totalAmount = Math.round((totalAmount + (+r.amount || 0)) * 100) / 100;
+  }
+  for (const b of out) b.pct = totalAmount > 0 ? Math.round(b.amount / totalAmount * 1000) / 10 : 0;
+  return { buckets: out, totalAmount, totalSku: (rows || []).length };
+}
+function invAlertConfigModal() {
+  const cfg = invAlertCfg();
+  const catText = Object.entries(cfg.catStaleDays).map(([k, v]) => `${k}=${v}`).join('\n');
+  const whText = Object.entries(cfg.whStaleDays).map(([k, v]) => `${k}=${v}`).join('\n');
+  openModal(`${modalHead('库存与消耗预警阈值设置')}<div class="m-body">
+    <p class="sub-t" style="margin:0 0 10px">全局设置呆滞物资与长期未消耗的判定天数（7–3650 天），可按分类或仓库 ID 覆盖默认呆滞天数。</p>
+    <div class="grid g2" style="gap:10px">
+      <label class="field"><span>呆滞预警天数（默认 90 天）</span><input id="iaStale" type="number" min="7" max="3650" value="${cfg.staleDays}"></label>
+      <label class="field"><span>长期未消耗天数（默认 180 天）</span><input id="iaIdle" type="number" min="7" max="3650" value="${cfg.idleDays}"></label>
+      <label class="field span2"><span>按分类覆盖呆滞天数（选填，每行格式：分类=天数）</span><textarea id="iaCats" rows="3" placeholder="例如：电子元件=60">${esc(catText)}</textarea></label>
+      <label class="field span2"><span>按仓库覆盖呆滞天数（选填，每行格式：仓库ID=天数）</span><textarea id="iaWhs" rows="2" placeholder="例如：w1=120">${esc(whText)}</textarea></label>
+    </div>
+  </div><div class="m-foot"><button class="btn" id="iaReset">恢复默认</button><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="iaSave">保存阈值</button></div>`, 'md');
+  const parseMap = txt => {
+    const m = {};
+    for (const line of String(txt || '').split(/\r?\n/)) {
+      const idx = line.indexOf('=');
+      if (idx <= 0) continue;
+      const k = line.slice(0, idx).trim(), v = Math.round(Number(line.slice(idx + 1).trim()));
+      if (k && Number.isFinite(v) && v >= 7 && v <= 3650) m[k] = v;
+    }
+    return m;
+  };
+  $('#iaReset').onclick = () => mutate('PUT', '/api/settings', { inventoryAlertConfig: null }, '预警阈值已恢复默认');
+  $('#iaSave').onclick = () => mutate('PUT', '/api/settings', {
+    inventoryAlertConfig: {
+      staleDays: Math.max(7, Math.min(3650, Math.round(Number($('#iaStale').value) || 90))),
+      idleDays: Math.max(7, Math.min(3650, Math.round(Number($('#iaIdle').value) || 180))),
+      catStaleDays: parseMap($('#iaCats').value),
+      whStaleDays: parseMap($('#iaWhs').value),
+    }
+  }, '库存预警阈值已保存');
+}
+function editPurchaseUrlModal(id) {
+  const p = byId(db.products || [], id);
+  if (!p) return toast('商品不存在', 'error');
+  openModal(`${modalHead('采购链接 · ' + esc(p.name))}<div class="m-body">
+    <label class="field"><span>货源/采购网址（支持 1688、淘宝、拼多多或任意供应商 http/https 链接）</span><input id="puInput" maxlength="500" value="${esc(p.purchaseUrl || '')}" placeholder="https://detail.1688.com/..."></label>
+    <p class="sub-t" style="margin:6px 0 0">留空保存即可清除链接；仅允许 http:// 或 https:// 协议。</p>
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="puSave">保存</button></div>`, 'sm');
+  $('#puSave').onclick = () => {
+    const val = String($('#puInput').value || '').trim();
+    if (val && !safeHttpUrl(val)) return toast('采购链接仅支持 http:// 或 https:// 网址', 'error');
+    mutate('PATCH', '/api/products/' + encodeURIComponent(id) + '/purchase-url', { purchaseUrl: val }, val ? '采购链接已保存' : '采购链接已清除');
+  };
+}
 function openCategoryTreePicker(currentPath, onPick) {
   const canEdit = can('prod.edit');
   const overlay = document.createElement('div');
@@ -3169,7 +3305,16 @@ function pageDashboard() {
   const cfgCards = Array.isArray(db.settings?.dashboardCards) && db.settings.dashboardCards.length
     ? db.settings.dashboardCards
     : DEFAULT_CARDS;
+  const canInvInCard = isAdmin() || can('inv.view') || can('inv.in');
+  const canInvOutCard = isAdmin() || can('inv.view') || can('inv.out');
+  const canPurCard = isAdmin() || can('purchase') || can('reports.all');
+  const canPayCard = isAdmin() || can('finance') || can('purchase') || can('reports.all');
   const needsStockAgg = cfgCards.some(k => ['month_in', 'month_out', 'cum_in', 'cum_out'].includes(k)) || dashTheme !== 'classic' || isWhMode;
+  const alertCfg = typeof invAlertCfg === 'function' ? invAlertCfg() : { staleDays: 90, idleDays: 180, catStaleDays: {}, whStaleDays: {} };
+  const dashAgeRows = (canInvCard && typeof agingRows === 'function') ? agingRows(null) : [];
+  const dashAgeSum = typeof summarizeAgingYearBuckets === 'function' ? summarizeAgingYearBuckets(dashAgeRows) : { buckets: [], totalAmount: 0, totalSku: 0 };
+  const dashStaleRows = dashAgeRows.filter(r => r.stale);
+  const dashIdleRows = dashAgeRows.filter(r => r.longIdle);
   const _prodById = new Map((db.products || []).map(p => [p.id, p]));
   const _unitOfProd = p => (p && p.unit && String(p.unit).trim()) || '件';
   const _addUnitMap = (m, u, q) => {
@@ -3277,6 +3422,12 @@ function pageDashboard() {
       else if (ck === 'plan_completion_rate') kpiCards.push(kpi('计划完成率', sumK && sumK.rates.completionRate != null ? `${sumK.rates.completionRate.toFixed(1)}%` : '—', 'chart', 'blue', `<div class="trend"><span>${sumK ? `执行率 ${sumK.rates.execRate == null ? '—' : sumK.rates.execRate.toFixed(1) + '%'}` : '加载中'}</span></div>`));
       else if (ck === 'stock_sku_count') kpiCards.push(kpi('在库物料种数', sumK ? `${sumK.endingStock.skuCount} 种` : `${(db.products || []).filter(p => +p.stock > 0).length} 种`, 'warehouse', 'blue', `<div class="trend"><span>${sumK ? `预警 ${sumK.endingStock.lowStockCount} · 负库存 ${sumK.endingStock.negativeSkuCount}` : '当前口径'}</span></div>`));
       else if (ck === 'plan_overdue_lines') kpiCards.push(kpi('采购逾期项数', sumK ? `${sumK.planPending.overdueLines} 项` : '—', 'alert', 'red', `<div class="trend"><span>${sumK ? '超过需求日期未到齐' : '加载中'}</span></div>`));
+    } else if (ck === 'aging_over_1y' && canInvCard) {
+      const overAmt = dashAgeSum.buckets.slice(1).reduce((s, b) => s + b.amount, 0);
+      const overSku = new Set(dashAgeRows.filter(r => (r.yBuckets[1] + r.yBuckets[2] + r.yBuckets[3]) > 1e-8).map(r => r.p.id)).size;
+      kpiCards.push(kpi('1年以上库龄', co ? (showMoney ? globalCnyMoneyK(overAmt) : DASH_MASK) : `${overSku} 项`, 'clock', 'orange', `<div class="trend"><span>${overSku} 个 SKU</span></div>`));
+    } else if (ck === 'stale_alert' && canInvCard) {
+      kpiCards.push(kpi('呆滞预警数', `${dashStaleRows.length} 项`, 'alert', 'red', `<div class="trend"><span>≥${alertCfg.staleDays}天未出库</span></div>`));
     }
   }
   const kpiGridCols = kpiCards.length >= 4 ? 'g4' : kpiCards.length === 3 ? 'g3' : kpiCards.length === 2 ? 'g2' : 'g1';
@@ -3328,10 +3479,28 @@ function pageDashboard() {
     </div></div>`);
   }
   if (canInvCard) {
-    bottomCards.push(`<div class="card"><div class="card-head"><h3>库存预警</h3><span class="more" data-act="go" data-id="inventory">去处理 ›</span></div><div class="card-body" style="padding:12px 0 0">
-      <div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品</th><th class="num">库存</th><th class="num">安全</th><th>状态</th></tr></thead><tbody>
-      ${low.slice(0, 6).map(p => { const [t, c] = stockStatus(p); return `<tr><td style="max-width:130px;overflow:hidden;text-overflow:ellipsis" title="${esc(p.name)}">${esc(p.name)}</td><td class="num">${p.stock}</td><td class="num">${p.safety}</td><td>${badge(t, c)}</td></tr>`; }).join('') || `<tr><td colspan="4"><div class="empty">库存充足 ✨</div></td></tr>`}
-      </tbody></table></div></div></div>`);
+    const alertTab = (typeof ui !== 'undefined' && ui && ui.dashAlertTab) || 'low';
+    const alertBody = alertTab === 'stale'
+      ? (dashStaleRows.slice(0, 6).map(r => `<tr><td style="max-width:130px;overflow:hidden;text-overflow:ellipsis" title="${esc(r.p.name)}">${esc(r.p.name)}</td><td class="num">${num(r.p.stock)}</td><td class="num">${r.idle}天</td><td>${badge('呆滞', 'red')}</td></tr>`).join('') || `<tr><td colspan="4"><div class="empty">暂无呆滞物资</div></td></tr>`)
+      : alertTab === 'idle'
+      ? (dashIdleRows.slice(0, 6).map(r => `<tr><td style="max-width:130px;overflow:hidden;text-overflow:ellipsis" title="${esc(r.p.name)}">${esc(r.p.name)}</td><td class="num">${num(r.p.stock)}</td><td class="num">${r.idle}天</td><td>${badge('长期未耗', 'orange')}</td></tr>`).join('') || `<tr><td colspan="4"><div class="empty">暂无长期未消耗物资</div></td></tr>`)
+      : (low.slice(0, 6).map(p => { const [t, c] = stockStatus(p); return `<tr><td style="max-width:130px;overflow:hidden;text-overflow:ellipsis" title="${esc(p.name)}">${esc(p.name)}</td><td class="num">${p.stock}</td><td class="num">${p.safety}</td><td>${badge(t, c)}</td></tr>`; }).join('') || `<tr><td colspan="4"><div class="empty">库存充足 ✨</div></td></tr>`);
+    bottomCards.push(`<div class="card" id="dashAgingCard"><div class="card-head"><h3>库龄分档</h3><span class="more" data-act="goAgingBucket" data-id="">全部明细 ›</span></div><div class="card-body">
+      ${(dashAgeSum.buckets.length ? dashAgeSum.buckets : [{ key: '1y', label: '1年内', skuCount: 0, qty: 0, amount: 0, pct: 0 }, { key: '1_2y', label: '1–2年', skuCount: 0, qty: 0, amount: 0, pct: 0 }, { key: '2_3y', label: '2–3年', skuCount: 0, qty: 0, amount: 0, pct: 0 }, { key: '3y_plus', label: '3年以上', skuCount: 0, qty: 0, amount: 0, pct: 0 }]).map((b, idx) => `<div class="rank" style="cursor:pointer" data-act="goAgingBucket" data-id="${b.key}" title="点击查看${b.label}库龄明细">
+        <span class="no" style="background:${['#10b981','#3b82f6','#f59e0b','#ef4444'][idx]};color:#fff;width:auto;padding:0 6px;border-radius:6px;font-size:11px">${b.label}</span>
+        <div class="nm"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${b.skuCount} SKU · 数量 ${num(b.qty)}">${b.skuCount} SKU · 数量 ${num(b.qty)}</div><div class="bar"><i style="width:${Math.max(b.skuCount ? 4 : 0, Math.min(100, b.pct))}%;background:${['#10b981','#3b82f6','#f59e0b','#ef4444'][idx]}"></i></div></div>
+        <b>${co ? (showMoney ? globalCnyMoneyK(b.amount) : DASH_MASK) : `${b.skuCount}项`}</b>
+      </div>`).join('')}
+      ${dashAgeSum.totalSku ? `<div class="sub-t" style="margin-top:8px;text-align:right">有库存在档：${dashAgeSum.totalSku} 个 SKU${co ? ` · 总额 ${showMoney ? globalCnyMoneyK(dashAgeSum.totalAmount) : DASH_MASK}` : ''}</div>` : `<div class="sub-t" style="margin-top:8px">暂无正库存数据</div>`}
+    </div></div>`);
+    bottomCards.push(`<div class="card" id="dashAlertCard"><div class="card-head" style="flex-wrap:wrap;gap:6px"><h3>库存与消耗预警</h3><div style="display:flex;gap:6px;align-items:center;margin-left:auto">${isAdmin() ? `<button type="button" class="btn sm" data-act="invAlertConfigModal">预警阈值</button>` : ''}${can('inv.export') || isAdmin() ? `<button type="button" class="btn sm" data-act="exportDashAlerts">导出</button>` : ''}<span class="more" data-act="goAgingBucket" data-id="${alertTab === 'stale' ? 'stale' : alertTab === 'idle' ? 'idle' : ''}">去处理 ›</span></div></div>
+      <div style="display:flex;gap:6px;padding:0 16px 8px;flex-wrap:wrap">
+        <button type="button" class="btn sm ${alertTab === 'low' ? 'primary' : ''}" data-act="dashAlertTab" data-id="low">低库存 (${low.length})</button>
+        <button type="button" class="btn sm ${alertTab === 'stale' ? 'primary' : ''}" data-act="dashAlertTab" data-id="stale">呆滞 (${dashStaleRows.length})</button>
+        <button type="button" class="btn sm ${alertTab === 'idle' ? 'primary' : ''}" data-act="dashAlertTab" data-id="idle">长期未耗 (${dashIdleRows.length})</button>
+      </div>
+      <div class="card-body" style="padding:0">
+      <div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品</th><th class="num">库存</th><th class="num">${alertTab === 'low' ? '安全' : '未出库'}</th><th>状态</th></tr></thead><tbody>${alertBody}</tbody></table></div></div></div>`);
   }
 
   $('#view').innerHTML = `${typeof isMobileEdition === 'function' && isMobileEdition() ? `<div class="mob-classic-bar"><span>当前为经典工作台（含 KPI 与图表）</span><button type="button" class="btn sm primary" data-act="mobHomeMode" data-id="grid">返回宫格首页</button></div>` : ''}
@@ -3348,7 +3517,7 @@ function pageDashboard() {
     ${canTrendCard ? `<div class="card"><div class="card-head"><h3>${isWhMode ? '采购趋势（近 6 个月）' : '经营趋势（近 6 个月）'}</h3><span class="more" data-act="go" data-id="reports">查看报表 ›</span></div><div class="card-body">${showMoney ? '<div class="chart-box"><canvas id="c1"></canvas></div>' : `<div class="empty" style="min-height:220px"><p>经营金额与利润趋势已隐藏保护</p><button class="btn sm" data-act="toggleDashMoney" style="margin-top:8px">${ic('eye')}显示金额</button></div>`}</div></div>` : ''}
     ${(todoItems.length && !quickItems.length) ? '' : `<div class="card">${!todoItems.length ? `<div class="card-head"><h3>待办事项</h3></div><div class="card-body"><div class="sub-t">暂无待办</div></div>` : ''}${quickItems.length ? `<div class="card-head"><h3>快捷入口</h3></div><div class="card-body grid" style="grid-template-columns:repeat(${quickItems.length},1fr);gap:4px;padding-top:8px">${quickItems.join('')}</div>` : ''}</div>`}
   </div>
-  ${bottomCards.length ? `<div class="grid g${bottomCards.length} mb">${bottomCards.join('')}</div>` : ''}
+  ${bottomCards.length ? `<div class="grid g${bottomCards.length === 4 ? 2 : bottomCards.length} mb">${bottomCards.join('')}</div>` : ''}
   ${canSalesCard ? `<div class="card"><div class="card-head"><h3>最近销售订单</h3><span class="more" data-act="go" data-id="sales">全部订单 ›</span></div><div class="card-body" style="padding:12px 0 0">
     <div class="table-wrap"><table class="tbl"><thead><tr><th>订单号</th><th>客户</th><th>日期</th><th class="num">金额</th><th>状态</th></tr></thead><tbody>
     ${db.sales.slice(0, 6).map(o => `<tr><td><a class="link" data-act="orderView" data-id="sales|${o.id}">${o.no}</a></td><td>${esc(partyName('sales', o))}</td><td>${o.date}</td><td class="num">${showMoney ? money(orderTotal(o)) : DASH_MASK}</td><td>${badge(orderDisplayStatus('sales', o))}</td></tr>`).join('')}
@@ -3835,6 +4004,9 @@ const ENT = {
     {n:'firstStatus', l:'首营品种状态', type:'select', opts:[['', '不标记'], ['待审核', '首营待审核'], ['已通过', '首营已审核']], med:1},
     {n:'weight', l:'重量（kg / 每个基本单位，算运费用）', type:'number'}, {n:'volume', l:'体积（m³ / CBM，每个基本单位，船运分摊用；填包装尺寸可自动算）', type:'number', ph:'例如 0.009'}, {n:'size', l:'包装尺寸（厘米 长×宽×高，选填，算体积重）', ph:'例如 30×20×15', ship:1},
     {n:'defaultBin', l:'默认货位（房间-货架-货位，选填）', type:'combo', opts:() => (db.warehouseBins || []).map(b => b.code), ph:'例如 A区-01架-02位'},
+    {n:'purchaseUrl', l:'采购链接（1688/淘宝/拼多多/供应商网址，选填）', purchaseUrlOnly:1, ph:'https://detail.1688.com/...'},
+    {n:'initAgeBucket', l:'期初库龄分档（选填，用于跨年库龄结转）', type:'select', opts:[['', '按建档/入库日期计算'], ['1年内', '1年内'], ['1-2年', '1-2年'], ['2-3年', '2-3年'], ['3年以上', '3年以上']]},
+    {n:'initAgeDate', l:'期初库龄基准日期（选填，留空按分档自动估算）', type:'date'},
     {n:'remark', l:'备注', type:'textarea', span:1}]},
   customers: {title:'客户', fields:[
     {n:'name', l:'客户名称', req:1, span:1}, {n:'contact', l:'联系人', req:1}, {n:'phone', l:'联系电话', req:1}, {n:'email', l:'邮箱'},
@@ -3967,7 +4139,7 @@ async function editEntity(type, id) {
   const canEmpAcc = type === 'employees' && isAdmin();
   if (canEmpAcc && !ROLES.length) { try { ROLES = await api('GET', '/api/roles'); } catch (e) {} }
   const co = canCost(), sp = canSalePrice();
-  const fields = cfg.fields.filter(f => (!f.costOnly || co) && (!f.money || sp) && (!f.ship || shipOn()) && (!f.med || medOn())).map(f => ({...f, disabled:rec && f.lockOnEdit || f.n === 'cost' && costLocked || f.n === 'unit' && unitLocked,
+  const fields = cfg.fields.filter(f => (!f.costOnly || co) && (!f.money || sp) && (!f.ship || shipOn()) && (!f.med || medOn()) && (!f.purchaseUrlOnly || (typeof canViewPurchaseUrl === 'function' && canViewPurchaseUrl()))).map(f => ({...f, disabled:rec && f.lockOnEdit || f.n === 'cost' && costLocked || f.n === 'unit' && unitLocked || f.n === 'purchaseUrl' && !(typeof canEditPurchaseUrl === 'function' && canEditPurchaseUrl()),
     l:f.n === 'cost' ? (rec ? `成本价（元，${costWord}自动计算${costLocked ? '' : '，无库存时可改'}）` : '期初成本价（CNY）') : f.n === 'unit' ? `基本单位（库存、成本按它核算${unitLocked ? '，已使用后不可修改' : ''}）` : f.l}));
   if (type === 'employees') {
     const usedUids = new Set(db.employees.filter(e => e.id !== id && e.userId).map(e => e.userId));
@@ -4328,7 +4500,7 @@ function pageProducts() {
   ];
   const co = canCost(), sp = canSalePrice(), sc = salesCurrency(), multiFx = sc !== 'CNY';
   const wpOn = typeof activeWp === 'function' && !!activeWp();
-  const btns = (customDefs().length?'<button class="btn" data-act="productColumnSettings">扩展列</button>':'') + (isAdmin() ? '<button class="btn" data-act="customFieldManage">字段设置</button>' : '') + (wpOn ? '' : `<button class="btn" data-act="priceMonitorModal">外部比价监控</button>`) + `<button class="btn" data-act="labelOpen">${ic('tag')}打印标签</button>`
+  const btns = (customDefs().length?'<button class="btn" data-act="productColumnSettings">扩展列</button>':'') + (isAdmin() ? '<button class="btn" data-act="customFieldManage">字段设置</button>' : '') + `<button class="btn" data-act="toggleProdCatTree">${ic('dashboard')}分类树</button>` + (wpOn ? '' : `<button class="btn" data-act="priceMonitorModal">外部比价监控</button>`) + `<button class="btn" data-act="labelOpen">${ic('tag')}打印标签</button>`
     + (can('inv.export') || isAdmin() ? `<button class="btn" data-act="export" data-id="products">${ic('download')}导出</button><button class="btn" data-act="exportProductsWithImages">${ic('download')}带图导出(.xls)</button>` : '')
     + (can('prod.edit') ? `<button class="btn" data-act="unitManage">${ic('tag')}计量单位</button><button class="btn" data-act="catManage">${ic('box')}分类</button><button class="btn" data-act="importOpen">${ic('upload')}导入</button>${can('bom') && !wpOn ? `<button class="btn" data-act="bomImport">${ic('upload')}导入 BOM</button>` : ''}<button class="btn" data-act="prodVariantModal">${ic('plus')}多色多码建档</button><button class="btn primary" data-act="add" data-id="products">${ic('plus')}新增商品</button>` : '');
   const pricedProds = db.products.filter(p => Number(p.price) > 0);
@@ -4346,6 +4518,20 @@ function pageProducts() {
   const ambBanner = ambMap.size
     ? `<div style="margin:0 20px 10px;padding:8px 12px;border-radius:8px;background:#fff7e6;border:1px solid #ffd591;color:#ad6800;font-size:12px">存在多候选同名分类未自动归并，请人工核对：${[...ambMap.entries()].map(([k, cs]) => `<b>${esc(k)}</b>（候选：${esc(cs.join(' / '))}）`).join('；')}</div>`
     : '';
+  const _pCatCounts = new Map();
+  let _pUncatCnt = 0;
+  for (const p of db.products) {
+    const path = (typeof resolveCategory === 'function' ? resolveCategory(p.category, catCtx).path : p.category) || '未分类';
+    if (path === '未分类') { _pUncatCnt++; continue; }
+    const ps = path.split('/');
+    for (let j = 1; j <= ps.length; j++) { const k = ps.slice(0, j).join('/'); _pCatCounts.set(k, (_pCatCounts.get(k) || 0) + 1); }
+  }
+  const _pExp = (typeof ui !== 'undefined' && ui) ? (ui.prodCatExpanded || (ui.prodCatExpanded = new Set())) : new Set();
+  const _pShowTree = typeof ui !== 'undefined' && ui && !!ui.showProdCatTree;
+  const _pCurCat = (typeof getState === 'function' && getState('products')?.f?.cat) || '';
+  const _pTreePanel = _pShowTree && typeof renderCollapsibleCatTree === 'function' ? `<div id="prodCatTreePanel" style="padding:10px 14px;border-right:1px solid var(--border);min-width:210px;max-width:260px;max-height:60vh;overflow:auto">${renderCollapsibleCatTree({ catList: cats(), counts: _pCatCounts, totalCount: db.products.length, uncatCount: _pUncatCnt, activeCat: _pCurCat, expandedSet: _pExp, prefix: 'pcat' })}</div>` : '';
+  const showPu = typeof canViewPurchaseUrl === 'function' ? canViewPurchaseUrl() : false, editPu = typeof canEditPurchaseUrl === 'function' ? canEditPurchaseUrl() : false;
+  const _safeUrl = u => typeof safeHttpUrl === 'function' ? safeHttpUrl(u) : '';
   $('#view').innerHTML = pageHead('商品管理', '维护商品档案、规格与安全库存') + `
   <div class="grid g4 mb">
     ${kpi('商品总数', db.products.length, 'box', 'primary')}
@@ -4353,10 +4539,18 @@ function pageProducts() {
     ${!wpOn && co && sp ? kpi('平均毛利率', avgMarginText, 'coin', 'green') : kpi('缺货商品', db.products.filter(p => p.stock <= 0).length, 'coin', 'orange')}
     ${kpi('库存预警', lowStock().length, 'alert', 'red')}
   </div>
-  <div class="card">${toolbar('products', {placeholder:'搜索编码 / 名称 / 品牌 / 规格', filters, buttons:btns})}${ambBanner}<div id="list-products"></div></div>`;
+  <div class="card">${toolbar('products', {placeholder:'搜索编码 / 名称 / 品牌 / 规格', filters, buttons:btns})}${ambBanner}<div style="${_pShowTree ? 'display:flex;align-items:stretch' : ''}">${_pTreePanel}<div id="list-products" style="flex:1;min-width:0"></div></div></div>`;
+  if (_pShowTree && $('#prodCatTreePanel')) {
+    $('#prodCatTreePanel').onclick = e => {
+      const tg = e.target.closest('[data-pcat-toggle]');
+      if (tg) { const k = tg.dataset.pcatToggle; if (_pExp.has(k)) _pExp.delete(k); else _pExp.add(k); pageProducts(); return; }
+      const cb = e.target.closest('[data-pcat-cat]');
+      if (cb) { const st = getState('products'); st.f = st.f || {}; st.f.cat = cb.dataset.pcatCat; st.page = 1; pageProducts(); }
+    };
+  }
   mountList('products', {rows:() => db.products, search:p => p.sku + (p.barcode || '') + p.name + (p.color || '') + (p.brand || '') + (p.spec || '') + p.category + (p.defaultBin || '') + Object.values(p.whBins || {}).join(' ') + (p.regNo || '') + (p.regHolder || '') + (p.manufacturer || '') + customDefs().map(f => customText(p,f)).join(' '), filters, columns:[
     {t:'商品编码', r:p => `<span class="sub-t">${esc(p.sku)}</span>${p.barcode ? `<div class="sub-t">${ic('barcode')} ${esc(p.barcode)}</div>` : ''}`, s:p => p.sku},
-    {t:'商品名称', r:p => { const b = prodBin(p, META.defaultWh); return `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${p.archived ? ' <span class="badge gray">已停用</span>' : ''}${p.isBundle ? ' <span class="badge orange plain" title="固定套餐：销售发货自动展开扣减 BOM 子商品库存">套餐</span>' : ''}${b ? ` <span class="badge gray plain" title="存放货位">${esc(b)}</span>` : ''}${p.dec ? ' <span class="badge green plain" title="允许小数数量（最多四位小数）">小数</span>' : ''}${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}${can('bom') && (p.bom || []).length ? ` <a class="badge purple plain" data-act="bomOpen" data-id="${p.id}" title="BOM 物料清单">BOM ${p.bom.length}</a>` : ''}${p.spec || p.color ? `<div class="sub-t">${[p.spec, p.color].filter(Boolean).map(esc).join(' · ')}</div>` : ''}</div></div>`; }, s:p => p.name},
+    {t:'商品名称', r:p => { const b = prodBin(p, META.defaultWh); const pu = showPu ? _safeUrl(p.purchaseUrl) : ''; return `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${pu ? ` <a href="${esc(pu)}" target="_blank" rel="noopener noreferrer" class="badge blue plain" style="margin-left:4px;text-decoration:none" title="${esc(pu)}" onclick="event.stopPropagation()">货源 ↗</a>` : ''}${editPu ? ` <button type="button" class="icon-btn sm" data-act="editPurchaseUrl" data-id="${p.id}" title="${pu ? '编辑采购链接' : '填写采购链接'}" style="width:20px;height:20px;padding:0;vertical-align:middle">🔗</button>` : ''}${p.archived ? ' <span class="badge gray">已停用</span>' : ''}${p.isBundle ? ' <span class="badge orange plain" title="固定套餐：销售发货自动展开扣减 BOM 子商品库存">套餐</span>' : ''}${b ? ` <span class="badge gray plain" title="存放货位">${esc(b)}</span>` : ''}${p.dec ? ' <span class="badge green plain" title="允许小数数量（最多四位小数）">小数</span>' : ''}${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}${can('bom') && (p.bom || []).length ? ` <a class="badge purple plain" data-act="bomOpen" data-id="${p.id}" title="BOM 物料清单">BOM ${p.bom.length}</a>` : ''}${p.spec || p.color ? `<div class="sub-t">${[p.spec, p.color].filter(Boolean).map(esc).join(' · ')}</div>` : ''}</div></div>`; }, s:p => p.name},
     ...(colors.length ? [{t:'颜色', r:p => p.color ? badge(p.color, 'purple plain') : '<span class="sub-t">-</span>', s:p => p.color || ''}] : []),
     {t:'品牌', r:p => p.brand ? badge(p.brand, 'blue plain') : '<span class="sub-t">-</span>', s:p => p.brand || ''},
     {t:'分类', r:p => { const ci = typeof resolveCategory === 'function' ? resolveCategory(p.category, catCtx) : { ambiguous: false, candidates: [] }; return badge(p.category || '未分类', 'primary plain') + (ci.ambiguous ? ` <span class="badge orange plain" title="存在多候选同名分类，请人工核对：${esc(ci.candidates.join(' / '))}">需核对</span>` : ''); }},
@@ -4371,7 +4565,7 @@ function pageProducts() {
     {t:'状态', r:p => badge(...stockStatus(p))},
     ...visibleCustomColumns().map(f => ({t:f.name, r:p => esc(customText(p,f)),s:p => customText(p,f)})),
     {t:'操作', r:p => `<div class="ops">${tbtn('查看', 'prodView', p.id)}${can('prod.edit') ? `<button class="icon-btn sm" data-act="imgView" data-id="${p.id}" title="商品图片">${ic('image')}</button>` : ''}${can('prod.edit') ? tbtn('编辑', 'edit', 'products|' + p.id) : ''}${can('inv.in') ? tbtn('入库', 'stock', 'in|' + p.id) : ''}${prodMoreItems(p).length ? tbtn('更多 ▾', 'prodMore', p.id) : ''}</div>`}
-  ], bulk:{label:'商品', remove:id => '/api/products/' + id, actions:can('prod.edit') ? [{managed:true, label:'批量开启小数', run:ids => batchSetProductDec(ids, true)}, {managed:true, label:'批量关闭小数', run:ids => batchSetProductDec(ids, false)}] : []}, exp:{name:'商品列表', cols:[['商品编码', p => p.sku], ['商品名称', p => p.name], ['商品状态', p => p.archived ? '已停用' : '在用'], ['颜色', p => p.color || ''], ['品牌', p => p.brand], ['规格型号', p => p.spec], ['分类', p => p.category], ['默认货位', p => prodBin(p, META.defaultWh)], ['单位', p => p.unit], ['允许小数', p => p.dec ? '是' : '否'], ['条码', p => p.barcode || ''], ['辅助单位', p => unitsToText(p.units)], ['默认采购单位', p => p.buyUnit || p.unit], ['默认销售单位', p => p.saleUnit || p.unit], ['重量(kg)', p => p.weight > 0 ? p.weight : ''], ...(db.products.some(p => p.regNo || p.regHolder || p.manufacturer || p.regExp) ? [['注册证号', p => p.regNo || ''], ['注册人', p => p.regHolder || ''], ['生产厂家', p => p.manufacturer || ''], ['生产许可证号', p => p.prodLicense || ''], ['注册证有效期', p => p.regExp || '']] : []), ...(co ? [['供应商单价(CNY)', p => p.supplierPrice || ''], ['成本价(CNY)', p => p.cost], ...(multiFx ? [[`成本价(${sc})`, p => salesUnitCost(p.cost)]] : [])] : []), ...(sp ? [['销售价', p => p.price]] : []), ['库存', p => p.stock], ['安全库存', p => p.safety], ...customDefs().map(f => [f.name,p => customText(p,f)])]}});
+  ], bulk:{label:'商品', remove:id => '/api/products/' + id, actions:can('prod.edit') ? [{managed:true, label:'批量开启小数', run:ids => batchSetProductDec(ids, true)}, {managed:true, label:'批量关闭小数', run:ids => batchSetProductDec(ids, false)}] : []}, exp:{name:'商品列表', cols:[['商品编码', p => p.sku], ['商品名称', p => p.name], ['商品状态', p => p.archived ? '已停用' : '在用'], ['颜色', p => p.color || ''], ['品牌', p => p.brand], ['规格型号', p => p.spec], ['分类', p => p.category], ['默认货位', p => prodBin(p, META.defaultWh)], ['单位', p => p.unit], ['允许小数', p => p.dec ? '是' : '否'], ['条码', p => p.barcode || ''], ['辅助单位', p => unitsToText(p.units)], ['默认采购单位', p => p.buyUnit || p.unit], ['默认销售单位', p => p.saleUnit || p.unit], ...(showPu ? [['采购链接', p => _safeUrl(p.purchaseUrl)]] : []), ['期初库龄分档', p => p.initAgeBucket || ''], ['期初库龄基准日期', p => p.initAgeDate || ''], ['重量(kg)', p => p.weight > 0 ? p.weight : ''], ...(db.products.some(p => p.regNo || p.regHolder || p.manufacturer || p.regExp) ? [['注册证号', p => p.regNo || ''], ['注册人', p => p.regHolder || ''], ['生产厂家', p => p.manufacturer || ''], ['生产许可证号', p => p.prodLicense || ''], ['注册证有效期', p => p.regExp || '']] : []), ...(co ? [['供应商单价(CNY)', p => p.supplierPrice || ''], ['成本价(CNY)', p => p.cost], ...(multiFx ? [[`成本价(${sc})`, p => salesUnitCost(p.cost)]] : [])] : []), ...(sp ? [['销售价', p => p.price]] : []), ['库存', p => p.stock], ['安全库存', p => p.safety], ...customDefs().map(f => [f.name,p => customText(p,f)])]}});
 }
 
 function batchSetProductDec(ids, enable) {
@@ -5870,14 +6064,16 @@ function productPicker({wh, have = [], onPick, newName}) {
   document.body.appendChild(m);
   if (typeof syncScanFab === 'function') syncScanFab();
   const drawSel = () => { $('#pkSel').innerHTML = sel.length ? `已选 <b>${sel.length}</b> 个商品 · <a class="link" id="pkClear">清空</a>` : '<span class="sub-t">点行勾选，可跨分类多选</span>'; $('#pkOk').disabled = !sel.length; };
+  const pkExpanded = new Set();
   const drawCats = () => {
-    const counts=new Map();
+    const counts=new Map(); let uncatCount = 0;
     for(const p of available){
-      const parts=(resolveCategory(p.category,_pkCatCtx).path||'未分类').split('/');
+      const path = resolveCategory(p.category,_pkCatCtx).path||'未分类';
+      if (path === '未分类') { uncatCount++; continue; }
+      const parts=path.split('/');
       for(let j=1;j<=parts.length;j++){const key=parts.slice(0,j).join('/');counts.set(key,(counts.get(key)||0)+1);}
     }
-    const n=c=>counts.get(c)||0;
-    $('#pkCats').innerHTML = [['', '全部商品', available.length], ...catList.map(c => [c, c, n(c)])].map(([v, l, k]) => `<button class="pk-cat ${v === cat ? 'on' : ''}" data-cat="${esc(v)}"><span>${esc(l)}</span><small>${k}</small></button>`).join('');
+    $('#pkCats').innerHTML = renderCollapsibleCatTree({ catList, counts, totalCount: available.length, uncatCount, activeCat: cat, expandedSet: pkExpanded, prefix: 'pk' });
   };
   let offset=0;
   const drawRows = () => {
@@ -5899,7 +6095,8 @@ function productPicker({wh, have = [], onPick, newName}) {
     if (e.target.closest('#pkNewBtn') || e.target.id === 'pkNewLink') return quickNew();
     if (e.target.closest('#pkNew')) return;
     if (e.target.dataset?.pstep){offset+=LIMIT*(+e.target.dataset.pstep);drawRows();$('.pk-list').scrollTop=0;return;}
-    const c = e.target.closest('[data-cat]'); if (c) { offset=0;cat = c.dataset.cat; drawCats(); drawRows(); return; }
+    const ct = e.target.closest('[data-pk-toggle]'); if (ct) { const k = ct.dataset.pkToggle; if (pkExpanded.has(k)) pkExpanded.delete(k); else pkExpanded.add(k); drawCats(); return; }
+    const c = e.target.closest('[data-pk-cat]') || e.target.closest('[data-cat]'); if (c) { offset=0;cat = c.dataset.pkCat ?? c.dataset.cat; drawCats(); drawRows(); return; }
     if (e.target.id === 'pkAll') { const on = e.target.checked; rows().slice(offset,offset+LIMIT).forEach(p => toggle(p.id, on)); drawRows(); drawSel(); return; }
     const r = e.target.closest('[data-pid]'); if (r) { toggle(r.dataset.pid); drawRows(); drawSel(); }
   });
@@ -8221,8 +8418,9 @@ function ledger(pid) {
 // 按先进先出把当前库存分摊到各次入库上，算出每部分放了多久；仓库间调拨不算新入库
 const AGE_BUCKETS = [[30, '30 天内'], [90, '31-90 天'], [180, '91-180 天'], [365, '181-365 天'], [Infinity, '1 年以上']];
 function agingRows(stale, wh = '', asOf = '') {
-  const g = logsByProduct(), now = new Date(asOf || today());
-  const days = d => Math.max(0, Math.round((now - new Date(d)) / 864e5));
+  const g = logsByProduct(), now = new Date(asOf || today()), cfg = typeof invAlertCfg === 'function' ? invAlertCfg() : { staleDays: 90, idleDays: 180, catStaleDays: {}, whStaleDays: {} };
+  const days = d => Math.max(0, Math.round((now - new Date(String(d || '').slice(0, 10))) / 864e5));
+  const isOpeningLog = l => ['期初库存', '期初入库', '期初冲回'].includes(l.kind);
   const stockOf = p => {
     const live = wh ? whQty(p, wh) : (p.stock || 0);
     if (!asOf) return live;
@@ -8241,25 +8439,53 @@ function agingRows(stale, wh = '', asOf = '') {
       if (wh && logWh(l) !== wh) continue;
       if (asOf && String(l.date || '').slice(0, 10) > asOf) continue;
       if (!wh && isTransferLog(l)) continue;
-      if (l.qty > 0) { layers.push({q:l.qty, d:l.date}); lastIn = l.date; }
+      if (l.qty > 0) {
+        const effD = isOpeningLog(l) && p.initAgeDate ? p.initAgeDate : l.date;
+        layers.push({q:l.qty, d:effD}); lastIn = l.date;
+      }
       else { let n = -l.qty; while (n > 0 && layers.length) { const t = Math.min(n, layers[0].q); layers[0].q -= t; n -= t; if (!layers[0].q) layers.shift(); } if (l.kind !== '作废冲回') lastOut = l.date; }
     }
-    // 流水不全（老数据）时，差额按建档日期补一层并标记 estimated
+    // 流水不全（老数据）时，差额按期初库龄基准日期（如有）或建档日期补一层
     let have = sum(layers, x => x.q); if (have > curStock) { let n = have - curStock; while (n > 0 && layers.length) { const t = Math.min(n, layers[0].q); layers[0].q -= t; n -= t; if (!layers[0].q) layers.shift(); } }
     let estimated = false;
-    have = sum(layers, x => x.q); if (have < curStock - 1e-8) { layers.unshift({q:curStock - have, d:p.createdAt || (asOf || today())}); estimated = true; }
+    have = sum(layers, x => x.q); if (have < curStock - 1e-8) { layers.unshift({q:curStock - have, d:p.initAgeDate || p.createdAt || (asOf || today())}); estimated = !p.initAgeDate; }
     const b = AGE_BUCKETS.map(() => 0);
-    layers.forEach(x => { b[AGE_BUCKETS.findIndex(([m]) => days(x.d) <= m)] += x.q; });
+    const yBuckets = [0, 0, 0, 0];
+    layers.forEach(x => {
+      const dd = days(x.d);
+      b[AGE_BUCKETS.findIndex(([m]) => dd <= m)] += x.q;
+      yBuckets[dd <= 365 ? 0 : dd <= 730 ? 1 : dd <= 1095 ? 2 : 3] += x.q;
+    });
+    const amount = +(curStock * (p.cost || 0)).toFixed(2);
+    const endCents = Math.round(amount * 100);
+    const qSum = yBuckets.reduce((s, q) => s + q, 0) || curStock;
+    const cents = yBuckets.map(q => Math.floor(endCents * (q / qSum)));
+    const rem = endCents - cents.reduce((s, c) => s + c, 0);
+    if (rem !== 0) { let t = 0, mx = -1; for (let i = 0; i < 4; i++) if (yBuckets[i] > mx) { mx = yBuckets[i]; t = i; } cents[t] += rem; }
+    const yAmounts = cents.map(c => +(c / 100).toFixed(2));
     const age = layers.length ? Math.round(sum(layers, x => x.q * days(x.d)) / curStock) : 0;
-    const idle = days(lastOut || lastIn || p.createdAt || (asOf || today()));
-    return {p, b, layers, age, estimated, lastOut, idle, stale:idle >= stale, amount:curStock * (p.cost || 0)};
+    const idle = days(lastOut || lastIn || p.initAgeDate || p.createdAt || (asOf || today()));
+    const effStale = stale != null ? stale : (typeof effectiveStaleDays === 'function' ? effectiveStaleDays(p, cfg, wh) : cfg.staleDays);
+    return {p, b, yBuckets, yAmounts, layers, age, estimated, lastOut, idle, effStale, stale:idle >= effStale, longIdle:idle >= cfg.idleDays, amount};
   });
 }
 function pageAging() {
-  const o = ui.age || (ui.age = {stale:90}), mo = canMoney(), rows = agingRows(o.stale);
+  const cfg = invAlertCfg();
+  const o = ui.age || (ui.age = {stale: cfg.staleDays, yearBucket: ''}), mo = canMoney(), rows = agingRows(o.stale);
   ui.ageRows = rows;
   const st = rows.filter(r => r.stale);
-  const filters = [{key:'st', label:'全部有库存商品', options:[['1', `只看呆滞（${o.stale} 天未出库）`]], test:r => r.stale}, {key:'cat', label:'全部分类', options:(typeof catFilterOpts === 'function' ? catFilterOpts() : cats()), test:(r, v) => catMatch(r.p.category, v)}];
+  const filters = [
+    {key:'st', label:'全部有库存商品', options:[['1', `只看呆滞（${o.stale} 天未出库）`], ['idle', `长期未消耗（${cfg.idleDays} 天未出库）`]], test:(r, v) => v === 'idle' ? r.longIdle : r.stale},
+    {key:'yb', label:'全部年度库龄', options:AGE_YEAR_BUCKETS.map(b => [b.key, b.label]), test:(r, v) => { const idx = AGE_YEAR_BUCKETS.findIndex(b => b.key === v); return idx >= 0 ? (r.yBuckets[idx] || 0) > 1e-8 : true; }},
+    {key:'cat', label:'全部分类', options:(typeof catFilterOpts === 'function' ? catFilterOpts() : cats()), test:(r, v) => catMatch(r.p.category, v)}
+  ];
+  if (o.yearBucket) {
+    const as = getState('aging'); as.f = as.f || {};
+    if (o.yearBucket === 'stale') { as.f.st = '1'; delete as.f.yb; }
+    else if (o.yearBucket === 'idle') { as.f.st = 'idle'; delete as.f.yb; }
+    else { as.f.yb = o.yearBucket; delete as.f.st; }
+    o.yearBucket = '';
+  }
   $('#invCard').innerHTML = `<div class="toolbar" style="padding-bottom:0"><div class="tb-left"><span>超过</span><input type="number" class="select" id="agStale" value="${o.stale}" min="7" max="1000" style="width:76px"><span>天没有出库算呆滞</span></div></div>
     <div class="grid g4" style="gap:12px;padding:12px 20px 0">
       <div class="todo" style="cursor:default"><div><small>有库存商品</small><b>${rows.length}</b>${mo ? `<small>${money(sum(rows, r => r.amount))}</small>` : ''}</div></div>
@@ -12136,7 +12362,7 @@ const IMPORT_COLS = [['sku', '商品编码', ['编码', 'sku', '货号', '商品
   ['barcode', '条码', ['商品条码', '条形码']], ['defaultBin', '默认货位', ['货位', '库位', '货架位', '存放位置']], ['units', '辅助单位', ['多单位', '单位换算']], ['weight', '重量kg', ['重量', '单重', '毛重', '重量公斤', '重量(kg)']], ['volume', '体积m³', ['体积', '体积CBM', 'CBM', '体积(m³)', '立方米', '体积m3', '体积(CBM)']], ['size', '包装尺寸', ['尺寸', '长宽高', '包装尺寸(cm)']],
   ['regNo', '注册证号', ['注册证号', '注册证', '备案号', '备案凭证号']], ['regHolder', '注册人', ['注册人', '注册人名称', '备案人']],
   ['manufacturer', '生产厂家', ['生产厂家', '生产企业', '生产企业名称']], ['prodLicense', '生产许可证号', ['生产许可证号', '生产许可证']],
-  ['regExp', '注册证有效期', ['注册证有效期', '注册证有效期至', '注册证到期日']], ['buyUnit', '默认采购单位', ['采购单位']], ['saleUnit', '默认销售单位', ['销售单位']], ['dec', '允许小数', ['允许小数数量', '小数数量', '支持小数']]];
+  ['regExp', '注册证有效期', ['注册证有效期', '注册证有效期至', '注册证到期日']], ['buyUnit', '默认采购单位', ['采购单位']], ['saleUnit', '默认销售单位', ['销售单位']], ['dec', '允许小数', ['允许小数数量', '小数数量', '支持小数']], ['purchaseUrl', '采购链接', ['货源链接', '1688链接', '供应商链接', 'purchaseUrl']], ['initAgeBucket', '期初库龄分档', ['初始库龄分档', '库龄分档']], ['initAgeDate', '期初库龄基准日期', ['期初库龄日期', '初始入库日期']]];
 function loadXLSX() {
   if (window.XLSX) return Promise.resolve(window.XLSX);
   return new Promise((ok, bad) => {
@@ -23564,6 +23790,7 @@ function pageSettings() {
             ['stock_qty', '库存总量'], ['low_stock', '库存预警数'], ['month_purchase', '本月采购额'], ['payable', '应付账款'],
             ['plan_submitted_lines', '本期计划提报'], ['purchase_receipt_docs', '本期采购到货'], ['plan_pending_lines', '计划待到货'],
             ['plan_completion_rate', '计划完成率'], ['stock_sku_count', '在库物料种数'], ['plan_overdue_lines', '采购逾期项数'],
+            ['aging_over_1y', '1年以上库龄'], ['stale_alert', '呆滞预警数'],
           ];
           const chosen = Array.isArray(st.dashboardCards) && st.dashboardCards.length ? st.dashboardCards : ['month_sales', 'month_profit', 'receivable', 'stock_value'];
           const ordered = [...chosen.map(k => catalog.find(x => x[0] === k)).filter(Boolean), ...catalog.filter(x => !chosen.includes(x[0]))];
@@ -28159,6 +28386,16 @@ const A = {
   saveOverTol: () => mutate('PUT', '/api/settings', {overTolerancePct:+$('#sOverTol').value || 0, allowNegativeStock:!!($('#sAllowNeg') && $('#sAllowNeg').checked), hideStockDocPrice:!!($('#sHideDocPrice') && $('#sHideDocPrice').checked), allowExpiredBatchSale:!!($('#sAllowExpiredSale') && $('#sAllowExpiredSale').checked), productMasterOnly:!!($('#sProdMasterOnly') && $('#sProdMasterOnly').checked)}, '容差与仓库设置已保存'),
   saveDocPrefixes: () => mutate('PUT', '/api/settings', { docPrefixes: { sales: $('#dp_sales')?.value.trim() || '', purchase: $('#dp_purchase')?.value.trim() || '', quotation: $('#dp_quotation')?.value.trim() || '', salesReturn: $('#dp_salesReturn')?.value.trim() || '', purchaseReturn: $('#dp_purchaseReturn')?.value.trim() || '', stockIn: $('#dp_stockIn')?.value.trim() || '', stockOut: $('#dp_stockOut')?.value.trim() || '' } }, '单据编号前缀已保存'),
   goDashCardSettings: () => { ui.setTab = 'general'; go('settings'); setTimeout(() => { $('#setDashCards')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 80); },
+  dashAlertTab: t => { ui.dashAlertTab = t || 'low'; if (current() === 'dashboard') pageDashboard(); },
+  goAgingBucket: key => { ui.age = { ...(ui.age || {}), stale: invAlertCfg().staleDays, yearBucket: key || '' }; ui.invTab = 'aging'; go('inventory'); },
+  invAlertConfigModal: () => invAlertConfigModal(),
+  exportDashAlerts: () => {
+    const tab = ui.dashAlertTab || 'low', rows = tab === 'low' ? lowStock() : agingRows(null).filter(r => tab === 'idle' ? r.longIdle : r.stale);
+    if (tab === 'low') return exportCSV('低库存预警', ['编码', '商品', '库存', '安全库存'], rows.map(p => [p.sku, p.name, p.stock, p.safety]));
+    return exportCSV(tab === 'idle' ? '长期未消耗预警' : '呆滞物资预警', ['编码', '商品', '库存', '未出库天数', '最近出库'], rows.map(r => [r.p.sku, r.p.name, r.p.stock, r.idle, r.lastOut || '从未出库']));
+  },
+  toggleProdCatTree: () => { ui.showProdCatTree = !ui.showProdCatTree; if (current() === 'products') pageProducts(); },
+  editPurchaseUrl: id => editPurchaseUrlModal(id),
   dashCardPreset: id => {
     const target = id === 'warehouse'
       ? ['month_in', 'month_out', 'cum_in', 'cum_out']
