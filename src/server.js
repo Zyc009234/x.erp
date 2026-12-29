@@ -2351,9 +2351,15 @@ function saveOrder(ctx, kind, id, noTx = false) {
     const legacyRetBodyMatchesExisting = (bodyObj, existing) => {
       if (str(bodyObj?.remark, 500) !== str(existing?.remark, 500)) return false;
       const reqStoreId = 'storeId' in (bodyObj || {}) ? str(bodyObj.storeId, 64) : defaultStoreFor(ctx);
-      if (reqStoreId !== str(existing?.storeId, 64)) return false;
-      const reqHandler = str(bodyObj?.handler, 32) || ctx.user.name;
-      if (reqHandler !== str(existing?.handler, 32)) return false;
+      const exStoreId = str(existing?.storeId || existing?.wh || DEFAULT_WH, 64);
+      if ((existing?.storeId || existing?.wh || 'storeId' in (bodyObj || {})) && reqStoreId !== exStoreId) return false;
+      const hasBodyHandler = bodyObj?.handler != null && String(bodyObj.handler).trim() !== '';
+      const exHandler = str(existing?.handler, 32);
+      if (hasBodyHandler) {
+        if (str(bodyObj.handler, 32) !== exHandler) return false;
+      } else if (exHandler && ctx.user.name !== exHandler) {
+        return false;
+      }
       if (bodyObj?.currency !== undefined && bodyObj?.currency !== null && String(bodyObj.currency).trim() !== '') {
         if (str(bodyObj.currency, 8).toUpperCase() !== str(existing?.currency, 8).toUpperCase()) return false;
       }
@@ -2413,11 +2419,31 @@ function saveOrder(ctx, kind, id, noTx = false) {
             if (lineHasFreight) {
               const qty = Number(exIt.qty || 0);
               if (normalizedTaxReturn && sl.tax && taxMoneyHelper) {
-                const priorUsed = list('purchaseReturns')
-                  .filter(o => o.id !== existing.id && o.srcId === srcOrder.id && o.status !== '已作废')
-                  .flatMap(o => o.items || [])
-                  .filter(x => x.srcLine === srcOrder.items.indexOf(sl) || (x.sourceLineId && x.sourceLineId === sl.lineId))
-                  .reduce((s, x) => s + (+x.qty || 0), 0);
+                const allSrcRets = [...list('purchaseReturns')].reverse()
+                  .filter(o => o.srcId === srcOrder.id && o.status !== '已作废')
+                  .map((o, rowIdx) => ({ o, rowIdx }))
+                  .sort((a, b2) => {
+                    const da = String(a.o.date || a.o.createdAt || '');
+                    const db2 = String(b2.o.date || b2.o.createdAt || '');
+                    if (da !== db2) return da.localeCompare(db2);
+                    const na = String(a.o.no || ''), nb = String(b2.o.no || '');
+                    if (na && nb && na !== nb) return na.localeCompare(nb, 'en', { numeric: true });
+                    return a.rowIdx - b2.rowIdx;
+                  })
+                  .map(x => x.o);
+                const exOrderIdx = allSrcRets.findIndex(o => o.id === existing.id);
+                const strictlyPriorRets = exOrderIdx > 0 ? allSrcRets.slice(0, exOrderIdx) : [];
+                const slIdxReal = srcOrder.items.indexOf(sl);
+                const matchingLineCount = (srcOrder.items || []).filter(x => x.productId === exIt.productId).length;
+                const matchesSl = x => {
+                  if (x.productId !== exIt.productId) return false;
+                  const xi = parseSrcLineIndex(x.srcLine);
+                  if (xi !== null) return xi === slIdxReal;
+                  if (x.sourceLineId) return x.sourceLineId === sl.lineId;
+                  return matchingLineCount === 1;
+                };
+                const priorUsed = strictlyPriorRets.flatMap(o => o.items || []).filter(matchesSl).reduce((s, x) => s + (+x.qty || 0), 0)
+                  + exItems.slice(0, k).filter(matchesSl).reduce((s, x) => s + (+x.qty || 0), 0);
                 const slLanded = sl.tax.landedCents || 0;
                 const bareGoodsTotalCents = Math.max(0, (sl.tax.grossCents || 0) - slLanded);
                 const bareGoodsCents = taxMoneyHelper.portion(bareGoodsTotalCents, priorUsed + qty, sl.qty) - taxMoneyHelper.portion(bareGoodsTotalCents, priorUsed, sl.qty);
@@ -2430,7 +2456,11 @@ function saveOrder(ctx, kind, id, noTx = false) {
                     else carrierPartCents += c;
                   }
                 } else {
-                  const supTotal = (srcOrder.landedSupplierCny > 0 && !(srcOrder.landedCarrierCny > 0)) ? slLanded : 0;
+                  const supCny = Number(srcOrder.landedSupplierCny || 0);
+                  const carCny = Number(srcOrder.landedCarrierCny || 0);
+                  const supTotal = supCny > 0 && carCny > 0
+                    ? taxMoneyHelper.portion(slLanded, Math.round(supCny * 100), Math.round((supCny + carCny) * 100))
+                    : ((supCny > 0 && !(carCny > 0)) ? slLanded : 0);
                   const carrierTotal = Math.max(0, slLanded - supTotal);
                   if (supTotal > 0) supRefundCents = taxMoneyHelper.portion(supTotal, priorUsed + qty, sl.qty) - taxMoneyHelper.portion(supTotal, priorUsed, sl.qty);
                   if (carrierTotal > 0) carrierPartCents = taxMoneyHelper.portion(carrierTotal, priorUsed + qty, sl.qty) - taxMoneyHelper.portion(carrierTotal, priorUsed, sl.qty);
@@ -2451,7 +2481,8 @@ function saveOrder(ctx, kind, id, noTx = false) {
                 const carrierLegPerUnit = totalLineQty > 0 && Array.isArray(sl.freightByLeg)
                   ? sl.freightByLeg.filter(x => (x.settlementParty || 'carrier') !== 'supplier').reduce((s, x) => s + (x.cents || 0), 0) / 100 / totalLineQty
                   : (totalLineQty > 0 && srcOrder.landedCarrierCny > 0 ? (srcOrder.landedCarrierCny / Math.max(1, (srcOrder.items || []).reduce((s, x) => s + (+x.qty || 0), 0))) : 0);
-                const inBasePrice = basePrice(round4(Number(inIt.price)), exIt);
+                const inRawPrice = inIt.price == null || inIt.price === '' ? Number(sl.price ?? exIt.price ?? 0) : Number(inIt.price);
+                const inBasePrice = basePrice(round4(inRawPrice), exIt);
                 let expPrice = inBasePrice, expUnref = 0, expRecov = 0;
                 if (reqRefundMode === 'none' && (carrierLegPerUnit > 0 || supLegPerUnit > 0)) {
                   expPrice = Math.min(expPrice, round6(bareBase));
@@ -5000,20 +5031,13 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
   const modalWhRes = modalWhText ? resolveStrictImportWh(modalWhText, warehouses, ctx) : { wh: null, explicit: false };
   const batchSeen = { byKey: new Map(), byNameSpec: new Map() };
   const parsed = [];
+  const docHeads = new Map();
   let prev = null;
   rows.forEach((raw0, i) => {
     const line = Number.isInteger(raw0._row) ? raw0._row : i + 2;
     const blank = v => v === undefined || v === null || String(v).trim() === '';
     const raw = { ...raw0 };
-    if (blank(raw.dir) && fallbackDir) raw.dir = fallbackDir;
-    if (blank(raw.date) && fallbackDate) raw.date = fallbackDate;
     const errs = [];
-    if (i === 0) {
-      const missing = [];
-      if (blank(raw0.doc) && rows.length > 1 && !fallbackDir) missing.push('单据编号');
-      if (blank(raw.dir)) missing.push('方向');
-      if (missing.length) errs.push(`缺少必填项（${missing.join('、')}）`);
-    }
     if (prev) {
       const sameDoc = blank(raw.doc);
       if (sameDoc) raw.doc = prev.doc;
@@ -5024,6 +5048,14 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
       if (sameDoc && blank(raw.wh)) raw.wh = prev.wh;
       if (sameDoc && blank(raw.useDept)) raw.useDept = prev.useDept;
       if (sameDoc && blank(raw.planNo)) raw.planNo = prev.planNo;
+    }
+    if (blank(raw.dir) && fallbackDir) raw.dir = fallbackDir;
+    if (blank(raw.date) && fallbackDate) raw.date = fallbackDate;
+    if (i === 0) {
+      const missing = [];
+      if (blank(raw0.doc) && rows.length > 1 && !fallbackDir) missing.push('单据编号');
+      if (blank(raw.dir)) missing.push('方向');
+      if (missing.length) errs.push(`缺少必填项（${missing.join('、')}）`);
     }
     const key = str(raw.doc, 40) || `第${line}行`;
     const dir = dirOf(raw.dir);
@@ -5109,6 +5141,20 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
     const partyText = str(raw.party, 100);
     const party = dir === 'sales' ? customers.find(x => x.name === partyText || x.id === partyText) : dir === 'purchase' ? (suppliers.find(x => x.name === partyText || x.id === partyText) || customers.find(x => x.name === partyText || x.id === partyText)) : null;
     if ((dir === 'sales' || dir === 'purchase') && !party) errs.push(`${dir === 'sales' ? '客户' : '供应商'}「${partyText || '空'}」不存在`);
+    const headPartyId = party ? party.id : '';
+    const headSnap = { dir, type, date, wh, partyId: headPartyId, useDept: useDeptText };
+    if (docHeads.has(key)) {
+      const firstHead = docHeads.get(key);
+      for (const [hk, hv] of Object.entries(headSnap)) {
+        if (firstHead[hk] !== hv) {
+          const label = hk === 'dir' ? '方向' : hk === 'type' ? '业务类型' : hk === 'date' ? '日期' : hk === 'wh' ? '仓库' : hk === 'useDept' ? '使用部门/领用车间' : '往来单位';
+          errs.push(`同一单据编号「${key}」的${label}不一致`);
+          break;
+        }
+      }
+    } else {
+      docHeads.set(key, headSnap);
+    }
 
     const resolvedWhDisplay = whRes.error
       ? (whText || modalWhText || '无权限仓库')
@@ -10030,7 +10076,7 @@ function backup() {
   data.openApi = openApi?.backup();
   data.ecommerceAnalytics = ecommerceAnalytics?.backup();
   const roles = db.prepare('SELECT id, name, perms, created_at FROM roles').all();
-  return { app: 'XERP', version: VERSION, schemaVersion: 2, legacyCategories: [...new Set([...(getMeta('settings',{}).categories||[]),...data.products.map(p=>p.category)].filter(v=>{if(!v||typeof v!=='string'||v.length>500)return false;try{categoryName(v);return false;}catch{return true;}}))], exportedAt: new Date().toISOString(), settings: getMeta('settings', {}), counters: getMeta('counters', {}), roles, data };
+  return { app: 'XERP', version: VERSION, schemaVersion: 2, serverInstanceId: getServerInstanceId(), legacyCategories: [...new Set([...(getMeta('settings',{}).categories||[]),...data.products.map(p=>p.category)].filter(v=>{if(!v||typeof v!=='string'||v.length>500)return false;try{categoryName(v);return false;}catch{return true;}}))], exportedAt: new Date().toISOString(), settings: getMeta('settings', {}), counters: getMeta('counters', {}), roles, data };
 }
 function restore(ctx) {
   const b = ctx.body || {};
@@ -10218,6 +10264,7 @@ function restore(ctx) {
     const maxAdjSeq = (Array.isArray(src.landedCostAdjustments) ? src.landedCostAdjustments : []).reduce((m, a) => Math.max(m, Number(a?.postingSeq) || 0), 0);
     nextCounters.postingSeq = Math.max(Number(nextCounters.postingSeq) || 0, maxLogSeq, maxAdjSeq);
     setMeta('counters', nextCounters);
+    if (typeof b.serverInstanceId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.serverInstanceId)) setMeta('serverInstanceId', b.serverInstanceId);
     audit(ctx, '导入备份', `商品 ${src.products.length}，销售单 ${src.sales.length}`);
   });
 }
@@ -13961,11 +14008,20 @@ route('POST', '/api/farm-logs/sync-payroll', ctx => tx(() => {
   };
 }), { perm: ctx => ctx.perms.has('hr') ? 'hr' : (ctx.perms.has('finance') ? 'finance' : 'farm.edit') });
 
+function getServerInstanceId() {
+  let sid = getMeta('serverInstanceId', '');
+  if (!sid || typeof sid !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(sid)) {
+    sid = crypto.randomUUID();
+    setMeta('serverInstanceId', sid);
+  }
+  return sid;
+}
 route('GET', '/api/ping', () => {
   const adm = S.userByName.get('admin');
   const defaultPwd = !!(adm && checkPwd(adm, 'admin123')) && !list('products').length && !list('sales').length && !list('purchases').length && !list('stockDocs').length;
   const dockerRandomPwd = fs.existsSync(INIT_PWD_FILE);
-  return { ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '', defaultPwd, dockerRandomPwd, hideDonate: isDonateHidden() };
+  const serverId = getServerInstanceId();
+  return { ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '', serverId, instanceId: serverId, defaultPwd, dockerRandomPwd, hideDonate: isDonateHidden() };
 }, { auth: false });
 route('POST', '/api/login', ctx => login(ctx, ctx.body), { auth: false });
 route('POST', '/api/logout', ctx => { db.prepare('DELETE FROM sessions WHERE token = ?').run(ctx.user.token); });

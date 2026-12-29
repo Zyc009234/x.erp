@@ -12664,6 +12664,17 @@ function docSheetToRows(aoa, opts = {}) {
   let prev = null;
   rows.forEach((r, idx) => {
     const inh = {};
+    if (idx > 0 && prev) {
+      const sameDoc = blank(r.doc);
+      if (sameDoc && !blank(prev.doc)) { r.doc = prev.doc; inh.doc = true; }
+      if (blank(r.date) && !blank(prev.date)) { r.date = prev.date; inh.date = true; }
+      if (blank(r.dir) && !blank(prev.dir)) { r.dir = prev.dir; inh.dir = true; }
+      if (blank(r.party) && !blank(prev.party)) { r.party = prev.party; inh.party = true; }
+      if (sameDoc && blank(r.type) && !blank(prev.type)) { r.type = prev.type; inh.type = true; }
+      if (sameDoc && blank(r.wh) && !blank(prev.wh)) { r.wh = prev.wh; inh.wh = true; }
+      if (sameDoc && blank(r.useDept) && !blank(prev.useDept)) { r.useDept = prev.useDept; inh.useDept = true; }
+      if (sameDoc && blank(r.planNo) && !blank(prev.planNo)) { r.planNo = prev.planNo; inh.planNo = true; }
+    }
     if (blank(r.dir) && fallbackDir) { r.dir = fallbackDir; inh.dir = true; }
     if (blank(r.date) && fallbackDate) { r.date = fallbackDate; inh.date = true; }
     if (idx === 0) {
@@ -12672,16 +12683,6 @@ function docSheetToRows(aoa, opts = {}) {
       if ('date' in map && blank(r.date) && !fallbackDate) missing.push('日期');
       if ('dir' in map && blank(r.dir) && !fallbackDir) missing.push('方向');
       if (missing.length) throw new Error(`第 ${r._row} 行：第一行缺少必填项（${missing.join('、')}）`);
-    } else if (prev) {
-      const sameDoc = blank(r.doc);
-      if (sameDoc) { r.doc = prev.doc; inh.doc = true; }
-      if (blank(r.date)) { r.date = prev.date; inh.date = true; }
-      if (blank(r.dir)) { r.dir = prev.dir; inh.dir = true; }
-      if (blank(r.party) && !blank(prev.party)) { r.party = prev.party; inh.party = true; }
-      if (sameDoc && blank(r.type) && !blank(prev.type)) { r.type = prev.type; inh.type = true; }
-      if (sameDoc && blank(r.wh) && !blank(prev.wh)) { r.wh = prev.wh; inh.wh = true; }
-      if (sameDoc && blank(r.useDept) && !blank(prev.useDept)) { r.useDept = prev.useDept; inh.useDept = true; }
-      if (sameDoc && blank(r.planNo) && !blank(prev.planNo)) { r.planNo = prev.planNo; inh.planNo = true; }
     }
     r._inherited = inh;
     prev = r;
