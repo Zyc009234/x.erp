@@ -18601,5 +18601,8 @@
   "规范化": "Normalizado",
   "规范化后存在": "Existen varios candidatos tras normalizar:",
   "旧分隔符": "Separador heredado",
-  "旧分隔符转换后存在": "Existen varios candidatos tras convertir separador:"
+  "旧分隔符转换后存在": "Existen varios candidatos tras convertir separador:",
+  "外协费用结算": "Liquidación de costo externo",
+  "撤销外协结算": "Deshacer liquidación externa",
+  "第三方外协维修": "Reparación externa de terceros"
 }

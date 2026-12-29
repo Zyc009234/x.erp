@@ -18601,5 +18601,8 @@
   "规范化": "Normalized",
   "规范化后存在": "Multiple candidates after normalization:",
   "旧分隔符": "Legacy separator",
-  "旧分隔符转换后存在": "Multiple candidates after legacy separator conversion:"
+  "旧分隔符转换后存在": "Multiple candidates after legacy separator conversion:",
+  "外协费用结算": "Outsource fee settlement",
+  "撤销外协结算": "Undo outsource settlement",
+  "第三方外协维修": "Third-party outsource repair"
 }
