@@ -2649,9 +2649,13 @@ function saveOrder(ctx, kind, id, noTx = false) {
                 const exHasIso = isFullIso(existing.createdAtIso);
                 const exDay = dayPart(exRawStamp);
                 const definitePriorRets = [];
-                const uncertainVoidRets = [];
+                const uncertainRets = [];
                 for (const po of priorOrders) {
-                  if (po.status !== '已作废') { definitePriorRets.push(po); continue; }
+                  if (po.status !== '已作废') {
+                    // 非作废历史退货按 SQLite rowid（或 createdAtIso）保持真实创建顺序，兼容 32a07fc 补录业务日期升级
+                    definitePriorRets.push(po);
+                    continue;
+                  }
                   const touchesLine = (po.items || []).some(matchesSl);
                   if (!touchesLine) continue;
                   if (isFullIso(po.voidedAt) && exHasIso) {
@@ -2661,9 +2665,9 @@ function saveOrder(ctx, kind, id, noTx = false) {
                   const vDay = dayPart(po.voidedAt);
                   if (vDay && exDay && vDay < exDay) continue; // 明确在创建前已作废
                   if (vDay && exDay && vDay > exDay) { definitePriorRets.push(po); continue; } // 明确在创建后才作废
-                  // 同日或缺少可靠作废/创建精度，无法证明先后顺序
+                  // 同日或缺少可靠作废/创建精度，无法证明先后顺序，纳入保守子集枚举
                   orderingUncertain = true;
-                  uncertainVoidRets.push(po);
+                  uncertainRets.push(po);
                 }
                 const calcExpectedForPrior = usedBefore => {
                   const slLanded = sl.tax.landedCents || 0;
@@ -2698,15 +2702,27 @@ function saveOrder(ctx, kind, id, noTx = false) {
                 const selfPrior = exItems.slice(0, k).filter(matchesSl).reduce((s, x) => s + (+x.qty || 0), 0);
                 const basePriorUsed = definitePriorRets.flatMap(o => o.items || []).filter(matchesSl).reduce((s, x) => s + (+x.qty || 0), 0) + selfPrior;
                 if (orderingUncertain) {
-                  // 枚举不含/含同日作废单的所有可能结果：若结果受影响或存在歧义，拒绝自动放行（fail-closed）
-                  const uncQty = uncertainVoidRets.flatMap(o => o.items || []).filter(matchesSl).reduce((s, x) => s + (+x.qty || 0), 0);
-                  const calcExcl = calcExpectedForPrior(basePriorUsed);
-                  const calcIncl = calcExpectedForPrior(basePriorUsed + uncQty);
-                  const sameCalc = calcExcl.bareGoodsCents === calcIncl.bareGoodsCents
-                    && calcExcl.supRefundCents === calcIncl.supRefundCents
-                    && calcExcl.carrierPartCents === calcIncl.carrierPartCents;
-                  if (!sameCalc) return false;
-                  const matchedModes = ['none', 'supplier_leg', 'all'].filter(m => matchWithCalc(calcExcl, m));
+                  // I9: 保守位掩码枚举所有不确定记录子集；若记录过多（>10）或任一子集导致分币/模式变化或歧义，一律 fail-closed（409）
+                  const uncQtys = uncertainRets.map(o => (o.items || []).filter(matchesSl).reduce((s, x) => s + (+x.qty || 0), 0)).filter(q => q > 0);
+                  if (uncQtys.length > 10) return false;
+                  const refCalc = calcExpectedForPrior(basePriorUsed);
+                  const seenUsed = new Set([0]);
+                  for (let mask = 1; mask < (1 << uncQtys.length); mask++) {
+                    let extra = 0;
+                    for (let bi = 0; bi < uncQtys.length; bi++) {
+                      if (mask & (1 << bi)) extra += uncQtys[bi];
+                    }
+                    const rk = Math.round(extra * 10000);
+                    if (seenUsed.has(rk)) continue;
+                    seenUsed.add(rk);
+                    const c = calcExpectedForPrior(basePriorUsed + extra);
+                    if (c.bareGoodsCents !== refCalc.bareGoodsCents
+                      || c.supRefundCents !== refCalc.supRefundCents
+                      || c.carrierPartCents !== refCalc.carrierPartCents) {
+                      return false;
+                    }
+                  }
+                  const matchedModes = ['none', 'supplier_leg', 'all'].filter(m => matchWithCalc(refCalc, m));
                   if (matchedModes.length !== 1 || matchedModes[0] !== reqRefundMode) return false;
                 } else {
                   const calc = calcExpectedForPrior(basePriorUsed);
@@ -3123,6 +3139,23 @@ function saveOrder(ctx, kind, id, noTx = false) {
       if ((o[C.paidKey] || 0) > orderTotal({ items, discount, shippingFee }) + 0.001) fail(`已${C.payWord} ${o[C.paidKey]} 元，修改后的合计不能少于这个数`);
       let note = '';
       if (posted) note = redoPosted(ctx, kind, o, items);
+      if (kind === 'purchaseReturn' && !posted) {
+        const editRefundMode = ['none', 'supplier_leg', 'all'].includes(b.freightRefundMode)
+          ? b.freightRefundMode
+          : (b.refundCarrierFreight ? 'all' : (b.refundFreight === true ? 'supplier_leg' : (o.freightRefundMode || 'none')));
+        data.freightRefundMode = editRefundMode;
+        if (Array.isArray(data.items)) {
+          data.items = data.items.map(it => ({
+            ...it,
+            freightAllocSnapshot: {
+              mode: editRefundMode,
+              grossCents: it.tax?.grossCents ?? Math.round((+it.price || 0) * (+it.qty || 0) * 100),
+              unref: round2(+it.carrierFreightUnrefunded || 0),
+              recov: round2(+it.carrierFreightRecoverable || 0),
+            },
+          }));
+        }
+      }
       Object.assign(o, data);
       if (kind === 'purchase' && !poPricingChanged && prevPoForTax && poHasAllocatedFreight) {
         o.landedCost = prevPoForTax.landedCost;
@@ -5313,10 +5346,15 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
     const blank = v => v === undefined || v === null || String(v).trim() === '';
     const raw = { ...raw0 };
     const errs = [];
+    const unsafeCols = Array.isArray(raw0._unsafeCodeCols) ? raw0._unsafeCodeCols : [];
+    const isUnsafeNumVal = v => typeof v === 'number' && (!Number.isSafeInteger(v) || Math.abs(v) >= 1e15);
+    const isSciCodeStr = v => typeof v === 'string' && /^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(v.trim());
+    const docUnsafe = unsafeCols.includes('doc') || isUnsafeNumVal(raw0.doc) || isSciCodeStr(String(raw0.doc ?? '')) || (raw0.doc && typeof raw0.doc === 'object');
+    const prevDocUnsafe = !!(prev && prev._docUnsafe);
     if (prev) {
-      const rawDocTrim = str(raw.doc, 40);
-      const prevHead = rawDocTrim && docHeads.has(rawDocTrim) ? docHeads.get(rawDocTrim).rawHead : null;
-      const sameDoc = blank(raw.doc) || rawDocTrim === prev.doc;
+      const rawDocTrim = docUnsafe ? '' : str(raw.doc, 40);
+      const prevHead = !docUnsafe && rawDocTrim && docHeads.has(rawDocTrim) ? docHeads.get(rawDocTrim).rawHead : null;
+      const sameDoc = !docUnsafe && !prevDocUnsafe && (blank(raw.doc) || rawDocTrim === prev.doc);
       const inheritSrc = sameDoc ? prev : prevHead;
       if (inheritSrc) {
         if (blank(raw.doc)) raw.doc = inheritSrc.doc;
@@ -5337,7 +5375,28 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
       if (blank(raw.dir)) missing.push('方向');
       if (missing.length) errs.push(`缺少必填项（${missing.join('、')}）`);
     }
-    const key = str(raw.doc, 40) || `第${line}行`;
+    const checkDocUnsafeField = (field, label) => {
+      const v0 = raw0[field];
+      const v = raw[field];
+      const hitObj = v0 && typeof v0 === 'object';
+      const hitFlag = unsafeCols.includes(field);
+      const hitNum = isUnsafeNumVal(v0) || isUnsafeNumVal(v);
+      const hitSci = isSciCodeStr(String(v0 ?? '')) || isSciCodeStr(String(v ?? ''));
+      if (hitFlag || hitObj || hitNum || hitSci) {
+        const shown = (v0 && typeof v0 === 'object') ? String(v0.raw ?? '') : String(v0 ?? v ?? '');
+        errs.push(`${label}「${shown}」为超长数字或科学计数法（精度不可信），请在 Excel 中将该列设为文本格式后重新导入`);
+        return true;
+      }
+      return false;
+    };
+    checkDocUnsafeField('doc', '单据编号');
+    checkDocUnsafeField('sku', '商品编码');
+    checkDocUnsafeField('barcode', '条码');
+    checkDocUnsafeField('wh', '仓库编码');
+    checkDocUnsafeField('planNo', '采购计划号');
+    checkDocUnsafeField('batchNo', '批号');
+    checkDocUnsafeField('serials', '序列号');
+    const key = docUnsafe ? `__unsafe_doc_row_${line}` : (str(raw.doc, 40) || `第${line}行`);
     const dir = dirOf(raw.dir);
     if (!dir) errs.push(`方向「${raw.dir || ''}」不正确，请填入库、出库、销售或采购`);
     const rawDateVal = raw.date;
@@ -5399,7 +5458,7 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
     }
     const useDeptText = str(raw.useDept ?? raw.dept ?? raw.workshop, 60);
     const planNoText = str(raw.planNo ?? raw.requestNo, 64);
-    prev = { doc: key, date, dir: raw.dir, party: str(raw.party, 100), type: rawType, wh: whText, useDept: useDeptText, planNo: planNoText };
+    prev = { doc: key, _docUnsafe: docUnsafe, date, dir: raw.dir, party: str(raw.party, 100), type: rawType, wh: whText, useDept: useDeptText, planNo: planNoText };
 
     const allowAutoCreate = dir === 'in' || dir === 'purchase';
     const cls = dir ? classifyImportProduct({ sku: raw.sku, barcode: raw.barcode, name: raw.name, spec: raw.spec, category: raw.category, unit: raw.unit, price: raw.price }, { allowAutoCreate, batchSeen, products }) : { status: 'error', reason: '方向无效' };
@@ -5447,7 +5506,7 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
     if ((dir === 'sales' || dir === 'purchase') && !party) errs.push(`${dir === 'sales' ? '客户' : '供应商'}「${partyText || '空'}」不存在`);
     const headPartyId = party ? party.id : '';
     const headSnap = { dir, type, date, wh, partyId: headPartyId, useDept: useDeptText };
-    if (docHeads.has(key)) {
+    if (!docUnsafe && docHeads.has(key)) {
       const firstHead = docHeads.get(key);
       for (const [hk, hv] of Object.entries(headSnap)) {
         if (firstHead[hk] !== hv) {
@@ -5456,7 +5515,7 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
           break;
         }
       }
-    } else {
+    } else if (!docUnsafe) {
       docHeads.set(key, { ...headSnap, rawHead: { doc: key, date, dir: raw.dir, party: str(raw.party, 100), type: rawType, wh: whText, useDept: useDeptText, planNo: planNoText } });
     }
 
@@ -7653,6 +7712,13 @@ function importProducts(ctx, opts = {}) {
         const bcStr = str(raw.barcode, 64);
         if (/^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(bcStr)) { err(`条码「${bcStr}」为科学计数法，可能丢失原始精度，请在 Excel 将该列设为文本格式后重新填写`); return finishPreview(); }
         fields.barcode = bcStr;
+      }
+      for (const [ck, cl] of [['regNo', '注册证号'], ['prodLicense', '许可证号'], ['defaultBin', '默认货位'], ['wh', '仓库编码']]) {
+        const cv = raw[ck];
+        if (unsafeCols.includes(ck) || (typeof cv === 'number' && (!Number.isSafeInteger(cv) || Math.abs(cv) >= 1e15)) || /^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(String(cv ?? '').trim())) {
+          err(`${cl}「${str(cv, 64)}」为超长数字或科学计数法（精度不可信），请在 Excel 中将该列设为文本格式后重新导入`);
+          return finishPreview();
+        }
       }
       if (raw.units !== undefined && raw.units !== null && String(raw.units).trim() !== '') {
         try { fields.units = cleanUnits(parseUnitsText(raw.units), fields.unit || (old && old.unit) || '个'); } catch (e) { err(e.message); return finishPreview(); }
@@ -10848,6 +10914,15 @@ function pmDel(kind, id) {
 function pmPerm(ctx, perm) {
   if (!ctx.perms.has('project.' + perm)) fail('没有项目权限：' + perm, 403);
 }
+function pmHasOtherApprover(ctx, perms) {
+  const reqPerms = Array.isArray(perms) ? perms : [perms];
+  const activeUsers = db.prepare('SELECT * FROM users WHERE disabled = 0').all();
+  return activeUsers.some(u => {
+    if (u.id === ctx.user.id) return false;
+    const pset = effectivePerms(u);
+    return reqPerms.every(k => pset.has(k));
+  });
+}
 function pmCanSee(ctx, p) {
   return (
     !!p &&
@@ -11115,6 +11190,7 @@ function pmProjectAction(ctx) {
     b = ctx.body;
   const permissions = {
     submit: 'edit',
+    withdraw: 'edit',
     reject: 'approve',
     approve: 'approve',
     pause: 'edit',
@@ -11136,6 +11212,7 @@ function pmProjectAction(ctx) {
       if (action === 'reject' && !reason) fail('驳回需填写原因');
       const transitions = {
         reject: ['待批准', '草稿'],
+        withdraw: ['待批准', '草稿'],
         submit: ['草稿', '待批准'],
         approve: ['待批准', '执行中'],
         pause: ['执行中', '暂停'],
@@ -11143,6 +11220,7 @@ function pmProjectAction(ctx) {
         accept: ['执行中', '待验收'],
         close: ['待验收', '已完结'],
       };
+      let soloSelfApprove = false;
       if (action === 'baseline') {
         if (!['执行中', '暂停'].includes(o.status) || !reason) fail('计划变更需在执行中／暂停并填写原因');
       } else if (action === 'reopen') {
@@ -11156,7 +11234,20 @@ function pmProjectAction(ctx) {
       } else {
         const [from, to] = transitions[action];
         if (o.status !== from) fail('项目状态不允许此操作', 409);
-        if (action === 'approve' && ctx.user.id === o.submittedBy) fail('不能批准本人提交的立项', 403);
+        if (action === 'withdraw') {
+          if (o.submittedBy !== ctx.user.id) {
+            fail('只能由立项提交人本人撤回；其他审批人请使用「驳回立项」', 403);
+          }
+          delete o.submittedBy;
+          audit(ctx, '撤回立项申请', o.name);
+        }
+        if (action === 'approve' && ctx.user.id === o.submittedBy) {
+          if (pmHasOtherApprover(ctx, ['project.view', 'project.approve'])) {
+            fail('不能批准本人提交的立项', 403);
+          }
+          soloSelfApprove = true;
+          audit(ctx, '单人模式自审批准立项', o.name);
+        }
         if (['accept', 'close'].includes(action)) {
           const open = pmOpenItems(o);
           if (open.length) fail(open.join('；'), 409);
@@ -11175,6 +11266,7 @@ function pmProjectAction(ctx) {
         reason,
         by: ctx.user.id,
         at: new Date().toISOString(),
+        ...(soloSelfApprove ? { soloSelfApprove: true } : {}),
       });
       if (['approve', 'baseline'].includes(action))
         pmPut('baselines', {
@@ -13464,8 +13556,9 @@ function pmDocumentAction(ctx) {
     b = ctx.body;
   if (!v || v.projectId !== p.id) fail('文档版本不存在', 404);
   const action = ctx.params.action;
-  pmPerm(ctx, ['submit','revise'].includes(action) ? 'upload' : 'publish');
+  pmPerm(ctx, ['submit', 'revise', 'withdraw'].includes(action) ? 'upload' : 'publish');
   return pmRequest(ctx, p.id, 'document-' + action, () => {
+    let soloSelfApprove = false;
     if (action === 'revise') {
       if(v.status!=='已驳回' || v.creatorId!==ctx.user.id)fail('只能更正本人被驳回版本',403);
       const file=pmGet('file_objects',str(b.fileId,64));
@@ -13475,9 +13568,20 @@ function pmDocumentAction(ctx) {
     } else if (action === 'submit') {
       if (v.status !== '草稿' || v.creatorId !== ctx.user.id) fail('只能提交本人草稿', 403);
       v.status = '待审核';
+    } else if (action === 'withdraw') {
+      if (v.status !== '待审核') fail('仅待审核版本可撤回', 409);
+      if (v.creatorId !== ctx.user.id) fail('只能由提交人本人撤回待审核版本；审核人请使用「驳回」', 403);
+      v.status = '草稿';
+      audit(ctx, '撤回项目文档审核', `${p.name} / ${v.revision}`);
     } else if (action === 'publish') {
-      if (v.status !== '待审核' || v.creatorId === ctx.user.id)
-        fail('需独立审核后发布，不能发布本人版本', 403);
+      if (v.status !== '待审核') fail('仅待审核版本可发布', 409);
+      if (v.creatorId === ctx.user.id) {
+        if (pmHasOtherApprover(ctx, ['project.view', 'project.document', 'project.publish'])) {
+          fail('需独立审核后发布，不能发布本人版本', 403);
+        }
+        soloSelfApprove = true;
+        audit(ctx, '单人模式自审发布项目文档', `${p.name} / ${v.revision}`);
+      }
       v.status = '已发布';
       v.publishedBy = ctx.user.id;
       v.publishedAt = new Date().toISOString();
@@ -13495,6 +13599,12 @@ function pmDocumentAction(ctx) {
       pmPut('documents', doc);
     } else if (action === 'reject') {
       if (v.status !== '待审核' || !str(b.reason, 1000)) fail('仅可驳回待审核版本并填写原因');
+      if (v.creatorId === ctx.user.id) {
+        if (pmHasOtherApprover(ctx, ['project.view', 'project.document', 'project.publish'])) {
+          fail('需由其他审核人驳回，本人可使用「撤回」退回草稿', 403);
+        }
+        soloSelfApprove = true;
+      }
       v.status = '已驳回';
       v.rejectReason = str(b.reason, 1000);
     } else if (action === 'void') {
@@ -13524,6 +13634,7 @@ function pmDocumentAction(ctx) {
       by: ctx.user.id,
       reason: str(b.reason, 1000),
       at: new Date().toISOString(),
+      ...(soloSelfApprove ? { soloSelfApprove: true } : {}),
     });
     return pmPut('document_versions', v);
   });
@@ -13613,6 +13724,7 @@ function pmDocuments(ctx) {
     visFileIds = new Set(vers.map((v) => v.fileId));
   return {
     hasCadConverter: Boolean(process.env.XERP_CAD_CONVERTER),
+    hasOtherPublisher: pmHasOtherApprover(ctx, ['project.view', 'project.document', 'project.publish']),
     documents: docs,
     versions: vers,
     files: pmRows('file_objects', p.id).filter((f) => visFileIds.has(f.id)),
@@ -13774,6 +13886,7 @@ function pmDetail(ctx) {
     }),
     openItems: pmOpenItems(p),
     deleteBlockers: pmProjectBlockers(p),
+    hasOtherApprover: pmHasOtherApprover(ctx, ['project.view', 'project.approve']),
   };
 }
 pmReady = true;
@@ -14576,26 +14689,47 @@ function getLedgerId() {
   if (getMeta('serverInstanceId', '') !== lid) setMeta('serverInstanceId', lid);
   return lid;
 }
+let DEPLOYMENT_IDENTITY_UNCERTAIN = false;
+let DEPLOYMENT_IDENTITY_UNCERTAIN_REASON = '';
 function getDeploymentId() {
+  DEPLOYMENT_IDENTITY_UNCERTAIN = false;
+  DEPLOYMENT_IDENTITY_UNCERTAIN_REASON = '';
   // P1-I6: 仅当确认作为多账套网关子进程启动时，才信任进程环境变量注入的部署身份
   if (process.env.XERP_PORTAL_CHILD === '1') {
     const envDep = String(process.env.XERP_DEPLOYMENT_ID || '').trim();
+    if (process.env.XERP_DEPLOYMENT_UNCERTAIN === '1') {
+      DEPLOYMENT_IDENTITY_UNCERTAIN = true;
+      DEPLOYMENT_IDENTITY_UNCERTAIN_REASON = '多账套网关当前部署身份处于待确认状态';
+    }
     if (/^[A-Za-z0-9_-]{8,64}$/.test(envDep)) return envDep;
   }
   const hostFp = currentDeploymentHostFp();
   let meta = null;
+  let metaCorrupt = false;
   try {
     if (fs.existsSync(DEPLOYMENT_META_FILE)) meta = JSON.parse(fs.readFileSync(DEPLOYMENT_META_FILE, 'utf8'));
-  } catch {}
+  } catch {
+    metaCorrupt = true;
+  }
   let fromFile = '';
   try {
     if (fs.existsSync(DEPLOYMENT_ID_FILE)) {
       const raw = fs.readFileSync(DEPLOYMENT_ID_FILE, 'utf8').trim();
       if (/^[A-Za-z0-9_-]{8,64}$/.test(raw)) fromFile = raw;
+      else if (raw) { DEPLOYMENT_IDENTITY_UNCERTAIN = true; DEPLOYMENT_IDENTITY_UNCERTAIN_REASON = '部署身份文件内容格式非法'; }
     }
   } catch {}
+  if (metaCorrupt) {
+    DEPLOYMENT_IDENTITY_UNCERTAIN = true;
+    DEPLOYMENT_IDENTITY_UNCERTAIN_REASON = '部署元数据文件损坏';
+  } else if (meta && fromFile && meta.deploymentId && meta.deploymentId !== fromFile) {
+    DEPLOYMENT_IDENTITY_UNCERTAIN = true;
+    DEPLOYMENT_IDENTITY_UNCERTAIN_REASON = '部署身份文件与元数据不一致';
+  }
   if (fromFile && meta && meta.hostFp && meta.hostFp !== hostFp) {
     if (process.env.XERP_CONFIRM_DEPLOYMENT_MIGRATION === '1') {
+      DEPLOYMENT_IDENTITY_UNCERTAIN = false;
+      DEPLOYMENT_IDENTITY_UNCERTAIN_REASON = '';
       writeDeploymentMeta(fromFile);
       return fromFile;
     }
@@ -14603,10 +14737,12 @@ function getDeploymentId() {
     const reid = 'dep_' + crypto.randomBytes(12).toString('hex');
     try { fs.writeFileSync(DEPLOYMENT_ID_FILE, reid + '\n', { encoding: 'utf8', mode: 0o600 }); } catch {}
     writeDeploymentMeta(reid);
+    DEPLOYMENT_IDENTITY_UNCERTAIN = false;
+    DEPLOYMENT_IDENTITY_UNCERTAIN_REASON = '';
     return reid;
   }
   if (fromFile) {
-    if (!meta || meta.deploymentId !== fromFile || meta.hostFp !== hostFp) writeDeploymentMeta(fromFile);
+    if (!DEPLOYMENT_IDENTITY_UNCERTAIN && (!meta || meta.deploymentId !== fromFile || meta.hostFp !== hostFp)) writeDeploymentMeta(fromFile);
     return fromFile;
   }
   const next = 'dep_' + crypto.randomBytes(12).toString('hex');
@@ -14647,7 +14783,15 @@ route('GET', '/api/ping', () => {
   // P1-I6: 严禁信任外部请求头 x-xerp-deployment-id，仅使用本机/受控网关环境变量权威部署身份
   const deploymentId = getDeploymentId();
   const ledgerId = getLedgerId();
-  return { ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '', deploymentId, ledgerId, serverId: deploymentId, instanceId: deploymentId, defaultPwd, dockerRandomPwd, hideDonate: isDonateHidden() };
+  const deploymentIdentityCertain = !DEPLOYMENT_IDENTITY_UNCERTAIN;
+  return {
+    ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '',
+    deploymentId, ledgerId, serverId: deploymentId, instanceId: deploymentId,
+    deploymentIdentityCertain,
+    autoSwitchAllowed: deploymentIdentityCertain,
+    ...(deploymentIdentityCertain ? {} : { deploymentIdentityWarning: DEPLOYMENT_IDENTITY_UNCERTAIN_REASON }),
+    defaultPwd, dockerRandomPwd, hideDonate: isDonateHidden(),
+  };
 }, { auth: false });
 route('POST', '/api/login', ctx => login(ctx, ctx.body), { auth: false });
 route('POST', '/api/logout', ctx => { db.prepare('DELETE FROM sessions WHERE token = ?').run(ctx.user.token); });
