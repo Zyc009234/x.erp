@@ -3286,6 +3286,15 @@ function pageDashboard() {
       const vp = (db.purchases || []).filter(o => !['已作废', '待审核', '已驳回'].includes(o.status));
       const payAmt = sum(vp, o => typeof unpaidOf === 'function' ? unpaidOf('purchase', o) : 0);
       kpiCards.push(kpi('应付账款', showMoney ? globalCnyMoneyK(payAmt) : DASH_MASK, 'wallet', 'red', showMoney ? `<div class="trend"><span>${vp.filter(o => (typeof unpaidOf === 'function' ? unpaidOf('purchase', o) : 0) > 0).length} 笔未结清</span></div>` : '<div class="trend"><span>金额已隐藏</span></div>'));
+    } else if (['plan_submitted_lines', 'purchase_receipt_docs', 'plan_pending_lines', 'plan_completion_rate', 'stock_sku_count', 'plan_overdue_lines'].includes(ck) && (canInvCard || canPurCard || isAdmin())) {
+      const sumK = (typeof _dashPlanSum === 'object' && _dashPlanSum && _dashPlanSum.data && _dashPlanSum.data.kpis) || null;
+      if (typeof _ensureDashPlanSummary === 'function') _ensureDashPlanSummary('');
+      if (ck === 'plan_submitted_lines') kpiCards.push(kpi('本期计划提报', sumK ? `${sumK.planSubmitted.lineCount} 项` : '—', 'file', 'primary', `<div class="trend"><span>${sumK ? `${sumK.planSubmitted.docCount} 张申请 · 已批 ${sumK.planSubmitted.approvedLines}` : '加载中'}</span></div>`));
+      else if (ck === 'purchase_receipt_docs') kpiCards.push(kpi('本期采购到货', sumK ? `${sumK.purchaseReceipt.docCount} 单` : '—', 'download', 'green', `<div class="trend"><span>${sumK ? `${sumK.purchaseReceipt.skuCount} 种物料 · 退 ${sumK.purchaseReceipt.returnDocs}` : '加载中'}</span></div>`));
+      else if (ck === 'plan_pending_lines') kpiCards.push(kpi('计划待到货', sumK ? `${sumK.planPending.lineCount} 项` : '—', 'truck', 'orange', `<div class="trend"><span>${sumK ? `部分 ${sumK.planPending.partialLines} · 未到 ${sumK.planPending.unarrivedLines}` : '加载中'}</span></div>`));
+      else if (ck === 'plan_completion_rate') kpiCards.push(kpi('计划完成率', sumK && sumK.rates.completionRate != null ? `${sumK.rates.completionRate.toFixed(1)}%` : '—', 'chart', 'blue', `<div class="trend"><span>${sumK ? `执行率 ${sumK.rates.execRate == null ? '—' : sumK.rates.execRate.toFixed(1) + '%'}` : '加载中'}</span></div>`));
+      else if (ck === 'stock_sku_count') kpiCards.push(kpi('在库物料种数', sumK ? `${sumK.endingStock.skuCount} 种` : `${(db.products || []).filter(p => +p.stock > 0).length} 种`, 'warehouse', 'blue', `<div class="trend"><span>${sumK ? `预警 ${sumK.endingStock.lowStockCount} · 负库存 ${sumK.endingStock.negativeSkuCount}` : '当前口径'}</span></div>`));
+      else if (ck === 'plan_overdue_lines') kpiCards.push(kpi('采购逾期项数', sumK ? `${sumK.planPending.overdueLines} 项` : '—', 'alert', 'red', `<div class="trend"><span>${sumK ? '超过需求日期未到齐' : '加载中'}</span></div>`));
     }
   }
   const kpiGridCols = kpiCards.length >= 4 ? 'g4' : kpiCards.length === 3 ? 'g3' : kpiCards.length === 2 ? 'g2' : 'g1';
@@ -3383,6 +3392,20 @@ function catStats(orders) {
   return r;
 }
 
+let _dashPlanSum = { key: '', at: 0, loading: false, data: null };
+function _ensureDashPlanSummary(whId) {
+  if (typeof api !== 'function') return;
+  const from = today().slice(0, 7) + '-01', to = today();
+  const key = `${ME?.id || ''}|${from}|${to}|${whId || ''}`;
+  if (_dashPlanSum.key === key && (_dashPlanSum.loading || (Date.now() - _dashPlanSum.at) < 15000)) return;
+  _dashPlanSum = { key, at: Date.now(), loading: true, data: _dashPlanSum.key === key ? _dashPlanSum.data : null };
+  const qs = new URLSearchParams({ view: 'summary', from, to, ...(whId ? { wh: whId } : {}) });
+  api('GET', '/api/reports/inventory-overview?' + qs.toString()).then(d => {
+    if (_dashPlanSum.key !== key) return;
+    _dashPlanSum = { key, at: Date.now(), loading: false, data: d };
+    if (typeof current === 'function' && current() === 'dashboard' && typeof render === 'function') render();
+  }).catch(() => { if (_dashPlanSum.key === key) _dashPlanSum.loading = false; });
+}
 function renderCommandCenterDashboard(env) {
   const {
     theme, dyn, isWhMode, _wpNoSales, _wpNoFin, _wpNoPur,
@@ -3525,6 +3548,15 @@ function renderCommandCenterDashboard(env) {
       const vp = (db.purchases || []).filter(o => !['已作废', '待审核', '已驳回'].includes(o.status));
       const payAmt = sum(vp, o => typeof unpaidOf === 'function' ? unpaidOf('purchase', o) : 0);
       kpis.push(ccKpi('应付账款', showMoney ? globalCnyMoneyK(payAmt) : DASH_MASK, showMoney ? `${vp.filter(o => (typeof unpaidOf === 'function' ? unpaidOf('purchase', o) : 0) > 0).length} 笔未结清` : '金额已隐藏保护', 'wallet', 'k-red'));
+    } else if (['plan_submitted_lines', 'purchase_receipt_docs', 'plan_pending_lines', 'plan_completion_rate', 'stock_sku_count', 'plan_overdue_lines'].includes(ck) && (canInvCard || canPurCard || isAdmin())) {
+      const sumK = (typeof _dashPlanSum === 'object' && _dashPlanSum && _dashPlanSum.data && _dashPlanSum.data.kpis) || null;
+      if (typeof _ensureDashPlanSummary === 'function') _ensureDashPlanSummary(fWh);
+      if (ck === 'plan_submitted_lines') kpis.push(ccKpi('本期计划提报', sumK ? `${sumK.planSubmitted.lineCount} 项` : '—', sumK ? `${sumK.planSubmitted.docCount} 张申请 · 已批 ${sumK.planSubmitted.approvedLines}` : '加载中', 'file', ''));
+      else if (ck === 'purchase_receipt_docs') kpis.push(ccKpi('本期采购到货', sumK ? `${sumK.purchaseReceipt.docCount} 单` : '—', sumK ? `${sumK.purchaseReceipt.skuCount} 种物料 · 退 ${sumK.purchaseReceipt.returnDocs}` : '加载中', 'download', 'k-green'));
+      else if (ck === 'plan_pending_lines') kpis.push(ccKpi('计划待到货', sumK ? `${sumK.planPending.lineCount} 项` : '—', sumK ? `部分 ${sumK.planPending.partialLines} · 未到 ${sumK.planPending.unarrivedLines}` : '加载中', 'truck', 'k-orange'));
+      else if (ck === 'plan_completion_rate') kpis.push(ccKpi('计划完成率', sumK && sumK.rates.completionRate != null ? `${sumK.rates.completionRate.toFixed(1)}%` : '—', sumK ? `执行率 ${sumK.rates.execRate == null ? '—' : sumK.rates.execRate.toFixed(1) + '%'}` : '加载中', 'chart', ''));
+      else if (ck === 'stock_sku_count') kpis.push(ccKpi('在库物料种数', sumK ? `${sumK.endingStock.skuCount} 种` : `${scopedProducts.filter(p => prodQtyInScope(p) > 0).length} 种`, sumK ? `预警 ${sumK.endingStock.lowStockCount} · 负库存 ${sumK.endingStock.negativeSkuCount}` : '当前口径', 'warehouse', ''));
+      else if (ck === 'plan_overdue_lines') kpis.push(ccKpi('采购逾期项数', sumK ? `${sumK.planPending.overdueLines} 项` : '—', '超过需求日期未到齐', 'alert', sumK && sumK.planPending.overdueLines ? 'k-red' : 'k-green'));
     }
   }
 
@@ -7684,6 +7716,104 @@ function buildMaterialDetailSummary(from, to, wh = '', whKind = 'all') {
     };
   });
 }
+async function exportGroupedMaterialSummary(cfg = {}) {
+  const mode = cfg.mode || 'grouped';
+  if (mode === 'detail') return exportMaterialDetailSummary();
+  if (mode === 'year12') return exportYear12MaterialSummary((ui.ssFrom || today()).slice(0, 4), ui.ssWh ? 'all' : (ui.ssWhKind || 'all'));
+  const st = typeof getState === 'function' ? getState('ss') : {};
+  const qs = new URLSearchParams({
+    mode,
+    from: ui.ssFrom || monthRange(0)[0],
+    to: ui.ssTo || today(),
+    ...(ui.ssWh ? { wh: ui.ssWh } : {}),
+    ...(ui.ssWhKind && ui.ssWhKind !== 'all' ? { whKind: ui.ssWhKind } : {}),
+    ...(st?.f?.cat ? { category: st.f.cat } : {}),
+    ...(cfg.act || st?.f?.act ? { act: cfg.act || st.f.act } : {}),
+    ...(st?.f?.ck ? { checkStatus: st.f.ck } : {}),
+    ...(st?.q ? { q: st.q } : {}),
+  });
+  let data;
+  try {
+    busy(true);
+    data = await api('GET', '/api/reports/material-summary-export-data?' + qs.toString());
+  } catch (e) {
+    return toast(e.message || '获取大类归集导出数据失败', 'error');
+  } finally { busy(false); }
+  const { groups = [], grandTotal = {}, ambiguousRows = [], canCost: mo } = data || {};
+  if (!grandTotal.itemCount) return toast('当前筛选下没有可导出的数据', 'info');
+  const X = await loadXLSX();
+  const wb = X.utils.book_new();
+  const detHead = ['物料编码', '物料名称', '规格型号', '大类', '完整分类', '单位', '期初数量', ...(mo ? ['期初金额'] : []), '本期入库', ...(mo ? ['入库金额'] : []), '本期出库', ...(mo ? ['出库金额'] : []), '期末数量', ...(mo ? ['期末金额'] : []), '盘点状态'];
+  const rowArr = r => [r.sku || '', r.name || '', r.spec || '', r.topCategory || '未分类', r.resolvedCategory || r.category || '未分类', r.unit || '', r.beginQ, ...(mo ? [+(+r.beginA || 0).toFixed(2)] : []), r.inQ, ...(mo ? [+(+r.inA || 0).toFixed(2)] : []), r.outQ, ...(mo ? [+(+r.outA || 0).toFixed(2)] : []), r.endQ, ...(mo ? [+(+r.endA || 0).toFixed(2)] : []), r.checkStatus || '未盘点'];
+
+  if (mode === 'standard') {
+    const allRows = groups.flatMap(g => g.rows || []);
+    const tot = ['总计', `共 ${grandTotal.itemCount} 项`, '', '', '', '', grandTotal.beginQ?.mixed ? grandTotal.beginQ.text : (grandTotal.beginQ?.num ?? 0), ...(mo ? [grandTotal.beginA ?? 0] : []), grandTotal.inQ?.mixed ? grandTotal.inQ.text : (grandTotal.inQ?.num ?? 0), ...(mo ? [grandTotal.inA ?? 0] : []), grandTotal.outQ?.mixed ? grandTotal.outQ.text : (grandTotal.outQ?.num ?? 0), ...(mo ? [grandTotal.outA ?? 0] : []), grandTotal.endQ?.mixed ? grandTotal.endQ.text : (grandTotal.endQ?.num ?? 0), ...(mo ? [grandTotal.endA ?? 0] : []), ''];
+    X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([detHead, ...allRows.map(rowArr), tot]), '标准明细');
+  } else {
+    const aoa = [detHead];
+    for (const g of groups) {
+      aoa.push([`【大类】${g.topCat}（共 ${g.itemCount} 项）`]);
+      for (const r of (g.rows || [])) aoa.push(rowArr(r));
+      aoa.push([`小计（${g.topCat}）`, '', '', '', '', g.mixedUnits ? '多单位分计' : (g.units?.[0] || ''), g.beginQ?.mixed ? g.beginQ.text : (g.beginQ?.num ?? 0), ...(mo ? [g.beginA ?? 0] : []), g.inQ?.mixed ? g.inQ.text : (g.inQ?.num ?? 0), ...(mo ? [g.inA ?? 0] : []), g.outQ?.mixed ? g.outQ.text : (g.outQ?.num ?? 0), ...(mo ? [g.outA ?? 0] : []), g.endQ?.mixed ? g.endQ.text : (g.endQ?.num ?? 0), ...(mo ? [g.endA ?? 0] : []), '']);
+      aoa.push([]);
+    }
+    aoa.push([`总计（${grandTotal.groupCount} 个大类 / ${grandTotal.itemCount} 项）`, '', '', '', '', grandTotal.endQ?.mixed ? '多单位分计' : (grandTotal.endQ?.units?.[0] || ''), grandTotal.beginQ?.mixed ? grandTotal.beginQ.text : (grandTotal.beginQ?.num ?? 0), ...(mo ? [grandTotal.beginA ?? 0] : []), grandTotal.inQ?.mixed ? grandTotal.inQ.text : (grandTotal.inQ?.num ?? 0), ...(mo ? [grandTotal.inA ?? 0] : []), grandTotal.outQ?.mixed ? grandTotal.outQ.text : (grandTotal.outQ?.num ?? 0), ...(mo ? [grandTotal.outA ?? 0] : []), grandTotal.endQ?.mixed ? grandTotal.endQ.text : (grandTotal.endQ?.num ?? 0), ...(mo ? [grandTotal.endA ?? 0] : []), '']);
+    X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(aoa), '按大类分组明细');
+  }
+  if (cfg.includeSummarySheet !== false) {
+    const sHead = ['大类', '项数', '期初数量', ...(mo ? ['期初金额'] : []), '本期入库', ...(mo ? ['入库金额'] : []), '本期出库', ...(mo ? ['出库金额'] : []), '期末数量', ...(mo ? ['期末金额'] : [])];
+    const sAoa = [sHead, ...groups.map(g => [g.topCat, g.itemCount, g.beginQ?.text || '0', ...(mo ? [g.beginA ?? 0] : []), g.inQ?.text || '0', ...(mo ? [g.inA ?? 0] : []), g.outQ?.text || '0', ...(mo ? [g.outA ?? 0] : []), g.endQ?.text || '0', ...(mo ? [g.endA ?? 0] : [])])];
+    sAoa.push(['总计', grandTotal.itemCount, grandTotal.beginQ?.text || '0', ...(mo ? [grandTotal.beginA ?? 0] : []), grandTotal.inQ?.text || '0', ...(mo ? [grandTotal.inA ?? 0] : []), grandTotal.outQ?.text || '0', ...(mo ? [grandTotal.outA ?? 0] : []), grandTotal.endQ?.text || '0', ...(mo ? [grandTotal.endA ?? 0] : [])]);
+    X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(sAoa), '大类统计表');
+  }
+  if (cfg.includeAmbiguousSheet !== false && ambiguousRows.length) {
+    const aHead = ['物料编码', '物料名称', '规格型号', '原分类', '候选完整路径', '单位', '期末数量', ...(mo ? ['期末金额'] : [])];
+    X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([aHead, ...ambiguousRows.map(r => [r.sku, r.name, r.spec, r.rawCategory, (r.candidates || []).join(' / '), r.unit, r.endQ, ...(mo ? [r.endA ?? 0] : [])])]), '待核对分类');
+  }
+  const modeLabel = mode === 'standard' ? '标准明细' : '按大类分组';
+  const fileName = `收发存${modeLabel}_${data.from}_${data.to}${data.wh ? '_' + whName(data.wh) : ''}.xlsx`;
+  if (NATIVE) saveFile(fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
+  else X.writeFile(wb, fileName);
+  toast(`已导出「${fileName}」（${grandTotal.groupCount} 个大类 / ${grandTotal.itemCount} 项）`, 'success');
+}
+function openMaterialExportModal() {
+  const localKey = `matExportCfg:${ME?.id || 'anon'}`;
+  const saved = LS.get(localKey, null) || db.settings?.materialExportConfig || { mode: 'grouped', includeSummarySheet: true, includeAmbiguousSheet: true, act: '' };
+  openModal(`${modalHead('收发存导出配置（支持大类归集与对平）')}<div class="m-body">
+    <div class="form-grid">
+      <label class="field span2"><span>导出模式</span><select id="meMode">
+        <option value="grouped" ${saved.mode === 'grouped' ? 'selected' : ''}>按大类分组归集（大类标题 + 明细 + 小计 + 总计 + 大类统计表）</option>
+        <option value="standard" ${saved.mode === 'standard' ? 'selected' : ''}>标准明细（扁平明细 + 总计）</option>
+        <option value="detail" ${saved.mode === 'detail' ? 'selected' : ''}>物资明细汇总（含库龄与盘点状态）</option>
+        <option value="year12" ${saved.mode === 'year12' ? 'selected' : ''}>全年 12 个月盘点表（12 个月份 Sheet + 大类汇总）</option>
+      </select></label>
+      <label class="field span2"><span>商品过滤</span><select id="meAct">
+        <option value="" ${!saved.act ? 'selected' : ''}>按当前列表筛选</option>
+        <option value="1" ${saved.act === '1' ? 'selected' : ''}>只导有收发的商品</option>
+        <option value="2" ${saved.act === '2' ? 'selected' : ''}>只导有结存的商品</option>
+      </select></label>
+    </div>
+    <label class="chk" style="margin-top:10px"><input type="checkbox" id="meSumSheet" ${saved.includeSummarySheet !== false ? 'checked' : ''}>附带「大类统计表」工作表（自然排序、多单位分计、金额严格对平）</label>
+    <label class="chk" style="margin-top:6px"><input type="checkbox" id="meAmbSheet" ${saved.includeAmbiguousSheet !== false ? 'checked' : ''}>存在歧义分类时附带「待核对分类」工作表</label>
+    <label class="chk" style="margin-top:6px"><input type="checkbox" id="meSaveLocal" checked>记住我的偏好（本机）</label>
+    ${isAdmin() ? '<label class="chk" style="margin-top:6px"><input type="checkbox" id="meSaveCo">同时保存为账套默认配置（管理员）</label>' : ''}
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="meGo">${ic('download')}立即导出 Excel</button></div>`);
+  $('#meGo').onclick = async () => {
+    const cfg = {
+      mode: $('#meMode').value,
+      act: $('#meAct').value,
+      includeSummarySheet: !!$('#meSumSheet').checked,
+      includeAmbiguousSheet: !!$('#meAmbSheet').checked,
+    };
+    if ($('#meSaveLocal')?.checked) LS.set(localKey, cfg);
+    if (isAdmin() && $('#meSaveCo')?.checked) {
+      try { await api('PUT', '/api/settings', { materialExportConfig: cfg }); db.settings.materialExportConfig = cfg; } catch {}
+    }
+    closeModal();
+    exportGroupedMaterialSummary(cfg);
+  };
+}
 async function exportMaterialDetailSummary() {
   const mo = canMoney();
   const baseRows = lists.ss?.last || ui.ssRows || [];
@@ -7888,7 +8018,7 @@ function pageSummary() {
   const btns = `<label class="chk" style="margin-right:4px"><input type="checkbox" id="ssByTopCat" ${ui.ssByTopCat ? 'checked' : ''}>按大类归集</label>`
     + `<button class="btn" id="btnDeptStockView">部门二级库</button>`
     + (can('inv.print') ? `<button class="btn" data-act="ssPrint">${ic('printer')}打印</button>` : '')
-    + (can('inv.export') ? `<button class="btn" data-act="export" data-id="ss">${ic('download')}导出</button><button class="btn primary" id="btnMatDetailExp">${ic('download')}导出物资明细汇总</button><button class="btn" id="btnExportYear12">${ic('download')}导出全年12个月</button>` : '');
+    + (can('inv.export') ? `<button class="btn" data-act="export" data-id="ss">${ic('download')}导出</button><button class="btn" id="btnMatExportCfg">${ic('download')}导出配置 / 按大类分组</button><button class="btn primary" id="btnMatDetailExp">${ic('download')}导出物资明细汇总</button><button class="btn" id="btnExportYear12">${ic('download')}导出全年12个月</button>` : '');
   const monthBtns = Array.from({length:12}, (_, i) => {
     const mm = String(i + 1).padStart(2, '0'), ym = `${curYear}-${mm}`;
     return `<button class="btn sm${curMonth === ym ? ' primary' : ''}" data-ss-month="${ym}">${i + 1}月</button>`;
@@ -7900,6 +8030,7 @@ function pageSummary() {
     + toolbar('ss', {placeholder:'搜索编码 / 商品 / 规格', filters, buttons:btns}) + ((mo && (ui.ssWh || ui.ssWhKind !== 'all') && (db.settings?.costMethod || 'avg') !== 'fifo') ? '<div id="ssSingleWhAvgNote" style="margin:0 20px 10px;padding:8px 12px;border-radius:8px;background:#fff7e6;border:1px solid #ffd591;color:#ad6800;font-size:12px">当前为移动加权（AVG）模式：单仓期末金额按单仓流水结存（期初+入库-出库）计算，商品单价仍为全库移动加权均价。</div>' : '') + '<div id="ssTotal" style="padding:0 20px 12px"></div><div id="ssCatRollup" style="padding:0 20px 12px"></div><div id="list-ss"></div>';
   if ($('#ssWhKind')) $('#ssWhKind').onchange = e => { ui.ssWhKind = e.target.value; if (ui.ssWhKind !== 'all') ui.ssWh = ''; render(); };
   if ($('#btnMatDetailExp')) $('#btnMatDetailExp').onclick = () => exportMaterialDetailSummary();
+  if ($('#btnMatExportCfg')) $('#btnMatExportCfg').onclick = () => openMaterialExportModal();
   if ($('#btnExportYear12')) $('#btnExportYear12').onclick = () => exportYear12MaterialSummary($('#ssYear')?.value || curYear, ui.ssWh ? 'all' : (ui.ssWhKind || 'all'));
   if ($('#btnDeptStockView')) $('#btnDeptStockView').onclick = () => deptStockModal();
   $$('[data-ss-month]').forEach(b => b.onclick = () => {
@@ -10793,7 +10924,7 @@ function whManage() {
       </div>
     </div>
     <div class="table-wrap"><table class="tbl"><thead><tr><th>仓库 / 门店</th><th class="num">有货商品</th><th class="num">库存数量</th>${co ? '<th class="num">库存金额</th>' : ''}<th>操作</th></tr></thead><tbody>${rows}</tbody></table></div></div>
-    <div class="m-foot">${isAdmin() ? `<button class="btn" style="margin-right:auto" data-act="storeScopeModal">门店权限配置</button>` : ''}<button class="btn" data-act="closeModal">关闭</button><button class="btn primary" data-act="whEdit">${ic('plus')}新增仓库 / 门店</button></div>`, 'lg');
+    <div class="m-foot">${isAdmin() ? `<button class="btn" style="margin-right:auto" data-act="storeScopeModal">门店权限配置</button><button class="btn" data-act="whScopeModal">仓库数据权限</button>` : ''}<button class="btn" data-act="closeModal">关闭</button><button class="btn primary" data-act="whEdit">${ic('plus')}新增仓库 / 门店</button></div>`, 'lg');
   $('#whBinTplAll').onclick = () => whBinsDownloadTpl();
   $('#whBinExpAll').onclick = () => whBinsExportExcel();
   $('#whBinImpAll').onclick = () => whBinsImportModal();
@@ -10965,6 +11096,69 @@ function whBinsImportModal(defaultWhId = '') {
       await reload(); toast(`导入完成：新增 ${res.created}，更新 ${res.updated}，跳过 ${res.skipped}`);
       defaultWhId ? whBinsModal(defaultWhId) : whManage();
     } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
+  };
+}
+async function whScopeModal() {
+  if (!isAdmin()) return toast('仅管理员可配置多仓库数据权限', 'error');
+  const [scopes, roles] = await Promise.all([api('GET', '/api/settings/wh-scopes'), api('GET', '/api/roles')]);
+  if (!PEOPLE) await loadPeople();
+  const allWhs = (db.warehouses || []).filter(w => w && !w.systemTransit);
+  const activeWhs = allWhs.filter(w => !w.archived);
+  const modeOpts = (modes, cur) => modes.map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${l}</option>`).join('');
+  const whChecks = (prefix, key, curIds, disabled) => allWhs.map(w => `<label class="chk" style="margin:0 10px 4px 0"><input type="checkbox" data-ws-chk="${prefix}:${esc(key)}" value="${esc(w.id)}" ${(curIds || []).includes(w.id) ? 'checked' : ''} ${disabled ? 'disabled' : ''}>${esc(w.name)}${w.shared ? ' <span class="badge orange plain">共享仓</span>' : ''}${w.archived ? ' <span class="badge gray plain">停用</span>' : ''}</label>`).join('');
+  const defWhOpts = (curIds, curDef, mode, disabled) => {
+    const pool = mode === 'selected' ? activeWhs.filter(w => (curIds || []).includes(w.id)) : activeWhs;
+    return `<select class="select" data-ws-def="${disabled ? 'off' : 'on'}" style="min-width:130px" ${disabled ? 'disabled' : ''}><option value="">自动选择</option>${pool.map(w => `<option value="${esc(w.id)}" ${curDef === w.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>`;
+  };
+  const roleRows = roles.filter(r => r.id !== 'admin').map(r => {
+    const cfg = scopes.roles?.[r.id] || { mode: 'all', whIds: [], defaultWh: '' };
+    const showChk = cfg.mode === 'selected';
+    return `<tr data-ws-row="role" data-ws-id="${esc(r.id)}">
+      <td><b>${esc(r.name)}</b></td>
+      <td><select class="select ws-mode" data-ws-prefix="role" data-ws-key="${esc(r.id)}">${modeOpts([['all', '全部仓库（默认）'], ['selected', '指定多仓'], ['none', '无仓库权限']], cfg.mode || 'all')}</select></td>
+      <td><div class="ws-chk-box" style="display:flex;flex-wrap:wrap;${showChk ? '' : 'opacity:.45'}">${whChecks('role', r.id, cfg.whIds, !showChk)}</div></td>
+      <td class="ws-def-cell">${defWhOpts(cfg.whIds, cfg.defaultWh, cfg.mode, cfg.mode === 'none')}</td>
+    </tr>`;
+  }).join('');
+  const userRows = (PEOPLE || []).filter(u => u.role !== 'admin').map(u => {
+    const cfg = scopes.users?.[u.id] || { mode: 'inherit', whIds: [], defaultWh: '' };
+    const showChk = cfg.mode === 'selected';
+    return `<tr data-ws-row="user" data-ws-id="${esc(u.id)}">
+      <td><b>${esc(u.name)}</b> <span class="sub-t">(${esc(u.username)})</span></td>
+      <td><select class="select ws-mode" data-ws-prefix="user" data-ws-key="${esc(u.id)}">${modeOpts([['inherit', '继承角色'], ['all', '全部仓库'], ['selected', '指定多仓'], ['none', '无仓库权限']], cfg.mode || 'inherit')}</select></td>
+      <td><div class="ws-chk-box" style="display:flex;flex-wrap:wrap;${showChk ? '' : 'opacity:.45'}">${whChecks('user', u.id, cfg.whIds, !showChk)}</div></td>
+      <td class="ws-def-cell">${defWhOpts(cfg.whIds, cfg.defaultWh, cfg.mode, cfg.mode === 'none' || cfg.mode === 'inherit')}</td>
+    </tr>`;
+  }).join('');
+  openModal(`${modalHead('用户绑多仓库数据权限配置')}<div class="m-body">
+    <div class="note blue" style="margin-bottom:10px">老账套未配置时默认<b>全部仓库</b>（未配置≠无权限）。设为<b>指定多仓</b>后，用户仅能录入、查询、导出所选仓库数据，<b>共享仓不会自动放行，须单独勾选授权</b>；设为<b>无仓库权限</b>则不可查看或操作任何仓库。管理员始终看全部。</div>
+    <h4 style="margin:8px 0">按角色配置</h4>
+    <div class="table-wrap"><table class="tbl compact"><thead><tr><th>角色</th><th>模式</th><th>授权仓库（指定多仓时勾选）</th><th>默认仓库</th></tr></thead><tbody>${roleRows || '<tr><td colspan="4" class="sub-t">暂无非管理员角色</td></tr>'}</tbody></table></div>
+    <h4 style="margin:14px 0 8px">按用户单独配置（优先级高于角色）</h4>
+    <div class="table-wrap"><table class="tbl compact"><thead><tr><th>用户</th><th>模式</th><th>授权仓库（指定多仓时勾选）</th><th>默认仓库</th></tr></thead><tbody>${userRows || '<tr><td colspan="4" class="sub-t">暂无普通用户</td></tr>'}</tbody></table></div>
+  </div><div class="m-foot"><button class="btn" data-act="whManage">返回仓库管理</button><button class="btn primary" id="wsSaveBtn">${ic('check')}保存仓库权限</button></div>`, 'xl');
+  const syncRow = tr => {
+    const mode = tr.querySelector('.ws-mode')?.value || 'all';
+    const box = tr.querySelector('.ws-chk-box');
+    const isSel = mode === 'selected';
+    if (box) box.style.opacity = isSel ? '1' : '.45';
+    tr.querySelectorAll('input[type="checkbox"]').forEach(chk => { chk.disabled = !isSel; });
+    const defSel = tr.querySelector('.ws-def-cell select');
+    if (defSel) defSel.disabled = (mode === 'none' || mode === 'inherit');
+  };
+  document.querySelectorAll('.ws-mode').forEach(sel => { sel.onchange = () => syncRow(sel.closest('tr')); });
+  $('#wsSaveBtn').onclick = async () => {
+    const rolesMap = {}, usersMap = {};
+    document.querySelectorAll('[data-ws-row]').forEach(tr => {
+      const kind = tr.dataset.wsRow, id = tr.dataset.wsId;
+      const mode = tr.querySelector('.ws-mode')?.value || (kind === 'user' ? 'inherit' : 'all');
+      const whIds = [...tr.querySelectorAll('input[type="checkbox"]:checked')].map(x => x.value);
+      const defaultWh = tr.querySelector('.ws-def-cell select')?.value || '';
+      const entry = { mode, whIds, defaultWh };
+      if (kind === 'role') rolesMap[id] = entry;
+      else if (mode !== 'inherit') usersMap[id] = entry;
+    });
+    await mutate('PUT', '/api/settings/wh-scopes', { roles: rolesMap, users: usersMap }, '多仓库数据权限已保存并立即生效');
   };
 }
 async function storeScopeModal() {
@@ -22088,6 +22282,51 @@ function pageDailyReport() {
   if((Date.parse(to)-Date.parse(from))/86400000>=366){ui.drFrom='';ui.drTo='';toast('日报单次最多查询366天，请分段查询','error');return pageDailyReport();}
   for (let d = new Date(from + 'T00:00:00'), end = new Date(to + 'T00:00:00'); d <= end && days.length < 366; d.setDate(d.getDate() + 1)) days.push(fmtDate(d));
   days.reverse();
+  const wpActiveDr = typeof activeWp === 'function' ? activeWp() : null;
+  const wpNoSalesDr = !!(wpActiveDr && typeof wpAllowsPage === 'function' && !wpAllowsPage('sales'));
+  const _isAdmDr = () => typeof isAdmin === 'function' && isAdmin();
+  const _canDr = k => typeof can === 'function' && can(k);
+  const invOnlyDr = wpNoSalesDr || (typeof can === 'function' && !_isAdmDr() && !_canDr('sales') && !_canDr('finance') && !_canDr('reports.all') && (_canDr('inv.view') || _canDr('inv.in') || _canDr('inv.out') || _canDr('purchase')));
+  if (invOnlyDr) {
+    const allDocs = (db.stockDocs || []).filter(o => o.status === '正常');
+    const allTr = (db.transferDocs || []).filter(o => o.status === '正常');
+    const allPr = (db.purchaseRequests || []).filter(p => p && p.status !== '草稿');
+    const invRows = days.map(day => {
+      const subLines = allPr.reduce((s, p) => {
+        const subAt = (p.history || []).find(h => ['submit', '提交', '提交审核'].includes(String(h?.action || h?.type || '').toLowerCase()));
+        const dStr = String(subAt?.at || subAt?.time || p.date || '').slice(0, 10);
+        return dStr === day ? s + (p.items || []).length : s;
+      }, 0);
+      const purIn = allDocs.filter(d => d.date === day && d.dir === 'in' && (d.srcOrderKind === 'purchase' || ['采购入库', '采购到货', '外购入库'].includes(d.type))).length;
+      const purRet = allDocs.filter(d => d.date === day && d.dir === 'out' && (d.srcOrderKind === 'purchaseReturn' || d.type === '采购退货')).length;
+      const inCnt = allDocs.filter(d => d.date === day && d.dir === 'in').length;
+      const outCnt = allDocs.filter(d => d.date === day && d.dir === 'out').length;
+      const trCnt = allTr.filter(t => t.date === day).length;
+      return { day, subLines, purIn, purRet, inCnt, outCnt, trCnt };
+    });
+    const TI = k => sum(invRows, r => r[k]);
+    const ctrlsI = `<input class="select" type="date" id="drFrom" value="${from}"><input class="select" type="date" id="drTo" value="${to}"><button class="btn sm" id="drToday">今日</button><button class="btn sm" id="dr7">近7天</button><button class="btn sm" id="dr30">本月</button><button class="btn" id="drExport">${ic('download')}导出日报</button>`;
+    $('#view').innerHTML = pageHead('统计报表 · 日报表', '按日汇总采购计划提报、采购到货/退货与仓库出入库单据（库存口径）', ctrlsI) + rptTabs() + `
+      <div class="grid g4 mb">
+        ${kpi('计划提报项', TI('subLines') + ' 项', 'file', 'primary')}
+        ${kpi('采购到货单', TI('purIn') + ' 单', 'download', 'green', `<div class="trend"><span>采购退货 ${TI('purRet')} 单</span></div>`)}
+        ${kpi('入库 / 出库单', `${TI('inCnt')} / ${TI('outCnt')}`, 'warehouse', 'blue')}
+        ${kpi('调拨单', TI('trCnt') + ' 单', 'truck', 'purple')}
+      </div>
+      <div class="card"><div class="card-head"><h3>每日采购与库存明细（共 ${invRows.length} 天）</h3></div><div class="card-body" style="padding:12px 0 0"><div class="table-wrap"><table class="tbl compact">
+        <thead><tr><th>日期</th><th class="num">计划提报项</th><th class="num">采购到货单</th><th class="num">采购退货单</th><th class="num">入库单数</th><th class="num">出库单数</th><th class="num">调拨单数</th></tr></thead>
+        <tbody>${invRows.map(r => `<tr><td><b>${r.day}</b></td><td class="num">${r.subLines}</td><td class="num">${r.purIn}</td><td class="num">${r.purRet}</td><td class="num">${r.inCnt}</td><td class="num">${r.outCnt}</td><td class="num">${r.trCnt}</td></tr>`).join('')}
+        <tr style="font-weight:700;background:var(--panel2)"><td>合计</td><td class="num">${TI('subLines')}</td><td class="num">${TI('purIn')}</td><td class="num">${TI('purRet')}</td><td class="num">${TI('inCnt')}</td><td class="num">${TI('outCnt')}</td><td class="num">${TI('trCnt')}</td></tr></tbody>
+      </table></div></div></div>`;
+    const applyI = (f, t) => { if (Date.parse(t) - Date.parse(f) >= 366 * 86400000) return toast('日报单次最多查询366天，请分段查询', 'error'); if (f && t && f <= t) { ui.drFrom = f; ui.drTo = t; render(); } };
+    $('#drFrom').onchange = () => applyI($('#drFrom').value, $('#drTo').value);
+    $('#drTo').onchange = () => applyI($('#drFrom').value, $('#drTo').value);
+    $('#drToday').onclick = () => applyI(today(), today());
+    $('#dr7').onclick = () => applyI(fmtDate(new Date(Date.now() - 6 * 86400000)), today());
+    $('#dr30').onclick = () => applyI(monthRange(0)[0], today());
+    $('#drExport').onclick = () => exportCSV('采购与库存日报表', ['日期', '计划提报项', '采购到货单', '采购退货单', '入库单数', '出库单数', '调拨单数'], invRows.map(r => [r.day, r.subLines, r.purIn, r.purRet, r.inCnt, r.outCnt, r.trCnt]));
+    return;
+  }
   const S = validSales().filter(o => o.status!=='待审核'&& (!personal || isMyRptOrder(o)));
   const SR = (db.salesReturns || []).filter(o => !['已作废','已驳回','待审核'].includes(o.status) && (!personal || isMyRptOrder(o)));
   const PO = personal ? [] : (db.purchases || []).filter(o => !['已作废','已驳回','待审核'].includes(o.status));
@@ -22173,6 +22412,17 @@ function pageReports() {
   if (ui.rptTab === 'people') return pagePeople();
   if (ui.rptTab === 'customers') return pageCustomerReport();
   if (!ui.rptN) ui.rptN = 6;
+  const _wpRpt = typeof activeWp === 'function' ? activeWp() : null;
+  const _wpLockInv = !!(_wpRpt && (_wpRpt.reportOverviewMode === 'inventory' || (typeof wpAllowsPage === 'function' && !wpAllowsPage('sales'))));
+  const _canSalesOverview = !_wpLockInv && (isAdmin() || can('sales') || can('reports.all'));
+  const _ovPrefKey = `rptOverviewMode:${ME?.id || 'anon'}`;
+  let ovMode = _wpLockInv ? 'inventory' : (LS.get(_ovPrefKey, _canSalesOverview ? 'sales' : 'inventory') || (_canSalesOverview ? 'sales' : 'inventory'));
+  if (!_canSalesOverview) ovMode = 'inventory';
+  ui.rptOverviewMode = ovMode;
+  if (ovMode === 'inventory') {
+    return renderInventoryOverviewReport({ locked: _wpLockInv || !_canSalesOverview, prefKey: _ovPrefKey });
+  }
+  const _ovToggleHtml = `<select class="select" id="rptOvMode" aria-label="报表类型"><option value="sales" selected>销售经营概况</option><option value="inventory">采购与库存概况</option></select>`;
   const personal = isPersonalRpt(), showGp = !personal && canCost(), whoF = !personal && ui.rptWho ? ui.rptWho : '', storeF = ui.rptStore || '';
   const dateIn=o=>(!ui.uxRptFrom||o.date>=ui.uxRptFrom)&&(!ui.uxRptTo||o.date<=ui.uxRptTo);
   const storeIn = o => !storeF || (o.storeId || o.wh) === storeF;
@@ -22207,7 +22457,7 @@ function pageReports() {
   const rptFxExcl = sum(stats, s => s.fxExcluded || 0);
   const rptFxBanner = rptFxWarns.length ? `<div class="tip-line mb" style="color:var(--red)">部分历史单据缺少 ${esc(rptFxWarns.join('、'))} 汇率，${rptFxExcl ? `已成对排除 ${rptFxExcl} 笔缺汇率单据的收入与成本，` : ''}当前合计仅反映可换算部分。</div>` : '';
   ui.rptStats = stats; ui.rptPersonal = !showGp;
-  const headCtrls = `<input class="select" type="date" id="uxRptFrom" aria-label="统计开始日期" value="${ui.uxRptFrom||''}"><input class="select" type="date" id="uxRptTo" aria-label="统计结束日期" value="${ui.uxRptTo||''}">${whs().length > 1 ? `<select class="select" id="rptStore"><option value="">全部门店 / 仓库</option>${whs().map(w => `<option value="${esc(w.id)}" ${storeF === w.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>` : ''}${!personal ? `<select class="select" id="rptWho"><option value="">全部业务员</option>${handlerNames().map(n => `<option value="${esc(n)}" ${whoF === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : ''}<select class="select" id="rptN"><option value="3" ${ui.rptN == 3 ? 'selected' : ''}>近 3 个月</option><option value="6" ${ui.rptN == 6 ? 'selected' : ''}>近 6 个月</option><option value="12" ${ui.rptN == 12 ? 'selected' : ''}>近 12 个月</option></select><button class="btn" data-act="rptExport">${ic('download')}导出报表</button>`;
+  const headCtrls = `${_ovToggleHtml}<input class="select" type="date" id="uxRptFrom" aria-label="统计开始日期" value="${ui.uxRptFrom||''}"><input class="select" type="date" id="uxRptTo" aria-label="统计结束日期" value="${ui.uxRptTo||''}">${whs().length > 1 ? `<select class="select" id="rptStore"><option value="">全部门店 / 仓库</option>${whs().map(w => `<option value="${esc(w.id)}" ${storeF === w.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>` : ''}${!personal ? `<select class="select" id="rptWho"><option value="">全部业务员</option>${handlerNames().map(n => `<option value="${esc(n)}" ${whoF === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : ''}<select class="select" id="rptN"><option value="3" ${ui.rptN == 3 ? 'selected' : ''}>近 3 个月</option><option value="6" ${ui.rptN == 6 ? 'selected' : ''}>近 6 个月</option><option value="12" ${ui.rptN == 12 ? 'selected' : ''}>近 12 个月</option></select><button class="btn" data-act="rptExport">${ic('download')}导出报表</button>`;
   const storeCompareHtml = whs().length > 1 ? (() => {
     const allS = validSales().filter(dateIn).filter(o => months.includes(monthKey(o.date)) && (!personal || isMyRptOrder(o)));
     const allSR = (db.salesReturns || []).filter(dateIn).filter(o => o.status !== '已作废' && months.includes(monthKey(o.date)) && (!personal || isMyRptOrder(o)));
@@ -22246,6 +22496,7 @@ function pageReports() {
     <tbody>${stats.map(s => `<tr><td>${s.mk}${s.fxMissing ? ' <span class="badge orange plain">缺汇率</span>' : ''}</td><td class="num">${s.count}</td><td class="num">${money(s.sales)}</td><td class="num">${money(s.cost)}</td><td class="num">${money(s.gp)}</td><td class="num">${s.rate.toFixed(1)}%</td><td class="num">${globalCnyMoney(s.purchase)}</td><td class="num">${money(s.exp)}</td><td class="num ${s.net >= 0 ? 'pos' : 'neg'}">${money(s.net)}</td></tr>`).join('')}
     <tr style="font-weight:700;background:var(--panel2)"><td>合计</td><td class="num">${sum(stats, s => s.count)}</td><td class="num">${money(T.sales)}</td><td class="num">${money(sum(stats, s => s.cost))}</td><td class="num">${money(T.gp)}</td><td class="num">${T.netSales ? (T.gp / T.netSales * 100).toFixed(1) : 0}%</td><td class="num">${globalCnyMoney(sum(stats, s => s.purchase))}</td><td class="num">${money(T.exp)}</td><td class="num ${T.net >= 0 ? 'pos' : 'neg'}">${money(T.net)}</td></tr></tbody>`}
   </table></div></div></div>`;
+  if ($('#rptOvMode')) $('#rptOvMode').onchange = e => { LS.set(_ovPrefKey, e.target.value); render(); };
   $('#rptN').onchange = e => { ui.uxRptFrom='';ui.uxRptTo='';ui.rptN = +e.target.value; render(); };
   for(const id of ['uxRptFrom','uxRptTo'])$('#'+id).onchange=()=>{const from=$('#uxRptFrom').value,to=$('#uxRptTo').value;if(!from||!to)return;if(from>to||uxReportMonths(from,to).length>=120)return toast('请选择正确日期区间，最多十年','error');ui.uxRptFrom=from;ui.uxRptTo=to;render();};
   document.querySelectorAll('#view table.tbl tbody tr').forEach((tr,k)=>{if(!stats[k])return;tr.tabIndex=0;tr.style.cursor='pointer';tr.title='查看本月销售构成单据';const open=()=>uxReportDrill(S.filter(o=>monthKey(o.date)===stats[k].mk),'销售构成 · '+stats[k].mk);tr.onclick=open;tr.onkeydown=e=>{if(e.key==='Enter')open();};});
@@ -22262,6 +22513,242 @@ function pageReports() {
   chart('r2', {type:'bar', data:{labels:topP.map(([pid]) => (byId(db.products, pid) || {}).name || '已删除'), datasets:!showGp ? [{label:'销售额', data:topP.map(x => x[1].amt), backgroundColor:'#06b6d4', borderRadius:5}] : [{label:'销售额', data:topP.map(x => x[1].amt), backgroundColor:'#06b6d4', borderRadius:5}, {label:'毛利', data:topP.map(x => x[1].gp), backgroundColor:'#a5b4fc', borderRadius:5}]}, options:{onClick:(e,els)=>{if(els.length){const pid=topP[els[0].index][0];uxReportDrill(inRange.filter(o=>o.items.some(i=>i.productId===pid)),'商品销售构成 · '+prodOf(pid).name);}},indexAxis:'y', scales:{x:yMoney, y:{grid:{display:false}}}}});
   const cat = catStats(inRange);
   chart('r3', {type:'polarArea', data:{labels:Object.keys(cat), datasets:[{data:Object.values(cat), backgroundColor:PALETTE.map(c => c + 'cc'), borderWidth:0}]}, options:{scales:{r:{ticks:{display:false}}}}});
+}
+
+function invOverviewDrillModal(title, rows, kind, canCost) {
+  let bodyHtml = '';
+  if (!rows || !rows.length) {
+    bodyHtml = '<div class="empty">当前条件下暂无明细记录</div>';
+  } else if (kind === 'plan' || kind === 'pending' || kind === 'overdue') {
+    bodyHtml = `<div class="table-wrap" style="max-height:56vh;overflow:auto"><table class="tbl compact"><thead><tr><th>申请单号</th><th>计划月</th><th>需求单位</th><th>归属仓</th><th>物料</th><th class="num">计划数</th><th class="num">已转采购</th><th class="num">已到货</th><th class="num">待到货</th><th>状态</th></tr></thead><tbody>${rows.map(r => `<tr><td><b>${esc(r.requestNo)}</b></td><td>${esc(r.planMonth)}</td><td>${esc(r.demandUnitName)}</td><td>${esc(r.whName)}</td><td>${esc(r.productName)}<div class="sub-t">${esc(r.sku)}</div></td><td class="num">${num(r.planQty)} ${esc(r.unit)}</td><td class="num">${num(r.allocatedQty)}</td><td class="num">${num(r.arrivedQty)}${r.crossWhRestricted ? ' <span class="badge orange plain" title="含未授权收货仓跨仓核销">跨仓</span>' : ''}</td><td class="num">${num(r.chaseRemainingQty)}</td><td>${badge(r.isOverdue ? '已逾期' : r.status === 'full' ? '全额到货' : r.status === 'partial' ? '部分到货' : '未到货', r.isOverdue ? 'red' : r.status === 'full' ? 'green' : r.status === 'partial' ? 'orange' : 'gray')}</td></tr>`).join('')}</tbody></table></div>`;
+  } else if (kind === 'receipt') {
+    bodyHtml = `<div class="table-wrap" style="max-height:56vh;overflow:auto"><table class="tbl compact"><thead><tr><th>入库单号</th><th>日期</th><th>类型</th><th>仓库</th><th>关联采购单</th><th>数量汇总</th>${canCost ? '<th class="num">金额(CNY)</th>' : ''}</tr></thead><tbody>${rows.map(r => `<tr><td><b>${esc(r.docNo)}</b></td><td>${esc(r.date)}</td><td>${esc(r.type)}</td><td>${esc(r.whName)}</td><td>${esc(r.srcOrderNo || '—')}</td><td>${esc(r.qtyText)}</td>${canCost ? `<td class="num">${globalCnyMoney(r.amount || 0)}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+  } else if (kind === 'consumption') {
+    bodyHtml = `<div class="table-wrap" style="max-height:56vh;overflow:auto"><table class="tbl compact"><thead><tr><th>出库单号</th><th>日期</th><th>类型</th><th>仓库</th><th>使用部门</th><th>物料</th><th class="num">数量</th>${canCost ? '<th class="num">领用成本</th>' : ''}</tr></thead><tbody>${rows.map(r => `<tr><td><b>${esc(r.docNo)}</b></td><td>${esc(r.date)}</td><td>${esc(r.type)}</td><td>${esc(r.whName)}</td><td>${esc(r.useDept || '—')}</td><td>${esc(r.name)}<div class="sub-t">${esc(r.sku)}</div></td><td class="num">${num(r.qty)} ${esc(r.unit)}</td>${canCost ? `<td class="num">${globalCnyMoney(r.amount || 0)}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+  } else if (kind === 'low') {
+    bodyHtml = `<div class="table-wrap" style="max-height:56vh;overflow:auto"><table class="tbl compact"><thead><tr><th>编码</th><th>物料</th><th class="num">期末库存</th><th class="num">安全库存</th><th>阈值口径</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc(r.sku)}</td><td>${esc(r.name)}</td><td class="num neg">${num(r.endQ)} ${esc(r.unit)}</td><td class="num">${num(r.safety)}</td><td class="sub-t">${esc(r.thresholdScope || '')}</td></tr>`).join('')}</tbody></table></div>`;
+  } else if (kind === 'neg') {
+    bodyHtml = `<div class="table-wrap" style="max-height:56vh;overflow:auto"><table class="tbl compact"><thead><tr><th>编码</th><th>物料</th><th class="num">期末库存</th>${canCost ? '<th class="num">期末金额</th>' : ''}</tr></thead><tbody>${rows.map(r => `<tr><td>${esc(r.sku)}</td><td>${esc(r.name)}</td><td class="num neg">${num(r.endQ)} ${esc(r.unit)}</td>${canCost ? `<td class="num">${globalCnyMoney(r.endA || 0)}</td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+  } else if (kind === 'check') {
+    bodyHtml = `<div class="table-wrap" style="max-height:56vh;overflow:auto"><table class="tbl compact"><thead><tr><th>编码</th><th>物料</th><th class="num">账面</th><th class="num">实盘</th><th class="num">差异</th><th>状态</th><th>盘点日</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc(r.sku)}</td><td>${esc(r.name)}</td><td class="num">${num(r.checkBook)}</td><td class="num">${num(r.checkActual)}</td><td class="num ${r.checkDiff < 0 ? 'neg' : 'pos'}">${num(r.checkDiff)}</td><td>${badge(r.checkStatus, r.checkDiff < 0 ? 'red' : 'orange')}</td><td>${esc(r.checkDate)}</td></tr>`).join('')}</tbody></table></div>`;
+  }
+  openModal(`${modalHead(esc(title))}<div class="m-body" style="padding-top:12px">${bodyHtml}</div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'xl');
+}
+
+async function exportInventoryOverviewXlsx() {
+  const data = ui.invOvData;
+  if (!data) return toast('请等待报表加载完成后再导出', 'info');
+  const mo = !!data.permissions?.canCost;
+  const k = data.kpis || {}, r = k.rates || {}, s = data.scope || {};
+  const X = await loadXLSX();
+  const wb = X.utils.book_new();
+
+  // 1. 经营概况
+  const ovAoa = [
+    ['指标', '数值', '说明'],
+    ['统计期间', `${s.from} 至 ${s.to}`, s.planScope === 'period' ? '仅本期计划' : '含往期未完成计划'],
+    ['授权仓库范围', (s.authorizedWarehouses || []).map(w => w.name).join('、') || '无', s.whIds?.length ? `已筛选 ${s.whIds.length} 个仓` : '全部授权仓库'],
+    ['本期计划提报（单 / 项）', `${k.planSubmitted?.docCount || 0} 单 / ${k.planSubmitted?.lineCount || 0} 项`, `已批准 ${k.planSubmitted?.approvedLines || 0} 项 · 待审 ${k.planSubmitted?.pendingApprovalLines || 0} 项`],
+    ['本期采购到货（单 / 种）', `${k.purchaseReceipt?.docCount || 0} 单 / ${k.purchaseReceipt?.skuCount || 0} 种`, `数量：${k.purchaseReceipt?.qtyByUnit?.text || '0'} · 退货 ${k.purchaseReceipt?.returnDocs || 0} 单`],
+    ...(mo ? [['本期采购到货金额（CNY）', k.purchaseReceipt?.amount ?? 0, `净到货金额：${k.purchaseReceipt?.netAmount ?? 0}`]] : []),
+    ['计划待到货（项）', k.planPending?.lineCount || 0, `部分到货 ${k.planPending?.partialLines || 0} · 未到 ${k.planPending?.unarrivedLines || 0} · 逾期 ${k.planPending?.overdueLines || 0}`],
+    ['计划执行率 / 采购到货率 / 计划完成率', `${r.execRate == null ? '—' : r.execRate + '%'} / ${r.poArrivalRate == null ? '未转采购' : r.poArrivalRate + '%'} / ${r.completionRate == null ? '—' : r.completionRate + '%'}`, '无有效分母显示 —'],
+    ['期末在库物料种数', k.endingStock?.skuCount || 0, `数量：${k.endingStock?.qtyByUnit?.text || '0'} · 预警 ${k.endingStock?.lowStockCount || 0} · 负库存 ${k.endingStock?.negativeSkuCount || 0}`],
+    ...(mo ? [['期末库存货值（CNY）', k.endingStock?.endingValue ?? 0, '按收发存期末结存口径']] : []),
+  ];
+  X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(ovAoa), '经营概况');
+
+  // 2. 仓库对比
+  const whHead = ['仓库', '提报项', '批准项', '全到项', '部分到货', '未到项', '完成率%', '采购入库单', ...(mo ? ['到货金额'] : []), '期末在库种数', '期末数量(分单位)', ...(mo ? ['期末货值'] : [])];
+  const whAoa = [whHead, ...(data.byWarehouse || []).map(w => [w.whName, w.submittedLines, w.approvedLines, w.fullLines, w.partialLines, w.unarrivedLines, w.completionRate ?? '—', w.receiptDocs, ...(mo ? [w.receiptAmount ?? 0] : []), w.endSkuCount, w.endQtyText, ...(mo ? [w.endValue ?? 0] : [])])];
+  if (data.byWarehouseTotal) {
+    const t = data.byWarehouseTotal;
+    whAoa.push(['合计', t.submittedLines, t.approvedLines, t.fullLines, t.partialLines, t.unarrivedLines, t.completionRate ?? '—', t.receiptDocs, ...(mo ? [t.receiptAmount ?? 0] : []), t.endSkuCount, t.endQtyText, ...(mo ? [t.endValue ?? 0] : [])]);
+  }
+  X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(whAoa), '仓库对比');
+
+  // 3. 月度明细
+  const mHead = ['月份', '提报项', '批准项', '采购到货单', '采购退货单', ...(mo ? ['入库金额', '出库金额', '期末货值'] : []), '期末在库种数', '完成率%'];
+  const mAoa = [mHead, ...(data.byMonth || []).map(m => [m.month, m.submittedLines, m.approvedLines, m.receiptDocs, m.returnDocs, ...(mo ? [m.inAmount ?? 0, m.outAmount ?? 0, m.endValue ?? 0] : []), m.endSkuCount, m.completionRate ?? '—'])];
+  if (data.byMonthTotal) {
+    const t = data.byMonthTotal;
+    mAoa.push(['合计（期末不累加）', t.submittedLines, t.approvedLines, t.receiptDocs, t.returnDocs, ...(mo ? [t.inAmount ?? 0, t.outAmount ?? 0, t.endValue ?? 0] : []), t.endSkuCount, t.completionRate ?? '—']);
+  }
+  X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(mAoa), '月度明细');
+
+  // 4. 计划执行
+  const pHead = ['申请单号', '计划月', '需求单位', '归属仓库', '物料编码', '物料名称', '单位', '计划数量', '已转采购', '已到货', '待到货', '超收', '完成率%', '状态', '跨仓脱敏'];
+  const pAoa = [pHead, ...((data.drill?.planLines) || []).map(x => [x.requestNo, x.planMonth, x.demandUnitName, x.whName, x.sku, x.productName, x.unit, x.planQty, x.allocatedQty, x.arrivedQty, x.chaseRemainingQty, x.overQty, x.completionPct, x.isOverdue ? '已逾期' : x.status === 'full' ? '全额到货' : x.status === 'partial' ? '部分到货' : '未到货', x.crossWhRestricted ? '是(明细受限)' : '否'])];
+  X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(pAoa), '计划执行');
+
+  // 5. 大类统计
+  const cHead = ['一级大类', '项数', ...(mo ? ['期初金额', '入库金额', '出库金额', '期末金额'] : []), '需核对'];
+  const cAoa = [cHead, ...(data.byTopCategory || []).map(c => [c.topCat, c.itemCount, ...(mo ? [c.beginA ?? 0, c.inA ?? 0, c.outA ?? 0, c.endA ?? 0] : []), c.ambiguous ? '是' : '否'])];
+  X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(cAoa), '大类统计');
+
+  // 6. 异常预警
+  const al = data.alerts || {};
+  const aAoa = [['预警类型', '单号/编码', '名称', '关键数据', '说明']];
+  for (const x of (al.overduePlans || [])) aAoa.push(['采购逾期', x.requestNo, x.productName, `待到 ${x.chaseRemainingQty} ${x.unit}`, `需求日 ${x.needDate}`]);
+  for (const x of (al.lowStock || [])) aAoa.push(['库存不足', x.sku, x.name, `库存 ${x.endQ} / 安全 ${x.safety}`, x.thresholdScope || '']);
+  for (const x of (al.negativeStock || [])) aAoa.push(['负库存', x.sku, x.name, `${x.endQ} ${x.unit}`, '账面小于 0']);
+  for (const x of (al.checkDiffs || [])) aAoa.push(['盘点差异', x.sku, x.name, `差 ${x.checkDiff} (${x.checkStatus})`, `盘点日 ${x.checkDate}`]);
+  X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(aAoa), '异常预警');
+
+  const fileName = `采购与库存经营报表_${s.from}_${s.to}.xlsx`;
+  if (NATIVE) saveFile(fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
+  else X.writeFile(wb, fileName);
+  toast(`已导出「${fileName}」（共 6 个工作表）`, 'success');
+}
+
+async function renderInventoryOverviewReport({ locked = false, prefKey = '' } = {}) {
+  if (!ui.invOvFrom) {
+    const n = ui.rptN || 6;
+    ui.invOvFrom = lastMonths(n)[0] + '-01';
+    ui.invOvTo = today();
+  }
+  const from = ui.invOvFrom, to = ui.invOvTo;
+  const wh = ui.invOvWh || '';
+  const duId = ui.invOvDu || '';
+  const cat = ui.invOvCat || '';
+  const planScope = ui.invOvPlanScope === 'period' ? 'period' : 'cumulative';
+  const modeSel = locked ? '' : `<select class="select" id="rptOvMode" aria-label="报表类型"><option value="sales">销售经营概况</option><option value="inventory" selected>采购与库存概况</option></select>`;
+  const authWhs = (typeof whs === 'function' ? whs() : (db.warehouses || [])).filter(w => w && !w.archived && !w.systemTransit);
+  const duOpts = (db.demandUnits || []).filter(u => !u.archived);
+  const catOpts = typeof catFilterOpts === 'function' ? catFilterOpts() : [];
+  const headCtrls = `${modeSel}<input class="select" type="date" id="iovFrom" value="${from}"><input class="select" type="date" id="iovTo" value="${to}">`
+    + `<select class="select" id="iovWh"><option value="">全部授权仓库</option>${authWhs.map(w => `<option value="${esc(w.id)}" ${wh === w.id ? 'selected' : ''}>${esc(w.name)}${w.shared ? '（共享仓）' : ''}</option>`).join('')}</select>`
+    + (duOpts.length ? `<select class="select" id="iovDu"><option value="">全部需求单位</option>${duOpts.map(u => `<option value="${esc(u.id)}" ${duId === u.id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>` : '')
+    + `<select class="select" id="iovPlanScope"><option value="cumulative" ${planScope === 'cumulative' ? 'selected' : ''}>含往期未完成计划</option><option value="period" ${planScope === 'period' ? 'selected' : ''}>仅本期计划</option></select>`
+    + `<select class="select" id="iovN"><option value="3" ${ui.rptN == 3 ? 'selected' : ''}>近 3 个月</option><option value="6" ${ui.rptN == 6 ? 'selected' : ''}>近 6 个月</option><option value="12" ${ui.rptN == 12 ? 'selected' : ''}>近 12 个月</option></select>`
+    + `<button class="btn" data-act="rptExport">${ic('download')}导出报表</button>`;
+  $('#view').innerHTML = pageHead('统计报表', '采购计划执行、实际到货、物资收发存与库存分析', headCtrls) + rptTabs() + `<div id="invOvBody"><div class="card"><div class="empty">正在汇总采购与库存数据…</div></div></div>`;
+  const bindCtrls = () => {
+    if ($('#rptOvMode')) $('#rptOvMode').onchange = e => { if (prefKey) LS.set(prefKey, e.target.value); render(); };
+    $('#iovFrom').onchange = () => { const f = $('#iovFrom').value, t = $('#iovTo').value; if (f && t && f <= t) { ui.invOvFrom = f; ui.invOvTo = t; render(); } };
+    $('#iovTo').onchange = () => { const f = $('#iovFrom').value, t = $('#iovTo').value; if (f && t && f <= t) { ui.invOvFrom = f; ui.invOvTo = t; render(); } };
+    $('#iovWh').onchange = e => { ui.invOvWh = e.target.value; render(); };
+    if ($('#iovDu')) $('#iovDu').onchange = e => { ui.invOvDu = e.target.value; render(); };
+    $('#iovPlanScope').onchange = e => { ui.invOvPlanScope = e.target.value; render(); };
+    $('#iovN').onchange = e => { ui.rptN = +e.target.value; ui.invOvFrom = lastMonths(ui.rptN)[0] + '-01'; ui.invOvTo = today(); render(); };
+  };
+  bindCtrls();
+
+  let data;
+  try {
+    const qs = new URLSearchParams({ from, to, planScope, ...(wh ? { wh } : {}), ...(duId ? { demandUnitId: duId } : {}), ...(cat ? { category: cat } : {}) });
+    data = await api('GET', '/api/reports/inventory-overview?' + qs.toString());
+    ui.invOvData = data;
+  } catch (e) {
+    if ($('#invOvBody')) $('#invOvBody').innerHTML = `<div class="card"><div class="empty neg">${esc(e.message || '加载采购与库存概况失败')}</div></div>`;
+    return;
+  }
+  const bodyEl = $('#invOvBody'); if (!bodyEl) return;
+  const mo = !!data.permissions?.canCost;
+  const k = data.kpis || {}, rates = k.rates || {}, al = data.alerts || {};
+  const notes = data.warnings?.notes || [];
+  const pctTxt = v => v == null ? '—' : v.toFixed(1) + '%';
+  const noteHtml = notes.length ? `<div class="tip-line mb">${notes.map(esc).join('；')}</div>` : '';
+  const whRows = data.byWarehouse || [], whTot = data.byWarehouseTotal;
+  const duRows = data.byDemandUnit || [];
+  const mRows = data.byMonth || [], mTot = data.byMonthTotal;
+  const topCats = data.byTopCategory || [];
+  const consumeTop = data.rankings?.consumptionTop10 || [];
+  const cMax = consumeTop[0] ? (mo ? consumeTop[0].amount : consumeTop[0].docCount) || 1 : 1;
+
+  bodyEl.innerHTML = noteHtml
+    + `<div class="card mb"><div class="card-head"><h3>多仓库采购与库存对比</h3><span class="sub-t">计划执行率 ${pctTxt(rates.execRate)} · 采购到货率 ${rates.poArrivalRate == null ? '— 未转采购' : pctTxt(rates.poArrivalRate)} · 计划完成率 ${pctTxt(rates.completionRate)}</span></div><div class="card-body" style="padding:10px 0 0"><div class="table-wrap"><table class="tbl compact">
+      <thead>
+        <tr><th rowspan="2">仓库</th><th colspan="6" style="text-align:center;border-bottom:1px solid var(--border)">采购计划执行</th><th colspan="${mo ? 2 : 1}" style="text-align:center;border-bottom:1px solid var(--border)">实际采购到货</th><th colspan="${mo ? 3 : 2}" style="text-align:center;border-bottom:1px solid var(--border)">期末库存结存</th></tr>
+        <tr><th class="num">提报项</th><th class="num">批准项</th><th class="num">全到</th><th class="num">部分</th><th class="num">未到</th><th class="num">完成率</th><th class="num">入库单</th>${mo ? '<th class="num">到货额</th>' : ''}<th class="num">在库种数</th><th class="num">数量(分单位)</th>${mo ? '<th class="num">货值(CNY)</th>' : ''}</tr>
+      </thead>
+      <tbody>
+        ${whRows.map(w => `<tr><td><b>${esc(w.whName)}</b>${w.shared ? ' <span class="badge orange plain">共享</span>' : ''}</td><td class="num">${w.submittedLines}</td><td class="num">${w.approvedLines}</td><td class="num pos">${w.fullLines}</td><td class="num">${w.partialLines}</td><td class="num ${w.unarrivedLines ? 'neg' : ''}">${w.unarrivedLines}</td><td class="num"><b>${pctTxt(w.completionRate)}</b></td><td class="num">${w.receiptDocs}</td>${mo ? `<td class="num">${globalCnyMoney(w.receiptAmount || 0)}</td>` : ''}<td class="num">${w.endSkuCount}</td><td class="num sub-t">${esc(w.endQtyText)}</td>${mo ? `<td class="num">${globalCnyMoney(w.endValue || 0)}</td>` : ''}</tr>`).join('') || `<tr><td colspan="${mo ? 12 : 10}" class="sub-t" style="text-align:center;padding:18px">暂无授权仓库数据</td></tr>`}
+        ${whTot ? `<tr style="font-weight:700;background:var(--panel2)"><td>合计（SKU 去重）</td><td class="num">${whTot.submittedLines}</td><td class="num">${whTot.approvedLines}</td><td class="num">${whTot.fullLines}</td><td class="num">${whTot.partialLines}</td><td class="num">${whTot.unarrivedLines}</td><td class="num">${pctTxt(whTot.completionRate)}</td><td class="num">${whTot.receiptDocs}</td>${mo ? `<td class="num">${globalCnyMoney(whTot.receiptAmount || 0)}</td>` : ''}<td class="num">${whTot.endSkuCount}</td><td class="num sub-t">${esc(whTot.endQtyText)}</td>${mo ? `<td class="num">${globalCnyMoney(whTot.endValue || 0)}</td>` : ''}</tr>` : ''}
+      </tbody>
+    </table></div></div></div>`
+    + `<div class="grid g4 mb">
+      <div style="cursor:pointer" id="iovCardSub">${kpi('本期计划提报', `${k.planSubmitted?.lineCount || 0} 项`, 'file', 'primary', `<div class="trend"><span>${k.planSubmitted?.docCount || 0} 张申请 · 已批 ${k.planSubmitted?.approvedLines || 0} · 待审 ${k.planSubmitted?.pendingApprovalLines || 0}</span></div>`)}</div>
+      <div style="cursor:pointer" id="iovCardRec">${kpi('本期采购到货', `${k.purchaseReceipt?.docCount || 0} 单`, 'download', 'green', `<div class="trend"><span>${k.purchaseReceipt?.skuCount || 0} 种物料${mo ? ' · ' + globalCnyMoneyK(k.purchaseReceipt?.amount || 0) : ''} · 退 ${k.purchaseReceipt?.returnDocs || 0} 单</span></div>`)}</div>
+      <div style="cursor:pointer" id="iovCardPend">${kpi('计划待到货', `${k.planPending?.lineCount || 0} 项`, 'truck', 'orange', `<div class="trend"><span>部分 ${k.planPending?.partialLines || 0} · 未到 ${k.planPending?.unarrivedLines || 0} · 逾期 ${k.planPending?.overdueLines || 0}</span></div>`)}</div>
+      <div style="cursor:pointer" id="iovCardEnd">${kpi(k.endingStock?.isToday ? '期末库存（当前）' : '期末库存', `${k.endingStock?.skuCount || 0} 种`, 'warehouse', 'blue', `<div class="trend"><span>${mo ? '货值 ' + globalCnyMoneyK(k.endingStock?.endingValue || 0) + ' · ' : ''}预警 ${k.endingStock?.lowStockCount || 0} · 负库存 ${k.endingStock?.negativeSkuCount || 0}</span></div>`)}</div>
+    </div>`
+    + `<div class="grid g-2-1 mb">
+      <div class="card"><div class="card-head"><h3>采购计划与到货趋势</h3><span class="sub-t">提报按提报日 · 到货按入库日 · 完成率按计划月</span></div><div class="card-body"><div class="chart-box"><canvas id="r1"></canvas></div></div></div>
+      <div class="card"><div class="card-head"><h3>各需求单位计划完成情况</h3></div><div class="card-body">
+        ${duRows.slice(0, 8).map(d => `<div class="rank"><div class="nm"><div><b>${esc(d.demandUnitName)}</b> <span class="sub-t">批 ${d.approvedLines} · 待 ${d.pendingLines}${d.overdueLines ? ` · 逾 ${d.overdueLines}` : ''}</span></div><div class="bar"><i style="width:${Math.min(100, d.completionRate || 0)}%"></i></div></div><b>${pctTxt(d.completionRate)}</b></div>`).join('') || '<div class="empty">暂无需求单位计划数据</div>'}
+      </div></div>
+    </div>`
+    + `<div class="grid g2 mb">
+      <div class="card"><div class="card-head"><h3>物资收发存趋势</h3></div><div class="card-body"><div class="chart-box" style="height:280px"><canvas id="r2"></canvas></div></div></div>
+      <div class="card"><div class="card-head"><h3>一级大类库存占比（${mo ? '按期末货值' : '按项数'}）</h3></div><div class="card-body">${topCats.length ? '<div class="chart-box" style="height:280px"><canvas id="r3"></canvas></div>' : '<div class="empty">暂无分类库存数据</div>'}</div></div>
+    </div>`
+    + `<div class="grid g2 mb">
+      <div class="card"><div class="card-head"><h3>物资领用消耗 TOP 10</h3><span class="more" id="iovDrillCons" style="cursor:pointer">明细 ›</span></div><div class="card-body">
+        ${consumeTop.map((c, idx) => `<div class="rank"><span class="no">${idx + 1}</span><div class="nm"><div>${esc(c.name)} <span class="sub-t">${esc(c.sku)} · ${num(c.qty)} ${esc(c.unit)}</span></div><div class="bar"><i style="width:${((mo ? c.amount : c.docCount) / cMax) * 100}%"></i></div></div><b>${mo ? globalCnyMoneyK(c.amount || 0) : `${c.docCount} 单`}</b></div>`).join('') || '<div class="empty">暂无领用消耗记录</div>'}
+      </div></div>
+      <div class="card"><div class="card-head"><h3>库存及采购异常预警</h3></div><div class="card-body">
+        <div class="grid g2" style="gap:10px">
+          <div class="todo" id="iovAlOver"><div class="kpi-ic c-red">${ic('alert')}</div><div><b>${(al.overduePlans || []).length}</b><small>采购逾期未到货</small></div></div>
+          <div class="todo" id="iovAlLow"><div class="kpi-ic c-orange">${ic('box')}</div><div><b>${(al.lowStock || []).length}</b><small>库存不足预警</small></div></div>
+          <div class="todo" id="iovAlNeg"><div class="kpi-ic c-red">${ic('alert')}</div><div><b>${(al.negativeStock || []).length}</b><small>负库存异常</small></div></div>
+          <div class="todo" id="iovAlChk"><div class="kpi-ic c-purple">${ic('check')}</div><div><b>${(al.checkDiffs || []).length}</b><small>盘点存在差异</small></div></div>
+        </div>
+      </div></div>
+    </div>`
+    + `<div class="card"><div class="card-head"><h3>月度采购与库存明细</h3><span class="sub-t">发生额可累计，期末库存取统计截止日不累加</span></div><div class="card-body" style="padding:10px 0 0"><div class="table-wrap"><table class="tbl compact">
+      <thead><tr><th>月份</th><th class="num">提报项</th><th class="num">批准项</th><th class="num">采购到货单</th><th class="num">采购退货单</th>${mo ? '<th class="num">入库金额</th><th class="num">出库金额</th><th class="num">期末货值</th>' : ''}<th class="num">在库种数</th><th class="num">完成率</th></tr></thead>
+      <tbody>
+        ${mRows.map(m => `<tr><td><b>${m.month}</b></td><td class="num">${m.submittedLines}</td><td class="num">${m.approvedLines}</td><td class="num">${m.receiptDocs}</td><td class="num">${m.returnDocs}</td>${mo ? `<td class="num">${globalCnyMoney(m.inAmount || 0)}</td><td class="num">${globalCnyMoney(m.outAmount || 0)}</td><td class="num">${globalCnyMoney(m.endValue || 0)}</td>` : ''}<td class="num">${m.endSkuCount}</td><td class="num">${pctTxt(m.completionRate)}</td></tr>`).join('')}
+        ${mTot ? `<tr style="font-weight:700;background:var(--panel2)"><td>合计（期末不累加）</td><td class="num">${mTot.submittedLines}</td><td class="num">${mTot.approvedLines}</td><td class="num">${mTot.receiptDocs}</td><td class="num">${mTot.returnDocs}</td>${mo ? `<td class="num">${globalCnyMoney(mTot.inAmount || 0)}</td><td class="num">${globalCnyMoney(mTot.outAmount || 0)}</td><td class="num">${globalCnyMoney(mTot.endValue || 0)}</td>` : ''}<td class="num">${mTot.endSkuCount}</td><td class="num">${pctTxt(mTot.completionRate)}</td></tr>` : ''}
+      </tbody>
+    </table></div></div></div>`;
+
+  // 独立绑定采购与库存下钻事件（绝不触发销售构成下钻）
+  $('#iovCardSub').onclick = () => invOverviewDrillModal('计划明细', data.drill?.planLines || [], 'plan', mo);
+  $('#iovCardRec').onclick = () => invOverviewDrillModal('本期采购到货单据', data.drill?.receiptDocs || [], 'receipt', mo);
+  $('#iovCardPend').onclick = () => invOverviewDrillModal('计划待到货明细', data.drill?.pendingLines || [], 'pending', mo);
+  $('#iovCardEnd').onclick = () => { ui.invTab = 'summary'; go('inventory'); };
+  $('#iovDrillCons').onclick = () => invOverviewDrillModal('物资领用消耗明细', data.drill?.consumptionItems || [], 'consumption', mo);
+  $('#iovAlOver').onclick = () => invOverviewDrillModal('采购逾期未到货', al.overduePlans || [], 'overdue', mo);
+  $('#iovAlLow').onclick = () => invOverviewDrillModal('库存不足预警', al.lowStock || [], 'low', mo);
+  $('#iovAlNeg').onclick = () => invOverviewDrillModal('负库存异常', al.negativeStock || [], 'neg', mo);
+  $('#iovAlChk').onclick = () => invOverviewDrillModal('盘点差异预警', al.checkDiffs || [], 'check', mo);
+
+  chart('r1', {
+    data: {
+      labels: mRows.map(m => mLabel(m.month)),
+      datasets: [
+        { type: 'bar', label: '提报计划项', data: mRows.map(m => m.submittedLines), backgroundColor: '#6366f1', borderRadius: 5, maxBarThickness: 26 },
+        { type: 'bar', label: '到货明细行', data: mRows.map(m => m.receiptLines), backgroundColor: '#06b6d4', borderRadius: 5, maxBarThickness: 26 },
+        { type: 'line', label: '计划完成率(%)', data: mRows.map(m => m.completionRate), yAxisID: 'y1', borderColor: '#f59e0b', backgroundColor: '#f59e0b', tension: .35, spanGaps: true },
+      ],
+    },
+    options: { scales: { x: { grid: { display: false } }, y: { position: 'left', beginAtZero: true }, y1: { position: 'right', min: 0, max: 100, grid: { display: false } } } },
+  });
+  chart('r2', {
+    data: {
+      labels: mRows.map(m => mLabel(m.month)),
+      datasets: mo ? [
+        { type: 'bar', label: '入库金额', data: mRows.map(m => m.inAmount || 0), backgroundColor: '#10b981', borderRadius: 5, maxBarThickness: 24 },
+        { type: 'bar', label: '出库金额', data: mRows.map(m => m.outAmount || 0), backgroundColor: '#f97316', borderRadius: 5, maxBarThickness: 24 },
+        { type: 'line', label: '期末库存货值', data: mRows.map(m => m.endValue || 0), borderColor: '#4f46e5', backgroundColor: '#4f46e5', tension: .35 },
+      ] : [
+        { type: 'line', label: '期末在库种数', data: mRows.map(m => m.endSkuCount || 0), borderColor: '#4f46e5', backgroundColor: '#4f46e5', tension: .35 },
+      ],
+    },
+    options: { scales: { x: { grid: { display: false } }, y: mo ? yMoney : { beginAtZero: true } } },
+  });
+  if (topCats.length) {
+    chart('r3', {
+      type: 'doughnut',
+      data: {
+        labels: topCats.map(c => c.topCat),
+        datasets: [{ data: topCats.map(c => mo ? Math.max(0, c.endA || 0) : c.itemCount), backgroundColor: PALETTE, borderWidth: 0 }],
+      },
+      options: { cutout: '62%' },
+    });
+  }
 }
 
 /* ================= 页面：设置 ================= */
@@ -22883,6 +23370,7 @@ function pageSettings() {
       <p class="sub-t" style="margin-bottom:10px">管理员可自由选择 1～8 个工作台首页指标卡并调整显示顺序（适用所有用户，仍严格受角色权限与金额隐藏开关控制）。</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
         <button type="button" class="btn sm" data-act="dashCardPreset" data-id="warehouse">仓储出入库预设（本月/累计出入库）</button>
+        <button type="button" class="btn sm" data-act="dashCardPreset" data-id="procurement">采购计划预设（提报/到货/待到货/完成率）</button>
         <button type="button" class="btn sm" data-act="dashCardPreset" data-id="default">恢复默认预设（销售/毛利/应收/库存总值）</button>
       </div>
       <div id="dashCardCfgList" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px">
@@ -22891,6 +23379,8 @@ function pageSettings() {
             ['month_sales', '本月销售额'], ['month_profit', '本月毛利'], ['receivable', '应收账款'], ['stock_value', '库存总值'],
             ['month_in', '本月入库'], ['month_out', '本月出库'], ['cum_in', '累计入库'], ['cum_out', '累计出库'],
             ['stock_qty', '库存总量'], ['low_stock', '库存预警数'], ['month_purchase', '本月采购额'], ['payable', '应付账款'],
+            ['plan_submitted_lines', '本期计划提报'], ['purchase_receipt_docs', '本期采购到货'], ['plan_pending_lines', '计划待到货'],
+            ['plan_completion_rate', '计划完成率'], ['stock_sku_count', '在库物料种数'], ['plan_overdue_lines', '采购逾期项数'],
           ];
           const chosen = Array.isArray(st.dashboardCards) && st.dashboardCards.length ? st.dashboardCards : ['month_sales', 'month_profit', 'receivable', 'stock_value'];
           const ordered = [...chosen.map(k => catalog.find(x => x[0] === k)).filter(Boolean), ...catalog.filter(x => !chosen.includes(x[0]))];
@@ -22980,7 +23470,7 @@ function pageSettings() {
     if ($('#poFlowCardBody')) renderPoFlowEditor($('#poFlowCardBody'));
     if ($('#expFlowCardBody')) renderExpFlowEditor($('#expFlowCardBody'));
   } else if (ui.setTab === 'users') {
-    body.innerHTML = `<div class="card"><div class="toolbar"><div class="tb-left"><span class="sub-t">每个账号选一个角色；权限在「角色管理」里配置，改角色权限会同时作用到该角色的所有账号</span></div><div class="tb-right"><button class="btn primary" data-act="userEdit">${ic('plus')}新增用户</button></div></div><div id="userList"><div class="empty">加载中…</div></div></div>`;
+    body.innerHTML = `<div class="card"><div class="toolbar"><div class="tb-left"><span class="sub-t">每个账号选一个角色；权限在「角色管理」里配置，改角色权限会同时作用到该角色的所有账号</span></div><div class="tb-right">${isAdmin() ? `<button class="btn" data-act="whScopeModal">${ic('warehouse')}仓库数据权限</button>` : ''}<button class="btn primary" data-act="userEdit">${ic('plus')}新增用户</button></div></div><div id="userList"><div class="empty">加载中…</div></div></div>`;
     Promise.all([api('GET', '/api/users'), api('GET', '/api/roles')]).then(([users, roles]) => {
       USERS = users; ROLES = roles;
       $('#userList').innerHTML = `<div class="table-wrap"><table class="tbl"><thead><tr><th>用户名</th><th>姓名</th><th>角色</th><th class="num">权限数</th><th>创建时间</th><th>最近登录</th><th>操作</th></tr></thead><tbody>
@@ -22988,7 +23478,7 @@ function pageSettings() {
         <td><div class="ops">${tbtn('编辑', 'userEdit', u.id)}${u.id === ME.id ? '' : tbtn('删除', 'userDel', u.id, 'danger-text')}</div></td></tr>`).join('')}</tbody></table></div>`;
     }).catch(e => toast(e.message, 'error'));
   } else if (ui.setTab === 'roles') {
-    body.innerHTML = `<div class="card"><div class="toolbar"><div class="tb-left"><span class="sub-t">「管理员」为系统内置角色，拥有全部权限，不在此列出；其余角色可自由修改、复制或新增</span></div><div class="tb-right"><button class="btn primary" data-act="roleEdit">${ic('plus')}新增角色</button></div></div><div id="roleList"><div class="empty">加载中…</div></div></div>`;
+    body.innerHTML = `<div class="card"><div class="toolbar"><div class="tb-left"><span class="sub-t">「管理员」为系统内置角色，拥有全部权限，不在此列出；其余角色可自由修改、复制或新增</span></div><div class="tb-right">${isAdmin() ? `<button class="btn" data-act="whScopeModal">${ic('warehouse')}仓库数据权限</button>` : ''}<button class="btn primary" data-act="roleEdit">${ic('plus')}新增角色</button></div></div><div id="roleList"><div class="empty">加载中…</div></div></div>`;
     api('GET', '/api/roles').then(roles => {
       ROLES = roles;
       $('#roleList').innerHTML = `<div class="table-wrap"><table class="tbl"><thead><tr><th>角色</th><th>说明</th><th>主要权限</th><th class="num">账号数</th><th>操作</th></tr></thead><tbody>
@@ -27099,6 +27589,7 @@ const A = {
   followup: id => followupView(id),
   pluginTokenModal: () => pluginTokenModal(),
   storeScopeModal: () => storeScopeModal(),
+  whScopeModal: () => whScopeModal(),
   purchaseBatchModal: () => purchaseBatchModal(),
   whBins: id => whBinsModal(id),
   webdavModal: () => webdavModal(),
@@ -27370,9 +27861,11 @@ const A = {
   grainDel: id => { const o = byId(db.grainDocs || [], id); if (o) confirmBox(`确定永久删除已作废的粮食单据「${esc(o.no)}」？关联的作废库存单和附件也将删除。此操作不可恢复。`, () => mutate('DELETE', `/api/graindocs/${id}`, undefined, '已作废粮食单据已删除')); },
   grainPrint: id => grainPrint(id),
   grainSettlePrint: () => grainSettleModal(),
-  rptExport: () => ui.rptPersonal
-    ? exportCSV('个人月度业绩报表', ['月份', '订单数', '销售额', '退货额', '净销售额', '已收款', '待收款'], ui.rptStats.map(s => [s.mk, s.count, s.sales.toFixed(2), s.ret.toFixed(2), s.netSales.toFixed(2), s.recv.toFixed(2), s.unpaid.toFixed(2)]))
-    : exportCSV('月度经营报表', ['月份', '订单数', '销售额', '销售成本', '毛利', '毛利率%', '采购额', '运营费用', '净利润'], ui.rptStats.map(s => [s.mk, s.count, s.sales.toFixed(2), s.cost.toFixed(2), s.gp.toFixed(2), s.rate.toFixed(1), s.purchase.toFixed(2), s.exp.toFixed(2), s.net.toFixed(2)])),
+  rptExport: () => ui.rptOverviewMode === 'inventory'
+    ? exportInventoryOverviewXlsx()
+    : ui.rptPersonal
+      ? exportCSV('个人月度业绩报表', ['月份', '订单数', '销售额', '退货额', '净销售额', '已收款', '待收款'], ui.rptStats.map(s => [s.mk, s.count, s.sales.toFixed(2), s.ret.toFixed(2), s.netSales.toFixed(2), s.recv.toFixed(2), s.unpaid.toFixed(2)]))
+      : exportCSV('月度经营报表', ['月份', '订单数', '销售额', '销售成本', '毛利', '毛利率%', '采购额', '运营费用', '净利润'], ui.rptStats.map(s => [s.mk, s.count, s.sales.toFixed(2), s.cost.toFixed(2), s.gp.toFixed(2), s.rate.toFixed(1), s.purchase.toFixed(2), s.exp.toFixed(2), s.net.toFixed(2)])),
   savePrefs: async () => { const _otherDirty = current() === 'settings' && ui.setTab === 'general' ? captureDirtySettingsSnapshot('/api/prefs') : null; try { await setInterfaceLanguage($('#sLanguage').value); } catch(e) { return toast(e.message,'error'); } db.settings.theme = $('#sTheme').value; prefs.side = $('#sSide').value; db.settings.pageSize = +$('#sPs').value; savePrefs(); applyTheme(); toast('偏好已保存'); if (_otherDirty) _pendingDirtySettingsSnap = _otherDirty; render(); if (_otherDirty) restoreDirtySettingsSnapshot(_otherDirty); },
   saveStats: on => mutate('PUT', '/api/settings', {stats:on}, on ? '已开启匿名使用统计' : '已关闭匿名使用统计'),
   saveApprove: () => mutate('PUT', '/api/settings', {docApprove:{in:$('#apIn').checked, out:$('#apOut').checked}, orderApprove:{purchase:!!($('#apPurchase') && $('#apPurchase').checked), sales:!!($('#apSales') && $('#apSales').checked)}, salesApproval:!!($('#apSales') && $('#apSales').checked)}, '审核设置已保存'),
@@ -27382,7 +27875,11 @@ const A = {
   saveDocPrefixes: () => mutate('PUT', '/api/settings', { docPrefixes: { sales: $('#dp_sales')?.value.trim() || '', purchase: $('#dp_purchase')?.value.trim() || '', quotation: $('#dp_quotation')?.value.trim() || '', salesReturn: $('#dp_salesReturn')?.value.trim() || '', purchaseReturn: $('#dp_purchaseReturn')?.value.trim() || '', stockIn: $('#dp_stockIn')?.value.trim() || '', stockOut: $('#dp_stockOut')?.value.trim() || '' } }, '单据编号前缀已保存'),
   goDashCardSettings: () => { ui.setTab = 'general'; go('settings'); setTimeout(() => { $('#setDashCards')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 80); },
   dashCardPreset: id => {
-    const target = id === 'warehouse' ? ['month_in', 'month_out', 'cum_in', 'cum_out'] : ['month_sales', 'month_profit', 'receivable', 'stock_value'];
+    const target = id === 'warehouse'
+      ? ['month_in', 'month_out', 'cum_in', 'cum_out']
+      : id === 'procurement'
+        ? ['plan_submitted_lines', 'purchase_receipt_docs', 'plan_pending_lines', 'plan_completion_rate', 'stock_sku_count', 'plan_overdue_lines']
+        : ['month_sales', 'month_profit', 'receivable', 'stock_value'];
     const wrap = $('#dashCardCfgList'); if (!wrap) return;
     const rows = new Map([...wrap.querySelectorAll('[data-dc-row]')].map(el => [el.dataset.dcRow, el]));
     target.forEach(k => { const el = rows.get(k); if (el) { el.querySelector('input').checked = true; wrap.appendChild(el); rows.delete(k); } });

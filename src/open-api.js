@@ -172,6 +172,8 @@ function createOpenApi(deps) {
     if (!ctx.policy.shopIds.includes(id)) reject('SHOP_DENIED', '店铺未授权', 403);
     const s = db.prepare('SELECT * FROM ec_shops WHERE id=? AND enabled=1').get(id) || reject('SHOP_DISABLED', '店铺不可用', 403);
     if (!ctx.policy.warehouseIds.includes(s.warehouse_id)) reject('WAREHOUSE_DENIED', '默认仓库未授权', 403);
+    const uws = typeof deps.userWhScope === 'function' ? deps.userWhScope(ctx) : null;
+    if (uws && !uws.has(s.warehouse_id)) reject('WAREHOUSE_DENIED', '账号未授权该默认仓库', 403);
     return s;
   }
   function productView(p) { return { id: p.id, sku: p.sku, barcode: p.barcode || '', name: p.name, spec: p.spec || '', unit: p.unit, units: (p.units || []).map(u => ({ name: u.name, rate: u.rate })) }; }
@@ -196,6 +198,8 @@ function createOpenApi(deps) {
   }
   function inventoryView(ctx, p, wh) {
     if (!productAllowed(ctx, p.id) || !ctx.policy.warehouseIds.includes(wh)) reject('INVENTORY_DENIED', '库存范围未授权', 403);
+    const uws = typeof deps.userWhScope === 'function' ? deps.userWhScope(ctx) : null;
+    if (uws && !uws.has(wh)) reject('INVENTORY_DENIED', '账号未授权该仓库', 403);
     if (!get('warehouses', wh)) reject('WAREHOUSE_NOT_FOUND', '仓库不存在', 404);
     return { productId: p.id, warehouseId: wh, unit: p.unit, ...stockAvailability(p, wh), version: db.prepare("SELECT COALESCE(MAX(seq),0) n FROM open_changes WHERE entity_id=? AND col IN ('products','inventory')").get(p.id).n };
   }
