@@ -4531,7 +4531,9 @@ function pageProducts() {
   const wpOn = typeof activeWp === 'function' && !!activeWp();
   const btns = (customDefs().length?'<button class="btn" data-act="productColumnSettings">扩展列</button>':'') + (isAdmin() ? '<button class="btn" data-act="customFieldManage">字段设置</button>' : '') + `<button class="btn" data-act="toggleProdCatTree">${ic('dashboard')}分类树</button>` + (wpOn ? '' : `<button class="btn" data-act="priceMonitorModal">外部比价监控</button>`) + `<button class="btn" data-act="labelOpen">${ic('tag')}打印标签</button>`
     + (can('inv.export') || isAdmin() ? `<button class="btn" data-act="export" data-id="products">${ic('download')}导出</button><button class="btn" data-act="exportProductsWithImages">${ic('download')}带图导出(.xls)</button>` : '')
-    + (can('prod.edit') ? `<button class="btn" data-act="unitManage">${ic('tag')}计量单位</button><button class="btn" data-act="prodSkuToolModal">${ic('edit')}改码 / 清理</button><button class="btn" data-act="catManage">${ic('box')}分类</button><button class="btn" data-act="importOpen">${ic('upload')}导入</button>${can('bom') && !wpOn ? `<button class="btn" data-act="bomImport">${ic('upload')}导入 BOM</button>` : ''}<button class="btn" data-act="prodVariantModal">${ic('plus')}多色多码建档</button><button class="btn primary" data-act="add" data-id="products">${ic('plus')}新增商品</button>` : '');
+    + (can('prod.edit') ? `<button class="btn" data-act="unitManage">${ic('tag')}计量单位</button>` : '')
+    + (can('prod.edit') || can('prod.delete') ? `<button class="btn" data-act="prodSkuToolModal">${ic('edit')}改码 / 清理</button>` : '')
+    + (can('prod.edit') ? `<button class="btn" data-act="catManage">${ic('box')}分类</button><button class="btn" data-act="importOpen">${ic('upload')}导入</button>${can('bom') && !wpOn ? `<button class="btn" data-act="bomImport">${ic('upload')}导入 BOM</button>` : ''}<button class="btn" data-act="prodVariantModal">${ic('plus')}多色多码建档</button><button class="btn primary" data-act="add" data-id="products">${ic('plus')}新增商品</button>` : '');
   const pricedProds = db.products.filter(p => Number(p.price) > 0);
   const avgMarginText = pricedProds.length
     ? (sum(pricedProds, p => (p.price - salesUnitCost(p.cost)) / p.price) / pricedProds.length * 100).toFixed(1) + '%'
@@ -20801,7 +20803,7 @@ function repairView(id) {
       <div><span class="sub-t">维修设备：</span><b>${esc(o.deviceName)}</b> ${esc(o.deviceModel || '')}${o.serialNo ? ` · SN:${esc(o.serialNo)}` : ''}</div>
       <div><span class="sub-t">登记日期 / 维修员：</span>${esc(o.date || '')} · ${esc(o.technician || '-')}</div>
       <div><span class="sub-t">费用合计 / 已收：</span><b>${money(o.totalAmount || 0, rCur)}</b>（配 ${money(o.partsTotal || 0, rCur)} + 项 ${money(o.serviceTotal || 0, rCur)}${o.laborFee ? ' + 工 ' + money(o.laborFee, rCur) : ''}${o.otherFee ? ' + 杂 ' + money(o.otherFee, rCur) : ''}） / <span class="pos">${money(o.paid || 0, rCur)}</span></div>
-      <div><span class="sub-t">第三方外协 / 实际毛利：</span>${o.outsourceCost > 0 || o.outsourceVendor ? `<b>${esc(o.outsourceVendor || '外协')}</b> · 成本 ${money(o.outsourceCost || 0, rCur)} ${o.outsourcePaid ? badge('已结算', 'green') : badge('待结算', 'orange')}` : '<span class="sub-t">无外协</span>'}${canCost() ? ` · 毛利 <b>${money(o.grossMargin != null ? o.grossMargin : (+o.totalAmount || 0) - (+o.outsourceCost || 0), rCur)}</b>` : ''}${o.outsourceCost > 0 && !o.outsourcePaid && (can('finance') || can('sales')) ? ` <button type="button" class="tbtn primary" id="rpOutsourcePayBtn">结算外协费</button>` : ''}</div>
+      <div>${canCost() ? `<span class="sub-t">第三方外协 / 实际毛利：</span>${o.outsourceCost > 0 || o.outsourceVendor ? `<b>${esc(o.outsourceVendor || '外协')}</b> · 成本 ${money(o.outsourceCost || 0, rCur)} ${o.outsourcePaid ? badge('已结算', 'green') : badge('待结算', 'orange')}` : '<span class="sub-t">无外协</span>'} · 毛利 <b>${money(o.grossMargin != null ? o.grossMargin : (+o.totalAmount || 0) - (o.parts || []).reduce((s, i) => s + (+i.cost || 0) * (+i.qty || 0), 0) - (o.serviceItems || []).reduce((s, i) => s + (+i.cost || 0), 0) - (o.repairItems || []).reduce((s, i) => s + (+i.cost || 0), 0) - (+o.outsourceCost || 0), rCur)}</b>${o.status !== '已作废' && o.outsourceCost > 0 && !o.outsourcePaid && can('finance') ? ` <button type="button" class="tbtn primary" id="rpOutsourcePayBtn">结算外协费</button>` : ''}${o.status !== '已作废' && o.outsourcePaid && (isAdmin() || can('finance')) ? ` <button type="button" class="tbtn danger-text" id="rpOutsourceUndoBtn">撤销外协结算</button>` : ''}` : `<span class="sub-t">第三方外协：</span>${o.outsourceVendor ? `<b>${esc(o.outsourceVendor)}</b>` : '<span class="sub-t">无外协</span>'}`}</div>
       <div class="span2"><span class="sub-t">故障现象：</span>${esc(o.faultDesc || '-')}</div>
       <div class="span2"><span class="sub-t">检测诊断：</span>${esc(o.diagnosis || '-')}</div>
     </div>
@@ -20818,7 +20820,7 @@ function repairView(id) {
         <label class="field"><span>联系电话</span><input id="rpEditPhone" value="${esc(o.phone || '')}" placeholder="选填"></label>
         <label class="field span2"><span>检测诊断 / 维修说明</span><input id="rpDiag" value="${esc(o.diagnosis || '')}" placeholder="填写检测结论、维修方案或报价说明"></label>
         <label class="field"><span>第三方外协维修商（选填）</span><input id="rpOutVendor" value="${esc(o.outsourceVendor || '')}" placeholder="如：XX维修中心"></label>
-        <label class="field"><span>外协成本金额（元，选填）</span><input id="rpOutCost" type="number" min="0" step="0.01" value="${o.outsourceCost || ''}" placeholder="0"></label>
+        ${canCost() ? `<label class="field"><span>外协成本金额（元，选填）</span><input id="rpOutCost" type="number" min="0" step="0.01" value="${o.outsourceCost || ''}" placeholder="0" ${o.outsourcePaid ? 'disabled title="已结算，需先撤销结算后再改"' : ''}></label>` : ''}
       </div>
       <div class="line-head" style="margin-top:10px"><b>服务内容 / 收费项（可点选下方常用收费项一键插入）</b><button type="button" class="btn sm" id="rpAddSvc">${ic('plus')}添加服务项</button></div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px">${[...repairServicePresets(), ...((db.settings.basicDicts && db.settings.basicDicts.servicePrices) || []).map(x => ({ name: x.name, amount: x.price || 0, warranty: '', note: x.note || '' }))].map((ps, pi) => `<button type="button" class="btn sm" data-rp-svc-preset="${pi}">+ ${esc(ps.name)}${ps.amount ? ' ¥' + ps.amount : ''}</button>`).join('')}</div>
@@ -20846,11 +20848,13 @@ function repairView(id) {
   const allSvcPresets = () => [...repairServicePresets(), ...((db.settings.basicDicts && db.settings.basicDicts.servicePrices) || []).map(x => ({ name: x.name, amount: x.price || 0, warranty: '', note: x.note || '' }))];
   const drawSvc = () => {
     const box = $('#rpSvcBox'); if (!box) return;
-    box.innerHTML = serviceItems.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>服务项目</th><th style="width:90px">服务收费</th><th style="width:90px">服务成本</th><th style="width:90px">技术员</th><th style="width:110px">保修备注</th><th>备注</th><th style="width:36px"></th></tr></thead><tbody>${serviceItems.map((it, i) => `<tr><td><input data-rs-n="${i}" value="${esc(it.name)}" placeholder="如：主板维修"></td><td><input data-rs-a="${i}" type="number" min="0" step="0.01" value="${it.amount || 0}"></td><td><input data-rs-c="${i}" type="number" min="0" step="0.01" value="${it.cost || 0}"></td><td><input data-rs-u="${i}" value="${esc(it.technician || '')}" placeholder="选填"></td><td><input data-rs-w="${i}" value="${esc(it.warranty || '')}" placeholder="如：保修一年"></td><td><input data-rs-t="${i}" value="${esc(it.note || '')}" placeholder="选填"></td><td><button type="button" class="icon-btn sm" data-rs-d="${i}">${ic('trash')}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂无服务内容，可点击右侧添加</div>';
+    const sc = canCost();
+    box.innerHTML = serviceItems.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>服务项目</th><th style="width:90px">服务收费</th>${sc ? '<th style="width:90px">服务成本</th>' : ''}<th style="width:90px">技术员</th><th style="width:110px">保修备注</th><th>备注</th><th style="width:36px"></th></tr></thead><tbody>${serviceItems.map((it, i) => `<tr><td><input data-rs-n="${i}" value="${esc(it.name)}" placeholder="如：主板维修"></td><td><input data-rs-a="${i}" type="number" min="0" step="0.01" value="${it.amount || 0}"></td>${sc ? `<td><input data-rs-c="${i}" type="number" min="0" step="0.01" value="${it.cost || 0}"></td>` : ''}<td><input data-rs-u="${i}" value="${esc(it.technician || '')}" placeholder="选填"></td><td><input data-rs-w="${i}" value="${esc(it.warranty || '')}" placeholder="如：保修一年"></td><td><input data-rs-t="${i}" value="${esc(it.note || '')}" placeholder="选填"></td><td><button type="button" class="icon-btn sm" data-rs-d="${i}">${ic('trash')}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂无服务内容，可点击右侧添加</div>';
   };
   const drawRep = () => {
     const box = $('#rpRepBox'); if (!box) return;
-    box.innerHTML = repairItems.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品名称</th><th style="width:84px">维修收费</th><th style="width:84px">维修成本</th><th style="width:84px">技术员</th><th>故障说明</th><th>处理过程</th><th style="width:90px">序列号</th><th style="width:84px">保修期</th><th style="width:84px">处理方式</th><th style="width:70px">标签</th><th style="width:36px"></th></tr></thead><tbody>${repairItems.map((it, i) => `<tr><td><input data-rr-n="${i}" value="${esc(it.name || '')}" placeholder="名称"></td><td><input data-rr-f="${i}" type="number" min="0" step="0.01" value="${it.fee || 0}"></td><td><input data-rr-c="${i}" type="number" min="0" step="0.01" value="${it.cost || 0}"></td><td><input data-rr-u="${i}" value="${esc(it.technician || '')}"></td><td><input data-rr-fa="${i}" value="${esc(it.fault || '')}"></td><td><input data-rr-pr="${i}" value="${esc(it.process || '')}"></td><td><input data-rr-sn="${i}" value="${esc(it.serialNo || '')}"></td><td><input data-rr-w="${i}" value="${esc(it.warranty || '')}"></td><td><input data-rr-hm="${i}" value="${esc(it.handleMode || '')}"></td><td><input data-rr-tg="${i}" value="${esc(it.tag || '')}"></td><td><button type="button" class="icon-btn sm" data-rr-d="${i}">${ic('trash')}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂无维修内容，可点击右侧添加</div>';
+    const sc = canCost();
+    box.innerHTML = repairItems.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品名称</th><th style="width:84px">维修收费</th>${sc ? '<th style="width:84px">维修成本</th>' : ''}<th style="width:84px">技术员</th><th>故障说明</th><th>处理过程</th><th style="width:90px">序列号</th><th style="width:84px">保修期</th><th style="width:84px">处理方式</th><th style="width:70px">标签</th><th style="width:36px"></th></tr></thead><tbody>${repairItems.map((it, i) => `<tr><td><input data-rr-n="${i}" value="${esc(it.name || '')}" placeholder="名称"></td><td><input data-rr-f="${i}" type="number" min="0" step="0.01" value="${it.fee || 0}"></td>${sc ? `<td><input data-rr-c="${i}" type="number" min="0" step="0.01" value="${it.cost || 0}"></td>` : ''}<td><input data-rr-u="${i}" value="${esc(it.technician || '')}"></td><td><input data-rr-fa="${i}" value="${esc(it.fault || '')}"></td><td><input data-rr-pr="${i}" value="${esc(it.process || '')}"></td><td><input data-rr-sn="${i}" value="${esc(it.serialNo || '')}"></td><td><input data-rr-w="${i}" value="${esc(it.warranty || '')}"></td><td><input data-rr-hm="${i}" value="${esc(it.handleMode || '')}"></td><td><input data-rr-tg="${i}" value="${esc(it.tag || '')}"></td><td><button type="button" class="icon-btn sm" data-rr-d="${i}">${ic('trash')}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂无维修内容，可点击右侧添加</div>';
   };
   if ($('#rpAddSvc')) {
     $('#rpAddSvc').onclick = () => { serviceItems.push({ name: '', amount: 0, cost: 0, technician: o.technician || '', warranty: '', note: '' }); drawSvc(); };
@@ -20933,14 +20937,20 @@ function repairView(id) {
       confirmBox(`确定删除已领配件「${esc(pt.name || '')}」×${pt.qty} 并退回库存吗？`, () => mutate('PUT', '/api/repairs/' + o.id, { ...approvePayload(), partsVersion:o.partsVersion||0, removePartIndex: idx }, '配件已删除并退回库存').then(r => { if (r) repairView(o.id, approvedEditReason); }));
     }
   });
-  const buildUpd = st => ({ ...approvePayload(), version: o.version || 0, status: st, ...($('#rpTech').value ? {technicianId:$('#rpTech').value} : {}), ...($('#rpEditCust') ? { customerId: $('#rpEditCust').value } : {}), ...($('#rpEditCName') ? { customerName: $('#rpEditCName').value.trim() } : {}), ...($('#rpEditPhone') ? { phone: $('#rpEditPhone').value.trim() } : {}), ...($('#rpOutVendor') ? { outsourceVendor: $('#rpOutVendor').value.trim() } : {}), ...($('#rpOutCost') ? { outsourceCost: +$('#rpOutCost').value || 0 } : {}), serviceItems: serviceItems.filter(x => x.name.trim()), repairItems: repairItems.filter(x => (x.name || '').trim()), diagnosis: $('#rpDiag').value.trim() });
+  const buildUpd = st => {
+    const sc = canCost();
+    const svcPayload = serviceItems.filter(x => x.name.trim()).map(x => sc ? x : (({ cost, ...rest }) => rest)(x));
+    const repPayload = repairItems.filter(x => (x.name || '').trim()).map(x => sc ? x : (({ cost, ...rest }) => rest)(x));
+    return { ...approvePayload(), version: o.version || 0, status: st, ...($('#rpTech').value ? {technicianId:$('#rpTech').value} : {}), ...($('#rpEditCust') ? { customerId: $('#rpEditCust').value } : {}), ...($('#rpEditCName') ? { customerName: $('#rpEditCName').value.trim() } : {}), ...($('#rpEditPhone') ? { phone: $('#rpEditPhone').value.trim() } : {}), ...($('#rpOutVendor') ? { outsourceVendor: $('#rpOutVendor').value.trim() } : {}), ...(sc && $('#rpOutCost') && !o.outsourcePaid ? { outsourceCost: +$('#rpOutCost').value || 0 } : {}), serviceItems: svcPayload, repairItems: repPayload, diagnosis: $('#rpDiag').value.trim() };
+  };
   if ($('#rpOutsourcePayBtn')) $('#rpOutsourcePayBtn').onclick = () => formModal({
     title: `结算第三方外协费用 · ${esc(o.no)}`,
     data: { vendor: o.outsourceVendor || '第三方外协维修', amount: o.outsourceCost || 0, date: today(), account: acctDefault() },
     fields: [{ n: 'vendor', l: '外协维修商', req: 1 }, { n: 'amount', l: '结算金额（元）', type: 'number', req: 1 }, { n: 'date', l: '付款日期', type: 'date', req: 1 }, { n: 'account', l: '付款账户', type: 'select', opts: acctOpts() }],
     okText: '确认结算并记支出',
-    onSubmit: v => mutate('POST', `/api/repairs/${o.id}/outsource-pay`, { ...v, amount: +v.amount || 0 }, '外协费用已结算并记入财务支出').then(r => { if (r) repairView(o.id, approvedEditReason); }),
+    onSubmit: v => mutate('POST', `/api/repairs/${o.id}/outsource-pay`, { ...v, version: o.version || 0, amount: +v.amount || 0 }, '外协费用已结算并记入财务支出').then(r => { if (r) repairView(o.id, approvedEditReason); }),
   });
+  if ($('#rpOutsourceUndoBtn')) $('#rpOutsourceUndoBtn').onclick = () => confirmBox('确定撤销该工单的第三方外协费用结算吗？关联的财务支出记录将同步删除。', () => mutate('DELETE', `/api/repairs/${o.id}/outsource-pay`, { version: o.version || 0 }, '已撤销外协结算').then(r => { if (r) repairView(o.id, approvedEditReason); }));
   if ($('#rpEditCust')) $('#rpEditCust').onchange = e => {
     const c = byId(db.customers || [], e.target.value);
     if ($('#rpEditCName')) $('#rpEditCName').value = c ? c.name : '';
@@ -29268,14 +29278,15 @@ const A = {
   saveTaxDefaults: () => mutate('PUT', '/api/settings', { taxpayerType: $('#sTaxpayerType')?.value || '', defaultTaxRate: $('#sDefaultTaxRate')?.value === '' ? '' : +$('#sDefaultTaxRate').value, defaultTaxMode: $('#sDefaultTaxMode')?.value || '' }, '税务默认设置已保存'),
   goInvReminders: () => { ui.finTab = 'inv'; ui.invSubTab = 'pending'; go('finance'); },
   prodSkuToolModal: () => {
-    let tab = 'rename';
+    const canEditProd = can('prod.edit'), canDelProd = can('prod.delete');
+    let tab = canEditProd ? 'rename' : 'retire';
     const renderTool = () => {
       openModal(`${modalHead('商品编码批量修改 / 旧编码清理工具')}<div class="m-body">
         <div style="display:flex;gap:8px;margin-bottom:12px">
-          <button type="button" class="btn sm ${tab === 'rename' ? 'primary' : ''}" id="skuTabRen">按 ID 批量改编码</button>
+          ${canEditProd ? `<button type="button" class="btn sm ${tab === 'rename' ? 'primary' : ''}" id="skuTabRen">按 ID 批量改编码</button>` : ''}
           <button type="button" class="btn sm ${tab === 'retire' ? 'primary' : ''}" id="skuTabRet">旧编码批量删除 / 停用</button>
         </div>
-        ${tab === 'rename' ? `<p class="sub-t mb">按内部商品 ID 匹配改码，历史单据、库存流水、价格与 BOM 关联完整保留，支持同批 A↔B 互换编码。</p>
+        ${tab === 'rename' && canEditProd ? `<p class="sub-t mb">按内部商品 ID 匹配改码，历史单据、库存流水、价格与 BOM 关联完整保留，支持同批 A↔B 互换编码。</p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
             <button type="button" class="btn sm" id="skuTplExp">${ic('download')}导出改码模板(CSV)</button>
             <label class="btn sm primary">${ic('upload')}上传改码表预览<input type="file" id="skuCsvIn" accept=".csv,.xlsx,.xls" hidden></label>
@@ -29284,11 +29295,11 @@ const A = {
           <div id="skuRetBox"><div class="sub-t">点击下方按钮检查当前商品引用情况…</div></div>`}
       </div><div class="m-foot">
         <button class="btn" data-act="closeModal">关闭</button>
-        ${tab === 'rename' ? `<button class="btn primary" id="skuRenApply" disabled>确认批量改码</button>` : `<button class="btn" id="skuRetCheck">检查引用情况</button><button class="btn danger" id="skuRetDel" disabled>删除无引用空商品</button><button class="btn primary" id="skuRetArc" disabled>一键停用有引用商品</button>`}
+        ${tab === 'rename' && canEditProd ? `<button class="btn primary" id="skuRenApply" disabled>确认批量改码</button>` : `<button class="btn" id="skuRetCheck">检查引用情况</button>${canDelProd ? '<button class="btn danger" id="skuRetDel" disabled>删除无引用空商品</button>' : '<span class="sub-t">无删除商品权限，仅可停用</span>'}${canEditProd ? '<button class="btn primary" id="skuRetArc" disabled>一键停用有引用商品</button>' : ''}`}
       </div>`, 'lg');
-      $('#skuTabRen').onclick = () => { tab = 'rename'; renderTool(); };
-      $('#skuTabRet').onclick = () => { tab = 'retire'; renderTool(); };
-      if (tab === 'rename') {
+      if ($('#skuTabRen')) $('#skuTabRen').onclick = () => { tab = 'rename'; renderTool(); };
+      if ($('#skuTabRet')) $('#skuTabRet').onclick = () => { tab = 'retire'; renderTool(); };
+      if (tab === 'rename' && canEditProd) {
         let staged = [];
         $('#skuTplExp').onclick = () => exportCSV('商品编码批量修改模板_' + today(), ['id', '旧编码', '新编码', '商品名称'], db.products.map(p => [p.id, p.sku || '', p.sku || '', p.name || '']));
         $('#skuCsvIn').onchange = async e => {
@@ -29317,15 +29328,15 @@ const A = {
           const r = await api('POST', '/api/products/batch-retire-check', { ids });
           checked = r.items || [];
           $('#skuRetBox').innerHTML = `<div class="sub-t mb">共检查 ${checked.length} 个：可安全删除 <b>${r.deletableCount}</b> 个，有引用/库存建议停用 <b>${r.blockedCount}</b> 个</div><div class="table-wrap" style="max-height:260px;overflow:auto"><table class="tbl compact"><thead><tr><th>编码</th><th>名称</th><th class="num">库存</th><th>状态</th></tr></thead><tbody>${checked.map(x => `<tr><td>${esc(x.sku)}</td><td>${esc(x.name)}</td><td class="num">${num(x.stock)}</td><td>${x.canDelete ? '<span class="badge green">可安全删除</span>' : `<span class="badge orange">${esc(x.reason || '有引用')}</span>`}</td></tr>`).join('')}</tbody></table></div>`;
-          $('#skuRetDel').disabled = !r.deletableCount;
-          $('#skuRetArc').disabled = !checked.some(x => !x.canDelete && !x.archived);
+          if ($('#skuRetDel')) $('#skuRetDel').disabled = !r.deletableCount;
+          if ($('#skuRetArc')) $('#skuRetArc').disabled = !checked.some(x => !x.canDelete && !x.archived);
         };
-        $('#skuRetDel').onclick = async () => {
+        if ($('#skuRetDel')) $('#skuRetDel').onclick = async () => {
           const delIds = checked.filter(x => x.canDelete).map(x => x.id);
           const r = await api('POST', '/api/products/batch-retire', { ids: delIds, action: 'delete' });
           closeModal(); await reload(); render(); toast(`已安全删除 ${r.done} 个空旧商品`);
         };
-        $('#skuRetArc').onclick = async () => {
+        if ($('#skuRetArc')) $('#skuRetArc').onclick = async () => {
           const arcIds = checked.filter(x => !x.canDelete && !x.archived).map(x => x.id);
           const r = await api('POST', '/api/products/batch-retire', { ids: arcIds, action: 'archive' });
           closeModal(); await reload(); render(); toast(`已停用 ${r.done} 个有引用旧商品`);
