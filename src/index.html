@@ -12676,7 +12676,7 @@ async function readSheet(file) {
     return parseCSV(t.replace(/^﻿/, ''));
   }
   const X = await loadXLSX(), wb = X.read(await file.arrayBuffer());
-  return sheetToAoaPreserveCodes(X, wb.Sheets[wb.SheetNames[0]]);
+  return sheetToAoaPreserveCodes(X, wb.Sheets[wb.SheetNames[0]], wb);
 }
 function expandSheetMerges(ws, aoa, range) {
   if (!ws || !Array.isArray(ws['!merges']) || !ws['!merges'].length || !Array.isArray(aoa) || !aoa.length) return aoa;
@@ -12700,42 +12700,83 @@ function expandSheetMerges(ws, aoa, range) {
   }
   return aoa;
 }
-function sheetToAoaPreserveCodes(X, ws) {
+function excelSerialToYmd(n, is1904 = false, X = null) {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 1 || n >= 200000) return '';
+  if (!is1904 && X && X.SSF && typeof X.SSF.parse_date_code === 'function') {
+    const dc = X.SSF.parse_date_code(n);
+    if (dc && dc.y >= 1900 && dc.m >= 1 && dc.m <= 12 && dc.d >= 1 && dc.d <= 31) {
+      return `${dc.y}-${String(dc.m).padStart(2, '0')}-${String(dc.d).padStart(2, '0')}`;
+    }
+  }
+  const epochOffset = is1904 ? 24107 : 25569;
+  const d = new Date(Math.round((n - epochOffset) * 86400000));
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+function sheetToAoaPreserveCodes(X, ws, wb = null) {
   const aoa = X.utils.sheet_to_json(ws, {header:1, raw:true, defval:''});
   if (!aoa.length || !ws || !ws['!ref']) return aoa;
   const range = X.utils.decode_range(ws['!ref']);
-  expandSheetMerges(ws, aoa, range);
-  const codeNorms = new Set(['sku', 'barcode', 'regNo', 'prodLicense', 'defaultBin', 'wh']
-    .flatMap(k => { const c = IMPORT_COLS.find(x => x[0] === k); return c ? [c[1], ...c[2]] : []; })
-    .map(s => String(s ?? '').replace(/[\s*＊()（）]/g, '').toLowerCase()));
-  const skuNorms = new Set(IMPORT_COLS[0][2].concat(IMPORT_COLS[0][1]).map(s => String(s ?? '').replace(/[\s*＊()（）]/g, '').toLowerCase()));
-  const hi = aoa.findIndex(r => Array.isArray(r) && r.some(c => skuNorms.has(String(c ?? '').replace(/[\s*＊()（）]/g, '').toLowerCase())));
-  if (hi < 0) return aoa;
-  const codeColIdxs = [];
-  aoa[hi].forEach((h, i) => {
-    const nh = String(h ?? '').replace(/[\s*＊()（）]/g, '').toLowerCase();
-    if (codeNorms.has(nh)) codeColIdxs.push(i);
-  });
-  if (!codeColIdxs.length) return aoa;
-  for (let r = hi + 1; r < aoa.length; r++) {
-    for (const c of codeColIdxs) {
-      const addr = X.utils.encode_cell({ r: range.s.r + r, c: range.s.c + c });
-      const cell = ws[addr];
-      if (!cell || cell.t !== 'n') continue;
-      const w = cell.w != null ? String(cell.w).trim() : '';
-      const hasLeadingZeroFmt = typeof cell.z === 'string' && /^0+$/.test(cell.z);
-      // E-02: 先检测数字精度丢失（>15 位有效数字 / 不安全整数 / 科学计数法），避免把被 Excel 舍入的纯数字展示静默放行
-      const digitsOnly = w.replace(/^-/, '');
-      const hasPrecisionLoss = !Number.isSafeInteger(cell.v) || Math.abs(cell.v) >= 1e15 || /[eE][+-]?\d+/.test(w) || (/^\d+$/.test(digitsOnly) && digitsOnly.replace(/^0+/, '').length > 15);
-      if (hasPrecisionLoss) {
-        aoa[r][c] = { __unsafeCode: true, raw: w || String(cell.v) };
-      } else if (hasLeadingZeroFmt && /^\d+$/.test(w)) {
-        aoa[r][c] = w;
-      } else if (w && /^\d+$/.test(w) && /^0\d+$/.test(w)) {
-        aoa[r][c] = w;
+  const is1904 = !!(wb && wb.Workbook && wb.Workbook.WBProps && wb.Workbook.WBProps.date1904);
+  const normH = s => String(s ?? '').replace(/[\s*＊()（）]/g, '').toLowerCase();
+  const docCols = typeof DOC_IMPORT_COLS !== 'undefined' && Array.isArray(DOC_IMPORT_COLS) ? DOC_IMPORT_COLS : [];
+  const allCols = [...IMPORT_COLS, ...docCols];
+  const codeKeys = new Set(['sku', 'barcode', 'regNo', 'prodLicense', 'defaultBin', 'wh', 'doc', 'planNo', 'batchNo', 'serials']);
+  const dateKeys = new Set(['date', 'prodDate', 'expDate']);
+  const codeNorms = new Set(allCols.filter(x => codeKeys.has(x[0])).flatMap(x => [x[1], ...x[2]]).map(normH));
+  const dateNorms = new Set(allCols.filter(x => dateKeys.has(x[0])).flatMap(x => [x[1], ...x[2]]).map(normH));
+  const skuNorms = new Set(allCols.filter(x => x[0] === 'sku').flatMap(x => [x[1], ...x[2]]).map(normH));
+  const docHdrNorms = new Set(allCols.filter(x => x[0] === 'doc').flatMap(x => [x[1], ...x[2]]).map(normH));
+  const hi = aoa.findIndex(r => Array.isArray(r) && r.some(c => skuNorms.has(normH(c)) || docHdrNorms.has(normH(c))));
+  // P1-I5: 先逐格保留编码前导零、检测精度丢失与转换 Excel 日期序号，再展开合并单元格，确保续行继承已格式化值
+  if (hi >= 0) {
+    const codeColIdxs = [], dateColIdxs = [];
+    aoa[hi].forEach((h, i) => {
+      const nh = normH(h);
+      if (codeNorms.has(nh)) codeColIdxs.push(i);
+      if (dateNorms.has(nh)) dateColIdxs.push(i);
+    });
+    for (let r = hi + 1; r < aoa.length; r++) {
+      if (!Array.isArray(aoa[r])) continue;
+      for (const c of codeColIdxs) {
+        const addr = X.utils.encode_cell({ r: range.s.r + r, c: range.s.c + c });
+        const cell = ws[addr];
+        if (!cell || cell.t !== 'n') continue;
+        const w = cell.w != null ? String(cell.w).trim() : '';
+        const hasLeadingZeroFmt = typeof cell.z === 'string' && /^0+$/.test(cell.z);
+        // E-02: 先检测数字精度丢失（>15 位有效数字 / 不安全整数 / 科学计数法），避免把被 Excel 舍入的纯数字展示静默放行
+        const digitsOnly = w.replace(/^-/, '');
+        const hasPrecisionLoss = !Number.isSafeInteger(cell.v) || Math.abs(cell.v) >= 1e15 || /[eE][+-]?\d+/.test(w) || (/^\d+$/.test(digitsOnly) && digitsOnly.replace(/^0+/, '').length > 15);
+        if (hasPrecisionLoss) {
+          aoa[r][c] = { __unsafeCode: true, raw: w || String(cell.v) };
+        } else if (hasLeadingZeroFmt) {
+          const fmtBySsf = X && X.SSF && typeof X.SSF.format === 'function' ? String(X.SSF.format(cell.z, cell.v)).trim() : '';
+          if (w && /^\d+$/.test(w)) aoa[r][c] = w;
+          else if (fmtBySsf && /^\d+$/.test(fmtBySsf)) aoa[r][c] = fmtBySsf;
+          else aoa[r][c] = String(Math.trunc(cell.v)).padStart(cell.z.length, '0');
+        } else if (w && /^\d+$/.test(w) && /^0\d+$/.test(w)) {
+          aoa[r][c] = w;
+        }
+      }
+      for (const c of dateColIdxs) {
+        const addr = X.utils.encode_cell({ r: range.s.r + r, c: range.s.c + c });
+        const cell = ws[addr];
+        if (!cell) continue;
+        if (cell.t === 'd' && cell.v instanceof Date) {
+          aoa[r][c] = fmtDate(cell.v);
+        } else if (cell.t === 'n' && Number.isFinite(cell.v)) {
+          const fmtStr = typeof cell.z === 'string' ? cell.z : '';
+          const isDateFmt = (X && X.SSF && typeof X.SSF.is_date === 'function' && fmtStr && X.SSF.is_date(fmtStr))
+            || /[yYdDmM]{2,}/.test(fmtStr);
+          if (isDateFmt || (cell.v >= 20000 && cell.v < 100000)) {
+            const ymd = excelSerialToYmd(cell.v, is1904, X);
+            if (ymd) aoa[r][c] = ymd;
+          }
+        }
       }
     }
   }
+  expandSheetMerges(ws, aoa, range);
   return aoa;
 }
 function sheetToRows(aoa) {
@@ -13199,7 +13240,16 @@ function docSheetToRows(aoa, opts = {}) {
   aoa[hi].forEach((h, i) => { const col = DOC_IMPORT_COLS.find(([, l, al]) => [l, ...al].map(norm).includes(norm(h))); if (col && !(col[0] in map)) map[col[0]] = i; });
   const fallbackDir = opts.defaultDir || titleDir || '';
   const fallbackDate = opts.defaultDate || '';
-  const rows = aoa.slice(hi + 1).map((r, j) => { const o = {}; for (const [k, i] of Object.entries(map)) { const v = r[i]; o[k] = v instanceof Date ? fmtDate(v) : (typeof v === 'string' ? v.trim() : v); } return { ...o, _row: hi + 2 + j, _titleDir: titleDir }; })
+  const rows = aoa.slice(hi + 1).map((r, j) => {
+    const o = {};
+    for (const [k, i] of Object.entries(map)) {
+      const v = r[i];
+      if (v instanceof Date) o[k] = fmtDate(v);
+      else if (['date', 'prodDate', 'expDate'].includes(k) && typeof v === 'number' && v >= 20000 && v < 100000) o[k] = excelSerialToYmd(v, !!opts.is1904);
+      else o[k] = typeof v === 'string' ? v.trim() : v;
+    }
+    return { ...o, _row: hi + 2 + j, _titleDir: titleDir };
+  })
     .filter(o => Object.entries(o).some(([k, v]) => !k.startsWith('_') && v !== '' && v != null));
   const blank = v => v === undefined || v === null || String(v).trim() === '';
   let prev = null;
@@ -23689,6 +23739,7 @@ async function renderInventoryOverviewReport({ locked = false, prefKey = '' } = 
   const mRows = data.byMonth || [], mTot = data.byMonthTotal;
   const topCats = data.byTopCategory || [];
   const negTopCats = data.negativeByTopCategory || [];
+  const zeroResTopCats = data.zeroQtyResidualByTopCategory || [];
   const catRec = data.categoryValueReconciliation || null;
   const consumeTop = data.rankings?.consumptionTop10 || [];
   const cMax = consumeTop[0] ? (mo ? consumeTop[0].amount : consumeTop[0].docCount) || 1 : 1;
@@ -23718,7 +23769,7 @@ async function renderInventoryOverviewReport({ locked = false, prefKey = '' } = 
     </div>`
     + `<div class="grid g2 mb">
       <div class="card"><div class="card-head"><h3>物资收发存趋势</h3></div><div class="card-body"><div class="chart-box" style="height:280px"><canvas id="r2"></canvas></div></div></div>
-      <div class="card"><div class="card-head"><h3>一级大类库存占比（${mo ? '按正库存期末货值' : '按正库存项数'}）</h3>${mo && catRec && negTopCats.length ? `<span class="sub-t">正库存 ${globalCnyMoney(catRec.positiveEndValue || 0)} + 负库存 ${globalCnyMoney(catRec.negativeEndValue || 0)} = ${globalCnyMoney(catRec.netEndValue || 0)}</span>` : ''}</div><div class="card-body">${topCats.length ? '<div class="chart-box" style="height:280px"><canvas id="r3"></canvas></div>' : '<div class="empty">暂无正库存分类数据</div>'}${negTopCats.length ? `<div class="tip-line" style="margin-top:8px;font-size:12px"><b>负库存单列：</b>${negTopCats.map(c => `${esc(c.topCat)}（${c.itemCount}项 / ${esc(c.endQtyText)}${mo ? ' / ' + globalCnyMoney(c.endA || 0) : ''}）`).join('；')}</div>` : ''}</div></div>
+      <div class="card"><div class="card-head"><h3>一级大类库存占比（${mo ? '按正库存期末货值' : '按正库存项数'}）</h3>${mo && catRec && (negTopCats.length || zeroResTopCats.length) ? `<span class="sub-t">正库存 ${globalCnyMoney(catRec.positiveEndValue || 0)} + 负库存 ${globalCnyMoney(catRec.negativeEndValue || 0)}${zeroResTopCats.length ? ` + 零数量残差 ${globalCnyMoney(catRec.zeroQtyResidualValue || 0)}` : ''} = ${globalCnyMoney(catRec.netEndValue || 0)}</span>` : ''}</div><div class="card-body">${topCats.length ? '<div class="chart-box" style="height:280px"><canvas id="r3"></canvas></div>' : '<div class="empty">暂无正库存分类数据</div>'}${negTopCats.length ? `<div class="tip-line" style="margin-top:8px;font-size:12px"><b>负库存单列：</b>${negTopCats.map(c => `${esc(c.topCat)}（${c.itemCount}项 / ${esc(c.endQtyText)}${mo ? ' / ' + globalCnyMoney(c.endA || 0) : ''}）`).join('；')}</div>` : ''}${mo && zeroResTopCats.length ? `<div class="tip-line" style="margin-top:6px;font-size:12px"><b>零数量非零货值残差：</b>${zeroResTopCats.map(c => `${esc(c.topCat)}（${c.itemCount}项 / ${globalCnyMoney(c.endA || 0)}）`).join('；')}</div>` : ''}</div></div>
     </div>`
     + `<div class="grid g2 mb">
       <div class="card"><div class="card-head"><h3>物资领用消耗 TOP 10</h3><span class="more" id="iovDrillCons" style="cursor:pointer">明细 ›</span></div><div class="card-body">
