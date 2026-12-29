@@ -15205,6 +15205,7 @@ function buildCategoryImportMatcher(configuredCats = [], productCats = [], opts 
     }
   }
   const exactLowerMap = new Map();
+  const exactNormListMap = new Map();
   const leafExactMap = new Map();
   const codeMap = new Map();
   const nameMap = new Map();
@@ -15223,13 +15224,14 @@ function buildCategoryImportMatcher(configuredCats = [], productCats = [], opts 
     const normName = normCatToken(name);
     metaByPath.set(p, { path: p, leaf, code, name, normName, depth: parts.length });
     const pk = parts.map(normCatToken).join('/');
+    push(exactNormListMap, pk, p);
     if (!exactLowerMap.has(pk)) exactLowerMap.set(pk, p);
     if (preferDeeper && parts.length < 2) continue;
     push(leafExactMap, normCatToken(leaf), p);
     if (code) push(codeMap, code, p);
     if (normName) push(nameMap, normName, p);
   }
-  return { exactSet, configuredSet, exactLowerMap, leafExactMap, codeMap, nameMap, metaByPath, sortedPaths };
+  return { exactSet, configuredSet, exactLowerMap, exactNormListMap, leafExactMap, codeMap, nameMap, metaByPath, sortedPaths };
 }
 function matchImportCategory(rawCat, matcher, opts = {}) {
   const { isUpdate = false, existingCategory = '', strictUnmatched = false, forRematch = false } = opts;
@@ -15246,10 +15248,16 @@ function matchImportCategory(rawCat, matcher, opts = {}) {
   if (rawTrim.includes('/')) {
     let normPath = '';
     try { normPath = categoryName(rawTrim, true); } catch (e) { return { raw: rawTrim, error: e.message }; }
+    if (matcher.exactSet.has(normPath)) {
+      return { raw: rawTrim, status: 'exact', statusLabel: '完整路径', matchedPath: normPath, candidates: [], reason: '', auto: true, blocking: false };
+    }
     const normKey = normPath.split('/').map(normCatToken).join('/');
-    const hit = matcher.exactLowerMap.get(normKey);
-    if (hit) {
-      return { raw: rawTrim, status: 'exact', statusLabel: '完整路径', matchedPath: hit, candidates: [], reason: '', auto: true, blocking: false };
+    const normHits = (matcher.exactNormListMap?.get(normKey) || []);
+    if (normHits.length === 1) {
+      return { raw: rawTrim, status: 'matched_leaf', statusLabel: '自动匹配(规范化)', matchedPath: normHits[0], candidates: normHits, reason: '', auto: true, blocking: false };
+    }
+    if (normHits.length > 1) {
+      return { raw: rawTrim, status: 'ambiguous', statusLabel: '多候选待选', matchedPath: '', candidates: normHits, reason: `规范化后存在 ${normHits.length} 个候选分类，请人工选择`, auto: false, blocking: true };
     }
     if (strictUnmatched) {
       return { raw: rawTrim, status: 'unmatched', statusLabel: '未匹配待处理', matchedPath: '', candidates: [], reason: `分类路径「${normPath}」在现有分类树中不存在，请选择已有分类或明确新建`, auto: false, blocking: true };
@@ -15257,17 +15265,32 @@ function matchImportCategory(rawCat, matcher, opts = {}) {
     return { raw: rawTrim, status: 'unmatched', statusLabel: '未匹配(将按原路径写入)', matchedPath: normPath, candidates: [], reason: '', auto: false, blocking: false };
   }
   // Priority 1: explicit registered single-level path takes strict priority over legacy separator replacement
-  const selfExact = matcher.exactLowerMap.get(normCatToken(rawTrim));
-  if (selfExact && !forRematch) {
-    return { raw: rawTrim, status: 'exact', statusLabel: '完整路径', matchedPath: selfExact, candidates: [], reason: '', auto: true, blocking: false };
+  if (!forRematch) {
+    if (matcher.exactSet.has(rawTrim)) {
+      return { raw: rawTrim, status: 'exact', statusLabel: '完整路径', matchedPath: rawTrim, candidates: [], reason: '', auto: true, blocking: false };
+    }
+    const singleNormHits = (matcher.exactNormListMap?.get(normCatToken(rawTrim)) || []);
+    if (singleNormHits.length === 1) {
+      return { raw: rawTrim, status: 'matched_leaf', statusLabel: '自动匹配(规范化)', matchedPath: singleNormHits[0], candidates: singleNormHits, reason: '', auto: true, blocking: false };
+    }
+    if (singleNormHits.length > 1) {
+      return { raw: rawTrim, status: 'ambiguous', statusLabel: '多候选待选', matchedPath: '', candidates: singleNormHits, reason: `规范化后存在 ${singleNormHits.length} 个候选分类，请人工选择`, auto: false, blocking: true };
+    }
   }
   if (/[／\\>＞]/.test(rawTrim)) {
     const legacyNorm = rawTrim.split(/[／\\>＞]/).map(x => x.trim()).filter(Boolean);
     if (legacyNorm.length >= 2 && legacyNorm.length <= 3) {
+      const legacyExactPath = legacyNorm.join('/');
+      if (matcher.exactSet.has(legacyExactPath)) {
+        return { raw: rawTrim, status: 'matched_leaf', statusLabel: '自动匹配(旧分隔符)', matchedPath: legacyExactPath, candidates: [legacyExactPath], reason: '', auto: true, blocking: false };
+      }
       const legacyKey = legacyNorm.map(normCatToken).join('/');
-      const legacyHit = matcher.exactLowerMap.get(legacyKey);
-      if (legacyHit) {
-        return { raw: rawTrim, status: 'exact', statusLabel: '完整路径', matchedPath: legacyHit, candidates: [], reason: '', auto: true, blocking: false };
+      const legacyHits = (matcher.exactNormListMap?.get(legacyKey) || []);
+      if (legacyHits.length === 1) {
+        return { raw: rawTrim, status: 'matched_leaf', statusLabel: '自动匹配(旧分隔符)', matchedPath: legacyHits[0], candidates: legacyHits, reason: '', auto: true, blocking: false };
+      }
+      if (legacyHits.length > 1) {
+        return { raw: rawTrim, status: 'ambiguous', statusLabel: '多候选待选', matchedPath: '', candidates: legacyHits, reason: `旧分隔符转换后存在 ${legacyHits.length} 个候选分类，请人工选择`, auto: false, blocking: true };
       }
     }
   }
@@ -16354,6 +16377,7 @@ route('GET', '/api/reports/material-summary-export-data', ctx => {
   const grandTotal = {
     itemCount: filtered.length,
     groupCount: groups.length,
+    mixedUnits: new Set(filtered.map(r => String(r.unit || '件').trim() || '件')).size > 1,
     beginQ: formatUnitSplit(filtered, 'beginQ'),
     inQ: formatUnitSplit(filtered, 'inQ'),
     outQ: formatUnitSplit(filtered, 'outQ'),

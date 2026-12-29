@@ -18594,5 +18594,12 @@
   "同时核对": "Revisar ambos",
   "并保持一致": "y mantenerlos consistentes",
   "绑定目标仓库": "vincular almacén destino",
-  "当前账号没有可用的已授权写入仓库": "Esta cuenta no tiene almacenes autorizados de escritura"
+  "当前账号没有可用的已授权写入仓库": "Esta cuenta no tiene almacenes autorizados de escritura",
+  "金额加权": "Ponderado por importe",
+  "行均权": "Peso igual por línea",
+  "残余": "Residual",
+  "规范化": "Normalizado",
+  "规范化后存在": "Existen varios candidatos tras normalizar:",
+  "旧分隔符": "Separador heredado",
+  "旧分隔符转换后存在": "Existen varios candidatos tras convertir separador:"
 }

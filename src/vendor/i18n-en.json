@@ -18594,5 +18594,12 @@
   "同时核对": "Review both",
   "并保持一致": "and keep them consistent",
   "绑定目标仓库": "bind target warehouse",
-  "当前账号没有可用的已授权写入仓库": "This account has no authorized writable warehouses"
+  "当前账号没有可用的已授权写入仓库": "This account has no authorized writable warehouses",
+  "金额加权": "Amount-weighted",
+  "行均权": "Line-equal weighted",
+  "残余": "Residual",
+  "规范化": "Normalized",
+  "规范化后存在": "Multiple candidates after normalization:",
+  "旧分隔符": "Legacy separator",
+  "旧分隔符转换后存在": "Multiple candidates after legacy separator conversion:"
 }
