@@ -12189,7 +12189,7 @@ function expandSheetMerges(ws, aoa, range) {
       if (!Array.isArray(aoa[r])) continue;
       for (let c = sc; c <= ec; c++) {
         if (r === sr && c === sc) continue;
-        if (isEmpty(aoa[r][c])) aoa[r][c] = topVal;
+        if (isEmpty(aoa[r][c])) aoa[r][c] = (topVal && typeof topVal === 'object' && topVal.__unsafeCode) ? { ...topVal } : topVal;
       }
     }
   }
@@ -12580,13 +12580,14 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       const sku = String(r.sku ?? '').trim(), ex = bySku.get(sku), msg = [];
       const unsafeCols = Array.isArray(r._unsafeCodeCols) ? r._unsafeCodeCols : [];
       if (!sku) msg.push('编码为空'); else if (seen.has(sku)) msg.push('编码重复'); seen.add(sku);
-      if (unsafeCols.includes('sku')) msg.push('编码数字超过15位已发生精度丢失，请在Excel设为文本格式后重新导出');
-      if (typeof r.sku === 'number' && (!Number.isSafeInteger(r.sku) || Math.abs(r.sku) >= 1e15)) msg.push('编码数字超过安全整数精度，请在Excel设为文本格式');
-      if (/^\d+(?:\.\d+)?[eE][+-]?\d+$/.test(sku)) msg.push('编码为科学计数法，请在Excel设为文本格式');
-      if (unsafeCols.includes('barcode')) msg.push('条码数字超过15位已发生精度丢失，请在Excel设为文本格式后重新导出');
-      if (typeof r.barcode === 'number' && (!Number.isSafeInteger(r.barcode) || Math.abs(r.barcode) >= 1e15)) msg.push('条码数字超过安全整数精度，请在Excel设为文本格式');
-      const bcStr = String(r.barcode ?? '').trim();
-      if (/^\d+(?:\.\d+)?[eE][+-]?\d+$/.test(bcStr)) msg.push('条码为科学计数法，请在Excel设为文本格式');
+      const isUnsafeNum = v => typeof v === 'number' && (!Number.isSafeInteger(v) || Math.abs(v) >= 1e15);
+      const isSciStr = v => typeof v === 'string' && /^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$/.test(v.trim());
+      [['sku', '编码'], ['barcode', '条码'], ['regNo', '注册证号'], ['prodLicense', '许可证号'], ['defaultBin', '默认货位'], ['wh', '仓库编码']].forEach(([ck, cl]) => {
+        const cv = r[ck];
+        if (unsafeCols.includes(ck)) msg.push(`${cl}数字超过15位已发生精度丢失，请在Excel设为文本格式后重新导出`);
+        else if (isUnsafeNum(cv)) msg.push(`${cl}数字超过安全整数精度，请在Excel设为文本格式`);
+        else if (isSciStr(String(cv ?? '').trim())) msg.push(`${cl}为科学计数法，请在Excel设为文本格式`);
+      });
       if (!ex && !String(r.name ?? '').trim()) msg.push('新商品缺少名称');
       [['supplierPrice', '供应商单价'], ['cost', '成本价'], ['price', '销售价'], ['weight', '重量'], ['volume', '体积']].forEach(([k, l]) => { if (!isNum(r[k])) msg.push(l + '不正确'); });
       [['stock', '期初库存'], ['safety', '安全库存']].forEach(([k, l]) => {
@@ -12722,25 +12723,38 @@ function docSheetToRows(aoa, opts = {}) {
   aoa[hi].forEach((h, i) => { const col = DOC_IMPORT_COLS.find(([, l, al]) => [l, ...al].map(norm).includes(norm(h))); if (col && !(col[0] in map)) map[col[0]] = i; });
   const fallbackDir = opts.defaultDir || '';
   const fallbackDate = opts.defaultDate || '';
+  const docCodeKeys = new Set(['doc', 'sku', 'barcode', 'wh', 'planNo', 'batchNo', 'serials']);
+  const isUnsafeNumVal = v => typeof v === 'number' && (!Number.isSafeInteger(v) || Math.abs(v) >= 1e15);
+  const isSciCodeStr = v => typeof v === 'string' && /^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$/.test(v.trim());
   const rows = aoa.slice(hi + 1).map((r, j) => {
-    const o = {};
+    const o = {}, unsafeCols = [];
     for (const [k, i] of Object.entries(map)) {
       const v = r[i];
-      if (v instanceof Date) o[k] = fmtDate(v);
+      if (v && typeof v === 'object' && v.__unsafeCode) {
+        o[k] = String(v.raw ?? '').trim();
+        unsafeCols.push(k);
+      } else if (v instanceof Date) o[k] = fmtDate(v);
       else if (['date', 'prodDate', 'expDate'].includes(k) && typeof v === 'number' && v >= 20000 && v < 100000) o[k] = excelSerialToYmd(v, !!opts.is1904);
-      else o[k] = typeof v === 'string' ? v.trim() : v;
+      else {
+        if (docCodeKeys.has(k) && (isUnsafeNumVal(v) || isSciCodeStr(v))) unsafeCols.push(k);
+        o[k] = typeof v === 'string' ? v.trim() : v;
+      }
     }
+    if (unsafeCols.length) o._unsafeCodeCols = unsafeCols;
     return { ...o, _row: hi + 2 + j };
   })
-    .filter(o => Object.values(o).some(v => v !== '' && v != null && v !== o._row));
+    .filter(o => Object.entries(o).some(([k, v]) => !k.startsWith('_') && v !== '' && v != null));
   const blank = v => v === undefined || v === null || String(v).trim() === '';
   let prev = null;
   const headsByDoc = new Map();
   rows.forEach((r, idx) => {
     const inh = {};
+    const docUnsafe = Array.isArray(r._unsafeCodeCols) && r._unsafeCodeCols.includes('doc');
+    const prevDocUnsafe = !!(prev && Array.isArray(prev._unsafeCodeCols) && prev._unsafeCodeCols.includes('doc'));
     const rawDoc = String(r.doc ?? '').trim();
-    const prevDocHead = rawDoc && headsByDoc.has(rawDoc) ? headsByDoc.get(rawDoc) : null;
-    const sameDoc = idx > 0 && prev && (blank(rawDoc) || (!blank(prev.doc) && rawDoc === String(prev.doc).trim()));
+    const prevDocHead = !docUnsafe && rawDoc && headsByDoc.has(rawDoc) ? headsByDoc.get(rawDoc) : null;
+    // P1-I5: 超长数字单号（精度不可信）禁止隐式归并到同单号，也不写入 headsByDoc
+    const sameDoc = !docUnsafe && !prevDocUnsafe && idx > 0 && prev && (blank(rawDoc) || (!blank(prev.doc) && rawDoc === String(prev.doc).trim()));
     const inheritSrc = sameDoc ? prev : prevDocHead;
     if (inheritSrc) {
       if (blank(r.doc) && !blank(inheritSrc.doc)) { r.doc = inheritSrc.doc; inh.doc = true; }
@@ -12763,7 +12777,7 @@ function docSheetToRows(aoa, opts = {}) {
     }
     r._inherited = inh;
     const finalDoc = String(r.doc ?? '').trim();
-    if (finalDoc && !headsByDoc.has(finalDoc)) {
+    if (!docUnsafe && finalDoc && !headsByDoc.has(finalDoc)) {
       headsByDoc.set(finalDoc, {
         doc: finalDoc,
         date: inh.date ? '' : r.date,

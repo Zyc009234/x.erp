@@ -2457,9 +2457,13 @@ function saveOrder(ctx, kind, id, noTx = false) {
                 const exHasIso = isFullIso(existing.createdAtIso);
                 const exDay = dayPart(exRawStamp);
                 const definitePriorRets = [];
-                const uncertainVoidRets = [];
+                const uncertainRets = [];
                 for (const po of priorOrders) {
-                  if (po.status !== '已作废') { definitePriorRets.push(po); continue; }
+                  if (po.status !== '已作废') {
+                    // 非作废历史退货按 SQLite rowid（或 createdAtIso）保持真实创建顺序，兼容 32a07fc 补录业务日期升级
+                    definitePriorRets.push(po);
+                    continue;
+                  }
                   const touchesLine = (po.items || []).some(matchesSl);
                   if (!touchesLine) continue;
                   if (isFullIso(po.voidedAt) && exHasIso) {
@@ -2469,8 +2473,9 @@ function saveOrder(ctx, kind, id, noTx = false) {
                   const vDay = dayPart(po.voidedAt);
                   if (vDay && exDay && vDay < exDay) continue;
                   if (vDay && exDay && vDay > exDay) { definitePriorRets.push(po); continue; }
+                  // 同日或缺少可靠作废/创建精度，无法证明先后顺序，纳入保守子集枚举
                   orderingUncertain = true;
-                  uncertainVoidRets.push(po);
+                  uncertainRets.push(po);
                 }
                 const calcExpectedForPrior = usedBefore => {
                   const slLanded = sl.tax.landedCents || 0;
@@ -2505,14 +2510,27 @@ function saveOrder(ctx, kind, id, noTx = false) {
                 const selfPrior = exItems.slice(0, k).filter(matchesSl).reduce((s, x) => s + (+x.qty || 0), 0);
                 const basePriorUsed = definitePriorRets.flatMap(o => o.items || []).filter(matchesSl).reduce((s, x) => s + (+x.qty || 0), 0) + selfPrior;
                 if (orderingUncertain) {
-                  const uncQty = uncertainVoidRets.flatMap(o => o.items || []).filter(matchesSl).reduce((s, x) => s + (+x.qty || 0), 0);
-                  const calcExcl = calcExpectedForPrior(basePriorUsed);
-                  const calcIncl = calcExpectedForPrior(basePriorUsed + uncQty);
-                  const sameCalc = calcExcl.bareGoodsCents === calcIncl.bareGoodsCents
-                    && calcExcl.supRefundCents === calcIncl.supRefundCents
-                    && calcExcl.carrierPartCents === calcIncl.carrierPartCents;
-                  if (!sameCalc) return false;
-                  const matchedModes = ['none', 'supplier_leg', 'all'].filter(m => matchWithCalc(calcExcl, m));
+                  // I9: 保守位掩码枚举所有不确定记录子集；若记录过多（>10）或任一子集导致分币/模式变化或歧义，一律 fail-closed（409）
+                  const uncQtys = uncertainRets.map(o => (o.items || []).filter(matchesSl).reduce((s, x) => s + (+x.qty || 0), 0)).filter(q => q > 0);
+                  if (uncQtys.length > 10) return false;
+                  const refCalc = calcExpectedForPrior(basePriorUsed);
+                  const seenUsed = new Set([0]);
+                  for (let mask = 1; mask < (1 << uncQtys.length); mask++) {
+                    let extra = 0;
+                    for (let bi = 0; bi < uncQtys.length; bi++) {
+                      if (mask & (1 << bi)) extra += uncQtys[bi];
+                    }
+                    const rk = Math.round(extra * 10000);
+                    if (seenUsed.has(rk)) continue;
+                    seenUsed.add(rk);
+                    const c = calcExpectedForPrior(basePriorUsed + extra);
+                    if (c.bareGoodsCents !== refCalc.bareGoodsCents
+                      || c.supRefundCents !== refCalc.supRefundCents
+                      || c.carrierPartCents !== refCalc.carrierPartCents) {
+                      return false;
+                    }
+                  }
+                  const matchedModes = ['none', 'supplier_leg', 'all'].filter(m => matchWithCalc(refCalc, m));
                   if (matchedModes.length !== 1 || matchedModes[0] !== reqRefundMode) return false;
                 } else {
                   const calc = calcExpectedForPrior(basePriorUsed);
@@ -2928,6 +2946,23 @@ function saveOrder(ctx, kind, id, noTx = false) {
       if ((o[C.paidKey] || 0) > orderTotal({ items, discount, shippingFee }) + 0.001) fail(`已${C.payWord} ${o[C.paidKey]} 元，修改后的合计不能少于这个数`);
       let note = '';
       if (posted) note = redoPosted(ctx, kind, o, items);
+      if (kind === 'purchaseReturn' && !posted) {
+        const editRefundMode = ['none', 'supplier_leg', 'all'].includes(b.freightRefundMode)
+          ? b.freightRefundMode
+          : (b.refundCarrierFreight ? 'all' : (b.refundFreight === true ? 'supplier_leg' : (o.freightRefundMode || 'none')));
+        data.freightRefundMode = editRefundMode;
+        if (Array.isArray(data.items)) {
+          data.items = data.items.map(it => ({
+            ...it,
+            freightAllocSnapshot: {
+              mode: editRefundMode,
+              grossCents: it.tax?.grossCents ?? Math.round((+it.price || 0) * (+it.qty || 0) * 100),
+              unref: round2(+it.carrierFreightUnrefunded || 0),
+              recov: round2(+it.carrierFreightRecoverable || 0),
+            },
+          }));
+        }
+      }
       Object.assign(o, data);
       if (kind === 'purchase' && !poPricingChanged && prevPoForTax && poHasAllocatedFreight) {
         o.landedCost = prevPoForTax.landedCost;
@@ -5109,10 +5144,15 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
     const blank = v => v === undefined || v === null || String(v).trim() === '';
     const raw = { ...raw0 };
     const errs = [];
+    const unsafeCols = Array.isArray(raw0._unsafeCodeCols) ? raw0._unsafeCodeCols : [];
+    const isUnsafeNumVal = v => typeof v === 'number' && (!Number.isSafeInteger(v) || Math.abs(v) >= 1e15);
+    const isSciCodeStr = v => typeof v === 'string' && /^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(v.trim());
+    const docUnsafe = unsafeCols.includes('doc') || isUnsafeNumVal(raw0.doc) || isSciCodeStr(String(raw0.doc ?? '')) || (raw0.doc && typeof raw0.doc === 'object');
+    const prevDocUnsafe = !!(prev && prev._docUnsafe);
     if (prev) {
-      const rawDocTrim = str(raw.doc, 40);
-      const prevHead = rawDocTrim && docHeads.has(rawDocTrim) ? docHeads.get(rawDocTrim).rawHead : null;
-      const sameDoc = blank(raw.doc) || rawDocTrim === prev.doc;
+      const rawDocTrim = docUnsafe ? '' : str(raw.doc, 40);
+      const prevHead = !docUnsafe && rawDocTrim && docHeads.has(rawDocTrim) ? docHeads.get(rawDocTrim).rawHead : null;
+      const sameDoc = !docUnsafe && !prevDocUnsafe && (blank(raw.doc) || rawDocTrim === prev.doc);
       const inheritSrc = sameDoc ? prev : prevHead;
       if (inheritSrc) {
         if (blank(raw.doc)) raw.doc = inheritSrc.doc;
@@ -5133,7 +5173,28 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
       if (blank(raw.dir)) missing.push('方向');
       if (missing.length) errs.push(`缺少必填项（${missing.join('、')}）`);
     }
-    const key = str(raw.doc, 40) || `第${line}行`;
+    const checkDocUnsafeField = (field, label) => {
+      const v0 = raw0[field];
+      const v = raw[field];
+      const hitObj = v0 && typeof v0 === 'object';
+      const hitFlag = unsafeCols.includes(field);
+      const hitNum = isUnsafeNumVal(v0) || isUnsafeNumVal(v);
+      const hitSci = isSciCodeStr(String(v0 ?? '')) || isSciCodeStr(String(v ?? ''));
+      if (hitFlag || hitObj || hitNum || hitSci) {
+        const shown = (v0 && typeof v0 === 'object') ? String(v0.raw ?? '') : String(v0 ?? v ?? '');
+        errs.push(`${label}「${shown}」为超长数字或科学计数法（精度不可信），请在 Excel 中将该列设为文本格式后重新导入`);
+        return true;
+      }
+      return false;
+    };
+    checkDocUnsafeField('doc', '单据编号');
+    checkDocUnsafeField('sku', '商品编码');
+    checkDocUnsafeField('barcode', '条码');
+    checkDocUnsafeField('wh', '仓库编码');
+    checkDocUnsafeField('planNo', '采购计划号');
+    checkDocUnsafeField('batchNo', '批号');
+    checkDocUnsafeField('serials', '序列号');
+    const key = docUnsafe ? `__unsafe_doc_row_${line}` : (str(raw.doc, 40) || `第${line}行`);
     const dir = dirOf(raw.dir);
     if (!dir) errs.push(`方向「${raw.dir || ''}」不正确，请填入库、出库、销售或采购`);
     const rawDateVal = raw.date;
@@ -5230,7 +5291,7 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
     if ((dir === 'sales' || dir === 'purchase') && !party) errs.push(`${dir === 'sales' ? '客户' : '供应商'}「${partyText || '空'}」不存在`);
     const headPartyId = party ? party.id : '';
     const headSnap = { dir, type, date, wh, partyId: headPartyId, useDept: useDeptText, rawHead: { doc: key, date: blank(raw.date) ? '' : date, dir: raw.dir, party: str(raw.party, 100), type: rawType, wh: whText, useDept: useDeptText, planNo: planNoText } };
-    if (docHeads.has(key)) {
+    if (!docUnsafe && docHeads.has(key)) {
       const firstHead = docHeads.get(key);
       for (const [hk, hv] of Object.entries(headSnap)) {
         if (hk === 'rawHead') continue;
@@ -5240,9 +5301,10 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
           break;
         }
       }
-    } else {
+    } else if (!docUnsafe) {
       docHeads.set(key, headSnap);
     }
+    prev = { doc: key, _docUnsafe: docUnsafe, date, dir: raw.dir, party: str(raw.party, 100), type: rawType, wh: whText, useDept: useDeptText, planNo: planNoText };
 
     const resolvedWhDisplay = whRes.error
       ? (whText || modalWhText || '无权限仓库')
@@ -7347,6 +7409,13 @@ function importProducts(ctx, opts = {}) {
         const bcStr = str(raw.barcode, 64);
         if (/^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(bcStr)) { err(`条码「${bcStr}」为科学计数法，可能丢失原始精度，请在 Excel 将该列设为文本格式后重新填写`); return finishPreview(); }
         fields.barcode = bcStr;
+      }
+      for (const [ck, cl] of [['regNo', '注册证号'], ['prodLicense', '许可证号'], ['defaultBin', '默认货位'], ['wh', '仓库编码']]) {
+        const cv = raw[ck];
+        if (unsafeCols.includes(ck) || (typeof cv === 'number' && (!Number.isSafeInteger(cv) || Math.abs(cv) >= 1e15)) || /^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(String(cv ?? '').trim())) {
+          err(`${cl}「${str(cv, 64)}」为超长数字或科学计数法（精度不可信），请在 Excel 中将该列设为文本格式后重新导入`);
+          return finishPreview();
+        }
       }
       if (raw.units !== undefined && raw.units !== null && String(raw.units).trim() !== '') {
         try { fields.units = cleanUnits(parseUnitsText(raw.units), fields.unit || (old && old.unit) || '个'); } catch (e) { err(e.message); return finishPreview(); }
@@ -14150,26 +14219,47 @@ function getLedgerId() {
   if (getMeta('serverInstanceId', '') !== lid) setMeta('serverInstanceId', lid);
   return lid;
 }
+let DEPLOYMENT_IDENTITY_UNCERTAIN = false;
+let DEPLOYMENT_IDENTITY_UNCERTAIN_REASON = '';
 function getDeploymentId() {
+  DEPLOYMENT_IDENTITY_UNCERTAIN = false;
+  DEPLOYMENT_IDENTITY_UNCERTAIN_REASON = '';
   // P1-I6: 仅当确认作为多账套网关子进程启动时，才信任进程环境变量注入的部署身份
   if (process.env.XERP_PORTAL_CHILD === '1') {
     const envDep = String(process.env.XERP_DEPLOYMENT_ID || '').trim();
+    if (process.env.XERP_DEPLOYMENT_UNCERTAIN === '1') {
+      DEPLOYMENT_IDENTITY_UNCERTAIN = true;
+      DEPLOYMENT_IDENTITY_UNCERTAIN_REASON = '多账套网关当前部署身份处于待确认状态';
+    }
     if (/^[A-Za-z0-9_-]{8,64}$/.test(envDep)) return envDep;
   }
   const hostFp = currentDeploymentHostFp();
   let meta = null;
+  let metaCorrupt = false;
   try {
     if (fs.existsSync(DEPLOYMENT_META_FILE)) meta = JSON.parse(fs.readFileSync(DEPLOYMENT_META_FILE, 'utf8'));
-  } catch {}
+  } catch {
+    metaCorrupt = true;
+  }
   let fromFile = '';
   try {
     if (fs.existsSync(DEPLOYMENT_ID_FILE)) {
       const raw = fs.readFileSync(DEPLOYMENT_ID_FILE, 'utf8').trim();
       if (/^[A-Za-z0-9_-]{8,64}$/.test(raw)) fromFile = raw;
+      else if (raw) { DEPLOYMENT_IDENTITY_UNCERTAIN = true; DEPLOYMENT_IDENTITY_UNCERTAIN_REASON = '部署身份文件内容格式非法'; }
     }
   } catch {}
+  if (metaCorrupt) {
+    DEPLOYMENT_IDENTITY_UNCERTAIN = true;
+    DEPLOYMENT_IDENTITY_UNCERTAIN_REASON = '部署元数据文件损坏';
+  } else if (meta && fromFile && meta.deploymentId && meta.deploymentId !== fromFile) {
+    DEPLOYMENT_IDENTITY_UNCERTAIN = true;
+    DEPLOYMENT_IDENTITY_UNCERTAIN_REASON = '部署身份文件与元数据不一致';
+  }
   if (fromFile && meta && meta.hostFp && meta.hostFp !== hostFp) {
     if (process.env.XERP_CONFIRM_DEPLOYMENT_MIGRATION === '1') {
+      DEPLOYMENT_IDENTITY_UNCERTAIN = false;
+      DEPLOYMENT_IDENTITY_UNCERTAIN_REASON = '';
       writeDeploymentMeta(fromFile);
       return fromFile;
     }
@@ -14177,10 +14267,12 @@ function getDeploymentId() {
     const reid = 'dep_' + crypto.randomBytes(12).toString('hex');
     try { fs.writeFileSync(DEPLOYMENT_ID_FILE, reid + '\n', { encoding: 'utf8', mode: 0o600 }); } catch {}
     writeDeploymentMeta(reid);
+    DEPLOYMENT_IDENTITY_UNCERTAIN = false;
+    DEPLOYMENT_IDENTITY_UNCERTAIN_REASON = '';
     return reid;
   }
   if (fromFile) {
-    if (!meta || meta.deploymentId !== fromFile || meta.hostFp !== hostFp) writeDeploymentMeta(fromFile);
+    if (!DEPLOYMENT_IDENTITY_UNCERTAIN && (!meta || meta.deploymentId !== fromFile || meta.hostFp !== hostFp)) writeDeploymentMeta(fromFile);
     return fromFile;
   }
   const next = 'dep_' + crypto.randomBytes(12).toString('hex');
@@ -14203,7 +14295,15 @@ route('GET', '/api/ping', () => {
   const dockerRandomPwd = fs.existsSync(INIT_PWD_FILE);
   const deploymentId = getDeploymentId();
   const ledgerId = getLedgerId();
-  return { ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '', deploymentId, ledgerId, serverId: deploymentId, instanceId: ledgerId, defaultPwd, dockerRandomPwd, hideDonate: isDonateHidden() };
+  const deploymentIdentityCertain = !DEPLOYMENT_IDENTITY_UNCERTAIN;
+  return {
+    ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '',
+    deploymentId, ledgerId, serverId: deploymentId, instanceId: ledgerId,
+    deploymentIdentityCertain,
+    autoSwitchAllowed: deploymentIdentityCertain,
+    ...(deploymentIdentityCertain ? {} : { deploymentIdentityWarning: DEPLOYMENT_IDENTITY_UNCERTAIN_REASON }),
+    defaultPwd, dockerRandomPwd, hideDonate: isDonateHidden(),
+  };
 }, { auth: false });
 route('POST', '/api/login', ctx => login(ctx, ctx.body), { auth: false });
 route('POST', '/api/logout', ctx => { db.prepare('DELETE FROM sessions WHERE token = ?').run(ctx.user.token); });

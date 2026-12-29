@@ -521,3 +521,100 @@ test('P1-I6 & P2-I1 & P2-I9 & P2-I10 (Ruixing): 目录克隆重识别、默认�
   assert.equal(ov.kpis.endingStock.zeroQtyResidualValue, -10);
   assert.equal(ov.categoryValueReconciliation.matchesKpi, true);
 });
+
+test('RX-Dot9: I2无lineId异价30 / I5超长数字不归并+0012保留 / I6元数据损坏告警 / I9未过账编辑快照 / ledger-paths校验', async t => {
+  const { createRequire } = await import('node:module');
+  const { DatabaseSync } = await import('node:sqlite');
+  const req = createRequire(import.meta.url);
+  const ledgerPaths = req('../src/ledger-paths.js');
+  const XLSX = req('../src/vendor/xlsx.full.min.js');
+
+  // ledger-paths W2
+  const lpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rxlp-'));
+  t.after(() => fs.rmSync(lpRoot, { recursive: true, force: true }));
+  const badLp = ledgerPaths.validatePortalLedgers([{ code: 'c1', name: 'C1', dir: '', enabled: 1 }], lpRoot);
+  assert.equal(badLp.ok, false);
+  assert.equal(badLp.violations[0].codeError, 'UNREGISTERED_DIR');
+
+  // I2: 历史无 lineId 同 SKU 1×10 + 1×20 = 30
+  const rxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rxdot9-'));
+  t.after(() => fs.rmSync(rxDir, { recursive: true, force: true }));
+  const s = await startServer(t, { dataDir: rxDir });
+  const tok = (await s.ok('POST', '/api/login', { username: 'admin', password: 'admin123' })).token;
+  await s.ok('PUT', '/api/settings', { modules: ['inventory', 'products', 'reports', 'purchase', 'parties', 'finance'], docApprove: { in: false, out: false } }, tok);
+  const p = await s.ok('POST', '/api/products', { sku: 'RX-I2-LEG', name: '瑞星异价品', unit: '件', cost: 10 }, tok);
+  await s.stop();
+
+  const db = new DatabaseSync(path.join(rxDir, 'erp.db'));
+  db.prepare('INSERT INTO docs (col, id, data) VALUES (?, ?, ?)').run(
+    'stockDocs', 'rx-doc-leg-1',
+    JSON.stringify({ id: 'rx-doc-leg-1', no: 'RK20261215901', dir: 'in', type: '采购入库', date: '2026-12-15', status: '正常', wh: 'w_main', items: [{ productId: p.id, qty: 1, unit: '件', price: 10 }, { productId: p.id, qty: 1, unit: '件', price: 20 }] }),
+  );
+  db.prepare('INSERT INTO docs (col, id, data) VALUES (?, ?, ?)').run(
+    'stockLogs', 'rx-sl-leg-1',
+    JSON.stringify({ id: 'rx-sl-leg-1', productId: p.id, qty: 1, kind: '采购入库', ref: 'RK20261215901', wh: 'w_main', cost: 10, date: '2026-12-15' }),
+  );
+  db.prepare('INSERT INTO docs (col, id, data) VALUES (?, ?, ?)').run(
+    'stockLogs', 'rx-sl-leg-2',
+    JSON.stringify({ id: 'rx-sl-leg-2', productId: p.id, qty: 1, kind: '采购入库', ref: 'RK20261215901', wh: 'w_main', cost: 20, date: '2026-12-15' }),
+  );
+  db.close();
+
+  const s2 = await startServer(t, { dataDir: rxDir });
+  const tok2 = (await s2.ok('POST', '/api/login', { username: 'admin', password: 'admin123' })).token;
+  const ov = await s2.ok('GET', '/api/reports/inventory-overview?from=2026-12-15&to=2026-12-15', undefined, tok2);
+  assert.equal(ov.kpis.purchaseReceipt.qtyByUnit.breakdown[0].qty, 2);
+  assert.equal(ov.kpis.purchaseReceipt.amount, 30);
+
+  // I6: 部署元数据损坏 -> deploymentIdentityCertain: false, autoSwitchAllowed: false
+  fs.writeFileSync(path.join(rxDir, '.deployment-meta.json'), '{broken', 'utf8');
+  const ping = await s2.ok('GET', '/api/ping');
+  assert.equal(ping.deploymentIdentityCertain, false);
+  assert.equal(ping.autoSwitchAllowed, false);
+
+  // I5: 真实 XLSX 超长 18 位数字单号拦截不归并 + 文本长单号与 0012 保留
+  const iS1 = html.indexOf('const IMPORT_COLS =');
+  const iE1 = html.indexOf('async function readSheet(', iS1);
+  const iS2 = html.indexOf('function expandSheetMerges(', iE1);
+  const iE2 = html.indexOf('function buildProductTemplateData(', iS2);
+  const iS3 = html.indexOf('const DOC_IMPORT_COLS =');
+  const iE3 = html.indexOf('async function exportMissingProductsSheet(', iS3);
+  const imp = vm.createContext({
+    fmtDate: d => d.toISOString().slice(0, 10),
+    customDefs: () => [],
+  });
+  vm.runInContext(html.slice(iS1, iE1) + '\n' + html.slice(iS2, iE2) + '\n' + html.slice(iS3, iE3), imp);
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['单据编号', '日期', '方向', '仓库', '商品编码', '数量', '单价'],
+    [123456789012345678, 46381, '入库', 12, 'RX-I2-LEG', 1, 10],
+    ['20261229000000000012', 46381, '入库', 12, 'RX-I2-LEG', 2, 10],
+  ]);
+  ws['D2'].z = '0000'; ws['D2'].w = '0012';
+  ws['D3'].z = '0000'; ws['D3'].w = '0012';
+  ws['C2'].t = 's'; ws['C3'].t = 's';
+  XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  const wb2 = XLSX.read(buf, { type: 'buffer' });
+  const rows = imp.docSheetToRows(imp.sheetToAoaPreserveCodes(XLSX, wb2.Sheets[wb2.SheetNames[0]], wb2), {});
+  assert.ok(rows[0]._unsafeCodeCols?.includes('doc'));
+  assert.equal(rows[1].doc, '20261229000000000012');
+  assert.equal(rows[1].wh, '0012');
+  await s2.ok('POST', '/api/warehouses', { code: '0012', name: '瑞星12号仓' }, tok2);
+  const pv = await s2.ok('POST', '/api/stockdocs/import/preview', { rows }, tok2);
+  assert.equal(pv.summary.error, 1);
+  assert.match(pv.rows[0].errs.join(';'), /文本格式/);
+  assert.equal(pv.rows[1].status, 'matched');
+
+  // I9: 未过账采购退货编辑同步 freightRefundMode 与 freightAllocSnapshot
+  const sup = await s2.ok('POST', '/api/suppliers', { name: 'RX供应商' }, tok2);
+  const po = await s2.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-10', items: [{ productId: p.id, qty: 2, price: 10 }] }, tok2);
+  await s2.ok('POST', `/api/orders/purchase/${po.id}/approve`, {}, tok2);
+  await s2.ok('POST', `/api/orders/purchase/${po.id}/receive`, { date: '2026-12-10', items: [{ productId: p.id, qty: 2 }] }, tok2);
+  const rBody = { partyId: sup.id, srcId: po.id, date: '2026-12-20', freightRefundMode: 'supplier_leg', items: [{ productId: p.id, srcLine: 0, qty: 1, price: 10 }] };
+  const ret = await s2.ok('POST', '/api/orders/purchaseReturn', rBody, tok2);
+  assert.equal(ret.freightRefundMode, 'supplier_leg');
+  const edited = await s2.ok('PUT', `/api/orders/purchaseReturn/${ret.id}`, { ...rBody, freightRefundMode: 'none' }, tok2);
+  assert.equal(edited.freightRefundMode, 'none');
+  assert.equal(edited.items[0].freightAllocSnapshot?.mode, 'none');
+});
