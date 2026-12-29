@@ -729,6 +729,8 @@ export interface ServerHistoryEntry {
   lastUsedAt: string;
   isLan: boolean;
   serverId?: string;
+  deploymentIdentityCertain?: boolean;
+  autoSwitchAllowed?: boolean;
 }
 
 export interface ServerProbeResult {
@@ -737,6 +739,8 @@ export interface ServerProbeResult {
   companyName: string;
   isLan: boolean;
   serverId?: string;
+  deploymentIdentityCertain?: boolean;
+  autoSwitchAllowed?: boolean;
 }
 
 export function isLanServerUrl(rawUrl: string): boolean {
@@ -767,7 +771,8 @@ export function upsertServerHistory(
   companyName: string,
   nowIso: string = new Date().toISOString(),
   maxLen: number = MAX_SERVER_HISTORY,
-  serverId: string = ''
+  serverId: string = '',
+  autoSwitchAllowed: boolean = false
 ): ServerHistoryEntry[] {
   const parsed = normalizeServerUrl(rawUrl);
   if (!parsed.ok) return Array.isArray(existing) ? existing.slice(0, maxLen) : [];
@@ -775,12 +780,15 @@ export function upsertServerHistory(
   const prev = Array.isArray(existing) ? existing.find(e => e && e.url === norm) : undefined;
   const cleanCo = String(companyName || (prev ? prev.companyName : '') || '').trim();
   const cleanSid = String(serverId || (prev && prev.serverId ? prev.serverId : '') || '').trim();
+  const allowAuto = cleanSid.length > 0 && autoSwitchAllowed === true;
   const entry: ServerHistoryEntry = {
     url: norm,
     companyName: cleanCo,
     lastUsedAt: nowIso,
     isLan: isLanServerUrl(norm),
-    ...(cleanSid ? { serverId: cleanSid } : {})
+    ...(cleanSid ? { serverId: cleanSid } : {}),
+    deploymentIdentityCertain: allowAuto,
+    autoSwitchAllowed: allowAuto
   };
   const rest = (Array.isArray(existing) ? existing : []).filter(e => e && e.url && e.url !== norm);
   return [entry, ...rest].slice(0, Math.max(1, maxLen));
@@ -812,16 +820,18 @@ export function pickAutoSwitchCandidate(
   currentUrl: string,
   currentCompanyName: string,
   probes: ServerProbeResult[],
-  currentServerId: string = ''
+  currentServerId: string = '',
+  currentAutoSwitchAllowed: boolean = false
 ): ServerProbeResult | null {
   const curSid = String(currentServerId || '').trim();
   // I6 #243: strict deployment-identity check — forbid unconfirmed auto-switch when
-  // either side lacks a deploymentId or when deploymentIds differ/are uncertain.
-  if (!curSid) return null;
+  // either side lacks a deploymentId, confidence is uncertain, or autoSwitchAllowed !== true.
+  if (!curSid || currentAutoSwitchAllowed !== true) return null;
   const curNorm = normalizeServerUrl(currentUrl);
   const curKey = curNorm.ok ? curNorm.url : String(currentUrl || '').trim();
   const matches = (Array.isArray(probes) ? probes : []).filter(p => {
     if (!p || !p.ok) return false;
+    if (p.deploymentIdentityCertain !== true || p.autoSwitchAllowed !== true) return false;
     const pNorm = normalizeServerUrl(p.url);
     const pKey = pNorm.ok ? pNorm.url : String(p.url || '').trim();
     if (pKey === curKey) return false;

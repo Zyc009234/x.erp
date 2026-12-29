@@ -9732,7 +9732,13 @@ async function pmShow(id) {
         .map((a) => `<button class="btn" id="${a[0]}">${a[1]}</button>`)
         .join(
           '',
-        )}</div><p class="sub-t" style="margin:0 0 10px">成员：${d.members.map((m) => esc(m.name) + '（' + esc(m.role) + '）').join('、') || '暂无'}</p><div class="table-wrap"><table class="tbl"><thead><tr><th>任务</th><th>日期</th><th>权重 / 进度</th><th>状态</th><th>操作</th></tr></thead><tbody>${d.tasks.length ? d.tasks.map((t) => `<tr><td>${esc(t.name)}<div class="sub-t">${esc(t.kind)}</div></td><td>${esc(t.startDate)} ~ ${esc(t.endDate)}</td><td>${t.weight} / ${t.progress}%</td><td>${esc(t.status)}</td><td><button class="tbtn" data-pm-task="${esc(t.id)}">更新 / 验收</button>${t.status === '待验收' && t.submittedBy === ME.id ? `<span class="sub-t" style="margin-left:4px">待其他具备「项目验收」权限的成员验收</span>` : ''}${p.status === '草稿' && can('project.task') && t.status === '未开始' && !(t.progress > 0) ? `<button class="tbtn danger-text" data-pm-del-task="${esc(t.id)}">删除</button>` : ''}${can('production.create') ? `<button class="tbtn" data-pm-produce="${esc(t.id)}">创建生产订单</button>` : ''}</td></tr>`).join('') : `<tr><td colspan="5" class="empty">暂无任务</td></tr>`}</tbody></table></div>${p.status === '草稿' && (d.dependencies || []).length ? `<div style="margin-top:10px"><span class="sub-t">草稿依赖关系：</span>${d.dependencies.map((dep) => { const bn = d.tasks.find((x) => x.id === dep.beforeId)?.name || dep.beforeId; const an = d.tasks.find((x) => x.id === dep.afterId)?.name || dep.afterId; return `<span class="badge gray plain" style="margin-right:6px">${esc(bn)} → ${esc(an)}${can('project.task') ? ` <button type="button" class="tbtn danger-text" style="padding:0 4px" data-pm-del-dep="${esc(dep.id)}">删除依赖</button>` : ''}</span>`; }).join('')}</div>` : ''}${(d.productionSummary || []).map((g) => `<p>生产进度：${esc(g.name)} · ${g.completedQty}/${g.plannedQty} ${esc(g.unit)} · ${g.percent}%</p>`).join('')}<p style="margin-top:12px">关联单据：${d.links.map(pmBusinessLink).join('、') || '无'}</p><div id="pmExtras" style="margin-top:16px"></div></div>`;
+        )}</div><p class="sub-t" style="margin:0 0 10px">成员：${d.members.map((m) => esc(m.name) + '（' + esc(m.role) + '）').join('、') || '暂无'}</p><div class="table-wrap"><table class="tbl"><thead><tr><th>任务</th><th>日期</th><th>权重 / 进度</th><th>状态</th><th>操作</th></tr></thead><tbody>${d.tasks.length ? d.tasks.map((t) => {
+        const projRunning = p.status === '执行中';
+        const isClosed = ['已完成', '已取消'].includes(t.status);
+        const canAccept = projRunning && !isClosed && can('project.approve') && t.status === '待验收' && t.submittedBy !== ME.id;
+        const btnLabel = (!projRunning || isClosed) ? '查看状态' : (canAccept ? '独立验收' : '更新进度');
+        return `<tr><td>${esc(t.name)}<div class="sub-t">${esc(t.kind)}</div></td><td>${esc(t.startDate)} ~ ${esc(t.endDate)}</td><td>${t.weight} / ${t.progress}%</td><td>${esc(t.status)}</td><td><button class="tbtn" data-pm-task="${esc(t.id)}">${btnLabel}</button>${t.status === '待验收' && t.submittedBy === ME.id ? `<span class="sub-t" style="margin-left:4px">待其他具备「项目验收」权限的成员验收</span>` : ''}${p.status === '草稿' && can('project.task') && t.status === '未开始' && !(t.progress > 0) ? `<button class="tbtn danger-text" data-pm-del-task="${esc(t.id)}">删除</button>` : ''}${can('production.create') ? `<button class="tbtn" data-pm-produce="${esc(t.id)}">创建生产订单</button>` : ''}</td></tr>`;
+      }).join('') : `<tr><td colspan="5" class="empty">暂无任务</td></tr>`}</tbody></table></div>${p.status === '草稿' && (d.dependencies || []).length ? `<div style="margin-top:10px"><span class="sub-t">草稿依赖关系：</span>${d.dependencies.map((dep) => { const bn = d.tasks.find((x) => x.id === dep.beforeId)?.name || dep.beforeId; const an = d.tasks.find((x) => x.id === dep.afterId)?.name || dep.afterId; return `<span class="badge gray plain" style="margin-right:6px">${esc(bn)} → ${esc(an)}${can('project.task') ? ` <button type="button" class="tbtn danger-text" style="padding:0 4px" data-pm-del-dep="${esc(dep.id)}">删除依赖</button>` : ''}</span>`; }).join('')}</div>` : ''}${(d.productionSummary || []).map((g) => `<p>生产进度：${esc(g.name)} · ${g.completedQty}/${g.plannedQty} ${esc(g.unit)} · ${g.percent}%</p>`).join('')}<p style="margin-top:12px">关联单据：${d.links.map(pmBusinessLink).join('、') || '无'}</p><div id="pmExtras" style="margin-top:16px"></div></div>`;
     const el = $('#pmDetail');
     el.onclick = async (e) => {
       const a = e.target.closest('[data-pm-action]'),
@@ -9854,12 +9860,13 @@ async function pmShow(id) {
     toast(e.message, 'error');
   }
 }
-function pmForm(title, tail, fields, data = {}) {
+function pmForm(title, tail, fields, data = {}, note = '') {
   const projectId = pmSelected,
     actor = LS.get('token'),
     requestKey = pmKey();
   formModal({
     title,
+    note,
     fields: fields.map((f) =>
       /Cents$/.test(f.n) ||
       (tail === 'budgets' && ['material', 'labor', 'external', 'overhead', 'expense'].includes(f.n))
@@ -9933,15 +9940,46 @@ function pmActionForm(action) {
   );
 }
 function pmTaskStatus(t) {
+  if (!t) return;
+  const projStatus = pmPageData?.project?.status || '';
+  const projRunning = projStatus === '执行中';
+  const isClosed = ['已完成', '已取消'].includes(t.status);
+  const canWork = can('project.task') || (t.assigneeId && t.assigneeId === ME.id);
+  const isSelfSubmitted = t.status === '待验收' && t.submittedBy === ME.id;
+  const canAccept = can('project.approve') && t.status === '待验收' && !isSelfSubmitted;
+  const opts = [];
+  if (projRunning && !isClosed && canWork) {
+    opts.push('进行中', '阻塞');
+    if (t.status !== '待验收') opts.push('待验收');
+  }
+  if (projRunning && !isClosed && canAccept) opts.push('已完成');
+  const notes = [];
+  if (!projRunning) {
+    notes.push(`当前项目状态为「${projStatus || '未知'}」，仅「执行中」的项目可更新进度或验收任务。`);
+  } else if (isClosed) {
+    notes.push(`任务已处于终态「${t.status}」，不可再变更状态。`);
+  } else if (isSelfSubmitted) {
+    notes.push('该任务由你提交待验收，按独立验收规则不能验收本人提交的任务。请在「系统设置 → 角色权限与账号」创建或启用另一名具备「项目验收」权限的成员，再在本项目「成员管理」中添加该成员进行独立验收。');
+  } else if (t.status === '待验收' && !can('project.approve')) {
+    notes.push('完成任务验收需要具备「项目验收」权限的其他成员操作（请联系管理员在「系统设置 → 角色权限与账号」授予权限并加入本项目成员）。');
+  } else if (!canWork && !canAccept) {
+    notes.push('当前账号既不是任务负责人，也没有「任务管理」或「项目验收」权限。');
+  }
+  if (!opts.length) {
+    openModal(`${modalHead('任务状态：' + esc(t.name))}<div class="m-body"><p>当前状态：<b>${esc(t.status)}</b> · 进度：<b>${t.progress}%</b></p><div class="note blue">${esc(notes.join(' ') || '当前账号无可执行的状态变更操作。')}</div></div><div class="m-foot"><button class="btn primary" data-act="closeModal">知道了</button></div>`);
+    return;
+  }
+  const initStatus = opts.includes(t.status) ? t.status : opts[0];
   pmForm(
     '任务进度：' + t.name,
     'tasks/' + t.id + '/status',
     [
-      { n: 'status', l: '状态', type: 'select', opts: ['进行中', '阻塞', '待验收', '已完成'] },
+      { n: 'status', l: '状态', type: 'select', opts },
       { n: 'progress', l: '进度（0～99，验收后100）', type: 'number' },
       { n: 'note', l: '进度依据 / 阻塞原因', type: 'textarea' },
     ],
-    t,
+    { ...t, status: initStatus },
+    notes.map(x => esc(x)).join('<br>'),
   );
 }
 function pmProduce(t) {
@@ -13099,15 +13137,20 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
     defWhLabel = whLabelOf(defRes);
     const isNum = (v, int) => v === '' || v == null || (Number.isFinite(+v) && +v >= 0 && (!int || Number.isInteger(+v)));
     checked = rows.map(r => {
+      const PROD_CODE_MAX = { sku: 64, barcode: 64, regNo: 64, prodLicense: 64, defaultBin: 64, wh: 80 };
       const sku = String(r.sku ?? '').trim(), ex = bySku.get(sku), msg = [];
       const unsafeCols = Array.isArray(r._unsafeCodeCols) ? r._unsafeCodeCols : [];
+      const overlongCols = Array.isArray(r._overlongCodeCols) ? r._overlongCodeCols : [];
       if (!sku) msg.push('编码为空'); else if (seen.has(sku)) msg.push('编码重复'); seen.add(sku);
       const isUnsafeNum = v => typeof v === 'number' && (!Number.isSafeInteger(v) || Math.abs(v) >= 1e15);
       const isSciStr = v => typeof v === 'string' && /^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$/.test(v.trim());
       [['sku', '编码'], ['barcode', '条码'], ['regNo', '注册证号'], ['prodLicense', '许可证号'], ['defaultBin', '默认货位'], ['wh', '仓库编码']].forEach(([ck, cl]) => {
         const cv = r[ck];
+        const cvStr = String(cv ?? '').trim();
         if (unsafeCols.includes(ck)) msg.push(`${cl}数字超过15位已发生精度丢失，请在Excel设为文本格式后重新导出`);
         else if (isUnsafeNum(cv)) msg.push(`${cl}数字超过安全整数精度，请在Excel设为文本格式`);
+        else if (isSciStr(cvStr)) msg.push(`${cl}为科学计数法，请在Excel设为文本格式`);
+        else if (overlongCols.includes(ck) || (PROD_CODE_MAX[ck] && cvStr.length > PROD_CODE_MAX[ck])) msg.push(`${cl}长度(${cvStr.length})超过系统上限 ${PROD_CODE_MAX[ck]} 位，禁止截断合并`);
         else if (isSciStr(String(cv ?? '').trim())) msg.push(`${cl}为科学计数法，请在Excel设为文本格式`);
       });
       if (!ex && !String(r.name ?? '').trim()) msg.push('新商品缺少名称');
@@ -13259,10 +13302,11 @@ function docSheetToRows(aoa, opts = {}) {
   const fallbackDir = opts.defaultDir || titleDir || '';
   const fallbackDate = opts.defaultDate || '';
   const docCodeKeys = new Set(['doc', 'sku', 'barcode', 'wh', 'planNo', 'batchNo', 'serials']);
+  const docCodeMax = { doc: 40, sku: 64, barcode: 64, wh: 80, planNo: 64, batchNo: 64, serials: 64 };
   const isUnsafeNumVal = v => typeof v === 'number' && (!Number.isSafeInteger(v) || Math.abs(v) >= 1e15);
   const isSciCodeStr = v => typeof v === 'string' && /^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$/.test(v.trim());
   const rows = aoa.slice(hi + 1).map((r, j) => {
-    const o = {}, unsafeCols = [];
+    const o = {}, unsafeCols = [], overlongCols = [];
     for (const [k, i] of Object.entries(map)) {
       const v = r[i];
       if (v && typeof v === 'object' && v.__unsafeCode) {
@@ -13271,11 +13315,22 @@ function docSheetToRows(aoa, opts = {}) {
       } else if (v instanceof Date) o[k] = fmtDate(v);
       else if (['date', 'prodDate', 'expDate'].includes(k) && typeof v === 'number' && v >= 20000 && v < 100000) o[k] = excelSerialToYmd(v, !!opts.is1904);
       else {
-        if (docCodeKeys.has(k) && (isUnsafeNumVal(v) || isSciCodeStr(v))) unsafeCols.push(k);
+        if (docCodeKeys.has(k)) {
+          if (isUnsafeNumVal(v) || isSciCodeStr(v)) unsafeCols.push(k);
+          else if (typeof v === 'string') {
+            const tv = v.trim();
+            if (k === 'serials' && tv) {
+              if (tv.split(/[\r\n;；,，]+/).some(tok => tok.trim().length > docCodeMax.serials)) overlongCols.push(k);
+            } else if (docCodeMax[k] && tv.length > docCodeMax[k]) {
+              overlongCols.push(k);
+            }
+          }
+        }
         o[k] = typeof v === 'string' ? v.trim() : v;
       }
     }
     if (unsafeCols.length) o._unsafeCodeCols = unsafeCols;
+    if (overlongCols.length) o._overlongCodeCols = overlongCols;
     return { ...o, _row: hi + 2 + j, _titleDir: titleDir };
   })
     .filter(o => Object.entries(o).some(([k, v]) => !k.startsWith('_') && v !== '' && v != null));
@@ -13285,11 +13340,13 @@ function docSheetToRows(aoa, opts = {}) {
   rows.forEach((r, idx) => {
     const inh = {};
     const docUnsafe = Array.isArray(r._unsafeCodeCols) && r._unsafeCodeCols.includes('doc');
-    const prevDocUnsafe = !!(prev && Array.isArray(prev._unsafeCodeCols) && prev._unsafeCodeCols.includes('doc'));
+    const docOverlong = Array.isArray(r._overlongCodeCols) && r._overlongCodeCols.includes('doc');
+    const docInvalid = docUnsafe || docOverlong;
+    const prevDocInvalid = !!(prev && ((Array.isArray(prev._unsafeCodeCols) && prev._unsafeCodeCols.includes('doc')) || (Array.isArray(prev._overlongCodeCols) && prev._overlongCodeCols.includes('doc'))));
     const rawDoc = String(r.doc ?? '').trim();
-    const prevDocHead = !docUnsafe && rawDoc && headsByDoc.has(rawDoc) ? headsByDoc.get(rawDoc) : null;
-    // P1-I5: 超长数字单号（精度不可信）禁止隐式归并到同单号，也不写入 headsByDoc
-    const sameDoc = !docUnsafe && !prevDocUnsafe && idx > 0 && prev && (blank(rawDoc) || (!blank(prev.doc) && rawDoc === String(prev.doc).trim()));
+    const prevDocHead = !docInvalid && rawDoc && headsByDoc.has(rawDoc) ? headsByDoc.get(rawDoc) : null;
+    // P1-I5: 超长数字/超长文本单号禁止隐式归并到同单号，也不写入 headsByDoc
+    const sameDoc = !docInvalid && !prevDocInvalid && idx > 0 && prev && (blank(rawDoc) || (!blank(prev.doc) && rawDoc === String(prev.doc).trim()));
     const inheritSrc = sameDoc ? prev : prevDocHead;
     if (inheritSrc) {
       if (blank(r.doc) && !blank(inheritSrc.doc)) { r.doc = inheritSrc.doc; inh.doc = true; }
@@ -13311,7 +13368,7 @@ function docSheetToRows(aoa, opts = {}) {
       if (missing.length) throw new Error(`第 ${r._row} 行：第一行缺少必填项（${missing.join('、')}）`);
     }
     const finalDoc = String(r.doc ?? '').trim();
-    if (!docUnsafe && finalDoc && !headsByDoc.has(finalDoc)) {
+    if (!docInvalid && finalDoc && !headsByDoc.has(finalDoc)) {
       headsByDoc.set(finalDoc, { doc: r.doc, date: r.date, dir: r.dir, party: r.party, type: r.type, wh: r.wh, useDept: r.useDept, planNo: r.planNo });
     }
     r._inherited = inh;

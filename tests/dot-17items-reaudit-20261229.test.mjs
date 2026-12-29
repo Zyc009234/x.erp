@@ -436,11 +436,11 @@ test('I6 #243: 部署实例 ID 与账套 ID 分离 + 克隆不复制部署身份
   ]) {
     const java = fs.readFileSync(path.join(ROOT, f), 'utf8');
     assert.match(java, /jo\.optString\("deploymentId"/);
-    assert.match(java, /if \(targetSid\.isEmpty\(\) \|\| hist\.size\(\) < 2\)/);
-    assert.match(java, /boolean matched = !cSid\.isEmpty\(\) && targetSid\.equals\(cSid\);/);
+    assert.match(java, /if \(targetSid\.isEmpty\(\) \|\| !curAutoAllowed \|\| hist\.size\(\) < 2\)/);
+    assert.match(java, /boolean matched = cAuto && !cSid\.isEmpty\(\) && targetSid\.equals\(cSid\);/);
   }
   const ets = fs.readFileSync(path.join(ROOT, 'harmony-mobile/entry/src/main/ets/common/HarmonyCoreProtocol.ts'), 'utf8');
-  assert.match(ets, /if \(!curSid\) return null;/);
+  assert.match(ets, /if \(!curSid \|\| currentAutoSwitchAllowed !== true\) return null;/);
   assert.match(ets, /return pSid\.length > 0 && pSid === curSid;/);
 });
 

@@ -80,32 +80,105 @@ function createInventoryOverview(deps) {
     if (EXCLUDE_CONSUME_TYPES.has(String(d.type || '').trim())) return false;
     return true;
   };
-  const docItemAmount = (d, it, prodMap, logCostByDoc, skuLineIdx = 0, onEstimate = null) => {
-    const qty = round4(+it.qty || 0);
-    if (it.costCents != null) return round2(Number(it.costCents) / 100);
-    const allSameSku = (d.items || []).filter(x => x && x.productId === it.productId);
-    const lc = logCostByDoc.get(`${d.no}|${it.productId}`);
+  // P1-I2: 确定性最大余数法（Hamilton）整分分摊，保证各行/各需求单位之和严格等于总分值（不出现 1 分拆成 1+1 分）
+  const splitCentsByWeights = (totalCents, weights) => {
+    const n = Array.isArray(weights) ? weights.length : 0;
+    if (n === 0) return [];
+    const target = Math.round(Number(totalCents) || 0);
+    if (n === 1) return [target];
+    const sign = target < 0 ? -1 : 1;
+    const absTarget = Math.abs(target);
+    const wArr = weights.map(w => Math.max(0, Number(w) || 0));
+    const wSum = wArr.reduce((s, w) => s + w, 0);
+    if (!(wSum > 0)) {
+      const base = Math.floor(absTarget / n);
+      let rem = absTarget - base * n;
+      return wArr.map(() => sign * (base + (rem-- > 0 ? 1 : 0)));
+    }
+    const floors = [];
+    const rems = [];
+    let used = 0;
+    for (let i = 0; i < n; i++) {
+      const exact = (absTarget * wArr[i]) / wSum;
+      const fl = Math.floor(exact + 1e-12);
+      floors.push(fl);
+      rems.push({ i, rem: exact - fl });
+      used += fl;
+    }
+    let left = absTarget - used;
+    rems.sort((a, b) => (b.rem - a.rem) || (a.i - b.i));
+    for (let k = 0; k < left && k < n; k++) {
+      floors[rems[k].i]++;
+    }
+    return floors.map(c => (c === 0 ? 0 : sign * c));
+  };
+  const docSkuAllocCache = new WeakMap();
+  // P1-I2: 整单/SKU 级统一成本分摊（禁止逐行混用精确匹配与均价），保证整单 SKU 金额守恒到分
+  const allocateDocSkuCents = (d, pid, prodMap, logCostByDoc) => {
+    let byPid = docSkuAllocCache.get(d);
+    if (!byPid) {
+      byPid = new Map();
+      docSkuAllocCache.set(d, byPid);
+    }
+    if (byPid.has(pid)) return byPid.get(pid);
+    const allSameSku = (d.items || []).filter(x => x && x.productId === pid);
+    if (!allSameSku.length) {
+      const empty = { cents: [], estimated: false, totalCents: 0 };
+      byPid.set(pid, empty);
+      return empty;
+    }
+    const qtys = allSameSku.map(x => Math.max(0, round4(+x.qty || 0)));
+    if (allSameSku.every(x => x.costCents != null)) {
+      const cents = allSameSku.map(x => Math.round(Number(x.costCents) || 0));
+      const res = { cents, estimated: false, totalCents: cents.reduce((s, c) => s + c, 0) };
+      byPid.set(pid, res);
+      return res;
+    }
+    const lc = logCostByDoc.get(`${d.no}|${pid}`);
     if (lc && lc.qty > 0) {
-      if (allSameSku.length <= 1) {
-        return round2((lc.amt / lc.qty) * qty);
+      const totalCents = Math.round(Number(lc.amt || 0) * 100);
+      const totalLineQty = qtys.reduce((s, q) => s + q, 0);
+      const effTotalCents = Math.abs(totalLineQty - lc.qty) <= 1e-6
+        ? totalCents
+        : Math.round((Number(lc.amt || 0) / lc.qty) * totalLineQty * 100);
+      if (allSameSku.length === 1) {
+        const res = { cents: [effTotalCents], estimated: false, totalCents: effTotalCents };
+        byPid.set(pid, res);
+        return res;
       }
-      // P1-I2: 同单同 SKU 多行时严禁跨行均摊 stockLogs 成本！优先按稳定 stockLineId，其次按位置与数量精确匹配
-      const entries = Array.isArray(lc.entries) ? lc.entries : [];
-      if (it.lineId) {
-        const hit = entries.find(e => e.stockLineId && e.stockLineId === it.lineId);
-        if (hit && hit.qty > 0) return round2((hit.amt / hit.qty) * qty);
-      }
-      if (entries.length === allSameSku.length) {
-        const pos = entries[skuLineIdx];
-        if (pos && pos.qty > 0 && Math.abs(pos.qty - qty) <= 1e-6) {
-          return round2(pos.amt);
+      const entries = Array.isArray(lc.entries) ? lc.entries.filter(e => e && e.qty > 0) : [];
+      // 1) 全行具备唯一稳定 stockLineId 匹配
+      if (allSameSku.every(x => !!x.lineId) && entries.length >= allSameSku.length) {
+        const usedIdx = new Set();
+        const matched = [];
+        let ok = true;
+        for (const x of allSameSku) {
+          const ei = entries.findIndex((e, idx) => !usedIdx.has(idx) && e.stockLineId && e.stockLineId === x.lineId);
+          if (ei < 0) { ok = false; break; }
+          usedIdx.add(ei);
+          matched.push(entries[ei]);
+        }
+        if (ok) {
+          const rawCents = matched.map(e => Math.round(Number(e.amt || 0) * 100));
+          const sumRaw = rawCents.reduce((s, c) => s + c, 0);
+          const cents = sumRaw === effTotalCents ? rawCents : splitCentsByWeights(effTotalCents, rawCents.map(c => Math.max(0, c)));
+          const res = { cents, estimated: false, totalCents: effTotalCents };
+          byPid.set(pid, res);
+          return res;
         }
       }
-      const entryPrices = entries.filter(e => e && e.qty > 0).map(e => e.amt / e.qty);
-      const entriesDistinct = entryPrices.length > 1 && (Math.max(...entryPrices) - Math.min(...entryPrices) > 0.005);
-      // 检查显式行价之和是否与真实过账日志总额守恒；不一致则按日志总额比例守恒分摊并标示估算
-      const explicitAmts = allSameSku.map(x => {
-        const qx = round4(+x.qty || 0);
+      // 2) 严格位置与数量全部一一对应（任一行不匹配即整体回退，严禁混用精确匹配与均价）
+      if (entries.length === allSameSku.length && allSameSku.every((x, idx) => Math.abs(entries[idx].qty - qtys[idx]) <= 1e-6)) {
+        const rawCents = entries.map(e => Math.round(Number(e.amt || 0) * 100));
+        const sumRaw = rawCents.reduce((s, c) => s + c, 0);
+        const cents = sumRaw === effTotalCents ? rawCents : splitCentsByWeights(effTotalCents, rawCents.map(c => Math.max(0, c)));
+        const res = { cents, estimated: false, totalCents: effTotalCents };
+        byPid.set(pid, res);
+        return res;
+      }
+      // 3) 全行显式金额之和与过账日志总额守恒
+      const explicitAmts = allSameSku.map((x, idx) => {
+        const qx = qtys[idx];
         if (x.costCents != null) return Number(x.costCents) / 100;
         if (x.price != null && Number.isFinite(+x.price) && +x.price > 0) return qx * (+x.price);
         if (x.cost != null && Number.isFinite(+x.cost) && +x.cost > 0) return qx * (+x.cost);
@@ -113,17 +186,36 @@ function createInventoryOverview(deps) {
       });
       if (explicitAmts.every(a => Number.isFinite(a) && a >= 0)) {
         const expSum = explicitAmts.reduce((s, a) => s + a, 0);
-        if (Math.abs(expSum - lc.amt) <= 0.02) {
-          return round2(explicitAmts[skuLineIdx] ?? (lc.amt / lc.qty) * qty);
+        if (Math.abs(expSum - Number(lc.amt || 0)) <= 0.02) {
+          const cents = splitCentsByWeights(effTotalCents, explicitAmts);
+          const res = { cents, estimated: false, totalCents: effTotalCents };
+          byPid.set(pid, res);
+          return res;
         }
       }
-      if (entriesDistinct && typeof onEstimate === 'function') onEstimate();
-      return round2((lc.amt / lc.qty) * qty);
+      // 4) 历史无稳定行标识/顺序不一致：统一按整单 SKU 日志总额与数量权重做 Hamilton 分币，金额严格守恒到分
+      const entryPrices = entries.map(e => e.amt / e.qty);
+      const entriesDistinct = entryPrices.length > 1 && (Math.max(...entryPrices) - Math.min(...entryPrices) > 0.005);
+      const cents = splitCentsByWeights(effTotalCents, qtys);
+      const res = { cents, estimated: entriesDistinct || entries.length !== allSameSku.length, totalCents: effTotalCents };
+      byPid.set(pid, res);
+      return res;
     }
-    if (it.price != null && Number.isFinite(+it.price) && +it.price > 0) return round2(qty * (+it.price));
-    if (it.cost != null && Number.isFinite(+it.cost) && +it.cost > 0) return round2(qty * (+it.cost));
-    const p = prodMap.get(it.productId);
-    return round2(qty * Number(p?.cost || 0));
+    const p = prodMap.get(pid);
+    const cents = allSameSku.map((x, idx) => {
+      const qx = qtys[idx];
+      if (x.price != null && Number.isFinite(+x.price) && +x.price > 0) return Math.round(qx * (+x.price) * 100);
+      if (x.cost != null && Number.isFinite(+x.cost) && +x.cost > 0) return Math.round(qx * (+x.cost) * 100);
+      return Math.round(qx * Number(p?.cost || 0) * 100);
+    });
+    const res = { cents, estimated: false, totalCents: cents.reduce((s, c) => s + c, 0) };
+    byPid.set(pid, res);
+    return res;
+  };
+  const docItemAmount = (d, it, prodMap, logCostByDoc, skuLineIdx = 0, onEstimate = null) => {
+    const alloc = allocateDocSkuCents(d, it.productId, prodMap, logCostByDoc);
+    if (alloc.estimated && typeof onEstimate === 'function') onEstimate();
+    return round2((alloc.cents[skuLineIdx] ?? 0) / 100);
   };
 
   function resolvePrLineWh(pr, it, whById, whsByDu) {
@@ -629,18 +721,125 @@ function createInventoryOverview(deps) {
       const totA = lineIdxPairs.reduce((s, p) => s + docItemAmount(d, p.x, prodMap, logCostByDoc, skuOccIdx(d, p.idx), markEst), 0);
       return round2(totA * (qty / totQ));
     };
-    const poShareForProduct = (poId, pid) => {
+    const allocateReceiptLinkCents = (d, activeRls, qtyOf) => {
+      const result = new Map();
+      const allItems = d.items || [];
+      const pools = new Map();
+      const addToPool = (poolKey, meta, entry) => {
+        let pool = pools.get(poolKey);
+        if (!pool) {
+          pool = { ...meta, items: [] };
+          pools.set(poolKey, pool);
+        }
+        pool.items.push(entry);
+      };
+      for (const rl of activeRls) {
+        const pid = rl.productId;
+        const q = qtyOf(rl);
+        if (!(q > 0)) continue;
+        const alloc = allocateDocSkuCents(d, pid, prodMap, logCostByDoc);
+        const lineIdxPairs = allItems.map((x, idx) => ({ x, idx })).filter(p => p.x && p.x.productId === pid);
+        const lineCentsOf = p => alloc.cents[skuOccIdx(d, p.idx)] ?? 0;
+        const linkUnitPrice = rl.unitPrice != null && Number.isFinite(+rl.unitPrice) && +rl.unitPrice > 0 ? +rl.unitPrice : null;
+        if (rl.stockLineId) {
+          const hits = lineIdxPairs.filter(p => p.x.lineId === rl.stockLineId || p.x.sourceLineId === rl.stockLineId);
+          if (hits.length) {
+            const totQ = hits.reduce((s, p) => s + (+p.x.qty || 0), 0);
+            const totC = hits.reduce((s, p) => s + lineCentsOf(p), 0);
+            if (totQ > 0) {
+              addToPool(`sl:${pid}:${rl.stockLineId}`, { poolTotalQ: totQ, poolTotalC: totC, estimated: alloc.estimated }, { rl, q });
+              continue;
+            }
+          }
+        }
+        if (Number.isInteger(rl.stockItemIdx) && rl.stockItemIdx >= 0 && rl.stockItemIdx < allItems.length) {
+          const it = allItems[rl.stockItemIdx];
+          if (it && it.productId === pid) {
+            const totQ = +it.qty || 0;
+            const totC = alloc.cents[skuOccIdx(d, rl.stockItemIdx)] ?? 0;
+            if (totQ > 0) {
+              addToPool(`idx:${pid}:${rl.stockItemIdx}`, { poolTotalQ: totQ, poolTotalC: totC, estimated: alloc.estimated }, { rl, q });
+              continue;
+            }
+          }
+        }
+        if (rl.purchaseLineId) {
+          const hits = lineIdxPairs.filter(p => p.x.purchaseLineId === rl.purchaseLineId || p.x.sourceLineId === rl.purchaseLineId);
+          if (hits.length) {
+            const totQ = hits.reduce((s, p) => s + (+p.x.qty || 0), 0);
+            const totC = hits.reduce((s, p) => s + lineCentsOf(p), 0);
+            if (totQ > 0) {
+              addToPool(`pl:${pid}:${rl.purchaseLineId}`, { poolTotalQ: totQ, poolTotalC: totC, estimated: alloc.estimated }, { rl, q });
+              continue;
+            }
+          }
+        }
+        const unitPrices = lineIdxPairs.map(p => {
+          const q0 = +p.x.qty || 0;
+          return q0 > 0 ? (lineCentsOf(p) / 100) / q0 : 0;
+        });
+        const distinctPrices = unitPrices.length > 1 && (Math.max(...unitPrices) - Math.min(...unitPrices) > 0.005);
+        if (distinctPrices && linkUnitPrice != null) {
+          const exactHits = lineIdxPairs.filter((p, i) => Math.abs(unitPrices[i] - linkUnitPrice) <= 0.01);
+          if (exactHits.length === 1) {
+            const hit = exactHits[0];
+            const totQ = +hit.x.qty || 0;
+            const totC = lineCentsOf(hit);
+            if (totQ > 0) {
+              addToPool(`idx:${pid}:${hit.idx}`, { poolTotalQ: totQ, poolTotalC: totC, estimated: alloc.estimated }, { rl, q });
+              continue;
+            }
+          }
+          addToPool(`up:${pid}:${linkUnitPrice.toFixed(4)}`, { poolTotalQ: null, poolTotalC: null, unitPrice: linkUnitPrice, estimated: false }, { rl, q });
+          continue;
+        }
+        const totQ = lineIdxPairs.reduce((s, p) => s + (+p.x.qty || 0), 0);
+        const totC = alloc.totalCents;
+        addToPool(`sku:${pid}`, { poolTotalQ: totQ, poolTotalC: totC, estimated: alloc.estimated || distinctPrices }, { rl, q });
+      }
+      for (const pool of pools.values()) {
+        if (pool.estimated) markEst();
+        pool.items.sort((a, b) => {
+          const da = prLineDemandUnit(a.rl.requestId, a.rl.requestLineId) || '';
+          const db = prLineDemandUnit(b.rl.requestId, b.rl.requestLineId) || '';
+          return da.localeCompare(db)
+            || String(a.rl.requestId || '').localeCompare(String(b.rl.requestId || ''))
+            || String(a.rl.requestLineId || '').localeCompare(String(b.rl.requestLineId || ''))
+            || String(a.rl.id || '').localeCompare(String(b.rl.id || ''));
+        });
+        const weights = pool.items.map(e => e.q);
+        const sumQ = weights.reduce((s, w) => s + w, 0);
+        if (!(sumQ > 0)) continue;
+        let poolCents = 0;
+        if (pool.poolTotalQ == null) {
+          poolCents = Math.round(sumQ * pool.unitPrice * 100);
+        } else if (pool.poolTotalQ > 0) {
+          poolCents = Math.abs(sumQ - pool.poolTotalQ) <= 1e-6
+            ? pool.poolTotalC
+            : Math.round(pool.poolTotalC * (sumQ / pool.poolTotalQ));
+        }
+        const shares = splitCentsByWeights(poolCents, weights);
+        pool.items.forEach((e, idx) => result.set(e.rl, shares[idx] ?? 0));
+      }
+      return result;
+    };
+    const allocatePoShareCents = (poId, pid, lineCents, targetDuId) => {
       const links = poLinksByPo.get(poId) || [];
       const matching = links.filter(l => {
         const pr = prById?.get(l.requestId);
         const it = pr?.items?.find(x => x.lineId === l.requestLineId);
         return (l.productId || it?.productId) === pid;
       });
-      const tot = matching.reduce((s, l) => s + (+l.qty || 0), 0);
-      if (!(tot > 0)) return 0;
-      const mine = matching.filter(l => prLineDemandUnit(l.requestId, l.requestLineId) === demandUnitId)
-        .reduce((s, l) => s + (+l.qty || 0), 0);
-      return mine / tot;
+      if (!matching.length) return 0;
+      const byDu = new Map();
+      for (const l of matching) {
+        const du = prLineDemandUnit(l.requestId, l.requestLineId) || '';
+        byDu.set(du, (byDu.get(du) || 0) + (+l.qty || 0));
+      }
+      const keys = [...byDu.keys()].sort((a, b) => a.localeCompare(b));
+      const shares = splitCentsByWeights(lineCents, keys.map(k => byDu.get(k) || 0));
+      const idx = keys.indexOf(targetDuId);
+      return idx >= 0 ? (shares[idx] ?? 0) : 0;
     };
 
     for (const d of allDocs) {
@@ -655,6 +854,7 @@ function createInventoryOverview(deps) {
         const docQtyMap = new Map();
         const rls = demandUnitId ? (receiptLinksByDoc.get(d.id) || []).filter(rl => (+rl.qty || 0) + (+rl.overQty || 0) > 1e-8) : [];
         if (demandUnitId && rls.length) {
+          const rlCentsMap = canCost ? allocateReceiptLinkCents(d, rls, rl => round4((+rl.qty || 0) + (+rl.overQty || 0))) : null;
           const duRls = rls.filter(rl => prLineDemandUnit(rl.requestId, rl.requestLineId) === demandUnitId);
           for (const rl of duRls) {
             const p = prodMap.get(rl.productId) || {};
@@ -668,7 +868,7 @@ function createInventoryOverview(deps) {
             addUnitMap(recQtyMap, u, q);
             addUnitMap(docQtyMap, u, q);
             if (canCost) {
-              const a = itemAmtRatio(d, rl.productId, q, rl.purchaseLineId || '', rl.stockLineId || '', Number.isInteger(rl.stockItemIdx) ? rl.stockItemIdx : null, rl.unitPrice != null ? +rl.unitPrice : null);
+              const a = round2((rlCentsMap.get(rl) ?? 0) / 100);
               docAmt = round2(docAmt + a);
               recAmount = round2(recAmount + a);
             }
@@ -681,7 +881,14 @@ function createInventoryOverview(deps) {
             const it = dItems[idx];
             const p = prodMap.get(it.productId) || {};
             if (!catOk(p)) continue;
-            const share = poShareForProduct(d.srcOrderId, it.productId);
+            const linksForPo = (poLinksByPo.get(d.srcOrderId) || []).filter(l => {
+              const pr = prById?.get(l.requestId);
+              const pit = pr?.items?.find(x => x.lineId === l.requestLineId);
+              return (l.productId || pit?.productId) === it.productId;
+            });
+            const totPoQ = linksForPo.reduce((s, l) => s + (+l.qty || 0), 0);
+            const minePoQ = linksForPo.filter(l => prLineDemandUnit(l.requestId, l.requestLineId) === demandUnitId).reduce((s, l) => s + (+l.qty || 0), 0);
+            const share = totPoQ > 0 ? minePoQ / totPoQ : 0;
             if (!(share > 0)) continue;
             const q = round4((+it.qty || 0) * share);
             if (!(q > 0)) continue;
@@ -696,7 +903,10 @@ function createInventoryOverview(deps) {
                 const sameSkuPrices = dItems.filter(x => x && x.productId === it.productId).map(x => +x.price || +x.cost || 0);
                 if (sameSkuPrices.length > 1 && (Math.max(...sameSkuPrices) - Math.min(...sameSkuPrices) > 0.005)) markEst();
               }
-              const a = round2(docItemAmount(d, it, prodMap, logCostByDoc, skuOccIdx(d, idx), markEst) * share);
+              const alloc = allocateDocSkuCents(d, it.productId, prodMap, logCostByDoc);
+              if (alloc.estimated) markEst();
+              const lineCents = alloc.cents[skuOccIdx(d, idx)] ?? 0;
+              const a = round2(allocatePoShareCents(d.srcOrderId, it.productId, lineCents, demandUnitId) / 100);
               docAmt = round2(docAmt + a);
               recAmount = round2(recAmount + a);
             }
@@ -745,6 +955,7 @@ function createInventoryOverview(deps) {
         const retSrc = demandUnitId && d.srcOrderKind === 'purchaseReturn' && d.srcOrderId ? get('purchaseReturns', d.srcOrderId) : null;
         const linkedPoId = retSrc?.purchaseId || retSrc?.srcId || retSrc?.srcOrderId || (d.srcOrderKind === 'purchase' ? d.srcOrderId : '');
         if (demandUnitId && rls.length) {
+          const rlCentsMap = canCost ? allocateReceiptLinkCents(d, rls, rl => round4(Math.abs((+rl.qty || 0) + (+rl.overQty || 0)))) : null;
           const duRls = rls.filter(rl => prLineDemandUnit(rl.requestId, rl.requestLineId) === demandUnitId);
           for (const rl of duRls) {
             const p = prodMap.get(rl.productId) || {};
@@ -754,7 +965,7 @@ function createInventoryOverview(deps) {
             docMatched = true;
             addUnitMap(retQtyMap, p.unit || rl.unit || '件', q);
             if (canCost) {
-              const a = itemAmtRatio(d, rl.productId, q, rl.purchaseLineId || '', rl.stockLineId || '', Number.isInteger(rl.stockItemIdx) ? rl.stockItemIdx : null, rl.unitPrice != null ? +rl.unitPrice : null);
+              const a = round2((rlCentsMap.get(rl) ?? 0) / 100);
               retAmount = round2(retAmount + a);
             }
           }
@@ -764,7 +975,14 @@ function createInventoryOverview(deps) {
             const it = dItems[idx];
             const p = prodMap.get(it.productId) || {};
             if (!catOk(p)) continue;
-            const share = poShareForProduct(linkedPoId, it.productId);
+            const linksForPo = (poLinksByPo.get(linkedPoId) || []).filter(l => {
+              const pr = prById?.get(l.requestId);
+              const pit = pr?.items?.find(x => x.lineId === l.requestLineId);
+              return (l.productId || pit?.productId) === it.productId;
+            });
+            const totPoQ = linksForPo.reduce((s, l) => s + (+l.qty || 0), 0);
+            const minePoQ = linksForPo.filter(l => prLineDemandUnit(l.requestId, l.requestLineId) === demandUnitId).reduce((s, l) => s + (+l.qty || 0), 0);
+            const share = totPoQ > 0 ? minePoQ / totPoQ : 0;
             if (!(share > 0)) continue;
             const q = round4((+it.qty || 0) * share);
             if (!(q > 0)) continue;
@@ -775,7 +993,10 @@ function createInventoryOverview(deps) {
                 const sameSkuPrices = dItems.filter(x => x && x.productId === it.productId).map(x => +x.price || +x.cost || 0);
                 if (sameSkuPrices.length > 1 && (Math.max(...sameSkuPrices) - Math.min(...sameSkuPrices) > 0.005)) markEst();
               }
-              retAmount = round2(retAmount + round2(docItemAmount(d, it, prodMap, logCostByDoc, skuOccIdx(d, idx), markEst) * share));
+              const alloc = allocateDocSkuCents(d, it.productId, prodMap, logCostByDoc);
+              if (alloc.estimated) markEst();
+              const lineCents = alloc.cents[skuOccIdx(d, idx)] ?? 0;
+              retAmount = round2(retAmount + round2(allocatePoShareCents(linkedPoId, it.productId, lineCents, demandUnitId) / 100));
             }
           }
         } else {

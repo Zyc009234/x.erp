@@ -145,22 +145,22 @@ test('#243 pure client server history: dedup, max-8 cap, legacy migrate, LAN pre
 
   // Auto-switch prefers LAN when both LAN and WAN match the same deploymentId/serverId (I6 #243 strict policy)
   const pickLan = pickAutoSwitchCandidate('https://wan.example.com', '我的公司', [
-    { url: 'https://wan2.example.com', ok: true, companyName: '我的公司', isLan: false, serverId: 'dep_match_1' },
-    { url: 'http://192.168.1.20:8686', ok: true, companyName: '我的公司', isLan: true, serverId: 'dep_match_1' },
-    { url: 'http://192.168.1.30:8686', ok: true, companyName: '我的公司', isLan: true, serverId: 'dep_other_2' },
-  ], 'dep_match_1');
+    { url: 'https://wan2.example.com', ok: true, companyName: '我的公司', isLan: false, serverId: 'dep_match_1', deploymentIdentityCertain: true, autoSwitchAllowed: true },
+    { url: 'http://192.168.1.20:8686', ok: true, companyName: '我的公司', isLan: true, serverId: 'dep_match_1', deploymentIdentityCertain: true, autoSwitchAllowed: true },
+    { url: 'http://192.168.1.30:8686', ok: true, companyName: '我的公司', isLan: true, serverId: 'dep_other_2', deploymentIdentityCertain: true, autoSwitchAllowed: true },
+  ], 'dep_match_1', true);
   assert.equal(pickLan?.url, 'http://192.168.1.20:8686');
 
   // Strict identity guard blocks switching when deploymentId/serverId is missing, legacy, or mismatched
   assert.equal(pickAutoSwitchCandidate('https://wan.example.com', '我的公司', [
-    { url: 'http://192.168.1.20:8686', ok: true, companyName: '我的公司', isLan: true }
-  ]), null);
+    { url: 'http://192.168.1.20:8686', ok: true, companyName: '我的公司', isLan: true, deploymentIdentityCertain: true, autoSwitchAllowed: true }
+  ], '', true), null);
   assert.equal(pickAutoSwitchCandidate('https://wan.example.com', '我的公司', [
-    { url: 'http://192.168.1.30:8686', ok: true, companyName: '我的公司', isLan: true, serverId: 'dep_other_2' }
-  ], 'dep_match_1'), null);
+    { url: 'http://192.168.1.30:8686', ok: true, companyName: '我的公司', isLan: true, serverId: 'dep_other_2', deploymentIdentityCertain: true, autoSwitchAllowed: true }
+  ], 'dep_match_1', true), null);
   assert.equal(pickAutoSwitchCandidate('https://wan.example.com', '', [
-    { url: 'http://192.168.1.20:8686', ok: true, companyName: '我的公司', isLan: true, serverId: 'dep_match_1' }
-  ], ''), null);
+    { url: 'http://192.168.1.20:8686', ok: true, companyName: '我的公司', isLan: true, serverId: 'dep_match_1', deploymentIdentityCertain: true, autoSwitchAllowed: true }
+  ], '', true), null);
 
   // Static isolation audit across all 4 native client trees
   const classic = fs.readFileSync(new URL('../android/src/com/xerp/client/MainActivity.java', import.meta.url), 'utf8');
