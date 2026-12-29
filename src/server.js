@@ -14633,8 +14633,10 @@ function cleanTpl(t) {
       });
     }
   }
-  return { companyName: str(t.companyName, 100), shopAddress: str(t.shopAddress, 200), shopPhone: str(t.shopPhone, 80), title: str(t.title, 20), header: str(t.header, 300), footer: str(t.footer, 300), signs: str(t.signs, 100),
-    fontSize: Math.min(24, Math.max(7, size)), paper, paperW, pinCropLeft, marginTop, marginRight, marginBottom, marginLeft, font, boldBody, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, normalPageRows, repeatHeader, headerAlign, metaCols, compactHead, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes, upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
+  return { companyName: str(t.companyName, 100), shopAddress: str(t.shopAddress, 200), shopPhone: str(t.shopPhone, 80), title: str(t.title, 20), header: str(t.header, 300), footer: str(t.footer, 600), signs: str(t.signs, 100),
+    fontSize: Math.min(24, Math.max(7, size)), paper, paperW, pinCropLeft, marginTop, marginRight, marginBottom, marginLeft, font, boldBody, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, normalPageRows, repeatHeader, headerAlign, metaCols, compactHead, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes,
+    salesShowDiscount: t.salesShowDiscount !== false, salesShowShipping: t.salesShowShipping !== false, salesShowDue: t.salesShowDue !== false, salesShowAccount: !!t.salesShowAccount, salesShowReceived: !!t.salesShowReceived, salesShowRemark: t.salesShowRemark !== false, salesShowShopAddress: t.salesShowShopAddress !== false, salesShowShopPhone: t.salesShowShopPhone !== false, showPageNo: t.showPageNo !== false, showPrintTime: t.showPrintTime !== false,
+    upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
 }
 // Product categories use canonical slash-separated paths; no IDs or inventory migration.
 function categoryName(raw,allowEmpty=false){

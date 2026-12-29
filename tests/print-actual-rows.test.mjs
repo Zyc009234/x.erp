@@ -107,17 +107,26 @@ test('打印修复保持宋体 12px、纯黑文字、原字重与实线边框', 
 });
 
 
-test('普通销售单新布局：十列顺序、千分位、页码及来源数据准确，不泄露隐藏金额', () => {
+test('普通销售单新布局：十列顺序、千分位、页码及来源数据准确，默认简洁隐藏收款行，开启后显示且不泄露隐藏金额', () => {
   const c = context(), o = order(2);
   o.items[0] = { ...o.items[0], qty: 1000, price: 1234.56, amount: 1234560, p: { name: '<script>商品</script>', sku: 'A001', spec: '4L', barcode: '6901234567892' }, unit: '瓶' };
   o.received = 2000;
   c.db.finance = [{ type: 'income', ref: o.no, account: '银行存款' }];
-  const markup = c.slipPagesHtml('sales', o, { showMoney: true, tpl: { ...tpl, shopAddress: '店铺地址示例', shopPhone: '13800000000' }, paper: 'a4' });
+  // Default concise: payment rows hidden even when received/account exist
+  const defaultMarkup = c.slipPagesHtml('sales', o, { showMoney: true, tpl: { ...tpl, shopAddress: '店铺地址示例', shopPhone: '13800000000' }, paper: 'a4' });
+  assert.ok(!defaultMarkup.includes('银行存款'));
+  assert.ok(!defaultMarkup.includes('本单实收'));
+  assert.ok(defaultMarkup.includes('本单应收'));
+  assert.ok(defaultMarkup.includes('店铺地址示例'));
+  assert.ok(defaultMarkup.includes('13800000000'));
+  // Explicit ON: full layout with account & received
+  const fullTpl = { ...tpl, shopAddress: '店铺地址示例', shopPhone: '13800000000', salesShowAccount: true, salesShowReceived: true };
+  const markup = c.slipPagesHtml('sales', o, { showMoney: true, tpl: fullTpl, paper: 'a4' });
   assert.deepEqual([...markup.matchAll(/<th>(.*?)<\/th>/g)].map(m => m[1]), ['序号','商品名称','规格','编号/货号','条形码','数量','单位','单价','金额','备注']);
   for (const value of ['1,000','1,234.56','1,234,560.00','本页小计','合计：','本单应收','银行存款','2,000.00','店铺地址示例','13800000000','第1页/共1页']) assert.ok(markup.includes(value), value);
   assert.ok(!markup.includes('<script>商品</script>'));
   assert.ok(markup.includes('&lt;script&gt;商品&lt;/script&gt;'));
-  const hidden = c.slipPagesHtml('sales', o, { showMoney: false, tpl, paper: 'a4' });
+  const hidden = c.slipPagesHtml('sales', o, { showMoney: false, tpl: fullTpl, paper: 'a4' });
   assert.doesNotMatch(hidden, /1,234\.56|1,234,560\.00|2,000\.00|银行存款/);
 });
 test('新销售单布局仅用于普通表格销售单，套打、其他单据、小票使用原布局', () => {
@@ -135,8 +144,16 @@ test('合计数字和大写对应同一商品合计，优惠运费只在本单�
   assert.match(markup,/本单应收：34.00/);
 });
 
-test('P2-13 普通销售单实收排除非现金冲抵，冲抵单列且金额权限继续生效',()=>{
+test('P2-13 普通销售单实收排除非现金冲抵，冲抵单列且默认隐藏、开启后显示、金额权限继续生效',()=>{
  const c=context(),o={...order(2),received:30,offset:20};
- for(const paper of ['a4','half']){const body=c.slipPagesHtml('sales',o,{showMoney:true,tpl,paper});assert.match(body,/本单实收：10\.00/);assert.match(body,/非现金冲抵：20\.00/);const masked=c.slipPagesHtml('sales',o,{showMoney:false,tpl,paper});assert.doesNotMatch(masked,/10\.00|20\.00/);}
+ const recvTpl={...tpl,salesShowReceived:true};
+ for(const paper of ['a4','half']){
+  const def=c.slipPagesHtml('sales',o,{showMoney:true,tpl,paper});
+  assert.doesNotMatch(def,/本单实收|非现金冲抵/);
+  const body=c.slipPagesHtml('sales',o,{showMoney:true,tpl:recvTpl,paper});
+  assert.match(body,/本单实收：10\.00/);assert.match(body,/非现金冲抵：20\.00/);
+  const masked=c.slipPagesHtml('sales',o,{showMoney:false,tpl:recvTpl,paper});
+  assert.doesNotMatch(masked,/10\.00|20\.00|本单实收|非现金冲抵/);
+ }
  c.ORD.sales={paidKey:'received'};for(const paper of ['pos58','pos80']){const body=c.slipPagesHtml('sales',o,{showMoney:true,tpl,paper});assert.match(body,/已收\/实收<\/span><span>¥10\.00/);assert.match(body,/非现金冲抵<\/span><span>¥20\.00/);}
 });
