@@ -147,12 +147,127 @@ public final class AppStore {
                 .apply();
     }
 
-    public void saveRecentServer(String url) {
-        List<String> list = getRecentServers();
-        list.remove(url);
-        list.add(0, url);
-        if (list.size() > 5) list = list.subList(0, 5);
-        prefs.edit().putString("recentServers", new JSONArray(list).toString()).apply();
+    public static final int MAX_SERVER_HISTORY = 8;
+
+    public static class ServerHistoryItem {
+        public final String url;
+        public final String companyName;
+        public final String lastUsedAt;
+        public final boolean isLan;
+        public ServerHistoryItem(String url, String companyName, String lastUsedAt, boolean isLan) {
+            this.url = url; this.companyName = companyName == null ? "" : companyName;
+            this.lastUsedAt = lastUsedAt == null ? "" : lastUsedAt; this.isLan = isLan;
+        }
+    }
+
+    public static boolean isLanUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        try {
+            String host = java.net.URI.create(url).getHost();
+            if (host == null) return false;
+            host = host.toLowerCase();
+            if (host.equals("localhost") || host.endsWith(".local") || host.equals("127.0.0.1")) return true;
+            if (host.matches("^10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$")) return true;
+            if (host.matches("^192\\.168\\.\\d{1,3}\\.\\d{1,3}$")) return true;
+            if (host.matches("^172\\.(1[6-9]|2\\d|3[0-1])\\.\\d{1,3}\\.\\d{1,3}$")) return true;
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    public void saveServerToken(String url, String tok) {
+        if (url == null || url.isEmpty()) return;
+        try {
+            JSONObject m = new JSONObject(prefs.getString("serverTokens", "{}"));
+            if (tok == null || tok.isEmpty()) m.remove(url); else m.put(url, tok);
+            prefs.edit().putString("serverTokens", m.toString()).apply();
+        } catch (Exception ignored) { }
+    }
+
+    public String getServerToken(String url) {
+        if (url == null || url.isEmpty()) return "";
+        try {
+            return new JSONObject(prefs.getString("serverTokens", "{}")).optString(url, "");
+        } catch (Exception ignored) { return ""; }
+    }
+
+    public List<ServerHistoryItem> getServerHistory() {
+        List<ServerHistoryItem> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(prefs.getString("serverHistoryV2", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o != null && !o.optString("url", "").isEmpty()) {
+                    String u = o.optString("url", "");
+                    out.add(new ServerHistoryItem(u, o.optString("companyName", ""), o.optString("lastUsedAt", ""), isLanUrl(u)));
+                }
+            }
+        } catch (Exception ignored) { }
+        if (out.isEmpty()) {
+            // Auto-migrate legacy single server + recentServers into serverHistoryV2
+            List<String> legacy = getRecentServers();
+            if (!server.isEmpty() && !legacy.contains(server)) legacy.add(0, server);
+            String now = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date());
+            for (String u : legacy) {
+                if (out.size() >= MAX_SERVER_HISTORY) break;
+                out.add(new ServerHistoryItem(u, u.equals(server) ? companyName : "", now, isLanUrl(u)));
+            }
+        }
+        return out;
+    }
+
+    public void saveRecentServer(String url) { saveRecentServer(url, companyName); }
+
+    public void saveRecentServer(String url, String coName) {
+        if (url == null || url.trim().isEmpty()) return;
+        url = url.trim().replaceAll("/+$", "");
+        List<ServerHistoryItem> cur = getServerHistory();
+        String keepCo = coName == null ? "" : coName.trim();
+        for (ServerHistoryItem item : cur) {
+            if (item.url.equals(url) && keepCo.isEmpty()) keepCo = item.companyName;
+        }
+        String now = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date());
+        JSONArray next = new JSONArray();
+        List<String> simple = new ArrayList<>();
+        try {
+            next.put(new JSONObject().put("url", url).put("companyName", keepCo).put("lastUsedAt", now).put("isLan", isLanUrl(url)));
+            simple.add(url);
+            for (ServerHistoryItem item : cur) {
+                if (item.url.equals(url) || next.length() >= MAX_SERVER_HISTORY) continue;
+                next.put(new JSONObject().put("url", item.url).put("companyName", item.companyName).put("lastUsedAt", item.lastUsedAt).put("isLan", item.isLan));
+                simple.add(item.url);
+            }
+        } catch (Exception ignored) { }
+        prefs.edit().putString("serverHistoryV2", next.toString()).putString("recentServers", new JSONArray(simple).toString()).apply();
+    }
+
+    public void removeRecentServer(String url) {
+        List<ServerHistoryItem> cur = getServerHistory();
+        JSONArray next = new JSONArray();
+        List<String> simple = new ArrayList<>();
+        for (ServerHistoryItem item : cur) {
+            if (item.url.equals(url)) continue;
+            try {
+                next.put(new JSONObject().put("url", item.url).put("companyName", item.companyName).put("lastUsedAt", item.lastUsedAt).put("isLan", item.isLan));
+                simple.add(item.url);
+            } catch (Exception ignored) { }
+        }
+        prefs.edit().putString("serverHistoryV2", next.toString()).putString("recentServers", new JSONArray(simple).toString()).apply();
+    }
+
+    /** Strict anti-cross-company auto-switch selector (prefers LAN when both match). */
+    public static String pickAutoSwitchUrl(String currentUrl, String currentCompany, List<String[]> okCandidates) {
+        if (currentCompany == null || currentCompany.trim().isEmpty()) return null;
+        String curCo = currentCompany.trim();
+        String wanMatch = null;
+        for (String[] pair : okCandidates) {
+            if (pair == null || pair.length < 2) continue;
+            String u = pair[0], co = pair[1] == null ? "" : pair[1].trim();
+            if (u == null || u.equals(currentUrl) || !co.equals(curCo)) continue;
+            if (isLanUrl(u)) return u;
+            if (wanMatch == null) wanMatch = u;
+        }
+        return wanMatch;
+    }
     }
 
     public List<String> getRecentServers() {

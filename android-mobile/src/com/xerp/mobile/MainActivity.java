@@ -420,6 +420,36 @@ public class MainActivity extends Activity {
         in.setSingleLine(true);
         box.addView(tip);
         box.addView(in);
+        final List<String[]> histRows = loadServerHistory();
+        if (!histRows.isEmpty()) {
+            TextView hl = new TextView(this);
+            hl.setText("历史服务器（点选切换 / 长按删除）：");
+            hl.setTextSize(12);
+            hl.setTextColor(0xFF6B7280);
+            hl.setPadding(0, dp(10), 0, dp(4));
+            box.addView(hl);
+            for (final String[] row : histRows) {
+                final String hUrl = row[0], hCo = row[1], hAt = row[2];
+                String tag = isLanUrl(hUrl) ? "[内网]" : "[外网]";
+                TextView btn = new TextView(this);
+                btn.setText(tag + " " + (hCo.isEmpty() ? hUrl : hCo + " · " + hUrl) + (hAt.isEmpty() ? "" : "\n" + hAt));
+                btn.setTextSize(12);
+                btn.setTextColor(0xFF1F2937);
+                btn.setPadding(dp(10), dp(8), dp(10), dp(8));
+                btn.setBackgroundColor(hUrl.equals(server) ? 0xFFEFF6FF : 0xFFF3F4F6);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                lp.setMargins(0, dp(2), 0, dp(2));
+                btn.setLayoutParams(lp);
+                btn.setOnClickListener(vv -> { in.setText(hUrl); });
+                btn.setOnLongClickListener(vv -> {
+                    new AlertDialog.Builder(this).setTitle("删除历史地址").setMessage("确认移除 " + hUrl + "？")
+                            .setPositiveButton("删除", (dd, ww) -> { removeServerHistory(hUrl); btn.setVisibility(android.view.View.GONE); })
+                            .setNegativeButton("取消", null).show();
+                    return true;
+                });
+                box.addView(btn);
+            }
+        }
         AlertDialog d = new AlertDialog.Builder(this)
                 .setTitle(first ? "连接 x.erp 服务器（移动版）" : "切换服务器（移动版）")
                 .setView(box)
@@ -441,6 +471,7 @@ public class MainActivity extends Activity {
     }
 
     private void testAndUse(List<String> cands, boolean first) {
+        autoSwitchAttempted = false;
         String primary = cands.get(0);
         ProgressDialog pd = ProgressDialog.show(this, null, "正在连接 " + primary + " …", true, false);
         new Thread(() -> {
@@ -460,9 +491,134 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    static final int MAX_SERVER_HISTORY = 8;
+    private boolean autoSwitchAttempted = false;
+
+    static boolean isLanUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        try {
+            String host = java.net.URI.create(url).getHost();
+            if (host == null) return false;
+            host = host.toLowerCase();
+            if (host.equals("localhost") || host.endsWith(".local") || host.equals("127.0.0.1")) return true;
+            if (host.matches("^10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$")) return true;
+            if (host.matches("^192\\.168\\.\\d{1,3}\\.\\d{1,3}$")) return true;
+            if (host.matches("^172\\.(1[6-9]|2\\d|3[0-1])\\.\\d{1,3}\\.\\d{1,3}$")) return true;
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    private List<String[]> loadServerHistory() {
+        List<String[]> out = new ArrayList<>();
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray(prefs.getString("server_history", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject o = arr.optJSONObject(i);
+                if (o != null && !o.optString("url", "").isEmpty()) {
+                    out.add(new String[]{ o.optString("url", ""), o.optString("companyName", ""), o.optString("lastUsedAt", "") });
+                }
+            }
+        } catch (Exception ignored) { }
+        if (out.isEmpty() && server != null && !server.isEmpty()) {
+            out.add(new String[]{ server, "", "" });
+        }
+        return out;
+    }
+
+    private void recordServerHistory(String url, String companyName) {
+        if (url == null || url.trim().isEmpty()) return;
+        url = url.trim().replaceAll("/+$", "");
+        List<String[]> cur = loadServerHistory();
+        String co = companyName == null ? "" : companyName.trim();
+        for (String[] r : cur) if (r[0].equals(url) && co.isEmpty()) co = r[1];
+        String now = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date());
+        org.json.JSONArray next = new org.json.JSONArray();
+        try {
+            next.put(new org.json.JSONObject().put("url", url).put("companyName", co).put("lastUsedAt", now).put("isLan", isLanUrl(url)));
+            for (String[] r : cur) {
+                if (r[0].equals(url) || next.length() >= MAX_SERVER_HISTORY) continue;
+                next.put(new org.json.JSONObject().put("url", r[0]).put("companyName", r[1]).put("lastUsedAt", r[2]).put("isLan", isLanUrl(r[0])));
+            }
+        } catch (Exception ignored) { }
+        prefs.edit().putString("server_history", next.toString()).apply();
+    }
+
+    private void removeServerHistory(String url) {
+        List<String[]> cur = loadServerHistory();
+        org.json.JSONArray next = new org.json.JSONArray();
+        for (String[] r : cur) {
+            if (r[0].equals(url)) continue;
+            try { next.put(new org.json.JSONObject().put("url", r[0]).put("companyName", r[1]).put("lastUsedAt", r[2]).put("isLan", isLanUrl(r[0]))); } catch (Exception ignored) { }
+        }
+        prefs.edit().putString("server_history", next.toString()).apply();
+    }
+
+    static String[] pingInfo(String url, int timeout) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url + "/api/ping").openConnection();
+            c.setConnectTimeout(timeout);
+            c.setReadTimeout(timeout);
+            InputStream is = c.getInputStream();
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] b = new byte[2048];
+            int n;
+            while ((n = is.read(b)) > 0 && bo.size() < 8192) bo.write(b, 0, n);
+            String body = bo.toString("UTF-8");
+            if (!body.contains("\"XERP\"")) return null;
+            String co = "";
+            try {
+                org.json.JSONObject jo = new org.json.JSONObject(body);
+                co = jo.optString("company", jo.optString("companyName", ""));
+            } catch (Exception ignored) { }
+            return new String[]{ url, co };
+        } catch (Exception e) { return null; }
+        finally { if (c != null) c.disconnect(); }
+    }
+
+    private void tryAutoSwitchHistory(Runnable onNone) {
+        if (autoSwitchAttempted) { if (onNone != null) onNone.run(); return; }
+        autoSwitchAttempted = true;
+        final String curUrl = server;
+        final List<String[]> hist = loadServerHistory();
+        String curCo = "";
+        for (String[] r : hist) if (r[0].equals(curUrl)) curCo = r[1];
+        final String targetCo = curCo;
+        if (targetCo.isEmpty() || hist.size() < 2) { if (onNone != null) onNone.run(); return; }
+        new Thread(() -> {
+            List<String[]> ok = Collections.synchronizedList(new ArrayList<>());
+            ExecutorService pool = Executors.newFixedThreadPool(Math.min(4, hist.size()));
+            for (String[] r : hist) {
+                if (r[0].equals(curUrl)) continue;
+                final String cand = r[0];
+                pool.execute(() -> { String[] info = pingInfo(cand, 2500); if (info != null && targetCo.equals(info[1])) ok.add(info); });
+            }
+            pool.shutdown();
+            try { pool.awaitTermination(3500, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) { }
+            String picked = null;
+            for (String[] info : ok) { if (isLanUrl(info[0])) { picked = info[0]; break; } }
+            if (picked == null && !ok.isEmpty()) picked = ok.get(0)[0];
+            final String best = picked;
+            ui.post(() -> {
+                if (best != null) {
+                    recordServerHistory(best, targetCo);
+                    toast("已自动切换至同公司可用地址：" + best);
+                    useServer(best);
+                } else if (onNone != null) {
+                    onNone.run();
+                }
+            });
+        }).start();
+    }
+
     private void useServer(String url) {
         server = url;
         prefs.edit().putString("server", url).apply();
+        recordServerHistory(url, "");
+        new Thread(() -> {
+            String[] info = pingInfo(url, 3000);
+            if (info != null && info[1] != null && !info[1].isEmpty()) recordServerHistory(url, info[1]);
+        }).start();
         web.clearHistory();
         showConnecting();
         openServer(++connSeq);  // 刚探测过，直接打开
@@ -542,10 +698,11 @@ public class MainActivity extends Activity {
     }
 
     private void markDone(String url) {
-        if (!pageFailed && url != null && !server.isEmpty() && isSameOrigin(Uri.parse(url), server)) { pageDone = true; hideConnecting(); }
+        if (!pageFailed && url != null && !server.isEmpty() && isSameOrigin(Uri.parse(url), server)) { pageDone = true; autoSwitchAttempted = false; hideConnecting(); }
     }
 
     private void showError(String why) {
+        tryAutoSwitchHistory(null);
         hideConnecting();
         String html = "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'><meta charset='utf-8'>"
                 + "<style>body{font-family:sans-serif;padding:48px 24px;text-align:center;color:#1f2937}h2{margin:12px 0}p{color:#6b7280;line-height:1.6}"
@@ -553,7 +710,7 @@ public class MainActivity extends Activity {
                 + ".a{background:#0d9488;color:#fff}.b{background:#f0fdfa;color:#0d9488}</style></head><body>"
                 + "<div style='font-size:48px'>📡</div><h2>连不上 x.erp 服务器（移动版）</h2><p>" + escape(server) + "<br>" + escape(why) + "</p>"
                 + "<p>请确认手机连着店里 / 公司的 Wi-Fi，服务器已开机。</p>"
-                + "<button class='a' onclick='XerpApp.retry()'>重试</button><button class='b' onclick='XerpApp.changeServer()'>更换服务器</button></body></html>";
+                + "<button class='a' onclick='XerpApp.retry()'>重试</button><button class='b' onclick='XerpApp.changeServer()'>更换服务器 / 切换历史地址</button></body></html>";
         web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
     }
 

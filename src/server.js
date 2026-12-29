@@ -8234,7 +8234,7 @@ function visibleData(ctx) {
       const links = invoiceOrderLinks(inv);
       if (links.length) {
         return links.every(l => {
-          const col = l.orderKind === 'grain' ? 'grainDocs' : (ORD[l.orderKind]?.col);
+          const col = invoiceLinkCol(l.orderKind);
           const o = col ? get(col, l.orderId) : null;
           return o ? storeScope.has(o.storeId || o.wh || DEFAULT_WH) : false;
         });
@@ -8592,7 +8592,7 @@ function assertInvoiceAccess(ctx, inv, label = '发票') {
   const links = invoiceOrderLinks(inv);
   if (links.length) {
     for (const l of links) {
-      const col = l.orderKind === 'grain' ? 'grainDocs' : (ORD[l.orderKind]?.col);
+      const col = invoiceLinkCol(l.orderKind);
       const ord = col ? get(col, l.orderId) : null;
       if (ord) assertStoreAllowed(ctx, ord.storeId || ord.wh || DEFAULT_WH, label);
     }
@@ -8620,10 +8620,19 @@ function invoiceOrderLinks(inv) {
   if (inv.orderId && inv.orderKind) return [{ orderKind: String(inv.orderKind), orderId: String(inv.orderId), orderNo: String(inv.orderNo || '') }];
   return [];
 }
+function invoiceLinkCol(kind) {
+  if (kind === 'grain') return 'grainDocs';
+  if (kind === 'drying') return 'dryingSettlements';
+  if (kind === 'grainSettlement') return 'grainSettlements';
+  return ORD[kind]?.col || '';
+}
+function isGrainInvKind(kind) {
+  return kind === 'grain' || kind === 'drying' || kind === 'grainSettlement';
+}
 function invoiceLinkOrderAmount(link) {
   if (!link || !link.orderId || !link.orderKind) return 0;
-  if (link.orderKind === 'grain') {
-    const g = get('grainDocs', link.orderId);
+  if (isGrainInvKind(link.orderKind)) {
+    const g = get(invoiceLinkCol(link.orderKind), link.orderId);
     return g ? round2(Math.max(0, Number(g.totalAmount || 0))) : 0;
   }
   if (ORD[link.orderKind]) {
@@ -8823,20 +8832,27 @@ function saveInvoice(ctx, id) {
       const k = `${rl.orderKind}|${rl.orderId}`;
       if (seenKeys.has(k)) continue;
       seenKeys.add(k);
-      const col = rl.orderKind === 'grain' ? 'grainDocs' : (ORD[rl.orderKind] && ORD[rl.orderKind].col);
+      const col = invoiceLinkCol(rl.orderKind);
       if (!col) fail('关联单据类型不正确');
       const ord = get(col, rl.orderId) || fail('关联订单不存在', 404);
       assertStoreAllowed(ctx, ord.storeId || ord.wh || DEFAULT_WH, '登记发票');
-      const validKind = rl.orderKind === 'grain' ? (ord.dir || 'in') === dir : (dir === 'out' ? ['sales', 'salesReturn'] : ['purchase', 'purchaseReturn']).includes(rl.orderKind);
+      const validKind = rl.orderKind === 'grain'
+        ? (ord.dir || 'in') === dir
+        : rl.orderKind === 'drying'
+          ? dir === 'out'
+          : rl.orderKind === 'grainSettlement'
+            ? dir === 'out'
+            : (dir === 'out' ? ['sales', 'salesReturn'] : ['purchase', 'purchaseReturn']).includes(rl.orderKind);
       if (!validKind) fail('发票方向与关联单据不一致');
       if (!isVoiding) {
         if (ord.status === '已作废' || ord.status === '已驳回') fail('不能关联已作废或已驳回单据');
         if (rl.orderKind === 'purchase' && ord.status === '待审核' && needOrderApprove('purchase')) fail('待审核采购单尚未审核生效，按财务规范不能登记发票，请先审核通过', 400);
         if (rl.orderKind === 'sales' && ord.status === '待审核' && needOrderApprove('sales')) fail('待审核销售单尚未审核生效，按财务规范不能登记发票，请先审核通过', 400);
         if (rl.orderKind === 'grain' && ord.approval?.state === 'pending') fail('待确认粮食单尚未生效，不能登记发票');
+        if ((rl.orderKind === 'drying' || rl.orderKind === 'grainSettlement') && ord.status === '待审核') fail('待审核单据尚未生效，不能登记发票', 400);
       }
-      linkCurrencies.add(ord.currency || FX.kind(fxSettings(), rl.orderKind === 'grain' ? (ord.dir === 'out' ? 'sales' : 'purchase') : rl.orderKind, ord));
-      const sourceId = rl.orderKind === 'grain' ? ord.partyId : ord[ORD[rl.orderKind].partyKey];
+      linkCurrencies.add(ord.currency || FX.kind(fxSettings(), isGrainInvKind(rl.orderKind) ? (rl.orderKind === 'grain' && ord.dir !== 'out' ? 'purchase' : 'sales') : rl.orderKind, ord));
+      const sourceId = isGrainInvKind(rl.orderKind) ? (ord.partyId || '') : ord[ORD[rl.orderKind].partyKey];
       if (sourceId && pt && sourceId !== pt.id) fail('多笔关联订单必须属于同一往来单位，且与发票往来单位一致');
       if (sourceId && !pt) {
         const source = dir === 'out' ? get('customers', sourceId) : (get('suppliers', sourceId) || get('customers', sourceId));
@@ -8844,6 +8860,7 @@ function saveInvoice(ctx, id) {
         pt = source;
       }
       if (!sourceId && rl.orderKind === 'grain' && ord.farmerName !== partyName) fail('发票单位与粮食单往来单位不一致');
+      if (!sourceId && (rl.orderKind === 'drying' || rl.orderKind === 'grainSettlement') && ord.partyName && ord.partyName !== partyName) fail('发票单位与粮食结算单往来单位不一致');
       orderLinks.push({ orderKind: rl.orderKind, orderId: rl.orderId, orderNo: ord.no });
     }
     if (linkCurrencies.size > 1) fail('不同币种的订单不能合并开具同一张发票，请按币种分别登记');
@@ -8951,7 +8968,7 @@ function saveInvoice(ctx, id) {
         if (scope) {
           if (dupLinks.length) {
             dupStoreForbidden = dupLinks.some(l => {
-              const col = l.orderKind === 'grain' ? 'grainDocs' : (ORD[l.orderKind]?.col);
+              const col = invoiceLinkCol(l.orderKind);
               const ord = col ? get(col, l.orderId) : null;
               return !ord || !scope.has(ord.storeId || ord.wh || DEFAULT_WH);
             });
@@ -9038,7 +9055,7 @@ function saveInvoice(ctx, id) {
     const invScope = userStoreScope(ctx);
     const firstLinkStore = (() => {
       for (const l of allocatedLinks) {
-        const col = l.orderKind === 'grain' ? 'grainDocs' : (ORD[l.orderKind]?.col);
+        const col = invoiceLinkCol(l.orderKind);
         const ord = col ? get(col, l.orderId) : null;
         if (ord) return ord.storeId || ord.wh || DEFAULT_WH;
       }
@@ -21320,6 +21337,7 @@ route('POST', '/api/drying-settlements/:id/pay', ctx => runIdempotent(ctx, `dryi
 route('DELETE', '/api/drying-settlements/:id', ctx => tx(() => {
   const o = get('dryingSettlements', ctx.params.id) || fail('烘干结算单不存在', 404);
   if (o.paid>0 || o.status === '已结算') fail('已结算单据不能删除');
+  if (list('invoices').some(i => i.status !== '已作废' && invoiceOrderLinks(i).some(l => l.orderKind === 'drying' && l.orderId === o.id))) fail('该单据已关联有效发票，请先作废关联发票后再删除', 409);
   del('dryingSettlements', o.id); audit(ctx, '删除烘干结算单', o.no); return { ok: true };
 }), { perm: 'grain.create' });
 
@@ -22019,6 +22037,7 @@ route('POST', '/api/grain-settlements/:id/pay', ctx => runIdempotent(ctx, `grain
 route('DELETE', '/api/grain-settlements/:id', ctx => tx(() => {
   const o = get('grainSettlements', ctx.params.id) || fail('粮食结算单不存在', 404);
   if (o.paid>0 || o.status === '已结算') fail('已结算单据不能删除');
+  if (list('invoices').some(i => i.status !== '已作废' && invoiceOrderLinks(i).some(l => l.orderKind === 'grainSettlement' && l.orderId === o.id))) fail('该单据已关联有效发票，请先作废关联发票后再删除', 409);
   del('grainSettlements', o.id); audit(ctx, '删除粮食结算单', o.no); return { ok: true };
 }), { perm: 'grain.pay' });
 
@@ -22403,19 +22422,41 @@ route('DELETE', '/api/payrolls/:id', ctx => tx(() => {
 
 /* ---------- #10 固定资产台账 & 按月计提折旧联动财务 ---------- */
 const ASSET = { col: 'fixedAssets', prefix: 'ZC', title: '固定资产' };
+route('GET', '/api/grain/invoice-status', () => {
+  const activeInvs = list('invoices').filter(i => i.status !== '已作废');
+  const build = (col, kind) => {
+    const out = {};
+    for (const d of list(col)) {
+      const linked = activeInvs.filter(i => invoiceOrderLinks(i).some(l => l.orderKind === kind && l.orderId === d.id));
+      const invoicedAmount = round2(sum(linked, i => invoiceAllocatedAmountForOrder(i, kind, d.id)));
+      const total = round2(Math.max(0, Number(d.totalAmount || 0)));
+      const invStatus = invoicedAmount <= 0.001 ? '未开票' : (invoicedAmount + 0.005 >= total && total > 0 ? '已开票' : '部分开票');
+      out[d.id] = {
+        invStatus, invoicedAmount, remainingAmount: round2(Math.max(0, total - invoicedAmount)),
+        invoices: linked.map(i => ({ id: i.id, no: i.no, invNo: i.invNo || '', invType: i.invType || '', taxRate: i.taxRate ?? 0, status: i.status, amount: invoiceAllocatedAmountForOrder(i, kind, d.id) }))
+      };
+    }
+    return out;
+  };
+  return { grain: build('grainDocs', 'grain'), drying: build('dryingSettlements', 'drying'), grainSettlement: build('grainSettlements', 'grainSettlement') };
+}, { perm: ctx => ['grain.view', 'finance'].some(k => ctx.perms.has(k)) ? (ctx.perms.has('finance') ? 'finance' : 'grain.view') : 'grain.view' });
+
 function saveFixedAsset(ctx, id) {
   return tx(() => {
     const b = ctx.body || {}, old = id ? (get('fixedAssets', id) || fail('固定资产不存在', 404)) : null;
+    const assetKind = b.assetKind === 'intangible' || (b.assetKind === undefined && old?.assetKind === 'intangible') ? 'intangible' : 'fixed';
     const name = str(b.name, 80) || fail('请填写资产名称');
     const origValue = round2(Number(b.origValue));
     if (!Number.isFinite(origValue) || origValue <= 0) fail('资产原值必须大于 0');
-    const salvageRate = round2(Math.max(0, Math.min(50, Number(b.salvageRate ?? 5))));
-    const lifeMonths = Math.max(1, Math.min(600, Math.round(Number(b.lifeMonths || 36))));
+    const salvageRate = assetKind === 'intangible' ? round2(Math.max(0, Math.min(50, Number(b.salvageRate ?? 0)))) : round2(Math.max(0, Math.min(50, Number(b.salvageRate ?? 5))));
+    const lifePresets = { '房屋建筑物': 240, '机器设备': 120, '机械设备': 120, '电子设备': 36, '运输工具': 48, '办公家具': 60, '软件专利': 60, '土地使用权': 360, '商标版权': 120 };
+    const category = str(b.category, 40) || (assetKind === 'intangible' ? '软件专利' : '机械设备');
+    const lifeMonths = Math.max(1, Math.min(600, Math.round(Number(b.lifeMonths || lifePresets[category] || (assetKind === 'intangible' ? 60 : 36)))));
     const accumDep = round2(Math.max(0, Math.min(origValue, Number(b.accumDep ?? (old ? old.accumDep : 0)))));
     const netValue = round2(Math.max(0, origValue - accumDep));
     const rec = {
-      ...(old || { id: uid(), no: nextNo(ASSET), createdAt: new Date().toISOString(), lastDepMonth: '' }),
-      name, category: str(b.category, 40) || '机械设备',
+      ...(old || { id: uid(), no: nextNo(assetKind === 'intangible' ? { col: 'fixedAssets', prefix: 'WX', title: '无形资产' } : ASSET), createdAt: new Date().toISOString(), lastDepMonth: '', depHistory: [] }),
+      assetKind, name, category,
       date: isDate(b.buyDate || b.date) ? (b.buyDate || b.date) : today(),
       buyDate: isDate(b.buyDate || b.date) ? (b.buyDate || b.date) : today(),
       origValue, salvageRate, lifeMonths, accumDep, netValue,
@@ -22423,7 +22464,7 @@ function saveFixedAsset(ctx, id) {
       status: ['使用中', '闲置', '已报废'].includes(b.status) ? b.status : '使用中',
       note: str(b.note, 300)
     };
-    put('fixedAssets', rec); audit(ctx, old ? '修改固定资产' : '新增固定资产', `${rec.no} ${rec.name}`); return rec;
+    put('fixedAssets', rec); audit(ctx, (old ? '修改' : '新增') + (assetKind === 'intangible' ? '无形资产' : '固定资产'), `${rec.no} ${rec.name}`); return rec;
   });
 }
 route('POST', '/api/fixed-assets', ctx => saveFixedAsset(ctx, null), { perm: 'finance' });
@@ -22445,7 +22486,7 @@ route('POST', '/api/fixed-assets/depreciate', ctx => tx(() => {
     if (a.buyDate && String(a.buyDate).slice(0, 7) > month) return false;
     return true;
   });
-  let totalDep = 0, count = 0;
+  let totalDep = 0, count = 0, fixedDep = 0, intangAmort = 0;
   for (const a of assets) {
     const salvage = round2(a.origValue * (a.salvageRate || 0) / 100);
     const maxDep = round2(Math.max(0, a.origValue - salvage));
@@ -22458,17 +22499,48 @@ route('POST', '/api/fixed-assets/depreciate', ctx => tx(() => {
     const doneMonths = Array.isArray(a.depMonths) ? a.depMonths : (a.lastDepMonth ? [a.lastDepMonth] : []);
     a.depMonths = [...new Set([...doneMonths, month])].sort();
     a.depAmounts = { ...(a.depAmounts || {}), [month]: step };
+    a.depHistory = [...(Array.isArray(a.depHistory) ? a.depHistory : []), { month, date: postingDate, amount: step, accumAfter: a.accumDep, netAfter: a.netValue, kind: a.assetKind === 'intangible' ? '摊销' : '折旧', operator: ctx.user.name }];
     a.lastDepMonth = a.depMonths[a.depMonths.length - 1];
     put('fixedAssets', a);
     totalDep = round2(totalDep + step);
+    if (a.assetKind === 'intangible') intangAmort = round2(intangAmort + step);
+    else fixedDep = round2(fixedDep + step);
     count++;
   }
   if (!count) fail(`${month} 没有需要计提折旧的在用资产（可能该月已计提、早于购置月份或已提足）`);
   const acct = b.account ? pickAccount({ account: b.account }) : null;
   // 折旧属非现金费用：记入费用统计但不扣减任何资金账户余额
-  put('finance', { id: uid(), date: postingDate, type: 'expense', category: '固定资产折旧', amount: totalDep, account: acct ? acct.id : '', method: acct ? acct.kind : '折旧摊销', nonCash: true, ref: 'ZJ-' + month, note: `${month} 固定资产月度折旧（${count} 项，非现金费用）`, operator: ctx.user.name });
+  const finId = uid();
+  put('finance', { id: finId, date: postingDate, type: 'expense', category: '固定资产折旧', amount: totalDep, account: acct ? acct.id : '', method: acct ? acct.kind : '折旧摊销', nonCash: true, ref: 'ZJ-' + month, note: `${month} 资产月度折旧/摊销（${count} 项，固定${fixedDep} 无形${intangAmort}，非现金费用）`, operator: ctx.user.name });
+  let voucherId = '';
+  if (b.autoVoucher) {
+    const books = list('glBooks');
+    const book = (b.bookId && books.find(x => x.id === b.bookId)) || books[0];
+    if (book) {
+      const subs = list('glSubjects').filter(s => s.bookId === book.id && s.enabled);
+      const expCode = book.rules?.expense || subs.find(s => s.role === 'expense')?.code || '6602';
+      const depCode = book.rules?.accumDep || subs.find(s => s.role === 'accumDep')?.code || '1602';
+      const amortCode = subs.find(s => s.role === 'accumAmort')?.code || depCode;
+      const vLines = [];
+      if (fixedDep > 0) {
+        const c = Math.round(fixedDep * 100);
+        vLines.push({ subjectCode: expCode, subjectName: subs.find(s => s.code === expCode)?.name || '管理费用', debitCents: c, creditCents: 0, summary: `${month} 固定资产折旧`, aux: {} });
+        vLines.push({ subjectCode: depCode, subjectName: subs.find(s => s.code === depCode)?.name || '累计折旧', debitCents: 0, creditCents: c, summary: `${month} 累计折旧`, aux: {} });
+      }
+      if (intangAmort > 0) {
+        const c = Math.round(intangAmort * 100);
+        vLines.push({ subjectCode: expCode, subjectName: subs.find(s => s.code === expCode)?.name || '管理费用', debitCents: c, creditCents: 0, summary: `${month} 无形资产摊销`, aux: {} });
+        vLines.push({ subjectCode: amortCode, subjectName: subs.find(s => s.code === amortCode)?.name || '累计摊销', debitCents: 0, creditCents: c, summary: `${month} 累计摊销`, aux: {} });
+      }
+      const pMatch = list('glPeriods').find(p => p.bookId === book.id && p.start <= postingDate && p.end >= postingDate && p.status === 'open');
+      if (vLines.length && pMatch) {
+        voucherId = uid();
+        put('glVouchers', { id: voucherId, bookId: book.id, periodId: pMatch.id, date: postingDate, originalDate: postingDate, no: nextNo({ col: 'glVouchers', prefix: 'JV' }), kind: 'auto', sourceKey: 'finance:' + finId, ruleVersion: book.version, currency: book.currency, lines: vLines, summary: `${month} 自动计提折旧/摊销`, status: 'draft', version: 1, creatorId: ctx.user.id, at: new Date().toISOString() });
+      }
+    }
+  }
   audit(ctx, '固定资产计提折旧', `${month} ${count}项 ¥${totalDep.toFixed(2)}`);
-  return { month, count, totalDep };
+  return { month, count, totalDep, fixedDep, intangAmort, ...(voucherId ? { voucherId } : {}) };
 }), { perm: 'finance' });
 route('POST', '/api/fixed-assets/depreciate/undo', ctx => tx(() => {
   const month = str((ctx.body || {}).month, 7);
