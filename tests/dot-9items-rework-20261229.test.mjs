@@ -636,40 +636,157 @@ test('Dot7-I6: 缺 .deployment-meta.json 时保守返回不确定；三端客户
   assert.match(portalSrc, /outErr\.startupBlocked = true;/);
 });
 
-test('Dot7-N1/#386: 任务状态弹窗仅显示当前合法选项并明确成员配置指引（不弱化SoD）', () => {
+test('Dot7-N1/#386: 任务按钮/弹窗与服务端 project.accept/project.work 严格一致（5角色矩阵 + 不弱化SoD）', () => {
   const start = HTML.indexOf('function pmTaskStatus(t)');
   const end = HTML.indexOf('function pmProduce(t)');
   assert.ok(start > 0 && end > start);
   const fnCode = HTML.slice(start, end);
-  const captured = {};
-  const ctx = {
-    ME: { id: 'u1' },
-    pmPageData: { project: { status: '执行中' } },
-    can: perm => ['project.task', 'project.approve'].includes(perm),
-    esc: s => String(s ?? ''),
-    modalHead: s => s,
-    openModal: html => { captured.readOnlyHtml = html; },
-    pmForm: (title, tail, fields, data, note) => { captured.form = { title, tail, fields, data, note }; },
+
+  const rowStart = HTML.indexOf('const projRunning = p.status === \'执行中\';');
+  const rowEnd = HTML.indexOf('}).join(\'\') : `<tr><td colspan="5" class="empty">暂无任务</td></tr>`');
+  assert.ok(rowStart > 0 && rowEnd > rowStart);
+  const rowFnCode = `function renderRow(p, t, ME, can, esc) { ${HTML.slice(rowStart, rowEnd)} }`;
+
+  const runCase = (perms, meId, task, projStatus = '执行中') => {
+    const captured = { form: null, readOnlyHtml: '' };
+    const canFn = perm => perms.includes(perm);
+    const ctx = {
+      ME: { id: meId },
+      pmPageData: { project: { status: projStatus } },
+      can: canFn,
+      esc: s => String(s ?? ''),
+      modalHead: s => s,
+      openModal: html => { captured.readOnlyHtml = html; },
+      pmForm: (title, tail, fields, data, note) => { captured.form = { title, tail, fields, data, note }; },
+    };
+    vm.runInNewContext(`${fnCode}\n${rowFnCode}`, ctx);
+    const rowHtml = ctx.renderRow({ status: projStatus }, task, ctx.ME, canFn, ctx.esc);
+    const btnMatch = rowHtml.match(/data-pm-task="[^"]*">([^<]+)<\/button>/);
+    const btnLabel = btnMatch ? btnMatch[1] : '';
+    ctx.pmTaskStatus(task);
+    return { btnLabel, rowHtml, ...captured };
   };
-  vm.runInNewContext(fnCode, ctx);
 
-  // 提交人本人看「待验收」任务：选项不含「已完成」，note 含角色权限与账号/成员管理指引
-  ctx.pmTaskStatus({ id: 't1', name: '结构设计', status: '待验收', progress: 99, submittedBy: 'u1', assigneeId: 'u1' });
-  const selfOpts = captured.form.fields.find(f => f.n === 'status').opts;
-  assert.equal(selfOpts.includes('已完成'), false, 'submitter must NOT see 已完成 option');
-  assert.match(captured.form.note, /系统设置 → 角色权限与账号/);
-  assert.match(captured.form.note, /成员管理/);
+  const pendingTask = { id: 't1', name: '结构设计', kind: '设计', weight: 100, startDate: '2026-12-01', endDate: '2026-12-30', status: '待验收', progress: 99, submittedBy: 'uExec', assigneeId: 'uExec' };
 
-  // 独立验收员看「待验收」任务：选项包含「已完成」
-  ctx.ME = { id: 'u2' };
-  ctx.pmTaskStatus({ id: 't1', name: '结构设计', status: '待验收', progress: 99, submittedBy: 'u1', assigneeId: 'u1' });
-  const accOpts = captured.form.fields.find(f => f.n === 'status').opts;
-  assert.equal(accOpts.includes('已完成'), true, 'independent approver MUST see 已完成 option');
+  // 1. 最小合法验收人（仅有 project.view/accept/close，无 project.approve/work/task）
+  const rAcc = runCase(['project.view', 'project.accept', 'project.close'], 'uAcc', pendingTask);
+  assert.equal(rAcc.btnLabel, '独立验收');
+  assert.deepEqual([...rAcc.form.fields.find(f => f.n === 'status').opts], ['已完成']);
+  assert.equal(rAcc.form.fields.some(f => f.n === 'progress'), false, 'accept-only modal must omit progress field');
+  const accNoteField = rAcc.form.fields.find(f => f.n === 'note');
+  assert.equal(accNoteField.l, '验收说明');
+  assert.equal(accNoteField.req, 1);
+  assert.equal(rAcc.form.data.progress, 100);
+
+  // 2. 仅有立项审批权（project.approve，无 project.accept）
+  const rAppr = runCase(['project.view', 'project.approve'], 'uAppr', pendingTask);
+  assert.equal(rAppr.btnLabel, '查看状态');
+  assert.equal(rAppr.form, null);
+  assert.match(rAppr.readOnlyHtml, /验收任务/);
+
+  // 3. 最小合法执行人（project.view + project.work，本人负责）
+  const runTask = { ...pendingTask, status: '进行中', progress: 50, submittedBy: '' };
+  const rExecRun = runCase(['project.view', 'project.work'], 'uExec', runTask);
+  assert.equal(rExecRun.btnLabel, '更新进度');
+  assert.deepEqual([...rExecRun.form.fields.find(f => f.n === 'status').opts], ['进行中', '阻塞', '待验收']);
+  assert.equal(rExecRun.form.fields.some(f => f.n === 'progress'), true);
+  assert.equal(rExecRun.form.fields.find(f => f.n === 'note').req, 1);
+  // 提交待验收后本人不可验收
+  const rExecSelf = runCase(['project.view', 'project.work'], 'uExec', pendingTask);
+  assert.equal(rExecSelf.btnLabel, '更新进度');
+  assert.deepEqual([...rExecSelf.form.fields.find(f => f.n === 'status').opts], ['进行中', '阻塞']);
+  assert.match(rExecSelf.rowHtml, /待其他具备「验收任务」权限的成员验收/);
+  assert.match(rExecSelf.form.note, /验收任务/);
+  assert.match(rExecSelf.form.note, /成员管理/);
+
+  // 3b. 兼有执行+验收权：非负责人无 project.task 仅可独立验收；有 project.task 可更新或验收
+  const rBothNonAssignee = runCase(['project.view', 'project.work', 'project.accept'], 'uBoth', pendingTask);
+  assert.equal(rBothNonAssignee.btnLabel, '独立验收');
+  assert.deepEqual([...rBothNonAssignee.form.fields.find(f => f.n === 'status').opts], ['已完成']);
+  const rBoth = runCase(['project.view', 'project.work', 'project.task', 'project.accept'], 'uBoth', pendingTask);
+  assert.equal(rBoth.btnLabel, '更新 / 验收');
+  assert.deepEqual([...rBoth.form.fields.find(f => f.n === 'status').opts], ['进行中', '阻塞', '已完成']);
+
+  // 4. 非负责人仅持 project.work（无 project.task）-> 只读
+  const rNonAssignee = runCase(['project.view', 'project.work'], 'uOther', pendingTask);
+  assert.equal(rNonAssignee.btnLabel, '查看状态');
+  assert.equal(rNonAssignee.form, null);
+  assert.match(rNonAssignee.readOnlyHtml, /验收任务/);
+
+  // 5. 仅持 project.task（无 project.work）-> 只读
+  const rTaskOnly = runCase(['project.view', 'project.task'], 'uTaskOnly', runTask);
+  assert.equal(rTaskOnly.btnLabel, '查看状态');
+  assert.equal(rTaskOnly.form, null);
+  assert.match(rTaskOnly.readOnlyHtml, /更新任务及报工/);
+  assert.match(rTaskOnly.readOnlyHtml, /分派任务/);
 
   // 非执行中项目：只读提示弹窗，无提交表单
-  captured.form = null;
-  ctx.pmPageData = { project: { status: '已完结' } };
-  ctx.pmTaskStatus({ id: 't1', name: '结构设计', status: '已完成', progress: 100, submittedBy: 'u1', assigneeId: 'u1' });
-  assert.equal(captured.form, null);
-  assert.match(captured.readOnlyHtml, /已完结/);
+  const rClosed = runCase(['project.view', 'project.work', 'project.accept'], 'uAcc', { ...pendingTask, status: '已完成', progress: 100 }, '已完结');
+  assert.equal(rClosed.btnLabel, '查看状态');
+  assert.equal(rClosed.form, null);
+  assert.match(rClosed.readOnlyHtml, /已完结/);
+});
+
+test('Dot7-N1/#386 HTTP: 最小合法执行人/独立验收人闭环（approve-only拒403，列表详情状态进度一致）', async t => {
+  const s = await startServer(t);
+  const k = () => crypto.randomUUID();
+  const tok = (await s.ok('POST', '/api/login', { username: 'admin', password: 'admin123' })).token;
+  await s.ok('PUT', '/api/settings', { modules: ['inventory', 'products', 'projects'] }, tok);
+
+  const execRole = await s.ok('POST', '/api/roles', { name: '最小执行员', perms: ['project.view', 'project.work'] }, tok);
+  const execUser = await s.ok('POST', '/api/users', { username: 'min_exec', name: '执行员', password: 'password123', roleId: execRole.id }, tok);
+  const execTok = (await s.ok('POST', '/api/login', { username: 'min_exec', password: 'password123' })).token;
+
+  const apprRole = await s.ok('POST', '/api/roles', { name: '仅立项审批员2', perms: ['project.view', 'project.approve'] }, tok);
+  const apprUser = await s.ok('POST', '/api/users', { username: 'min_appr', name: '立项审批员2', password: 'password123', roleId: apprRole.id }, tok);
+  const apprTok = (await s.ok('POST', '/api/login', { username: 'min_appr', password: 'password123' })).token;
+
+  const accRole = await s.ok('POST', '/api/roles', { name: '最小验收员', perms: ['project.view', 'project.accept', 'project.close'] }, tok);
+  const accUser = await s.ok('POST', '/api/users', { username: 'min_acc', name: '验收员2', password: 'password123', roleId: accRole.id }, tok);
+  const accTok = (await s.ok('POST', '/api/login', { username: 'min_acc', password: 'password123' })).token;
+
+  const p = await s.ok('POST', '/api/projects', { name: '最小角色闭环项目', code: 'MIN-N1', idempotencyKey: k() }, tok);
+  await s.ok('POST', `/api/projects/${p.id}/members`, { userId: execUser.id, role: 'worker', idempotencyKey: k() }, tok);
+  await s.ok('POST', `/api/projects/${p.id}/members`, { userId: apprUser.id, role: 'reviewer', idempotencyKey: k() }, tok);
+  await s.ok('POST', `/api/projects/${p.id}/members`, { userId: accUser.id, role: 'acceptor', idempotencyKey: k() }, tok);
+  const task = await s.ok('POST', `/api/projects/${p.id}/tasks`, {
+    name: '接口联调', kind: '设计', weight: 100, startDate: '2026-12-01', endDate: '2026-12-30',
+    assigneeId: execUser.id, idempotencyKey: k(),
+  }, tok);
+  const pAfterTask = (await s.ok('GET', `/api/projects/${p.id}`, undefined, tok)).project;
+  const sub = await s.ok('POST', `/api/projects/${p.id}/actions/submit`, { version: pAfterTask.version, idempotencyKey: k() }, tok);
+  const app = await s.ok('POST', `/api/projects/${p.id}/actions/approve`, { version: sub.version, idempotencyKey: k() }, apprTok);
+  assert.equal(app.status, '执行中');
+
+  // 最小执行人：更新进行中 50% -> 提交待验收 99% -> 自验收 403
+  const t50 = await s.ok('POST', `/api/projects/${p.id}/tasks/${task.id}/status`, { version: task.version, status: '进行中', progress: 50, note: '已完成一半', idempotencyKey: k() }, execTok);
+  assert.equal(t50.status, '进行中');
+  assert.equal(t50.progress, 50);
+  const tSub = await s.ok('POST', `/api/projects/${p.id}/tasks/${task.id}/status`, { version: t50.version, status: '待验收', progress: 99, note: '提交验收', idempotencyKey: k() }, execTok);
+  assert.equal(tSub.status, '待验收');
+  assert.equal(tSub.progress, 99);
+  const selfAcc = await s.req('POST', `/api/projects/${p.id}/tasks/${task.id}/status`, { version: tSub.version, status: '已完成', progress: 100, note: '自审', idempotencyKey: k() }, execTok);
+  assert.equal(selfAcc.status, 403, 'executor must NOT self-accept');
+
+  // 仅立项审批员（无 project.accept）验收任务 403
+  const apprAcc = await s.req('POST', `/api/projects/${p.id}/tasks/${task.id}/status`, { version: tSub.version, status: '已完成', progress: 100, note: '无验收权尝试', idempotencyKey: k() }, apprTok);
+  assert.equal(apprAcc.status, 403, 'approve-only user must NOT accept task');
+
+  // 最小验收员（无 project.approve/work/task）独立验收 -> 项目待验收 -> 结项
+  const tDone = await s.ok('POST', `/api/projects/${p.id}/tasks/${task.id}/status`, { version: tSub.version, status: '已完成', note: '独立验收通过', idempotencyKey: k() }, accTok);
+  assert.equal(tDone.status, '已完成');
+  assert.equal(tDone.progress, 100);
+
+  const pAcc = await s.ok('POST', `/api/projects/${p.id}/actions/accept`, { version: app.version, idempotencyKey: k() }, accTok);
+  assert.equal(pAcc.status, '待验收');
+  const pClose = await s.ok('POST', `/api/projects/${p.id}/actions/close`, { version: pAcc.version, idempotencyKey: k() }, accTok);
+  assert.equal(pClose.status, '已完结');
+
+  const listRow = (await s.ok('GET', '/api/projects', undefined, accTok)).find(r => r.id === p.id);
+  const detail = await s.ok('GET', `/api/projects/${p.id}`, undefined, accTok);
+  assert.ok(listRow, 'project must appear in list');
+  assert.equal(listRow.status, detail.project.status);
+  assert.equal(listRow.progress.percent, detail.progress.percent);
+  assert.equal(listRow.progress.percent, 100);
 });
