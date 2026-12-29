@@ -115,15 +115,18 @@ export class HarmonyConfigStore {
     const hit = pickAutoSwitchCandidate(curKey, curCompany, probes, curServerId, curAutoAllowed);
     if (!hit) return null;
     HarmonyConfigStore.saveServerUrl(hit.url, hit.companyName, hit.serverId || '', hit.autoSwitchAllowed === true);
-    return {
+    const entry: ServerHistoryEntry = {
       url: hit.url,
       companyName: hit.companyName,
       lastUsedAt: new Date().toISOString(),
       isLan: hit.isLan,
-      ...(hit.serverId ? { serverId: hit.serverId } : {}),
       deploymentIdentityCertain: hit.deploymentIdentityCertain === true,
       autoSwitchAllowed: hit.autoSwitchAllowed === true
     };
+    if (hit.serverId) {
+      entry.serverId = hit.serverId;
+    }
+    return entry;
   }
 
   static getScopedValue(companyCode: string, userId: string, key: string, fallback: string = ''): string {
@@ -160,7 +163,7 @@ export class HarmonyConfigStore {
         readTimeout: 5000,
         header: {
           'Accept': 'application/json',
-          'User-Agent': 'x.erp-harmony/3.1.0'
+          'User-Agent': 'x.erp-harmony/3.2.0'
         }
         // TLS verification stays enabled by default; never globally bypass invalid certificates.
       });
@@ -197,20 +200,23 @@ export class HarmonyConfigStore {
         // non-JSON 200 may be a proxy splash page
       }
       const legacy = isLegacyServerVersion(ver);
-      return {
+      const result: PingResult = {
         ok: true,
         serverVersion: ver,
         companyName,
         serverId,
         deploymentIdentityCertain,
         autoSwitchAllowed,
-        ...(deploymentIdentityWarning ? { deploymentIdentityWarning } : {}),
         httpCode: code,
         isLegacyServer: legacy,
         message: legacy
           ? `连接成功（服务端 v${ver} 低于推荐 v${MIN_RECOMMENDED_SERVER_VERSION}）：单扫启用会话隔离兼容，连续扫码盘点等新能力请升级服务端或改用手工/扫码枪`
           : (deploymentIdentityWarning ? `连接成功（部署身份待确认：${deploymentIdentityWarning}）` : (ver ? `连接成功（服务端 v${ver}）` : '连接成功'))
       };
+      if (deploymentIdentityWarning) {
+        result.deploymentIdentityWarning = deploymentIdentityWarning;
+      }
+      return result;
     } catch (err) {
       const detail = err ? String((err as Error).message || err) : '网络不可达';
       const hint = parsed.isHttps

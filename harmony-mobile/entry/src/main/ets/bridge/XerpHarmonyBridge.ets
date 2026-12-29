@@ -14,6 +14,7 @@ import {
   MIN_RECOMMENDED_SERVER_VERSION,
   ScanSessionCoordinator,
   SingleScanMode,
+  SingleScanOutcome,
   buildLegacyCancelClearScript,
   buildLegacyDeliveryScript,
   isTrustedErpUrl,
@@ -210,7 +211,7 @@ export class XerpHarmonyBridge {
   }
 
   private dispatchSingleScanOutcome(
-    outcome: ReturnType<ScanSessionCoordinator['resolveSingleScan']>,
+    outcome: SingleScanOutcome,
     legacySnapshot: string
   ): void {
     if (outcome.action === 'drop') return;
@@ -301,8 +302,10 @@ export class XerpHarmonyBridge {
       onDone();
     };
     try {
-      const adapter = controller.createWebPrintDocumentAdapter(job.title || 'x.erp 鸿蒙版');
-      print.print(this.context, adapter).then(() => {
+      const jobName = job.title || 'x.erp 鸿蒙版';
+      const adapter = controller.createWebPrintDocumentAdapter(jobName);
+      const printAttrs: print.PrintAttributes = { copyNumber: 1 };
+      print.print(jobName, adapter, printAttrs, this.context).then(() => {
         cleanDone();
       }).catch(() => {
         this.toast('已取消打印或系统打印服务暂不可用，可重试或导出 PDF');
