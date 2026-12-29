@@ -515,29 +515,40 @@ public class MainActivity extends Activity {
             for (int i = 0; i < arr.length(); i++) {
                 org.json.JSONObject o = arr.optJSONObject(i);
                 if (o != null && !o.optString("url", "").isEmpty()) {
-                    out.add(new String[]{ o.optString("url", ""), o.optString("companyName", ""), o.optString("lastUsedAt", "") });
+                    out.add(new String[]{ o.optString("url", ""), o.optString("companyName", ""), o.optString("lastUsedAt", ""), o.optString("serverId", "") });
                 }
             }
         } catch (Exception ignored) { }
         if (out.isEmpty() && server != null && !server.isEmpty()) {
-            out.add(new String[]{ server, "", "" });
+            out.add(new String[]{ server, "", "", "" });
         }
         return out;
     }
 
     private void recordServerHistory(String url, String companyName) {
+        recordServerHistory(url, companyName, "");
+    }
+
+    private void recordServerHistory(String url, String companyName, String serverId) {
         if (url == null || url.trim().isEmpty()) return;
         url = url.trim().replaceAll("/+$", "");
         List<String[]> cur = loadServerHistory();
         String co = companyName == null ? "" : companyName.trim();
-        for (String[] r : cur) if (r[0].equals(url) && co.isEmpty()) co = r[1];
+        String sid = serverId == null ? "" : serverId.trim();
+        for (String[] r : cur) {
+            if (r[0].equals(url)) {
+                if (co.isEmpty()) co = r[1];
+                if (sid.isEmpty() && r.length > 3) sid = r[3];
+            }
+        }
         String now = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date());
         org.json.JSONArray next = new org.json.JSONArray();
         try {
-            next.put(new org.json.JSONObject().put("url", url).put("companyName", co).put("lastUsedAt", now).put("isLan", isLanUrl(url)));
+            next.put(new org.json.JSONObject().put("url", url).put("companyName", co).put("serverId", sid).put("lastUsedAt", now).put("isLan", isLanUrl(url)));
             for (String[] r : cur) {
                 if (r[0].equals(url) || next.length() >= MAX_SERVER_HISTORY) continue;
-                next.put(new org.json.JSONObject().put("url", r[0]).put("companyName", r[1]).put("lastUsedAt", r[2]).put("isLan", isLanUrl(r[0])));
+                String rSid = r.length > 3 ? r[3] : "";
+                next.put(new org.json.JSONObject().put("url", r[0]).put("companyName", r[1]).put("serverId", rSid).put("lastUsedAt", r[2]).put("isLan", isLanUrl(r[0])));
             }
         } catch (Exception ignored) { }
         prefs.edit().putString("server_history", next.toString()).apply();
@@ -548,7 +559,8 @@ public class MainActivity extends Activity {
         org.json.JSONArray next = new org.json.JSONArray();
         for (String[] r : cur) {
             if (r[0].equals(url)) continue;
-            try { next.put(new org.json.JSONObject().put("url", r[0]).put("companyName", r[1]).put("lastUsedAt", r[2]).put("isLan", isLanUrl(r[0]))); } catch (Exception ignored) { }
+            String rSid = r.length > 3 ? r[3] : "";
+            try { next.put(new org.json.JSONObject().put("url", r[0]).put("companyName", r[1]).put("serverId", rSid).put("lastUsedAt", r[2]).put("isLan", isLanUrl(r[0]))); } catch (Exception ignored) { }
         }
         prefs.edit().putString("server_history", next.toString()).apply();
     }
@@ -566,12 +578,13 @@ public class MainActivity extends Activity {
             while ((n = is.read(b)) > 0 && bo.size() < 8192) bo.write(b, 0, n);
             String body = bo.toString("UTF-8");
             if (!body.contains("\"XERP\"")) return null;
-            String co = "";
+            String co = "", sid = "";
             try {
                 org.json.JSONObject jo = new org.json.JSONObject(body);
                 co = jo.optString("company", jo.optString("companyName", ""));
+                sid = jo.optString("serverId", jo.optString("instanceId", ""));
             } catch (Exception ignored) { }
-            return new String[]{ url, co };
+            return new String[]{ url, co, sid };
         } catch (Exception e) { return null; }
         finally { if (c != null) c.disconnect(); }
     }
@@ -581,27 +594,43 @@ public class MainActivity extends Activity {
         autoSwitchAttempted = true;
         final String curUrl = server;
         final List<String[]> hist = loadServerHistory();
-        String curCo = "";
-        for (String[] r : hist) if (r[0].equals(curUrl)) curCo = r[1];
+        String curCo = "", curSid = "";
+        for (String[] r : hist) {
+            if (r[0].equals(curUrl)) {
+                curCo = r[1];
+                if (r.length > 3) curSid = r[3];
+            }
+        }
         final String targetCo = curCo;
-        if (targetCo.isEmpty() || hist.size() < 2) { if (onNone != null) onNone.run(); return; }
+        final String targetSid = curSid;
+        if ((targetSid.isEmpty() && targetCo.isEmpty()) || hist.size() < 2) { if (onNone != null) onNone.run(); return; }
         new Thread(() -> {
             List<String[]> ok = Collections.synchronizedList(new ArrayList<>());
             ExecutorService pool = Executors.newFixedThreadPool(Math.min(4, hist.size()));
             for (String[] r : hist) {
                 if (r[0].equals(curUrl)) continue;
                 final String cand = r[0];
-                pool.execute(() -> { String[] info = pingInfo(cand, 2500); if (info != null && targetCo.equals(info[1])) ok.add(info); });
+                pool.execute(() -> {
+                    String[] info = pingInfo(cand, 2500);
+                    if (info == null) return;
+                    String cSid = info.length > 2 ? info[2] : "";
+                    boolean matched = !targetSid.isEmpty()
+                            ? (!cSid.isEmpty() && targetSid.equals(cSid))
+                            : (cSid.isEmpty() && !targetCo.isEmpty() && targetCo.equals(info[1]));
+                    if (matched) ok.add(info);
+                });
             }
             pool.shutdown();
             try { pool.awaitTermination(3500, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) { }
-            String picked = null;
-            for (String[] info : ok) { if (isLanUrl(info[0])) { picked = info[0]; break; } }
-            if (picked == null && !ok.isEmpty()) picked = ok.get(0)[0];
-            final String best = picked;
+            String[] pickedInfo = null;
+            for (String[] info : ok) { if (isLanUrl(info[0])) { pickedInfo = info; break; } }
+            if (pickedInfo == null && !ok.isEmpty()) pickedInfo = ok.get(0);
+            final String best = pickedInfo != null ? pickedInfo[0] : null;
+            final String bestCo = pickedInfo != null ? pickedInfo[1] : targetCo;
+            final String bestSid = pickedInfo != null && pickedInfo.length > 2 ? pickedInfo[2] : targetSid;
             ui.post(() -> {
                 if (best != null) {
-                    recordServerHistory(best, targetCo);
+                    recordServerHistory(best, bestCo, bestSid);
                     toast("已自动切换至同公司可用地址：" + best);
                     useServer(best);
                 } else if (onNone != null) {
@@ -614,10 +643,12 @@ public class MainActivity extends Activity {
     private void useServer(String url) {
         server = url;
         prefs.edit().putString("server", url).apply();
-        recordServerHistory(url, "");
+        recordServerHistory(url, "", "");
         new Thread(() -> {
             String[] info = pingInfo(url, 3000);
-            if (info != null && info[1] != null && !info[1].isEmpty()) recordServerHistory(url, info[1]);
+            if (info != null && ((info[1] != null && !info[1].isEmpty()) || (info.length > 2 && info[2] != null && !info[2].isEmpty()))) {
+                recordServerHistory(url, info[1], info.length > 2 ? info[2] : "");
+            }
         }).start();
         web.clearHistory();
         showConnecting();

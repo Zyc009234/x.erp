@@ -728,6 +728,7 @@ export interface ServerHistoryEntry {
   companyName: string;
   lastUsedAt: string;
   isLan: boolean;
+  serverId?: string;
 }
 
 export interface ServerProbeResult {
@@ -735,6 +736,7 @@ export interface ServerProbeResult {
   ok: boolean;
   companyName: string;
   isLan: boolean;
+  serverId?: string;
 }
 
 export function isLanServerUrl(rawUrl: string): boolean {
@@ -764,18 +766,21 @@ export function upsertServerHistory(
   rawUrl: string,
   companyName: string,
   nowIso: string = new Date().toISOString(),
-  maxLen: number = MAX_SERVER_HISTORY
+  maxLen: number = MAX_SERVER_HISTORY,
+  serverId: string = ''
 ): ServerHistoryEntry[] {
   const parsed = normalizeServerUrl(rawUrl);
   if (!parsed.ok) return Array.isArray(existing) ? existing.slice(0, maxLen) : [];
   const norm = parsed.url;
   const prev = Array.isArray(existing) ? existing.find(e => e && e.url === norm) : undefined;
   const cleanCo = String(companyName || (prev ? prev.companyName : '') || '').trim();
+  const cleanSid = String(serverId || (prev && prev.serverId ? prev.serverId : '') || '').trim();
   const entry: ServerHistoryEntry = {
     url: norm,
     companyName: cleanCo,
     lastUsedAt: nowIso,
-    isLan: isLanServerUrl(norm)
+    isLan: isLanServerUrl(norm),
+    ...(cleanSid ? { serverId: cleanSid } : {})
   };
   const rest = (Array.isArray(existing) ? existing : []).filter(e => e && e.url && e.url !== norm);
   return [entry, ...rest].slice(0, Math.max(1, maxLen));
@@ -806,10 +811,12 @@ export function removeServerHistory(existing: ServerHistoryEntry[], rawUrl: stri
 export function pickAutoSwitchCandidate(
   currentUrl: string,
   currentCompanyName: string,
-  probes: ServerProbeResult[]
+  probes: ServerProbeResult[],
+  currentServerId: string = ''
 ): ServerProbeResult | null {
   const curCo = String(currentCompanyName || '').trim();
-  if (!curCo) return null;
+  const curSid = String(currentServerId || '').trim();
+  if (!curSid && !curCo) return null;
   const curNorm = normalizeServerUrl(currentUrl);
   const curKey = curNorm.ok ? curNorm.url : String(currentUrl || '').trim();
   const matches = (Array.isArray(probes) ? probes : []).filter(p => {
@@ -817,6 +824,11 @@ export function pickAutoSwitchCandidate(
     const pNorm = normalizeServerUrl(p.url);
     const pKey = pNorm.ok ? pNorm.url : String(p.url || '').trim();
     if (pKey === curKey) return false;
+    const pSid = String(p.serverId || '').trim();
+    if (curSid) {
+      return pSid.length > 0 && pSid === curSid;
+    }
+    if (pSid.length > 0) return false;
     const pCo = String(p.companyName || '').trim();
     return pCo.length > 0 && pCo === curCo;
   });

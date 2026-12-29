@@ -20,6 +20,7 @@ export interface PingResult {
   ok: boolean;
   serverVersion: string;
   companyName: string;
+  serverId?: string;
   httpCode: number;
   isLegacyServer: boolean;
   message: string;
@@ -64,12 +65,12 @@ export class HarmonyConfigStore {
     return migrated;
   }
 
-  static saveServerUrl(raw: string, companyName: string = ''): string {
+  static saveServerUrl(raw: string, companyName: string = '', serverId: string = ''): string {
     const parsed = normalizeServerUrl(raw);
     if (!parsed.ok) throw new Error(parsed.error);
     if (HarmonyConfigStore.store) {
       HarmonyConfigStore.store.putSync('server', parsed.url);
-      const next = upsertServerHistory(HarmonyConfigStore.getServerHistory(), parsed.url, companyName);
+      const next = upsertServerHistory(HarmonyConfigStore.getServerHistory(), parsed.url, companyName, new Date().toISOString(), 8, serverId);
       HarmonyConfigStore.store.putSync('server_history', JSON.stringify(next));
       HarmonyConfigStore.store.flush();
     }
@@ -91,17 +92,18 @@ export class HarmonyConfigStore {
     const curKey = curParsed.ok ? curParsed.url : currentUrl;
     const curEntry = history.find(e => e.url === curKey);
     const curCompany = curEntry ? curEntry.companyName : '';
-    if (!curCompany) return null;
+    const curServerId = curEntry && curEntry.serverId ? curEntry.serverId : '';
+    if (!curServerId && !curCompany) return null;
     const others = history.filter(e => e.url !== curKey);
     if (!others.length) return null;
     const probes: ServerProbeResult[] = await Promise.all(others.map(async (e): Promise<ServerProbeResult> => {
       const r = await HarmonyConfigStore.pingServer(e.url);
-      return { url: e.url, ok: r.ok, companyName: r.companyName, isLan: isLanServerUrl(e.url) };
+      return { url: e.url, ok: r.ok, companyName: r.companyName, isLan: isLanServerUrl(e.url), serverId: r.serverId || '' };
     }));
-    const hit = pickAutoSwitchCandidate(curKey, curCompany, probes);
+    const hit = pickAutoSwitchCandidate(curKey, curCompany, probes, curServerId);
     if (!hit) return null;
-    HarmonyConfigStore.saveServerUrl(hit.url, hit.companyName);
-    return { url: hit.url, companyName: hit.companyName, lastUsedAt: new Date().toISOString(), isLan: hit.isLan };
+    HarmonyConfigStore.saveServerUrl(hit.url, hit.companyName, hit.serverId || '');
+    return { url: hit.url, companyName: hit.companyName, lastUsedAt: new Date().toISOString(), isLan: hit.isLan, ...(hit.serverId ? { serverId: hit.serverId } : {}) };
   }
 
   static getScopedValue(companyCode: string, userId: string, key: string, fallback: string = ''): string {
@@ -156,11 +158,14 @@ export class HarmonyConfigStore {
       const text = typeof resp.result === 'string' ? resp.result : '';
       let ver = '';
       let companyName = '';
+      let serverId = '';
       try {
         const body = JSON.parse(text) as Record<string, Object>;
         if (body && body.version) ver = String(body.version);
         if (body && body.company) companyName = String(body.company);
         else if (body && body.companyName) companyName = String(body.companyName);
+        if (body && body.serverId) serverId = String(body.serverId);
+        else if (body && body.instanceId) serverId = String(body.instanceId);
       } catch {
         // non-JSON 200 may be a proxy splash page
       }
@@ -169,6 +174,7 @@ export class HarmonyConfigStore {
         ok: true,
         serverVersion: ver,
         companyName,
+        serverId,
         httpCode: code,
         isLegacyServer: legacy,
         message: legacy
