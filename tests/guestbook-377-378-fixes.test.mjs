@@ -19,7 +19,7 @@ test('fid 378: customer rename/phone sync works without requiring name change, s
   const loginA = await h.ok('POST', '/api/login', { username: 'staff378a', password: 'Password123!' }, null);
 
   // Simulate customer created from repair with typo in phone ("在15063646613") and old name
-  const c = await h.ok('POST', '/api/customers', { name: '燕佳林旧名', contact: '燕佳林', phone: '在15063646613' });
+  const c = await h.ok('POST', '/api/customers', { name: '燕佳林旧名', contact: '燕佳林', phone: '150-6364-6613' });
   const roOpenA = await h.ok('POST', '/api/repairs', { deviceName: '联想笔记本', customerId: c.id, customerName: '燕佳林旧名', phone: '在15063646613', wh: whA.id });
   const roDoneA = await h.ok('POST', '/api/repairs', { deviceName: '旧手机', customerId: c.id, customerName: '燕佳林旧名', phone: '在15063646613', wh: whA.id });
   const roOpenB = await h.ok('POST', '/api/repairs', { deviceName: '二店设备', customerId: c.id, customerName: '燕佳林旧名', phone: '在15063646613', wh: whB.id });
@@ -29,7 +29,7 @@ test('fid 378: customer rename/phone sync works without requiring name change, s
   await h.ok('POST', `/api/repairs/${roVoidA.id}/void`, {});
 
   // 1) User renames customer FIRST without ticking sync
-  await h.ok('PUT', `/api/customers/${c.id}`, { name: '燕佳林', contact: '燕佳林', phone: '在15063646613' });
+  await h.ok('PUT', `/api/customers/${c.id}`, { name: '燕佳林', contact: '燕佳林', phone: '150-6364-6613' });
   let ros = (await h.ok('GET', '/api/data')).data.repairOrders;
   assert.equal(ros.find(x => x.id === roOpenA.id).customerName, '燕佳林旧名');
 
