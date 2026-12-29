@@ -83,13 +83,18 @@ test('#147: importing L3-only coded categories auto-mounts under major category 
   assert.equal(pAfter.category, '27、工具/270320-钳子');
 });
 
-test('#149: annual 12-month export excludes Dec-created products from Jan-Nov and aggregates by top major category', async t => {
+test('#149: annual 12-month export excludes Dec-created products from Jan-Nov and aggregates by explicit top major category without guessing', async t => {
   const { req, token } = await startServer(t);
+  await req('PUT', '/api/categories', { list: ['27、工具/270104-剪刀'] }, token);
   // Create product on today (2026-12-23) with opening stock 150
   const p = (await req('POST', '/api/products', {
     sku: '27010401', name: '剪刀', unit: '把', category: '270104-剪刀', cost: 10, stock: 150,
   }, token)).data;
   assert.ok(p.id);
+  const pUn = (await req('POST', '/api/products', {
+    sku: '13290201', name: '未映射弯头', unit: '个', category: '132902 弯头', cost: 10, stock: 5,
+  }, token)).data;
+  assert.ok(pUn.id);
 
   const yr = await req('GET', '/api/reports/material-summary-year?year=2026', undefined, token);
   assert.equal(yr.status, 200);
@@ -99,14 +104,16 @@ test('#149: annual 12-month export excludes Dec-created products from Jan-Nov an
   for (let m = 0; m < 11; m++) {
     assert.ok(!yr.data.months[m].rows.some(r => r.productId === p.id), `month ${m + 1} should not list Dec-created product`);
   }
-  // Month 12 MUST contain the product and aggregate under 27、工具
+  // Month 12 MUST contain the product and aggregate explicitly mapped 270104-剪刀 under 27、工具, while unmapped 132902 弯头 stays literal
   const dec = yr.data.months[11];
   const pRow = dec.rows.find(r => r.productId === p.id);
   assert.ok(pRow, 'month 12 must contain Dec-created product');
   assert.equal(pRow.endQ, 150);
   const tc27 = dec.byTopCat.find(c => c.topCat === '27、工具');
-  assert.ok(tc27, 'month 12 byTopCat must aggregate 270104-剪刀 under 27、工具');
+  assert.ok(tc27, 'month 12 byTopCat must aggregate mapped 270104-剪刀 under 27、工具');
   assert.equal(tc27.itemCount, 1);
+  assert.ok(dec.byTopCat.some(c => c.topCat === '132902 弯头'), 'unmapped 132902 弯头 must remain literal');
+  assert.ok(!dec.byTopCat.some(c => c.topCat === '13、电线电缆'), 'must NOT guess 132902 弯头 into 13、电线电缆');
 });
 
 test('#148 UI: category tree picker wired into product modal with search, any-level pick, and prod.edit-gated quick add', () => {

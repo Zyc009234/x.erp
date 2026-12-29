@@ -124,8 +124,10 @@ test('Unified 3-level category resolver: 13+ formats have strict frontend/standa
     ['型号A\\B', '型号A\\B', '型号A\\B', false, 'literal'],
     ['电源／测试', '电源／测试', '电源／测试', false, 'literal'],
     ['设备/规格>100', '设备/规格>100', '设备', false, 'canonical'],
-    // 2-digit coded legacy leaf & malformed slash legacy
-    ['270104-剪刀', '二十七、工具/270104-剪刀', '二十七、工具', false, 'coded_prefix'],
+    // Unmapped coded categories must NOT be guessed by first 2 digits (e.g. 132902 弯头 != 13、电线电缆)
+    ['270104-剪刀', '270104-剪刀', '270104-剪刀', false, 'literal'],
+    ['132902 弯头', '132902 弯头', '132902 弯头', false, 'literal'],
+    ['132902-弯头', '132902-弯头', '132902-弯头', false, 'literal'],
     ['坏//叶', '坏//叶', '坏', false, 'malformed'],
   ];
 

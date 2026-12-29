@@ -175,6 +175,7 @@ const S = {
   userByName: db.prepare('SELECT * FROM users WHERE username = ? AND disabled = 0'),
   adminCount: db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND disabled = 0")
 };
+let invOverview = null;
 const list = col => S.list.all(col).map(r => JSON.parse(r.data));
 const get = (col, id) => { const r = S.get.get(col, String(id)); return r ? JSON.parse(r.data) : null; };
 const getParty = (col, id) => get(col, id) || (col === 'suppliers' ? get('customers', id) : null);
@@ -206,6 +207,7 @@ const put = (col, obj, opts = null) => {
   if (pmReady && !pmRestoring) pmAfterWrite(col, obj, old);
   if(!pmRestoring)gap?.accounting?.capture(col,obj);
   openApi?.changed(col, String(obj.id));
+  invOverview?.clearCache?.();
   return result;
 };
 const del = (col, id) => {
@@ -218,10 +220,11 @@ const del = (col, id) => {
   const result = S.del.run(col, String(id));
   openApi?.changed(col, String(id), true);
   if(!pmRestoring)gap?.accounting?.removed(col,gapOld);
+  invOverview?.clearCache?.();
   return result;
 };
 const getMeta = (k, d) => { const r = S.metaGet.get(k); return r ? JSON.parse(r.value) : d; };
-const setMeta = (k, v) => S.metaSet.run(k, JSON.stringify(v));
+const setMeta = (k, v) => { const r = S.metaSet.run(k, JSON.stringify(v)); invOverview?.clearCache?.(); return r; };
 function tx(fn) {
   db.exec('BEGIN IMMEDIATE');
   try { const r = fn(); db.exec('COMMIT'); return r; }
@@ -312,7 +315,7 @@ const ORD = {
 };
 const INVOICE_REQS = ['需要开票', '不开票', '先票后款', '款后可开', '等通知开票'];
 const DOC_PREFIX_KEYS = { sales: 'SO', purchase: 'PO', quotation: 'QT', salesReturn: 'XT', purchaseReturn: 'CT', stockIn: 'RK', stockOut: 'CK' };
-const DASHBOARD_CARD_KEYS = ['month_sales', 'month_profit', 'receivable', 'stock_value', 'month_in', 'month_out', 'cum_in', 'cum_out', 'stock_qty', 'low_stock', 'month_purchase', 'payable'];
+const DASHBOARD_CARD_KEYS = ['month_sales', 'month_profit', 'receivable', 'stock_value', 'month_in', 'month_out', 'cum_in', 'cum_out', 'stock_qty', 'low_stock', 'month_purchase', 'payable', 'plan_submitted_lines', 'purchase_receipt_docs', 'plan_pending_lines', 'plan_completion_rate', 'stock_sku_count', 'plan_overdue_lines'];
 const DEFAULT_DASHBOARD_CARDS = ['month_sales', 'month_profit', 'receivable', 'stock_value'];
 function cleanDashboardCards(val) {
   if (!Array.isArray(val) || val.length < 1 || val.length > 8) fail('工作台指标卡片配置无效（需选择 1～8 个有效指标）', 400);
@@ -523,6 +526,8 @@ if (getMeta('permsVersion', 1) < 7) {
 }
 const rawPerms = u => { if (u.role === 'admin') return PERM_KEYS; const r = u.role_id && roleById.get(u.role_id); return r ? rolePerms(r) : []; };
 function enabledModules() {
+  const wp = typeof activeWorkspaceProfile === 'function' ? activeWorkspaceProfile() : null;
+  if (wp && Array.isArray(wp.modules) && wp.modules.length) return [...wp.modules];
   const s = getMeta('settings', {});
   const m = s.modules;
   if (!Array.isArray(m) || !m.length) return DEFAULT_MODULES;
@@ -625,7 +630,8 @@ function maskOrder(ctx, kind, o) {
 function maskStockDoc(ctx, o) {
   if (!o || !Array.isArray(o.items)) return o;
   const hideAllPrice = !!getMeta('settings', {}).hideStockDocPrice && ctx.user.role !== 'admin';
-  const hideCost = hideAllPrice || !seesCost(ctx.perms) || (get('projects',o.projectId)?.pmVersion && !pmCost(ctx)), hideSale = hideAllPrice || !seesSalePrice(ctx.perms);
+  const hideSaleByWp = typeof isSalesHiddenByWorkspace === 'function' && isSalesHiddenByWorkspace();
+  const hideCost = hideAllPrice || !seesCost(ctx.perms) || (get('projects',o.projectId)?.pmVersion && !pmCost(ctx)), hideSale = hideAllPrice || !seesSalePrice(ctx.perms) || hideSaleByWp;
   if (!hideCost && !hideSale) return o;
   return {
     ...o,
@@ -1730,6 +1736,7 @@ function saveEntity(ctx, col, id, noTx = false) {
       const others = list('products').filter(p => p.id !== id);
       if (others.some(p => codesOf(p).some(code=>code.toLowerCase()===r.sku.toLowerCase()))) fail('商品编码已存在');
       if (!rec && ctx.body.unit==null) r.unit=getMeta('settings',{}).defaultUnit||'个';
+      if (!rec && (!('dec' in ctx.body) || ctx.body.dec === undefined || ctx.body.dec === null)) r.dec = !!getMeta('settings', {}).defaultProductDec;
       if(!r.unit||!String(r.unit).trim())fail('请在商品档案填写基本单位后保存');
       if (rec && rec.unit && r.unit !== rec.unit && productBaseUnitUsed(rec)) fail('基本单位已经使用过，不能修改；如需调整请新建商品');
       if (ctx.body.whBins && typeof ctx.body.whBins === 'object' && !Array.isArray(ctx.body.whBins)) {
@@ -2216,11 +2223,7 @@ function cleanPaymentMeta(m) {
 function canViewOrder(ctx, kind, o) {
   if (!o) return false;
   const P = ctx.perms;
-  const sc = userStoreScope(ctx);
-  if (sc) {
-    const sid = o.storeId || o.wh || '';
-    if (!sid || !sc.has(sid)) return false;
-  }
+  if (!orderAllowedInWhScope(ctx, o)) return false;
   if (!pmBusinessVisible(ctx, o)) return false;
   if (ctx.user.role === 'admin') return true;
   const personal = !P.has('reports.all');
@@ -4562,7 +4565,7 @@ function autoCreateInboundProduct(ctx, i) {
   while (usedSkus.has(prefix + String(seq).padStart(3, '0'))) seq++;
   const sku = str(i.sku, 40) && !usedSkus.has(str(i.sku, 40)) ? str(i.sku, 40) : (prefix + String(seq).padStart(3, '0'));
   const np = {
-    id: uid(), sku, name, spec, category: str(i.category, 60), unit, cost, price: 0, stock: 0, safety: 0,
+    id: uid(), sku, name, spec, category: str(i.category, 60), unit, dec: !!s.defaultProductDec, cost, price: 0, stock: 0, safety: 0,
     wh: {}, remark: '入库/采购单自动新建', createdAt: new Date().toISOString()
   };
   put('products', np);
@@ -4582,7 +4585,7 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
   if (srcOrder) assertStoreAllowed(ctx, srcOrder.storeId || srcOrder.wh, srcKind === 'sales' ? '销售单' : '采购单');
   const canInPrice = seesCost(ctx.perms);
   const canOutSale = seesSalePrice(ctx.perms) || (srcKind === 'sales' && !!srcOrder);
-  const wh = pickWh(b.wh);
+  const wh = pickWh(b.wh || defaultWhFor(ctx));
   const currentTaxQty=new Map();
   const currentTaxLegs=new Map();
   const currentTaxLanded=new Map();
@@ -4974,7 +4977,7 @@ function createImportedProduct(ctx, candidate) {
   const np = {
     id: uid(), sku, barcode, name,
     spec: str(candidate?.spec, 80), color: '', brand: '',
-    category: str(candidate?.category, 80), unit,
+    category: str(candidate?.category, 80), unit, dec: !!s.defaultProductDec,
     supplierPrice: supPrice, cost: 0, price: 0, stock: 0, safety: 0,
     wh: {}, remark: '导入自动新建', createdAt: today()
   };
@@ -5029,7 +5032,7 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
     let errStatus = 400;
     if (whRes.error) { errs.push(whRes.error); if (whRes.status) errStatus = whRes.status; }
     const whObj = whRes.wh;
-    const wh = whObj ? whObj.id : DEFAULT_WH;
+    const wh = whObj ? whObj.id : ((ctx ? defaultWhFor(ctx) : '') || DEFAULT_WH);
     const useDeptText = str(raw.useDept ?? raw.dept ?? raw.workshop, 60);
     const planNoText = str(raw.planNo ?? raw.requestNo, 64);
     prev = { doc: key, date, dir: raw.dir, party: str(raw.party, 100), type: rawType, wh: whText, useDept: useDeptText, planNo: planNoText };
@@ -5054,8 +5057,13 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
         try { unitQty(p, { qty, unit: String(raw.unit || p.unit).trim() || p.unit }); }
         catch (e) { errs.push(e.message); }
       }
-    } else if (cls.status === 'missing' && Number.isFinite(qty) && qty > 0 && !Number.isInteger(qty)) {
-      errs.push(`新商品默认未开启「允许小数数量」，数量「${raw.qty}」必须为正整数（如需小数请先在商品管理建档并开启允许小数）`);
+    } else if (cls.status === 'missing' && Number.isFinite(qty) && qty > 0) {
+      const defDec = !!getMeta('settings', {}).defaultProductDec;
+      if (!defDec && !Number.isInteger(qty)) {
+        errs.push(`新商品默认未开启「允许小数数量」，数量「${raw.qty}」必须为正整数（如需小数请先在商品管理建档并开启允许小数）`);
+      } else if (defDec && Math.abs(qty * 10000 - Math.round(qty * 10000)) > 1e-6) {
+        errs.push(`数量「${raw.qty}」最多支持 4 位小数`);
+      }
     }
     const partyText = str(raw.party, 100);
     const party = dir === 'sales' ? customers.find(x => x.name === partyText || x.id === partyText) : dir === 'purchase' ? (suppliers.find(x => x.name === partyText || x.id === partyText) || customers.find(x => x.name === partyText || x.id === partyText)) : null;
@@ -5596,8 +5604,12 @@ const voidCheck = (ctx, id) => editCheck(ctx, id, o => {
   return maskCheckDoc(ctx, o);
 });
 
-/* ---------- #58 多门店权限范围与仓库/门店管理 ---------- */
-function userStoreScope(ctx) {
+/* ---------- #58 多门店权限范围 + 用户绑多仓库隔离（独立 whScopes，兼容旧 storeScopes） ---------- */
+function clearReportAndDataCaches() {
+  if (typeof apiDataCache !== 'undefined' && apiDataCache && typeof apiDataCache.clear === 'function') apiDataCache.clear();
+  if (invOverview && typeof invOverview.clearCache === 'function') invOverview.clearCache();
+}
+function rawStoreScope(ctx) {
   if (!ctx?.user || ctx.user.role === 'admin') return null;
   const sc = getMeta('settings', {}).storeScopes || {};
   const uIds = sc.users && Array.isArray(sc.users[ctx.user.id]) && sc.users[ctx.user.id].length ? sc.users[ctx.user.id] : null;
@@ -5606,14 +5618,150 @@ function userStoreScope(ctx) {
   const ids = uIds || rIds;
   return ids ? new Set(ids) : null;
 }
+function resolveUserWhPolicy(ctx) {
+  if (!ctx?.user || ctx.user.role === 'admin') {
+    return { explicit: false, mode: 'all', allowedSet: null, activeAllowedSet: null, defaultWh: '' };
+  }
+  const sc = getMeta('settings', {}).whScopes || {};
+  const rid = ctx.user.role_id || ctx.user.role;
+  const uCfg = sc.users && typeof sc.users[ctx.user.id] === 'object' ? sc.users[ctx.user.id] : null;
+  const rCfg = sc.roles && typeof sc.roles[rid] === 'object' ? sc.roles[rid] : null;
+  const eff = (uCfg && ['all', 'selected', 'none'].includes(uCfg.mode))
+    ? uCfg
+    : (rCfg && ['all', 'selected', 'none'].includes(rCfg.mode))
+      ? rCfg
+      : null;
+  const validActiveWh = id => {
+    if (!id) return false;
+    const w = get('warehouses', id);
+    return !!(w && !w.archived && !w.systemTransit);
+  };
+  if (!eff) {
+    return { explicit: false, mode: 'all', allowedSet: null, activeAllowedSet: null, defaultWh: '' };
+  }
+  if (eff.mode === 'none') {
+    return { explicit: true, mode: 'none', allowedSet: new Set(), activeAllowedSet: new Set(), defaultWh: '' };
+  }
+  if (eff.mode === 'all') {
+    const legacy = rawStoreScope(ctx);
+    const activeDefault = validActiveWh(eff.defaultWh) && (!legacy || legacy.has(eff.defaultWh)) ? eff.defaultWh : '';
+    return { explicit: true, mode: 'all', allowedSet: null, activeAllowedSet: null, defaultWh: activeDefault };
+  }
+  // mode === 'selected': strict explicit allowlist — shared warehouses are NOT auto-added!
+  const allWhIds = new Set(list('warehouses').filter(w => w && !w.systemTransit).map(w => w.id));
+  const allowedSet = new Set((Array.isArray(eff.whIds) ? eff.whIds : []).filter(id => allWhIds.has(id)));
+  const legacy = rawStoreScope(ctx);
+  if (legacy) {
+    for (const id of [...allowedSet]) if (!legacy.has(id)) allowedSet.delete(id);
+  }
+  const activeAllowedSet = new Set([...allowedSet].filter(validActiveWh));
+  const defaultWh = (eff.defaultWh && activeAllowedSet.has(eff.defaultWh))
+    ? eff.defaultWh
+    : ([...activeAllowedSet][0] || '');
+  return { explicit: true, mode: 'selected', allowedSet, activeAllowedSet, defaultWh };
+}
+function userWhScopeSummary(ctx) {
+  const pol = resolveUserWhPolicy(ctx);
+  if (!pol.explicit) {
+    const legacy = rawStoreScope(ctx);
+    if (!legacy) return { restricted: false, mode: 'all', whIds: null, defaultWh: '' };
+    const merged = userWhScope(ctx);
+    return { restricted: true, mode: 'selected', whIds: [...(merged || legacy)], defaultWh: [...legacy][0] || '' };
+  }
+  if (pol.mode === 'none') return { restricted: true, mode: 'none', whIds: [], defaultWh: '' };
+  if (pol.mode === 'all') {
+    const legacy = rawStoreScope(ctx);
+    if (!legacy) return { restricted: false, mode: 'all', whIds: null, defaultWh: pol.defaultWh || '' };
+    const merged = userWhScope(ctx);
+    return { restricted: true, mode: 'selected', whIds: [...(merged || legacy)], defaultWh: pol.defaultWh || [...legacy][0] || '' };
+  }
+  return { restricted: true, mode: 'selected', whIds: [...pol.allowedSet], defaultWh: pol.defaultWh || '' };
+}
+function userStoreScope(ctx) {
+  const pol = resolveUserWhPolicy(ctx);
+  if (pol.explicit && pol.mode === 'none') return new Set();
+  if (pol.explicit && pol.mode === 'selected') return new Set(pol.allowedSet);
+  return rawStoreScope(ctx);
+}
 function defaultStoreFor(ctx) {
+  const pol = resolveUserWhPolicy(ctx);
+  if (pol.explicit && pol.mode === 'selected') return pol.defaultWh || [...pol.allowedSet][0] || '';
+  if (pol.explicit && pol.mode === 'none') return '';
   const scope = userStoreScope(ctx);
-  return scope ? [...scope][0] : '';
+  return scope ? ([...scope][0] || '') : '';
+}
+function defaultWhFor(ctx) {
+  const pol = resolveUserWhPolicy(ctx);
+  if (pol.explicit && pol.mode === 'none') return '';
+  if (pol.defaultWh) return pol.defaultWh;
+  if (pol.explicit && pol.mode === 'selected') return [...pol.activeAllowedSet][0] || [...pol.allowedSet][0] || '';
+  const s = userStoreScope(ctx);
+  return s ? ([...s][0] || '') : DEFAULT_WH;
+}
+function formatWhScopeHint(ctx, attemptedWhId, label = '单据') {
+  const whObj = attemptedWhId ? get('warehouses', attemptedWhId) : null;
+  const attemptedName = whObj ? whObj.name : (attemptedWhId || '默认仓库');
+  const scope = userWhScope(ctx) || userStoreScope(ctx);
+  const allowedNames = scope ? [...scope].map(id => get('warehouses', id)?.name || id).filter(Boolean) : [];
+  if (scope && scope.size === 0) {
+    return `当前账号暂无任何已授权仓库，无法操作${label}「${attemptedName}」；请管理员在「系统设置 → 多仓库数据权限」为当前账号绑定仓库`;
+  }
+  const boundTxt = allowedNames.length ? `当前已授权仓库：${allowedNames.join('、')}` : '当前未绑定该仓库';
+  return `无权操作其他门店或未授权仓库「${attemptedName}」的${label}（${boundTxt}）；请切换至已授权仓库，或请管理员在「系统设置 → 多仓库数据权限」为当前账号绑定「${attemptedName}」`;
+}
+function orderAllowedInWhScope(ctx, o) {
+  if (!o) return false;
+  const pol = resolveUserWhPolicy(ctx);
+  if (pol.explicit && pol.mode === 'none') return false;
+  const sc = userStoreScope(ctx);
+  if (!sc) return true;
+  if (sc.size === 0) return false;
+  const storeSid = o.storeId || o.wh || '';
+  if (!storeSid || !sc.has(storeSid)) return false;
+  if (pol.explicit && pol.mode === 'selected') {
+    const whSid = o.wh || o.storeId || '';
+    const whSc = userWhScope(ctx);
+    if (!whSid || !whSc || !whSc.has(whSid)) return false;
+  }
+  return true;
+}
+function todoAllowedInScope(ctx, t) {
+  if (!t) return false;
+  const pol = resolveUserWhPolicy(ctx);
+  if (pol.explicit && pol.mode === 'none') return t.scope !== 'team' && t.creatorId === ctx.user.id;
+  const sc = userStoreScope(ctx);
+  if (!sc) return true;
+  if (t.storeId && !sc.has(t.storeId)) return false;
+  if (t.wh) {
+    const whSc = userWhScope(ctx) || sc;
+    if (!whSc.has(t.wh)) return false;
+  }
+  if (typeof t.ref === 'string' && t.ref) {
+    const [kind, refId] = t.ref.split(':');
+    if (kind === 'arrival' && refId) {
+      const s = get('sales', refId);
+      return s ? orderAllowedInWhScope(ctx, s) : false;
+    }
+    if ((kind === 'purchase' || kind === 'po') && refId) {
+      const po = get('purchases', refId);
+      return po ? orderAllowedInWhScope(ctx, po) : false;
+    }
+    if (kind === 'pr' && refId) {
+      const pr = get('purchaseRequests', refId);
+      return pr ? prAllowedInScope(pr, sc) : false;
+    }
+    if (kind === 'doc' && refId) {
+      const sd = get('stockDocs', refId);
+      return sd ? orderAllowedInWhScope(ctx, sd) : false;
+    }
+  }
+  return true;
 }
 function assertStoreAllowed(ctx, storeId, label = '单据') {
   const scope = userStoreScope(ctx);
   if (!scope) return;
-  if (!storeId || !scope.has(storeId)) fail(`无权操作其他门店的${label}`, 403);
+  if (scope.size === 0) fail(formatWhScopeHint(ctx, storeId, label), 403);
+  if (!storeId || !scope.has(storeId)) fail(formatWhScopeHint(ctx, storeId, label), 403);
 }
 function isSharedWarehouse(whId) {
   if (!whId) return false;
@@ -5621,7 +5769,10 @@ function isSharedWarehouse(whId) {
   return !!(w && w.shared && !w.archived && !w.systemTransit);
 }
 function userWhScope(ctx) {
-  const scope = userStoreScope(ctx);
+  const pol = resolveUserWhPolicy(ctx);
+  if (pol.explicit && pol.mode === 'none') return new Set();
+  if (pol.explicit && pol.mode === 'selected') return new Set(pol.allowedSet);
+  const scope = rawStoreScope(ctx);
   if (!scope) return null;
   const merged = new Set(scope);
   for (const w of list('warehouses')) {
@@ -5632,7 +5783,8 @@ function userWhScope(ctx) {
 function assertWhAllowed(ctx, whId, label = '单据') {
   const scope = userWhScope(ctx);
   if (!scope) return;
-  if (!whId || !scope.has(whId)) fail(`无权操作其他门店的${label}`, 403);
+  if (scope.size === 0) fail(formatWhScopeHint(ctx, whId, label), 403);
+  if (!whId || !scope.has(whId)) fail(formatWhScopeHint(ctx, whId, label), 403);
 }
 function resolveStrictImportWh(rawVal, warehouses, ctx = null) {
   const q = str(rawVal, 80);
@@ -5650,13 +5802,13 @@ function resolveStrictImportWh(rawVal, warehouses, ctx = null) {
     }
   }
   if (hits.length > 1) return { error: `目标仓库「${q}」存在重名或歧义，请改填唯一仓库ID明确指定`, status: 400 };
-  if (hits.length === 0) return { error: `目标仓库「${q}」不存在`, status: 400 };
+  if (hits.length === 0) return { error: `目标仓库「${q}」不存在，请核对仓库名称/编码或在「系统设置 → 仓库管理」先创建`, status: 400 };
   const hit = hits[0];
   if (ctx) {
     const whScope = userWhScope(ctx);
     const storeScope = userStoreScope(ctx);
     const allowed = !whScope || whScope.has(hit.id) || (storeScope && storeScope.has(hit.id));
-    if (!allowed) return { error: '无权操作其他门店的导入目标仓库', status: 403 };
+    if (!allowed) return { error: formatWhScopeHint(ctx, hit.id, '导入目标仓库'), status: 403 };
   }
   if (hit.archived || hit.systemTransit) return { error: `目标仓库「${hit.name}」已停用或为系统在途仓，不能作为导入目标仓库`, status: 400 };
   return { wh: hit, explicit: true };
@@ -5704,6 +5856,7 @@ function saveWarehouse(ctx, id) {
       }
     }
     audit(ctx, (id ? '修改' : '新增') + (kind === 'store' ? '门店' : kind === 'dept' ? '部门二级库' : '仓库'), name);
+    clearReportAndDataCaches();
     return w;
   });
 }
@@ -5717,13 +5870,19 @@ function deleteWarehouse(ctx, id) {
     if (list('productionOrders').some(o => o.issueWh === id || o.receiptWh === id)) fail('该仓库已被生产订单引用，不能删除');
     if (list('stockDocs').some(o => o.wh === id) || list('transferDocs').some(o => o.from === id || o.to === id) || list('checkDocs').some(o => o.wh === id)) fail('该仓库已有单据记录，不能删除，可以改名停用');
     for (const p of list('products')) if (p.wh && id in p.wh) { delete p.wh[id]; put('products', p); }
-    del('warehouses', id); audit(ctx, '删除仓库', w.name);
+    del('warehouses', id); clearReportAndDataCaches(); audit(ctx, '删除仓库', w.name);
   });
 }
 /* ---------- 调拨单：从一个仓库移到另一个仓库，总库存与成本不变，批次跟着走 ---------- */
 function saveTransfer(ctx, noTx = false) {
   const b = ctx.body, from = activeWh(b.from), to = activeWh(b.to);
-  assertStoreAllowed(ctx, from, '调拨单');
+  const whPol = resolveUserWhPolicy(ctx);
+  if (whPol.explicit && whPol.mode !== 'all') {
+    assertWhAllowed(ctx, from, '调拨调出仓库');
+    assertWhAllowed(ctx, to, '调拨调入仓库');
+  } else {
+    assertStoreAllowed(ctx, from, '调拨单');
+  }
   if (from === to) fail('调出仓库和调入仓库不能相同');
   const date = isDate(b.date) ? b.date : today();
   if (date > today()) fail('单据日期不能晚于今天');
@@ -5757,7 +5916,13 @@ function saveTransfer(ctx, noTx = false) {
 function voidTransfer(ctx, id) {
   return tx(() => {
     const o = get('transferDocs', id) || fail('调拨单不存在', 404);
-    assertStoreAllowed(ctx, o.from, '调拨单');
+    const whPol = resolveUserWhPolicy(ctx);
+    if (whPol.explicit && whPol.mode !== 'all') {
+      assertWhAllowed(ctx, o.from, '调拨调出仓库');
+      assertWhAllowed(ctx, o.to, '调拨调入仓库');
+    } else {
+      assertStoreAllowed(ctx, o.from, '调拨单');
+    }
     ownDoc(ctx, o);
     if(o.mode==='staged')fail('在途调拨请使用其收货、退回或差异处理流程');
     if (o.status === '已作废') fail('单据已作废');
@@ -6333,21 +6498,22 @@ function salesDirectPurchase(ctx, saleId) {
 function getOrderLinks(ctx, kind, id) {
   if (!['sales', 'purchase'].includes(kind)) fail('不支持的订单类型', 400);
   const C = ORD[kind], o = get(C.col, id) || fail(`${C.title}不存在`, 404);
-  assertStoreAllowed(ctx, o.storeId || o.wh, C.title);
+  if (!orderAllowedInWhScope(ctx, o)) fail(formatWhScopeHint(ctx, o.storeId || o.wh, C.title), 403);
   pmBusinessAccess(ctx, o);
   if (kind === 'sales' && !(ctx.perms.has('sales') && uxSaleVisible(ctx, o)) && !(ctx.perms.has('inv.out') && o.status === '待发货')) fail('无权查看该销售单', 403);
   const canPo = ctx.perms.has('purchase');
   const canSo = ctx.perms.has('sales');
   const canPr = ctx.perms.has('purchase') || ctx.perms.has('purchase.request') || ctx.perms.has('purchase.request.approve');
   const scope = userStoreScope(ctx);
-  const inScope = r => !scope || scope.has(r.storeId || r.wh || r.demandWh || r.salesSource?.wh);
+  const inScope = r => orderAllowedInWhScope(ctx, r) || (r.demandWh && (!scope || scope.has(r.demandWh))) || (r.salesSource?.wh && (!scope || scope.has(r.salesSource.wh)));
+  const prInScope = r => prAllowedInScope(r, scope);
   const prsAll = list('purchaseRequests');
   const linksAll = list('purchaseRequestLinks');
   const posAll = list('purchases');
   if (kind === 'sales') {
     const idx = buildSalesPurchaseIndex();
     const summary = summarizeSalesPurchase(o, idx);
-    const prs = canPr ? prsAll.filter(pr => pr.salesSource?.orderId === o.id && inScope(pr)).map(pr => ({
+    const prs = canPr ? prsAll.filter(pr => pr.salesSource?.orderId === o.id && prInScope(pr)).map(pr => ({
       id: pr.id, no: pr.no, status: pr.status, closed: !!pr.closed, date: pr.date, needDate: pr.needDate || '',
       wh: pr.salesSource?.wh || pr.wh || '', clickable: true,
     })) : [];
@@ -6366,7 +6532,7 @@ function getOrderLinks(ctx, kind, id) {
   const prIds = new Set();
   for (const l of linksAll) if (l.purchaseId === o.id) prIds.add(l.requestId);
   for (const l of (o.purchaseRequestSources || [])) if (l.requestId) prIds.add(l.requestId);
-  const requests = canPr ? [...prIds].map(pid => get('purchaseRequests', pid)).filter(pr => pr && inScope(pr)).map(pr => ({
+  const requests = canPr ? [...prIds].map(pid => get('purchaseRequests', pid)).filter(pr => pr && prInScope(pr)).map(pr => ({
     id: pr.id, no: pr.no, status: pr.status, date: pr.date, wh: pr.salesSource?.wh || pr.wh || '', clickable: true,
   })) : [];
   const saleIds = new Set();
@@ -6814,25 +6980,61 @@ function importProducts(ctx, opts = {}) {
       for (const wid of whScope) s = round4(s + whQty(prod, wid));
       return s;
     };
+    const fallbackWhId = defaultWhFor(ctx) || '';
     const resolveImportWh = (rawVal, lineNo, isExplicit) => {
       const q = str(rawVal, 80);
-      if (!q) return { whId: DEFAULT_WH, wh: whById.get(DEFAULT_WH) || null, explicit: false };
+      if (!q) {
+        if (!fallbackWhId) return { whId: '', wh: null, explicit: false };
+        return { whId: fallbackWhId, wh: whById.get(fallbackWhId) || null, explicit: false };
+      }
       const res = resolveStrictImportWh(q, allWhs, ctx);
       if (res.error) return res;
       try { assertWhAllowed(ctx, res.wh.id, '导入目标仓库'); } catch (e) { return { error: e.message, status: 403 }; }
       return { whId: res.wh.id, wh: res.wh, explicit: !!isExplicit };
     };
-    const defaultResolved = bodyWhRaw ? resolveImportWh(bodyWhRaw, 0, true) : { whId: DEFAULT_WH, wh: whById.get(DEFAULT_WH) || null, explicit: false };
+    const defaultResolved = bodyWhRaw
+      ? resolveImportWh(bodyWhRaw, 0, true)
+      : { whId: fallbackWhId, wh: fallbackWhId ? (whById.get(fallbackWhId) || null) : null, explicit: false };
     if (!dryRun && defaultResolved.error) fail(defaultResolved.error, defaultResolved.status || 400);
+    const catMatcher = buildCategoryImportMatcher(getMeta('settings', {}).categories || [], list('products').map(p => p.category));
+    const strictCategoryMatch = ctx.body.strictCategoryMatch === true;
+    const categoryResolutions = (ctx.body.categoryResolutions && typeof ctx.body.categoryResolutions === 'object' && !Array.isArray(ctx.body.categoryResolutions)) ? ctx.body.categoryResolutions : {};
+    const categoriesToCreate = new Set();
+    const catGroupMap = new Map();
     const bySku = new Map(list('products').map(p => [p.sku, p])), seen = new Set(), errors = [], previewRows = [];
     const codeOwner = new Map(list('products').flatMap(p => codesOf(p).filter(c => c !== p.sku).map(c => [c, p.sku])));
     let created = 0, updated = 0, skipped = 0, costOverridden = 0, firstErrStatus = 400;
     rows.forEach((raw, i) => {
       const line = Number.isInteger(raw._row) ? raw._row : i + 2, sku = str(raw.sku, 64), name = str(raw.name, 200);
+      const rawCat = raw.category !== undefined && raw.category !== null ? String(raw.category).trim() : '';
+      let catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: rawCat ? 'unmatched' : 'empty_new', catStatusLabel: rawCat ? '未匹配待处理' : '未分类', catCandidates: [], catReason: '', catBlocking: false };
       const rowErrs = [], rowNotes = [];
       let rowStatus = '错误', rowWhName = '', rowWhId = '', rowWhShared = false;
       const err = m => { rowErrs.push(m); errors.push(`第 ${line} 行：${m}`); };
+      const recordCatGroup = () => {
+        if (!dryRun || !rawCat) return;
+        let g = catGroupMap.get(rawCat);
+        if (!g) {
+          g = {
+            rawCategory: rawCat,
+            count: 0,
+            rowNos: [],
+            status: catInfo.catStatus,
+            statusLabel: catInfo.catStatusLabel,
+            matchedCategory: catInfo.matchedCategory,
+            candidates: [...(catInfo.catCandidates || [])],
+            reason: catInfo.catReason || '',
+            blocking: !!catInfo.catBlocking,
+            resolution: Object.prototype.hasOwnProperty.call(categoryResolutions, rawCat) ? categoryResolutions[rawCat] : null,
+          };
+          catGroupMap.set(rawCat, g);
+        }
+        g.count++;
+        if (g.rowNos.length < 20) g.rowNos.push(line);
+        if (catInfo.catBlocking) g.blocking = true;
+      };
       const finishPreview = () => {
+        recordCatGroup();
         if (dryRun) {
           const visWh = rowWhId && isWhVisible(rowWhId);
           previewRows.push({
@@ -6841,6 +7043,13 @@ function importProducts(ctx, opts = {}) {
             whId: visWh ? rowWhId : '',
             whName: visWh ? (rowWhName || '主仓') : (rowErrs.length ? '' : '主仓'),
             whShared: visWh ? rowWhShared : false,
+            rawCategory: catInfo.rawCategory,
+            matchedCategory: catInfo.matchedCategory,
+            catStatus: catInfo.catStatus,
+            catStatusLabel: catInfo.catStatusLabel,
+            catCandidates: catInfo.catCandidates,
+            catReason: catInfo.catReason,
+            catBlocking: !!catInfo.catBlocking,
             errors: rowErrs, notes: rowNotes,
           });
         }
@@ -6868,9 +7077,70 @@ function importProducts(ctx, opts = {}) {
       }
       if ([cost, supplierPrice, price, stock, safety, weight, volume].includes(null)) return finishPreview();
       const fields = {};
-      for (const k of ['name', 'spec', 'color', 'brand', 'udiDi', 'category', 'unit', 'buyUnit', 'saleUnit', 'remark']) if (raw[k] !== undefined && raw[k] !== null && String(raw[k]).trim() !== '') fields[k] = str(raw[k], k === 'remark' ? 500 : 200);
-      if (fields.category !== undefined) { try { fields.category = categoryName(fields.category, true); } catch (e) { err(e.message); return finishPreview(); } }
+      for (const k of ['name', 'spec', 'color', 'brand', 'udiDi', 'unit', 'buyUnit', 'saleUnit', 'remark']) if (raw[k] !== undefined && raw[k] !== null && String(raw[k]).trim() !== '') fields[k] = str(raw[k], k === 'remark' ? 500 : 200);
       const old = bySku.get(sku);
+      const catRes = rawCat && Object.prototype.hasOwnProperty.call(categoryResolutions, rawCat) ? categoryResolutions[rawCat] : null;
+      if (rawCat && catRes && typeof catRes === 'object') {
+        const act = String(catRes.action || '').trim();
+        if (act === 'map') {
+          let target = '';
+          try { target = categoryName(str(catRes.target, 200), true); } catch (e) { catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: e.message, catBlocking: true }; err(e.message); return finishPreview(); }
+          if (!target || !catMatcher.exactSet.has(target)) {
+            const msg = `指定的目标分类「${target || ''}」不存在于当前分类树中`;
+            catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: msg, catBlocking: true };
+            err(msg); return finishPreview();
+          }
+          fields.category = target;
+          catInfo = { rawCategory: rawCat, matchedCategory: target, catStatus: 'resolved_map', catStatusLabel: '已人工指定', catCandidates: [], catReason: '', catBlocking: false };
+        } else if (act === 'create') {
+          let target = '';
+          try { target = categoryName(str(catRes.target || rawCat, 200), true); } catch (e) { catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: e.message, catBlocking: true }; err(e.message); return finishPreview(); }
+          if (!target) {
+            const msg = '新建分类名称不能为空';
+            catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: msg, catBlocking: true };
+            err(msg); return finishPreview();
+          }
+          fields.category = target;
+          categoriesToCreate.add(target);
+          catInfo = { rawCategory: rawCat, matchedCategory: target, catStatus: 'resolved_create', catStatusLabel: '将新建分类', catCandidates: [], catReason: '', catBlocking: false };
+        } else if (act === 'uncategorized') {
+          fields.category = '';
+          catInfo = { rawCategory: rawCat, matchedCategory: '未分类', catStatus: 'resolved_uncategorized', catStatusLabel: '设为未分类', catCandidates: [], catReason: '', catBlocking: false };
+        } else if (act === 'keep') {
+          catInfo = { rawCategory: rawCat, matchedCategory: old ? (old.category || '未分类') : '未分类', catStatus: 'resolved_keep', catStatusLabel: old ? '保留原分类' : '设为未分类', catCandidates: [], catReason: '', catBlocking: false };
+        } else {
+          const msg = `分类处理动作「${act}」无效`;
+          catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: msg, catBlocking: true };
+          err(msg); return finishPreview();
+        }
+      } else {
+        const cm = matchImportCategory(rawCat, catMatcher, { isUpdate: !!old, existingCategory: old?.category || '', strictUnmatched: strictCategoryMatch });
+        if (cm.error) {
+          catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: cm.error, catBlocking: true };
+          err(cm.error); return finishPreview();
+        }
+        catInfo = {
+          rawCategory: rawCat,
+          matchedCategory: cm.status === 'empty_new' ? '未分类' : (cm.status === 'empty_keep' ? (old?.category || '未分类') : cm.matchedPath),
+          catStatus: cm.status,
+          catStatusLabel: cm.statusLabel,
+          catCandidates: cm.candidates || [],
+          catReason: cm.reason || '',
+          catBlocking: !!cm.blocking,
+        };
+        if (cm.blocking) {
+          err(cm.reason || `分类「${rawCat}」需人工确认`);
+        } else if (cm.status === 'empty_keep') {
+          // preserve existing category on update
+        } else if (cm.status === 'empty_new') {
+          fields.category = '';
+        } else if (cm.matchedPath) {
+          try { fields.category = categoryName(cm.matchedPath, true); } catch (e) { catInfo.catStatus = 'error'; catInfo.catStatusLabel = '分类错误'; catInfo.catReason = e.message; catInfo.catBlocking = true; err(e.message); return finishPreview(); }
+          if (cm.status !== 'exact' && cm.status !== 'unmatched' && cm.matchedPath !== rawCat) {
+            rowNotes.push(`分类已自动匹配：${rawCat} → ${fields.category}`);
+          }
+        }
+      }
       if (old && fields.unit && fields.unit !== old.unit && productBaseUnitUsed(old)) { err('基本单位已经使用过，不能修改'); return finishPreview(); }
       if (raw.barcode !== undefined && raw.barcode !== null && String(raw.barcode).trim() !== '') {
         if (unsafeCols.includes('barcode')) { err(`条码「${str(raw.barcode, 64)}」已发生数字精度丢失（Excel 数字超过 15 位有效数字），请在 Excel 将该列设为文本格式后重新填写`); return finishPreview(); }
@@ -6901,7 +7171,9 @@ function importProducts(ctx, opts = {}) {
         else if (['false', '否', '0', 'no', 'n'].includes(dv)) { fields.dec = false; decExplicit = false; }
         else { err(`允许小数「${raw.dec}」不正确，请填「是」或「否」`); return finishPreview(); }
       }
-      const effDec = decExplicit !== null ? decExplicit : (old ? !!old.dec : false);
+      const defDec = !!getMeta('settings', {}).defaultProductDec;
+      const effDec = decExplicit !== null ? decExplicit : (old ? !!old.dec : defDec);
+      if (!old && decExplicit === null && defDec) fields.dec = true;
       if (old && old.dec && !effDec) {
         const fracReason = productHasFractionalState(old, ctx);
         if (fracReason) { firstErrStatus = 409; err(`该商品${fracReason}，不能通过导入关闭「允许小数数量」`); return finishPreview(); }
@@ -6930,11 +7202,16 @@ function importProducts(ctx, opts = {}) {
       const rowBin = raw.defaultBin !== undefined && String(raw.defaultBin).trim() ? str(raw.defaultBin, 80) : '';
       if (rowBin) fields.defaultBin = rowBin;
       if (!rowWhRes.explicit && ((stock !== undefined && stock > 0) || rowBin)) {
+        if (!targetWhId) {
+          firstErrStatus = 403;
+          err(formatWhScopeHint(ctx, '', '导入目标仓库（请填写「仓库」列或联系管理员绑定默认仓库）'));
+          return finishPreview();
+        }
         try { assertWhAllowed(ctx, targetWhId, '导入目标仓库'); } catch (e) { firstErrStatus = 403; err(e.message); return finishPreview(); }
         const wCheck = whById.get(targetWhId);
         if (wCheck && (wCheck.archived || wCheck.systemTransit)) { err(`目标仓库「${wCheck.name}」已停用或为系统在途仓`); return finishPreview(); }
       }
-      rowWhId = targetWhId;
+      rowWhId = targetWhId || DEFAULT_WH;
       const wObj = rowWhRes.wh || whById.get(rowWhId) || null;
       rowWhName = isWhVisible(rowWhId) ? (wObj ? `${wObj.name}${wObj.shared ? '（共享仓）' : ''}` : '主仓') : '主仓';
       rowWhShared = isWhVisible(rowWhId) ? !!(wObj && wObj.shared) : false;
@@ -6982,6 +7259,12 @@ function importProducts(ctx, opts = {}) {
     if (dryRun) {
       const rowErrCount = previewRows.filter(x => x.status === '错误').length;
       const hasDefWhErr = !!defaultResolved.error;
+      const categoryGroups = [...catGroupMap.values()].sort((a, b) => (b.blocking ? 1 : 0) - (a.blocking ? 1 : 0) || b.count - a.count || String(a.rawCategory).localeCompare(String(b.rawCategory), 'zh-CN'));
+      const catAutoMatched = categoryGroups.filter(g => ['exact', 'matched_leaf', 'matched_code', 'matched_name', 'resolved_map', 'resolved_create', 'resolved_uncategorized', 'resolved_keep'].includes(g.status)).length;
+      const catNeedAction = categoryGroups.filter(g => g.blocking).length;
+      const catConflict = categoryGroups.filter(g => g.status === 'conflict').length;
+      const catAmbiguous = categoryGroups.filter(g => g.status === 'ambiguous').length;
+      const catUnmatched = categoryGroups.filter(g => g.status === 'unmatched').length;
       return {
         defaultWhError: defaultResolved.error || '',
         defaultWhStatus: hasDefWhErr ? (defaultResolved.status || 400) : 0,
@@ -6990,6 +7273,8 @@ function importProducts(ctx, opts = {}) {
           : `${defaultResolved.wh.name}${defaultResolved.wh.shared ? '（共享仓）' : ''}`,
         canConfirm: !hasDefWhErr && rowErrCount === 0,
         rows: previewRows,
+        categoryGroups,
+        existingCategories: catMatcher.sortedPaths,
         summary: {
           total: previewRows.length,
           created: previewRows.filter(x => x.status === '新增').length,
@@ -6998,13 +7283,28 @@ function importProducts(ctx, opts = {}) {
           rowError: rowErrCount,
           defaultWhError: hasDefWhErr ? 1 : 0,
           error: rowErrCount > 0 ? rowErrCount : (hasDefWhErr ? 1 : 0),
+          catAutoMatched,
+          catNeedAction,
+          catConflict,
+          catAmbiguous,
+          catUnmatched,
         },
       };
     }
     if (errors.length) fail('导入失败，数据未做任何改动：\n' + errors.slice(0, 20).join('\n') + (errors.length > 20 ? `\n……共 ${errors.length} 处错误` : ''), firstErrStatus);
+    let createdCatsCount = 0;
+    if (categoriesToCreate.size > 0) {
+      const s = getMeta('settings', {});
+      const prevCats = Array.isArray(s.categories) ? s.categories : [];
+      const mergedCats = categoryPaths([...prevCats, ...categoriesToCreate], new Set(prevCats));
+      if (mergedCats.length > 1000) fail(`导入后分类总数将达 ${mergedCats.length} 个，超出上限 1000 个（含父级）`);
+      createdCatsCount = mergedCats.length - prevCats.length;
+      s.categories = mergedCats;
+      setMeta('settings', s);
+    }
     if (costOverridden > 0) audit(ctx, '导入强制覆盖成本价', `${costOverridden} 个有库存商品成本价被管理员强制覆盖`);
-    audit(ctx, '导入商品', `新增 ${created}，更新 ${updated}，跳过 ${skipped}${costOverridden ? `（覆盖成本 ${costOverridden}）` : ''}`);
-    return { created, updated, skipped, costOverridden };
+    audit(ctx, '导入商品', `新增 ${created}，更新 ${updated}，跳过 ${skipped}${costOverridden ? `（覆盖成本 ${costOverridden}）` : ''}${createdCatsCount ? `（新建分类 ${createdCatsCount}）` : ''}`);
+    return { created, updated, skipped, costOverridden, createdCategories: createdCatsCount };
   };
   return dryRun ? execute() : tx(execute);
 }
@@ -7619,6 +7919,11 @@ function visibleData(ctx) {
     adminVehicles: true,
     adminVehicleLogs: true
   };
+  const wp = typeof activeWorkspaceProfile === 'function' ? activeWorkspaceProfile() : null;
+  if (wp && Array.isArray(wp.allowedCols)) {
+    const allow = new Set(wp.allowedCols);
+    for (const k of Object.keys(want)) if (!allow.has(k)) want[k] = false;
+  }
   const byDate = (a, b) => ((b.date || '') + (b.time || '')).localeCompare((a.date || '') + (a.time || ''));
   const data = {};
   COLS.forEach(c => { data[c] = want[c] ? list(c) : []; if (DATED.includes(c)) data[c].sort(byDate); });
@@ -7629,22 +7934,23 @@ function visibleData(ctx) {
     data.adminVehicleLogs = data.adminVehicleLogs.filter(x => x.applicantId === ctx.user.id);
   }
   const storeScope = userStoreScope(ctx);
+  const whPolVis = resolveUserWhPolicy(ctx);
   if (storeScope) {
     const whScope = userWhScope(ctx) || storeScope;
-    data.todos = data.todos.filter(t => {
-      if (t.storeId) return storeScope.has(t.storeId);
-      if (typeof t.ref === 'string' && t.ref.startsWith('arrival:')) {
-        const sid = t.ref.split(':')[1];
-        const s = sid ? get('sales', sid) : null;
-        return s ? storeScope.has(s.storeId || s.wh) : false;
-      }
-      return true;
-    });
+    data.todos = data.todos.filter(t => todoAllowedInScope(ctx, t));
     data.warehouses = data.warehouses.filter(w => whScope.has(w.id));
     data.warehouseBins = data.warehouseBins.filter(b => whScope.has(b.whId));
-    data.demandUnits = (data.demandUnits || []).filter(u => !u.storeId || storeScope.has(u.storeId));
+    data.demandUnits = (whPolVis.explicit && whPolVis.mode === 'none') ? [] : (data.demandUnits || []).filter(u => !u.storeId || storeScope.has(u.storeId));
     if (Array.isArray(data.purchaseRequests)) {
-      data.purchaseRequests = data.purchaseRequests.filter(pr => prAllowedInScope(pr, storeScope));
+      data.purchaseRequests = (whPolVis.explicit && whPolVis.mode === 'none')
+        ? []
+        : data.purchaseRequests.filter(pr => {
+            if (!prAllowedInScope(pr, storeScope)) return false;
+            if (!P.has('purchase') && !P.has('inv.in') && !P.has('inv.view')) {
+              return pr.creatorId === ctx.user.id || (pr.steps || []).some(s => (s.approvers || []).includes(ctx.user.username));
+            }
+            return true;
+          });
     }
     // R09：采购批次按门店范围过滤，防止跨门店读取他店采购批次及敏感运费
     if (Array.isArray(data.purchaseBatches)) {
@@ -7685,6 +7991,11 @@ function visibleData(ctx) {
       data[col] = data[col].filter(o => storeScope.has(o.storeId || o.wh));
     }
     data.transferDocs = data.transferDocs.filter(o => storeScope.has(o.from) || storeScope.has(o.to));
+    if (whPolVis.explicit && whPolVis.mode === 'selected') {
+      for (const col of ['sales', 'salesReturns', 'purchases', 'purchaseReturns', 'stockDocs', 'checkDocs', 'stockLogs']) {
+        data[col] = (data[col] || []).filter(o => whScope.has(o.wh || o.storeId || DEFAULT_WH));
+      }
+    }
     data.repairOrders = data.repairOrders.filter(o => storeScope.has(o.storeId || o.wh || DEFAULT_WH));
     data.engJobs = data.engJobs.filter(o => storeScope.has(o.storeId || o.wh || DEFAULT_WH));
     data.finance = data.finance.filter(f => (f.storeId && storeScope.has(f.storeId)) || (!f.storeId && f.operator === ctx.user.name));
@@ -7743,7 +8054,10 @@ function visibleData(ctx) {
   }
   if (!want.purchases && ctx.user) {
     const me = ctx.user.username;
-    const assigned = list('purchases').filter(o => (o.cc || []).includes(me) || ((o.approval && o.approval.steps) || []).some(s => (s.approvers || []).includes(me)));
+    const assigned = list('purchases').filter(o =>
+      orderAllowedInWhScope(ctx, o) &&
+      ((o.cc || []).includes(me) || ((o.approval && o.approval.steps) || []).some(s => (s.approvers || []).includes(me)))
+    );
     if (assigned.length) { assigned.sort(byDate); data.purchases = assigned; }
   }
   if (!P.has('hr')) data.payrolls = data.payrolls.map(p => visiblePayroll(ctx, p));
@@ -7774,10 +8088,19 @@ function visibleData(ctx) {
     data.repairOrders = data.repairOrders.map(o => ({ ...o, parts: (o.parts || []).map(({ cost, ...i }) => i) }));
     data.grainDocs = data.grainDocs.map(({ unitCost, ...g }) => g);
   }
-  if (!seesSalePrice(P)) {
-    data.products = data.products.map(({ price, ...p }) => p);
-    for (const c of ['customers', 'suppliers']) data[c] = data[c].map(({ prices, openingBalance, ...r }) => r);
-    data.stockDocs = data.stockDocs.map(d => ({ ...d, items: d.items.map(({ sale, usale, ...i }) => i) }));
+  if (!seesSalePrice(P) || isSalesHiddenByWorkspace()) {
+    if (!seesSalePrice(P)) {
+      data.products = data.products.map(({ price, ...p }) => p);
+      for (const c of ['customers', 'suppliers']) data[c] = data[c].map(({ prices, openingBalance, ...r }) => r);
+    }
+    data.stockDocs = data.stockDocs.map(d => ({
+      ...d,
+      items: (d.items || []).map(({ sale, usale, ...i }) => {
+        const isPurch = ['purchase', 'purchaseReturn'].includes(d.srcOrderKind) || ['采购入库', '采购退货'].includes(d.type);
+        if (!isPurch && i.tax) { const { tax: _t, ...rest } = i; return rest; }
+        return i;
+      })
+    }));
   }
   const invByOrder = new Map();
   for (const inv of list('invoices')) {
@@ -7966,6 +8289,11 @@ function visibleData(ctx) {
     } : o);
   }
   data.exchanges = P.has('sales') ? list('exchanges').filter(o=>uxSaleVisible(ctx,get('sales',o.saleId))) : [];
+  const wpFinal = typeof activeWorkspaceProfile === 'function' ? activeWorkspaceProfile() : null;
+  if (wpFinal && Array.isArray(wpFinal.allowedCols)) {
+    const allowFinal = new Set(wpFinal.allowedCols);
+    for (const k of Object.keys(data)) if (!allowFinal.has(k)) data[k] = [];
+  }
   return data;
 }
 
@@ -9815,7 +10143,10 @@ function restore(ctx) {
         const validDc = [...new Set(inc.dashboardCards.filter(k => DASHBOARD_CARD_KEYS.includes(k)))].slice(0, 8);
         if (validDc.length) next.dashboardCards = validDc;
       }
-      for(const k of ['allowNegativeStock','defaultUnit','defaultWh','inventoryMode','pricePrecision','stockWarning','printSettings'])if(Object.hasOwn(inc,k)&&['string','number','boolean'].includes(typeof inc[k]))next[k]=inc[k];
+      if (inc.storeScopes && typeof inc.storeScopes === 'object') next.storeScopes = inc.storeScopes;
+      if (inc.whScopes && typeof inc.whScopes === 'object') next.whScopes = inc.whScopes;
+      if (inc.materialExportConfig && typeof inc.materialExportConfig === 'object') next.materialExportConfig = inc.materialExportConfig;
+      for(const k of ['allowNegativeStock','defaultUnit','defaultProductDec','productMasterOnly','defaultWh','inventoryMode','pricePrecision','stockWarning','printSettings'])if(Object.hasOwn(inc,k)&&['string','number','boolean'].includes(typeof inc[k]))next[k]=inc[k];
       setMeta('settings', next);
     }
     if (fifoOn() && !Array.isArray(src.costLayers)) {
@@ -13583,19 +13914,167 @@ route('GET', '/api/ping', () => {
   const adm = S.userByName.get('admin');
   const defaultPwd = !!(adm && checkPwd(adm, 'admin123')) && !list('products').length && !list('sales').length && !list('purchases').length && !list('stockDocs').length;
   const dockerRandomPwd = fs.existsSync(INIT_PWD_FILE);
-  return { ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '', defaultPwd, dockerRandomPwd };
+  return { ok: true, app: 'XERP', version: VERSION, company: getMeta('settings', {}).company || '', defaultPwd, dockerRandomPwd, hideDonate: isDonateHidden() };
 }, { auth: false });
 route('POST', '/api/login', ctx => login(ctx, ctx.body), { auth: false });
 route('POST', '/api/logout', ctx => { db.prepare('DELETE FROM sessions WHERE token = ?').run(ctx.user.token); });
 // 推送地址带密钥，只给管理员看；快递鸟 AppKey 谁都不下发，只告诉前端设没设、能不能下电子面单
 const publicSettings = ctx => {
-  const { notify, kdn, expenseFlow, webdav, pluginTokens, storeScopes, ...s } = getMeta('settings', {}), k = kdn || {}, ready = !!(k.ebid && k.key);
+  const { notify, kdn, expenseFlow, webdav, pluginTokens, storeScopes, whScopes, ...s } = getMeta('settings', {}), k = kdn || {}, ready = !!(k.ebid && k.key);
   const pub = { ready, eorder: ready && kdnSenderOk(k), sandbox: !!k.sandbox, autoTrack: !!k.autoTrack };
   const safeNotify = notify ? { ...notify, mail: notify.mail ? { ...notify.mail, pass: '', hasPass: !!notify.mail.pass } : undefined } : notify;
-  return ctx.user.role === 'admin' ? { ...s, backupPath: BACKUP_DIR, notify: safeNotify, expenseFlow: expenseFlow || {}, kdn: { ...pub, ebid: k.ebid || '', keySet: !!k.key, sender: k.sender || {} } } : { ...s, expenseFlow: expenseFlow || {}, kdn: pub };
+  const userWh = userWhScopeSummary(ctx);
+  return ctx.user.role === 'admin' ? { ...s, userWhScope: userWh, backupPath: BACKUP_DIR, notify: safeNotify, expenseFlow: expenseFlow || {}, kdn: { ...pub, ebid: k.ebid || '', keySet: !!k.key, sender: k.sender || {} } } : { ...s, userWhScope: userWh, expenseFlow: expenseFlow || {}, kdn: pub };
 };
-const FEATURE_PUBKEY = '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA5LC5WoojcHAYW6IgpJSE9hoR3FeyO9wXvg0SPJkZrGY=\n-----END PUBLIC KEY-----';
+const FEATURE_PUBKEY = process.env.XERP_FEATURE_PUBKEY || '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA5LC5WoojcHAYW6IgpJSE9hoR3FeyO9wXvg0SPJkZrGY=\n-----END PUBLIC KEY-----';
 const REDEEM_URL = process.env.XERP_REDEEM_URL ?? 'https://www.zhaoyoucai.xyz/xerp/api/redeem';
+// 通用工作区预设注册表：通过一次性绑机激活码解锁，支持暂停/恢复/取消；未激活默认全显示，不写死任何单用户
+const WORKSPACE_PROFILES = {
+  inventory_lite: {
+    id: 'inventory_lite',
+    feature: 'mod_inventory_lite',
+    name: '精简库存工作区',
+    descr: '保留工作台（含数据看板）、基础资料（商品管理、计量单位、仓库管理、人员、分类）、采购管理（含采购申请与计划看板）、库存管理（入库、出库、盘点、进销存明细、库存总览）与统计报表，隐藏财务、生产、销售等其余模块及打赏入口',
+    modules: ['dashboard', 'inventory', 'products', 'purchase', 'hr', 'reports'],
+    pages: ['dashboard', 'inventory', 'products', 'purchase', 'purchaseRequests', 'employees', 'reports', 'settings'],
+    defaultPage: 'dashboard',
+    invTabs: ['stock', 'inbound', 'outbound', 'docs', 'transfer', 'check', 'summary', 'logs', 'batch', 'serial'],
+    hrTabs: ['list'],
+    rptTabs: ['overview', 'daily', 'procurement'],
+    settingsTabs: ['general', 'print', 'companies', 'users', 'roles', 'data', 'audit'],
+    allowedCols: ['productFields', 'returnReasons', 'products', 'stockLogs', 'stockDocs', 'checkDocs', 'employees', 'warehouses', 'warehouseBins', 'demandUnits', 'transferDocs', 'batches', 'serials', 'purchases', 'purchaseReturns', 'purchaseRequests', 'purchaseRequestLinks', 'planReceiptLinks', 'purchaseBatches', 'suppliers', 'orderDrafts'],
+    allowedDocFileCols: ['stockDocs', 'checkDocs', 'transferDocs', 'products', 'employees', 'purchases', 'purchaseReturns', 'purchaseRequests', 'suppliers'],
+    allowedReportPaths: ['/api/reports/material-summary', '/api/reports/material-summary-year', '/api/reports/material-summary-export-data', '/api/reports/inventory-overview', '/api/reports/dept-consumption', '/api/reports/dept-stock', '/api/reports/purchase-plan-board', '/api/reports/freight-history-audit'],
+    reportOverviewMode: 'inventory',
+    blockedPrefixes: [
+      '/api/finance', '/api/accounts', '/api/acct-transfers', '/api/expenses', '/api/advances', '/api/invoices',
+      '/api/accounting', '/api/gl', '/api/fixed-assets', '/api/party-payments', '/api/statements', '/api/bank-statements',
+      '/api/mixed-payments', '/api/exchanges', '/api/landed-cost-adjustments',
+      '/api/production-orders', '/api/outsource-orders', '/api/mes', '/api/bom', '/api/kits', '/api/projects', '/api/project-reports',
+      '/api/orders/sales', '/api/orders/salesReturn', '/api/sales', '/api/quotations', '/api/returns', '/api/return-reason-report',
+      '/api/contracts', '/api/contract-tpls', '/api/contract-layouts', '/api/customers', '/api/customer-custody',
+      '/api/price-monitors', '/api/price-quote', '/api/price-rules', '/api/prices', '/api/staged-transfers',
+      '/api/payrolls', '/api/attendance', '/api/leaves',
+      '/api/admin/seal', '/api/admin/vehicle',
+      '/api/repairs', '/api/repair-intake', '/api/engjobs',
+      '/api/shipments', '/api/shipbills', '/api/ship', '/api/carriers', '/api/deliveries',
+      '/api/agri-approval', '/api/grain', '/api/farm-logs', '/api/field',
+      '/api/ecommerce', '/api/plugin', '/api/cloud', '/api/feedback',
+      '/api/schedules', '/api/todos', '/api/replenishment'
+    ],
+    hideDonate: true,
+    navGroups: [
+      { group: '概览', items: [
+        { key: 'dashboard', label: '工作台', icon: 'dashboard', page: 'dashboard', perm: 'dashboard' }
+      ]},
+      { group: '基础资料', items: [
+        { key: 'products', label: '商品管理', icon: 'box', page: 'products', perm: 'prod.view' },
+        { key: 'units', label: '计量单位', icon: 'tag', action: 'unitManage', perm: ['prod.view', 'prod.edit'] },
+        { key: 'warehouses', label: '仓库管理', icon: 'warehouse', action: 'whManage', adminOnly: true },
+        { key: 'employees', label: '人员', icon: 'id', page: 'employees', perm: 'hr' },
+        { key: 'categories', label: '分类', icon: 'box', action: 'catManage', perm: 'prod.edit' }
+      ]},
+      { group: '采购管理', items: [
+        { key: 'purchase', label: '采购订单', icon: 'cart', page: 'purchase', perm: 'purchase' },
+        { key: 'purchaseRequests', label: '采购申请', icon: 'file', page: 'purchaseRequests', perm: ['purchase', 'purchase.request', 'purchase.request.approve'] }
+      ]},
+      { group: '库存管理', items: [
+        { key: 'inbound', label: '商品入库', icon: 'download', page: 'inventory', invTab: 'inbound', perm: ['inv.view', 'inv.in'] },
+        { key: 'outbound', label: '商品出库', icon: 'upload', page: 'inventory', invTab: 'outbound', perm: ['inv.view', 'inv.out'] },
+        { key: 'check', label: '盘点', icon: 'check', page: 'inventory', invTab: 'check', perm: ['inv.view', 'inv.check', 'inv.checkpost'] },
+        { key: 'logs', label: '进销存明细', icon: 'chart', page: 'inventory', invTab: 'logs', perm: ['inv.view', 'inv.in', 'inv.out'] },
+        { key: 'stock', label: '库存总览', icon: 'warehouse', page: 'inventory', invTab: 'stock', perm: 'inv.view' }
+      ]},
+      { group: '报表与系统', items: [
+        { key: 'reports', label: '统计报表', icon: 'chart', page: 'reports', perm: 'reports' },
+        { key: 'settings', label: '系统设置', icon: 'settings', page: 'settings' }
+      ]}
+    ]
+  }
+};
+const FEATURE_TO_PROFILE = Object.fromEntries(Object.values(WORKSPACE_PROFILES).map(p => [p.feature, p.id]));
+function activeWorkspaceProfile() {
+  const s = getMeta('settings', {});
+  const wp = s && s.workspaceProfile;
+  if (!wp || wp.enabled === false || !wp.id) return null;
+  const def = WORKSPACE_PROFILES[wp.id];
+  if (!def) return null;
+  return hasFeature(def.feature) ? def : null;
+}
+function isDonateHidden() {
+  const wp = activeWorkspaceProfile();
+  return Boolean(wp && wp.hideDonate);
+}
+function isSalesHiddenByWorkspace() {
+  const wp = activeWorkspaceProfile();
+  return Boolean(wp && Array.isArray(wp.modules) && !wp.modules.includes('sales'));
+}
+function workspaceProfileMeta() {
+  const s = getMeta('settings', {});
+  const raw = s && s.workspaceProfile;
+  const active = activeWorkspaceProfile();
+  const unlocked = Object.values(WORKSPACE_PROFILES)
+    .filter(def => hasFeature(def.feature))
+    .map(def => ({ id: def.id, feature: def.feature, name: def.name, descr: def.descr, hideDonate: !!def.hideDonate }));
+  return {
+    active: active ? {
+      id: active.id, feature: active.feature, name: active.name, descr: active.descr,
+      pages: active.pages, defaultPage: active.defaultPage, invTabs: active.invTabs,
+      hrTabs: active.hrTabs, rptTabs: active.rptTabs, settingsTabs: active.settingsTabs, hideDonate: !!active.hideDonate,
+      reportOverviewMode: active.reportOverviewMode || '',
+      navGroups: active.navGroups, activatedAt: raw?.activatedAt || ''
+    } : null,
+    enabled: !!active,
+    savedId: raw && WORKSPACE_PROFILES[raw.id] ? raw.id : '',
+    savedEnabled: raw ? raw.enabled !== false : false,
+    unlocked
+  };
+}
+function workspaceProfileRouteAccess(ctx, pathname) {
+  const wp = activeWorkspaceProfile();
+  if (!wp) return;
+  const p = String(pathname || '');
+  if (!p.startsWith('/api/')) return;
+  // 永远放行的基础鉴权、设置与数据接口
+  if (/^\/api\/(ping|login|logout|me|data|password|audit|backup|local-backups|restore|clear|users|roles|settings|update|ai-helper|integrations|people|products|warehouses|warehouse-bins|demand-units|categories|departments|stockdocs|stock|checkdocs|check-tasks|transfers|batches|serials|inventory|udi|doc-no|import|catalog|product-fields|return-reasons|employees)(\/|$)/.test(p)) {
+    return;
+  }
+  const denyMsg = `当前已启用「${wp.name}」，该模块已隐藏并禁止访问；如需恢复请由管理员在「系统设置 → 功能激活」中停用该模式`;
+  // /api/reports 仅放行库存/收发存/部门领用相关报表
+  if (p === '/api/reports' || p.startsWith('/api/reports/')) {
+    if ((wp.allowedReportPaths || []).includes(p)) return;
+    fail(denyMsg, 403);
+  }
+  // /api/document-files/:col/... 仅放行库存与基础资料集合
+  const mDoc = /^\/api\/document-files\/([^/]+)/.exec(p);
+  if (mDoc) {
+    if ((wp.allowedDocFileCols || []).includes(decodeURIComponent(mDoc[1]))) return;
+    fail(denyMsg, 403);
+  }
+  // /api/order-drafts 与 /api/order-price-history 按 kind 拦截已隐藏的销售类型
+  if ((p === '/api/order-drafts' || p === '/api/order-price-history') && !wp.modules.includes('sales')) {
+    const kind = String((ctx.query && ctx.query.get('kind')) || (ctx.body && ctx.body.kind) || '');
+    if (kind === 'sales' || kind === 'salesReturn') fail(denyMsg, 403);
+  }
+  // 其余黑名单模块前缀一律 403
+  if ((wp.blockedPrefixes || []).some(pref => p === pref || (pref.endsWith('/') ? p.startsWith(pref) : (p.startsWith(pref + '/') || p.startsWith(pref + '-') || p.startsWith(pref))))) {
+    if (prefMatchBlocked(wp.blockedPrefixes, p)) fail(denyMsg, 403);
+  }
+}
+function prefMatchBlocked(prefixes, p) {
+  for (const pref of (prefixes || [])) {
+    if (pref.endsWith('/')) { if (p.startsWith(pref)) return true; }
+    else if (p === pref || p.startsWith(pref + '/')) return true;
+    else if (pref === '/api/admin/seal' && /^\/api\/admin\/seals?(-logs)?(\/|$)/.test(p)) return true;
+    else if (pref === '/api/admin/vehicle' && /^\/api\/admin\/vehicles?(-logs)?(\/|$)/.test(p)) return true;
+    else if (pref === '/api/grain' && /^\/api\/grain(docs|-)/.test(p)) return true;
+    else if (pref === '/api/field' && /^\/api\/field(\/|-plots)/.test(p)) return true;
+    else if (pref === '/api/repair-intake' && /^\/api\/repair-intakes?(\/|$)/.test(p)) return true;
+    else if (pref === '/api/purchase' && /^\/api\/purchase(-|\/|$)/.test(p)) return true;
+    else if (pref === '/api/ship' && /^\/api\/ship(\/|$)/.test(p)) return true;
+  }
+  return false;
+}
 function ensureInstallId() {
   let id = getMeta('installId', '');
   if (!/^[0-9a-f]{32}$/.test(id)) { id = crypto.randomBytes(16).toString('hex'); setMeta('installId', id); }
@@ -13672,7 +14151,7 @@ const dbRevision = () => S_REV.tc.get().t + '.' + S_REV.dv.get().data_version;
 const apiDataCache = new Map();
 function apiDataFor(ctx) {
   const sc = userStoreScope(ctx);
-  const key = [dbRevision(), today(), ctx.user.id, ctx.user.role, ctx.user.role_id || '', sc ? [...sc].sort().join(',') : '*', [...ctx.perms].sort().join(',')].join('|');
+  const key = [dbRevision(), today(), ctx.user.id, ctx.user.role, ctx.user.role_id || '', activeWorkspaceProfile()?.id || '', sc ? [...sc].sort().join(',') : '*', [...ctx.perms].sort().join(',')].join('|');
   const hit = apiDataCache.get(ctx.user.id);
   if (hit && hit.key === key && Date.now() - hit.at < 30e3) return hit;
   const json = JSON.stringify(visibleData(ctx));
@@ -13682,9 +14161,9 @@ function apiDataFor(ctx) {
   return entry;
 }
 const apiDataHead = ctx => ({
-  version: VERSION, settings: { ...publicSettings(ctx), modules: enabledModules(), feedbackUnread: fbUnread(), platform: PLAT, features: unlockedFeatures(), featureDetails: featureDetails(), ...(ctx.user.role === 'admin' ? { deviceCode: ensureInstallId().slice(0, 12).toUpperCase() } : {}) },
+  version: VERSION, settings: { ...publicSettings(ctx), modules: enabledModules(), feedbackUnread: fbUnread(), platform: PLAT, features: unlockedFeatures(), featureDetails: featureDetails(), hideDonate: isDonateHidden(), workspaceProfile: workspaceProfileMeta(), ...(ctx.user.role === 'admin' ? { deviceCode: ensureInstallId().slice(0, 12).toUpperCase() } : {}) },
   user: { ...publicUser(ctx.user), dept: userDept(ctx.user), perms: [...ctx.perms], allowedStores: (() => { const s = userStoreScope(ctx); return s ? [...s] : null; })() },
-  meta: { ecommerce: EC_SCHEMA, modules: MODULES, perms: PERMS, docTypes: DOC_TYPES, expCats: EXP_CATS, defaultWh: DEFAULT_WH, provinces: PROVINCES, regions: REGIONS, businessDate:today(), serverTime:new Date().toISOString(), timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone }
+  meta: { ecommerce: EC_SCHEMA, modules: MODULES, perms: PERMS, docTypes: DOC_TYPES, expCats: EXP_CATS, defaultWh: defaultWhFor(ctx) || DEFAULT_WH, provinces: PROVINCES, regions: REGIONS, businessDate:today(), serverTime:new Date().toISOString(), timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone }
 });
 route('POST', '/api/settings/redeem', async ctx => {
   if (DEMO) fail('演示环境不支持激活功能', 403);
@@ -13727,8 +14206,55 @@ route('POST', '/api/settings/redeem', async ctx => {
   if (!parsedCert) fail('激活凭证校验失败或已过期');
   const all = { ...(getMeta('features', {}) || {}), [j.feature]: cert };
   setMeta('features', all);
+  const profileId = FEATURE_TO_PROFILE[j.feature];
+  let activatedProfile = null;
+  if (profileId && WORKSPACE_PROFILES[profileId]) {
+    const s = getMeta('settings', {});
+    s.workspaceProfile = { id: profileId, feature: j.feature, enabled: true, activatedAt: new Date().toISOString() };
+    setMeta('settings', s);
+    activatedProfile = { id: profileId, name: WORKSPACE_PROFILES[profileId].name, feature: j.feature, enabled: true };
+  }
+  apiDataCache.clear();
   audit(ctx, '功能激活', `${j.feature}（${code}）`);
-  return { ok: true, feature: j.feature, expiresAt: parsedCert.expiresAtTs ? new Date(parsedCert.expiresAtTs).toISOString() : null, features: unlockedFeatures(), featureDetails: featureDetails() };
+  return { ok: true, feature: j.feature, expiresAt: parsedCert.expiresAtTs ? new Date(parsedCert.expiresAtTs).toISOString() : null, features: unlockedFeatures(), featureDetails: featureDetails(), workspaceProfile: activatedProfile, hideDonate: isDonateHidden() };
+}, { admin: true });
+route('PUT', '/api/settings/workspace-profile', ctx => {
+  const b = ctx.body || {};
+  const s = getMeta('settings', {});
+  if (b.action === 'deactivate') {
+    const targetFeat = str(b.feature, 40) || s.workspaceProfile?.feature || '';
+    const profileId = FEATURE_TO_PROFILE[targetFeat] || s.workspaceProfile?.id || '';
+    if (!profileId || !WORKSPACE_PROFILES[profileId]) fail('未找到可取消的工作区预设');
+    const feat = WORKSPACE_PROFILES[profileId].feature;
+    const all = { ...(getMeta('features', {}) || {}) };
+    delete all[feat];
+    setMeta('features', all);
+    delete s.workspaceProfile;
+    setMeta('settings', s);
+    apiDataCache.clear();
+    audit(ctx, '取消工作区激活', `${WORKSPACE_PROFILES[profileId].name}（${feat}）`);
+    return { ok: true, workspaceProfile: workspaceProfileMeta(), hideDonate: isDonateHidden(), modules: enabledModules(), features: unlockedFeatures() };
+  }
+  if (b.enabled === false) {
+    if (!s.workspaceProfile?.id || !WORKSPACE_PROFILES[s.workspaceProfile.id]) fail('当前未启用任何工作区模式');
+    s.workspaceProfile = { ...s.workspaceProfile, enabled: false, disabledAt: new Date().toISOString() };
+    setMeta('settings', s);
+    apiDataCache.clear();
+    audit(ctx, '停用工作区模式', WORKSPACE_PROFILES[s.workspaceProfile.id].name);
+    return { ok: true, workspaceProfile: workspaceProfileMeta(), hideDonate: isDonateHidden(), modules: enabledModules(), features: unlockedFeatures() };
+  }
+  if (b.enabled === true) {
+    const profileId = str(b.profileId, 40) || s.workspaceProfile?.id || '';
+    const def = WORKSPACE_PROFILES[profileId];
+    if (!def) fail('未找到指定的工作区预设');
+    if (!hasFeature(def.feature)) fail('该工作区模式尚未在本机激活，请先在「功能激活」中输入激活码', 403);
+    s.workspaceProfile = { id: profileId, feature: def.feature, enabled: true, activatedAt: s.workspaceProfile?.activatedAt || new Date().toISOString() };
+    setMeta('settings', s);
+    apiDataCache.clear();
+    audit(ctx, '启用工作区模式', def.name);
+    return { ok: true, workspaceProfile: workspaceProfileMeta(), hideDonate: isDonateHidden(), modules: enabledModules(), features: unlockedFeatures() };
+  }
+  fail('无效操作，请指定 enabled 或 action=deactivate');
 }, { admin: true });
 route('PUT', '/api/settings/expiry', ctx => {
   const n = Math.round(Number(ctx.body.days));
@@ -13817,6 +14343,8 @@ route('PUT', '/api/settings', ctx => {
   if(b.agriApproval){if(typeof b.agriApproval.farm!=='boolean'||typeof b.agriApproval.grain!=='boolean')fail('农业粮食审批开关不正确');s.agriApproval={farm:b.agriApproval.farm,grain:b.agriApproval.grain};changes.push('农业粮食审批配置');}
   if (b.purchaseFlow && typeof b.purchaseFlow === 'object') { s.purchaseFlow = cleanPurchaseFlow(b.purchaseFlow); changes.push('采购单默认会签流程已更新'); }
   if (Array.isArray(b.modules)) {
+    const wp = activeWorkspaceProfile();
+    if (wp) fail(`当前已启用「${wp.name}」，模块范围由激活预设控制；如需手动调整请先到「系统设置 → 功能激活」停用该模式`, 400);
     s.modules = b.modules.filter(m => m in MODULES);
     if (!s.modules.length) fail('至少启用一个模块');
     s.modulesCustom = true;
@@ -13882,6 +14410,10 @@ route('PUT', '/api/settings', ctx => {
     s.defaultUnit = du;
     changes.push('商品默认单位：' + du);
   }
+  if ('defaultProductDec' in b) {
+    s.defaultProductDec = !!b.defaultProductDec;
+    changes.push('新建商品默认允许小数数量：' + (s.defaultProductDec ? '开启' : '关闭'));
+  }
   if ('repairRequireSn' in b) {
     s.repairRequireSn = !!b.repairRequireSn;
     changes.push('维修序列号必填：' + (s.repairRequireSn ? '开启' : '关闭'));
@@ -13940,6 +14472,22 @@ route('PUT', '/api/settings', ctx => {
       changes.push('工作台指标卡片：' + s.dashboardCards.join(','));
     }
   }
+  if ('materialExportConfig' in b) {
+    if (b.materialExportConfig === null) {
+      delete s.materialExportConfig;
+      changes.push('收发存默认导出配置已恢复默认');
+    } else if (b.materialExportConfig && typeof b.materialExportConfig === 'object') {
+      const m = ['standard', 'grouped', 'detail', 'year12'].includes(b.materialExportConfig.mode) ? b.materialExportConfig.mode : 'grouped';
+      const act = ['', '1', '2'].includes(String(b.materialExportConfig.act || '')) ? String(b.materialExportConfig.act || '') : '';
+      s.materialExportConfig = {
+        mode: m,
+        includeSummarySheet: b.materialExportConfig.includeSummarySheet !== false,
+        includeAmbiguousSheet: b.materialExportConfig.includeAmbiguousSheet !== false,
+        act,
+      };
+      changes.push('收发存默认导出模式：' + m);
+    } else fail('收发存导出配置格式无效', 400);
+  }
   if (b.basicDicts && typeof b.basicDicts === 'object' && !Array.isArray(b.basicDicts)) {
     const allowedDicts = ['maintTypes', 'units', 'warranties', 'docCats', 'brands', 'carriers', 'servicePrices'];
     const next = { ...(s.basicDicts && typeof s.basicDicts === 'object' ? s.basicDicts : {}) };
@@ -13966,6 +14514,7 @@ route('PUT', '/api/settings', ctx => {
   }
   if (rebuild) tx(() => { setMeta('settings', s); rebuildAllCostLayers(); });
   else setMeta('settings', s);
+  clearReportAndDataCaches();
   audit(ctx, '修改设置', changes.join('；'));
 }, { admin: true });
 
@@ -14168,8 +14717,10 @@ function cleanTpl(t) {
       });
     }
   }
-  return { companyName: str(t.companyName, 100), shopAddress: str(t.shopAddress, 200), shopPhone: str(t.shopPhone, 80), title: str(t.title, 20), header: str(t.header, 300), footer: str(t.footer, 300), signs: str(t.signs, 100),
-    fontSize: Math.min(24, Math.max(7, size)), paper, paperW, pinCropLeft, marginTop, marginRight, marginBottom, marginLeft, font, boldBody, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, normalPageRows, repeatHeader, headerAlign, metaCols, compactHead, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes, upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
+  return { companyName: str(t.companyName, 100), shopAddress: str(t.shopAddress, 200), shopPhone: str(t.shopPhone, 80), title: str(t.title, 20), header: str(t.header, 300), footer: str(t.footer, 600), signs: str(t.signs, 100),
+    fontSize: Math.min(24, Math.max(7, size)), paper, paperW, pinCropLeft, marginTop, marginRight, marginBottom, marginLeft, font, boldBody, logo, logoPos, preprint, hideTable, hideTableTotal, pageRows, normalPageRows, repeatHeader, headerAlign, metaCols, compactHead, offsetX, offsetY, rowH, tableW, preprintBg, pos, boxes,
+    salesShowDiscount: t.salesShowDiscount !== false, salesShowShipping: t.salesShowShipping !== false, salesShowDue: t.salesShowDue !== false, salesShowAccount: !!t.salesShowAccount, salesShowReceived: !!t.salesShowReceived, salesShowRemark: t.salesShowRemark !== false, salesShowShopAddress: t.salesShowShopAddress !== false, salesShowShopPhone: t.salesShowShopPhone !== false, showPageNo: t.showPageNo !== false, showPrintTime: t.showPrintTime !== false,
+    upper: t.upper !== false, printer: t.printer !== false, receiptBarcode: t.receiptBarcode !== false, cols, meta };
 }
 // Product categories use canonical slash-separated paths; no IDs or inventory migration.
 function categoryName(raw,allowEmpty=false){
@@ -14467,7 +15018,6 @@ function buildServerCategoryContext(configuredCats = [], productCats = []) {
     const n = normalizeSlashCatServer(v);
     if (!n.valid || n.parts.length !== 1) continue;
     const s = n.canonical;
-    if (/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(s)) continue;
     explicitTopSet.add(s);
     allTopsSet.add(s);
   }
@@ -14535,7 +15085,7 @@ function resolveServerCategory(cat, ctxOrList = [], productCats) {
     }
   }
   // Explicit registered top-level path takes strict priority over legacy separator or leaf matching
-  if (ctx.explicitTopSet.has(s) || (ctx.configuredCanonical.has(s) && !/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(s))) {
+  if (ctx.explicitTopSet.has(s) || ctx.configuredCanonical.has(s)) {
     return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'explicit_top' });
   }
   const sepCands = findLegacySepCandidates(s);
@@ -14547,23 +15097,6 @@ function resolveServerCategory(cat, ctxOrList = [], productCats) {
   }
   if (allCands.length > 1) {
     return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: [...allCands], legacyMatched: false, reason: sepCands.length ? 'ambiguous_legacy' : 'ambiguous_leaf' });
-  }
-  const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(s);
-  if (cm) {
-    const codeNum = Number(cm[1]);
-    if (codeNum > 0) {
-      const matchAll = listTop => listTop.filter(t => {
-        if (t === s) return false;
-        const am = /^(\d{1,3})[、.．\s\-—_]/.exec(t);
-        if (am && Number(am[1]) === codeNum) return true;
-        return zhCatOrderNum(t) === codeNum;
-      });
-      const hits = matchAll(ctx.allTops);
-      if (hits.length === 1) return memo({ raw: rawStr, path: hits[0] + '/' + s, topCat: hits[0], parts: [hits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' });
-      if (hits.length > 1) return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: hits.map(h => h + '/' + s), legacyMatched: false, reason: 'ambiguous_coded' });
-      const stdHits = matchAll(STANDARD_33_CATS);
-      if (stdHits.length >= 1) return memo({ raw: rawStr, path: stdHits[0] + '/' + s, topCat: stdHits[0], parts: [stdHits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' });
-    }
   }
   return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'literal' });
 }
@@ -14582,6 +15115,303 @@ function serverCategoryMatch(cat, filterVal, ctxOrList = [], productCats) {
 }
 function resolveServerTopCat(cat, allCatPaths = [], productCats) {
   return resolveServerCategory(cat, allCatPaths, productCats).topCat;
+}
+
+/* ---------- 分类导入自动匹配与历史重新匹配（通用、严格防误归） ---------- */
+function splitCatCodeAndName(seg) {
+  const s = String(seg || '').trim();
+  if (!s) return { code: '', name: '' };
+  if (/^\d{2,16}$/.test(s)) return { code: s, name: '' };
+  let m = /^(\d{2,16}|[A-Za-z]{1,4}\d{2,12})\s*[-_—–·.．、\s]\s*(.+)$/.exec(s);
+  if (m && m[2].trim()) return { code: m[1].toUpperCase(), name: m[2].trim() };
+  m = /^(\d{4,16})([\u4e00-\u9fa5].+)$/.exec(s);
+  if (m && m[2].trim()) return { code: m[1], name: m[2].trim() };
+  return { code: '', name: s };
+}
+function normCatToken(s) {
+  return String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+function buildCategoryImportMatcher(configuredCats = [], productCats = [], opts = {}) {
+  const preferDeeper = !!opts.preferDeeper;
+  const exactSet = new Set();
+  const configuredSet = new Set();
+  const addAncestors = p => {
+    const n = normalizeSlashCatServer(p);
+    if (!n.valid) return false;
+    for (let i = 1; i <= n.parts.length; i++) exactSet.add(n.parts.slice(0, i).join('/'));
+    return n.canonical;
+  };
+  for (const v of (Array.isArray(configuredCats) ? configuredCats : [])) {
+    if (!v || typeof v !== 'string') continue;
+    const c = addAncestors(v);
+    if (c) configuredSet.add(c);
+  }
+  for (const v of (Array.isArray(productCats) ? productCats : [])) {
+    if (!v || typeof v !== 'string') continue;
+    const n = normalizeSlashCatServer(v);
+    if (n.valid && n.parts.length >= 2) {
+      for (let i = 1; i <= n.parts.length; i++) exactSet.add(n.parts.slice(0, i).join('/'));
+    }
+  }
+  const exactLowerMap = new Map();
+  const leafExactMap = new Map();
+  const codeMap = new Map();
+  const nameMap = new Map();
+  const metaByPath = new Map();
+  const push = (m, k, val) => {
+    if (!k) return;
+    let arr = m.get(k);
+    if (!arr) { arr = []; m.set(k, arr); }
+    if (!arr.includes(val)) arr.push(val);
+  };
+  const sortedPaths = [...exactSet].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
+  for (const p of sortedPaths) {
+    const parts = p.split('/');
+    const leaf = parts[parts.length - 1];
+    const { code, name } = splitCatCodeAndName(leaf);
+    const normName = normCatToken(name);
+    metaByPath.set(p, { path: p, leaf, code, name, normName, depth: parts.length });
+    const pk = parts.map(normCatToken).join('/');
+    if (!exactLowerMap.has(pk)) exactLowerMap.set(pk, p);
+    if (preferDeeper && parts.length < 2) continue;
+    push(leafExactMap, normCatToken(leaf), p);
+    if (code) push(codeMap, code, p);
+    if (normName) push(nameMap, normName, p);
+  }
+  return { exactSet, configuredSet, exactLowerMap, leafExactMap, codeMap, nameMap, metaByPath, sortedPaths };
+}
+function matchImportCategory(rawCat, matcher, opts = {}) {
+  const { isUpdate = false, existingCategory = '', strictUnmatched = false, forRematch = false } = opts;
+  const rawStr = rawCat == null ? '' : String(rawCat);
+  const rawTrim = rawStr.trim();
+  if (!rawTrim) {
+    return {
+      raw: '', status: isUpdate ? 'empty_keep' : 'empty_new',
+      statusLabel: isUpdate ? '保留原分类' : '未分类',
+      matchedPath: isUpdate ? (existingCategory || '') : '',
+      candidates: [], reason: '', auto: true, blocking: false,
+    };
+  }
+  if (rawTrim.includes('/')) {
+    let normPath = '';
+    try { normPath = categoryName(rawTrim, true); } catch (e) { return { raw: rawTrim, error: e.message }; }
+    const normKey = normPath.split('/').map(normCatToken).join('/');
+    const hit = matcher.exactLowerMap.get(normKey);
+    if (hit) {
+      return { raw: rawTrim, status: 'exact', statusLabel: '完整路径', matchedPath: hit, candidates: [], reason: '', auto: true, blocking: false };
+    }
+    if (strictUnmatched) {
+      return { raw: rawTrim, status: 'unmatched', statusLabel: '未匹配待处理', matchedPath: '', candidates: [], reason: `分类路径「${normPath}」在现有分类树中不存在，请选择已有分类或明确新建`, auto: false, blocking: true };
+    }
+    return { raw: rawTrim, status: 'unmatched', statusLabel: '未匹配(将按原路径写入)', matchedPath: normPath, candidates: [], reason: '', auto: false, blocking: false };
+  }
+  // Priority 1: explicit registered single-level path takes strict priority over legacy separator replacement
+  const selfExact = matcher.exactLowerMap.get(normCatToken(rawTrim));
+  if (selfExact && !forRematch) {
+    return { raw: rawTrim, status: 'exact', statusLabel: '完整路径', matchedPath: selfExact, candidates: [], reason: '', auto: true, blocking: false };
+  }
+  if (/[／\\>＞]/.test(rawTrim)) {
+    const legacyNorm = rawTrim.split(/[／\\>＞]/).map(x => x.trim()).filter(Boolean);
+    if (legacyNorm.length >= 2 && legacyNorm.length <= 3) {
+      const legacyKey = legacyNorm.map(normCatToken).join('/');
+      const legacyHit = matcher.exactLowerMap.get(legacyKey);
+      if (legacyHit) {
+        return { raw: rawTrim, status: 'exact', statusLabel: '完整路径', matchedPath: legacyHit, candidates: [], reason: '', auto: true, blocking: false };
+      }
+    }
+  }
+  const notSelf = arr => forRematch ? arr.filter(p => p !== rawTrim) : arr;
+  const leafKey = normCatToken(rawTrim);
+  const { code, name } = splitCatCodeAndName(rawTrim);
+  const normName = normCatToken(name);
+  const leafHits = notSelf(matcher.leafExactMap.get(leafKey) || []);
+  const codeHits = code ? notSelf(matcher.codeMap.get(code) || []) : [];
+  const nameHits = normName ? notSelf(matcher.nameMap.get(normName) || []) : [];
+
+  // Priority 2: unique exact leaf match
+  if (leafHits.length === 1) {
+    return { raw: rawTrim, status: 'matched_leaf', statusLabel: '自动匹配(末级)', matchedPath: leafHits[0], candidates: leafHits, reason: '', auto: true, blocking: false };
+  }
+  if (leafHits.length > 1) {
+    return { raw: rawTrim, status: 'ambiguous', statusLabel: '多候选待选', matchedPath: '', candidates: leafHits, reason: `存在 ${leafHits.length} 个同名末级分类，请人工选择`, auto: false, blocking: true };
+  }
+
+  // Priority 3: strict code vs name conflict guard
+  if (code && normName) {
+    const both = codeHits.filter(p => nameHits.includes(p));
+    const codeNameMismatch = codeHits.length > 0 && codeHits.every(p => {
+      const m = matcher.metaByPath.get(p);
+      return m && m.normName && m.normName !== normName;
+    });
+    const disjointHits = codeHits.length > 0 && nameHits.length > 0 && both.length === 0;
+    const nameHasOtherCode = codeHits.length === 0 && nameHits.some(p => {
+      const m = matcher.metaByPath.get(p);
+      return m && m.code && m.code !== code;
+    });
+    if (codeNameMismatch || disjointHits || nameHasOtherCode) {
+      const cands = [...new Set([...codeHits, ...nameHits])];
+      return {
+        raw: rawTrim, status: 'conflict', statusLabel: '编码名称冲突',
+        matchedPath: '', candidates: cands,
+        reason: `编码「${code}」与名称「${name}」在现有分类树中存在冲突，禁止自动归类，请人工选择`,
+        auto: false, blocking: true,
+      };
+    }
+    if (both.length === 1) {
+      return { raw: rawTrim, status: 'matched_code', statusLabel: '自动匹配(编码+名称)', matchedPath: both[0], candidates: both, reason: '', auto: true, blocking: false };
+    }
+    if (both.length > 1) {
+      return { raw: rawTrim, status: 'ambiguous', statusLabel: '多候选待选', matchedPath: '', candidates: both, reason: `编码与名称匹配到 ${both.length} 个候选分类，请人工选择`, auto: false, blocking: true };
+    }
+  }
+
+  // Priority 4: unique code match
+  if (codeHits.length === 1) {
+    return { raw: rawTrim, status: 'matched_code', statusLabel: '自动匹配(唯一编码)', matchedPath: codeHits[0], candidates: codeHits, reason: '', auto: true, blocking: false };
+  }
+  if (codeHits.length > 1) {
+    return { raw: rawTrim, status: 'ambiguous', statusLabel: '多候选待选', matchedPath: '', candidates: codeHits, reason: `编码「${code}」匹配到 ${codeHits.length} 个候选分类，请人工选择`, auto: false, blocking: true };
+  }
+
+  // Priority 5: unique stripped-code name match
+  if (nameHits.length === 1) {
+    return { raw: rawTrim, status: 'matched_name', statusLabel: '自动匹配(去编码名称)', matchedPath: nameHits[0], candidates: nameHits, reason: '', auto: true, blocking: false };
+  }
+  if (nameHits.length > 1) {
+    return { raw: rawTrim, status: 'ambiguous', statusLabel: '多候选待选', matchedPath: '', candidates: nameHits, reason: `名称「${name}」匹配到 ${nameHits.length} 个候选分类，请人工选择`, auto: false, blocking: true };
+  }
+
+  // Priority 6: unmatched
+  if (selfExact && forRematch) {
+    return { raw: rawTrim, status: 'exact', statusLabel: '已归位', matchedPath: selfExact, candidates: [], reason: '', auto: true, blocking: false };
+  }
+  return {
+    raw: rawTrim, status: 'unmatched', statusLabel: '未匹配待处理',
+    matchedPath: strictUnmatched ? '' : rawTrim,
+    candidates: [],
+    reason: `现有分类树中未找到「${rawTrim}」的匹配项，请选择已有分类或明确新建`,
+    auto: false, blocking: !!strictUnmatched,
+  };
+}
+function rematchProductCategories(ctx) {
+  const b = ctx.body || {};
+  const dryRun = b.dryRun !== false && b.dryRun !== 'false';
+  const s = getMeta('settings', {});
+  const products = list('products');
+  const matcher = buildCategoryImportMatcher(s.categories || [], [], { preferDeeper: true });
+  const configuredSet = matcher.exactSet;
+  const rawConfiguredTops = new Set(
+    (Array.isArray(s.categories) ? s.categories : [])
+      .map(v => typeof v === 'string' ? v.trim() : '')
+      .filter(v => v && !v.includes('/'))
+  );
+
+  if (dryRun) {
+    const byCat = new Map();
+    for (const p of products) {
+      const c = p && p.category != null ? String(p.category).trim() : '';
+      if (!c) continue;
+      let arr = byCat.get(c);
+      if (!arr) { arr = []; byCat.set(c, arr); }
+      arr.push(p);
+    }
+    const groups = [];
+    for (const [rawCat, prods] of byCat.entries()) {
+      const norm = normalizeSlashCatServer(rawCat);
+      if (norm.valid && norm.parts.length >= 2 && configuredSet.has(norm.canonical)) continue;
+      // Dot P1-4: legitimately registered single-level categories in s.categories must NOT be treated as orphans to auto-move away
+      if (rawConfiguredTops.has(rawCat)) continue;
+      const m = matchImportCategory(rawCat, matcher, { forRematch: true, strictUnmatched: true });
+      if (m.error) {
+        groups.push({
+          rawCategory: rawCat, productCount: prods.length,
+          sampleSkus: prods.slice(0, 5).map(p => p.sku),
+          sampleNames: prods.slice(0, 3).map(p => p.name),
+          status: 'error', statusLabel: '路径异常', suggestedPath: '', candidates: [], reason: m.error, canAutoApply: false,
+        });
+        continue;
+      }
+      if (m.status === 'exact' && configuredSet.has(m.matchedPath)) continue;
+      if (m.status === 'unmatched' && configuredSet.has(rawCat) && !rawCat.includes('/')) continue;
+      groups.push({
+        rawCategory: rawCat, productCount: prods.length,
+        sampleSkus: prods.slice(0, 5).map(p => p.sku),
+        sampleNames: prods.slice(0, 3).map(p => p.name),
+        status: m.status, statusLabel: m.statusLabel,
+        suggestedPath: m.auto ? m.matchedPath : '',
+        candidates: m.candidates || [],
+        reason: m.reason || '',
+        canAutoApply: !!(m.auto && m.matchedPath && m.matchedPath !== rawCat),
+      });
+    }
+    groups.sort((a, b2) => (b2.canAutoApply ? 1 : 0) - (a.canAutoApply ? 1 : 0) || b2.productCount - a.productCount || a.rawCategory.localeCompare(b2.rawCategory, 'zh-CN'));
+    const affectedProducts = groups.reduce((acc, g) => acc + g.productCount, 0);
+    return {
+      dryRun: true,
+      totalProducts: products.length,
+      groupCount: groups.length,
+      affectedProducts,
+      autoCount: groups.filter(g => g.canAutoApply).length,
+      needManualCount: groups.filter(g => !g.canAutoApply).length,
+      conflictCount: groups.filter(g => g.status === 'conflict').length,
+      ambiguousCount: groups.filter(g => g.status === 'ambiguous').length,
+      unmatchedCount: groups.filter(g => g.status === 'unmatched').length,
+      groups,
+      existingCategories: matcher.sortedPaths,
+    };
+  }
+
+  const selections = Array.isArray(b.selections) ? b.selections : fail('请提供要归位的分类映射清单');
+  if (!selections.length) fail('请至少勾选一项要归位的分类');
+  const validated = [];
+  const toCreate = new Set();
+  for (const sel of selections) {
+    if (!sel || typeof sel !== 'object') fail('归位参数格式不正确');
+    const rawCat = String(sel.rawCategory ?? '').trim();
+    const action = String(sel.action || 'map').trim();
+    if (!rawCat) fail('原分类名称不能为空');
+    if (action === 'map') {
+      const target = categoryName(str(sel.target, 200), true);
+      if (!target || !configuredSet.has(target)) fail(`目标分类「${target || ''}」不存在于当前分类树中`, 400);
+      validated.push({ rawCategory: rawCat, action: 'map', target });
+    } else if (action === 'create') {
+      const target = categoryName(str(sel.target || rawCat, 200), true);
+      if (!target) fail('新建分类名称不能为空', 400);
+      toCreate.add(target);
+      validated.push({ rawCategory: rawCat, action: 'create', target });
+    } else {
+      fail(`不支持的归位动作：${action}`, 400);
+    }
+  }
+  const mapByRaw = new Map(validated.map(v => [v.rawCategory, v.target]));
+  let updatedProducts = 0;
+  let updatedGroups = 0;
+  let createdCategories = 0;
+  tx(() => {
+    if (toCreate.size > 0) {
+      const prevCats = Array.isArray(s.categories) ? s.categories : [];
+      const mergedCats = categoryPaths([...prevCats, ...toCreate], new Set(prevCats));
+      if (mergedCats.length > 1000) fail(`归位后分类总数将达 ${mergedCats.length} 个，超出上限 1000 个（含父级）`);
+      createdCategories = mergedCats.length - prevCats.length;
+      s.categories = mergedCats;
+      setMeta('settings', s);
+    }
+    const touchedGroups = new Set();
+    for (const p of products) {
+      const pc = p && p.category != null ? String(p.category).trim() : '';
+      if (pc && mapByRaw.has(pc)) {
+        const nextCat = mapByRaw.get(pc);
+        if (p.category !== nextCat) {
+          put('products', { ...p, category: nextCat });
+          updatedProducts++;
+        }
+        touchedGroups.add(pc);
+      }
+    }
+    updatedGroups = touchedGroups.size;
+  });
+  audit(ctx, '商品历史分类重新匹配', `归位 ${updatedGroups} 组分类，更新 ${updatedProducts} 个商品${createdCategories ? `，新建分类 ${createdCategories} 个` : ''}（仅改分类归属，未动库存/成本/单据）`);
+  return { ok: true, dryRun: false, updatedGroups, updatedProducts, createdCategories };
 }
 function rehomeCategoriesByPrefix(ctx) {
   const b = ctx.body || {};
@@ -14882,6 +15712,7 @@ route('POST', '/api/categories/seed-33', seedStandardCategories, { perm: 'prod.e
 route('POST', '/api/categories/migrate-legacy', migrateLegacyCategories, { perm: 'prod.edit' });
 route('POST', '/api/categories/import', importCategories, { perm: 'prod.edit' });
 route('POST', '/api/categories/rehome-by-prefix', rehomeCategoriesByPrefix, { perm: 'prod.edit' });
+route('POST', '/api/categories/rematch-products', rematchProductCategories, { perm: 'prod.edit' });
 route('POST', '/api/categories/batch-delete', batchDeleteCategories, { perm: 'prod.edit' });
 route('PUT', '/api/departments', ctx => namedList(ctx, { key: 'departments', col: 'employees', field: 'dept', label: '部门', unit: '名员工', empty: '未分配部门' }), { perm: 'hr' });
 
@@ -15130,28 +15961,54 @@ function prepareMaterialData(ctx) {
   for (const arr of byProd.values()) arr.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || ((Number(a.postingSeq) || 0) - (Number(b.postingSeq) || 0)) || String(a.id || '').localeCompare(String(b.id || '')));
   const products = list('products');
   const allWarehouses = list('warehouses');
+  const allActiveWhIds = new Set(allWarehouses.filter(w => w && !w.systemTransit).map(w => w.id));
+  const transferEndpoints = new Map();
+  for (const t of list('transferDocs')) {
+    if (t && t.no) transferEndpoints.set(t.no, { from: t.from || DEFAULT_WH, to: t.to || DEFAULT_WH });
+  }
   const allChecks = list('checkDocs').filter(c => c.status === '已完成' && (!scope || scope.has(c.storeId || c.wh || DEFAULT_WH)))
     .sort((a, b) => String(b.postDate || b.date || '').localeCompare(String(a.postDate || a.date || '')));
-  return { scope, byProd, products, allWarehouses, allChecks };
+  return { scope, byProd, products, allWarehouses, allActiveWhIds, transferEndpoints, allChecks };
 }
-function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', category = '', preloaded = null } = {}) {
+function computeMaterialSummary(ctx, { from, to, wh = '', whIds = null, whKind = 'all', category = '', preloaded = null } = {}) {
   const data = preloaded || prepareMaterialData(ctx);
   const scope = data.scope;
   const whScope = userWhScope(ctx) || scope;
   if (wh && whScope && !whScope.has(wh)) fail('无权查看其他门店/仓库数据', 403);
+  const reqWhIds = Array.isArray(whIds) ? [...new Set(whIds.filter(Boolean))] : (whIds instanceof Set ? [...whIds].filter(Boolean) : null);
+  if (reqWhIds) {
+    for (const wid of reqWhIds) {
+      if (whScope && !whScope.has(wid)) fail('无权查看其他门店/仓库数据', 403);
+    }
+  }
   const hideAll = !!getMeta('settings', {}).hideStockDocPrice && ctx.user.role !== 'admin';
   const canCost = !hideAll && seesCost(ctx.perms);
   const isOpening = l => ['期初库存', '期初入库', '期初冲回'].includes(l.kind);
-  const isTransfer = l => ['调拨出库', '调拨入库', '货位移位出', '货位移位入'].includes(l.kind);
+  const isInternalShift = l => ['货位移位出', '货位移位入'].includes(l.kind);
+  const isTransferKind = l => ['调拨出库', '调拨入库'].includes(l.kind);
   const allWhs = data.allWarehouses.filter(w => !w.systemTransit && (!whScope || whScope.has(w.id)));
   const targetWhIds = wh
     ? new Set([wh])
-    : (whKind === 'dept'
-      ? new Set(allWhs.filter(w => w.kind === 'dept').map(w => w.id))
-      : whKind === 'main'
-        ? new Set(allWhs.filter(w => w.kind !== 'dept').map(w => w.id))
-        : (whScope ? new Set(whScope) : null));
+    : (reqWhIds && reqWhIds.length
+      ? new Set(reqWhIds)
+      : (whKind === 'dept'
+        ? new Set(allWhs.filter(w => w.kind === 'dept').map(w => w.id))
+        : whKind === 'main'
+          ? new Set(allWhs.filter(w => w.kind !== 'dept').map(w => w.id))
+          : (whScope ? new Set(whScope) : null)));
   const whMatches = id => !targetWhIds || targetWhIds.has(id || DEFAULT_WH);
+  // Dot P1-6: only cancel transfers when BOTH endpoints lie inside targetWhIds (or unrestricted all-warehouse view)
+  const isInternalTransfer = l => {
+    if (isInternalShift(l)) return true;
+    if (!isTransferKind(l)) return false;
+    if (!targetWhIds) return true;
+    const ep = data.transferEndpoints && l.ref ? data.transferEndpoints.get(l.ref) : null;
+    if (ep && ep.from && ep.to) {
+      return targetWhIds.has(ep.from) && targetWhIds.has(ep.to);
+    }
+    return false;
+  };
+  const isSubsetWhView = !!(targetWhIds && data.allActiveWhIds && targetWhIds.size < data.allActiveWhIds.size);
   const byProd = data.byProd;
   const liveQtyOf = p => {
     if (wh) return Number((p.wh && p.wh[wh]) || 0);
@@ -15179,8 +16036,7 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', catego
           openA += sign * amt;
           if (costBegin == null && l.costAfter != null) costBegin = l.costAfter;
         }
-        else if (!wh && whKind === 'all' && isTransfer(l)) { /* 全部仓库视图下调拨/移位抵消 */ }
-        else if (['货位移位出', '货位移位入'].includes(l.kind)) { /* 仓内货位移位不计入出入库 */ }
+        else if (isInternalTransfer(l)) { /* 全部仓库或集合内部调拨/货位移位抵消；跨授权集边界调拨如实计入 */ }
         else if (l.kind === '到岸成本调整' && l.valueDelta != null) { inA += Number(l.valueDelta) || 0; }
         else if (l.qty > 0) { inQ += (+l.qty || 0); inA += amt; }
         else if (l.qty < 0) { outQ -= (+l.qty || 0); outA += amt; }
@@ -15191,8 +16047,7 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', catego
     const beginQ = round4(endQ - inQ + outQ);
     const preOpenQ = round4(beginQ - openQ);
     const beginA = round2(preOpenQ * (costBegin ?? costEnd ?? p.cost ?? 0) + openA);
-    const isSingleWhView = !!(wh || (whKind && whKind !== 'all'));
-    const endA = (isSingleWhView || openQ > 0 || (Math.abs(inQ) < 1e-8 && Math.abs(outQ) < 1e-8)) ? round2(beginA + inA - outA) : round2(endQ * (costEnd ?? p.cost ?? 0));
+    const endA = (isSubsetWhView || openQ > 0 || (Math.abs(inQ) < 1e-8 && Math.abs(outQ) < 1e-8)) ? round2(beginA + inA - outA) : round2(endQ * (costEnd ?? p.cost ?? 0));
     return { p, beginQ, inQ: round4(inQ), outQ: round4(outQ), endQ, beginA, inA: round2(inA), outA: round2(outA), endA };
   });
   const periodRows = summarize(from, to);
@@ -15260,8 +16115,7 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', catego
       for (const l of byProd.get(p.id) || []) {
         if (!whMatches(l.wh || DEFAULT_WH)) continue;
         if (to && String(l.date || '').slice(0, 10) > to) continue;
-        if (['货位移位出', '货位移位入'].includes(l.kind)) continue;
-        if (!wh && whKind === 'all' && isTransfer(l)) continue;
+        if (isInternalTransfer(l)) continue;
         if (l.qty > 0) layers.push({ q: +l.qty, d: l.date });
         else {
           let n = -(+l.qty || 0);
@@ -15316,8 +16170,9 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', catego
   const ambMap = new Map();
   for (const r of rows) {
     const tc = r.topCategory || '未分类';
-    const g = catMap.get(tc) || { topCat: tc, itemCount: 0, units: new Set(), beginQ: 0, inQ: 0, outQ: 0, endQ: 0, beginA: 0, inA: 0, outA: 0, endA: 0, ambiguous: false, candidates: new Set() };
+    const g = catMap.get(tc) || { topCat: tc, itemCount: 0, units: new Set(), rows: [], beginQ: 0, inQ: 0, outQ: 0, endQ: 0, beginA: 0, inA: 0, outA: 0, endA: 0, ambiguous: false, candidates: new Set() };
     g.itemCount += 1;
+    g.rows.push(r);
     if (r.unit) g.units.add(r.unit);
     g.beginQ += +r.beginQ || 0; g.inQ += +r.inQ || 0; g.outQ += +r.outQ || 0; g.endQ += +r.endQ || 0;
     if (r.categoryAmbiguous) {
@@ -15338,22 +16193,132 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whKind = 'all', catego
   }
   const byTopCat = [...catMap.values()].map(g => {
     const mixedUnits = g.units.size > 1;
+    const beginQSplit = formatUnitSplit(g.rows, 'beginQ');
+    const inQSplit = formatUnitSplit(g.rows, 'inQ');
+    const outQSplit = formatUnitSplit(g.rows, 'outQ');
+    const endQSplit = formatUnitSplit(g.rows, 'endQ');
     return {
       topCat: g.topCat, itemCount: g.itemCount, mixedUnits,
       ambiguous: g.ambiguous, candidates: [...g.candidates],
       beginQ: mixedUnits ? null : round4(g.beginQ), inQ: mixedUnits ? null : round4(g.inQ),
       outQ: mixedUnits ? null : round4(g.outQ), endQ: mixedUnits ? null : round4(g.endQ),
+      beginQSplit, inQSplit, outQSplit, endQSplit,
+      endQtyText: endQSplit.text,
       beginA: canCost ? g.beginA : null, inA: canCost ? g.inA : null, outA: canCost ? g.outA : null, endA: canCost ? g.endA : null,
     };
-  }).sort((a, b) => a.topCat.localeCompare(b.topCat, 'zh-CN'));
+  }).sort((a, b) => compareTopCatNatural(a.topCat, b.topCat));
   const ambiguousCategories = [...ambMap.values()];
   const costMethod = getMeta('settings', {}).costMethod || 'avg';
-  const isSingleWhView = !!(wh || (whKind && whKind !== 'all'));
-  const singleWhAvgNote = (isSingleWhView && costMethod !== 'fifo')
-    ? '当前为移动加权（AVG）模式：单仓期末金额按单仓流水结存（期初+入库-出库）计算，商品单价仍为全库移动加权均价'
+  const singleWhAvgNote = (isSubsetWhView && costMethod !== 'fifo')
+    ? '当前为移动加权（AVG）模式：单仓/子集仓库期末金额按流水结存（期初+入库-出库）计算，商品单价仍为全库移动加权均价'
     : '';
   return { from, to, wh, whKind, category, canCost, costMethod, singleWhAvgNote, rows, byTopCat, ambiguousCategories };
 }
+/* ---------- 大类自然排序与分单位汇总（通用，不写死任何行业或大类数量） ---------- */
+function leadingCatNum(label) {
+  const s = String(label || '').trim();
+  const am = /^(\d{1,4})[、.．\s\-—_]/.exec(s);
+  if (am) return Number(am[1]);
+  const zn = typeof zhCatOrderNum === 'function' ? zhCatOrderNum(s) : 0;
+  return zn > 0 ? zn : null;
+}
+function compareTopCatNatural(a, b) {
+  const sa = String(a || '未分类').trim() || '未分类';
+  const sb = String(b || '未分类').trim() || '未分类';
+  if (sa === sb) return 0;
+  if (sa === '未分类') return 1;
+  if (sb === '未分类') return -1;
+  const na = leadingCatNum(sa), nb = leadingCatNum(sb);
+  if (na != null && nb != null && na !== nb) return na - nb;
+  if (na != null && nb == null) return -1;
+  if (na == null && nb != null) return 1;
+  return sa.localeCompare(sb, 'zh-CN', { numeric: true });
+}
+function formatUnitSplit(rows, field) {
+  const m = new Map();
+  for (const r of (rows || [])) {
+    const u = String(r.unit || '件').trim() || '件';
+    const q = round4((m.get(u) || 0) + (+r[field] || 0));
+    if (Math.abs(q) > 1e-8) m.set(u, q);
+    else m.delete(u);
+  }
+  const entries = [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], 'zh-CN'));
+  if (!entries.length) return { mixed: false, units: [], text: '0', num: 0, breakdown: [] };
+  if (entries.length === 1) return { mixed: false, units: [entries[0][0]], text: `${round4(entries[0][1])} ${entries[0][0]}`, num: round4(entries[0][1]), breakdown: [{ unit: entries[0][0], qty: round4(entries[0][1]) }] };
+  return { mixed: true, units: entries.map(([u]) => u), text: entries.map(([u, q]) => `${round4(q)} ${u}`).join(' / '), num: null, breakdown: entries.map(([u, q]) => ({ unit: u, qty: round4(q) })) };
+}
+
+/* ---------- 通用收发存大类归集导出数据接口 ---------- */
+route('GET', '/api/reports/material-summary-export-data', ctx => {
+  const qget = k => (ctx.query?.get ? ctx.query.get(k) : ctx.query?.[k]) || '';
+  const mode = ['standard', 'grouped', 'detail', 'year12'].includes(qget('mode')) ? qget('mode') : 'grouped';
+  const from = str(qget('from'), 10) || (today().slice(0, 7) + '-01');
+  const to = str(qget('to'), 10) || today();
+  const wh = str(qget('wh'), 64);
+  const whKind = ['all', 'main', 'dept'].includes(qget('whKind')) ? qget('whKind') : 'all';
+  const category = str(qget('category'), 130);
+  const act = ['', '1', '2'].includes(qget('act')) ? qget('act') : '';
+  const checkStatus = str(qget('checkStatus'), 40);
+  const q = str(qget('q'), 80).toLowerCase();
+
+  const base = computeMaterialSummary(ctx, { from, to, wh, whKind, category });
+  let filtered = base.rows.slice();
+  if (act === '1') filtered = filtered.filter(r => Math.abs(+r.inQ || 0) > 1e-8 || Math.abs(+r.outQ || 0) > 1e-8);
+  else if (act === '2') filtered = filtered.filter(r => Math.abs(+r.endQ || 0) > 1e-8);
+  if (checkStatus) filtered = filtered.filter(r => r.checkStatus === checkStatus);
+  if (q) filtered = filtered.filter(r => `${r.sku} ${r.name} ${r.spec} ${r.category}`.toLowerCase().includes(q));
+
+  const gMap = new Map();
+  const ambiguousRows = [];
+  for (const r of filtered) {
+    const tc = r.topCategory || '未分类';
+    let arr = gMap.get(tc);
+    if (!arr) { arr = []; gMap.set(tc, arr); }
+    arr.push(r);
+    if (r.categoryAmbiguous) ambiguousRows.push({ productId: r.productId, sku: r.sku, name: r.name, spec: r.spec, rawCategory: r.category || '', candidates: r.categoryCandidates || [], unit: r.unit || '', endQ: r.endQ, endA: base.canCost ? r.endA : null });
+  }
+  const groups = [...gMap.entries()]
+    .sort(([a], [b]) => compareTopCatNatural(a, b))
+    .map(([topCat, rows]) => {
+      rows.sort((a, b) => String(a.sku || '').localeCompare(String(b.sku || ''), 'zh-CN', { numeric: true }));
+      const bq = formatUnitSplit(rows, 'beginQ');
+      const iq = formatUnitSplit(rows, 'inQ');
+      const oq = formatUnitSplit(rows, 'outQ');
+      const eq = formatUnitSplit(rows, 'endQ');
+      const mixed = new Set(rows.map(r => String(r.unit || '件').trim() || '件')).size > 1;
+      return {
+        topCat,
+        itemCount: rows.length,
+        mixedUnits: mixed,
+        units: eq.units.length ? eq.units : [...new Set(rows.map(r => r.unit || ''))].filter(Boolean),
+        beginQ: bq, inQ: iq, outQ: oq, endQ: eq,
+        beginA: base.canCost ? round2(rows.reduce((s, r) => s + (+r.beginA || 0), 0)) : null,
+        inA: base.canCost ? round2(rows.reduce((s, r) => s + (+r.inA || 0), 0)) : null,
+        outA: base.canCost ? round2(rows.reduce((s, r) => s + (+r.outA || 0), 0)) : null,
+        endA: base.canCost ? round2(rows.reduce((s, r) => s + (+r.endA || 0), 0)) : null,
+        ambiguous: rows.some(r => r.categoryAmbiguous),
+        rows,
+      };
+    });
+  const grandTotal = {
+    itemCount: filtered.length,
+    groupCount: groups.length,
+    beginQ: formatUnitSplit(filtered, 'beginQ'),
+    inQ: formatUnitSplit(filtered, 'inQ'),
+    outQ: formatUnitSplit(filtered, 'outQ'),
+    endQ: formatUnitSplit(filtered, 'endQ'),
+    beginA: base.canCost ? round2(groups.reduce((s, g) => s + (+g.beginA || 0), 0)) : null,
+    inA: base.canCost ? round2(groups.reduce((s, g) => s + (+g.inA || 0), 0)) : null,
+    outA: base.canCost ? round2(groups.reduce((s, g) => s + (+g.outA || 0), 0)) : null,
+    endA: base.canCost ? round2(groups.reduce((s, g) => s + (+g.endA || 0), 0)) : null,
+  };
+  return {
+    mode, from, to, wh, whKind, category, canCost: base.canCost, costMethod: base.costMethod,
+    singleWhAvgNote: base.singleWhAvgNote,
+    groups, grandTotal, ambiguousRows,
+  };
+}, { perm: 'inv.export' });
+
 route('GET', '/api/reports/material-summary', ctx => {
   const qget = k => (ctx.query?.get ? ctx.query.get(k) : ctx.query?.[k]) || '';
   const from = str(qget('from'), 10) || (today().slice(0, 7) + '-01');
@@ -15430,7 +16395,7 @@ route('GET', '/api/reports/material-summary-year', ctx => {
         outQ: mixedUnits ? null : round4(g.outQ), endQ: mixedUnits ? null : round4(g.endQ),
         beginA: canCost ? g.beginA : null, inA: canCost ? g.inA : null, outA: canCost ? g.outA : null, endA: canCost ? g.endA : null,
       };
-    }).sort((a, b) => a.topCat.localeCompare(b.topCat, 'zh-CN'));
+    }).sort((a, b) => compareTopCatNatural(a.topCat, b.topCat));
     months.push({ month: `${year}-${mm}`, from, to, rows: activeRows, byTopCat });
   }
   return { year, wh, whKind, category, canCost, months, ambiguousCategories: [...yearAmbMap.values()] };
@@ -15541,20 +16506,38 @@ function planLineArrivedQty(requestId, requestLineId) {
   }
   return Math.max(0, round4(net));
 }
+function resolvePrHeaderStoreId(pr) {
+  if (!pr) return '';
+  const du = pr.demandUnitId ? get('demandUnits', pr.demandUnitId) : null;
+  return pr.salesSource?.wh || du?.storeId || pr.storeId || pr.wh || '';
+}
+function resolvePrLineStoreId(pr, it) {
+  if (!pr) return '';
+  const lDu = it?.demandUnitId ? get('demandUnits', it.demandUnitId) : null;
+  if (lDu && lDu.storeId) return lDu.storeId;
+  return resolvePrHeaderStoreId(pr);
+}
 function prAllowedInScope(pr, scope) {
   if (!scope) return true;
-  const du = pr.demandUnitId ? get('demandUnits', pr.demandUnitId) : null;
-  const stId = pr.wh || pr.salesSource?.wh || du?.storeId || '';
-  return !stId || scope.has(stId);
+  const stId = resolvePrHeaderStoreId(pr);
+  if (stId) {
+    if (!scope.has(stId)) return false;
+  } else {
+    const itemStores = (pr.items || []).map(it => it?.demandUnitId ? (get('demandUnits', it.demandUnitId)?.storeId || '') : '').filter(Boolean);
+    if (!itemStores.length) return false;
+    if (itemStores.some(s => !scope.has(s))) return false;
+  }
+  for (const it of (pr.items || [])) {
+    const lDu = it?.demandUnitId ? get('demandUnits', it.demandUnitId) : null;
+    if (lDu?.storeId && !scope.has(lDu.storeId)) return false;
+  }
+  return true;
 }
 function prLineAllowedInScope(pr, it, scope) {
   if (!scope) return true;
   if (!prAllowedInScope(pr, scope)) return false;
-  const lDuId = it?.demandUnitId || '';
-  if (lDuId) {
-    const lDu = get('demandUnits', lDuId);
-    if (lDu?.storeId && !scope.has(lDu.storeId)) return false;
-  }
+  const lineStId = resolvePrLineStoreId(pr, it);
+  if (!lineStId || !scope.has(lineStId)) return false;
   return true;
 }
 function demandUnitNameMatches(duId, fallbackName, text) {
@@ -16634,10 +17617,11 @@ route('GET', '/api/reports/purchase-plan-board', ctx => {
   for (const pr of list('purchaseRequests')) {
     if (pr.status !== '批准') continue;
     if (!prAllowedInScope(pr, scope)) continue;
-    if (wh && pr.wh && pr.wh !== wh) continue;
     const hDu = pr.demandUnitId ? get('demandUnits', pr.demandUnitId) : null;
     const hDuName = hDu ? hDu.name : (pr.demandUnitName || pr.dept || '未指定单位');
     for (const it of (pr.items || [])) {
+      const lineWh = resolvePrLineStoreId(pr, it);
+      if (wh && lineWh !== wh) continue;
       const pm = it.planMonth || pr.planMonth || String(pr.date || '').slice(0, 7);
       if (year && !pm.startsWith(year + '-')) continue;
       if (month && pm !== month) continue;
@@ -16653,11 +17637,14 @@ route('GET', '/api/reports/purchase-plan-board', ctx => {
       const origQty = round4(+(it.origQty ?? it.qty) || 0);
       const allocatedQty = round4(allPoLinks.filter(l => {
         const po = get('purchases', l.purchaseId);
-        return l.requestId === pr.id && l.requestLineId === it.lineId && po && po.status !== '已作废';
+        if (!po || po.status === '已作废') return false;
+        if (wh && (po.storeId || po.wh) && (po.storeId || po.wh) !== wh) return false;
+        return l.requestId === pr.id && l.requestLineId === it.lineId;
       }).reduce((s, l) => s + (+l.qty || 0), 0));
 
       const rLinks = allReceiptLinks.filter(l => {
         if (l.requestId !== pr.id || l.requestLineId !== it.lineId) return false;
+        if (wh && (l.wh || l.storeId) && (l.wh || l.storeId) !== wh) return false;
         if (scope) {
           if ((l.storeId || l.wh) && !scope.has(l.storeId || l.wh)) return false;
           const sd = l.stockDocId ? get('stockDocs', l.stockDocId) : null;
@@ -17064,7 +18051,8 @@ route('POST', '/api/todos', ctx => tx(() => {
   const scope = ctx.body.scope === 'team' ? 'team' : 'personal';
   const { repeatType, repeatDays } = cleanTodoRepeat(ctx.body);
   const anchorDay = repeatType && isDate(dueDate) ? Number(dueDate.split('-')[2]) : 0;
-  const rec = { id: uid(), title, note: str(ctx.body.note, 2000), dueDate, priority, scope, ...(repeatType ? { repeatType, ...(repeatDays ? { repeatDays } : {}), ...(anchorDay ? { repeatAnchorDay: anchorDay } : {}) } : {}), done: !!ctx.body.done, doneAt: ctx.body.done ? new Date().toISOString() : '', creatorId: ctx.user.id, creator: ctx.user.name, createdAt: new Date().toISOString() };
+  const todoStoreId = defaultStoreFor(ctx);
+  const rec = { id: uid(), title, note: str(ctx.body.note, 2000), dueDate, priority, scope, ...(todoStoreId ? { storeId: todoStoreId } : {}), ...(repeatType ? { repeatType, ...(repeatDays ? { repeatDays } : {}), ...(anchorDay ? { repeatAnchorDay: anchorDay } : {}) } : {}), done: !!ctx.body.done, doneAt: ctx.body.done ? new Date().toISOString() : '', creatorId: ctx.user.id, creator: ctx.user.name, createdAt: new Date().toISOString() };
   put('todos', rec);
   const spawnedTodo = rec.done && rec.repeatType ? spawnNextRecurringTodo(rec) : null;
   audit(ctx, '新建待办', title);
@@ -17072,6 +18060,7 @@ route('POST', '/api/todos', ctx => tx(() => {
 }));
 route('PUT', '/api/todos/:id', ctx => tx(() => {
   const old = get('todos', ctx.params.id) || fail('待办不存在', 404);
+  if (!todoAllowedInScope(ctx, old)) fail('无权操作其他门店或未授权仓库的待办', 403);
   if (old.scope !== 'team' && old.creatorId !== ctx.user.id && ctx.user.role !== 'admin') fail('无权修改他人个人待办', 403);
   const next = { ...old };
   if ('title' in ctx.body) next.title = str(ctx.body.title, 160) || fail('请填写待办内容');
@@ -17091,6 +18080,7 @@ route('PUT', '/api/todos/:id', ctx => tx(() => {
 }));
 route('DELETE', '/api/todos/:id', ctx => tx(() => {
   const old = get('todos', ctx.params.id) || fail('待办不存在', 404);
+  if (!todoAllowedInScope(ctx, old)) fail('无权操作其他门店或未授权仓库的待办', 403);
   if (old.creatorId !== ctx.user.id && ctx.user.role !== 'admin') fail('只能删除自己创建的待办', 403);
   del('todos', old.id);
   audit(ctx, '删除待办', old.title);
@@ -17509,7 +18499,7 @@ route('PUT', '/api/settings/print', ctx => {
   return save();
 }, { perm: 'tpl.edit' });
 
-const ENTITY_PERM = { products: { POST: 'prod.edit', PUT: 'prod.edit', DELETE: 'prod.delete' }, customers: 'parties', suppliers: 'parties', employees: 'hr', deliveries: ctx => ctx.perms.has('ship.edit') ? 'ship.edit' : 'sales' };
+const ENTITY_PERM = { products: { POST: 'prod.edit', PUT: 'prod.edit', DELETE: 'prod.delete' }, customers: 'parties', suppliers: ctx => (activeWorkspaceProfile()?.modules?.includes('purchase') && ctx.perms.has('purchase')) ? 'purchase' : 'parties', employees: 'hr', deliveries: ctx => ctx.perms.has('ship.edit') ? 'ship.edit' : 'sales' };
 for (const col of Object.keys(ENTITY)) {
   const perm = ctx => typeof ENTITY_PERM[col] === 'function' ? ENTITY_PERM[col](ctx) : typeof ENTITY_PERM[col] === 'string' ? ENTITY_PERM[col] : ENTITY_PERM[col][ctx.method];
   route('POST', `/api/${col}`, ctx => saveEntity(ctx, col, null), { perm });
@@ -17576,7 +18566,7 @@ const orderPerm = { perm: ctx => (ORD[ctx.params.kind] || ORD.purchase).perm };
 function getOrder(ctx, kind, id) {
   const C = ORD[kind] || fail('接口不存在', 404);
   const o = get(C.col, id) || fail('单据不存在', 404);
-  assertStoreAllowed(ctx, o.storeId || o.wh, C.title);
+  if (!orderAllowedInWhScope(ctx, o)) fail(formatWhScopeHint(ctx, o.storeId || o.wh, C.title), 403);
   pmBusinessAccess(ctx, o);
   if ((kind === 'sales' || kind === 'salesReturn') && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(get('customers', o.customerId), ctx)) fail('无权查看该单据', 403);
   return maskOrder(ctx, kind, o);
@@ -18232,6 +19222,8 @@ route('POST', '/api/products/variants', ctx => tx(() => {
   if (!Number.isFinite(rawPrice) || rawPrice < 0) fail('零售价不能为负数');
   const cost = seesCost(ctx.perms) ? round4(rawCost) : 0;
   const price = seesSalePrice(ctx.perms) ? round4(rawPrice) : 0;
+  const defDec = !!getMeta('settings', {}).defaultProductDec;
+  const variantDec = ('dec' in b && b.dec !== undefined && b.dec !== null) ? (b.dec === true || b.dec === 1 || b.dec === '1') : defDec;
   const customValues = gap ? gap.cleanCustom(ctx, b, null) : undefined;
   const existingSkus = new Set(list('products').map(p => String(p.sku || '').trim().toLowerCase()));
   const created = [], skipped = [];
@@ -18242,7 +19234,7 @@ route('POST', '/api/products/variants', ctx => tx(() => {
       if (existingSkus.has(sku.toLowerCase())) { skipped.push({ sku, color, size, reason: '编码已存在' }); continue; }
       const p = {
         id: 'p' + uid(), sku, name: baseName, spec: size || '', color: color || '',
-        variantGroup: groupCode, category, brand, unit, cost, price, stock: 0, wh: {},
+        variantGroup: groupCode, category, brand, unit, dec: variantDec, cost, price, stock: 0, wh: {},
         ...(customValues ? { customValues } : {}),
         createdAt: today(),
       };
@@ -18253,6 +19245,36 @@ route('POST', '/api/products/variants', ctx => tx(() => {
   }
   audit(ctx, '批量生成变体商品', `${baseName}（${baseSku}）新建 ${created.length} 个，跳过 ${skipped.length} 个`);
   return { createdCount: created.length, skippedCount: skipped.length, created, skipped };
+}), { perm: 'prod.edit' });
+route('POST', '/api/products/batch-dec', ctx => tx(() => {
+  const b = ctx.body || {};
+  const rawIds = Array.isArray(b.ids) ? b.ids : [];
+  const uniqIds = [...new Set(rawIds.map(x => str(x, 64)).filter(Boolean))];
+  if (!uniqIds.length) fail('请选择至少一个商品');
+  if (uniqIds.length > 5000) fail('单次最多批量修改 5000 个商品');
+  let targetDec;
+  if (b.dec === true || b.dec === 1 || b.dec === '1') targetDec = true;
+  else if (b.dec === false || b.dec === 0 || b.dec === '0') targetDec = false;
+  else fail('请指定要开启或关闭允许小数数量');
+  const updated = [], unchanged = [], skipped = [];
+  for (const id of uniqIds) {
+    const p = get('products', id);
+    if (!p) { skipped.push({ id, sku: '', name: '', reason: '商品不存在' }); continue; }
+    if (!!p.dec === targetDec) { unchanged.push(p.id); continue; }
+    if (!targetDec) {
+      const fracReason = productHasFractionalState(p, ctx);
+      if (fracReason) { skipped.push({ id: p.id, sku: p.sku || '', name: p.name || '', reason: '该商品' + fracReason }); continue; }
+      if (Math.abs(Number(p.safety || 0) - Math.round(Number(p.safety || 0))) > 1e-9) {
+        skipped.push({ id: p.id, sku: p.sku || '', name: p.name || '', reason: '安全库存为小数，请先修改为整数后再关闭' });
+        continue;
+      }
+    }
+    p.dec = targetDec;
+    put('products', p);
+    updated.push(p.id);
+  }
+  audit(ctx, targetDec ? '批量开启允许小数' : '批量关闭允许小数', `操作人 ${ctx.user.name}：共 ${uniqIds.length} 个，变更 ${updated.length} 个，原已一致 ${unchanged.length} 个，跳过 ${skipped.length} 个`);
+  return { ok: true, dec: targetDec, total: uniqIds.length, updatedCount: updated.length, unchangedCount: unchanged.length, skippedCount: skipped.length, updated, skipped };
 }), { perm: 'prod.edit' });
 route('PUT', '/api/products/:id/cost', ctx => tx(() => {
   const p = get('products', ctx.params.id) || fail('商品不存在', 404);
@@ -23477,9 +24499,49 @@ route('PUT', '/api/settings/store-scopes', ctx => tx(() => {
   const s = getMeta('settings', {});
   s.storeScopes = { roles: cleanMap(b.roles), users: cleanMap(b.users) };
   setMeta('settings', s);
-  apiDataCache.clear();
+  clearReportAndDataCaches();
   audit(ctx, '更新多门店权限范围', `角色 ${Object.keys(s.storeScopes.roles).length} · 用户 ${Object.keys(s.storeScopes.users).length}`);
   return s.storeScopes;
+}), { admin: true });
+
+route('GET', '/api/settings/wh-scopes', () => {
+  const sc = getMeta('settings', {}).whScopes || {};
+  return { roles: sc.roles || {}, users: sc.users || {} };
+}, { admin: true });
+route('PUT', '/api/settings/wh-scopes', ctx => tx(() => {
+  const b = ctx.body || {};
+  const validWhs = list('warehouses').filter(w => w && !w.systemTransit);
+  const validWhSet = new Set(validWhs.map(w => w.id));
+  const activeWhSet = new Set(validWhs.filter(w => !w.archived).map(w => w.id));
+  const cleanEntryMap = (m, allowedModes, allowBareAll = false) => {
+    const out = {};
+    if (!m || typeof m !== 'object') return out;
+    for (const [k, v] of Object.entries(m)) {
+      const idKey = str(k, 64);
+      if (!idKey || !v || typeof v !== 'object') continue;
+      const mode = allowedModes.includes(v.mode) ? v.mode : allowedModes[0];
+      if (mode === 'inherit') continue;
+      const whIds = mode === 'selected'
+        ? [...new Set((Array.isArray(v.whIds) ? v.whIds : []).map(x => str(x, 64)).filter(id => validWhSet.has(id)))]
+        : [];
+      let defaultWh = str(v.defaultWh, 64);
+      if (defaultWh && (!activeWhSet.has(defaultWh) || (mode === 'selected' && !whIds.includes(defaultWh)))) {
+        defaultWh = '';
+      }
+      if (mode === 'all' && !defaultWh && !allowBareAll) continue;
+      out[idKey] = { mode, whIds, defaultWh };
+    }
+    return out;
+  };
+  const s = getMeta('settings', {});
+  s.whScopes = {
+    roles: cleanEntryMap(b.roles, ['all', 'selected', 'none'], false),
+    users: cleanEntryMap(b.users, ['inherit', 'all', 'selected', 'none'], true),
+  };
+  setMeta('settings', s);
+  clearReportAndDataCaches();
+  audit(ctx, '更新多仓库数据权限', `角色 ${Object.keys(s.whScopes.roles).length} · 用户 ${Object.keys(s.whScopes.users).length}`);
+  return s.whScopes;
 }), { admin: true });
 
 /* ---------- #45 采购合批 / 货柜批次管理 ---------- */
@@ -25788,7 +26850,17 @@ async function notifyTick() {
 // Explicit dependency boundary: API credentials never become human session tokens.
 openApi = require('./open-api').createOpenApi({ db, route, tx, get, list, put, del, getMeta, setMeta,
   effectivePerms, audit, log, dataDir: DATA_DIR, whQty, saveEntity, saveOrder, orderTotal,
-  ecCheckout, ecReceiver, orderRemainingByProduct, round4, today, uid, unitQty });
+  ecCheckout, ecReceiver, orderRemainingByProduct, round4, today, uid, unitQty, userWhScope });
+invOverview = require('./inventory-overview').createInventoryOverview({
+  list, get, getMeta, fail, str, today, round2, round4, round6,
+  DEFAULT_WH, userWhScope, userStoreScope, resolveUserWhPolicy, seesCost,
+  prepareMaterialData, computeMaterialSummary, compareTopCatNatural,
+  resolveServerCategory, buildServerCategoryContext,
+  prAllowedInScope, prLineAllowedInScope,
+});
+route('GET', '/api/reports/inventory-overview', ctx => invOverview.computeInventoryOverview(ctx, ctx.query), {
+  perm: ctx => ctx.user.role === 'admin' ? null : (ctx.perms.has('reports') ? 'reports' : 'inv.view'),
+});
 openApi.registerReservationProvider('projects', { reserved: pmReservedQuantity });
 const openApiTimer = setInterval(() => { try { openApi.tick(); } catch (e) { log('开放 API 后台任务失败'); } }, 1000);
 openApiTimer.unref();
@@ -25936,14 +27008,16 @@ function uxCopyPayload(o,kind) {
 route('GET','/api/orders/:kind/:id/copy',ctx=>{
   const kind=ctx.params.kind;if(!['sales','purchase'].includes(kind)||!ctx.perms.has(kind))fail('没有订单权限',403);
   if(kind==='purchase'&&!seesCost(ctx.perms))fail('复制采购单含进价信息，需要查看成本价权限',403);
-  const o=get(ORD[kind].col,ctx.params.id)||fail('订单不存在',404);assertStoreAllowed(ctx,o.storeId||o.wh,ORD[kind].title);pmBusinessAccess(ctx,o);if(kind==='sales'&&!uxSaleVisible(ctx,o))fail('无权访问订单',403);
+  const o=get(ORD[kind].col,ctx.params.id)||fail('订单不存在',404);
+  if(!orderAllowedInWhScope(ctx,o))fail(formatWhScopeHint(ctx,o.storeId||o.wh,ORD[kind].title),403);
+  pmBusinessAccess(ctx,o);if(kind==='sales'&&!uxSaleVisible(ctx,o))fail('无权访问订单',403);
   return uxCopyPayload(o,kind);
 });
 route('GET','/api/order-price-history',ctx=>{
   const kind=ctx.query.get('kind');if(!['sales','purchase'].includes(kind)||!ctx.perms.has(kind))fail('没有权限',403);
   if(kind==='purchase'&&!seesCost(ctx.perms))fail('查看历史采购价需要查看成本价权限',403);
-  const partyId=ctx.query.get('partyId'),productId=ctx.query.get('productId'),sc=userStoreScope(ctx);
-  return list(ORD[kind].col).filter(o=>o.status!=='已作废'&&o[ORD[kind].partyKey]===partyId&&(!sc||sc.has(o.storeId||o.wh))&&pmBusinessVisible(ctx,o)&&(kind!=='sales'||uxSaleVisible(ctx,o)))
+  const partyId=ctx.query.get('partyId'),productId=ctx.query.get('productId');
+  return list(ORD[kind].col).filter(o=>o.status!=='已作废'&&o[ORD[kind].partyKey]===partyId&&orderAllowedInWhScope(ctx,o)&&pmBusinessVisible(ctx,o)&&(kind!=='sales'||uxSaleVisible(ctx,o)))
     .sort((a,b)=>(b.date+b.id).localeCompare(a.date+a.id)).flatMap(o=>o.items.filter(i=>i.productId===productId).map(i=>({id:o.id,no:o.no,date:o.date,unit:i.unit,qty:i.uqty??i.qty,price:i.uprice??i.price*(i.rate||1),tax:i.tax?.category||'legacy'}))).slice(0,30);
 });
 route('POST','/api/quotations',ctx=>uxSaveQuote(ctx),{perm:'sales'});
@@ -26590,6 +27664,7 @@ const server = http.createServer(async (req, res) => {
     if (need && !ctx.perms.has(need)) fail(`没有权限：${PERM_LABEL[need] || need}${enabledModules().includes(PERM_MOD[need]) ? '' : '（该模块未启用）'}`, 403);
     uxRouteAccess(ctx,url.pathname);
     pmRouteAccess(ctx,url.pathname);
+    workspaceProfileRouteAccess(ctx,url.pathname);
     const out = await pmContexts.run(ctx, () => r.handler(ctx));
     if((req.method==='PUT'&&url.pathname==='/api/settings')||(req.method==='POST'&&url.pathname==='/api/restore'))pmMigrateProjects();
     if (out && out[RAW]) {
