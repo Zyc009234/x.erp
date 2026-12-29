@@ -244,16 +244,17 @@ test('Workspace profile activation: redeem, hideDonate, data scrub, API 403, rol
     assert.equal((await req(app.base, 'PUT', '/api/settings', { dashboardCards: ['month_in', 'month_out', 'cum_in', 'cum_out'] }, admTok)).status, 200);
     const sup = await req(app.base, 'POST', '/api/suppliers', { name: '测试供应商A', phone: '13900001111' }, admTok);
     assert.equal(sup.status, 200, JSON.stringify(sup.data));
-    const po = await req(app.base, 'POST', '/api/orders/purchase', { partyId: sup.data.id, date: '2026-12-28', items: [{ productId: pid, qty: 5, price: 6 }] }, admTok);
+    const tdStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+    const po = await req(app.base, 'POST', '/api/orders/purchase', { partyId: sup.data.id, date: tdStr, items: [{ productId: pid, qty: 5, price: 6 }] }, admTok);
     assert.equal(po.status, 200, JSON.stringify(po.data));
     assert.equal((await req(app.base, 'GET', '/api/orders/purchase', undefined, admTok)).status, 200);
     assert.equal((await req(app.base, 'GET', '/api/purchase-requests', undefined, admTok)).status, 200);
     assert.equal((await req(app.base, 'GET', '/api/reports/purchase-plan-board', undefined, admTok)).status, 200);
     assert.equal((await req(app.base, 'GET', '/api/document-files/purchases/' + po.data.id, undefined, admTok)).status, 200);
     assert.equal((await req(app.base, 'PUT', '/api/settings', { defaultUnit: '件', basicDicts: { units: [{ name: '箱', code: '', note: '包装单位' }] } }, admTok)).status, 200);
-    const rk = await req(app.base, 'POST', '/api/stockdocs', { dir: 'in', type: '期初入库', date: '2026-12-28', wh: 'w1', items: [{ productId: pid, qty: 10, price: 6 }] }, admTok);
+    const rk = await req(app.base, 'POST', '/api/stockdocs', { dir: 'in', type: '期初入库', date: tdStr, wh: 'w1', items: [{ productId: pid, qty: 10, price: 6 }] }, admTok);
     assert.equal(rk.status, 200, JSON.stringify(rk.data));
-    const ck = await req(app.base, 'POST', '/api/stockdocs', { dir: 'out', type: '领料出库', date: '2026-12-28', wh: 'w1', items: [{ productId: pid, qty: 3 }] }, outTok);
+    const ck = await req(app.base, 'POST', '/api/stockdocs', { dir: 'out', type: '领料出库', date: tdStr, wh: 'w1', items: [{ productId: pid, qty: 3 }] }, outTok);
     assert.equal(ck.status, 200, JSON.stringify(ck.data));
     assert.equal((await req(app.base, 'GET', '/api/reports/material-summary', undefined, admTok)).status, 200);
     assert.equal((await req(app.base, 'GET', '/api/reports/dept-consumption', undefined, admTok)).status, 200);
@@ -261,7 +262,7 @@ test('Workspace profile activation: redeem, hideDonate, data scrub, API 403, rol
     assert.equal((await req(app.base, 'PUT', '/api/settings', { defaultUnit: '吨' }, outTok)).status, 403);
     assert.equal((await req(app.base, 'POST', '/api/products', { name: '越权商品', unit: '个' }, outTok)).status, 403);
     // Role restriction: r_read cannot create outbound doc
-    assert.equal((await req(app.base, 'POST', '/api/stockdocs', { dir: 'out', type: '领料出库', date: '2026-12-28', wh: 'w1', items: [{ productId: pid, qty: 1 }] }, readTok)).status, 403);
+    assert.equal((await req(app.base, 'POST', '/api/stockdocs', { dir: 'out', type: '领料出库', date: tdStr, wh: 'w1', items: [{ productId: pid, qty: 1 }] }, readTok)).status, 403);
 
     // 9. Temporary disable restores full modules, historical data, APIs & hideDonate=false (cert preserved)
     const off = await req(app.base, 'PUT', '/api/settings/workspace-profile', { enabled: false }, admTok);

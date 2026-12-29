@@ -5972,13 +5972,17 @@ function addPicked(draft, blank, pick, ids) {
 function docModal(dir, productId, type0, src, editDoc) {
   const money=currencyMoney(dir==='out'?'sales':'purchase');
   const hideDocP = !!db.settings.hideStockDocPrice && !isAdmin();
-  const co = !hideDocP && canCost(), sp = !hideDocP && canSalePrice(), showAmt = dir === 'out' ? (co || sp) : co;
+  const co = !hideDocP && canCost(), sp = !hideDocP && canSalePrice() && (typeof hasMod !== 'function' || hasMod('sales')), showAmt = dir === 'out' ? (co || sp) : co;
   const autoTypes = ['组装入库', '拆卸入库', '组装出库', '拆卸出库'], types = META.docTypes[dir].filter(t => !autoTypes.includes(t) && (t !== '农产品收购' || hasMod('agri') || (editDoc && editDoc.type === '农产品收购')));
   const parties = [...new Set([...db.stockDocs.filter(o => o.dir === dir).map(o => o.party), ...(dir === 'in' ? db.suppliers : db.customers).map(x => x.name)].filter(Boolean))];
   const blank = () => ({productId:'', unit:'', qty:1, price:'', sale:'', saleAuto:false, note:'', batchNo:'', prodDate:'', expDate:'', serials:''});
   const lineAmt = it => (+it.qty || 0) * (dir === 'out' ? (it.sale !== '' && it.sale != null ? +it.sale || 0 : (co ? +it.price || 0 : 0)) : (+it.price || 0));
   const baseQ = it => (+it.qty || 0) * rateOf(byId(db.products, it.productId), it.unit);
-  const draft = {items:[], wh:ui.invWh && byId(db.warehouses, ui.invWh) ? ui.invWh : META.defaultWh};
+  const activeDocWhs = (typeof whs === 'function' ? whs() : (db.warehouses || [])).filter(w => !w.archived && !w.systemTransit);
+  const initDocWh = ui.invWh && activeDocWhs.some(w => w.id === ui.invWh)
+    ? ui.invWh
+    : (activeDocWhs.some(w => w.id === META.defaultWh) ? META.defaultWh : (activeDocWhs[0]?.id || ''));
+  const draft = {items:[], wh: initDocWh};
   const snCol = db.products.some(p => p.serial);
   const p0 = productId && byId(db.products, productId);
   const pre = editDoc || src;
@@ -6014,7 +6018,7 @@ function docModal(dir, productId, type0, src, editDoc) {
     ${dir === 'in' ? `<label class="field"><span>关联采购计划单号（选填，用于自动核销）</span><input id="dPlanNo" maxlength="64" placeholder="如 PR0001（留空按来源或唯一计划自动匹配）" value="${esc(pre ? (pre.planNo || '') : '')}"></label>` : ''}
     <label class="field"><span>${dir === 'out' ? '经手人 / 领用人' : '经手人'}</span><input id="dHandler" value="${esc(pre ? pre.handler : ME.name)}"></label>
     <label class="field"><span>项目（选填）</span><input id="dProject" list="dProjList" maxlength="100" placeholder="例如：XX 小区装修、3 号工地，可按项目统计" value="${esc(pre ? pre.project || '' : '')}"><datalist id="dProjList">${projects().map(x => `<option value="${esc(x)}">`).join('')}</datalist></label>
-    ${multiWh() ? `<label class="field"><span>${dir === 'in' ? '入库' : '出库'}仓库 <i>*</i></span><select id="dWh">${whOpts(draft.wh)}</select></label>` : ''}
+    ${activeDocWhs.length === 0 ? `<div class="field span2"><span style="color:var(--red)">当前账号未绑定可用仓库，无法开单；请联系管理员在「系统设置 → 多仓库数据权限」绑定仓库。</span></div>` : (multiWh() || activeDocWhs.length === 1) ? `<label class="field"><span>${dir === 'in' ? '入库' : '出库'}仓库 <i>*</i></span><select id="dWh"${activeDocWhs.length === 1 ? ' disabled' : ''}>${whOpts(draft.wh)}</select></label>` : ''}
     ${dir === 'out' ? `<label class="field span2"><span>收货地址${estOn ? '（填了自动估算运费）' : ''}</span><input id="dAddr" value="${esc(pre ? pre.address || '' : '')}" placeholder="省 市 区 详细地址；选了客户会自动带出"></label>` : ''}
   </div>
   <div class="line-head"><b>商品明细</b><span class="sub-t" style="margin-left:10px;margin-right:auto">可输入编码 / 条码 / 名称搜索，支持扫码枪录入后回车</span>${dir === 'in' ? '<input id="dUdiIn" class="select" style="width:200px" placeholder="扫/粘医疗 UDI 码回车入库">' : ''}<button class="btn sm" id="dPick">${ic('search')}选择商品</button><button class="btn sm" id="dAdd">${ic('plus')}添加一行</button></div>
@@ -12278,7 +12282,7 @@ function importOpen() {
       <li>系统导出的文件（如带 <code>成本价(CNY)</code>、<code>供应商单价(CNY)</code> 表头）可直接原样回导，自动识别剔除币种后缀</li>
       <li>「辅助单位」写法如 <code>中包装=10/中包装条码@32；外箱=100/外箱条码@300</code>，<code>@</code> 后是该单位销售价，留空按基本价自动换算</li>
       <li>支持 .xlsx / .xls / .csv；任何一行出错都不会导入，先预览确认</li></ol>
-    <div style="margin-top:10px;display:flex;gap:10px;flex-wrap:wrap;align-items:center"><label class="field" style="min-width:220px;flex:1;margin:0"><span>默认目标仓库（Excel 未填「仓库」列时使用）</span><select id="imWh">${activeWhs.map(w => `<option value="${esc(w.id)}" ${w.id === defWhId ? 'selected' : ''}>${esc(w.name)}${w.code ? ` (${esc(w.code)})` : ''}${w.shared ? '（共享仓）' : ''}</option>`).join('')}</select></label></div>
+    <div style="margin-top:10px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">${activeWhs.length === 0 ? '<div style="color:var(--red);font-size:12px">当前账号未绑定可用仓库；若 Excel 未填写「仓库」列将无法入库，请联系管理员在「系统设置 → 多仓库数据权限」绑定仓库。</div>' : `<label class="field" style="min-width:220px;flex:1;margin:0"><span>默认目标仓库（Excel 未填「仓库」列时使用）</span><select id="imWh">${activeWhs.map(w => `<option value="${esc(w.id)}" ${w.id === defWhId ? 'selected' : ''}>${esc(w.name)}${w.code ? ` (${esc(w.code)})` : ''}${w.shared ? '（共享仓）' : ''}</option>`).join('')}</select></label>`}</div>
     <p class="sub-t" style="margin:6px 0 0">Excel 行内填写了「仓库」（名称/编码/ID）时优先按行内仓库导入，留空则落入上方所选仓库或主仓。</p>
     <label class="chk" style="margin-top:8px"><input type="checkbox" id="imUpd" checked>编码已存在时更新商品档案（取消则跳过这些行）</label>
     ${isAdmin() ? '<label class="chk" style="margin-top:6px"><input type="checkbox" id="imForceCost">允许强制覆盖有库存商品的成本价（仅管理员，慎用）</label>' : ''}</div>
@@ -12684,8 +12688,11 @@ async function exportMissingProductsSheet(missingProducts, filenamePrefix = '未
 }
 async function docImportOpen() {
   let pending = null, lastPreview = null;
+  const activeWhs = (typeof whs === 'function' ? whs() : (db.warehouses || [])).filter(w => !w.archived && !w.systemTransit);
+  const defWhName = activeWhs.find(w => w.id === META.defaultWh)?.name || activeWhs[0]?.name || '默认仓库';
   openModal(`${modalHead('批量导入采购单 / 入库单 / 出库单')}<div class="m-body">
-    <p class="sub-t">同一张单据的多行可只填第一行「单据编号 / 日期 / 方向 / 往来单位」，后续留空自动向下继承；填了新值则按新单据导入。方向可填入库、出库、销售、采购。仓库留空使用默认仓库。</p>
+    ${activeWhs.length === 0 ? '<p style="color:var(--red);font-size:12px;margin:0 0 8px">当前账号未绑定可用仓库，请联系管理员在「系统设置 → 多仓库数据权限」绑定仓库后再导入。</p>' : ''}
+    <p class="sub-t">同一张单据的多行可只填第一行「单据编号 / 日期 / 方向 / 往来单位」，后续留空自动向下继承；填了新值则按新单据导入。方向可填入库、出库、销售、采购。仓库留空使用当前账号默认仓库（${esc(defWhName)}）。</p>
     <p class="sub-t">选择文件只预览不写入，分为<b>已匹配 / 未建档 / 异常</b>三类；<b>仅采购单与入库单</b>支持勾选「自动新建未建档商品」（默认不勾选，库存为 0、单价记供应商单价、成本 0）；销售单与出库单严禁自动建档。</p>
     <div id="docImportRes" style="margin-top:10px"></div></div>
     <div class="m-foot"><button class="btn" style="margin-right:auto" id="docTpl">${ic('download')}下载模板</button><button class="btn" data-act="closeModal">取消</button><label class="btn">${ic('upload')}选择文件<input type="file" id="docFile" accept=".xlsx,.xls,.csv" hidden></label><button class="btn primary" id="docConfirm" disabled>确认导入</button></div>`, 'xl');
@@ -22810,7 +22817,7 @@ async function renderInventoryOverviewReport({ locked = false, prefKey = '' } = 
   const cMax = consumeTop[0] ? (mo ? consumeTop[0].amount : consumeTop[0].docCount) || 1 : 1;
 
   bodyEl.innerHTML = noteHtml
-    + `<div class="card mb"><div class="card-head"><h3>多仓库采购与库存对比</h3><span class="sub-t">计划执行率 ${pctTxt(rates.execRate)} · 采购到货率 ${rates.poArrivalRate == null ? '— 未转采购' : pctTxt(rates.poArrivalRate)} · 计划完成率 ${pctTxt(rates.completionRate)}</span></div><div class="card-body" style="padding:10px 0 0"><div class="table-wrap"><table class="tbl compact">
+    + `<div class="card mb"><div class="card-head"><h3>多仓库采购与库存对比</h3><span class="sub-t" title="${esc(rates.completionMethodLabel || '')}">计划执行率 ${pctTxt(rates.execRate)} · 采购到货率 ${rates.poArrivalRate == null ? '— 未转采购' : pctTxt(rates.poArrivalRate)} · 计划完成率 ${pctTxt(rates.completionRate)}${rates.completionMethodLabel ? `（${esc(rates.completionMethodLabel)}）` : ''}</span></div><div class="card-body" style="padding:10px 0 0"><div class="table-wrap"><table class="tbl compact">
       <thead>
         <tr><th rowspan="2">仓库</th><th colspan="6" style="text-align:center;border-bottom:1px solid var(--border)">采购计划执行</th><th colspan="${mo ? 2 : 1}" style="text-align:center;border-bottom:1px solid var(--border)">实际采购到货</th><th colspan="${mo ? 3 : 2}" style="text-align:center;border-bottom:1px solid var(--border)">期末库存结存</th></tr>
         <tr><th class="num">提报项</th><th class="num">批准项</th><th class="num">全到</th><th class="num">部分</th><th class="num">未到</th><th class="num">完成率</th><th class="num">入库单</th>${mo ? '<th class="num">到货额</th>' : ''}<th class="num">在库种数</th><th class="num">数量(分单位)</th>${mo ? '<th class="num">货值(CNY)</th>' : ''}</tr>

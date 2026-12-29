@@ -475,6 +475,39 @@ function createInventoryOverview(deps) {
     const drillReceiptDocs = [];
     const consumeMap = new Map();
     const drillConsume = [];
+    // Dot P1-7: when demandUnitId is set, filter receipts, returns, and consumption docs consistently
+    const selDu = demandUnitId ? allDemandUnits.get(demandUnitId) : null;
+    const selDuTokens = selDu ? new Set([selDu.name, selDu.code, ...(Array.isArray(selDu.aliases) ? selDu.aliases : [])].map(x => String(x || '').trim().toLowerCase()).filter(Boolean)) : new Set();
+    const receiptLinksByDoc = new Map();
+    if (demandUnitId) {
+      for (const rl of allReceiptLinks) {
+        if (!rl || !rl.stockDocId) continue;
+        const arr = receiptLinksByDoc.get(rl.stockDocId) || [];
+        arr.push(rl); receiptLinksByDoc.set(rl.stockDocId, arr);
+      }
+    }
+    const prById = demandUnitId ? new Map(allPrs.map(r => [r.id, r])) : null;
+    const docMatchesDemandUnit = d => {
+      if (!demandUnitId) return true;
+      const rls = receiptLinksByDoc.get(d.id) || [];
+      if (rls.length) {
+        return rls.some(rl => {
+          const pr = prById.get(rl.requestId);
+          const it = pr?.items?.find(x => x.lineId === rl.requestLineId);
+          return (it?.demandUnitId || pr?.demandUnitId || '') === demandUnitId;
+        });
+      }
+      if (d.srcOrderId) {
+        const po = allPurchases.get(d.srcOrderId);
+        if (po && (po.demandUnitId || (Array.isArray(po.demandUnitIds) && po.demandUnitIds.length))) {
+          return po.demandUnitId === demandUnitId || (Array.isArray(po.demandUnitIds) && po.demandUnitIds.includes(demandUnitId));
+        }
+      }
+      if (d.useDept && selDuTokens.has(String(d.useDept).trim().toLowerCase())) return true;
+      const whObj = whById.get(d.wh || DEFAULT_WH);
+      if (whObj && whObj.demandUnitId) return whObj.demandUnitId === demandUnitId;
+      return false;
+    };
 
     for (const d of allDocs) {
       if (!d || d.status !== '正常') continue;
@@ -482,6 +515,7 @@ function createInventoryOverview(deps) {
       const dWh = d.wh || DEFAULT_WH;
       if (effectiveWhSet && !effectiveWhSet.has(dWh)) continue;
       if (storeScope && !storeScope.has(d.storeId || dWh)) continue;
+      if (demandUnitId && !docMatchesDemandUnit(d)) continue;
 
       if (isPurchaseReceiptDoc(d)) {
         let docMatched = false, docAmt = 0;
@@ -563,17 +597,16 @@ function createInventoryOverview(deps) {
     const netQtyMap = new Map(recQtyMap);
     for (const [u, q] of retQtyMap.entries()) addUnitMap(netQtyMap, u, -q);
 
-    // 3. 期末库存与一级大类占比（直接复用收发存 computeMaterialSummary，保证 100% 对平）
+    // 3. 期末库存与一级大类占比（直接复用收发存 computeMaterialSummary，传入统一 effectiveWhIds，保证多仓/单仓/全授权仓口径 100% 对平）
     const preloaded = prepareMaterialData(ctx);
-    const matSummary = computeMaterialSummary(ctx, { from, to, wh: singleWh, whKind: 'all', category, preloaded });
+    const effectiveWhIds = effectiveWhSet ? [...effectiveWhSet] : null;
+    const matSummary = computeMaterialSummary(ctx, { from, to, wh: singleWh, whIds: singleWh ? null : effectiveWhIds, whKind: 'all', category, preloaded });
     const endQtyMap = new Map();
     const endSkuSet = new Set();
     let endValue = 0, negSkuCount = 0, lowStockCount = 0;
     const lowStockAlerts = [], negStockAlerts = [], checkDiffAlerts = [];
 
     for (const r of matSummary.rows) {
-      // 如果指定了多个 warehouseIds（非单仓且非全部），按所选集合精确重算
-      if (reqWhIds.length > 1) continue;
       if (r.endQ > 1e-8) {
         endSkuSet.add(r.productId);
         addUnitMap(endQtyMap, r.unit || '件', r.endQ);
@@ -588,7 +621,7 @@ function createInventoryOverview(deps) {
         lowStockCount++;
         lowStockAlerts.push({
           productId: r.productId, sku: r.sku, name: r.name, unit: r.unit,
-          endQ: r.endQ, safety: saf, thresholdScope: singleWh ? '全局安全库存阈值（单仓参考）' : '全授权范围',
+          endQ: r.endQ, safety: saf, thresholdScope: singleWh ? '全局安全库存阈值（单仓参考）' : (reqWhIds.length > 1 ? '所选仓库合计对比全局阈值' : '全授权范围'),
         });
       }
       if (['盘盈', '盘亏', '部分盘点（盘盈）', '部分盘点（盘亏）'].includes(r.checkStatus)) {
@@ -600,9 +633,7 @@ function createInventoryOverview(deps) {
       }
     }
 
-    // 逐仓库计算期末库存（多仓库对比表 + 多选 warehouseIds 合计去重）
-    const multiFilterEndMap = new Map();
-    const multiFilterQty = new Map();
+    // 逐仓库计算期末库存（多仓库对比表）
     for (const w of authWhs) {
       if (effectiveWhSet && !effectiveWhSet.has(w.id)) continue;
       const ws = ensureWhStat(w.id);
@@ -613,31 +644,11 @@ function createInventoryOverview(deps) {
           addUnitMap(ws.endQtyMap, r.unit || '件', r.endQ);
         }
         if (canCost) ws.endValue = round2(ws.endValue + (+r.endA || 0));
-        if (reqWhIds.length > 1) {
-          const prev = multiFilterEndMap.get(r.productId) || { ...r, endQ: 0, endA: 0 };
-          prev.endQ = round4(prev.endQ + (+r.endQ || 0));
-          if (canCost) prev.endA = round2(prev.endA + (+r.endA || 0));
-          multiFilterEndMap.set(r.productId, prev);
-        }
       }
     }
-    if (reqWhIds.length > 1) {
-      endValue = 0; negSkuCount = 0; lowStockCount = 0;
-      for (const r of multiFilterEndMap.values()) {
-        if (r.endQ > 1e-8) { endSkuSet.add(r.productId); addUnitMap(multiFilterQty, r.unit || '件', r.endQ); }
-        else if (r.endQ < -1e-8) { negSkuCount++; negStockAlerts.push({ productId: r.productId, sku: r.sku, name: r.name, unit: r.unit, endQ: r.endQ, endA: canCost ? r.endA : null }); }
-        if (canCost) endValue = round2(endValue + (+r.endA || 0));
-        const p = prodMap.get(r.productId);
-        const saf = Number(p?.safety || 0);
-        if (saf > 0 && r.endQ < saf - 1e-8) {
-          lowStockCount++;
-          lowStockAlerts.push({ productId: r.productId, sku: r.sku, name: r.name, unit: r.unit, endQ: r.endQ, safety: saf, thresholdScope: '所选仓库合计对比全局阈值' });
-        }
-      }
-    }
-    const finalEndQtyFmt = fmtUnitMap(reqWhIds.length > 1 ? multiFilterQty : endQtyMap);
+    const finalEndQtyFmt = fmtUnitMap(endQtyMap);
 
-    // 4. 月度收发存趋势（非累计余额）
+    // 4. 月度收发存趋势（非累计余额，复用相同 effectiveWhIds）
     const byMonth = [];
     for (const mk of months) {
       const mb = monthBuckets.get(mk);
@@ -646,13 +657,14 @@ function createInventoryOverview(deps) {
       const mLast = `${mk}-${String(new Date(yy, mm, 0).getDate()).padStart(2, '0')}`;
       const effFrom = mFrom < from ? from : mFrom;
       const effTo = mLast > to ? to : mLast;
-      const mMat = computeMaterialSummary(ctx, { from: effFrom, to: effTo, wh: singleWh, whKind: 'all', category, preloaded });
+      const mMat = computeMaterialSummary(ctx, { from: effFrom, to: effTo, wh: singleWh, whIds: singleWh ? null : effectiveWhIds, whKind: 'all', category, preloaded });
       let inA = 0, outA = 0, endA = 0, endSkus = 0;
       for (const r of mMat.rows) {
         if (canCost) { inA = round2(inA + (+r.inA || 0)); outA = round2(outA + (+r.outA || 0)); endA = round2(endA + (+r.endA || 0)); }
         if (r.endQ > 1e-8) endSkus++;
       }
-      const mComp = mb.compCount === 0 ? null : (mb.hasAllEst && mb.sumPlanAmt > 0 ? round2(mb.sumCompEstAmt / mb.sumPlanAmt * 100) : round2(mb.sumComp / mb.compCount * 100));
+      const mAmtW = mb.hasAllEst && mb.sumPlanAmt > 0;
+      const mComp = mb.compCount === 0 ? null : (mAmtW ? round2(mb.sumCompEstAmt / mb.sumPlanAmt * 100) : round2(mb.sumComp / mb.compCount * 100));
       byMonth.push({
         month: mk,
         submittedLines: mb.submittedLines,
@@ -665,26 +677,36 @@ function createInventoryOverview(deps) {
         endValue: canCost ? endA : null,
         endSkuCount: endSkus,
         completionRate: mComp,
+        completionMethod: mb.compCount === 0 ? 'none' : (mAmtW ? 'amount_weighted' : 'line_average'),
+        completionMethodLabel: mb.compCount === 0 ? '无有效计划' : (mAmtW ? '按估算金额加权' : '按计划行均权（部分行缺少估算单价）'),
       });
     }
 
     const totalExecRate = totalPlanLines > 0 ? round2(totalExecSum / totalPlanLines * 100) : null;
     const totalPoArrRate = totalPoLines > 0 ? round2(totalPoArrSum / totalPoLines * 100) : null;
+    const totalAmtW = allEstPresent && totalPlanEst > 0;
+    const totalCompMethod = totalPlanLines === 0 ? 'none' : (totalAmtW ? 'amount_weighted' : 'line_average');
+    const totalCompMethodLabel = totalPlanLines === 0 ? '无有效计划' : (totalAmtW ? '按估算金额加权' : '按计划行均权（部分行缺少估算单价）');
     const totalCompRate = totalPlanLines > 0
-      ? (allEstPresent && totalPlanEst > 0 ? round2(totalCompEst / totalPlanEst * 100) : round2(totalCompSum / totalPlanLines * 100))
+      ? (totalAmtW ? round2(totalCompEst / totalPlanEst * 100) : round2(totalCompSum / totalPlanLines * 100))
       : null;
     const skuFull = [...skuPlanMap.values()].filter(x => x.plan > 0 && x.arrived >= x.plan - 1e-6).length;
     const skuCompRate = skuPlanMap.size > 0 ? round2(skuFull / skuPlanMap.size * 100) : null;
 
-    const byWarehouse = [...whStatsMap.values()].map(s => ({
-      whId: s.whId, whName: s.whName, whCode: s.whCode, shared: s.shared, kind: s.kind,
-      submittedLines: s.submittedLines, approvedLines: s.approvedLines,
-      fullLines: s.fullLines, partialLines: s.partialLines, unarrivedLines: s.unarrivedLines,
-      pendingLines: s.pendingLines, overdueLines: s.overdueLines,
-      completionRate: s.compCount === 0 ? null : (s.hasAllEst && s.sumPlanAmt > 0 ? round2(s.sumCompEstAmt / s.sumPlanAmt * 100) : round2(s.sumComp / s.compCount * 100)),
-      receiptDocs: s.receiptDocs.size, receiptAmount: canCost ? s.receiptAmount : null,
-      endSkuCount: s.endSkuCount, endQtyText: fmtUnitMap(s.endQtyMap).text, endValue: canCost ? s.endValue : null,
-    }));
+    const byWarehouse = [...whStatsMap.values()].map(s => {
+      const wAmtW = s.hasAllEst && s.sumPlanAmt > 0;
+      return {
+        whId: s.whId, whName: s.whName, whCode: s.whCode, shared: s.shared, kind: s.kind,
+        submittedLines: s.submittedLines, approvedLines: s.approvedLines,
+        fullLines: s.fullLines, partialLines: s.partialLines, unarrivedLines: s.unarrivedLines,
+        pendingLines: s.pendingLines, overdueLines: s.overdueLines,
+        completionRate: s.compCount === 0 ? null : (wAmtW ? round2(s.sumCompEstAmt / s.sumPlanAmt * 100) : round2(s.sumComp / s.compCount * 100)),
+        completionMethod: s.compCount === 0 ? 'none' : (wAmtW ? 'amount_weighted' : 'line_average'),
+        completionMethodLabel: s.compCount === 0 ? '无有效计划' : (wAmtW ? '按估算金额加权' : '按计划行均权（部分行缺少估算单价）'),
+        receiptDocs: s.receiptDocs.size, receiptAmount: canCost ? s.receiptAmount : null,
+        endSkuCount: s.endSkuCount, endQtyText: fmtUnitMap(s.endQtyMap).text, endValue: canCost ? s.endValue : null,
+      };
+    });
     const byWarehouseTotal = {
       submittedLines: byWarehouse.reduce((s, w) => s + w.submittedLines, 0),
       approvedLines: byWarehouse.reduce((s, w) => s + w.approvedLines, 0),
@@ -701,13 +723,18 @@ function createInventoryOverview(deps) {
       endValue: canCost ? endValue : null,
     };
 
-    const byDemandUnit = [...duStatsMap.values()].map(d => ({
-      demandUnitId: d.demandUnitId, demandUnitName: d.demandUnitName,
-      approvedLines: d.approvedLines, fullLines: d.fullLines, partialLines: d.partialLines, unarrivedLines: d.unarrivedLines,
-      pendingLines: d.pendingLines, overdueLines: d.overdueLines,
-      completionRate: d.approvedLines === 0 ? null : (d.hasAllEst && d.sumPlanAmt > 0 ? round2(d.sumCompEstAmt / d.sumPlanAmt * 100) : round2(d.sumComp / d.approvedLines * 100)),
-      actualAmount: canCost ? d.actualAmount : null,
-    })).sort((a, b) => (b.completionRate ?? -1) - (a.completionRate ?? -1) || b.approvedLines - a.approvedLines);
+    const byDemandUnit = [...duStatsMap.values()].map(d => {
+      const dAmtW = d.hasAllEst && d.sumPlanAmt > 0;
+      return {
+        demandUnitId: d.demandUnitId, demandUnitName: d.demandUnitName,
+        approvedLines: d.approvedLines, fullLines: d.fullLines, partialLines: d.partialLines, unarrivedLines: d.unarrivedLines,
+        pendingLines: d.pendingLines, overdueLines: d.overdueLines,
+        completionRate: d.approvedLines === 0 ? null : (dAmtW ? round2(d.sumCompEstAmt / d.sumPlanAmt * 100) : round2(d.sumComp / d.approvedLines * 100)),
+        completionMethod: d.approvedLines === 0 ? 'none' : (dAmtW ? 'amount_weighted' : 'line_average'),
+        completionMethodLabel: d.approvedLines === 0 ? '无有效计划' : (dAmtW ? '按估算金额加权' : '按计划行均权（部分行缺少估算单价）'),
+        actualAmount: canCost ? d.actualAmount : null,
+      };
+    }).sort((a, b) => (b.completionRate ?? -1) - (a.completionRate ?? -1) || b.approvedLines - a.approvedLines);
 
     const byTopCategory = (matSummary.byTopCat || [])
       .slice()
@@ -737,7 +764,8 @@ function createInventoryOverview(deps) {
     };
 
     const notes = [];
-    if (demandUnitId) notes.push('已按需求单位筛选采购计划与关联到货；物理库存仍按所选授权仓库口径统计。');
+    if (demandUnitId) notes.push('已按需求单位筛选采购计划、关联到货、退货与领用消耗；物理期末库存仍按所选授权仓库口径统计。');
+    if (totalPlanLines > 0) notes.push(`计划完成率权重口径：${totalCompMethodLabel}。`);
     if (legacyEstimatedSubmits > 0) notes.push(`有 ${legacyEstimatedSubmits} 张历史采购申请缺少提交操作记录，已按申请日期兼容统计。`);
     if (unattributedPlans > 0) notes.push(`有 ${unattributedPlans} 条采购计划未明确绑定单一仓库（仅管理员可见，未向受限仓库账号暴露）。`);
     if (crossWhRestrictedLines > 0) notes.push(`有 ${crossWhRestrictedLines} 条采购计划存在跨仓集中收货，仅计入聚合完成状态，已隐藏未授权收货仓单号与金额。`);
@@ -769,7 +797,8 @@ function createInventoryOverview(deps) {
         },
         rates: {
           execRate: totalExecRate, poArrivalRate: totalPoArrRate,
-          completionRate: totalCompRate, skuCompletionRate: skuCompRate,
+          completionRate: totalCompRate, completionMethod: totalCompMethod, completionMethodLabel: totalCompMethodLabel,
+          skuCompletionRate: skuCompRate,
         },
         endingStock: {
           skuCount: endSkuSet.size, negativeSkuCount: negSkuCount, lowStockCount,
