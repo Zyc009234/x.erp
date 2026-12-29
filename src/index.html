@@ -12173,9 +12173,33 @@ async function readSheet(file) {
   const X = await loadXLSX(), wb = X.read(await file.arrayBuffer());
   return sheetToAoaPreserveCodes(X, wb.Sheets[wb.SheetNames[0]]);
 }
+function expandSheetMerges(ws, aoa, range) {
+  if (!ws || !Array.isArray(ws['!merges']) || !ws['!merges'].length || !Array.isArray(aoa) || !aoa.length) return aoa;
+  const r0 = range ? range.s.r : 0;
+  const c0 = range ? range.s.c : 0;
+  const isEmpty = v => v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
+  for (const mg of ws['!merges']) {
+    if (!mg || !mg.s || !mg.e) continue;
+    const sr = mg.s.r - r0, er = mg.e.r - r0;
+    const sc = mg.s.c - c0, ec = mg.e.c - c0;
+    if (sr < 0 || sc < 0 || sr >= aoa.length) continue;
+    const topVal = aoa[sr]?.[sc];
+    if (isEmpty(topVal)) continue;
+    for (let r = sr; r <= Math.min(er, aoa.length - 1); r++) {
+      if (!Array.isArray(aoa[r])) continue;
+      for (let c = sc; c <= ec; c++) {
+        if (r === sr && c === sc) continue;
+        if (isEmpty(aoa[r][c])) aoa[r][c] = topVal;
+      }
+    }
+  }
+  return aoa;
+}
 function sheetToAoaPreserveCodes(X, ws) {
   const aoa = X.utils.sheet_to_json(ws, {header:1, raw:true, defval:''});
   if (!aoa.length || !ws || !ws['!ref']) return aoa;
+  const range = X.utils.decode_range(ws['!ref']);
+  expandSheetMerges(ws, aoa, range);
   const codeNorms = new Set(['sku', 'barcode', 'regNo', 'prodLicense', 'defaultBin', 'wh']
     .flatMap(k => { const c = IMPORT_COLS.find(x => x[0] === k); return c ? [c[1], ...c[2]] : []; })
     .map(s => String(s ?? '').replace(/[\s*＊()（）]/g, '').toLowerCase()));
@@ -12188,7 +12212,6 @@ function sheetToAoaPreserveCodes(X, ws) {
     if (codeNorms.has(nh)) codeColIdxs.push(i);
   });
   if (!codeColIdxs.length) return aoa;
-  const range = X.utils.decode_range(ws['!ref']);
   for (let r = hi + 1; r < aoa.length; r++) {
     for (const c of codeColIdxs) {
       const addr = X.utils.encode_cell({ r: range.s.r + r, c: range.s.c + c });
@@ -12662,18 +12685,22 @@ function docSheetToRows(aoa, opts = {}) {
     .filter(o => Object.values(o).some(v => v !== '' && v != null && v !== o._row));
   const blank = v => v === undefined || v === null || String(v).trim() === '';
   let prev = null;
+  const headsByDoc = new Map();
   rows.forEach((r, idx) => {
     const inh = {};
-    if (idx > 0 && prev) {
-      const sameDoc = blank(r.doc);
-      if (sameDoc && !blank(prev.doc)) { r.doc = prev.doc; inh.doc = true; }
-      if (blank(r.date) && !blank(prev.date)) { r.date = prev.date; inh.date = true; }
-      if (blank(r.dir) && !blank(prev.dir)) { r.dir = prev.dir; inh.dir = true; }
-      if (blank(r.party) && !blank(prev.party)) { r.party = prev.party; inh.party = true; }
-      if (sameDoc && blank(r.type) && !blank(prev.type)) { r.type = prev.type; inh.type = true; }
-      if (sameDoc && blank(r.wh) && !blank(prev.wh)) { r.wh = prev.wh; inh.wh = true; }
-      if (sameDoc && blank(r.useDept) && !blank(prev.useDept)) { r.useDept = prev.useDept; inh.useDept = true; }
-      if (sameDoc && blank(r.planNo) && !blank(prev.planNo)) { r.planNo = prev.planNo; inh.planNo = true; }
+    const rawDoc = String(r.doc ?? '').trim();
+    const prevDocHead = rawDoc && headsByDoc.has(rawDoc) ? headsByDoc.get(rawDoc) : null;
+    const sameDoc = idx > 0 && prev && (blank(rawDoc) || (!blank(prev.doc) && rawDoc === String(prev.doc).trim()));
+    const inheritSrc = sameDoc ? prev : prevDocHead;
+    if (inheritSrc) {
+      if (blank(r.doc) && !blank(inheritSrc.doc)) { r.doc = inheritSrc.doc; inh.doc = true; }
+      if (blank(r.date) && !blank(inheritSrc.date)) { r.date = inheritSrc.date; inh.date = true; }
+      if (blank(r.dir) && !blank(inheritSrc.dir)) { r.dir = inheritSrc.dir; inh.dir = true; }
+      if (blank(r.party) && !blank(inheritSrc.party)) { r.party = inheritSrc.party; inh.party = true; }
+      if (blank(r.type) && !blank(inheritSrc.type)) { r.type = inheritSrc.type; inh.type = true; }
+      if (blank(r.wh) && !blank(inheritSrc.wh)) { r.wh = inheritSrc.wh; inh.wh = true; }
+      if (blank(r.useDept) && !blank(inheritSrc.useDept)) { r.useDept = inheritSrc.useDept; inh.useDept = true; }
+      if (blank(r.planNo) && !blank(inheritSrc.planNo)) { r.planNo = inheritSrc.planNo; inh.planNo = true; }
     }
     if (blank(r.dir) && fallbackDir) { r.dir = fallbackDir; inh.dir = true; }
     if (blank(r.date) && fallbackDate) { r.date = fallbackDate; inh.date = true; }
@@ -12685,6 +12712,19 @@ function docSheetToRows(aoa, opts = {}) {
       if (missing.length) throw new Error(`第 ${r._row} 行：第一行缺少必填项（${missing.join('、')}）`);
     }
     r._inherited = inh;
+    const finalDoc = String(r.doc ?? '').trim();
+    if (finalDoc && !headsByDoc.has(finalDoc)) {
+      headsByDoc.set(finalDoc, {
+        doc: finalDoc,
+        date: inh.date ? '' : r.date,
+        dir: inh.dir ? '' : r.dir,
+        party: inh.party ? '' : r.party,
+        type: inh.type ? '' : r.type,
+        wh: inh.wh ? '' : r.wh,
+        useDept: inh.useDept ? '' : r.useDept,
+        planNo: inh.planNo ? '' : r.planNo,
+      });
+    }
     prev = r;
   });
   return rows;
@@ -22889,6 +22929,8 @@ async function renderInventoryOverviewReport({ locked = false, prefKey = '' } = 
   const duRows = data.byDemandUnit || [];
   const mRows = data.byMonth || [], mTot = data.byMonthTotal;
   const topCats = data.byTopCategory || [];
+  const negTopCats = data.negativeByTopCategory || [];
+  const catRec = data.categoryValueReconciliation || null;
   const consumeTop = data.rankings?.consumptionTop10 || [];
   const cMax = consumeTop[0] ? (mo ? consumeTop[0].amount : consumeTop[0].docCount) || 1 : 1;
 
@@ -22917,7 +22959,7 @@ async function renderInventoryOverviewReport({ locked = false, prefKey = '' } = 
     </div>`
     + `<div class="grid g2 mb">
       <div class="card"><div class="card-head"><h3>物资收发存趋势</h3></div><div class="card-body"><div class="chart-box" style="height:280px"><canvas id="r2"></canvas></div></div></div>
-      <div class="card"><div class="card-head"><h3>一级大类库存占比（${mo ? '按期末货值' : '按项数'}）</h3></div><div class="card-body">${topCats.length ? '<div class="chart-box" style="height:280px"><canvas id="r3"></canvas></div>' : '<div class="empty">暂无分类库存数据</div>'}</div></div>
+      <div class="card"><div class="card-head"><h3>一级大类库存占比（${mo ? '按正库存期末货值' : '按正库存项数'}）</h3>${mo && catRec && negTopCats.length ? `<span class="sub-t">正库存 ${globalCnyMoney(catRec.positiveEndValue || 0)} + 负库存 ${globalCnyMoney(catRec.negativeEndValue || 0)} = ${globalCnyMoney(catRec.netEndValue || 0)}</span>` : ''}</div><div class="card-body">${topCats.length ? '<div class="chart-box" style="height:280px"><canvas id="r3"></canvas></div>' : '<div class="empty">暂无正库存分类数据</div>'}${negTopCats.length ? `<div class="tip-line" style="margin-top:8px;font-size:12px"><b>负库存单列：</b>${negTopCats.map(c => `${esc(c.topCat)}（${c.itemCount}项 / ${esc(c.endQtyText)}${mo ? ' / ' + globalCnyMoney(c.endA || 0) : ''}）`).join('；')}</div>` : ''}</div></div>
     </div>`
     + `<div class="grid g2 mb">
       <div class="card"><div class="card-head"><h3>物资领用消耗 TOP 10</h3><span class="more" id="iovDrillCons" style="cursor:pointer">明细 ›</span></div><div class="card-body">

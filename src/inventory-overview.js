@@ -519,8 +519,11 @@ function createInventoryOverview(deps) {
       }
       return headerMatchesDemandUnit(d);
     };
-    const itemAmtRatio = (d, pid, qty) => {
-      const items = (d.items || []).filter(x => x.productId === pid);
+    const itemAmtRatio = (d, pid, qty, purchaseLineId = '', stockLineId = '') => {
+      const allItems = d.items || [];
+      let items = stockLineId ? allItems.filter(x => x.lineId === stockLineId || x.sourceLineId === stockLineId) : [];
+      if (!items.length && purchaseLineId) items = allItems.filter(x => x.sourceLineId === purchaseLineId || x.purchaseLineId === purchaseLineId);
+      if (!items.length) items = allItems.filter(x => x.productId === pid);
       const totQ = items.reduce((s, x) => s + (+x.qty || 0), 0);
       if (!(totQ > 0)) return 0;
       const totA = items.reduce((s, x) => s + docItemAmount(d, x, prodMap, logCostByDoc), 0);
@@ -565,7 +568,7 @@ function createInventoryOverview(deps) {
             addUnitMap(recQtyMap, u, q);
             addUnitMap(docQtyMap, u, q);
             if (canCost) {
-              const a = (+rl.unitPrice > 0) ? round2(q * (+rl.unitPrice)) : itemAmtRatio(d, rl.productId, q);
+              const a = itemAmtRatio(d, rl.productId, q, rl.purchaseLineId || '', rl.stockLineId || '');
               docAmt = round2(docAmt + a);
               recAmount = round2(recAmount + a);
             }
@@ -630,20 +633,20 @@ function createInventoryOverview(deps) {
         }
       } else if (isPurchaseReturnDoc(d)) {
         let docMatched = false;
-        const rls = demandUnitId ? (receiptLinksByDoc.get(d.id) || []).filter(rl => (+rl.qty || 0) < -1e-8) : [];
+        const rls = demandUnitId ? (receiptLinksByDoc.get(d.id) || []).filter(rl => ((+rl.qty || 0) + (+rl.overQty || 0)) < -1e-8) : [];
         const retSrc = demandUnitId && d.srcOrderKind === 'purchaseReturn' && d.srcOrderId ? get('purchaseReturns', d.srcOrderId) : null;
-        const linkedPoId = retSrc?.purchaseId || retSrc?.srcOrderId || (d.srcOrderKind === 'purchase' ? d.srcOrderId : '');
+        const linkedPoId = retSrc?.purchaseId || retSrc?.srcId || retSrc?.srcOrderId || (d.srcOrderKind === 'purchase' ? d.srcOrderId : '');
         if (demandUnitId && rls.length) {
           const duRls = rls.filter(rl => prLineDemandUnit(rl.requestId, rl.requestLineId) === demandUnitId);
           for (const rl of duRls) {
             const p = prodMap.get(rl.productId) || {};
             if (!catOk(p)) continue;
-            const q = round4(Math.abs(+rl.qty || 0));
+            const q = round4(Math.abs((+rl.qty || 0) + (+rl.overQty || 0)));
             if (!(q > 0)) continue;
             docMatched = true;
             addUnitMap(retQtyMap, p.unit || rl.unit || '件', q);
             if (canCost) {
-              const a = (+rl.unitPrice > 0) ? round2(q * (+rl.unitPrice)) : itemAmtRatio(d, rl.productId, q);
+              const a = itemAmtRatio(d, rl.productId, q, rl.purchaseLineId || '', rl.stockLineId || '');
               retAmount = round2(retAmount + a);
             }
           }
@@ -713,16 +716,18 @@ function createInventoryOverview(deps) {
     const matSummary = computeMaterialSummary(ctx, { from, to, wh: singleWh, whIds: singleWh ? null : effectiveWhIds, whKind: 'all', category, preloaded });
     const endQtyMap = new Map();
     const endSkuSet = new Set();
-    let endValue = 0, negSkuCount = 0, lowStockCount = 0;
+    let endValue = 0, positiveEndValue = 0, negativeEndValue = 0, negSkuCount = 0, lowStockCount = 0;
     const lowStockAlerts = [], negStockAlerts = [], checkDiffAlerts = [];
 
     for (const r of matSummary.rows) {
       if (r.endQ > 1e-8) {
         endSkuSet.add(r.productId);
         addUnitMap(endQtyMap, r.unit || '件', r.endQ);
+        if (canCost) positiveEndValue = round2(positiveEndValue + (+r.endA || 0));
       } else if (r.endQ < -1e-8) {
         negSkuCount++;
         negStockAlerts.push({ productId: r.productId, sku: r.sku, name: r.name, unit: r.unit, endQ: r.endQ, endA: canCost ? r.endA : null });
+        if (canCost) negativeEndValue = round2(negativeEndValue + (+r.endA || 0));
       }
       if (canCost) endValue = round2(endValue + (+r.endA || 0));
       const p = prodMap.get(r.productId);
@@ -848,20 +853,24 @@ function createInventoryOverview(deps) {
       };
     }).sort((a, b) => (b.completionRate ?? -1) - (a.completionRate ?? -1) || b.approvedLines - a.approvedLines);
 
-    // Dot P1-5 残余: exclude zero-ending-stock items (e.g. from unselected warehouses) from category share itemCount
+    // I10 + Dot P1-5: 正库存分类图与负库存分类汇总分开列示，确保正负贡献与期末货值 KPI 可对平
     const topCatMap = new Map();
+    const negTopCatMap = new Map();
     for (const r of matSummary.rows) {
-      if (!(r.endQ > 1e-8)) continue;
+      const isPos = r.endQ > 1e-8;
+      const isNeg = r.endQ < -1e-8;
+      if (!isPos && !isNeg) continue;
+      const targetMap = isPos ? topCatMap : negTopCatMap;
       const tc = r.topCategory || '未分类';
-      const g = topCatMap.get(tc) || { topCat: tc, itemCount: 0, units: new Set(), qMap: new Map(), endA: 0 };
+      const g = targetMap.get(tc) || { topCat: tc, itemCount: 0, units: new Set(), qMap: new Map(), endA: 0 };
       g.itemCount += 1;
       const u = String(r.unit || '件').trim() || '件';
       g.units.add(u);
       addUnitMap(g.qMap, u, r.endQ);
       if (canCost) g.endA = round2(g.endA + (+r.endA || 0));
-      topCatMap.set(tc, g);
+      targetMap.set(tc, g);
     }
-    const byTopCategory = [...topCatMap.values()].map(g => {
+    const fmtCatList = map => [...map.values()].map(g => {
       const endQSplit = fmtUnitMap(g.qMap);
       return {
         topCat: g.topCat,
@@ -873,6 +882,17 @@ function createInventoryOverview(deps) {
         endA: canCost ? g.endA : null,
       };
     }).sort((a, b) => compareTopCatNatural ? compareTopCatNatural(a.topCat, b.topCat) : String(a.topCat).localeCompare(String(b.topCat), 'zh-CN'));
+    const byTopCategory = fmtCatList(topCatMap);
+    const negativeByTopCategory = fmtCatList(negTopCatMap);
+    const categoryValueReconciliation = {
+      rule: 'positive_only_with_negative_separate',
+      label: '分类占比按正库存货值统计，负库存单独列示以便与期末库存货值对平',
+      positiveEndValue: canCost ? positiveEndValue : null,
+      negativeEndValue: canCost ? negativeEndValue : null,
+      netEndValue: canCost ? endValue : null,
+      negativeSkuCount: negSkuCount,
+      matchesKpi: !canCost || Math.abs(round2(positiveEndValue + negativeEndValue) - endValue) < 0.01,
+    };
 
     const consumptionTop10 = [...consumeMap.values()]
       .map(c => ({
@@ -938,12 +958,18 @@ function createInventoryOverview(deps) {
         },
         endingStock: {
           skuCount: endSkuSet.size, negativeSkuCount: negSkuCount, lowStockCount,
-          qtyByUnit: finalEndQtyFmt, endingValue: canCost ? endValue : null, isToday: to >= td,
+          qtyByUnit: finalEndQtyFmt,
+          endingValue: canCost ? endValue : null,
+          positiveEndValue: canCost ? positiveEndValue : null,
+          negativeEndValue: canCost ? negativeEndValue : null,
+          isToday: to >= td,
         },
       },
       byWarehouse, byWarehouseTotal,
       byDemandUnit, byMonth, byMonthTotal,
       byTopCategory,
+      negativeByTopCategory,
+      categoryValueReconciliation,
       rankings: { consumptionTop10 },
       alerts: {
         overduePlans: overdueAlerts.slice(0, 100),
