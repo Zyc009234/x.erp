@@ -340,7 +340,7 @@ const ENTITY = {
       udiDi: ['s', 'UDI-DI'], regNo: ['s', '注册证号 / 备案号'], regHolder: ['s', '注册人 / 备案人'], manufacturer: ['s', '生产厂家'], prodLicense: ['s', '生产许可证号'], regExp: ['s', '注册证有效期'], firstStatus: ['s', '首营状态'] } },
   customers: { name: '客户', required: { name: '客户名称' },
     fields: { paymentDays: ['n'], creditLimit: ['n'], name: ['s'], contact: ['s'], phone: ['s'], email: ['s'], level: ['s'], address: ['s'], remark: ['s'], ownerId: ['s', '负责业务员ID'], ownerName: ['s', '负责业务员'],
-      openingBalance: ['n', '期初应收'], invoiceTitle: ['s', '开票抬头'], invoiceReq: ['s', '默认开票要求'], taxId: ['s', '纳税人识别号'], bankName: ['s', '开户银行'], bankAccount: ['s', '银行账号'], regAddress: ['s', '注册地址'], regPhone: ['s', '注册电话'],
+      openingBalance: ['n', '期初应收'], invoiceTitle: ['s', '开票抬头'], invoiceReq: ['s', '默认开票要求'], defaultTaxRate: ['s', '默认税率%'], taxId: ['s', '纳税人识别号'], bankName: ['s', '开户银行'], bankAccount: ['s', '银行账号'], regAddress: ['s', '注册地址'], regPhone: ['s', '注册电话'],
       bizLicense: ['s', '营业执照号'], licenseNo: ['s', '经营许可证 / 备案号'], licenseExp: ['s', '许可证有效期'], firstStatus: ['s', '首营状态'], linkedSupplierId: ['s', '关联供应商ID'] } },
   suppliers: { name: '供应商', required: { name: '供应商名称' },
     fields: { paymentDays: ['n'], name: ['s'], contact: ['s'], phone: ['s'], email: ['s'], category: ['s'], address: ['s'], remark: ['s'],
@@ -1504,12 +1504,59 @@ function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice
   if (qty < 0 && ctx.reservationOwner?.type === 'production') pmConsumeReservations(ctx, p, wh, -qty);
   return { unit, alloc: used, ...(layerId ? { layerId } : {}), ...(binRes ? { binId: binRes.binId, binCode: binRes.binCode, binAlloc: binRes.binAlloc } : {}), ...(centCost ? { costCents } : {}) };
 }
-function nextNo(C) {
+function docRuleKeyFor(col, fallback) {
+  const map = { sales: 'sales', purchases: 'purchase', quotations: 'quotation', salesReturns: 'salesReturn', purchaseReturns: 'purchaseReturn' };
+  return col === 'stockDocs' ? (fallback === 'RK' ? 'stockIn' : fallback === 'CK' ? 'stockOut' : '') : (map[col] || '');
+}
+function cleanDocNoRules(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const k of Object.keys(DOC_PREFIX_KEYS)) {
+    const r = raw[k];
+    if (!r || typeof r !== 'object') continue;
+    const mode = r.mode === 'date_random' ? 'date_random' : 'sequential';
+    const digits = Math.min(8, Math.max(2, Math.round(Number(r.digits) || 3)));
+    const startNo = Math.min(9999999, Math.max(1, Math.round(Number(r.startNo) || 1)));
+    const randDigits = Math.min(8, Math.max(3, Math.round(Number(r.randDigits) || 6)));
+    const includeDate = r.includeDate !== false;
+    out[k] = { mode, digits, startNo, randDigits, includeDate };
+  }
+  return out;
+}
+function resolveManualDocNo(col, rawNo) {
+  const s = String(rawNo ?? '').trim();
+  if (!s) return '';
+  if (!/^[A-Za-z0-9_-]{3,40}$/.test(s)) fail('手工单号格式不正确（仅限 3～40 位字母、数字、- 或 _）', 400);
+  if (S.noExists.get(col, s)) fail(`单号「${s}」已存在，请换一个单号或留空自动生成`, 409);
+  return s;
+}
+function nextNo(C, opts = {}) {
   const prefix = docPrefixFor(C.col, C.prefix);
-  const k = prefix + today().replace(/-/g, ''), counters = getMeta('counters', {});
-  let n = counters[k] || 0, no;
-  do { n++; no = k + String(n).padStart(3, '0'); } while (S.noExists.get(C.col, no));
-  counters[k] = n; setMeta('counters', counters);
+  const key = docRuleKeyFor(C.col, C.prefix);
+  const rule = (key && getMeta('settings', {}).docNoRules?.[key]) || null;
+  const dStr = today().replace(/-/g, '');
+  if (rule && rule.mode === 'date_random') {
+    const rLen = Math.min(8, Math.max(3, Math.round(Number(rule.randDigits) || 6)));
+    const minV = 10 ** (rLen - 1), span = 9 * minV;
+    let no = '';
+    for (let i = 0; i < 40; i++) {
+      const rnd = String(Math.floor(minV + Math.random() * span));
+      no = prefix + dStr + rnd;
+      if (!S.noExists.get(C.col, no)) break;
+    }
+    if (!no || S.noExists.get(C.col, no)) {
+      no = prefix + dStr + String(Date.now()).slice(-rLen);
+    }
+    return no;
+  }
+  const incDate = !rule || rule.includeDate !== false;
+  const digits = rule ? Math.min(8, Math.max(2, Math.round(Number(rule.digits) || 3))) : 3;
+  const startNo = rule ? Math.min(9999999, Math.max(1, Math.round(Number(rule.startNo) || 1))) : 1;
+  const k = incDate ? (prefix + dStr) : prefix;
+  const counters = getMeta('counters', {});
+  let n = Math.max(counters[k] || 0, startNo - 1), no;
+  do { n++; no = k + String(n).padStart(digits, '0'); } while (S.noExists.get(C.col, no));
+  if (!opts.preview) { counters[k] = n; setMeta('counters', counters); }
   return no;
 }
 function autoSku() {
@@ -1714,6 +1761,11 @@ function saveEntity(ctx, col, id, noTx = false) {
       }
     }
     if (col === 'customers' && r.invoiceReq && !INVOICE_REQS.includes(r.invoiceReq)) fail('默认开票要求选项不正确');
+    if (col === 'customers' && 'defaultTaxRate' in v) {
+      const tr = String(v.defaultTaxRate ?? '').trim();
+      if (!tr) r.defaultTaxRate = '';
+      else { const tn = Number(tr); if (!Number.isFinite(tn) || tn < 0 || tn > 100) fail('默认税率须在 0～100 之间'); r.defaultTaxRate = String(round2(tn)); }
+    }
     if (col === 'customers' && !rec) {
       r.creatorId = ctx.user.id;
       r.creator = ctx.user.name;
@@ -1896,6 +1948,27 @@ function saveEntity(ctx, col, id, noTx = false) {
   };
   return noTx ? run() : tx(run);
 }
+function productRefDetails(id) {
+  const refs = [];
+  const add = (label, arr) => arr.forEach(o => refs.push(`${label} ${o.no || o.id}`));
+  add('固定套餐', list('kits').filter(o => o.items?.some(i => i.productId === id)));
+  add('报价单', list('quotations').filter(o => o.status !== '已作废' && (o.items || []).some(i => i.productId === id)));
+  add('采购申请', list('purchaseRequests').filter(o => o.status !== '取消' && (o.items || []).some(i => i.productId === id)));
+  add('销售单', list('sales').filter(o => o.status !== '已作废' && (o.items || []).some(i => i.productId === id)));
+  add('采购单', list('purchases').filter(o => o.status !== '已作废' && (o.items || []).some(i => i.productId === id)));
+  add('销售退货单', list('salesReturns').filter(o => o.status !== '已作废' && (o.items || []).some(i => i.productId === id)));
+  add('采购退货单', list('purchaseReturns').filter(o => o.status !== '已作废' && (o.items || []).some(i => i.productId === id)));
+  add('出入库单', list('stockDocs').filter(o => o.status !== '已作废' && (o.items || []).some(i => i.productId === id)));
+  add('盘点单', list('checkDocs').filter(o => o.status !== '已作废' && (o.lines || []).some(l => l.productId === id)));
+  add('调拨单', list('transferDocs').filter(o => o.status !== '已作废' && (o.items || []).some(i => i.productId === id)));
+  add('生产订单', list('productionOrders').filter(o => o.status !== '已取消' && (o.productId === id || (o.bomSnapshot || []).some(l => l.productId === id))));
+  add('粮食收购单', list('grainDocs').filter(o => o.status !== '已作废' && o.productId === id));
+  add('商品物料表', list('products').filter(p => p.id !== id && p.bom?.some(l => l.productId === id)));
+  add('外协单', list('outsourceOrders').filter(o => o.status !== '已取消' && (o.productId === id || o.materials?.some(m => m.productId === id))));
+  add('维修配件', list('repairOrders').filter(o => o.status !== '已取消' && o.parts?.some(m => m.productId === id)));
+  add('MES工单', list('mesWorkOrders').filter(o => o.status !== '已取消' && o.productId === id));
+  return refs;
+}
 function deleteEntity(ctx, col, id) {
   const E = ENTITY[col] || fail('接口不存在', 404);
   return tx(() => {
@@ -1904,23 +1977,7 @@ function deleteEntity(ctx, col, id) {
     if (col === 'deliveries' && !canAccessDelivery(rec, ctx)) fail('只能删除自己负责的配送记录', 403);
     const refs = [];
     if (col === 'products') {
-      const add = (label, arr) => arr.forEach(o => refs.push(`${label} ${o.no || o.id}`));
-      add('固定套餐',list('kits').filter(o=>o.items?.some(i=>i.productId===id)));
-      add('报价单', list('quotations').filter(o=>o.status!=='已作废'&&(o.items||[]).some(i=>i.productId===id)));
-      add('采购申请', list('purchaseRequests').filter(o=>o.status!=='取消'&&(o.items||[]).some(i=>i.productId===id)));
-      add('销售单', list('sales').filter(o => o.status !== '已作废' && (o.items || []).some(i => i.productId === id)));
-      add('采购单', list('purchases').filter(o => o.status !== '已作废' && (o.items || []).some(i => i.productId === id)));
-      add('销售退货单', list('salesReturns').filter(o => o.status !== '已作废' && (o.items || []).some(i => i.productId === id)));
-      add('采购退货单', list('purchaseReturns').filter(o => o.status !== '已作废' && (o.items || []).some(i => i.productId === id)));
-      add('出入库单', list('stockDocs').filter(o => o.status !== '已作废' && (o.items || []).some(i => i.productId === id)));
-      add('盘点单', list('checkDocs').filter(o => o.status !== '已作废' && (o.lines || []).some(l => l.productId === id)));
-      add('调拨单', list('transferDocs').filter(o => o.status !== '已作废' && (o.items || []).some(i => i.productId === id)));
-      add('生产订单', list('productionOrders').filter(o => o.status !== '已取消' && (o.productId === id || (o.bomSnapshot || []).some(l => l.productId === id))));
-      add('粮食收购单', list('grainDocs').filter(o => o.status !== '已作废' && o.productId === id));
-      add('商品物料表',list('products').filter(p=>p.id!==id&&p.bom?.some(l=>l.productId===id)));
-      add('外协单',list('outsourceOrders').filter(o=>o.status!=='已取消'&&(o.productId===id||o.materials?.some(m=>m.productId===id))));
-      add('维修配件',list('repairOrders').filter(o=>o.status!=='已取消'&&o.parts?.some(m=>m.productId===id)));
-      add('MES工单',list('mesWorkOrders').filter(o=>o.status!=='已取消'&&o.productId===id));
+      refs.push(...productRefDetails(id));
     } else if (col === 'customers') {
       list('quotations').filter(o=>o.customerId===id).forEach(o=>refs.push('报价单 '+o.no));
       list('deliveries').filter(o => o.customerId === id).forEach(o => refs.push('配送记录 ' + (o.no || o.id)));
@@ -2876,7 +2933,8 @@ function saveOrder(ctx, kind, id, noTx = false) {
     const srcQuoteId = kind === 'purchase' && b.srcQuoteId ? str(b.srcQuoteId, 64) : '';
     const srcQuote = srcQuoteId ? get('quotations', srcQuoteId) : null;
     if (srcQuoteId && !srcQuote) fail('关联报价单不存在', 404);
-    const o = { id: uid(), no: nextNo(C), ...data, ...(retIdemKey ? { idempotencyKey: retIdemKey, idempotencyFingerprint: retIdemFp, idempotencyFingerprintVersion: 2 } : {}), ...(srcQuote ? { srcQuoteId: srcQuote.id, srcQuoteNo: srcQuote.no, ...(srcQuote.projectId ? { projectId: srcQuote.projectId, project: srcQuote.project || '' } : {}) } : {}), status: initStatus, [C.paidKey]: initPaid, createdAt: today(), creator: ctx.user.name, creatorId: ctx.user.id };
+    const manualNo = ['sales', 'purchase'].includes(kind) && b.no ? resolveManualDocNo(C.col, b.no) : '';
+    const o = { id: uid(), no: manualNo || nextNo(C), ...(manualNo ? { manualNo: true } : {}), ...data, ...(retIdemKey ? { idempotencyKey: retIdemKey, idempotencyFingerprint: retIdemFp, idempotencyFingerprintVersion: 2 } : {}), ...(srcQuote ? { srcQuoteId: srcQuote.id, srcQuoteNo: srcQuote.no, ...(srcQuote.projectId ? { projectId: srcQuote.projectId, project: srcQuote.project || '' } : {}) } : {}), status: initStatus, [C.paidKey]: initPaid, createdAt: today(), creator: ctx.user.name, creatorId: ctx.user.id };
     put(C.col, o);
     if (srcQuote) {
       srcQuote.purchaseIds = [...new Set([...(srcQuote.purchaseIds || []), o.id])];
@@ -13919,6 +13977,27 @@ route('PUT', '/api/settings', ctx => {
     s.mesProcesses = clean;
     changes.push('MES 工序字典：' + clean.join(' → '));
   }
+  if (b.docNoRules && typeof b.docNoRules === 'object' && !Array.isArray(b.docNoRules)) {
+    s.docNoRules = { ...(s.docNoRules || {}), ...cleanDocNoRules(b.docNoRules) };
+    changes.push('单据编号规则已更新');
+  }
+  if ('taxpayerType' in b) {
+    const tp = ['', 'general', 'small'].includes(b.taxpayerType) ? b.taxpayerType : fail('纳税人身份选项不正确');
+    s.taxpayerType = tp; changes.push('纳税人身份：' + (tp === 'general' ? '一般纳税人' : tp === 'small' ? '小规模纳税人' : '未指定'));
+  }
+  if ('defaultTaxRate' in b) {
+    const raw = b.defaultTaxRate;
+    if (raw === '' || raw == null) { delete s.defaultTaxRate; changes.push('默认销售税率：留空'); }
+    else { const n = round2(Number(raw)); if (!Number.isFinite(n) || n < 0 || n > 100) fail('默认销售税率须在 0～100 之间'); s.defaultTaxRate = n; changes.push('默认销售税率：' + n + '%'); }
+  }
+  if ('defaultTaxMode' in b) {
+    const tm = ['', 'legacy', 'inclusive', 'exclusive'].includes(b.defaultTaxMode) ? b.defaultTaxMode : fail('默认计税方式选项不正确');
+    s.defaultTaxMode = tm; changes.push('默认计税方式：' + (tm || '未指定'));
+  }
+  if ('stockOutDefaultCostPrice' in b) {
+    s.stockOutDefaultCostPrice = !!b.stockOutDefaultCostPrice;
+    changes.push('出库默认带入成本单价：' + (s.stockOutDefaultCostPrice ? '开启' : '关闭'));
+  }
   if (b.docPrefixes && typeof b.docPrefixes === 'object' && !Array.isArray(b.docPrefixes)) {
     const next = { ...(s.docPrefixes && typeof s.docPrefixes === 'object' ? s.docPrefixes : {}) };
     for (const k of Object.keys(DOC_PREFIX_KEYS)) {
@@ -18856,18 +18935,132 @@ route('DELETE', '/api/finance/:id', ctx => deleteFinance(ctx, ctx.params.id), { 
 route('POST', '/api/invoices', ctx => saveInvoice(ctx, null), { perm: 'finance' });
 route('PUT', '/api/invoices/:id', ctx => saveInvoice(ctx, ctx.params.id), { perm: 'finance' });
 route('DELETE', '/api/invoices/:id', ctx => deleteInvoice(ctx, ctx.params.id), { perm: 'finance' });
+route('POST', '/api/products/batch-rename-sku', ctx => tx(() => {
+  const rows = Array.isArray(ctx.body?.rows) ? ctx.body.rows : fail('请提供待改码列表');
+  if (!rows.length || rows.length > 2000) fail('单次支持 1～2000 条改码记录');
+  const dryRun = !!ctx.body?.dryRun;
+  const allProds = list('products');
+  const byIdMap = new Map(allProds.map(p => [p.id, p]));
+  const items = [];
+  const targetSkuById = new Map();
+  let errorCount = 0, changedCount = 0;
+  for (const raw of rows) {
+    const id = str(raw?.id, 64);
+    const p = id ? byIdMap.get(id) : null;
+    if (!p) { errorCount++; items.push({ id, oldSku: str(raw?.oldSku, 40), newSku: str(raw?.newSku, 40), changed: false, error: '商品 ID 不存在' }); continue; }
+    const newSku = str(raw?.newSku, 40);
+    if (!newSku) { errorCount++; items.push({ id: p.id, name: p.name, oldSku: p.sku || '', newSku: '', changed: false, error: '新编码不能为空' }); continue; }
+    if (targetSkuById.has(p.id)) { errorCount++; items.push({ id: p.id, name: p.name, oldSku: p.sku || '', newSku, changed: false, error: '表格中重复出现该商品 ID' }); continue; }
+    targetSkuById.set(p.id, newSku);
+    const changed = newSku !== (p.sku || '');
+    if (changed) changedCount++;
+    items.push({ id: p.id, name: p.name, oldSku: p.sku || '', newSku, changed, error: '' });
+  }
+  // 校验新编码全局唯一（支持同批 A↔B 互换）
+  const finalSkuOwner = new Map();
+  for (const p of allProds) {
+    const effSku = targetSkuById.has(p.id) ? targetSkuById.get(p.id) : (p.sku || '');
+    if (!effSku) continue;
+    if (finalSkuOwner.has(effSku)) {
+      const other = finalSkuOwner.get(effSku);
+      const hitItem = items.find(it => it.id === p.id) || items.find(it => it.id === other.id);
+      if (hitItem && !hitItem.error) { errorCount++; hitItem.error = `编码「${effSku}」与商品「${hitItem.id === p.id ? other.name : p.name}」冲突`; }
+    } else finalSkuOwner.set(effSku, p);
+  }
+  if (dryRun) return { preview: true, items, changedCount, errorCount };
+  if (errorCount > 0) fail(`存在 ${errorCount} 条错误或编码冲突，请修正后再执行`, 400);
+  for (const it of items) {
+    if (!it.changed) continue;
+    const p = get('products', it.id);
+    if (p) { p.sku = it.newSku; put('products', p); }
+  }
+  audit(ctx, '批量修改商品编码', `共更新 ${changedCount} 个商品`);
+  return { count: changedCount, items };
+}), { perm: 'prod.edit' });
+route('POST', '/api/products/batch-retire-check', ctx => {
+  const ids = Array.isArray(ctx.body?.ids) ? [...new Set(ctx.body.ids.map(x => str(x, 64)).filter(Boolean))] : [];
+  if (!ids.length) fail('请选择至少一个商品');
+  const items = ids.map(id => {
+    const p = get('products', id);
+    if (!p) return null;
+    const refs = productRefDetails(id);
+    const activeLogs = list('stockLogs').filter(l => l.productId === id && !l.voided).length;
+    const hasStock = Math.abs(Number(p.stock || 0)) > 1e-9 || Object.values(p.wh || {}).some(v => Math.abs(Number(v || 0)) > 1e-9);
+    const canDelete = refs.length === 0 && !hasStock && activeLogs === 0;
+    const reasons = [...(refs.length ? [`被 ${refs.length} 处引用（${refs.slice(0, 3).join('、')}）`] : []), ...(hasStock ? [`仍有库存 ${p.stock || 0}`] : []), ...(activeLogs ? [`有 ${activeLogs} 条有效流水`] : [])];
+    return { id: p.id, sku: p.sku || '', name: p.name || '', archived: !!p.archived, stock: p.stock || 0, refCount: refs.length, activeLogs, canDelete, reason: reasons.join('；') };
+  }).filter(Boolean);
+  return { items, deletableCount: items.filter(x => x.canDelete).length, blockedCount: items.filter(x => !x.canDelete).length };
+}, { perm: 'prod.edit' });
+route('POST', '/api/products/batch-retire', ctx => tx(() => {
+  const ids = Array.isArray(ctx.body?.ids) ? [...new Set(ctx.body.ids.map(x => str(x, 64)).filter(Boolean))] : [];
+  const action = ctx.body?.action === 'delete' ? 'delete' : 'archive';
+  if (!ids.length) fail('请选择至少一个商品');
+  let done = 0; const skipped = [];
+  for (const id of ids) {
+    const p = get('products', id);
+    if (!p) continue;
+    if (action === 'archive') {
+      if (!p.archived) { p.archived = true; put('products', p); done++; }
+      continue;
+    }
+    const refs = productRefDetails(id);
+    const activeLogs = list('stockLogs').filter(l => l.productId === id && !l.voided).length;
+    const hasStock = Math.abs(Number(p.stock || 0)) > 1e-9 || Object.values(p.wh || {}).some(v => Math.abs(Number(v || 0)) > 1e-9);
+    if (refs.length || hasStock || activeLogs) {
+      skipped.push({ id: p.id, sku: p.sku || '', name: p.name || '', reason: refs.length ? `被 ${refs.length} 处单据引用` : (hasStock ? `仍有库存 ${p.stock || 0}` : `有 ${activeLogs} 条有效流水`) });
+      continue;
+    }
+    list('stockLogs').filter(l => l.productId === id && l.voided).forEach(l => del('stockLogs', l.id));
+    list('priceMonitors').filter(m => m.productId === id).forEach(m => del('priceMonitors', m.id));
+    del('products', p.id);
+    done++;
+  }
+  audit(ctx, action === 'delete' ? '批量删除空旧商品' : '批量停用商品', `成功 ${done}，拦截跳过 ${skipped.length}`);
+  return { action, done, skipped };
+}), { perm: 'prod.edit' });
 route('GET', '/api/doc-no/preview', ctx => {
   const kind = str(ctx.query.get('kind') || 'sales', 32);
   if (!(kind in DOC_PREFIX_KEYS)) fail('不支持的单据类型', 400);
   const colMap = { sales: 'sales', purchase: 'purchases', quotation: 'quotations', salesReturn: 'salesReturns', purchaseReturn: 'purchaseReturns', stockIn: 'stockDocs', stockOut: 'stockDocs' };
   const col = colMap[kind];
   const prefix = docPrefixFor(col, DOC_PREFIX_KEYS[kind]);
-  const dStr = today().replace(/-/g, '');
-  const k = prefix + dStr;
-  const counters = getMeta('counters', {});
-  let n = counters[k] || 0, no;
-  do { n++; no = k + String(n).padStart(3, '0'); } while (S.noExists.get(col, no));
-  return { kind, prefix, date: today(), nextNo: no };
+  const no = nextNo({ col, prefix: DOC_PREFIX_KEYS[kind] }, { preview: true });
+  const rule = getMeta('settings', {}).docNoRules?.[kind] || { mode: 'sequential', digits: 3, startNo: 1, randDigits: 6, includeDate: true };
+  return { kind, prefix, date: today(), rule, nextNo: no };
+});
+route('GET', '/api/invoices/reminders', ctx => {
+  const scope = userStoreScope(ctx);
+  const P = ctx.perms;
+  const isFin = P.has('finance');
+  if (!isFin && !(P.has('sales') && seesSalePrice(P))) return { count: 0, items: [] };
+  const invSum = new Map();
+  list('invoices').filter(i => i.status !== '已作废' && ['已开具', '已收票'].includes(i.status)).forEach(i => {
+    for (const link of invoiceOrderLinks(i)) {
+      const k = link.orderKind + '|' + link.orderId;
+      invSum.set(k, round2((invSum.get(k) || 0) + invoiceAllocatedAmountForOrder(i, link.orderKind, link.orderId)));
+    }
+  });
+  const items = [];
+  for (const o of list('sales')) {
+    if (['已作废', '已驳回'].includes(o.status)) continue;
+    if (o.status === '待审核' && needOrderApprove('sales')) continue;
+    if (scope && !scope.has(o.storeId || o.wh || DEFAULT_WH)) continue;
+    const c = get('customers', o.customerId) || {};
+    if (!isFin && !allParties(ctx) && !isOwnOrder(o, ctx) && !canSeeCustomer(c, ctx)) continue;
+    const invReq = o.invoiceReq || c.invoiceReq || '需要开票';
+    if (invReq === '不开票' || invReq === '等通知开票') continue;
+    const tot = orderTotal(o), done = invSum.get('sales|' + o.id) || 0, left = round2(tot - done);
+    if (left <= 0.001) continue;
+    const paid = Number(o.paid || 0);
+    let reason = '';
+    if (invReq === '先票后款' && ['已审核', '待发货', '部分发货'].includes(o.status)) reason = '先票后款（发货前待开票）';
+    else if (invReq === '款后可开' && paid > 0.001) reason = '款后可开（已收款待开票）';
+    else if (invReq === '需要开票' && (['已发货', '已完成'].includes(o.status) || paid > 0.001)) reason = '已履约或已收款待开票';
+    if (!reason) continue;
+    items.push({ orderId: o.id, orderNo: o.no, date: o.date, customerId: c.id || '', partyName: c.invoiceTitle || c.name || '', pendingAmount: left, invoiceReq: invReq, reason, status: o.status });
+  }
+  return { count: items.length, items };
 });
 route('GET', '/api/invoices/pending', ctx => {
   const scope = userStoreScope(ctx);
@@ -18905,7 +19098,12 @@ route('GET', '/api/invoices/pending', ctx => {
       const left = round2(tot - done);
       if (left <= 0.001) continue;
       const netRem = Math.max(0, round2(left - drafted));
-      out.push({ dir: 'out', orderKind: 'sales', orderId: o.id, orderNo: o.no, date: o.date, currency: o.currency || FX.kind(fxSettings(), 'sales', o), partyId: c.id || '', partyName: c.invoiceTitle || c.name || '', taxId: c.taxId || '', orderAmount: tot, invoicedAmount: done, draftedPendingAmount: drafted, draftInvoiceIds: draftIds.get('sales|' + o.id) || [], netUnregisteredAmount: netRem, pendingAmount: left, status: o.status, invoiceReq: invReq });
+      const paid = Number(o.paid || 0);
+      let remindReason = '';
+      if (invReq === '先票后款' && ['已审核', '待发货', '部分发货'].includes(o.status)) remindReason = '先票后款（发货前待开票）';
+      else if (invReq === '款后可开' && paid > 0.001) remindReason = '款后可开（已收款待开票）';
+      else if (invReq === '需要开票' && (['已发货', '已完成'].includes(o.status) || paid > 0.001)) remindReason = '已履约或已收款待开票';
+      out.push({ dir: 'out', orderKind: 'sales', orderId: o.id, orderNo: o.no, date: o.date, currency: o.currency || FX.kind(fxSettings(), 'sales', o), partyId: c.id || '', partyName: c.invoiceTitle || c.name || '', taxId: c.taxId || '', orderAmount: tot, invoicedAmount: done, draftedPendingAmount: drafted, draftInvoiceIds: draftIds.get('sales|' + o.id) || [], netUnregisteredAmount: netRem, pendingAmount: left, status: o.status, invoiceReq: invReq, remind: !!remindReason, remindReason });
     }
   }
   if (canIn) {
@@ -25980,7 +26178,8 @@ function uxSaveQuote(ctx,id) {
     const priced=gap.priceOrder(ctx,'sales',items,old||null,null),discount=round2(Number(b.discount||0));
     if(!Number.isFinite(discount)||discount<0||discount>itemsTotal({items}))fail('报价优惠不正确');
     const shippingFee=ecMoney(b.shippingFee??old?.shippingFee??0,'运费')/100;
-    const q={...old,shippingFee,id:old?.id||uid(),no:old?.no||nextNo({col:'quotations',prefix:'QT'}),customerId:customer.id,date:b.date,validUntil:b.validUntil,items,...priced,discount,remark:str(b.remark,1000),status:'草稿',revision:(old?.revision||0)+1,version:(old?.version||0)+1,creatorId:old?.creatorId||ctx.user.id,creator:old?.creator||ctx.user.name,
+    const manualQtNo = !old && b.no ? resolveManualDocNo('quotations', b.no) : '';
+    const q={...old,shippingFee,id:old?.id||uid(),no:old?.no||manualQtNo||nextNo({col:'quotations',prefix:'QT'}),...(manualQtNo?{manualNo:true}:{}),customerId:customer.id,date:b.date,validUntil:b.validUntil,items,...priced,discount,remark:str(b.remark,1000),status:'草稿',revision:(old?.revision||0)+1,version:(old?.version||0)+1,creatorId:old?.creatorId||ctx.user.id,creator:old?.creator||ctx.user.name,
       revisions:[...(old?.revisions||[]),...(old?[{revision:old.revision,items:old.items,discount:old.discount,validUntil:old.validUntil,at:new Date().toISOString()}]:[])]};
     let shareAutoRevoked = '';
     if (old && old.shareToken && !old.shareRevoked) {
