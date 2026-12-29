@@ -515,40 +515,47 @@ public class MainActivity extends Activity {
             for (int i = 0; i < arr.length(); i++) {
                 org.json.JSONObject o = arr.optJSONObject(i);
                 if (o != null && !o.optString("url", "").isEmpty()) {
-                    out.add(new String[]{ o.optString("url", ""), o.optString("companyName", ""), o.optString("lastUsedAt", ""), o.optString("serverId", "") });
+                    out.add(new String[]{ o.optString("url", ""), o.optString("companyName", ""), o.optString("lastUsedAt", ""), o.optString("serverId", ""), o.optBoolean("autoSwitchAllowed", false) ? "1" : "0" });
                 }
             }
         } catch (Exception ignored) { }
         if (out.isEmpty() && server != null && !server.isEmpty()) {
-            out.add(new String[]{ server, "", "", "" });
+            out.add(new String[]{ server, "", "", "", "0" });
         }
         return out;
     }
 
     private void recordServerHistory(String url, String companyName) {
-        recordServerHistory(url, companyName, "");
+        recordServerHistory(url, companyName, "", false);
     }
 
     private void recordServerHistory(String url, String companyName, String serverId) {
+        recordServerHistory(url, companyName, serverId, false);
+    }
+
+    private void recordServerHistory(String url, String companyName, String serverId, boolean autoSwitchAllowed) {
         if (url == null || url.trim().isEmpty()) return;
         url = url.trim().replaceAll("/+$", "");
         List<String[]> cur = loadServerHistory();
         String co = companyName == null ? "" : companyName.trim();
         String sid = serverId == null ? "" : serverId.trim();
+        boolean allowAuto = autoSwitchAllowed && !sid.isEmpty();
         for (String[] r : cur) {
             if (r[0].equals(url)) {
                 if (co.isEmpty()) co = r[1];
                 if (sid.isEmpty() && r.length > 3) sid = r[3];
             }
         }
+        if (sid.isEmpty()) allowAuto = false;
         String now = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date());
         org.json.JSONArray next = new org.json.JSONArray();
         try {
-            next.put(new org.json.JSONObject().put("url", url).put("companyName", co).put("serverId", sid).put("lastUsedAt", now).put("isLan", isLanUrl(url)));
+            next.put(new org.json.JSONObject().put("url", url).put("companyName", co).put("serverId", sid).put("autoSwitchAllowed", allowAuto).put("lastUsedAt", now).put("isLan", isLanUrl(url)));
             for (String[] r : cur) {
                 if (r[0].equals(url) || next.length() >= MAX_SERVER_HISTORY) continue;
                 String rSid = r.length > 3 ? r[3] : "";
-                next.put(new org.json.JSONObject().put("url", r[0]).put("companyName", r[1]).put("serverId", rSid).put("lastUsedAt", r[2]).put("isLan", isLanUrl(r[0])));
+                boolean rAuto = r.length > 4 && "1".equals(r[4]) && !rSid.isEmpty();
+                next.put(new org.json.JSONObject().put("url", r[0]).put("companyName", r[1]).put("serverId", rSid).put("autoSwitchAllowed", rAuto).put("lastUsedAt", r[2]).put("isLan", isLanUrl(r[0])));
             }
         } catch (Exception ignored) { }
         prefs.edit().putString("server_history", next.toString()).apply();
@@ -560,7 +567,8 @@ public class MainActivity extends Activity {
         for (String[] r : cur) {
             if (r[0].equals(url)) continue;
             String rSid = r.length > 3 ? r[3] : "";
-            try { next.put(new org.json.JSONObject().put("url", r[0]).put("companyName", r[1]).put("serverId", rSid).put("lastUsedAt", r[2]).put("isLan", isLanUrl(r[0]))); } catch (Exception ignored) { }
+            boolean rAuto = r.length > 4 && "1".equals(r[4]) && !rSid.isEmpty();
+            try { next.put(new org.json.JSONObject().put("url", r[0]).put("companyName", r[1]).put("serverId", rSid).put("autoSwitchAllowed", rAuto).put("lastUsedAt", r[2]).put("isLan", isLanUrl(r[0]))); } catch (Exception ignored) { }
         }
         prefs.edit().putString("server_history", next.toString()).apply();
     }
@@ -578,13 +586,17 @@ public class MainActivity extends Activity {
             while ((n = is.read(b)) > 0 && bo.size() < 8192) bo.write(b, 0, n);
             String body = bo.toString("UTF-8");
             if (!body.contains("\"XERP\"")) return null;
-            String co = "", sid = "";
+            String co = "", sid = "", warn = "";
+            boolean autoAllowed = false;
             try {
                 org.json.JSONObject jo = new org.json.JSONObject(body);
                 co = jo.optString("company", jo.optString("companyName", ""));
                 sid = jo.optString("deploymentId", jo.optString("serverId", jo.optString("instanceId", "")));
+                boolean certain = jo.optBoolean("deploymentIdentityCertain", false);
+                autoAllowed = certain && jo.optBoolean("autoSwitchAllowed", false) && !sid.isEmpty();
+                warn = jo.optString("deploymentIdentityWarning", "");
             } catch (Exception ignored) { }
-            return new String[]{ url, co, sid };
+            return new String[]{ url, co, sid, autoAllowed ? "1" : "0", warn };
         } catch (Exception e) { return null; }
         finally { if (c != null) c.disconnect(); }
     }
@@ -595,18 +607,21 @@ public class MainActivity extends Activity {
         final String curUrl = server;
         final List<String[]> hist = loadServerHistory();
         String curCo = "", curSid = "";
+        boolean curAutoAllowed = false;
         for (String[] r : hist) {
             if (r[0].equals(curUrl)) {
                 curCo = r[1];
                 if (r.length > 3) curSid = r[3];
+                if (r.length > 4) curAutoAllowed = "1".equals(r[4]);
             }
         }
         final String targetCo = curCo;
         final String targetSid = curSid;
-        // I6 #243: 仅在双方均存在非空部署实例 ID 且完全一致时才允许无确认自动切换；旧无 ID、身份不确定或不同实例一律禁止自动切换
-        if (targetSid.isEmpty() || hist.size() < 2) { if (onNone != null) onNone.run(); return; }
+        // I6 #243: 仅在双方均存在非空部署实例 ID、deploymentIdentityCertain/autoSwitchAllowed 均为 true 且完全一致时才允许无确认自动切换
+        if (targetSid.isEmpty() || !curAutoAllowed || hist.size() < 2) { if (onNone != null) onNone.run(); return; }
         new Thread(() -> {
             List<String[]> ok = Collections.synchronizedList(new ArrayList<>());
+            java.util.concurrent.atomic.AtomicBoolean sawUncertain = new java.util.concurrent.atomic.AtomicBoolean(false);
             ExecutorService pool = Executors.newFixedThreadPool(Math.min(4, hist.size()));
             for (String[] r : hist) {
                 if (r[0].equals(curUrl)) continue;
@@ -615,7 +630,12 @@ public class MainActivity extends Activity {
                     String[] info = pingInfo(cand, 2500);
                     if (info == null) return;
                     String cSid = info.length > 2 ? info[2] : "";
-                    boolean matched = !cSid.isEmpty() && targetSid.equals(cSid);
+                    boolean cAuto = info.length > 3 && "1".equals(info[3]);
+                    if (!cSid.isEmpty() && targetSid.equals(cSid) && !cAuto) {
+                        sawUncertain.set(true);
+                        return;
+                    }
+                    boolean matched = cAuto && !cSid.isEmpty() && targetSid.equals(cSid);
                     if (matched) ok.add(info);
                 });
             }
@@ -627,13 +647,16 @@ public class MainActivity extends Activity {
             final String best = pickedInfo != null ? pickedInfo[0] : null;
             final String bestCo = pickedInfo != null ? pickedInfo[1] : targetCo;
             final String bestSid = pickedInfo != null && pickedInfo.length > 2 ? pickedInfo[2] : targetSid;
+            final boolean bestAuto = pickedInfo != null && pickedInfo.length > 3 && "1".equals(pickedInfo[3]);
+            final boolean hasUncertain = sawUncertain.get();
             ui.post(() -> {
                 if (best != null) {
-                    recordServerHistory(best, bestCo, bestSid);
+                    recordServerHistory(best, bestCo, bestSid, bestAuto);
                     toast("已自动切换至同公司可用地址：" + best);
                     useServer(best);
-                } else if (onNone != null) {
-                    onNone.run();
+                } else {
+                    if (hasUncertain) toast("检测到历史服务器身份待确认，请手动选择确认连接");
+                    if (onNone != null) onNone.run();
                 }
             });
         }).start();
@@ -642,11 +665,11 @@ public class MainActivity extends Activity {
     private void useServer(String url) {
         server = url;
         prefs.edit().putString("server", url).apply();
-        recordServerHistory(url, "", "");
+        recordServerHistory(url, "", "", false);
         new Thread(() -> {
             String[] info = pingInfo(url, 3000);
             if (info != null && ((info[1] != null && !info[1].isEmpty()) || (info.length > 2 && info[2] != null && !info[2].isEmpty()))) {
-                recordServerHistory(url, info[1], info.length > 2 ? info[2] : "");
+                recordServerHistory(url, info[1], info.length > 2 ? info[2] : "", info.length > 3 && "1".equals(info[3]));
             }
         }).start();
         web.clearHistory();

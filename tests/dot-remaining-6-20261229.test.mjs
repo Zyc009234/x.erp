@@ -252,19 +252,19 @@ test('#243 mobile server identity uses stable unique serverId across same-name i
   const hist = upsertServerHistory([], 'https://wan.example.com', '同名公司', '2026-12-29T00:00:00Z', 8, 'sid-1');
   assert.equal(hist[0].serverId, 'sid-1');
   assert.equal(pickAutoSwitchCandidate('https://wan.example.com', '同名公司', [
-    { url: 'http://192.168.1.99:8686', ok: true, companyName: '同名公司', isLan: true, serverId: 'sid-other' },
-  ], 'sid-1'), null);
+    { url: 'http://192.168.1.99:8686', ok: true, companyName: '同名公司', isLan: true, serverId: 'sid-other', deploymentIdentityCertain: true, autoSwitchAllowed: true },
+  ], 'sid-1', true), null);
   const picked = pickAutoSwitchCandidate('https://wan.example.com', '同名公司', [
-    { url: 'https://wan2.example.com', ok: true, companyName: '同名公司', isLan: false, serverId: 'sid-1' },
-    { url: 'http://192.168.1.20:8686', ok: true, companyName: '同名公司', isLan: true, serverId: 'sid-1' },
-    { url: 'http://192.168.1.99:8686', ok: true, companyName: '同名公司', isLan: true, serverId: 'sid-other' },
-  ], 'sid-1');
+    { url: 'https://wan2.example.com', ok: true, companyName: '同名公司', isLan: false, serverId: 'sid-1', deploymentIdentityCertain: true, autoSwitchAllowed: true },
+    { url: 'http://192.168.1.20:8686', ok: true, companyName: '同名公司', isLan: true, serverId: 'sid-1', deploymentIdentityCertain: true, autoSwitchAllowed: true },
+    { url: 'http://192.168.1.99:8686', ok: true, companyName: '同名公司', isLan: true, serverId: 'sid-other', deploymentIdentityCertain: true, autoSwitchAllowed: true },
+  ], 'sid-1', true);
   assert.equal(picked?.url, 'http://192.168.1.20:8686');
 
   // Legacy empty serverId entry must not switch into modern server with non-empty serverId
   assert.equal(pickAutoSwitchCandidate('https://wan.example.com', '同名公司', [
-    { url: 'http://192.168.1.20:8686', ok: true, companyName: '同名公司', isLan: true, serverId: 'sid-1' },
-  ], ''), null);
+    { url: 'http://192.168.1.20:8686', ok: true, companyName: '同名公司', isLan: true, serverId: 'sid-1', deploymentIdentityCertain: true, autoSwitchAllowed: true },
+  ], '', true), null);
 
   // Android / Android-mobile / Harmony static audit
   for (const rel of [
