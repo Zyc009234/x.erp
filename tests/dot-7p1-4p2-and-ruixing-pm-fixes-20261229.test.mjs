@@ -100,6 +100,7 @@ test('Dot P1-1..P1-7, P2-1..P2-4, and Ruixing PM #1-#3 comprehensive verificatio
     }, tokB);
     assert.equal(impBad.status, 403);
     assert.ok(!impBad.data.error.includes('维护中心01'), '403 must not leak unauthorized warehouse name');
+    assert.match(impBad.data.error, /配煤二中心/);
     assert.match(impBad.data.error, /多仓库数据权限/);
 
     // No-warehouse user gets clear error when stock > 0 and no wh

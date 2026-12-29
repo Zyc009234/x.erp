@@ -5141,7 +5141,7 @@ function createImportedProduct(ctx, candidate) {
   audit(ctx, '导入自动新建商品', `${np.sku} ${np.name}${supPrice > 0 ? ' 供应商单价' + supPrice : ''}`);
   return np;
 }
-function parseStockDocImportRows(rows, { products = list('products'), warehouses = list('warehouses'), customers = list('customers'), suppliers = list('suppliers'), ctx = null, defaultDir = '', defaultDate = '' } = {}) {
+function parseStockDocImportRows(rows, { products = list('products'), warehouses = list('warehouses'), customers = list('customers'), suppliers = list('suppliers'), ctx = null, defaultDir = '', defaultDate = '', defaultWh = '' } = {}) {
   const dirOf = v => {
     const x = String(v || '').trim().toLowerCase();
     if (['in', '入库', '入库单', '收货', '采购入库'].includes(x)) return 'in';
@@ -5152,6 +5152,8 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
   };
   const fallbackDir = dirOf(defaultDir) ? defaultDir : '';
   const fallbackDate = isDate(String(defaultDate || '').trim()) ? String(defaultDate).trim() : '';
+  const modalWhText = String(defaultWh || '').trim();
+  const modalWhRes = modalWhText ? resolveStrictImportWh(modalWhText, warehouses, ctx) : { wh: null, explicit: false };
   const batchSeen = { byKey: new Map(), byNameSpec: new Map() };
   const parsed = [];
   const amountWarnings = [];
@@ -5189,11 +5191,46 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
     const rawType = String(raw.type || '').trim();
     const type = dir ? (dir === 'in' || dir === 'out' ? (DOC_TYPES[dir].includes(rawType) ? rawType : (dir === 'in' ? '其他入库' : '其他出库')) : (dir === 'sales' ? '销售单' : '采购单')) : '';
     const whText = String(raw.wh || '').trim();
-    const whRes = whText ? resolveStrictImportWh(whText, warehouses, ctx) : { wh: null, explicit: false };
+    const whRes = whText ? resolveStrictImportWh(whText, warehouses, ctx) : modalWhRes;
     let errStatus = 400;
     if (whRes.error) { errs.push(whRes.error); if (whRes.status) errStatus = whRes.status; }
-    const whObj = whRes.wh;
-    const wh = whObj ? whObj.id : ((ctx ? defaultWhFor(ctx) : '') || DEFAULT_WH);
+    let whObj = whRes.wh || null;
+    let wh = whObj ? whObj.id : '';
+    if (!whRes.error && !wh) {
+      const defId = ctx ? defaultWhFor(ctx) : DEFAULT_WH;
+      const restricted = ctx && (userStoreScope(ctx) !== null || userWhScope(ctx) !== null || userWhWriteScope(ctx) !== null);
+      wh = defId || (restricted ? '' : DEFAULT_WH);
+      if (wh) whObj = warehouses.find(w => w && w.id === wh) || null;
+    }
+    if (ctx && !whRes.error) {
+      const docLabel = dir ? (dir === 'in' || dir === 'out' ? DOC[dir].title : dir === 'sales' ? '销售单' : '采购单') : '单据';
+      if (!wh) {
+        errs.push(formatWhScopeHint(ctx, '', docLabel));
+        errStatus = 403;
+      } else if (whObj && (whObj.archived || whObj.systemTransit)) {
+        errs.push(`目标仓库「${whObj.name}」已停用或为系统在途仓，不能作为导入目标仓库`);
+        errStatus = 400;
+      } else {
+        try {
+          if (dir === 'in' || dir === 'out') assertWhAllowed(ctx, wh, docLabel);
+          else if (dir === 'sales' || dir === 'purchase') assertStoreAllowed(ctx, wh, docLabel);
+          else assertWhAllowed(ctx, wh, docLabel);
+        } catch (e) {
+          errs.push(e.message);
+          errStatus = 403;
+        }
+      }
+    }
+    if (ctx && dir) {
+      if (dir === 'in' && !ctx.perms.has('inv.in')) { errs.push('当前账号无「入库（inv.in）」权限，请联系管理员在「系统设置 → 角色权限」开启'); errStatus = 403; }
+      else if (dir === 'out' && !ctx.perms.has('inv.out')) { errs.push('当前账号无「出库（inv.out）」权限，请联系管理员在「系统设置 → 角色权限」开启'); errStatus = 403; }
+      else if (dir === 'sales' && !ctx.perms.has('sales')) { errs.push('当前账号无「销售管理（sales）」权限，请联系管理员在「系统设置 → 角色权限」开启'); errStatus = 403; }
+      else if (dir === 'purchase' && !ctx.perms.has('purchase')) { errs.push('当前账号无「采购管理（purchase）」权限，请联系管理员在「系统设置 → 角色权限」开启'); errStatus = 403; }
+    }
+    if (ctx && (dir === 'in' || dir === 'out') && isDate(date) && date <= today() && date !== today() && !ctx.perms.has('inv.backdate')) {
+      errs.push(`单据日期「${date}」非当天，当前账号无「补录」权限（仅可导入当天单据）；请联系管理员在「系统设置 → 角色权限」勾选「单据日期可选非当天（补录）」，或将日期改为当天`);
+      errStatus = 403;
+    }
     const useDeptText = str(raw.useDept ?? raw.dept ?? raw.workshop, 60);
     const planNoText = str(raw.planNo ?? raw.requestNo, 64);
     prev = { doc: key, date, dir: raw.dir, party: str(raw.party, 100), type: rawType, wh: whText, useDept: useDeptText, planNo: planNoText };
@@ -5243,8 +5280,11 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
     const party = dir === 'sales' ? customers.find(x => x.name === partyText || x.id === partyText) : dir === 'purchase' ? (suppliers.find(x => x.name === partyText || x.id === partyText) || customers.find(x => x.name === partyText || x.id === partyText)) : null;
     if ((dir === 'sales' || dir === 'purchase') && !party) errs.push(`${dir === 'sales' ? '客户' : '供应商'}「${partyText || '空'}」不存在`);
 
+    const resolvedWhDisplay = whRes.error
+      ? (whText || modalWhText || '无权限仓库')
+      : (whObj ? whObj.name : (whText || (wh ? (warehouses.find(w => w.id === wh)?.name || '默认仓库') : '无可用仓库')));
     parsed.push({
-      line, raw, key, dir, type, date, wh, whText: whObj ? whObj.name : (whText || '默认仓库'),
+      line, raw, key, dir, type, date, wh, whText: resolvedWhDisplay,
       useDeptText, planNoText, partyText, party,
       qty, price, rawAmount, amountWarning, rawFreight, rawUnitFreight,
       productStatus: errs.length ? 'error' : cls.status,
@@ -5261,7 +5301,7 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
 function previewStockDocImport(ctx) {
   const rows = Array.isArray(ctx.body?.rows) ? ctx.body.rows : fail('没有可预览的单据数据');
   if (rows.length > 5000) fail('一次最多导入 5000 行');
-  const { parsed, missingProducts, amountWarnings } = parseStockDocImportRows(rows, { ctx, defaultDir: str(ctx.body?.defaultDir, 20), defaultDate: str(ctx.body?.defaultDate, 10) });
+  const { parsed, missingProducts, amountWarnings } = parseStockDocImportRows(rows, { ctx, defaultDir: str(ctx.body?.defaultDir, 20), defaultDate: str(ctx.body?.defaultDate, 10), defaultWh: str(ctx.body?.defaultWh ?? ctx.body?.wh, 80) });
   const canAutoCreate = ctx.perms.has('prod.edit') || ctx.user.role === 'admin';
   const outRows = parsed.map(r => ({
     rowNo: r.line, doc: r.key, date: r.date, dir: r.raw.dir || r.dir || '', dirCode: r.dir || '',
@@ -5296,7 +5336,7 @@ function importStockDocs(ctx) {
   const autoCreateMissing = !!ctx.body.autoCreateMissing;
   return tx(() => {
     const products = list('products'), warehouses = list('warehouses'), customers = list('customers'), suppliers = list('suppliers');
-    const { parsed } = parseStockDocImportRows(rows, { products, warehouses, customers, suppliers, ctx, defaultDir: str(ctx.body?.defaultDir, 20), defaultDate: str(ctx.body?.defaultDate, 10) });
+    const { parsed } = parseStockDocImportRows(rows, { products, warehouses, customers, suppliers, ctx, defaultDir: str(ctx.body?.defaultDir, 20), defaultDate: str(ctx.body?.defaultDate, 10), defaultWh: str(ctx.body?.defaultWh ?? ctx.body?.wh, 80) });
     const firstErr = parsed.find(r => r.errs.length);
     if (firstErr) fail(`第 ${firstErr.line} 行：${firstErr.errs[0]}`, firstErr.errStatus || 400);
     const missingRows = parsed.filter(r => r.productStatus === 'missing');
@@ -5350,13 +5390,15 @@ function importStockDocs(ctx) {
       if (g.dir === 'out' && !ctx.perms.has('inv.out')) fail('没有权限批量导入出库单');
       if (g.dir === 'sales' && !ctx.perms.has('sales')) fail('没有权限批量导入销售单');
       if (g.dir === 'purchase' && !ctx.perms.has('purchase')) fail('没有权限批量导入采购单');
-      assertStoreAllowed(ctx, g.wh, g.dir === 'sales' ? '销售单' : g.dir === 'purchase' ? '采购单' : DOC[g.dir].title);
+      if (g.dir === 'in' || g.dir === 'out') assertWhAllowed(ctx, g.wh, DOC[g.dir].title);
+      else assertStoreAllowed(ctx, g.wh, g.dir === 'sales' ? '销售单' : '采购单');
       const fingerprint = crypto.createHash('sha256').update(JSON.stringify(g)).digest('hex');
       const sourceKey = JSON.stringify([g.dir, g.partyId, /^第\d+行$/.test(g.key) ? fingerprint : g.key]);
       const col = g.dir === 'sales' ? 'sales' : g.dir === 'purchase' ? 'purchases' : 'stockDocs';
       const existing = list(col).find(o => o.importSource?.key === sourceKey);
       if (existing) {
-        assertStoreAllowed(ctx, existing.storeId || existing.wh, g.dir === 'sales' ? '销售单' : g.dir === 'purchase' ? '采购单' : DOC[g.dir].title);
+        if (g.dir === 'in' || g.dir === 'out') assertWhAllowed(ctx, existing.wh || existing.storeId, DOC[g.dir].title);
+        else assertStoreAllowed(ctx, existing.storeId || existing.wh, g.dir === 'sales' ? '销售单' : '采购单');
         if (g.dir === 'sales' && !allParties(ctx) && !isOwnOrder(existing, ctx) && !canSeeCustomer(get('customers', existing.customerId), ctx)) fail('只能操作自己负责的单据', 403);
         if (existing.importSource.fingerprint !== fingerprint) fail(`来源单号「${g.key}」已导入且内容不同，请核对原单`, 409);
         if ((g.dir === 'in' || g.dir === 'out') && existing.status === '已作废') fail(`来源单号「${g.key}」对应单据已作废，请核对原单`, 409);
@@ -5826,16 +5868,18 @@ function resolveUserWhPolicy(ctx) {
   }
   // mode === 'selected': strict explicit allowlist — shared warehouses are NOT auto-added!
   const allWhIds = new Set(list('warehouses').filter(w => w && !w.systemTransit).map(w => w.id));
-  const allowedSet = new Set((Array.isArray(eff.whIds) ? eff.whIds : []).filter(id => allWhIds.has(id)));
+  const rawWhIds = (Array.isArray(eff.whIds) ? eff.whIds : []).filter(id => allWhIds.has(id));
+  const allowedSet = new Set(rawWhIds);
   const legacy = rawStoreScope(ctx);
   if (legacy) {
     for (const id of [...allowedSet]) if (!legacy.has(id)) allowedSet.delete(id);
   }
+  const conflictEmpty = !!(rawWhIds.length > 0 && legacy && allowedSet.size === 0);
   const activeAllowedSet = new Set([...allowedSet].filter(validActiveWh));
   const defaultWh = (eff.defaultWh && activeAllowedSet.has(eff.defaultWh))
     ? eff.defaultWh
     : ([...activeAllowedSet][0] || '');
-  return { explicit: true, mode: 'selected', allowedSet, activeAllowedSet, defaultWh };
+  return { explicit: true, mode: 'selected', allowedSet, activeAllowedSet, defaultWh, conflictEmpty };
 }
 function userWhScopeSummary(ctx) {
   const pol = resolveUserWhPolicy(ctx);
@@ -5868,6 +5912,11 @@ function defaultStoreFor(ctx) {
   return scope ? ([...scope][0] || '') : '';
 }
 function defaultWhFor(ctx) {
+  const accessEntry = userWhAccessEntry(ctx);
+  if (accessEntry) {
+    const validW = accessEntry.writeWhIds.filter(id => { const w = get('warehouses', id); return !!(w && !w.archived && !w.systemTransit); });
+    return validW[0] || '';
+  }
   const pol = resolveUserWhPolicy(ctx);
   if (pol.explicit && pol.mode === 'none') return '';
   if (pol.defaultWh) return pol.defaultWh;
@@ -5876,6 +5925,10 @@ function defaultWhFor(ctx) {
   return s ? ([...s][0] || '') : DEFAULT_WH;
 }
 function formatWhScopeHint(ctx, attemptedWhId, label = '单据') {
+  const pol = resolveUserWhPolicy(ctx);
+  if (pol.conflictEmpty) {
+    return `当前账号同时配置了「门店权限配置」与「多仓库数据权限」且范围无交集，导致所有仓库均无权操作${label}；请管理员在「系统设置 → 仓库管理」同时核对「门店权限配置」与「仓库数据权限」并保持一致`;
+  }
   const scope = userWhScope(ctx) || userStoreScope(ctx);
   const allowedNames = scope ? [...scope].map(id => get('warehouses', id)?.name || id).filter(Boolean) : [];
   if (scope && scope.size === 0) {
@@ -6001,9 +6054,13 @@ function resolveStrictImportWh(rawVal, warehouses, ctx = null) {
   if (hits.length === 0) return { error: `目标仓库「${q}」不存在，请核对仓库名称/编码或在「系统设置 → 仓库管理」先创建`, status: 400 };
   const hit = hits[0];
   if (ctx) {
+    const accessEntry = userWhAccessEntry(ctx);
+    const writeScope = accessEntry ? userWhWriteScope(ctx) : null;
     const whScope = userWhScope(ctx);
     const storeScope = userStoreScope(ctx);
-    const allowed = !whScope || whScope.has(hit.id) || (storeScope && storeScope.has(hit.id));
+    const allowed = writeScope
+      ? writeScope.has(hit.id)
+      : (!whScope || whScope.has(hit.id) || (storeScope && storeScope.has(hit.id)));
     if (!allowed) return { error: formatWhScopeHint(ctx, hit.id, '导入目标仓库'), status: 403 };
   }
   if (hit.archived || hit.systemTransit) return { error: `目标仓库「${hit.name}」已停用或为系统在途仓，不能作为导入目标仓库`, status: 400 };
@@ -25492,8 +25549,10 @@ route('PUT', '/api/settings/store-scopes', ctx => tx(() => {
 }), { admin: true });
 
 route('GET', '/api/settings/wh-scopes', () => {
-  const sc = getMeta('settings', {}).whScopes || {};
-  return { roles: sc.roles || {}, users: sc.users || {} };
+  const s = getMeta('settings', {});
+  const sc = s.whScopes || {};
+  const ls = s.storeScopes || {};
+  return { roles: sc.roles || {}, users: sc.users || {}, legacyStoreScopes: { roles: ls.roles || {}, users: ls.users || {} } };
 }, { admin: true });
 route('PUT', '/api/settings/wh-scopes', ctx => tx(() => {
   const b = ctx.body || {};
