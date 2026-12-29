@@ -16,6 +16,13 @@ try {
   ({ parseMinPwdLen } = require('../src/security-config.js'));
 }
 
+let ledgerPaths;
+try {
+  ledgerPaths = require('./ledger-paths.js');
+} catch {
+  ledgerPaths = require('../src/ledger-paths.js');
+}
+
 const RECOVERY_MIN_PWD_FLOOR = 12;
 const FORBIDDEN_ARGV_FLAGS = ['--password', '-p', '--new-password'];
 const RECOVERY_STATE_FILENAME = '.admin-recovery-state.json';
@@ -34,46 +41,16 @@ function getRealRoot(dir) {
 }
 
 function isPathWithinRoot(candidatePath, realRoot) {
-  if (!candidatePath || !realRoot) return false;
-  const rootNorm = process.platform === 'win32' ? realRoot.toLowerCase() : realRoot;
-  const rel = path.relative(rootNorm, process.platform === 'win32' ? candidatePath.toLowerCase() : candidatePath);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return ledgerPaths.isInsideDir(candidatePath, realRoot);
 }
 
 function resolveDeepestExistingRealPath(targetPath) {
-  const abs = path.resolve(targetPath);
-  const missingParts = [];
-  let cur = abs;
-  while (!fs.existsSync(cur)) {
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    missingParts.unshift(path.basename(cur));
-    cur = parent;
-  }
-  const realBase = fs.existsSync(cur) ? fs.realpathSync(cur) : cur;
-  return path.join(realBase, ...missingParts);
+  return ledgerPaths.realpathWithMissingLeaf(targetPath);
 }
 
-// W3: 严格校验账套路径在授权 dataDir 根目录内（同时校验词法路径与真实 realpath，拦截 ..、外部旧绝对路径、符号链接/目录联接逃逸）
+// W2 + W3: 与 src/portal.js 共享同一套规范化账套路径校验规则
 function validatePathWithinRoot(candidatePath, realRoot, lexicalRoot = '') {
-  if (!candidatePath || typeof candidatePath !== 'string') {
-    return { ok: false, resolved: '', realResolved: '', reason: '路径为空' };
-  }
-  const resolved = path.resolve(candidatePath);
-  const inLexical = isPathWithinRoot(resolved, realRoot) || (lexicalRoot && isPathWithinRoot(resolved, lexicalRoot));
-  if (!inLexical) {
-    return { ok: false, resolved, realResolved: resolved, reason: '路径超出授权数据目录根目录' };
-  }
-  let realResolved = resolved;
-  try {
-    realResolved = resolveDeepestExistingRealPath(resolved);
-  } catch (e) {
-    return { ok: false, resolved, realResolved: '', reason: `无法解析真实路径: ${e.message}` };
-  }
-  if (!isPathWithinRoot(realResolved, realRoot)) {
-    return { ok: false, resolved, realResolved, reason: '真实路径（符号链接/联接目标）超出授权数据目录根目录' };
-  }
-  return { ok: true, resolved, realResolved, reason: '' };
+  return ledgerPaths.validatePathWithinRoot(candidatePath, realRoot, lexicalRoot);
 }
 
 function fsyncFile(filePath) {
@@ -206,7 +183,7 @@ function secureDeleteAndVerify(filePath, opts = {}) {
   return true;
 }
 
-// P2-W7: 校验最终生效的访问控制策略（Windows 验证 Get-Acl 保护继承关闭且仅允许 Administrators/SYSTEM FullControl；POSIX 验证非符号链接、属主及 0700/0600）
+// P2-W7: 校验最终生效的访问控制策略（Windows 验证 Get-Acl 保护继承关闭、所有者、拒绝 Deny/继承 ACE、目录 OI+CI 继承并递归校验全部后代；POSIX 递归校验非符号链接、属主及 0700/0600）
 function verifyPathAdminOnlyAcl(targetPath, { isDir = false, aclVerifyHook = null } = {}) {
   if (typeof aclVerifyHook === 'function') {
     const res = aclVerifyHook(targetPath, { isDir });
@@ -218,16 +195,34 @@ function verifyPathAdminOnlyAcl(targetPath, { isDir = false, aclVerifyHook = nul
   if (process.platform === 'win32') {
     const escaped = String(targetPath).replace(/'/g, "''");
     const psCmd = [
-      `$acl = Get-Acl -LiteralPath '${escaped}';`,
-      `if (-not $acl.AreAccessRulesProtected) { exit 2 };`,
       `$allowed = @('S-1-5-32-544','S-1-5-18');`,
-      `$seen = @{};`,
-      `foreach ($r in $acl.Access) {`,
-      `  try { $sid = $r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { exit 3 };`,
-      `  if ($allowed -notcontains $sid) { exit 4 };`,
-      `  if ($r.AccessControlType -eq 'Allow' -and (($r.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl)) { $seen[$sid] = $true }`,
+      `function Check-One($p, $expectDir, $isRoot) {`,
+      `  $item = Get-Item -LiteralPath $p -Force -ErrorAction Stop;`,
+      `  if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { exit 9 };`,
+      `  $acl = Get-Acl -LiteralPath $p -ErrorAction Stop;`,
+      `  if ($isRoot -and (-not $acl.AreAccessRulesProtected)) { exit 2 };`,
+      `  $ownerSid = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value;`,
+      `  if ($allowed -notcontains $ownerSid) { exit 6 };`,
+      `  $seen = @{};`,
+      `  foreach ($r in $acl.Access) {`,
+      `    if ($isRoot -and $r.IsInherited) { exit 7 };`,
+      `    if ($r.AccessControlType -eq 'Deny') { exit 8 };`,
+      `    try { $sid = $r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { exit 3 };`,
+      `    if ($allowed -notcontains $sid) { exit 4 };`,
+      `    $isFull = ($r.AccessControlType -eq 'Allow' -and (($r.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl));`,
+      `    if ($expectDir) {`,
+      `      $inhOk = (($r.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ContainerInherit) -ne 0) -and (($r.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ObjectInherit) -ne 0) -and ($r.PropagationFlags -eq [Security.AccessControl.PropagationFlags]::None);`,
+      `      if ($isFull -and $inhOk) { $seen[$sid] = $true }`,
+      `    } else {`,
+      `      if ($isFull) { $seen[$sid] = $true }`,
+      `    }`,
+      `  };`,
+      `  if (-not ($seen.ContainsKey('S-1-5-32-544') -and $seen.ContainsKey('S-1-5-18'))) { exit 5 };`,
       `};`,
-      `if (-not ($seen.ContainsKey('S-1-5-32-544') -and $seen.ContainsKey('S-1-5-18'))) { exit 5 };`,
+      `Check-One '${escaped}' ${isDir ? '$true' : '$false'} $true;`,
+      ...(isDir ? [
+        `Get-ChildItem -LiteralPath '${escaped}' -Recurse -Force -ErrorAction Stop | ForEach-Object { Check-One $_.FullName $_.PSIsContainer $false };`,
+      ] : []),
       `exit 0`,
     ].join(' ');
     try {
@@ -235,20 +230,28 @@ function verifyPathAdminOnlyAcl(targetPath, { isDir = false, aclVerifyHook = nul
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (e) {
-      throw new RecoveryError('ACL_VERIFY_FAILED', `NTFS 有效 ACL 策略校验失败（${path.basename(targetPath)}）: ${e.message}`);
+      throw new RecoveryError('ACL_VERIFY_FAILED', `NTFS 有效 ACL/所有者/后代继承校验失败（${path.basename(targetPath)}）: ${e.message}`);
     }
     return true;
   }
-  try {
-    const lst = fs.lstatSync(targetPath);
-    if (lst.isSymbolicLink()) throw new Error('目标路径不能为符号链接');
+  const checkPosixOne = (fp) => {
+    const lst = fs.lstatSync(fp);
+    if (lst.isSymbolicLink()) throw new Error(`目标路径不能为符号链接 (${path.basename(fp)})`);
     if (typeof process.getuid === 'function' && lst.uid !== process.getuid()) {
-      throw new Error(`属主不匹配 (${lst.uid} !== ${process.getuid()})`);
+      throw new Error(`属主不匹配 (${path.basename(fp)}: ${lst.uid} !== ${process.getuid()})`);
     }
     const actual = lst.mode & 0o777;
     if ((actual & 0o077) !== 0) {
-      throw new Error(`权限位仍对组/其他用户开放 (${actual.toString(8)})`);
+      throw new Error(`权限位仍对组/其他用户开放 (${path.basename(fp)}: ${actual.toString(8)})`);
     }
+    if (lst.isDirectory()) {
+      for (const ent of fs.readdirSync(fp, { withFileTypes: true })) {
+        checkPosixOne(path.join(fp, ent.name));
+      }
+    }
+  };
+  try {
+    checkPosixOne(targetPath);
   } catch (e) {
     throw new RecoveryError('ACL_VERIFY_FAILED', `有效访问控制策略校验失败（${path.basename(targetPath)}）: ${e.message}`);
   }
@@ -269,6 +272,10 @@ function restrictPathToAdminOnly(targetPath, { isDir = false, aclHook = null, ac
       ? ['*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F']
       : ['*S-1-5-32-544:F', '*S-1-5-18:F'];
     try {
+      const ownerArgs = isDir
+        ? [targetPath, '/setowner', '*S-1-5-32-544', '/T', '/L']
+        : [targetPath, '/setowner', '*S-1-5-32-544', '/L'];
+      execFileSync('icacls.exe', ownerArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
       execFileSync('icacls.exe', [targetPath, '/inheritance:r', '/grant:r', ...grant], {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -307,6 +314,9 @@ class RecoveryError extends Error {
     this.name = 'RecoveryError';
     this.code = code;
     this.rolledBack = !!extra.rolledBack;
+    this.dbRolledBack = extra.dbRolledBack !== undefined ? !!extra.dbRolledBack : this.rolledBack;
+    this.cleanupOk = extra.cleanupOk;
+    this.startupBlocked = extra.startupBlocked;
     this.backupDir = extra.backupDir || '';
     this.exitCode = extra.exitCode || 1;
   }
@@ -536,37 +546,41 @@ function inspectDataDir(dataDir, opts = {}) {
         })),
         sessionsByUserId: regSessionsByUser,
       };
+      // P1-W2: 与 src/portal.js 共享 validatePortalLedgers，严格拒绝空 dir、路径越界、重复登记和启用账套缺库
+      const sharedCheck = ledgerPaths.validatePortalLedgers(companies, disc.realDataDir, {
+        requireExistingForEnabled: true,
+        extraLexicalRoot: disc.dataDir,
+      });
+      const violationByCode = new Map();
+      for (const v of sharedCheck.violations) {
+        if (!violationByCode.has(v.code)) violationByCode.set(v.code, v);
+      }
       for (const c of companies) {
         const code = String(c.code || '');
         const rawDir = String(c.dir || '');
         const enabled = Number(c.enabled) !== 0;
-        const expectedFallback = code === 'default'
-          ? disc.rootDbPath
-          : path.join(disc.dataDir, 'companies', code, 'erp.db');
-        let candidateDb = rawDir ? path.join(rawDir, 'erp.db') : expectedFallback;
-        // W3: 严格校验 companies.dir 与真实路径均落在授权 dataDir 根目录内，绝不读取/修改外部旧路径副本
-        const checkCand = validatePathWithinRoot(candidateDb, disc.realDataDir, disc.dataDir);
-        if (!checkCand.ok) {
+        const resolvedEntry = sharedCheck.entries.find(e => e.code === code) || null;
+        const violation = violationByCode.get(code) || null;
+        if (violation && violation.codeError !== 'LEDGER_DB_MISSING') {
           rawLedgers.push({
             code,
             name: String(c.name || code),
             dir: rawDir,
-            dbPath: path.resolve(candidateDb),
+            dbPath: violation.dbPath || (rawDir ? path.resolve(rawDir, 'erp.db') : ''),
             enabled,
             legacy: false,
             orphan: false,
             pathViolation: true,
-            pathError: `账套 [${code}] 路径校验失败: ${checkCand.reason}`,
+            pathError: violation.reason,
           });
           continue;
         }
-        // P1-W2: 绝不静默用默认路径替代缺失的登记路径，保持与 portal.js 启动校验完全一致
-        const dbPath = checkCand.realResolved;
+        const dbPath = resolvedEntry?.dbPath || (rawDir ? path.resolve(rawDir, 'erp.db') : '');
         seenDbPaths.add(dbPath);
         rawLedgers.push({
           code,
           name: String(c.name || code),
-          dir: path.dirname(dbPath),
+          dir: dbPath ? path.dirname(dbPath) : rawDir,
           dbPath,
           enabled,
           legacy: false,
@@ -1296,15 +1310,19 @@ function applyAdminRecovery(options = {}) {
       revokedSessions,
       backupDir,
       verified: true,
+      cleanupOk: true,
+      startupBlocked: false,
     };
   } catch (err) {
     if (err instanceof RecoveryError && err.code === 'SIMULATED_CRASH') {
       throw err;
     }
+    const isCleanupErr = err instanceof RecoveryError && (err.code === 'CLEANUP_FAILED' || err.code === 'STATE_CLEANUP_FAILED');
     const rbRes = rollbackAll(manifest, { detailed: true });
     const rolledBack = rbRes.ok;
     let stateCleared = false;
-    if (rolledBack) {
+    // P1-W6: 若本身为清理失败，强制保留事务状态文件并阻断启动，绝不报可正常启动
+    if (rolledBack && !isCleanupErr) {
       try {
         secureDeleteAndVerify(statePath);
         stateCleared = true;
@@ -1316,21 +1334,23 @@ function applyAdminRecovery(options = {}) {
       try {
         writeAtomicJsonFile(statePath, {
           ...recoveryState,
-          status: rolledBack ? 'state_cleanup_failed' : 'rollback_failed',
+          status: isCleanupErr ? 'cleanup_failed' : (rolledBack ? 'state_cleanup_failed' : 'rollback_failed'),
           failedTargets: rbRes.failedTargets || [],
           failedAt: new Date().toISOString(),
           code: err instanceof RecoveryError ? err.code : 'RECOVERY_FAILED',
         }, 0o600);
       } catch {}
     }
+    const cleanupOk = !isCleanupErr && stateCleared;
+    const startupBlocked = !(rolledBack && cleanupOk);
     const msg = err instanceof RecoveryError ? err.message : `恢复过程中发生错误: ${err.message}`;
     const code = err instanceof RecoveryError ? err.code : 'RECOVERY_FAILED';
     throw new RecoveryError(
       code,
-      rolledBack && stateCleared
+      rolledBack && cleanupOk
         ? `${msg}（已自动回滚全部数据库至恢复前备份）`
         : `${msg}（警告：事务状态文件已保留以阻止启动，请执行 rollback 或核对备份目录: ${backupDir}）`,
-      { rolledBack: rolledBack && stateCleared, backupDir, exitCode: err.exitCode || 1 }
+      { rolledBack: rolledBack && stateCleared, dbRolledBack: rolledBack, cleanupOk, startupBlocked, backupDir, exitCode: err.exitCode || 1 }
     );
   }
 }
@@ -1373,10 +1393,40 @@ function rollbackPendingRecovery(options = {}) {
     } catch {}
     throw new RecoveryError('ROLLBACK_FAILED', `回滚备份失败（${rbRes.failedTargets.join(', ')}），已保留事务状态文件以阻止启动（备份目录: ${stateInfo.state.backupDir || ''}）`, { rolledBack: false, backupDir: stateInfo.state.backupDir || '' });
   }
+  // P1-W6: 回滚后仍须确认遗留敏感临时文件/目录全部清理成功，才能移除事务状态文件并允许启动
+  const stalePaths = [path.join(dataDir, 'admin-password.txt')];
+  try {
+    for (const ent of fs.readdirSync(dataDir, { withFileTypes: true })) {
+      if (ent.name.startsWith('.recovery-tmp-')) stalePaths.push(path.join(dataDir, ent.name));
+    }
+  } catch {}
+  for (const sf of new Set(stalePaths)) {
+    if (fs.existsSync(sf)) {
+      try {
+        secureDeleteAndVerify(sf, { unlinkHook: options.cleanupUnlinkHook });
+      } catch (cleanupErr) {
+        try {
+          writeAtomicJsonFile(stateInfo.path, {
+            ...stateInfo.state,
+            status: 'cleanup_failed',
+            code: 'CLEANUP_FAILED',
+            lastRollbackAttemptAt: new Date().toISOString(),
+          }, 0o600);
+        } catch {}
+        throw new RecoveryError(
+          'CLEANUP_FAILED',
+          `${cleanupErr.message}（数据库已回滚，但因临时敏感文件清理失败仍保留事务状态文件并阻止启动）`,
+          { rolledBack: false, dbRolledBack: true, cleanupOk: false, startupBlocked: true, backupDir: stateInfo.state.backupDir || '' }
+        );
+      }
+    }
+  }
   secureDeleteAndVerify(stateInfo.path);
   return {
     ok: true,
     rolledBack: true,
+    cleanupOk: true,
+    startupBlocked: false,
     backupDir: stateInfo.state.backupDir || '',
     restoredCount: Array.isArray(manifest.files) ? manifest.files.length : 0,
     verified: true,
@@ -1439,6 +1489,8 @@ function formatApplyKv(res) {
     `BACKUP_DIR=${sanitizeKvValue(res.backupDir)}`,
     `VERIFIED=${res.verified ? '1' : '0'}`,
     `ROLLED_BACK=${res.rolledBack ? '1' : '0'}`,
+    `CLEANUP_OK=${res.cleanupOk === false ? '0' : '1'}`,
+    `STARTUP_BLOCKED=${res.startupBlocked ? '1' : '0'}`,
     `CODE=${sanitizeKvValue(res.code || '')}`,
     `ERROR=${sanitizeKvValue(res.error || '')}`,
   ].join('\n') + '\n';
@@ -1522,6 +1574,8 @@ function runCli(argv = process.argv.slice(2)) {
       code: e instanceof RecoveryError ? e.code : 'ERROR',
       error: e.message || String(e),
       rolledBack: e instanceof RecoveryError ? !!e.rolledBack : false,
+      cleanupOk: e instanceof RecoveryError && e.cleanupOk !== undefined ? !!e.cleanupOk : (e instanceof RecoveryError ? e.code !== 'CLEANUP_FAILED' && e.code !== 'STATE_CLEANUP_FAILED' : false),
+      startupBlocked: e instanceof RecoveryError && e.startupBlocked !== undefined ? !!e.startupBlocked : true,
       backupDir: e instanceof RecoveryError ? (e.backupDir || '') : '',
     };
     writeOut(errObj, false);
@@ -1539,6 +1593,7 @@ module.exports = {
   getRecoveryStatePath,
   getRecoveryMinPwdLen,
   validatePathWithinRoot,
+  relocateCompanyDirWithConfirmation: ledgerPaths.relocateCompanyDirWithConfirmation,
   restrictPathToAdminOnly,
   verifyPathAdminOnlyAcl,
   computeDbStateDigest,

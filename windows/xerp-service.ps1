@@ -117,20 +117,43 @@ function Write-ResultText([string]$PathToWrite, [string]$Text) {
   [IO.File]::WriteAllText($PathToWrite, $Text, $Utf8Bom)
 }
 
-function Test-PathAdminSystemAcl([string]$TargetPath) {
+function Test-PathAdminSystemAcl([string]$TargetPath, [bool]$IsDirectory = $false) {
   try {
-    $acl = Get-Acl -LiteralPath $TargetPath -ErrorAction Stop
-    if (-not $acl.AreAccessRulesProtected) { return $false }
     $allowedSids = @('S-1-5-32-544', 'S-1-5-18')
-    $seenFull = @{}
-    foreach ($rule in $acl.Access) {
-      $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
-      if ($allowedSids -notcontains $sid) { return $false }
-      if ($rule.AccessControlType -eq 'Allow' -and (($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl)) {
-        $seenFull[$sid] = $true
+    $checkOne = {
+      param([string]$OnePath, [bool]$ExpectDir, [bool]$IsRoot)
+      $item = Get-Item -LiteralPath $OnePath -Force -ErrorAction Stop
+      if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+      $acl = Get-Acl -LiteralPath $OnePath -ErrorAction Stop
+      if ($IsRoot -and (-not $acl.AreAccessRulesProtected)) { return $false }
+      $ownerSid = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+      if ($allowedSids -notcontains $ownerSid) { return $false }
+      $seenFull = @{}
+      foreach ($rule in $acl.Access) {
+        if ($IsRoot -and $rule.IsInherited) { return $false }
+        if ($rule.AccessControlType -eq 'Deny') { return $false }
+        $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+        if ($allowedSids -notcontains $sid) { return $false }
+        $isFull = ($rule.AccessControlType -eq 'Allow' -and (($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl))
+        if ($ExpectDir) {
+          $ci = ($rule.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ContainerInherit) -ne 0
+          $oi = ($rule.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ObjectInherit) -ne 0
+          $propNone = ($rule.PropagationFlags -eq [Security.AccessControl.PropagationFlags]::None)
+          if ($isFull -and $ci -and $oi -and $propNone) { $seenFull[$sid] = $true }
+        } else {
+          if ($isFull) { $seenFull[$sid] = $true }
+        }
+      }
+      return ($seenFull.ContainsKey('S-1-5-32-544') -and $seenFull.ContainsKey('S-1-5-18'))
+    }
+    if (-not (& $checkOne $TargetPath $IsDirectory $true)) { return $false }
+    if ($IsDirectory) {
+      $children = Get-ChildItem -LiteralPath $TargetPath -Recurse -Force -ErrorAction Stop
+      foreach ($child in $children) {
+        if (-not (& $checkOne $child.FullName $child.PSIsContainer $false)) { return $false }
       }
     }
-    return ($seenFull.ContainsKey('S-1-5-32-544') -and $seenFull.ContainsKey('S-1-5-18'))
+    return $true
   } catch {
     return $false
   }
@@ -138,12 +161,16 @@ function Test-PathAdminSystemAcl([string]$TargetPath) {
 
 function Protect-PathAdminSystem([string]$TargetPath, [bool]$IsDirectory) {
   if ($IsDirectory) {
+    & icacls.exe $TargetPath /setowner '*S-1-5-32-544' /T /L | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $false }
     & icacls.exe $TargetPath /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
   } else {
+    & icacls.exe $TargetPath /setowner '*S-1-5-32-544' /L | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $false }
     & icacls.exe $TargetPath /inheritance:r /grant:r '*S-1-5-32-544:F' '*S-1-5-18:F' | Out-Null
   }
   if ($LASTEXITCODE -ne 0) { return $false }
-  return (Test-PathAdminSystemAcl $TargetPath)
+  return (Test-PathAdminSystemAcl $TargetPath $IsDirectory)
 }
 
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
@@ -249,18 +276,18 @@ if ($Action -eq 'recover-admin') {
   try {
     if (-not (Test-IsLocalAdmin)) {
       Log 'recover-admin denied: not local admin'
-      Write-ResultText $ResultFile "OK=0`nCODE=NOT_LOCAL_ADMIN`nROLLED_BACK=0`nERROR=local Windows administrator privilege required`n"
+      Write-ResultText $ResultFile "OK=0`nCODE=NOT_LOCAL_ADMIN`nROLLED_BACK=0`nCLEANUP_OK=1`nSTARTUP_BLOCKED=1`nERROR=local Windows administrator privilege required`n"
       exit 5
     }
     if (-not $AppDir) { throw 'AppDir is required for recover-admin' }
     if (-not $Username -or $Username -match '["\r\n]' -or $Username.Length -gt 64) {
       Log 'recover-admin rejected: invalid username format'
-      Write-ResultText $ResultFile "OK=0`nCODE=INVALID_USERNAME`nROLLED_BACK=0`nERROR=invalid target username`n"
+      Write-ResultText $ResultFile "OK=0`nCODE=INVALID_USERNAME`nROLLED_BACK=0`nCLEANUP_OK=1`nSTARTUP_BLOCKED=1`nERROR=invalid target username`n"
       exit 1
     }
     if (-not $SecretFile -or -not (Test-Path -LiteralPath $SecretFile -PathType Leaf)) {
       Log 'recover-admin failed: secret file missing'
-      Write-ResultText $ResultFile "OK=0`nCODE=SECRET_MISSING`nROLLED_BACK=0`nERROR=secret input file missing`n"
+      Write-ResultText $ResultFile "OK=0`nCODE=SECRET_MISSING`nROLLED_BACK=0`nCLEANUP_OK=0`nSTARTUP_BLOCKED=1`nERROR=secret input file missing`n"
       exit 1
     }
     # Read secret into memory and immediately overwrite + delete + verify removal BEFORE spawning node
@@ -268,7 +295,7 @@ if ($Action -eq 'recover-admin') {
     $origSecretFile = $SecretFile
     if (-not (Remove-SecretSecurely $origSecretFile)) {
       Log 'recover-admin aborted: failed to delete temporary secret file before spawn'
-      Write-ResultText $ResultFile "OK=0`nCODE=CLEANUP_FAILED`nROLLED_BACK=0`nERROR=failed to remove temporary secret file before recovery`n"
+      Write-ResultText $ResultFile "OK=0`nCODE=CLEANUP_FAILED`nROLLED_BACK=0`nCLEANUP_OK=0`nSTARTUP_BLOCKED=1`nERROR=failed to remove temporary secret file before recovery`n"
       exit 1
     }
     $SecretFile = ''
@@ -278,7 +305,7 @@ if ($Action -eq 'recover-admin') {
     $left = Get-RunningXerpNodePids $AppDir
     if ($left.Count -gt 0) {
       Log 'recover-admin aborted: x.erp node process still running'
-      Write-ResultText $ResultFile "OK=0`nCODE=SERVICE_RUNNING`nROLLED_BACK=0`nERROR=x.erp service is still running`n"
+      Write-ResultText $ResultFile "OK=0`nCODE=SERVICE_RUNNING`nROLLED_BACK=0`nCLEANUP_OK=1`nSTARTUP_BLOCKED=1`nERROR=x.erp service is still running`n"
       exit 1
     }
 
@@ -286,7 +313,7 @@ if ($Action -eq 'recover-admin') {
     $script = Join-Path $AppDir 'win-admin-recovery.js'
     if (-not (Test-Path -LiteralPath $node) -or -not (Test-Path -LiteralPath $script)) {
       Log 'recover-admin failed: recovery script missing'
-      Write-ResultText $ResultFile "OK=0`nCODE=RUNTIME_MISSING`nROLLED_BACK=0`nERROR=recovery runtime missing`n"
+      Write-ResultText $ResultFile "OK=0`nCODE=RUNTIME_MISSING`nROLLED_BACK=0`nCLEANUP_OK=1`nSTARTUP_BLOCKED=1`nERROR=recovery runtime missing`n"
       exit 1
     }
 
@@ -317,13 +344,16 @@ if ($Action -eq 'recover-admin') {
     $stderr = $proc.StandardError.ReadToEnd()
     $proc.WaitForExit()
     if (-not $stdout -and $stderr) {
-      $stdout = "OK=0`nCODE=RECOVERY_FAILED`nROLLED_BACK=0`nERROR=" + ($stderr -replace '[\r\n]+', ' ') + "`n"
+      $stdout = "OK=0`nCODE=RECOVERY_FAILED`nROLLED_BACK=0`nCLEANUP_OK=0`nSTARTUP_BLOCKED=1`nERROR=" + ($stderr -replace '[\r\n]+', ' ') + "`n"
     }
     $cleanupOk = $true
     if ($origSecretFile -and -not (Remove-SecretSecurely $origSecretFile)) { $cleanupOk = $false }
+    Get-ChildItem -LiteralPath $DataDir -Directory -Force -Filter '.recovery-tmp-*' -ErrorAction SilentlyContinue | ForEach-Object {
+      if (-not (Remove-SecretSecurely $_.FullName)) { $cleanupOk = $false }
+    }
     if (-not $cleanupOk) {
       Log 'admin password recovery cleanup failed: temporary secret remains on disk'
-      Write-ResultText $ResultFile "OK=0`nCODE=CLEANUP_FAILED`nROLLED_BACK=0`nERROR=temporary secret file or directory cleanup failed`n"
+      Write-ResultText $ResultFile "OK=0`nCODE=CLEANUP_FAILED`nROLLED_BACK=0`nCLEANUP_OK=0`nSTARTUP_BLOCKED=1`nERROR=temporary secret file or directory cleanup failed`n"
       exit 1
     }
     Write-ResultText $ResultFile $stdout
@@ -333,13 +363,22 @@ if ($Action -eq 'recover-admin') {
       Log ('admin password recovery failed for user ' + $Username + ' (exit ' + $proc.ExitCode + ')')
     }
     exit $proc.ExitCode
+  } catch {
+    $cleanupOk = $true
+    if ($SecretFile -and -not (Remove-SecretSecurely $SecretFile)) { $cleanupOk = $false }
+    if ($origSecretFile -and -not (Remove-SecretSecurely $origSecretFile)) { $cleanupOk = $false }
+    Log ('recover-admin exception: ' + $_.Exception.Message)
+    Write-ResultText $ResultFile ("OK=0`nCODE=RECOVERY_EXCEPTION`nROLLED_BACK=0`nCLEANUP_OK=" + $(if ($cleanupOk) {'1'} else {'0'}) + "`nSTARTUP_BLOCKED=1`nERROR=" + ($_.Exception.Message -replace '[\r\n]+', ' ') + "`n")
+    exit 1
   } finally {
     $pwdText = ''
     if ($pwdBytes -ne $null) {
       [Array]::Clear($pwdBytes, 0, $pwdBytes.Length)
       $pwdBytes = $null
     }
-    if ($SecretFile) { [void](Remove-SecretSecurely $SecretFile) }
+    if ($SecretFile -and -not (Remove-SecretSecurely $SecretFile)) {
+      Write-ResultText $ResultFile "OK=0`nCODE=CLEANUP_FAILED`nROLLED_BACK=0`nCLEANUP_OK=0`nSTARTUP_BLOCKED=1`nERROR=temporary secret cleanup failed in finally`n"
+    }
   }
 }
 
@@ -403,6 +442,14 @@ if ($Action -eq 'uninstall') {
 
 # ---- install / upgrade ----
 Stop-Xerp
+# P1-W6: Refuse to start service while recovery/migration state or temporary secret dirs remain
+$recoveryState = Join-Path $DataDir '.admin-recovery-state.json'
+$migrationState = Join-Path $DataDir '.deployment-migration-state.json'
+$leftoverTmpDirs = @(Get-ChildItem -LiteralPath $DataDir -Directory -Force -Filter '.recovery-tmp-*' -ErrorAction SilentlyContinue)
+if ((Test-Path -LiteralPath $recoveryState) -or (Test-Path -LiteralPath $migrationState) -or ($leftoverTmpDirs.Count -gt 0)) {
+  Log 'install/start blocked: pending recovery/migration state or leftover .recovery-tmp-* directory detected'
+  exit 1
+}
 $node = Join-Path $AppDir 'node.exe'
 $pwdFile = Join-Path $DataDir 'admin-password.txt'
 $argLine = '"' + (Join-Path $AppDir 'portal.js') + '" --data "' + $DataDir + '" --port ' + $Port + ' --admin-password-file "' + $pwdFile + '"'

@@ -810,7 +810,7 @@ test('W6: 临时敏感文件清理失败时不得报成功且必须触发全量�
       serviceRunning: false,
       cleanupUnlinkHook: () => { /* 模拟删除失败：不删除文件 */ },
     }),
-    e => e.code === 'CLEANUP_FAILED' && e.rolledBack === true
+    e => e.code === 'CLEANUP_FAILED' && e.cleanupOk === false && e.startupBlocked === true && e.dbRolledBack === true && e.rolledBack === false
   );
   assert.ok(fs.existsSync(stale));
   // 确认已回滚：旧密码 admin123 仍然有效
@@ -849,7 +849,7 @@ test('W7: 备份目录 ACL 保护失败立即销毁中止；.iss 写密前预保
   const writeIdx = iss.indexOf("SaveStringsToUTF8FileWithoutBOM(DataDir() + '\\admin-password.txt'");
   const protIdx = iss.indexOf('-Action protect-init-password');
   assert.ok(prepIdx > 0 && writeIdx > prepIdx && protIdx > writeIdx, 'prepare-init-password MUST execute before writing admin-password.txt');
-  assert.match(iss, /RolledBack and \(not FileExists\(DataDir\(\) \+ '\\\.admin-recovery-state\.json'\)\)/);
+  assert.match(iss, /RolledBack and CleanupOk and \(PendingSecretDir = ''\) and \(not FileExists\(DataDir\(\) \+ '\\\.admin-recovery-state\.json'\)\)/);
 
   const ps1Bytes = fs.readFileSync(path.join(root, 'windows', 'xerp-service.ps1'));
   assert.equal(ps1Bytes.some(b => b > 127), false, 'xerp-service.ps1 must stay 100% ASCII-only');
@@ -974,7 +974,7 @@ test('P1-W6: .recovery-tmp-* 清理失败必触发回滚且阻断 portal 启动�
       confirmLocalAdmin: true, isPrivileged: true, serviceRunning: false,
       cleanupUnlinkHook: () => {},
     }),
-    e => e.code === 'CLEANUP_FAILED' && e.rolledBack === true
+    e => e.code === 'CLEANUP_FAILED' && e.cleanupOk === false && e.startupBlocked === true && e.dbRolledBack === true && e.rolledBack === false
   );
 
   // portal 启动检测到残留 .recovery-tmp-* 会自动清理并在清理失败时阻断；正常存在时先确认可清理
@@ -987,7 +987,7 @@ test('P1-W6: .recovery-tmp-* 清理失败必触发回滚且阻断 portal 启动�
 
   const iss = fs.readFileSync(path.join(root, 'windows', 'xerp.iss'), 'utf8');
   assert.match(iss, /function CleanupSecretPath\(const PsScript, TargetPath: String\): Boolean;/);
-  assert.match(iss, /Result := \(Code = 0\) and \(GetKvValue\(ResLines, 'OK'\) = '1'\) and CleanupOk;/);
+  assert.match(iss, /Result := \(Code = 0\) and \(GetKvValue\(ResLines, 'OK'\) = '1'\) and CleanupOkOut;/);
 });
 
 test('P2-W7: 最终有效 ACL 策略校验失败时销毁备份目录并中止（ACL_VERIFY_FAILED）；ps1 Test-PathAdminSystemAcl 契约', () => {
@@ -1017,5 +1017,200 @@ test('P2-W7: 最终有效 ACL 策略校验失败时销毁备份目录并中止�
   assert.match(ps1, /AreAccessRulesProtected/);
   assert.match(ps1, /S-1-5-32-544/);
   assert.match(ps1, /S-1-5-18/);
-  assert.match(ps1, /return \(Test-PathAdminSystemAcl \$TargetPath\)/);
+  assert.match(ps1, /return \(Test-PathAdminSystemAcl \$TargetPath \$IsDirectory\)/);
+});
+
+test('Dot9-W2: win-admin-recovery 与 portal 共享 ledger-paths.js（拒绝空 dir、重复路径；受控迁移需显式确认且保留原目录）', async t => {
+  const lp = require(path.join(root, 'src', 'ledger-paths.js'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-dot9w2-'));
+  const newRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-dot9w2-new-'));
+  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(newRoot, { recursive: true, force: true }); });
+
+  const port = await freePort(), bPort = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const portal = spawn(process.execPath, [PORTAL, '--data', dir, '--port', String(port), '--base-port', String(bPort)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(portal));
+  await waitPing(base, portal);
+  const adm = await reqJson(base, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123', company: 'default' });
+  await reqJson(base, adm.token, 'POST', '/api/portal/companies', { code: 'co_b', name: '共享校验账套B' });
+  await stopProc(portal);
+
+  // 1) 空 dir -> UNREGISTERED_DIR（绝不回退默认路径）
+  const reg = new DatabaseSync(path.join(dir, 'registry.db'));
+  const origB = reg.prepare("SELECT id, code, name, dir, enabled FROM companies WHERE code = 'co_b'").get();
+  reg.prepare("UPDATE companies SET dir = '' WHERE code = 'co_b'").run();
+  const rowsUnreg = reg.prepare('SELECT id, code, name, dir, enabled FROM companies').all();
+  assert.equal(lp.validatePortalLedgers(rowsUnreg, dir).violations[0].codeError, 'UNREGISTERED_DIR');
+  const insUnreg = recovery.inspectDataDir(dir);
+  assert.equal(insUnreg.integrityOk, false);
+  assert.equal(insUnreg.ledgers.find(l => l.code === 'co_b').pathViolation, true);
+
+  // 2) 重复指向同一数据库 -> DUPLICATE_LEDGER_PATH
+  const defDir = reg.prepare("SELECT dir FROM companies WHERE code = 'default'").get().dir;
+  reg.prepare("UPDATE companies SET dir = ? WHERE code = 'co_b'").run(defDir);
+  const rowsDup = reg.prepare('SELECT id, code, name, dir, enabled FROM companies').all();
+  assert.ok(lp.validatePortalLedgers(rowsDup, dir).violations.some(v => v.codeError === 'DUPLICATE_LEDGER_PATH'));
+  assert.equal(recovery.inspectDataDir(dir).integrityOk, false);
+
+  // 恢复原始 dir 并测试受控迁移 relocateCompanyDirWithConfirmation
+  reg.prepare("UPDATE companies SET dir = ? WHERE code = 'co_b'").run(origB.dir);
+  const targetBDir = path.join(newRoot, 'companies', 'co_b');
+  fs.mkdirSync(targetBDir, { recursive: true });
+  const origBytes = fs.readFileSync(path.join(origB.dir, 'erp.db'));
+  fs.writeFileSync(path.join(targetBDir, 'erp.db'), origBytes);
+
+  // 未显式确认 -> RELOCATION_CONFIRM_REQUIRED
+  const unconfirmed = recovery.relocateCompanyDirWithConfirmation(reg, origB, newRoot, { expectedOldRoot: dir, confirmRelocation: false });
+  assert.equal(unconfirmed.ok, false);
+  assert.equal(unconfirmed.code, 'RELOCATION_CONFIRM_REQUIRED');
+  // 原根目录不匹配 -> OLD_DIR_OUTSIDE_ROOT
+  const wrongOldRoot = recovery.relocateCompanyDirWithConfirmation(reg, origB, newRoot, { expectedOldRoot: newRoot, confirmRelocation: true });
+  assert.equal(wrongOldRoot.ok, false);
+  assert.equal(wrongOldRoot.code, 'OLD_DIR_OUTSIDE_ROOT');
+  // 目标库损坏 -> TARGET_DB_CORRUPT
+  fs.writeFileSync(path.join(targetBDir, 'erp.db'), 'corrupt-bytes');
+  const corrupt = recovery.relocateCompanyDirWithConfirmation(reg, origB, newRoot, { expectedOldRoot: dir, confirmRelocation: true });
+  assert.equal(corrupt.ok, false);
+  assert.equal(corrupt.code, 'TARGET_DB_CORRUPT');
+  // 合法迁移 -> 成功更新登记且保留原目录不动
+  fs.writeFileSync(path.join(targetBDir, 'erp.db'), origBytes);
+  const okMove = recovery.relocateCompanyDirWithConfirmation(reg, origB, newRoot, { expectedOldRoot: dir, confirmRelocation: true });
+  assert.equal(okMove.ok, true);
+  assert.equal(reg.prepare("SELECT dir FROM companies WHERE code = 'co_b'").get().dir, okMove.newDir);
+  assert.deepEqual(fs.readFileSync(path.join(origB.dir, 'erp.db')), origBytes, 'original directory DB must remain untouched');
+  reg.close();
+});
+
+test('Dot9-W6: 清理失败保持 cleanup_failed 状态、返回 CLEANUP_OK=0/STARTUP_BLOCKED=1，rollbackPendingRecovery 同样 fail-closed，且 ps1/iss 阻断启动', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-dot9w6-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const srv = spawn(process.execPath, [SERVER, '--data', dir, '--port', String(port)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(srv));
+  await waitPing(base, srv);
+  await reqJson(base, null, 'POST', '/api/login', { username: 'admin', password: 'admin123' });
+  await stopProc(srv);
+
+  const tmpDir = path.join(dir, '.recovery-tmp-dot9w6');
+  fs.mkdirSync(tmpDir, { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, 'pwd.tmp'), 'SecretDot9W6!2026', 'utf8');
+
+  let caught = null;
+  try {
+    recovery.applyAdminRecovery({
+      dataDir: dir, username: 'admin', password: 'NewValidPassword1234',
+      confirmLocalAdmin: true, isPrivileged: true, serviceRunning: false,
+      cleanupUnlinkHook: () => {},
+    });
+  } catch (e) { caught = e; }
+  assert.ok(caught);
+  assert.equal(caught.code, 'CLEANUP_FAILED');
+  assert.equal(caught.cleanupOk, false);
+  assert.equal(caught.startupBlocked, true);
+  assert.equal(caught.dbRolledBack, true);
+  assert.equal(caught.rolledBack, false, 'cleanup failure must stay startup-blocked and not report clean rollback');
+
+  const stPath = recovery.getRecoveryStatePath(dir);
+  assert.ok(fs.existsSync(stPath), 'state file must persist with cleanup_failed status');
+  const st = JSON.parse(fs.readFileSync(stPath, 'utf8'));
+  assert.equal(st.status, 'cleanup_failed');
+  assert.equal(st.code, 'CLEANUP_FAILED');
+
+  const kv = recovery.formatApplyKv({
+    ok: false, code: caught.code, error: caught.message,
+    rolledBack: caught.rolledBack, cleanupOk: caught.cleanupOk, startupBlocked: caught.startupBlocked,
+  });
+  assert.match(kv, /^CLEANUP_OK=0$/m);
+  assert.match(kv, /^STARTUP_BLOCKED=1$/m);
+
+  // rollbackPendingRecovery 清理仍失败 -> 保持 CLEANUP_FAILED 与状态文件
+  assert.throws(
+    () => recovery.rollbackPendingRecovery({
+      dataDir: dir, isPrivileged: true, serviceRunning: false,
+      cleanupUnlinkHook: () => {},
+    }),
+    e => e.code === 'CLEANUP_FAILED' && e.cleanupOk === false && e.startupBlocked === true && e.dbRolledBack === true && e.rolledBack === false
+  );
+  assert.ok(fs.existsSync(stPath));
+
+  // 允许清理后 rollbackPendingRecovery 成功并清除临时目录与状态文件
+  const rbOk = recovery.rollbackPendingRecovery({ dataDir: dir, isPrivileged: true, serviceRunning: false });
+  assert.equal(rbOk.ok, true);
+  assert.equal(rbOk.rolledBack, true);
+  assert.equal(rbOk.cleanupOk, true);
+  assert.equal(rbOk.startupBlocked, false);
+  assert.equal(fs.existsSync(tmpDir), false);
+  assert.equal(fs.existsSync(stPath), false);
+
+  // Static contracts for ps1 & iss
+  const ps1 = fs.readFileSync(path.join(root, 'windows', 'xerp-service.ps1'), 'ascii');
+  assert.match(ps1, /CLEANUP_OK=0/);
+  assert.match(ps1, /STARTUP_BLOCKED=1/);
+  assert.match(ps1, /\$recoveryState = Join-Path \$DataDir '\.admin-recovery-state\.json'/);
+  assert.match(ps1, /\$migrationState = Join-Path \$DataDir '\.deployment-migration-state\.json'/);
+  assert.match(ps1, /\$leftoverTmpDirs = @\(Get-ChildItem -LiteralPath \$DataDir -Directory -Force -Filter '\.recovery-tmp-\*'/);
+  assert.match(ps1, /install\/start blocked: pending recovery\/migration state or leftover \.recovery-tmp-\* directory detected/);
+
+  const iss = fs.readFileSync(path.join(root, 'windows', 'xerp.iss'), 'utf8');
+  assert.match(iss, /Source: "\{#StageDir\}\\app\\ledger-paths\.js"; DestDir: "\{app\}"/);
+  assert.match(iss, /ExtractTemporaryFile\('ledger-paths\.js'\)/);
+  assert.match(iss, /var RolledBackOut, CleanupOkOut: Boolean/);
+  assert.match(iss, /if GetKvValue\(ResLines, 'CLEANUP_OK'\) = '0' then\s+CleanupOkOut := False;/);
+  assert.match(iss, /if RolledBack and CleanupOk and \(PendingSecretDir = ''\) and \(not FileExists\(DataDir\(\) \+ '\\\.admin-recovery-state\.json'\)\) then/);
+});
+
+test('Dot9-W7: POSIX 递归拒绝目录内宽松权限子文件与符号链接后代；win32/ps1 核对 Owner/ReparsePoint/继承/Deny/OI+CI/$isRoot/setowner/递归', () => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-dot9w7-'));
+  try {
+    // 1) 目录本身 0700，但后代子文件 0644 -> 必须拒绝 ACL_VERIFY_FAILED
+    const d1 = path.join(baseDir, 'perm');
+    fs.mkdirSync(d1, { mode: 0o700 });
+    fs.chmodSync(d1, 0o700);
+    const child = path.join(d1, 'sub', 'leak.db');
+    fs.mkdirSync(path.dirname(child), { mode: 0o700 });
+    fs.chmodSync(path.dirname(child), 0o700);
+    fs.writeFileSync(child, 'data', { mode: 0o644 });
+    fs.chmodSync(child, 0o644);
+    assert.throws(
+      () => recovery.verifyPathAdminOnlyAcl(d1, { isDir: true }),
+      e => e.code === 'ACL_VERIFY_FAILED'
+    );
+    fs.chmodSync(child, 0o600);
+    assert.equal(recovery.verifyPathAdminOnlyAcl(d1, { isDir: true }), true);
+
+    // 2) 目录内含符号链接后代 -> 必须拒绝 ACL_VERIFY_FAILED
+    const d2 = path.join(baseDir, 'sym');
+    fs.mkdirSync(d2, { mode: 0o700 });
+    fs.chmodSync(d2, 0o700);
+    fs.symlinkSync(child, path.join(d2, 'evil-link'));
+    assert.throws(
+      () => recovery.verifyPathAdminOnlyAcl(d2, { isDir: true }),
+      e => e.code === 'ACL_VERIFY_FAILED'
+    );
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  }
+
+  // Static contract checks for win32 verifier in both win-admin-recovery.js & xerp-service.ps1
+  const recJs = fs.readFileSync(path.join(root, 'windows', 'win-admin-recovery.js'), 'utf8');
+  const ps1 = fs.readFileSync(path.join(root, 'windows', 'xerp-service.ps1'), 'ascii');
+  for (const [label, src] of [['win-admin-recovery.js', recJs], ['xerp-service.ps1', ps1]]) {
+    assert.match(src, /GetOwner\(\[Security\.Principal\.SecurityIdentifier\]\)\.Value/, `${label} must check owner SID`);
+    assert.match(src, /ReparsePoint/, `${label} must reject reparse points`);
+    assert.match(src, /\.IsInherited/, `${label} must reject inherited ACEs on root`);
+    assert.match(src, /\$isRoot|\$IsRoot/, `${label} must distinguish root vs descendant inheritance`);
+    assert.match(src, /AccessControlType -eq 'Deny'/, `${label} must reject Deny ACEs`);
+    assert.match(src, /ContainerInherit/, `${label} must check ContainerInherit`);
+    assert.match(src, /ObjectInherit/, `${label} must check ObjectInherit`);
+    assert.match(src, /PropagationFlags/, `${label} must check PropagationFlags`);
+    assert.match(src, /\/setowner/, `${label} must set owner before restricting ACL`);
+    assert.match(src, /Get-ChildItem -LiteralPath .* -Recurse -Force/, `${label} must recursively verify descendants`);
+  }
 });

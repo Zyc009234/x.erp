@@ -34,9 +34,10 @@ Name: "zh"; MessagesFile: "{#StageDir}\ChineseSimplified.isl"
 [Files]
 Source: "{#StageDir}\app\win-admin-recovery.js"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\app\security-config.js"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\app\ledger-paths.js"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\app\xerp-service.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\app\node.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#StageDir}\app\*"; DestDir: "{app}"; Excludes: "win-admin-recovery.js,security-config.js,xerp-service.ps1,node.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\app\*"; DestDir: "{app}"; Excludes: "win-admin-recovery.js,security-config.js,ledger-paths.js,xerp-service.ps1,node.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\xerp.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Dirs]
@@ -191,6 +192,8 @@ begin
     ExtractTemporaryFile('win-admin-recovery.js');
   if not FileExists(ExpandConstant('{tmp}\security-config.js')) then
     ExtractTemporaryFile('security-config.js');
+  if not FileExists(ExpandConstant('{tmp}\ledger-paths.js')) then
+    ExtractTemporaryFile('ledger-paths.js');
   if not FileExists(ExpandConstant('{tmp}\xerp-service.ps1')) then
     ExtractTemporaryFile('xerp-service.ps1');
   if not FileExists(ExpandConstant('{tmp}\node.exe')) then
@@ -491,7 +494,7 @@ begin
       Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + AddBackslash(Old) + 'xerp-service.ps1" -Action stop -AppDir "' + RemoveBackslash(Old) + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
-function PerformAdminRecovery(var BackupDirOut, ErrorOut: String; var RolledBackOut: Boolean): Boolean;
+function PerformAdminRecovery(var BackupDirOut, ErrorOut: String; var RolledBackOut, CleanupOkOut: Boolean): Boolean;
 var
   PsScript, DirOutFile, ResultFile, SecretDir, SecretFile, TargetUser: String;
   DirLines, ResLines, PwdLines: TArrayOfString;
@@ -502,6 +505,7 @@ begin
   BackupDirOut := '';
   ErrorOut := '';
   RolledBackOut := False;
+  CleanupOkOut := False;
   PsScript := ExpandConstant('{app}\xerp-service.ps1');
   DirOutFile := ExpandConstant('{tmp}\xerp-secret-dir.txt');
   ResultFile := ExpandConstant('{tmp}\xerp-recovery-result.txt');
@@ -549,14 +553,17 @@ begin
   CleanupOk := CleanupSecretPath(PsScript, SecretDir) and (not DirExists(SecretDir)) and (not FileExists(SecretFile));
   if CleanupOk then
     PendingSecretDir := '';
+  CleanupOkOut := CleanupOk;
 
   if LoadStringsFromFile(ResultFile, ResLines) then
   begin
     BackupDirOut := GetKvValue(ResLines, 'BACKUP_DIR');
     ErrorOut := GetKvValue(ResLines, 'ERROR');
     RolledBackOut := (GetKvValue(ResLines, 'ROLLED_BACK') = '1');
-    Result := (Code = 0) and (GetKvValue(ResLines, 'OK') = '1') and CleanupOk;
-    if not CleanupOk then
+    if GetKvValue(ResLines, 'CLEANUP_OK') = '0' then
+      CleanupOkOut := False;
+    Result := (Code = 0) and (GetKvValue(ResLines, 'OK') = '1') and CleanupOkOut;
+    if not CleanupOkOut then
     begin
       Result := False;
       ErrorOut := '临时凭据文件或目录未能确认彻底删除，已阻止报成功并暂停启动服务。';
@@ -564,6 +571,7 @@ begin
   end else
   begin
     Result := False;
+    CleanupOkOut := False;
     if not CleanupOk then
       ErrorOut := '未获取到恢复结果文件且临时凭据未能确认删除（退出码 ' + IntToStr(Code) + '）。'
     else
@@ -577,17 +585,17 @@ var
   Lines: TArrayOfString;
   Code: Integer;
   BackupDir, ErrMsg, PsScript: String;
-  Recovered, RolledBack: Boolean;
+  Recovered, RolledBack, CleanupOk: Boolean;
 begin
   if CurStep = ssPostInstall then
   begin
     PsScript := ExpandConstant('{app}\xerp-service.ps1');
     if IsRecoveryMode() then
     begin
-      Recovered := PerformAdminRecovery(BackupDir, ErrMsg, RolledBack);
+      Recovered := PerformAdminRecovery(BackupDir, ErrMsg, RolledBack, CleanupOk);
       if not Recovered then
       begin
-        if RolledBack and (not FileExists(DataDir() + '\.admin-recovery-state.json')) then
+        if RolledBack and CleanupOk and (PendingSecretDir = '') and (not FileExists(DataDir() + '\.admin-recovery-state.json')) then
         begin
           // 已确认回滚成功且无残留事务状态文件：按原账号密码重启升级后的服务，避免业务中断，但明确提示密码未变
           Code := -1;
@@ -636,14 +644,16 @@ begin
     if not SaveStringsToUTF8FileWithoutBOM(DataDir() + '\admin-password.txt', Lines, False) then
     begin
       Lines[0] := '';
-      Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\xerp-service.ps1') + '" -Action cleanup-secret -SecretPath "' + DataDir() + '\admin-password.txt"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      if not CleanupSecretPath(ExpandConstant('{tmp}\xerp-service.ps1'), DataDir() + '\admin-password.txt') then
+        RaiseException('管理员密码写入失败且临时文件未能确认清除，安装已阻断。请手动检查并删除数据目录下 admin-password.txt 后重试。');
       RaiseException('管理员密码写入失败，安装已停止。请检查数据目录权限。');
     end;
     Lines[0] := '';
     Code := -1;
     if (not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\xerp-service.ps1') + '" -Action protect-init-password -DataDir "' + DataDir() + '"', '', SW_HIDE, ewWaitUntilTerminated, Code)) or (Code <> 0) then
     begin
-      Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\xerp-service.ps1') + '" -Action cleanup-secret -SecretPath "' + DataDir() + '\admin-password.txt"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      if not CleanupSecretPath(ExpandConstant('{tmp}\xerp-service.ps1'), DataDir() + '\admin-password.txt') then
+        RaiseException('初始管理员密码文件权限收紧失败且临时文件未能确认清除，安装已阻断。请手动检查并删除数据目录下 admin-password.txt 后重试。');
       RaiseException('初始管理员密码文件权限收紧失败，安装已安全停止并清理临时文件。');
     end;
   end;
