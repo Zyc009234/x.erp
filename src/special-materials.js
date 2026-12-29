@@ -24,7 +24,7 @@ function createSpecialMaterials(deps) {
   const {
     route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str,
     today, isDate, round2, round4, DEFAULT_WH,
-    userStoreScope, assertWhAllowed, seesCost, computeMaterialSummary,
+    userStoreScope, assertWhAllowed, seesCost, computeMaterialSummary, prepareMaterialData,
   } = deps;
 
   const getWhScope = ctx => (deps.userWhScope ? deps.userWhScope(ctx) : userStoreScope(ctx));
@@ -216,8 +216,13 @@ function createSpecialMaterials(deps) {
         if (inRec.dir !== 'in' || inRec.status !== '已生效') fail('关联的废旧入账单尚未生效或已作废，不能处置', 409);
         checkWh(ctx, inRec.wh || DEFAULT_WH, '关联废旧入账单');
         if ((inRec.wh || DEFAULT_WH) !== wh) fail('处置仓库必须与关联废旧入账单一致', 400);
-        const rem = refInRemainingQty(inRec);
-        if (qty > rem + 1e-6) fail(`超出关联入账单可处置余额（剩余 ${rem} ${inRec.unit}，本次 ${qty} ${unit}）`, 409);
+        if (inRec.category !== category || inRec.itemName !== itemName || inRec.unit !== unit) {
+          fail(`处置物资信息（${category} · ${itemName} · ${unit}）必须与关联入账单（${inRec.category} · ${inRec.itemName} · ${inRec.unit}）一致`, 400);
+        }
+        const refRem = refInRemainingQty(inRec);
+        const poolRem = poolRemainingQty(inRec.wh || DEFAULT_WH, inRec.category, inRec.itemName, inRec.unit);
+        const avail = Math.min(refRem, poolRem);
+        if (qty > avail + 1e-6) fail(`超出可处置余额（剩余 ${Math.max(0, avail)} ${inRec.unit}，本次 ${qty} ${unit}）`, 409);
       } else if (!cfg.allowDisposeWithoutReceipt) {
         const rem = poolRemainingQty(wh, category, itemName, unit);
         if (qty > rem + 1e-6) fail(`当前「${category} · ${itemName}」可处置废旧余额不足（可用 ${Math.max(0, rem)} ${unit}，本次 ${qty} ${unit}）；请先登记收旧入账，或由管理员在「系统设置 → 废旧与专项物资配置」开启「允许无入账直接处置」`, 409);
@@ -261,13 +266,15 @@ function createSpecialMaterials(deps) {
     checkWh(ctx, rec.wh || DEFAULT_WH, '废旧物资台账');
     if (rec.status !== '待审核') fail(`当前状态为「${rec.status}」，不能审核`, 409);
     const cfg = getScrapConfig();
-    if (rec.dir === 'dispose' && !cfg.allowDisposeWithoutReceipt) {
+    if (rec.dir === 'dispose') {
       if (rec.refInId) {
         const inRec = get('scrapRecords', rec.refInId);
         if (!inRec || inRec.status !== '已生效') fail('关联入账单已失效，请驳回此处置单', 409);
-        const rem = refInRemainingQty(inRec, rec.id);
-        if (rec.qty > rem + 1e-6) fail(`关联入账单剩余可用不足（剩余 ${rem}，本次 ${rec.qty}），无法审核通过`, 409);
-      } else {
+        const refRem = refInRemainingQty(inRec, rec.id);
+        const poolRem = poolRemainingQty(inRec.wh || DEFAULT_WH, inRec.category, inRec.itemName, inRec.unit, rec.id);
+        const avail = Math.min(refRem, poolRem);
+        if (rec.qty > avail + 1e-6) fail(`可处置废旧余额不足（剩余 ${Math.max(0, avail)} ${inRec.unit}，本次 ${rec.qty}），无法审核通过`, 409);
+      } else if (!cfg.allowDisposeWithoutReceipt) {
         const rem = poolRemainingQty(rec.wh || DEFAULT_WH, rec.category, rec.itemName, rec.unit, rec.id);
         if (rec.qty > rem + 1e-6) fail(`废旧余额不足（可用 ${Math.max(0, rem)}，本次 ${rec.qty}），无法审核通过`, 409);
       }
@@ -411,7 +418,6 @@ function createSpecialMaterials(deps) {
     const wh = str(q.get('wh'), 64);
     const specialTag = str(q.get('specialTag'), 40);
     const filterScope = ['special_only', 'normal_only', 'all'].includes(q.get('scope')) ? q.get('scope') : 'all';
-    const base = computeMaterialSummary(ctx, { from, to, wh, whKind: 'all' });
     const prodMap = new Map(list('products').map(p => [p.id, p]));
     const designatedWhSet = new Set(cfg.designatedWhIds || []);
     const designatedCatList = cfg.designatedCategories || [];
@@ -420,24 +426,56 @@ function createSpecialMaterials(deps) {
       if (!c) return false;
       return designatedCatList.some(dc => c === dc || c.startsWith(dc + '/'));
     };
+    const isNonZeroRow = r => Math.abs(+r.beginQ || 0) > 1e-8 || Math.abs(+r.inQ || 0) > 1e-8 || Math.abs(+r.outQ || 0) > 1e-8 || Math.abs(+r.endQ || 0) > 1e-8;
+    const preloaded = prepareMaterialData ? prepareMaterialData(ctx) : null;
+    const scope = getWhScope(ctx);
+    let baseCanCost = true;
+    let enriched = [];
 
-    const enriched = base.rows.map(r => {
-      const p = prodMap.get(r.productId);
-      const pTag = str(p?.specialTag, 40);
-      let isSpecial = false;
-      let tagLabel = pTag;
-      if (cfg.mode === 'warehouse') {
-        if (wh) isSpecial = designatedWhSet.has(wh);
-        else isSpecial = !!(p && p.wh && [...designatedWhSet].some(wid => (+p.wh[wid] || 0) > 1e-8));
-        if (!tagLabel && isSpecial) tagLabel = '专项仓库';
-      } else if (cfg.mode === 'category') {
-        isSpecial = matchesCat(r.resolvedCategory || r.category);
-        if (!tagLabel && isSpecial) tagLabel = r.topCategory || '专项分类';
-      } else {
-        isSpecial = !!pTag;
+    if (cfg.mode === 'warehouse' && !wh) {
+      const authWhIds = list('warehouses')
+        .filter(w => w && !w.systemTransit && (!scope || scope.has(w.id)))
+        .map(w => w.id);
+      const specialWhIds = authWhIds.filter(id => designatedWhSet.has(id));
+      const normalWhIds = authWhIds.filter(id => !designatedWhSet.has(id));
+      const spBase = specialWhIds.length ? computeMaterialSummary(ctx, { from, to, whIds: specialWhIds, whKind: 'all', ...(preloaded ? { preloaded } : {}) }) : null;
+      const nmBase = normalWhIds.length ? computeMaterialSummary(ctx, { from, to, whIds: normalWhIds, whKind: 'all', ...(preloaded ? { preloaded } : {}) }) : null;
+      baseCanCost = spBase ? spBase.canCost : (nmBase ? nmBase.canCost : seesCost(ctx.perms));
+      if (spBase) {
+        for (const r of spBase.rows) {
+          if (!isNonZeroRow(r)) continue;
+          const p = prodMap.get(r.productId);
+          const pTag = str(p?.specialTag, 40);
+          enriched.push({ ...r, isSpecial: true, specialTag: pTag || '专项仓库', partition: 'special' });
+        }
       }
-      return { ...r, isSpecial, specialTag: tagLabel };
-    });
+      if (nmBase) {
+        for (const r of nmBase.rows) {
+          if (!isNonZeroRow(r)) continue;
+          enriched.push({ ...r, isSpecial: false, specialTag: '', partition: 'normal' });
+        }
+      }
+    } else {
+      const base = computeMaterialSummary(ctx, { from, to, wh, whKind: 'all', ...(preloaded ? { preloaded } : {}) });
+      baseCanCost = base.canCost;
+      enriched = base.rows.map(r => {
+        const p = prodMap.get(r.productId);
+        const pTag = str(p?.specialTag, 40);
+        let isSpecial = false;
+        let tagLabel = pTag;
+        if (cfg.mode === 'warehouse') {
+          isSpecial = designatedWhSet.has(wh);
+          if (!isSpecial) tagLabel = '';
+          else if (!tagLabel) tagLabel = '专项仓库';
+        } else if (cfg.mode === 'category') {
+          isSpecial = matchesCat(r.resolvedCategory || r.category);
+          if (!tagLabel && isSpecial) tagLabel = r.topCategory || '专项分类';
+        } else {
+          isSpecial = !!pTag;
+        }
+        return { ...r, isSpecial, specialTag: tagLabel };
+      });
+    }
 
     const filtered = enriched.filter(r => {
       if (filterScope === 'special_only' && !r.isSpecial) return false;
@@ -452,10 +490,10 @@ function createSpecialMaterials(deps) {
       inQ: fmtUnitSplit(rows, 'inQ'),
       outQ: fmtUnitSplit(rows, 'outQ'),
       endQ: fmtUnitSplit(rows, 'endQ'),
-      beginA: base.canCost ? round2(rows.reduce((s, r) => s + (+r.beginA || 0), 0)) : null,
-      inA: base.canCost ? round2(rows.reduce((s, r) => s + (+r.inA || 0), 0)) : null,
-      outA: base.canCost ? round2(rows.reduce((s, r) => s + (+r.outA || 0), 0)) : null,
-      endA: base.canCost ? round2(rows.reduce((s, r) => s + (+r.endA || 0), 0)) : null,
+      beginA: baseCanCost ? round2(rows.reduce((s, r) => s + (+r.beginA || 0), 0)) : null,
+      inA: baseCanCost ? round2(rows.reduce((s, r) => s + (+r.inA || 0), 0)) : null,
+      outA: baseCanCost ? round2(rows.reduce((s, r) => s + (+r.outA || 0), 0)) : null,
+      endA: baseCanCost ? round2(rows.reduce((s, r) => s + (+r.endA || 0), 0)) : null,
     });
 
     const tagMap = new Map();
@@ -469,7 +507,7 @@ function createSpecialMaterials(deps) {
     return {
       config: cfg,
       from, to, wh, scope: filterScope, specialTag,
-      canCost: base.canCost,
+      canCost: baseCanCost,
       reconciledTotal: mkSub(enriched),
       specialTotal: mkSub(enriched.filter(x => x.isSpecial)),
       normalTotal: mkSub(enriched.filter(x => !x.isSpecial)),

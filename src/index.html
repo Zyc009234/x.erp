@@ -8157,19 +8157,21 @@ async function exportGroupedMaterialSummary(cfg = {}) {
   const detHead = ['物料编码', '物料名称', '规格型号', '大类', '完整分类', '单位', '期初数量', ...(mo ? ['期初金额'] : []), '本期入库', ...(mo ? ['入库金额'] : []), '本期出库', ...(mo ? ['出库金额'] : []), '期末数量', ...(mo ? ['期末金额'] : []), '盘点状态'];
   const rowArr = r => [r.sku || '', r.name || '', r.spec || '', r.topCategory || '未分类', r.resolvedCategory || r.category || '未分类', r.unit || '', r.beginQ, ...(mo ? [+(+r.beginA || 0).toFixed(2)] : []), r.inQ, ...(mo ? [+(+r.inA || 0).toFixed(2)] : []), r.outQ, ...(mo ? [+(+r.outA || 0).toFixed(2)] : []), r.endQ, ...(mo ? [+(+r.endA || 0).toFixed(2)] : []), r.checkStatus || '未盘点'];
 
+  const fmtSubQty = (qObj, isMixed) => (isMixed || qObj?.mixed) ? (qObj?.text || '0') : (qObj?.num ?? 0);
+  const grandMixed = !!(grandTotal.mixedUnits || grandTotal.beginQ?.mixed || grandTotal.inQ?.mixed || grandTotal.outQ?.mixed || grandTotal.endQ?.mixed || new Set(groups.flatMap(g => g.units || [])).size > 1);
   if (mode === 'standard') {
     const allRows = groups.flatMap(g => g.rows || []);
-    const tot = ['总计', `共 ${grandTotal.itemCount} 项`, '', '', '', '', grandTotal.beginQ?.mixed ? grandTotal.beginQ.text : (grandTotal.beginQ?.num ?? 0), ...(mo ? [grandTotal.beginA ?? 0] : []), grandTotal.inQ?.mixed ? grandTotal.inQ.text : (grandTotal.inQ?.num ?? 0), ...(mo ? [grandTotal.inA ?? 0] : []), grandTotal.outQ?.mixed ? grandTotal.outQ.text : (grandTotal.outQ?.num ?? 0), ...(mo ? [grandTotal.outA ?? 0] : []), grandTotal.endQ?.mixed ? grandTotal.endQ.text : (grandTotal.endQ?.num ?? 0), ...(mo ? [grandTotal.endA ?? 0] : []), ''];
+    const tot = ['总计', `共 ${grandTotal.itemCount} 项`, '', '', '', grandMixed ? '多单位分计' : (grandTotal.endQ?.units?.[0] || ''), fmtSubQty(grandTotal.beginQ, grandMixed), ...(mo ? [grandTotal.beginA ?? 0] : []), fmtSubQty(grandTotal.inQ, grandMixed), ...(mo ? [grandTotal.inA ?? 0] : []), fmtSubQty(grandTotal.outQ, grandMixed), ...(mo ? [grandTotal.outA ?? 0] : []), fmtSubQty(grandTotal.endQ, grandMixed), ...(mo ? [grandTotal.endA ?? 0] : []), ''];
     X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([detHead, ...allRows.map(rowArr), tot]), '标准明细');
   } else {
     const aoa = [detHead];
     for (const g of groups) {
       aoa.push([`【大类】${g.topCat}（共 ${g.itemCount} 项）`]);
       for (const r of (g.rows || [])) aoa.push(rowArr(r));
-      aoa.push([`小计（${g.topCat}）`, '', '', '', '', g.mixedUnits ? '多单位分计' : (g.units?.[0] || ''), g.beginQ?.mixed ? g.beginQ.text : (g.beginQ?.num ?? 0), ...(mo ? [g.beginA ?? 0] : []), g.inQ?.mixed ? g.inQ.text : (g.inQ?.num ?? 0), ...(mo ? [g.inA ?? 0] : []), g.outQ?.mixed ? g.outQ.text : (g.outQ?.num ?? 0), ...(mo ? [g.outA ?? 0] : []), g.endQ?.mixed ? g.endQ.text : (g.endQ?.num ?? 0), ...(mo ? [g.endA ?? 0] : []), '']);
+      aoa.push([`小计（${g.topCat}）`, '', '', '', '', g.mixedUnits ? '多单位分计' : (g.units?.[0] || ''), fmtSubQty(g.beginQ, g.mixedUnits), ...(mo ? [g.beginA ?? 0] : []), fmtSubQty(g.inQ, g.mixedUnits), ...(mo ? [g.inA ?? 0] : []), fmtSubQty(g.outQ, g.mixedUnits), ...(mo ? [g.outA ?? 0] : []), fmtSubQty(g.endQ, g.mixedUnits), ...(mo ? [g.endA ?? 0] : []), '']);
       aoa.push([]);
     }
-    aoa.push([`总计（${grandTotal.groupCount} 个大类 / ${grandTotal.itemCount} 项）`, '', '', '', '', grandTotal.endQ?.mixed ? '多单位分计' : (grandTotal.endQ?.units?.[0] || ''), grandTotal.beginQ?.mixed ? grandTotal.beginQ.text : (grandTotal.beginQ?.num ?? 0), ...(mo ? [grandTotal.beginA ?? 0] : []), grandTotal.inQ?.mixed ? grandTotal.inQ.text : (grandTotal.inQ?.num ?? 0), ...(mo ? [grandTotal.inA ?? 0] : []), grandTotal.outQ?.mixed ? grandTotal.outQ.text : (grandTotal.outQ?.num ?? 0), ...(mo ? [grandTotal.outA ?? 0] : []), grandTotal.endQ?.mixed ? grandTotal.endQ.text : (grandTotal.endQ?.num ?? 0), ...(mo ? [grandTotal.endA ?? 0] : []), '']);
+    aoa.push([`总计（${grandTotal.groupCount} 个大类 / ${grandTotal.itemCount} 项）`, '', '', '', '', grandMixed ? '多单位分计' : (grandTotal.endQ?.units?.[0] || ''), fmtSubQty(grandTotal.beginQ, grandMixed), ...(mo ? [grandTotal.beginA ?? 0] : []), fmtSubQty(grandTotal.inQ, grandMixed), ...(mo ? [grandTotal.inA ?? 0] : []), fmtSubQty(grandTotal.outQ, grandMixed), ...(mo ? [grandTotal.outA ?? 0] : []), fmtSubQty(grandTotal.endQ, grandMixed), ...(mo ? [grandTotal.endA ?? 0] : []), '']);
     X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(aoa), '按大类分组明细');
   }
   if (cfg.includeSummarySheet !== false) {
@@ -11598,15 +11600,24 @@ async function whScopeModal() {
     <div class="table-wrap"><table class="tbl compact"><thead><tr><th>用户</th><th>模式</th><th>授权仓库（指定多仓时勾选）</th><th>默认仓库</th></tr></thead><tbody>${userRows || '<tr><td colspan="4" class="sub-t">暂无普通用户</td></tr>'}</tbody></table></div>
   </div><div class="m-foot"><button class="btn" data-act="whManage">返回仓库管理</button><button class="btn primary" id="wsSaveBtn">${ic('check')}保存仓库权限</button></div>`, 'xl');
   const syncRow = tr => {
+    if (!tr) return;
     const mode = tr.querySelector('.ws-mode')?.value || 'all';
     const box = tr.querySelector('.ws-chk-box');
     const isSel = mode === 'selected';
     if (box) box.style.opacity = isSel ? '1' : '.45';
     tr.querySelectorAll('input[type="checkbox"]').forEach(chk => { chk.disabled = !isSel; });
     const defSel = tr.querySelector('.ws-def-cell select');
-    if (defSel) defSel.disabled = (mode === 'none' || mode === 'inherit');
+    if (defSel) {
+      const prev = defSel.value;
+      const checkedIds = [...tr.querySelectorAll('input[type="checkbox"]:checked')].map(x => x.value);
+      const pool = isSel ? activeWhs.filter(w => checkedIds.includes(w.id)) : activeWhs;
+      defSel.innerHTML = `<option value="">自动选择</option>` + pool.map(w => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join('');
+      defSel.value = pool.some(w => w.id === prev) ? prev : '';
+      defSel.disabled = (mode === 'none' || mode === 'inherit');
+    }
   };
   document.querySelectorAll('.ws-mode').forEach(sel => { sel.onchange = () => syncRow(sel.closest('tr')); });
+  document.querySelectorAll('[data-ws-row] input[type="checkbox"]').forEach(chk => { chk.onchange = () => syncRow(chk.closest('tr')); });
   $('#wsSaveBtn').onclick = async () => {
     const rolesMap = {}, usersMap = {};
     document.querySelectorAll('[data-ws-row]').forEach(tr => {
@@ -23621,6 +23632,11 @@ async function renderInventoryOverviewReport({ locked = false, prefKey = '' } = 
   const k = data.kpis || {}, rates = k.rates || {}, al = data.alerts || {};
   const notes = data.warnings?.notes || [];
   const pctTxt = v => v == null ? '—' : v.toFixed(1) + '%';
+  const compMethodTag = x => x?.completionMethod === 'amount_weighted' ? '金额加权' : (x?.completionMethod === 'line_average' ? '行均权' : '');
+  const compCellHtml = (x, bold = false) => {
+    const tag = compMethodTag(x);
+    return `<td class="num" title="${esc(x?.completionMethodLabel || '')}">${bold ? `<b>${pctTxt(x?.completionRate)}</b>` : pctTxt(x?.completionRate)}${tag ? `<div class="sub-t" style="font-size:10px">${esc(tag)}</div>` : ''}</td>`;
+  };
   const noteHtml = notes.length ? `<div class="tip-line mb">${notes.map(esc).join('；')}</div>` : '';
   const whRows = data.byWarehouse || [], whTot = data.byWarehouseTotal;
   const duRows = data.byDemandUnit || [];
@@ -23636,8 +23652,8 @@ async function renderInventoryOverviewReport({ locked = false, prefKey = '' } = 
         <tr><th class="num">提报项</th><th class="num">批准项</th><th class="num">全到</th><th class="num">部分</th><th class="num">未到</th><th class="num">完成率</th><th class="num">入库单</th>${mo ? '<th class="num">到货额</th>' : ''}<th class="num">在库种数</th><th class="num">数量(分单位)</th>${mo ? '<th class="num">货值(CNY)</th>' : ''}</tr>
       </thead>
       <tbody>
-        ${whRows.map(w => `<tr><td><b>${esc(w.whName)}</b>${w.shared ? ' <span class="badge orange plain">共享</span>' : ''}</td><td class="num">${w.submittedLines}</td><td class="num">${w.approvedLines}</td><td class="num pos">${w.fullLines}</td><td class="num">${w.partialLines}</td><td class="num ${w.unarrivedLines ? 'neg' : ''}">${w.unarrivedLines}</td><td class="num"><b>${pctTxt(w.completionRate)}</b></td><td class="num">${w.receiptDocs}</td>${mo ? `<td class="num">${globalCnyMoney(w.receiptAmount || 0)}</td>` : ''}<td class="num">${w.endSkuCount}</td><td class="num sub-t">${esc(w.endQtyText)}</td>${mo ? `<td class="num">${globalCnyMoney(w.endValue || 0)}</td>` : ''}</tr>`).join('') || `<tr><td colspan="${mo ? 12 : 10}" class="sub-t" style="text-align:center;padding:18px">暂无授权仓库数据</td></tr>`}
-        ${whTot ? `<tr style="font-weight:700;background:var(--panel2)"><td>合计（SKU 去重）</td><td class="num">${whTot.submittedLines}</td><td class="num">${whTot.approvedLines}</td><td class="num">${whTot.fullLines}</td><td class="num">${whTot.partialLines}</td><td class="num">${whTot.unarrivedLines}</td><td class="num">${pctTxt(whTot.completionRate)}</td><td class="num">${whTot.receiptDocs}</td>${mo ? `<td class="num">${globalCnyMoney(whTot.receiptAmount || 0)}</td>` : ''}<td class="num">${whTot.endSkuCount}</td><td class="num sub-t">${esc(whTot.endQtyText)}</td>${mo ? `<td class="num">${globalCnyMoney(whTot.endValue || 0)}</td>` : ''}</tr>` : ''}
+        ${whRows.map(w => `<tr><td><b>${esc(w.whName)}</b>${w.shared ? ' <span class="badge orange plain">共享</span>' : ''}</td><td class="num">${w.submittedLines}</td><td class="num">${w.approvedLines}</td><td class="num pos">${w.fullLines}</td><td class="num">${w.partialLines}</td><td class="num ${w.unarrivedLines ? 'neg' : ''}">${w.unarrivedLines}</td>${compCellHtml(w, true)}<td class="num">${w.receiptDocs}</td>${mo ? `<td class="num">${globalCnyMoney(w.receiptAmount || 0)}</td>` : ''}<td class="num">${w.endSkuCount}</td><td class="num sub-t">${esc(w.endQtyText)}</td>${mo ? `<td class="num">${globalCnyMoney(w.endValue || 0)}</td>` : ''}</tr>`).join('') || `<tr><td colspan="${mo ? 12 : 10}" class="sub-t" style="text-align:center;padding:18px">暂无授权仓库数据</td></tr>`}
+        ${whTot ? `<tr style="font-weight:700;background:var(--panel2)"><td>合计（SKU 去重）</td><td class="num">${whTot.submittedLines}</td><td class="num">${whTot.approvedLines}</td><td class="num">${whTot.fullLines}</td><td class="num">${whTot.partialLines}</td><td class="num">${whTot.unarrivedLines}</td>${compCellHtml(whTot, false)}<td class="num">${whTot.receiptDocs}</td>${mo ? `<td class="num">${globalCnyMoney(whTot.receiptAmount || 0)}</td>` : ''}<td class="num">${whTot.endSkuCount}</td><td class="num sub-t">${esc(whTot.endQtyText)}</td>${mo ? `<td class="num">${globalCnyMoney(whTot.endValue || 0)}</td>` : ''}</tr>` : ''}
       </tbody>
     </table></div></div></div>`
     + `<div class="grid g4 mb">
@@ -23647,9 +23663,9 @@ async function renderInventoryOverviewReport({ locked = false, prefKey = '' } = 
       <div style="cursor:pointer" id="iovCardEnd">${kpi(k.endingStock?.isToday ? '期末库存（当前）' : '期末库存', `${k.endingStock?.skuCount || 0} 种`, 'warehouse', 'blue', `<div class="trend"><span>${mo ? '货值 ' + globalCnyMoneyK(k.endingStock?.endingValue || 0) + ' · ' : ''}预警 ${k.endingStock?.lowStockCount || 0} · 负库存 ${k.endingStock?.negativeSkuCount || 0}</span></div>`)}</div>
     </div>`
     + `<div class="grid g-2-1 mb">
-      <div class="card"><div class="card-head"><h3>采购计划与到货趋势</h3><span class="sub-t">提报按提报日 · 到货按入库日 · 完成率按计划月</span></div><div class="card-body"><div class="chart-box"><canvas id="r1"></canvas></div></div></div>
-      <div class="card"><div class="card-head"><h3>各需求单位计划完成情况</h3></div><div class="card-body">
-        ${duRows.slice(0, 8).map(d => `<div class="rank"><div class="nm"><div><b>${esc(d.demandUnitName)}</b> <span class="sub-t">批 ${d.approvedLines} · 待 ${d.pendingLines}${d.overdueLines ? ` · 逾 ${d.overdueLines}` : ''}</span></div><div class="bar"><i style="width:${Math.min(100, d.completionRate || 0)}%"></i></div></div><b>${pctTxt(d.completionRate)}</b></div>`).join('') || '<div class="empty">暂无需求单位计划数据</div>'}
+      <div class="card"><div class="card-head"><h3>采购计划与到货趋势</h3><span class="sub-t" title="${esc(rates.completionMethodLabel || '')}">提报按提报日 · 到货按入库日 · 完成率按计划月${rates.completionMethodLabel ? `（${esc(rates.completionMethodLabel)}）` : ''}</span></div><div class="card-body"><div class="chart-box"><canvas id="r1"></canvas></div></div></div>
+      <div class="card"><div class="card-head"><h3>各需求单位计划完成情况</h3>${compMethodTag(rates) ? `<span class="sub-t" title="${esc(rates.completionMethodLabel || '')}">${esc(compMethodTag(rates))}</span>` : ''}</div><div class="card-body">
+        ${duRows.slice(0, 8).map(d => `<div class="rank" title="${esc(d.completionMethodLabel || '')}"><div class="nm"><div><b>${esc(d.demandUnitName)}</b> <span class="sub-t">批 ${d.approvedLines} · 待 ${d.pendingLines}${d.overdueLines ? ` · 逾 ${d.overdueLines}` : ''}${compMethodTag(d) ? ` · ${esc(compMethodTag(d))}` : ''}</span></div><div class="bar"><i style="width:${Math.min(100, d.completionRate || 0)}%"></i></div></div><b>${pctTxt(d.completionRate)}</b></div>`).join('') || '<div class="empty">暂无需求单位计划数据</div>'}
       </div></div>
     </div>`
     + `<div class="grid g2 mb">
@@ -23672,8 +23688,8 @@ async function renderInventoryOverviewReport({ locked = false, prefKey = '' } = 
     + `<div class="card"><div class="card-head"><h3>月度采购与库存明细</h3><span class="sub-t">发生额可累计，期末库存取统计截止日不累加</span></div><div class="card-body" style="padding:10px 0 0"><div class="table-wrap"><table class="tbl compact">
       <thead><tr><th>月份</th><th class="num">提报项</th><th class="num">批准项</th><th class="num">采购到货单</th><th class="num">采购退货单</th>${mo ? '<th class="num">入库金额</th><th class="num">出库金额</th><th class="num">期末货值</th>' : ''}<th class="num">在库种数</th><th class="num">完成率</th></tr></thead>
       <tbody>
-        ${mRows.map(m => `<tr><td><b>${m.month}</b></td><td class="num">${m.submittedLines}</td><td class="num">${m.approvedLines}</td><td class="num">${m.receiptDocs}</td><td class="num">${m.returnDocs}</td>${mo ? `<td class="num">${globalCnyMoney(m.inAmount || 0)}</td><td class="num">${globalCnyMoney(m.outAmount || 0)}</td><td class="num">${globalCnyMoney(m.endValue || 0)}</td>` : ''}<td class="num">${m.endSkuCount}</td><td class="num">${pctTxt(m.completionRate)}</td></tr>`).join('')}
-        ${mTot ? `<tr style="font-weight:700;background:var(--panel2)"><td>合计（期末不累加）</td><td class="num">${mTot.submittedLines}</td><td class="num">${mTot.approvedLines}</td><td class="num">${mTot.receiptDocs}</td><td class="num">${mTot.returnDocs}</td>${mo ? `<td class="num">${globalCnyMoney(mTot.inAmount || 0)}</td><td class="num">${globalCnyMoney(mTot.outAmount || 0)}</td><td class="num">${globalCnyMoney(mTot.endValue || 0)}</td>` : ''}<td class="num">${mTot.endSkuCount}</td><td class="num">${pctTxt(mTot.completionRate)}</td></tr>` : ''}
+        ${mRows.map(m => `<tr><td><b>${m.month}</b></td><td class="num">${m.submittedLines}</td><td class="num">${m.approvedLines}</td><td class="num">${m.receiptDocs}</td><td class="num">${m.returnDocs}</td>${mo ? `<td class="num">${globalCnyMoney(m.inAmount || 0)}</td><td class="num">${globalCnyMoney(m.outAmount || 0)}</td><td class="num">${globalCnyMoney(m.endValue || 0)}</td>` : ''}<td class="num">${m.endSkuCount}</td>${compCellHtml(m, false)}</tr>`).join('')}
+        ${mTot ? `<tr style="font-weight:700;background:var(--panel2)"><td>合计（期末不累加）</td><td class="num">${mTot.submittedLines}</td><td class="num">${mTot.approvedLines}</td><td class="num">${mTot.receiptDocs}</td><td class="num">${mTot.returnDocs}</td>${mo ? `<td class="num">${globalCnyMoney(mTot.inAmount || 0)}</td><td class="num">${globalCnyMoney(mTot.outAmount || 0)}</td><td class="num">${globalCnyMoney(mTot.endValue || 0)}</td>` : ''}<td class="num">${mTot.endSkuCount}</td>${compCellHtml(mTot, false)}</tr>` : ''}
       </tbody>
     </table></div></div></div>`;
 
@@ -23697,7 +23713,7 @@ async function renderInventoryOverviewReport({ locked = false, prefKey = '' } = 
         { type: 'line', label: '计划完成率(%)', data: mRows.map(m => m.completionRate), yAxisID: 'y1', borderColor: '#f59e0b', backgroundColor: '#f59e0b', tension: .35, spanGaps: true },
       ],
     },
-    options: { scales: { x: { grid: { display: false } }, y: { position: 'left', beginAtZero: true }, y1: { position: 'right', min: 0, max: 100, grid: { display: false } } } },
+    options: { plugins: { tooltip: { callbacks: { afterLabel: ctx => { if (ctx.datasetIndex === 2) { const mr = mRows[ctx.dataIndex]; return mr?.completionMethodLabel ? '权重：' + mr.completionMethodLabel : ''; } return ''; } } } }, scales: { x: { grid: { display: false } }, y: { position: 'left', beginAtZero: true }, y1: { position: 'right', min: 0, max: 100, grid: { display: false } } } },
   });
   chart('r2', {
     data: {

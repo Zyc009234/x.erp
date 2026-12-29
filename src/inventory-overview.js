@@ -475,38 +475,69 @@ function createInventoryOverview(deps) {
     const drillReceiptDocs = [];
     const consumeMap = new Map();
     const drillConsume = [];
-    // Dot P1-7: when demandUnitId is set, filter receipts, returns, and consumption docs consistently
+    // Dot P1-7: when demandUnitId is set, split consolidated receipts/returns by PR line demandUnit
     const selDu = demandUnitId ? allDemandUnits.get(demandUnitId) : null;
     const selDuTokens = selDu ? new Set([selDu.name, selDu.code, ...(Array.isArray(selDu.aliases) ? selDu.aliases : [])].map(x => String(x || '').trim().toLowerCase()).filter(Boolean)) : new Set();
+    const prById = demandUnitId ? new Map(allPrs.map(r => [r.id, r])) : null;
+    const prLineDemandUnit = (requestId, requestLineId) => {
+      if (!prById) return '';
+      const pr = prById.get(requestId);
+      const it = pr?.items?.find(x => x.lineId === requestLineId);
+      return it?.demandUnitId || pr?.demandUnitId || '';
+    };
     const receiptLinksByDoc = new Map();
+    const poLinksByPo = new Map();
     if (demandUnitId) {
       for (const rl of allReceiptLinks) {
         if (!rl || !rl.stockDocId) continue;
         const arr = receiptLinksByDoc.get(rl.stockDocId) || [];
         arr.push(rl); receiptLinksByDoc.set(rl.stockDocId, arr);
       }
-    }
-    const prById = demandUnitId ? new Map(allPrs.map(r => [r.id, r])) : null;
-    const docMatchesDemandUnit = d => {
-      if (!demandUnitId) return true;
-      const rls = receiptLinksByDoc.get(d.id) || [];
-      if (rls.length) {
-        return rls.some(rl => {
-          const pr = prById.get(rl.requestId);
-          const it = pr?.items?.find(x => x.lineId === rl.requestLineId);
-          return (it?.demandUnitId || pr?.demandUnitId || '') === demandUnitId;
-        });
+      for (const l of allPoLinks) {
+        const po = allPurchases.get(l.purchaseId);
+        if (!po || po.status === '已作废') continue;
+        const arr = poLinksByPo.get(l.purchaseId) || [];
+        arr.push(l); poLinksByPo.set(l.purchaseId, arr);
       }
-      if (d.srcOrderId) {
-        const po = allPurchases.get(d.srcOrderId);
-        if (po && (po.demandUnitId || (Array.isArray(po.demandUnitIds) && po.demandUnitIds.length))) {
-          return po.demandUnitId === demandUnitId || (Array.isArray(po.demandUnitIds) && po.demandUnitIds.includes(demandUnitId));
-        }
+    }
+    const headerMatchesDemandUnit = (d, poOverride = null) => {
+      if (!demandUnitId) return true;
+      const po = poOverride || (d.srcOrderId ? allPurchases.get(d.srcOrderId) : null);
+      if (po && (po.demandUnitId || (Array.isArray(po.demandUnitIds) && po.demandUnitIds.length))) {
+        return po.demandUnitId === demandUnitId || (Array.isArray(po.demandUnitIds) && po.demandUnitIds.includes(demandUnitId));
       }
       if (d.useDept && selDuTokens.has(String(d.useDept).trim().toLowerCase())) return true;
       const whObj = whById.get(d.wh || DEFAULT_WH);
       if (whObj && whObj.demandUnitId) return whObj.demandUnitId === demandUnitId;
       return false;
+    };
+    const docMatchesDemandUnit = d => {
+      if (!demandUnitId) return true;
+      const rls = receiptLinksByDoc.get(d.id) || [];
+      if (rls.length) {
+        return rls.some(rl => prLineDemandUnit(rl.requestId, rl.requestLineId) === demandUnitId);
+      }
+      return headerMatchesDemandUnit(d);
+    };
+    const itemAmtRatio = (d, pid, qty) => {
+      const items = (d.items || []).filter(x => x.productId === pid);
+      const totQ = items.reduce((s, x) => s + (+x.qty || 0), 0);
+      if (!(totQ > 0)) return 0;
+      const totA = items.reduce((s, x) => s + docItemAmount(d, x, prodMap, logCostByDoc), 0);
+      return round2(totA * (qty / totQ));
+    };
+    const poShareForProduct = (poId, pid) => {
+      const links = poLinksByPo.get(poId) || [];
+      const matching = links.filter(l => {
+        const pr = prById?.get(l.requestId);
+        const it = pr?.items?.find(x => x.lineId === l.requestLineId);
+        return (l.productId || it?.productId) === pid;
+      });
+      const tot = matching.reduce((s, l) => s + (+l.qty || 0), 0);
+      if (!(tot > 0)) return 0;
+      const mine = matching.filter(l => prLineDemandUnit(l.requestId, l.requestLineId) === demandUnitId)
+        .reduce((s, l) => s + (+l.qty || 0), 0);
+      return mine / tot;
     };
 
     for (const d of allDocs) {
@@ -515,27 +546,73 @@ function createInventoryOverview(deps) {
       const dWh = d.wh || DEFAULT_WH;
       if (effectiveWhSet && !effectiveWhSet.has(dWh)) continue;
       if (storeScope && !storeScope.has(d.storeId || dWh)) continue;
-      if (demandUnitId && !docMatchesDemandUnit(d)) continue;
 
       if (isPurchaseReceiptDoc(d)) {
         let docMatched = false, docAmt = 0;
         const docQtyMap = new Map();
-        for (const it of (d.items || [])) {
-          const p = prodMap.get(it.productId) || {};
-          if (!catOk(p)) continue;
-          docMatched = true;
-          recLineCount++;
-          recSkuIds.add(it.productId);
-          const q = round4(+it.qty || 0);
-          addUnitMap(recQtyMap, p.unit || it.unit || '件', q);
-          addUnitMap(docQtyMap, p.unit || it.unit || '件', q);
-          if (canCost) {
-            const a = docItemAmount(d, it, prodMap, logCostByDoc);
-            docAmt = round2(docAmt + a);
-            recAmount = round2(recAmount + a);
+        const rls = demandUnitId ? (receiptLinksByDoc.get(d.id) || []).filter(rl => (+rl.qty || 0) + (+rl.overQty || 0) > 1e-8) : [];
+        if (demandUnitId && rls.length) {
+          const duRls = rls.filter(rl => prLineDemandUnit(rl.requestId, rl.requestLineId) === demandUnitId);
+          for (const rl of duRls) {
+            const p = prodMap.get(rl.productId) || {};
+            if (!catOk(p)) continue;
+            const q = round4((+rl.qty || 0) + (+rl.overQty || 0));
+            if (!(q > 0)) continue;
+            docMatched = true;
+            recLineCount++;
+            recSkuIds.add(rl.productId);
+            const u = p.unit || rl.unit || '件';
+            addUnitMap(recQtyMap, u, q);
+            addUnitMap(docQtyMap, u, q);
+            if (canCost) {
+              const a = (+rl.unitPrice > 0) ? round2(q * (+rl.unitPrice)) : itemAmtRatio(d, rl.productId, q);
+              docAmt = round2(docAmt + a);
+              recAmount = round2(recAmount + a);
+            }
+            const mb = monthBuckets.get(String(d.date).slice(0, 7));
+            if (mb) mb.receiptLines++;
           }
-          const mb = monthBuckets.get(String(d.date).slice(0, 7));
-          if (mb) mb.receiptLines++;
+        } else if (demandUnitId && d.srcOrderId && (poLinksByPo.get(d.srcOrderId) || []).length) {
+          for (const it of (d.items || [])) {
+            const p = prodMap.get(it.productId) || {};
+            if (!catOk(p)) continue;
+            const share = poShareForProduct(d.srcOrderId, it.productId);
+            if (!(share > 0)) continue;
+            const q = round4((+it.qty || 0) * share);
+            if (!(q > 0)) continue;
+            docMatched = true;
+            recLineCount++;
+            recSkuIds.add(it.productId);
+            const u = p.unit || it.unit || '件';
+            addUnitMap(recQtyMap, u, q);
+            addUnitMap(docQtyMap, u, q);
+            if (canCost) {
+              const a = round2(docItemAmount(d, it, prodMap, logCostByDoc) * share);
+              docAmt = round2(docAmt + a);
+              recAmount = round2(recAmount + a);
+            }
+            const mb = monthBuckets.get(String(d.date).slice(0, 7));
+            if (mb) mb.receiptLines++;
+          }
+        } else {
+          if (demandUnitId && !headerMatchesDemandUnit(d)) continue;
+          for (const it of (d.items || [])) {
+            const p = prodMap.get(it.productId) || {};
+            if (!catOk(p)) continue;
+            docMatched = true;
+            recLineCount++;
+            recSkuIds.add(it.productId);
+            const q = round4(+it.qty || 0);
+            addUnitMap(recQtyMap, p.unit || it.unit || '件', q);
+            addUnitMap(docQtyMap, p.unit || it.unit || '件', q);
+            if (canCost) {
+              const a = docItemAmount(d, it, prodMap, logCostByDoc);
+              docAmt = round2(docAmt + a);
+              recAmount = round2(recAmount + a);
+            }
+            const mb = monthBuckets.get(String(d.date).slice(0, 7));
+            if (mb) mb.receiptLines++;
+          }
         }
         if (docMatched) {
           recDocIds.add(d.id);
@@ -553,13 +630,45 @@ function createInventoryOverview(deps) {
         }
       } else if (isPurchaseReturnDoc(d)) {
         let docMatched = false;
-        for (const it of (d.items || [])) {
-          const p = prodMap.get(it.productId) || {};
-          if (!catOk(p)) continue;
-          docMatched = true;
-          const q = round4(+it.qty || 0);
-          addUnitMap(retQtyMap, p.unit || it.unit || '件', q);
-          if (canCost) retAmount = round2(retAmount + docItemAmount(d, it, prodMap, logCostByDoc));
+        const rls = demandUnitId ? (receiptLinksByDoc.get(d.id) || []).filter(rl => (+rl.qty || 0) < -1e-8) : [];
+        const retSrc = demandUnitId && d.srcOrderKind === 'purchaseReturn' && d.srcOrderId ? get('purchaseReturns', d.srcOrderId) : null;
+        const linkedPoId = retSrc?.purchaseId || retSrc?.srcOrderId || (d.srcOrderKind === 'purchase' ? d.srcOrderId : '');
+        if (demandUnitId && rls.length) {
+          const duRls = rls.filter(rl => prLineDemandUnit(rl.requestId, rl.requestLineId) === demandUnitId);
+          for (const rl of duRls) {
+            const p = prodMap.get(rl.productId) || {};
+            if (!catOk(p)) continue;
+            const q = round4(Math.abs(+rl.qty || 0));
+            if (!(q > 0)) continue;
+            docMatched = true;
+            addUnitMap(retQtyMap, p.unit || rl.unit || '件', q);
+            if (canCost) {
+              const a = (+rl.unitPrice > 0) ? round2(q * (+rl.unitPrice)) : itemAmtRatio(d, rl.productId, q);
+              retAmount = round2(retAmount + a);
+            }
+          }
+        } else if (demandUnitId && linkedPoId && (poLinksByPo.get(linkedPoId) || []).length) {
+          for (const it of (d.items || [])) {
+            const p = prodMap.get(it.productId) || {};
+            if (!catOk(p)) continue;
+            const share = poShareForProduct(linkedPoId, it.productId);
+            if (!(share > 0)) continue;
+            const q = round4((+it.qty || 0) * share);
+            if (!(q > 0)) continue;
+            docMatched = true;
+            addUnitMap(retQtyMap, p.unit || it.unit || '件', q);
+            if (canCost) retAmount = round2(retAmount + round2(docItemAmount(d, it, prodMap, logCostByDoc) * share));
+          }
+        } else {
+          if (demandUnitId && !headerMatchesDemandUnit(d, linkedPoId ? allPurchases.get(linkedPoId) : null)) continue;
+          for (const it of (d.items || [])) {
+            const p = prodMap.get(it.productId) || {};
+            if (!catOk(p)) continue;
+            docMatched = true;
+            const q = round4(+it.qty || 0);
+            addUnitMap(retQtyMap, p.unit || it.unit || '件', q);
+            if (canCost) retAmount = round2(retAmount + docItemAmount(d, it, prodMap, logCostByDoc));
+          }
         }
         if (docMatched) {
           retDocIds.add(d.id);
@@ -567,6 +676,7 @@ function createInventoryOverview(deps) {
           if (mb) mb.returnDocs.add(d.id);
         }
       } else if (isConsumptionDoc(d)) {
+        if (demandUnitId && !docMatchesDemandUnit(d)) continue;
         for (const it of (d.items || [])) {
           const p = prodMap.get(it.productId) || {};
           if (!catOk(p)) continue;
@@ -716,6 +826,8 @@ function createInventoryOverview(deps) {
       pendingLines: byWarehouse.reduce((s, w) => s + w.pendingLines, 0),
       overdueLines: byWarehouse.reduce((s, w) => s + w.overdueLines, 0),
       completionRate: totalCompRate,
+      completionMethod: totalCompMethod,
+      completionMethodLabel: totalCompMethodLabel,
       receiptDocs: recDocIds.size,
       receiptAmount: canCost ? recAmount : null,
       endSkuCount: endSkuSet.size, // SKU 去重，不简单累加
@@ -736,9 +848,31 @@ function createInventoryOverview(deps) {
       };
     }).sort((a, b) => (b.completionRate ?? -1) - (a.completionRate ?? -1) || b.approvedLines - a.approvedLines);
 
-    const byTopCategory = (matSummary.byTopCat || [])
-      .slice()
-      .sort((a, b) => compareTopCatNatural ? compareTopCatNatural(a.topCat, b.topCat) : String(a.topCat).localeCompare(String(b.topCat), 'zh-CN'));
+    // Dot P1-5 残余: exclude zero-ending-stock items (e.g. from unselected warehouses) from category share itemCount
+    const topCatMap = new Map();
+    for (const r of matSummary.rows) {
+      if (!(r.endQ > 1e-8)) continue;
+      const tc = r.topCategory || '未分类';
+      const g = topCatMap.get(tc) || { topCat: tc, itemCount: 0, units: new Set(), qMap: new Map(), endA: 0 };
+      g.itemCount += 1;
+      const u = String(r.unit || '件').trim() || '件';
+      g.units.add(u);
+      addUnitMap(g.qMap, u, r.endQ);
+      if (canCost) g.endA = round2(g.endA + (+r.endA || 0));
+      topCatMap.set(tc, g);
+    }
+    const byTopCategory = [...topCatMap.values()].map(g => {
+      const endQSplit = fmtUnitMap(g.qMap);
+      return {
+        topCat: g.topCat,
+        itemCount: g.itemCount,
+        mixedUnits: g.units.size > 1,
+        endQ: g.units.size > 1 ? null : (endQSplit.breakdown[0]?.qty ?? 0),
+        endQSplit,
+        endQtyText: endQSplit.text,
+        endA: canCost ? g.endA : null,
+      };
+    }).sort((a, b) => compareTopCatNatural ? compareTopCatNatural(a.topCat, b.topCat) : String(a.topCat).localeCompare(String(b.topCat), 'zh-CN'));
 
     const consumptionTop10 = [...consumeMap.values()]
       .map(c => ({
@@ -761,6 +895,8 @@ function createInventoryOverview(deps) {
       endValue: canCost ? endValue : null,
       endSkuCount: endSkuSet.size,
       completionRate: totalCompRate,
+      completionMethod: totalCompMethod,
+      completionMethodLabel: totalCompMethodLabel,
     };
 
     const notes = [];

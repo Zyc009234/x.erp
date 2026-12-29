@@ -6020,14 +6020,20 @@ function userWhAccessEntry(ctx) {
   return { readWhIds: Array.isArray(entry.readWhIds) ? entry.readWhIds : [], writeWhIds: Array.isArray(entry.writeWhIds) ? entry.writeWhIds : [] };
 }
 function userWhReadScope(ctx) {
+  const base = userWhScope(ctx);
   const entry = userWhAccessEntry(ctx);
-  if (entry) return new Set([...entry.readWhIds, ...entry.writeWhIds]);
-  return userWhScope(ctx);
+  if (!entry) return base;
+  const acc = new Set([...entry.readWhIds, ...entry.writeWhIds]);
+  if (!base) return acc;
+  return new Set([...acc].filter(id => base.has(id)));
 }
 function userWhWriteScope(ctx) {
+  const base = userWhScope(ctx);
   const entry = userWhAccessEntry(ctx);
-  if (entry) return new Set(entry.writeWhIds);
-  return userWhScope(ctx);
+  if (!entry) return base;
+  const acc = new Set(entry.writeWhIds);
+  if (!base) return acc;
+  return new Set([...acc].filter(id => base.has(id)));
 }
 function assertWhAllowed(ctx, whId, label = '单据') {
   const scope = userWhWriteScope(ctx);
@@ -8209,86 +8215,84 @@ function visibleData(ctx) {
   const storeScope = userStoreScope(ctx);
   const whPolVis = resolveUserWhPolicy(ctx);
   const readWhScope = userWhReadScope(ctx);
-  if (!storeScope && readWhScope) {
-    data.warehouses = data.warehouses.filter(w => readWhScope.has(w.id));
-    data.warehouseBins = data.warehouseBins.filter(b => readWhScope.has(b.whId));
-    data.stockLogs = (data.stockLogs || []).filter(l => readWhScope.has(l.wh || DEFAULT_WH));
-    data.stockDocs = (data.stockDocs || []).filter(d => readWhScope.has(d.wh || DEFAULT_WH));
-    data.checkDocs = (data.checkDocs || []).filter(d => readWhScope.has(d.wh || DEFAULT_WH));
-    data.transferDocs = (data.transferDocs || []).filter(d => readWhScope.has(d.from || DEFAULT_WH) || readWhScope.has(d.to || DEFAULT_WH));
-  }
-  if (storeScope) {
-    const whScope = userWhScope(ctx) || storeScope;
+  const effWhScope = readWhScope || userWhScope(ctx) || storeScope;
+  const effStoreScope = storeScope || effWhScope;
+  if (effStoreScope) {
+    const whScope = effWhScope || effStoreScope;
+    const matchDocScope = o => {
+      if (!o) return false;
+      const whId = o.wh || o.storeId || DEFAULT_WH;
+      const stId = o.storeId || o.wh || DEFAULT_WH;
+      if (storeScope && !storeScope.has(stId)) return false;
+      return whScope.has(whId);
+    };
     data.todos = data.todos.filter(t => todoAllowedInScope(ctx, t));
     data.warehouses = data.warehouses.filter(w => whScope.has(w.id));
     data.warehouseBins = data.warehouseBins.filter(b => whScope.has(b.whId));
     if (Array.isArray(data.scrapRecords)) data.scrapRecords = data.scrapRecords.filter(r => whScope.has(r.wh || DEFAULT_WH));
-    data.demandUnits = (whPolVis.explicit && whPolVis.mode === 'none') ? [] : (data.demandUnits || []).filter(u => !u.storeId || storeScope.has(u.storeId));
+    data.demandUnits = (whPolVis.explicit && whPolVis.mode === 'none') ? [] : (data.demandUnits || []).filter(u => !u.storeId || effStoreScope.has(u.storeId));
     if (Array.isArray(data.purchaseRequests)) {
       data.purchaseRequests = (whPolVis.explicit && whPolVis.mode === 'none')
         ? []
         : data.purchaseRequests.filter(pr => {
-            if (!prAllowedInScope(pr, storeScope)) return false;
+            if (!prAllowedInScope(pr, effStoreScope)) return false;
             if (!P.has('purchase') && !P.has('inv.in') && !P.has('inv.view')) {
               return pr.creatorId === ctx.user.id || (pr.steps || []).some(s => (s.approvers || []).includes(ctx.user.username));
             }
             return true;
           });
     }
-    // R09：采购批次按门店范围过滤，防止跨门店读取他店采购批次及敏感运费
+    // R09：采购批次按门店/仓库范围过滤，防止跨仓读取他仓采购批次及敏感运费
     if (Array.isArray(data.purchaseBatches)) {
       const allPos = list('purchases');
       data.purchaseBatches = data.purchaseBatches.filter(b => {
-        if (b.storeId && !storeScope.has(b.storeId)) return false;
+        if (b.storeId && !effStoreScope.has(b.storeId)) return false;
         const linked = allPos.filter(o => o.batchId === b.id && o.status !== '已作废');
-        if (linked.length) return linked.every(o => storeScope.has(o.storeId || o.wh || DEFAULT_WH));
-        return b.storeId ? storeScope.has(b.storeId) : (b.creatorId === ctx.user.id);
+        if (linked.length) return linked.every(o => effStoreScope.has(o.storeId || o.wh || DEFAULT_WH));
+        return b.storeId ? effStoreScope.has(b.storeId) : (b.creatorId === ctx.user.id);
       });
     }
     data.planReceiptLinks = (data.planReceiptLinks || []).filter(l => {
-      if (l.storeId || l.wh) { if (!storeScope.has(l.storeId || l.wh)) return false; }
-      if (l.stockDocId) { const sd = get('stockDocs', l.stockDocId); if (sd && !storeScope.has(sd.storeId || sd.wh || DEFAULT_WH)) return false; }
-      if (l.purchaseId) { const po = get('purchases', l.purchaseId); if (po && !storeScope.has(po.storeId || po.wh || DEFAULT_WH)) return false; }
+      if (l.storeId || l.wh) { if (!whScope.has(l.wh || l.storeId) || (storeScope && !storeScope.has(l.storeId || l.wh))) return false; }
+      if (l.stockDocId) { const sd = get('stockDocs', l.stockDocId); if (sd && !matchDocScope(sd)) return false; }
+      if (l.purchaseId) { const po = get('purchases', l.purchaseId); if (po && !matchDocScope(po)) return false; }
       if (l.requestId) {
         const pr = get('purchaseRequests', l.requestId);
         if (pr) {
           const it = (pr.items || []).find(x => x.lineId === l.requestLineId);
-          if (it ? !prLineAllowedInScope(pr, it, storeScope) : !prAllowedInScope(pr, storeScope)) return false;
+          if (it ? !prLineAllowedInScope(pr, it, effStoreScope) : !prAllowedInScope(pr, effStoreScope)) return false;
         }
       }
       return true;
     });
     data.batches = (data.batches || []).filter(b => whScope.has(b.wh || DEFAULT_WH));
     const allowedDocNos = new Set([
-      ...(data.stockDocs || []).filter(o => storeScope.has(o.storeId || o.wh)).map(o => o.no),
-      ...(data.sales || []).filter(o => storeScope.has(o.storeId || o.wh)).map(o => o.no),
-      ...(data.purchases || []).filter(o => storeScope.has(o.storeId || o.wh)).map(o => o.no),
+      ...(data.stockDocs || []).filter(matchDocScope).map(o => o.no),
+      ...(data.sales || []).filter(matchDocScope).map(o => o.no),
+      ...(data.purchases || []).filter(matchDocScope).map(o => o.no),
     ]);
     data.serials = (data.serials || [])
       .filter(s => (s.wh ? whScope.has(s.wh) : Array.isArray(s.history) && s.history.some(h => h.ref && allowedDocNos.has(h.ref))))
       .map(s => ({ ...s, history: Array.isArray(s.history) ? s.history.filter(h => !h.ref || allowedDocNos.has(h.ref)) : [] }));
-    for (const col of ['sales', 'salesReturns', 'purchases', 'purchaseReturns']) {
-      data[col] = data[col].filter(o => storeScope.has(o.storeId || o.wh));
+    for (const col of ['sales', 'salesReturns', 'purchases', 'purchaseReturns', 'stockDocs', 'checkDocs', 'stockLogs']) {
+      data[col] = (data[col] || []).filter(o => storeScope ? storeScope.has(o.storeId || o.wh) : whScope.has(o.wh || o.storeId || DEFAULT_WH));
     }
-    for (const col of ['stockDocs', 'checkDocs', 'stockLogs']) {
-      data[col] = data[col].filter(o => storeScope.has(o.storeId || o.wh));
-    }
-    data.transferDocs = data.transferDocs.filter(o => storeScope.has(o.from) || storeScope.has(o.to));
-    if (whPolVis.explicit && whPolVis.mode === 'selected') {
+    data.transferDocs = data.transferDocs.filter(o => effStoreScope.has(o.from) || effStoreScope.has(o.to));
+    if ((whPolVis.explicit && whPolVis.mode === 'selected') || !!userWhAccessEntry(ctx)) {
       for (const col of ['sales', 'salesReturns', 'purchases', 'purchaseReturns', 'stockDocs', 'checkDocs', 'stockLogs']) {
         data[col] = (data[col] || []).filter(o => whScope.has(o.wh || o.storeId || DEFAULT_WH));
       }
     }
-    data.repairOrders = data.repairOrders.filter(o => storeScope.has(o.storeId || o.wh || DEFAULT_WH));
-    data.engJobs = data.engJobs.filter(o => storeScope.has(o.storeId || o.wh || DEFAULT_WH));
-    data.finance = data.finance.filter(f => (f.storeId && storeScope.has(f.storeId)) || (!f.storeId && f.operator === ctx.user.name));
-    data.shipments = data.shipments.filter(s => { const sid = shipmentStoreId(s); return sid ? storeScope.has(sid) : s.creatorId === ctx.user.id; });
+    data.repairOrders = data.repairOrders.filter(o => effStoreScope.has(o.storeId || o.wh || DEFAULT_WH));
+    data.engJobs = data.engJobs.filter(o => effStoreScope.has(o.storeId || o.wh || DEFAULT_WH));
+    data.finance = data.finance.filter(f => (f.storeId && effStoreScope.has(f.storeId)) || (!f.storeId && f.operator === ctx.user.name));
+    data.shipments = data.shipments.filter(s => { const sid = shipmentStoreId(s); return sid ? effStoreScope.has(sid) : s.creatorId === ctx.user.id; });
     data.partyPayments = data.partyPayments.filter(pp => {
-      if (pp.storeId) return storeScope.has(pp.storeId);
+      if (pp.storeId) return effStoreScope.has(pp.storeId);
       const allocs = ppAllocs(pp);
       if (allocs.length) {
         const col = pp.partyType === 'supplier' ? 'purchases' : 'sales';
-        return allocs.every(a => { const o = get(col, a.orderId); return o && storeScope.has(o.storeId || o.wh); });
+        return allocs.every(a => { const o = get(col, a.orderId); return o && effStoreScope.has(o.storeId || o.wh); });
       }
       return pp.creator === ctx.user.name;
     });
@@ -8298,10 +8302,10 @@ function visibleData(ctx) {
         return links.every(l => {
           const col = invoiceLinkCol(l.orderKind);
           const o = col ? get(col, l.orderId) : null;
-          return o ? storeScope.has(o.storeId || o.wh || DEFAULT_WH) : false;
+          return o ? effStoreScope.has(o.storeId || o.wh || DEFAULT_WH) : false;
         });
       }
-      if (inv.storeId) return storeScope.has(inv.storeId);
+      if (inv.storeId) return effStoreScope.has(inv.storeId);
       return inv.creatorId === ctx.user.id || inv.creator === ctx.user.name;
     });
     data.products = data.products.map(p => {
@@ -14536,7 +14540,15 @@ const dbRevision = () => S_REV.tc.get().t + '.' + S_REV.dv.get().data_version;
 const apiDataCache = new Map();
 function apiDataFor(ctx) {
   const sc = userStoreScope(ctx);
-  const key = [dbRevision(), today(), ctx.user.id, ctx.user.role, ctx.user.role_id || '', activeWorkspaceProfile()?.id || '', sc ? [...sc].sort().join(',') : '*', [...ctx.perms].sort().join(',')].join('|');
+  const rsc = userWhReadScope(ctx);
+  const wsc = userWhWriteScope(ctx);
+  const key = [
+    dbRevision(), today(), ctx.user.id, ctx.user.role, ctx.user.role_id || '', activeWorkspaceProfile()?.id || '',
+    sc ? [...sc].sort().join(',') : '*',
+    rsc ? [...rsc].sort().join(',') : '*',
+    wsc ? [...wsc].sort().join(',') : '*',
+    [...ctx.perms].sort().join(',')
+  ].join('|');
   const hit = apiDataCache.get(ctx.user.id);
   if (hit && hit.key === key && Date.now() - hit.at < 30e3) return hit;
   const json = JSON.stringify(visibleData(ctx));
@@ -15656,6 +15668,7 @@ function buildCategoryImportMatcher(configuredCats = [], productCats = [], opts 
     }
   }
   const exactLowerMap = new Map();
+  const exactNormListMap = new Map();
   const leafExactMap = new Map();
   const codeMap = new Map();
   const nameMap = new Map();
@@ -15674,13 +15687,14 @@ function buildCategoryImportMatcher(configuredCats = [], productCats = [], opts 
     const normName = normCatToken(name);
     metaByPath.set(p, { path: p, leaf, code, name, normName, depth: parts.length });
     const pk = parts.map(normCatToken).join('/');
+    push(exactNormListMap, pk, p);
     if (!exactLowerMap.has(pk)) exactLowerMap.set(pk, p);
     if (preferDeeper && parts.length < 2) continue;
     push(leafExactMap, normCatToken(leaf), p);
     if (code) push(codeMap, code, p);
     if (normName) push(nameMap, normName, p);
   }
-  return { exactSet, configuredSet, exactLowerMap, leafExactMap, codeMap, nameMap, metaByPath, sortedPaths };
+  return { exactSet, configuredSet, exactLowerMap, exactNormListMap, leafExactMap, codeMap, nameMap, metaByPath, sortedPaths };
 }
 function matchImportCategory(rawCat, matcher, opts = {}) {
   const { isUpdate = false, existingCategory = '', strictUnmatched = false, forRematch = false } = opts;
@@ -15697,28 +15711,50 @@ function matchImportCategory(rawCat, matcher, opts = {}) {
   if (rawTrim.includes('/')) {
     let normPath = '';
     try { normPath = categoryName(rawTrim, true); } catch (e) { return { raw: rawTrim, error: e.message }; }
+    if (matcher.exactSet.has(normPath)) {
+      return { raw: rawTrim, status: 'exact', statusLabel: '完整路径', matchedPath: normPath, candidates: [], reason: '', auto: true, blocking: false };
+    }
     const normKey = normPath.split('/').map(normCatToken).join('/');
-    const hit = matcher.exactLowerMap.get(normKey);
-    if (hit) {
-      return { raw: rawTrim, status: 'exact', statusLabel: '完整路径', matchedPath: hit, candidates: [], reason: '', auto: true, blocking: false };
+    const normHits = (matcher.exactNormListMap?.get(normKey) || []);
+    if (normHits.length === 1) {
+      return { raw: rawTrim, status: 'matched_leaf', statusLabel: '自动匹配(规范化)', matchedPath: normHits[0], candidates: normHits, reason: '', auto: true, blocking: false };
+    }
+    if (normHits.length > 1) {
+      return { raw: rawTrim, status: 'ambiguous', statusLabel: '多候选待选', matchedPath: '', candidates: normHits, reason: `规范化后存在 ${normHits.length} 个候选分类，请人工选择`, auto: false, blocking: true };
     }
     if (strictUnmatched) {
       return { raw: rawTrim, status: 'unmatched', statusLabel: '未匹配待处理', matchedPath: '', candidates: [], reason: `分类路径「${normPath}」在现有分类树中不存在，请选择已有分类或明确新建`, auto: false, blocking: true };
     }
     return { raw: rawTrim, status: 'unmatched', statusLabel: '未匹配(将按原路径写入)', matchedPath: normPath, candidates: [], reason: '', auto: false, blocking: false };
   }
+  const singleNormHits = matcher.exactNormListMap?.get(normCatToken(rawTrim)) || [];
+  const selfExact = matcher.exactSet.has(rawTrim) ? rawTrim : (singleNormHits.length === 1 ? singleNormHits[0] : '');
   // Priority 1: explicit registered single-level path takes strict priority over legacy separator replacement
-  const selfExact = matcher.exactLowerMap.get(normCatToken(rawTrim));
-  if (selfExact && !forRematch) {
-    return { raw: rawTrim, status: 'exact', statusLabel: '完整路径', matchedPath: selfExact, candidates: [], reason: '', auto: true, blocking: false };
+  if (!forRematch) {
+    if (matcher.exactSet.has(rawTrim)) {
+      return { raw: rawTrim, status: 'exact', statusLabel: '完整路径', matchedPath: rawTrim, candidates: [], reason: '', auto: true, blocking: false };
+    }
+    if (singleNormHits.length === 1) {
+      return { raw: rawTrim, status: 'matched_leaf', statusLabel: '自动匹配(规范化)', matchedPath: singleNormHits[0], candidates: singleNormHits, reason: '', auto: true, blocking: false };
+    }
+    if (singleNormHits.length > 1) {
+      return { raw: rawTrim, status: 'ambiguous', statusLabel: '多候选待选', matchedPath: '', candidates: singleNormHits, reason: `规范化后存在 ${singleNormHits.length} 个候选分类，请人工选择`, auto: false, blocking: true };
+    }
   }
   if (/[／\\>＞]/.test(rawTrim)) {
     const legacyNorm = rawTrim.split(/[／\\>＞]/).map(x => x.trim()).filter(Boolean);
     if (legacyNorm.length >= 2 && legacyNorm.length <= 3) {
+      const legacyExactPath = legacyNorm.join('/');
+      if (matcher.exactSet.has(legacyExactPath)) {
+        return { raw: rawTrim, status: 'matched_leaf', statusLabel: '自动匹配(旧分隔符)', matchedPath: legacyExactPath, candidates: [legacyExactPath], reason: '', auto: true, blocking: false };
+      }
       const legacyKey = legacyNorm.map(normCatToken).join('/');
-      const legacyHit = matcher.exactLowerMap.get(legacyKey);
-      if (legacyHit) {
-        return { raw: rawTrim, status: 'exact', statusLabel: '完整路径', matchedPath: legacyHit, candidates: [], reason: '', auto: true, blocking: false };
+      const legacyHits = (matcher.exactNormListMap?.get(legacyKey) || []);
+      if (legacyHits.length === 1) {
+        return { raw: rawTrim, status: 'matched_leaf', statusLabel: '自动匹配(旧分隔符)', matchedPath: legacyHits[0], candidates: legacyHits, reason: '', auto: true, blocking: false };
+      }
+      if (legacyHits.length > 1) {
+        return { raw: rawTrim, status: 'ambiguous', statusLabel: '多候选待选', matchedPath: '', candidates: legacyHits, reason: `旧分隔符转换后存在 ${legacyHits.length} 个候选分类，请人工选择`, auto: false, blocking: true };
       }
     }
   }
@@ -15786,6 +15822,9 @@ function matchImportCategory(rawCat, matcher, opts = {}) {
   // Priority 6: unmatched
   if (selfExact && forRematch) {
     return { raw: rawTrim, status: 'exact', statusLabel: '已归位', matchedPath: selfExact, candidates: [], reason: '', auto: true, blocking: false };
+  }
+  if (!selfExact && forRematch && singleNormHits.length > 1) {
+    return { raw: rawTrim, status: 'ambiguous', statusLabel: '多候选待选', matchedPath: '', candidates: singleNormHits, reason: `规范化后存在 ${singleNormHits.length} 个候选分类，请人工选择`, auto: false, blocking: true };
   }
   return {
     raw: rawTrim, status: 'unmatched', statusLabel: '未匹配待处理',
@@ -16447,7 +16486,7 @@ function computeAgingAmountBuckets(layers, endQ, endA, asOf) {
   };
 }
 function prepareMaterialData(ctx) {
-  const scope = userStoreScope(ctx);
+  const scope = userWhReadScope(ctx) || userStoreScope(ctx);
   const voidedDocNos = new Set(list('stockDocs').filter(d => d.status === '已作废').map(d => d.no));
   const allLogs = list('stockLogs').filter(l => {
     // H05：与前端收发存严格一致，排除作废与作废冲回流水
@@ -16808,6 +16847,7 @@ route('GET', '/api/reports/material-summary-export-data', ctx => {
   const grandTotal = {
     itemCount: filtered.length,
     groupCount: groups.length,
+    mixedUnits: new Set(filtered.map(r => String(r.unit || '件').trim() || '件')).size > 1,
     beginQ: formatUnitSplit(filtered, 'beginQ'),
     inQ: formatUnitSplit(filtered, 'inQ'),
     outQ: formatUnitSplit(filtered, 'outQ'),
@@ -25180,6 +25220,7 @@ function saveUserWhScope(userId, b) {
   }
   s.whAccessScopes = next;
   setMeta('settings', s);
+  clearReportAndDataCaches();
 }
 route('POST', '/api/users', ctx => {
   const id = createUser(ctx.body);
@@ -27899,7 +27940,10 @@ openApi = require('./open-api').createOpenApi({ db, route, tx, get, list, put, d
   ecCheckout, ecReceiver, orderRemainingByProduct, round4, today, uid, unitQty, userWhScope });
 invOverview = require('./inventory-overview').createInventoryOverview({
   list, get, getMeta, fail, str, today, round2, round4, round6,
-  DEFAULT_WH, userWhScope, userStoreScope, resolveUserWhPolicy, seesCost,
+  DEFAULT_WH,
+  userWhScope: ctx => userWhReadScope(ctx) || userWhScope(ctx),
+  userStoreScope: ctx => userStoreScope(ctx) || userWhReadScope(ctx),
+  resolveUserWhPolicy, seesCost,
   prepareMaterialData, computeMaterialSummary, compareTopCatNatural,
   resolveServerCategory, buildServerCategoryContext,
   prAllowedInScope, prLineAllowedInScope,
@@ -27923,8 +27967,9 @@ businessExtras=AGRI.create({route,get,list,put,del,tx,fail,uid,str,today,audit,g
 const specialMaterials = require('./special-materials').createSpecialMaterials({
   route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str,
   today, isDate, round2, round4, DEFAULT_WH,
-  userStoreScope, userWhScope: typeof userWhScope === 'function' ? userWhScope : userStoreScope,
-  assertWhAllowed, seesCost, computeMaterialSummary,
+  userStoreScope: ctx => userStoreScope(ctx) || userWhReadScope(ctx),
+  userWhScope: ctx => userWhReadScope(ctx) || userWhScope(ctx),
+  assertWhAllowed, seesCost, computeMaterialSummary, prepareMaterialData,
 });
 ecommerceAnalytics = EA.create({ db, route, tx, fail, uid, str, audit, getMeta, setMeta, settings: () => getMeta('settings', {}) });
 function clientIp(req) {
