@@ -225,7 +225,7 @@ struct Index {
           })
       } else {
         Column({ space: 16 }) {
-          Text('x.erp')
+          Text('x.erp移动版')
             .fontSize(26)
             .fontWeight(FontWeight.Bold)
             .fontColor('#0F766E')
