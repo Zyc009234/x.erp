@@ -19253,5 +19253,6 @@
   "更新专项物资配置": "Update special material config",
   "专项分类": "Special Category",
   "未标注专项": "Untagged Special",
-  "允许无入账直接处置": "Allow direct disposal without intake"
+  "允许无入账直接处置": "Allow direct disposal without intake",
+  "绑定目标仓库": "to bind the target warehouse"
 }

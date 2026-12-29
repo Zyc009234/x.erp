@@ -77,7 +77,7 @@ test('Dot P1-1..P1-7, P2-1..P2-4, and Ruixing PM #1-#3 comprehensive verificatio
       dir: 'in', type: '期初入库', date: todayStr, wh: whA, items: [{ productId: p1.id, qty: 1, price: 10 }]
     }, tokB);
     assert.equal(badIn.status, 403);
-    assert.match(badIn.data.error, /维护中心01/);
+    assert.ok(!badIn.data.error.includes('维护中心01'), '403 must not leak unauthorized warehouse name');
     assert.match(badIn.data.error, /配煤二中心/);
     assert.match(badIn.data.error, /多仓库数据权限/);
 
@@ -99,7 +99,7 @@ test('Dot P1-1..P1-7, P2-1..P2-4, and Ruixing PM #1-#3 comprehensive verificatio
       rows: [{ sku: 'IMP-A01', name: '越权件', unit: '个', stock: 1, wh: '维护中心01' }],
     }, tokB);
     assert.equal(impBad.status, 403);
-    assert.match(impBad.data.error, /维护中心01/);
+    assert.ok(!impBad.data.error.includes('维护中心01'), '403 must not leak unauthorized warehouse name');
     assert.match(impBad.data.error, /多仓库数据权限/);
 
     // No-warehouse user gets clear error when stock > 0 and no wh

@@ -147,7 +147,7 @@ test('#155 center summary & #158 read-only cross-warehouse vs write-locked user 
 
     const writeB = await h.admin('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', wh: wB.id, date: todayStr, items: [{ productId: p.id, qty: 2, price: 20 }] }, tok);
     assert.equal(writeB.status, 403);
-    assert.match(writeB.data.error, /无权操作该仓库/);
+    assert.match(writeB.data.error, /无权操作(该仓库|其他门店或未授权仓库)/);
 
     // Also verify transfer to read-only warehouse B is blocked (403)
     const trBlocked = await h.admin('POST', '/api/transfers', { from: wA.id, to: wB.id, date: todayStr, items: [{ productId: p.id, qty: 1 }] }, tok);

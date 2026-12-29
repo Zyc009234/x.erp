@@ -5876,15 +5876,13 @@ function defaultWhFor(ctx) {
   return s ? ([...s][0] || '') : DEFAULT_WH;
 }
 function formatWhScopeHint(ctx, attemptedWhId, label = '单据') {
-  const whObj = attemptedWhId ? get('warehouses', attemptedWhId) : null;
-  const attemptedName = whObj ? whObj.name : (attemptedWhId || '默认仓库');
   const scope = userWhScope(ctx) || userStoreScope(ctx);
   const allowedNames = scope ? [...scope].map(id => get('warehouses', id)?.name || id).filter(Boolean) : [];
   if (scope && scope.size === 0) {
-    return `当前账号暂无任何已授权仓库，无法操作${label}「${attemptedName}」；请管理员在「系统设置 → 多仓库数据权限」为当前账号绑定仓库`;
+    return `当前账号暂无任何已授权仓库，无法操作${label}；请管理员在「系统设置 → 多仓库数据权限」为当前账号绑定仓库`;
   }
   const boundTxt = allowedNames.length ? `当前已授权仓库：${allowedNames.join('、')}` : '当前未绑定该仓库';
-  return `无权操作其他门店或未授权仓库「${attemptedName}」的${label}（${boundTxt}）；请切换至已授权仓库，或请管理员在「系统设置 → 多仓库数据权限」为当前账号绑定「${attemptedName}」`;
+  return `无权操作其他门店或未授权仓库的${label}（${boundTxt}）；请切换至已授权仓库，或请管理员在「系统设置 → 多仓库数据权限」绑定目标仓库`;
 }
 function orderAllowedInWhScope(ctx, o) {
   if (!o) return false;
@@ -7181,7 +7179,8 @@ function importProducts(ctx, opts = {}) {
       for (const wid of whScope) s = round4(s + whQty(prod, wid));
       return s;
     };
-    const fallbackWhId = defaultWhFor(ctx) || '';
+    const whPolImp = resolveUserWhPolicy(ctx);
+    const fallbackWhId = (whPolImp.explicit && whPolImp.mode === 'selected') ? (whPolImp.defaultWh || '') : (whPolImp.explicit && whPolImp.mode === 'none' ? '' : DEFAULT_WH);
     const resolveImportWh = (rawVal, lineNo, isExplicit) => {
       const q = str(rawVal, 80);
       if (!q) {
