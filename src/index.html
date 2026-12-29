@@ -1308,7 +1308,6 @@ function buildCatCtx(catList, prodCats) {
     const n = normalizeSlashCat(v);
     if (!n.valid || n.parts.length !== 1) continue;
     const s = n.canonical;
-    if (/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(s)) continue;
     explicitTopSet.add(s);
     allTopsSet.add(s);
   }
@@ -1413,7 +1412,7 @@ function resolveCategory(cat, catList, prodCats) {
     }
   }
   // Explicit registered top-level path takes strict priority over legacy separator or leaf matching
-  if (ctx.explicitTopSet.has(s) || (ctx.configuredCanonical.has(s) && !/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(s))) {
+  if (ctx.explicitTopSet.has(s) || ctx.configuredCanonical.has(s)) {
     return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'explicit_top' });
   }
   const sepCands = findLegacySepCandidates(s);
@@ -1425,23 +1424,6 @@ function resolveCategory(cat, catList, prodCats) {
   }
   if (allCands.length > 1) {
     return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: [...allCands], legacyMatched: false, reason: sepCands.length ? 'ambiguous_legacy' : 'ambiguous_leaf' });
-  }
-  const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(s);
-  if (cm) {
-    const codeNum = Number(cm[1]);
-    if (codeNum > 0) {
-      const matchAll = listTop => listTop.filter(t => {
-        if (t === s) return false;
-        const am = /^(\d{1,3})[、.．\s\-—_]/.exec(t);
-        if (am && Number(am[1]) === codeNum) return true;
-        return catZhOrderNum(t) === codeNum;
-      });
-      const hits = matchAll(ctx.allTops);
-      if (hits.length === 1) return memo({ raw: rawStr, path: hits[0] + '/' + s, topCat: hits[0], parts: [hits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' });
-      if (hits.length > 1) return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: hits.map(h => h + '/' + s), legacyMatched: false, reason: 'ambiguous_coded' });
-      const stdHits = matchAll(CAT_STD33);
-      if (stdHits.length >= 1) return memo({ raw: rawStr, path: stdHits[0] + '/' + s, topCat: stdHits[0], parts: [stdHits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' });
-    }
   }
   return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'literal' });
 }
@@ -1472,7 +1454,7 @@ function validCategoryPath(value){const parts=String(value||'').trim().split('/'
 const catParentChoices = values => catPaths(values).filter(v=>validCategoryPath(v)&&v.split('/').length<3);
 const defaultProdUnit = () => (db && db.settings && db.settings.defaultUnit && String(db.settings.defaultUnit).trim()) || '个';
 const catMatch = (cat, v, catList) => { if (v == null || v === '') return true; const res = resolveCategory(cat, catList); const vTrim = String(v).trim(); if (vTrim === '未分类') return !res.path || res.path === '未分类'; const tn = normalizeSlashCat(v); const target = tn.valid ? tn.canonical : vTrim; if (!target) return true; if (res.path === target || res.path.startsWith(target + '/')) return true; const rn = normalizeSlashCat(cat); const rawKey = rn.valid ? rn.canonical : String(cat ?? '').trim(); return !!(rawKey && (rawKey === target || rawKey.startsWith(target + '/'))); };
-const topCatOf = (cat, catList) => { if (typeof resolveCategory === 'function') return resolveCategory(cat, catList).topCat; const s = String(cat ?? '').trim(); if (!s) return '未分类'; const isValid = v => { const ps = String(v || '').trim().split('/').map(x => x.trim()); return !/[\x00-\x1f\x7f]/.test(String(v)) && ps.length <= 3 && ps.every(x => x && x.length <= 40); }; const all = Array.isArray(catList) ? catList : (typeof cats === 'function' ? (() => { try { return cats(); } catch { return []; } })() : []); const known = new Set(); const explicitTops = new Set(); const leafMap = new Map(); for (const v of all) { if (!v || typeof v !== 'string') continue; if (isValid(v)) { const ps = v.trim().split('/').map(x => x.trim()); for (let i = 1; i <= ps.length; i++) known.add(ps.slice(0, i).join('/')); if (ps.length > 1) explicitTops.add(ps[0]); } } for (const v of all) { if (!v || typeof v !== 'string' || !isValid(v)) continue; const ps = v.trim().split('/').map(x => x.trim()); if (ps.length !== 1) continue; const t = ps[0]; if (/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(t)) continue; explicitTops.add(t); } for (const p of known) { const ps = p.split('/'); if (ps.length < 2) continue; const leaf = ps[ps.length - 1]; const arr = leafMap.get(leaf) || []; if (!arr.includes(p)) arr.push(p); leafMap.set(leaf, arr); } const sepCands = str => { if (!/[／\\>＞]/.test(str)) return []; const out = new Set(); const ck = ps => { if (ps.length < 2 || ps.length > 3 || !ps.every(x => x && x.length <= 40 && !x.includes('/'))) return; const c = ps.join('/'); if (known.has(c)) out.add(c); }; ck(str.split(/[\/／\\>＞]/).map(x => x.trim())); const idxs = []; for (let i = 0; i < str.length; i++) { const ch = str[i]; if (ch === '/' || ch === '／' || ch === '\\' || ch === '>' || ch === '＞') { idxs.push(i); if (idxs.length > 6) break; } } if (idxs.length >= 2 && idxs.length <= 6) { const tg = x => x.trim().replace(/\s*([／\\>＞])\s*/g, '$1'); for (let a = 0; a < idxs.length; a++) { const i1 = idxs[a], l1 = str.slice(0, i1), r1 = str.slice(i1 + 1); ck([l1.trim(), r1.trim()]); ck([tg(l1), tg(r1)]); for (let b = a + 1; b < idxs.length; b++) { const i2 = idxs[b], p1 = str.slice(0, i1), p2 = str.slice(i1 + 1, i2), p3 = str.slice(i2 + 1); ck([p1.trim(), p2.trim(), p3.trim()]); ck([tg(p1), tg(p2), tg(p3)]); } } } return [...out]; }; if (s.includes('/')) { const ok = isValid(s); if (!ok && /[／\\>＞]/.test(s)) { const sc = sepCands(s); if (sc.length === 1) return sc[0].split('/')[0]; if (sc.length > 1) return s; } const ps = s.split('/').map(x => x.trim()).filter(Boolean); if (ps.length >= 1) return ps[0]; } if (explicitTops.has(s)) return s; const sc = sepCands(s), lc = leafMap.get(s) || []; const ac = [...new Set([...sc, ...lc])]; if (ac.length === 1) return ac[0].split('/')[0]; if (ac.length > 1) return s; const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(s); if (cm && Number(cm[1]) > 0) { const codeNum = Number(cm[1]); const zhNum = text => { const m = /^([一二三四五六七八九十]{1,3})[、.．\s\-—_]/.exec(String(text || '').trim()); if (!m) return 0; const d = '一二三四五六七八九', val = ch => { const i = d.indexOf(ch); return i >= 0 ? i + 1 : 0; }, t = m[1]; if (t === '十') return 10; if (t.startsWith('十') && t.length === 2) return 10 + val(t[1]); if (t.endsWith('十') && t.length === 2) return val(t[0]) * 10; if (t.includes('十') && t.length === 3) { const [a, b] = t.split('十'); return val(a) * 10 + val(b); } return t.length === 1 ? val(t) : 0; }; const matchAll = ls => ls.filter(t => { if (t === s) return false; const am = /^(\d{1,3})[、.．\s\-—_]/.exec(t); if (am && Number(am[1]) === codeNum) return true; return zhNum(t) === codeNum; }); const tops = [...new Set([...explicitTops, ...[...known].map(v => v.split('/')[0].trim()).filter(Boolean)])]; const hits = matchAll(tops); if (hits.length === 1) return hits[0]; if (hits.length > 1) return s; const std33 = ['01、黑色金属','02、有色金属','03、建筑材料','04、木材及木制品','05、化工原料及产品','06、石油及燃料','07、橡胶及塑料制品','08、五金交电','09、紧固件','10、轴承及密封件','11、阀门管件','12、电气设备及材料','13、电线电缆','14、仪器仪表','15、自动化及控制','16、照明器具','17、劳动保护用品','18、消防安防器材','19、办公用品及耗材','20、包装材料','21、通用设备及配件','22、专用设备及配件','23、动力机械及配件','24、起重运输设备','25、泵风机压缩机','26、焊接切割器材','27、工具','28、量具刃具磨具','29、润滑油脂','30、过滤分离器材','31、环保水处理材料','32、电子元器件及IT','33、其他物资']; const sh33 = matchAll(std33); if (sh33.length >= 1) return sh33[0]; } return s; };
+const topCatOf = (cat, catList) => { if (typeof resolveCategory === 'function') return resolveCategory(cat, catList).topCat; const s = String(cat ?? '').trim(); if (!s) return '未分类'; const isValid = v => { const ps = String(v || '').trim().split('/').map(x => x.trim()); return !/[\x00-\x1f\x7f]/.test(String(v)) && ps.length <= 3 && ps.every(x => x && x.length <= 40); }; const all = Array.isArray(catList) ? catList : (typeof cats === 'function' ? (() => { try { return cats(); } catch { return []; } })() : []); const known = new Set(); const explicitTops = new Set(); const leafMap = new Map(); for (const v of all) { if (!v || typeof v !== 'string') continue; if (isValid(v)) { const ps = v.trim().split('/').map(x => x.trim()); for (let i = 1; i <= ps.length; i++) known.add(ps.slice(0, i).join('/')); if (ps.length > 1) explicitTops.add(ps[0]); } } for (const v of all) { if (!v || typeof v !== 'string' || !isValid(v)) continue; const ps = v.trim().split('/').map(x => x.trim()); if (ps.length !== 1) continue; explicitTops.add(ps[0]); } for (const p of known) { const ps = p.split('/'); if (ps.length < 2) continue; const leaf = ps[ps.length - 1]; const arr = leafMap.get(leaf) || []; if (!arr.includes(p)) arr.push(p); leafMap.set(leaf, arr); } const sepCands = str => { if (!/[／\\>＞]/.test(str)) return []; const out = new Set(); const ck = ps => { if (ps.length < 2 || ps.length > 3 || !ps.every(x => x && x.length <= 40 && !x.includes('/'))) return; const c = ps.join('/'); if (known.has(c)) out.add(c); }; ck(str.split(/[\/／\\>＞]/).map(x => x.trim())); const idxs = []; for (let i = 0; i < str.length; i++) { const ch = str[i]; if (ch === '/' || ch === '／' || ch === '\\' || ch === '>' || ch === '＞') { idxs.push(i); if (idxs.length > 6) break; } } if (idxs.length >= 2 && idxs.length <= 6) { const tg = x => x.trim().replace(/\s*([／\\>＞])\s*/g, '$1'); for (let a = 0; a < idxs.length; a++) { const i1 = idxs[a], l1 = str.slice(0, i1), r1 = str.slice(i1 + 1); ck([l1.trim(), r1.trim()]); ck([tg(l1), tg(r1)]); for (let b = a + 1; b < idxs.length; b++) { const i2 = idxs[b], p1 = str.slice(0, i1), p2 = str.slice(i1 + 1, i2), p3 = str.slice(i2 + 1); ck([p1.trim(), p2.trim(), p3.trim()]); ck([tg(p1), tg(p2), tg(p3)]); } } } return [...out]; }; if (s.includes('/')) { const ok = isValid(s); if (!ok && /[／\\>＞]/.test(s)) { const sc = sepCands(s); if (sc.length === 1) return sc[0].split('/')[0]; if (sc.length > 1) return s; } const ps = s.split('/').map(x => x.trim()).filter(Boolean); if (ps.length >= 1) return ps[0]; } if (explicitTops.has(s)) return s; const sc = sepCands(s), lc = leafMap.get(s) || []; const ac = [...new Set([...sc, ...lc])]; if (ac.length === 1) return ac[0].split('/')[0]; return s; };
 function openCategoryTreePicker(currentPath, onPick) {
   const canEdit = can('prod.edit');
   const overlay = document.createElement('div');
@@ -13782,14 +13764,23 @@ async function pagePurchaseRequests(){
     {key:'st',label:'全部审批状态',options:['草稿','待审','批准','驳回','撤回','取消'],test:(o,v)=>o.status===v},
   ];
   $('#view').innerHTML=pageHead('采购申请','请购审批后转采购，申请不影响库存和应付；转采购单时正式确定供应商')+'<div class="card">'+toolbar('purchaseRequests',{filters,buttons:(can('purchase')||can('purchase.request')?'<button class="btn primary" id="prNew">新增申请</button><button class="btn" id="prPlanBoard">计划执行看板</button><button class="btn" id="prImportDemand">'+ic('upload')+'导入需求表</button><button class="btn" id="prDemandUnits">需求单位主档</button>':'<button class="btn" id="prPlanBoard">计划执行看板</button>')+'<button class="btn" id="prExportDemand">'+ic('download')+'导出需求明细</button>'+(isAdmin()?'<button class="btn" id="prFlow">默认审批流程</button>':'')})+'<div id="list-purchaseRequests"></div></div>';
-  mountList('purchaseRequests',{rows:()=>rows,search:o=>o.no+o.applicant+o.purpose+(o.demandUnitName||o.dept||'')+(o.refSupplierName||''),filters,columns:[{t:'编号',r:o=>esc(o.no)},{t:'需求单位',r:o=>{const nm=o.demandUnitName||o.dept||'';return nm?esc(nm)+(o.demandUnitDisabled?' <span class="badge gray plain">已停用</span>':''):'<span class="sub-t">-</span>';}},{t:'申请人',r:o=>esc(o.applicant)},{t:'用途',r:o=>esc(o.purpose)+(o.refSupplierName?`<div class="sub-t">参考供应商：${esc(o.refSupplierName)}</div>`:'')},{t:'审批状态',r:o=>esc(o.status)},{t:'执行状态',r:o=>esc(o.execution)},{t:'操作',r:o=>`<button class="tbtn" data-pr-view="${o.id}">查看／处理</button>`}],bulk:can('purchase')?{label:'采购申请',actions:[{label:'合并转采购',run:ids=>purchaseRequestConvert(rows.filter(o=>ids.includes(o.id)))}]}:undefined,exp:{name:'采购申请',cols:[['编号',o=>o.no],['需求单位',o=>o.demandUnitName||o.dept||''],['参考供应商',o=>o.refSupplierName||''],['申请人',o=>o.applicant],['用途',o=>o.purpose],['状态',o=>o.status],['执行',o=>o.execution]]}});
+  mountList('purchaseRequests',{rows:()=>rows,search:o=>o.no+o.applicant+o.purpose+(o.demandUnitName||o.dept||'')+(o.refSupplierName||''),filters,columns:[{t:'编号',r:o=>esc(o.no)},{t:'需求单位',r:o=>{const nm=o.demandUnitName||o.dept||'';return nm?esc(nm)+(o.demandUnitDisabled?' <span class="badge gray plain">已停用</span>':''):'<span class="sub-t">-</span>';}},{t:'申请人',r:o=>esc(o.applicant)},{t:'用途',r:o=>esc(o.purpose)+(o.refSupplierName?`<div class="sub-t">参考供应商：${esc(o.refSupplierName)}</div>`:'')},{t:'审批状态',r:o=>esc(o.status)},{t:'执行状态',r:o=>esc(o.execution)},{t:'操作',r:o=>{const isDraft=o.status==='草稿';const isOwner=o.creatorId===ME.id;const canCancel=isDraft&&(isOwner||can('purchase'))&&!(o.items||[]).some(i=>i.allocatedQty>0);return `<div class="ops"><button class="tbtn" data-pr-view="${esc(o.id)}">查看／处理</button>${isDraft&&isOwner?`<button class="tbtn" data-pr-edit="${esc(o.id)}">修改</button>`:''}${canCancel?`<button class="tbtn danger-text" data-pr-cancel="${esc(o.id)}">取消</button>`:''}</div>`;}}],bulk:can('purchase')?{label:'采购申请',actions:[{label:'合并转采购',run:ids=>purchaseRequestConvert(rows.filter(o=>ids.includes(o.id)))}]}:undefined,exp:{name:'采购申请',cols:[['编号',o=>o.no],['需求单位',o=>o.demandUnitName||o.dept||''],['参考供应商',o=>o.refSupplierName||''],['申请人',o=>o.applicant],['用途',o=>o.purpose],['状态',o=>o.status],['执行',o=>o.execution]]}});
   if($('#prFlow'))$('#prFlow').onclick=()=>purchaseRequestSubmit(null);
   if($('#prNew'))$('#prNew').onclick=()=>purchaseRequestEdit();
   if($('#prPlanBoard'))$('#prPlanBoard').onclick=()=>purchasePlanBoardModal();
   if($('#prDemandUnits'))$('#prDemandUnits').onclick=()=>demandUnitsManage();
   if($('#prImportDemand'))$('#prImportDemand').onclick=()=>importDemandModal();
   if($('#prExportDemand'))$('#prExportDemand').onclick=()=>{const st=typeof getState==='function'?getState('purchaseRequests'):null;const pool=lists.purchaseRequests?.last||rows;exportDemandDetailList(st?.sel?.size?pool.filter(o=>st.sel.has(o.id)):pool);};
-  bindRecordList('purchaseRequests','data-pr-view',rows,purchaseRequestView);
+  const prListEl=document.getElementById('list-purchaseRequests');
+  if(prListEl){
+    prListEl.onclick=e=>{
+      const btn=e.target.closest('[data-pr-view],[data-pr-edit],[data-pr-cancel]');
+      if(!btn||!prListEl.contains(btn))return;
+      if(btn.dataset.prView){const rec=rows.find(r=>r.id===btn.dataset.prView);if(rec)purchaseRequestView(rec);}
+      else if(btn.dataset.prEdit){const rec=rows.find(r=>r.id===btn.dataset.prEdit);if(rec)purchaseRequestEdit(rec);}
+      else if(btn.dataset.prCancel){const rec=rows.find(r=>r.id===btn.dataset.prCancel);if(rec)confirmBox('确定取消采购申请 '+rec.no+' 吗？',()=>mutate('POST',`/api/purchase-requests/${rec.id}/actions/cancel`,{version:rec.version,idempotencyKey:safeUUID()},'申请已取消'));}
+    };
+  }
 }
 function purchaseRequestEdit(o,initial=[],source=null){
   source=o?.salesSource||source;
@@ -13870,16 +13861,76 @@ async function purchaseRequestSubmit(o){
   const defaults=db.settings.purchaseRequestFlow||[];
   const selfBlocked=o&&defaults.length&&typeof ME!=='undefined'&&ME?.username&&defaults.some(s=>(s.approvers||[]).includes(ME.username)&&(s.mode!=='any'||(s.approvers||[]).filter(u=>u!==ME.username).length===0));
   if(o&&defaults.length&&!selfBlocked)return mutate('POST',`/api/purchase-requests/${o.id}/actions/submit`,{version:o.version,idempotencyKey:(typeof safeUUID==='function'?safeUUID():crypto.randomUUID())},'已按默认流程提交审批');
-  await loadPeople();
-  let steps=(defaults.length?defaults:[{name:'申请审批',approvers:[],mode:'all'}]).map(s=>({...s,approvers:[...s.approvers]}));
+  await loadPeople(true);
+  const myUsername=typeof ME!=='undefined'&&ME?.username?ME.username:'';
+  const myId=typeof ME!=='undefined'&&ME?.id?ME.id:'';
+  let steps=(defaults.length?defaults:[{name:'申请审批',approvers:[],mode:'all'}]).map(s=>({...s,approvers:[...(s.approvers||[])].filter(u=>!(o&&selfBlocked&&u===myUsername))}));
+  const getEligible=()=>(PEOPLE||[]).filter(u=>(!o||u.id!==myId)&&u.purchaseRequestApprover);
+  const goAuth=tab=>{if(typeof closeModal==='function')closeModal();if(typeof ui!=='undefined'&&ui)ui.setTab=tab;if(typeof go==='function')go('settings');};
   formModal({title:o?'设置申请审批':'默认采购申请审批流程',size:'lg',fields:[],onSubmit:()=>{
-    capture();if(!steps.length||steps.some(s=>!s.approvers.length))throw new Error('每个节点至少选择一位审批人');
+    capture();
+    const eligible=getEligible();
+    if(PEOPLE_ERR)throw new Error('审批人名单加载失败：'+PEOPLE_ERR);
+    if(!eligible.length)throw new Error('当前无可选审批人，请先给其他已启用账号授予「采购申请审批」权限并刷新名单');
+    if(!steps.length||steps.some(s=>!s.approvers.length))throw new Error('每个节点至少选择一位审批人');
     return o?mutate('POST',`/api/purchase-requests/${o.id}/actions/submit`,{version:o.version,idempotencyKey:(typeof safeUUID==='function'?safeUUID():crypto.randomUUID()),steps},'已提交审批'):mutate('PUT','/api/purchase-request-flow',{steps},'默认流程已保存');
   }});
-  $('#mform').insertAdjacentHTML('beforeend','<div class="span2" id="prFlowSteps"></div><button class="btn" type="button" id="prAddStep">添加审批节点</button>');
+  const bannerHtml=selfBlocked
+    ?`<div class="span2" style="padding:10px 12px;border-radius:8px;background:#fff7e6;border:1px solid #ffd591;color:#ad6800;font-size:13px">默认审批流程包含当前申请人（不能自审），请本次手动选择其他审批人后再提交。</div>`
+    :'';
+  $('#mform').insertAdjacentHTML('beforeend',`${bannerHtml}<div class="span2" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="sub-t">审批人须为已启用且具备「采购申请审批」权限的账号${o?'，且申请人不能审批本人申请':''}</span><button class="btn sm" type="button" id="prRefreshPeople">${ic('refresh')}刷新名单</button></div><div class="span2" id="prFlowSteps"></div><div class="span2" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"><button class="btn" type="button" id="prAddStep">添加审批节点</button><span id="prSubmitHint" class="sub-t" style="color:var(--orange,#d97706)"></span></div>`);
   const capture=()=>{$$('#prFlowSteps [data-pr-step]').forEach((row,k)=>{steps[k]={name:row.querySelector('[data-pr-step-name]').value,mode:row.querySelector('[data-pr-step-mode]').value,approvers:[...row.querySelectorAll('[data-pr-approver]:checked')].map(e=>e.value)};});};
-  const draw=()=>{$('#prFlowSteps').innerHTML=steps.map((s,k)=>`<div data-pr-step="${k}"><label class="field"><span>第 ${k+1} 级节点</span><input data-pr-step-name value="${esc(s.name)}"></label><select data-pr-step-mode><option value="all">会签（全员同意）</option><option value="any" ${s.mode==='any'?'selected':''}>或签（任一人同意）</option></select><div>${(PEOPLE||[]).filter(u=>(!o||u.id!==ME.id)&&u.purchaseRequestApprover).map(u=>`<label><input type="checkbox" data-pr-approver value="${esc(u.username)}" ${s.approvers.includes(u.username)?'checked':''}>${esc(u.name)}</label>`).join(' ')}</div><button class="btn sm" type="button" data-pr-remove="${k}">删除节点</button></div>`).join('');$$('[data-pr-remove]').forEach(b=>b.onclick=()=>{capture();steps.splice(+b.dataset.prRemove,1);draw();});};
-  $('#prAddStep').onclick=()=>{capture();steps.push({name:'申请审批',approvers:[],mode:'all'});draw();};draw();
+  const syncSubmitState=()=>{
+    const eligible=getEligible();
+    const valid=!PEOPLE_ERR&&eligible.length>0&&steps.length>0&&steps.every(s=>s.approvers.length>0);
+    const okBtn=$('#mOk');
+    if(okBtn)okBtn.disabled=!valid;
+    const hint=$('#prSubmitHint');
+    if(hint){
+      if(PEOPLE_ERR)hint.textContent='审批人名单加载失败，请点击「刷新名单」重试';
+      else if(!eligible.length)hint.textContent='当前无可选审批人，请先授权并刷新名单';
+      else if(!steps.length)hint.textContent='请至少添加 1 个审批节点';
+      else if(steps.some(s=>!s.approvers.length))hint.textContent='请为每个审批节点至少选择 1 位审批人';
+      else hint.textContent='';
+    }
+  };
+  const refreshPeople=async()=>{
+    capture();
+    await loadPeople(true);
+    draw();
+    const eligible=getEligible();
+    if(PEOPLE_ERR)toast('审批人名单加载失败：'+PEOPLE_ERR,'error');
+    else toast(eligible.length?`已刷新，共 ${eligible.length} 位可选审批人`:'已刷新，仍无可选审批人（请确认已启用并授予「采购申请审批」权限）',eligible.length?'success':'info');
+  };
+  const draw=()=>{
+    const eligible=getEligible();
+    const adm=typeof isAdmin==='function'&&isAdmin();
+    const authBtns=adm?`<button class="btn sm" type="button" data-pr-go="roles">去角色管理授权</button><button class="btn sm" type="button" data-pr-go="users">去用户管理</button>`:'';
+    const areaHtml=PEOPLE_ERR
+      ?`<div style="padding:10px 12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span>审批人名单加载失败：${esc(PEOPLE_ERR)}</span><button class="btn sm" type="button" data-pr-refresh-people>重试加载</button></div>`
+      :(!eligible.length
+        ?`<div style="padding:10px 12px;border-radius:8px;background:#fff7e6;border:1px solid #ffd591;color:#ad6800;font-size:13px"><div><b>暂无可选审批人</b>：审批人须为已启用且具备「采购申请审批」权限的账号${o?'，且不能选择申请人本人':''}。${adm?'':'请联系管理员授权后再刷新。'}</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${authBtns}<button class="btn sm" type="button" data-pr-refresh-people>刷新名单</button></div></div>`
+        :'');
+    $('#prFlowSteps').innerHTML=steps.map((s,k)=>`<div data-pr-step="${k}" style="padding:12px;margin-bottom:10px;border:1px solid var(--border,#e5e7eb);border-radius:10px;background:var(--panel2,#fafafa)">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+        <label class="field" style="flex:1;min-width:160px;margin:0"><span>第 ${k+1} 级节点</span><input data-pr-step-name value="${esc(s.name)}"></label>
+        <label class="field" style="min-width:160px;margin:0"><span>审批方式</span><select data-pr-step-mode><option value="all" ${s.mode!=='any'?'selected':''}>会签（全员同意）</option><option value="any" ${s.mode==='any'?'selected':''}>或签（任一人同意）</option></select></label>
+        <button class="btn sm" type="button" data-pr-remove="${k}">删除节点</button>
+      </div>
+      <div data-pr-approver-area style="padding:10px;border:1px dashed var(--border,#cbd5e1);border-radius:8px;background:var(--panel,#fff)">
+        <div class="sub-t" style="margin-bottom:6px"><b>本节点审批人</b></div>
+        ${eligible.length&&!PEOPLE_ERR?`<div style="display:flex;gap:10px 14px;flex-wrap:wrap">${eligible.map(u=>`<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" data-pr-approver value="${esc(u.username)}" ${s.approvers.includes(u.username)?'checked':''}>${esc(u.name)}（${esc(u.username)}）</label>`).join('')}</div>`:areaHtml}
+      </div>
+    </div>`).join('');
+    $$('[data-pr-remove]').forEach(b=>b.onclick=()=>{capture();steps.splice(+b.dataset.prRemove,1);draw();});
+    $$('[data-pr-approver],[data-pr-step-mode],[data-pr-step-name]').forEach(el=>el.onchange=()=>{capture();syncSubmitState();});
+    $$('[data-pr-refresh-people]').forEach(b=>b.onclick=refreshPeople);
+    $$('[data-pr-go]').forEach(b=>b.onclick=()=>goAuth(b.dataset.prGo));
+    syncSubmitState();
+  };
+  if($('#prRefreshPeople'))$('#prRefreshPeople').onclick=refreshPeople;
+  $('#prAddStep').onclick=()=>{capture();steps.push({name:'申请审批',approvers:[],mode:'all'});draw();};
+  draw();
 }
 const prDefaultSup=rows=>rows.map(o=>o.refSupplierId||(o.items||[]).find(i=>i.supplierId)?.supplierId||'').find(Boolean)||'';
 const prSupOpts=(includeCust=false,keepIds=[])=>{
@@ -24504,11 +24555,17 @@ function roleEdit(id, copy) {
 
 /* ================= 外壳：导航 / 主题 / 提醒 / 搜索 ================= */
 /* ---------- 报销管理：员工提交报销单（可附发票照片）→ 审批批准 / 驳回 → 财务付款，按类别自动记支出流水 ---------- */
-let PEOPLE = null;
+let PEOPLE = null, PEOPLE_ERR = '';
 async function loadPeople(force) {
   if (PEOPLE && !force) return PEOPLE;
-  try { PEOPLE = await api('GET', '/api/people'); } catch (e) { if (!PEOPLE) PEOPLE = []; }
-  return PEOPLE;
+  try {
+    PEOPLE = await api('GET', '/api/people');
+    PEOPLE_ERR = '';
+  } catch (e) {
+    PEOPLE_ERR = e?.message || '加载审批人名单失败';
+    if (!Array.isArray(PEOPLE)) PEOPLE = null;
+  }
+  return PEOPLE || [];
 }
 const peopleMap = () => new Map((PEOPLE || []).map(p => [p.username, p.name]));
 const personLabel = (u, full) => { const n = peopleMap().get(u); return n ? (full && n !== u ? `${n}（${u}）` : n) : u; };

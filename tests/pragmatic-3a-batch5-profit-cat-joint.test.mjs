@@ -149,7 +149,7 @@ test('Pragmatic 3A Batch 5 - H14: PHP sales 200, CNY cost 100 + 20 adj @ 9.65 =>
   }
 });
 
-test('Pragmatic 3A Batch 5 - M05: isolated 270104-剪刀 groups to 27、工具 identically in monthly, annual, and frontend topCatOf', async () => {
+test('Pragmatic 3A Batch 5 - M05: isolated unmapped 270104-剪刀 stays literal without guessing across monthly, annual, and frontend topCatOf', async () => {
   const h = await start();
   try {
     await h.ok('PUT', '/api/settings', {
@@ -167,9 +167,9 @@ test('Pragmatic 3A Batch 5 - M05: isolated 270104-剪刀 groups to 27、工具 i
     const yRpt = await h.ok('GET', '/api/reports/material-summary-year?year=2026');
     const mRow = mRpt.rows.find(r => r.productId === p.id);
     const dec = yRpt.months.find(m => m.month === '2026-12');
-    assert.equal(mRow.topCategory, '27、工具', 'M05: monthly row topCategory must be 27、工具');
-    assert.equal(mRpt.byTopCat[0].topCat, '27、工具', 'M05: monthly byTopCat must be 27、工具');
-    assert.equal(dec.byTopCat[0].topCat, '27、工具', 'M05: annual Dec byTopCat must match 27、工具');
+    assert.equal(mRow.topCategory, '270104-剪刀', 'M05: unmapped monthly row topCategory must stay literal');
+    assert.equal(mRpt.byTopCat[0].topCat, '270104-剪刀', 'M05: unmapped monthly byTopCat must stay literal');
+    assert.equal(dec.byTopCat[0].topCat, '270104-剪刀', 'M05: unmapped annual Dec byTopCat must stay literal');
 
     // Frontend topCatOf VM parity check
     const s2 = HTML.indexOf('const topCatOf =');
@@ -178,8 +178,8 @@ test('Pragmatic 3A Batch 5 - M05: isolated 270104-剪刀 groups to 27、工具 i
     const ctx = {};
     vm.createContext(ctx);
     vm.runInContext(HTML.slice(s2, sEnd) + '\nglobalThis.topCatOf = topCatOf;', ctx);
-    assert.equal(ctx.topCatOf('270104-剪刀', ['270104-剪刀']), '27、工具', 'M05: frontend topCatOf must match server 27、工具');
-    assert.equal(ctx.topCatOf('270104-剪刀', ['二十七、工具', '270104-剪刀']), '二十七、工具', 'M05: custom existing 二十七、工具 must take priority');
+    assert.equal(ctx.topCatOf('270104-剪刀', ['270104-剪刀']), '270104-剪刀', 'M05: frontend topCatOf must match server literal');
+    assert.equal(ctx.topCatOf('270104-剪刀', ['二十七、工具/270104-剪刀']), '二十七、工具', 'M05: explicit mapped path 二十七、工具/270104-剪刀 resolves to 二十七、工具');
   } finally {
     await h.close();
   }

@@ -14920,7 +14920,6 @@ function buildServerCategoryContext(configuredCats = [], productCats = []) {
     const n = normalizeSlashCatServer(v);
     if (!n.valid || n.parts.length !== 1) continue;
     const s = n.canonical;
-    if (/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(s)) continue;
     explicitTopSet.add(s);
     allTopsSet.add(s);
   }
@@ -14988,7 +14987,7 @@ function resolveServerCategory(cat, ctxOrList = [], productCats) {
     }
   }
   // Explicit registered top-level path takes strict priority over legacy separator or leaf matching
-  if (ctx.explicitTopSet.has(s) || (ctx.configuredCanonical.has(s) && !/^(\d{2})\d{2,}(?:[-_\s—–]|$)/.test(s))) {
+  if (ctx.explicitTopSet.has(s) || ctx.configuredCanonical.has(s)) {
     return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'explicit_top' });
   }
   const sepCands = findLegacySepCandidates(s);
@@ -15000,23 +14999,6 @@ function resolveServerCategory(cat, ctxOrList = [], productCats) {
   }
   if (allCands.length > 1) {
     return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: [...allCands], legacyMatched: false, reason: sepCands.length ? 'ambiguous_legacy' : 'ambiguous_leaf' });
-  }
-  const cm = /^(\d{2})\d{2,}(?:[-_\s—–]|$)/.exec(s);
-  if (cm) {
-    const codeNum = Number(cm[1]);
-    if (codeNum > 0) {
-      const matchAll = listTop => listTop.filter(t => {
-        if (t === s) return false;
-        const am = /^(\d{1,3})[、.．\s\-—_]/.exec(t);
-        if (am && Number(am[1]) === codeNum) return true;
-        return zhCatOrderNum(t) === codeNum;
-      });
-      const hits = matchAll(ctx.allTops);
-      if (hits.length === 1) return memo({ raw: rawStr, path: hits[0] + '/' + s, topCat: hits[0], parts: [hits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' });
-      if (hits.length > 1) return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: true, candidates: hits.map(h => h + '/' + s), legacyMatched: false, reason: 'ambiguous_coded' });
-      const stdHits = matchAll(STANDARD_33_CATS);
-      if (stdHits.length >= 1) return memo({ raw: rawStr, path: stdHits[0] + '/' + s, topCat: stdHits[0], parts: [stdHits[0], s], ambiguous: false, candidates: [], legacyMatched: true, reason: 'coded_prefix' });
-    }
   }
   return memo({ raw: rawStr, path: s, topCat: s, parts: [s], ambiguous: false, candidates: [], legacyMatched: s !== rawStr, reason: 'literal' });
 }

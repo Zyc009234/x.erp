@@ -712,7 +712,12 @@ exports.createGapFeatures = function (d) {
     if(a==='submit'){
       if(o.creatorId!==ctx.user.id||!['草稿','驳回','撤回'].includes(o.status))fail('不能提交申请');
       if(o.salesSource)checkSalesRequest(ctx,{...o,items:o.items.map(i=>({...i,qty:i.uqty||i.qty}))},o);
-      const fixed=getMeta('settings',{}).purchaseRequestFlow;const raw=fixed?.length?fixed:b.steps||[];o.steps=d.cleanSteps(raw);
+      const fixed=getMeta('settings',{}).purchaseRequestFlow;
+      const cleanFixed=fixed?.length?d.cleanSteps(fixed):[];
+      const fixedSelfBlocked=cleanFixed.some(s=>s.approvers.includes(ctx.user.username)&&!(s.mode==='any'&&s.approvers.some(u=>u!==ctx.user.username)));
+      const manualSteps=Array.isArray(b.steps)&&b.steps.length?d.cleanSteps(b.steps):[];
+      const raw=(cleanFixed.length&&!fixedSelfBlocked)?cleanFixed:(manualSteps.length?manualSteps:cleanFixed);
+      o.steps=raw.map(s=>({...s,approvers:[...s.approvers]}));
       if(!o.steps.length)fail('请配置申请审批人，请管理员到采购申请 → 默认审批流程设置其他审批人');
       const invalid=o.steps.flatMap(s=>s.approvers).find(u=>!d.canApproveRequest(u));if(invalid)fail('审批人缺少采购申请权限：'+invalid);
       for(const s of o.steps){
