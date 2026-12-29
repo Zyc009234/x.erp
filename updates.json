@@ -51,6 +51,15 @@
       "kind": "apk",
       "versionCode": 30200
     },
+    "scanner": {
+      "version": "3.2.0",
+      "url": "https://github.com/Zyc009234/x.erp/releases/download/scanner-v3.2.0/xerp-scanner-3.2.0-android.apk",
+      "sha256": "8992b121b39f0d040bb075db3eeca95d87f6c6ba21e21f27eb578722e83ce03e",
+      "size": 799592,
+      "file": "xerp-scanner-3.2.0-android.apk",
+      "kind": "apk",
+      "versionCode": 30200
+    },
     "docker": {
       "version": "3.2.0",
       "kind": "docker",
