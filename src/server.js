@@ -10848,6 +10848,15 @@ function pmDel(kind, id) {
 function pmPerm(ctx, perm) {
   if (!ctx.perms.has('project.' + perm)) fail('没有项目权限：' + perm, 403);
 }
+function pmHasOtherApprover(ctx, perms) {
+  const reqPerms = Array.isArray(perms) ? perms : [perms];
+  const activeUsers = db.prepare('SELECT * FROM users WHERE disabled = 0').all();
+  return activeUsers.some(u => {
+    if (u.id === ctx.user.id) return false;
+    const pset = effectivePerms(u);
+    return reqPerms.every(k => pset.has(k));
+  });
+}
 function pmCanSee(ctx, p) {
   return (
     !!p &&
@@ -11115,6 +11124,7 @@ function pmProjectAction(ctx) {
     b = ctx.body;
   const permissions = {
     submit: 'edit',
+    withdraw: 'edit',
     reject: 'approve',
     approve: 'approve',
     pause: 'edit',
@@ -11136,6 +11146,7 @@ function pmProjectAction(ctx) {
       if (action === 'reject' && !reason) fail('驳回需填写原因');
       const transitions = {
         reject: ['待批准', '草稿'],
+        withdraw: ['待批准', '草稿'],
         submit: ['草稿', '待批准'],
         approve: ['待批准', '执行中'],
         pause: ['执行中', '暂停'],
@@ -11143,6 +11154,7 @@ function pmProjectAction(ctx) {
         accept: ['执行中', '待验收'],
         close: ['待验收', '已完结'],
       };
+      let soloSelfApprove = false;
       if (action === 'baseline') {
         if (!['执行中', '暂停'].includes(o.status) || !reason) fail('计划变更需在执行中／暂停并填写原因');
       } else if (action === 'reopen') {
@@ -11156,7 +11168,19 @@ function pmProjectAction(ctx) {
       } else {
         const [from, to] = transitions[action];
         if (o.status !== from) fail('项目状态不允许此操作', 409);
-        if (action === 'approve' && ctx.user.id === o.submittedBy) fail('不能批准本人提交的立项', 403);
+        if (action === 'withdraw') {
+          if (o.submittedBy !== ctx.user.id && ctx.user.role !== 'admin' && !ctx.perms.has('project.approve')) {
+            fail('只能撤回本人提交或由管理员／审批人撤回', 403);
+          }
+          delete o.submittedBy;
+        }
+        if (action === 'approve' && ctx.user.id === o.submittedBy) {
+          if (pmHasOtherApprover(ctx, ['project.view', 'project.approve'])) {
+            fail('不能批准本人提交的立项', 403);
+          }
+          soloSelfApprove = true;
+          audit(ctx, '单人模式自审批准立项', o.name);
+        }
         if (['accept', 'close'].includes(action)) {
           const open = pmOpenItems(o);
           if (open.length) fail(open.join('；'), 409);
@@ -11175,6 +11199,7 @@ function pmProjectAction(ctx) {
         reason,
         by: ctx.user.id,
         at: new Date().toISOString(),
+        ...(soloSelfApprove ? { soloSelfApprove: true } : {}),
       });
       if (['approve', 'baseline'].includes(action))
         pmPut('baselines', {
@@ -13464,8 +13489,15 @@ function pmDocumentAction(ctx) {
     b = ctx.body;
   if (!v || v.projectId !== p.id) fail('文档版本不存在', 404);
   const action = ctx.params.action;
-  pmPerm(ctx, ['submit','revise'].includes(action) ? 'upload' : 'publish');
+  if (action === 'withdraw') {
+    if (!ctx.perms.has('project.upload') && !ctx.perms.has('project.publish') && ctx.user.role !== 'admin') {
+      fail('没有项目权限：upload', 403);
+    }
+  } else {
+    pmPerm(ctx, ['submit','revise'].includes(action) ? 'upload' : 'publish');
+  }
   return pmRequest(ctx, p.id, 'document-' + action, () => {
+    let soloSelfApprove = false;
     if (action === 'revise') {
       if(v.status!=='已驳回' || v.creatorId!==ctx.user.id)fail('只能更正本人被驳回版本',403);
       const file=pmGet('file_objects',str(b.fileId,64));
@@ -13475,9 +13507,20 @@ function pmDocumentAction(ctx) {
     } else if (action === 'submit') {
       if (v.status !== '草稿' || v.creatorId !== ctx.user.id) fail('只能提交本人草稿', 403);
       v.status = '待审核';
+    } else if (action === 'withdraw') {
+      if (v.status !== '待审核') fail('仅待审核版本可撤回', 409);
+      const canWithdraw = v.creatorId === ctx.user.id || ctx.user.role === 'admin' || ctx.perms.has('project.publish');
+      if (!canWithdraw) fail('只能撤回本人待审核版本', 403);
+      v.status = '草稿';
     } else if (action === 'publish') {
-      if (v.status !== '待审核' || v.creatorId === ctx.user.id)
-        fail('需独立审核后发布，不能发布本人版本', 403);
+      if (v.status !== '待审核') fail('仅待审核版本可发布', 409);
+      if (v.creatorId === ctx.user.id) {
+        if (pmHasOtherApprover(ctx, ['project.view', 'project.document', 'project.publish'])) {
+          fail('需独立审核后发布，不能发布本人版本', 403);
+        }
+        soloSelfApprove = true;
+        audit(ctx, '单人模式自审发布项目文档', `${p.name} / ${v.revision}`);
+      }
       v.status = '已发布';
       v.publishedBy = ctx.user.id;
       v.publishedAt = new Date().toISOString();
@@ -13495,6 +13538,12 @@ function pmDocumentAction(ctx) {
       pmPut('documents', doc);
     } else if (action === 'reject') {
       if (v.status !== '待审核' || !str(b.reason, 1000)) fail('仅可驳回待审核版本并填写原因');
+      if (v.creatorId === ctx.user.id) {
+        if (pmHasOtherApprover(ctx, ['project.view', 'project.document', 'project.publish'])) {
+          fail('需由其他审核人驳回，本人可使用「撤回」退回草稿', 403);
+        }
+        soloSelfApprove = true;
+      }
       v.status = '已驳回';
       v.rejectReason = str(b.reason, 1000);
     } else if (action === 'void') {
@@ -13524,6 +13573,7 @@ function pmDocumentAction(ctx) {
       by: ctx.user.id,
       reason: str(b.reason, 1000),
       at: new Date().toISOString(),
+      ...(soloSelfApprove ? { soloSelfApprove: true } : {}),
     });
     return pmPut('document_versions', v);
   });
@@ -13613,6 +13663,7 @@ function pmDocuments(ctx) {
     visFileIds = new Set(vers.map((v) => v.fileId));
   return {
     hasCadConverter: Boolean(process.env.XERP_CAD_CONVERTER),
+    hasOtherPublisher: pmHasOtherApprover(ctx, ['project.view', 'project.document', 'project.publish']),
     documents: docs,
     versions: vers,
     files: pmRows('file_objects', p.id).filter((f) => visFileIds.has(f.id)),
@@ -13774,6 +13825,7 @@ function pmDetail(ctx) {
     }),
     openItems: pmOpenItems(p),
     deleteBlockers: pmProjectBlockers(p),
+    hasOtherApprover: pmHasOtherApprover(ctx, ['project.view', 'project.approve']),
   };
 }
 pmReady = true;

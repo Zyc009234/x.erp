@@ -9676,6 +9676,7 @@ async function pmShow(id) {
     const p = d.project;
     const actions = [
       ['submit', '提交立项', 'edit'],
+      ['withdraw', '撤回立项', 'edit'],
       ['approve', '批准立项', 'approve'],
       ['reject', '驳回立项', 'approve'],
       ['pause', '暂停', 'edit'],
@@ -9686,6 +9687,7 @@ async function pmShow(id) {
       ['reopen', '重开', 'close'],
       ['cancel', '取消', 'close'],
     ];
+    const waitingOtherApprove = p.status === '待批准' && p.submittedBy === ME.id && d.hasOtherApprover !== false;
     $('#pmDetail').innerHTML =
       `<div class="card" style="margin-top:16px;padding:18px 20px;max-width:100%;overflow:hidden;box-sizing:border-box"><div style="display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;justify-content:space-between;margin-bottom:10px"><div style="min-width:0;flex:1 1 220px"><div style="display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap;min-width:0"><h3 style="margin:0;min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word;white-space:normal">${esc(p.name)}</h3>${badge(p.status, 'blue plain')}</div><div class="sub-t" style="margin-top:4px;overflow-wrap:anywhere">编号：${esc(p.no || '历史项目')} · 负责人：${esc(p.manager || '-')} · 计划：${esc(p.startDate || '-')} ~ ${esc(p.endDate || '-')}</div></div><div class="ops" style="flex-wrap:wrap;min-width:0">${can('project.edit') ? `<button class="btn" id="pmEdit">${['执行中', '进行中', '暂停'].includes(p.status) ? '重命名' : '重命名 / 编辑'}</button>${['草稿', '已取消'].includes(p.status) || !p.pmVersion ? '<button class="btn danger-text" data-act="projectDel" data-id="' + esc(p.id) + '">删除项目</button>' : ''}` : ''}${actions
         .filter(
@@ -9694,6 +9696,7 @@ async function pmShow(id) {
             (
               {
                 submit: ['草稿'],
+                withdraw: ['待批准'],
                 approve: ['待批准'],
                 reject: ['待批准'],
                 pause: ['执行中'],
@@ -9704,12 +9707,14 @@ async function pmShow(id) {
                 reopen: ['已完结', '已取消', '历史结束'],
                 cancel: ['草稿', '待批准', '执行中', '暂停', '待验收'],
               }[a[0]] || []
-            ).includes(p.status),
+            ).includes(p.status) &&
+            (a[0] !== 'withdraw' || p.submittedBy === ME.id || isAdmin() || can('project.approve')) &&
+            (a[0] !== 'approve' || p.submittedBy !== ME.id || d.hasOtherApprover === false),
         )
         .map((a) => `<button class="btn" data-pm-action="${a[0]}">${a[1]}</button>`)
         .join(
           '',
-        )}<button class="btn" id="pmRefresh">刷新</button></div></div>
+        )}${waitingOtherApprove ? '<span class="sub-t">待其他审批人批准（或先撤回立项）</span>' : ''}<button class="btn" id="pmRefresh">刷新</button></div></div>
         <div class="grid g4 mb" style="margin:12px 0;gap:10px">
           <div style="padding:10px 12px;background:var(--panel2);border-radius:10px"><div class="sub-t">项目进度</div><b style="font-size:18px">${d.progress.percent}%</b></div>
           <div style="padding:10px 12px;background:var(--panel2);border-radius:10px"><div class="sub-t">完成任务</div><b style="font-size:18px">${d.progress.completed}/${d.progress.tasks}</b></div>
@@ -9908,6 +9913,7 @@ function pmForm(title, tail, fields, data = {}) {
 function pmActionForm(action) {
   const ACTION_TITLES = {
     submit: '提交立项审批',
+    withdraw: '撤回立项申请',
     reject: '驳回立项申请',
     approve: '批准立项',
     pause: '暂停项目',
@@ -9991,7 +9997,11 @@ async function pmDocumentView(d, epoch, token) {
           ext = String(file?.ext || '').toLowerCase(),
           canConvert = can('project.upload') && (ext === 'stl' || (files.hasCadConverter && !['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'glb', 'gltf'].includes(ext)));
         const canDelDoc = v.status !== '已发布' && ((v.creatorId === ME.id && can('project.upload') && ['草稿', '已驳回'].includes(v.status)) || can('project.edit') || can('project.publish') || isAdmin());
-        return `<tr><td>${esc(doc.title)} · ${esc(file?.name || '')}</td><td>${esc(v.revision)}${doc.currentVersionId === v.id ? '（当前发布）' : ''}</td><td>${esc(v.status)}</td><td><div class="ops"><button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="preview">预览</button>${can('project.download') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="download">下载原件</button>` : ''}<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="impact">使用情况</button>${canConvert ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="convert">生成预览</button>` : ''}${v.status === '草稿' && v.creatorId===ME.id && can('project.upload') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="submit">提交审核</button>` : ''}${v.status === '待审核' && v.creatorId!==ME.id && can('project.publish') ? `<button class="tbtn primary" data-pm-doc="${esc(v.id)}" data-mode="publish">通过并发布</button><button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="reject">驳回</button>` : ''}${v.status==='已驳回' && v.creatorId===ME.id && can('project.upload') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="revise">更正重提</button><span class="sub-t">${esc(v.rejectReason||'')}</span>` : ''}${v.status === '已发布' && can('project.publish') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="void">作废</button>` : ''}${canDelDoc ? `<button class="tbtn danger-text" data-pm-doc="${esc(v.id)}" data-mode="delete">删除</button>` : ''}</div></td></tr>`;
+        const hasOtherPublisher = files.hasOtherPublisher !== false;
+        const canPublishDoc = v.status === '待审核' && can('project.publish') && (v.creatorId !== ME.id || !hasOtherPublisher);
+        const canWithdrawDoc = v.status === '待审核' && ((v.creatorId === ME.id && can('project.upload')) || can('project.publish') || isAdmin());
+        const soloPublishSelf = canPublishDoc && v.creatorId === ME.id;
+        return `<tr><td>${esc(doc.title)} · ${esc(file?.name || '')}</td><td>${esc(v.revision)}${doc.currentVersionId === v.id ? '（当前发布）' : ''}</td><td>${esc(v.status)}</td><td><div class="ops"><button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="preview">预览</button>${can('project.download') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="download">下载原件</button>` : ''}<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="impact">使用情况</button>${canConvert ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="convert">生成预览</button>` : ''}${v.status === '草稿' && v.creatorId===ME.id && can('project.upload') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="submit">提交审核</button>` : ''}${canPublishDoc ? `<button class="tbtn primary" data-pm-doc="${esc(v.id)}" data-mode="publish">${soloPublishSelf ? '通过并发布（单人）' : '通过并发布'}</button><button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="reject">驳回</button>` : ''}${canWithdrawDoc ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="withdraw">撤回</button>` : ''}${v.status === '待审核' && !canPublishDoc ? `<span class="sub-t" title="需由其他具备「项目文档发布」权限的账号审核通过，提交人可点击「撤回」退回草稿">待他人审核</span>` : ''}${v.status==='已驳回' && v.creatorId===ME.id && can('project.upload') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="revise">更正重提</button><span class="sub-t">${esc(v.rejectReason||'')}</span>` : ''}${v.status === '已发布' && can('project.publish') ? `<button class="tbtn" data-pm-doc="${esc(v.id)}" data-mode="void">作废</button>` : ''}${canDelDoc ? `<button class="tbtn danger-text" data-pm-doc="${esc(v.id)}" data-mode="delete">删除</button>` : ''}</div></td></tr>`;
       })
       .join('')}</tbody></table></div><div id="pmCosts"></div><div id="pmResources"></div>`;
   if ($('#pmUploadDoc')) $('#pmUploadDoc').onclick = () => pmUploadDialog(files.documents);
@@ -10018,7 +10028,9 @@ async function pmDocumentView(d, epoch, token) {
         await pmShow(id);
       } else if (mode === 'publish' || mode === 'reject') {
         pmForm(
-          mode === 'publish' ? '发布图纸并确认旧版生产影响' : '驳回图纸',
+          mode === 'publish'
+            ? (v.creatorId === ME.id ? '单人模式发布图纸（仅您具备发布权限）' : '发布图纸并确认旧版生产影响')
+            : '驳回图纸',
           'document-versions/' + v.id + '/actions/' + mode,
           [
             {
@@ -10029,6 +10041,11 @@ async function pmDocumentView(d, epoch, token) {
             },
           ],
         );
+      } else if (mode === 'withdraw') {
+        b.disabled = true;
+        await pmWrite(`/api/projects/${id}/document-versions/${v.id}/actions/withdraw`);
+        toast('已撤回为草稿');
+        await pmShow(id);
       } else if (mode === 'void') {
         pmForm('作废发布版本', 'document-versions/' + v.id + '/actions/void', [
           { n: 'reason', l: '原因及影响说明', type: 'textarea', req: 1 },
