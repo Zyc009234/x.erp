@@ -1463,7 +1463,7 @@ function applyBinStockDelta(p, wh, qty, binInput, { allowNeg = false, binAlloc =
   for (const k of Object.keys(map)) if (Math.abs(+map[k] || 0) <= 1e-8) delete map[k];
   return { binId: key, binCode: binCodeOf(wh, key), binAlloc: allocs };
 }
-function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice, date, wh = DEFAULT_WH, storeId, bin, binId, binAlloc, batch, alloc, serials, undo, preferBatch, batchAlloc, voided, centCost = false, allowNeg = false } = {}) {
+function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice, date, wh = DEFAULT_WH, storeId, bin, binId, binAlloc, batch, alloc, serials, undo, preferBatch, batchAlloc, voided, centCost = false, allowNeg = false, stockLineId = '' } = {}) {
   qty = round4(qty);
   const warehouse=get('warehouses',wh);
   if(warehouse?.systemTransit && ctx.uxTransitId!==warehouse.transferId)fail('系统在途仓只能通过对应调拨处理',403);
@@ -1505,7 +1505,7 @@ function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice
   }
   put('products', p);
   if (centCost) costCents ??= productionCents([[Math.abs(qty), unit]]);
-  addLog(ctx, p.id, kind, qty, ref, note, date, { ...(centCost ? { costCents } : {}), cost: unit, costAfter: p.cost, wh, ...(storeId ? { storeId } : {}), ...(layerId ? { layerId } : {}), ...(consumedLayers ? { consumedLayers } : {}), ...(binRes ? { binId: binRes.binId, binCode: binRes.binCode } : {}), ...(used ? { batches: used.map(({ no, expDate, qty }) => ({ no, expDate, qty })) } : {}), ...(p.serial && serials ? { serials } : {}), ...(voided ? { voided: true } : {}) });
+  addLog(ctx, p.id, kind, qty, ref, note, date, { ...(centCost ? { costCents } : {}), cost: unit, costAfter: p.cost, wh, ...(storeId ? { storeId } : {}), ...(stockLineId ? { stockLineId } : {}), ...(layerId ? { layerId } : {}), ...(consumedLayers ? { consumedLayers } : {}), ...(binRes ? { binId: binRes.binId, binCode: binRes.binCode } : {}), ...(used ? { batches: used.map(({ no, expDate, qty }) => ({ no, expDate, qty })) } : {}), ...(p.serial && serials ? { serials } : {}), ...(voided ? { voided: true } : {}) });
   if (qty < 0 && ctx.reservationOwner?.type === 'sale') openApi.consumeReservation(ctx, p, wh, -qty);
   if (qty < 0 && ctx.reservationOwner?.type === 'production') pmConsumeReservations(ctx, p, wh, -qty);
   return { unit, alloc: used, ...(layerId ? { layerId } : {}), ...(binRes ? { binId: binRes.binId, binCode: binRes.binCode, binAlloc: binRes.binAlloc } : {}), ...(centCost ? { costCents } : {}) };
@@ -2419,15 +2419,27 @@ function saveOrder(ctx, kind, id, noTx = false) {
             if (lineHasFreight) {
               const qty = Number(exIt.qty || 0);
               if (normalizedTaxReturn && sl.tax && taxMoneyHelper) {
-                // I9 #242: 优先使用原单快照；旧数据按真实创建/过账顺序（createdAtIso / SQLite 插入序）计算，绝不按回填业务日期或随机单号排序
+                // I9 #242 + P2-I9: 优先使用原单快照；旧数据按真实创建/过账顺序计算，同日/粗粒度作废影响分摊或模式判定时必须 fail-closed（409）
                 const exSnap = exIt.freightAllocSnapshot;
                 const exGrossCents = exIt.tax?.grossCents ?? Math.round((+exIt.price || 0) * qty * 100);
                 if (exSnap && existing?.freightRefundMode) {
+                  if (reqRefundMode !== existing.freightRefundMode) return false;
                   if (exGrossCents !== exSnap.grossCents) return false;
                   if (Math.abs(exUnref - exSnap.unref) > 0.001) return false;
                   if (Math.abs(exRecov - exSnap.recov) > 0.001) return false;
                   continue;
                 }
+                const isFullIso = s => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(String(s || ''));
+                const dayPart = s => { const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(s || '')); return m ? m[1] : ''; };
+                const slIdxReal = srcOrder.items.indexOf(sl);
+                const matchingLineCount = (srcOrder.items || []).filter(x => x.productId === exIt.productId).length;
+                const matchesSl = x => {
+                  if (x.productId !== exIt.productId) return false;
+                  const xi = parseSrcLineIndex(x.srcLine);
+                  if (xi !== null) return xi === slIdxReal;
+                  if (x.sourceLineId) return x.sourceLineId === sl.lineId;
+                  return matchingLineCount === 1;
+                };
                 const allSrcRetsOrdered = [...list('purchaseReturns')].reverse()
                   .filter(o => o.srcId === srcOrder.id)
                   .map((o, rowIdx) => ({ o, rowIdx }))
@@ -2441,54 +2453,70 @@ function saveOrder(ctx, kind, id, noTx = false) {
                 const exOrderIdx = allSrcRetsOrdered.findIndex(o => o.id === existing.id);
                 const priorOrders = exOrderIdx > 0 ? allSrcRetsOrdered.slice(0, exOrderIdx) : [];
                 let orderingUncertain = false;
-                const exStamp = existing.createdAtIso || existing.createdAt || '';
-                const strictlyPriorRets = priorOrders.filter(po => {
-                  if (po.status !== '已作废') return true;
-                  if (!po.voidedAt || !exStamp) { orderingUncertain = true; return false; }
-                  return String(po.voidedAt) > String(exStamp);
-                });
-                const slIdxReal = srcOrder.items.indexOf(sl);
-                const matchingLineCount = (srcOrder.items || []).filter(x => x.productId === exIt.productId).length;
-                const matchesSl = x => {
-                  if (x.productId !== exIt.productId) return false;
-                  const xi = parseSrcLineIndex(x.srcLine);
-                  if (xi !== null) return xi === slIdxReal;
-                  if (x.sourceLineId) return x.sourceLineId === sl.lineId;
-                  return matchingLineCount === 1;
-                };
-                const priorUsed = strictlyPriorRets.flatMap(o => o.items || []).filter(matchesSl).reduce((s, x) => s + (+x.qty || 0), 0)
-                  + exItems.slice(0, k).filter(matchesSl).reduce((s, x) => s + (+x.qty || 0), 0);
-                const slLanded = sl.tax.landedCents || 0;
-                const bareGoodsTotalCents = Math.max(0, (sl.tax.grossCents || 0) - slLanded);
-                const bareGoodsCents = taxMoneyHelper.portion(bareGoodsTotalCents, priorUsed + qty, sl.qty) - taxMoneyHelper.portion(bareGoodsTotalCents, priorUsed, sl.qty);
-                let supRefundCents = 0, carrierPartCents = 0;
-                if (Array.isArray(sl.freightByLeg) && sl.freightByLeg.length) {
-                  for (const lg of sl.freightByLeg) {
-                    const lgCents = Number(lg.cents) || Math.round((Number(lg.amount) || 0) * 100);
-                    const c = taxMoneyHelper.portion(lgCents, priorUsed + qty, sl.qty) - taxMoneyHelper.portion(lgCents, priorUsed, sl.qty);
-                    if ((lg.settlementParty || 'carrier') === 'supplier') supRefundCents += c;
-                    else carrierPartCents += c;
+                const exRawStamp = existing.createdAtIso || existing.createdAt || '';
+                const exHasIso = isFullIso(existing.createdAtIso);
+                const exDay = dayPart(exRawStamp);
+                const definitePriorRets = [];
+                const uncertainVoidRets = [];
+                for (const po of priorOrders) {
+                  if (po.status !== '已作废') { definitePriorRets.push(po); continue; }
+                  const touchesLine = (po.items || []).some(matchesSl);
+                  if (!touchesLine) continue;
+                  if (isFullIso(po.voidedAt) && exHasIso) {
+                    if (String(po.voidedAt) > String(existing.createdAtIso)) definitePriorRets.push(po);
+                    continue;
                   }
-                } else {
-                  const supCny = Number(srcOrder.landedSupplierCny || 0);
-                  const carCny = Number(srcOrder.landedCarrierCny || 0);
-                  const supTotal = supCny > 0 && carCny > 0
-                    ? taxMoneyHelper.portion(slLanded, Math.round(supCny * 100), Math.round((supCny + carCny) * 100))
-                    : ((supCny > 0 && !(carCny > 0)) ? slLanded : 0);
-                  const carrierTotal = Math.max(0, slLanded - supTotal);
-                  if (supTotal > 0) supRefundCents = taxMoneyHelper.portion(supTotal, priorUsed + qty, sl.qty) - taxMoneyHelper.portion(supTotal, priorUsed, sl.qty);
-                  if (carrierTotal > 0) carrierPartCents = taxMoneyHelper.portion(carrierTotal, priorUsed + qty, sl.qty) - taxMoneyHelper.portion(carrierTotal, priorUsed, sl.qty);
+                  const vDay = dayPart(po.voidedAt);
+                  if (vDay && exDay && vDay < exDay) continue;
+                  if (vDay && exDay && vDay > exDay) { definitePriorRets.push(po); continue; }
+                  orderingUncertain = true;
+                  uncertainVoidRets.push(po);
                 }
-                const matchesMode = m => {
-                  const eG = m === 'none' ? bareGoodsCents : (bareGoodsCents + supRefundCents);
-                  const eU = m === 'none' ? round2((supRefundCents + carrierPartCents) / 100) : round2(carrierPartCents / 100);
-                  const eR = m === 'all' ? round2(carrierPartCents / 100) : 0;
+                const calcExpectedForPrior = usedBefore => {
+                  const slLanded = sl.tax.landedCents || 0;
+                  const bareGoodsTotalCents = Math.max(0, (sl.tax.grossCents || 0) - slLanded);
+                  const bareGoodsCents = taxMoneyHelper.portion(bareGoodsTotalCents, usedBefore + qty, sl.qty) - taxMoneyHelper.portion(bareGoodsTotalCents, usedBefore, sl.qty);
+                  let supRefundCents = 0, carrierPartCents = 0;
+                  if (Array.isArray(sl.freightByLeg) && sl.freightByLeg.length) {
+                    for (const lg of sl.freightByLeg) {
+                      const lgCents = Number(lg.cents) || Math.round((Number(lg.amount) || 0) * 100);
+                      const c = taxMoneyHelper.portion(lgCents, usedBefore + qty, sl.qty) - taxMoneyHelper.portion(lgCents, usedBefore, sl.qty);
+                      if ((lg.settlementParty || 'carrier') === 'supplier') supRefundCents += c;
+                      else carrierPartCents += c;
+                    }
+                  } else {
+                    const supCny = Number(srcOrder.landedSupplierCny || 0);
+                    const carCny = Number(srcOrder.landedCarrierCny || 0);
+                    const supTotal = supCny > 0 && carCny > 0
+                      ? taxMoneyHelper.portion(slLanded, Math.round(supCny * 100), Math.round((supCny + carCny) * 100))
+                      : ((supCny > 0 && !(carCny > 0)) ? slLanded : 0);
+                    const carrierTotal = Math.max(0, slLanded - supTotal);
+                    if (supTotal > 0) supRefundCents = taxMoneyHelper.portion(supTotal, usedBefore + qty, sl.qty) - taxMoneyHelper.portion(supTotal, usedBefore, sl.qty);
+                    if (carrierTotal > 0) carrierPartCents = taxMoneyHelper.portion(carrierTotal, usedBefore + qty, sl.qty) - taxMoneyHelper.portion(carrierTotal, usedBefore, sl.qty);
+                  }
+                  return { bareGoodsCents, supRefundCents, carrierPartCents };
+                };
+                const matchWithCalc = (calc, m) => {
+                  const eG = m === 'none' ? calc.bareGoodsCents : (calc.bareGoodsCents + calc.supRefundCents);
+                  const eU = m === 'none' ? round2((calc.supRefundCents + calc.carrierPartCents) / 100) : round2(calc.carrierPartCents / 100);
+                  const eR = m === 'all' ? round2(calc.carrierPartCents / 100) : 0;
                   return exGrossCents === eG && Math.abs(exUnref - eU) <= 0.001 && Math.abs(exRecov - eR) <= 0.001;
                 };
-                if (!matchesMode(reqRefundMode)) return false;
+                const selfPrior = exItems.slice(0, k).filter(matchesSl).reduce((s, x) => s + (+x.qty || 0), 0);
+                const basePriorUsed = definitePriorRets.flatMap(o => o.items || []).filter(matchesSl).reduce((s, x) => s + (+x.qty || 0), 0) + selfPrior;
                 if (orderingUncertain) {
-                  const matchedModes = ['none', 'supplier_leg', 'all'].filter(matchesMode);
-                  if (matchedModes.length !== 1) return false;
+                  const uncQty = uncertainVoidRets.flatMap(o => o.items || []).filter(matchesSl).reduce((s, x) => s + (+x.qty || 0), 0);
+                  const calcExcl = calcExpectedForPrior(basePriorUsed);
+                  const calcIncl = calcExpectedForPrior(basePriorUsed + uncQty);
+                  const sameCalc = calcExcl.bareGoodsCents === calcIncl.bareGoodsCents
+                    && calcExcl.supRefundCents === calcIncl.supRefundCents
+                    && calcExcl.carrierPartCents === calcIncl.carrierPartCents;
+                  if (!sameCalc) return false;
+                  const matchedModes = ['none', 'supplier_leg', 'all'].filter(m => matchWithCalc(calcExcl, m));
+                  if (matchedModes.length !== 1 || matchedModes[0] !== reqRefundMode) return false;
+                } else {
+                  const calc = calcExpectedForPrior(basePriorUsed);
+                  if (!matchWithCalc(calc, reqRefundMode)) return false;
                 }
               } else {
                 const bareBase = Number(sl.supplierUnitPrice ?? sl.price ?? 0);
@@ -2933,6 +2961,17 @@ function saveOrder(ctx, kind, id, noTx = false) {
         ? b.freightRefundMode
         : (b.refundCarrierFreight ? 'all' : (b.refundFreight === true ? 'supplier_leg' : 'none')))
       : '';
+    if (kind === 'purchaseReturn' && Array.isArray(data.items)) {
+      data.items = data.items.map(it => ({
+        ...it,
+        freightAllocSnapshot: {
+          mode: purchaseReturnRefundMode,
+          grossCents: it.tax?.grossCents ?? Math.round((+it.price || 0) * (+it.qty || 0) * 100),
+          unref: round2(+it.carrierFreightUnrefunded || 0),
+          recov: round2(+it.carrierFreightRecoverable || 0),
+        },
+      }));
+    }
     const o = { id: uid(), no: nextNo(C), ...data, ...(purchaseReturnRefundMode ? { freightRefundMode: purchaseReturnRefundMode } : {}), ...(retIdemKey ? { idempotencyKey: retIdemKey, idempotencyFingerprint: retIdemFp, idempotencyFingerprintVersion: 2 } : {}), ...(srcQuote ? { srcQuoteId: srcQuote.id, srcQuoteNo: srcQuote.no, ...(srcQuote.projectId ? { projectId: srcQuote.projectId, project: srcQuote.project || '' } : {}) } : {}), status: initStatus, [C.paidKey]: initPaid, createdAt: today(), createdAtIso: new Date().toISOString(), creator: ctx.user.name, creatorId: ctx.user.id };
     put(C.col, o);
     if (srcQuote) {
@@ -3564,15 +3603,21 @@ function orderAction(ctx, kind, id, action, noTx = false) {
           if (bc.id) return { preferBatch: { id: str(bc.id, 64), strict: !!bc.strict } };
           return {};
         })() : {};
+        const retLineId = uid('sl');
         const m = kind === 'salesReturn'
-          ? moveStock(ctx, p, i.qty, '销售退货', o.no, pname, { price: i.cost != null ? i.cost : p.cost || 0, wh, batch: { no: o.no, ...(bi[p.id] || {}) }, serials: sn })
-          : moveStock(ctx, p, -i.qty, '采购退货', o.no, pname, { reversePrice: i.cost != null ? i.cost : undefined, wh, serials: sn, ...retBatchOpt });
+          ? moveStock(ctx, p, i.qty, '销售退货', o.no, pname, { price: i.cost != null ? i.cost : p.cost || 0, wh, batch: { no: o.no, ...(bi[p.id] || {}) }, serials: sn, stockLineId: retLineId })
+          : moveStock(ctx, p, -i.qty, '采购退货', o.no, pname, { reversePrice: i.cost != null ? i.cost : undefined, wh, serials: sn, stockLineId: retLineId, ...retBatchOpt });
         i.cost = m.unit;
         if (m.alloc) i.batches = m.alloc;
     if (m.binAlloc && m.binAlloc.length) i.binAlloc = m.binAlloc;
         if (sn) i.serials = sn;
+        const resolvedPoLineId = (kind === 'purchaseReturn' && Number.isInteger(i.srcLine) && o.srcId)
+          ? (get('purchases', o.srcId)?.items?.[i.srcLine]?.lineId || '')
+          : '';
         retDocItems.push({
+          lineId: retLineId,
           productId: i.productId, ...(i.tax ? {tax:i.tax} : {}), ...(Array.isArray(i.freightByLeg) && i.freightByLeg.length ? {freightByLeg:i.freightByLeg} : {}), ...(i.returnReason ? {returnReason:i.returnReason} : {}), sourceLineId:i.lineId,
+          ...(resolvedPoLineId ? { purchaseLineId: resolvedPoLineId } : {}),
           unit: i.unit || p.unit || '',
           qty: i.qty,
           ...(i.rate ? { rate: i.rate, uqty: i.uqty } : {}),
@@ -4344,7 +4389,8 @@ function postStockDoc(ctx, o) {
   else if (ctx.productionOrderId) ctx.reservationOwner = { type: 'production', id: ctx.productionOrderId };
   if (o.dir === 'in' && o.bom) bomConsume(ctx, o);
   o.items.forEach(i => {
-    const m = moveStock(ctx, get('products', i.productId), o.dir === 'in' ? i.qty : -i.qty, o.type, o.no, i.note || o.party, { price: o.dir === 'in' ? i.price : undefined, date: o.date, wh: o.wh, storeId: o.storeId || o.wh, bin: i.bin, batch: i.batch, serials: i.serials, preferBatch: i.preferBatch, batchAlloc: i.batchAlloc, centCost: !!(o.productionOrderId||o.projectReturnOf) });
+    if (!i.lineId) i.lineId = uid('sl');
+    const m = moveStock(ctx, get('products', i.productId), o.dir === 'in' ? i.qty : -i.qty, o.type, o.no, i.note || o.party, { price: o.dir === 'in' ? i.price : undefined, date: o.date, wh: o.wh, storeId: o.storeId || o.wh, bin: i.bin, batch: i.batch, serials: i.serials, preferBatch: i.preferBatch, batchAlloc: i.batchAlloc, centCost: !!(o.productionOrderId||o.projectReturnOf), stockLineId: i.lineId });
     if (o.productionOrderId||o.projectReturnOf) i.costCents = m.costCents;
     if (o.dir === 'out') { i.price = m.unit; if (i.rate) i.uprice = m.unit * i.rate; }
     if (o.dir === 'in' && m.layerId) i.layerId = m.layerId;
@@ -4691,7 +4737,7 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
     }
     const lineBinExplicit = !!str(i.bin, 80);
     const lineBin = str(i.bin, 80) || productBinInWh(p, wh);
-    const it = { ...(source ? {sourceLine,sourceLineId:source.lineId} : {}), ...(i.bundleProductId ? { bundleProductId: str(i.bundleProductId, 64), bundleName: str(i.bundleName, 100), bundleQty: round4(Number(i.bundleQty) || 0), bundleBomQty: round4(Number(i.bundleBomQty) || 0) } : {}), ...(lineTax ? {tax:lineTax} : {}), productId: p.id, ...l, ...(lineBin ? { bin: lineBin, ...(lineBinExplicit ? { binExplicit: true } : {}) } : {}), price: dir === 'in' ? basePrice(round6(price), l) : 0, ...(dir === 'in' && l.rate ? { uprice: round6(price) } : {}), ...(dir === 'in' && Number(i.freight) > 0 ? { freight: round2(Number(i.freight)), freightUnit: round4(Number(i.freightUnit || (Number(i.freight) / l.qty))), baseCost: round4(Number(i.baseCost ?? price)) } : {}), note: str(i.note, 100) };
+    const it = { lineId: uid('sl'), ...(source ? {sourceLine,sourceLineId:source.lineId,...(srcKind === 'purchase' && source.lineId ? { purchaseLineId: source.lineId } : {})} : {}), ...(i.bundleProductId ? { bundleProductId: str(i.bundleProductId, 64), bundleName: str(i.bundleName, 100), bundleQty: round4(Number(i.bundleQty) || 0), bundleBomQty: round4(Number(i.bundleBomQty) || 0) } : {}), ...(lineTax ? {tax:lineTax} : {}), productId: p.id, ...l, ...(lineBin ? { bin: lineBin, ...(lineBinExplicit ? { binExplicit: true } : {}) } : {}), price: dir === 'in' ? basePrice(round6(price), l) : 0, ...(dir === 'in' && l.rate ? { uprice: round6(price) } : {}), ...(dir === 'in' && Number(i.freight) > 0 ? { freight: round2(Number(i.freight)), freightUnit: round4(Number(i.freightUnit || (Number(i.freight) / l.qty))), baseCost: round4(Number(i.baseCost ?? price)) } : {}), note: str(i.note, 100) };
     if (lineTax && dir==='in') { it.price=lineTax.inventoryCents/100/l.qty; if(l.rate)it.uprice=it.price*l.rate; }
     // 出库单价（销售价）：有查看销售价权限或关联销售订单发货时允许记录；库存成本照旧按设置的成本口径
     if (dir === 'out' && canOutSale && i.sale !== undefined && i.sale !== '' && i.sale !== null) {
@@ -5090,7 +5136,18 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
     const key = str(raw.doc, 40) || `第${line}行`;
     const dir = dirOf(raw.dir);
     if (!dir) errs.push(`方向「${raw.dir || ''}」不正确，请填入库、出库、销售或采购`);
-    const date = String(raw.date || '').trim().replace(/\//g, '-') || today();
+    const rawDateVal = raw.date;
+    const excelSerialToYmd = n => {
+      if (typeof n !== 'number' || !Number.isFinite(n) || n < 20000 || n >= 100000) return '';
+      const d = new Date(Math.round((n - 25569) * 86400000));
+      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+    };
+    const dateStr = typeof rawDateVal === 'number'
+      ? (excelSerialToYmd(rawDateVal) || String(rawDateVal))
+      : (/^\d{5}(?:\.\d+)?$/.test(String(rawDateVal || '').trim())
+        ? (excelSerialToYmd(Number(rawDateVal)) || String(rawDateVal).trim())
+        : String(rawDateVal || '').trim().replace(/\//g, '-'));
+    const date = dateStr || today();
     if (!isDate(date)) errs.push('日期格式应为 YYYY-MM-DD');
     else if (date > today()) errs.push('单据日期不能晚于今天');
     const rawType = String(raw.type || '').trim();
@@ -5808,20 +5865,34 @@ function userStoreScope(ctx) {
   if (pol.explicit && pol.mode === 'selected') return new Set(pol.allowedSet);
   return rawStoreScope(ctx);
 }
+function intersectRxScopes(...sets) {
+  let out = null;
+  for (const s of sets) {
+    if (s == null) continue;
+    if (out === null) out = new Set(s);
+    else out = new Set([...out].filter(id => s.has(id)));
+  }
+  return out;
+}
 function defaultStoreFor(ctx) {
   const pol = resolveUserWhPolicy(ctx);
-  if (pol.explicit && pol.mode === 'selected') return pol.defaultWh || [...pol.allowedSet][0] || '';
-  if (pol.explicit && pol.mode === 'none') return '';
-  const scope = userStoreScope(ctx);
-  return scope ? ([...scope][0] || '') : '';
+  const eff = intersectRxScopes(userStoreScope(ctx), userWhScope(ctx));
+  const isActiveWh = id => { if (!id) return false; const w = get('warehouses', id); return !!(w && !w.archived && !w.systemTransit); };
+  if (eff !== null) {
+    if (pol.defaultWh && eff.has(pol.defaultWh) && isActiveWh(pol.defaultWh)) return pol.defaultWh;
+    return [...eff].filter(isActiveWh)[0] || '';
+  }
+  return (pol.defaultWh && isActiveWh(pol.defaultWh)) ? pol.defaultWh : '';
 }
 function defaultWhFor(ctx) {
   const pol = resolveUserWhPolicy(ctx);
-  if (pol.explicit && pol.mode === 'none') return '';
-  if (pol.defaultWh) return pol.defaultWh;
-  if (pol.explicit && pol.mode === 'selected') return [...pol.activeAllowedSet][0] || [...pol.allowedSet][0] || '';
-  const s = userStoreScope(ctx);
-  return s ? ([...s][0] || '') : DEFAULT_WH;
+  const eff = intersectRxScopes(userStoreScope(ctx), userWhScope(ctx));
+  const isActiveWh = id => { if (!id) return false; const w = get('warehouses', id); return !!(w && !w.archived && !w.systemTransit); };
+  if (eff !== null) {
+    if (pol.defaultWh && eff.has(pol.defaultWh) && isActiveWh(pol.defaultWh)) return pol.defaultWh;
+    return [...eff].filter(isActiveWh)[0] || '';
+  }
+  return (pol.defaultWh && isActiveWh(pol.defaultWh)) ? pol.defaultWh : DEFAULT_WH;
 }
 function formatWhScopeHint(ctx, attemptedWhId, label = '单据') {
   const pol = resolveUserWhPolicy(ctx);
@@ -10302,10 +10373,18 @@ function restore(ctx) {
       setMeta('ledgerId', incomingLedgerId);
       setMeta('serverInstanceId', incomingLedgerId);
     }
-    // I6 #243: 普通备份克隆绝不覆盖部署实例 ID（.deployment-id）；仅在管理员显式迁移部署身份时更新
-    if (b.migrateDeploymentIdentity === true && typeof b.sourceDeploymentId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.sourceDeploymentId)) {
-      setDeploymentId(b.sourceDeploymentId);
-      audit(ctx, '显式迁移部署身份', b.sourceDeploymentId);
+    // I6 #243: 普通备份克隆绝不覆盖部署实例 ID（.deployment-id）；仅在管理员显式迁移并确认部署身份时更新
+    if (b.migrateDeploymentIdentity === true) {
+      if (process.env.XERP_PORTAL_CHILD === '1') {
+        fail('多账套网关模式下请通过网关管理接口统一迁移部署身份，禁止单个子账套单独变更', 409);
+      }
+      if (b.confirmDeploymentMigration !== true) {
+        fail('显式迁移部署身份必须勾选确认（confirmDeploymentMigration: true）', 400);
+      }
+      if (typeof b.sourceDeploymentId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.sourceDeploymentId)) {
+        setDeploymentId(b.sourceDeploymentId);
+        audit(ctx, '显式迁移部署身份', b.sourceDeploymentId);
+      }
     }
     audit(ctx, '导入备份', `商品 ${src.products.length}，销售单 ${src.sales.length}`);
   });
@@ -14051,6 +14130,17 @@ route('POST', '/api/farm-logs/sync-payroll', ctx => tx(() => {
 }), { perm: ctx => ctx.perms.has('hr') ? 'hr' : (ctx.perms.has('finance') ? 'finance' : 'farm.edit') });
 
 const DEPLOYMENT_ID_FILE = path.join(DATA_DIR, '.deployment-id');
+const DEPLOYMENT_META_FILE = path.join(DATA_DIR, '.deployment-meta.json');
+function currentDeploymentHostFp() {
+  let realDir = DATA_DIR;
+  try { realDir = fs.realpathSync(DATA_DIR); } catch {}
+  return crypto.createHash('sha256').update(`${os.hostname()}|${realDir}`).digest('hex');
+}
+function writeDeploymentMeta(id) {
+  try {
+    fs.writeFileSync(DEPLOYMENT_META_FILE, JSON.stringify({ deploymentId: id, hostFp: currentDeploymentHostFp(), updatedAt: new Date().toISOString() }, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  } catch {}
+}
 function getLedgerId() {
   let lid = getMeta('ledgerId', '') || getMeta('serverInstanceId', '');
   if (!lid || typeof lid !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(lid)) {
@@ -14061,21 +14151,48 @@ function getLedgerId() {
   return lid;
 }
 function getDeploymentId() {
-  const envDep = String(process.env.XERP_DEPLOYMENT_ID || '').trim();
-  if (/^[A-Za-z0-9_-]{8,64}$/.test(envDep)) return envDep;
+  // P1-I6: 仅当确认作为多账套网关子进程启动时，才信任进程环境变量注入的部署身份
+  if (process.env.XERP_PORTAL_CHILD === '1') {
+    const envDep = String(process.env.XERP_DEPLOYMENT_ID || '').trim();
+    if (/^[A-Za-z0-9_-]{8,64}$/.test(envDep)) return envDep;
+  }
+  const hostFp = currentDeploymentHostFp();
+  let meta = null;
+  try {
+    if (fs.existsSync(DEPLOYMENT_META_FILE)) meta = JSON.parse(fs.readFileSync(DEPLOYMENT_META_FILE, 'utf8'));
+  } catch {}
+  let fromFile = '';
   try {
     if (fs.existsSync(DEPLOYMENT_ID_FILE)) {
-      const fromFile = fs.readFileSync(DEPLOYMENT_ID_FILE, 'utf8').trim();
-      if (/^[A-Za-z0-9_-]{8,64}$/.test(fromFile)) return fromFile;
+      const raw = fs.readFileSync(DEPLOYMENT_ID_FILE, 'utf8').trim();
+      if (/^[A-Za-z0-9_-]{8,64}$/.test(raw)) fromFile = raw;
     }
   } catch {}
+  if (fromFile && meta && meta.hostFp && meta.hostFp !== hostFp) {
+    if (process.env.XERP_CONFIRM_DEPLOYMENT_MIGRATION === '1') {
+      writeDeploymentMeta(fromFile);
+      return fromFile;
+    }
+    // 检测到整目录克隆到新路径/新主机：未显式确认迁移时自动重新识别并生成新部署身份
+    const reid = 'dep_' + crypto.randomBytes(12).toString('hex');
+    try { fs.writeFileSync(DEPLOYMENT_ID_FILE, reid + '\n', { encoding: 'utf8', mode: 0o600 }); } catch {}
+    writeDeploymentMeta(reid);
+    return reid;
+  }
+  if (fromFile) {
+    if (!meta || meta.deploymentId !== fromFile || meta.hostFp !== hostFp) writeDeploymentMeta(fromFile);
+    return fromFile;
+  }
   const next = 'dep_' + crypto.randomBytes(12).toString('hex');
   try { fs.writeFileSync(DEPLOYMENT_ID_FILE, next + '\n', { encoding: 'utf8', mode: 0o600 }); } catch {}
+  writeDeploymentMeta(next);
   return next;
 }
 function setDeploymentId(nextId) {
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(String(nextId || ''))) return;
-  fs.writeFileSync(DEPLOYMENT_ID_FILE, String(nextId).trim() + '\n', { encoding: 'utf8', mode: 0o600 });
+  const clean = String(nextId).trim();
+  fs.writeFileSync(DEPLOYMENT_ID_FILE, clean + '\n', { encoding: 'utf8', mode: 0o600 });
+  writeDeploymentMeta(clean);
 }
 function getServerInstanceId() {
   return getLedgerId();
@@ -16805,13 +16922,15 @@ function reconcileStockDocWithPlans(ctx, o) {
     const poId = ret?.srcId || '';
     if (!poId) return;
     const po = get('purchases', poId);
-    for (const it of (o.items || [])) {
+    for (let itemIdx = 0; itemIdx < (o.items || []).length; itemIdx++) {
+      const it = o.items[itemIdx];
       let need = round4(+it.qty || 0);
       if (need <= 1e-6) continue;
       const byLine = new Map();
       const allPoReceiptLinks = list('planReceiptLinks').filter(l => l.purchaseId === poId && l.productId === it.productId);
       const retLine = (ret.items || []).find(x => x.lineId === it.sourceLineId);
-      const poLineId = (retLine && Number.isInteger(retLine.srcLine) && po?.items?.[retLine.srcLine]?.lineId)
+      const poLineId = it.purchaseLineId
+        || (retLine && Number.isInteger(retLine.srcLine) && po?.items?.[retLine.srcLine]?.lineId)
         || retLine?.srcLineId
         || (allPoReceiptLinks.some(l => l.purchaseLineId === it.sourceLineId) ? it.sourceLineId : '');
       const exactLineLinks = poLineId ? allPoReceiptLinks.filter(l => l.purchaseLineId === poLineId) : [];
@@ -16837,6 +16956,8 @@ function reconcileStockDocWithPlans(ctx, o) {
           requestId: t.requestId, requestNo: t.requestNo, requestLineId: t.requestLineId,
           purchaseId: poId, ...(t.purchaseLineId ? { purchaseLineId: t.purchaseLineId } : {}),
           stockDocId: o.id, stockDocNo: o.no, stockDocDate: o.date,
+          stockItemIdx: itemIdx,
+          ...(it.lineId || it.sourceLineId ? { stockLineId: it.lineId || it.sourceLineId } : {}),
           wh, storeId, productId: it.productId,
           demandUnitId: t.demandUnitId || '', demandUnitName: t.demandUnitName || '',
           qty: -revNet, overQty: -revOver, unitPrice: +it.price || 0,
@@ -17017,7 +17138,8 @@ function reconcileStockDocWithPlans(ctx, o) {
   // 优先级 3：显式指定计划单号 planNo -> F02：统一校验门店归属后自动核销
   if (o.planNo) {
     const docStoreId = storeId || wh || '';
-    for (const it of (o.items || [])) {
+    for (let itemIdx = 0; itemIdx < (o.items || []).length; itemIdx++) {
+      const it = o.items[itemIdx];
       let left = round4(+it.qty || 0);
       const allCands = collectActivePlanLines(ctx, { productId: it.productId, planNo: o.planNo, onlyRemaining: false });
       for (const c of allCands) {
@@ -17035,18 +17157,19 @@ function reconcileStockDocWithPlans(ctx, o) {
         const rem = round4(Math.max(0, c.planQty - planLineArrivedQty(c.requestId, c.requestLineId)));
         if (rem <= 1e-6) continue;
         const eff = round4(Math.min(left, rem));
-        insertLink(c, eff, 0, it.price, 'explicit');
+        insertLink(c, eff, 0, it.price, 'explicit', '', '', itemIdx);
         left = round4(left - eff);
       }
       if (left > 1e-6 && lastTarget) {
-        insertLink(lastTarget, 0, left, it.price, 'explicit');
+        insertLink(lastTarget, 0, left, it.price, 'explicit', '', '', itemIdx);
       }
     }
     return;
   }
 
   // 优先级 4：无明确来源时，仅当存在唯一无歧义未完结计划行且门店归属一致（R07）时自动核销；若指定了 useDept 则必须部门匹配
-  for (const it of (o.items || [])) {
+  for (let itemIdx = 0; itemIdx < (o.items || []).length; itemIdx++) {
+    const it = o.items[itemIdx];
     const qty = round4(+it.qty || 0);
     if (qty <= 1e-6) continue;
     let cands = collectActivePlanLines(ctx, { productId: it.productId, onlyRemaining: true }).filter(c => {
@@ -17062,7 +17185,7 @@ function reconcileStockDocWithPlans(ctx, o) {
       const c = cands[0];
       const eff = round4(Math.min(qty, c.remainingQty));
       const over = round4(Math.max(0, qty - eff));
-      insertLink(c, eff, over, it.price, 'auto_unique');
+      insertLink(c, eff, over, it.price, 'auto_unique', '', '', itemIdx);
     }
   }
 }

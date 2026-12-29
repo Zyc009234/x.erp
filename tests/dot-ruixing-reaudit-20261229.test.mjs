@@ -306,7 +306,7 @@ test('I6 (Ruixing): #243 部署实例 ID 与账套 ID 分离 + 克隆不复制�
 
   const s3 = await startServer(t);
   const tok3 = (await s3.ok('POST', '/api/login', { username: 'admin', password: 'admin123' })).token;
-  await s3.ok('POST', '/api/restore', { ...backup, migrateDeploymentIdentity: true }, tok3);
+  await s3.ok('POST', '/api/restore', { ...backup, migrateDeploymentIdentity: true, confirmDeploymentMigration: true }, tok3);
   assert.equal((await s3.ok('GET', '/api/ping')).deploymentId, p1.deploymentId);
 });
 
@@ -363,4 +363,161 @@ test('I10 (Ruixing): 负库存货值单独列示，正负分类贡献与期末�
   assert.equal(ov.kpis.endingStock.endingValue, 10);
   assert.equal(ov.categoryValueReconciliation.matchesKpi, true);
   assert.equal(ov.categoryValueReconciliation.positiveEndValue + ov.categoryValueReconciliation.negativeEndValue, ov.kpis.endingStock.endingValue);
+});
+
+test('P1-I2 (Ruixing): 需求单位异价同 SKU 精确分摊（A入5×10 B入9×20超收2 A退1×10 B退3×20；双行手动10/20）', async t => {
+  const s = await startServer(t);
+  const tok = (await s.ok('POST', '/api/login', { username: 'admin', password: 'admin123' })).token;
+  await s.ok('PUT', '/api/settings', { modules: ['inventory', 'products', 'purchase', 'parties', 'reports'], docApprove: { in: false, out: false } }, tok);
+  const wh = await s.ok('POST', '/api/warehouses', { name: '中心仓' }, tok);
+  const duA = await s.ok('POST', '/api/demand-units', { name: '需求A' }, tok);
+  const duB = await s.ok('POST', '/api/demand-units', { name: '需求B' }, tok);
+  const sup = await s.ok('POST', '/api/suppliers', { name: '异价供应商' }, tok);
+  const p = await s.ok('POST', '/api/products', { sku: 'RX-I2-DP', name: '异价同SKU', unit: '个', cost: 10 }, tok);
+
+  const roleAppr = await s.ok('POST', '/api/roles', { name: '审批', perms: ['purchase', 'purchase.request.view', 'purchase.request.approve'] }, tok);
+  await s.ok('POST', '/api/users', { username: 'apprrx', name: '审批', roleId: roleAppr.id, password: 'ApprPassword123' }, tok);
+  const apprTok = (await s.ok('POST', '/api/login', { username: 'apprrx', password: 'ApprPassword123' })).token;
+  await s.ok('PUT', '/api/purchase-request-flow', { steps: [{ name: '审', mode: 'any', approvers: ['apprrx'] }] }, tok);
+
+  const mkPr = async (key, duId, qty, estPrice) => {
+    const pr = await s.ok('POST', '/api/purchase-requests', {
+      idempotencyKey: key, date: '2026-12-10', planMonth: '2026-12', purpose: '需求', demandUnitId: duId,
+      steps: [{ name: '审', mode: 'any', approvers: ['apprrx'] }],
+      items: [{ productId: p.id, qty, estPrice, demandUnitId: duId }],
+    }, tok);
+    const sub = await s.ok('POST', `/api/purchase-requests/${pr.id}/actions/submit`, { version: pr.version, idempotencyKey: key + '-s' }, tok);
+    const app = await s.ok('POST', `/api/purchase-requests/${pr.id}/actions/approve`, { version: sub.version, idempotencyKey: key + '-a' }, apprTok);
+    return { pr, app };
+  };
+  const A = await mkPr('rx-dp-pra-1234', duA.id, 5, 10);
+  const B = await mkPr('rx-dp-prb-1234', duB.id, 7, 20);
+  const poRes = await s.ok('POST', '/api/purchase-requests/convert', {
+    idempotencyKey: 'rx-dp-conv-1234', supplierId: sup.id, date: '2026-12-10', wh: wh.id, storeId: wh.id,
+    sources: [
+      { requestId: A.pr.id, lineId: A.pr.items[0].lineId, version: A.app.version, qty: 5, price: 10 },
+      { requestId: B.pr.id, lineId: B.pr.items[0].lineId, version: B.app.version, qty: 7, price: 20 },
+    ],
+  }, tok);
+  const poId = (poRes.orders?.[0] || poRes.purchaseOrder || poRes.order || poRes).id;
+  const poDetail = (await s.ok('GET', '/api/data', undefined, tok)).data.purchases.find(x => x.id === poId);
+  await s.ok('POST', `/api/orders/purchase/${poId}/approve`, {}, tok);
+  await s.ok('POST', `/api/orders/purchase/${poId}/receive`, {
+    wh: wh.id, date: '2026-12-12',
+    items: [
+      { productId: p.id, lineId: poDetail.items[0].lineId, qty: 5, price: 10 },
+      { productId: p.id, lineId: poDetail.items[1].lineId, qty: 7, price: 20 },
+    ],
+  }, tok);
+  await s.ok('POST', '/api/stockdocs', { dir: 'in', type: '采购入库', wh: wh.id, date: '2026-12-12', planNo: B.pr.no, items: [{ productId: p.id, qty: 2, price: 20 }] }, tok);
+  const ret = await s.ok('POST', '/api/orders/purchaseReturn', {
+    partyId: sup.id, srcId: poId, date: '2026-12-15', storeId: wh.id,
+    items: [
+      { productId: p.id, srcLine: 0, qty: 1, price: 10 },
+      { productId: p.id, srcLine: 1, qty: 3, price: 20 },
+    ],
+  }, tok);
+  await s.ok('POST', `/api/orders/purchaseReturn/${ret.id}/post`, { wh: wh.id, date: '2026-12-15', note: '异价退货', reason: '异价退货' }, tok);
+  const ovA = await s.ok('GET', `/api/reports/inventory-overview?from=2026-12-01&to=2026-12-31&wh=${wh.id}&demandUnitId=${duA.id}`, undefined, tok);
+  const ovB = await s.ok('GET', `/api/reports/inventory-overview?from=2026-12-01&to=2026-12-31&wh=${wh.id}&demandUnitId=${duB.id}`, undefined, tok);
+  assert.equal(ovA.kpis.purchaseReceipt.returnAmount, 10);
+  assert.equal(ovB.kpis.purchaseReceipt.returnAmount, 60);
+  assert.equal(ovA.kpis.purchaseReceipt.netAmount, 40);
+  assert.equal(ovB.kpis.purchaseReceipt.netAmount, 120);
+});
+
+test('P1-I5 (Ruixing): 真实 XLSX 合并单元格保留数值仓码 12 格式 0000 -> 0012 与 Excel 日期序号', async t => {
+  const { createRequire } = await import('node:module');
+  const reqCjs = createRequire(import.meta.url);
+  const XLSX = reqCjs(path.join(ROOT, 'src', 'vendor', 'xlsx.full.min.js'));
+  const pStart = html.indexOf('const IMPORT_COLS =');
+  const pEnd = html.indexOf('async function readSheet(');
+  const hStart = html.indexOf('function expandSheetMerges(');
+  const hEnd = html.indexOf('function sheetToRows(');
+  const dStart = html.indexOf('const DOC_IMPORT_COLS =');
+  const dEnd = html.indexOf('async function exportMissingProductsSheet(');
+  const ctx = vm.createContext({ fmtDate: d => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}` });
+  vm.runInContext(html.slice(pStart, pEnd) + '\n' + html.slice(dStart, dEnd) + '\n' + html.slice(hStart, hEnd), ctx);
+
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['单据编号', '日期', '方向', '仓库', '商品编码', '数量'],
+    ['D1', 46381, '入库', 12, 'SKU-A', 2],
+    ['', '', '', '', 'SKU-B', 3],
+    ['D2', '', '', '', 'SKU-A', 4],
+  ]);
+  ws['D2'].z = '0000';
+  ws['B2'].z = 'yyyy-mm-dd';
+  ws['!merges'] = [
+    { s: { r: 1, c: 0 }, e: { r: 2, c: 0 } },
+    { s: { r: 1, c: 1 }, e: { r: 2, c: 1 } },
+    { s: { r: 1, c: 2 }, e: { r: 2, c: 2 } },
+    { s: { r: 1, c: 3 }, e: { r: 2, c: 3 } },
+  ];
+  XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+  const wbRead = XLSX.read(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+  const aoa = ctx.sheetToAoaPreserveCodes(XLSX, wbRead.Sheets[wbRead.SheetNames[0]], wbRead);
+  assert.equal(aoa[1][3], '0012');
+  assert.equal(aoa[2][3], '0012');
+  assert.equal(aoa[1][1], '2026-12-25');
+  assert.equal(aoa[2][1], '2026-12-25');
+
+  const s = await startServer(t);
+  const tok = (await s.ok('POST', '/api/login', { username: 'admin', password: 'admin123' })).token;
+  await s.ok('POST', '/api/warehouses', { name: '十二号仓', code: '0012' }, tok);
+  await s.ok('POST', '/api/warehouses', { name: '默认仓', code: '0099' }, tok);
+  await s.ok('POST', '/api/products', { sku: 'SKU-A', name: 'A', unit: '个' }, tok);
+  await s.ok('POST', '/api/products', { sku: 'SKU-B', name: 'B', unit: '个' }, tok);
+  const pv = await s.ok('POST', '/api/stockdocs/import/preview', {
+    defaultDir: '入库', defaultDate: '2026-12-26', defaultWh: '0099',
+    rows: [
+      { doc: 'D1', date: 46381, dir: '入库', wh: '0012', sku: 'SKU-A', qty: 2 },
+      { doc: '', date: '', dir: '', wh: '', sku: 'SKU-B', qty: 3 },
+      { doc: 'D2', date: '', dir: '', wh: '', sku: 'SKU-A', qty: 4 },
+    ],
+  }, tok);
+  assert.equal(pv.summary.error, 0, JSON.stringify(pv.rows));
+  assert.equal(pv.rows[1].wh, '十二号仓');
+  assert.equal(pv.rows[2].wh, '默认仓');
+  assert.equal(pv.rows[2].date, '2026-12-26');
+});
+
+test('P1-I6 & P2-I1 & P2-I9 & P2-I10 (Ruixing): 目录克隆重识别、默认仓有效交集、同日作废409、AVG零量残差-10', async t => {
+  // P1-I6: 克隆目录未确认迁移 -> 自动重识别；缺 confirmDeploymentMigration -> 400
+  const s1 = await startServer(t);
+  const tok1 = (await s1.ok('POST', '/api/login', { username: 'admin', password: 'admin123' })).token;
+  const p1 = await s1.ok('GET', '/api/ping', undefined, undefined, { 'x-xerp-deployment-id': 'spoof-rx' });
+  const bak = await s1.ok('GET', '/api/backup', undefined, tok1);
+  await s1.stop();
+  const cloneDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rx-clone-'));
+  t.after(() => fs.rmSync(cloneDir, { recursive: true, force: true }));
+  fs.cpSync(s1.dir, cloneDir, { recursive: true });
+  const sClone = await startServer(t, { dataDir: cloneDir });
+  assert.notEqual(sClone.ping.deploymentId, p1.deploymentId);
+  const noConf = await sClone.req('POST', '/api/restore', { ...bak, migrateDeploymentIdentity: true }, (await sClone.ok('POST', '/api/login', { username: 'admin', password: 'admin123' })).token);
+  assert.equal(noConf.status, 400);
+
+  // P2-I1: defaultWh 从有效交集选取（whScopes=[w1,w2], defaultWh=w1, storeScopes=[w2] -> 选 w2）
+  const s = await startServer(t);
+  const tok = (await s.ok('POST', '/api/login', { username: 'admin', password: 'admin123' })).token;
+  const w1 = await s.ok('POST', '/api/warehouses', { name: '仓1' }, tok);
+  const w2 = await s.ok('POST', '/api/warehouses', { name: '仓2' }, tok);
+  const role = await s.ok('POST', '/api/roles', { name: '仓管', perms: ['inventory', 'inv.view', 'inv.in', 'inv.out'] }, tok);
+  const u = await s.ok('POST', '/api/users', { username: 'urxdef', name: '交集用户', roleId: role.id, password: 'UserPass123456' }, tok);
+  await s.ok('PUT', '/api/settings/wh-scopes', { users: { [u.id]: { mode: 'selected', whIds: [w1.id, w2.id], defaultWh: w1.id } } }, tok);
+  await s.ok('PUT', '/api/settings/store-scopes', { users: { [u.id]: [w2.id] } }, tok);
+  const uTok = (await s.ok('POST', '/api/login', { username: 'urxdef', password: 'UserPass123456' })).token;
+  assert.equal((await s.ok('GET', '/api/data', undefined, uTok)).meta.defaultWh, w2.id);
+
+  // P2-I10: 跨仓 AVG 零数量非零货值残差（-10）
+  await s.ok('PUT', '/api/settings', { modules: ['inventory', 'products', 'reports'], costMethod: 'avg', docApprove: { in: false, out: false } }, tok);
+  const prod = await s.ok('POST', '/api/products', { sku: 'RX-AVG-RES', name: '跨仓品', category: '五金', unit: '个', cost: 0 }, tok);
+  await s.ok('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', wh: w1.id, date: '2026-12-10', items: [{ productId: prod.id, qty: 1, price: 10 }] }, tok);
+  await s.ok('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', wh: w2.id, date: '2026-12-11', items: [{ productId: prod.id, qty: 1, price: 30 }] }, tok);
+  await s.ok('POST', '/api/stockdocs', { dir: 'out', type: '其他出库', wh: w1.id, date: '2026-12-12', items: [{ productId: prod.id, qty: 1 }] }, tok);
+  const ov = await s.ok('GET', `/api/reports/inventory-overview?from=2026-12-01&to=2026-12-31&wh=${w1.id}`, undefined, tok);
+  assert.equal(ov.zeroQtyResidualByTopCategory.length, 1);
+  assert.equal(ov.zeroQtyResidualByTopCategory[0].endA, -10);
+  assert.equal(ov.kpis.endingStock.zeroQtyResidualValue, -10);
+  assert.equal(ov.categoryValueReconciliation.matchesKpi, true);
 });
