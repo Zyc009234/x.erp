@@ -18007,5 +18007,13 @@
   "部门领用相关报表": "informes de consumo por departamento",
   "隐藏财务": "oculta finanzas",
   "集中管理领料出库": "gestión centralizada de salidas de material",
-  "默认单位已保存": "Unidad predeterminada guardada"
+  "默认单位已保存": "Unidad predeterminada guardada",
+  "保留工作台": "Mantiene el panel",
+  "含数据看板": "incluido el tablero de datos",
+  "含采购申请与计划看板": "incluidas solicitudes de compra y tablero del plan",
+  "与统计报表": "y reportes",
+  "销售等其余模块及打赏入口": "ventas y otros módulos además de donaciones",
+  "概览": "Resumen",
+  "报表与系统": "Reportes y sistema",
+  "拦截已隐藏的销售类型": "bloquear tipos de venta ocultos"
 }

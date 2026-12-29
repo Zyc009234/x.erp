@@ -195,13 +195,14 @@ test('Workspace profile activation: redeem, hideDonate, data scrub, API 403, rol
     assert.equal(d1.data.settings.hideDonate, true);
     assert.equal(d1.data.settings.workspaceProfile.enabled, true);
     assert.equal(d1.data.settings.workspaceProfile.active.id, 'inventory_lite');
-    assert.deepEqual(d1.data.settings.modules.sort(), ['hr', 'inventory', 'products']);
-    for (const hiddenCol of ['sales', 'purchases', 'customers', 'suppliers', 'finance', 'partyPayments', 'expenses', 'advances', 'invoices', 'productionOrders', 'outsourceOrders', 'payrolls', 'attendance', 'leaves', 'projects', 'contracts', 'repairOrders', 'engJobs', 'grainDocs', 'adminSeals', 'adminVehicles', 'schedules', 'todos']) {
+    assert.deepEqual(d1.data.settings.modules.sort(), ['dashboard', 'hr', 'inventory', 'products', 'purchase', 'reports']);
+    for (const hiddenCol of ['sales', 'salesReturns', 'customers', 'finance', 'partyPayments', 'expenses', 'advances', 'invoices', 'productionOrders', 'outsourceOrders', 'payrolls', 'attendance', 'leaves', 'projects', 'contracts', 'repairOrders', 'engJobs', 'grainDocs', 'adminSeals', 'adminVehicles', 'schedules', 'todos']) {
       assert.deepEqual(d1.data.data[hiddenCol], [], `Expected ${hiddenCol} scrubbed to []`);
     }
     assert.equal(d1.data.data.products.length, 1);
     assert.equal(d1.data.data.employees.length, 1);
     assert.equal(d1.data.data.warehouses.length >= 1, true);
+    assert.deepEqual(d1.data.settings.workspaceProfile.active.rptTabs, ['overview', 'daily', 'procurement']);
 
     // 7. Direct API calls to hidden modules return 403 even for admin
     const blockedCases = [
@@ -216,10 +217,9 @@ test('Workspace profile activation: redeem, hideDonate, data scrub, API 403, rol
       ['GET', '/api/mes/workorders'],
       ['POST', '/api/projects'],
       ['GET', '/api/orders/sales'],
-      ['GET', '/api/orders/purchase'],
-      ['GET', '/api/purchase-requests'],
+      ['GET', '/api/orders/salesReturn'],
+      ['GET', '/api/order-drafts?kind=sales'],
       ['POST', '/api/customers'],
-      ['POST', '/api/suppliers'],
       ['POST', '/api/payrolls/generate'],
       ['POST', '/api/attendance'],
       ['POST', '/api/leaves'],
@@ -228,7 +228,6 @@ test('Workspace profile activation: redeem, hideDonate, data scrub, API 403, rol
       ['GET', '/api/cloud/status'],
       ['GET', '/api/feedback'],
       ['GET', '/api/reports/customer-contribution'],
-      ['GET', '/api/reports/purchase-plan-board'],
       ['GET', '/api/document-files/sales/s1'],
       ['POST', '/api/schedules'],
       ['POST', '/api/todos'],
@@ -241,7 +240,16 @@ test('Workspace profile activation: redeem, hideDonate, data scrub, API 403, rol
     // Direct manual module override blocked while profile active
     assert.equal((await req(app.base, 'PUT', '/api/settings', { modules: ['inventory', 'sales'] }, admTok)).status, 400);
 
-    // 8. Allowed inventory & basic data APIs continue to work per role!
+    // 8. Allowed dashboard, purchase, reports, inventory & basic data APIs continue to work per role!
+    assert.equal((await req(app.base, 'PUT', '/api/settings', { dashboardCards: ['month_in', 'month_out', 'cum_in', 'cum_out'] }, admTok)).status, 200);
+    const sup = await req(app.base, 'POST', '/api/suppliers', { name: '测试供应商A', phone: '13900001111' }, admTok);
+    assert.equal(sup.status, 200, JSON.stringify(sup.data));
+    const po = await req(app.base, 'POST', '/api/orders/purchase', { partyId: sup.data.id, date: '2026-12-28', items: [{ productId: pid, qty: 5, price: 6 }] }, admTok);
+    assert.equal(po.status, 200, JSON.stringify(po.data));
+    assert.equal((await req(app.base, 'GET', '/api/orders/purchase', undefined, admTok)).status, 200);
+    assert.equal((await req(app.base, 'GET', '/api/purchase-requests', undefined, admTok)).status, 200);
+    assert.equal((await req(app.base, 'GET', '/api/reports/purchase-plan-board', undefined, admTok)).status, 200);
+    assert.equal((await req(app.base, 'GET', '/api/document-files/purchases/' + po.data.id, undefined, admTok)).status, 200);
     assert.equal((await req(app.base, 'PUT', '/api/settings', { defaultUnit: '件', basicDicts: { units: [{ name: '箱', code: '', note: '包装单位' }] } }, admTok)).status, 200);
     const rk = await req(app.base, 'POST', '/api/stockdocs', { dir: 'in', type: '期初入库', date: '2026-12-28', wh: 'w1', items: [{ productId: pid, qty: 10, price: 6 }] }, admTok);
     assert.equal(rk.status, 200, JSON.stringify(rk.data));

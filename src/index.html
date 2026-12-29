@@ -15102,11 +15102,12 @@ function orderAct(action, kind, id) {
 
 /* ================= 页面：物流运费 ================= */
 const hasFeat = k => (db.settings.features || []).includes(k);
-const FEAT_NAMES = { preprint: '套打模板', pos_pay: '微信/支付宝直连收款（99元/年）', mod_inventory_lite: '精简库存工作区（仅库存与基础资料）' };
+const FEAT_NAMES = { preprint: '套打模板', pos_pay: '微信/支付宝直连收款（99元/年）', mod_inventory_lite: '精简库存工作区（工作台/采购/库存/报表/基础资料）' };
 const activeWp = () => (typeof db !== 'undefined' && db?.settings?.workspaceProfile?.active) || null;
 const wpAllowsPage = id => { const wp = activeWp(); return !wp || !Array.isArray(wp.pages) || wp.pages.includes(id); };
 const wpAllowsInvTab = tab => { const wp = activeWp(); return !wp || !Array.isArray(wp.invTabs) || wp.invTabs.includes(tab); };
 const wpAllowsHrTab = tab => { const wp = activeWp(); return !wp || !Array.isArray(wp.hrTabs) || wp.hrTabs.includes(tab); };
+const wpAllowsRptTab = tab => { const wp = activeWp(); return !wp || !Array.isArray(wp.rptTabs) || wp.rptTabs.includes(tab); };
 const wpAllowsSetTab = tab => { const wp = activeWp(); return !wp || !Array.isArray(wp.settingsTabs) || wp.settingsTabs.includes(tab); };
 const isDonateHidden = () => !!(window.__XERP_HIDE_DONATE__ || (typeof db !== 'undefined' && db?.settings?.hideDonate));
 function syncLoginDonate(hidden) {
@@ -20943,7 +20944,7 @@ function pageEmployees() {
 /* ================= 页面：报表 ================= */
 /* ---------- 人员业绩：销售 / 采购按业务员（或开单人）统计；出入库单按经手人（或开单人）统计，点名字看按商品的明细 ---------- */
 const canEa = perm => ME && (ME.role === 'admin' || (can('reports') && can('reports.all') && can(perm)));
-const rptTabs = () => tabs('rptTab', [['overview', '经营概况'], ['daily', '日报表'], ['people', '人员业绩'], ['customers', '客户贡献'],...(!isPersonalRpt()&&canCost()&&can('purchase')?[['procurement','采购分析']]:[]),...(canEa('ea.view')?[['ea','电商订单分析']]:[])]);
+const rptTabs = () => tabs('rptTab', [['overview', '经营概况'], ['daily', '日报表'], ['people', '人员业绩'], ['customers', '客户贡献'],...(!isPersonalRpt()&&canCost()&&can('purchase')?[['procurement','采购分析']]:[]),...(canEa('ea.view')?[['ea','电商订单分析']]:[])].filter(t => typeof wpAllowsRptTab === 'function' ? wpAllowsRptTab(t[0]) : true));
 const whoOf = (o, by) => (by === 'creator' ? o.creator : o.handler || o.creator) || '（未记录）';
 const inRangeD = o => o.date >= ui.ppFrom && o.date <= ui.ppTo;
 const isPersonalRpt = () => !isAdmin() && !can('reports.all');
@@ -21267,7 +21268,7 @@ function pageDailyReport() {
 }
 function pageReports() {
   const money = currencyMoney('sales'), moneyK = n => globalSalesMoneyK(n);
-  if (!ui.rptTab) ui.rptTab = 'overview';
+  if (!ui.rptTab || (typeof wpAllowsRptTab === 'function' && !wpAllowsRptTab(ui.rptTab))) ui.rptTab = 'overview';
   if (ui.rptTab === 'ea') return pageEcommerceAnalytics();
   if (ui.rptTab === 'daily') return pageDailyReport();
   if (ui.rptTab === 'procurement')return uxProcurementReport();
@@ -21980,7 +21981,7 @@ function pageSettings() {
       <div style="margin-top:14px;text-align:right"><button class="btn primary" data-act="saveModules" ${wpCur ? 'disabled' : ''}>${ic('check')}保存模块设置</button></div>
       ${wpCur ? '' : `<div class="setting-row" style="margin-top:12px;border-top:1px solid var(--border);padding-top:12px"><div class="sr-group"><b>BigSeller 产品调价试点 PoC（默认关闭）</b><small>尚缺原始未重存产品表样本，仅用于内部隔离试点调价导出与文件内容核对；库存同步暂不投入</small></div><label class="chk"><input type="checkbox" id="sBsPoc" ${st.bigSellerPocEnabled ? 'checked' : ''} data-act="toggleBsPoc">开启试点入口</label></div>`}
     </div></div>
-    ${wpCur ? '' : `<div class="card" id="setDashCards" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>工作台首页指标卡片</h3></div><div class="card-body">
+    ${(!wpCur || (typeof wpAllowsPage === 'function' && wpAllowsPage('dashboard'))) ? `<div class="card" id="setDashCards" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>工作台首页指标卡片</h3></div><div class="card-body">
       <p class="sub-t" style="margin-bottom:10px">管理员可自由选择 1～8 个工作台首页指标卡并调整显示顺序（适用所有用户，仍严格受角色权限与金额隐藏开关控制）。</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
         <button type="button" class="btn sm" data-act="dashCardPreset" data-id="warehouse">仓储出入库预设（本月/累计出入库）</button>
@@ -22005,7 +22006,7 @@ function pageSettings() {
         })()}
       </div>
       <div style="margin-top:14px;text-align:right"><button class="btn primary" data-act="saveDashboardCards">${ic('check')}保存卡片配置</button></div>
-    </div></div>`}
+    </div></div>` : ''}
     <div class="card" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>基础资料</h3></div><div class="card-body">
       <div class="setting-row"><div class="sr-group"><b>仓库</b><small>新增、编辑、删除仓库；有两个以上仓库就能调拨、按仓库看库存（库存管理页的「仓库」按钮也能进）</small></div><button class="btn" data-act="whManage">${ic('warehouse')}管理仓库</button></div>
       <div class="setting-row"><div class="sr-group"><b>商品分类</b><small>新增、改名、删除商品分类；改名会同步修改该分类下的商品（商品管理页的「分类」按钮也能进）</small></div><button class="btn" data-act="catManage">${ic('box')}管理分类</button></div>
@@ -22017,7 +22018,7 @@ function pageSettings() {
     ${shipOn() ? kdnCard(st.kdn || {}) : ''}
     <div class="card" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>出入库审核与订单容差</h3></div><div class="card-body">
       <p class="sub-t" style="margin-bottom:10px">开启后，新开的单据先是「待审核」，由有「审核出入库单」权限的账号审核通过后才改库存；驳回的单据不影响库存，制单人可以修改后重新开单。已经开好的单据不受影响。</p>
-      <div style="display:flex;flex-wrap:wrap;gap:6px 22px"><label class="chk"><input type="checkbox" id="apIn" ${(st.docApprove || {}).in ? 'checked' : ''}>入库单需要审核</label><label class="chk"><input type="checkbox" id="apOut" ${(st.docApprove || {}).out ? 'checked' : ''}>出库单需要审核</label>${wpCur ? '' : `<label class="chk"><input type="checkbox" id="apPurchase" ${(st.orderApprove && typeof st.orderApprove.purchase === 'boolean' ? st.orderApprove.purchase : true) ? 'checked' : ''}>采购单需要审核</label><label class="chk"><input type="checkbox" id="apSales" ${(st.orderApprove && typeof st.orderApprove.sales === 'boolean' ? st.orderApprove.sales : !!st.salesApproval) ? 'checked' : ''}>销售订单需要审核（审核后才可发货）</label>`}</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px 22px"><label class="chk"><input type="checkbox" id="apIn" ${(st.docApprove || {}).in ? 'checked' : ''}>入库单需要审核</label><label class="chk"><input type="checkbox" id="apOut" ${(st.docApprove || {}).out ? 'checked' : ''}>出库单需要审核</label>${(!wpCur || (typeof wpAllowsPage === 'function' && wpAllowsPage('purchase'))) ? `<label class="chk"><input type="checkbox" id="apPurchase" ${(st.orderApprove && typeof st.orderApprove.purchase === 'boolean' ? st.orderApprove.purchase : true) ? 'checked' : ''}>采购单需要审核</label>` : ''}${wpCur ? '' : `<label class="chk"><input type="checkbox" id="apSales" ${(st.orderApprove && typeof st.orderApprove.sales === 'boolean' ? st.orderApprove.sales : !!st.salesApproval) ? 'checked' : ''}>销售订单需要审核（审核后才可发货）</label>`}</div>
       <div style="margin-top:14px;text-align:right"><button class="btn primary" data-act="saveApprove">${ic('check')}保存审核设置</button></div>
       <div class="setting-row" style="margin-top:14px;border-top:1px solid var(--border)"><div class="sr-group" style="flex:1"><b>出入库超量容差（%）、负库存与价格脱敏</b><small>采购分批入库 / 销售分批发货时允许超出订单数量的误差比例（0 表示不允许超量；开启「出入库单隐藏价格」后，非管理员在入库/出库单中只看数量、批次与库位，不暴露采购/销售价）</small>
         <div style="display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap"><input class="select" type="number" min="0" max="100" step="0.5" id="sOverTol" style="width:120px" value="${st.overTolerancePct ?? 0}"><span class="sub-t">%</span><label class="chk" style="margin-left:10px"><input type="checkbox" id="sAllowNeg" ${st.allowNegativeStock ? 'checked' : ''}>允许负库存出库（关闭发货库存校验）</label><label class="chk" style="margin-left:10px"><input type="checkbox" id="sHideDocPrice" ${st.hideStockDocPrice ? 'checked' : ''}>出入库单隐藏价格</label><label class="chk" style="margin-left:10px"><input type="checkbox" id="sAllowExpiredSale" ${st.allowExpiredBatchSale ? 'checked' : ''}>允许销售过期批次</label><label class="chk" style="margin-left:10px"><input type="checkbox" id="sProdMasterOnly" ${st.productMasterOnly ? 'checked' : ''}>纯商品数据库模式（建档不录期初库存，统一走入库管理）</label><button class="btn primary" data-act="saveOverTol">保存</button></div></div></div>
@@ -24001,16 +24002,20 @@ function mobTileAllowed(t) {
 function mobGridCatalog() {
   if (activeWp()) {
     const lite = [
+      { id: 'wp_dashboard', label: '工作台', icon: 'dashboard', bg: '#6366f1', page: 'dashboard', perm: 'dashboard', run: () => { ui.mobHomeMode = 'classic'; go('dashboard'); } },
       { id: 'wp_products', label: '商品管理', icon: 'box', bg: '#6366f1', page: 'products', perm: 'prod.view', run: () => go('products') },
       { id: 'wp_units', label: '计量单位', icon: 'tag', bg: '#8b5cf6', perm: ['prod.view', 'prod.edit'], run: () => unitManage() },
       { id: 'wp_wh', label: '仓库管理', icon: 'warehouse', bg: '#0ea5e9', adminOnly: true, run: () => A.whManage() },
       { id: 'wp_emp', label: '人员', icon: 'id', bg: '#14b8a6', page: 'employees', perm: 'hr', run: () => go('employees') },
       { id: 'wp_cat', label: '分类', icon: 'box', bg: '#f59e0b', perm: 'prod.edit', run: () => A.catManage() },
+      { id: 'wp_purchase', label: '采购订单', icon: 'cart', bg: '#fb923c', page: 'purchase', perm: 'purchase', run: () => { ui.ordTab_purchase = 'purchase'; go('purchase'); } },
+      { id: 'wp_pr', label: '采购申请', icon: 'file', bg: '#f59e0b', page: 'purchaseRequests', perm: ['purchase', 'purchase.request', 'purchase.request.approve'], run: () => go('purchaseRequests') },
       { id: 'wp_in', label: '商品入库', icon: 'download', bg: '#22c55e', page: 'inventory', perm: ['inv.view', 'inv.in'], run: () => { ui.invTab = 'inbound'; go('inventory'); } },
       { id: 'wp_out', label: '商品出库', icon: 'upload', bg: '#f97316', page: 'inventory', perm: ['inv.view', 'inv.out'], run: () => { ui.invTab = 'outbound'; go('inventory'); } },
       { id: 'wp_check', label: '盘点', icon: 'check', bg: '#10b981', page: 'inventory', perm: ['inv.view', 'inv.check', 'inv.checkpost'], run: () => { ui.invTab = 'check'; go('inventory'); } },
       { id: 'wp_logs', label: '进销存明细', icon: 'chart', bg: '#06b6d4', page: 'inventory', perm: ['inv.view', 'inv.in', 'inv.out'], run: () => { ui.invTab = 'logs'; go('inventory'); } },
       { id: 'wp_stock', label: '库存总览', icon: 'warehouse', bg: '#4f46e5', page: 'inventory', perm: 'inv.view', run: () => { ui.invTab = 'stock'; go('inventory'); } },
+      { id: 'wp_reports', label: '统计报表', icon: 'chart', bg: '#0ea5e9', page: 'reports', perm: 'reports', run: () => go('reports') },
       { id: 'wp_settings', label: '系统设置', icon: 'settings', bg: '#475569', page: 'settings', run: () => go('settings') },
     ];
     return { core: lite.filter(mobTileAllowed), ext: [] };
@@ -24073,7 +24078,7 @@ function renderMobileGridHome() {
   const todoHtml = chips.length ? `<div class="mob-todo-bar" id="mobTodoBar"><span class="mob-todo-lbl">${ic('bell')}待办</span>${chips.join('')}</div>` : '';
   const coreHtml = core.length ? `<section class="mob-grid-sec" id="mobGridHome"><div class="mob-grid">${core.map(renderMobTileHtml).join('')}</div></section>` : `<section class="mob-grid-sec" id="mobGridHome"><div class="empty"><p>当前账号暂无常用快捷入口，请点击左上角「更多」或底部「基础」查看可用菜单。</p></div></section>`;
   const extHtml = ext.length ? `<section class="mob-grid-sec"><div class="mob-grid-sec-h">更多业务模块</div><div class="mob-grid">${ext.map(renderMobTileHtml).join('')}</div></section>` : '';
-  const classicBtn = (!activeWp() && (isAdmin() || can('dashboard'))) ? `<div class="mob-grid-foot"><button type="button" class="btn sm" data-act="mobHomeMode" data-id="classic">${ic('chart')}切换经典工作台（KPI 与图表）</button></div>` : '';
+  const classicBtn = ((!activeWp() || wpAllowsPage('dashboard')) && (isAdmin() || can('dashboard'))) ? `<div class="mob-grid-foot"><button type="button" class="btn sm" data-act="mobHomeMode" data-id="classic">${ic('chart')}切换经典工作台（KPI 与图表）</button></div>` : '';
   $('#view').innerHTML = todoHtml + coreHtml + extHtml + classicBtn;
 }
 function renderMobileTabbar() {
@@ -25498,7 +25503,7 @@ function uxExchangePage(){openModal(modalHead('换货工作台')+'<div class="m-
 async function uxExchangeView(id){const e=await api('GET','/api/exchanges/'+id);openModal(modalHead('换货 · '+e.returnNo+' → '+e.saleNo)+'<div class="m-body"><p><button class="btn" data-act="orderView" data-id="salesReturn|'+e.returnId+'">退货单 '+esc(e.returnNo)+' · '+esc(e.returnStatus)+'</button><button class="btn" data-act="orderView" data-id="sales|'+e.saleId+'">换出单 '+esc(e.saleNo)+' · '+esc(e.saleStatus)+'</button></p><p>已非现金抵扣 '+money(e.offset)+'；新单待收 '+money(e.saleDue)+'，退货待退 '+money(e.returnDue)+'。</p><p>净差额：'+(e.difference>=0?'应补收 ':'应退 ')+money(Math.abs(e.difference))+'</p></div><div class="m-foot"><button class="btn" id="uxExchangeOffset">两单完成后抵扣</button><button class="btn primary" id="uxExchangePay">处理剩余收退款</button><button class="btn" data-act="closeModal">关闭</button></div>','lg');$('#uxExchangeOffset').onclick=async()=>{try{await api('POST',`/api/exchanges/${id}/settle`,{version:e.version,idempotencyKey:uid()+uid()});await reload();render();uxExchangeView(id);}catch(err){toast(err.message,'error');}};$('#uxExchangePay').onclick=()=>{if(e.saleDue>0&&e.returnDue>0)return toast('请先完成双方出入库并抵扣，再登记差额','error');if(e.saleDue>0)orderAct('pay','sales',e.saleId);else if(e.returnDue>0)orderAct('pay','salesReturn',e.returnId);else toast('换货已结清');};}
 function uxGlobalSearch(q,limits={}){
  q=String(q).trim().toLowerCase();if(!q)return;const hit=values=>values.join(' ').toLowerCase().includes(q),orderHit=(kind,o)=>hit([o.no,partyName(kind,o),o.remark,...o.items.map(i=>{const p=prodOf(i.productId);return [p.name,p.sku,p.color,p.barcode,p.spec,p.brand,i.note].join(' ');})]);
- const groups=[['销售订单','sales',can('sales')?db.sales.filter(o=>orderHit('sales',o)):[],o=>['orderView','sales|'+o.id,o.no,partyName('sales',o)]],['采购订单','purchase',can('purchase')?db.purchases.filter(o=>orderHit('purchase',o)):[],o=>['orderView','purchase|'+o.id,o.no,partyName('purchase',o)]],...['salesReturn','purchaseReturn'].map(kind=>[ORD[kind].title,kind,can(ORD[kind].perm)?db[ORD[kind].db].filter(o=>orderHit(kind,o)):[],o=>['orderView',kind+'|'+o.id,o.no,partyName(kind,o)]]),['商品','products',db.products.filter(p=>hit([p.name,p.sku,p.barcode,p.spec])),p=>[can('prod.edit')?'edit':'prodLogs',can('prod.edit')?'products|'+p.id:p.id,p.name,p.sku]],...['customers','suppliers'].map(col=>[col==='customers'?'客户':'供应商',col,can('parties')?db[col].filter(p=>hit([p.name,p.phone,p.contact,p.address])):[],p=>['edit',col+'|'+p.id,p.name,[p.contact,p.phone].join(' ')]]),['出入库单','stockDocs',db.stockDocs.filter(o=>hit([o.no,o.party,o.remark])),o=>['docView',o.id,o.no,o.type+' '+o.status]],['序列号','serials',db.serials.filter(o=>hit([o.sn])),o=>['snView',o.id,o.sn,prodOf(o.productId).name]],['快递单','shipments',db.shipments.filter(o=>hit([o.trackNo,o.srcNo])),o=>['shipView',o.id,o.trackNo,o.status]],['采购申请','purchaseRequests',(db.purchaseRequests||[]).filter(o=>hit([o.no,o.dept,o.remark,...o.items.map(i=>prodOf(i.productId).name)])),o=>['purchaseRequestOpen',o.id,o.no,o.status]],['合同','contracts',(db.contracts||[]).filter(o=>hit([o.no,o.title,o.partyName,o.remark])),o=>['contractView',o.id,o.no,o.title]],['报价单','quotations',(db.quotations||[]).filter(o=>hit([o.no,partyName('sales',o),o.remark])),o=>['uxQuotePreview',o.id,o.no,o.status]]].filter(([,k]) => (typeof activeWp !== 'function' || !activeWp()) || ['products','stockDocs','serials'].includes(k));
+ const groups=[['销售订单','sales',can('sales')?db.sales.filter(o=>orderHit('sales',o)):[],o=>['orderView','sales|'+o.id,o.no,partyName('sales',o)]],['采购订单','purchase',can('purchase')?db.purchases.filter(o=>orderHit('purchase',o)):[],o=>['orderView','purchase|'+o.id,o.no,partyName('purchase',o)]],...['salesReturn','purchaseReturn'].map(kind=>[ORD[kind].title,kind,can(ORD[kind].perm)?db[ORD[kind].db].filter(o=>orderHit(kind,o)):[],o=>['orderView',kind+'|'+o.id,o.no,partyName(kind,o)]]),['商品','products',db.products.filter(p=>hit([p.name,p.sku,p.barcode,p.spec])),p=>[can('prod.edit')?'edit':'prodLogs',can('prod.edit')?'products|'+p.id:p.id,p.name,p.sku]],...['customers','suppliers'].map(col=>[col==='customers'?'客户':'供应商',col,can('parties')?db[col].filter(p=>hit([p.name,p.phone,p.contact,p.address])):[],p=>['edit',col+'|'+p.id,p.name,[p.contact,p.phone].join(' ')]]),['出入库单','stockDocs',db.stockDocs.filter(o=>hit([o.no,o.party,o.remark])),o=>['docView',o.id,o.no,o.type+' '+o.status]],['序列号','serials',db.serials.filter(o=>hit([o.sn])),o=>['snView',o.id,o.sn,prodOf(o.productId).name]],['快递单','shipments',db.shipments.filter(o=>hit([o.trackNo,o.srcNo])),o=>['shipView',o.id,o.trackNo,o.status]],['采购申请','purchaseRequests',(db.purchaseRequests||[]).filter(o=>hit([o.no,o.dept,o.remark,...o.items.map(i=>prodOf(i.productId).name)])),o=>['purchaseRequestOpen',o.id,o.no,o.status]],['合同','contracts',(db.contracts||[]).filter(o=>hit([o.no,o.title,o.partyName,o.remark])),o=>['contractView',o.id,o.no,o.title]],['报价单','quotations',(db.quotations||[]).filter(o=>hit([o.no,partyName('sales',o),o.remark])),o=>['uxQuotePreview',o.id,o.no,o.status]]].filter(([,k]) => (typeof activeWp !== 'function' || !activeWp()) || ['products','stockDocs','serials',...(wpAllowsPage('purchase')?['purchase','purchaseReturn','purchaseRequests','suppliers']:[])].includes(k));
  const funcHits = [];
  if (typeof isMobileEdition === 'function' && isMobileEdition()) {
    const seenF = new Set();

@@ -13614,24 +13614,25 @@ const WORKSPACE_PROFILES = {
     id: 'inventory_lite',
     feature: 'mod_inventory_lite',
     name: '精简库存工作区',
-    descr: '仅保留基础资料（商品管理、计量单位、仓库管理、人员、分类）、商品入库、商品出库、盘点与进销存明细，隐藏财务、生产等其余模块及打赏入口',
-    modules: ['inventory', 'products', 'hr'],
-    pages: ['inventory', 'products', 'employees', 'settings'],
-    defaultPage: 'inventory',
+    descr: '保留工作台（含数据看板）、基础资料（商品管理、计量单位、仓库管理、人员、分类）、采购管理（含采购申请与计划看板）、库存管理（入库、出库、盘点、进销存明细、库存总览）与统计报表，隐藏财务、生产、销售等其余模块及打赏入口',
+    modules: ['dashboard', 'inventory', 'products', 'purchase', 'hr', 'reports'],
+    pages: ['dashboard', 'inventory', 'products', 'purchase', 'purchaseRequests', 'employees', 'reports', 'settings'],
+    defaultPage: 'dashboard',
     invTabs: ['stock', 'inbound', 'outbound', 'docs', 'transfer', 'check', 'summary', 'logs', 'batch', 'serial'],
     hrTabs: ['list'],
+    rptTabs: ['overview', 'daily', 'procurement'],
     settingsTabs: ['general', 'print', 'companies', 'users', 'roles', 'data', 'audit'],
-    allowedCols: ['productFields', 'returnReasons', 'products', 'stockLogs', 'stockDocs', 'checkDocs', 'employees', 'warehouses', 'warehouseBins', 'demandUnits', 'transferDocs', 'batches', 'serials'],
-    allowedDocFileCols: ['stockDocs', 'checkDocs', 'transferDocs', 'products', 'employees'],
-    allowedReportPaths: ['/api/reports/material-summary', '/api/reports/material-summary-year', '/api/reports/dept-consumption', '/api/reports/dept-stock'],
+    allowedCols: ['productFields', 'returnReasons', 'products', 'stockLogs', 'stockDocs', 'checkDocs', 'employees', 'warehouses', 'warehouseBins', 'demandUnits', 'transferDocs', 'batches', 'serials', 'purchases', 'purchaseReturns', 'purchaseRequests', 'purchaseRequestLinks', 'planReceiptLinks', 'purchaseBatches', 'suppliers', 'orderDrafts'],
+    allowedDocFileCols: ['stockDocs', 'checkDocs', 'transferDocs', 'products', 'employees', 'purchases', 'purchaseReturns', 'purchaseRequests', 'suppliers'],
+    allowedReportPaths: ['/api/reports/material-summary', '/api/reports/material-summary-year', '/api/reports/dept-consumption', '/api/reports/dept-stock', '/api/reports/purchase-plan-board', '/api/reports/freight-history-audit'],
     blockedPrefixes: [
       '/api/finance', '/api/accounts', '/api/acct-transfers', '/api/expenses', '/api/advances', '/api/invoices',
       '/api/accounting', '/api/gl', '/api/fixed-assets', '/api/party-payments', '/api/statements', '/api/bank-statements',
       '/api/mixed-payments', '/api/exchanges', '/api/landed-cost-adjustments',
       '/api/production-orders', '/api/outsource-orders', '/api/mes', '/api/bom', '/api/kits', '/api/projects', '/api/project-reports',
-      '/api/orders/', '/api/sales', '/api/purchases', '/api/purchase', '/api/quotations', '/api/returns', '/api/return-reason-report',
-      '/api/contracts', '/api/contract-tpls', '/api/contract-layouts', '/api/customers', '/api/customer-custody', '/api/suppliers',
-      '/api/price-monitors', '/api/price-quote', '/api/price-rules', '/api/prices', '/api/order-batches', '/api/order-drafts', '/api/order-price-history', '/api/staged-transfers',
+      '/api/orders/sales', '/api/orders/salesReturn', '/api/sales', '/api/quotations', '/api/returns', '/api/return-reason-report',
+      '/api/contracts', '/api/contract-tpls', '/api/contract-layouts', '/api/customers', '/api/customer-custody',
+      '/api/price-monitors', '/api/price-quote', '/api/price-rules', '/api/prices', '/api/staged-transfers',
       '/api/payrolls', '/api/attendance', '/api/leaves',
       '/api/admin/seal', '/api/admin/vehicle',
       '/api/repairs', '/api/repair-intake', '/api/engjobs',
@@ -13642,12 +13643,19 @@ const WORKSPACE_PROFILES = {
     ],
     hideDonate: true,
     navGroups: [
+      { group: '概览', items: [
+        { key: 'dashboard', label: '工作台', icon: 'dashboard', page: 'dashboard', perm: 'dashboard' }
+      ]},
       { group: '基础资料', items: [
         { key: 'products', label: '商品管理', icon: 'box', page: 'products', perm: 'prod.view' },
         { key: 'units', label: '计量单位', icon: 'tag', action: 'unitManage', perm: ['prod.view', 'prod.edit'] },
         { key: 'warehouses', label: '仓库管理', icon: 'warehouse', action: 'whManage', adminOnly: true },
         { key: 'employees', label: '人员', icon: 'id', page: 'employees', perm: 'hr' },
         { key: 'categories', label: '分类', icon: 'box', action: 'catManage', perm: 'prod.edit' }
+      ]},
+      { group: '采购管理', items: [
+        { key: 'purchase', label: '采购订单', icon: 'cart', page: 'purchase', perm: 'purchase' },
+        { key: 'purchaseRequests', label: '采购申请', icon: 'file', page: 'purchaseRequests', perm: ['purchase', 'purchase.request', 'purchase.request.approve'] }
       ]},
       { group: '库存管理', items: [
         { key: 'inbound', label: '商品入库', icon: 'download', page: 'inventory', invTab: 'inbound', perm: ['inv.view', 'inv.in'] },
@@ -13656,7 +13664,8 @@ const WORKSPACE_PROFILES = {
         { key: 'logs', label: '进销存明细', icon: 'chart', page: 'inventory', invTab: 'logs', perm: ['inv.view', 'inv.in', 'inv.out'] },
         { key: 'stock', label: '库存总览', icon: 'warehouse', page: 'inventory', invTab: 'stock', perm: 'inv.view' }
       ]},
-      { group: '系统', items: [
+      { group: '报表与系统', items: [
+        { key: 'reports', label: '统计报表', icon: 'chart', page: 'reports', perm: 'reports' },
         { key: 'settings', label: '系统设置', icon: 'settings', page: 'settings' }
       ]}
     ]
@@ -13686,7 +13695,7 @@ function workspaceProfileMeta() {
     active: active ? {
       id: active.id, feature: active.feature, name: active.name, descr: active.descr,
       pages: active.pages, defaultPage: active.defaultPage, invTabs: active.invTabs,
-      hrTabs: active.hrTabs, settingsTabs: active.settingsTabs, hideDonate: !!active.hideDonate,
+      hrTabs: active.hrTabs, rptTabs: active.rptTabs, settingsTabs: active.settingsTabs, hideDonate: !!active.hideDonate,
       navGroups: active.navGroups, activatedAt: raw?.activatedAt || ''
     } : null,
     enabled: !!active,
@@ -13715,6 +13724,11 @@ function workspaceProfileRouteAccess(ctx, pathname) {
   if (mDoc) {
     if ((wp.allowedDocFileCols || []).includes(decodeURIComponent(mDoc[1]))) return;
     fail(denyMsg, 403);
+  }
+  // /api/order-drafts 与 /api/order-price-history 按 kind 拦截已隐藏的销售类型
+  if ((p === '/api/order-drafts' || p === '/api/order-price-history') && !wp.modules.includes('sales')) {
+    const kind = String((ctx.query && ctx.query.get('kind')) || (ctx.body && ctx.body.kind) || '');
+    if (kind === 'sales' || kind === 'salesReturn') fail(denyMsg, 403);
   }
   // 其余黑名单模块前缀一律 403
   if ((wp.blockedPrefixes || []).some(pref => p === pref || (pref.endsWith('/') ? p.startsWith(pref) : (p.startsWith(pref + '/') || p.startsWith(pref + '-') || p.startsWith(pref))))) {
@@ -17697,7 +17711,7 @@ route('PUT', '/api/settings/print', ctx => {
   return save();
 }, { perm: 'tpl.edit' });
 
-const ENTITY_PERM = { products: { POST: 'prod.edit', PUT: 'prod.edit', DELETE: 'prod.delete' }, customers: 'parties', suppliers: 'parties', employees: 'hr', deliveries: ctx => ctx.perms.has('ship.edit') ? 'ship.edit' : 'sales' };
+const ENTITY_PERM = { products: { POST: 'prod.edit', PUT: 'prod.edit', DELETE: 'prod.delete' }, customers: 'parties', suppliers: ctx => (activeWorkspaceProfile()?.modules?.includes('purchase') && ctx.perms.has('purchase')) ? 'purchase' : 'parties', employees: 'hr', deliveries: ctx => ctx.perms.has('ship.edit') ? 'ship.edit' : 'sales' };
 for (const col of Object.keys(ENTITY)) {
   const perm = ctx => typeof ENTITY_PERM[col] === 'function' ? ENTITY_PERM[col](ctx) : typeof ENTITY_PERM[col] === 'string' ? ENTITY_PERM[col] : ENTITY_PERM[col][ctx.method];
   route('POST', `/api/${col}`, ctx => saveEntity(ctx, col, null), { perm });
