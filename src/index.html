@@ -3142,6 +3142,7 @@ const ENT = {
     {n:'firstStatus', l:'首营品种状态', type:'select', opts:[['', '不标记'], ['待审核', '首营待审核'], ['已通过', '首营已审核']], med:1},
     {n:'weight', l:'重量（kg / 每个基本单位，算运费用）', type:'number'}, {n:'volume', l:'体积（m³ / CBM，每个基本单位，船运分摊用；填包装尺寸可自动算）', type:'number', ph:'例如 0.009'}, {n:'size', l:'包装尺寸（厘米 长×宽×高，选填，算体积重）', ph:'例如 30×20×15', ship:1},
     {n:'defaultBin', l:'默认货位（房间-货架-货位，选填）', type:'combo', opts:() => (db.warehouseBins || []).map(b => b.code), ph:'例如 A区-01架-02位'},
+    {n:'specialTag', l:'专项物资标签（选填）', type:'combo', opts:() => ((db.settings?.specialMaterialConfig?.tags) || []), ph:'开启专项物资管理后用于按标签汇总'},
     {n:'remark', l:'备注', type:'textarea', span:1}]},
   customers: {title:'客户', fields:[
     {n:'name', l:'客户名称', req:1, span:1}, {n:'contact', l:'联系人', req:1}, {n:'phone', l:'联系电话', req:1}, {n:'email', l:'邮箱'},
@@ -4332,7 +4333,10 @@ function pageInventory() {
   const invTodoCnt = pendInPos.length + pendOutSos.length + lowProds.length;
   const tabList = [['stock', '库存总览'], ['todo', '待办任务' + (invTodoCnt ? ` <span class="nav-badge" style="position:static;margin-left:4px">${invTodoCnt}</span>` : '')], ['inbound', '入库管理'], ['docs', '出入库单' + (pend ? ` <span class="nav-badge" style="position:static;margin-left:4px">${pend}</span>` : '')], ['transfer', '调拨单'], ['check', '盘点单'],
     ...(hasBatch ? [['batch', '批次 / 保质期' + (exp ? ` <span class="nav-badge" style="position:static;margin-left:4px">${exp}</span>` : '')]] : []), ['summary', '收发存汇总'], ['logs', '出入库流水'], ['aging', '库龄 / 呆滞'], ['statement', '往来对账'], ...(can('sales') || can('inv.view') ? [['custody', '客户存货']] : []), ['projects', '项目'],
-    ...(db.products.some(p => p.serial) || db.serials.length ? [['serial', '序列号']] : []), ['replenish', '补货建议']];
+    ...(db.products.some(p => p.serial) || db.serials.length ? [['serial', '序列号']] : []),
+    ...(db.settings?.scrapMaterialConfig?.enabled ? [['scrap', '废旧物资']] : []),
+    ...(db.settings?.specialMaterialConfig?.enabled ? [['special', '专项汇总']] : []),
+    ['replenish', '补货建议']];
   if (!tabList.some(t => t[0] === ui.invTab)) ui.invTab = 'stock';
   $('#view').innerHTML = pageHead('库存管理', '实时库存、出入库单据、流水与盘点', head) + `
   <div class="grid g4 mb">
@@ -4447,6 +4451,8 @@ function pageInventory() {
   else if (ui.invTab === 'transfer') pageTransfers();
   else if (ui.invTab === 'batch') pageBatches();
   else if (ui.invTab === 'replenish') pageReplenish();
+  else if (ui.invTab === 'scrap') pageScrapRecords();
+  else if (ui.invTab === 'special') pageSpecialMaterials();
   else if (ui.invTab === 'aging') pageAging();
   else if (ui.invTab === 'statement') pageStatement();
   else if (ui.invTab === 'custody') pageCustomerCustody();
@@ -5265,6 +5271,7 @@ function docModal(dir, productId, type0, src, editDoc) {
     ${dir === 'in' ? `<label class="field"><span>关联采购计划单号（选填，用于自动核销）</span><input id="dPlanNo" maxlength="64" placeholder="如 PR0001（留空按来源或唯一计划自动匹配）" value="${esc(pre ? (pre.planNo || '') : '')}"></label>` : ''}
     <label class="field"><span>${dir === 'out' ? '经手人 / 领用人' : '经手人'}</span><input id="dHandler" value="${esc(pre ? pre.handler : ME.name)}"></label>
     <label class="field"><span>项目（选填）</span><input id="dProject" list="dProjList" maxlength="100" placeholder="例如：XX 小区装修、3 号工地，可按项目统计" value="${esc(pre ? pre.project || '' : '')}"><datalist id="dProjList">${projects().map(x => `<option value="${esc(x)}">`).join('')}</datalist></label>
+    ${db.settings?.specialMaterialConfig?.enabled ? `<label class="field"><span>专项标签（选填）</span><input id="dSpecialTag" list="dSpTagList" maxlength="40" placeholder="如：专项资金、应急储备" value="${esc(pre ? pre.specialTag || '' : '')}"><datalist id="dSpTagList">${((db.settings?.specialMaterialConfig?.tags) || []).map(x => `<option value="${esc(x)}">`).join('')}</datalist></label>` : ''}
     ${multiWh() ? `<label class="field"><span>${dir === 'in' ? '入库' : '出库'}仓库 <i>*</i></span><select id="dWh">${whOpts(draft.wh)}</select></label>` : ''}
     ${dir === 'out' ? `<label class="field span2"><span>收货地址${estOn ? '（填了自动估算运费）' : ''}</span><input id="dAddr" value="${esc(pre ? pre.address || '' : '')}" placeholder="省 市 区 详细地址；选了客户会自动带出"></label>` : ''}
   </div>
@@ -5633,7 +5640,7 @@ function docModal(dir, productId, type0, src, editDoc) {
     const shipNext = $('#dShipNext') && $('#dShipNext').checked, carrierId = draft.carrierId;
     if ($('#dSrc') && $('#dSrc').value !== (draft.srcOrderId || '')) fillSource($('#dSrc').value);
     const autoCreateSale = dir === 'out' && !editDoc && !draft.srcOrderId && $('#dType').value === '销售出库' && !!($('#dAutoSale') && $('#dAutoSale').checked);
-    const body = {dir, type:$('#dType').value, ...(autoCreateSale ? {autoCreateSale:true} : {}), ...(dir === 'in' && $('#dType').value === '生产入库' && $('#dUseBom') && $('#dUseBom').checked ? {bom:true} : {}), ...(draft.srcOrderId ? {srcOrderId:draft.srcOrderId, srcOrderKind:draft.srcOrderKind, allowOver:!(srcKind === 'sales' && byId(db.sales,draft.srcOrderId)?.fulfillmentPolicy?.external)} : {}), wh:draft.wh, date:$('#dDate').value, party:$('#dParty').value.trim(), useDept:$('#dUseDept') ? $('#dUseDept').value.trim() : '', ...(dir === 'in' && $('#dPlanNo') && $('#dPlanNo').value.trim() ? {planNo:$('#dPlanNo').value.trim()} : {}), handler:$('#dHandler').value.trim(), project:$('#dProject').value.trim(), remark:$('#dRemark').value.trim(),
+    const body = {dir, type:$('#dType').value, ...(autoCreateSale ? {autoCreateSale:true} : {}), ...(dir === 'in' && $('#dType').value === '生产入库' && $('#dUseBom') && $('#dUseBom').checked ? {bom:true} : {}), ...(draft.srcOrderId ? {srcOrderId:draft.srcOrderId, srcOrderKind:draft.srcOrderKind, allowOver:!(srcKind === 'sales' && byId(db.sales,draft.srcOrderId)?.fulfillmentPolicy?.external)} : {}), wh:draft.wh, date:$('#dDate').value, party:$('#dParty').value.trim(), useDept:$('#dUseDept') ? $('#dUseDept').value.trim() : '', ...(dir === 'in' && $('#dPlanNo') && $('#dPlanNo').value.trim() ? {planNo:$('#dPlanNo').value.trim()} : {}), handler:$('#dHandler').value.trim(), project:$('#dProject').value.trim(), ...( $('#dSpecialTag') ? {specialTag:$('#dSpecialTag').value.trim()} : {} ), remark:$('#dRemark').value.trim(),
       address:$('#dAddr') ? $('#dAddr').value.trim() : '', items:items.map(i => ({...(i.productId ? {productId:i.productId} : {autoCreateProduct:true, productName:i.productName}), sourceLine:i.sourceLine,sourceLineId:i.sourceLineId, unit:i.unit, qty:+i.qty, ...(dir === 'in' && (co || draft.srcOrderId) && i.price !== '' ? {price:i.price} : {}), ...(showAmt && dir === 'out' && i.sale !== '' ? {sale:i.sale} : {}), note:i.note, batchNo:i.batchNo, prodDate:i.prodDate, expDate:i.expDate, ...(dir === 'out' && Array.isArray(i.batchAlloc) && i.batchAlloc.length ? {batchAlloc:i.batchAlloc.map(a=>({id:a.id,qty:a.qty}))} : (dir === 'out' && i.preferBatch ? {preferBatch:{id:i.preferBatch,strict:!!i.preferStrict}} : {})), ...(i.productId && byId(db.products, i.productId).serial ? {serials:snList(i.serials)} : {})}))};
     $('#dSave').disabled = true; if ($('#dSavePrint')) $('#dSavePrint').disabled = true;
     const snTotal = items.reduce((n, i) => n + ((byId(db.products, i.productId) || {}).serial ? snList(i.serials).length : 0), 0);
@@ -10499,6 +10506,95 @@ function replenishRows(o) {
     const need = Math.max(0, target - stock - inbound);
     return {p, stock, daily, inbound, target, need, cover:daily ? stock / daily : null, sup:(lastBuy[p.id] || {}).sup || '', price:(lastBuy[p.id] || {}).price ?? p.cost ?? 0};
   }).filter(r => r.need > 0).sort((a, b) => (a.cover ?? 1e9) - (b.cover ?? 1e9));
+}
+function pageScrapRecords() {
+  const cfg = db.settings?.scrapMaterialConfig || {};
+  const card = $('#invCard');
+  if (!card) return;
+  card.innerHTML = `<div style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <b>废旧物资台账</b>
+    <span class="sub-t">计价口径：${cfg.valuationMode === 'residual' ? '残值估价' : cfg.valuationMode === 'weight' ? '按重量计价' : '零价台账'} · ${cfg.requireApproval !== false ? '需审核生效' : '即时生效'}</span>
+    <span style="margin-left:auto;display:flex;gap:8px">
+      ${can('inv.in') ? '<button class="btn sm primary" id="scNewIn">登记收旧入账</button>' : ''}
+      ${can('inv.out') ? '<button class="btn sm" id="scNewDisp">登记处置核销</button>' : ''}
+    </span>
+  </div>
+  <div id="scSumBox" style="padding:10px 16px;border-bottom:1px solid var(--border)" class="sub-t">加载汇总中…</div>
+  <div id="scListBox" style="padding:10px 16px"></div>`;
+  const openRecModal = dir => {
+    const isIn = dir === 'in';
+    formModal({
+      title: isIn ? '登记废旧收旧入账' : '登记废旧处置核销',
+      okText: '保存登记',
+      fields: [
+        { n: 'wh', l: '仓库', type: 'select', opts: whs().map(w => [w.id, w.name]), def: META.defaultWh },
+        { n: 'date', l: '日期', type: 'date', def: today(), req: 1 },
+        { n: 'category', l: '废旧类别', type: 'select', opts: (cfg.categories || []).map(x => [x, x]), req: 1 },
+        isIn ? { n: 'source', l: '入账来源', type: 'select', opts: (cfg.sources || []).map(x => [x, x]) }
+             : { n: 'disposalMethod', l: '处置方式', type: 'select', opts: (cfg.disposalMethods || []).map(x => [x, x]) },
+        { n: 'itemName', l: '物资名称', req: 1, span: 1 },
+        { n: 'unit', l: '单位', def: cfg.valuationMode === 'weight' ? 'kg' : '件', req: 1 },
+        { n: 'qty', l: '数量', type: 'number', req: 1 },
+        { n: 'weightKg', l: '重量(kg)', type: 'number' },
+        ...(cfg.valuationMode !== 'zero' ? [{ n: 'unitValue', l: '残值单价', type: 'number' }] : []),
+        ...(!isIn ? [{ n: 'disposalIncome', l: '回收/变卖收入', type: 'number' }, { n: 'recipient', l: '接收/处置方' }] : []),
+        { n: 'remark', l: '备注', span: 1 },
+      ],
+      onSubmit: async v => {
+        await api('POST', '/api/scrap-records', { ...v, dir });
+        toast('废旧台账已登记');
+        pageScrapRecords();
+      },
+    });
+  };
+  if ($('#scNewIn')) $('#scNewIn').onclick = () => openRecModal('in');
+  if ($('#scNewDisp')) $('#scNewDisp').onclick = () => openRecModal('dispose');
+  Promise.all([api('GET', '/api/scrap-records/summary'), api('GET', '/api/scrap-records')]).then(([sum, rows]) => {
+    const t = sum.totals || {};
+    const sb = $('#scSumBox');
+    if (sb) sb.innerHTML = `累计收旧 <b>${esc(t.inQty?.text || '0')}</b>（${t.inCount || 0} 笔） · 已处置 <b>${esc(t.disposeQty?.text || '0')}</b>（${t.disposeCount || 0} 笔） · 结存 <b>${esc(t.onHandQty?.text || '0')}</b>${sum.canCost ? ` · 净残值 <b>${money(t.residualValue || 0)}</b> · 回收收入 <b>${money(t.disposalIncome || 0)}</b>` : ''}`;
+    const lb = $('#scListBox');
+    if (!lb) return;
+    lb.innerHTML = rows.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>日期</th><th>方向</th><th>仓库</th><th>类别</th><th>名称</th><th class="num">数量</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc(r.no)}</td><td>${esc(r.date)}</td><td>${r.dir === 'in' ? '收旧' : '处置'}</td><td>${esc(whName(r.wh))}</td><td>${esc(r.category)}</td><td>${esc(r.itemName)}</td><td class="num">${num(r.qty)} ${esc(r.unit)}</td><td>${badge(r.status, r.status === '已生效' ? 'green' : r.status === '待审核' ? 'orange' : 'gray')}</td><td>${r.status === '待审核' && can('inv.approve') ? `<button class="tbtn primary" data-sc-act="approve" data-id="${esc(r.id)}">通过</button> <button class="tbtn" data-sc-act="reject" data-id="${esc(r.id)}">驳回</button> ` : ''}${r.status !== '已作废' && (can('inv.approve') || (r.dir === 'in' ? can('inv.in') : can('inv.out'))) ? `<button class="tbtn" data-sc-act="void" data-id="${esc(r.id)}">作废</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">暂无废旧物资记录</div>';
+    lb.onclick = async e => {
+      const btn = e.target.closest('[data-sc-act]');
+      if (!btn) return;
+      const id = btn.dataset.id, act = btn.dataset.scAct;
+      try {
+        if (act === 'approve') await api('POST', `/api/scrap-records/${id}/approve`, {});
+        else if (act === 'reject') { const rsn = await promptBox('填写驳回原因'); if (!rsn) return; await api('POST', `/api/scrap-records/${id}/reject`, { reason: rsn }); }
+        else if (act === 'void') { await api('POST', `/api/scrap-records/${id}/void`, {}); }
+        toast('操作成功'); pageScrapRecords();
+      } catch (err) { toast(err.message || '操作失败', 'error'); }
+    };
+  }).catch(err => { if ($('#scSumBox')) $('#scSumBox').textContent = err.message || '加载失败'; });
+}
+function pageSpecialMaterials() {
+  const card = $('#invCard');
+  if (!card) return;
+  const from = today().slice(0, 7) + '-01', to = today();
+  card.innerHTML = `<div style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <b>专项物资收发存汇总</b>
+    <input type="date" class="select" id="spmFrom" value="${from}">
+    <input type="date" class="select" id="spmTo" value="${to}">
+    <select class="select" id="spmScope"><option value="special_only">仅专项物资</option><option value="normal_only">仅常规物资</option><option value="all">全部（核对总计）</option></select>
+    <button class="btn sm primary" id="spmRefresh">查询</button>
+  </div><div id="spmBody" style="padding:12px 16px" class="sub-t">加载中…</div>`;
+  const load = async () => {
+    const qs = new URLSearchParams({ from: $('#spmFrom').value || from, to: $('#spmTo').value || to, scope: $('#spmScope').value });
+    try {
+      const d = await api('GET', '/api/reports/special-material-summary?' + qs.toString());
+      const box = $('#spmBody');
+      if (!box) return;
+      const modeLbl = d.config.mode === 'warehouse' ? '独立专项仓库' : d.config.mode === 'category' ? '独立专项分类' : '专项标签';
+      box.innerHTML = `<div class="sub-t" style="margin-bottom:8px">核算方式：<b>${modeLbl}</b> · 专项期末 <b>${esc(d.specialTotal.endQ.text)}</b>${d.canCost ? `（${money(d.specialTotal.endA || 0)}）` : ''} · 常规期末 <b>${esc(d.normalTotal.endQ.text)}</b> · 总计核对 <b>${esc(d.reconciledTotal.endQ.text)}</b>${d.canCost ? `（${money(d.reconciledTotal.endA || 0)}）` : ''}</div>
+      <div class="table-wrap"><table class="tbl compact"><thead><tr><th>编码</th><th>商品</th><th>分类</th><th>专项标签</th><th class="num">期初</th><th class="num">入库</th><th class="num">出库</th><th class="num">期末</th>${d.canCost ? '<th class="num">期末金额</th>' : ''}</tr></thead><tbody>
+      ${(d.rows || []).map(r => `<tr><td>${esc(r.sku)}</td><td>${esc(r.name)}</td><td>${esc(r.resolvedCategory || r.category || '未分类')}</td><td>${r.isSpecial ? badge(r.specialTag || '专项', 'blue plain') : '-'}</td><td class="num">${num(r.beginQ)}</td><td class="num">${num(r.inQ)}</td><td class="num">${num(r.outQ)}</td><td class="num"><b>${num(r.endQ)}</b> ${esc(r.unit)}</td>${d.canCost ? `<td class="num">${money(r.endA || 0)}</td>` : ''}</tr>`).join('') || '<tr><td colspan="9" class="sub-t" style="text-align:center;padding:18px">当前筛选暂无数据</td></tr>'}
+      </tbody></table></div>`;
+    } catch (err) { if ($('#spmBody')) $('#spmBody').textContent = err.message || '加载失败'; }
+  };
+  $('#spmRefresh').onclick = load;
+  load();
 }
 function pageReplenish() {
   const o = ui.rep || (ui.rep = {days:30, lead:7, cover:14, wh:'', round:true});
@@ -21922,6 +22018,39 @@ function pageSettings() {
       <div class="tip-line" style="margin-top:12px">切换为 FIFO 时，现有库存会按当前成本价生成期初成本层；历史单据和已结转成本不重算，只影响切换之后的出入库。</div>
       <div style="margin-top:14px;text-align:right"><button class="btn primary" data-act="saveCostMethod">${ic('check')}保存成本设置</button></div>
     </div></div>
+    <div class="card" data-set-scope="company" style="margin-top:16px"><div class="card-body"><details id="scrapSpecialFold"><summary style="cursor:pointer;font-weight:700">废旧物资与专项物资配置（可选，默认关闭）</summary>
+      <div style="margin-top:12px;display:grid;gap:14px">
+        <div style="padding:12px;border:1px solid var(--border);border-radius:10px">
+          <b>废旧物资管理</b>
+          <p class="sub-t" style="margin:4px 0 8px">开启后，库存管理会新增「废旧物资」页签，用于登记收旧入账与处置核销；不影响现有正常库存与历史单据。</p>
+          <label class="chk"><input type="checkbox" id="scEnabled" ${st.scrapMaterialConfig?.enabled ? 'checked' : ''}>启用废旧物资管理</label>
+          <div class="form-grid" style="margin-top:8px">
+            <label class="field"><span>废旧类别（逗号分隔）</span><input id="scCats" value="${esc((st.scrapMaterialConfig?.categories || ['金属废料','机电旧件','包材耗材废品','报废设备']).join(','))}"></label>
+            <label class="field"><span>入账来源（逗号分隔）</span><input id="scSrcs" value="${esc((st.scrapMaterialConfig?.sources || ['领用退旧','报废转入','资产退役','生产边角料']).join(','))}"></label>
+            <label class="field"><span>处置方式（逗号分隔）</span><input id="scMethods" value="${esc((st.scrapMaterialConfig?.disposalMethods || ['回收变卖','返修再利用','委外拆解','无害化报废']).join(','))}"></label>
+            <label class="field"><span>计价口径（零价仅记数量，残值按单价估残，按重量需填重量）</span><select id="scValMode"><option value="zero" ${(st.scrapMaterialConfig?.valuationMode || 'zero') === 'zero' ? 'selected' : ''}>零价台账（默认）</option><option value="residual" ${st.scrapMaterialConfig?.valuationMode === 'residual' ? 'selected' : ''}>残值估价</option><option value="weight" ${st.scrapMaterialConfig?.valuationMode === 'weight' ? 'selected' : ''}>按重量计价</option></select></label>
+          </div>
+          <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:8px">
+            <label class="chk"><input type="checkbox" id="scReqAppr" ${st.scrapMaterialConfig?.requireApproval !== false ? 'checked' : ''}>收旧与处置须审核后生效</label>
+            <label class="chk"><input type="checkbox" id="scAllowNoIn" ${st.scrapMaterialConfig?.allowDisposeWithoutReceipt ? 'checked' : ''}>允许无收旧入账直接处置</label>
+          </div>
+          <div style="margin-top:10px;text-align:right"><button class="btn primary sm" type="button" id="scSaveBtn">保存废旧物资配置</button></div>
+        </div>
+        <div style="padding:12px;border:1px solid var(--border);border-radius:10px">
+          <b>专项物资核算</b>
+          <p class="sub-t" style="margin:4px 0 8px">开启后，库存管理会新增「专项汇总」页签，并按所选方式把收发存拆分展示（与主收发存 100% 对平，不改历史数据）。</p>
+          <label class="chk"><input type="checkbox" id="spEnabled" ${st.specialMaterialConfig?.enabled ? 'checked' : ''}>启用专项物资核算</label>
+          <div class="form-grid" style="margin-top:8px">
+            <label class="field"><span>核算隔离方式</span><select id="spMode"><option value="tag" ${(st.specialMaterialConfig?.mode || 'tag') === 'tag' ? 'selected' : ''}>共用库区 + 专项标签汇总（默认）</option><option value="warehouse" ${st.specialMaterialConfig?.mode === 'warehouse' ? 'selected' : ''}>指定独立专项仓库</option><option value="category" ${st.specialMaterialConfig?.mode === 'category' ? 'selected' : ''}>指定独立专项分类</option></select></label>
+            <label class="field"><span>可选专项标签（逗号分隔）</span><input id="spTags" value="${esc((st.specialMaterialConfig?.tags || ['专项资金','应急储备','项目专用']).join(','))}"></label>
+            <label class="field"><span>专项仓库（仓库模式使用，按住可多选）</span><select id="spWhs" multiple size="2">${(db.warehouses || []).map(w => `<option value="${esc(w.id)}" ${(st.specialMaterialConfig?.designatedWhIds || []).includes(w.id) ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>
+            <label class="field"><span>专项分类前缀（分类模式使用，逗号分隔）</span><input id="spCats" value="${esc((st.specialMaterialConfig?.designatedCategories || []).join(','))}"></label>
+          </div>
+          <label class="chk" style="margin-top:8px"><input type="checkbox" id="spReqTag" ${st.specialMaterialConfig?.requireTagOnSpecialWh ? 'checked' : ''}>向专项仓库开单时强制填写专项标签</label>
+          <div style="margin-top:10px;text-align:right"><button class="btn primary sm" type="button" id="spSaveBtn">保存专项物资配置</button></div>
+        </div>
+      </div>
+    </details></div></div>
     <div class="card" data-set-scope="instance" style="margin-top:16px"><div class="card-head"><h3>功能激活</h3>${st.deviceCode ? `<span class="sub-t">设备码：<code>${esc(st.deviceCode)}</code></span>` : ''}</div><div class="card-body">
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><span class="sub-t">已激活功能：</span>${(st.features || []).length ? st.features.map(f => { const fd = st.featureDetails && st.featureDetails[f]; const expTxt = fd && fd.expiresAt ? `（有效期至 ${fd.expiresAt.slice(0, 10)}）` : ''; return `<span class="badge green plain">${esc((FEAT_NAMES[f] || f) + expTxt)}</span>`; }).join('') : '<span class="sub-t">暂无</span>'}</div>
       <div style="display:flex;gap:8px;max-width:460px"><input class="select" style="flex:1" id="sRedeemCode" placeholder="输入激活码（XP-... 或 PT-...）" autocomplete="off"><button class="btn primary" data-act="redeemCode" id="sRedeemBtn">激活</button></div>
@@ -21943,6 +22072,33 @@ function pageSettings() {
       <label class="chk"><input type="checkbox" id="statsOn" ${st.stats !== false ? 'checked' : ''}>参与匿名使用统计</label>
     </div></div>` : ''}`;
     if ($('#statsOn')) $('#statsOn').onchange = e => A.saveStats(e.target.checked);
+    const splitCsv = v => String(v || '').split(/[,，、;；]/).map(s => s.trim()).filter(Boolean);
+    if ($('#scSaveBtn')) $('#scSaveBtn').onclick = async () => {
+      const payload = {
+        enabled: !!$('#scEnabled').checked,
+        categories: splitCsv($('#scCats').value),
+        sources: splitCsv($('#scSrcs').value),
+        disposalMethods: splitCsv($('#scMethods').value),
+        valuationMode: $('#scValMode').value,
+        requireApproval: !!$('#scReqAppr').checked,
+        allowDisposeWithoutReceipt: !!$('#scAllowNoIn').checked,
+      };
+      try { await api('PUT', '/api/settings/scrap-config', payload); await reload(); toast('废旧物资配置已保存'); render(); }
+      catch (err) { toast(err.message || '保存失败', 'error'); }
+    };
+    if ($('#spSaveBtn')) $('#spSaveBtn').onclick = async () => {
+      const selWhs = [...($('#spWhs')?.selectedOptions || [])].map(o => o.value).filter(Boolean);
+      const payload = {
+        enabled: !!$('#spEnabled').checked,
+        mode: $('#spMode').value,
+        tags: splitCsv($('#spTags').value),
+        designatedWhIds: selWhs,
+        designatedCategories: splitCsv($('#spCats').value),
+        requireTagOnSpecialWh: !!$('#spReqTag').checked,
+      };
+      try { await api('PUT', '/api/settings/special-material-config', payload); await reload(); toast('专项物资配置已保存'); render(); }
+      catch (err) { toast(err.message || '保存失败', 'error'); }
+    };
     if ($('#netIpv6Box')) loadNetworkIpv6Setting();
     $('#setBody')?.addEventListener('click', e => {
       const btn = e.target.closest?.('[data-act^="save"], #fxSave, #fxReset');
