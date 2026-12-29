@@ -219,7 +219,7 @@ if ($Action -eq 'protect-init-password') {
   }
   if (-not (Protect-PathAdminSystem $initPwd $false)) {
     Remove-SecretSecurely $initPwd
-    Log 'protect-init-password failed: icacls returned non-zero'
+    Log 'protect-init-password failed: ACL restrict or post-write verification failed'
     exit 1
   }
   Log 'init password file ACL restricted to Administrators and SYSTEM'
@@ -290,6 +290,15 @@ if ($Action -eq 'recover-admin') {
       Write-ResultText $ResultFile "OK=0`nCODE=SECRET_MISSING`nROLLED_BACK=0`nCLEANUP_OK=0`nSTARTUP_BLOCKED=1`nERROR=secret input file missing`n"
       exit 1
     }
+    # P2-W7: Post-write final ACL and directory inheritance verification BEFORE reading secret file
+    $secretParentDir = Split-Path -Parent $SecretFile
+    if (-not (Test-PathAdminSystemAcl $secretParentDir $true)) {
+      $rmOk = Remove-SecretSecurely $SecretFile
+      if (-not (Remove-SecretSecurely $secretParentDir)) { $rmOk = $false }
+      Log 'recover-admin aborted: post-write secret directory/file ACL verification failed'
+      Write-ResultText $ResultFile ("OK=0`nCODE=ACL_VERIFY_FAILED`nROLLED_BACK=0`nCLEANUP_OK=" + $(if ($rmOk) {'1'} else {'0'}) + "`nSTARTUP_BLOCKED=1`nERROR=post-write ACL verification failed for secret input directory/file`n")
+      exit 1
+    }
     # Read secret into memory and immediately overwrite + delete + verify removal BEFORE spawning node
     $pwdText = [IO.File]::ReadAllText($SecretFile, $Utf8NoBom)
     $origSecretFile = $SecretFile
@@ -348,12 +357,18 @@ if ($Action -eq 'recover-admin') {
     }
     $cleanupOk = $true
     if ($origSecretFile -and -not (Remove-SecretSecurely $origSecretFile)) { $cleanupOk = $false }
-    Get-ChildItem -LiteralPath $DataDir -Directory -Force -Filter '.recovery-tmp-*' -ErrorAction SilentlyContinue | ForEach-Object {
-      if (-not (Remove-SecretSecurely $_.FullName)) { $cleanupOk = $false }
+    try {
+      $tmpDirsAfter = @(Get-ChildItem -LiteralPath $DataDir -Directory -Force -Filter '.recovery-tmp-*' -ErrorAction Stop)
+      foreach ($tdItem in $tmpDirsAfter) {
+        if (-not (Remove-SecretSecurely $tdItem.FullName)) { $cleanupOk = $false }
+      }
+    } catch {
+      Log ('recover-admin cleanup scan failed: ' + $_.Exception.Message)
+      $cleanupOk = $false
     }
     if (-not $cleanupOk) {
-      Log 'admin password recovery cleanup failed: temporary secret remains on disk'
-      Write-ResultText $ResultFile "OK=0`nCODE=CLEANUP_FAILED`nROLLED_BACK=0`nCLEANUP_OK=0`nSTARTUP_BLOCKED=1`nERROR=temporary secret file or directory cleanup failed`n"
+      Log 'admin password recovery cleanup failed: temporary secret remains on disk or scan failed'
+      Write-ResultText $ResultFile "OK=0`nCODE=CLEANUP_FAILED`nROLLED_BACK=0`nCLEANUP_OK=0`nSTARTUP_BLOCKED=1`nERROR=temporary secret file or directory cleanup/scan failed`n"
       exit 1
     }
     Write-ResultText $ResultFile $stdout
@@ -385,7 +400,7 @@ if ($Action -eq 'recover-admin') {
 if ($Action -eq 'recover-rollback') {
   if (-not (Test-IsLocalAdmin)) {
     Log 'recover-rollback denied: not local admin'
-    Write-ResultText $ResultFile "OK=0`nCODE=NOT_LOCAL_ADMIN`nROLLED_BACK=0`nERROR=local Windows administrator privilege required`n"
+    Write-ResultText $ResultFile "OK=0`nCODE=NOT_LOCAL_ADMIN`nROLLED_BACK=0`nCLEANUP_OK=1`nSTARTUP_BLOCKED=1`nERROR=local Windows administrator privilege required`n"
     exit 5
   }
   if (-not $AppDir) { throw 'AppDir is required for recover-rollback' }
@@ -393,14 +408,14 @@ if ($Action -eq 'recover-rollback') {
   $left = Get-RunningXerpNodePids $AppDir
   if ($left.Count -gt 0) {
     Log 'recover-rollback aborted: x.erp node process still running'
-    Write-ResultText $ResultFile "OK=0`nCODE=SERVICE_RUNNING`nROLLED_BACK=0`nERROR=x.erp service is still running`n"
+    Write-ResultText $ResultFile "OK=0`nCODE=SERVICE_RUNNING`nROLLED_BACK=0`nCLEANUP_OK=1`nSTARTUP_BLOCKED=1`nERROR=x.erp service is still running`n"
     exit 1
   }
   $node = Join-Path $AppDir 'node.exe'
   $script = Join-Path $AppDir 'win-admin-recovery.js'
   if (-not (Test-Path -LiteralPath $node) -or -not (Test-Path -LiteralPath $script)) {
     Log 'recover-rollback failed: recovery script missing'
-    Write-ResultText $ResultFile "OK=0`nCODE=RUNTIME_MISSING`nROLLED_BACK=0`nERROR=recovery runtime missing`n"
+    Write-ResultText $ResultFile "OK=0`nCODE=RUNTIME_MISSING`nROLLED_BACK=0`nCLEANUP_OK=1`nSTARTUP_BLOCKED=1`nERROR=recovery runtime missing`n"
     exit 1
   }
   $psi = New-Object Diagnostics.ProcessStartInfo
@@ -417,7 +432,21 @@ if ($Action -eq 'recover-rollback') {
   $stderr = $proc.StandardError.ReadToEnd()
   $proc.WaitForExit()
   if (-not $stdout -and $stderr) {
-    $stdout = "OK=0`nCODE=ROLLBACK_FAILED`nROLLED_BACK=0`nERROR=" + ($stderr -replace '[\r\n]+', ' ') + "`n"
+    $stdout = "OK=0`nCODE=ROLLBACK_FAILED`nROLLED_BACK=0`nCLEANUP_OK=0`nSTARTUP_BLOCKED=1`nERROR=" + ($stderr -replace '[\r\n]+', ' ') + "`n"
+  }
+  $rbCleanupOk = $true
+  try {
+    $rbTmpDirs = @(Get-ChildItem -LiteralPath $DataDir -Directory -Force -Filter '.recovery-tmp-*' -ErrorAction Stop)
+    foreach ($rbTd in $rbTmpDirs) {
+      if (-not (Remove-SecretSecurely $rbTd.FullName)) { $rbCleanupOk = $false }
+    }
+  } catch {
+    Log ('recover-rollback cleanup scan failed: ' + $_.Exception.Message)
+    $rbCleanupOk = $false
+  }
+  if (-not $rbCleanupOk) {
+    Write-ResultText $ResultFile "OK=0`nCODE=CLEANUP_FAILED`nROLLED_BACK=0`nCLEANUP_OK=0`nSTARTUP_BLOCKED=1`nERROR=temporary secret directory cleanup or scan failed during rollback`n"
+    exit 1
   }
   Write-ResultText $ResultFile $stdout
   if ($proc.ExitCode -eq 0) {
@@ -442,12 +471,17 @@ if ($Action -eq 'uninstall') {
 
 # ---- install / upgrade ----
 Stop-Xerp
-# P1-W6: Refuse to start service while recovery/migration state or temporary secret dirs remain
+# P1-W6: Refuse to start service while recovery/migration state or temporary secret dirs remain (fail-closed on scan error)
 $recoveryState = Join-Path $DataDir '.admin-recovery-state.json'
 $migrationState = Join-Path $DataDir '.deployment-migration-state.json'
-$leftoverTmpDirs = @(Get-ChildItem -LiteralPath $DataDir -Directory -Force -Filter '.recovery-tmp-*' -ErrorAction SilentlyContinue)
+try {
+  $leftoverTmpDirs = @(Get-ChildItem -LiteralPath $DataDir -Directory -Force -Filter '.recovery-tmp-*' -ErrorAction Stop)
+} catch {
+  Log ('install/start blocked: unable to scan .recovery-tmp-* directories: ' + $_.Exception.Message)
+  exit 1
+}
 if ((Test-Path -LiteralPath $recoveryState) -or (Test-Path -LiteralPath $migrationState) -or ($leftoverTmpDirs.Count -gt 0)) {
-  Log 'install/start blocked: pending recovery/migration state or leftover .recovery-tmp-* directory detected'
+  Log 'install/start blocked: pending recovery/migration state (.admin-recovery-state.json / .deployment-migration-state.json) or leftover .recovery-tmp-* directory detected'
   exit 1
 }
 $node = Join-Path $AppDir 'node.exe'

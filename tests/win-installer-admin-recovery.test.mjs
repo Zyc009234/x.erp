@@ -849,7 +849,7 @@ test('W7: 备份目录 ACL 保护失败立即销毁中止；.iss 写密前预保
   const writeIdx = iss.indexOf("SaveStringsToUTF8FileWithoutBOM(DataDir() + '\\admin-password.txt'");
   const protIdx = iss.indexOf('-Action protect-init-password');
   assert.ok(prepIdx > 0 && writeIdx > prepIdx && protIdx > writeIdx, 'prepare-init-password MUST execute before writing admin-password.txt');
-  assert.match(iss, /RolledBack and CleanupOk and \(PendingSecretDir = ''\) and \(not FileExists\(DataDir\(\) \+ '\\\.admin-recovery-state\.json'\)\)/);
+  assert.match(iss, /RolledBack and CleanupOk and \(PendingSecretDir = ''\) and \(not FileExists\(DataDir\(\) \+ '\\\.admin-recovery-state\.json'\)\) and \(not FileExists\(DataDir\(\) \+ '\\\.deployment-migration-state\.json'\)\)/);
 
   const ps1Bytes = fs.readFileSync(path.join(root, 'windows', 'xerp-service.ps1'));
   assert.equal(ps1Bytes.some(b => b > 127), false, 'xerp-service.ps1 must stay 100% ASCII-only');
@@ -1156,14 +1156,14 @@ test('Dot9-W6: 清理失败保持 cleanup_failed 状态、返回 CLEANUP_OK=0/ST
   assert.match(ps1, /\$recoveryState = Join-Path \$DataDir '\.admin-recovery-state\.json'/);
   assert.match(ps1, /\$migrationState = Join-Path \$DataDir '\.deployment-migration-state\.json'/);
   assert.match(ps1, /\$leftoverTmpDirs = @\(Get-ChildItem -LiteralPath \$DataDir -Directory -Force -Filter '\.recovery-tmp-\*'/);
-  assert.match(ps1, /install\/start blocked: pending recovery\/migration state or leftover \.recovery-tmp-\* directory detected/);
+  assert.match(ps1, /install\/start blocked: pending recovery\/migration state \(\.admin-recovery-state\.json \/ \.deployment-migration-state\.json\) or leftover \.recovery-tmp-\* directory detected/);
 
   const iss = fs.readFileSync(path.join(root, 'windows', 'xerp.iss'), 'utf8');
   assert.match(iss, /Source: "\{#StageDir\}\\app\\ledger-paths\.js"; DestDir: "\{app\}"/);
   assert.match(iss, /ExtractTemporaryFile\('ledger-paths\.js'\)/);
   assert.match(iss, /var RolledBackOut, CleanupOkOut: Boolean/);
   assert.match(iss, /if GetKvValue\(ResLines, 'CLEANUP_OK'\) = '0' then\s+CleanupOkOut := False;/);
-  assert.match(iss, /if RolledBack and CleanupOk and \(PendingSecretDir = ''\) and \(not FileExists\(DataDir\(\) \+ '\\\.admin-recovery-state\.json'\)\) then/);
+  assert.match(iss, /if RolledBack and CleanupOk and \(PendingSecretDir = ''\) and \(not FileExists\(DataDir\(\) \+ '\\\.admin-recovery-state\.json'\)\) and \(not FileExists\(DataDir\(\) \+ '\\\.deployment-migration-state\.json'\)\) then/);
 });
 
 test('Dot9-W7: POSIX 递归拒绝目录内宽松权限子文件与符号链接后代；win32/ps1 核对 Owner/ReparsePoint/继承/Deny/OI+CI/$isRoot/setowner/递归', () => {
@@ -1213,4 +1213,91 @@ test('Dot9-W7: POSIX 递归拒绝目录内宽松权限子文件与符号链接�
     assert.match(src, /\/setowner/, `${label} must set owner before restricting ACL`);
     assert.match(src, /Get-ChildItem -LiteralPath .* -Recurse -Force/, `${label} must recursively verify descendants`);
   }
+});
+
+test('Dot7-W6: inspectDataDir 标记迁移状态与残留 .recovery-tmp-*；ps1 全扫描 -ErrorAction Stop 且 recover-rollback 输出 CLEANUP_OK/STARTUP_BLOCKED', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-dot7w6-'));
+  try {
+    const dbPath = path.join(dir, 'erp.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY);');
+    db.close();
+    fs.writeFileSync(path.join(dir, '.deployment-migration-state.json'), '{"phase":"migrating"}\n', 'utf8');
+    fs.mkdirSync(path.join(dir, '.recovery-tmp-left01'));
+    const ins = recovery.inspectDataDir(dir);
+    assert.equal(ins.integrityOk, false);
+    assert.equal(ins.migrationStateExists, true);
+    assert.deepEqual(ins.leftoverTmpDirs, ['.recovery-tmp-left01']);
+    assert.match(ins.errors.join('；'), /\.deployment-migration-state\.json/);
+    assert.match(ins.errors.join('；'), /\.recovery-tmp-left01/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  const ps1 = fs.readFileSync(path.join(root, 'windows', 'xerp-service.ps1'), 'ascii');
+  assert.doesNotMatch(ps1, /-Filter '\.recovery-tmp-\*' -ErrorAction SilentlyContinue/);
+  assert.match(ps1, /Get-ChildItem -LiteralPath \$DataDir -Directory -Force -Filter '\.recovery-tmp-\*' -ErrorAction Stop/);
+  assert.match(ps1, /recover-rollback cleanup scan failed:/);
+  assert.match(ps1, /CODE=CLEANUP_FAILED`nROLLED_BACK=0`nCLEANUP_OK=0`nSTARTUP_BLOCKED=1/);
+});
+
+test('Dot7-W7: createConsistentBackup 写入全部 *.db 与 manifest.json 后执行最终 ACL/继承校验，失败即销毁；POSIX 产物均 0600', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-dot7w7-'));
+  try {
+    const dbFile = path.join(dir, 'erp.db');
+    const db = new DatabaseSync(dbFile);
+    db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY);');
+    db.close();
+
+    // 1) 正常创建：所有 backup *.db 与 manifest.json 在最终 verify 时刻均已存在，且 POSIX 权限为 0600
+    const calls = [];
+    const okRes = recovery.createConsistentBackup(
+      [{ key: 'registry', code: 'registry', livePath: dbFile }],
+      dir,
+      { username: 'admin', actor: 'test', mode: 'legacy' },
+      {
+        aclVerifyHook: (targetPath, meta) => {
+          const files = fs.existsSync(targetPath) && fs.statSync(targetPath).isDirectory()
+            ? fs.readdirSync(targetPath).sort()
+            : [];
+          calls.push({ targetPath, isDir: !!meta?.isDir, files });
+          return true;
+        },
+      }
+    );
+    const last = calls[calls.length - 1];
+    assert.ok(last && last.isDir && last.files.includes('manifest.json') && last.files.includes('registry.db'),
+      `final ACL verify must run after all backup DBs and manifest.json exist, got ${JSON.stringify(calls)}`);
+    for (const fn of ['registry.db', 'manifest.json']) {
+      const m = fs.statSync(path.join(okRes.backupDir, fn)).mode & 0o777;
+      assert.equal(m & 0o077, 0, `${fn} mode ${m.toString(8)} must not expose group/other bits`);
+    }
+
+    // 2) 仅在全部文件写完后的最终校验失败 -> 抛 ACL_VERIFY_FAILED 且立即销毁备份目录
+    let seenFinal = false;
+    assert.throws(
+      () => recovery.createConsistentBackup(
+        [{ key: 'registry', code: 'registry', livePath: dbFile }],
+        dir,
+        { username: 'admin', actor: 'test', mode: 'legacy' },
+        {
+          aclVerifyHook: (targetPath, meta) => {
+            if (meta?.isDir && fs.existsSync(path.join(targetPath, 'manifest.json'))) {
+              seenFinal = true;
+              return false;
+            }
+            return true;
+          },
+        }
+      ),
+      e => e.code === 'ACL_VERIFY_FAILED'
+    );
+    assert.equal(seenFinal, true);
+    assert.deepEqual(fs.readdirSync(path.join(dir, 'backups')).sort(), [path.basename(okRes.backupDir)]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  const ps1 = fs.readFileSync(path.join(root, 'windows', 'xerp-service.ps1'), 'ascii');
+  assert.match(ps1, /post-write secret directory\/file ACL verification failed/);
+  assert.match(ps1, /CODE=ACL_VERIFY_FAILED/);
 });

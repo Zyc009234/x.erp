@@ -595,7 +595,7 @@ begin
       Recovered := PerformAdminRecovery(BackupDir, ErrMsg, RolledBack, CleanupOk);
       if not Recovered then
       begin
-        if RolledBack and CleanupOk and (PendingSecretDir = '') and (not FileExists(DataDir() + '\.admin-recovery-state.json')) then
+        if RolledBack and CleanupOk and (PendingSecretDir = '') and (not FileExists(DataDir() + '\.admin-recovery-state.json')) and (not FileExists(DataDir() + '\.deployment-migration-state.json')) then
         begin
           // 已确认回滚成功且无残留事务状态文件：按原账号密码重启升级后的服务，避免业务中断，但明确提示密码未变
           Code := -1;
@@ -607,7 +607,7 @@ begin
         end else
         begin
           Started := False;
-          SuppressibleMsgBox('管理员密码重置失败，且未确认自动回滚完成或存在未清理的恢复事务状态文件，已暂停启动服务以免扩大影响。' + #13#10 +
+          SuppressibleMsgBox('管理员密码重置失败，且未确认自动回滚/临时清理完成或存在残留状态文件（.admin-recovery-state.json / .deployment-migration-state.json / .recovery-tmp-*），已暂停启动服务以免扩大影响。' + #13#10 +
             '原因：' + ErrMsg + #13#10 +
             '请不要强制删除数据，联系管理员执行 recover-rollback 或查看备份目录：' + BackupDir + ' 及日志 ' + DataDir() + '\install.log 核对后再启动。', mbError, MB_OK, IDOK);
         end;
@@ -675,8 +675,10 @@ begin
     PsScript := ExpandConstant('{app}\xerp-service.ps1');
     if not FileExists(PsScript) then
       PsScript := ExpandConstant('{tmp}\xerp-service.ps1');
-    if CleanupSecretPath(PsScript, PendingSecretDir) then
-      PendingSecretDir := '';
+    if CleanupSecretPath(PsScript, PendingSecretDir) and (not DirExists(PendingSecretDir)) then
+      PendingSecretDir := ''
+    else
+      Log('DeinitializeSetup warning: temporary secret directory cleanup was not confirmed: ' + PendingSecretDir);
   end;
   DeleteFile(ExpandConstant('{tmp}\xerp-inspect.txt'));
   DeleteFile(ExpandConstant('{tmp}\xerp-secret-dir.txt'));

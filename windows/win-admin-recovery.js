@@ -26,6 +26,8 @@ try {
 const RECOVERY_MIN_PWD_FLOOR = 12;
 const FORBIDDEN_ARGV_FLAGS = ['--password', '-p', '--new-password'];
 const RECOVERY_STATE_FILENAME = '.admin-recovery-state.json';
+const MIGRATION_STATE_FILENAME = '.deployment-migration-state.json';
+const RECOVERY_TMP_PREFIX = '.recovery-tmp-';
 
 function getRecoveryStatePath(dataDir) {
   return path.join(path.resolve(dataDir), RECOVERY_STATE_FILENAME);
@@ -103,7 +105,7 @@ function computeDbStateDigest(dbPath) {
   }
 }
 
-function writeAtomicJsonFile(filePath, obj, mode = 0o600) {
+function writeAtomicJsonFile(filePath, obj, mode = 0o600, opts = {}) {
   const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   const data = JSON.stringify(obj, null, 2) + '\n';
   const fd = fs.openSync(tmpPath, 'w', mode);
@@ -116,6 +118,9 @@ function writeAtomicJsonFile(filePath, obj, mode = 0o600) {
   fs.renameSync(tmpPath, filePath);
   try { fs.chmodSync(filePath, mode); } catch {}
   fsyncDir(path.dirname(filePath));
+  if (opts.verifyAcl) {
+    restrictPathToAdminOnly(filePath, { isDir: false, aclHook: opts.aclHook, aclVerifyHook: opts.aclVerifyHook });
+  }
 }
 
 function readRecoveryState(dataDir) {
@@ -478,19 +483,47 @@ function readLedgerSnapshot(ledger) {
   return info;
 }
 
+function scanRecoveryTmpPaths(dataDir) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dataDir, { withFileTypes: true });
+  } catch (e) {
+    throw new RecoveryError('CLEANUP_SCAN_FAILED', `无法扫描数据目录遗留临时凭据（.recovery-tmp-*）: ${e.message}`);
+  }
+  return entries
+    .filter(ent => ent.name.startsWith(RECOVERY_TMP_PREFIX))
+    .map(ent => path.join(dataDir, ent.name));
+}
+
 function inspectDataDir(dataDir, opts = {}) {
   const minPwdLen = getRecoveryMinPwdLen(opts.env || process.env);
   const disc = discoverLedgerFiles(dataDir);
   const pendingStateInfo = readRecoveryState(disc.dataDir);
+  const migrationStateExists = fs.existsSync(path.join(disc.dataDir, MIGRATION_STATE_FILENAME));
+  let leftoverTmpDirs = [];
+  let tmpScanError = '';
+  try {
+    leftoverTmpDirs = scanRecoveryTmpPaths(disc.dataDir).map(p => path.basename(p));
+  } catch (e) {
+    tmpScanError = e.message;
+  }
+  const hasBlockers = !!pendingStateInfo || migrationStateExists || leftoverTmpDirs.length > 0 || !!tmpScanError;
   if (!disc.hasRegistry && !disc.hasRootDb && disc.diskCompanies.length === 0) {
     const errors = [];
     if (pendingStateInfo) {
       errors.push(pendingStateInfo.valid
-        ? `检测到未完成的管理员密码恢复事务状态（${pendingStateInfo.state?.status || 'unknown'}），已禁止继续启动或恢复`
+        ? `检测到未完成的管理员密码恢复事务状态（${RECOVERY_STATE_FILENAME}: ${pendingStateInfo.state?.status || 'unknown'}），已禁止继续启动或恢复`
         : pendingStateInfo.error);
     }
+    if (migrationStateExists) {
+      errors.push(`检测到未完成的部署身份迁移事务状态（${MIGRATION_STATE_FILENAME}），已禁止继续启动或恢复`);
+    }
+    if (leftoverTmpDirs.length) {
+      errors.push(`检测到未清理的临时凭据目录（${leftoverTmpDirs.join(', ')}），已禁止继续启动或恢复`);
+    }
+    if (tmpScanError) errors.push(tmpScanError);
     return {
-      ok: !pendingStateInfo,
+      ok: !hasBlockers,
       hasExistingData: false,
       mode: 'fresh',
       dataDir: disc.dataDir,
@@ -500,7 +533,9 @@ function inspectDataDir(dataDir, opts = {}) {
       disabledAdmins: [],
       ledgers: [],
       pendingRecovery: pendingStateInfo ? { exists: true, valid: pendingStateInfo.valid, status: pendingStateInfo.state?.status || 'corrupt', backupDir: pendingStateInfo.state?.backupDir || '' } : null,
-      integrityOk: !pendingStateInfo,
+      migrationStateExists,
+      leftoverTmpDirs,
+      integrityOk: !hasBlockers,
       errors,
     };
   }
@@ -508,9 +543,16 @@ function inspectDataDir(dataDir, opts = {}) {
   const errors = [];
   if (pendingStateInfo) {
     errors.push(pendingStateInfo.valid
-      ? `检测到未完成的管理员密码恢复事务状态（${pendingStateInfo.state?.status || 'unknown'}），请先执行 rollback 恢复备份后再操作`
+      ? `检测到未完成的管理员密码恢复事务状态（${RECOVERY_STATE_FILENAME}: ${pendingStateInfo.state?.status || 'unknown'}），请先执行 rollback 恢复备份后再操作`
       : pendingStateInfo.error);
   }
+  if (migrationStateExists) {
+    errors.push(`检测到未完成的部署身份迁移事务状态（${MIGRATION_STATE_FILENAME}），已禁止启动或继续恢复`);
+  }
+  if (leftoverTmpDirs.length) {
+    errors.push(`检测到未清理的临时凭据目录（${leftoverTmpDirs.join(', ')}），已禁止启动或继续恢复`);
+  }
+  if (tmpScanError) errors.push(tmpScanError);
   let registryInfo = null;
   const rawLedgers = [];
   const seenDbPaths = new Set();
@@ -740,6 +782,9 @@ function inspectDataDir(dataDir, opts = {}) {
     activeAdmins,
     disabledAdmins,
     pendingRecovery: pendingStateInfo ? { exists: true, valid: pendingStateInfo.valid, status: pendingStateInfo.state?.status || 'corrupt', backupDir: pendingStateInfo.state?.backupDir || '' } : null,
+    migrationStateExists,
+    leftoverTmpDirs,
+    tmpScanError,
     ledgers: ledgers.map(l => ({
       code: l.code,
       name: l.name,
@@ -902,6 +947,9 @@ function createConsistentBackup(dbTargets, dataDir, meta, opts = {}) {
       try { if (db) db.close(); } catch {}
     }
     fsyncFile(backupPath);
+    if (process.platform !== 'win32') {
+      try { fs.chmodSync(backupPath, 0o600); } catch {}
+    }
     let verifyDb;
     try {
       verifyDb = new DatabaseSync(backupPath, { readOnly: true });
@@ -941,6 +989,13 @@ function createConsistentBackup(dbTargets, dataDir, meta, opts = {}) {
     throw e;
   }
   fsyncDir(backupDir);
+  // P2-W7: 全部备份库与 manifest.json 实际写入完成后，再次校验目录与全部已创建后代的最终有效访问控制策略及继承；失败即销毁备份目录并中止
+  try {
+    verifyPathAdminOnlyAcl(backupDir, { isDir: true, aclVerifyHook: opts.aclVerifyHook });
+  } catch (e) {
+    try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch {}
+    throw e;
+  }
   const manifestSha256 = sha256File(manifestPath);
   return { backupDir, manifest, manifestPath, manifestSha256 };
 }
@@ -1038,7 +1093,13 @@ function applyAdminRecovery(options = {}) {
 
   const inspection = inspectDataDir(dataDir, { env });
   if (inspection.pendingRecovery && inspection.pendingRecovery.exists) {
-    throw new RecoveryError('RECOVERY_IN_PROGRESS', `检测到未完成的管理员密码恢复事务（${inspection.pendingRecovery.status}），请先执行 rollback 恢复备份后再试`);
+    throw new RecoveryError('RECOVERY_IN_PROGRESS', `检测到未完成的管理员密码恢复事务（${inspection.pendingRecovery.status}），请先执行 rollback 恢复备份后再试`, { cleanupOk: true, startupBlocked: true });
+  }
+  if (inspection.migrationStateExists) {
+    throw new RecoveryError('MIGRATION_IN_PROGRESS', `检测到未完成的部署身份迁移事务（${MIGRATION_STATE_FILENAME}），已禁止执行密码恢复`, { cleanupOk: true, startupBlocked: true });
+  }
+  if (inspection.tmpScanError) {
+    throw new RecoveryError('CLEANUP_SCAN_FAILED', inspection.tmpScanError, { cleanupOk: false, startupBlocked: true });
   }
   if (!inspection.hasExistingData) {
     throw new RecoveryError('NO_EXISTING_DATA', '未检测到已有业务数据，无需执行恢复');
@@ -1051,8 +1112,10 @@ function applyAdminRecovery(options = {}) {
     const miss = inspection.ledgers.find(l => l.enabled && !l.orphan && !l.exists);
     throw new RecoveryError('LEDGER_DB_MISSING', miss.error || `已启用账套 [${miss.code}] 数据库文件缺失`);
   }
-  if (!inspection.integrityOk) {
-    throw new RecoveryError('DB_CORRUPT', `现有数据库完整性异常：${inspection.errors.join('；')}`);
+  // 遗留 .recovery-tmp-* 目录由 inspectDataDir 标记 integrityOk=false 以阻止正常启动；applyAdminRecovery 在第 4 步负责统一清理并在失败时 fail-closed 保留 cleanup_failed 状态
+  const nonTmpErrors = inspection.errors.filter(e => !e.includes('未清理的临时凭据目录'));
+  if (nonTmpErrors.length > 0) {
+    throw new RecoveryError('DB_CORRUPT', `现有数据库完整性异常：${nonTmpErrors.join('；')}`);
   }
 
   // 校验目标管理员资格与禁用规则（绝不隐式重新启用禁用账号）
@@ -1099,7 +1162,11 @@ function applyAdminRecovery(options = {}) {
     manifestSha256,
     affectedTargets: dbTargets.map(t => t.code),
   };
-  writeAtomicJsonFile(statePath, recoveryState, 0o600);
+  writeAtomicJsonFile(statePath, recoveryState, 0o600, {
+    verifyAcl: true,
+    aclHook: options.aclHook,
+    aclVerifyHook: options.aclVerifyHook,
+  });
 
   if (options.faultInjectAfterStateWrite) {
     // 模拟进程在中途被强杀：保留 .admin-recovery-state.json，不走正常回滚
@@ -1286,8 +1353,8 @@ function applyAdminRecovery(options = {}) {
       path.join(dataDir, 'initial-admin-password.txt'),
       ...updatedActiveLedgerPaths.map(l => path.join(path.dirname(l.dbPath), 'initial-admin-password.txt')),
     ];
-    for (const ent of fs.readdirSync(dataDir, { withFileTypes: true })) {
-      if (ent.name.startsWith('.recovery-tmp-')) stalePaths.push(path.join(dataDir, ent.name));
+    for (const tmpDirPath of scanRecoveryTmpPaths(dataDir)) {
+      stalePaths.push(tmpDirPath);
     }
     for (const sf of new Set(stalePaths)) {
       if (fs.existsSync(sf)) {
@@ -1317,7 +1384,7 @@ function applyAdminRecovery(options = {}) {
     if (err instanceof RecoveryError && err.code === 'SIMULATED_CRASH') {
       throw err;
     }
-    const isCleanupErr = err instanceof RecoveryError && (err.code === 'CLEANUP_FAILED' || err.code === 'STATE_CLEANUP_FAILED');
+    const isCleanupErr = err instanceof RecoveryError && (err.code === 'CLEANUP_FAILED' || err.code === 'CLEANUP_SCAN_FAILED' || err.code === 'STATE_CLEANUP_FAILED');
     const rbRes = rollbackAll(manifest, { detailed: true });
     const rolledBack = rbRes.ok;
     let stateCleared = false;
@@ -1393,13 +1460,27 @@ function rollbackPendingRecovery(options = {}) {
     } catch {}
     throw new RecoveryError('ROLLBACK_FAILED', `回滚备份失败（${rbRes.failedTargets.join(', ')}），已保留事务状态文件以阻止启动（备份目录: ${stateInfo.state.backupDir || ''}）`, { rolledBack: false, backupDir: stateInfo.state.backupDir || '' });
   }
-  // P1-W6: 回滚后仍须确认遗留敏感临时文件/目录全部清理成功，才能移除事务状态文件并允许启动
+  // P1-W6: 回滚后仍须实际扫描并确认遗留敏感临时文件/目录全部清理成功，扫描或清理失败均保留事务状态文件并阻断启动
   const stalePaths = [path.join(dataDir, 'admin-password.txt')];
   try {
-    for (const ent of fs.readdirSync(dataDir, { withFileTypes: true })) {
-      if (ent.name.startsWith('.recovery-tmp-')) stalePaths.push(path.join(dataDir, ent.name));
+    for (const tmpDirPath of scanRecoveryTmpPaths(dataDir)) {
+      stalePaths.push(tmpDirPath);
     }
-  } catch {}
+  } catch (scanErr) {
+    try {
+      writeAtomicJsonFile(stateInfo.path, {
+        ...stateInfo.state,
+        status: 'cleanup_failed',
+        code: 'CLEANUP_SCAN_FAILED',
+        lastRollbackAttemptAt: new Date().toISOString(),
+      }, 0o600);
+    } catch {}
+    throw new RecoveryError(
+      'CLEANUP_SCAN_FAILED',
+      `${scanErr.message}（数据库已回滚，但无法确认临时敏感目录已全部清理，仍保留事务状态文件并阻止启动）`,
+      { rolledBack: false, dbRolledBack: true, cleanupOk: false, startupBlocked: true, backupDir: stateInfo.state.backupDir || '' }
+    );
+  }
   for (const sf of new Set(stalePaths)) {
     if (fs.existsSync(sf)) {
       try {
