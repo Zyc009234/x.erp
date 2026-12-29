@@ -1735,6 +1735,7 @@ function saveEntity(ctx, col, id, noTx = false) {
       const others = list('products').filter(p => p.id !== id);
       if (others.some(p => codesOf(p).some(code=>code.toLowerCase()===r.sku.toLowerCase()))) fail('商品编码已存在');
       if (!rec && ctx.body.unit==null) r.unit=getMeta('settings',{}).defaultUnit||'个';
+      if (!rec && (!('dec' in ctx.body) || ctx.body.dec === undefined || ctx.body.dec === null)) r.dec = !!getMeta('settings', {}).defaultProductDec;
       if(!r.unit||!String(r.unit).trim())fail('请在商品档案填写基本单位后保存');
       if (rec && rec.unit && r.unit !== rec.unit && productBaseUnitUsed(rec)) fail('基本单位已经使用过，不能修改；如需调整请新建商品');
       if (ctx.body.whBins && typeof ctx.body.whBins === 'object' && !Array.isArray(ctx.body.whBins)) {
@@ -4567,7 +4568,7 @@ function autoCreateInboundProduct(ctx, i) {
   while (usedSkus.has(prefix + String(seq).padStart(3, '0'))) seq++;
   const sku = str(i.sku, 40) && !usedSkus.has(str(i.sku, 40)) ? str(i.sku, 40) : (prefix + String(seq).padStart(3, '0'));
   const np = {
-    id: uid(), sku, name, spec, category: str(i.category, 60), unit, cost, price: 0, stock: 0, safety: 0,
+    id: uid(), sku, name, spec, category: str(i.category, 60), unit, dec: !!s.defaultProductDec, cost, price: 0, stock: 0, safety: 0,
     wh: {}, remark: '入库/采购单自动新建', createdAt: new Date().toISOString()
   };
   put('products', np);
@@ -4979,7 +4980,7 @@ function createImportedProduct(ctx, candidate) {
   const np = {
     id: uid(), sku, barcode, name,
     spec: str(candidate?.spec, 80), color: '', brand: '',
-    category: str(candidate?.category, 80), unit,
+    category: str(candidate?.category, 80), unit, dec: !!s.defaultProductDec,
     supplierPrice: supPrice, cost: 0, price: 0, stock: 0, safety: 0,
     wh: {}, remark: '导入自动新建', createdAt: today()
   };
@@ -5059,8 +5060,13 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
         try { unitQty(p, { qty, unit: String(raw.unit || p.unit).trim() || p.unit }); }
         catch (e) { errs.push(e.message); }
       }
-    } else if (cls.status === 'missing' && Number.isFinite(qty) && qty > 0 && !Number.isInteger(qty)) {
-      errs.push(`新商品默认未开启「允许小数数量」，数量「${raw.qty}」必须为正整数（如需小数请先在商品管理建档并开启允许小数）`);
+    } else if (cls.status === 'missing' && Number.isFinite(qty) && qty > 0) {
+      const defDec = !!getMeta('settings', {}).defaultProductDec;
+      if (!defDec && !Number.isInteger(qty)) {
+        errs.push(`新商品默认未开启「允许小数数量」，数量「${raw.qty}」必须为正整数（如需小数请先在商品管理建档并开启允许小数）`);
+      } else if (defDec && Math.abs(qty * 10000 - Math.round(qty * 10000)) > 1e-6) {
+        errs.push(`数量「${raw.qty}」最多支持 4 位小数`);
+      }
     }
     const partyText = str(raw.party, 100);
     const party = dir === 'sales' ? customers.find(x => x.name === partyText || x.id === partyText) : dir === 'purchase' ? (suppliers.find(x => x.name === partyText || x.id === partyText) || customers.find(x => x.name === partyText || x.id === partyText)) : null;
@@ -7102,7 +7108,9 @@ function importProducts(ctx, opts = {}) {
         else if (['false', '否', '0', 'no', 'n'].includes(dv)) { fields.dec = false; decExplicit = false; }
         else { err(`允许小数「${raw.dec}」不正确，请填「是」或「否」`); return finishPreview(); }
       }
-      const effDec = decExplicit !== null ? decExplicit : (old ? !!old.dec : false);
+      const defDec = !!getMeta('settings', {}).defaultProductDec;
+      const effDec = decExplicit !== null ? decExplicit : (old ? !!old.dec : defDec);
+      if (!old && decExplicit === null && defDec) fields.dec = true;
       if (old && old.dec && !effDec) {
         const fracReason = productHasFractionalState(old, ctx);
         if (fracReason) { firstErrStatus = 409; err(`该商品${fracReason}，不能通过导入关闭「允许小数数量」`); return finishPreview(); }
@@ -10058,7 +10066,7 @@ function restore(ctx) {
       if (inc.storeScopes && typeof inc.storeScopes === 'object') next.storeScopes = inc.storeScopes;
       if (inc.whScopes && typeof inc.whScopes === 'object') next.whScopes = inc.whScopes;
       if (inc.materialExportConfig && typeof inc.materialExportConfig === 'object') next.materialExportConfig = inc.materialExportConfig;
-      for(const k of ['allowNegativeStock','defaultUnit','defaultWh','inventoryMode','pricePrecision','stockWarning','printSettings'])if(Object.hasOwn(inc,k)&&['string','number','boolean'].includes(typeof inc[k]))next[k]=inc[k];
+      for(const k of ['allowNegativeStock','defaultUnit','defaultProductDec','productMasterOnly','defaultWh','inventoryMode','pricePrecision','stockWarning','printSettings'])if(Object.hasOwn(inc,k)&&['string','number','boolean'].includes(typeof inc[k]))next[k]=inc[k];
       setMeta('settings', next);
     }
     if (fifoOn() && !Array.isArray(src.costLayers)) {
@@ -14317,6 +14325,10 @@ route('PUT', '/api/settings', ctx => {
     const du = String(b.defaultUnit ?? '').trim().slice(0, 20) || '个';
     s.defaultUnit = du;
     changes.push('商品默认单位：' + du);
+  }
+  if ('defaultProductDec' in b) {
+    s.defaultProductDec = !!b.defaultProductDec;
+    changes.push('新建商品默认允许小数数量：' + (s.defaultProductDec ? '开启' : '关闭'));
   }
   if ('repairRequireSn' in b) {
     s.repairRequireSn = !!b.repairRequireSn;
@@ -19063,6 +19075,8 @@ route('POST', '/api/products/variants', ctx => tx(() => {
   if (!Number.isFinite(rawPrice) || rawPrice < 0) fail('零售价不能为负数');
   const cost = seesCost(ctx.perms) ? round4(rawCost) : 0;
   const price = seesSalePrice(ctx.perms) ? round4(rawPrice) : 0;
+  const defDec = !!getMeta('settings', {}).defaultProductDec;
+  const variantDec = ('dec' in b && b.dec !== undefined && b.dec !== null) ? (b.dec === true || b.dec === 1 || b.dec === '1') : defDec;
   const customValues = gap ? gap.cleanCustom(ctx, b, null) : undefined;
   const existingSkus = new Set(list('products').map(p => String(p.sku || '').trim().toLowerCase()));
   const created = [], skipped = [];
@@ -19073,7 +19087,7 @@ route('POST', '/api/products/variants', ctx => tx(() => {
       if (existingSkus.has(sku.toLowerCase())) { skipped.push({ sku, color, size, reason: '编码已存在' }); continue; }
       const p = {
         id: 'p' + uid(), sku, name: baseName, spec: size || '', color: color || '',
-        variantGroup: groupCode, category, brand, unit, cost, price, stock: 0, wh: {},
+        variantGroup: groupCode, category, brand, unit, dec: variantDec, cost, price, stock: 0, wh: {},
         ...(customValues ? { customValues } : {}),
         createdAt: today(),
       };
@@ -19084,6 +19098,36 @@ route('POST', '/api/products/variants', ctx => tx(() => {
   }
   audit(ctx, '批量生成变体商品', `${baseName}（${baseSku}）新建 ${created.length} 个，跳过 ${skipped.length} 个`);
   return { createdCount: created.length, skippedCount: skipped.length, created, skipped };
+}), { perm: 'prod.edit' });
+route('POST', '/api/products/batch-dec', ctx => tx(() => {
+  const b = ctx.body || {};
+  const rawIds = Array.isArray(b.ids) ? b.ids : [];
+  const uniqIds = [...new Set(rawIds.map(x => str(x, 64)).filter(Boolean))];
+  if (!uniqIds.length) fail('请选择至少一个商品');
+  if (uniqIds.length > 5000) fail('单次最多批量修改 5000 个商品');
+  let targetDec;
+  if (b.dec === true || b.dec === 1 || b.dec === '1') targetDec = true;
+  else if (b.dec === false || b.dec === 0 || b.dec === '0') targetDec = false;
+  else fail('请指定要开启或关闭允许小数数量');
+  const updated = [], unchanged = [], skipped = [];
+  for (const id of uniqIds) {
+    const p = get('products', id);
+    if (!p) { skipped.push({ id, sku: '', name: '', reason: '商品不存在' }); continue; }
+    if (!!p.dec === targetDec) { unchanged.push(p.id); continue; }
+    if (!targetDec) {
+      const fracReason = productHasFractionalState(p, ctx);
+      if (fracReason) { skipped.push({ id: p.id, sku: p.sku || '', name: p.name || '', reason: '该商品' + fracReason }); continue; }
+      if (Math.abs(Number(p.safety || 0) - Math.round(Number(p.safety || 0))) > 1e-9) {
+        skipped.push({ id: p.id, sku: p.sku || '', name: p.name || '', reason: '安全库存为小数，请先修改为整数后再关闭' });
+        continue;
+      }
+    }
+    p.dec = targetDec;
+    put('products', p);
+    updated.push(p.id);
+  }
+  audit(ctx, targetDec ? '批量开启允许小数' : '批量关闭允许小数', `操作人 ${ctx.user.name}：共 ${uniqIds.length} 个，变更 ${updated.length} 个，原已一致 ${unchanged.length} 个，跳过 ${skipped.length} 个`);
+  return { ok: true, dec: targetDec, total: uniqIds.length, updatedCount: updated.length, unchangedCount: unchanged.length, skippedCount: skipped.length, updated, skipped };
 }), { perm: 'prod.edit' });
 route('PUT', '/api/products/:id/cost', ctx => tx(() => {
   const p = get('products', ctx.params.id) || fail('商品不存在', 404);
