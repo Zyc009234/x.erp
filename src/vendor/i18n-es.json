@@ -18594,6 +18594,7 @@
   "同时核对": "Revisar ambos",
   "并保持一致": "y mantenerlos consistentes",
   "绑定目标仓库": "vincular el almacén de destino",
+  "当前账号没有可用的已授权写入仓库": "Esta cuenta no tiene almacenes autorizados de escritura",
   "确定删除该文档版本吗": "¿Eliminar esta versión del documento?",
   "文档版本已删除": "Versión del documento eliminada",
   "适应": "Ajustar",
@@ -19287,6 +19288,5 @@
   "更新专项物资配置": "Actualizar config. especial",
   "专项分类": "Categoría especial",
   "未标注专项": "Especial sin etiqueta",
-  "允许无入账直接处置": "Permitir disposición directa sin ingreso",
-  "当前账号没有可用的已授权写入仓库": "Esta cuenta no tiene almacenes autorizados de escritura"
+  "允许无入账直接处置": "Permitir disposición directa sin ingreso"
 }
