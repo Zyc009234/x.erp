@@ -18,6 +18,157 @@ try {
 
 const RECOVERY_MIN_PWD_FLOOR = 12;
 const FORBIDDEN_ARGV_FLAGS = ['--password', '-p', '--new-password'];
+const RECOVERY_STATE_FILENAME = '.admin-recovery-state.json';
+
+function getRecoveryStatePath(dataDir) {
+  return path.join(path.resolve(dataDir), RECOVERY_STATE_FILENAME);
+}
+
+function getRealRoot(dir) {
+  const resolved = path.resolve(dir);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function isPathWithinRoot(candidatePath, realRoot) {
+  if (!candidatePath || !realRoot) return false;
+  const rootNorm = process.platform === 'win32' ? realRoot.toLowerCase() : realRoot;
+  const rel = path.relative(rootNorm, process.platform === 'win32' ? candidatePath.toLowerCase() : candidatePath);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function resolveDeepestExistingRealPath(targetPath) {
+  const abs = path.resolve(targetPath);
+  const missingParts = [];
+  let cur = abs;
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    missingParts.unshift(path.basename(cur));
+    cur = parent;
+  }
+  const realBase = fs.existsSync(cur) ? fs.realpathSync(cur) : cur;
+  return path.join(realBase, ...missingParts);
+}
+
+// W3: 严格校验账套路径在授权 dataDir 根目录内（同时校验词法路径与真实 realpath，拦截 ..、外部旧绝对路径、符号链接/目录联接逃逸）
+function validatePathWithinRoot(candidatePath, realRoot, lexicalRoot = '') {
+  if (!candidatePath || typeof candidatePath !== 'string') {
+    return { ok: false, resolved: '', realResolved: '', reason: '路径为空' };
+  }
+  const resolved = path.resolve(candidatePath);
+  const inLexical = isPathWithinRoot(resolved, realRoot) || (lexicalRoot && isPathWithinRoot(resolved, lexicalRoot));
+  if (!inLexical) {
+    return { ok: false, resolved, realResolved: resolved, reason: '路径超出授权数据目录根目录' };
+  }
+  let realResolved = resolved;
+  try {
+    realResolved = resolveDeepestExistingRealPath(resolved);
+  } catch (e) {
+    return { ok: false, resolved, realResolved: '', reason: `无法解析真实路径: ${e.message}` };
+  }
+  if (!isPathWithinRoot(realResolved, realRoot)) {
+    return { ok: false, resolved, realResolved, reason: '真实路径（符号链接/联接目标）超出授权数据目录根目录' };
+  }
+  return { ok: true, resolved, realResolved, reason: '' };
+}
+
+function writeAtomicJsonFile(filePath, obj, mode = 0o600) {
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const data = JSON.stringify(obj, null, 2) + '\n';
+  const fd = fs.openSync(tmpPath, 'w', mode);
+  try {
+    fs.writeFileSync(fd, data, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmpPath, filePath);
+  try { fs.chmodSync(filePath, mode); } catch {}
+}
+
+function readRecoveryState(dataDir) {
+  const statePath = getRecoveryStatePath(dataDir);
+  if (!fs.existsSync(statePath)) return null;
+  try {
+    const raw = fs.readFileSync(statePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return { path: statePath, valid: true, state: parsed };
+  } catch (e) {
+    return { path: statePath, valid: false, error: `事务状态文件无法解析: ${e.message}`, state: null };
+  }
+}
+
+// W6: 尽力清零并删除敏感临时文件，且强制校验文件确实已不存在
+function secureDeleteAndVerify(filePath, opts = {}) {
+  if (!filePath || !fs.existsSync(filePath)) return true;
+  if (typeof opts.unlinkHook === 'function') {
+    opts.unlinkHook(filePath);
+    if (fs.existsSync(filePath)) {
+      throw new RecoveryError('CLEANUP_FAILED', `临时敏感文件未能确认删除: ${path.basename(filePath)}`);
+    }
+    return true;
+  }
+  try {
+    const st = fs.lstatSync(filePath);
+    if (st.isFile() && st.size > 0 && st.size <= 1024 * 1024) {
+      const fd = fs.openSync(filePath, 'r+');
+      try {
+        fs.writeSync(fd, Buffer.alloc(st.size, 0), 0, st.size, 0);
+        try { fs.fsyncSync(fd); } catch {}
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+  } catch {}
+  try {
+    fs.unlinkSync(filePath);
+  } catch (e) {
+    throw new RecoveryError('CLEANUP_FAILED', `临时敏感文件删除失败（${path.basename(filePath)}）: ${e.message}`);
+  }
+  if (fs.existsSync(filePath)) {
+    throw new RecoveryError('CLEANUP_FAILED', `临时敏感文件删除后仍存在（${path.basename(filePath)}）`);
+  }
+  return true;
+}
+
+// W7: 在写入任何备份数据或凭据之前先收紧目录/文件权限；失败即中止并清理
+function restrictPathToAdminOnly(targetPath, { isDir = false, aclHook = null } = {}) {
+  if (typeof aclHook === 'function') {
+    const res = aclHook(targetPath, { isDir });
+    if (res === false) {
+      throw new RecoveryError('ACL_PROTECT_FAILED', `无法收紧敏感路径访问权限: ${path.basename(targetPath)}`);
+    }
+    return true;
+  }
+  if (process.platform === 'win32') {
+    const grant = isDir
+      ? ['*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F']
+      : ['*S-1-5-32-544:F', '*S-1-5-18:F'];
+    try {
+      execFileSync('icacls.exe', [targetPath, '/inheritance:r', '/grant:r', ...grant], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (e) {
+      throw new RecoveryError('ACL_PROTECT_FAILED', `icacls 收紧权限失败（${path.basename(targetPath)}）: ${e.message}`);
+    }
+    return true;
+  }
+  try {
+    const wantMode = isDir ? 0o700 : 0o600;
+    fs.chmodSync(targetPath, wantMode);
+    const actual = fs.statSync(targetPath).mode & 0o777;
+    if ((actual & 0o077) !== 0) {
+      throw new Error(`权限位未收紧 (${actual.toString(8)})`);
+    }
+  } catch (e) {
+    throw new RecoveryError('ACL_PROTECT_FAILED', `收紧权限失败（${path.basename(targetPath)}）: ${e.message}`);
+  }
+  return true;
+}
 
 function getRecoveryMinPwdLen(env = process.env) {
   return Math.max(RECOVERY_MIN_PWD_FLOOR, parseMinPwdLen(env));
@@ -87,6 +238,7 @@ function checkIntegrity(db, quick = false) {
 
 function discoverLedgerFiles(dataDir) {
   const resolved = path.resolve(dataDir);
+  const realDataDir = getRealRoot(resolved);
   const registryPath = path.join(resolved, 'registry.db');
   const rootDbPath = path.join(resolved, 'erp.db');
   const companiesDir = path.join(resolved, 'companies');
@@ -94,9 +246,16 @@ function discoverLedgerFiles(dataDir) {
   if (fs.existsSync(companiesDir)) {
     try {
       for (const ent of fs.readdirSync(companiesDir, { withFileTypes: true })) {
-        if (!ent.isDirectory()) continue;
+        if (!ent.isDirectory() && !ent.isSymbolicLink()) continue;
         const p = path.join(companiesDir, ent.name, 'erp.db');
-        if (fs.existsSync(p)) diskCompanies.push({ code: ent.name, dbPath: p });
+        if (!fs.existsSync(p)) continue;
+        const v = validatePathWithinRoot(p, realDataDir, resolved);
+        diskCompanies.push({
+          code: ent.name,
+          dbPath: v.ok ? v.realResolved : path.resolve(p),
+          pathViolation: !v.ok,
+          pathError: v.ok ? '' : v.reason,
+        });
       }
     } catch {
       // handled later during permission checks
@@ -104,6 +263,7 @@ function discoverLedgerFiles(dataDir) {
   }
   return {
     dataDir: resolved,
+    realDataDir,
     registryPath,
     hasRegistry: fs.existsSync(registryPath),
     rootDbPath,
@@ -113,6 +273,24 @@ function discoverLedgerFiles(dataDir) {
 }
 
 function readLedgerSnapshot(ledger) {
+  if (ledger.pathViolation) {
+    return {
+      code: ledger.code,
+      name: ledger.name || ledger.code,
+      dir: ledger.dir,
+      dbPath: ledger.dbPath,
+      enabled: !!ledger.enabled,
+      legacy: !!ledger.legacy,
+      orphan: !!ledger.orphan,
+      exists: false,
+      missing: false,
+      pathViolation: true,
+      integrityOk: false,
+      error: ledger.pathError || '账套路径超出授权数据目录根目录',
+      users: [],
+      sessionsByUserId: {},
+    };
+  }
   const info = {
     code: ledger.code,
     name: ledger.name || ledger.code,
@@ -122,6 +300,8 @@ function readLedgerSnapshot(ledger) {
     legacy: !!ledger.legacy,
     orphan: !!ledger.orphan,
     exists: fs.existsSync(ledger.dbPath),
+    missing: false,
+    pathViolation: false,
     integrityOk: true,
     error: '',
     users: [],
@@ -175,9 +355,16 @@ function readLedgerSnapshot(ledger) {
 function inspectDataDir(dataDir, opts = {}) {
   const minPwdLen = getRecoveryMinPwdLen(opts.env || process.env);
   const disc = discoverLedgerFiles(dataDir);
+  const pendingStateInfo = readRecoveryState(disc.dataDir);
   if (!disc.hasRegistry && !disc.hasRootDb && disc.diskCompanies.length === 0) {
+    const errors = [];
+    if (pendingStateInfo) {
+      errors.push(pendingStateInfo.valid
+        ? `检测到未完成的管理员密码恢复事务状态（${pendingStateInfo.state?.status || 'unknown'}），已禁止继续启动或恢复`
+        : pendingStateInfo.error);
+    }
     return {
-      ok: true,
+      ok: !pendingStateInfo,
       hasExistingData: false,
       mode: 'fresh',
       dataDir: disc.dataDir,
@@ -186,12 +373,18 @@ function inspectDataDir(dataDir, opts = {}) {
       activeAdmins: [],
       disabledAdmins: [],
       ledgers: [],
-      integrityOk: true,
-      errors: [],
+      pendingRecovery: pendingStateInfo ? { exists: true, valid: pendingStateInfo.valid, status: pendingStateInfo.state?.status || 'corrupt', backupDir: pendingStateInfo.state?.backupDir || '' } : null,
+      integrityOk: !pendingStateInfo,
+      errors,
     };
   }
 
   const errors = [];
+  if (pendingStateInfo) {
+    errors.push(pendingStateInfo.valid
+      ? `检测到未完成的管理员密码恢复事务状态（${pendingStateInfo.state?.status || 'unknown'}），请先执行 rollback 恢复备份后再操作`
+      : pendingStateInfo.error);
+  }
   let registryInfo = null;
   const rawLedgers = [];
   const seenDbPaths = new Set();
@@ -230,23 +423,45 @@ function inspectDataDir(dataDir, opts = {}) {
       for (const c of companies) {
         const code = String(c.code || '');
         const rawDir = String(c.dir || '');
-        let dbPath = rawDir ? path.join(rawDir, 'erp.db') : '';
-        if (!dbPath || !fs.existsSync(dbPath)) {
-          const fallback = code === 'default'
-            ? disc.rootDbPath
-            : path.join(disc.dataDir, 'companies', code, 'erp.db');
-          if (fs.existsSync(fallback)) dbPath = fallback;
+        const enabled = Number(c.enabled) !== 0;
+        const expectedFallback = code === 'default'
+          ? disc.rootDbPath
+          : path.join(disc.dataDir, 'companies', code, 'erp.db');
+        let candidateDb = rawDir ? path.join(rawDir, 'erp.db') : expectedFallback;
+        // W3: 严格校验 companies.dir 与真实路径均落在授权 dataDir 根目录内，绝不读取/修改外部旧路径副本
+        const checkCand = validatePathWithinRoot(candidateDb, disc.realDataDir, disc.dataDir);
+        if (!checkCand.ok) {
+          rawLedgers.push({
+            code,
+            name: String(c.name || code),
+            dir: rawDir,
+            dbPath: path.resolve(candidateDb),
+            enabled,
+            legacy: false,
+            orphan: false,
+            pathViolation: true,
+            pathError: `账套 [${code}] 路径校验失败: ${checkCand.reason}`,
+          });
+          continue;
         }
-        const resolvedDb = dbPath ? path.resolve(dbPath) : '';
-        if (resolvedDb) seenDbPaths.add(resolvedDb);
+        let dbPath = checkCand.realResolved;
+        if (!fs.existsSync(dbPath) && rawDir) {
+          const checkFb = validatePathWithinRoot(expectedFallback, disc.realDataDir, disc.dataDir);
+          if (checkFb.ok && fs.existsSync(checkFb.realResolved)) {
+            dbPath = checkFb.realResolved;
+          }
+        }
+        seenDbPaths.add(dbPath);
         rawLedgers.push({
           code,
           name: String(c.name || code),
-          dir: resolvedDb ? path.dirname(resolvedDb) : rawDir,
-          dbPath: resolvedDb,
-          enabled: Number(c.enabled) !== 0,
+          dir: path.dirname(dbPath),
+          dbPath,
+          enabled,
           legacy: false,
           orphan: false,
+          pathViolation: false,
+          pathError: '',
         });
       }
     } catch (e) {
@@ -287,11 +502,25 @@ function inspectDataDir(dataDir, opts = {}) {
       enabled: false,
       legacy: false,
       orphan: true,
+      pathViolation: !!dc.pathViolation,
+      pathError: dc.pathError ? `账套目录 [${dc.code}] 路径校验失败: ${dc.pathError}` : '',
     });
   }
 
   const ledgers = rawLedgers.map(readLedgerSnapshot);
   for (const l of ledgers) {
+    if (l.pathViolation) {
+      errors.push(l.error || `[${l.code}] 账套路径超出授权数据目录根目录`);
+      continue;
+    }
+    // W2: 已启用的公司数据库缺失时，预检绝不得报告完整
+    if (l.enabled && !l.orphan && !l.exists) {
+      l.missing = true;
+      l.integrityOk = false;
+      l.error = `已启用账套 [${l.code}] 数据库文件缺失`;
+      errors.push(l.error);
+      continue;
+    }
     if (l.exists && !l.integrityOk && l.error) errors.push(`[${l.code}] ${l.error}`);
   }
 
@@ -371,7 +600,10 @@ function inspectDataDir(dataDir, opts = {}) {
     ? 'admin'
     : (activeAdmins[0]?.username || '');
 
-  const integrityOk = errors.length === 0 && (registryInfo ? registryInfo.integrityOk : true) && ledgers.every(l => !l.exists || l.integrityOk);
+  const integrityOk = errors.length === 0
+    && !pendingStateInfo
+    && (registryInfo ? registryInfo.integrityOk : true)
+    && ledgers.every(l => !l.pathViolation && !(l.enabled && !l.orphan && !l.exists) && (!l.exists || l.integrityOk));
 
   return {
     ok: integrityOk && activeAdmins.length > 0,
@@ -382,6 +614,7 @@ function inspectDataDir(dataDir, opts = {}) {
     defaultUsername,
     activeAdmins,
     disabledAdmins,
+    pendingRecovery: pendingStateInfo ? { exists: true, valid: pendingStateInfo.valid, status: pendingStateInfo.state?.status || 'corrupt', backupDir: pendingStateInfo.state?.backupDir || '' } : null,
     ledgers: ledgers.map(l => ({
       code: l.code,
       name: l.name,
@@ -390,12 +623,15 @@ function inspectDataDir(dataDir, opts = {}) {
       legacy: l.legacy,
       orphan: l.orphan,
       exists: l.exists,
+      missing: !!l.missing,
+      pathViolation: !!l.pathViolation,
       integrityOk: l.integrityOk,
       error: l.error,
     })),
     integrityOk,
     errors,
     _internal: {
+      realDataDir: disc.realDataDir,
       registryPath: disc.hasRegistry ? disc.registryPath : '',
       registryInfo,
       fullLedgers: ledgers,
@@ -468,8 +704,21 @@ function verifyServiceAndPermissions(inspection, opts = {}) {
   if (inspection._internal.registryPath) {
     dbTargets.push({ key: 'registry', code: 'registry', livePath: inspection._internal.registryPath });
   }
+  const realDataDir = inspection._internal.realDataDir || getRealRoot(dataDir);
   for (const l of inspection._internal.fullLedgers) {
-    if (l.exists) dbTargets.push({ key: `company-${l.code}`, code: l.code, livePath: l.dbPath });
+    if (l.pathViolation) {
+      throw new RecoveryError('LEDGER_PATH_OUTSIDE_ROOT', l.error || `账套 [${l.code}] 路径超出授权数据目录根目录`);
+    }
+    if (l.enabled && !l.orphan && !l.exists) {
+      throw new RecoveryError('LEDGER_DB_MISSING', l.error || `已启用账套 [${l.code}] 数据库文件缺失`);
+    }
+    if (l.exists) {
+      const checkDb = validatePathWithinRoot(l.dbPath, realDataDir, dataDir);
+      if (!checkDb.ok) {
+        throw new RecoveryError('LEDGER_PATH_OUTSIDE_ROOT', `账套 [${l.code}] 路径超出授权数据目录根目录: ${checkDb.reason}`);
+      }
+      dbTargets.push({ key: `company-${l.code}`, code: l.code, livePath: checkDb.realResolved });
+    }
   }
 
   for (const t of dbTargets) {
@@ -498,11 +747,18 @@ function verifyServiceAndPermissions(inspection, opts = {}) {
   return dbTargets;
 }
 
-function createConsistentBackup(dbTargets, dataDir, meta) {
+function createConsistentBackup(dbTargets, dataDir, meta, opts = {}) {
   const backupRoot = path.join(dataDir, 'backups');
   fs.mkdirSync(backupRoot, { recursive: true });
   const backupDir = path.join(backupRoot, `admin-recovery-${safeTimestamp()}-${crypto.randomBytes(2).toString('hex')}`);
   fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+  // W7: 在写入任何备份数据库或清单文件前先收紧 ACL；失败即销毁目录并中止
+  try {
+    restrictPathToAdminOnly(backupDir, { isDir: true, aclHook: opts.aclHook });
+  } catch (e) {
+    try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch {}
+    throw e;
+  }
 
   const files = [];
   for (const t of dbTargets) {
@@ -545,8 +801,15 @@ function createConsistentBackup(dbTargets, dataDir, meta) {
     mode: meta.mode,
     files,
   };
-  fs.writeFileSync(path.join(backupDir, 'manifest.json'), JSON.stringify(manifest, null, 2), { encoding: 'utf8', mode: 0o600 });
-  return { backupDir, manifest };
+  const manifestPath = path.join(backupDir, 'manifest.json');
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), { encoding: 'utf8', mode: 0o600 });
+  try {
+    restrictPathToAdminOnly(manifestPath, { isDir: false, aclHook: opts.aclHook });
+  } catch (e) {
+    try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch {}
+    throw e;
+  }
+  return { backupDir, manifest, manifestPath };
 }
 
 function rollbackAll(manifest) {
@@ -630,8 +893,19 @@ function applyAdminRecovery(options = {}) {
   }
 
   const inspection = inspectDataDir(dataDir, { env });
+  if (inspection.pendingRecovery && inspection.pendingRecovery.exists) {
+    throw new RecoveryError('RECOVERY_IN_PROGRESS', `检测到未完成的管理员密码恢复事务（${inspection.pendingRecovery.status}），请先执行 rollback 恢复备份后再试`);
+  }
   if (!inspection.hasExistingData) {
     throw new RecoveryError('NO_EXISTING_DATA', '未检测到已有业务数据，无需执行恢复');
+  }
+  if (inspection.ledgers.some(l => l.pathViolation)) {
+    const pv = inspection.ledgers.find(l => l.pathViolation);
+    throw new RecoveryError('LEDGER_PATH_OUTSIDE_ROOT', pv.error || `账套 [${pv.code}] 路径超出授权数据目录根目录`);
+  }
+  if (inspection.ledgers.some(l => l.enabled && !l.orphan && !l.exists)) {
+    const miss = inspection.ledgers.find(l => l.enabled && !l.orphan && !l.exists);
+    throw new RecoveryError('LEDGER_DB_MISSING', miss.error || `已启用账套 [${miss.code}] 数据库文件缺失`);
   }
   if (!inspection.integrityOk) {
     throw new RecoveryError('DB_CORRUPT', `现有数据库完整性异常：${inspection.errors.join('；')}`);
@@ -659,12 +933,32 @@ function applyAdminRecovery(options = {}) {
   // 停服、读写权限、锁与完整完整性预检
   const dbTargets = verifyServiceAndPermissions(inspection, options);
 
-  // 一致性备份
-  const { backupDir, manifest } = createConsistentBackup(dbTargets, dataDir, {
+  // 一致性备份（先收紧 ACL 再写入备份数据）
+  const { backupDir, manifest, manifestPath } = createConsistentBackup(dbTargets, dataDir, {
     username: targetUsername,
     actor,
     mode: inspection.mode,
-  });
+  }, { aclHook: options.aclHook });
+
+  // W4: 写入任何数据库前，先原子持久化事务状态文件（不含任何密码）
+  const statePath = getRecoveryStatePath(dataDir);
+  const recoveryState = {
+    version: 1,
+    status: 'in_progress',
+    startedAt: new Date().toISOString(),
+    username: targetUsername,
+    actor,
+    mode: inspection.mode,
+    backupDir,
+    manifestPath,
+    affectedTargets: dbTargets.map(t => t.code),
+  };
+  writeAtomicJsonFile(statePath, recoveryState, 0o600);
+
+  if (options.faultInjectAfterStateWrite) {
+    // 模拟进程在中途被强杀：保留 .admin-recovery-state.json，不走正常回滚
+    throw new RecoveryError('SIMULATED_CRASH', '模拟恢复中途异常终止（保留事务状态文件）', { backupDir });
+  }
 
   const { salt, hash } = hashPwd(password);
   const affectedLedgers = [];
@@ -839,7 +1133,7 @@ function applyAdminRecovery(options = {}) {
       }
     }
 
-    // 4. 全部校验通过后，清理遗留的一次性初始密码文件
+    // 4. 全部校验通过后，清理遗留的一次性初始密码文件（W6：删除失败必抛错并触发回滚，绝不谎报成功）
     const staleFiles = [
       path.join(dataDir, 'admin-password.txt'),
       path.join(dataDir, 'admin-password'),
@@ -848,9 +1142,15 @@ function applyAdminRecovery(options = {}) {
     ];
     for (const sf of new Set(staleFiles)) {
       if (fs.existsSync(sf)) {
-        try { fs.unlinkSync(sf); } catch {}
+        secureDeleteAndVerify(sf, { unlinkHook: options.cleanupUnlinkHook });
       }
     }
+
+    // 5. 所有校验与临时敏感文件清理均已确认成功后，原子移除事务状态文件
+    if (options.faultInjectStateUnlink) {
+      throw new RecoveryError('STATE_CLEANUP_FAILED', '模拟事务状态文件删除失败');
+    }
+    secureDeleteAndVerify(statePath, { unlinkHook: options.stateUnlinkHook });
 
     return {
       ok: true,
@@ -863,15 +1163,79 @@ function applyAdminRecovery(options = {}) {
       verified: true,
     };
   } catch (err) {
+    if (err instanceof RecoveryError && err.code === 'SIMULATED_CRASH') {
+      throw err;
+    }
     const rolledBack = rollbackAll(manifest);
+    let stateCleared = false;
+    if (rolledBack) {
+      try {
+        secureDeleteAndVerify(statePath);
+        stateCleared = true;
+      } catch {
+        stateCleared = false;
+      }
+    }
+    if (!stateCleared) {
+      try {
+        writeAtomicJsonFile(statePath, {
+          ...recoveryState,
+          status: rolledBack ? 'state_cleanup_failed' : 'rollback_failed',
+          failedAt: new Date().toISOString(),
+          code: err instanceof RecoveryError ? err.code : 'RECOVERY_FAILED',
+        }, 0o600);
+      } catch {}
+    }
     const msg = err instanceof RecoveryError ? err.message : `恢复过程中发生错误: ${err.message}`;
     const code = err instanceof RecoveryError ? err.code : 'RECOVERY_FAILED';
     throw new RecoveryError(
       code,
-      rolledBack ? `${msg}（已自动回滚全部数据库至恢复前备份）` : `${msg}（警告：自动回滚未完全成功，请使用备份目录手动核对: ${backupDir}）`,
-      { rolledBack, backupDir, exitCode: err.exitCode || 1 }
+      rolledBack && stateCleared
+        ? `${msg}（已自动回滚全部数据库至恢复前备份）`
+        : `${msg}（警告：事务状态文件已保留以阻止启动，请执行 rollback 或核对备份目录: ${backupDir}）`,
+      { rolledBack: rolledBack && stateCleared, backupDir, exitCode: err.exitCode || 1 }
     );
   }
+}
+
+// W4: 针对中断/回滚失败残留的 .admin-recovery-state.json 执行离线全量回滚
+function rollbackPendingRecovery(options = {}) {
+  const dataDir = path.resolve(String(options.dataDir || ''));
+  if (!dataDir) throw new RecoveryError('INVALID_DATA_DIR', '未指定数据目录');
+  if (!checkLocalAdminPrivilege(options)) {
+    throw new RecoveryError('NOT_LOCAL_ADMIN', '仅本机 Windows 管理员可执行恢复事务回滚', { exitCode: 5 });
+  }
+  if (isServiceRunning(options)) {
+    throw new RecoveryError('SERVICE_RUNNING', '检测到 x.erp 服务仍在运行，请先停止服务后再执行回滚');
+  }
+  const stateInfo = readRecoveryState(dataDir);
+  if (!stateInfo) {
+    return { ok: true, rolledBack: false, backupDir: '', message: '未检测到未完成的恢复事务状态文件' };
+  }
+  if (!stateInfo.valid || !stateInfo.state?.manifestPath) {
+    throw new RecoveryError('INVALID_RECOVERY_STATE', stateInfo.error || '恢复事务状态文件缺少有效备份清单路径');
+  }
+  const realDataDir = getRealRoot(dataDir);
+  const checkManifest = validatePathWithinRoot(stateInfo.state.manifestPath, realDataDir, dataDir);
+  if (!checkManifest.ok || !fs.existsSync(checkManifest.realResolved)) {
+    throw new RecoveryError('MANIFEST_INVALID', '备份清单路径无效或超出授权数据目录');
+  }
+  const manifest = JSON.parse(fs.readFileSync(checkManifest.realResolved, 'utf8'));
+  const ok = rollbackAll(manifest);
+  if (!ok) {
+    try {
+      writeAtomicJsonFile(stateInfo.path, { ...stateInfo.state, status: 'rollback_failed', lastRollbackAttemptAt: new Date().toISOString() }, 0o600);
+    } catch {}
+    throw new RecoveryError('ROLLBACK_FAILED', `回滚备份失败，已保留事务状态文件以阻止启动（备份目录: ${stateInfo.state.backupDir || ''}）`, { rolledBack: false, backupDir: stateInfo.state.backupDir || '' });
+  }
+  secureDeleteAndVerify(stateInfo.path);
+  return {
+    ok: true,
+    rolledBack: true,
+    backupDir: stateInfo.state.backupDir || '',
+    restoredCount: Array.isArray(manifest.files) ? manifest.files.length : 0,
+    verified: true,
+  };
 }
 
 function sanitizeKvValue(val) {
@@ -888,6 +1252,7 @@ function formatInspectKv(res) {
     `ACTIVE_ADMINS=${sanitizeKvValue(res.activeAdmins.map(a => a.username).join(','))}`,
     `DISABLED_ADMINS=${sanitizeKvValue(res.disabledAdmins.map(a => a.username).join(','))}`,
     `INTEGRITY_OK=${res.integrityOk ? '1' : '0'}`,
+    `PENDING_RECOVERY=${res.pendingRecovery && res.pendingRecovery.exists ? '1' : '0'}`,
     `ERROR=${sanitizeKvValue(res.errors.join('；'))}`,
   ];
   const summary = [];
@@ -998,7 +1363,14 @@ function runCli(argv = process.argv.slice(2)) {
       process.exitCode = 0;
       return;
     }
-    throw new RecoveryError('UNKNOWN_COMMAND', '用法: win-admin-recovery.js <inspect|apply> --data <dir> [--format json|kv]');
+    if (cmd === 'rollback') {
+      if (!opts.dataDir) throw new RecoveryError('INVALID_DATA_DIR', '请通过 --data 指定数据目录');
+      const res = rollbackPendingRecovery({ dataDir: opts.dataDir, appDir: opts.appDir || '' });
+      writeOut(res, false);
+      process.exitCode = 0;
+      return;
+    }
+    throw new RecoveryError('UNKNOWN_COMMAND', '用法: win-admin-recovery.js <inspect|apply|rollback> --data <dir> [--format json|kv]');
   } catch (e) {
     const errObj = {
       ok: false,
@@ -1018,7 +1390,12 @@ if (require.main === module) {
 
 module.exports = {
   RECOVERY_MIN_PWD_FLOOR,
+  RECOVERY_STATE_FILENAME,
+  getRecoveryStatePath,
   getRecoveryMinPwdLen,
+  validatePathWithinRoot,
+  restrictPathToAdminOnly,
+  secureDeleteAndVerify,
   hashPwd,
   checkPwd,
   RecoveryError,
@@ -1028,6 +1405,7 @@ module.exports = {
   verifyServiceAndPermissions,
   createConsistentBackup,
   rollbackAll,
+  rollbackPendingRecovery,
   applyAdminRecovery,
   formatInspectKv,
   formatApplyKv,

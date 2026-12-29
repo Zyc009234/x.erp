@@ -6,11 +6,13 @@
 #   xerp-service.ps1 -Action inspect-data          -AppDir <dir> -DataDir <dir> -OutFile <file>
 #   xerp-service.ps1 -Action prepare-secret-dir    -DataDir <dir> -OutFile <file>
 #   xerp-service.ps1 -Action recover-admin         -AppDir <dir> -DataDir <dir> -Username <user> -SecretFile <file> -ResultFile <file>
+#   xerp-service.ps1 -Action recover-rollback      -AppDir <dir> -DataDir <dir> -ResultFile <file>
 #   xerp-service.ps1 -Action cleanup-secret        -SecretPath <path>
+#   xerp-service.ps1 -Action prepare-init-password -DataDir <dir>
 #   xerp-service.ps1 -Action protect-init-password -DataDir <dir>
 # Keep this file ASCII-only: Windows PowerShell 5.1 reads BOM-less files as ANSI.
 param(
-  [Parameter(Mandatory = $true)][ValidateSet('install', 'uninstall', 'stop', 'inspect-data', 'prepare-secret-dir', 'recover-admin', 'cleanup-secret', 'protect-init-password')][string]$Action,
+  [Parameter(Mandatory = $true)][ValidateSet('install', 'uninstall', 'stop', 'inspect-data', 'prepare-secret-dir', 'recover-admin', 'recover-rollback', 'cleanup-secret', 'prepare-init-password', 'protect-init-password')][string]$Action,
   [string]$AppDir = '',
   [string]$DataDir = (Join-Path $env:ProgramData 'XERP'),
   [int]$Port = 8686,
@@ -127,19 +129,46 @@ if ($Action -eq 'cleanup-secret') {
   exit 0
 }
 
+if ($Action -eq 'prepare-init-password') {
+  if (-not (Test-IsLocalAdmin)) {
+    Log 'prepare-init-password denied: not local admin'
+    exit 5
+  }
+  $initPwd = Join-Path $DataDir 'admin-password.txt'
+  try {
+    if (-not (Test-Path -LiteralPath $initPwd -PathType Leaf)) {
+      [IO.File]::WriteAllBytes($initPwd, [byte[]]@())
+    }
+    if (-not (Protect-PathAdminSystem $initPwd $false)) {
+      Remove-SecretSecurely $initPwd
+      Log 'prepare-init-password failed: icacls returned non-zero'
+      exit 1
+    }
+    Log 'init password file created with restricted ACL before secret write'
+    exit 0
+  } catch {
+    Remove-SecretSecurely $initPwd
+    Log 'prepare-init-password failed with exception'
+    exit 1
+  }
+}
+
 if ($Action -eq 'protect-init-password') {
   if (-not (Test-IsLocalAdmin)) {
     Log 'protect-init-password denied: not local admin'
     exit 5
   }
   $initPwd = Join-Path $DataDir 'admin-password.txt'
-  if (Test-Path -LiteralPath $initPwd -PathType Leaf) {
-    if (-not (Protect-PathAdminSystem $initPwd $false)) {
-      Log 'protect-init-password failed: icacls returned non-zero'
-      exit 1
-    }
-    Log 'init password file ACL restricted to Administrators and SYSTEM'
+  if (-not (Test-Path -LiteralPath $initPwd -PathType Leaf)) {
+    Log 'protect-init-password failed: file missing'
+    exit 1
   }
+  if (-not (Protect-PathAdminSystem $initPwd $false)) {
+    Remove-SecretSecurely $initPwd
+    Log 'protect-init-password failed: icacls returned non-zero'
+    exit 1
+  }
+  Log 'init password file ACL restricted to Administrators and SYSTEM'
   exit 0
 }
 
@@ -273,6 +302,52 @@ if ($Action -eq 'recover-admin') {
     }
     if ($SecretFile) { Remove-SecretSecurely $SecretFile }
   }
+}
+
+if ($Action -eq 'recover-rollback') {
+  if (-not (Test-IsLocalAdmin)) {
+    Log 'recover-rollback denied: not local admin'
+    Write-ResultText $ResultFile "OK=0`nCODE=NOT_LOCAL_ADMIN`nROLLED_BACK=0`nERROR=local Windows administrator privilege required`n"
+    exit 5
+  }
+  if (-not $AppDir) { throw 'AppDir is required for recover-rollback' }
+  Stop-Xerp
+  $left = Get-RunningXerpNodePids $AppDir
+  if ($left.Count -gt 0) {
+    Log 'recover-rollback aborted: x.erp node process still running'
+    Write-ResultText $ResultFile "OK=0`nCODE=SERVICE_RUNNING`nROLLED_BACK=0`nERROR=x.erp service is still running`n"
+    exit 1
+  }
+  $node = Join-Path $AppDir 'node.exe'
+  $script = Join-Path $AppDir 'win-admin-recovery.js'
+  if (-not (Test-Path -LiteralPath $node) -or -not (Test-Path -LiteralPath $script)) {
+    Log 'recover-rollback failed: recovery script missing'
+    Write-ResultText $ResultFile "OK=0`nCODE=RUNTIME_MISSING`nROLLED_BACK=0`nERROR=recovery runtime missing`n"
+    exit 1
+  }
+  $psi = New-Object Diagnostics.ProcessStartInfo
+  $psi.FileName = $node
+  $psi.Arguments = '"' + $script + '" rollback --data "' + $DataDir + '" --format kv'
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.StandardOutputEncoding = $Utf8NoBom
+  $psi.StandardErrorEncoding = $Utf8NoBom
+  $proc = [Diagnostics.Process]::Start($psi)
+  $stdout = $proc.StandardOutput.ReadToEnd()
+  $stderr = $proc.StandardError.ReadToEnd()
+  $proc.WaitForExit()
+  if (-not $stdout -and $stderr) {
+    $stdout = "OK=0`nCODE=ROLLBACK_FAILED`nROLLED_BACK=0`nERROR=" + ($stderr -replace '[\r\n]+', ' ') + "`n"
+  }
+  Write-ResultText $ResultFile $stdout
+  if ($proc.ExitCode -eq 0) {
+    Log 'admin recovery rollback succeeded'
+  } else {
+    Log ('admin recovery rollback failed (exit ' + $proc.ExitCode + ')')
+  }
+  exit $proc.ExitCode
 }
 
 if (-not $AppDir) { throw 'AppDir is required' }

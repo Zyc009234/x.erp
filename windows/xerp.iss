@@ -345,7 +345,7 @@ begin
     RecoveryPwdEdit.Left := 0;
     RecoveryPwdEdit.Top := RecoveryPwdLabel.Top + RecoveryPwdLabel.Height + ScaleY(3);
     RecoveryPwdEdit.Width := RecoveryPage.SurfaceWidth;
-    RecoveryPwdEdit.PasswordChar := '*';
+    RecoveryPwdEdit.Password := True;
 
     RecoveryPwdConfirmLabel := TNewStaticText.Create(RecoveryPage);
     RecoveryPwdConfirmLabel.Parent := RecoveryPage.Surface;
@@ -358,7 +358,7 @@ begin
     RecoveryPwdConfirmEdit.Left := 0;
     RecoveryPwdConfirmEdit.Top := RecoveryPwdConfirmLabel.Top + RecoveryPwdConfirmLabel.Height + ScaleY(3);
     RecoveryPwdConfirmEdit.Width := RecoveryPage.SurfaceWidth;
-    RecoveryPwdConfirmEdit.PasswordChar := '*';
+    RecoveryPwdConfirmEdit.Password := True;
 
     RecoveryConfirmCheck := TNewCheckBox.Create(RecoveryPage);
     RecoveryConfirmCheck.Parent := RecoveryPage.Surface;
@@ -570,9 +570,9 @@ begin
       Recovered := PerformAdminRecovery(BackupDir, ErrMsg, RolledBack);
       if not Recovered then
       begin
-        if RolledBack then
+        if RolledBack and (not FileExists(DataDir() + '\.admin-recovery-state.json')) then
         begin
-          // 已确认回滚成功：按原账号密码重启升级后的服务，避免业务中断，但明确提示密码未变
+          // 已确认回滚成功且无残留事务状态文件：按原账号密码重启升级后的服务，避免业务中断，但明确提示密码未变
           Code := -1;
           Started := Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + PsScript + '" -Action install -AppDir "' + ExpandConstant('{app}') + '" -DataDir "' + DataDir() + '" -Port ' + GetPort(''), '', SW_HIDE, ewWaitUntilTerminated, Code);
           Started := Started and (Code = 0);
@@ -582,9 +582,9 @@ begin
         end else
         begin
           Started := False;
-          SuppressibleMsgBox('管理员密码重置失败，且未确认自动回滚完成，已暂停启动服务以免扩大影响。' + #13#10 +
+          SuppressibleMsgBox('管理员密码重置失败，且未确认自动回滚完成或存在未清理的恢复事务状态文件，已暂停启动服务以免扩大影响。' + #13#10 +
             '原因：' + ErrMsg + #13#10 +
-            '请查看备份目录：' + BackupDir + ' 及日志 ' + DataDir() + '\install.log 核对后再启动。', mbError, MB_OK, IDOK);
+            '请不要强制删除数据，联系管理员执行 recover-rollback 或查看备份目录：' + BackupDir + ' 及日志 ' + DataDir() + '\install.log 核对后再启动。', mbError, MB_OK, IDOK);
         end;
         Exit;
       end;
@@ -606,17 +606,29 @@ begin
       SuppressibleMsgBox('x.erp 服务未能启动，请查看安装日志 ' + DataDir() + '\install.log 及服务端日志目录 ' + DataDir() + '\logs 排查原因，排除问题后重新运行安装程序。', mbError, MB_OK, IDOK);
   end;
 
-  // 首次安装：把管理员密码交给服务端（启动服务前写好并收紧 ACL），首次启动读取后立即删除
+  // 首次安装：先创建空密码文件并收紧 ACL，再写入管理员密码并二次校验 ACL；任何失败均中止并清理
   if (CurStep = ssInstall) and (not HasExistingData) then
   begin
     ForceDirectories(DataDir());
-    SetArrayLength(Lines, 1); Lines[0] := CfgPage.Values[1];
-    if not SaveStringsToUTF8FileWithoutBOM(DataDir() + '\admin-password.txt', Lines, False) then
-      RaiseException('管理员密码写入失败，安装已停止。请检查数据目录权限。');
-    Lines[0] := '';
     if not FileExists(ExpandConstant('{tmp}\xerp-service.ps1')) then
       ExtractTemporaryFile('xerp-service.ps1');
-    Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\xerp-service.ps1') + '" -Action protect-init-password -DataDir "' + DataDir() + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Code := -1;
+    if (not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\xerp-service.ps1') + '" -Action prepare-init-password -DataDir "' + DataDir() + '"', '', SW_HIDE, ewWaitUntilTerminated, Code)) or (Code <> 0) then
+      RaiseException('无法预先保护初始管理员密码文件权限，安装已安全停止。请以本机管理员权限运行并检查数据目录权限。');
+    SetArrayLength(Lines, 1); Lines[0] := CfgPage.Values[1];
+    if not SaveStringsToUTF8FileWithoutBOM(DataDir() + '\admin-password.txt', Lines, False) then
+    begin
+      Lines[0] := '';
+      Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\xerp-service.ps1') + '" -Action cleanup-secret -SecretPath "' + DataDir() + '\admin-password.txt"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      RaiseException('管理员密码写入失败，安装已停止。请检查数据目录权限。');
+    end;
+    Lines[0] := '';
+    Code := -1;
+    if (not Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\xerp-service.ps1') + '" -Action protect-init-password -DataDir "' + DataDir() + '"', '', SW_HIDE, ewWaitUntilTerminated, Code)) or (Code <> 0) then
+    begin
+      Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\xerp-service.ps1') + '" -Action cleanup-secret -SecretPath "' + DataDir() + '\admin-password.txt"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      RaiseException('初始管理员密码文件权限收紧失败，安装已安全停止并清理临时文件。');
+    end;
   end;
 end;
 

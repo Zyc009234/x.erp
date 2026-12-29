@@ -571,3 +571,289 @@ test('7. 安装器脚本、PowerShell、构建清单、README 契约核查 & 无
   assert.doesNotMatch(serverJs, /\/api\/.*(recover|reset-admin|forgot-password)/i);
   assert.doesNotMatch(portalJs, /\/api\/.*(recover|reset-admin|forgot-password)/i);
 });
+
+test('W1: Inno 脚本使用官方支持的 TPasswordEdit.Password := True，禁用 PasswordChar', () => {
+  const iss = fs.readFileSync(path.join(root, 'windows', 'xerp.iss'), 'utf8');
+  assert.doesNotMatch(iss, /PasswordChar/i, 'TPasswordEdit.PasswordChar is not supported in Inno Setup 6');
+  const pwdMatches = iss.match(/RecoveryPwd(?:Confirm)?Edit\.Password\s*:=\s*True;/g) || [];
+  assert.equal(pwdMatches.length, 2, 'both recovery password edits must set Password := True');
+});
+
+test('W2: 已启用公司数据库缺失时，预检必须报不完整且拒绝恢复（LEDGER_DB_MISSING）', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-w2-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const port = await freePort(), bPort = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const portal = spawn(process.execPath, [PORTAL, '--data', dir, '--port', String(port), '--base-port', String(bPort)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(portal));
+  await waitPing(base, portal);
+  const adm = await reqJson(base, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123', company: 'default' });
+  await reqJson(base, adm.token, 'POST', '/api/portal/companies', { code: 'co_miss', name: '缺失库账套' });
+  await stopProc(portal);
+
+  fs.unlinkSync(path.join(dir, 'companies', 'co_miss', 'erp.db'));
+  const ins = recovery.inspectDataDir(dir);
+  assert.equal(ins.integrityOk, false);
+  const miss = ins.ledgers.find(l => l.code === 'co_miss');
+  assert.ok(miss && miss.missing === true && miss.integrityOk === false);
+  const kv = recovery.formatInspectKv(recovery.publicInspectResult(ins));
+  assert.match(kv, /^INTEGRITY_OK=0$/m);
+  assert.throws(
+    () => recovery.applyAdminRecovery({ dataDir: dir, username: 'admin', password: 'NewValidPassword1234', confirmLocalAdmin: true, isPrivileged: true, serviceRunning: false }),
+    e => e.code === 'LEDGER_DB_MISSING'
+  );
+});
+
+test('W3: 账套路径超出授权 dataDir（搬迁旧绝对路径/符号链接逃逸）时拒绝且不触碰外部副本', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-w3-root-'));
+  const extDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-w3-ext-'));
+  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(extDir, { recursive: true, force: true }); });
+  const port = await freePort(), bPort = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const portal = spawn(process.execPath, [PORTAL, '--data', dir, '--port', String(port), '--base-port', String(bPort)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(portal));
+  await waitPing(base, portal);
+  const adm = await reqJson(base, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123', company: 'default' });
+  await reqJson(base, adm.token, 'POST', '/api/portal/companies', { code: 'co_ext', name: '外部路径账套' });
+  await stopProc(portal);
+
+  // 将真实 DB 复制到外部目录，并把 registry.db 中的 companies.dir 指向外部旧路径
+  const extDb = path.join(extDir, 'erp.db');
+  fs.copyFileSync(path.join(dir, 'companies', 'co_ext', 'erp.db'), extDb);
+  const extBytesBefore = fs.readFileSync(extDb);
+  const reg = new DatabaseSync(path.join(dir, 'registry.db'));
+  reg.prepare("UPDATE companies SET dir = ? WHERE code = 'co_ext'").run(extDir);
+  reg.close();
+
+  const insExt = recovery.inspectDataDir(dir);
+  assert.equal(insExt.integrityOk, false);
+  assert.equal(insExt.ledgers.find(l => l.code === 'co_ext').pathViolation, true);
+  assert.throws(
+    () => recovery.applyAdminRecovery({ dataDir: dir, username: 'admin', password: 'NewValidPassword1234', confirmLocalAdmin: true, isPrivileged: true, serviceRunning: false }),
+    e => e.code === 'LEDGER_PATH_OUTSIDE_ROOT'
+  );
+  assert.deepEqual(fs.readFileSync(extDb), extBytesBefore, 'external copy must never be touched');
+
+  // 符号链接逃逸场景
+  const linkPath = path.join(dir, 'companies', 'co_sym');
+  fs.symlinkSync(extDir, linkPath, 'dir');
+  const reg2 = new DatabaseSync(path.join(dir, 'registry.db'));
+  reg2.prepare("UPDATE companies SET dir = ? WHERE code = 'co_ext'").run(linkPath);
+  reg2.close();
+  const insSym = recovery.inspectDataDir(dir);
+  assert.equal(insSym.integrityOk, false);
+  assert.equal(insSym.ledgers.find(l => l.code === 'co_ext').pathViolation, true);
+  assert.throws(
+    () => recovery.applyAdminRecovery({ dataDir: dir, username: 'admin', password: 'NewValidPassword1234', confirmLocalAdmin: true, isPrivileged: true, serviceRunning: false }),
+    e => e.code === 'LEDGER_PATH_OUTSIDE_ROOT'
+  );
+  assert.deepEqual(fs.readFileSync(extDb), extBytesBefore, 'symlink target must never be touched');
+});
+
+test('W4: 持久化事务状态阻止异常中断后启动 portal（503），且 CLI rollback 可全量恢复并清理状态', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-w4-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const port1 = await freePort(), bPort1 = await freePort();
+  const base1 = `http://127.0.0.1:${port1}`;
+  const srv = spawn(process.execPath, [PORTAL, '--data', dir, '--port', String(port1), '--base-port', String(bPort1)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(srv));
+  await waitPing(base1, srv);
+  await reqJson(base1, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123', company: 'default' });
+  await stopProc(srv);
+
+  // 模拟恢复写状态文件后进程异常终止
+  assert.throws(
+    () => recovery.applyAdminRecovery({
+      dataDir: dir,
+      username: 'admin',
+      password: 'NewValidPassword1234',
+      confirmLocalAdmin: true,
+      isPrivileged: true,
+      serviceRunning: false,
+      faultInjectAfterStateWrite: true,
+    }),
+    e => e.code === 'SIMULATED_CRASH'
+  );
+  const statePath = recovery.getRecoveryStatePath(dir);
+  assert.ok(fs.existsSync(statePath), 'state file must persist after crash');
+  checkAllBytesFreeOf(statePath, 'NewValidPassword1234');
+
+  const ins = recovery.inspectDataDir(dir);
+  assert.equal(ins.integrityOk, false);
+  assert.equal(ins.pendingRecovery?.exists, true);
+  assert.match(recovery.formatInspectKv(recovery.publicInspectResult(ins)), /^PENDING_RECOVERY=1$/m);
+
+  // 再次 apply 必须被拦截
+  assert.throws(
+    () => recovery.applyAdminRecovery({ dataDir: dir, username: 'admin', password: 'NewValidPassword1234', confirmLocalAdmin: true, isPrivileged: true, serviceRunning: false }),
+    e => e.code === 'RECOVERY_IN_PROGRESS'
+  );
+
+  // portal 检测到残留状态文件必须拒绝业务启动（503）
+  const port2 = await freePort();
+  const base2 = `http://127.0.0.1:${port2}`;
+  const blockedPortal = spawn(process.execPath, [PORTAL, '--data', dir, '--port', String(port2)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(blockedPortal));
+  await new Promise(r => setTimeout(r, 800));
+  const blockedResp = await fetch(base2 + '/api/ping').catch(() => null);
+  assert.ok(!blockedResp || blockedResp.status === 503, `portal must block startup when state file exists, got ${blockedResp?.status}`);
+  await stopProc(blockedPortal);
+
+  // 执行 CLI rollback 后状态清除，portal 正常启动且旧密码有效
+  const rb = runRecoveryCli(['rollback', '--data', dir, '--json']);
+  assert.equal(rb.status, 0, rb.stdout + rb.stderr);
+  const rbOut = JSON.parse(rb.stdout);
+  assert.equal(rbOut.ok, true);
+  assert.equal(rbOut.rolledBack, true);
+  assert.equal(fs.existsSync(statePath), false);
+
+  const port3 = await freePort(), bPort3 = await freePort();
+  const base3 = `http://127.0.0.1:${port3}`;
+  const okPortal = spawn(process.execPath, [PORTAL, '--data', dir, '--port', String(port3), '--base-port', String(bPort3)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(okPortal));
+  const ping3 = await waitPing(base3, okPortal);
+  assert.ok(ping3 && ping3.ok);
+  await reqJson(base3, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123', company: 'default' });
+});
+
+test('W5: 禁用管理员规则与 portal 登录/切换全生命周期一致（绝不隐式重新启用）', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-w5-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const port1 = await freePort(), bPort1 = await freePort();
+  const base1 = `http://127.0.0.1:${port1}`;
+  const p1 = spawn(process.execPath, [PORTAL, '--data', dir, '--port', String(port1), '--base-port', String(bPort1)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(p1));
+  await waitPing(base1, p1);
+  const adm = await reqJson(base1, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123', company: 'default' });
+  await reqJson(base1, adm.token, 'POST', '/api/portal/companies', { code: 'co_b', name: '禁用测试公司' });
+  await stopProc(p1);
+
+  // 在 co_b 内将 admin 设为禁用
+  const coBDb = path.join(dir, 'companies', 'co_b', 'erp.db');
+  const dbB = new DatabaseSync(coBDb);
+  dbB.prepare("UPDATE users SET disabled = 1 WHERE username = 'admin'").run();
+  dbB.close();
+
+  const res = recovery.applyAdminRecovery({
+    dataDir: dir,
+    username: 'admin',
+    password: 'StrongRecoveredPassword123',
+    confirmLocalAdmin: true,
+    isPrivileged: true,
+    serviceRunning: false,
+  });
+  assert.equal(res.ok, true);
+  assert.ok(res.skippedDisabledLedgers.includes('co_b'));
+
+  // 启动真实 portal：登录 default 200；登录或切换 co_b 均 403 且 disabled 仍为 1
+  const port2 = await freePort(), bPort2 = await freePort();
+  const base2 = `http://127.0.0.1:${port2}`;
+  const p2 = spawn(process.execPath, [PORTAL, '--data', dir, '--port', String(port2), '--base-port', String(bPort2)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(p2));
+  await waitPing(base2, p2);
+  const loginDef = await reqJson(base2, null, 'POST', '/api/portal/login', { username: 'admin', password: 'StrongRecoveredPassword123', company: 'default' });
+  assert.ok(loginDef.token);
+  await reqJson(base2, null, 'POST', '/api/portal/login', { username: 'admin', password: 'StrongRecoveredPassword123', company: 'co_b' }, 403);
+  await reqJson(base2, loginDef.token, 'POST', '/api/portal/switch', { company: 'co_b' }, 403);
+  await stopProc(p2);
+
+  const dbCheck = new DatabaseSync(coBDb, { readOnly: true });
+  const rowB = dbCheck.prepare("SELECT disabled FROM users WHERE username = 'admin'").get();
+  dbCheck.close();
+  assert.equal(Number(rowB.disabled), 1, 'co_b disabled flag must remain 1 across full portal lifecycle');
+});
+
+test('W6: 临时敏感文件清理失败时不得报成功且必须触发全量回滚', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-w6-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const srv = spawn(process.execPath, [SERVER, '--data', dir, '--port', String(port)], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+  });
+  t.after(() => stopProc(srv));
+  await waitPing(base, srv);
+  await reqJson(base, null, 'POST', '/api/login', { username: 'admin', password: 'admin123' });
+  await stopProc(srv);
+
+  const stale = path.join(dir, 'admin-password.txt');
+  fs.writeFileSync(stale, 'TempSecret123456\n', 'utf8');
+  assert.throws(
+    () => recovery.applyAdminRecovery({
+      dataDir: dir,
+      username: 'admin',
+      password: 'NewValidPassword1234',
+      confirmLocalAdmin: true,
+      isPrivileged: true,
+      serviceRunning: false,
+      cleanupUnlinkHook: () => { /* 模拟删除失败：不删除文件 */ },
+    }),
+    e => e.code === 'CLEANUP_FAILED' && e.rolledBack === true
+  );
+  assert.ok(fs.existsSync(stale));
+  // 确认已回滚：旧密码 admin123 仍然有效
+  const db = new DatabaseSync(path.join(dir, 'erp.db'), { readOnly: true });
+  const row = db.prepare("SELECT salt, hash FROM users WHERE username = 'admin'").get();
+  db.close();
+  assert.equal(recovery.checkPwd(row, 'admin123'), true);
+});
+
+test('W7: 备份目录 ACL 保护失败立即销毁中止；.iss 写密前预保 ACL；.ps1 保持纯 ASCII', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-rec-w7-'));
+  try {
+    const dbFile = path.join(dir, 'erp.db');
+    const db = new DatabaseSync(dbFile);
+    db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY);');
+    db.close();
+
+    assert.throws(
+      () => recovery.createConsistentBackup(
+        [{ key: 'registry', code: 'registry', livePath: dbFile }],
+        dir,
+        { username: 'admin', actor: 'test', mode: 'legacy' },
+        { aclHook: () => false }
+      ),
+      e => e.code === 'ACL_PROTECT_FAILED'
+    );
+    const backupsDir = path.join(dir, 'backups');
+    const entries = fs.existsSync(backupsDir) ? fs.readdirSync(backupsDir) : [];
+    assert.equal(entries.length, 0, 'unprotected backup directory must be removed immediately on ACL failure');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  const iss = fs.readFileSync(path.join(root, 'windows', 'xerp.iss'), 'utf8');
+  const prepIdx = iss.indexOf('-Action prepare-init-password');
+  const writeIdx = iss.indexOf("SaveStringsToUTF8FileWithoutBOM(DataDir() + '\\admin-password.txt'");
+  const protIdx = iss.indexOf('-Action protect-init-password');
+  assert.ok(prepIdx > 0 && writeIdx > prepIdx && protIdx > writeIdx, 'prepare-init-password MUST execute before writing admin-password.txt');
+  assert.match(iss, /RolledBack and \(not FileExists\(DataDir\(\) \+ '\\\.admin-recovery-state\.json'\)\)/);
+
+  const ps1Bytes = fs.readFileSync(path.join(root, 'windows', 'xerp-service.ps1'));
+  assert.equal(ps1Bytes.some(b => b > 127), false, 'xerp-service.ps1 must stay 100% ASCII-only');
+  const ps1 = ps1Bytes.toString('ascii');
+  assert.match(ps1, /'prepare-init-password'/);
+  assert.match(ps1, /'recover-rollback'/);
+});
