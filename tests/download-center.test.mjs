@@ -423,3 +423,168 @@ test('Download Center P2-2/P2-4/P2-5: all 10 Excel exports migrated, zero-select
   assert.equal(picked.meta.format, 'xlsx');
   assert.equal(picked.chosen.length, 1);
 });
+
+test('Download Center P1-A/P1-B/P2: 8-case fulfillment status parity, legacy rate*price without uprice & content-aware mutex', async t => {
+  const h = await start();
+  t.after(() => h.close());
+  await h.ok('PUT', '/api/settings', {
+    modules: ['inventory', 'products', 'sales', 'purchase', 'parties'],
+    orderApprove: { sales: false, purchase: false },
+    docApprove: { in: false, out: false },
+  });
+  const initData = (await h.ok('GET', '/api/data')).data;
+  const wh = initData.warehouses[0];
+  const acct = initData.accounts?.[0]?.id || (await h.ok('POST', '/api/accounts', { name: '默认资金账户', balance: 10000 })).id;
+  const sup = await h.ok('POST', '/api/suppliers', { name: '状态测试供应商' });
+  const cust = await h.ok('POST', '/api/customers', { name: '状态测试客户' });
+  const p = await h.ok('POST', '/api/products', {
+    sku: 'ST-PACK-1', name: '箱装测试品', unit: '个', cost: 10, price: 20, stock: 500, wh: wh.id,
+    units: [{ name: '箱', rate: 10 }],
+  });
+  const td = todayStr();
+
+  // Create 4 sales orders covering all fulfillment vs payment combos
+  const soPaidUnshipped = await h.ok('POST', '/api/orders/sales', { partyId: cust.id, date: td, items: [{ productId: p.id, qty: 2, price: 20 }] });
+  await h.ok('POST', `/api/orders/sales/${soPaidUnshipped.id}/pay`, { amount: 40, date: td, account: acct });
+
+  const soPartPaidUnshipped = await h.ok('POST', '/api/orders/sales', { partyId: cust.id, date: td, items: [{ productId: p.id, qty: 4, price: 20 }] });
+  await h.ok('POST', `/api/orders/sales/${soPartPaidUnshipped.id}/pay`, { amount: 20, date: td, account: acct });
+
+  const soPartShipPaid = await h.ok('POST', '/api/orders/sales', { partyId: cust.id, date: td, items: [{ productId: p.id, qty: 4, price: 20 }] });
+  await h.ok('POST', `/api/orders/sales/${soPartShipPaid.id}/ship`, { wh: wh.id, date: td, items: [{ productId: p.id, qty: 1 }] });
+  await h.ok('POST', `/api/orders/sales/${soPartShipPaid.id}/pay`, { amount: 80, date: td, account: acct });
+
+  const soFullShipUnpaid = await h.ok('POST', '/api/orders/sales', { partyId: cust.id, date: td, items: [{ productId: p.id, qty: 2, price: 20 }] });
+  await h.ok('POST', `/api/orders/sales/${soFullShipUnpaid.id}/ship`, { wh: wh.id, date: td, items: [{ productId: p.id, qty: 2 }] });
+
+  // Create 4 purchase orders covering all fulfillment vs payment combos (+ voided)
+  const poPaidUnrecv = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: td, items: [{ productId: p.id, qty: 4, price: 10 }] });
+  await h.ok('POST', `/api/orders/purchase/${poPaidUnrecv.id}/pay`, { amount: 40, date: td, account: acct });
+
+  const poPartRecvPaid = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: td, items: [{ productId: p.id, qty: 6, price: 10 }] });
+  await h.ok('POST', `/api/orders/purchase/${poPartRecvPaid.id}/receive`, { wh: wh.id, date: td, items: [{ productId: p.id, qty: 2 }] });
+  await h.ok('POST', `/api/orders/purchase/${poPartRecvPaid.id}/pay`, { amount: 60, date: td, account: acct });
+
+  const poFullRecvUnpaid = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: td, items: [{ productId: p.id, qty: 2, price: 10 }] });
+  await h.ok('POST', `/api/orders/purchase/${poFullRecvUnpaid.id}/receive`, { wh: wh.id, date: td, items: [{ productId: p.id, qty: 2 }] });
+
+  const poVoided = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: td, items: [{ productId: p.id, qty: 1, price: 10 }] });
+  await h.ok('POST', `/api/orders/purchase/${poVoided.id}/cancel`, { reason: '测试作废' });
+
+  const parseCsv = buf => buf.subarray(3).toString('utf8').split('\n').map(l => [...l.matchAll(/"((?:[^"]|"")*)"/g)].map(m => m[1].replace(/""/g, '"')));
+
+  // Sales list (CSV) & sales detail (XLSX)
+  const soIds = [soPaidUnshipped.id, soPartPaidUnshipped.id, soPartShipPaid.id, soFullShipUnpaid.id];
+  const soExp = await h.ok('POST', '/api/exports', {
+    title: '销售单', category: '销售管理', sourceKey: 'sales', fileName: '销售单', format: 'csv',
+    regenSpec: { kind: 'sales', ids: soIds, showGp: false },
+  });
+  const soRows = parseCsv(Buffer.from(await (await fetch(h.base + soExp.downloadUrl, { headers: { Authorization: 'Bearer ' + h.token } })).arrayBuffer()));
+  assert.deepEqual(soRows.slice(1).map(r => r[5]), ['待发货', '待发货', '部分发货', '已发货'], 'sales statuses must reflect fulfillment, never payment');
+
+  const sodExp = await h.ok('POST', '/api/exports', {
+    title: '销售明细', category: '销售管理', sourceKey: 'salesDetail', fileName: '销售明细', format: 'xlsx',
+    regenSpec: { kind: 'salesDetail', ids: soIds },
+  });
+  const sodWb = XLSX.read(Buffer.from(await (await fetch(h.base + sodExp.downloadUrl, { headers: { Authorization: 'Bearer ' + h.token } })).arrayBuffer()));
+  const sodAoa = XLSX.utils.sheet_to_json(sodWb.Sheets[sodWb.SheetNames[0]], { header: 1 });
+  assert.deepEqual(sodAoa.slice(1).map(r => r[17]), ['待发货', '待发货', '部分发货', '已发货']);
+
+  // Purchase list (CSV) & purchase detail (XLSX)
+  const poIds = [poPaidUnrecv.id, poPartRecvPaid.id, poFullRecvUnpaid.id, poVoided.id];
+  const poExp = await h.ok('POST', '/api/exports', {
+    title: '采购单', category: '采购管理', sourceKey: 'purchase', fileName: '采购单', format: 'csv',
+    regenSpec: { kind: 'purchase', ids: poIds },
+  });
+  const poRows = parseCsv(Buffer.from(await (await fetch(h.base + poExp.downloadUrl, { headers: { Authorization: 'Bearer ' + h.token } })).arrayBuffer()));
+  assert.deepEqual(poRows.slice(1).map(r => r[8]), ['已审核', '部分入库', '已入库', '已作废'], 'purchase statuses must reflect fulfillment, never payment');
+
+  const podExp = await h.ok('POST', '/api/exports', {
+    title: '采购明细', category: '采购管理', sourceKey: 'purchaseDetail', fileName: '采购明细', format: 'xlsx',
+    regenSpec: { kind: 'purchaseDetail', ids: poIds },
+  });
+  const podWb = XLSX.read(Buffer.from(await (await fetch(h.base + podExp.downloadUrl, { headers: { Authorization: 'Bearer ' + h.token } })).arrayBuffer()));
+  const podAoa = XLSX.utils.sheet_to_json(podWb.Sheets[podWb.SheetNames[0]], { header: 1 });
+  assert.deepEqual(podAoa.slice(1).map(r => r[13]), ['已审核', '部分入库', '已入库', '已作废']);
+
+  // P1-B: Legacy packaging item with rate=10 and NO uprice -> must compute price * rate (50.00 / 200.00)
+  const soPack = await h.ok('POST', '/api/orders/sales', { partyId: cust.id, date: td, items: [{ productId: p.id, qty: 2, unit: '箱', price: 200 }] });
+  const poPack = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: td, items: [{ productId: p.id, qty: 2, unit: '箱', price: 50 }] });
+  // Strip uprice directly in backup/restore to simulate legacy ledger record lacking uprice
+  const bk = await h.ok('GET', '/api/backup');
+  const bkObj = JSON.parse(JSON.stringify(bk));
+  const stripUprice = arr => {
+    for (const o of (arr || [])) {
+      if (o.id === soPack.id || o.id === poPack.id) {
+        for (const it of (o.items || [])) { delete it.uprice; it.qty = 20; it.uqty = 2; it.rate = 10; }
+      }
+    }
+  };
+  stripUprice(bkObj.data?.sales || bkObj.sales);
+  stripUprice(bkObj.data?.purchases || bkObj.purchases);
+  const ensurePrices = (arr, pr) => {
+    for (const o of (arr || [])) {
+      if (o.id === soPack.id || o.id === poPack.id) {
+        for (const it of (o.items || [])) it.price = pr;
+      }
+    }
+  };
+  ensurePrices(bkObj.data?.sales || bkObj.sales, 20);
+  ensurePrices(bkObj.data?.purchases || bkObj.purchases, 5);
+  await h.ok('POST', '/api/restore', bkObj);
+
+  const sodPack = await h.ok('POST', '/api/exports', {
+    title: '销售明细包装', category: '销售管理', sourceKey: 'salesDetail', fileName: '销售明细包装', format: 'csv',
+    regenSpec: { kind: 'salesDetail', ids: [soPack.id] },
+  });
+  const sodPackRows = parseCsv(Buffer.from(await (await fetch(h.base + sodPack.downloadUrl, { headers: { Authorization: 'Bearer ' + h.token } })).arrayBuffer()));
+  assert.equal(sodPackRows[1][11], '2', 'salesDetail uqty');
+  assert.equal(sodPackRows[1][12], '箱', 'salesDetail unit');
+  assert.equal(sodPackRows[1][13], '200.00', 'salesDetail legacy rate without uprice -> price*rate = 200.00');
+  assert.equal(sodPackRows[1][14], '400.00', 'salesDetail lineAmt = 20*20');
+
+  const podPack = await h.ok('POST', '/api/exports', {
+    title: '采购明细包装', category: '采购管理', sourceKey: 'purchaseDetail', fileName: '采购明细包装', format: 'csv',
+    regenSpec: { kind: 'purchaseDetail', ids: [poPack.id] },
+  });
+  const podPackRows = parseCsv(Buffer.from(await (await fetch(h.base + podPack.downloadUrl, { headers: { Authorization: 'Bearer ' + h.token } })).arrayBuffer()));
+  assert.equal(podPackRows[1][7], '2', 'purchaseDetail uqty');
+  assert.equal(podPackRows[1][8], '箱', 'purchaseDetail unit');
+  assert.equal(podPackRows[1][9], '50.00', 'purchaseDetail legacy rate without uprice -> price*rate = 50.00');
+  assert.equal(podPackRows[1][10], '100.00', 'purchaseDetail lineAmt = 20*5');
+
+  // P2: content-aware mutex key — different rows with identical metadata BOTH succeed; identical request deduplicates
+  const vm = await import('node:vm');
+  const html = fs.readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  const s = html.indexOf('function normalizeExportFileNameClient(');
+  const e = html.indexOf('async function dcExportWorkbook(', s);
+  const releases = [];
+  const postedRows = [];
+  const ctx = vm.createContext({
+    Set, Map, Date, Math, String, Number, Array, JSON, Error, RegExp, encodeURIComponent,
+    today: () => td,
+    LS: { get: () => 'tok' },
+    document: { getElementById: () => ({ dataset: {} }) },
+    toast: () => {},
+    saveFile: () => {},
+    api: async (_m, _u, body) => {
+      postedRows.push(body.rows);
+      await new Promise(res => releases.push(res));
+      return { record: { id: 'exp_' + postedRows.length, fileName: 'same.csv', rowCount: 1, size: 10, status: 'ready' } };
+    },
+    fetch: async () => ({ ok: true, headers: { get: () => 'text/csv' }, arrayBuffer: async () => new Uint8Array([1]).buffer }),
+  });
+  vm.runInContext(html.slice(s, e), ctx);
+
+  // Same metadata, DIFFERENT rows [[1]] vs [[2]] -> BOTH MUST execute!
+  const d1 = ctx.dcCreateAndDownload({ sourceKey: 'sales', title: '同标题', format: 'csv', scopeLabel: '当前筛选全部（1 条）', rowCount: 1, fileName: 'same.csv', headers: ['值'], rows: [['1']] });
+  const d2 = ctx.dcCreateAndDownload({ sourceKey: 'sales', title: '同标题', format: 'csv', scopeLabel: '当前筛选全部（1 条）', rowCount: 1, fileName: 'same.csv', headers: ['值'], rows: [['2']] });
+  // Truly identical duplicate of d1 -> MUST skip!
+  const d1Dup = ctx.dcCreateAndDownload({ sourceKey: 'sales', title: '同标题', format: 'csv', scopeLabel: '当前筛选全部（1 条）', rowCount: 1, fileName: 'same.csv', headers: ['值'], rows: [['1']] });
+  assert.equal((await d1Dup).skippedDuplicate, true);
+  assert.equal(postedRows.length, 2, 'both distinct-content exports must run while identical dup is skipped');
+  assert.deepEqual(postedRows, [[['1']], [['2']]]);
+  releases.forEach(fn => fn());
+  assert.equal((await d1).downloaded, true);
+  assert.equal((await d2).downloaded, true);
+});

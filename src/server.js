@@ -30775,14 +30775,21 @@ function checkExportPerm(ctx, sourceKey) {
   if (k === 'payrolls' && !(ctx.perms.has('hr') || ctx.perms.has('finance'))) fail('没有权限：工资表导出', 403);
   if (k === 'ecommerceAnalytics' && !(ctx.perms.has('ea.export') && ctx.perms.has('reports') && ctx.perms.has('reports.all'))) fail('没有权限：电商分析导出', 403);
 }
+function serverLineDoneQty(kind, o, i) {
+  if (i && i.fulfilledQty != null) return +i.fulfilledQty || 0;
+  return ((kind === 'sales' && ['已发货', '已完成'].includes(o?.status)) || (kind === 'purchase' && o?.status === '已入库')) ? (+i?.qty || 0) : 0;
+}
 function serverOrderDisplayStatus(kind, o) {
   if (!o) return '';
-  if (['已驳回', '待审核', '已作废', '已关闭', '已完成'].includes(o.status)) return o.status;
-  const tot = orderTotal(o);
-  const paid = +(kind === 'sales' ? o.received : o.paid) || 0;
-  if (tot > 0 && paid >= tot - 0.005) return '已结清';
-  if (paid > 0) return '部分' + (kind === 'sales' ? '收款' : '付款');
-  return o.status || '待处理';
+  const isSales = kind === 'sales' || kind === 'salesReturn';
+  if ((kind === 'salesReturn' || kind === 'purchaseReturn') && ['待入库', '待出库'].includes(o.status) && ((+o.refunded || 0) > 0.001 || o.preRefunded)) {
+    return kind === 'salesReturn' ? '预退款待入库' : '预退款待出库';
+  }
+  const items = Array.isArray(o.items) ? o.items : [];
+  const postedLeft = items.reduce((n, i) => n + Math.max(0, (+i.qty || 0) - serverLineDoneQty(kind, o, i)), 0);
+  const done = items.some(i => serverLineDoneQty(kind, o, i) > 1e-8);
+  if (done && postedLeft > 1e-8) return isSales ? '部分发货' : '部分入库';
+  return o.status || '';
 }
 function serverFmtNum(n) {
   const v = Number(n);
@@ -30899,9 +30906,9 @@ function generateServerBusinessTable(ctx, regenSpec) {
   const canC = seesCost(ctx.perms) || ctx.user.role === 'admin';
   const canP = seesSalePrice(ctx.perms) || ctx.user.role === 'admin';
   const canPu = canSeePurchaseUrl(ctx);
-  const lineQtyS = it => it.uqty != null ? it.uqty : it.qty;
-  const linePriceS = it => it.uprice != null ? +it.uprice : (+it.price || 0);
-  const lineUnitS = (it, p) => it.unit || p?.unit || '个';
+  const lineQtyS = it => it.rate ? it.uqty : it.qty;
+  const linePriceS = it => +(it.rate ? (it.uprice ?? (+it.price || 0) * (+it.rate)) : (+it.price || 0)) || 0;
+  const lineUnitS = (it, p) => String(it.unit ?? '').trim() || p?.unit || '';
   if (kind === 'purchase') {
     const src = pickByIds(vd.purchases || []);
     const useGp = !!regenSpec?.showGp && canC && canP;
