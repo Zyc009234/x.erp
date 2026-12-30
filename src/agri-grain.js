@@ -109,7 +109,7 @@ exports.create=function(d){
   else{partyType=link.kind==='sales'?'customer':'supplier';partyId=o.customerId||o.supplierId;partyName=get(partyType==='customer'?'customers':'suppliers',partyId)?.name||'';amount=d.orderTotal(o);}
   if(partyType==='customer'&&partyId&&!d.canSeeCustomer(get('customers',partyId),ctx))fail('无权访问来源客户',403);
   const currency=link.kind==='sales'?o.currency||'CNY':link.kind==='quotation'?o.currency||d.settings().currency?.sales||'CNY':link.kind==='stock'?(o.currency||(o.srcOrderKind==='sales'?get('sales',o.srcOrderId)?.currency:null)||'CNY'):'CNY';
-  return {currency,kind:link.kind,id:o.id,no:o.no,date:o.date,version:o.version||0,partyType,partyId,partyName,amount,status:o.status,items:items.map(i=>{const prod=get('products',i.productId)||{};return {productId:i.productId,sku:prod.sku||i.sku||'',name:prod.name||i.name||'',spec:prod.spec||i.spec||'',category:prod.category||'',brand:prod.brand||'',color:prod.color||'',barcode:prod.barcode||'',note:link.kind==='grain'?'':(i.note||i.remark||''),unit:i.unit||prod.unit||'',qty:i.uqty??i.qty,price:link.kind==='stock'&&o.dir==='out'?(i.usale??(i.sale||0)*(i.rate||1)):i.uprice??i.price,amount:i.tax?.grossCents!=null?i.tax.grossCents/100:((i.qty||0)*(link.kind==='stock'&&o.dir==='out'?(i.sale??0):(i.price??0))-(i.lineDiscount||0))};})};
+  return {currency,kind:link.kind,id:o.id,no:o.no,date:o.date,version:o.version||0,partyType,partyId,partyName,amount,status:o.status,...(link.kind==='sales'?{deliveryTerm:o.deliveryTerm||''}:{}),items:items.map(i=>{const prod=get('products',i.productId)||{};return {productId:i.productId,sku:prod.sku||i.sku||'',name:prod.name||i.name||'',spec:prod.spec||i.spec||'',category:prod.category||'',brand:prod.brand||'',color:prod.color||'',barcode:prod.barcode||'',note:link.kind==='grain'?'':(i.note||i.remark||''),unit:i.unit||prod.unit||'',qty:i.uqty??i.qty,price:link.kind==='stock'&&o.dir==='out'?(i.usale??(i.sale||0)*(i.rate||1)):i.uprice??i.price,amount:i.tax?.grossCents!=null?i.tax.grossCents/100:((i.qty||0)*(link.kind==='stock'&&o.dir==='out'?(i.sale??0):(i.price??0))-(i.lineDiscount||0))};})};
  }
  function sources(ctx,links){if(!Array.isArray(links)||!links.length||links.length>100||new Set(links.map(l=>l.kind+':'+l.id)).size!==links.length)fail('请选择 1～100 张不同来源单');const rows=links.map(l=>source(ctx,l)),f=rows[0];for(const l of links.filter(x=>x.kind==='stock')){const sd=get('stockDocs',l.id);if(links.some(x=>x.id===sd.srcOrderId&&x.kind!=="stock"))fail('不能同时选择原单及其出入库单，避免金额重复');}if(rows.some(r=>r.partyType!==f.partyType||r.partyId!==f.partyId||r.partyName!==f.partyName))fail('合并合同必须为同一往来单位');if(rows.some(r=>r.currency!==f.currency))fail('合同来源币种不同，请分开签订');return rows;}
  const amount=rows=>rows.reduce((n,r)=>n+money.cents(r.amount),0)/100;
@@ -129,7 +129,11 @@ exports.create=function(d){
   const taxKnown=rows.every(r=>{const c2={sales:'sales',purchase:'purchases'}[r.kind];const o2=c2?get(c2,r.id):null;return o2?.taxSummary?.taxCents!=null;});
   const netSum=netKnown?rows.reduce((s,r)=>s+Number(get(r.kind==='sales'?'sales':'purchases',r.id)?.taxSummary?.netCents||0),0)/100:null;
   const taxSum=taxKnown?rows.reduce((s,r)=>s+Number(get(r.kind==='sales'?'sales':'purchases',r.id)?.taxSummary?.taxCents||0),0)/100:null;
-  const vars={currency:f.currency,company:d.settings().company||'',party:f.partyName,partyContact:partyRec?.contact||'',partyPhone:partyRec?.phone||'',partyAddress:firstSrc?.address||partyRec?.address||'',amount:amount(rows).toFixed(2),shippingFee:totalShip.toFixed(2),deposit:totalDeposit.toFixed(2),discount:totalDisc.toFixed(2),netAmount:netSum==null?'未明确税务口径':netSum.toFixed(2),taxAmount:taxSum==null?'未明确税务口径':taxSum.toFixed(2),remark:firstSrc?.remark||firstSrc?.note||'',date:ctx.body.date||today(),no:'{{合同编号}}',orderNo:rows.map(r=>r.no).join('、'),items:rows.map(r=>r.no+'\n'+r.items.map(i=>i.name+' '+i.qty+' '+i.unit).join('\n')).join('\n\n'),itemsTable};
+  const salesRows=rows.filter(r=>r.kind==='sales');
+  const deliveryTerm=contractRich.resolveContractDeliveryTerm(salesRows);
+  const vars={currency:f.currency,company:d.settings().company||'',party:f.partyName,partyContact:partyRec?.contact||'',partyPhone:partyRec?.phone||'',partyAddress:firstSrc?.address||partyRec?.address||'',amount:amount(rows).toFixed(2),shippingFee:totalShip.toFixed(2),deposit:totalDeposit.toFixed(2),discount:totalDisc.toFixed(2),netAmount:netSum==null?'未明确税务口径':netSum.toFixed(2),taxAmount:taxSum==null?'未明确税务口径':taxSum.toFixed(2),remark:firstSrc?.remark||firstSrc?.note||'',deliveryTerm,date:ctx.body.date||today(),no:'{{合同编号}}',orderNo:rows.map(r=>r.no).join('、'),items:rows.map(r=>r.no+'\n'+r.items.map(i=>i.name+' '+i.qty+' '+i.unit).join('\n')).join('\n\n'),itemsTable};
+  const matSignBlock=tpl?.layout?.signBlock?.enabled?contractRich.materializeContractSignBlock(tpl.layout.signBlock,{kind,partyType:f.partyType,company:d.settings(),party:partyRec||{name:f.partyName}}):undefined;
+  const snapLayout=tpl?.layout?{...tpl.layout,...(matSignBlock?{signBlock:matSignBlock}:{})}:(matSignBlock?{signBlock:matSignBlock}:undefined);
   const substVars=s=>String(s||'').replace(/\{\{(\w+)\}\}/g,(x,k)=>vars[k]??x);
   const useRichTpl=!!(tpl&&tpl.bodyFormat==='richtext'&&tpl.bodyHtml);
   let text,saveExtra={};
@@ -147,10 +151,10 @@ exports.create=function(d){
       saveExtra={contentFormat:'richtext',contentHtml:ctx.body.contentHtml};
     }
   }
-  const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||f.partyName+' '+kind,kind,partyType:f.partyType,partyId:f.partyId,partyName:f.partyName,amount:amount(rows),date:vars.date,status:'草稿',content:ctx.body.content??text,tplId:tpl?.id||'',...(tpl?.layout?{layout:tpl.layout}:{}),...saveExtra}},null,true);
+  const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||f.partyName+' '+kind,kind,partyType:f.partyType,partyId:f.partyId,partyName:f.partyName,amount:amount(rows),date:vars.date,status:'草稿',content:ctx.body.content??text,tplId:tpl?.id||'',...(snapLayout?{layout:snapLayout}:{}),...saveExtra}},null,true);
   if(tpl&&Array.isArray(tpl.sections)&&tpl.sections.length){
     c.sections=tpl.sections.map(s=>({heading:substVars(s.heading),text:substVars(s.text),columns:[1,2,3].includes(Number(s.columns))?Number(s.columns):0}));
-    if(tpl.layout)c.layout={fontSize:tpl.layout.fontSize||14,columns:[1,2,3].includes(Number(tpl.layout.columns))?Number(tpl.layout.columns):1,headerTitle:tpl.layout.headerTitle||'',...(tpl.layout.itemsTable?{itemsTable:structuredClone(tpl.layout.itemsTable)}:{})};
+    if(tpl.layout)c.layout={fontSize:tpl.layout.fontSize||14,columns:[1,2,3].includes(Number(tpl.layout.columns))?Number(tpl.layout.columns):1,headerTitle:tpl.layout.headerTitle||'',...(tpl.layout.itemsTable?{itemsTable:structuredClone(tpl.layout.itemsTable)}:{}),...(matSignBlock?{signBlock:structuredClone(matSignBlock)}:{})};
   }
   c.currency=f.currency;c.timing=ctx.body.timing==='before'?'before':'after';c.sourceLinks=rows;c.sourceVersions=rows.map(r=>r.version);c.contractSnapshotHash=gap.hash(rows);put('contracts',c);for(const r of rows)if(r.kind==='quotation'){const q=get('quotations',r.id);if(q){q.contractIds=[...new Set([...(q.contractIds||[]),c.id])];put('quotations',q);}}return c;
  }));
@@ -176,7 +180,12 @@ exports.create=function(d){
   if(rawItemsTable!==undefined&&rawItemsTable!==null){
    try{itemsTable=contractRich.sanitizeContractItemsTableConfig(rawItemsTable,{strict:true});}catch(e){fail(e.message,400);}
   }
-  const layout={fontSize,columns,headerTitle,...(itemsTable?{itemsTable}:{})};
+  const rawSignBlock='signBlock' in rawLayout?rawLayout.signBlock:b.signBlock;
+  let signBlock;
+  if(rawSignBlock!==undefined&&rawSignBlock!==null){
+   try{signBlock=contractRich.sanitizeContractSignBlock(rawSignBlock,{strict:true});}catch(e){fail(e.message,400);}
+  }
+  const layout={fontSize,columns,headerTitle,...(itemsTable?{itemsTable}:{}),...(signBlock?{signBlock}:{})};
   if(b.bodyFormat==='richtext'){
    let cleaned;try{cleaned=contractRich.sanitizeContractHtml(b.bodyHtml||'',{strict:true});}catch(e){fail(e.message,400);}
    if(!cleaned.html.trim())fail('合同富文本模板内容不能为空');

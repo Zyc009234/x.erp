@@ -897,6 +897,11 @@ function sanitizeDocRecord(col, rec) {
     if (safeIt) r.layout = { ...r.layout, itemsTable: safeIt };
     else { const { itemsTable: _drop, ...restLay } = r.layout; r.layout = restLay; }
   }
+  if ((col === 'contractTpls' || col === 'contracts') && r.layout && typeof r.layout === 'object' && r.layout.signBlock != null) {
+    const safeSb = CONTRACT_RICH.sanitizeContractSignBlock(r.layout.signBlock, { strict: false });
+    if (safeSb) r.layout = { ...r.layout, signBlock: safeSb };
+    else { const { signBlock: _dropSb, ...restLay2 } = r.layout; r.layout = restLay2; }
+  }
   if (col === 'contracts' && typeof r.contentHtml === 'string' && r.contentHtml) {
     try {
       const cleaned = CONTRACT_RICH.sanitizeContractHtml(r.contentHtml, { strict: false });
@@ -3441,7 +3446,7 @@ function saveOrder(ctx, kind, id, noTx = false) {
       if (!id) return (partyRec && partyRec.invoiceReq && INVOICE_REQS.includes(partyRec.invoiceReq)) ? partyRec.invoiceReq : '需要开票';
       return (prevOrder && prevOrder.invoiceReq) || '';
     })() : '';
-    const data = { ...(poCurrency ? {currency:poCurrency} : (!id && fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {})), ...(C.src && src && srcRate > 0 ? { exchangeRate: srcRate } : {}), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(storeId ? { storeId } : {}), ...(kind === 'purchase' ? { batchId, supplierBatch, ...(poFxRate != null ? { exchangeRateSnapshot: round6(poFxRate) } : {}), ...(oldPurchase && oldPurchase.landedCarrierCny != null ? { landedCarrierCny: oldPurchase.landedCarrierCny, landedSupplierCny: oldPurchase.landedSupplierCny || 0, landedPaidSeparately: !!oldPurchase.landedPaidSeparately, freightLegSummary: oldPurchase.freightLegSummary || [] } : {}), ...(isDate(b.expectedDate) ? { expectedDate: b.expectedDate } : oldPurchase?.expectedDate ? { expectedDate: oldPurchase.expectedDate } : {}) } : {}), ...(kind === 'sales' ? { ...(salesInvReq ? { invoiceReq: salesInvReq } : {}), address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), ...(deposit > 0 || oldSale?.deposit != null ? { deposit } : {}), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
+    const data = { ...(poCurrency ? {currency:poCurrency} : (!id && fxSettings().currency ? {currency:FX.kind(fxSettings(),kind)} : {})), ...(C.src && src && srcRate > 0 ? { exchangeRate: srcRate } : {}), ...taxData, ...reasonData, [C.partyKey]: party, date: b.date, remark: str(b.remark, 500), handler: str(b.handler, 32) || ctx.user.name, items, ...(storeId ? { storeId } : {}), ...(kind === 'purchase' ? { batchId, supplierBatch, ...(poFxRate != null ? { exchangeRateSnapshot: round6(poFxRate) } : {}), ...(oldPurchase && oldPurchase.landedCarrierCny != null ? { landedCarrierCny: oldPurchase.landedCarrierCny, landedSupplierCny: oldPurchase.landedSupplierCny || 0, landedPaidSeparately: !!oldPurchase.landedPaidSeparately, freightLegSummary: oldPurchase.freightLegSummary || [] } : {}), ...(isDate(b.expectedDate) ? { expectedDate: b.expectedDate } : oldPurchase?.expectedDate ? { expectedDate: oldPurchase.expectedDate } : {}) } : {}), ...(kind === 'sales' ? { ...(salesInvReq ? { invoiceReq: salesInvReq } : {}), address: str(b.address, 200), customerOrderNo: str(b.customerOrderNo, 64), deliveryTerm: b.deliveryTerm !== undefined ? str(b.deliveryTerm, 120) : (oldSale?.deliveryTerm || ''), ...(deposit > 0 || oldSale?.deposit != null ? { deposit } : {}), ...(shippingFee || oldSale?.shippingFee != null ? { shippingFee } : {}), ...(receiver ? { receiver } : {}) } : {}), ...(C.src ? { srcId: src ? src.id : '', srcNo: src ? src.no : '' } : { discount }), ...(!id && checkoutId ? { checkoutId } : {}), ...(!id && refundRequestId ? { refundRequestId } : {}), ...(paymentLinks ? { paymentLinks } : {}), ...(poFlowRes ? { approval: poFlowRes.approval, cc: poFlowRes.cc } : {}) };
     Object.assign(data, uxOrderTerms(ctx, kind, data, id));
     if (id) {
       const o = get(C.col, id) || fail('单据不存在', 404);
@@ -23732,13 +23737,23 @@ function sanitizeContractLayout(raw, oldLayout, { strict = false } = {}) {
       else delete out.itemsTable;
     }
   }
+  if ('signBlock' in raw) {
+    if (raw.signBlock == null) {
+      delete out.signBlock;
+    } else {
+      const safeSb = CONTRACT_RICH.sanitizeContractSignBlock(raw.signBlock, { strict });
+      if (safeSb) out.signBlock = safeSb;
+      else delete out.signBlock;
+    }
+  }
   return out;
 }
 route('POST', '/api/contract-tpls', ctx => tx(() => {
   const b = ctx.body || {}, name = str(b.name, 60) || fail('请填写合同模板名称');
   const isRich = b.bodyFormat === 'richtext';
-  const rawLayout = b.layout && typeof b.layout === 'object' ? { ...b.layout } : (b.itemsTableConfig !== undefined ? {} : null);
+  const rawLayout = b.layout && typeof b.layout === 'object' ? { ...b.layout } : ((b.itemsTableConfig !== undefined || b.signBlock !== undefined) ? {} : null);
   if (rawLayout && b.itemsTableConfig !== undefined && !('itemsTable' in rawLayout)) rawLayout.itemsTable = b.itemsTableConfig;
+  if (rawLayout && b.signBlock !== undefined && !('signBlock' in rawLayout)) rawLayout.signBlock = b.signBlock;
   let safeLayout;
   if (rawLayout) {
     try { safeLayout = sanitizeContractLayout(rawLayout, undefined, { strict: true }); }
@@ -23770,8 +23785,9 @@ route('POST', '/api/contract-tpls', ctx => tx(() => {
 route('PUT', '/api/contract-tpls/:id', ctx => tx(() => {
   const o = get('contractTpls', ctx.params.id) || fail('模板不存在', 404), b = ctx.body || {};
   const nextFmt = b.bodyFormat === 'richtext' ? 'richtext' : (b.bodyFormat === 'text' ? 'text' : (o.bodyFormat || 'text'));
-  const rawLayout = b.layout && typeof b.layout === 'object' ? { ...b.layout } : (b.itemsTableConfig !== undefined ? {} : null);
+  const rawLayout = b.layout && typeof b.layout === 'object' ? { ...b.layout } : ((b.itemsTableConfig !== undefined || b.signBlock !== undefined) ? {} : null);
   if (rawLayout && b.itemsTableConfig !== undefined && !('itemsTable' in rawLayout)) rawLayout.itemsTable = b.itemsTableConfig;
+  if (rawLayout && b.signBlock !== undefined && !('signBlock' in rawLayout)) rawLayout.signBlock = b.signBlock;
   let safeLayout;
   if (rawLayout) {
     try { safeLayout = sanitizeContractLayout(rawLayout, o.layout, { strict: true }); }
@@ -23834,7 +23850,8 @@ function saveContract(ctx, id, noTx = false) {
       const nextFmt = b.contentFormat !== undefined ? (b.contentFormat === 'richtext' ? 'richtext' : 'text') : (old.contentFormat || 'text');
       const oldFmt = old.contentFormat || 'text';
       const htmlChanged = b.contentHtml !== undefined && String(b.contentHtml) !== String(old.contentHtml || '');
-      if(old.status!=='草稿' && (ctx.body.content!==old.content || nextFmt!==oldFmt || htmlChanged || Number(ctx.body.amount)!==old.amount || ctx.body.orderId!==old.orderId))fail('执行中合同内容不可覆盖，请另建修订版',409);
+      const signChanged = b.layout && typeof b.layout === 'object' && 'signBlock' in b.layout && JSON.stringify(CONTRACT_RICH.sanitizeContractSignBlock(b.layout.signBlock, { strict: false }) || null) !== JSON.stringify(old.layout?.signBlock || null);
+      if(old.status!=='草稿' && (ctx.body.content!==old.content || nextFmt!==oldFmt || htmlChanged || signChanged || Number(ctx.body.amount)!==old.amount || ctx.body.orderId!==old.orderId))fail('执行中合同内容不可覆盖，请另建修订版',409);
     }
     if (old && !canSeeContract(old, ctx)) fail('无权修改该合同', 403);
     const title = str(b.title, 100) || fail('请填写合同标题');
@@ -29965,7 +29982,7 @@ route('POST','/api/order-drafts',ctx=>tx(()=>{
 }));
 route('DELETE','/api/order-drafts/:id',ctx=>tx(()=>{const o=uxDraft(ctx,ctx.params.id);uxVersion(o,ctx.body);del('orderDrafts',o.id);return {ok:true};}));
 function uxCopyPayload(o,kind) {
-  return {landedCost:o.landedCost||0,landedMethod:o.landedMethod||'amount',partyId:o[ORD[kind].partyKey],date:today(),remark:o.remark||'',handler:o.handler||'',address:o.address||'',discount:o.discount||0,shippingFee:o.shippingFee??(o.shippingTax?.grossCents||0)/100,shippingTaxRate:o.shippingTax?.rateBps==null?'':o.shippingTax.rateBps/100,
+  return {landedCost:o.landedCost||0,landedMethod:o.landedMethod||'amount',partyId:o[ORD[kind].partyKey],date:today(),remark:o.remark||'',handler:o.handler||'',address:o.address||'',...(kind==='sales'?{deliveryTerm:o.deliveryTerm||''}:{}),discount:o.discount||0,shippingFee:o.shippingFee??(o.shippingTax?.grossCents||0)/100,shippingTaxRate:o.shippingTax?.rateBps==null?'':o.shippingTax.rateBps/100,
     taxMode:o.pricingVersion?'inclusive':'legacy',paymentDays:o.paymentDays||0,expectedDate:'',items:o.items.map(i=>({productId:i.productId,unit:i.unit,qty:i.uqty??i.qty,price:i.uprice??i.price*(i.rate||1),lineDiscount:i.lineDiscount||0,...(i.freight?{freight:i.freight}:{}),note:i.note||'',taxRate:i.tax?.rateBps==null?'':i.tax.rateBps/100,taxCategory:i.tax?.category||'normal',deductible:!!i.tax?.deductible}))};
 }
 route('GET','/api/orders/:kind/:id/copy',ctx=>{

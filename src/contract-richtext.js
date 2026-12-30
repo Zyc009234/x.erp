@@ -49,7 +49,7 @@ const ALLOWED_CSS_PROPS = new Set([
   'text-decoration', 'line-height', 'text-indent',
   'margin', 'margin-top', 'margin-bottom', 'margin-left', 'margin-right',
   'padding', 'padding-top', 'padding-bottom', 'padding-left', 'padding-right',
-  'width', 'min-width', 'max-width',
+  'width', 'min-width', 'max-width', 'height',
   'color', 'background-color',
   'border', 'border-top', 'border-bottom', 'border-left', 'border-right',
   'border-collapse', 'border-spacing', 'list-style-type', 'table-layout', 'word-break',
@@ -201,7 +201,7 @@ function sanitizeStyle(rawStyle, stats) {
       if (isSafeLength(cleanVal, true)) ok = cleanVal.toLowerCase();
     } else if (prop.startsWith('margin') || prop.startsWith('padding')) {
       if (isSafeMultiLength(cleanVal, prop.startsWith('margin'))) ok = cleanVal.toLowerCase();
-    } else if (prop === 'width' || prop === 'min-width' || prop === 'max-width') {
+    } else if (prop === 'width' || prop === 'min-width' || prop === 'max-width' || prop === 'height') {
       if (isSafeLength(cleanVal, false)) ok = cleanVal.toLowerCase();
     } else if (prop === 'color' || prop === 'background-color') {
       if (isSafeColor(cleanVal)) ok = cleanVal.toLowerCase();
@@ -1099,11 +1099,166 @@ function renderContractItemsTableMarkdown(items, opts = {}) {
   return [headLine, sepLine, ...bodyLines].join('\n');
 }
 
-function buildContractWordDocumentHtml({ title = '合同', no = '', date = '', headerTitle = '', bodyHtml = '', signHtml = '', fontSize = 14, columns = 1 } = {}) {
+function resolveContractDeliveryTerm(salesDocs) {
+  if (!Array.isArray(salesDocs) || !salesDocs.length) return '';
+  const rows = salesDocs.map(x => ({
+    no: String(x?.no || '').trim() || '订单',
+    val: String(x?.deliveryTerm || '').trim(),
+  }));
+  if (rows.length === 1) {
+    return rows[0].val || '（待确认交货时间，请手工填写）';
+  }
+  if (rows.every(r => !r.val)) {
+    return '（待确认交货时间，请手工填写）';
+  }
+  if (rows.every(r => r.val && r.val === rows[0].val)) {
+    return rows[0].val;
+  }
+  return rows.map(r => `${r.no}：${r.val || '未填写'}`).join('；') + '（多单货期不一致，请手工确认）';
+}
+
+const CONTRACT_SIGN_DEFAULT_ROWS = [
+  { key: 'stamp', label: '盖章', left: '', right: '', isStamp: true },
+  { key: 'unitName', label: '单位名称', left: '', right: '' },
+  { key: 'taxNo', label: '税号', left: '', right: '' },
+  { key: 'address', label: '地址', left: '', right: '' },
+  { key: 'bankName', label: '开户银行', left: '', right: '' },
+  { key: 'bankAccount', label: '账号', left: '', right: '' },
+  { key: 'signDate', label: '日期', left: '', right: '' },
+];
+
+function getDefaultContractSignBlock({ enabled = false } = {}) {
+  return {
+    enabled: !!enabled,
+    leftTitle: '需方',
+    rightTitle: '供方',
+    rows: CONTRACT_SIGN_DEFAULT_ROWS.map(r => ({ ...r })),
+  };
+}
+
+function cleanSignText(raw, maxLen) {
+  return String(raw ?? '').replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, maxLen);
+}
+
+function sanitizeContractSignBlock(raw, { strict = false } = {}) {
+  if (raw == null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    if (strict) throw new Error('双方签章信息表配置格式不正确');
+    return undefined;
+  }
+  const enabled = !!raw.enabled;
+  const leftTitle = cleanSignText(raw.leftTitle, 20) || '需方';
+  const rightTitle = cleanSignText(raw.rightTitle, 20) || '供方';
+  const rawRows = Array.isArray(raw.rows) ? raw.rows : [];
+  if (!rawRows.length) {
+    if (enabled && strict) throw new Error('双方签章信息表至少需要保留 1 行');
+    return {
+      enabled,
+      leftTitle,
+      rightTitle,
+      rows: CONTRACT_SIGN_DEFAULT_ROWS.map(r => ({ ...r })),
+    };
+  }
+  if (rawRows.length > 20 && strict) {
+    throw new Error('双方签章信息表最多支持 20 行');
+  }
+  const seen = new Set();
+  const rows = [];
+  for (let i = 0; i < Math.min(rawRows.length, 20); i++) {
+    const r = rawRows[i];
+    if (!r || typeof r !== 'object') continue;
+    let key = String(r.key || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) || `row_${i + 1}`;
+    if (seen.has(key)) {
+      let n = 2;
+      while (seen.has(`${key}_${n}`)) n++;
+      key = `${key}_${n}`.slice(0, 32);
+    }
+    seen.add(key);
+    rows.push({
+      key,
+      label: cleanSignText(r.label, 30) || '自定义项',
+      left: cleanSignText(r.left, 200),
+      right: cleanSignText(r.right, 200),
+      ...(r.isStamp || key === 'stamp' ? { isStamp: true } : {}),
+    });
+  }
+  if (!rows.length) {
+    if (enabled && strict) throw new Error('双方签章信息表至少需要保留 1 行');
+    return {
+      enabled,
+      leftTitle,
+      rightTitle,
+      rows: CONTRACT_SIGN_DEFAULT_ROWS.map(r => ({ ...r })),
+    };
+  }
+  return { enabled, leftTitle, rightTitle, rows };
+}
+
+function materializeContractSignBlock(tplSignBlock, { kind = '', partyType = '', company = null, party = null } = {}) {
+  if (!tplSignBlock || !tplSignBlock.enabled) return undefined;
+  const base = sanitizeContractSignBlock(tplSignBlock, { strict: false });
+  if (!base || !base.enabled) return undefined;
+  const isWeBuyer = kind === '采购合同' || (kind !== '销售合同' && partyType === 'supplier');
+  const mkProfile = (obj, fallbackName) => {
+    const o = obj && typeof obj === 'object' ? obj : {};
+    return {
+      unitName: String(o.invoiceTitle || o.company || o.name || fallbackName || '').trim(),
+      taxNo: String(o.taxId || o.bizLicense || '').trim(),
+      address: String(o.regAddress || o.address || '').trim(),
+      bankName: String(o.bankName || '').trim(),
+      bankAccount: String(o.bankAccount || '').trim(),
+    };
+  };
+  const selfProf = mkProfile(company, '');
+  const partyProf = mkProfile(party, '');
+  const leftSide = isWeBuyer ? selfProf : partyProf;
+  const rightSide = isWeBuyer ? partyProf : selfProf;
+  const autoKeys = new Set(['unitName', 'taxNo', 'address', 'bankName', 'bankAccount']);
+  return {
+    enabled: true,
+    leftTitle: base.leftTitle,
+    rightTitle: base.rightTitle,
+    rows: base.rows.map(r => {
+      if (r.isStamp || r.key === 'stamp' || r.key === 'signDate') {
+        // Never auto-stamp, auto-sign, or auto-fill signing date.
+        return { ...r, left: r.left || '', right: r.right || '' };
+      }
+      if (autoKeys.has(r.key)) {
+        return {
+          ...r,
+          left: r.left || leftSide[r.key] || '',
+          right: r.right || rightSide[r.key] || '',
+        };
+      }
+      return { ...r, left: r.left || '', right: r.right || '' };
+    }),
+  };
+}
+
+function renderContractSignBlockHtml(signBlock) {
+  if (!signBlock || !signBlock.enabled) return '';
+  const safe = sanitizeContractSignBlock(signBlock, { strict: false });
+  if (!safe || !safe.enabled) return '';
+  const head = `<thead><tr><th colspan="2" style="border:1px solid #333;padding:6px 8px;background-color:#f3f4f6;text-align:center;font-weight:bold">${escHtml(safe.leftTitle)}</th><th colspan="2" style="border:1px solid #333;padding:6px 8px;background-color:#f3f4f6;text-align:center;font-weight:bold">${escHtml(safe.rightTitle)}</th></tr></thead>`;
+  const bodyRows = safe.rows.map(r => {
+    const isStamp = !!(r.isStamp || r.key === 'stamp');
+    const tdStyle = isStamp
+      ? 'border:1px solid #333;padding:6px 8px;height:54px;vertical-align:middle;word-break:break-word'
+      : 'border:1px solid #333;padding:5px 8px;vertical-align:top;word-break:break-word';
+    const thStyle = isStamp
+      ? 'border:1px solid #333;padding:6px 8px;background-color:#f8fafc;font-weight:bold;text-align:center;vertical-align:middle;word-break:break-word'
+      : 'border:1px solid #333;padding:5px 8px;background-color:#f8fafc;font-weight:bold;text-align:center;vertical-align:top;word-break:break-word';
+    return `<tr><th style="${thStyle}">${escHtml(r.label)}</th><td style="${tdStyle}">${r.left ? escHtml(r.left) : '&nbsp;'}</td><th style="${thStyle}">${escHtml(r.label)}</th><td style="${tdStyle}">${r.right ? escHtml(r.right) : '&nbsp;'}</td></tr>`;
+  }).join('');
+  return `<table class="ct-sign-tbl" style="width:100%;table-layout:fixed;border-collapse:collapse;margin-top:18px;font-size:12px;page-break-inside:avoid;break-inside:avoid"><colgroup><col style="width:14%"><col style="width:36%"><col style="width:14%"><col style="width:36%"></colgroup>${head}<tbody>${bodyRows}</tbody></table>`;
+}
+
+function buildContractWordDocumentHtml({ title = '合同', no = '', date = '', headerTitle = '', bodyHtml = '', signHtml = '', signBlock = null, fontSize = 14, columns = 1 } = {}) {
   const fs = Math.min(24, Math.max(10, Number(fontSize) || 14));
   const colN = [1, 2, 3].includes(Number(columns)) ? Number(columns) : 1;
   const cleanedBody = bodyHtml ? sanitizeContractHtml(bodyHtml, { strict: false }).html : '';
-  const cleanedSign = signHtml ? sanitizeContractHtml(signHtml, { strict: false }).html : '';
+  const signBlockHtml = signBlock && signBlock.enabled ? renderContractSignBlockHtml(signBlock) : '';
+  const cleanedSign = signBlockHtml || (signHtml ? sanitizeContractHtml(signHtml, { strict: false }).html : '');
   const headTitle = String(headerTitle || title || '合同');
   const metaParts = [];
   if (no) metaParts.push(`合同编号：${escHtml(no)}`);
@@ -1241,6 +1396,12 @@ module.exports = {
   formatContractItemCellValue,
   renderContractItemsTableHtml,
   renderContractItemsTableMarkdown,
+  resolveContractDeliveryTerm,
+  CONTRACT_SIGN_DEFAULT_ROWS,
+  getDefaultContractSignBlock,
+  sanitizeContractSignBlock,
+  materializeContractSignBlock,
+  renderContractSignBlockHtml,
   buildContractWordDocumentHtml,
   substituteContractHtml,
   replaceContractNoInHtml,

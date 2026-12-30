@@ -388,6 +388,248 @@ test('5. Frontend wiring & snapshot safety: 明细表格设置, drag/up/down, re
   assert.match(HTML, /id="ctWordBtn"/);
   assert.match(HTML, /function exportContractWord\(/);
   assert.match(HTML, /function buildContractWordHtmlClient\(/);
-  // Old contracts must NOT inherit a later-edited template itemsTable
+  // Old contracts must NOT inherit a later-edited template itemsTable or signBlock
   assert.match(HTML, /const baseTplLay = tpl\?\.layout \? \{ fontSize: tpl\.layout\.fontSize, columns: tpl\.layout\.columns, headerTitle: tpl\.layout\.headerTitle \} : \{\};/);
+  // Item 2 & 3 UI wiring
+  assert.match(HTML, /id="oDeliveryTerm"/);
+  assert.match(HTML, /data-sb-toggle/);
+  assert.match(HTML, /function mountContractSignBlockEditor\(/);
+  assert.match(HTML, /function renderContractSignBlockHtmlClient\(/);
+});
+
+test('6. Item 2 & 3 unit: resolveContractDeliveryTerm, signBlock sanitizer, buyer/seller role mapping, stamp/date blankness & Word structure', () => {
+  // Delivery term rules
+  assert.equal(cr.resolveContractDeliveryTerm([]), '', 'no sales source returns safe empty');
+  assert.equal(cr.resolveContractDeliveryTerm([{ no: 'SO1', deliveryTerm: '' }]), '（待确认交货时间，请手工填写）');
+  assert.equal(cr.resolveContractDeliveryTerm([{ no: 'SO1', deliveryTerm: '2.5–3个月' }]), '2.5–3个月');
+  assert.equal(cr.resolveContractDeliveryTerm([
+    { no: 'SO1', deliveryTerm: '收到全款后2个工作日' },
+    { no: 'SO2', deliveryTerm: '收到全款后2个工作日' },
+  ]), '收到全款后2个工作日');
+  const mixedTerm = cr.resolveContractDeliveryTerm([
+    { no: 'SO1', deliveryTerm: '2.5–3个月' },
+    { no: 'SO2', deliveryTerm: '' },
+    { no: 'SO3', deliveryTerm: '2027-03-15' },
+  ]);
+  assert.match(mixedTerm, /SO1：2\.5–3个月/);
+  assert.match(mixedTerm, /SO2：未填写/);
+  assert.match(mixedTerm, /SO3：2027-03-15/);
+  assert.match(mixedTerm, /多单货期不一致，请手工确认/);
+
+  // SignBlock validation
+  assert.equal(cr.sanitizeContractSignBlock(null), undefined);
+  assert.throws(() => cr.sanitizeContractSignBlock({ enabled: true, rows: [] }, { strict: true }), /至少需要保留 1 行/);
+  const baseSb = cr.getDefaultContractSignBlock({ enabled: true });
+  assert.equal(baseSb.rows.length, 7);
+  assert.deepEqual(baseSb.rows.map(r => r.label), ['盖章', '单位名称', '税号', '地址', '开户银行', '账号', '日期']);
+
+  // Sales contract: left (需方) = customer, right (供方) = company
+  const selfCo = { invoiceTitle: '我方科技公司', taxId: '91SELF001', regAddress: '我方地址1号', bankName: '我方银行', bankAccount: '62220001' };
+  const custCo = { invoiceTitle: '客户实业', taxId: '91CUST002', regAddress: '客户地址2号', bankName: '客户银行', bankAccount: '62220002' };
+  const supCo = { invoiceTitle: '供应商厂', taxId: '91SUP003', regAddress: '供方地址3号', bankName: '供方银行', bankAccount: '62220003' };
+
+  const salesSb = cr.materializeContractSignBlock(baseSb, { kind: '销售合同', partyType: 'customer', company: selfCo, party: custCo });
+  assert.equal(salesSb.rows.find(r => r.key === 'stamp').left, '', 'never auto-stamps');
+  assert.equal(salesSb.rows.find(r => r.key === 'stamp').right, '', 'never auto-stamps');
+  assert.equal(salesSb.rows.find(r => r.key === 'signDate').left, '', 'never auto-fills signing date');
+  assert.equal(salesSb.rows.find(r => r.key === 'signDate').right, '', 'never auto-fills signing date');
+  assert.equal(salesSb.rows.find(r => r.key === 'unitName').left, '客户实业');
+  assert.equal(salesSb.rows.find(r => r.key === 'unitName').right, '我方科技公司');
+  assert.equal(salesSb.rows.find(r => r.key === 'bankAccount').left, '62220002');
+  assert.equal(salesSb.rows.find(r => r.key === 'bankAccount').right, '62220001');
+
+  // Purchase contract: left (需方) = company, right (供方) = supplier
+  const purSb = cr.materializeContractSignBlock(baseSb, { kind: '采购合同', partyType: 'supplier', company: selfCo, party: supCo });
+  assert.equal(purSb.rows.find(r => r.key === 'unitName').left, '我方科技公司');
+  assert.equal(purSb.rows.find(r => r.key === 'unitName').right, '供应商厂');
+  assert.equal(purSb.rows.find(r => r.key === 'taxNo').left, '91SELF001');
+  assert.equal(purSb.rows.find(r => r.key === 'taxNo').right, '91SUP003');
+
+  // Missing optional fields remain blank (never fabricated)
+  const sparseSb = cr.materializeContractSignBlock(baseSb, { kind: '销售合同', partyType: 'customer', company: { company: '仅公司名' }, party: { name: '仅客户名' } });
+  assert.equal(sparseSb.rows.find(r => r.key === 'taxNo').left, '');
+  assert.equal(sparseSb.rows.find(r => r.key === 'bankAccount').left, '');
+
+  // Word structure with custom signBlock (no duplicate sign table, stamp cell height preserved)
+  const wordDoc = cr.buildContractWordDocumentHtml({
+    title: '三项联动测试合同', no: 'HT-2026-0888', date: '2026-12-30',
+    bodyHtml: '<p>交货时间：收到全款后2个工作日</p>',
+    signBlock: salesSb,
+  });
+  assert.ok(wordDoc.startsWith('\uFEFF<!DOCTYPE html>'));
+  assert.match(wordDoc, /xmlns:w="urn:schemas-microsoft-com:office:word"/);
+  assert.equal((wordDoc.match(/class="ct-sign-tbl"/g) || []).length, 1);
+  assert.match(wordDoc, /height:54px/);
+  assert.match(wordDoc, /需方/);
+  assert.match(wordDoc, /供方/);
+  assert.match(wordDoc, /客户实业/);
+  assert.match(wordDoc, /我方科技公司/);
+  assert.doesNotMatch(wordDoc, /<script/i);
+});
+
+test('7. Live HTTP/SQLite: Item 1 + Item 2 + Item 3 integration, multi-sales conflicting deliveryTerms, role swap, immutability, legacy safety & backup/restore', async t => {
+  const s = await startServer(t);
+  const td = todayStr();
+  await s.ok('PUT', '/api/settings', {
+    company: '星辰制造有限公司',
+    invoiceTitle: '星辰制造（开票抬头）',
+    taxId: '91310000SELF0001X',
+    regAddress: '上海市浦东新区示例路100号',
+    bankName: '招商银行上海分行',
+    bankAccount: '1219000011112222',
+  }, s.adminTok);
+  const wh = (await s.ok('GET', '/api/data', undefined, s.adminTok)).data.warehouses[0].id;
+  const cust = await s.ok('POST', '/api/customers', {
+    name: '清风买家', invoiceTitle: '清风买家有限公司', taxId: '91310000CUST0002Y',
+    regAddress: '杭州市西湖区示例路88号', bankName: '工商银行杭州分行', bankAccount: '1202000033334444',
+  }, s.adminTok);
+  const sup = await s.ok('POST', '/api/suppliers', {
+    name: '上游钢厂', invoiceTitle: '上游钢厂有限公司', taxId: '91310000SUP0003Z',
+    regAddress: '苏州市工业园区示例路66号', bankName: '建设银行苏州分行', bankAccount: '3225000055556666',
+  }, s.adminTok);
+  const prod = await s.ok('POST', '/api/products', {
+    name: '定制法兰', sku: 'FLG-99', brand: '星辰牌', spec: 'DN100', unit: '件', cost: 50, price: 100,
+  }, s.adminTok);
+
+  // Sales orders with free-text delivery terms (no date parsing, zero stock/finance side effects)
+  const so1 = await s.ok('POST', '/api/orders/sales', {
+    partyId: cust.id, date: td, wh, deliveryTerm: '2.5–3个月',
+    items: [{ productId: prod.id, qty: 2, unit: '件', price: 100 }],
+  }, s.adminTok);
+  const so2 = await s.ok('POST', '/api/orders/sales', {
+    partyId: cust.id, date: td, wh, deliveryTerm: '收到全款后2个工作日',
+    items: [{ productId: prod.id, qty: 3, unit: '件', price: 100 }],
+  }, s.adminTok);
+  const soEmpty = await s.ok('POST', '/api/orders/sales', {
+    partyId: cust.id, date: td, wh,
+    items: [{ productId: prod.id, qty: 1, unit: '件', price: 100 }],
+  }, s.adminTok);
+  assert.equal(so1.deliveryTerm, '2.5–3个月');
+  assert.equal(so2.deliveryTerm, '收到全款后2个工作日');
+  assert.equal(soEmpty.deliveryTerm, '');
+
+  // Edit & copy preserve deliveryTerm without altering stock/status
+  const so1Edit = await s.ok('PUT', `/api/orders/sales/${so1.id}`, {
+    ...so1, partyId: cust.id, deliveryTerm: '2027-03-15', version: so1.version,
+    items: [{ productId: prod.id, qty: 2, unit: '件', price: 100 }],
+  }, s.adminTok);
+  assert.equal(so1Edit.deliveryTerm, '2027-03-15');
+  assert.equal(so1Edit.status, '待发货');
+  const soCopy = await s.ok('GET', `/api/orders/sales/${so1Edit.id}/copy`, undefined, s.adminTok);
+  assert.equal(soCopy.deliveryTerm, '2027-03-15');
+
+  // Create unified template combining Item 1 + Item 2 + Item 3
+  const tpl = await s.ok('POST', '/api/contract-layouts', {
+    name: '三合一综合合同模板', kind: '通用合同', bodyFormat: 'richtext',
+    bodyHtml: '<h1>购销合同</h1><p>交货时间：{{deliveryTerm}}</p><p>{{itemsTable}}</p><p>总额：{{amount}}</p>',
+    layout: {
+      headerTitle: '三合一购销合同', fontSize: 13, columns: 1,
+      itemsTable: {
+        columns: [
+          { key: 'idx', visible: true, label: '序号', width: 8 },
+          { key: 'sku', visible: true, label: '编码', width: 16 },
+          { key: 'brand', visible: true, label: '品牌', width: 14 },
+          { key: 'name', visible: true, label: '品名', width: 26 },
+          { key: 'qty', visible: true, label: '数量', width: 10 },
+          { key: 'price', visible: true, label: '单价', width: 12 },
+          { key: 'amount', visible: true, label: '小计', width: 14 },
+        ],
+      },
+      signBlock: {
+        enabled: true, leftTitle: '需方', rightTitle: '供方',
+        rows: [
+          { key: 'stamp', label: '盖章', left: '', right: '', isStamp: true },
+          { key: 'unitName', label: '单位名称', left: '', right: '' },
+          { key: 'taxNo', label: '税号', left: '', right: '' },
+          { key: 'address', label: '地址', left: '', right: '' },
+          { key: 'bankName', label: '开户银行', left: '', right: '' },
+          { key: 'bankAccount', label: '账号', left: '', right: '' },
+          { key: 'signDate', label: '日期', left: '', right: '' },
+          { key: 'contactPhone', label: '补充电话', left: '', right: '' },
+        ],
+      },
+    },
+    idempotencyKey: 'tpl-3in1-key-0001',
+  }, s.adminTok);
+
+  // A) Single sales contract (filled deliveryTerm)
+  const ctS = await s.ok('POST', `/api/orders/sales/${so2.id}/contracts`, {
+    tplId: tpl.id, version: so2.version || 0, newRevision: true, idempotencyKey: 'ct-3in1-sales-1',
+  }, s.adminTok);
+  assert.match(ctS.contentHtml, /收到全款后2个工作日/);
+  assert.deepEqual(extractHeaders(ctS.contentHtml), ['序号', '编码', '品牌', '品名', '数量', '单价(USD)', '小计(USD)']);
+  assert.equal(ctS.sourceSnapshot.deliveryTerm, '收到全款后2个工作日');
+  assert.equal(ctS.layout.signBlock.enabled, true);
+  assert.equal(ctS.layout.signBlock.rows.length, 8);
+  assert.equal(ctS.layout.signBlock.rows.find(r => r.key === 'unitName').left, '清风买家有限公司');
+  assert.equal(ctS.layout.signBlock.rows.find(r => r.key === 'unitName').right, '星辰制造（开票抬头）');
+  assert.equal(ctS.layout.signBlock.rows.find(r => r.key === 'stamp').left, '');
+  assert.equal(ctS.layout.signBlock.rows.find(r => r.key === 'signDate').left, '');
+
+  // B) Single sales contract (empty deliveryTerm -> explicit placeholder, never fabricated)
+  const pvEmpty = await s.ok('POST', `/api/orders/sales/${soEmpty.id}/contract-preview`, { tplId: tpl.id }, s.adminTok);
+  assert.match(pvEmpty.contentHtml, /待确认交货时间，请手工填写/);
+
+  // C) Multi-sales from-documents with DIFFERENT deliveryTerms -> per-order breakdown + manual confirmation notice!
+  const ctMulti = await s.ok('POST', '/api/contracts/from-documents', {
+    kind: '销售合同', tplId: tpl.id,
+    links: [{ kind: 'sales', id: so1Edit.id }, { kind: 'sales', id: so2.id }],
+    idempotencyKey: 'ct-3in1-multi-1',
+  }, s.adminTok);
+  assert.ok(ctMulti.contentHtml.includes(so1Edit.no + '：2027-03-15'), 'per-order delivery term for SO1');
+  assert.ok(ctMulti.contentHtml.includes(so2.no + '：收到全款后2个工作日'), 'per-order delivery term for SO2');
+  assert.match(ctMulti.contentHtml, /多单货期不一致，请手工确认/);
+
+  // D) Purchase contract -> buyer/seller roles swap automatically & deliveryTerm safely blank!
+  const po = await s.ok('POST', '/api/orders/purchase', {
+    partyId: sup.id, date: td, wh, items: [{ productId: prod.id, qty: 5, unit: '件', price: 50 }],
+  }, s.adminTok);
+  const ctPo = await s.ok('POST', '/api/contracts/from-documents', {
+    kind: '采购合同', tplId: tpl.id, links: [{ kind: 'purchase', id: po.id }],
+    idempotencyKey: 'ct-3in1-po-1',
+  }, s.adminTok);
+  assert.equal(ctPo.layout.signBlock.rows.find(r => r.key === 'unitName').left, '星辰制造（开票抬头）');
+  assert.equal(ctPo.layout.signBlock.rows.find(r => r.key === 'unitName').right, '上游钢厂有限公司');
+  assert.equal(ctPo.layout.signBlock.rows.find(r => r.key === 'bankAccount').right, '3225000055556666');
+  assert.doesNotMatch(ctPo.contentHtml, /待确认交货时间|收到全款后/, 'purchase contract deliveryTerm stays safely empty');
+
+  // E) Snapshot immutability when signed (执行中)
+  const signedCt = await s.ok('PUT', `/api/contracts/${ctS.id}`, { ...ctS, status: '执行中', version: ctS.version }, s.adminTok);
+  const origSignJson = JSON.stringify(signedCt.layout.signBlock);
+  const origHtml = signedCt.contentHtml;
+  await s.ok('PUT', '/api/settings', { company: '改名后我方公司', bankAccount: '99999999' }, s.adminTok);
+  await s.ok('PUT', `/api/customers/${cust.id}`, { ...cust, invoiceTitle: '改名后客户', bankAccount: '88888888' }, s.adminTok);
+  await s.ok('PUT', `/api/orders/sales/${so2.id}`, {
+    ...so2, partyId: cust.id, deliveryTerm: '改后10个月', version: so2.version,
+    items: [{ productId: prod.id, qty: 3, unit: '件', price: 100 }],
+  }, s.adminTok);
+  const dAfter = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  const ctCheck = dAfter.data.contracts.find(x => x.id === signedCt.id);
+  assert.equal(ctCheck.contentHtml, origHtml);
+  assert.equal(JSON.stringify(ctCheck.layout.signBlock), origSignJson);
+  assert.equal(ctCheck.sourceSnapshot.deliveryTerm, '收到全款后2个工作日');
+
+  // Attempt to tamper signBlock on 执行中 contract -> 409
+  const badSignTamper = await s.req('PUT', `/api/contracts/${signedCt.id}`, {
+    ...ctCheck, version: ctCheck.version,
+    layout: { ...ctCheck.layout, signBlock: { ...ctCheck.layout.signBlock, leftTitle: '篡改标题' } },
+  }, s.adminTok);
+  assert.equal(badSignTamper.status, 409);
+
+  // F) Legacy template without signBlock produces NO signBlock on new contracts
+  const legTpl = await s.ok('POST', '/api/contract-tpls', {
+    name: '无签章旧模板', kind: '销售合同', bodyFormat: 'text', body: '{{company}}\n{{itemsTable}}',
+  }, s.adminTok);
+  const ctLeg = await s.ok('POST', `/api/orders/sales/${so2.id}/contracts`, {
+    tplId: legTpl.id, version: so2.version + 1, newRevision: true, idempotencyKey: 'ct-legacy-nosb-1',
+  }, s.adminTok);
+  assert.equal(ctLeg.layout?.signBlock, undefined);
+
+  // G) Backup & restore round-trip preserves deliveryTerm & signBlock
+  const bk = await s.ok('GET', '/api/backup', undefined, s.adminTok);
+  await s.ok('POST', '/api/restore', bk, s.adminTok);
+  const dRest = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  assert.equal(dRest.data.sales.find(x => x.id === so1Edit.id).deliveryTerm, '2027-03-15');
+  assert.equal(dRest.data.contractTpls.find(x => x.id === tpl.id).layout.signBlock.rows.length, 8);
+  assert.equal(dRest.data.contracts.find(x => x.id === signedCt.id).layout.signBlock.rows.find(r => r.key === 'unitName').left, '清风买家有限公司');
 });
