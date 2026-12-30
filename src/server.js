@@ -30617,6 +30617,7 @@ const EXPORT_MAX_FILE_BYTES = 20 * 1024 * 1024;
 const EXPORT_MAX_TOTAL_BYTES = 200 * 1024 * 1024;
 const EXPORT_MAX_PER_USER = 50;
 const EXPORT_MAX_TOTAL_RECS = 200;
+const EXPORT_MAX_REGEN_IDS = 200000;
 const EXPORT_INDEX_FILE = path.join(EXPORT_DIR, 'index.json');
 const EXPORT_MIME_MAP = {
   csv: 'text/csv; charset=utf-8',
@@ -30634,14 +30635,20 @@ function normalizeExportFileName(rawName, ext = 'csv') {
   let base = String(rawName || '导出数据').replace(/[\\/:*?"<>|\r\n\t\0]+/g, '_').trim();
   base = base.replace(/\.(csv|xlsx|xls)$/i, '').replace(/[_-]+$/, '').trim();
   const td = today();
-  // Strip duplicate trailing dates so filename date appears exactly once
-  while (new RegExp(`[_-]${td}$`).test(base)) {
-    base = base.slice(0, -(td.length + 1)).replace(/[_-]+$/, '').trim();
-  }
-  const hasTrailingDate = /[_-]\d{4}-\d{2}-\d{2}(?:[_-]\d{4}-\d{2}-\d{2})?$/.test(base);
+  // Collapse ONLY consecutive identical duplicate dates (e.g., _2026-12-30_2026-12-30 -> _2026-12-30)
+  // while preserving valid date ranges like _2026-01-01_2026-12-30.
+  let prev;
+  do {
+    prev = base;
+    base = base.replace(/([_-])(\d{4}-\d{2}-\d{2})[_-]\2(?=$|[_-])/g, '$1$2');
+  } while (base !== prev);
+  const hasDateSuffix = /[_-]\d{4}-\d{2}-\d{2}$/.test(base)
+    || /[_-]\d{4}-\d{2}-\d{2}[_-]\d{4}-\d{2}-\d{2}(?:[_-]|$)/.test(base)
+    || /[_-]\d{4}-\d{2}$/.test(base)
+    || /[_-]\d{4}全年12个月/.test(base);
   if (!base) base = '导出数据';
   base = base.slice(0, 120);
-  if (!hasTrailingDate) base = `${base}_${td}`;
+  if (!hasDateSuffix) base = `${base}_${td}`;
   return `${base}.${safeExt}`;
 }
 function serverCsvCell(value) {
@@ -30765,6 +30772,8 @@ function checkExportPerm(ctx, sourceKey) {
   if (['sales', 'salesDetail', 'salesReturn', 'salesPay'].includes(k) && !ctx.perms.has('sales')) fail('没有权限：销售导出', 403);
   if (['purchase', 'purchaseDetail', 'purchaseReturn', 'purchasePay'].includes(k) && !ctx.perms.has('purchase')) fail('没有权限：采购导出', 403);
   if (['inv', 'products', 'docs', 'logs', 'ss', 'aging', 'serials', 'batches', 'invOverview', 'productsWithImages'].includes(k) && !ctx.perms.has('inv.export')) fail('没有权限：导出数据', 403);
+  if (k === 'payrolls' && !(ctx.perms.has('hr') || ctx.perms.has('finance'))) fail('没有权限：工资表导出', 403);
+  if (k === 'ecommerceAnalytics' && !(ctx.perms.has('ea.export') && ctx.perms.has('reports') && ctx.perms.has('reports.all'))) fail('没有权限：电商分析导出', 403);
 }
 function serverOrderDisplayStatus(kind, o) {
   if (!o) return '';
@@ -30775,11 +30784,106 @@ function serverOrderDisplayStatus(kind, o) {
   if (paid > 0) return '部分' + (kind === 'sales' ? '收款' : '付款');
   return o.status || '待处理';
 }
+function serverFmtNum(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return '0';
+  return String(+v.toFixed(4));
+}
+function serverUnitsToText(us) {
+  return (Array.isArray(us) ? us : []).map(u => u.name + '=' + u.rate + (u.barcode ? '/' + u.barcode : '') + (u.price != null ? '@' + u.price : '')).join('；');
+}
+function serverProdBin(p, whId, defaultWh = '') {
+  if (!p) return '';
+  if (whId && p.whBins && typeof p.whBins === 'object' && p.whBins[whId]) return String(p.whBins[whId]);
+  if (!whId || !defaultWh || whId === defaultWh) return String(p.defaultBin || '');
+  return '';
+}
+function serverStockStatusLabel(p, stockVal) {
+  const q = Number(stockVal) || 0;
+  const safety = Number(p?.safety) || 0;
+  return q <= 0 ? '缺货' : q < safety ? '预警' : '正常';
+}
+function serverCustomText(p, f) {
+  const v = p?.customValues?.[f.id];
+  return (Array.isArray(v) ? v : [v]).map(x => f.options?.find(o => o.id === x)?.name ?? (typeof x === 'boolean' ? (x ? '是' : '否') : x ?? '')).join('、');
+}
+function serverSafeHttpUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    return (u.protocol === 'http:' || u.protocol === 'https:') ? s : '';
+  } catch { return ''; }
+}
+function serverConvertToSalesCur(amount, from, to, digits = 2, settings = null, fallbackRate = 0) {
+  if (from === to || !to) return +amount || 0;
+  const st = settings || fxSettings() || {};
+  const active = st.currency?.sales;
+  const activeR = Number(st.currency?.rate ?? st.currency?.cnyToPhp);
+  const rateOf = code => (active === code && activeR > 0) ? activeR : Number(st.historicalRates?.[code] || 0);
+  try {
+    const scale = 10 ** digits;
+    if (from !== 'CNY' && to !== 'CNY') {
+      const rFrom = Number(fallbackRate) > 0 ? Number(fallbackRate) : rateOf(from);
+      const rTo = rateOf(to);
+      if (!(rFrom > 0) || !(rTo > 0)) return +amount || 0;
+      const cents = Math.round((Math.abs(+amount || 0) + Number.EPSILON) * scale);
+      if (!Number.isSafeInteger(cents)) return +amount || 0;
+      const rf = BigInt(Math.round(rFrom * 1000000)), rt = BigInt(Math.round(rTo * 1000000));
+      return (+amount < 0 ? -1 : 1) * Number((BigInt(cents) * rt + rf / 2n) / rf) / scale;
+    }
+    const foreign = from === 'CNY' ? to : from;
+    const r = (foreign && active === foreign && activeR > 0) ? activeR : (Number(fallbackRate) > 0 ? Number(fallbackRate) : Number(st.historicalRates?.[foreign] || 0));
+    if (!(r > 0)) return +amount || 0;
+    const cents = Math.round((Math.abs(+amount || 0) + Number.EPSILON) * scale);
+    if (!Number.isSafeInteger(cents)) return +amount || 0;
+    const rate = BigInt(Math.round(r * 1000000));
+    const converted = from === 'CNY'
+      ? Number((BigInt(cents) * rate + 500000n) / 1000000n)
+      : Number((BigInt(cents) * 1000000n + rate / 2n) / rate);
+    return (+amount < 0 ? -1 : 1) * converted / scale;
+  } catch { return +amount || 0; }
+}
+function serverOrderCost(o, settings) {
+  const st = settings || fxSettings() || {};
+  const sc = st.currency?.sales || 'CNY';
+  const cur = o?.currency || sc;
+  const raw = (o?.items || []).reduce((s, i) => s + (+i.qty || 0) * (+i.cost || 0), 0);
+  return serverConvertToSalesCur(raw, 'CNY', cur, 2, st, o?.exchangeRate || 0);
+}
+function serverOrderGp(o, settings) { return orderTotal(o) - serverOrderCost(o, settings); }
+function serverOrderGpRate(o, settings) { const t = orderTotal(o); return t ? serverOrderGp(o, settings) / t * 100 : 0; }
+function serverPoShipModeText(o, batchMap) {
+  const items = Array.isArray(o?.items) ? o.items : [];
+  const pb = o?.batchId ? batchMap.get(o.batchId) : null;
+  const batchMode = pb?.shipMode || '';
+  const map = new Map();
+  const td = today();
+  const active = !['已作废', '已驳回'].includes(o?.status);
+  for (const it of items) {
+    const mode = it.shipMode || batchMode || '';
+    if (!mode) continue;
+    const req = +it.qty || 0;
+    const done = it.fulfilledQty ?? (o.status === '已入库' && !it.lineClosed && !o.earlyClosed ? req : 0);
+    const closed = !!(it.lineClosed || o.earlyClosed);
+    const inTransit = closed ? 0 : Math.max(0, +(req - done).toFixed(4));
+    const eta = it.etaDate || o.expectedDate || '';
+    const ov = active && !closed && inTransit > 1e-6 && !!eta && eta < td;
+    const cur = map.get(mode) || { mode, total: 0, arrived: 0, inTransit: 0, overdue: 0 };
+    cur.total = +(cur.total + req).toFixed(4);
+    cur.arrived = +(cur.arrived + Math.min(req, done)).toFixed(4);
+    cur.inTransit = +(cur.inTransit + inTransit).toFixed(4);
+    if (ov) cur.overdue = +(cur.overdue + inTransit).toFixed(4);
+    map.set(mode, cur);
+  }
+  return [...map.values()].map(m => `${m.mode} ${serverFmtNum(m.total)}（${m.inTransit > 1e-6 ? `在途 ${serverFmtNum(m.inTransit)}` : `已到 ${serverFmtNum(m.arrived)}`}${m.overdue > 1e-6 ? '·逾期' : ''}）`).join(' / ');
+}
 function generateServerBusinessTable(ctx, regenSpec) {
   const kind = String(regenSpec?.kind || '');
   if (!SERVER_REGEN_KINDS.has(kind)) fail('该导出不支持服务端重新生成，请返回原业务页重新导出', 400);
   checkExportPerm(ctx, kind);
   const vd = visibleData(ctx);
+  const settings = fxSettings() || {};
   const idList = Array.isArray(regenSpec?.ids) ? regenSpec.ids.map(x => String(x || '')).filter(Boolean) : null;
   const pickByIds = arr => {
     if (!idList) return arr;
@@ -30789,18 +30893,35 @@ function generateServerBusinessTable(ctx, regenSpec) {
   const prodMap = new Map((vd.products || []).map(p => [p.id, p]));
   const custMap = new Map((vd.customers || []).map(x => [x.id, x]));
   const supMap = new Map((vd.suppliers || []).map(x => [x.id, x]));
-  const whMap = new Map((vd.warehouses || []).map(x => [x.id, x]));
+  const whList = vd.warehouses || [];
+  const whMap = new Map(whList.map(x => [x.id, x]));
+  const batchMap = new Map((vd.purchaseBatches || []).map(b => [b.id, b]));
   const canC = seesCost(ctx.perms) || ctx.user.role === 'admin';
   const canP = seesSalePrice(ctx.perms) || ctx.user.role === 'admin';
+  const canPu = canSeePurchaseUrl(ctx);
   const lineQtyS = it => it.uqty != null ? it.uqty : it.qty;
   const linePriceS = it => it.uprice != null ? +it.uprice : (+it.price || 0);
   const lineUnitS = (it, p) => it.unit || p?.unit || '个';
   if (kind === 'purchase') {
     const src = pickByIds(vd.purchases || []);
-    const headers = ['单号', '供应商', '日期', '金额', '已付款', '状态', '备注'];
+    const useGp = !!regenSpec?.showGp && canC && canP;
+    const headers = ['单号', '采购批次', '运输方式/在途汇总', '供应商批号', '供应商', '日期', '金额', ...(useGp ? ['销售成本', '毛利', '毛利率%'] : []), '已付款', '状态', '备注'];
     const rows = src.map(o => {
+      const pb = o.batchId ? batchMap.get(o.batchId) : null;
       const sup = supMap.get(o.supplierId) || custMap.get(o.supplierId);
-      return [o.no || '', sup?.name || o.partyName || '', o.date || '', orderTotal(o).toFixed(2), o.paid || 0, serverOrderDisplayStatus('purchase', o), o.remark || ''];
+      return [
+        (o.no || '') + (pb ? '-' + pb.code : ''),
+        pb ? `${pb.code} ${pb.name} (${pb.shipMode || ''})` : '',
+        serverPoShipModeText(o, batchMap),
+        o.supplierBatch || '',
+        sup?.name || o.partyName || '',
+        o.date || '',
+        orderTotal(o).toFixed(2),
+        ...(useGp ? [serverOrderCost(o, settings).toFixed(2), serverOrderGp(o, settings).toFixed(2), serverOrderGpRate(o, settings).toFixed(1)] : []),
+        o.paid || 0,
+        serverOrderDisplayStatus('purchase', o),
+        o.remark || '',
+      ];
     });
     return { title: '采购订单', category: '采购管理', baseName: '采购单', headers, rows };
   }
@@ -30823,10 +30944,20 @@ function generateServerBusinessTable(ctx, regenSpec) {
   }
   if (kind === 'sales') {
     const src = pickByIds(vd.sales || []);
-    const headers = ['单号', '客户', '日期', '金额', '已收款', '状态', '备注'];
+    const useGp = !!regenSpec?.showGp && canC && canP;
+    const headers = ['单号', '客户', '日期', '金额', ...(useGp ? ['销售成本', '毛利', '毛利率%'] : []), '已收款', '状态', '备注'];
     const rows = src.map(o => {
       const cust = custMap.get(o.customerId);
-      return [o.no || '', cust?.name || o.partyName || '', o.date || '', orderTotal(o).toFixed(2), o.received || 0, serverOrderDisplayStatus('sales', o), o.remark || ''];
+      return [
+        o.no || '',
+        cust?.name || o.partyName || '',
+        o.date || '',
+        orderTotal(o).toFixed(2),
+        ...(useGp ? [serverOrderCost(o, settings).toFixed(2), serverOrderGp(o, settings).toFixed(2), serverOrderGpRate(o, settings).toFixed(1)] : []),
+        o.received || 0,
+        serverOrderDisplayStatus('sales', o),
+        o.remark || '',
+      ];
     });
     return { title: '销售订单', category: '销售管理', baseName: '销售单', headers, rows };
   }
@@ -30865,17 +30996,72 @@ function generateServerBusinessTable(ctx, regenSpec) {
   if (kind === 'inv') {
     const whId = str(regenSpec?.wh || '', 64);
     const wName = whId ? (whMap.get(whId)?.name || '') : '';
-    let src = (vd.products || []).filter(p => !p.archived);
+    // Match frontend invStockRows(db.products, W) — do NOT drop archived products when !whId
+    let src = vd.products || [];
     if (whId) src = src.filter(p => Math.abs(whQty(p, whId)) > 1e-9);
     src = pickByIds(src);
-    const headers = ['编码', '商品', '规格型号', '分类', '单位', '库存', '安全库存', ...(canC ? ['成本价'] : []), ...(canP ? ['销售价'] : [])];
-    const rows = src.map(p => [p.sku || '', p.name || '', p.spec || '', p.category || '', p.unit || '', whId ? whQty(p, whId) : (p.stock || 0), p.safety || 0, ...(canC ? [p.cost ?? ''] : []), ...(canP ? [p.price ?? ''] : [])]);
+    const showMultiWh = !whId && (regenSpec?.multiWh === true || (regenSpec?.multiWh == null && whList.length > 1));
+    const targetWhs = showMultiWh
+      ? (Array.isArray(regenSpec?.whIds) && regenSpec.whIds.length
+        ? regenSpec.whIds.map(id => whMap.get(id)).filter(Boolean)
+        : whList)
+      : [];
+    const qOf = p => whId ? whQty(p, whId) : (p.stock || 0);
+    const headers = [
+      '编码', '商品', '规格型号', '分类', '单位', '库存',
+      ...targetWhs.map(w => w.name),
+      '安全库存',
+      ...(canC ? ['成本', '库存金额'] : canP ? ['销售价'] : []),
+      '状态', '颜色',
+    ];
+    const rows = src.map(p => {
+      const q = qOf(p);
+      return [
+        p.sku || '', p.name || '', p.spec || '', p.category || '', p.unit || '', q,
+        ...targetWhs.map(w => whQty(p, w.id)),
+        p.safety ?? 0,
+        ...(canC ? [p.cost ?? '', (q * (+p.cost || 0)).toFixed(2)] : canP ? [p.price ?? ''] : []),
+        serverStockStatusLabel(p, q),
+        p.color || '',
+      ];
+    });
     return { title: '库存清单' + (wName ? `（${wName}）` : ''), category: '库存管理', baseName: '库存清单' + (wName ? '_' + wName : ''), headers, rows };
   }
-  // products
+  // products — 1:1 parity with frontend lists.products.exp
   const src = pickByIds(vd.products || []);
-  const headers = ['商品编码', '商品名称', '商品状态', '颜色', '品牌', '规格型号', '分类', '单位', ...(canC ? ['供应商单价(CNY)', '成本价(CNY)'] : []), ...(canP ? ['销售价'] : []), '库存', '安全库存'];
-  const rows = src.map(p => [p.sku || '', p.name || '', p.archived ? '已停用' : '在用', p.color || '', p.brand || '', p.spec || '', p.category || '', p.unit || '', ...(canC ? [p.supplierPrice || '', p.cost ?? ''] : []), ...(canP ? [p.price ?? ''] : []), p.stock || 0, p.safety || 0]);
+  const defWh = str(regenSpec?.defaultWh || '', 64) || DEFAULT_WH;
+  const usePu = canPu && regenSpec?.showPu !== false;
+  const useReg = regenSpec?.showReg === true || (regenSpec?.showReg == null && (vd.products || []).some(p => p.regNo || p.regHolder || p.manufacturer || p.regExp));
+  const sc = str(regenSpec?.sc || '', 12) || settings.currency?.sales || 'CNY';
+  const useMultiFx = canC && (regenSpec?.multiFx === true || (regenSpec?.multiFx == null && sc !== 'CNY'));
+  const enabledAll = (vd.productFields || []).filter(f => f && f.enabled);
+  const enabledMap = new Map(enabledAll.map(f => [f.id, f]));
+  const customFields = Array.isArray(regenSpec?.customFieldIds)
+    ? regenSpec.customFieldIds.map(id => enabledMap.get(id)).filter(Boolean)
+    : enabledAll;
+  const headers = [
+    '商品编码', '商品名称', '商品状态', '颜色', '品牌', '规格型号', '分类', '默认货位', '单位',
+    '允许小数', '条码', '辅助单位', '默认采购单位', '默认销售单位',
+    ...(usePu ? ['采购链接'] : []),
+    '期初库龄分档', '期初库龄基准日期', '重量(kg)',
+    ...(useReg ? ['注册证号', '注册人', '生产厂家', '生产许可证号', '注册证有效期'] : []),
+    ...(canC ? ['供应商单价(CNY)', '成本价(CNY)', ...(useMultiFx ? [`成本价(${sc})`] : [])] : []),
+    ...(canP ? ['销售价'] : []),
+    '库存', '安全库存',
+    ...customFields.map(f => f.name),
+  ];
+  const rows = src.map(p => [
+    p.sku || '', p.name || '', p.archived ? '已停用' : '在用', p.color || '', p.brand || '', p.spec || '', p.category || '',
+    serverProdBin(p, defWh, defWh), p.unit || '',
+    p.dec ? '是' : '否', p.barcode || '', serverUnitsToText(p.units), p.buyUnit || p.unit || '', p.saleUnit || p.unit || '',
+    ...(usePu ? [serverSafeHttpUrl(p.purchaseUrl)] : []),
+    p.initAgeBucket || '', p.initAgeDate || '', p.weight > 0 ? p.weight : '',
+    ...(useReg ? [p.regNo || '', p.regHolder || '', p.manufacturer || '', p.prodLicense || '', p.regExp || ''] : []),
+    ...(canC ? [p.supplierPrice || '', p.cost ?? '', ...(useMultiFx ? [serverConvertToSalesCur(p.cost, 'CNY', sc, 4, settings)] : [])] : []),
+    ...(canP ? [p.price ?? ''] : []),
+    p.stock ?? 0, p.safety ?? 0,
+    ...customFields.map(f => serverCustomText(p, f)),
+  ]);
   return { title: '商品列表', category: '商品管理', baseName: '商品列表', headers, rows };
 }
 function sanitizeRegenSpec(raw) {
@@ -30883,8 +31069,22 @@ function sanitizeRegenSpec(raw) {
   const kind = str(raw.kind, 32);
   if (!SERVER_REGEN_KINDS.has(kind)) return null;
   const out = { kind };
-  if (Array.isArray(raw.ids)) out.ids = raw.ids.map(x => str(x, 64)).filter(Boolean).slice(0, 10000);
+  if (Array.isArray(raw.ids)) {
+    if (raw.ids.length > EXPORT_MAX_REGEN_IDS) {
+      fail(`单次导出范围超过上限（${EXPORT_MAX_REGEN_IDS} 条），请缩小筛选范围后分批导出`, 400);
+    }
+    out.ids = raw.ids.map(x => str(x, 64)).filter(Boolean);
+  }
   if (raw.wh) out.wh = str(raw.wh, 64);
+  if (typeof raw.multiWh === 'boolean') out.multiWh = raw.multiWh;
+  if (Array.isArray(raw.whIds)) out.whIds = raw.whIds.map(x => str(x, 64)).filter(Boolean).slice(0, 500);
+  if (raw.defaultWh) out.defaultWh = str(raw.defaultWh, 64);
+  if (typeof raw.showPu === 'boolean') out.showPu = raw.showPu;
+  if (typeof raw.showReg === 'boolean') out.showReg = raw.showReg;
+  if (typeof raw.multiFx === 'boolean') out.multiFx = raw.multiFx;
+  if (raw.sc) out.sc = str(raw.sc, 12);
+  if (Array.isArray(raw.customFieldIds)) out.customFieldIds = raw.customFieldIds.map(x => str(x, 64)).filter(Boolean).slice(0, 200);
+  if (typeof raw.showGp === 'boolean') out.showGp = raw.showGp;
   return out;
 }
 function publicExportRec(r) {
