@@ -5382,15 +5382,15 @@ const unitByCode = (p, v) => {
     ? normSearchCode
     : x => String(x || '').replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\u3000/g, ' ').trim();
   const rawTrim = String(v || '').trim();
-  const code = _nc(rawTrim);
+  const code = _nc(rawTrim), codeLow = code.toLowerCase();
   if (!p || !code) return '';
   const litMain = !!(p.barcode && String(p.barcode).trim() === rawTrim);
   const litUnits = (p.units || []).filter(u => u && u.barcode && String(u.barcode).trim() === rawTrim);
   if (litMain && !litUnits.length) return p.unit;
   if (!litMain && litUnits.length === 1) return litUnits[0].name || '';
   if (litMain || litUnits.length > 1) return '';
-  const normMain = !!(p.barcode && _nc(p.barcode) === code);
-  const normUnits = (p.units || []).filter(u => u && u.barcode && _nc(u.barcode) === code);
+  const normMain = !!(p.barcode && _nc(p.barcode).toLowerCase() === codeLow);
+  const normUnits = (p.units || []).filter(u => u && u.barcode && _nc(u.barcode).toLowerCase() === codeLow);
   if (normMain && !normUnits.length) return p.unit;
   if (!normMain && normUnits.length === 1) return normUnits[0].name || '';
   return '';
@@ -5863,24 +5863,24 @@ function resolveExactProductMatch(products, v, { activeOnly = false, parseScanRu
   const rawTrim = String(v || '').trim();
   const vCode = _nc(rawTrim);
   if (!rawTrim || !vCode) return { p: null };
-  const rawLow = rawTrim.toLowerCase(), vLow = vCode.toLowerCase(), vText = _nt(rawTrim);
+  const vLow = vCode.toLowerCase(), vText = _nt(rawTrim);
+  // P1-B: Parse scan rules on the RAW string FIRST before any width/case folding.
   if (parseScanRules) {
-    const parsed = typeof parseScanCodeByRules === 'function' ? parseScanCodeByRules(vCode) : { matched: false, sku: vCode, batchNo: '' };
+    const parsed = typeof parseScanCodeByRules === 'function' ? parseScanCodeByRules(rawTrim) : { matched: false, sku: rawTrim, batchNo: '' };
     if (parsed.matched && parsed.sku) {
       const rRes = resolveExactProductMatch(list, parsed.sku, { activeOnly, parseScanRules: false, allowName: false });
       if (rRes.p) {
-        if (typeof window !== 'undefined') window._lastParsedScan = { raw: vCode, sku: parsed.sku, batchNo: parsed.batchNo, ruleName: parsed.ruleName, productId: rRes.p.id, at: Date.now() };
-        return rRes;
+        if (typeof window !== 'undefined') window._lastParsedScan = { raw: rawTrim, sku: parsed.sku, batchNo: parsed.batchNo, ruleName: parsed.ruleName, productId: rRes.p.id, at: Date.now() };
+        return { ...rRes, matchedCode: rRes.matchedCode || parsed.sku, parsedScan: parsed };
       }
-      if (rRes.ambiguous) return rRes;
+      if (rRes.ambiguous || rRes.archivedOnly) return { ...rRes, matchedCode: parsed.sku, parsedScan: parsed };
       if (typeof toast === 'function' && typeof db !== 'undefined' && db?.settings?.scanParseRules?.length) {
         toast(`已按规则「${parsed.ruleName}」解析出编码 ${parsed.sku}${parsed.batchNo ? ' / 批次 ' + parsed.batchNo : ''}，但未找到对应商品`, 'info');
       }
     }
   }
-  const hasLitCode = (p, target, ci = false) => {
-    const t = ci ? target.toLowerCase() : target;
-    const eq = s => { const a = String(s || '').trim(); return a && (ci ? a.toLowerCase() === t : a === t); };
+  const hasLitCode = (p, target) => {
+    const eq = s => { const a = String(s || '').trim(); return a && a === target; };
     if (eq(p.sku) || eq(p.barcode)) return true;
     return (p.units || []).some(u => u && eq(u.barcode));
   };
@@ -5888,26 +5888,64 @@ function resolveExactProductMatch(products, v, { activeOnly = false, parseScanRu
     if (_nc(p.sku).toLowerCase() === vLow || _nc(p.barcode).toLowerCase() === vLow) return true;
     return (p.units || []).some(u => u && _nc(u.barcode).toLowerCase() === vLow);
   };
+  const checkUnitCollision = p => {
+    if (!p) return null;
+    const allU = [p, ...(p.units || [])].filter(u => u && u.barcode);
+    const litU = allU.filter(u => String(u.barcode).trim() === rawTrim);
+    if (litU.length > 1) return { p: null, ambiguous: true, candidates: [p], error: '条码对应多个单位，请核对商品档案' };
+    if (!litU.length) {
+      const foldU = allU.filter(u => _nc(u.barcode).toLowerCase() === vLow);
+      if (foldU.length > 1) return { p: null, ambiguous: true, candidates: [p], error: '条码对应多个单位，请核对商品档案' };
+    }
+    return null;
+  };
   const lblOf = p => typeof prodLabel === 'function' ? String(prodLabel(p) || '').trim() : '';
-  const tiers = [
-    p => hasLitCode(p, rawTrim, false),
-    ...(allowName ? [p => lblOf(p) === rawTrim, p => String(p.name || '').trim() === rawTrim] : []),
-    p => hasNormCode(p),
-    ...(allowName ? [p => _nt(lblOf(p)) === vText, p => _nt(p.name) === vText] : []),
+  // P1-A: Literal exact tiers MUST stop immediately even when only archived product(s) match,
+  // so an archived full-width SKU never falls through to select a different active half-width SKU.
+  const literalTiers = [
+    { kind: 'code', pred: p => hasLitCode(p, rawTrim) },
+    ...(allowName ? [{ kind: 'label', pred: p => lblOf(p) === rawTrim }, { kind: 'name', pred: p => String(p.name || '').trim() === rawTrim }] : []),
   ];
-  let archFallback = null;
-  for (const pred of tiers) {
-    const hits = list.filter(pred);
+  for (const t of literalTiers) {
+    const hits = list.filter(t.pred);
     if (!hits.length) continue;
     const active = hits.filter(p => !p.archived);
-    if (active.length === 1) return { p: active[0] };
+    if (active.length === 1) {
+      if (t.kind === 'code') { const col = checkUnitCollision(active[0]); if (col) return col; }
+      return { p: active[0], matchedTier: 'literal', matchedCode: rawTrim };
+    }
     if (active.length > 1) return { p: null, ambiguous: true, candidates: active, error: '匹配到多个商品，请明确点选' };
-    if (!archFallback) archFallback = hits;
+    // Only archived literal match(es) exist -> STOP here, do NOT fold to another product.
+    if (activeOnly) return { p: null, archivedOnly: true, candidates: hits, error: '商品已停用，不可选，请在商品管理启用后重选' };
+    if (hits.length === 1) {
+      if (t.kind === 'code') { const col = checkUnitCollision(hits[0]); if (col) return col; }
+      return { p: hits[0], archived: true, matchedTier: 'literal', matchedCode: rawTrim };
+    }
+    return { p: null, ambiguous: true, archivedOnly: true, candidates: hits, error: '匹配到多个商品，请明确点选' };
+  }
+  const foldedTiers = [
+    { kind: 'code', pred: p => hasNormCode(p) },
+    ...(allowName ? [{ kind: 'label', pred: p => _nt(lblOf(p)) === vText }, { kind: 'name', pred: p => _nt(p.name) === vText }] : []),
+  ];
+  let archFallback = null;
+  for (const t of foldedTiers) {
+    const hits = list.filter(t.pred);
+    if (!hits.length) continue;
+    const active = hits.filter(p => !p.archived);
+    if (active.length === 1) {
+      if (t.kind === 'code') { const col = checkUnitCollision(active[0]); if (col) return col; }
+      return { p: active[0], matchedTier: 'folded', matchedCode: rawTrim };
+    }
+    if (active.length > 1) return { p: null, ambiguous: true, candidates: active, error: '匹配到多个商品，请明确点选' };
+    if (!archFallback) archFallback = { hits, kind: t.kind };
   }
   if (archFallback) {
-    if (activeOnly) return { p: null, archivedOnly: true, candidates: archFallback, error: '商品已停用，不可选，请在商品管理启用后重选' };
-    if (archFallback.length === 1) return { p: archFallback[0], archived: true };
-    return { p: null, ambiguous: true, archivedOnly: true, candidates: archFallback, error: '匹配到多个商品，请明确点选' };
+    if (activeOnly) return { p: null, archivedOnly: true, candidates: archFallback.hits, error: '商品已停用，不可选，请在商品管理启用后重选' };
+    if (archFallback.hits.length === 1) {
+      if (archFallback.kind === 'code') { const col = checkUnitCollision(archFallback.hits[0]); if (col) return col; }
+      return { p: archFallback.hits[0], archived: true, matchedTier: 'folded', matchedCode: rawTrim };
+    }
+    return { p: null, ambiguous: true, archivedOnly: true, candidates: archFallback.hits, error: '匹配到多个商品，请明确点选' };
   }
   return { p: null };
 }
@@ -5966,12 +6004,13 @@ function comboCandidates(index, raw, allowed, skuOnly = false) {
   }
   return {count, shown:groups.flat().slice(0, COMBO_LIMIT)};
 }
-function resolveComboProduct(index, raw, allowed, {skuOnly=false, agri=false} = {}) {
+function resolveComboProduct(index, raw, allowed, {skuOnly=false, agri=false, _fromRule=false} = {}) {
   const _nc = typeof normSearchCode === 'function'
     ? normSearchCode
     : x => String(x || '').replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\u3000/g, ' ').trim();
   const _nt = typeof normSearchText === 'function' ? normSearchText : x => _nc(x).replace(/\s+/g, ' ').toLowerCase();
-  const value = _nc(raw), q = value.toLowerCase(), qText = _nt(raw);
+  const rawTrim = String(raw || '').trim();
+  const value = _nc(rawTrim), q = value.toLowerCase(), qText = _nt(rawTrim);
   const match = (rows, code, qr) => {
     const candidates = rows.filter(r => allowed(r.p));
     if (candidates.length !== 1) {
@@ -5980,40 +6019,55 @@ function resolveComboProduct(index, raw, allowed, {skuOnly=false, agri=false} = 
     }
     const p = candidates[0].p;
     const rawCodeTrim = String(code || '').trim();
-    const normCode = _nc(code);
-    const litUnits = [p,...(p.units || [])].filter(u => u && u.barcode && String(u.barcode).trim() === rawCodeTrim);
-    const units = litUnits.length ? litUnits : [p,...(p.units || [])].filter(u => u && u.barcode && _nc(u.barcode) === normCode);
-    if (units.length > 1) return {error:'条码对应多个单位，请核对商品档案'};
+    const normCodeLow = _nc(rawCodeTrim).toLowerCase();
+    const allUnits = [p, ...(p.units || [])].filter(u => u && u.barcode);
+    const litUnits = allUnits.filter(u => String(u.barcode).trim() === rawCodeTrim);
+    if (litUnits.length > 1) return {error:'条码对应多个单位，请核对商品档案'};
+    const foldedUnits = !litUnits.length ? allUnits.filter(u => _nc(u.barcode).toLowerCase() === normCodeLow) : [];
+    if (foldedUnits.length > 1) return {error:'条码对应多个单位，请核对商品档案'};
+    const units = litUnits.length ? litUnits : foldedUnits;
     const outCode = units.length === 1 ? units[0].barcode : code;
     return {p, code: outCode, qr};
   };
   if (!value) return {};
-  const rawTrim = String(raw || '').trim();
+  // P1-B: Parse scan rules on the RAW string BEFORE width/case normalization so full-width SKU delimiters/tokens stay intact.
+  if (!skuOnly && !_fromRule && typeof parseScanCodeByRules === 'function') {
+    const parsed = parseScanCodeByRules(rawTrim);
+    if (parsed.matched && parsed.sku) {
+      const rRule = resolveComboProduct(index, parsed.sku, allowed, { skuOnly: false, agri: false, _fromRule: true });
+      if (rRule.p) {
+        if (typeof window !== 'undefined') window._lastParsedScan = { raw: rawTrim, sku: parsed.sku, batchNo: parsed.batchNo, ruleName: parsed.ruleName, productId: rRule.p.id, at: Date.now() };
+        return rRule;
+      }
+      if (rRule.error) return rRule;
+    }
+  }
   const hasLitCode = r => String(r.p.sku || '').trim() === rawTrim || (!skuOnly && [r.p.barcode, ...(r.p.units || []).map(u => u && u.barcode)].some(b => b && String(b).trim() === rawTrim));
   const litCodes = (index.codes.get(q) || []).filter(hasLitCode);
   if (litCodes.length) return match(litCodes, rawTrim);
-  const codes = (index.codes.get(q) || []).filter(r => r.sku === q || (!skuOnly && (r.barsNorm || r.bars).includes(value)));
-  if (codes.length) return match(codes, value);
+  const codes = (index.codes.get(q) || []).filter(r => r.sku === q || (!skuOnly && (r.barsLow || r.bars.map(b => _nc(b).toLowerCase())).includes(q)));
+  if (codes.length) return match(codes, rawTrim);
   if (skuOnly) return {};
   const labelRows = index.labels.get(qText) || [];
   const nameRows = index.names.get(qText) || [];
   const litLabelRows = labelRows.filter(r => String(prodLabel(r.p) || '').trim() === rawTrim);
   const litNameRows = nameRows.filter(r => String(r.p.name || '').trim() === rawTrim);
-  if (litLabelRows.some(r => allowed(r.p))) return match(litLabelRows, rawTrim);
-  if (litNameRows.some(r => allowed(r.p))) return match(litNameRows, rawTrim);
-  if (labelRows.some(r => allowed(r.p))) return match(labelRows, value);
-  if (nameRows.some(r => allowed(r.p))) return match(nameRows, value);
+  // P1-A: Literal label/name matches stop immediately (even archived-only) before folded fallback.
+  if (litLabelRows.length) return match(litLabelRows, rawTrim);
+  if (litNameRows.length) return match(litNameRows, rawTrim);
+  if (labelRows.some(r => allowed(r.p))) return match(labelRows, rawTrim);
+  if (nameRows.some(r => allowed(r.p))) return match(nameRows, rawTrim);
   if (labelRows.length || nameRows.length) {
     const seen = new Set(), combined = [];
     for (const r of [...labelRows, ...nameRows]) { if (!seen.has(r.p.id)) { seen.add(r.p.id); combined.push(r); } }
-    return match(combined, value);
+    return match(combined, rawTrim);
   }
-  const qr = agri && parseAgriQr(value);
+  const qr = agri && parseAgriQr(rawTrim);
   if (qr) {
     for (const code of [qr.barcode, qr.traceCode, qr.sku].filter(Boolean)) {
-      const cNorm = _nc(code), cLow = cNorm.toLowerCase();
-      const rows = (index.codes.get(cLow) || []).filter(r => r.sku === cLow || (r.barsNorm || r.bars).includes(cNorm));
-      if (rows.length) return match(rows, cNorm, qr);
+      const cTrim = String(code).trim(), cNorm = _nc(cTrim), cLow = cNorm.toLowerCase();
+      const rows = (index.codes.get(cLow) || []).filter(r => r.sku === cLow || (r.barsLow || r.bars.map(b => _nc(b).toLowerCase())).includes(cLow));
+      if (rows.length) return match(rows, cTrim, qr);
     }
     if (qr.regNo) {
       const rows = index.rows.filter(({p}) => [p.regNo,p.barcode].some(s => s?.toUpperCase() === qr.regNo) || p.remark?.toUpperCase().includes(qr.regNo));
@@ -8098,10 +8152,10 @@ function checkOpen(id) {
     activeScanLk = lk;
     const rawC = String(code || '').trim();
     const _ncS = typeof normSearchCode === 'function' ? normSearchCode : x => String(x || '').trim();
-    const normC = _ncS(rawC);
-    if (normC) {
+    const normCLow = _ncS(rawC).toLowerCase();
+    if (normCLow) {
       const litU = [p, ...(p.units || [])].filter(u => u && u.barcode && String(u.barcode).trim() === rawC);
-      const uHits = litU.length ? litU : [p, ...(p.units || [])].filter(u => u && u.barcode && _ncS(u.barcode) === normC);
+      const uHits = litU.length ? litU : [p, ...(p.units || [])].filter(u => u && u.barcode && _ncS(u.barcode).toLowerCase() === normCLow);
       if (uHits.length > 1) return { error: '条码对应多个单位，请核对商品档案' };
     }
     const lineObj = (o.lines || []).find(l => (l.lineId || (o.byBin ? `${l.productId}|${l.binId || '__unassigned__'}` : l.productId)) === lk)
@@ -8147,49 +8201,54 @@ function checkOpen(id) {
       if (invScanSnap.co !== null && typeof _curSessionCo === 'function' && invScanSnap.co !== _curSessionCo()) return { error: '盘点会话已失效' };
       if (typeof _activeInvScanReq !== 'undefined' && _activeInvScanReq && String(_activeInvScanReq.id) !== String(session)) return { error: '盘点单已关闭' };
       if (session !== scanSession || !tb.isConnected || !$('#mask').classList.contains('show')) return {error:'盘点单已关闭'};
+      // P1-A: Identify literal original identity in the FULL authorized catalog FIRST,
+      // then verify membership in this stocktake order (never fold onto a different in-doc product).
       const _prodsCk = typeof db !== 'undefined' && Array.isArray(db.products) ? db.products : null;
-      const inDocProds = _prodsCk ? [...new Set((o.lines || []).map(l => l.productId))].map(pid => (typeof byId === 'function' ? byId(_prodsCk, pid) : _prodsCk.find(x => x.id === pid))).filter(Boolean) : [];
+      const rawScan = String(code || '').trim();
       const scanRes = (_prodsCk && typeof resolveExactProductMatch === 'function')
-        ? resolveExactProductMatch(inDocProds, String(code || '').trim(), { parseScanRules: true })
-        : { p: findProduct(String(code || '').trim()) };
-      if (scanRes.ambiguous) return { error: '匹配到多个商品，请核对编码或在列表中点选目标商品' };
+        ? resolveExactProductMatch(_prodsCk, rawScan, { parseScanRules: true })
+        : (typeof findProductDetailed === 'function' ? findProductDetailed(rawScan) : { p: findProduct(rawScan) });
+      if (scanRes.ambiguous) return { error: scanRes.error || '匹配到多个商品，请核对编码或在列表中点选目标商品' };
       const p = scanRes.p;
+      const inDocIds = new Set((o.lines || []).map(l => l.productId));
+      if (!p || !inDocIds.has(p.id)) {
+        if (p && p.archived) return { error: `商品「${p.name}」已停用且不在本盘点单中` };
+        return { error: p ? `本盘点单中没有该商品：${p.name}（${rawScan}）` : '本盘点单中没有该商品' };
+      }
       const picked = pickScanInput(p);
       if (picked.error) return { error: picked.error };
-      return addScan(p, code, picked.inp);
+      return addScan(p, scanRes.matchedCode || rawScan, picked.inp);
     };
   }
   $('#ckQ').addEventListener('keydown', e => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key !== 'Enter') return;
     const code = e.target.value.trim();
+    // P1-A: Identify literal original identity in the FULL authorized catalog FIRST,
+    // then verify membership in this stocktake order (never fold onto a different in-doc product).
     const _prodsCk = typeof db !== 'undefined' && Array.isArray(db.products) ? db.products : null;
-    const inDocProds = _prodsCk ? [...new Set((o.lines || []).map(l => l.productId))].map(pid => (typeof byId === 'function' ? byId(_prodsCk, pid) : _prodsCk.find(x => x.id === pid))).filter(Boolean) : [];
-    const inDocRes = (_prodsCk && typeof resolveExactProductMatch === 'function')
-      ? resolveExactProductMatch(inDocProds, code, { parseScanRules: true })
-      : { p: findProduct(code) };
-    if (inDocRes.ambiguous) {
+    const scanRes = (_prodsCk && typeof resolveExactProductMatch === 'function')
+      ? resolveExactProductMatch(_prodsCk, code, { parseScanRules: true })
+      : (typeof findProductDetailed === 'function' ? findProductDetailed(code) : { p: findProduct(code) });
+    if (scanRes.ambiguous) {
       filter();
-      const names = (inDocRes.candidates || []).slice(0, 3).map(x => x.name).join('、');
-      return toast(`匹配到 ${inDocRes.candidates.length} 个商品（${names}），请在下方列表中点击目标行后再录入`, 'error');
+      const names = (scanRes.candidates || []).slice(0, 3).map(x => x.name).join('、');
+      return toast(names ? `匹配到 ${scanRes.candidates.length} 个商品（${names}），请在下方列表中点击目标行后再录入` : (scanRes.error || '匹配到多个商品，请核对编码或点选目标行'), 'error');
     }
-    let p = inDocRes.p;
-    if (!p) {
-      const globalRes = typeof findProductDetailed === 'function' ? findProductDetailed(code) : { p: findProduct(code) };
-      if (globalRes.ambiguous) {
-        filter();
-        const names = (globalRes.candidates || []).slice(0, 3).map(x => x.name).join('、');
-        return toast(`匹配到 ${globalRes.candidates.length} 个商品（${names}），请核对编码或点选目标行`, 'error');
-      }
-      p = globalRes.p;
+    const p = scanRes.p;
+    const inDocIds = new Set((o.lines || []).map(l => l.productId));
+    if (!p || !inDocIds.has(p.id) || !tb.querySelector(`tr[data-pid="${p.id}"]`)) {
+      e.target.value = ''; filter();
+      if (p && p.archived) return toast(`商品「${p.name}」已停用且不在本盘点单中`, 'error');
+      return toast(p ? `本盘点单中没有该商品：${p.name}（${code}）` : '本盘点单中没有该商品：' + code, 'error');
     }
-    if (!p || !tb.querySelector(`tr[data-pid="${p.id}"]`)) { e.target.value = ''; filter(); return toast('本盘点单中没有该商品：' + code, 'error'); }
+    const effectiveCode = scanRes.matchedCode || code;
     const picked = pickScanInput(p);
     if ($('#ckLoop') && $('#ckLoop').checked) {  // 扫码累加：一次 +1，箱条码 + 一箱的数量
       e.target.value = '';
       if (picked.error) return toast(picked.error, 'error');
       const inp = picked.inp;
-      const result = addScan(p, code, inp);
+      const result = addScan(p, effectiveCode, inp);
       if (result.error) return toast(result.error, 'error');
       const tr = inp.closest('tr'); tr.scrollIntoView({block:'center'});
       tr.style.background = 'var(--primary-soft, rgba(99,102,241,.12))'; setTimeout(() => { tr.style.background = ''; }, 600);
@@ -28688,21 +28747,34 @@ function uxRequestEditor(){
         if(!lastAll.length)return;
         const rawQ=String(search.value||'').trim();
         let res;
+        // P1-A: Resolve against the FULL authorized catalog (including archived) first so an archived exact
+        // full-width target is NOT skipped in favor of an active half-width sibling.
+        const fullCatalog=Array.isArray(db?.products)?db.products:lastAll;
         if(typeof resolveExactProductMatch==='function'){
-          res=resolveExactProductMatch(lastAll,rawQ,{activeOnly:true});
+          res=resolveExactProductMatch(fullCatalog,rawQ,{activeOnly:true,parseScanRules:true});
         }else{
-          const qLow=rawQ.toLowerCase(),qNorm=_prNorm(rawQ);
-          const litHits=lastAll.filter(p=>String(p.sku||'').trim()===rawQ||String(p.barcode||'').trim()===rawQ||(p.units||[]).some(u=>u&&String(u.barcode||'').trim()===rawQ));
-          const litNameHits=!litHits.length?lastAll.filter(p=>String(p.name||'').trim()===rawQ):[];
-          const normHits=!litHits.length&&!litNameHits.length?lastAll.filter(p=>_prNorm(p.sku)===qNorm||_prNorm(p.barcode)===qNorm||(p.units||[]).some(u=>u&&_prNorm(u.barcode)===qNorm)||_prNorm(p.name)===qNorm||String(p.sku||'').trim().toLowerCase()===qLow):[];
-          const exact=litHits.length?litHits:(litNameHits.length?litNameHits:normHits);
-          res=exact.length===1?{p:exact[0]}:(exact.length>1?{p:null,ambiguous:true,candidates:exact}:{p:null});
+          const qNorm=_prNorm(rawQ);
+          const litHits=fullCatalog.filter(p=>String(p.sku||'').trim()===rawQ||String(p.barcode||'').trim()===rawQ||(p.units||[]).some(u=>u&&String(u.barcode||'').trim()===rawQ));
+          const litNameHits=!litHits.length?fullCatalog.filter(p=>String(p.name||'').trim()===rawQ):[];
+          const litGroup=litHits.length?litHits:litNameHits;
+          if(litGroup.length){
+            const actLit=litGroup.filter(p=>!p.archived);
+            res=actLit.length===1?{p:actLit[0]}:(actLit.length>1?{p:null,ambiguous:true,candidates:actLit}:{p:null,archivedOnly:true,candidates:litGroup});
+          }else{
+            const normHits=lastAll.filter(p=>_prNorm(p.sku)===qNorm||_prNorm(p.barcode)===qNorm||(p.units||[]).some(u=>u&&_prNorm(u.barcode)===qNorm)||_prNorm(p.name)===qNorm);
+            res=normHits.length===1?{p:normHits[0]}:(normHits.length>1?{p:null,ambiguous:true,candidates:normHits}:{p:null});
+          }
         }
-        if(res.p){select.value=res.p.id;select.onchange();return;}
+        if(res.p&&!res.p.archived){
+          if(!lastAll.includes(res.p))options(true);
+          select.value=res.p.id;select.onchange();return;
+        }
         if(hint){
-          hint.textContent=res.ambiguous
-            ?`匹配到 ${res.candidates.length} 个商品，请在下方下拉框中明确点选`
-            :`已筛选 ${lastAll.length} 个候选商品，请在下拉框中点击确认选择`;
+          hint.textContent=res.archivedOnly
+            ?`商品「${res.candidates?.[0]?.name||rawQ}」已停用，不可自动选用`
+            :res.ambiguous
+              ?`匹配到 ${res.candidates.length} 个商品，请在下方下拉框中明确点选`
+              :`已筛选 ${lastAll.length} 个候选商品，请在下拉框中点击确认选择`;
         }
       });
     }

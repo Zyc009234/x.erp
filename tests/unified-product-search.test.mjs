@@ -751,8 +751,10 @@ test('P1 原字面唯一精确匹配优先：全半角不同 SKU 与简繁不同
   assert.equal(ambName.ambiguous, true);
   assert.equal(ambName.candidates.length, 2);
 
-  // Active beats archived across tiers
-  assert.equal(ctx.findProduct('ARCH1')?.id, 'p_act');
+  // Dot 10:37 P1-A: literal exact archived identity (ARCH1) MUST NOT fold onto a different active product (arch1)
+  assert.equal(ctx.findProduct('ARCH1')?.id, 'p_arch');
+  assert.equal(ctx.resolveExactProductMatch(prods, 'ARCH1', { activeOnly: true }).p, null);
+  assert.equal(ctx.resolveExactProductMatch(prods, 'ARCH1', { activeOnly: true }).archivedOnly, true);
 
   // unitByCode literal-first + same-product duplicate unit barcode rejected
   const dupUnitProd = { id: 'u1', unit: '个', barcode: '123', units: [{ name: '盒', barcode: '１２３' }, { name: '箱', barcode: '123' }] };
@@ -769,10 +771,10 @@ test('P1 原字面唯一精确匹配优先：全半角不同 SKU 与简繁不同
   const ambCombo = ctx.resolveComboProduct(idx, 'sku001', () => true);
   assert.ok(ambCombo.error && ambCombo.candidates.length === 2, 'ambiguous combo returns error + candidates');
 
-  // Static check: stocktake #ckQ Enter and __xerpInventoryScan use resolveExactProductMatch & never silently increment ambiguous matches
+  // Static check: stocktake #ckQ Enter and __xerpInventoryScan resolve FULL catalog first, then verify membership
   assert.match(afterHtml, /const scanRes = \(_prodsCk && typeof resolveExactProductMatch === 'function'\)/);
-  assert.match(afterHtml, /if \(scanRes\.ambiguous\) return \{ error: '匹配到多个商品，请核对编码或在列表中点选目标商品' \};/);
-  assert.match(afterHtml, /if \(inDocRes\.ambiguous\) \{/);
+  assert.match(afterHtml, /if \(scanRes\.ambiguous\) return \{ error: scanRes\.error \|\| '匹配到多个商品，请核对编码或在列表中点选目标商品' \};/);
+  assert.match(afterHtml, /const inDocIds = new Set\(\(o\.lines \|\| \[\]\)\.map\(l => l\.productId\)\);/);
   assert.doesNotMatch(afterHtml, /const pick=lastAll\.length===1\?lastAll\[0\]:/);
 });
 
@@ -838,4 +840,144 @@ test('P2 采购申请单：单一模糊前缀候选按 Enter 不得自动选中�
   keydownHandler({ key: 'Enter', isComposing: false, keyCode: 13, preventDefault() {} });
   assert.equal(select.value, 'p_full', 'unique literal exact match selects right product');
   assert.equal(dispatched, 1);
+});
+
+test('Dot 10:37 P1-A: stocktake full-catalog identity check stops out-of-doc full-width target from hitting in-doc half-width product; PR Enter stops archived full-width from selecting active half-width', () => {
+  const pHalf = { id: 'p_half', sku: 'SKU001', barcode: 'SKU001', name: '半角商品', unit: '个', units: [] };
+  const pFull = { id: 'p_full', sku: 'ＳＫＵ００１', barcode: 'ＳＫＵ００１', name: '全角商品', unit: '个', units: [] };
+  const pFullArch = { id: 'p_full_arch', sku: 'ＳＫＵ００１', barcode: 'ＳＫＵ００１', name: '全角停用商品', unit: '个', units: [], archived: true };
+
+  // Stocktake source guard: must resolve against FULL _prodsCk before checking inDocIds
+  const invS = afterHtml.indexOf('window.__xerpInventoryScan =');
+  const invFn = afterHtml.slice(invS, afterHtml.indexOf("if ($('#ckLoop')", invS));
+  assert.match(invFn, /resolveExactProductMatch\(_prodsCk,\s*rawScan,\s*\{\s*parseScanRules:\s*true\s*\}\)/);
+  assert.match(invFn, /resolveExactProductMatch\(_prodsCk,\s*code,\s*\{\s*parseScanRules:\s*true\s*\}\)/);
+  assert.match(invFn, /inDocIds\.has\(p\.id\)/);
+
+  // 1) Stocktake full-catalog resolution: scanning full-width target resolves pFull (NOT pHalf)
+  const ctx1 = vm.createContext({
+    db: { products: [pHalf, pFull], settings: {} },
+    prodLabel: p => `${p.name}`,
+    window: {},
+  });
+  vm.runInContext(slice(afterHtml, 'const _T2S_HEX =', 'function prodSearchFields'), ctx1);
+  vm.runInContext(extractFunc(afterHtml, 'parseScanCodeByRules'), ctx1);
+  vm.runInContext(extractFunc(afterHtml, 'resolveExactProductMatch'), ctx1);
+  const fullHit = ctx1.resolveExactProductMatch([pHalf, pFull], 'ＳＫＵ００１', { parseScanRules: true });
+  assert.equal(fullHit.p?.id, 'p_full', 'full-width literal must resolve to p_full so membership check rejects it instead of mutating p_half');
+  assert.equal(fullHit.matchedTier, 'literal');
+
+  // 2) Archived full-width + active half-width: literal archived MUST stop and NEVER fall through to pHalf!
+  const archStop = ctx1.resolveExactProductMatch([pHalf, pFullArch], 'ＳＫＵ００１', { activeOnly: true, parseScanRules: true });
+  assert.equal(archStop.p, null, 'archived full-width literal MUST NOT fall through to active half-width');
+  assert.equal(archStop.archivedOnly, true);
+  assert.equal(archStop.candidates[0].id, 'p_full_arch');
+
+  const archStopStocktake = ctx1.resolveExactProductMatch([pHalf, pFullArch], 'ＳＫＵ００１', { activeOnly: false, parseScanRules: true });
+  assert.equal(archStopStocktake.p?.id, 'p_full_arch');
+  assert.equal(archStopStocktake.archived, true);
+
+  // 3) PR Enter live handler with archived full-width + active half-width
+  let keydownHandler = null;
+  const searchEl = {
+    type: '', placeholder: '', value: '',
+    addEventListener(ev, fn) { if (ev === 'keydown') keydownHandler = fn; },
+    oninput: null,
+  };
+  const hintEl = { className: '', dataset: {}, style: {}, textContent: '', innerHTML: '', querySelector: () => null };
+  let changed = 0;
+  const select = {
+    dataset: {}, disabled: false, value: '',
+    before() {}, after() {}, replaceChildren() {},
+    closest: () => ({ querySelector: () => ({ value: '' }) }),
+    onchange() { changed++; },
+  };
+  const prCtx = vm.createContext({
+    db: { products: [pHalf, pFullArch], settings: {} },
+    byId: (arr, id) => arr.find(x => x.id === id),
+    prodOf: id => [pHalf, pFullArch].find(x => x.id === id),
+    prodLabel: p => `${p.name}`,
+    defaultUnitFor: () => '个',
+    esc: s => String(s ?? ''),
+    Option: function(t, v) { this.text = t; this.value = v; },
+    $$: () => [select],
+    $: id => id === '#mOk' ? { click() {}, after() {} } : id === '#mform' ? { dataset: {} } : null,
+    document: { createElement: tag => tag === 'div' ? hintEl : searchEl },
+    window: {},
+  });
+  vm.runInContext(slice(afterHtml, 'const _T2S_HEX =', 'function prodSearchFields'), prCtx);
+  vm.runInContext(extractFunc(afterHtml, 'parseScanCodeByRules'), prCtx);
+  vm.runInContext(extractFunc(afterHtml, 'resolveExactProductMatch'), prCtx);
+  vm.runInContext(extractFunc(afterHtml, 'uxRequestEditor'), prCtx);
+  prCtx.uxRequestEditor();
+  searchEl.value = 'ＳＫＵ００１';
+  keydownHandler({ key: 'Enter', isComposing: false, keyCode: 13, preventDefault() {} });
+  assert.equal(select.value, '', 'PR Enter MUST NOT select active half-width when literal target is archived full-width');
+  assert.equal(changed, 0);
+  assert.match(hintEl.textContent, /已停用，不可自动选用/);
+});
+
+test('Dot 10:37 P1-B: same-product main/pack barcode collision rejects folded ambiguity & scan rules parse RAW string before normalization', () => {
+  const pPack = {
+    id: 'p_pack',
+    sku: 'PK-001',
+    barcode: 'ABC001',
+    name: '多单位测试品',
+    unit: '个',
+    units: [{ name: '箱', rate: 10, barcode: 'ＡＢＣ００１' }],
+  };
+  const pPackCase = {
+    id: 'p_pack2',
+    sku: 'PK-002',
+    barcode: 'XYZ001',
+    name: '大小写多单位品',
+    unit: '个',
+    units: [{ name: '箱', rate: 12, barcode: 'xyz001' }],
+  };
+  const rules = [
+    { id: 'r1', name: '全角竖线规则', enabled: true, mode: 'delimiter', delimiter: '｜', skuIndex: 0, batchIndex: 1 },
+  ];
+  const ctx = vm.createContext({
+    db: { products: [pPack, pPackCase], settings: { scanParseRules: rules } },
+    prodLabel: p => `${p.name}`,
+    parseAgriQr: () => null,
+    window: {},
+    toast: () => {},
+  });
+  vm.runInContext(slice(afterHtml, 'const _T2S_HEX =', 'function prodSearchFields'), ctx);
+  vm.runInContext(slice(afterHtml, 'const unitsOf =', 'const unitValid =') + '\nthis.unitByCode=unitByCode;this.rateOf=rateOf;', ctx);
+  vm.runInContext(extractFunc(afterHtml, 'parseScanCodeByRules'), ctx);
+  vm.runInContext(extractFunc(afterHtml, 'resolveExactProductMatch'), ctx);
+  vm.runInContext(slice(afterHtml, 'const COMBO_LIMIT =', 'function comboCanCreate'), ctx);
+
+  const idx = ctx.productIndex([pPack, pPackCase]);
+
+  // 1) Literal full-width pack barcode picks pack unit (rate=10), NOT base unit!
+  const litPack = ctx.resolveComboProduct(idx, 'ＡＢＣ００１', () => true);
+  assert.equal(litPack.p?.id, 'p_pack');
+  assert.equal(ctx.unitByCode(pPack, litPack.code), '箱');
+  assert.equal(ctx.rateOf(pPack, ctx.unitByCode(pPack, litPack.code)), 10);
+
+  // 2) Folded query colliding across main 'ABC001' and pack 'ＡＢＣ００１' -> MUST reject ambiguity, NOT pick base unit!
+  const foldCollide = ctx.resolveComboProduct(idx, 'abc001', () => true);
+  assert.ok(foldCollide.error && /多个单位/.test(foldCollide.error), `expected multi-unit collision error, got: ${JSON.stringify(foldCollide)}`);
+  assert.equal(foldCollide.p, undefined);
+  assert.equal(ctx.unitByCode(pPack, 'abc001'), '');
+
+  const foldCaseCollide = ctx.resolveComboProduct(idx, 'ＸＹＺ００１', () => true);
+  assert.ok(foldCaseCollide.error && /多个单位/.test(foldCaseCollide.error), `expected case+width multi-unit collision error, got: ${JSON.stringify(foldCaseCollide)}`);
+  assert.equal(ctx.unitByCode(pPackCase, 'ＸＹＺ００１'), '');
+
+  // 3) Delimiter rule with full-width delimiter '｜' AND full-width pack barcode -> raw rule runs BEFORE folding!
+  const rawRuleRes = ctx.resolveComboProduct(idx, 'ＡＢＣ００１｜LOT-2026', () => true);
+  assert.equal(rawRuleRes.p?.id, 'p_pack', 'delimiter rule must parse raw full-width string before normalization');
+  assert.equal(rawRuleRes.code, 'ＡＢＣ００１');
+  assert.equal(ctx.unitByCode(pPack, rawRuleRes.code), '箱', 'pack unit preserved through delimiter rule extraction');
+  assert.equal(ctx.window._lastParsedScan.batchNo, 'LOT-2026');
+
+  // Same for resolveExactProductMatch (stocktake / findProductDetailed)
+  const exactRuleRes = ctx.resolveExactProductMatch([pPack, pPackCase], 'ＡＢＣ００１｜LOT-99', { parseScanRules: true });
+  assert.equal(exactRuleRes.p?.id, 'p_pack');
+  assert.equal(exactRuleRes.matchedCode, 'ＡＢＣ００１');
+  assert.equal(ctx.unitByCode(pPack, exactRuleRes.matchedCode), '箱');
 });
