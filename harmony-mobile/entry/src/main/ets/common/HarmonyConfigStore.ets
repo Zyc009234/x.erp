@@ -163,7 +163,7 @@ export class HarmonyConfigStore {
         readTimeout: 5000,
         header: {
           'Accept': 'application/json',
-          'User-Agent': 'x.erp-harmony/3.2.0'
+          'User-Agent': 'x.erp-harmony/3.2.1'
         }
         // TLS verification stays enabled by default; never globally bypass invalid certificates.
       });

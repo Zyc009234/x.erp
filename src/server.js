@@ -20,7 +20,7 @@ const tls = require('tls');
 const zlib = require('zlib');
 const { DatabaseSync } = require('node:sqlite');
 
-const VERSION = '3.2.0';
+const VERSION = '3.2.1';
 const AGRI=require('./agri-grain');
 const CONTRACT_RICH=require('./contract-richtext');
 const EA=require('./ecommerce-analytics');
