@@ -2089,6 +2089,12 @@ async function reload() {
   const sig = (d.dataHash || JSON.stringify(d.data)) + JSON.stringify(d.settings) + JSON.stringify(ME.perms);
   const changed = sig !== dataSig; dataSig = sig;
   if (changed && typeof ui !== 'undefined') ui.crLast = null;
+  const _prevDashDef = (typeof db !== 'undefined' && db && db.settings && db.settings.dashboardDefaultTheme) || '';
+  const _nextDashDef = (d.settings && d.settings.dashboardDefaultTheme) || '';
+  if (!_nextDashDef || _nextDashDef !== _prevDashDef) {
+    globalThis.__xerpDashSessionTheme = '';
+    globalThis.__xerpDashSessionScope = '';
+  }
   db = {warehouses:[], transferDocs:[], batches:[], serials:[], carriers:[], shipments:[], shipBills:[], deliveries:[], expenses:[], advances:[], partyPayments:[], projects:[], contracts:[], contractTpls:[], attendance:[], leaves:[], payrolls:[], fixedAssets:[], engJobs:[], repairOrders:[], fieldPlots:[], farmLogs:[], grainVehicles:[], grainTransports:[], grainReturns:[], grainConfirmations:[], dryingSettlements:[], grainSettlements:[], outsourceOrders:[], ...d.data, settings:{...d.settings, version:d.version, theme:db.settings.theme, pageSize:db.settings.pageSize, user:ME.name}};
   if (typeof ui === "object" && ui) {
     if (ui.invWh && !byId(db.warehouses, ui.invWh)) {
@@ -3607,6 +3613,10 @@ function getDashTheme() {
       globalThis.__xerpDashSessionScope = '';
     }
     return def;
+  }
+  if (globalThis.__xerpDashSessionTheme || globalThis.__xerpDashSessionScope) {
+    globalThis.__xerpDashSessionTheme = '';
+    globalThis.__xerpDashSessionScope = '';
   }
   const v = typeof LS !== 'undefined' && LS ? LS.get(dashThemeKey(), 'classic') : 'classic';
   return (v === 'tech' || v === 'luxury' || v === 'classic') ? v : 'classic';

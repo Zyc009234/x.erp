@@ -313,6 +313,69 @@ test('VM: getDashTheme/setDashTheme obey ledger default, ignore stale localStora
   assert.equal(ctx.getDashTheme(), 'luxury');
 });
 
+test('Dot P2: clearing ledger default clears stale session override so re-enabling the same theme never resurrects old temporary choice', () => {
+  const store = new Map([['dashTheme:u1', 'luxury'], ['dashTheme:u2', 'classic']]);
+  const ctx = vm.createContext({
+    LS: {
+      get: (k, d) => (store.has(k) ? store.get(k) : d),
+      set: (k, v) => { store.set(k, v); },
+    },
+    ME: { id: 'u1' },
+    SERVER_ADDR: 'http://127.0.0.1:4100',
+    location: { origin: 'http://127.0.0.1:4100', pathname: '/ledgerA/' },
+    db: { settings: { dashboardDefaultTheme: 'tech' } },
+    _dashFullscreen: false,
+    render: () => {},
+  });
+  vm.runInContext([
+    extractFn('dashThemeKey'),
+    extractFn('getDashTheme'),
+    extractFn('setDashTheme'),
+  ].join('\n'), ctx);
+
+  // Exact Dot scenario: default tech -> user temp switches tech -> classic -> another admin clears default -> user reads (restores personal luxury & clears session state) -> admin re-sets tech -> must be tech (NOT classic!)
+  assert.equal(ctx.getDashTheme(), 'tech');
+  ctx.setDashTheme('classic');
+  assert.equal(ctx.getDashTheme(), 'classic');
+  assert.equal(store.get('dashTheme:u1'), 'luxury', 'personal preference must remain untouched');
+
+  delete ctx.db.settings.dashboardDefaultTheme;
+  assert.equal(ctx.getDashTheme(), 'luxury', 'clearing default restores personal preference');
+  assert.equal(vm.runInContext('globalThis.__xerpDashSessionTheme', ctx), '');
+  assert.equal(vm.runInContext('globalThis.__xerpDashSessionScope', ctx), '');
+
+  ctx.db.settings.dashboardDefaultTheme = 'tech';
+  assert.equal(ctx.getDashTheme(), 'tech', 're-enabling same theme MUST NOT resurrect stale temporary classic');
+  assert.equal(store.get('dashTheme:u1'), 'luxury');
+
+  // Switch default to a different theme and back after temporary override
+  ctx.setDashTheme('classic');
+  assert.equal(ctx.getDashTheme(), 'classic');
+  ctx.db.settings.dashboardDefaultTheme = 'luxury';
+  assert.equal(ctx.getDashTheme(), 'luxury');
+  ctx.db.settings.dashboardDefaultTheme = 'tech';
+  assert.equal(ctx.getDashTheme(), 'tech');
+
+  // Switch ledger path and back after temporary override
+  ctx.setDashTheme('classic');
+  assert.equal(ctx.getDashTheme(), 'classic');
+  ctx.location = { origin: 'http://127.0.0.1:4100', pathname: '/ledgerB/' };
+  assert.equal(ctx.getDashTheme(), 'tech');
+  ctx.location = { origin: 'http://127.0.0.1:4100', pathname: '/ledgerA/' };
+  assert.equal(ctx.getDashTheme(), 'tech');
+
+  // Switch user accounts after temporary override; each user's personal LS stays untouched
+  ctx.setDashTheme('classic');
+  ctx.ME = { id: 'u2' };
+  assert.equal(ctx.getDashTheme(), 'tech');
+  ctx.ME = { id: 'u1' };
+  assert.equal(ctx.getDashTheme(), 'tech');
+  delete ctx.db.settings.dashboardDefaultTheme;
+  assert.equal(ctx.getDashTheme(), 'luxury');
+  ctx.ME = { id: 'u2' };
+  assert.equal(ctx.getDashTheme(), 'classic');
+});
+
 test('UI source check: general settings exposes #setDashDefaultTheme / #sDashDefaultTheme / saveDashDefaultTheme cleanly', () => {
   assert.ok(HTML.includes('id="setDashDefaultTheme"'));
   assert.ok(HTML.includes('id="sDashDefaultTheme"'));
