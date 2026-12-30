@@ -663,9 +663,9 @@ html.mobile .spec-sub{display:block;margin-top:2px}
 .ct-col-row input[type="text"],.ct-col-row input[type="number"]{height:30px;font-size:12px;padding:2px 6px;min-width:0;width:100%}
 .ct-col-ops{display:flex;gap:4px;flex:none}
 .ct-col-ops .btn.sm{padding:2px 7px;min-height:28px;font-size:12px}
-.ct-items-tbl thead{display:table-header-group}
-.ct-items-tbl tr{break-inside:avoid;page-break-inside:avoid}
-.ct-items-tbl th,.ct-items-tbl td{word-break:break-word}
+.ct-items-tbl thead,.ct-md-tbl thead{display:table-header-group}
+.ct-items-tbl tr,.ct-md-tbl tr{break-inside:avoid;page-break-inside:avoid}
+.ct-items-tbl th,.ct-items-tbl td,.ct-md-tbl th,.ct-md-tbl td{word-break:break-word}
 .ct-sign-cfg-panel{border:1px solid var(--border);border-radius:10px;padding:10px;margin:0 0 10px;background:var(--panel)}
 .ct-sign-head-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
 .ct-sign-row-ed{display:grid;grid-template-columns:minmax(84px,.9fr) minmax(0,1.2fr) minmax(0,1.2fr) auto;gap:6px;align-items:center;padding:5px 0;border-top:1px dashed var(--border)}
@@ -23735,7 +23735,7 @@ function contractSignBankBlock(r) {
   };
   const otherSide = {
     name: (party && (party.invoiceTitle || party.name)) || r.partyName || '',
-    taxId: (party && (party.taxId || party.bizLicense)) || '',
+    taxId: (party && String(party.taxId || '').trim()) || '',
     rep: (party && party.contact) || '',
     addr: (party && (party.regAddress || party.address)) || '',
     phone: (party && (party.regPhone || party.phone)) || '',
@@ -30983,23 +30983,54 @@ function renderContractContentHtml(text, layout = {}, sections = null) {
     const lines = String(blockText || '').split('\n');
     const out = [];
     const isPipeRow = s => /^\|.+\|$/.test(s.trim());
-    const isSepRow = s => /^\|\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|$/.test(s.trim());
+    const isSepRow = s => /^\|\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|$/.test(s.trim());
     const splitCells = s => s.trim().slice(1, -1).split('|').map(c => c.trim());
+    const sepAlign = s => {
+      const t = String(s || '').trim();
+      if (/^:-+:$/.test(t)) return 'center';
+      if (/^-+:$/.test(t)) return 'right';
+      if (/^:-+$/.test(t)) return 'left';
+      return '';
+    };
+    const matchesItemCol = (headerText, col) => {
+      const h = String(headerText || '').trim();
+      if (!col) return false;
+      if (h === col.header) return true;
+      const def = typeof CT_ITEM_FIELD_MAP !== 'undefined' ? CT_ITEM_FIELD_MAP.get(col.key) : null;
+      if (def && def.currencySuffix && col.header === `${def.defaultLabel}(元)`) {
+        const escL = def.defaultLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return h === def.defaultLabel || new RegExp(`^${escL}\\([^()]{1,12}\\)$`).test(h);
+      }
+      return false;
+    };
     for (let i = 0; i < lines.length; i++) {
       if (isPipeRow(lines[i]) && i + 1 < lines.length && isSepRow(lines[i + 1])) {
         const headers = splitCells(lines[i]);
+        const seps = splitCells(lines[i + 1]);
+        if (!headers.length || seps.length !== headers.length) {
+          out.push(`<div style="white-space:pre-wrap;min-height:1em">${esc(lines[i])}</div>`);
+          continue;
+        }
         i += 2;
         const bodyRows = [];
         while (i < lines.length && isPipeRow(lines[i])) { bodyRows.push(splitCells(lines[i])); i++; }
         i--;
         const numCol = h => /数量|单价|小计|金额|税额|合计|折扣/.test(h);
         const cfgCols = layout && layout.itemsTable ? resolveContractTableColumnsClient(layout.itemsTable, { label: '元' }) : null;
-        const matchedCols = cfgCols && cfgCols.length === headers.length ? cfgCols : null;
-        const widths = matchedCols ? buildContractColgroupClient(matchedCols) : { colgroup: '', normWidths: null, tableStyle: '' };
-        const tblStyle = widths.normWidths
-          ? `width:100%;table-layout:fixed;border-collapse:collapse;margin:10px 0;font-size:${Math.max(11, fontSize - 1)}px`
-          : `width:100%;border-collapse:collapse;margin:10px 0;font-size:${Math.max(11, fontSize - 1)}px`;
-        out.push(`<table class="ct-items-tbl" style="${tblStyle}">${widths.colgroup}<thead><tr>${headers.map((h, ci) => `<th style="${widths.normWidths ? `width:${widths.normWidths[ci]}%;` : ''}border:1px solid #333;padding:5px 7px;background:#f3f4f6;text-align:${matchedCols ? matchedCols[ci].align : (numCol(h) ? 'right' : 'left')};font-weight:600;word-break:break-word">${esc(h)}</th>`).join('')}</tr></thead><tbody>${bodyRows.map(r => `<tr>${headers.map((h, ci) => `<td style="border:1px solid #333;padding:5px 7px;text-align:${matchedCols ? matchedCols[ci].align : (numCol(h) ? 'right' : ci === 0 ? 'center' : 'left')};word-break:break-word">${esc(r[ci] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+        // Match items-table config strictly by column headers/structure, never by column count alone
+        const matchedCols = cfgCols && cfgCols.length === headers.length && headers.every((h, ci) => matchesItemCol(h, cfgCols[ci])) ? cfgCols : null;
+        if (matchedCols) {
+          const widths = buildContractColgroupClient(matchedCols);
+          const tblStyle = widths.normWidths
+            ? `width:100%;table-layout:fixed;border-collapse:collapse;margin:10px 0;font-size:${Math.max(11, fontSize - 1)}px`
+            : `width:100%;border-collapse:collapse;margin:10px 0;font-size:${Math.max(11, fontSize - 1)}px`;
+          out.push(`<table class="ct-items-tbl" data-ct-table="items" style="${tblStyle}">${widths.colgroup}<thead><tr>${headers.map((h, ci) => `<th style="${widths.normWidths ? `width:${widths.normWidths[ci]}%;` : ''}border:1px solid #333;padding:5px 7px;background:#f3f4f6;text-align:${matchedCols[ci].align};font-weight:600;word-break:break-word">${esc(h)}</th>`).join('')}</tr></thead><tbody>${bodyRows.map(r => `<tr>${headers.map((h, ci) => `<td style="border:1px solid #333;padding:5px 7px;text-align:${matchedCols[ci].align};word-break:break-word">${esc(r[ci] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+        } else {
+          const tblStyle = `width:100%;border-collapse:collapse;margin:10px 0;font-size:${Math.max(11, fontSize - 1)}px`;
+          const thAlign = (h, ci) => sepAlign(seps[ci]) || (numCol(h) ? 'right' : 'left');
+          const tdAlign = (h, ci) => sepAlign(seps[ci]) || (numCol(h) ? 'right' : (ci === 0 && /^(序号|编号|#|No\.?)$/i.test(h) ? 'center' : 'left'));
+          out.push(`<table class="ct-md-tbl" style="${tblStyle}"><thead><tr>${headers.map((h, ci) => `<th style="border:1px solid #333;padding:5px 7px;background:#f3f4f6;text-align:${thAlign(h, ci)};font-weight:600;word-break:break-word">${esc(h)}</th>`).join('')}</tr></thead><tbody>${bodyRows.map(r => `<tr>${headers.map((h, ci) => `<td style="border:1px solid #333;padding:5px 7px;text-align:${tdAlign(h, ci)};word-break:break-word">${esc(r[ci] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+        }
       } else {
         out.push(`<div style="white-space:pre-wrap;min-height:1em">${esc(lines[i])}</div>`);
       }
@@ -31133,6 +31164,8 @@ function sanitizeContractHtmlClient(rawHtml){
       else if((k==='colspan'||k==='rowspan')&&(tag==='td'||tag==='th')){const n=parseInt(v,10);if(n>1)outAttrs.push(`${k}="${Math.min(50,n)}"`);}
       else if(k==='span'&&tag==='col'){const n=parseInt(v,10);if(n>1)outAttrs.push(`span="${Math.min(50,n)}"`);}
       else if(k==='border'&&tag==='table'&&(v==='0'||v==='1'))outAttrs.push(`border="${v}"`);
+      else if(tag==='table'&&k==='class'&&v==='ct-items-tbl')outAttrs.push('class="ct-items-tbl"');
+      else if(tag==='table'&&k==='data-ct-table'&&v==='items')outAttrs.push('data-ct-table="items"');
       else if(tag==='img'&&k==='src'){
         if(/^\s*(javascript|vbscript):/i.test(v))stats.strippedScripts++;
         const m=/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i.exec(v);
@@ -31335,13 +31368,13 @@ function renderContractItemsTableHtmlClient(items, label='元', opts={}){
   const {colgroup,normWidths,tableStyle}=buildContractColgroupClient(cols);
   const thead=`<thead><tr>${cols.map((c,ci)=>`<th style="${normWidths?`width:${normWidths[ci]}%;`:''}border:1px solid #333;padding:5px 7px;background-color:#f3f4f6;text-align:${c.align};font-weight:bold;word-break:break-word">${esc(c.header)}</th>`).join('')}</tr></thead>`;
   const chunkSize=100;
-  if(!rows.length)return `<table style="${tableStyle}">${colgroup}${thead}<tbody></tbody></table>`;
+  if(!rows.length)return `<table class="ct-items-tbl" data-ct-table="items" style="${tableStyle}">${colgroup}${thead}<tbody></tbody></table>`;
   const tables=[];
   for(let start=0;start<rows.length;start+=chunkSize){
     const end=Math.min(rows.length,start+chunkSize),sl=rows.slice(start,end);
     const cap=rows.length>chunkSize?`<caption style="text-align:left;font-weight:bold;padding:4px 0">商品明细（第 ${start+1}–${end} 项，共 ${rows.length} 项）</caption>`:'';
     const tbody=`<tbody>${sl.map((it,li)=>{const idx=start+li;return `<tr>${cols.map(c=>`<td style="border:1px solid #333;padding:5px 7px;text-align:${c.align};word-break:break-word">${esc(formatContractItemCellClient(it,c.key,idx,{legacy:c.legacy}))}</td>`).join('')}</tr>`;}).join('')}</tbody>`;
-    tables.push(`<table style="${tableStyle}">${cap}${colgroup}${thead}${tbody}</table>`);
+    tables.push(`<table class="ct-items-tbl" data-ct-table="items" style="${tableStyle}">${cap}${colgroup}${thead}${tbody}</table>`);
   }
   return tables.join('');
 }
@@ -31394,6 +31427,10 @@ function sanitizeContractSignBlockClient(raw) {
     rows: rows.length ? rows : CT_SIGN_DEFAULT_ROWS.map(r => ({ ...r })),
   };
 }
+function resolveContractTaxNoClient(obj) {
+  const o = obj && typeof obj === 'object' ? obj : {};
+  return String(o.taxId || '').trim();
+}
 function materializeContractSignBlockClient(tplSignBlock, { kind = '', partyType = '', company = null, party = null } = {}) {
   if (!tplSignBlock || !tplSignBlock.enabled) return null;
   const base = sanitizeContractSignBlockClient(tplSignBlock);
@@ -31402,7 +31439,7 @@ function materializeContractSignBlockClient(tplSignBlock, { kind = '', partyType
     const o = obj && typeof obj === 'object' ? obj : {};
     return {
       unitName: String(o.invoiceTitle || o.company || o.name || '').trim(),
-      taxNo: String(o.taxId || o.bizLicense || '').trim(),
+      taxNo: resolveContractTaxNoClient(o),
       address: String(o.regAddress || o.address || '').trim(),
       bankName: String(o.bankName || '').trim(),
       bankAccount: String(o.bankAccount || '').trim(),

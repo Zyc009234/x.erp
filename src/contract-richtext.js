@@ -621,6 +621,10 @@ function sanitizeContractHtml(rawHtml, opts = {}) {
         if (v !== null && v > 1) outAttrs.push(`span="${v}"`);
       } else if (ak === 'border' && tag === 'table') {
         if (dv === '0' || dv === '1') outAttrs.push(`border="${dv}"`);
+      } else if (tag === 'table' && ak === 'class' && dv === 'ct-items-tbl') {
+        outAttrs.push('class="ct-items-tbl"');
+      } else if (tag === 'table' && ak === 'data-ct-table' && dv === 'items') {
+        outAttrs.push('data-ct-table="items"');
       } else if (tag === 'img' && ak === 'src') {
         if (/^\s*(javascript|vbscript):/i.test(dv)) stats.strippedScripts++;
         imgSrc = validateDataImage(dv, stats, strict);
@@ -1061,7 +1065,7 @@ function renderContractItemsTableHtml(items, opts = {}) {
   // Paginate large orders into sequential valid tables (<= 100 data rows per table, always <= MAX_TABLE_ROWS)
   const chunkSize = Math.min(100, MAX_TABLE_ROWS - 1);
   if (!rows.length) {
-    return `<table style="${tableStyle}">${colgroup}${thead}<tbody></tbody></table>`;
+    return `<table class="ct-items-tbl" data-ct-table="items" style="${tableStyle}">${colgroup}${thead}<tbody></tbody></table>`;
   }
   const tables = [];
   for (let start = 0; start < rows.length; start += chunkSize) {
@@ -1077,7 +1081,7 @@ function renderContractItemsTableHtml(items, opts = {}) {
         return `<td style="border:1px solid #333;padding:5px 7px;text-align:${c.align};word-break:break-word">${escHtml(v)}</td>`;
       }).join('')}</tr>`;
     }).join('')}</tbody>`;
-    tables.push(`<table style="${tableStyle}">${caption}${colgroup}${thead}${tbody}</table>`);
+    tables.push(`<table class="ct-items-tbl" data-ct-table="items" style="${tableStyle}">${caption}${colgroup}${thead}${tbody}</table>`);
   }
   return tables.join('');
 }
@@ -1194,6 +1198,11 @@ function sanitizeContractSignBlock(raw, { strict = false } = {}) {
   return { enabled, leftTitle, rightTitle, rows };
 }
 
+function resolveContractTaxNo(obj) {
+  const o = obj && typeof obj === 'object' ? obj : {};
+  return String(o.taxId || '').trim();
+}
+
 function materializeContractSignBlock(tplSignBlock, { kind = '', partyType = '', company = null, party = null } = {}) {
   if (!tplSignBlock || !tplSignBlock.enabled) return undefined;
   const base = sanitizeContractSignBlock(tplSignBlock, { strict: false });
@@ -1203,7 +1212,7 @@ function materializeContractSignBlock(tplSignBlock, { kind = '', partyType = '',
     const o = obj && typeof obj === 'object' ? obj : {};
     return {
       unitName: String(o.invoiceTitle || o.company || o.name || fallbackName || '').trim(),
-      taxNo: String(o.taxId || o.bizLicense || '').trim(),
+      taxNo: resolveContractTaxNo(o),
       address: String(o.regAddress || o.address || '').trim(),
       bankName: String(o.bankName || '').trim(),
       bankAccount: String(o.bankAccount || '').trim(),
@@ -1400,6 +1409,7 @@ module.exports = {
   CONTRACT_SIGN_DEFAULT_ROWS,
   getDefaultContractSignBlock,
   sanitizeContractSignBlock,
+  resolveContractTaxNo,
   materializeContractSignBlock,
   renderContractSignBlockHtml,
   buildContractWordDocumentHtml,

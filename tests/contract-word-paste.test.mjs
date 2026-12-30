@@ -187,7 +187,7 @@ test('4. Variable substitution parity, HTML escaping of hostile values, and stan
   assert.doesNotMatch(sub.html, /<script|<img\b[^>]*onerror=/i);
   assert.match(sub.html, /&lt;img src=x onerror=alert\(1\)&gt;/);
   assert.match(sub.html, /&lt;script&gt;evil\(\)&lt;\/script&gt;加急/);
-  assert.match(sub.html, /<table style="/);
+  assert.match(sub.html, /<table\b[^>]*data-ct-table="items"[^>]*style="/);
   assert.doesNotMatch(sub.html, /<p><table/i, 'standalone {{itemsTable}} should unwrap outer <p>');
   assert.match(sub.html, /传感器 &lt;Pro&gt;/);
   assert.match(sub.html, /2 台<br>配件 \| 1 个/);

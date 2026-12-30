@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 
@@ -632,4 +633,269 @@ test('7. Live HTTP/SQLite: Item 1 + Item 2 + Item 3 integration, multi-sales con
   assert.equal(dRest.data.sales.find(x => x.id === so1Edit.id).deliveryTerm, '2027-03-15');
   assert.equal(dRest.data.contractTpls.find(x => x.id === tpl.id).layout.signBlock.rows.length, 8);
   assert.equal(dRest.data.contracts.find(x => x.id === signedCt.id).layout.signBlock.rows.find(r => r.key === 'unitName').left, '清风买家有限公司');
+});
+
+function extractClientFn(name) {
+  const re = new RegExp(`function\\s+${name}\\s*\\(`);
+  const m = re.exec(HTML);
+  assert.ok(m, `Missing client function ${name}`);
+  let p = HTML.indexOf('(', m.index), pDepth = 0;
+  for (; p < HTML.length; p++) {
+    if (HTML[p] === '(') pDepth++;
+    else if (HTML[p] === ')') { pDepth--; if (pDepth === 0) break; }
+  }
+  let i = HTML.indexOf('{', p), depth = 0, inS = false, inD = false, inT = false, inLC = false, inBC = false, esc = false;
+  for (; i < HTML.length; i++) {
+    const ch = HTML[i], nx = HTML[i + 1];
+    if (inLC) { if (ch === '\n') inLC = false; continue; }
+    if (inBC) { if (ch === '*' && nx === '/') { inBC = false; i++; } continue; }
+    if (esc) { esc = false; continue; }
+    if (inS || inD || inT) {
+      if (ch === '\\') { esc = true; continue; }
+      if (inS && ch === "'") inS = false;
+      else if (inD && ch === '"') inD = false;
+      else if (inT && ch === '`') inT = false;
+      continue;
+    }
+    if (ch === '/' && nx === '/') { inLC = true; i++; continue; }
+    if (ch === '/' && nx === '*') { inBC = true; i++; continue; }
+    if (ch === "'") { inS = true; continue; }
+    if (ch === '"') { inD = true; continue; }
+    if (ch === '`') { inT = true; continue; }
+    if (ch === '{') depth++;
+    else if (ch === '}') { depth--; if (depth === 0) return HTML.slice(m.index, i + 1); }
+  }
+  throw new Error(`Unclosed client function ${name}`);
+}
+
+function makeContractClientVm(extra = {}) {
+  const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const ctx = vm.createContext({
+    esc,
+    today: () => todayStr(),
+    byId: (arr, id) => (arr || []).find(x => x.id === id) || null,
+    db: { settings: {}, customers: [], suppliers: [] },
+    ...extra,
+  });
+  const ctFieldsStart = HTML.indexOf('const CT_ITEM_FIELDS = [');
+  const ctFieldsEnd = HTML.indexOf('function getDefaultContractItemsTableConfigClient', ctFieldsStart);
+  assert.ok(ctFieldsStart > 0 && ctFieldsEnd > ctFieldsStart);
+  const ctSignRowsStart = HTML.indexOf('const CT_SIGN_DEFAULT_ROWS = [');
+  const ctSignRowsEnd = HTML.indexOf('function getDefaultContractSignBlockClient', ctSignRowsStart);
+  assert.ok(ctSignRowsStart > 0 && ctSignRowsEnd > ctSignRowsStart);
+  vm.runInContext([
+    HTML.slice(ctFieldsStart, ctFieldsEnd),
+    extractClientFn('getDefaultContractItemsTableConfigClient'),
+    extractClientFn('sanitizeContractItemsTableConfigClient'),
+    extractClientFn('resolveContractTableColumnsClient'),
+    extractClientFn('buildContractColgroupClient'),
+    extractClientFn('renderContractContentHtml'),
+    extractClientFn('renderContractDocHtml'),
+    HTML.slice(ctSignRowsStart, ctSignRowsEnd),
+    extractClientFn('sanitizeContractSignBlockClient'),
+    extractClientFn('resolveContractTaxNoClient'),
+    extractClientFn('materializeContractSignBlockClient'),
+    extractClientFn('renderContractSignBlockHtmlClient'),
+    extractClientFn('buildContractWordHtmlClient'),
+    extractClientFn('contractSignBankBlock'),
+  ].join('\n'), ctx);
+  return ctx;
+}
+
+test('Dot P1: 1-column items table renders consistently as HTML <table> in preview, print, and Word export (HTTP + client VM)', async t => {
+  const s = await startServer(t);
+  const td = todayStr();
+  const wh = (await s.ok('GET', '/api/data', undefined, s.adminTok)).meta.defaultWh || 'w1';
+  const cust = await s.ok('POST', '/api/customers', { name: '单列测试客户', contact: '甲' }, s.adminTok);
+  const prod = await s.ok('POST', '/api/products', { name: '高速钢钻头', sku: 'DRILL-01', unit: '支', salePrice: 88, costPrice: 40 }, s.adminTok);
+  const so = await s.ok('POST', '/api/orders/sales', {
+    partyId: cust.id, date: td, wh, items: [{ productId: prod.id, qty: 2, unit: '支', price: 88 }],
+  }, s.adminTok);
+
+  const oneColCfg = { columns: [{ key: 'name', visible: true, label: '商品名称', width: 100 }] };
+  const tpl = await s.ok('POST', '/api/contract-tpls', {
+    name: '单列商品纯文本模板', kind: '销售合同', bodyFormat: 'text',
+    body: '采购货物清单：\n{{itemsTable}}\n完毕。',
+    layout: { headerTitle: '单列测试合同', fontSize: 13, columns: 1, itemsTable: oneColCfg },
+  }, s.adminTok);
+
+  const pv = await s.ok('POST', `/api/orders/sales/${so.id}/contract-preview`, { tplId: tpl.id }, s.adminTok);
+  assert.match(pv.content, /\| 商品名称 \|\n\| --- \|\n\| 高速钢钻头 \|/);
+
+  const ct = await s.ok('POST', `/api/orders/sales/${so.id}/contracts`, {
+    tplId: tpl.id, version: so.version || 0, newRevision: true, idempotencyKey: 'dot-p1-1col-1',
+  }, s.adminTok);
+  assert.equal(ct.contentFormat || 'text', 'text');
+
+  const client = makeContractClientVm();
+  const previewHtml = client.renderContractContentHtml(ct.content, ct.layout);
+  const printHtml = client.renderContractDocHtml(ct, ct.layout);
+  const wordHtml = client.buildContractWordHtmlClient(ct, ct.layout);
+
+  for (const [label, out] of [['preview', previewHtml], ['print', printHtml], ['word', wordHtml]]) {
+    assert.doesNotMatch(out, /\|\s*---\s*\|/, `${label} must not leak raw Markdown separator`);
+    assert.match(out, /<table class="ct-items-tbl" data-ct-table="items"/, `${label} must render explicit items table`);
+    assert.match(out, /<th[^>]*>商品名称<\/th>/, `${label} header missing`);
+    assert.match(out, /<td[^>]*>高速钢钻头<\/td>/, `${label} body cell missing`);
+  }
+
+  // Also verify 1-column alignment separators (:---, :---:, ---:)
+  for (const [sep, expectAlign] of [[':---', 'left'], [':---:', 'center'], ['---:', 'right']]) {
+    const md = `| 备注 |\n| ${sep} |\n| 质保一年 |`;
+    const out = client.renderContractContentHtml(md, {});
+    assert.match(out, /<table class="ct-md-tbl"/);
+    assert.match(out, new RegExp(`<th[^>]*text-align:${expectAlign}`));
+    assert.match(out, new RegExp(`<td[^>]*text-align:${expectAlign}`));
+  }
+});
+
+test('Dot P2-1: 2-column payment schedule table is NOT styled with 2-column items table 10%/90% widths or alignments; rich-text keeps explicit items marker', () => {
+  const client = makeContractClientVm();
+  const twoColItemsCfg = {
+    columns: [
+      { key: 'idx', visible: true, label: '序号', width: 20 },
+      { key: 'name', visible: true, label: '商品名称', width: 80 },
+    ],
+  };
+  const body = [
+    '付款安排：',
+    '| 付款阶段 | 金额(元) |',
+    '| --- | --- |',
+    '| 预付款 | 3000.00 |',
+    '| 尾款 | 7000.00 |',
+    '',
+    '商品明细：',
+    '| 序号 | 商品名称 |',
+    '| --- | --- |',
+    '| 1 | 数控车床 |',
+  ].join('\n');
+
+  for (const [label, html] of [
+    ['preview', client.renderContractContentHtml(body, { itemsTable: twoColItemsCfg })],
+    ['word', client.buildContractWordHtmlClient({ title: '两表测试', content: body, contentFormat: 'text', _noSign: true }, { itemsTable: twoColItemsCfg })],
+  ]) {
+    const tables = html.match(/<table\b[\s\S]*?<\/table>/gi) || [];
+    assert.equal(tables.length, 2, `${label} should emit exactly 2 tables`);
+    const [payTbl, itemTbl] = tables;
+
+    // Payment schedule table MUST keep its own layout and NOT inherit 10%/90% or items marker
+    assert.match(payTbl, /^<table class="ct-md-tbl"/, `${label} payment table class`);
+    assert.doesNotMatch(payTbl, /ct-items-tbl|data-ct-table="items"/, `${label} payment table must not be tagged as items`);
+    assert.doesNotMatch(payTbl, /<colgroup|table-layout:fixed|width:20%|width:80%|width:10%|width:90%/, `${label} payment table must not inherit items widths`);
+    assert.match(payTbl, /<th[^>]*text-align:left[^>]*>付款阶段<\/th>/, `${label} payment header 1 left`);
+    assert.match(payTbl, /<th[^>]*text-align:right[^>]*>金额\(元\)<\/th>/, `${label} payment header 2 right`);
+    assert.match(payTbl, /<td[^>]*text-align:left[^>]*>预付款<\/td>/, `${label} payment body 1 left`);
+    assert.match(payTbl, /<td[^>]*text-align:right[^>]*>3000\.00<\/td>/, `${label} payment body 2 right`);
+
+    // Items table MUST match strictly by header structure and apply configured 10%/90% & center/left alignments
+    assert.match(itemTbl, /^<table class="ct-items-tbl" data-ct-table="items"/, `${label} items table marker`);
+    assert.match(itemTbl, /table-layout:fixed/, `${label} items table fixed layout`);
+    assert.match(itemTbl, /<colgroup><col style="width:20%"><col style="width:80%"><\/colgroup>/, `${label} items colgroup`);
+    assert.match(itemTbl, /<th[^>]*text-align:center[^>]*>序号<\/th>/);
+    assert.match(itemTbl, /<th[^>]*text-align:left[^>]*>商品名称<\/th>/);
+  }
+
+  // Multi-currency default price/amount headers still match configured items table
+  const fxCfg = {
+    columns: [
+      { key: 'name', visible: true, label: '商品名称', width: 60 },
+      { key: 'price', visible: true, label: '单价', width: 20 },
+      { key: 'amount', visible: true, label: '小计', width: 20 },
+    ],
+  };
+  const fxMd = '| 商品名称 | 单价(USD) | 小计(USD) |\n| --- | --- | --- |\n| 伺服电机 | 120.00 | 240.00 |';
+  const fxHtml = client.renderContractContentHtml(fxMd, { itemsTable: fxCfg });
+  assert.match(fxHtml, /<table class="ct-items-tbl" data-ct-table="items"/);
+  assert.match(fxHtml, /width:60%/);
+
+  // Legacy template without layout.itemsTable still renders cleanly as ct-md-tbl
+  const legMd = '| 序号 | 商品名称 | 规格 | 数量 | 单位 | 单价(元) | 小计(元) |\n| --- | --- | --- | --- | --- | --- | --- |\n| 1 | 螺丝 | M6 | 10 | 个 | 1.00 | 10.00 |';
+  const legHtml = client.renderContractContentHtml(legMd, {});
+  assert.match(legHtml, /<table class="ct-md-tbl"/);
+  assert.doesNotMatch(legHtml, /<colgroup|table-layout:fixed/);
+
+  // Rich-text HTML items table marker survives sanitizeContractHtml while ordinary 2-col payment table stays unmarked
+  const richItems = cr.renderContractItemsTableHtml([{ name: '轴承', qty: 1, unit: '件', price: 50, amount: 50 }], { itemsTableConfig: twoColItemsCfg });
+  assert.match(richItems, /<table class="ct-items-tbl" data-ct-table="items"/);
+  const richDoc = `<table border="1"><tbody><tr><th>付款节点</th><th>金额</th></tr><tr><td>定金</td><td>50</td></tr></tbody></table>${richItems}`;
+  const cleaned = cr.sanitizeContractHtml(richDoc, { strict: true }).html;
+  const rTables = cleaned.match(/<table\b[\s\S]*?<\/table>/gi) || [];
+  assert.equal(rTables.length, 2);
+  assert.doesNotMatch(rTables[0], /ct-items-tbl|data-ct-table="items"/);
+  assert.match(rTables[1], /class="ct-items-tbl"/);
+  assert.match(rTables[1], /data-ct-table="items"/);
+});
+
+test('Dot P2-2: legacy bizLicense is NEVER mapped into taxNo/taxId on sales or purchase (server + client), explicit taxId works, signed snapshots stay immutable', async t => {
+  assert.equal(cr.resolveContractTaxNo({ taxId: '', bizLicense: '110105012345678' }), '');
+  assert.equal(cr.resolveContractTaxNo({ bizLicense: 'ZZ-2010-001' }), '');
+  assert.equal(cr.resolveContractTaxNo({ taxId: '91310000REALTAX01', bizLicense: '110105012345678' }), '91310000REALTAX01');
+
+  const tplSb = cr.getDefaultContractSignBlock();
+  tplSb.enabled = true;
+
+  // Server: Sales (buyer=customer with only bizLicense, seller=company with only bizLicense)
+  const sSales = cr.materializeContractSignBlock(tplSb, {
+    kind: '销售合同', partyType: 'customer',
+    company: { invoiceTitle: '我方', bizLicense: '310101000999888' },
+    party: { invoiceTitle: '老客户', taxId: '', bizLicense: '110105012345678' },
+  });
+  assert.equal(sSales.rows.find(r => r.key === 'taxNo').left, '');
+  assert.equal(sSales.rows.find(r => r.key === 'taxNo').right, '');
+
+  // Server: Purchase (buyer=company with explicit taxId, seller=supplier with only bizLicense)
+  const sPur = cr.materializeContractSignBlock(tplSb, {
+    kind: '采购合同', partyType: 'supplier',
+    company: { invoiceTitle: '我方', taxId: '91310000REALTAX01', bizLicense: '310101000999888' },
+    party: { invoiceTitle: '老供应商', taxId: '', bizLicense: '440301109876543' },
+  });
+  assert.equal(sPur.rows.find(r => r.key === 'taxNo').left, '91310000REALTAX01');
+  assert.equal(sPur.rows.find(r => r.key === 'taxNo').right, '');
+
+  // Client: materializeContractSignBlockClient & legacy contractSignBankBlock
+  const custLegacy = { id: 'c1', name: '老客户', taxId: '', bizLicense: '110105012345678' };
+  const supLegacy = { id: 's1', name: '老供应商', taxId: '', bizLicense: '440301109876543' };
+  const client = makeContractClientVm({
+    db: {
+      settings: { company: '我方', taxId: '', bizLicense: '310101000999888' },
+      customers: [custLegacy],
+      suppliers: [supLegacy],
+    },
+  });
+  const cSales = client.materializeContractSignBlockClient(tplSb, {
+    kind: '销售合同', partyType: 'customer',
+    company: { invoiceTitle: '我方', bizLicense: '310101000999888' },
+    party: custLegacy,
+  });
+  assert.equal(cSales.rows.find(r => r.key === 'taxNo').left, '');
+  assert.equal(cSales.rows.find(r => r.key === 'taxNo').right, '');
+  const cPur = client.materializeContractSignBlockClient(tplSb, {
+    kind: '采购合同', partyType: 'supplier',
+    company: { invoiceTitle: '我方', taxId: '91310000REALTAX01' },
+    party: supLegacy,
+  });
+  assert.equal(cPur.rows.find(r => r.key === 'taxNo').left, '91310000REALTAX01');
+  assert.equal(cPur.rows.find(r => r.key === 'taxNo').right, '');
+  const bankSalesHtml = client.contractSignBankBlock({ kind: '销售合同', partyType: 'customer', partyId: 'c1', partyName: '老客户', date: '2026-12-30' });
+  const bankPurHtml = client.contractSignBankBlock({ kind: '采购合同', partyType: 'supplier', partyId: 's1', partyName: '老供应商', date: '2026-12-30' });
+  assert.doesNotMatch(bankSalesHtml, /110105012345678|310101000999888/);
+  assert.doesNotMatch(bankPurHtml, /440301109876543|310101000999888/);
+
+  // Existing signed contract snapshot remains unchanged even if customer previously had bizLicense or changes later
+  const s = await startServer(t);
+  const histCust = await s.ok('POST', '/api/customers', { name: '历史快照客户', bizLicense: '110105012345678', taxId: '' }, s.adminTok);
+  const histCt = await s.ok('POST', '/api/contracts', {
+    title: '历史已签合同', kind: '销售合同', partyType: 'customer', partyId: histCust.id, partyName: histCust.name,
+    status: '执行中', content: '正文', date: todayStr(), amount: 100,
+    layout: {
+      signBlock: {
+        enabled: true, leftTitle: '需方', rightTitle: '供方',
+        rows: [{ key: 'taxNo', label: '税号', left: 'OLD-SNAP-TAX-1', right: 'OLD-SNAP-TAX-2' }],
+      },
+    },
+  }, s.adminTok);
+  await s.ok('PUT', `/api/customers/${histCust.id}`, { ...histCust, taxId: '91310000NEWTAX999', bizLicense: '999888777666555' }, s.adminTok);
+  const after = (await s.ok('GET', '/api/data', undefined, s.adminTok)).data.contracts.find(x => x.id === histCt.id);
+  assert.equal(after.layout.signBlock.rows[0].left, 'OLD-SNAP-TAX-1');
+  assert.equal(after.layout.signBlock.rows[0].right, 'OLD-SNAP-TAX-2');
 });
