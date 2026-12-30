@@ -5775,7 +5775,7 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
     if (prev) {
       const rawDocTrim = docInvalid ? '' : rawDocStr;
       const prevHead = !docInvalid && rawDocTrim && docHeads.has(rawDocTrim) ? docHeads.get(rawDocTrim).rawHead : null;
-      const sameDoc = !docInvalid && !prevDocInvalid && (blank(raw.doc) || rawDocTrim === prev.doc);
+      const sameDoc = !docInvalid && !prevDocInvalid && !!prev._explicitDoc && (blank(raw.doc) || rawDocTrim === prev.doc);
       const inheritSrc = sameDoc ? prev : prevHead;
       if (inheritSrc) {
         if (blank(raw.doc)) raw.doc = inheritSrc.doc;
@@ -5896,7 +5896,7 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
     }
     const useDeptText = str(raw.useDept ?? raw.dept ?? raw.workshop, 60);
     const planNoText = str(raw.planNo ?? raw.requestNo, 64);
-    prev = { doc: key, _docInvalid: docInvalid, date, dir: raw.dir, party: str(raw.party, 100), type: rawType, wh: whText, useDept: useDeptText, planNo: planNoText };
+    prev = { doc: key, _explicitDoc: !docInvalid && !blank(resolvedDocStr), _docInvalid: docInvalid, date, dir: raw.dir, party: str(raw.party, 100), type: rawType, wh: whText, useDept: useDeptText, planNo: planNoText };
 
     const allowAutoCreate = dir === 'in' || dir === 'purchase';
     const cls = (skuBad || bcBad) ? { status: 'error', reason: '' } : (dir ? classifyImportProduct({ sku: raw.sku, barcode: raw.barcode, name: raw.name, spec: raw.spec, category: raw.category, unit: raw.unit, price: raw.price }, { allowAutoCreate, batchSeen, products }) : { status: 'error', reason: '方向无效' });
@@ -5914,9 +5914,14 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
     let amountWarning = '';
     if (price !== undefined && rawAmount !== undefined && Number.isFinite(qty) && qty > 0) {
       const calcAmt = round2(price * qty);
-      if (Math.abs(calcAmt - round2(rawAmount)) > 0.02) {
-        amountWarning = `表内金额 ${round2(rawAmount)} 与 数量×单价(${calcAmt}) 不一致，已按数量×单价核算`;
-        amountWarnings.push({ rowNo: line, sheetAmount: round2(rawAmount), calcAmount: calcAmt, message: amountWarning });
+      const diffAmt = round2(round2(rawAmount) - calcAmt);
+      const simpleTplOn = !!getMeta('settings', {}).simpleImportTemplates;
+      const amtThreshold = simpleTplOn ? 0.01 : 0.02;
+      if (Math.abs(diffAmt) > amtThreshold) {
+        amountWarning = simpleTplOn
+          ? `表内金额 ${round2(rawAmount)} 与 数量×单价(${calcAmt}) 不一致（差额 ${diffAmt > 0 ? '+' : ''}${diffAmt}），已按数量×单价核算`
+          : `表内金额 ${round2(rawAmount)} 与 数量×单价(${calcAmt}) 不一致，已按数量×单价核算`;
+        amountWarnings.push({ rowNo: line, sheetAmount: round2(rawAmount), calcAmount: calcAmt, ...(simpleTplOn ? { diff: diffAmt } : {}), message: amountWarning });
       }
     }
     const rawFreight = raw.freight === '' || raw.freight == null ? 0 : Number(raw.freight);
@@ -5985,6 +5990,7 @@ function previewStockDocImport(ctx) {
   const outRows = parsed.map(r => ({
     rowNo: r.line, doc: r.displayDoc || r.key, date: r.date, dir: r.raw.dir || r.dir || '', dirCode: r.dir || '',
     type: r.type, wh: r.whText, useDept: r.useDeptText, planNo: r.planNoText, party: r.partyText,
+    handler: str(r.raw.handler, 32), reserveNo: str(r.raw.reserveNo, 64), seqNo: str(r.raw.seqNo, 40), note: str(r.raw.note, 500),
     sku: r.rawSkuDisplay || str(r.raw.sku, 64) || r.product?.sku || '',
     barcode: r.rawBarcodeDisplay || str(r.raw.barcode, 64),
     name: str(r.raw.name, 100) || r.product?.name || '',
@@ -11570,7 +11576,7 @@ function restore(ctx) {
           strictWh: false,
         });
       }
-      for(const k of ['allowNegativeStock','defaultUnit','defaultProductDec','productMasterOnly','defaultWh','inventoryMode','pricePrecision','stockWarning','printSettings'])if(Object.hasOwn(inc,k)&&['string','number','boolean'].includes(typeof inc[k]))next[k]=inc[k];
+      for(const k of ['allowNegativeStock','defaultUnit','defaultProductDec','simpleImportTemplates','productMasterOnly','defaultWh','inventoryMode','pricePrecision','stockWarning','printSettings'])if(Object.hasOwn(inc,k)&&['string','number','boolean'].includes(typeof inc[k]))next[k]=inc[k];
       setMeta('settings', next);
     }
     if (fifoOn() && !Array.isArray(src.costLayers)) {
@@ -16233,6 +16239,10 @@ route('PUT', '/api/settings', ctx => {
   if ('defaultProductDec' in b) {
     s.defaultProductDec = !!b.defaultProductDec;
     changes.push('新建商品默认允许小数数量：' + (s.defaultProductDec ? '开启' : '关闭'));
+  }
+  if ('simpleImportTemplates' in b) {
+    s.simpleImportTemplates = !!b.simpleImportTemplates;
+    changes.push('物资精简导入模板：' + (s.simpleImportTemplates ? '开启' : '关闭'));
   }
   if ('repairRequireSn' in b) {
     s.repairRequireSn = !!b.repairRequireSn;

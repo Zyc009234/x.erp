@@ -6423,7 +6423,7 @@ function pageInventory() {
     const filters = [{key:'cat', label:'全部分类', options:(typeof catFilterOpts === 'function' ? catFilterOpts() : cats()), test:(p, v) => catMatch(p.category, v)}, {key:'st', label:'库存状态', options:['正常', '预警', '缺货'], test:(p, v) => st(p)[0] === v}];
     const btns = (multiWh() ? `<select class="select" id="invWh">${whOpts(W, true)}</select>` : '')
       + (isAdmin() ? `<button class="btn" data-act="whManage">${ic('warehouse')}仓库管理</button>` : '')
-      + (can('prod.edit') ? `<button class="btn" data-act="importOpen">${ic('upload')}导入商品 / 期初</button>` : '')
+      + (can('prod.edit') ? `<button class="btn" data-act="importOpen">${ic('upload')}${(typeof isSimpleImportTplOn === 'function' && isSimpleImportTplOn()) ? '期初商品导入' : '导入商品 / 期初'}</button>` : '')
       + (can('inv.in') || can('inv.out') ? `<button class="btn" data-act="docImport">${ic('upload')}批量导入单据</button>` : '')
       + (can('inv.print') ? `<button class="btn" data-act="printCheck">${ic('printer')}打印盘点表</button>` : '')
       + (can('inv.export') ? `<button class="btn" data-act="export" data-id="inv">${ic('download')}导出库存</button><button class="btn" data-act="exportXlsx" data-id="inv">${ic('download')}导出 Excel</button>` : '');
@@ -14814,7 +14814,7 @@ function printLabels(body) {
 
 /* ---------- Excel 导入商品与期初库存 ---------- */
 const IMPORT_COLS = [['sku', '商品编码', ['编码', 'sku', '货号', '商品编号', '物料编码', '物料号', '物资编码', '物资号', '存货编码']], ['name', '商品名称', ['名称', '品名', '物料名称', '物料描述', '物资名称', '物资描述', '存货名称']], ['spec', '规格型号', ['规格', '型号', '规格/型号', '型号规格']], ['color', '颜色', ['商品颜色', '颜色分类', '色号', 'color']], ['brand', '品牌', ['厂牌']],
-  ['category', '分类', ['完整分类', '分类路径', '商品分类', '类别', '物料分类', '物资分类', '大类']], ['unit', '单位', ['计量单位', '基本单位', '单位名称']], ['supplierPrice', '供应商单价', ['供应商价', '供货价', '厂商单价', '采购参考价']], ['cost', '成本价', ['成本', '进价', '期初成本', '期初单价', '单价', '含税单价', '库存单价', '参考单价']], ['price', '销售价', ['售价', '零售价']],
+  ['category', '分类', ['完整分类', '分类路径', '商品分类', '类别', '物料分类', '物资分类', '物资类别', '大类']], ['unit', '单位', ['计量单位', '基本单位', '单位名称']], ['supplierPrice', '供应商单价', ['供应商价', '供货价', '厂商单价', '采购参考价']], ['cost', '成本价', ['成本', '进价', '期初成本', '期初单价', '单价', '单价（成本价）', '单价成本价', '含税单价', '库存单价', '参考单价']], ['price', '销售价', ['售价', '零售价']],
   ['stock', '期初库存', ['期末账面', '期初结存', '期初数量', '账面库存', '账面数量', '库存数量', '期初余额', '库存', '数量', '年初库存']], ['wh', '仓库', ['目标仓库', '入库仓库', '仓库名称', '所属仓库', '库房', '期初仓库']], ['safety', '安全库存', ['最低库存', '库存下限']], ['remark', '备注', []],
   ['barcode', '条码', ['商品条码', '条形码']], ['defaultBin', '默认货位', ['货位', '库位', '货架位', '存放位置']], ['units', '辅助单位', ['多单位', '单位换算']], ['weight', '重量kg', ['重量', '单重', '毛重', '重量公斤', '重量(kg)']], ['volume', '体积m³', ['体积', '体积CBM', 'CBM', '体积(m³)', '立方米', '体积m3', '体积(CBM)']], ['size', '包装尺寸', ['尺寸', '长宽高', '包装尺寸(cm)']],
   ['regNo', '注册证号', ['注册证号', '注册证', '备案号', '备案凭证号']], ['regHolder', '注册人', ['注册人', '注册人名称', '备案人']],
@@ -14893,8 +14893,9 @@ function sheetToAoaPreserveCodes(X, ws, wb = null) {
   const normH = s => String(s ?? '').replace(/[\s*＊()（）]/g, '').toLowerCase();
   const docCols = typeof DOC_IMPORT_COLS !== 'undefined' && Array.isArray(DOC_IMPORT_COLS) ? DOC_IMPORT_COLS : [];
   const allCols = [...IMPORT_COLS, ...docCols];
-  const codeKeys = new Set(['sku', 'barcode', 'regNo', 'prodLicense', 'defaultBin', 'wh', 'doc', 'planNo', 'batchNo', 'serials']);
+  const codeKeys = new Set(['sku', 'barcode', 'regNo', 'prodLicense', 'defaultBin', 'wh', 'doc', 'planNo', 'batchNo', 'serials', 'reserveNo']);
   const dateKeys = new Set(['date', 'prodDate', 'expDate']);
+  const dateTimeNorms = new Set(allCols.filter(x => x[0] === 'date').flatMap(x => [x[1], ...x[2]]).map(normH));
   const codeNorms = new Set(allCols.filter(x => codeKeys.has(x[0])).flatMap(x => [x[1], ...x[2]]).map(normH));
   const dateNorms = new Set(allCols.filter(x => dateKeys.has(x[0])).flatMap(x => [x[1], ...x[2]]).map(normH));
   const skuNorms = new Set(allCols.filter(x => x[0] === 'sku').flatMap(x => [x[1], ...x[2]]).map(normH));
@@ -14942,7 +14943,21 @@ function sheetToAoaPreserveCodes(X, ws, wb = null) {
             || /[yYdDmM]{2,}/.test(fmtStr);
           if (isDateFmt || (cell.v >= 20000 && cell.v < 100000)) {
             const ymd = excelSerialToYmd(cell.v, is1904, X);
-            if (ymd) aoa[r][c] = ymd;
+            if (ymd) {
+              const frac = cell.v - Math.floor(cell.v);
+              const hdrNorm = normH(aoa[hi][c]);
+              if (dateTimeNorms.has(hdrNorm) && frac > 1e-4) {
+                const totalSec = Math.round(frac * 86400);
+                if (totalSec > 0 && totalSec < 86400) {
+                  const hh = String(Math.floor(totalSec / 3600)).padStart(2, '0');
+                  const mm = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+                  const ss = String(totalSec % 60).padStart(2, '0');
+                  aoa[r][c] = `${ymd} ${hh}:${mm}:${ss}`;
+                } else aoa[r][c] = ymd;
+              } else {
+                aoa[r][c] = ymd;
+              }
+            }
           }
         }
       }
@@ -15048,24 +15063,415 @@ async function downloadTemplate() {
     else X.writeFile(wb, '商品导入模板.xlsx');
   } catch (e) { exportCSV('商品导入模板', head, []); toast('Excel 组件不可用，已下载空白 CSV 模板', 'info'); }
 }
+function isSimpleImportTplOn() {
+  return !!(typeof db !== 'undefined' && db?.settings?.simpleImportTemplates);
+}
+const SIMPLE_OPENING_COLS = [
+  ['category', '物资类别'], ['sku', '物资编码'], ['name', '物资名称'], ['spec', '型号规格'], ['unit', '单位'],
+  ['cost', '单价（成本价）'], ['stock', '期初数量'], ['wh', '仓库'], ['defaultBin', '库位'], ['remark', '备注']
+];
+const SIMPLE_INBOUND_COLS = [
+  ['seqNo', '序号'], ['category', '物资分类'], ['sku', '物资编码'], ['name', '物资描述'], ['unit', '计量单位'],
+  ['price', '单价'], ['qty', '数量'], ['amount', '金额'], ['reserveNo', '预留单号'], ['date', '到货日期'], ['useDept', '成本中心']
+];
+const SIMPLE_OUTBOUND_COLS = [
+  ['seqNo', '序号'], ['sku', '物资编码'], ['name', '物资描述'], ['unit', '计量单位'], ['price', '单价（元）'],
+  ['qty', '出库数量'], ['amount', '总价（元）'], ['useDept', '领用部位'], ['handler', '领用人'], ['date', '出库时间'], ['remark', '备注']
+];
+function _isGuideSheetName(name) {
+  return /填写说明|说明|示例|guide|readme|help|instructions/i.test(String(name || '').trim());
+}
+function _isSummaryLikeSheetName(name) {
+  return /汇总|总表|库龄|年龄|age|aging|盘盈|盘亏|差异|盈亏|统计|分析|报表|summary|variance/i.test(String(name || '').trim());
+}
+function _isSummaryRowText(row) {
+  if (!Array.isArray(row)) return false;
+  const cells = row.slice(0, 5).map(c => String(c ?? '').trim()).filter(Boolean);
+  return cells.some(t => /^(合计|小计|总计|累计|汇总|本页小计|页小计|total|subtotal|grand\s*total)[\s:：]*$/i.test(t));
+}
+async function readWorkbookSheets(file) {
+  if (/\.csv$/i.test(file.name)) {
+    const aoa = await readSheet(file);
+    return { sheets: [{ name: 'CSV', aoa, isGuide: false, isSummaryLike: false }], is1904: false, fileName: file.name };
+  }
+  const X = await loadXLSX(), wb = X.read(await file.arrayBuffer());
+  const is1904 = !!(wb && wb.Workbook && wb.Workbook.WBProps && wb.Workbook.WBProps.date1904);
+  const sheets = (wb.SheetNames || []).map(name => ({
+    name,
+    aoa: sheetToAoaPreserveCodes(X, wb.Sheets[name], wb),
+    isGuide: _isGuideSheetName(name),
+    isSummaryLike: _isSummaryLikeSheetName(name)
+  }));
+  return { sheets, is1904, fileName: file.name };
+}
+function _buildSimpleGuideSheet(X, title, lines, head) {
+  const rows = [[title], ...lines.map(l => [l]), [], ['【字段表头对照（勿在本页录入）】'], head];
+  const ws = X.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [{ wch: 72 }, ...head.slice(1).map(() => ({ wch: 15 }))];
+  return ws;
+}
+function _applyTextColsFormat(X, ws, cols, textKeys, rowCount = 1) {
+  cols.forEach(([k], c) => {
+    if (!textKeys.has(k)) return;
+    for (let r = 0; r < rowCount; r++) {
+      const addr = X.utils.encode_cell({ r, c });
+      if (ws[addr]) { ws[addr].t = 's'; ws[addr].z = '@'; ws[addr].v = String(ws[addr].v ?? ''); }
+    }
+    if (ws['!cols'] && ws['!cols'][c]) ws['!cols'][c].z = '@';
+  });
+}
+function buildSimpleOpeningTemplateWorkbook(X) {
+  const head = SIMPLE_OPENING_COLS.map(c => c[1]);
+  const ws = X.utils.aoa_to_sheet([head]);
+  ws['!cols'] = head.map((_, i) => ({ wch: i === 2 || i === 5 ? 18 : 14 }));
+  _applyTextColsFormat(X, ws, SIMPLE_OPENING_COLS, new Set(['sku', 'wh', 'defaultBin']), 1);
+  const lines = [
+    '1. 第一个工作表「期初商品」为真正空白可填表，请直接从第 2 行起填写；本页仅为说明，导入时不会读取本页。',
+    '2. 列说明：物资类别 / 物资编码（必填，建议文本格式以保留前导零）/ 物资名称（新建必填）/ 型号规格 / 单位 / 单价（成本价）/ 期初数量 / 仓库 / 库位 / 备注。',
+    '3. 「单价（成本价）」明确对应系统「成本价」；留空则按 0 或保留原成本处理。',
+    '4. 「期初数量」：新建商品且未开启「纯商品数据库模式」时作为期初结存入账；开启「纯商品数据库模式」时请留空或填 0。',
+    '5. 已存在的商品编码不会重复叠加期初库存（库存 > 0 的商品默认保护原成本价）。',
+    '6. 「仓库」留空时按弹窗中所选默认仓库或分类默认仓处理；支持多仓导入。',
+    '7. 若上传的是多工作表盘点表/库存结存表，系统不会自动猜测期初数量列，需您明确选择工作表、数量口径（年初库存/期末库存账面/实际盘点或仅建档）及目标仓库。',
+    '8. 原完整版商品导入模板仍可随时通过弹窗中的「下载原完整模板」手动下载。'
+  ];
+  const wb = X.utils.book_new();
+  X.utils.book_append_sheet(wb, ws, '期初商品');
+  X.utils.book_append_sheet(wb, _buildSimpleGuideSheet(X, 'x.erp 期初商品导入模板填写说明', lines, head), '填写说明');
+  return wb;
+}
+async function downloadSimpleOpeningTemplate() {
+  const head = SIMPLE_OPENING_COLS.map(c => c[1]);
+  try {
+    const X = await loadXLSX(), wb = buildSimpleOpeningTemplateWorkbook(X);
+    if (NATIVE) saveFile('期初商品导入模板.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
+    else X.writeFile(wb, '期初商品导入模板.xlsx');
+  } catch (e) { exportCSV('期初商品导入模板', head, []); toast('Excel 组件不可用，已下载空白 CSV 模板', 'info'); }
+}
+function detectBalanceSheetInfo(aoa) {
+  if (!Array.isArray(aoa) || aoa.length < 2) return null;
+  const norm = s => String(s ?? '').replace(/[\s*＊()（）]/g, '').toLowerCase();
+  const maxScan = Math.min(10, aoa.length);
+  const skuSet = new Set(['物资编码', '商品编码', '物料编码', '编码', 'sku', '物料号', '存货编码'].map(norm));
+  const nameSet = new Set(['物资描述', '物资名称', '商品名称', '物料名称', '物料描述', '品名', '名称'].map(norm));
+  const isQtyH = s => /^(数量|库存数量|结存数量|实盘数量|账面数量|qty)$/.test(norm(s));
+  const isAmtH = s => /^(金额|库存金额|结存金额|实盘金额|账面金额|total|amount)$/.test(norm(s));
+  const classifyGroup = gRaw => {
+    const g = norm(gRaw);
+    if (!g) return null;
+    if (/收入|支出|入库|出库|盘盈|盘亏|差异|盈亏|库龄|age/.test(g)) return null;
+    if (/年初库存|期初库存|年初结存|期初结存|^年初$|^期初$/.test(g)) return { id: 'opening', label: '年初库存' };
+    if (/期末库存账面|期末账面|账面库存|期末结存|期末库存|^账面$/.test(g)) return { id: 'ending_book', label: '期末库存账面' };
+    if (/实际盘点|实盘库存|实盘数|^实盘$|^盘点$/.test(g)) return { id: 'actual_count', label: '实际盘点' };
+    return null;
+  };
+  for (let hi = 1; hi < maxScan; hi++) {
+    const row = aoa[hi];
+    if (!Array.isArray(row)) continue;
+    const prev = Array.isArray(aoa[hi - 1]) ? aoa[hi - 1] : [];
+    const colCount = Math.max(row.length, prev.length);
+    const colHdr = c => norm(row[c]) || norm(prev[c]);
+    let hasSku = false, hasName = false, qtyCount = 0;
+    for (let c = 0; c < colCount; c++) {
+      const ch = colHdr(c);
+      if (skuSet.has(ch)) hasSku = true;
+      if (nameSet.has(ch)) hasName = true;
+      if (isQtyH(row[c])) qtyCount++;
+    }
+    if (!(hasSku || hasName) || qtyCount < 1) continue;
+    const groupsById = new Map();
+    let anyBalanceGroup = false;
+    for (let c = 0; c < colCount; c++) {
+      const grp = classifyGroup(prev[c]);
+      if (!grp) continue;
+      anyBalanceGroup = true;
+      const entry = groupsById.get(grp.id) || { id: grp.id, label: grp.label, qtyCol: -1, amtCol: -1, groupHeader: String(prev[c] || grp.label).trim() };
+      if (isQtyH(row[c]) && entry.qtyCol < 0) entry.qtyCol = c;
+      if (isAmtH(row[c]) && entry.amtCol < 0) entry.amtCol = c;
+      groupsById.set(grp.id, entry);
+    }
+    const qtyGroups = [...groupsById.values()].filter(g => g.qtyCol >= 0);
+    if (!anyBalanceGroup || !qtyGroups.length) continue;
+    const colMap = { sku: -1, name: -1, spec: -1, category: -1, unit: -1, bin: -1, remark: -1, costCenter: -1, workshop: -1, wh: -1, price: -1 };
+    const matchCol = (k, aliases) => {
+      const set = new Set(aliases.map(norm));
+      for (let c = 0; c < colCount; c++) {
+        if (set.has(colHdr(c))) { colMap[k] = c; return; }
+      }
+    };
+    matchCol('sku', ['物资编码', '商品编码', '物料编码', '编码', 'sku', '物料号', '存货编码']);
+    matchCol('name', ['物资描述', '物资名称', '商品名称', '物料名称', '物料描述', '品名', '名称']);
+    matchCol('spec', ['型号规格', '规格型号', '规格', '型号']);
+    matchCol('category', ['物资类别', '物资分类', '商品分类', '分类', '类别']);
+    matchCol('unit', ['计量单位', '单位', '基本单位']);
+    matchCol('bin', ['库位', '货位', '默认货位', '存放位置']);
+    matchCol('remark', ['备注', '说明']);
+    matchCol('costCenter', ['成本中心']);
+    matchCol('workshop', ['使用车间', '车间', '领用车间', '使用部门']);
+    matchCol('wh', ['仓库', '仓库名称', '所属仓库', '目标仓库']);
+    matchCol('price', ['单价', '成本价', '库存单价', '单价（成本价）']);
+    const headerRow = hi;
+    return { isBalanceSheet: true, headerRow, groupRow: hi - 1, colMap, qtyGroups, hasCostCenterOrWorkshop: colMap.costCenter >= 0 || colMap.workshop >= 0 };
+  }
+  // Pass 2: flat single-row headers with >= 2 distinct balance quantity columns (e.g. 期初库存/期末库存/实际盘点)
+  const isExcludedFlat = g => /收入|支出|入库|出库|盘盈|盘亏|差异|盈亏|库龄|age|单价|成本|价格|日期|时间|单位|编码|名称|规格|类别|分类|备注/.test(g);
+  const isAmtFlat = g => /金额|amount|total/.test(g);
+  const classifyFlatQty = raw => {
+    const g = norm(raw);
+    if (!g || isExcludedFlat(g) || isAmtFlat(g)) return null;
+    if (/^(年初库存|期初库存|期初数量|年初数量|期初结存|年初结存|期初|年初|年初库存数量|期初库存数量)$/.test(g)) return { id: 'opening', label: '年初/期初库存' };
+    if (/^(期末库存账面|期末账面|账面库存|期末数量|期末库存|账面数量|期末结存|期末|期末账面数量|期末库存数量)$/.test(g)) return { id: 'ending_book', label: '期末库存账面' };
+    if (/^(实际盘点|实盘数量|盘点数量|实盘库存|盘点库存|实盘|实际库存|实际|实际盘点数量|盘点实盘数量)$/.test(g)) return { id: 'actual_count', label: '实际盘点' };
+    return null;
+  };
+  const classifyFlatAmt = raw => {
+    const g = norm(raw);
+    if (!g || isExcludedFlat(g) || !isAmtFlat(g)) return null;
+    if (/年初|期初/.test(g)) return 'opening';
+    if (/期末|账面/.test(g)) return 'ending_book';
+    if (/实盘|实际|盘点/.test(g)) return 'actual_count';
+    return null;
+  };
+  for (let hi = 0; hi < maxScan; hi++) {
+    const row = aoa[hi];
+    if (!Array.isArray(row)) continue;
+    const hasSku = row.some(c => skuSet.has(norm(c)));
+    const hasName = row.some(c => nameSet.has(norm(c)));
+    if (!(hasSku || hasName)) continue;
+    const groupsById = new Map();
+    row.forEach((cell, c) => {
+      const grp = classifyFlatQty(cell);
+      if (grp && !groupsById.has(grp.id)) {
+        groupsById.set(grp.id, { id: grp.id, label: grp.label, qtyCol: c, amtCol: -1, groupHeader: String(cell || grp.label).trim() });
+      }
+    });
+    if (groupsById.size < 2) continue;
+    row.forEach((cell, c) => {
+      const aid = classifyFlatAmt(cell);
+      if (aid && groupsById.has(aid) && groupsById.get(aid).amtCol < 0) {
+        groupsById.get(aid).amtCol = c;
+      }
+    });
+    const colMap = { sku: -1, name: -1, spec: -1, category: -1, unit: -1, bin: -1, remark: -1, costCenter: -1, workshop: -1, wh: -1, price: -1 };
+    const matchFlat = (k, aliases) => {
+      const set = new Set(aliases.map(norm));
+      const idx = row.findIndex(c => set.has(norm(c)));
+      if (idx >= 0) colMap[k] = idx;
+    };
+    matchFlat('sku', ['物资编码', '商品编码', '物料编码', '编码', 'sku', '物料号', '存货编码']);
+    matchFlat('name', ['物资描述', '物资名称', '商品名称', '物料名称', '物料描述', '品名', '名称']);
+    matchFlat('spec', ['型号规格', '规格型号', '规格', '型号']);
+    matchFlat('category', ['物资类别', '物资分类', '商品分类', '分类', '类别']);
+    matchFlat('unit', ['计量单位', '单位', '基本单位']);
+    matchFlat('bin', ['库位', '货位', '默认货位', '存放位置']);
+    matchFlat('remark', ['备注', '说明']);
+    matchFlat('costCenter', ['成本中心']);
+    matchFlat('workshop', ['使用车间', '车间', '领用车间', '使用部门']);
+    matchFlat('wh', ['仓库', '仓库名称', '所属仓库', '目标仓库']);
+    matchFlat('price', ['单价', '成本价', '库存单价', '单价（成本价）']);
+    return { isBalanceSheet: true, headerRow: hi, groupRow: -1, colMap, qtyGroups: [...groupsById.values()], isFlatSingleRow: true, hasCostCenterOrWorkshop: colMap.costCenter >= 0 || colMap.workshop >= 0 };
+  }
+  return null;
+}
+function extractBalanceSheetRows(aoa, info, opts = {}) {
+  const qtyGroupId = String(opts.qtyGroup || '').trim();
+  if (!qtyGroupId) throw new Error('请先明确选择要导入的数量口径（或选择「仅建档不导期初数量」）');
+  const chosenGroup = qtyGroupId === '__none__' ? null : (info.qtyGroups || []).find(g => g.id === qtyGroupId);
+  if (qtyGroupId !== '__none__' && !chosenGroup) throw new Error('所选数量口径不存在，请重新选择');
+  const cm = info.colMap || {};
+  const defaultWh = String(opts.defaultWh || '').trim();
+  if (chosenGroup && !defaultWh && cm.wh < 0) {
+    throw new Error('当前盘点/结存表不含「仓库」列，导入期初数量前请先明确选择目标仓库');
+  }
+  const rows = [];
+  let skippedSummaryRows = 0;
+  for (let r = info.headerRow + 1; r < aoa.length; r++) {
+    const raw = aoa[r];
+    if (!Array.isArray(raw)) continue;
+    const hasAny = raw.some(c => c !== '' && c != null && !(typeof c === 'string' && !c.trim()));
+    if (!hasAny) continue;
+    if (_isSummaryRowText(raw)) { skippedSummaryRows++; continue; }
+    const val = idx => {
+      if (idx < 0) return '';
+      const v = raw[idx];
+      if (v && typeof v === 'object' && v.__unsafeCode) return v;
+      return typeof v === 'string' ? v.trim() : v;
+    };
+    const o = { _row: r + 1 };
+    const unsafeCols = [];
+    const takeCode = (k, idx) => {
+      const v = val(idx);
+      if (v && typeof v === 'object' && v.__unsafeCode) { o[k] = String(v.raw ?? '').trim(); unsafeCols.push(k); }
+      else o[k] = v;
+    };
+    takeCode('sku', cm.sku);
+    o.name = val(cm.name);
+    o.spec = val(cm.spec);
+    o.category = val(cm.category);
+    o.unit = val(cm.unit);
+    takeCode('defaultBin', cm.bin);
+    // 绝不把成本中心/使用车间当作仓库
+    if (cm.wh >= 0) takeCode('wh', cm.wh);
+    else if (chosenGroup && defaultWh) o.wh = defaultWh;
+    const remarkParts = [];
+    const baseRem = String(val(cm.remark) ?? '').trim();
+    if (baseRem) remarkParts.push(baseRem);
+    const cc = String(val(cm.costCenter) ?? '').trim();
+    if (cc) remarkParts.push(`成本中心:${cc}`);
+    const ws = String(val(cm.workshop) ?? '').trim();
+    if (ws) remarkParts.push(`使用车间:${ws}`);
+    if (chosenGroup) {
+      const qRaw = val(chosenGroup.qtyCol);
+      const qNum = qRaw === '' || qRaw == null ? 0 : Number(qRaw);
+      o.stock = qRaw === '' || qRaw == null ? '' : (Number.isFinite(qNum) ? qNum : qRaw);
+      const amtRaw = chosenGroup.amtCol >= 0 ? val(chosenGroup.amtCol) : '';
+      const amtNum = amtRaw === '' || amtRaw == null ? NaN : Number(amtRaw);
+      const explicitPrice = cm.price >= 0 ? val(cm.price) : '';
+      if (explicitPrice !== '' && explicitPrice != null) o.cost = explicitPrice;
+      else if (Number.isFinite(amtNum) && Number.isFinite(qNum) && qNum > 0) o.cost = Math.round((amtNum / qNum) * 10000) / 10000;
+      remarkParts.push(`期初口径:${chosenGroup.label}`);
+    } else {
+      o.stock = '';
+      if (cm.price >= 0 && val(cm.price) !== '') o.cost = val(cm.price);
+    }
+    o.remark = remarkParts.join('；');
+    if (unsafeCols.length) o._unsafeCodeCols = unsafeCols;
+    o.customValues = {};
+    if (!String(o.sku ?? '').trim() && !String(o.name ?? '').trim()) continue;
+    rows.push(o);
+  }
+  Object.defineProperty(rows, '_summary', {
+    value: { totalDataRows: rows.length, skippedSummaryRows, qtyGroupLabel: chosenGroup ? chosenGroup.label : '仅建档不导期初数量' },
+    enumerable: false
+  });
+  return rows;
+}
+function openOpeningSheetChooser(wbInfo, { upd, forceCost, targetWh }) {
+  const activeWhs = (typeof whs === 'function' ? whs() : (db.warehouses || [])).filter(w => !w.archived && !w.systemTransit);
+  const selectable = wbInfo.sheets.map((s, idx) => ({
+    ...s,
+    idx,
+    blocked: s.isGuide || s.isSummaryLike,
+    blockReason: s.isGuide ? '说明页' : (s.isSummaryLike ? '汇总/库龄/差异页' : ''),
+    bal: (!s.isGuide && !s.isSummaryLike) ? detectBalanceSheetInfo(s.aoa) : null
+  }));
+  const firstOk = selectable.find(s => !s.blocked);
+  openModal(`${modalHead('选择工作表与期初数量口径')}<div class="m-body">
+    <p class="sub-t" style="margin:0 0 10px">文件：<b>${esc(wbInfo.fileName)}</b>（共 ${selectable.length} 个工作表）。汇总、库龄、盘盈盘亏差异及说明工作表已禁止作为期初导入。</p>
+    <label class="field"><span>选择要导入的工作表</span><select class="select" id="opImpSheet">
+      <option value="">— 请选择工作表 —</option>
+      ${selectable.map(s => `<option value="${s.idx}" ${s.blocked ? 'disabled' : ''} ${firstOk && s.idx === firstOk.idx ? 'selected' : ''}>${esc(s.name)}${s.blocked ? `（已禁用：${s.blockReason}）` : (s.bal ? '（检测到多口径盘点/结存表）' : '')}</option>`).join('')}
+    </select></label>
+    <div id="opImpSheetDetail" style="margin-top:10px"></div>
+    <div id="opImpSheetErr" class="note red" style="display:none;margin-top:8px"></div>
+  </div>
+  <div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="opImpNext" disabled>下一步：预览</button></div>`);
+  const syncState = () => {
+    const val = $('#opImpSheet')?.value;
+    const errEl = $('#opImpSheetErr');
+    errEl.style.display = 'none';
+    if (val === '' || val == null) { $('#opImpNext').disabled = true; return; }
+    const s = selectable[Number(val)];
+    if (!s || s.blocked) { $('#opImpNext').disabled = true; return; }
+    if (s.bal) {
+      const qg = $('#opImpQtyGroup')?.value || '';
+      const whNeed = qg && qg !== '__none__' && s.bal.colMap.wh < 0;
+      const whVal = $('#opImpBalWh')?.value || '';
+      $('#opImpNext').disabled = !qg || (whNeed && !whVal);
+    } else {
+      $('#opImpNext').disabled = false;
+    }
+  };
+  const renderDetail = () => {
+    const val = $('#opImpSheet')?.value;
+    const box = $('#opImpSheetDetail');
+    if (val === '' || val == null) { box.innerHTML = ''; syncState(); return; }
+    const s = selectable[Number(val)];
+    if (!s || s.blocked) { box.innerHTML = ''; syncState(); return; }
+    if (s.bal) {
+      const whOptsHtml = activeWhs.map(w => `<option value="${esc(w.id)}" ${targetWh === w.id ? 'selected' : ''}>${esc(w.name)}${w.code ? ` (${esc(w.code)})` : ''}</option>`).join('');
+      box.innerHTML = `<div class="note orange" style="margin:0 0 10px">检测到双行合并表头盘点/结存表。系统不会自动猜测期初数量列，也不会把「成本中心 / 使用车间」当作仓库；请手动确认数量口径。</div>
+        <label class="field"><span>数量口径（必选）</span><select class="select" id="opImpQtyGroup">
+          <option value="">— 请明确选择数量口径 —</option>
+          ${s.bal.qtyGroups.map(g => `<option value="${esc(g.id)}">${esc(g.label)}（原表头：${esc(g.groupHeader)}）</option>`).join('')}
+          <option value="__none__">仅建档，不导入期初数量</option>
+        </select></label>
+        <label class="field" id="opImpBalWhWrap" style="display:none"><span>目标仓库（导入期初数量时必选）</span><select class="select" id="opImpBalWh">
+          <option value="">— 请选择目标仓库 —</option>${whOptsHtml}
+        </select></label>
+        <p class="sub-t" style="margin:6px 0 0">合计 / 小计 / 总计等汇总行将在提取时自动跳过；「成本中心 / 使用车间」将写入备注，绝不冒充仓库。</p>`;
+      $('#opImpQtyGroup').onchange = () => {
+        const qg = $('#opImpQtyGroup').value;
+        $('#opImpBalWhWrap').style.display = (qg && qg !== '__none__' && s.bal.colMap.wh < 0) ? 'block' : 'none';
+        syncState();
+      };
+      $('#opImpBalWh').onchange = syncState;
+    } else {
+      box.innerHTML = `<p class="sub-t" style="margin:0">工作表「${esc(s.name)}」将按常规商品/期初表头解析并进入预览（不会直接入库）。</p>`;
+    }
+    syncState();
+  };
+  $('#opImpSheet').onchange = renderDetail;
+  renderDetail();
+  $('#opImpNext').onclick = async () => {
+    const val = $('#opImpSheet')?.value;
+    const s = selectable[Number(val)];
+    if (!s || s.blocked) return;
+    try {
+      busy(true);
+      let rows, effWh = targetWh;
+      if (s.bal) {
+        const qg = $('#opImpQtyGroup')?.value || '';
+        const whPick = $('#opImpBalWh')?.value || targetWh || '';
+        const whNamePick = activeWhs.find(w => w.id === whPick)?.name || '';
+        rows = extractBalanceSheetRows(s.aoa, s.bal, { qtyGroup: qg, defaultWh: s.bal.colMap.wh < 0 ? whNamePick : '' });
+        if (qg !== '__none__' && s.bal.colMap.wh < 0) effWh = whPick;
+        const skipped = rows._summary?.skippedSummaryRows || 0;
+        if (skipped > 0) toast(`已自动跳过 ${skipped} 行合计/小计行（口径：${rows._summary.qtyGroupLabel}）`, 'info');
+      } else {
+        rows = sheetToRows(s.aoa);
+      }
+      await importPreview(rows, upd, `${wbInfo.fileName} [${s.name}]`, forceCost, effWh);
+    } catch (e) {
+      const errEl = $('#opImpSheetErr');
+      if (errEl) { errEl.textContent = e.message; errEl.style.display = 'block'; }
+      else toast('读取失败：' + e.message, 'error');
+    } finally { busy(false); }
+  };
+}
 function importOpen() {
+  const simpleOn = isSimpleImportTplOn();
   const activeWhs = (typeof whs === 'function' ? whs() : (db.warehouses || [])).filter(w => !w.archived && !w.systemTransit);
   const defWhId = activeWhs.some(w => w.id === META.defaultWh) ? META.defaultWh : (activeWhs[0]?.id || META.defaultWh || '');
-  openModal(`${modalHead('导入商品 / 期初库存')}<div class="m-body">
-    <ol style="padding-left:18px;line-height:2">
+  const title = simpleOn ? '期初商品导入' : '导入商品 / 期初库存';
+  const guideHtml = simpleOn
+    ? `<ol style="padding-left:18px;line-height:2">
+      <li>下载<b>期初商品导入模板.xlsx</b>，「期初商品」工作表为空白可填表（10 列：物资类别 / 物资编码 / 物资名称 / 型号规格 / 单位 / 单价（成本价）/ 期初数量 / 仓库 / 库位 / 备注）</li>
+      <li>「单价（成本价）」明确对应系统<b>成本价</b>；物资编码、仓库、库位含前导零请保持文本格式</li>
+      <li>编码不存在的行会<b>新建商品</b>${db.settings?.productMasterOnly ? '（已开启纯商品数据库模式：期初数量请留空或填 0，建档后到「入库管理」录期初入库）' : '，「期初数量」「单价（成本价）」作为期初结存入账'}</li>
+      <li>编码已存在的行会<b>更新档案</b>，<b>不会重复叠加期初库存</b>；库存 &gt; 0 的商品默认保护原成本价不被覆盖</li>
+      <li>上传多工作表或盘点/结存表（含年初库存/期末库存账面/实际盘点双行表头）时，系统会先弹出选表与数量口径确认，绝不自动猜测，并跳过合计/小计行</li>
+      <li>原完整模板仍可点击下方「下载原完整模板」手动获取；任何一行出错都不会导入，先预览确认</li></ol>`
+    : `<ol style="padding-left:18px;line-height:2">
       <li>下载模板，「商品」工作表为空白可填表，填写说明与参考示例已独立放在「填写说明与示例」工作表（只有「商品编码」必填；新商品还要填「商品名称」）</li>
       <li>「默认采购单位」「默认销售单位」为选填：新建商品留空默认使用「基本单位」；更新已有商品留空按既有规则保留原设置</li>
       <li>编码不存在的行会<b>新建商品</b>${db.settings?.productMasterOnly ? '（已开启纯商品数据库模式：期初库存请留空或填 0，建档后到「入库管理」录期初入库）' : '，「期初库存」「成本价」作为期初结存入账'}</li>
       <li>编码已存在的行会<b>更新档案</b>（名称、规格、分类、单位、售价、安全库存、备注、条码、辅助单位、供应商单价），不改动库存数量；<b>库存 &gt; 0 的商品默认保护原成本价不被覆盖</b>（库存为 0 的商品可直接更新成本价）</li>
       <li>系统导出的文件（如带 <code>成本价(CNY)</code>、<code>供应商单价(CNY)</code> 表头）可直接原样回导，自动识别剔除币种后缀</li>
       <li>「辅助单位」写法如 <code>中包装=10/中包装条码@32；外箱=100/外箱条码@300</code>，<code>@</code> 后是该单位销售价，留空按基本价自动换算</li>
-      <li>支持 .xlsx / .xls / .csv；任何一行出错都不会导入，先预览确认</li></ol>
+      <li>支持 .xlsx / .xls / .csv；任何一行出错都不会导入，先预览确认</li></ol>`;
+  const tplBtns = simpleOn
+    ? `<button class="btn" style="margin-right:auto" id="imTpl">${ic('download')}下载期初商品导入模板</button><button class="btn" id="imTplFull">${ic('download')}下载原完整模板</button>`
+    : `<button class="btn" style="margin-right:auto" id="imTpl">${ic('download')}下载模板</button>`;
+  openModal(`${modalHead(title)}<div class="m-body">
+    ${guideHtml}
     <div style="margin-top:10px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">${activeWhs.length === 0 ? '<div style="color:var(--red);font-size:12px">当前账号未绑定可用仓库；若 Excel 未填写「仓库」列将无法入库，请联系管理员在「系统设置 → 多仓库数据权限」绑定仓库。</div>' : `<label class="field" style="min-width:220px;flex:1;margin:0"><span>默认目标仓库（Excel 未填「仓库」列时使用）</span><select id="imWh"><option value="" selected>按分类默认仓（未配置则落入默认主仓）</option>${activeWhs.map(w => `<option value="${esc(w.id)}">${esc(w.name)}${w.code ? ` (${esc(w.code)})` : ''}${w.shared ? '（共享仓）' : ''}</option>`).join('')}</select></label>`}</div>
     <p class="sub-t" style="margin:6px 0 0">目标仓库优先级：1. Excel 行内「仓库」列 → 2. 若上方指定具体仓库则按所选仓库 → 3. 选「按分类默认仓」时按分类默认仓库 → 4. 账号/系统默认主仓。</p>
     <label class="chk" style="margin-top:8px"><input type="checkbox" id="imUpd" checked>编码已存在时更新商品档案（取消则跳过这些行）</label>
     ${isAdmin() ? '<label class="chk" style="margin-top:6px"><input type="checkbox" id="imForceCost">允许强制覆盖有库存商品的成本价（仅管理员，慎用）</label>' : ''}</div>
-    <div class="m-foot"><button class="btn" style="margin-right:auto" id="imTpl">${ic('download')}下载模板</button><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="imPick">${ic('upload')}选择文件</button></div>`);
-  $('#imTpl').onclick = downloadTemplate;
+    <div class="m-foot">${tplBtns}<button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="imPick">${ic('upload')}选择文件</button></div>`);
+  $('#imTpl').onclick = simpleOn ? downloadSimpleOpeningTemplate : downloadTemplate;
+  if ($('#imTplFull')) $('#imTplFull').onclick = downloadTemplate;
   $('#imPick').onclick = () => {
     const f = document.createElement('input'); f.type = 'file'; f.accept = '.xlsx,.xls,.csv';
     const upd = $('#imUpd').checked;
@@ -15073,7 +15479,27 @@ function importOpen() {
     const targetWh = $('#imWh')?.value || '';
     f.onchange = async () => {
       const file = f.files[0]; if (!file) return;
-      try { busy(true); await importPreview(sheetToRows(await readSheet(file)), upd, file.name, forceCost, targetWh); }
+      try {
+        busy(true);
+        if (simpleOn) {
+          const wbInfo = (typeof readWorkbookSheets === 'function' && (simpleOn || typeof readSheet !== 'function'))
+        ? await readWorkbookSheets(file)
+        : { sheets: [{ name: '', aoa: await readSheet(file), isGuide: false, isSummaryLike: false }], is1904: false, fileName: file.name };
+          const dataSheets = wbInfo.sheets.filter(s => !s.isGuide);
+          const singleOk = dataSheets.length === 1 && !dataSheets[0].isSummaryLike && !detectBalanceSheetInfo(dataSheets[0].aoa);
+          if (wbInfo.sheets.length > 1 && !singleOk) {
+            openOpeningSheetChooser(wbInfo, { upd, forceCost, targetWh });
+          } else if (dataSheets.length === 1 && detectBalanceSheetInfo(dataSheets[0].aoa)) {
+            openOpeningSheetChooser(wbInfo, { upd, forceCost, targetWh });
+          } else if (wbInfo.sheets.length > 1) {
+            openOpeningSheetChooser(wbInfo, { upd, forceCost, targetWh });
+          } else {
+            await importPreview(sheetToRows(wbInfo.sheets[0].aoa), upd, file.name, forceCost, targetWh);
+          }
+        } else {
+          await importPreview(sheetToRows(await readSheet(file)), upd, file.name, forceCost, targetWh);
+        }
+      }
       catch (e) { toast('读取失败：' + e.message, 'error'); } finally { busy(false); }
     };
     f.click();
@@ -16021,6 +16447,39 @@ const DOC_IMPORT_COLS = [
   ['wh', '仓库', ['仓库名称', '目标仓库', '入库仓库', '出库仓库', '所属仓库', '库房', '期初仓库', '门店']], ['party', '往来单位', ['供应商', '供应商描述', '客户', '收货单位', '供货单位']], ['useDept', '使用部门/领用车间', ['使用部门', '领用车间', '领用部门', '领用部位', '申报单位', '车间', '部门', '成本中心']], ['planNo', '计划单号', ['采购申请单号', '需求单号', '申请单号']], ['handler', '经手人', ['业务员', '领用人']], ['project', '项目', []], ['address', '收货地址', ['地址']],
   ['sku', '商品编码', ['编码', 'SKU', '条码', '商品', '物资编码', '物料号', '物料编码']], ['name', '商品名称', ['品名', '物料名称', '物料描述', '物资描述', '名称']], ['spec', '规格', ['规格型号', '型号']], ['category', '分类', ['商品分类', '物资分类', '类别']], ['qty', '数量', []], ['unit', '单位', ['计量单位']], ['price', '单价', ['不含税单价', '含税单价', '商品成本']], ['amount', '金额', ['合计金额', '总金额']], ['freight', '运费', ['本行运费', '运费总额', '运费分摊']], ['unitFreight', '单件运费', []], ['taxRate','税率',[]], ['taxMode','计价口径',[]], ['deductible','可抵扣',[]], ['remark', '备注', []], ['note','行备注',[]],['batchNo','批号',[]],['prodDate','生产日期',[]],['expDate','有效期',[]],['serials','序列号',[]]
 ];
+function getDocImportCols(simpleMode = false) {
+  return simpleMode
+    ? [
+        ...DOC_IMPORT_COLS.map(([k, l, al]) => {
+          if (k === 'doc') return [k, l, al.filter(x => x !== '预留单号')];
+          if (k === 'qty') return [k, l, [...al, '出库数量', '入库数量', '实收数量', '实发数量']];
+          if (k === 'price') return [k, l, [...al, '单价元']];
+          if (k === 'amount') return [k, l, [...al, '总价', '总价元', '价税合计']];
+          return [k, l, al];
+        }),
+        ['reserveNo', '预留单号', ['预留号']],
+        ['seqNo', '序号', ['行号']]
+      ]
+    : DOC_IMPORT_COLS;
+}
+function findDocImportHeaderRow(aoa, simpleMode = false) {
+  if (!Array.isArray(aoa)) return -1;
+  const activeCols = getDocImportCols(simpleMode);
+  const curReG = /[（(]\s*(?:cny|rmb|usd|php|hkd|eur|gbp|jpy|myr|thb|vnd|idr|sgd|人民币|元|比索|美元)\s*[）)]/gi;
+  const norm = s => String(s ?? '').replace(curReG, '').replace(/[\s*＊()（）]/g, '').toLowerCase();
+  const docHdrAliases = activeCols[0][2].concat(activeCols[0][1]).map(norm);
+  const skuHdrAliases = (activeCols.find(c => c[0] === 'sku')?.[2] || []).concat('商品编码').map(norm);
+  const qtyHdrAliases = (activeCols.find(c => c[0] === 'qty')?.[2] || []).concat(['数量', 'qty']).map(norm);
+  let hi = aoa.findIndex(r => Array.isArray(r) && r.some(c => docHdrAliases.includes(norm(c))));
+  if (hi < 0) hi = aoa.findIndex(r => Array.isArray(r) && r.some(c => skuHdrAliases.includes(norm(c))) && r.some(c => qtyHdrAliases.includes(norm(c))));
+  return hi;
+}
+function inferDirFromSheetName(name) {
+  const t = String(name || '').trim();
+  if (/入库/.test(t) && !/出库/.test(t)) return '入库';
+  if (/(出库|领用|领料)/.test(t) && !/入库/.test(t)) return '出库';
+  return '';
+}
 function detectDocDirFromTitle(aoa, hi) {
   for (let i = 0; i < hi; i++) {
     const line = (aoa[i] || []).map(c => String(c ?? '')).join(' ');
@@ -16029,33 +16488,119 @@ function detectDocDirFromTitle(aoa, hi) {
   }
   return '';
 }
+function detectDocSheetDirection(aoa, sheetName = '', simpleMode = false) {
+  const hi = findDocImportHeaderRow(aoa, simpleMode);
+  const titleDir = hi > 0 ? detectDocDirFromTitle(aoa, hi) : '';
+  const sheetDir = inferDirFromSheetName(sheetName);
+  if (titleDir && sheetDir && titleDir !== sheetDir) {
+    return {
+      dir: '',
+      titleDir,
+      sheetDir,
+      hi,
+      conflict: `工作表名「${String(sheetName || '').trim()}」识别为「${sheetDir}」，但表内题头识别为「${titleDir}」，存在方向冲突，请在上方「单据方向」明确选择后再导入`,
+    };
+  }
+  return { dir: titleDir || sheetDir || '', titleDir, sheetDir, hi, conflict: '' };
+}
 function docSheetToRows(aoa, opts = {}) {
-  const norm = s => String(s ?? '').replace(/[\s*＊()（）]/g, '').toLowerCase();
-  const docHdrAliases = DOC_IMPORT_COLS[0][2].concat(DOC_IMPORT_COLS[0][1]).map(norm);
-  const skuHdrAliases = (DOC_IMPORT_COLS.find(c => c[0] === 'sku')?.[2] || []).concat('商品编码').map(norm);
-  const qtyHdrAliases = ['数量', 'qty'].map(norm);
-  let hi = aoa.findIndex(r => Array.isArray(r) && r.some(c => docHdrAliases.includes(norm(c))));
-  if (hi < 0) hi = aoa.findIndex(r => Array.isArray(r) && r.some(c => skuHdrAliases.includes(norm(c))) && r.some(c => qtyHdrAliases.includes(norm(c))));
-  if (hi < 0) throw new Error('没找到表头，第一行需要包含「单据编号」或「商品编码/物资编码 + 数量」列，建议下载模板填写');
+  const simpleMode = !!opts.simpleMode;
+  const activeCols = typeof getDocImportCols === 'function'
+    ? getDocImportCols(simpleMode)
+    : (simpleMode
+        ? [
+            ...DOC_IMPORT_COLS.map(([k, l, al]) => {
+              if (k === 'doc') return [k, l, al.filter(x => x !== '预留单号')];
+              if (k === 'qty') return [k, l, [...al, '出库数量', '入库数量', '实收数量', '实发数量']];
+              if (k === 'price') return [k, l, [...al, '单价元']];
+              if (k === 'amount') return [k, l, [...al, '总价', '总价元', '价税合计']];
+              return [k, l, al];
+            }),
+            ['reserveNo', '预留单号', ['预留号']],
+            ['seqNo', '序号', ['行号']]
+          ]
+        : DOC_IMPORT_COLS);
+  const curReG = /[（(]\s*(?:cny|rmb|usd|php|hkd|eur|gbp|jpy|myr|thb|vnd|idr|sgd|人民币|元|比索|美元)\s*[）)]/gi;
+  const norm = s => String(s ?? '').replace(curReG, '').replace(/[\s*＊()（）]/g, '').toLowerCase();
+  const hi = typeof findDocImportHeaderRow === 'function'
+    ? findDocImportHeaderRow(aoa, simpleMode)
+    : (() => {
+        if (!Array.isArray(aoa)) return -1;
+        const docHdrAliases = activeCols[0][2].concat(activeCols[0][1]).map(norm);
+        const skuHdrAliases = (activeCols.find(c => c[0] === 'sku')?.[2] || []).concat('商品编码').map(norm);
+        const qtyHdrAliases = (activeCols.find(c => c[0] === 'qty')?.[2] || []).concat(['数量', 'qty']).map(norm);
+        let idx = aoa.findIndex(r => Array.isArray(r) && r.some(c => docHdrAliases.includes(norm(c))));
+        if (idx < 0) idx = aoa.findIndex(r => Array.isArray(r) && r.some(c => skuHdrAliases.includes(norm(c))) && r.some(c => qtyHdrAliases.includes(norm(c))));
+        return idx;
+      })();
+  if (hi < 0) throw new Error('没找到表头，需要包含「单据编号」或「商品编码/物资编码 + 数量/出库数量」列，建议下载模板填写');
   const titleDir = detectDocDirFromTitle(aoa, hi);
   const map = {};
-  aoa[hi].forEach((h, i) => { const col = DOC_IMPORT_COLS.find(([, l, al]) => [l, ...al].map(norm).includes(norm(h))); if (col && !(col[0] in map)) map[col[0]] = i; });
+  const mappedMeta = [];
+  const extraCols = [];
+  const usedCols = new Set();
+  aoa[hi].forEach((h, i) => {
+    const rawH = String(h ?? '').trim();
+    if (!rawH) return;
+    const nh = norm(rawH);
+    const col = activeCols.find(([, l, al]) => [l, ...al].map(norm).includes(nh));
+    if (col && !(col[0] in map)) {
+      map[col[0]] = i;
+      usedCols.add(i);
+      mappedMeta.push({ key: col[0], label: col[1], header: rawH });
+    } else if (!col) {
+      extraCols.push({ idx: i, label: rawH });
+    }
+  });
   const fallbackDir = opts.defaultDir || titleDir || '';
   const fallbackDate = opts.defaultDate || '';
-  const docCodeKeys = new Set(['doc', 'sku', 'barcode', 'wh', 'planNo', 'batchNo', 'serials']);
-  const docCodeMax = { doc: 40, sku: 64, barcode: 64, wh: 80, planNo: 64, batchNo: 64, serials: 64 };
+  const groupByReserveNo = !!opts.groupByReserveNo;
+  const docCodeKeys = new Set(['doc', 'sku', 'barcode', 'wh', 'planNo', 'batchNo', 'serials', 'reserveNo']);
+  const docCodeMax = { doc: 40, sku: 64, barcode: 64, wh: 80, planNo: 64, batchNo: 64, serials: 64, reserveNo: 64 };
   const isUnsafeNumVal = v => typeof v === 'number' && (!Number.isSafeInteger(v) || Math.abs(v) >= 1e15);
   const isSciCodeStr = v => typeof v === 'string' && /^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$/.test(v.trim());
-  const rows = aoa.slice(hi + 1).map((r, j) => {
-    const o = {}, unsafeCols = [], overlongCols = [];
+  const isSumRow = r => Array.isArray(r) && r.slice(0, 5).map(c => String(c ?? '').trim()).filter(Boolean).some(t => /^(合计|小计|总计|累计|汇总|本页小计|页小计|total|subtotal|grand\s*total)[\s:：]*$/i.test(t));
+  const parseDateTimeCell = v => {
+    const s = String(v ?? '').trim();
+    const m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s]+(\d{1,2}:\d{2}(?::\d{2})?))?/);
+    if (!m) return { date: s, time: '' };
+    return { date: `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`, time: m[4] || '' };
+  };
+  let skippedSummaryRows = 0;
+  const rawRows = [];
+  aoa.slice(hi + 1).forEach((r, j) => {
+    if (!Array.isArray(r)) return;
+    const hasAny = r.some(c => c !== '' && c != null && !(typeof c === 'string' && !c.trim()));
+    if (!hasAny) return;
+    if (isSumRow(r)) { skippedSummaryRows++; return; }
+    const o = {}, unsafeCols = [], overlongCols = [], extraNoteParts = [];
     for (const [k, i] of Object.entries(map)) {
       const v = r[i];
       if (v && typeof v === 'object' && v.__unsafeCode) {
         o[k] = String(v.raw ?? '').trim();
         unsafeCols.push(k);
-      } else if (v instanceof Date) o[k] = fmtDate(v);
-      else if (['date', 'prodDate', 'expDate'].includes(k) && typeof v === 'number' && v >= 20000 && v < 100000) o[k] = excelSerialToYmd(v, !!opts.is1904);
-      else {
+      } else if (v instanceof Date) {
+        const ymd = fmtDate(v);
+        o[k] = ymd;
+        if (k === 'date') {
+          const hh = v.getHours(), mm = v.getMinutes(), ss = v.getSeconds();
+          if (hh || mm || ss) extraNoteParts.push(`原时间: ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`);
+        }
+      } else if (['date', 'prodDate', 'expDate'].includes(k) && typeof v === 'number' && v >= 20000 && v < 100000) {
+        const ymd = typeof excelSerialToYmd === 'function' ? excelSerialToYmd(v, !!opts.is1904) : fmtDate(new Date(Math.round((v - (opts.is1904 ? 24107 : 25569)) * 86400000)));
+        o[k] = ymd;
+        if (k === 'date') {
+          const frac = v - Math.floor(v);
+          if (frac > 1e-4) {
+            const totalSec = Math.round(frac * 86400);
+            if (totalSec > 0 && totalSec < 86400) extraNoteParts.push(`原时间: ${String(Math.floor(totalSec / 3600)).padStart(2, '0')}:${String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0')}:${String(totalSec % 60).padStart(2, '0')}`);
+          }
+        }
+      } else if (k === 'date' && typeof v === 'string' && v.trim()) {
+        const dt = parseDateTimeCell(v);
+        o[k] = dt.date;
+        if (dt.time) extraNoteParts.push(`原时间: ${dt.time}`);
+      } else {
         if (docCodeKeys.has(k)) {
           if (isUnsafeNumVal(v) || isSciCodeStr(v)) unsafeCols.push(k);
           else if (typeof v === 'string') {
@@ -16070,11 +16615,31 @@ function docSheetToRows(aoa, opts = {}) {
         o[k] = typeof v === 'string' ? v.trim() : v;
       }
     }
+    const reserveTxt = String(o.reserveNo ?? '').trim();
+    const seqTxt = String(o.seqNo ?? '').trim();
+    if (reserveTxt) extraNoteParts.push(`预留单号: ${reserveTxt}`);
+    if (seqTxt) extraNoteParts.push(`序号: ${seqTxt}`);
+    for (const ec of extraCols) {
+      const ev = r[ec.idx];
+      const es = ev && typeof ev === 'object' && ev.__unsafeCode ? String(ev.raw ?? '').trim() : String(ev ?? '').trim();
+      if (es) extraNoteParts.push(`${ec.label}: ${es}`);
+    }
+    if (extraNoteParts.length) {
+      const origNote = String(o.note ?? '').trim();
+      o.note = origNote ? `${origNote}；${extraNoteParts.join('；')}` : extraNoteParts.join('；');
+    }
+    if (groupByReserveNo && (!o.doc || String(o.doc).trim() === '') && reserveTxt) {
+      o.doc = reserveTxt;
+      if (unsafeCols.includes('reserveNo') && !unsafeCols.includes('doc')) unsafeCols.push('doc');
+      if (overlongCols.includes('reserveNo') && !overlongCols.includes('doc')) overlongCols.push('doc');
+    }
     if (unsafeCols.length) o._unsafeCodeCols = unsafeCols;
     if (overlongCols.length) o._overlongCodeCols = overlongCols;
-    return { ...o, _row: hi + 2 + j, _titleDir: titleDir };
-  })
-    .filter(o => Object.entries(o).some(([k, v]) => !k.startsWith('_') && v !== '' && v != null));
+    if (Object.entries(o).some(([k, v]) => !k.startsWith('_') && v !== '' && v != null)) {
+      rawRows.push({ ...o, _row: hi + 2 + j, _titleDir: titleDir });
+    }
+  });
+  const rows = rawRows;
   const blank = v => v === undefined || v === null || String(v).trim() === '';
   let prev = null;
   const headsByDoc = new Map();
@@ -16087,19 +16652,34 @@ function docSheetToRows(aoa, opts = {}) {
     const rawDoc = String(r.doc ?? '').trim();
     const prevDocHead = !docInvalid && rawDoc && headsByDoc.has(rawDoc) ? headsByDoc.get(rawDoc) : null;
     // P1-I5: 超长数字/超长文本单号禁止隐式归并到同单号，也不写入 headsByDoc
-    const sameDoc = !docInvalid && !prevDocInvalid && idx > 0 && prev && (blank(rawDoc) || (!blank(prev.doc) && rawDoc === String(prev.doc).trim()));
+    const sameDoc = !docInvalid && !prevDocInvalid && idx > 0 && prev && !blank(prev.doc) && (blank(rawDoc) || rawDoc === String(prev.doc).trim());
     const inheritSrc = sameDoc ? prev : prevDocHead;
+    if (!blank(r.dir)) {
+      inh.dirSource = 'explicit';
+      inh.dirFromDefault = false;
+    }
     if (inheritSrc) {
       if (blank(r.doc) && !blank(inheritSrc.doc)) { r.doc = inheritSrc.doc; inh.doc = true; }
       if (blank(r.date) && !blank(inheritSrc.date)) { r.date = inheritSrc.date; inh.date = true; }
-      if (blank(r.dir) && !blank(inheritSrc.dir)) { r.dir = inheritSrc.dir; inh.dir = true; }
+      if (blank(r.dir) && !blank(inheritSrc.dir)) {
+        r.dir = inheritSrc.dir;
+        inh.dir = true;
+        inh.dirSource = 'sameDoc';
+        inh.dirFromDefault = !!(inheritSrc._inherited?.dirFromDefault || inheritSrc._dirFromDefault);
+      }
       if (blank(r.party) && !blank(inheritSrc.party)) { r.party = inheritSrc.party; inh.party = true; }
       if (blank(r.type) && !blank(inheritSrc.type)) { r.type = inheritSrc.type; inh.type = true; }
       if (blank(r.wh) && !blank(inheritSrc.wh)) { r.wh = inheritSrc.wh; inh.wh = true; }
       if (blank(r.useDept) && !blank(inheritSrc.useDept)) { r.useDept = inheritSrc.useDept; inh.useDept = true; }
       if (blank(r.planNo) && !blank(inheritSrc.planNo)) { r.planNo = inheritSrc.planNo; inh.planNo = true; }
     }
-    if (blank(r.dir) && fallbackDir) { r.dir = fallbackDir; inh.dirTitle = !!titleDir && !opts.defaultDir; if (!titleDir || opts.defaultDir) inh.dir = true; }
+    if (blank(r.dir) && fallbackDir) {
+      r.dir = fallbackDir;
+      inh.dirTitle = !!titleDir && !opts.defaultDir;
+      if (!titleDir || opts.defaultDir) inh.dir = true;
+      inh.dirSource = opts.defaultDir ? 'default' : (titleDir ? 'title' : '');
+      inh.dirFromDefault = !!opts.defaultDir;
+    }
     if (blank(r.date) && fallbackDate) { r.date = fallbackDate; inh.date = true; }
     if (idx === 0) {
       const missing = [];
@@ -16110,10 +16690,30 @@ function docSheetToRows(aoa, opts = {}) {
     }
     const finalDoc = String(r.doc ?? '').trim();
     if (!docInvalid && finalDoc && !headsByDoc.has(finalDoc)) {
-      headsByDoc.set(finalDoc, { doc: r.doc, date: r.date, dir: r.dir, party: r.party, type: r.type, wh: r.wh, useDept: r.useDept, planNo: r.planNo });
+      headsByDoc.set(finalDoc, { doc: r.doc, date: r.date, dir: r.dir, party: r.party, type: r.type, wh: r.wh, useDept: r.useDept, planNo: r.planNo, _dirFromDefault: !!inh.dirFromDefault });
+    }
+    if (idx > 0 && sameDoc && !('note' in map)) {
+      const remTxt = String(r.remark ?? '').trim();
+      if (remTxt && !String(r.note ?? '').includes(remTxt)) {
+        r.note = r.note ? `${r.note}；备注: ${remTxt}` : `备注: ${remTxt}`;
+      }
     }
     r._inherited = inh;
     prev = r;
+  });
+  Object.defineProperty(rows, '_mappingSummary', {
+    value: {
+      headerRow: hi + 1,
+      titleDir,
+      mapped: mappedMeta,
+      extraCols: extraCols.map(c => c.label),
+      skippedSummaryRows,
+      groupByReserveNo,
+      hasReserveNo: 'reserveNo' in map,
+      hasSeqNo: 'seqNo' in map,
+      hasCostCenterOrUseDept: 'useDept' in map
+    },
+    enumerable: false
   });
   return rows;
 }
@@ -16132,8 +16732,63 @@ async function exportMissingProductsSheet(missingProducts, filenamePrefix = '未
     toast('Excel 组件不可用，已导出 CSV 缺失清单', 'info');
   }
 }
+function buildSimpleInboundTemplateWorkbook(X) {
+  const head = SIMPLE_INBOUND_COLS.map(c => c[1]);
+  const ws = X.utils.aoa_to_sheet([head]);
+  ws['!cols'] = head.map((_, i) => ({ wch: i === 3 ? 20 : 14 }));
+  _applyTextColsFormat(X, ws, SIMPLE_INBOUND_COLS, new Set(['seqNo', 'sku', 'reserveNo']), 1);
+  const lines = [
+    '1. 第一个工作表「入库单」为真正空白可填表，请直接从第 2 行起填写（也兼容第 1 行写题头、第 2 行写表头的多工作表文件）。',
+    '2. 11 列：序号 / 物资分类 / 物资编码 / 物资描述 / 计量单位 / 单价 / 数量 / 金额 / 预留单号 / 到货日期 / 成本中心。',
+    '3. 「物资编码」「预留单号」请保持文本格式以保留前导零。',
+    '4. 「序号」「预留单号」默认不作为唯一单据号合并单据（均完整保留在行备注中）；如需按「预留单号」分组，请在导入弹窗显式勾选。',
+    '5. 「成本中心」仅记录为使用部门，不会当作入库仓库；目标仓库请在导入弹窗顶部明确选择。',
+    '6. 表内「金额」与「数量 × 单价」不一致（差额 > 0.01）时，预览会显著提示并要求勾选确认后方可导入。',
+    '7. 仅入库单支持勾选「自动新建未建档商品」（库存 0、成本 0、单价记供应商单价）；原完整模板仍可随时手动下载。'
+  ];
+  const wb = X.utils.book_new();
+  X.utils.book_append_sheet(wb, ws, '入库单');
+  X.utils.book_append_sheet(wb, _buildSimpleGuideSheet(X, 'x.erp 入库单导入模板填写说明', lines, head), '填写说明');
+  return wb;
+}
+async function downloadSimpleInboundTemplate() {
+  const head = SIMPLE_INBOUND_COLS.map(c => c[1]);
+  try {
+    const X = await loadXLSX(), wb = buildSimpleInboundTemplateWorkbook(X);
+    if (NATIVE) saveFile('入库单导入模板.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
+    else X.writeFile(wb, '入库单导入模板.xlsx');
+  } catch (e) { exportCSV('入库单导入模板', head, []); toast('Excel 组件不可用，已下载空白 CSV 模板', 'info'); }
+}
+function buildSimpleOutboundTemplateWorkbook(X) {
+  const head = SIMPLE_OUTBOUND_COLS.map(c => c[1]);
+  const ws = X.utils.aoa_to_sheet([head]);
+  ws['!cols'] = head.map((_, i) => ({ wch: i === 2 ? 20 : 14 }));
+  _applyTextColsFormat(X, ws, SIMPLE_OUTBOUND_COLS, new Set(['seqNo', 'sku']), 1);
+  const lines = [
+    '1. 第一个工作表「出库单」为真正空白可填表，请直接从第 2 行起填写（也兼容第 1~2 行写题头、第 3 行写表头的文件）。',
+    '2. 11 列：序号 / 物资编码 / 物资描述 / 计量单位 / 单价（元）/ 出库数量 / 总价（元）/ 领用部位 / 领用人 / 出库时间 / 备注。',
+    '3. 「物资编码」请保持文本格式以保留前导零；出库单严禁自动新建未建档商品。',
+    '4. 「领用部位」仅记录为使用部门/领用车间，绝不当作出库仓库；「领用人」写入经手人。',
+    '5. 「出库时间」若含时分秒，日期用于单据日期，原始时间保留在行备注中；「序号」不作为单据号，保留在行备注中。',
+    '6. 表内「总价（元）」与「出库数量 × 单价（元）」不一致（差额 > 0.01）时，预览会显著提示并要求勾选确认后方可导入。',
+    '7. 任何额外未识别列的值均会完整写入行备注，绝不静默丢弃；原完整模板仍可随时手动下载。'
+  ];
+  const wb = X.utils.book_new();
+  X.utils.book_append_sheet(wb, ws, '出库单');
+  X.utils.book_append_sheet(wb, _buildSimpleGuideSheet(X, 'x.erp 出库单导入模板填写说明', lines, head), '填写说明');
+  return wb;
+}
+async function downloadSimpleOutboundTemplate() {
+  const head = SIMPLE_OUTBOUND_COLS.map(c => c[1]);
+  try {
+    const X = await loadXLSX(), wb = buildSimpleOutboundTemplateWorkbook(X);
+    if (NATIVE) saveFile('出库单导入模板.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
+    else X.writeFile(wb, '出库单导入模板.xlsx');
+  } catch (e) { exportCSV('出库单导入模板', head, []); toast('Excel 组件不可用，已下载空白 CSV 模板', 'info'); }
+}
 async function docImportOpen(opts = {}) {
-  let pending = null, lastPreview = null, lastAoa = null, lastFileName = '';
+  const simpleOn = typeof isSimpleImportTplOn === 'function' && isSimpleImportTplOn();
+  let pending = null, lastPreview = null, lastAoa = null, lastWbInfo = null, lastFileName = '';
   const activeWhs = (typeof whsWritable === 'function' ? whsWritable() : (typeof whs === 'function' ? whs() : (typeof db !== 'undefined' && Array.isArray(db?.warehouses) ? db.warehouses : []))).filter(w => !w.archived && !w.systemTransit);
   const initWhId = (opts.defaultWh && activeWhs.some(w => w.id === opts.defaultWh))
     ? opts.defaultWh
@@ -16143,30 +16798,114 @@ async function docImportOpen(opts = {}) {
   const whSelHtml = activeWhs.length
     ? `<label class="field" style="margin:0;min-width:190px;flex:1"><span>默认目标仓库（Excel 仓库列留空时使用）</span><select id="docImpWh" class="select">${activeWhs.map(w => `<option value="${esc(w.id)}" ${w.id === initWhId ? 'selected' : ''}>${esc(w.name)}${w.code ? ` (${esc(w.code)})` : ''}${w.shared ? '（共享仓）' : ''}</option>`).join('')}</select></label>`
     : '';
+  const footTplHtml = simpleOn
+    ? `<button class="btn" id="docTplIn">${ic('download')}入库单导入模板</button><button class="btn" id="docTplOut">${ic('download')}出库单导入模板</button><button class="btn" style="margin-right:auto" id="docTplFull">${ic('download')}原完整模板</button>`
+    : `<button class="btn" style="margin-right:auto" id="docTpl">${ic('download')}下载模板</button>`;
   openModal(`${modalHead('批量导入采购单 / 入库单 / 出库单')}<div class="m-body">
     ${activeWhs.length === 0 ? '<p style="color:var(--red);font-size:12px;margin:0 0 8px">当前账号未绑定可用仓库（或门店权限与仓库数据权限无交集），请联系管理员在「系统设置 → 仓库管理」绑定并核对仓库权限后再导入。</p>' : ''}
-    <p class="sub-t">同一张单据的多行可只填第一行「单据编号 / 日期 / 方向 / 往来单位」，后续留空自动向下继承；按表头名称识别列，兼容题头自动区分入库/出库。Excel 中若已填「仓库 / 目标仓库 / 入库仓库」列则优先按行内仓库导入，留空则落入下方所选默认目标仓库。</p>
+    <p class="sub-t">同一张单据的多行可只填第一行「单据编号 / 日期 / 方向 / 往来单位」，后续留空自动向下继承；按表头名称识别列，兼容题头自动区分入库/出库。Excel 中若已填「仓库 / 目标仓库 / 入库仓库」列则优先按行内仓库导入，留空则落入下方所选默认目标仓库。「成本中心 / 领用部位」仅写入使用部门，不会当作仓库。</p>
     <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:8px 0">
       ${whSelHtml}
       <label class="field" style="margin:0;min-width:165px"><span>单据方向（默认自动识别）</span><select id="docImpDir" class="select"><option value="" ${initDir === '' ? 'selected' : ''}>自动识别（按方向列）</option><option value="入库" ${initDir === '入库' ? 'selected' : ''}>强制按入库单</option><option value="出库" ${initDir === '出库' ? 'selected' : ''}>强制按出库单</option></select></label>
       <label class="field" style="margin:0;min-width:165px"><span>空日期回退默认日期</span><input type="date" id="docImpDefDate" class="select" value="${typeof today === 'function' ? today() : ''}" max="${typeof today === 'function' ? today() : ''}"></label>
     </div>
+    <div id="docImpSheetWrap" style="display:none;margin:6px 0"><label class="field" style="margin:0;max-width:340px"><span>选择工作表</span><select id="docImpSheet" class="select"></select></label></div>
+    ${simpleOn ? '<label class="chk" style="margin:4px 0 6px"><input type="checkbox" id="docImpReserveGroup">按「预留单号」分组为同一张单据（默认关闭；不勾选时预留单号仅写入行备注，绝不私自当单号合并）</label>' : ''}
     <p class="sub-t">选择文件只预览不写入，分为<b>已匹配 / 未建档 / 异常</b>三类；<b>仅采购单与入库单</b>支持勾选「自动新建未建档商品」（默认不勾选，库存为 0、单价记供应商单价、成本 0）；销售单与出库单严禁自动建档。</p>
     <div id="docImportRes" style="margin-top:10px"></div></div>
-    <div class="m-foot"><button class="btn" style="margin-right:auto" id="docTpl">${ic('download')}下载模板</button><button class="btn" data-act="closeModal">取消</button><label class="btn">${ic('upload')}选择文件<input type="file" id="docFile" accept=".xlsx,.xls,.csv" hidden></label><button class="btn primary" id="docConfirm" disabled>确认导入</button></div>`, 'xl');
-  $('#docTpl').onclick = downloadDocTemplate;
+    <div class="m-foot">${footTplHtml}<button class="btn" data-act="closeModal">取消</button><label class="btn">${ic('upload')}选择文件<input type="file" id="docFile" accept=".xlsx,.xls,.csv" hidden></label><button class="btn primary" id="docConfirm" disabled>确认导入</button></div>`, 'xl');
+  if ($('#docTpl')) $('#docTpl').onclick = downloadDocTemplate;
+  if ($('#docTplIn')) $('#docTplIn').onclick = downloadSimpleInboundTemplate;
+  if ($('#docTplOut')) $('#docTplOut').onclick = downloadSimpleOutboundTemplate;
+  if ($('#docTplFull')) $('#docTplFull').onclick = downloadDocTemplate;
   const whRestricted = (typeof db !== 'undefined' && Array.isArray(db?.warehouses)) && activeWhs.length === 0;
+  let manualDir = initDir || '';
+  let manualDirOrigin = initDir ? 'init' : 'none'; // 'none' | 'init' | 'pre' | 'post'
+  let lastDirDet = { dir: '', titleDir: '', sheetDir: '', hi: -1, conflict: '' };
+  let dirConflictState = { blocking: false, needsAck: false, msg: '', isInfo: false };
+  const summarizeRowDirs = (rows, defaultDir = '') => {
+    if (!Array.isArray(rows) || !rows.length) {
+      return { countsText: '', sourceText: '', explicitCnt: 0, sameDocCnt: 0, titleCnt: 0, defaultCnt: 0, fromDefaultCnt: 0, total: 0 };
+    }
+    const counts = new Map();
+    let explicitCnt = 0, sameDocCnt = 0, titleCnt = 0, defaultCnt = 0, fromDefaultCnt = 0;
+    for (const r of rows) {
+      const d = String(r?.dir || '').trim() || '未填方向';
+      counts.set(d, (counts.get(d) || 0) + 1);
+      const inh = r?._inherited || {};
+      const src = inh.dirSource || (inh.dirTitle ? 'title' : (inh.dir && defaultDir ? 'default' : (inh.dir ? 'sameDoc' : 'explicit')));
+      if (src === 'explicit') explicitCnt++;
+      else if (src === 'sameDoc') sameDocCnt++;
+      else if (src === 'title') titleCnt++;
+      else if (src === 'default') defaultCnt++;
+      if (inh.dirFromDefault === true || src === 'default') fromDefaultCnt++;
+    }
+    const countsText = [...counts.entries()].map(([k, v]) => `${k} ${v} 行`).join('、');
+    const sourceParts = [];
+    if (explicitCnt > 0) sourceParts.push(`表内显式 ${explicitCnt} 行`);
+    if (sameDocCnt > 0) sourceParts.push(`同单续行继承 ${sameDocCnt} 行`);
+    if (titleCnt > 0) sourceParts.push(`题头识别 ${titleCnt} 行`);
+    if (defaultDir || defaultCnt > 0) sourceParts.push(`套用默认方向 ${defaultCnt} 行`);
+    const sourceText = sourceParts.join('、');
+    return { countsText, sourceText, explicitCnt, sameDocCnt, titleCnt, defaultCnt, fromDefaultCnt, total: rows.length };
+  };
+  const evalDirConflict = () => {
+    if (!lastAoa || !simpleOn) {
+      dirConflictState = { blocking: false, needsAck: false, msg: '', isInfo: false };
+      return;
+    }
+    if (manualDir) {
+      if (manualDirOrigin === 'post') {
+        const overrideMsg = lastDirDet.conflict
+          ? `${lastDirDet.conflict}；默认方向「${manualDir}」仅对缺少方向的行生效，行内已填写方向保持原样`
+          : (lastDirDet.dir && lastDirDet.dir !== manualDir ? `当前默认方向设为「${manualDir}」（表内/表名识别为「${lastDirDet.dir}」），仅对缺少方向的行生效，行内已填写方向保持原样` : '');
+        dirConflictState = { blocking: false, needsAck: false, msg: overrideMsg, isInfo: !!overrideMsg };
+      } else if (lastDirDet.conflict) {
+        dirConflictState = { blocking: false, needsAck: true, msg: `${lastDirDet.conflict}；当前手动默认方向「${manualDir}」仅对缺少方向的行生效，行内已填写方向保持原样，请核对并勾选下方确认框后再导入`, isInfo: false };
+      } else if (lastDirDet.dir && lastDirDet.dir !== manualDir) {
+        dirConflictState = { blocking: false, needsAck: true, msg: `当前手动默认方向为「${manualDir}」（仅对缺少方向的行生效），但当前工作表/题头识别为「${lastDirDet.dir}」，请核对并勾选下方确认框后再导入`, isInfo: false };
+      } else {
+        dirConflictState = { blocking: false, needsAck: false, msg: '', isInfo: false };
+      }
+      return;
+    }
+    if (lastDirDet.conflict) {
+      dirConflictState = { blocking: true, needsAck: false, msg: lastDirDet.conflict, isInfo: false };
+    } else {
+      dirConflictState = { blocking: false, needsAck: false, msg: '', isInfo: false };
+    }
+  };
+  const applySheetDirection = (aoa, sheetName) => {
+    lastDirDet = (simpleOn && typeof detectDocSheetDirection === 'function')
+      ? detectDocSheetDirection(aoa, sheetName, simpleOn)
+      : { dir: '', titleDir: '', sheetDir: '', hi: -1, conflict: '' };
+    if (manualDir) {
+      if (manualDirOrigin === 'post') manualDirOrigin = 'pre';
+      if ($('#docImpDir')) $('#docImpDir').value = manualDir;
+    } else {
+      // Never leak previous auto-inferred direction into a new file or sheet
+      if ($('#docImpDir')) {
+        $('#docImpDir').value = (simpleOn && !lastDirDet.conflict && lastDirDet.dir) ? lastDirDet.dir : '';
+      }
+    }
+    evalDirConflict();
+  };
   const syncDocConfirm = () => {
     const sum = lastPreview?.summary;
     const autoOn = !!$('#docAutoCreate')?.checked;
     const canAuto = !!lastPreview?.canAutoCreate;
-    const disabled = !pending || !sum || sum.error > 0 || (sum.missing > 0 && (!autoOn || !canAuto)) || whRestricted;
+    const amtWarnCnt = sum?.amountWarningCount || 0;
+    const amtAckOk = !simpleOn || amtWarnCnt === 0 || !!$('#docAmtAck')?.checked;
+    const dirAckOk = !dirConflictState.blocking && (!dirConflictState.needsAck || !!$('#docDirConflictAck')?.checked);
+    const disabled = !pending || !sum || sum.error > 0 || (sum.missing > 0 && (!autoOn || !canAuto)) || !amtAckOk || !dirAckOk || whRestricted;
     $('#docConfirm').disabled = disabled;
     const tipEl = $('#docBlockReason');
     if (!tipEl) return;
     if (!disabled) { tipEl.style.display = 'none'; tipEl.textContent = ''; return; }
     let msg = '';
     if (whRestricted) msg = '当前账号没有可用的已授权写入仓库，请联系管理员在「系统设置 → 仓库管理」核对仓库权限配置。';
+    else if (dirConflictState.blocking) msg = dirConflictState.msg;
+    else if (!dirAckOk) msg = '当前无法导入：存在方向冲突，请先勾选上方方向差异确认框或调整「单据方向」。';
     else if (sum?.error > 0) {
       const firstErr = (lastPreview?.rows || []).find(r => r.status === 'error' && r.errs?.length);
       msg = `当前无法导入：共 ${sum.error} 行异常` + (firstErr ? `（第 ${firstErr.rowNo} 行：${firstErr.errs.join('；')}）` : '');
@@ -16174,28 +16913,48 @@ async function docImportOpen(opts = {}) {
       msg = `当前无法导入：存在 ${sum.newProductCount || sum.missing} 个未建档商品，且当前账号无「编辑商品」权限；请点击「导出缺失商品清单」交商品管理员建档后再导入。`;
     } else if (sum?.missing > 0 && !autoOn) {
       msg = `当前无法导入：存在 ${sum.newProductCount || sum.missing} 个未建档商品；请勾选上方「自动新建这 ${sum.newProductCount || sum.missing} 个未建档商品并导入」，或先建档后再导入。`;
+    } else if (!amtAckOk) {
+      msg = `当前无法导入：存在 ${amtWarnCnt} 行表内金额与「数量 × 单价」不一致，请先勾选上方金额差额确认框后再导入。`;
     }
     if (msg) { tipEl.textContent = msg; tipEl.style.display = 'block'; } else { tipEl.style.display = 'none'; }
+  };
+  const renderDirBanner = (rows = null, defaultDir = '') => {
+    if (!dirConflictState.msg) return '';
+    const ds = summarizeRowDirs(rows, defaultDir);
+    const detailHtml = ds.total
+      ? ` <span style="opacity:.9">（实际解析行方向：<b>${esc(ds.countsText)}</b>${ds.sourceText ? `；来源：${esc(ds.sourceText)}` : ''}）</span>`
+      : '';
+    if (dirConflictState.isInfo || (dirConflictState.needsAck && !lastDirDet.conflict && ds.total > 0 && ds.fromDefaultCnt === 0)) {
+      const noFallbackNote = (dirConflictState.needsAck && ds.fromDefaultCnt === 0) ? '；本次所有行均未套用默认方向（0 行套用默认方向）' : '';
+      return `<div id="docDirBanner" class="tip-line" style="margin:0 0 8px;background:var(--primary-soft)">${esc(dirConflictState.msg)}${esc(noFallbackNote)}${detailHtml}</div>`;
+    }
+    return `<div id="docDirBanner" class="note red" style="margin:0 0 8px"><b>方向冲突提醒：</b>${esc(dirConflictState.msg)}${detailHtml}${dirConflictState.needsAck ? '<div style="margin-top:6px"><label class="chk" style="margin:0"><input type="checkbox" id="docDirConflictAck">我已核对方向差异，确认按当前所选方向导入</label></div>' : ''}</div>`;
   };
   const runPreview = async () => {
     if (!lastAoa) return;
     pending = null; lastPreview = null; $('#docConfirm').disabled = true;
+    if (dirConflictState.blocking) {
+      $('#docImportRes').innerHTML = `<div id="docBlockReason" class="note red" style="margin:0 0 8px">${esc(dirConflictState.msg)}</div><p class="sub-t">待预览：${esc(lastFileName)} — 请先在上方「单据方向」明确选择入库或出库后再继续预览。</p>`;
+      return;
+    }
     try {
       busy(true);
       const defaultDir = $('#docImpDir')?.value || '';
       const defaultDate = $('#docImpDefDate')?.value || '';
       const defaultWh = $('#docImpWh')?.value || '';
+      const groupByReserveNo = !!$('#docImpReserveGroup')?.checked;
       const curWhLabel = activeWhs.find(w => w.id === defaultWh)?.name || defWhName;
-      const rows = docSheetToRows(lastAoa, { defaultDir, defaultDate });
+      const rows = docSheetToRows(lastAoa, { defaultDir, defaultDate, is1904: !!lastWbInfo?.is1904, simpleMode: simpleOn, groupByReserveNo });
       if (!rows.length) throw new Error('表格里没有数据行');
       if (rows.length > 5000) throw new Error('一次最多导入 5000 行');
+      const mapSum = rows._mappingSummary || null;
       pending = rows;
       let pv = null;
       if (typeof db !== 'undefined' && Array.isArray(db.products)) {
         pv = await api('POST', '/api/stockdocs/import/preview', { rows, defaultDir, defaultDate, defaultWh });
       } else {
-        const localRows = rows.map((r, i) => ({ rowNo: r._row || i + 2, doc: r.doc || '', dir: r.dir || '', dirCode: '', type: r.type || '', wh: r.wh || curWhLabel, useDept: r.useDept || '', party: r.party || '', sku: r.sku || '', name: r.name || '', spec: r.spec || '', qty: r.qty, price: r.price ?? '', status: 'matched', errs: [] }));
-        pv = { rows: localRows, missingProducts: [], canAutoCreate: false, summary: { total: localRows.length, matched: localRows.length, missing: 0, error: 0, newProductCount: 0 } };
+        const localRows = rows.map((r, i) => ({ rowNo: r._row || i + 2, doc: r.doc || '', dir: r.dir || '', dirCode: '', type: r.type || '', wh: r.wh || curWhLabel, useDept: r.useDept || '', handler: r.handler || '', reserveNo: r.reserveNo || '', seqNo: r.seqNo || '', note: r.note || '', party: r.party || '', sku: r.sku || '', name: r.name || '', spec: r.spec || '', qty: r.qty, price: r.price ?? '', status: 'matched', errs: [] }));
+        pv = { rows: localRows, missingProducts: [], amountWarnings: [], canAutoCreate: false, summary: { total: localRows.length, matched: localRows.length, missing: 0, error: 0, newProductCount: 0, amountWarningCount: 0 } };
       }
       lastPreview = pv;
       let matchMap = new Map();
@@ -16220,6 +16979,13 @@ async function docImportOpen(opts = {}) {
         : pr.status === 'missing'
           ? `<span class="badge orange plain">未建档</span>${pr.amountWarning ? `<div class="sub-t" style="color:var(--orange)">${esc(pr.amountWarning)}</div>` : ''}`
           : `<span class="badge red plain">${esc((pr.errs || []).join('；'))}</span>`;
+      const amtAckPanel = (simpleOn && (sm.amountWarningCount || 0) > 0) ? `<div class="tip-line" style="margin:8px 0;background:var(--orange-soft)">
+        <label class="chk" style="margin:0"><input type="checkbox" id="docAmtAck"> <b>我已知悉以上 ${sm.amountWarningCount} 行表内金额与「数量 × 单价」不一致，确认按「数量 × 单价」核算导入</b></label>
+      </div>` : '';
+      const showMapBanner = mapSum && (simpleOn || mapSum.headerRow > 1 || mapSum.extraCols.length > 0 || mapSum.skippedSummaryRows > 0 || mapSum.hasReserveNo || mapSum.hasSeqNo);
+      const mapBannerHtml = showMapBanner ? `<div class="tip-line" style="margin:6px 0;font-size:12px">
+        已识别第 <b>${mapSum.headerRow}</b> 行表头（匹配 ${mapSum.mapped.length} 列）${mapSum.titleDir ? ` · 题头推断方向：${esc(mapSum.titleDir)}` : ''}${mapSum.skippedSummaryRows ? ` · 已跳过汇总/小计行：${mapSum.skippedSummaryRows} 行` : ''}${mapSum.hasReserveNo ? ` · 预留单号：${mapSum.groupByReserveNo ? '已按预留单号分组' : '仅写入行备注'}` : ''}${mapSum.hasSeqNo ? ' · 序号：不作单号，已写入行备注' : ''}${mapSum.extraCols.length ? ` · 额外列已保留至备注：${esc(mapSum.extraCols.join('、'))}` : ''}
+      </div>` : '';
       const missingPanel = sm.newProductCount > 0 ? `<div class="tip-line" style="margin:8px 0;background:var(--orange-soft)">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between">
           <label class="chk" style="margin:0"><input type="checkbox" id="docAutoCreate" ${pv.canAutoCreate ? '' : 'disabled'}> <b>自动新建这 ${sm.newProductCount} 个未建档商品并导入</b>${pv.canAutoCreate ? '<span class="sub-t">（默认不勾选；新建商品库存 0、成本 0、单价记入供应商单价）</span>' : '<span class="sub-t danger-text">（当前账号无「编辑商品」权限，可导出缺失清单交商品管理员建档）</span>'}</label>
@@ -16247,24 +17013,73 @@ async function docImportOpen(opts = {}) {
         if (m.status === 'ambiguous') return `<label class="chk" style="font-size:12px"><input type="checkbox" data-ambig-idx="${idx}" checked><span class="badge orange plain">歧义确认(FIFO)</span></label><div class="sub-t">${esc((m.allocations || []).map(a => `${a.requestNo}·${a.demandUnitName || '-'}(${a.qty})`).join('、'))}</div>`;
         return `<span class="badge gray plain">计划外入库</span>`;
       };
-      $('#docImportRes').innerHTML = `<div id="docBlockReason" class="note red" style="display:none;margin:0 0 8px"></div><p>待导入：${esc(lastFileName)} · 共 <b>${sm.total}</b> 行 · <span class="badge green plain">已匹配 ${sm.matched}</span> <span class="badge orange plain">未建档 ${sm.missing}（${sm.newProductCount} 个新商品）</span> <span class="badge red plain">异常 ${sm.error}</span>${ambigCount ? ` · <span style="color:var(--orange)">有 ${ambigCount} 行多计划歧义</span>` : ''}${hasFreight ? ' · <span style="color:var(--orange)">已识别按行运费</span>' : ''}</p>${missingPanel}<div class="table-wrap" style="max-height:42vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>来源单号</th><th>方向</th><th>仓库</th><th>往来单位</th><th>编码 / 名称 / 规格</th><th>数量</th><th>校验状态</th><th>计划核销</th><th class="num">商品成本</th><th class="num">运费分摊</th><th class="num">到岸成本</th></tr></thead><tbody>${rows.slice(0,100).map((r,idx)=>{const pr=pv.rows[idx]||{status:'error',errs:[]};return `<tr><td>${r._row}</td>${cell(r,'doc',r.doc)}${cell(r,'dir',r.dir)}${cell(r,'wh',pr.wh||r.wh||curWhLabel)}${cell(r,'party',r.party)}<td>${esc(pr.sku||r.sku||r.barcode||'-')}${pr.name?`<div class="sub-t">${esc(pr.name)}${pr.spec?' · '+esc(pr.spec):''}</div>`:''}</td><td>${esc(r.qty)}</td><td>${statusBadge(pr)}</td><td>${matchBadge(idx)}</td>${rowCostHtml(r)}</tr>`;}).join('')}</tbody></table></div>${rows.length>100?'<p>此处展示前 100 行；确认后校验并导入全部 '+rows.length+' 行。</p>':''}`;
+      const dirAckBypassed = !lastDirDet.conflict && (() => {
+        const ds = summarizeRowDirs(rows, defaultDir);
+        return ds.total > 0 && ds.fromDefaultCnt === 0;
+      })();
+      if (dirAckBypassed && dirConflictState.needsAck) {
+        dirConflictState = {
+          blocking: false,
+          needsAck: false,
+          isInfo: true,
+          msg: `当前手动默认方向为「${manualDir}」（仅对缺少方向的行生效）；本次所有行均未套用默认方向（0 行套用默认方向）`,
+        };
+      }
+      $('#docImportRes').innerHTML = `<div id="docBlockReason" class="note red" style="display:none;margin:0 0 8px"></div>${renderDirBanner(rows, defaultDir)}<p>待导入：${esc(lastFileName)} · 共 <b>${sm.total}</b> 行 · <span class="badge green plain">已匹配 ${sm.matched}</span> <span class="badge orange plain">未建档 ${sm.missing}（${sm.newProductCount} 个新商品）</span> <span class="badge red plain">异常 ${sm.error}</span>${ambigCount ? ` · <span style="color:var(--orange)">有 ${ambigCount} 行多计划歧义</span>` : ''}${hasFreight ? ' · <span style="color:var(--orange)">已识别按行运费</span>' : ''}</p>${mapBannerHtml}${amtAckPanel}${missingPanel}<div class="table-wrap" style="max-height:42vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>来源单号</th><th>方向</th><th>仓库</th><th>往来单位 / 部门 / 领用人</th><th>编码 / 名称 / 规格</th><th>数量</th><th>校验状态</th><th>计划核销</th><th class="num">商品成本</th><th class="num">运费分摊</th><th class="num">到岸成本</th></tr></thead><tbody>${rows.slice(0,100).map((r,idx)=>{const pr=pv.rows[idx]||{status:'error',errs:[]};const metaExtra=[pr.useDept||r.useDept,pr.handler||r.handler].filter(Boolean).join(' / ');const noteDisp=[pr.note||r.note||'',r.remark&&!String(pr.note||r.note||'').includes(String(r.remark))?`备注: ${r.remark}`:''].filter(Boolean).join('；');return `<tr><td>${r._row}</td>${cell(r,'doc',r.doc)}${cell(r,'dir',r.dir)}${cell(r,'wh',pr.wh||r.wh||curWhLabel)}<td>${esc(r.party||'')}${metaExtra?`<div class="sub-t">${esc(metaExtra)}</div>`:''}</td><td>${esc(pr.sku||r.sku||r.barcode||'-')}${pr.name?`<div class="sub-t">${esc(pr.name)}${pr.spec?' · '+esc(pr.spec):''}</div>`:''}${noteDisp?`<div class="sub-t" title="${esc(noteDisp)}">${esc(noteDisp.length>60?noteDisp.slice(0,60)+'…':noteDisp)}</div>`:''}</td><td>${esc(r.qty)}</td><td>${statusBadge(pr)}</td><td>${matchBadge(idx)}</td>${rowCostHtml(r)}</tr>`;}).join('')}</tbody></table></div>${rows.length>100?'<p>此处展示前 100 行；确认后校验并导入全部 '+rows.length+' 行。</p>':''}`;
       $('#docImportRes')._matchMap = matchMap;
       if ($('#docAutoCreate')) $('#docAutoCreate').onchange = syncDocConfirm;
+      if ($('#docAmtAck')) $('#docAmtAck').onchange = syncDocConfirm;
+      if ($('#docDirConflictAck')) $('#docDirConflictAck').onchange = syncDocConfirm;
       if ($('#docExportMissing')) $('#docExportMissing').onclick = () => exportMissingProductsSheet(pv.missingProducts, '采购入库未建档商品清单');
       syncDocConfirm();
-    } catch (err) { $('#docImportRes').textContent = err.message; }
+    } catch (err) { $('#docImportRes').innerHTML = `${renderDirBanner()}<div class="note red">${esc(err.message)}</div>`; }
     finally { busy(false); }
   };
   if ($('#docImpWh')) $('#docImpWh').onchange = () => { if (lastAoa) runPreview(); };
-  if ($('#docImpDir')) $('#docImpDir').onchange = () => { if (lastAoa) runPreview(); };
+  if ($('#docImpDir')) $('#docImpDir').onchange = () => {
+    const val = $('#docImpDir').value || '';
+    if (val) { manualDir = val; manualDirOrigin = lastAoa ? 'post' : 'pre'; }
+    else { manualDir = ''; manualDirOrigin = 'none'; }
+    evalDirConflict();
+    if (lastAoa) runPreview();
+  };
   if ($('#docImpDefDate')) $('#docImpDefDate').onchange = () => { if (lastAoa) runPreview(); };
+  if ($('#docImpReserveGroup')) $('#docImpReserveGroup').onchange = () => { if (lastAoa) runPreview(); };
+  if ($('#docImpSheet')) $('#docImpSheet').onchange = () => {
+    const idx = Number($('#docImpSheet').value);
+    const s = lastWbInfo?.sheets?.[idx];
+    if (s && !s.isGuide && !s.isSummaryLike) {
+      lastAoa = s.aoa;
+      lastFileName = `${lastWbInfo.fileName} [${s.name}]`;
+      applySheetDirection(s.aoa, s.name);
+      runPreview();
+    }
+  };
   $('#docFile').onchange = async e => {
     const file = e.target.files[0]; if (!file) return;
-    pending = null; lastPreview = null; lastAoa = null; $('#docConfirm').disabled = true;
+    pending = null; lastPreview = null; lastAoa = null; lastWbInfo = null; $('#docConfirm').disabled = true;
     try {
       busy(true);
-      lastAoa = await readSheet(file);
-      lastFileName = file.name;
+      const wbInfo = (typeof readWorkbookSheets === 'function' && (simpleOn || typeof readSheet !== 'function'))
+        ? await readWorkbookSheets(file)
+        : { sheets: [{ name: '', aoa: await readSheet(file), isGuide: false, isSummaryLike: false }], is1904: false, fileName: file.name };
+      lastWbInfo = wbInfo;
+      const selectable = wbInfo.sheets.map((s, idx) => ({ ...s, idx, blocked: s.isGuide || s.isSummaryLike }));
+      const firstOk = selectable.find(s => !s.blocked) || selectable[0];
+      if (!firstOk || firstOk.blocked) throw new Error('未找到可导入的数据工作表（说明、汇总、库龄、差异页已禁用）');
+      const wrap = $('#docImpSheetWrap');
+      const sel = $('#docImpSheet');
+      if (wrap && sel) {
+        if (selectable.length > 1) {
+          sel.innerHTML = selectable.map(s => `<option value="${s.idx}" ${s.blocked ? 'disabled' : ''} ${s.idx === firstOk.idx ? 'selected' : ''}>${esc(s.name)}${s.blocked ? `（已禁用：${s.isGuide ? '说明页' : '汇总/差异页'}）` : ''}</option>`).join('');
+          wrap.style.display = 'block';
+        } else {
+          wrap.style.display = 'none';
+        }
+      }
+      lastAoa = firstOk.aoa;
+      lastFileName = selectable.length > 1 ? `${file.name} [${firstOk.name}]` : file.name;
+      applySheetDirection(firstOk.aoa, firstOk.name);
       await runPreview();
     } catch (err) { pending = null; lastPreview = null; lastAoa = null; $('#docConfirm').disabled = true; $('#docImportRes').textContent = err.message; }
     finally { busy(false); e.target.value = ''; }
@@ -27711,6 +28526,7 @@ function pageSettings() {
       <div class="setting-row"><div class="sr-group"><b>商品分类编码规则与默认仓库</b><small>为任意分类可选配置「前缀 + 固定位数流水」自动续号与默认仓库（父级可继承、子级可覆盖，默认不开启不影响现有编码方式）</small></div><button class="btn" id="btnCatSkuRulesCfg" data-act="catManage">${ic('barcode')}配置分类规则（${Object.keys(st.categorySkuRules || {}).length}）</button></div>
       <div class="setting-row"><div class="sr-group" style="flex:1"><b>商品默认单位</b><small>新建商品时基本单位默认填入的值（例如 PCS、件、套，留空默认为「个」）</small></div><div style="display:flex;gap:8px;align-items:center"><input class="select" id="sDefaultUnit" list="dlDefUnit" value="${esc(st.defaultUnit || '个')}" maxlength="20" style="width:120px"><datalist id="dlDefUnit">${(typeof units === 'function' ? units() : ['个']).map(u => `<option value="${esc(u)}">`).join('')}</datalist><button class="btn primary" data-act="saveDefaultUnit">保存</button></div></div>
       <div class="setting-row"><div class="sr-group" style="flex:1"><b>新建商品默认允许小数数量</b><small>默认关闭；开启后新建商品、多规格生成及导入未填写该列的新商品将自动开启允许小数数量（最多 4 位小数）。关闭仅影响之后新建，不会关闭已有商品。</small></div><div style="display:flex;gap:10px;align-items:center"><label class="chk" style="margin:0"><input type="checkbox" id="sDefaultProductDec" ${st.defaultProductDec ? 'checked' : ''}>默认开启</label><button class="btn primary" data-act="saveDefaultProductDec">保存</button></div></div>
+      <div class="setting-row" id="setSimpleImportTpl"><div class="sr-group" style="flex:1"><b>物资精简导入模板</b><small>默认关闭，不影响原有通用导入模板与按钮文案。开启后，库存管理入口显示为「期初商品导入」，并提供精简版「期初商品 / 入库单 / 出库单」空白模板及多工作表选表/盘点表口径引导（原完整模板仍可随时手动下载）。</small></div><div style="display:flex;gap:10px;align-items:center"><label class="chk" style="margin:0"><input type="checkbox" id="sSimpleImportTpl" ${st.simpleImportTemplates ? 'checked' : ''}>启用精简模板</label><button class="btn primary" data-act="saveSimpleImportTpl">保存</button></div></div>
       <div class="setting-row"><div class="sr-group"><b>常用信息字典</b><small>维护类型、单位、保修期、文档分类、品牌、物流快递、服务维修价格（供维修工单与基础资料统一引用）</small></div><button class="btn" data-act="basicDictManage">${ic('settings')}管理常用信息</button></div>
       <div class="setting-row"><div class="sr-group"><b>扫码解析规则</b><small>配置复合二维码/条码提取规则（定长切片、分隔符或正则），自动提取商品编码与批次号带入出入库</small></div><button class="btn" id="btnScanRulesCfg" data-act="openScanRules">${ic('barcode')}配置规则（${(st.scanParseRules || []).length}）</button></div>
       <div class="setting-row"><div class="sr-group"><b>功能模块自定义排序</b><small>调整桌面侧栏、移动宫格首页与快捷入口的显示顺序（个人或全员默认）</small></div><button class="btn" id="btnModuleOrderCfg" data-act="openModuleOrder">${ic('list')}调整排序</button></div>
@@ -34087,6 +34903,7 @@ const A = {
     globalThis.__xerpDashSessionScope = '';
     return mutate('PUT', '/api/settings', {dashboardDefaultTheme:($('#sDashDefaultTheme') && $('#sDashDefaultTheme').value) || ''}, '工作台默认主题已保存');
   },
+  saveSimpleImportTpl: () => mutate('PUT', '/api/settings', {simpleImportTemplates:!!($('#sSimpleImportTpl') && $('#sSimpleImportTpl').checked)}, '物资精简导入模板设置已保存'),
   basicDictManage: () => basicDictManage(),
   saveOverTol: () => mutate('PUT', '/api/settings', {overTolerancePct:+$('#sOverTol').value || 0, allowNegativeStock:!!($('#sAllowNeg') && $('#sAllowNeg').checked), hideStockDocPrice:!!($('#sHideDocPrice') && $('#sHideDocPrice').checked), allowExpiredBatchSale:!!($('#sAllowExpiredSale') && $('#sAllowExpiredSale').checked), productMasterOnly:!!($('#sProdMasterOnly') && $('#sProdMasterOnly').checked), stockOutDefaultCostPrice:!!($('#sStockOutCost') && $('#sStockOutCost').checked), ...($('#sCustPhoneMode') ? { customerPhoneMode: $('#sCustPhoneMode').value } : {}), ...($('#sDefaultRoundMode') ? { defaultRoundMode: $('#sDefaultRoundMode').value } : {}), ...($('#sMaxManualRoundOff') ? { maxManualRoundOff: +$('#sMaxManualRoundOff').value || 0 } : {})}, '容差与仓库设置已保存'),
   saveDocNoRules: () => {
