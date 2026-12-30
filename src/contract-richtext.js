@@ -1267,9 +1267,18 @@ function relocatePlainItemsTableIndices(oldSource, oldIndices, newSource) {
     if (newList.length === 0) {
       for (const oi of entry.oldItemIdxs) unmatchedOldItems.push(oi);
     } else if (newList.length <= entry.oldItemIdxs.length) {
+      const matchedOldInNew = new Set();
       for (const ni of newList) {
         matchedNew.add(ni);
         consumedNew.add(ni);
+        if (entry.oldItemIdxs.includes(ni)) matchedOldInNew.add(ni);
+      }
+      if (newList.length < entry.oldItemIdxs.length) {
+        // Record remaining unmatched old item tables so Tier 2a can preserve identity
+        // when only a subset of identical repeated {{itemsTable}} blocks was edited in place.
+        const deficit = entry.oldItemIdxs.length - newList.length;
+        const remaining = entry.oldItemIdxs.filter(oi => !matchedOldInNew.has(oi));
+        for (const oi of remaining.slice(0, deficit)) unmatchedOldItems.push(oi);
       }
     }
     // else newList.length > oldItemIdxs.length -> duplicated/ambiguous, conservatively do not guess

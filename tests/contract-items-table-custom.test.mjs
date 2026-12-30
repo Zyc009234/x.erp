@@ -1128,6 +1128,49 @@ test('Dot P2-edit-relocate: unified edit preview, Word & save relocation across 
   assert.deepEqual(cr.relocatePlainItemsTableIndices(repSrc, [1, 2], repBefore), [2, 3]);
   const repDelOne = `${giftA}\n\n${itemsMd}`;
   assert.deepEqual(cr.relocatePlainItemsTableIndices(repSrc, [1, 2], repDelOne), [1]);
+  assert.deepEqual(Array.from(client.relocatePlainItemsTableIndicesClient(repSrc, [1, 2], repDelOne)), [1]);
+  // 6b) Duplicating [Gift, Items, Items] into 3 identical copies stays conservative []
+  const repDup3 = `${giftA}\n\n${itemsMd}\n\n${itemsMd}\n\n${itemsMd}`;
+  assert.deepEqual(cr.relocatePlainItemsTableIndices(repSrc, [1, 2], repDup3), []);
+  assert.deepEqual(Array.from(client.relocatePlainItemsTableIndicesClient(repSrc, [1, 2], repDup3)), []);
+  // 6c) Exact Dot P2-1 repro: edit product name ONLY in the FIRST identical items table
+  // Attachment, second items table, table count & order unchanged => MUST preserve [1, 2]
+  const editedFirstItemsMd = itemsMd.replace(itemsBlock.rows[0][1], itemsBlock.rows[0][1] + '（改名）');
+  const repEditFirst = `${giftA}\n\n${editedFirstItemsMd}\n\n${itemsMd}`;
+  assert.deepEqual(cr.relocatePlainItemsTableIndices(repSrc, [1, 2], repEditFirst), [1, 2]);
+  assert.deepEqual(Array.from(client.relocatePlainItemsTableIndicesClient(repSrc, [1, 2], repEditFirst)), [1, 2]);
+  const repEditSecond = `${giftA}\n\n${itemsMd}\n\n${editedFirstItemsMd}`;
+  assert.deepEqual(cr.relocatePlainItemsTableIndices(repSrc, [1, 2], repEditSecond), [1, 2]);
+  assert.deepEqual(Array.from(client.relocatePlainItemsTableIndicesClient(repSrc, [1, 2], repEditSecond)), [1, 2]);
+  // Full HTTP PUT -> reopen -> edit preview -> print -> Word export for repeated {{itemsTable}}
+  const tplRep = await s.ok('POST', '/api/contract-tpls', {
+    name: '重复明细表模板', kind: '销售合同', bodyFormat: 'text',
+    body: `附件：\n${giftA}\n\n明细一：\n{{itemsTable}}\n\n明细二：\n{{itemsTable}}\n\n完。`,
+    layout: { headerTitle: '重复明细合同', fontSize: 13, columns: 1, itemsTable: twoColCfg },
+  }, s.adminTok);
+  const ctRep = await s.ok('POST', `/api/orders/sales/${so.id}/contracts`, {
+    tplId: tplRep.id, version: so.version || 0, newRevision: true, idempotencyKey: 'dot-p2-partial-rep-1',
+  }, s.adminTok);
+  assert.deepEqual(ctRep.layout.itemsTableIndices, [1, 2]);
+  const repContentEditedFirst = ctRep.content.replace(itemsBlock.rows[0][1], itemsBlock.rows[0][1] + '（改名）');
+  const savedRepEdit = await s.ok('PUT', `/api/contracts/${ctRep.id}`, {
+    ...ctRep, content: repContentEditedFirst, version: ctRep.version,
+  }, s.adminTok);
+  assert.deepEqual(savedRepEdit.layout.itemsTableIndices, [1, 2]);
+  const reopenedRep = (await s.ok('GET', '/api/data', undefined, s.adminTok)).data.contracts.find(x => x.id === ctRep.id);
+  assert.deepEqual(reopenedRep.layout.itemsTableIndices, [1, 2]);
+  const liveRepIndices = Array.from(client.relocatePlainItemsTableIndicesClient(reopenedRep.content, reopenedRep.layout.itemsTableIndices, reopenedRep.content));
+  assert.deepEqual(liveRepIndices, [1, 2]);
+  assert.deepEqual(flagsOf(client.renderContractContentHtml(reopenedRep.content, { ...reopenedRep.layout, itemsTableIndices: liveRepIndices })), [false, true, true]);
+  assert.deepEqual(flagsOf(client.renderContractDocHtml(reopenedRep, reopenedRep.layout)), [false, true, true]);
+  assert.deepEqual(flagsOf(client.buildContractWordHtmlClient({ ...reopenedRep, _noSign: true }, reopenedRep.layout)), [false, true, true]);
+  // Verify deleting one copy via HTTP PUT narrows cleanly to [1]
+  const repContentDelOne = ctRep.content.replace(`\n\n明细二：\n${itemsMd}`, '');
+  const savedRepDelOne = await s.ok('PUT', `/api/contracts/${ctRep.id}`, {
+    ...savedRepEdit, content: repContentDelOne, layout: { ...savedRepEdit.layout, itemsTableIndices: [1, 2] }, version: savedRepEdit.version,
+  }, s.adminTok);
+  assert.deepEqual(savedRepDelOne.layout.itemsTableIndices, [1]);
+  assert.deepEqual(flagsOf(client.renderContractContentHtml(savedRepDelOne.content, savedRepDelOne.layout)), [false, true]);
 
   // 7) Ambiguous duplicate of items table or total replacement with unrelated rows -> conservative []
   const ambDup = `${giftA}\n\n${itemsMd}\n\n${itemsMd}`;
