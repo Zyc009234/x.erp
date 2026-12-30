@@ -2338,6 +2338,8 @@ function _beginNativeInventoryScan(session, warehouse) {
 }
 function clearCrossUserUiState() {
   _sessionSeq++;
+  globalThis.__xerpDashSessionTheme = '';
+  globalThis.__xerpDashSessionScope = '';
   if (typeof _cancelPendingScan === 'function') _cancelPendingScan();
   else if (typeof _activeScanReq !== 'undefined') _activeScanReq = null;
   lastDataText = null;
@@ -3591,12 +3593,39 @@ function toggleDashMoneyVisible() {
 }
 function dashThemeKey() { return `dashTheme:${ME?.id || 'anon'}`; }
 function getDashTheme() {
+  const rawDef = (typeof db !== 'undefined' && db && db.settings) ? db.settings.dashboardDefaultTheme : '';
+  const def = (rawDef === 'tech' || rawDef === 'luxury' || rawDef === 'classic') ? rawDef : '';
+  if (def) {
+    const originPart = (typeof location !== 'undefined' && location) ? `${location.origin || ''}${location.pathname || ''}` : '';
+    const srvPart = (typeof SERVER_ADDR !== 'undefined' && SERVER_ADDR) ? String(SERVER_ADDR) : '';
+    const uidPart = (typeof ME !== 'undefined' && ME && ME.id) ? String(ME.id) : 'anon';
+    const scope = `${originPart}|${srvPart}|${uidPart}|${def}`;
+    const st = globalThis.__xerpDashSessionTheme;
+    if ((st === 'tech' || st === 'luxury' || st === 'classic') && globalThis.__xerpDashSessionScope === scope) return st;
+    if (globalThis.__xerpDashSessionTheme || globalThis.__xerpDashSessionScope) {
+      globalThis.__xerpDashSessionTheme = '';
+      globalThis.__xerpDashSessionScope = '';
+    }
+    return def;
+  }
   const v = typeof LS !== 'undefined' && LS ? LS.get(dashThemeKey(), 'classic') : 'classic';
   return (v === 'tech' || v === 'luxury' || v === 'classic') ? v : 'classic';
 }
 function setDashTheme(t) {
   const next = (t === 'tech' || t === 'luxury') ? t : 'classic';
-  if (typeof LS !== 'undefined' && LS) LS.set(dashThemeKey(), next);
+  const rawDef = (typeof db !== 'undefined' && db && db.settings) ? db.settings.dashboardDefaultTheme : '';
+  const def = (rawDef === 'tech' || rawDef === 'luxury' || rawDef === 'classic') ? rawDef : '';
+  if (def) {
+    const originPart = (typeof location !== 'undefined' && location) ? `${location.origin || ''}${location.pathname || ''}` : '';
+    const srvPart = (typeof SERVER_ADDR !== 'undefined' && SERVER_ADDR) ? String(SERVER_ADDR) : '';
+    const uidPart = (typeof ME !== 'undefined' && ME && ME.id) ? String(ME.id) : 'anon';
+    globalThis.__xerpDashSessionTheme = next;
+    globalThis.__xerpDashSessionScope = `${originPart}|${srvPart}|${uidPart}|${def}`;
+  } else {
+    globalThis.__xerpDashSessionTheme = '';
+    globalThis.__xerpDashSessionScope = '';
+    if (typeof LS !== 'undefined' && LS) LS.set(dashThemeKey(), next);
+  }
   if (next === 'classic') _dashFullscreen = false;
   if (typeof render === 'function') render();
   return next;
@@ -26677,7 +26706,14 @@ function pageSettings() {
       <div style="margin-top:14px;text-align:right"><button class="btn primary" data-act="saveModules" ${wpCur ? 'disabled' : ''}>${ic('check')}保存模块设置</button></div>
       ${wpCur ? '' : `<div class="setting-row" style="margin-top:12px;border-top:1px solid var(--border);padding-top:12px"><div class="sr-group"><b>BigSeller 产品调价试点 PoC（默认关闭）</b><small>尚缺原始未重存产品表样本，仅用于内部隔离试点调价导出与文件内容核对；库存同步暂不投入</small></div><label class="chk"><input type="checkbox" id="sBsPoc" ${st.bigSellerPocEnabled ? 'checked' : ''} data-act="toggleBsPoc">开启试点入口</label></div>`}
     </div></div>
-    ${(!wpCur || (typeof wpAllowsPage === 'function' && wpAllowsPage('dashboard'))) ? `<div class="card" id="setDashCards" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>工作台首页指标卡片</h3></div><div class="card-body">
+    ${(!wpCur || (typeof wpAllowsPage === 'function' && wpAllowsPage('dashboard'))) ? `<div class="card" id="setDashDefaultTheme" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>工作台默认主题</h3></div><div class="card-body">
+      <p class="sub-t" style="margin-bottom:10px">设置本账套所有具备工作台访问权限用户的默认看板主题，跨浏览器、重登与刷新均默认生效，不受旧浏览器本地缓存影响。用户仍可在当前会话内临时切换主题，重新打开或刷新后恢复为本账套默认；选「未设置」则沿用各用户本机个人偏好。</p>
+      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+        <label class="field" style="flex:1;min-width:220px;max-width:340px;margin:0"><select id="sDashDefaultTheme"><option value="" ${!['classic', 'tech', 'luxury'].includes(st.dashboardDefaultTheme) ? 'selected' : ''}>未设置（沿用个人偏好，默认）</option><option value="classic" ${st.dashboardDefaultTheme === 'classic' ? 'selected' : ''}>经典商务</option><option value="tech" ${st.dashboardDefaultTheme === 'tech' ? 'selected' : ''}>科技总控</option><option value="luxury" ${st.dashboardDefaultTheme === 'luxury' ? 'selected' : ''}>极简高级</option></select></label>
+        <button type="button" class="btn primary" data-act="saveDashDefaultTheme">${ic('check')}保存默认主题</button>
+      </div>
+    </div></div>
+    <div class="card" id="setDashCards" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>工作台首页指标卡片</h3></div><div class="card-body">
       <p class="sub-t" style="margin-bottom:10px">管理员可自由选择 1～8 个工作台首页指标卡并调整显示顺序（适用所有用户，仍严格受角色权限与金额隐藏开关控制）。</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
         <button type="button" class="btn sm" data-act="dashCardPreset" data-id="warehouse">仓储出入库预设（本月/累计出入库）</button>
@@ -32395,6 +32431,11 @@ const A = {
   saveApprove: () => mutate('PUT', '/api/settings', {docApprove:{in:$('#apIn').checked, out:$('#apOut').checked}, orderApprove:{purchase:!!($('#apPurchase') && $('#apPurchase').checked), sales:!!($('#apSales') && $('#apSales').checked)}, salesApproval:!!($('#apSales') && $('#apSales').checked)}, '审核设置已保存'),
   saveDefaultUnit: () => mutate('PUT', '/api/settings', {defaultUnit:($('#sDefaultUnit').value || '').trim() || '个'}, '商品默认单位已保存'),
   saveDefaultProductDec: () => mutate('PUT', '/api/settings', {defaultProductDec:!!($('#sDefaultProductDec') && $('#sDefaultProductDec').checked)}, '默认小数设置已保存'),
+  saveDashDefaultTheme: () => {
+    globalThis.__xerpDashSessionTheme = '';
+    globalThis.__xerpDashSessionScope = '';
+    return mutate('PUT', '/api/settings', {dashboardDefaultTheme:($('#sDashDefaultTheme') && $('#sDashDefaultTheme').value) || ''}, '工作台默认主题已保存');
+  },
   basicDictManage: () => basicDictManage(),
   saveOverTol: () => mutate('PUT', '/api/settings', {overTolerancePct:+$('#sOverTol').value || 0, allowNegativeStock:!!($('#sAllowNeg') && $('#sAllowNeg').checked), hideStockDocPrice:!!($('#sHideDocPrice') && $('#sHideDocPrice').checked), allowExpiredBatchSale:!!($('#sAllowExpiredSale') && $('#sAllowExpiredSale').checked), productMasterOnly:!!($('#sProdMasterOnly') && $('#sProdMasterOnly').checked), stockOutDefaultCostPrice:!!($('#sStockOutCost') && $('#sStockOutCost').checked), ...($('#sCustPhoneMode') ? { customerPhoneMode: $('#sCustPhoneMode').value } : {}), ...($('#sDefaultRoundMode') ? { defaultRoundMode: $('#sDefaultRoundMode').value } : {}), ...($('#sMaxManualRoundOff') ? { maxManualRoundOff: +$('#sMaxManualRoundOff').value || 0 } : {})}, '容差与仓库设置已保存'),
   saveDocNoRules: () => {
@@ -32605,6 +32646,8 @@ const A = {
     }}),
   logout: () => confirmBox('确定退出登录吗？', async () => {
     try { await api('POST', '/api/logout', {}); } catch (e) {}
+    globalThis.__xerpDashSessionTheme = '';
+    globalThis.__xerpDashSessionScope = '';
     LS.set('token', null); ME = null; showLogin();
   }, {danger:false, okText:'退出'}),
   userEdit: id => userEdit(id),
