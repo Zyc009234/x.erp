@@ -4271,6 +4271,18 @@ async function editEntity(type, id) {
   }});
   if (type === 'products') {
     readPack = mountPackEditor(rec);
+    const skuInput = $('#mform [name=sku]');
+    const whSelect = $('#mform [name=wh]');
+    let skuRuleHintEl = null, whRuleHintEl = null, whUserTouched = false, skuPreviewSeq = 0;
+    if (!rec && skuInput && skuInput.closest('label')) {
+      skuInput.closest('label').insertAdjacentHTML('beforeend', '<div id="pSkuRuleHint" class="sub-t" style="margin-top:4px"></div>');
+      skuRuleHintEl = $('#pSkuRuleHint');
+    }
+    if (!rec && whSelect && whSelect.closest('label')) {
+      whSelect.closest('label').insertAdjacentHTML('beforeend', '<div id="pWhRuleHint" class="sub-t" style="margin-top:4px"></div>');
+      whRuleHintEl = $('#pWhRuleHint');
+      whSelect.addEventListener('change', () => { whUserTouched = true; if (whRuleHintEl) whRuleHintEl.textContent = ''; });
+    }
     if (!rec) {
       const unitInput = $('#mform [name=unit]');
       const decInput = $('#mform [name=dec]');
@@ -4319,6 +4331,41 @@ async function editEntity(type, id) {
         const full = composeCategoryPath(l1, l2, l3);
         catInput.value = full;
         $('#pCatPreview').textContent = full ? `最终分类路径：${full}（大类归集：${topCatOf(full)}）` : '未选择分类（归入未分类）；选好大类后输入小类会自动挂载到该大类下';
+        if (!rec && typeof api === 'function' && skuInput) {
+          const mySeq = ++skuPreviewSeq;
+          api('GET', '/api/products/sku-preview?category=' + encodeURIComponent(full)).then(res => {
+            if (mySeq !== skuPreviewSeq || !skuInput.isConnected) return;
+            if (res && res.ruleMatched) {
+              if (res.overflow) {
+                skuInput.placeholder = `编码已达上限 ${res.maxCode || ''}，请调整规则或手动填写`;
+                if (skuRuleHintEl) { skuRuleHintEl.style.color = 'var(--red)'; skuRuleHintEl.textContent = '⚠ ' + (res.overflowMessage || '该分类编码规则流水号已满'); }
+              } else {
+                skuInput.placeholder = `留空自动生成，预计 ${res.nextSku}`;
+                if (skuRuleHintEl) {
+                  skuRuleHintEl.style.color = 'var(--primary)';
+                  const srcTxt = res.inherited ? `继承自「${res.sourceCategory}」` : '本级规则';
+                  const domTxt = (res.sharedCategories || []).length > 1 ? ` · 共用流水（${res.sharedCategories.length} 个分类）` : '';
+                  skuRuleHintEl.textContent = `留空保存时按分类规则自动分配：预计 ${res.nextSku}（${srcTxt}，${res.prefix} + ${res.digits}位${domTxt}）；也可手动输入`;
+                }
+              }
+            } else {
+              skuInput.placeholder = '留空自动生成，例如 P20261114-001';
+              if (skuRuleHintEl) { skuRuleHintEl.style.color = ''; skuRuleHintEl.textContent = ''; }
+            }
+            if (whSelect && !whUserTouched && whSelect.isConnected) {
+              if (res && res.defaultWh && [...whSelect.options].some(o => o.value === res.defaultWh)) {
+                whSelect.value = res.defaultWh;
+                if (whRuleHintEl) {
+                  whRuleHintEl.style.color = 'var(--primary)';
+                  whRuleHintEl.textContent = `已按分类默认仓库选中「${res.defaultWhName || res.defaultWh}」${res.defaultWhInherited ? `（继承自「${res.defaultWhSourceCategory}」）` : ''}`;
+                }
+              } else {
+                if ([...whSelect.options].some(o => o.value === META.defaultWh)) whSelect.value = META.defaultWh;
+                if (whRuleHintEl) whRuleHintEl.textContent = '';
+              }
+            }
+          }).catch(() => {});
+        }
       };
       if ($('#pCatTreeBtn')) $('#pCatTreeBtn').onclick = () => openCategoryTreePicker(catInput.value, picked => {
         const ps = String(picked || '').split('/').map(x => x.trim()).filter(Boolean);
@@ -6244,7 +6291,7 @@ function productPicker({wh, have = [], onPick, newName}) {
     const box = $('#pkNew'), main = m.querySelector('.pk-wrap').parentNode, co = canCost(), sp = canSalePrice();
     const code = /^[0-9A-Za-z-]{4,}$/.test(kw) && !/^\d{8,14}$/.test(kw) && !db.products.some(p => p.sku === kw) ? kw : '';
     box.innerHTML = `<div class="form-grid">
-      <label class="field"><span>商品编码 <i>*</i></span><input id="qnSku" value="${esc(code ? '' : nextSku())}"></label>
+      <label class="field"><span>商品编码</span><input id="qnSku" value="${esc(code ? '' : nextSku())}" placeholder="留空按规则自动生成"><div id="qnSkuHint" class="sub-t" style="margin-top:4px"></div></label>
       <label class="field"><span>条码</span><input id="qnBar" value="${esc(/^\d{8,14}$/.test(kw) ? kw : '')}" placeholder="留空则用商品编码，可扫码"></label>
       <label class="field span2"><span>商品名称 <i>*</i></span><input id="qnName" value="${esc(code || /^\d{8,14}$/.test(kw) ? '' : kw)}"></label>
       <label class="field"><span>规格型号</span><input id="qnSpec"></label>
@@ -6254,6 +6301,36 @@ function productPicker({wh, have = [], onPick, newName}) {
       ${sp ? '<label class="field"><span>销售价（' + salesCurrency() + '）</span><input id="qnPrice" type="number" step="0.01" min="0"></label>' : ''}
     </div><p class="sub-t">其他信息（辅助单位、批次、图片等）以后可以在「商品管理」里补充。新建的商品库存为 0，随这张单据入库。</p>`;
     if (code) $('#qnSku').value = code;
+    let qnSkuManual = !!code, qnPreviewSeq = 0;
+    $('#qnSku').addEventListener('input', () => { qnSkuManual = $('#qnSku').value.trim() !== ''; });
+    const syncQnSkuPreview = () => {
+      const mySeq = ++qnPreviewSeq;
+      const catVal = ($('#qnCat')?.value || '').trim();
+      if (typeof api !== 'function') return;
+      api('GET', '/api/products/sku-preview?category=' + encodeURIComponent(catVal)).then(res => {
+        if (mySeq !== qnPreviewSeq || !$('#qnSku')?.isConnected) return;
+        const hintEl = $('#qnSkuHint');
+        if (res && res.ruleMatched) {
+          if (!qnSkuManual) {
+            $('#qnSku').value = '';
+            $('#qnSku').placeholder = res.overflow ? `编码已达上限 ${res.maxCode || ''}` : `留空自动生成，预计 ${res.nextSku}`;
+          }
+          if (hintEl) {
+            hintEl.style.color = res.overflow ? 'var(--red)' : 'var(--primary)';
+            hintEl.textContent = res.overflow ? ('⚠ ' + (res.overflowMessage || '流水号已达上限')) : `留空自动分配：预计 ${res.nextSku}（${res.prefix}+${res.digits}位）`;
+          }
+        } else {
+          if (!qnSkuManual) {
+            $('#qnSku').value = code ? '' : nextSku();
+            $('#qnSku').placeholder = '留空自动生成';
+          }
+          if (hintEl) { hintEl.style.color = ''; hintEl.textContent = ''; }
+        }
+      }).catch(() => {});
+    };
+    $('#qnCat').addEventListener('input', syncQnSkuPreview);
+    $('#qnCat').addEventListener('change', syncQnSkuPreview);
+    syncQnSkuPreview();
     main.hidden = true; box.hidden = false;
     m.querySelector('.m-head h3').textContent = '新建商品';
     const foot = m.querySelector('.m-foot:not(#pkNewFoot)'), nf = $('#pkNewFoot');
@@ -6265,14 +6342,13 @@ function productPicker({wh, have = [], onPick, newName}) {
       if (!v.unit) return toast('请填写基本单位','error'),$('#qnUnit').focus();
       if (co && $('#qnCost')) v.cost = +$('#qnCost').value || 0;
       if (sp && $('#qnPrice')) v.price = +$('#qnPrice').value || 0;
-      if (!v.sku) return toast('请填写商品编码', 'error'), $('#qnSku').focus();
       if (!v.name) return toast('请填写商品名称', 'error'), $('#qnName').focus();
       const b = $('#qnOk'); b.disabled = true;
       try {
         const r = await api('POST', '/api/products', v); await reload();
         if (!m.isConnected) return;
         const ids = [...sel.filter(id => id !== r.id), r.id]; closePicker(); onPick(ids);
-        toast('已新建商品「' + v.name + '」');
+        toast('已新建商品「' + v.name + '」· 编码 ' + (r.sku || ''));
       } catch (e) { toast(e.message, 'error'); b.disabled = false; }
     };
   }
@@ -6312,6 +6388,11 @@ function docModal(dir, productId, type0, src, editDoc) {
   const draft = {items:[], wh: initDocWh};
   const snCol = db.products.some(p => p.serial);
   const p0 = productId && byId(db.products, productId);
+  let dWhManual = false;
+  if (!editDoc && !src && !ui.invWh && p0 && p0.category && typeof resolveCatRuleClient === 'function') {
+    const cr0 = resolveCatRuleClient(p0.category);
+    if (cr0.defaultWh && activeDocWhs.some(w => w.id === cr0.defaultWh)) draft.wh = cr0.defaultWh;
+  }
   const pre = editDoc || src;
   const salePriceFor = (p, unit, partyText = '') => {
     if (!p) return '';
@@ -6545,6 +6626,14 @@ function docModal(dir, productId, type0, src, editDoc) {
     Object.assign(draft.items[i], {sourceLine:undefined,sourceLineId:undefined,productId:p.id, unit, price:co && p.cost != null ? +(p.cost * rateOf(p, unit)).toFixed(4) : '', sale:dir === 'out' ? outSalePrice(p, unit) : '', saleAuto:dir === 'out', preferBatch:'',
       ...(qr && qr.batchNo ? {batchNo:qr.batchNo} : {}), ...(qr && qr.prodDate ? {prodDate:qr.prodDate} : {}), ...(qr && qr.expDate ? {expDate:qr.expDate} : {}),
       ...(qr && qr.traceCode && !draft.items[i].note ? {note:'追溯:' + qr.traceCode} : {})});
+    if ((typeof editDoc === 'undefined' || !editDoc) && (typeof src === 'undefined' || !src) && (typeof ui === 'undefined' || !ui.invWh) && (typeof dWhManual === 'undefined' || !dWhManual) && !draft.srcOrderId && draft.items.filter(x => x.productId).length === 1 && p.category && typeof resolveCatRuleClient === 'function') {
+      const crp = resolveCatRuleClient(p.category);
+      const dwSel = $('#dWh');
+      if (crp.defaultWh && (typeof activeDocWhs === 'undefined' || activeDocWhs.some(w => w.id === crp.defaultWh)) && (!dwSel || [...dwSel.options].some(o => o.value === crp.defaultWh))) {
+        draft.wh = crp.defaultWh;
+        if (dwSel) dwSel.value = crp.defaultWh;
+      }
+    }
     if (i === draft.items.length - 1) draft.items.push(blank());
     renderItems(true);
     return true;
@@ -6577,7 +6666,7 @@ function docModal(dir, productId, type0, src, editDoc) {
       });
     }
   });
-  if ($('#dWh')) $('#dWh').onchange = e => { draft.wh = e.target.value; renderItems(); };
+  if ($('#dWh')) $('#dWh').onchange = e => { dWhManual = true; draft.wh = e.target.value; renderItems(); };
   $('#dType').onchange = () => { if (dir === 'out') renderItems(); bomBox(); drawSource(); if ($('#dShipNext')) $('#dShipNext').checked = $('#dType').value === '销售出库'; };
   tb.addEventListener('click', e => {
     const bs = e.target.closest('[data-batch-split]');
@@ -11143,20 +11232,172 @@ async function downloadCatTemplate() {
     toast('Excel 组件不可用，已下载 CSV 模板', 'info');
   }
 }
+function resolveCatRuleClient(catPath, rulesMap) {
+  const map = rulesMap || (db.settings && db.settings.categorySkuRules) || {};
+  const out = { matched: false, prefix: '', digits: 0, startNo: 1, sourceCategory: '', inherited: false, domainKey: '', disabledBy: '', defaultWh: '', whSourceCategory: '', whInherited: false, whDisabledBy: '' };
+  const raw = String(catPath || '').trim();
+  if (!raw) return out;
+  const parts = raw.split('/').map(x => x.trim()).filter(Boolean);
+  let skuDone = false, whDone = false;
+  for (let i = parts.length; i >= 1; i--) {
+    const anc = parts.slice(0, i).join('/');
+    const r = map[anc];
+    if (!r || typeof r !== 'object') continue;
+    if (!skuDone) {
+      const m = r.skuMode || (r.prefix ? 'custom' : 'inherit');
+      if (m === 'custom' && r.prefix) {
+        out.matched = true; out.prefix = r.prefix; out.digits = Number(r.digits) || 6; out.startNo = Number(r.startNo) || 1;
+        out.sourceCategory = anc; out.inherited = anc !== raw; out.domainKey = String(r.prefix).toLowerCase() + '|' + out.digits;
+        skuDone = true;
+      } else if (m === 'none') { out.disabledBy = anc; skuDone = true; }
+    }
+    if (!whDone) {
+      const wm = r.whMode || (r.defaultWh ? 'custom' : 'inherit');
+      if (wm === 'custom' && r.defaultWh) {
+        out.defaultWh = r.defaultWh; out.whSourceCategory = anc; out.whInherited = anc !== raw; whDone = true;
+      } else if (wm === 'none') { out.whDisabledBy = anc; whDone = true; }
+    }
+    if (skuDone && whDone) break;
+  }
+  return out;
+}
+function openCatRuleModal(catPath) {
+  if (!can('prod.edit')) return toast('没有编辑商品的权限', 'error');
+  const rulesMap = (db.settings && db.settings.categorySkuRules) || {};
+  const own = rulesMap[catPath] || {};
+  const parts = String(catPath || '').split('/').map(x => x.trim()).filter(Boolean);
+  const parentPath = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
+  const parentRes = parentPath ? resolveCatRuleClient(parentPath, rulesMap) : { matched: false, defaultWh: '' };
+  const availWhs = (typeof whs === 'function' ? whs() : (db.warehouses || [])).filter(w => !w.archived && !w.systemTransit);
+  const initSkuMode = own.skuMode || (own.prefix ? 'custom' : 'inherit');
+  const initWhMode = own.whMode || (own.defaultWh ? 'custom' : 'inherit');
+  const whOpts = availWhs.map(w => `<option value="${esc(w.id)}" ${own.defaultWh === w.id ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
+  const parentSkuTip = parentRes.matched ? `父级「${esc(parentRes.sourceCategory)}」：${esc(parentRes.prefix)} + ${parentRes.digits}位（起始 ${parentRes.startNo}）` : '父级未配置规则（沿用系统默认 PYYYYMMDD-001）';
+  const parentWhTip = parentRes.defaultWh ? `父级「${esc(parentRes.whSourceCategory)}」：${esc(whName(parentRes.defaultWh))}` : '父级未指定默认仓库';
+  openModal(`${modalHead('分类编码规则与默认仓库 · ' + esc(catPath))}<div class="m-body">
+    <div class="note blue" style="margin-bottom:12px">仅对后续新建商品生效，不改动历史商品编码与历史库存；同一前缀+位数的分类共享流水号，全账套自动防重（含已停用、已删除历史编码）。</div>
+    <div class="form-grid">
+      <label class="field span2"><span>商品编码规则</span><select id="crSkuMode">
+        <option value="inherit" ${initSkuMode === 'inherit' ? 'selected' : ''}>${parentPath ? '继承父级规则（' + parentSkuTip.replace(/<[^>]+>/g, '') + '）' : '不配置（沿用系统默认日期流水）'}</option>
+        <option value="custom" ${initSkuMode === 'custom' ? 'selected' : ''}>自定义编码规则（前缀 + 固定位数流水）</option>
+        ${parentPath ? `<option value="none" ${initSkuMode === 'none' ? 'selected' : ''}>禁用继承（恢复系统默认）</option>` : ''}
+      </select></label>
+      <label class="field cr-sku-custom"><span>编码前缀（1～16 位字母/数字/-/_）<i>*</i></span><input id="crPrefix" maxlength="16" value="${esc(own.prefix || '')}" placeholder="如 Y / G / D"></label>
+      <label class="field cr-sku-custom"><span>流水位数（1～12 位）<i>*</i></span><input id="crDigits" type="number" min="1" max="12" value="${esc(own.digits ?? 6)}"></label>
+      <label class="field cr-sku-custom"><span>起始序号</span><input id="crStartNo" type="number" min="1" value="${esc(own.startNo ?? 1)}"></label>
+      <div class="field cr-sku-custom"><span>规则预览</span><div id="crPreview" class="sub-t" style="padding:8px 0">—</div></div>
+      ${availWhs.length ? `<label class="field span2"><span>默认仓库（可选，仅在当前用户合法权限范围内生效）</span><select id="crWhMode">
+        <option value="inherit" ${initWhMode === 'inherit' ? 'selected' : ''}>${parentPath ? '继承父级默认仓库（' + parentWhTip.replace(/<[^>]+>/g, '') + '）' : '不指定（使用系统/用户默认仓库）'}</option>
+        <option value="custom" ${initWhMode === 'custom' ? 'selected' : ''}>指定默认仓库</option>
+        ${parentPath ? `<option value="none" ${initWhMode === 'none' ? 'selected' : ''}>禁用默认仓库继承</option>` : ''}
+      </select>${own.defaultWhHidden ? '<small class="sub-t">该分类已绑定其他权限范围的默认仓库；如不修改仓库设置将保留原值。</small>' : ''}</label>
+      <label class="field span2 cr-wh-custom"><span>选择默认仓库</span><select id="crDefWh"><option value="">请选择仓库</option>${whOpts}</select></label>` : ''}
+    </div>
+    <div id="crDomainInfo" class="sub-t" style="margin-top:8px"></div>
+  </div><div class="m-foot"><button class="btn" id="crBack">返回分类管理</button><button class="btn primary" id="crSave">${ic('check')}保存规则</button></div>`, 'md');
+  const syncCr = () => {
+    const sm = $('#crSkuMode').value;
+    document.querySelectorAll('.cr-sku-custom').forEach(el => { el.style.display = sm === 'custom' ? '' : 'none'; });
+    const wm = $('#crWhMode') ? $('#crWhMode').value : 'inherit';
+    document.querySelectorAll('.cr-wh-custom').forEach(el => { el.style.display = wm === 'custom' ? '' : 'none'; });
+    if (sm === 'custom') {
+      const p = $('#crPrefix').value.trim(), d = Math.min(12, Math.max(1, Math.round(+$('#crDigits').value || 6))), s = Math.max(1, Math.round(+$('#crStartNo').value || 1));
+      const maxV = Math.pow(10, d) - 1;
+      if (p) {
+        $('#crPreview').innerHTML = s > maxV ? `<span class="neg">起始序号超过 ${d} 位上限（${maxV}）</span>` : `示例：<b>${esc(p + String(s).padStart(d, '0'))}</b> ～ <b>${esc(p + '9'.repeat(d))}</b>`;
+        const domKey = p.toLowerCase() + '|' + d;
+        const peers = cats().filter(c => c !== catPath && resolveCatRuleClient(c, rulesMap).domainKey === domKey);
+        $('#crDomainInfo').textContent = peers.length ? `共享同一流水冲突域（${p.toUpperCase()}+${d}位）的分类：${peers.join('、')}` : '';
+      } else {
+        $('#crPreview').textContent = '请填写编码前缀';
+        $('#crDomainInfo').textContent = '';
+      }
+    } else {
+      $('#crDomainInfo').textContent = '';
+    }
+  };
+  $('#crSkuMode').onchange = syncCr;
+  if ($('#crWhMode')) $('#crWhMode').onchange = syncCr;
+  ['#crPrefix', '#crDigits', '#crStartNo'].forEach(sel => { if ($(sel)) $(sel).oninput = syncCr; });
+  syncCr();
+  $('#crBack').onclick = () => nlManage('cat');
+  $('#crSave').onclick = async () => {
+    const skuMode = $('#crSkuMode').value;
+    const rule = { skuMode };
+    if (skuMode === 'custom') {
+      rule.prefix = $('#crPrefix').value.trim();
+      rule.digits = Math.round(+$('#crDigits').value || 0);
+      rule.startNo = Math.round(+$('#crStartNo').value || 1);
+      if (!rule.prefix) return toast('请填写编码前缀', 'error');
+    }
+    if ($('#crWhMode')) {
+      const whMode = $('#crWhMode').value;
+      rule.whMode = whMode;
+      if (whMode === 'custom') {
+        rule.defaultWh = $('#crDefWh').value;
+        if (!rule.defaultWh) return toast('请选择默认仓库', 'error');
+      } else if (whMode === 'inherit' && own.defaultWhHidden) {
+        rule.preserveWh = true;
+      }
+    } else if (own.defaultWhHidden) {
+      rule.preserveWh = true;
+    }
+    $('#crSave').disabled = true;
+    try {
+      await api('PUT', '/api/categories/rules', { category: catPath, rule });
+      await reload(); render();
+      toast(`分类「${catPath}」编码规则已保存`);
+      nlManage('cat');
+    } catch (e) {
+      $('#crSave').disabled = false;
+      toast(e.message || '保存规则失败', 'error');
+    }
+  };
+}
 function nlManage(k) {
   const c = NL[k];
   if (!can(c.perm)) return toast(c.noPerm, 'error');
   const n = v => c.rows().filter(r => c.parent?catMatch(r[c.field],v):r[c.field]===v).length, none = c.rows().filter(r => !r[c.field]).length;
   const listData = c.list();
+  const rulesMap = (typeof db !== 'undefined' && db.settings && db.settings.categorySkuRules) || {};
+  const _resolveRule = typeof resolveCatRuleClient === 'function' ? resolveCatRuleClient : () => ({ matched: false, defaultWh: '' });
+  const domainCounts = {};
+  if (c.parent) {
+    for (const v of listData) {
+      const res = _resolveRule(v, rulesMap);
+      if (res.matched && res.domainKey) domainCounts[res.domainKey] = (domainCounts[res.domainKey] || 0) + 1;
+    }
+  }
+  const availWhIds = new Set((typeof whs === 'function' ? whs() : ((typeof db !== 'undefined' && db.warehouses) || [])).filter(w => !w.archived && !w.systemTransit).map(w => w.id));
+  const ruleCell = v => {
+    const res = _resolveRule(v, rulesMap);
+    if (res.matched) {
+      const shared = domainCounts[res.domainKey] > 1;
+      const tip = res.inherited ? `继承自「${res.sourceCategory}」` : `本级规则（起始 ${res.startNo}）`;
+      return `<span class="badge ${res.inherited ? 'gray' : 'blue'} plain" title="${esc(tip)}">${res.inherited ? '继承 · ' : ''}${esc(res.prefix)}+${res.digits}位</span>${shared ? ' <span class="badge orange plain" title="与其他分类共享同一流水冲突域">共域</span>' : ''}`;
+    }
+    if (res.disabledBy) return `<span class="sub-t" title="由「${esc(res.disabledBy)}」禁用继承">禁用继承</span>`;
+    return '<span class="sub-t">—</span>';
+  };
+  const whCell = v => {
+    const res = _resolveRule(v, rulesMap);
+    if (res.defaultWh && availWhIds.has(res.defaultWh)) {
+      const tip = res.whInherited ? `继承自「${res.whSourceCategory}」` : '本级默认仓库';
+      return `<span class="sub-t" title="${esc(tip)}">${res.whInherited ? '继承 · ' : ''}${esc(whName(res.defaultWh))}</span>`;
+    }
+    if (rulesMap[v]?.defaultWhHidden) return '<span class="sub-t" title="已配置其他范围默认仓库">受限隐藏</span>';
+    return '<span class="sub-t">—</span>';
+  };
   const rows = listData.map((v, i) => `<tr>${c.parent ? `<td style="width:36px;text-align:center"><input type="checkbox" class="nl-chk" data-cat-val="${esc(v)}"></td>` : ''}<td><input class="select" style="width:100%" id="nlN${i}" value="${esc(v)}" maxlength="${c.parent?122:40}" data-old-json="${esc(JSON.stringify(v))}">${c.parent?`<div class="sub-t">第 ${v.split('/').length} 级 · 数量含全部子分类</div>`:''}</td>
-    <td class="num">${n(v)}</td><td><div class="ops">${tbtn('改名', 'nlRename', k + '|' + i)}${tbtn('删除', 'nlDel', k + '|' + i, 'danger-text')}</div></td></tr>`).join('');
+    ${c.parent ? `<td>${ruleCell(v)}</td><td>${whCell(v)}</td>` : ''}
+    <td class="num">${n(v)}</td><td><div class="ops">${c.parent ? tbtn('规则', 'catRuleEdit', v) : ''}${tbtn('改名', 'nlRename', k + '|' + i)}${tbtn('删除', 'nlDel', k + '|' + i, 'danger-text')}</div></td></tr>`).join('');
   openModal(`${modalHead(c.title)}
-  <div class="m-body"><p class="sub-t" style="margin-bottom:10px">改名会把该${c.what}下的${c.thing}一起改过去；单条删除${c.what}后，原来的${c.thing}变成「${c.none}」，${c.thing}本身不会删除。${none ? `目前有 ${none} ${c.unit}${c.none}。` : ''}${c.parent?' 最多三级（例如：电子产品/手机/智能手机）；批量删除会保护已被商品引用或含未勾选子分类的条目。':''}</p>
+  <div class="m-body"><p class="sub-t" style="margin-bottom:10px">改名会把该${c.what}下的${c.thing}一起改过去；单条删除${c.what}后，原来的${c.thing}变成「${c.none}」，${c.thing}本身不会删除。${none ? `目前有 ${none} ${c.unit}${c.none}。` : ''}${c.parent?' 最多三级（例如：电子产品/手机/智能手机）；可为任意分类点「规则」配置自动编码规则与默认仓库（父级可继承、子级可覆盖）。':''}</p>
   <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">${c.parent ? `<select class="select" id="nlParent" style="width:180px"><option value="">顶级分类</option>${catParentChoices(listData).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select>` : ''}<input class="select" style="flex:1;min-width:180px" id="nlNew" placeholder="${c.ph}" maxlength="40"><button class="btn primary" data-act="nlAdd" data-id="${k}">${ic('plus')}新增${c.what}</button></div>
   ${c.parent ? `<div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap;align-items:center"><button class="btn sm" id="nlCatTpl">${ic('download')}下载分类模板</button><label class="btn sm" id="nlCatImp">${ic('upload')}批量导入<input type="file" id="nlCatImpFile" accept=".xlsx,.xls,.csv,.txt" hidden></label><button class="btn sm" id="nlCatRematch">${ic('refresh')}分类重新匹配</button><button class="btn sm danger-text" id="nlBatchDel" disabled>批量删除 (0)</button></div>
   <details style="margin-bottom:12px"><summary class="sub-t" style="cursor:pointer;user-select:none">行业预设与旧分类迁移工具（可选）</summary><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn sm" id="nlSeed33">导入工矿物资 33 大类预设</button><button class="btn sm" id="nlMigLegacy">旧编码分类归并迁移</button><button class="btn sm" id="nlRehomePrefix">按编码前缀归位</button></div></details>` : ''}
-  <div class="table-wrap"><table class="tbl"><thead><tr>${c.parent ? '<th style="width:36px;text-align:center"><input type="checkbox" id="nlAllChk" title="全选"></th>' : ''}<th>${c.what}名称（可直接修改后点改名）</th><th class="num" style="width:80px">${c.cnt}</th><th style="width:120px">操作</th></tr></thead><tbody>${rows || `<tr><td colspan="${c.parent ? 4 : 3}" class="sub-t" style="text-align:center;padding:20px">还没有${c.what}</td></tr>`}</tbody></table></div></div>
-  <div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`);
+  <div class="table-wrap"><table class="tbl"><thead><tr>${c.parent ? '<th style="width:36px;text-align:center"><input type="checkbox" id="nlAllChk" title="全选"></th>' : ''}<th>${c.what}名称（可直接修改后点改名）</th>${c.parent ? '<th style="width:140px">编码规则</th><th style="width:110px">默认仓库</th>' : ''}<th class="num" style="width:72px">${c.cnt}</th><th style="width:${c.parent ? 156 : 120}px">操作</th></tr></thead><tbody>${rows || `<tr><td colspan="${c.parent ? 6 : 3}" class="sub-t" style="text-align:center;padding:20px">还没有${c.what}</td></tr>`}</tbody></table></div></div>
+  <div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, c.parent ? 'lg' : '');
   $('#nlNew').onkeydown = e => { if (e.key === 'Enter') nlAdd(k); };
   if (c.parent && typeof document !== 'undefined') {
     const syncBatchSel = () => {
@@ -12542,7 +12783,7 @@ function prodVariantModal() {
     size: 'lg',
     data: { unit: defaultProdUnit(), colors: '', sizes: '' },
     fields: [
-      { n: 'baseSku', l: '基础编码（SKU 前缀）', req: 1, ph: '如 TS001（将自动生成 TS001-黑-L）' },
+      { n: 'baseSku', l: '基础编码（SKU 前缀，选填）', ph: '留空则按所选分类编码规则自动续号；填写则生成 前缀-颜色-尺码' },
       { n: 'baseName', l: '商品名称', req: 1, ph: '如 纯棉圆领 T 恤' },
       { n: 'colors', l: '颜色列表（逗号/顿号分隔，选填）', ph: '如 黑,白,藏青', span: 1 },
       { n: 'sizes', l: '尺码/规格列表（逗号/顿号分隔，选填）', ph: '如 S,M,L,XL,XXL', span: 1 },
@@ -12554,11 +12795,38 @@ function prodVariantModal() {
     ],
     okText: '批量生成 SKU',
     onSubmit: async v => {
-      const r = await api('POST', '/api/products/variants', v);
+      const payload = { ...v, ...(String(v.baseSku || '').trim() ? {} : { skuMode: 'category_rule' }) };
+      const r = await api('POST', '/api/products/variants', payload);
       await reload(); render();
       toast(`已生成 ${r.createdCount} 个变体商品${r.skippedCount ? `（跳过已存在 ${r.skippedCount} 个）` : ''}`);
     },
   });
+  const baseEl = $('#mform [name=baseSku]');
+  const catEl = $('#mform [name=category]');
+  if (baseEl && baseEl.closest('label')) {
+    baseEl.closest('label').insertAdjacentHTML('beforeend', '<div id="pvSkuHint" class="sub-t" style="margin-top:4px"></div>');
+    let pvSeq = 0;
+    const syncPv = () => {
+      const hint = $('#pvSkuHint'); if (!hint) return;
+      if (baseEl.value.trim()) { hint.style.color = ''; hint.textContent = `将按「${baseEl.value.trim()}-颜色-尺码」生成编码`; return; }
+      const cv = catEl ? catEl.value.trim() : '';
+      const mySeq = ++pvSeq;
+      if (typeof api !== 'function') return;
+      api('GET', '/api/products/sku-preview?category=' + encodeURIComponent(cv)).then(res => {
+        if (mySeq !== pvSeq || !hint.isConnected) return;
+        if (res && res.ruleMatched) {
+          hint.style.color = res.overflow ? 'var(--red)' : 'var(--primary)';
+          hint.textContent = res.overflow ? ('⚠ ' + (res.overflowMessage || '流水号已达上限')) : `留空将按分类规则从 ${res.nextSku} 起连续分配（${res.prefix}+${res.digits}位）`;
+        } else {
+          hint.style.color = '';
+          hint.textContent = '请填写基础编码，或选择已配置编码规则的商品分类';
+        }
+      }).catch(() => {});
+    };
+    baseEl.addEventListener('input', syncPv);
+    if (catEl) { catEl.addEventListener('input', syncPv); catEl.addEventListener('change', syncPv); }
+    syncPv();
+  }
 }
 function labelOpen() {
   const baseSrc = (lists.products && lists.products.last) || db.products;
@@ -12976,6 +13244,8 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       const whName = sr.whName || (st === '错误' && (r.wh || targetWh) ? `错误：${String(r.wh || targetWh || '')}` : (defWhLabel || '主仓'));
       return {
         r, st, whName,
+        previewSku: sr.autoSku ? sr.sku : r.sku,
+        autoSku: !!sr.autoSku,
         rawCategory: sr.rawCategory !== undefined ? sr.rawCategory : String(r.category ?? '').trim(),
         matchedCategory: sr.matchedCategory || '',
         catStatus: sr.catStatus || '',
@@ -13082,7 +13352,7 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
         tb.innerHTML = `<tr><td colspan="${colSpan}" class="sub-t" style="text-align:center;padding:24px">全部 ${rows.length} 行校验通过，无错误或待处理项（取消勾选「只看错误/待处理」可预览全部数据）</td></tr>`;
         return;
       }
-      tb.innerHTML = list.map(x => `<tr><td class="sub-t">${x.r._row}</td><td>${badge(x.st, {新增:'green', 更新:'blue', 跳过:'gray', 错误:'red'}[x.st])}</td><td>${esc(x.r.sku)}</td><td>${esc(x.r.name)}</td><td>${esc(x.r.spec)}</td><td>${esc(x.r.brand)}</td><td>${esc(x.rawCategory || '（空）')}</td><td>${esc(x.matchedCategory || '—')}</td><td>${badge(x.catStatusLabel || x.catStatus || '—', catBadgeColor(x.catStatus))}</td><td>${esc(x.r.unit)}</td>
+      tb.innerHTML = list.map(x => `<tr><td class="sub-t">${x.r._row}</td><td>${badge(x.st, {新增:'green', 更新:'blue', 跳过:'gray', 错误:'red'}[x.st])}</td><td>${x.autoSku ? `<span class="badge blue plain">自动：${esc(x.previewSku || '')}</span>` : esc(x.r.sku)}</td><td>${esc(x.r.name)}</td><td>${esc(x.r.spec)}</td><td>${esc(x.r.brand)}</td><td>${esc(x.rawCategory || '（空）')}</td><td>${esc(x.matchedCategory || '—')}</td><td>${badge(x.catStatusLabel || x.catStatus || '—', catBadgeColor(x.catStatus))}</td><td>${esc(x.r.unit)}</td>
         ${co ? `<td class="num">${esc(x.r.supplierPrice)}</td><td class="num">${esc(x.r.cost)}</td>` : ''}${sp ? `<td class="num">${esc(x.r.price)}</td>` : ''}<td class="num">${esc(x.r.stock)}</td><td>${esc(x.whName)}</td><td class="num">${esc(x.r.safety)}</td><td>${esc(x.r.barcode)}</td><td>${esc(x.r.units)}</td><td class="${x.st === '错误' ? 'neg' : 'sub-t'}">${esc(x.msg)}</td></tr>`).join('');
     };
     drawPreview(errs > 0);
@@ -24597,6 +24867,7 @@ function pageSettings() {
     <div class="card" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>基础资料</h3></div><div class="card-body">
       <div class="setting-row"><div class="sr-group"><b>仓库</b><small>新增、编辑、删除仓库；有两个以上仓库就能调拨、按仓库看库存（库存管理页的「仓库」按钮也能进）</small></div><button class="btn" data-act="whManage">${ic('warehouse')}管理仓库</button></div>
       <div class="setting-row"><div class="sr-group"><b>商品分类</b><small>新增、改名、删除商品分类；改名会同步修改该分类下的商品（商品管理页的「分类」按钮也能进）</small></div><button class="btn" data-act="catManage">${ic('box')}管理分类</button></div>
+      <div class="setting-row"><div class="sr-group"><b>商品分类编码规则与默认仓库</b><small>为任意分类可选配置「前缀 + 固定位数流水」自动续号与默认仓库（父级可继承、子级可覆盖，默认不开启不影响现有编码方式）</small></div><button class="btn" id="btnCatSkuRulesCfg" data-act="catManage">${ic('barcode')}配置分类规则（${Object.keys(st.categorySkuRules || {}).length}）</button></div>
       <div class="setting-row"><div class="sr-group" style="flex:1"><b>商品默认单位</b><small>新建商品时基本单位默认填入的值（例如 PCS、件、套，留空默认为「个」）</small></div><div style="display:flex;gap:8px;align-items:center"><input class="select" id="sDefaultUnit" list="dlDefUnit" value="${esc(st.defaultUnit || '个')}" maxlength="20" style="width:120px"><datalist id="dlDefUnit">${(typeof units === 'function' ? units() : ['个']).map(u => `<option value="${esc(u)}">`).join('')}</datalist><button class="btn primary" data-act="saveDefaultUnit">保存</button></div></div>
       <div class="setting-row"><div class="sr-group" style="flex:1"><b>新建商品默认允许小数数量</b><small>默认关闭；开启后新建商品、多规格生成及导入未填写该列的新商品将自动开启允许小数数量（最多 4 位小数）。关闭仅影响之后新建，不会关闭已有商品。</small></div><div style="display:flex;gap:10px;align-items:center"><label class="chk" style="margin:0"><input type="checkbox" id="sDefaultProductDec" ${st.defaultProductDec ? 'checked' : ''}>默认开启</label><button class="btn primary" data-act="saveDefaultProductDec">保存</button></div></div>
       <div class="setting-row"><div class="sr-group"><b>常用信息字典</b><small>维护类型、单位、保修期、文档分类、品牌、物流快递、服务维修价格（供维修工单与基础资料统一引用）</small></div><button class="btn" data-act="basicDictManage">${ic('settings')}管理常用信息</button></div>
@@ -28896,7 +29167,7 @@ const A = {
       }
     };
   },
-  catManage: () => nlManage('cat'), unitManage: () => unitManage(), goInvTab: tab => { ui.invTab = tab; if (current() === 'inventory') render(); else go('inventory'); }, wpToggle: async v => {
+  catManage: () => nlManage('cat'), catRuleEdit: v => openCatRuleModal(v), unitManage: () => unitManage(), goInvTab: tab => { ui.invTab = tab; if (current() === 'inventory') render(); else go('inventory'); }, wpToggle: async v => {
     const [mode, profileId] = split(v);
     const enabled = mode === 'on';
     try {
