@@ -588,3 +588,73 @@ test('Download Center P1-A/P1-B/P2: 8-case fulfillment status parity, legacy rat
   assert.equal((await d1).downloaded, true);
   assert.equal((await d2).downloaded, true);
 });
+
+test('Download Center P1 (round 3): salesDetail smart legacy address parsing & deleted carrier parity', async t => {
+  const h = await start();
+  t.after(() => h.close());
+  await h.ok('PUT', '/api/settings', {
+    modules: ['inventory', 'products', 'sales', 'purchase', 'parties', 'shipping'],
+    orderApprove: { sales: false, purchase: false },
+    docApprove: { in: false, out: false },
+  });
+  const cust = await h.ok('POST', '/api/customers', { name: '旧地址客户' });
+  const p = await h.ok('POST', '/api/products', { sku: 'ADDR-1', name: '地址测试商品', unit: '个', cost: 5, price: 15, stock: 100 });
+  const cActive = await h.ok('POST', '/api/carriers', { name: '顺丰速运', zones: [{ name: '默认区', provinces: ['浙江'], firstKg: 1, firstFee: 10, addFee: 2 }] });
+  const cDeleted = await h.ok('POST', '/api/carriers', { name: '已停用物流', zones: [{ name: '默认区', provinces: ['浙江'], firstKg: 1, firstFee: 8, addFee: 2 }] });
+  const td = todayStr();
+
+  const soNameFirst = await h.ok('POST', '/api/orders/sales', {
+    partyId: cust.id, date: td, address: '张三 13800138000 广东省深圳市南山区科技路1号',
+    items: [{ productId: p.id, qty: 1, price: 15 }],
+  });
+  const soAddrFirst = await h.ok('POST', '/api/orders/sales', {
+    partyId: cust.id, date: td, address: '广东省深圳市南山区科技路2号 李四 13900139000',
+    items: [{ productId: p.id, qty: 1, price: 15 }],
+  });
+  const soLabeled = await h.ok('POST', '/api/orders/sales', {
+    partyId: cust.id, date: td, address: '收件人:王五 电话:0755-88886666 地址:上海市浦东新区世纪大道100号',
+    items: [{ productId: p.id, qty: 1, price: 15 }],
+  });
+  const soPlain = await h.ok('POST', '/api/orders/sales', {
+    partyId: cust.id, date: td, address: '浙江省杭州市西湖区文三路88号',
+    items: [{ productId: p.id, qty: 1, price: 15 }],
+  });
+
+  // Shipments: one active carrier + one soon-to-be-deleted carrier on soPlain
+  await h.ok('POST', '/api/shipments', { srcType: 'sales', srcId: soPlain.id, carrierId: cActive.id, packages: [{ trackNo: 'SF123456789', weight: 1 }], date: td });
+  await h.ok('POST', '/api/shipments', { srcType: 'sales', srcId: soPlain.id, carrierId: cDeleted.id, packages: [{ trackNo: 'DEL987654321', weight: 1 }], date: td });
+
+  // Strip receiver field & simulate legacy deleted carrier via backup/restore
+  const bk = JSON.parse(JSON.stringify(await h.ok('GET', '/api/backup')));
+  const dBk = bk.data || bk;
+  for (const o of (dBk.sales || [])) {
+    if ([soNameFirst.id, soAddrFirst.id, soLabeled.id, soPlain.id].includes(o.id)) delete o.receiver;
+  }
+  if (Array.isArray(dBk.carriers)) {
+    dBk.carriers = dBk.carriers.filter(c => c.id !== cDeleted.id);
+  }
+  await h.ok('POST', '/api/restore', bk);
+
+  const parseCsv = buf => buf.subarray(3).toString('utf8').split('\n').map(l => [...l.matchAll(/"((?:[^"]|"")*)"/g)].map(m => m[1].replace(/""/g, '"')));
+  const ids = [soNameFirst.id, soAddrFirst.id, soLabeled.id, soPlain.id];
+
+  // Server CSV & XLSX
+  const rCsv = await h.ok('POST', '/api/exports', {
+    title: '销售明细地址校验', category: '销售管理', sourceKey: 'salesDetail', fileName: '销售明细地址校验', format: 'csv',
+    regenSpec: { kind: 'salesDetail', ids },
+  });
+  const csvRows = parseCsv(Buffer.from(await (await fetch(h.base + rCsv.downloadUrl, { headers: { Authorization: 'Bearer ' + h.token } })).arrayBuffer()));
+  assert.deepEqual(csvRows[1].slice(3, 6), ['张三', '13800138000', '广东省深圳市南山区科技路1号']);
+  assert.deepEqual(csvRows[2].slice(3, 6), ['李四', '13900139000', '广东省深圳市南山区科技路2号']);
+  assert.deepEqual(csvRows[3].slice(3, 6), ['王五', '0755-88886666', '上海市浦东新区世纪大道100号']);
+  assert.deepEqual(csvRows[4].slice(3, 6), ['旧地址客户', '', '浙江省杭州市西湖区文三路88号']);
+  assert.equal(csvRows[4][6], '已删除快递 / 顺丰速运', 'deleted carrier must match frontend carrierLabel');
+
+  const rXlsx = await h.ok('POST', '/api/exports', {
+    title: '销售明细地址校验X', category: '销售管理', sourceKey: 'salesDetail', fileName: '销售明细地址校验X', format: 'xlsx',
+    regenSpec: { kind: 'salesDetail', ids },
+  });
+  const wb = XLSX.read(Buffer.from(await (await fetch(h.base + rXlsx.downloadUrl, { headers: { Authorization: 'Bearer ' + h.token } })).arrayBuffer()));
+  const aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' }).map(r => r.map(c => String(c ?? '')));
+  assert.deepEqual(aoa, csvRows, 'CSV & XLSX salesDetail must match cell-by-cell');
+});

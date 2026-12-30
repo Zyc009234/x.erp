@@ -30814,6 +30814,52 @@ function serverCustomText(p, f) {
   const v = p?.customValues?.[f.id];
   return (Array.isArray(v) ? v : [v]).map(x => f.options?.find(o => o.id === x)?.name ?? (typeof x === 'boolean' ? (x ? '是' : '否') : x ?? '')).join('、');
 }
+function serverParseSmartAddr(raw) {
+  let s = String(raw || '').replace(/[\r\n\t]+/g, ' ').replace(/[，,;；|]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const out = { name: '', phone: '', province: '', city: '', district: '', address: '' };
+  if (!s) return out;
+  const telM = s.match(/(?:\+?86[- ]?)?(1[3-9]\d[\s-]?\d{4}[\s-]?\d{4}|0\d{2,3}[-\s]?\d{7,8}(?:-\d{1,4})?)/);
+  if (telM) {
+    out.phone = telM[1].replace(/\s+/g, '');
+    s = (s.slice(0, telM.index) + ' ' + s.slice(telM.index + telM[0].length)).trim();
+  }
+  s = s.replace(/(?:收件人|收货人|联系人|姓名|电话|手机号|手机|联系方式|收货地址|收件地址|详细地址|地址)\s*[:：]\s*/g, ' ').replace(/\s+/g, ' ').trim();
+  const provs = Array.isArray(PROVINCES) && PROVINCES.length ? PROVINCES : ['北京','天津','上海','重庆','河北','山西','辽宁','吉林','黑龙江','江苏','浙江','安徽','福建','江西','山东','河南','湖北','湖南','广东','海南','四川','贵州','云南','陕西','甘肃','青海','内蒙古','广西','西藏','宁夏','新疆'];
+  const tokens = s.split(' ').filter(Boolean);
+  let addrIdx = -1;
+  for (let i = 0; i < tokens.length; i++) {
+    const tk = tokens[i];
+    if (provs.some(p => tk.startsWith(p)) || /[省市区县镇乡路街道号巷弄村组幢栋楼室]/.test(tk)) { addrIdx = i; break; }
+  }
+  let nameTokens = [], addrTokens = [];
+  if (addrIdx >= 0) {
+    nameTokens = tokens.slice(0, addrIdx);
+    addrTokens = tokens.slice(addrIdx);
+    if (!nameTokens.length && addrTokens.length > 1) {
+      const last = addrTokens[addrTokens.length - 1];
+      if (/^[\u4e00-\u9fa5]{2,4}$/.test(last) && !/[省市区县镇乡路街道号楼室]/.test(last)) {
+        nameTokens = [addrTokens.pop()];
+      }
+    }
+  } else if (tokens.length >= 2) {
+    nameTokens = [tokens[0]];
+    addrTokens = tokens.slice(1);
+  } else {
+    addrTokens = tokens;
+  }
+  out.name = nameTokens.join(' ').slice(0, 30);
+  out.address = addrTokens.join('').trim();
+  if (out.address) {
+    for (const p of provs) {
+      if (out.address.includes(p)) { out.province = p; break; }
+    }
+    const cm = out.address.match(/([\u4e00-\u9fa5]{2,8}(?:市|自治州|地区|盟))/);
+    if (cm) out.city = cm[1];
+    const dm = out.address.match(/([\u4e00-\u9fa5]{2,8}(?:区|县|旗|市辖区))/);
+    if (dm && dm[1] !== out.city) out.district = dm[1];
+  }
+  return out;
+}
 function serverSafeHttpUrl(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
@@ -30978,16 +31024,17 @@ function generateServerBusinessTable(ctx, regenSpec) {
       if (!sid) return;
       const arr = shipsBySale.get(sid) || []; arr.push(s); shipsBySale.set(sid, arr);
     });
-    const carrierMap = new Map((vd.carriers || []).map(c => [c.id, c.name || c.code || '']));
+    const carrierMap = new Map((vd.carriers || []).map(c => [c.id, c.name || '']));
+    const serverCarrierLabel = id => carrierMap.get(id) || '已删除快递';
     const headers = ['订单号', '日期', '客户', '收货人', '收货电话', '收货地址', '物流公司', '物流单号', '商品编码', '商品名称', '规格', '数量', '单位', '单价', '行金额', '订单总额', '已收款', '状态', '备注'];
     const rows = [];
     for (const o of src) {
       const cust = custMap.get(o.customerId);
       const ships = shipsBySale.get(o.id) || [];
-      const carriers = [...new Set(ships.map(s => carrierMap.get(s.carrierId) || s.carrierName || '').filter(Boolean))].join(' / ');
+      const carriers = [...new Set(ships.map(s => serverCarrierLabel(s.carrierId)).filter(Boolean))].join(' / ');
       const tracks = [...new Set(ships.map(s => s.trackNo).filter(Boolean))].join(' / ');
       const tot = orderTotal(o).toFixed(2), paid = (+o.received || 0).toFixed(2), st = serverOrderDisplayStatus('sales', o);
-      const parsed = o.address ? parseAddr(o.address) : { name: '', phone: '', address: '' };
+      const parsed = o.address ? serverParseSmartAddr(o.address) : { name: '', phone: '', address: '' };
       const ship0 = ships.find(s => s.party || s.mobile);
       const recvName = (o.receiver && o.receiver.name) || parsed.name || (ship0 && ship0.party) || '';
       const recvPhone = (o.receiver && o.receiver.phone) || parsed.phone || (ship0 && ship0.mobile) || '';
