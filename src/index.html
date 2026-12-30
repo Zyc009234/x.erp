@@ -1855,7 +1855,10 @@ async function mutate(method, path, body, msg, onError) {
     const _inApprSet = current() === 'settings' && ui.setTab === 'approval';
     const _otherDirty = _inGenSet ? captureDirtySettingsSnapshot(path) : null;
     if (_inApprSet) {
-      const _poBox = document.getElementById('poFlowCardBody'), _efBox = document.getElementById('expFlowCardBody');
+      const _prBox = document.getElementById('prFlowCardBody'), _poBox = document.getElementById('poFlowCardBody'), _efBox = document.getElementById('expFlowCardBody');
+      if (_prBox && _prBox.closest?.('.card')?.dataset?.dirty === '1' && _prBox.closest?.('.card')?.dataset?.justSaved !== '1' && typeof _prBox._captureDraft === 'function') {
+        _pendingApprovalDraft.prFlow = _prBox._captureDraft();
+      }
       if (_poBox && _poBox.closest?.('.card')?.dataset?.dirty === '1' && _poBox.closest?.('.card')?.dataset?.justSaved !== '1' && typeof _poBox._captureDraft === 'function') {
         _pendingApprovalDraft.poFlow = _poBox._captureDraft();
       }
@@ -14706,7 +14709,7 @@ async function pagePurchaseRequests(){
   ];
   $('#view').innerHTML=pageHead('采购申请','请购审批后转采购，申请不影响库存和应付；转采购单时正式确定供应商')+'<div class="card">'+toolbar('purchaseRequests',{filters,buttons:(can('purchase')||can('purchase.request')?'<button class="btn primary" id="prNew">新增申请</button><button class="btn" id="prPlanBoard">计划执行看板</button><button class="btn" id="prImportDemand">'+ic('upload')+'导入需求表</button><button class="btn" id="prDemandUnits">需求单位主档</button>':'<button class="btn" id="prPlanBoard">计划执行看板</button>')+'<button class="btn" id="prExportDemand">'+ic('download')+'导出需求明细</button>'+(isAdmin()?'<button class="btn" id="prFlow">默认审批流程</button>':'')})+'<div id="list-purchaseRequests"></div></div>';
   mountList('purchaseRequests',{rows:()=>rows,search:o=>o.no+o.applicant+o.purpose+(o.demandUnitName||o.dept||'')+(o.refSupplierName||''),filters,columns:[{t:'编号',r:o=>esc(o.no)},{t:'需求单位',r:o=>{const nm=o.demandUnitName||o.dept||'';return nm?esc(nm)+(o.demandUnitDisabled?' <span class="badge gray plain">已停用</span>':''):'<span class="sub-t">-</span>';}},{t:'申请人',r:o=>esc(o.applicant)},{t:'用途',r:o=>esc(o.purpose)+(o.refSupplierName?`<div class="sub-t">参考供应商：${esc(o.refSupplierName)}</div>`:'')},{t:'审批状态',r:o=>esc(o.status)},{t:'执行状态',r:o=>esc(o.execution)},{t:'操作',r:o=>{const isDraft=o.status==='草稿';const isCancelled=o.status==='取消';const isOwner=o.creatorId===ME.id;const canCancel=isDraft&&(isOwner||can('purchase'))&&!(o.items||[]).some(i=>i.allocatedQty>0);const canDel=isCancelled&&(isOwner||can('purchase'));return `<div class="ops"><button class="tbtn" data-pr-view="${esc(o.id)}">查看／处理</button>${isDraft&&isOwner?`<button class="tbtn" data-pr-edit="${esc(o.id)}">修改</button>`:''}${canCancel?`<button class="tbtn danger-text" data-pr-cancel="${esc(o.id)}">取消</button>`:''}${canDel?`<button class="tbtn danger-text" data-pr-del="${esc(o.id)}">删除</button>`:''}</div>`;}}],bulk:can('purchase')?{label:'采购申请',actions:[{label:'合并转采购',run:ids=>purchaseRequestConvert(rows.filter(o=>ids.includes(o.id)))}]}:undefined,exp:{name:'采购申请',cols:[['编号',o=>o.no],['需求单位',o=>o.demandUnitName||o.dept||''],['参考供应商',o=>o.refSupplierName||''],['申请人',o=>o.applicant],['用途',o=>o.purpose],['状态',o=>o.status],['执行',o=>o.execution]]}});
-  if($('#prFlow'))$('#prFlow').onclick=()=>purchaseRequestSubmit(null);
+  if($('#prFlow'))$('#prFlow').onclick=()=>{ui.setTab='approval';go('settings');setTimeout(()=>{document.getElementById('prFlowCard')?.scrollIntoView({behavior:'smooth',block:'start'});},150);};
   if($('#prNew'))$('#prNew').onclick=()=>purchaseRequestEdit();
   if($('#prPlanBoard'))$('#prPlanBoard').onclick=()=>purchasePlanBoardModal();
   if($('#prDemandUnits'))$('#prDemandUnits').onclick=()=>demandUnitsManage();
@@ -14788,9 +14791,38 @@ function prMetaHtml(o){
   if(!du&&!o.refSupplierName)return '';
   return `<p>${du?`需求单位：<b>${esc(du)}</b>${o.demandUnitDisabled?' <span class="badge gray plain">已停用</span>':''}`:''}${du&&o.refSupplierName?' · ':''}${o.refSupplierName?`参考供应商：${esc(o.refSupplierName)}`:''}</p>`;
 }
+function prFlowStepsHtml(o){
+  if(!Array.isArray(o?.steps)||!o.steps.length)return '';
+  const b=(txt,cls)=>typeof badge==='function'?badge(txt,cls):`<span class="badge ${cls||''}">${esc(txt)}</span>`;
+  const lbl=u=>typeof personLabel==='function'?personLabel(u):u;
+  return `<div style="margin:12px 0;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <b>审批流程</b>
+      ${o.approvalMode==='fixed'||o.approvalSnapshot?.fixedMode?b('固定人员审批','blue plain'):b('默认/自选流程','gray plain')}
+      ${o.approvalSnapshot?.usedFallbackFlow?b('已启用备用审批流程','orange plain'):''}
+    </div>
+    ${o.approvalSnapshot?.fallbackReason?`<div class="sub-t" style="color:var(--orange,#b45309);margin-bottom:6px">备用流程触发原因：${esc(o.approvalSnapshot.fallbackReason)}</div>`:''}
+    <div style="display:flex;flex-direction:column;gap:6px">${o.steps.map((s,idx)=>{
+      const isCur=o.status==='待审'&&idx===o.current;
+      const done=s.status==='已批准';
+      const acted=Array.isArray(s.acted)?s.acted:[];
+      return `<div style="padding:7px 10px;border-radius:8px;border:1px solid ${isCur?'var(--primary,#4f46e5)':'var(--border)'};background:var(--panel);font-size:13px">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          ${b('第 '+(idx+1)+' 级',done?'green':isCur?'blue':'gray')}
+          <b>${esc(s.name||'审批')}</b>
+          <span class="sub-t">${s.mode==='any'?'或签':'会签'}</span>
+          ${done?b('已批准','green plain'):isCur?b('待当前审批','blue plain'):''}
+        </div>
+        <div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap">${(s.approvers||[]).map(u=>`<span class="badge ${acted.includes(u)?'green':'gray'} plain">${esc(lbl(u))}${acted.includes(u)?' ✓':''}</span>`).join('')}</div>
+        ${Array.isArray(s.substitutions)&&s.substitutions.length?`<div class="sub-t" style="margin-top:4px;color:var(--orange,#b45309)">${s.substitutions.map(sub=>esc(`${sub.reason}（${sub.replaced} → ${sub.by}）`)).join('；')}</div>`:''}
+      </div>`;
+    }).join('')}</div>
+    ${Array.isArray(o.history)&&o.history.length?`<details style="margin-top:8px"><summary class="sub-t" style="cursor:pointer">审批记录（${o.history.length}）</summary><div style="margin-top:4px;font-size:12px;line-height:1.7">${o.history.map(h=>{const actMap={submit:'提交审批',approve:'批准',reject:'驳回',withdraw:'撤回',close:'关闭余量',cancel:'取消申请'};return `<div>${esc(h.at?fmtTime(h.at):'')} · <b>${esc(actMap[h.action]||h.action)}</b>${h.reason?`：${esc(h.reason)}`:''}</div>`;}).join('')}</div></details>`:''}
+  </div>`;
+}
 function purchaseRequestView(o){
   const showPrice=(typeof canPrPrice==='function'?canPrPrice():true)&&!o.priceHidden;
-  openModal(modalHead('采购申请 '+esc(o.no))+`<div class="m-body"><p>${esc(o.purpose)} · ${esc(o.status)} · ${esc(o.execution)}</p>${typeof prMetaHtml==='function'?prMetaHtml(o):''}${o.salesSource?`<p>来源销售单：${can('sales')?`<a class="link" data-act="orderView" data-id="sales|${esc(o.salesSource.orderId)}">${esc(o.salesSource.orderNo)}</a>`:esc(o.salesSource.orderNo)} · 需求仓库：${esc(whName(o.salesSource.wh))}</p>`:''}<table class="tbl"><tr><th>编码</th><th>商品</th><th>型号</th><th>申请量</th>${showPrice?'<th class="num">估算单价</th>':''}<th>已转</th><th>剩余</th></tr>${o.items.map(i=>{const p=prodOf(i.productId);return `<tr><td>${esc(p.sku||'-')}</td><td>${esc(p.name)}</td><td>${esc(p.spec||'-')}</td><td>${num(i.qty)} ${esc(p.unit||'')}</td>${showPrice?`<td class="num">${i.estimatedPrice==null?'-':moneyPrice(i.estimatedPrice)}</td>`:''}<td>${num(i.allocatedQty)}</td><td>${num(i.remainingQty)}</td></tr>`;}).join('')}</table><div class="ops" id="prActions"></div></div>`,'lg');
+  openModal(modalHead('采购申请 '+esc(o.no))+`<div class="m-body"><p>${esc(o.purpose)} · ${esc(o.status)} · ${esc(o.execution)}</p>${typeof prMetaHtml==='function'?prMetaHtml(o):''}${o.salesSource?`<p>来源销售单：${can('sales')?`<a class="link" data-act="orderView" data-id="sales|${esc(o.salesSource.orderId)}">${esc(o.salesSource.orderNo)}</a>`:esc(o.salesSource.orderNo)} · 需求仓库：${esc(whName(o.salesSource.wh))}</p>`:''}<table class="tbl"><tr><th>编码</th><th>商品</th><th>型号</th><th>申请量</th>${showPrice?'<th class="num">估算单价</th>':''}<th>已转</th><th>剩余</th></tr>${o.items.map(i=>{const p=prodOf(i.productId);return `<tr><td>${esc(p.sku||'-')}</td><td>${esc(p.name)}</td><td>${esc(p.spec||'-')}</td><td>${num(i.qty)} ${esc(p.unit||'')}</td>${showPrice?`<td class="num">${i.estimatedPrice==null?'-':moneyPrice(i.estimatedPrice)}</td>`:''}<td>${num(i.allocatedQty)}</td><td>${num(i.remainingQty)}</td></tr>`;}).join('')}</table>${typeof prFlowStepsHtml==='function'?prFlowStepsHtml(o):''}<div class="ops" id="prActions"></div></div>`,'lg');
   const action=(label,a,extra)=>{const b=document.createElement('button');b.className='btn';b.textContent=label;$('#prActions').append(b);b.onclick=async()=>{if(extra)return extra();if(!['reject','close'].includes(a))return mutate('POST',`/api/purchase-requests/${o.id}/actions/${a}`,{version:o.version,idempotencyKey:safeUUID()},'申请已处理');formModal({title:label,fields:[{n:'reason',l:'说明',req:['reject','close'].includes(a)}],onSubmit:v=>mutate('POST',`/api/purchase-requests/${o.id}/actions/${a}`,{...v,version:o.version,idempotencyKey:safeUUID()},'申请已处理')});};};
   const owner=o.creatorId===ME.id,step=o.steps?.[o.current],approver=can("purchase.request.approve")&&!owner&&step?.approvers.includes(ME.username)&&!step.acted?.includes(ME.username);
   if(owner&&['草稿','驳回','撤回'].includes(o.status)){action('修改','edit',()=>purchaseRequestEdit(o));action('提交审批','submit',()=>purchaseRequestSubmit(o));}
@@ -14800,6 +14832,35 @@ function purchaseRequestView(o){
   if(o.status==='取消'&&(owner||can('purchase')))action('删除申请','del',()=>confirmBox('确定永久删除这条已取消的采购申请吗？',()=>mutate('DELETE',`/api/purchase-requests/${o.id}`,undefined,'采购申请已删除')));
 }
 async function purchaseRequestSubmit(o){
+  if(!o){if(typeof ui!=='undefined'&&ui)ui.setTab='approval';if(typeof go==='function')go('settings');setTimeout(()=>{if(typeof document!=='undefined')document.getElementById('prFlowCard')?.scrollIntoView({behavior:'smooth',block:'start'});},150);return;}
+  const flowCfg=(typeof db!=='undefined'&&db?.settings?.purchaseRequestFlowConfig)||null;
+  if(flowCfg&&flowCfg.fixedMode===true){
+    let fa=null, loadErr='';
+    try{const res=await api('GET','/api/purchase-request-flow');fa=res?.forApplicant||null;}catch(e){loadErr=e?.message||String(e);}
+    const adm=typeof isAdmin==='function'&&isAdmin();
+    const goSettings=()=>{if(typeof closeModal==='function')closeModal();if(typeof ui!=='undefined'&&ui)ui.setTab='approval';if(typeof go==='function')go('settings');};
+    const ok=!!(!loadErr&&fa&&fa.ok&&Array.isArray(fa.steps)&&fa.steps.length);
+    formModal({title:'提交采购申请（固定审批流程）',size:'lg',fields:[],onSubmit:()=>{
+      if(!ok)throw new Error(loadErr||fa?.error||'当前固定审批流程无可用审批人，请联系管理员调整');
+      return mutate('POST',`/api/purchase-requests/${o.id}/actions/submit`,{version:o.version,idempotencyKey:(typeof safeUUID==='function'?safeUUID():crypto.randomUUID())},'已按固定审批流程提交审批');
+    }});
+    const mForm=$('#mform');
+    if(ok){
+      const subs=Array.isArray(fa.substitutions)?fa.substitutions:[];
+      const noteHtml=(fa.usedFallbackFlow||subs.length)?`<div class="span2" style="padding:10px 12px;border-radius:8px;background:#fff7e6;border:1px solid #ffd591;color:#ad6800;font-size:13px">${fa.usedFallbackFlow?`<div><b>已自动切换备用审批流程</b>：${esc(fa.fallbackReason||'')}</div>`:''}${subs.map(s=>`<div>${esc(`节点「${s.step}」：${s.reason}（${s.replaced} → ${s.by}）`)}</div>`).join('')}</div>`:'';
+      const stepsHtml=fa.steps.map((s,idx)=>`<div style="padding:10px 12px;margin-bottom:8px;border:1px solid var(--border,#e5e7eb);border-radius:8px;background:var(--panel2,#fafafa)">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="badge blue plain">第 ${idx+1} 级</span><b>${esc(s.name||'审批')}</b><span class="sub-t">${s.mode==='any'?'或签（任一人同意）':'会签（全员同意）'}</span></div>
+        <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${(s.approvers||[]).map(u=>`<span class="badge gray plain">${esc(u)}</span>`).join('')}</div>
+      </div>`).join('');
+      if(mForm)mForm.insertAdjacentHTML('beforeend',`<div class="span2" style="padding:10px 12px;border-radius:8px;background:var(--primary-soft,#eef2ff);color:var(--primary,#3730a3);font-size:13px">已启用公司固定人员审批模式：提交后自动按以下流程流转，申请人不可自行改选审批人，不允许自审。</div>${noteHtml}<div class="span2" id="prFixedPreview">${stepsHtml}</div>`);
+    }else{
+      const errMsg=loadErr||fa?.error||'当前固定审批流程无可用审批人，无法提交，请联系管理员到「系统设置 → 审批流程」调整。';
+      if(mForm)mForm.insertAdjacentHTML('beforeend',`<div class="span2" id="prFixedBlocked" style="padding:12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:13px"><b>无法提交审批</b>：${esc(errMsg)}${adm?`<div style="margin-top:10px"><button class="btn sm" type="button" id="prGoFlowCfg">去审批流程设置调整</button></div>`:''}</div>`);
+      if($('#mOk'))$('#mOk').disabled=true;
+      if($('#prGoFlowCfg'))$('#prGoFlowCfg').onclick=goSettings;
+    }
+    return;
+  }
   const defaults=db.settings.purchaseRequestFlow||[];
   const selfBlocked=o&&defaults.length&&typeof ME!=='undefined'&&ME?.username&&defaults.some(s=>(s.approvers||[]).includes(ME.username)&&(s.mode!=='any'||(s.approvers||[]).filter(u=>u!==ME.username).length===0));
   if(o&&defaults.length&&!selfBlocked)return mutate('POST',`/api/purchase-requests/${o.id}/actions/submit`,{version:o.version,idempotencyKey:(typeof safeUUID==='function'?safeUUID():crypto.randomUUID())},'已按默认流程提交审批');
@@ -24732,8 +24793,18 @@ function pageSettings() {
       if (card) card.dataset.justSaved = '1';
     });
   } else if (ui.setTab === 'approval') {
-    body.innerHTML = `${isAdmin() ? `<div class="card" data-set-scope="company"><div class="card-head"><h3>采购单审核会签流程</h3><span class="sub-t">配置新建采购单的默认多级签字节点（单张采购单新建时仍可自由切换或调整）</span></div><div class="card-body" id="poFlowCardBody"><div class="empty">加载成员中…</div></div></div>` : ''}
-    ${isAdmin() || can('exp.flow') ? `<div class="card" data-set-scope="company" style="${isAdmin() ? 'margin-top:16px' : ''}"><div class="card-head"><h3>报销审批流程</h3><span class="sub-t">统一指定所有报销单由谁审批、固定抄送给谁</span></div><div class="card-body" id="expFlowCardBody"><div class="empty">加载成员中…</div></div></div>` : ''}`;
+    const _mods = db.settings?.modules || [];
+    const _hasPur = _mods.includes('purchase');
+    const _hasFin = _mods.includes('finance');
+    const _showPr = isAdmin() && _hasPur && (!wpCur || (typeof wpAllowsPage === 'function' && wpAllowsPage('purchaseRequests')));
+    const _showPo = isAdmin() && _hasPur && (!wpCur || (typeof wpAllowsPage === 'function' && wpAllowsPage('purchase')));
+    const _showExp = (isAdmin() || can('exp.flow')) && _hasFin && (!wpCur || (typeof wpAllowsPage === 'function' && wpAllowsPage('finance')));
+    const _cards = [];
+    if (_showPr) _cards.push(`<div class="card" id="prFlowCard" data-set-scope="company" style="${_cards.length ? 'margin-top:16px' : ''}"><div class="card-head"><h3>采购申请审批流程</h3><span class="sub-t">按公司配置采购申请固定审批人员（支持多级、会签/或签、备用人员与备用流程）</span></div><div class="card-body" id="prFlowCardBody"><div class="empty">加载成员中…</div></div></div>`);
+    if (_showPo) _cards.push(`<div class="card" data-set-scope="company" style="${_cards.length ? 'margin-top:16px' : ''}"><div class="card-head"><h3>采购单审核会签流程</h3><span class="sub-t">配置新建采购单的默认多级签字节点（单张采购单新建时仍可自由切换或调整）</span></div><div class="card-body" id="poFlowCardBody"><div class="empty">加载成员中…</div></div></div>`);
+    if (_showExp) _cards.push(`<div class="card" data-set-scope="company" style="${_cards.length ? 'margin-top:16px' : ''}"><div class="card-head"><h3>报销审批流程</h3><span class="sub-t">统一指定所有报销单由谁审批、固定抄送给谁</span></div><div class="card-body" id="expFlowCardBody"><div class="empty">加载成员中…</div></div></div>`);
+    body.innerHTML = _cards.join('') || '<div class="card"><div class="card-body"><div class="empty">当前工作区暂无可配置的审批流程</div></div></div>';
+    if ($('#prFlowCardBody')) renderPrFlowEditor($('#prFlowCardBody'));
     if ($('#poFlowCardBody')) renderPoFlowEditor($('#poFlowCardBody'));
     if ($('#expFlowCardBody')) renderExpFlowEditor($('#expFlowCardBody'));
   } else if (ui.setTab === 'users') {
@@ -25943,6 +26014,215 @@ function mountPeopleMulti(host, { people = [], selected, placeholder = '点击�
   renderTags();
 }
 const _pendingApprovalDraft = { poFlow: null, expFlow: null };
+_pendingApprovalDraft.prFlow = null;
+async function renderPrFlowEditor(box) {
+  let payload = null;
+  let loadErr = '';
+  try { payload = await api('GET', '/api/purchase-request-flow'); }
+  catch (e) { loadErr = e?.message || String(e); }
+  if (loadErr) {
+    box.innerHTML = `<div class="note red" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span>加载采购申请审批流程失败：${esc(loadErr)}</span><button type="button" class="btn sm" id="prfRetryLoad">重试</button></div>`;
+    if (box.querySelector('#prfRetryLoad')) box.querySelector('#prfRetryLoad').onclick = () => renderPrFlowEditor(box);
+    return;
+  }
+  const restored = _pendingApprovalDraft.prFlow;
+  _pendingApprovalDraft.prFlow = null;
+  const cfg = payload?.config || { fixedMode: false, steps: [], fallbackSteps: [] };
+  const status = payload?.status || { warnings: [], healthy: true, ready: true };
+  let eligible = Array.isArray(payload?.eligibleApprovers) ? payload.eligibleApprovers : [];
+  const eligSet = () => new Set(eligible.map(u => u.username));
+  const cloneStep = s => ({ name: s?.name || '', mode: s?.mode === 'any' ? 'any' : 'all', approvers: [...(s?.approvers || [])], backups: [...(s?.backups || [])] });
+  let fixedMode = restored ? !!restored.fixedMode : !!cfg.fixedMode;
+  let steps = restored && Array.isArray(restored.steps)
+    ? restored.steps.map(cloneStep)
+    : (Array.isArray(cfg.steps) ? cfg.steps.map(cloneStep) : []);
+  let fallbackSteps = restored && Array.isArray(restored.fallbackSteps)
+    ? restored.fallbackSteps.map(cloneStep)
+    : (Array.isArray(cfg.fallbackSteps) ? cfg.fallbackSteps.map(cloneStep) : []);
+  const card = box.closest?.('.card');
+  const markDirty = () => { if (card) card.dataset.dirty = '1'; };
+  box._captureDraft = () => ({ fixedMode, steps: steps.map(cloneStep), fallbackSteps: fallbackSteps.map(cloneStep) });
+  if (restored && card) card.dataset.dirty = '1';
+
+  const userNameMap = () => {
+    const m = new Map();
+    for (const u of eligible) m.set(u.username, `${u.name}${u.dept ? `(${u.dept})` : ''}`);
+    for (const list of [status.steps || [], status.fallbackSteps || []]) {
+      for (const s of list) {
+        for (const d of [...(s.approverDetails || []), ...(s.backupDetails || [])]) {
+          if (!m.has(d.username)) m.set(d.username, `${d.name || d.username}（${d.reason || '不可用'}）`);
+        }
+      }
+    }
+    return m;
+  };
+  const renderStepList = (list, kind) => {
+    const validSet = eligSet();
+    const uMap = userNameMap();
+    const isFb = kind === 'fb';
+    if (!list.length) return `<div class="sub-t" style="padding:8px 0">${isFb ? '未配置备用审批流程（可选；当主流程某节点因自审或停用无可用人时自动启用）' : '尚未添加审批节点，点击下方按钮添加'}</div>`;
+    return list.map((s, idx) => {
+      const badP = s.approvers.filter(u => !validSet.has(u));
+      const badB = s.backups.filter(u => !validSet.has(u));
+      return `<div data-prf-row="${kind}-${idx}" style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--panel2);min-width:0">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+          <span class="badge ${isFb ? 'orange' : 'blue'} plain">${isFb ? `备用 ${idx + 1} 级` : `第 ${idx + 1} 级`}</span>
+          <input class="select" data-prf-n="${kind}:${idx}" value="${esc(s.name)}" placeholder="节点名称（如：部门主管审批）" style="flex:1;min-width:140px;max-width:100%">
+          <select class="select" data-prf-m="${kind}:${idx}" style="width:auto;max-width:100%">
+            <option value="all" ${s.mode !== 'any' ? 'selected' : ''}>会签（全员同意）</option>
+            <option value="any" ${s.mode === 'any' ? 'selected' : ''}>或签（任一人同意）</option>
+          </select>
+          <button type="button" class="tbtn danger-text" data-prf-rm="${kind}:${idx}" style="margin-left:auto">删除节点</button>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:${isFb ? '0' : '8px'}">
+          <span class="sub-t" style="min-width:64px">审批人员：</span>
+          ${eligible.map(u => `<label class="chk" style="margin:0;max-width:100%"><input type="checkbox" data-prf-u="${kind}:${idx}" value="${esc(u.username)}" ${s.approvers.includes(u.username) ? 'checked' : ''}><span>${esc(u.name)}${u.dept ? `(${esc(u.dept)})` : ''}</span></label>`).join('') || '<span class="sub-t" style="color:var(--orange,#d97706)">暂无可用审批账号</span>'}
+          ${badP.map(u => `<span class="badge red plain" style="display:inline-flex;align-items:center;gap:4px">${esc(uMap.get(u) || u)}<button type="button" class="tbtn danger-text" data-prf-rmbad="${kind}:${idx}:p:${esc(u)}" style="padding:0 2px">×</button></span>`).join('')}
+        </div>
+        ${isFb ? '' : `<div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding-top:6px;border-top:1px dashed var(--border)">
+          <span class="sub-t" style="min-width:64px">备用人员：</span>
+          ${eligible.filter(u => !s.approvers.includes(u.username)).map(u => `<label class="chk" style="margin:0;max-width:100%"><input type="checkbox" data-prf-b="${kind}:${idx}" value="${esc(u.username)}" ${s.backups.includes(u.username) ? 'checked' : ''}><span>${esc(u.name)}${u.dept ? `(${esc(u.dept)})` : ''}</span></label>`).join('') || '<span class="sub-t">无其他可选备用人员（主人员外暂无具备「采购申请审批」权限的启用账号）</span>'}
+          ${badB.map(u => `<span class="badge red plain" style="display:inline-flex;align-items:center;gap:4px">${esc(uMap.get(u) || u)}<button type="button" class="tbtn danger-text" data-prf-rmbad="${kind}:${idx}:b:${esc(u)}" style="padding:0 2px">×</button></span>`).join('')}
+        </div>`}
+      </div>`;
+    }).join('');
+  };
+  const draw = () => {
+    const warnings = Array.isArray(status.warnings) ? status.warnings : [];
+    const statusBadge = fixedMode
+      ? (status.healthy && cfg.fixedMode ? badge('固定人员审批已生效', 'green') : badge(cfg.fixedMode ? '已启用（需关注告警）' : '待保存启用', 'orange'))
+      : (steps.length ? badge('默认推荐流程（非固定）', 'blue plain') : badge('未配置固定流程', 'gray plain'));
+    const uMap = userNameMap();
+    const chainPreview = steps.length
+      ? steps.map(s => `${esc(s.name || '审批')}（${s.approvers.map(u => esc(uMap.get(u) || u)).join('、') || '未选人'} · ${s.mode === 'any' ? '或签' : '会签'}${s.backups.length ? ` · 备用：${s.backups.map(u => esc(uMap.get(u) || u)).join('、')}` : ''}）`).join(' → ')
+      : '未配置审批节点';
+    const goAuthBtns = `<button type="button" class="btn sm" data-prf-go="roles">去角色管理授权</button><button type="button" class="btn sm" data-prf-go="users">去用户管理</button>`;
+    box.innerHTML = `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+      <label class="chk" style="margin:0;align-items:flex-start"><input type="checkbox" id="prfFixedOn" ${fixedMode ? 'checked' : ''} style="margin-top:3px"><span><b>启用固定人员审批模式</b><br><small class="sub-t">开启后，普通申请人提交采购申请时自动按以下流程流转，不可自行改选，不允许自审；若无有效人员且无备用人/备用流程则阻止提交</small></span></label>
+      <div style="margin-left:auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap">${statusBadge}<button type="button" class="btn sm" id="prfRefresh">${ic('refresh')}刷新审批人状态</button></div>
+    </div>
+    <div id="prfSummary" class="note ${fixedMode ? (warnings.length ? 'orange' : 'blue') : 'blue'}" style="margin-bottom:10px;font-size:12px;line-height:1.6">
+      <div><b>当前规则预览：</b>${chainPreview}</div>
+      ${cfg.updatedAt ? `<div class="sub-t">最近保存：${esc(fmtTime(cfg.updatedAt))}${cfg.updatedBy ? ` · 操作人 ${esc(cfg.updatedBy)}` : ''}</div>` : ''}
+      ${warnings.length ? `<div style="margin-top:6px;color:#b45309"><b>健康检查提示：</b>${warnings.map(w => `<div>• ${esc(w)}</div>`).join('')}</div>` : ''}
+    </div>
+    ${!eligible.length ? `<div class="note red" style="margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span>当前没有已启用且具备「采购申请审批」权限的账号，无法启用固定审批。</span><div style="display:flex;gap:6px;flex-wrap:wrap">${goAuthBtns}</div></div>` : ''}
+    <div id="prfSteps" style="display:flex;flex-direction:column;gap:8px">${renderStepList(steps, 'main')}</div>
+    <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <button type="button" class="btn sm" id="prfAddStep">${ic('plus')}添加审批节点</button>
+    </div>
+    <details style="margin-top:12px;padding:10px 12px;border:1px solid var(--border);border-radius:8px" ${fallbackSteps.length ? 'open' : ''}>
+      <summary style="cursor:pointer;font-weight:600;font-size:13px">备用审批流程（可选 · 当前 ${fallbackSteps.length} 级）</summary>
+      <div class="sub-t" style="margin:6px 0 8px">当主流程中某节点因固定审批人本人提交申请（禁止自审）或账号停用/无权限且无节点内备用人员时，自动切换为以下备用审批流程；未配置则明确阻止提交并提示管理员调整。</div>
+      <div id="prfFallbackSteps" style="display:flex;flex-direction:column;gap:8px">${renderStepList(fallbackSteps, 'fb')}</div>
+      <div style="margin-top:8px"><button type="button" class="btn sm" id="prfAddFallbackStep">${ic('plus')}添加备用节点</button></div>
+    </details>
+    <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">
+      <span class="sub-t" style="margin-right:auto;align-self:center">变更仅影响新提交或撤回/驳回后重新提交的申请，不改历史快照</span>
+      <button type="button" class="btn primary" id="prfSave">${ic('check')}保存采购申请审批流程</button>
+    </div>`;
+  };
+  const arrOf = kind => kind === 'fb' ? fallbackSteps : steps;
+  box.oninput = e => {
+    const k = e.target.dataset?.prfN;
+    if (!k) return;
+    const [kind, idx] = k.split(':');
+    const st = arrOf(kind)[+idx];
+    if (st) { st.name = e.target.value; markDirty(); }
+  };
+  box.onchange = e => {
+    if (e.target.id === 'prfFixedOn') {
+      fixedMode = e.target.checked;
+      if (fixedMode && !steps.length) steps.push({ name: '第 1 级审批', mode: 'all', approvers: [], backups: [] });
+      markDirty(); draw(); return;
+    }
+    const mk = e.target.dataset?.prfM;
+    if (mk) {
+      const [kind, idx] = mk.split(':');
+      const st = arrOf(kind)[+idx];
+      if (st) { st.mode = e.target.value === 'any' ? 'any' : 'all'; markDirty(); draw(); }
+      return;
+    }
+    const uk = e.target.dataset?.prfU;
+    if (uk) {
+      const [kind, idx] = uk.split(':');
+      const st = arrOf(kind)[+idx];
+      if (!st) return;
+      const set = new Set(st.approvers);
+      if (e.target.checked) { set.add(e.target.value); st.backups = st.backups.filter(u => u !== e.target.value); }
+      else set.delete(e.target.value);
+      st.approvers = [...set];
+      markDirty(); draw(); return;
+    }
+    const bk = e.target.dataset?.prfB;
+    if (bk) {
+      const [kind, idx] = bk.split(':');
+      const st = arrOf(kind)[+idx];
+      if (!st) return;
+      const set = new Set(st.backups);
+      if (e.target.checked) set.add(e.target.value); else set.delete(e.target.value);
+      st.backups = [...set];
+      markDirty(); draw(); return;
+    }
+  };
+  box.onclick = async e => {
+    const goBtn = e.target.closest('[data-prf-go]');
+    if (goBtn) { ui.setTab = goBtn.dataset.prfGo; go('settings'); return; }
+    if (e.target.closest('#prfRefresh')) {
+      try {
+        const fresh = await api('GET', '/api/purchase-request-flow');
+        eligible = Array.isArray(fresh?.eligibleApprovers) ? fresh.eligibleApprovers : [];
+        if (fresh?.status) Object.assign(status, fresh.status);
+        draw();
+        toast(`已刷新，共 ${eligible.length} 位可用审批人`);
+      } catch (err) { toast('刷新失败：' + (err.message || err), 'error'); }
+      return;
+    }
+    if (e.target.closest('#prfAddStep')) {
+      if (steps.length >= 8) return toast('主流程最多 8 级节点', 'error');
+      steps.push({ name: `第 ${steps.length + 1} 级审批`, mode: 'all', approvers: [], backups: [] });
+      markDirty(); draw(); return;
+    }
+    if (e.target.closest('#prfAddFallbackStep')) {
+      if (fallbackSteps.length >= 8) return toast('备用流程最多 8 级节点', 'error');
+      fallbackSteps.push({ name: `备用第 ${fallbackSteps.length + 1} 级`, mode: 'any', approvers: [], backups: [] });
+      markDirty(); draw(); return;
+    }
+    const rm = e.target.closest('[data-prf-rm]');
+    if (rm) {
+      const [kind, idx] = rm.dataset.prfRm.split(':');
+      arrOf(kind).splice(+idx, 1);
+      markDirty(); draw(); return;
+    }
+    const rmBad = e.target.closest('[data-prf-rmbad]');
+    if (rmBad) {
+      const [kind, idx, role, uname] = rmBad.dataset.prfRmbad.split(':');
+      const st = arrOf(kind)[+idx];
+      if (!st) return;
+      if (role === 'p') st.approvers = st.approvers.filter(u => u !== uname);
+      else st.backups = st.backups.filter(u => u !== uname);
+      markDirty(); draw(); return;
+    }
+    if (e.target.closest('#prfSave')) {
+      const validSet = eligSet();
+      const badCheck = (arr, lbl) => {
+        for (const s of arr) {
+          if (!s.approvers.length) return `${lbl}节点「${s.name || '审批'}」请至少勾选 1 位审批人`;
+          for (const u of s.approvers) if (!validSet.has(u)) return `${lbl}节点「${s.name || '审批'}」包含不可用审批人 ${u}，请先移除或恢复权限`;
+          for (const u of s.backups) if (!validSet.has(u)) return `${lbl}节点「${s.name || '审批'}」包含不可用备用审批人 ${u}，请先移除或恢复权限`;
+        }
+        return '';
+      };
+      if (fixedMode && !steps.length) return toast('启用固定人员审批模式时，请至少添加 1 个审批节点', 'error');
+      const msg = badCheck(steps, '主流程') || badCheck(fallbackSteps, '备用流程');
+      if (msg) return toast(msg, 'error');
+      $$('#view .card').forEach(c => delete c.dataset.justSaved);
+      if (card) { card.dataset.justSaved = '1'; card.dataset.dirty = ''; }
+      await mutate('PUT', '/api/purchase-request-flow', { fixedMode, steps, fallbackSteps }, '采购申请审批流程已保存');
+    }
+  };
+  draw();
+}
 async function renderPoFlowEditor(box) {
   const people = await loadPeople(true);
   const restored = _pendingApprovalDraft.poFlow;

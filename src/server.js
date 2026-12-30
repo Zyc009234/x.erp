@@ -2470,6 +2470,212 @@ function cleanPurchaseSteps(rawSteps) {
   }
   return out;
 }
+function normalizePrFlowStep(st, idx = 0) {
+  if (!st || typeof st !== 'object') return null;
+  const name = str(st.name, 30) || `第 ${idx + 1} 级审批`;
+  const rawList = Array.isArray(st.approvers) ? st.approvers : String(st.approvers || '').split(/[,，\s]+/);
+  const approvers = [...new Set(rawList.map(x => str(x, 32)).filter(Boolean))].slice(0, 20);
+  const rawBak = Array.isArray(st.backups) ? st.backups : String(st.backups || '').split(/[,，\s]+/);
+  const backups = [...new Set(rawBak.map(x => str(x, 32)).filter(u => u && !approvers.includes(u)))].slice(0, 20);
+  return { name, mode: st.mode === 'any' ? 'any' : 'all', approvers, backups };
+}
+function normalizePrFlowConfig(raw) {
+  if (!raw || typeof raw !== 'object') return { fixedMode: false, steps: [], fallbackSteps: [], updatedAt: '', updatedBy: '' };
+  const steps = Array.isArray(raw.steps)
+    ? raw.steps.slice(0, 8).map((st, i) => normalizePrFlowStep(st, i)).filter(Boolean)
+    : [];
+  const fallbackSteps = Array.isArray(raw.fallbackSteps)
+    ? raw.fallbackSteps.slice(0, 8).map((st, i) => normalizePrFlowStep(st, i)).filter(Boolean)
+    : [];
+  return {
+    fixedMode: !!raw.fixedMode,
+    steps,
+    fallbackSteps,
+    updatedAt: str(raw.updatedAt, 40),
+    updatedBy: str(raw.updatedBy, 32),
+  };
+}
+function getPurchaseRequestFlowConfig(settingsObj = null) {
+  const s = settingsObj && typeof settingsObj === 'object' ? settingsObj : getMeta('settings', {});
+  if (s.purchaseRequestFlowConfig && typeof s.purchaseRequestFlowConfig === 'object' && !Array.isArray(s.purchaseRequestFlowConfig)) {
+    return normalizePrFlowConfig(s.purchaseRequestFlowConfig);
+  }
+  if (Array.isArray(s.purchaseRequestFlow) && s.purchaseRequestFlow.length) {
+    return normalizePrFlowConfig({ fixedMode: false, steps: s.purchaseRequestFlow, fallbackSteps: [] });
+  }
+  return normalizePrFlowConfig(null);
+}
+function diagnosePrApprover(username) {
+  const uname = str(username, 32);
+  const u = uname ? db.prepare('SELECT * FROM users WHERE username = ?').get(uname) : null;
+  if (!u) return { username: uname, name: '', dept: '', valid: false, code: 'missing', reason: '账号不存在' };
+  if (u.disabled) return { username: u.username, name: u.name, dept: userDept(u), valid: false, code: 'disabled', reason: '账号已停用' };
+  if (!effectivePerms(u).has('purchase.request.approve')) return { username: u.username, name: u.name, dept: userDept(u), valid: false, code: 'no_perm', reason: '缺少「采购申请审批」权限' };
+  return { username: u.username, name: u.name, dept: userDept(u), valid: true, code: 'ok', reason: '' };
+}
+function eligiblePrApprovers() {
+  return db.prepare('SELECT id, username, name FROM users WHERE disabled = 0 ORDER BY created_at').all()
+    .map(u => ({ id: u.id, username: u.username, name: u.name, dept: userDept(u), valid: canApprovePurchaseRequest(u.username) }))
+    .filter(u => u.valid)
+    .map(({ valid, ...rest }) => rest);
+}
+function resolvePrStepsForApplicant(config, applicantUsername, manualSteps = []) {
+  const cfg = normalizePrFlowConfig(config);
+  const applicant = str(applicantUsername, 32);
+  const resolveStepList = (stepList, isFallback) => {
+    if (!Array.isArray(stepList) || !stepList.length) return { ok: false, error: isFallback ? '备用审批流程为空' : '尚未配置审批节点' };
+    const resolvedSteps = [];
+    const substitutions = [];
+    for (let idx = 0; idx < stepList.length; idx++) {
+      const s = stepList[idx];
+      const stepName = str(s?.name, 30) || `第 ${idx + 1} 级审批`;
+      const mode = s?.mode === 'any' ? 'any' : 'all';
+      const primaries = [...new Set((Array.isArray(s?.approvers) ? s.approvers : []).map(x => str(x, 32)).filter(Boolean))];
+      const backups = [...new Set((Array.isArray(s?.backups) ? s.backups : []).map(x => str(x, 32)).filter(u => u && !primaries.includes(u)))];
+      if (!primaries.length) return { ok: false, stepName, error: `${isFallback ? '备用' : '固定'}审批节点「${stepName}」未配置审批人` };
+      const primaryDiag = primaries.map(diagnosePrApprover);
+      const validPrimaries = primaryDiag.filter(d => d.valid).map(d => d.username);
+      const invalidPrimaries = primaryDiag.filter(d => !d.valid);
+      const validBackups = backups.filter(u => u !== applicant && diagnosePrApprover(u).valid);
+      let resolved = [];
+      if (mode === 'all') {
+        const usedBak = new Set();
+        for (const d of primaryDiag) {
+          if (d.username === applicant) {
+            const rep = validBackups.find(b => !usedBak.has(b) && !resolved.includes(b));
+            if (!rep) return { ok: false, selfBlocked: true, stepName, error: `${isFallback ? '备用' : '固定'}审批节点「${stepName}」包含申请人本人（申请人不能审批本人申请，不允许自审）且无可用备用审批人` };
+            usedBak.add(rep);
+            resolved.push(rep);
+            substitutions.push({ step: stepName, replaced: d.username, by: rep, reason: '申请人不能自审，启用备用审批人' });
+          } else if (!d.valid) {
+            const rep = validBackups.find(b => !usedBak.has(b) && !resolved.includes(b));
+            if (!rep) return { ok: false, invalidUser: d.username, stepName, error: `${isFallback ? '备用' : '固定'}审批节点「${stepName}」的审批人 ${d.username}（${d.reason}）不可用且无可用备用审批人` };
+            usedBak.add(rep);
+            resolved.push(rep);
+            substitutions.push({ step: stepName, replaced: d.username, by: rep, reason: `原审批人 ${d.username} ${d.reason}，启用备用审批人` });
+          } else {
+            if (!resolved.includes(d.username)) resolved.push(d.username);
+          }
+        }
+      } else {
+        const otherValidPrimaries = validPrimaries.filter(u => u !== applicant);
+        if (otherValidPrimaries.length > 0) {
+          resolved = [...otherValidPrimaries];
+          if (primaries.includes(applicant)) {
+            substitutions.push({ step: stepName, replaced: applicant, by: otherValidPrimaries.join('、'), reason: '或签节点已排除申请人本人，由同级其他有效审批人审批' });
+          }
+          if (invalidPrimaries.length > 0) {
+            substitutions.push({ step: stepName, replaced: invalidPrimaries.map(d => d.username).join('、'), by: otherValidPrimaries.join('、'), reason: '部分主审批人已失效，由同级其他有效审批人审批' });
+          }
+        } else if (validBackups.length > 0) {
+          resolved = [...validBackups];
+          substitutions.push({
+            step: stepName,
+            replaced: primaries.join('、'),
+            by: validBackups.join('、'),
+            reason: primaries.includes(applicant) ? '或签节点仅含申请人本人或其余人失效，启用备用审批人' : '主审批人均已停用或无权限，启用备用审批人',
+          });
+        } else {
+          const isSelf = primaries.includes(applicant);
+          return {
+            ok: false,
+            selfBlocked: isSelf,
+            stepName,
+            error: isSelf
+              ? `${isFallback ? '备用' : '固定'}审批节点「${stepName}」包含申请人本人（申请人不能审批本人申请，不允许自审），且无其他有效审批人或备用审批人`
+              : `${isFallback ? '备用' : '固定'}审批节点「${stepName}」的审批人均已停用或缺少「采购申请审批」权限，且无可用备用审批人`,
+          };
+        }
+      }
+      resolved = [...new Set(resolved)].filter(u => u && u !== applicant);
+      if (!resolved.length) return { ok: false, stepName, error: `${isFallback ? '备用' : '固定'}审批节点「${stepName}」无有效审批人` };
+      resolvedSteps.push({ name: stepName, mode, approvers: resolved, status: '待审批', acted: [], ...(substitutions.filter(x => x.step === stepName).length ? { substitutions: substitutions.filter(x => x.step === stepName) } : {}) });
+    }
+    return { ok: true, steps: resolvedSteps, substitutions, usedFallbackFlow: isFallback };
+  };
+  const validateManualSteps = rawManual => {
+    const cleaned = Array.isArray(rawManual) ? rawManual.slice(0, 8).map((s, i) => normalizePrFlowStep(s, i)).filter(s => s && s.approvers.length) : [];
+    if (!cleaned.length) return { ok: false, error: '请配置申请审批人，请管理员到「系统设置 → 审批流程」设置默认或固定审批流程' };
+    const out = [];
+    for (const s of cleaned) {
+      const invalid = s.approvers.find(u => !canApprovePurchaseRequest(u));
+      if (invalid) return { ok: false, error: '审批人缺少采购申请权限：' + invalid };
+      let approvers = [...s.approvers];
+      if (approvers.includes(applicant)) {
+        const others = approvers.filter(u => u !== applicant);
+        if (s.mode === 'any' && others.length) approvers = others;
+        else return { ok: false, selfBlocked: true, error: '申请人不能审批本人申请' };
+      }
+      out.push({ name: s.name, mode: s.mode, approvers, status: '待审批', acted: [] });
+    }
+    return { ok: true, steps: out, substitutions: [], usedFallbackFlow: false };
+  };
+  if (cfg.fixedMode) {
+    if (!cfg.steps.length) {
+      return { ok: false, error: '已启用采购申请固定审批模式，但尚未配置审批节点，请联系管理员到「系统设置 → 审批流程」配置' };
+    }
+    const primaryRes = resolveStepList(cfg.steps, false);
+    if (primaryRes.ok) return primaryRes;
+    if (cfg.fallbackSteps.length) {
+      const fbRes = resolveStepList(cfg.fallbackSteps, true);
+      if (fbRes.ok) return { ...fbRes, fallbackReason: primaryRes.error };
+      return { ok: false, selfBlocked: !!(primaryRes.selfBlocked || fbRes.selfBlocked), error: `${primaryRes.error}；备用审批流程同样不可用（${fbRes.error}），请联系管理员到「系统设置 → 审批流程」调整` };
+    }
+    return { ok: false, selfBlocked: !!primaryRes.selfBlocked, error: `${primaryRes.error}，请联系管理员到「系统设置 → 审批流程」调整` };
+  }
+  if (cfg.steps.length) {
+    const primaryRes = resolveStepList(cfg.steps, false);
+    if (primaryRes.ok) return primaryRes;
+    if (Array.isArray(manualSteps) && manualSteps.length) return validateManualSteps(manualSteps);
+    if (cfg.fallbackSteps.length) {
+      const fbRes = resolveStepList(cfg.fallbackSteps, true);
+      if (fbRes.ok) return { ...fbRes, fallbackReason: primaryRes.error };
+    }
+    return primaryRes;
+  }
+  return validateManualSteps(manualSteps);
+}
+function inspectPurchaseRequestFlow(config, applicantUsername = '') {
+  const cfg = normalizePrFlowConfig(config);
+  const warnings = [];
+  const inspectSteps = list => (list || []).map(s => ({
+    ...s,
+    approverDetails: (s.approvers || []).map(diagnosePrApprover),
+    backupDetails: (s.backups || []).map(diagnosePrApprover),
+  }));
+  const steps = inspectSteps(cfg.steps);
+  const fallbackSteps = inspectSteps(cfg.fallbackSteps);
+  for (const s of steps) {
+    if (!s.approverDetails.length) warnings.push(`节点「${s.name}」未配置审批人`);
+    for (const d of s.approverDetails) if (!d.valid) warnings.push(`节点「${s.name}」主审批人 ${d.name || d.username}（${d.username}）：${d.reason}`);
+    for (const d of s.backupDetails) if (!d.valid) warnings.push(`节点「${s.name}」备用审批人 ${d.name || d.username}（${d.username}）：${d.reason}`);
+  }
+  for (const s of fallbackSteps) {
+    for (const d of s.approverDetails) if (!d.valid) warnings.push(`备用流程节点「${s.name}」审批人 ${d.name || d.username}（${d.username}）：${d.reason}`);
+  }
+  const hasInvalid = warnings.length > 0;
+  if (cfg.fixedMode && !cfg.steps.length) warnings.push('已启用固定审批模式，但尚未配置任何审批节点');
+  if (cfg.fixedMode && cfg.steps.length) {
+    const primaryUsers = [...new Set(cfg.steps.flatMap(s => s.approvers || []))];
+    for (const u of primaryUsers) {
+      const diag = diagnosePrApprover(u);
+      if (!diag.valid) continue;
+      const selfRes = resolvePrStepsForApplicant(cfg, u, []);
+      if (!selfRes.ok) warnings.push(`审批人 ${diag.name}（${u}）若本人提交申请将因无备用人/备用流程而被阻止`);
+    }
+  }
+  const ready = cfg.fixedMode ? (cfg.steps.length > 0 && !steps.some(s => !s.approverDetails.length)) : true;
+  const healthy = !warnings.length && (!cfg.fixedMode || cfg.steps.length > 0);
+  return {
+    fixedMode: cfg.fixedMode,
+    ready,
+    healthy: !hasInvalid && healthy,
+    steps,
+    fallbackSteps,
+    warnings,
+    forApplicant: applicantUsername ? resolvePrStepsForApplicant(cfg, applicantUsername, []) : null,
+  };
+}
 function cleanPurchaseFlow(raw) {
   if (!raw || typeof raw !== 'object') return { enabled: false, steps: [], cc: [] };
   const steps = cleanPurchaseSteps(raw.steps).map(s => ({ name: s.name, approvers: s.approvers, mode: s.mode }));
@@ -10783,7 +10989,13 @@ function restore(ctx) {
       if(inc.currency){try{next.currency=FX.clean(inc.currency);}catch(e){fail(e.message);}}else delete next.currency;
       next.legacySalesPHP=!!next.currency&&inc.legacySalesPHP===true;
       next.agriApproval={farm:inc.agriApproval?.farm!==false,grain:inc.agriApproval?.grain!==false};
-      next.purchaseRequestFlow=cleanPurchaseSteps(inc.purchaseRequestFlow||[]);
+      if (inc.purchaseRequestFlowConfig && typeof inc.purchaseRequestFlowConfig === 'object' && !Array.isArray(inc.purchaseRequestFlowConfig)) {
+        next.purchaseRequestFlowConfig = normalizePrFlowConfig(inc.purchaseRequestFlowConfig);
+        next.purchaseRequestFlow = next.purchaseRequestFlowConfig.steps.filter(s => s.approvers.length).map(s => ({ name: s.name, approvers: s.approvers, mode: s.mode, status: '待审批', acted: [] }));
+      } else {
+        next.purchaseRequestFlow = cleanPurchaseSteps(inc.purchaseRequestFlow || []);
+        next.purchaseRequestFlowConfig = normalizePrFlowConfig({ fixedMode: false, steps: next.purchaseRequestFlow, fallbackSteps: [] });
+      }
       next.hideStockDocPrice=!!inc.hideStockDocPrice;
       next.allowExpiredBatchSale = inc.allowExpiredBatchSale === true;
       if (Array.isArray(inc.dashboardCards)) {
@@ -14354,7 +14566,7 @@ function purchaseBareQuote(ctx, productId, supplierId, unit) {
   };
 }
 
-gap = require('./gap-features').createGapFeatures({ db, route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str, permKeys: PERM_KEYS, userStoreScope, defaultStoreFor, DEFAULT_WH, canViewOrder, canSeeRequestPrice, purchaseBareQuote, fxSettings, FX, canApproveRequest:canApprovePurchaseRequest, restoring:()=>pmRestoring, unitQty, nextNo, today, isDate, salesShortageDemand, saveOrder, orderAction, maskOrder, maskStockDoc, saveContract, orderTotal, needOrderApprove, contractAccess:canSeeContract, cleanSteps:cleanPurchaseSteps, shortages:pmShortages, classifyImportProduct, createImportedProduct, projectAccess:(ctx,id)=>pmProject(ctx,id,true), linkPurchaseProject:(ctx,o,line,projectId,qty)=>{pmPut('business_allocations',{id:uid(),projectId,sourceType:'purchases',sourceId:o.id,sourceLine:line,qtyUnits:pmQty(qty)});pmPurchaseSync(o);}, orderAccess:(ctx,kind,o)=>{pmBusinessAccess(ctx,o);if(kind==='salesReturn' && !allParties(ctx) && !isOwnOrder(o,ctx) && !canSeeCustomer(get('customers',o.customerId),ctx))fail('无权处理该退货单',403);}, businessVisible:pmBusinessVisible, customerVisible:(ctx,o)=>allParties(ctx)||isOwnOrder(o,ctx)||canSeeCustomer(get('customers',o.customerId),ctx) });
+gap = require('./gap-features').createGapFeatures({ db, route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str, permKeys: PERM_KEYS, userStoreScope, defaultStoreFor, DEFAULT_WH, canViewOrder, canSeeRequestPrice, purchaseBareQuote, fxSettings, FX, canApproveRequest:canApprovePurchaseRequest, getPrFlowConfig: () => getPurchaseRequestFlowConfig(getMeta('settings', {})), normalizePrFlowConfig, inspectPrFlow: inspectPurchaseRequestFlow, resolvePrStepsForApplicant, diagnosePrApprover, eligiblePrApprovers, restoring:()=>pmRestoring, unitQty, nextNo, today, isDate, salesShortageDemand, saveOrder, orderAction, maskOrder, maskStockDoc, saveContract, orderTotal, needOrderApprove, contractAccess:canSeeContract, cleanSteps:cleanPurchaseSteps, shortages:pmShortages, classifyImportProduct, createImportedProduct, projectAccess:(ctx,id)=>pmProject(ctx,id,true), linkPurchaseProject:(ctx,o,line,projectId,qty)=>{pmPut('business_allocations',{id:uid(),projectId,sourceType:'purchases',sourceId:o.id,sourceLine:line,qtyUnits:pmQty(qty)});pmPurchaseSync(o);}, orderAccess:(ctx,kind,o)=>{pmBusinessAccess(ctx,o);if(kind==='salesReturn' && !allParties(ctx) && !isOwnOrder(o,ctx) && !canSeeCustomer(get('customers',o.customerId),ctx))fail('无权处理该退货单',403);}, businessVisible:pmBusinessVisible, customerVisible:(ctx,o)=>allParties(ctx)||isOwnOrder(o,ctx)||canSeeCustomer(get('customers',o.customerId),ctx) });
 
 route('POST', '/api/purchase/quote-preview', ctx => {
   const raw = Array.isArray(ctx.body?.items) ? ctx.body.items : (ctx.body?.productId ? [ctx.body] : []);
@@ -14863,7 +15075,8 @@ const publicSettings = ctx => {
   const pub = { ready, eorder: ready && kdnSenderOk(k), sandbox: !!k.sandbox, autoTrack: !!k.autoTrack };
   const safeNotify = notify ? { ...notify, mail: notify.mail ? { ...notify.mail, pass: '', hasPass: !!notify.mail.pass } : undefined } : notify;
   const userWh = userWhScopeSummary(ctx);
-  return ctx.user.role === 'admin' ? { ...s, userWhScope: userWh, backupPath: BACKUP_DIR, notify: safeNotify, expenseFlow: expenseFlow || {}, kdn: { ...pub, ebid: k.ebid || '', keySet: !!k.key, sender: k.sender || {} } } : { ...s, userWhScope: userWh, expenseFlow: expenseFlow || {}, kdn: pub };
+  const prFlowCfg = getPurchaseRequestFlowConfig({ ...s, purchaseRequestFlowConfig: s.purchaseRequestFlowConfig, purchaseRequestFlow: s.purchaseRequestFlow });
+  return ctx.user.role === 'admin' ? { ...s, purchaseRequestFlowConfig: prFlowCfg, userWhScope: userWh, backupPath: BACKUP_DIR, notify: safeNotify, expenseFlow: expenseFlow || {}, kdn: { ...pub, ebid: k.ebid || '', keySet: !!k.key, sender: k.sender || {} } } : { ...s, purchaseRequestFlowConfig: prFlowCfg, userWhScope: userWh, expenseFlow: expenseFlow || {}, kdn: pub };
 };
 const FEATURE_PUBKEY = process.env.XERP_FEATURE_PUBKEY || '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA5LC5WoojcHAYW6IgpJSE9hoR3FeyO9wXvg0SPJkZrGY=\n-----END PUBLIC KEY-----';
 const REDEEM_URL = process.env.XERP_REDEEM_URL ?? 'https://www.zhaoyoucai.xyz/xerp/api/redeem';
@@ -14880,13 +15093,13 @@ const WORKSPACE_PROFILES = {
     invTabs: ['stock', 'inbound', 'outbound', 'docs', 'transfer', 'check', 'summary', 'logs', 'batch', 'serial'],
     hrTabs: ['list'],
     rptTabs: ['overview', 'daily', 'procurement'],
-    settingsTabs: ['general', 'print', 'companies', 'users', 'roles', 'data', 'audit'],
+    settingsTabs: ['general', 'approval', 'print', 'companies', 'users', 'roles', 'data', 'audit'],
     allowedCols: ['productFields', 'returnReasons', 'products', 'stockLogs', 'stockDocs', 'checkDocs', 'employees', 'warehouses', 'warehouseBins', 'demandUnits', 'transferDocs', 'batches', 'serials', 'purchases', 'purchaseReturns', 'purchaseRequests', 'purchaseRequestLinks', 'planReceiptLinks', 'purchaseBatches', 'suppliers', 'orderDrafts'],
     allowedDocFileCols: ['stockDocs', 'checkDocs', 'transferDocs', 'products', 'employees', 'purchases', 'purchaseReturns', 'purchaseRequests', 'suppliers'],
     allowedReportPaths: ['/api/reports/material-summary', '/api/reports/material-summary-year', '/api/reports/material-summary-export-data', '/api/reports/inventory-overview', '/api/reports/dept-consumption', '/api/reports/dept-stock', '/api/reports/purchase-plan-board', '/api/reports/freight-history-audit'],
     reportOverviewMode: 'inventory',
     blockedPrefixes: [
-      '/api/finance', '/api/accounts', '/api/acct-transfers', '/api/expenses', '/api/advances', '/api/invoices',
+      '/api/finance', '/api/accounts', '/api/acct-transfers', '/api/expenses', '/api/settings/expense-flow', '/api/advances', '/api/invoices',
       '/api/accounting', '/api/gl', '/api/fixed-assets', '/api/party-payments', '/api/statements', '/api/bank-statements',
       '/api/mixed-payments', '/api/exchanges', '/api/landed-cost-adjustments',
       '/api/production-orders', '/api/outsource-orders', '/api/mes', '/api/bom', '/api/kits', '/api/projects', '/api/project-reports',

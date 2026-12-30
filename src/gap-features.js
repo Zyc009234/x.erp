@@ -713,20 +713,24 @@ exports.createGapFeatures = function (d) {
     if(a==='submit'){
       if(o.creatorId!==ctx.user.id||!['草稿','驳回','撤回'].includes(o.status))fail('不能提交申请');
       if(o.salesSource)checkSalesRequest(ctx,{...o,items:o.items.map(i=>({...i,qty:i.uqty||i.qty}))},o);
-      const fixed=getMeta('settings',{}).purchaseRequestFlow;
-      const cleanFixed=fixed?.length?d.cleanSteps(fixed):[];
-      const fixedSelfBlocked=cleanFixed.some(s=>s.approvers.includes(ctx.user.username)&&!(s.mode==='any'&&s.approvers.some(u=>u!==ctx.user.username)));
-      const manualSteps=Array.isArray(b.steps)&&b.steps.length?d.cleanSteps(b.steps):[];
-      const raw=(cleanFixed.length&&!fixedSelfBlocked)?cleanFixed:(manualSteps.length?manualSteps:cleanFixed);
-      o.steps=raw.map(s=>({...s,approvers:[...s.approvers]}));
-      if(!o.steps.length)fail('请配置申请审批人，请管理员到采购申请 → 默认审批流程设置其他审批人');
+      const prCfg=d.getPrFlowConfig?d.getPrFlowConfig():{fixedMode:false,steps:getMeta('settings',{}).purchaseRequestFlow||[],fallbackSteps:[]};
+      if(prCfg.fixedMode&&Array.isArray(b.steps)&&b.steps.length>0)fail('已启用采购申请固定审批模式，申请人不可自行指定或修改审批人',400);
+      const manualSteps=prCfg.fixedMode?[]:(Array.isArray(b.steps)&&b.steps.length?b.steps:[]);
+      const resolved=d.resolvePrStepsForApplicant?d.resolvePrStepsForApplicant(prCfg,ctx.user.username,manualSteps):{ok:false,error:'审批流程解析器不可用'};
+      if(!resolved.ok)fail(resolved.error||'无法确定有效审批人',400);
+      o.steps=resolved.steps.map(s=>({name:s.name,mode:s.mode==='any'?'any':'all',approvers:[...s.approvers],status:'待审批',acted:[],...(Array.isArray(s.substitutions)&&s.substitutions.length?{substitutions:s.substitutions}:{})}));
+      // 纵深防御：提交落盘前再次确认不存在空节点、无权限审批人或自审
+      if(!o.steps.length||o.steps.some(s=>!s.approvers.length))fail('审批流程为空，无法提交');
       const invalid=o.steps.flatMap(s=>s.approvers).find(u=>!d.canApproveRequest(u));if(invalid)fail('审批人缺少采购申请权限：'+invalid);
-      for(const s of o.steps){
-        if(!s.approvers.includes(ctx.user.username))continue;
-        const others=s.approvers.filter(u=>u!==ctx.user.username);
-        if(s.mode==='any'&&others.length)s.approvers=others;
-        else fail('申请人不能审批本人申请');
-      }
+      if(o.steps.some(s=>s.approvers.includes(ctx.user.username)))fail('申请人不能审批本人申请');
+      o.approvalMode=prCfg.fixedMode?'fixed':'default';
+      o.approvalSnapshot={
+        fixedMode:!!prCfg.fixedMode,
+        usedFallbackFlow:!!resolved.usedFallbackFlow,
+        fallbackReason:resolved.fallbackReason||'',
+        substitutions:Array.isArray(resolved.substitutions)?resolved.substitutions:[],
+        resolvedAt:new Date().toISOString(),
+      };
       o.status='待审';o.current=0;
     }else if(a==='approve'||a==='reject'){
       if(!ctx.perms.has('purchase.request.approve'))fail('没有采购申请审批权限',403);
@@ -739,7 +743,56 @@ exports.createGapFeatures = function (d) {
     else fail('不支持的动作');
     o.version++;o.history.push({action:a,by:ctx.user.id,at:new Date().toISOString(),reason:str(b.reason,500)});put('purchaseRequests',o);audit(ctx,'采购申请'+a,o.no);return reqView(ctx,o);
   }),{perm:reqPerm});
-  route('PUT','/api/purchase-request-flow',ctx=>tx(()=>{const steps=d.cleanSteps(ctx.body.steps);if(!steps.length)fail('审批流程为空');if(steps.some(s=>s.approvers.some(u=>!d.canApproveRequest(u))))fail('审批人缺少采购申请审批权限');setMeta('settings',{...getMeta('settings',{}),purchaseRequestFlow:steps});return steps;}),{admin:true,perm:'purchase'});
+  route('GET','/api/purchase-request-flow',ctx=>{
+    const config=d.getPrFlowConfig?d.getPrFlowConfig():{fixedMode:false,steps:[],fallbackSteps:[],updatedAt:'',updatedBy:''};
+    const forApplicant=d.resolvePrStepsForApplicant?d.resolvePrStepsForApplicant(config,ctx.user.username,[]):{ok:false,error:'审批流程解析器不可用'};
+    const base={config,forApplicant};
+    if(ctx.user.role==='admin'){
+      base.status=d.inspectPrFlow?d.inspectPrFlow(config,ctx.user.username):null;
+      base.eligibleApprovers=d.eligiblePrApprovers?d.eligiblePrApprovers():[];
+    }
+    return base;
+  },{perm:reqPerm});
+  route('PUT','/api/purchase-request-flow',ctx=>tx(()=>{
+    const b=ctx.body||{};
+    const prev=d.getPrFlowConfig?d.getPrFlowConfig():{fixedMode:false,steps:[],fallbackSteps:[]};
+    const hasFixedFlag=Object.prototype.hasOwnProperty.call(b,'fixedMode');
+    const fixedMode=hasFixedFlag?!!b.fixedMode:!!prev.fixedMode;
+    const rawCfg=d.normalizePrFlowConfig({
+      fixedMode,
+      steps:Array.isArray(b.steps)?b.steps:[],
+      fallbackSteps:Array.isArray(b.fallbackSteps)?b.fallbackSteps:(hasFixedFlag?[]:prev.fallbackSteps||[]),
+      updatedAt:new Date().toISOString(),
+      updatedBy:ctx.user.username,
+    });
+    if(fixedMode){
+      if(!rawCfg.steps.length)fail('启用固定人员审批模式时，请至少配置 1 个审批节点');
+      if(rawCfg.steps.some(s=>!s.approvers.length))fail('每个固定审批节点至少需要配置 1 位审批人');
+    }else if(!hasFixedFlag&&!rawCfg.steps.length){
+      fail('审批流程为空');
+    }
+    const checkUsers=(list,label)=>{
+      for(const s of list){
+        if(!s.approvers.length)fail(`${label}节点「${s.name}」至少需要配置 1 位审批人`);
+        for(const u of s.approvers){
+          const diag=d.diagnosePrApprover?d.diagnosePrApprover(u):{valid:d.canApproveRequest(u),reason:'缺少采购申请审批权限'};
+          if(!diag.valid)fail(`${label}节点「${s.name}」审批人 ${u} 不可用：${diag.reason}`);
+        }
+        for(const u of (s.backups||[])){
+          const diag=d.diagnosePrApprover?d.diagnosePrApprover(u):{valid:d.canApproveRequest(u),reason:'缺少采购申请审批权限'};
+          if(!diag.valid)fail(`${label}节点「${s.name}」备用审批人 ${u} 不可用：${diag.reason}`);
+        }
+      }
+    };
+    checkUsers(rawCfg.steps,'主流程');
+    checkUsers(rawCfg.fallbackSteps,'备用流程');
+    const syncedSteps=rawCfg.steps.map(s=>({name:s.name,approvers:[...s.approvers],mode:s.mode,status:'待审批',acted:[]}));
+    const cur=getMeta('settings',{});
+    setMeta('settings',{...cur,purchaseRequestFlowConfig:rawCfg,purchaseRequestFlow:syncedSteps});
+    audit(ctx,'修改采购申请审批流程',`${fixedMode?'固定人员模式':'默认推荐模式'} · 主流程 ${rawCfg.steps.length} 级 · 备用流程 ${rawCfg.fallbackSteps.length} 级`);
+    const status=d.inspectPrFlow?d.inspectPrFlow(rawCfg,ctx.user.username):null;
+    return {ok:true,config:rawCfg,steps:syncedSteps,status};
+  }),{admin:true,perm:'purchase'});
   route('POST','/api/purchase-requests/convert',ctx=>request(ctx,'purchase-request-convert',()=>{
     const b=ctx.body||{},sources=b.sources;if(!Array.isArray(sources)||!sources.length)fail('请选择需要转采购的申请行');
     const confirmMode=!!b.confirmMode;
