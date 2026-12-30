@@ -8899,21 +8899,26 @@ function agingRows(stale, wh = '', asOf = '') {
     const idleUnconfirmed = !idleBase;
     const idle = idleUnconfirmed ? null : days(idleBase);
     const effStale = stale != null ? stale : (typeof effectiveStaleDays === 'function' ? effectiveStaleDays(p, cfg, wh) : cfg.staleDays);
-    return {p, stock:curStock, b, yBuckets, yAmounts, unconfirmedQty:+(unconfirmedQty.toFixed(4)), unconfirmedAmount, unconfirmedDate, idleUnconfirmed, transferInUsed, layers, age, estimated, lastOut, idle, effStale, stale:!idleUnconfirmed && idle >= effStale, longIdle:!idleUnconfirmed && idle >= cfg.idleDays, amount};
+    return {p, stock:curStock, b, yBuckets, yAmounts, datedQty:+(datedQty.toFixed(4)), unconfirmedQty:+(unconfirmedQty.toFixed(4)), unconfirmedAmount, unconfirmedDate, idleUnconfirmed, transferInUsed, layers, age, estimated, lastOut, idle, effStale, stale:!idleUnconfirmed && idle >= effStale, longIdle:!idleUnconfirmed && idle >= cfg.idleDays, amount};
   });
 }
 function pageAging() {
   const cfg = invAlertCfg();
-  const o = ui.age || (ui.age = {stale: cfg.staleDays, yearBucket: ''}), mo = canMoney();
+  const o = ui.age || (ui.age = {manualStale: null, yearBucket: ''}), mo = canMoney();
   const hasWhList = multiWh();
   const activeWhs = hasWhList ? whs() : [];
   if (o.wh && (!hasWhList || !activeWhs.some(w => String(w.id) === String(o.wh)))) o.wh = '';
-  const rows = agingRows(o.stale, o.wh || '');
+  const effManual = (o.manualStale != null && Number.isFinite(+o.manualStale) && +o.manualStale >= 7) ? Math.max(7, Math.min(3650, Math.round(+o.manualStale))) : null;
+  const rows = agingRows(effManual, o.wh || '');
+  const hasCustomStale = Object.keys(cfg.catStaleDays || {}).length > 0 || Object.keys(cfg.whStaleDays || {}).length > 0;
+  const staleOptLabel = effManual != null
+    ? `只看呆滞（手动 ${effManual} 天未出库）`
+    : (hasCustomStale ? `只看呆滞（按分类/仓库规则，默认 ${cfg.staleDays} 天）` : `只看呆滞（${cfg.staleDays} 天未出库）`);
   const ageSum = summarizeAgingYearBuckets(rows, { scopedProducts: db.products || [], qtyOf: p => o.wh ? whQty(p, o.wh) : Number(p && p.stock || 0) });
   ui.ageRows = rows;
   const st = rows.filter(r => r.stale);
   const filters = [
-    {key:'st', label:'全部有库存商品', options:[['1', `只看呆滞（${o.stale} 天未出库）`], ['idle', `长期未消耗（${cfg.idleDays} 天未出库）`]], test:(r, v) => v === 'idle' ? r.longIdle : r.stale},
+    {key:'st', label:'全部有库存商品', options:[['1', staleOptLabel], ['idle', `长期未消耗（${cfg.idleDays} 天未出库）`]], test:(r, v) => v === 'idle' ? r.longIdle : r.stale},
     {key:'yb', label:'全部年度库龄', options:[...AGE_YEAR_BUCKETS.map(b => [b.key, b.label]), ['over_1y', '1年以上（超龄）'], ['unconfirmed', '日期缺失（无法确认）']], test:(r, v) => {
       if (v === 'over_1y') return ((r.yBuckets[1] || 0) + (r.yBuckets[2] || 0) + (r.yBuckets[3] || 0)) > 1e-8;
       if (v === 'unconfirmed') return !!r.unconfirmedDate;
@@ -8936,15 +8941,35 @@ function pageAging() {
     o.applyFilter = false;
     delete o.cat;
   }
-  const weightedNum = rows.reduce((s, r) => r.age != null ? s + r.age * (r.stock ?? r.p.stock) : s, 0);
-  const weightedDen = rows.reduce((s, r) => r.age != null ? s + (r.stock ?? r.p.stock) : s, 0);
+  const rowAgeWeight = r => (r.datedQty != null ? r.datedQty : (r.stock ?? r.p.stock));
+  const weightedNum = rows.reduce((s, r) => r.age != null ? s + r.age * rowAgeWeight(r) : s, 0);
+  const weightedDen = rows.reduce((s, r) => r.age != null ? s + rowAgeWeight(r) : s, 0);
+  const unitAgeMap = new Map();
+  for (const r of rows) {
+    const w = rowAgeWeight(r);
+    if (r.age == null || w <= 1e-8) continue;
+    const u = r.p.unit || '件';
+    const cur = unitAgeMap.get(u) || { num: 0, den: 0 };
+    cur.num += r.age * w;
+    cur.den += w;
+    unitAgeMap.set(u, cur);
+  }
+  const unitAgeList = [...unitAgeMap.entries()].map(([u, v]) => `${u} ${Math.round(v.num / v.den)}天`);
+  const hasPartialUnconfirmed = rows.some(r => r.age != null && (r.unconfirmedQty || 0) > 1e-8);
+  const avgAgeNotes = [];
+  if (unitAgeList.length > 1) avgAgeNotes.push(`分单位：${unitAgeList.slice(0, 3).join(' · ')}${unitAgeList.length > 3 ? ` 等${unitAgeList.length}种` : ''}（总计按原数加权估算）`);
+  if (hasPartialUnconfirmed) avgAgeNotes.push('已剔除日期缺失量');
+  if (ageSum.estimatedSku) avgAgeNotes.push(`含估算 ${ageSum.estimatedSku} SKU`);
+  const staleModeHtml = effManual != null
+    ? `<span class="sub-t" id="agStaleModeHint">当前按手动阈值 ${effManual} 天覆盖</span><button type="button" class="btn sm" id="agStaleReset">恢复规则阈值</button>`
+    : (hasCustomStale ? `<span class="sub-t" id="agStaleModeHint">按分类/仓库规则生效（默认 ${cfg.staleDays} 天）</span>` : '');
   const ovText = (ageSum.over1y && ageSum.over1y.qtyText) ? ageSum.over1y.qtyText : '0';
-  $('#invCard').innerHTML = `<div class="toolbar" style="padding-bottom:0;flex-wrap:wrap;gap:8px"><div class="tb-left" style="flex-wrap:wrap;gap:8px"><span>超过</span><input type="number" class="select" id="agStale" value="${o.stale}" min="7" max="1000" style="width:76px"><span>天没有出库算呆滞</span>${hasWhList ? `<select class="select" id="agWh">${whOpts(o.wh || '', true)}</select>` : ''}</div></div>
+  $('#invCard').innerHTML = `<div class="toolbar" style="padding-bottom:0;flex-wrap:wrap;gap:8px"><div class="tb-left" style="flex-wrap:wrap;gap:8px"><span>超过</span><input type="number" class="select" id="agStale" value="${effManual ?? cfg.staleDays}" min="7" max="3650" style="width:76px"><span>天没有出库算呆滞</span>${staleModeHtml}${hasWhList ? `<select class="select" id="agWh">${whOpts(o.wh || '', true)}</select>` : ''}</div></div>
     <div class="grid g4" style="gap:12px;padding:12px 20px 0">
-      <div class="todo" style="cursor:default"><div><small>有库存商品（去重）</small><b>${ageSum.totalSku}</b>${mo ? `<small>${money(ageSum.totalAmount)}</small>` : ''}</div></div>
-      <div class="todo" style="cursor:default"><div><small>呆滞商品</small><b class="neg">${st.length}</b>${mo ? `<small>占压 ${money(sum(st, r => r.amount))}</small>` : ''}</div></div>
-      <div class="todo" style="cursor:default"><div><small>平均库龄（按数量加权）</small><b>${weightedDen > 1e-8 ? `${Math.round(weightedNum / weightedDen)} 天` : '无法确认'}</b>${ageSum.estimatedSku ? `<small>含估算 ${ageSum.estimatedSku} SKU</small>` : ''}</div></div>
-      <div class="todo" style="cursor:default"><div><small>1 年以上的库存</small><b title="${esc(ageSum.over1y?.qtyTitle || ovText)}">${esc(ovText)}</b><small>${ageSum.over1y?.skuCount || 0} 个 SKU${ageSum.crossBucketSkuCount ? ` · ${ageSum.crossBucketSkuCount} 个跨档` : ''}</small></div></div></div>`
+      <div class="todo" style="cursor:default;min-width:0"><div style="min-width:0"><small>有库存商品（去重）</small><b>${ageSum.totalSku}</b>${mo ? `<small>${money(ageSum.totalAmount)}</small>` : ''}</div></div>
+      <div class="todo" style="cursor:default;min-width:0"><div style="min-width:0"><small>呆滞商品</small><b class="neg">${st.length}</b>${mo ? `<small>占压 ${money(sum(st, r => r.amount))}</small>` : ''}</div></div>
+      <div class="todo" style="cursor:default;min-width:0"><div style="min-width:0"><small>平均库龄（按数量加权）</small><b>${weightedDen > 1e-8 ? `${Math.round(weightedNum / weightedDen)} 天` : '无法确认'}</b>${avgAgeNotes.length ? `<small style="white-space:normal;line-height:1.35;word-break:break-word" title="${esc(unitAgeList.length > 1 ? unitAgeList.join(' / ') : avgAgeNotes.join(' · '))}">${esc(avgAgeNotes.join(' · '))}</small>` : ''}</div></div>
+      <div class="todo" style="cursor:default;min-width:0"><div style="min-width:0"><small>1 年以上的库存</small><b title="${esc(ageSum.over1y?.qtyTitle || ovText)}">${esc(ovText)}</b><small>${ageSum.over1y?.skuCount || 0} 个 SKU${ageSum.crossBucketSkuCount ? ` · ${ageSum.crossBucketSkuCount} 个跨档` : ''}</small></div></div></div>`
     + toolbar('aging', {placeholder:'搜索编码 / 商品', filters, buttons:can('inv.export') ? `<button class="btn" data-act="export" data-id="aging">${ic('download')}导出</button>` : ''}) + '<div id="list-aging"></div>'
     + `<p class="sub-t" style="padding:4px 20px 14px">库龄按先进先出估算：先入库的货先被出掉，剩下的库存按各次入库日期算放了多少天。仓库之间调拨不算重新入库。${ageSum.unconfirmedSku ? `（其中 ${ageSum.unconfirmedSku} 个 SKU 缺少有效日期，标记为“无法确认”，不计入超龄。）` : ''}${ageSum.transferInSku ? `（单仓视图含 ${ageSum.transferInSku} 个调入估算 SKU。）` : ''}${ageSum.zeroStockSku || ageSum.negStockSku ? `（已排除零库存 ${ageSum.zeroStockSku} / 负库存 ${ageSum.negStockSku} SKU。）` : ''}</p>`;
   mountList('aging', {rows:() => ui.ageRows, search:r => r.p.sku + r.p.name, filters, columns:[
@@ -8953,10 +8978,15 @@ function pageAging() {
     ...AGE_BUCKETS.map(([, l], k) => ({t:l, cls:'num', r:r => r.b[k] ? `<span class="${k >= 3 ? 'neg' : ''}">${num(r.b[k])}</span>` : '<span class="sub-t">-</span>', s:r => r.b[k]})),
     {t:'平均库龄', cls:'num', r:r => r.age == null ? '<span class="sub-t">无法确认</span>' : `${r.age} 天${r.estimated ? ' <span class="sub-t">估</span>' : ''}`, s:r => r.age ?? -1},
     {t:'最近出库', r:r => r.lastOut || '<span class="sub-t">从未出库</span>', s:r => r.lastOut},
-    {t:'状态', r:r => r.unconfirmedDate ? badge('日期缺失', 'orange') : r.stale ? badge(`呆滞 ${r.idle} 天`, 'red') + (r.longIdle ? ` ${badge('长期未耗', 'orange')}` : '') : badge('正常', 'green'), s:r => r.idle ?? -1}
+    {t:'状态', r:r => r.unconfirmedDate ? badge('日期缺失', 'orange') : `<span title="生效呆滞阈值 ${r.effStale} 天">${r.stale ? badge(`呆滞 ${r.idle} 天`, 'red') + (r.longIdle ? ` ${badge('长期未耗', 'orange')}` : '') : badge('正常', 'green')}</span>${(effManual == null && r.effStale !== cfg.staleDays) ? `<div class="sub-t">规则阈值 ${r.effStale} 天</div>` : ''}`, s:r => r.idle ?? -1}
   ], exp:{name:'库龄分析', cols:[['商品编码', r => r.p.sku], ['商品名称', r => r.p.name], ['单位', r => r.p.unit || '件'], ['库存', r => r.stock ?? r.p.stock], ...(mo ? [['库存金额', r => r.amount.toFixed(2)]] : []),
-    ...AGE_BUCKETS.map(([, l], k) => [l, r => r.b[k]]), ['日期缺失无法确认', r => r.unconfirmedQty || 0], ['平均库龄（天）', r => r.age == null ? '无法确认' : r.age], ['最近出库', r => r.lastOut], ['未出库天数', r => r.idle == null ? '无法确认' : r.idle], ['呆滞', r => r.stale ? '是' : ''], ['长期未消耗', r => r.longIdle ? '是' : '']]}});
-  $('#agStale').onchange = e => { o.stale = Math.max(7, Math.round(+e.target.value || 90)); render(); };
+    ...AGE_BUCKETS.map(([, l], k) => [l, r => r.b[k]]), ['日期缺失无法确认', r => r.unconfirmedQty || 0], ['平均库龄（天）', r => r.age == null ? '无法确认' : r.age], ['最近出库', r => r.lastOut], ['未出库天数', r => r.idle == null ? '无法确认' : r.idle], ['呆滞', r => r.stale ? '是' : ''], ['长期未消耗', r => r.longIdle ? '是' : ''], ['生效呆滞阈值（天）', r => r.effStale]]}});
+  $('#agStale').onchange = e => {
+    if (String(e.target.value || '').trim() === '') o.manualStale = null;
+    else o.manualStale = Math.max(7, Math.min(3650, Math.round(+e.target.value || cfg.staleDays)));
+    render();
+  };
+  if ($('#agStaleReset')) $('#agStaleReset').onclick = () => { o.manualStale = null; render(); };
   if ($('#agWh')) $('#agWh').onchange = e => { o.wh = e.target.value; getState('aging').page = 1; render(); };
 }
 
@@ -29842,7 +29872,8 @@ const A = {
     const onCc = current() === 'dashboard' && typeof getDashTheme === 'function' && (getDashTheme() === 'tech' || getDashTheme() === 'luxury');
     const scopedWh = onCc && typeof dashFilter === 'object' && dashFilter.wh ? String(dashFilter.wh) : '';
     const scopedCat = onCc && typeof dashFilter === 'object' && dashFilter.cat ? String(dashFilter.cat) : '';
-    ui.age = { ...(ui.age || {}), stale: invAlertCfg().staleDays, wh: scopedWh, cat: scopedCat, yearBucket: key || '__all__', applyFilter: true };
+    ui.age = { ...(ui.age || {}), manualStale: null, wh: scopedWh, cat: scopedCat, yearBucket: key || '__all__', applyFilter: true };
+    delete ui.age.stale;
     ui.invTab = 'aging';
     go('inventory');
   },
@@ -29864,7 +29895,7 @@ const A = {
       return exportCSV('低库存预警', ['编码', '商品', '单位', '库存', '安全库存'], rows.map(p => [p.sku, p.name, p.unit || '件', fWh ? whQty(p, fWh) : p.stock, p.safety]));
     }
     const rows = agingRows(null, fWh).filter(r => catOk(r.p) && (tab === 'idle' ? r.longIdle : r.stale));
-    return exportCSV(tab === 'idle' ? '长期未消耗预警' : '呆滞物资预警', ['编码', '商品', '单位', '库存', '未出库天数', '平均库龄(天)', '最近出库'], rows.map(r => [r.p.sku, r.p.name, r.p.unit || '件', r.stock ?? r.p.stock, r.idle == null ? '无法确认' : r.idle, r.age == null ? '无法确认' : r.age, r.lastOut || '从未出库']));
+    return exportCSV(tab === 'idle' ? '长期未消耗预警' : '呆滞物资预警', ['编码', '商品', '单位', '库存', '未出库天数', '平均库龄(天)', '最近出库', '生效呆滞阈值(天)'], rows.map(r => [r.p.sku, r.p.name, r.p.unit || '件', r.stock ?? r.p.stock, r.idle == null ? '无法确认' : r.idle, r.age == null ? '无法确认' : r.age, r.lastOut || '从未出库', r.effStale]));
   },
   toggleProdCatTree: () => { ui.showProdCatTree = !ui.showProdCatTree; if (current() === 'products') pageProducts(); },
   editPurchaseUrl: id => editPurchaseUrlModal(id),

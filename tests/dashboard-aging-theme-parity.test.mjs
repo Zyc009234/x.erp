@@ -477,3 +477,205 @@ test('compact inventory workspace (inventory_lite): HTTP/SQLite allows aging tab
   assert.equal(dW1.data.data.products.find(p => p.sku === 'W1-OLD').cost, undefined, 'no-cost user must not receive cost');
   assert.ok(dW1.data.settings.workspaceProfile.active.invTabs.includes('aging'), 'inventory_lite must include aging tab');
 });
+
+test('Dot 12:07 P1: category/warehouse custom stale thresholds stay consistent across Dashboard, goAgingBucket, pageAging, and exportDashAlerts; manual override & reset work', () => {
+  const seedDb = {
+    settings: {
+      company: '阈值对账测试',
+      dashboardCards: ['stock_value', 'aging_over_1y', 'stale_alert', 'low_stock'],
+      inventoryAlertConfig: {
+        staleDays: 90,
+        idleDays: 180,
+        catStaleDays: { '五金': 30 },
+        whStaleDays: { w1: 30 },
+      },
+    },
+    warehouses: [
+      { id: 'w1', name: '一号仓' },
+      { id: 'w2', name: '二号仓' },
+    ],
+    products: [
+      // 45 days idle, category 五金 (custom 30d), stock in w2 only (w2 has no wh override)
+      { id: 'p_cat', sku: 'CAT-45', name: '五金45天件', unit: '件', category: '五金/紧固件', cost: 10, stock: 5, safety: 0, wh: { w1: 0, w2: 5 }, createdAt: '2026-11-15' },
+      // 45 days idle, category 耗材 (no cat rule -> global 90d), stock in w1 (custom 30d) and w2 (global 90d)
+      { id: 'p_wh', sku: 'WH-45', name: '耗材45天件', unit: '件', category: '耗材', cost: 20, stock: 6, safety: 0, wh: { w1: 3, w2: 3 }, createdAt: '2026-11-15' },
+      // 10 days idle -> normal everywhere
+      { id: 'p_fresh', sku: 'FR-10', name: '新鲜件', unit: '件', category: '五金/紧固件', cost: 5, stock: 4, safety: 0, wh: { w1: 2, w2: 2 }, createdAt: '2026-12-20' },
+    ],
+    stockLogs: [
+      { productId: 'p_cat', kind: '采购入库', qty: 5, date: '2026-11-15', wh: 'w2' },
+      { productId: 'p_wh', kind: '采购入库', qty: 3, date: '2026-11-15', wh: 'w1' },
+      { productId: 'p_wh', kind: '采购入库', qty: 3, date: '2026-11-15', wh: 'w2' },
+      { productId: 'p_fresh', kind: '采购入库', qty: 2, date: '2026-12-20', wh: 'w1' },
+      { productId: 'p_fresh', kind: '采购入库', qty: 2, date: '2026-12-20', wh: 'w2' },
+    ],
+    sales: [], purchases: [], customers: [], suppliers: [],
+  };
+  const { ctx, view } = makeDashVm({ db: seedDb, today: '2026-12-30' });
+  const agingState = { f: {} };
+  let mountedOpts = null;
+  let lastExport = null;
+  const controls = { agStale: { onchange: null }, agStaleReset: { onclick: null }, agWh: { onchange: null } };
+  ctx.getState = k => k === 'aging' ? agingState : { f: {} };
+  ctx.catFilterOpts = () => ['五金', '耗材'];
+  ctx.cats = () => ['五金', '耗材'];
+  ctx.whOpts = () => '<option value="">全部仓库</option>';
+  ctx.toolbar = () => '';
+  ctx.mountList = (_id, opts) => { mountedOpts = opts; };
+  ctx.money = n => `¥${Number(n || 0).toFixed(2)}`;
+  ctx.go = () => {};
+  ctx.exportCSV = (name, headers, rows) => { lastExport = { name, headers, rows }; };
+  ctx.document.querySelector = s => {
+    if (s === '#view' || s === '#invCard') return view;
+    if (s === '#agStale') return controls.agStale;
+    if (s === '#agStaleReset') return controls.agStaleReset;
+    if (s === '#agWh') return controls.agWh;
+    return null;
+  };
+  ctx.$ = ctx.document.querySelector;
+  vm.runInContext(extractBetween('function pageAging(', '\n/* ---------- 往来对账单'), ctx);
+  const goAgingSrc = extractBetween('  goAgingBucket: key => {', '\n  invAlertConfigModal:');
+  const exportSrc = extractBetween('  exportDashAlerts: () => {', '\n  toggleProdCatTree:');
+  const acts = vm.runInContext(`({ ${goAgingSrc}\n  ${exportSrc} })`, ctx);
+
+  // Simulate stale pre-existing ui.age.stale from old sessions -> must NOT override rules
+  ctx.ui.age = { stale: 90, wh: '' };
+
+  // 1) All-warehouse view (category rule: 五金=30d, global=90d) across 3 themes
+  for (const theme of ['classic', 'tech', 'luxury']) {
+    ctx.setDashTheme(theme);
+    ctx.ui.dashAlertTab = 'stale';
+    vm.runInContext("dashFilter.wh = ''; dashFilter.cat = '';", ctx);
+    ctx.pageDashboard();
+    assert.ok(view.innerHTML.includes('呆滞 (1)'), `${theme} all-wh dashboard must count CAT-45 as stale (1)`);
+
+    acts.goAgingBucket('stale');
+    assert.equal(ctx.ui.age.manualStale, null);
+    assert.equal(ctx.ui.age.stale, undefined);
+    ctx.pageAging();
+    const catRow = mountedOpts.rows().find(r => r.p.sku === 'CAT-45');
+    const whRow = mountedOpts.rows().find(r => r.p.sku === 'WH-45');
+    assert.equal(catRow.effStale, 30, `${theme} pageAging CAT-45 effStale must be 30`);
+    assert.equal(catRow.stale, true, `${theme} pageAging CAT-45 must stay stale`);
+    assert.equal(whRow.effStale, 90, `${theme} pageAging WH-45 all-wh effStale must be 90`);
+    assert.equal(whRow.stale, false, `${theme} pageAging WH-45 all-wh must stay normal`);
+    const staleFiltered = mountedOpts.rows().filter(r => mountedOpts.filters[0].test(r, agingState.f.st));
+    assert.deepEqual(staleFiltered.map(r => r.p.sku), ['CAT-45']);
+    assert.ok(view.innerHTML.includes('按分类/仓库规则生效'), `${theme} must show rule-active hint`);
+    const statusHtml = mountedOpts.columns.find(c => c.t === '状态').r(catRow);
+    assert.ok(statusHtml.includes('呆滞 45 天') && statusHtml.includes('规则阈值 30 天'));
+    // Export parity
+    acts.exportDashAlerts();
+    assert.deepEqual(lastExport.rows.map(r => r[0]), ['CAT-45']);
+    assert.equal(lastExport.headers.at(-1), '生效呆滞阈值(天)');
+    assert.equal(lastExport.rows[0].at(-1), 30);
+    const agExpCol = mountedOpts.exp.cols.find(c => c[0] === '生效呆滞阈值（天）');
+    assert.ok(agExpCol);
+    assert.equal(agExpCol[1](catRow), 30);
+  }
+
+  // 2) Single-warehouse view (w1=30d, w2=90d) on tech/luxury
+  for (const theme of ['tech', 'luxury']) {
+    ctx.setDashTheme(theme);
+    ctx.ui.dashAlertTab = 'stale';
+    vm.runInContext("dashFilter.wh = 'w1'; dashFilter.cat = '';", ctx);
+    ctx.pageDashboard();
+    assert.ok(view.innerHTML.includes('呆滞 (1)'), `${theme} w1 dashboard must flag WH-45 as stale`);
+    acts.goAgingBucket('stale');
+    ctx.pageAging();
+    const whRowW1 = mountedOpts.rows().find(r => r.p.sku === 'WH-45');
+    assert.equal(whRowW1.effStale, 30);
+    assert.equal(whRowW1.stale, true);
+    assert.deepEqual(mountedOpts.rows().filter(r => mountedOpts.filters[0].test(r, agingState.f.st)).map(r => r.p.sku), ['WH-45']);
+    acts.exportDashAlerts();
+    assert.deepEqual(lastExport.rows.map(r => r[0]), ['WH-45']);
+    assert.equal(lastExport.rows[0].at(-1), 30);
+
+    // w2 uses global 90d -> WH-45 is normal (only CAT-45 is stale due to category rule 30d)
+    vm.runInContext("dashFilter.wh = 'w2'; dashFilter.cat = '';", ctx);
+    ctx.pageDashboard();
+    assert.ok(view.innerHTML.includes('呆滞 (1)'), `${theme} w2 dashboard must only flag CAT-45`);
+    acts.goAgingBucket('stale');
+    ctx.pageAging();
+    assert.equal(mountedOpts.rows().find(r => r.p.sku === 'WH-45').effStale, 90);
+    assert.equal(mountedOpts.rows().find(r => r.p.sku === 'WH-45').stale, false);
+    assert.equal(mountedOpts.rows().find(r => r.p.sku === 'CAT-45').effStale, 30);
+    assert.equal(mountedOpts.rows().find(r => r.p.sku === 'CAT-45').stale, true);
+  }
+
+  // 3) Manual override (#agStale = 60) -> flips 45d items to normal; reset button & empty input & dashboard jump restore rules
+  vm.runInContext("dashFilter.wh = ''; dashFilter.cat = '';", ctx);
+  acts.goAgingBucket('stale');
+  ctx.render = () => ctx.pageAging();
+  ctx.pageAging();
+  controls.agStale.onchange({ target: { value: '60' } });
+  assert.equal(ctx.ui.age.manualStale, 60);
+  assert.equal(mountedOpts.rows().find(r => r.p.sku === 'CAT-45').effStale, 60);
+  assert.equal(mountedOpts.rows().find(r => r.p.sku === 'CAT-45').stale, false);
+  assert.ok(view.innerHTML.includes('id="agStaleReset"'));
+  assert.ok(view.innerHTML.includes('当前按手动阈值 60 天覆盖'));
+
+  controls.agStaleReset.onclick();
+  assert.equal(ctx.ui.age.manualStale, null);
+  assert.equal(mountedOpts.rows().find(r => r.p.sku === 'CAT-45').effStale, 30);
+  assert.equal(mountedOpts.rows().find(r => r.p.sku === 'CAT-45').stale, true);
+
+  controls.agStale.onchange({ target: { value: '75' } });
+  assert.equal(ctx.ui.age.manualStale, 75);
+  controls.agStale.onchange({ target: { value: '' } });
+  assert.equal(ctx.ui.age.manualStale, null);
+  assert.equal(mountedOpts.rows().find(r => r.p.sku === 'CAT-45').stale, true);
+
+  // Dashboard jump clears manual override too
+  controls.agStale.onchange({ target: { value: '120' } });
+  assert.equal(ctx.ui.age.manualStale, 120);
+  acts.goAgingBucket('stale');
+  assert.equal(ctx.ui.age.manualStale, null);
+  ctx.pageAging();
+  assert.equal(mountedOpts.rows().find(r => r.p.sku === 'CAT-45').effStale, 30);
+});
+
+test('Average age weights partially-dated rows by datedQty and surfaces per-unit breakdown', () => {
+  const seedDb = {
+    settings: { company: '平均库龄验证', inventoryAlertConfig: { staleDays: 90, idleDays: 180, catStaleDays: {}, whStaleDays: {} } },
+    warehouses: [{ id: 'w1', name: '主仓' }],
+    products: [
+      // 10 件 dated 100d ago + 90 件 unconfirmed-date (total stock 100, datedQty 10)
+      { id: 'p_part', sku: 'PART-1', name: '部分缺日期件', unit: '件', cost: 10, stock: 100, safety: 0, wh: { w1: 100 }, createdAt: '' },
+      // 10 吨 dated 200d ago (total stock 10, datedQty 10)
+      { id: 'p_full', sku: 'FULL-1', name: '完整日期钢', unit: '吨', cost: 100, stock: 10, safety: 0, wh: { w1: 10 }, createdAt: '2026-06-13' },
+    ],
+    stockLogs: [
+      { productId: 'p_part', kind: '采购入库', qty: 10, date: '2026-09-21', wh: 'w1' }, // 100 days before 2026-12-30
+      { productId: 'p_full', kind: '采购入库', qty: 10, date: '2026-06-13', wh: 'w1' }, // 200 days before 2026-12-30
+    ],
+    sales: [], purchases: [], customers: [], suppliers: [],
+  };
+  const { ctx, view } = makeDashVm({ db: seedDb, today: '2026-12-30' });
+  const rows = ctx.agingRows(null);
+  const part = rows.find(r => r.p.sku === 'PART-1');
+  const full = rows.find(r => r.p.sku === 'FULL-1');
+  assert.equal(part.datedQty, 10);
+  assert.equal(part.unconfirmedQty, 90);
+  assert.equal(part.age, 100);
+  assert.equal(full.datedQty, 10);
+  assert.equal(full.age, 200);
+
+  ctx.getState = () => ({ f: {} });
+  ctx.catFilterOpts = () => [];
+  ctx.cats = () => [];
+  ctx.whOpts = () => '';
+  ctx.toolbar = () => '';
+  ctx.mountList = () => {};
+  ctx.money = n => `¥${Number(n || 0).toFixed(2)}`;
+  ctx.document.querySelector = s => (s === '#view' || s === '#invCard') ? view : { onchange: null };
+  ctx.$ = ctx.document.querySelector;
+  vm.runInContext(extractBetween('function pageAging(', '\n/* ---------- 往来对账单'), ctx);
+  ctx.pageAging();
+
+  // Exact weighted average using datedQty: (100*10 + 200*10) / (10+10) = 150 天 (NOT 109 天)
+  assert.ok(view.innerHTML.includes('<b>150 天</b>'), `expected 150 天 headline, got: ${view.innerHTML}`);
+  assert.ok(view.innerHTML.includes('分单位：件 100天 · 吨 200天'), 'must show per-unit average age breakdown');
+  assert.ok(view.innerHTML.includes('总计按原数加权估算'), 'must disclose raw-qty weighted estimation');
+  assert.ok(view.innerHTML.includes('已剔除日期缺失量'), 'must note exclusion of undated qty');
+});
