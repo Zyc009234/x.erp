@@ -1,6 +1,7 @@
 'use strict';
 // Shared business additions use the host transaction, permissions and inventory pipeline.
 const money=require('./tax-money');
+const contractRich=require('./contract-richtext');
 const permissions=[['field.view','查看地块地图'],['field.edit','维护地块地图'],['farm.view','查看农事记录'],['farm.edit','登记农事记录'],['farm.approve','独立确认农事记录'],['grain.view','查看粮食过磅'],['grain.create','登记粮食过磅'],['grain.pay','粮食结算收付款'],['grain.void','作废粮食过磅'],['grain.delete','永久删除作废粮食单'],['grain.approve','独立确认粮食库存'],['grain.contract','粮食购销合同']];
 exports.documentLimits=col=>({maxFiles:6,maxFileBytes:(col==='contracts'?20:2)*1024*1024,maxBatchBytes:(col==='contracts'?30:12)*1024*1024});
 exports.permissions=permissions;
@@ -117,10 +118,32 @@ exports.create=function(d){
   const rows=sources(ctx,ctx.body.links),f=rows[0],kind=ctx.body.kind||(f.kind==='grain'?'粮食购销合同':f.partyType==='customer'?'销售合同':'采购合同'),tpl=ctx.body.tplId?get('contractTpls',ctx.body.tplId)||fail('模板不存在'):null;if(!['通用合同','粮食购销合同',f.partyType==='customer'?'销售合同':'采购合同'].includes(kind))fail('合同类型与业务往来方向不一致');if(tpl&&!['通用合同',kind].includes(tpl.kind))fail('模板类型与合同不一致');
   const allItems=rows.flatMap(r=>r.items.map(i=>({...i,docNo:r.no})));
   const itemsTable=['| 序号 | 来源单号 | 商品名称 | 数量 | 单位 | 单价('+f.currency+') | 小计('+f.currency+') |','| --- | --- | --- | --- | --- | --- | --- |',...allItems.map((i,idx)=>`| ${idx+1} | ${i.docNo} | ${i.name} | ${i.qty} | ${i.unit} | ${Number(i.price||0).toFixed(2)} | ${Number(i.amount||0).toFixed(2)} |`)].join('\n');
-  const vars={company:d.settings().company||'',party:f.partyName,amount:amount(rows).toFixed(2),date:ctx.body.date||today(),no:'{{合同编号}}',orderNo:rows.map(r=>r.no).join('、'),items:rows.map(r=>r.no+'\n'+r.items.map(i=>i.name+' '+i.qty+' '+i.unit).join('\n')).join('\n\n'),itemsTable};
+  const partyRec=f.partyId?get(f.partyType==='supplier'?'suppliers':'customers',f.partyId):null;
+  const firstSrcCol={sales:'sales',purchase:'purchases',grain:'grainDocs',stock:'stockDocs',quotation:'quotations'}[f.kind];
+  const firstSrc=firstSrcCol?get(firstSrcCol,f.id):null;
+  const totalShip=rows.reduce((s,r)=>{const c2={sales:'sales',purchase:'purchases',quotation:'quotations'}[r.kind];const o2=c2?get(c2,r.id):null;return s+Number(o2?.shippingFee||0);},0);
+  const totalDeposit=rows.reduce((s,r)=>{const c2={sales:'sales',purchase:'purchases'}[r.kind];const o2=c2?get(c2,r.id):null;return s+Number(o2?.deposit||0);},0);
+  const totalDisc=rows.reduce((s,r)=>{const c2={sales:'sales',purchase:'purchases'}[r.kind];const o2=c2?get(c2,r.id):null;return s+Number(o2?.discount||0);},0);
+  const netKnown=rows.every(r=>{const c2={sales:'sales',purchase:'purchases'}[r.kind];const o2=c2?get(c2,r.id):null;return o2?.taxSummary?.netCents!=null;});
+  const taxKnown=rows.every(r=>{const c2={sales:'sales',purchase:'purchases'}[r.kind];const o2=c2?get(c2,r.id):null;return o2?.taxSummary?.taxCents!=null;});
+  const netSum=netKnown?rows.reduce((s,r)=>s+Number(get(r.kind==='sales'?'sales':'purchases',r.id)?.taxSummary?.netCents||0),0)/100:null;
+  const taxSum=taxKnown?rows.reduce((s,r)=>s+Number(get(r.kind==='sales'?'sales':'purchases',r.id)?.taxSummary?.taxCents||0),0)/100:null;
+  const vars={currency:f.currency,company:d.settings().company||'',party:f.partyName,partyContact:partyRec?.contact||'',partyPhone:partyRec?.phone||'',partyAddress:firstSrc?.address||partyRec?.address||'',amount:amount(rows).toFixed(2),shippingFee:totalShip.toFixed(2),deposit:totalDeposit.toFixed(2),discount:totalDisc.toFixed(2),netAmount:netSum==null?'未明确税务口径':netSum.toFixed(2),taxAmount:taxSum==null?'未明确税务口径':taxSum.toFixed(2),remark:firstSrc?.remark||firstSrc?.note||'',date:ctx.body.date||today(),no:'{{合同编号}}',orderNo:rows.map(r=>r.no).join('、'),items:rows.map(r=>r.no+'\n'+r.items.map(i=>i.name+' '+i.qty+' '+i.unit).join('\n')).join('\n\n'),itemsTable};
   const substVars=s=>String(s||'').replace(/\{\{(\w+)\}\}/g,(x,k)=>vars[k]??x);
-  const text=substVars(tpl?.body||'{{company}}\n{{party}}\n关联单据：{{orderNo}}\n\n{{itemsTable}}\n\n金额：{{amount}}');
-  const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||f.partyName+' '+kind,kind,partyType:f.partyType,partyId:f.partyId,partyName:f.partyName,amount:amount(rows),date:vars.date,status:'草稿',content:ctx.body.content??text,tplId:tpl?.id||'',...(tpl?.layout?{layout:tpl.layout}:{})}},null,true);
+  const useRichTpl=!!(tpl&&tpl.bodyFormat==='richtext'&&tpl.bodyHtml);
+  let text,saveExtra={};
+  if(useRichTpl&&ctx.body.contentFormat!=='text'){
+    const itemsTableHtml=contractRich.renderContractItemsTableHtml(allItems,{label:f.currency,showDocNo:true});
+    const sub=contractRich.substituteContractHtml(tpl.bodyHtml,vars,{itemsTableHtml});
+    text=ctx.body.content??sub.text;
+    saveExtra={contentFormat:'richtext',contentHtml:ctx.body.contentHtml??sub.html};
+  }else{
+    text=substVars(tpl?.body||'{{company}}\n{{party}}\n关联单据：{{orderNo}}\n\n{{itemsTable}}\n\n金额：{{amount}}');
+    if(ctx.body.contentFormat==='richtext'&&ctx.body.contentHtml!=null){
+      saveExtra={contentFormat:'richtext',contentHtml:ctx.body.contentHtml};
+    }
+  }
+  const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||f.partyName+' '+kind,kind,partyType:f.partyType,partyId:f.partyId,partyName:f.partyName,amount:amount(rows),date:vars.date,status:'草稿',content:ctx.body.content??text,tplId:tpl?.id||'',...(tpl?.layout?{layout:tpl.layout}:{}),...saveExtra}},null,true);
   if(tpl&&Array.isArray(tpl.sections)&&tpl.sections.length){
     c.sections=tpl.sections.map(s=>({heading:substVars(s.heading),text:substVars(s.text),columns:[1,2,3].includes(Number(s.columns))?Number(s.columns):0}));
     if(tpl.layout)c.layout={fontSize:tpl.layout.fontSize||14,columns:[1,2,3].includes(Number(tpl.layout.columns))?Number(tpl.layout.columns):1,headerTitle:tpl.layout.headerTitle||''};
@@ -135,7 +158,26 @@ exports.create=function(d){
  }));
  route('GET','/api/contracts/:id/confirmations',ctx=>{const c=get('contracts',ctx.params.id)||fail('合同不存在');if(!d.canSeeContract(c,ctx))fail('无权查看',403);return list('contractConfirmations').filter(o=>o.contractId===c.id);});
  route('POST','/api/contract-layouts',ctx=>request(ctx,'contract-layout',()=>{
-  if(!d.canEditTemplates(ctx))fail('无权维护合同模板',403);const b=ctx.body;if(!Array.isArray(b.sections)||!b.sections.length||b.sections.length>40)fail('模板需 1～40 个内容块');const sections=b.sections.map(s=>({heading:str(s.heading,100),text:str(s.text,2000),columns:[1,2,3].includes(Number(s.columns))?Number(s.columns):0})),body=sections.map(s=>s.heading+'\n'+s.text).join('\n\n');if(body.length>20000)fail('模板总长不得超过两万字');const old=b.id?get('contractTpls',b.id)||fail('模板不存在',404):null;if(old)version(old,b);const kind=str(b.kind,30)||'通用合同';if(!d.canSeeContract({kind,creatorId:ctx.user.id},ctx))fail('无权维护此类型模板',403);const rawLayout=b.layout&&typeof b.layout==='object'?b.layout:{};const fontSize=Math.min(24,Math.max(10,Math.round(Number(rawLayout.fontSize||b.fontSize)||14)));const colN=Number(rawLayout.columns||b.columns);const columns=[1,2,3].includes(colN)?colN:1;const headerTitle=str(rawLayout.headerTitle??b.headerTitle,80);const layout={fontSize,columns,headerTitle};const o={...old,id:old?.id||uid(),name:str(b.name,60)||fail('请输入模板名'),kind,body,sections,layout,version:(old?.version||0)+1,createdAt:old?.createdAt||new Date().toISOString()};put('contractTpls',o);audit(ctx,'保存可视化合同模板',o.name);return o;
+  if(!d.canEditTemplates(ctx))fail('无权维护合同模板',403);
+  const b=ctx.body;
+  const old=b.id?get('contractTpls',b.id)||fail('模板不存在',404):null;if(old)version(old,b);
+  const kind=str(b.kind,30)||'通用合同';if(!d.canSeeContract({kind,creatorId:ctx.user.id},ctx))fail('无权维护此类型模板',403);
+  const rawLayout=b.layout&&typeof b.layout==='object'?b.layout:{};
+  const fontSize=Math.min(24,Math.max(10,Math.round(Number(rawLayout.fontSize||b.fontSize)||14)));
+  const colN=Number(rawLayout.columns||b.columns);
+  const columns=[1,2,3].includes(colN)?colN:1;
+  const headerTitle=str(rawLayout.headerTitle??b.headerTitle,80);
+  const layout={fontSize,columns,headerTitle};
+  if(b.bodyFormat==='richtext'){
+   let cleaned;try{cleaned=contractRich.sanitizeContractHtml(b.bodyHtml||'',{strict:true});}catch(e){fail(e.message,400);}
+   if(!cleaned.html.trim())fail('合同富文本模板内容不能为空');
+   const body=cleaned.text.slice(0,20000);
+   const o={...old,id:old?.id||uid(),name:str(b.name,60)||fail('请输入模板名'),kind,body,bodyFormat:'richtext',bodyHtml:cleaned.html,richWarnings:cleaned.warnings,sections:[],layout,version:(old?.version||0)+1,createdAt:old?.createdAt||new Date().toISOString()};
+   put('contractTpls',o);audit(ctx,'保存可视化合同模板',o.name);return o;
+  }
+  if(!Array.isArray(b.sections)||!b.sections.length||b.sections.length>40)fail('模板需 1～40 个内容块');const sections=b.sections.map(s=>({heading:str(s.heading,100),text:str(s.text,2000),columns:[1,2,3].includes(Number(s.columns))?Number(s.columns):0})),body=sections.map(s=>s.heading+'\n'+s.text).join('\n\n');if(body.length>20000)fail('模板总长不得超过两万字');
+  const o={...old,id:old?.id||uid(),name:str(b.name,60)||fail('请输入模板名'),kind,body,bodyFormat:'text',bodyHtml:'',richWarnings:[],sections,layout,version:(old?.version||0)+1,createdAt:old?.createdAt||new Date().toISOString()};
+  put('contractTpls',o);audit(ctx,'保存可视化合同模板',o.name);return o;
  }));
  route('GET','/api/kits',()=>list('kits'),{perm:'inv.out'});
  route('POST','/api/kits',ctx=>request(ctx,'kit-save',()=>{

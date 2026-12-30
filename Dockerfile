@@ -5,7 +5,7 @@
 FROM node:22-alpine
 
 WORKDIR /app
-COPY src/server.js src/portal.js src/open-api.js src/gap-features.js src/tax-money.js src/currency.js src/security-config.js src/ledger-paths.js src/accounting.js src/agri-grain.js src/ecommerce-analytics.js src/ai-helper.js src/public-image-sanitize.js src/qr-svg.js src/xlsx-cell-patch.js src/inventory-overview.js src/special-materials.js src/help-kb.json src/index.html ./
+COPY src/server.js src/portal.js src/open-api.js src/gap-features.js src/tax-money.js src/currency.js src/security-config.js src/ledger-paths.js src/accounting.js src/agri-grain.js src/ecommerce-analytics.js src/ai-helper.js src/public-image-sanitize.js src/qr-svg.js src/xlsx-cell-patch.js src/inventory-overview.js src/special-materials.js src/contract-richtext.js src/help-kb.json src/index.html ./
 COPY src/vendor ./vendor
 
 # XERP_PLAT：匿名统计里标记为 Docker 安装；TZ：单据日期、每日备份按北京时间

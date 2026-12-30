@@ -22,6 +22,7 @@ const { DatabaseSync } = require('node:sqlite');
 
 const VERSION = '3.2.0';
 const AGRI=require('./agri-grain');
+const CONTRACT_RICH=require('./contract-richtext');
 const EA=require('./ecommerce-analytics');
 const FX=require('./currency');
 const fxSettings=()=>getMeta('settings',{});
@@ -872,6 +873,19 @@ function sanitizeDocRecord(col, rec) {
   if (typeof r.no === 'string') r.no = r.no.replace(/[<>"'&]/g, '').slice(0, 64);
   if (typeof r.date === 'string' && r.date && !isDate(r.date)) r.date = '';
   if (col === 'shipLabels' && typeof r.html === 'string') r.html = sanitizeLabelHtml(r.html);
+  if (col === 'contractTpls' && typeof r.bodyHtml === 'string' && r.bodyHtml) {
+    try {
+      const cleaned = CONTRACT_RICH.sanitizeContractHtml(r.bodyHtml, { strict: false });
+      r.bodyHtml = cleaned.html;
+      if (r.bodyFormat === 'richtext' && cleaned.warnings.length) r.richWarnings = cleaned.warnings;
+    } catch (e) { r.bodyHtml = ''; r.bodyFormat = 'text'; }
+  }
+  if (col === 'contracts' && typeof r.contentHtml === 'string' && r.contentHtml) {
+    try {
+      const cleaned = CONTRACT_RICH.sanitizeContractHtml(r.contentHtml, { strict: false });
+      r.contentHtml = cleaned.html;
+    } catch (e) { r.contentHtml = ''; r.contentFormat = 'text'; }
+  }
   return r;
 }
 function writeAll(data) {
@@ -22709,14 +22723,61 @@ route('DELETE', '/api/grain-settlements/:id', ctx => tx(() => {
 /* ---------- #8 合同管理（模板 + 合同台账，支持关联销售/采购/粮食单） ---------- */
 const contractPerm = ctx => ['sales', 'purchase', 'grain.contract', 'finance'].find(k => ctx.perms.has(k)) || 'sales';
 const CONTRACT = { col: 'contracts', prefix: 'HT', title: '合同' };
+function sanitizeContractLayout(raw, oldLayout) {
+  if (!raw || typeof raw !== 'object') return oldLayout || undefined;
+  const colN = Number(raw.columns);
+  return {
+    ...(oldLayout || {}),
+    columns: [1, 2, 3].includes(colN) ? colN : (oldLayout?.columns || 1),
+    ...(raw.fontSize ? { fontSize: Math.min(24, Math.max(10, Math.round(Number(raw.fontSize) || 14))) } : {}),
+    ...('headerTitle' in raw ? { headerTitle: str(raw.headerTitle, 80) } : {}),
+  };
+}
 route('POST', '/api/contract-tpls', ctx => tx(() => {
   const b = ctx.body || {}, name = str(b.name, 60) || fail('请填写合同模板名称');
-  const rec = { id: uid(), name, kind: str(b.kind, 30) || '通用合同', body: String(b.body || '').slice(0, 20000), createdAt: new Date().toISOString() };
+  const isRich = b.bodyFormat === 'richtext';
+  let rec;
+  if (isRich) {
+    let cleaned;
+    try { cleaned = CONTRACT_RICH.sanitizeContractHtml(b.bodyHtml || '', { strict: true }); }
+    catch (e) { fail(e.message, 400); }
+    if (!cleaned.html.trim()) fail('合同富文本模板内容不能为空');
+    const bodyText = (b.body != null && String(b.body).trim() ? String(b.body) : cleaned.text).slice(0, 20000);
+    rec = {
+      id: uid(), name, kind: str(b.kind, 30) || '通用合同',
+      body: bodyText, bodyFormat: 'richtext', bodyHtml: cleaned.html, richWarnings: cleaned.warnings,
+      ...(b.layout && typeof b.layout === 'object' ? { layout: sanitizeContractLayout(b.layout) } : {}),
+      createdAt: new Date().toISOString()
+    };
+  } else {
+    rec = { id: uid(), name, kind: str(b.kind, 30) || '通用合同', body: String(b.body || '').slice(0, 20000), createdAt: new Date().toISOString() };
+  }
   put('contractTpls', rec); audit(ctx, '新建合同模板', name); return rec;
 }), { perm: contractPerm });
 route('PUT', '/api/contract-tpls/:id', ctx => tx(() => {
   const o = get('contractTpls', ctx.params.id) || fail('模板不存在', 404), b = ctx.body || {};
-  Object.assign(o, { name: str(b.name, 60) || o.name, kind: str(b.kind, 30) || o.kind, body: b.body != null ? String(b.body).slice(0, 20000) : o.body });
+  const nextFmt = b.bodyFormat === 'richtext' ? 'richtext' : (b.bodyFormat === 'text' ? 'text' : (o.bodyFormat || 'text'));
+  o.name = str(b.name, 60) || o.name;
+  o.kind = str(b.kind, 30) || o.kind;
+  if (nextFmt === 'richtext') {
+    const rawHtml = b.bodyHtml !== undefined ? b.bodyHtml : (o.bodyHtml || '');
+    let cleaned;
+    try { cleaned = CONTRACT_RICH.sanitizeContractHtml(rawHtml, { strict: true }); }
+    catch (e) { fail(e.message, 400); }
+    if (!cleaned.html.trim()) fail('合同富文本模板内容不能为空');
+    o.bodyFormat = 'richtext';
+    o.bodyHtml = cleaned.html;
+    o.richWarnings = cleaned.warnings;
+    o.body = (b.body != null && String(b.body).trim() ? String(b.body) : cleaned.text).slice(0, 20000);
+    if (b.layout && typeof b.layout === 'object') o.layout = sanitizeContractLayout(b.layout, o.layout);
+  } else {
+    if (b.bodyFormat === 'text') {
+      o.bodyFormat = 'text';
+      o.bodyHtml = '';
+      o.richWarnings = [];
+    }
+    o.body = b.body != null ? String(b.body).slice(0, 20000) : o.body;
+  }
   put('contractTpls', o); audit(ctx, '修改合同模板', o.name); return o;
 }), { perm: contractPerm });
 route('DELETE', '/api/contract-tpls/:id', ctx => tx(() => {
@@ -22746,7 +22807,14 @@ function canSeeContract(o, ctx) {
 function saveContract(ctx, id, noTx = false) {
   const run = () => {
     const b = ctx.body || {}, old = id ? (get('contracts', id) || fail('合同不存在', 404)) : null;
-    if(old?.sourceSnapshot){if(ctx.body.version!==old.version)fail('合同已变化',409);if(old.status!=='草稿'&&b.status==='草稿')fail('已生效合同不能退回草稿，请另建修订版',409);if(old.status!=='草稿' && (ctx.body.content!==old.content || Number(ctx.body.amount)!==old.amount || ctx.body.orderId!==old.orderId))fail('执行中合同内容不可覆盖，请另建修订版',409);}
+    if(old?.sourceSnapshot){
+      if(ctx.body.version!==old.version)fail('合同已变化',409);
+      if(old.status!=='草稿'&&b.status==='草稿')fail('已生效合同不能退回草稿，请另建修订版',409);
+      const nextFmt = b.contentFormat !== undefined ? (b.contentFormat === 'richtext' ? 'richtext' : 'text') : (old.contentFormat || 'text');
+      const oldFmt = old.contentFormat || 'text';
+      const htmlChanged = b.contentHtml !== undefined && String(b.contentHtml) !== String(old.contentHtml || '');
+      if(old.status!=='草稿' && (ctx.body.content!==old.content || nextFmt!==oldFmt || htmlChanged || Number(ctx.body.amount)!==old.amount || ctx.body.orderId!==old.orderId))fail('执行中合同内容不可覆盖，请另建修订版',409);
+    }
     if (old && !canSeeContract(old, ctx)) fail('无权修改该合同', 403);
     const title = str(b.title, 100) || fail('请填写合同标题');
     const kind = ['销售合同', '采购合同', '粮食购销合同', '通用合同'].includes(b.kind) ? b.kind : '通用合同';
@@ -22761,8 +22829,30 @@ function saveContract(ctx, id, noTx = false) {
     const orderRec = orderKind && orderId ? get(orderKind === 'grain' ? 'grainDocs' : ORD[orderKind].col, orderId) : null;
     const amount = round2(Math.max(0, Number(b.amount || 0)));
     const base = old || { id: uid(), no: nextNo(CONTRACT), createdAt: new Date().toISOString(), creator: ctx.user.name, creatorId: ctx.user.id };
-    const rawContent = String(b.content || '').slice(0, 20000);
-    const content = rawContent.replace(/\{\{合同编号\}\}/g, base.no).replace(/(合同编号[：:]\s*)自动生成/g, '$1' + base.no);
+    const wantRich = b.contentFormat === 'richtext' || (b.contentFormat === undefined && old?.contentFormat === 'richtext' && b.contentHtml !== undefined) || (b.contentFormat === undefined && old?.contentFormat === 'richtext' && b.content === undefined);
+    let content, contentFormat, contentHtml, richWarnings;
+    if (wantRich) {
+      let cleaned;
+      try { cleaned = CONTRACT_RICH.sanitizeContractHtml(b.contentHtml ?? old?.contentHtml ?? '', { strict: true }); }
+      catch (e) { fail(e.message, 400); }
+      const finalHtml = CONTRACT_RICH.replaceContractNoInHtml(cleaned.html, base.no);
+      const plainSource = b.content != null && String(b.content).trim() ? String(b.content) : CONTRACT_RICH.extractPlainTextFromHtml(finalHtml);
+      content = plainSource.slice(0, CONTRACT_RICH.MAX_PLAIN_TEXT_CHARS).replace(/\{\{合同编号\}\}/g, base.no).replace(/(合同编号[：:]\s*)自动生成/g, '$1' + base.no);
+      contentFormat = 'richtext';
+      contentHtml = finalHtml;
+      richWarnings = cleaned.warnings;
+    } else {
+      const rawContent = String(b.content || '').slice(0, 20000);
+      content = rawContent.replace(/\{\{合同编号\}\}/g, base.no).replace(/(合同编号[：:]\s*)自动生成/g, '$1' + base.no);
+      if (b.contentFormat === 'text') {
+        contentFormat = 'text';
+        contentHtml = '';
+        richWarnings = [];
+      } else if (old?.contentFormat === 'text') {
+        contentFormat = 'text';
+        contentHtml = '';
+      }
+    }
     const rec = {
       ...base,
       timing:['before','after','external'].includes(b.timing)?b.timing:old?.timing||(!orderRec?'external':'after'),
@@ -22773,14 +22863,15 @@ function saveContract(ctx, id, noTx = false) {
       startDate: isDate(b.startDate) ? b.startDate : '', endDate: isDate(b.endDate) ? b.endDate : '',
       status: ['草稿', '执行中', '已完成', '已终止'].includes(b.status) ? b.status : (old ? old.status : '执行中'),
       tplId: str(b.tplId, 64), content, note: str(b.note, 300),
-      layout: (b.layout && typeof b.layout === 'object')
-        ? { ...(old?.layout || {}), columns: [1, 2, 3].includes(Number(b.layout.columns)) ? Number(b.layout.columns) : (old?.layout?.columns || 1), ...(b.layout.fontSize ? { fontSize: Math.min(24, Math.max(10, Math.round(Number(b.layout.fontSize) || 14))) } : {}), ...('headerTitle' in b.layout ? { headerTitle: str(b.layout.headerTitle, 80) } : {}) }
-        : (old?.layout || undefined),
+      ...(contentFormat !== undefined ? { contentFormat } : {}),
+      ...(contentHtml !== undefined ? { contentHtml } : {}),
+      ...(richWarnings !== undefined ? { richWarnings } : {}),
+      layout: sanitizeContractLayout(b.layout, old?.layout),
       sections: Array.isArray(b.sections)
         ? b.sections.slice(0, 40).map(s => ({ heading: str(s.heading, 100), text: str(s.text, 2000), columns: [1, 2, 3].includes(Number(s.columns)) ? Number(s.columns) : 0 }))
         : (old?.sections || undefined)
     };
-    if(rec.sourceSnapshot)rec.contentHash=gap.hash(rec.content);
+    if(rec.sourceSnapshot)rec.contentHash=rec.contentFormat==='richtext'?gap.hash(rec.content+'\n<!--html-->\n'+(rec.contentHtml||'')):gap.hash(rec.content);
     put('contracts', rec); audit(ctx, old ? '修改合同' : '新建合同', `${rec.no} ${rec.title}`); return gap?gap.maskContract(ctx,rec):rec;
   };
   return noTx ? run() : tx(run);
