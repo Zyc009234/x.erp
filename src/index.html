@@ -3776,6 +3776,13 @@ function pageDashboard() {
     const _isVoided = l => typeof isVoidedLog === 'function' ? isVoidedLog(l, vset) : (!!l.voided || l.kind === '作废冲回' || (l.ref && vset.has(l.ref)));
     const _isTransfer = l => typeof isTransferLog === 'function' ? isTransferLog(l) : (l.kind === '调拨出库' || l.kind === '调拨入库' || l.kind === '货位移位' || (l.kind === '作废冲回' && /^DB/.test(l.ref || '')));
     const _isOpening = l => typeof isOpeningLog === 'function' ? isOpeningLog(l) : ['期初库存', '期初入库', '期初冲回'].includes(l.kind);
+    const _revInRefs = new Set();
+    const _refNet = new Map();
+    for (const l of logs) {
+      if (!l || _isVoided(l) || _isTransfer(l) || _isOpening(l)) continue;
+      if (l.kind === '误录入库冲销' && l.undo) _revInRefs.add(l.undo);
+      if (l.ref) _refNet.set(l.ref, (_refNet.get(l.ref) || 0) + Number(l.qty || 0));
+    }
     const inDocsM = new Set(), outDocsM = new Set(), inDocsC = new Set(), outDocsC = new Set();
     for (const l of logs) {
       if (!l || _isVoided(l) || _isTransfer(l) || _isOpening(l) || l.kind === '货位移位') continue;
@@ -3783,9 +3790,14 @@ function pageDashboard() {
       if (!(Math.abs(q) > 0)) continue;
       const lu = _unitOfProd(_prodById.get(l.productId) || (l.unit ? { unit: l.unit } : null));
       const isCurM = monthKey(l.date) === cur;
+      if (l.kind === '误录入库冲销') {
+        _addUnitMap(cInMap, lu, q);
+        if (isCurM) _addUnitMap(mInMap, lu, q);
+        continue;
+      }
       if (q > 0) {
-        _addUnitMap(cInMap, lu, q); if (l.ref) inDocsC.add(l.ref); else cInCnt++;
-        if (isCurM) { _addUnitMap(mInMap, lu, q); if (l.ref) inDocsM.add(l.ref); else mInCnt++; }
+        _addUnitMap(cInMap, lu, q); if (l.ref && !(_revInRefs.has(l.ref) && Math.abs(_refNet.get(l.ref) || 0) < 1e-6)) inDocsC.add(l.ref); else if (!l.ref) cInCnt++;
+        if (isCurM) { _addUnitMap(mInMap, lu, q); if (l.ref && !(_revInRefs.has(l.ref) && Math.abs(_refNet.get(l.ref) || 0) < 1e-6)) inDocsM.add(l.ref); else if (!l.ref) mInCnt++; }
       } else {
         _addUnitMap(cOutMap, lu, -q); if (l.ref) outDocsC.add(l.ref); else cOutCnt++;
         if (isCurM) { _addUnitMap(mOutMap, lu, -q); if (l.ref) outDocsM.add(l.ref); else mOutCnt++; }
@@ -4110,6 +4122,12 @@ function renderCommandCenterDashboard(env) {
     }
     return Math.abs(Number(l.qty || 0)) > 0;
   });
+  const _revInRefs2 = new Set();
+  const _refNet2 = new Map();
+  for (const l of validLogs) {
+    if (l.kind === '误录入库冲销' && l.undo) _revInRefs2.add(l.undo);
+    if (l.ref) _refNet2.set(l.ref, (_refNet2.get(l.ref) || 0) + Number(l.qty || 0));
+  }
   const mInMap = new Map(), mOutMap = new Map(), cInMap = new Map(), cOutMap = new Map();
   const inDocsM = new Set(), outDocsM = new Set(), inDocsC = new Set(), outDocsC = new Set();
   let mInCnt = 0, mOutCnt = 0, cInCnt = 0, cOutCnt = 0;
@@ -4117,9 +4135,14 @@ function renderCommandCenterDashboard(env) {
     const q = Number(l.qty || 0);
     const lu = _unitOfProd(_prodById.get(l.productId) || (l.unit ? { unit: l.unit } : null));
     const isCurM = monthKey(l.date) === cur;
+    if (l.kind === '误录入库冲销') {
+      _addUnitMap(cInMap, lu, q);
+      if (isCurM) _addUnitMap(mInMap, lu, q);
+      continue;
+    }
     if (q > 0) {
-      _addUnitMap(cInMap, lu, q); if (l.ref) inDocsC.add(l.ref); else cInCnt++;
-      if (isCurM) { _addUnitMap(mInMap, lu, q); if (l.ref) inDocsM.add(l.ref); else mInCnt++; }
+      _addUnitMap(cInMap, lu, q); if (l.ref && !(_revInRefs2.has(l.ref) && Math.abs(_refNet2.get(l.ref) || 0) < 1e-6)) inDocsC.add(l.ref); else if (!l.ref) cInCnt++;
+      if (isCurM) { _addUnitMap(mInMap, lu, q); if (l.ref && !(_revInRefs2.has(l.ref) && Math.abs(_refNet2.get(l.ref) || 0) < 1e-6)) inDocsM.add(l.ref); else if (!l.ref) mInCnt++; }
     } else {
       _addUnitMap(cOutMap, lu, -q); if (l.ref) outDocsC.add(l.ref); else cOutCnt++;
       if (isCurM) { _addUnitMap(mOutMap, lu, -q); if (l.ref) outDocsM.add(l.ref); else mOutCnt++; }
@@ -5219,7 +5242,7 @@ async function productMisentryModal(ids) {
   };
   const actLabel = {
     delete: '安全删除（保留编码历史）',
-    draft_out: '生成待审其他出库草稿',
+    draft_out: '生成待审误录冲销草稿',
     archive: '归档停用（保留历史单据）',
   };
   const stLabel = {
@@ -5259,6 +5282,9 @@ async function productMisentryModal(ids) {
         const bTxt = (w.batches || []).length
           ? `<div class="sub-t" style="font-size:11px">${w.batches.map(b => `批 ${esc(b.no || '-')}：${num(b.qty)}${b.expDate ? `（效 ${esc(b.expDate)}）` : ''}`).join('；')}</div>`
           : '';
+        const sTxt = (w.sources || []).length
+          ? `<div class="sub-t" style="font-size:11px">原来源：${w.sources.map(s => `${esc(s.sourceDocNo || s.sourceDocType)}→${esc(s.reversalKind)} ${num(s.qty)}${pv.canCost && s.sourceUnitPrice != null ? `×${money(s.sourceUnitPrice)}` : ''}`).join('；')}</div>`
+          : '';
         const vTxt = pv.canCost && w.value != null ? ` <span class="sub-t">(${money(w.value)})</span>` : '';
         const flags = [
           w.archived ? '<span class="badge gray">停用仓</span>' : '',
@@ -5266,7 +5292,7 @@ async function productMisentryModal(ids) {
           !w.writable ? '<span class="badge orange">只读</span>' : '',
           w.coveredByDraft ? `<a href="javascript:void(0)" class="badge orange" data-me-doc="${esc(w.coveredByDraft.id)}">已建草稿 ${esc(w.coveredByDraft.no)}</a>` : '',
         ].filter(Boolean).join(' ');
-        return `<div style="margin-bottom:4px"><b>${esc(w.whName)}</b>：${num(w.qty)} ${esc(w.unit)}${w.altUnitsText ? ` <span class="sub-t">(${esc(w.altUnitsText)})</span>` : ''}${vTxt} ${flags}${bTxt}</div>`;
+        return `<div style="margin-bottom:4px"><b>${esc(w.whName)}</b>：${num(w.qty)} ${esc(w.unit)}${w.altUnitsText ? ` <span class="sub-t">(${esc(w.altUnitsText)})</span>` : ''}${vTxt} ${flags}${bTxt}${sTxt}</div>`;
       }).join('');
     };
 
@@ -5297,8 +5323,8 @@ async function productMisentryModal(ids) {
     const actionHtml = (it, idx) => {
       const allowed = it.allowedActions || [];
       if (!allowed.length) {
-        if (it.category === 'pending_draft' && (it.existingDrafts || []).length) {
-          return it.existingDrafts.map(d => `<a href="javascript:void(0)" class="btn sm" data-me-doc="${esc(d.id)}">查看草稿 ${esc(d.no)}</a>`).join(' ');
+        if ((it.existingDrafts || []).length) {
+          return it.existingDrafts.map(d => `<a href="javascript:void(0)" class="btn sm ${d.inSync === false ? 'danger-text' : ''}" data-me-doc="${esc(d.id)}">${d.inSync === false ? '处理原草稿' : '查看草稿'} ${esc(d.no)}</a>`).join(' ');
         }
         return '<span class="sub-t">—</span>';
       }
@@ -5330,7 +5356,7 @@ async function productMisentryModal(ids) {
         共检查 <b>${sm.total || 0}</b> 项：可安全删除 <b>${sm.safeDelete || 0}</b>，可建纠错草稿 <b>${sm.draftCorrection || 0}</b>，已有待审草稿 <b>${sm.pendingDraft || 0}</b>，零库可归档 <b>${sm.canArchive || 0}</b>，已停用 <b>${sm.alreadyArchived || 0}</b>，需人工处理 <b>${sm.manualRequired || 0}</b>。
       </div>
       <div style="margin-bottom:10px;padding:8px 12px;border-radius:8px;background:#f0f5ff;border:1px solid #adc6ff;color:#1d39c4;font-size:12px">
-        安全原则：本功能不解除删除限制、不强行归零、不自动作废历史单据。有库存且无销售/采购/结算/关账冲突的商品仅生成<b>待审核「其他出库」纠错草稿</b>，须经正常审批记账且余额归零后才可归档停用。
+        安全原则：本功能不解除删除限制、不强行归零、不自动作废历史单据。仅对来源清晰且未消耗的「期初入库 / 其他入库」按原单据、原成本生成<b>待审核「误录冲销」草稿</b>（期初冲回 / 误录入库冲销，不计入虚假消耗或正常出库）；已有待审草稿时禁止重叠叠加。
       </div>
       <div class="table-wrap" style="max-height:46vh;overflow:auto"><table class="tbl compact"><thead><tr><th class="c" style="width:34px"><input type="checkbox" id="meAllChk" ${actionable.length ? 'checked' : 'disabled'}></th><th>商品 / 分类判断</th><th>库存明细（仓 / 批次 / 单位${pv.canCost ? ' / 价值' : ''}）</th><th>关联单据与限制</th><th>拟执行动作 / 处理建议</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>
       <div class="grid g2" style="gap:10px;margin-top:12px;align-items:end">
@@ -5994,9 +6020,9 @@ const orderApproveOn = kind => {
 const docPosted = o => o.status === '正常';
 const canDocVoid = o => !o.productionOrderId && o.srcOrderKind !== 'repair' && o.status !== '已作废' && (can('inv.void') || !docPosted(o) && o.creatorId === ME.id);
 const canDocApprove = o => o.status === '待审核' && can('inv.approve');
-const isSpecialLinkedDoc = o => ['grain', 'grainReturn', 'grainConfirm', 'repair', 'assemble', 'disassemble'].includes(o.srcOrderKind) || ['组装入库', '组装出库', '拆卸入库', '拆卸出库'].includes(o.type) || !!o.projectReturnOf || !!o.productionOrderId || !!o.bom;
+const isSpecialLinkedDoc = o => ['grain', 'grainReturn', 'grainConfirm', 'repair', 'assemble', 'disassemble'].includes(o.srcOrderKind) || ['组装入库', '组装出库', '拆卸入库', '拆卸出库', '误录冲销'].includes(o.type) || !!o.misentryCorrection || !!o.projectReturnOf || !!o.productionOrderId || !!o.bom;
 const canDocRedo = o => !isSpecialLinkedDoc(o) && ['已驳回', '已作废', '正常'].includes(o.status) && can(o.dir === 'in' ? 'inv.in' : 'inv.out') && (can('inv.others') || o.creatorId === ME.id) && (!ME.allowedStores?.length || ME.allowedStores.includes(o.wh || o.storeId || META.defaultWh));
-const canDocEdit = o => (o.status === '待审核' || o.status === '已驳回') && can(o.dir === 'out' ? 'inv.out' : 'inv.in') && (can('inv.others') || o.creatorId === ME.id);
+const canDocEdit = o => !o.misentryCorrection && (o.status === '待审核' || o.status === '已驳回') && can(o.dir === 'out' ? 'inv.out' : 'inv.in') && (can('inv.others') || o.creatorId === ME.id);
 const canDocDel = o => (o.creatorId === ME.id || can('inv.others')) && ((o.status === '已作废' && (can('inv.void') || isAdmin())) || ((o.status === '待审核' || o.status === '已驳回') && (can('inv.void') || o.creatorId === ME.id)));
 /* __VOID_LOG_CORE_START__ */
 function voidedDocNos(d = db) {
@@ -9218,6 +9244,7 @@ function stockSummary(from, to, wh = '', whKind = 'all') {
         else if (['货位移位出', '货位移位入'].includes(l.kind)) { /* 仓内货位移位不计入出入库 */ }
         else if (!wh && !whAllowedSet && isTransferLog(l)) { /* 仓库间移动 */ }
         else if (l.kind === '到岸成本调整' && l.valueDelta != null) { inA += Number(l.valueDelta) || 0; }
+        else if (l.kind === '误录入库冲销') { inQ += l.qty; inA -= amount; }
         else if (l.qty > 0) { inQ += l.qty; inA += amount; }
         else { outQ -= l.qty; outA += amount; }
       }
@@ -9834,7 +9861,7 @@ function agingRows(stale, wh = '', asOf = '') {
         else layers.push({q:l.qty, d:'', unconfirmed:true});
         if (_isValidYmd(l.date)) lastIn = l.date;
       }
-      else { let n = -l.qty; while (n > 0 && layers.length) { const t = Math.min(n, layers[0].q); layers[0].q -= t; n -= t; if (!layers[0].q) layers.shift(); } if (l.kind !== '作废冲回' && _isValidYmd(l.date)) lastOut = l.date; }
+      else { let n = -l.qty; while (n > 0 && layers.length) { const t = Math.min(n, layers[0].q); layers[0].q -= t; n -= t; if (!layers[0].q) layers.shift(); } if (!['作废冲回', '期初冲回', '误录入库冲销'].includes(l.kind) && _isValidYmd(l.date)) lastOut = l.date; }
     }
     // 流水不全（老数据）时，差额按期初库龄基准日期（如有）或建档日期补一层；两者皆缺失则标记无法确认
     let have = sum(layers, x => x.q); if (have > curStock) { let n = have - curStock; while (n > 0 && layers.length) { const t = Math.min(n, layers[0].q); layers[0].q -= t; n -= t; if (!layers[0].q) layers.shift(); } }

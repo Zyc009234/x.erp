@@ -205,15 +205,19 @@ test('2. Single erroneous stock-in: draft -> non-approver 403 -> normal approve 
   assert.equal(pLogs.length, 2);
   assert.equal(pLogs.reduce((a, l) => a + l.qty, 0), 0);
   const audits = await s.ok('GET', '/api/audit', undefined, s.adminTok);
-  assert.ok(audits.some(a => String(a.action).includes('生成误录纠错草稿')));
+  assert.ok(audits.some(a => String(a.action).includes('生成误录冲销草稿')));
   assert.ok(audits.some(a => String(a.action).includes('误录纠错归档停用')));
   const ym = todayStr().slice(0, 7);
   const ms = await s.ok('GET', `/api/reports/material-summary?from=${ym}-01&to=${todayStr()}`, undefined, s.adminTok);
   const msRow = (ms.rows || []).find(r => r.productId === prod.id || r.sku === 'ME-SINGLE-1');
   assert.ok(msRow, 'material summary row must exist');
-  assert.equal(Number(msRow.inQ ?? msRow.inQty ?? 0), 20);
-  assert.equal(Number(msRow.outQ ?? msRow.outQty ?? 0), 20);
-  assert.equal(Number(msRow.endQ ?? msRow.closeQty ?? msRow.endQty ?? 0), 0);
+  assert.equal(Number(msRow.beginQ || 0), 0);
+  assert.equal(Number(msRow.inQ || 0), 0);
+  assert.equal(Number(msRow.inA || 0), 0);
+  assert.equal(Number(msRow.outQ || 0), 0);
+  assert.equal(Number(msRow.outA || 0), 0);
+  assert.equal(Number(msRow.endQ || 0), 0);
+  assert.equal(Number(msRow.endA || 0), 0);
 });
 
 test('3. Multi-warehouse & multi-batch product + warehouse-scoped privacy isolation', async t => {
@@ -471,4 +475,233 @@ test('7. 11-product realistic mixed batch & inventory_lite workspace compatibili
   assert.equal(ex11.summary.ok, 7);
   assert.equal(ex11.summary.draftCount, 1); // 4 products grouped cleanly into 1 warehouse draft!
   assert.equal(ex11.createdDrafts[0].itemCount, 4);
+});
+
+test('8. P1-1 Dot exact repro: opening 5x10 + other-in 3x20 reversed leaves ZERO fake opening/in/out/consumption/GL expense while real business stays exact', async t => {
+  const s = await startServer(t);
+  const d0 = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  const wh = d0.data.warehouses[0].id;
+  const ym = todayStr().slice(0, 7);
+  const monthStart = ym + '-01';
+  const td = todayStr();
+
+  // Enable GL book + open current month period to verify accounting voucher parity
+  const lastDay = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7), 0)).getUTCDate();
+  const monthEnd = `${ym}-${String(lastDay).padStart(2, '0')}`;
+  const book = await s.ok('POST', '/api/accounting/books', { name: '核算账簿', code: 'ACC1', startDate: monthStart, idempotencyKey: 'gl-book-p11-0001' }, s.adminTok);
+  await s.ok('POST', `/api/accounting/books/${book.id}/periods`, { start: monthStart, end: monthEnd, idempotencyKey: 'gl-per-p11-0001' }, s.adminTok);
+
+  // Misentered product: 期初入库 5x10=50 + 其他入库 3x20=60 (total 8, book value 110)
+  const pMis = await s.ok('POST', '/api/products', { name: '误录期初入库品', sku: 'P11-MIS', unit: '件', cost: 0 }, s.adminTok);
+  const rkOpen = await s.ok('POST', '/api/stockdocs', { dir: 'in', type: '期初入库', wh, date: td, items: [{ productId: pMis.id, qty: 5, unit: '件', price: 10 }] }, s.adminTok);
+  const rkOther = await s.ok('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', wh, date: td, items: [{ productId: pMis.id, qty: 3, unit: '件', price: 20 }] }, s.adminTok);
+
+  // Legitimate business product: 其他入库 10x15=150 + 领料出库 4x15=60 (6 left, 90 value)
+  const pReal = await s.ok('POST', '/api/products', { name: '正常业务物料', sku: 'P11-REAL', unit: '件', cost: 0 }, s.adminTok);
+  await s.ok('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', wh, date: td, items: [{ productId: pReal.id, qty: 10, unit: '件', price: 15 }] }, s.adminTok);
+  await s.ok('POST', '/api/stockdocs', { dir: 'out', type: '领料出库', wh, date: td, useDept: '机加车间', items: [{ productId: pReal.id, qty: 4, unit: '件' }] }, s.adminTok);
+
+  // Preview proves BOTH sources with exact original unit prices
+  const pv = await s.ok('POST', '/api/products/misentry/preview', { ids: [pMis.id] }, s.adminTok);
+  assert.equal(pv.items[0].category, 'draft_correction');
+  const srcs = pv.items[0].warehouses[0].sources;
+  assert.equal(srcs.length, 2);
+  assert.ok(srcs.some(x => x.sourceDocId === rkOpen.id && x.reversalKind === '期初冲回' && x.qty === 5 && x.sourceUnitPrice === 10));
+  assert.ok(srcs.some(x => x.sourceDocId === rkOther.id && x.reversalKind === '误录入库冲销' && x.qty === 3 && x.sourceUnitPrice === 20));
+
+  // Execute -> generates single 误录冲销 draft with 2 source-priced lines
+  const ex = await s.ok('POST', '/api/products/misentry/execute', {
+    previewIds: pv.previewIds, previewToken: pv.previewToken, reason: 'Dot P1-1 期初+其他入库误录',
+    items: [{ productId: pMis.id, action: 'draft_out' }],
+  }, s.adminTok);
+  assert.equal(ex.summary.draftCount, 1);
+  const draftId = ex.createdDrafts[0].id;
+  const dMid = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  const draft = dMid.data.stockDocs.find(d => d.id === draftId);
+  assert.equal(draft.type, '误录冲销');
+  assert.equal(draft.status, '待审核');
+  assert.equal(draft.items.length, 2);
+
+  // Approve via normal approval flow
+  await s.ok('POST', `/api/stockdocs/${draftId}/approve`, {}, s.adminTok);
+
+  // 1) Stock = 0 & original docs/logs remain traceable
+  const dEnd = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  assert.equal(dEnd.data.products.find(p => p.id === pMis.id).stock, 0);
+  assert.equal(dEnd.data.stockDocs.find(d => d.id === rkOpen.id).status, '正常');
+  assert.equal(dEnd.data.stockDocs.find(d => d.id === rkOther.id).status, '正常');
+  const misLogs = dEnd.data.stockLogs.filter(l => l.productId === pMis.id && !l.voided);
+  assert.equal(misLogs.length, 4);
+  assert.ok(misLogs.some(l => l.kind === '期初冲回' && l.qty === -5 && Math.abs(l.cost - 10) < 1e-6));
+  assert.ok(misLogs.some(l => l.kind === '误录入库冲销' && l.qty === -3 && Math.abs(l.cost - 20) < 1e-6));
+
+  // 2) material-summary: misentered = ALL 0; real = exact 10/150 in, 4/60 out, 6/90 end
+  const ms = await s.ok('GET', `/api/reports/material-summary?from=${monthStart}&to=${td}`, undefined, s.adminTok);
+  const rMis = ms.rows.find(r => r.productId === pMis.id);
+  const rReal = ms.rows.find(r => r.productId === pReal.id);
+  assert.equal(Number(rMis.beginQ), 0); assert.equal(Number(rMis.beginA), 0);
+  assert.equal(Number(rMis.inQ), 0); assert.equal(Number(rMis.inA), 0);
+  assert.equal(Number(rMis.outQ), 0); assert.equal(Number(rMis.outA), 0);
+  assert.equal(Number(rMis.endQ), 0); assert.equal(Number(rMis.endA), 0);
+  assert.equal(Number(rReal.inQ), 10); assert.equal(Number(rReal.inA), 150);
+  assert.equal(Number(rReal.outQ), 4); assert.equal(Number(rReal.outA), 60);
+  assert.equal(Number(rReal.endQ), 6); assert.equal(Number(rReal.endA), 90);
+
+  // 3) material-summary-year: current month misentered = ALL 0
+  const msy = await s.ok('GET', `/api/reports/material-summary-year?year=${ym.slice(0, 4)}`, undefined, s.adminTok);
+  const curM = (msy.months || []).find(m => m.month === ym);
+  if (curM?.rows) {
+    const ymMis = curM.rows.find(r => r.productId === pMis.id);
+    if (ymMis) {
+      assert.equal(Number(ymMis.beginQ), 0);
+      assert.equal(Number(ymMis.inQ), 0);
+      assert.equal(Number(ymMis.outQ), 0);
+      assert.equal(Number(ymMis.endQ), 0);
+    }
+  }
+
+  // 4) center-summary: misentered = ALL 0; real = exact
+  const cs = await s.ok('GET', `/api/reports/center-summary?from=${monthStart}&to=${td}&groupBy=warehouse`, undefined, s.adminTok);
+  const csMis = cs.grandTotal.items.find(x => x.productId === pMis.id);
+  const csReal = cs.grandTotal.items.find(x => x.productId === pReal.id);
+  assert.equal(Number(csMis.openQty), 0); assert.equal(Number(csMis.openAmt), 0);
+  assert.equal(Number(csMis.inQty), 0); assert.equal(Number(csMis.inAmt), 0);
+  assert.equal(Number(csMis.outQty), 0); assert.equal(Number(csMis.outAmt), 0);
+  assert.equal(Number(csReal.inQty), 10); assert.equal(Number(csReal.outQty), 4); assert.equal(Number(csReal.closeQty), 6);
+
+  // 5) inventory-overview: ZERO fake 110元 consumption; ONLY real 60元 consumption!
+  const ov = await s.ok('GET', `/api/reports/inventory-overview?from=${monthStart}&to=${td}&view=detail`, undefined, s.adminTok);
+  const consumeRows = ov.rankings?.consumptionTop10 || [];
+  assert.equal(consumeRows.length, 1, 'consumptionTop10 must contain ONLY the real product: ' + JSON.stringify(consumeRows));
+  assert.equal(consumeRows[0].sku, 'P11-REAL');
+  assert.equal(Number(consumeRows[0].qty), 4);
+  assert.equal(Number(consumeRows[0].amount), 60);
+  assert.ok(!JSON.stringify(ov.rankings || {}).includes('P11-MIS'), 'misentry reversal must NOT appear in rankings');
+  assert.ok(!JSON.stringify(ov.drill?.consumption || []).includes('P11-MIS'), 'misentry reversal must NOT appear in consumption drill');
+  const endVal = ov.kpis?.endValue ?? ov.inventory?.endValue ?? ov.summary?.endValue;
+  if (endVal != null) assert.equal(Number(endVal), 90);
+
+  // 6) dept-consumption: ZERO rows for 误录冲销
+  const dc = await s.ok('GET', `/api/reports/dept-consumption?from=${monthStart}&to=${td}&dir=all`, undefined, s.adminTok);
+  assert.ok(!(dc.details || []).some(x => x.productId === pMis.id), 'misentry reversal must NOT appear in dept-consumption');
+  assert.ok((dc.details || []).some(x => x.productId === pReal.id && x.type === '领料出库'));
+
+  // 7) GL Accounting vouchers: RK_open + RK_other + 误录冲销 net inventory/equity/expense = 0 for pMis!
+  await s.ok('POST', `/api/accounting/books/${book.id}/generate`, { idempotencyKey: 'gl-gen-p11-0001' }, s.adminTok);
+  const vouchers = await s.ok('GET', `/api/accounting/books/${book.id}/vouchers`, undefined, s.adminTok);
+  const misVouchers = vouchers.filter(v => ['stockDocs:' + rkOpen.id, 'stockDocs:' + rkOther.id, 'stockDocs:' + draftId].includes(v.sourceKey));
+  assert.equal(misVouchers.length, 3, 'all 3 misentry-related docs must generate auditable GL vouchers');
+  let invNet = 0, eqNet = 0, expNet = 0;
+  for (const v of misVouchers) {
+    for (const l of v.lines) {
+      if (l.subjectCode === '1405') invNet += l.debitCents - l.creditCents;
+      if (l.subjectCode === '4001') eqNet += l.debitCents - l.creditCents;
+      if (l.subjectCode === '6602') expNet += l.debitCents - l.creditCents;
+    }
+  }
+  assert.equal(invNet, 0, 'GL inventory 1405 must net to 0 for reversed misentry');
+  assert.equal(eqNet, 0, 'GL equity 4001 must net to 0 for reversed misentry');
+  assert.equal(expNet, 0, 'GL expense 6602 must be 0 (NO fake expense!)');
+});
+
+test('9. P1-1 unprovable sources (prior consumption / manual stock log) strictly blocked as manual_required', async t => {
+  const s = await startServer(t);
+  const d0 = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  const wh = d0.data.warehouses[0].id;
+  const pCons = await s.ok('POST', '/api/products', { name: '已有消耗误录', sku: 'P11-CONS', unit: '件', cost: 10 }, s.adminTok);
+  await s.ok('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', wh, date: todayStr(), items: [{ productId: pCons.id, qty: 5, unit: '件', price: 10 }] }, s.adminTok);
+  await s.ok('POST', '/api/stockdocs', { dir: 'out', type: '领料出库', wh, date: todayStr(), items: [{ productId: pCons.id, qty: 2, unit: '件' }] }, s.adminTok);
+
+  const pMan = await s.ok('POST', '/api/products', { name: '手工调整来源', sku: 'P11-MAN', unit: '件', cost: 12 }, s.adminTok);
+  await s.ok('POST', `/api/stock/${pMan.id}`, { mode: 'in', qty: 4, price: 12, wh, note: '手工入库' }, s.adminTok);
+
+  const pv = await s.ok('POST', '/api/products/misentry/preview', { ids: [pCons.id, pMan.id] }, s.adminTok);
+  const byId = new Map(pv.items.map(x => [x.id, x]));
+  assert.equal(byId.get(pCons.id).category, 'manual_required');
+  assert.equal(byId.get(pCons.id).allowedActions.length, 0);
+  assert.ok(byId.get(pCons.id).blockedReasons.some(r => r.includes('出库') || r.includes('冲减')));
+  assert.equal(byId.get(pMan.id).category, 'manual_required');
+  assert.equal(byId.get(pMan.id).allowedActions.length, 0);
+});
+
+test('10. P1-2 Dot exact repro: overlapping pending draft strictly blocked when stock increases, edit blocked, clean re-draft after void/reject', async t => {
+  const s = await startServer(t);
+  const d0 = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  const wh = d0.data.warehouses[0].id;
+  const p = await s.ok('POST', '/api/products', { name: '待审变动防重商品', sku: 'P12-OVL', unit: '件', cost: 10 }, s.adminTok);
+  await s.ok('POST', '/api/stockdocs', { dir: 'in', type: '期初入库', wh, date: todayStr(), items: [{ productId: p.id, qty: 5, unit: '件', price: 10 }] }, s.adminTok);
+
+  // Create initial draft CK1 for 5
+  const pv1 = await s.ok('POST', '/api/products/misentry/preview', { ids: [p.id] }, s.adminTok);
+  const ex1 = await s.ok('POST', '/api/products/misentry/execute', {
+    previewIds: pv1.previewIds, previewToken: pv1.previewToken, reason: '初建草稿5',
+    items: [{ productId: p.id, action: 'draft_out' }],
+  }, s.adminTok);
+  assert.equal(ex1.summary.draftCount, 1);
+  const ck1Id = ex1.createdDrafts[0].id;
+
+  // Manual PUT edit on source-bound misentry draft must be blocked (409)
+  const editRes = await s.req('PUT', `/api/stockdocs/${ck1Id}`, { type: '其他出库', wh, items: [{ productId: p.id, qty: 1, unit: '件' }] }, s.adminTok);
+  assert.equal(editRes.status, 409);
+
+  // New inbound arrives while CK1 (5) is still pending -> total stock now 8
+  await s.ok('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', wh, date: todayStr(), items: [{ productId: p.id, qty: 3, unit: '件', price: 20 }] }, s.adminTok);
+
+  // Re-preview MUST flag CK1 out-of-sync and BLOCK any second overlapping draft!
+  const pv2 = await s.ok('POST', '/api/products/misentry/preview', { ids: [p.id] }, s.adminTok);
+  assert.equal(pv2.items[0].category, 'manual_required');
+  assert.equal(pv2.items[0].allowedActions.length, 0);
+  assert.equal(pv2.items[0].existingDrafts[0].inSync, false);
+  assert.ok(pv2.items[0].blockedReasons.some(r => r.includes('禁止新增重叠草稿')));
+
+  const exTry = await s.ok('POST', '/api/products/misentry/execute', {
+    previewIds: pv2.previewIds, previewToken: pv2.previewToken, reason: '尝试叠加第二个草稿',
+    items: [{ productId: p.id, action: 'draft_out' }],
+  }, s.adminTok);
+  assert.equal(exTry.summary.draftCount, 0);
+  assert.equal(exTry.results[0].status, 'blocked');
+
+  // Pending outbound sum stays 5 <= 8 (NEVER 5+8=13)
+  const dMid = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  const pendingDocs = dMid.data.stockDocs.filter(d => d.dir === 'out' && d.status === '待审核' && d.items.some(i => i.productId === p.id));
+  assert.equal(pendingDocs.length, 1);
+
+  // Reject CK1 -> re-preview cleanly plans a single draft covering all 8 (5x10 + 3x20)
+  await s.ok('POST', `/api/stockdocs/${ck1Id}/reject`, { reason: '库存变动重开' }, s.adminTok);
+  const pv3 = await s.ok('POST', '/api/products/misentry/preview', { ids: [p.id] }, s.adminTok);
+  assert.equal(pv3.items[0].category, 'draft_correction');
+  assert.equal(pv3.items[0].plannedDraftWarehouses[0].lines.length, 2);
+  const ex3 = await s.ok('POST', '/api/products/misentry/execute', {
+    previewIds: pv3.previewIds, previewToken: pv3.previewToken, reason: '重新生成一致草稿8',
+    items: [{ productId: p.id, action: 'draft_out' }],
+  }, s.adminTok);
+  assert.equal(ex3.summary.draftCount, 1);
+  await s.ok('POST', `/api/stockdocs/${ex3.createdDrafts[0].id}/approve`, {}, s.adminTok);
+  const dEnd = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  assert.equal(dEnd.data.products.find(x => x.id === p.id).stock, 0);
+});
+
+test('11. P1-2 approval-time re-verification blocks negative stock even when allowNegativeStock is true', async t => {
+  const s = await startServer(t);
+  await s.ok('PUT', '/api/settings', { allowNegativeStock: true }, s.adminTok);
+  const d0 = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  const wh = d0.data.warehouses[0].id;
+  const p = await s.ok('POST', '/api/products', { name: '审批复核防负库', sku: 'P12-NEG', unit: '件', cost: 10 }, s.adminTok);
+  await s.ok('POST', '/api/stockdocs', { dir: 'in', type: '期初入库', wh, date: todayStr(), items: [{ productId: p.id, qty: 5, unit: '件', price: 10 }] }, s.adminTok);
+
+  const pv = await s.ok('POST', '/api/products/misentry/preview', { ids: [p.id] }, s.adminTok);
+  const ex = await s.ok('POST', '/api/products/misentry/execute', {
+    previewIds: pv.previewIds, previewToken: pv.previewToken, reason: '防负库测试',
+    items: [{ productId: p.id, action: 'draft_out' }],
+  }, s.adminTok);
+  const draftId = ex.createdDrafts[0].id;
+
+  // Normal outbound consumes 3 while draft is pending -> only 2 left
+  await s.ok('POST', '/api/stockdocs', { dir: 'out', type: '领料出库', wh, date: todayStr(), items: [{ productId: p.id, qty: 3, unit: '件' }] }, s.adminTok);
+
+  // Approving draft MUST return 409 and NOT push stock to -3!
+  const appr = await s.req('POST', `/api/stockdocs/${draftId}/approve`, {}, s.adminTok);
+  assert.equal(appr.status, 409, 'must reject approval when stock < draft qty: ' + JSON.stringify(appr));
+  const dEnd = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  assert.equal(dEnd.data.products.find(x => x.id === p.id).stock, 2);
 });

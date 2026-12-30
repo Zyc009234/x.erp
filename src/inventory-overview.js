@@ -16,7 +16,7 @@ function createInventoryOverview(deps) {
   function clearCache() { cache.clear(); cacheEpoch++; }
 
   const PURCHASE_RECEIPT_TYPES = new Set(['采购入库', '采购到货', '外购入库']);
-  const EXCLUDE_CONSUME_TYPES = new Set(['调拨出库', '货位移位', '采购退货', '盘亏出库', '期初冲回']);
+  const EXCLUDE_CONSUME_TYPES = new Set(['调拨出库', '货位移位', '采购退货', '盘亏出库', '期初冲回', '误录冲销', '误录入库冲销']);
 
   const addUnitMap = (m, unit, qty) => {
     const u = String(unit || '件').trim() || '件';
@@ -76,6 +76,7 @@ function createInventoryOverview(deps) {
   };
   const isConsumptionDoc = d => {
     if (!d || d.status !== '正常' || d.dir !== 'out') return false;
+    if (d.misentryCorrection) return false;
     if (d.srcOrderKind === 'purchaseReturn' || d.srcOrderKind === 'transfer') return false;
     if (EXCLUDE_CONSUME_TYPES.has(String(d.type || '').trim())) return false;
     return true;
