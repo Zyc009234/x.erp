@@ -6306,6 +6306,11 @@ function productPicker({wh, have = [], onPick, newName}) {
     const syncQnSkuPreview = () => {
       const mySeq = ++qnPreviewSeq;
       const catVal = ($('#qnCat')?.value || '').trim();
+      const syncRule = typeof resolveCatRuleClient === 'function' ? resolveCatRuleClient(catVal) : { matched: false };
+      if (syncRule && syncRule.matched && !qnSkuManual) {
+        $('#qnSku').value = '';
+        $('#qnSku').placeholder = '留空按分类规则自动生成';
+      }
       if (typeof api !== 'function') return;
       api('GET', '/api/products/sku-preview?category=' + encodeURIComponent(catVal)).then(res => {
         if (mySeq !== qnPreviewSeq || !$('#qnSku')?.isConnected) return;
@@ -6338,7 +6343,10 @@ function productPicker({wh, have = [], onPick, newName}) {
     $('#qnName').value ? $('#qnSku').focus() : $('#qnName').focus();
     $('#qnBack').onclick = () => { if (newName) return closePicker(); main.hidden = false; box.hidden = true; foot.hidden = false; nf.hidden = true; m.querySelector('.m-head h3').textContent = '选择商品'; $('#pkKw').focus(); };
     $('#qnOk').onclick = async () => {
-      const v = {sku:$('#qnSku').value.trim(), barcode:$('#qnBar').value.trim(), name:$('#qnName').value.trim(), spec:$('#qnSpec').value.trim(), category:$('#qnCat').value.trim(), unit:$('#qnUnit').value.trim(), stock:0, safety:0};
+      const rawQnCat = $('#qnCat').value.trim();
+      const syncRuleOnSubmit = typeof resolveCatRuleClient === 'function' ? resolveCatRuleClient(rawQnCat) : { matched: false };
+      const qnSkuVal = (!qnSkuManual && syncRuleOnSubmit && syncRuleOnSubmit.matched) ? '' : $('#qnSku').value.trim();
+      const v = {sku:qnSkuVal, barcode:$('#qnBar').value.trim(), name:$('#qnName').value.trim(), spec:$('#qnSpec').value.trim(), category:rawQnCat, unit:$('#qnUnit').value.trim(), stock:0, safety:0};
       if (!v.unit) return toast('请填写基本单位','error'),$('#qnUnit').focus();
       if (co && $('#qnCost')) v.cost = +$('#qnCost').value || 0;
       if (sp && $('#qnPrice')) v.price = +$('#qnPrice').value || 0;
@@ -13187,8 +13195,8 @@ function importOpen() {
       <li>系统导出的文件（如带 <code>成本价(CNY)</code>、<code>供应商单价(CNY)</code> 表头）可直接原样回导，自动识别剔除币种后缀</li>
       <li>「辅助单位」写法如 <code>中包装=10/中包装条码@32；外箱=100/外箱条码@300</code>，<code>@</code> 后是该单位销售价，留空按基本价自动换算</li>
       <li>支持 .xlsx / .xls / .csv；任何一行出错都不会导入，先预览确认</li></ol>
-    <div style="margin-top:10px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">${activeWhs.length === 0 ? '<div style="color:var(--red);font-size:12px">当前账号未绑定可用仓库；若 Excel 未填写「仓库」列将无法入库，请联系管理员在「系统设置 → 多仓库数据权限」绑定仓库。</div>' : `<label class="field" style="min-width:220px;flex:1;margin:0"><span>默认目标仓库（Excel 未填「仓库」列时使用）</span><select id="imWh">${activeWhs.map(w => `<option value="${esc(w.id)}" ${w.id === defWhId ? 'selected' : ''}>${esc(w.name)}${w.code ? ` (${esc(w.code)})` : ''}${w.shared ? '（共享仓）' : ''}</option>`).join('')}</select></label>`}</div>
-    <p class="sub-t" style="margin:6px 0 0">Excel 行内填写了「仓库」（名称/编码/ID）时优先按行内仓库导入，留空则落入上方所选仓库或主仓。</p>
+    <div style="margin-top:10px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">${activeWhs.length === 0 ? '<div style="color:var(--red);font-size:12px">当前账号未绑定可用仓库；若 Excel 未填写「仓库」列将无法入库，请联系管理员在「系统设置 → 多仓库数据权限」绑定仓库。</div>' : `<label class="field" style="min-width:220px;flex:1;margin:0"><span>默认目标仓库（Excel 未填「仓库」列时使用）</span><select id="imWh"><option value="" selected>按分类默认仓（未配置则落入默认主仓）</option>${activeWhs.map(w => `<option value="${esc(w.id)}">${esc(w.name)}${w.code ? ` (${esc(w.code)})` : ''}${w.shared ? '（共享仓）' : ''}</option>`).join('')}</select></label>`}</div>
+    <p class="sub-t" style="margin:6px 0 0">目标仓库优先级：1. Excel 行内「仓库」列 → 2. 若上方指定具体仓库则按所选仓库 → 3. 选「按分类默认仓」时按分类默认仓库 → 4. 账号/系统默认主仓。</p>
     <label class="chk" style="margin-top:8px"><input type="checkbox" id="imUpd" checked>编码已存在时更新商品档案（取消则跳过这些行）</label>
     ${isAdmin() ? '<label class="chk" style="margin-top:6px"><input type="checkbox" id="imForceCost">允许强制覆盖有库存商品的成本价（仅管理员，慎用）</label>' : ''}</div>
     <div class="m-foot"><button class="btn" style="margin-right:auto" id="imTpl">${ic('download')}下载模板</button><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="imPick">${ic('upload')}选择文件</button></div>`);

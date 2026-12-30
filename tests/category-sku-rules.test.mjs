@@ -539,3 +539,110 @@ test('10. Same-product sku===barcode compatibility and migrate-legacy / rehome-b
   const pLj = (await req('POST', '/api/products', { name: '游标千分尺', category: '28、量具刃具磨具/280102-千分尺', unit: '把' }, adminToken)).data;
   assert.equal(pLj.sku, 'LJ0001');
 });
+
+test('10. P1 import full-code occupancy: auto-SKU never collides with explicit SKU, primary barcode, or auxiliary unit barcode (both orders, case-insensitive, update & rollback)', async t => {
+  const { req, adminToken } = await startServer(t);
+  await req('PUT', '/api/categories', { list: ['刀具'] }, adminToken);
+  await req('PUT', '/api/categories/rules', { category: '刀具', rule: { skuMode: 'custom', prefix: 'D', digits: 6, startNo: 1 } }, adminToken);
+
+  const rowsRev = [
+    { sku: '', name: '自动刀具先', category: '刀具', unit: '把' },
+    { sku: 'EXP-U1', name: '辅助条码占用D1', category: '刀具', unit: '把', units: '箱=10/d000001' },
+  ];
+  const prevRev = await req('POST', '/api/products/import/preview', { rows: rowsRev, strictCategoryMatch: true }, adminToken);
+  assert.equal(prevRev.status, 200, prevRev.text);
+  assert.equal(prevRev.data.canConfirm, true);
+  assert.equal(prevRev.data.rows[0].sku, 'D000002', 'Auto SKU must skip D000001 reserved by row 2 auxiliary unit barcode');
+  const comRev = await req('POST', '/api/products/import', { rows: rowsRev, strictCategoryMatch: true }, adminToken);
+  assert.equal(comRev.status, 200, comRev.text);
+  assert.equal(comRev.data.created, 2);
+
+  const rowsClash = [
+    { sku: 'VALID-NEW-1', name: '合法新商品应被回滚', category: '刀具', unit: '把' },
+    { sku: 'CLASH-U1', name: '碰撞辅助条码商品', category: '刀具', unit: '把', barcode: 'D000001' },
+  ];
+  const prevClash = await req('POST', '/api/products/import/preview', { rows: rowsClash, strictCategoryMatch: true }, adminToken);
+  assert.equal(prevClash.status, 200);
+  assert.equal(prevClash.data.canConfirm, false);
+  assert.match(prevClash.data.rows[1].errors.join('；'), /占用|重复/);
+  const comClash = await req('POST', '/api/products/import', { rows: rowsClash, strictCategoryMatch: true }, adminToken);
+  assert.ok(comClash.status >= 400);
+  const afterRollback = (await req('GET', '/api/data', undefined, adminToken)).data.data.products;
+  assert.equal(afterRollback.some(p => p.sku === 'VALID-NEW-1'), false, 'Failed import must roll back entire batch');
+
+  const samePrimary = await req('POST', '/api/products/import', {
+    rows: [{ sku: 'SAME-BC-01', name: '同码主条码兼容', category: '刀具', unit: '把', barcode: 'SAME-BC-01' }],
+    strictCategoryMatch: true,
+  }, adminToken);
+  assert.equal(samePrimary.status, 200, samePrimary.text);
+  const sameUnit = await req('POST', '/api/products/import/preview', {
+    rows: [{ sku: 'SAME-U-01', name: '同码辅助条码拒绝', category: '刀具', unit: '把', units: '箱=10/same-u-01' }],
+    strictCategoryMatch: true,
+  }, adminToken);
+  assert.equal(sameUnit.data.canConfirm, false);
+  assert.match(sameUnit.data.rows[0].errors.join('；'), /辅助单位条码/);
+
+  const exUnit = await req('POST', '/api/products', { sku: 'HOST-01', name: '宿主商品', category: '刀具', unit: '把', units: [{ name: '箱', rate: 10, barcode: 'D000003' }] }, adminToken);
+  assert.equal(exUnit.status, 200);
+  const autoAfter = await req('POST', '/api/products/import', {
+    rows: [{ sku: '', name: '自动跳过已有辅助条码', category: '刀具', unit: '把' }],
+    strictCategoryMatch: true,
+  }, adminToken);
+  assert.equal(autoAfter.status, 200, autoAfter.text);
+  const allP = (await req('GET', '/api/data', undefined, adminToken)).data.data.products;
+  assert.equal(allP.find(p => p.name === '自动跳过已有辅助条码').sku, 'D000004');
+  const owners = new Map();
+  for (const p of allP) {
+    const uniqSelf = new Set([p.sku, p.barcode, ...(p.units || []).map(u => u.barcode)].filter(Boolean).map(c => c.toLowerCase()));
+    for (const c of uniqSelf) {
+      assert.ok(!owners.has(c), `Duplicate cross-product code ${c}: ${owners.get(c)} vs ${p.sku}`);
+      owners.set(c, p.sku);
+    }
+  }
+});
+
+test('11. P2 blank SKU + ambiguous leaf category returns blocking group with candidates BEFORE blank-SKU error', async t => {
+  const { req, adminToken } = await startServer(t);
+  await req('PUT', '/api/categories', { list: ['工具/专用', '设备/专用'] }, adminToken);
+  await req('PUT', '/api/categories/rules', { category: '工具/专用', rule: { skuMode: 'custom', prefix: 'T', digits: 5, startNo: 1 } }, adminToken);
+  await req('PUT', '/api/categories/rules', { category: '设备/专用', rule: { skuMode: 'custom', prefix: 'E', digits: 5, startNo: 1 } }, adminToken);
+
+  const rows = [{ sku: '', name: '同名叶分类自动编码测试', category: '专用', unit: '件' }];
+  const prev1 = await req('POST', '/api/products/import/preview', { rows, strictCategoryMatch: true }, adminToken);
+  assert.equal(prev1.status, 200, prev1.text);
+  assert.equal(prev1.data.canConfirm, false);
+  const grp = prev1.data.categoryGroups.find(g => g.rawCategory === '专用');
+  assert.ok(grp, 'Ambiguous category group must be returned');
+  assert.equal(grp.blocking, true, 'Group must be blocking=true');
+  assert.deepEqual([...grp.candidates].sort(), ['工具/专用', '设备/专用']);
+  assert.doesNotMatch(prev1.data.rows[0].errors.join('；'), /^商品编码为空$/);
+  assert.match(prev1.data.rows[0].errors.join('；'), /请先在上方分类面板指定完整分类/);
+
+  const prev2 = await req('POST', '/api/products/import/preview', {
+    rows,
+    strictCategoryMatch: true,
+    categoryResolutions: { 专用: { action: 'map', target: '工具/专用' } },
+  }, adminToken);
+  assert.equal(prev2.status, 200, prev2.text);
+  assert.equal(prev2.data.canConfirm, true);
+  assert.equal(prev2.data.rows[0].sku, 'T00001');
+
+  const com = await req('POST', '/api/products/import', {
+    rows,
+    strictCategoryMatch: true,
+    categoryResolutions: { 专用: { action: 'map', target: '工具/专用' } },
+  }, adminToken);
+  assert.equal(com.status, 200, com.text);
+  assert.equal(com.data.created, 1);
+  const created = (await req('GET', '/api/data', undefined, adminToken)).data.data.products.find(p => p.name === '同名叶分类自动编码测试');
+  assert.equal(created.sku, 'T00001');
+  assert.equal(created.category, '工具/专用');
+});
+
+test('12. Frontend guards: quickNew clears stale nextSku synchronously & importOpen defaults to 按分类默认仓', async () => {
+  const html = fs.readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  assert.match(html, /const syncRule = typeof resolveCatRuleClient === 'function' \? resolveCatRuleClient\(catVal\) : \{ matched: false \};\s*if \(syncRule && syncRule\.matched && !qnSkuManual\)/);
+  assert.match(html, /const qnSkuVal = \(!qnSkuManual && syncRuleOnSubmit && syncRuleOnSubmit\.matched\) \? '' : \$\('#qnSku'\)\.value\.trim\(\);/);
+  assert.match(html, /<option value="" selected>按分类默认仓（未配置则落入默认主仓）<\/option>/);
+  assert.match(html, /目标仓库优先级：1\. Excel 行内「仓库」列 → 2\. 若上方指定具体仓库则按所选仓库 → 3\. 选「按分类默认仓」时按分类默认仓库 → 4\. 账号\/系统默认主仓。/);
+});
