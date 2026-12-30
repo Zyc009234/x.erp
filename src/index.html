@@ -1020,6 +1020,48 @@ html.mobile-edition .mob-hub-btn svg.i{width:19px;height:19px;color:var(--mob-te
 .dash-cc-tbl td{color:var(--cc-text);padding:7px 8px;border-bottom:1px solid rgba(255,255,255,.06);vertical-align:middle}
 .dash-cc-tbl .num{text-align:right;font-variant-numeric:tabular-nums}
 .dash-cc-empty{padding:28px 10px;text-align:center;color:var(--cc-muted);font-size:12.5px}
+.dash-cc-age-pills{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:10px}
+.dash-cc-age-pill{padding:8px 10px;border-radius:9px;border:1px solid rgba(255,255,255,.09);background:rgba(255,255,255,.03);cursor:pointer;transition:.15s;min-width:0}
+.dash-cc-age-pill:hover{border-color:var(--cc-accent);background:rgba(0,229,255,.09)}
+.dash-cc[data-dash-theme="luxury"] .dash-cc-age-pill:hover{background:rgba(212,175,55,.1)}
+.dash-cc-age-pill small{display:block;font-size:11px;color:var(--cc-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dash-cc-age-pill b{display:block;font-size:15px;line-height:1.25;margin-top:2px;color:var(--cc-text);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dash-cc-age-pill span{display:block;font-size:10.5px;color:var(--cc-muted);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dash-cc-age-pill.warn b{color:var(--cc-warn)}
+.dash-cc-age-pill.bad b{color:var(--cc-bad)}
+.dash-cc-age-pill.ro{cursor:default}
+.dash-cc-age-pill.ro:hover{border-color:rgba(255,255,255,.09);background:rgba(255,255,255,.03)}
+.dash-cc-age-row{display:grid;grid-template-columns:58px minmax(0,1fr) auto;gap:9px;align-items:center;padding:7px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.06);background:rgba(255,255,255,.02);margin-bottom:6px;cursor:pointer;transition:.15s}
+.dash-cc-age-row:hover{border-color:var(--cc-accent);background:rgba(0,229,255,.08)}
+.dash-cc[data-dash-theme="luxury"] .dash-cc-age-row:hover{background:rgba(212,175,55,.09)}
+.dash-cc-age-row.ro{cursor:default}
+.dash-cc-age-row.ro:hover{border-color:rgba(255,255,255,.06);background:rgba(255,255,255,.02)}
+.dash-cc-age-tag{display:inline-block;padding:2px 6px;border-radius:6px;font-size:11px;font-weight:700;text-align:center;color:#fff;white-space:nowrap}
+.dash-cc-age-mid{min-width:0}
+.dash-cc-age-txt{font-size:12px;color:var(--cc-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dash-cc-age-val{font-size:12.5px;font-weight:700;color:var(--cc-accent);font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
+.dash-cc-age-foot{margin-top:8px;font-size:11px;color:var(--cc-muted);line-height:1.5;display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center}
+.dash-cc-age-note{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:5px;background:rgba(251,191,36,.12);color:var(--cc-warn);font-size:10.5px}
+.dash-cc-age-note.bad{background:rgba(251,113,133,.14);color:var(--cc-bad);cursor:pointer}
+.dash-cc-age-note.bad.ro{cursor:default}
+.dash-cc-alert-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.dash-cc-badge{display:inline-block;padding:2px 6px;border-radius:5px;font-size:11px;font-weight:700;white-space:nowrap}
+.dash-cc-badge.red{background:rgba(251,113,133,.16);color:var(--cc-bad)}
+.dash-cc-badge.orange{background:rgba(251,191,36,.16);color:var(--cc-warn)}
+.dash-cc-badge.green{background:rgba(52,211,153,.16);color:var(--cc-ok)}
+.dash-cc-ph-ops{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-left:auto}
+@media (max-width:600px){
+  .dash-cc-ph{flex-wrap:wrap}
+  .dash-cc-age-pills{grid-template-columns:1fr}
+  .dash-cc-age-pill{min-height:42px;display:grid;grid-template-columns:1fr auto;grid-template-areas:"lbl val" "sub val";align-items:center;gap:0 8px}
+  .dash-cc-age-pill small{grid-area:lbl}
+  .dash-cc-age-pill span{grid-area:sub}
+  .dash-cc-age-pill b{grid-area:val;margin:0;text-align:right}
+  .dash-cc-age-row{min-height:40px;grid-template-columns:56px minmax(0,1fr) auto;gap:7px;padding:7px}
+  .dash-cc-alert-tabs .dash-cc-btn{min-height:34px;flex:1 1 auto;justify-content:center}
+  .dash-cc-panel{padding:12px}
+  .dash-cc-tbl th,.dash-cc-tbl td{padding:6px 5px;font-size:11.5px}
+}
 .dash-cc.dash-eco *,.dash-cc.dash-eco *::before,.dash-cc.dash-eco *::after{animation:none!important;transition:none!important}
 @media (prefers-reduced-motion:reduce){.dash-cc *,.dash-cc *::before,.dash-cc *::after{animation:none!important;transition:none!important}}
 /* ================= end command-center dashboard ================= */
@@ -1556,21 +1598,123 @@ function effectiveStaleDays(p, cfg = invAlertCfg(), wh = '') {
   }
   return cfg.staleDays;
 }
-function summarizeAgingYearBuckets(rows) {
-  const out = AGE_YEAR_BUCKETS.map(b => ({ key: b.key, label: b.label, skuCount: 0, qty: 0, amount: 0, pct: 0 }));
-  let totalAmount = 0;
-  for (const r of (rows || [])) {
+function summarizeAgingYearBuckets(rows, opts = {}) {
+  const _fmtNum = q => (typeof num === 'function' ? num(q) : String(Math.round(q * 10000) / 10000));
+  const _addUnit = (mapObj, u, q) => {
+    const val = +q || 0;
+    if (!(Math.abs(val) > 1e-8)) return;
+    const k = String(u || '件').trim() || '件';
+    mapObj[k] = Math.round(((mapObj[k] || 0) + val) * 10000) / 10000;
+  };
+  const _fmtUnit = (mapObj) => {
+    const list = Object.entries(mapObj).filter(([, q]) => Math.abs(q) > 1e-8);
+    if (!list.length) return { text: '0', full: '0', mixed: false, list: [] };
+    if (list.length === 1) {
+      const [u, q] = list[0];
+      const t = `${_fmtNum(q)} ${u}`;
+      return { text: t, full: t, mixed: false, list };
+    }
+    const parts = list.map(([u, q]) => `${_fmtNum(q)} ${u}`);
+    const text = parts.length <= 2 ? parts.join(' / ') : `${parts.slice(0, 2).join(' / ')} 等${parts.length}种单位`;
+    return { text, full: parts.join(' · '), mixed: true, list };
+  };
+  const _bucketSets = AGE_YEAR_BUCKETS.map(() => new Set());
+  const _bucketUnits = AGE_YEAR_BUCKETS.map(() => ({}));
+  const out = AGE_YEAR_BUCKETS.map(b => ({ key: b.key, label: b.label, skuCount: 0, qty: 0, amount: 0, pct: 0, unitMap: {}, unitList: [], qtyText: '0', qtyTitle: '0' }));
+  const totalSkuSet = new Set();
+  const over1ySkuSet = new Set();
+  const over1yUnits = {};
+  const estSkuSet = new Set();
+  const uncSkuSet = new Set();
+  const uncUnits = {};
+  const trSkuSet = new Set();
+  let totalAmount = 0, over1yQty = 0, over1yCents = 0, uncQty = 0, uncCents = 0, crossBucketSkuCount = 0;
+  const srcRows = rows || [];
+  for (let ri = 0; ri < srcRows.length; ri++) {
+    const r = srcRows[ri];
+    if (!r) continue;
+    const sid = r.p && r.p.id != null ? String(r.p.id) : `__idx_${ri}`;
+    const unit = String((r.p && r.p.unit) || '件').trim() || '件';
     const yb = r.yBuckets || [0, 0, 0, 0];
     const ya = r.yAmounts || [0, 0, 0, 0];
+    totalSkuSet.add(sid);
+    let hitBuckets = 0, hitOver1y = false;
     for (let i = 0; i < 4; i++) {
-      if ((+yb[i] || 0) > 1e-8) out[i].skuCount++;
-      out[i].qty = Math.round((out[i].qty + (+yb[i] || 0)) * 10000) / 10000;
-      out[i].amount = Math.round((out[i].amount + (+ya[i] || 0)) * 100) / 100;
+      const q = +yb[i] || 0;
+      const a = +ya[i] || 0;
+      if (q > 1e-8) {
+        _bucketSets[i].add(sid);
+        _addUnit(_bucketUnits[i], unit, q);
+        hitBuckets++;
+        if (i >= 1) { hitOver1y = true; over1yQty = Math.round((over1yQty + q) * 10000) / 10000; _addUnit(over1yUnits, unit, q); }
+      }
+      if (i >= 1) over1yCents += Math.round(a * 100);
+      out[i].qty = Math.round((out[i].qty + q) * 10000) / 10000;
+      out[i].amount = Math.round((out[i].amount + a) * 100) / 100;
     }
+    if (hitBuckets >= 2) crossBucketSkuCount++;
+    if (hitOver1y) over1ySkuSet.add(sid);
+    if (r.unconfirmedDate || (+r.unconfirmedQty || 0) > 1e-8) {
+      uncSkuSet.add(sid);
+      uncQty = Math.round((uncQty + (+r.unconfirmedQty || 0)) * 10000) / 10000;
+      uncCents += Math.round((+r.unconfirmedAmount || 0) * 100);
+      _addUnit(uncUnits, unit, +r.unconfirmedQty || 0);
+    } else if (r.estimated) {
+      estSkuSet.add(sid);
+    }
+    if (r.transferInUsed) trSkuSet.add(sid);
     totalAmount = Math.round((totalAmount + (+r.amount || 0)) * 100) / 100;
   }
-  for (const b of out) b.pct = totalAmount > 0 ? Math.round(b.amount / totalAmount * 1000) / 10 : 0;
-  return { buckets: out, totalAmount, totalSku: (rows || []).length };
+  let bucketSkuSum = 0;
+  for (let i = 0; i < out.length; i++) {
+    out[i].skuCount = _bucketSets[i].size;
+    bucketSkuSum += out[i].skuCount;
+    out[i].unitMap = _bucketUnits[i];
+    const uf = _fmtUnit(_bucketUnits[i]);
+    out[i].unitList = uf.list;
+    out[i].qtyText = uf.text;
+    out[i].qtyTitle = uf.full;
+    out[i].pct = totalAmount > 0 ? Math.round(out[i].amount / totalAmount * 1000) / 10 : 0;
+  }
+  const overFmt = _fmtUnit(over1yUnits);
+  const uncFmt = _fmtUnit(uncUnits);
+  const over1yAmount = +(over1yCents / 100).toFixed(2);
+  let zeroStockSku = 0, negStockSku = 0;
+  if (opts && Array.isArray(opts.scopedProducts)) {
+    const qtyOf = typeof opts.qtyOf === 'function' ? opts.qtyOf : (p => Number(p && p.stock || 0));
+    for (const p of opts.scopedProducts) {
+      const q = Number(qtyOf(p) || 0);
+      if (q < -1e-8) negStockSku++;
+      else if (Math.abs(q) <= 1e-8) zeroStockSku++;
+    }
+  }
+  return {
+    buckets: out,
+    totalAmount,
+    totalSku: totalSkuSet.size,
+    bucketSkuSum,
+    crossBucketSkuCount,
+    over1y: {
+      skuCount: over1ySkuSet.size,
+      qty: over1yQty,
+      amount: over1yAmount,
+      pct: totalAmount > 0 ? Math.round(over1yAmount / totalAmount * 1000) / 10 : 0,
+      unitMap: over1yUnits,
+      unitList: overFmt.list,
+      qtyText: overFmt.text,
+      qtyTitle: overFmt.full,
+    },
+    estimatedSku: estSkuSet.size,
+    unconfirmedSku: uncSkuSet.size,
+    unconfirmedQty: uncQty,
+    unconfirmedAmount: +(uncCents / 100).toFixed(2),
+    unconfirmedUnitMap: uncUnits,
+    unconfirmedQtyText: uncFmt.text,
+    unconfirmedQtyTitle: uncFmt.full,
+    transferInSku: trSkuSet.size,
+    zeroStockSku,
+    negStockSku,
+  };
 }
 function invAlertConfigModal() {
   const cfg = invAlertCfg();
@@ -3351,9 +3495,14 @@ function pageDashboard() {
   const needsStockAgg = cfgCards.some(k => ['month_in', 'month_out', 'cum_in', 'cum_out'].includes(k)) || dashTheme !== 'classic' || isWhMode;
   const alertCfg = typeof invAlertCfg === 'function' ? invAlertCfg() : { staleDays: 90, idleDays: 180, catStaleDays: {}, whStaleDays: {} };
   const dashAgeRows = (canInvCard && typeof agingRows === 'function') ? agingRows(null) : [];
-  const dashAgeSum = typeof summarizeAgingYearBuckets === 'function' ? summarizeAgingYearBuckets(dashAgeRows) : { buckets: [], totalAmount: 0, totalSku: 0 };
+  const dashAgeSum = typeof summarizeAgingYearBuckets === 'function'
+    ? summarizeAgingYearBuckets(dashAgeRows, { scopedProducts: db.products || [], qtyOf: p => Number(p && p.stock || 0) })
+    : { buckets: [], totalAmount: 0, totalSku: 0, bucketSkuSum: 0, crossBucketSkuCount: 0, over1y: { skuCount: 0, qty: 0, amount: 0, pct: 0, qtyText: '0', qtyTitle: '' }, estimatedSku: 0, unconfirmedSku: 0, unconfirmedQty: 0, unconfirmedAmount: 0, unconfirmedQtyText: '0', unconfirmedQtyTitle: '', transferInSku: 0, zeroStockSku: 0, negStockSku: 0 };
   const dashStaleRows = dashAgeRows.filter(r => r.stale);
   const dashIdleRows = dashAgeRows.filter(r => r.longIdle);
+  const canOpenAgingPage = (isAdmin() || can('inv.view') || can('inv.in') || can('inv.out'))
+    && (typeof wpAllowsPage !== 'function' || wpAllowsPage('inventory'))
+    && (typeof wpAllowsInvTab !== 'function' || wpAllowsInvTab('aging'));
   const _prodById = new Map((db.products || []).map(p => [p.id, p]));
   const _unitOfProd = p => (p && p.unit && String(p.unit).trim()) || '件';
   const _addUnitMap = (m, u, q) => {
@@ -3409,11 +3558,12 @@ function pageDashboard() {
   const mOutFmt = _fmtUnitAgg(mOutMap, '0');
   const cInFmt = _fmtUnitAgg(cInMap, '0');
   const cOutFmt = _fmtUnitAgg(cOutMap, '0');
-  const hasSensitiveCard = cfgCards.some(k =>
+  const hasSensitiveCard = (canInvCard && co) || cfgCards.some(k =>
     (k === 'month_sales' && canSalesCard) ||
     (k === 'month_profit' && canSalesCard && co) ||
     (k === 'receivable' && canRecvCard) ||
     (k === 'stock_value' && canInvCard && co) ||
+    (k === 'aging_over_1y' && canInvCard && co) ||
     (k === 'month_purchase' && canPurCard) ||
     (k === 'payable' && canPayCard)
   );
@@ -3462,11 +3612,10 @@ function pageDashboard() {
       else if (ck === 'stock_sku_count') kpiCards.push(kpi('在库物料种数', sumK ? `${sumK.endingStock.skuCount} 种` : `${(db.products || []).filter(p => +p.stock > 0).length} 种`, 'warehouse', 'blue', `<div class="trend"><span>${sumK ? `预警 ${sumK.endingStock.lowStockCount} · 负库存 ${sumK.endingStock.negativeSkuCount}` : '当前口径'}</span></div>`));
       else if (ck === 'plan_overdue_lines') kpiCards.push(kpi('采购逾期项数', sumK ? `${sumK.planPending.overdueLines} 项` : '—', 'alert', 'red', `<div class="trend"><span>${sumK ? '超过需求日期未到齐' : '加载中'}</span></div>`));
     } else if (ck === 'aging_over_1y' && canInvCard) {
-      const overAmt = dashAgeSum.buckets.slice(1).reduce((s, b) => s + b.amount, 0);
-      const overSku = new Set(dashAgeRows.filter(r => (r.yBuckets[1] + r.yBuckets[2] + r.yBuckets[3]) > 1e-8).map(r => r.p.id)).size;
-      kpiCards.push(kpi('1年以上库龄', co ? (showMoney ? globalCnyMoneyK(overAmt) : DASH_MASK) : `${overSku} 项`, 'clock', 'orange', `<div class="trend"><span>${overSku} 个 SKU</span></div>`));
+      const ov = dashAgeSum.over1y || { skuCount: 0, amount: 0, qtyText: '0' };
+      kpiCards.push(kpi('1年以上库龄', co ? (showMoney ? globalCnyMoneyK(ov.amount) : DASH_MASK) : `${ov.skuCount} 项`, 'clock', 'orange', `<div class="trend"><span>${ov.skuCount} 个 SKU${ov.qtyText && ov.qtyText !== '0' ? ` · ${esc(ov.qtyText)}` : ''}</span></div>`));
     } else if (ck === 'stale_alert' && canInvCard) {
-      kpiCards.push(kpi('呆滞预警数', `${dashStaleRows.length} 项`, 'alert', 'red', `<div class="trend"><span>≥${alertCfg.staleDays}天未出库</span></div>`));
+      kpiCards.push(kpi('呆滞预警数', `${dashStaleRows.length} 项`, 'alert', 'red', `<div class="trend"><span>≥${alertCfg.staleDays}天未出库 · 长期未耗 ${dashIdleRows.length} 项</span></div>`));
     }
   }
   const kpiGridCols = kpiCards.length >= 4 ? 'g4' : kpiCards.length === 3 ? 'g3' : kpiCards.length === 2 ? 'g2' : 'g1';
@@ -3482,9 +3631,10 @@ function pageDashboard() {
     if (typeof renderCommandCenterDashboard === 'function') {
       renderCommandCenterDashboard({
         theme: dashTheme, dyn: dashDyn, isWhMode, _wpNoSales, _wpNoFin, _wpNoPur,
-        canSalesCard, canRecvCard, canInvCard, canInvInCard, canInvOutCard, canPurCard, canPayCard,
+        canSalesCard, canRecvCard, canInvCard, canInvInCard, canInvOutCard, canPurCard, canPayCard, canOpenAgingPage,
         co, showMoney, hasSensitiveCard, cfgCards, cur, prev, S, sm, curS, prevS, curP, prevP,
-        recv, toShip, toApprove, toIn, money, moneyK,
+        recv, toShip, toApprove, toIn, money, moneyK, low, alertCfg,
+        dashAgeRows, dashAgeSum, dashStaleRows, dashIdleRows,
         _prodById, _unitOfProd, _addUnitMap, _fmtUnitAgg,
       });
       return;
@@ -3519,20 +3669,35 @@ function pageDashboard() {
   }
   if (canInvCard) {
     const alertTab = (typeof ui !== 'undefined' && ui && ui.dashAlertTab) || 'low';
+    const ov = dashAgeSum.over1y || { skuCount: 0, amount: 0, pct: 0, qtyText: '0', qtyTitle: '0' };
+    const lowGoAct = (typeof PAGES === 'undefined' || (PAGES.products && visiblePage(PAGES.products))) ? 'data-act="goFilter" data-id="products|stock|预警"' : 'data-act="goInvTodo" data-id="low"';
+    const alertGoAttr = alertTab === 'stale' ? (canOpenAgingPage ? 'data-act="goAgingBucket" data-id="stale"' : '') : alertTab === 'idle' ? (canOpenAgingPage ? 'data-act="goAgingBucket" data-id="idle"' : '') : lowGoAct;
     const alertBody = alertTab === 'stale'
-      ? (dashStaleRows.slice(0, 6).map(r => `<tr><td style="max-width:130px;overflow:hidden;text-overflow:ellipsis" title="${esc(r.p.name)}">${esc(r.p.name)}</td><td class="num">${num(r.p.stock)}</td><td class="num">${r.idle}天</td><td>${badge('呆滞', 'red')}</td></tr>`).join('') || `<tr><td colspan="4"><div class="empty">暂无呆滞物资</div></td></tr>`)
+      ? (dashStaleRows.slice(0, 6).map(r => `<tr><td style="max-width:130px;overflow:hidden;text-overflow:ellipsis" title="${esc(r.p.name)}">${esc(r.p.name)}</td><td class="num">${num(r.stock ?? r.p.stock)} ${esc(_unitOfProd(r.p))}</td><td class="num">${r.idle}天</td><td>${badge('呆滞', 'red')}</td></tr>`).join('') || `<tr><td colspan="4"><div class="empty">暂无呆滞物资</div></td></tr>`)
       : alertTab === 'idle'
-      ? (dashIdleRows.slice(0, 6).map(r => `<tr><td style="max-width:130px;overflow:hidden;text-overflow:ellipsis" title="${esc(r.p.name)}">${esc(r.p.name)}</td><td class="num">${num(r.p.stock)}</td><td class="num">${r.idle}天</td><td>${badge('长期未耗', 'orange')}</td></tr>`).join('') || `<tr><td colspan="4"><div class="empty">暂无长期未消耗物资</div></td></tr>`)
-      : (low.slice(0, 6).map(p => { const [t, c] = stockStatus(p); return `<tr><td style="max-width:130px;overflow:hidden;text-overflow:ellipsis" title="${esc(p.name)}">${esc(p.name)}</td><td class="num">${p.stock}</td><td class="num">${p.safety}</td><td>${badge(t, c)}</td></tr>`; }).join('') || `<tr><td colspan="4"><div class="empty">库存充足 ✨</div></td></tr>`);
-    bottomCards.push(`<div class="card" id="dashAgingCard"><div class="card-head"><h3>库龄分档</h3><span class="more" data-act="goAgingBucket" data-id="">全部明细 ›</span></div><div class="card-body">
-      ${(dashAgeSum.buckets.length ? dashAgeSum.buckets : [{ key: '1y', label: '1年内', skuCount: 0, qty: 0, amount: 0, pct: 0 }, { key: '1_2y', label: '1–2年', skuCount: 0, qty: 0, amount: 0, pct: 0 }, { key: '2_3y', label: '2–3年', skuCount: 0, qty: 0, amount: 0, pct: 0 }, { key: '3y_plus', label: '3年以上', skuCount: 0, qty: 0, amount: 0, pct: 0 }]).map((b, idx) => `<div class="rank" style="cursor:pointer" data-act="goAgingBucket" data-id="${b.key}" title="点击查看${b.label}库龄明细">
+      ? (dashIdleRows.slice(0, 6).map(r => `<tr><td style="max-width:130px;overflow:hidden;text-overflow:ellipsis" title="${esc(r.p.name)}">${esc(r.p.name)}</td><td class="num">${num(r.stock ?? r.p.stock)} ${esc(_unitOfProd(r.p))}</td><td class="num">${r.idle}天</td><td>${badge('长期未耗', 'orange')}</td></tr>`).join('') || `<tr><td colspan="4"><div class="empty">暂无长期未消耗物资</div></td></tr>`)
+      : (low.slice(0, 6).map(p => { const [t, c] = stockStatus(p); return `<tr><td style="max-width:130px;overflow:hidden;text-overflow:ellipsis" title="${esc(p.name)}">${esc(p.name)}</td><td class="num">${num(p.stock)} ${esc(_unitOfProd(p))}</td><td class="num">${num(p.safety)}</td><td>${badge(t, c)}</td></tr>`; }).join('') || `<tr><td colspan="4"><div class="empty">库存充足 ✨</div></td></tr>`);
+    const ageNotes = [];
+    if (dashAgeSum.estimatedSku > 0) ageNotes.push(`含建档日估算 ${dashAgeSum.estimatedSku} SKU`);
+    if (dashAgeSum.unconfirmedSku > 0) ageNotes.push(`<a class="link" style="color:var(--red)" ${canOpenAgingPage ? 'data-act="goAgingBucket" data-id="unconfirmed"' : ''}>缺失日期无法确认 ${dashAgeSum.unconfirmedSku} SKU（${esc(dashAgeSum.unconfirmedQtyText)}）</a>`);
+    if (dashAgeSum.zeroStockSku > 0 || dashAgeSum.negStockSku > 0) ageNotes.push(`未计入零库存 ${dashAgeSum.zeroStockSku} / 负库存 ${dashAgeSum.negStockSku} SKU`);
+    const ageClick = key => canOpenAgingPage ? `style="cursor:pointer" data-act="goAgingBucket" data-id="${key}"` : '';
+    const ageBuckets = dashAgeSum.buckets.length ? dashAgeSum.buckets : [{ key: '1y', label: '1年内', skuCount: 0, qty: 0, amount: 0, pct: 0, qtyText: '0', qtyTitle: '0' }, { key: '1_2y', label: '1–2年', skuCount: 0, qty: 0, amount: 0, pct: 0, qtyText: '0', qtyTitle: '0' }, { key: '2_3y', label: '2–3年', skuCount: 0, qty: 0, amount: 0, pct: 0, qtyText: '0', qtyTitle: '0' }, { key: '3y_plus', label: '3年以上', skuCount: 0, qty: 0, amount: 0, pct: 0, qtyText: '0', qtyTitle: '0' }];
+    bottomCards.push(`<div class="card" id="dashAgingCard"><div class="card-head"><h3>库龄分档</h3>${canOpenAgingPage ? '<span class="more" data-act="goAgingBucket" data-id="">全部明细 ›</span>' : ''}</div><div class="card-body">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <div class="sub-t" ${ageClick('over_1y')} style="flex:1 1 130px;padding:6px 9px;border-radius:8px;background:var(--bg);${canOpenAgingPage ? 'cursor:pointer' : ''}">1年以上超龄：<b style="color:var(--orange)">${ov.skuCount} SKU</b> · ${esc(ov.qtyText)}${co ? ` · ${showMoney ? globalCnyMoneyK(ov.amount) : DASH_MASK}` : ''}</div>
+        <div class="sub-t" ${ageClick('stale')} style="padding:6px 9px;border-radius:8px;background:var(--bg);${canOpenAgingPage ? 'cursor:pointer' : ''}">呆滞 <b style="color:var(--red)">${dashStaleRows.length}</b> 项</div>
+        <div class="sub-t" ${ageClick('idle')} style="padding:6px 9px;border-radius:8px;background:var(--bg);${canOpenAgingPage ? 'cursor:pointer' : ''}">长期未耗 <b style="color:var(--orange)">${dashIdleRows.length}</b> 项</div>
+      </div>
+      ${ageBuckets.map((b, idx) => `<div class="rank" ${ageClick(b.key)} title="点击查看${b.label}库龄明细">
         <span class="no" style="background:${['#10b981','#3b82f6','#f59e0b','#ef4444'][idx]};color:#fff;width:auto;padding:0 6px;border-radius:6px;font-size:11px">${b.label}</span>
-        <div class="nm"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${b.skuCount} SKU · 数量 ${num(b.qty)}">${b.skuCount} SKU · 数量 ${num(b.qty)}</div><div class="bar"><i style="width:${Math.max(b.skuCount ? 4 : 0, Math.min(100, b.pct))}%;background:${['#10b981','#3b82f6','#f59e0b','#ef4444'][idx]}"></i></div></div>
+        <div class="nm"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${b.skuCount} SKU · ${esc(b.qtyTitle || b.qtyText)}">${b.skuCount} SKU · ${esc(b.qtyText)}</div><div class="bar"><i style="width:${Math.max(b.skuCount ? 4 : 0, Math.min(100, co ? b.pct : (dashAgeSum.bucketSkuSum ? Math.round(b.skuCount / dashAgeSum.bucketSkuSum * 100) : 0)))}%;background:${['#10b981','#3b82f6','#f59e0b','#ef4444'][idx]}"></i></div></div>
         <b>${co ? (showMoney ? globalCnyMoneyK(b.amount) : DASH_MASK) : `${b.skuCount}项`}</b>
       </div>`).join('')}
-      ${dashAgeSum.totalSku ? `<div class="sub-t" style="margin-top:8px;text-align:right">有库存在档：${dashAgeSum.totalSku} 个 SKU${co ? ` · 总额 ${showMoney ? globalCnyMoneyK(dashAgeSum.totalAmount) : DASH_MASK}` : ''}</div>` : `<div class="sub-t" style="margin-top:8px">暂无正库存数据</div>`}
+      ${dashAgeSum.totalSku ? `<div class="sub-t" style="margin-top:8px;text-align:right">在库去重：${dashAgeSum.totalSku} 个 SKU${dashAgeSum.crossBucketSkuCount ? `（${dashAgeSum.crossBucketSkuCount} 个跨分档，分档合计 ${dashAgeSum.bucketSkuSum}）` : ''}${co ? ` · 总额 ${showMoney ? globalCnyMoneyK(dashAgeSum.totalAmount) : DASH_MASK}` : ''}</div>` : `<div class="sub-t" style="margin-top:8px">暂无正库存数据</div>`}
+      ${ageNotes.length ? `<div class="sub-t" style="margin-top:4px;font-size:11px;display:flex;flex-wrap:wrap;gap:4px 10px">${ageNotes.join(' · ')}</div>` : ''}
     </div></div>`);
-    bottomCards.push(`<div class="card" id="dashAlertCard"><div class="card-head" style="flex-wrap:wrap;gap:6px"><h3>库存与消耗预警</h3><div style="display:flex;gap:6px;align-items:center;margin-left:auto">${isAdmin() ? `<button type="button" class="btn sm" data-act="invAlertConfigModal">预警阈值</button>` : ''}${can('inv.export') || isAdmin() ? `<button type="button" class="btn sm" data-act="exportDashAlerts">导出</button>` : ''}<span class="more" data-act="goAgingBucket" data-id="${alertTab === 'stale' ? 'stale' : alertTab === 'idle' ? 'idle' : ''}">去处理 ›</span></div></div>
+    bottomCards.push(`<div class="card" id="dashAlertCard"><div class="card-head" style="flex-wrap:wrap;gap:6px"><h3>库存与消耗预警</h3><div style="display:flex;gap:6px;align-items:center;margin-left:auto">${isAdmin() ? `<button type="button" class="btn sm" data-act="invAlertConfigModal">预警阈值</button>` : ''}${can('inv.export') || isAdmin() ? `<button type="button" class="btn sm" data-act="exportDashAlerts">导出</button>` : ''}${alertGoAttr ? `<span class="more" ${alertGoAttr}>去处理 ›</span>` : ''}</div></div>
       <div style="display:flex;gap:6px;padding:0 16px 8px;flex-wrap:wrap">
         <button type="button" class="btn sm ${alertTab === 'low' ? 'primary' : ''}" data-act="dashAlertTab" data-id="low">低库存 (${low.length})</button>
         <button type="button" class="btn sm ${alertTab === 'stale' ? 'primary' : ''}" data-act="dashAlertTab" data-id="stale">呆滞 (${dashStaleRows.length})</button>
@@ -3616,11 +3781,17 @@ function _ensureDashPlanSummary(whId) {
 function renderCommandCenterDashboard(env) {
   const {
     theme, dyn, isWhMode, _wpNoSales, _wpNoFin, _wpNoPur,
-    canSalesCard, canRecvCard, canInvCard, canInvInCard, canInvOutCard, canPurCard, canPayCard,
+    canSalesCard, canRecvCard, canInvCard, canInvInCard, canInvOutCard, canPurCard, canPayCard, canOpenAgingPage,
     co, showMoney, hasSensitiveCard, cfgCards, cur, prev, S, sm, curS, prevS, curP, prevP,
     recv, toShip, toApprove, toIn, money, moneyK,
     _prodById, _unitOfProd, _addUnitMap, _fmtUnitAgg,
   } = env;
+  const _alertCfg = env.alertCfg || (typeof invAlertCfg === 'function' ? invAlertCfg() : { staleDays: 90, idleDays: 180, catStaleDays: {}, whStaleDays: {} });
+  const _canOpenAging = canOpenAgingPage !== undefined
+    ? !!canOpenAgingPage
+    : ((isAdmin() || can('inv.view') || can('inv.in') || can('inv.out'))
+      && (typeof wpAllowsPage !== 'function' || wpAllowsPage('inventory'))
+      && (typeof wpAllowsInvTab !== 'function' || wpAllowsInvTab('aging')));
   const isTech = theme === 'tech';
   const accent = isTech ? '#00e5ff' : '#d4af37';
   const accent2 = isTech ? '#38bdf8' : '#f1d58a';
@@ -3664,6 +3835,19 @@ function renderCommandCenterDashboard(env) {
     const saf = Number(p.safety || 0);
     return saf > 0 && prodQtyInScope(p) < saf;
   }) : [];
+  const _emptyAgeSum = { buckets: [], totalAmount: 0, totalSku: 0, bucketSkuSum: 0, crossBucketSkuCount: 0, over1y: { skuCount: 0, qty: 0, amount: 0, pct: 0, qtyText: '0', qtyTitle: '0' }, estimatedSku: 0, unconfirmedSku: 0, unconfirmedQty: 0, unconfirmedAmount: 0, unconfirmedQtyText: '0', unconfirmedQtyTitle: '0', transferInSku: 0, zeroStockSku: 0, negStockSku: 0 };
+  const ccAgeRows = canInvCard
+    ? ((!fWh && !fCat && Array.isArray(env.dashAgeRows))
+      ? env.dashAgeRows
+      : (typeof agingRows === 'function' ? agingRows(null, fWh) : []).filter(r => prodMatchesCat(r.p)))
+    : [];
+  const ccAgeSum = canInvCard
+    ? ((!fWh && !fCat && env.dashAgeSum && env.dashAgeSum.over1y)
+      ? env.dashAgeSum
+      : (typeof summarizeAgingYearBuckets === 'function' ? summarizeAgingYearBuckets(ccAgeRows, { scopedProducts, qtyOf: prodQtyInScope }) : _emptyAgeSum))
+    : _emptyAgeSum;
+  const ccStaleRows = ccAgeRows.filter(r => r.stale);
+  const ccIdleRows = ccAgeRows.filter(r => r.longIdle);
 
   const logs = Array.isArray(db.stockLogs) ? db.stockLogs : [];
   const vset = typeof voidedDocNos === 'function' ? voidedDocNos() : new Set();
@@ -3716,7 +3900,7 @@ function renderCommandCenterDashboard(env) {
   };
 
   // KPIs respecting #239 & permissions & workspace profile & #83 money mask
-  const ccKpi = (title, valHtml, sub, icon, tone = '', extraAttr = '') => `<div class="dash-cc-kpi ${tone}">
+  const ccKpi = (title, valHtml, sub, icon, tone = '', extraAttr = '', cardAttr = '') => `<div class="dash-cc-kpi ${tone}" ${cardAttr}>
     <div class="dash-cc-kpi-top"><span>${esc(title)}</span><span class="dash-cc-kpi-ic">${ic(icon)}</span></div>
     <div class="dash-cc-kpi-val" ${extraAttr}>${valHtml}</div>
     <div class="dash-cc-kpi-sub">${sub}</div>
@@ -3764,6 +3948,13 @@ function renderCommandCenterDashboard(env) {
       else if (ck === 'plan_completion_rate') kpis.push(ccKpi('计划完成率', sumK && sumK.rates.completionRate != null ? `${sumK.rates.completionRate.toFixed(1)}%` : '—', sumK ? `执行率 ${sumK.rates.execRate == null ? '—' : sumK.rates.execRate.toFixed(1) + '%'}` : '加载中', 'chart', ''));
       else if (ck === 'stock_sku_count') kpis.push(ccKpi('在库物料种数', sumK ? `${sumK.endingStock.skuCount} 种` : `${scopedProducts.filter(p => prodQtyInScope(p) > 0).length} 种`, sumK ? `预警 ${sumK.endingStock.lowStockCount} · 负库存 ${sumK.endingStock.negativeSkuCount}` : '当前口径', 'warehouse', ''));
       else if (ck === 'plan_overdue_lines') kpis.push(ccKpi('采购逾期项数', sumK ? `${sumK.planPending.overdueLines} 项` : '—', '超过需求日期未到齐', 'alert', sumK && sumK.planPending.overdueLines ? 'k-red' : 'k-green'));
+    } else if (ck === 'aging_over_1y' && canInvCard) {
+      const ov = ccAgeSum.over1y || { skuCount: 0, amount: 0, qtyText: '0' };
+      const cAttr = _canOpenAging ? 'style="cursor:pointer" data-act="goAgingBucket" data-id="over_1y" title="点击查看1年以上库龄明细"' : '';
+      kpis.push(ccKpi('1年以上库龄', co ? (showMoney ? globalCnyMoneyK(ov.amount) : DASH_MASK) : `${ov.skuCount} 项`, `${ov.skuCount} 个 SKU${ov.qtyText && ov.qtyText !== '0' ? ` · ${esc(ov.qtyText)}` : ''}`, 'clock', ov.skuCount ? 'k-orange' : '', co ? moneyNumAttr(ov.amount, showMoney) : '', cAttr));
+    } else if (ck === 'stale_alert' && canInvCard) {
+      const cAttr = _canOpenAging ? 'style="cursor:pointer" data-act="goAgingBucket" data-id="stale" title="点击查看呆滞预警明细"' : '';
+      kpis.push(ccKpi('呆滞预警数', `${ccStaleRows.length} 项`, `≥${_alertCfg.staleDays}天未出库 · 长期未耗 ${ccIdleRows.length} 项`, 'alert', ccStaleRows.length ? 'k-red' : 'k-green', '', cAttr));
     }
   }
 
@@ -3953,20 +4144,90 @@ function renderCommandCenterDashboard(env) {
         </div>
       </div>
 
-      ${canInvCard ? `<div class="dash-cc-panel dash-cc-span-7">
-        <div class="dash-cc-ph">
-          <h3>库存预警监控</h3>
-          <span class="cc-more" data-act="goFilter" data-id="products|stock|预警">全部预警（${lowScoped.length}）›</span>
+      ${canInvCard ? (() => {
+        const alertTab = (typeof ui !== 'undefined' && ui && ui.dashAlertTab) || 'low';
+        const ov = ccAgeSum.over1y || { skuCount: 0, amount: 0, pct: 0, qtyText: '0', qtyTitle: '0' };
+        const ageBuckets = ccAgeSum.buckets.length ? ccAgeSum.buckets : [
+          { key: '1y', label: '1年内', skuCount: 0, qty: 0, amount: 0, pct: 0, qtyText: '0', qtyTitle: '0' },
+          { key: '1_2y', label: '1–2年', skuCount: 0, qty: 0, amount: 0, pct: 0, qtyText: '0', qtyTitle: '0' },
+          { key: '2_3y', label: '2–3年', skuCount: 0, qty: 0, amount: 0, pct: 0, qtyText: '0', qtyTitle: '0' },
+          { key: '3y_plus', label: '3年以上', skuCount: 0, qty: 0, amount: 0, pct: 0, qtyText: '0', qtyTitle: '0' },
+        ];
+        const ageClick = key => _canOpenAging ? `data-act="goAgingBucket" data-id="${key}"` : '';
+        const roCls = _canOpenAging ? '' : ' ro';
+        const bCols = ['#10b981', '#3b82f6', '#f59e0b', '#ef4444'];
+        const scopeHint = [fWh ? ((activeWhs.find(w => String(w.id) === fWh) || {}).name || '') : '', fCat || ''].filter(Boolean).join(' · ');
+        const qualityChips = [];
+        if (ccAgeSum.estimatedSku > 0) qualityChips.push(`<span class="dash-cc-age-note">含建档日估算 ${ccAgeSum.estimatedSku} SKU</span>`);
+        if (ccAgeSum.unconfirmedSku > 0) qualityChips.push(`<span class="dash-cc-age-note bad${roCls}" ${ageClick('unconfirmed')} title="缺少有效入库/期初/建档日期，未计入超龄">缺失日期无法确认 ${ccAgeSum.unconfirmedSku} SKU（${esc(ccAgeSum.unconfirmedQtyText)}）</span>`);
+        if (fWh && ccAgeSum.transferInSku > 0) qualityChips.push(`<span class="dash-cc-age-note">含本仓调入估算 ${ccAgeSum.transferInSku} SKU</span>`);
+        if (ccAgeSum.zeroStockSku > 0 || ccAgeSum.negStockSku > 0) qualityChips.push(`<span class="dash-cc-age-note">已排除零库存 ${ccAgeSum.zeroStockSku} / 负库存 ${ccAgeSum.negStockSku} SKU</span>`);
+        const lowGoAttr = (typeof PAGES === 'undefined' || (PAGES.products && visiblePage(PAGES.products))) ? 'data-act="goFilter" data-id="products|stock|预警"' : 'data-act="goInvTodo" data-id="low"';
+        const alertGoAttr = alertTab === 'stale' ? ageClick('stale') : alertTab === 'idle' ? ageClick('idle') : lowGoAttr;
+        const alertTblHtml = alertTab === 'low'
+          ? `<table class="dash-cc-tbl"><thead><tr><th>商品</th><th>仓库口径</th><th class="num">当前库存</th><th class="num">安全库存</th><th style="width:92px">充足率</th></tr></thead><tbody>${lowScoped.slice(0, 6).map(p => {
+              const curQ = prodQtyInScope(p), saf = Number(p.safety || 0) || 1, pct = Math.max(2, Math.min(100, Math.round(curQ / saf * 100)));
+              return `<tr><td style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.name)}">${esc(p.name)}</td><td style="color:var(--cc-muted)">${fWh ? esc((activeWhs.find(w => String(w.id) === fWh) || {}).name || '') : '全库'}</td><td class="num" style="color:var(--cc-bad);font-weight:700">${num(curQ)} ${esc(_unitOfProd(p))}</td><td class="num">${num(saf)}</td><td><div class="dash-cc-bar warn" style="margin:0"><i style="width:${pct}%"></i></div></td></tr>`;
+            }).join('') || `<tr><td colspan="5"><div class="dash-cc-empty">当前筛选范围内库存充足 ✨</div></td></tr>`}</tbody></table>`
+          : `<table class="dash-cc-tbl"><thead><tr><th>商品</th><th class="num">当前库存</th><th class="num">未出库</th><th class="num">平均库龄</th><th>状态</th></tr></thead><tbody>${(alertTab === 'idle' ? ccIdleRows : ccStaleRows).slice(0, 6).map(r => {
+              const curQ = r.stock ?? prodQtyInScope(r.p);
+              const ageTxt = r.age == null ? '无法确认' : `${r.age}天${r.estimated ? ' 估' : ''}`;
+              return `<tr><td style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.p.name)}">${esc(r.p.name)}</td><td class="num" style="font-weight:700">${num(curQ)} ${esc(_unitOfProd(r.p))}</td><td class="num">${r.idle == null ? '无法确认' : r.idle + '天'}</td><td class="num" style="color:var(--cc-muted)">${ageTxt}</td><td><span class="dash-cc-badge ${alertTab === 'idle' ? 'orange' : 'red'}">${alertTab === 'idle' ? '长期未耗' : '呆滞'}</span></td></tr>`;
+            }).join('') || `<tr><td colspan="5"><div class="dash-cc-empty">${alertTab === 'idle' ? '当前筛选范围内暂无长期未消耗物资' : '当前筛选范围内暂无呆滞物资'}</div></td></tr>`}</tbody></table>`;
+        return `<div class="dash-cc-panel dash-cc-span-6" id="dashCcAgingPanel" data-cc-panel="4">
+          <div class="dash-cc-ph">
+            <h3>库龄分档${scopeHint ? `<span style="font-size:11px;font-weight:500;color:var(--cc-muted)">· ${esc(scopeHint)}</span>` : ''}</h3>
+            ${_canOpenAging ? `<span class="cc-more" ${ageClick('')}>全部明细 ›</span>` : ''}
+          </div>
+          <div class="dash-cc-age-pills">
+            <div class="dash-cc-age-pill warn${roCls}" ${ageClick('over_1y')} title="点击查看1年以上超龄库存明细">
+              <small>1年以上超龄</small>
+              <b>${co ? (showMoney ? globalCnyMoneyK(ov.amount) : DASH_MASK) : `${ov.skuCount} 项`}</b>
+              <span>${ov.skuCount} SKU${ov.qtyText && ov.qtyText !== '0' ? ` · ${esc(ov.qtyText)}` : ''}</span>
+            </div>
+            <div class="dash-cc-age-pill bad${roCls}" ${ageClick('stale')} title="点击查看呆滞物资明细">
+              <small>呆滞预警（≥${_alertCfg.staleDays}天）</small>
+              <b>${ccStaleRows.length} 项</b>
+              <span>未出库超阈值</span>
+            </div>
+            <div class="dash-cc-age-pill warn${roCls}" ${ageClick('idle')} title="点击查看长期未消耗物资明细">
+              <small>长期未耗（≥${_alertCfg.idleDays}天）</small>
+              <b>${ccIdleRows.length} 项</b>
+              <span>长期无出库消耗</span>
+            </div>
+          </div>
+          ${ageBuckets.map((b, idx) => `<div class="dash-cc-age-row${roCls}" ${ageClick(b.key)} title="点击查看${b.label}库龄明细">
+            <span class="dash-cc-age-tag" style="background:${bCols[idx]}">${b.label}</span>
+            <div class="dash-cc-age-mid">
+              <div class="dash-cc-age-txt" title="${b.skuCount} SKU · ${esc(b.qtyTitle || b.qtyText)}">${b.skuCount} SKU · ${esc(b.qtyText)}</div>
+              <div class="dash-cc-bar" style="margin-top:4px"><i style="width:${Math.max(b.skuCount ? 4 : 0, Math.min(100, co ? b.pct : (ccAgeSum.bucketSkuSum ? Math.round(b.skuCount / ccAgeSum.bucketSkuSum * 100) : 0)))}%;background:${bCols[idx]}"></i></div>
+            </div>
+            <span class="dash-cc-age-val">${co ? (showMoney ? globalCnyMoneyK(b.amount) : DASH_MASK) : `${b.skuCount} 项`}</span>
+          </div>`).join('')}
+          <div class="dash-cc-age-foot">
+            <span>${ccAgeSum.totalSku ? `在库去重 ${ccAgeSum.totalSku} SKU${ccAgeSum.crossBucketSkuCount ? `（${ccAgeSum.crossBucketSkuCount} 个跨分档，各档合计 ${ccAgeSum.bucketSkuSum}）` : ''}${co ? ` · 总额 ${showMoney ? globalCnyMoneyK(ccAgeSum.totalAmount) : DASH_MASK}` : ''}` : '当前筛选范围内暂无正库存数据'}</span>
+            ${qualityChips.join('')}
+          </div>
         </div>
-        <div style="overflow-x:auto"><table class="dash-cc-tbl"><thead><tr><th>商品</th><th>仓库口径</th><th class="num">当前库存</th><th class="num">安全库存</th><th style="width:110px">充足率</th></tr></thead><tbody>
-          ${lowScoped.slice(0, 6).map(p => {
-            const curQ = prodQtyInScope(p), saf = Number(p.safety || 0) || 1, pct = Math.max(2, Math.min(100, Math.round(curQ / saf * 100)));
-            return `<tr><td style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.name)}">${esc(p.name)}</td><td style="color:var(--cc-muted)">${fWh ? esc((activeWhs.find(w => String(w.id) === fWh) || {}).name || '') : '全库'}</td><td class="num" style="color:var(--cc-bad);font-weight:700">${num(curQ)} ${esc(_unitOfProd(p))}</td><td class="num">${num(saf)}</td><td><div class="dash-cc-bar warn" style="margin:0"><i style="width:${pct}%"></i></div></td></tr>`;
-          }).join('') || `<tr><td colspan="5"><div class="dash-cc-empty">当前筛选范围内库存充足 ✨</div></td></tr>`}
-        </tbody></table></div>
-      </div>` : ''}
+        <div class="dash-cc-panel dash-cc-span-6" id="dashCcAlertPanel" data-cc-panel="5">
+          <div class="dash-cc-ph">
+            <h3>库存与消耗预警</h3>
+            <div class="dash-cc-ph-ops">
+              ${isAdmin() ? `<button type="button" class="dash-cc-btn" style="height:26px;padding:0 8px;font-size:11px" data-act="invAlertConfigModal">预警阈值</button>` : ''}
+              ${can('inv.export') || isAdmin() ? `<button type="button" class="dash-cc-btn" style="height:26px;padding:0 8px;font-size:11px" data-act="exportDashAlerts">导出</button>` : ''}
+              ${alertGoAttr ? `<span class="cc-more" ${alertGoAttr}>去处理 ›</span>` : ''}
+            </div>
+          </div>
+          <div class="dash-cc-alert-tabs">
+            <button type="button" class="dash-cc-btn ${alertTab === 'low' ? 'on' : ''}" data-act="dashAlertTab" data-id="low">低库存 (${lowScoped.length})</button>
+            <button type="button" class="dash-cc-btn ${alertTab === 'stale' ? 'on' : ''}" data-act="dashAlertTab" data-id="stale">呆滞 (${ccStaleRows.length})</button>
+            <button type="button" class="dash-cc-btn ${alertTab === 'idle' ? 'on' : ''}" data-act="dashAlertTab" data-id="idle">长期未耗 (${ccIdleRows.length})</button>
+          </div>
+          <div style="overflow-x:auto">${alertTblHtml}</div>
+        </div>`;
+      })() : ''}
 
-      <div class="dash-cc-panel ${canInvCard ? 'dash-cc-span-5' : 'dash-cc-span-12'}">
+      <div class="dash-cc-panel dash-cc-span-12">
         <div class="dash-cc-ph"><h3>待办与快捷调度</h3></div>
         ${todos.length ? `<div class="dash-cc-todo-grid">${todos.join('')}</div>` : '<div class="dash-cc-empty">暂无待办任务</div>'}
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
@@ -8655,6 +8916,11 @@ function ledger(pid) {
 const AGE_BUCKETS = [[30, '30 天内'], [90, '31-90 天'], [180, '91-180 天'], [365, '181-365 天'], [Infinity, '1 年以上']];
 function agingRows(stale, wh = '', asOf = '') {
   const g = logsByProduct(), now = new Date(asOf || today()), cfg = typeof invAlertCfg === 'function' ? invAlertCfg() : { staleDays: 90, idleDays: 180, catStaleDays: {}, whStaleDays: {} };
+  const _isValidYmd = d => {
+    const s = String(d || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+    return Number.isFinite(new Date(s).getTime());
+  };
   const days = d => Math.max(0, Math.round((now - new Date(String(d || '').slice(0, 10))) / 864e5));
   const isOpeningLog = l => ['期初库存', '期初入库', '期初冲回'].includes(l.kind);
   const stockOf = p => {
@@ -8670,76 +8936,156 @@ function agingRows(stale, wh = '', asOf = '') {
   };
   return db.products.filter(p => stockOf(p) > 0).map(p => {
     const curStock = stockOf(p);
-    const layers = []; let lastOut = '', lastIn = '';
+    const layers = []; let lastOut = '', lastIn = '', transferInUsed = false;
     for (const l of g[p.id] || []) {
       if (wh && logWh(l) !== wh) continue;
       if (asOf && String(l.date || '').slice(0, 10) > asOf) continue;
       if (!wh && isTransferLog(l)) continue;
       if (l.qty > 0) {
-        const effD = isOpeningLog(l) && p.initAgeDate ? p.initAgeDate : l.date;
-        layers.push({q:l.qty, d:effD}); lastIn = l.date;
+        if (wh && isTransferLog(l)) transferInUsed = true;
+        const effD = isOpeningLog(l) && _isValidYmd(p.initAgeDate) ? p.initAgeDate : l.date;
+        if (_isValidYmd(effD)) layers.push({q:l.qty, d:effD});
+        else layers.push({q:l.qty, d:'', unconfirmed:true});
+        if (_isValidYmd(l.date)) lastIn = l.date;
       }
-      else { let n = -l.qty; while (n > 0 && layers.length) { const t = Math.min(n, layers[0].q); layers[0].q -= t; n -= t; if (!layers[0].q) layers.shift(); } if (l.kind !== '作废冲回') lastOut = l.date; }
+      else { let n = -l.qty; while (n > 0 && layers.length) { const t = Math.min(n, layers[0].q); layers[0].q -= t; n -= t; if (!layers[0].q) layers.shift(); } if (l.kind !== '作废冲回' && _isValidYmd(l.date)) lastOut = l.date; }
     }
-    // 流水不全（老数据）时，差额按期初库龄基准日期（如有）或建档日期补一层
+    // 流水不全（老数据）时，差额按期初库龄基准日期（如有）或建档日期补一层；两者皆缺失则标记无法确认
     let have = sum(layers, x => x.q); if (have > curStock) { let n = have - curStock; while (n > 0 && layers.length) { const t = Math.min(n, layers[0].q); layers[0].q -= t; n -= t; if (!layers[0].q) layers.shift(); } }
     let estimated = false;
-    have = sum(layers, x => x.q); if (have < curStock - 1e-8) { layers.unshift({q:curStock - have, d:p.initAgeDate || p.createdAt || (asOf || today())}); estimated = !p.initAgeDate; }
+    have = sum(layers, x => x.q);
+    if (have < curStock - 1e-8) {
+      const gap = curStock - have;
+      if (_isValidYmd(p.initAgeDate)) { layers.unshift({q:gap, d:p.initAgeDate}); }
+      else if (_isValidYmd(p.createdAt)) { layers.unshift({q:gap, d:p.createdAt}); estimated = true; }
+      else { layers.unshift({q:gap, d:'', unconfirmed:true}); estimated = true; }
+    }
     const b = AGE_BUCKETS.map(() => 0);
     const yBuckets = [0, 0, 0, 0];
+    let unconfirmedQty = 0, unconfirmedDate = false, datedQty = 0, datedWeightedDays = 0;
     layers.forEach(x => {
+      if (x.unconfirmed || !_isValidYmd(x.d)) {
+        unconfirmedQty += x.q;
+        unconfirmedDate = true;
+        estimated = true;
+        return;
+      }
       const dd = days(x.d);
       b[AGE_BUCKETS.findIndex(([m]) => dd <= m)] += x.q;
       yBuckets[dd <= 365 ? 0 : dd <= 730 ? 1 : dd <= 1095 ? 2 : 3] += x.q;
+      datedQty += x.q;
+      datedWeightedDays += x.q * dd;
     });
     const amount = +(curStock * (p.cost || 0)).toFixed(2);
     const endCents = Math.round(amount * 100);
-    const qSum = yBuckets.reduce((s, q) => s + q, 0) || curStock;
-    const cents = yBuckets.map(q => Math.floor(endCents * (q / qSum)));
+    const slots = [yBuckets[0], yBuckets[1], yBuckets[2], yBuckets[3], unconfirmedQty];
+    const qSum = slots.reduce((s, q) => s + q, 0) || curStock;
+    const cents = slots.map(q => Math.floor(endCents * (q / qSum)));
     const rem = endCents - cents.reduce((s, c) => s + c, 0);
-    if (rem !== 0) { let t = 0, mx = -1; for (let i = 0; i < 4; i++) if (yBuckets[i] > mx) { mx = yBuckets[i]; t = i; } cents[t] += rem; }
-    const yAmounts = cents.map(c => +(c / 100).toFixed(2));
-    const age = layers.length ? Math.round(sum(layers, x => x.q * days(x.d)) / curStock) : 0;
-    const idle = days(lastOut || lastIn || p.initAgeDate || p.createdAt || (asOf || today()));
+    if (rem !== 0) { let t = 0, mx = -1; for (let i = 0; i < 5; i++) if (slots[i] > mx) { mx = slots[i]; t = i; } cents[t] += rem; }
+    const yAmounts = cents.slice(0, 4).map(c => +(c / 100).toFixed(2));
+    const unconfirmedAmount = +(cents[4] / 100).toFixed(2);
+    const age = datedQty > 1e-8 ? Math.round(datedWeightedDays / datedQty) : null;
+    const idleBase = [lastOut, lastIn, p.initAgeDate, p.createdAt].find(_isValidYmd) || '';
+    const idleUnconfirmed = !idleBase;
+    const idle = idleUnconfirmed ? null : days(idleBase);
     const effStale = stale != null ? stale : (typeof effectiveStaleDays === 'function' ? effectiveStaleDays(p, cfg, wh) : cfg.staleDays);
-    return {p, b, yBuckets, yAmounts, layers, age, estimated, lastOut, idle, effStale, stale:idle >= effStale, longIdle:idle >= cfg.idleDays, amount};
+    return {p, stock:curStock, b, yBuckets, yAmounts, datedQty:+(datedQty.toFixed(4)), unconfirmedQty:+(unconfirmedQty.toFixed(4)), unconfirmedAmount, unconfirmedDate, idleUnconfirmed, transferInUsed, layers, age, estimated, lastOut, idle, effStale, stale:!idleUnconfirmed && idle >= effStale, longIdle:!idleUnconfirmed && idle >= cfg.idleDays, amount};
   });
 }
 function pageAging() {
   const cfg = invAlertCfg();
-  const o = ui.age || (ui.age = {stale: cfg.staleDays, yearBucket: ''}), mo = canMoney(), rows = agingRows(o.stale);
+  const o = ui.age || (ui.age = {manualStale: null, yearBucket: ''}), mo = canMoney();
+  const hasWhList = multiWh();
+  const activeWhs = hasWhList ? whs() : [];
+  if (o.wh && (!hasWhList || !activeWhs.some(w => String(w.id) === String(o.wh)))) o.wh = '';
+  const effManual = (o.manualStale != null && Number.isFinite(+o.manualStale) && +o.manualStale >= 7) ? Math.max(7, Math.min(3650, Math.round(+o.manualStale))) : null;
+  const rows = agingRows(effManual, o.wh || '');
+  const hasCustomStale = Object.keys(cfg.catStaleDays || {}).length > 0 || Object.keys(cfg.whStaleDays || {}).length > 0;
+  const staleOptLabel = effManual != null
+    ? `只看呆滞（手动 ${effManual} 天未出库）`
+    : (hasCustomStale ? `只看呆滞（按分类/仓库规则，默认 ${cfg.staleDays} 天）` : `只看呆滞（${cfg.staleDays} 天未出库）`);
+  const ageSum = summarizeAgingYearBuckets(rows, { scopedProducts: db.products || [], qtyOf: p => o.wh ? whQty(p, o.wh) : Number(p && p.stock || 0) });
   ui.ageRows = rows;
   const st = rows.filter(r => r.stale);
   const filters = [
-    {key:'st', label:'全部有库存商品', options:[['1', `只看呆滞（${o.stale} 天未出库）`], ['idle', `长期未消耗（${cfg.idleDays} 天未出库）`]], test:(r, v) => v === 'idle' ? r.longIdle : r.stale},
-    {key:'yb', label:'全部年度库龄', options:AGE_YEAR_BUCKETS.map(b => [b.key, b.label]), test:(r, v) => { const idx = AGE_YEAR_BUCKETS.findIndex(b => b.key === v); return idx >= 0 ? (r.yBuckets[idx] || 0) > 1e-8 : true; }},
+    {key:'st', label:'全部有库存商品', options:[['1', staleOptLabel], ['idle', `长期未消耗（${cfg.idleDays} 天未出库）`]], test:(r, v) => v === 'idle' ? r.longIdle : r.stale},
+    {key:'yb', label:'全部年度库龄', options:[...AGE_YEAR_BUCKETS.map(b => [b.key, b.label]), ['over_1y', '1年以上（超龄）'], ['unconfirmed', '日期缺失（无法确认）']], test:(r, v) => {
+      if (v === 'over_1y') return ((r.yBuckets[1] || 0) + (r.yBuckets[2] || 0) + (r.yBuckets[3] || 0)) > 1e-8;
+      if (v === 'unconfirmed') return !!r.unconfirmedDate;
+      const idx = AGE_YEAR_BUCKETS.findIndex(b => b.key === v);
+      return idx >= 0 ? (r.yBuckets[idx] || 0) > 1e-8 : true;
+    }},
     {key:'cat', label:'全部分类', options:(typeof catFilterOpts === 'function' ? catFilterOpts() : cats()), test:(r, v) => catMatch(r.p.category, v)}
   ];
-  if (o.yearBucket) {
+  if (o.applyFilter || o.yearBucket) {
     const as = getState('aging'); as.f = as.f || {};
     if (o.yearBucket === 'stale') { as.f.st = '1'; delete as.f.yb; }
     else if (o.yearBucket === 'idle') { as.f.st = 'idle'; delete as.f.yb; }
-    else { as.f.yb = o.yearBucket; delete as.f.st; }
+    else if (o.yearBucket === '__all__') { delete as.f.st; delete as.f.yb; }
+    else if (o.yearBucket) { as.f.yb = o.yearBucket; delete as.f.st; }
+    if (o.cat !== undefined) {
+      if (o.cat) as.f.cat = o.cat;
+      else delete as.f.cat;
+    }
     o.yearBucket = '';
+    o.applyFilter = false;
+    delete o.cat;
   }
-  $('#invCard').innerHTML = `<div class="toolbar" style="padding-bottom:0"><div class="tb-left"><span>超过</span><input type="number" class="select" id="agStale" value="${o.stale}" min="7" max="1000" style="width:76px"><span>天没有出库算呆滞</span></div></div>
+  const rowAgeWeight = r => (r.datedQty != null ? r.datedQty : (r.stock ?? r.p.stock));
+  const weightedNum = rows.reduce((s, r) => r.age != null ? s + r.age * rowAgeWeight(r) : s, 0);
+  const weightedDen = rows.reduce((s, r) => r.age != null ? s + rowAgeWeight(r) : s, 0);
+  const unitAgeMap = new Map();
+  for (const r of rows) {
+    const w = rowAgeWeight(r);
+    if (r.age == null || w <= 1e-8) continue;
+    const u = r.p.unit || '件';
+    const cur = unitAgeMap.get(u) || { num: 0, den: 0 };
+    cur.num += r.age * w;
+    cur.den += w;
+    unitAgeMap.set(u, cur);
+  }
+  const unitAgeList = [...unitAgeMap.entries()].map(([u, v]) => `${u} ${Math.round(v.num / v.den)}天`);
+  const hasPartialUnconfirmed = rows.some(r => r.age != null && (r.unconfirmedQty || 0) > 1e-8);
+  const avgAgeNotes = [];
+  if (unitAgeList.length > 1) avgAgeNotes.push(`分单位：${unitAgeList.slice(0, 3).join(' · ')}${unitAgeList.length > 3 ? ` 等${unitAgeList.length}种` : ''}（总计按原数加权估算）`);
+  if (hasPartialUnconfirmed) avgAgeNotes.push('已剔除日期缺失量');
+  if (ageSum.estimatedSku) avgAgeNotes.push(`含估算 ${ageSum.estimatedSku} SKU`);
+  const staleModeHtml = effManual != null
+    ? `<span class="sub-t" id="agStaleModeHint">当前按手动阈值 ${effManual} 天覆盖</span><button type="button" class="btn sm" id="agStaleReset">恢复规则阈值</button>`
+    : (hasCustomStale ? `<span class="sub-t" id="agStaleModeHint">按分类/仓库规则生效（默认 ${cfg.staleDays} 天）</span>` : '');
+  const ovText = (ageSum.over1y && ageSum.over1y.qtyText) ? ageSum.over1y.qtyText : '0';
+  $('#invCard').innerHTML = `<div class="toolbar" style="padding-bottom:0;flex-wrap:wrap;gap:8px"><div class="tb-left" style="flex-wrap:wrap;gap:8px"><span>超过</span><input type="number" class="select" id="agStale" value="${effManual ?? cfg.staleDays}" min="7" max="3650" style="width:76px"><span>天没有出库算呆滞</span>${staleModeHtml}${hasWhList ? `<select class="select" id="agWh">${whOpts(o.wh || '', true)}</select>` : ''}</div></div>
     <div class="grid g4" style="gap:12px;padding:12px 20px 0">
-      <div class="todo" style="cursor:default"><div><small>有库存商品</small><b>${rows.length}</b>${mo ? `<small>${money(sum(rows, r => r.amount))}</small>` : ''}</div></div>
-      <div class="todo" style="cursor:default"><div><small>呆滞商品</small><b class="neg">${st.length}</b>${mo ? `<small>占压 ${money(sum(st, r => r.amount))}</small>` : ''}</div></div>
-      <div class="todo" style="cursor:default"><div><small>平均库龄（按数量加权）</small><b>${rows.length ? Math.round(sum(rows, r => r.age * r.p.stock) / Math.max(1, sum(rows, r => r.p.stock))) : 0} 天</b></div></div>
-      <div class="todo" style="cursor:default"><div><small>1 年以上的库存</small><b>${num(sum(rows, r => r.b[4]))}</b></div></div></div>`
+      <div class="todo" style="cursor:default;min-width:0"><div style="min-width:0"><small>有库存商品（去重）</small><b>${ageSum.totalSku}</b>${mo ? `<small>${money(ageSum.totalAmount)}</small>` : ''}</div></div>
+      <div class="todo" style="cursor:default;min-width:0"><div style="min-width:0"><small>呆滞商品</small><b class="neg">${st.length}</b>${mo ? `<small>占压 ${money(sum(st, r => r.amount))}</small>` : ''}</div></div>
+      <div class="todo" style="cursor:default;min-width:0"><div style="min-width:0"><small>平均库龄（按数量加权）</small><b>${weightedDen > 1e-8 ? `${Math.round(weightedNum / weightedDen)} 天` : '无法确认'}</b>${avgAgeNotes.length ? `<small style="white-space:normal;line-height:1.35;word-break:break-word" title="${esc(unitAgeList.length > 1 ? unitAgeList.join(' / ') : avgAgeNotes.join(' · '))}">${esc(avgAgeNotes.join(' · '))}</small>` : ''}</div></div>
+      <div class="todo" style="cursor:default;min-width:0"><div style="min-width:0"><small>1 年以上的库存</small><b title="${esc(ageSum.over1y?.qtyTitle || ovText)}">${esc(ovText)}</b><small>${ageSum.over1y?.skuCount || 0} 个 SKU${ageSum.crossBucketSkuCount ? ` · ${ageSum.crossBucketSkuCount} 个跨档` : ''}</small></div></div></div>`
     + toolbar('aging', {placeholder:'搜索编码 / 商品', filters, buttons:can('inv.export') ? `<button class="btn" data-act="export" data-id="aging">${ic('download')}导出</button>` : ''}) + '<div id="list-aging"></div>'
-    + '<p class="sub-t" style="padding:4px 20px 14px">库龄按先进先出估算：先入库的货先被出掉，剩下的库存按各次入库日期算放了多少天。仓库之间调拨不算重新入库。</p>';
+    + `<p class="sub-t" style="padding:4px 20px 14px">库龄按先进先出估算：先入库的货先被出掉，剩下的库存按各次入库日期算放了多少天。仓库之间调拨不算重新入库。${ageSum.unconfirmedSku ? `（其中 ${ageSum.unconfirmedSku} 个 SKU 缺少有效日期，标记为“无法确认”，不计入超龄。）` : ''}${ageSum.transferInSku ? `（单仓视图含 ${ageSum.transferInSku} 个调入估算 SKU。）` : ''}${ageSum.zeroStockSku || ageSum.negStockSku ? `（已排除零库存 ${ageSum.zeroStockSku} / 负库存 ${ageSum.negStockSku} SKU。）` : ''}</p>`;
   mountList('aging', {rows:() => ui.ageRows, search:r => r.p.sku + r.p.name, filters, columns:[
     {t:'商品', r:r => `<b>${esc(r.p.name)}</b><div class="sub-t">${esc(r.p.sku)}</div>`, s:r => r.p.sku},
-    {t:'库存', cls:'num', r:r => num(r.p.stock) + (mo ? `<div class="sub-t">${money(r.amount)}</div>` : ''), s:r => r.p.stock},
+    {t:'库存', cls:'num', r:r => `${num(r.stock ?? r.p.stock)} ${esc(r.p.unit || '件')}` + (mo ? `<div class="sub-t">${money(r.amount)}</div>` : ''), s:r => r.stock ?? r.p.stock},
     ...AGE_BUCKETS.map(([, l], k) => ({t:l, cls:'num', r:r => r.b[k] ? `<span class="${k >= 3 ? 'neg' : ''}">${num(r.b[k])}</span>` : '<span class="sub-t">-</span>', s:r => r.b[k]})),
-    {t:'平均库龄', cls:'num', r:r => r.age + ' 天', s:r => r.age},
+    {t:'平均库龄', cls:'num', r:r => r.age == null ? '<span class="sub-t">无法确认</span>' : `${r.age} 天${r.estimated ? ' <span class="sub-t">估</span>' : ''}`, s:r => r.age ?? -1},
     {t:'最近出库', r:r => r.lastOut || '<span class="sub-t">从未出库</span>', s:r => r.lastOut},
-    {t:'状态', r:r => r.stale ? badge(`呆滞 ${r.idle} 天`, 'red') : badge('正常', 'green'), s:r => r.idle}
-  ], exp:{name:'库龄分析', cols:[['商品编码', r => r.p.sku], ['商品名称', r => r.p.name], ['库存', r => r.p.stock], ...(mo ? [['库存金额', r => r.amount.toFixed(2)]] : []),
-    ...AGE_BUCKETS.map(([, l], k) => [l, r => r.b[k]]), ['平均库龄（天）', r => r.age], ['最近出库', r => r.lastOut], ['未出库天数', r => r.idle], ['呆滞', r => r.stale ? '是' : '']]}});
-  $('#agStale').onchange = e => { o.stale = Math.max(7, Math.round(+e.target.value || 90)); render(); };
+    {t:'状态', r:r => {
+      const tags = [];
+      if (r.unconfirmedDate) tags.push(badge('日期缺失', 'orange'));
+      if (r.stale) tags.push(badge(`呆滞 ${r.idle} 天`, 'red'));
+      if (r.longIdle) tags.push(badge('长期未耗', 'orange'));
+      if (!tags.length) tags.push(badge('正常', 'green'));
+      return `<span title="生效呆滞阈值 ${r.effStale} 天" style="display:inline-flex;flex-wrap:wrap;gap:4px">${tags.join('')}</span>${(effManual == null && r.effStale !== cfg.staleDays) ? `<div class="sub-t">规则阈值 ${r.effStale} 天</div>` : ''}`;
+    }, s:r => r.idle ?? -1}
+  ], exp:{name:'库龄分析', cols:[['商品编码', r => r.p.sku], ['商品名称', r => r.p.name], ['单位', r => r.p.unit || '件'], ['库存', r => r.stock ?? r.p.stock], ...(mo ? [['库存金额', r => r.amount.toFixed(2)]] : []),
+    ...AGE_BUCKETS.map(([, l], k) => [l, r => r.b[k]]), ['日期缺失无法确认', r => r.unconfirmedQty || 0], ['平均库龄（天）', r => r.age == null ? '无法确认' : r.age], ['最近出库', r => r.lastOut], ['未出库天数', r => r.idle == null ? '无法确认' : r.idle], ['呆滞', r => r.stale ? '是' : ''], ['长期未消耗', r => r.longIdle ? '是' : ''], ['生效呆滞阈值（天）', r => r.effStale]]}});
+  $('#agStale').onchange = e => {
+    if (String(e.target.value || '').trim() === '') o.manualStale = null;
+    else o.manualStale = Math.max(7, Math.min(3650, Math.round(+e.target.value || cfg.staleDays)));
+    render();
+  };
+  if ($('#agStaleReset')) $('#agStaleReset').onclick = () => { o.manualStale = null; render(); };
+  if ($('#agWh')) $('#agWh').onchange = e => { o.wh = e.target.value; getState('aging').page = 1; render(); };
 }
 
 /* ---------- 往来对账单：按往来单位和期间列出收发货明细，销售 / 采购模块启用时带上应收应付 ---------- */
@@ -30531,12 +30877,38 @@ const A = {
   saveDocPrefixes: () => mutate('PUT', '/api/settings', { docPrefixes: { sales: $('#dp_sales')?.value.trim() || '', purchase: $('#dp_purchase')?.value.trim() || '', quotation: $('#dp_quotation')?.value.trim() || '', salesReturn: $('#dp_salesReturn')?.value.trim() || '', purchaseReturn: $('#dp_purchaseReturn')?.value.trim() || '', stockIn: $('#dp_stockIn')?.value.trim() || '', stockOut: $('#dp_stockOut')?.value.trim() || '' } }, '单据编号前缀已保存'),
   goDashCardSettings: () => { ui.setTab = 'general'; go('settings'); setTimeout(() => { $('#setDashCards')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 80); },
   dashAlertTab: t => { ui.dashAlertTab = t || 'low'; if (current() === 'dashboard') pageDashboard(); },
-  goAgingBucket: key => { ui.age = { ...(ui.age || {}), stale: invAlertCfg().staleDays, yearBucket: key || '' }; ui.invTab = 'aging'; go('inventory'); },
+  goAgingBucket: key => {
+    const hasPerm = (typeof isAdmin === 'function' && isAdmin()) || (typeof can === 'function' && (can('inv.view') || can('inv.in') || can('inv.out')));
+    const allowPage = typeof wpAllowsPage !== 'function' || wpAllowsPage('inventory');
+    const allowTab = typeof wpAllowsInvTab !== 'function' || wpAllowsInvTab('aging');
+    if (!hasPerm || !allowPage || !allowTab) return toast('暂无库存库龄查看权限', 'error');
+    const onCc = current() === 'dashboard' && typeof getDashTheme === 'function' && (getDashTheme() === 'tech' || getDashTheme() === 'luxury');
+    const scopedWh = onCc && typeof dashFilter === 'object' && dashFilter.wh ? String(dashFilter.wh) : '';
+    const scopedCat = onCc && typeof dashFilter === 'object' && dashFilter.cat ? String(dashFilter.cat) : '';
+    ui.age = { ...(ui.age || {}), manualStale: null, wh: scopedWh, cat: scopedCat, yearBucket: key || '__all__', applyFilter: true };
+    delete ui.age.stale;
+    ui.invTab = 'aging';
+    go('inventory');
+  },
   invAlertConfigModal: () => invAlertConfigModal(),
   exportDashAlerts: () => {
-    const tab = ui.dashAlertTab || 'low', rows = tab === 'low' ? lowStock() : agingRows(null).filter(r => tab === 'idle' ? r.longIdle : r.stale);
-    if (tab === 'low') return exportCSV('低库存预警', ['编码', '商品', '库存', '安全库存'], rows.map(p => [p.sku, p.name, p.stock, p.safety]));
-    return exportCSV(tab === 'idle' ? '长期未消耗预警' : '呆滞物资预警', ['编码', '商品', '库存', '未出库天数', '最近出库'], rows.map(r => [r.p.sku, r.p.name, r.p.stock, r.idle, r.lastOut || '从未出库']));
+    const tab = ui.dashAlertTab || 'low';
+    const onCc = current() === 'dashboard' && typeof getDashTheme === 'function' && (getDashTheme() === 'tech' || getDashTheme() === 'luxury');
+    const fWh = onCc && typeof dashFilter === 'object' && dashFilter.wh ? String(dashFilter.wh) : '';
+    const fCat = onCc && typeof dashFilter === 'object' && dashFilter.cat ? String(dashFilter.cat) : '';
+    const _cCtx = typeof getCatCtx === 'function' ? getCatCtx() : null;
+    const catOk = p => !fCat || (typeof topCatOf === 'function' ? topCatOf(p.category, _cCtx) : (p.category || '未分类')) === fCat;
+    if (tab === 'low') {
+      const rows = (db.products || []).filter(p => {
+        if (!catOk(p)) return false;
+        const saf = Number(p.safety || 0);
+        const q = fWh ? whQty(p, fWh) : Number(p.stock || 0);
+        return saf > 0 && q < saf;
+      });
+      return exportCSV('低库存预警', ['编码', '商品', '单位', '库存', '安全库存'], rows.map(p => [p.sku, p.name, p.unit || '件', fWh ? whQty(p, fWh) : p.stock, p.safety]));
+    }
+    const rows = agingRows(null, fWh).filter(r => catOk(r.p) && (tab === 'idle' ? r.longIdle : r.stale));
+    return exportCSV(tab === 'idle' ? '长期未消耗预警' : '呆滞物资预警', ['编码', '商品', '单位', '库存', '未出库天数', '平均库龄(天)', '最近出库', '生效呆滞阈值(天)'], rows.map(r => [r.p.sku, r.p.name, r.p.unit || '件', r.stock ?? r.p.stock, r.idle == null ? '无法确认' : r.idle, r.age == null ? '无法确认' : r.age, r.lastOut || '从未出库', r.effStale]));
   },
   toggleProdCatTree: () => { ui.showProdCatTree = !ui.showProdCatTree; if (current() === 'products') pageProducts(); },
   editPurchaseUrl: id => editPurchaseUrlModal(id),
