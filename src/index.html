@@ -648,6 +648,30 @@ html.mobile .spec-sub{display:block;margin-top:2px}
 .ct-rich-editor h2,.ct-rich-doc h2{font-size:1.35em;margin:9px 0 5px}
 .ct-rich-editor h3,.ct-rich-doc h3{font-size:1.15em;margin:8px 0 4px}
 .ct-rich-doc{line-height:1.75;word-break:break-word}
+.ct-col-cfg-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--panel2,#f8fafc)}
+.ct-col-cfg-bar .ct-col-sum{font-size:12px;color:var(--muted,#64748b);flex:1;min-width:160px}
+.ct-col-cfg-panel{border:1px solid var(--border);border-radius:10px;padding:10px;margin:0 0 10px;background:var(--panel)}
+.ct-col-cfg-note{font-size:12px;color:var(--muted,#64748b);line-height:1.5;margin-bottom:8px;padding:6px 8px;border-radius:6px;background:rgba(37,99,235,.06)}
+.ct-col-cfg-list{display:flex;flex-direction:column;gap:6px;max-height:360px;overflow:auto}
+.ct-col-row{display:grid;grid-template-columns:22px 22px minmax(88px,1fr) minmax(110px,1.2fr) 82px auto;gap:8px;align-items:center;padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--panel)}
+.ct-col-row.dragging{opacity:.5;border-style:dashed;border-color:var(--primary)}
+.ct-col-row.drag-over{box-shadow:0 -2px 0 0 var(--primary)}
+.ct-col-row.is-hidden{opacity:.68;background:var(--panel2,#f8fafc)}
+.ct-col-handle{cursor:grab;color:var(--muted,#94a3b8);user-select:none;text-align:center;font-size:14px;line-height:1}
+.ct-col-name{font-size:12px;font-weight:600;min-width:0;word-break:break-word}
+.ct-col-name small{display:block;font-weight:400;font-size:11px;color:var(--muted,#64748b)}
+.ct-col-row input[type="text"],.ct-col-row input[type="number"]{height:30px;font-size:12px;padding:2px 6px;min-width:0;width:100%}
+.ct-col-ops{display:flex;gap:4px;flex:none}
+.ct-col-ops .btn.sm{padding:2px 7px;min-height:28px;font-size:12px}
+.ct-items-tbl thead{display:table-header-group}
+.ct-items-tbl tr{break-inside:avoid;page-break-inside:avoid}
+.ct-items-tbl th,.ct-items-tbl td{word-break:break-word}
+@media(max-width:720px){
+  .ct-col-row{grid-template-columns:20px 22px minmax(0,1fr) auto;gap:6px}
+  .ct-col-row .ct-col-label-in{grid-column:1 / 4}
+  .ct-col-row .ct-col-width-in{grid-column:4 / 5;width:72px}
+  .ct-col-row .ct-col-ops{grid-column:3 / 5;justify-content:flex-end}
+}
 </style>
 <style>
 .ux-order-tools{padding:8px 0;gap:8px;flex-wrap:wrap}.ux-settings-nav{display:flex;gap:8px;flex-wrap:wrap;position:sticky;top:0;background:var(--panel);padding:12px;z-index:3}.ux-settings-nav span{margin-left:auto}.card details>summary{cursor:pointer;font-weight:600;padding:16px}.toast.error{max-width:min(680px,94vw);white-space:pre-wrap;align-items:flex-start}.toast.error button{flex:none;margin-left:12px}
@@ -23755,7 +23779,7 @@ function pageContracts() {
     {t:'合同金额', cls:'num', r:r => money(r.amount), s:r => r.amount},
     {t:'签订日期', r:r => r.date, s:r => r.date},
     {t:'状态', r:r => badge(r.status, r.status === '执行中' ? 'blue' : r.status === '已完成' ? 'green' : 'gray')},
-    {t:'操作', r:r => `<div class="ops"><button class="tbtn" data-act="agContractDesk" data-id="${r.id}">关联／确认单</button><button class="tbtn" data-ct-files="${r.id}">附件${(r.files || []).length ? `(${r.files.length})` : ''}</button><button class="tbtn" data-ct-pr="${r.id}">打印</button><button class="tbtn" data-ct-ed="${r.id}">编辑</button>${r.sourceSnapshot&&r.status==='草稿'?`<button class="tbtn" data-act="refreshOrderContract" data-id="${r.id}">刷新来源</button>`:''}<button class="tbtn danger-text" data-ct-del="${r.id}">删除</button></div>`}
+    {t:'操作', r:r => `<div class="ops"><button class="tbtn" data-act="agContractDesk" data-id="${r.id}">关联／确认单</button><button class="tbtn" data-ct-files="${r.id}">附件${(r.files || []).length ? `(${r.files.length})` : ''}</button><button class="tbtn" data-ct-pr="${r.id}">打印</button><button class="tbtn" data-ct-word="${r.id}">导出 Word</button><button class="tbtn" data-ct-ed="${r.id}">编辑</button>${r.sourceSnapshot&&r.status==='草稿'?`<button class="tbtn" data-act="refreshOrderContract" data-id="${r.id}">刷新来源</button>`:''}<button class="tbtn danger-text" data-ct-del="${r.id}">删除</button></div>`}
   ]});
   const openCt = c => {
     const orderOpts = [
@@ -23785,6 +23809,7 @@ function pageContracts() {
           <button type="button" class="btn sm" id="ctModeText">纯文本正文</button>
           <button type="button" class="btn sm" id="ctModeRich">从 Word 粘贴合同（富文本）</button>
           <button type="button" class="btn sm" id="ctPreviewBtn">${ic('printer')}预览打印效果</button>
+          <button type="button" class="btn sm" id="ctWordBtn">${ic('download')}导出 Word</button>
           <button type="button" class="btn sm" id="ctSaveAsTpl" style="margin-left:auto">另存为可复用合同模板</button>
         </div>
         ${c?.sourceSnapshot && c.status !== '草稿' ? '<div class="sub-t" style="color:#b45309;margin-bottom:6px">执行中合同内容不可覆盖，请另建修订版</div>' : ''}
@@ -23795,6 +23820,7 @@ function pageContracts() {
     searchableSelect('ctOrd');searchableSelect('ctPartyRef');$('#ctPartyRef').onchange=()=>{const[type,id]=split($('#ctPartyRef').value),p=byId(type==='customer'?db.customers:db.suppliers,id);if(p)$('#ctParty').value=p.name;};
     const isLocked = !!(c?.sourceSnapshot && c.status !== '草稿');
     let bodyMode = c?.contentFormat === 'richtext' ? 'richtext' : 'text';
+    let curItemsTableCfg = c?.layout?.itemsTable ? sanitizeContractItemsTableConfigClient(c.layout.itemsTable) : null;
     const richCtrl = mountContractRichEditor($('#ctRichBox'), {
       initialHtml: c?.contentHtml || '',
       warnings: c?.richWarnings || [],
@@ -23805,7 +23831,7 @@ function pageContracts() {
         setBodyMode('text');
       },
       onPreview: html => {
-        const lay = { columns: Number($('#ctCols')?.value || 1) };
+        const lay = { columns: Number($('#ctCols')?.value || 1), ...(curItemsTableCfg ? { itemsTable: curItemsTableCfg } : {}) };
         printFrame(c ? c.no : ($('#ctTitle').value.trim() || '合同预览'), `<div class="s-title"><h1>${esc($('#ctTitle').value.trim() || '合同预览')}</h1><div class="s-head">合同编号：${esc(c ? c.no : '保存后生成')} · 签订日期：${esc($('#ctDate').value || today())}</div></div><div style="margin-top:16px">${renderContractDocHtml({ contentFormat: 'richtext', contentHtml: html }, lay)}</div>${contractSignBankBlock({ ...(c || {}), partyName: $('#ctParty').value.trim() })}`, 'a4');
       }
     });
@@ -23835,19 +23861,33 @@ function pageContracts() {
       richCtrl.focus();
     };
     $('#ctPreviewBtn').onclick = () => {
-      const lay = { columns: Number($('#ctCols')?.value || 1) };
+      const lay = { columns: Number($('#ctCols')?.value || 1), ...(curItemsTableCfg ? { itemsTable: curItemsTableCfg } : {}) };
       const titleText = $('#ctTitle').value.trim() || '合同预览';
       const docObj = bodyMode === 'richtext' ? { contentFormat: 'richtext', contentHtml: richCtrl.getHtml() } : { contentFormat: 'text', content: $('#ctBodyIn').value };
       printFrame(c ? c.no : titleText, `<div class="s-title"><h1>${esc(titleText)}</h1><div class="s-head">合同编号：${esc(c ? c.no : '保存后生成')} · 签订日期：${esc($('#ctDate').value || today())}</div></div><div style="margin-top:16px">${renderContractDocHtml(docObj, lay)}</div>${contractSignBankBlock({ ...(c || {}), partyName: $('#ctParty').value.trim() })}`, 'a4');
+    };
+    $('#ctWordBtn').onclick = () => {
+      const lay = { columns: Number($('#ctCols')?.value || 1), ...(curItemsTableCfg ? { itemsTable: curItemsTableCfg } : {}) };
+      const titleText = $('#ctTitle').value.trim() || '合同预览';
+      const docObj = {
+        ...(c || {}),
+        title: titleText,
+        no: c ? c.no : '',
+        date: $('#ctDate').value || today(),
+        partyName: $('#ctParty').value.trim(),
+        ...(bodyMode === 'richtext' ? { contentFormat: 'richtext', contentHtml: richCtrl.getHtml() } : { contentFormat: 'text', content: $('#ctBodyIn').value }),
+      };
+      exportContractWord(docObj, lay, docObj.sections || null);
     };
     $('#ctSaveAsTpl').onclick = async () => {
       const defName = ($('#ctTitle').value.trim() || '合同模板').slice(0, 40) + '（模板）';
       const tplName = prompt('请输入可复用合同模板名称：', defName);
       if (!tplName || !tplName.trim()) return;
       const kind = $('#ctKind').value;
+      const layObj = { columns: Number($('#ctCols')?.value || 1), ...(curItemsTableCfg ? { itemsTable: curItemsTableCfg } : {}) };
       const payload = bodyMode === 'richtext'
-        ? { name: tplName.trim(), kind, bodyFormat: 'richtext', bodyHtml: richCtrl.getHtml(), body: richCtrl.getText(), layout: { columns: Number($('#ctCols')?.value || 1) } }
-        : { name: tplName.trim(), kind, bodyFormat: 'text', body: $('#ctBodyIn').value };
+        ? { name: tplName.trim(), kind, bodyFormat: 'richtext', bodyHtml: richCtrl.getHtml(), body: richCtrl.getText(), layout: layObj }
+        : { name: tplName.trim(), kind, bodyFormat: 'text', body: $('#ctBodyIn').value, layout: layObj };
       try {
         await api('POST', '/api/contract-tpls', payload);
         await reload();
@@ -23857,12 +23897,14 @@ function pageContracts() {
     $('#ctTpl').onchange = () => {
       if (isLocked) return;
       const tp = byId(tpls, $('#ctTpl').value); if (!tp) return;
+      curItemsTableCfg = tp.layout?.itemsTable ? sanitizeContractItemsTableConfigClient(tp.layout.itemsTable) : null;
       const [orderKind, orderId] = $('#ctOrd').value ? split($('#ctOrd').value) : ['', ''];
       const [partyType, partyId] = $('#ctPartyRef').value ? split($('#ctPartyRef').value) : ['', ''];
       const { vars, itemsTableHtml } = buildContractVarsFromSelection({
         partyType, partyId, partyName: $('#ctParty').value.trim(),
         orderKind, orderId, amount: +$('#ctAmt').value || 0,
-        date: $('#ctDate').value || today(), no: c ? c.no : '{{合同编号}}'
+        date: $('#ctDate').value || today(), no: c ? c.no : '{{合同编号}}',
+        itemsTableConfig: curItemsTableCfg,
       });
       if (tp.bodyFormat === 'richtext' && tp.bodyHtml) {
         const sub = substituteContractHtmlClient(tp.bodyHtml, vars, itemsTableHtml);
@@ -23879,12 +23921,14 @@ function pageContracts() {
       const bodyPayload = bodyMode === 'richtext'
         ? { contentFormat: 'richtext', contentHtml: richCtrl.getHtml(), content: richCtrl.getText() }
         : { contentFormat: 'text', content: $('#ctBodyIn').value };
-      return mutate(c ? 'PUT' : 'POST', '/api/contracts' + (c ? '/' + c.id : ''), {
+      const reqPayload = {
         partyType:$('#ctPartyRef').value?split($('#ctPartyRef').value)[0]:'',partyId:$('#ctPartyRef').value?split($('#ctPartyRef').value)[1]:'',version:c?.version,title: $('#ctTitle').value.trim(), kind: $('#ctKind').value, category: $('#ctCat') ? $('#ctCat').value.trim() : '', partyName: $('#ctParty').value.trim(),
         timing:$('#ctTiming').value,amount: +$('#ctAmt').value || 0, orderKind, orderId, tplId: $('#ctTpl').value,
         date: $('#ctDate').value || today(), status: $('#ctSt').value, ...bodyPayload,
         layout: { columns: Number($('#ctCols')?.value || 1) }
-      }, c ? '合同已更新' : '合同已创建');
+      };
+      if (curItemsTableCfg) reqPayload.layout.itemsTable = curItemsTableCfg;
+      return mutate(c ? 'PUT' : 'POST', '/api/contracts' + (c ? '/' + c.id : ''), reqPayload, c ? '合同已更新' : '合同已创建');
     };
   };
   $('#ctAddBtn').onclick = () => openCt(null);
@@ -23894,12 +23938,20 @@ function pageContracts() {
     const a = e.target.closest('[data-ct-ed]'); if (a) openCt(byId(rows, a.dataset.ctEd));
     const b = e.target.closest('[data-ct-del]'); if (b) confirmBox('确定删除这份合同吗？', () => mutate('DELETE', '/api/contracts/' + b.dataset.ctDel, undefined, '合同已删除'));
     const p = e.target.closest('[data-ct-pr]');
-    if (p) {
-      const r = byId(rows, p.dataset.ctPr); if (!r) return;
+    const w = e.target.closest('[data-ct-word]');
+    if (p || w) {
+      const id = p ? p.dataset.ctPr : w.dataset.ctWord;
+      const r = byId(rows, id); if (!r) return;
       const tpl = r.tplId ? byId(tpls, r.tplId) : null;
-      const layout = { ...(tpl?.layout || {}), ...(r.layout || {}) };
-      const titleText = layout.headerTitle || r.title;
-      printFrame(r.no, `<div class="s-title"><h1>${esc(titleText)}</h1><div class="s-head">合同编号：${esc(r.no)} · 签订日期：${r.date}</div></div><div style="margin-top:16px">${renderContractDocHtml(r, layout, r.sections || tpl?.sections)}</div>${contractSignBankBlock(r)}`, 'a4');
+      // Preserve contract snapshot: never inject a later-edited template itemsTable into saved contracts.
+      const baseTplLay = tpl?.layout ? { fontSize: tpl.layout.fontSize, columns: tpl.layout.columns, headerTitle: tpl.layout.headerTitle } : {};
+      const layout = { ...baseTplLay, ...(r.layout || {}) };
+      if (w) {
+        exportContractWord(r, layout, r.sections || tpl?.sections);
+      } else {
+        const titleText = layout.headerTitle || r.title;
+        printFrame(r.no, `<div class="s-title"><h1>${esc(titleText)}</h1><div class="s-head">合同编号：${esc(r.no)} · 签订日期：${r.date}</div></div><div style="margin-top:16px">${renderContractDocHtml(r, layout, r.sections || tpl?.sections)}</div>${contractSignBankBlock(r)}`, 'a4');
+      }
     }
   });
 }
@@ -30883,7 +30935,13 @@ function renderContractContentHtml(text, layout = {}, sections = null) {
         while (i < lines.length && isPipeRow(lines[i])) { bodyRows.push(splitCells(lines[i])); i++; }
         i--;
         const numCol = h => /数量|单价|小计|金额|税额|合计|折扣/.test(h);
-        out.push(`<table class="ct-items-tbl" style="width:100%;border-collapse:collapse;margin:10px 0;font-size:${Math.max(11, fontSize - 1)}px;break-inside:avoid"><thead><tr>${headers.map(h => `<th style="border:1px solid #333;padding:5px 7px;background:#f3f4f6;text-align:${numCol(h) ? 'right' : 'left'};font-weight:600">${esc(h)}</th>`).join('')}</tr></thead><tbody>${bodyRows.map(r => `<tr>${headers.map((h, ci) => `<td style="border:1px solid #333;padding:5px 7px;text-align:${numCol(h) ? 'right' : ci === 0 ? 'center' : 'left'}">${esc(r[ci] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+        const cfgCols = layout && layout.itemsTable ? resolveContractTableColumnsClient(layout.itemsTable, { label: '元' }) : null;
+        const matchedCols = cfgCols && cfgCols.length === headers.length ? cfgCols : null;
+        const widths = matchedCols ? buildContractColgroupClient(matchedCols) : { colgroup: '', normWidths: null, tableStyle: '' };
+        const tblStyle = widths.normWidths
+          ? `width:100%;table-layout:fixed;border-collapse:collapse;margin:10px 0;font-size:${Math.max(11, fontSize - 1)}px`
+          : `width:100%;border-collapse:collapse;margin:10px 0;font-size:${Math.max(11, fontSize - 1)}px`;
+        out.push(`<table class="ct-items-tbl" style="${tblStyle}">${widths.colgroup}<thead><tr>${headers.map((h, ci) => `<th style="${widths.normWidths ? `width:${widths.normWidths[ci]}%;` : ''}border:1px solid #333;padding:5px 7px;background:#f3f4f6;text-align:${matchedCols ? matchedCols[ci].align : (numCol(h) ? 'right' : 'left')};font-weight:600;word-break:break-word">${esc(h)}</th>`).join('')}</tr></thead><tbody>${bodyRows.map(r => `<tr>${headers.map((h, ci) => `<td style="border:1px solid #333;padding:5px 7px;text-align:${matchedCols ? matchedCols[ci].align : (numCol(h) ? 'right' : ci === 0 ? 'center' : 'left')};word-break:break-word">${esc(r[ci] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
       } else {
         out.push(`<div style="white-space:pre-wrap;min-height:1em">${esc(lines[i])}</div>`);
       }
@@ -30912,7 +30970,7 @@ function _ctUtf8Len(s){try{return new TextEncoder().encode(String(s||'')).length
 function _ctSafeColor(v){const s=String(v||'').trim().toLowerCase();return /^(black|white|red|green|blue|gray|grey|silver|navy|maroon|purple|teal|olive|orange|yellow|brown|transparent|inherit|initial)$/.test(s)||/^#([0-9a-f]{3}|[0-9a-f]{6})$/.test(s)||/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0|1|0?\.\d+))?\s*\)$/.test(s);}
 function _ctClampFontSize(v){const m=/^(\d+(?:\.\d+)?)(pt|px|em|rem|%)$/i.exec(String(v||'').trim());if(!m)return null;const n=parseFloat(m[1]),u=m[2].toLowerCase();if(!Number.isFinite(n)||n<=0)return null;if(u==='pt')return `${Math.max(8,Math.min(48,Math.round(n*10)/10))}pt`;if(u==='px')return `${Math.max(10,Math.min(64,Math.round(n*10)/10))}px`;if(u==='em'||u==='rem')return `${Math.max(0.7,Math.min(3,Math.round(n*100)/100))}${u}`;return `${Math.max(70,Math.min(300,Math.round(n)))}%`;}
 function _ctSanitizeStyle(raw, stats){
-  const allowed=new Set(['text-align','vertical-align','font-size','font-weight','font-style','text-decoration','line-height','text-indent','margin','margin-top','margin-bottom','margin-left','margin-right','padding','padding-top','padding-bottom','padding-left','padding-right','width','min-width','max-width','color','background-color','border','border-top','border-bottom','border-left','border-right','border-collapse','border-spacing','list-style-type','page-break-before','page-break-after','page-break-inside','break-inside']);
+  const allowed=new Set(['text-align','vertical-align','font-size','font-weight','font-style','text-decoration','line-height','text-indent','margin','margin-top','margin-bottom','margin-left','margin-right','padding','padding-top','padding-bottom','padding-left','padding-right','width','min-width','max-width','color','background-color','border','border-top','border-bottom','border-left','border-right','border-collapse','border-spacing','list-style-type','table-layout','word-break','page-break-before','page-break-after','page-break-inside','break-inside']);
   const out=[], clean=String(raw||'').replace(/\/\*[\s\S]*?\*\//g,'');
   const safeLen=(v,neg)=>/^(0|auto|none|normal)$/i.test(v)||(neg?/^-?\d{1,4}(?:\.\d{1,2})?(px|pt|em|rem|cm|mm|in|%)$/i:/^\d{1,4}(?:\.\d{1,2})?(px|pt|em|rem|cm|mm|in|%)$/i).test(v);
   for(const decl of clean.split(';')){
@@ -30940,6 +30998,8 @@ function _ctSanitizeStyle(raw, stats){
       if(compact.length&&compact.length<=5&&compact.every(t=>/^(0|none|hidden|solid|dashed|dotted|double|groove|ridge|inset|outset|thin|medium|thick)$/.test(t)||/^\d{1,2}(?:\.\d{1,2})?(px|pt|em|mm)$/.test(t)||_ctSafeColor(t)))ok=cv.replace(/rgba?\([^)]+\)/gi,m=>m.replace(/\s+/g,''));
     }else if(prop==='border-collapse'&&/^(collapse|separate)$/i.test(cv))ok=cv.toLowerCase();
     else if(prop==='border-spacing'){const ps=cv.split(/\s+/);if(ps.length&&ps.length<=4&&ps.every(x=>safeLen(x,false)))ok=cv.toLowerCase();}
+    else if(prop==='table-layout'&&/^(auto|fixed)$/i.test(cv))ok=cv.toLowerCase();
+    else if(prop==='word-break'&&/^(normal|break-word|break-all)$/i.test(cv))ok=cv.toLowerCase();
     else if(prop==='list-style-type'&&/^(none|disc|circle|square|decimal|decimal-leading-zero|lower-roman|upper-roman|lower-alpha|upper-alpha|cjk-ideographic|simp-chinese-formal|trad-chinese-formal)$/i.test(cv))ok=cv.toLowerCase();
     else if((prop==='page-break-before'||prop==='page-break-after')&&/^(auto|always|avoid|left|right)$/i.test(cv))ok=cv.toLowerCase();
     else if((prop==='page-break-inside'||prop==='break-inside')&&/^(auto|avoid)$/i.test(cv))ok=cv.toLowerCase();
@@ -31117,21 +31177,175 @@ function insertBlockPlaceholderClient(html, placeholder, blockHtml){
   let res=out.join(''),prev;do{prev=res;res=res.replace(/<(p|h[1-6]|strong|b|em|i|u|s|del|sub|sup|span|font)(?:\s[^>]*)?>\s*<\/\1>/gi,'');}while(res!==prev);
   return res;
 }
-function renderContractItemsTableHtmlClient(items, label='元'){
+const CT_ITEM_FIELDS = [
+  { key: 'idx', defaultLabel: '序号', defaultVisible: true, defaultWidth: 6, align: 'center', sourceNote: '' },
+  { key: 'name', defaultLabel: '商品名称', defaultVisible: true, defaultWidth: 24, align: 'left', sourceNote: '' },
+  { key: 'spec', defaultLabel: '规格', defaultVisible: true, defaultWidth: 14, align: 'left', sourceNote: '粮食单无规格时显示 —' },
+  { key: 'qty', defaultLabel: '数量', defaultVisible: true, defaultWidth: 10, align: 'right', sourceNote: '' },
+  { key: 'unit', defaultLabel: '单位', defaultVisible: true, defaultWidth: 8, align: 'center', sourceNote: '' },
+  { key: 'price', defaultLabel: '单价', defaultVisible: true, defaultWidth: 14, align: 'right', currencySuffix: true, sourceNote: '' },
+  { key: 'amount', defaultLabel: '小计', defaultVisible: true, defaultWidth: 16, align: 'right', currencySuffix: true, sourceNote: '' },
+  { key: 'sku', defaultLabel: '商品编码', defaultVisible: false, defaultWidth: 12, align: 'left', sourceNote: '缺失显示 —' },
+  { key: 'category', defaultLabel: '分类', defaultVisible: false, defaultWidth: 12, align: 'left', sourceNote: '缺失显示 —' },
+  { key: 'brand', defaultLabel: '品牌', defaultVisible: false, defaultWidth: 10, align: 'left', sourceNote: '缺失显示 —' },
+  { key: 'color', defaultLabel: '颜色', defaultVisible: false, defaultWidth: 8, align: 'left', sourceNote: '缺失显示 —' },
+  { key: 'barcode', defaultLabel: '条码', defaultVisible: false, defaultWidth: 14, align: 'left', sourceNote: '缺失显示 —' },
+  { key: 'note', defaultLabel: '备注', defaultVisible: false, defaultWidth: 14, align: 'left', sourceNote: '粮食单无行备注时显示 —' },
+  { key: 'docNo', defaultLabel: '来源单号', defaultVisible: false, defaultWidth: 14, align: 'left', sourceNote: '按单据/多单生成时带入' },
+];
+const CT_ITEM_FIELD_MAP = new Map(CT_ITEM_FIELDS.map(f => [f.key, f]));
+function getDefaultContractItemsTableConfigClient() {
+  return { columns: CT_ITEM_FIELDS.map(f => ({ key: f.key, visible: f.defaultVisible, label: f.defaultLabel, width: 0 })) };
+}
+function sanitizeContractItemsTableConfigClient(raw) {
+  if (!raw) return getDefaultContractItemsTableConfigClient();
+  const list = Array.isArray(raw) ? raw : (Array.isArray(raw.columns) ? raw.columns : null);
+  if (!list) return getDefaultContractItemsTableConfigClient();
+  const seen = new Set(), cols = [];
+  for (const e of list) {
+    if (!e || typeof e !== 'object') continue;
+    const key = String(e.key || '').trim(), def = CT_ITEM_FIELD_MAP.get(key);
+    if (!def || seen.has(key)) continue;
+    seen.add(key);
+    const label = String(e.label ?? '').replace(/[\r\n\t|]+/g, ' ').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 30) || def.defaultLabel;
+    const wn = e.width === '' || e.width == null ? 0 : Number(e.width);
+    const width = Number.isFinite(wn) && wn > 0 ? Math.max(3, Math.min(80, Math.round(wn * 10) / 10)) : 0;
+    cols.push({ key, visible: e.visible !== undefined ? !!e.visible : def.defaultVisible, label, width });
+  }
+  for (const def of CT_ITEM_FIELDS) {
+    if (!seen.has(def.key)) cols.push({ key: def.key, visible: false, label: def.defaultLabel, width: 0 });
+  }
+  return cols.some(c => c.visible) ? { columns: cols } : getDefaultContractItemsTableConfigClient();
+}
+function resolveContractTableColumnsClient(itemsTableConfig, { showDocNo = false, label = '元' } = {}) {
+  const safeCfg = itemsTableConfig ? sanitizeContractItemsTableConfigClient(itemsTableConfig) : null;
+  if (safeCfg) {
+    return safeCfg.columns.filter(c => c.visible).map(c => {
+      const def = CT_ITEM_FIELD_MAP.get(c.key);
+      const header = def.currencySuffix && c.label === def.defaultLabel ? `${c.label}(${label})` : c.label;
+      return { key: c.key, header, align: def.align || 'left', width: c.width || 0, legacy: false };
+    });
+  }
+  const keys = showDocNo
+    ? ['idx', 'docNo', 'name', 'spec', 'qty', 'unit', 'price', 'amount']
+    : ['idx', 'name', 'spec', 'qty', 'unit', 'price', 'amount'];
+  return keys.map(k => {
+    const def = CT_ITEM_FIELD_MAP.get(k);
+    return { key: k, header: def.currencySuffix ? `${def.defaultLabel}(${label})` : def.defaultLabel, align: def.align || 'left', width: 0, legacy: true };
+  });
+}
+function formatContractItemCellClient(it, colKey, rowIdx, { legacy = false } = {}) {
+  const empty = legacy ? '-' : '—';
+  const safeStr = v => { const s = String(v ?? '').trim(); return s || empty; };
+  switch (colKey) {
+    case 'idx': return String(rowIdx + 1);
+    case 'name': return String(it?.name || '');
+    case 'spec': return safeStr(it?.spec);
+    case 'qty': return String(it?.qty ?? '');
+    case 'unit': return String(it?.unit || '');
+    case 'price': return Number(it?.price || 0).toFixed(2);
+    case 'amount': {
+      const qty = Number(it?.qty || 0), price = Number(it?.price || 0);
+      return (it?.amount != null ? Number(it.amount) : (qty * price - Number(it?.lineDiscount || 0))).toFixed(2);
+    }
+    case 'sku': return safeStr(it?.sku);
+    case 'category': return safeStr(it?.category);
+    case 'brand': return safeStr(it?.brand);
+    case 'color': return safeStr(it?.color);
+    case 'barcode': return safeStr(it?.barcode);
+    case 'note': return safeStr(it?.note || it?.remark);
+    case 'docNo': return safeStr(it?.docNo);
+    default: return empty;
+  }
+}
+function buildContractColgroupClient(cols) {
+  if (!cols.some(c => c.width > 0)) return { colgroup: '', normWidths: null, tableStyle: 'width:100%;border-collapse:collapse;margin:8px 0;font-size:12px' };
+  const autoCount = cols.filter(c => !(c.width > 0)).length;
+  const fixedSum = cols.reduce((s, c) => s + (c.width > 0 ? c.width : 0), 0);
+  const rawW = cols.map(c => c.width > 0 ? c.width : (autoCount > 0 ? Math.max(4, (100 - fixedSum) / autoCount) : 0));
+  const total = rawW.reduce((s, w) => s + w, 0) || 100;
+  const normWidths = rawW.map(w => Math.round((w / total) * 1000) / 10);
+  return {
+    colgroup: `<colgroup>${normWidths.map(w => `<col style="width:${w}%">`).join('')}</colgroup>`,
+    normWidths,
+    tableStyle: 'width:100%;table-layout:fixed;border-collapse:collapse;margin:8px 0;font-size:12px',
+  };
+}
+function renderContractItemsTableHtmlClient(items, label='元', opts={}){
   const rows=Array.isArray(items)?items:[];
-  const heads=['序号','商品名称','规格','数量','单位',`单价(${label})`,`小计(${label})`];
-  const numCol=h=>/数量|单价|小计|金额|税额|合计|折扣/.test(h);
-  const thead=`<thead><tr>${heads.map(h=>`<th style="border:1px solid #333;padding:5px 7px;background-color:#f3f4f6;text-align:${numCol(h)?'right':h==='序号'?'center':'left'};font-weight:bold">${esc(h)}</th>`).join('')}</tr></thead>`;
+  const cols=resolveContractTableColumnsClient(opts.itemsTableConfig||null,{showDocNo:!!opts.showDocNo,label});
+  const {colgroup,normWidths,tableStyle}=buildContractColgroupClient(cols);
+  const thead=`<thead><tr>${cols.map((c,ci)=>`<th style="${normWidths?`width:${normWidths[ci]}%;`:''}border:1px solid #333;padding:5px 7px;background-color:#f3f4f6;text-align:${c.align};font-weight:bold;word-break:break-word">${esc(c.header)}</th>`).join('')}</tr></thead>`;
   const chunkSize=100;
-  if(!rows.length)return `<table style="width:100%;border-collapse:collapse;margin:8px 0;font-size:12px">${thead}<tbody></tbody></table>`;
+  if(!rows.length)return `<table style="${tableStyle}">${colgroup}${thead}<tbody></tbody></table>`;
   const tables=[];
   for(let start=0;start<rows.length;start+=chunkSize){
     const end=Math.min(rows.length,start+chunkSize),sl=rows.slice(start,end);
     const cap=rows.length>chunkSize?`<caption style="text-align:left;font-weight:bold;padding:4px 0">商品明细（第 ${start+1}–${end} 项，共 ${rows.length} 项）</caption>`:'';
-    const tbody=`<tbody>${sl.map((it,li)=>{const idx=start+li,qty=Number(it.qty||0),price=Number(it.price||0),sub=it.amount!=null?Number(it.amount):(qty*price-Number(it.lineDiscount||0));const vs=[String(idx+1),it.name||'',it.spec||'-',String(it.qty??''),it.unit||'',price.toFixed(2),sub.toFixed(2)];return `<tr>${vs.map((v,ci)=>`<td style="border:1px solid #333;padding:5px 7px;text-align:${numCol(heads[ci])?'right':ci===0?'center':'left'}">${esc(v)}</td>`).join('')}</tr>`;}).join('')}</tbody>`;
-    tables.push(`<table style="width:100%;border-collapse:collapse;margin:8px 0;font-size:12px">${cap}${thead}${tbody}</table>`);
+    const tbody=`<tbody>${sl.map((it,li)=>{const idx=start+li;return `<tr>${cols.map(c=>`<td style="border:1px solid #333;padding:5px 7px;text-align:${c.align};word-break:break-word">${esc(formatContractItemCellClient(it,c.key,idx,{legacy:c.legacy}))}</td>`).join('')}</tr>`;}).join('')}</tbody>`;
+    tables.push(`<table style="${tableStyle}">${cap}${colgroup}${thead}${tbody}</table>`);
   }
   return tables.join('');
+}
+function renderContractItemsTableMarkdownClient(items, label='元', opts={}){
+  const rows=Array.isArray(items)?items:[];
+  const cols=resolveContractTableColumnsClient(opts.itemsTableConfig||null,{showDocNo:!!opts.showDocNo,label});
+  const cell=v=>String(v??'').replace(/\r?\n+/g,' ').replace(/\|/g,'／');
+  return [
+    `| ${cols.map(c=>cell(c.header)).join(' | ')} |`,
+    `| ${cols.map(()=>'---').join(' | ')} |`,
+    ...rows.map((it,idx)=>`| ${cols.map(c=>cell(formatContractItemCellClient(it,c.key,idx,{legacy:c.legacy}))).join(' | ')} |`),
+  ].join('\n');
+}
+function buildContractWordHtmlClient(docObj, layout = {}, sections = null) {
+  const fs = Math.min(24, Math.max(10, Number(layout?.fontSize) || 14));
+  const colN = [1, 2, 3].includes(Number(layout?.columns)) ? Number(layout.columns) : 1;
+  const titleText = String(layout?.headerTitle || docObj?.title || '合同');
+  const no = String(docObj?.no || '');
+  const date = String(docObj?.date || '');
+  const bodyHtml = renderContractDocHtml(docObj, layout, sections);
+  const signHtml = (docObj && docObj.partyName && typeof contractSignBankBlock === 'function' && !docObj._noSign) ? contractSignBankBlock(docObj) : '';
+  const metaParts = [];
+  if (no) metaParts.push(`合同编号：${esc(no)}`);
+  if (date) metaParts.push(`签订日期：${esc(date)}`);
+  const colCss = colN > 1 ? `column-count:${colN};column-gap:24px;` : '';
+  return `\uFEFF<!DOCTYPE html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
+<head>
+<meta charset="utf-8">
+<title>${esc(titleText)}</title>
+<!--[if gte mso 9]><xml><w:WordDocument><w:View>Print</w:View><w:Zoom>100</w:Zoom><w:DoNotOptimizeForBrowser/></w:WordDocument></xml><![endif]-->
+<style>
+@page { size: A4 portrait; margin: 16mm 14mm; }
+body { font-family: "SimSun", "Songti SC", "Microsoft YaHei", Arial, serif; color: #111; font-size: ${fs}px; line-height: 1.75; }
+h1.ct-doc-title { text-align: center; font-size: 20px; margin: 0 0 6px; }
+.ct-doc-meta { text-align: center; font-size: 12px; color: #444; margin-bottom: 14px; }
+.ct-word-body { ${colCss} word-break: break-word; }
+table { border-collapse: collapse; width: 100%; margin: 8px 0; }
+thead { display: table-header-group; }
+tr { page-break-inside: avoid; break-inside: avoid; }
+th, td { border: 1px solid #333; padding: 5px 7px; vertical-align: top; word-break: break-word; }
+th { background-color: #f3f4f6; font-weight: bold; }
+caption { text-align: left; font-weight: bold; padding: 4px 0; }
+img { max-width: 100%; height: auto; }
+</style>
+</head>
+<body>
+<h1 class="ct-doc-title">${esc(titleText)}</h1>
+${metaParts.length ? `<p class="ct-doc-meta">${metaParts.join('　·　')}</p>` : ''}
+<div class="ct-word-body">${bodyHtml}</div>
+${signHtml}
+</body>
+</html>`;
+}
+function exportContractWord(docObj, layout = {}, sections = null) {
+  let html = buildContractWordHtmlClient(docObj, layout, sections);
+  if (globalThis.XerpI18n) {
+    if (typeof refreshI18nBusiness === 'function') refreshI18nBusiness();
+    html = globalThis.XerpI18n.translateHTML(html);
+  }
+  const baseName = String(docObj?.no || layout?.headerTitle || docObj?.title || 'contract').replace(/[\\/:*?"<>|\r\n]+/g, '_').slice(0, 60) || 'contract';
+  saveFile(`${baseName}.doc`, 'application/msword;charset=utf-8', html);
 }
 function substituteContractHtmlClient(html, vars={}, itemsTableHtml=''){
   const norm=normalizeSplitTemplateVarsClient(String(html||''));
@@ -31154,15 +31368,15 @@ function substituteContractHtmlClient(html, vars={}, itemsTableHtml=''){
   }
   return res;
 }
-function buildContractVarsFromSelection({partyType='',partyId='',partyName='',orderKind='',orderId='',amount=0,date='',no='{{合同编号}}'}){
+function buildContractVarsFromSelection({partyType='',partyId='',partyName='',orderKind='',orderId='',amount=0,date='',no='{{合同编号}}',itemsTableConfig=null}){
   const pRec=partyId?byId(partyType==='supplier'?db.suppliers:db.customers,partyId):null;
   const ordCol=orderKind==='sales'?'sales':orderKind==='purchase'?'purchases':orderKind==='grain'?'grainDocs':'';
   const o=ordCol&&orderId?byId(db[ordCol]||[],orderId):null;
   const currency=o?.currency||'CNY',label=currency==='CNY'?'元':currency;
   const rawItems=Array.isArray(o?.items)?o.items:(o&&orderKind==='grain'?[{productId:o.productId,qty:o.netWeight,unit:o.weightUnit||o.unit,price:o.unitPrice}]:[]);
-  const items=rawItems.map(i=>{const pr=byId(db.products||[],i.productId)||{};return {name:pr.name||i.name||'',spec:pr.spec||'',unit:i.unit||pr.unit||'',qty:i.uqty??i.qty??0,price:i.uprice??i.price??0,lineDiscount:i.lineDiscount||0};});
-  const itemsTable=items.length?[`| 序号 | 商品名称 | 规格 | 数量 | 单位 | 单价(${label}) | 小计(${label}) |`,'| --- | --- | --- | --- | --- | --- | --- |',...items.map((i,idx)=>`| ${idx+1} | ${i.name} | ${i.spec||'-'} | ${i.qty} | ${i.unit} | ${Number(i.price||0).toFixed(2)} | ${(Number(i.qty||0)*Number(i.price||0)-Number(i.lineDiscount||0)).toFixed(2)} |`)].join('\n'):'';
-  const itemsTableHtml=items.length?renderContractItemsTableHtmlClient(items,label):'';
+  const items=rawItems.map(i=>{const pr=byId(db.products||[],i.productId)||{};return {docNo:o?.no||'',sku:pr.sku||i.sku||'',name:pr.name||i.name||'',spec:pr.spec||i.spec||'',category:pr.category||'',brand:pr.brand||'',color:pr.color||'',barcode:pr.barcode||'',note:orderKind==='grain'?'':(i.note||i.remark||''),unit:i.unit||pr.unit||'',qty:i.uqty??i.qty??0,price:i.uprice??i.price??0,lineDiscount:i.lineDiscount||0};});
+  const itemsTable=items.length?renderContractItemsTableMarkdownClient(items,label,{itemsTableConfig}):'';
+  const itemsTableHtml=items.length?renderContractItemsTableHtmlClient(items,label,{itemsTableConfig}):'';
   const vars={
     currency,company:db.settings?.company||'',party:partyName||pRec?.name||'',
     partyContact:pRec?.contact||'',partyPhone:pRec?.phone||'',partyAddress:o?.address||pRec?.address||'',
@@ -31483,10 +31697,12 @@ function agVisualTemplate(template, opts = {}){
  let sections=structuredClone(template?.sections||(template?.body?[{heading:template.name,text:template.body}]:null)||[{heading:'合同信息',text:'甲方：{{company}}\n乙方：{{party}}\n联系电话：{{partyPhone}}\n收货地址：{{partyAddress}}\n合同编号：{{no}}\n签订日期：{{date}}'},{heading:'业务与金额',text:'关联单据：{{orderNo}}\n{{itemsTable}}\n运费：{{shippingFee}} 元　已收定金：{{deposit}} 元\n合同总额：{{amount}} 元'},{heading:'约定条款',text:'请填写交付、结算、违约责任等双方约定。'}]);
  const varChips=[['甲方','{{company}}'],['乙方','{{party}}'],['联系人','{{partyContact}}'],['电话','{{partyPhone}}'],['地址','{{partyAddress}}'],['合同编号','{{no}}'],['日期','{{date}}'],['关联单号','{{orderNo}}'],['明细表格','{{itemsTable}}'],['明细列表','{{items}}'],['运费','{{shippingFee}}'],['已收定金','{{deposit}}'],['合同总额','{{amount}}'],['未税金额','{{netAmount}}'],['税额','{{taxAmount}}'],['备注','{{remark}}']];
  const lay0=template?.layout||{};
+ let itemsTableCfg=sanitizeContractItemsTableConfigClient(lay0.itemsTable||null);
+ let colCfgOpen=false;
  let richCtrl=null;
  formModal({title:template?(mode==='richtext'?'编辑 Word 富文本合同模板':'可视化编辑合同模板'):(mode==='richtext'?'从 Word 粘贴新建合同模板':'可视化新建合同模板'),size:'xl',data:{...(template||{}),headerTitle:lay0.headerTitle||'',fontSize:lay0.fontSize||14,columns:String(lay0.columns||1)},fields:[{n:'name',l:'模板名称',req:1},{n:'kind',l:'类型',type:'select',opts:agContractKindOptions()},{n:'headerTitle',l:'顶部标题（选填，留空用合同标题）',ph:'如：产品购销合同'},{n:'fontSize',l:'正文字号（px）',type:'select',opts:[['12','12px（紧凑）'],['13','13px'],['14','14px（默认）'],['15','15px'],['16','16px（偏大）'],['18','18px（大号）']]},{n:'columns',l:'排版栏数',type:'select',opts:[['1','单栏（默认）'],['2','双栏'],['3','三栏']]}],onSubmit:async v=>{
    const colVal=[1,2,3].includes(+v.columns)?+v.columns:1;
-   const layout={headerTitle:v.headerTitle||'',fontSize:+v.fontSize||14,columns:colVal};
+   const layout={headerTitle:v.headerTitle||'',fontSize:+v.fontSize||14,columns:colVal,itemsTable:itemsTableCfg};
    if(mode==='richtext'){
      const bodyHtml=richCtrl?richCtrl.getHtml():'';
      if(!bodyHtml.trim())throw Error('请先粘贴或输入合同模板正文');
@@ -31498,14 +31714,98 @@ function agVisualTemplate(template, opts = {}){
    await reload();render();toast(mode==='richtext'?'Word 富文本模板已保存':'可视化模板已保存');
  }});
  $('#mform').insertAdjacentHTML('beforeend',`<div class="span2">
-   <div class="ct-mode-bar"><span class="sub-t">模板模式：</span><button type="button" class="btn sm" id="agTplModeRich">Word 富文本模板（支持直接粘贴）</button><button type="button" class="btn sm" id="agTplModeSec">分块可视化模板（旧版兼容）</button></div>
+   <div class="ct-mode-bar"><span class="sub-t">模板模式：</span><button type="button" class="btn sm" id="agTplModeRich">Word 富文本模板（支持直接粘贴）</button><button type="button" class="btn sm" id="agTplModeSec">分块可视化模板（旧版兼容）</button><button type="button" class="btn sm" id="agTplWordPreview" style="margin-left:auto">${ic('download')}导出 Word 预览</button></div>
+   <div class="ct-col-cfg-bar">
+     <button type="button" class="btn sm" id="agColCfgToggle">${ic('settings')}明细表格设置</button>
+     <span class="ct-col-sum" id="agColCfgSum"></span>
+     <button type="button" class="btn sm" id="agColCfgReset">恢复默认</button>
+   </div>
+   <div class="ct-col-cfg-panel" id="agColCfgPanel" style="display:none"></div>
    <div id="agTplRichPane" style="display:none"><div id="agTplRichEd"></div><div class="card" style="padding:14px;margin-top:10px"><div class="sub-t" style="margin-bottom:6px">模板预览（含示例变量与明细表）</div><div id="agTplRichPreview"></div></div></div>
    <div id="agTplSecPane"><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px"><button class="btn sm" type="button" id="agSectionAdd">添加内容块</button><span class="sub-t">点击插入引用变量：</span>${varChips.map(([l,v])=>`<button type="button" class="btn sm" data-ag-var="${v}">${l}</button>`).join('')}</div><div class="form-grid"><div id="agSections"></div><div class="card" id="agTemplatePreview" style="padding:16px"></div></div></div>
  </div>`);
  let lastTa=null;
- const curLayout=()=>({headerTitle:$('#mform [name=headerTitle]')?.value||'',fontSize:+($('#mform [name=fontSize]')?.value||14),columns:+($('#mform [name=columns]')?.value||1)});
- const sampleItemsHtml=()=>renderContractItemsTableHtmlClient([{name:'示例商品',spec:'标准型',qty:10,unit:'件',price:100}],'元');
- const sampleVars={company:db.settings?.company||'示例公司',party:'示例客户',partyContact:'张三',partyPhone:'13800000000',partyAddress:'示例地址',no:'HT-2026-0001',date:today(),orderNo:'SO-2026-0001',shippingFee:'0.00',deposit:'0.00',discount:'0.00',amount:'1000.00',netAmount:'884.96',taxAmount:'115.04',remark:'示例备注',items:'示例商品 | 标准型 | 10 件 | 100 元'};
+ const curLayout=()=>({headerTitle:$('#mform [name=headerTitle]')?.value||'',fontSize:+($('#mform [name=fontSize]')?.value||14),columns:+($('#mform [name=columns]')?.value||1),itemsTable:itemsTableCfg});
+ const sampleItems=[
+   {docNo:'SO-2026-0001',sku:'SP-001',name:'示例商品',spec:'标准型',category:'示范分类',brand:'示例品牌',color:'白色',barcode:'690000000001',qty:10,unit:'件',price:100,amount:1000,note:'示例备注'},
+   {docNo:'SO-2026-0001',sku:'',name:'无选填字段示例品',spec:'',category:'',brand:'',color:'',barcode:'',qty:2,unit:'个',price:50,amount:100,note:''},
+ ];
+ const sampleItemsHtml=()=>renderContractItemsTableHtmlClient(sampleItems,'元',{itemsTableConfig:itemsTableCfg});
+ const sampleItemsMd=()=>renderContractItemsTableMarkdownClient(sampleItems,'元',{itemsTableConfig:itemsTableCfg});
+ const sampleVars={company:db.settings?.company||'示例公司',party:'示例客户',partyContact:'张三',partyPhone:'13800000000',partyAddress:'示例地址',no:'HT-2026-0001',date:today(),orderNo:'SO-2026-0001',shippingFee:'0.00',deposit:'0.00',discount:'0.00',amount:'1100.00',netAmount:'973.45',taxAmount:'126.55',remark:'示例备注',items:'示例商品 | 标准型 | 10 件 | 100 元'};
+ const drawColCfg=()=>{
+   const sumEl=$('#agColCfgSum'),panelEl=$('#agColCfgPanel');
+   const activeCols=itemsTableCfg.columns.filter(c=>c.visible);
+   if(sumEl)sumEl.textContent=`当前 ${activeCols.length} 列：${activeCols.map(c=>c.label).join('、')}`;
+   if(!panelEl)return;
+   panelEl.style.display=colCfgOpen?'':'none';
+   if(!colCfgOpen)return;
+   panelEl.innerHTML=`<div class="ct-col-cfg-note">默认保留原 7 列，兼容旧模板与历史合同。已生成／已签合同保留生成时快照，不会因商品档案或模板修改而静默变化；历史数据或特定来源缺失字段安全显示为「—」。拖动 ⋮⋮ 排序，也可用上移／下移按钮。</div>
+   <div class="ct-col-cfg-list">${itemsTableCfg.columns.map((c,idx)=>{
+     const def=CT_ITEM_FIELD_MAP.get(c.key)||{defaultLabel:c.key,sourceNote:''};
+     return `<div class="ct-col-row ${c.visible?'':'is-hidden'}" draggable="true" data-ct-col-key="${esc(c.key)}" data-ct-col-idx="${idx}">
+       <span class="ct-col-handle" title="拖动排序">⋮⋮</span>
+       <input type="checkbox" data-ct-col-vis="${idx}" ${c.visible?'checked':''} aria-label="${esc(def.defaultLabel)}">
+       <div class="ct-col-name">${esc(def.defaultLabel)}${def.sourceNote?`<small>${esc(def.sourceNote)}</small>`:''}</div>
+       <input type="text" class="ct-col-label-in" data-ct-col-label="${idx}" maxlength="30" value="${esc(c.label)}" placeholder="${esc(def.defaultLabel)}" aria-label="列标题">
+       <input type="number" class="ct-col-width-in" data-ct-col-width="${idx}" min="0" max="80" step="1" value="${c.width>0?c.width:''}" placeholder="自动%" title="列宽百分比（留空或 0 为自动）" aria-label="列宽">
+       <div class="ct-col-ops">
+         <button type="button" class="btn sm" data-ct-col-up="${idx}" ${idx===0?'disabled':''}>上移</button>
+         <button type="button" class="btn sm" data-ct-col-down="${idx}" ${idx===itemsTableCfg.columns.length-1?'disabled':''}>下移</button>
+       </div>
+     </div>`;
+   }).join('')}</div>`;
+   const rows=$$('#agColCfgPanel .ct-col-row');
+   let dragIdx=-1;
+   rows.forEach(row=>{
+     row.ondragstart=e=>{dragIdx=+row.dataset.ctColIdx;row.classList.add('dragging');try{e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',String(dragIdx));}catch{}};
+     row.ondragend=()=>{dragIdx=-1;rows.forEach(r=>r.classList.remove('dragging','drag-over'));};
+     row.ondragover=e=>{e.preventDefault();rows.forEach(r=>r.classList.toggle('drag-over',r===row&&+row.dataset.ctColIdx!==dragIdx));};
+     row.ondrop=e=>{
+       e.preventDefault();
+       const to=+row.dataset.ctColIdx;
+       if(dragIdx<0||dragIdx===to)return;
+       const [moved]=itemsTableCfg.columns.splice(dragIdx,1);
+       itemsTableCfg.columns.splice(to,0,moved);
+       drawColCfg();preview();
+     };
+   });
+   $$('#agColCfgPanel [data-ct-col-vis]').forEach(ch=>{
+     ch.onchange=()=>{
+       const idx=+ch.dataset.ctColVis;
+       if(!ch.checked&&itemsTableCfg.columns.filter(x=>x.visible).length<=1){
+         ch.checked=true;toast('明细表格至少需要保留 1 列显示','error');return;
+       }
+       itemsTableCfg.columns[idx].visible=ch.checked;
+       drawColCfg();preview();
+     };
+   });
+   $$('#agColCfgPanel [data-ct-col-label]').forEach(inp=>{
+     inp.oninput=()=>{
+       const idx=+inp.dataset.ctColLabel,def=CT_ITEM_FIELD_MAP.get(itemsTableCfg.columns[idx].key);
+       itemsTableCfg.columns[idx].label=inp.value.replace(/[\r\n\t|]+/g,' ').slice(0,30)||def.defaultLabel;
+       const s=$('#agColCfgSum');if(s){const ac=itemsTableCfg.columns.filter(c=>c.visible);s.textContent=`当前 ${ac.length} 列：${ac.map(c=>c.label).join('、')}`;}
+       preview();
+     };
+   });
+   $$('#agColCfgPanel [data-ct-col-width]').forEach(inp=>{
+     inp.oninput=()=>{
+       const idx=+inp.dataset.ctColWidth,n=Number(inp.value);
+       itemsTableCfg.columns[idx].width=inp.value.trim()===''||!Number.isFinite(n)||n<=0?0:Math.max(3,Math.min(80,Math.round(n*10)/10));
+       preview();
+     };
+   });
+   $$('#agColCfgPanel [data-ct-col-up], #agColCfgPanel [data-ct-col-down]').forEach(btn=>{
+     btn.onclick=()=>{
+       const isUp=btn.dataset.ctColUp!==undefined,k=+(isUp?btn.dataset.ctColUp:btn.dataset.ctColDown),nx=k+(isUp?-1:1);
+       if(nx<0||nx>=itemsTableCfg.columns.length)return;
+       [itemsTableCfg.columns[k],itemsTableCfg.columns[nx]]=[itemsTableCfg.columns[nx],itemsTableCfg.columns[k]];
+       drawColCfg();preview();
+     };
+   });
+ };
+ $('#agColCfgToggle').onclick=()=>{colCfgOpen=!colCfgOpen;drawColCfg();};
+ $('#agColCfgReset').onclick=()=>{itemsTableCfg=getDefaultContractItemsTableConfigClient();drawColCfg();preview();toast('已恢复默认 7 列设置');};
  const previewRich=()=>{
    if(!richCtrl||!$('#agTplRichPreview'))return;
    const lay=curLayout();
@@ -31514,8 +31814,20 @@ function agVisualTemplate(template, opts = {}){
  };
  const preview=()=>{
    if(mode==='richtext'){previewRich();return;}
-   const lay=curLayout();const sampleSections=sections.map(s=>({heading:s.heading,text:String(s.text||'').replaceAll('{{itemsTable}}','| 序号 | 商品名称 | 规格 | 数量 | 单位 | 单价 | 小计 |\n| --- | --- | --- | --- | --- | --- | --- |\n| 1 | 示例商品 | 标准型 | 10 | 件 | 100.00 | 1000.00 |'),columns:+s.columns||0}));const sample=sampleSections.map(s=>s.heading+'\n'+s.text).join('\n\n');$('#agTemplatePreview').innerHTML=(lay.headerTitle?`<h3 style="text-align:center;margin-bottom:10px">${esc(lay.headerTitle)}</h3>`:'')+renderContractContentHtml(sample,lay,sampleSections);
+   const lay=curLayout();const md=sampleItemsMd();const sampleSections=sections.map(s=>({heading:s.heading,text:String(s.text||'').replaceAll('{{itemsTable}}',md),columns:+s.columns||0}));const sample=sampleSections.map(s=>s.heading+'\n'+s.text).join('\n\n');$('#agTemplatePreview').innerHTML=(lay.headerTitle?`<h3 style="text-align:center;margin-bottom:10px">${esc(lay.headerTitle)}</h3>`:'')+renderContractContentHtml(sample,lay,sampleSections);
  },capture=()=>$$('[data-ag-section]').forEach((row,k)=>{sections[k]={heading:row.querySelector('[data-heading]').value,text:row.querySelector('[data-text]').value,columns:+(row.querySelector('[data-cols]')?.value||0)};});
+ $('#agTplWordPreview').onclick=()=>{
+   const lay=curLayout();
+   const tplTitle=$('#mform [name=name]')?.value||'合同模板预览';
+   if(mode==='richtext'){
+     const sub=substituteContractHtmlClient(richCtrl?richCtrl.getHtml():'',sampleVars,sampleItemsHtml());
+     exportContractWord({title:tplTitle,no:'HT-2026-0001',date:today(),contentFormat:'richtext',contentHtml:sub.html,_noSign:true},lay);
+   }else{
+     capture();const md=sampleItemsMd();
+     const sampleSections=sections.map(s=>({heading:s.heading,text:String(s.text||'').replaceAll('{{itemsTable}}',md),columns:+s.columns||0}));
+     exportContractWord({title:tplTitle,no:'HT-2026-0001',date:today(),contentFormat:'text',content:sampleSections.map(s=>s.heading+'\n'+s.text).join('\n\n'),_noSign:true},lay,sampleSections);
+   }
+ };
  richCtrl=mountContractRichEditor($('#agTplRichEd'),{
    initialHtml:template?.bodyFormat==='richtext'?(template.bodyHtml||''):'',
    warnings:template?.richWarnings||[],
@@ -31560,6 +31872,7 @@ function agVisualTemplate(template, opts = {}){
  $('#agSections').oninput=$('#agSections').onchange=()=>{capture();preview();};$('#agSectionAdd').onclick=()=>{capture();sections.push({heading:'新条款',text:'',columns:0});draw();};
  $$('[data-ag-var]').forEach(b=>{b.onclick=()=>{const ta=lastTa||$('#agSections [data-text]');if(!ta)return;const s=ta.selectionStart??ta.value.length,e=ta.selectionEnd??ta.value.length,v=b.dataset.agVar;ta.value=ta.value.slice(0,s)+v+ta.value.slice(e);ta.focus();ta.selectionStart=ta.selectionEnd=s+v.length;capture();preview();};});
  draw();
+ drawColCfg();
  setMode(mode);
 }
 async function agKits(){const rows=await api('GET','/api/kits');openModal(modalHead('固定套餐打包出库')+'<div class="m-body"><p>套餐是虚拟组合，不另记成品库存；出库时展开成真实商品，批次、序列号、库存审核沿用原出库流程。</p>'+(can('prod.edit')?'<button class="btn primary" id="agKitNew">新建固定套餐</button>':'')+rows.map(o=>`<div class="card" style="padding:12px;margin:8px 0"><b>${esc(o.name)}</b><p>${o.items.map(i=>esc(prodOf(i.productId).name)+' × '+num(i.uqty??i.qty)+' '+esc(i.unit)).join('；')}</p>${o.enabled?`<button class="btn primary" data-ag-kit-out="${o.id}">按套餐出库</button>`:'已停用'}${can('prod.edit')?`<button class="btn" data-ag-kit-toggle="${o.id}">${o.enabled?'停用':'启用'}</button>`:''}</div>`).join('')+'</div>','lg');if($('#agKitNew'))$('#agKitNew').onclick=()=>{let ids=[];productPicker({onPick:picked=>{ids=picked;formModal({title:'保存固定套餐',fields:[{n:'name',l:'套餐名称',req:1}],onSubmit:async v=>{const items=$$('[data-ag-kit-product]').map(x=>({productId:x.dataset.agKitProduct,qty:x.value,unit:prodOf(x.dataset.agKitProduct).unit}));await api('POST','/api/kits',{...v,items,idempotencyKey:safeUUID()});agKits();}});$('#mform').insertAdjacentHTML('beforeend','<div class="span2">'+ids.map(id=>`<label class="field">${esc(prodLabel(prodOf(id)))}：每套餐数量（${esc(prodOf(id).unit)}）<input type="number" min="0.0001" step="any" value="1" data-ag-kit-product="${id}"></label>`).join('')+'</div>');}});};$$('[data-ag-kit-out]').forEach(b=>b.onclick=()=>agKitDispatch(rows.find(o=>o.id===b.dataset.agKitOut)));$$('[data-ag-kit-toggle]').forEach(b=>b.onclick=async()=>{const o=rows.find(x=>x.id===b.dataset.agKitToggle);await api('PUT','/api/kits/'+o.id,{enabled:!o.enabled,version:o.version,idempotencyKey:safeUUID()});agKits();});}

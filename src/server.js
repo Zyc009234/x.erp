@@ -892,6 +892,11 @@ function sanitizeDocRecord(col, rec) {
       if (r.bodyFormat === 'richtext' && cleaned.warnings.length) r.richWarnings = cleaned.warnings;
     } catch (e) { r.bodyHtml = ''; r.bodyFormat = 'text'; }
   }
+  if ((col === 'contractTpls' || col === 'contracts') && r.layout && typeof r.layout === 'object' && r.layout.itemsTable != null) {
+    const safeIt = CONTRACT_RICH.sanitizeContractItemsTableConfig(r.layout.itemsTable, { strict: false });
+    if (safeIt) r.layout = { ...r.layout, itemsTable: safeIt };
+    else { const { itemsTable: _drop, ...restLay } = r.layout; r.layout = restLay; }
+  }
   if (col === 'contracts' && typeof r.contentHtml === 'string' && r.contentHtml) {
     try {
       const cleaned = CONTRACT_RICH.sanitizeContractHtml(r.contentHtml, { strict: false });
@@ -23708,19 +23713,37 @@ route('DELETE', '/api/grain-settlements/:id', ctx => tx(() => {
 /* ---------- #8 合同管理（模板 + 合同台账，支持关联销售/采购/粮食单） ---------- */
 const contractPerm = ctx => ['sales', 'purchase', 'grain.contract', 'finance'].find(k => ctx.perms.has(k)) || 'sales';
 const CONTRACT = { col: 'contracts', prefix: 'HT', title: '合同' };
-function sanitizeContractLayout(raw, oldLayout) {
-  if (!raw || typeof raw !== 'object') return oldLayout || undefined;
+function sanitizeContractLayout(raw, oldLayout, { strict = false } = {}) {
+  const hasTop = raw && typeof raw === 'object';
+  if (!hasTop) return oldLayout || undefined;
   const colN = Number(raw.columns);
-  return {
+  const out = {
     ...(oldLayout || {}),
     columns: [1, 2, 3].includes(colN) ? colN : (oldLayout?.columns || 1),
     ...(raw.fontSize ? { fontSize: Math.min(24, Math.max(10, Math.round(Number(raw.fontSize) || 14))) } : {}),
     ...('headerTitle' in raw ? { headerTitle: str(raw.headerTitle, 80) } : {}),
   };
+  if ('itemsTable' in raw) {
+    if (raw.itemsTable == null) {
+      delete out.itemsTable;
+    } else {
+      const safeIt = CONTRACT_RICH.sanitizeContractItemsTableConfig(raw.itemsTable, { strict });
+      if (safeIt) out.itemsTable = safeIt;
+      else delete out.itemsTable;
+    }
+  }
+  return out;
 }
 route('POST', '/api/contract-tpls', ctx => tx(() => {
   const b = ctx.body || {}, name = str(b.name, 60) || fail('请填写合同模板名称');
   const isRich = b.bodyFormat === 'richtext';
+  const rawLayout = b.layout && typeof b.layout === 'object' ? { ...b.layout } : (b.itemsTableConfig !== undefined ? {} : null);
+  if (rawLayout && b.itemsTableConfig !== undefined && !('itemsTable' in rawLayout)) rawLayout.itemsTable = b.itemsTableConfig;
+  let safeLayout;
+  if (rawLayout) {
+    try { safeLayout = sanitizeContractLayout(rawLayout, undefined, { strict: true }); }
+    catch (e) { fail(e.message, 400); }
+  }
   let rec;
   if (isRich) {
     let cleaned;
@@ -23731,17 +23754,29 @@ route('POST', '/api/contract-tpls', ctx => tx(() => {
     rec = {
       id: uid(), name, kind: str(b.kind, 30) || '通用合同',
       body: bodyText, bodyFormat: 'richtext', bodyHtml: cleaned.html, richWarnings: cleaned.warnings,
-      ...(b.layout && typeof b.layout === 'object' ? { layout: sanitizeContractLayout(b.layout) } : {}),
+      ...(safeLayout ? { layout: safeLayout } : {}),
       createdAt: new Date().toISOString()
     };
   } else {
-    rec = { id: uid(), name, kind: str(b.kind, 30) || '通用合同', body: String(b.body || '').slice(0, 20000), createdAt: new Date().toISOString() };
+    rec = {
+      id: uid(), name, kind: str(b.kind, 30) || '通用合同',
+      body: String(b.body || '').slice(0, 20000),
+      ...(safeLayout ? { layout: safeLayout } : {}),
+      createdAt: new Date().toISOString()
+    };
   }
   put('contractTpls', rec); audit(ctx, '新建合同模板', name); return rec;
 }), { perm: contractPerm });
 route('PUT', '/api/contract-tpls/:id', ctx => tx(() => {
   const o = get('contractTpls', ctx.params.id) || fail('模板不存在', 404), b = ctx.body || {};
   const nextFmt = b.bodyFormat === 'richtext' ? 'richtext' : (b.bodyFormat === 'text' ? 'text' : (o.bodyFormat || 'text'));
+  const rawLayout = b.layout && typeof b.layout === 'object' ? { ...b.layout } : (b.itemsTableConfig !== undefined ? {} : null);
+  if (rawLayout && b.itemsTableConfig !== undefined && !('itemsTable' in rawLayout)) rawLayout.itemsTable = b.itemsTableConfig;
+  let safeLayout;
+  if (rawLayout) {
+    try { safeLayout = sanitizeContractLayout(rawLayout, o.layout, { strict: true }); }
+    catch (e) { fail(e.message, 400); }
+  }
   o.name = str(b.name, 60) || o.name;
   o.kind = str(b.kind, 30) || o.kind;
   if (nextFmt === 'richtext') {
@@ -23754,7 +23789,7 @@ route('PUT', '/api/contract-tpls/:id', ctx => tx(() => {
     o.bodyHtml = cleaned.html;
     o.richWarnings = cleaned.warnings;
     o.body = (b.body != null && String(b.body).trim() ? String(b.body) : cleaned.text).slice(0, 20000);
-    if (b.layout && typeof b.layout === 'object') o.layout = sanitizeContractLayout(b.layout, o.layout);
+    if (safeLayout) o.layout = safeLayout;
   } else {
     if (b.bodyFormat === 'text') {
       o.bodyFormat = 'text';
@@ -23762,6 +23797,7 @@ route('PUT', '/api/contract-tpls/:id', ctx => tx(() => {
       o.richWarnings = [];
     }
     o.body = b.body != null ? String(b.body).slice(0, 20000) : o.body;
+    if (safeLayout) o.layout = safeLayout;
   }
   put('contractTpls', o); audit(ctx, '修改合同模板', o.name); return o;
 }), { perm: contractPerm });

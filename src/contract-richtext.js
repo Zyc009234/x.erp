@@ -52,7 +52,7 @@ const ALLOWED_CSS_PROPS = new Set([
   'width', 'min-width', 'max-width',
   'color', 'background-color',
   'border', 'border-top', 'border-bottom', 'border-left', 'border-right',
-  'border-collapse', 'border-spacing', 'list-style-type',
+  'border-collapse', 'border-spacing', 'list-style-type', 'table-layout', 'word-break',
   'page-break-before', 'page-break-after', 'page-break-inside', 'break-inside',
 ]);
 
@@ -211,6 +211,10 @@ function sanitizeStyle(rawStyle, stats) {
       if (/^(collapse|separate)$/i.test(cleanVal)) ok = cleanVal.toLowerCase();
     } else if (prop === 'border-spacing') {
       if (isSafeMultiLength(cleanVal, false)) ok = cleanVal.toLowerCase();
+    } else if (prop === 'table-layout') {
+      if (/^(auto|fixed)$/i.test(cleanVal)) ok = cleanVal.toLowerCase();
+    } else if (prop === 'word-break') {
+      if (/^(normal|break-word|break-all)$/i.test(cleanVal)) ok = cleanVal.toLowerCase();
     } else if (prop === 'list-style-type') {
       if (/^(none|disc|circle|square|decimal|decimal-leading-zero|lower-roman|upper-roman|lower-alpha|upper-alpha|cjk-ideographic|simp-chinese-formal|trad-chinese-formal)$/i.test(cleanVal)) {
         ok = cleanVal.toLowerCase();
@@ -881,19 +885,183 @@ function insertBlockPlaceholder(html, placeholder, blockHtml) {
   return res;
 }
 
+const CONTRACT_ITEM_FIELDS = [
+  { key: 'idx', defaultLabel: '序号', defaultVisible: true, defaultWidth: 6, align: 'center' },
+  { key: 'name', defaultLabel: '商品名称', defaultVisible: true, defaultWidth: 24, align: 'left' },
+  { key: 'spec', defaultLabel: '规格', defaultVisible: true, defaultWidth: 14, align: 'left' },
+  { key: 'qty', defaultLabel: '数量', defaultVisible: true, defaultWidth: 10, align: 'right' },
+  { key: 'unit', defaultLabel: '单位', defaultVisible: true, defaultWidth: 8, align: 'center' },
+  { key: 'price', defaultLabel: '单价', defaultVisible: true, defaultWidth: 14, align: 'right', currencySuffix: true },
+  { key: 'amount', defaultLabel: '小计', defaultVisible: true, defaultWidth: 16, align: 'right', currencySuffix: true },
+  { key: 'sku', defaultLabel: '商品编码', defaultVisible: false, defaultWidth: 12, align: 'left' },
+  { key: 'category', defaultLabel: '分类', defaultVisible: false, defaultWidth: 12, align: 'left' },
+  { key: 'brand', defaultLabel: '品牌', defaultVisible: false, defaultWidth: 10, align: 'left' },
+  { key: 'color', defaultLabel: '颜色', defaultVisible: false, defaultWidth: 8, align: 'left' },
+  { key: 'barcode', defaultLabel: '条码', defaultVisible: false, defaultWidth: 14, align: 'left' },
+  { key: 'note', defaultLabel: '备注', defaultVisible: false, defaultWidth: 14, align: 'left' },
+  { key: 'docNo', defaultLabel: '来源单号', defaultVisible: false, defaultWidth: 14, align: 'left' },
+];
+const CONTRACT_ITEM_FIELD_MAP = new Map(CONTRACT_ITEM_FIELDS.map(f => [f.key, f]));
+
+function getDefaultContractItemsTableConfig() {
+  return {
+    columns: CONTRACT_ITEM_FIELDS.map(f => ({
+      key: f.key,
+      visible: f.defaultVisible,
+      label: f.defaultLabel,
+      width: 0,
+    })),
+  };
+}
+
+function cleanContractColLabel(raw, fallback) {
+  const s = String(raw ?? '').replace(/[\r\n\t|]+/g, ' ').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 30);
+  return s || fallback;
+}
+
+function cleanContractColWidth(raw) {
+  if (raw === '' || raw == null) return 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.max(3, Math.min(80, Math.round(n * 10) / 10));
+}
+
+function sanitizeContractItemsTableConfig(raw, { strict = false } = {}) {
+  if (raw == null) return undefined;
+  const list = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' && Array.isArray(raw.columns) ? raw.columns : null);
+  if (!list) {
+    if (strict) throw new Error('明细表格列配置格式不正确');
+    return undefined;
+  }
+  const seen = new Set();
+  const cols = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const key = String(entry.key || '').trim();
+    const def = CONTRACT_ITEM_FIELD_MAP.get(key);
+    if (!def || seen.has(key)) continue;
+    seen.add(key);
+    cols.push({
+      key,
+      visible: entry.visible !== undefined ? !!entry.visible : def.defaultVisible,
+      label: cleanContractColLabel(entry.label, def.defaultLabel),
+      width: cleanContractColWidth(entry.width),
+    });
+  }
+  for (const def of CONTRACT_ITEM_FIELDS) {
+    if (!seen.has(def.key)) {
+      cols.push({
+        key: def.key,
+        visible: false,
+        label: def.defaultLabel,
+        width: 0,
+      });
+    }
+  }
+  if (!cols.some(c => c.visible)) {
+    if (strict) throw new Error('明细表格至少需要保留 1 列显示');
+    return getDefaultContractItemsTableConfig();
+  }
+  return { columns: cols };
+}
+
+function resolveContractTableColumns(itemsTableConfig, { showDocNo = false, label = '元', legacyPlainDocNo = false } = {}) {
+  const safeCfg = itemsTableConfig ? sanitizeContractItemsTableConfig(itemsTableConfig, { strict: false }) : null;
+  if (safeCfg) {
+    return safeCfg.columns.filter(c => c.visible).map(c => {
+      const def = CONTRACT_ITEM_FIELD_MAP.get(c.key);
+      const header = def.currencySuffix && c.label === def.defaultLabel ? `${c.label}(${label})` : c.label;
+      return {
+        key: c.key,
+        header,
+        align: def.align || 'left',
+        width: c.width || 0,
+        legacy: false,
+      };
+    });
+  }
+  const keys = legacyPlainDocNo
+    ? ['idx', 'docNo', 'name', 'qty', 'unit', 'price', 'amount']
+    : (showDocNo
+      ? ['idx', 'docNo', 'name', 'spec', 'qty', 'unit', 'price', 'amount']
+      : ['idx', 'name', 'spec', 'qty', 'unit', 'price', 'amount']);
+  return keys.map(k => {
+    const def = CONTRACT_ITEM_FIELD_MAP.get(k);
+    const header = def.currencySuffix ? `${def.defaultLabel}(${label})` : def.defaultLabel;
+    return {
+      key: k,
+      header,
+      align: def.align || 'left',
+      width: 0,
+      legacy: true,
+    };
+  });
+}
+
+function formatContractItemCellValue(it, colKey, rowIdx, { legacy = false } = {}) {
+  const empty = legacy ? '-' : '—';
+  const safeStr = v => {
+    const s = String(v ?? '').trim();
+    return s || empty;
+  };
+  switch (colKey) {
+    case 'idx': return String(rowIdx + 1);
+    case 'name': return String(it?.name || '');
+    case 'spec': return safeStr(it?.spec);
+    case 'qty': return String(it?.qty ?? '');
+    case 'unit': return String(it?.unit || '');
+    case 'price': return Number(it?.price || 0).toFixed(2);
+    case 'amount': {
+      const qty = Number(it?.qty || 0);
+      const price = Number(it?.price || 0);
+      const sub = it?.amount != null ? Number(it.amount) : (qty * price - Number(it?.lineDiscount || 0));
+      return sub.toFixed(2);
+    }
+    case 'sku': return safeStr(it?.sku);
+    case 'category': return safeStr(it?.category);
+    case 'brand': return safeStr(it?.brand);
+    case 'color': return safeStr(it?.color);
+    case 'barcode': return safeStr(it?.barcode);
+    case 'note': return safeStr(it?.note || it?.remark);
+    case 'docNo': return safeStr(it?.docNo);
+    default: return empty;
+  }
+}
+
+function buildContractColgroupAndWidths(cols) {
+  const hasWidth = cols.some(c => c.width > 0);
+  if (!hasWidth) return { colgroup: '', tableStyle: 'width:100%;border-collapse:collapse;margin:8px 0;font-size:12px' };
+  const autoCount = cols.filter(c => !(c.width > 0)).length;
+  const fixedSum = cols.reduce((s, c) => s + (c.width > 0 ? c.width : 0), 0);
+  const rawWidths = cols.map(c => {
+    if (c.width > 0) return c.width;
+    return autoCount > 0 ? Math.max(4, (100 - fixedSum) / autoCount) : 0;
+  });
+  const total = rawWidths.reduce((s, w) => s + w, 0) || 100;
+  const norm = rawWidths.map(w => Math.round((w / total) * 1000) / 10);
+  const colgroup = `<colgroup>${norm.map(w => `<col style="width:${w}%">`).join('')}</colgroup>`;
+  return {
+    colgroup,
+    normWidths: norm,
+    tableStyle: 'width:100%;table-layout:fixed;border-collapse:collapse;margin:8px 0;font-size:12px',
+  };
+}
+
 function renderContractItemsTableHtml(items, opts = {}) {
   const label = opts.label || '元';
   const showDocNo = !!opts.showDocNo;
+  const itemsTableConfig = opts.itemsTableConfig || null;
+  const cols = resolveContractTableColumns(itemsTableConfig, { showDocNo, label });
   const rows = Array.isArray(items) ? items : [];
-  const headCells = showDocNo
-    ? ['序号', '来源单号', '商品名称', '规格', '数量', '单位', `单价(${label})`, `小计(${label})`]
-    : ['序号', '商品名称', '规格', '数量', '单位', `单价(${label})`, `小计(${label})`];
-  const isNumCol = h => /数量|单价|小计|金额|税额|合计|折扣/.test(h);
-  const thead = `<thead><tr>${headCells.map(h => `<th style="border:1px solid #333;padding:5px 7px;background-color:#f3f4f6;text-align:${isNumCol(h) ? 'right' : h === '序号' ? 'center' : 'left'};font-weight:bold">${escHtml(h)}</th>`).join('')}</tr></thead>`;
+  const { colgroup, normWidths, tableStyle } = buildContractColgroupAndWidths(cols);
+  const thead = `<thead><tr>${cols.map((c, ci) => {
+    const wStyle = normWidths ? `width:${normWidths[ci]}%;` : '';
+    return `<th style="${wStyle}border:1px solid #333;padding:5px 7px;background-color:#f3f4f6;text-align:${c.align};font-weight:bold;word-break:break-word">${escHtml(c.header)}</th>`;
+  }).join('')}</tr></thead>`;
   // Paginate large orders into sequential valid tables (<= 100 data rows per table, always <= MAX_TABLE_ROWS)
   const chunkSize = Math.min(100, MAX_TABLE_ROWS - 1);
   if (!rows.length) {
-    return `<table style="width:100%;border-collapse:collapse;margin:8px 0;font-size:12px">${thead}<tbody></tbody></table>`;
+    return `<table style="${tableStyle}">${colgroup}${thead}<tbody></tbody></table>`;
   }
   const tables = [];
   for (let start = 0; start < rows.length; start += chunkSize) {
@@ -904,17 +1072,71 @@ function renderContractItemsTableHtml(items, opts = {}) {
       : '';
     const tbody = `<tbody>${sliceRows.map((it, localIdx) => {
       const idx = start + localIdx;
-      const qty = Number(it.qty || 0);
-      const price = Number(it.price || 0);
-      const subtotal = it.amount != null ? Number(it.amount) : (qty * price - Number(it.lineDiscount || 0));
-      const vals = showDocNo
-        ? [String(idx + 1), it.docNo || '-', it.name || '', it.spec || '-', String(it.qty ?? ''), it.unit || '', price.toFixed(2), subtotal.toFixed(2)]
-        : [String(idx + 1), it.name || '', it.spec || '-', String(it.qty ?? ''), it.unit || '', price.toFixed(2), subtotal.toFixed(2)];
-      return `<tr>${vals.map((v, ci) => `<td style="border:1px solid #333;padding:5px 7px;text-align:${isNumCol(headCells[ci]) ? 'right' : ci === 0 ? 'center' : 'left'}">${escHtml(v)}</td>`).join('')}</tr>`;
+      return `<tr>${cols.map(c => {
+        const v = formatContractItemCellValue(it, c.key, idx, { legacy: c.legacy });
+        return `<td style="border:1px solid #333;padding:5px 7px;text-align:${c.align};word-break:break-word">${escHtml(v)}</td>`;
+      }).join('')}</tr>`;
     }).join('')}</tbody>`;
-    tables.push(`<table style="width:100%;border-collapse:collapse;margin:8px 0;font-size:12px">${caption}${thead}${tbody}</table>`);
+    tables.push(`<table style="${tableStyle}">${caption}${colgroup}${thead}${tbody}</table>`);
   }
   return tables.join('');
+}
+
+function escapeMarkdownPipeCell(v) {
+  return String(v ?? '').replace(/\r?\n+/g, ' ').replace(/\|/g, '／');
+}
+
+function renderContractItemsTableMarkdown(items, opts = {}) {
+  const label = opts.label || '元';
+  const showDocNo = !!opts.showDocNo;
+  const legacyPlainDocNo = !!opts.legacyPlainDocNo;
+  const itemsTableConfig = opts.itemsTableConfig || null;
+  const cols = resolveContractTableColumns(itemsTableConfig, { showDocNo, label, legacyPlainDocNo });
+  const rows = Array.isArray(items) ? items : [];
+  const headLine = `| ${cols.map(c => escapeMarkdownPipeCell(c.header)).join(' | ')} |`;
+  const sepLine = `| ${cols.map(() => '---').join(' | ')} |`;
+  const bodyLines = rows.map((it, idx) => `| ${cols.map(c => escapeMarkdownPipeCell(formatContractItemCellValue(it, c.key, idx, { legacy: c.legacy }))).join(' | ')} |`);
+  return [headLine, sepLine, ...bodyLines].join('\n');
+}
+
+function buildContractWordDocumentHtml({ title = '合同', no = '', date = '', headerTitle = '', bodyHtml = '', signHtml = '', fontSize = 14, columns = 1 } = {}) {
+  const fs = Math.min(24, Math.max(10, Number(fontSize) || 14));
+  const colN = [1, 2, 3].includes(Number(columns)) ? Number(columns) : 1;
+  const cleanedBody = bodyHtml ? sanitizeContractHtml(bodyHtml, { strict: false }).html : '';
+  const cleanedSign = signHtml ? sanitizeContractHtml(signHtml, { strict: false }).html : '';
+  const headTitle = String(headerTitle || title || '合同');
+  const metaParts = [];
+  if (no) metaParts.push(`合同编号：${escHtml(no)}`);
+  if (date) metaParts.push(`签订日期：${escHtml(date)}`);
+  const colCss = colN > 1 ? `column-count:${colN};column-gap:24px;` : '';
+  return `\uFEFF<!DOCTYPE html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
+<head>
+<meta charset="utf-8">
+<title>${escHtml(headTitle)}</title>
+<!--[if gte mso 9]><xml><w:WordDocument><w:View>Print</w:View><w:Zoom>100</w:Zoom><w:DoNotOptimizeForBrowser/></w:WordDocument></xml><![endif]-->
+<style>
+@page { size: A4 portrait; margin: 16mm 14mm; }
+body { font-family: "SimSun", "Songti SC", "Microsoft YaHei", Arial, serif; color: #111; font-size: ${fs}px; line-height: 1.75; }
+h1.ct-doc-title { text-align: center; font-size: 20px; margin: 0 0 6px; }
+.ct-doc-meta { text-align: center; font-size: 12px; color: #444; margin-bottom: 14px; }
+.ct-word-body { ${colCss} word-break: break-word; }
+table { border-collapse: collapse; width: 100%; margin: 8px 0; }
+thead { display: table-header-group; }
+tr { page-break-inside: avoid; break-inside: avoid; }
+th, td { border: 1px solid #333; padding: 5px 7px; vertical-align: top; word-break: break-word; }
+th { background-color: #f3f4f6; font-weight: bold; }
+caption { text-align: left; font-weight: bold; padding: 4px 0; }
+img { max-width: 100%; height: auto; }
+</style>
+</head>
+<body>
+<h1 class="ct-doc-title">${escHtml(headTitle)}</h1>
+${metaParts.length ? `<p class="ct-doc-meta">${metaParts.join('　·　')}</p>` : ''}
+<div class="ct-word-body">${cleanedBody}</div>
+${cleanedSign}
+</body>
+</html>`;
 }
 
 function countTbodyRows(html) {
@@ -1012,7 +1234,14 @@ module.exports = {
   extractPlainTextFromHtml,
   normalizeSplitTemplateVars,
   insertBlockPlaceholder,
+  CONTRACT_ITEM_FIELDS,
+  getDefaultContractItemsTableConfig,
+  sanitizeContractItemsTableConfig,
+  resolveContractTableColumns,
+  formatContractItemCellValue,
   renderContractItemsTableHtml,
+  renderContractItemsTableMarkdown,
+  buildContractWordDocumentHtml,
   substituteContractHtml,
   replaceContractNoInHtml,
 };
