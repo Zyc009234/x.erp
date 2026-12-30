@@ -26,6 +26,7 @@ const CONTRACT_RICH=require('./contract-richtext');
 const EA=require('./ecommerce-analytics');
 const FX=require('./currency');
 const catSkuRules = require('./category-sku-rules');
+const productMisentry = require('./product-misentry');
 const fxSettings=()=>getMeta('settings',{});
 const fxConvert=(amount,from,to,fallbackRate=0)=>FX.convert(amount,from,to,fxSettings(),fallbackRate);
 const argv = process.argv.slice(2);
@@ -1554,7 +1555,7 @@ function applyBinStockDelta(p, wh, qty, binInput, { allowNeg = false, binAlloc =
   for (const k of Object.keys(map)) if (Math.abs(+map[k] || 0) <= 1e-8) delete map[k];
   return { binId: key, binCode: binCodeOf(wh, key), binAlloc: allocs };
 }
-function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice, date, wh = DEFAULT_WH, storeId, bin, binId, binAlloc, batch, alloc, serials, undo, preferBatch, batchAlloc, voided, centCost = false, allowNeg = false, stockLineId = '' } = {}) {
+function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice, date, wh = DEFAULT_WH, storeId, bin, binId, binAlloc, batch, alloc, serials, undo, reversalOfDocNo = '', reversalOfDocId = '', reversalOfLineId = '', reversalOfDocDate = '', reversalOfLogIds = null, preferBatch, batchAlloc, voided, centCost = false, allowNeg = false, stockLineId = '' } = {}) {
   qty = round4(qty);
   const warehouse=get('warehouses',wh);
   if(warehouse?.systemTransit && ctx.uxTransitId!==warehouse.transferId)fail('系统在途仓只能通过对应调拨处理',403);
@@ -1596,7 +1597,7 @@ function moveStock(ctx, p, qty, kind, ref = '', note = '', { price, reversePrice
   }
   put('products', p);
   if (centCost) costCents ??= productionCents([[Math.abs(qty), unit]]);
-  addLog(ctx, p.id, kind, qty, ref, note, date, { ...(centCost ? { costCents } : {}), cost: unit, costAfter: p.cost, wh, ...(storeId ? { storeId } : {}), ...(stockLineId ? { stockLineId } : {}), ...(layerId ? { layerId } : {}), ...(consumedLayers ? { consumedLayers } : {}), ...(binRes ? { binId: binRes.binId, binCode: binRes.binCode } : {}), ...(used ? { batches: used.map(({ no, expDate, qty }) => ({ no, expDate, qty })) } : {}), ...(p.serial && serials ? { serials } : {}), ...(voided ? { voided: true } : {}) });
+  addLog(ctx, p.id, kind, qty, ref, note, date, { ...(centCost ? { costCents } : {}), cost: unit, costAfter: p.cost, wh, ...(storeId ? { storeId } : {}), ...(stockLineId ? { stockLineId } : {}), ...(layerId ? { layerId } : {}), ...(consumedLayers ? { consumedLayers } : {}), ...(binRes ? { binId: binRes.binId, binCode: binRes.binCode } : {}), ...(used ? { batches: used.map(({ no, expDate, qty }) => ({ no, expDate, qty })) } : {}), ...(p.serial && serials ? { serials } : {}), ...(undo ? { undo } : {}), ...(reversalOfDocNo ? { reversalOfDocNo } : {}), ...(reversalOfDocId ? { reversalOfDocId } : {}), ...(reversalOfLineId ? { reversalOfLineId } : {}), ...(reversalOfDocDate ? { reversalOfDocDate } : {}), ...(Array.isArray(reversalOfLogIds) && reversalOfLogIds.length ? { reversalOfLogIds: [...reversalOfLogIds] } : {}), ...(voided ? { voided: true } : {}) });
   if (qty < 0 && ctx.reservationOwner?.type === 'sale') openApi.consumeReservation(ctx, p, wh, -qty);
   if (qty < 0 && ctx.reservationOwner?.type === 'production') pmConsumeReservations(ctx, p, wh, -qty);
   return { unit, alloc: used, ...(layerId ? { layerId } : {}), ...(binRes ? { binId: binRes.binId, binCode: binRes.binCode, binAlloc: binRes.binAlloc } : {}), ...(centCost ? { costCents } : {}) };
@@ -4997,9 +4998,12 @@ function postStockDoc(ctx, o) {
   if (o.dir === 'in' && o.bom) bomConsume(ctx, o);
   o.items.forEach(i => {
     if (!i.lineId) i.lineId = uid('sl');
-    const m = moveStock(ctx, get('products', i.productId), o.dir === 'in' ? i.qty : -i.qty, o.type, o.no, i.note || o.party, { price: o.dir === 'in' ? i.price : undefined, date: o.date, wh: o.wh, storeId: o.storeId || o.wh, bin: i.bin, batch: i.batch, serials: i.serials, preferBatch: i.preferBatch, batchAlloc: i.batchAlloc, centCost: !!(o.productionOrderId||o.projectReturnOf), stockLineId: i.lineId });
+    const isMisRev = o.dir === 'out' && o.misentryCorrection?.mode === 'source_reversal_draft' && i.sourceReversal;
+    const m = isMisRev
+      ? moveStock(ctx, get('products', i.productId), -i.qty, i.sourceReversal.reversalKind, o.no, i.note || o.party, { reversePrice: i.sourceReversal.sourceUnitPrice, allowNeg: false, undo: i.sourceReversal.sourceDocNo || '', reversalOfDocNo: i.sourceReversal.sourceDocNo || '', reversalOfDocId: i.sourceReversal.sourceDocId || '', reversalOfLineId: i.sourceReversal.sourceLineId || '', reversalOfDocDate: i.sourceReversal.sourceDocDate || '', reversalOfLogIds: Array.isArray(i.sourceReversal.sourceLogIds) ? i.sourceReversal.sourceLogIds : [], date: o.date, wh: o.wh, storeId: o.storeId || o.wh, bin: i.bin, batch: i.batch, serials: i.serials, preferBatch: i.preferBatch, batchAlloc: i.batchAlloc, centCost: false, stockLineId: i.lineId })
+      : moveStock(ctx, get('products', i.productId), o.dir === 'in' ? i.qty : -i.qty, o.type, o.no, i.note || o.party, { price: o.dir === 'in' ? i.price : undefined, date: o.date, wh: o.wh, storeId: o.storeId || o.wh, bin: i.bin, batch: i.batch, serials: i.serials, preferBatch: i.preferBatch, batchAlloc: i.batchAlloc, centCost: !!(o.productionOrderId||o.projectReturnOf), stockLineId: i.lineId });
     if (o.productionOrderId||o.projectReturnOf) i.costCents = m.costCents;
-    if (o.dir === 'out') { i.price = m.unit; if (i.rate) i.uprice = m.unit * i.rate; }
+    if (o.dir === 'out') { i.price = isMisRev ? i.sourceReversal.sourceUnitPrice : m.unit; if (i.rate) i.uprice = i.price * i.rate; if (isMisRev) i.reversalKind = i.sourceReversal.reversalKind; }
     if (o.dir === 'in' && m.layerId) i.layerId = m.layerId;
     delete i.batch;
     if (m.alloc) i.batches = m.alloc;
@@ -5293,7 +5297,8 @@ function autoCreateInboundProduct(ctx, i) {
 }
 function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
   const D = DOC[dir];
-  if (!DOC_TYPES[dir].includes(b.type)) fail('请选择' + D.title.slice(0, 2) + '类型');
+  const isMisRev = dir === 'out' && b.type === '误录冲销' && b._misentrySourceReversal === true;
+  if (!isMisRev && !DOC_TYPES[dir].includes(b.type)) fail('请选择' + D.title.slice(0, 2) + '类型');
   if (dir === 'in' && b.type === '期初入库' && b.srcOrderId) fail('「期初入库」用于建账初始化，不能关联采购订单或销售订单', 400);
   const date = isDate(b.date) ? b.date : today();
   if (date > today()) fail('单据日期不能晚于今天');
@@ -5354,7 +5359,7 @@ function prepareStockDoc(ctx, dir, b, excludeDocId = null) {
     }
     const lineBinExplicit = !!str(i.bin, 80);
     const lineBin = str(i.bin, 80) || productBinInWh(p, wh);
-    const it = { lineId: uid('sl'), ...(source ? {sourceLine,sourceLineId:source.lineId,...(srcKind === 'purchase' && source.lineId ? { purchaseLineId: source.lineId } : {})} : {}), ...(i.bundleProductId ? { bundleProductId: str(i.bundleProductId, 64), bundleName: str(i.bundleName, 100), bundleQty: round4(Number(i.bundleQty) || 0), bundleBomQty: round4(Number(i.bundleBomQty) || 0) } : {}), ...(lineTax ? {tax:lineTax} : {}), productId: p.id, ...l, ...(lineBin ? { bin: lineBin, ...(lineBinExplicit ? { binExplicit: true } : {}) } : {}), price: dir === 'in' ? basePrice(round6(price), l) : 0, ...(dir === 'in' && l.rate ? { uprice: round6(price) } : {}), ...(dir === 'in' && Number(i.freight) > 0 ? { freight: round2(Number(i.freight)), freightUnit: round4(Number(i.freightUnit || (Number(i.freight) / l.qty))), baseCost: round4(Number(i.baseCost ?? price)) } : {}), note: str(i.note, 100) };
+    const it = { lineId: uid('sl'), ...(source ? {sourceLine,sourceLineId:source.lineId,...(srcKind === 'purchase' && source.lineId ? { purchaseLineId: source.lineId } : {})} : {}), ...(i.bundleProductId ? { bundleProductId: str(i.bundleProductId, 64), bundleName: str(i.bundleName, 100), bundleQty: round4(Number(i.bundleQty) || 0), bundleBomQty: round4(Number(i.bundleBomQty) || 0) } : {}), ...(lineTax ? {tax:lineTax} : {}), productId: p.id, ...l, ...(lineBin ? { bin: lineBin, ...(lineBinExplicit ? { binExplicit: true } : {}) } : {}), price: dir === 'in' ? basePrice(round6(price), l) : (isMisRev && i.sourceReversal ? round6(Number(i.sourceReversal.sourceUnitPrice) || 0) : 0), ...(isMisRev && i.sourceReversal ? { sourceReversal: { ...i.sourceReversal }, reversalKind: i.sourceReversal.reversalKind } : {}), ...(dir === 'in' && l.rate ? { uprice: round6(price) } : {}), ...(dir === 'in' && Number(i.freight) > 0 ? { freight: round2(Number(i.freight)), freightUnit: round4(Number(i.freightUnit || (Number(i.freight) / l.qty))), baseCost: round4(Number(i.baseCost ?? price)) } : {}), note: str(i.note, 100) };
     if (lineTax && dir==='in') { it.price=lineTax.inventoryCents/100/l.qty; if(l.rate)it.uprice=it.price*l.rate; }
     // 出库单价（销售价）：有查看销售价权限或关联销售订单发货时允许记录；库存成本照旧按设置的成本口径
     if (dir === 'out' && canOutSale && i.sale !== undefined && i.sale !== '' && i.sale !== null) {
@@ -5518,6 +5523,7 @@ function updateStockDoc(ctx, id) {
     if(o.srcOrderKind === 'grain') fail('粮食关联单据请到粮食过磅单修改',409);
     if(o.projectReturnOf)fail('项目退料单不能单独修改，请作废后重新退料',409);
     if (o.productionOrderId) fail('生产订单关联单据不能单独修改、删除或作废', 409);
+    if (o.misentryCorrection) fail('误录冲销草稿关联原单据与原成本，不支持手动修改；如需调整请驳回或作废后重新预览生成', 409);
     ownDoc(ctx, o);
     const dir = o.dir === 'out' ? 'out' : 'in';
     const needPerm = dir === 'out' ? 'inv.out' : 'inv.in';
@@ -6099,6 +6105,16 @@ function approveStockDoc(ctx, id, pass, noTx=false) {
     const grain=o.srcOrderKind==='grain'?get('grainDocs',o.srcOrderId):null;if(grain?.approval?.state==='pending'&&!ctx.agBusinessConfirm)fail('请从粮食模块独立审批，不能绕过业务确认',409);
     const wh = o.wh || DEFAULT_WH, now = new Date().toISOString();
     if (pass) {
+      if (o.misentryCorrection) {
+        gap?.accounting?.assertDateNotInClosedPeriod?.(o.date || today(), '纠错草稿日期');
+        for (const it of (o.items || [])) {
+          if (it?.sourceReversal?.sourceDocDate) {
+            gap?.accounting?.assertDateNotInClosedPeriod?.(it.sourceReversal.sourceDocDate, '原入库单日期');
+          }
+        }
+        const chk = productMisentry.verifyMisentryDraftForApproval({ doc: o, deps: misentryDeps(ctx) });
+        if (!chk.ok) fail(`审批前复核未通过：${chk.message}；请驳回或作废本草稿后重新预览核对`, 409);
+      }
       if(o.srcOrderKind==='purchase'){
         const po=get('purchases',o.srcOrderId);
         if(!po||po.status!=='已审核'||po.earlyClosed)fail('采购来源已失效，不能入库',409);
@@ -17933,8 +17949,16 @@ route('GET', '/api/reports/dept-consumption', ctx => {
     prev.qty += q; prev.amt += a;
     logCostByDoc.set(k, prev);
   }
-  const docs = list('stockDocs').filter(o => {
+  const allDocsDc = list('stockDocs');
+  const reversedLineKeysDc = new Set();
+  for (const d of allDocsDc) {
+    if (d && d.status === '正常' && d.dir === 'out' && d.misentryCorrection?.mode === 'source_reversal_draft') {
+      for (const k of (d.misentryCorrection.sourceLineKeys || [])) reversedLineKeysDc.add(k);
+    }
+  }
+  const docs = allDocsDc.filter(o => {
     if (o.status !== '正常') return false;
+    if (o.misentryCorrection || ['误录冲销', '误录入库冲销', '期初冲回'].includes(o.type)) return false;
     if (dir !== 'all' && o.dir !== dir) return false;
     if (scope && !scope.has(o.storeId || o.wh)) return false;
     if (wh && (o.wh || DEFAULT_WH) !== wh) return false;
@@ -17949,6 +17973,8 @@ route('GET', '/api/reports/dept-consumption', ctx => {
   const details = [];
   const deptMap = new Map();
   for (const o of docs) {
+    const validItems = (o.items || []).filter(it => !reversedLineKeysDc.has(`doc:${o.id}:${it.lineId || ''}`));
+    if (!validItems.length) continue;
     const ud = o.useDept || '未指定部门';
     let grp = deptMap.get(ud);
     if (!grp) {
@@ -17956,7 +17982,7 @@ route('GET', '/api/reports/dept-consumption', ctx => {
       deptMap.set(ud, grp);
     }
     grp.docIds.add(o.id);
-    for (const it of (o.items || [])) {
+    for (const it of validItems) {
       const p = prodMap.get(it.productId) || {};
       const qty = round4(+it.qty || 0);
       const lc = logCostByDoc.get(`${o.no}|${it.productId}`);
@@ -18126,6 +18152,7 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whIds = null, whKind =
         }
         else if (isInternalTransfer(l)) { /* 全部仓库或集合内部调拨/货位移位抵消；跨授权集边界调拨如实计入 */ }
         else if (l.kind === '到岸成本调整' && l.valueDelta != null) { inA += Number(l.valueDelta) || 0; }
+        else if (l.kind === '误录入库冲销') { inQ += (+l.qty || 0); inA -= amt; }
         else if (l.qty > 0) { inQ += (+l.qty || 0); inA += amt; }
         else if (l.qty < 0) { outQ -= (+l.qty || 0); outA += amt; }
       } else if (l.costAfter != null) costBegin = l.costAfter;
@@ -18469,6 +18496,8 @@ route('GET', '/api/reports/center-summary', ctx => {
     }
     if ((dt && dt < from) || ['期初库存', '期初入库', '期初冲回'].includes(l.kind)) {
       row.openQty += d; row.openAmt += amt;
+    } else if (l.kind === '误录入库冲销') {
+      row.inQty += d; row.inAmt += amt;
     } else if (d >= 0) {
       row.inQty += d; row.inAmt += amt;
     } else {
@@ -22344,6 +22373,302 @@ route('POST', '/api/products/batch-retire', ctx => tx(() => {
   audit(ctx, action === 'delete' ? '批量删除空旧商品' : '批量停用商品', `成功 ${done}，拦截跳过 ${skipped.length}`);
   return { action, done, skipped };
 }), { perm: ctx => ctx.body?.action === 'delete' ? 'prod.delete' : 'prod.edit' });
+const misentryPerm = ctx => ctx.perms.has('prod.edit') ? 'prod.edit' : ctx.perms.has('prod.delete') ? 'prod.delete' : ctx.perms.has('inv.out') ? 'inv.out' : 'prod.edit';
+function misentryDeps(ctx) {
+  return {
+    get, list,
+    defaultWh: DEFAULT_WH,
+    todayStr: today(),
+    readScope: ctx.user.role === 'admin' ? null : effectiveCombinedReadScope(ctx),
+    writeScope: ctx.user.role === 'admin' ? null : userWhWriteScope(ctx),
+    canCost: seesCost(ctx.perms),
+    canDelete: ctx.user.role === 'admin' || ctx.perms.has('prod.delete'),
+    canArchive: ctx.user.role === 'admin' || ctx.perms.has('prod.edit'),
+    canDraftOut: ctx.user.role === 'admin' || ctx.perms.has('inv.out'),
+    productRefDetails,
+    invoiceOrderLinks,
+  };
+}
+route('POST', '/api/products/misentry/preview', ctx => {
+  const ids = Array.isArray(ctx.body?.ids) ? [...new Set(ctx.body.ids.map(x => str(x, 64)).filter(Boolean))] : [];
+  if (!ids.length) fail('请选择至少一个商品', 400);
+  if (ids.length > 200) fail('单次最多预览 200 个商品', 400);
+  return productMisentry.analyzeProductsForMisentry({ ids, deps: misentryDeps(ctx), ctx });
+}, { perm: misentryPerm });
+route('POST', '/api/products/misentry/execute', ctx => {
+  const b = ctx.body || {};
+  const reason = str(b.reason, 200).trim();
+  if (!reason) fail('请填写误录纠错原因', 400);
+  const previewToken = str(b.previewToken, 128);
+  if (!previewToken) fail('缺少预览确认凭证，请先重新预览', 400);
+  const previewIds = Array.isArray(b.previewIds) ? [...new Set(b.previewIds.map(x => str(x, 64)).filter(Boolean))] : [];
+  if (!previewIds.length) fail('缺少预览商品列表，请先重新预览', 400);
+  if (previewIds.length > 200) fail('单次最多处理 200 个商品', 400);
+  const rawItems = Array.isArray(b.items) ? b.items : [];
+  if (!rawItems.length) fail('请至少勾选一项可执行纠错的商品', 400);
+  const previewIdSet = new Set(previewIds);
+  const seenItemIds = new Set();
+  const requestedItems = [];
+  for (const it of rawItems) {
+    const productId = str(it?.productId || it?.id, 64);
+    const action = str(it?.action, 32);
+    if (!productId || !previewIdSet.has(productId)) fail('提交的商品不在本次预览范围内，请重新预览', 400);
+    if (!['delete', 'archive', 'draft_out'].includes(action)) fail('不支持的纠错操作类型', 400);
+    if (seenItemIds.has(productId)) fail('提交列表中存在重复商品', 400);
+    seenItemIds.add(productId);
+    requestedItems.push({ productId, action });
+  }
+  const deps = misentryDeps(ctx);
+  if (requestedItems.some(x => x.action === 'delete') && !deps.canDelete) fail('批量删除商品需要「删除商品」权限', 403);
+  if (requestedItems.some(x => x.action === 'archive') && !deps.canArchive) fail('归档停用商品需要「新增 / 编辑商品」权限', 403);
+  if (requestedItems.some(x => x.action === 'draft_out') && !deps.canDraftOut) fail('生成纠错出库草稿需要「开出库单」权限', 403);
+
+  const idempotencyKey = str(b.idempotencyKey, 80).trim();
+  const reqFp = productMisentry.buildPreviewDigest({
+    previewToken,
+    reason,
+    items: [...requestedItems].sort((a, b2) => a.productId.localeCompare(b2.productId)),
+  });
+  if (idempotencyKey) {
+    const store = getMeta('misentryIdempotency', {});
+    const prev = store && store[ctx.user.id + '|' + idempotencyKey];
+    if (prev) {
+      if (prev.fp !== reqFp) fail('幂等请求键冲突，请重新预览后再提交', 409);
+      return { ...prev.response, idempotentReplay: true };
+    }
+  }
+
+  const fresh = productMisentry.analyzeProductsForMisentry({ ids: previewIds, deps, ctx });
+  if (fresh.previewToken !== previewToken) {
+    fail('预览后商品库存、关联单据或会计期间已发生变化，请重新预览核对后再确认执行', 409);
+  }
+  const itemById = new Map(fresh.items.map(x => [x.id, x]));
+  const results = [];
+  const createdDrafts = [];
+  const draftGroups = new Map(); // whId -> [{ productId, sku, name, whItem, sourceDocNos }]
+
+  for (const reqIt of requestedItems) {
+    const info = itemById.get(reqIt.productId);
+    if (!info || info.category === 'not_found') {
+      results.push({ productId: reqIt.productId, sku: '', name: '(商品不存在)', action: reqIt.action, status: 'skipped', message: '商品不存在或已删除' });
+      continue;
+    }
+    if (!info.allowedActions.includes(reqIt.action)) {
+      const msg = (info.blockedReasons && info.blockedReasons.length)
+        ? info.blockedReasons.join('；')
+        : `当前状态「${info.category}」不支持「${reqIt.action}」`;
+      results.push({ productId: info.id, sku: info.sku, name: info.name, action: reqIt.action, status: 'blocked', message: msg });
+      continue;
+    }
+    if (reqIt.action === 'delete') {
+      try {
+        tx(() => {
+          const p = get('products', info.id);
+          if (!p) throw Object.assign(new Error('商品不存在或已删除'), { status: 404 });
+          const refs = productRefDetails(p.id);
+          const activeLogs = list('stockLogs').filter(l => l.productId === p.id && !l.voided).length;
+          const hasStock = Math.abs(Number(p.stock || 0)) > 1e-9 || Object.values(p.wh || {}).some(v => Math.abs(Number(v || 0)) > 1e-9);
+          const hasBatches = list('batches').some(bt => bt.productId === p.id && Math.abs(Number(bt.qty || 0)) > 1e-9);
+          if (refs.length || activeLogs || hasStock || hasBatches) {
+            fail('商品仍有库存、批次、有效流水或单据引用，已保护拦截删除', 409);
+          }
+          list('stockLogs').filter(l => l.productId === p.id && l.voided).forEach(l => del('stockLogs', l.id));
+          list('priceMonitors').filter(m => m.productId === p.id).forEach(m => del('priceMonitors', m.id));
+          setBatchMode(p, false);
+          if (p.sku) persistUsedProductSkus([p.sku]);
+          del('products', p.id);
+          audit(ctx, '误录纠错安全删除', `${p.sku || ''} ${p.name || ''} · 原因：${reason}`);
+        });
+        results.push({ productId: info.id, sku: info.sku, name: info.name, action: 'delete', status: 'ok', message: '无库存无引用，已安全删除并保留编码历史' });
+      } catch (e) {
+        results.push({ productId: info.id, sku: info.sku, name: info.name, action: 'delete', status: 'failed', message: e.message || '删除失败' });
+      }
+      continue;
+    }
+    if (reqIt.action === 'archive') {
+      try {
+        let already = false;
+        tx(() => {
+          const p = get('products', info.id);
+          if (!p) throw Object.assign(new Error('商品不存在或已删除'), { status: 404 });
+          const hasStock = Math.abs(Number(p.stock || 0)) > 1e-9 || Object.values(p.wh || {}).some(v => Math.abs(Number(v || 0)) > 1e-9);
+          const hasBatches = list('batches').some(bt => bt.productId === p.id && Math.abs(Number(bt.qty || 0)) > 1e-9);
+          const hasPendingDoc = list('stockDocs').some(o => o.status === '待审核' && (o.items || []).some(i => i.productId === p.id));
+          const hasOpenCheck = list('checkDocs').some(c => !['已完成', '已过账', '已作废', '已驳回'].includes(c.status) && (c.lines || []).some(l => l.productId === p.id));
+          if (hasStock || hasBatches) fail('商品仍有库存或批次余额，请先完成纠错出库审批后再归档', 409);
+          if (hasPendingDoc) fail('商品仍有待审核出入库单（含未审纠错草稿），请先审核处理后再归档', 409);
+          if (hasOpenCheck) fail('商品仍有未结盘点单，请先处理后再归档', 409);
+          if (p.archived) { already = true; return; }
+          p.archived = true;
+          p.misentryCorrection = { archivedAt: new Date().toISOString(), archivedBy: ctx.user.name, reason };
+          put('products', p);
+          audit(ctx, '误录纠错归档停用', `${p.sku || ''} ${p.name || ''} · 原因：${reason}`);
+        });
+        results.push({ productId: info.id, sku: info.sku, name: info.name, action: 'archive', status: already ? 'skipped' : 'ok', message: already ? '商品已处于停用状态' : '已归档停用，历史单据与财务报表完整保留' });
+      } catch (e) {
+        results.push({ productId: info.id, sku: info.sku, name: info.name, action: 'archive', status: 'failed', message: e.message || '归档失败' });
+      }
+      continue;
+    }
+    if (reqIt.action === 'draft_out') {
+      const plans = info.plannedDraftWarehouses || [];
+      if (!plans.length) {
+        results.push({ productId: info.id, sku: info.sku, name: info.name, action: 'draft_out', status: 'skipped', message: '所有在库仓库均已有待审纠错草稿，未重复生成' });
+        continue;
+      }
+      for (const wp of plans) {
+        if (!draftGroups.has(wp.whId)) draftGroups.set(wp.whId, []);
+        draftGroups.get(wp.whId).push({ info, wp });
+      }
+    }
+  }
+
+  // Generate one traceable pending source-reversal stockDoc per target warehouse (isolated tx per warehouse)
+  const draftOutcomeByProd = new Map();
+  for (const [whId, entries] of draftGroups.entries()) {
+    try {
+      const created = tx(() => {
+        assertWhAllowed(ctx, whId, '出库单');
+        gap?.accounting?.assertDateNotInClosedPeriod?.(today(), '纠错草稿日期');
+        const entryProdIds = new Set(entries.map(e => e.info.id));
+        const overlapping = list('stockDocs').find(d => d.dir === 'out' && d.status === '待审核' && (d.wh || DEFAULT_WH) === whId && (d.items || []).some(i => entryProdIds.has(i.productId)));
+        if (overlapping) fail(`该仓库已存在待审核出库/纠错草稿 ${overlapping.no}，为防止待审超额叠加，请先处理原草稿后再刷新预览`, 409);
+        const srcDocNos = [...new Set(entries.flatMap(e => e.wp.sourceDocNos || []))];
+        const rawItems = entries.flatMap(({ info, wp }) => {
+          return (wp.lines || []).map(ln => {
+            const sr = ln.sourceReversal || {};
+            const tag = sr.sourceDocNo ? `${sr.reversalKind || '误录冲销'}·${sr.sourceDocNo}` : (sr.reversalKind || '期初冲回');
+            const line = {
+              productId: info.id,
+              unit: ln.unit || wp.unit,
+              qty: ln.qty,
+              sourceReversal: sr,
+              note: `[${tag}] ${reason}`.slice(0, 100),
+            };
+            if (ln.batchAlloc && ln.batchAlloc.length) line.batchAlloc = ln.batchAlloc;
+            if (ln.serials && ln.serials.length) line.serials = ln.serials;
+            return line;
+          });
+        });
+        for (const ri of rawItems) {
+          if (ri.sourceReversal?.sourceDocDate) {
+            gap?.accounting?.assertDateNotInClosedPeriod?.(ri.sourceReversal.sourceDocDate, '原入库单日期');
+          }
+        }
+        const sourceDocIds = [...new Set(rawItems.map(i => i.sourceReversal?.sourceDocId).filter(Boolean))];
+        const sourceLineKeys = [...new Set(rawItems.map(i => i.sourceReversal?.sourceType === 'stockDocLine' ? `doc:${i.sourceReversal.sourceDocId}:${i.sourceReversal.sourceLineId || ''}` : `log:${(i.sourceReversal?.sourceLogIds || []).slice().sort().join(',')}`).filter(Boolean))];
+        const batchIds = [...new Set(rawItems.flatMap(i => (i.batchAlloc || []).map(b => b.id)).filter(Boolean))];
+        const payload = {
+          dir: 'out',
+          type: '误录冲销',
+          _misentrySourceReversal: true,
+          wh: whId,
+          date: today(),
+          party: '',
+          handler: ctx.user.name,
+          remark: `[误录冲销草稿] 原因：${reason}${srcDocNos.length ? '；关联原单：' + srcDocNos.slice(0, 10).join('、') : ''}`.slice(0, 500),
+          items: rawItems,
+        };
+        const { wh, date, items, party } = prepareStockDoc(ctx, 'out', payload, null);
+        const docStoreId = resolveDocStoreId(ctx, wh, null);
+        const doc = {
+          id: uid(),
+          no: nextNo(DOC.out),
+          dir: 'out',
+          type: '误录冲销',
+          wh,
+          ...(docStoreId ? { storeId: docStoreId } : {}),
+          date,
+          time: hhmm(),
+          party,
+          handler: ctx.user.name,
+          remark: payload.remark,
+          items,
+          status: '待审核',
+          creator: ctx.user.name,
+          creatorId: ctx.user.id,
+          createdAt: new Date().toISOString(),
+          printCount: 0,
+          misentryCorrection: {
+            version: 2,
+            mode: 'source_reversal_draft',
+            wh,
+            reason,
+            batchKey: idempotencyKey || '',
+            sourceProductIds: entries.map(e => e.info.id),
+            sourceDocIds,
+            sourceDocNos: srcDocNos,
+            sourceLineKeys,
+            batchIds,
+            createdBy: ctx.user.name,
+            createdById: ctx.user.id,
+            createdAt: new Date().toISOString(),
+          },
+        };
+        put('stockDocs', doc);
+        audit(ctx, '生成误录冲销草稿', `${doc.no}（${get('warehouses', wh)?.name || wh}）${entries.length} 项/${items.length} 条原单冲销明细 · 原因：${reason}`);
+        return doc;
+      });
+      const whName = get('warehouses', whId)?.name || whId;
+      createdDrafts.push({
+        id: created.id,
+        no: created.no,
+        wh: whId,
+        whName,
+        date: created.date,
+        status: created.status,
+        itemCount: created.items.length,
+        productIds: entries.map(e => e.info.id),
+      });
+      for (const e of entries) {
+        if (!draftOutcomeByProd.has(e.info.id)) draftOutcomeByProd.set(e.info.id, { info: e.info, okDrafts: [], errors: [] });
+        draftOutcomeByProd.get(e.info.id).okDrafts.push({ id: created.id, no: created.no, whName });
+      }
+    } catch (e) {
+      const whName = get('warehouses', whId)?.name || whId;
+      for (const en of entries) {
+        if (!draftOutcomeByProd.has(en.info.id)) draftOutcomeByProd.set(en.info.id, { info: en.info, okDrafts: [], errors: [] });
+        draftOutcomeByProd.get(en.info.id).errors.push(`${whName}：${e.message || '生成草稿失败'}`);
+      }
+    }
+  }
+  for (const out of draftOutcomeByProd.values()) {
+    const okCount = out.okDrafts.length;
+    const errCount = out.errors.length;
+    const draftNos = out.okDrafts.map(d => d.no).join('、');
+    if (okCount && !errCount) {
+      results.push({ productId: out.info.id, sku: out.info.sku, name: out.info.name, action: 'draft_out', status: 'ok', message: `已生成待审核纠错草稿：${draftNos}（未扣库，请走正常审核）`, drafts: out.okDrafts });
+    } else if (okCount && errCount) {
+      results.push({ productId: out.info.id, sku: out.info.sku, name: out.info.name, action: 'draft_out', status: 'partial', message: `部分仓库成功（${draftNos}）；失败：${out.errors.join('；')}`, drafts: out.okDrafts });
+    } else {
+      results.push({ productId: out.info.id, sku: out.info.sku, name: out.info.name, action: 'draft_out', status: 'failed', message: out.errors.join('；') || '生成纠错草稿失败' });
+    }
+  }
+
+  const summary = {
+    total: results.length,
+    ok: results.filter(x => x.status === 'ok').length,
+    partial: results.filter(x => x.status === 'partial').length,
+    skipped: results.filter(x => x.status === 'skipped').length,
+    blocked: results.filter(x => x.status === 'blocked').length,
+    failed: results.filter(x => x.status === 'failed').length,
+    draftCount: createdDrafts.length,
+  };
+  const response = { ok: true, idempotentReplay: false, reason, summary, createdDrafts, results };
+  if (idempotencyKey) {
+    tx(() => {
+      const store = { ...(getMeta('misentryIdempotency', {}) || {}) };
+      store[ctx.user.id + '|' + idempotencyKey] = { fp: reqFp, at: new Date().toISOString(), response };
+      const keys = Object.keys(store);
+      if (keys.length > 200) {
+        keys.sort((a, b2) => String(store[a]?.at || '').localeCompare(String(store[b2]?.at || '')));
+        for (const k of keys.slice(0, keys.length - 200)) delete store[k];
+      }
+      setMeta('misentryIdempotency', store);
+    });
+  }
+  return response;
+}, { perm: misentryPerm });
 route('GET', '/api/doc-no/preview', ctx => {
   const kind = str(ctx.query.get('kind') || 'sales', 32);
   if (!(kind in DOC_PREFIX_KEYS)) fail('不支持的单据类型', 400);
