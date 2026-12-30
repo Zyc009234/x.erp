@@ -3760,6 +3760,146 @@ function pageDashboard() {
     const full = parts.join(' · ');
     return { text: `<span style="font-size:.78em;line-height:1.25;display:inline-block;word-break:break-word" title="${full}">${head}</span>`, mixed: true, full };
   };
+  function aggregateDashboardStockFlow(validLogs, curMonth, prodById, unitOfProd, stockDocs) {
+    const _addUnit = (m, u, q) => {
+      const k = String(u || '件').trim() || '件';
+      m.set(k, Math.round(((m.get(k) || 0) + q) * 10000) / 10000);
+    };
+    const _addDocItem = (docMap, docKey, itemKey, delta) => {
+      let inner = docMap.get(docKey);
+      if (!inner) { inner = new Map(); docMap.set(docKey, inner); }
+      inner.set(itemKey, Math.round(((inner.get(itemKey) || 0) + delta) * 10000) / 10000);
+    };
+    const _hasPositiveNet = itemMap => {
+      if (!itemMap) return false;
+      for (const v of itemMap.values()) if (v > 1e-6) return true;
+      return false;
+    };
+    // Legacy fallback map for pre-fix reversal logs lacking persisted undo/reversalOf* fields.
+    const byRevLine = new Map();
+    const byRevProd = new Map();
+    for (const d of (Array.isArray(stockDocs) ? stockDocs : [])) {
+      if (!d || d.misentryCorrection?.mode !== 'source_reversal_draft' || !d.no) continue;
+      const revNo = String(d.no);
+      for (const it of (Array.isArray(d.items) ? d.items : [])) {
+        const sr = it && it.sourceReversal;
+        if (!sr) continue;
+        if (it.lineId) byRevLine.set(revNo + '|' + it.lineId, sr);
+        if (it.productId) {
+          const pk = revNo + '|' + it.productId;
+          let arr = byRevProd.get(pk);
+          if (!arr) { arr = []; byRevProd.set(pk, arr); }
+          arr.push(sr);
+        }
+      }
+    }
+    const _resolveReversalSource = l => {
+      let docNo = String(l.reversalOfDocNo || l.undo || '').trim();
+      let logIds = Array.isArray(l.reversalOfLogIds) ? l.reversalOfLogIds.filter(Boolean) : [];
+      if (!docNo && !logIds.length && l.ref) {
+        const revNo = String(l.ref);
+        let sr = l.stockLineId ? byRevLine.get(revNo + '|' + l.stockLineId) : null;
+        if (!sr && l.productId) {
+          const cands = byRevProd.get(revNo + '|' + l.productId) || [];
+          const docNos = [...new Set(cands.map(x => String(x.sourceDocNo || '').trim()).filter(Boolean))];
+          if (docNos.length === 1) sr = { sourceDocNo: docNos[0], sourceLogIds: [] };
+          else if (cands.length === 1) sr = cands[0];
+        }
+        if (sr) {
+          docNo = String(sr.sourceDocNo || '').trim();
+          logIds = Array.isArray(sr.sourceLogIds) ? sr.sourceLogIds.filter(Boolean) : [];
+        }
+      }
+      if (docNo) return 'ref:' + docNo;
+      if (logIds.length === 1) return 'log:' + String(logIds[0]);
+      return '';
+    };
+    const mInMap = new Map(), mOutMap = new Map(), cInMap = new Map(), cOutMap = new Map();
+    const cumInDocs = new Map(), curMInDocs = new Map();
+    const cumOrigInDocs = new Set(), curMOrigInDocs = new Set();
+    const cumRevTouched = new Set(), curMRevTouched = new Set();
+    const outDocsM = new Set(), outDocsC = new Set();
+    let mOutAnon = 0, cOutAnon = 0;
+    let anonIdx = 0;
+    for (const l of (Array.isArray(validLogs) ? validLogs : [])) {
+      if (!l || l.kind === '货位移位') continue;
+      const q = Number(l.qty || 0);
+      if (!(Math.abs(q) > 0)) continue;
+      const prod = prodById && typeof prodById.get === 'function' ? prodById.get(l.productId) : null;
+      const lu = unitOfProd(prod || (l.unit ? { unit: l.unit } : null));
+      const isCurM = monthKey(l.date) === curMonth;
+      const itemKey = `${l.productId || ''}|${l.wh || ''}`;
+      if (l.kind === '误录入库冲销') {
+        _addUnit(cInMap, lu, q);
+        if (isCurM) _addUnit(mInMap, lu, q);
+        const srcKey = _resolveReversalSource(l);
+        if (srcKey) {
+          _addDocItem(cumInDocs, srcKey, itemKey, q);
+          cumRevTouched.add(srcKey);
+          if (isCurM) {
+            _addDocItem(curMInDocs, srcKey, itemKey, q);
+            curMRevTouched.add(srcKey);
+          }
+        }
+        continue;
+      }
+      if (q > 0) {
+        const docKey = l.ref ? ('ref:' + l.ref) : ('log:' + (l.id || ('_in_' + (++anonIdx))));
+        _addUnit(cInMap, lu, q);
+        _addDocItem(cumInDocs, docKey, itemKey, q);
+        cumOrigInDocs.add(docKey);
+        if (isCurM) {
+          _addUnit(mInMap, lu, q);
+          _addDocItem(curMInDocs, docKey, itemKey, q);
+          curMOrigInDocs.add(docKey);
+        }
+      } else {
+        _addUnit(cOutMap, lu, -q);
+        if (l.ref) outDocsC.add(l.ref); else cOutAnon++;
+        if (isCurM) {
+          _addUnit(mOutMap, lu, -q);
+          if (l.ref) outDocsM.add(l.ref); else mOutAnon++;
+        }
+      }
+    }
+    let cInCnt = 0, cInFullRevCnt = 0, cInPartRevCnt = 0;
+    for (const [docKey, itemMap] of cumInDocs.entries()) {
+      if (_hasPositiveNet(itemMap)) {
+        cInCnt++;
+        if (cumRevTouched.has(docKey)) cInPartRevCnt++;
+      } else if (cumOrigInDocs.has(docKey) && cumRevTouched.has(docKey)) {
+        cInFullRevCnt++;
+      }
+    }
+    let mInCnt = 0, mInFullRevCnt = 0, mInPartRevCnt = 0, mInCrossRevCnt = 0;
+    for (const [docKey, itemMap] of curMInDocs.entries()) {
+      if (_hasPositiveNet(itemMap)) {
+        mInCnt++;
+        if (curMRevTouched.has(docKey)) mInPartRevCnt++;
+      } else if (curMOrigInDocs.has(docKey) && curMRevTouched.has(docKey)) {
+        mInFullRevCnt++;
+      }
+    }
+    for (const docKey of curMRevTouched) {
+      if (!curMOrigInDocs.has(docKey)) mInCrossRevCnt++;
+    }
+    const mOutCnt = outDocsM.size + mOutAnon;
+    const cOutCnt = outDocsC.size + cOutAnon;
+    return {
+      mInMap, mOutMap, cInMap, cOutMap,
+      mInCnt, mOutCnt, cInCnt, cOutCnt,
+      mInFullRevCnt, mInPartRevCnt, mInCrossRevCnt,
+      cInFullRevCnt, cInPartRevCnt,
+    };
+  }
+  function _fmtDashInCntSub(cnt, fullRev, partRev, crossRev, mixedSuffix = '') {
+    const parts = [];
+    if (fullRev > 0) parts.push(`已冲销 ${fullRev} 笔，原单保留`);
+    if (partRev > 0) parts.push(`部分冲销 ${partRev} 笔，原单保留`);
+    if (crossRev > 0) parts.push(`跨期冲销 ${crossRev} 笔，原单保留`);
+    if (!parts.length) return `${cnt} 笔入库${mixedSuffix}`;
+    return `<span title="净业务入库单数（不含已全额冲销原单）；原入库单据、流水及总账凭证均保留可查">${cnt} 笔入库（${parts.join('；')}）${mixedSuffix}</span>`;
+  }
   const stockQtyMap = new Map();
   for (const p of (db.products || [])) {
     const sq = Number(p.stock || 0);
@@ -3770,40 +3910,22 @@ function pageDashboard() {
   const stockQtyFmt = _fmtUnitAgg(stockQtyMap, stockQtyEmpty);
   const mInMap = new Map(), mOutMap = new Map(), cInMap = new Map(), cOutMap = new Map();
   let mInCnt = 0, mOutCnt = 0, cInCnt = 0, cOutCnt = 0;
+  let mInFullRevCnt = 0, mInPartRevCnt = 0, mInCrossRevCnt = 0, cInFullRevCnt = 0, cInPartRevCnt = 0;
   if (needsStockAgg) {
     const logs = Array.isArray(db.stockLogs) ? db.stockLogs : [];
     const vset = typeof voidedDocNos === 'function' ? voidedDocNos() : new Set();
     const _isVoided = l => typeof isVoidedLog === 'function' ? isVoidedLog(l, vset) : (!!l.voided || l.kind === '作废冲回' || (l.ref && vset.has(l.ref)));
     const _isTransfer = l => typeof isTransferLog === 'function' ? isTransferLog(l) : (l.kind === '调拨出库' || l.kind === '调拨入库' || l.kind === '货位移位' || (l.kind === '作废冲回' && /^DB/.test(l.ref || '')));
     const _isOpening = l => typeof isOpeningLog === 'function' ? isOpeningLog(l) : ['期初库存', '期初入库', '期初冲回'].includes(l.kind);
-    const _revInRefs = new Set();
-    const _refNet = new Map();
-    for (const l of logs) {
-      if (!l || _isVoided(l) || _isTransfer(l) || _isOpening(l)) continue;
-      if (l.kind === '误录入库冲销' && l.undo) _revInRefs.add(l.undo);
-      if (l.ref) _refNet.set(l.ref, (_refNet.get(l.ref) || 0) + Number(l.qty || 0));
-    }
-    const inDocsM = new Set(), outDocsM = new Set(), inDocsC = new Set(), outDocsC = new Set();
-    for (const l of logs) {
-      if (!l || _isVoided(l) || _isTransfer(l) || _isOpening(l) || l.kind === '货位移位') continue;
-      const q = Number(l.qty || 0);
-      if (!(Math.abs(q) > 0)) continue;
-      const lu = _unitOfProd(_prodById.get(l.productId) || (l.unit ? { unit: l.unit } : null));
-      const isCurM = monthKey(l.date) === cur;
-      if (l.kind === '误录入库冲销') {
-        _addUnitMap(cInMap, lu, q);
-        if (isCurM) _addUnitMap(mInMap, lu, q);
-        continue;
-      }
-      if (q > 0) {
-        _addUnitMap(cInMap, lu, q); if (l.ref && !(_revInRefs.has(l.ref) && Math.abs(_refNet.get(l.ref) || 0) < 1e-6)) inDocsC.add(l.ref); else if (!l.ref) cInCnt++;
-        if (isCurM) { _addUnitMap(mInMap, lu, q); if (l.ref && !(_revInRefs.has(l.ref) && Math.abs(_refNet.get(l.ref) || 0) < 1e-6)) inDocsM.add(l.ref); else if (!l.ref) mInCnt++; }
-      } else {
-        _addUnitMap(cOutMap, lu, -q); if (l.ref) outDocsC.add(l.ref); else cOutCnt++;
-        if (isCurM) { _addUnitMap(mOutMap, lu, -q); if (l.ref) outDocsM.add(l.ref); else mOutCnt++; }
-      }
-    }
-    mInCnt += inDocsM.size; mOutCnt += outDocsM.size; cInCnt += inDocsC.size; cOutCnt += outDocsC.size;
+    const validClassicLogs = logs.filter(l => l && !_isVoided(l) && !_isTransfer(l) && !_isOpening(l) && l.kind !== '货位移位' && Math.abs(Number(l.qty || 0)) > 0);
+    const agg = aggregateDashboardStockFlow(validClassicLogs, cur, _prodById, _unitOfProd, db.stockDocs);
+    agg.mInMap.forEach((v, k) => mInMap.set(k, v));
+    agg.mOutMap.forEach((v, k) => mOutMap.set(k, v));
+    agg.cInMap.forEach((v, k) => cInMap.set(k, v));
+    agg.cOutMap.forEach((v, k) => cOutMap.set(k, v));
+    mInCnt = agg.mInCnt; mOutCnt = agg.mOutCnt; cInCnt = agg.cInCnt; cOutCnt = agg.cOutCnt;
+    mInFullRevCnt = agg.mInFullRevCnt; mInPartRevCnt = agg.mInPartRevCnt; mInCrossRevCnt = agg.mInCrossRevCnt;
+    cInFullRevCnt = agg.cInFullRevCnt; cInPartRevCnt = agg.cInPartRevCnt;
   }
   const mInFmt = _fmtUnitAgg(mInMap, '0');
   const mOutFmt = _fmtUnitAgg(mOutMap, '0');
@@ -3833,11 +3955,11 @@ function pageDashboard() {
         ? kpi('库存总值', showMoney ? globalCnyMoneyK(stockVal) : DASH_MASK, 'warehouse', 'blue', `<div class="trend"><span>${db.products.length} 个 SKU · ${stockQtyFmt.mixed ? `多单位分计：${stockQtyFmt.full}` : stockQtyFmt.text}</span></div>`)
         : kpi('库存总量', stockQtyFmt.text, 'warehouse', 'blue', `<div class="trend"><span>${db.products.length} 个 SKU${stockQtyFmt.mixed ? ` · 多单位分计：${stockQtyFmt.full}` : ''}</span></div>`));
     } else if (ck === 'month_in' && canInvInCard) {
-      kpiCards.push(kpi('本月入库', mInFmt.text, 'box', 'green', `<div class="trend"><span>${mInCnt} 笔入库${mInFmt.mixed ? ` · 多单位分计：${mInFmt.full}` : ''}</span></div>`));
+      kpiCards.push(kpi('本月入库', mInFmt.text, 'box', 'green', `<div class="trend"><span>${_fmtDashInCntSub(mInCnt, mInFullRevCnt, mInPartRevCnt, mInCrossRevCnt, mInFmt.mixed ? ` · 多单位分计：${mInFmt.full}` : '')}</span></div>`));
     } else if (ck === 'month_out' && canInvOutCard) {
       kpiCards.push(kpi('本月出库', mOutFmt.text, 'truck', 'orange', `<div class="trend"><span>${mOutCnt} 笔出库${mOutFmt.mixed ? ` · 多单位分计：${mOutFmt.full}` : ''}</span></div>`));
     } else if (ck === 'cum_in' && canInvInCard) {
-      kpiCards.push(kpi('累计入库', cInFmt.text, 'warehouse', 'blue', `<div class="trend"><span>${cInCnt} 笔入库${cInFmt.mixed ? ` · 多单位分计：${cInFmt.full}` : ''}</span></div>`));
+      kpiCards.push(kpi('累计入库', cInFmt.text, 'warehouse', 'blue', `<div class="trend"><span>${_fmtDashInCntSub(cInCnt, cInFullRevCnt, cInPartRevCnt, 0, cInFmt.mixed ? ` · 多单位分计：${cInFmt.full}` : '')}</span></div>`));
     } else if (ck === 'cum_out' && canInvOutCard) {
       kpiCards.push(kpi('累计出库', cOutFmt.text, 'truck', 'purple', `<div class="trend"><span>${cOutCnt} 笔出库${cOutFmt.mixed ? ` · 多单位分计：${cOutFmt.full}` : ''}</span></div>`));
     } else if (ck === 'stock_qty' && canInvCard) {
@@ -3886,7 +4008,7 @@ function pageDashboard() {
         co, showMoney, hasSensitiveCard, cfgCards, cur, prev, S, sm, curS, prevS, curP, prevP,
         recv, toShip, toApprove, toIn, money, moneyK, low, alertCfg,
         dashAgeRows, dashAgeSum, dashStaleRows, dashIdleRows,
-        _prodById, _unitOfProd, _addUnitMap, _fmtUnitAgg,
+        _prodById, _unitOfProd, _addUnitMap, _fmtUnitAgg, aggregateDashboardStockFlow, _fmtDashInCntSub,
       });
       return;
     }
@@ -4035,7 +4157,7 @@ function renderCommandCenterDashboard(env) {
     canSalesCard, canRecvCard, canInvCard, canInvInCard, canInvOutCard, canPurCard, canPayCard, canOpenAgingPage,
     co, showMoney, hasSensitiveCard, cfgCards, cur, prev, S, sm, curS, prevS, curP, prevP,
     recv, toShip, toApprove, toIn, money, moneyK,
-    _prodById, _unitOfProd, _addUnitMap, _fmtUnitAgg,
+    _prodById, _unitOfProd, _addUnitMap, _fmtUnitAgg, aggregateDashboardStockFlow, _fmtDashInCntSub,
   } = env;
   const _alertCfg = env.alertCfg || (typeof invAlertCfg === 'function' ? invAlertCfg() : { staleDays: 90, idleDays: 180, catStaleDays: {}, whStaleDays: {} });
   const _canOpenAging = canOpenAgingPage !== undefined
@@ -4122,33 +4244,12 @@ function renderCommandCenterDashboard(env) {
     }
     return Math.abs(Number(l.qty || 0)) > 0;
   });
-  const _revInRefs2 = new Set();
-  const _refNet2 = new Map();
-  for (const l of validLogs) {
-    if (l.kind === '误录入库冲销' && l.undo) _revInRefs2.add(l.undo);
-    if (l.ref) _refNet2.set(l.ref, (_refNet2.get(l.ref) || 0) + Number(l.qty || 0));
-  }
-  const mInMap = new Map(), mOutMap = new Map(), cInMap = new Map(), cOutMap = new Map();
-  const inDocsM = new Set(), outDocsM = new Set(), inDocsC = new Set(), outDocsC = new Set();
-  let mInCnt = 0, mOutCnt = 0, cInCnt = 0, cOutCnt = 0;
-  for (const l of validLogs) {
-    const q = Number(l.qty || 0);
-    const lu = _unitOfProd(_prodById.get(l.productId) || (l.unit ? { unit: l.unit } : null));
-    const isCurM = monthKey(l.date) === cur;
-    if (l.kind === '误录入库冲销') {
-      _addUnitMap(cInMap, lu, q);
-      if (isCurM) _addUnitMap(mInMap, lu, q);
-      continue;
-    }
-    if (q > 0) {
-      _addUnitMap(cInMap, lu, q); if (l.ref && !(_revInRefs2.has(l.ref) && Math.abs(_refNet2.get(l.ref) || 0) < 1e-6)) inDocsC.add(l.ref); else if (!l.ref) cInCnt++;
-      if (isCurM) { _addUnitMap(mInMap, lu, q); if (l.ref && !(_revInRefs2.has(l.ref) && Math.abs(_refNet2.get(l.ref) || 0) < 1e-6)) inDocsM.add(l.ref); else if (!l.ref) mInCnt++; }
-    } else {
-      _addUnitMap(cOutMap, lu, -q); if (l.ref) outDocsC.add(l.ref); else cOutCnt++;
-      if (isCurM) { _addUnitMap(mOutMap, lu, -q); if (l.ref) outDocsM.add(l.ref); else mOutCnt++; }
-    }
-  }
-  mInCnt += inDocsM.size; mOutCnt += outDocsM.size; cInCnt += inDocsC.size; cOutCnt += outDocsC.size;
+  const {
+    mInMap, mOutMap, cInMap, cOutMap,
+    mInCnt, mOutCnt, cInCnt, cOutCnt,
+    mInFullRevCnt, mInPartRevCnt, mInCrossRevCnt,
+    cInFullRevCnt, cInPartRevCnt,
+  } = aggregateDashboardStockFlow(validLogs, cur, _prodById, _unitOfProd, db.stockDocs);
   const mInFmt = _fmtUnitAgg(mInMap, '0'), mOutFmt = _fmtUnitAgg(mOutMap, '0');
   const cInFmt = _fmtUnitAgg(cInMap, '0'), cOutFmt = _fmtUnitAgg(cOutMap, '0');
   const singleNumAttr = (map, opts = {}) => {
@@ -4184,11 +4285,11 @@ function renderCommandCenterDashboard(env) {
     } else if (ck === 'stock_qty' && canInvCard) {
       kpis.push(ccKpi('库存总量', scopedQtyFmt.text, `${scopedProducts.length} 个 SKU${scopedQtyFmt.mixed ? ` · ${scopedQtyFmt.full}` : ''}`, 'warehouse', '', singleNumAttr(scopedStockQtyMap)));
     } else if (ck === 'month_in' && canInvInCard) {
-      kpis.push(ccKpi('本月入库', mInFmt.text, `${mInCnt} 笔入库${mInFmt.mixed ? ' · 多单位分计' : ''}`, 'download', 'k-green', singleNumAttr(mInMap)));
+      kpis.push(ccKpi('本月入库', mInFmt.text, _fmtDashInCntSub(mInCnt, mInFullRevCnt, mInPartRevCnt, mInCrossRevCnt, mInFmt.mixed ? ' · 多单位分计' : ''), 'download', 'k-green', singleNumAttr(mInMap)));
     } else if (ck === 'month_out' && canInvOutCard) {
       kpis.push(ccKpi('本月出库', mOutFmt.text, `${mOutCnt} 笔出库${mOutFmt.mixed ? ' · 多单位分计' : ''}`, 'upload', 'k-orange', singleNumAttr(mOutMap)));
     } else if (ck === 'cum_in' && canInvInCard) {
-      kpis.push(ccKpi('累计入库', cInFmt.text, `${cInCnt} 笔入库${cInFmt.mixed ? ' · 多单位分计' : ''}`, 'warehouse', '', singleNumAttr(cInMap)));
+      kpis.push(ccKpi('累计入库', cInFmt.text, _fmtDashInCntSub(cInCnt, cInFullRevCnt, cInPartRevCnt, 0, cInFmt.mixed ? ' · 多单位分计' : ''), 'warehouse', '', singleNumAttr(cInMap)));
     } else if (ck === 'cum_out' && canInvOutCard) {
       kpis.push(ccKpi('累计出库', cOutFmt.text, `${cOutCnt} 笔出库${cOutFmt.mixed ? ' · 多单位分计' : ''}`, 'truck', '', singleNumAttr(cOutMap)));
     } else if (ck === 'low_stock' && canInvCard) {

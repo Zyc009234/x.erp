@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -704,4 +705,214 @@ test('11. P1-2 approval-time re-verification blocks negative stock even when all
   assert.equal(appr.status, 409, 'must reject approval when stock < draft qty: ' + JSON.stringify(appr));
   const dEnd = await s.ok('GET', '/api/data', undefined, s.adminTok);
   assert.equal(dEnd.data.products.find(x => x.id === p.id).stock, 2);
+});
+
+function loadRealDashboardFlowHelpers() {
+  const start = HTML.indexOf('function aggregateDashboardStockFlow(');
+  const end = HTML.indexOf('const stockQtyMap = new Map();', start);
+  assert.ok(start > 0 && end > start, 'must find aggregateDashboardStockFlow and _fmtDashInCntSub in src/index.html');
+  const code = HTML.slice(start, end);
+  const ctx = {
+    monthKey: d => String(d || '').slice(0, 7),
+    Map, Set, Array, Number, String, Math,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(code + '\nthis.agg = aggregateDashboardStockFlow; this.fmtSub = _fmtDashInCntSub;', ctx);
+  return { agg: ctx.agg, fmtSub: ctx.fmtSub };
+}
+
+function prevMonthDay(day = '05') {
+  const td = todayStr();
+  let y = Number(td.slice(0, 4)), m = Number(td.slice(5, 7)) - 1;
+  if (m === 0) { m = 12; y -= 1; }
+  return `${y}-${String(m).padStart(2, '0')}-${day}`;
+}
+
+test('12. P2 Dot exact repro: persisted reversal linkage + dashboard net inbound doc counts across full/partial/mixed-unit/multi-wh/cross-period/legacy/void', async t => {
+  const { agg, fmtSub } = loadRealDashboardFlowHelpers();
+  const s = await startServer(t);
+  const d0 = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  const wA = d0.data.warehouses[0].id;
+  const wB = (await s.ok('POST', '/api/warehouses', { name: '正常B仓' }, s.adminTok)).id;
+  const td = todayStr();
+  const curMonth = td.slice(0, 7);
+  const prevDate = prevMonthDay('08');
+  const lastDay = new Date(Date.UTC(+curMonth.slice(0, 4), +curMonth.slice(5, 7), 0)).getUTCDate();
+  const monthStart = curMonth + '-01';
+  const monthEnd = `${curMonth}-${String(lastDay).padStart(2, '0')}`;
+
+  // Enable GL book so we also prove GL vouchers remain preserved
+  const book = await s.ok('POST', '/api/accounting/books', { name: 'P2测试账簿', code: 'P2GL', startDate: monthStart, idempotencyKey: 'gl-book-p2-0001' }, s.adminTok);
+  await s.ok('POST', `/api/accounting/books/${book.id}/periods`, { start: monthStart, end: monthEnd, idempotencyKey: 'gl-per-p2-0001' }, s.adminTok);
+
+  // A) Dot exact repro: 2 normal 其他入库 docs + 1 期初入库 doc, all reversed via misentry correction
+  const p1 = await s.ok('POST', '/api/products', { name: '误录A1', sku: 'P2-A1', unit: '件', cost: 0 }, s.adminTok);
+  const p2 = await s.ok('POST', '/api/products', { name: '误录A2', sku: 'P2-A2', unit: '件', cost: 0 }, s.adminTok);
+  const pOpen = await s.ok('POST', '/api/products', { name: '误录期初O1', sku: 'P2-O1', unit: '件', cost: 0 }, s.adminTok);
+  const rk1 = await s.ok('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', wh: wA, date: td, items: [{ productId: p1.id, qty: 3, unit: '件', price: 10 }] }, s.adminTok);
+  const rk2 = await s.ok('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', wh: wA, date: td, items: [{ productId: p2.id, qty: 5, unit: '件', price: 20 }] }, s.adminTok);
+  const rkOpen = await s.ok('POST', '/api/stockdocs', { dir: 'in', type: '期初入库', wh: wA, date: td, items: [{ productId: pOpen.id, qty: 4, unit: '件', price: 15 }] }, s.adminTok);
+
+  const pvA = await s.ok('POST', '/api/products/misentry/preview', { ids: [p1.id, p2.id, pOpen.id] }, s.adminTok);
+  const exA = await s.ok('POST', '/api/products/misentry/execute', {
+    previewIds: pvA.previewIds, previewToken: pvA.previewToken, reason: 'P2 全额冲销',
+    items: [
+      { productId: p1.id, action: 'draft_out' },
+      { productId: p2.id, action: 'draft_out' },
+      { productId: pOpen.id, action: 'draft_out' },
+    ],
+  }, s.adminTok);
+  assert.equal(exA.summary.draftCount, 1);
+  const revDocIdA = exA.createdDrafts[0].id;
+  await s.ok('POST', `/api/stockdocs/${revDocIdA}/approve`, {}, s.adminTok);
+
+  // Verify persisted reversal linkage fields on stockLogs (both 误录入库冲销 & 期初冲回)
+  const dA = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  const revLog1 = dA.data.stockLogs.find(l => l.productId === p1.id && l.kind === '误录入库冲销');
+  const revLog2 = dA.data.stockLogs.find(l => l.productId === p2.id && l.kind === '误录入库冲销');
+  const revLogOpen = dA.data.stockLogs.find(l => l.productId === pOpen.id && l.kind === '期初冲回');
+  assert.ok(revLog1 && revLog2 && revLogOpen, 'all reversal logs must exist');
+  assert.equal(revLog1.undo, rk1.no);
+  assert.equal(revLog1.reversalOfDocNo, rk1.no);
+  assert.equal(revLog1.reversalOfDocId, rk1.id);
+  assert.ok(revLog1.reversalOfLineId);
+  assert.equal(revLog1.reversalOfDocDate, td);
+  assert.ok(Array.isArray(revLog1.reversalOfLogIds) && revLog1.reversalOfLogIds.length === 1);
+  assert.equal(revLog2.undo, rk2.no);
+  assert.equal(revLog2.reversalOfDocNo, rk2.no);
+  assert.equal(revLog2.reversalOfDocId, rk2.id);
+  assert.equal(revLogOpen.undo, rkOpen.no);
+  assert.equal(revLogOpen.reversalOfDocNo, rkOpen.no);
+  assert.equal(revLogOpen.reversalOfDocId, rkOpen.id);
+
+  // Run real dashboard aggregation (same filter as both classic & command-center dashboards)
+  const _unit = p => (p && p.unit && String(p.unit).trim()) || '件';
+  const _filterValid = logs => logs.filter(l => l && !l.voided && l.kind !== '作废冲回' && !['调拨出库', '调拨入库', '货位移位'].includes(l.kind) && !['期初库存', '期初入库', '期初冲回'].includes(l.kind) && Math.abs(Number(l.qty || 0)) > 0);
+  const pMapA = new Map(dA.data.products.map(p => [p.id, p]));
+  const resA = agg(_filterValid(dA.data.stockLogs), curMonth, pMapA, _unit, dA.data.stockDocs);
+  assert.equal(resA.mInCnt, 0, '2 fully reversed inbound docs must net to mInCnt=0');
+  assert.equal(resA.cInCnt, 0, '2 fully reversed inbound docs must net to cInCnt=0');
+  assert.equal(resA.mOutCnt, 0);
+  assert.equal(resA.cOutCnt, 0);
+  assert.equal(resA.mInFullRevCnt, 2);
+  assert.equal(resA.cInFullRevCnt, 2);
+  assert.equal([...resA.mInMap.values()].filter(v => Math.abs(v) > 1e-8).length, 0);
+  assert.equal([...resA.cInMap.values()].filter(v => Math.abs(v) > 1e-8).length, 0);
+  const subA = fmtSub(resA.mInCnt, resA.mInFullRevCnt, resA.mInPartRevCnt, resA.mInCrossRevCnt);
+  assert.match(subA, /0 笔入库/);
+  assert.match(subA, /已冲销 2 笔，原单保留/);
+
+  // Original inbound docs, logs, and GL vouchers remain preserved
+  assert.equal(dA.data.stockDocs.find(d => d.id === rk1.id).status, '正常');
+  assert.equal(dA.data.stockDocs.find(d => d.id === rk2.id).status, '正常');
+  await s.ok('POST', `/api/accounting/books/${book.id}/generate`, { idempotencyKey: 'gl-gen-p2-0001' }, s.adminTok);
+  const vouchers = await s.ok('GET', `/api/accounting/books/${book.id}/vouchers`, undefined, s.adminTok);
+  assert.ok(vouchers.some(v => v.sourceKey === 'stockDocs:' + rk1.id));
+  assert.ok(vouchers.some(v => v.sourceKey === 'stockDocs:' + rk2.id));
+  assert.ok(vouchers.some(v => v.sourceKey === 'stockDocs:' + revDocIdA));
+
+  // B) Legacy pre-fix reversal log fallback (undo/reversalOf* stripped in memory)
+  const legacyLogs = _filterValid(dA.data.stockLogs).map(l => {
+    if (l.kind !== '误录入库冲销') return l;
+    const { undo, reversalOfDocNo, reversalOfDocId, reversalOfLineId, reversalOfDocDate, reversalOfLogIds, ...rest } = l;
+    return rest;
+  });
+  const resLegacy = agg(legacyLogs, curMonth, pMapA, _unit, dA.data.stockDocs);
+  assert.equal(resLegacy.mInCnt, 0);
+  assert.equal(resLegacy.cInCnt, 0);
+  assert.equal(resLegacy.mInFullRevCnt, 2);
+
+  // C) Partial reversal on same original RK doc (misentered + normal product) + category filter
+  const pMisC = await s.ok('POST', '/api/products', { name: '同单误录C', sku: 'P2-C-MIS', unit: '件', category: '误录类', cost: 0 }, s.adminTok);
+  const pOkC = await s.ok('POST', '/api/products', { name: '同单正常C', sku: 'P2-C-OK', unit: '件', category: '正常类', cost: 0 }, s.adminTok);
+  await s.ok('POST', '/api/stockdocs', {
+    dir: 'in', type: '其他入库', wh: wA, date: td,
+    items: [
+      { productId: pMisC.id, qty: 3, unit: '件', price: 10 },
+      { productId: pOkC.id, qty: 10, unit: '件', price: 12 },
+    ],
+  }, s.adminTok);
+  const pvC = await s.ok('POST', '/api/products/misentry/preview', { ids: [pMisC.id] }, s.adminTok);
+  const exC = await s.ok('POST', '/api/products/misentry/execute', {
+    previewIds: pvC.previewIds, previewToken: pvC.previewToken, reason: '同单仅冲误录行',
+    items: [{ productId: pMisC.id, action: 'draft_out' }],
+  }, s.adminTok);
+  await s.ok('POST', `/api/stockdocs/${exC.createdDrafts[0].id}/approve`, {}, s.adminTok);
+
+  const dC = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  const pMapC = new Map(dC.data.products.map(p => [p.id, p]));
+  const resC = agg(_filterValid(dC.data.stockLogs), curMonth, pMapC, _unit, dC.data.stockDocs);
+  assert.equal(resC.mInCnt, 1, 'same RK doc with remaining normal line must still count as 1');
+  assert.equal(resC.cInCnt, 1);
+  assert.equal(resC.mInPartRevCnt, 1);
+  assert.equal(resC.cInPartRevCnt, 1);
+  assert.equal(resC.mInMap.get('件'), 10);
+  assert.equal(resC.cInMap.get('件'), 10);
+  const resCatMis = agg(_filterValid(dC.data.stockLogs).filter(l => pMapC.get(l.productId)?.category === '误录类'), curMonth, pMapC, _unit, dC.data.stockDocs);
+  assert.equal(resCatMis.mInCnt, 0);
+  assert.equal(resCatMis.cInCnt, 0);
+  const resCatOk = agg(_filterValid(dC.data.stockLogs).filter(l => pMapC.get(l.productId)?.category === '正常类'), curMonth, pMapC, _unit, dC.data.stockDocs);
+  assert.equal(resCatOk.mInCnt, 1);
+  assert.equal(resCatOk.cInCnt, 1);
+
+  // D) Multi-warehouse filter: Wh B normal inbound untouched, Wh A misentered docs reversed
+  const pWhB = await s.ok('POST', '/api/products', { name: 'B仓正常品', sku: 'P2-WHB', unit: '件', cost: 0 }, s.adminTok);
+  await s.ok('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', wh: wB, date: td, items: [{ productId: pWhB.id, qty: 6, unit: '件', price: 9 }] }, s.adminTok);
+  await s.ok('POST', '/api/stockdocs', { dir: 'out', type: '领料出库', wh: wB, date: td, items: [{ productId: pWhB.id, qty: 2, unit: '件' }] }, s.adminTok);
+  const dD = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  const pMapD = new Map(dD.data.products.map(p => [p.id, p]));
+  const resWhA = agg(_filterValid(dD.data.stockLogs).filter(l => l.wh === wA), curMonth, pMapD, _unit, dD.data.stockDocs);
+  const resWhB = agg(_filterValid(dD.data.stockLogs).filter(l => l.wh === wB), curMonth, pMapD, _unit, dD.data.stockDocs);
+  const resAll = agg(_filterValid(dD.data.stockLogs), curMonth, pMapD, _unit, dD.data.stockDocs);
+  assert.equal(resWhA.cInCnt, 1, 'Wh A keeps only the partially reversed RK with normal product');
+  assert.equal(resWhB.cInCnt, 1, 'Wh B keeps its untouched normal RK');
+  assert.equal(resWhB.cOutCnt, 1, 'Wh B keeps its untouched normal outbound');
+  assert.equal(resAll.cInCnt, 2);
+  assert.equal(resAll.cOutCnt, 1);
+
+  // E) Mixed units on same original RK doc (100000 个 reversed + 0.001 吨 untouched)
+  const mixProdA = { id: 'mixA', unit: '个' };
+  const mixProdB = { id: 'mixB', unit: '吨' };
+  const mixMap = new Map([['mixA', mixProdA], ['mixB', mixProdB]]);
+  const mixLogs = [
+    { id: 'ml1', date: td, productId: 'mixA', wh: wA, kind: '其他入库', qty: 100000, ref: 'RK-MIX' },
+    { id: 'ml2', date: td, productId: 'mixB', wh: wA, kind: '其他入库', qty: 0.001, ref: 'RK-MIX' },
+    { id: 'ml3', date: td, productId: 'mixA', wh: wA, kind: '误录入库冲销', qty: -100000, ref: 'CK-MIX', undo: 'RK-MIX', reversalOfDocNo: 'RK-MIX' },
+  ];
+  const resMix = agg(mixLogs, curMonth, mixMap, _unit, []);
+  assert.equal(resMix.mInCnt, 1);
+  assert.equal(resMix.cInCnt, 1);
+  assert.equal(resMix.mInMap.get('个'), 0);
+  assert.equal(resMix.mInMap.get('吨'), 0.001);
+
+  // F) Cross-period reversal: RK in previous month, reversal in current month
+  const pCross = await s.ok('POST', '/api/products', { name: '跨期误录品', sku: 'P2-CROSS', unit: '件', cost: 0 }, s.adminTok);
+  const rkCross = await s.ok('POST', '/api/stockdocs', { dir: 'in', type: '其他入库', wh: wA, date: prevDate, items: [{ productId: pCross.id, qty: 7, unit: '件', price: 10 }] }, s.adminTok);
+  const pvX = await s.ok('POST', '/api/products/misentry/preview', { ids: [pCross.id] }, s.adminTok);
+  const exX = await s.ok('POST', '/api/products/misentry/execute', {
+    previewIds: pvX.previewIds, previewToken: pvX.previewToken, reason: '跨期冲销',
+    items: [{ productId: pCross.id, action: 'draft_out' }],
+  }, s.adminTok);
+  await s.ok('POST', `/api/stockdocs/${exX.createdDrafts[0].id}/approve`, {}, s.adminTok);
+  const dX = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  const crossOnlyLogs = _filterValid(dX.data.stockLogs).filter(l => l.productId === pCross.id);
+  const pMapX = new Map(dX.data.products.map(p => [p.id, p]));
+  const resX = agg(crossOnlyLogs, curMonth, pMapX, _unit, dX.data.stockDocs);
+  assert.equal(resX.cInCnt, 0, 'cross-period cumulative net inbound doc count must be 0');
+  assert.equal(resX.cInFullRevCnt, 1);
+  assert.equal(resX.mInCnt, 0, 'current month must NOT be negative or count prior-month doc');
+  assert.equal(resX.mInCrossRevCnt, 1);
+  assert.equal([...resX.cInMap.values()].filter(v => Math.abs(v) > 1e-8).length, 0);
+  const subX = fmtSub(resX.mInCnt, resX.mInFullRevCnt, resX.mInPartRevCnt, resX.mInCrossRevCnt);
+  assert.match(subX, /跨期冲销 1 笔，原单保留/);
+  assert.equal(dX.data.stockDocs.find(d => d.id === rkCross.id).status, '正常');
+
+  // G) Voiding a posted reversal doc restores original RK back into net inbound doc count
+  await s.ok('POST', `/api/stockdocs/${exX.createdDrafts[0].id}/void`, { reason: '误冲撤销' }, s.adminTok);
+  const dV = await s.ok('GET', '/api/data', undefined, s.adminTok);
+  const crossVoidedLogs = _filterValid(dV.data.stockLogs).filter(l => l.productId === pCross.id);
+  const resV = agg(crossVoidedLogs, prevDate.slice(0, 7), pMapX, _unit, dV.data.stockDocs);
+  assert.equal(resV.cInCnt, 1);
+  assert.equal(resV.mInCnt, 1);
+  assert.equal(resV.cInMap.get('件'), 7);
 });
