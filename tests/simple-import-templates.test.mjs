@@ -490,3 +490,67 @@ test('Dot P1-direction: shared header detection, sheet vs title direction detect
   assert.equal(d4.sheetDir, '入库');
   assert.match(d4.conflict, /冲突/);
 });
+
+test('Dot P2 (round 4): exact direction source classification (explicit / sameDoc / title / default) with ON & OFF modes', () => {
+  for (const simpleMode of [true, false]) {
+    const ctx = makeImportVm({ db: { settings: { simpleImportTemplates: simpleMode } } });
+
+    // 1) Exact Dot repro: A001 Row 1 explicit 入库, Row 2 same-doc continuation blank doc/dir, defaultDir='出库'
+    const contAoa = [
+      ['单据编号', '日期', '方向', '商品编码', '数量', '单位', '单价'],
+      ['A001', '2026-12-20', '入库', '000100', 2, '个', 5],
+      ['', '', '', '000100', 3, '个', 5],
+    ];
+    const contRows = ctx.docSheetToRows(contAoa, { defaultDir: '出库', simpleMode });
+    assert.deepEqual(Array.from(contRows, r => r.dir), ['入库', '入库']);
+    assert.equal(contRows[0]._inherited.dirSource, 'explicit');
+    assert.equal(contRows[0]._inherited.dirFromDefault, false);
+    assert.equal(contRows[1]._inherited.dirSource, 'sameDoc');
+    assert.equal(contRows[1]._inherited.dirFromDefault, false);
+
+    // 2) Mixed: A001 explicit 入库 + continuation blank + B002 explicit blank dir + defaultDir='出库'
+    const mixAoa = [
+      ['单据编号', '日期', '方向', '商品编码', '数量', '单位', '单价'],
+      ['A001', '2026-12-20', '入库', '000100', 2, '个', 5],
+      ['', '', '', '000100', 3, '个', 5],
+      ['B002', '2026-12-21', '', '000100', 1, '个', 5],
+    ];
+    const mixRows = ctx.docSheetToRows(mixAoa, { defaultDir: '出库', simpleMode });
+    assert.deepEqual(Array.from(mixRows, r => r.dir), ['入库', '入库', '出库']);
+    assert.deepEqual(Array.from(mixRows, r => r._inherited.dirSource), ['explicit', 'sameDoc', 'default']);
+    assert.deepEqual(Array.from(mixRows, r => r._inherited.dirFromDefault), [false, false, true]);
+
+    // 3) Same-doc Row 1 blank (filled from defaultDir='出库') + Row 2 continuation blank -> BOTH dirFromDefault=true
+    const defContAoa = [
+      ['单据编号', '日期', '方向', '商品编码', '数量', '单位', '单价'],
+      ['C001', '2026-12-20', '', '000100', 2, '个', 5],
+      ['', '', '', '000100', 4, '个', 5],
+    ];
+    const defContRows = ctx.docSheetToRows(defContAoa, { defaultDir: '出库', simpleMode });
+    assert.deepEqual(Array.from(defContRows, r => r.dir), ['出库', '出库']);
+    assert.deepEqual(Array.from(defContRows, r => r._inherited.dirSource), ['default', 'sameDoc']);
+    assert.deepEqual(Array.from(defContRows, r => r._inherited.dirFromDefault), [true, true]);
+
+    // 4) Title-inferred (no defaultDir) + same-doc continuation -> title + sameDoc, dirFromDefault=false
+    const titleAoa = [
+      ['2026年12月物资入库单'],
+      ['单据编号', '日期', '方向', '商品编码', '数量', '单位', '单价'],
+      ['T001', '2026-12-20', '', '000100', 2, '个', 5],
+      ['', '', '', '000100', 1, '个', 5],
+    ];
+    const titleRows = ctx.docSheetToRows(titleAoa, { simpleMode });
+    assert.deepEqual(Array.from(titleRows, r => r.dir), ['入库', '入库']);
+    assert.deepEqual(Array.from(titleRows, r => r._inherited.dirSource), ['title', 'sameDoc']);
+    assert.deepEqual(Array.from(titleRows, r => r._inherited.dirFromDefault), [false, false]);
+
+    // 5) Independent unnumbered blank row + defaultDir='出库'
+    const indepAoa = [
+      ['物资编码', '物资名称', '数量', '单价', '到货日期'],
+      ['000100', '垫片', 2, 5, '2026-12-20'],
+    ];
+    const indepRows = ctx.docSheetToRows(indepAoa, { defaultDir: '出库', simpleMode });
+    assert.equal(indepRows[0].dir, '出库');
+    assert.equal(indepRows[0]._inherited.dirSource, 'default');
+    assert.equal(indepRows[0]._inherited.dirFromDefault, true);
+  }
+});

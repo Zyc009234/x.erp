@@ -15833,17 +15833,32 @@ function docSheetToRows(aoa, opts = {}) {
     // P1-I5: 超长数字/超长文本单号禁止隐式归并到同单号，也不写入 headsByDoc
     const sameDoc = !docInvalid && !prevDocInvalid && idx > 0 && prev && !blank(prev.doc) && (blank(rawDoc) || rawDoc === String(prev.doc).trim());
     const inheritSrc = sameDoc ? prev : prevDocHead;
+    if (!blank(r.dir)) {
+      inh.dirSource = 'explicit';
+      inh.dirFromDefault = false;
+    }
     if (inheritSrc) {
       if (blank(r.doc) && !blank(inheritSrc.doc)) { r.doc = inheritSrc.doc; inh.doc = true; }
       if (blank(r.date) && !blank(inheritSrc.date)) { r.date = inheritSrc.date; inh.date = true; }
-      if (blank(r.dir) && !blank(inheritSrc.dir)) { r.dir = inheritSrc.dir; inh.dir = true; }
+      if (blank(r.dir) && !blank(inheritSrc.dir)) {
+        r.dir = inheritSrc.dir;
+        inh.dir = true;
+        inh.dirSource = 'sameDoc';
+        inh.dirFromDefault = !!(inheritSrc._inherited?.dirFromDefault || inheritSrc._dirFromDefault);
+      }
       if (blank(r.party) && !blank(inheritSrc.party)) { r.party = inheritSrc.party; inh.party = true; }
       if (blank(r.type) && !blank(inheritSrc.type)) { r.type = inheritSrc.type; inh.type = true; }
       if (blank(r.wh) && !blank(inheritSrc.wh)) { r.wh = inheritSrc.wh; inh.wh = true; }
       if (blank(r.useDept) && !blank(inheritSrc.useDept)) { r.useDept = inheritSrc.useDept; inh.useDept = true; }
       if (blank(r.planNo) && !blank(inheritSrc.planNo)) { r.planNo = inheritSrc.planNo; inh.planNo = true; }
     }
-    if (blank(r.dir) && fallbackDir) { r.dir = fallbackDir; inh.dirTitle = !!titleDir && !opts.defaultDir; if (!titleDir || opts.defaultDir) inh.dir = true; }
+    if (blank(r.dir) && fallbackDir) {
+      r.dir = fallbackDir;
+      inh.dirTitle = !!titleDir && !opts.defaultDir;
+      if (!titleDir || opts.defaultDir) inh.dir = true;
+      inh.dirSource = opts.defaultDir ? 'default' : (titleDir ? 'title' : '');
+      inh.dirFromDefault = !!opts.defaultDir;
+    }
     if (blank(r.date) && fallbackDate) { r.date = fallbackDate; inh.date = true; }
     if (idx === 0) {
       const missing = [];
@@ -15854,7 +15869,7 @@ function docSheetToRows(aoa, opts = {}) {
     }
     const finalDoc = String(r.doc ?? '').trim();
     if (!docInvalid && finalDoc && !headsByDoc.has(finalDoc)) {
-      headsByDoc.set(finalDoc, { doc: r.doc, date: r.date, dir: r.dir, party: r.party, type: r.type, wh: r.wh, useDept: r.useDept, planNo: r.planNo });
+      headsByDoc.set(finalDoc, { doc: r.doc, date: r.date, dir: r.dir, party: r.party, type: r.type, wh: r.wh, useDept: r.useDept, planNo: r.planNo, _dirFromDefault: !!inh.dirFromDefault });
     }
     if (idx > 0 && sameDoc && !('note' in map)) {
       const remTxt = String(r.remark ?? '').trim();
@@ -15988,17 +16003,30 @@ async function docImportOpen(opts = {}) {
   let lastDirDet = { dir: '', titleDir: '', sheetDir: '', hi: -1, conflict: '' };
   let dirConflictState = { blocking: false, needsAck: false, msg: '', isInfo: false };
   const summarizeRowDirs = (rows, defaultDir = '') => {
-    if (!Array.isArray(rows) || !rows.length) return { countsText: '', explicitCnt: 0, fallbackCnt: 0, total: 0 };
+    if (!Array.isArray(rows) || !rows.length) {
+      return { countsText: '', sourceText: '', explicitCnt: 0, sameDocCnt: 0, titleCnt: 0, defaultCnt: 0, fromDefaultCnt: 0, total: 0 };
+    }
     const counts = new Map();
-    let explicitCnt = 0, fallbackCnt = 0;
+    let explicitCnt = 0, sameDocCnt = 0, titleCnt = 0, defaultCnt = 0, fromDefaultCnt = 0;
     for (const r of rows) {
       const d = String(r?.dir || '').trim() || '未填方向';
       counts.set(d, (counts.get(d) || 0) + 1);
-      if (r?._inherited?.dir && defaultDir) fallbackCnt++;
-      else if (!r?._inherited?.dir && !r?._inherited?.dirTitle) explicitCnt++;
+      const inh = r?._inherited || {};
+      const src = inh.dirSource || (inh.dirTitle ? 'title' : (inh.dir && defaultDir ? 'default' : (inh.dir ? 'sameDoc' : 'explicit')));
+      if (src === 'explicit') explicitCnt++;
+      else if (src === 'sameDoc') sameDocCnt++;
+      else if (src === 'title') titleCnt++;
+      else if (src === 'default') defaultCnt++;
+      if (inh.dirFromDefault === true || src === 'default') fromDefaultCnt++;
     }
     const countsText = [...counts.entries()].map(([k, v]) => `${k} ${v} 行`).join('、');
-    return { countsText, explicitCnt, fallbackCnt, total: rows.length };
+    const sourceParts = [];
+    if (explicitCnt > 0) sourceParts.push(`表内显式 ${explicitCnt} 行`);
+    if (sameDocCnt > 0) sourceParts.push(`同单续行继承 ${sameDocCnt} 行`);
+    if (titleCnt > 0) sourceParts.push(`题头识别 ${titleCnt} 行`);
+    if (defaultDir || defaultCnt > 0) sourceParts.push(`套用默认方向 ${defaultCnt} 行`);
+    const sourceText = sourceParts.join('、');
+    return { countsText, sourceText, explicitCnt, sameDocCnt, titleCnt, defaultCnt, fromDefaultCnt, total: rows.length };
   };
   const evalDirConflict = () => {
     if (!lastAoa || !simpleOn) {
@@ -16073,10 +16101,10 @@ async function docImportOpen(opts = {}) {
     if (!dirConflictState.msg) return '';
     const ds = summarizeRowDirs(rows, defaultDir);
     const detailHtml = ds.total
-      ? ` <span style="opacity:.9">（实际解析行方向：<b>${esc(ds.countsText)}</b>${defaultDir ? `，其中套用默认方向 ${ds.fallbackCnt} 行、保留表内行方向 ${ds.explicitCnt} 行` : ''}）</span>`
+      ? ` <span style="opacity:.9">（实际解析行方向：<b>${esc(ds.countsText)}</b>${ds.sourceText ? `；来源：${esc(ds.sourceText)}` : ''}）</span>`
       : '';
-    if (dirConflictState.isInfo || (dirConflictState.needsAck && !lastDirDet.conflict && ds.total > 0 && ds.fallbackCnt === 0 && ds.explicitCnt === ds.total)) {
-      const noFallbackNote = (dirConflictState.needsAck && ds.fallbackCnt === 0) ? '；表内每行均已填写方向，0 行套用默认方向' : '';
+    if (dirConflictState.isInfo || (dirConflictState.needsAck && !lastDirDet.conflict && ds.total > 0 && ds.fromDefaultCnt === 0)) {
+      const noFallbackNote = (dirConflictState.needsAck && ds.fromDefaultCnt === 0) ? '；本次所有行均未套用默认方向（0 行套用默认方向）' : '';
       return `<div id="docDirBanner" class="tip-line" style="margin:0 0 8px;background:var(--primary-soft)">${esc(dirConflictState.msg)}${esc(noFallbackNote)}${detailHtml}</div>`;
     }
     return `<div id="docDirBanner" class="note red" style="margin:0 0 8px"><b>方向冲突提醒：</b>${esc(dirConflictState.msg)}${detailHtml}${dirConflictState.needsAck ? '<div style="margin-top:6px"><label class="chk" style="margin:0"><input type="checkbox" id="docDirConflictAck">我已核对方向差异，确认按当前所选方向导入</label></div>' : ''}</div>`;
@@ -16166,14 +16194,14 @@ async function docImportOpen(opts = {}) {
       };
       const dirAckBypassed = !lastDirDet.conflict && (() => {
         const ds = summarizeRowDirs(rows, defaultDir);
-        return ds.total > 0 && ds.fallbackCnt === 0 && ds.explicitCnt === ds.total;
+        return ds.total > 0 && ds.fromDefaultCnt === 0;
       })();
       if (dirAckBypassed && dirConflictState.needsAck) {
         dirConflictState = {
           blocking: false,
           needsAck: false,
           isInfo: true,
-          msg: `当前手动默认方向为「${manualDir}」（仅对缺少方向的行生效）；表内每行均已填写方向，0 行套用默认方向`,
+          msg: `当前手动默认方向为「${manualDir}」（仅对缺少方向的行生效）；本次所有行均未套用默认方向（0 行套用默认方向）`,
         };
       }
       $('#docImportRes').innerHTML = `<div id="docBlockReason" class="note red" style="display:none;margin:0 0 8px"></div>${renderDirBanner(rows, defaultDir)}<p>待导入：${esc(lastFileName)} · 共 <b>${sm.total}</b> 行 · <span class="badge green plain">已匹配 ${sm.matched}</span> <span class="badge orange plain">未建档 ${sm.missing}（${sm.newProductCount} 个新商品）</span> <span class="badge red plain">异常 ${sm.error}</span>${ambigCount ? ` · <span style="color:var(--orange)">有 ${ambigCount} 行多计划歧义</span>` : ''}${hasFreight ? ' · <span style="color:var(--orange)">已识别按行运费</span>' : ''}</p>${mapBannerHtml}${amtAckPanel}${missingPanel}<div class="table-wrap" style="max-height:42vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>来源单号</th><th>方向</th><th>仓库</th><th>往来单位 / 部门 / 领用人</th><th>编码 / 名称 / 规格</th><th>数量</th><th>校验状态</th><th>计划核销</th><th class="num">商品成本</th><th class="num">运费分摊</th><th class="num">到岸成本</th></tr></thead><tbody>${rows.slice(0,100).map((r,idx)=>{const pr=pv.rows[idx]||{status:'error',errs:[]};const metaExtra=[pr.useDept||r.useDept,pr.handler||r.handler].filter(Boolean).join(' / ');const noteDisp=[pr.note||r.note||'',r.remark&&!String(pr.note||r.note||'').includes(String(r.remark))?`备注: ${r.remark}`:''].filter(Boolean).join('；');return `<tr><td>${r._row}</td>${cell(r,'doc',r.doc)}${cell(r,'dir',r.dir)}${cell(r,'wh',pr.wh||r.wh||curWhLabel)}<td>${esc(r.party||'')}${metaExtra?`<div class="sub-t">${esc(metaExtra)}</div>`:''}</td><td>${esc(pr.sku||r.sku||r.barcode||'-')}${pr.name?`<div class="sub-t">${esc(pr.name)}${pr.spec?' · '+esc(pr.spec):''}</div>`:''}${noteDisp?`<div class="sub-t" title="${esc(noteDisp)}">${esc(noteDisp.length>60?noteDisp.slice(0,60)+'…':noteDisp)}</div>`:''}</td><td>${esc(r.qty)}</td><td>${statusBadge(pr)}</td><td>${matchBadge(idx)}</td>${rowCostHtml(r)}</tr>`;}).join('')}</tbody></table></div>${rows.length>100?'<p>此处展示前 100 行；确认后校验并导入全部 '+rows.length+' 行。</p>':''}`;
