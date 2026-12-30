@@ -1133,6 +1133,7 @@ html.mobile-edition .mob-hub-btn svg.i{width:19px;height:19px;color:var(--mob-te
         <div class="gsearch"><button type="button" id="gsearchBtn" class="icon-btn sm" style="width:24px;height:24px;padding:0" title="按回车或点击搜索" aria-label="全局搜索"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></button><input id="gsearch" placeholder="搜索单号 / 商品 / 客户（按回车搜索）"></div>
         <div class="conn" id="conn" title="服务器连接状态"><i></i><span>已连接</span></div>
         <button class="icon-btn" data-act="openAiHelper" title="AI 使用助手（只答 ERP 使用问题，不改账）" style="font-weight:700;font-size:12px;width:auto;padding:0 8px">AI 助手</button>
+        <button class="icon-btn" id="dlCenterBtn" data-act="openDownloadCenter" title="统一下载中心（查看近期导出、重新下载/生成）" style="font-weight:600;font-size:12px;width:auto;padding:0 8px">下载中心</button>
         <button class="icon-btn" data-act="openWorkbench" data-id="calendar" title="日历与待办清单"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></button>
         <button class="icon-btn" data-act="toggleTheme" id="themeBtn" title="切换主题"></button>
         <div class="bell-wrap">
@@ -3331,9 +3332,26 @@ function csvCell(value) {
   if (typeof value === 'string' && !numeric && (/^[\s\u0000-\u001f]*[=+\-@]/.test(text) || /^[\t\r\n]/.test(text))) text = "'" + text;
   return '"' + text.replace(/"/g, '""') + '"';
 }
-function exportCSV(name, headers, rows) {
+function exportCSV(name, headers, rows, opts = null) {
+  const fmt = (opts && opts.format === 'xlsx') ? 'xlsx' : 'csv';
+  const liveDc = !NATIVE && !(opts && opts.direct) && typeof dcCreateAndDownload === 'function' && typeof api === 'function' && typeof LS !== 'undefined' && !!LS?.get?.('token');
+  if (liveDc) {
+    return dcCreateAndDownload({
+      title: (opts && opts.title) || String(name || '导出数据').replace(/[_-]\d{4}-\d{2}-\d{2}$/, ''),
+      category: (opts && opts.category) || '业务导出',
+      sourceKey: (opts && opts.sourceKey) || '',
+      fileName: name,
+      format: fmt,
+      headers,
+      rows,
+      scopeLabel: (opts && opts.scopeLabel) || `共 ${rows.length} 行`,
+      regenSpec: (opts && opts.regenSpec) || null,
+      rowCount: rows.length,
+    });
+  }
   const csv = '﻿' + [headers, ...rows].map(r => r.map(csvCell).join(',')).join('\n');
-  saveFile(name + '_' + today() + '.csv', 'text/csv', csv);
+  const outName = typeof normalizeExportFileNameClient === 'function' ? normalizeExportFileNameClient(name, 'csv') : (name + '_' + today() + '.csv');
+  saveFile(outName, 'text/csv', csv);
   if (!NATIVE) toast('已导出 ' + rows.length + ' 条记录');
 }
 
@@ -3587,8 +3605,46 @@ function renderList(key) {
     refreshBulk();
   }
 }
-function exportList(key) {
+function exportList(key, fmt = 'csv') {
   const cfg = lists[key]; if (!cfg || !cfg.exp) return;
+  const reqFmt = fmt === 'xlsx' ? 'xlsx' : 'csv';
+  const liveDc = typeof pickExportScope === 'function' && typeof api === 'function' && typeof LS !== 'undefined' && !!LS?.get?.('token') && !NATIVE;
+  const buildRegenSpec = (chosen) => {
+    const regenKind = ['purchase', 'sales', 'inv', 'products'].includes(key) ? key : '';
+    if (!regenKind) return null;
+    const spec = { kind: regenKind, ids: chosen.map(r => r && r.id).filter(Boolean) };
+    if (key === 'inv') {
+      const curWh = typeof ui !== 'undefined' && ui.invWh ? ui.invWh : '';
+      if (curWh) spec.wh = curWh;
+      const mw = typeof multiWh === 'function' && multiWh() && !curWh;
+      spec.multiWh = !!mw;
+      if (mw && Array.isArray(db?.warehouses)) spec.whIds = db.warehouses.map(w => w.id).filter(Boolean);
+    } else if (key === 'products') {
+      if (typeof META !== 'undefined' && META?.defaultWh) spec.defaultWh = META.defaultWh;
+      spec.showPu = typeof canViewPurchaseUrl === 'function' ? !!canViewPurchaseUrl() : false;
+      spec.showReg = Array.isArray(db?.products) && db.products.some(p => p.regNo || p.regHolder || p.manufacturer || p.regExp);
+      const sc = typeof salesCurrency === 'function' ? salesCurrency() : 'CNY';
+      spec.sc = sc;
+      spec.multiFx = sc !== 'CNY';
+      if (typeof customDefs === 'function') spec.customFieldIds = customDefs().map(f => f.id).filter(Boolean);
+    } else if (key === 'sales') {
+      spec.showGp = false;
+    }
+    return spec;
+  };
+  const run = (chosen, meta = {}) => {
+    exportCSV(cfg.exp.name, cfg.exp.cols.map(c => c[0]), chosen.map(r => cfg.exp.cols.map(c => c[1](r))), {
+      title: cfg.exp.name,
+      category: key.startsWith('sales') ? '销售管理' : key.startsWith('purchase') ? '采购管理' : ['inv', 'docs', 'logs', 'ss', 'aging', 'serials', 'batches'].includes(key) ? '库存管理' : key === 'products' ? '商品管理' : '业务导出',
+      sourceKey: key,
+      format: meta.format || reqFmt,
+      scopeLabel: meta.scopeLabel || `共 ${chosen.length} 条`,
+      regenSpec: buildRegenSpec(chosen),
+    });
+  };
+  if (liveDc) {
+    return pickExportScope(key, cfg.rows(), run, { title: `导出${cfg.exp.name}`, emptyMsg: '当前筛选结果为空，暂无可导出数据', defaultFormat: reqFmt });
+  }
   exportCSV(cfg.exp.name, cfg.exp.cols.map(c => c[0]), (cfg.last || cfg.rows()).map(r => cfg.exp.cols.map(c => c[1](r))));
 }
 const tbtn = (label, act, id, cls = '') => `<button class="tbtn ${cls}" data-act="${act}" data-id="${esc(id)}">${label}</button>`;
@@ -5303,7 +5359,7 @@ function pageProducts() {
   const co = canCost(), sp = canSalePrice(), sc = salesCurrency(), multiFx = sc !== 'CNY';
   const wpOn = typeof activeWp === 'function' && !!activeWp();
   const btns = (customDefs().length?'<button class="btn" data-act="productColumnSettings">扩展列</button>':'') + (isAdmin() ? '<button class="btn" data-act="customFieldManage">字段设置</button>' : '') + `<button class="btn" data-act="toggleProdCatTree">${ic('dashboard')}分类树</button>` + (wpOn ? '' : `<button class="btn" data-act="priceMonitorModal">外部比价监控</button>`) + `<button class="btn" data-act="labelOpen">${ic('tag')}打印标签</button>`
-    + (can('inv.export') || isAdmin() ? `<button class="btn" data-act="export" data-id="products">${ic('download')}导出</button><button class="btn" data-act="exportProductsWithImages">${ic('download')}带图导出(.xls)</button>` : '')
+    + (can('inv.export') || isAdmin() ? `<button class="btn" data-act="export" data-id="products">${ic('download')}导出</button><button class="btn" data-act="exportXlsx" data-id="products">${ic('download')}导出 Excel</button><button class="btn" data-act="exportProductsWithImages">${ic('download')}带图导出(.xls)</button>` : '')
     + (can('prod.edit') ? `<button class="btn" data-act="unitManage">${ic('tag')}计量单位</button>` : '')
     + (can('prod.edit') || can('prod.delete') ? `<button class="btn" data-act="prodSkuToolModal">${ic('edit')}改码 / 清理</button>` : '')
     + (can('prod.edit') ? `<button class="btn" data-act="catManage">${ic('box')}分类</button><button class="btn" data-act="importOpen">${ic('upload')}导入</button>${can('bom') && !wpOn ? `<button class="btn" data-act="bomImport">${ic('upload')}导入 BOM</button>` : ''}<button class="btn" data-act="prodVariantModal">${ic('plus')}多色多码建档</button><button class="btn primary" data-act="add" data-id="products">${ic('plus')}新增商品</button>` : '');
@@ -6370,7 +6426,7 @@ function pageInventory() {
       + (can('prod.edit') ? `<button class="btn" data-act="importOpen">${ic('upload')}导入商品 / 期初</button>` : '')
       + (can('inv.in') || can('inv.out') ? `<button class="btn" data-act="docImport">${ic('upload')}批量导入单据</button>` : '')
       + (can('inv.print') ? `<button class="btn" data-act="printCheck">${ic('printer')}打印盘点表</button>` : '')
-      + (can('inv.export') ? `<button class="btn" data-act="export" data-id="inv">${ic('download')}导出库存</button>` : '');
+      + (can('inv.export') ? `<button class="btn" data-act="export" data-id="inv">${ic('download')}导出库存</button><button class="btn" data-act="exportXlsx" data-id="inv">${ic('download')}导出 Excel</button>` : '');
     $('#invCard').innerHTML = toolbar('inv', {placeholder:'搜索编码 / 商品 / 颜色 / 规格', filters, buttons:btns}) + '<div id="list-inv"></div>';
     if ($('#invWh')) $('#invWh').onchange = e => { ui.invWh = e.target.value; getState('inv').page = 1; render(); };
     const whSplit = p => multiWh() && !W ? `<div class="sub-t">${db.warehouses.filter(w => whQty(p, w.id)).map(w => esc(w.name) + ' ' + whQty(p, w.id)).join(' · ') || '各仓均无库存'}</div>` : '';
@@ -8955,8 +9011,323 @@ function saveFile(name, mime, data) {
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([data], {type:mime}));
-  a.download = name; a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  a.download = name;
+  if (a.style) a.style.display = 'none';
+  const canAttach = typeof document !== 'undefined' && document.body && typeof document.body.appendChild === 'function';
+  if (canAttach) document.body.appendChild(a);
+  a.click();
+  if (canAttach && typeof a.remove === 'function') a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+/* ---------- 统一下载中心（前端） ---------- */
+function normalizeExportFileNameClient(rawName, ext = 'csv') {
+  const safeExt = ['csv', 'xlsx', 'xls'].includes(String(ext || '').toLowerCase()) ? String(ext).toLowerCase() : 'csv';
+  let base = String(rawName || '导出数据').replace(/[\\/:*?"<>|\r\n\t\0]+/g, '_').trim();
+  base = base.replace(/\.(csv|xlsx|xls)$/i, '').replace(/[_-]+$/, '').trim();
+  const td = typeof today === 'function' ? today() : '';
+  // Collapse ONLY consecutive identical duplicate dates while preserving valid ranges (e.g., _2026-01-01_2026-12-30)
+  let prev;
+  do {
+    prev = base;
+    base = base.replace(/([_-])(\d{4}-\d{2}-\d{2})[_-]\2(?=$|[_-])/g, '$1$2');
+  } while (base !== prev);
+  const hasDateSuffix = /[_-]\d{4}-\d{2}-\d{2}$/.test(base)
+    || /[_-]\d{4}-\d{2}-\d{2}[_-]\d{4}-\d{2}-\d{2}(?:[_-]|$)/.test(base)
+    || /[_-]\d{4}-\d{2}$/.test(base)
+    || /[_-]\d{4}全年12个月/.test(base);
+  if (!base) base = '导出数据';
+  if (!hasDateSuffix && td) base = `${base}_${td}`;
+  return `${base}.${safeExt}`;
+}
+function fmtExportSize(bytes) {
+  const b = Math.max(0, Number(bytes) || 0);
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+}
+function dcStatusMeta(rec) {
+  const s = rec?.status || '';
+  if (s === 'generating') return ['生成中', 'blue'];
+  if (s === 'ready') return ['生成成功', 'green'];
+  if (s === 'downloaded') return ['已发起下载', 'purple'];
+  if (s === 'failed') return ['生成失败', 'red'];
+  if (s === 'expired') return ['已过期', 'gray'];
+  return [s || '未知', 'gray'];
+}
+function _dcAuthHeaders() {
+  const headers = { Authorization: 'Bearer ' + LS.get('token') };
+  if (typeof portalCompanyId !== 'undefined' && portalCompanyId) headers['X-Company-Id'] = portalCompanyId;
+  else if (LS.get('companyId')) headers['X-Company-Id'] = LS.get('companyId');
+  return headers;
+}
+async function dcTriggerBrowserDownload(id, fallbackName = 'export.csv', opts = {}) {
+  const res = await fetch(`/api/exports/${encodeURIComponent(id)}/download`, { headers: _dcAuthHeaders() });
+  if (!res.ok) {
+    let msg = res.status === 410 ? '该导出文件已过期，请点击「重新生成」或返回业务页重新导出' : '下载失败';
+    try { const j = await res.json(); if (j.error) msg = j.error; } catch {}
+    if (!opts.silent) toast(msg, 'error');
+    return { ok: false, status: res.status, error: msg };
+  }
+  const buf = await res.arrayBuffer();
+  const mime = res.headers.get('content-type') || 'application/octet-stream';
+  saveFile(fallbackName, mime, buf);
+  return { ok: true, size: buf.byteLength };
+}
+let _dcPendingJobs = [];
+const _dcInFlightKeys = new Set();
+function _dcHashUpdate(state, str) {
+  const s = String(str ?? '');
+  let h1 = state[0], h2 = state[1];
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + (i & 0xff)), 0x85ebca6b) >>> 0;
+  }
+  state[0] = h1; state[1] = h2;
+}
+function _dcPayloadFingerprint(payload) {
+  const p = payload || {};
+  const st = [0x811c9dc5, 0x9e3779b1];
+  _dcHashUpdate(st, JSON.stringify({
+    sourceKey: p.sourceKey || '',
+    title: p.title || '',
+    category: p.category || '',
+    format: p.format || 'csv',
+    fileName: p.fileName || '',
+    scopeLabel: p.scopeLabel || '',
+    rowCount: p.rowCount || 0,
+    regenSpec: p.regenSpec || null,
+  }));
+  if (Array.isArray(p.headers)) {
+    _dcHashUpdate(st, '|H:');
+    _dcHashUpdate(st, JSON.stringify(p.headers));
+  }
+  if (Array.isArray(p.rows)) {
+    _dcHashUpdate(st, '|R:' + p.rows.length + ':');
+    for (let i = 0; i < p.rows.length; i++) {
+      _dcHashUpdate(st, JSON.stringify(p.rows[i]));
+      _dcHashUpdate(st, '\n');
+    }
+  }
+  if (typeof p.dataBase64 === 'string' && p.dataBase64.length) {
+    _dcHashUpdate(st, '|B:' + p.dataBase64.length + ':');
+    _dcHashUpdate(st, p.dataBase64);
+  }
+  return st[0].toString(16).padStart(8, '0') + '-' + st[1].toString(16).padStart(8, '0');
+}
+async function dcCreateAndDownload(payload) {
+  const dedupKey = _dcPayloadFingerprint(payload);
+  if (_dcInFlightKeys.has(dedupKey)) {
+    toast('该导出正在生成中，请勿重复点击', 'info');
+    return { skippedDuplicate: true };
+  }
+  _dcInFlightKeys.add(dedupKey);
+  const tempId = 'tmp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+  const job = { id: tempId, title: payload.title || '导出数据', fileName: normalizeExportFileNameClient(payload.fileName || payload.title || '导出数据', payload.format || 'csv'), format: payload.format || 'csv', status: 'generating', createdAt: new Date().toISOString() };
+  _dcPendingJobs.unshift(job);
+  const btn = document.getElementById('dlCenterBtn');
+  if (btn) btn.dataset.busy = '1';
+  try {
+    let rec;
+    try {
+      toast(`正在生成「${job.fileName}」…`, 'info');
+      const r = await api('POST', '/api/exports', payload);
+      rec = r.record;
+    } catch (e) {
+      toast('导出生成失败：' + (e.message || '未知错误') + '（可在右上角「下载中心」查看或重试）', 'error');
+      return { error: e.message };
+    }
+    let dl = { ok: false, error: '' };
+    try {
+      dl = await dcTriggerBrowserDownload(rec.id, rec.fileName, { silent: true });
+    } catch (e) {
+      dl = { ok: false, error: e?.message || '网络连接中断' };
+    }
+    if (dl.ok) {
+      toast(`已生成「${rec.fileName}」（${rec.rowCount || 0} 行，${fmtExportSize(rec.size)}）并发起浏览器下载（是否落盘以浏览器实际保存结果为准）；若未弹出保存可在右上角「下载中心」重新下载`, 'success');
+      return { record: rec, downloaded: true };
+    }
+    toast(`文件「${rec.fileName}」已生成成功，但本次下载未发起/未完成${dl.error ? '（' + dl.error + '）' : ''}，请到右上角「下载中心」重新下载`, 'error');
+    return { record: rec, downloaded: false, downloadError: dl.error || '下载未完成' };
+  } finally {
+    _dcInFlightKeys.delete(dedupKey);
+    _dcPendingJobs = _dcPendingJobs.filter(x => x.id !== tempId);
+    if (btn && !_dcPendingJobs.length) delete btn.dataset.busy;
+  }
+}
+function _arrayToBase64(u8) {
+  const arr = u8 instanceof Uint8Array ? u8 : new Uint8Array(u8);
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < arr.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, arr.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+async function dcExportWorkbook(X, wb, fileName, opts = {}) {
+  const liveDc = !NATIVE && typeof api === 'function' && typeof LS !== 'undefined' && !!LS?.get?.('token');
+  const rawBytes = X.write(wb, { type: 'array', bookType: 'xlsx' });
+  if (liveDc) {
+    return dcCreateAndDownload({
+      title: opts.title || String(fileName || 'Excel导出').replace(/\.(xlsx|xls|csv)$/i, ''),
+      category: opts.category || '报表导出',
+      sourceKey: opts.sourceKey || '',
+      fileName,
+      format: 'xlsx',
+      dataBase64: _arrayToBase64(rawBytes),
+      rowCount: opts.rowCount || 0,
+      scopeLabel: opts.scopeLabel || '',
+      regenSpec: opts.regenSpec || null,
+    });
+  }
+  if (NATIVE) saveFile(fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', rawBytes);
+  else X.writeFile(wb, fileName);
+  return { direct: true, fileName };
+}
+async function dcFetchAndArchive(url, fallbackName, opts = {}) {
+  const liveDc = !NATIVE && typeof api === 'function' && typeof LS !== 'undefined' && !!LS?.get?.('token');
+  const res = await fetch(url, { headers: _dcAuthHeaders() });
+  if (!res.ok) {
+    let msg = '导出失败';
+    try { const j = await res.json(); if (j.error) msg = j.error; } catch {}
+    return toast(msg, 'error');
+  }
+  const buf = await res.arrayBuffer();
+  const mime = res.headers.get('content-type') || 'application/octet-stream';
+  if (!liveDc) { saveFile(fallbackName, mime, buf); return; }
+  const extMatch = /\.([a-z0-9]+)$/i.exec(fallbackName || '');
+  const format = extMatch && ['xls', 'xlsx', 'csv'].includes(extMatch[1].toLowerCase()) ? extMatch[1].toLowerCase() : 'xls';
+  return dcCreateAndDownload({
+    title: opts.title || fallbackName.replace(/\.(xls|xlsx|csv)$/i, ''),
+    category: opts.category || '带图导出',
+    sourceKey: opts.sourceKey || '',
+    fileName: fallbackName,
+    format,
+    dataBase64: _arrayToBase64(buf),
+    rowCount: opts.rowCount || 0,
+    scopeLabel: opts.scopeLabel || '',
+  });
+}
+function pickExportScope(listKey, allRows, onRun, opts = {}) {
+  const filtered = (typeof lists !== 'undefined' && lists[listKey] && Array.isArray(lists[listKey].last))
+    ? lists[listKey].last
+    : (Array.isArray(allRows) ? allRows : []);
+  if (!filtered.length) {
+    toast(opts.emptyMsg || '当前筛选结果为空，暂无可导出数据', 'error');
+    return;
+  }
+  const st = typeof getState === 'function' ? getState(listKey) : null;
+  const rowIdFn = (typeof lists !== 'undefined' && lists[listKey]?.bulk?.rowId) || (lists[listKey]?.rowId) || (r => r && r.id);
+  const selSet = st && st.sel instanceof Set ? st.sel : null;
+  const checkedRows = selSet && selSet.size ? filtered.filter(r => selSet.has(rowIdFn(r))) : [];
+  const defFmt = opts.defaultFormat === 'xlsx' ? 'xlsx' : 'csv';
+  const canModal = typeof openModal === 'function' && typeof document !== 'undefined' && !!document.getElementById('modal');
+  if (!checkedRows.length || !canModal) {
+    return onRun(filtered, { scope: 'filtered', scopeLabel: `当前筛选全部（${filtered.length} 条）`, format: defFmt });
+  }
+  openModal(`${modalHead(opts.title || '选择导出范围与格式')}<div class="m-body">
+    <p class="sub-t" style="margin:0 0 12px">检测到当前列表中已勾选 <b>${checkedRows.length}</b> 条记录，请确认本次导出范围与格式（分页不会截断导出）：</p>
+    <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px">
+      <label class="chk" style="margin:0"><input type="radio" name="dcScope" value="filtered" checked> 当前筛选全部（<b>${filtered.length}</b> 条，默认）</label>
+      <label class="chk" style="margin:0"><input type="radio" name="dcScope" value="selected"> 仅已勾选项（<b>${checkedRows.length}</b> 条）</label>
+    </div>
+    <label class="field" style="margin:0;max-width:280px"><span>导出文件格式</span><select class="select" id="dcFmtSel"><option value="csv" ${defFmt === 'csv' ? 'selected' : ''}>CSV（UTF-8 带 BOM，Excel 兼容）</option><option value="xlsx" ${defFmt === 'xlsx' ? 'selected' : ''}>Excel（.xlsx 工作簿）</option></select></label>
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="dcScopeGo">${ic('download')}生成并发起下载</button></div>`);
+  $('#dcScopeGo').onclick = () => {
+    const scope = (document.querySelector('input[name="dcScope"]:checked')?.value === 'selected') ? 'selected' : 'filtered';
+    const format = $('#dcFmtSel')?.value === 'xlsx' ? 'xlsx' : 'csv';
+    const chosen = scope === 'selected' ? checkedRows : filtered;
+    const scopeLabel = scope === 'selected' ? `已勾选项（${chosen.length} 条）` : `当前筛选全部（${chosen.length} 条）`;
+    closeModal();
+    onRun(chosen, { scope, scopeLabel, format });
+  };
+}
+async function openDownloadCenter() {
+  let activeTab = 'all';
+  let data = { items: [], retentionHours: 24, maxPerUser: 50, maxFileMB: 20 };
+  const draw = () => {
+    const allItems = [..._dcPendingJobs, ...(data.items || [])];
+    const filtered = allItems.filter(r => {
+      if (activeTab === 'ready') return r.status === 'ready' || r.status === 'downloaded' || r.status === 'generating';
+      if (activeTab === 'failed') return r.status === 'failed';
+      if (activeTab === 'expired') return r.status === 'expired';
+      return true;
+    });
+    const rowsHtml = filtered.length ? filtered.map(r => {
+      const [label, color] = dcStatusMeta(r);
+      const tStr = r.createdAt ? String(r.createdAt).replace('T', ' ').slice(0, 19) : '-';
+      const ops = [];
+      if (r.status === 'ready' || r.status === 'downloaded') ops.push(`<button class="tbtn" data-dc-dl="${esc(r.id)}" data-dc-fn="${esc(r.fileName)}">重新下载</button>`);
+      if (r.canRetry && (r.status === 'expired' || r.status === 'failed' || r.status === 'downloaded' || r.status === 'ready')) ops.push(`<button class="tbtn" data-dc-retry="${esc(r.id)}">重新生成</button>`);
+      if (!String(r.id).startsWith('tmp_')) ops.push(`<button class="tbtn danger-text" data-dc-del="${esc(r.id)}">删除</button>`);
+      return `<tr>
+        <td><b>${esc(r.fileName)}</b>${r.scopeLabel ? `<div class="sub-t">${esc(r.scopeLabel)}</div>` : ''}${r.error ? `<div class="sub-t" style="color:var(--red)">${esc(r.error)}</div>` : ''}</td>
+        <td>${esc(r.category || '-')}</td>
+        <td>${esc(String(r.format || 'csv').toUpperCase())}</td>
+        <td class="num">${r.rowCount || 0} / ${fmtExportSize(r.size)}</td>
+        <td style="white-space:nowrap">${esc(tStr)}${r.downloadedAt ? `<div class="sub-t">下载 ${r.downloadCount || 1} 次</div>` : ''}</td>
+        <td><span class="badge ${color} plain">${esc(label)}</span></td>
+        <td style="white-space:nowrap"><div class="ops">${ops.join('')}</div></td>
+      </tr>`;
+    }).join('') : `<tr><td colspan="7" class="empty">暂无导出记录</td></tr>`;
+    openModal(`${modalHead('统一下载中心')}<div class="m-body">
+      <div class="tip-line" style="margin:0 0 10px">仅展示当前账号的近期导出记录。文件在服务端短期保留 <b>${data.retentionHours || 24} 小时</b>（单用户最多 ${data.maxPerUser || 50} 条、单文件上限 ${data.maxFileMB || 20}MB），过期自动清理，不混入账套备份、不对外公开。「已发起下载」仅表示已向浏览器发送下载指令，请以浏览器实际保存结果为准。</div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+        <button class="tab ${activeTab === 'all' ? 'on' : ''}" data-dc-tab="all">全部 (${allItems.length})</button>
+        <button class="tab ${activeTab === 'ready' ? 'on' : ''}" data-dc-tab="ready">可下载 (${allItems.filter(x => ['ready','downloaded','generating'].includes(x.status)).length})</button>
+        <button class="tab ${activeTab === 'failed' ? 'on' : ''}" data-dc-tab="failed">生成失败 (${allItems.filter(x => x.status === 'failed').length})</button>
+        <button class="tab ${activeTab === 'expired' ? 'on' : ''}" data-dc-tab="expired">已过期 (${allItems.filter(x => x.status === 'expired').length})</button>
+        <button class="btn sm" style="margin-left:auto" id="dcRefresh">${ic('refresh')}刷新列表</button>
+      </div>
+      <div class="table-wrap" style="max-height:52vh;overflow:auto"><table class="tbl compact"><thead><tr><th>文件名 / 范围</th><th>模块</th><th>格式</th><th class="num">行数 / 大小</th><th>生成时间</th><th>状态</th><th>操作</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>
+    </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'xl');
+    document.querySelectorAll('[data-dc-tab]').forEach(b => { b.onclick = () => { activeTab = b.dataset.dcTab; draw(); }; });
+    const refBtn = $('#dcRefresh');
+    if (refBtn) refBtn.onclick = loadAndDraw;
+    document.querySelectorAll('[data-dc-dl]').forEach(b => {
+      b.onclick = async () => {
+        const res = await dcTriggerBrowserDownload(b.dataset.dcDl, b.dataset.dcFn);
+        if (res.ok) toast(`已重新发起「${b.dataset.dcFn}」浏览器下载`, 'success');
+        await loadAndDraw();
+      };
+    });
+    document.querySelectorAll('[data-dc-retry]').forEach(b => {
+      b.onclick = async () => {
+        try {
+          busy(true);
+          let rec;
+          try {
+            const r = await api('POST', `/api/exports/${encodeURIComponent(b.dataset.dcRetry)}/retry`, {});
+            rec = r.record;
+          } catch (e) {
+            toast(e.message || '重新生成失败', 'error');
+            return;
+          }
+          let dl = { ok: false, error: '' };
+          try {
+            dl = await dcTriggerBrowserDownload(rec.id, rec.fileName, { silent: true });
+          } catch (e) {
+            dl = { ok: false, error: e?.message || '网络连接中断' };
+          }
+          if (dl.ok) toast(`已重新生成「${rec.fileName}」并发起浏览器下载`, 'success');
+          else toast(`文件「${rec.fileName}」已重新生成成功，但本次下载未发起/未完成${dl.error ? '（' + dl.error + '）' : ''}，请点击「重新下载」重试`, 'error');
+        } finally { busy(false); await loadAndDraw(); }
+      };
+    });
+    document.querySelectorAll('[data-dc-del]').forEach(b => {
+      b.onclick = async () => {
+        try { await api('DELETE', `/api/exports/${encodeURIComponent(b.dataset.dcDel)}`); toast('已删除导出记录', 'success'); }
+        catch (e) { toast(e.message || '删除失败', 'error'); }
+        await loadAndDraw();
+      };
+    });
+  };
+  const loadAndDraw = async () => {
+    try { data = await api('GET', '/api/exports'); }
+    catch (e) { toast('读取下载中心失败：' + e.message, 'error'); }
+    draw();
+  };
+  await loadAndDraw();
 }
 async function docPrint(id) {
   const o = byId(db.stockDocs, id); if (!o) return;
@@ -9625,9 +9996,14 @@ async function exportGroupedMaterialSummary(cfg = {}) {
   }
   const modeLabel = mode === 'standard' ? '标准明细' : '按大类分组';
   const fileName = `收发存${modeLabel}_${data.from}_${data.to}${data.wh ? '_' + whName(data.wh) : ''}.xlsx`;
-  if (NATIVE) saveFile(fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
-  else X.writeFile(wb, fileName);
-  toast(`已导出「${fileName}」（${grandTotal.groupCount} 个大类 / ${grandTotal.itemCount} 项）`, 'success');
+  const dcRes = await dcExportWorkbook(X, wb, fileName, {
+    title: `收发存${modeLabel}`,
+    category: '库存管理',
+    sourceKey: 'ss',
+    rowCount: grandTotal.itemCount,
+    scopeLabel: `${data.from} 至 ${data.to}${data.wh ? ' · ' + whName(data.wh) : ''}`,
+  });
+  if (dcRes && dcRes.direct) toast(`已导出「${fileName}」（${grandTotal.groupCount} 个大类 / ${grandTotal.itemCount} 项）`, 'success');
 }
 function openMaterialExportModal() {
   const localKey = `matExportCfg:${ME?.id || 'anon'}`;
@@ -9702,8 +10078,13 @@ async function exportMaterialDetailSummary() {
     const catHead = ['大类', '物料数', '期初数量', ...(mo ? ['期初金额'] : []), '本期入库', ...(mo ? ['入库金额'] : []), '本期出库', ...(mo ? ['出库金额'] : []), '期末数量', ...(mo ? ['期末金额'] : [])];
     const catAoa = [catHead, ...catRows.map(g => [g.cat, g.count, g.beginQ, ...(mo ? [+g.beginA.toFixed(2)] : []), g.inQ, ...(mo ? [+g.inA.toFixed(2)] : []), g.outQ, ...(mo ? [+g.outA.toFixed(2)] : []), g.endQ, ...(mo ? [+g.endA.toFixed(2)] : [])])];
     X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(catAoa), '按大类汇总');
-    if (NATIVE) saveFile(fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
-    else X.writeFile(wb, fileName);
+    await dcExportWorkbook(X, wb, fileName, {
+      title: '物资明细汇总',
+      category: '库存管理',
+      sourceKey: 'ss',
+      rowCount: rows.length,
+      scopeLabel: `${ui.ssFrom} 至 ${ui.ssTo}`,
+    });
   } catch (e) {
     exportCSV(`物资明细汇总_${ui.ssFrom}_${ui.ssTo}`, cols.map(c => c[0]), rows.map(r => cols.map(c => c[1](r))));
   }
@@ -9748,8 +10129,13 @@ async function exportOutboundDetailList(opts = {}) {
     const wb = X.utils.book_new();
     X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([sumCols.map(c => c[0]), ...summary.map(r => sumCols.map(c => c[1](r)))]), '按部门车间汇总');
     X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([detCols.map(c => c[0]), ...details.map(r => detCols.map(c => c[1](r)))]), '领用消耗明细');
-    if (NATIVE) saveFile(fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
-    else X.writeFile(wb, fileName);
+    await dcExportWorkbook(X, wb, fileName, {
+      title: '部门领用消耗明细',
+      category: '库存管理',
+      sourceKey: 'docs',
+      rowCount: details.length,
+      scopeLabel: `${from} 至 ${to}${useDept ? ' · ' + useDept : ''}`,
+    });
   } catch (e) {
     exportCSV(`部门领用消耗明细_${from}_${to}`, detCols.map(c => c[0]), details.map(r => detCols.map(c => c[1](r))));
   }
@@ -9823,9 +10209,14 @@ async function exportYear12MaterialSummary(year = (ui.ssFrom || today()).slice(0
       X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([tcHead, ...topCatRows]), '全年大类汇总');
     }
     const fname = `进销存盘点表_${year}全年12个月${wh ? '_' + whName(wh) : ''}.xlsx`;
-    if (NATIVE) saveFile(fname, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
-    else X.writeFile(wb, fname);
-    toast(`已导出 ${year} 年 1–12 月共 12 份盘点表`, 'success');
+    const dcRes = await dcExportWorkbook(X, wb, fname, {
+      title: `进销存盘点表_${year}全年12个月`,
+      category: '库存管理',
+      sourceKey: 'ss',
+      rowCount: (data.months || []).reduce((s, m) => s + (m.rows?.length || 0), 0),
+      scopeLabel: `${year}年${wh ? ' · ' + whName(wh) : ''}`,
+    });
+    if (dcRes && dcRes.direct) toast(`已导出 ${year} 年 1–12 月共 12 份盘点表`, 'success');
   } catch (e) {
     toast(e.message || '导出全年盘点表失败', 'error');
   } finally { busy(false); }
@@ -13166,8 +13557,12 @@ async function whBinsExportExcel(whId = '') {
   try {
     const X = await loadXLSX(), wb = X.utils.book_new();
     X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([head, ...rows]), '仓库库位');
-    if (NATIVE) saveFile(fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
-    else X.writeFile(wb, fileName);
+    await dcExportWorkbook(X, wb, fileName, {
+      title: curWh ? `库位清单_${curWh.name}` : '全部仓库库位',
+      category: '库存管理',
+      sourceKey: 'inv',
+      rowCount: bins.length,
+    });
   } catch { exportCSV(fileName.replace(/\.xlsx$/i, ''), head, rows); }
 }
 function whBinsImportModal(defaultWhId = '') {
@@ -16823,8 +17218,12 @@ async function exportDemandDetailList(rows) {
     const X = await loadXLSX();
     const wb = X.utils.book_new();
     X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet([cols.map(c => c[0]), ...flat.map(r => cols.map(c => c[1](r)))]), '需求明细表');
-    if (NATIVE) saveFile(fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
-    else X.writeFile(wb, fileName);
+    await dcExportWorkbook(X, wb, fileName, {
+      title: '需求明细表',
+      category: '采购管理',
+      sourceKey: 'purchase',
+      rowCount: flat.length,
+    });
   } catch (e) {
     exportCSV(`需求明细表_${today()}`, cols.map(c => c[0]), flat.map(r => cols.map(c => c[1](r))));
   }
@@ -17039,8 +17438,13 @@ async function purchasePlanBoardModal(){
       X.utils.book_append_sheet(wb,X.utils.aoa_to_sheet(s1),'月度季度与单位看板');
       X.utils.book_append_sheet(wb,X.utils.aoa_to_sheet(s2),'计划明细与逐月到货矩阵');
       X.utils.book_append_sheet(wb,X.utils.aoa_to_sheet(s3),'计划外入库统计');
-      if(NATIVE)saveFile(fname,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',X.write(wb,{type:'array',bookType:'xlsx'}));
-      else X.writeFile(wb,fname);
+      await dcExportWorkbook(X, wb, fname, {
+        title: `采购计划执行看板_${year}`,
+        category: '采购管理',
+        sourceKey: 'purchase',
+        rowCount: lines.length,
+        scopeLabel: `${year}年`,
+      });
     }catch{exportCSV(`采购计划执行看板_${year}`,s2Head,s2.slice(1));}
   };
   const load=async()=>{
@@ -17726,7 +18130,7 @@ function pageOrders(base) {
   </div>
   <div class="sub-t ux-kpi-scope-note" style="margin:-10px 0 10px;font-size:12px">统计口径：本月 / 全期汇总，不随下方列表筛选变化</div>
   ${tabBar}<div class="ops ux-order-tools"><button class="btn" data-act="uxDraftList" data-id="${base}">草稿／挂单</button>${base==='sales'?'<button class="btn" data-act="uxQuotes">报价单</button>':''}${kind==='purchase'?'<button class="btn" data-act="purchaseBatchModal">合批 / 货柜管理</button>':''}</div>
-  <div class="card">${toolbar(kind, {placeholder:'搜索单号 / ' + C.partyLabel + (kind === 'purchase' ? ' / 批号' : ''), filters, buttons:`${kind==='purchase'?`<button class="btn" data-act="docImportOpen">导入采购单／入库单</button><button class="btn" data-act="exportPurchaseDetail">${ic('download')}导出明细</button>`:''}${ret?'<button class="btn" data-act="returnReasonReport">原因统计</button>'+ (isAdmin()?'<button class="btn" data-act="returnReasonManage">原因设置</button>':''):''}${kind === 'sales' ? `<button class="btn" data-act="salesBatchImport">${ic('upload')}批量导入订单</button><button class="btn" data-act="ecommerceImport">${ic('upload')}电商订单导入</button>${db.settings?.bigSellerPocEnabled && (isAdmin() || can('ec.product_sync')) ? `<button class="btn" data-act="bigSellerSync">BigSeller 产品同步(PoC)</button>` : ''}<button class="btn" data-act="exportSalesDetail">${ic('download')}导出明细(含物流)</button><button class="btn" data-act="salesStatement">客户对账单</button>` : ''}<button class="btn" data-act="export" data-id="${kind}">${ic('download')}导出</button><button class="btn primary" data-act="orderNew" data-id="${kind}">${ic('plus')}新建${C.title}</button>`})}<div id="list-${kind}"></div></div>`;
+  <div class="card">${toolbar(kind, {placeholder:'搜索单号 / ' + C.partyLabel + (kind === 'purchase' ? ' / 批号' : ''), filters, buttons:`${kind==='purchase'?`<button class="btn" data-act="docImportOpen">导入采购单／入库单</button><button class="btn" data-act="exportPurchaseDetail">${ic('download')}导出明细</button>`:''}${ret?'<button class="btn" data-act="returnReasonReport">原因统计</button>'+ (isAdmin()?'<button class="btn" data-act="returnReasonManage">原因设置</button>':''):''}${kind === 'sales' ? `<button class="btn" data-act="salesBatchImport">${ic('upload')}批量导入订单</button><button class="btn" data-act="ecommerceImport">${ic('upload')}电商订单导入</button>${db.settings?.bigSellerPocEnabled && (isAdmin() || can('ec.product_sync')) ? `<button class="btn" data-act="bigSellerSync">BigSeller 产品同步(PoC)</button>` : ''}<button class="btn" data-act="exportSalesDetail">${ic('download')}导出明细(含物流)</button><button class="btn" data-act="salesStatement">客户对账单</button>` : ''}<button class="btn" data-act="export" data-id="${kind}">${ic('download')}导出</button><button class="btn" data-act="exportXlsx" data-id="${kind}">${ic('download')}导出 Excel</button><button class="btn primary" data-act="orderNew" data-id="${kind}">${ic('plus')}新建${C.title}</button>`})}<div id="list-${kind}"></div></div>`;
   mountList(kind, {rows:() => db[C.db], search:o => { const pb = poBatchOf(o); return o.no + (pb ? '-' + pb.code + ' ' + pb.name + ' ' + (pb.transportNo || '') : '') + (o.supplierBatch || '') + (o.customerOrderNo || '') + partyName(kind, o) + o.remark + (o.items||[]).map(i=>{const p=prodOf(i.productId);return [p.name,p.sku,p.color,p.barcode,p.spec,p.brand,i.note,i.returnReason?.reasonName].join(' ');}).join(' '); }, filters, columns:[
     {t:'单号', r:o => { const pb = poBatchOf(o); return `<a class="link" data-act="orderView" data-id="${kind}|${o.id}">${o.no}${pb ? `-${esc(pb.code)}` : ''}</a>${pb ? `<div class="sub-t">${badge(pb.shipMode || '船运', 'blue plain')} ${esc(pb.name)}</div>` : ''}${o.supplierBatch ? `<div class="sub-t">供批 ${esc(o.supplierBatch)}</div>` : ''}${o.customerOrderNo ? `<div class="sub-t">客单 ${esc(o.customerOrderNo)}</div>` : ''}`; }, s:o => o.no},
     {t:C.partyLabel, r:o => esc(partyName(kind, o))},
@@ -18982,35 +19386,57 @@ function openSignModal(title, onSave) {
   };
 }
 function exportSalesDetailCsv() {
-  const rows = [];
-  const docOrderMap = new Map();
-  (db.stockDocs || []).filter(d => d.dir === 'out' && d.srcOrderId).forEach(d => docOrderMap.set(d.id, d.srcOrderId));
-  const shipsBySale = new Map();
-  (db.shipments || []).filter(s => s.status !== '已作废' && s.srcId).forEach(s => {
-    const sid = s.srcType === 'sales' ? s.srcId : (s.srcType === 'out' ? docOrderMap.get(s.srcId) : '');
-    if (!sid) return;
-    const arr = shipsBySale.get(sid) || [];
-    arr.push(s);
-    shipsBySale.set(sid, arr);
-  });
-  (db.sales || []).forEach(o => {
-    const cust = partyName('sales', o), ships = shipsBySale.get(o.id) || [];
-    const carriers = uniq(ships.map(s => carrierLabel(s.carrierId)).filter(Boolean)).join(' / ');
-    const tracks = uniq(ships.map(s => s.trackNo).filter(Boolean)).join(' / ');
-    const tot = orderTotal(o).toFixed(2), paid = (o.received || 0).toFixed(2), st = orderDisplayStatus('sales', o);
-    const parsed = o.address ? parseSmartAddr(o.address) : { name: '', phone: '', address: '' };
-    const ship0 = ships.find(s => s.party || s.mobile);
-    const recvName = (o.receiver && o.receiver.name) || parsed.name || (ship0 && ship0.party) || '';
-    const recvPhone = (o.receiver && o.receiver.phone) || parsed.phone || (ship0 && ship0.mobile) || '';
-    const recvAddr = (parsed.address && (parsed.name || parsed.phone)) ? parsed.address : (o.address || '');
-    (o.items || []).forEach(it => {
-      const p = prodOf(it.productId);
-      const q = lineQty(it), pr = linePrice(it), amt = (it.qty * (+it.price || 0) - (it.lineDiscount || 0)).toFixed(2);
-      rows.push([o.no, o.date, cust, recvName, recvPhone, recvAddr, carriers, tracks, p.sku || '', p.name || '', p.spec || '', q, lineUnit(it, p), pr.toFixed(2), amt, tot, paid, st, o.remark || '']);
+  const reqFmt = arguments[0] === 'xlsx' ? 'xlsx' : 'csv';
+  const buildRows = srcOrders => {
+    const rows = [];
+    const docOrderMap = new Map();
+    (db.stockDocs || []).filter(d => d.dir === 'out' && d.srcOrderId).forEach(d => docOrderMap.set(d.id, d.srcOrderId));
+    const shipsBySale = new Map();
+    (db.shipments || []).filter(s => s.status !== '已作废' && s.srcId).forEach(s => {
+      const sid = s.srcType === 'sales' ? s.srcId : (s.srcType === 'out' ? docOrderMap.get(s.srcId) : '');
+      if (!sid) return;
+      const arr = shipsBySale.get(sid) || [];
+      arr.push(s);
+      shipsBySale.set(sid, arr);
     });
-  });
+    srcOrders.forEach(o => {
+      const cust = partyName('sales', o), ships = shipsBySale.get(o.id) || [];
+      const carriers = uniq(ships.map(s => carrierLabel(s.carrierId)).filter(Boolean)).join(' / ');
+      const tracks = uniq(ships.map(s => s.trackNo).filter(Boolean)).join(' / ');
+      const tot = orderTotal(o).toFixed(2), paid = (o.received || 0).toFixed(2), st = orderDisplayStatus('sales', o);
+      const parsed = o.address ? parseSmartAddr(o.address) : { name: '', phone: '', address: '' };
+      const ship0 = ships.find(s => s.party || s.mobile);
+      const recvName = (o.receiver && o.receiver.name) || parsed.name || (ship0 && ship0.party) || '';
+      const recvPhone = (o.receiver && o.receiver.phone) || parsed.phone || (ship0 && ship0.mobile) || '';
+      const recvAddr = (parsed.address && (parsed.name || parsed.phone)) ? parsed.address : (o.address || '');
+      (o.items || []).forEach(it => {
+        const p = prodOf(it.productId);
+        const q = lineQty(it), pr = linePrice(it), amt = (it.qty * (+it.price || 0) - (it.lineDiscount || 0)).toFixed(2);
+        rows.push([o.no, o.date, cust, recvName, recvPhone, recvAddr, carriers, tracks, p.sku || '', p.name || '', p.spec || '', q, lineUnit(it, p), pr.toFixed(2), amt, tot, paid, st, o.remark || '']);
+      });
+    });
+    return rows;
+  };
+  const cols = ['订单号', '日期', '客户', '收货人', '收货电话', '收货地址', '物流公司', '物流单号', '商品编码', '商品名称', '规格', '数量', '单位', '单价', '行金额', '订单总额', '已收款', '状态', '备注'];
+  const srcAll = (typeof lists !== 'undefined' && Array.isArray(lists?.sales?.last)) ? lists.sales.last : (db.sales || []);
+  const liveDc = typeof pickExportScope === 'function' && typeof api === 'function' && typeof LS !== 'undefined' && !!LS?.get?.('token') && !NATIVE;
+  if (liveDc) {
+    return pickExportScope('sales', srcAll, (chosen, meta = {}) => {
+      const rows = buildRows(chosen);
+      if (!rows.length) return toast('暂无可导出的销售订单明细', 'error');
+      exportCSV('销售订单商品明细', cols, rows, {
+        title: '销售订单商品明细',
+        category: '销售管理',
+        sourceKey: 'salesDetail',
+        format: meta.format || reqFmt,
+        scopeLabel: meta.scopeLabel || `共 ${chosen.length} 单 / ${rows.length} 行明细`,
+        regenSpec: { kind: 'salesDetail', ids: chosen.map(o => o.id) },
+      });
+    }, { title: '导出销售订单商品明细', emptyMsg: '暂无可导出的销售订单明细', defaultFormat: reqFmt });
+  }
+  const rows = buildRows(srcAll);
   if (!rows.length) return toast('暂无可导出的销售订单明细', 'error');
-  exportCSV('销售订单商品明细_' + today(), ['订单号', '日期', '客户', '收货人', '收货电话', '收货地址', '物流公司', '物流单号', '商品编码', '商品名称', '规格', '数量', '单位', '单价', '行金额', '订单总额', '已收款', '状态', '备注'], rows);
+  exportCSV('销售订单商品明细_' + today(), cols, rows);
 }
 async function downloadAuthFile(url, fallbackName) {
   const headers = { Authorization: 'Bearer ' + LS.get('token') };
@@ -19035,12 +19461,12 @@ async function exportProductsWithImages() {
   if (!ids.length) return toast('当前没有可导出的商品', 'info');
   if (ids.length > 500) toast(`当前共 ${ids.length} 个商品，单次带图导出最多 500 个，将导出前 500 个`, 'info');
   const qs = `&ids=${encodeURIComponent(ids.slice(0, 500).join(','))}`;
-  await downloadAuthFile(`/api/products/export-with-images?format=xls${qs}`, `商品带图导出-${today()}.xls`);
+  await dcFetchAndArchive(`/api/products/export-with-images?format=xls${qs}`, `商品带图导出-${today()}.xls`, { title: '商品带图导出', category: '商品管理', sourceKey: 'productsWithImages', rowCount: Math.min(500, ids.length) });
 }
 async function exportPurchaseWithImages(poId) {
   const o = byId(db.purchases || [], poId);
   if (!o) return toast('采购单不存在', 'error');
-  await downloadAuthFile(`/api/orders/purchase/${encodeURIComponent(o.id)}/export-with-images?format=xls`, `采购单-${o.no}-带图.xls`);
+  await dcFetchAndArchive(`/api/orders/purchase/${encodeURIComponent(o.id)}/export-with-images?format=xls`, `采购单-${o.no}-带图.xls`, { title: `采购单带图导出 ${o.no}`, category: '采购管理', sourceKey: 'purchase' });
 }
 async function printPurchaseWithImages(poId) {
   const o = byId(db.purchases || [], poId);
@@ -19096,20 +19522,41 @@ async function printPurchaseWithImages(poId) {
   printFrame(`采购单 ${o.no}（带产品图）`, body, 'a4');
 }
 function exportPurchaseDetailCsv() {
-  const rows = [];
-  const src = (typeof lists !== 'undefined' && Array.isArray(lists?.purchase?.last)) ? lists.purchase.last : (db.purchases || []);
-  src.forEach(o => {
-    const sup = partyName('purchase', o), buyer = o.handler || o.creator || '';
-    const tot = orderTotal(o).toFixed(2), paid = (o.paid || 0).toFixed(2), st = orderDisplayStatus('purchase', o);
-    (o.items || []).forEach(it => {
-      const p = prodOf(it.productId) || {};
-      const q = lineQty(it), pr = linePrice(it), amt = (it.qty * (+it.price || 0) - (it.lineDiscount || 0)).toFixed(2);
-      const note = [o.remark, it.note].filter(Boolean).join('；');
-      rows.push([o.no, o.date, sup, buyer, p.sku || '', p.name || it.productName || '', p.spec || '', q, lineUnit(it, p), pr.toFixed(2), amt, tot, paid, st, note]);
+  const reqFmt = arguments[0] === 'xlsx' ? 'xlsx' : 'csv';
+  const buildRows = srcOrders => {
+    const rows = [];
+    srcOrders.forEach(o => {
+      const sup = partyName('purchase', o), buyer = o.handler || o.creator || '';
+      const tot = orderTotal(o).toFixed(2), paid = (o.paid || 0).toFixed(2), st = orderDisplayStatus('purchase', o);
+      (o.items || []).forEach(it => {
+        const p = prodOf(it.productId) || {};
+        const q = lineQty(it), pr = linePrice(it), amt = (it.qty * (+it.price || 0) - (it.lineDiscount || 0)).toFixed(2);
+        const note = [o.remark, it.note].filter(Boolean).join('；');
+        rows.push([o.no, o.date, sup, buyer, p.sku || '', p.name || it.productName || '', p.spec || '', q, lineUnit(it, p), pr.toFixed(2), amt, tot, paid, st, note]);
+      });
     });
-  });
+    return rows;
+  };
+  const cols = ['订单号', '日期', '供应商', '采购员', '商品编码', '商品名称', '规格', '数量', '单位', '单价', '行金额', '订单总额', '已付款', '状态', '备注'];
+  const src = (typeof lists !== 'undefined' && Array.isArray(lists?.purchase?.last)) ? lists.purchase.last : (db.purchases || []);
+  const liveDc = typeof pickExportScope === 'function' && typeof api === 'function' && typeof LS !== 'undefined' && !!LS?.get?.('token') && !NATIVE;
+  if (liveDc) {
+    return pickExportScope('purchase', src, (chosen, meta = {}) => {
+      const rows = buildRows(chosen);
+      if (!rows.length) return toast('暂无可导出的采购订单明细', 'error');
+      exportCSV('采购订单商品明细', cols, rows, {
+        title: '采购订单商品明细',
+        category: '采购管理',
+        sourceKey: 'purchaseDetail',
+        format: meta.format || reqFmt,
+        scopeLabel: meta.scopeLabel || `共 ${chosen.length} 单 / ${rows.length} 行明细`,
+        regenSpec: { kind: 'purchaseDetail', ids: chosen.map(o => o.id) },
+      });
+    }, { title: '导出采购订单商品明细', emptyMsg: '暂无可导出的采购订单明细', defaultFormat: reqFmt });
+  }
+  const rows = buildRows(src);
   if (!rows.length) return toast('暂无可导出的采购订单明细', 'error');
-  exportCSV('采购订单商品明细_' + today(), ['订单号', '日期', '供应商', '采购员', '商品编码', '商品名称', '规格', '数量', '单位', '单价', '行金额', '订单总额', '已付款', '状态', '备注'], rows);
+  exportCSV('采购订单商品明细_' + today(), cols, rows);
 }
 function salesBatchImportModal() {
   openModal(`${modalHead('批量导入销售订单（支持货品编号 / 69码）')}<div class="m-body">
@@ -25795,8 +26242,12 @@ function pageEmployees() {
           ws['!cols'] = headers.map((h, i) => ({ wch: i === 5 ? 22 : i === 12 ? 24 : Math.max(10, String(h).length * 2 + 2) }));
           const wb = X.utils.book_new();
           X.utils.book_append_sheet(wb, ws, '工资表');
-          if (NATIVE) saveFile(fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
-          else X.writeFile(wb, fileName);
+          await dcExportWorkbook(X, wb, fileName, {
+            title: `工资表_${pTitle}_${cur}`,
+            category: '人事薪资',
+            sourceKey: 'payrolls',
+            rowCount: dataRows.length,
+          });
         })().catch(err => toast(err?.message || '导出工资表失败', 'error'));
         return;
       }
@@ -26411,9 +26862,15 @@ async function exportInventoryOverviewXlsx() {
   X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(aAoa), '异常预警');
 
   const fileName = `采购与库存经营报表_${s.from}_${s.to}.xlsx`;
-  if (NATIVE) saveFile(fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
-  else X.writeFile(wb, fileName);
-  toast(`已导出「${fileName}」（共 6 个工作表）`, 'success');
+  if (typeof dcExportWorkbook === 'function' && !NATIVE) {
+    await dcExportWorkbook(X, wb, fileName, { title: '采购与库存经营报表', category: '统计报表', sourceKey: 'invOverview', scopeLabel: `${s.from} ~ ${s.to}（共 6 个工作表）` });
+  } else if (NATIVE) {
+    saveFile(fileName, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, { type: 'array', bookType: 'xlsx' }));
+    toast(`已导出「${fileName}」（共 6 个工作表）`, 'success');
+  } else {
+    X.writeFile(wb, fileName);
+    toast(`已导出「${fileName}」（共 6 个工作表）`, 'success');
+  }
 }
 
 async function renderInventoryOverviewReport({ locked = false, prefKey = '' } = {}) {
@@ -29811,8 +30268,15 @@ async function openCenterSummaryModal() {
         const sName = (c.name || `中心${idx + 1}`).replace(/[\\/?*[\]:]/g, '_').slice(0, 28) || `中心${idx + 1}`;
         X.utils.book_append_sheet(wb, X.utils.aoa_to_sheet(toRows(c.items, c.totals)), sName);
       });
-      X.writeFile(wb, `中心汇总合总表_${from}_${to}.xlsx`);
-      toast('已导出多表 Excel（含总计合总表）');
+      const fileName = `中心汇总合总表_${from}_${to}.xlsx`;
+      const dcRes = await dcExportWorkbook(X, wb, fileName, {
+        title: '中心汇总合总表',
+        category: '库存管理',
+        sourceKey: 'ss',
+        rowCount: lastData.grandTotal?.items?.length || 0,
+        scopeLabel: `${from} 至 ${to}`,
+      });
+      if (dcRes && dcRes.direct) toast('已导出多表 Excel（含总计合总表）');
     };
   };
   await load();
@@ -32839,6 +33303,7 @@ const A = {
   correctReturnReason,
   productColumnSettings, customFieldManage,
   export: exportList,
+  exportXlsx: id => exportList(id, 'xlsx'),
   add: t => editEntity(t),
   partyImport: t => partyImport(t),
   ecommerceImport: () => ecommerceImportOpen(),
@@ -33506,8 +33971,11 @@ const A = {
   grainReturnView: id => { closeModal(); grainReturnView(id); },
   grainConfirmView: id => { closeModal(); grainConfirmView(id); },
   exportSalesDetail: () => exportSalesDetailCsv(),
+  exportSalesDetailXlsx: () => exportSalesDetailCsv('xlsx'),
   exportPurchaseDetail: () => exportPurchaseDetailCsv(),
+  exportPurchaseDetailXlsx: () => exportPurchaseDetailCsv('xlsx'),
   exportProductsWithImages: () => exportProductsWithImages(),
+  openDownloadCenter: () => openDownloadCenter(),
   salesBatchImport: () => salesBatchImportModal(),
   salesStatement: () => { ui.invTab = 'statement'; go('inventory'); },
   assembleOpen: () => assembleModal(),
@@ -34470,8 +34938,13 @@ async function eaExportExcel() {
       const ws = XLSX.utils.aoa_to_sheet([sh.headers, ...sh.rows]);
       XLSX.utils.book_append_sheet(wb, ws, sh.name.slice(0, 31));
     }
-    XLSX.writeFile(wb, payload.fileName || 'xerp-store-analytics.xlsx');
-    toast('Excel 报表已导出（含说明 + 7 页汇总）', 'ok');
+    const dcRes = await dcExportWorkbook(XLSX, wb, payload.fileName || 'xerp-store-analytics.xlsx', {
+      title: '门店分析报表',
+      category: '电商分析',
+      sourceKey: 'ecommerceAnalytics',
+      rowCount: (payload.sheets || []).reduce((s, sh) => s + (sh.rows?.length || 0), 0),
+    });
+    if (dcRes && dcRes.direct) toast('Excel 报表已导出（含说明 + 7 页汇总）', 'ok');
   } catch (e) { toast(e.message || '导出失败', 'error'); }
 }
 
