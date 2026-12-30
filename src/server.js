@@ -11515,6 +11515,11 @@ function restore(ctx) {
         const validDc = [...new Set(inc.dashboardCards.filter(k => DASHBOARD_CARD_KEYS.includes(k)))].slice(0, 8);
         if (validDc.length) next.dashboardCards = validDc;
       }
+      if (['classic', 'tech', 'luxury'].includes(inc.dashboardDefaultTheme)) {
+        next.dashboardDefaultTheme = inc.dashboardDefaultTheme;
+      } else {
+        delete next.dashboardDefaultTheme;
+      }
       if (inc.storeScopes && typeof inc.storeScopes === 'object') next.storeScopes = inc.storeScopes;
       if (inc.whScopes && typeof inc.whScopes === 'object') next.whScopes = inc.whScopes;
       if (inc.materialExportConfig && typeof inc.materialExportConfig === 'object') next.materialExportConfig = inc.materialExportConfig;
@@ -16285,6 +16290,17 @@ route('PUT', '/api/settings', ctx => {
     } else {
       s.dashboardCards = cleanDashboardCards(b.dashboardCards);
       changes.push('工作台指标卡片：' + s.dashboardCards.join(','));
+    }
+  }
+  if ('dashboardDefaultTheme' in b) {
+    const raw = b.dashboardDefaultTheme === null || b.dashboardDefaultTheme === undefined ? '' : String(b.dashboardDefaultTheme).trim();
+    if (!['', 'classic', 'tech', 'luxury'].includes(raw)) fail('工作台默认主题仅支持未设置、经典商务、科技总控或极简高级');
+    if (!raw) {
+      delete s.dashboardDefaultTheme;
+      changes.push('工作台默认主题：未设置（沿用个人偏好）');
+    } else {
+      s.dashboardDefaultTheme = raw;
+      changes.push('工作台默认主题：' + ({ classic: '经典商务', tech: '科技总控', luxury: '极简高级' }[raw]));
     }
   }
   if ('materialExportConfig' in b) {
