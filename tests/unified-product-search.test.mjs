@@ -1197,3 +1197,98 @@ test('Dot 19:39 P1+P2: mixed-width literal name matching own pack barcode stays 
   assert.match(afterHtml, /const result = addScan\(p,\s*scanRes,\s*inp\);/);
   assert.match(afterHtml, /matchedUnit !== undefined \? matchedUnit : unitByCode\(p,\s*v\)/);
 });
+
+test('Dot 12:07 P1: scan-rule extracted code matches ONLY legal SKU/main/pack barcode in both findProductDetailed and resolveComboProduct', () => {
+  const afterHtml = fs.readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  const products = [
+    // Product named 'MAT-NEW' (NO product has SKU/barcode 'MAT-NEW')
+    { id: 'p_name_new', sku: 'OTHER-1', name: 'MAT-NEW', unit: '件', barcode: 'BAR-O1', units: [] },
+    // Registered SKU 'MAT-001' + another product whose NAME is 'MAT-001'
+    { id: 'p_sku_001', sku: 'MAT-001', name: '轴承A', unit: '件', barcode: 'MAIN-001', units: [] },
+    { id: 'p_name_001', sku: 'OTHER-2', name: 'MAT-001', unit: '件', barcode: 'BAR-O2', units: [] },
+    // Pack barcode 'BOX-001' colliding with its OWN name AND another product's name
+    { id: 'p_pack_c', sku: 'SKU-C', name: 'BOX-001', unit: '个', barcode: 'MAIN-C', units: [{ name: '箱', rate: 10, barcode: 'BOX-001' }] },
+    { id: 'p_name_box', sku: 'OTHER-3', name: 'BOX-001', unit: '个', barcode: 'BAR-O3', units: [] },
+    // Two SKUs colliding after case folding (genuine code ambiguity)
+    { id: 'p_dup_a', sku: 'DUP-A', name: '重码甲', unit: '件', barcode: '', units: [] },
+    { id: 'p_dup_b', sku: 'dup-a', name: '重码乙', unit: '件', barcode: '', units: [] },
+  ];
+  const h = createHarness(afterHtml, products, true);
+  h.ctx.window = {};
+  vm.runInContext(extractFunc(afterHtml, 'parseScanCodeByRules'), h.ctx);
+
+  const runBothRules = (rule, label, expectedNameInput) => {
+    h.ctx.db.settings = { scanParseRules: [rule] };
+    // 1) Unregistered extracted code 'MAT-NEW' MUST NOT mis-select product named 'MAT-NEW'
+    const detMiss = h.ctx.findProductDetailed(`MAT-NEW${label}`);
+    assert.equal(detMiss.p, null, `${rule.mode}: findProductDetailed must reject unregistered code matching product name`);
+    const comboMiss = h.ctx.resolveComboProduct(h.idx, `MAT-NEW${label}`, () => true);
+    assert.equal(comboMiss.p, undefined, `${rule.mode}: resolveComboProduct must reject unregistered code matching product name`);
+    assert.equal(comboMiss.error, undefined, `${rule.mode}: unregistered code must not return false ambiguity`);
+
+    // 2) Registered SKU 'MAT-001' MUST select p_sku_001 with ZERO false ambiguity vs p_name_001
+    const detSku = h.ctx.findProductDetailed(`MAT-001${label}`);
+    assert.equal(detSku.p?.id, 'p_sku_001');
+    assert.equal(detSku.matchedBy, 'sku');
+    assert.equal(detSku.matchedRate, 1);
+    assert.equal(detSku.parsedScan?.batchNo, 'LOT2026');
+    const comboSku = h.ctx.resolveComboProduct(h.idx, `MAT-001${label}`, () => true);
+    assert.equal(comboSku.p?.id, 'p_sku_001');
+    assert.equal(comboSku.matchedBy, 'sku');
+    assert.equal(comboSku.matchedRate, 1);
+    assert.equal(comboSku.parsedScan?.batchNo, 'LOT2026');
+    assert.equal(h.ctx.window._lastParsedScan?.batchNo, 'LOT2026');
+    assert.equal(h.ctx.window._lastParsedScan?.productId, 'p_sku_001');
+
+    // 3) Registered pack barcode 'BOX-001' colliding with own & other product name MUST select p_pack_c with rate=10
+    const detPack = h.ctx.findProductDetailed(`BOX-001${label}`);
+    assert.equal(detPack.p?.id, 'p_pack_c');
+    assert.equal(detPack.matchedBy, 'pack_barcode');
+    assert.equal(detPack.matchedUnit, '箱');
+    assert.equal(detPack.matchedRate, 10);
+    assert.equal(detPack.matchedCode, 'BOX-001');
+    const comboPack = h.ctx.resolveComboProduct(h.idx, `BOX-001${label}`, () => true);
+    assert.equal(comboPack.p?.id, 'p_pack_c');
+    assert.equal(comboPack.matchedBy, 'pack_barcode');
+    assert.equal(comboPack.matchedUnit, '箱');
+    assert.equal(comboPack.matchedRate, 10);
+    assert.equal(comboPack.code, 'BOX-001');
+    assert.equal(comboPack.parsedScan?.batchNo, 'LOT2026');
+
+    // 4) Registered main barcode via scan rule preserves main_barcode & rate=1 & batch
+    const detMain = h.ctx.findProductDetailed(`MAIN-001${label}`);
+    assert.equal(detMain.p?.id, 'p_sku_001');
+    assert.equal(detMain.matchedBy, 'main_barcode');
+    assert.equal(detMain.matchedRate, 1);
+    const comboMain = h.ctx.resolveComboProduct(h.idx, `MAIN-001${label}`, () => true);
+    assert.equal(comboMain.p?.id, 'p_sku_001');
+    assert.equal(comboMain.matchedBy, 'main_barcode');
+    assert.equal(comboMain.matchedRate, 1);
+    assert.equal(comboMain.parsedScan?.batchNo, 'LOT2026');
+
+    // 5) Genuine folded two-code ambiguity via scan rule still rejects
+    const detAmb = h.ctx.findProductDetailed(`Dup-a${label}`);
+    assert.equal(detAmb.p, null);
+    assert.equal(detAmb.ambiguous, true);
+    const comboAmb = h.ctx.resolveComboProduct(h.idx, `Dup-a${label}`, () => true);
+    assert.equal(comboAmb.p, undefined);
+    assert.equal(comboAmb.ambiguous, true);
+    assert.ok(comboAmb.error);
+
+    // 6) Ordinary manual name/SKU/barcode input (no rule match) stays fully functional
+    const manualNameNew = h.ctx.resolveComboProduct(h.idx, expectedNameInput, () => true);
+    assert.equal(manualNameNew.p?.id, 'p_name_new');
+    assert.equal(manualNameNew.matchedBy, 'name');
+    assert.equal(h.ctx.findProductDetailed('轴承A').p?.id, 'p_sku_001');
+    assert.equal(h.ctx.resolveComboProduct(h.idx, '轴承A', () => true).p?.id, 'p_sku_001');
+    assert.equal(h.ctx.resolveComboProduct(h.idx, 'MAIN-C', () => true).p?.id, 'p_pack_c');
+    assert.equal(h.ctx.resolveComboProduct(h.idx, 'MAIN-C', () => true).matchedBy, 'main_barcode');
+  };
+
+  runBothRules({ id: 'r_delim', name: '竖线规则', enabled: true, mode: 'delimiter', delimiter: '|', skuIndex: 0, batchIndex: 1 }, '|LOT2026', 'MAT-NEW');
+  runBothRules({ id: 'r_regex', name: '正则规则', enabled: true, mode: 'regex', pattern: '^([^#]+)#([A-Za-z0-9]+)$', skuGroup: 1, batchGroup: 2 }, '#LOT2026', 'MAT-NEW');
+
+  // 7) mountProductCombo.search exposes parsedScan product cleanly (no name-lookalike for unregistered label)
+  assert.match(afterHtml, /\(result\.qr \|\| result\.parsedScan\) && result\.p \? \[result\.p\] : found\.shown/);
+  assert.match(afterHtml, /resolveComboProduct\(index, parsed\.sku, allowed, \{ skuOnly: false, agri: false, allowName: false, _fromRule: true \}\)/);
+});

@@ -6044,7 +6044,7 @@ function comboCandidates(index, raw, allowed, skuOnly = false) {
   }
   return {count, shown:groups.flat().slice(0, COMBO_LIMIT)};
 }
-function resolveComboProduct(index, raw, allowed, {skuOnly=false, agri=false, _fromRule=false} = {}) {
+function resolveComboProduct(index, raw, allowed, {skuOnly=false, agri=false, allowName=true, _fromRule=false} = {}) {
   const _nc = typeof normSearchCode === 'function'
     ? normSearchCode
     : x => String(x || '').replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\u3000/g, ' ').trim();
@@ -6092,15 +6092,15 @@ function resolveComboProduct(index, raw, allowed, {skuOnly=false, agri=false, _f
           !skuOnly && !!(p.barcode && String(p.barcode).trim() === rawCodeTrim),
           packList.filter(u => String(u.barcode).trim() === rawCodeTrim),
           !!(p.sku && String(p.sku).trim() === rawCodeTrim),
-          !skuOnly && !!(lblFn(p) && lblFn(p) === rawCodeTrim),
-          !skuOnly && !!(p.name && String(p.name).trim() === rawCodeTrim)
+          allowName && !skuOnly && !!(lblFn(p) && lblFn(p) === rawCodeTrim),
+          allowName && !skuOnly && !!(p.name && String(p.name).trim() === rawCodeTrim)
         )
       : finishId(
           !skuOnly && !!(p.barcode && _nc(p.barcode).toLowerCase() === tLow),
           packList.filter(u => _nc(u.barcode).toLowerCase() === tLow),
           !!(p.sku && _nc(p.sku).toLowerCase() === tLow),
-          !skuOnly && !!(lblFn(p) && _nt(lblFn(p)) === tText),
-          !skuOnly && !!(p.name && _nt(p.name) === tText)
+          allowName && !skuOnly && !!(lblFn(p) && _nt(lblFn(p)) === tText),
+          allowName && !skuOnly && !!(p.name && _nt(p.name) === tText)
         );
     if (idRes.error) return { error: idRes.error, code: rawCodeTrim, qr, candidates, ambiguous: true };
     return { p, code: idRes.matchedCode, matchedBy: idRes.matchedBy, matchedUnit: idRes.matchedUnit, matchedRate: idRes.matchedRate, matchedTier: tier || 'folded', qr };
@@ -6110,18 +6110,18 @@ function resolveComboProduct(index, raw, allowed, {skuOnly=false, agri=false, _f
   if (!skuOnly && !_fromRule && typeof parseScanCodeByRules === 'function') {
     const parsed = parseScanCodeByRules(rawTrim);
     if (parsed.matched && parsed.sku) {
-      const rRule = resolveComboProduct(index, parsed.sku, allowed, { skuOnly: false, agri: false, _fromRule: true });
+      const rRule = resolveComboProduct(index, parsed.sku, allowed, { skuOnly: false, agri: false, allowName: false, _fromRule: true });
       if (rRule.p) {
         if (typeof window !== 'undefined') window._lastParsedScan = { raw: rawTrim, sku: parsed.sku, batchNo: parsed.batchNo, ruleName: parsed.ruleName, productId: rRule.p.id, at: Date.now() };
-        return rRule;
+        return { ...rRule, parsedScan: parsed };
       }
-      if (rRule.error) return rRule;
+      if (rRule.error) return { ...rRule, parsedScan: parsed };
     }
   }
   const hasLitCode = r => String(r.p.sku || '').trim() === rawTrim || (!skuOnly && [r.p.barcode, ...(r.p.units || []).map(u => u && u.barcode)].some(b => b && String(b).trim() === rawTrim));
   const litCodeRows = (index.codes.get(q) || []).filter(hasLitCode);
-  const labelRows = skuOnly ? [] : (index.labels.get(qText) || []);
-  const nameRows = skuOnly ? [] : (index.names.get(qText) || []);
+  const labelRows = (skuOnly || !allowName) ? [] : (index.labels.get(qText) || []);
+  const nameRows = (skuOnly || !allowName) ? [] : (index.names.get(qText) || []);
   const litLabelRows = labelRows.filter(r => String(prodLabel(r.p) || '').trim() === rawTrim);
   const litNameRows = nameRows.filter(r => String(r.p.name || '').trim() === rawTrim);
   // Pass 1 (unified across code, label, name): ALL literal exact identities FIRST.
@@ -6131,7 +6131,7 @@ function resolveComboProduct(index, raw, allowed, {skuOnly=false, agri=false, _f
   const foldCodeRows = (index.codes.get(q) || []).filter(r => r.sku === q || (!skuOnly && (r.barsLow || r.bars.map(b => _nc(b).toLowerCase())).includes(q)));
   const foldRows = [...foldCodeRows, ...labelRows, ...nameRows];
   if (foldRows.length) return match(foldRows, rawTrim, 'folded');
-  if (skuOnly) return {};
+  if (skuOnly || !allowName) return {};
   const qr = agri && parseAgriQr(rawTrim);
   if (qr) {
     for (const code of [qr.barcode, qr.traceCode, qr.sku].filter(Boolean)) {
@@ -6455,7 +6455,7 @@ function mountProductCombo(root, {getItems, apply, wh, exclude, create=false, ag
       const result=raw ? resolveComboProduct(index,raw,allowed,{skuOnly,agri}) : {};
       const archivedMasked = !!(result.error && result.archivedOnly && found.shown.length > 0);
       const candidates=(result.candidates && result.candidates.length) ? result.candidates.slice(0,COMBO_LIMIT).map(r=>r.p)
-        : archivedMasked ? found.shown : result.error ? [] : result.qr && result.p ? [result.p] : found.shown;
+        : archivedMasked ? found.shown : result.error ? [] : (result.qr || result.parsedScan) && result.p ? [result.p] : found.shown;
       const rows=candidates.map(p => {
         const isExact = result.p === p;
         const code = isExact ? (result.code || '') : '';
