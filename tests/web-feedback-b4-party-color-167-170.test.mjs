@@ -44,5 +44,5 @@ test('#170: product color is surfaced and searchable across summary, productLabe
   assert.match(HTML, /search:r => r\.p\.sku \+ r\.p\.name \+ \(r\.p\.color \|\| ''\)/);
   assert.match(HTML, /\['颜色', r => r\.p\.color \|\| ''\]/);
   assert.match(HTML, /const productLabel=p=>\[p\.sku,p\.name,p\.color,p\.spec,p\.barcode,p\.unit\]/);
-  assert.match(HTML, /\[p\.sku,p\.barcode,p\.name,p\.color,p\.spec\]\.join\(' '\)/);
+  assert.match(HTML, /const _prFields = p => \[p\.sku, p\.barcode, \.\.\.\(p\.units \|\| \[\]\)\.map\(u => u && u\.barcode\), p\.name, p\.color, p\.spec, p\.brand, p\.category\]/);
 });
