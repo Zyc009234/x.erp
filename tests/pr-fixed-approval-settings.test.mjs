@@ -470,3 +470,90 @@ test('purchaseRequestSubmit VM: fixedMode shows read-only flow preview or blocke
   assert.match(blkCase.formEl.html, /去审批流程设置调整/);
   assert.throws(() => blkCase.ctx._formOpts.onSubmit());
 });
+
+test('PR fixed approval P2 fix: fallback-flow node backup approver health diagnostics, disabled/no-perm warning & editor UI', async t => {
+  const srv = await startServer(t);
+  const { ok, req } = srv;
+  const { tokens, users, rAppr } = await seedUsers(srv);
+
+  // Save fixed flow with fallback-flow node having primary appr_1 and backup appr_2
+  const saved = await ok('PUT', '/api/purchase-request-flow', {
+    fixedMode: true,
+    steps: [{ name: '主审', mode: 'all', approvers: ['appr_1'], backups: [] }],
+    fallbackSteps: [{ name: '备用一级', mode: 'all', approvers: ['appr_1'], backups: ['appr_2'] }],
+  }, tokens.admin);
+  assert.equal(saved.status.healthy, true);
+  assert.deepEqual(saved.status.warnings, []);
+
+  // Disable fallback backup approver appr_2 -> health MUST flip to false with explicit warning!
+  await ok('PUT', `/api/users/${users.appr2.id}`, { name: users.appr2.name, roleId: rAppr.id, disabled: true }, tokens.admin);
+  const flowDisabled = await ok('GET', '/api/purchase-request-flow', undefined, tokens.admin);
+  assert.equal(flowDisabled.status.healthy, false, 'Disabled backup approver inside fallback node must mark healthy=false');
+  assert.ok(flowDisabled.status.warnings.some(w => w.includes('备用流程节点「备用一级」') && w.includes('备用审批人') && w.includes('appr_2')), JSON.stringify(flowDisabled.status.warnings));
+
+  // Saving unchanged config while fallback backup is disabled must be rejected (400)
+  assert.equal((await req('PUT', '/api/purchase-request-flow', {
+    fixedMode: true,
+    steps: [{ name: '主审', mode: 'all', approvers: ['appr_1'], backups: [] }],
+    fallbackSteps: [{ name: '备用一级', mode: 'all', approvers: ['appr_1'], backups: ['appr_2'] }],
+  }, tokens.admin)).status, 400);
+
+  // Removing disabled fallback backup & saving restores healthy=true
+  const fixedAfterRm = await ok('PUT', '/api/purchase-request-flow', {
+    fixedMode: true,
+    steps: [{ name: '主审', mode: 'all', approvers: ['appr_1'], backups: [] }],
+    fallbackSteps: [{ name: '备用一级', mode: 'all', approvers: ['appr_1'], backups: ['appr_3'] }],
+  }, tokens.admin);
+  assert.equal(fixedAfterRm.status.healthy, true);
+
+  // Revoking purchase.request.approve from fallback backup appr_3 also triggers warning
+  const noApprRole = await ok('POST', '/api/roles', { name: '无审批权角色', perms: ['purchase.request'] }, tokens.admin);
+  await ok('PUT', `/api/users/${users.appr3.id}`, { name: users.appr3.name, roleId: noApprRole.id }, tokens.admin);
+  const flowNoPerm = await ok('GET', '/api/purchase-request-flow', undefined, tokens.admin);
+  assert.equal(flowNoPerm.status.healthy, false, 'Fallback backup lacking purchase.request.approve must mark healthy=false');
+  assert.ok(flowNoPerm.status.warnings.some(w => w.includes('备用流程节点「备用一级」') && w.includes('备用审批人') && w.includes('appr_3')), JSON.stringify(flowNoPerm.status.warnings));
+
+  // Verify editor VM renders fallback backup checkboxes + red removable chip for appr_3 (no perm)
+  const s = HTML_SRC.lastIndexOf('<script>');
+  const e = HTML_SRC.lastIndexOf('</script>');
+  const main = HTML_SRC.slice(s + 8, e);
+  const edStart = main.indexOf('async function renderPrFlowEditor(box)');
+  const edEnd = main.indexOf('async function renderPoFlowEditor(box)');
+  const card = { dataset: {} };
+  const box = {
+    innerHTML: '',
+    closest: () => card,
+    oninput: null,
+    onchange: null,
+    onclick: null,
+  };
+  const freshFlow = await ok('GET', '/api/purchase-request-flow', undefined, tokens.admin);
+  const ctx = {
+    _pendingApprovalDraft: { prFlow: null },
+    db: { settings: {} },
+    api: async () => freshFlow,
+    esc: x => String(x ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+    ic: () => '',
+    badge: (t, c) => `<span class="badge ${c || ''}">${t}</span>`,
+    fmtTime: t => String(t || ''),
+    toast: () => {},
+    mutate: async () => ({}),
+    ui: { setTab: 'approval' },
+    go: () => {},
+    $$: () => [],
+  };
+  vm.runInNewContext(main.slice(edStart, edEnd) + '\nthis.renderPrFlowEditor=renderPrFlowEditor;', ctx);
+  await ctx.renderPrFlowEditor(box);
+  assert.match(box.innerHTML, /data-prf-b="fb:0"/, 'Fallback node must render backup approver checkboxes');
+  assert.match(box.innerHTML, /data-prf-rmbad="fb:0:b:appr_3"/, 'Fallback node must render removable red chip for invalid backup approver');
+
+  // Simulate clicking the red × chip to remove invalid backup approver appr_3
+  await box.onclick({
+    target: {
+      closest: sel => sel === '[data-prf-rmbad]' ? { dataset: { prfRmbad: 'fb:0:b:appr_3' } } : null,
+    },
+  });
+  assert.doesNotMatch(box.innerHTML, /data-prf-rmbad="fb:0:b:appr_3"/, 'Clicking × must remove invalid backup from fallback node');
+  const draft = box._captureDraft();
+  assert.deepEqual([...draft.fallbackSteps[0].backups], []);
+});

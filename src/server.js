@@ -2662,7 +2662,9 @@ function inspectPurchaseRequestFlow(config, applicantUsername = '') {
     for (const d of s.backupDetails) if (!d.valid) warnings.push(`节点「${s.name}」备用审批人 ${d.name || d.username}（${d.username}）：${d.reason}`);
   }
   for (const s of fallbackSteps) {
+    if (!s.approverDetails.length) warnings.push(`备用流程节点「${s.name}」未配置审批人`);
     for (const d of s.approverDetails) if (!d.valid) warnings.push(`备用流程节点「${s.name}」审批人 ${d.name || d.username}（${d.username}）：${d.reason}`);
+    for (const d of s.backupDetails) if (!d.valid) warnings.push(`备用流程节点「${s.name}」备用审批人 ${d.name || d.username}（${d.username}）：${d.reason}`);
   }
   const hasInvalid = warnings.length > 0;
   if (cfg.fixedMode && !cfg.steps.length) warnings.push('已启用固定审批模式，但尚未配置任何审批节点');
@@ -4506,6 +4508,7 @@ function cleanPrices(raw) {
 }
 function savePrices(ctx, col, id) {
   const P = PRICE_COL[col] || fail('接口不存在', 404);
+  if (col === 'suppliers' && !seesCost(ctx.perms)) fail('无成本/进价查看权限，不能维护供应商专属价', 403);
   return tx(() => {
     const r = get(col, id) || fail(P.name + '不存在', 404);
     if (col === 'customers' && !canSeeCustomer(r, ctx)) fail('只能修改自己负责客户的专属价', 403);
@@ -4517,6 +4520,7 @@ function savePrices(ctx, col, id) {
 // 表格导入：每行 往来单位名称 + 商品（编码 / 条码 / 名称）+ 单价；同一单位同一商品以最后一行为准；单价留空 = 删掉这条专属价
 function importPrices(ctx, col) {
   const P = PRICE_COL[col] || fail('接口不存在', 404), rows = Array.isArray(ctx.body.rows) ? ctx.body.rows : [];
+  if (col === 'suppliers' && !seesCost(ctx.perms)) fail('无成本/进价查看权限，不能维护供应商专属价', 403);
   if (!rows.length) fail('没有可导入的数据');
   if (rows.length > 20000) fail('一次最多导入 20000 行');
   return tx(() => {
@@ -9052,7 +9056,7 @@ function visibleData(ctx) {
       if (needCust.size) data.customers = [...data.customers, ...list('customers').filter(c => needCust.has(c.id)).map(({ id, name, address }) => ({ id, name, address: address || '' }))];
     }
   }
-  if(P.has('purchase')){const seen=new Set(data.customers.map(c=>c.id));data.purchaseParties=list('customers').filter(c=>!seen.has(c.id)).map(({id,name})=>({id,name}));}
+  if(P.has('purchase')){const wpCurPp=typeof activeWorkspaceProfile==='function'?activeWorkspaceProfile():null;if(!wpCurPp||!Array.isArray(wpCurPp.pages)||wpCurPp.pages.includes('customers')){const seen=new Set(data.customers.map(c=>c.id));data.purchaseParties=list('customers').filter(c=>!seen.has(c.id)).map(({id,name})=>({id,name}));}else{data.purchaseParties=[];}}
   // Only return already visible customer records. Existing purchase documents
   // can still show their counterparty name without the customer contact book.
   if(any('purchase','purchase.approve','inv.in')){
@@ -15116,7 +15120,7 @@ const WORKSPACE_PROFILES = {
       '/api/production-orders', '/api/outsource-orders', '/api/mes', '/api/bom', '/api/kits', '/api/projects', '/api/project-reports',
       '/api/orders/sales', '/api/orders/salesReturn', '/api/sales', '/api/quotations', '/api/returns', '/api/return-reason-report',
       '/api/contracts', '/api/contract-tpls', '/api/contract-layouts', '/api/customers', '/api/customer-custody',
-      '/api/price-monitors', '/api/price-quote', '/api/price-rules', '/api/prices', '/api/staged-transfers',
+      '/api/price-monitors', '/api/price-quote', '/api/price-rules', '/api/prices/customers', '/api/staged-transfers',
       '/api/payrolls', '/api/attendance', '/api/leaves',
       '/api/admin/seal', '/api/admin/vehicle',
       '/api/repairs', '/api/repair-intake', '/api/engjobs',

@@ -18186,6 +18186,7 @@ function payDel(kind, oid, fid) {
 /* ---------- 客户 / 供应商专属价：按基本单位存，开单时自动带出，用辅助单位开单按换算比例算 ---------- */
 const specialPrice = (col, partyId, pid) => partyId ? (byId(db[col], partyId)?.prices?.[pid] ?? null) : null;
 function priceManage(type, id) {
+  if (type === 'suppliers' && !(can('purchase') && canCost())) return toast('无采购进价权限，不能维护供应商专属价', 'error');
   const r = byId(db[type], id); if (!r) return;
   const isC = type === 'customers', key = isC ? 'price' : 'cost', word = isC ? '售价' : '进价';
   const rows = Object.entries(r.prices || {}).map(([pid, v]) => ({pid, v})).filter(x => byId(db.products, x.pid));
@@ -18228,6 +18229,7 @@ function priceManage(type, id) {
 }
 // 导入：第一行表头，需要「客户名称 / 供应商名称」「商品编码（或条码、名称）」「专属价」三列；单价留空 = 删除这条专属价
 function priceImport(type) {
+  if (type === 'suppliers' && !(can('purchase') && canCost())) return toast('无采购进价权限，不能维护供应商专属价', 'error');
   const isC = type === 'customers', who = isC ? '客户' : '供应商';
   openModal(`${modalHead('导入' + who + '专属价')}<div class="m-body">
     <p class="sub-t" style="margin-bottom:10px">用 Excel（.xlsx）或 CSV，第一行是表头，需要三列：<b>${who}名称</b>、<b>商品编码</b>（也可以填条码或商品名称）、<b>专属价</b>（按基本单位）。同一个${who}同一个商品已有专属价的会被覆盖；专属价留空表示删掉这条。有任何一行出错就整批不导入。</p>
@@ -18425,6 +18427,7 @@ function pageParty(type) {
   const unlinked = grainUnlinkedDocs(type);
   const _wpParty = typeof activeWp === 'function' ? activeWp() : null;
   const _canPartyEdit = type === 'suppliers' ? canManageSuppliers() : can('parties');
+  const _canPartyPrice = isC ? (!_wpParty && can('sales')) : (can('purchase') && canCost());
   $('#view').innerHTML = pageHead(isC ? '客户管理' : '供应商管理', isC ? '客户档案、交易统计与应收情况' : '供应商档案、采购统计与应付情况') + `
   <div class="grid g4 mb">
     ${kpi(isC ? '客户总数' : '供应商总数', db[type].length, isC ? 'users' : 'truck', 'primary')}
@@ -18433,7 +18436,7 @@ function pageParty(type) {
     ${kpi(isC ? '应收合计' : '应付合计', money(partyDue(kind)), 'wallet', 'orange')}
   </div>
   ${unlinked.length && can('grain.create') ? `<div class="note blue mb" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><span>另有 <b>${unlinked.length}</b> 张历史粮食单未关联${isC ? '客户' : '供应商'}档案（不会按姓名猜测归集），可手动补关联后计入台账。</span><button class="btn sm primary" data-act="grainBackfill" data-id="${type}">补关联历史粮食单</button></div>` : ''}
-  <div class="card">${toolbar(type, {placeholder:'搜索名称 / 联系人 / 电话', filters, buttons:`${_canPartyEdit ? `<button class="btn" data-act="partyImport" data-id="${type}">${ic('upload')}导入</button>` : ''}${!_wpParty && can(kind) ? `<button class="btn" data-act="priceImport" data-id="${type}">${ic('upload')}导入专属价</button>` : ''}<button class="btn" data-act="export" data-id="${type}">${ic('download')}导出</button>${_canPartyEdit ? `<button class="btn primary" data-act="add" data-id="${type}">${ic('plus')}新增${ENT[type].title}</button>` : ''}`})}<div id="list-${type}"></div></div>`;
+  <div class="card">${toolbar(type, {placeholder:'搜索名称 / 联系人 / 电话', filters, buttons:`${_canPartyEdit ? `<button class="btn" data-act="partyImport" data-id="${type}">${ic('upload')}导入</button>` : ''}${_canPartyPrice ? `<button class="btn" data-act="priceImport" data-id="${type}">${ic('upload')}导入专属价</button>` : ''}<button class="btn" data-act="export" data-id="${type}">${ic('download')}导出</button>${_canPartyEdit ? `<button class="btn primary" data-act="add" data-id="${type}">${ic('plus')}新增${ENT[type].title}</button>` : ''}`})}<div id="list-${type}"></div></div>`;
   mountList(type, {rows:() => db[type], search:r => r.name + r.contact + r.phone + (r.ownerName || ''), filters, columns:[
     {t:'名称', r:r => `<b>${esc(r.name)}</b><div class="sub-t">${esc(r.address || '')}</div>`, s:r => r.name},
     {t:'联系人', r:r => `${esc(r.contact)}<div class="sub-t">${esc(r.phone)}</div>`},
@@ -18443,7 +18446,7 @@ function pageParty(type) {
     {t:isC ? '累计消费' : '累计采购', cls:'num', r:r => money(partyAmount(r.id)), s:r => partyAmount(r.id)},
     {t:isC ? '应收' : '应付', cls:'num', r:r => { const u = partyDue(kind, r.id), gd = grainPartyDue(kind, r.id), rd = isC ? repairPartyDue(r.id) : 0, pend = typeof retPendingUnpaid === 'function' ? retPendingUnpaid(kind, r.id) : 0; return `${u > 0 ? `<span class="neg">${money(u)}</span>` : money(u)}${pend > 0.005 ? `<div class="sub-t">在途退货 ${money(pend)}</div>` : ''}${gd > 0.001 ? `<div class="sub-t">含粮食 ${money(gd)}</div>` : ''}${rd > 0.001 ? `<div class="sub-t">含维修 ${money(rd)}</div>` : ''}`; }, s:r => partyDue(kind, r.id)},
     {t:'最近交易', r:r => partyLastDate(r.id), s:r => partyLastDate(r.id)},
-    ...(!_wpParty ? [{t:'专属价', cls:'num', r:r => { const n = Object.keys(r.prices || {}).length; return n ? `<a class="link" data-act="priceManage" data-id="${type}|${r.id}">${n} 个商品</a>` : '<span class="sub-t">-</span>'; }, s:r => Object.keys(r.prices || {}).length}] : []),
+    ...(_canPartyPrice ? [{t:'专属价', cls:'num', r:r => { const n = Object.keys(r.prices || {}).length; return n ? `<a class="link" data-act="priceManage" data-id="${type}|${r.id}">${n} 个商品</a>` : '<span class="sub-t">-</span>'; }, s:r => Object.keys(r.prices || {}).length}] : []),
     {t:'操作', r:r => `<div class="ops">${tbtn('订单', 'partyOrders', type + '|' + r.id)}${_canPartyEdit ? tbtn('编辑', 'edit', type + '|' + r.id) : ''}${tbtn('更多 ▾', 'partyMore', type + '|' + r.id)}</div>`}
   ], bulk:_canPartyEdit?{label:ENT[type].title, remove:id => `/api/${type}/${id}`}:undefined, exp:{name:ENT[type].title + '列表', cols:[['名称', r => r.name], ['联系人', r => r.contact], ['电话', r => r.phone], ['邮箱', r => r.email], [isC ? '等级' : '类目', r => isC ? r.level : r.category], ...(isC ? [['负责人', r => r.ownerName || r.creator || '']] : []), ['地址', r => r.address], ['订单数', r => partyOrderCount(r.id)], ['累计金额', r => partyAmount(r.id).toFixed(2)], [isC ? '应收' : '应付', r => partyDue(kind, r.id).toFixed(2)], ['最近交易', r => partyLastDate(r.id)]]}});
 }
@@ -26094,16 +26097,16 @@ async function renderPrFlowEditor(box) {
           </select>
           <button type="button" class="tbtn danger-text" data-prf-rm="${kind}:${idx}" style="margin-left:auto">删除节点</button>
         </div>
-        <div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:${isFb ? '0' : '8px'}">
+        <div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:8px">
           <span class="sub-t" style="min-width:64px">审批人员：</span>
           ${eligible.map(u => `<label class="chk" style="margin:0;max-width:100%"><input type="checkbox" data-prf-u="${kind}:${idx}" value="${esc(u.username)}" ${s.approvers.includes(u.username) ? 'checked' : ''}><span>${esc(u.name)}${u.dept ? `(${esc(u.dept)})` : ''}</span></label>`).join('') || '<span class="sub-t" style="color:var(--orange,#d97706)">暂无可用审批账号</span>'}
           ${badP.map(u => `<span class="badge red plain" style="display:inline-flex;align-items:center;gap:4px">${esc(uMap.get(u) || u)}<button type="button" class="tbtn danger-text" data-prf-rmbad="${kind}:${idx}:p:${esc(u)}" style="padding:0 2px">×</button></span>`).join('')}
         </div>
-        ${isFb ? '' : `<div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding-top:6px;border-top:1px dashed var(--border)">
+        <div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding-top:6px;border-top:1px dashed var(--border)">
           <span class="sub-t" style="min-width:64px">备用人员：</span>
           ${eligible.filter(u => !s.approvers.includes(u.username)).map(u => `<label class="chk" style="margin:0;max-width:100%"><input type="checkbox" data-prf-b="${kind}:${idx}" value="${esc(u.username)}" ${s.backups.includes(u.username) ? 'checked' : ''}><span>${esc(u.name)}${u.dept ? `(${esc(u.dept)})` : ''}</span></label>`).join('') || '<span class="sub-t">无其他可选备用人员（主人员外暂无具备「采购申请审批」权限的启用账号）</span>'}
           ${badB.map(u => `<span class="badge red plain" style="display:inline-flex;align-items:center;gap:4px">${esc(uMap.get(u) || u)}<button type="button" class="tbtn danger-text" data-prf-rmbad="${kind}:${idx}:b:${esc(u)}" style="padding:0 2px">×</button></span>`).join('')}
-        </div>`}
+        </div>
       </div>`;
     }).join('');
   };
@@ -26216,7 +26219,8 @@ async function renderPrFlowEditor(box) {
     }
     const rmBad = e.target.closest('[data-prf-rmbad]');
     if (rmBad) {
-      const [kind, idx, role, uname] = rmBad.dataset.prfRmbad.split(':');
+      const [kind, idx, role, ...uParts] = rmBad.dataset.prfRmbad.split(':');
+      const uname = uParts.join(':');
       const st = arrOf(kind)[+idx];
       if (!st) return;
       if (role === 'p') st.approvers = st.approvers.filter(u => u !== uname);
@@ -29615,7 +29619,7 @@ const A = {
       L.rows.map(r => { const p = prodOf(r.pid); return [p.sku, p.name, p.unit, r.sq, ...(mo ? [r.sa.toFixed(2)] : []), ...(P ? [r.pq, ...(mo ? [r.pa.toFixed(2)] : [])] : []), r.iq, ...(co ? [r.ia.toFixed(2)] : []), r.oq, ...(mo ? [r.oa.toFixed(2)] : [])]; })); },
   productionNew: id => productionNew(id), productionToMes: id => mesCreateModal(id), productionView: id => productionView(id), productionIssue: id => productionExecute(id, 'issue'), productionComplete: id => productionExecute(id, 'complete'), productionCancel: id => productionCancel(id), productionDel: id => { const o = byId(db.productionOrders || [], id); confirmBox(`确定删除生产订单「${esc(o && o.no || '')}」吗？`, () => mutate('DELETE', '/api/production-orders/' + id, undefined, '生产订单已删除')); },
   bomOpen: id => { closeModal(); bomModal(id); }, bomTransform: id => { closeModal(); bomTransformModal(id); }, prodView: id => prodViewModal(id), prodMore: (id, el) => { const p = byId(db.products, id); if (p) popMenu(el, prodMoreItems(p)); }, prodStockDocs: id => { closeModal(); prodStockDocs(id); }, bomImport: () => bomImport(),
-  partyMore: (id, el) => { const [type, pid] = id.split('|'), isC = type === 'customers', kind = isC ? 'sales' : 'purchase', _wpM = typeof activeWp === 'function' ? activeWp() : null, _canDel = isC ? can('parties') : canManageSuppliers(); popMenu(el, [isC && ['跟进记录', 'followup', pid], !_wpM && can('finance') && [isC ? '登记收款' : '登记付款', 'partyPayment', id], !_wpM && can(kind) && ['专属价', 'priceManage', id], _canDel && ['删除', 'del', id, 'danger-text']].filter(Boolean)); },
+  partyMore: (id, el) => { const [type, pid] = id.split('|'), isC = type === 'customers', _wpM = typeof activeWp === 'function' ? activeWp() : null, _canDel = isC ? can('parties') : canManageSuppliers(), _canPrice = isC ? (!_wpM && can('sales')) : (can('purchase') && canCost()); popMenu(el, [isC && ['跟进记录', 'followup', pid], !_wpM && can('finance') && [isC ? '登记收款' : '登记付款', 'partyPayment', id], _canPrice && ['专属价', 'priceManage', id], _canDel && ['删除', 'del', id, 'danger-text']].filter(Boolean)); },
   costAdjust: id => costAdjust(id),
   acctTrDel: id => confirmBox('确定删除这条转账记录吗？两个账户的余额会恢复。', () => mutate('DELETE', '/api/acct-transfers/' + id, undefined, '已删除')),
   acctFlow: id => { ui.finTab = 'flow'; const st = getState('fin'); st.f = {acct:id}; st.page = 1; render(); },

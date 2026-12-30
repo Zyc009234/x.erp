@@ -217,3 +217,57 @@ test('inventory_lite multi-company tenant isolation: suppliers do not leak acros
   const dB = await srvB.ok('GET', '/api/data', undefined, srvB.tokens.purMgr);
   assert.deepEqual(dB.data.suppliers, []);
 });
+
+test('inventory_lite reuses complete original supplier module: special purchase prices allowed for purchase+inv.cost, hidden customer prices/finance stay 403', async t => {
+  const srv = await startLiteServer(t);
+  // Create a purchase user WITHOUT inv.cost to verify cost permission guard
+  const rPurNoCost = await srv.ok('POST', '/api/roles', { name: '无成本采购员', perms: ['purchase', 'inv.view'] }, srv.tokens.admin);
+  await srv.ok('POST', '/api/users', { username: 'pur_nocost', name: '无成本采购', password: 'Password123!', roleId: rPurNoCost.id }, srv.tokens.admin);
+  const purNoCostTok = await srv.login('pur_nocost', 'Password123!');
+
+  const sup = await srv.ok('POST', '/api/suppliers', { name: '专属价供应商', contact: '赵六', phone: '13500008888' }, srv.tokens.purMgr);
+  // Authorized purchase+inv.cost user saves & imports supplier special prices inside inventory_lite
+  const putPrice = await srv.ok('PUT', `/api/prices/suppliers/${sup.id}`, { prices: { [srv.prod.id]: 15.5 } }, srv.tokens.purMgr);
+  assert.equal(putPrice.prices[srv.prod.id], 15.5);
+  const impPrice = await srv.ok('POST', '/api/prices/suppliers/import', {
+    rows: [{ party: '专属价供应商', product: 'STL-01', price: 16.25 }],
+  }, srv.tokens.admin);
+  assert.equal(impPrice.rows, 1);
+
+  // Authorized user sees prices & purchaseParties does NOT leak hidden customers
+  const dPur = await srv.ok('GET', '/api/data', undefined, srv.tokens.purMgr);
+  assert.equal(dPur.data.suppliers.find(x => x.id === sup.id).prices[srv.prod.id], 16.25);
+  assert.deepEqual(dPur.data.purchaseParties || [], [], 'Hidden customers must not leak through purchaseParties in inventory_lite');
+
+  // Purchase user WITHOUT inv.cost gets 403 on supplier special prices & prices stripped from /api/data
+  assert.equal((await srv.req('PUT', `/api/prices/suppliers/${sup.id}`, { prices: { [srv.prod.id]: 1 } }, purNoCostTok)).status, 403);
+  assert.equal((await srv.req('POST', '/api/prices/suppliers/import', { rows: [{ party: '专属价供应商', product: 'STL-01', price: 1 }] }, purNoCostTok)).status, 403);
+  const dNoCost = await srv.ok('GET', '/api/data', undefined, purNoCostTok);
+  assert.equal(dNoCost.data.suppliers.find(x => x.id === sup.id).prices, undefined);
+
+  // parties-only user & PR applicant strictly get 403 on supplier special prices
+  assert.equal((await srv.req('PUT', `/api/prices/suppliers/${sup.id}`, { prices: { [srv.prod.id]: 1 } }, srv.tokens.partyU)).status, 403);
+  assert.equal((await srv.req('POST', '/api/prices/suppliers/import', { rows: [{ party: '专属价供应商', product: 'STL-01', price: 1 }] }, srv.tokens.partyU)).status, 403);
+  assert.equal((await srv.req('PUT', `/api/prices/suppliers/${sup.id}`, { prices: { [srv.prod.id]: 1 } }, srv.tokens.reqA)).status, 403);
+
+  // Cross-module endpoints remain strictly 403 even for admin inside inventory_lite
+  for (const [m, url, body] of [
+    ['PUT', '/api/prices/customers/c1', { prices: {} }],
+    ['POST', '/api/prices/customers/import', { rows: [] }],
+    ['GET', '/api/price-monitors', undefined],
+    ['POST', '/api/party-payments', {}],
+    ['POST', '/api/customers', { name: '阻断客户' }],
+    ['POST', '/api/import/parties', { type: 'customers', rows: [{ name: '阻断' }] }],
+    ['GET', '/api/orders/sales', undefined],
+    ['POST', '/api/finance', {}],
+    ['GET', '/api/production-orders', undefined],
+  ]) {
+    assert.equal((await srv.req(m, url, body, srv.tokens.admin)).status, 403, `Expected ${m} ${url} 403 in inventory_lite`);
+  }
+
+  // Delete supplier works under original permissions
+  const sup2 = await srv.ok('POST', '/api/suppliers', { name: '临时供应商', contact: '钱七', phone: '13500009999' }, srv.tokens.purMgr);
+  await srv.ok('DELETE', `/api/suppliers/${sup2.id}`, undefined, srv.tokens.purMgr);
+  const dAfter = await srv.ok('GET', '/api/data', undefined, srv.tokens.purMgr);
+  assert.ok(!dAfter.data.suppliers.some(x => x.id === sup2.id));
+});
