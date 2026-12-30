@@ -15626,17 +15626,8 @@ const DOC_IMPORT_COLS = [
   ['wh', '仓库', ['仓库名称', '目标仓库', '入库仓库', '出库仓库', '所属仓库', '库房', '期初仓库', '门店']], ['party', '往来单位', ['供应商', '供应商描述', '客户', '收货单位', '供货单位']], ['useDept', '使用部门/领用车间', ['使用部门', '领用车间', '领用部门', '领用部位', '申报单位', '车间', '部门', '成本中心']], ['planNo', '计划单号', ['采购申请单号', '需求单号', '申请单号']], ['handler', '经手人', ['业务员', '领用人']], ['project', '项目', []], ['address', '收货地址', ['地址']],
   ['sku', '商品编码', ['编码', 'SKU', '条码', '商品', '物资编码', '物料号', '物料编码']], ['name', '商品名称', ['品名', '物料名称', '物料描述', '物资描述', '名称']], ['spec', '规格', ['规格型号', '型号']], ['category', '分类', ['商品分类', '物资分类', '类别']], ['qty', '数量', []], ['unit', '单位', ['计量单位']], ['price', '单价', ['不含税单价', '含税单价', '商品成本']], ['amount', '金额', ['合计金额', '总金额']], ['freight', '运费', ['本行运费', '运费总额', '运费分摊']], ['unitFreight', '单件运费', []], ['taxRate','税率',[]], ['taxMode','计价口径',[]], ['deductible','可抵扣',[]], ['remark', '备注', []], ['note','行备注',[]],['batchNo','批号',[]],['prodDate','生产日期',[]],['expDate','有效期',[]],['serials','序列号',[]]
 ];
-function detectDocDirFromTitle(aoa, hi) {
-  for (let i = 0; i < hi; i++) {
-    const line = (aoa[i] || []).map(c => String(c ?? '')).join(' ');
-    if (/入库/.test(line) && !/出库/.test(line)) return '入库';
-    if (/(出库|领用|领料)/.test(line) && !/入库/.test(line)) return '出库';
-  }
-  return '';
-}
-function docSheetToRows(aoa, opts = {}) {
-  const simpleMode = !!opts.simpleMode;
-  const activeCols = simpleMode
+function getDocImportCols(simpleMode = false) {
+  return simpleMode
     ? [
         ...DOC_IMPORT_COLS.map(([k, l, al]) => {
           if (k === 'doc') return [k, l, al.filter(x => x !== '预留单号')];
@@ -15649,6 +15640,10 @@ function docSheetToRows(aoa, opts = {}) {
         ['seqNo', '序号', ['行号']]
       ]
     : DOC_IMPORT_COLS;
+}
+function findDocImportHeaderRow(aoa, simpleMode = false) {
+  if (!Array.isArray(aoa)) return -1;
+  const activeCols = getDocImportCols(simpleMode);
   const curReG = /[（(]\s*(?:cny|rmb|usd|php|hkd|eur|gbp|jpy|myr|thb|vnd|idr|sgd|人民币|元|比索|美元)\s*[）)]/gi;
   const norm = s => String(s ?? '').replace(curReG, '').replace(/[\s*＊()（）]/g, '').toLowerCase();
   const docHdrAliases = activeCols[0][2].concat(activeCols[0][1]).map(norm);
@@ -15656,6 +15651,67 @@ function docSheetToRows(aoa, opts = {}) {
   const qtyHdrAliases = (activeCols.find(c => c[0] === 'qty')?.[2] || []).concat(['数量', 'qty']).map(norm);
   let hi = aoa.findIndex(r => Array.isArray(r) && r.some(c => docHdrAliases.includes(norm(c))));
   if (hi < 0) hi = aoa.findIndex(r => Array.isArray(r) && r.some(c => skuHdrAliases.includes(norm(c))) && r.some(c => qtyHdrAliases.includes(norm(c))));
+  return hi;
+}
+function inferDirFromSheetName(name) {
+  const t = String(name || '').trim();
+  if (/入库/.test(t) && !/出库/.test(t)) return '入库';
+  if (/(出库|领用|领料)/.test(t) && !/入库/.test(t)) return '出库';
+  return '';
+}
+function detectDocDirFromTitle(aoa, hi) {
+  for (let i = 0; i < hi; i++) {
+    const line = (aoa[i] || []).map(c => String(c ?? '')).join(' ');
+    if (/入库/.test(line) && !/出库/.test(line)) return '入库';
+    if (/(出库|领用|领料)/.test(line) && !/入库/.test(line)) return '出库';
+  }
+  return '';
+}
+function detectDocSheetDirection(aoa, sheetName = '', simpleMode = false) {
+  const hi = findDocImportHeaderRow(aoa, simpleMode);
+  const titleDir = hi > 0 ? detectDocDirFromTitle(aoa, hi) : '';
+  const sheetDir = inferDirFromSheetName(sheetName);
+  if (titleDir && sheetDir && titleDir !== sheetDir) {
+    return {
+      dir: '',
+      titleDir,
+      sheetDir,
+      hi,
+      conflict: `工作表名「${String(sheetName || '').trim()}」识别为「${sheetDir}」，但表内题头识别为「${titleDir}」，存在方向冲突，请在上方「单据方向」明确选择后再导入`,
+    };
+  }
+  return { dir: titleDir || sheetDir || '', titleDir, sheetDir, hi, conflict: '' };
+}
+function docSheetToRows(aoa, opts = {}) {
+  const simpleMode = !!opts.simpleMode;
+  const activeCols = typeof getDocImportCols === 'function'
+    ? getDocImportCols(simpleMode)
+    : (simpleMode
+        ? [
+            ...DOC_IMPORT_COLS.map(([k, l, al]) => {
+              if (k === 'doc') return [k, l, al.filter(x => x !== '预留单号')];
+              if (k === 'qty') return [k, l, [...al, '出库数量', '入库数量', '实收数量', '实发数量']];
+              if (k === 'price') return [k, l, [...al, '单价元']];
+              if (k === 'amount') return [k, l, [...al, '总价', '总价元', '价税合计']];
+              return [k, l, al];
+            }),
+            ['reserveNo', '预留单号', ['预留号']],
+            ['seqNo', '序号', ['行号']]
+          ]
+        : DOC_IMPORT_COLS);
+  const curReG = /[（(]\s*(?:cny|rmb|usd|php|hkd|eur|gbp|jpy|myr|thb|vnd|idr|sgd|人民币|元|比索|美元)\s*[）)]/gi;
+  const norm = s => String(s ?? '').replace(curReG, '').replace(/[\s*＊()（）]/g, '').toLowerCase();
+  const hi = typeof findDocImportHeaderRow === 'function'
+    ? findDocImportHeaderRow(aoa, simpleMode)
+    : (() => {
+        if (!Array.isArray(aoa)) return -1;
+        const docHdrAliases = activeCols[0][2].concat(activeCols[0][1]).map(norm);
+        const skuHdrAliases = (activeCols.find(c => c[0] === 'sku')?.[2] || []).concat('商品编码').map(norm);
+        const qtyHdrAliases = (activeCols.find(c => c[0] === 'qty')?.[2] || []).concat(['数量', 'qty']).map(norm);
+        let idx = aoa.findIndex(r => Array.isArray(r) && r.some(c => docHdrAliases.includes(norm(c))));
+        if (idx < 0) idx = aoa.findIndex(r => Array.isArray(r) && r.some(c => skuHdrAliases.includes(norm(c))) && r.some(c => qtyHdrAliases.includes(norm(c))));
+        return idx;
+      })();
   if (hi < 0) throw new Error('没找到表头，需要包含「单据编号」或「商品编码/物资编码 + 数量/出库数量」列，建议下载模板填写');
   const titleDir = detectDocDirFromTitle(aoa, hi);
   const map = {};
@@ -15927,19 +15983,64 @@ async function docImportOpen(opts = {}) {
   if ($('#docTplOut')) $('#docTplOut').onclick = downloadSimpleOutboundTemplate;
   if ($('#docTplFull')) $('#docTplFull').onclick = downloadDocTemplate;
   const whRestricted = (typeof db !== 'undefined' && Array.isArray(db?.warehouses)) && activeWhs.length === 0;
+  let manualDir = initDir || '';
+  let manualDirOrigin = initDir ? 'init' : 'none'; // 'none' | 'init' | 'pre' | 'post'
+  let lastDirDet = { dir: '', titleDir: '', sheetDir: '', hi: -1, conflict: '' };
+  let dirConflictState = { blocking: false, needsAck: false, msg: '', isInfo: false };
+  const evalDirConflict = () => {
+    if (!lastAoa) { dirConflictState = { blocking: false, needsAck: false, msg: '', isInfo: false }; return; }
+    if (manualDir) {
+      if (manualDirOrigin === 'post') {
+        const overrideMsg = lastDirDet.conflict
+          ? `${lastDirDet.conflict}；已按您当前手动选择「${manualDir}」解析`
+          : (lastDirDet.dir && lastDirDet.dir !== manualDir ? `当前已手动覆盖为「${manualDir}」（表内/表名识别为「${lastDirDet.dir}」）` : '');
+        dirConflictState = { blocking: false, needsAck: false, msg: overrideMsg, isInfo: !!overrideMsg };
+      } else if (lastDirDet.conflict) {
+        dirConflictState = { blocking: false, needsAck: true, msg: `${lastDirDet.conflict}；当前手动方向为「${manualDir}」，请核对并勾选下方确认框后再导入`, isInfo: false };
+      } else if (lastDirDet.dir && lastDirDet.dir !== manualDir) {
+        dirConflictState = { blocking: false, needsAck: true, msg: `当前手动选择默认方向为「${manualDir}」，但当前工作表/题头识别为「${lastDirDet.dir}」，存在方向冲突，请核对并勾选下方确认框后再导入`, isInfo: false };
+      } else {
+        dirConflictState = { blocking: false, needsAck: false, msg: '', isInfo: false };
+      }
+      return;
+    }
+    if (lastDirDet.conflict) {
+      dirConflictState = { blocking: true, needsAck: false, msg: lastDirDet.conflict, isInfo: false };
+    } else {
+      dirConflictState = { blocking: false, needsAck: false, msg: '', isInfo: false };
+    }
+  };
+  const applySheetDirection = (aoa, sheetName) => {
+    lastDirDet = typeof detectDocSheetDirection === 'function'
+      ? detectDocSheetDirection(aoa, sheetName, simpleOn)
+      : { dir: '', titleDir: '', sheetDir: '', hi: -1, conflict: '' };
+    if (manualDir) {
+      if (manualDirOrigin === 'post') manualDirOrigin = 'pre';
+      if ($('#docImpDir')) $('#docImpDir').value = manualDir;
+    } else {
+      // Never leak previous auto-inferred direction into a new file or sheet
+      if ($('#docImpDir')) {
+        $('#docImpDir').value = (simpleOn && !lastDirDet.conflict && lastDirDet.dir) ? lastDirDet.dir : '';
+      }
+    }
+    evalDirConflict();
+  };
   const syncDocConfirm = () => {
     const sum = lastPreview?.summary;
     const autoOn = !!$('#docAutoCreate')?.checked;
     const canAuto = !!lastPreview?.canAutoCreate;
     const amtWarnCnt = sum?.amountWarningCount || 0;
     const amtAckOk = !simpleOn || amtWarnCnt === 0 || !!$('#docAmtAck')?.checked;
-    const disabled = !pending || !sum || sum.error > 0 || (sum.missing > 0 && (!autoOn || !canAuto)) || !amtAckOk || whRestricted;
+    const dirAckOk = !dirConflictState.blocking && (!dirConflictState.needsAck || !!$('#docDirConflictAck')?.checked);
+    const disabled = !pending || !sum || sum.error > 0 || (sum.missing > 0 && (!autoOn || !canAuto)) || !amtAckOk || !dirAckOk || whRestricted;
     $('#docConfirm').disabled = disabled;
     const tipEl = $('#docBlockReason');
     if (!tipEl) return;
     if (!disabled) { tipEl.style.display = 'none'; tipEl.textContent = ''; return; }
     let msg = '';
     if (whRestricted) msg = '当前账号没有可用的已授权写入仓库，请联系管理员在「系统设置 → 仓库管理」核对仓库权限配置。';
+    else if (dirConflictState.blocking) msg = dirConflictState.msg;
+    else if (!dirAckOk) msg = '当前无法导入：存在方向冲突，请先勾选上方方向差异确认框或调整「单据方向」。';
     else if (sum?.error > 0) {
       const firstErr = (lastPreview?.rows || []).find(r => r.status === 'error' && r.errs?.length);
       msg = `当前无法导入：共 ${sum.error} 行异常` + (firstErr ? `（第 ${firstErr.rowNo} 行：${firstErr.errs.join('；')}）` : '');
@@ -15952,9 +16053,20 @@ async function docImportOpen(opts = {}) {
     }
     if (msg) { tipEl.textContent = msg; tipEl.style.display = 'block'; } else { tipEl.style.display = 'none'; }
   };
+  const renderDirBanner = () => {
+    if (!dirConflictState.msg) return '';
+    if (dirConflictState.isInfo) {
+      return `<div id="docDirBanner" class="tip-line" style="margin:0 0 8px;background:var(--primary-soft)">${esc(dirConflictState.msg)}</div>`;
+    }
+    return `<div id="docDirBanner" class="note red" style="margin:0 0 8px"><b>方向冲突提醒：</b>${esc(dirConflictState.msg)}${dirConflictState.needsAck ? '<div style="margin-top:6px"><label class="chk" style="margin:0"><input type="checkbox" id="docDirConflictAck">我已核对方向差异，确认按当前所选方向导入</label></div>' : ''}</div>`;
+  };
   const runPreview = async () => {
     if (!lastAoa) return;
     pending = null; lastPreview = null; $('#docConfirm').disabled = true;
+    if (dirConflictState.blocking) {
+      $('#docImportRes').innerHTML = `<div id="docBlockReason" class="note red" style="margin:0 0 8px">${esc(dirConflictState.msg)}</div><p class="sub-t">待预览：${esc(lastFileName)} — 请先在上方「单据方向」明确选择入库或出库后再继续预览。</p>`;
+      return;
+    }
     try {
       busy(true);
       const defaultDir = $('#docImpDir')?.value || '';
@@ -16031,35 +16143,33 @@ async function docImportOpen(opts = {}) {
         if (m.status === 'ambiguous') return `<label class="chk" style="font-size:12px"><input type="checkbox" data-ambig-idx="${idx}" checked><span class="badge orange plain">歧义确认(FIFO)</span></label><div class="sub-t">${esc((m.allocations || []).map(a => `${a.requestNo}·${a.demandUnitName || '-'}(${a.qty})`).join('、'))}</div>`;
         return `<span class="badge gray plain">计划外入库</span>`;
       };
-      $('#docImportRes').innerHTML = `<div id="docBlockReason" class="note red" style="display:none;margin:0 0 8px"></div><p>待导入：${esc(lastFileName)} · 共 <b>${sm.total}</b> 行 · <span class="badge green plain">已匹配 ${sm.matched}</span> <span class="badge orange plain">未建档 ${sm.missing}（${sm.newProductCount} 个新商品）</span> <span class="badge red plain">异常 ${sm.error}</span>${ambigCount ? ` · <span style="color:var(--orange)">有 ${ambigCount} 行多计划歧义</span>` : ''}${hasFreight ? ' · <span style="color:var(--orange)">已识别按行运费</span>' : ''}</p>${mapBannerHtml}${amtAckPanel}${missingPanel}<div class="table-wrap" style="max-height:42vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>来源单号</th><th>方向</th><th>仓库</th><th>往来单位 / 部门 / 领用人</th><th>编码 / 名称 / 规格</th><th>数量</th><th>校验状态</th><th>计划核销</th><th class="num">商品成本</th><th class="num">运费分摊</th><th class="num">到岸成本</th></tr></thead><tbody>${rows.slice(0,100).map((r,idx)=>{const pr=pv.rows[idx]||{status:'error',errs:[]};const metaExtra=[pr.useDept||r.useDept,pr.handler||r.handler].filter(Boolean).join(' / ');const noteDisp=[pr.note||r.note||'',r.remark&&!String(pr.note||r.note||'').includes(String(r.remark))?`备注: ${r.remark}`:''].filter(Boolean).join('；');return `<tr><td>${r._row}</td>${cell(r,'doc',r.doc)}${cell(r,'dir',r.dir)}${cell(r,'wh',pr.wh||r.wh||curWhLabel)}<td>${esc(r.party||'')}${metaExtra?`<div class="sub-t">${esc(metaExtra)}</div>`:''}</td><td>${esc(pr.sku||r.sku||r.barcode||'-')}${pr.name?`<div class="sub-t">${esc(pr.name)}${pr.spec?' · '+esc(pr.spec):''}</div>`:''}${noteDisp?`<div class="sub-t" title="${esc(noteDisp)}">${esc(noteDisp.length>60?noteDisp.slice(0,60)+'…':noteDisp)}</div>`:''}</td><td>${esc(r.qty)}</td><td>${statusBadge(pr)}</td><td>${matchBadge(idx)}</td>${rowCostHtml(r)}</tr>`;}).join('')}</tbody></table></div>${rows.length>100?'<p>此处展示前 100 行；确认后校验并导入全部 '+rows.length+' 行。</p>':''}`;
+      $('#docImportRes').innerHTML = `<div id="docBlockReason" class="note red" style="display:none;margin:0 0 8px"></div>${renderDirBanner()}<p>待导入：${esc(lastFileName)} · 共 <b>${sm.total}</b> 行 · <span class="badge green plain">已匹配 ${sm.matched}</span> <span class="badge orange plain">未建档 ${sm.missing}（${sm.newProductCount} 个新商品）</span> <span class="badge red plain">异常 ${sm.error}</span>${ambigCount ? ` · <span style="color:var(--orange)">有 ${ambigCount} 行多计划歧义</span>` : ''}${hasFreight ? ' · <span style="color:var(--orange)">已识别按行运费</span>' : ''}</p>${mapBannerHtml}${amtAckPanel}${missingPanel}<div class="table-wrap" style="max-height:42vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>来源单号</th><th>方向</th><th>仓库</th><th>往来单位 / 部门 / 领用人</th><th>编码 / 名称 / 规格</th><th>数量</th><th>校验状态</th><th>计划核销</th><th class="num">商品成本</th><th class="num">运费分摊</th><th class="num">到岸成本</th></tr></thead><tbody>${rows.slice(0,100).map((r,idx)=>{const pr=pv.rows[idx]||{status:'error',errs:[]};const metaExtra=[pr.useDept||r.useDept,pr.handler||r.handler].filter(Boolean).join(' / ');const noteDisp=[pr.note||r.note||'',r.remark&&!String(pr.note||r.note||'').includes(String(r.remark))?`备注: ${r.remark}`:''].filter(Boolean).join('；');return `<tr><td>${r._row}</td>${cell(r,'doc',r.doc)}${cell(r,'dir',r.dir)}${cell(r,'wh',pr.wh||r.wh||curWhLabel)}<td>${esc(r.party||'')}${metaExtra?`<div class="sub-t">${esc(metaExtra)}</div>`:''}</td><td>${esc(pr.sku||r.sku||r.barcode||'-')}${pr.name?`<div class="sub-t">${esc(pr.name)}${pr.spec?' · '+esc(pr.spec):''}</div>`:''}${noteDisp?`<div class="sub-t" title="${esc(noteDisp)}">${esc(noteDisp.length>60?noteDisp.slice(0,60)+'…':noteDisp)}</div>`:''}</td><td>${esc(r.qty)}</td><td>${statusBadge(pr)}</td><td>${matchBadge(idx)}</td>${rowCostHtml(r)}</tr>`;}).join('')}</tbody></table></div>${rows.length>100?'<p>此处展示前 100 行；确认后校验并导入全部 '+rows.length+' 行。</p>':''}`;
       $('#docImportRes')._matchMap = matchMap;
       if ($('#docAutoCreate')) $('#docAutoCreate').onchange = syncDocConfirm;
       if ($('#docAmtAck')) $('#docAmtAck').onchange = syncDocConfirm;
+      if ($('#docDirConflictAck')) $('#docDirConflictAck').onchange = syncDocConfirm;
       if ($('#docExportMissing')) $('#docExportMissing').onclick = () => exportMissingProductsSheet(pv.missingProducts, '采购入库未建档商品清单');
       syncDocConfirm();
-    } catch (err) { $('#docImportRes').textContent = err.message; }
+    } catch (err) { $('#docImportRes').innerHTML = `${renderDirBanner()}<div class="note red">${esc(err.message)}</div>`; }
     finally { busy(false); }
   };
   if ($('#docImpWh')) $('#docImpWh').onchange = () => { if (lastAoa) runPreview(); };
-  if ($('#docImpDir')) $('#docImpDir').onchange = () => { if (lastAoa) runPreview(); };
+  if ($('#docImpDir')) $('#docImpDir').onchange = () => {
+    const val = $('#docImpDir').value || '';
+    if (val) { manualDir = val; manualDirOrigin = lastAoa ? 'post' : 'pre'; }
+    else { manualDir = ''; manualDirOrigin = 'none'; }
+    evalDirConflict();
+    if (lastAoa) runPreview();
+  };
   if ($('#docImpDefDate')) $('#docImpDefDate').onchange = () => { if (lastAoa) runPreview(); };
   if ($('#docImpReserveGroup')) $('#docImpReserveGroup').onchange = () => { if (lastAoa) runPreview(); };
-  const inferDirFromSheetName = name => {
-    const t = String(name || '').trim();
-    if (/入库/.test(t) && !/出库/.test(t)) return '入库';
-    if (/(出库|领用|领料)/.test(t) && !/入库/.test(t)) return '出库';
-    return '';
-  };
   if ($('#docImpSheet')) $('#docImpSheet').onchange = () => {
     const idx = Number($('#docImpSheet').value);
     const s = lastWbInfo?.sheets?.[idx];
     if (s && !s.isGuide && !s.isSummaryLike) {
       lastAoa = s.aoa;
       lastFileName = `${lastWbInfo.fileName} [${s.name}]`;
-      if (simpleOn && !initDir && $('#docImpDir')) {
-        const inferred = inferDirFromSheetName(s.name);
-        if (inferred) $('#docImpDir').value = inferred;
-      }
+      applySheetDirection(s.aoa, s.name);
       runPreview();
     }
   };
@@ -16085,15 +16195,9 @@ async function docImportOpen(opts = {}) {
           wrap.style.display = 'none';
         }
       }
-      if ($('#docImpDir')) $('#docImpDir').value = initDir;
-      if (simpleOn && !initDir && $('#docImpDir')) {
-        const hiTmp = (firstOk.aoa || []).findIndex(r => Array.isArray(r) && r.some(c => /编码|sku|单号|单据/i.test(String(c ?? ''))));
-        const tDir = hiTmp > 0 ? detectDocDirFromTitle(firstOk.aoa, hiTmp) : '';
-        const inferred = tDir || inferDirFromSheetName(firstOk.name);
-        if (inferred) $('#docImpDir').value = inferred;
-      }
       lastAoa = firstOk.aoa;
       lastFileName = selectable.length > 1 ? `${file.name} [${firstOk.name}]` : file.name;
+      applySheetDirection(firstOk.aoa, firstOk.name);
       await runPreview();
     } catch (err) { pending = null; lastPreview = null; lastAoa = null; $('#docConfirm').disabled = true; $('#docImportRes').textContent = err.message; }
     finally { busy(false); e.target.value = ''; }

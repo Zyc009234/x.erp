@@ -26,7 +26,7 @@ function makeImportVm(extra = {}) {
   const docColsStart = HTML.indexOf('const DOC_IMPORT_COLS = [');
   const docColsEnd = HTML.indexOf('];', docColsStart) + 2;
   const docColsCode = HTML.slice(docColsStart, docColsEnd);
-  const docFnCode = extractSlice(HTML, 'function detectDocDirFromTitle(', 'async function exportMissingProductsSheet(');
+  const docFnCode = extractSlice(HTML, 'function getDocImportCols(', 'async function exportMissingProductsSheet(');
   const simpleDocTplCode = extractSlice(HTML, 'function buildSimpleInboundTemplateWorkbook(', 'async function docImportOpen(');
   const ctx = vm.createContext({
     customDefs: () => [],
@@ -445,4 +445,48 @@ test('Dot P1-1 & P1-2: OFF parity (30-col DOC_IMPORT_COLS, 预留单号→doc, 0
   assert.match(actual[0].remark, /成本中心:CC-甲/);
   const ending = ctxOff.extractBalanceSheetRows(flatAoa, flatInfo, { qtyGroup: 'ending_book', defaultWh: wh.name });
   assert.equal(ending[0].stock, 17);
+});
+
+test('Dot P1-direction: shared header detection, sheet vs title direction detection, and conflict handling', () => {
+  const ctx = makeImportVm({ db: { settings: { simpleImportTemplates: true } } });
+
+  // Sheet 1: named 入库明细 with inbound title
+  const s1Aoa = [
+    ['物资入库单'],
+    ['物资编码', '物资名称', '数量', '单价'],
+    ['000100', '垫片', 5, 2],
+  ];
+  const d1 = ctx.detectDocSheetDirection(s1Aoa, '入库明细', true);
+  assert.equal(d1.dir, '入库');
+  assert.equal(d1.titleDir, '入库');
+  assert.equal(d1.sheetDir, '入库');
+  assert.equal(d1.conflict, '');
+
+  // Sheet 2: named 明细 (neutral) with outbound title -> MUST detect 出库
+  const s2Aoa = [
+    ['2026年12月物资出库明细表'],
+    ['序号', '物资编码', '物资描述', '计量单位', '单价（元）', '出库数量'],
+    [1, '000100', '垫片', '个', 2, 3],
+  ];
+  const d2 = ctx.detectDocSheetDirection(s2Aoa, '明细', true);
+  assert.equal(d2.dir, '出库');
+  assert.equal(d2.titleDir, '出库');
+  assert.equal(d2.sheetDir, '');
+  assert.equal(d2.conflict, '');
+
+  // Sheet 3: named 明细 (neutral) with NO direction in title -> MUST return '' (never leak previous auto dir)
+  const s3Aoa = [
+    ['物资编码', '物资名称', '数量'],
+    ['000100', '垫片', 1],
+  ];
+  const d3 = ctx.detectDocSheetDirection(s3Aoa, '明细', true);
+  assert.equal(d3.dir, '');
+  assert.equal(d3.conflict, '');
+
+  // Sheet 4: sheet name says 入库, title says 出库 -> MUST report conflict & leave dir ''
+  const d4 = ctx.detectDocSheetDirection(s2Aoa, '入库明细', true);
+  assert.equal(d4.dir, '');
+  assert.equal(d4.titleDir, '出库');
+  assert.equal(d4.sheetDir, '入库');
+  assert.match(d4.conflict, /冲突/);
 });
