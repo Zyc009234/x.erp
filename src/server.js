@@ -15683,8 +15683,22 @@ function activeWorkspaceProfile() {
   const wp = s && s.workspaceProfile;
   if (!wp || wp.enabled === false || !wp.id) return null;
   const def = WORKSPACE_PROFILES[wp.id];
-  if (!def) return null;
-  return hasFeature(def.feature) ? def : null;
+  if (!def || !hasFeature(def.feature)) return null;
+  // Optional scrap records tab under inventory_lite: only exposed when explicitly enabled in general settings
+  const scrapOn = Boolean(s && s.scrapMaterialConfig && s.scrapMaterialConfig.enabled);
+  if (def.id !== 'inventory_lite' || !scrapOn) return def;
+  const invTabs = def.invTabs.includes('scrap') ? def.invTabs : [...def.invTabs, 'scrap'];
+  const allowedCols = def.allowedCols.includes('scrapRecords') ? def.allowedCols : [...def.allowedCols, 'scrapRecords'];
+  const navGroups = def.navGroups.map(g => {
+    if (g.group !== '库存管理') return g;
+    const items = Array.isArray(g.items) ? g.items : [];
+    if (items.some(it => it.key === 'scrap' || it.invTab === 'scrap')) return g;
+    return {
+      ...g,
+      items: [...items, { key: 'scrap', label: '废旧物资', icon: 'box', page: 'inventory', invTab: 'scrap', perm: ['inv.view', 'inv.in', 'inv.out'] }],
+    };
+  });
+  return { ...def, invTabs, allowedCols, navGroups };
 }
 function isDonateHidden() {
   const wp = activeWorkspaceProfile();
