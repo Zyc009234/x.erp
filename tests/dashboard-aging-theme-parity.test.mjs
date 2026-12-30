@@ -679,3 +679,69 @@ test('Average age weights partially-dated rows by datedQty and surfaces per-unit
   assert.ok(view.innerHTML.includes('总计按原数加权估算'), 'must disclose raw-qty weighted estimation');
   assert.ok(view.innerHTML.includes('已剔除日期缺失量'), 'must note exclusion of undated qty');
 });
+
+test('Dot 12:36 P2: aging status column renders side-by-side badges for missing-date, stale, longIdle without hiding or mislabeling normal', () => {
+  const seedDb = {
+    settings: {
+      company: '状态并列展示测试',
+      inventoryAlertConfig: { staleDays: 90, idleDays: 60, catStaleDays: {}, whStaleDays: {} },
+    },
+    warehouses: [{ id: 'w1', name: '主仓' }],
+    products: [
+      // Partially dated (unconfirmedDate=true) AND 100d idle (stale=true & longIdle=true)
+      { id: 'p_both', sku: 'BOTH-1', name: '缺日期兼呆滞长期未耗', unit: '件', cost: 10, stock: 10, safety: 0, wh: { w1: 10 }, createdAt: '' },
+      // Fully dated, 70d idle: idleDays(60) <= 70 < staleDays(90) -> longIdle=true, stale=false!
+      { id: 'p_long_only', sku: 'LONG-1', name: '仅长期未耗', unit: '件', cost: 10, stock: 5, safety: 0, wh: { w1: 5 }, createdAt: '2026-10-21' },
+      // Purely unconfirmed (no date anywhere) -> unconfirmedDate=true, stale=false, longIdle=false
+      { id: 'p_unc_only', sku: 'UNC-1', name: '纯日期缺失', unit: '件', cost: 10, stock: 3, safety: 0, wh: { w1: 3 }, createdAt: '' },
+      // Fresh item -> none -> 正常
+      { id: 'p_norm', sku: 'NORM-1', name: '正常件', unit: '件', cost: 10, stock: 2, safety: 0, wh: { w1: 2 }, createdAt: '2026-12-25' },
+    ],
+    stockLogs: [
+      { productId: 'p_both', kind: '采购入库', qty: 4, date: '2026-09-21', wh: 'w1' }, // 100d before 2026-12-30; remaining 6 undated
+      { productId: 'p_long_only', kind: '采购入库', qty: 5, date: '2026-10-21', wh: 'w1' }, // 70d before 2026-12-30
+      { productId: 'p_norm', kind: '采购入库', qty: 2, date: '2026-12-25', wh: 'w1' }, // 5d before 2026-12-30
+    ],
+    sales: [], purchases: [], customers: [], suppliers: [],
+  };
+  const { ctx, view } = makeDashVm({ db: seedDb, today: '2026-12-30' });
+  let mountedOpts = null;
+  ctx.getState = () => ({ f: {} });
+  ctx.catFilterOpts = () => [];
+  ctx.cats = () => [];
+  ctx.whOpts = () => '';
+  ctx.toolbar = () => '';
+  ctx.mountList = (_id, opts) => { mountedOpts = opts; };
+  ctx.money = n => `¥${Number(n || 0).toFixed(2)}`;
+  ctx.document.querySelector = s => (s === '#view' || s === '#invCard') ? view : { onchange: null };
+  ctx.$ = ctx.document.querySelector;
+  vm.runInContext(extractBetween('function pageAging(', '\n/* ---------- 往来对账单'), ctx);
+  ctx.pageAging();
+
+  const statusCol = mountedOpts.columns.find(c => c.t === '状态');
+  const bySku = sku => mountedOpts.rows().find(r => r.p.sku === sku);
+
+  const bothHtml = statusCol.r(bySku('BOTH-1'));
+  assert.ok(bothHtml.includes('日期缺失'), 'BOTH-1 must show 日期缺失');
+  assert.ok(bothHtml.includes('呆滞 100 天'), 'BOTH-1 must show 呆滞 100 天 alongside 日期缺失');
+  assert.ok(bothHtml.includes('长期未耗'), 'BOTH-1 must show 长期未耗 alongside 日期缺失');
+  assert.ok(!bothHtml.includes('正常'), 'BOTH-1 must not show 正常');
+
+  const longHtml = statusCol.r(bySku('LONG-1'));
+  assert.ok(longHtml.includes('长期未耗'), 'LONG-1 must show 长期未耗 even when stale=false');
+  assert.ok(!longHtml.includes('呆滞 '), 'LONG-1 must not show 呆滞 when idle < effStale');
+  assert.ok(!longHtml.includes('正常'), 'LONG-1 must NOT be mislabeled 正常');
+
+  const uncHtml = statusCol.r(bySku('UNC-1'));
+  assert.ok(uncHtml.includes('日期缺失'), 'UNC-1 must show 日期缺失');
+  assert.ok(!uncHtml.includes('呆滞 ') && !uncHtml.includes('长期未耗') && !uncHtml.includes('正常'));
+
+  const normHtml = statusCol.r(bySku('NORM-1'));
+  assert.ok(normHtml.includes('正常'), 'NORM-1 must show 正常');
+  assert.ok(!normHtml.includes('日期缺失') && !normHtml.includes('呆滞 ') && !normHtml.includes('长期未耗'));
+
+  // Confirm filters stay exact and unchanged
+  assert.deepEqual(mountedOpts.rows().filter(r => mountedOpts.filters[0].test(r, '1')).map(r => r.p.sku), ['BOTH-1']);
+  assert.deepEqual(mountedOpts.rows().filter(r => mountedOpts.filters[0].test(r, 'idle')).map(r => r.p.sku).sort(), ['BOTH-1', 'LONG-1']);
+  assert.deepEqual(mountedOpts.rows().filter(r => mountedOpts.filters[1].test(r, 'unconfirmed')).map(r => r.p.sku).sort(), ['BOTH-1', 'UNC-1']);
+});

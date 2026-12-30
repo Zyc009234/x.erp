@@ -8978,7 +8978,14 @@ function pageAging() {
     ...AGE_BUCKETS.map(([, l], k) => ({t:l, cls:'num', r:r => r.b[k] ? `<span class="${k >= 3 ? 'neg' : ''}">${num(r.b[k])}</span>` : '<span class="sub-t">-</span>', s:r => r.b[k]})),
     {t:'平均库龄', cls:'num', r:r => r.age == null ? '<span class="sub-t">无法确认</span>' : `${r.age} 天${r.estimated ? ' <span class="sub-t">估</span>' : ''}`, s:r => r.age ?? -1},
     {t:'最近出库', r:r => r.lastOut || '<span class="sub-t">从未出库</span>', s:r => r.lastOut},
-    {t:'状态', r:r => r.unconfirmedDate ? badge('日期缺失', 'orange') : `<span title="生效呆滞阈值 ${r.effStale} 天">${r.stale ? badge(`呆滞 ${r.idle} 天`, 'red') + (r.longIdle ? ` ${badge('长期未耗', 'orange')}` : '') : badge('正常', 'green')}</span>${(effManual == null && r.effStale !== cfg.staleDays) ? `<div class="sub-t">规则阈值 ${r.effStale} 天</div>` : ''}`, s:r => r.idle ?? -1}
+    {t:'状态', r:r => {
+      const tags = [];
+      if (r.unconfirmedDate) tags.push(badge('日期缺失', 'orange'));
+      if (r.stale) tags.push(badge(`呆滞 ${r.idle} 天`, 'red'));
+      if (r.longIdle) tags.push(badge('长期未耗', 'orange'));
+      if (!tags.length) tags.push(badge('正常', 'green'));
+      return `<span title="生效呆滞阈值 ${r.effStale} 天" style="display:inline-flex;flex-wrap:wrap;gap:4px">${tags.join('')}</span>${(effManual == null && r.effStale !== cfg.staleDays) ? `<div class="sub-t">规则阈值 ${r.effStale} 天</div>` : ''}`;
+    }, s:r => r.idle ?? -1}
   ], exp:{name:'库龄分析', cols:[['商品编码', r => r.p.sku], ['商品名称', r => r.p.name], ['单位', r => r.p.unit || '件'], ['库存', r => r.stock ?? r.p.stock], ...(mo ? [['库存金额', r => r.amount.toFixed(2)]] : []),
     ...AGE_BUCKETS.map(([, l], k) => [l, r => r.b[k]]), ['日期缺失无法确认', r => r.unconfirmedQty || 0], ['平均库龄（天）', r => r.age == null ? '无法确认' : r.age], ['最近出库', r => r.lastOut], ['未出库天数', r => r.idle == null ? '无法确认' : r.idle], ['呆滞', r => r.stale ? '是' : ''], ['长期未消耗', r => r.longIdle ? '是' : ''], ['生效呆滞阈值（天）', r => r.effStale]]}});
   $('#agStale').onchange = e => {
