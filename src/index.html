@@ -14663,7 +14663,7 @@ function importOpen() {
         if (simpleOn) {
           const wbInfo = (typeof readWorkbookSheets === 'function' && (simpleOn || typeof readSheet !== 'function'))
         ? await readWorkbookSheets(file)
-        : { sheets: [{ name: file.name, aoa: await readSheet(file), isGuide: false, isSummaryLike: false }], is1904: false, fileName: file.name };
+        : { sheets: [{ name: '', aoa: await readSheet(file), isGuide: false, isSummaryLike: false }], is1904: false, fileName: file.name };
           const dataSheets = wbInfo.sheets.filter(s => !s.isGuide);
           const singleOk = dataSheets.length === 1 && !dataSheets[0].isSummaryLike && !detectBalanceSheetInfo(dataSheets[0].aoa);
           if (wbInfo.sheets.length > 1 && !singleOk) {
@@ -15987,18 +15987,34 @@ async function docImportOpen(opts = {}) {
   let manualDirOrigin = initDir ? 'init' : 'none'; // 'none' | 'init' | 'pre' | 'post'
   let lastDirDet = { dir: '', titleDir: '', sheetDir: '', hi: -1, conflict: '' };
   let dirConflictState = { blocking: false, needsAck: false, msg: '', isInfo: false };
+  const summarizeRowDirs = (rows, defaultDir = '') => {
+    if (!Array.isArray(rows) || !rows.length) return { countsText: '', explicitCnt: 0, fallbackCnt: 0, total: 0 };
+    const counts = new Map();
+    let explicitCnt = 0, fallbackCnt = 0;
+    for (const r of rows) {
+      const d = String(r?.dir || '').trim() || '未填方向';
+      counts.set(d, (counts.get(d) || 0) + 1);
+      if (r?._inherited?.dir && defaultDir) fallbackCnt++;
+      else if (!r?._inherited?.dir && !r?._inherited?.dirTitle) explicitCnt++;
+    }
+    const countsText = [...counts.entries()].map(([k, v]) => `${k} ${v} 行`).join('、');
+    return { countsText, explicitCnt, fallbackCnt, total: rows.length };
+  };
   const evalDirConflict = () => {
-    if (!lastAoa) { dirConflictState = { blocking: false, needsAck: false, msg: '', isInfo: false }; return; }
+    if (!lastAoa || !simpleOn) {
+      dirConflictState = { blocking: false, needsAck: false, msg: '', isInfo: false };
+      return;
+    }
     if (manualDir) {
       if (manualDirOrigin === 'post') {
         const overrideMsg = lastDirDet.conflict
-          ? `${lastDirDet.conflict}；已按您当前手动选择「${manualDir}」解析`
-          : (lastDirDet.dir && lastDirDet.dir !== manualDir ? `当前已手动覆盖为「${manualDir}」（表内/表名识别为「${lastDirDet.dir}」）` : '');
+          ? `${lastDirDet.conflict}；默认方向「${manualDir}」仅对缺少方向的行生效，行内已填写方向保持原样`
+          : (lastDirDet.dir && lastDirDet.dir !== manualDir ? `当前默认方向设为「${manualDir}」（表内/表名识别为「${lastDirDet.dir}」），仅对缺少方向的行生效，行内已填写方向保持原样` : '');
         dirConflictState = { blocking: false, needsAck: false, msg: overrideMsg, isInfo: !!overrideMsg };
       } else if (lastDirDet.conflict) {
-        dirConflictState = { blocking: false, needsAck: true, msg: `${lastDirDet.conflict}；当前手动方向为「${manualDir}」，请核对并勾选下方确认框后再导入`, isInfo: false };
+        dirConflictState = { blocking: false, needsAck: true, msg: `${lastDirDet.conflict}；当前手动默认方向「${manualDir}」仅对缺少方向的行生效，行内已填写方向保持原样，请核对并勾选下方确认框后再导入`, isInfo: false };
       } else if (lastDirDet.dir && lastDirDet.dir !== manualDir) {
-        dirConflictState = { blocking: false, needsAck: true, msg: `当前手动选择默认方向为「${manualDir}」，但当前工作表/题头识别为「${lastDirDet.dir}」，存在方向冲突，请核对并勾选下方确认框后再导入`, isInfo: false };
+        dirConflictState = { blocking: false, needsAck: true, msg: `当前手动默认方向为「${manualDir}」（仅对缺少方向的行生效），但当前工作表/题头识别为「${lastDirDet.dir}」，请核对并勾选下方确认框后再导入`, isInfo: false };
       } else {
         dirConflictState = { blocking: false, needsAck: false, msg: '', isInfo: false };
       }
@@ -16011,7 +16027,7 @@ async function docImportOpen(opts = {}) {
     }
   };
   const applySheetDirection = (aoa, sheetName) => {
-    lastDirDet = typeof detectDocSheetDirection === 'function'
+    lastDirDet = (simpleOn && typeof detectDocSheetDirection === 'function')
       ? detectDocSheetDirection(aoa, sheetName, simpleOn)
       : { dir: '', titleDir: '', sheetDir: '', hi: -1, conflict: '' };
     if (manualDir) {
@@ -16053,12 +16069,17 @@ async function docImportOpen(opts = {}) {
     }
     if (msg) { tipEl.textContent = msg; tipEl.style.display = 'block'; } else { tipEl.style.display = 'none'; }
   };
-  const renderDirBanner = () => {
+  const renderDirBanner = (rows = null, defaultDir = '') => {
     if (!dirConflictState.msg) return '';
-    if (dirConflictState.isInfo) {
-      return `<div id="docDirBanner" class="tip-line" style="margin:0 0 8px;background:var(--primary-soft)">${esc(dirConflictState.msg)}</div>`;
+    const ds = summarizeRowDirs(rows, defaultDir);
+    const detailHtml = ds.total
+      ? ` <span style="opacity:.9">（实际解析行方向：<b>${esc(ds.countsText)}</b>${defaultDir ? `，其中套用默认方向 ${ds.fallbackCnt} 行、保留表内行方向 ${ds.explicitCnt} 行` : ''}）</span>`
+      : '';
+    if (dirConflictState.isInfo || (dirConflictState.needsAck && !lastDirDet.conflict && ds.total > 0 && ds.fallbackCnt === 0 && ds.explicitCnt === ds.total)) {
+      const noFallbackNote = (dirConflictState.needsAck && ds.fallbackCnt === 0) ? '；表内每行均已填写方向，0 行套用默认方向' : '';
+      return `<div id="docDirBanner" class="tip-line" style="margin:0 0 8px;background:var(--primary-soft)">${esc(dirConflictState.msg)}${esc(noFallbackNote)}${detailHtml}</div>`;
     }
-    return `<div id="docDirBanner" class="note red" style="margin:0 0 8px"><b>方向冲突提醒：</b>${esc(dirConflictState.msg)}${dirConflictState.needsAck ? '<div style="margin-top:6px"><label class="chk" style="margin:0"><input type="checkbox" id="docDirConflictAck">我已核对方向差异，确认按当前所选方向导入</label></div>' : ''}</div>`;
+    return `<div id="docDirBanner" class="note red" style="margin:0 0 8px"><b>方向冲突提醒：</b>${esc(dirConflictState.msg)}${detailHtml}${dirConflictState.needsAck ? '<div style="margin-top:6px"><label class="chk" style="margin:0"><input type="checkbox" id="docDirConflictAck">我已核对方向差异，确认按当前所选方向导入</label></div>' : ''}</div>`;
   };
   const runPreview = async () => {
     if (!lastAoa) return;
@@ -16143,7 +16164,19 @@ async function docImportOpen(opts = {}) {
         if (m.status === 'ambiguous') return `<label class="chk" style="font-size:12px"><input type="checkbox" data-ambig-idx="${idx}" checked><span class="badge orange plain">歧义确认(FIFO)</span></label><div class="sub-t">${esc((m.allocations || []).map(a => `${a.requestNo}·${a.demandUnitName || '-'}(${a.qty})`).join('、'))}</div>`;
         return `<span class="badge gray plain">计划外入库</span>`;
       };
-      $('#docImportRes').innerHTML = `<div id="docBlockReason" class="note red" style="display:none;margin:0 0 8px"></div>${renderDirBanner()}<p>待导入：${esc(lastFileName)} · 共 <b>${sm.total}</b> 行 · <span class="badge green plain">已匹配 ${sm.matched}</span> <span class="badge orange plain">未建档 ${sm.missing}（${sm.newProductCount} 个新商品）</span> <span class="badge red plain">异常 ${sm.error}</span>${ambigCount ? ` · <span style="color:var(--orange)">有 ${ambigCount} 行多计划歧义</span>` : ''}${hasFreight ? ' · <span style="color:var(--orange)">已识别按行运费</span>' : ''}</p>${mapBannerHtml}${amtAckPanel}${missingPanel}<div class="table-wrap" style="max-height:42vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>来源单号</th><th>方向</th><th>仓库</th><th>往来单位 / 部门 / 领用人</th><th>编码 / 名称 / 规格</th><th>数量</th><th>校验状态</th><th>计划核销</th><th class="num">商品成本</th><th class="num">运费分摊</th><th class="num">到岸成本</th></tr></thead><tbody>${rows.slice(0,100).map((r,idx)=>{const pr=pv.rows[idx]||{status:'error',errs:[]};const metaExtra=[pr.useDept||r.useDept,pr.handler||r.handler].filter(Boolean).join(' / ');const noteDisp=[pr.note||r.note||'',r.remark&&!String(pr.note||r.note||'').includes(String(r.remark))?`备注: ${r.remark}`:''].filter(Boolean).join('；');return `<tr><td>${r._row}</td>${cell(r,'doc',r.doc)}${cell(r,'dir',r.dir)}${cell(r,'wh',pr.wh||r.wh||curWhLabel)}<td>${esc(r.party||'')}${metaExtra?`<div class="sub-t">${esc(metaExtra)}</div>`:''}</td><td>${esc(pr.sku||r.sku||r.barcode||'-')}${pr.name?`<div class="sub-t">${esc(pr.name)}${pr.spec?' · '+esc(pr.spec):''}</div>`:''}${noteDisp?`<div class="sub-t" title="${esc(noteDisp)}">${esc(noteDisp.length>60?noteDisp.slice(0,60)+'…':noteDisp)}</div>`:''}</td><td>${esc(r.qty)}</td><td>${statusBadge(pr)}</td><td>${matchBadge(idx)}</td>${rowCostHtml(r)}</tr>`;}).join('')}</tbody></table></div>${rows.length>100?'<p>此处展示前 100 行；确认后校验并导入全部 '+rows.length+' 行。</p>':''}`;
+      const dirAckBypassed = !lastDirDet.conflict && (() => {
+        const ds = summarizeRowDirs(rows, defaultDir);
+        return ds.total > 0 && ds.fallbackCnt === 0 && ds.explicitCnt === ds.total;
+      })();
+      if (dirAckBypassed && dirConflictState.needsAck) {
+        dirConflictState = {
+          blocking: false,
+          needsAck: false,
+          isInfo: true,
+          msg: `当前手动默认方向为「${manualDir}」（仅对缺少方向的行生效）；表内每行均已填写方向，0 行套用默认方向`,
+        };
+      }
+      $('#docImportRes').innerHTML = `<div id="docBlockReason" class="note red" style="display:none;margin:0 0 8px"></div>${renderDirBanner(rows, defaultDir)}<p>待导入：${esc(lastFileName)} · 共 <b>${sm.total}</b> 行 · <span class="badge green plain">已匹配 ${sm.matched}</span> <span class="badge orange plain">未建档 ${sm.missing}（${sm.newProductCount} 个新商品）</span> <span class="badge red plain">异常 ${sm.error}</span>${ambigCount ? ` · <span style="color:var(--orange)">有 ${ambigCount} 行多计划歧义</span>` : ''}${hasFreight ? ' · <span style="color:var(--orange)">已识别按行运费</span>' : ''}</p>${mapBannerHtml}${amtAckPanel}${missingPanel}<div class="table-wrap" style="max-height:42vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>来源单号</th><th>方向</th><th>仓库</th><th>往来单位 / 部门 / 领用人</th><th>编码 / 名称 / 规格</th><th>数量</th><th>校验状态</th><th>计划核销</th><th class="num">商品成本</th><th class="num">运费分摊</th><th class="num">到岸成本</th></tr></thead><tbody>${rows.slice(0,100).map((r,idx)=>{const pr=pv.rows[idx]||{status:'error',errs:[]};const metaExtra=[pr.useDept||r.useDept,pr.handler||r.handler].filter(Boolean).join(' / ');const noteDisp=[pr.note||r.note||'',r.remark&&!String(pr.note||r.note||'').includes(String(r.remark))?`备注: ${r.remark}`:''].filter(Boolean).join('；');return `<tr><td>${r._row}</td>${cell(r,'doc',r.doc)}${cell(r,'dir',r.dir)}${cell(r,'wh',pr.wh||r.wh||curWhLabel)}<td>${esc(r.party||'')}${metaExtra?`<div class="sub-t">${esc(metaExtra)}</div>`:''}</td><td>${esc(pr.sku||r.sku||r.barcode||'-')}${pr.name?`<div class="sub-t">${esc(pr.name)}${pr.spec?' · '+esc(pr.spec):''}</div>`:''}${noteDisp?`<div class="sub-t" title="${esc(noteDisp)}">${esc(noteDisp.length>60?noteDisp.slice(0,60)+'…':noteDisp)}</div>`:''}</td><td>${esc(r.qty)}</td><td>${statusBadge(pr)}</td><td>${matchBadge(idx)}</td>${rowCostHtml(r)}</tr>`;}).join('')}</tbody></table></div>${rows.length>100?'<p>此处展示前 100 行；确认后校验并导入全部 '+rows.length+' 行。</p>':''}`;
       $('#docImportRes')._matchMap = matchMap;
       if ($('#docAutoCreate')) $('#docAutoCreate').onchange = syncDocConfirm;
       if ($('#docAmtAck')) $('#docAmtAck').onchange = syncDocConfirm;
@@ -16180,7 +16213,7 @@ async function docImportOpen(opts = {}) {
       busy(true);
       const wbInfo = (typeof readWorkbookSheets === 'function' && (simpleOn || typeof readSheet !== 'function'))
         ? await readWorkbookSheets(file)
-        : { sheets: [{ name: file.name, aoa: await readSheet(file), isGuide: false, isSummaryLike: false }], is1904: false, fileName: file.name };
+        : { sheets: [{ name: '', aoa: await readSheet(file), isGuide: false, isSummaryLike: false }], is1904: false, fileName: file.name };
       lastWbInfo = wbInfo;
       const selectable = wbInfo.sheets.map((s, idx) => ({ ...s, idx, blocked: s.isGuide || s.isSummaryLike }));
       const firstOk = selectable.find(s => !s.blocked) || selectable[0];
