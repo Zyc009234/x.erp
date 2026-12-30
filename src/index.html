@@ -7036,6 +7036,10 @@ const SALES_PRINT_CSS = `.sales-print .sales-meta{display:grid;grid-template-col
 .sales-print .sales-table{table-layout:fixed;min-width:0}.sales-print .sales-table th,.sales-print .sales-table td{overflow-wrap:anywhere;vertical-align:middle}
 .sales-print .sales-table .sales-number{overflow-wrap:anywhere;white-space:normal}.sales-print .sales-adjust,.sales-print .sales-receipt{display:flex;flex-wrap:wrap;justify-content:space-between;gap:1mm 8mm;margin-top:2mm;line-height:1.5}
 .sales-print .sales-notes{margin-top:2mm;line-height:1.5;overflow-wrap:anywhere}.sales-print .sales-contact{display:flex;justify-content:space-between;gap:4mm;margin-top:1mm;line-height:1.5;overflow-wrap:anywhere}
+.sales-print .sales-meta.sales-meta-compact{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:1.5mm 6mm}
+.sales-print .sales-meta.sales-meta-compact .sales-meta-item{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.sales-print .sales-table .sales-subtotal-label{text-align:left;white-space:nowrap;font-weight:600}
+.sales-print .sales-table .sales-subtotal-val{white-space:nowrap}
 .sales-print .sales-brand{display:flex;justify-content:space-between;gap:3mm;margin-top:3mm}.sales-print .s-sign{margin-top:3mm}.sales-print .sales-total{line-height:1.5}`;
 function salesGroupNumber(value) {
   return String(value).replace(/^(-?)(\d+)(.*)$/, (_, sign, integer, rest) => sign + integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + rest);
@@ -7060,8 +7064,37 @@ function salesPrintPage(o, { showMoney, tpl, items, offset = 0, page = 1, pages 
     if (isCustomPrintCol(c.k)) return c.def ? c.def.replace(/\{\{product\.([A-Za-z][A-Za-z0-9_]*)\}\}/g, (_, code) => { const f = customDefs().find(f => f.code === code); return f ? customText(it.p, f) : ''; }) : '';
     return ({idx:offset+n+1,name:it.p.name,color:it.p.color||'',brand:it.p.brand||'',spec:it.p.spec || '',sku:it.p.sku || '',barcode:it.p.barcode || '',batch:it.batch||'',regNo:it.regNo||'',regHolder:it.regHolder||'',manufacturer:it.manufacturer||'',expiry:it.expiry||'',qty:salesGroupNumber(it.qty),unit:it.unit || '',price:showMoney ? salesGroupNumber(fmtPrice(it.price)) : '—',amount:moneyText(it.amount),note:[it.batch && !allCols.some(c=>c.k==='batch') && '批次 '+it.batch,it.note].filter(Boolean).join('；')})[c.k] ?? '';
   };
-  const labelIndex=allCols.findIndex(c=>!['qty','amount'].includes(c.k));
-  const subtotal=allCols.map((c,k)=>`<td class="${['qty','amount'].includes(c.k)?'r':''}">${labelIndex===k||labelIndex<0&&k===0?'本页小计 ':''}${c.k==='qty'?esc(salesGroupNumber(sum(rows,i=>i.qty))):c.k==='amount'?moneyText(pageAmount):''}</td>`).join('');
+  const isValCol = c => c.k === 'qty' || c.k === 'amount';
+  const colWeight = c => Number.isFinite(+c.w) && +c.w >= 5 ? +c.w : (SALES_PRINT_COLUMNS.find(d => d[0] === c.k)?.[2] || 12);
+  const labelRuns = [];
+  for (let i = 0; i < allCols.length; ) {
+    if (isValCol(allCols[i])) { i++; continue; }
+    let j = i, weight = 0;
+    while (j < allCols.length && !isValCol(allCols[j])) { weight += colWeight(allCols[j]); j++; }
+    labelRuns.push({ start: i, len: j - i, weight });
+    i = j;
+  }
+  const bestRun = !labelRuns.length ? null
+    : (labelRuns[0].len >= 2 || labelRuns[0].weight >= 15) ? labelRuns[0]
+    : labelRuns.reduce((best, r) => r.weight > best.weight ? r : best, labelRuns[0]);
+  const subtotalParts = [];
+  for (let k = 0; k < allCols.length; ) {
+    if (bestRun && k === bestRun.start) {
+      subtotalParts.push(`<td${bestRun.len > 1 ? ` colspan="${bestRun.len}"` : ''} class="sales-subtotal-label">本页小计</td>`);
+      k += bestRun.len;
+      continue;
+    }
+    const c = allCols[k];
+    if (c.k === 'qty') {
+      subtotalParts.push(`<td class="r sales-subtotal-val">${!bestRun && k === 0 ? '本页小计 ' : ''}${esc(salesGroupNumber(sum(rows, i => i.qty)))}</td>`);
+    } else if (c.k === 'amount') {
+      subtotalParts.push(`<td class="r sales-subtotal-val">${!bestRun && k === 0 ? '本页小计 ' : ''}${moneyText(pageAmount)}</td>`);
+    } else {
+      subtotalParts.push(`<td></td>`);
+    }
+    k++;
+  }
+  const subtotal = subtotalParts.join('');
   const signs = String(tpl.signs || '').split(/[,，、]+/).map(v => v.trim()).filter(Boolean);
   const signValues = {'制单':d.creator,'制单人':d.creator,'审核':d.approver,'审核人':d.approver};
   const compName = tpl._companyName || tpl.companyName || db.settings.company;
@@ -7088,9 +7121,17 @@ function salesPrintPage(o, { showMoney, tpl, items, offset = 0, page = 1, pages 
     metaOn('address') && value('address') ? `收货地址：${esc(value('address'))}` : '',
     metaOn('contact') && value('contact') ? `收货联系：${esc(value('contact'))}` : '',
   ].filter(Boolean);
-  const metaHtml = leftMeta.length || rightMeta.length
-    ? `<div class="sales-meta${metaCls}"><div>${leftMeta.join('<br>')}</div><div>${rightMeta.join('<br>')}</div></div>`
-    : '';
+  const extraMetaShown = (metaOn('wh') && value('wh')) || (metaOn('express') && value('express')) || (metaOn('address') && value('address')) || (metaOn('contact') && value('contact'));
+  const compactMeta = [
+    metaOn('no') && value('no') ? `单据编号：<b>${esc(value('no'))}</b>` : '',
+    metaOn('party') && value('party') ? `客户名称：${esc(value('party'))}` : '',
+    metaOn('date') && value('date') ? `单据日期：${esc(value('date'))}` : '',
+  ].filter(Boolean);
+  const metaHtml = !extraMetaShown && !metaCls
+    ? (compactMeta.length ? `<div class="sales-meta sales-meta-compact">${compactMeta.map(x => `<span class="sales-meta-item">${x}</span>`).join('')}</div>` : '')
+    : (leftMeta.length || rightMeta.length
+      ? `<div class="sales-meta${metaCls}"><div>${leftMeta.join('<br>')}</div><div>${rightMeta.join('<br>')}</div></div>`
+      : '');
   const showPrinter = tpl.printer !== false;
   const showPageNo = tpl.showPageNo !== false;
   const showPrintTime = showPrinter && tpl.showPrintTime !== false;
