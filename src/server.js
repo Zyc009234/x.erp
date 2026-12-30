@@ -25,6 +25,7 @@ const AGRI=require('./agri-grain');
 const CONTRACT_RICH=require('./contract-richtext');
 const EA=require('./ecommerce-analytics');
 const FX=require('./currency');
+const catSkuRules = require('./category-sku-rules');
 const fxSettings=()=>getMeta('settings',{});
 const fxConvert=(amount,from,to,fallbackRate=0)=>FX.convert(amount,from,to,fxSettings(),fallbackRate);
 const argv = process.argv.slice(2);
@@ -1696,12 +1697,113 @@ function nextNo(C, opts = {}) {
   if (!opts.preview) { counters[k] = n; setMeta('counters', counters); }
   return no;
 }
-function autoSku() {
+function getUsedProductSkus() {
+  const raw = getMeta('usedProductSkus', []);
+  return Array.isArray(raw) ? raw : [];
+}
+function getProductSkuSeq() {
+  const raw = getMeta('productSkuSeq', {});
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+}
+function persistUsedProductSkus(skus, domainUpdates = null) {
+  const cur = getUsedProductSkus();
+  const next = catSkuRules.recordUsedSkus(cur, skus);
+  if (next !== cur) setMeta('usedProductSkus', next);
+  if (domainUpdates && typeof domainUpdates === 'object') {
+    const seq = { ...getProductSkuSeq() };
+    let changed = false;
+    for (const [k, v] of Object.entries(domainUpdates)) {
+      const n = Number(v);
+      if (k && Number.isFinite(n) && n > (Number(seq[k]) || 0)) {
+        seq[k] = Math.floor(n);
+        changed = true;
+      }
+    }
+    if (changed) setMeta('productSkuSeq', seq);
+  }
+}
+function findSkuConflict(sku, excludeProductId = null) {
+  const target = String(sku || '').trim().toLowerCase();
+  if (!target) return null;
+  for (const p of list('products')) {
+    if (!p || (excludeProductId && p.id === excludeProductId)) continue;
+    if (p.sku && String(p.sku).trim().toLowerCase() === target) {
+      return { product: p, matchedField: 'sku' };
+    }
+    if (p.barcode && String(p.barcode).trim().toLowerCase() === target) {
+      return { product: p, matchedField: 'barcode' };
+    }
+    for (const u of (p.units || [])) {
+      if (u && u.barcode && String(u.barcode).trim().toLowerCase() === target) {
+        return { product: p, matchedField: 'unitBarcode' };
+      }
+    }
+  }
+  return null;
+}
+function formatSkuConflict(sku, hit) {
+  if (!hit || !hit.product) return `商品编码「${sku}」已存在，请更换编码或留空自动生成`;
+  const arch = hit.product.archived ? '（已停用）' : '';
+  const fieldLabel = hit.matchedField === 'sku' ? '编码' : '条码';
+  return `商品编码「${sku}」已存在（与商品「${hit.product.name}」${arch}的${fieldLabel}重复），请更换编码或留空自动生成`;
+}
+function autoSku(extraUsedLower = null) {
   const prefix = 'P' + today().replace(/-/g, '') + '-';
-  const used = new Set(list('products').map(p => p.sku));
+  const used = new Set();
+  for (const p of list('products')) for (const c of codesOf(p)) if (c) used.add(String(c).trim().toLowerCase());
+  for (const s of getUsedProductSkus()) if (s) used.add(String(s).trim().toLowerCase());
+  if (extraUsedLower) for (const s of extraUsedLower) if (s) used.add(String(s).trim().toLowerCase());
   let n = 1;
-  while (used.has(prefix + String(n).padStart(3, '0'))) n++;
+  while (used.has((prefix + String(n).padStart(3, '0')).toLowerCase())) n++;
   return prefix + String(n).padStart(3, '0');
+}
+function allocateProductSku(category, { preview = false, count = 1, extraUsedLower = null } = {}) {
+  const rulesMap = getMeta('settings', {}).categorySkuRules || {};
+  const rule = catSkuRules.resolveCategoryRule(rulesMap, category, categoryName);
+  if (rule.matched) {
+    const res = catSkuRules.computeNextCategorySku({
+      rule,
+      products: list('products'),
+      codesOf,
+      usedProductSkus: getUsedProductSkus(),
+      productSkuSeq: getProductSkuSeq(),
+      extraUsedLower,
+      count,
+    });
+    if (!res.ok) {
+      if (preview) return { ...res, ruleMatched: true, rule };
+      fail(res.message, 409);
+    }
+    if (!preview) persistUsedProductSkus(res.skus, { [res.domainKey]: res.lastNum });
+    return { ok: true, ruleMatched: true, rule, skus: res.skus, nextSku: res.skus[0], domainKey: res.domainKey, maxCode: res.maxCode };
+  }
+  const need = Math.max(1, Math.min(200, Math.round(Number(count) || 1)));
+  const localExtra = new Set(extraUsedLower ? [...extraUsedLower] : []);
+  const skus = [];
+  for (let i = 0; i < need; i++) {
+    const s = autoSku(localExtra);
+    skus.push(s);
+    localExtra.add(s.toLowerCase());
+  }
+  if (!preview) persistUsedProductSkus(skus);
+  return { ok: true, ruleMatched: false, rule: rule.disabledBy ? rule : null, skus, nextSku: skus[0], domainKey: '' };
+}
+function resolveEffectiveCategoryDefaultWh(ctx, category) {
+  const rulesMap = getMeta('settings', {}).categorySkuRules || {};
+  const res = catSkuRules.resolveCategoryRule(rulesMap, category, categoryName);
+  if (res.defaultWh) {
+    const w = get('warehouses', res.defaultWh);
+    if (w && !w.archived && !w.systemTransit) {
+      const writeSc = userWhWriteScope(ctx);
+      const storeSc = userStoreScope(ctx);
+      const writeOk = writeSc === null || writeSc.has(w.id);
+      const storeOk = storeSc === null || storeSc.has(w.id);
+      if (writeOk && storeOk) {
+        return { whId: w.id, whName: w.name, source: 'category', sourceCategory: res.whSourceCategory, inherited: res.whInherited };
+      }
+    }
+  }
+  return { whId: defaultWhFor(ctx), whName: '', source: 'fallback', sourceCategory: '', inherited: false };
 }
 function clean(col, body) {
   const v = {};
@@ -1938,12 +2040,16 @@ function saveEntity(ctx, col, id, noTx = false) {
     for (const [k, l] of Object.entries(E.required)) if (!r[k]) fail('请填写' + l);
     if (r.licenseExp && !isDate(r.licenseExp)) fail('许可证有效期格式应为 YYYY-MM-DD');
     if (col === 'products') {
-      if (!r.sku) {
-        if (rec) fail('商品编码不能为空');
-        r.sku = autoSku();
+      const explicitSku = Boolean(r.sku);
+      if (explicitSku) {
+        r.sku = String(r.sku).trim();
+        if (r.sku.length > catSkuRules.MAX_SKU_LEN) fail(`商品编码长度不能超过 ${catSkuRules.MAX_SKU_LEN} 位`, 400);
+        const skuHit = findSkuConflict(r.sku, id);
+        if (skuHit) fail(formatSkuConflict(r.sku, skuHit), 400);
+      } else if (rec) {
+        fail('商品编码不能为空');
       }
       const others = list('products').filter(p => p.id !== id);
-      if (others.some(p => codesOf(p).some(code=>code.toLowerCase()===r.sku.toLowerCase()))) fail('商品编码已存在');
       if (!rec && ctx.body.unit==null) r.unit=getMeta('settings',{}).defaultUnit||'个';
       if (!rec && (!('dec' in ctx.body) || ctx.body.dec === undefined || ctx.body.dec === null)) r.dec = !!getMeta('settings', {}).defaultProductDec;
       if(!r.unit||!String(r.unit).trim())fail('请在商品档案填写基本单位后保存');
@@ -1963,9 +2069,9 @@ function saveEntity(ctx, col, id, noTx = false) {
       for (const [k, label] of [['buyUnit', '默认采购单位'], ['saleUnit', '默认销售单位']]) {
         if (r[k] && !unitNames.has(r[k])) fail(`${label}「${r[k]}」不在该商品的单位设置里`);
       }
-      const mine = [r.barcode, ...r.units.map(u => u.barcode)].filter(Boolean), used = new Set(others.flatMap(codesOf));
-      if (new Set(mine).size < mine.length) fail('条码重复：商品条码和各单位条码不能相同');
-      if (mine.some(c => used.has(c)||others.some(p=>p.sku?.toLowerCase()===c.toLowerCase()))) fail('条码已被其他商品使用');
+      const mine = [r.barcode, ...r.units.map(u => u.barcode)].filter(Boolean), usedLower = new Set(others.flatMap(codesOf).map(c => String(c).trim().toLowerCase()));
+      if (new Set(mine.map(c => String(c).trim().toLowerCase())).size < mine.length) fail('条码重复：商品条码和各单位条码不能相同');
+      if (mine.some(c => usedLower.has(String(c).trim().toLowerCase()))) fail('条码已被其他商品使用');
       if (rec && rec.dec && !r.dec) {
         const fracReason = productHasFractionalState(rec, ctx);
         if (fracReason) fail(`该商品${fracReason}，不能关闭「允许小数数量」；请先结清相关单据或盘点调平为整数后再关闭`, 409);
@@ -1986,6 +2092,22 @@ function saveEntity(ctx, col, id, noTx = false) {
         if (!rec && r.stock > 0) fail('启用序列号的商品不能直接填期初库存，请建好后用入库单逐件登记序列号');
       }
       if (rec && rec.serial && !r.serial) serialsOf(r.id).filter(x => x.status === '在库').forEach(x => del('serials', x.id));  // 关闭后不再跟踪在库的号
+      // Validate initial stock warehouse before allocating SKU
+      if (!rec && r.stock > 0) {
+        const initWh = ctx.body.wh ? activeWh(ctx.body.wh) : activeWh(resolveEffectiveCategoryDefaultWh(ctx, r.category).whId);
+        assertWhAllowed(ctx, initWh, '期初库存仓库');
+        r._initWh = initWh;
+      }
+      // Allocate / record SKU only after all validations pass
+      if (!rec && !r.sku) {
+        const extraMine = mine.length ? new Set(mine.map(c => String(c).trim().toLowerCase())) : null;
+        const alloc = allocateProductSku(r.category, { extraUsedLower: extraMine });
+        r.sku = alloc.nextSku;
+      } else if (!rec && r.sku) {
+        persistUsedProductSkus([r.sku]);
+      } else if (rec && r.sku !== rec.sku) {
+        persistUsedProductSkus([rec.sku, r.sku]);
+      }
     }
     if (col === 'employees' && !r.no) {
       const nos = new Set(list('employees').map(e => e.no));
@@ -2038,8 +2160,10 @@ function saveEntity(ctx, col, id, noTx = false) {
       r.username = str(ac.username, 32);
       audit(ctx, '员工联动开号', `${r.name}（${r.username}）`);
     }
+    const initWhResolved = r._initWh;
+    delete r._initWh;
     const init = !rec && col === 'products' ? r.stock : 0;
-    if (!rec && col === 'products') { r.stock = 0; r.wh = { [DEFAULT_WH]: 0 }; }
+    if (!rec && col === 'products') { r.stock = 0; r.wh = { [initWhResolved || DEFAULT_WH]: 0 }; }
     put(col, r);
     // #167 客商合一双向绑定同步（支持解绑清理脏指针 + 双向权限检查 #167-03）
     if (col === 'customers' && 'linkedSupplierId' in (ctx.body || {})) {
@@ -2106,7 +2230,10 @@ function saveEntity(ctx, col, id, noTx = false) {
       if (syncCnt || skipCnt) audit(ctx, '客户资料同步维修工单', `${r.name}（更新 ${syncCnt} 单，跳过 ${skipCnt} 单${skipDoneCnt ? `，其中已完工/已交付 ${skipDoneCnt} 单` : ''}）`);
       r._repairSyncResult = { updated: syncCnt, skipped: skipCnt, skippedDone: skipDoneCnt };
     }
-    if (init > 0) moveStock(ctx, r, init, '期初库存', '', '新建商品', { price: r.cost || 0, wh: pickWh(ctx.body.wh), batch: { no: '期初' } });
+    if (init > 0) {
+      const targetInitWh = initWhResolved || (ctx.body.wh ? activeWh(ctx.body.wh) : activeWh(resolveEffectiveCategoryDefaultWh(ctx, r.category).whId));
+      moveStock(ctx, r, init, '期初库存', '', '新建商品', { price: r.cost || 0, wh: targetInitWh, batch: { no: '期初' } });
+    }
     audit(ctx, (rec ? '修改' : '新增') + E.name, r.name);
     return col === 'products' ? maskProduct(ctx, r) : r;
   };
@@ -2183,6 +2310,7 @@ function deleteEntity(ctx, col, id) {
         delUserName = u.username;
       }
     }
+    if (col === 'products' && rec.sku) persistUsedProductSkus([rec.sku]);
     del(col, id);
     if (col === 'customers' && rec.linkedSupplierId) {
       const sup = get('suppliers', rec.linkedSupplierId);
@@ -5140,13 +5268,23 @@ function autoCreateInboundProduct(ctx, i) {
   const defUnit = (s && s.defaultUnit && String(s.defaultUnit).trim()) || '个';
   const unit = str(i.unit, 20) || defUnit;
   const cost = Number.isFinite(Number(i.price)) && Number(i.price) >= 0 ? round2(Number(i.price)) : 0;
-  const usedSkus = new Set(list('products').map(p => p.sku));
-  const prefix = 'P' + today().replace(/-/g, '') + '-';
-  let seq = 1;
-  while (usedSkus.has(prefix + String(seq).padStart(3, '0'))) seq++;
-  const sku = str(i.sku, 40) && !usedSkus.has(str(i.sku, 40)) ? str(i.sku, 40) : (prefix + String(seq).padStart(3, '0'));
+  let cat = '';
+  const rawCat = str(i.category, 120);
+  if (rawCat) {
+    try { cat = categoryName(rawCat, true); } catch { cat = rawCat; }
+  }
+  const explicitSku = str(i.sku, catSkuRules.MAX_SKU_LEN);
+  let sku;
+  if (explicitSku) {
+    const skuHit = findSkuConflict(explicitSku, null);
+    if (skuHit) fail(formatSkuConflict(explicitSku, skuHit), 409);
+    sku = explicitSku;
+    persistUsedProductSkus([sku]);
+  } else {
+    sku = allocateProductSku(cat).nextSku;
+  }
   const np = {
-    id: uid(), sku, name, spec, category: str(i.category, 60), unit, dec: !!s.defaultProductDec, cost, price: 0, stock: 0, safety: 0,
+    id: uid(), sku, name, spec, category: cat, unit, dec: !!s.defaultProductDec, cost, price: 0, stock: 0, safety: 0,
     wh: {}, remark: '入库/采购单自动新建', createdAt: new Date().toISOString()
   };
   put('products', np);
@@ -5542,20 +5680,27 @@ function classifyImportProduct(raw, { allowAutoCreate = false, batchSeen = null,
 function createImportedProduct(ctx, candidate) {
   if (!ctx.perms.has('prod.edit') && ctx.user.role !== 'admin') fail('没有编辑商品权限，无法自动新建未建档商品', 403);
   const name = str(candidate?.name, 100) || fail('自动新建商品缺少商品名称');
-  const norm = v => String(v || '').trim().toLowerCase();
-  const existing = list('products');
-  const usedSkus = new Set(existing.map(p => norm(p.sku)).filter(Boolean));
-  const usedBcs = new Set(existing.map(p => norm(p.barcode)).filter(Boolean));
-  let sku = str(candidate?.sku, 64);
+  let cat = '';
+  const rawCat = str(candidate?.category, 120);
+  if (rawCat) {
+    try { cat = categoryName(rawCat, true); } catch { cat = rawCat; }
+  }
+  let sku = str(candidate?.sku, catSkuRules.MAX_SKU_LEN);
   if (sku) {
-    if (usedSkus.has(norm(sku)) || usedBcs.has(norm(sku))) fail(`商品编码「${sku}」已存在，请核对后重试`, 409);
-  } else {
-    sku = autoSku();
-    let guard = 0;
-    while ((usedSkus.has(norm(sku)) || usedBcs.has(norm(sku))) && guard++ < 50) sku = autoSku() + '-' + guard;
+    const skuHit = findSkuConflict(sku, null);
+    if (skuHit) fail(formatSkuConflict(sku, skuHit), 409);
   }
   const barcode = str(candidate?.barcode, 64);
-  if (barcode && (usedBcs.has(norm(barcode)) || usedSkus.has(norm(barcode)))) fail(`条码「${barcode}」已被其他商品使用`, 409);
+  if (barcode) {
+    const bcHit = findSkuConflict(barcode, null);
+    if (bcHit) fail(`条码「${barcode}」已被其他商品使用`, 409);
+  }
+  if (!sku) {
+    const extra = barcode ? new Set([barcode.toLowerCase()]) : null;
+    sku = allocateProductSku(cat, { extraUsedLower: extra }).nextSku;
+  } else {
+    persistUsedProductSkus([sku]);
+  }
   const s = getMeta('settings', {});
   const defUnit = (s && s.defaultUnit && String(s.defaultUnit).trim()) || '个';
   const unit = str(candidate?.unit, 20) || defUnit;
@@ -5563,7 +5708,7 @@ function createImportedProduct(ctx, candidate) {
   const np = {
     id: uid(), sku, barcode, name,
     spec: str(candidate?.spec, 80), color: '', brand: '',
-    category: str(candidate?.category, 80), unit, dec: !!s.defaultProductDec,
+    category: cat, unit, dec: !!s.defaultProductDec,
     supplierPrice: supPrice, cost: 0, price: 0, stock: 0, safety: 0,
     wh: {}, remark: '导入自动新建', createdAt: today()
   };
@@ -6688,6 +6833,11 @@ function deleteWarehouse(ctx, id) {
     if (list('productionOrders').some(o => o.issueWh === id || o.receiptWh === id)) fail('该仓库已被生产订单引用，不能删除');
     if (list('stockDocs').some(o => o.wh === id) || list('transferDocs').some(o => o.from === id || o.to === id) || list('checkDocs').some(o => o.wh === id)) fail('该仓库已有单据记录，不能删除，可以改名停用');
     for (const p of list('products')) if (p.wh && id in p.wh) { delete p.wh[id]; put('products', p); }
+    const sWhDel = getMeta('settings', {});
+    if (sWhDel.categorySkuRules) {
+      const cl = catSkuRules.clearWarehouseFromCategoryRules(sWhDel.categorySkuRules, id);
+      if (cl.changed > 0) { sWhDel.categorySkuRules = cl.rules; setMeta('settings', sWhDel); }
+    }
     del('warehouses', id); clearReportAndDataCaches(); audit(ctx, '删除仓库', w.name);
   });
 }
@@ -7822,14 +7972,60 @@ function importProducts(ctx, opts = {}) {
     const categoryResolutions = (ctx.body.categoryResolutions && typeof ctx.body.categoryResolutions === 'object' && !Array.isArray(ctx.body.categoryResolutions)) ? ctx.body.categoryResolutions : {};
     const categoriesToCreate = new Set();
     const catGroupMap = new Map();
-    const bySku = new Map(list('products').map(p => [p.sku, p])), seen = new Set(), errors = [], previewRows = [];
-    const codeOwner = new Map(list('products').flatMap(p => codesOf(p).filter(c => c !== p.sku).map(c => [c, p.sku])));
+    const allProdsImp = list('products');
+    const normCodeKey = c => String(c ?? '').trim().toLowerCase();
+    const bySku = new Map(allProdsImp.map(p => [p.sku, p])), seen = new Set(), seenLower = new Set(), errors = [], previewRows = [];
+    const occupiedLower = new Map();
+    const registerCode = (code, ownerKey, ownerLabel, kind, ownerSku = '') => {
+      const k = normCodeKey(code);
+      if (!k) return;
+      const existing = occupiedLower.get(k);
+      if (existing && existing.ownerKey === ownerKey && existing.kind === 'sku') return;
+      occupiedLower.set(k, { ownerKey, ownerLabel, kind, ownerSku });
+    };
+    const releaseOwnerBarcodes = (ownerKey, oldSkuNorm) => {
+      for (const [k, ent] of occupiedLower.entries()) {
+        if (ent.ownerKey === ownerKey && k !== oldSkuNorm) occupiedLower.delete(k);
+      }
+    };
+    for (const p of allProdsImp) {
+      const oKey = 'prod:' + p.id;
+      const oLabel = `商品「${p.sku}」`;
+      if (p.sku) registerCode(p.sku, oKey, oLabel, 'sku', p.sku);
+      if (p.barcode) registerCode(p.barcode, oKey, oLabel, 'barcode', p.sku);
+      for (const u of (p.units || [])) if (u && u.barcode) registerCode(u.barcode, oKey, oLabel, 'unitBarcode', p.sku);
+    }
+    const impCatSkuRules = getMeta('settings', {}).categorySkuRules || {};
+    const impSimSeq = { ...getProductSkuSeq() };
+    const impSimUsedLower = new Set([
+      ...getUsedProductSkus().map(normCodeKey),
+      ...occupiedLower.keys(),
+    ].filter(Boolean));
+    for (const rr of rows) {
+      if (!rr || typeof rr !== 'object') continue;
+      const rRawSku = rr.sku === undefined || rr.sku === null ? '' : String(rr.sku).trim();
+      const rOld = rRawSku && rRawSku.length <= 64 ? bySku.get(str(rRawSku, 64)) : null;
+      if (rOld && !update) continue;
+      const rSkuK = normCodeKey(rr.sku);
+      if (rSkuK) impSimUsedLower.add(rSkuK);
+      const rBcK = normCodeKey(rr.barcode);
+      if (rBcK) impSimUsedLower.add(rBcK);
+      if (rr.units !== undefined && rr.units !== null && String(rr.units).trim() !== '') {
+        try {
+          for (const u of parseUnitsText(rr.units)) {
+            const uBcK = normCodeKey(u && u.barcode);
+            if (uBcK) impSimUsedLower.add(uBcK);
+          }
+        } catch {}
+      }
+    }
     let created = 0, updated = 0, skipped = 0, costOverridden = 0, firstErrStatus = 400;
     const PROD_CODE_MAX = { sku: 64, barcode: 64, regNo: 64, prodLicense: 64, defaultBin: 64, wh: 80 };
     rows.forEach((raw, i) => {
       const line = Number.isInteger(raw._row) ? raw._row : i + 2;
       const rawSku = raw.sku === undefined || raw.sku === null ? '' : String(raw.sku).trim();
-      const sku = rawSku.length > PROD_CODE_MAX.sku ? rawSku : str(raw.sku, PROD_CODE_MAX.sku);
+      let sku = rawSku.length > PROD_CODE_MAX.sku ? rawSku : str(raw.sku, PROD_CODE_MAX.sku);
+      let isAutoSkuRow = false;
       const name = str(raw.name, 200);
       const rawCat = raw.category !== undefined && raw.category !== null ? String(raw.category).trim() : '';
       let catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: rawCat ? 'unmatched' : 'empty_new', catStatusLabel: rawCat ? '未匹配待处理' : '未分类', catCandidates: [], catReason: '', catBlocking: false };
@@ -7863,7 +8059,7 @@ function importProducts(ctx, opts = {}) {
         if (dryRun) {
           const visWh = rowWhId && isWhVisible(rowWhId);
           previewRows.push({
-            rowNo: line, sku, name,
+            rowNo: line, sku, autoSku: isAutoSkuRow, name,
             status: rowErrs.length ? '错误' : rowStatus,
             whId: visWh ? rowWhId : '',
             whName: visWh ? (rowWhName || '主仓') : (rowErrs.length ? '' : '主仓'),
@@ -7879,15 +8075,17 @@ function importProducts(ctx, opts = {}) {
           });
         }
       };
-      if (!sku) { err('商品编码为空'); return finishPreview(); }
       const unsafeCols = Array.isArray(raw._unsafeCodeCols) ? raw._unsafeCodeCols : [];
       const overlongCols = Array.isArray(raw._overlongCodeCols) ? raw._overlongCodeCols : [];
-      if (unsafeCols.includes('sku')) { err(`商品编码「${sku}」已发生数字精度丢失（Excel 数字超过 15 位有效数字），请在 Excel 将该列设为文本格式后重新填写`); return finishPreview(); }
-      if (typeof raw.sku === 'number' && (!Number.isSafeInteger(raw.sku) || Math.abs(raw.sku) >= 1e15)) { err(`商品编码「${raw.sku}」为超长数字，已发生精度丢失，请在 Excel 将该列设为文本格式后重新填写`); return finishPreview(); }
-      if (/^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(sku)) { err(`商品编码「${sku}」为科学计数法，可能丢失原始精度，请在 Excel 将该列设为文本格式后重新填写`); return finishPreview(); }
-      if (overlongCols.includes('sku') || rawSku.length > PROD_CODE_MAX.sku) { err(`商品编码「${rawSku}」长度(${rawSku.length})超过系统上限 ${PROD_CODE_MAX.sku} 位，请修正后重新导入（禁止截断合并）`); return finishPreview(); }
-      if (seen.has(sku)) { err(`商品编码 ${sku} 在表格中重复`); return finishPreview(); }
-      seen.add(sku);
+      if (sku) {
+        if (unsafeCols.includes('sku')) { err(`商品编码「${sku}」已发生数字精度丢失（Excel 数字超过 15 位有效数字），请在 Excel 将该列设为文本格式后重新填写`); return finishPreview(); }
+        if (typeof raw.sku === 'number' && (!Number.isSafeInteger(raw.sku) || Math.abs(raw.sku) >= 1e15)) { err(`商品编码「${raw.sku}」为超长数字，已发生精度丢失，请在 Excel 将该列设为文本格式后重新填写`); return finishPreview(); }
+        if (/^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(sku)) { err(`商品编码「${sku}」为科学计数法，可能丢失原始精度，请在 Excel 将该列设为文本格式后重新填写`); return finishPreview(); }
+        if (overlongCols.includes('sku') || rawSku.length > PROD_CODE_MAX.sku) { err(`商品编码「${rawSku}」长度(${rawSku.length})超过系统上限 ${PROD_CODE_MAX.sku} 位，请修正后重新导入（禁止截断合并）`); return finishPreview(); }
+        if (seen.has(sku) || seenLower.has(sku.toLowerCase())) { err(`商品编码 ${sku} 在表格中重复`); return finishPreview(); }
+        seen.add(sku);
+        seenLower.add(sku.toLowerCase());
+      }
       const num = (k, label, int) => {
         if (raw[k] === undefined || raw[k] === null || raw[k] === '') return undefined;
         const n = Number(raw[k]);
@@ -7921,7 +8119,25 @@ function importProducts(ctx, opts = {}) {
           } catch (e) { err(e.message); return finishPreview(); }
         }
       }
-      const old = bySku.get(sku);
+      const old = sku ? bySku.get(sku) : null;
+      if (old && !update) {
+        skipped++;
+        rowStatus = '跳过';
+        if (rawCat) {
+          catInfo = { rawCategory: rawCat, matchedCategory: old.category || '', catStatus: 'skipped', catStatusLabel: '跳过', catCandidates: [], catReason: '', catBlocking: false };
+        }
+        return finishPreview();
+      }
+      const rowOwnerKey = old ? ('prod:' + old.id) : ('row:' + i);
+      const rowOwnerLabel = sku ? `商品「${sku}」` : `第 ${line} 行`;
+      if (!old && sku) {
+        const skuOcc = occupiedLower.get(normCodeKey(sku));
+        if (skuOcc && skuOcc.ownerKey !== rowOwnerKey) {
+          firstErrStatus = 409;
+          err(`商品编码「${sku}」与${skuOcc.ownerLabel}的编码或条码冲突（不区分大小写）`);
+          return finishPreview();
+        }
+      }
       const catRes = rawCat && Object.prototype.hasOwnProperty.call(categoryResolutions, rawCat) ? categoryResolutions[rawCat] : null;
       if (rawCat && catRes && typeof catRes === 'object') {
         const act = String(catRes.action || '').trim();
@@ -7972,7 +8188,9 @@ function importProducts(ctx, opts = {}) {
           catBlocking: !!cm.blocking,
         };
         if (cm.blocking) {
-          err(cm.reason || `分类「${rawCat}」需人工确认`);
+          const baseReason = cm.reason || `分类「${rawCat}」需人工确认`;
+          err(!sku ? `${baseReason}（请先在上方分类面板指定完整分类后再自动生成编码）` : baseReason);
+          if (!sku) return finishPreview();
         } else if (cm.status === 'empty_keep') {
           // preserve existing category on update
         } else if (cm.status === 'empty_new') {
@@ -7983,6 +8201,18 @@ function importProducts(ctx, opts = {}) {
             rowNotes.push(`分类已自动匹配：${rawCat} → ${fields.category}`);
           }
         }
+      }
+      if (!sku) {
+        const blankRule = fields.category ? catSkuRules.resolveCategoryRule(impCatSkuRules, fields.category, categoryName) : { matched: false };
+        if (!blankRule.matched) {
+          err('商品编码为空');
+          return finishPreview();
+        }
+        if (!name) {
+          err('新商品必须填写商品名称');
+          return finishPreview();
+        }
+        isAutoSkuRow = true;
       }
       if (old && fields.unit && fields.unit !== old.unit && productBaseUnitUsed(old)) { err('基本单位已经使用过，不能修改'); return finishPreview(); }
       if (raw.barcode !== undefined && raw.barcode !== null && String(raw.barcode).trim() !== '') {
@@ -8014,12 +8244,39 @@ function importProducts(ctx, opts = {}) {
         const nm = fields[k] || (old && old[k]);
         if (nm && !unitNames.has(nm)) { err(`${label}「${nm}」不在该商品的单位设置里`); return finishPreview(); }
       }
-      // 条码（含辅助单位条码）不能和别的商品重复
-      const mine = [fields.barcode ?? (old && old.barcode), ...(fields.units || (old && old.units) || []).map(u => u.barcode)].filter(Boolean);
-      if (new Set(mine).size < mine.length) { err('条码重复：商品条码和各单位条码不能相同'); return finishPreview(); }
-      const clash = mine.find(c => codeOwner.has(c) && codeOwner.get(c) !== sku);
-      if (clash) { err(`条码 ${clash} 已被商品 ${codeOwner.get(clash)} 使用`); return finishPreview(); }
-      mine.forEach(c => codeOwner.set(c, sku));
+      const effPrimaryBarcode = fields.barcode !== undefined ? fields.barcode : (old ? (old.barcode || '') : '');
+      const effUnitBarcodes = (fields.units !== undefined ? fields.units : (old && old.units) || []).map(u => u && u.barcode).filter(Boolean);
+      const mine = [effPrimaryBarcode, ...effUnitBarcodes].filter(Boolean);
+      const mineLower = mine.map(normCodeKey);
+      if (new Set(mineLower).size < mineLower.length) { err('条码重复：商品条码和各单位条码不能相同'); return finishPreview(); }
+      if (sku) {
+        const skuK = normCodeKey(sku);
+        const unitClashSku = effUnitBarcodes.find(c => normCodeKey(c) === skuK);
+        if (unitClashSku) { firstErrStatus = 409; err(`辅助单位条码「${unitClashSku}」不能与本商品编码「${sku}」相同`); return finishPreview(); }
+      }
+      const clash = mine.find(c => {
+        const occ = occupiedLower.get(normCodeKey(c));
+        return occ && occ.ownerKey !== rowOwnerKey;
+      });
+      if (clash) {
+        const occ = occupiedLower.get(normCodeKey(clash));
+        const who = occ.ownerSku ? `商品 ${occ.ownerSku}` : occ.ownerLabel;
+        err(`条码 ${clash} 已被${who} 使用（编码或条码重复，不区分大小写）`);
+        return finishPreview();
+      }
+      if (old && update) releaseOwnerBarcodes(rowOwnerKey, normCodeKey(old.sku));
+      if (sku) {
+        registerCode(sku, rowOwnerKey, rowOwnerLabel, 'sku', sku);
+        impSimUsedLower.add(normCodeKey(sku));
+      }
+      if (effPrimaryBarcode) {
+        registerCode(effPrimaryBarcode, rowOwnerKey, rowOwnerLabel, 'barcode', sku);
+        impSimUsedLower.add(normCodeKey(effPrimaryBarcode));
+      }
+      for (const uc of effUnitBarcodes) {
+        registerCode(uc, rowOwnerKey, rowOwnerLabel, 'unitBarcode', sku);
+        impSimUsedLower.add(normCodeKey(uc));
+      }
       if (safety !== undefined) fields.safety = safety;
       let decExplicit = null;
       if (raw.dec !== undefined && raw.dec !== null && String(raw.dec).trim() !== '') {
@@ -8053,7 +8310,20 @@ function importProducts(ctx, opts = {}) {
       if (volume !== undefined) fields.volume = volume;
       else if (fields.size) fields.volume = productVolumeCbm({ size: fields.size });
       const rowWhRaw = raw.wh !== undefined && raw.wh !== null ? str(raw.wh, 80) : '';
-      const rowWhRes = rowWhRaw ? resolveImportWh(rowWhRaw, line, true) : defaultResolved;
+      let rowWhRes;
+      if (rowWhRaw) {
+        rowWhRes = resolveImportWh(rowWhRaw, line, true);
+      } else if (bodyWhRaw) {
+        rowWhRes = defaultResolved;
+      } else {
+        const catDef = resolveEffectiveCategoryDefaultWh(ctx, fields.category ?? (old ? old.category : ''));
+        if (catDef.source === 'category' && catDef.whId) {
+          rowWhRes = { whId: catDef.whId, wh: whById.get(catDef.whId) || null, explicit: false, fromCategory: true };
+          rowNotes.push(`按分类默认仓库：${catDef.whName || catDef.whId}`);
+        } else {
+          rowWhRes = defaultResolved;
+        }
+      }
       if (rowWhRes.error) { if (rowWhRes.status === 403) firstErrStatus = 403; err(rowWhRes.error); return finishPreview(); }
       const targetWhId = rowWhRes.whId;
       const rowBin = raw.defaultBin !== undefined && String(raw.defaultBin).trim() ? str(raw.defaultBin, 80) : '';
@@ -8102,12 +8372,55 @@ function importProducts(ctx, opts = {}) {
       }
       if (!name) { err('新商品必须填写商品名称'); return finishPreview(); }
       if (stock > 0 && getMeta('settings', {}).productMasterOnly) { err('已开启「纯商品数据库模式」，导入商品不能填期初库存，请改为导入商品资料后到「入库管理 → 期初入库」批量导入'); return finishPreview(); }
+      if (isAutoSkuRow) {
+        const effRule = catSkuRules.resolveCategoryRule(impCatSkuRules, fields.category || '', categoryName);
+        if (!effRule.matched) { err('商品编码为空'); return finishPreview(); }
+        if (dryRun) {
+          const simRes = catSkuRules.computeNextCategorySku({
+            rule: effRule,
+            products: list('products'),
+            codesOf,
+            usedProductSkus: getUsedProductSkus(),
+            productSkuSeq: impSimSeq,
+            extraUsedLower: impSimUsedLower,
+            count: 1,
+          });
+          if (!simRes.ok) { firstErrStatus = 409; err(simRes.message); return finishPreview(); }
+          sku = simRes.nextSku;
+          const autoK = normCodeKey(sku);
+          const autoOcc = occupiedLower.get(autoK);
+          if (autoOcc && autoOcc.ownerKey !== rowOwnerKey) { firstErrStatus = 409; err(`自动生成编码「${sku}」与${autoOcc.ownerLabel}冲突`); return finishPreview(); }
+          impSimUsedLower.add(autoK);
+          impSimSeq[simRes.domainKey] = Math.max(Number(impSimSeq[simRes.domainKey]) || 0, simRes.lastNum);
+          registerCode(sku, rowOwnerKey, `商品「${sku}」`, 'sku', sku);
+          if (effPrimaryBarcode) registerCode(effPrimaryBarcode, rowOwnerKey, `商品「${sku}」`, 'barcode', sku);
+          for (const uc of effUnitBarcodes) registerCode(uc, rowOwnerKey, `商品「${sku}」`, 'unitBarcode', sku);
+          rowNotes.push(`将按分类规则自动生成编码（预计 ${sku}）`);
+        } else if (!rowErrs.length) {
+          const alloc = allocateProductSku(fields.category || '', { extraUsedLower: impSimUsedLower });
+          sku = alloc.nextSku;
+          const autoK = normCodeKey(sku);
+          const autoOcc = occupiedLower.get(autoK);
+          if (autoOcc && autoOcc.ownerKey !== rowOwnerKey) { firstErrStatus = 409; err(`自动生成编码「${sku}」与${autoOcc.ownerLabel}冲突`); return finishPreview(); }
+          impSimUsedLower.add(autoK);
+          seen.add(sku);
+          seenLower.add(autoK);
+          registerCode(sku, rowOwnerKey, `商品「${sku}」`, 'sku', sku);
+          if (effPrimaryBarcode) registerCode(effPrimaryBarcode, rowOwnerKey, `商品「${sku}」`, 'barcode', sku);
+          for (const uc of effUnitBarcodes) registerCode(uc, rowOwnerKey, `商品「${sku}」`, 'unitBarcode', sku);
+        }
+      }
       rowStatus = '新增';
       created++;
       if (!dryRun) {
         const whBinsInit = rowBin ? { [rowWhId]: rowBin } : undefined;
         const np = { id: uid(), sku, name, spec: '', color: '', brand: '', category: '', unit: '个', price: 0, safety: 0, remark: '', ...fields, ...(whBinsInit ? { whBins: whBinsInit } : {}), supplierPrice: canC && supplierPrice !== undefined ? supplierPrice : 0, cost: canC && cost !== undefined ? cost : 0, stock: 0, createdAt: today() };
         put('products', np); bySku.set(sku, np);
+        const npKey = 'prod:' + np.id, npLbl = `商品「${sku}」`;
+        registerCode(sku, npKey, npLbl, 'sku', sku);
+        if (np.barcode) registerCode(np.barcode, npKey, npLbl, 'barcode', sku);
+        for (const u of (np.units || [])) if (u && u.barcode) registerCode(u.barcode, npKey, npLbl, 'unitBarcode', sku);
+        if (!isAutoSkuRow) persistUsedProductSkus([sku]);
         const rowStoreId = resolveDocStoreId(ctx, rowWhId);
         if (stock > 0) moveStock(ctx, np, stock, '期初库存', '', 'Excel 导入', { wh: rowWhId, storeId: rowStoreId, bin: rowBin || undefined, price: np.cost });
       }
@@ -10859,7 +11172,7 @@ function backup() {
   data.openApi = openApi?.backup();
   data.ecommerceAnalytics = ecommerceAnalytics?.backup();
   const roles = db.prepare('SELECT id, name, perms, created_at FROM roles').all();
-  return { app: 'XERP', version: VERSION, schemaVersion: 2, ledgerId: getLedgerId(), sourceDeploymentId: getDeploymentId(), serverInstanceId: getLedgerId(), legacyCategories: [...new Set([...(getMeta('settings',{}).categories||[]),...data.products.map(p=>p.category)].filter(v=>{if(!v||typeof v!=='string'||v.length>500)return false;try{categoryName(v);return false;}catch{return true;}}))], exportedAt: new Date().toISOString(), settings: getMeta('settings', {}), counters: getMeta('counters', {}), usedDocNos: getMeta('usedDocNos', {}), roles, data };
+  return { app: 'XERP', version: VERSION, schemaVersion: 2, ledgerId: getLedgerId(), sourceDeploymentId: getDeploymentId(), serverInstanceId: getLedgerId(), legacyCategories: [...new Set([...(getMeta('settings',{}).categories||[]),...data.products.map(p=>p.category)].filter(v=>{if(!v||typeof v!=='string'||v.length>500)return false;try{categoryName(v);return false;}catch{return true;}}))], exportedAt: new Date().toISOString(), settings: getMeta('settings', {}), counters: getMeta('counters', {}), usedDocNos: getMeta('usedDocNos', {}), usedProductSkus: getUsedProductSkus(), productSkuSeq: getProductSkuSeq(), roles, data };
 }
 function restore(ctx) {
   const b = ctx.body || {};
@@ -11041,6 +11354,14 @@ function restore(ctx) {
       if (Array.isArray(inc.moduleOrder)) next.moduleOrder = inc.moduleOrder.map(x => str(x, 40)).filter(Boolean).slice(0, 60);
       if (inc.whAccessScopes && typeof inc.whAccessScopes === 'object' && !Array.isArray(inc.whAccessScopes)) next.whAccessScopes = inc.whAccessScopes;
       if (inc.docNoRules && typeof inc.docNoRules === 'object' && !Array.isArray(inc.docNoRules)) next.docNoRules = cleanDocNoRules(inc.docNoRules);
+      if (inc.categorySkuRules && typeof inc.categorySkuRules === 'object' && !Array.isArray(inc.categorySkuRules)) {
+        next.categorySkuRules = catSkuRules.cleanCategorySkuRules(inc.categorySkuRules, {
+          categoryName,
+          fail,
+          warehouses: Array.isArray(src.warehouses) ? src.warehouses : [],
+          strictWh: false,
+        });
+      }
       for(const k of ['allowNegativeStock','defaultUnit','defaultProductDec','productMasterOnly','defaultWh','inventoryMode','pricePrecision','stockWarning','printSettings'])if(Object.hasOwn(inc,k)&&['string','number','boolean'].includes(typeof inc[k]))next[k]=inc[k];
       setMeta('settings', next);
     }
@@ -11066,6 +11387,15 @@ function restore(ctx) {
       ? Object.fromEntries(Object.entries(b.usedDocNos).filter(([k, v]) => typeof k === 'string' && Array.isArray(v)).map(([k, v]) => [k, [...new Set(v.map(x => String(x)).filter(Boolean))]]))
       : {};
     setMeta('usedDocNos', nextUsedDocNos);
+    setMeta('usedProductSkus', catSkuRules.normalizeUsedSkuList(b.usedProductSkus));
+    const nextProdSkuSeq = {};
+    if (b.productSkuSeq && typeof b.productSkuSeq === 'object' && !Array.isArray(b.productSkuSeq)) {
+      for (const [k, v] of Object.entries(b.productSkuSeq)) {
+        const n = Number(v);
+        if (typeof k === 'string' && k && Number.isSafeInteger(n) && n > 0) nextProdSkuSeq[k] = n;
+      }
+    }
+    setMeta('productSkuSeq', nextProdSkuSeq);
     const incomingLedgerId = (typeof b.ledgerId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.ledgerId))
       ? b.ledgerId
       : ((typeof b.serverInstanceId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.serverInstanceId)) ? b.serverInstanceId : '');
@@ -14454,10 +14784,10 @@ function cloudTunnelStart() {
 /* ================= 初始化 ================= */
 if (!getMeta('initialized', false)) {
   if (process.env.XERP_NO_DEMO === '1') {
-    tx(() => { writeAll({}); setMeta('settings', { company: process.env.XERP_COMPANY || '我的公司' }); setMeta('counters', {}); setMeta('usedDocNos', {}); setMeta('initialized', true); });
+    tx(() => { writeAll({}); setMeta('settings', { company: process.env.XERP_COMPANY || '我的公司' }); setMeta('counters', {}); setMeta('usedDocNos', {}); setMeta('usedProductSkus', []); setMeta('productSkuSeq', {}); setMeta('initialized', true); });
     log('首次启动：已创建空账套');
   } else {
-    tx(() => { writeAll(seed()); setMeta('settings', { company: '示例科技有限公司' }); setMeta('counters', {}); setMeta('usedDocNos', {}); setMeta('initialized', true); });
+    tx(() => { writeAll(seed()); setMeta('settings', { company: '示例科技有限公司' }); setMeta('counters', {}); setMeta('usedDocNos', {}); setMeta('usedProductSkus', []); setMeta('productSkuSeq', {}); setMeta('initialized', true); });
     log('首次启动：已写入演示数据');
   }
 }
@@ -15100,12 +15430,14 @@ route('POST', '/api/login', ctx => login(ctx, ctx.body), { auth: false });
 route('POST', '/api/logout', ctx => { db.prepare('DELETE FROM sessions WHERE token = ?').run(ctx.user.token); });
 // 推送地址带密钥，只给管理员看；快递鸟 AppKey 谁都不下发，只告诉前端设没设、能不能下电子面单
 const publicSettings = ctx => {
-  const { notify, kdn, expenseFlow, webdav, pluginTokens, storeScopes, whScopes, ...s } = getMeta('settings', {}), k = kdn || {}, ready = !!(k.ebid && k.key);
+  const { notify, kdn, expenseFlow, webdav, pluginTokens, storeScopes, whScopes, categorySkuRules, ...s } = getMeta('settings', {}), k = kdn || {}, ready = !!(k.ebid && k.key);
   const pub = { ready, eorder: ready && kdnSenderOk(k), sandbox: !!k.sandbox, autoTrack: !!k.autoTrack };
   const safeNotify = notify ? { ...notify, mail: notify.mail ? { ...notify.mail, pass: '', hasPass: !!notify.mail.pass } : undefined } : notify;
   const userWh = userWhScopeSummary(ctx);
   const prFlowCfg = getPurchaseRequestFlowConfig({ ...s, purchaseRequestFlowConfig: s.purchaseRequestFlowConfig, purchaseRequestFlow: s.purchaseRequestFlow });
-  return ctx.user.role === 'admin' ? { ...s, purchaseRequestFlowConfig: prFlowCfg, userWhScope: userWh, backupPath: BACKUP_DIR, notify: safeNotify, expenseFlow: expenseFlow || {}, kdn: { ...pub, ebid: k.ebid || '', keySet: !!k.key, sender: k.sender || {} } } : { ...s, purchaseRequestFlowConfig: prFlowCfg, userWhScope: userWh, expenseFlow: expenseFlow || {}, kdn: pub };
+  const visWhSet = ctx.user.role === 'admin' ? null : userWhReadScope(ctx);
+  const safeCatRules = catSkuRules.sanitizeCategorySkuRulesForScope(categorySkuRules, visWhSet);
+  return ctx.user.role === 'admin' ? { ...s, purchaseRequestFlowConfig: prFlowCfg, categorySkuRules: safeCatRules, userWhScope: userWh, backupPath: BACKUP_DIR, notify: safeNotify, expenseFlow: expenseFlow || {}, kdn: { ...pub, ebid: k.ebid || '', keySet: !!k.key, sender: k.sender || {} } } : { ...s, purchaseRequestFlowConfig: prFlowCfg, categorySkuRules: safeCatRules, userWhScope: userWh, expenseFlow: expenseFlow || {}, kdn: pub };
 };
 const FEATURE_PUBKEY = process.env.XERP_FEATURE_PUBKEY || '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA5LC5WoojcHAYW6IgpJSE9hoR3FeyO9wXvg0SPJkZrGY=\n-----END PUBLIC KEY-----';
 const REDEEM_URL = process.env.XERP_REDEEM_URL ?? 'https://www.zhaoyoucai.xyz/xerp/api/redeem';
@@ -15721,6 +16053,17 @@ route('PUT', '/api/settings', ctx => {
     s.docNoRules = { ...(s.docNoRules || {}), ...cleanDocNoRules(b.docNoRules) };
     changes.push('单据编号规则已更新');
   }
+  if ('categorySkuRules' in b) {
+    s.categorySkuRules = catSkuRules.cleanCategorySkuRules(b.categorySkuRules, {
+      categoryName,
+      fail,
+      warehouses: list('warehouses'),
+      strictWh: true,
+      checkWhAllowed: whId => assertWhAllowed(ctx, whId, '分类默认仓库'),
+      prevRules: s.categorySkuRules || {},
+    });
+    changes.push(`商品分类编码规则已更新（${Object.keys(s.categorySkuRules).length} 条）`);
+  }
   if ('taxpayerType' in b) {
     const tp = ['', 'general', 'small'].includes(b.taxpayerType) ? b.taxpayerType : fail('纳税人身份选项不正确');
     s.taxpayerType = tp; changes.push('纳税人身份：' + (tp === 'general' ? '一般纳税人' : tp === 'small' ? '小规模纳税人' : '未指定'));
@@ -16097,7 +16440,31 @@ function saveCategories(ctx){
     note=`删除「${name}」，原商品改为未分类`;
   }
   if(names.length>1000)fail('商品分类最多 1000 个（含父级）');
-  tx(()=>{for(const p of changes){put('products',p);changed++;}s.categories=names;setMeta('settings',s);});
+  let ruleMappings = null, ruleDeleted = null;
+  if (b.rename) {
+    const from = sourceName(b.rename.from), to = categoryName(b.rename.to);
+    if (from !== to && s.categorySkuRules && typeof s.categorySkuRules === 'object') {
+      ruleMappings = new Map();
+      for (const rk of Object.keys(s.categorySkuRules)) {
+        if (categoryMatch(rk, from)) {
+          try { ruleMappings.set(rk, categoryName(to + rk.slice(from.length))); } catch {}
+        }
+      }
+    }
+  }
+  if (b.remove !== undefined) {
+    ruleDeleted = new Set([sourceName(b.remove)]);
+  }
+  tx(()=>{
+    for(const p of changes){put('products',p);changed++;}
+    s.categories=names;
+    if (s.categorySkuRules && (ruleMappings?.size || ruleDeleted?.size)) {
+      const mr = catSkuRules.migrateCategorySkuRules(s.categorySkuRules, ruleMappings, ruleDeleted);
+      s.categorySkuRules = mr.rules;
+      if (mr.keptTarget > 0) note += `（目标分类已有编码规则，保留目标规则 ${mr.keptTarget} 条）`;
+    }
+    setMeta('settings',s);
+  });
   audit(ctx,'修改商品分类',(note||names.join('、'))+`；同步 ${changed} 个商品`);
   return {categories:names,changed};
 }
@@ -16198,6 +16565,9 @@ function migrateLegacyCategories(ctx) {
       changed++;
     }
     s.categories = nextCats;
+    if (s.categorySkuRules && mappings.size) {
+      s.categorySkuRules = catSkuRules.migrateCategorySkuRules(s.categorySkuRules, mappings, null).rules;
+    }
     setMeta('settings', s);
   });
   audit(ctx, '迁移旧商品分类', `归并 ${preview.length} 条旧分类，同步 ${changed} 个商品`);
@@ -16797,7 +17167,11 @@ function rehomeCategoriesByPrefix(ctx) {
     for (const p of products) {
       if (mapping.has(p.category)) { p.category = mapping.get(p.category); put('products', p); prodChanged++; }
     }
-    s.categories = nextCats; setMeta('settings', s);
+    s.categories = nextCats;
+    if (s.categorySkuRules && mapping.size) {
+      s.categorySkuRules = catSkuRules.migrateCategorySkuRules(s.categorySkuRules, mapping, null).rules;
+    }
+    setMeta('settings', s);
   });
   audit(ctx, '存量分类按编码前缀归位', `归位 ${mappings.length} 个分类，更新 ${prodChanged} 个商品${conflicts.length ? `，跳过冲突 ${conflicts.length} 个` : ''}`);
   return { dryRun: false, count: mappings.length, mappings, skippedTooDeep, conflicts, autoCreatedParents: [...autoCreatedParents], affectedProducts: prodChanged, categories: nextCats };
@@ -16991,6 +17365,9 @@ function batchDeleteCategories(ctx) {
   if (deleted.length) {
     tx(() => {
       s.categories = nextCats;
+      if (s.categorySkuRules) {
+        s.categorySkuRules = catSkuRules.migrateCategorySkuRules(s.categorySkuRules, null, new Set(deleted)).rules;
+      }
       setMeta('settings', s);
     });
     audit(ctx, '批量删除商品分类', `删除 ${deleted.length} 个，拦截 ${failed.length} 个：${deleted.slice(0, 10).join('、')}${deleted.length > 10 ? ' 等' : ''}`);
@@ -17048,6 +17425,83 @@ route('POST', '/api/categories/import', importCategories, { perm: 'prod.edit' })
 route('POST', '/api/categories/rehome-by-prefix', rehomeCategoriesByPrefix, { perm: 'prod.edit' });
 route('POST', '/api/categories/rematch-products', rematchProductCategories, { perm: 'prod.edit' });
 route('POST', '/api/categories/batch-delete', batchDeleteCategories, { perm: 'prod.edit' });
+route('PUT', '/api/categories/rules', ctx => tx(() => {
+  const b = ctx.body || {};
+  const s = getMeta('settings', {});
+  const prev = s.categorySkuRules && typeof s.categorySkuRules === 'object' && !Array.isArray(s.categorySkuRules) ? s.categorySkuRules : {};
+  const warehouses = list('warehouses');
+  const checkWhAllowed = whId => assertWhAllowed(ctx, whId, '分类默认仓库');
+  const visWhSet = ctx.user.role === 'admin' ? null : userWhReadScope(ctx);
+  let nextRules;
+  let auditMsg = '';
+  if ('rules' in b) {
+    nextRules = catSkuRules.cleanCategorySkuRules(b.rules, { categoryName, fail, warehouses, strictWh: true, checkWhAllowed, prevRules: prev });
+    auditMsg = `批量更新 ${Object.keys(nextRules).length} 条分类编码规则`;
+  } else {
+    const cat = categoryName(b.category, false);
+    if (!cat) fail('请选择要配置规则的商品分类', 400);
+    const rawRule = b.rule;
+    nextRules = { ...prev };
+    if (rawRule === null || rawRule === undefined) {
+      if (prev[cat]?.whMode === 'custom' && prev[cat]?.defaultWh && visWhSet && !visWhSet.has(prev[cat].defaultWh)) {
+        nextRules[cat] = { skuMode: 'inherit', whMode: 'custom', defaultWh: prev[cat].defaultWh };
+      } else {
+        delete nextRules[cat];
+      }
+      auditMsg = `清除分类「${cat}」编码规则`;
+    } else {
+      const normalized = catSkuRules.normalizeSingleRule(rawRule, { category: cat, fail, warehouses, strictWh: true, checkWhAllowed, prevRule: prev[cat] || null });
+      if (normalized) nextRules[cat] = normalized;
+      else delete nextRules[cat];
+      auditMsg = normalized
+        ? `配置分类「${cat}」规则（${normalized.skuMode === 'custom' ? `${normalized.prefix}+${normalized.digits}位` : (normalized.skuMode === 'none' ? '禁用继承' : '继承')}${normalized.whMode === 'custom' ? `，默认仓=${warehouses.find(w => w.id === normalized.defaultWh)?.name || normalized.defaultWh}` : (normalized.whMode === 'none' ? '，禁用默认仓继承' : '')}）`
+        : `恢复分类「${cat}」继承默认`;
+    }
+  }
+  s.categorySkuRules = nextRules;
+  setMeta('settings', s);
+  clearReportAndDataCaches();
+  audit(ctx, '修改商品分类编码规则', auditMsg);
+  return { ok: true, categorySkuRules: catSkuRules.sanitizeCategorySkuRulesForScope(nextRules, visWhSet) };
+}), { perm: 'prod.edit' });
+route('GET', '/api/products/sku-preview', ctx => {
+  const rawCat = String(ctx.query.get('category') || '').trim();
+  const rawCount = Number(ctx.query.get('count') || 1);
+  const count = Math.max(1, Math.min(100, Math.round(Number.isFinite(rawCount) ? rawCount : 1)));
+  let cat = '';
+  if (rawCat) {
+    try { cat = categoryName(rawCat, true); } catch { cat = rawCat; }
+  }
+  const s = getMeta('settings', {});
+  const rulesMap = s.categorySkuRules || {};
+  const alloc = allocateProductSku(cat, { preview: true, count });
+  const whDef = resolveEffectiveCategoryDefaultWh(ctx, cat);
+  const allCats = [...(s.categories || []), ...list('products').map(p => p.category).filter(Boolean)];
+  const sharedMap = alloc.ruleMatched && alloc.domainKey ? catSkuRules.listSharedDomains(rulesMap, allCats, categoryName) : {};
+  const sharedCategories = alloc.ruleMatched && alloc.domainKey ? (sharedMap[alloc.domainKey] || []) : [];
+  return {
+    category: cat,
+    ruleMatched: !!alloc.ruleMatched,
+    prefix: alloc.ruleMatched ? alloc.rule.prefix : '',
+    digits: alloc.ruleMatched ? alloc.rule.digits : 0,
+    startNo: alloc.ruleMatched ? alloc.rule.startNo : 1,
+    sourceCategory: alloc.rule ? (alloc.rule.sourceCategory || alloc.rule.disabledBy || '') : '',
+    inherited: alloc.ruleMatched ? !!alloc.rule.inherited : false,
+    disabledBy: alloc.rule?.disabledBy || '',
+    domainKey: alloc.domainKey || '',
+    sharedCategories,
+    nextSku: alloc.ok ? alloc.nextSku : '',
+    skus: alloc.ok ? alloc.skus : [],
+    maxCode: alloc.maxCode || '',
+    overflow: !!alloc.overflow,
+    overflowMessage: alloc.overflow ? alloc.message : '',
+    defaultWh: whDef.source === 'category' ? whDef.whId : '',
+    defaultWhName: whDef.source === 'category' ? whDef.whName : '',
+    defaultWhSource: whDef.source,
+    defaultWhSourceCategory: whDef.sourceCategory || '',
+    defaultWhInherited: !!whDef.inherited,
+  };
+}, { perm: ctx => (ctx.perms.has('prod.edit') || ctx.perms.has('prod.view')) ? null : 'prod.edit' });
 route('PUT', '/api/departments', ctx => namedList(ctx, { key: 'departments', col: 'employees', field: 'dept', label: '部门', unit: '名员工', empty: '未分配部门' }), { perm: 'hr' });
 
 // ---------- 需求单位固定主档（与领用/使用部门分开维护） ----------
@@ -20773,7 +21227,8 @@ route('PATCH', '/api/products/:id/purchase-url', ctx => {
 });
 route('POST', '/api/products/variants', ctx => tx(() => {
   const b = ctx.body || {};
-  const baseSku = str(b.baseSku, 40) || fail('请填写基础编码（SKU 前缀）');
+  const baseSku = str(b.baseSku, 40);
+  const useCategoryRule = b.skuMode === 'category_rule' || !baseSku;
   const baseName = str(b.baseName, 80) || fail('请填写基础商品名称');
   const parseList = v => (Array.isArray(v) ? v : String(v || '').split(/[,，、;；\r\n]+/)).map(x => str(x, 30)).filter(Boolean);
   const colors = [...new Set(parseList(b.colors))];
@@ -20784,8 +21239,11 @@ route('POST', '/api/products/variants', ctx => tx(() => {
   if (cList.length * sList.length > 100) fail('单次最多批量生成 100 个颜色/尺码组合');
   const unit = str(b.unit, 16) || defaultUnit();
   const category = categoryName(b.category || '', true);
+  if (useCategoryRule) {
+    const ruleCheck = catSkuRules.resolveCategoryRule(getMeta('settings', {}).categorySkuRules || {}, category, categoryName);
+    if (!ruleCheck.matched) fail('请填写基础编码（SKU 前缀），或选择已配置编码规则的商品分类', 400);
+  }
   const brand = str(b.brand, 40);
-  const groupCode = str(b.variantGroup, 40) || baseSku;
   const rawCost = b.cost === '' || b.cost == null ? 0 : Number(b.cost);
   const rawPrice = b.price === '' || b.price == null ? 0 : Number(b.price);
   if (!Number.isFinite(rawCost) || rawCost < 0) fail('参考进价不能为负数');
@@ -20795,25 +21253,47 @@ route('POST', '/api/products/variants', ctx => tx(() => {
   const defDec = !!getMeta('settings', {}).defaultProductDec;
   const variantDec = ('dec' in b && b.dec !== undefined && b.dec !== null) ? (b.dec === true || b.dec === 1 || b.dec === '1') : defDec;
   const customValues = gap ? gap.cleanCustom(ctx, b, null) : undefined;
-  const existingSkus = new Set(list('products').map(p => String(p.sku || '').trim().toLowerCase()));
   const created = [], skipped = [];
-  for (const color of cList) {
-    for (const size of sList) {
-      const suffix = [color, size].filter(Boolean).join('-');
-      const sku = str(`${baseSku}-${suffix}`, 60);
-      if (existingSkus.has(sku.toLowerCase())) { skipped.push({ sku, color, size, reason: '编码已存在' }); continue; }
-      const p = {
-        id: 'p' + uid(), sku, name: baseName, spec: size || '', color: color || '',
-        variantGroup: groupCode, category, brand, unit, dec: variantDec, cost, price, stock: 0, wh: {},
-        ...(customValues ? { customValues } : {}),
-        createdAt: today(),
-      };
-      put('products', p);
-      existingSkus.add(sku.toLowerCase());
-      created.push(p);
+  if (useCategoryRule) {
+    const needCount = cList.length * sList.length;
+    const allocated = allocateProductSku(category, { count: needCount });
+    const groupCode = str(b.variantGroup, 40) || allocated.skus[0];
+    let idx = 0;
+    for (const color of cList) {
+      for (const size of sList) {
+        const sku = allocated.skus[idx++];
+        const p = {
+          id: 'p' + uid(), sku, name: baseName, spec: size || '', color: color || '',
+          variantGroup: groupCode, category, brand, unit, dec: variantDec, cost, price, stock: 0, wh: {},
+          ...(customValues ? { customValues } : {}),
+          createdAt: today(),
+        };
+        put('products', p);
+        created.push(p);
+      }
     }
+  } else {
+    const groupCode = str(b.variantGroup, 40) || baseSku;
+    const existingCodes = new Set(list('products').flatMap(codesOf).map(c => String(c || '').trim().toLowerCase()).filter(Boolean));
+    for (const color of cList) {
+      for (const size of sList) {
+        const suffix = [color, size].filter(Boolean).join('-');
+        const sku = str(`${baseSku}-${suffix}`, 60);
+        if (existingCodes.has(sku.toLowerCase())) { skipped.push({ sku, color, size, reason: '编码或条码已存在' }); continue; }
+        const p = {
+          id: 'p' + uid(), sku, name: baseName, spec: size || '', color: color || '',
+          variantGroup: groupCode, category, brand, unit, dec: variantDec, cost, price, stock: 0, wh: {},
+          ...(customValues ? { customValues } : {}),
+          createdAt: today(),
+        };
+        put('products', p);
+        existingCodes.add(sku.toLowerCase());
+        created.push(p);
+      }
+    }
+    if (created.length) persistUsedProductSkus(created.map(p => p.sku));
   }
-  audit(ctx, '批量生成变体商品', `${baseName}（${baseSku}）新建 ${created.length} 个，跳过 ${skipped.length} 个`);
+  audit(ctx, '批量生成变体商品', `${baseName}（${useCategoryRule ? '分类规则' : baseSku}）新建 ${created.length} 个，跳过 ${skipped.length} 个`);
   return { createdCount: created.length, skippedCount: skipped.length, created, skipped };
 }), { perm: 'prod.edit' });
 route('POST', '/api/products/batch-dec', ctx => tx(() => {
@@ -21493,24 +21973,37 @@ route('POST', '/api/products/batch-rename-sku', ctx => tx(() => {
     if (changed) changedCount++;
     items.push({ id: p.id, name: p.name, oldSku: p.sku || '', newSku, changed, error: '' });
   }
-  // 校验新编码全局唯一（支持同批 A↔B 互换）
+  // 校验新编码全局唯一（不区分大小写，包含条码，支持同批 A↔B 互换）
   const finalSkuOwner = new Map();
   for (const p of allProds) {
     const effSku = targetSkuById.has(p.id) ? targetSkuById.get(p.id) : (p.sku || '');
-    if (!effSku) continue;
-    if (finalSkuOwner.has(effSku)) {
-      const other = finalSkuOwner.get(effSku);
-      const hitItem = items.find(it => it.id === p.id) || items.find(it => it.id === other.id);
-      if (hitItem && !hitItem.error) { errorCount++; hitItem.error = `编码「${effSku}」与商品「${hitItem.id === p.id ? other.name : p.name}」冲突`; }
-    } else finalSkuOwner.set(effSku, p);
+    const allCodes = [effSku, p.barcode, ...(p.units || []).map(u => u.barcode)].filter(Boolean);
+    for (const rawC of allCodes) {
+      const ck = String(rawC).trim().toLowerCase();
+      if (!ck) continue;
+      if (finalSkuOwner.has(ck) && finalSkuOwner.get(ck).id !== p.id) {
+        const other = finalSkuOwner.get(ck);
+        const hitItem = items.find(it => it.id === p.id) || items.find(it => it.id === other.id);
+        if (hitItem && !hitItem.error) { errorCount++; hitItem.error = `编码「${effSku}」与商品「${hitItem.id === p.id ? other.name : p.name}」的编码或条码冲突`; }
+      } else {
+        finalSkuOwner.set(ck, p);
+      }
+    }
   }
   if (dryRun) return { preview: true, items, changedCount, errorCount };
   if (errorCount > 0) fail(`存在 ${errorCount} 条错误或编码冲突，请修正后再执行`, 400);
+  const retiredSkus = [];
   for (const it of items) {
     if (!it.changed) continue;
     const p = get('products', it.id);
-    if (p) { p.sku = it.newSku; put('products', p); }
+    if (p) {
+      if (p.sku) retiredSkus.push(p.sku);
+      retiredSkus.push(it.newSku);
+      p.sku = it.newSku;
+      put('products', p);
+    }
   }
+  if (retiredSkus.length) persistUsedProductSkus(retiredSkus);
   audit(ctx, '批量修改商品编码', `共更新 ${changedCount} 个商品`);
   return { count: changedCount, items };
 }), { perm: 'prod.edit' });
@@ -21554,6 +22047,7 @@ route('POST', '/api/products/batch-retire', ctx => tx(() => {
     list('stockLogs').filter(l => l.productId === id && l.voided).forEach(l => del('stockLogs', l.id));
     list('priceMonitors').filter(m => m.productId === id).forEach(m => del('priceMonitors', m.id));
     setBatchMode(p, false);
+    if (p.sku) persistUsedProductSkus([p.sku]);
     del('products', p.id);
     done++;
   }
@@ -28614,11 +29108,11 @@ route('POST', '/api/cloud/slug', async ctx => {
   audit(ctx, '修改远程访问地址', d.url);
   return { ok: true, ...cloudState(), url: d.url };
 }, { admin: true });
-route('POST', '/api/reset-demo', ctx => tx(() => { writeAll(seed()); setMeta('counters', {}); setMeta('usedDocNos', {}); audit(ctx, '重置演示数据'); }), { admin: true });
+route('POST', '/api/reset-demo', ctx => tx(() => { writeAll(seed()); setMeta('counters', {}); setMeta('usedDocNos', {}); setMeta('usedProductSkus', []); setMeta('productSkuSeq', {}); audit(ctx, '重置演示数据'); }), { admin: true });
 // 清空前要再输一次当前账号的登录密码，防止误点或别人用你没锁的电脑清掉数据
 route('POST', '/api/clear', ctx => {
   if (!checkPwd(ctx.user, ctx.body.password)) fail('密码不正确，数据没有清空');
-  tx(() => { writeAll({}); ecommerceAnalytics?.clearAll(); setMeta('counters', {}); setMeta('usedDocNos', {}); audit(ctx, '清空业务数据'); });
+  tx(() => { writeAll({}); ecommerceAnalytics?.clearAll(); setMeta('counters', {}); setMeta('usedDocNos', {}); setMeta('usedProductSkus', []); setMeta('productSkuSeq', {}); audit(ctx, '清空业务数据'); });
 }, { admin: true });
 
 /* ================= 消息通知：库存预警 / 应收逾期 / 生日提醒 / 待审批 / 经营日报，通道支持群机器人与邮件 ================= */
