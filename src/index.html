@@ -11618,7 +11618,7 @@ function whBinsImportModal(defaultWhId = '') {
 async function whScopeModal() {
   if (!isAdmin()) return toast('仅管理员可配置多仓库数据权限', 'error');
   const [scopes, roles] = await Promise.all([api('GET', '/api/settings/wh-scopes'), api('GET', '/api/roles')]);
-  if (!PEOPLE) await loadPeople();
+  await loadPeople(true);
   const allWhs = (db.warehouses || []).filter(w => w && !w.systemTransit);
   const activeWhs = allWhs.filter(w => !w.archived);
   const modeOpts = (modes, cur) => modes.map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${l}</option>`).join('');
@@ -11675,9 +11675,10 @@ async function whScopeModal() {
   };
   document.querySelectorAll('.ws-mode').forEach(sel => { sel.onchange = () => syncRow(sel.closest('tr')); });
   document.querySelectorAll('[data-ws-row] input[type="checkbox"]').forEach(chk => { chk.onchange = () => syncRow(chk.closest('tr')); });
-  $('#wsSaveBtn').onclick = async () => {
+  const wsSaveBtn = $('#modal #wsSaveBtn');
+  if (wsSaveBtn) wsSaveBtn.onclick = async () => {
     const rolesMap = {}, usersMap = {};
-    document.querySelectorAll('[data-ws-row]').forEach(tr => {
+    $$('#modal [data-ws-row]').forEach(tr => {
       const kind = tr.dataset.wsRow, id = tr.dataset.wsId;
       const mode = tr.querySelector('.ws-mode')?.value || (kind === 'user' ? 'inherit' : 'all');
       const whIds = [...tr.querySelectorAll('input[type="checkbox"]:checked')].map(x => x.value);
@@ -11686,13 +11687,18 @@ async function whScopeModal() {
       if (kind === 'role') rolesMap[id] = entry;
       else if (mode !== 'inherit') usersMap[id] = entry;
     });
-    await mutate('PUT', '/api/settings/wh-scopes', { roles: rolesMap, users: usersMap }, '多仓库数据权限已保存并立即生效');
+    wsSaveBtn.disabled = true;
+    try {
+      await mutate('PUT', '/api/settings/wh-scopes', { roles: rolesMap, users: usersMap }, '多仓库数据权限已保存并立即生效');
+    } finally {
+      if (wsSaveBtn.isConnected) wsSaveBtn.disabled = false;
+    }
   };
 }
 async function storeScopeModal() {
   if (!isAdmin()) return toast('仅管理员可配置多门店权限', 'error');
   const [scopes, roles] = await Promise.all([api('GET', '/api/settings/store-scopes'), api('GET', '/api/roles')]);
-  if (!PEOPLE) await loadPeople();
+  await loadPeople(true);
   const stores = whs();
   const renderChecks = (prefix, key, cur) => stores.map(w => `<label class="chk" style="margin:0 8px 4px 0"><input type="checkbox" data-sc-${prefix}="${esc(key)}" value="${esc(w.id)}" ${(cur || []).includes(w.id) ? 'checked' : ''}>${esc(w.name)}</label>`).join('');
   openModal(`${modalHead('多门店可见范围权限配置')}<div class="m-body">
@@ -11705,12 +11711,18 @@ async function storeScopeModal() {
     <div class="table-wrap"><table class="tbl compact"><thead><tr><th>用户</th><th>可见门店 / 仓库（不选=跟随角色）</th></tr></thead><tbody>
       ${(PEOPLE || []).filter(u => u.role !== 'admin').map(u => `<tr><td><b>${esc(u.name)}</b> <span class="sub-t">(${esc(u.username)})</span></td><td><div style="display:flex;flex-wrap:wrap">${renderChecks('user', u.id, scopes.users?.[u.id])}</div></td></tr>`).join('')}
     </tbody></table></div>
-  </div><div class="m-foot"><button class="btn" data-act="whManage">返回仓库 / 门店</button><button class="btn primary" id="scSaveBtn">${ic('check')}保存权限</button></div>`, 'lg');
-  $('#scSaveBtn').onclick = async () => {
+  </div><div class="m-foot"><button class="btn" data-act="whManage">返回仓库 / 门店</button><button class="btn primary" id="storeScopeSaveBtn">${ic('check')}保存权限</button></div>`, 'lg');
+  const saveBtn = $('#modal #storeScopeSaveBtn');
+  if (saveBtn) saveBtn.onclick = async () => {
     const rolesMap = {}, usersMap = {};
-    $$('[data-sc-role]:checked').forEach(el => { (rolesMap[el.dataset.scRole] ||= []).push(el.value); });
-    $$('[data-sc-user]:checked').forEach(el => { (usersMap[el.dataset.scUser] ||= []).push(el.value); });
-    await mutate('PUT', '/api/settings/store-scopes', { roles: rolesMap, users: usersMap }, '多门店权限已保存');
+    $$('#modal [data-sc-role]:checked').forEach(el => { (rolesMap[el.dataset.scRole] ||= []).push(el.value); });
+    $$('#modal [data-sc-user]:checked').forEach(el => { (usersMap[el.dataset.scUser] ||= []).push(el.value); });
+    saveBtn.disabled = true;
+    try {
+      await mutate('PUT', '/api/settings/store-scopes', { roles: rolesMap, users: usersMap }, '多门店权限已保存');
+    } finally {
+      if (saveBtn.isConnected) saveBtn.disabled = false;
+    }
   };
 }
 function whBinsModal(whId) {
@@ -24640,7 +24652,7 @@ function pageSettings() {
             <label class="chk"><input type="checkbox" id="scReqAppr" ${st.scrapMaterialConfig?.requireApproval !== false ? 'checked' : ''}>收旧与处置须审核后生效</label>
             <label class="chk"><input type="checkbox" id="scAllowNoIn" ${st.scrapMaterialConfig?.allowDisposeWithoutReceipt ? 'checked' : ''}>允许无收旧入账直接处置</label>
           </div>
-          <div style="margin-top:10px;text-align:right"><button class="btn primary sm" type="button" id="scSaveBtn">保存废旧物资配置</button></div>
+          <div style="margin-top:10px;text-align:right"><button class="btn primary sm" type="button" id="scrapCfgSaveBtn">保存废旧物资配置</button></div>
         </div>
         <div style="padding:12px;border:1px solid var(--border);border-radius:10px">
           <b>专项物资核算</b>
@@ -24697,7 +24709,8 @@ function pageSettings() {
     </div></div>` : ''}`;
     if ($('#statsOn')) $('#statsOn').onchange = e => A.saveStats(e.target.checked);
     const splitCsv = v => String(v || '').split(/[,，、;；]/).map(s => s.trim()).filter(Boolean);
-    if ($('#scSaveBtn')) $('#scSaveBtn').onclick = async () => {
+    const scrapSaveBtn = $('#view #scrapCfgSaveBtn');
+    if (scrapSaveBtn) scrapSaveBtn.onclick = async () => {
       const payload = {
         enabled: !!$('#scEnabled').checked,
         categories: splitCsv($('#scCats').value),
