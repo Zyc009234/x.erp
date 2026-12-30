@@ -651,7 +651,7 @@ test('13. update=false skipped existing SKU does NOT reserve unsaved Excel barco
   const { req, adminToken } = await startServer(t);
   await req('PUT', '/api/categories', { list: ['工具'] }, adminToken);
   await req('PUT', '/api/categories/rules', { category: '工具', rule: { skuMode: 'custom', prefix: 'T', digits: 5, startNo: 1 } }, adminToken);
-  await req('POST', '/api/products', { sku: 'SKIP-E01', name: '跳过基线商品', category: '工具', unit: '个', barcode: 'DB-KEEP-001', cost: 10, price: 20, stock: 0 }, adminToken);
+  await req('POST', '/api/products', { sku: 'SKIP-E01', name: '跳过基线商品', category: '工具', unit: '个', barcode: 'DB-KEEP-001', units: [{ name: '箱', rate: 10, barcode: 'DB-AUX-KEEP-001' }], cost: 10, price: 20, stock: 0 }, adminToken);
 
   // Determine the next expected auto-SKU in category 工具 before testing
   const probePrev = await req('POST', '/api/products/import/preview', {
@@ -663,7 +663,7 @@ test('13. update=false skipped existing SKU does NOT reserve unsaved Excel barco
 
   // Case A: forward order (skipped row FIRST with unsaved barcode + unsaved aux barcode + unsaved nextAuto)
   const rowsFwd = [
-    { sku: 'SKIP-E01', name: '已有商品跳过行', category: '工具', unit: '个', barcode: 'UNSAVED-BC-201', units: '箱=10:UNSAVED-AUX-202' },
+    { sku: 'SKIP-E01', name: '已有商品跳过行', category: '工具', unit: '个', barcode: 'UNSAVED-BC-201', units: '箱=10/UNSAVED-AUX-202' },
     { sku: 'NEW-N201', name: '正常新商品A', category: '工具', unit: '个', barcode: 'UNSAVED-BC-201', cost: 5, price: 9 },
     { sku: 'NEW-N202', name: '正常新商品B', category: '工具', unit: '个', barcode: 'UNSAVED-AUX-202', cost: 5, price: 9 },
   ];
@@ -678,13 +678,14 @@ test('13. update=false skipped existing SKU does NOT reserve unsaved Excel barco
   assert.equal(comFwd.data.created, 2);
   const allAfterFwd = (await req('GET', '/api/data', undefined, adminToken)).data.data.products;
   assert.equal(allAfterFwd.find(p => p.sku === 'SKIP-E01').barcode, 'DB-KEEP-001', 'existing product keeps its real DB barcode');
+  assert.equal(allAfterFwd.find(p => p.sku === 'SKIP-E01').units[0].barcode, 'DB-AUX-KEEP-001', 'existing product keeps its real DB aux barcode');
   assert.equal(allAfterFwd.find(p => p.sku === 'NEW-N201').barcode, 'UNSAVED-BC-201');
   assert.equal(allAfterFwd.find(p => p.sku === 'NEW-N202').barcode, 'UNSAVED-AUX-202');
 
-  // Case B: reverse order (new row FIRST, skipped row SECOND with same unsaved barcode)
+  // Case B: reverse order (new row FIRST, skipped row SECOND with same unsaved main & aux barcodes)
   const rowsRev = [
-    { sku: 'NEW-N203', name: '反序新商品', category: '工具', unit: '个', barcode: 'UNSAVED-REV-203', cost: 5, price: 9 },
-    { sku: 'SKIP-E01', name: '已有商品跳过行', category: '工具', unit: '个', barcode: 'UNSAVED-REV-203' },
+    { sku: 'NEW-N203', name: '反序新商品', category: '工具', unit: '个', barcode: 'UNSAVED-REV-203', units: '盒=5/UNSAVED-REV-AUX', cost: 5, price: 9 },
+    { sku: 'SKIP-E01', name: '已有商品跳过行', category: '工具', unit: '个', barcode: 'UNSAVED-REV-203', units: '箱=10/UNSAVED-REV-AUX' },
   ];
   const prevRev = await req('POST', '/api/products/import/preview', { update: false, rows: rowsRev }, adminToken);
   assert.equal(prevRev.status, 200);
@@ -692,9 +693,9 @@ test('13. update=false skipped existing SKU does NOT reserve unsaved Excel barco
   assert.equal(prevRev.data.summary.created, 1);
   assert.equal(prevRev.data.summary.skipped, 1);
 
-  // Case C: auto-SKU NOT polluted by skipped row's unsaved Excel barcode equal to nextAuto
+  // Case C: auto-SKU NOT polluted by skipped row's unsaved Excel barcode or aux barcode equal to nextAuto
   const rowsAuto = [
-    { sku: 'SKIP-E01', name: '已有商品跳过行', category: '工具', unit: '个', barcode: nextAuto },
+    { sku: 'SKIP-E01', name: '已有商品跳过行', category: '工具', unit: '个', barcode: nextAuto, units: `箱=10/${nextAuto}` },
     { name: '自动续号不受跳过行污染', category: '工具', unit: '个', cost: 5, price: 9 },
   ];
   const prevAuto = await req('POST', '/api/products/import/preview', { update: false, rows: rowsAuto }, adminToken);
@@ -702,23 +703,27 @@ test('13. update=false skipped existing SKU does NOT reserve unsaved Excel barco
   assert.equal(prevAuto.data.canConfirm, true);
   assert.equal(prevAuto.data.rows[1].sku, nextAuto, 'skipped row unsaved barcode must not bump auto-SKU sequence');
 
-  // Case D: strict DB protection — new SKU STILL CANNOT steal skipped product's REAL DB barcode
+  // Case D: strict DB protection — new SKU STILL CANNOT steal skipped product's REAL DB main OR aux barcode
   const rowsStealDb = [
-    { sku: 'SKIP-E01', name: '已有商品跳过行', category: '工具', unit: '个', barcode: 'IGNORED-BC' },
+    { sku: 'SKIP-E01', name: '已有商品跳过行', category: '工具', unit: '个', barcode: 'IGNORED-BC', units: '箱=10/IGNORED-AUX' },
     { sku: 'NEW-STEAL', name: '试图盗用原条码', category: '工具', unit: '个', barcode: 'DB-KEEP-001', cost: 5, price: 9 },
+    { sku: 'NEW-STEAL-AUX', name: '试图盗用原辅助条码', category: '工具', unit: '个', barcode: 'DB-AUX-KEEP-001', cost: 5, price: 9 },
   ];
   const prevSteal = await req('POST', '/api/products/import/preview', { update: false, rows: rowsStealDb }, adminToken);
   assert.equal(prevSteal.status, 200);
-  assert.equal(prevSteal.data.canConfirm, false, 'real DB barcode of skipped product must remain strictly protected');
+  assert.equal(prevSteal.data.canConfirm, false, 'real DB barcodes of skipped product must remain strictly protected');
   assert.match(prevSteal.data.rows[1].errors.join('；'), /DB-KEEP-001.*SKIP-E01/);
+  assert.match(prevSteal.data.rows[2].errors.join('；'), /DB-AUX-KEEP-001.*SKIP-E01/);
 
-  // Case E: update=true STILL strictly rejects clash between updated row's new barcode and new row
+  // Case E: update=true STILL strictly rejects clash between updated row's new aux barcode (slash syntax) and new row
   const rowsUpdClash = [
-    { sku: 'SKIP-E01', name: '更新商品', category: '工具', unit: '个', barcode: 'UPD-CLASH-999' },
+    { sku: 'SKIP-E01', name: '更新商品', category: '工具', unit: '个', barcode: 'UPD-CLASH-999', units: '箱=10/UPD-AUX-CLASH-999' },
     { sku: 'NEW-CLASH-999', name: '撞码新商品', category: '工具', unit: '个', barcode: 'UPD-CLASH-999', cost: 5, price: 9 },
+    { sku: 'NEW-AUX-CLASH-999', name: '撞辅助码新商品', category: '工具', unit: '个', barcode: 'UPD-AUX-CLASH-999', cost: 5, price: 9 },
   ];
   const prevUpd = await req('POST', '/api/products/import/preview', { update: true, rows: rowsUpdClash }, adminToken);
   assert.equal(prevUpd.status, 200);
-  assert.equal(prevUpd.data.canConfirm, false, 'update=true must still reject barcode clash');
+  assert.equal(prevUpd.data.canConfirm, false, 'update=true must still reject main and aux barcode clash');
   assert.match(prevUpd.data.rows[1].errors.join('；'), /UPD-CLASH-999/);
+  assert.match(prevUpd.data.rows[2].errors.join('；'), /UPD-AUX-CLASH-999/);
 });
