@@ -1212,20 +1212,109 @@ const projects = () => [...new Set([
   ...(db.sales || []).map(o => o.project), ...(db.purchases || []).map(o => o.project)
 ].filter(Boolean))];
 const catBase = () => Array.isArray(db.settings.categories) ? db.settings.categories : CATS;
+function parseChineseCatNum(token) {
+  const s = String(token || '').replace(/〇/g, '零').replace(/两/g, '二').trim();
+  if (!s || !/^[零一二三四五六七八九十百千]+$/.test(s)) return 0;
+  const digits = { 零: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  const mulMap = { 十: 10, 百: 100, 千: 1000 };
+  let total = 0, cur = 0, seen = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (Object.prototype.hasOwnProperty.call(digits, ch)) {
+      cur = digits[ch];
+      seen = true;
+    } else if (Object.prototype.hasOwnProperty.call(mulMap, ch)) {
+      const u = mulMap[ch];
+      if (!seen) cur = 1;
+      total += cur * u;
+      cur = 0;
+      seen = false;
+    } else {
+      return 0;
+    }
+  }
+  const out = total + cur;
+  return out > 0 ? out : 0;
+}
+function toAsciiCatDigits(text) {
+  return String(text || '').replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+}
+function catZhOrderNum(text) {
+  const s = String(text || '').trim();
+  const m1 = /^(?:第)?([零〇一二三四五六七八九十百千两]{1,7})\s*[、.．\s\-—–_·)）]/.exec(s);
+  if (m1) return parseChineseCatNum(m1[1]);
+  const m2 = /^[（(]\s*([零〇一二三四五六七八九十百千两]{1,7})\s*[）)]/.exec(s);
+  if (m2) return parseChineseCatNum(m2[1]);
+  return 0;
+}
+function extractLeadingCatOrder(seg) {
+  const s = toAsciiCatDigits(String(seg || '').trim());
+  if (!s) return null;
+  const pm = /^[（(]\s*(\d{1,6})\s*[）)]/.exec(s);
+  if (pm) return { num: Number(pm[1]) };
+  const am = /^(\d{1,6})(?:\s*[、.．\-—–_·)）\s]|(?=[^\d])|$)/.exec(s);
+  if (am) return { num: Number(am[1]) };
+  const zn = catZhOrderNum(s);
+  if (zn > 0) return { num: zn };
+  return null;
+}
+function extractExplicitCatPrefixGroup(rawCat) {
+  const full = toAsciiCatDigits(String(rawCat || '').trim());
+  if (!full) return null;
+  const seg = full.split('/').map(x => x.trim()).find(Boolean) || full;
+  const pMatch = /^[（(]\s*(\d{1,3})\s*[）)]/.exec(seg);
+  if (pMatch) { const n = Number(pMatch[1]); if (n >= 1) return { key: String(n), num: n, label: `序号 ${n}` }; }
+  const codeMatch = /^(\d{2})\d{2,}\s*[-_—–·.．、\s]/.exec(seg);
+  if (codeMatch) { const n = Number(codeMatch[1]); if (n >= 1) return { key: String(n), num: n, label: `序号 ${n}` }; }
+  const sepMatch = /^(\d{1,3})(?:\s*[、.．\-—–_·)）\s]|$)/.exec(seg);
+  if (sepMatch) { const n = Number(sepMatch[1]); if (n >= 1) return { key: String(n), num: n, label: `序号 ${n}` }; }
+  const zn = catZhOrderNum(seg);
+  if (zn >= 1) return { key: String(zn), num: zn, label: `序号 ${zn}` };
+  return null;
+}
+function compareCatSegNatural(a, b, orderMap = null, keyA = '', keyB = '') {
+  const sa = String(a ?? '').trim();
+  const sb = String(b ?? '').trim();
+  if (sa === sb) return 0;
+  if (sa === '未分类') return 1;
+  if (sb === '未分类') return -1;
+  const oa = extractLeadingCatOrder(sa);
+  const ob = extractLeadingCatOrder(sb);
+  if (oa && ob) {
+    if (oa.num !== ob.num) return oa.num - ob.num;
+    return sa.localeCompare(sb, 'zh-CN', { numeric: true }) || (sa < sb ? -1 : 1);
+  }
+  if (oa && !ob) return -1;
+  if (!oa && ob) return 1;
+  if (orderMap) {
+    const d = (orderMap.get(keyA) ?? 1e9) - (orderMap.get(keyB) ?? 1e9);
+    if (d !== 0) return d;
+  }
+  return sa.localeCompare(sb, 'zh-CN', { numeric: true }) || (sa < sb ? -1 : 1);
+}
+function compareCatPathNatural(a, b, orderMap = null) {
+  const sa = String(a ?? '').trim();
+  const sb = String(b ?? '').trim();
+  if (sa === sb) return 0;
+  if (sa === '未分类') return 1;
+  if (sb === '未分类') return -1;
+  const ap = sa.split('/').map(x => x.trim());
+  const bp = sb.split('/').map(x => x.trim());
+  const n = Math.min(ap.length, bp.length);
+  for (let i = 0; i < n; i++) {
+    if (ap[i] !== bp[i]) {
+      const ka = ap.slice(0, i + 1).join('/');
+      const kb = bp.slice(0, i + 1).join('/');
+      const cmp = compareCatSegNatural(ap[i], bp[i], orderMap, ka, kb);
+      if (cmp !== 0) return cmp;
+    }
+  }
+  return ap.length - bp.length;
+}
 function sortCatPaths(list) {
   const pos = new Map();
   list.forEach((v, i) => { if (!pos.has(v)) pos.set(v, i); });
-  return [...list].sort((a, b) => {
-    const ap = String(a).split('/'), bp = String(b).split('/');
-    const n = Math.min(ap.length, bp.length);
-    for (let i = 0; i < n; i++) {
-      if (ap[i] !== bp[i]) {
-        const ak = ap.slice(0, i + 1).join('/'), bk = bp.slice(0, i + 1).join('/');
-        return (pos.get(ak) ?? 1e9) - (pos.get(bk) ?? 1e9) || ap[i].localeCompare(bp[i], 'zh-CN');
-      }
-    }
-    return ap.length - bp.length;
-  });
+  return [...list].sort((a, b) => compareCatPathNatural(a, b, pos));
 }
 const catPaths = values => sortCatPaths([...new Set(values.filter(Boolean).flatMap(value => {
   const n = normalizeSlashCat(value);
@@ -1244,16 +1333,6 @@ function normalizeSlashCat(raw) {
     return { empty: false, raw: rawStr, trimmed, canonical: rawParts.join('/'), parts: rawParts, valid: true };
   }
   return { empty: false, raw: rawStr, trimmed, canonical: trimmed, parts: rawParts.filter(Boolean), valid: false };
-}
-function catZhOrderNum(text) {
-  const m = /^([一二三四五六七八九十]{1,3})[、.．\s\-—_]/.exec(String(text || '').trim());
-  if (!m) return 0;
-  const d = '一二三四五六七八九', val = ch => { const i = d.indexOf(ch); return i >= 0 ? i + 1 : 0; }, t = m[1];
-  if (t === '十') return 10;
-  if (t.startsWith('十') && t.length === 2) return 10 + val(t[1]);
-  if (t.endsWith('十') && t.length === 2) return val(t[0]) * 10;
-  if (t.includes('十') && t.length === 3) { const [a, b] = t.split('十'); return val(a) * 10 + val(b); }
-  return t.length === 1 ? val(t) : 0;
 }
 function buildCatCtx(catList, prodCats) {
   const configured = Array.isArray(catList)
@@ -1474,7 +1553,7 @@ function renderCollapsibleCatTree({ catList = [], counts = new Map(), totalCount
   }
   const renderLevel = (map, depth) => {
     let html = '';
-    const entries = [...map.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+    const entries = [...map.values()].sort((a, b) => typeof compareCatSegNatural === 'function' ? compareCatSegNatural(a.name, b.name) : a.name.localeCompare(b.name, 'zh-CN', { numeric: true }));
     for (const node of entries) {
       const hasKids = node.children.size > 0;
       const isExp = expandedSet.has(node.path);
@@ -1623,7 +1702,7 @@ function openCategoryTreePicker(currentPath, onPick) {
   };
   if (box.querySelector('#ctAddRoot')) box.querySelector('#ctAddRoot').onclick = () => quickAdd('');
   const draw = () => {
-    const all = cats().filter(Boolean).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    const all = cats().filter(Boolean).sort((a, b) => compareCatPathNatural(a, b));
     const filtered = query ? all.filter(c => c.toLowerCase().includes(query.toLowerCase())) : all;
     listBody.innerHTML = filtered.length ? filtered.map(pth => {
       const parts = pth.split('/'), lvl = parts.length, leaf = parts[lvl - 1], sel = pth === currentPath;
@@ -3609,7 +3688,7 @@ function renderCommandCenterDashboard(env) {
     const tc = typeof topCatOf === 'function' ? topCatOf(p.category, _cCtx) : (p.category || '未分类');
     if (tc) allCatsSet.add(tc);
   }
-  const topCatChoices = [...allCatsSet].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
+  const topCatChoices = [...allCatsSet].sort((a, b) => typeof compareCatPathNatural === 'function' ? compareCatPathNatural(a, b) : a.localeCompare(b, 'zh-CN', { numeric: true }));
   const fCat = dashFilter.cat && topCatChoices.includes(dashFilter.cat) ? dashFilter.cat : '';
 
   const prodQtyInScope = p => {
@@ -6177,7 +6256,7 @@ function productPicker({wh, have = [], onPick, newName}) {
   const qOf = p => wh ? whQty(p, wh) : p.stock;
   const available=db.products.filter(p=>!p.archived);
   const _pkCatCtx = typeof getCatCtx === 'function' ? getCatCtx() : null;
-  const catList = catPaths(available.map(p => resolveCategory(p.category, _pkCatCtx).path || '未分类')).sort((a, b) => a.localeCompare(b, 'zh'));
+  const catList = catPaths(available.map(p => resolveCategory(p.category, _pkCatCtx).path || '未分类')).sort((a, b) => compareCatPathNatural(a, b));
   let cat = '', kw = '';
   const hay = p => [p.sku, p.barcode, p.name, p.color, p.brand, p.spec, p.category, ...(p.units || []).map(u => u.barcode)].filter(Boolean).join(' ').toLowerCase();
   const rows = () => { const ks = kw.toLowerCase().split(/\s+/).filter(Boolean); return db.products.filter(p => !p.archived && (!cat || catMatch(p.category || '未分类',cat)) && ks.every(k => hay(p).includes(k))); };
@@ -8025,7 +8104,7 @@ function rollupSummaryByTopCat(rows) {
       outQ: mixedUnits ? null : r4(g.outQ), outA: r2(g.outA),
       endQ: mixedUnits ? null : r4(g.endQ), endA: r2(g.endA),
     };
-  }).sort((a, b) => a.cat.localeCompare(b.cat, 'zh-CN'));
+  }).sort((a, b) => typeof compareCatPathNatural === 'function' ? compareCatPathNatural(a.cat, b.cat) : a.cat.localeCompare(b.cat, 'zh-CN', { numeric: true }));
 }
 function computeAgingAmountBucketsFE(layers, endQ, endA, asOf) {
   const r2 = n => Math.round((+n || 0) * 100) / 100;
@@ -12943,31 +13022,91 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
   const co = canCost(), sp = canSalePrice();
   const isFrac = x => Math.abs(Number(x || 0) - Math.round(Number(x || 0))) > 1e-6;
   const catResolutions = {};
+  const selectedCatGroups = new Set();
+  let catSearchQuery = '';
+  let catViewMode = 'all'; // 'all' | 'pending' | 'resolved'
+  let locateRowFilter = null; // { label, rowNosSet }
+  let lastBatchReport = null; // { op, total, succeeded, failed }
+  let lastCommitError = '';
+  let pendingBatchCreate = null; // { parent, items, confirmSameLeaf }
+  let commitInFlight = false;
+  let lastSrv = null;
+  let lastRefreshToken = 0;
   const catBadgeColor = st => ({
     exact: 'green', matched_leaf: 'green', matched_code: 'green', matched_name: 'green',
     empty_new: 'gray', empty_keep: 'gray',
     resolved_map: 'blue', resolved_create: 'purple', resolved_uncategorized: 'gray', resolved_keep: 'gray',
     ambiguous: 'orange', conflict: 'red', unmatched: 'orange', error: 'red',
   }[st] || 'gray');
-  const renderServerPreviewModal = async () => {
-    let srv;
-    try {
-      srv = await api('POST', '/api/products/import/preview', {
-        rows, update, forceCostUpdate,
-        ...(targetWh ? { wh: targetWh } : {}),
-        strictCategoryMatch: true,
-        categoryResolutions: catResolutions,
-      });
-    } catch (e) {
-      return toast('导入预览校验失败：' + (e?.message || e), 'error');
+  const normCatCmp = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const fmtRowNos = (rowNos, totalCount) => {
+    const arr = Array.isArray(rowNos) ? rowNos : [];
+    if (!arr.length) return '';
+    const head = arr.slice(0, 8).join('、');
+    const rest = arr.length > 8 ? ` 等共 ${totalCount || arr.length} 行` : (totalCount && totalCount > arr.length ? ` 等共 ${totalCount} 行` : '');
+    return `第 ${head}${rest} 行`;
+  };
+  const renderServerPreviewModal = async (opts = {}) => {
+    const token = ++lastRefreshToken;
+    let srv = opts.reuseSrv || null;
+    if (!srv) {
+      try {
+        srv = await api('POST', '/api/products/import/preview', {
+          rows, update, forceCostUpdate,
+          ...(targetWh ? { wh: targetWh } : {}),
+          strictCategoryMatch: true,
+          categoryResolutions: catResolutions,
+        });
+      } catch (e) {
+        return toast('导入预览校验失败：' + (e?.message || e), 'error');
+      }
+      if (token !== lastRefreshToken) return;
+      lastSrv = srv;
+    }
+    if (opts.buildReportFor && Array.isArray(opts.buildReportFor.targets)) {
+      const grpByRaw = new Map((Array.isArray(srv?.categoryGroups) ? srv.categoryGroups : []).map(g => [g.rawCategory, g]));
+      const succeeded = [], failed = [];
+      for (const item of opts.buildReportFor.targets) {
+        const g = grpByRaw.get(item.rawCategory);
+        if (!g || g.blocking || g.status === 'error' || g.status === 'conflict' || g.status === 'ambiguous') {
+          failed.push({
+            rawCategory: item.rawCategory,
+            target: item.target || '',
+            reason: g?.reason || g?.statusLabel || '校验未通过',
+            rowNos: Array.isArray(g?.rowNos) ? g.rowNos : [],
+          });
+        } else {
+          succeeded.push({
+            rawCategory: item.rawCategory,
+            target: g.matchedCategory || item.target || '',
+            statusLabel: g.statusLabel || '',
+          });
+          selectedCatGroups.delete(item.rawCategory);
+        }
+      }
+      lastBatchReport = { op: opts.buildReportFor.op, total: opts.buildReportFor.targets.length, succeeded, failed };
     }
     const defWhErr = srv?.defaultWhError || '';
+    const catLimitErr = srv?.categoryLimitError || '';
     const defWhLabel = srv?.defaultWhName || '主仓';
     const srvCanConfirm = srv?.canConfirm;
     const srvRows = Array.isArray(srv?.rows) ? srv.rows : [];
-    const catGroups = Array.isArray(srv?.categoryGroups) ? srv.categoryGroups : [];
-    const existingCats = Array.isArray(srv?.existingCategories) ? srv.existingCategories : [];
+    const catGroupsRaw = Array.isArray(srv?.categoryGroups) ? srv.categoryGroups : [];
+    const catGroups = [...catGroupsRaw].sort((a, b) => (b.blocking ? 1 : 0) - (a.blocking ? 1 : 0) || compareCatPathNatural(a.rawCategory, b.rawCategory));
+    const existingCats = [...(Array.isArray(srv?.existingCategories) ? srv.existingCategories : [])].sort((a, b) => compareCatPathNatural(a, b));
     const parentChoices = existingCats.filter(p => p.split('/').length <= 2);
+    const groupByRaw = new Map(catGroups.map(g => [g.rawCategory, g]));
+    // Drop selections that no longer exist in preview groups
+    for (const key of [...selectedCatGroups]) { if (!groupByRaw.has(key)) selectedCatGroups.delete(key); }
+    const existingLeafMap = new Map();
+    const existingNormSet = new Set();
+    for (const p of existingCats) {
+      const normParts = p.split('/').map(normCatCmp);
+      existingNormSet.add(normParts.join('/'));
+      const lk = normParts[normParts.length - 1];
+      if (!existingLeafMap.has(lk)) existingLeafMap.set(lk, []);
+      existingLeafMap.get(lk).push(p);
+    }
     const checked = rows.map((r, i) => {
       const sr = srvRows[i] || {};
       const errs = Array.isArray(sr.errors) ? sr.errors : [];
@@ -12975,7 +13114,7 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       const st = sr.status || (errs.length ? '错误' : '跳过');
       const whName = sr.whName || (st === '错误' && (r.wh || targetWh) ? `错误：${String(r.wh || targetWh || '')}` : (defWhLabel || '主仓'));
       return {
-        r, st, whName,
+        r, rowNo: sr.rowNo ?? r._row, st, whName,
         rawCategory: sr.rawCategory !== undefined ? sr.rawCategory : String(r.category ?? '').trim(),
         matchedCategory: sr.matchedCategory || '',
         catStatus: sr.catStatus || '',
@@ -12985,19 +13124,103 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       };
     });
     const cnt = k => checked.filter(x => x.st === k).length, errs = cnt('错误');
-    const hasBlockingErr = errs > 0 || !!defWhErr || srvCanConfirm === false;
-    const errBadgeCount = errs > 0 ? errs : (defWhErr ? 1 : 0);
+    const hasBlockingErr = errs > 0 || !!defWhErr || !!catLimitErr || srvCanConfirm === false;
+    const errBadgeCount = errs > 0 ? errs : ((defWhErr || catLimitErr) ? 1 : 0);
     const needCatGroups = catGroups.filter(g => g.blocking);
     const autoCatGroups = catGroups.filter(g => !g.blocking);
-    const colSpan = 16 + (co ? 2 : 0) + (sp ? 1 : 0);
-    const buildCatGroupRow = (g, gi) => {
+    const qNorm = catSearchQuery.trim().toLowerCase();
+    const groupMatchesQuery = g => {
+      if (!qNorm) return true;
+      const hay = [
+        g.rawCategory,
+        g.matchedCategory || '',
+        g.prefixGroupLabel || '',
+        g.prefixGroup ? `序号${g.prefixGroup}` : '',
+        g.statusLabel || '',
+        g.reason || '',
+        ...(Array.isArray(g.rowNos) ? g.rowNos.map(String) : []),
+      ].join(' ').toLowerCase();
+      return hay.includes(qNorm);
+    };
+    const filteredGroups = catGroups.filter(g => {
+      if (catViewMode === 'pending' && !g.blocking) return false;
+      if (catViewMode === 'resolved' && g.blocking) return false;
+      return groupMatchesQuery(g);
+    });
+    const visNeedGroups = filteredGroups.filter(g => g.blocking);
+    const visAutoGroups = filteredGroups.filter(g => !g.blocking);
+    const visibleRawSet = new Set(filteredGroups.map(g => g.rawCategory));
+    const visRowSum = filteredGroups.reduce((a, g) => a + (g.count || 0), 0);
+    const selList = [...selectedCatGroups].map(k => groupByRaw.get(k)).filter(Boolean);
+    const selRowSum = selList.reduce((a, g) => a + (g.count || 0), 0);
+    const hiddenSel = selList.filter(g => !visibleRawSet.has(g.rawCategory));
+    const hasActiveFilter = !!(qNorm || catViewMode !== 'all');
+    // Build prefix-group pills strictly from explicit numeric prefix metadata (NEVER guesses target mappings)
+    const pfxMap = new Map();
+    for (const g of filteredGroups) {
+      const pKey = g.prefixGroup || (extractExplicitCatPrefixGroup(g.rawCategory)?.key || '');
+      const pNum = g.prefixGroupNum || (extractExplicitCatPrefixGroup(g.rawCategory)?.num || 0);
+      if (!pKey) continue;
+      if (!pfxMap.has(pKey)) pfxMap.set(pKey, { key: pKey, num: pNum, label: g.prefixGroupLabel || `序号 ${pKey}`, groups: [], pendingGroups: [], rowCount: 0, pendingRowCount: 0 });
+      const b = pfxMap.get(pKey);
+      b.groups.push(g);
+      b.rowCount += g.count || 0;
+      if (g.blocking) { b.pendingGroups.push(g); b.pendingRowCount += g.count || 0; }
+    }
+    const pfxList = [...pfxMap.values()].sort((a, b) => (a.num || 0) - (b.num || 0) || a.key.localeCompare(b.key, 'zh-CN'));
+    const pfxBarHtml = pfxList.length ? `<div id="imCatPrefixBar" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:7px 12px;border-top:1px solid var(--border);background:var(--panel)">
+      <span class="sub-t" style="font-weight:600">按显式序号一键勾选：</span>
+      ${pfxList.map(pb => {
+        const targetGs = pb.pendingGroups.length ? pb.pendingGroups : pb.groups;
+        const selCnt = targetGs.filter(g => selectedCatGroups.has(g.rawCategory)).length;
+        const allSel = selCnt > 0 && selCnt === targetGs.length;
+        const partSel = selCnt > 0 && selCnt < targetGs.length;
+        const rowCnt = targetGs.reduce((a, g) => a + (g.count || 0), 0);
+        const cls = allSel ? 'btn sm primary' : (partSel ? 'btn sm' : 'btn sm');
+        const stStyle = partSel ? 'border-color:var(--primary);color:var(--primary);background:var(--primary-soft)' : '';
+        return `<button type="button" class="${cls} im-cat-pfx-btn" data-cat-pfx="${esc(pb.key)}" style="padding:2px 8px;font-size:12px;${stStyle}" title="仅用于批量勾选同一显式序号的待匹配组，绝不自动猜测目标分类">${esc(pb.label)}（${targetGs.length}组/${rowCnt}行${partSel ? `·已选${selCnt}` : ''}）</button>`;
+      }).join('')}
+    </div>` : '';
+    const batchReportHtml = lastBatchReport ? `<div id="imBatchReport" class="note ${lastBatchReport.failed.length ? 'orange' : 'green'}" style="margin:8px 12px;padding:8px 10px;font-size:12px">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <b>${esc(lastBatchReport.op)}结果：成功 ${lastBatchReport.succeeded.length} 组${lastBatchReport.failed.length ? `，失败 ${lastBatchReport.failed.length} 组` : ''}</b>
+        ${lastBatchReport.failed.length ? `<button type="button" class="btn sm" id="imSelFailedBtn" style="padding:2px 8px">勾选失败组</button>` : ''}
+        <button type="button" class="tbtn" id="imCloseReportBtn" style="margin-left:auto">关闭提示</button>
+      </div>
+      ${lastBatchReport.failed.length ? `<div style="margin-top:5px;line-height:1.6">${lastBatchReport.failed.slice(0, 8).map(f => `<div>✕ <b>${esc(f.rawCategory)}</b>${f.rowNos?.length ? `（${esc(fmtRowNos(f.rowNos, f.rowNos.length))}）` : ''}：${esc(f.reason)}</div>`).join('')}${lastBatchReport.failed.length > 8 ? `<div class="sub-t">……其余 ${lastBatchReport.failed.length - 8} 组请查看下方列表</div>` : ''}</div>` : ''}
+      ${lastBatchReport.succeeded.length && lastBatchReport.succeeded.length <= 6 ? `<div class="sub-t" style="margin-top:4px">${lastBatchReport.succeeded.map(s => `✓ ${esc(s.rawCategory)} → ${esc(s.target || s.statusLabel)}`).join('；')}</div>` : ''}
+    </div>` : '';
+    const batchCreateConfirmHtml = pendingBatchCreate ? (() => {
+      const hasLeafWarn = pendingBatchCreate.items.some(it => it.sameLeafHits.length > 0);
+      const errCnt = pendingBatchCreate.items.filter(it => !!it.preErr).length;
+      return `<div id="imBatchCreateConfirm" style="margin:8px 12px;padding:10px;border:1px solid var(--primary);border-radius:8px;background:var(--panel)">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+          <b>确认按原名称批量新建分类</b>
+          <span class="sub-t">上级：<b>${esc(pendingBatchCreate.parent || '顶级分类')}</b> · 共 ${pendingBatchCreate.items.length} 组${errCnt ? `（<span class="neg">${errCnt} 组预检有异常</span>）` : ''}</span>
+        </div>
+        <div style="max-height:160px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12px;line-height:1.7">
+          ${pendingBatchCreate.items.map(it => `<div><b>${esc(it.rawCategory)}</b> → <code>${esc(it.target)}</code>${it.preErr ? ` <span class="neg">· ${esc(it.preErr)}</span>` : (it.sameLeafHits.length ? ` <span style="color:#c27803">· 已存在同名末级：${esc(it.sameLeafHits.slice(0, 2).join('、'))}</span>` : ` <span class="sub-t">· 可新建</span>`)}</div>`).join('')}
+        </div>
+        ${hasLeafWarn ? `<label class="chk" style="margin-top:8px;font-size:12px"><input type="checkbox" id="imBcConfirmLeaf" ${pendingBatchCreate.confirmSameLeaf ? 'checked' : ''}>确认允许在不同上级下新建同名末级分类（不自动合并已有分类）</label>` : ''}
+        <div style="display:flex;gap:8px;margin-top:8px;justify-content:flex-end">
+          <button type="button" class="btn sm" id="imBcCancel">取消</button>
+          <button type="button" class="btn sm primary" id="imBcApply">确认应用并刷新预览</button>
+        </div>
+      </div>`;
+    })() : '';
+    const blockingSummaryHtml = (needCatGroups.length && !lastCommitError) ? '' : '';
+    const commitErrHtml = lastCommitError ? `<div id="imCommitErr" class="note red" style="margin-bottom:10px;white-space:pre-line">
+      <div>${esc(lastCommitError)}</div>
+      <div style="margin-top:6px"><button type="button" class="btn sm" id="imRetryPreviewBtn">重新校验预览</button></div>
+    </div>` : '';
+    const orderedGroups = [];
+    const buildCatGroupRow = g => {
+      const gi = orderedGroups.length;
+      orderedGroups.push(g);
       const cands = Array.isArray(g.candidates) ? g.candidates : [];
       const candSet = new Set(cands);
       const others = existingCats.filter(p => !candSet.has(p));
-      const curRes = g.resolution || catResolutions[g.rawCategory] || null;
-      const curVal = curRes
-        ? (curRes.action === 'map' ? `map:${curRes.target}` : curRes.action === 'create' ? `create:${curRes.target}` : curRes.action === 'uncategorized' ? 'uncat:' : curRes.action === 'keep' ? 'keep:' : '')
-        : '';
+      const curRes = catResolutions[g.rawCategory] || g.resolution || null;
       const rawCanCreate = g.rawCategory.split('/').filter(Boolean).length <= 3 && !/[\x00-\x1f\x7f]/.test(g.rawCategory);
       const optCands = cands.length ? `<optgroup label="推荐候选分类">${cands.map(p => `<option value="map:${esc(p)}">${esc(p)}</option>`).join('')}</optgroup>` : '';
       const optOthers = others.length ? `<optgroup label="已有分类">${others.map(p => `<option value="map:${esc(p)}">${esc(p)}</option>`).join('')}</optgroup>` : '';
@@ -13010,49 +13233,249 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       const customCurOpt = curRes && curRes.action === 'create' && curRes.target && curRes.target !== g.rawCategory
         ? `<option value="create:${esc(curRes.target)}" selected>将新建「${esc(curRes.target)}」</option>`
         : '';
-      return `<div class="im-cat-item" data-cat-gi="${gi}" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:7px 10px;border-top:1px solid var(--border)">
-        <div style="min-width:150px;flex:1"><b>${esc(g.rawCategory)}</b> <span class="sub-t">（影响 ${g.count} 行）</span>${g.reason ? `<div class="sub-t ${g.blocking ? 'neg' : ''}" style="white-space:normal">${esc(g.reason)}</div>` : ''}</div>
+      const pKey = g.prefixGroup || (extractExplicitCatPrefixGroup(g.rawCategory)?.key || '');
+      const rowTxt = fmtRowNos(g.rowNos, g.count);
+      const isChecked = selectedCatGroups.has(g.rawCategory);
+      const hasDecision = Object.prototype.hasOwnProperty.call(catResolutions, g.rawCategory);
+      return `<div class="im-cat-item" data-cat-gi="${gi}" data-raw="${esc(g.rawCategory)}" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:7px 10px;border-top:1px solid var(--border);${isChecked ? 'background:var(--primary-soft)' : ''}">
+        <input type="checkbox" class="im-cat-chk" data-gi="${gi}" data-raw="${esc(g.rawCategory)}" ${isChecked ? 'checked' : ''} style="margin:0;width:15px;height:15px;flex:none" aria-label="选择分类组 ${esc(g.rawCategory)}">
+        <div style="min-width:170px;flex:1">
+          <b>${esc(g.rawCategory)}</b>
+          ${pKey ? `<span class="badge gray plain" style="font-size:10px;margin-left:4px">序号 ${esc(pKey)}</span>` : ''}
+          <span class="sub-t">（覆盖 ${g.count} 行${rowTxt ? ` · ${esc(rowTxt)}` : ''}）</span>
+          ${g.rowNos?.length ? `<button type="button" class="tbtn im-cat-locate" data-gi="${gi}" style="font-size:11px;margin-left:4px">定位行</button>` : ''}
+          ${g.reason ? `<div class="sub-t ${g.blocking ? 'neg' : ''}" style="white-space:normal">${esc(g.reason)}</div>` : ''}
+        </div>
         <div>${badge(g.statusLabel || g.status, catBadgeColor(g.status))}</div>
         <select class="select im-cat-sel" data-gi="${gi}" style="min-width:210px;max-width:300px">
           <option value="">${g.blocking ? '— 请选择（整批生效）—' : `自动：${esc(g.matchedCategory || '未分类')}（可改）`}</option>
           ${customCurOpt}${optCands}${optOthers}${optActions}
         </select>
+        ${hasDecision ? `<button type="button" class="btn sm im-cat-undo" data-gi="${gi}" title="撤销该组未提交的决定">撤销</button>` : ''}
         <span class="im-cat-parent-box" data-gi="${gi}" style="display:none;gap:4px;align-items:center">
           <select class="select im-cat-parent-sel" data-gi="${gi}" style="max-width:190px">${parentChoices.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}</select>
           <button type="button" class="btn sm primary im-cat-parent-ok" data-gi="${gi}">确定</button>
         </span>
       </div>`;
     };
-    const catPanelHtml = catGroups.length ? `<div style="border:1px solid var(--border);border-radius:10px;margin-bottom:12px;overflow:hidden;background:var(--panel2)">
+    const needVisHtml = visNeedGroups.map(g => buildCatGroupRow(g)).join('');
+    const autoVisHtml = visAutoGroups.map(g => buildCatGroupRow(g)).join('');
+    const autoOpen = !!(qNorm || catViewMode === 'resolved' || !visNeedGroups.length);
+    const catPanelHtml = catGroups.length ? `<div id="imCatPanel" style="border:1px solid var(--border);border-radius:10px;margin-bottom:12px;overflow:hidden;background:var(--panel2)">
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:8px 12px;font-size:13px">
-        <b>分类自动匹配（同类一次选择整批应用）</b>
+        <b>分类自动匹配（可勾选多组批量处理）</b>
         ${badge('自动/已处理 ' + autoCatGroups.length + ' 组', 'green')}
         ${needCatGroups.length ? badge('待人工处理 ' + needCatGroups.length + ' 组', 'red') : badge('全部就绪', 'blue')}
         <span class="sub-t" style="margin-left:auto">空分类：新商品→未分类，更新→保留原分类</span>
       </div>
-      ${needCatGroups.map((g, gi) => buildCatGroupRow(g, gi)).join('')}
-      ${autoCatGroups.length ? `<details style="border-top:1px solid var(--border)"><summary class="sub-t" style="padding:7px 12px;cursor:pointer;user-select:none">展开查看/修改已自动匹配的 ${autoCatGroups.length} 组分类</summary>${autoCatGroups.map((g, ai) => buildCatGroupRow(g, needCatGroups.length + ai)).join('')}</details>` : ''}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:7px 12px;border-top:1px solid var(--border);background:var(--panel)">
+        <input class="select" id="imCatSearch" value="${esc(catSearchQuery)}" placeholder="搜索原分类、序号或行号…" style="min-width:180px;flex:1;max-width:260px">
+        <div style="display:flex;gap:4px">
+          <button type="button" class="btn sm ${catViewMode === 'all' ? 'primary' : ''} im-cat-view" data-view="all">全部 (${catGroups.length})</button>
+          <button type="button" class="btn sm ${catViewMode === 'pending' ? 'primary' : ''} im-cat-view" data-view="pending">待处理 (${needCatGroups.length})</button>
+          <button type="button" class="btn sm ${catViewMode === 'resolved' ? 'primary' : ''} im-cat-view" data-view="resolved">已处理 (${autoCatGroups.length})</button>
+        </div>
+        <button type="button" class="btn sm" id="imCatSelVisPending">勾选当前筛选${visNeedGroups.length ? `待处理 (${visNeedGroups.length}组)` : ` (${filteredGroups.length}组)`}</button>
+        <button type="button" class="btn sm" id="imCatSelVisAll">全选当前筛选 (${filteredGroups.length}组/${visRowSum}行)</button>
+        <button type="button" class="btn sm" id="imCatClearSel" ${selectedCatGroups.size ? '' : 'disabled'}>取消全选</button>
+      </div>
+      ${pfxBarHtml}
+      <div id="imCatBatchBar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:8px 12px;border-top:1px solid var(--border);background:var(--panel2);font-size:12px">
+        <span id="imCatSelScope">当前显示 <b>${filteredGroups.length}</b> 组（覆盖 <b>${visRowSum}</b> 行）· 已选 <b>${selList.length}</b> 组（覆盖 <b>${selRowSum}</b> 行）</span>
+        ${hiddenSel.length ? `${badge('含 ' + hiddenSel.length + ' 组在筛选外', 'orange')}<button type="button" class="tbtn" id="imCatDropHidden">清除筛选外已选</button>` : ''}
+        <span style="display:inline-flex;gap:4px;align-items:center;flex-wrap:wrap;margin-left:auto">
+          <select class="select" id="imBatchMapSel" style="min-width:170px;max-width:240px" ${selList.length ? '' : 'disabled'}>
+            <option value="">— 选择目标已有分类 —</option>
+            ${existingCats.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}
+          </select>
+          <button type="button" class="btn sm primary" id="imBatchMapBtn" ${selList.length ? '' : 'disabled'}>批量匹配</button>
+          <select class="select" id="imBatchCreateParent" style="min-width:140px;max-width:210px" ${selList.length ? '' : 'disabled'}>
+            <option value="">顶级分类（按原名）</option>
+            ${parentChoices.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join('')}
+          </select>
+          <button type="button" class="btn sm" id="imBatchCreateBtn" ${selList.length ? '' : 'disabled'}>按原名批量新建</button>
+          <button type="button" class="btn sm" id="imBatchUndoBtn" ${selList.some(g => Object.prototype.hasOwnProperty.call(catResolutions, g.rawCategory)) ? '' : 'disabled'}>撤销所选</button>
+          ${Object.keys(catResolutions).length ? `<button type="button" class="tbtn" id="imResetAllResBtn">重置全部决定</button>` : ''}
+        </span>
+      </div>
+      ${batchReportHtml}
+      ${batchCreateConfirmHtml}
+      ${!filteredGroups.length ? `<div class="sub-t" style="padding:14px 12px;border-top:1px solid var(--border);text-align:center">当前筛选条件下无匹配分类组${hasActiveFilter ? '，<a class="link" id="imCatClearFilter">清空筛选</a>' : ''}</div>` : ''}
+      ${needVisHtml}
+      ${visAutoGroups.length ? `<details style="border-top:1px solid var(--border)" ${autoOpen ? 'open' : ''}><summary class="sub-t" style="padding:7px 12px;cursor:pointer;user-select:none">展开查看/修改已自动匹配或已决策的 ${visAutoGroups.length} 组分类</summary>${autoVisHtml}</details>` : ''}
     </div>` : '';
-    const orderedGroups = [...needCatGroups, ...autoCatGroups];
+    const locateBannerHtml = locateRowFilter ? `<div id="imLocateBanner" class="note blue" style="margin-bottom:8px;display:flex;align-items:center;gap:8px;padding:6px 10px;font-size:12px">
+      <span>正在定位分类组：<b>${esc(locateRowFilter.label)}</b>（共 ${locateRowFilter.rowNosSet.size} 行）</span>
+      <button type="button" class="btn sm" id="imClearLocateBtn" style="margin-left:auto">清除定位显示全部</button>
+    </div>` : '';
+    const colSpan = 19 + (co ? 2 : 0) + (sp ? 1 : 0);
     openModal(`${modalHead('导入预览 · ' + esc(fileName))}<div class="m-body" style="padding-top:12px">
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">${badge('新增 ' + cnt('新增'), 'green')}${badge('更新 ' + cnt('更新'), 'blue')}${cnt('跳过') ? badge('跳过 ' + cnt('跳过'), 'gray') : ''}${errBadgeCount ? badge('错误/待处理 ' + errBadgeCount, 'red') : ''}
         <span class="sub-t">共 ${rows.length} 行${targetWh ? ` · 默认仓库：<b>${esc(defWhErr ? defWhErr : defWhLabel)}</b>` : ''}${!co && !sp ? '；你没有查看价格的权限，价格列不会导入' : !co ? '；无成本权限，成本列不会导入' : ''}${forceCostUpdate ? ' · <b class="neg">已开启覆盖有库存商品成本价</b>' : ''}</span>
-        <label class="chk" style="margin-left:auto"><input type="checkbox" id="imOnlyErr" ${errs > 0 ? 'checked' : ''}>只看错误/待处理${errs ? `（${errs}）` : ''}</label></div>
+        <label class="chk" style="margin-left:auto"><input type="checkbox" id="imOnlyErr" ${errs > 0 && !locateRowFilter ? 'checked' : ''}>只看错误/待处理${errs ? `（${errs}）` : ''}</label></div>
       ${defWhErr ? `<div class="note red" style="margin-bottom:10px">${esc(defWhErr)}</div>` : ''}
+      ${catLimitErr ? `<div class="note red" style="margin-bottom:10px">${esc(catLimitErr)}</div>` : ''}
+      ${commitErrHtml}
+      ${blockingSummaryHtml}
       ${catPanelHtml}
-      <div class="table-wrap" style="max-height:46vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>结果</th><th>编码</th><th>名称</th><th>规格</th><th>品牌</th><th>Excel原分类</th><th>系统匹配路径</th><th>分类状态</th><th>单位</th>${co ? '<th class="num">供应商单价</th><th class="num">成本价</th>' : ''}${sp ? '<th class="num">销售价</th>' : ''}<th class="num">期初库存</th><th>目标仓库</th><th class="num">安全库存</th><th>条码</th><th>辅助单位</th><th>说明</th></tr></thead><tbody id="imRows"></tbody></table></div></div>
+      ${locateBannerHtml}
+      <div class="table-wrap" id="imTableWrap" style="max-height:46vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>结果</th><th>编码</th><th>名称</th><th>规格</th><th>品牌</th><th>Excel原分类</th><th>系统匹配路径</th><th>分类状态</th><th>单位</th>${co ? '<th class="num">供应商单价</th><th class="num">成本价</th>' : ''}${sp ? '<th class="num">销售价</th>' : ''}<th class="num">期初库存</th><th>目标仓库</th><th class="num">安全库存</th><th>条码</th><th>辅助单位</th><th>说明</th></tr></thead><tbody id="imRows"></tbody></table></div></div>
       <div class="m-foot"><button class="btn" style="margin-right:auto" data-act="importOpen">重新选择</button><button class="btn" data-act="closeModal">取消</button>
-      <button class="btn primary" id="imGo" ${hasBlockingErr ? 'disabled title="请先处理分类待选/冲突项或表格错误"' : ''}>确认导入</button></div>`, 'xl');
+      <button class="btn primary" id="imGo" ${(hasBlockingErr || commitInFlight) ? 'disabled title="请先处理分类待选/冲突项或表格错误"' : ''}>确认导入</button></div>`, 'xl');
+    const rerenderLocal = () => renderServerPreviewModal({ reuseSrv: lastSrv });
+    if ($('#imRetryPreviewBtn')) $('#imRetryPreviewBtn').onclick = () => { lastCommitError = ''; renderServerPreviewModal(); };
+    if ($('#imCatSearch')) {
+      const sEl = $('#imCatSearch');
+      sEl.oninput = () => {
+        catSearchQuery = sEl.value;
+        const pos = sEl.selectionStart ?? sEl.value.length;
+        rerenderLocal();
+        const nextEl = $('#imCatSearch');
+        if (nextEl) { nextEl.focus(); try { nextEl.setSelectionRange(pos, pos); } catch {} }
+      };
+    }
+    const qsa = sel => (typeof document !== 'undefined' && document && typeof document.querySelectorAll === 'function') ? document.querySelectorAll(sel) : [];
+    const qs = sel => (typeof document !== 'undefined' && document && typeof document.querySelector === 'function') ? document.querySelector(sel) : null;
+    qsa('.im-cat-view').forEach(btn => {
+      btn.onclick = () => { catViewMode = btn.dataset.view || 'all'; rerenderLocal(); };
+    });
+    if ($('#imCatClearFilter')) $('#imCatClearFilter').onclick = () => { catSearchQuery = ''; catViewMode = 'all'; rerenderLocal(); };
+    if ($('#imCatSelVisPending')) $('#imCatSelVisPending').onclick = () => {
+      const targets = visNeedGroups.length ? visNeedGroups : filteredGroups;
+      targets.forEach(g => selectedCatGroups.add(g.rawCategory));
+      rerenderLocal();
+    };
+    if ($('#imCatSelVisAll')) $('#imCatSelVisAll').onclick = () => {
+      filteredGroups.forEach(g => selectedCatGroups.add(g.rawCategory));
+      rerenderLocal();
+    };
+    if ($('#imCatClearSel')) $('#imCatClearSel').onclick = () => { selectedCatGroups.clear(); pendingBatchCreate = null; rerenderLocal(); };
+    if ($('#imCatDropHidden')) $('#imCatDropHidden').onclick = () => {
+      for (const k of [...selectedCatGroups]) { if (!visibleRawSet.has(k)) selectedCatGroups.delete(k); }
+      rerenderLocal();
+    };
+    qsa('.im-cat-pfx-btn').forEach(btn => {
+      btn.onclick = () => {
+        const key = btn.dataset.catPfx;
+        const pb = pfxList.find(x => x.key === key);
+        if (!pb) return;
+        const targets = pb.pendingGroups.length ? pb.pendingGroups : pb.groups;
+        const allSelected = targets.every(g => selectedCatGroups.has(g.rawCategory));
+        targets.forEach(g => { if (allSelected) selectedCatGroups.delete(g.rawCategory); else selectedCatGroups.add(g.rawCategory); });
+        rerenderLocal();
+      };
+    });
+    if ($('#imSelFailedBtn')) $('#imSelFailedBtn').onclick = () => {
+      selectedCatGroups.clear();
+      (lastBatchReport?.failed || []).forEach(f => { if (groupByRaw.has(f.rawCategory)) selectedCatGroups.add(f.rawCategory); });
+      rerenderLocal();
+    };
+    if ($('#imCloseReportBtn')) $('#imCloseReportBtn').onclick = () => { lastBatchReport = null; rerenderLocal(); };
+    if ($('#imBatchMapBtn')) $('#imBatchMapBtn').onclick = () => {
+      const target = $('#imBatchMapSel')?.value || '';
+      if (!target) return toast('请先选择目标已有分类', 'error');
+      const targets = selList.map(g => ({ rawCategory: g.rawCategory, target }));
+      if (!targets.length) return toast('请先勾选要批量处理的分类组', 'error');
+      targets.forEach(t => { catResolutions[t.rawCategory] = { action: 'map', target: t.target }; });
+      pendingBatchCreate = null;
+      lastCommitError = '';
+      renderServerPreviewModal({ buildReportFor: { op: '批量匹配', targets } });
+    };
+    if ($('#imBatchCreateBtn')) $('#imBatchCreateBtn').onclick = () => {
+      if (!selList.length) return toast('请先勾选要批量新建的分类组', 'error');
+      const parent = $('#imBatchCreateParent')?.value || '';
+      const plannedCount = new Map();
+      const rawItems = selList.map(g => {
+        const raw = g.rawCategory;
+        const target = parent ? `${parent}/${raw}` : raw;
+        const parts = target.split('/').map(x => x.trim());
+        const key = parts.map(normCatCmp).join('/');
+        plannedCount.set(key, (plannedCount.get(key) || 0) + 1);
+        return { rawCategory: raw, target, parts, key };
+      });
+      const items = rawItems.map(it => {
+        let preErr = '';
+        if (/[\x00-\x1f\x7f]/.test(it.target) || it.parts.some(x => !x || x.length > 40)) preErr = '名称为空或单级超过40字';
+        else if (it.parts.length > 3) preErr = `路径达 ${it.parts.length} 级，超过 3 级上限`;
+        else if (existingNormSet.has(it.key)) preErr = '分类已存在，请改选匹配';
+        else if ((plannedCount.get(it.key) || 0) > 1) preErr = '批内存在重复新建路径';
+        const leafKey = normCatCmp(it.parts[it.parts.length - 1]);
+        const sameLeafHits = (existingLeafMap.get(leafKey) || []).filter(p => p !== it.target);
+        return { rawCategory: it.rawCategory, target: it.target, preErr, sameLeafHits };
+      });
+      pendingBatchCreate = { parent, items, confirmSameLeaf: false };
+      rerenderLocal();
+    };
+    if ($('#imBcConfirmLeaf')) $('#imBcConfirmLeaf').onchange = e => {
+      if (pendingBatchCreate) pendingBatchCreate.confirmSameLeaf = !!e.target.checked;
+    };
+    if ($('#imBcCancel')) $('#imBcCancel').onclick = () => { pendingBatchCreate = null; rerenderLocal(); };
+    if ($('#imBcApply')) $('#imBcApply').onclick = () => {
+      if (!pendingBatchCreate) return;
+      const { parent, items, confirmSameLeaf } = pendingBatchCreate;
+      const targets = items.map(it => {
+        catResolutions[it.rawCategory] = {
+          action: 'create',
+          target: it.target,
+          ...(parent ? { parent } : {}),
+          strictNew: true,
+          ...(confirmSameLeaf ? { confirmSameLeaf: true } : {}),
+        };
+        return { rawCategory: it.rawCategory, target: it.target };
+      });
+      pendingBatchCreate = null;
+      lastCommitError = '';
+      renderServerPreviewModal({ buildReportFor: { op: '批量新建', targets } });
+    };
+    if ($('#imBatchUndoBtn')) $('#imBatchUndoBtn').onclick = () => {
+      const targets = selList.filter(g => Object.prototype.hasOwnProperty.call(catResolutions, g.rawCategory));
+      if (!targets.length) return toast('所选分类组中没有可撤销的未提交决定', 'info');
+      targets.forEach(g => { delete catResolutions[g.rawCategory]; });
+      pendingBatchCreate = null;
+      lastBatchReport = null;
+      lastCommitError = '';
+      renderServerPreviewModal();
+    };
+    if ($('#imResetAllResBtn')) $('#imResetAllResBtn').onclick = () => {
+      Object.keys(catResolutions).forEach(k => delete catResolutions[k]);
+      selectedCatGroups.clear();
+      pendingBatchCreate = null;
+      lastBatchReport = null;
+      lastCommitError = '';
+      renderServerPreviewModal();
+    };
+    if ($('#imClearLocateBtn')) $('#imClearLocateBtn').onclick = () => { locateRowFilter = null; rerenderLocal(); };
     orderedGroups.forEach((g, gi) => {
-      const sel = document.querySelector(`.im-cat-sel[data-gi="${gi}"]`);
+      const chk = qs(`.im-cat-chk[data-gi="${gi}"]`);
+      if (chk) chk.onchange = () => {
+        if (chk.checked) selectedCatGroups.add(g.rawCategory);
+        else selectedCatGroups.delete(g.rawCategory);
+        pendingBatchCreate = null;
+        rerenderLocal();
+      };
+      const locBtn = qs(`.im-cat-locate[data-gi="${gi}"]`);
+      if (locBtn) locBtn.onclick = () => {
+        locateRowFilter = { label: g.rawCategory, rowNosSet: new Set(g.rowNos || []) };
+        rerenderLocal();
+        const tw = $('#imTableWrap');
+        if (tw) tw.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      };
+      const undoBtn = qs(`.im-cat-undo[data-gi="${gi}"]`);
+      if (undoBtn) undoBtn.onclick = () => {
+        delete catResolutions[g.rawCategory];
+        lastBatchReport = null;
+        lastCommitError = '';
+        renderServerPreviewModal();
+      };
+      const sel = qs(`.im-cat-sel[data-gi="${gi}"]`);
       if (!sel) return;
-      const curRes = g.resolution || catResolutions[g.rawCategory] || null;
+      const curRes = catResolutions[g.rawCategory] || g.resolution || null;
       if (curRes) {
         const want = curRes.action === 'map' ? `map:${curRes.target}` : curRes.action === 'create' ? `create:${curRes.target}` : curRes.action === 'uncategorized' ? 'uncat:' : curRes.action === 'keep' ? 'keep:' : '';
         if (want) sel.value = want;
       }
-      const pBox = document.querySelector(`.im-cat-parent-box[data-gi="${gi}"]`);
-      const pOk = document.querySelector(`.im-cat-parent-ok[data-gi="${gi}"]`);
+      const pBox = qs(`.im-cat-parent-box[data-gi="${gi}"]`);
+      const pOk = qs(`.im-cat-parent-ok[data-gi="${gi}"]`);
       sel.onchange = () => {
         const v = sel.value;
         if (v === '__create_parent__') {
@@ -13065,36 +13488,53 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
         else if (v.startsWith('create:')) catResolutions[g.rawCategory] = { action: 'create', target: v.slice(7) };
         else if (v === 'uncat:') catResolutions[g.rawCategory] = { action: 'uncategorized' };
         else if (v === 'keep:') catResolutions[g.rawCategory] = { action: 'keep' };
+        lastCommitError = '';
         renderServerPreviewModal();
       };
       if (pOk) pOk.onclick = () => {
-        const pSel = document.querySelector(`.im-cat-parent-sel[data-gi="${gi}"]`);
+        const pSel = qs(`.im-cat-parent-sel[data-gi="${gi}"]`);
         const parent = pSel ? pSel.value : '';
         if (!parent) return toast('请选择上级分类', 'error');
-        catResolutions[g.rawCategory] = { action: 'create', target: `${parent}/${g.rawCategory}` };
+        catResolutions[g.rawCategory] = { action: 'create', target: `${parent}/${g.rawCategory}`, parent };
+        lastCommitError = '';
         renderServerPreviewModal();
       };
     });
     const drawPreview = onlyErr => {
-      const list = onlyErr ? checked.filter(x => x.st === '错误' || x.catBlocking) : checked;
+      let list = checked;
+      if (locateRowFilter) list = list.filter(x => locateRowFilter.rowNosSet.has(x.rowNo));
+      else if (onlyErr) list = list.filter(x => x.st === '错误' || x.catBlocking);
       const tb = $('#imRows'); if (!tb) return;
       if (!list.length) {
-        tb.innerHTML = `<tr><td colspan="${colSpan}" class="sub-t" style="text-align:center;padding:24px">全部 ${rows.length} 行校验通过，无错误或待处理项（取消勾选「只看错误/待处理」可预览全部数据）</td></tr>`;
+        tb.innerHTML = `<tr><td colspan="${colSpan}" class="sub-t" style="text-align:center;padding:24px">${locateRowFilter ? '未找到定位行' : `全部 ${rows.length} 行校验通过，无错误或待处理项（取消勾选「只看错误/待处理」可预览全部数据）`}</td></tr>`;
         return;
       }
-      tb.innerHTML = list.map(x => `<tr><td class="sub-t">${x.r._row}</td><td>${badge(x.st, {新增:'green', 更新:'blue', 跳过:'gray', 错误:'red'}[x.st])}</td><td>${esc(x.r.sku)}</td><td>${esc(x.r.name)}</td><td>${esc(x.r.spec)}</td><td>${esc(x.r.brand)}</td><td>${esc(x.rawCategory || '（空）')}</td><td>${esc(x.matchedCategory || '—')}</td><td>${badge(x.catStatusLabel || x.catStatus || '—', catBadgeColor(x.catStatus))}</td><td>${esc(x.r.unit)}</td>
+      tb.innerHTML = list.map(x => `<tr${locateRowFilter && locateRowFilter.rowNosSet.has(x.rowNo) ? ' style="background:var(--primary-soft)"' : ''}><td class="sub-t">${x.rowNo}</td><td>${badge(x.st, {新增:'green', 更新:'blue', 跳过:'gray', 错误:'red'}[x.st])}</td><td>${esc(x.r.sku)}</td><td>${esc(x.r.name)}</td><td>${esc(x.r.spec)}</td><td>${esc(x.r.brand)}</td><td>${esc(x.rawCategory || '（空）')}</td><td>${esc(x.matchedCategory || '—')}</td><td>${badge(x.catStatusLabel || x.catStatus || '—', catBadgeColor(x.catStatus))}</td><td>${esc(x.r.unit)}</td>
         ${co ? `<td class="num">${esc(x.r.supplierPrice)}</td><td class="num">${esc(x.r.cost)}</td>` : ''}${sp ? `<td class="num">${esc(x.r.price)}</td>` : ''}<td class="num">${esc(x.r.stock)}</td><td>${esc(x.whName)}</td><td class="num">${esc(x.r.safety)}</td><td>${esc(x.r.barcode)}</td><td>${esc(x.r.units)}</td><td class="${x.st === '错误' ? 'neg' : 'sub-t'}">${esc(x.msg)}</td></tr>`).join('');
     };
-    drawPreview(errs > 0);
-    if ($('#imOnlyErr')) $('#imOnlyErr').onchange = () => drawPreview($('#imOnlyErr').checked);
-    $('#imGo').onclick = () => {
+    drawPreview(errs > 0 && !locateRowFilter);
+    if ($('#imOnlyErr')) $('#imOnlyErr').onchange = () => { locateRowFilter = null; drawPreview($('#imOnlyErr').checked); };
+    $('#imGo').onclick = async () => {
+      if (commitInFlight || hasBlockingErr) return;
+      commitInFlight = true;
       $('#imGo').disabled = true;
-      mutate('POST', '/api/products/import', {
-        rows, update, forceCostUpdate,
-        ...(targetWh ? { wh: targetWh } : {}),
-        strictCategoryMatch: true,
-        categoryResolutions: catResolutions,
-      }, r => `导入完成：新增 ${r.created}，更新 ${r.updated}${r.skipped ? '，跳过 ' + r.skipped : ''}${r.costOverridden ? '，覆盖成本 ' + r.costOverridden : ''}${r.createdCategories ? '，新建分类 ' + r.createdCategories : ''}`).then(r => { if (!r) $('#imGo').disabled = false; });
+      try {
+        const res = await api('POST', '/api/products/import', {
+          rows, update, forceCostUpdate,
+          ...(targetWh ? { wh: targetWh } : {}),
+          strictCategoryMatch: true,
+          categoryResolutions: catResolutions,
+        });
+        toast(`导入完成：新增 ${res.created}，更新 ${res.updated}${res.skipped ? '，跳过 ' + res.skipped : ''}${res.costOverridden ? '，覆盖成本 ' + res.costOverridden : ''}${res.createdCategories ? '，新建分类 ' + res.createdCategories : ''}`);
+        closeModal();
+        await reload();
+        render();
+      } catch (e) {
+        commitInFlight = false;
+        lastCommitError = e?.message || String(e);
+        toast('导入未执行：请查看错误信息', 'error');
+        rerenderLocal();
+      }
     };
   };
   if (typeof api === 'function') return renderServerPreviewModal();
