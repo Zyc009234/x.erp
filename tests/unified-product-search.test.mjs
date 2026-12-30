@@ -386,15 +386,20 @@ test('Bug #5: 同名已停用商品不遮蔽在用前缀匹配商品，且回车
   assert.equal(exact.archivedOnly, true);
   assert.ok(exact.error);
 
-  // findProduct prefers active over archived
+  // Dot 11:08 unified rule: active + archived sharing identical code/name MUST NOT silently collapse on auto-select;
+  // candidates stay sorted active-first for explicit manual pick.
   const prods2 = [
     { id: 'arch_s', sku: 'SAME', name: '同名测试', unit: '个', archived: true },
     { id: 'act_s', sku: 'SAME', name: '同名测试', unit: '个' },
   ];
   const h2 = createHarness(afterHtml, prods2, true);
-  assert.equal(h2.ctx.findProduct('SAME').id, 'act_s');
-  assert.equal(h2.ctx.findProduct('ＳＡＭＥ').id, 'act_s');
-  assert.equal(h2.ctx.findProduct('同名測試').id, 'act_s');
+  for (const q of ['SAME', 'ＳＡＭＥ', '同名測試']) {
+    const det = h2.ctx.findProductDetailed(q);
+    assert.equal(det.p, null, `must not silently auto-select ambiguous ${q}`);
+    assert.equal(det.ambiguous, true);
+    assert.equal(det.candidates[0].id, 'act_s', `active candidate must come first for ${q}`);
+    assert.equal(det.candidates.length, 2);
+  }
 });
 
 test('精确扫码安全：全角包装条码正确识别箱单位、相似编码绝不误选、双单位冲突仍拦截', () => {
@@ -980,4 +985,108 @@ test('Dot 10:37 P1-B: same-product main/pack barcode collision rejects folded am
   assert.equal(exactRuleRes.p?.id, 'p_pack');
   assert.equal(exactRuleRes.matchedCode, 'ＡＢＣ００１');
   assert.equal(ctx.unitByCode(pPack, exactRuleRes.matchedCode), '箱');
+});
+
+test('Dot 11:08 P1: unified literal-first identity (name vs folded SKU), literal conflict, mixed-width active+archived no-collapse, and PR composite scan when lastAll is empty', () => {
+  // 1) Literal name vs folded SKU: A has sku='A123', B has sku='N1' and name='Ａ123'
+  const pA = { id: 'p_a', sku: 'A123', name: '商品A', unit: '个' };
+  const pB = { id: 'p_b', sku: 'N1', name: 'Ａ123', unit: '个' };
+  const h1 = createHarness(afterHtml, [pA, pB], true);
+  const detB = h1.ctx.findProductDetailed('Ａ123');
+  assert.equal(detB.p?.id, 'p_b', 'findProductDetailed must pick literal name B over folded SKU A');
+  const comboB = h1.ctx.resolveComboProduct(h1.idx, 'Ａ123', p => !p.archived);
+  assert.equal(comboB.p?.id, 'p_b', 'resolveComboProduct must pick literal name B over folded SKU A (parity with findProductDetailed)');
+  // Exact literal SKU 'A123' picks A
+  assert.equal(h1.ctx.findProductDetailed('A123').p?.id, 'p_a');
+  assert.equal(h1.ctx.resolveComboProduct(h1.idx, 'A123', p => !p.archived).p?.id, 'p_a');
+
+  // 2) Literal business identity conflict (A.sku === 'A123' and B.name === 'A123') -> ambiguous across all resolvers!
+  const pC = { id: 'p_c', sku: 'N2', name: 'A123', unit: '个' };
+  const h2 = createHarness(afterHtml, [pA, pC], true);
+  const detConf = h2.ctx.findProductDetailed('A123');
+  assert.equal(detConf.p, null);
+  assert.equal(detConf.ambiguous, true);
+  assert.equal(detConf.candidates.length, 2);
+  const comboConf = h2.ctx.resolveComboProduct(h2.idx, 'A123', p => !p.archived);
+  assert.equal(comboConf.p, undefined);
+  assert.equal(comboConf.ambiguous, true);
+  assert.match(comboConf.error, /多个商品/);
+  // Same product having both sku='SOLO' and name='SOLO' still resolves uniquely
+  const pSolo = { id: 'p_solo', sku: 'SOLO', name: 'SOLO', unit: '个' };
+  const hSolo = createHarness(afterHtml, [pSolo], true);
+  assert.equal(hSolo.ctx.findProductDetailed('SOLO').p?.id, 'p_solo');
+  assert.equal(hSolo.ctx.resolveComboProduct(hSolo.idx, 'SOLO', p => !p.archived).p?.id, 'p_solo');
+
+  // 3) Mixed width with zero literal hits and 1 active + 1 archived (historical stocktake scenario)
+  const pAct = { id: 'p_act', sku: 'A123', name: '混合在用', unit: '个' };
+  const pArch = { id: 'p_arch', sku: 'Ａ１２３', name: '混合停用', unit: '个', archived: true };
+  const h3 = createHarness(afterHtml, [pAct, pArch], true);
+  const detMix = h3.ctx.resolveExactProductMatch([pAct, pArch], 'Ａ123', { parseScanRules: true });
+  assert.equal(detMix.p, null, 'mixed-width must NOT silently select active A123 when archived full-width sibling exists');
+  assert.equal(detMix.ambiguous, true);
+  assert.equal(detMix.candidates[0].id, 'p_act');
+  assert.equal(detMix.candidates.length, 2);
+  const comboMix = h3.ctx.resolveComboProduct(h3.idx, 'Ａ123', p => !p.archived);
+  assert.equal(comboMix.p, undefined);
+  assert.equal(comboMix.ambiguous, true);
+  assert.deepEqual(Array.from(comboMix.candidates, r => r.p.id), ['p_act'], 'dropdown still exposes active candidate for explicit click');
+  assert.match(comboMix.error, /多个商品/);
+
+  // 4) PR Enter with composite scan label when lastAll is empty!
+  const pComp = { id: 'p_comp', sku: 'COMP01', name: '复合标签商品', unit: '个' };
+  const pArchLit = { id: 'p_arch_lit', sku: 'ARCHONLY', name: '仅停用原码', unit: '个', archived: true };
+  let prKeydown = null, prChanged = 0;
+  const searchEl = {
+    type: '', placeholder: '', value: '',
+    addEventListener(evt, fn) { if (evt === 'keydown') prKeydown = fn; },
+    oninput: null,
+  };
+  const hintEl = { className: '', dataset: {}, style: {}, textContent: '', innerHTML: '', querySelector: () => null };
+  const optsList = [];
+  const select = {
+    dataset: {}, disabled: false, value: '',
+    options: optsList,
+    before() {}, after() {},
+    replaceChildren(...xs) { optsList.length = 0; optsList.push(...xs); },
+    append(x) { optsList.push(x); },
+    dispatchEvent() { prChanged++; },
+    closest: () => ({ querySelector: () => ({ value: '' }) }),
+    onchange: null,
+  };
+  const prCtx = vm.createContext({
+    db: {
+      products: [pComp, pArchLit],
+      settings: { scanParseRules: [{ id: 'r1', name: '竖线分隔', enabled: true, mode: 'delimiter', delimiter: '|', skuIndex: 0, batchIndex: 1 }] },
+    },
+    byId: (arr, id) => arr.find(x => x.id === id),
+    prodOf: id => [pComp, pArchLit].find(x => x.id === id) || {},
+    prodLabel: p => `${p.name}`,
+    defaultUnitFor: () => '个',
+    esc: s => String(s ?? ''),
+    Option: function(t, v) { this.text = t; this.value = v; },
+    $$: () => [select],
+    $: id => id === '#mOk' ? { click() {}, after() {} } : id === '#mform' ? { dataset: {} } : null,
+    document: { createElement: tag => tag === 'div' ? hintEl : searchEl },
+    window: {},
+    Event: function(t) { this.type = t; },
+  });
+  vm.runInContext(slice(afterHtml, 'const _T2S_HEX =', 'function prodSearchFields'), prCtx);
+  vm.runInContext(extractFunc(afterHtml, 'parseScanCodeByRules'), prCtx);
+  vm.runInContext(extractFunc(afterHtml, 'resolveExactProductMatch'), prCtx);
+  vm.runInContext(extractFunc(afterHtml, 'uxRequestEditor'), prCtx);
+  prCtx.uxRequestEditor();
+  searchEl.value = 'COMP01|BATCH-99';
+  searchEl.oninput?.();
+  assert.equal(select.options.length, 1, 'composite scan label leaves lastAll empty before Enter');
+  prKeydown({ key: 'Enter', isComposing: false, keyCode: 13, preventDefault() {} });
+  assert.equal(select.value, 'p_comp', 'PR Enter must resolve composite scan label even when lastAll was empty');
+  assert.equal(prChanged, 1);
+
+  // Archived literal target when lastAll is empty still shows archived warning instead of silently returning
+  select.value = '';
+  searchEl.value = 'ARCHONLY';
+  searchEl.oninput?.();
+  prKeydown({ key: 'Enter', isComposing: false, keyCode: 13, preventDefault() {} });
+  assert.equal(select.value, '');
+  assert.match(hintEl.textContent, /已停用/);
 });
