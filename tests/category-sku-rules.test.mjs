@@ -646,3 +646,79 @@ test('12. Frontend guards: quickNew clears stale nextSku synchronously & importO
   assert.match(html, /<option value="" selected>按分类默认仓（未配置则落入默认主仓）<\/option>/);
   assert.match(html, /目标仓库优先级：1\. Excel 行内「仓库」列 → 2\. 若上方指定具体仓库则按所选仓库 → 3\. 选「按分类默认仓」时按分类默认仓库 → 4\. 账号\/系统默认主仓。/);
 });
+
+test('13. update=false skipped existing SKU does NOT reserve unsaved Excel barcodes or block auto-SKU, while still protecting real DB codes', async t => {
+  const { req, adminToken } = await startServer(t);
+  await req('PUT', '/api/categories', { list: ['工具'] }, adminToken);
+  await req('PUT', '/api/categories/rules', { category: '工具', rule: { skuMode: 'custom', prefix: 'T', digits: 5, startNo: 1 } }, adminToken);
+  await req('POST', '/api/products', { sku: 'SKIP-E01', name: '跳过基线商品', category: '工具', unit: '个', barcode: 'DB-KEEP-001', cost: 10, price: 20, stock: 0 }, adminToken);
+
+  // Determine the next expected auto-SKU in category 工具 before testing
+  const probePrev = await req('POST', '/api/products/import/preview', {
+    update: false,
+    rows: [{ name: '探针商品', category: '工具', unit: '个', cost: 1, price: 2 }],
+  }, adminToken);
+  assert.equal(probePrev.status, 200);
+  const nextAuto = probePrev.data.rows[0].sku;
+
+  // Case A: forward order (skipped row FIRST with unsaved barcode + unsaved aux barcode + unsaved nextAuto)
+  const rowsFwd = [
+    { sku: 'SKIP-E01', name: '已有商品跳过行', category: '工具', unit: '个', barcode: 'UNSAVED-BC-201', units: '箱=10:UNSAVED-AUX-202' },
+    { sku: 'NEW-N201', name: '正常新商品A', category: '工具', unit: '个', barcode: 'UNSAVED-BC-201', cost: 5, price: 9 },
+    { sku: 'NEW-N202', name: '正常新商品B', category: '工具', unit: '个', barcode: 'UNSAVED-AUX-202', cost: 5, price: 9 },
+  ];
+  const prevFwd = await req('POST', '/api/products/import/preview', { update: false, rows: rowsFwd }, adminToken);
+  assert.equal(prevFwd.status, 200, prevFwd.text);
+  assert.equal(prevFwd.data.canConfirm, true, 'skipped row unsaved barcodes must NOT block subsequent new SKUs: ' + JSON.stringify(prevFwd.data.errors));
+  assert.equal(prevFwd.data.summary.skipped, 1);
+  assert.equal(prevFwd.data.summary.created, 2);
+  const comFwd = await req('POST', '/api/products/import', { update: false, rows: rowsFwd }, adminToken);
+  assert.equal(comFwd.status, 200, comFwd.text);
+  assert.equal(comFwd.data.skipped, 1);
+  assert.equal(comFwd.data.created, 2);
+  const allAfterFwd = (await req('GET', '/api/data', undefined, adminToken)).data.data.products;
+  assert.equal(allAfterFwd.find(p => p.sku === 'SKIP-E01').barcode, 'DB-KEEP-001', 'existing product keeps its real DB barcode');
+  assert.equal(allAfterFwd.find(p => p.sku === 'NEW-N201').barcode, 'UNSAVED-BC-201');
+  assert.equal(allAfterFwd.find(p => p.sku === 'NEW-N202').barcode, 'UNSAVED-AUX-202');
+
+  // Case B: reverse order (new row FIRST, skipped row SECOND with same unsaved barcode)
+  const rowsRev = [
+    { sku: 'NEW-N203', name: '反序新商品', category: '工具', unit: '个', barcode: 'UNSAVED-REV-203', cost: 5, price: 9 },
+    { sku: 'SKIP-E01', name: '已有商品跳过行', category: '工具', unit: '个', barcode: 'UNSAVED-REV-203' },
+  ];
+  const prevRev = await req('POST', '/api/products/import/preview', { update: false, rows: rowsRev }, adminToken);
+  assert.equal(prevRev.status, 200);
+  assert.equal(prevRev.data.canConfirm, true);
+  assert.equal(prevRev.data.summary.created, 1);
+  assert.equal(prevRev.data.summary.skipped, 1);
+
+  // Case C: auto-SKU NOT polluted by skipped row's unsaved Excel barcode equal to nextAuto
+  const rowsAuto = [
+    { sku: 'SKIP-E01', name: '已有商品跳过行', category: '工具', unit: '个', barcode: nextAuto },
+    { name: '自动续号不受跳过行污染', category: '工具', unit: '个', cost: 5, price: 9 },
+  ];
+  const prevAuto = await req('POST', '/api/products/import/preview', { update: false, rows: rowsAuto }, adminToken);
+  assert.equal(prevAuto.status, 200);
+  assert.equal(prevAuto.data.canConfirm, true);
+  assert.equal(prevAuto.data.rows[1].sku, nextAuto, 'skipped row unsaved barcode must not bump auto-SKU sequence');
+
+  // Case D: strict DB protection — new SKU STILL CANNOT steal skipped product's REAL DB barcode
+  const rowsStealDb = [
+    { sku: 'SKIP-E01', name: '已有商品跳过行', category: '工具', unit: '个', barcode: 'IGNORED-BC' },
+    { sku: 'NEW-STEAL', name: '试图盗用原条码', category: '工具', unit: '个', barcode: 'DB-KEEP-001', cost: 5, price: 9 },
+  ];
+  const prevSteal = await req('POST', '/api/products/import/preview', { update: false, rows: rowsStealDb }, adminToken);
+  assert.equal(prevSteal.status, 200);
+  assert.equal(prevSteal.data.canConfirm, false, 'real DB barcode of skipped product must remain strictly protected');
+  assert.match(prevSteal.data.rows[1].errors.join('；'), /DB-KEEP-001.*SKIP-E01/);
+
+  // Case E: update=true STILL strictly rejects clash between updated row's new barcode and new row
+  const rowsUpdClash = [
+    { sku: 'SKIP-E01', name: '更新商品', category: '工具', unit: '个', barcode: 'UPD-CLASH-999' },
+    { sku: 'NEW-CLASH-999', name: '撞码新商品', category: '工具', unit: '个', barcode: 'UPD-CLASH-999', cost: 5, price: 9 },
+  ];
+  const prevUpd = await req('POST', '/api/products/import/preview', { update: true, rows: rowsUpdClash }, adminToken);
+  assert.equal(prevUpd.status, 200);
+  assert.equal(prevUpd.data.canConfirm, false, 'update=true must still reject barcode clash');
+  assert.match(prevUpd.data.rows[1].errors.join('；'), /UPD-CLASH-999/);
+});

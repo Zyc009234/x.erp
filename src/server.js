@@ -7768,6 +7768,9 @@ function importProducts(ctx, opts = {}) {
     ].filter(Boolean));
     for (const rr of rows) {
       if (!rr || typeof rr !== 'object') continue;
+      const rRawSku = rr.sku === undefined || rr.sku === null ? '' : String(rr.sku).trim();
+      const rOld = rRawSku && rRawSku.length <= 64 ? bySku.get(str(rRawSku, 64)) : null;
+      if (rOld && !update) continue;
       const rSkuK = normCodeKey(rr.sku);
       if (rSkuK) impSimUsedLower.add(rSkuK);
       const rBcK = normCodeKey(rr.barcode);
@@ -7882,6 +7885,14 @@ function importProducts(ctx, opts = {}) {
         }
       }
       const old = sku ? bySku.get(sku) : null;
+      if (old && !update) {
+        skipped++;
+        rowStatus = '跳过';
+        if (rawCat) {
+          catInfo = { rawCategory: rawCat, matchedCategory: old.category || '', catStatus: 'skipped', catStatusLabel: '跳过', catCandidates: [], catReason: '', catBlocking: false };
+        }
+        return finishPreview();
+      }
       const rowOwnerKey = old ? ('prod:' + old.id) : ('row:' + i);
       const rowOwnerLabel = sku ? `商品「${sku}」` : `第 ${line} 行`;
       if (!old && sku) {
