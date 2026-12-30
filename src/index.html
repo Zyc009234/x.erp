@@ -23832,14 +23832,24 @@ function pageContracts() {
     const isLocked = !!(c?.sourceSnapshot && c.status !== '草稿');
     let bodyMode = c?.contentFormat === 'richtext' ? 'richtext' : 'text';
     let curItemsTableCfg = c?.layout?.itemsTable ? sanitizeContractItemsTableConfigClient(c.layout.itemsTable) : null;
-    let curItemsTableIndices = Array.isArray(c?.layout?.itemsTableIndices) ? [...c.layout.itemsTableIndices] : undefined;
+    let basePlainSource = (c && c.contentFormat !== 'richtext') ? ((Array.isArray(c.sections) && c.sections.length && !c.content) ? c.sections : (c.content || '')) : '';
+    let baseItemsTableIndices = Array.isArray(c?.layout?.itemsTableIndices) ? [...c.layout.itemsTableIndices] : undefined;
+    let itemsTableIndicesSource = '';
     let curSignBlockCfg = c?.layout?.signBlock ? sanitizeContractSignBlockClient(c.layout.signBlock) : getDefaultContractSignBlockClient({ enabled: false });
     let ctSignOpen = !!curSignBlockCfg.enabled;
-    const _curLayoutObj = () => ({
-      columns: Number($('#ctCols')?.value || 1),
-      ...(curItemsTableCfg ? { itemsTable: curItemsTableCfg } : {}),
-      ...(curSignBlockCfg && curSignBlockCfg.enabled ? { signBlock: curSignBlockCfg } : {}),
-    });
+    const _resolvedPlainIndices = () => {
+      if (bodyMode === 'richtext' || !curItemsTableCfg || !Array.isArray(baseItemsTableIndices)) return undefined;
+      return relocatePlainItemsTableIndicesClient(basePlainSource, baseItemsTableIndices, $('#ctBodyIn')?.value ?? '');
+    };
+    const _curLayoutObj = () => {
+      const liveIdx = _resolvedPlainIndices();
+      return {
+        columns: Number($('#ctCols')?.value || 1),
+        ...(curItemsTableCfg ? { itemsTable: curItemsTableCfg } : {}),
+        ...(Array.isArray(liveIdx) ? { itemsTableIndices: liveIdx } : {}),
+        ...(curSignBlockCfg && curSignBlockCfg.enabled ? { signBlock: curSignBlockCfg } : {}),
+      };
+    };
     const _renderCtSignEd = () => {
       const host = $('#ctSignBlockHost');
       if (!host) return;
@@ -23919,7 +23929,8 @@ function pageContracts() {
         partyName: $('#ctParty').value.trim(),
         ...(bodyMode === 'richtext' ? { contentFormat: 'richtext', contentHtml: richCtrl.getHtml() } : { contentFormat: 'text', content: $('#ctBodyIn').value }),
       };
-      exportContractWord(docObj, lay, docObj.sections || null);
+      const useSections = (bodyMode === 'text' && $('#ctBodyIn').value === (c?.content || '') && Array.isArray(c?.sections) && c.sections.length) ? c.sections : null;
+      exportContractWord(docObj, lay, useSections);
     };
     $('#ctSaveAsTpl').onclick = async () => {
       const defName = ($('#ctTitle').value.trim() || '合同模板').slice(0, 40) + '（模板）';
@@ -23941,7 +23952,8 @@ function pageContracts() {
       if (isLocked) return;
       const tp = byId(tpls, $('#ctTpl').value); if (!tp) return;
       curItemsTableCfg = tp.layout?.itemsTable ? sanitizeContractItemsTableConfigClient(tp.layout.itemsTable) : null;
-      curItemsTableIndices = undefined;
+      baseItemsTableIndices = undefined;
+      itemsTableIndicesSource = '';
       const [orderKind, orderId] = $('#ctOrd').value ? split($('#ctOrd').value) : ['', ''];
       const [partyType, partyId] = $('#ctPartyRef').value ? split($('#ctPartyRef').value) : ['', ''];
       if (tp.layout?.signBlock?.enabled) {
@@ -23969,11 +23981,15 @@ function pageContracts() {
         setBodyMode('richtext');
         richCtrl.setHtml(sub.html, sub.warnings);
         $('#ctBodyIn').value = sub.text;
+        baseItemsTableIndices = undefined;
+        itemsTableIndicesSource = '';
       } else {
         setBodyMode('text');
         const subPlain = substituteContractPlainTextClient(String(tp.body || ''), vars);
         $('#ctBodyIn').value = subPlain.content;
-        curItemsTableIndices = curItemsTableCfg ? subPlain.itemsTableIndices : undefined;
+        basePlainSource = subPlain.content;
+        baseItemsTableIndices = curItemsTableCfg ? subPlain.itemsTableIndices : undefined;
+        itemsTableIndicesSource = 'template';
       }
     };
     $('#ctSave').onclick = () => {
@@ -23989,7 +24005,14 @@ function pageContracts() {
       };
       if (curItemsTableCfg) {
         reqPayload.layout.itemsTable = curItemsTableCfg;
-        if (Array.isArray(curItemsTableIndices)) reqPayload.layout.itemsTableIndices = curItemsTableIndices;
+        if (bodyMode !== 'richtext') {
+          const liveIdx = _resolvedPlainIndices();
+          if (Array.isArray(liveIdx)) reqPayload.layout.itemsTableIndices = liveIdx;
+          if (itemsTableIndicesSource === 'template') reqPayload.itemsTableIndicesSource = 'template';
+        }
+      }
+      if (bodyMode === 'richtext' && Array.isArray(c?.layout?.itemsTableIndices)) {
+        reqPayload.layout.itemsTableIndices = null;
       }
       if (curSignBlockCfg && curSignBlockCfg.enabled) reqPayload.layout.signBlock = curSignBlockCfg;
       else if (c?.layout?.signBlock?.enabled) reqPayload.layout.signBlock = null;
@@ -31043,6 +31066,111 @@ function substituteContractPlainSectionsClient(sections, vars = {}) {
     return { heading, text: subText.content, columns: [1, 2, 3].includes(+s?.columns) ? +s.columns : 0 };
   });
   return { sections: outSections, itemsTableIndices };
+}
+function extractPlainMarkdownTablesClient(source) {
+  const blocks = Array.isArray(source)
+    ? source.map(s => [s?.heading ? String(s.heading) : '', s?.text || ''].filter(Boolean).join('\n'))
+    : [String(source || '')];
+  const isPipeRow = s => /^\|.+\|$/.test(s.trim());
+  const isSepRow = s => /^\|\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|$/.test(s.trim());
+  const splitCells = s => s.trim().slice(1, -1).split('|').map(c => c.trim());
+  const normCell = c => String(c ?? '').trim().replace(/\s+/g, ' ');
+  const tables = [];
+  for (const blk of blocks) {
+    const lines = String(blk || '').split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      if (isPipeRow(lines[i]) && i + 1 < lines.length && isSepRow(lines[i + 1])) {
+        const rawHeaders = splitCells(lines[i]);
+        const seps = splitCells(lines[i + 1]);
+        if (!rawHeaders.length || seps.length !== rawHeaders.length) continue;
+        const headers = rawHeaders.map(normCell);
+        const headerSig = headers.join('\u001f');
+        i += 2;
+        const rows = [];
+        while (i < lines.length && isPipeRow(lines[i])) {
+          rows.push(splitCells(lines[i]).map(normCell));
+          i++;
+        }
+        i--;
+        const bodySig = headerSig + '\u001e' + rows.map(r => r.join('\u001f')).join('\u001e');
+        tables.push({ index: tables.length, headers, headerSig, rows, bodySig });
+      }
+    }
+  }
+  return tables;
+}
+function relocatePlainItemsTableIndicesClient(oldSource, oldIndices, newSource) {
+  if (!Array.isArray(oldIndices)) return undefined;
+  const oldTables = extractPlainMarkdownTablesClient(oldSource);
+  const newTables = extractPlainMarkdownTablesClient(newSource);
+  const validOld = [...new Set(
+    oldIndices.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < oldTables.length)
+  )].sort((a, b) => a - b);
+  if (!validOld.length) return [];
+  if (oldTables.length === newTables.length && oldTables.every((t, i) => t.bodySig === newTables[i].bodySig)) {
+    return validOld;
+  }
+  const oldItemSet = new Set(validOld);
+  const oldBySig = new Map();
+  for (const t of oldTables) {
+    const entry = oldBySig.get(t.bodySig) || { oldItemIdxs: [], oldNonItemIdxs: [] };
+    if (oldItemSet.has(t.index)) entry.oldItemIdxs.push(t.index);
+    else entry.oldNonItemIdxs.push(t.index);
+    oldBySig.set(t.bodySig, entry);
+  }
+  const newBySig = new Map();
+  for (const t of newTables) {
+    if (!newBySig.has(t.bodySig)) newBySig.set(t.bodySig, []);
+    newBySig.get(t.bodySig).push(t.index);
+  }
+  const consumedNew = new Set();
+  const matchedNew = new Set();
+  const unmatchedOldItems = [];
+  for (const [sig, entry] of oldBySig.entries()) {
+    const newList = newBySig.get(sig) || [];
+    if (entry.oldItemIdxs.length === 0) {
+      if (entry.oldNonItemIdxs.length > 0 && newList.length <= entry.oldNonItemIdxs.length) {
+        for (const ni of newList) consumedNew.add(ni);
+      }
+      continue;
+    }
+    if (entry.oldNonItemIdxs.length > 0) continue;
+    if (newList.length === 0) {
+      for (const oi of entry.oldItemIdxs) unmatchedOldItems.push(oi);
+    } else if (newList.length <= entry.oldItemIdxs.length) {
+      for (const ni of newList) {
+        matchedNew.add(ni);
+        consumedNew.add(ni);
+      }
+    }
+  }
+  if (unmatchedOldItems.length > 0) {
+    const sameCountNonItemsIntact = oldTables.length === newTables.length
+      && oldTables.every((t, i) => oldItemSet.has(i) || newTables[i].bodySig === t.bodySig);
+    if (sameCountNonItemsIntact) {
+      for (const oi of unmatchedOldItems) {
+        if (!consumedNew.has(oi) && newTables[oi].headerSig === oldTables[oi].headerSig) {
+          matchedNew.add(oi);
+          consumedNew.add(oi);
+        }
+      }
+    } else if (unmatchedOldItems.length === 1) {
+      const oldTarget = oldTables[unmatchedOldItems[0]];
+      const oldRowSigs = new Set(oldTarget.rows.map(r => r.join('\u001f')));
+      if (oldRowSigs.size > 0) {
+        const cands = newTables.filter(t => !consumedNew.has(t.index) && t.headerSig === oldTarget.headerSig);
+        if (cands.length === 1) {
+          const cand = cands[0];
+          const hasContinuity = cand.rows.some(r => oldRowSigs.has(r.join('\u001f')));
+          if (hasContinuity) {
+            matchedNew.add(cand.index);
+            consumedNew.add(cand.index);
+          }
+        }
+      }
+    }
+  }
+  return [...matchedNew].sort((a, b) => a - b);
 }
 function renderContractContentHtml(text, layout = {}, sections = null) {
   const fontSize = Math.min(24, Math.max(10, +layout.fontSize || 14));

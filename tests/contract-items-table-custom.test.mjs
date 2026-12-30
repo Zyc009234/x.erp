@@ -692,6 +692,8 @@ function makeContractClientVm(extra = {}) {
     extractClientFn('_ctFindPlainMdTableLinesClient'),
     extractClientFn('substituteContractPlainTextClient'),
     extractClientFn('substituteContractPlainSectionsClient'),
+    extractClientFn('extractPlainMarkdownTablesClient'),
+    extractClientFn('relocatePlainItemsTableIndicesClient'),
     extractClientFn('renderContractContentHtml'),
     extractClientFn('renderContractDocHtml'),
     HTML.slice(ctSignRowsStart, ctSignRowsEnd),
@@ -1034,4 +1036,146 @@ test('Dot P2-same-header: gift table with IDENTICAL headers ("序号|商品名�
   assert.doesNotMatch(uniqTbls[0], /data-ct-table="items"|width:20%/);
   assert.match(uniqTbls[1], /data-ct-table="items"/);
   assert.match(uniqTbls[1], /width:20%/);
+});
+
+test('Dot P2-edit-relocate: unified edit preview, Word & save relocation across insert/delete/move/repeat/ambiguous/in-place edits', async t => {
+  const s = await startServer(t);
+  const td = todayStr();
+  const wh = (await s.ok('GET', '/api/data', undefined, s.adminTok)).meta.defaultWh || 'w1';
+  const cust = await s.ok('POST', '/api/customers', { name: '编辑重定位客户', contact: '丙' }, s.adminTok);
+  const prod = await s.ok('POST', '/api/products', { name: '硬质合金刀片', sku: 'BLADE-01', unit: '片', salePrice: 150, costPrice: 70 }, s.adminTok);
+  const so = await s.ok('POST', '/api/orders/sales', {
+    partyId: cust.id, date: td, wh, items: [{ productId: prod.id, qty: 2, unit: '片', price: 150 }],
+  }, s.adminTok);
+
+  const twoColCfg = {
+    columns: [
+      { key: 'idx', visible: true, label: '序号', width: 20 },
+      { key: 'name', visible: true, label: '商品名称', width: 80 },
+    ],
+  };
+  const giftA = '| 序号 | 商品名称 |\n| --- | --- |\n| 1 | 旧赠品说明书 |';
+  const giftNew = '| 序号 | 商品名称 |\n| --- | --- |\n| 1 | 新赠品工具包 |';
+  const giftAfter = '| 序号 | 商品名称 |\n| --- | --- |\n| 1 | 附加赠品贴纸 |';
+  const tpl = await s.ok('POST', '/api/contract-tpls', {
+    name: '编辑重定位模板', kind: '销售合同', bodyFormat: 'text',
+    body: `附件：\n${giftA}\n\n正式商品：\n{{itemsTable}}\n\n备注结束。`,
+    layout: { headerTitle: '编辑重定位合同', fontSize: 13, columns: 1, itemsTable: twoColCfg },
+  }, s.adminTok);
+
+  const ct = await s.ok('POST', `/api/orders/sales/${so.id}/contracts`, {
+    tplId: tpl.id, version: so.version || 0, newRevision: true, idempotencyKey: 'dot-edit-reloc-1',
+  }, s.adminTok);
+  assert.deepEqual(ct.layout.itemsTableIndices, [1]);
+
+  const client = makeContractClientVm();
+  const flagsOf = html => (html.match(/<table\b[\s\S]*?<\/table>/gi) || []).map(tb => /data-ct-table="items"/.test(tb));
+
+  // Verify backend & client relocation algorithms match identically across all cases
+  const itemsBlock = client.extractPlainMarkdownTablesClient(ct.content)[1];
+  const itemsMd = `| 序号 | 商品名称 |\n| --- | --- |\n${itemsBlock.rows.map(r => `| ${r.join(' | ')} |`).join('\n')}`;
+
+  // 1) Exact Dot repro: unmodified edit preview & Word => [false, true]
+  const liveUnchanged = Array.from(client.relocatePlainItemsTableIndicesClient(ct.content, ct.layout.itemsTableIndices, ct.content));
+  assert.deepEqual(liveUnchanged, [1]);
+  assert.deepEqual(flagsOf(client.renderContractContentHtml(ct.content, { ...ct.layout, itemsTableIndices: liveUnchanged })), [false, true]);
+  assert.deepEqual(flagsOf(client.buildContractWordHtmlClient({ ...ct, _noSign: true }, { ...ct.layout, itemsTableIndices: liveUnchanged })), [false, true]);
+
+  // 1b) Insert new same-header gift table BEFORE attachment => [false, false, true]
+  const insertedBefore = `新赠品：\n${giftNew}\n\n${ct.content}`;
+  const liveBefore = Array.from(client.relocatePlainItemsTableIndicesClient(ct.content, ct.layout.itemsTableIndices, insertedBefore));
+  assert.deepEqual(liveBefore, [2]);
+  assert.deepEqual(cr.relocatePlainItemsTableIndices(ct.content, ct.layout.itemsTableIndices, insertedBefore), [2]);
+  assert.deepEqual(flagsOf(client.renderContractContentHtml(insertedBefore, { ...ct.layout, itemsTableIndices: liveBefore })), [false, false, true]);
+  assert.deepEqual(flagsOf(client.buildContractWordHtmlClient({ ...ct, content: insertedBefore, _noSign: true }, { ...ct.layout, itemsTableIndices: liveBefore })), [false, false, true]);
+
+  // Direct HTTP PUT sending STALE indices [1] MUST still relocate authoritatively to [2]
+  const savedStale = await s.ok('PUT', `/api/contracts/${ct.id}`, {
+    ...ct, content: insertedBefore, layout: { ...ct.layout, itemsTableIndices: [1] }, version: ct.version,
+  }, s.adminTok);
+  assert.deepEqual(savedStale.layout.itemsTableIndices, [2]);
+  const reopened = (await s.ok('GET', '/api/data', undefined, s.adminTok)).data.contracts.find(x => x.id === ct.id);
+  assert.deepEqual(reopened.layout.itemsTableIndices, [2]);
+  assert.deepEqual(flagsOf(client.renderContractDocHtml(reopened, reopened.layout)), [false, false, true]);
+  assert.deepEqual(flagsOf(client.buildContractWordHtmlClient({ ...reopened, _noSign: true }, reopened.layout)), [false, false, true]);
+
+  // 2) Insert same-header table AFTER items => [false, false, true, false]
+  const insertedAfter = `${reopened.content}\n\n${giftAfter}`;
+  const savedAfter = await s.ok('PUT', `/api/contracts/${ct.id}`, {
+    ...reopened, content: insertedAfter, version: reopened.version,
+  }, s.adminTok);
+  assert.deepEqual(savedAfter.layout.itemsTableIndices, [2]);
+  assert.deepEqual(flagsOf(client.renderContractContentHtml(savedAfter.content, savedAfter.layout)), [false, false, true, false]);
+
+  // 3) Delete attachment tables before items => [true, false]
+  const deletedBefore = `${itemsMd}\n\n${giftAfter}`;
+  assert.deepEqual(cr.relocatePlainItemsTableIndices(savedAfter.content, savedAfter.layout.itemsTableIndices, deletedBefore), [0]);
+  assert.deepEqual(flagsOf(client.renderContractContentHtml(deletedBefore, { ...savedAfter.layout, itemsTableIndices: [0] })), [true, false]);
+
+  // 4) Delete items table leaving only same-header attachment => [false] (indices [])
+  const deletedItems = `仅剩附件：\n${giftA}`;
+  assert.deepEqual(cr.relocatePlainItemsTableIndices(ct.content, ct.layout.itemsTableIndices, deletedItems), []);
+  assert.deepEqual(flagsOf(client.renderContractContentHtml(deletedItems, { ...ct.layout, itemsTableIndices: [] })), [false]);
+
+  // 5) Move/reorder items table before attachment => [true, false]
+  const moved = `正式商品：\n${itemsMd}\n\n附件：\n${giftA}`;
+  assert.deepEqual(cr.relocatePlainItemsTableIndices(ct.content, ct.layout.itemsTableIndices, moved), [0]);
+  assert.deepEqual(flagsOf(client.renderContractContentHtml(moved, { ...ct.layout, itemsTableIndices: [0] })), [true, false]);
+
+  // 6) Repeated {{itemsTable}}: [Gift, Items, Items]
+  const repSrc = `${giftA}\n\n${itemsMd}\n\n${itemsMd}`;
+  const repBefore = `${giftNew}\n\n${repSrc}`;
+  assert.deepEqual(cr.relocatePlainItemsTableIndices(repSrc, [1, 2], repBefore), [2, 3]);
+  const repDelOne = `${giftA}\n\n${itemsMd}`;
+  assert.deepEqual(cr.relocatePlainItemsTableIndices(repSrc, [1, 2], repDelOne), [1]);
+
+  // 7) Ambiguous duplicate of items table or total replacement with unrelated rows -> conservative []
+  const ambDup = `${giftA}\n\n${itemsMd}\n\n${itemsMd}`;
+  assert.deepEqual(cr.relocatePlainItemsTableIndices(ct.content, [1], ambDup), []);
+  const ambReplace = `${giftNew}\n\n${giftA}\n\n| 序号 | 商品名称 |\n| --- | --- |\n| 1 | 完全无关新表 |`;
+  assert.deepEqual(cr.relocatePlainItemsTableIndices(ct.content, [1], ambReplace), []);
+
+  // 8) In-place cell edit inside items table (same table count, non-items untouched) => [1]
+  const inPlace = ct.content.replace('硬质合金刀片', '硬质合金刀片（特供）');
+  assert.deepEqual(cr.relocatePlainItemsTableIndices(ct.content, [1], inPlace), [1]);
+  assert.deepEqual(flagsOf(client.renderContractContentHtml(inPlace, { ...ct.layout, itemsTableIndices: [1] })), [false, true]);
+
+  // 9a) Single unique unconsumed same-header table with row continuity (delete attachment + edit items row) => [0]
+  const delAndEdit = `| 序号 | 商品名称 |\n| --- | --- |\n| 1 | ${itemsBlock.rows[0][1]} |\n| 2 | 追加配件 |`;
+  assert.deepEqual(cr.relocatePlainItemsTableIndices(ct.content, [1], delAndEdit), [0]);
+  assert.deepEqual(flagsOf(client.renderContractContentHtml(delAndEdit, { ...ct.layout, itemsTableIndices: [0] })), [true]);
+
+  // 9b) Simultaneously inserting a brand-new same-header table AND editing items row -> conservative [] (never guesses between 2 unconsumed candidates)
+  const bothEdit = `新赠品：\n${giftNew}\n\n${giftA}\n\n| 序号 | 商品名称 |\n| --- | --- |\n| 1 | ${itemsBlock.rows[0][1]} |\n| 2 | 追加配件 |`;
+  assert.deepEqual(cr.relocatePlainItemsTableIndices(ct.content, [1], bothEdit), []);
+  assert.deepEqual(flagsOf(client.renderContractContentHtml(bothEdit, { ...ct.layout, itemsTableIndices: [] })), [false, false, false]);
+
+  // 10) Source text with sections: editing content via PUT clears stale sections so edited body renders cleanly
+  const tplSec = await s.ok('POST', '/api/contract-layouts', {
+    name: '分段重定位模板', kind: '销售合同', bodyFormat: 'text',
+    sections: [
+      { heading: '附件', text: giftA, columns: 1 },
+      { heading: '商品', text: '{{itemsTable}}', columns: 1 },
+    ],
+    layout: { headerTitle: '分段重定位', fontSize: 13, columns: 1, itemsTable: twoColCfg },
+    idempotencyKey: 'tpl-sec-reloc-1',
+  }, s.adminTok);
+  const ctSec = await s.ok('POST', '/api/contracts/from-documents', {
+    kind: '销售合同', tplId: tplSec.id, links: [{ kind: 'sales', id: so.id }], idempotencyKey: 'dot-sec-reloc-1',
+  }, s.adminTok);
+  assert.deepEqual(ctSec.layout.itemsTableIndices, [1]);
+  const secEdited = await s.ok('PUT', `/api/contracts/${ctSec.id}`, {
+    ...ctSec, content: insertedBefore, sections: undefined, version: ctSec.version,
+  }, s.adminTok);
+  assert.equal(secEdited.sections, undefined);
+  assert.deepEqual(secEdited.layout.itemsTableIndices, [2]);
+
+  // 11) Backup/restore preserves relocated indices
+  const bk = await s.ok('GET', '/api/backup', undefined, s.adminTok);
+  await s.ok('POST', '/api/restore', bk, s.adminTok);
+  const afterBk = (await s.ok('GET', '/api/data', undefined, s.adminTok)).data.contracts.find(x => x.id === ct.id);
+  assert.deepEqual(afterBk.layout.itemsTableIndices, [2]);
+
+  // 12) Legacy unmarked contract stays undefined
+  assert.equal(cr.relocatePlainItemsTableIndices(ct.content, undefined, insertedBefore), undefined);
 });

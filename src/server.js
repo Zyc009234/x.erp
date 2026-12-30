@@ -23905,6 +23905,32 @@ function saveContract(ctx, id, noTx = false) {
         contentHtml = '';
       }
     }
+    const nextSections = Array.isArray(b.sections)
+      ? b.sections.slice(0, 40).map(s => ({ heading: str(s.heading, 100), text: str(s.text, 2000), columns: [1, 2, 3].includes(Number(s.columns)) ? Number(s.columns) : 0 }))
+      : ((b.content !== undefined && old && String(b.content) !== String(old.content || '')) ? undefined : (old?.sections || undefined));
+    let nextLayout = sanitizeContractLayout(b.layout, old?.layout);
+    const effFormat = contentFormat !== undefined ? contentFormat : (old?.contentFormat || 'text');
+    if (effFormat === 'richtext') {
+      if (nextLayout && 'itemsTableIndices' in nextLayout) {
+        nextLayout = { ...nextLayout };
+        delete nextLayout.itemsTableIndices;
+      }
+    } else {
+      const newSource = (Array.isArray(nextSections) && nextSections.length) ? nextSections : (content || '');
+      const isTemplateRegen = b.itemsTableIndicesSource === 'template' || (!!b.tplId && !!old && b.tplId !== old.tplId);
+      if (old && old.contentFormat !== 'richtext' && Array.isArray(old.layout?.itemsTableIndices) && !isTemplateRegen) {
+        const oldSource = (Array.isArray(old.sections) && old.sections.length) ? old.sections : (old.content || '');
+        const relocated = CONTRACT_RICH.relocatePlainItemsTableIndices(oldSource, old.layout.itemsTableIndices, newSource);
+        if (nextLayout && nextLayout.itemsTable && Array.isArray(relocated)) {
+          nextLayout = { ...nextLayout, itemsTableIndices: relocated };
+        }
+      }
+      if (nextLayout && Array.isArray(nextLayout.itemsTableIndices)) {
+        const totalTbls = CONTRACT_RICH.extractPlainMarkdownTables(newSource).length;
+        const clamped = nextLayout.itemsTableIndices.filter(n => Number.isInteger(n) && n >= 0 && n < totalTbls);
+        nextLayout = { ...nextLayout, itemsTableIndices: clamped };
+      }
+    }
     const rec = {
       ...base,
       timing:['before','after','external'].includes(b.timing)?b.timing:old?.timing||(!orderRec?'external':'after'),
@@ -23918,10 +23944,8 @@ function saveContract(ctx, id, noTx = false) {
       ...(contentFormat !== undefined ? { contentFormat } : {}),
       ...(contentHtml !== undefined ? { contentHtml } : {}),
       ...(richWarnings !== undefined ? { richWarnings } : {}),
-      layout: sanitizeContractLayout(b.layout, old?.layout),
-      sections: Array.isArray(b.sections)
-        ? b.sections.slice(0, 40).map(s => ({ heading: str(s.heading, 100), text: str(s.text, 2000), columns: [1, 2, 3].includes(Number(s.columns)) ? Number(s.columns) : 0 }))
-        : (old?.sections || undefined)
+      layout: nextLayout,
+      sections: nextSections
     };
     if(rec.sourceSnapshot)rec.contentHash=rec.contentFormat==='richtext'?gap.hash(rec.content+'\n<!--html-->\n'+(rec.contentHtml||'')):gap.hash(rec.content);
     put('contracts', rec); audit(ctx, old ? '修改合同' : '新建合同', `${rec.no} ${rec.title}`); return gap?gap.maskContract(ctx,rec):rec;

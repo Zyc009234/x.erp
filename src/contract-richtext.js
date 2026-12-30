@@ -1190,6 +1190,122 @@ function substituteContractPlainSections(sections, vars = {}) {
   return { sections: outSections, itemsTableIndices };
 }
 
+function extractPlainMarkdownTables(source) {
+  const blocks = Array.isArray(source)
+    ? source.map(s => [s?.heading ? String(s.heading) : '', s?.text || ''].filter(Boolean).join('\n'))
+    : [String(source || '')];
+  const isPipeRow = s => /^\|.+\|$/.test(s.trim());
+  const isSepRow = s => /^\|\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|$/.test(s.trim());
+  const splitCells = s => s.trim().slice(1, -1).split('|').map(c => c.trim());
+  const normCell = c => String(c ?? '').trim().replace(/\s+/g, ' ');
+  const tables = [];
+  for (const blk of blocks) {
+    const lines = String(blk || '').split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      if (isPipeRow(lines[i]) && i + 1 < lines.length && isSepRow(lines[i + 1])) {
+        const rawHeaders = splitCells(lines[i]);
+        const seps = splitCells(lines[i + 1]);
+        if (!rawHeaders.length || seps.length !== rawHeaders.length) continue;
+        const headers = rawHeaders.map(normCell);
+        const headerSig = headers.join('\u001f');
+        i += 2;
+        const rows = [];
+        while (i < lines.length && isPipeRow(lines[i])) {
+          rows.push(splitCells(lines[i]).map(normCell));
+          i++;
+        }
+        i--;
+        const bodySig = headerSig + '\u001e' + rows.map(r => r.join('\u001f')).join('\u001e');
+        tables.push({ index: tables.length, headers, headerSig, rows, bodySig });
+      }
+    }
+  }
+  return tables;
+}
+
+function relocatePlainItemsTableIndices(oldSource, oldIndices, newSource) {
+  if (!Array.isArray(oldIndices)) return undefined;
+  const oldTables = extractPlainMarkdownTables(oldSource);
+  const newTables = extractPlainMarkdownTables(newSource);
+  const validOld = [...new Set(
+    oldIndices.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < oldTables.length)
+  )].sort((a, b) => a - b);
+  if (!validOld.length) return [];
+  // Tier 0: table sequence untouched
+  if (oldTables.length === newTables.length && oldTables.every((t, i) => t.bodySig === newTables[i].bodySig)) {
+    return validOld;
+  }
+  const oldItemSet = new Set(validOld);
+  const oldBySig = new Map();
+  for (const t of oldTables) {
+    const entry = oldBySig.get(t.bodySig) || { oldItemIdxs: [], oldNonItemIdxs: [] };
+    if (oldItemSet.has(t.index)) entry.oldItemIdxs.push(t.index);
+    else entry.oldNonItemIdxs.push(t.index);
+    oldBySig.set(t.bodySig, entry);
+  }
+  const newBySig = new Map();
+  for (const t of newTables) {
+    if (!newBySig.has(t.bodySig)) newBySig.set(t.bodySig, []);
+    newBySig.get(t.bodySig).push(t.index);
+  }
+  const consumedNew = new Set();
+  const matchedNew = new Set();
+  const unmatchedOldItems = [];
+  // Tier 1: exact bodySig relocation
+  for (const [sig, entry] of oldBySig.entries()) {
+    const newList = newBySig.get(sig) || [];
+    if (entry.oldItemIdxs.length === 0) {
+      if (entry.oldNonItemIdxs.length > 0 && newList.length <= entry.oldNonItemIdxs.length) {
+        for (const ni of newList) consumedNew.add(ni);
+      }
+      continue;
+    }
+    if (entry.oldNonItemIdxs.length > 0) {
+      // Identical body shared by item & non-item table -> ambiguous, do not guess
+      continue;
+    }
+    if (newList.length === 0) {
+      for (const oi of entry.oldItemIdxs) unmatchedOldItems.push(oi);
+    } else if (newList.length <= entry.oldItemIdxs.length) {
+      for (const ni of newList) {
+        matchedNew.add(ni);
+        consumedNew.add(ni);
+      }
+    }
+    // else newList.length > oldItemIdxs.length -> duplicated/ambiguous, conservatively do not guess
+  }
+  // Tier 2: conservative edited-items-table fallback
+  if (unmatchedOldItems.length > 0) {
+    const sameCountNonItemsIntact = oldTables.length === newTables.length
+      && oldTables.every((t, i) => oldItemSet.has(i) || newTables[i].bodySig === t.bodySig);
+    if (sameCountNonItemsIntact) {
+      // Sub-case 2a: in-place edit with zero structural shift
+      for (const oi of unmatchedOldItems) {
+        if (!consumedNew.has(oi) && newTables[oi].headerSig === oldTables[oi].headerSig) {
+          matchedNew.add(oi);
+          consumedNew.add(oi);
+        }
+      }
+    } else if (unmatchedOldItems.length === 1) {
+      // Sub-case 2b: single unique unconsumed same-header table with row continuity
+      const oldTarget = oldTables[unmatchedOldItems[0]];
+      const oldRowSigs = new Set(oldTarget.rows.map(r => r.join('\u001f')));
+      if (oldRowSigs.size > 0) {
+        const cands = newTables.filter(t => !consumedNew.has(t.index) && t.headerSig === oldTarget.headerSig);
+        if (cands.length === 1) {
+          const cand = cands[0];
+          const hasContinuity = cand.rows.some(r => oldRowSigs.has(r.join('\u001f')));
+          if (hasContinuity) {
+            matchedNew.add(cand.index);
+            consumedNew.add(cand.index);
+          }
+        }
+      }
+    }
+  }
+  return [...matchedNew].sort((a, b) => a - b);
+}
+
 function resolveContractDeliveryTerm(salesDocs) {
   if (!Array.isArray(salesDocs) || !salesDocs.length) return '';
   const rows = salesDocs.map(x => ({
@@ -1495,6 +1611,8 @@ module.exports = {
   sanitizeContractItemsTableIndices,
   substituteContractPlainText,
   substituteContractPlainSections,
+  extractPlainMarkdownTables,
+  relocatePlainItemsTableIndices,
   resolveContractDeliveryTerm,
   CONTRACT_SIGN_DEFAULT_ROWS,
   getDefaultContractSignBlock,
