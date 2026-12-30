@@ -552,3 +552,149 @@ test('大目录性能回归（10000 商品）：单次查询耗时正常且精�
   assert.ok(dt < 300, `10000-product uxRequestEditor too slow: ${dt}ms`);
   assert.ok(dt2 < 100, `10000-product comboCandidates too slow: ${dt2}ms`);
 });
+
+test('P1 失效筛选状态同步：旧分类改名/删除后不再隐藏结果，合法筛选保持不变', () => {
+  const ui = {};
+  const toasts = [];
+  const domSelects = { value: '旧分类' };
+  const el = { innerHTML: '' };
+  const db = {
+    settings: { pageSize: 20 },
+    categories: ['旧分类', '其他分类'],
+    products: [{ id: 'p1', sku: 'DT-1', name: '硬质合金刀具', category: '旧分类' }],
+    warehouses: [{ id: 'w1', name: '主仓' }],
+  };
+  const lists = {};
+  const rStart = afterHtml.indexOf('function renderList(key)');
+  const rEnd = afterHtml.indexOf('\nfunction ', rStart + 10);
+  const rCtx = vm.createContext({
+    ui, db, lists,
+    esc: x => String(x ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
+    ic: () => '', emptySvg: '',
+    toast: (m, t) => toasts.push({ m, t }),
+    document: {
+      getElementById: id => id === 'list-products' ? el : null,
+      querySelectorAll: sel => sel.includes('products|cat') ? [domSelects] : [],
+    },
+    resolveListCols: (_, cols) => cols,
+    listColSemanticKey: () => '',
+    agClipBtn: () => '',
+  });
+  vm.runInContext(
+    slice(afterHtml, 'function getState(key)', 'function listColKey(') + '\n' + afterHtml.slice(rStart, rEnd),
+    rCtx
+  );
+
+  const makeFilters = () => [{
+    key: 'cat',
+    label: '全部分类',
+    options: db.categories.map(c => [c, c]),
+    test: (p, v) => p.category === v,
+  }];
+  lists.products = {
+    rows: () => db.products,
+    search: p => p.sku + ' ' + p.name + ' ' + p.category,
+    filters: makeFilters(),
+    columns: [{ t: '名称', r: p => p.name }],
+  };
+  const st = rCtx.getState('products');
+  st.f.cat = '旧分类';
+  st.q = '刀具';
+  rCtx.renderList('products');
+  assert.equal(lists.products.last.length, 1);
+
+  // Simulate category renamed externally (product & options now have 新分类, stale st.f.cat still 旧分类)
+  db.categories = ['新分类', '其他分类'];
+  db.products[0].category = '新分类';
+  lists.products.filters = makeFilters();
+  const tbHtml = rCtx.toolbar('products', { filters: lists.products.filters });
+  assert.equal(st.f.cat, undefined, 'stale cat must be cleared');
+  assert.equal(domSelects.value, '', 'DOM select must sync to empty');
+  assert.match(tbHtml, /option value="" selected>全部分类|value=""\s*>/);
+  assert.ok(toasts.some(x => x.m.includes('已自动重置失效筛选') && x.m.includes('旧分类')));
+
+  rCtx.renderList('products');
+  assert.equal(lists.products.last.length, 1, 'recover 1 matching product immediately after stale filter reset');
+  assert.match(el.innerHTML, /data-stale-filter-note="products"/);
+
+  // Valid filter must be preserved
+  st.f.cat = '新分类';
+  st._staleFilterNote = '';
+  const clearedValid = rCtx.syncListFilters('products', lists.products.filters);
+  assert.equal(clearedValid.length, 0);
+  assert.equal(st.f.cat, '新分类');
+
+  // Direct rename reconciliation (nlSave path) preserves & migrates both exact and child category paths
+  st.f.cat = '旧大类';
+  rCtx.ui.inv = { q: '', page: 2, f: { cat: '旧大类/子分类' }, sel: new Set() };
+  assert.equal(rCtx.reconcileListFilterRename('cat', '旧大类', '新大类'), 2);
+  assert.equal(st.f.cat, '新大类');
+  assert.equal(rCtx.ui.inv.f.cat, '新大类/子分类');
+  assert.equal(rCtx.ui.inv.page, 1);
+
+  // Direct renderList call with stale filter (without calling toolbar first) also self-heals
+  st.f.cat = '已删除分类';
+  st._lastStaleSig = '';
+  rCtx.renderList('products');
+  assert.equal(st.f.cat, undefined);
+  assert.equal(lists.products.last.length, 1);
+});
+
+test('采购申请 101+ 条：尾部精确 SKU/名称排首位，且加载更多/显示全部可访问全部结果', () => {
+  const prods = Array.from({ length: 103 }, (_, i) => ({
+    id: 'b' + i, sku: 'BOLT-' + i, name: '普通螺栓 ' + i, spec: 'M8', unit: '个',
+  }));
+  prods.push({ id: 'tail_sku', sku: 'M8', name: '尾部精确编码品', spec: 'M8*50', unit: '个' });
+  prods.push({ id: 'tail_name', sku: 'X99', name: 'M8', spec: 'M8*60', unit: '个' });
+
+  let searchEl = null, hintEl = null;
+  const moreBtn = { onclick: null }, allBtn = { onclick: null };
+  hintEl = {
+    innerHTML: '', textContent: '', dataset: {}, style: {},
+    querySelector: sel => sel === '[data-pr-more]' ? moreBtn : sel === '[data-pr-all]' ? allBtn : null,
+  };
+  const select = {
+    dataset: {}, disabled: false, value: '', options: [],
+    before(e) { searchEl = e; },
+    after() {},
+    replaceChildren(...items) { this.options = items; },
+    onchange() {}, dispatchEvent() {},
+  };
+  const ctx = vm.createContext({
+    db: { products: prods },
+    byId: (a, id) => a.find(x => x.id === id),
+    defaultUnitFor: p => p.unit || '个',
+    prodOf: id => prods.find(x => x.id === id) || {},
+    esc: x => String(x ?? ''),
+    Option: class { constructor(text, value) { this.text = text; this.value = value; } },
+    Event: class {},
+    $$: () => [select],
+    $: id => id === '#mOk' ? { click() {}, after() {} } : id === '#mform' ? { dataset: {} } : null,
+    document: {
+      createElement: tag => tag === 'div' ? hintEl : { type: '', placeholder: '', value: '', addEventListener() {} },
+    },
+  });
+  vm.runInContext(extractFunc(afterHtml, 'uxRequestEditor'), ctx);
+  ctx.uxRequestEditor();
+  searchEl.value = 'M8';
+  searchEl.oninput();
+  assert.equal(select.options.length, 101, 'initial cap shows 100 products + placeholder');
+  assert.equal(select.options[1].value, 'tail_sku', 'tail exact SKU ranks #1');
+  assert.equal(select.options[2].value, 'tail_name', 'tail exact name ranks #2');
+  assert.ok(moreBtn.onclick && allBtn.onclick, 'Load more & Show all buttons rendered');
+  allBtn.onclick();
+  assert.equal(select.options.length, 106, 'Show all exposes all 105 products + placeholder');
+  assert.match(hintEl.textContent, /已显示全部 105 个匹配商品/);
+});
+
+test('全局搜索入口提示、按钮与中文输入法保护及弹窗回车提交', () => {
+  assert.match(afterHtml, /id="gsearchBtn"/);
+  assert.match(afterHtml, /id="gsearch" placeholder="[^"]*回车/);
+  assert.match(afterHtml, /id="mobSearchBtn"/);
+  assert.match(afterHtml, /id="mobSearchIn"[^>]*placeholder="[^"]*回车/);
+  assert.match(afterHtml, /\$\('#gsearch'\)\.addEventListener\('compositionstart'/);
+  assert.match(afterHtml, /\$\('#gsearch'\)\.addEventListener\('keydown', e => \{ if \(_gsearchComposing \|\| e\.isComposing \|\| e\.keyCode === 229\) return;/);
+  assert.match(afterHtml, /\$\('#mobSearchIn'\)\.addEventListener\('compositionstart'/);
+  assert.match(afterHtml, /\$\('#mobSearchIn'\)\.addEventListener\('keydown', e => \{ if \(_mobComposing \|\| e\.isComposing \|\| e\.keyCode === 229\) return;/);
+  assert.match(afterHtml, /function uxSearchPrompt\(\)\{[\s\S]*compositionstart[\s\S]*e\.isComposing \|\| e\.keyCode === 229/);
+});
