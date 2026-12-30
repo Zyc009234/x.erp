@@ -7079,7 +7079,12 @@ function salesPrintPage(o, { showMoney, tpl, items, offset = 0, page = 1, pages 
     : (labelRuns[0].len >= 2 || labelRuns[0].weight >= 15) ? labelRuns[0]
     : labelRuns.reduce((best, r) => r.weight > best.weight ? r : best, labelRuns[0]);
   const totalWeight = allCols.reduce((s, c) => s + colWeight(c), 0) || 1;
-  const labelIsNarrow = !!(bestRun && bestRun.len === 1 && ((Number.isFinite(+allCols[bestRun.start].w) && +allCols[bestRun.start].w < 18) || (bestRun.weight / totalWeight < 0.14)));
+  const runCols = bestRun ? allCols.slice(bestRun.start, bestRun.start + bestRun.len) : [];
+  const allExplicitMm = runCols.length > 0 && runCols.every(c => Number.isFinite(+c.w) && +c.w >= 5 && +c.w <= 200);
+  const runMmSum = allExplicitMm ? runCols.reduce((s, c) => s + (+c.w), 0) : null;
+  const tableMm = Number.isFinite(+tpl.tableW) && +tpl.tableW >= 20 ? +tpl.tableW : 190;
+  const estMm = bestRun ? (runMmSum != null ? runMmSum : (bestRun.weight / totalWeight) * tableMm) : 0;
+  const labelIsNarrow = !!(bestRun && ((runMmSum != null && runMmSum < 18) || (bestRun.weight / totalWeight < 0.14) || estMm < 18));
   const subtotalParts = [];
   for (let k = 0; k < allCols.length; ) {
     if (bestRun && k === bestRun.start) {

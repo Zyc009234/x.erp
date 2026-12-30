@@ -260,3 +260,35 @@ test('极端窄列边界：仅数量金额两列使用独立小计标签行，�
   assert.match(h2, /\.sales-subtotal-val\{white-space:normal;overflow-wrap:anywhere;word-break:break-word\}/);
   assert.match(h2, /\.sales-subtotal-label\.sales-subtotal-wrap\{white-space:normal;overflow-wrap:anywhere;word-break:break-word\}/);
 });
+
+test('Dot 10:37: 连续两个 5mm 非金额列合并仅 10mm 时小计标签安全换行，普通模板保持单行', () => {
+  const ctx = makeCtx();
+  const hMerged10 = ctx.salesPrintPage(sampleOrder, {
+    showMoney: true,
+    tpl: {
+      ...baseTpl([
+        { k: 'idx', label: '序号', on: true, w: 5 },
+        { k: 'unit', label: '单位', on: true, w: 5 },
+        { k: 'qty', label: '数量', on: true, w: 80 },
+        { k: 'amount', label: '金额', on: true, w: 80 },
+      ]),
+      tableW: 170,
+    },
+  });
+  assert.match(hMerged10, /<td colspan="2" class="sales-subtotal-label sales-subtotal-wrap">本页小计<\/td>/);
+
+  // Two adjacent columns summing to >=18mm (e.g. 10mm + 12mm = 22mm) stay single-line
+  const hMerged22 = ctx.salesPrintPage(sampleOrder, {
+    showMoney: true,
+    tpl: {
+      ...baseTpl([
+        { k: 'idx', label: '序号', on: true, w: 10 },
+        { k: 'unit', label: '单位', on: true, w: 12 },
+        { k: 'qty', label: '数量', on: true, w: 20 },
+        { k: 'amount', label: '金额', on: true, w: 20 },
+      ]),
+      tableW: 62,
+    },
+  });
+  assert.match(hMerged22, /<td colspan="2" class="sales-subtotal-label">本页小计<\/td>/);
+});
