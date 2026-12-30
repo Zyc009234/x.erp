@@ -7084,13 +7084,19 @@ function productPicker({wh, have = [], onPick, newName, newSku}) {
     toggle(r[0].id, true); e.target.value = kw = ''; drawRows(); drawSel();
   });
   // 开单时遇到新商品：不用退出去建，在这里填几项就建好，并直接加入明细（连同已勾选的）
-  function quickNew() {
+  function quickNew(explicitSku = '') {
     const box = $('#pkNew'), main = m.querySelector('.pk-wrap').parentNode, co = canCost(), sp = canSalePrice();
-    const code = /^[0-9A-Za-z-]{4,}$/.test(kw) && !/^\d{8,14}$/.test(kw) && !db.products.some(p => p.sku === kw) ? kw : '';
+    const rawExplicit = typeof explicitSku === 'string' ? explicitSku.trim() : '';
+    const explicitDigitBar = !!(rawExplicit && /^\d{8,14}$/.test(rawExplicit));
+    const explicitNonBarSku = (rawExplicit && !explicitDigitBar) ? rawExplicit : '';
+    const kwDigitBar = /^\d{8,14}$/.test(kw);
+    const code = explicitNonBarSku || (/^[0-9A-Za-z-]{4,}$/.test(kw) && !kwDigitBar && !db.products.some(p => p.sku === kw) ? kw : '');
+    const initBar = explicitDigitBar ? rawExplicit : (kwDigitBar ? kw : '');
+    const initName = (explicitNonBarSku || explicitDigitBar || code || kwDigitBar) ? '' : kw;
     box.innerHTML = `<div class="form-grid">
       <label class="field"><span>商品编码</span><input id="qnSku" value="${esc(code ? '' : nextSku())}" placeholder="留空按规则自动生成"><div id="qnSkuHint" class="sub-t" style="margin-top:4px"></div></label>
-      <label class="field"><span>条码</span><input id="qnBar" value="${esc(/^\d{8,14}$/.test(kw) ? kw : '')}" placeholder="留空则用商品编码，可扫码"></label>
-      <label class="field span2"><span>商品名称 <i>*</i></span><input id="qnName" value="${esc(code || /^\d{8,14}$/.test(kw) ? '' : kw)}"></label>
+      <label class="field"><span>条码</span><input id="qnBar" value="${esc(initBar)}" placeholder="留空则用商品编码，可扫码"></label>
+      <label class="field span2"><span>商品名称 <i>*</i></span><input id="qnName" value="${esc(initName)}"></label>
       <label class="field"><span>规格型号</span><input id="qnSpec"></label>
       <label class="field"><span>商品分类</span><input id="qnCat" list="qnCats" value="${esc(cat)}" placeholder="可选择或直接输入"><datalist id="qnCats">${cats().map(c => `<option value="${esc(c)}">`).join('')}</datalist></label>
       <label class="field"><span>基本单位</span><input id="qnUnit" list="qnUnits" value="${esc(typeof defaultProdUnit === 'function' ? defaultProdUnit() : '个')}"><datalist id="qnUnits">${units().map(c => `<option value="${esc(c)}">`).join('')}</datalist></label>
@@ -7160,10 +7166,7 @@ function productPicker({wh, have = [], onPick, newName, newSku}) {
   drawCats(); drawRows(); drawSel();
   if (newSku) {
     kw = String(newSku).trim();
-    quickNew();
-    const isDigitBar = /^\d{8,14}$/.test(kw);
-    if (!isDigitBar && $('#qnSku')) $('#qnSku').value = kw;
-    if ($('#qnName')) { $('#qnName').value = ''; $('#qnName').focus(); }
+    quickNew(kw);
   } else if (newName) { kw = newName; quickNew(); } else $('#pkKw').focus();
 }
 // 新商品编码建议：取最近建的一个商品编码，末尾数字 +1，跳过已用的
