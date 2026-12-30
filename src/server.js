@@ -7617,6 +7617,8 @@ function importProducts(ctx, opts = {}) {
       let catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: rawCat ? 'unmatched' : 'empty_new', catStatusLabel: rawCat ? '未匹配待处理' : '未分类', catCandidates: [], catReason: '', catBlocking: false };
       const rowErrs = [], rowNotes = [];
       let rowStatus = '错误', rowWhName = '', rowWhId = '', rowWhShared = false;
+      let rowWhStatus = 'pending', rowWhError = '';
+      let rowUnitErrors = [], rowBaseUnit = '', rowAllowedUnits = [];
       const err = m => { rowErrs.push(m); errors.push(`第 ${line} 行：${m}`); };
       const recordCatGroup = () => {
         if (!rawCat) return;
@@ -7661,8 +7663,13 @@ function importProducts(ctx, opts = {}) {
             rowNo: line, sku, name,
             status: rowErrs.length ? '错误' : rowStatus,
             whId: visWh ? rowWhId : '',
-            whName: visWh ? (rowWhName || '主仓') : (rowErrs.length ? '' : '主仓'),
+            whName: rowWhStatus === 'ok' ? (visWh ? (rowWhName || '主仓') : '主仓') : '',
+            whStatus: rowWhStatus,
+            whError: rowWhStatus === 'error' ? rowWhError : '',
             whShared: visWh ? rowWhShared : false,
+            unitErrors: rowUnitErrors,
+            baseUnit: rowBaseUnit,
+            allowedUnits: rowAllowedUnits,
             rawCategory: catInfo.rawCategory,
             matchedCategory: catInfo.matchedCategory,
             catStatus: catInfo.catStatus,
@@ -7839,22 +7846,41 @@ function importProducts(ctx, opts = {}) {
         const cv = raw[ck];
         const cvTrim = cv === undefined || cv === null ? '' : String(cv).trim();
         if (unsafeCols.includes(ck) || (typeof cv === 'number' && (!Number.isSafeInteger(cv) || Math.abs(cv) >= 1e15)) || /^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(cvTrim)) {
-          err(`${cl}「${cvTrim}」为超长数字或科学计数法（精度不可信），请在 Excel 中将该列设为文本格式后重新导入`);
+          const msg = `${cl}「${cvTrim}」为超长数字或科学计数法（精度不可信），请在 Excel 中将该列设为文本格式后重新导入`;
+          if (ck === 'wh') { rowWhStatus = 'error'; rowWhError = msg; }
+          err(msg);
           return finishPreview();
         }
         if (overlongCols.includes(ck) || cvTrim.length > PROD_CODE_MAX[ck]) {
-          err(`${cl}「${cvTrim}」长度(${cvTrim.length})超过系统上限 ${PROD_CODE_MAX[ck]} 位，请修正后重新导入（禁止截断合并）`);
+          const msg = `${cl}「${cvTrim}」长度(${cvTrim.length})超过系统上限 ${PROD_CODE_MAX[ck]} 位，请修正后重新导入（禁止截断合并）`;
+          if (ck === 'wh') { rowWhStatus = 'error'; rowWhError = msg; }
+          err(msg);
           return finishPreview();
         }
       }
       if (raw.units !== undefined && raw.units !== null && String(raw.units).trim() !== '') {
         try { fields.units = cleanUnits(parseUnitsText(raw.units), fields.unit || (old && old.unit) || '个'); } catch (e) { err(e.message); return finishPreview(); }
       }
-      const unitNames = new Set([fields.unit || (old && old.unit) || '个', ...((fields.units || (old && old.units) || []).map(u => u.name))]);
+      rowBaseUnit = fields.unit || (old && old.unit) || '个';
+      rowAllowedUnits = [...new Set([rowBaseUnit, ...((fields.units || (old && old.units) || []).map(u => u.name))])];
+      const unitNames = new Set(rowAllowedUnits);
       for (const [k, label] of [['buyUnit', '默认采购单位'], ['saleUnit', '默认销售单位']]) {
         const nm = fields[k] || (old && old[k]);
-        if (nm && !unitNames.has(nm)) { err(`${label}「${nm}」不在该商品的单位设置里`); return finishPreview(); }
+        if (nm && !unitNames.has(nm)) {
+          const msg = `${label}「${nm}」不在该商品的单位设置中（可选单位：${rowAllowedUnits.join('、')}）；请改为基本单位「${rowBaseUnit}」或合法辅助单位，或新建商品留空`;
+          rowUnitErrors.push({
+            field: k,
+            label,
+            value: nm,
+            baseUnit: rowBaseUnit,
+            allowedUnits: rowAllowedUnits,
+            isNew: !old,
+            fromRow: !!fields[k],
+          });
+          err(msg);
+        }
       }
+      if (rowUnitErrors.length > 0) return finishPreview();
       // 条码（含辅助单位条码）不能和别的商品重复
       const mine = [fields.barcode ?? (old && old.barcode), ...(fields.units || (old && old.units) || []).map(u => u.barcode)].filter(Boolean);
       if (new Set(mine).size < mine.length) { err('条码重复：商品条码和各单位条码不能相同'); return finishPreview(); }
@@ -7895,20 +7921,31 @@ function importProducts(ctx, opts = {}) {
       else if (fields.size) fields.volume = productVolumeCbm({ size: fields.size });
       const rowWhRaw = raw.wh !== undefined && raw.wh !== null ? str(raw.wh, 80) : '';
       const rowWhRes = rowWhRaw ? resolveImportWh(rowWhRaw, line, true) : defaultResolved;
-      if (rowWhRes.error) { if (rowWhRes.status === 403) firstErrStatus = 403; err(rowWhRes.error); return finishPreview(); }
+      if (rowWhRes.error) {
+        if (rowWhRes.status === 403) firstErrStatus = 403;
+        rowWhStatus = 'error'; rowWhError = rowWhRes.error;
+        err(rowWhRes.error); return finishPreview();
+      }
       const targetWhId = rowWhRes.whId;
       const rowBin = raw.defaultBin !== undefined && String(raw.defaultBin).trim() ? str(raw.defaultBin, 80) : '';
       if (rowBin) fields.defaultBin = rowBin;
       if (!rowWhRes.explicit && ((stock !== undefined && stock > 0) || rowBin)) {
         if (!targetWhId) {
           firstErrStatus = 403;
-          err(formatWhScopeHint(ctx, '', '导入目标仓库（请填写「仓库」列或联系管理员绑定默认仓库）'));
+          const msg = formatWhScopeHint(ctx, '', '导入目标仓库（请填写「仓库」列或联系管理员绑定默认仓库）');
+          rowWhStatus = 'error'; rowWhError = msg;
+          err(msg);
           return finishPreview();
         }
-        try { assertWhAllowed(ctx, targetWhId, '导入目标仓库'); } catch (e) { firstErrStatus = 403; err(e.message); return finishPreview(); }
+        try { assertWhAllowed(ctx, targetWhId, '导入目标仓库'); } catch (e) { firstErrStatus = 403; rowWhStatus = 'error'; rowWhError = e.message; err(e.message); return finishPreview(); }
         const wCheck = whById.get(targetWhId);
-        if (wCheck && (wCheck.archived || wCheck.systemTransit)) { err(`目标仓库「${wCheck.name}」已停用或为系统在途仓`); return finishPreview(); }
+        if (wCheck && (wCheck.archived || wCheck.systemTransit)) {
+          const msg = `目标仓库「${wCheck.name}」已停用或为系统在途仓`;
+          rowWhStatus = 'error'; rowWhError = msg;
+          err(msg); return finishPreview();
+        }
       }
+      rowWhStatus = 'ok'; rowWhError = '';
       rowWhId = targetWhId || DEFAULT_WH;
       const wObj = rowWhRes.wh || whById.get(rowWhId) || null;
       rowWhName = isWhVisible(rowWhId) ? (wObj ? `${wObj.name}${wObj.shared ? '（共享仓）' : ''}` : '主仓') : '主仓';

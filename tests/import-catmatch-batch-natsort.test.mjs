@@ -474,3 +474,160 @@ test('Synthetic 45-row / 26-group import: duplicate prefixes, mixed 1-33, same-n
   assert.equal(legacyPv.data.canConfirm, true);
   assert.equal(legacyPv.data.rows[0].matchedCategory, '旧自由分类');
 });
+
+test('10:22 template: blank fillable Sheet 1 (商品) + separate Sheet 2 (填写说明与示例) with blank buyUnit/saleUnit', async () => {
+  const { default: XLSX } = await import(path.join(ROOT, 'src', 'vendor', 'xlsx.full.min.js')).catch(() => ({ default: null }));
+  const xlsxMod = XLSX || (await import('node:module')).createRequire(import.meta.url)(path.join(ROOT, 'node_modules', 'xlsx'));
+  const snippet = HTML_SRC.slice(HTML_SRC.indexOf('const IMPORT_COLS ='), HTML_SRC.indexOf('function importOpen()'));
+  const ctx = {
+    XLSX: xlsxMod, window: { XLSX: xlsxMod }, customDefs: () => [],
+    loadXLSX: async () => xlsxMod, NATIVE: false, saveFile: () => {}, exportCSV: () => {}, toast: () => {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext(snippet + '\nthis.IMPORT_COLS = IMPORT_COLS;', ctx);
+
+  const wb = ctx.buildProductTemplateWorkbook(xlsxMod);
+  assert.deepEqual(wb.SheetNames, ['商品', '填写说明与示例']);
+
+  // Sheet 1 is truly blank fillable (header row only, zero pre-filled sample rows)
+  const s1Rows = xlsxMod.utils.sheet_to_json(wb.Sheets['商品'], { header: 1, defval: '' });
+  assert.equal(s1Rows.length, 1, 'Sheet 1 must contain only the header row');
+  assert.ok(s1Rows[0].includes('商品编码') && s1Rows[0].includes('默认采购单位') && s1Rows[0].includes('默认销售单位'));
+
+  // Sheet 2 contains instructions & 2 reference examples with blank buyUnit/saleUnit
+  const s2Rows = xlsxMod.utils.sheet_to_json(wb.Sheets['填写说明与示例'], { header: 1, defval: '' });
+  const guideText = s2Rows.flat().join('\n');
+  assert.match(guideText, /真正空白可填表/);
+  assert.match(guideText, /默认采购单位.*留空/);
+  assert.match(guideText, /更新已有商品留空/);
+  const { head, demo } = ctx.buildProductTemplateData();
+  const buyIdx = head.indexOf('默认采购单位');
+  const saleIdx = head.indexOf('默认销售单位');
+  assert.ok(buyIdx >= 0 && saleIdx >= 0);
+  assert.equal(demo.length, 2);
+  assert.equal(demo[0][buyIdx], '');
+  assert.equal(demo[0][saleIdx], '');
+  assert.equal(demo[1][buyIdx], '');
+  assert.equal(demo[1][saleIdx], '');
+});
+
+test('10:22 synthetic 10-row unit & warehouse error accuracy: no false warehouse error, multi-unit, existing preserve, usage guard, preview/commit parity', async t => {
+  const { req, adminToken } = await startServer(t);
+  const initDataRaw = (await req('GET', '/api/data', undefined, adminToken)).data;
+  const wh1 = (initDataRaw.data?.warehouses || initDataRaw.warehouses).find(w => !w.archived && !w.systemTransit);
+  const wh2 = (await req('POST', '/api/warehouses', { name: '二号仓', code: 'WH02' }, adminToken)).data;
+  assert.ok(wh1 && wh2?.id);
+
+  // Existing product with valid auxiliary unit + default units
+  const oldUnitProd = (await req('POST', '/api/products', {
+    sku: 'OLD-UNIT-1', name: '旧商品保留默认单位', unit: '个',
+    units: [{ name: '箱', rate: 12 }], buyUnit: '箱', saleUnit: '个', cost: 5, stock: 10,
+  }, adminToken)).data;
+  assert.ok(oldUnitProd?.id);
+
+  // Existing product with real usage history (stock doc) so base unit cannot be changed
+  const usedProd = (await req('POST', '/api/products', {
+    sku: 'USED-UNIT-1', name: '已使用商品', unit: '个',
+    units: [{ name: '盒', rate: 6 }], buyUnit: '个', saleUnit: '个', cost: 8, stock: 0,
+  }, adminToken)).data;
+  const inDoc = await req('POST', '/api/stockdocs', {
+    dir: 'in', type: '其他入库', date: '2026-12-29', wh: wh1.id,
+    items: [{ productId: usedProd.id, qty: 5, unit: '个', price: 8 }],
+  }, adminToken);
+  assert.equal(inDoc.status, 200, inDoc.text);
+
+  // 10 synthetic rows matching the exact 10:22 report scenarios
+  const rows10 = [
+    // Rows 1-2: new products with valid warehouse + leftover sample default units ('瓶', '个')
+    { _row: 2, sku: 'U-NEW-1', name: '新钢材件', unit: '件', buyUnit: '瓶', saleUnit: '瓶', wh: wh1.name, stock: 5, cost: 10 },
+    { _row: 3, sku: 'U-NEW-2', name: '新钢材吨', unit: '吨', buyUnit: '个', saleUnit: '个', wh: '二号仓', stock: 2, cost: 5000 },
+    // Rows 3-4: blank default units (OK -> base unit) & valid multi-unit auxiliary rate (OK)
+    { _row: 4, sku: 'U-OK-3', name: '留空默认单位新货', unit: '台', buyUnit: '', saleUnit: '', wh: wh1.name, stock: 1, cost: 100 },
+    { _row: 5, sku: 'U-OK-4', name: '合法多单位新货', unit: '个', units: '箱=24/BC-BOX-1', buyUnit: '箱', saleUnit: '个', wh: '二号仓', stock: 24, cost: 2 },
+    // Row 5: real warehouse error
+    { _row: 6, sku: 'U-WHERR-5', name: '真实仓库错误行', unit: '个', wh: '不存在的仓库', stock: 1, cost: 5 },
+    // Row 6: existing product updated with blank buyUnit/saleUnit -> preserves existing '箱'/'个'
+    { _row: 7, sku: 'OLD-UNIT-1', name: '旧商品保留默认单位(改名)', unit: '个', buyUnit: '', saleUnit: '' },
+    // Row 7: existing product with usage history attempting to change base unit -> rejected with whStatus='pending'
+    { _row: 8, sku: 'USED-UNIT-1', name: '已使用商品', unit: '箱', buyUnit: '个', saleUnit: '个', wh: wh1.name },
+    // Rows 8-10: legacy plain rows (no buyUnit/saleUnit/wh)
+    { _row: 9, sku: 'U-LEG-8', name: '旧模板行8', unit: '件', stock: 3, cost: 15 },
+    { _row: 10, sku: 'U-LEG-9', name: '旧模板行9', unit: '套', stock: 4, cost: 20 },
+    { _row: 11, sku: 'U-LEG-10', name: '旧模板行10', unit: '米', stock: 10, cost: 6 },
+  ];
+
+  // Initial preview
+  const pv = await req('POST', '/api/products/import/preview', { rows: rows10, update: true, wh: wh1.id }, adminToken);
+  assert.equal(pv.status, 200);
+  assert.equal(pv.data.canConfirm, false);
+  const bySku = new Map(pv.data.rows.map(r => [r.sku, r]));
+
+  // Rows 1-2: BOTH buyUnit & saleUnit errors reported clearly; warehouse MUST be 'pending', NEVER falsely 'error'
+  for (const [sku, baseU, badU] of [['U-NEW-1', '件', '瓶'], ['U-NEW-2', '吨', '个']]) {
+    const r = bySku.get(sku);
+    assert.equal(r.status, '错误');
+    assert.equal(r.whStatus, 'pending', `${sku} valid warehouse must be pending, NOT error`);
+    assert.equal(r.whError, '');
+    assert.equal(r.whName, '');
+    assert.equal(r.baseUnit, baseU);
+    assert.deepEqual(r.allowedUnits, [baseU]);
+    assert.equal(r.unitErrors.length, 2, `${sku} must report both buyUnit and saleUnit errors`);
+    assert.match(r.errors.join('；'), new RegExp(`默认采购单位「${badU}」不在该商品的单位设置中`));
+    assert.match(r.errors.join('；'), new RegExp(`默认销售单位「${badU}」不在该商品的单位设置中`));
+    assert.match(r.errors.join('；'), /请改为基本单位/);
+  }
+
+  // Row 5: REAL warehouse error must be whStatus='error'
+  const rWhErr = bySku.get('U-WHERR-5');
+  assert.equal(rWhErr.status, '错误');
+  assert.equal(rWhErr.whStatus, 'error');
+  assert.match(rWhErr.whError, /不存在的仓库/);
+
+  // Row 7: used base unit change rejected with whStatus='pending'
+  const rUsedErr = bySku.get('USED-UNIT-1');
+  assert.equal(rUsedErr.status, '错误');
+  assert.equal(rUsedErr.whStatus, 'pending');
+  assert.match(rUsedErr.errors.join(''), /基本单位已经使用过/);
+
+  // Valid rows show whStatus='ok' and real warehouse names
+  assert.equal(bySku.get('U-OK-3').whStatus, 'ok');
+  assert.equal(bySku.get('U-OK-4').whStatus, 'ok');
+  assert.equal(bySku.get('U-OK-4').whName, '二号仓');
+
+  // Direct commit must return 400 with zero DB changes
+  const blocked = await req('POST', '/api/products/import', { rows: rows10, update: true, wh: wh1.id }, adminToken);
+  assert.equal(blocked.status, 400);
+  const midRaw = (await req('GET', '/api/data', undefined, adminToken)).data;
+  assert.equal((midRaw.data?.products || midRaw.products).length, 2);
+
+  // User fixes rows 1-2 default units to base units, row 5 warehouse to wh1, row 7 base unit back to '个' with valid buyUnit='盒'
+  const fixedRows = rows10.map(r => {
+    if (r.sku === 'U-NEW-1') return { ...r, buyUnit: '件', saleUnit: '件' };
+    if (r.sku === 'U-NEW-2') return { ...r, buyUnit: '', saleUnit: '' };
+    if (r.sku === 'U-WHERR-5') return { ...r, wh: wh1.name };
+    if (r.sku === 'USED-UNIT-1') return { ...r, unit: '个', buyUnit: '盒', saleUnit: '个' };
+    return { ...r };
+  });
+  const pvOk = await req('POST', '/api/products/import/preview', { rows: fixedRows, update: true, wh: wh1.id }, adminToken);
+  assert.equal(pvOk.data.canConfirm, true, JSON.stringify(pvOk.data.rows.filter(r => r.errors.length)));
+  assert.equal(pvOk.data.summary.created, 8);
+  assert.equal(pvOk.data.summary.updated, 2);
+
+  const cm = await req('POST', '/api/products/import', { rows: fixedRows, update: true, wh: wh1.id }, adminToken);
+  assert.equal(cm.status, 200, cm.text);
+  assert.equal(cm.data.created, 8);
+  assert.equal(cm.data.updated, 2);
+
+  const finalRaw = (await req('GET', '/api/data', undefined, adminToken)).data;
+  const pMap = new Map((finalRaw.data?.products || finalRaw.products).map(p => [p.sku, p]));
+  assert.equal(pMap.get('U-NEW-1').buyUnit, '件');
+  assert.equal(pMap.get('U-NEW-1').saleUnit, '件');
+  assert.equal(pMap.get('U-NEW-1').wh[wh1.id], 5);
+  assert.equal(pMap.get('U-NEW-2').wh[wh2.id], 2);
+  assert.equal(pMap.get('U-OK-4').buyUnit, '箱');
+  assert.equal(pMap.get('U-OK-4').saleUnit, '个');
+  assert.equal(pMap.get('OLD-UNIT-1').buyUnit, '箱', 'blank buyUnit on update preserves original');
+  assert.equal(pMap.get('OLD-UNIT-1').saleUnit, '个', 'blank saleUnit on update preserves original');
+  assert.equal(pMap.get('USED-UNIT-1').unit, '个');
+  assert.equal(pMap.get('USED-UNIT-1').buyUnit, '盒');
+});

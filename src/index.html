@@ -12962,37 +12962,61 @@ function sheetToRows(aoa) {
 function buildProductTemplateData() {
   const head = [...IMPORT_COLS.map(c => c[1]), ...customDefs().map(f => f.name)];
   const defDecLabel = (typeof db !== 'undefined' && db?.settings?.defaultProductDec) ? '是' : '否';
+  // Keep reference sample data for guide sheet & compatibility tests; leave buyUnit/saleUnit blank so no mismatched unit trap exists.
   const samples = [
-    { sku: 'A1001', name: '示例商品一', spec: '500ml', color: '', brand: '示例品牌', category: '食品饮料', unit: '瓶', supplierPrice: 3.0, cost: 3.5, price: 6, stock: 120, wh: '', safety: 20, remark: '', barcode: '6901234567892', defaultBin: '', units: '箱=24/16901234567899', weight: 0.55, volume: '', size: '', regNo: '', regHolder: '', manufacturer: '', prodLicense: '', regExp: '', buyUnit: '瓶', saleUnit: '瓶', dec: defDecLabel },
-    { sku: '000000123', name: '示例商品二', spec: 'M10×30', color: '', brand: '', category: '五金配件', unit: '个', supplierPrice: 0.18, cost: 0.2, price: 0.5, stock: 1000, wh: '', safety: 200, remark: '', barcode: '0000000000456', defaultBin: '', units: '盒=100', weight: 0.012, volume: '', size: '', regNo: '', regHolder: '', manufacturer: '', prodLicense: '', regExp: '', buyUnit: '个', saleUnit: '个', dec: defDecLabel }
+    { sku: 'A1001', name: '示例商品一', spec: '500ml', color: '', brand: '示例品牌', category: '食品饮料', unit: '瓶', supplierPrice: 3.0, cost: 3.5, price: 6, stock: 120, wh: '', safety: 20, remark: '', barcode: '6901234567892', defaultBin: '', units: '箱=24/16901234567899', weight: 0.55, volume: '', size: '', regNo: '', regHolder: '', manufacturer: '', prodLicense: '', regExp: '', buyUnit: '', saleUnit: '', dec: defDecLabel },
+    { sku: '000000123', name: '示例商品二', spec: 'M10×30', color: '', brand: '', category: '五金配件', unit: '个', supplierPrice: 0.18, cost: 0.2, price: 0.5, stock: 1000, wh: '', safety: 200, remark: '', barcode: '0000000000456', defaultBin: '', units: '盒=100', weight: 0.012, volume: '', size: '', regNo: '', regHolder: '', manufacturer: '', prodLicense: '', regExp: '', buyUnit: '', saleUnit: '', dec: defDecLabel }
   ];
   const demo = samples.map(s => [...IMPORT_COLS.map(([k]) => (k in s ? s[k] : '')), ...customDefs().map(() => '')]);
-  return { head, demo };
+  const guideRows = [
+    ['x.erp 商品导入模板填写说明'],
+    ['1. 第一个工作表「商品」为真正空白可填表，请直接从第 2 行起填写实际商品；本页仅为说明与参考示例，导入时不会读取本页。'],
+    ['2. 必填列：商品编码（新建商品还须填商品名称）；其余列均为选填。'],
+    ['3. 「默认采购单位」「默认销售单位」为选填：新建商品留空时默认使用「基本单位」（基本单位留空默认「个」）；更新已有商品留空时按既有安全规则保留原默认单位设置。'],
+    ['4. 若填写默认采购/销售单位，必须为该商品「基本单位」或「辅助单位」中已定义的单位名称（支持多单位合法倍率，如 箱=24/箱条码@300）。'],
+    ['5. 商品编码、条码、默认货位、注册证号、许可证号、仓库编码等含前导零或超长数字列，请在 Excel 中保持文本格式。'],
+    [],
+    ['【参考示例（仅供对照，勿在此页录入）】'],
+    head,
+    ...demo,
+  ];
+  return { head, demo, guideRows };
+}
+function buildProductTemplateWorkbook(X) {
+  const { head, demo, guideRows } = buildProductTemplateData();
+  const ws = X.utils.aoa_to_sheet([head]);
+  ws['!cols'] = head.map(() => ({ wch: 14 }));
+  const textKeys = new Set(['sku', 'barcode', 'defaultBin', 'regNo', 'prodLicense', 'wh']);
+  const wsGuide = X.utils.aoa_to_sheet(guideRows);
+  const demoStartRow = guideRows.length - demo.length;
+  IMPORT_COLS.forEach(([k], c) => {
+    if (!textKeys.has(k)) return;
+    for (let r = demoStartRow; r < guideRows.length; r++) {
+      const addr = X.utils.encode_cell({ r, c });
+      if (wsGuide[addr]) { wsGuide[addr].t = 's'; wsGuide[addr].z = '@'; wsGuide[addr].v = String(wsGuide[addr].v ?? ''); }
+    }
+  });
+  wsGuide['!cols'] = head.map(() => ({ wch: 16 }));
+  const wb = X.utils.book_new();
+  X.utils.book_append_sheet(wb, ws, '商品');
+  X.utils.book_append_sheet(wb, wsGuide, '填写说明与示例');
+  return wb;
 }
 async function downloadTemplate() {
-  const { head, demo } = buildProductTemplateData();
+  const { head } = buildProductTemplateData();
   try {
-    const X = await loadXLSX(), ws = X.utils.aoa_to_sheet([head, ...demo]), wb = X.utils.book_new();
-    const textKeys = new Set(['sku', 'barcode', 'defaultBin', 'regNo', 'prodLicense', 'wh']);
-    IMPORT_COLS.forEach(([k], c) => {
-      if (!textKeys.has(k)) return;
-      for (let r = 1; r <= demo.length; r++) {
-        const addr = X.utils.encode_cell({ r, c });
-        if (ws[addr]) { ws[addr].t = 's'; ws[addr].z = '@'; ws[addr].v = String(ws[addr].v ?? ''); }
-      }
-    });
-    ws['!cols'] = head.map(() => ({wch:14}));
-    X.utils.book_append_sheet(wb, ws, '商品');
+    const X = await loadXLSX(), wb = buildProductTemplateWorkbook(X);
     if (NATIVE) saveFile('商品导入模板.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, {type:'array', bookType:'xlsx'}));
     else X.writeFile(wb, '商品导入模板.xlsx');
-  } catch (e) { exportCSV('商品导入模板', head, demo); toast('Excel 组件不可用，已下载 CSV 模板', 'info'); }
+  } catch (e) { exportCSV('商品导入模板', head, []); toast('Excel 组件不可用，已下载空白 CSV 模板', 'info'); }
 }
 function importOpen() {
   const activeWhs = (typeof whs === 'function' ? whs() : (db.warehouses || [])).filter(w => !w.archived && !w.systemTransit);
   const defWhId = activeWhs.some(w => w.id === META.defaultWh) ? META.defaultWh : (activeWhs[0]?.id || META.defaultWh || '');
   openModal(`${modalHead('导入商品 / 期初库存')}<div class="m-body">
     <ol style="padding-left:18px;line-height:2">
-      <li>下载模板，按列填写（只有「商品编码」必填；新商品还要填「商品名称」）</li>
+      <li>下载模板，「商品」工作表为空白可填表，填写说明与参考示例已独立放在「填写说明与示例」工作表（只有「商品编码」必填；新商品还要填「商品名称」）</li>
+      <li>「默认采购单位」「默认销售单位」为选填：新建商品留空默认使用「基本单位」；更新已有商品留空按既有规则保留原设置</li>
       <li>编码不存在的行会<b>新建商品</b>${db.settings?.productMasterOnly ? '（已开启纯商品数据库模式：期初库存请留空或填 0，建档后到「入库管理」录期初入库）' : '，「期初库存」「成本价」作为期初结存入账'}</li>
       <li>编码已存在的行会<b>更新档案</b>（名称、规格、分类、单位、售价、安全库存、备注、条码、辅助单位、供应商单价），不改动库存数量；<b>库存 &gt; 0 的商品默认保护原成本价不被覆盖</b>（库存为 0 的商品可直接更新成本价）</li>
       <li>系统导出的文件（如带 <code>成本价(CNY)</code>、<code>供应商单价(CNY)</code> 表头）可直接原样回导，自动识别剔除币种后缀</li>
@@ -13023,6 +13047,9 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
   const isFrac = x => Math.abs(Number(x || 0) - Math.round(Number(x || 0))) > 1e-6;
   const catResolutions = {};
   const selectedCatGroups = new Set();
+  const selectedUnitFixRows = new Set();
+  let pendingUnitFix = null; // Array<{ rowIdx, rowNo, sku, name, baseUnit, changes: [{ field, label, oldVal, newVal }] }>
+  const unitFixUndoStack = [];
   let catSearchQuery = '';
   let catViewMode = 'all'; // 'all' | 'pending' | 'resolved'
   let locateRowFilter = null; // { label, rowNosSet }
@@ -13112,9 +13139,14 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       const errs = Array.isArray(sr.errors) ? sr.errors : [];
       const notes = Array.isArray(sr.notes) ? sr.notes : [];
       const st = sr.status || (errs.length ? '错误' : '跳过');
-      const whName = sr.whName || (st === '错误' && (r.wh || targetWh) ? `错误：${String(r.wh || targetWh || '')}` : (defWhLabel || '主仓'));
+      const whStatus = sr.whStatus || (sr.whName ? 'ok' : (st === '错误' ? 'pending' : 'ok'));
+      const whError = sr.whError || '';
+      const whName = whStatus === 'ok' ? (sr.whName || defWhLabel || '主仓') : '';
       return {
-        r, rowNo: sr.rowNo ?? r._row, st, whName,
+        r, rowIdx: i, rowNo: sr.rowNo ?? r._row, st, whName, whStatus, whError,
+        unitErrors: Array.isArray(sr.unitErrors) ? sr.unitErrors : [],
+        baseUnit: sr.baseUnit || (r.unit ? String(r.unit).trim() : '') || '个',
+        allowedUnits: Array.isArray(sr.allowedUnits) ? sr.allowedUnits : [],
         rawCategory: sr.rawCategory !== undefined ? sr.rawCategory : String(r.category ?? '').trim(),
         matchedCategory: sr.matchedCategory || '',
         catStatus: sr.catStatus || '',
@@ -13123,6 +13155,10 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
         msg: [...errs, ...notes].join('；'),
       };
     });
+    const unitErrRows = checked.filter(x => x.unitErrors.length > 0);
+    const validUnitFixSet = new Set(unitErrRows.map(x => x.rowIdx));
+    for (const ri of [...selectedUnitFixRows]) { if (!validUnitFixSet.has(ri)) selectedUnitFixRows.delete(ri); }
+    const selUnitFixList = unitErrRows.filter(x => selectedUnitFixRows.has(x.rowIdx));
     const cnt = k => checked.filter(x => x.st === k).length, errs = cnt('错误');
     const hasBlockingErr = errs > 0 || !!defWhErr || !!catLimitErr || srvCanConfirm === false;
     const errBadgeCount = errs > 0 ? errs : ((defWhErr || catLimitErr) ? 1 : 0);
@@ -13209,6 +13245,40 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       </div>`;
     })() : '';
     const blockingSummaryHtml = (needCatGroups.length && !lastCommitError) ? '' : '';
+    const unitFixConfirmHtml = pendingUnitFix ? `<div id="imUnitFixConfirm" style="margin:8px 12px;padding:10px;border:1px solid var(--primary);border-radius:8px;background:var(--panel)">
+      <div style="margin-bottom:6px"><b>确认修正已选行默认单位为基本单位</b> <span class="sub-t">（仅修改勾选行的错误列，不会修改未勾选行或合法辅助单位）</span></div>
+      <div style="max-height:140px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12px;line-height:1.7">
+        ${pendingUnitFix.map(it => `<div>第 ${it.rowNo} 行（<b>${esc(it.sku)}</b> ${esc(it.name)}）：${it.changes.map(c => `${esc(c.label)}「${esc(c.oldVal)}」→「<b>${esc(c.newVal)}</b>」`).join('，')}</div>`).join('')}
+      </div>
+      <div style="display:flex;gap:8px;margin-top:8px;justify-content:flex-end">
+        <button type="button" class="btn sm" id="imUfCancel">取消</button>
+        <button type="button" class="btn sm primary" id="imUfApply">确认修正并刷新预览</button>
+      </div>
+    </div>` : '';
+    const unitErrPanelHtml = (unitErrRows.length || unitFixUndoStack.length) ? `<div id="imUnitErrPanel" style="border:1px solid var(--border);border-radius:10px;margin-bottom:12px;overflow:hidden;background:var(--panel2)">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:8px 12px;font-size:13px">
+        <b>默认单位设置异常</b>
+        ${unitErrRows.length ? badge('待修正 ' + unitErrRows.length + ' 行', 'red') : badge('已无单位异常', 'green')}
+        <span style="display:inline-flex;gap:6px;margin-left:auto;flex-wrap:wrap">
+          ${unitErrRows.length ? `<button type="button" class="btn sm" id="imUfSelAll">全选异常行 (${unitErrRows.length})</button><button type="button" class="btn sm" id="imUfClearSel" ${selectedUnitFixRows.size ? '' : 'disabled'}>取消全选</button><button type="button" class="btn sm primary" id="imUfOpenConfirm" ${selUnitFixList.length ? '' : 'disabled'}>修正已选行默认单位为基本单位 (${selUnitFixList.length})</button>` : ''}
+          ${unitFixUndoStack.length ? `<button type="button" class="btn sm" id="imUfUndoBtn">撤销上次单位修正</button>` : ''}
+        </span>
+      </div>
+      ${unitFixConfirmHtml}
+      ${unitErrRows.map(x => {
+        const isChk = selectedUnitFixRows.has(x.rowIdx);
+        const detail = x.unitErrors.map(ue => `${ue.label}=「${ue.value}」`).join('、');
+        const allowedTxt = x.allowedUnits.length ? x.allowedUnits.join('、') : x.baseUnit;
+        return `<div class="im-unit-err-item" data-ri="${x.rowIdx}" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:7px 10px;border-top:1px solid var(--border);${isChk ? 'background:var(--primary-soft)' : ''}">
+          <input type="checkbox" class="im-uf-chk" data-ri="${x.rowIdx}" ${isChk ? 'checked' : ''} style="margin:0;width:15px;height:15px;flex:none">
+          <div style="flex:1;min-width:220px;font-size:12px;line-height:1.5">
+            <b>第 ${x.rowNo} 行 · ${esc(x.r.sku)}</b>（${esc(x.r.name)}）<span class="neg">${esc(detail)}</span>
+            <button type="button" class="tbtn im-uf-locate" data-row-no="${x.rowNo}" style="font-size:11px;margin-left:4px">定位行</button>
+            <div class="sub-t">可选单位：<b>${esc(allowedTxt)}</b> · 建议：请改为基本单位「${esc(x.baseUnit)}」或合法辅助单位，或新建商品留空</div>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>` : '';
     const commitErrHtml = lastCommitError ? `<div id="imCommitErr" class="note red" style="margin-bottom:10px;white-space:pre-line">
       <div>${esc(lastCommitError)}</div>
       <div style="margin-top:6px"><button type="button" class="btn sm" id="imRetryPreviewBtn">重新校验预览</button></div>
@@ -13316,6 +13386,7 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       ${defWhErr ? `<div class="note red" style="margin-bottom:10px">${esc(defWhErr)}</div>` : ''}
       ${catLimitErr ? `<div class="note red" style="margin-bottom:10px">${esc(catLimitErr)}</div>` : ''}
       ${commitErrHtml}
+      ${unitErrPanelHtml}
       ${blockingSummaryHtml}
       ${catPanelHtml}
       ${locateBannerHtml}
@@ -13336,6 +13407,75 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
     }
     const qsa = sel => (typeof document !== 'undefined' && document && typeof document.querySelectorAll === 'function') ? document.querySelectorAll(sel) : [];
     const qs = sel => (typeof document !== 'undefined' && document && typeof document.querySelector === 'function') ? document.querySelector(sel) : null;
+    if ($('#imUfSelAll')) $('#imUfSelAll').onclick = () => { unitErrRows.forEach(x => selectedUnitFixRows.add(x.rowIdx)); pendingUnitFix = null; rerenderLocal(); };
+    if ($('#imUfClearSel')) $('#imUfClearSel').onclick = () => { selectedUnitFixRows.clear(); pendingUnitFix = null; rerenderLocal(); };
+    qsa('.im-uf-chk').forEach(chk => {
+      chk.onchange = () => {
+        const ri = Number(chk.dataset.ri);
+        if (chk.checked) selectedUnitFixRows.add(ri);
+        else selectedUnitFixRows.delete(ri);
+        pendingUnitFix = null;
+        rerenderLocal();
+      };
+    });
+    qsa('.im-uf-locate').forEach(btn => {
+      btn.onclick = () => {
+        const rn = Number(btn.dataset.rowNo);
+        locateRowFilter = { label: `第 ${rn} 行`, rowNosSet: new Set([rn]) };
+        rerenderLocal();
+        const tw = $('#imTableWrap');
+        if (tw) tw.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      };
+    });
+    if ($('#imUfOpenConfirm')) $('#imUfOpenConfirm').onclick = () => {
+      if (!selUnitFixList.length) return toast('请先勾选需要修正默认单位的异常行', 'error');
+      pendingUnitFix = selUnitFixList.map(x => ({
+        rowIdx: x.rowIdx,
+        rowNo: x.rowNo,
+        sku: x.r.sku,
+        name: x.r.name,
+        baseUnit: x.baseUnit,
+        changes: x.unitErrors.map(ue => ({
+          field: ue.field,
+          label: ue.label,
+          oldVal: ue.value,
+          newVal: x.baseUnit,
+        })),
+      }));
+      rerenderLocal();
+    };
+    if ($('#imUfCancel')) $('#imUfCancel').onclick = () => { pendingUnitFix = null; rerenderLocal(); };
+    if ($('#imUfApply')) $('#imUfApply').onclick = () => {
+      if (!pendingUnitFix || !pendingUnitFix.length) return;
+      const snapshot = [];
+      for (const it of pendingUnitFix) {
+        const rowObj = rows[it.rowIdx];
+        if (!rowObj) continue;
+        for (const ch of it.changes) {
+          snapshot.push({ rowIdx: it.rowIdx, field: ch.field, hadKey: Object.prototype.hasOwnProperty.call(rowObj, ch.field), oldRaw: rowObj[ch.field] });
+          rowObj[ch.field] = ch.newVal;
+        }
+      }
+      unitFixUndoStack.push(snapshot);
+      selectedUnitFixRows.clear();
+      pendingUnitFix = null;
+      lastCommitError = '';
+      renderServerPreviewModal();
+    };
+    if ($('#imUfUndoBtn')) $('#imUfUndoBtn').onclick = () => {
+      const snap = unitFixUndoStack.pop();
+      if (!snap) return;
+      for (const s of snap) {
+        const rowObj = rows[s.rowIdx];
+        if (!rowObj) continue;
+        if (s.hadKey) rowObj[s.field] = s.oldRaw;
+        else delete rowObj[s.field];
+      }
+      pendingUnitFix = null;
+      selectedUnitFixRows.clear();
+      lastCommitError = '';
+      renderServerPreviewModal();
+    };
     qsa('.im-cat-view').forEach(btn => {
       btn.onclick = () => { catViewMode = btn.dataset.view || 'all'; rerenderLocal(); };
     });
@@ -13509,8 +13649,15 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
         tb.innerHTML = `<tr><td colspan="${colSpan}" class="sub-t" style="text-align:center;padding:24px">${locateRowFilter ? '未找到定位行' : `全部 ${rows.length} 行校验通过，无错误或待处理项（取消勾选「只看错误/待处理」可预览全部数据）`}</td></tr>`;
         return;
       }
-      tb.innerHTML = list.map(x => `<tr${locateRowFilter && locateRowFilter.rowNosSet.has(x.rowNo) ? ' style="background:var(--primary-soft)"' : ''}><td class="sub-t">${x.rowNo}</td><td>${badge(x.st, {新增:'green', 更新:'blue', 跳过:'gray', 错误:'red'}[x.st])}</td><td>${esc(x.r.sku)}</td><td>${esc(x.r.name)}</td><td>${esc(x.r.spec)}</td><td>${esc(x.r.brand)}</td><td>${esc(x.rawCategory || '（空）')}</td><td>${esc(x.matchedCategory || '—')}</td><td>${badge(x.catStatusLabel || x.catStatus || '—', catBadgeColor(x.catStatus))}</td><td>${esc(x.r.unit)}</td>
-        ${co ? `<td class="num">${esc(x.r.supplierPrice)}</td><td class="num">${esc(x.r.cost)}</td>` : ''}${sp ? `<td class="num">${esc(x.r.price)}</td>` : ''}<td class="num">${esc(x.r.stock)}</td><td>${esc(x.whName)}</td><td class="num">${esc(x.r.safety)}</td><td>${esc(x.r.barcode)}</td><td>${esc(x.r.units)}</td><td class="${x.st === '错误' ? 'neg' : 'sub-t'}">${esc(x.msg)}</td></tr>`).join('');
+      tb.innerHTML = list.map(x => {
+        const whCell = x.whStatus === 'error'
+          ? `<td class="neg">仓库错误：${esc(x.whError || x.r.wh || targetWh)}</td>`
+          : (x.whStatus === 'pending'
+            ? `<td class="sub-t">待校验${x.r.wh ? `（${esc(x.r.wh)}）` : ''}</td>`
+            : `<td>${esc(x.whName)}</td>`);
+        return `<tr${locateRowFilter && locateRowFilter.rowNosSet.has(x.rowNo) ? ' style="background:var(--primary-soft)"' : ''}><td class="sub-t">${x.rowNo}</td><td>${badge(x.st, {新增:'green', 更新:'blue', 跳过:'gray', 错误:'red'}[x.st])}</td><td>${esc(x.r.sku)}</td><td>${esc(x.r.name)}</td><td>${esc(x.r.spec)}</td><td>${esc(x.r.brand)}</td><td>${esc(x.rawCategory || '（空）')}</td><td>${esc(x.matchedCategory || '—')}</td><td>${badge(x.catStatusLabel || x.catStatus || '—', catBadgeColor(x.catStatus))}</td><td>${esc(x.r.unit)}</td>
+        ${co ? `<td class="num">${esc(x.r.supplierPrice)}</td><td class="num">${esc(x.r.cost)}</td>` : ''}${sp ? `<td class="num">${esc(x.r.price)}</td>` : ''}<td class="num">${esc(x.r.stock)}</td>${whCell}<td class="num">${esc(x.r.safety)}</td><td>${esc(x.r.barcode)}</td><td>${esc(x.r.units)}</td><td class="${x.st === '错误' ? 'neg' : 'sub-t'}">${esc(x.msg)}</td></tr>`;
+      }).join('');
     };
     drawPreview(errs > 0 && !locateRowFilter);
     if ($('#imOnlyErr')) $('#imOnlyErr').onchange = () => { locateRowFilter = null; drawPreview($('#imOnlyErr').checked); };
