@@ -1883,7 +1883,10 @@ async function mutate(method, path, body, msg, onError) {
     const _inApprSet = current() === 'settings' && ui.setTab === 'approval';
     const _otherDirty = _inGenSet ? captureDirtySettingsSnapshot(path) : null;
     if (_inApprSet) {
-      const _poBox = document.getElementById('poFlowCardBody'), _efBox = document.getElementById('expFlowCardBody');
+      const _prBox = document.getElementById('prFlowCardBody'), _poBox = document.getElementById('poFlowCardBody'), _efBox = document.getElementById('expFlowCardBody');
+      if (_prBox && _prBox.closest?.('.card')?.dataset?.dirty === '1' && _prBox.closest?.('.card')?.dataset?.justSaved !== '1' && typeof _prBox._captureDraft === 'function') {
+        _pendingApprovalDraft.prFlow = _prBox._captureDraft();
+      }
       if (_poBox && _poBox.closest?.('.card')?.dataset?.dirty === '1' && _poBox.closest?.('.card')?.dataset?.justSaved !== '1' && typeof _poBox._captureDraft === 'function') {
         _pendingApprovalDraft.poFlow = _poBox._captureDraft();
       }
@@ -14824,7 +14827,7 @@ async function pagePurchaseRequests(){
   ];
   $('#view').innerHTML=pageHead('采购申请','请购审批后转采购，申请不影响库存和应付；转采购单时正式确定供应商')+'<div class="card">'+toolbar('purchaseRequests',{filters,buttons:(can('purchase')||can('purchase.request')?'<button class="btn primary" id="prNew">新增申请</button><button class="btn" id="prPlanBoard">计划执行看板</button><button class="btn" id="prImportDemand">'+ic('upload')+'导入需求表</button><button class="btn" id="prDemandUnits">需求单位主档</button>':'<button class="btn" id="prPlanBoard">计划执行看板</button>')+'<button class="btn" id="prExportDemand">'+ic('download')+'导出需求明细</button>'+(isAdmin()?'<button class="btn" id="prFlow">默认审批流程</button>':'')})+'<div id="list-purchaseRequests"></div></div>';
   mountList('purchaseRequests',{rows:()=>rows,search:o=>o.no+o.applicant+o.purpose+(o.demandUnitName||o.dept||'')+(o.refSupplierName||''),filters,columns:[{t:'编号',r:o=>esc(o.no)},{t:'需求单位',r:o=>{const nm=o.demandUnitName||o.dept||'';return nm?esc(nm)+(o.demandUnitDisabled?' <span class="badge gray plain">已停用</span>':''):'<span class="sub-t">-</span>';}},{t:'申请人',r:o=>esc(o.applicant)},{t:'用途',r:o=>esc(o.purpose)+(o.refSupplierName?`<div class="sub-t">参考供应商：${esc(o.refSupplierName)}</div>`:'')},{t:'审批状态',r:o=>esc(o.status)},{t:'执行状态',r:o=>esc(o.execution)},{t:'操作',r:o=>{const isDraft=o.status==='草稿';const isCancelled=o.status==='取消';const isOwner=o.creatorId===ME.id;const canCancel=isDraft&&(isOwner||can('purchase'))&&!(o.items||[]).some(i=>i.allocatedQty>0);const canDel=isCancelled&&(isOwner||can('purchase'));return `<div class="ops"><button class="tbtn" data-pr-view="${esc(o.id)}">查看／处理</button>${isDraft&&isOwner?`<button class="tbtn" data-pr-edit="${esc(o.id)}">修改</button>`:''}${canCancel?`<button class="tbtn danger-text" data-pr-cancel="${esc(o.id)}">取消</button>`:''}${canDel?`<button class="tbtn danger-text" data-pr-del="${esc(o.id)}">删除</button>`:''}</div>`;}}],bulk:can('purchase')?{label:'采购申请',actions:[{label:'合并转采购',run:ids=>purchaseRequestConvert(rows.filter(o=>ids.includes(o.id)))}]}:undefined,exp:{name:'采购申请',cols:[['编号',o=>o.no],['需求单位',o=>o.demandUnitName||o.dept||''],['参考供应商',o=>o.refSupplierName||''],['申请人',o=>o.applicant],['用途',o=>o.purpose],['状态',o=>o.status],['执行',o=>o.execution]]}});
-  if($('#prFlow'))$('#prFlow').onclick=()=>purchaseRequestSubmit(null);
+  if($('#prFlow'))$('#prFlow').onclick=()=>{ui.setTab='approval';go('settings');setTimeout(()=>{document.getElementById('prFlowCard')?.scrollIntoView({behavior:'smooth',block:'start'});},150);};
   if($('#prNew'))$('#prNew').onclick=()=>purchaseRequestEdit();
   if($('#prPlanBoard'))$('#prPlanBoard').onclick=()=>purchasePlanBoardModal();
   if($('#prDemandUnits'))$('#prDemandUnits').onclick=()=>demandUnitsManage();
@@ -14847,6 +14850,7 @@ function purchaseRequestEdit(o,initial=[],source=null){
   const showPrice=typeof canPrPrice==='function'?canPrPrice():true;
   const lines=(o?.items||initial).map(i=>({...i,qty:i.uqty||i.qty}));if(!lines.length)lines.push({productId:'',qty:1});
   const supOpts=[['','不指定（转采购单时再定）'],...(typeof partyPool==='function'?partyPool('suppliers'):(db.suppliers||[])).map(s=>[s.id,s._fromCustomer?s.name+'（客户）':s.name])];
+  const noSupHint=!(db.suppliers||[]).length&&typeof canManageSuppliers==='function'&&!canManageSuppliers()?'当前尚未维护供应商，可先提交申请，批准后由授权采购人员维护供应商并转采购':'';
   const duList=(db.demandUnits||[]).filter(u=>u.enabled!==false||(o&&o.demandUnitId===u.id));
   const duField=duList.length
     ? {n:'demandUnitId',l:'需求单位',type:'select',opts:[['','不指定'],...duList.map(u=>[u.id,(u.code?u.code+' · ':'')+u.name+(u.enabled===false?'（已停用）':'')])]}
@@ -14899,25 +14903,86 @@ function purchaseRequestEdit(o,initial=[],source=null){
       draw();
     }});};
   }
-  $('#prLines').oninput=capture;$('#prLines').onchange=capture;$('#prAdd').onclick=()=>{capture();lines.push({qty:1});draw();};if(source)$('#prAdd').hidden=true;draw();
+  $('#prLines').oninput=capture;$('#prLines').onchange=capture;$('#prAdd').onclick=()=>{capture();lines.push({qty:1});draw();};if(source)$('#prAdd').hidden=true;
+  if(noSupHint&&$('#mform'))$('#mform').insertAdjacentHTML('beforeend',`<div class="span2 sub-t" style="color:var(--orange,#b45309);font-size:12px;margin-top:-4px">${esc(noSupHint)}</div>`);
+  draw();
 }
 function prMetaHtml(o){
   const du=o.demandUnitName||o.dept||'';
   if(!du&&!o.refSupplierName)return '';
   return `<p>${du?`需求单位：<b>${esc(du)}</b>${o.demandUnitDisabled?' <span class="badge gray plain">已停用</span>':''}`:''}${du&&o.refSupplierName?' · ':''}${o.refSupplierName?`参考供应商：${esc(o.refSupplierName)}`:''}</p>`;
 }
+function prFlowStepsHtml(o){
+  if(!Array.isArray(o?.steps)||!o.steps.length)return '';
+  const b=(txt,cls)=>typeof badge==='function'?badge(txt,cls):`<span class="badge ${cls||''}">${esc(txt)}</span>`;
+  const lbl=u=>typeof personLabel==='function'?personLabel(u):u;
+  return `<div style="margin:12px 0;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <b>审批流程</b>
+      ${o.approvalMode==='fixed'||o.approvalSnapshot?.fixedMode?b('固定人员审批','blue plain'):b('默认/自选流程','gray plain')}
+      ${o.approvalSnapshot?.usedFallbackFlow?b('已启用备用审批流程','orange plain'):''}
+    </div>
+    ${o.approvalSnapshot?.fallbackReason?`<div class="sub-t" style="color:var(--orange,#b45309);margin-bottom:6px">备用流程触发原因：${esc(o.approvalSnapshot.fallbackReason)}</div>`:''}
+    <div style="display:flex;flex-direction:column;gap:6px">${o.steps.map((s,idx)=>{
+      const isCur=o.status==='待审'&&idx===o.current;
+      const done=s.status==='已批准';
+      const acted=Array.isArray(s.acted)?s.acted:[];
+      return `<div style="padding:7px 10px;border-radius:8px;border:1px solid ${isCur?'var(--primary,#4f46e5)':'var(--border)'};background:var(--panel);font-size:13px">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          ${b('第 '+(idx+1)+' 级',done?'green':isCur?'blue':'gray')}
+          <b>${esc(s.name||'审批')}</b>
+          <span class="sub-t">${s.mode==='any'?'或签':'会签'}</span>
+          ${done?b('已批准','green plain'):isCur?b('待当前审批','blue plain'):''}
+        </div>
+        <div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap">${(s.approvers||[]).map(u=>`<span class="badge ${acted.includes(u)?'green':'gray'} plain">${esc(lbl(u))}${acted.includes(u)?' ✓':''}</span>`).join('')}</div>
+        ${Array.isArray(s.substitutions)&&s.substitutions.length?`<div class="sub-t" style="margin-top:4px;color:var(--orange,#b45309)">${s.substitutions.map(sub=>esc(`${sub.reason}（${sub.replaced} → ${sub.by}）`)).join('；')}</div>`:''}
+      </div>`;
+    }).join('')}</div>
+    ${Array.isArray(o.history)&&o.history.length?`<details style="margin-top:8px"><summary class="sub-t" style="cursor:pointer">审批记录（${o.history.length}）</summary><div style="margin-top:4px;font-size:12px;line-height:1.7">${o.history.map(h=>{const actMap={submit:'提交审批',approve:'批准',reject:'驳回',withdraw:'撤回',close:'关闭余量',cancel:'取消申请'};return `<div>${esc(h.at?fmtTime(h.at):'')} · <b>${esc(actMap[h.action]||h.action)}</b>${h.reason?`：${esc(h.reason)}`:''}</div>`;}).join('')}</div></details>`:''}
+  </div>`;
+}
 function purchaseRequestView(o){
   const showPrice=(typeof canPrPrice==='function'?canPrPrice():true)&&!o.priceHidden;
-  openModal(modalHead('采购申请 '+esc(o.no))+`<div class="m-body"><p>${esc(o.purpose)} · ${esc(o.status)} · ${esc(o.execution)}</p>${typeof prMetaHtml==='function'?prMetaHtml(o):''}${o.salesSource?`<p>来源销售单：${can('sales')?`<a class="link" data-act="orderView" data-id="sales|${esc(o.salesSource.orderId)}">${esc(o.salesSource.orderNo)}</a>`:esc(o.salesSource.orderNo)} · 需求仓库：${esc(whName(o.salesSource.wh))}</p>`:''}<table class="tbl"><tr><th>编码</th><th>商品</th><th>型号</th><th>申请量</th>${showPrice?'<th class="num">估算单价</th>':''}<th>已转</th><th>剩余</th></tr>${o.items.map(i=>{const p=prodOf(i.productId);return `<tr><td>${esc(p.sku||'-')}</td><td>${esc(p.name)}</td><td>${esc(p.spec||'-')}</td><td>${num(i.qty)} ${esc(p.unit||'')}</td>${showPrice?`<td class="num">${i.estimatedPrice==null?'-':moneyPrice(i.estimatedPrice)}</td>`:''}<td>${num(i.allocatedQty)}</td><td>${num(i.remainingQty)}</td></tr>`;}).join('')}</table><div class="ops" id="prActions"></div></div>`,'lg');
+  openModal(modalHead('采购申请 '+esc(o.no))+`<div class="m-body"><p>${esc(o.purpose)} · ${esc(o.status)} · ${esc(o.execution)}</p>${typeof prMetaHtml==='function'?prMetaHtml(o):''}${o.salesSource?`<p>来源销售单：${can('sales')?`<a class="link" data-act="orderView" data-id="sales|${esc(o.salesSource.orderId)}">${esc(o.salesSource.orderNo)}</a>`:esc(o.salesSource.orderNo)} · 需求仓库：${esc(whName(o.salesSource.wh))}</p>`:''}<table class="tbl"><tr><th>编码</th><th>商品</th><th>型号</th><th>申请量</th>${showPrice?'<th class="num">估算单价</th>':''}<th>已转</th><th>剩余</th></tr>${o.items.map(i=>{const p=prodOf(i.productId);return `<tr><td>${esc(p.sku||'-')}</td><td>${esc(p.name)}</td><td>${esc(p.spec||'-')}</td><td>${num(i.qty)} ${esc(p.unit||'')}</td>${showPrice?`<td class="num">${i.estimatedPrice==null?'-':moneyPrice(i.estimatedPrice)}</td>`:''}<td>${num(i.allocatedQty)}</td><td>${num(i.remainingQty)}</td></tr>`;}).join('')}</table>${typeof prFlowStepsHtml==='function'?prFlowStepsHtml(o):''}<div class="ops" id="prActions"></div></div>`,'lg');
   const action=(label,a,extra)=>{const b=document.createElement('button');b.className='btn';b.textContent=label;$('#prActions').append(b);b.onclick=async()=>{if(extra)return extra();if(!['reject','close'].includes(a))return mutate('POST',`/api/purchase-requests/${o.id}/actions/${a}`,{version:o.version,idempotencyKey:safeUUID()},'申请已处理');formModal({title:label,fields:[{n:'reason',l:'说明',req:['reject','close'].includes(a)}],onSubmit:v=>mutate('POST',`/api/purchase-requests/${o.id}/actions/${a}`,{...v,version:o.version,idempotencyKey:safeUUID()},'申请已处理')});};};
   const owner=o.creatorId===ME.id,step=o.steps?.[o.current],approver=can("purchase.request.approve")&&!owner&&step?.approvers.includes(ME.username)&&!step.acted?.includes(ME.username);
   if(owner&&['草稿','驳回','撤回'].includes(o.status)){action('修改','edit',()=>purchaseRequestEdit(o));action('提交审批','submit',()=>purchaseRequestSubmit(o));}
   if(o.status==='待审'){if(approver){action('批准','approve');action('驳回','reject');}if(owner)action('撤回','withdraw');}
   if(o.status==='批准'&&!o.closed&&can('purchase')){action('转采购','convert',()=>purchaseRequestConvert([o]));action('关闭余量','close');}
+  else if(o.status==='批准'&&!o.closed&&!can('purchase')){const note=document.createElement('span');note.className='sub-t';note.style.cssText='font-size:12px;align-self:center';note.textContent='该申请已批准，请由已授权采购人员转采购订单；如尚未维护供应商，须由授权人员在「基础资料 → 供应商管理」新增';$('#prActions').append(note);}
   if(o.status!=='取消'&&(owner||can('purchase'))&&!o.items.some(i=>i.allocatedQty>0))action('取消申请','cancel');
   if(o.status==='取消'&&(owner||can('purchase')))action('删除申请','del',()=>confirmBox('确定永久删除这条已取消的采购申请吗？',()=>mutate('DELETE',`/api/purchase-requests/${o.id}`,undefined,'采购申请已删除')));
 }
 async function purchaseRequestSubmit(o){
+  if(!o){if(typeof ui!=='undefined'&&ui)ui.setTab='approval';if(typeof go==='function')go('settings');setTimeout(()=>{if(typeof document!=='undefined')document.getElementById('prFlowCard')?.scrollIntoView({behavior:'smooth',block:'start'});},150);return;}
+  const flowCfg=(typeof db!=='undefined'&&db?.settings?.purchaseRequestFlowConfig)||null;
+  if(flowCfg&&flowCfg.fixedMode===true){
+    let fa=null, loadErr='';
+    try{const res=await api('GET','/api/purchase-request-flow');fa=res?.forApplicant||null;}catch(e){loadErr=e?.message||String(e);}
+    const adm=typeof isAdmin==='function'&&isAdmin();
+    const goSettings=()=>{if(typeof closeModal==='function')closeModal();if(typeof ui!=='undefined'&&ui)ui.setTab='approval';if(typeof go==='function')go('settings');};
+    const ok=!!(!loadErr&&fa&&fa.ok&&Array.isArray(fa.steps)&&fa.steps.length);
+    formModal({title:'提交采购申请（固定审批流程）',size:'lg',fields:[],onSubmit:()=>{
+      if(!ok)throw new Error(loadErr||fa?.error||'当前固定审批流程无可用审批人，请联系管理员调整');
+      return mutate('POST',`/api/purchase-requests/${o.id}/actions/submit`,{version:o.version,idempotencyKey:(typeof safeUUID==='function'?safeUUID():crypto.randomUUID())},'已按固定审批流程提交审批');
+    }});
+    const mForm=$('#mform');
+    if(ok){
+      const subs=Array.isArray(fa.substitutions)?fa.substitutions:[];
+      const noteHtml=(fa.usedFallbackFlow||subs.length)?`<div class="span2" style="padding:10px 12px;border-radius:8px;background:#fff7e6;border:1px solid #ffd591;color:#ad6800;font-size:13px">${fa.usedFallbackFlow?`<div><b>已自动切换备用审批流程</b>：${esc(fa.fallbackReason||'')}</div>`:''}${subs.map(s=>`<div>${esc(`节点「${s.step}」：${s.reason}（${s.replaced} → ${s.by}）`)}</div>`).join('')}</div>`:'';
+      const stepsHtml=fa.steps.map((s,idx)=>`<div style="padding:10px 12px;margin-bottom:8px;border:1px solid var(--border,#e5e7eb);border-radius:8px;background:var(--panel2,#fafafa)">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="badge blue plain">第 ${idx+1} 级</span><b>${esc(s.name||'审批')}</b><span class="sub-t">${s.mode==='any'?'或签（任一人同意）':'会签（全员同意）'}</span></div>
+        <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${(s.approvers||[]).map(u=>`<span class="badge gray plain">${esc(u)}</span>`).join('')}</div>
+      </div>`).join('');
+      if(mForm)mForm.insertAdjacentHTML('beforeend',`<div class="span2" style="padding:10px 12px;border-radius:8px;background:var(--primary-soft,#eef2ff);color:var(--primary,#3730a3);font-size:13px">已启用公司固定人员审批模式：提交后自动按以下流程流转，申请人不可自行改选审批人，不允许自审。</div>${noteHtml}<div class="span2" id="prFixedPreview">${stepsHtml}</div>`);
+    }else{
+      const errMsg=loadErr||fa?.error||'当前固定审批流程无可用审批人，无法提交，请联系管理员到「系统设置 → 审批流程」调整。';
+      if(mForm)mForm.insertAdjacentHTML('beforeend',`<div class="span2" id="prFixedBlocked" style="padding:12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:13px"><b>无法提交审批</b>：${esc(errMsg)}${adm?`<div style="margin-top:10px"><button class="btn sm" type="button" id="prGoFlowCfg">去审批流程设置调整</button></div>`:''}</div>`);
+      if($('#mOk'))$('#mOk').disabled=true;
+      if($('#prGoFlowCfg'))$('#prGoFlowCfg').onclick=goSettings;
+    }
+    return;
+  }
   const defaults=db.settings.purchaseRequestFlow||[];
   const selfBlocked=o&&defaults.length&&typeof ME!=='undefined'&&ME?.username&&defaults.some(s=>(s.approvers||[]).includes(ME.username)&&(s.mode!=='any'||(s.approvers||[]).filter(u=>u!==ME.username).length===0));
   if(o&&defaults.length&&!selfBlocked)return mutate('POST',`/api/purchase-requests/${o.id}/actions/submit`,{version:o.version,idempotencyKey:(typeof safeUUID==='function'?safeUUID():crypto.randomUUID())},'已按默认流程提交审批');
@@ -15008,10 +15073,17 @@ function purchaseRequestConvert(rows){
   const selected=rows.filter(o=>o.status==='批准'&&!o.closed), prLineLbl=p=>[p.sku,p.name,p.spec].filter(Boolean).join(' · ');
   if(!selected.length)return toast('请选择已批准且未关闭的申请','error');
   const keepSupIds=[...new Set(selected.flatMap(o=>[o.refSupplierId,...(o.items||[]).map(i=>i.supplierId)]).filter(Boolean))];
+  const allowCustSup=typeof activeWp!=='function'||!activeWp()||wpAllowsPage('customers');
   let includeCustSup=false;
   let supList=prSupOpts(false,keepSupIds);
-  if(!supList.length){includeCustSup=true;supList=prSupOpts(true,keepSupIds);}
-  if(!supList.length)return toast('请先在「往来单位」中新增供应商后再转采购','error');
+  if(!supList.length&&allowCustSup){includeCustSup=true;supList=prSupOpts(true,keepSupIds);}
+  if(!supList.length){
+    const canSup=typeof canManageSuppliers==='function'?canManageSuppliers():can('parties');
+    openModal(`${modalHead('暂无可用供应商')}<div class="m-body"><p style="line-height:1.7">${canSup?'当前账套尚未维护供应商，转采购订单前需要先新增供应商。':'当前账套暂无可用供应商，且当前账号无供应商维护权限；请联系管理员或已授权的采购/供应商维护人员在「基础资料 → 供应商管理」新增供应商后再转采购。'}</p></div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button>${canSup?'<button class="btn" id="prcGoSuppliers">前往供应商管理</button><button class="btn primary" id="prcQuickAddSup">立即新增供应商</button>':''}</div>`,'sm');
+    if($('#prcQuickAddSup'))$('#prcQuickAddSup').onclick=()=>{closeModal();editEntity('suppliers');};
+    if($('#prcGoSuppliers'))$('#prcGoSuppliers').onclick=()=>{closeModal();go('suppliers');};
+    return;
+  }
   const defSup=prDefaultSup(selected)||supList[0]?.[0]||'';
   const curCfg=db.settings?.currency||{};
   const defCur='CNY';
@@ -15054,7 +15126,7 @@ function purchaseRequestConvert(rows){
       取价优先级：<b>手工确认 &gt; 供应商专属价 &gt; 该供应商最近采购裸价 &gt; 商品供应商价 &gt; 留空必填</b>（绝不自动带入含运费库存成本；同次转单可按行选不同供应商自动拆成多张采购单）。
     </div>
     <div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:12px">
-      <label class="field"><span>默认供应商</span><select id="prcSup">${supList.map(([id,nm])=>`<option value="${esc(id)}" ${id===defSup?'selected':''}>${esc(nm)}</option>`).join('')}</select><label style="display:flex;align-items:center;gap:4px;font-size:11px;margin-top:4px;color:var(--muted)"><input type="checkbox" id="prcShowCustSup" ${includeCustSup?'checked':''}> 显示客户档案（跨角色采购）</label></label>
+      <label class="field"><span>默认供应商</span><select id="prcSup">${supList.map(([id,nm])=>`<option value="${esc(id)}" ${id===defSup?'selected':''}>${esc(nm)}</option>`).join('')}</select>${allowCustSup?`<label style="display:flex;align-items:center;gap:4px;font-size:11px;margin-top:4px;color:var(--muted)"><input type="checkbox" id="prcShowCustSup" ${includeCustSup?'checked':''}> 显示客户档案（跨角色采购）</label>`:''}</label>
       <label class="field"><span>采购日期</span><input type="date" id="prcDate" value="${today()}"></label>
       <label class="field"><span>预计到货日</span><input type="date" id="prcExp" value="${esc(defExp)}"></label>
       <label class="field"><span>默认到货仓</span><select id="prcWh">${whOpts.map(([id,nm])=>`<option value="${esc(id)}" ${id===defWhSel?'selected':''}>${esc(nm)}</option>`).join('')}</select></label>
@@ -15665,7 +15737,7 @@ function mountPartyCombo({ box, col, label }) {
     }
     shown = matched.slice(0, 60);
     const more = matched.length - shown.length;
-    canAdd = can('parties') && !!raw && !list.some(p => (p.name || '').trim().toLowerCase() === q);
+    canAdd = (col === 'suppliers' ? (typeof canManageSuppliers === 'function' ? canManageSuppliers() : can('parties')) : can('parties')) && !!raw && !list.some(p => (p.name || '').trim().toLowerCase() === q);
     const selIdx = shown.findIndex(p => p.id === hidden.value);
     hi = q ? (shown.length || canAdd ? 0 : -1) : (selIdx >= 0 ? selIdx : (shown.length ? 0 : -1));
     let html = shown.map((p, i) => {
@@ -15675,7 +15747,7 @@ function mountPartyCombo({ box, col, label }) {
     if (!shown.length && !canAdd) html = `<div class="pcombo-empty">${q ? `未找到匹配的${label}` : `暂无${label}`}</div>`;
     if (more > 0) html += `<div class="pcombo-empty">仅显示前 60 条（共 ${matched.length} 条），请继续输入缩小范围</div>`;
     if (canAdd) html += `<div class="pcombo-opt pcombo-add${shown.length === hi ? ' hi' : ''}" data-padd="1">+ 新建${label}「${esc(raw)}」</div>`;
-    if (col === 'suppliers') html += `<div class="pcombo-empty" style="border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;padding:6px 10px"><span>${includeCustomers ? '当前：供应商 + 客户档案' : '当前：仅显示供应商（不混入客户）'}</span><a class="link" data-ptoggle-cust="1">${includeCustomers ? '仅看供应商' : '显示客户档案'}</a></div>`;
+    if (col === 'suppliers' && (typeof activeWp !== 'function' || !activeWp() || wpAllowsPage('customers'))) html += `<div class="pcombo-empty" style="border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;padding:6px 10px"><span>${includeCustomers ? '当前：供应商 + 客户档案' : '当前：仅显示供应商（不混入客户）'}</span><a class="link" data-ptoggle-cust="1">${includeCustomers ? '仅看供应商' : '显示客户档案'}</a></div>`;
     drop.innerHTML = html;
     const tog = drop.querySelector('[data-ptoggle-cust]');
     if (tog) tog.onmousedown = e => { e.preventDefault(); e.stopPropagation(); includeCustomers = !includeCustomers; render(!!inp.value.trim()); };
@@ -16209,7 +16281,7 @@ function orderModal(kind, id, srcId0, options = {}) {
     if (!party) {
       const typed = ($('#oPartyIn')?.value || '').trim();
       $('#oPartyIn')?.focus();
-      return toast(typed ? `未选中${C.partyLabel}「${typed}」，请从下拉列表选择${can('parties') ? '或点击新建' : ''}` : '请选择' + C.partyLabel, 'error');
+      return toast(typed ? `未选中${C.partyLabel}「${typed}」，请从下拉列表选择${(C.party === 'suppliers' ? (typeof canManageSuppliers === 'function' ? canManageSuppliers() : can('parties')) : can('parties')) ? '或点击新建' : ''}` : '请选择' + C.partyLabel, 'error');
     }
     if (!date) return toast('请选择日期', 'error');
     if (!items.length) return toast('请至少添加一个商品', 'error');
@@ -17347,6 +17419,12 @@ const wpAllowsInvTab = tab => { const wp = activeWp(); return !wp || !Array.isAr
 const wpAllowsHrTab = tab => { const wp = activeWp(); return !wp || !Array.isArray(wp.hrTabs) || wp.hrTabs.includes(tab); };
 const wpAllowsRptTab = tab => { const wp = activeWp(); return !wp || !Array.isArray(wp.rptTabs) || wp.rptTabs.includes(tab); };
 const wpAllowsSetTab = tab => { const wp = activeWp(); return !wp || !Array.isArray(wp.settingsTabs) || wp.settingsTabs.includes(tab); };
+const canManageSuppliers = () => {
+  if (typeof ME !== 'undefined' && ME && typeof ME.canManageSuppliers === 'boolean') return ME.canManageSuppliers;
+  if (isAdmin()) return true;
+  const wp = activeWp();
+  return wp ? can('purchase') : can('parties');
+};
 const isDonateHidden = () => !!(window.__XERP_HIDE_DONATE__ || (typeof db !== 'undefined' && db?.settings?.hideDonate));
 function syncLoginDonate(hidden) {
   window.__XERP_HIDE_DONATE__ = !!hidden;
@@ -18226,6 +18304,7 @@ function payDel(kind, oid, fid) {
 /* ---------- 客户 / 供应商专属价：按基本单位存，开单时自动带出，用辅助单位开单按换算比例算 ---------- */
 const specialPrice = (col, partyId, pid) => partyId ? (byId(db[col], partyId)?.prices?.[pid] ?? null) : null;
 function priceManage(type, id) {
+  if (type === 'suppliers' && !(can('purchase') && canCost())) return toast('无采购进价权限，不能维护供应商专属价', 'error');
   const r = byId(db[type], id); if (!r) return;
   const isC = type === 'customers', key = isC ? 'price' : 'cost', word = isC ? '售价' : '进价';
   const rows = Object.entries(r.prices || {}).map(([pid, v]) => ({pid, v})).filter(x => byId(db.products, x.pid));
@@ -18268,6 +18347,7 @@ function priceManage(type, id) {
 }
 // 导入：第一行表头，需要「客户名称 / 供应商名称」「商品编码（或条码、名称）」「专属价」三列；单价留空 = 删除这条专属价
 function priceImport(type) {
+  if (type === 'suppliers' && !(can('purchase') && canCost())) return toast('无采购进价权限，不能维护供应商专属价', 'error');
   const isC = type === 'customers', who = isC ? '客户' : '供应商';
   openModal(`${modalHead('导入' + who + '专属价')}<div class="m-body">
     <p class="sub-t" style="margin-bottom:10px">用 Excel（.xlsx）或 CSV，第一行是表头，需要三列：<b>${who}名称</b>、<b>商品编码</b>（也可以填条码或商品名称）、<b>专属价</b>（按基本单位）。同一个${who}同一个商品已有专属价的会被覆盖；专属价留空表示删掉这条。有任何一行出错就整批不导入。</p>
@@ -18463,6 +18543,9 @@ function pageParty(type) {
   const totNormalAmt = sum(db[C.db].filter(o => o.status !== '已作废'), orderTotal);
   const totGrainAmt = grainInCurrency(kind,sum(grainPartyEntries(type), e => e.confirmed?e.amount:0));
   const unlinked = grainUnlinkedDocs(type);
+  const _wpParty = typeof activeWp === 'function' ? activeWp() : null;
+  const _canPartyEdit = type === 'suppliers' ? canManageSuppliers() : can('parties');
+  const _canPartyPrice = isC ? (!_wpParty && can('sales')) : (can('purchase') && canCost());
   $('#view').innerHTML = pageHead(isC ? '客户管理' : '供应商管理', isC ? '客户档案、交易统计与应收情况' : '供应商档案、采购统计与应付情况') + `
   <div class="grid g4 mb">
     ${kpi(isC ? '客户总数' : '供应商总数', db[type].length, isC ? 'users' : 'truck', 'primary')}
@@ -18471,7 +18554,7 @@ function pageParty(type) {
     ${kpi(isC ? '应收合计' : '应付合计', money(partyDue(kind)), 'wallet', 'orange')}
   </div>
   ${unlinked.length && can('grain.create') ? `<div class="note blue mb" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><span>另有 <b>${unlinked.length}</b> 张历史粮食单未关联${isC ? '客户' : '供应商'}档案（不会按姓名猜测归集），可手动补关联后计入台账。</span><button class="btn sm primary" data-act="grainBackfill" data-id="${type}">补关联历史粮食单</button></div>` : ''}
-  <div class="card">${toolbar(type, {placeholder:'搜索名称 / 联系人 / 电话', filters, buttons:`${can('parties') ? `<button class="btn" data-act="partyImport" data-id="${type}">${ic('upload')}导入</button>` : ''}${can(kind) ? `<button class="btn" data-act="priceImport" data-id="${type}">${ic('upload')}导入专属价</button>` : ''}<button class="btn" data-act="export" data-id="${type}">${ic('download')}导出</button><button class="btn primary" data-act="add" data-id="${type}">${ic('plus')}新增${ENT[type].title}</button>`})}<div id="list-${type}"></div></div>`;
+  <div class="card">${toolbar(type, {placeholder:'搜索名称 / 联系人 / 电话', filters, buttons:`${_canPartyEdit ? `<button class="btn" data-act="partyImport" data-id="${type}">${ic('upload')}导入</button>` : ''}${_canPartyPrice ? `<button class="btn" data-act="priceImport" data-id="${type}">${ic('upload')}导入专属价</button>` : ''}<button class="btn" data-act="export" data-id="${type}">${ic('download')}导出</button>${_canPartyEdit ? `<button class="btn primary" data-act="add" data-id="${type}">${ic('plus')}新增${ENT[type].title}</button>` : ''}`})}<div id="list-${type}"></div></div>`;
   mountList(type, {rows:() => db[type], search:r => r.name + r.contact + r.phone + (r.ownerName || ''), filters, columns:[
     {t:'名称', r:r => `<b>${esc(r.name)}</b><div class="sub-t">${esc(r.address || '')}</div>`, s:r => r.name},
     {t:'联系人', r:r => `${esc(r.contact)}<div class="sub-t">${esc(r.phone)}</div>`},
@@ -18481,9 +18564,9 @@ function pageParty(type) {
     {t:isC ? '累计消费' : '累计采购', cls:'num', r:r => money(partyAmount(r.id)), s:r => partyAmount(r.id)},
     {t:isC ? '应收' : '应付', cls:'num', r:r => { const u = partyDue(kind, r.id), gd = grainPartyDue(kind, r.id), rd = isC ? repairPartyDue(r.id) : 0, pend = typeof retPendingUnpaid === 'function' ? retPendingUnpaid(kind, r.id) : 0; return `${u > 0 ? `<span class="neg">${money(u)}</span>` : money(u)}${pend > 0.005 ? `<div class="sub-t">在途退货 ${money(pend)}</div>` : ''}${gd > 0.001 ? `<div class="sub-t">含粮食 ${money(gd)}</div>` : ''}${rd > 0.001 ? `<div class="sub-t">含维修 ${money(rd)}</div>` : ''}`; }, s:r => partyDue(kind, r.id)},
     {t:'最近交易', r:r => partyLastDate(r.id), s:r => partyLastDate(r.id)},
-    {t:'专属价', cls:'num', r:r => { const n = Object.keys(r.prices || {}).length; return n ? `<a class="link" data-act="priceManage" data-id="${type}|${r.id}">${n} 个商品</a>` : '<span class="sub-t">-</span>'; }, s:r => Object.keys(r.prices || {}).length},
-    {t:'操作', r:r => `<div class="ops">${tbtn('订单', 'partyOrders', type + '|' + r.id)}${tbtn('编辑', 'edit', type + '|' + r.id)}${tbtn('更多 ▾', 'partyMore', type + '|' + r.id)}</div>`}
-  ], bulk:{label:ENT[type].title, remove:id => `/api/${type}/${id}`}, exp:{name:ENT[type].title + '列表', cols:[['名称', r => r.name], ['联系人', r => r.contact], ['电话', r => r.phone], ['邮箱', r => r.email], [isC ? '等级' : '类目', r => isC ? r.level : r.category], ...(isC ? [['负责人', r => r.ownerName || r.creator || '']] : []), ['地址', r => r.address], ['订单数', r => partyOrderCount(r.id)], ['累计金额', r => partyAmount(r.id).toFixed(2)], [isC ? '应收' : '应付', r => partyDue(kind, r.id).toFixed(2)], ['最近交易', r => partyLastDate(r.id)]]}});
+    ...(_canPartyPrice ? [{t:'专属价', cls:'num', r:r => { const n = Object.keys(r.prices || {}).length; return n ? `<a class="link" data-act="priceManage" data-id="${type}|${r.id}">${n} 个商品</a>` : '<span class="sub-t">-</span>'; }, s:r => Object.keys(r.prices || {}).length}] : []),
+    {t:'操作', r:r => `<div class="ops">${tbtn('订单', 'partyOrders', type + '|' + r.id)}${_canPartyEdit ? tbtn('编辑', 'edit', type + '|' + r.id) : ''}${tbtn('更多 ▾', 'partyMore', type + '|' + r.id)}</div>`}
+  ], bulk:_canPartyEdit?{label:ENT[type].title, remove:id => `/api/${type}/${id}`}:undefined, exp:{name:ENT[type].title + '列表', cols:[['名称', r => r.name], ['联系人', r => r.contact], ['电话', r => r.phone], ['邮箱', r => r.email], [isC ? '等级' : '类目', r => isC ? r.level : r.category], ...(isC ? [['负责人', r => r.ownerName || r.creator || '']] : []), ['地址', r => r.address], ['订单数', r => partyOrderCount(r.id)], ['累计金额', r => partyAmount(r.id).toFixed(2)], [isC ? '应收' : '应付', r => partyDue(kind, r.id).toFixed(2)], ['最近交易', r => partyLastDate(r.id)]]}});
 }
 function partyOrdersModal(type, id) {
   const isC = type === 'customers', kind = isC ? 'sales' : 'purchase', C = ORD[kind], party = partyById(type, id);
@@ -18491,18 +18574,19 @@ function partyOrdersModal(type, id) {
   const money = currencyMoney(kind);
   const norm = db[C.db].filter(o => o[C.partyKey] === id && o.status !== '已作废').sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
   const gRows = grainPartyEntries(type, id);
+  const _showGrainParty = gRows.length > 0 || (can('grain.view') && (typeof activeWp !== 'function' || !activeWp() || wpAllowsPage('agri')));
   openModal(`${modalHead(esc(party.name) + ' · 全部交易单据')}<div class="m-body">
     <div class="line-head" style="margin-top:0"><b>普通${C.title}（${norm.length}）</b><button class="btn sm" style="margin-left:auto" id="poJumpNorm">去${C.title}列表筛选</button></div>
     ${norm.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>日期</th><th>状态</th><th class="num">金额</th><th class="num">待${C.payWord}</th></tr></thead><tbody>
       ${norm.map(o => `<tr><td><a class="link" data-act="orderView" data-id="${kind}|${o.id}">${esc(o.no)}</a></td><td>${esc(o.date)}</td><td>${badge(orderDisplayStatus(kind, o))}</td><td class="num">${money(orderTotal(o))}</td><td class="num">${money(unpaidOf(kind, o))}</td></tr>`).join('')}
     </tbody></table></div>` : '<p class="sub-t">暂无普通订单</p>'}
-    <div class="line-head" style="margin-top:16px"><b>关联粮食单据（${gRows.length}）</b><span class="sub-t" style="margin-left:8px">结算余额以粮食结算台账为准</span><button class="btn sm" style="margin-left:auto" id="poJumpGrain">去粮食结算台账</button></div>
+    ${_showGrainParty ? `<div class="line-head" style="margin-top:16px"><b>关联粮食单据（${gRows.length}）</b><span class="sub-t" style="margin-left:8px">结算余额以粮食结算台账为准</span><button class="btn sm" style="margin-left:auto" id="poJumpGrain">去粮食结算台账</button></div>
     ${gRows.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>日期</th><th>角色</th><th>品种</th><th class="num">金额</th><th class="num">已结</th><th class="num">待结</th></tr></thead><tbody>
       ${gRows.map(e => `<tr><td><a class="link" data-act="grainView" data-id="${esc(e.id)}">${esc(e.no)}</a></td><td>${esc(e.date)}</td><td>${badge(e.role, 'blue plain')}</td><td>${esc(e.doc.productName || '')}</td><td class="num">${currencyMoney("purchase")(e.amount)}</td><td class="num pos">${currencyMoney("purchase")(e.paid)}</td><td class="num">${!e.confirmed?"待确认":e.unpaid > 0.001 ? `<b class="neg">${currencyMoney("purchase")(e.unpaid)}</b>` : '<span class="pos">已结清</span>'}</td></tr>`).join('')}
-    </tbody></table></div>` : '<p class="sub-t">暂无关联粮食单据</p>'}
+    </tbody></table></div>` : '<p class="sub-t">暂无关联粮食单据</p>'}` : ''}
   </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
   $('#poJumpNorm').onclick = () => { closeModal(); const page = isC ? 'sales' : 'purchase'; const st = getState(page); st.f = {party:id}; st.q = ''; st.page = 1; go(page); };
-  $('#poJumpGrain').onclick = () => { closeModal(); ui.agriTab = 'settle'; go('agri'); };
+  if ($('#poJumpGrain')) $('#poJumpGrain').onclick = () => { closeModal(); ui.agriTab = 'settle'; go('agri'); };
 }
 function grainLinkPartyModal(docId, onDone) {
   const o = byId(db.grainDocs || [], docId); if (!o) return;
@@ -24926,8 +25010,18 @@ function pageSettings() {
       if (card) card.dataset.justSaved = '1';
     });
   } else if (ui.setTab === 'approval') {
-    body.innerHTML = `${isAdmin() ? `<div class="card" data-set-scope="company"><div class="card-head"><h3>采购单审核会签流程</h3><span class="sub-t">配置新建采购单的默认多级签字节点（单张采购单新建时仍可自由切换或调整）</span></div><div class="card-body" id="poFlowCardBody"><div class="empty">加载成员中…</div></div></div>` : ''}
-    ${isAdmin() || can('exp.flow') ? `<div class="card" data-set-scope="company" style="${isAdmin() ? 'margin-top:16px' : ''}"><div class="card-head"><h3>报销审批流程</h3><span class="sub-t">统一指定所有报销单由谁审批、固定抄送给谁</span></div><div class="card-body" id="expFlowCardBody"><div class="empty">加载成员中…</div></div></div>` : ''}`;
+    const _mods = db.settings?.modules || [];
+    const _hasPur = _mods.includes('purchase');
+    const _hasFin = _mods.includes('finance');
+    const _showPr = isAdmin() && _hasPur && (!wpCur || (typeof wpAllowsPage === 'function' && wpAllowsPage('purchaseRequests')));
+    const _showPo = isAdmin() && _hasPur && (!wpCur || (typeof wpAllowsPage === 'function' && wpAllowsPage('purchase')));
+    const _showExp = (isAdmin() || can('exp.flow')) && _hasFin && (!wpCur || (typeof wpAllowsPage === 'function' && wpAllowsPage('finance')));
+    const _cards = [];
+    if (_showPr) _cards.push(`<div class="card" id="prFlowCard" data-set-scope="company" style="${_cards.length ? 'margin-top:16px' : ''}"><div class="card-head"><h3>采购申请审批流程</h3><span class="sub-t">按公司配置采购申请固定审批人员（支持多级、会签/或签、备用人员与备用流程）</span></div><div class="card-body" id="prFlowCardBody"><div class="empty">加载成员中…</div></div></div>`);
+    if (_showPo) _cards.push(`<div class="card" data-set-scope="company" style="${_cards.length ? 'margin-top:16px' : ''}"><div class="card-head"><h3>采购单审核会签流程</h3><span class="sub-t">配置新建采购单的默认多级签字节点（单张采购单新建时仍可自由切换或调整）</span></div><div class="card-body" id="poFlowCardBody"><div class="empty">加载成员中…</div></div></div>`);
+    if (_showExp) _cards.push(`<div class="card" data-set-scope="company" style="${_cards.length ? 'margin-top:16px' : ''}"><div class="card-head"><h3>报销审批流程</h3><span class="sub-t">统一指定所有报销单由谁审批、固定抄送给谁</span></div><div class="card-body" id="expFlowCardBody"><div class="empty">加载成员中…</div></div></div>`);
+    body.innerHTML = _cards.join('') || '<div class="card"><div class="card-body"><div class="empty">当前工作区暂无可配置的审批流程</div></div></div>';
+    if ($('#prFlowCardBody')) renderPrFlowEditor($('#prFlowCardBody'));
     if ($('#poFlowCardBody')) renderPoFlowEditor($('#poFlowCardBody'));
     if ($('#expFlowCardBody')) renderExpFlowEditor($('#expFlowCardBody'));
   } else if (ui.setTab === 'users') {
@@ -26137,6 +26231,216 @@ function mountPeopleMulti(host, { people = [], selected, placeholder = '点击�
   renderTags();
 }
 const _pendingApprovalDraft = { poFlow: null, expFlow: null };
+_pendingApprovalDraft.prFlow = null;
+async function renderPrFlowEditor(box) {
+  let payload = null;
+  let loadErr = '';
+  try { payload = await api('GET', '/api/purchase-request-flow'); }
+  catch (e) { loadErr = e?.message || String(e); }
+  if (loadErr) {
+    box.innerHTML = `<div class="note red" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span>加载采购申请审批流程失败：${esc(loadErr)}</span><button type="button" class="btn sm" id="prfRetryLoad">重试</button></div>`;
+    if (box.querySelector('#prfRetryLoad')) box.querySelector('#prfRetryLoad').onclick = () => renderPrFlowEditor(box);
+    return;
+  }
+  const restored = _pendingApprovalDraft.prFlow;
+  _pendingApprovalDraft.prFlow = null;
+  const cfg = payload?.config || { fixedMode: false, steps: [], fallbackSteps: [] };
+  const status = payload?.status || { warnings: [], healthy: true, ready: true };
+  let eligible = Array.isArray(payload?.eligibleApprovers) ? payload.eligibleApprovers : [];
+  const eligSet = () => new Set(eligible.map(u => u.username));
+  const cloneStep = s => ({ name: s?.name || '', mode: s?.mode === 'any' ? 'any' : 'all', approvers: [...(s?.approvers || [])], backups: [...(s?.backups || [])] });
+  let fixedMode = restored ? !!restored.fixedMode : !!cfg.fixedMode;
+  let steps = restored && Array.isArray(restored.steps)
+    ? restored.steps.map(cloneStep)
+    : (Array.isArray(cfg.steps) ? cfg.steps.map(cloneStep) : []);
+  let fallbackSteps = restored && Array.isArray(restored.fallbackSteps)
+    ? restored.fallbackSteps.map(cloneStep)
+    : (Array.isArray(cfg.fallbackSteps) ? cfg.fallbackSteps.map(cloneStep) : []);
+  const card = box.closest?.('.card');
+  const markDirty = () => { if (card) card.dataset.dirty = '1'; };
+  box._captureDraft = () => ({ fixedMode, steps: steps.map(cloneStep), fallbackSteps: fallbackSteps.map(cloneStep) });
+  if (restored && card) card.dataset.dirty = '1';
+
+  const userNameMap = () => {
+    const m = new Map();
+    for (const u of eligible) m.set(u.username, `${u.name}${u.dept ? `(${u.dept})` : ''}`);
+    for (const list of [status.steps || [], status.fallbackSteps || []]) {
+      for (const s of list) {
+        for (const d of [...(s.approverDetails || []), ...(s.backupDetails || [])]) {
+          if (!m.has(d.username)) m.set(d.username, `${d.name || d.username}（${d.reason || '不可用'}）`);
+        }
+      }
+    }
+    return m;
+  };
+  const renderStepList = (list, kind) => {
+    const validSet = eligSet();
+    const uMap = userNameMap();
+    const isFb = kind === 'fb';
+    if (!list.length) return `<div class="sub-t" style="padding:8px 0">${isFb ? '未配置备用审批流程（可选；当主流程某节点因自审或停用无可用人时自动启用）' : '尚未添加审批节点，点击下方按钮添加'}</div>`;
+    return list.map((s, idx) => {
+      const badP = s.approvers.filter(u => !validSet.has(u));
+      const badB = s.backups.filter(u => !validSet.has(u));
+      return `<div data-prf-row="${kind}-${idx}" style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--panel2);min-width:0">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+          <span class="badge ${isFb ? 'orange' : 'blue'} plain">${isFb ? `备用 ${idx + 1} 级` : `第 ${idx + 1} 级`}</span>
+          <input class="select" data-prf-n="${kind}:${idx}" value="${esc(s.name)}" placeholder="节点名称（如：部门主管审批）" style="flex:1;min-width:140px;max-width:100%">
+          <select class="select" data-prf-m="${kind}:${idx}" style="width:auto;max-width:100%">
+            <option value="all" ${s.mode !== 'any' ? 'selected' : ''}>会签（全员同意）</option>
+            <option value="any" ${s.mode === 'any' ? 'selected' : ''}>或签（任一人同意）</option>
+          </select>
+          <button type="button" class="tbtn danger-text" data-prf-rm="${kind}:${idx}" style="margin-left:auto">删除节点</button>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin-bottom:8px">
+          <span class="sub-t" style="min-width:64px">审批人员：</span>
+          ${eligible.map(u => `<label class="chk" style="margin:0;max-width:100%"><input type="checkbox" data-prf-u="${kind}:${idx}" value="${esc(u.username)}" ${s.approvers.includes(u.username) ? 'checked' : ''}><span>${esc(u.name)}${u.dept ? `(${esc(u.dept)})` : ''}</span></label>`).join('') || '<span class="sub-t" style="color:var(--orange,#d97706)">暂无可用审批账号</span>'}
+          ${badP.map(u => `<span class="badge red plain" style="display:inline-flex;align-items:center;gap:4px">${esc(uMap.get(u) || u)}<button type="button" class="tbtn danger-text" data-prf-rmbad="${kind}:${idx}:p:${esc(u)}" style="padding:0 2px">×</button></span>`).join('')}
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding-top:6px;border-top:1px dashed var(--border)">
+          <span class="sub-t" style="min-width:64px">备用人员：</span>
+          ${eligible.filter(u => !s.approvers.includes(u.username)).map(u => `<label class="chk" style="margin:0;max-width:100%"><input type="checkbox" data-prf-b="${kind}:${idx}" value="${esc(u.username)}" ${s.backups.includes(u.username) ? 'checked' : ''}><span>${esc(u.name)}${u.dept ? `(${esc(u.dept)})` : ''}</span></label>`).join('') || '<span class="sub-t">无其他可选备用人员（主人员外暂无具备「采购申请审批」权限的启用账号）</span>'}
+          ${badB.map(u => `<span class="badge red plain" style="display:inline-flex;align-items:center;gap:4px">${esc(uMap.get(u) || u)}<button type="button" class="tbtn danger-text" data-prf-rmbad="${kind}:${idx}:b:${esc(u)}" style="padding:0 2px">×</button></span>`).join('')}
+        </div>
+      </div>`;
+    }).join('');
+  };
+  const draw = () => {
+    const warnings = Array.isArray(status.warnings) ? status.warnings : [];
+    const statusBadge = fixedMode
+      ? (status.healthy && cfg.fixedMode ? badge('固定人员审批已生效', 'green') : badge(cfg.fixedMode ? '已启用（需关注告警）' : '待保存启用', 'orange'))
+      : (steps.length ? badge('默认推荐流程（非固定）', 'blue plain') : badge('未配置固定流程', 'gray plain'));
+    const uMap = userNameMap();
+    const chainPreview = steps.length
+      ? steps.map(s => `${esc(s.name || '审批')}（${s.approvers.map(u => esc(uMap.get(u) || u)).join('、') || '未选人'} · ${s.mode === 'any' ? '或签' : '会签'}${s.backups.length ? ` · 备用：${s.backups.map(u => esc(uMap.get(u) || u)).join('、')}` : ''}）`).join(' → ')
+      : '未配置审批节点';
+    const goAuthBtns = `<button type="button" class="btn sm" data-prf-go="roles">去角色管理授权</button><button type="button" class="btn sm" data-prf-go="users">去用户管理</button>`;
+    box.innerHTML = `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+      <label class="chk" style="margin:0;align-items:flex-start"><input type="checkbox" id="prfFixedOn" ${fixedMode ? 'checked' : ''} style="margin-top:3px"><span><b>启用固定人员审批模式</b><br><small class="sub-t">开启后，普通申请人提交采购申请时自动按以下流程流转，不可自行改选，不允许自审；若无有效人员且无备用人/备用流程则阻止提交</small></span></label>
+      <div style="margin-left:auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap">${statusBadge}<button type="button" class="btn sm" id="prfRefresh">${ic('refresh')}刷新审批人状态</button></div>
+    </div>
+    <div id="prfSummary" class="note ${fixedMode ? (warnings.length ? 'orange' : 'blue') : 'blue'}" style="margin-bottom:10px;font-size:12px;line-height:1.6">
+      <div><b>当前规则预览：</b>${chainPreview}</div>
+      ${cfg.updatedAt ? `<div class="sub-t">最近保存：${esc(fmtTime(cfg.updatedAt))}${cfg.updatedBy ? ` · 操作人 ${esc(cfg.updatedBy)}` : ''}</div>` : ''}
+      ${warnings.length ? `<div style="margin-top:6px;color:#b45309"><b>健康检查提示：</b>${warnings.map(w => `<div>• ${esc(w)}</div>`).join('')}</div>` : ''}
+    </div>
+    ${!eligible.length ? `<div class="note red" style="margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span>当前没有已启用且具备「采购申请审批」权限的账号，无法启用固定审批。</span><div style="display:flex;gap:6px;flex-wrap:wrap">${goAuthBtns}</div></div>` : ''}
+    <div id="prfSteps" style="display:flex;flex-direction:column;gap:8px">${renderStepList(steps, 'main')}</div>
+    <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <button type="button" class="btn sm" id="prfAddStep">${ic('plus')}添加审批节点</button>
+    </div>
+    <details style="margin-top:12px;padding:10px 12px;border:1px solid var(--border);border-radius:8px" ${fallbackSteps.length ? 'open' : ''}>
+      <summary style="cursor:pointer;font-weight:600;font-size:13px">备用审批流程（可选 · 当前 ${fallbackSteps.length} 级）</summary>
+      <div class="sub-t" style="margin:6px 0 8px">当主流程中某节点因固定审批人本人提交申请（禁止自审）或账号停用/无权限且无节点内备用人员时，自动切换为以下备用审批流程；未配置则明确阻止提交并提示管理员调整。</div>
+      <div id="prfFallbackSteps" style="display:flex;flex-direction:column;gap:8px">${renderStepList(fallbackSteps, 'fb')}</div>
+      <div style="margin-top:8px"><button type="button" class="btn sm" id="prfAddFallbackStep">${ic('plus')}添加备用节点</button></div>
+    </details>
+    <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">
+      <span class="sub-t" style="margin-right:auto;align-self:center">变更仅影响新提交或撤回/驳回后重新提交的申请，不改历史快照</span>
+      <button type="button" class="btn primary" id="prfSave">${ic('check')}保存采购申请审批流程</button>
+    </div>`;
+  };
+  const arrOf = kind => kind === 'fb' ? fallbackSteps : steps;
+  box.oninput = e => {
+    const k = e.target.dataset?.prfN;
+    if (!k) return;
+    const [kind, idx] = k.split(':');
+    const st = arrOf(kind)[+idx];
+    if (st) { st.name = e.target.value; markDirty(); }
+  };
+  box.onchange = e => {
+    if (e.target.id === 'prfFixedOn') {
+      fixedMode = e.target.checked;
+      if (fixedMode && !steps.length) steps.push({ name: '第 1 级审批', mode: 'all', approvers: [], backups: [] });
+      markDirty(); draw(); return;
+    }
+    const mk = e.target.dataset?.prfM;
+    if (mk) {
+      const [kind, idx] = mk.split(':');
+      const st = arrOf(kind)[+idx];
+      if (st) { st.mode = e.target.value === 'any' ? 'any' : 'all'; markDirty(); draw(); }
+      return;
+    }
+    const uk = e.target.dataset?.prfU;
+    if (uk) {
+      const [kind, idx] = uk.split(':');
+      const st = arrOf(kind)[+idx];
+      if (!st) return;
+      const set = new Set(st.approvers);
+      if (e.target.checked) { set.add(e.target.value); st.backups = st.backups.filter(u => u !== e.target.value); }
+      else set.delete(e.target.value);
+      st.approvers = [...set];
+      markDirty(); draw(); return;
+    }
+    const bk = e.target.dataset?.prfB;
+    if (bk) {
+      const [kind, idx] = bk.split(':');
+      const st = arrOf(kind)[+idx];
+      if (!st) return;
+      const set = new Set(st.backups);
+      if (e.target.checked) set.add(e.target.value); else set.delete(e.target.value);
+      st.backups = [...set];
+      markDirty(); draw(); return;
+    }
+  };
+  box.onclick = async e => {
+    const goBtn = e.target.closest('[data-prf-go]');
+    if (goBtn) { ui.setTab = goBtn.dataset.prfGo; go('settings'); return; }
+    if (e.target.closest('#prfRefresh')) {
+      try {
+        const fresh = await api('GET', '/api/purchase-request-flow');
+        eligible = Array.isArray(fresh?.eligibleApprovers) ? fresh.eligibleApprovers : [];
+        if (fresh?.status) Object.assign(status, fresh.status);
+        draw();
+        toast(`已刷新，共 ${eligible.length} 位可用审批人`);
+      } catch (err) { toast('刷新失败：' + (err.message || err), 'error'); }
+      return;
+    }
+    if (e.target.closest('#prfAddStep')) {
+      if (steps.length >= 8) return toast('主流程最多 8 级节点', 'error');
+      steps.push({ name: `第 ${steps.length + 1} 级审批`, mode: 'all', approvers: [], backups: [] });
+      markDirty(); draw(); return;
+    }
+    if (e.target.closest('#prfAddFallbackStep')) {
+      if (fallbackSteps.length >= 8) return toast('备用流程最多 8 级节点', 'error');
+      fallbackSteps.push({ name: `备用第 ${fallbackSteps.length + 1} 级`, mode: 'any', approvers: [], backups: [] });
+      markDirty(); draw(); return;
+    }
+    const rm = e.target.closest('[data-prf-rm]');
+    if (rm) {
+      const [kind, idx] = rm.dataset.prfRm.split(':');
+      arrOf(kind).splice(+idx, 1);
+      markDirty(); draw(); return;
+    }
+    const rmBad = e.target.closest('[data-prf-rmbad]');
+    if (rmBad) {
+      const [kind, idx, role, ...uParts] = rmBad.dataset.prfRmbad.split(':');
+      const uname = uParts.join(':');
+      const st = arrOf(kind)[+idx];
+      if (!st) return;
+      if (role === 'p') st.approvers = st.approvers.filter(u => u !== uname);
+      else st.backups = st.backups.filter(u => u !== uname);
+      markDirty(); draw(); return;
+    }
+    if (e.target.closest('#prfSave')) {
+      const validSet = eligSet();
+      const badCheck = (arr, lbl) => {
+        for (const s of arr) {
+          if (!s.approvers.length) return `${lbl}节点「${s.name || '审批'}」请至少勾选 1 位审批人`;
+          for (const u of s.approvers) if (!validSet.has(u)) return `${lbl}节点「${s.name || '审批'}」包含不可用审批人 ${u}，请先移除或恢复权限`;
+          for (const u of s.backups) if (!validSet.has(u)) return `${lbl}节点「${s.name || '审批'}」包含不可用备用审批人 ${u}，请先移除或恢复权限`;
+        }
+        return '';
+      };
+      if (fixedMode && !steps.length) return toast('启用固定人员审批模式时，请至少添加 1 个审批节点', 'error');
+      const msg = badCheck(steps, '主流程') || badCheck(fallbackSteps, '备用流程');
+      if (msg) return toast(msg, 'error');
+      $$('#view .card').forEach(c => delete c.dataset.justSaved);
+      if (card) { card.dataset.justSaved = '1'; card.dataset.dirty = ''; }
+      await mutate('PUT', '/api/purchase-request-flow', { fixedMode, steps, fallbackSteps }, '采购申请审批流程已保存');
+    }
+  };
+  draw();
+}
 async function renderPoFlowEditor(box) {
   const people = await loadPeople(true);
   const restored = _pendingApprovalDraft.poFlow;
@@ -26898,7 +27202,7 @@ const NAV = [
   {id:'settings', label:'系统设置', icon:'settings', fn:pageSettings}
 ];
 const PAGES = Object.fromEntries(NAV.filter(n => n.id).map(n => [n.id, n]));
-const visiblePage = n => (n.id === 'dashboard' && typeof isMobileEdition === 'function' && isMobileEdition() && mobHomeMode() === 'grid') || (wpAllowsPage(n.id) && (!n.adminOnly || isAdmin()) && (!n.demoHide || !window.XERP_DEMO) && (!n.mod || (db.settings.modules || []).includes(n.mod)) && (!n.perm || [].concat(n.perm).some(can) || (n.id === 'expenses' && ((db.expenses || []).length > 0 || (db.advances || []).length > 0))));
+const visiblePage = n => (n.id === 'dashboard' && typeof isMobileEdition === 'function' && isMobileEdition() && mobHomeMode() === 'grid') || (wpAllowsPage(n.id) && (!n.adminOnly || isAdmin()) && (!n.demoHide || !window.XERP_DEMO) && (!n.mod || (db.settings.modules || []).includes(n.mod)) && ((n.id === 'suppliers' && typeof canManageSuppliers === 'function' && canManageSuppliers()) || !n.perm || [].concat(n.perm).some(can) || (n.id === 'expenses' && ((db.expenses || []).length > 0 || (db.advances || []).length > 0))));
 /* ================= x.erp 移动版：第一期动态宫格首页 / 底部五栏 / 基础页 ================= */
 function mobTileAllowed(t) {
   if (t.mod && !(db.settings.modules || []).includes(t.mod)) return false;
@@ -26917,6 +27221,7 @@ function mobGridCatalog() {
       { id: 'wp_wh', label: '仓库管理', icon: 'warehouse', bg: '#0ea5e9', adminOnly: true, run: () => A.whManage() },
       { id: 'wp_emp', label: '人员', icon: 'id', bg: '#14b8a6', page: 'employees', perm: 'hr', run: () => go('employees') },
       { id: 'wp_cat', label: '分类', icon: 'box', bg: '#f59e0b', perm: 'prod.edit', run: () => A.catManage() },
+      { id: 'wp_suppliers', label: '供应商管理', icon: 'truck', bg: '#f59e0b', page: 'suppliers', run: () => go('suppliers') },
       { id: 'wp_purchase', label: '采购订单', icon: 'cart', bg: '#fb923c', page: 'purchase', perm: 'purchase', run: () => { ui.ordTab_purchase = 'purchase'; go('purchase'); } },
       { id: 'wp_pr', label: '采购申请', icon: 'file', bg: '#f59e0b', page: 'purchaseRequests', perm: ['purchase', 'purchase.request', 'purchase.request.approve'], run: () => go('purchaseRequests') },
       { id: 'wp_in', label: '商品入库', icon: 'download', bg: '#22c55e', page: 'inventory', perm: ['inv.view', 'inv.in'], run: () => { ui.invTab = 'inbound'; go('inventory'); } },
@@ -27228,6 +27533,7 @@ function applyTheme() {
 function renderWpNav(wp, p) {
   const canWpItem = it => {
     if (it.adminOnly && !isAdmin()) return false;
+    if (it.supplierManageOnly && (typeof canManageSuppliers !== 'function' || !canManageSuppliers())) return false;
     if (it.page && (!PAGES[it.page] || !visiblePage(PAGES[it.page]))) return false;
     if (it.perm && ![].concat(it.perm).some(can)) return false;
     return true;
@@ -30013,7 +30319,7 @@ const A = {
       L.rows.map(r => { const p = prodOf(r.pid); return [p.sku, p.name, p.unit, r.sq, ...(mo ? [r.sa.toFixed(2)] : []), ...(P ? [r.pq, ...(mo ? [r.pa.toFixed(2)] : [])] : []), r.iq, ...(co ? [r.ia.toFixed(2)] : []), r.oq, ...(mo ? [r.oa.toFixed(2)] : [])]; })); },
   productionNew: id => productionNew(id), productionToMes: id => mesCreateModal(id), productionView: id => productionView(id), productionIssue: id => productionExecute(id, 'issue'), productionComplete: id => productionExecute(id, 'complete'), productionCancel: id => productionCancel(id), productionDel: id => { const o = byId(db.productionOrders || [], id); confirmBox(`确定删除生产订单「${esc(o && o.no || '')}」吗？`, () => mutate('DELETE', '/api/production-orders/' + id, undefined, '生产订单已删除')); },
   bomOpen: id => { closeModal(); bomModal(id); }, bomTransform: id => { closeModal(); bomTransformModal(id); }, prodView: id => prodViewModal(id), prodMore: (id, el) => { const p = byId(db.products, id); if (p) popMenu(el, prodMoreItems(p)); }, prodStockDocs: id => { closeModal(); prodStockDocs(id); }, bomImport: () => bomImport(),
-  partyMore: (id, el) => { const [type, pid] = id.split('|'), isC = type === 'customers', kind = isC ? 'sales' : 'purchase'; popMenu(el, [isC && ['跟进记录', 'followup', pid], can('finance') && [isC ? '登记收款' : '登记付款', 'partyPayment', id], can(kind) && ['专属价', 'priceManage', id], ['删除', 'del', id, 'danger-text']].filter(Boolean)); },
+  partyMore: (id, el) => { const [type, pid] = id.split('|'), isC = type === 'customers', _wpM = typeof activeWp === 'function' ? activeWp() : null, _canDel = isC ? can('parties') : canManageSuppliers(), _canPrice = isC ? (!_wpM && can('sales')) : (can('purchase') && canCost()); popMenu(el, [isC && ['跟进记录', 'followup', pid], !_wpM && can('finance') && [isC ? '登记收款' : '登记付款', 'partyPayment', id], _canPrice && ['专属价', 'priceManage', id], _canDel && ['删除', 'del', id, 'danger-text']].filter(Boolean)); },
   costAdjust: id => costAdjust(id),
   acctTrDel: id => confirmBox('确定删除这条转账记录吗？两个账户的余额会恢复。', () => mutate('DELETE', '/api/acct-transfers/' + id, undefined, '已删除')),
   acctFlow: id => { ui.finTab = 'flow'; const st = getState('fin'); st.f = {acct:id}; st.page = 1; render(); },
