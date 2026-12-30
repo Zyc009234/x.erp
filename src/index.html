@@ -6107,9 +6107,11 @@ function resolveComboProduct(index, raw, allowed, {skuOnly=false, agri=false, al
   };
   if (!value) return {};
   // P1-B: Parse scan rules on the RAW string BEFORE width/case normalization so full-width SKU delimiters/tokens stay intact.
+  let parsedScan = null;
   if (!skuOnly && !_fromRule && typeof parseScanCodeByRules === 'function') {
     const parsed = parseScanCodeByRules(rawTrim);
     if (parsed.matched && parsed.sku) {
+      parsedScan = parsed;
       const rRule = resolveComboProduct(index, parsed.sku, allowed, { skuOnly: false, agri: false, allowName: false, _fromRule: true });
       if (rRule.p) {
         if (typeof window !== 'undefined') window._lastParsedScan = { raw: rawTrim, sku: parsed.sku, batchNo: parsed.batchNo, ruleName: parsed.ruleName, productId: rRule.p.id, at: Date.now() };
@@ -6149,10 +6151,10 @@ function resolveComboProduct(index, raw, allowed, {skuOnly=false, agri=false, al
       if (rows.length) return match(spec || rows, '', 'folded', qr);
     }
   }
-  return {qr};
+  return {qr, ...(parsedScan ? { parsedScan } : {})};
 }
 function comboCanCreate(raw, result, explicit) {
-  if (!raw || raw.length > 100 || result.p || result.error || /^\d+$/.test(raw) || /^(?:https?:|[\[{])/i.test(raw)) return false;
+  if (!raw || raw.length > 100 || result.p || result.error || result.parsedScan?.matched || /^\d+$/.test(raw) || /^(?:https?:|[\[{])/i.test(raw)) return false;
   if (!result.qr) return true;
   // Model names require explicit opt-in. Never auto-create from a barcode or structured QR.
   return explicit && /^[A-Za-z0-9._-]{4,40}$/.test(raw) && !/^\d+$/.test(raw);
@@ -6427,13 +6429,16 @@ function mountProductCombo(root, {getItems, apply, wh, exclude, create=false, ag
       if (r.p) return {...r,exact:true};
       if (external) return {raw};
       if (create && source==='enter' && comboCanCreate(raw,r,false) && !comboCandidates(index,raw,allowed,skuOnly).count) return {raw,create:true};
+      if (r.parsedScan?.matched) {
+        return {error:`已按规则「${r.parsedScan.ruleName || '扫码规则'}」解析出编码 ${r.parsedScan.sku}${r.parsedScan.batchNo ? ' / 批次 ' + r.parsedScan.batchNo : ''}，但商品档案中未找到该编码，请先新建商品档案`, parsedScan:r.parsedScan};
+      }
       return {error:r.qr ? '未匹配到条码或二维码，请在商品管理检查基本单位和包装条码，未建档请先新增商品' : '请选择匹配的商品'};
     }
     function commit(result, target) {
       const i = items ? getItems().indexOf(row) : 0;
       if (!target.isConnected || i<0) return toast('明细已变化，请重新选择','error');
       if (result.full) {
-        return productPicker({newName:result.raw,onPick:ids => {
+        return productPicker({newName:result.newSku ? '' : result.raw, newSku:result.newSku || '', onPick:ids => {
           const t=current();
           const p=productIndex(db.products).ids.get(ids[0]);
           if (t?.isConnected && p) commit({p},t);
@@ -6473,8 +6478,17 @@ function mountProductCombo(root, {getItems, apply, wh, exclude, create=false, ag
       });
       if (external && !result.p && !result.error) rows.push({title:raw?'使用输入内容':'清空',raw,action:true});
       if (create && comboCanCreate(raw,result,true)) rows.push({title:'保存单据时自动建档',raw,create:true,action:true});
-      if (create && raw && !result.p && !result.error && (!result.qr || /^[A-Za-z0-9._-]+$/.test(raw))) rows.push({title:'立即新建完整商品档案',raw,full:true,action:true});
-      return {rows,more:found.count>COMBO_LIMIT,message:archivedMasked ? '已忽略同名停用商品，以下为在用候选，请点选' : result.error};
+      if (create && raw && !result.p && !result.error) {
+        if (result.parsedScan?.matched) {
+          rows.push({title:`立即新建完整商品档案（编码 ${result.parsedScan.sku}）`,raw:result.parsedScan.sku,newSku:result.parsedScan.sku,full:true,action:true});
+        } else if (!result.qr || /^[A-Za-z0-9._-]+$/.test(raw)) {
+          rows.push({title:'立即新建完整商品档案',raw,full:true,action:true});
+        }
+      }
+      const parsedMissMsg = (!result.p && !result.error && result.parsedScan?.matched)
+        ? `已按规则「${result.parsedScan.ruleName || '扫码规则'}」解析出编码 ${result.parsedScan.sku}${result.parsedScan.batchNo ? ' / 批次 ' + result.parsedScan.batchNo : ''}，但商品档案中未找到该编码，请先新建商品档案`
+        : '';
+      return {rows,more:found.count>COMBO_LIMIT,message:archivedMasked ? '已忽略同名停用商品，以下为在用候选，请点选' : (result.error || parsedMissMsg)};
     }};
   });
 }
@@ -6565,7 +6579,7 @@ function imgView(id) {
   };
   if ($('#imgDel')) $('#imgDel').onclick = () => confirmBox(`删除「${esc(p.name)}」的图片吗？`, async () => { if (await mutate('DELETE', '/api/products/' + id + '/image', undefined, '图片已删除')) imgView(id); });
 }
-function productPicker({wh, have = [], onPick, newName}) {
+function productPicker({wh, have = [], onPick, newName, newSku}) {
   closePicker();
   const sel = [], inDoc = new Set(have.filter(Boolean)), LIMIT = 300;
   const pr = db.products.some(p => p.price != null);
@@ -6671,7 +6685,7 @@ function productPicker({wh, have = [], onPick, newName}) {
     const foot = m.querySelector('.m-foot:not(#pkNewFoot)'), nf = $('#pkNewFoot');
     foot.hidden = true; nf.hidden = false; $('#qnOk').disabled = false;
     $('#qnName').value ? $('#qnSku').focus() : $('#qnName').focus();
-    $('#qnBack').onclick = () => { if (newName) return closePicker(); main.hidden = false; box.hidden = true; foot.hidden = false; nf.hidden = true; m.querySelector('.m-head h3').textContent = '选择商品'; $('#pkKw').focus(); };
+    $('#qnBack').onclick = () => { if (newName || newSku) return closePicker(); main.hidden = false; box.hidden = true; foot.hidden = false; nf.hidden = true; m.querySelector('.m-head h3').textContent = '选择商品'; $('#pkKw').focus(); };
     $('#qnOk').onclick = async () => {
       const v = {sku:$('#qnSku').value.trim(), barcode:$('#qnBar').value.trim(), name:$('#qnName').value.trim(), spec:$('#qnSpec').value.trim(), category:$('#qnCat').value.trim(), unit:$('#qnUnit').value.trim(), stock:0, safety:0};
       if (!v.unit) return toast('请填写基本单位','error'),$('#qnUnit').focus();
@@ -6689,7 +6703,13 @@ function productPicker({wh, have = [], onPick, newName}) {
     };
   }
   drawCats(); drawRows(); drawSel();
-  if (newName) { kw = newName; quickNew(); } else $('#pkKw').focus();
+  if (newSku) {
+    kw = String(newSku).trim();
+    quickNew();
+    const isDigitBar = /^\d{8,14}$/.test(kw);
+    if (!isDigitBar && $('#qnSku')) $('#qnSku').value = kw;
+    if ($('#qnName')) { $('#qnName').value = ''; $('#qnName').focus(); }
+  } else if (newName) { kw = newName; quickNew(); } else $('#pkKw').focus();
 }
 // 新商品编码建议：取最近建的一个商品编码，末尾数字 +1，跳过已用的
 function nextSku() {
@@ -6931,10 +6951,10 @@ function docModal(dir, productId, type0, src, editDoc) {
     if(typeof uxLabelTable==='function')uxLabelTable(tb);
     if (focusLast) focusComboRow(tb);
   };
-  const pick = (i, {p,code,qr,raw,matchedUnit}, quiet) => {
+  const pick = (i, {p,code,qr,raw,matchedUnit,parsedScan}, quiet) => {
     const v = code || raw || '';
     if (!p) {
-      if (v && dir === 'in' && can('prod.edit') && !qr) {
+      if (v && dir === 'in' && can('prod.edit') && !qr && !parsedScan?.matched) {
         if (draft.items[i].productId) Object.assign(draft.items[i], blank(), {qty:draft.items[i].qty, note:draft.items[i].note});
         Object.assign(draft.items[i], { sourceLine:undefined, sourceLineId:undefined, productId:'', autoCreateProduct:true, productName:v.trim(), unit:draft.items[i].unit || defaultProdUnit(), qty:draft.items[i].qty || 1 });
         if (i === draft.items.length - 1) draft.items.push(blank());
@@ -6942,7 +6962,7 @@ function docModal(dir, productId, type0, src, editDoc) {
         if (!quiet) toast(`「${v.trim()}」未在商品档案中，将在保存入库时自动建档`, 'info');
         return true;
       }
-      if (v) toast(qr ? `已解析二维码（${qr.name || qr.regNo || qr.traceCode}），但商品档案里未找到匹配商品` : '未找到商品：' + v, 'error');
+      if (v) toast(parsedScan?.matched ? `已按规则「${parsedScan.ruleName || '扫码规则'}」解析出编码 ${parsedScan.sku}${parsedScan.batchNo ? ' / 批次 ' + parsedScan.batchNo : ''}，未找到对应商品，请先新建商品档案` : (qr ? `已解析二维码（${qr.name || qr.regNo || qr.traceCode}），但商品档案里未找到匹配商品` : '未找到商品：' + v), 'error');
       draft.items[i].productId = ''; draft.items[i].autoCreateProduct = false; draft.items[i].productName = ''; renderItems(); return false;
     }
     draft.items[i].autoCreateProduct = false; draft.items[i].productName = '';
@@ -16368,12 +16388,12 @@ function orderModal(kind, id, srcId0, options = {}) {
     });
     curParty = np;
   };
-  const pick = (i, {p,code,qr,raw,matchedUnit}, quiet) => {
+  const pick = (i, {p,code,qr,raw,matchedUnit,parsedScan}, quiet) => {
     const v = code || raw || '';
     const row=draft.items[i];
     if(row.productId!==p?.id || row.autoCreateProduct)Object.assign(row,{lineDiscount:'',taxRate:'',taxCategory:'normal',deductible:false,agQuoteError:'',agQuotePending:false,agQuoteSeq:(row.agQuoteSeq||0)+1});
     if (!p) {
-      if (v && kind === 'purchase' && can('prod.edit') && !qr) {
+      if (v && kind === 'purchase' && can('prod.edit') && !qr && !parsedScan?.matched) {
         if (draft.items[i].productId) Object.assign(draft.items[i], blank(), {qty:draft.items[i].qty, note:draft.items[i].note});
         Object.assign(draft.items[i], { productId:'', autoCreateProduct:true, productName:v.trim(), unit:draft.items[i].unit || defaultProdUnit(), qty:draft.items[i].qty || 1 });
         if (i === draft.items.length - 1) draft.items.push(blank());
@@ -16381,7 +16401,7 @@ function orderModal(kind, id, srcId0, options = {}) {
         if (!quiet) toast(`「${v.trim()}」未在商品档案中，将在保存采购单时自动建档`, 'info');
         return true;
       }
-      if (v) toast(qr ? `已解析二维码（${qr.name || qr.regNo || qr.traceCode}），但商品档案里未找到匹配商品` : '未找到商品：' + v, 'error');
+      if (v) toast(parsedScan?.matched ? `已按规则「${parsedScan.ruleName || '扫码规则'}」解析出编码 ${parsedScan.sku}${parsedScan.batchNo ? ' / 批次 ' + parsedScan.batchNo : ''}，未找到对应商品，请先新建商品档案` : (qr ? `已解析二维码（${qr.name || qr.regNo || qr.traceCode}），但商品档案里未找到匹配商品` : '未找到商品：' + v), 'error');
       draft.items[i].productId = ''; draft.items[i].autoCreateProduct = false; draft.items[i].productName = ''; renderItems(); return false;
     }
     draft.items[i].autoCreateProduct = false; draft.items[i].productName = '';

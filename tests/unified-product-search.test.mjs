@@ -1292,3 +1292,47 @@ test('Dot 12:07 P1: scan-rule extracted code matches ONLY legal SKU/main/pack ba
   assert.match(afterHtml, /\(result\.qr \|\| result\.parsedScan\) && result\.p \? \[result\.p\] : found\.shown/);
   assert.match(afterHtml, /resolveComboProduct\(index, parsed\.sku, allowed, \{ skuOnly: false, agri: false, allowName: false, _fromRule: true \}\)/);
 });
+
+test('Dot 12:36 P2: recognized scan-rule miss never auto-creates raw label as draft product name; guides user to create with extracted SKU while keeping ordinary new names working', () => {
+  const afterHtml = fs.readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  const products = [
+    { id: 'p_name_new', sku: 'OTHER-1', name: 'MAT-NEW', unit: '件', barcode: 'BAR-O1', units: [] },
+    { id: 'p_sku_001', sku: 'MAT-001', name: '轴承A', unit: '件', barcode: 'MAIN-001', units: [] },
+  ];
+  const h = createHarness(afterHtml, products, true);
+  h.ctx.window = {};
+  vm.runInContext(extractFunc(afterHtml, 'parseScanCodeByRules'), h.ctx);
+  h.ctx.db.settings = { scanParseRules: [{ id: 'r1', name: '竖线规则', enabled: true, mode: 'delimiter', delimiter: '|', skuIndex: 0, batchIndex: 1 }] };
+
+  // 1) Unregistered structured label retains parsedScan metadata on miss
+  const miss = h.ctx.resolveComboProduct(h.idx, 'MAT-NEW|LOT01', () => true);
+  assert.equal(miss.p, undefined);
+  assert.equal(miss.error, undefined);
+  assert.equal(miss.parsedScan?.matched, true);
+  assert.equal(miss.parsedScan?.sku, 'MAT-NEW');
+  assert.equal(miss.parsedScan?.batchNo, 'LOT01');
+
+  // 2) comboCanCreate rejects recognized structured scan-rule miss in BOTH explicit=false (Enter) and explicit=true (dropdown)
+  assert.equal(h.ctx.comboCanCreate('MAT-NEW|LOT01', miss, false), false);
+  assert.equal(h.ctx.comboCanCreate('MAT-NEW|LOT01', miss, true), false);
+
+  // 3) Ordinary hand-typed new product name (no rule match) STILL allowed to auto-create
+  const plainMiss = h.ctx.resolveComboProduct(h.idx, '新款不锈钢螺栓', () => true);
+  assert.equal(plainMiss.p, undefined);
+  assert.equal(plainMiss.parsedScan, undefined);
+  assert.equal(h.ctx.comboCanCreate('新款不锈钢螺栓', plainMiss, false), true);
+  assert.equal(h.ctx.comboCanCreate('新款不锈钢螺栓', plainMiss, true), true);
+
+  // 4) Registered composite label still matches cleanly with batch preserved
+  const hit = h.ctx.resolveComboProduct(h.idx, 'MAT-001|LOT02', () => true);
+  assert.equal(hit.p?.id, 'p_sku_001');
+  assert.equal(hit.parsedScan?.batchNo, 'LOT02');
+  assert.equal(h.ctx.window._lastParsedScan?.batchNo, 'LOT02');
+
+  // 5) Guard checks across mountProductCombo, productPicker, and both pick handlers (stock-in & purchase order)
+  assert.match(afterHtml, /result\.parsedScan\?\.matched[\s\S]{0,160}newSku:result\.parsedScan\.sku/);
+  assert.match(afterHtml, /function productPicker\(\{wh, have = \[\], onPick, newName, newSku\}\)/);
+  assert.match(afterHtml, /dir === 'in' && can\('prod\.edit'\) && !qr && !parsedScan\?\.matched/);
+  assert.match(afterHtml, /kind === 'purchase' && can\('prod\.edit'\) && !qr && !parsedScan\?\.matched/);
+  assert.match(afterHtml, /但商品档案中未找到该编码，请先新建商品档案/);
+});
