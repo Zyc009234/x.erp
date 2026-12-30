@@ -1,5 +1,6 @@
 'use strict';
 // Additive business features. All mutations share the host SQLite transaction and authorization.
+const contractRich = require('./contract-richtext');
 exports.createGapFeatures = function (d) {
   const { db, route, tx, get, list, put, getMeta, setMeta, uid, fail, audit, str } = d;
   const hash = value => require('node:crypto').createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -911,11 +912,20 @@ exports.createGapFeatures = function (d) {
     const snapshot={currency,company:getMeta('settings',{}).company||'',customer:{id:customer.id,name:customer.name,contact:customer.contact||'',phone:customer.phone||'',address:customer.address||'',invoiceTitle:customer.invoiceTitle||''},orderId:o.id,orderNo:o.no,orderVersion:o.version||0,date:o.date,address:o.address||customer.address||'',discount:o.discount||0,shippingFee:o.shippingFee||0,amount:d.orderTotal(o),taxSummary:o.taxSummary||null,
       items:o.items.map(i=>{const p=maskCustom(ctx,get('products',i.productId)||{});return {lineId:i.lineId,productId:i.productId,name:p.name||'',spec:p.spec||'',unit:i.unit||p.unit||'',qty:i.uqty||i.qty,price:i.uprice??i.price,lineDiscount:i.lineDiscount||0,tax:i.tax||null,customValues:p.customValues,customFieldLabels:Object.fromEntries(fields().filter(f=>allowed(ctx,f.readPerm)).map(f=>[f.id,f.name]))};})};
     const itemsTable = [`| 序号 | 商品名称 | 规格 | 数量 | 单位 | 单价(${label}) | 小计(${label}) |`, '| --- | --- | --- | --- | --- | --- | --- |', ...snapshot.items.map((i, idx) => `| ${idx + 1} | ${i.name} | ${i.spec || '-'} | ${i.qty} | ${i.unit} | ${Number(i.price || 0).toFixed(2)} | ${(Number(i.qty || 0) * Number(i.price || 0) - Number(i.lineDiscount || 0)).toFixed(2)} |`)].join('\n');
-    const vars={currency,company:snapshot.company,party:customer.name,partyContact:customer.contact||'',partyPhone:customer.phone||'',partyAddress:snapshot.address||customer.address||'',amount:snapshot.amount.toFixed(2),deposit:Number(o.deposit||0).toFixed(2),remark:o.remark||o.note||'',date:ctx.body.date||d.today(),no:'{{合同编号}}',orderNo:o.no,shippingFee:snapshot.shippingFee.toFixed(2),netAmount:o.taxSummary?.netCents==null?'未明确税务口径':(o.taxSummary.netCents/100).toFixed(2),taxAmount:o.taxSummary?.taxCents==null?'未明确税务口径':(o.taxSummary.taxCents/100).toFixed(2),items:snapshot.items.map(i=>[i.name,i.spec,i.qty+' '+i.unit,i.price+' '+label,i.tax?.rateBps!=null?'税率 '+i.tax.rateBps/100+'%':'税务口径未明确'].filter(Boolean).join(' | ')).join('\n'),itemsTable};
+    const vars={currency,company:snapshot.company,party:customer.name,partyContact:customer.contact||'',partyPhone:customer.phone||'',partyAddress:snapshot.address||customer.address||'',amount:snapshot.amount.toFixed(2),deposit:Number(o.deposit||0).toFixed(2),discount:Number(snapshot.discount||0).toFixed(2),remark:o.remark||o.note||'',date:ctx.body.date||d.today(),no:'{{合同编号}}',orderNo:o.no,shippingFee:snapshot.shippingFee.toFixed(2),netAmount:o.taxSummary?.netCents==null?'未明确税务口径':(o.taxSummary.netCents/100).toFixed(2),taxAmount:o.taxSummary?.taxCents==null?'未明确税务口径':(o.taxSummary.taxCents/100).toFixed(2),items:snapshot.items.map(i=>[i.name,i.spec,i.qty+' '+i.unit,i.price+' '+label,i.tax?.rateBps!=null?'税率 '+i.tax.rateBps/100+'%':'税务口径未明确'].filter(Boolean).join(' | ')).join('\n'),itemsTable};
+    if(tpl&&tpl.bodyFormat==='richtext'&&tpl.bodyHtml){
+      const itemsTableHtml=contractRich.renderContractItemsTableHtml(snapshot.items,{label});
+      let sub;
+      try{
+        sub=contractRich.substituteContractHtml(tpl.bodyHtml,vars,{itemsTableHtml,expectedItemCount:snapshot.items.length,strict:true});
+      }catch(e){fail(e.message,400);}
+      const content=sub.text;
+      return {title:o.no+' 销售合同',sourceVersion:o.version||0,templateVersion:tpl.version||0,tplId:tpl.id,snapshot,content,contentFormat:'richtext',contentHtml:sub.html,richWarnings:sub.warnings,...(tpl.layout?{layout:tpl.layout}:{})};
+    }
     const template=tpl?.body||'销售合同\n甲方：{{company}}\n乙方：{{party}}\n联系电话：{{partyPhone}}\n收货地址：{{partyAddress}}\n合同编号：{{no}}\n签订日期：{{date}}\n关联订单：{{orderNo}}\n\n商品明细：\n{{itemsTable}}\n\n整单优惠：'+snapshot.discount.toFixed(2)+' 元\n运费：{{shippingFee}} 元\n已收定金：{{deposit}} 元\n合同总额：{{amount}} 元\n未税金额：{{netAmount}}\n税额：{{taxAmount}}\n\n交付及其他条款：双方确认后填写。';
     const content=(tpl?.body?template:template.replaceAll(' 元',' '+label)).replace(/\{\{(\w+)\}\}/g,(match,k)=>vars[k]??match);
     if(content.length>20000)fail('合同正文超过两万字，请精简模板或拆分订单');
-    return {title:o.no+' 销售合同',sourceVersion:o.version||0,templateVersion:tpl?.version||0,tplId:tpl?.id||'',snapshot,content};
+    return {title:o.no+' 销售合同',sourceVersion:o.version||0,templateVersion:tpl?.version||0,tplId:tpl?.id||'',snapshot,content,contentFormat:'text'};
   }
   route('POST','/api/orders/sales/:id/contract-preview',ctx=>contractPreview(ctx,ctx.params.id),{perm:'sales'});
   route('POST','/api/orders/sales/:id/contracts',ctx=>request(ctx,'order-contract:'+ctx.params.id,()=>{
@@ -923,13 +933,27 @@ exports.createGapFeatures = function (d) {
     const existing=list('contracts').filter(c=>c.orderKind==='sales'&&c.orderId===o.id&&c.status!=='已终止'&&c.sourceSnapshot);
     if(existing.length&&!ctx.body.newRevision){const c=existing[0];if(!d.contractAccess(c,ctx))fail('无权查看已有合同',403);return maskContract(ctx,{...c,existing:true});}
     const preview=contractPreview(ctx,o.id), content=ctx.body.content??preview.content;
-    const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||preview.title,kind:'销售合同',partyType:'customer',partyId:o.customerId,partyName:preview.snapshot.customer.name,orderKind:'sales',orderId:o.id,amount:preview.snapshot.amount,date:ctx.body.date||d.today(),status:'草稿',tplId:preview.tplId,content}},null,true);
-    Object.assign(c,{currency:preview.snapshot.currency,sourceVersion:preview.sourceVersion,templateVersion:preview.templateVersion,sourceSnapshot:preview.snapshot,contentHash:hash(c.content),generationKey:ctx.body.idempotencyKey,revision:existing.length+1,previousContractId:existing[0]?.id||'',...(o.projectId?{projectId:o.projectId}:{})});
+    const contentFormat=ctx.body.contentFormat||(preview.contentFormat==='richtext'?'richtext':'text');
+    const contentHtml=contentFormat==='richtext'?(ctx.body.contentHtml??preview.contentHtml):undefined;
+    const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||preview.title,kind:'销售合同',partyType:'customer',partyId:o.customerId,partyName:preview.snapshot.customer.name,orderKind:'sales',orderId:o.id,amount:preview.snapshot.amount,date:ctx.body.date||d.today(),status:'草稿',tplId:preview.tplId,content,contentFormat,...(contentHtml!==undefined?{contentHtml}:{}),...(preview.layout?{layout:preview.layout}:{})}},null,true);
+    Object.assign(c,{currency:preview.snapshot.currency,sourceVersion:preview.sourceVersion,templateVersion:preview.templateVersion,sourceSnapshot:preview.snapshot,contentHash:c.contentFormat==='richtext'?hash(c.content+'\n<!--html-->\n'+(c.contentHtml||'')):hash(c.content),richWarnings:preview.richWarnings||[],generationKey:ctx.body.idempotencyKey,revision:existing.length+1,previousContractId:existing[0]?.id||'',...(o.projectId?{projectId:o.projectId}:{})});
     put('contracts',c);return c;
   }),{perm:'sales'});
   route('POST','/api/contracts/:id/refresh-from-order',ctx=>request(ctx,'contract-refresh:'+ctx.params.id,()=>{
     const c=get('contracts',ctx.params.id)||fail('合同不存在',404);if(!d.contractAccess(c,ctx))fail('无权刷新合同',403);checkVersion(c,ctx.body);if(c.status!=='草稿'||!c.sourceSnapshot)fail('只能刷新订单生成的合同草稿');
-    const p=contractPreview({...ctx,body:{tplId:c.tplId}},c.orderId);c.content=p.content.replaceAll('{{合同编号}}',c.no);c.amount=p.snapshot.amount;c.currency=p.snapshot.currency;c.sourceSnapshot=p.snapshot;c.sourceVersion=p.sourceVersion;c.templateVersion=p.templateVersion;c.contentHash=hash(c.content);put('contracts',c);audit(ctx,'刷新合同草稿',c.no);return c;
+    const p=contractPreview({...ctx,body:{tplId:c.tplId}},c.orderId);
+    c.content=p.content.replaceAll('{{合同编号}}',c.no);
+    if(p.contentFormat==='richtext'){
+      c.contentFormat='richtext';
+      c.contentHtml=contractRich.replaceContractNoInHtml(p.contentHtml,c.no);
+      c.richWarnings=p.richWarnings||[];
+    }else if(c.contentFormat==='richtext'){
+      c.contentFormat='text';
+      c.contentHtml='';
+    }
+    c.amount=p.snapshot.amount;c.currency=p.snapshot.currency;c.sourceSnapshot=p.snapshot;c.sourceVersion=p.sourceVersion;c.templateVersion=p.templateVersion;
+    c.contentHash=c.contentFormat==='richtext'?hash(c.content+'\n<!--html-->\n'+(c.contentHtml||'')):hash(c.content);
+    put('contracts',c);audit(ctx,'刷新合同草稿',c.no);return c;
   }),{perm:'sales'});
   function maskContract(ctx,c){if(!c.sourceSnapshot)return c;return {...c,sourceSnapshot:{...c.sourceSnapshot,items:c.sourceSnapshot.items.map(i=>({...i,customValues:Object.fromEntries(Object.entries(i.customValues||{}).filter(([id])=>{const f=fields().find(f=>f.id===id);return f&&allowed(ctx,f.readPerm);})),customFieldLabels:Object.fromEntries(Object.entries(i.customFieldLabels||{}).filter(([id])=>{const f=fields().find(f=>f.id===id);return f&&allowed(ctx,f.readPerm);}))}))}};}
   const accounting = require('./accounting').createAccounting({...d,request,checkVersion,hash});

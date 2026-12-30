@@ -4,6 +4,7 @@
 !src/open-api.js
 !src/inventory-overview.js
 !src/special-materials.js
+!src/contract-richtext.js
 !src/gap-features.js
 !src/tax-money.js
 !src/currency.js
