@@ -24247,21 +24247,124 @@ function saveContract(ctx, id, noTx = false) {
     const orderRec = orderKind && orderId ? get(orderKind === 'grain' ? 'grainDocs' : ORD[orderKind].col, orderId) : null;
     const amount = round2(Math.max(0, Number(b.amount || 0)));
     const base = old || { id: uid(), no: nextNo(CONTRACT), createdAt: new Date().toISOString(), creator: ctx.user.name, creatorId: ctx.user.id };
+    const isLockedContract = !!(old?.sourceSnapshot && old.status !== '草稿');
+    const effDate = isDate(b.date) ? b.date : (old ? old.date : today());
+    const preliminaryLayout = sanitizeContractLayout(b.layout, old?.layout);
+    const buildDirectContractVars = () => {
+      let effPartyRec = partyRec;
+      let effPartyType = partyType;
+      if (!effPartyRec && orderRec) {
+        if (orderKind === 'sales' && orderRec.customerId) {
+          const cand = get('customers', orderRec.customerId);
+          if (cand && canSeeCustomer(cand, ctx)) {
+            effPartyRec = cand;
+            if (!effPartyType) effPartyType = 'customer';
+          }
+        } else if (orderKind === 'purchase' && orderRec.supplierId) {
+          const cand = get('suppliers', orderRec.supplierId);
+          if (cand) {
+            effPartyRec = cand;
+            if (!effPartyType) effPartyType = 'supplier';
+          }
+        }
+      }
+      if (!effPartyType) effPartyType = orderKind === 'purchase' ? 'supplier' : (orderKind === 'sales' ? 'customer' : '');
+      const currency = orderRec?.currency || old?.currency || 'CNY';
+      const label = currency === 'CNY' ? '元' : currency;
+      const rawItems = Array.isArray(orderRec?.items)
+        ? orderRec.items
+        : (orderRec && orderKind === 'grain' ? [{ productId: orderRec.productId, qty: orderRec.netWeight, unit: orderRec.weightUnit || orderRec.unit, price: orderRec.unitPrice }] : []);
+      const items = rawItems.map(i => {
+        const pr = get('products', i.productId) || {};
+        return {
+          docNo: orderRec?.no || '',
+          sku: pr.sku || i.sku || '',
+          name: pr.name || i.name || '',
+          spec: pr.spec || i.spec || '',
+          category: pr.category || '',
+          brand: pr.brand || '',
+          color: pr.color || '',
+          barcode: pr.barcode || '',
+          note: orderKind === 'grain' ? '' : (i.note || i.remark || ''),
+          unit: i.unit || pr.unit || '',
+          qty: i.uqty ?? i.qty ?? 0,
+          price: i.uprice ?? i.price ?? 0,
+          lineDiscount: i.lineDiscount || 0,
+        };
+      });
+      const itemsTableConfig = preliminaryLayout?.itemsTable || null;
+      const itemsTable = items.length ? CONTRACT_RICH.renderContractItemsTableMarkdown(items, { label, itemsTableConfig }) : '';
+      const itemsTableHtml = items.length ? CONTRACT_RICH.renderContractItemsTableHtml(items, { label, itemsTableConfig }) : '';
+      const itemsText = items.map(i => [i.name, i.spec, `${i.qty} ${i.unit}`, `${i.price} ${label}`].filter(Boolean).join(' | ')).join('\n');
+      const deliveryTerm = orderKind === 'sales' && orderRec
+        ? CONTRACT_RICH.resolveContractDeliveryTerm([{ no: orderRec.no, deliveryTerm: orderRec.deliveryTerm || '' }])
+        : '';
+      const vars = CONTRACT_RICH.buildContractVariables({
+        kind,
+        partyType: effPartyType,
+        company: getMeta('settings', {}),
+        party: effPartyRec || { name: partyName },
+        partyName,
+        orders: orderRec ? [orderRec] : [],
+        orderAddress: orderRec?.address || '',
+        currency,
+        amount,
+        shippingFee: Number(orderRec?.shippingFee || 0),
+        discount: Number(orderRec?.discount || 0),
+        deposit: Number(orderRec?.deposit || 0),
+        netAmount: orderRec?.taxSummary?.netCents == null ? null : orderRec.taxSummary.netCents / 100,
+        taxAmount: orderRec?.taxSummary?.taxCents == null ? null : orderRec.taxSummary.taxCents / 100,
+        remark: orderRec?.remark || orderRec?.note || '',
+        deliveryTerm,
+        date: effDate,
+        no: base.no,
+        orderNo: orderRec?.no || '',
+        itemsText,
+        itemsTable,
+      });
+      return { vars, itemsTableHtml, itemCount: items.length };
+    };
     const wantRich = b.contentFormat === 'richtext' || (b.contentFormat === undefined && old?.contentFormat === 'richtext' && b.contentHtml !== undefined) || (b.contentFormat === undefined && old?.contentFormat === 'richtext' && b.content === undefined);
     let content, contentFormat, contentHtml, richWarnings;
+    let directExpandedItemsTableIndices = null;
     if (wantRich) {
+      const rawHtml = String(b.contentHtml ?? old?.contentHtml ?? '');
+      const hasVarToken = !isLockedContract && /\{\{/.test(CONTRACT_RICH.normalizeSplitTemplateVars(rawHtml));
       let cleaned;
-      try { cleaned = CONTRACT_RICH.sanitizeContractHtml(b.contentHtml ?? old?.contentHtml ?? '', { strict: true }); }
-      catch (e) { fail(e.message, 400); }
+      if (hasVarToken) {
+        const directCtx = buildDirectContractVars();
+        try {
+          cleaned = CONTRACT_RICH.substituteContractHtml(rawHtml, directCtx.vars, {
+            itemsTableHtml: directCtx.itemsTableHtml,
+            expectedItemCount: directCtx.itemCount,
+            strict: true,
+          });
+        } catch (e) { fail(e.message, 400); }
+      } else {
+        try { cleaned = CONTRACT_RICH.sanitizeContractHtml(rawHtml, { strict: true }); }
+        catch (e) { fail(e.message, 400); }
+      }
       const finalHtml = CONTRACT_RICH.replaceContractNoInHtml(cleaned.html, base.no);
-      const plainSource = b.content != null && String(b.content).trim() ? String(b.content) : CONTRACT_RICH.extractPlainTextFromHtml(finalHtml);
+      const plainSource = (!hasVarToken && b.content != null && String(b.content).trim())
+        ? String(b.content)
+        : CONTRACT_RICH.extractPlainTextFromHtml(finalHtml);
       content = plainSource.slice(0, CONTRACT_RICH.MAX_PLAIN_TEXT_CHARS).replace(/\{\{合同编号\}\}/g, base.no).replace(/(合同编号[：:]\s*)自动生成/g, '$1' + base.no);
       contentFormat = 'richtext';
       contentHtml = finalHtml;
       richWarnings = cleaned.warnings;
     } else {
       const rawContent = String(b.content || '').slice(0, 20000);
-      content = rawContent.replace(/\{\{合同编号\}\}/g, base.no).replace(/(合同编号[：:]\s*)自动生成/g, '$1' + base.no);
+      const hasVarToken = !isLockedContract && /\{\{[A-Za-z0-9_\u4e00-\u9fa5]+\}\}/.test(rawContent);
+      if (hasVarToken) {
+        const directCtx = buildDirectContractVars();
+        const subPlain = CONTRACT_RICH.substituteContractPlainText(rawContent, directCtx.vars);
+        content = subPlain.content.slice(0, 20000).replace(/\{\{合同编号\}\}/g, base.no).replace(/(合同编号[：:]\s*)自动生成/g, '$1' + base.no);
+        if (rawContent.includes('{{itemsTable}}') && preliminaryLayout?.itemsTable) {
+          directExpandedItemsTableIndices = subPlain.itemsTableIndices;
+        }
+      } else {
+        content = rawContent.replace(/\{\{合同编号\}\}/g, base.no).replace(/(合同编号[：:]\s*)自动生成/g, '$1' + base.no);
+      }
       if (b.contentFormat === 'text') {
         contentFormat = 'text';
         contentHtml = '';
@@ -24274,7 +24377,7 @@ function saveContract(ctx, id, noTx = false) {
     const nextSections = Array.isArray(b.sections)
       ? b.sections.slice(0, 40).map(s => ({ heading: str(s.heading, 100), text: str(s.text, 2000), columns: [1, 2, 3].includes(Number(s.columns)) ? Number(s.columns) : 0 }))
       : ((b.content !== undefined && old && String(b.content) !== String(old.content || '')) ? undefined : (old?.sections || undefined));
-    let nextLayout = sanitizeContractLayout(b.layout, old?.layout);
+    let nextLayout = preliminaryLayout;
     const effFormat = contentFormat !== undefined ? contentFormat : (old?.contentFormat || 'text');
     if (effFormat === 'richtext') {
       if (nextLayout && 'itemsTableIndices' in nextLayout) {
@@ -24284,7 +24387,11 @@ function saveContract(ctx, id, noTx = false) {
     } else {
       const newSource = (Array.isArray(nextSections) && nextSections.length) ? nextSections : (content || '');
       const isTemplateRegen = b.itemsTableIndicesSource === 'template' || (!!b.tplId && !!old && b.tplId !== old.tplId);
-      if (old && old.contentFormat !== 'richtext' && Array.isArray(old.layout?.itemsTableIndices) && !isTemplateRegen) {
+      if (Array.isArray(directExpandedItemsTableIndices)) {
+        if (nextLayout && nextLayout.itemsTable) {
+          nextLayout = { ...nextLayout, itemsTableIndices: directExpandedItemsTableIndices };
+        }
+      } else if (old && old.contentFormat !== 'richtext' && Array.isArray(old.layout?.itemsTableIndices) && !isTemplateRegen) {
         const oldSource = (Array.isArray(old.sections) && old.sections.length) ? old.sections : (old.content || '');
         const relocated = CONTRACT_RICH.relocatePlainItemsTableIndices(oldSource, old.layout.itemsTableIndices, newSource);
         if (nextLayout && nextLayout.itemsTable && Array.isArray(relocated)) {
@@ -24303,7 +24410,7 @@ function saveContract(ctx, id, noTx = false) {
       title, kind, category: str(b.category, 40) || (old && old.category) || kind,
       partyType, partyId: partyRec ? partyRec.id : '', partyName,
       orderKind: orderRec ? orderKind : '', orderId: orderRec ? orderRec.id : '', orderNo: orderRec ? orderRec.no : '',
-      amount, date: isDate(b.date) ? b.date : (old ? old.date : today()),
+      amount, date: effDate,
       startDate: isDate(b.startDate) ? b.startDate : '', endDate: isDate(b.endDate) ? b.endDate : '',
       status: ['草稿', '执行中', '已完成', '已终止'].includes(b.status) ? b.status : (old ? old.status : '执行中'),
       tplId: str(b.tplId, 64), content, note: str(b.note, 300),

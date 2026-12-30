@@ -372,3 +372,185 @@ test('6. Live HTTP/SQLite: foreign-currency (USD) sales contract never emits RMB
   assert.ok(!/[元角分]/.test(pvUsd.body.contentHtml), 'USD contract HTML must not contain RMB units');
   assert.ok(pvUsd.body.contentHtml.includes('Overseas Buyer LLC') && pvUsd.body.contentHtml.includes('合成出口科技有限公司'));
 });
+
+test('7. P2-1 Canonical cents rounding consistency across lowercase, formatted, and uppercase', () => {
+  const cases = [
+    [2.675, 'CNY', '2.68', '¥2.68', '贰元陆角捌分'],
+    [-1.125, 'CNY', '-1.13', '-¥1.13', '负壹元壹角叁分'],
+    [1.005, 'CNY', '1.01', '¥1.01', '壹元零壹分'],
+    [-1.005, 'CNY', '-1.01', '-¥1.01', '负壹元零壹分'],
+    [-0.001, 'CNY', '0.00', '¥0.00', '零元整'],
+    [0, 'CNY', '0.00', '¥0.00', '零元整'],
+    [4500, 'CNY', '4500.00', '¥4,500.00', '肆仟伍佰元整'],
+    [4500.56, 'CNY', '4500.56', '¥4,500.56', '肆仟伍佰元伍角陆分'],
+    [2.675, 'USD', '2.68', 'USD 2.68', 'USD 2.68（非人民币，不适用人民币大写）'],
+    [-1.125, 'USD', '-1.13', '-USD 1.13', '-USD 1.13（非人民币，不适用人民币大写）'],
+  ];
+  for (const [val, cur, expFixed, expFmt, expUpper] of cases) {
+    assert.equal(cv.formatCurrencyAmount(val, cur), expFmt, `formatCurrencyAmount(${val}, ${cur})`);
+    assert.equal(cv.formatContractAmountUpper(val, cur), expUpper, `formatContractAmountUpper(${val}, ${cur})`);
+    const vars = cv.buildContractVariables({
+      kind: '销售合同', currency: cur,
+      amount: val, netAmount: val, taxAmount: val, shippingFee: val, discount: val, deposit: val,
+    });
+    assert.equal(vars.amount, expFixed, `vars.amount(${val}, ${cur})`);
+    assert.equal(vars.amountFormatted, expFmt, `vars.amountFormatted(${val}, ${cur})`);
+    assert.equal(vars.amountUpper, expUpper, `vars.amountUpper(${val}, ${cur})`);
+    assert.equal(vars.netAmount, expFixed);
+    assert.equal(vars.netAmountUpper, expUpper);
+    assert.equal(vars.taxAmount, expFixed);
+    assert.equal(vars.taxAmountUpper, expUpper);
+    assert.equal(vars.shippingFee, expFixed);
+    assert.equal(vars.shippingFeeUpper, expUpper);
+    assert.equal(vars.discount, expFixed);
+    assert.equal(vars.discountUpper, expUpper);
+    assert.equal(vars.deposit, expFixed);
+    assert.equal(vars.depositUpper, expUpper);
+  }
+  assert.equal(cv.toCanonicalCents(2.675), 268);
+  assert.equal(cv.toCanonicalCents(-1.125), -113);
+  assert.equal(cv.toCanonicalCents(-0.001), 0);
+  assert.equal(cr.toCanonicalCents(2.675), 268);
+});
+
+test('8. P2-2 Legacy partyAddress/partyPhone strictly match v3.2.1 without regAddress/regPhone fallback', () => {
+  const company = { company: '本方公司', invoiceTitle: '本方有限公司', taxId: '91000000000000001A' };
+  const custRegOnly = {
+    name: '仅注册资料客户',
+    invoiceTitle: '仅注册资料客户有限公司',
+    address: '',
+    phone: '',
+    regAddress: '注册地址88号',
+    regPhone: '010-88889999',
+  };
+  const vRegOnly = cv.buildContractVariables({
+    kind: '销售合同', partyType: 'customer', company, party: custRegOnly, orderAddress: '', amount: 100,
+  });
+  // Legacy template tokens stay empty (exact v3.2.1 semantics)
+  assert.equal(vRegOnly.partyAddress, '');
+  assert.equal(vRegOnly.partyPhone, '');
+  // New direction-aware tokens read regAddress / regPhone
+  assert.equal(vRegOnly.buyerAddress, '注册地址88号');
+  assert.equal(vRegOnly.buyerPhone, '010-88889999');
+
+  // Side-by-side legacy vs new substitution output
+  const legacyRendered = cr.substituteContractPlainText('地址：{{partyAddress}}|电话：{{partyPhone}}', vRegOnly).content;
+  const newRendered = cr.substituteContractPlainText('地址：{{buyerAddress}}|电话：{{buyerPhone}}', vRegOnly).content;
+  assert.equal(legacyRendered, '地址：|电话：');
+  assert.equal(newRendered, '地址：注册地址88号|电话：010-88889999');
+
+  // Customer with ordinary address/phone still populates both legacy and new
+  const custOrdinary = {
+    name: '普通资料客户',
+    address: '收货地址66号',
+    phone: '13800006666',
+    regAddress: '注册地址99号',
+    regPhone: '010-99990000',
+  };
+  const vOrd = cv.buildContractVariables({
+    kind: '销售合同', partyType: 'customer', company, party: custOrdinary, orderAddress: '订单地址11号', amount: 100,
+  });
+  assert.equal(vOrd.partyAddress, '订单地址11号');
+  assert.equal(vOrd.partyPhone, '13800006666');
+  assert.equal(vOrd.buyerAddress, '注册地址99号');
+  assert.equal(vOrd.buyerPhone, '13800006666');
+});
+
+test('9. P1 Direct contract create/edit (plain & rich table) resolves variables while templates preserve placeholders and locked snapshots stay immutable', async t => {
+  const h = await startServer(t);
+  const setRes = await h.req('PUT', '/api/settings', {
+    company: '直建卖方',
+    invoiceTitle: '直建卖方科技有限公司',
+    taxId: '91310000000000077A',
+    regAddress: '直建卖方路 77 号',
+    regPhone: '021-77770001',
+    bankName: '直建示范银行',
+    bankAccount: '6222 7777 0000 0001',
+    modules: ['dashboard', 'inventory', 'products', 'purchase', 'sales', 'parties', 'finance', 'reports', 'agri'],
+    orderApprove: { sales: false, purchase: false },
+  }, h.token);
+  assert.equal(setRes.status, 200);
+
+  const prodRes = await h.req('POST', '/api/products', { sku: 'DC-001', name: '直建测试阀', unit: '件', price: 450, cost: 200 }, h.token);
+  const custRes = await h.req('POST', '/api/customers', {
+    name: '直建客户甲', invoiceTitle: '直建客户甲有限公司', taxId: '91310000000000088B',
+    regAddress: '直建客户路 88 号', bankName: '直建客户银行', bankAccount: '6222 8888 0000 0002',
+    contact: '陈工', phone: '13800008888',
+  }, h.token);
+  const soRes = await h.req('POST', '/api/orders/sales', {
+    partyId: custRes.body.id, date: todayStr(), paymentDays: 30,
+    items: [{ productId: prodRes.body.id, qty: 10, price: 450, unit: '件' }],
+  }, h.token);
+  assert.equal(soRes.status, 200);
+
+  // Template MUST keep raw placeholders for reuse
+  const tplRes = await h.req('POST', '/api/contract-tpls', {
+    name: '直建复用模板', kind: '销售合同', bodyFormat: 'text',
+    body: '供方：{{sellerName}}，金额：{{amount}}，大写：{{amountUpper}}',
+  }, h.token);
+  assert.equal(tplRes.status, 200);
+  assert.ok(tplRes.body.body.includes('{{sellerName}}') && tplRes.body.body.includes('{{amountUpper}}'), 'template must keep placeholders');
+
+  // Direct plain-text POST /api/contracts (no template)
+  const plainCreate = await h.req('POST', '/api/contracts', {
+    title: '直建纯文本合同', kind: '销售合同', partyType: 'customer', partyId: custRes.body.id,
+    partyName: custRes.body.name, orderKind: 'sales', orderId: soRes.body.id,
+    amount: 4500, date: todayStr(), status: '草稿', contentFormat: 'text',
+    content: '编号：{{no}}\n供方：{{sellerName}}\n需方：{{buyerName}}（{{buyerTaxNo}}）\n总额：{{amount}}（{{amountFormatted}}）\n大写：{{amountUpper}}\n手工条款：质保十二个月。',
+  }, h.token);
+  assert.equal(plainCreate.status, 200, JSON.stringify(plainCreate.body));
+  assert.ok(!/\{\{[A-Za-z0-9_\u4e00-\u9fa5]+\}\}/.test(plainCreate.body.content), 'no raw placeholders in plain save: ' + plainCreate.body.content);
+  assert.ok(plainCreate.body.content.includes(plainCreate.body.no));
+  assert.ok(plainCreate.body.content.includes('直建卖方科技有限公司'));
+  assert.ok(plainCreate.body.content.includes('直建客户甲有限公司'));
+  assert.ok(plainCreate.body.content.includes('91310000000000088B'));
+  assert.ok(plainCreate.body.content.includes('4500.00'));
+  assert.ok(plainCreate.body.content.includes('¥4,500.00'));
+  assert.ok(plainCreate.body.content.includes('肆仟伍佰元整'));
+  assert.ok(plainCreate.body.content.includes('手工条款：质保十二个月。'));
+
+  // Direct rich-text POST /api/contracts with table cells (no template)
+  const richCreate = await h.req('POST', '/api/contracts', {
+    title: '直建富文本合同', kind: '销售合同', partyType: 'customer', partyId: custRes.body.id,
+    partyName: custRes.body.name, orderKind: 'sales', orderId: soRes.body.id,
+    amount: 4500, date: todayStr(), status: '草稿', contentFormat: 'richtext',
+    contentHtml: '<table><tr><td>编号：{{no}}</td><td>供方：{{sellerName}}</td></tr><tr><td>金额：{{amount}}</td><td>大写：{{amountUpper}}</td></tr></table><p>手工约定：验收后付款。</p>',
+  }, h.token);
+  assert.equal(richCreate.status, 200, JSON.stringify(richCreate.body));
+  assert.ok(!/\{\{[A-Za-z0-9_\u4e00-\u9fa5]+\}\}/.test(richCreate.body.contentHtml), 'no raw placeholders in rich HTML: ' + richCreate.body.contentHtml);
+  assert.ok(!/\{\{[A-Za-z0-9_\u4e00-\u9fa5]+\}\}/.test(richCreate.body.content), 'no raw placeholders in rich plain text');
+  assert.ok(richCreate.body.contentHtml.includes('直建卖方科技有限公司'));
+  assert.ok(richCreate.body.contentHtml.includes('4500.00'));
+  assert.ok(richCreate.body.contentHtml.includes('肆仟伍佰元整'));
+  assert.ok(richCreate.body.contentHtml.includes('手工约定：验收后付款。'));
+
+  // Direct PUT /api/contracts/:id editing draft contract with new variable + new amount
+  const upd = await h.req('PUT', `/api/contracts/${plainCreate.body.id}`, {
+    ...plainCreate.body, amount: 6789.5,
+    content: plainCreate.body.content + '\n补充银行：{{sellerBankName}}\n新金额大写：{{amountUpper}}',
+  }, h.token);
+  assert.equal(upd.status, 200, JSON.stringify(upd.body));
+  assert.ok(!/\{\{[A-Za-z0-9_\u4e00-\u9fa5]+\}\}/.test(upd.body.content));
+  assert.ok(upd.body.content.includes('直建示范银行'));
+  assert.ok(upd.body.content.includes('陆仟柒佰捌拾玖元伍角'));
+  assert.ok(upd.body.content.includes('手工条款：质保十二个月。'), 'manual clause preserved');
+
+  // Re-fetch via /api/data confirms persisted resolved values
+  const dataRes = await h.req('GET', '/api/data', undefined, h.token);
+  const persistedPlain = dataRes.body.data.contracts.find(x => x.id === plainCreate.body.id);
+  const persistedRich = dataRes.body.data.contracts.find(x => x.id === richCreate.body.id);
+  assert.ok(persistedPlain.content.includes('陆仟柒佰捌拾玖元伍角'));
+  assert.ok(persistedRich.contentHtml.includes('肆仟伍佰元整'));
+
+  // Direct plain POST with {{itemsTable}} updates itemsTableIndices properly
+  const tblCreate = await h.req('POST', '/api/contracts', {
+    title: '直建带明细表合同', kind: '销售合同', partyType: 'customer', partyId: custRes.body.id,
+    partyName: custRes.body.name, orderKind: 'sales', orderId: soRes.body.id,
+    amount: 4500, date: todayStr(), status: '草稿', contentFormat: 'text',
+    layout: { columns: 1, itemsTable: { version: 1, columns: [{ key: 'seq', label: '序号', visible: true, width: 10 }, { key: 'name', label: '商品名称', visible: true, width: 90 }] } },
+    content: '附件：\n| 序号 | 名称 |\n| --- | --- |\n| 1 | 赠品 |\n\n商品：\n{{itemsTable}}',
+  }, h.token);
+  assert.equal(tblCreate.status, 200, JSON.stringify(tblCreate.body));
+  assert.ok(tblCreate.body.content.includes('直建测试阀'));
+  assert.deepEqual(tblCreate.body.layout?.itemsTableIndices, [1]);
+});

@@ -14,18 +14,61 @@
 
   const TAX_UNCLEAR_TEXT = '未明确税务口径';
 
+  function toCanonicalCents(value) {
+    if (value == null || value === '') return null;
+    const num = Number(value);
+    if (!Number.isFinite(num)) return null;
+    if (num === 0) return 0;
+    const neg = num < 0;
+    // Normalize IEEE-754 float noise to 15 significant digits, then round half away from zero to integer cents.
+    const absStr = Math.abs(num).toPrecision(15);
+    const m = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(absStr);
+    if (!m) return null;
+    const digitsRaw = m[1] + (m[2] || '');
+    const exp = m[3] ? parseInt(m[3], 10) : 0;
+    const decLen = (m[2] || '').length;
+    const shift = exp - decLen + 2;
+    let absCents;
+    if (shift >= 0) {
+      absCents = Number(digitsRaw + '0'.repeat(shift));
+    } else {
+      const cut = digitsRaw.length + shift;
+      if (cut < 0) {
+        absCents = 0;
+      } else if (cut === 0) {
+        absCents = Number(digitsRaw[0] || '0') >= 5 ? 1 : 0;
+      } else {
+        absCents = Number(digitsRaw.slice(0, cut)) + (Number(digitsRaw[cut] || '0') >= 5 ? 1 : 0);
+      }
+    }
+    if (!Number.isFinite(absCents)) return null;
+    if (absCents === 0) return 0;
+    return neg ? -absCents : absCents;
+  }
+
+  function formatFixed2FromCents(cents) {
+    if (cents == null || !Number.isFinite(cents)) return '';
+    const c = Math.trunc(cents);
+    const neg = c < 0;
+    const abs = Math.abs(c);
+    const intPart = Math.floor(abs / 100);
+    const fracPart = String(abs % 100).padStart(2, '0');
+    return (neg ? '-' : '') + intPart + '.' + fracPart;
+  }
+
+  function formatCommasFromCents(cents) {
+    if (cents == null || !Number.isFinite(cents)) return '';
+    const c = Math.trunc(cents);
+    const neg = c < 0;
+    const abs = Math.abs(c);
+    const intPart = String(Math.floor(abs / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    const fracPart = String(abs % 100).padStart(2, '0');
+    return (neg ? '-' : '') + intPart + '.' + fracPart;
+  }
+
   function formatNumberWithCommas(value) {
-    if (value == null || value === '') return '';
-    const n = Number(value);
-    if (!Number.isFinite(n)) return '';
-    const neg = n < 0;
-    const abs = Math.abs(Math.round(n * 100) / 100);
-    const fixed = abs.toFixed(2);
-    const dot = fixed.indexOf('.');
-    const intPart = dot >= 0 ? fixed.slice(0, dot) : fixed;
-    const decPart = dot >= 0 ? fixed.slice(dot) : '.00';
-    const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-    return (neg && abs > 0 ? '-' : '') + withCommas + decPart;
+    const cents = toCanonicalCents(value);
+    return cents == null ? '' : formatCommasFromCents(cents);
   }
 
   function normalizeCurrencyCode(currency) {
@@ -38,24 +81,30 @@
     return c === 'CNY' || c === 'RMB';
   }
 
-  function formatCurrencyAmount(value, currency) {
-    const formatted = formatNumberWithCommas(value);
-    if (!formatted) return '';
+  function formatCurrencyFromCents(cents, currency) {
+    if (cents == null || !Number.isFinite(cents)) return '';
+    const c = Math.trunc(cents);
+    const neg = c < 0;
+    const absCommas = formatCommasFromCents(Math.abs(c));
     const cur = normalizeCurrencyCode(currency);
-    if (isRmbCurrency(cur)) return '¥' + formatted;
-    return cur + ' ' + formatted;
+    if (isRmbCurrency(cur)) return (neg ? '-¥' : '¥') + absCommas;
+    return (neg ? '-' : '') + cur + ' ' + absCommas;
   }
 
-  function formatRmbUpper(value) {
-    if (value == null || value === '') return '';
-    const num = Number(value);
-    if (!Number.isFinite(num)) return '';
+  function formatCurrencyAmount(value, currency) {
+    const cents = toCanonicalCents(value);
+    return cents == null ? '' : formatCurrencyFromCents(cents, currency);
+  }
+
+  function formatRmbUpperFromCents(rawCents) {
+    if (rawCents == null || !Number.isFinite(rawCents)) return '';
+    const signedCents = Math.trunc(rawCents);
     const D = '零壹贰叁肆伍陆柒捌玖';
     const small = ['', '拾', '佰', '仟'];
     const sectionUnits = ['', '万', '亿', '万亿'];
-    const cents = Math.round(Math.abs(num) * 100);
+    const cents = Math.abs(signedCents);
     if (cents === 0) return '零元整';
-    const sign = num < 0 ? '负' : '';
+    const sign = signedCents < 0 ? '负' : '';
     const jiao = Math.floor(cents / 10) % 10;
     const fen = cents % 10;
     let integer = Math.floor(cents / 100);
@@ -119,13 +168,21 @@
     return out;
   }
 
-  function formatContractAmountUpper(value, currency) {
-    if (value == null || value === '') return '';
-    const num = Number(value);
-    if (!Number.isFinite(num)) return '';
+  function formatRmbUpper(value) {
+    const cents = toCanonicalCents(value);
+    return cents == null ? '' : formatRmbUpperFromCents(cents);
+  }
+
+  function formatContractAmountUpperFromCents(cents, currency) {
+    if (cents == null || !Number.isFinite(cents)) return '';
     const cur = normalizeCurrencyCode(currency);
-    if (isRmbCurrency(cur)) return formatRmbUpper(num);
-    return `${cur} ${formatNumberWithCommas(num)}（非人民币，不适用人民币大写）`;
+    if (isRmbCurrency(cur)) return formatRmbUpperFromCents(cents);
+    return `${formatCurrencyFromCents(cents, cur)}（非人民币，不适用人民币大写）`;
+  }
+
+  function formatContractAmountUpper(value, currency) {
+    const cents = toCanonicalCents(value);
+    return cents == null ? '' : formatContractAmountUpperFromCents(cents, currency);
   }
 
   function resolveContractTaxNo(obj) {
@@ -194,11 +251,12 @@
       legacyName: String(partyName || p.name || '').trim(),
       taxNo: resolveContractTaxNo(p),
       address: String(p.regAddress || p.address || orderAddress || '').trim(),
-      legacyAddress: String(orderAddress || p.address || p.regAddress || '').trim(),
+      legacyAddress: String(orderAddress || p.address || '').trim(),
       bankName: String(p.bankName || '').trim(),
       bankAccount: String(p.bankAccount || '').trim(),
       contact: String(p.contact || '').trim(),
       phone: String(p.phone || p.regPhone || '').trim(),
+      legacyPhone: String(p.phone || '').trim(),
     };
     return {
       isWeBuyer,
@@ -568,16 +626,16 @@
     },
     {
       key: 'partyPhone', token: '{{partyPhone}}', category: 'party_quick', label: '对方电话',
-      desc: '兼容旧模板，取客户/供应商档案联系电话。',
-      source: '客户/供应商档案电话', example: '13800000000',
-      emptyHint: '未填写时留空。',
+      desc: '兼容旧模板，仅取客户/供应商档案普通联系电话（phone），不回退注册电话。',
+      source: '客户/供应商档案联系电话（不含注册电话）', example: '13800000000',
+      emptyHint: '未维护普通联系电话时留空（与旧版一致）。',
       keywords: '乙方 对方 电话 party phone', legacy: true,
     },
     {
       key: 'partyAddress', token: '{{partyAddress}}', category: 'party_quick', label: '对方地址',
-      desc: '兼容旧模板，优先取订单地址，其次取往来档案地址。',
-      source: '订单地址 / 往来档案地址', example: '示例市示例路 2 号',
-      emptyHint: '未填写时留空。',
+      desc: '兼容旧模板，仅优先取订单地址，其次取往来档案普通地址（address），不回退注册地址。',
+      source: '订单地址 / 往来档案普通地址（不含注册地址）', example: '示例市示例路 2 号',
+      emptyHint: '未维护订单地址或普通地址时留空（与旧版一致）。',
       keywords: '乙方 对方 地址 party address', legacy: true,
     },
     {
@@ -634,13 +692,17 @@
       ? String(paymentTerms || '').trim()
       : resolveContractPaymentTerms(orders, party);
 
-    const amtNum = toNum(amount);
-    const shipNum = toNum(shippingFee);
-    const discNum = toNum(discount);
-    const depNum = toNum(deposit);
+    const amtCents = toCanonicalCents(toNum(amount)) || 0;
+    const shipCents = toCanonicalCents(toNum(shippingFee)) || 0;
+    const discCents = toCanonicalCents(toNum(discount)) || 0;
+    const depCents = toCanonicalCents(toNum(deposit)) || 0;
 
-    const netOk = netAmount !== null && netAmount !== undefined && netAmount !== '' && Number.isFinite(Number(netAmount));
-    const taxOk = taxAmount !== null && taxAmount !== undefined && taxAmount !== '' && Number.isFinite(Number(taxAmount));
+    const netCents = (netAmount !== null && netAmount !== undefined && netAmount !== '' && Number.isFinite(Number(netAmount)))
+      ? toCanonicalCents(Number(netAmount))
+      : null;
+    const taxCents = (taxAmount !== null && taxAmount !== undefined && taxAmount !== '' && Number.isFinite(Number(taxAmount)))
+      ? toCanonicalCents(Number(taxAmount))
+      : null;
 
     return {
       currency: cur,
@@ -665,7 +727,7 @@
       party: profiles.counter.legacyName,
       partyTaxNo: profiles.counter.taxNo,
       partyContact: profiles.counter.contact,
-      partyPhone: profiles.counter.phone,
+      partyPhone: profiles.counter.legacyPhone,
       partyAddress: profiles.counter.legacyAddress,
       partyBankName: profiles.counter.bankName,
       partyBankAccount: profiles.counter.bankAccount,
@@ -687,20 +749,20 @@
       sellerContact: profiles.seller.contact,
       sellerPhone: profiles.seller.phone,
 
-      // Authoritative amounts & currency-safe uppercase
-      amount: amtNum.toFixed(2),
-      amountFormatted: formatCurrencyAmount(amtNum, cur),
-      amountUpper: formatContractAmountUpper(amtNum, cur),
-      netAmount: netOk ? Number(netAmount).toFixed(2) : TAX_UNCLEAR_TEXT,
-      netAmountUpper: netOk ? formatContractAmountUpper(Number(netAmount), cur) : TAX_UNCLEAR_TEXT,
-      taxAmount: taxOk ? Number(taxAmount).toFixed(2) : TAX_UNCLEAR_TEXT,
-      taxAmountUpper: taxOk ? formatContractAmountUpper(Number(taxAmount), cur) : TAX_UNCLEAR_TEXT,
-      shippingFee: shipNum.toFixed(2),
-      shippingFeeUpper: formatContractAmountUpper(shipNum, cur),
-      discount: discNum.toFixed(2),
-      discountUpper: formatContractAmountUpper(discNum, cur),
-      deposit: depNum.toFixed(2),
-      depositUpper: formatContractAmountUpper(depNum, cur),
+      // Authoritative amounts & currency-safe uppercase (all derived from single canonical integer cents)
+      amount: formatFixed2FromCents(amtCents),
+      amountFormatted: formatCurrencyFromCents(amtCents, cur),
+      amountUpper: formatContractAmountUpperFromCents(amtCents, cur),
+      netAmount: netCents != null ? formatFixed2FromCents(netCents) : TAX_UNCLEAR_TEXT,
+      netAmountUpper: netCents != null ? formatContractAmountUpperFromCents(netCents, cur) : TAX_UNCLEAR_TEXT,
+      taxAmount: taxCents != null ? formatFixed2FromCents(taxCents) : TAX_UNCLEAR_TEXT,
+      taxAmountUpper: taxCents != null ? formatContractAmountUpperFromCents(taxCents, cur) : TAX_UNCLEAR_TEXT,
+      shippingFee: formatFixed2FromCents(shipCents),
+      shippingFeeUpper: formatContractAmountUpperFromCents(shipCents, cur),
+      discount: formatFixed2FromCents(discCents),
+      discountUpper: formatContractAmountUpperFromCents(discCents, cur),
+      deposit: formatFixed2FromCents(depCents),
+      depositUpper: formatContractAmountUpperFromCents(depCents, cur),
 
       items: String(itemsText || ''),
       itemsTable: String(itemsTable || ''),
@@ -756,6 +818,7 @@
     TAX_UNCLEAR_TEXT,
     CONTRACT_VARIABLE_CATEGORIES,
     CONTRACT_VARIABLE_CATALOG,
+    toCanonicalCents,
     formatNumberWithCommas,
     formatCurrencyAmount,
     formatRmbUpper,

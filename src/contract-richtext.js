@@ -1636,6 +1636,7 @@ module.exports = {
   replaceContractNoInHtml,
   CONTRACT_VARIABLE_CATEGORIES: CONTRACT_VARS.CONTRACT_VARIABLE_CATEGORIES,
   CONTRACT_VARIABLE_CATALOG: CONTRACT_VARS.CONTRACT_VARIABLE_CATALOG,
+  toCanonicalCents: CONTRACT_VARS.toCanonicalCents,
   formatNumberWithCommas: CONTRACT_VARS.formatNumberWithCommas,
   formatCurrencyAmount: CONTRACT_VARS.formatCurrencyAmount,
   formatRmbUpper: CONTRACT_VARS.formatRmbUpper,
