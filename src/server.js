@@ -7970,6 +7970,22 @@ function importProducts(ctx, opts = {}) {
     const catMatcher = buildCategoryImportMatcher(getMeta('settings', {}).categories || [], list('products').map(p => p.category));
     const strictCategoryMatch = ctx.body.strictCategoryMatch === true;
     const categoryResolutions = (ctx.body.categoryResolutions && typeof ctx.body.categoryResolutions === 'object' && !Array.isArray(ctx.body.categoryResolutions)) ? ctx.body.categoryResolutions : {};
+    // Pre-scan explicit create resolutions to detect intra-batch duplicate target paths
+    const createTargetOwners = new Map();
+    for (const [resRaw, resObj] of Object.entries(categoryResolutions)) {
+      if (!resObj || typeof resObj !== 'object' || String(resObj.action || '').trim() !== 'create') continue;
+      let candTarget = '';
+      const rawParent = resObj.parent != null ? String(resObj.parent).trim() : '';
+      const rawTargetIn = resObj.target != null && String(resObj.target).trim() !== ''
+        ? String(resObj.target)
+        : (rawParent ? `${rawParent}/${resRaw}` : resRaw);
+      try { candTarget = categoryName(str(rawTargetIn, 200), true); } catch { continue; }
+      if (!candTarget) continue;
+      const key = candTarget.split('/').map(normCatToken).join('/');
+      if (!createTargetOwners.has(key)) createTargetOwners.set(key, []);
+      const owners = createTargetOwners.get(key);
+      if (!owners.includes(resRaw)) owners.push(resRaw);
+    }
     const categoriesToCreate = new Set();
     const catGroupMap = new Map();
     const allProdsImp = list('products');
@@ -8028,18 +8044,27 @@ function importProducts(ctx, opts = {}) {
       let isAutoSkuRow = false;
       const name = str(raw.name, 200);
       const rawCat = raw.category !== undefined && raw.category !== null ? String(raw.category).trim() : '';
+      let catEvaluated = false;
       let catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: rawCat ? 'unmatched' : 'empty_new', catStatusLabel: rawCat ? '未匹配待处理' : '未分类', catCandidates: [], catReason: '', catBlocking: false };
       const rowErrs = [], rowNotes = [];
       let rowStatus = '错误', rowWhName = '', rowWhId = '', rowWhShared = false;
+      let rowWhStatus = 'pending', rowWhError = '';
+      let rowUnitErrors = [], rowBaseUnit = '', rowAllowedUnits = [];
       const err = m => { rowErrs.push(m); errors.push(`第 ${line} 行：${m}`); };
       const recordCatGroup = () => {
-        if (!dryRun || !rawCat) return;
+        if (!rawCat) return;
         let g = catGroupMap.get(rawCat);
         if (!g) {
+          const pfx = extractExplicitCatPrefixGroup(rawCat);
           g = {
             rawCategory: rawCat,
+            prefixGroup: pfx ? pfx.key : '',
+            prefixGroupNum: pfx ? pfx.num : null,
+            prefixGroupLabel: pfx ? pfx.label : '',
             count: 0,
             rowNos: [],
+            _rowNoSet: new Set(),
+            evaluated: catEvaluated,
             status: catInfo.catStatus,
             statusLabel: catInfo.catStatusLabel,
             matchedCategory: catInfo.matchedCategory,
@@ -8049,10 +8074,18 @@ function importProducts(ctx, opts = {}) {
             resolution: Object.prototype.hasOwnProperty.call(categoryResolutions, rawCat) ? categoryResolutions[rawCat] : null,
           };
           catGroupMap.set(rawCat, g);
+        } else if (catEvaluated && !g.evaluated) {
+          g.evaluated = true;
+          g.status = catInfo.catStatus;
+          g.statusLabel = catInfo.catStatusLabel;
+          g.matchedCategory = catInfo.matchedCategory;
+          g.candidates = [...(catInfo.catCandidates || [])];
+          g.reason = catInfo.catReason || '';
+          g.blocking = !!catInfo.catBlocking;
         }
         g.count++;
-        if (g.rowNos.length < 20) g.rowNos.push(line);
-        if (catInfo.catBlocking) g.blocking = true;
+        if (!g._rowNoSet.has(line)) { g._rowNoSet.add(line); g.rowNos.push(line); }
+        if (catEvaluated && catInfo.catBlocking) g.blocking = true;
       };
       const finishPreview = () => {
         recordCatGroup();
@@ -8062,8 +8095,13 @@ function importProducts(ctx, opts = {}) {
             rowNo: line, sku, autoSku: isAutoSkuRow, name,
             status: rowErrs.length ? '错误' : rowStatus,
             whId: visWh ? rowWhId : '',
-            whName: visWh ? (rowWhName || '主仓') : (rowErrs.length ? '' : '主仓'),
+            whName: rowWhStatus === 'ok' ? (visWh ? (rowWhName || '主仓') : '主仓') : '',
+            whStatus: rowWhStatus,
+            whError: rowWhStatus === 'error' ? rowWhError : '',
             whShared: visWh ? rowWhShared : false,
+            unitErrors: rowUnitErrors,
+            baseUnit: rowBaseUnit,
+            allowedUnits: rowAllowedUnits,
             rawCategory: catInfo.rawCategory,
             matchedCategory: catInfo.matchedCategory,
             catStatus: catInfo.catStatus,
@@ -8139,6 +8177,7 @@ function importProducts(ctx, opts = {}) {
         }
       }
       const catRes = rawCat && Object.prototype.hasOwnProperty.call(categoryResolutions, rawCat) ? categoryResolutions[rawCat] : null;
+      if (rawCat) catEvaluated = true;
       if (rawCat && catRes && typeof catRes === 'object') {
         const act = String(catRes.action || '').trim();
         if (act === 'map') {
@@ -8152,12 +8191,57 @@ function importProducts(ctx, opts = {}) {
           fields.category = target;
           catInfo = { rawCategory: rawCat, matchedCategory: target, catStatus: 'resolved_map', catStatusLabel: '已人工指定', catCandidates: [], catReason: '', catBlocking: false };
         } else if (act === 'create') {
+          const rawParent = catRes.parent != null ? String(catRes.parent).trim() : '';
+          let validParent = '';
+          if (rawParent) {
+            try { validParent = categoryName(str(rawParent, 200), false); } catch (e) {
+              const msg = `指定的上级分类无效：${e.message}`;
+              catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: msg, catBlocking: true };
+              err(msg); return finishPreview();
+            }
+            if (!catMatcher.exactSet.has(validParent)) {
+              const msg = `指定的上级分类「${validParent}」不存在于当前分类树中`;
+              catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: msg, catBlocking: true };
+              err(msg); return finishPreview();
+            }
+          }
+          const rawTargetIn = catRes.target != null && String(catRes.target).trim() !== ''
+            ? str(catRes.target, 200)
+            : (validParent ? `${validParent}/${rawCat}` : rawCat);
           let target = '';
-          try { target = categoryName(str(catRes.target || rawCat, 200), true); } catch (e) { catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: e.message, catBlocking: true }; err(e.message); return finishPreview(); }
+          try { target = categoryName(rawTargetIn, true); } catch (e) { catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: e.message, catBlocking: true }; err(e.message); return finishPreview(); }
           if (!target) {
             const msg = '新建分类名称不能为空';
             catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: msg, catBlocking: true };
             err(msg); return finishPreview();
+          }
+          if (validParent && !target.startsWith(validParent + '/')) {
+            const msg = `新建分类路径「${target}」不在所选上级「${validParent}」下`;
+            catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '分类错误', catCandidates: [], catReason: msg, catBlocking: true };
+            err(msg); return finishPreview();
+          }
+          if (catRes.strictNew === true) {
+            const normTargetKey = target.split('/').map(normCatToken).join('/');
+            const existingNormHits = catMatcher.exactNormListMap?.get(normTargetKey) || [];
+            if (catMatcher.exactSet.has(target) || existingNormHits.length > 0) {
+              const hitLabel = existingNormHits[0] || target;
+              const msg = `分类「${hitLabel}」已存在，不能重复新建，请改选「匹配到已有分类」`;
+              catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'error', catStatusLabel: '已存在重复', catCandidates: existingNormHits.length ? existingNormHits : [target], catReason: msg, catBlocking: true };
+              err(msg); return finishPreview();
+            }
+            const owners = createTargetOwners.get(normTargetKey) || [];
+            if (owners.length > 1) {
+              const msg = `多个待匹配分类（${owners.slice(0, 4).join('、')}${owners.length > 4 ? ' 等' : ''}）指向同一新建路径「${target}」，请调整路径或改选匹配`;
+              catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'conflict', catStatusLabel: '批内路径重复', catCandidates: [], catReason: msg, catBlocking: true };
+              err(msg); return finishPreview();
+            }
+            const leafNorm = normCatToken(target.split('/').pop());
+            const sameLeafHits = (catMatcher.leafExactMap.get(leafNorm) || []).filter(p => p !== target);
+            if (sameLeafHits.length > 0 && catRes.confirmSameLeaf !== true) {
+              const msg = `已存在同名末级分类（${sameLeafHits.slice(0, 3).join('、')}${sameLeafHits.length > 3 ? ' 等' : ''}），请确认新建完整路径「${target}」或改选已有分类`;
+              catInfo = { rawCategory: rawCat, matchedCategory: '', catStatus: 'ambiguous', catStatusLabel: '同名末级待确认', catCandidates: sameLeafHits, catReason: msg, catBlocking: true };
+              err(msg); return finishPreview();
+            }
           }
           fields.category = target;
           categoriesToCreate.add(target);
@@ -8228,22 +8312,41 @@ function importProducts(ctx, opts = {}) {
         const cv = raw[ck];
         const cvTrim = cv === undefined || cv === null ? '' : String(cv).trim();
         if (unsafeCols.includes(ck) || (typeof cv === 'number' && (!Number.isSafeInteger(cv) || Math.abs(cv) >= 1e15)) || /^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(cvTrim)) {
-          err(`${cl}「${cvTrim}」为超长数字或科学计数法（精度不可信），请在 Excel 中将该列设为文本格式后重新导入`);
+          const msg = `${cl}「${cvTrim}」为超长数字或科学计数法（精度不可信），请在 Excel 中将该列设为文本格式后重新导入`;
+          if (ck === 'wh') { rowWhStatus = 'error'; rowWhError = msg; }
+          err(msg);
           return finishPreview();
         }
         if (overlongCols.includes(ck) || cvTrim.length > PROD_CODE_MAX[ck]) {
-          err(`${cl}「${cvTrim}」长度(${cvTrim.length})超过系统上限 ${PROD_CODE_MAX[ck]} 位，请修正后重新导入（禁止截断合并）`);
+          const msg = `${cl}「${cvTrim}」长度(${cvTrim.length})超过系统上限 ${PROD_CODE_MAX[ck]} 位，请修正后重新导入（禁止截断合并）`;
+          if (ck === 'wh') { rowWhStatus = 'error'; rowWhError = msg; }
+          err(msg);
           return finishPreview();
         }
       }
       if (raw.units !== undefined && raw.units !== null && String(raw.units).trim() !== '') {
         try { fields.units = cleanUnits(parseUnitsText(raw.units), fields.unit || (old && old.unit) || '个'); } catch (e) { err(e.message); return finishPreview(); }
       }
-      const unitNames = new Set([fields.unit || (old && old.unit) || '个', ...((fields.units || (old && old.units) || []).map(u => u.name))]);
+      rowBaseUnit = fields.unit || (old && old.unit) || '个';
+      rowAllowedUnits = [...new Set([rowBaseUnit, ...((fields.units || (old && old.units) || []).map(u => u.name))])];
+      const unitNames = new Set(rowAllowedUnits);
       for (const [k, label] of [['buyUnit', '默认采购单位'], ['saleUnit', '默认销售单位']]) {
         const nm = fields[k] || (old && old[k]);
-        if (nm && !unitNames.has(nm)) { err(`${label}「${nm}」不在该商品的单位设置里`); return finishPreview(); }
+        if (nm && !unitNames.has(nm)) {
+          const msg = `${label}「${nm}」不在该商品的单位设置中（可选单位：${rowAllowedUnits.join('、')}）；请改为基本单位「${rowBaseUnit}」或合法辅助单位，或新建商品留空`;
+          rowUnitErrors.push({
+            field: k,
+            label,
+            value: nm,
+            baseUnit: rowBaseUnit,
+            allowedUnits: rowAllowedUnits,
+            isNew: !old,
+            fromRow: !!fields[k],
+          });
+          err(msg);
+        }
       }
+      if (rowUnitErrors.length > 0) return finishPreview();
       const effPrimaryBarcode = fields.barcode !== undefined ? fields.barcode : (old ? (old.barcode || '') : '');
       const effUnitBarcodes = (fields.units !== undefined ? fields.units : (old && old.units) || []).map(u => u && u.barcode).filter(Boolean);
       const mine = [effPrimaryBarcode, ...effUnitBarcodes].filter(Boolean);
@@ -8324,20 +8427,31 @@ function importProducts(ctx, opts = {}) {
           rowWhRes = defaultResolved;
         }
       }
-      if (rowWhRes.error) { if (rowWhRes.status === 403) firstErrStatus = 403; err(rowWhRes.error); return finishPreview(); }
+      if (rowWhRes.error) {
+        if (rowWhRes.status === 403) firstErrStatus = 403;
+        rowWhStatus = 'error'; rowWhError = rowWhRes.error;
+        err(rowWhRes.error); return finishPreview();
+      }
       const targetWhId = rowWhRes.whId;
       const rowBin = raw.defaultBin !== undefined && String(raw.defaultBin).trim() ? str(raw.defaultBin, 80) : '';
       if (rowBin) fields.defaultBin = rowBin;
       if (!rowWhRes.explicit && ((stock !== undefined && stock > 0) || rowBin)) {
         if (!targetWhId) {
           firstErrStatus = 403;
-          err(formatWhScopeHint(ctx, '', '导入目标仓库（请填写「仓库」列或联系管理员绑定默认仓库）'));
+          const msg = formatWhScopeHint(ctx, '', '导入目标仓库（请填写「仓库」列或联系管理员绑定默认仓库）');
+          rowWhStatus = 'error'; rowWhError = msg;
+          err(msg);
           return finishPreview();
         }
-        try { assertWhAllowed(ctx, targetWhId, '导入目标仓库'); } catch (e) { firstErrStatus = 403; err(e.message); return finishPreview(); }
+        try { assertWhAllowed(ctx, targetWhId, '导入目标仓库'); } catch (e) { firstErrStatus = 403; rowWhStatus = 'error'; rowWhError = e.message; err(e.message); return finishPreview(); }
         const wCheck = whById.get(targetWhId);
-        if (wCheck && (wCheck.archived || wCheck.systemTransit)) { err(`目标仓库「${wCheck.name}」已停用或为系统在途仓`); return finishPreview(); }
+        if (wCheck && (wCheck.archived || wCheck.systemTransit)) {
+          const msg = `目标仓库「${wCheck.name}」已停用或为系统在途仓`;
+          rowWhStatus = 'error'; rowWhError = msg;
+          err(msg); return finishPreview();
+        }
       }
+      rowWhStatus = 'ok'; rowWhError = '';
       rowWhId = targetWhId || DEFAULT_WH;
       const wObj = rowWhRes.wh || whById.get(rowWhId) || null;
       rowWhName = isWhVisible(rowWhId) ? (wObj ? `${wObj.name}${wObj.shared ? '（共享仓）' : ''}` : '主仓') : '主仓';
@@ -8429,7 +8543,48 @@ function importProducts(ctx, opts = {}) {
     if (dryRun) {
       const rowErrCount = previewRows.filter(x => x.status === '错误').length;
       const hasDefWhErr = !!defaultResolved.error;
-      const categoryGroups = [...catGroupMap.values()].sort((a, b) => (b.blocking ? 1 : 0) - (a.blocking ? 1 : 0) || b.count - a.count || String(a.rawCategory).localeCompare(String(b.rawCategory), 'zh-CN'));
+      const prevCatsForLimit = Array.isArray(getMeta('settings', {}).categories) ? getMeta('settings', {}).categories : [];
+      let categoryLimitError = '';
+      if (categoriesToCreate.size > 0) {
+        try {
+          const mergedPreviewCats = categoryPaths([...prevCatsForLimit, ...categoriesToCreate], new Set(prevCatsForLimit));
+          if (mergedPreviewCats.length > 1000) categoryLimitError = `导入后分类总数将达 ${mergedPreviewCats.length} 个，超出上限 1000 个（含父级）`;
+        } catch (e) {
+          categoryLimitError = e.message;
+        }
+      }
+      const categoryGroups = [...catGroupMap.values()].map(({ evaluated, _rowNoSet, ...g }) => ({
+        ...g,
+        rowNosCount: g.rowNos.length,
+        rowNosTruncated: g.rowNos.length < g.count,
+      }))
+        .sort((a, b) => (b.blocking ? 1 : 0) - (a.blocking ? 1 : 0) || compareCatPathNatural(a.rawCategory, b.rawCategory));
+      const prefixGroupMap = new Map();
+      for (const g of categoryGroups) {
+        if (!g.prefixGroup) continue;
+        let pb = prefixGroupMap.get(g.prefixGroup);
+        if (!pb) {
+          pb = {
+            key: g.prefixGroup,
+            num: g.prefixGroupNum,
+            label: g.prefixGroupLabel || `序号 ${g.prefixGroup}`,
+            groupCount: 0,
+            pendingGroupCount: 0,
+            rowCount: 0,
+            pendingRowCount: 0,
+            rawCategories: [],
+          };
+          prefixGroupMap.set(g.prefixGroup, pb);
+        }
+        pb.groupCount++;
+        pb.rowCount += g.count;
+        if (g.blocking) { pb.pendingGroupCount++; pb.pendingRowCount += g.count; }
+        pb.rawCategories.push(g.rawCategory);
+      }
+      const prefixGroups = [...prefixGroupMap.values()].sort((a, b) => (a.num || 0) - (b.num || 0) || String(a.key).localeCompare(String(b.key), 'zh-CN'));
+      const blockingGroups = categoryGroups
+        .filter(g => g.blocking)
+        .map(g => ({ rawCategory: g.rawCategory, count: g.count, rowNos: g.rowNos, status: g.status, statusLabel: g.statusLabel, reason: g.reason || '' }));
       const catAutoMatched = categoryGroups.filter(g => ['exact', 'matched_leaf', 'matched_code', 'matched_name', 'resolved_map', 'resolved_create', 'resolved_uncategorized', 'resolved_keep'].includes(g.status)).length;
       const catNeedAction = categoryGroups.filter(g => g.blocking).length;
       const catConflict = categoryGroups.filter(g => g.status === 'conflict').length;
@@ -8441,9 +8596,12 @@ function importProducts(ctx, opts = {}) {
         defaultWhName: (hasDefWhErr || !defaultResolved.wh || !isWhVisible(defaultResolved.whId))
           ? ''
           : `${defaultResolved.wh.name}${defaultResolved.wh.shared ? '（共享仓）' : ''}`,
-        canConfirm: !hasDefWhErr && rowErrCount === 0,
+        categoryLimitError,
+        canConfirm: !hasDefWhErr && !categoryLimitError && rowErrCount === 0,
         rows: previewRows,
         categoryGroups,
+        prefixGroups,
+        blockingGroups,
         existingCategories: catMatcher.sortedPaths,
         summary: {
           total: previewRows.length,
@@ -8452,7 +8610,8 @@ function importProducts(ctx, opts = {}) {
           skipped: previewRows.filter(x => x.status === '跳过').length,
           rowError: rowErrCount,
           defaultWhError: hasDefWhErr ? 1 : 0,
-          error: rowErrCount > 0 ? rowErrCount : (hasDefWhErr ? 1 : 0),
+          categoryLimitError: categoryLimitError ? 1 : 0,
+          error: rowErrCount > 0 ? rowErrCount : (hasDefWhErr || categoryLimitError ? 1 : 0),
           catAutoMatched,
           catNeedAction,
           catConflict,
@@ -8461,7 +8620,19 @@ function importProducts(ctx, opts = {}) {
         },
       };
     }
-    if (errors.length) fail('导入失败，数据未做任何改动：\n' + errors.slice(0, 20).join('\n') + (errors.length > 20 ? `\n……共 ${errors.length} 处错误` : ''), firstErrStatus);
+    if (errors.length) {
+      const blockingSummary = [...catGroupMap.values()]
+        .filter(g => g.blocking)
+        .sort((a, b) => compareCatPathNatural(a.rawCategory, b.rawCategory));
+      const groupLines = blockingSummary.slice(0, 12).map(g => {
+        const rs = g.rowNos.slice(0, 8).join('、') + (g.rowNos.length > 8 ? ` 等共 ${g.count} 行` : '');
+        return `• 「${g.rawCategory}」（第 ${rs} 行）：${g.reason || g.statusLabel || '待人工确认'}`;
+      });
+      const groupHeader = blockingSummary.length
+        ? `待处理分类组（${blockingSummary.length} 组）：\n${groupLines.join('\n')}${blockingSummary.length > 12 ? `\n……其余 ${blockingSummary.length - 12} 组请返回预览处理` : ''}\n`
+        : '';
+      fail('导入失败，数据未做任何改动：\n' + groupHeader + errors.slice(0, 20).join('\n') + (errors.length > 20 ? `\n……共 ${errors.length} 处错误` : ''), firstErrStatus);
+    }
     let createdCatsCount = 0;
     if (categoriesToCreate.size > 0) {
       const s = getMeta('settings', {});
@@ -16605,15 +16776,114 @@ function parseImportCategoryRow(row) {
   return name;
 }
 
+function parseChineseCatNum(token) {
+  const s = String(token || '').replace(/〇/g, '零').replace(/两/g, '二').trim();
+  if (!s || !/^[零一二三四五六七八九十百千]+$/.test(s)) return 0;
+  const digits = { 零: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  const mulMap = { 十: 10, 百: 100, 千: 1000 };
+  let total = 0, cur = 0, seen = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (Object.prototype.hasOwnProperty.call(digits, ch)) {
+      cur = digits[ch];
+      seen = true;
+    } else if (Object.prototype.hasOwnProperty.call(mulMap, ch)) {
+      const u = mulMap[ch];
+      if (!seen) cur = 1;
+      total += cur * u;
+      cur = 0;
+      seen = false;
+    } else {
+      return 0;
+    }
+  }
+  const out = total + cur;
+  return out > 0 ? out : 0;
+}
 function zhCatOrderNum(text) {
-  const m = /^([一二三四五六七八九十]{1,3})[、.．\s\-—_]/.exec(String(text || '').trim());
-  if (!m) return 0;
-  const d = '一二三四五六七八九', val = ch => { const i = d.indexOf(ch); return i >= 0 ? i + 1 : 0; }, t = m[1];
-  if (t === '十') return 10;
-  if (t.startsWith('十') && t.length === 2) return 10 + val(t[1]);
-  if (t.endsWith('十') && t.length === 2) return val(t[0]) * 10;
-  if (t.includes('十') && t.length === 3) { const [a, b] = t.split('十'); return val(a) * 10 + val(b); }
-  return t.length === 1 ? val(t) : 0;
+  const s = String(text || '').trim();
+  const m1 = /^(?:第)?([零〇一二三四五六七八九十百千两]{1,7})\s*[、.．\s\-—–_·)）]/.exec(s);
+  if (m1) return parseChineseCatNum(m1[1]);
+  const m2 = /^[（(]\s*([零〇一二三四五六七八九十百千两]{1,7})\s*[）)]/.exec(s);
+  if (m2) return parseChineseCatNum(m2[1]);
+  return 0;
+}
+function toAsciiCatDigits(text) {
+  return String(text || '').replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+}
+function extractLeadingCatOrder(seg) {
+  const s = toAsciiCatDigits(String(seg || '').trim());
+  if (!s) return null;
+  const pm = /^[（(]\s*(\d{1,6})\s*[）)]/.exec(s);
+  if (pm) return { num: Number(pm[1]) };
+  const am = /^(\d{1,6})(?:\s*[、.．\-—–_·)）\s]|(?=[^\d])|$)/.exec(s);
+  if (am) return { num: Number(am[1]) };
+  const zn = zhCatOrderNum(s);
+  if (zn > 0) return { num: zn };
+  return null;
+}
+// Strictly for explicit prefix-group checkbox selection in import preview; NEVER used to auto-guess target mappings.
+function extractExplicitCatPrefixGroup(rawCat) {
+  const full = toAsciiCatDigits(String(rawCat || '').trim());
+  if (!full) return null;
+  const seg = full.split('/').map(x => x.trim()).find(Boolean) || full;
+  const pMatch = /^[（(]\s*(\d{1,3})\s*[）)]/.exec(seg);
+  if (pMatch) {
+    const n = Number(pMatch[1]);
+    if (n >= 1) return { key: String(n), num: n, label: `序号 ${n}` };
+  }
+  const codeMatch = /^(\d{2})\d{2,}\s*[-_—–·.．、\s]/.exec(seg);
+  if (codeMatch) {
+    const n = Number(codeMatch[1]);
+    if (n >= 1) return { key: String(n), num: n, label: `序号 ${n}` };
+  }
+  const sepMatch = /^(\d{1,3})(?:\s*[、.．\-—–_·)）\s]|$)/.exec(seg);
+  if (sepMatch) {
+    const n = Number(sepMatch[1]);
+    if (n >= 1) return { key: String(n), num: n, label: `序号 ${n}` };
+  }
+  const zn = zhCatOrderNum(seg);
+  if (zn >= 1) return { key: String(zn), num: zn, label: `序号 ${zn}` };
+  return null;
+}
+function compareCatSegNatural(a, b, orderMap = null, keyA = '', keyB = '') {
+  const sa = String(a ?? '').trim();
+  const sb = String(b ?? '').trim();
+  if (sa === sb) return 0;
+  if (sa === '未分类') return 1;
+  if (sb === '未分类') return -1;
+  const oa = extractLeadingCatOrder(sa);
+  const ob = extractLeadingCatOrder(sb);
+  if (oa && ob) {
+    if (oa.num !== ob.num) return oa.num - ob.num;
+    return sa.localeCompare(sb, 'zh-CN', { numeric: true }) || (sa < sb ? -1 : 1);
+  }
+  if (oa && !ob) return -1;
+  if (!oa && ob) return 1;
+  if (orderMap) {
+    const d = (orderMap.get(keyA) ?? 1e9) - (orderMap.get(keyB) ?? 1e9);
+    if (d !== 0) return d;
+  }
+  return sa.localeCompare(sb, 'zh-CN', { numeric: true }) || (sa < sb ? -1 : 1);
+}
+function compareCatPathNatural(a, b, orderMap = null) {
+  const sa = String(a ?? '').trim();
+  const sb = String(b ?? '').trim();
+  if (sa === sb) return 0;
+  if (sa === '未分类') return 1;
+  if (sb === '未分类') return -1;
+  const ap = sa.split('/').map(x => x.trim());
+  const bp = sb.split('/').map(x => x.trim());
+  const n = Math.min(ap.length, bp.length);
+  for (let i = 0; i < n; i++) {
+    if (ap[i] !== bp[i]) {
+      const ka = ap.slice(0, i + 1).join('/');
+      const kb = bp.slice(0, i + 1).join('/');
+      const cmp = compareCatSegNatural(ap[i], bp[i], orderMap, ka, kb);
+      if (cmp !== 0) return cmp;
+    }
+  }
+  return ap.length - bp.length;
 }
 function resolvePrefixMajorCat(leafName, existingTops, allowStandardSeed = true) {
   const s = String(leafName || '').trim();
@@ -16842,7 +17112,7 @@ function buildCategoryImportMatcher(configuredCats = [], productCats = [], opts 
     if (!arr) { arr = []; m.set(k, arr); }
     if (!arr.includes(val)) arr.push(val);
   };
-  const sortedPaths = [...exactSet].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
+  const sortedPaths = [...exactSet].sort((a, b) => compareCatPathNatural(a, b));
   for (const p of sortedPaths) {
     const parts = p.split('/');
     const leaf = parts[parts.length - 1];
@@ -16950,7 +17220,7 @@ function matchImportCategory(rawCat, matcher, opts = {}) {
       return m && m.code && m.code !== code;
     });
     if (codeNameMismatch || disjointHits || nameHasOtherCode) {
-      const cands = [...new Set([...codeHits, ...nameHits])];
+      const cands = [...new Set([...codeHits, ...nameHits])].sort((a, b) => compareCatPathNatural(a, b));
       return {
         raw: rawTrim, status: 'conflict', statusLabel: '编码名称冲突',
         matchedPath: '', candidates: cands,
@@ -17048,7 +17318,7 @@ function rematchProductCategories(ctx) {
         canAutoApply: !!(m.auto && m.matchedPath && m.matchedPath !== rawCat),
       });
     }
-    groups.sort((a, b2) => (b2.canAutoApply ? 1 : 0) - (a.canAutoApply ? 1 : 0) || b2.productCount - a.productCount || a.rawCategory.localeCompare(b2.rawCategory, 'zh-CN'));
+    groups.sort((a, b2) => (b2.canAutoApply ? 1 : 0) - (a.canAutoApply ? 1 : 0) || compareCatPathNatural(a.rawCategory, b2.rawCategory));
     const affectedProducts = groups.reduce((acc, g) => acc + g.productCount, 0);
     return {
       dryRun: true,
@@ -18007,23 +18277,13 @@ function computeMaterialSummary(ctx, { from, to, wh = '', whIds = null, whKind =
 }
 /* ---------- 大类自然排序与分单位汇总（通用，不写死任何行业或大类数量） ---------- */
 function leadingCatNum(label) {
-  const s = String(label || '').trim();
-  const am = /^(\d{1,4})[、.．\s\-—_]/.exec(s);
-  if (am) return Number(am[1]);
-  const zn = typeof zhCatOrderNum === 'function' ? zhCatOrderNum(s) : 0;
-  return zn > 0 ? zn : null;
+  const o = typeof extractLeadingCatOrder === 'function' ? extractLeadingCatOrder(label) : null;
+  return o && o.num > 0 ? o.num : null;
 }
 function compareTopCatNatural(a, b) {
   const sa = String(a || '未分类').trim() || '未分类';
   const sb = String(b || '未分类').trim() || '未分类';
-  if (sa === sb) return 0;
-  if (sa === '未分类') return 1;
-  if (sb === '未分类') return -1;
-  const na = leadingCatNum(sa), nb = leadingCatNum(sb);
-  if (na != null && nb != null && na !== nb) return na - nb;
-  if (na != null && nb == null) return -1;
-  if (na == null && nb != null) return 1;
-  return sa.localeCompare(sb, 'zh-CN', { numeric: true });
+  return compareCatPathNatural(sa, sb);
 }
 function formatUnitSplit(rows, field) {
   const m = new Map();
