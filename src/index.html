@@ -5175,7 +5175,7 @@ function pageProducts() {
     {t:'状态', r:p => badge(...stockStatus(p))},
     ...visibleCustomColumns().map(f => ({t:f.name, r:p => esc(customText(p,f)),s:p => customText(p,f)})),
     {t:'操作', r:p => `<div class="ops">${tbtn('查看', 'prodView', p.id)}${can('prod.edit') ? `<button class="icon-btn sm" data-act="imgView" data-id="${p.id}" title="商品图片">${ic('image')}</button>` : ''}${can('prod.edit') ? tbtn('编辑', 'edit', 'products|' + p.id) : ''}${can('inv.in') ? tbtn('入库', 'stock', 'in|' + p.id) : ''}${prodMoreItems(p).length ? tbtn('更多 ▾', 'prodMore', p.id) : ''}</div>`}
-  ], bulk:{label:'商品', remove:id => '/api/products/' + id, actions:can('prod.edit') ? [{managed:true, label:'批量开启小数', run:ids => batchSetProductDec(ids, true)}, {managed:true, label:'批量关闭小数', run:ids => batchSetProductDec(ids, false)}] : []}, exp:{name:'商品列表', cols:[['商品编码', p => p.sku], ['商品名称', p => p.name], ['商品状态', p => p.archived ? '已停用' : '在用'], ['颜色', p => p.color || ''], ['品牌', p => p.brand], ['规格型号', p => p.spec], ['分类', p => p.category], ['默认货位', p => prodBin(p, META.defaultWh)], ['单位', p => p.unit], ['允许小数', p => p.dec ? '是' : '否'], ['条码', p => p.barcode || ''], ['辅助单位', p => unitsToText(p.units)], ['默认采购单位', p => p.buyUnit || p.unit], ['默认销售单位', p => p.saleUnit || p.unit], ...(showPu ? [['采购链接', p => _safeUrl(p.purchaseUrl)]] : []), ['期初库龄分档', p => p.initAgeBucket || ''], ['期初库龄基准日期', p => p.initAgeDate || ''], ['重量(kg)', p => p.weight > 0 ? p.weight : ''], ...(db.products.some(p => p.regNo || p.regHolder || p.manufacturer || p.regExp) ? [['注册证号', p => p.regNo || ''], ['注册人', p => p.regHolder || ''], ['生产厂家', p => p.manufacturer || ''], ['生产许可证号', p => p.prodLicense || ''], ['注册证有效期', p => p.regExp || '']] : []), ...(co ? [['供应商单价(CNY)', p => p.supplierPrice || ''], ['成本价(CNY)', p => p.cost], ...(multiFx ? [[`成本价(${sc})`, p => salesUnitCost(p.cost)]] : [])] : []), ...(sp ? [['销售价', p => p.price]] : []), ['库存', p => p.stock], ['安全库存', p => p.safety], ...customDefs().map(f => [f.name,p => customText(p,f)])]}});
+  ], bulk:{label:'商品', remove:id => '/api/products/' + id, actions:[...(can('prod.edit') ? [{managed:true, label:'批量开启小数', run:ids => batchSetProductDec(ids, true)}, {managed:true, label:'批量关闭小数', run:ids => batchSetProductDec(ids, false)}] : []), ...((isAdmin() || can('prod.edit') || can('prod.delete') || can('inv.out')) ? [{managed:true, label:'误录纠错', run:ids => productMisentryModal(ids)}] : [])]}, exp:{name:'商品列表', cols:[['商品编码', p => p.sku], ['商品名称', p => p.name], ['商品状态', p => p.archived ? '已停用' : '在用'], ['颜色', p => p.color || ''], ['品牌', p => p.brand], ['规格型号', p => p.spec], ['分类', p => p.category], ['默认货位', p => prodBin(p, META.defaultWh)], ['单位', p => p.unit], ['允许小数', p => p.dec ? '是' : '否'], ['条码', p => p.barcode || ''], ['辅助单位', p => unitsToText(p.units)], ['默认采购单位', p => p.buyUnit || p.unit], ['默认销售单位', p => p.saleUnit || p.unit], ...(showPu ? [['采购链接', p => _safeUrl(p.purchaseUrl)]] : []), ['期初库龄分档', p => p.initAgeBucket || ''], ['期初库龄基准日期', p => p.initAgeDate || ''], ['重量(kg)', p => p.weight > 0 ? p.weight : ''], ...(db.products.some(p => p.regNo || p.regHolder || p.manufacturer || p.regExp) ? [['注册证号', p => p.regNo || ''], ['注册人', p => p.regHolder || ''], ['生产厂家', p => p.manufacturer || ''], ['生产许可证号', p => p.prodLicense || ''], ['注册证有效期', p => p.regExp || '']] : []), ...(co ? [['供应商单价(CNY)', p => p.supplierPrice || ''], ['成本价(CNY)', p => p.cost], ...(multiFx ? [[`成本价(${sc})`, p => salesUnitCost(p.cost)]] : [])] : []), ...(sp ? [['销售价', p => p.price]] : []), ['库存', p => p.stock], ['安全库存', p => p.safety], ...customDefs().map(f => [f.name,p => customText(p,f)])]}});
 }
 
 function batchSetProductDec(ids, enable) {
@@ -5203,6 +5203,233 @@ function batchSetProductDec(ids, enable) {
       toast(e.message, 'error');
     }
   }, { title: actTxt + '允许小数数量' });
+}
+
+async function productMisentryModal(ids) {
+  const targetIds = [...new Set((Array.isArray(ids) ? ids : []).filter(Boolean))];
+  if (!targetIds.length) return toast('请先勾选至少一个商品', 'error');
+  const catMeta = {
+    safe_delete: ['可安全删除', 'green'],
+    draft_correction: ['可生成纠错草稿', 'blue'],
+    pending_draft: ['待审纠错草稿', 'orange'],
+    can_archive: ['零库可归档', 'purple'],
+    already_archived: ['已停用', 'gray'],
+    manual_required: ['需人工按正常流程处理', 'red'],
+    not_found: ['不存在', 'gray'],
+  };
+  const actLabel = {
+    delete: '安全删除（保留编码历史）',
+    draft_out: '生成待审其他出库草稿',
+    archive: '归档停用（保留历史单据）',
+  };
+  const stLabel = {
+    ok: ['成功', 'green'],
+    partial: ['部分成功', 'orange'],
+    skipped: ['已跳过', 'gray'],
+    blocked: ['已拦截', 'red'],
+    failed: ['失败', 'red'],
+  };
+  const makeKey = () => 'me_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+  let lastWarning = '';
+  let lastReason = '';
+
+  const openPreview = async (warnMsg = '') => {
+    lastWarning = warnMsg;
+    openModal(`${modalHead('误录商品批量纠错 · 只读预览')}<div class="m-body"><div class="sub-t" style="padding:18px 0;text-align:center">正在检查各商品仓库/批次库存、关联单据与会计期间…</div></div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button></div>`, 'xl');
+    let pv;
+    try {
+      pv = await api('POST', '/api/products/misentry/preview', { ids: targetIds });
+    } catch (e) {
+      closeModal();
+      return toast(e.message || '加载误录纠错预览失败', 'error');
+    }
+    const items = pv.items || [];
+    const sm = pv.summary || {};
+    const actionable = items.filter(it => (it.allowedActions || []).length > 0);
+    let idemKey = makeKey();
+    let submitting = false;
+
+    const whHtml = it => {
+      const ws = it.warehouses || [];
+      if (!ws.length) {
+        if (it.hasOutOfScopeStock) return '<span class="badge orange">含可见范围外库存</span>';
+        return `<span class="sub-t">0 ${esc(it.unit || '')}</span>`;
+      }
+      return ws.map(w => {
+        const bTxt = (w.batches || []).length
+          ? `<div class="sub-t" style="font-size:11px">${w.batches.map(b => `批 ${esc(b.no || '-')}：${num(b.qty)}${b.expDate ? `（效 ${esc(b.expDate)}）` : ''}`).join('；')}</div>`
+          : '';
+        const vTxt = pv.canCost && w.value != null ? ` <span class="sub-t">(${money(w.value)})</span>` : '';
+        const flags = [
+          w.archived ? '<span class="badge gray">停用仓</span>' : '',
+          w.systemTransit ? '<span class="badge gray">在途仓</span>' : '',
+          !w.writable ? '<span class="badge orange">只读</span>' : '',
+          w.coveredByDraft ? `<a href="javascript:void(0)" class="badge orange" data-me-doc="${esc(w.coveredByDraft.id)}">已建草稿 ${esc(w.coveredByDraft.no)}</a>` : '',
+        ].filter(Boolean).join(' ');
+        return `<div style="margin-bottom:4px"><b>${esc(w.whName)}</b>：${num(w.qty)} ${esc(w.unit)}${w.altUnitsText ? ` <span class="sub-t">(${esc(w.altUnitsText)})</span>` : ''}${vTxt} ${flags}${bTxt}</div>`;
+      }).join('');
+    };
+
+    const docsHtml = it => {
+      const rd = it.relatedDocs || {};
+      const lines = [];
+      if ((rd.stockDocs || []).length) {
+        lines.push(`<div>出入库：${rd.stockDocs.slice(0, 6).map(d => `<a href="javascript:void(0)" class="link" data-me-doc="${esc(d.id)}">${esc(d.no)}</a><span class="sub-t">(${esc(d.isMisentryDraft ? '纠错草稿·' : '')}${esc(d.status)})</span>`).join('、')}${rd.stockDocs.length > 6 ? ` 等 ${rd.stockDocs.length} 张` : ''}</div>`);
+      }
+      const orderPart = [];
+      if ((rd.purchases || []).length) orderPart.push(`采购 ${rd.purchases.length}`);
+      if ((rd.purchaseReturns || []).length) orderPart.push(`采退 ${rd.purchaseReturns.length}`);
+      if ((rd.sales || []).length) orderPart.push(`销售 ${rd.sales.length}`);
+      if ((rd.salesReturns || []).length) orderPart.push(`销退 ${rd.salesReturns.length}`);
+      if ((rd.checkDocs || []).length) orderPart.push(`盘点 ${rd.checkDocs.length}`);
+      if ((rd.transferDocs || []).length) orderPart.push(`调拨 ${rd.transferDocs.length}`);
+      for (const o of (rd.others || [])) orderPart.push(`${o.label} ${o.count}`);
+      if (orderPart.length) lines.push(`<div class="sub-t">业务依赖：${esc(orderPart.join(' / '))}</div>`);
+      if ((it.closedPeriodHits || []).length) lines.push(`<div class="neg" style="font-size:11px">关账期间：${esc(it.closedPeriodHits.slice(0, 2).join('、'))}</div>`);
+      if ((it.settledHits || []).length) lines.push(`<div class="neg" style="font-size:11px">已结算/财务：${esc(it.settledHits.slice(0, 2).join('、'))}</div>`);
+      if (!lines.length) {
+        if (it.hasOutOfScopeDocs) return '<span class="badge orange">含可见范围外关联单据</span>';
+        return '<span class="sub-t">无有效单据引用</span>';
+      }
+      return lines.join('');
+    };
+
+    const actionHtml = (it, idx) => {
+      const allowed = it.allowedActions || [];
+      if (!allowed.length) {
+        if (it.category === 'pending_draft' && (it.existingDrafts || []).length) {
+          return it.existingDrafts.map(d => `<a href="javascript:void(0)" class="btn sm" data-me-doc="${esc(d.id)}">查看草稿 ${esc(d.no)}</a>`).join(' ');
+        }
+        return '<span class="sub-t">—</span>';
+      }
+      if (allowed.length === 1) {
+        return `<input type="hidden" data-me-act="${idx}" value="${esc(allowed[0])}"><span class="badge blue plain">${esc(actLabel[allowed[0]] || allowed[0])}</span>`;
+      }
+      return `<select class="select" style="min-width:148px;max-width:100%" data-me-act="${idx}">${allowed.map(a => `<option value="${esc(a)}" ${a === it.recommendedAction ? 'selected' : ''}>${esc(actLabel[a] || a)}</option>`).join('')}</select>`;
+    };
+
+    const rowsHtml = items.map((it, idx) => {
+      const [mTxt, mCls] = catMeta[it.category] || ['待核对', 'gray'];
+      const canPick = (it.allowedActions || []).length > 0;
+      const tipParts = [
+        ...(it.blockedReasons || []).map(x => `<div class="neg">• ${esc(x)}</div>`),
+        ...(it.guidance || []).map(x => `<div class="sub-t">→ ${esc(x)}</div>`),
+      ].join('');
+      return `<tr>
+        <td class="c"><input type="checkbox" data-me-chk="${idx}" ${canPick ? 'checked' : 'disabled'}></td>
+        <td style="min-width:130px"><div class="sub-t">${esc(it.sku || '-')}</div><b>${esc(it.name || it.id)}</b>${it.archived ? ' <span class="badge gray">已停用</span>' : ''}<div style="margin-top:3px"><span class="badge ${mCls}">${esc(mTxt)}</span></div></td>
+        <td style="min-width:165px">${whHtml(it)}</td>
+        <td style="min-width:165px">${docsHtml(it)}</td>
+        <td style="min-width:170px">${actionHtml(it, idx)}${tipParts ? `<div style="margin-top:4px;font-size:12px">${tipParts}</div>` : ''}</td>
+      </tr>`;
+    }).join('');
+
+    openModal(`${modalHead('误录商品批量纠错 · 只读预览')}<div class="m-body">
+      ${lastWarning ? `<div style="margin-bottom:10px;padding:8px 12px;border-radius:8px;background:#fff2f0;border:1px solid #ffccc7;color:#cf1322;font-size:12px">${esc(lastWarning)}</div>` : ''}
+      <div class="tip-line" style="margin-bottom:10px">
+        共检查 <b>${sm.total || 0}</b> 项：可安全删除 <b>${sm.safeDelete || 0}</b>，可建纠错草稿 <b>${sm.draftCorrection || 0}</b>，已有待审草稿 <b>${sm.pendingDraft || 0}</b>，零库可归档 <b>${sm.canArchive || 0}</b>，已停用 <b>${sm.alreadyArchived || 0}</b>，需人工处理 <b>${sm.manualRequired || 0}</b>。
+      </div>
+      <div style="margin-bottom:10px;padding:8px 12px;border-radius:8px;background:#f0f5ff;border:1px solid #adc6ff;color:#1d39c4;font-size:12px">
+        安全原则：本功能不解除删除限制、不强行归零、不自动作废历史单据。有库存且无销售/采购/结算/关账冲突的商品仅生成<b>待审核「其他出库」纠错草稿</b>，须经正常审批记账且余额归零后才可归档停用。
+      </div>
+      <div class="table-wrap" style="max-height:46vh;overflow:auto"><table class="tbl compact"><thead><tr><th class="c" style="width:34px"><input type="checkbox" id="meAllChk" ${actionable.length ? 'checked' : 'disabled'}></th><th>商品 / 分类判断</th><th>库存明细（仓 / 批次 / 单位${pv.canCost ? ' / 价值' : ''}）</th><th>关联单据与限制</th><th>拟执行动作 / 处理建议</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>
+      <div class="grid g2" style="gap:10px;margin-top:12px;align-items:end">
+        <div class="field" style="margin:0"><label>纠错原因 <span class="req">*</span></label><input class="input" id="meReason" maxlength="200" placeholder="例如：期初批量导入误录型号/重复建档" value="${esc(lastReason)}"></div>
+        <label class="chk" style="padding-bottom:6px"><input type="checkbox" id="meConfirmChk"> 我已核对预览明细，确认按上述正常业务流程执行（草稿须审核后记账）</label>
+      </div>
+    </div><div class="m-foot" style="flex-wrap:wrap">
+      <button type="button" class="btn" id="meRefresh" style="margin-right:auto">${ic('refresh')}刷新预览</button>
+      <button type="button" class="btn" data-act="closeModal">取消</button>
+      <button type="button" class="btn primary" id="meExecBtn" disabled>确认执行纠错</button>
+    </div>`, 'xl');
+
+    const modalEl = $('#modal');
+    const syncBtn = () => {
+      const picked = $$('#modal [data-me-chk]:checked').length;
+      const hasReason = !!($('#modal #meReason')?.value || '').trim();
+      const confirmed = !!$('#modal #meConfirmChk')?.checked;
+      const btn = $('#modal #meExecBtn');
+      if (btn) btn.disabled = submitting || !picked || !hasReason || !confirmed;
+    };
+    const markChanged = () => { idemKey = makeKey(); syncBtn(); };
+
+    if (modalEl) {
+      modalEl.querySelectorAll('[data-me-doc]').forEach(el => {
+        el.onclick = () => { const did = el.dataset.meDoc; closeModal(); docView(did); };
+      });
+    }
+    const allChk = $('#modal #meAllChk');
+    if (allChk) allChk.onchange = () => { $$('#modal [data-me-chk]:not(:disabled)').forEach(c => { c.checked = allChk.checked; }); markChanged(); };
+    $$('#modal [data-me-chk]').forEach(c => { c.onchange = markChanged; });
+    $$('#modal [data-me-act]').forEach(s => { s.onchange = markChanged; });
+    if ($('#modal #meReason')) $('#modal #meReason').oninput = () => { lastReason = $('#modal #meReason').value; markChanged(); };
+    if ($('#modal #meConfirmChk')) $('#modal #meConfirmChk').onchange = syncBtn;
+    if ($('#modal #meRefresh')) $('#modal #meRefresh').onclick = () => openPreview('');
+    syncBtn();
+
+    const execBtn = $('#modal #meExecBtn');
+    if (execBtn) execBtn.onclick = async () => {
+      if (submitting) return;
+      const reason = ($('#modal #meReason')?.value || '').trim();
+      const selected = [];
+      $$('#modal [data-me-chk]:checked').forEach(chk => {
+        const idx = +chk.dataset.meChk;
+        const it = items[idx];
+        const actEl = $(`#modal [data-me-act="${idx}"]`);
+        if (it && actEl && actEl.value) selected.push({ productId: it.id, action: actEl.value });
+      });
+      if (!selected.length) return toast('请至少勾选一项可执行纠错的商品', 'error');
+      if (!reason) return toast('请填写误录纠错原因', 'error');
+      submitting = true;
+      execBtn.disabled = true;
+      execBtn.textContent = '执行中…';
+      try {
+        const res = await api('POST', '/api/products/misentry/execute', {
+          previewIds: pv.previewIds,
+          previewToken: pv.previewToken,
+          reason,
+          items: selected,
+          idempotencyKey: idemKey,
+        });
+        const st = typeof getState === 'function' ? getState('products') : null;
+        if (st?.sel) st.sel.clear();
+        await reload(); render();
+        const rsm = res.summary || {};
+        openModal(`${modalHead('误录商品批量纠错 · 执行结果')}<div class="m-body">
+          ${res.idempotentReplay ? '<div class="badge blue" style="margin-bottom:8px">重复提交已幂等拦截，未重复记账或重复生成草稿</div>' : ''}
+          <div class="tip-line" style="margin-bottom:10px">
+            共处理 <b>${rsm.total || 0}</b> 项：成功 <b>${rsm.ok || 0}</b>，部分成功 <b>${rsm.partial || 0}</b>，跳过 <b>${rsm.skipped || 0}</b>，拦截 <b>${rsm.blocked || 0}</b>，失败 <b>${rsm.failed || 0}</b>，新建待审草稿 <b>${rsm.draftCount || 0}</b> 张。
+          </div>
+          ${(res.createdDrafts || []).length ? `<div style="margin-bottom:10px;padding:8px 12px;border-radius:8px;background:#f6ffed;border:1px solid #b7eb8f;font-size:12px">待审核纠错草稿（点击单号前往审核）：${res.createdDrafts.map(d => `<a href="javascript:void(0)" class="link" data-me-res-doc="${esc(d.id)}" style="margin-right:10px"><b>${esc(d.no)}</b>（${esc(d.whName)} · ${d.itemCount}项）</a>`).join('')}</div>` : ''}
+          <div class="table-wrap" style="max-height:46vh;overflow:auto"><table class="tbl compact"><thead><tr><th>编码</th><th>商品</th><th>动作</th><th>结果</th><th>说明</th></tr></thead><tbody>
+          ${(res.results || []).map(x => {
+            const [t, cls] = stLabel[x.status] || [x.status, 'gray'];
+            const dLinks = (x.drafts || []).length ? `<div style="margin-top:3px">${x.drafts.map(d => `<a href="javascript:void(0)" class="link" data-me-res-doc="${esc(d.id)}" style="margin-right:8px">${esc(d.no)}</a>`).join('')}</div>` : '';
+            return `<tr><td>${esc(x.sku || '-')}</td><td>${esc(x.name || x.productId)}</td><td>${esc(actLabel[x.action] || x.action)}</td><td><span class="badge ${cls}">${esc(t)}</span></td><td>${esc(x.message || '')}${dLinks}</td></tr>`;
+          }).join('')}
+          </tbody></table></div>
+        </div><div class="m-foot" style="flex-wrap:wrap">
+          <button type="button" class="btn" id="meRePreview" style="margin-right:auto">${ic('refresh')}重新预览本批商品</button>
+          <button type="button" class="btn primary" data-act="closeModal">关闭</button>
+        </div>`, 'xl');
+        $$('#modal [data-me-res-doc]').forEach(el => {
+          el.onclick = () => { const did = el.dataset.meResDoc; closeModal(); docView(did); };
+        });
+        if ($('#modal #meRePreview')) $('#modal #meRePreview').onclick = () => openPreview('');
+      } catch (e) {
+        submitting = false;
+        if (e.status === 409) {
+          await openPreview(e.message || '预览后数据已发生变化，请重新核对确认。');
+          return;
+        }
+        execBtn.disabled = false;
+        execBtn.textContent = '确认执行纠错';
+        toast(e.message || '执行纠错失败', 'error');
+      }
+    };
+  };
+
+  await openPreview('');
 }
 
 function prodViewModal(id) {

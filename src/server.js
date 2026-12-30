@@ -26,6 +26,7 @@ const CONTRACT_RICH=require('./contract-richtext');
 const EA=require('./ecommerce-analytics');
 const FX=require('./currency');
 const catSkuRules = require('./category-sku-rules');
+const productMisentry = require('./product-misentry');
 const fxSettings=()=>getMeta('settings',{});
 const fxConvert=(amount,from,to,fallbackRate=0)=>FX.convert(amount,from,to,fxSettings(),fallbackRate);
 const argv = process.argv.slice(2);
@@ -6099,6 +6100,7 @@ function approveStockDoc(ctx, id, pass, noTx=false) {
     const grain=o.srcOrderKind==='grain'?get('grainDocs',o.srcOrderId):null;if(grain?.approval?.state==='pending'&&!ctx.agBusinessConfirm)fail('请从粮食模块独立审批，不能绕过业务确认',409);
     const wh = o.wh || DEFAULT_WH, now = new Date().toISOString();
     if (pass) {
+      if (o.misentryCorrection) gap?.accounting?.assertDateNotInClosedPeriod?.(o.date || today(), '纠错草稿日期');
       if(o.srcOrderKind==='purchase'){
         const po=get('purchases',o.srcOrderId);
         if(!po||po.status!=='已审核'||po.earlyClosed)fail('采购来源已失效，不能入库',409);
@@ -22314,6 +22316,281 @@ route('POST', '/api/products/batch-retire', ctx => tx(() => {
   audit(ctx, action === 'delete' ? '批量删除空旧商品' : '批量停用商品', `成功 ${done}，拦截跳过 ${skipped.length}`);
   return { action, done, skipped };
 }), { perm: ctx => ctx.body?.action === 'delete' ? 'prod.delete' : 'prod.edit' });
+const misentryPerm = ctx => ctx.perms.has('prod.edit') ? 'prod.edit' : ctx.perms.has('prod.delete') ? 'prod.delete' : ctx.perms.has('inv.out') ? 'inv.out' : 'prod.edit';
+function misentryDeps(ctx) {
+  return {
+    get, list,
+    defaultWh: DEFAULT_WH,
+    todayStr: today(),
+    readScope: ctx.user.role === 'admin' ? null : effectiveCombinedReadScope(ctx),
+    writeScope: ctx.user.role === 'admin' ? null : userWhWriteScope(ctx),
+    canCost: seesCost(ctx.perms),
+    canDelete: ctx.user.role === 'admin' || ctx.perms.has('prod.delete'),
+    canArchive: ctx.user.role === 'admin' || ctx.perms.has('prod.edit'),
+    canDraftOut: ctx.user.role === 'admin' || ctx.perms.has('inv.out'),
+    productRefDetails,
+    invoiceOrderLinks,
+  };
+}
+route('POST', '/api/products/misentry/preview', ctx => {
+  const ids = Array.isArray(ctx.body?.ids) ? [...new Set(ctx.body.ids.map(x => str(x, 64)).filter(Boolean))] : [];
+  if (!ids.length) fail('请选择至少一个商品', 400);
+  if (ids.length > 200) fail('单次最多预览 200 个商品', 400);
+  return productMisentry.analyzeProductsForMisentry({ ids, deps: misentryDeps(ctx), ctx });
+}, { perm: misentryPerm });
+route('POST', '/api/products/misentry/execute', ctx => {
+  const b = ctx.body || {};
+  const reason = str(b.reason, 200).trim();
+  if (!reason) fail('请填写误录纠错原因', 400);
+  const previewToken = str(b.previewToken, 128);
+  if (!previewToken) fail('缺少预览确认凭证，请先重新预览', 400);
+  const previewIds = Array.isArray(b.previewIds) ? [...new Set(b.previewIds.map(x => str(x, 64)).filter(Boolean))] : [];
+  if (!previewIds.length) fail('缺少预览商品列表，请先重新预览', 400);
+  if (previewIds.length > 200) fail('单次最多处理 200 个商品', 400);
+  const rawItems = Array.isArray(b.items) ? b.items : [];
+  if (!rawItems.length) fail('请至少勾选一项可执行纠错的商品', 400);
+  const previewIdSet = new Set(previewIds);
+  const seenItemIds = new Set();
+  const requestedItems = [];
+  for (const it of rawItems) {
+    const productId = str(it?.productId || it?.id, 64);
+    const action = str(it?.action, 32);
+    if (!productId || !previewIdSet.has(productId)) fail('提交的商品不在本次预览范围内，请重新预览', 400);
+    if (!['delete', 'archive', 'draft_out'].includes(action)) fail('不支持的纠错操作类型', 400);
+    if (seenItemIds.has(productId)) fail('提交列表中存在重复商品', 400);
+    seenItemIds.add(productId);
+    requestedItems.push({ productId, action });
+  }
+  const deps = misentryDeps(ctx);
+  if (requestedItems.some(x => x.action === 'delete') && !deps.canDelete) fail('批量删除商品需要「删除商品」权限', 403);
+  if (requestedItems.some(x => x.action === 'archive') && !deps.canArchive) fail('归档停用商品需要「新增 / 编辑商品」权限', 403);
+  if (requestedItems.some(x => x.action === 'draft_out') && !deps.canDraftOut) fail('生成纠错出库草稿需要「开出库单」权限', 403);
+
+  const idempotencyKey = str(b.idempotencyKey, 80).trim();
+  const reqFp = productMisentry.buildPreviewDigest({
+    previewToken,
+    reason,
+    items: [...requestedItems].sort((a, b2) => a.productId.localeCompare(b2.productId)),
+  });
+  if (idempotencyKey) {
+    const store = getMeta('misentryIdempotency', {});
+    const prev = store && store[ctx.user.id + '|' + idempotencyKey];
+    if (prev) {
+      if (prev.fp !== reqFp) fail('幂等请求键冲突，请重新预览后再提交', 409);
+      return { ...prev.response, idempotentReplay: true };
+    }
+  }
+
+  const fresh = productMisentry.analyzeProductsForMisentry({ ids: previewIds, deps, ctx });
+  if (fresh.previewToken !== previewToken) {
+    fail('预览后商品库存、关联单据或会计期间已发生变化，请重新预览核对后再确认执行', 409);
+  }
+  const itemById = new Map(fresh.items.map(x => [x.id, x]));
+  const results = [];
+  const createdDrafts = [];
+  const draftGroups = new Map(); // whId -> [{ productId, sku, name, whItem, sourceDocNos }]
+
+  for (const reqIt of requestedItems) {
+    const info = itemById.get(reqIt.productId);
+    if (!info || info.category === 'not_found') {
+      results.push({ productId: reqIt.productId, sku: '', name: '(商品不存在)', action: reqIt.action, status: 'skipped', message: '商品不存在或已删除' });
+      continue;
+    }
+    if (!info.allowedActions.includes(reqIt.action)) {
+      const msg = (info.blockedReasons && info.blockedReasons.length)
+        ? info.blockedReasons.join('；')
+        : `当前状态「${info.category}」不支持「${reqIt.action}」`;
+      results.push({ productId: info.id, sku: info.sku, name: info.name, action: reqIt.action, status: 'blocked', message: msg });
+      continue;
+    }
+    if (reqIt.action === 'delete') {
+      try {
+        tx(() => {
+          const p = get('products', info.id);
+          if (!p) throw Object.assign(new Error('商品不存在或已删除'), { status: 404 });
+          const refs = productRefDetails(p.id);
+          const activeLogs = list('stockLogs').filter(l => l.productId === p.id && !l.voided).length;
+          const hasStock = Math.abs(Number(p.stock || 0)) > 1e-9 || Object.values(p.wh || {}).some(v => Math.abs(Number(v || 0)) > 1e-9);
+          const hasBatches = list('batches').some(bt => bt.productId === p.id && Math.abs(Number(bt.qty || 0)) > 1e-9);
+          if (refs.length || activeLogs || hasStock || hasBatches) {
+            fail('商品仍有库存、批次、有效流水或单据引用，已保护拦截删除', 409);
+          }
+          list('stockLogs').filter(l => l.productId === p.id && l.voided).forEach(l => del('stockLogs', l.id));
+          list('priceMonitors').filter(m => m.productId === p.id).forEach(m => del('priceMonitors', m.id));
+          setBatchMode(p, false);
+          if (p.sku) persistUsedProductSkus([p.sku]);
+          del('products', p.id);
+          audit(ctx, '误录纠错安全删除', `${p.sku || ''} ${p.name || ''} · 原因：${reason}`);
+        });
+        results.push({ productId: info.id, sku: info.sku, name: info.name, action: 'delete', status: 'ok', message: '无库存无引用，已安全删除并保留编码历史' });
+      } catch (e) {
+        results.push({ productId: info.id, sku: info.sku, name: info.name, action: 'delete', status: 'failed', message: e.message || '删除失败' });
+      }
+      continue;
+    }
+    if (reqIt.action === 'archive') {
+      try {
+        let already = false;
+        tx(() => {
+          const p = get('products', info.id);
+          if (!p) throw Object.assign(new Error('商品不存在或已删除'), { status: 404 });
+          const hasStock = Math.abs(Number(p.stock || 0)) > 1e-9 || Object.values(p.wh || {}).some(v => Math.abs(Number(v || 0)) > 1e-9);
+          const hasBatches = list('batches').some(bt => bt.productId === p.id && Math.abs(Number(bt.qty || 0)) > 1e-9);
+          const hasPendingDoc = list('stockDocs').some(o => o.status === '待审核' && (o.items || []).some(i => i.productId === p.id));
+          const hasOpenCheck = list('checkDocs').some(c => !['已完成', '已过账', '已作废', '已驳回'].includes(c.status) && (c.lines || []).some(l => l.productId === p.id));
+          if (hasStock || hasBatches) fail('商品仍有库存或批次余额，请先完成纠错出库审批后再归档', 409);
+          if (hasPendingDoc) fail('商品仍有待审核出入库单（含未审纠错草稿），请先审核处理后再归档', 409);
+          if (hasOpenCheck) fail('商品仍有未结盘点单，请先处理后再归档', 409);
+          if (p.archived) { already = true; return; }
+          p.archived = true;
+          p.misentryCorrection = { archivedAt: new Date().toISOString(), archivedBy: ctx.user.name, reason };
+          put('products', p);
+          audit(ctx, '误录纠错归档停用', `${p.sku || ''} ${p.name || ''} · 原因：${reason}`);
+        });
+        results.push({ productId: info.id, sku: info.sku, name: info.name, action: 'archive', status: already ? 'skipped' : 'ok', message: already ? '商品已处于停用状态' : '已归档停用，历史单据与财务报表完整保留' });
+      } catch (e) {
+        results.push({ productId: info.id, sku: info.sku, name: info.name, action: 'archive', status: 'failed', message: e.message || '归档失败' });
+      }
+      continue;
+    }
+    if (reqIt.action === 'draft_out') {
+      const plans = info.plannedDraftWarehouses || [];
+      if (!plans.length) {
+        results.push({ productId: info.id, sku: info.sku, name: info.name, action: 'draft_out', status: 'skipped', message: '所有在库仓库均已有待审纠错草稿，未重复生成' });
+        continue;
+      }
+      for (const wp of plans) {
+        if (!draftGroups.has(wp.whId)) draftGroups.set(wp.whId, []);
+        draftGroups.get(wp.whId).push({ info, wp });
+      }
+    }
+  }
+
+  // Generate one traceable pending outbound stockDoc per target warehouse (isolated tx per warehouse)
+  const draftOutcomeByProd = new Map();
+  for (const [whId, entries] of draftGroups.entries()) {
+    try {
+      const created = tx(() => {
+        assertWhAllowed(ctx, whId, '出库单');
+        gap?.accounting?.assertDateNotInClosedPeriod?.(today(), '纠错草稿日期');
+        const srcDocNos = [...new Set(entries.flatMap(e => e.wp.sourceDocNos || []))];
+        const rawItems = entries.map(({ info, wp }) => {
+          const line = {
+            productId: info.id,
+            unit: wp.unit,
+            qty: wp.qty,
+            note: `误录纠错草稿 · ${reason}`.slice(0, 100),
+          };
+          if (wp.batchAlloc && wp.batchAlloc.length) line.batchAlloc = wp.batchAlloc;
+          if (wp.serials && wp.serials.length) line.serials = wp.serials;
+          return line;
+        });
+        const payload = {
+          dir: 'out',
+          type: '其他出库',
+          wh: whId,
+          date: today(),
+          party: '',
+          handler: ctx.user.name,
+          remark: `[误录纠错草稿] 原因：${reason}${srcDocNos.length ? '；关联原单：' + srcDocNos.slice(0, 10).join('、') : ''}`.slice(0, 500),
+          items: rawItems,
+        };
+        const { wh, date, items, party } = prepareStockDoc(ctx, 'out', payload, null);
+        const docStoreId = resolveDocStoreId(ctx, wh, null);
+        const doc = {
+          id: uid(),
+          no: nextNo(DOC.out),
+          dir: 'out',
+          type: '其他出库',
+          wh,
+          ...(docStoreId ? { storeId: docStoreId } : {}),
+          date,
+          time: hhmm(),
+          party,
+          handler: ctx.user.name,
+          remark: payload.remark,
+          items,
+          status: '待审核',
+          creator: ctx.user.name,
+          creatorId: ctx.user.id,
+          createdAt: new Date().toISOString(),
+          printCount: 0,
+          misentryCorrection: {
+            version: 1,
+            mode: 'stock_out_draft',
+            reason,
+            batchKey: idempotencyKey || '',
+            sourceProductIds: entries.map(e => e.info.id),
+            sourceDocNos: srcDocNos,
+            createdBy: ctx.user.name,
+            createdById: ctx.user.id,
+            createdAt: new Date().toISOString(),
+          },
+        };
+        put('stockDocs', doc);
+        audit(ctx, '生成误录纠错草稿', `${doc.no}（${get('warehouses', wh)?.name || wh}）${entries.length} 项 · 原因：${reason}`);
+        return doc;
+      });
+      const whName = get('warehouses', whId)?.name || whId;
+      createdDrafts.push({
+        id: created.id,
+        no: created.no,
+        wh: whId,
+        whName,
+        date: created.date,
+        status: created.status,
+        itemCount: created.items.length,
+        productIds: entries.map(e => e.info.id),
+      });
+      for (const e of entries) {
+        if (!draftOutcomeByProd.has(e.info.id)) draftOutcomeByProd.set(e.info.id, { info: e.info, okDrafts: [], errors: [] });
+        draftOutcomeByProd.get(e.info.id).okDrafts.push({ id: created.id, no: created.no, whName });
+      }
+    } catch (e) {
+      const whName = get('warehouses', whId)?.name || whId;
+      for (const en of entries) {
+        if (!draftOutcomeByProd.has(en.info.id)) draftOutcomeByProd.set(en.info.id, { info: en.info, okDrafts: [], errors: [] });
+        draftOutcomeByProd.get(en.info.id).errors.push(`${whName}：${e.message || '生成草稿失败'}`);
+      }
+    }
+  }
+  for (const out of draftOutcomeByProd.values()) {
+    const okCount = out.okDrafts.length;
+    const errCount = out.errors.length;
+    const draftNos = out.okDrafts.map(d => d.no).join('、');
+    if (okCount && !errCount) {
+      results.push({ productId: out.info.id, sku: out.info.sku, name: out.info.name, action: 'draft_out', status: 'ok', message: `已生成待审核纠错草稿：${draftNos}（未扣库，请走正常审核）`, drafts: out.okDrafts });
+    } else if (okCount && errCount) {
+      results.push({ productId: out.info.id, sku: out.info.sku, name: out.info.name, action: 'draft_out', status: 'partial', message: `部分仓库成功（${draftNos}）；失败：${out.errors.join('；')}`, drafts: out.okDrafts });
+    } else {
+      results.push({ productId: out.info.id, sku: out.info.sku, name: out.info.name, action: 'draft_out', status: 'failed', message: out.errors.join('；') || '生成纠错草稿失败' });
+    }
+  }
+
+  const summary = {
+    total: results.length,
+    ok: results.filter(x => x.status === 'ok').length,
+    partial: results.filter(x => x.status === 'partial').length,
+    skipped: results.filter(x => x.status === 'skipped').length,
+    blocked: results.filter(x => x.status === 'blocked').length,
+    failed: results.filter(x => x.status === 'failed').length,
+    draftCount: createdDrafts.length,
+  };
+  const response = { ok: true, idempotentReplay: false, reason, summary, createdDrafts, results };
+  if (idempotencyKey) {
+    tx(() => {
+      const store = { ...(getMeta('misentryIdempotency', {}) || {}) };
+      store[ctx.user.id + '|' + idempotencyKey] = { fp: reqFp, at: new Date().toISOString(), response };
+      const keys = Object.keys(store);
+      if (keys.length > 200) {
+        keys.sort((a, b2) => String(store[a]?.at || '').localeCompare(String(store[b2]?.at || '')));
+        for (const k of keys.slice(0, keys.length - 200)) delete store[k];
+      }
+      setMeta('misentryIdempotency', store);
+    });
+  }
+  return response;
+}, { perm: misentryPerm });
 route('GET', '/api/doc-no/preview', ctx => {
   const kind = str(ctx.query.get('kind') || 'sales', 32);
   if (!(kind in DOC_PREFIX_KEYS)) fail('不支持的单据类型', 400);
