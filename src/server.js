@@ -782,6 +782,17 @@ function canApprovePurchaseRequest(username) {
   const u=S.userByName.get(username);if(!u)return false;
   return !u.disabled && effectivePerms(u).has('purchase.request.approve');
 }
+function canManageSuppliers(ctx) {
+  if (!ctx || !ctx.user) return false;
+  if (ctx.user.role === 'admin') return true;
+  if (ctx.perms && ctx.perms.has('parties')) return true;
+  const wp = activeWorkspaceProfile();
+  if (wp && Array.isArray(wp.modules) && wp.modules.includes('purchase')) {
+    if (ctx.perms && ctx.perms.has('purchase')) return true;
+    if (rawPerms(ctx.user).includes('parties')) return true;
+  }
+  return false;
+}
 
 /* ================= 演示数据 ================= */
 function seed() {
@@ -8708,7 +8719,7 @@ function visibleData(ctx) {
     purchaseBatches: any('purchase', 'purchase.approve', 'reports'),
     purchaseRequests: any('purchase', 'purchase.request', 'purchase.request.approve', 'inv.in', 'inv.view'),
     salesReturns: any('sales', 'dashboard', 'reports', 'parties'), purchaseReturns: any('purchase', 'dashboard', 'reports', 'parties'),
-    customers: any('sales', 'parties', 'dashboard', 'reports','grain.view','grain.contract'), suppliers: any('purchase', 'parties','grain.view','grain.contract'),
+    customers: any('sales', 'parties', 'dashboard', 'reports','grain.view','grain.contract'), suppliers: any('purchase', 'parties','grain.view','grain.contract') || canManageSuppliers(ctx),
     finance: any('finance', 'sales', 'purchase', 'reports', 'grain.view','grain.pay'), partyPayments: any('finance', 'parties', 'sales', 'purchase'), projects: P.has('inv.view') || any('sales', 'purchase', 'production.view', 'project.view'), employees: P.has('hr'),
     warehouses: true, warehouseBins: true, demandUnits: true, planReceiptLinks: any('purchase', 'purchase.request', 'purchase.request.approve', 'inv.view'), transferDocs: P.has('inv.view'), batches: any('inv.view', 'inv.in', 'inv.out', 'prod.view'), serials: any('inv.view', 'inv.in', 'inv.out'),
     carriers: any('ship.view', 'ship.edit', 'ship.rate'), shipments: any('ship.view', 'ship.edit'), shipBills: P.has('ship.view'), shipLabels: false,
@@ -15086,9 +15097,9 @@ const WORKSPACE_PROFILES = {
     id: 'inventory_lite',
     feature: 'mod_inventory_lite',
     name: '精简库存工作区',
-    descr: '保留工作台（含数据看板）、基础资料（商品管理、计量单位、仓库管理、人员、分类）、采购管理（含采购申请与计划看板）、库存管理（入库、出库、盘点、进销存明细、库存总览）与统计报表，隐藏财务、生产、销售等其余模块及打赏入口',
+    descr: '保留工作台（含数据看板）、基础资料（商品管理、计量单位、仓库管理、人员、分类、供应商管理）、采购管理（含采购申请与计划看板）、库存管理（入库、出库、盘点、进销存明细、库存总览）与统计报表，隐藏财务、生产、销售等其余模块及打赏入口',
     modules: ['dashboard', 'inventory', 'products', 'purchase', 'hr', 'reports'],
-    pages: ['dashboard', 'inventory', 'products', 'purchase', 'purchaseRequests', 'employees', 'reports', 'settings'],
+    pages: ['dashboard', 'inventory', 'products', 'suppliers', 'purchase', 'purchaseRequests', 'employees', 'reports', 'settings'],
     defaultPage: 'dashboard',
     invTabs: ['stock', 'inbound', 'outbound', 'docs', 'transfer', 'check', 'summary', 'logs', 'batch', 'serial'],
     hrTabs: ['list'],
@@ -15124,7 +15135,8 @@ const WORKSPACE_PROFILES = {
         { key: 'units', label: '计量单位', icon: 'tag', action: 'unitManage', perm: ['prod.view', 'prod.edit'] },
         { key: 'warehouses', label: '仓库管理', icon: 'warehouse', action: 'whManage', adminOnly: true },
         { key: 'employees', label: '人员', icon: 'id', page: 'employees', perm: 'hr' },
-        { key: 'categories', label: '分类', icon: 'box', action: 'catManage', perm: 'prod.edit' }
+        { key: 'categories', label: '分类', icon: 'box', action: 'catManage', perm: 'prod.edit' },
+        { key: 'suppliers', label: '供应商管理', icon: 'truck', page: 'suppliers', supplierManageOnly: true }
       ]},
       { group: '采购管理', items: [
         { key: 'purchase', label: '采购订单', icon: 'cart', page: 'purchase', perm: 'purchase' },
@@ -15322,7 +15334,7 @@ function apiDataFor(ctx) {
 }
 const apiDataHead = ctx => ({
   version: VERSION, settings: { ...publicSettings(ctx), modules: enabledModules(), feedbackUnread: fbUnread(), platform: PLAT, features: unlockedFeatures(), featureDetails: featureDetails(), hideDonate: isDonateHidden(), workspaceProfile: workspaceProfileMeta(), ...(ctx.user.role === 'admin' ? { deviceCode: ensureInstallId().slice(0, 12).toUpperCase() } : {}) },
-  user: { ...publicUser(ctx.user), dept: userDept(ctx.user), perms: [...ctx.perms], allowedStores: (() => { const s = userStoreScope(ctx); return s ? [...s] : null; })(), allowedReadWhs: (() => { const s = userWhReadScope(ctx); return s ? [...s] : null; })(), allowedWriteWhs: (() => { const s = userWhWriteScope(ctx); return s ? [...s] : null; })() },
+  user: { ...publicUser(ctx.user), dept: userDept(ctx.user), perms: [...ctx.perms], canManageSuppliers: canManageSuppliers(ctx), allowedStores: (() => { const s = userStoreScope(ctx); return s ? [...s] : null; })(), allowedReadWhs: (() => { const s = userWhReadScope(ctx); return s ? [...s] : null; })(), allowedWriteWhs: (() => { const s = userWhWriteScope(ctx); return s ? [...s] : null; })() },
   meta: { ecommerce: EC_SCHEMA, modules: MODULES, perms: PERMS, docTypes: DOC_TYPES, expCats: EXP_CATS, defaultWh: defaultWhFor(ctx) || DEFAULT_WH, provinces: PROVINCES, regions: REGIONS, businessDate:today(), serverTime:new Date().toISOString(), timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone }
 });
 route('POST', '/api/settings/redeem', async ctx => {
@@ -19993,7 +20005,7 @@ route('PUT', '/api/settings/print', ctx => {
   return save();
 }, { perm: 'tpl.edit' });
 
-const ENTITY_PERM = { products: { POST: 'prod.edit', PUT: 'prod.edit', DELETE: 'prod.delete' }, customers: 'parties', suppliers: ctx => (activeWorkspaceProfile()?.modules?.includes('purchase') && ctx.perms.has('purchase')) ? 'purchase' : 'parties', employees: 'hr', deliveries: ctx => ctx.perms.has('ship.edit') ? 'ship.edit' : 'sales' };
+const ENTITY_PERM = { products: { POST: 'prod.edit', PUT: 'prod.edit', DELETE: 'prod.delete' }, customers: 'parties', suppliers: ctx => canManageSuppliers(ctx) ? null : 'parties', employees: 'hr', deliveries: ctx => ctx.perms.has('ship.edit') ? 'ship.edit' : 'sales' };
 for (const col of Object.keys(ENTITY)) {
   const perm = ctx => typeof ENTITY_PERM[col] === 'function' ? ENTITY_PERM[col](ctx) : typeof ENTITY_PERM[col] === 'string' ? ENTITY_PERM[col] : ENTITY_PERM[col][ctx.method];
   route('POST', `/api/${col}`, ctx => saveEntity(ctx, col, null), { perm });
@@ -20002,6 +20014,8 @@ for (const col of Object.keys(ENTITY)) {
 }
 function importParties(ctx) {
   const type = ctx.body.type === 'suppliers' ? 'suppliers' : 'customers';
+  const wpCur = activeWorkspaceProfile();
+  if (type === 'customers' && wpCur && Array.isArray(wpCur.pages) && !wpCur.pages.includes('customers')) fail('当前工作区模式已隐藏客户管理', 403);
   const rows = Array.isArray(ctx.body.rows) ? ctx.body.rows : fail('没有可导入的数据');
   if (!rows.length) fail('没有可导入的数据');
   if (rows.length > 5000) fail('一次最多导入 5000 行');
@@ -20050,7 +20064,7 @@ function importParties(ctx) {
     return { created, updated, skipped, errors: errors.slice(0, 20) };
   });
 }
-route('POST', '/api/import/parties', ctx => importParties(ctx), { perm: 'parties' });
+route('POST', '/api/import/parties', ctx => importParties(ctx), { perm: ctx => (ctx.body?.type === 'suppliers' && canManageSuppliers(ctx)) ? null : 'parties' });
 route('GET', '/api/ecommerce/shops', ecShops, { perm: 'sales' });
 route('POST', '/api/ecommerce/shops', ecSaveShop, { perm: 'sales' });
 route('GET', '/api/ecommerce/sku-mappings', ecMappings, { perm: 'sales' });
