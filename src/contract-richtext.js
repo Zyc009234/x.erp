@@ -672,7 +672,7 @@ function sanitizeContractHtml(rawHtml, opts = {}) {
   return { html, text, warnings: buildWarnings(stats), stats };
 }
 
-function extractPlainTextFromHtml(html) {
+function extractPlainTextRaw(html) {
   let s = String(html || '');
   if (!s) return '';
   s = s.replace(/<br\s*\/?>/gi, '\n');
@@ -685,7 +685,200 @@ function extractPlainTextFromHtml(html) {
   s = decodeEntities(s);
   s = s.replace(/[ \t]+\|/g, ' |').replace(/\|\s*\n/g, '\n');
   s = s.replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n');
-  return s.trim().slice(0, MAX_PLAIN_TEXT_CHARS);
+  return s.trim();
+}
+
+function extractPlainTextFromHtml(html) {
+  return extractPlainTextRaw(html).slice(0, MAX_PLAIN_TEXT_CHARS);
+}
+
+const INLINE_VAR_TAGS = new Set(['span', 'strong', 'b', 'em', 'i', 'u', 's', 'del', 'sub', 'sup', 'font']);
+const BLOCK_SPLIT_RE = /(<\/?(?:p|div|h[1-6]|li|blockquote|caption|td|th|tr|table|thead|tbody|tfoot|ul|ol|br|hr)(?:\s[^>]*)?\/?>)/gi;
+const TAG_TOKEN_RE = /(<\/?([a-zA-Z][a-zA-Z0-9]*)(?:\s[^>]*)?\/?>)/g;
+
+/**
+ * Reassemble Word/WPS inline-run split template variables like:
+ *   <strong>{{comp</strong><span>any}}</span>  -> <strong>{{company}}</strong>
+ *   <span>{{</span><b>party</b><span>}}</span>   -> <b>{{party}}</b>
+ * Never crosses block boundaries (<p>, <div>, <td>, <br>, etc.).
+ */
+function normalizeSplitTemplateVars(html) {
+  const s = String(html || '');
+  if (!s || !s.includes('{')) return s;
+  const segments = s.split(BLOCK_SPLIT_RE);
+  for (let si = 0; si < segments.length; si++) {
+    if (si % 2 === 1) continue; // block tag delimiter
+    const seg = segments[si];
+    if (!seg || !seg.includes('{')) continue;
+    // Fast skip if no tags inside this segment
+    if (!seg.includes('<')) continue;
+    // Tokenize into text nodes and inline tags
+    const parts = [];
+    let last = 0, m;
+    TAG_TOKEN_RE.lastIndex = 0;
+    while ((m = TAG_TOKEN_RE.exec(seg))) {
+      if (m.index > last) parts.push({ kind: 'text', val: seg.slice(last, m.index) });
+      const tagName = m[2].toLowerCase();
+      parts.push({ kind: INLINE_VAR_TAGS.has(tagName) ? 'inline' : 'other', val: m[0], tag: tagName });
+      last = m.index + m[0].length;
+    }
+    if (last < seg.length) parts.push({ kind: 'text', val: seg.slice(last) });
+    // Build text char map over consecutive inline+text runs (stop at 'other' tags)
+    const run = [];
+    const chars = [];
+    const flushRun = () => {
+      if (!chars.length) return;
+      const joined = chars.map(c => c.ch).join('');
+      const varRe = /\{\{([A-Za-z0-9_\u4e00-\u9fa5]+)\}\}/g;
+      let vm;
+      while ((vm = varRe.exec(joined))) {
+        const startC = vm.index, endC = vm.index + vm[0].length - 1;
+        const firstPart = chars[startC].partIdx;
+        const lastPart = chars[endC].partIdx;
+        if (firstPart === lastPart) continue; // already contiguous
+        // Check if this span contains only inline tags between start and end
+        let allInline = true;
+        for (let k = firstPart + 1; k < lastPart; k++) {
+          if (parts[k].kind === 'other') { allInline = false; break; }
+        }
+        if (!allInline) continue;
+        // Put the whole {{var}} at the opening char's position (or the inner text if wrapped in a single bold tag)
+        const tokenText = vm[0];
+        // Prefer placing inside the longest text-bearing slice if braces were purely in sibling spans
+        let bestIdx = chars[startC].partIdx;
+        let maxLen = 0;
+        const innerCounts = new Map();
+        for (let ci = startC + 2; ci <= endC - 2; ci++) {
+          const pi = chars[ci].partIdx;
+          innerCounts.set(pi, (innerCounts.get(pi) || 0) + 1);
+        }
+        if (innerCounts.size === 1) {
+          bestIdx = [...innerCounts.keys()][0];
+        } else {
+          for (const [pi, cnt] of innerCounts.entries()) {
+            if (cnt > maxLen) { maxLen = cnt; bestIdx = pi; }
+          }
+        }
+        // Clear matched chars from their original positions, emit tokenText once at bestIdx
+        let placed = false;
+        for (let ci = startC; ci <= endC; ci++) {
+          const cObj = chars[ci];
+          const arr = cObj.arr;
+          if (!placed && cObj.partIdx === bestIdx) {
+            arr[cObj.offset] = tokenText;
+            placed = true;
+          } else {
+            arr[cObj.offset] = '';
+          }
+        }
+      }
+      for (const r of run) parts[r.partIdx].val = r.arr.join('');
+      run.length = 0;
+      chars.length = 0;
+    };
+    for (let pi = 0; pi < parts.length; pi++) {
+      const p = parts[pi];
+      if (p.kind === 'text') {
+        const arr = [...p.val];
+        run.push({ partIdx: pi, arr });
+        for (let oi = 0; oi < arr.length; oi++) chars.push({ ch: arr[oi], partIdx: pi, arr, offset: oi });
+      } else if (p.kind === 'other') {
+        flushRun();
+      }
+    }
+    flushRun();
+    // Clean out empty formatting tag pairs introduced by collapsing split vars (e.g. <span></span>)
+    let out = parts.map(p => p.val).join('');
+    let prev;
+    do {
+      prev = out;
+      out = out.replace(/<(span|strong|b|em|i|u|s|del|sub|sup|font)(?:\s[^>]*)?>\s*<\/\1>/gi, '');
+    } while (out !== prev);
+    segments[si] = out;
+  }
+  return segments.join('');
+}
+
+const UNWRAP_FOR_TABLE_TAGS = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'strong', 'b', 'em', 'i', 'u', 's', 'del', 'sub', 'sup', 'span', 'font']);
+
+/**
+ * Replace a block-level placeholder (e.g. {{itemsTable}}) with blockHtml without ever
+ * nesting <table> inside <p>, <h1-h6>, or inline tags (<strong>, <span>, etc.).
+ */
+function insertBlockPlaceholder(html, placeholder, blockHtml) {
+  const s = String(html || '');
+  if (!s.includes(placeholder)) return s;
+  const openStack = []; // { tag, openTag }
+  const out = [];
+  const tokenRe = /(<\/?([a-zA-Z][a-zA-Z0-9]*)(?:\s[^>]*)?\/?>)/g;
+  const splitParts = s.split(placeholder);
+
+  const scanInto = fragment => {
+    let last = 0, m;
+    tokenRe.lastIndex = 0;
+    while ((m = tokenRe.exec(fragment))) {
+      const full = m[0], tag = m[2].toLowerCase();
+      const isClose = full.startsWith('</');
+      const isSelf = full.endsWith('/>') || VOID_TAGS.has(tag);
+      if (isClose) {
+        for (let i = openStack.length - 1; i >= 0; i--) {
+          if (openStack[i].tag === tag) { openStack.splice(i, 1); break; }
+        }
+      } else if (!isSelf) {
+        openStack.push({ tag, openTag: full });
+      }
+      last = m.index + full.length;
+    }
+  };
+
+  for (let i = 0; i < splitParts.length; i++) {
+    const chunk = splitParts[i];
+    out.push(chunk);
+    scanInto(chunk);
+    if (i === splitParts.length - 1) break;
+    // Determine if we are currently inside any paragraph/heading/inline tag that cannot validly contain <table>
+    let cutIdx = -1;
+    for (let j = openStack.length - 1; j >= 0; j--) {
+      const t = openStack[j].tag;
+      if (t === 'td' || t === 'th' || t === 'li' || t === 'blockquote' || t === 'div') break;
+      if (UNWRAP_FOR_TABLE_TAGS.has(t)) cutIdx = j;
+    }
+    if (cutIdx < 0) {
+      out.push(blockHtml);
+    } else {
+      const toClose = openStack.slice(cutIdx);
+      for (let j = toClose.length - 1; j >= 0; j--) out.push(`</${toClose[j].tag}>`);
+      out.push(blockHtml);
+      // Only reopen if the next chunk starts with non-empty visible content before its matching closing tag
+      const nextChunk = splitParts[i + 1] || '';
+      const hasTrailingBeforeClose = (() => {
+        const tmp = nextChunk.replace(/^\s+/, '');
+        if (!tmp) return false;
+        const mClose = new RegExp(`^</(${toClose.map(x => x.tag).join('|')})>`, 'i').exec(tmp);
+        return !mClose;
+      })();
+      if (hasTrailingBeforeClose) {
+        for (let j = 0; j < toClose.length; j++) out.push(toClose[j].openTag);
+      } else {
+        // Consume the immediately following redundant closing tags from nextChunk
+        let trimmedNext = nextChunk;
+        for (let j = toClose.length - 1; j >= 0; j--) {
+          const re = new RegExp(`^\\s*</${toClose[j].tag}>`, 'i');
+          if (re.test(trimmedNext)) trimmedNext = trimmedNext.replace(re, '');
+        }
+        splitParts[i + 1] = trimmedNext;
+        openStack.splice(cutIdx);
+      }
+    }
+  }
+  let res = out.join('');
+  // Remove empty <p></p> or <strong></strong> shells left right before/after a table
+  let prev;
+  do {
+    prev = res;
+    res = res.replace(/<(p|h[1-6]|strong|b|em|i|u|s|del|sub|sup|span|font)(?:\s[^>]*)?>\s*<\/\1>/gi, '');
+  } while (res !== prev);
+  return res;
 }
 
 function renderContractItemsTableHtml(items, opts = {}) {
@@ -697,36 +890,102 @@ function renderContractItemsTableHtml(items, opts = {}) {
     : ['序号', '商品名称', '规格', '数量', '单位', `单价(${label})`, `小计(${label})`];
   const isNumCol = h => /数量|单价|小计|金额|税额|合计|折扣/.test(h);
   const thead = `<thead><tr>${headCells.map(h => `<th style="border:1px solid #333;padding:5px 7px;background-color:#f3f4f6;text-align:${isNumCol(h) ? 'right' : h === '序号' ? 'center' : 'left'};font-weight:bold">${escHtml(h)}</th>`).join('')}</tr></thead>`;
-  const tbody = `<tbody>${rows.map((it, idx) => {
-    const qty = Number(it.qty || 0);
-    const price = Number(it.price || 0);
-    const subtotal = it.amount != null ? Number(it.amount) : (qty * price - Number(it.lineDiscount || 0));
-    const vals = showDocNo
-      ? [String(idx + 1), it.docNo || '-', it.name || '', it.spec || '-', String(it.qty ?? ''), it.unit || '', price.toFixed(2), subtotal.toFixed(2)]
-      : [String(idx + 1), it.name || '', it.spec || '-', String(it.qty ?? ''), it.unit || '', price.toFixed(2), subtotal.toFixed(2)];
-    return `<tr>${vals.map((v, ci) => `<td style="border:1px solid #333;padding:5px 7px;text-align:${isNumCol(headCells[ci]) ? 'right' : ci === 0 ? 'center' : 'left'}">${escHtml(v)}</td>`).join('')}</tr>`;
-  }).join('')}</tbody>`;
-  return `<table style="width:100%;border-collapse:collapse;margin:8px 0;font-size:12px">${thead}${tbody}</table>`;
+  // Paginate large orders into sequential valid tables (<= 100 data rows per table, always <= MAX_TABLE_ROWS)
+  const chunkSize = Math.min(100, MAX_TABLE_ROWS - 1);
+  if (!rows.length) {
+    return `<table style="width:100%;border-collapse:collapse;margin:8px 0;font-size:12px">${thead}<tbody></tbody></table>`;
+  }
+  const tables = [];
+  for (let start = 0; start < rows.length; start += chunkSize) {
+    const end = Math.min(rows.length, start + chunkSize);
+    const sliceRows = rows.slice(start, end);
+    const caption = rows.length > chunkSize
+      ? `<caption style="text-align:left;font-weight:bold;padding:4px 0">商品明细（第 ${start + 1}–${end} 项，共 ${rows.length} 项）</caption>`
+      : '';
+    const tbody = `<tbody>${sliceRows.map((it, localIdx) => {
+      const idx = start + localIdx;
+      const qty = Number(it.qty || 0);
+      const price = Number(it.price || 0);
+      const subtotal = it.amount != null ? Number(it.amount) : (qty * price - Number(it.lineDiscount || 0));
+      const vals = showDocNo
+        ? [String(idx + 1), it.docNo || '-', it.name || '', it.spec || '-', String(it.qty ?? ''), it.unit || '', price.toFixed(2), subtotal.toFixed(2)]
+        : [String(idx + 1), it.name || '', it.spec || '-', String(it.qty ?? ''), it.unit || '', price.toFixed(2), subtotal.toFixed(2)];
+      return `<tr>${vals.map((v, ci) => `<td style="border:1px solid #333;padding:5px 7px;text-align:${isNumCol(headCells[ci]) ? 'right' : ci === 0 ? 'center' : 'left'}">${escHtml(v)}</td>`).join('')}</tr>`;
+    }).join('')}</tbody>`;
+    tables.push(`<table style="width:100%;border-collapse:collapse;margin:8px 0;font-size:12px">${caption}${thead}${tbody}</table>`);
+  }
+  return tables.join('');
+}
+
+function countTbodyRows(html) {
+  let total = 0;
+  const tbodyRe = /<tbody\b[^>]*>([\s\S]*?)<\/tbody>/gi;
+  let m;
+  while ((m = tbodyRe.exec(String(html || '')))) {
+    const trs = m[1].match(/<tr\b/gi);
+    total += trs ? trs.length : 0;
+  }
+  return total;
 }
 
 function substituteContractHtml(bodyHtml, vars = {}, opts = {}) {
-  const src = String(bodyHtml || '').replace(/<p(?:\s[^>]*)?>\s*\{\{itemsTable\}\}\s*<\/p>/gi, '{{itemsTable}}');
-  const replaced = src.replace(/\{\{(\w+)\}\}/g, (match, key) => {
-    if (key === 'itemsTable') {
-      if (opts.itemsTableHtml) return opts.itemsTableHtml;
-      if (vars.itemsTable != null) return escHtml(vars.itemsTable).replace(/\n/g, '<br>');
-      return match;
-    }
+  const strict = opts.strict !== false;
+  const normalizedSrc = normalizeSplitTemplateVars(String(bodyHtml || ''));
+  const hasItemsTableToken = normalizedSrc.includes('{{itemsTable}}');
+  const beforeTbodyRows = countTbodyRows(normalizedSrc);
+  const itemsBlock = opts.itemsTableHtml
+    ? opts.itemsTableHtml
+    : (vars.itemsTable != null ? `<p>${escHtml(vars.itemsTable).replace(/\n/g, '<br>')}</p>` : '');
+  const withTable = hasItemsTableToken && itemsBlock
+    ? insertBlockPlaceholder(normalizedSrc, '{{itemsTable}}', itemsBlock)
+    : normalizedSrc;
+  const unresolvedVars = [];
+  const replaced = withTable.replace(/\{\{([A-Za-z0-9_\u4e00-\u9fa5]+)\}\}/g, (match, key) => {
+    if (key === '合同编号') return match;
+    if (key === 'itemsTable') return match;
     if (key === 'items') {
       if (vars.items != null) return escHtml(vars.items).replace(/\n/g, '<br>');
+      unresolvedVars.push(match);
       return match;
     }
     if (Object.prototype.hasOwnProperty.call(vars, key) && vars[key] != null) {
       return escHtml(vars[key]);
     }
+    unresolvedVars.push(match);
     return match;
   });
-  return sanitizeContractHtml(replaced, { strict: false });
+  let cleaned;
+  try {
+    cleaned = sanitizeContractHtml(replaced, { strict: true });
+  } catch (e) {
+    throw new Error(`合同商品明细或表格超出单份合同承载上限（${e.message}），为防止遗漏明细已阻止生成，请拆分订单或精简模板表格后重试`);
+  }
+  if (cleaned.stats.strippedTables > 0 || cleaned.stats.truncatedDepth > 0) {
+    throw new Error('合同内容或商品明细超出承载上限，存在截断风险，已阻止生成，请拆分订单或精简模板后重试');
+  }
+  // Verify plain-text extraction did NOT truncate any content
+  const fullPlainText = extractPlainTextRaw(cleaned.html);
+  if (fullPlainText.length > MAX_PLAIN_TEXT_CHARS) {
+    throw new Error(`合同纯文本摘要长度(${fullPlainText.length})超过 ${MAX_PLAIN_TEXT_CHARS} 字上限，为防止内容截断已阻止生成，请拆分订单或精简模板`);
+  }
+  // Verify all expected item rows survived sanitization intact
+  if (hasItemsTableToken && opts.itemsTableHtml && opts.expectedItemCount > 0) {
+    const afterTbodyRows = countTbodyRows(cleaned.html);
+    if (afterTbodyRows - beforeTbodyRows < opts.expectedItemCount) {
+      throw new Error(`合同商品明细行数异常（应有 ${opts.expectedItemCount} 行，实际仅生成 ${Math.max(0, afterTbodyRows - beforeTbodyRows)} 行），为防止明细缺失已阻止生成，请拆分订单`);
+    }
+  }
+  // Check for malformed unclosed {{ or unresolved placeholders
+  const textWithoutBalanced = cleaned.text.replace(/\{\{[^{}\n]{1,64}\}\}/g, '');
+  const hasUnclosedBrace = textWithoutBalanced.includes('{{');
+  const warnings = [...(cleaned.warnings || [])];
+  if (unresolvedVars.length) {
+    const uniq = [...new Set(unresolvedVars)].slice(0, 6);
+    warnings.push(`存在未识别或未填充的占位符：${uniq.join('、')}`);
+  } else if (hasUnclosedBrace) {
+    warnings.push('检测到可能未闭合的变量占位符，请检查合同模板中的 {{...}} 写法');
+  }
+  return { ...cleaned, text: fullPlainText, warnings };
 }
 
 function replaceContractNoInHtml(html, no) {
@@ -751,6 +1010,8 @@ module.exports = {
   escHtml,
   sanitizeContractHtml,
   extractPlainTextFromHtml,
+  normalizeSplitTemplateVars,
+  insertBlockPlaceholder,
   renderContractItemsTableHtml,
   substituteContractHtml,
   replaceContractNoInHtml,

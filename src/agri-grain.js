@@ -134,9 +134,12 @@ exports.create=function(d){
   let text,saveExtra={};
   if(useRichTpl&&ctx.body.contentFormat!=='text'){
     const itemsTableHtml=contractRich.renderContractItemsTableHtml(allItems,{label:f.currency,showDocNo:true});
-    const sub=contractRich.substituteContractHtml(tpl.bodyHtml,vars,{itemsTableHtml});
+    let sub;
+    try{
+      sub=contractRich.substituteContractHtml(tpl.bodyHtml,vars,{itemsTableHtml,expectedItemCount:allItems.length,strict:true});
+    }catch(e){fail(e.message,400);}
     text=ctx.body.content??sub.text;
-    saveExtra={contentFormat:'richtext',contentHtml:ctx.body.contentHtml??sub.html};
+    saveExtra={contentFormat:'richtext',contentHtml:ctx.body.contentHtml??sub.html,richWarnings:sub.warnings||[]};
   }else{
     text=substVars(tpl?.body||'{{company}}\n{{party}}\n关联单据：{{orderNo}}\n\n{{itemsTable}}\n\n金额：{{amount}}');
     if(ctx.body.contentFormat==='richtext'&&ctx.body.contentHtml!=null){

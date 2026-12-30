@@ -28758,20 +28758,97 @@ function plainTextToContractHtml(text){
   const lines=String(text||'').replace(/\r\n?/g,'\n').split('\n');
   return lines.map(l=>l.trim()?`<p>${esc(l)}</p>`:'<p><br></p>').join('');
 }
+function normalizeSplitTemplateVarsClient(html){
+  const s=String(html||'');if(!s||!s.includes('{'))return s;
+  const INLINE=new Set(['span','strong','b','em','i','u','s','del','sub','sup','font']);
+  const BLK_RE=/(<\/?(?:p|div|h[1-6]|li|blockquote|caption|td|th|tr|table|thead|tbody|tfoot|ul|ol|br|hr)(?:\s[^>]*)?\/?>)/gi;
+  const TAG_RE=/(<\/?([a-zA-Z][a-zA-Z0-9]*)(?:\s[^>]*)?\/?>)/g;
+  const segs=s.split(BLK_RE);
+  for(let si=0;si<segs.length;si++){
+    if(si%2===1||!segs[si]||!segs[si].includes('{')||!segs[si].includes('<'))continue;
+    const seg=segs[si],parts=[];let last=0,m;TAG_RE.lastIndex=0;
+    while((m=TAG_RE.exec(seg))){if(m.index>last)parts.push({k:'t',v:seg.slice(last,m.index)});const tg=m[2].toLowerCase();parts.push({k:INLINE.has(tg)?'i':'o',v:m[0]});last=m.index+m[0].length;}
+    if(last<seg.length)parts.push({k:'t',v:seg.slice(last)});
+    const run=[],chars=[];
+    const flush=()=>{
+      if(!chars.length)return;
+      const joined=chars.map(c=>c.ch).join('');
+      const vr=/\{\{([A-Za-z0-9_\u4e00-\u9fa5]+)\}\}/g;let vm;
+      while((vm=vr.exec(joined))){
+        const sc=vm.index,ec=vm.index+vm[0].length-1,fp=chars[sc].pi,lp=chars[ec].pi;if(fp===lp)continue;
+        let ok=true;for(let k=fp+1;k<lp;k++){if(parts[k].k==='o'){ok=false;break;}}if(!ok)continue;
+        let best=fp,max=0;const ic=new Map();for(let ci=sc+2;ci<=ec-2;ci++)ic.set(chars[ci].pi,(ic.get(chars[ci].pi)||0)+1);
+        if(ic.size===1)best=[...ic.keys()][0];else for(const [pi,cnt] of ic.entries())if(cnt>max){max=cnt;best=pi;}
+        let placed=false;for(let ci=sc;ci<=ec;ci++){const c=chars[ci];if(!placed&&c.pi===best){c.arr[c.oi]=vm[0];placed=true;}else c.arr[c.oi]='';}
+      }
+      for(const r of run)parts[r.pi].v=r.arr.join('');
+      run.length=0;chars.length=0;
+    };
+    for(let pi=0;pi<parts.length;pi++){const p=parts[pi];if(p.k==='t'){const arr=[...p.v];run.push({pi,arr});for(let oi=0;oi<arr.length;oi++)chars.push({ch:arr[oi],pi,arr,oi});}else if(p.k==='o')flush();}
+    flush();
+    let out=parts.map(p=>p.v).join(''),prev;do{prev=out;out=out.replace(/<(span|strong|b|em|i|u|s|del|sub|sup|font)(?:\s[^>]*)?>\s*<\/\1>/gi,'');}while(out!==prev);
+    segs[si]=out;
+  }
+  return segs.join('');
+}
+function insertBlockPlaceholderClient(html, placeholder, blockHtml){
+  const s=String(html||'');if(!s.includes(placeholder))return s;
+  const VOID=new Set(['br','hr','img','col']);
+  const UNWRAP=new Set(['p','h1','h2','h3','h4','h5','h6','strong','b','em','i','u','s','del','sub','sup','span','font']);
+  const stack=[],out=[],parts=s.split(placeholder),re=/(<\/?([a-zA-Z][a-zA-Z0-9]*)(?:\s[^>]*)?\/?>)/g;
+  const scan=f=>{let m;re.lastIndex=0;while((m=re.exec(f))){const full=m[0],tg=m[2].toLowerCase();if(full.startsWith('</')){for(let i=stack.length-1;i>=0;i--)if(stack[i].tg===tg){stack.splice(i,1);break;}}else if(!full.endsWith('/>')&&!VOID.has(tg))stack.push({tg,open:full});}};
+  for(let i=0;i<parts.length;i++){
+    out.push(parts[i]);scan(parts[i]);if(i===parts.length-1)break;
+    let cut=-1;for(let j=stack.length-1;j>=0;j--){const t=stack[j].tg;if(['td','th','li','blockquote','div'].includes(t))break;if(UNWRAP.has(t))cut=j;}
+    if(cut<0)out.push(blockHtml);
+    else{
+      const tc=stack.slice(cut);for(let j=tc.length-1;j>=0;j--)out.push(`</${tc[j].tg}>`);
+      out.push(blockHtml);
+      const nx=parts[i+1]||'',tmp=nx.replace(/^\s+/,'');
+      const closed=!!(tmp&&new RegExp(`^</(${tc.map(x=>x.tg).join('|')})>`,'i').exec(tmp));
+      if(!closed){for(let j=0;j<tc.length;j++)out.push(tc[j].open);}
+      else{let tn=nx;for(let j=tc.length-1;j>=0;j--){const r2=new RegExp(`^\\s*</${tc[j].tg}>`,'i');if(r2.test(tn))tn=tn.replace(r2,'');}parts[i+1]=tn;stack.splice(cut);}
+    }
+  }
+  let res=out.join(''),prev;do{prev=res;res=res.replace(/<(p|h[1-6]|strong|b|em|i|u|s|del|sub|sup|span|font)(?:\s[^>]*)?>\s*<\/\1>/gi,'');}while(res!==prev);
+  return res;
+}
 function renderContractItemsTableHtmlClient(items, label='元'){
   const rows=Array.isArray(items)?items:[];
   const heads=['序号','商品名称','规格','数量','单位',`单价(${label})`,`小计(${label})`];
   const numCol=h=>/数量|单价|小计|金额|税额|合计|折扣/.test(h);
-  return `<table style="width:100%;border-collapse:collapse;margin:8px 0;font-size:12px"><thead><tr>${heads.map(h=>`<th style="border:1px solid #333;padding:5px 7px;background-color:#f3f4f6;text-align:${numCol(h)?'right':h==='序号'?'center':'left'};font-weight:bold">${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map((it,idx)=>{const qty=Number(it.qty||0),price=Number(it.price||0),sub=it.amount!=null?Number(it.amount):(qty*price-Number(it.lineDiscount||0));const vs=[String(idx+1),it.name||'',it.spec||'-',String(it.qty??''),it.unit||'',price.toFixed(2),sub.toFixed(2)];return `<tr>${vs.map((v,ci)=>`<td style="border:1px solid #333;padding:5px 7px;text-align:${numCol(heads[ci])?'right':ci===0?'center':'left'}">${esc(v)}</td>`).join('')}</tr>`;}).join('')}</tbody></table>`;
+  const thead=`<thead><tr>${heads.map(h=>`<th style="border:1px solid #333;padding:5px 7px;background-color:#f3f4f6;text-align:${numCol(h)?'right':h==='序号'?'center':'left'};font-weight:bold">${esc(h)}</th>`).join('')}</tr></thead>`;
+  const chunkSize=100;
+  if(!rows.length)return `<table style="width:100%;border-collapse:collapse;margin:8px 0;font-size:12px">${thead}<tbody></tbody></table>`;
+  const tables=[];
+  for(let start=0;start<rows.length;start+=chunkSize){
+    const end=Math.min(rows.length,start+chunkSize),sl=rows.slice(start,end);
+    const cap=rows.length>chunkSize?`<caption style="text-align:left;font-weight:bold;padding:4px 0">商品明细（第 ${start+1}–${end} 项，共 ${rows.length} 项）</caption>`:'';
+    const tbody=`<tbody>${sl.map((it,li)=>{const idx=start+li,qty=Number(it.qty||0),price=Number(it.price||0),sub=it.amount!=null?Number(it.amount):(qty*price-Number(it.lineDiscount||0));const vs=[String(idx+1),it.name||'',it.spec||'-',String(it.qty??''),it.unit||'',price.toFixed(2),sub.toFixed(2)];return `<tr>${vs.map((v,ci)=>`<td style="border:1px solid #333;padding:5px 7px;text-align:${numCol(heads[ci])?'right':ci===0?'center':'left'}">${esc(v)}</td>`).join('')}</tr>`;}).join('')}</tbody>`;
+    tables.push(`<table style="width:100%;border-collapse:collapse;margin:8px 0;font-size:12px">${cap}${thead}${tbody}</table>`);
+  }
+  return tables.join('');
 }
 function substituteContractHtmlClient(html, vars={}, itemsTableHtml=''){
-  const src=String(html||'').replace(/<p(?:\s[^>]*)?>\s*\{\{itemsTable\}\}\s*<\/p>/gi,'{{itemsTable}}');
-  const replaced=src.replace(/\{\{(\w+)\}\}/g,(m,k)=>{
-    if(k==='itemsTable')return itemsTableHtml||(vars.itemsTable!=null?esc(vars.itemsTable).replace(/\n/g,'<br>'):m);
-    if(k==='items')return vars.items!=null?esc(vars.items).replace(/\n/g,'<br>'):m;
-    return Object.prototype.hasOwnProperty.call(vars,k)&&vars[k]!=null?esc(vars[k]):m;
+  const norm=normalizeSplitTemplateVarsClient(String(html||''));
+  const hasTbl=norm.includes('{{itemsTable}}');
+  const itemsBlock=itemsTableHtml||(vars.itemsTable!=null?`<p>${esc(vars.itemsTable).replace(/\n/g,'<br>')}</p>`:'');
+  const withTbl=hasTbl&&itemsBlock?insertBlockPlaceholderClient(norm,'{{itemsTable}}',itemsBlock):norm;
+  const unresolved=[];
+  const replaced=withTbl.replace(/\{\{([A-Za-z0-9_\u4e00-\u9fa5]+)\}\}/g,(m,k)=>{
+    if(k==='合同编号'||k==='itemsTable')return m;
+    if(k==='items'){if(vars.items!=null)return esc(vars.items).replace(/\n/g,'<br>');unresolved.push(m);return m;}
+    if(Object.prototype.hasOwnProperty.call(vars,k)&&vars[k]!=null)return esc(vars[k]);
+    unresolved.push(m);return m;
   });
-  return sanitizeContractHtmlClient(replaced);
+  const res=sanitizeContractHtmlClient(replaced);
+  if(res.stats&&res.stats.strippedTables>0){
+    res.warnings=[...(res.warnings||[]),'合同商品明细或表格超出单份合同承载上限，存在截断风险，请拆分订单或精简表格后由服务端校验生成'];
+  }
+  if(unresolved.length){
+    res.warnings=[...(res.warnings||[]),`存在未识别或未填充的占位符：${[...new Set(unresolved)].slice(0,6).join('、')}`];
+  }
+  return res;
 }
 function buildContractVarsFromSelection({partyType='',partyId='',partyName='',orderKind='',orderId='',amount=0,date='',no='{{合同编号}}'}){
   const pRec=partyId?byId(partyType==='supplier'?db.suppliers:db.customers,partyId):null;

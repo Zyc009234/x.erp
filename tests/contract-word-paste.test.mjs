@@ -340,3 +340,121 @@ test('7. Frontend wiring preserves legacy contracts hooks and exposes clear Word
   assert.match(html, /转为纯文本/);
   assert.match(html, /add\('从 Word 粘贴合同',\(\)=>agVisualTemplate\(null,\{mode:'richtext'\}\)\)/);
 });
+
+test('8. Dot 10:37 P1: 199/200/201-row sales orders preserve ALL rows via chunked tables; multi-table cell-limit overflow blocks 400 with zero silent truncation; multi-source 201 rows intact', async () => {
+  const countBodyRows = html => {
+    let n = 0;
+    const re = /<tbody\b[^>]*>([\s\S]*?)<\/tbody>/gi;
+    let m;
+    while ((m = re.exec(String(html || '')))) {
+      const trs = m[1].match(/<tr\b/gi);
+      n += trs ? trs.length : 0;
+    }
+    return n;
+  };
+
+  // Rich template for sales contracts
+  const tpl201 = await h.ok('POST', '/api/contract-tpls', {
+    name: '201行分表测试模板',
+    kind: '销售合同',
+    bodyFormat: 'richtext',
+    bodyHtml: '<h1>销售合同</h1><p>甲方：{{company}}，乙方：{{party}}</p><p>编号：{{no}}</p><p>明细：</p><p>{{itemsTable}}</p><p>总额：{{amount}}</p>',
+  });
+
+  // Create 199, 200, and 201-row orders (qty=1, price=1..N; 201 total = 20301)
+  for (const N of [199, 200, 201]) {
+    const items = Array.from({ length: N }, (_, i) => ({ productId: prod.id, qty: 1, unit: '台', price: i + 1 }));
+    const so = await h.ok('POST', '/api/orders/sales', {
+      partyId: cust.id, date: day(), items,
+    });
+    const expectedTotal = (N * (N + 1)) / 2;
+    const pv = await h.ok('POST', `/api/orders/sales/${so.id}/contract-preview`, { tplId: tpl201.id });
+    assert.equal(pv.snapshot.items.length, N);
+    assert.equal(pv.snapshot.amount, expectedTotal);
+    assert.equal(countBodyRows(pv.contentHtml), N, `${N}-row preview MUST render ALL ${N} tbody item rows`);
+    assert.equal(pv.richWarnings.length, 0, `${N}-row preview warnings must be empty`);
+    if (N > 100) assert.match(pv.contentHtml, /<caption[^>]*>商品明细（第 1–100 项，共 /);
+    if (N === 201) {
+      assert.match(pv.contentHtml, />201<\/td>.*>201\.00<\/td>/, 'row 201 with 201.00 subtotal must exist');
+      assert.equal(pv.snapshot.amount, 20301);
+    }
+
+    const ct = await h.ok('POST', `/api/orders/sales/${so.id}/contracts`, {
+      tplId: tpl201.id, version: so.version || 0, newRevision: true, idempotencyKey: `ct-gen-${N}-${Date.now()}`,
+    });
+    assert.equal(countBodyRows(ct.contentHtml), N, `${N}-row saved contract MUST keep ALL ${N} rows`);
+    assert.equal(ct.amount, expectedTotal);
+
+    const ref = await h.ok('POST', `/api/contracts/${ct.id}/refresh-from-order`, {
+      version: ct.version || 0, idempotencyKey: `ct-ref-${N}-${Date.now()}`,
+    });
+    assert.equal(countBodyRows(ref.contentHtml), N, `${N}-row refreshed contract MUST keep ALL ${N} rows`);
+    assert.deepEqual(ref.richWarnings, []);
+  }
+
+  // Multi-table cell-limit overflow: static table with 700 cells + 201-row order (~1428 cells) = >2000 cells -> MUST reject 400!
+  const staticRows = '<tr>' + '<td>核对</td>'.repeat(10) + '</tr>';
+  const bigTpl = await h.ok('POST', '/api/contract-tpls', {
+    name: '超限多表阻断模板',
+    kind: '销售合同',
+    bodyFormat: 'richtext',
+    bodyHtml: '<h1>合同</h1><table>' + staticRows.repeat(70) + '</table><p>{{itemsTable}}</p>',
+  });
+  const so201 = await h.ok('POST', '/api/orders/sales', {
+    partyId: cust.id, date: day(),
+    items: Array.from({ length: 201 }, (_, i) => ({ productId: prod.id, qty: 1, unit: '台', price: i + 1 })),
+  });
+  const beforeCtCount = (await h.ok('GET', '/api/data')).data.contracts.length;
+  const pvOver = await h.admin('POST', `/api/orders/sales/${so201.id}/contract-preview`, { tplId: bigTpl.id });
+  assert.equal(pvOver.status, 400, 'cell-limit overflow preview MUST return 400');
+  assert.match(pvOver.data.error, /超出单份合同承载上限|拆分订单/);
+
+  const cmOver = await h.admin('POST', `/api/orders/sales/${so201.id}/contracts`, {
+    tplId: bigTpl.id, version: so201.version || 0, newRevision: true, idempotencyKey: `ct-over-${Date.now()}`,
+  });
+  assert.equal(cmOver.status, 400, 'cell-limit overflow save MUST return 400');
+  assert.equal((await h.ok('GET', '/api/data')).data.contracts.length, beforeCtCount, 'no truncated contract may be saved');
+
+  // Multi-source from-documents: 2 sales orders totaling 201 rows -> ALL 201 rows preserved with docNo!
+  const soA = await h.ok('POST', '/api/orders/sales', {
+    partyId: cust.id, date: day(),
+    items: Array.from({ length: 100 }, (_, i) => ({ productId: prod.id, qty: 1, unit: '台', price: i + 1 })),
+  });
+  const soB = await h.ok('POST', '/api/orders/sales', {
+    partyId: cust.id, date: day(),
+    items: Array.from({ length: 101 }, (_, i) => ({ productId: prod.id, qty: 1, unit: '台', price: i + 101 })),
+  });
+  const multiCt = await h.ok('POST', '/api/contracts/from-documents', {
+    kind: '销售合同',
+    tplId: tpl201.id,
+    idempotencyKey: `ct-multi-${Date.now()}`,
+    links: [{ kind: 'sales', id: soA.id }, { kind: 'sales', id: soB.id }],
+  });
+  assert.equal(countBodyRows(multiCt.contentHtml), 201, 'multi-source from-documents must preserve all 201 rows');
+  assert.equal(multiCt.amount, 20301);
+  assert.ok(multiCt.contentHtml.includes(soA.no) && multiCt.contentHtml.includes(soB.no), 'source doc numbers preserved');
+  assert.deepEqual(multiCt.richWarnings, []);
+});
+
+test('9. Dot 10:37 P2: Word cross-inline-run split variables fill accurately & inline/prefixed {{itemsTable}} never nests <table> inside <p> or <strong>', () => {
+  const tpl = [
+    '<p>甲方：<strong>{{comp</strong><span>any}}</span></p>',
+    '<p>乙方：<span>{{</span><b>party</b><span>}}</span></p>',
+    '<p>明细：{{itemsTable}}</p>',
+    '<p><strong>{{itemsTable}}</strong></p>',
+    '<strong>{{itemsTable}}</strong>',
+  ].join('');
+  const itemsHtml = cr.renderContractItemsTableHtml([{ name: '测试钢板', spec: 'Q235', qty: 2, unit: '吨', price: 3000 }]);
+  const sub = cr.substituteContractHtml(tpl, { company: '星辰科技', party: '示例客户有限公司' }, { itemsTableHtml: itemsHtml, expectedItemCount: 1 });
+  assert.ok(sub.html.includes('星辰科技'), 'split {{company}} must be filled');
+  assert.ok(sub.html.includes('示例客户有限公司'), 'split {{party}} must be filled');
+  assert.doesNotMatch(sub.html, /\{\{company\}\}|\{\{party\}\}|\{\{itemsTable\}\}/, 'no unfilled placeholder remains');
+  assert.doesNotMatch(sub.html, /<p(?:\s[^>]*)?>(?:(?!<\/p>).)*<table/i, '<table> must NEVER be nested inside <p>');
+  assert.doesNotMatch(sub.html, /<(?:strong|b|span)(?:\s[^>]*)?>(?:(?!<\/(?:strong|b|span)>).)*<table/i, '<table> must NEVER be nested inside inline tag');
+  assert.match(sub.html, /明细：/, 'inline prefix text before table preserved');
+  assert.equal(sub.warnings.length, 0);
+
+  // Unknown placeholder produces explicit warning
+  const unk = cr.substituteContractHtml('<p>自定义：{{unknownField}}</p>', { company: 'X' });
+  assert.ok(unk.warnings.some(w => w.includes('{{unknownField}}')), 'unfilled placeholder warns explicitly');
+});
