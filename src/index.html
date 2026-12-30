@@ -7039,7 +7039,8 @@ const SALES_PRINT_CSS = `.sales-print .sales-meta{display:grid;grid-template-col
 .sales-print .sales-meta.sales-meta-compact{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:1.5mm 6mm}
 .sales-print .sales-meta.sales-meta-compact .sales-meta-item{min-width:0;max-width:100%;overflow-wrap:anywhere}
 .sales-print .sales-table .sales-subtotal-label{text-align:left;white-space:nowrap;font-weight:600}
-.sales-print .sales-table .sales-subtotal-val{white-space:nowrap}
+.sales-print .sales-table .sales-subtotal-label.sales-subtotal-wrap{white-space:normal;overflow-wrap:anywhere;word-break:break-word}
+.sales-print .sales-table .sales-subtotal-val{white-space:normal;overflow-wrap:anywhere;word-break:break-word}
 .sales-print .sales-brand{display:flex;justify-content:space-between;gap:3mm;margin-top:3mm}.sales-print .s-sign{margin-top:3mm}.sales-print .sales-total{line-height:1.5}`;
 function salesGroupNumber(value) {
   return String(value).replace(/^(-?)(\d+)(.*)$/, (_, sign, integer, rest) => sign + integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + rest);
@@ -7077,24 +7078,27 @@ function salesPrintPage(o, { showMoney, tpl, items, offset = 0, page = 1, pages 
   const bestRun = !labelRuns.length ? null
     : (labelRuns[0].len >= 2 || labelRuns[0].weight >= 15) ? labelRuns[0]
     : labelRuns.reduce((best, r) => r.weight > best.weight ? r : best, labelRuns[0]);
+  const totalWeight = allCols.reduce((s, c) => s + colWeight(c), 0) || 1;
+  const labelIsNarrow = !!(bestRun && bestRun.len === 1 && ((Number.isFinite(+allCols[bestRun.start].w) && +allCols[bestRun.start].w < 18) || (bestRun.weight / totalWeight < 0.14)));
   const subtotalParts = [];
   for (let k = 0; k < allCols.length; ) {
     if (bestRun && k === bestRun.start) {
-      subtotalParts.push(`<td${bestRun.len > 1 ? ` colspan="${bestRun.len}"` : ''} class="sales-subtotal-label">本页小计</td>`);
+      subtotalParts.push(`<td${bestRun.len > 1 ? ` colspan="${bestRun.len}"` : ''} class="sales-subtotal-label${labelIsNarrow ? ' sales-subtotal-wrap' : ''}">本页小计</td>`);
       k += bestRun.len;
       continue;
     }
     const c = allCols[k];
     if (c.k === 'qty') {
-      subtotalParts.push(`<td class="r sales-subtotal-val">${!bestRun && k === 0 ? '本页小计 ' : ''}${esc(salesGroupNumber(sum(rows, i => i.qty)))}</td>`);
+      subtotalParts.push(`<td class="r sales-subtotal-val">${esc(salesGroupNumber(sum(rows, i => i.qty)))}</td>`);
     } else if (c.k === 'amount') {
-      subtotalParts.push(`<td class="r sales-subtotal-val">${!bestRun && k === 0 ? '本页小计 ' : ''}${moneyText(pageAmount)}</td>`);
+      subtotalParts.push(`<td class="r sales-subtotal-val">${moneyText(pageAmount)}</td>`);
     } else {
       subtotalParts.push(`<td></td>`);
     }
     k++;
   }
   const subtotal = subtotalParts.join('');
+  const subtotalRowsHtml = `${!bestRun ? `<tr class="sales-subtotal-head"><td colspan="${allCols.length}" class="sales-subtotal-label">本页小计</td></tr>` : ''}<tr>${subtotal}</tr>`;
   const signs = String(tpl.signs || '').split(/[,，、]+/).map(v => v.trim()).filter(Boolean);
   const signValues = {'制单':d.creator,'制单人':d.creator,'审核':d.approver,'审核人':d.approver};
   const compName = tpl._companyName || tpl.companyName || db.settings.company;
@@ -7174,7 +7178,7 @@ function salesPrintPage(o, { showMoney, tpl, items, offset = 0, page = 1, pages 
   const headPart = hideHeader
     ? (showPageNo ? `<div class="s-meta" style="justify-content:flex-end;margin-bottom:2mm"><span>页码：第${page}页/共${pages}页</span></div>` : '')
     : `${titleHtml}${metaHtml}`;
-  const bodyPart = `<table class="sales-table"${reqTableW ? ` style="${reqTableW}"` : ''}><colgroup>${allCols.map(c=>`<col${width(c)?` style="width:${width(c)}"`:''}>`).join('')}</colgroup><thead><tr>${allCols.map(c=>`<th${align(c)?` style="text-align:${align(c)}"`:''}>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>${rows.map((it,n) => `<tr>${allCols.map(c => `<td data-col="${c.k}"${align(c)?` style="text-align:${align(c)}"`:''} class="${['price','amount','qty'].includes(c.k) ? 'r sales-number' : ['idx','unit','img'].includes(c.k) ? 'c' : ''}">${c.k === 'img' ? (it.p?.img ? `<img src="${esc(it.p.img)}" alt="" style="height:32px;max-width:44px;object-fit:contain;vertical-align:middle">` : '') : esc(cell(c,it,n))}</td>`).join('')}</tr>`).join('')}</tbody><tfoot><tr>${subtotal}</tr><tr><td colspan="${allCols.length}" class="sales-total">合计：${moneyText(fullAmount)}${showMoney && tpl.upper !== false ? `　大写：${esc(currencyUpper(fullAmount,currency))}` : ''}</td></tr></tfoot></table>
+  const bodyPart = `<table class="sales-table"${reqTableW ? ` style="${reqTableW}"` : ''}><colgroup>${allCols.map(c=>`<col${width(c)?` style="width:${width(c)}"`:''}>`).join('')}</colgroup><thead><tr>${allCols.map(c=>`<th${align(c)?` style="text-align:${align(c)}"`:''}>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>${rows.map((it,n) => `<tr>${allCols.map(c => `<td data-col="${c.k}"${align(c)?` style="text-align:${align(c)}"`:''} class="${['price','amount','qty'].includes(c.k) ? 'r sales-number' : ['idx','unit','img'].includes(c.k) ? 'c' : ''}">${c.k === 'img' ? (it.p?.img ? `<img src="${esc(it.p.img)}" alt="" style="height:32px;max-width:44px;object-fit:contain;vertical-align:middle">` : '') : esc(cell(c,it,n))}</td>`).join('')}</tr>`).join('')}</tbody><tfoot>${subtotalRowsHtml}<tr><td colspan="${allCols.length}" class="sales-total">合计：${moneyText(fullAmount)}${showMoney && tpl.upper !== false ? `　大写：${esc(currencyUpper(fullAmount,currency))}` : ''}</td></tr></tfoot></table>
     ${adjustHtml}${receiptHtml}${offsetHtml}${notesHtml}${contactHtml}
     ${signs.length ? `<div class="s-sign">${signs.map(s => `<span>${esc(s)}：${(s.includes('签') || s.includes('收')) && full.signature ? `<img src="${esc(full.signature)}" style="height:28px;vertical-align:middle;margin-left:4px">` : esc(signValues[s] || '')}</span>`).join('')}</div>` : ''}${footerHtml}
     ${brandHtml}${showPrinter ? (foot || '') : ''}`;

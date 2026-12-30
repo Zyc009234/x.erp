@@ -141,14 +141,21 @@ test('小计行 colspan 总和恒等于列数，绝不覆盖数量/金额且单�
 
   for (const [label, cols, hasQty, hasAmt, wantQty, wantAmt] of cases) {
     const out = ctx.salesPrintPage(sampleOrder, { showMoney: true, tpl: baseTpl(cols) });
-    const cells = subtotalCells(out);
+    const hasLabelCol = cols.some(c => c.k !== 'qty' && c.k !== 'amount');
+    const tfootM = out.match(/<tfoot>([\s\S]*?)<\/tfoot>/);
+    assert.ok(tfootM, `${label}: missing tfoot`);
+    const trs = [...tfootM[1].matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map(m => m[1]);
+    const parseRow = r => [...r.matchAll(/<td([^>]*)>([\s\S]*?)<\/td>/g)].map(m => {
+      const cs = /colspan="(\d+)"/.exec(m[1]);
+      return { attrs: m[1], colspan: cs ? +cs[1] : 1, text: m[2].replace(/<[^>]+>/g, '').trim() };
+    });
+    const cells = hasLabelCol ? parseRow(trs[0]) : parseRow(trs[1]);
+    const labelCells = hasLabelCol ? cells : parseRow(trs[0]);
     const totalSpan = cells.reduce((s, c) => s + c.colspan, 0);
     assert.equal(totalSpan, cols.length, `${label}: colspan sum mismatch`);
-    const labelCell = cells.find(c => c.text.includes('本页小计'));
+    const labelCell = labelCells.find(c => c.text.includes('本页小计'));
     assert.ok(labelCell, `${label}: missing 本页小计 label`);
-    if (cols.some(c => c.k !== 'qty' && c.k !== 'amount')) {
-      assert.match(labelCell.attrs, /sales-subtotal-label/, `${label}: uses nowrap label class`);
-    }
+    assert.match(labelCell.attrs, /sales-subtotal-label/, `${label}: uses label class`);
     if (hasQty) assert.ok(cells.some(c => c.text.includes(String(wantQty))), `${label}: qty preserved`);
     if (hasAmt) assert.ok(cells.some(c => c.text.includes(wantAmt)), `${label}: amount preserved`);
   }
@@ -204,4 +211,52 @@ test('多页重复表头与每页小计及金额计算完全一致', () => {
   assert.equal(subCount, 3, '3 pages -> 3 page subtotals');
   assert.ok(pages.includes('第1页/共3页') && pages.includes('第3页/共3页'));
   assert.ok(pages.includes('合计：120.00'));
+});
+
+test('极端窄列边界：仅数量金额两列使用独立小计标签行，极窄单列标签与大数值安全换行且普通配置保持单行', () => {
+  const ctx = makeCtx();
+  const bigOrder = {
+    ...sampleOrder,
+    items: [{ productId: 'p1', qty: 123456.78, price: 8100.00, unit: '支' }],
+  };
+
+  // Only qty + amount -> dedicated label row above pure numeric cells
+  const h2 = ctx.salesPrintPage(bigOrder, {
+    showMoney: true,
+    tpl: { ...baseTpl([{ k: 'qty', on: true }, { k: 'amount', on: true }]), tableW: 45 },
+  });
+  assert.match(h2, /<tr class="sales-subtotal-head"><td colspan="2" class="sales-subtotal-label">本页小计<\/td><\/tr>/);
+  assert.doesNotMatch(h2, /class="r sales-subtotal-val">本页小计/);
+  assert.match(h2, /<td class="r sales-subtotal-val">123,456\.78<\/td>/);
+  assert.match(h2, /<td class="r sales-subtotal-val">999,999,918\.00<\/td>/);
+
+  // Ultra-narrow single label col (idx 8mm + qty 14mm + amount 18mm) -> sales-subtotal-wrap
+  const hNarrow = ctx.salesPrintPage(bigOrder, {
+    showMoney: true,
+    tpl: {
+      ...baseTpl([
+        { k: 'idx', label: '序号', on: true, w: 8 },
+        { k: 'qty', label: '数量', on: true, w: 14 },
+        { k: 'amount', label: '金额', on: true, w: 18 },
+      ]),
+      tableW: 40,
+    },
+  });
+  assert.match(hNarrow, /class="sales-subtotal-label sales-subtotal-wrap">本页小计<\/td>/);
+
+  // Normal default config keeps single-line label (NO sales-subtotal-wrap, NO extra label row)
+  const hNorm = ctx.salesPrintPage(sampleOrder, {
+    showMoney: true,
+    tpl: baseTpl([
+      { k: 'idx', on: true }, { k: 'name', on: true }, { k: 'spec', on: true },
+      { k: 'unit', on: true }, { k: 'qty', on: true }, { k: 'price', on: true }, { k: 'amount', on: true },
+    ]),
+  });
+  assert.doesNotMatch(hNorm, /class="[^"]*sales-subtotal-head/);
+  assert.doesNotMatch(hNorm, /class="[^"]*sales-subtotal-wrap/);
+  assert.match(hNorm, /class="sales-subtotal-label">本页小计<\/td>/);
+
+  // CSS allows safe wrapping on .sales-subtotal-val and .sales-subtotal-wrap
+  assert.match(h2, /\.sales-subtotal-val\{white-space:normal;overflow-wrap:anywhere;word-break:break-word\}/);
+  assert.match(h2, /\.sales-subtotal-label\.sales-subtotal-wrap\{white-space:normal;overflow-wrap:anywhere;word-break:break-word\}/);
 });
