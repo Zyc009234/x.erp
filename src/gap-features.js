@@ -981,9 +981,12 @@ exports.createGapFeatures = function (d) {
       return {title:o.no+' 销售合同',sourceVersion:o.version||0,templateVersion:tpl.version||0,tplId:tpl.id,snapshot,content,contentFormat:'richtext',contentHtml:sub.html,richWarnings:sub.warnings,...(previewLayout?{layout:previewLayout}:{})};
     }
     const template=tpl?.body||'销售合同\n甲方：{{company}}\n乙方：{{party}}\n联系电话：{{partyPhone}}\n收货地址：{{partyAddress}}\n合同编号：{{no}}\n签订日期：{{date}}\n关联订单：{{orderNo}}\n\n商品明细：\n{{itemsTable}}\n\n整单优惠：'+snapshot.discount.toFixed(2)+' 元\n运费：{{shippingFee}} 元\n已收定金：{{deposit}} 元\n合同总额：{{amount}} 元\n未税金额：{{netAmount}}\n税额：{{taxAmount}}\n\n交付及其他条款：双方确认后填写。';
-    const content=(tpl?.body?template:template.replaceAll(' 元',' '+label)).replace(/\{\{(\w+)\}\}/g,(match,k)=>vars[k]??match);
+    const subPlain=contractRich.substituteContractPlainText(tpl?.body?template:template.replaceAll(' 元',' '+label),vars);
+    const content=subPlain.content;
     if(content.length>20000)fail('合同正文超过两万字，请精简模板或拆分订单');
-    return {title:o.no+' 销售合同',sourceVersion:o.version||0,templateVersion:tpl?.version||0,tplId:tpl?.id||'',snapshot,content,contentFormat:'text',...(previewLayout?{layout:previewLayout}:{})};
+    const plainLayout=previewLayout?{...previewLayout}:undefined;
+    if(plainLayout&&plainLayout.itemsTable)plainLayout.itemsTableIndices=subPlain.itemsTableIndices;
+    return {title:o.no+' 销售合同',sourceVersion:o.version||0,templateVersion:tpl?.version||0,tplId:tpl?.id||'',snapshot,content,contentFormat:'text',...(plainLayout?{layout:plainLayout}:{})};
   }
   route('POST','/api/orders/sales/:id/contract-preview',ctx=>contractPreview(ctx,ctx.params.id),{perm:'sales'});
   route('POST','/api/orders/sales/:id/contracts',ctx=>request(ctx,'order-contract:'+ctx.params.id,()=>{
@@ -993,7 +996,12 @@ exports.createGapFeatures = function (d) {
     const preview=contractPreview(ctx,o.id), content=ctx.body.content??preview.content;
     const contentFormat=ctx.body.contentFormat||(preview.contentFormat==='richtext'?'richtext':'text');
     const contentHtml=contentFormat==='richtext'?(ctx.body.contentHtml??preview.contentHtml):undefined;
-    const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||preview.title,kind:'销售合同',partyType:'customer',partyId:o.customerId,partyName:preview.snapshot.customer.name,orderKind:'sales',orderId:o.id,amount:preview.snapshot.amount,date:ctx.body.date||d.today(),status:'草稿',tplId:preview.tplId,content,contentFormat,...(contentHtml!==undefined?{contentHtml}:{}),...(preview.layout?{layout:preview.layout}:{})}},null,true);
+    let saveLayout=preview.layout?{...preview.layout}:undefined;
+    if(saveLayout&&contentFormat!=='richtext'&&ctx.body.content!==undefined&&ctx.body.content!==preview.content){
+      if(Array.isArray(ctx.body.layout?.itemsTableIndices))saveLayout.itemsTableIndices=ctx.body.layout.itemsTableIndices;
+      else delete saveLayout.itemsTableIndices;
+    }
+    const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||preview.title,kind:'销售合同',partyType:'customer',partyId:o.customerId,partyName:preview.snapshot.customer.name,orderKind:'sales',orderId:o.id,amount:preview.snapshot.amount,date:ctx.body.date||d.today(),status:'草稿',tplId:preview.tplId,content,contentFormat,...(contentHtml!==undefined?{contentHtml}:{}),...(saveLayout?{layout:saveLayout}:{})}},null,true);
     Object.assign(c,{currency:preview.snapshot.currency,sourceVersion:preview.sourceVersion,templateVersion:preview.templateVersion,sourceSnapshot:preview.snapshot,contentHash:c.contentFormat==='richtext'?hash(c.content+'\n<!--html-->\n'+(c.contentHtml||'')):hash(c.content),richWarnings:preview.richWarnings||[],generationKey:ctx.body.idempotencyKey,revision:existing.length+1,previousContractId:existing[0]?.id||'',...(o.projectId?{projectId:o.projectId}:{})});
     put('contracts',c);return c;
   }),{perm:'sales'});

@@ -1103,6 +1103,93 @@ function renderContractItemsTableMarkdown(items, opts = {}) {
   return [headLine, sepLine, ...bodyLines].join('\n');
 }
 
+function sanitizeContractItemsTableIndices(raw) {
+  if (!Array.isArray(raw)) return undefined;
+  const set = new Set();
+  for (const v of raw) {
+    const n = Number(v);
+    if (Number.isInteger(n) && n >= 0 && n <= 500) set.add(n);
+  }
+  return [...set].sort((a, b) => a - b).slice(0, 50);
+}
+
+function findPlainMarkdownTableStartLines(text) {
+  const lines = String(text || '').split('\n');
+  const isPipeRow = s => /^\|.+\|$/.test(s.trim());
+  const isSepRow = s => /^\|\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|$/.test(s.trim());
+  const splitCells = s => s.trim().slice(1, -1).split('|').map(c => c.trim());
+  const tableLines = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (isPipeRow(lines[i]) && i + 1 < lines.length && isSepRow(lines[i + 1])) {
+      const headers = splitCells(lines[i]);
+      const seps = splitCells(lines[i + 1]);
+      if (!headers.length || seps.length !== headers.length) continue;
+      tableLines.push(i);
+      i += 2;
+      while (i < lines.length && isPipeRow(lines[i])) i++;
+      i--;
+    }
+  }
+  return tableLines;
+}
+
+function substituteContractPlainText(template, vars = {}) {
+  const src = String(template || '');
+  const spans = [];
+  let content = '';
+  let lastIdx = 0;
+  const re = /\{\{(\w+)\}\}/g;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    content += src.slice(lastIdx, m.index);
+    const key = m[1];
+    const hasKey = vars && Object.prototype.hasOwnProperty.call(vars, key) && vars[key] !== undefined && vars[key] !== null;
+    const val = hasKey ? String(vars[key]) : m[0];
+    if (key === 'itemsTable' && hasKey && val.trim()) {
+      const startLine = content.split('\n').length - 1;
+      const expanded = val.split('\n').length - 1;
+      spans.push([startLine, startLine + expanded]);
+    }
+    content += val;
+    lastIdx = re.lastIndex;
+  }
+  content += src.slice(lastIdx);
+  const tableLines = findPlainMarkdownTableStartLines(content);
+  const itemsTableIndices = [];
+  tableLines.forEach((lineNo, tblIdx) => {
+    if (spans.some(([s, e]) => lineNo >= s && lineNo <= e)) itemsTableIndices.push(tblIdx);
+  });
+  return { content, itemsTableIndices, totalTables: tableLines.length };
+}
+
+function substituteContractPlainSections(sections, vars = {}) {
+  const list = Array.isArray(sections) ? sections : [];
+  let tableOffset = 0;
+  const itemsTableIndices = [];
+  const outSections = list.map(s => {
+    const heading = substituteContractPlainText(s?.heading || '', vars).content;
+    const subText = substituteContractPlainText(s?.text || '', vars);
+    const combined = [heading ? String(heading) : '', subText.content || ''].filter(Boolean).join('\n');
+    const headingLines = heading ? heading.split('\n').length : 0;
+    const textLines = subText.content ? subText.content.split('\n') : [];
+    const subCombined = substituteContractPlainText(
+      [s?.heading ? String(s.heading) : '', s?.text || ''].filter(Boolean).join('\n'),
+      vars
+    );
+    const totalInSec = findPlainMarkdownTableStartLines(combined).length;
+    if (headingLines >= 0 && textLines.length >= 0) {
+      for (const idx of subCombined.itemsTableIndices) itemsTableIndices.push(tableOffset + idx);
+    }
+    tableOffset += totalInSec;
+    return {
+      heading,
+      text: subText.content,
+      columns: [1, 2, 3].includes(Number(s?.columns)) ? Number(s.columns) : 0,
+    };
+  });
+  return { sections: outSections, itemsTableIndices };
+}
+
 function resolveContractDeliveryTerm(salesDocs) {
   if (!Array.isArray(salesDocs) || !salesDocs.length) return '';
   const rows = salesDocs.map(x => ({
@@ -1405,6 +1492,9 @@ module.exports = {
   formatContractItemCellValue,
   renderContractItemsTableHtml,
   renderContractItemsTableMarkdown,
+  sanitizeContractItemsTableIndices,
+  substituteContractPlainText,
+  substituteContractPlainSections,
   resolveContractDeliveryTerm,
   CONTRACT_SIGN_DEFAULT_ROWS,
   getDefaultContractSignBlock,

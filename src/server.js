@@ -897,6 +897,11 @@ function sanitizeDocRecord(col, rec) {
     if (safeIt) r.layout = { ...r.layout, itemsTable: safeIt };
     else { const { itemsTable: _drop, ...restLay } = r.layout; r.layout = restLay; }
   }
+  if ((col === 'contractTpls' || col === 'contracts') && r.layout && typeof r.layout === 'object' && 'itemsTableIndices' in r.layout) {
+    const safeIdx = CONTRACT_RICH.sanitizeContractItemsTableIndices(r.layout.itemsTableIndices);
+    if (safeIdx !== undefined) r.layout = { ...r.layout, itemsTableIndices: safeIdx };
+    else { const { itemsTableIndices: _dropIdx, ...restLayIdx } = r.layout; r.layout = restLayIdx; }
+  }
   if ((col === 'contractTpls' || col === 'contracts') && r.layout && typeof r.layout === 'object' && r.layout.signBlock != null) {
     const safeSb = CONTRACT_RICH.sanitizeContractSignBlock(r.layout.signBlock, { strict: false });
     if (safeSb) r.layout = { ...r.layout, signBlock: safeSb };
@@ -23735,6 +23740,15 @@ function sanitizeContractLayout(raw, oldLayout, { strict = false } = {}) {
       const safeIt = CONTRACT_RICH.sanitizeContractItemsTableConfig(raw.itemsTable, { strict });
       if (safeIt) out.itemsTable = safeIt;
       else delete out.itemsTable;
+    }
+  }
+  if ('itemsTableIndices' in raw) {
+    if (raw.itemsTableIndices == null) {
+      delete out.itemsTableIndices;
+    } else {
+      const safeIdx = CONTRACT_RICH.sanitizeContractItemsTableIndices(raw.itemsTableIndices);
+      if (safeIdx !== undefined) out.itemsTableIndices = safeIdx;
+      else delete out.itemsTableIndices;
     }
   }
   if ('signBlock' in raw) {

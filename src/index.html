@@ -23832,6 +23832,7 @@ function pageContracts() {
     const isLocked = !!(c?.sourceSnapshot && c.status !== '草稿');
     let bodyMode = c?.contentFormat === 'richtext' ? 'richtext' : 'text';
     let curItemsTableCfg = c?.layout?.itemsTable ? sanitizeContractItemsTableConfigClient(c.layout.itemsTable) : null;
+    let curItemsTableIndices = Array.isArray(c?.layout?.itemsTableIndices) ? [...c.layout.itemsTableIndices] : undefined;
     let curSignBlockCfg = c?.layout?.signBlock ? sanitizeContractSignBlockClient(c.layout.signBlock) : getDefaultContractSignBlockClient({ enabled: false });
     let ctSignOpen = !!curSignBlockCfg.enabled;
     const _curLayoutObj = () => ({
@@ -23940,6 +23941,7 @@ function pageContracts() {
       if (isLocked) return;
       const tp = byId(tpls, $('#ctTpl').value); if (!tp) return;
       curItemsTableCfg = tp.layout?.itemsTable ? sanitizeContractItemsTableConfigClient(tp.layout.itemsTable) : null;
+      curItemsTableIndices = undefined;
       const [orderKind, orderId] = $('#ctOrd').value ? split($('#ctOrd').value) : ['', ''];
       const [partyType, partyId] = $('#ctPartyRef').value ? split($('#ctPartyRef').value) : ['', ''];
       if (tp.layout?.signBlock?.enabled) {
@@ -23969,7 +23971,9 @@ function pageContracts() {
         $('#ctBodyIn').value = sub.text;
       } else {
         setBodyMode('text');
-        $('#ctBodyIn').value = String(tp.body || '').replace(/\{\{(\w+)\}\}/g, (m, k) => vars[k] ?? m);
+        const subPlain = substituteContractPlainTextClient(String(tp.body || ''), vars);
+        $('#ctBodyIn').value = subPlain.content;
+        curItemsTableIndices = curItemsTableCfg ? subPlain.itemsTableIndices : undefined;
       }
     };
     $('#ctSave').onclick = () => {
@@ -23983,7 +23987,10 @@ function pageContracts() {
         date: $('#ctDate').value || today(), status: $('#ctSt').value, ...bodyPayload,
         layout: { columns: Number($('#ctCols')?.value || 1) }
       };
-      if (curItemsTableCfg) reqPayload.layout.itemsTable = curItemsTableCfg;
+      if (curItemsTableCfg) {
+        reqPayload.layout.itemsTable = curItemsTableCfg;
+        if (Array.isArray(curItemsTableIndices)) reqPayload.layout.itemsTableIndices = curItemsTableIndices;
+      }
       if (curSignBlockCfg && curSignBlockCfg.enabled) reqPayload.layout.signBlock = curSignBlockCfg;
       else if (c?.layout?.signBlock?.enabled) reqPayload.layout.signBlock = null;
       return mutate(c ? 'PUT' : 'POST', '/api/contracts' + (c ? '/' + c.id : ''), reqPayload, c ? '合同已更新' : '合同已创建');
@@ -30976,33 +30983,127 @@ function agPolygonInRect(points,r){
  for(let i=0;i<points.length;i++)for(let k=0;k<4;k++)if(intersects(points[i],points[(i+1)%points.length],corners[k],corners[(k+1)%4]))return true;
  const p=corners[0];let yes=false;for(let i=0,j=points.length-1;i<points.length;j=i++)if((points[i][1]>p[1])!==(points[j][1]>p[1])&&p[0]<(points[j][0]-points[i][0])*(p[1]-points[i][1])/(points[j][1]-points[i][1])+points[i][0])yes=!yes;return yes;
 }
+function _ctFindPlainMdTableLinesClient(text) {
+  const lines = String(text || '').split('\n');
+  const isPipeRow = s => /^\|.+\|$/.test(s.trim());
+  const isSepRow = s => /^\|\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|$/.test(s.trim());
+  const splitCells = s => s.trim().slice(1, -1).split('|').map(c => c.trim());
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (isPipeRow(lines[i]) && i + 1 < lines.length && isSepRow(lines[i + 1])) {
+      const headers = splitCells(lines[i]);
+      const seps = splitCells(lines[i + 1]);
+      if (!headers.length || seps.length !== headers.length) continue;
+      out.push({ startLine: i, headers });
+      i += 2;
+      while (i < lines.length && isPipeRow(lines[i])) i++;
+      i--;
+    }
+  }
+  return out;
+}
+function substituteContractPlainTextClient(template, vars = {}) {
+  const src = String(template || '');
+  const spans = [];
+  let content = '';
+  let lastIdx = 0;
+  const re = /\{\{(\w+)\}\}/g;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    content += src.slice(lastIdx, m.index);
+    const key = m[1];
+    const hasKey = vars && Object.prototype.hasOwnProperty.call(vars, key) && vars[key] !== undefined && vars[key] !== null;
+    const val = hasKey ? String(vars[key]) : m[0];
+    if (key === 'itemsTable' && hasKey && val.trim()) {
+      const startLine = content.split('\n').length - 1;
+      const expanded = val.split('\n').length - 1;
+      spans.push([startLine, startLine + expanded]);
+    }
+    content += val;
+    lastIdx = re.lastIndex;
+  }
+  content += src.slice(lastIdx);
+  const tables = _ctFindPlainMdTableLinesClient(content);
+  const itemsTableIndices = [];
+  tables.forEach((t, tblIdx) => {
+    if (spans.some(([s, e]) => t.startLine >= s && t.startLine <= e)) itemsTableIndices.push(tblIdx);
+  });
+  return { content, itemsTableIndices, totalTables: tables.length };
+}
+function substituteContractPlainSectionsClient(sections, vars = {}) {
+  const list = Array.isArray(sections) ? sections : [];
+  let tableOffset = 0;
+  const itemsTableIndices = [];
+  const outSections = list.map(s => {
+    const heading = substituteContractPlainTextClient(s?.heading || '', vars).content;
+    const subText = substituteContractPlainTextClient(s?.text || '', vars);
+    const subCombined = substituteContractPlainTextClient([s?.heading ? String(s.heading) : '', s?.text || ''].filter(Boolean).join('\n'), vars);
+    for (const idx of subCombined.itemsTableIndices) itemsTableIndices.push(tableOffset + idx);
+    tableOffset += _ctFindPlainMdTableLinesClient([heading ? String(heading) : '', subText.content || ''].filter(Boolean).join('\n')).length;
+    return { heading, text: subText.content, columns: [1, 2, 3].includes(+s?.columns) ? +s.columns : 0 };
+  });
+  return { sections: outSections, itemsTableIndices };
+}
 function renderContractContentHtml(text, layout = {}, sections = null) {
   const fontSize = Math.min(24, Math.max(10, +layout.fontSize || 14));
   const defaultCols = [1, 2, 3].includes(+layout.columns) ? +layout.columns : 1;
+  const isPipeRow = s => /^\|.+\|$/.test(s.trim());
+  const isSepRow = s => /^\|\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|$/.test(s.trim());
+  const splitCells = s => s.trim().slice(1, -1).split('|').map(c => c.trim());
+  const sepAlign = s => {
+    const t = String(s || '').trim();
+    if (/^:-+:$/.test(t)) return 'center';
+    if (/^-+:$/.test(t)) return 'right';
+    if (/^:-+$/.test(t)) return 'left';
+    return '';
+  };
+  const matchesItemCol = (headerText, col) => {
+    const h = String(headerText || '').trim();
+    if (!col) return false;
+    if (h === col.header) return true;
+    const def = typeof CT_ITEM_FIELD_MAP !== 'undefined' ? CT_ITEM_FIELD_MAP.get(col.key) : null;
+    if (def && def.currencySuffix && col.header === `${def.defaultLabel}(元)`) {
+      const escL = def.defaultLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return h === def.defaultLabel || new RegExp(`^${escL}\\([^()]{1,12}\\)$`).test(h);
+    }
+    return false;
+  };
+  const cfgCols = layout && layout.itemsTable ? resolveContractTableColumnsClient(layout.itemsTable, { label: '元' }) : null;
+  const headerMatchesCfg = headers => !!(cfgCols && cfgCols.length === headers.length && headers.every((h, ci) => matchesItemCol(h, cfgCols[ci])));
+  const blocks = (Array.isArray(sections) && sections.length)
+    ? sections.map(s => ({ cols: [1, 2, 3].includes(+s.columns) ? +s.columns : defaultCols, body: [s.heading ? String(s.heading) : '', s.text || ''].filter(Boolean).join('\n') }))
+    : [{ cols: defaultCols, body: String(text || '') }];
+  // Determine document-wide table indices that represent true {{itemsTable}} expansions
+  let itemTableSet = new Set();
+  if (cfgCols) {
+    if (Array.isArray(layout.itemsTableIndices)) {
+      itemTableSet = new Set(layout.itemsTableIndices.map(Number).filter(n => Number.isInteger(n) && n >= 0));
+    } else {
+      // Legacy unmarked content: only match if EXACTLY ONE table in the whole document matches headers; never guess between identical-header tables
+      const matchingIndices = [];
+      let scanIdx = 0;
+      for (const blk of blocks) {
+        const ls = String(blk.body || '').split('\n');
+        for (let i = 0; i < ls.length; i++) {
+          if (isPipeRow(ls[i]) && i + 1 < ls.length && isSepRow(ls[i + 1])) {
+            const hs = splitCells(ls[i]), sp = splitCells(ls[i + 1]);
+            if (hs.length && sp.length === hs.length) {
+              if (headerMatchesCfg(hs)) matchingIndices.push(scanIdx);
+              scanIdx++;
+              i += 2;
+              while (i < ls.length && isPipeRow(ls[i])) i++;
+              i--;
+            }
+          }
+        }
+      }
+      if (matchingIndices.length === 1) itemTableSet.add(matchingIndices[0]);
+    }
+  }
+  let globalTblIdx = 0;
   const renderBlock = (blockText, cols) => {
     const lines = String(blockText || '').split('\n');
     const out = [];
-    const isPipeRow = s => /^\|.+\|$/.test(s.trim());
-    const isSepRow = s => /^\|\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|$/.test(s.trim());
-    const splitCells = s => s.trim().slice(1, -1).split('|').map(c => c.trim());
-    const sepAlign = s => {
-      const t = String(s || '').trim();
-      if (/^:-+:$/.test(t)) return 'center';
-      if (/^-+:$/.test(t)) return 'right';
-      if (/^:-+$/.test(t)) return 'left';
-      return '';
-    };
-    const matchesItemCol = (headerText, col) => {
-      const h = String(headerText || '').trim();
-      if (!col) return false;
-      if (h === col.header) return true;
-      const def = typeof CT_ITEM_FIELD_MAP !== 'undefined' ? CT_ITEM_FIELD_MAP.get(col.key) : null;
-      if (def && def.currencySuffix && col.header === `${def.defaultLabel}(元)`) {
-        const escL = def.defaultLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        return h === def.defaultLabel || new RegExp(`^${escL}\\([^()]{1,12}\\)$`).test(h);
-      }
-      return false;
-    };
     for (let i = 0; i < lines.length; i++) {
       if (isPipeRow(lines[i]) && i + 1 < lines.length && isSepRow(lines[i + 1])) {
         const headers = splitCells(lines[i]);
@@ -31011,14 +31112,14 @@ function renderContractContentHtml(text, layout = {}, sections = null) {
           out.push(`<div style="white-space:pre-wrap;min-height:1em">${esc(lines[i])}</div>`);
           continue;
         }
+        const curTblIdx = globalTblIdx++;
         i += 2;
         const bodyRows = [];
         while (i < lines.length && isPipeRow(lines[i])) { bodyRows.push(splitCells(lines[i])); i++; }
         i--;
         const numCol = h => /数量|单价|小计|金额|税额|合计|折扣/.test(h);
-        const cfgCols = layout && layout.itemsTable ? resolveContractTableColumnsClient(layout.itemsTable, { label: '元' }) : null;
-        // Match items-table config strictly by column headers/structure, never by column count alone
-        const matchedCols = cfgCols && cfgCols.length === headers.length && headers.every((h, ci) => matchesItemCol(h, cfgCols[ci])) ? cfgCols : null;
+        // Only apply items-table config to explicitly identified {{itemsTable}} indices (or single unambiguous legacy table)
+        const matchedCols = (cfgCols && itemTableSet.has(curTblIdx) && headerMatchesCfg(headers)) ? cfgCols : null;
         if (matchedCols) {
           const widths = buildContractColgroupClient(matchedCols);
           const tblStyle = widths.normWidths
@@ -31037,15 +31138,7 @@ function renderContractContentHtml(text, layout = {}, sections = null) {
     }
     return `<div class="ct-block" style="${cols > 1 ? `column-count:${cols};column-gap:24px;` : ''}margin-bottom:8px">${out.join('')}</div>`;
   };
-  if (Array.isArray(sections) && sections.length) {
-    const html = sections.map(s => {
-      const c = [1, 2, 3].includes(+s.columns) ? +s.columns : defaultCols;
-      const body = [s.heading ? String(s.heading) : '', s.text || ''].filter(Boolean).join('\n');
-      return renderBlock(body, c);
-    }).join('');
-    return `<div class="ct-rendered" style="font-size:${fontSize}px;line-height:1.8">${html}</div>`;
-  }
-  return `<div class="ct-rendered" style="font-size:${fontSize}px;line-height:1.8">${renderBlock(text, defaultCols)}</div>`;
+  return `<div class="ct-rendered" style="font-size:${fontSize}px;line-height:1.8">${blocks.map(b => renderBlock(b.body, b.cols)).join('')}</div>`;
 }
 /* ================= #Word/WPS 富文本合同清理、编辑器与变量渲染 ================= */
 const CT_RICH_VARS = [
@@ -32089,7 +32182,7 @@ function agVisualTemplate(template, opts = {}){
  };
  const preview=()=>{
    if(mode==='richtext'){previewRich();return;}
-   const lay=curLayout();const md=sampleItemsMd();const sampleSections=sections.map(s=>({heading:s.heading,text:String(s.text||'').replaceAll('{{itemsTable}}',md).replaceAll('{{deliveryTerm}}',sampleVars.deliveryTerm),columns:+s.columns||0}));const sample=sampleSections.map(s=>s.heading+'\n'+s.text).join('\n\n');$('#agTemplatePreview').innerHTML=(lay.headerTitle?`<h3 style="text-align:center;margin-bottom:10px">${esc(lay.headerTitle)}</h3>`:'')+renderContractContentHtml(sample,lay,sampleSections)+(lay.signBlock?.enabled?renderContractSignBlockHtmlClient(lay.signBlock):'');
+   const lay=curLayout();const md=sampleItemsMd();const secSub=substituteContractPlainSectionsClient(sections,{...sampleVars,itemsTable:md});const pvLay=lay.itemsTable?{...lay,itemsTableIndices:secSub.itemsTableIndices}:lay;const sample=secSub.sections.map(s=>s.heading+'\n'+s.text).join('\n\n');$('#agTemplatePreview').innerHTML=(pvLay.headerTitle?`<h3 style="text-align:center;margin-bottom:10px">${esc(pvLay.headerTitle)}</h3>`:'')+renderContractContentHtml(sample,pvLay,secSub.sections)+(pvLay.signBlock?.enabled?renderContractSignBlockHtmlClient(pvLay.signBlock):'');
  },capture=()=>$$('[data-ag-section]').forEach((row,k)=>{sections[k]={heading:row.querySelector('[data-heading]').value,text:row.querySelector('[data-text]').value,columns:+(row.querySelector('[data-cols]')?.value||0)};});
  $('#agTplWordPreview').onclick=()=>{
    const lay=curLayout();
@@ -32099,8 +32192,9 @@ function agVisualTemplate(template, opts = {}){
      exportContractWord({title:tplTitle,no:'HT-2026-0001',date:today(),contentFormat:'richtext',contentHtml:sub.html,_noSign:true},lay);
    }else{
      capture();const md=sampleItemsMd();
-     const sampleSections=sections.map(s=>({heading:s.heading,text:String(s.text||'').replaceAll('{{itemsTable}}',md).replaceAll('{{deliveryTerm}}',sampleVars.deliveryTerm),columns:+s.columns||0}));
-     exportContractWord({title:tplTitle,no:'HT-2026-0001',date:today(),contentFormat:'text',content:sampleSections.map(s=>s.heading+'\n'+s.text).join('\n\n'),_noSign:true},lay,sampleSections);
+     const secSub=substituteContractPlainSectionsClient(sections,{...sampleVars,itemsTable:md});
+     const pvLay=lay.itemsTable?{...lay,itemsTableIndices:secSub.itemsTableIndices}:lay;
+     exportContractWord({title:tplTitle,no:'HT-2026-0001',date:today(),contentFormat:'text',content:secSub.sections.map(s=>s.heading+'\n'+s.text).join('\n\n'),_noSign:true},pvLay,secSub.sections);
    }
  };
  richCtrl=mountContractRichEditor($('#agTplRichEd'),{

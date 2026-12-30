@@ -689,6 +689,9 @@ function makeContractClientVm(extra = {}) {
     extractClientFn('sanitizeContractItemsTableConfigClient'),
     extractClientFn('resolveContractTableColumnsClient'),
     extractClientFn('buildContractColgroupClient'),
+    extractClientFn('_ctFindPlainMdTableLinesClient'),
+    extractClientFn('substituteContractPlainTextClient'),
+    extractClientFn('substituteContractPlainSectionsClient'),
     extractClientFn('renderContractContentHtml'),
     extractClientFn('renderContractDocHtml'),
     HTML.slice(ctSignRowsStart, ctSignRowsEnd),
@@ -898,4 +901,137 @@ test('Dot P2-2: legacy bizLicense is NEVER mapped into taxNo/taxId on sales or p
   const after = (await s.ok('GET', '/api/data', undefined, s.adminTok)).data.contracts.find(x => x.id === histCt.id);
   assert.equal(after.layout.signBlock.rows[0].left, 'OLD-SNAP-TAX-1');
   assert.equal(after.layout.signBlock.rows[0].right, 'OLD-SNAP-TAX-2');
+});
+
+test('Dot P2-same-header: gift table with IDENTICAL headers ("序号|商品名称") stays unmarked while only actual {{itemsTable}} gets items marker & 20%/80% widths', async t => {
+  const s = await startServer(t);
+  const td = todayStr();
+  const wh = (await s.ok('GET', '/api/data', undefined, s.adminTok)).meta.defaultWh || 'w1';
+  const cust = await s.ok('POST', '/api/customers', { name: '同表头客户', contact: '乙' }, s.adminTok);
+  const prod = await s.ok('POST', '/api/products', { name: '数控铣刀', sku: 'MILL-01', unit: '把', salePrice: 200, costPrice: 100 }, s.adminTok);
+  const so = await s.ok('POST', '/api/orders/sales', {
+    partyId: cust.id, date: td, wh, items: [{ productId: prod.id, qty: 3, unit: '把', price: 200 }],
+  }, s.adminTok);
+
+  const twoColCfg = {
+    columns: [
+      { key: 'idx', visible: true, label: '序号', width: 20 },
+      { key: 'name', visible: true, label: '商品名称', width: 80 },
+    ],
+  };
+  const giftTable = '| 序号 | 商品名称 |\n| --- | --- |\n| 1 | 赠品说明书 |';
+  const tpl = await s.ok('POST', '/api/contract-tpls', {
+    name: '赠品与商品同表头模板', kind: '销售合同', bodyFormat: 'text',
+    body: `赠品附件：\n${giftTable}\n\n正式商品明细：\n{{itemsTable}}\n\n条款结束。`,
+    layout: { headerTitle: '同表头测试合同', fontSize: 13, columns: 1, itemsTable: twoColCfg },
+  }, s.adminTok);
+
+  // 1) Sales preview & create -> layout.itemsTableIndices === [1]
+  const pv = await s.ok('POST', `/api/orders/sales/${so.id}/contract-preview`, { tplId: tpl.id }, s.adminTok);
+  assert.deepEqual(pv.layout.itemsTableIndices, [1]);
+  const ct = await s.ok('POST', `/api/orders/sales/${so.id}/contracts`, {
+    tplId: tpl.id, version: so.version || 0, newRevision: true, idempotencyKey: 'dot-samehdr-1',
+  }, s.adminTok);
+  assert.deepEqual(ct.layout.itemsTableIndices, [1]);
+
+  const client = makeContractClientVm();
+  for (const [label, html] of [
+    ['preview', client.renderContractContentHtml(ct.content, ct.layout)],
+    ['print', client.renderContractDocHtml(ct, ct.layout)],
+    ['word', client.buildContractWordHtmlClient({ ...ct, _noSign: true }, ct.layout)],
+  ]) {
+    const tables = html.match(/<table\b[\s\S]*?<\/table>/gi) || [];
+    assert.equal(tables.length, 2, `${label} must emit 2 tables`);
+    const [giftHtml, itemsHtml] = tables;
+    assert.match(giftHtml, /^<table class="ct-md-tbl"/, `${label} gift table must be ct-md-tbl`);
+    assert.doesNotMatch(giftHtml, /data-ct-table="items"|ct-items-tbl|<colgroup|table-layout:fixed|width:20%|width:80%/, `${label} gift table must NOT inherit items marker or widths`);
+    assert.match(giftHtml, /赠品说明书/);
+    assert.match(itemsHtml, /^<table class="ct-items-tbl" data-ct-table="items"/, `${label} actual items table must carry explicit marker`);
+    assert.match(itemsHtml, /<colgroup><col style="width:20%"><col style="width:80%"><\/colgroup>/, `${label} actual items table must apply 20%/80%`);
+    assert.match(itemsHtml, /数控铣刀/);
+  }
+
+  // 2) User edits non-table prose & reopens + backup/restore -> itemsTableIndices [1] preserved
+  const edited = await s.ok('PUT', `/api/contracts/${ct.id}`, {
+    ...ct, content: ct.content.replace('条款结束。', '条款结束（已修订）。'), version: ct.version,
+  }, s.adminTok);
+  assert.deepEqual(edited.layout.itemsTableIndices, [1]);
+  const bk = await s.ok('GET', '/api/backup', undefined, s.adminTok);
+  await s.ok('POST', '/api/restore', bk, s.adminTok);
+  const reloaded = (await s.ok('GET', '/api/data', undefined, s.adminTok)).data.contracts.find(x => x.id === ct.id);
+  assert.deepEqual(reloaded.layout.itemsTableIndices, [1]);
+
+  // 3) Repeated {{itemsTable}} insertions & zero {{itemsTable}} insertions (from-documents + sections)
+  const midTable = '| 序号 | 商品名称 |\n| --- | --- |\n| 1 | 备件包 |';
+  const tplRepeat = await s.ok('POST', '/api/contract-tpls', {
+    name: '重复插入变量模板', kind: '销售合同', bodyFormat: 'text',
+    body: `${giftTable}\n\n{{itemsTable}}\n\n${midTable}\n\n{{itemsTable}}`,
+    layout: { headerTitle: '重复变量', fontSize: 13, columns: 1, itemsTable: twoColCfg },
+  }, s.adminTok);
+  const ctRep = await s.ok('POST', '/api/contracts/from-documents', {
+    kind: '销售合同', tplId: tplRepeat.id, links: [{ kind: 'sales', id: so.id }], idempotencyKey: 'dot-samehdr-rep-1',
+  }, s.adminTok);
+  assert.deepEqual(ctRep.layout.itemsTableIndices, [1, 3]);
+  const repHtml = client.renderContractContentHtml(ctRep.content, ctRep.layout);
+  const repTbls = repHtml.match(/<table\b[\s\S]*?<\/table>/gi) || [];
+  assert.equal(repTbls.length, 4);
+  assert.doesNotMatch(repTbls[0], /data-ct-table="items"/);
+  assert.match(repTbls[1], /data-ct-table="items"/);
+  assert.doesNotMatch(repTbls[2], /data-ct-table="items"/);
+  assert.match(repTbls[3], /data-ct-table="items"/);
+
+  const tplNoVar = await s.ok('POST', '/api/contract-tpls', {
+    name: '无变量赠品表模板', kind: '销售合同', bodyFormat: 'text',
+    body: `纯赠品清单：\n${giftTable}`,
+    layout: { headerTitle: '无变量', fontSize: 13, columns: 1, itemsTable: twoColCfg },
+  }, s.adminTok);
+  const ctNoVar = await s.ok('POST', `/api/orders/sales/${so.id}/contracts`, {
+    tplId: tplNoVar.id, version: so.version || 0, newRevision: true, idempotencyKey: 'dot-samehdr-novar-1',
+  }, s.adminTok);
+  assert.deepEqual(ctNoVar.layout.itemsTableIndices, []);
+  assert.doesNotMatch(client.renderContractContentHtml(ctNoVar.content, ctNoVar.layout), /data-ct-table="items"/);
+
+  // Multi-section visual template via from-documents
+  const tplSec = await s.ok('POST', '/api/contract-layouts', {
+    name: '分段同表头模板', kind: '销售合同', bodyFormat: 'text',
+    sections: [
+      { heading: '一、赠品附件', text: giftTable, columns: 1 },
+      { heading: '二、正式商品', text: '{{itemsTable}}', columns: 1 },
+    ],
+    layout: { headerTitle: '分段合同', fontSize: 13, columns: 1, itemsTable: twoColCfg },
+    idempotencyKey: 'tpl-sec-samehdr-1',
+  }, s.adminTok);
+  const ctSec = await s.ok('POST', '/api/contracts/from-documents', {
+    kind: '销售合同', tplId: tplSec.id, links: [{ kind: 'sales', id: so.id }], idempotencyKey: 'dot-samehdr-sec-1',
+  }, s.adminTok);
+  assert.deepEqual(ctSec.layout.itemsTableIndices, [1]);
+  const secHtml = client.renderContractContentHtml('', ctSec.layout, ctSec.sections);
+  const secTbls = secHtml.match(/<table\b[\s\S]*?<\/table>/gi) || [];
+  assert.equal(secTbls.length, 2);
+  assert.doesNotMatch(secTbls[0], /data-ct-table="items"|width:20%/);
+  assert.match(secTbls[1], /data-ct-table="items"/);
+  assert.match(secTbls[1], /width:20%/);
+
+  // 4) Overriding content on POST /contracts without supplying updated itemsTableIndices clears stale indices
+  const ctCustomBody = await s.ok('POST', `/api/orders/sales/${so.id}/contracts`, {
+    tplId: tpl.id, version: so.version || 0, newRevision: true, idempotencyKey: 'dot-samehdr-custom-1',
+    content: `${giftTable}\n\n${giftTable}`,
+  }, s.adminTok);
+  assert.equal(ctCustomBody.layout.itemsTableIndices, undefined);
+  assert.doesNotMatch(client.renderContractContentHtml(ctCustomBody.content, ctCustomBody.layout), /data-ct-table="items"/);
+
+  // 5) Legacy unmarked contract with 2 identical-header tables -> NEITHER is guessed/mislabeled!
+  const ambHtml = client.renderContractContentHtml(`${giftTable}\n\n${midTable}`, { itemsTable: twoColCfg });
+  const ambTbls = ambHtml.match(/<table\b[\s\S]*?<\/table>/gi) || [];
+  assert.equal(ambTbls.length, 2);
+  assert.doesNotMatch(ambTbls[0], /data-ct-table="items"|ct-items-tbl|width:20%/);
+  assert.doesNotMatch(ambTbls[1], /data-ct-table="items"|ct-items-tbl|width:20%/);
+
+  // 6) Legacy unmarked contract with 1 unique matching table + 1 differently-headed table -> unique match still works
+  const uniqHtml = client.renderContractContentHtml(`| 付款节点 | 金额(元) |\n| --- | --- |\n| 定金 | 100.00 |\n\n${midTable}`, { itemsTable: twoColCfg });
+  const uniqTbls = uniqHtml.match(/<table\b[\s\S]*?<\/table>/gi) || [];
+  assert.equal(uniqTbls.length, 2);
+  assert.doesNotMatch(uniqTbls[0], /data-ct-table="items"|width:20%/);
+  assert.match(uniqTbls[1], /data-ct-table="items"/);
+  assert.match(uniqTbls[1], /width:20%/);
 });

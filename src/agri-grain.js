@@ -146,15 +146,23 @@ exports.create=function(d){
     text=ctx.body.content??sub.text;
     saveExtra={contentFormat:'richtext',contentHtml:ctx.body.contentHtml??sub.html,richWarnings:sub.warnings||[]};
   }else{
-    text=substVars(tpl?.body||'{{company}}\n{{party}}\n关联单据：{{orderNo}}\n\n{{itemsTable}}\n\n金额：{{amount}}');
+    const subPlain=contractRich.substituteContractPlainText(tpl?.body||'{{company}}\n{{party}}\n关联单据：{{orderNo}}\n\n{{itemsTable}}\n\n金额：{{amount}}',vars);
+    text=subPlain.content;
+    if(snapLayout&&snapLayout.itemsTable)snapLayout.itemsTableIndices=subPlain.itemsTableIndices;
     if(ctx.body.contentFormat==='richtext'&&ctx.body.contentHtml!=null){
       saveExtra={contentFormat:'richtext',contentHtml:ctx.body.contentHtml};
     }
   }
-  const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||f.partyName+' '+kind,kind,partyType:f.partyType,partyId:f.partyId,partyName:f.partyName,amount:amount(rows),date:vars.date,status:'草稿',content:ctx.body.content??text,tplId:tpl?.id||'',...(snapLayout?{layout:snapLayout}:{}),...saveExtra}},null,true);
+  const finalLayout=snapLayout?{...snapLayout}:undefined;
+  if(finalLayout&&ctx.body.contentFormat!=='richtext'&&ctx.body.content!==undefined&&ctx.body.content!==text){
+    if(Array.isArray(ctx.body.layout?.itemsTableIndices))finalLayout.itemsTableIndices=ctx.body.layout.itemsTableIndices;
+    else delete finalLayout.itemsTableIndices;
+  }
+  const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||f.partyName+' '+kind,kind,partyType:f.partyType,partyId:f.partyId,partyName:f.partyName,amount:amount(rows),date:vars.date,status:'草稿',content:ctx.body.content??text,tplId:tpl?.id||'',...(finalLayout?{layout:finalLayout}:{}),...saveExtra}},null,true);
   if(tpl&&Array.isArray(tpl.sections)&&tpl.sections.length){
-    c.sections=tpl.sections.map(s=>({heading:substVars(s.heading),text:substVars(s.text),columns:[1,2,3].includes(Number(s.columns))?Number(s.columns):0}));
-    if(tpl.layout)c.layout={fontSize:tpl.layout.fontSize||14,columns:[1,2,3].includes(Number(tpl.layout.columns))?Number(tpl.layout.columns):1,headerTitle:tpl.layout.headerTitle||'',...(tpl.layout.itemsTable?{itemsTable:structuredClone(tpl.layout.itemsTable)}:{}),...(matSignBlock?{signBlock:structuredClone(matSignBlock)}:{})};
+    const secSub=contractRich.substituteContractPlainSections(tpl.sections,vars);
+    c.sections=secSub.sections;
+    if(tpl.layout)c.layout={fontSize:tpl.layout.fontSize||14,columns:[1,2,3].includes(Number(tpl.layout.columns))?Number(tpl.layout.columns):1,headerTitle:tpl.layout.headerTitle||'',...(tpl.layout.itemsTable?{itemsTable:structuredClone(tpl.layout.itemsTable),itemsTableIndices:secSub.itemsTableIndices}:{}),...(matSignBlock?{signBlock:structuredClone(matSignBlock)}:{})};
   }
   c.currency=f.currency;c.timing=ctx.body.timing==='before'?'before':'after';c.sourceLinks=rows;c.sourceVersions=rows.map(r=>r.version);c.contractSnapshotHash=gap.hash(rows);put('contracts',c);for(const r of rows)if(r.kind==='quotation'){const q=get('quotations',r.id);if(q){q.contractIds=[...new Set([...(q.contractIds||[]),c.id])];put('quotations',q);}}return c;
  }));
