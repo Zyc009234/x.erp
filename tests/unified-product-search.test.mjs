@@ -193,7 +193,7 @@ function createHarness(html, products, isAfter = true) {
   }
   codeParts.push(slice(html, 'const unitByCode =', 'const unitValid =') + '\nthis.unitByCode = unitByCode;');
   codeParts.push(slice(html, 'const prodLabel =', 'function findProductByAgriQr'));
-  if (isAfter) codeParts.push(extractFunc(html, 'findProduct'));
+  if (isAfter) codeParts.push(extractFunc(html, 'resolveExactProductMatch'), extractFunc(html, 'findProductDetailed'), extractFunc(html, 'findProduct'));
   codeParts.push(slice(html, 'const COMBO_LIMIT =', 'function comboMobile'));
   codeParts.push(extractFunc(html, 'uxGlobalSearch'));
   codeParts.push(extractFunc(html, 'uxRequestEditor'));
@@ -697,4 +697,145 @@ test('全局搜索入口提示、按钮与中文输入法保护及弹窗回车�
   assert.match(afterHtml, /\$\('#mobSearchIn'\)\.addEventListener\('compositionstart'/);
   assert.match(afterHtml, /\$\('#mobSearchIn'\)\.addEventListener\('keydown', e => \{ if \(_mobComposing \|\| e\.isComposing \|\| e\.keyCode === 229\) return;/);
   assert.match(afterHtml, /function uxSearchPrompt\(\)\{[\s\S]*compositionstart[\s\S]*e\.isComposing \|\| e\.keyCode === 229/);
+});
+
+test('P1 原字面唯一精确匹配优先：全半角不同 SKU 与简繁不同商品名共存不串选，歧义拒绝自动选中', () => {
+  const prods = [
+    { id: 'p_half', sku: 'SKU001', name: '鼠标', barcode: 'BC001', unit: '个', units: [] },
+    { id: 'p_full', sku: 'ＳＫＵ００１', name: '鼠標', barcode: 'ＢＣ００１', unit: '个', units: [] },
+    { id: 'p_sim1', sku: 'A001', name: '电源', barcode: '', unit: '个', units: [] },
+    { id: 'p_sim2', sku: 'A002', name: '電源', barcode: '', unit: '个', units: [] },
+    { id: 'p_arch', sku: 'ARCH1', name: '旧货', barcode: 'ARCHBC', unit: '个', archived: true, units: [] },
+    { id: 'p_act', sku: 'arch1', name: '新货', barcode: 'ACTBC', unit: '个', archived: false, units: [] },
+    { id: 'p_dup1', sku: 'D001', name: '同名产品', barcode: '', unit: '个', units: [] },
+    { id: 'p_dup2', sku: 'D002', name: '同名产品', barcode: '', unit: '个', units: [] },
+  ];
+  const ctx = vm.createContext({
+    db: { products: prods, settings: {} },
+    prodLabel: p => `${p.sku} · ${p.name}`,
+    window: {},
+    toast() {},
+  });
+  // Load normalization helpers + matchers
+  vm.runInContext(slice(afterHtml, 'const _T2S_HEX =', 'function prodSearchFields'), ctx);
+  for (const fn of ['resolveExactProductMatch', 'findProductDetailed', 'findProduct', 'productIndex', 'resolveComboProduct']) {
+    const code = extractFunc(afterHtml, fn);
+    if (code) vm.runInContext(code, ctx);
+  }
+  const unitCodeM = afterHtml.match(/const unitByCode = [\s\S]*?\n\};/);
+  assert.ok(unitCodeM, 'unitByCode extracted');
+  vm.runInContext(unitCodeM[0] + '\nthis.unitByCode = unitByCode;', ctx);
+  const comboLimitM = afterHtml.match(/const COMBO_LIMIT = \d+;\s*let comboCache;/);
+  if (comboLimitM) vm.runInContext(comboLimitM[0], ctx);
+
+  // Full/half-width literal SKU coexistence
+  assert.equal(ctx.findProduct('SKU001')?.id, 'p_half');
+  assert.equal(ctx.findProduct('ＳＫＵ００１')?.id, 'p_full');
+  assert.equal(ctx.findProduct('BC001')?.id, 'p_half');
+  assert.equal(ctx.findProduct('ＢＣ００１')?.id, 'p_full');
+
+  // Simplified/Traditional literal name coexistence
+  assert.equal(ctx.findProduct('鼠标')?.id, 'p_half');
+  assert.equal(ctx.findProduct('鼠標')?.id, 'p_full');
+
+  // Ambiguous normalized-only collision (case-folded SKU with neither literal exact)
+  const ambSku = ctx.findProductDetailed('sku001');
+  assert.equal(ambSku.p, null);
+  assert.equal(ambSku.ambiguous, true);
+  assert.equal(ambSku.candidates.length, 2);
+  assert.equal(ctx.findProduct('sku001'), null);
+
+  // Same-name active collision must return ambiguous, never pick index 0
+  const ambName = ctx.findProductDetailed('同名产品');
+  assert.equal(ambName.p, null);
+  assert.equal(ambName.ambiguous, true);
+  assert.equal(ambName.candidates.length, 2);
+
+  // Active beats archived across tiers
+  assert.equal(ctx.findProduct('ARCH1')?.id, 'p_act');
+
+  // unitByCode literal-first + same-product duplicate unit barcode rejected
+  const dupUnitProd = { id: 'u1', unit: '个', barcode: '123', units: [{ name: '盒', barcode: '１２３' }, { name: '箱', barcode: '123' }] };
+  assert.equal(ctx.unitByCode(dupUnitProd, '123'), '', 'ambiguous literal main vs unit barcode returns empty');
+  const fullHalfUnitProd = { id: 'u2', unit: '个', barcode: '123', units: [{ name: '盒', barcode: '１２３' }] };
+  assert.equal(ctx.unitByCode(fullHalfUnitProd, '123'), '个');
+  assert.equal(ctx.unitByCode(fullHalfUnitProd, '１２３'), '盒');
+
+  // resolveComboProduct literal-first & ambiguous check
+  const idx = ctx.productIndex(prods);
+  assert.equal(ctx.resolveComboProduct(idx, 'SKU001', () => true).p?.id, 'p_half');
+  assert.equal(ctx.resolveComboProduct(idx, 'ＳＫＵ００１', () => true).p?.id, 'p_full');
+  assert.equal(ctx.resolveComboProduct(idx, '鼠標', () => true).p?.id, 'p_full');
+  const ambCombo = ctx.resolveComboProduct(idx, 'sku001', () => true);
+  assert.ok(ambCombo.error && ambCombo.candidates.length === 2, 'ambiguous combo returns error + candidates');
+
+  // Static check: stocktake #ckQ Enter and __xerpInventoryScan use resolveExactProductMatch & never silently increment ambiguous matches
+  assert.match(afterHtml, /const scanRes = \(_prodsCk && typeof resolveExactProductMatch === 'function'\)/);
+  assert.match(afterHtml, /if \(scanRes\.ambiguous\) return \{ error: '匹配到多个商品，请核对编码或在列表中点选目标商品' \};/);
+  assert.match(afterHtml, /if \(inDocRes\.ambiguous\) \{/);
+  assert.doesNotMatch(afterHtml, /const pick=lastAll\.length===1\?lastAll\[0\]:/);
+});
+
+test('P2 采购申请单：单一模糊前缀候选按 Enter 不得自动选中，仅唯一精确匹配可选中', () => {
+  const prods = [
+    { id: 'p_pref', sku: 'M8-BOLT-LONG', name: '六角螺栓', barcode: '690001', unit: '个', units: [] },
+    { id: 'p_half', sku: 'SKU001', name: '鼠标', barcode: '', unit: '个', units: [] },
+    { id: 'p_full', sku: 'ＳＫＵ００１', name: '鼠標', barcode: '', unit: '个', units: [] },
+  ];
+  let keydownHandler = null;
+  const searchEl = {
+    value: '', type: '', placeholder: '',
+    addEventListener(ev, fn) { if (ev === 'keydown') keydownHandler = fn; },
+  };
+  let changed = 0;
+  const hintEl = { textContent: '', innerHTML: '', className: '', dataset: {}, style: {}, querySelector: () => null };
+  const rowStub = { querySelector: () => ({ value: '', min: '', step: '' }) };
+  let dispatched = 0;
+  const select = {
+    value: '', dataset: {}, disabled: false, options: [],
+    before() {}, after() {},
+    closest: () => rowStub,
+    dispatchEvent() { dispatched++; },
+    replaceChildren(...opts) { this.options = opts; },
+    onchange() { changed++; },
+  };
+  class Option { constructor(text, value) { this.text = text; this.value = value; } }
+  const ctx = vm.createContext({
+    db: { products: prods, settings: {} },
+    prodLabel: p => `${p.sku} · ${p.name}`,
+    prodOf: id => prods.find(x => x.id === id) || {},
+    defaultUnitFor: p => p.unit || '个',
+    Event: class Event { constructor(t) { this.type = t; } },
+    byId: (arr, id) => arr.find(x => x.id === id),
+    esc: s => String(s ?? ''),
+    Option,
+    $$: () => [select],
+    $: id => id === '#mOk' ? { click() {}, after() {} } : id === '#mform' ? { dataset: {} } : null,
+    document: { createElement: tag => tag === 'div' ? hintEl : searchEl },
+  });
+  vm.runInContext(slice(afterHtml, 'const _T2S_HEX =', 'function prodSearchFields'), ctx);
+  for (const fn of ['resolveExactProductMatch', 'uxRequestEditor']) {
+    const code = extractFunc(afterHtml, fn);
+    if (code) vm.runInContext(code, ctx);
+  }
+  ctx.uxRequestEditor();
+
+  // Single fuzzy prefix -> MUST NOT auto-select on Enter
+  searchEl.value = 'M8-BO';
+  keydownHandler({ key: 'Enter', isComposing: false, keyCode: 13, preventDefault() {} });
+  assert.equal(select.value, '', 'single fuzzy prefix must NOT auto-select on Enter');
+  assert.equal(changed, 0);
+  assert.match(hintEl.textContent, /请在下拉框中点击确认选择/);
+
+  // Ambiguous normalized-only -> MUST NOT auto-select on Enter
+  searchEl.value = 'sku001';
+  keydownHandler({ key: 'Enter', isComposing: false, keyCode: 13, preventDefault() {} });
+  assert.equal(select.value, '', 'ambiguous normalized match must NOT auto-select on Enter');
+  assert.match(hintEl.textContent, /请在下方下拉框中明确点选/);
+
+  // Unique literal exact SKU -> MAY select on Enter
+  searchEl.value = 'ＳＫＵ００１';
+  keydownHandler({ key: 'Enter', isComposing: false, keyCode: 13, preventDefault() {} });
+  assert.equal(select.value, 'p_full', 'unique literal exact match selects right product');
+  assert.equal(dispatched, 1);
 });
