@@ -293,7 +293,7 @@ test('row-2 inbound & row-3 outbound XLSX: leading zeros, reserveNo opt-in group
     [2, '仪表', '000881', '压力表', '块', 50, 2, 100, '000991', '2026-12-21', 'CC-动力', 'HT-2026-02'],
     ['小计', '', '', '', '', '', 6, 310, '', '', '', ''],
   ];
-  const inDefault = ctx.docSheetToRows(inAoa, { defaultDir: '入库' });
+  const inDefault = ctx.docSheetToRows(inAoa, { defaultDir: '入库', simpleMode: true });
   assert.equal(inDefault.length, 2, 'must skip 小计 row');
   assert.equal(inDefault._mappingSummary.headerRow, 2);
   assert.equal(inDefault._mappingSummary.skippedSummaryRows, 1);
@@ -313,7 +313,7 @@ test('row-2 inbound & row-3 outbound XLSX: leading zeros, reserveNo opt-in group
   assert.match(pvIn.rows[0].amountWarning, /差额 \+10/);
 
   // Opt-in groupByReserveNo with inconsistent cross-day dates must be caught cleanly by server
-  const inGroupedBad = ctx.docSheetToRows(inAoa, { defaultDir: '入库', groupByReserveNo: true });
+  const inGroupedBad = ctx.docSheetToRows(inAoa, { defaultDir: '入库', simpleMode: true, groupByReserveNo: true });
   assert.equal(inGroupedBad[0].doc, '000991');
   assert.equal(inGroupedBad[1].doc, '000991');
   const pvGroupedBad = await h.ok('POST', '/api/stockdocs/import/preview', { rows: inGroupedBad, defaultDir: '入库', defaultWh: whA.id });
@@ -335,7 +335,7 @@ test('row-2 inbound & row-3 outbound XLSX: leading zeros, reserveNo opt-in group
     ['序号', '物资编码', '物资描述', '计量单位', '单价（元）', '出库数量', '总价（元）', '领用部位', '领用人', '出库时间', '备注', '工单号'],
     [1, '000881', '压力表', '块', 50, 3, 150, '锅炉房', '张工', '2026-12-22 14:35:20', '检修领用', 'WO-88'],
   ];
-  const outRows = ctx.docSheetToRows(outAoa, { defaultDir: '出库' });
+  const outRows = ctx.docSheetToRows(outAoa, { defaultDir: '出库', simpleMode: true });
   assert.equal(outRows.length, 1);
   assert.equal(outRows._mappingSummary.headerRow, 3);
   assert.equal(outRows[0].price, 50);
@@ -388,11 +388,61 @@ test('row-2 inbound & row-3 outbound XLSX: leading zeros, reserveNo opt-in group
     ['序号', '物资编码', '物资描述', '计量单位', '单价（元）', '出库数量', '总价（元）', '领用部位', '领用人', '出库时间', '备注'],
     [1, '000881', '压力表', '块', 50, 1, 50, '一车间', '甲', '2026-12-20 09:00:00', '当日'],
     [2, '000881', '压力表', '块', 50, 1, 50, '二车间', '乙', '2026-12-21 15:30:00', '跨日'],
-  ], { defaultDir: '出库' });
+  ], { defaultDir: '出库', simpleMode: true });
   const pvOutCross = await h.ok('POST', '/api/stockdocs/import/preview', { rows: outCross, defaultDir: '出库', defaultWh: whA.id });
   assert.equal(pvOutCross.summary.total, 2);
   assert.equal(pvOutCross.summary.matched, 2);
   assert.equal(pvOutCross.summary.error, 0);
   const impOutCross = await h.ok('POST', '/api/stockdocs/import', { rows: outCross, defaultDir: '出库', defaultWh: whA.id });
   assert.equal(impOutCross.docs, 2);
+});
+
+test('Dot P1-1 & P1-2: OFF parity (30-col DOC_IMPORT_COLS, 预留单号→doc, 0.02 threshold) & flat 1-row balance table detection', async t => {
+  const h = await start();
+  t.after(() => h.close());
+  await h.ok('PUT', '/api/settings', { modules: ['inventory', 'products', 'reports'], docApprove: { in: false, out: false } });
+  const wh = await h.ok('POST', '/api/warehouses', { name: '默认检验库' });
+  await h.ok('POST', '/api/products', { sku: '000100', name: '平铺测试件', unit: '个', cost: 10, stock: 50, wh: wh.id });
+
+  const ctxOff = makeImportVm({ db: { settings: { simpleImportTemplates: false } } });
+  // Exact 30 columns matching baseline 04b43292
+  const docCols = vm.runInContext('DOC_IMPORT_COLS', ctxOff);
+  assert.equal(docCols.length, 30, 'DOC_IMPORT_COLS must remain exact 30 columns when OFF');
+  assert.ok(docCols[0][2].includes('预留单号'), 'OFF DOC_IMPORT_COLS must keep 预留单号 alias on doc');
+
+  // OFF mode: two rows with 预留单号=0001 group into same doc='0001'
+  const rsvAoa = [
+    ['预留单号', '日期', '方向', '商品编码', '数量', '单价', '金额'],
+    ['0001', '2026-12-20', '入库', '000100', 1, 10, 10.015],
+    ['0001', '2026-12-20', '入库', '000100', 2, 10, 20],
+  ];
+  const offRows = ctxOff.docSheetToRows(rsvAoa, { simpleMode: false });
+  assert.equal(offRows[0].doc, '0001');
+  assert.equal(offRows[1].doc, '0001');
+
+  // Amount threshold: OFF uses > 0.02 (0.015 NOT warned), ON uses > 0.01 (0.015 IS warned)
+  const pvOff = await h.ok('POST', '/api/stockdocs/import/preview', { rows: [{ doc: 'RK-TH-1', dir: '入库', date: '2026-12-20', sku: '000100', qty: 1, price: 10, amount: 10.015 }], defaultWh: wh.id });
+  assert.equal(pvOff.summary.amountWarningCount, 0, 'OFF must keep 0.02 threshold');
+  await h.ok('PUT', '/api/settings', { simpleImportTemplates: true });
+  const pvOn = await h.ok('POST', '/api/stockdocs/import/preview', { rows: [{ doc: 'RK-TH-1', dir: '入库', date: '2026-12-20', sku: '000100', qty: 1, price: 10, amount: 10.015 }], defaultWh: wh.id });
+  assert.equal(pvOn.summary.amountWarningCount, 1, 'ON must use 0.01 threshold');
+  await h.ok('PUT', '/api/settings', { simpleImportTemplates: false });
+  const pvOffAgain = await h.ok('POST', '/api/stockdocs/import/preview', { rows: [{ doc: 'RK-TH-1', dir: '入库', date: '2026-12-20', sku: '000100', qty: 1, price: 10, amount: 10.015 }], defaultWh: wh.id });
+  assert.equal(pvOffAgain.summary.amountWarningCount, 0, 'toggling OFF restores 0.02 threshold');
+
+  // ON mode: flat 1-row balance table (期初 5 / 期末 17 / 实际 15) MUST be detected & require explicit selection
+  const flatAoa = [
+    ['物资编码', '物资名称', '单位', '期初库存', '期末库存', '实际盘点', '成本中心'],
+    ['000999', '平铺物料', '套', 5, 17, 15, 'CC-甲'],
+  ];
+  const flatInfo = ctxOff.detectBalanceSheetInfo(flatAoa);
+  assert.ok(flatInfo && flatInfo.isBalanceSheet && flatInfo.isFlatSingleRow, 'flat 1-row multi-qty balance sheet must be detected');
+  assert.deepEqual(Array.from(flatInfo.qtyGroups.map(g => g.id)), ['opening', 'ending_book', 'actual_count']);
+  assert.throws(() => ctxOff.extractBalanceSheetRows(flatAoa, flatInfo, { qtyGroup: '', defaultWh: wh.name }), /明确选择/);
+  const actual = ctxOff.extractBalanceSheetRows(flatAoa, flatInfo, { qtyGroup: 'actual_count', defaultWh: wh.name });
+  assert.equal(actual[0].stock, 15);
+  assert.equal(actual[0].wh, wh.name);
+  assert.match(actual[0].remark, /成本中心:CC-甲/);
+  const ending = ctxOff.extractBalanceSheetRows(flatAoa, flatInfo, { qtyGroup: 'ending_book', defaultWh: wh.name });
+  assert.equal(ending[0].stock, 17);
 });

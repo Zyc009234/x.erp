@@ -5893,9 +5893,13 @@ function parseStockDocImportRows(rows, { products = list('products'), warehouses
     if (price !== undefined && rawAmount !== undefined && Number.isFinite(qty) && qty > 0) {
       const calcAmt = round2(price * qty);
       const diffAmt = round2(round2(rawAmount) - calcAmt);
-      if (Math.abs(diffAmt) > 0.01) {
-        amountWarning = `表内金额 ${round2(rawAmount)} 与 数量×单价(${calcAmt}) 不一致（差额 ${diffAmt > 0 ? '+' : ''}${diffAmt}），已按数量×单价核算`;
-        amountWarnings.push({ rowNo: line, sheetAmount: round2(rawAmount), calcAmount: calcAmt, diff: diffAmt, message: amountWarning });
+      const simpleTplOn = !!getMeta('settings', {}).simpleImportTemplates;
+      const amtThreshold = simpleTplOn ? 0.01 : 0.02;
+      if (Math.abs(diffAmt) > amtThreshold) {
+        amountWarning = simpleTplOn
+          ? `表内金额 ${round2(rawAmount)} 与 数量×单价(${calcAmt}) 不一致（差额 ${diffAmt > 0 ? '+' : ''}${diffAmt}），已按数量×单价核算`
+          : `表内金额 ${round2(rawAmount)} 与 数量×单价(${calcAmt}) 不一致，已按数量×单价核算`;
+        amountWarnings.push({ rowNo: line, sheetAmount: round2(rawAmount), calcAmount: calcAmt, ...(simpleTplOn ? { diff: diffAmt } : {}), message: amountWarning });
       }
     }
     const rawFreight = raw.freight === '' || raw.freight == null ? 0 : Number(raw.freight);

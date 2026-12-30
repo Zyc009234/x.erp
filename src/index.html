@@ -14392,6 +14392,64 @@ function detectBalanceSheetInfo(aoa) {
     const headerRow = hi;
     return { isBalanceSheet: true, headerRow, groupRow: hi - 1, colMap, qtyGroups, hasCostCenterOrWorkshop: colMap.costCenter >= 0 || colMap.workshop >= 0 };
   }
+  // Pass 2: flat single-row headers with >= 2 distinct balance quantity columns (e.g. 期初库存/期末库存/实际盘点)
+  const isExcludedFlat = g => /收入|支出|入库|出库|盘盈|盘亏|差异|盈亏|库龄|age|单价|成本|价格|日期|时间|单位|编码|名称|规格|类别|分类|备注/.test(g);
+  const isAmtFlat = g => /金额|amount|total/.test(g);
+  const classifyFlatQty = raw => {
+    const g = norm(raw);
+    if (!g || isExcludedFlat(g) || isAmtFlat(g)) return null;
+    if (/^(年初库存|期初库存|期初数量|年初数量|期初结存|年初结存|期初|年初|年初库存数量|期初库存数量)$/.test(g)) return { id: 'opening', label: '年初/期初库存' };
+    if (/^(期末库存账面|期末账面|账面库存|期末数量|期末库存|账面数量|期末结存|期末|期末账面数量|期末库存数量)$/.test(g)) return { id: 'ending_book', label: '期末库存账面' };
+    if (/^(实际盘点|实盘数量|盘点数量|实盘库存|盘点库存|实盘|实际库存|实际|实际盘点数量|盘点实盘数量)$/.test(g)) return { id: 'actual_count', label: '实际盘点' };
+    return null;
+  };
+  const classifyFlatAmt = raw => {
+    const g = norm(raw);
+    if (!g || isExcludedFlat(g) || !isAmtFlat(g)) return null;
+    if (/年初|期初/.test(g)) return 'opening';
+    if (/期末|账面/.test(g)) return 'ending_book';
+    if (/实盘|实际|盘点/.test(g)) return 'actual_count';
+    return null;
+  };
+  for (let hi = 0; hi < maxScan; hi++) {
+    const row = aoa[hi];
+    if (!Array.isArray(row)) continue;
+    const hasSku = row.some(c => skuSet.has(norm(c)));
+    const hasName = row.some(c => nameSet.has(norm(c)));
+    if (!(hasSku || hasName)) continue;
+    const groupsById = new Map();
+    row.forEach((cell, c) => {
+      const grp = classifyFlatQty(cell);
+      if (grp && !groupsById.has(grp.id)) {
+        groupsById.set(grp.id, { id: grp.id, label: grp.label, qtyCol: c, amtCol: -1, groupHeader: String(cell || grp.label).trim() });
+      }
+    });
+    if (groupsById.size < 2) continue;
+    row.forEach((cell, c) => {
+      const aid = classifyFlatAmt(cell);
+      if (aid && groupsById.has(aid) && groupsById.get(aid).amtCol < 0) {
+        groupsById.get(aid).amtCol = c;
+      }
+    });
+    const colMap = { sku: -1, name: -1, spec: -1, category: -1, unit: -1, bin: -1, remark: -1, costCenter: -1, workshop: -1, wh: -1, price: -1 };
+    const matchFlat = (k, aliases) => {
+      const set = new Set(aliases.map(norm));
+      const idx = row.findIndex(c => set.has(norm(c)));
+      if (idx >= 0) colMap[k] = idx;
+    };
+    matchFlat('sku', ['物资编码', '商品编码', '物料编码', '编码', 'sku', '物料号', '存货编码']);
+    matchFlat('name', ['物资描述', '物资名称', '商品名称', '物料名称', '物料描述', '品名', '名称']);
+    matchFlat('spec', ['型号规格', '规格型号', '规格', '型号']);
+    matchFlat('category', ['物资类别', '物资分类', '商品分类', '分类', '类别']);
+    matchFlat('unit', ['计量单位', '单位', '基本单位']);
+    matchFlat('bin', ['库位', '货位', '默认货位', '存放位置']);
+    matchFlat('remark', ['备注', '说明']);
+    matchFlat('costCenter', ['成本中心']);
+    matchFlat('workshop', ['使用车间', '车间', '领用车间', '使用部门']);
+    matchFlat('wh', ['仓库', '仓库名称', '所属仓库', '目标仓库']);
+    matchFlat('price', ['单价', '成本价', '库存单价', '单价（成本价）']);
+    return { isBalanceSheet: true, headerRow: hi, groupRow: -1, colMap, qtyGroups: [...groupsById.values()], isFlatSingleRow: true, hasCostCenterOrWorkshop: colMap.costCenter >= 0 || colMap.workshop >= 0 };
+  }
   return null;
 }
 function extractBalanceSheetRows(aoa, info, opts = {}) {
@@ -15564,10 +15622,9 @@ function partyImport(type) {
   };
 }
 const DOC_IMPORT_COLS = [
-  ['doc', '单据编号', ['单号', '单据号']], ['date', '日期', ['单据日期', '出库时间', '到货日期', '入库日期', '出库日期']], ['dir', '方向', ['出入库', '类型']], ['type', '业务类型', ['单据类型']],
+  ['doc', '单据编号', ['单号', '单据号', '预留单号']], ['date', '日期', ['单据日期', '出库时间', '到货日期', '入库日期', '出库日期']], ['dir', '方向', ['出入库', '类型']], ['type', '业务类型', ['单据类型']],
   ['wh', '仓库', ['仓库名称', '目标仓库', '入库仓库', '出库仓库', '所属仓库', '库房', '期初仓库', '门店']], ['party', '往来单位', ['供应商', '供应商描述', '客户', '收货单位', '供货单位']], ['useDept', '使用部门/领用车间', ['使用部门', '领用车间', '领用部门', '领用部位', '申报单位', '车间', '部门', '成本中心']], ['planNo', '计划单号', ['采购申请单号', '需求单号', '申请单号']], ['handler', '经手人', ['业务员', '领用人']], ['project', '项目', []], ['address', '收货地址', ['地址']],
-  ['reserveNo', '预留单号', ['预留号']], ['seqNo', '序号', ['行号']],
-  ['sku', '商品编码', ['编码', 'SKU', '条码', '商品', '物资编码', '物料号', '物料编码']], ['name', '商品名称', ['品名', '物料名称', '物料描述', '物资描述', '名称']], ['spec', '规格', ['规格型号', '型号']], ['category', '分类', ['商品分类', '物资分类', '类别']], ['qty', '数量', ['出库数量', '入库数量', '实收数量', '实发数量']], ['unit', '单位', ['计量单位']], ['price', '单价', ['不含税单价', '含税单价', '商品成本', '单价元']], ['amount', '金额', ['合计金额', '总金额', '总价', '总价元', '价税合计']], ['freight', '运费', ['本行运费', '运费总额', '运费分摊']], ['unitFreight', '单件运费', []], ['taxRate','税率',[]], ['taxMode','计价口径',[]], ['deductible','可抵扣',[]], ['remark', '备注', []], ['note','行备注',[]],['batchNo','批号',[]],['prodDate','生产日期',[]],['expDate','有效期',[]],['serials','序列号',[]]
+  ['sku', '商品编码', ['编码', 'SKU', '条码', '商品', '物资编码', '物料号', '物料编码']], ['name', '商品名称', ['品名', '物料名称', '物料描述', '物资描述', '名称']], ['spec', '规格', ['规格型号', '型号']], ['category', '分类', ['商品分类', '物资分类', '类别']], ['qty', '数量', []], ['unit', '单位', ['计量单位']], ['price', '单价', ['不含税单价', '含税单价', '商品成本']], ['amount', '金额', ['合计金额', '总金额']], ['freight', '运费', ['本行运费', '运费总额', '运费分摊']], ['unitFreight', '单件运费', []], ['taxRate','税率',[]], ['taxMode','计价口径',[]], ['deductible','可抵扣',[]], ['remark', '备注', []], ['note','行备注',[]],['batchNo','批号',[]],['prodDate','生产日期',[]],['expDate','有效期',[]],['serials','序列号',[]]
 ];
 function detectDocDirFromTitle(aoa, hi) {
   for (let i = 0; i < hi; i++) {
@@ -15578,11 +15635,25 @@ function detectDocDirFromTitle(aoa, hi) {
   return '';
 }
 function docSheetToRows(aoa, opts = {}) {
+  const simpleMode = !!opts.simpleMode;
+  const activeCols = simpleMode
+    ? [
+        ...DOC_IMPORT_COLS.map(([k, l, al]) => {
+          if (k === 'doc') return [k, l, al.filter(x => x !== '预留单号')];
+          if (k === 'qty') return [k, l, [...al, '出库数量', '入库数量', '实收数量', '实发数量']];
+          if (k === 'price') return [k, l, [...al, '单价元']];
+          if (k === 'amount') return [k, l, [...al, '总价', '总价元', '价税合计']];
+          return [k, l, al];
+        }),
+        ['reserveNo', '预留单号', ['预留号']],
+        ['seqNo', '序号', ['行号']]
+      ]
+    : DOC_IMPORT_COLS;
   const curReG = /[（(]\s*(?:cny|rmb|usd|php|hkd|eur|gbp|jpy|myr|thb|vnd|idr|sgd|人民币|元|比索|美元)\s*[）)]/gi;
   const norm = s => String(s ?? '').replace(curReG, '').replace(/[\s*＊()（）]/g, '').toLowerCase();
-  const docHdrAliases = DOC_IMPORT_COLS[0][2].concat(DOC_IMPORT_COLS[0][1]).map(norm);
-  const skuHdrAliases = (DOC_IMPORT_COLS.find(c => c[0] === 'sku')?.[2] || []).concat('商品编码').map(norm);
-  const qtyHdrAliases = (DOC_IMPORT_COLS.find(c => c[0] === 'qty')?.[2] || []).concat(['数量', 'qty']).map(norm);
+  const docHdrAliases = activeCols[0][2].concat(activeCols[0][1]).map(norm);
+  const skuHdrAliases = (activeCols.find(c => c[0] === 'sku')?.[2] || []).concat('商品编码').map(norm);
+  const qtyHdrAliases = (activeCols.find(c => c[0] === 'qty')?.[2] || []).concat(['数量', 'qty']).map(norm);
   let hi = aoa.findIndex(r => Array.isArray(r) && r.some(c => docHdrAliases.includes(norm(c))));
   if (hi < 0) hi = aoa.findIndex(r => Array.isArray(r) && r.some(c => skuHdrAliases.includes(norm(c))) && r.some(c => qtyHdrAliases.includes(norm(c))));
   if (hi < 0) throw new Error('没找到表头，需要包含「单据编号」或「商品编码/物资编码 + 数量/出库数量」列，建议下载模板填写');
@@ -15595,7 +15666,7 @@ function docSheetToRows(aoa, opts = {}) {
     const rawH = String(h ?? '').trim();
     if (!rawH) return;
     const nh = norm(rawH);
-    const col = DOC_IMPORT_COLS.find(([, l, al]) => [l, ...al].map(norm).includes(nh));
+    const col = activeCols.find(([, l, al]) => [l, ...al].map(norm).includes(nh));
     if (col && !(col[0] in map)) {
       map[col[0]] = i;
       usedCols.add(i);
@@ -15861,7 +15932,7 @@ async function docImportOpen(opts = {}) {
     const autoOn = !!$('#docAutoCreate')?.checked;
     const canAuto = !!lastPreview?.canAutoCreate;
     const amtWarnCnt = sum?.amountWarningCount || 0;
-    const amtAckOk = amtWarnCnt === 0 || !!$('#docAmtAck')?.checked;
+    const amtAckOk = !simpleOn || amtWarnCnt === 0 || !!$('#docAmtAck')?.checked;
     const disabled = !pending || !sum || sum.error > 0 || (sum.missing > 0 && (!autoOn || !canAuto)) || !amtAckOk || whRestricted;
     $('#docConfirm').disabled = disabled;
     const tipEl = $('#docBlockReason');
@@ -15891,7 +15962,7 @@ async function docImportOpen(opts = {}) {
       const defaultWh = $('#docImpWh')?.value || '';
       const groupByReserveNo = !!$('#docImpReserveGroup')?.checked;
       const curWhLabel = activeWhs.find(w => w.id === defaultWh)?.name || defWhName;
-      const rows = docSheetToRows(lastAoa, { defaultDir, defaultDate, is1904: !!lastWbInfo?.is1904, groupByReserveNo });
+      const rows = docSheetToRows(lastAoa, { defaultDir, defaultDate, is1904: !!lastWbInfo?.is1904, simpleMode: simpleOn, groupByReserveNo });
       if (!rows.length) throw new Error('表格里没有数据行');
       if (rows.length > 5000) throw new Error('一次最多导入 5000 行');
       const mapSum = rows._mappingSummary || null;
@@ -15926,7 +15997,7 @@ async function docImportOpen(opts = {}) {
         : pr.status === 'missing'
           ? `<span class="badge orange plain">未建档</span>${pr.amountWarning ? `<div class="sub-t" style="color:var(--orange)">${esc(pr.amountWarning)}</div>` : ''}`
           : `<span class="badge red plain">${esc((pr.errs || []).join('；'))}</span>`;
-      const amtAckPanel = (sm.amountWarningCount || 0) > 0 ? `<div class="tip-line" style="margin:8px 0;background:var(--orange-soft)">
+      const amtAckPanel = (simpleOn && (sm.amountWarningCount || 0) > 0) ? `<div class="tip-line" style="margin:8px 0;background:var(--orange-soft)">
         <label class="chk" style="margin:0"><input type="checkbox" id="docAmtAck"> <b>我已知悉以上 ${sm.amountWarningCount} 行表内金额与「数量 × 单价」不一致，确认按「数量 × 单价」核算导入</b></label>
       </div>` : '';
       const showMapBanner = mapSum && (simpleOn || mapSum.headerRow > 1 || mapSum.extraCols.length > 0 || mapSum.skippedSummaryRows > 0 || mapSum.hasReserveNo || mapSum.hasSeqNo);
@@ -16014,8 +16085,11 @@ async function docImportOpen(opts = {}) {
           wrap.style.display = 'none';
         }
       }
-      if (simpleOn && !initDir && $('#docImpDir') && !$('#docImpDir').value) {
-        const inferred = inferDirFromSheetName(firstOk.name);
+      if ($('#docImpDir')) $('#docImpDir').value = initDir;
+      if (simpleOn && !initDir && $('#docImpDir')) {
+        const hiTmp = (firstOk.aoa || []).findIndex(r => Array.isArray(r) && r.some(c => /编码|sku|单号|单据/i.test(String(c ?? ''))));
+        const tDir = hiTmp > 0 ? detectDocDirFromTitle(firstOk.aoa, hiTmp) : '';
+        const inferred = tDir || inferDirFromSheetName(firstOk.name);
         if (inferred) $('#docImpDir').value = inferred;
       }
       lastAoa = firstOk.aoa;
