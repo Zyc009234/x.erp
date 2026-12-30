@@ -2644,27 +2644,103 @@ function confirmBox(msg, onOk, {title = '确认操作', danger = true, okText = 
   <div class="m-foot">${cancelText ? `<button class="btn" data-act="closeModal">${esc(cancelText)}</button>` : ''}<button class="btn ${danger ? 'danger' : 'primary'}" id="cOk">${okText}</button></div>`, 'sm');
   $('#cOk').onclick = () => { closeModal(); onOk(); };
 }
+const _T2S_HEX = '4e1f4e224e265e764e7e5e724e824e714e994e984e9e4e9a4f474f2b4f485e034f5453604f755e764f8667654f964ed14fb64fa34fb75c404fc14fe34fc27cfb4fd44f234fe04fa04fec79c14ff1517750004f2550064fe950084feb50094ed3500b4e2a50114eec50165e7850234eff502b4f2650494f1f50744fa750754fa6507d4f2a5091677050964f2750984f1e5099590750a25bb650ad4f6350af506c50b34f2050b44f1b50b5503a50b74f2450be503e50c2507b50c54ec550c7622e50c94f6550d14fa850d54ec650de4f2a50e54fa550e8507e50f196c750f94ef751004eea51024fac51044ebf51084fa951094fed511050a751144fe651154faa51185c3d511f507f512a4f18513250a851374fea513a50a9513b50a5513c4fe8514751f6514c51515152513f515751565167518551694e24518a518c51aa5e4251c851c051cd51bb51dc51db51f151ef5225522b522a52205244522d52475219524b514b524e52395257522c525b521a525d5265526e5250527452405275521b527794f2528352125287526752895218528a523d528c523f528d52515291524252c152b252d552a852d752d652d952a152db52cb52dd80dc52de52b352e252bf52e952da52f152a252f352cb52f552b152f8529d52fb5300532d5326532f6c475331532e5340533a5354534f53796064537b53745399538d53a0539553ad538c53b2538953b453a353c353c253c453c153e24e1b541254a45422542354335434543654505442541554b7555554bc545954e1545855045457551a542355385ff5554f95ee5553542f555e54d1555f542f55625521559a552455a84eae55aa4e2755ab540355ac4e5455ae535555b254df55c6545b55c7556c55ca551d55ce541755da545c55e9552255f654d4560653f9560d55bd561454555616556756175c1d561c551b562954d7562e5520562f5578563053fd563554d356385452563d557456535618565d549d566054d2566554dd566654d5566f55f3567254d9567455b75678542856795f535680549b56875413568c54dc56905c1d5695565c5699556e56a554bd56a6545656a8549956ae541156b24eb856b355be56b44e2556b6562456c0556d56c155eb56c256a356c5518156c8545356c9557056cd79a756d1563156d3556e56ea56f1570756f5570b56fd570d56f4571256ed57135706571656fe571856e257b557ef57e157ad57f091c757f762675805575a580a57a9581657b4581d57da582f5c27583162a55834573a584a5757584b8314584f57b2585257d858576d82585a51a25862575e586457d958755c1858795811588a57ab589c576058ae581558b3575f58b657af58bb589958be57a658c7575b58cb57b158ce57d958d3538b58d8579258d9573958da578658dc575b58de574f58df578458e0578558e2575c58e9575d58ea584658ef58ee58fa58f658fc58f858fd5bff5920591f592268a659254f19593e5939595059425967596559695941596a593a596c5956596e594b597c59f9599d598659ca59d059cd59d759e6597859ea4f845a1b5a315a415a045a6659875a6d5a055aa75a325aaf59ab5abc5aaa5abd59885acb88855ad759aa5af559a95afb5a345aff5a735b0059ab5b035aad5b085a065b0b5a755b0c5a075b195af15b1d88855b215ad25b245b375b2a5ad45b305a745b385a765b435a185b4c5a085b6b5b595b785b665b7f5b6a5bae5bab5be25bdd5be65b9e5be75b815be95ba15beb51995bec5bbd5bf55ba05bf65b9d5c05514b5c075c065c084e135c0b5bfb5c0d5bf95c0e5bfc5c375c345c465c4a5c4d5c385c535c435c5c5c495c625c615c645c425c685c665c6c5c5e5ca151885cf45c985cf65c9b5cfd5ce15d0d5d035d1166065d175c975d194ed15d225ce55d2c5cbd5d505c9a5d815d5d5d845d2d5d875c965d945d5a5d975d025da05ce45da25ce35da75cc45da85cc35dae5d045db45c995db85d585dba5cad5dbc5c7f5dcb5cbf5dd25ce65dd45dc55dd65ca95df05def5e255e055e2b5e085e335e105e365e265e405e275e435e0f5e575e3c5e585e3b5e5f5e1c5e635e015e6b5e2e5e6c5e315e795e725e7e51e05eab5e935ec153955ec253a25ec453a95ec853a65ece5ebc5eda53a85edd53ae5edf5e995ee053825ee15e915ee25e9f5ee35e7f5ee95eea5eec5e905ef353855efb56de5f125f115f14540a5f335f2a5f355f205f375f3a5f46522b5f485f395f4c5f255f4e5f2f5f596c475f5e5f5d5f605f5f5f655f665f7f4f5b5f8c540e5f915f845f9e4ece5fa05f955fa9590d5fac5f775fb55f815fb95f7b604660526065803b608560a6609e60ae60b35fb760b5600560b695f760bd51c460e1607660f1607c60f2607d60fb607b611b7231611c60ec612860ab613460066137607a613e5ffe6144681761476bb7614b6001614d6120615860e8615a60ed615f6078616360ef616460ab616a6004616b6002616e8651617360ad61765e86617c621a617e6b3261825fe7618a60eb6190601c619151ed619261266196616d619a60ee61a4612461ab60af61ae600361b25baa61b65fc661c352e461c7607361c95e9461cc603f61cd61d461de849961df603c61e361d161e8607961ee5fe761f260e961f661d261f7600061f860ac61fa5fcf61fc60e761fe61516200604b620762066214620b622762176229622c623062186231622f6232620f6236623762cb629b6329635d633e631f6368820d636b626a637253776383626b638462a16397631c63996323639b630263a191c763c062e363da626c63db636263ee632564066784640d635f64166447641763636425637664276247642862d3643563fe643662a2643e69a864406342645163b4645c63bc645f6402646f631a647362a06476629f647a6298647b63ba6488635e648f63266490649164936320649a637b649f632264a263b864a363b864a562e864ab629a64b2625164b363ff64bb631e64be631d64bf636164c162e564c463b364c762e964ca51fb64cb632164d462c564da636e64e0632464e3636364ec62df64ef644864f062e764f1640164f263b764f4626964f764b764fa644664fb64de64fc64b864fe627065046445650664b5650f62e2651462e66516648465196400651b64ba651c643a651d6444652265126523631b6524644a652a6405652c63fd65578d25655853d96575654c657865706582655b65836bd9658665696595659365ac65a965b765ad65bc4e8e66075347664265f66649664b665d663c6688665566896656669865f866a2754566ab668266b1663566c4665466c6538666c7661966c9665366cf541166d666a766e065f766e8663d66ec665266f84e6667034f1a672780e767714e1c67924e2b67f56805687f674668946800689867a7689d6761689f67ad68b268c168c45f0368d667a868d767a368df680b68e7680868f2681668f668be690f6860694a6768695367ab69686862696d4e1a6975678169968c3769aa676969ae836369b2698569bf686469cb678469cd67aa69d3676069d66a5069e468bf69e7692069e8690169f368686a0168696a024e506a05679e6a1168816a13697c6a1968076a1e67a26a2368376a3867346a3968116a3a68666a4868616a4b68656a5f673a6a62692d6a6b6a2a6a816aa96a8967fd6a9468636a9c68676a9d696b6a9f69da6aa268c06aa36a2f6aae68bc6aaf53f06ab369df6ab867e06abb69db6ac367dc6ad36a796ada69886adb68096add691f6ade6a7c6adf680e6ae56a716ae769e06ae8680c6aea67a56aeb6a656aec69876af186166af3680a6af869896afa68c26afb6a316b04680f6b0a67436b0f69246b12683e6b1669846b1e68c26b356b3e6b3d94a66b4e53f96b506b276b5b655b6b5f6b246b616b226b725c816b7753866b785f526b7f6b816b986b8b6b9e6b926ba46b876bab6b9a6bae6b936baf6ba16bb26b7c6bba67406bbc58f36bc06bc16bc66bb46bec74036bff6bf56c0272666c086be16c0c6c076c236c146c2b6c226c2c6c296c336c326c3951fc6c3e6cdb6c4e6cdb6c596c616c7a51b36c8d51b16c926ca16c9651b26cc151b56d296cc46d366c796d796d436d876cfe6dbc51c96dd251c46dda6cea6de56e0c6de851c06dea6ca66df56e0a6df66d9e6dfa6d456e196da36e1b51cf6e226ca86e266da16e2c6d4b6e3e6d516e4a51d16e5e6d486e676d8c6e6f6c646e886ca96e9651c66e9d6c9f6eab6e296eae6d496eb36da26ebc6e7f6ec46ca76ec5706d6ecc6da46ece83656eec6caa6eef6ede6ef26e176ef753646ef86d526efb6d506efe6eda6eff6ee16f016e146f0a6e876f1a6ca46f226c496f236d9f6f2c6e0d6f326da86f356e866f386e106f3f6d466f41988d6f516cfc6f546d016f596ca96f5b6f5c6f646da66f6f6d546f706e836f776ed76f7f6da06f806da96f866d476f876d9d6f906c846f976da76fa06e116fa46cfd6fa66eea6fa96cf66fae6d4d6fb16dc06fc16d4a6fc36d536fd56e7f6fd86cde6fda6e816fdc6d556fdf6d4e6fe46d9b6feb6ee56fec6d5a6ff06f4d6ff16ee86ffa6e856ffc6cfa6ffe6ee470026f9b70056ee270066e0e70096cfb700b6c88700f6d4f70156fd270186cf8701d6ca5701f6f4770206f4670266f7470276cf770286fd170305f2570326f4b703e6f9c70436ca370446ee070516d1270556f1370586ee9705d704f70606f2470636e7e70646ee670676edf707d707e70ba4e3a70cf4e4c70f470c3712165e0714970bc7152709c715970df7162831571657115716970e6716c708071857174719283677197709d71b170ed71b2988e71be70bd71c170e871c4713071c8706f71c9709671d078f771d270e771d970eb71dc711671df842571e6707f71ec6bc171ed70db71f470e971fb718f71fc70ec71fe711871ff8000720d70c172107089721b70c2722d4e8972324e3a723a7237723e5c1472405e8a72465899724b7b3a7258724d727d72757296836672a2728a72a7727a72c072b672f972ed72fd72c8731972f0733672b9733b72f2734172b873435446734472f1734572ee734e5956736872ec736a72ef736b7303736e72dd737072de737283b77375730e737772b77378517d737a736d737b732e737c73157380732173fe73b0743a73d0743f73f2744b73ae7452739a7463741074647476746983b9746a739b746f7405747273b17489740f74a1740e74a3739174a6747774ab73f074b073af74b5739974bd73ba74ca743c74cf73d174d4748e74da74d2750c74ef751574ee75224ea775234ea7755d4ea975626bd5756b753b75705f0275765f5375877574758a53e075c04f5d75d975c975e0917875fe75b4760275d6760b75af760d75a1761375ea761e7617762175ae7627759f762e7606763275ad763a7618763b761876427597764675e8764775eb7649760576526108765875a0765f762a766175f4766275d276647596766575c7766775ac7669765e766c7663766d763f766e763e767075c87671762b7672766b767c53d176817682769a769176b075b176b876b276ba76b176c3676f76dc76d776de76cf76e15c3d76e376d176e476d876e7536276ea8361771e771f77257726773e4f17774f56f0775c7741775e7750776a777e7787772f7798770d779e779277ad4e8677b6778677bc775177d3772c77da77a977ef77eb783270ae784f7814785c78417864785678687817786f781a78a9785578ad780078b8781c78ba786e78bc780178d1785978da781678e3789c78e7789b78ef77f678fd78577904785a79067877790e78407919788d79217934792677ff792a783a792b783e792c77fe792e70ae7931783b795579d8797f7984798d7978798e796f7995794e79a1794379a65fa179aa798579ae793c79b0796279b1797779bf79c379c87c7c7a057a0e7a0879c67a1c68f17a1f79807a2e79cd7a3179f07a408c377a4c7a237a4d79ef7a4e98967a6079fe7a617a517a6279fd7a697a337a6b83b77a6d7a067aa97a9d7aaa6d3c7aae7a777aaf7a917ab57a8e7ab67aad7aba7aa57ac47a9c7ac57a8d7ac77aa67ac870767aca7a837aea7ad67af67ade7b467b147b4d7b0b7b677b157b874e2a7b8b7b3a7b8e7bea7b8f7b5d7b9d94b37bc082827bc483037bc97b517bcb7ba77bd47b7c7be47b037be97b5b7bf37b5a7c007ba67c067b587c0d7bd37c1e7baa7c217b807c237bd17c2b7bab7c376a907c397b5c7c3d7b7e7c3e5e187c437bee7c4c7b797c5085e47c597b937c5b7bef7c5c7ba87c5f7c417c607b3c7c647b7e7c697b3e7c6a7c167c6c7bf17c6e7ba97c7254017ca759867cb57ca47cdd7cc17cde7caa7ce77cae7cf056e27cf27c9d7cf47c747cf67c9c7cf97e9f7cfe7ea07d007eaa7d027ea37d047ea67d057ea27d067ea17d077ea57d087ea87d097eab7d0b7eb97d0d7eb37d107ebd7d137ebe7d147eaf7d157eb07d167ebc7d177eb17d187eae7d197eb87d1a7ea77d1b7eb77d1c7ead7d1d7eb47d217eba7d2e624e7d307ec67d317ec27d327ec17d337ec57d357ebb7d397ecd7d3a7ec07d3c7ecb7d3f7ed07d407ecc7d427ec87d435f267d447ec47d467eca7d4e7ed77d507ed37d557edd7d5b7ee67d5d7ed47d5e7ede7d617edc7d627eda7d667ed97d687ed27d707ed67d717edf7d724e1d7d737edb7d767edd7d797ee27d817ed17d837ee17d867ee07d887ee87d897ee37d8c7ee47d8f7ee57d9163467d937ecf7d9c7efc7d9e7f0d7da07eff7da27ef87da37efb7dab7ebf7dac7ef67dad7ef47daf7ef97db07efe7db17eb27db27f517db37ef77db47f007db55f697db87eb67db97efa7dba7eee7dbb7efd7dbd7ef07dbe7eeb7dbf7ef57dc47ef27dc77f017dca7d277dcb7eef7dd17eff7dd27eea7dd37eec7dd47ef17dd77f037dd87f047dd97f027dda7ebf7ddd7f097dde7f0e7de07f147de17f177de37f187de67f0c7de87f167de97f137dec7f057def7eac7df17f117df27f087df47ec37df67f0f7df97f077dfb81f47e0884267e097f197e0a7f227e0b7f127e107ec97e117f237e157f0a7e177f1e7e1b7f1a7e1d7f1c7e1e7f1f7e1f7f1b7e2353bf7e277ee67e2b7f1d7e2d7f217e2e7f297e317eb57e327f277e347ea47e357f267e367d777e377f157e397f257e3d603b7e3e7ee97e437ef77e457f2b7e467f2a7e527f2f7e547ec77e557f2e7e5a7f2d7e5e7ed57e617ee37e627f0b7e697ef37e6a7ed87e6b7cfb7e6d83277e6e7f307e6f7f337e707f327e737f347e797ece7e7c7ee77e7d7f247e7e7f317e887f2c7e8a7ea97e8c7eed7e8d7d2f7e8f7f207e937f287e94624d7e967ea47e987f357e9c7f067f3d94b57f48575b7f4c7f427f4e575b7f6363027f707f5a7f759a827f777f627f857f577f867f747f887f817f8b82887fa37fa47fa57f9f7fa87fa17fa94e497fb681bb7fd24e607feb73a97fec7fda7ff97fd87ffa7ff17ffd7fd9802c8027802e802280565723805e95fb806f80548070806a807258f08073803880758069807680428077804c8079804d807d542c807e804b80858083810580c181088109811b80eb81235507812b8131813980c0814e80be815680e88161813681668111816b80bf8173811a817880a08183817d81958158819a80a481a080f681a9817b81bd80c681be810d81bf811381c9813881cd811081cf819181d8814a81da80ea81df810f81e0811481e281dc81e5536781e84e3481fa53f082074e0e8208517482094e3e820a65e7821694fa825982318264822382668230826b823b827182708277827382bb520d82ce82e782e782ce83325179834a834683738c46838a5e848396830e83a2835a83a782cb83d3679c83ef534e83f870df840782cc840a83b1842c4e07843583b4844953f68452836d845777408464836e846682c7846f836f847783648490641c849383bc849483b3849e838584bc82cd84c0836a84c65e2d84cb76d684ee83b284ef82c184fd835c8514535c851e848c8523848b8525847185268311852d836b85349ebb8541836885468487854e835e8552836c855382b8855583b88558835b8562848985698361856a829c856d8427857784e3858085708588835f858a84df858c8297859159dc8594853785988359859f83b685a6835085a9842885b482e785ba836085c9501f85cd84dd85ce836985dd827a85e5836f85ea85ae85f4857485f682c885f785af85f9853c85fa853a8600841a86048572860682a6860782cf860a8574860b82f9861a85d3861e85398622830f862d5170863a84e0863f841d8646850286555904865b865a865c864f865f53f786674e8f866f866c86fa86f186fb8715870686ac87558680875f732c8766867e8768867187788717878486f3879e868287a2842487bb877c87bf878087c486f087c8874887ce87a887e3866e87ec874987ef86f287f2866b87f686cf87fb8681880587478806867f880d874e881086f48811877e8814869d881f8721882386ce88278839882887cf883186ca88368695883b86ee88464f17884a85118853672f885a80e1885b536b885d51b2889e886e88b47ed488ca888588cf91cc88dc886588dd88c588e191cc88fd52368907590d890c88c889188886893288e4893388e28938891b893b4eb5894788e5894f88af89568884895d88e3896088c689648934896a889c896f886c897288ad8974895589886838898b89c1898e89c3898f89c4899389c5899689c6899889c789a189cb89a589cd89a689ce89aa4eb289ac89ca89af89cf89b289d089b789d189ba89c989bd89c889bf89cc89c089c289f489de89f689ef89f889e68a018ba08a028ba28a038ba38a088ba18a0a8baf8a0c8ba78a0e8ba88a108ba68a128bb18a138bad8a158baa8a168bab8a1762588a188bb08a1b8bb98a1d8bb68a1f8bbc8a238bc08a258bb78a298bbb8a2a8bbf8a2d8bbe8a318bb88a348bc98a368bc38a3a8bca8a3b6ce88a3c8bc18a418bc28a468bcb8a4e8bb58a508bc88a528bd28a548bcf8a558bc48a568bd08a578bc78a588bce8a5b8bc58a5e8bcd8a60548f8a618be98a628be28a638be38a668bd58a698bd78a6b8be78a6c8bdf8a6d8be18a6e8be08a708bd88a718bdd8a728be58a738be68a758bdc8a7c8bd98a7f8bd68a848bd48a858bdb8a868bd38a8759388a8c5fd78a8d8ba48a918bf38a928bf68a958bde8a988bf18a9a8bee8a9e8bed8aa08bda8aa18beb8aa38bec8aa48bef8aa58bf08aa68bf58aa88bf28aaa8bf48aac8bf48ab08c018ab28bfe8ab68c078ab98bfd8abc8c0a8abe8a1a8abf8c038ac28c048ac48c068ac78c088ac98bff8acb8bf78acd8be48acf8bf98ad18bfc8ad28c058ad68bba8ad78c028adb8c008adc8c0d8add8c1e8ade8c1d8ae18c258ae28be88ae48c148ae68c1b8ae78c108aeb8c0f8aed8c158aee8c188af18bb38af38c198af68c0c8af78bbd8af88bf88afa8c1a8afc8c168afe8bfa8b008c0b8b018c128b028c138b048a8a8b058bcc8b0a8c0e8b0e8c1c8b108c278b148c118b168c218b178c248b198c268b1a8c258b1b8bb28b1d8c228b208c238b218c238b288c1f8b2b8c2a8b2c8c2c8b2d8c2b8b338bb48b398c288b3e8c298b4154d78b498bc18b4e8c328b4f8ba58b568c2e8b588bc68b598c2f8b5a8c2d8b5c8c318b5f566a8b6b8c358b6f8bd18b708bae8b748c348b7762a48b788bea8b7d8a898b7e8c2b8b808bfb8b8a53d88b8b8a5f8b8e96e08b928c178b938ba98b958c308b968c368b9a8d5e8b9c8c208b9e8c338c485c828c4e7ad68c504e308c5482738c6c732a8c768c6e8c8d72f88c93732b8c9d8d1d8c9e8d1e8c9f8d208ca08d1f8ca18d228ca28d218ca78d2b8ca88d278ca98d298caa8d2a8cab8d2f8cac8d238caf8d2e8cb08d338cb28d408cb38d308cb48d358cb68d2c8cb74e708cb88d378cba8d368cbb8d398cbc8d348cbd8d3b8cbf8d388cc08d3a8cc18d328cc28d428cc38d418cc48d3f8cc58d458cc78d448cc88d3e8cca8d3c8cd18d488cd28d4a8cd35bbe8cd58d478cd98d528cda8d498cdc8d508cde8d4f8ce08d548ce18d538ce28d248ce353568ce48d318ce68d4b8ce78d558cea8d288ceb8d4d8cec8d268ced8d4c8cf48d568cf58d578cf852698cfa8d5a8cfb8d598cfc8d2d8cfd8d5b8cfe8d5c8d048d3d8d058d588d078d5f8d088d608d0a8d5e8d0b8d5d8d0d8d618d0f8d628d108d468d138d438d148d518d168d4e8d178d5d8d1b8d638d1c8d438d6c8d6a8d958d768d998d758da88d8b8db28db18de18ff98de44ea48dfc5c408e108df58e2187378e30903e8e348e0a8e4c8dc48e558df88e5f8ff98e638e528e648e2a8e677cdf8e7a8df78e828df68e898db88e8a8e0c8e8b8dfb8e8d8dc38e918e2f8e928dde8e938e2c8e958e708e9a8df98ea18e518ea58e7f8ea68e9c8eaa8e8f8ec08eaf8eca8f668ecb8f678ecc8f688ecd519b8ed18f6a8ed28f698ed48f6b8edb8f6d8edf8f6f8ee48f778eeb8f788ef28f718ef88f748ef98f758efa8f7a8efb8f728efc8f768efe8f7c8f038f838f058f828f078f818f088f808f098f7d8f0a8f7e8f128f848f13633d8f148f858f158f7b8f1b8f868f1c8f8e8f1d8f898f1e8f8b8f1f8f8d8f258f8a8f268f878f298f888f2a8f6e8f2c8f8c8f2f8f918f338f8f8f388f938f3b8f908f3e8f978f3f82068f408f928f426bc28f448f968f458f958f468f988f498f6c8f4d8f998f4e8f7f8f548f9a8f5d82068f5f8f708f618f948f628f798f648f738fa6529e8fad8f9e8fae8fab8faf8fa98fb2519c8ff456de90158ff390198fd990238fde9031546890328fdb904a6e38904b8fd0904e8fc790548fbe90558fdd90599065905c900a905e901290608fdc90699002906f904190728fdf90778fc190789009907a9057907c8fbd90818fc890848fd890878fe9908a8fb9908f903b9090902690df90cf90f590ae910690d391094e61911290b9911490ac911690e791279093912d90d1913090bb913290f8913490ba913690d0913a909d91479142914890e69183814c9196915d919c4e11919e915d91ab533b91ac917191b1916691bc5bb491c0917f91c1884591c3917e91c5917d91cb91ca91d0539891d2948591d3948691d4948791d5948c91d7948a91d8948991d9948b91dd948891e3949391e4949091e6626391e7948f91e9949291f5949791f7948d91f9949591fa948e920094af920194ab92039498920494ad9208949a920994a0920d949d920e94a9921094a4921194a3921294919214949e921594ae921e94a792239499922594ac9226949b922794aa922e94cc923094c8923394b6923494c3923794b4923894b9923994cd923a94b0923d94b8923e94c0923f94bf924094be9245949c924894ca924994c9924b94c7924d94cb925194c2925594b7925794b3925a94c6925b94c5925e94ba926294b5926494a9926694b292689fed926c94bc926d94bd927694cf927894f0927a94d2927b94ec927f94ea928094f6928394f3928594dc928d94da929194e3929394e8929694e2929894ed929a94eb929b94e6929c885492a094d192a394f792a594f192a694df92a894f592a994e592aa94d592ab94ef92ac94d092b194de92b2710a92b3951092b7950092b9950892bb951192bc950992c194dd92c3951292c5950c92c794a192cc94e492cf94d792d2950b92d994fb92dd950a92df951392e394d892e4950492e5950392e6951492e8950792e994d392ea94fa92ed951092ee94d692ef950692f0950292f194fd92f6950d92f8952f92fc94a29301951e93045f55930695169307952b93089529930f94d493109525931295159315951f9318952493199531931a94ee931b951b931f952c9320952d9321951c932294b1932695269328951a93299520932b9521932e9522932f951993325f559333953093368868933894fc9340951d934195289343952a934694949347953493489533934a70bc934b9505934d954093549537935894e1935a9496935b953b9360953d936495389365953293699518936c95399370953e9375952e93769536937a9517937e949f938295419384953f93879545938a95519394955593969501939767aa93989549939a9524939b954893a1954393a294a893a384e593a6954f93a794e093a994e993aa953c93ac955093ae954793b0955293b2954b93b3954d93b5955393b69fd493b8954c93bf954e93c3955e93c7955f93c894fe93cc954693cd955993d0956093d1955d93d794ff93d8953593dc955793dd955893de955b93df94f293e1955c93e2955693e4954293e8933e93f0955a93f594e793f7956493f9956a93fd9508940394d9940b94f494109563941294f994139566941495619418949f9419956b941d9562942095689426950e9427950f94289544942b954c942e95709432956f9433956d943594c19436956e943894ce943a94db943f9571944494f894489fed944a956c944c955494519274945292749454957294559527945e9574946094c49463957394659565946d9567947094a594719575947295769477954a94799569947c9523947d94bb947e92ae947f51ff9577957f958095e8958295e9958395ea958695eb958895ec958995ed958b5f00958c95f6958e95f3958f95f0959195f2959295f2959395f4959495f5959895f895a1960295a2517395a3960195a5960095a754c495a895fa95a995fd95ab960395ac960695ad95fe95b1960595b2960595b6960a95b9960995bb960e95bc960f95bd960d95be960895bf960c95c3961295c6677f95c7669795c895f195ca961495cb961595cc961195cd960795d0961795d2961895d395ff95d4961695d5961995d695ef95d8659795dc517395de961a95e0961395e1961095e28f9f95e4961b95e595fc96285384962a574296589649965d9655965e534796639635967096349673964896789646967d96339684582496899667968a961f968e963696959668969b964596a8968f96aa966996b1969096b4964796b896b696bb53ea96cb96bd96d6867d96d953cc96db96cf96dc674296de9e2196e279bb96e396be96f24e9196fb753597116cbe97229721972796fe973d9701974296f39744972d974653c797487075974953c6975a9753975c97599766817c9768976597777ebc97809f17978f5de9979d7ef197bd979297c17f3097c3979197c997af97cb97e697cc97e797cd97e897d397e997d997ea97dc97ec97de97eb97ee97ed97fb97f597ff54cd980198759802987698039877980598799806987a980798789808987b980a987c980c9882980e9880980f9883981098849811987d981298819813987f9817988798189886981c988c98219889982498909826988f982d5934982e98929830988a9832988b98349895983798949838988898399893983b9891983d989398469897984c9898984d989d984e989a984f989c985298999853989b9854989c9858613f985998a1985b98a0985e7c7b9862989f986598a29867987e986b98a4986c98a5986f663e987098a6987198859873989e987498a798a898ce98ad98d098ae98d198af98d298b153f098b3522e98b698d398b898d498ba98cf98bb98d698bc98d598c098d798c498d898c698d998c898da98db98de98e0996398e2996598e3996498e5996698e9996898ea996a98eb996b98ed996c98ef996d98f2996e98f4997498fc997298fd997198fe997098ff99739903997a990499789905997c99099977990a517b990c9975990e9979990f997b9911997d991299819913997f991599829916997e99184f59991a80b4991b9984991c9983991e996f9921998599289986992c7cca99317cc799339967993555829936998999379987993a998e993c9969993d9988993e998f993f998a9941998c9943998d994599929948999099499991994a9993994b9988994c99949951996599529976995798e8995c990d995e998b9962999599ac9a6c99ad9a6d99ae51af99b19a6e99b39a7099b49a6f99b99a7299c19a7399d09a7b99d19a7d99d29a7999d49a7599d59a7e99d89a8099d99a7899db9a7699dd9a7c99df9a7799e19a8299e29a8899ed9a8799f09a8399f19a8699f89a8e99ff9a8f9a019a8b9a029a8d9a059a939a0c9a949a0d9a929a0e9a919a0f9a909a169a9b9a199a979a249a999a2b9a9e9a2d9a989a2e9a9d9a30817e9a369a7a9a379a9a9a389a9f9a3e9aa19a4084e69a419a9c9a429a969a439aa09a449aa29a459a719a4a9a859a4c9a959a4d9a819a4f9aa39a559a849a579a8c9a5a60ca9a5b9a7f9a5f9aa49a629a749a649aa79a659aa59a669aa69a6a9a8a9a6b9a899aaf80ae9acf9ac59ad2810f9ad44f539ad59acc9ad69acb9aee53d19b0052439b06677e9b0d80e19b1a987b9b229b139b2565979b2795f99b2854c49b29960b9b2d65979b2e96049b3190c19b399b369b4e9b499b589b479b5a9c7c9b5b9c7d9b629c7e9b689c809b6f9c819b749c829b779c7f9b7a9c849b819c859b839c869b8a9c8c9b8b9c899b8d9c8f9b8e9c879b909c909b919c8d9b929c8b9b939c8a9b9a9c929b9c9c989b9d9c9e9b9e9c959ba69c969baa9c949bab9c9b9bad9c919bae9c9c9bb39c939bb69caa9bba9c9d9bc09ca79bc19ca09bc79ca99bc99ca49bca9ca89bd29cac9bd49cbb9bd59caf9bd69cad9bdb9cb79bdd9cb49be19cb19be29cb59be49cb29be79cb39be89cb89bea9cae9beb9cb09bf09cb69bf49cba9bf79cc09bfd9cab9bff9cca9c019cc89c029c979c039cc29c089cbd9c099cc79c0d9cc59c0f9cbe9c109cc49c129cc69c139cc39c1c9cd29c1f9cd19c209ccb9c239ca59c259ccf9c289cce9c299cd09c2d9ccd9c2e9cc19c319ca29c329ccc9c339cd39c359cd89c379ca69c399ca39c3a9cb99c3b9cd79c3c9cdb9c3e9cd49c429cc99c459cd99c489cd59c499cd69c529cdf9c549cdd9c569cdc9c579cde9c589c9f9c5d9cbc9c5f9c8e9c609c999c639ce39c649ce19c679ce29c689cbf9c6d9c9a9c6f9ce09c779cc49c789c889c7a9ca19ce59e1f9ce751eb9ce99e209cec51eb9cf29e249cf351e49cf49e239cf69e229d069e299d079e289d099e269d129e309d159e359d1b9e339d1d9e329d1e9e2e9d1f9e319d239e2a9d269e2f9d289e2d9d2f9e389d309e399d349e3b9d3b9e3f9d3f9e3d9d429e3a9d439e3c9d509e409d519e439d529e469d539e419d5c9e489d5d9e459d609e449d619e499d6a9e4c9d6c9e4f9d6e9e509d6f9e4e9d729e4a9d779e539d7e9e4d9d879e2b9d899e519d8a9e529d939e4b9d969e599d989e559d9a9e579da19e569da59e5b9da99e5c9dac9e279daf83ba9db29e5f9db49e649db99e609dba9e619dbb9e589dbc9e639dc09e5a9dc19e629dc29e5e9dc49e219dca9e5d9dd39e679dd69e659dd79e259dd99e379dda9e689de59e369de69e6a9deb9e549def9e699df29e6b9df39e479df89e6c9df99e709dfa9e6d9dfd9e349e079e6f9e0c9e719e0f9e729e159e2c9e189e749e1a9e669e1b9e739e1d9e429e1e9e3e9e7553649e7954b89e7a9e7e9e7c78b19e7d76d09e974e3d9ea47c979ea59ea69ea99eb89eaf66f29eb49eb99eb597629ebc4e489ebd4e489ec39ec49ecc9ec99ede70b99ee8515a9ef29eea9ef497099ef69ee19ef79ee99efd9efe9eff9f0b9f079ccc9f089cd69f099f0d9f1551ac9f349f399f4a9f509f4b658b9f4e8d4d9f4f9f519f529f7f9f549f809f559f819f579f829f599f859f5c9f879f5f9f839f609f869f619f849f6351fa9f669f889f67556e9f6954ac9f6a9f8a9f6c9f899f729f8b9f76816d9f779f8c9f8d9f999f8e53909f905e9e9f949f9a9f959f9b9f9c9f9f';
+let _T2S_MAP = null;
+function _getT2SMap() {
+  if (_T2S_MAP) return _T2S_MAP;
+  const m = new Map();
+  for (let i = 0; i < _T2S_HEX.length; i += 8) {
+    m.set(String.fromCharCode(parseInt(_T2S_HEX.slice(i, i + 4), 16)), String.fromCharCode(parseInt(_T2S_HEX.slice(i + 4, i + 8), 16)));
+  }
+  return (_T2S_MAP = m);
+}
+function normSearchCode(raw) {
+  if (raw == null) return '';
+  const str = String(raw);
+  if (!str) return '';
+  return str.replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\u3000/g, ' ').trim();
+}
+function normSearchText(raw) {
+  if (raw == null) return '';
+  const str = String(raw);
+  if (!str) return '';
+  const half = str.replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/[\u3000\s]+/g, ' ').trim().toLowerCase();
+  if (!half) return '';
+  if (!/[\u4e00-\u9fff]/.test(half)) return half;
+  const m = _getT2SMap();
+  let out = '';
+  for (let i = 0; i < half.length; i++) {
+    const ch = half[i];
+    out += m.get(ch) || ch;
+  }
+  return out;
+}
+function searchTokens(raw) {
+  const n = normSearchText(raw);
+  return n ? n.split(' ') : [];
+}
+function prodUnitBarcodes(p) {
+  return (p && Array.isArray(p.units) ? p.units : []).map(u => u && u.barcode).filter(Boolean).map(String);
+}
+function prodSearchFields(p) {
+  if (!p) return [];
+  return [p.sku, p.barcode, ...prodUnitBarcodes(p), p.name, p.color, p.spec, p.brand, p.category].filter(Boolean);
+}
 function prodSearchText(p) {
   if (!p) return '';
-  return [p.sku, p.barcode, p.name, p.color, p.spec, p.brand, p.category].filter(Boolean).join(' ').toLowerCase();
+  return normSearchText(prodSearchFields(p).join(' '));
+}
+function rankProductMatch(p, rawQuery) {
+  if (!p) return 99;
+  const arch = p.archived ? 1 : 0;
+  const q = normSearchText(rawQuery);
+  if (!q) return arch;
+  const sku = normSearchText(p.sku);
+  const name = normSearchText(p.name);
+  const bars = [p.barcode, ...prodUnitBarcodes(p)].filter(Boolean).map(normSearchText);
+  const label = typeof prodLabel === 'function' ? normSearchText(prodLabel(p)) : '';
+  let r = 5;
+  if (sku === q || bars.includes(q)) r = 0;
+  else if (label && label === q) r = 1;
+  else if (name === q) r = 2;
+  else if (sku.startsWith(q) || name.startsWith(q) || bars.some(b => b.startsWith(q))) r = 3;
+  else if (sku.includes(q) || name.includes(q)) r = 4;
+  return r * 2 + arch;
 }
 function prodSearchOpts(list, labelFn) {
-  return (list || []).map(p => {
-    const label = labelFn ? labelFn(p) : `${p.sku ? p.sku + ' · ' : ''}${p.name}${p.color ? ' · ' + p.color : ''}${p.spec ? ' (' + p.spec + ')' : ''}`;
-    const meta = [p.sku, p.name, p.color, p.spec, p.barcode, p.brand, p.category].filter(Boolean).join(' ');
+  const rows = (list || []).slice().sort((a, b) => (a && a.archived ? 1 : 0) - (b && b.archived ? 1 : 0));
+  return rows.map(p => {
+    const label = labelFn ? labelFn(p) : `${p.sku ? p.sku + ' · ' : ''}${p.name}${p.color ? ' · ' + p.color : ''}${p.spec ? ' (' + p.spec + ')' : ''}${p.archived ? ' [已停用]' : ''}`;
+    const meta = [p.sku, p.name, p.color, p.spec, p.barcode, ...(p && Array.isArray(p.units) ? p.units : []).map(u => u && u.barcode), p.brand, p.category].filter(Boolean).join(' ');
     return [p.id, label, meta];
   });
 }
 function filterSearchableOpts(opts, query, limit = 80) {
-  const q = String(query || '').trim().toLowerCase();
-  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
-  const matched = [];
-  for (const o of (opts || [])) {
-    if (!tokens.length) { matched.push(o); continue; }
-    const hay = ((o.l || '') + ' ' + (o.s || '')).toLowerCase();
-    if (tokens.every(t => hay.includes(t))) matched.push(o);
+  const _n = typeof normSearchText === 'function'
+    ? normSearchText
+    : v => String(v || '').replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\u3000\s]+/g, ' ').trim().toLowerCase();
+  const q = _n(query);
+  const tokens = q ? q.split(' ').filter(Boolean) : [];
+  if (!tokens.length) {
+    const all = opts || [];
+    return { items: all.slice(0, limit), total: all.length };
   }
-  return { items: matched.slice(0, limit), total: matched.length };
+  const scored = [];
+  for (let i = 0; i < (opts || []).length; i++) {
+    const o = opts[i];
+    const lbl = _n(o.l || '');
+    const meta = _n(o.s || '');
+    const hay = lbl + ' ' + meta;
+    if (!tokens.every(t => hay.includes(t))) continue;
+    const metaParts = meta ? meta.split(' ') : [];
+    const rank = lbl === q || metaParts.includes(q) ? 0
+      : lbl.startsWith(q) || metaParts.some(m => m.startsWith(q)) ? 1
+      : lbl.includes(q) ? 2 : 3;
+    scored.push({ o, rank, i });
+  }
+  scored.sort((a, b) => a.rank - b.rank || a.i - b.i);
+  return { items: scored.slice(0, limit).map(x => x.o), total: scored.length };
 }
 function srcOrderSearchOpts(srcKind, orders) {
   return [['', '不关联订单', '不关联订单'], ...(orders || []).map(o => {
@@ -2848,8 +2924,11 @@ function wireFormCombos(root) {
       close();
       if (hid.value !== prev) hid.dispatchEvent(new Event('change', { bubbles: true }));
     };
+    let _fComposing = false;
+    inp.addEventListener('compositionstart', () => { _fComposing = true; });
+    inp.addEventListener('compositionend', () => { _fComposing = false; draw(false); });
     inp.addEventListener('keydown', e => {
-      if (e.isComposing) return;
+      if (_fComposing || e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         if (drop.classList.contains('open')) { e.preventDefault(); e.stopPropagation(); }
         const cur = byVal.get(hid.value);
@@ -3060,9 +3139,24 @@ function renderList(key) {
   const st = getState(key), ps = +db.settings.pageSize || 10;
   const visCols = typeof resolveListCols === 'function' ? resolveListCols(key, cfg.columns) : cfg.columns;
   let data = cfg.rows();
-  if (st.q) { const q = st.q.trim().toLowerCase(); data = data.filter(r => cfg.search(r).toLowerCase().includes(q)); }
+  let qMatchedCount = 0;
+  if (st.q) {
+    const toks = typeof searchTokens === 'function'
+      ? searchTokens(st.q)
+      : st.q.replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\u3000\s]+/g, ' ').trim().toLowerCase().split(' ').filter(Boolean);
+    if (toks.length) {
+      data = data.filter(r => {
+        const hay = typeof normSearchText === 'function' ? normSearchText(cfg.search(r)) : String(cfg.search(r) || '').toLowerCase();
+        return toks.every(t => hay.includes(t));
+      });
+    }
+    qMatchedCount = data.length;
+  }
   (cfg.filters || []).forEach(f => { const v = st.f[f.key]; if (v) data = data.filter(r => f.test(r, v)); });
   if (st.sort) { const col = visCols[st.sort.i]; if (col && col.s) data = [...data].sort((a, b) => { const x = col.s(a), y = col.s(b); return (x > y ? 1 : x < y ? -1 : 0) * st.sort.dir; }); }
+  else if (st.q && st.q.trim() && typeof cfg.rank === 'function') {
+    data = data.map((r, i) => ({ r, rk: cfg.rank(r, st.q), i })).sort((a, b) => a.rk - b.rk || a.i - b.i).map(x => x.r);
+  }
   cfg.last = data;
   if (cfg.after) setTimeout(() => cfg.after(data));
   const total = data.length, pages = Math.max(1, Math.ceil(total / ps));
@@ -3074,7 +3168,13 @@ function renderList(key) {
   const isOps = c => !!(c && (c.key === 'ops' || c.t === '操作'));
   const head = (bulk ? '<th style="width:36px"><input type="checkbox" data-bulk-all="1" aria-label="全选本页"></th>' : '') + visCols.map((c, i) => `<th data-col-key="${esc(typeof listColSemanticKey==='function'?listColSemanticKey(c):(c&&c.key?c.key:''))}" class="${c.cls || ''} ${isOps(c) ? 'col-ops' : ''} ${c.s ? 'sortable' : ''}" ${c.s ? `data-act="sort" data-id="${key}|${i}"` : ''}>${c.th || c.t}${st.sort && st.sort.i === i ? (st.sort.dir > 0 ? ' ↑' : ' ↓') : ''}</th>`).join('');
   const body = rows.length ? rows.map(r => `<tr>${bulk ? `<td><input type="checkbox" data-bulk-row="1" data-id="${esc(rowId(r))}" ${st.sel.has(rowId(r)) ? 'checked' : ''} aria-label="选择本行"></td>` : ''}${(() => { const _noIdx = visCols.findIndex(x => /单号|编号|订单号|报价单号/.test(x.t || '')); const _clipIdx = _noIdx >= 0 ? _noIdx : 0; return visCols.map((c, ci) => `<td data-label="${esc(c.t)}" data-col-key="${esc(typeof listColSemanticKey==='function'?listColSemanticKey(c):(c&&c.key?c.key:({'单号':'docNo','名称':'name','客户':'party','供应商':'party','日期':'date','商品':'items','金额':'amount','未结金额':'unpaid','到期日':'dueDate','预计到货':'eta','收款进度':'payProg','付款进度':'payProg','退款进度':'payProg','折扣 / 整单优惠':'discount','运费':'freight','备注':'remark','状态':'status','操作':'ops'}[String(c&&c.t||'').trim()]||'')))}" class="${c.cls || ''} ${isOps(c) ? 'col-ops' : ''}">${c.r(r)}${ci === _clipIdx && cfg._fileCol && typeof agClipBtn === 'function' ? agClipBtn(cfg._fileCol, r) : ''}</td>`).join(''); })()}</tr>`).join('')
-    : `<tr><td colspan="${visCols.length + (bulk ? 1 : 0)}"><div class="empty">${emptySvg}<p>${cfg.empty || '暂无数据'}</p></div></td></tr>`;
+    : (() => {
+      const reason = typeof cfg.emptyReason === 'function' ? cfg.emptyReason(st, qMatchedCount) : '';
+      const fallback = (!reason && st.q && st.q.trim() && qMatchedCount > 0)
+        ? `当前筛选条件已隐藏 ${qMatchedCount} 条匹配记录，请检查分类、仓库或状态筛选`
+        : (cfg.empty || '暂无数据');
+      return `<tr><td colspan="${visCols.length + (bulk ? 1 : 0)}"><div class="empty">${emptySvg}<p>${esc(reason || fallback)}</p></div></td></tr>`;
+    })();
   let btns = ''; const s0 = Math.max(1, Math.min(st.page - 2, pages - 4)), e0 = Math.min(pages, s0 + 4);
   for (let i = s0; i <= e0; i++) btns += `<button class="pg ${i === st.page ? 'on' : ''}" data-act="page" data-id="${key}|${i}">${i}</button>`;
   const hasOps = visCols.some(isOps);
@@ -4579,7 +4679,7 @@ function pageProducts() {
       if (cb) { const st = getState('products'); st.f = st.f || {}; st.f.cat = cb.dataset.pcatCat; st.page = 1; pageProducts(); }
     };
   }
-  mountList('products', {rows:() => db.products, search:p => p.sku + (p.barcode || '') + p.name + (p.color || '') + (p.brand || '') + (p.spec || '') + p.category + (p.defaultBin || '') + Object.values(p.whBins || {}).join(' ') + (p.regNo || '') + (p.regHolder || '') + (p.manufacturer || '') + customDefs().map(f => customText(p,f)).join(' '), filters, columns:[
+  mountList('products', {rows:() => db.products, search:p => [p.sku, p.barcode, ...(p.units || []).map(u => u && u.barcode), p.name, p.color, p.brand, p.spec, p.category, p.defaultBin, ...Object.values(p.whBins || {}), p.regNo, p.regHolder, p.manufacturer, ...customDefs().map(f => customText(p,f))].filter(Boolean).join(' '), rank:(p, q) => typeof rankProductMatch === 'function' ? rankProductMatch(p, q) : 0, filters, columns:[
     {t:'商品编码', r:p => `<span class="sub-t">${esc(p.sku)}</span>${p.barcode ? `<div class="sub-t">${ic('barcode')} ${esc(p.barcode)}</div>` : ''}`, s:p => p.sku},
     {t:'商品名称', r:p => { const b = prodBin(p, META.defaultWh); const pu = showPu ? _safeUrl(p.purchaseUrl) : ''; return `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${pu ? ` <a href="${esc(pu)}" target="_blank" rel="noopener noreferrer" class="badge blue plain" style="margin-left:4px;text-decoration:none" title="${esc(pu)}" onclick="event.stopPropagation()">货源 ↗</a>` : ''}${editPu ? ` <button type="button" class="icon-btn sm" data-act="editPurchaseUrl" data-id="${p.id}" title="${pu ? '编辑采购链接' : '填写采购链接'}" style="width:20px;height:20px;padding:0;vertical-align:middle">🔗</button>` : ''}${p.archived ? ' <span class="badge gray">已停用</span>' : ''}${p.isBundle ? ' <span class="badge orange plain" title="固定套餐：销售发货自动展开扣减 BOM 子商品库存">套餐</span>' : ''}${b ? ` <span class="badge gray plain" title="存放货位">${esc(b)}</span>` : ''}${p.dec ? ' <span class="badge green plain" title="允许小数数量（最多四位小数）">小数</span>' : ''}${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}${can('bom') && (p.bom || []).length ? ` <a class="badge purple plain" data-act="bomOpen" data-id="${p.id}" title="BOM 物料清单">BOM ${p.bom.length}</a>` : ''}${p.spec || p.color ? `<div class="sub-t">${[p.spec, p.color].filter(Boolean).map(esc).join(' · ')}</div>` : ''}</div></div>`; }, s:p => p.name},
     ...(colors.length ? [{t:'颜色', r:p => p.color ? badge(p.color, 'purple plain') : '<span class="sub-t">-</span>', s:p => p.color || ''}] : []),
@@ -5217,10 +5317,13 @@ const linePrice = i => i.rate ? (i.uprice ?? (i.price || 0) * i.rate) : (i.price
 const unitsOf = p => [{name:p.unit, rate:1}, ...(p.units || [])];
 const rateOf = (p, name) => (p && unitsOf(p).find(u => u.name === name) || {rate:1}).rate;
 const unitByCode = (p, v) => {
-  const code = String(v || '').trim();
+  const _nc = typeof normSearchCode === 'function'
+    ? normSearchCode
+    : x => String(x || '').replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\u3000/g, ' ').trim();
+  const code = _nc(v);
   if (!p || !code) return '';
-  if (p.barcode && p.barcode === code) return p.unit;
-  return ((p.units || []).find(u => u.barcode && u.barcode === code) || {}).name || '';
+  if (p.barcode && _nc(p.barcode) === code) return p.unit;
+  return ((p.units || []).find(u => u.barcode && _nc(u.barcode) === code) || {}).name || '';
 };
 const unitValid = (p, name) => !!name && unitsOf(p).some(u => u.name === name);
 // 保存过的基本单位行通常没有 unit。只在建新档案时使用系统默认单位。
@@ -5357,7 +5460,7 @@ function pageInventory() {
     $('#invCard').innerHTML = toolbar('inv', {placeholder:'搜索编码 / 商品 / 颜色 / 规格', filters, buttons:btns}) + '<div id="list-inv"></div>';
     if ($('#invWh')) $('#invWh').onchange = e => { ui.invWh = e.target.value; getState('inv').page = 1; render(); };
     const whSplit = p => multiWh() && !W ? `<div class="sub-t">${db.warehouses.filter(w => whQty(p, w.id)).map(w => esc(w.name) + ' ' + whQty(p, w.id)).join(' · ') || '各仓均无库存'}</div>` : '';
-    mountList('inv', {rows:() => invStockRows(db.products, W), search:p => typeof prodSearchText === 'function' ? prodSearchText(p) : (p.sku + (p.barcode || '') + p.name + (p.color || '') + (p.spec || '')), filters, columns:[
+    mountList('inv', {rows:() => invStockRows(db.products, W), search:p => typeof prodSearchText === 'function' ? prodSearchText(p) : [p.sku, p.barcode, ...(p.units || []).map(u => u && u.barcode), p.name, p.color, p.brand, p.spec, p.category].filter(Boolean).join(' '), rank:(p, q) => typeof rankProductMatch === 'function' ? rankProductMatch(p, q) : 0, emptyReason:(st, qMatchedCount) => { if (qMatchedCount > 0) return `当前筛选条件已隐藏 ${qMatchedCount} 条匹配记录，请检查分类、状态或仓库筛选`; if (W && st.q && st.q.trim()) { const toks = typeof searchTokens === 'function' ? searchTokens(st.q) : []; if (toks.length && (db.products || []).some(p => toks.every(t => prodSearchText(p).includes(t)))) return '当前仓库暂无匹配商品的库存余额（单仓视图默认不显示零库存商品），可切换「全部仓库」查看'; } return ''; }, filters, columns:[
       {t:'商品', r:p => `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${p.color ? ` <span class="badge purple plain">${esc(p.color)}</span>` : ''}${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}<div class="sub-t">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''} · ${esc(p.category)}</div></div></div>`, s:p => p.name},
       {t:W ? whName(W) + '库存' : '当前库存', th:W ? `<span data-i18n-user>${esc(whName(W))}</span> <span>库存</span>` : '', cls:'num', r:p => `<b>${num(q(p))}</b> ${esc(p.unit)}${stockText(p, q(p)) ? `<div class="sub-t">${esc(stockText(p, q(p)))}</div>` : ''}${whSplit(p)}`, s:q},
       {t:'安全库存', cls:'num', r:p => num(p.safety)},
@@ -5681,25 +5784,42 @@ function parseScanCodeByRules(rawCode, rules) {
   return { matched: false, sku: code, batchNo: '', ruleName: '' };
 }
 function findProduct(v) {
-  v = String(v || '').trim(); if (!v) return null;
-  const parsed = typeof parseScanCodeByRules === 'function' ? parseScanCodeByRules(v) : { matched: false, sku: v, batchNo: '' };
+  const _nc = typeof normSearchCode === 'function'
+    ? normSearchCode
+    : x => String(x || '').replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\u3000/g, ' ').trim();
+  const _nt = typeof normSearchText === 'function' ? normSearchText : x => _nc(x).replace(/\s+/g, ' ').toLowerCase();
+  const vCode = _nc(v); if (!vCode) return null;
+  const vLow = vCode.toLowerCase(), vText = _nt(v);
+  const preferActive = fn => {
+    const activeHit = db.products.find(p => !p.archived && fn(p));
+    return activeHit || db.products.find(fn) || null;
+  };
+  const parsed = typeof parseScanCodeByRules === 'function' ? parseScanCodeByRules(vCode) : { matched: false, sku: vCode, batchNo: '' };
   if (parsed.matched && parsed.sku) {
-    const rHit = db.products.find(p => p.sku === parsed.sku || p.barcode === parsed.sku) || db.products.find(p => p.sku.toLowerCase() === parsed.sku.toLowerCase());
+    const ps = _nc(parsed.sku), psLow = ps.toLowerCase();
+    const rHit = preferActive(p => _nc(p.sku) === ps || _nc(p.barcode) === ps) || preferActive(p => _nc(p.sku).toLowerCase() === psLow);
     if (rHit) {
-      if (typeof window !== 'undefined') window._lastParsedScan = { raw: v, sku: parsed.sku, batchNo: parsed.batchNo, ruleName: parsed.ruleName, productId: rHit.id, at: Date.now() };
+      if (typeof window !== 'undefined') window._lastParsedScan = { raw: vCode, sku: parsed.sku, batchNo: parsed.batchNo, ruleName: parsed.ruleName, productId: rHit.id, at: Date.now() };
       return rHit;
     }
     if (typeof toast === 'function' && typeof db !== 'undefined' && db?.settings?.scanParseRules?.length) {
       toast(`已按规则「${parsed.ruleName}」解析出编码 ${parsed.sku}${parsed.batchNo ? ' / 批次 ' + parsed.batchNo : ''}，但未找到对应商品`, 'info');
     }
   }
-  return db.products.find(p => p.sku === v || p.barcode === v || prodLabel(p) === v) || db.products.find(p => unitByCode(p, v)) || db.products.find(p => p.sku.toLowerCase() === v.toLowerCase() || p.name === v) || null;
+  return preferActive(p => _nc(p.sku) === vCode || _nc(p.barcode) === vCode || _nt(prodLabel(p)) === vText)
+    || preferActive(p => unitByCode(p, vCode))
+    || preferActive(p => _nc(p.sku).toLowerCase() === vLow || _nt(p.name) === vText)
+    || null;
 }
 // Index the current snapshot only. Exact matches include conflicts beyond the display limit.
 const COMBO_LIMIT = 60;
 let comboCache;
 function productIndex(products) {
   if (comboCache?.products === products && comboCache.rows.length === products.length) return comboCache;
+  const _nc = typeof normSearchCode === 'function'
+    ? normSearchCode
+    : x => String(x || '').replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\u3000/g, ' ').trim();
+  const _nt = typeof normSearchText === 'function' ? normSearchText : x => _nc(x).replace(/\s+/g, ' ').toLowerCase();
   const codes = new Map(), labels = new Map(), names = new Map(), ids = new Map();
   function add(map, key, item) {
     if (!key) return;
@@ -5707,11 +5827,15 @@ function productIndex(products) {
     map.get(key).push(item);
   }
   const rows = products.map(p => {
-    const sku = String(p.sku || '').toLowerCase(), name = p.name.toLowerCase();
+    const sku = _nc(p.sku).toLowerCase(), name = _nt(p.name);
     const bars = [p.barcode, ...(p.units || []).map(u => u.barcode)].filter(Boolean).map(String);
-    const row = {p, name, sku, bars, label:prodLabel(p).toLowerCase(), text:[sku, name, p.spec, p.color, p.brand, p.category, ...bars].join(' ').toLowerCase()};
+    const barsNorm = bars.map(b => _nc(b));
+    const barsLow = barsNorm.map(b => b.toLowerCase());
+    const label = _nt(prodLabel(p));
+    const text = _nt([p.sku, p.name, p.spec, p.color, p.brand, p.category, ...bars].filter(Boolean).join(' '));
+    const row = {p, name, sku, bars, barsNorm, barsLow, label, text};
     ids.set(p.id, p);
-    for (const code of new Set([sku, ...bars.map(b => b.toLowerCase())])) add(codes, code, row);
+    for (const code of new Set([sku, ...barsLow])) add(codes, code, row);
     add(labels, row.label, row);
     add(names, name, row);
     return row;
@@ -5719,13 +5843,16 @@ function productIndex(products) {
   return comboCache = {products, rows, codes, labels, names, ids};
 }
 function comboCandidates(index, raw, allowed, skuOnly = false) {
-  const q = raw.trim().toLowerCase(), words = q.split(/\s+/);
+  const _nt = typeof normSearchText === 'function'
+    ? normSearchText
+    : x => String(x || '').replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\u3000\s]+/g, ' ').trim().toLowerCase();
+  const q = _nt(raw), words = q ? q.split(' ') : [];
   const groups = Array.from({length:6}, () => []);
   let count = 0;
   for (const row of index.rows) {
-    const {p, name, sku, bars, text} = row;
+    const {p, name, sku, barsLow, text} = row;
     if (!allowed(p) || (skuOnly && !sku) || (q && !words.every(k => text.includes(k)) && row.label !== q)) continue;
-    const rank = !q ? 0 : sku === q || bars.some(b => b.toLowerCase() === q) ? 0 :
+    const rank = !q ? 0 : sku === q || barsLow.some(b => b === q) ? 0 :
       row.label === q ? 1 : name === q ? 2 :
       sku.startsWith(q) || name.startsWith(q) ? 3 : sku.includes(q) || name.includes(q) ? 4 : 5;
     if (groups[rank].length < COMBO_LIMIT) groups[rank].push(p);
@@ -5734,33 +5861,50 @@ function comboCandidates(index, raw, allowed, skuOnly = false) {
   return {count, shown:groups.flat().slice(0, COMBO_LIMIT)};
 }
 function resolveComboProduct(index, raw, allowed, {skuOnly=false, agri=false} = {}) {
-  const value = raw.trim(), q = value.toLowerCase();
+  const _nc = typeof normSearchCode === 'function'
+    ? normSearchCode
+    : x => String(x || '').replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\u3000/g, ' ').trim();
+  const _nt = typeof normSearchText === 'function' ? normSearchText : x => _nc(x).replace(/\s+/g, ' ').toLowerCase();
+  const value = _nc(raw), q = value.toLowerCase(), qText = _nt(raw);
   const match = (rows, code, qr) => {
     const candidates = rows.filter(r => allowed(r.p));
-    if (candidates.length !== 1) return {error:candidates.length ? '匹配到多个商品，请点选' : rows.every(r=>r.p.archived)?'商品已停用，不可选，请在商品管理启用后重选':'当前单据不能选择此商品，请检查商品类型或改选其他商品', code, qr, candidates};
+    if (candidates.length !== 1) {
+      const archivedOnly = candidates.length === 0 && rows.length > 0 && rows.every(r => r.p.archived);
+      return {error:candidates.length ? '匹配到多个商品，请点选' : archivedOnly ? '商品已停用，不可选，请在商品管理启用后重选' : '当前单据不能选择此商品，请检查商品类型或改选其他商品', code, qr, candidates, archivedOnly};
+    }
     const p = candidates[0].p;
-    const units = [p,...(p.units || [])].filter(u => u.barcode && u.barcode === code);
+    const normCode = _nc(code);
+    const units = [p,...(p.units || [])].filter(u => u.barcode && _nc(u.barcode) === normCode);
     if (units.length > 1) return {error:'条码对应多个单位，请核对商品档案'};
-    return {p, code, qr};
+    const outCode = units.length === 1 ? units[0].barcode : code;
+    return {p, code: outCode, qr};
   };
   if (!value) return {};
-  const codes = (index.codes.get(q) || []).filter(r => r.sku === q || (!skuOnly && r.bars.includes(value)));
+  const codes = (index.codes.get(q) || []).filter(r => r.sku === q || (!skuOnly && (r.barsNorm || r.bars).includes(value)));
   if (codes.length) return match(codes, value);
   if (skuOnly) return {};
-  const exact = index.labels.get(q) || index.names.get(q);
-  if (exact) return match(exact, value);
+  const labelRows = index.labels.get(qText) || [];
+  const nameRows = index.names.get(qText) || [];
+  if (labelRows.some(r => allowed(r.p))) return match(labelRows, value);
+  if (nameRows.some(r => allowed(r.p))) return match(nameRows, value);
+  if (labelRows.length || nameRows.length) {
+    const seen = new Set(), combined = [];
+    for (const r of [...labelRows, ...nameRows]) { if (!seen.has(r.p.id)) { seen.add(r.p.id); combined.push(r); } }
+    return match(combined, value);
+  }
   const qr = agri && parseAgriQr(value);
   if (qr) {
     for (const code of [qr.barcode, qr.traceCode, qr.sku].filter(Boolean)) {
-      const rows = (index.codes.get(code.toLowerCase()) || []).filter(r => r.sku === code.toLowerCase() || r.bars.includes(code));
-      if (rows.length) return match(rows, code, qr);
+      const cNorm = _nc(code), cLow = cNorm.toLowerCase();
+      const rows = (index.codes.get(cLow) || []).filter(r => r.sku === cLow || (r.barsNorm || r.bars).includes(cNorm));
+      if (rows.length) return match(rows, cNorm, qr);
     }
     if (qr.regNo) {
       const rows = index.rows.filter(({p}) => [p.regNo,p.barcode].some(s => s?.toUpperCase() === qr.regNo) || p.remark?.toUpperCase().includes(qr.regNo));
       if (rows.length) return match(rows, '', qr);
     }
     if (qr.name) {
-      const rows = index.names.get(qr.name.toLowerCase()) || [];
+      const rows = index.names.get(_nt(qr.name)) || [];
       const spec = qr.spec && rows.filter(r => r.p.spec === qr.spec);
       if (rows.length) return match(spec || rows, '', qr);
     }
@@ -6032,11 +6176,17 @@ function mountProductCombo(root, {getItems, apply, wh, exclude, create=false, ag
     }
     function resolve(raw, source) {
       if (!raw) return null;
-      const r = resolveComboProduct(productIndex(db.products),raw,allowed,{skuOnly,agri});
-      if (r.error) return r;
+      const index = productIndex(db.products);
+      const r = resolveComboProduct(index,raw,allowed,{skuOnly,agri});
+      if (r.error) {
+        if (r.archivedOnly && comboCandidates(index,raw,allowed,skuOnly).shown.length > 0) {
+          return {error:'存在同名已停用商品，请点选下方在用商品'};
+        }
+        return r;
+      }
       if (r.p) return {...r,exact:true};
       if (external) return {raw};
-      if (create && source==='enter' && comboCanCreate(raw,r,false) && !comboCandidates(productIndex(db.products),raw,allowed,skuOnly).count) return {raw,create:true};
+      if (create && source==='enter' && comboCanCreate(raw,r,false) && !comboCandidates(index,raw,allowed,skuOnly).count) return {raw,create:true};
       return {error:r.qr ? '未匹配到条码或二维码，请在商品管理检查基本单位和包装条码，未建档请先新增商品' : '请选择匹配的商品'};
     }
     function commit(result, target) {
@@ -6063,8 +6213,9 @@ function mountProductCombo(root, {getItems, apply, wh, exclude, create=false, ag
     return {title:'选择商品',product:true,free:external,current,commit,resolve,search(raw) {
       const index=productIndex(db.products), found=comboCandidates(index,raw,allowed,skuOnly);
       const result=raw ? resolveComboProduct(index,raw,allowed,{skuOnly,agri}) : {};
-      const candidates=result.candidates ? result.candidates.slice(0,COMBO_LIMIT).map(r=>r.p)
-        : result.error ? [] : result.qr && result.p ? [result.p] : found.shown;
+      const archivedMasked = !!(result.error && result.archivedOnly && found.shown.length > 0);
+      const candidates=(result.candidates && result.candidates.length) ? result.candidates.slice(0,COMBO_LIMIT).map(r=>r.p)
+        : archivedMasked ? found.shown : result.error ? [] : result.qr && result.p ? [result.p] : found.shown;
       const rows=candidates.map(p => {
         const code = result.p === p || result.candidates ? result.code : unitByCode(p,raw) ? raw : '';
         const meta=[p.sku,p.spec,p.color,p.brand];
@@ -6079,7 +6230,7 @@ function mountProductCombo(root, {getItems, apply, wh, exclude, create=false, ag
       if (external && !result.p && !result.error) rows.push({title:raw?'使用输入内容':'清空',raw,action:true});
       if (create && comboCanCreate(raw,result,true)) rows.push({title:'保存单据时自动建档',raw,create:true,action:true});
       if (create && raw && !result.p && !result.error && (!result.qr || /^[A-Za-z0-9._-]+$/.test(raw))) rows.push({title:'立即新建完整商品档案',raw,full:true,action:true});
-      return {rows,more:found.count>COMBO_LIMIT,message:result.error};
+      return {rows,more:found.count>COMBO_LIMIT,message:archivedMasked ? '已忽略同名停用商品，以下为在用候选，请点选' : result.error};
     }};
   });
 }
@@ -6179,8 +6330,16 @@ function productPicker({wh, have = [], onPick, newName}) {
   const _pkCatCtx = typeof getCatCtx === 'function' ? getCatCtx() : null;
   const catList = catPaths(available.map(p => resolveCategory(p.category, _pkCatCtx).path || '未分类')).sort((a, b) => a.localeCompare(b, 'zh'));
   let cat = '', kw = '';
-  const hay = p => [p.sku, p.barcode, p.name, p.color, p.brand, p.spec, p.category, ...(p.units || []).map(u => u.barcode)].filter(Boolean).join(' ').toLowerCase();
-  const rows = () => { const ks = kw.toLowerCase().split(/\s+/).filter(Boolean); return db.products.filter(p => !p.archived && (!cat || catMatch(p.category || '未分类',cat)) && ks.every(k => hay(p).includes(k))); };
+  const _pkNorm = x => typeof normSearchText === 'function' ? normSearchText(x) : String(x || '').replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\u3000\s]+/g, ' ').trim().toLowerCase();
+  const hay = p => _pkNorm([p.sku, p.barcode, p.name, p.color, p.brand, p.spec, p.category, ...(p.units || []).map(u => u.barcode)].filter(Boolean).join(' '));
+  const rows = () => {
+    const ks = typeof searchTokens === 'function' ? searchTokens(kw) : _pkNorm(kw).split(' ').filter(Boolean);
+    const list = db.products.filter(p => !p.archived && (!cat || catMatch(p.category || '未分类',cat)) && ks.every(k => hay(p).includes(k)));
+    if (ks.length && typeof rankProductMatch === 'function') {
+      return list.map((p, i) => ({ p, rk: rankProductMatch(p, kw), i })).sort((a, b) => a.rk - b.rk || a.i - b.i).map(x => x.p);
+    }
+    return list;
+  };
   const m = document.createElement('div');
   m.className = 'modal-mask show'; m.id = 'pickMask'; m.style.zIndex = 110;
   m.innerHTML = `<div class="modal xl"><div class="m-head"><h3>选择商品</h3><button class="icon-btn sm" data-pclose>${ic('x')}</button></div>
@@ -6212,7 +6371,12 @@ function productPicker({wh, have = [], onPick, newName}) {
       <td><input type="checkbox" ${on ? 'checked' : ''} tabindex="-1"></td>
       <td><div class="pcell">${pimg(p, 32, false)}<div><b data-i18n-user>${esc(p.name)}</b>${inDoc.has(p.id) ? ' <span class="badge blue plain">已在单中</span>' : ''}<div class="sub-t">${esc(p.sku)}${p.color ? ' · ' + esc(p.color) : ''}${p.brand ? ' · ' + esc(p.brand) : ''}${p.spec ? ' · ' + esc(p.spec) : ''}${p.barcode ? ' · ' + esc(p.barcode) : ''}</div></div></div></td>
       <td>${esc(p.category || '-')}</td><td>${esc(p.unit)}</td><td class="num ${q <= 0 ? 'neg' : ''}">${q}</td>${pr ? `<td class="num">${p.price != null ? money(p.price,salesCurrency()) : '-'}</td>` : ''}</tr>`; }).join('')
-      || `<tr><td colspan="${pr ? 6 : 5}" class="sub-t" style="text-align:center;padding:24px">没有符合条件的商品${can('prod.edit') ? `，<a class="link" id="pkNewLink">新建「${esc(kw || '新商品')}」</a>` : ''}</td></tr>`;
+      || (() => {
+        const _ks = kw ? (typeof searchTokens === 'function' ? searchTokens(kw) : _pkNorm(kw).split(' ').filter(Boolean)) : [];
+        const hasArch = _ks.length > 0 && db.products.some(p => p.archived && _ks.every(k => hay(p).includes(k)));
+        const emptyTxt = hasArch ? '没有符合条件的在用商品（存在已停用同名或同码商品，可在商品管理启用）' : '没有符合条件的商品';
+        return `<tr><td colspan="${pr ? 6 : 5}" class="sub-t" style="text-align:center;padding:24px">${emptyTxt}${can('prod.edit') ? `，<a class="link" id="pkNewLink">新建「${esc(kw || '新商品')}」</a>` : ''}</td></tr>`;
+      })();
     $('#pkAll').checked = list.length > 0 && list.every(p => sel.includes(p.id));
     $('#pkNote').innerHTML = `共 ${all.length} 个`+(all.length>LIMIT?` <button class="btn sm" data-pstep="-1" ${!offset?'disabled':''}>上一页</button> ${offset/LIMIT+1} / ${Math.ceil(all.length/LIMIT)} <button class="btn sm" data-pstep="1" ${offset+LIMIT>=all.length?'disabled':''}>下一页</button>`:'');
   };
@@ -6232,9 +6396,13 @@ function productPicker({wh, have = [], onPick, newName}) {
   });
   m.addEventListener('dblclick', e => { const r = e.target.closest('[data-pid]'); if (r) { toggle(r.dataset.pid, true); done(); } });
   $('#pkOk').onclick = done;
-  $('#pkKw').addEventListener('input', e => { offset=0;kw = e.target.value.trim(); if (kw && cat) { cat = ''; drawCats(); } drawRows(); });  // 搜索时在全部商品里找
+  let _pkComposing = false;
+  $('#pkKw').addEventListener('compositionstart', () => { _pkComposing = true; });
+  $('#pkKw').addEventListener('compositionend', e => { _pkComposing = false; offset=0; kw = e.target.value.trim(); if (kw && cat) { cat = ''; drawCats(); } drawRows(); });
+  $('#pkKw').addEventListener('input', e => { if (_pkComposing || e.isComposing) return; offset=0;kw = e.target.value.trim(); if (kw && cat) { cat = ''; drawCats(); } drawRows(); });  // 搜索时在全部商品里找
   // 回车：只剩一个商品就勾上并清空搜索框，方便连续输入（扫码也行）
   $('#pkKw').addEventListener('keydown', e => {
+    if (_pkComposing || e.isComposing || e.keyCode === 229) return;
     if (e.key !== 'Enter') return; e.preventDefault();
     const r = rows(); if (r.length !== 1) return toast(r.length ? `有 ${r.length} 个商品符合，请点选` : '没有符合的商品', 'info');
     toggle(r[0].id, true); e.target.value = kw = ''; drawRows(); drawSel();
@@ -7773,7 +7941,7 @@ function checkOpen(id) {
       ${editable ? `<label class="chk" title="开启后每扫一次，该商品实盘数 +1（扫箱条码 + 一箱的数量），适合边点边扫；安卓客户端可用连续扫码"><input type="checkbox" id="ckLoop" ${prefs.ckLoop ? 'checked' : ''}>扫码累加</label>` : ''}</div>
       <div class="tb-right">${editable ? `<button class="btn sm" id="ckFill" title="把还没录入的商品实盘数填成当前账面数">未录入的按账面填充</button>` : ''}${editable && NATIVE && NATIVE.scanInventory ? '<button class="btn sm primary" id="ckScan">连续扫码</button>' : ''}</div></div>
     <div class="table-wrap" style="max-height:52vh;overflow:auto"><table class="tbl items"><thead><tr><th>商品</th><th style="width:96px">货位</th><th style="width:50px">单位</th><th class="num" style="width:80px">${done ? '审核时账面' : '账面'}</th><th style="width:110px">实盘数量</th><th class="num" style="width:80px">差异</th>${mo ? '<th class="num" style="width:110px">差异金额</th>' : ''}</tr></thead>
-    <tbody id="ckRows">${o.lines.map(l => { const p = prodOf(l.productId), lk = lineKey(l), bCode = l.bin || prodBin(p, ckWh), changed = !done && curBook(l) !== l.book; return `<tr data-lk="${esc(lk)}" data-pid="${l.productId}" data-q="${esc((p.sku + ' ' + p.name + ' ' + (p.spec || '') + ' ' + bCode).toLowerCase())}">
+    <tbody id="ckRows">${o.lines.map(l => { const p = prodOf(l.productId), lk = lineKey(l), bCode = l.bin || prodBin(p, ckWh), changed = !done && curBook(l) !== l.book, dq = typeof normSearchText === 'function' ? normSearchText([p.sku, p.barcode, ...(p.units || []).map(u => u && u.barcode), p.name, p.spec, p.brand, p.color, p.category, bCode].filter(Boolean).join(' ')) : (p.sku + ' ' + p.name + ' ' + (p.spec || '') + ' ' + bCode).toLowerCase(); return `<tr data-lk="${esc(lk)}" data-pid="${l.productId}" data-q="${esc(dq)}">
       <td><b data-i18n-user>${esc(p.name)}</b><div class="sub-t">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''}</div></td><td>${bCode ? badge(bCode, 'gray plain') : '<span class="sub-t">-</span>'}</td><td>${esc(p.unit)}</td>
       <td class="num">${blind?'盲盘':curBook(l)}${!blind&&stockText(p, curBook(l)) ? `<div class="sub-t">${esc(stockText(p, curBook(l)))}</div>` : ''}${changed ? `<div class="sub-t" title="创建盘点单时的账面数">建单时 ${l.book}</div>` : ''}</td>
       <td>${canCount(l) ? `<input inputmode="${(p.units || []).length ? 'text' : p.dec ? 'decimal' : 'numeric'}" data-lk="${esc(lk)}" data-pid="${l.productId}" value="${esc(counts[lk])}" ${(p.units || []).length ? `placeholder="如 2${esc(p.units[0].name)}3" title="可按 ${esc(unitsOf(p).map(u => u.name).join(' / '))} 录入，例如 2${esc(p.units[0].name)}3 = ${2 * p.units[0].rate + 3}"` : ''}><div class="sub-t ck-u"></div>` : l.counted == null ? '<span class="sub-t">未盘</span>' : l.counted + (stockText(p, l.counted) ? `<div class="sub-t">${esc(stockText(p, l.counted))}</div>` : '')}</td>
@@ -7795,14 +7963,14 @@ function checkOpen(id) {
     return {n, gq, lq};
   };
   const filter = () => {
-    const q = $('#ckQ').value.trim().toLowerCase(), f = $('#ckF').value;
+    const toks = typeof searchTokens === 'function' ? searchTokens($('#ckQ').value) : $('#ckQ').value.trim().toLowerCase().split(/\s+/).filter(Boolean), f = $('#ckF').value;
     tb.querySelectorAll('tr').forEach(tr => {
       const l = lineByKey(tr.dataset.lk) || o.lines.find(x => x.productId === tr.dataset.pid), d = diffOf(l);
-      tr.style.display = (!q || tr.dataset.q.includes(q)) && (!f || (f === 'todo' ? d == null : d != null && d !== 0)) ? '' : 'none';
+      tr.style.display = (!toks.length || toks.every(t => tr.dataset.q.includes(t))) && (!f || (f === 'todo' ? d == null : d != null && d !== 0)) ? '' : 'none';
     });
   };
   tb.querySelectorAll('tr').forEach(paint); summary();
-  $('#ckQ').addEventListener('input', filter); $('#ckF').addEventListener('change', filter);
+  $('#ckQ').addEventListener('input', filter); $('#ckQ').addEventListener('compositionend', filter); $('#ckF').addEventListener('change', filter);
   if ($('#ckLoop')) $('#ckLoop').onchange = e => { prefs.ckLoop = e.target.checked; LS.set('prefs', prefs); $('#ckQ').focus(); };
   let activeScanLk = '';
   if (tb.addEventListener) {
@@ -7862,6 +8030,7 @@ function checkOpen(id) {
     };
   }
   $('#ckQ').addEventListener('keydown', e => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key !== 'Enter') return;
     const code = e.target.value.trim(), p = findProduct(code);
     if (!p || !tb.querySelector(`tr[data-pid="${p.id}"]`)) { e.target.value = ''; return toast('本盘点单中没有该商品：' + code, 'error'); }
@@ -21922,8 +22091,11 @@ function pageEngJobs() {
     const prodPool = db.products.filter(p => !p.serial);
     const draw = () => {
       $('#egMats').innerHTML = items.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>搜索并选择商品（支持名称/编码/颜色/条码）</th><th style="width:90px">数量</th><th style="width:100px">单价</th><th style="width:36px"></th></tr></thead><tbody>${items.map((it, i) => {
-        const kw = (it.kw || '').trim().toLowerCase();
-        const filtered = kw ? prodPool.filter(p => prodSearchText(p).includes(kw)) : prodPool;
+        const kwRaw = (it.kw || '').trim();
+        const kwToks = typeof searchTokens === 'function' ? searchTokens(kwRaw) : kwRaw.toLowerCase().split(/\s+/).filter(Boolean);
+        const filtered = kwToks.length
+          ? prodPool.filter(p => { const h = prodSearchText(p); return kwToks.every(t => h.includes(t)); }).map((p, k) => ({ p, rk: rankProductMatch(p, kwRaw), k })).sort((a, b) => a.rk - b.rk || a.k - b.k).map(x => x.p)
+          : prodPool;
         const optLabel = p => `${p.sku ? p.sku + ' ' : ''}${p.name}${p.color ? ' · ' + p.color : ''}${p.spec ? ' (' + p.spec + ')' : ''}（库${p.stock}）`;
         return `<tr><td><div style="display:flex;gap:6px"><input data-em-kw="${i}" placeholder="搜名称/编码/颜色" value="${esc(it.kw || '')}" style="width:130px"><select data-em-p="${i}" class="select" style="flex:1"><option value="">选择商品（${filtered.length}）</option>${filtered.slice(0, 120).map(p => `<option value="${p.id}" ${p.id === it.productId ? 'selected' : ''}>${esc(optLabel(p))}</option>`).join('')}</select></div></td><td><input data-em-q="${i}" type="number" min="0.01" step="any" value="${it.qty}"></td><td><input data-em-pr="${i}" type="number" min="0" step="0.01" value="${it.price}"></td><td><button type="button" class="icon-btn sm" data-em-d="${i}">${ic('trash')}</button></td></tr>`;
       }).join('')}</tbody></table></div>` : '<div class="sub-t">未添加材料</div>';
@@ -21941,10 +22113,13 @@ function pageEngJobs() {
       const t = e.target;
       if (t.dataset.emKw != null) {
         const i = +t.dataset.emKw; items[i].kw = t.value;
-        const kw = t.value.trim().toLowerCase();
+        const kwRaw = t.value.trim();
+        const kwToks = typeof searchTokens === 'function' ? searchTokens(kwRaw) : kwRaw.toLowerCase().split(/\s+/).filter(Boolean);
         const sel = document.querySelector(`[data-em-p="${i}"]`);
         if (sel) {
-          const filtered = kw ? prodPool.filter(p => prodSearchText(p).includes(kw)) : prodPool;
+          const filtered = kwToks.length
+            ? prodPool.filter(p => { const h = prodSearchText(p); return kwToks.every(x => h.includes(x)); }).map((p, k) => ({ p, rk: rankProductMatch(p, kwRaw), k })).sort((a, b) => a.rk - b.rk || a.k - b.k).map(x => x.p)
+            : prodPool;
           if (items[i].productId && !filtered.some(p => p.id === items[i].productId)) {
             items[i].productId = '';
             items[i].price = 0;
@@ -28287,18 +28462,51 @@ function uxPermissions(){
   box.querySelectorAll('.perm-box').forEach(group=>{const button=document.createElement('button');button.type='button';button.className='tbtn';button.textContent='勾选本组';button.onclick=()=>group.querySelectorAll('input').forEach(input=>{input.checked=true;input.dispatchEvent(new Event('change',{bubbles:true}));});group.querySelector('h4').append(button);});
 }
 function uxRequestEditor(){
+  const _prNorm = x => typeof normSearchText === 'function' ? normSearchText(x) : String(x || '').replace(/[\uFF01-\uFF5E]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[\u3000\s]+/g, ' ').trim().toLowerCase();
+  const _prFields = p => [p.sku, p.barcode, ...(p.units || []).map(u => u && u.barcode), p.name, p.color, p.spec, p.brand, p.category].filter(Boolean).join(' ');
+  const _prRank = (p, rawQ) => {
+    if (typeof rankProductMatch === 'function') return rankProductMatch(p, rawQ);
+    const q = _prNorm(rawQ); if (!q) return p.archived ? 1 : 0;
+    const sku = _prNorm(p.sku), name = _prNorm(p.name);
+    const bars = [p.barcode, ...(p.units || []).map(u => u && u.barcode)].filter(Boolean).map(_prNorm);
+    const r = (sku === q || bars.includes(q)) ? 0 : name === q ? 2 : (sku.startsWith(q) || name.startsWith(q) || bars.some(b => b.startsWith(q))) ? 3 : (sku.includes(q) || name.includes(q)) ? 4 : 5;
+    return r * 2 + (p.archived ? 1 : 0);
+  };
   for(const select of $$('[data-pr-product]')){
     if(select.dataset.searchReady||select.disabled)continue;
     select.dataset.searchReady='1';
-    const search=document.createElement('input');search.type='search';search.placeholder='编码／条码／名称／规格';select.before(search);
+    const search=document.createElement('input');search.type='search';search.placeholder='编码／条码／名称／规格／品牌／分类';select.before(search);
+    const hint=typeof select.after==='function'?document.createElement('div'):null;
+    if(hint){hint.className='sub-t';hint.dataset.prSearchHint='1';hint.style.cssText='font-size:11px;margin-top:2px';select.after(hint);}
+    let composing=false,lastAll=[];
     const options=()=>{
-      const q=search.value.trim().toLowerCase(),old=select.value;
-      const hits=db.products.filter(p=>!p.archived&&[p.sku,p.barcode,p.name,p.color,p.spec].join(' ').toLowerCase().includes(q)).slice(0,100);
+      const raw=search.value.trim(),qNorm=_prNorm(raw),toks=qNorm?qNorm.split(' '):[],old=select.value;
+      const matched=db.products.filter(p=>!p.archived&&(!toks.length||(()=>{const h=_prNorm(_prFields(p));return toks.every(t=>h.includes(t));})()));
+      const allHits=toks.length?matched.map((p,i)=>({p,rk:_prRank(p,raw),i})).sort((a,b)=>a.rk-b.rk||a.i-b.i).map(x=>x.p):matched;
+      lastAll=allHits;
+      const hits=allHits.slice(0,100);
       const current=byId(db.products,old);if(current&&!hits.includes(current))hits.unshift(current);
       select.replaceChildren(new Option('请选择商品',''),...hits.map(p=>new Option([p.sku,p.name,p.color,p.spec].filter(Boolean).join(' · '),p.id)));
       if(current)select.value=old;
+      if(hint){
+        hint.textContent=allHits.length>100
+          ?`共匹配 ${allHits.length} 个商品，仅显示前 100 个（精确匹配优先），请输入更精确关键词缩小范围`
+          :(raw&&!allHits.length?'未找到匹配在用商品':(raw?`共匹配 ${allHits.length} 个商品`:''));
+      }
     };
-    search.oninput=options;select.onfocus=options;
+    search.oninput=()=>{if(!composing)options();};select.onfocus=options;
+    if(typeof search.addEventListener==='function'){
+      search.addEventListener('compositionstart',()=>{composing=true;});
+      search.addEventListener('compositionend',()=>{composing=false;options();});
+      search.addEventListener('keydown',e=>{
+        if(composing||e.isComposing||e.keyCode===229||e.key!=='Enter')return;
+        e.preventDefault();options();
+        if(!lastAll.length)return;
+        const exactHits=lastAll.filter(p=>_prRank(p,search.value)<=5);
+        const pick=lastAll.length===1?lastAll[0]:(exactHits.length===1?exactHits[0]:null);
+        if(pick){select.value=pick.id;select.onchange();}
+      });
+    }
     select.onchange=()=>{
       const p=prodOf(select.value),row=select.closest('tr'),qty=row.querySelector('[data-pr-qty]');
       const unit=select.value?defaultUnitFor(p,'purchase'):'';row.querySelector('[data-pr-unit]').value=unit||'';
@@ -28374,20 +28582,32 @@ function uxReplenishTransfer(){const to=ui.rep.wh,items=repPicked().filter(x=>x.
 function uxExchangePage(){openModal(modalHead('换货工作台')+'<div class="m-body"><p>先登记关联原销售单的退货，随后选择退货单建立换货。退货与新销售单分别按原有仓库、批次、序列号及审核规则过账；两边完成后非现金抵扣，只收退差额。原销售单须已结清。</p><button class="btn primary" id="uxExchangeNew">选择退货单建立换货</button>'+(db.exchanges||[]).map(e=>`<p><button class="tbtn" data-exchange="${e.id}">${esc(e.returnNo)} → ${esc(e.saleNo)}</button></p>`).join('')+'</div>','lg');$('#uxExchangeNew').onclick=()=>formModal({title:'选择换货退货单',fields:[{n:'returnId',l:'关联原销售单的退货',type:'select',opts:db.salesReturns.filter(r=>r.srcId&&r.status!=='已作废'&&!(db.exchanges||[]).some(e=>e.returnId===r.id)).map(r=>[r.id,r.no+' '+partyName('salesReturn',r)+' '+money(orderTotal(r))])}],onSubmit:v=>{const ret=byId(db.salesReturns,v.returnId);if(!ret)return toast('没有可用退货单，请从已发货销售单登记退货','error');orderModal('sales',null,null,{exchange:{sourceId:ret.srcId,returnId:ret.id,idempotencyKey:uid()+uid()},seed:uxSeed('sales',{partyId:ret.customerId,date:today(),items:[]})});}});$$('[data-exchange]').forEach(b=>b.onclick=()=>uxExchangeView(b.dataset.exchange));}
 async function uxExchangeView(id){const e=await api('GET','/api/exchanges/'+id);openModal(modalHead('换货 · '+e.returnNo+' → '+e.saleNo)+'<div class="m-body"><p><button class="btn" data-act="orderView" data-id="salesReturn|'+e.returnId+'">退货单 '+esc(e.returnNo)+' · '+esc(e.returnStatus)+'</button><button class="btn" data-act="orderView" data-id="sales|'+e.saleId+'">换出单 '+esc(e.saleNo)+' · '+esc(e.saleStatus)+'</button></p><p>已非现金抵扣 '+money(e.offset)+'；新单待收 '+money(e.saleDue)+'，退货待退 '+money(e.returnDue)+'。</p><p>净差额：'+(e.difference>=0?'应补收 ':'应退 ')+money(Math.abs(e.difference))+'</p></div><div class="m-foot"><button class="btn" id="uxExchangeOffset">两单完成后抵扣</button><button class="btn primary" id="uxExchangePay">处理剩余收退款</button><button class="btn" data-act="closeModal">关闭</button></div>','lg');$('#uxExchangeOffset').onclick=async()=>{try{await api('POST',`/api/exchanges/${id}/settle`,{version:e.version,idempotencyKey:uid()+uid()});await reload();render();uxExchangeView(id);}catch(err){toast(err.message,'error');}};$('#uxExchangePay').onclick=()=>{if(e.saleDue>0&&e.returnDue>0)return toast('请先完成双方出入库并抵扣，再登记差额','error');if(e.saleDue>0)orderAct('pay','sales',e.saleId);else if(e.returnDue>0)orderAct('pay','salesReturn',e.returnId);else toast('换货已结清');};}
 function uxGlobalSearch(q,limits={}){
- q=String(q).trim().toLowerCase();if(!q)return;const hit=values=>values.join(' ').toLowerCase().includes(q),orderHit=(kind,o)=>hit([o.no,partyName(kind,o),o.remark,...o.items.map(i=>{const p=prodOf(i.productId);return [p.name,p.sku,p.color,p.barcode,p.spec,p.brand,i.note].join(' ');})]);
- const groups=[['销售订单','sales',can('sales')?db.sales.filter(o=>orderHit('sales',o)):[],o=>['orderView','sales|'+o.id,o.no,partyName('sales',o)]],['采购订单','purchase',can('purchase')?db.purchases.filter(o=>orderHit('purchase',o)):[],o=>['orderView','purchase|'+o.id,o.no,partyName('purchase',o)]],...['salesReturn','purchaseReturn'].map(kind=>[ORD[kind].title,kind,can(ORD[kind].perm)?db[ORD[kind].db].filter(o=>orderHit(kind,o)):[],o=>['orderView',kind+'|'+o.id,o.no,partyName(kind,o)]]),['商品','products',db.products.filter(p=>hit([p.name,p.sku,p.barcode,p.spec])),p=>[can('prod.edit')?'edit':'prodLogs',can('prod.edit')?'products|'+p.id:p.id,p.name,p.sku]],...['customers','suppliers'].map(col=>[col==='customers'?'客户':'供应商',col,can('parties')?db[col].filter(p=>hit([p.name,p.phone,p.contact,p.address])):[],p=>['edit',col+'|'+p.id,p.name,[p.contact,p.phone].join(' ')]]),['出入库单','stockDocs',db.stockDocs.filter(o=>hit([o.no,o.party,o.remark])),o=>['docView',o.id,o.no,o.type+' '+o.status]],['序列号','serials',db.serials.filter(o=>hit([o.sn])),o=>['snView',o.id,o.sn,prodOf(o.productId).name]],['快递单','shipments',db.shipments.filter(o=>hit([o.trackNo,o.srcNo])),o=>['shipView',o.id,o.trackNo,o.status]],['采购申请','purchaseRequests',(db.purchaseRequests||[]).filter(o=>hit([o.no,o.dept,o.remark,...o.items.map(i=>prodOf(i.productId).name)])),o=>['purchaseRequestOpen',o.id,o.no,o.status]],['合同','contracts',(db.contracts||[]).filter(o=>hit([o.no,o.title,o.partyName,o.remark])),o=>['contractView',o.id,o.no,o.title]],['报价单','quotations',(db.quotations||[]).filter(o=>hit([o.no,partyName('sales',o),o.remark])),o=>['uxQuotePreview',o.id,o.no,o.status]]].filter(([,k]) => (typeof activeWp !== 'function' || !activeWp()) || ['products','stockDocs','serials',...(wpAllowsPage('purchase')?['purchase','purchaseReturn','purchaseRequests','suppliers']:[])].includes(k));
+ const rawQ=String(q??'').trim();if(!rawQ)return;
+ const _gn=x=>typeof normSearchText==='function'?normSearchText(x):String(x||'').replace(/[\uFF01-\uFF5E]/g,c=>String.fromCharCode(c.charCodeAt(0)-0xFEE0)).replace(/[\u3000\s]+/g,' ').trim().toLowerCase();
+ const qNorm=_gn(rawQ),toks=qNorm?qNorm.split(' '):[];if(!toks.length)return;
+ const hit=values=>{const hay=_gn(values.filter(Boolean).join(' '));return toks.every(t=>hay.includes(t));};
+ const prodFields=p=>p?[p.name,p.sku,p.barcode,...(p.units||[]).map(u=>u&&u.barcode),p.spec,p.brand,p.color,p.category]:[];
+ const _gRank=p=>{
+   if(typeof rankProductMatch==='function')return rankProductMatch(p,rawQ);
+   const sku=_gn(p.sku),name=_gn(p.name),bars=[p.barcode,...(p.units||[]).map(u=>u&&u.barcode)].filter(Boolean).map(_gn);
+   const r=(sku===qNorm||bars.includes(qNorm))?0:name===qNorm?2:(sku.startsWith(qNorm)||name.startsWith(qNorm)||bars.some(b=>b.startsWith(qNorm)))?3:(sku.includes(qNorm)||name.includes(qNorm))?4:5;
+   return r*2+(p.archived?1:0);
+ };
+ const orderHit=(kind,o)=>hit([o.no,partyName(kind,o),o.remark,...(o.items||[]).flatMap(i=>[...prodFields(prodOf(i.productId)),i.note])]);
+ const prodHits=db.products.filter(p=>hit(prodFields(p))).map((p,i)=>({p,rk:_gRank(p),i})).sort((a,b)=>a.rk-b.rk||a.i-b.i).map(x=>x.p);
+ const groups=[['销售订单','sales',can('sales')?db.sales.filter(o=>orderHit('sales',o)):[],o=>['orderView','sales|'+o.id,o.no,partyName('sales',o)]],['采购订单','purchase',can('purchase')?db.purchases.filter(o=>orderHit('purchase',o)):[],o=>['orderView','purchase|'+o.id,o.no,partyName('purchase',o)]],...['salesReturn','purchaseReturn'].map(kind=>[ORD[kind].title,kind,can(ORD[kind].perm)?db[ORD[kind].db].filter(o=>orderHit(kind,o)):[],o=>['orderView',kind+'|'+o.id,o.no,partyName(kind,o)]]),['商品','products',prodHits,p=>[can('prod.edit')?'edit':'prodLogs',can('prod.edit')?'products|'+p.id:p.id,p.name,(p.sku||'')+(p.archived?' · 已停用':'')]],...['customers','suppliers'].map(col=>[col==='customers'?'客户':'供应商',col,can('parties')?db[col].filter(p=>hit([p.name,p.phone,p.contact,p.address])):[],p=>['edit',col+'|'+p.id,p.name,[p.contact,p.phone].join(' ')]]),['出入库单','stockDocs',db.stockDocs.filter(o=>hit([o.no,o.party,o.remark,...(o.items||[]).flatMap(i=>prodFields(prodOf(i.productId)))])),o=>['docView',o.id,o.no,o.type+' '+o.status]],['序列号','serials',db.serials.filter(o=>hit([o.sn])),o=>['snView',o.id,o.sn,prodOf(o.productId).name]],['快递单','shipments',db.shipments.filter(o=>hit([o.trackNo,o.srcNo])),o=>['shipView',o.id,o.trackNo,o.status]],['采购申请','purchaseRequests',(db.purchaseRequests||[]).filter(o=>hit([o.no,o.dept,o.remark,...(o.items||[]).flatMap(i=>prodFields(prodOf(i.productId)))])),o=>['purchaseRequestOpen',o.id,o.no,o.status]],['合同','contracts',(db.contracts||[]).filter(o=>hit([o.no,o.title,o.partyName,o.remark])),o=>['contractView',o.id,o.no,o.title]],['报价单','quotations',(db.quotations||[]).filter(o=>hit([o.no,partyName('sales',o),o.remark])),o=>['uxQuotePreview',o.id,o.no,o.status]]].filter(([,k]) => (typeof activeWp !== 'function' || !activeWp()) || ['products','stockDocs','serials',...(wpAllowsPage('purchase')?['purchase','purchaseReturn','purchaseRequests','suppliers']:[])].includes(k));
  const funcHits = [];
  if (typeof isMobileEdition === 'function' && isMobileEdition()) {
    const seenF = new Set();
    const { core, ext } = mobGridCatalog();
    for (const t of [...core, ...ext]) {
-     if (t.label.toLowerCase().includes(q) && !seenF.has(t.label)) {
+     if (hit([t.label]) && !seenF.has(t.label)) {
        seenF.add(t.label);
        funcHits.push(['mobTile', t.id, t.label, '功能直达']);
      }
    }
    for (const n of NAV) {
-     if (n.id && visiblePage(n) && n.label.toLowerCase().includes(q) && !seenF.has(n.label)) {
+     if (n.id && visiblePage(n) && hit([n.label]) && !seenF.has(n.label)) {
        seenF.add(n.label);
        funcHits.push(['go', n.id, n.label, '导航页面']);
      }
@@ -28395,7 +28615,7 @@ function uxGlobalSearch(q,limits={}){
  }
  const funcHtml = funcHits.length ? '<h4>功能直达（' + funcHits.length + '）</h4>' + funcHits.slice(0, 12).map(([a, id, main, sub]) => `<button class="dd-item" data-act="${a}" data-id="${esc(id)}" data-mob-sclose="1"><div><b>${esc(main)}</b><small>${esc(sub)}</small></div></button>`).join('') : '';
  const html=funcHtml + groups.filter(([, ,rows])=>rows.length).map(([label,key,rows,view])=>'<h4>'+label+'（'+rows.length+'）</h4>'+rows.slice(0,limits[key]||20).map(o=>{const[a,id,main,sub]=view(o);return `<button class="dd-item" data-act="${a}" data-id="${esc(id)}"><div>${esc(main)}<small>${esc(sub||'')}</small></div></button>`;}).join('')+(rows.length>(limits[key]||20)?`<button class="btn" data-more-search="${key}">继续显示 ${Math.min(20,rows.length-(limits[key]||20))} 条</button>`:'')).join('');
- openModal(modalHead('搜索：'+esc(q))+'<div class="m-body">'+(html||'<p>未找到相关结果</p>')+'</div>','lg');$$('[data-more-search]').forEach(b=>b.onclick=()=>uxGlobalSearch(q,{...limits,[b.dataset.moreSearch]:(limits[b.dataset.moreSearch]||20)+20}));if(funcHits.length)$$('[data-mob-sclose]').forEach(b=>{if(b.addEventListener)b.addEventListener('click',()=>closeModal(),{once:true});});
+ openModal(modalHead('搜索：'+esc(rawQ))+'<div class="m-body">'+(html||'<p>未找到相关结果</p>')+'</div>','lg');$$('[data-more-search]').forEach(b=>b.onclick=()=>uxGlobalSearch(rawQ,{...limits,[b.dataset.moreSearch]:(limits[b.dataset.moreSearch]||20)+20}));if(funcHits.length)$$('[data-mob-sclose]').forEach(b=>{if(b.addEventListener)b.addEventListener('click',()=>closeModal(),{once:true});});
 }
 function uxReportMonths(from,to){if(!from||!to||from>to)return [];const out=[],d=new Date(from.slice(0,7)+'-01T00:00:00Z');while(d.toISOString().slice(0,7)<=to.slice(0,7)&&out.length<120){out.push(d.toISOString().slice(0,7));d.setUTCMonth(d.getUTCMonth()+1);}return out;}
 function uxReportDrill(orders,title){openModal(modalHead(title)+'<div class="m-body"><p>共 '+orders.length+' 张，合计 '+money(sum(orders,orderTotal))+'</p><table class="tbl"><thead><tr><th>单号</th><th>日期</th><th>往来单位</th><th>金额</th></tr></thead><tbody>'+orders.map(o=>{const kind=(db.purchases||[]).some(p=>p.id===o.id)?'purchase':(db.salesReturns||[]).some(p=>p.id===o.id)?'salesReturn':'sales';return `<tr><td><button class="tbtn" data-act="orderView" data-id="${kind}|${o.id}">${esc(o.no)}</button></td><td>${esc(o.date)}</td><td>${esc(partyName(kind,o))}</td><td>${money(orderTotal(o))}</td></tr>`;}).join('')+'</tbody></table></div>','lg');}
@@ -29655,12 +29875,13 @@ document.addEventListener('click', e => {
   const fn = A[el.dataset.act];
   if (fn) { if (el.tagName !== 'INPUT') e.preventDefault(); fn(el.dataset.id, el); }
 });
-document.addEventListener('input', e => { const k = e.target.dataset.search; if (k) { const st = getState(k); st.q = e.target.value; st.page = 1; renderList(k); } });
+document.addEventListener('input', e => { const k = e.target.dataset.search; if (k && !e.isComposing) { const st = getState(k); st.q = e.target.value; st.page = 1; renderList(k); } });
+document.addEventListener('compositionend', e => { const k = e.target?.dataset?.search; if (k) { const st = getState(k); st.q = e.target.value; st.page = 1; renderList(k); } });
 document.addEventListener('change', e => { const f = e.target.dataset.filter; if (f) { const [k, fk] = split(f); getState(k).f[fk] = e.target.value; getState(k).page = 1; renderList(k); } });
 $('#mask').addEventListener('mousedown', e => { if (e.target.id === 'mask') requestCloseModal(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !closePicker()) requestCloseModal(); });
-$('#gsearch').addEventListener('keydown', e => { if (e.key === 'Enter') globalSearch(e.target.value); });
-if ($('#mobSearchIn')) $('#mobSearchIn').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); globalSearch(e.target.value); } });
+$('#gsearch').addEventListener('keydown', e => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') globalSearch(e.target.value); });
+if ($('#mobSearchIn')) $('#mobSearchIn').addEventListener('keydown', e => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') { e.preventDefault(); globalSearch(e.target.value); } });
 $('#importFile').addEventListener('change', e => {
   const file = e.target.files[0]; if (!file) return;
   const r = new FileReader();

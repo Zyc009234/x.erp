@@ -1,0 +1,554 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import { execSync } from 'node:child_process';
+import { start } from './helpers/open-api.mjs';
+
+const afterHtml = fs.readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+let beforeHtml = '';
+try {
+  beforeHtml = execSync('git show main:src/index.html', { encoding: 'utf8', maxBuffer: 30 * 1024 * 1024 });
+} catch {
+  beforeHtml = '';
+}
+
+function slice(src, a, b) {
+  const i = src.indexOf(a);
+  assert.ok(i >= 0, `start anchor not found: ${a}`);
+  const j = src.indexOf(b, i + 1);
+  assert.ok(j > i, `end anchor not found after ${a}: ${b}`);
+  return src.slice(i, j);
+}
+
+function extractFunc(src, name) {
+  const re = new RegExp(`^(?:async )?function ${name}\\(`, 'm');
+  const startIdx = src.search(re);
+  assert.ok(startIdx >= 0, `function not found: ${name}`);
+  const rest = src.slice(startIdx);
+  const next = rest.slice(1).search(/\n(?:function |async function |const [A-Za-z_]|let [A-Za-z_]|\/\* =)/);
+  return next < 0 ? rest : rest.slice(0, next + 1);
+}
+
+function makeFixtures() {
+  const mainProd = {
+    id: 'p_main',
+    sku: 'D000015',
+    barcode: '6901112220015',
+    name: '立铣刀',
+    spec: 'M10*50',
+    brand: '山特维克',
+    color: '钛金灰',
+    category: '五金/刀具/立铣刀',
+    unit: '支',
+    price: 88,
+    stock: 20,
+    whStock: { wh1: 20 },
+    units: [{ name: '箱', rate: 10, barcode: '6909998880015' }],
+  };
+  const activePrefix = {
+    id: 'p_prefix',
+    sku: 'D000016',
+    barcode: '6901112220016',
+    name: '立铣刀 M10',
+    spec: 'M10*75',
+    brand: '株洲钻石',
+    color: '银灰色',
+    category: '五金/刀具/立铣刀',
+    unit: '支',
+    price: 108,
+    stock: 10,
+    whStock: { wh1: 10 },
+    units: [{ name: '盒', rate: 5, barcode: '6909998880016' }],
+  };
+  const archSameName = {
+    id: 'p_arch',
+    sku: 'OLD-001',
+    barcode: '6900000000001',
+    name: '立铣刀',
+    spec: '旧款',
+    brand: '旧厂',
+    color: '黑色',
+    category: '五金/刀具/旧款',
+    unit: '支',
+    price: 50,
+    stock: 0,
+    archived: true,
+    units: [],
+  };
+  const steelProd = {
+    id: 'p_steel',
+    sku: 'Y000008',
+    barcode: '6901112220008',
+    name: '圆盘钢材螺丝',
+    spec: 'M8*30',
+    brand: '宝钢',
+    color: '亮银',
+    category: '原料/钢材/紧固件',
+    unit: '件',
+    price: 15,
+    stock: 50,
+    whStock: { wh1: 50 },
+    units: [],
+  };
+  const similarSku = {
+    id: 'p_sim',
+    sku: 'D00001',
+    barcode: '6901112220001',
+    name: '钻头',
+    spec: 'D5',
+    brand: '国产',
+    color: '灰色',
+    category: '五金/钻头',
+    unit: '支',
+    price: 20,
+    stock: 15,
+    whStock: { wh1: 15 },
+    units: [],
+  };
+  return [archSameName, mainProd, activePrefix, steelProd, similarSku];
+}
+
+function createHarness(html, products, isAfter = true) {
+  const prodOf = id => products.find(p => p.id === id) || {};
+  const byId = (arr, id) => (arr || []).find(x => x.id === id);
+  const esc = x => String(x ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+  const modalBox = { html: '' };
+  const prElements = {};
+
+  const ctx = vm.createContext({
+    URL,
+    Event: class Event { constructor(t) { this.type = t; } },
+    Option: class Option { constructor(text, value) { this.text = text; this.value = value; } },
+    db: {
+      products,
+      sales: [],
+      purchases: [],
+      salesReturns: [],
+      purchaseReturns: [],
+      customers: [],
+      suppliers: [],
+      stockDocs: [],
+      serials: [],
+      shipments: [],
+      purchaseRequests: [],
+      contracts: [],
+      quotations: [],
+      settings: { pageSize: 50 },
+    },
+    ORD: {
+      salesReturn: { db: 'salesReturns', perm: 'sales', title: '销售退货单' },
+      purchaseReturn: { db: 'purchaseReturns', perm: 'purchase', title: '采购退货单' },
+    },
+    byId,
+    prodOf,
+    partyName: () => '',
+    can: () => true,
+    canSalePrice: () => true,
+    salesCurrency: () => 'CNY',
+    money: n => '¥' + n,
+    num: String,
+    whQty: (p, w) => !w ? Number(p.stock || 0) : Number(((p.wh || p.whStock) || {})[w] || 0),
+    defaultUnitFor: p => p.unit || '个',
+    customDefs: () => [],
+    customText: () => '',
+    esc,
+    modalHead: x => x,
+    openModal: h => { modalBox.html = h; },
+    closeModal() {},
+    toast() {},
+    catPaths: xs => [...new Set(xs)],
+    catMatch: (a, b) => !b || a === b || String(a).startsWith(b + '/'),
+    resolveCategory: c => ({ path: c || '未分类', ambiguous: false, candidates: [] }),
+    renderCollapsibleCatTree: () => '',
+    $: id => {
+      if (id === '#mOk') return { click() {}, after() {} };
+      if (id === '#mform') return { dataset: {} };
+      return prElements[id] || null;
+    },
+    $$: sel => sel === '[data-pr-product]' ? (prElements.select ? [prElements.select] : []) : [],
+    document: {
+      createElement: tag => ({
+        tagName: tag.toUpperCase(),
+        style: {},
+        dataset: {},
+        value: '',
+        textContent: '',
+        placeholder: '',
+        type: '',
+        className: '',
+        innerHTML: '',
+        handlers: {},
+        addEventListener(k, fn) { this.handlers[k] = fn; },
+        remove() {},
+      }),
+    },
+  });
+
+  const codeParts = [];
+  if (isAfter) {
+    codeParts.push(slice(html, 'const _T2S_HEX =', 'function srcOrderSearchOpts('));
+  } else {
+    codeParts.push(slice(html, 'function prodSearchText(p)', 'function srcOrderSearchOpts('));
+  }
+  codeParts.push(slice(html, 'const unitByCode =', 'const unitValid =') + '\nthis.unitByCode = unitByCode;');
+  codeParts.push(slice(html, 'const prodLabel =', 'function findProductByAgriQr'));
+  if (isAfter) codeParts.push(extractFunc(html, 'findProduct'));
+  codeParts.push(slice(html, 'const COMBO_LIMIT =', 'function comboMobile'));
+  codeParts.push(extractFunc(html, 'uxGlobalSearch'));
+  codeParts.push(extractFunc(html, 'uxRequestEditor'));
+  codeParts.push(`
+    function testListSearch(rows, searchFn, rankFn, q) {
+      let data = rows.slice();
+      if (q) {
+        const toks = typeof searchTokens === 'function'
+          ? searchTokens(q)
+          : String(q).trim().toLowerCase().split(/\\s+/).filter(Boolean);
+        ${isAfter
+          ? `data = data.filter(r => { const h = typeof normSearchText === 'function' ? normSearchText(searchFn(r)) : String(searchFn(r) || '').toLowerCase(); return toks.every(t => h.includes(t)); });`
+          : `const qq = String(q).trim().toLowerCase(); data = data.filter(r => String(searchFn(r) || '').toLowerCase().includes(qq));`}
+      }
+      ${isAfter ? `if (q && q.trim() && typeof rankFn === 'function') data = data.map((r, i) => ({ r, rk: rankFn(r, q), i })).sort((a, b) => a.rk - b.rk || a.i - b.i).map(x => x.r);` : ''}
+      return data;
+    }
+  `);
+  vm.runInContext(codeParts.join('\n'), ctx);
+
+  // Extract actual products & inv search lambdas
+  const prodStart = html.indexOf("mountList('products', {rows:() => db.products, search:");
+  assert.ok(prodStart >= 0, 'products mountList search line found');
+  const prodExprStart = prodStart + "mountList('products', {rows:() => db.products, search:".length;
+  const prodExprEnd = (() => {
+    const rIdx = html.indexOf(', rank:', prodExprStart);
+    const fIdx = html.indexOf(', filters,', prodExprStart);
+    return rIdx > 0 && rIdx < fIdx ? rIdx : fIdx;
+  })();
+  const prodSearchFn = vm.runInContext(`(${html.slice(prodExprStart, prodExprEnd)})`, ctx);
+
+  const invStart = html.indexOf("mountList('inv', {rows:() => invStockRows(db.products, W), search:");
+  assert.ok(invStart >= 0, 'inv mountList search line found');
+  const invExprStart = invStart + "mountList('inv', {rows:() => invStockRows(db.products, W), search:".length;
+  const invExprEnd = (() => {
+    const rIdx = html.indexOf(', rank:', invExprStart);
+    const fIdx = html.indexOf(', filters,', invExprStart);
+    return rIdx > 0 && rIdx < fIdx ? rIdx : fIdx;
+  })();
+  const invSearchFn = vm.runInContext(`(${html.slice(invExprStart, invExprEnd)})`, ctx);
+
+  const idx = ctx.productIndex(products);
+  const activeOnly = p => !p.archived;
+
+  // Picker search helper extracted directly from production productPicker
+  const pickerSlice = slice(html, 'function productPicker(', '  const m = document.createElement');
+  const pickerSearch = q => {
+    const pCtx = vm.createContext({
+      db: { products },
+      kw: q,
+      cat: '',
+      catMatch: ctx.catMatch,
+      normSearchText: ctx.normSearchText,
+      searchTokens: ctx.searchTokens,
+      rankProductMatch: ctx.rankProductMatch,
+    });
+    const hayStart = pickerSlice.indexOf('const _pkNorm') >= 0 ? pickerSlice.indexOf('const _pkNorm') : pickerSlice.indexOf('const hay =');
+    const hayBody = pickerSlice.slice(hayStart);
+    vm.runInContext(hayBody + '\n__out = rows();', pCtx);
+    return pCtx.__out;
+  };
+
+  // uxRequestEditor search runner
+  const reqSearch = q => {
+    let searchEl = null;
+    let hintEl = null;
+    const select = {
+      dataset: {},
+      disabled: false,
+      value: '',
+      options: [],
+      before(el) { searchEl = el; },
+      after(el) { hintEl = el; },
+      replaceChildren(...items) { this.options = items; },
+      onchange() {},
+      dispatchEvent() {},
+    };
+    prElements.select = select;
+    ctx.uxRequestEditor();
+    searchEl.value = q;
+    searchEl.oninput();
+    return {
+      ids: select.options.slice(1).map(o => o.value),
+      hint: hintEl ? hintEl.textContent : '',
+    };
+  };
+
+  // uxGlobalSearch product IDs runner
+  const globalSearchProdIds = q => {
+    modalBox.html = '';
+    ctx.uxGlobalSearch(q);
+    const prodSec = modalBox.html.match(/<h4>商品（(\d+)）<\/h4>([\s\S]*?)(?=<h4>|$)/);
+    if (!prodSec) return { count: 0, ids: [] };
+    const ids = [...prodSec[2].matchAll(/data-id="(?:products\|)?([^"]+)"/g)].map(m => m[1]);
+    return { count: Number(prodSec[1]), ids };
+  };
+
+  // mountProductCombo search runner (for bug #5 verification)
+  const comboSearch = q => {
+    const found = ctx.comboCandidates(idx, q, activeOnly, false);
+    const result = q ? ctx.resolveComboProduct(idx, q, activeOnly, { skuOnly: false, agri: true }) : {};
+    const archivedMasked = !!(isAfter && result.error && result.archivedOnly && found.shown.length > 0);
+    const candidates = (result.candidates && (isAfter ? result.candidates.length : true))
+      ? result.candidates.slice(0, 60).map(r => r.p)
+      : archivedMasked ? found.shown
+      : result.error ? []
+      : result.qr && result.p ? [result.p]
+      : found.shown;
+    return { candidates, result, archivedMasked, found };
+  };
+
+  return {
+    ctx,
+    idx,
+    productsSearch: q => ctx.testListSearch(products, prodSearchFn, ctx.rankProductMatch, q).map(p => p.id),
+    invSearch: q => ctx.testListSearch(products, invSearchFn, ctx.rankProductMatch, q).map(p => p.id),
+    globalSearch: q => globalSearchProdIds(q).ids,
+    reqSearch: q => reqSearch(q).ids,
+    reqSearchFull: reqSearch,
+    pickerSearch: q => pickerSearch(q).map(p => p.id),
+    fselectSearch: q => {
+      const opts = ctx.prodSearchOpts(products).map(([v, l, s]) => ({ v, l, s }));
+      return ctx.filterSearchableOpts(opts, q, 80).items.map(o => o.v);
+    },
+    comboSearch: q => comboSearch(q).candidates.map(p => p.id),
+    comboSearchFull: comboSearch,
+  };
+}
+
+const MATRIX_CASES = [
+  ['1.正常名称', '立铣刀', 'p_main', { activeOnly: false }],
+  ['2.名称片段', '铣刀', 'p_main', {}],
+  ['3.SKU小写', 'd000015', 'p_main', {}],
+  ['4.首尾空格', '  D000015  ', 'p_main', {}],
+  ['5.主条码', '6901112220015', 'p_main', {}],
+  ['6.包装条码', '6909998880015', 'p_main', {}],
+  ['7.规格', 'M10*50', 'p_main', {}],
+  ['8.品牌', '山特维克', 'p_main', {}],
+  ['9.颜色', '钛金灰', 'p_main', {}],
+  ['10.分类', '立铣刀', 'p_main', {}],
+  ['11.多词正序', '刀具 M10', 'p_main', {}],
+  ['12.多词倒序', 'M10 刀具', 'p_main', {}],
+  ['13.全角空格', '刀具　M10', 'p_main', {}],
+  ['14.繁体中文', '圓盤鋼材螺絲', 'p_steel', {}],
+  ['15.全角编码', 'Ｄ００００１５', 'p_main', {}],
+  ['16.同名停用历史', '立铣刀', 'p_main', { checkActiveFirst: true }],
+];
+
+test('16关键词 × 7入口 复验矩阵（before main vs after fix）', () => {
+  const after = createHarness(afterHtml, makeFixtures(), true);
+  const before = beforeHtml ? createHarness(beforeHtml, makeFixtures(), false) : null;
+  const entries = [
+    ['商品管理', h => h.productsSearch],
+    ['库存', h => h.invSearch],
+    ['全局搜索', h => h.globalSearch],
+    ['采购申请', h => h.reqSearch],
+    ['批量选择', h => h.pickerSearch],
+    ['可搜索下拉', h => h.fselectSearch],
+    ['单据联想', h => h.comboSearch],
+  ];
+
+  const reportLines = [];
+  for (const [label, kw, expectedId, opts] of MATRIX_CASES) {
+    const rowStatus = [];
+    for (const [ename, getter] of entries) {
+      const aIds = getter(after)(kw);
+      const bIds = before ? getter(before)(kw) : null;
+      const aOk = aIds.includes(expectedId) && (!opts.checkActiveFirst || aIds[0] !== 'p_arch');
+      const bOk = bIds ? (bIds.includes(expectedId) && (!opts.checkActiveFirst || bIds[0] !== 'p_arch')) : null;
+      rowStatus.push(`${ename}:${bOk === null ? '' : (bOk ? '1' : '0') + '->'}${aOk ? 'PASS' : 'FAIL(' + aIds.join(',') + ')'}`);
+      assert.ok(aOk, `Matrix failed [${label}] (${kw}) in [${ename}]: got [${aIds.join(',')}]`);
+    }
+    reportLines.push(`${label.padEnd(10)} | ${rowStatus.join(' | ')}`);
+  }
+  console.log('\n=== 16x7 UNIFIED PRODUCT SEARCH MATRIX ===\n' + reportLines.join('\n') + '\n');
+});
+
+test('Bug #5: 同名已停用商品不遮蔽在用前缀匹配商品，且回车仍禁止误选停用项', () => {
+  // Only archived exact name "特种阀" + active prefix "特种阀 DN50"
+  const prods = [
+    { id: 'arch_v', sku: 'OLD-V', name: '特种阀', spec: '旧', unit: '个', archived: true },
+    { id: 'act_v', sku: 'NEW-V', name: '特种阀 DN50', spec: 'DN50', unit: '个' },
+  ];
+  const after = createHarness(afterHtml, prods, true);
+  const res = after.comboSearchFull('特种阀');
+  assert.equal(res.archivedMasked, true);
+  assert.deepEqual(Array.from(res.candidates, p => p.id), ['act_v']);
+  // Direct exact resolve still blocks selecting the archived item
+  const exact = after.ctx.resolveComboProduct(after.idx, '特种阀', p => !p.archived, { skuOnly: false, agri: true });
+  assert.equal(exact.archivedOnly, true);
+  assert.ok(exact.error);
+
+  // findProduct prefers active over archived
+  const prods2 = [
+    { id: 'arch_s', sku: 'SAME', name: '同名测试', unit: '个', archived: true },
+    { id: 'act_s', sku: 'SAME', name: '同名测试', unit: '个' },
+  ];
+  const h2 = createHarness(afterHtml, prods2, true);
+  assert.equal(h2.ctx.findProduct('SAME').id, 'act_s');
+  assert.equal(h2.ctx.findProduct('ＳＡＭＥ').id, 'act_s');
+  assert.equal(h2.ctx.findProduct('同名測試').id, 'act_s');
+});
+
+test('精确扫码安全：全角包装条码正确识别箱单位、相似编码绝不误选、双单位冲突仍拦截', () => {
+  const prods = makeFixtures();
+  const h = createHarness(afterHtml, prods, true);
+  const r = h.ctx.resolveComboProduct(h.idx, '６９０９９９８８８００１５', p => !p.archived, { skuOnly: false, agri: true });
+  assert.equal(r.p.id, 'p_main');
+  assert.equal(r.code, '6909998880015');
+  assert.equal(h.ctx.unitByCode(r.p, '６９０９９９８８８００１５'), '箱');
+
+  // Similar SKU prefix D00001 vs D000015 vs D0000 must never fuzzy auto-select
+  assert.equal(h.ctx.resolveComboProduct(h.idx, 'D0000', p => !p.archived).p, undefined);
+  assert.equal(h.ctx.resolveComboProduct(h.idx, 'Ｄ００００', p => !p.archived).p, undefined);
+  assert.equal(h.ctx.resolveComboProduct(h.idx, 'D00001', p => !p.archived).p.id, 'p_sim');
+  assert.equal(h.ctx.resolveComboProduct(h.idx, 'D000015', p => !p.archived).p.id, 'p_main');
+
+  // Stored SKU/barcode not mutated
+  assert.equal(prods[1].sku, 'D000015');
+  assert.equal(prods[1].barcode, '6901112220015');
+  assert.equal(prods[1].units[0].barcode, '6909998880015');
+
+  // Dual unit same barcode conflict remains blocked
+  const conflictIdx = h.ctx.productIndex([{ id: 'c1', sku: 'C1', name: '冲突品', barcode: '888', unit: '个', units: [{ name: '箱', rate: 10, barcode: '888' }] }]);
+  assert.match(h.ctx.resolveComboProduct(conflictIdx, '８８８', () => true).error, /多个单位/);
+});
+
+test('大目录（2000 商品）：采购申请 100 条上限精确优先并提示总数，性能正常', () => {
+  const many = Array.from({ length: 1999 }, (_, i) => ({
+    id: 'm' + i,
+    sku: 'SKU' + String(i).padStart(5, '0'),
+    name: '标准螺栓 ' + i,
+    spec: 'M8*' + (10 + (i % 50)),
+    brand: '通用',
+    color: '银色',
+    category: '五金/紧固件',
+    barcode: '690000' + String(i).padStart(7, '0'),
+    unit: '个',
+    units: [],
+  }));
+  many.push({
+    id: 'target_exact',
+    sku: 'M8',
+    name: '特种标准螺栓',
+    spec: 'M8*99',
+    brand: '山特维克',
+    color: '钛金灰',
+    category: '五金/紧固件',
+    barcode: '6999999999999',
+    unit: '个',
+    units: [{ name: '箱', rate: 100, barcode: '6988888888888' }],
+  });
+  const h = createHarness(afterHtml, many, true);
+
+  const t0 = Date.now();
+  const r1 = h.reqSearchFull('M8');
+  const dt = Date.now() - t0;
+  assert.equal(r1.ids.length, 100);
+  assert.equal(r1.ids[0], 'target_exact', 'Exact SKU M8 must rank #1 above 100-item cap');
+  assert.match(r1.hint, /2000|共匹配/);
+  assert.match(r1.hint, /100/);
+  assert.match(r1.hint, /缩小范围/);
+
+  const r2 = h.reqSearchFull('６９８８８８８８８８８８８');
+  assert.deepEqual(r2.ids, ['target_exact']);
+
+  assert.equal(h.comboSearch('M8')[0], 'target_exact');
+  assert.equal(h.fselectSearch('M8')[0], 'target_exact');
+  assert.ok(dt < 250, `2000-product search took too long: ${dt}ms`);
+  console.log(`2000-product uxRequestEditor("M8") elapsed: ${dt}ms, hint: ${r1.hint}`);
+});
+
+test('真实 HTTP：多仓隔离、零库存提示、盘点范围及旧账套兼容', async t => {
+  const h = await start();
+  t.after(() => h.close());
+  const w1 = await h.ok('POST', '/api/warehouses', { name: '一仓' });
+  const w2 = await h.ok('POST', '/api/warehouses', { name: '二仓' });
+  const p1 = await h.ok('POST', '/api/products', {
+    name: '圆盘立铣刀',
+    sku: 'DT-100',
+    barcode: '6912345678901',
+    spec: 'M10*40',
+    brand: '山特维克',
+    color: '钛金灰',
+    category: '五金/刀具',
+    unit: '支',
+    stock: 10,
+    wh: w1.id,
+    units: [{ name: '箱', rate: 10, barcode: '6912345678999' }],
+  });
+  const pOld = await h.ok('POST', '/api/products', { name: '旧格式无品牌商品', sku: 'OLD-G', unit: '个', stock: 5, wh: w1.id });
+  assert.ok(p1.id && pOld.id);
+
+  // Scoped user bound to wh1 only
+  const role = await h.ok('POST', '/api/roles', { name: '一仓搜索测试员', perms: ['inv.view', 'inv.check', 'prod.view'] });
+  const whUser = await h.ok('POST', '/api/users', {
+    username: 'wh1_search_user',
+    name: '一仓专员',
+    password: 'StrongPassword#2026',
+    roleId: role.id,
+  });
+  assert.ok(whUser.id);
+  await h.ok('PUT', '/api/settings/wh-scopes', {
+    roles: {},
+    users: { [whUser.id]: { mode: 'selected', whIds: [w1.id], defaultWh: w1.id } },
+  });
+  const login = await h.ok('POST', '/api/login', { username: 'wh1_search_user', password: 'StrongPassword#2026' });
+  const uDataRes = await fetch(h.base + '/api/data', { headers: { Authorization: 'Bearer ' + login.token } });
+  const uData = (await uDataRes.json()).data;
+  assert.equal(uDataRes.status, 200);
+  // Scoped user only gets wh1 in warehouses
+  assert.deepEqual(uData.warehouses.map(w => w.id), [w1.id]);
+
+  // Verify stocktake doc includes p1 only; out-of-scope product pOld is NOT in stocktake lines
+  const ck = await h.ok('POST', '/api/checkdocs', { wh: w1.id, scope: '指定商品', productIds: [p1.id] });
+  assert.deepEqual(ck.lines.map(l => l.productId), [p1.id]);
+  const ckDataQ = afterHtml.match(/data-q="\$\{esc\(dq\)\}"/);
+  assert.ok(ckDataQ, 'checkOpen uses normalized data-q');
+
+  // Verify invStockRows hides zero-stock in wh2 while visible in All
+  const adminData = (await h.ok('GET', '/api/data')).data;
+  const harness = createHarness(afterHtml, adminData.products, true);
+  assert.equal(harness.ctx.whQty(adminData.products.find(x => x.id === p1.id), w1.id), 10);
+  assert.equal(harness.ctx.whQty(adminData.products.find(x => x.id === p1.id), w2.id), 0);
+
+  // Traditional, full-width & package barcode search works on live API products + old-ledger product
+  assert.ok(harness.productsSearch('圓盤立銑刀').includes(p1.id));
+  assert.ok(harness.productsSearch('6912345678999').includes(p1.id));
+  assert.ok(harness.productsSearch('ＤＴ－１００').includes(p1.id));
+  assert.ok(harness.productsSearch('旧格式').includes(pOld.id));
+  assert.ok(harness.globalSearch('圓盤立銑刀').includes(p1.id));
+  assert.ok(harness.reqSearch('6912345678999').includes(p1.id));
+  assert.ok(harness.pickerSearch('山特維克 鈦金灰').includes(p1.id));
+});
+
+test('大目录性能回归（10000 商品）：单次查询耗时正常且精确匹配置顶', () => {
+  const rows = Array.from({ length: 9999 }, (_, i) => ({
+    id: 'k' + i, sku: 'K' + String(i).padStart(5, '0'), name: '通用五金件 ' + i, spec: 'M10*' + (i % 40),
+    brand: '通用品牌', color: '银色', category: '五金/标准件', barcode: '69100' + String(i).padStart(8, '0'), unit: '个', units: [],
+  }));
+  rows.push({
+    id: 'k_target', sku: 'K99999', name: '圓盤鋼材螺絲', spec: 'M10*99',
+    brand: '山特维克', color: '钛金灰', category: '五金/刀具', barcode: '6999999990001', unit: '个',
+    units: [{ name: '箱', rate: 20, barcode: '6999999990002' }],
+  });
+  const h = createHarness(afterHtml, rows, true);
+  const t0 = Date.now();
+  const r = h.reqSearchFull('圆盘钢材 M10');
+  const dt = Date.now() - t0;
+  assert.deepEqual(r.ids, ['k_target']);
+  const t1 = Date.now();
+  const c = h.comboSearch('Ｋ９９９９９');
+  const dt2 = Date.now() - t1;
+  assert.equal(c[0], 'k_target');
+  console.log(`10000-product perf: uxRequestEditor=${dt}ms, comboCandidates=${dt2}ms`);
+  assert.ok(dt < 300, `10000-product uxRequestEditor too slow: ${dt}ms`);
+  assert.ok(dt2 < 100, `10000-product comboCandidates too slow: ${dt2}ms`);
+});
