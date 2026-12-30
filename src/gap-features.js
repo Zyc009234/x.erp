@@ -962,15 +962,39 @@ exports.createGapFeatures = function (d) {
     const customer=get('customers',o.customerId)||fail('客户不存在'),tpl=ctx.body.tplId?get('contractTpls',ctx.body.tplId)||fail('模板不存在'):null;
     if(tpl && !['销售合同','通用合同'].includes(tpl.kind))fail('请选择销售或通用模板');
     const currency=o.currency||'CNY',label=currency==='CNY'?'元':currency;
-    const snapshot={currency,company:getMeta('settings',{}).company||'',customer:{id:customer.id,name:customer.name,contact:customer.contact||'',phone:customer.phone||'',address:customer.address||'',invoiceTitle:customer.invoiceTitle||''},orderId:o.id,orderNo:o.no,orderVersion:o.version||0,date:o.date,address:o.address||customer.address||'',deliveryTerm:String(o.deliveryTerm||'').trim(),discount:o.discount||0,shippingFee:o.shippingFee||0,amount:d.orderTotal(o),taxSummary:o.taxSummary||null,
+    const settingsObj=getMeta('settings',{});
+    const snapshot={currency,company:settingsObj.company||'',companyProfile:{company:settingsObj.company||'',invoiceTitle:settingsObj.invoiceTitle||'',taxId:contractRich.resolveContractTaxNo(settingsObj),regAddress:settingsObj.regAddress||settingsObj.address||'',regPhone:settingsObj.regPhone||settingsObj.phone||'',legalRep:settingsObj.legalRep||'',contact:settingsObj.contact||'',email:settingsObj.email||'',bankName:settingsObj.bankName||'',bankAccount:settingsObj.bankAccount||''},customer:{id:customer.id,name:customer.name,contact:customer.contact||'',phone:customer.phone||'',address:customer.address||'',regAddress:customer.regAddress||'',regPhone:customer.regPhone||'',invoiceTitle:customer.invoiceTitle||'',taxId:contractRich.resolveContractTaxNo(customer),bankName:customer.bankName||'',bankAccount:customer.bankAccount||''},orderId:o.id,orderNo:o.no,orderVersion:o.version||0,date:o.date,address:o.address||customer.address||'',deliveryTerm:String(o.deliveryTerm||'').trim(),paymentDays:Number(o.paymentDays||0),dueDate:o.dueDate||'',discount:o.discount||0,shippingFee:o.shippingFee||0,amount:d.orderTotal(o),taxSummary:o.taxSummary||null,
       items:o.items.map(i=>{const p=maskCustom(ctx,get('products',i.productId)||{});return {lineId:i.lineId,productId:i.productId,docNo:o.no,sku:p.sku||'',name:p.name||'',spec:p.spec||'',category:p.category||'',brand:p.brand||'',color:p.color||'',barcode:p.barcode||'',note:i.note||i.remark||'',unit:i.unit||p.unit||'',qty:i.uqty||i.qty,price:i.uprice??i.price,lineDiscount:i.lineDiscount||0,tax:i.tax||null,customValues:p.customValues,customFieldLabels:Object.fromEntries(fields().filter(f=>allowed(ctx,f.readPerm)).map(f=>[f.id,f.name]))};})};
     const itemsTableConfig = tpl?.layout?.itemsTable || null;
     const itemsTable = contractRich.renderContractItemsTableMarkdown(snapshot.items, { label, itemsTableConfig });
     const deliveryTerm = contractRich.resolveContractDeliveryTerm([{ no: o.no, deliveryTerm: o.deliveryTerm || '' }]);
-    const matSignBlock = tpl?.layout?.signBlock?.enabled ? contractRich.materializeContractSignBlock(tpl.layout.signBlock, { kind: '销售合同', partyType: 'customer', company: getMeta('settings', {}), party: customer }) : undefined;
+    const matSignBlock = tpl?.layout?.signBlock?.enabled ? contractRich.materializeContractSignBlock(tpl.layout.signBlock, { kind: '销售合同', partyType: 'customer', company: settingsObj, party: customer }) : undefined;
     const previewLayout = tpl?.layout ? { ...tpl.layout, ...(matSignBlock ? { signBlock: matSignBlock } : {}) } : (matSignBlock ? { signBlock: matSignBlock } : undefined);
     if (previewLayout && !matSignBlock) delete previewLayout.signBlock;
-    const vars={currency,company:snapshot.company,party:customer.name,partyContact:customer.contact||'',partyPhone:customer.phone||'',partyAddress:snapshot.address||customer.address||'',amount:snapshot.amount.toFixed(2),deposit:Number(o.deposit||0).toFixed(2),discount:Number(snapshot.discount||0).toFixed(2),remark:o.remark||o.note||'',deliveryTerm,date:ctx.body.date||d.today(),no:'{{合同编号}}',orderNo:o.no,shippingFee:snapshot.shippingFee.toFixed(2),netAmount:o.taxSummary?.netCents==null?'未明确税务口径':(o.taxSummary.netCents/100).toFixed(2),taxAmount:o.taxSummary?.taxCents==null?'未明确税务口径':(o.taxSummary.taxCents/100).toFixed(2),items:snapshot.items.map(i=>[i.name,i.spec,i.qty+' '+i.unit,i.price+' '+label,i.tax?.rateBps!=null?'税率 '+i.tax.rateBps/100+'%':'税务口径未明确'].filter(Boolean).join(' | ')).join('\n'),itemsTable};
+    const itemsText = snapshot.items.map(i=>[i.name,i.spec,i.qty+' '+i.unit,i.price+' '+label,i.tax?.rateBps!=null?'税率 '+i.tax.rateBps/100+'%':'税务口径未明确'].filter(Boolean).join(' | ')).join('\n');
+    const vars = contractRich.buildContractVariables({
+      kind: '销售合同',
+      partyType: 'customer',
+      company: settingsObj,
+      party: customer,
+      partyName: customer.name,
+      orders: [o],
+      orderAddress: snapshot.address || customer.address || '',
+      currency,
+      amount: snapshot.amount,
+      deposit: Number(o.deposit || 0),
+      discount: Number(snapshot.discount || 0),
+      shippingFee: snapshot.shippingFee,
+      netAmount: o.taxSummary?.netCents == null ? null : o.taxSummary.netCents / 100,
+      taxAmount: o.taxSummary?.taxCents == null ? null : o.taxSummary.taxCents / 100,
+      remark: o.remark || o.note || '',
+      deliveryTerm,
+      date: ctx.body.date || d.today(),
+      no: '{{合同编号}}',
+      orderNo: o.no,
+      itemsText,
+      itemsTable,
+    });
     if(tpl&&tpl.bodyFormat==='richtext'&&tpl.bodyHtml){
       const itemsTableHtml=contractRich.renderContractItemsTableHtml(snapshot.items,{label,itemsTableConfig});
       let sub;

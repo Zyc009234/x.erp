@@ -5,6 +5,9 @@
  * for Word/WPS pasted rich-text contracts & contract templates.
  */
 
+const path = require('node:path');
+const CONTRACT_VARS = require(path.join(__dirname, 'vendor', 'contract-vars.js'));
+
 const MAX_RAW_HTML_BYTES = 4 * 1024 * 1024;
 const MAX_HTML_BYTES = 1500 * 1024;
 const MAX_PLAIN_TEXT_CHARS = 50000;
@@ -1411,8 +1414,7 @@ function sanitizeContractSignBlock(raw, { strict = false } = {}) {
 }
 
 function resolveContractTaxNo(obj) {
-  const o = obj && typeof obj === 'object' ? obj : {};
-  return String(o.taxId || '').trim();
+  return CONTRACT_VARS.resolveContractTaxNo(obj);
 }
 
 function materializeContractSignBlock(tplSignBlock, { kind = '', partyType = '', company = null, party = null } = {}) {
@@ -1632,4 +1634,14 @@ module.exports = {
   buildContractWordDocumentHtml,
   substituteContractHtml,
   replaceContractNoInHtml,
+  CONTRACT_VARIABLE_CATEGORIES: CONTRACT_VARS.CONTRACT_VARIABLE_CATEGORIES,
+  CONTRACT_VARIABLE_CATALOG: CONTRACT_VARS.CONTRACT_VARIABLE_CATALOG,
+  formatNumberWithCommas: CONTRACT_VARS.formatNumberWithCommas,
+  formatCurrencyAmount: CONTRACT_VARS.formatCurrencyAmount,
+  formatRmbUpper: CONTRACT_VARS.formatRmbUpper,
+  formatContractAmountUpper: CONTRACT_VARS.formatContractAmountUpper,
+  resolveContractPaymentTerms: CONTRACT_VARS.resolveContractPaymentTerms,
+  resolveContractPartyProfiles: CONTRACT_VARS.resolveContractPartyProfiles,
+  buildContractVariables: CONTRACT_VARS.buildContractVariables,
+  buildContractSampleVariables: CONTRACT_VARS.buildContractSampleVariables,
 };
