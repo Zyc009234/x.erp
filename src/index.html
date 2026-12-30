@@ -5871,7 +5871,7 @@ function resolveExactProductMatch(products, v, { activeOnly = false, allowed = n
       const rRes = resolveExactProductMatch(list, parsed.sku, { activeOnly, allowed, parseScanRules: false, allowName: false, skuOnly: false });
       if (rRes.p) {
         if (typeof window !== 'undefined') window._lastParsedScan = { raw: rawTrim, sku: parsed.sku, batchNo: parsed.batchNo, ruleName: parsed.ruleName, productId: rRes.p.id, at: Date.now() };
-        return { ...rRes, matchedCode: rRes.matchedCode || parsed.sku, parsedScan: parsed };
+        return { ...rRes, matchedCode: rRes.matchedCode !== undefined ? rRes.matchedCode : parsed.sku, parsedScan: parsed };
       }
       if (rRes.ambiguous || rRes.archivedOnly || rRes.disallowed || rRes.error) return { ...rRes, matchedCode: parsed.sku, parsedScan: parsed };
       if (typeof toast === 'function' && typeof db !== 'undefined' && db?.settings?.scanParseRules?.length) {
@@ -5905,8 +5905,44 @@ function resolveExactProductMatch(products, v, { activeOnly = false, allowed = n
     return { code: codeRaw };
   };
   const lblOf = p => typeof prodLabel === 'function' ? String(prodLabel(p) || '').trim() : '';
+  const resolveIdentity = (p, target, tier) => {
+    const trimmed = String(target || '').trim();
+    const tLow = _nc(trimmed).toLowerCase();
+    const tText = _nt(trimmed);
+    const packList = skuOnly ? [] : (p.units || []).filter(u => u && u.barcode);
+    const isDiffUnit = u => (String(u.name || '') !== String(p.unit || '')) || Math.abs((Number(u.rate) || 1) - 1) > 1e-8;
+    const finish = (mainBar, packUnits, skuHit, labelHit, nameHit) => {
+      if ((mainBar ? 1 : 0) + packUnits.length > 1) return { error: '条码对应多个单位，请核对商品档案' };
+      if (packUnits.length === 1) {
+        const pu = packUnits[0];
+        if ((skuHit || labelHit || nameHit) && isDiffUnit(pu)) {
+          return { error: '输入同时匹配商品名称/编码与包装条码（不同单位），请扫描完整条码或明确选择' };
+        }
+        return { matchedBy: 'pack_barcode', matchedUnit: pu.name || '', matchedRate: Number(pu.rate) || 1, matchedCode: pu.barcode };
+      }
+      if (mainBar) return { matchedBy: 'main_barcode', matchedUnit: p.unit || '', matchedRate: 1, matchedCode: p.barcode };
+      return { matchedBy: skuHit ? 'sku' : (labelHit ? 'label' : 'name'), matchedUnit: '', matchedRate: 1, matchedCode: '' };
+    };
+    if (tier === 'literal') {
+      const litEq = s => { const a = String(s || '').trim(); return !!(a && a === trimmed); };
+      return finish(
+        !skuOnly && litEq(p.barcode),
+        packList.filter(u => litEq(u.barcode)),
+        litEq(p.sku),
+        allowName && !skuOnly && litEq(lblOf(p)),
+        allowName && !skuOnly && litEq(p.name)
+      );
+    }
+    return finish(
+      !skuOnly && !!(p.barcode && _nc(p.barcode).toLowerCase() === tLow),
+      packList.filter(u => _nc(u.barcode).toLowerCase() === tLow),
+      !!(p.sku && _nc(p.sku).toLowerCase() === tLow),
+      allowName && !skuOnly && !!(lblOf(p) && _nt(lblOf(p)) === tText),
+      allowName && !skuOnly && !!(p.name && _nt(p.name) === tText)
+    );
+  };
   const isElig = p => (!activeOnly || !p.archived) && (!allowed || allowed(p));
-  const finalizeMatch = (hits, codeIds, tier) => {
+  const finalizeMatch = (hits, tier) => {
     // Sort eligible/active first for candidate display, but NEVER silently collapse multiple identity hits.
     const sorted = hits.slice().sort((a, b) => (isElig(b) ? 1 : 0) - (isElig(a) ? 1 : 0) || (a.archived ? 1 : 0) - (b.archived ? 1 : 0));
     if (sorted.length > 1) {
@@ -5920,35 +5956,37 @@ function resolveExactProductMatch(products, v, { activeOnly = false, allowed = n
     if (allowed && !allowed(p)) {
       return { p: null, disallowed: true, matchedTier: tier, matchedCode: rawTrim, candidates: [], error: '当前单据不能选择此商品，请检查商品类型或改选其他商品' };
     }
-    let effectiveCode = rawTrim;
-    if (codeIds.has(p.id)) {
-      const um = resolveUnitBarcode(p, rawTrim);
-      if (um.error) return { p: null, ambiguous: true, matchedTier: tier, candidates: [p], error: um.error };
-      effectiveCode = um.code;
-    }
-    return { p, matchedTier: tier, matchedCode: effectiveCode, ...(p.archived ? { archived: true } : {}) };
+    const idRes = resolveIdentity(p, rawTrim, tier);
+    if (idRes.error) return { p: null, ambiguous: true, matchedTier: tier, matchedCode: rawTrim, candidates: [p], error: idRes.error };
+    return {
+      p,
+      matchedTier: tier,
+      matchedBy: idRes.matchedBy,
+      matchedUnit: idRes.matchedUnit,
+      matchedRate: idRes.matchedRate,
+      matchedCode: idRes.matchedCode,
+      ...(p.archived ? { archived: true } : {}),
+    };
   };
   // Pass 1 (unified across code, label, name): ALL literal exact identities FIRST.
   // Any literal hit stops immediately so a folded SKU never overrides a literal name/label (or vice versa).
-  const litHits = [], litSeen = new Set(), litCodeIds = new Set();
+  const litHits = [], litSeen = new Set();
   for (const p of list) {
     const isCode = hasLitCode(p, rawTrim);
     const isName = allowName && !skuOnly && (lblOf(p) === rawTrim || String(p.name || '').trim() === rawTrim);
     if (!isCode && !isName) continue;
-    if (isCode) litCodeIds.add(p.id);
     if (!litSeen.has(p.id)) { litSeen.add(p.id); litHits.push(p); }
   }
-  if (litHits.length) return finalizeMatch(litHits, litCodeIds, 'literal');
+  if (litHits.length) return finalizeMatch(litHits, 'literal');
   // Pass 2 (unified across code, label, name): Folded identities ONLY when zero literal hits exist.
-  const foldHits = [], foldSeen = new Set(), foldCodeIds = new Set();
+  const foldHits = [], foldSeen = new Set();
   for (const p of list) {
     const isCode = hasNormCode(p);
     const isName = allowName && !skuOnly && (_nt(lblOf(p)) === vText || _nt(p.name) === vText);
     if (!isCode && !isName) continue;
-    if (isCode) foldCodeIds.add(p.id);
     if (!foldSeen.has(p.id)) { foldSeen.add(p.id); foldHits.push(p); }
   }
-  if (foldHits.length) return finalizeMatch(foldHits, foldCodeIds, 'folded');
+  if (foldHits.length) return finalizeMatch(foldHits, 'folded');
   return { p: null };
 }
 function findProductDetailed(v) {
@@ -6013,7 +6051,7 @@ function resolveComboProduct(index, raw, allowed, {skuOnly=false, agri=false, _f
   const _nt = typeof normSearchText === 'function' ? normSearchText : x => _nc(x).replace(/\s+/g, ' ').toLowerCase();
   const rawTrim = String(raw || '').trim();
   const value = _nc(rawTrim), q = value.toLowerCase(), qText = _nt(rawTrim);
-  const match = (rows, code, qr) => {
+  const match = (rows, code, tier, qr) => {
     const dedup = [], seen = new Set();
     for (const r of rows) { if (r && r.p && !seen.has(r.p.id)) { seen.add(r.p.id); dedup.push(r); } }
     const candidates = dedup.filter(r => allowed(r.p));
@@ -6029,15 +6067,43 @@ function resolveComboProduct(index, raw, allowed, {skuOnly=false, agri=false, _f
     if (!candidates.length) return {};
     const p = candidates[0].p;
     const rawCodeTrim = String(code || '').trim();
-    const normCodeLow = _nc(rawCodeTrim).toLowerCase();
-    const allUnits = [p, ...(p.units || [])].filter(u => u && u.barcode);
-    const litUnits = allUnits.filter(u => String(u.barcode).trim() === rawCodeTrim);
-    if (litUnits.length > 1) return {error:'条码对应多个单位，请核对商品档案'};
-    const foldedUnits = !litUnits.length ? allUnits.filter(u => _nc(u.barcode).toLowerCase() === normCodeLow) : [];
-    if (foldedUnits.length > 1) return {error:'条码对应多个单位，请核对商品档案'};
-    const units = litUnits.length ? litUnits : foldedUnits;
-    const outCode = units.length === 1 ? units[0].barcode : code;
-    return {p, code: outCode, qr};
+    if (!rawCodeTrim) {
+      return { p, code: '', matchedBy: qr ? 'qr' : 'name', matchedUnit: '', matchedRate: 1, qr };
+    }
+    const lblFn = x => typeof prodLabel === 'function' ? String(prodLabel(x) || '').trim() : '';
+    const tLow = _nc(rawCodeTrim).toLowerCase();
+    const tText = _nt(rawCodeTrim);
+    const packList = skuOnly ? [] : (p.units || []).filter(u => u && u.barcode);
+    const isDiffUnit = u => (String(u.name || '') !== String(p.unit || '')) || Math.abs((Number(u.rate) || 1) - 1) > 1e-8;
+    const finishId = (mainBar, packUnits, skuHit, labelHit, nameHit) => {
+      if ((mainBar ? 1 : 0) + packUnits.length > 1) return { error: '条码对应多个单位，请核对商品档案' };
+      if (packUnits.length === 1) {
+        const pu = packUnits[0];
+        if ((skuHit || labelHit || nameHit) && isDiffUnit(pu)) {
+          return { error: '输入同时匹配商品名称/编码与包装条码（不同单位），请扫描完整条码或明确选择' };
+        }
+        return { matchedBy: 'pack_barcode', matchedUnit: pu.name || '', matchedRate: Number(pu.rate) || 1, matchedCode: pu.barcode };
+      }
+      if (mainBar) return { matchedBy: 'main_barcode', matchedUnit: p.unit || '', matchedRate: 1, matchedCode: p.barcode };
+      return { matchedBy: skuHit ? 'sku' : (labelHit ? 'label' : 'name'), matchedUnit: '', matchedRate: 1, matchedCode: '' };
+    };
+    const idRes = (tier === 'literal')
+      ? finishId(
+          !skuOnly && !!(p.barcode && String(p.barcode).trim() === rawCodeTrim),
+          packList.filter(u => String(u.barcode).trim() === rawCodeTrim),
+          !!(p.sku && String(p.sku).trim() === rawCodeTrim),
+          !skuOnly && !!(lblFn(p) && lblFn(p) === rawCodeTrim),
+          !skuOnly && !!(p.name && String(p.name).trim() === rawCodeTrim)
+        )
+      : finishId(
+          !skuOnly && !!(p.barcode && _nc(p.barcode).toLowerCase() === tLow),
+          packList.filter(u => _nc(u.barcode).toLowerCase() === tLow),
+          !!(p.sku && _nc(p.sku).toLowerCase() === tLow),
+          !skuOnly && !!(lblFn(p) && _nt(lblFn(p)) === tText),
+          !skuOnly && !!(p.name && _nt(p.name) === tText)
+        );
+    if (idRes.error) return { error: idRes.error, code: rawCodeTrim, qr, candidates, ambiguous: true };
+    return { p, code: idRes.matchedCode, matchedBy: idRes.matchedBy, matchedUnit: idRes.matchedUnit, matchedRate: idRes.matchedRate, matchedTier: tier || 'folded', qr };
   };
   if (!value) return {};
   // P1-B: Parse scan rules on the RAW string BEFORE width/case normalization so full-width SKU delimiters/tokens stay intact.
@@ -6060,27 +6126,27 @@ function resolveComboProduct(index, raw, allowed, {skuOnly=false, agri=false, _f
   const litNameRows = nameRows.filter(r => String(r.p.name || '').trim() === rawTrim);
   // Pass 1 (unified across code, label, name): ALL literal exact identities FIRST.
   const litRows = [...litCodeRows, ...litLabelRows, ...litNameRows];
-  if (litRows.length) return match(litRows, rawTrim);
+  if (litRows.length) return match(litRows, rawTrim, 'literal');
   // Pass 2 (unified across code, label, name): Folded identities ONLY when zero literal hits exist.
   const foldCodeRows = (index.codes.get(q) || []).filter(r => r.sku === q || (!skuOnly && (r.barsLow || r.bars.map(b => _nc(b).toLowerCase())).includes(q)));
   const foldRows = [...foldCodeRows, ...labelRows, ...nameRows];
-  if (foldRows.length) return match(foldRows, rawTrim);
+  if (foldRows.length) return match(foldRows, rawTrim, 'folded');
   if (skuOnly) return {};
   const qr = agri && parseAgriQr(rawTrim);
   if (qr) {
     for (const code of [qr.barcode, qr.traceCode, qr.sku].filter(Boolean)) {
       const cTrim = String(code).trim(), cNorm = _nc(cTrim), cLow = cNorm.toLowerCase();
       const rows = (index.codes.get(cLow) || []).filter(r => r.sku === cLow || (r.barsLow || r.bars.map(b => _nc(b).toLowerCase())).includes(cLow));
-      if (rows.length) return match(rows, cTrim, qr);
+      if (rows.length) return match(rows, cTrim, 'folded', qr);
     }
     if (qr.regNo) {
       const rows = index.rows.filter(({p}) => [p.regNo,p.barcode].some(s => s?.toUpperCase() === qr.regNo) || p.remark?.toUpperCase().includes(qr.regNo));
-      if (rows.length) return match(rows, '', qr);
+      if (rows.length) return match(rows, '', 'folded', qr);
     }
     if (qr.name) {
       const rows = index.names.get(_nt(qr.name)) || [];
       const spec = qr.spec && rows.filter(r => r.p.spec === qr.spec);
-      if (rows.length) return match(spec || rows, '', qr);
+      if (rows.length) return match(spec || rows, '', 'folded', qr);
     }
   }
   return {qr};
@@ -6391,15 +6457,19 @@ function mountProductCombo(root, {getItems, apply, wh, exclude, create=false, ag
       const candidates=(result.candidates && result.candidates.length) ? result.candidates.slice(0,COMBO_LIMIT).map(r=>r.p)
         : archivedMasked ? found.shown : result.error ? [] : result.qr && result.p ? [result.p] : found.shown;
       const rows=candidates.map(p => {
-        const code = result.p === p || result.candidates ? result.code : unitByCode(p,raw) ? raw : '';
+        const isExact = result.p === p;
+        const code = isExact ? (result.code || '') : '';
+        const matchedBy = isExact ? (result.matchedBy || '') : 'pick';
+        const matchedUnit = isExact ? (result.matchedUnit ?? '') : '';
+        const matchedRate = isExact ? (result.matchedRate || 1) : 1;
         const meta=[p.sku,p.spec,p.color,p.brand];
         if (can('inv.view')) meta.push(num(whQty(p,wh?.()))+' '+p.unit);
         if (prices && canSalePrice() && p.price!=null) {
-          const unit=unitByCode(p,code)||quote?.unit(p)||p.unit;
+          const unit=(matchedUnit || (code ? unitByCode(p,code) : ''))||quote?.unit(p)||p.unit;
           const price=quote?quote.price(p,unit):p.price;
           meta.push((quote?'参考价 ':'基本单位售价 ')+money(price,salesCurrency())+'/'+(quote?unit:p.unit));
         }
-        return {p,code,qr:result.qr || null,title:p.name,sub:meta.filter(Boolean).join(' · ')};
+        return {p,code,matchedBy,matchedUnit,matchedRate,qr:result.qr || null,title:p.name,sub:meta.filter(Boolean).join(' · ')};
       });
       if (external && !result.p && !result.error) rows.push({title:raw?'使用输入内容':'清空',raw,action:true});
       if (create && comboCanCreate(raw,result,true)) rows.push({title:'保存单据时自动建档',raw,create:true,action:true});
@@ -6861,7 +6931,7 @@ function docModal(dir, productId, type0, src, editDoc) {
     if(typeof uxLabelTable==='function')uxLabelTable(tb);
     if (focusLast) focusComboRow(tb);
   };
-  const pick = (i, {p,code,qr,raw}, quiet) => {
+  const pick = (i, {p,code,qr,raw,matchedUnit}, quiet) => {
     const v = code || raw || '';
     if (!p) {
       if (v && dir === 'in' && can('prod.edit') && !qr) {
@@ -6879,7 +6949,7 @@ function docModal(dir, productId, type0, src, editDoc) {
     if (draft.items[i].productId && draft.items[i].productId !== p.id)
       Object.assign(draft.items[i], {batchNo:'',prodDate:'',expDate:'',serials:''});
     const pref = dir === 'in' && /采购/.test(String(type0 || '')) ? p.buyUnit : dir === 'out' && /销售/.test(String(type0 || '')) ? p.saleUnit : '';
-    const unit = unitByCode(p, v) || (unitValid(p, pref) ? pref : '') || p.unit;
+    const unit = (matchedUnit !== undefined ? matchedUnit : unitByCode(p, v)) || (unitValid(p, pref) ? pref : '') || p.unit;
     const dup = draft.items.findIndex((x, k) => k !== i && x.productId === p.id && (x.unit || p.unit) === unit && !qr && !p.serial && !draft.items[i].productId && !draft.items[i].autoCreateProduct &&
       [x,draft.items[i]].every(l=>!l.note&&!l.batchNo&&!l.prodDate&&!l.expDate&&!l.preferBatch&&!l.serials?.length&&!l.sourceLineId&&l.sourceLine==null) &&
       x.price===(co && p.cost!=null?+(p.cost*rateOf(p,unit)).toFixed(4):'') && (dir!=='out'||x.sale===outSalePrice(p,unit)));
@@ -8151,20 +8221,29 @@ function checkOpen(id) {
     tb.addEventListener('focusin', e => { const lk = e.target?.dataset?.lk || e.target?.closest?.('tr')?.dataset?.lk; if (lk) activeScanLk = lk; });
     tb.addEventListener('click', e => { const lk = e.target?.dataset?.lk || e.target?.closest?.('tr')?.dataset?.lk; if (lk) activeScanLk = lk; });
   }
-  const addScan = (p, code, inp) => {
+  const addScan = (p, scanMetaOrCode, inp) => {
     const lk = inp.dataset.lk || p.id;
     activeScanLk = lk;
-    const rawC = String(code || '').trim();
-    const _ncS = typeof normSearchCode === 'function' ? normSearchCode : x => String(x || '').trim();
-    const normCLow = _ncS(rawC).toLowerCase();
-    if (normCLow) {
-      const litU = [p, ...(p.units || [])].filter(u => u && u.barcode && String(u.barcode).trim() === rawC);
-      const uHits = litU.length ? litU : [p, ...(p.units || [])].filter(u => u && u.barcode && _ncS(u.barcode).toLowerCase() === normCLow);
-      if (uHits.length > 1) return { error: '条码对应多个单位，请核对商品档案' };
+    let add = 1;
+    if (scanMetaOrCode && typeof scanMetaOrCode === 'object' && scanMetaOrCode.matchedBy) {
+      const mRate = Number(scanMetaOrCode.matchedRate);
+      if (Number.isFinite(mRate) && mRate > 0) add = mRate;
+      else if (scanMetaOrCode.matchedUnit) add = rateOf(p, scanMetaOrCode.matchedUnit);
+      else add = 1;
+    } else {
+      const rawC = String((scanMetaOrCode && typeof scanMetaOrCode === 'object') ? (scanMetaOrCode.matchedCode || scanMetaOrCode.rawCode || '') : (scanMetaOrCode || '')).trim();
+      const _ncS = typeof normSearchCode === 'function' ? normSearchCode : x => String(x || '').trim();
+      const normCLow = _ncS(rawC).toLowerCase();
+      if (normCLow) {
+        const litU = [p, ...(p.units || [])].filter(u => u && u.barcode && String(u.barcode).trim() === rawC);
+        const uHits = litU.length ? litU : [p, ...(p.units || [])].filter(u => u && u.barcode && _ncS(u.barcode).toLowerCase() === normCLow);
+        if (uHits.length > 1) return { error: '条码对应多个单位，请核对商品档案' };
+      }
+      add = rateOf(p, unitByCode(p, rawC));
     }
     const lineObj = (o.lines || []).find(l => (l.lineId || (o.byBin ? `${l.productId}|${l.binId || '__unassigned__'}` : l.productId)) === lk)
       || (o.lines || []).find(l => l.productId === p.id);
-    const add = rateOf(p, unitByCode(p, code)), cur = cnt(lineObj);
+    const cur = cnt(lineObj);
     if (cur != null && !validCount(p,cur)) return {error:'请先修正该商品的实盘数量'};
     const counted = Math.round(((cur ?? 0) + add) * 10000) / 10000;
     counts[lk] = inp.value = String(counted);
@@ -8211,7 +8290,7 @@ function checkOpen(id) {
       const rawScan = String(code || '').trim();
       const scanRes = (_prodsCk && typeof resolveExactProductMatch === 'function')
         ? resolveExactProductMatch(_prodsCk, rawScan, { parseScanRules: true })
-        : (typeof findProductDetailed === 'function' ? findProductDetailed(rawScan) : { p: findProduct(rawScan) });
+        : (typeof findProductDetailed === 'function' ? findProductDetailed(rawScan) : { p: findProduct(rawScan), rawCode: rawScan });
       if (scanRes.ambiguous) return { error: scanRes.error || '匹配到多个商品，请核对编码或在列表中点选目标商品' };
       const p = scanRes.p;
       const inDocIds = new Set((o.lines || []).map(l => l.productId));
@@ -8221,7 +8300,7 @@ function checkOpen(id) {
       }
       const picked = pickScanInput(p);
       if (picked.error) return { error: picked.error };
-      return addScan(p, scanRes.matchedCode || rawScan, picked.inp);
+      return addScan(p, scanRes, picked.inp);
     };
   }
   $('#ckQ').addEventListener('keydown', e => {
@@ -8233,7 +8312,7 @@ function checkOpen(id) {
     const _prodsCk = typeof db !== 'undefined' && Array.isArray(db.products) ? db.products : null;
     const scanRes = (_prodsCk && typeof resolveExactProductMatch === 'function')
       ? resolveExactProductMatch(_prodsCk, code, { parseScanRules: true })
-      : (typeof findProductDetailed === 'function' ? findProductDetailed(code) : { p: findProduct(code) });
+      : (typeof findProductDetailed === 'function' ? findProductDetailed(code) : { p: findProduct(code), rawCode: code });
     if (scanRes.ambiguous) {
       filter();
       const names = (scanRes.candidates || []).slice(0, 3).map(x => x.name).join('、');
@@ -8246,13 +8325,12 @@ function checkOpen(id) {
       if (p && p.archived) return toast(`商品「${p.name}」已停用且不在本盘点单中`, 'error');
       return toast(p ? `本盘点单中没有该商品：${p.name}（${code}）` : '本盘点单中没有该商品：' + code, 'error');
     }
-    const effectiveCode = scanRes.matchedCode || code;
     const picked = pickScanInput(p);
     if ($('#ckLoop') && $('#ckLoop').checked) {  // 扫码累加：一次 +1，箱条码 + 一箱的数量
       e.target.value = '';
       if (picked.error) return toast(picked.error, 'error');
       const inp = picked.inp;
-      const result = addScan(p, effectiveCode, inp);
+      const result = addScan(p, scanRes, inp);
       if (result.error) return toast(result.error, 'error');
       const tr = inp.closest('tr'); tr.scrollIntoView({block:'center'});
       tr.style.background = 'var(--primary-soft, rgba(99,102,241,.12))'; setTimeout(() => { tr.style.background = ''; }, 600);
@@ -12255,9 +12333,9 @@ function transferModal() {
     $('#tQty').textContent = num(sum(draft.items.filter(i => i.productId), i => +i.qty || 0));
     if (focusLast) focusComboRow(tb);
   };
-  const pick = (i, {p,code:v}, quiet) => {
+  const pick = (i, {p,code:v,matchedUnit}, quiet) => {
     if (draft.items[i].productId !== p.id) draft.items[i].serials = '';
-    const unit = unitByCode(p, v) || p.unit;
+    const unit = (matchedUnit !== undefined ? matchedUnit : unitByCode(p, v)) || p.unit;
     const dup = draft.items.findIndex((x, k) => k !== i && x.productId === p.id && (x.unit || p.unit) === unit);
     if (dup >= 0) { draft.items[dup].qty = (+draft.items[dup].qty || 0) + 1; draft.items[i] = blank(); renderRows(true); if (!quiet) toast(p.name + ' 已在明细中，数量 +1', 'info'); return; }
     Object.assign(draft.items[i], {productId:p.id, unit});
@@ -16290,7 +16368,7 @@ function orderModal(kind, id, srcId0, options = {}) {
     });
     curParty = np;
   };
-  const pick = (i, {p,code,qr,raw}, quiet) => {
+  const pick = (i, {p,code,qr,raw,matchedUnit}, quiet) => {
     const v = code || raw || '';
     const row=draft.items[i];
     if(row.productId!==p?.id || row.autoCreateProduct)Object.assign(row,{lineDiscount:'',taxRate:'',taxCategory:'normal',deductible:false,agQuoteError:'',agQuotePending:false,agQuoteSeq:(row.agQuoteSeq||0)+1});
@@ -16307,7 +16385,7 @@ function orderModal(kind, id, srcId0, options = {}) {
       draft.items[i].productId = ''; draft.items[i].autoCreateProduct = false; draft.items[i].productName = ''; renderItems(); return false;
     }
     draft.items[i].autoCreateProduct = false; draft.items[i].productName = '';
-    const unit = unitByCode(p, v) || defaultUnitFor(p, kind);
+    const unit = (matchedUnit !== undefined ? matchedUnit : unitByCode(p, v)) || defaultUnitFor(p, kind);
     Object.assign(draft.items[i], {productId:p.id, unit, price:priceOf(p, unit),priceEdited:false,agAutomaticPrice:null});
     if (i === draft.items.length - 1) draft.items.push(blank());
     renderItems(true);agApplyPrice(kind,draft.items[i],renderItems);
@@ -28774,14 +28852,23 @@ function uxRequestEditor(){
               select.append(new Option([res.p.sku,res.p.name,res.p.color,res.p.spec].filter(Boolean).join(' · '),res.p.id));
             }
           }
-          select.value=res.p.id;select.onchange();return;
+          select.value=res.p.id;select.onchange();
+          if(hint){
+            const lbl=[res.p.sku,res.p.name].filter(Boolean).join(' · ');
+            hint.textContent=res.parsedScan?.matched
+              ?`已按扫码规则「${res.parsedScan.ruleName||'扫码规则'}」自动选中：${lbl}${res.parsedScan.batchNo?`（批次 ${res.parsedScan.batchNo}）`:''}`
+              :`已选中：${lbl}`;
+          }
+          return;
         }
         if(hint){
           hint.textContent=res.archivedOnly
             ?`商品「${res.candidates?.[0]?.name||rawQ}」已停用，不可自动选用`
             :res.ambiguous
-              ?`匹配到 ${res.candidates.length} 个商品，请在下方下拉框中明确点选`
-              :`已筛选 ${lastAll.length} 个候选商品，请在下拉框中点击确认选择`;
+              ?(res.candidates?.length>1?`匹配到 ${res.candidates.length} 个商品，请在下方下拉框中明确点选`:(res.error||'存在条码或单位冲突，请核对商品档案'))
+              :res.error
+                ?res.error
+                :`已筛选 ${lastAll.length} 个候选商品，请在下拉框中点击确认选择`;
         }
       });
     }

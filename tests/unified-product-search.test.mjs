@@ -1081,6 +1081,8 @@ test('Dot 11:08 P1: unified literal-first identity (name vs folded SKU), literal
   prKeydown({ key: 'Enter', isComposing: false, keyCode: 13, preventDefault() {} });
   assert.equal(select.value, 'p_comp', 'PR Enter must resolve composite scan label even when lastAll was empty');
   assert.equal(prChanged, 1);
+  assert.doesNotMatch(hintEl.textContent, /未找到匹配在用商品/, 'P2: successful composite scan must update hint text');
+  assert.match(hintEl.textContent, /已按扫码规则.*COMP01.*复合标签商品/);
 
   // Archived literal target when lastAll is empty still shows archived warning instead of silently returning
   select.value = '';
@@ -1089,4 +1091,109 @@ test('Dot 11:08 P1: unified literal-first identity (name vs folded SKU), literal
   prKeydown({ key: 'Enter', isComposing: false, keyCode: 13, preventDefault() {} });
   assert.equal(select.value, '');
   assert.match(hintEl.textContent, /已停用/);
+});
+
+test('Dot 19:39 P1+P2: mixed-width literal name matching own pack barcode stays rate=1 (+1, NOT +10), explicit matchedBy/matchedUnit/matchedRate propagation, folded unit-conflict error, and PR hint', () => {
+  const afterHtml = fs.readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  const pMix = {
+    id: 'p_mix',
+    sku: 'SKU-MIX',
+    name: 'ＢＯＸ－１',
+    unit: '件',
+    barcode: 'MAIN-MIX',
+    units: [{ name: '箱', rate: 10, barcode: 'BOX-1' }],
+  };
+  const pSameSkuBar = {
+    id: 'p_same',
+    sku: 'SAME-01',
+    name: '同码品',
+    unit: '件',
+    barcode: 'SAME-01',
+    units: [],
+  };
+  const pPackRule = {
+    id: 'p_rule',
+    sku: 'RL-01',
+    name: '规则多单位',
+    unit: '个',
+    barcode: 'RL-MAIN',
+    units: [{ name: '箱', rate: 12, barcode: 'RL-BOX' }],
+  };
+  const h = createHarness(afterHtml, [pMix, pSameSkuBar, pPackRule], true);
+
+  // 1) Literal mixed-width name 'ＢＯＸ－１' -> matchedBy='name', rate=1, code='', NOT pack_barcode rate=10!
+  const exactName = h.ctx.resolveExactProductMatch([pMix, pSameSkuBar, pPackRule], 'ＢＯＸ－１', { parseScanRules: true });
+  assert.equal(exactName.p?.id, 'p_mix');
+  assert.equal(exactName.matchedTier, 'literal');
+  assert.equal(exactName.matchedBy, 'name');
+  assert.equal(exactName.matchedUnit, '');
+  assert.equal(exactName.matchedRate, 1);
+  assert.equal(exactName.matchedCode, '');
+
+  const comboName = h.ctx.resolveComboProduct(h.idx, 'ＢＯＸ－１', () => true);
+  assert.equal(comboName.p?.id, 'p_mix');
+  assert.equal(comboName.matchedBy, 'name');
+  assert.equal(comboName.matchedUnit, '');
+  assert.equal(comboName.matchedRate, 1);
+  assert.equal(comboName.code, '');
+
+  // 2) Literal pack barcode 'BOX-1' -> matchedBy='pack_barcode', unit='箱', rate=10!
+  const exactPack = h.ctx.resolveExactProductMatch([pMix, pSameSkuBar, pPackRule], 'BOX-1', { parseScanRules: true });
+  assert.equal(exactPack.p?.id, 'p_mix');
+  assert.equal(exactPack.matchedBy, 'pack_barcode');
+  assert.equal(exactPack.matchedUnit, '箱');
+  assert.equal(exactPack.matchedRate, 10);
+  assert.equal(exactPack.matchedCode, 'BOX-1');
+
+  const comboPack = h.ctx.resolveComboProduct(h.idx, 'BOX-1', () => true);
+  assert.equal(comboPack.p?.id, 'p_mix');
+  assert.equal(comboPack.matchedBy, 'pack_barcode');
+  assert.equal(comboPack.matchedUnit, '箱');
+  assert.equal(comboPack.matchedRate, 10);
+
+  // 3) Literal main barcode 'MAIN-MIX' -> matchedBy='main_barcode', unit='件', rate=1
+  const exactMain = h.ctx.resolveExactProductMatch([pMix, pSameSkuBar, pPackRule], 'MAIN-MIX', { parseScanRules: true });
+  assert.equal(exactMain.matchedBy, 'main_barcode');
+  assert.equal(exactMain.matchedUnit, '件');
+  assert.equal(exactMain.matchedRate, 1);
+
+  // 4) Folded input 'box-1' (neither literal name nor literal pack barcode) -> unit-conflict error!
+  const foldConflict = h.ctx.resolveExactProductMatch([pMix, pSameSkuBar, pPackRule], 'box-1', { parseScanRules: true });
+  assert.equal(foldConflict.p, null);
+  assert.equal(foldConflict.ambiguous, true);
+  assert.match(foldConflict.error, /不同单位/);
+  const comboFoldConflict = h.ctx.resolveComboProduct(h.idx, 'box-1', () => true);
+  assert.equal(comboFoldConflict.p, undefined);
+  assert.equal(comboFoldConflict.ambiguous, true);
+  assert.match(comboFoldConflict.error, /不同单位/);
+
+  // 5) Same product SKU === main barcode -> rate 1 cleanly, zero false conflict
+  const sameRes = h.ctx.resolveExactProductMatch([pMix, pSameSkuBar, pPackRule], 'SAME-01', { parseScanRules: true });
+  assert.equal(sameRes.p?.id, 'p_same');
+  assert.equal(sameRes.matchedRate, 1);
+
+  // 6) Verify prodLabel literal match uses rate 1, not pack barcode
+  const lbl = vm.runInContext('prodLabel', h.ctx)(pMix);
+  const lblRes = h.ctx.resolveExactProductMatch([pMix, pSameSkuBar, pPackRule], lbl, { parseScanRules: true });
+  assert.equal(lblRes.p?.id, 'p_mix');
+  assert.equal(lblRes.matchedRate, 1);
+
+  // 7) Composite scan rule matching SKU vs matching pack barcode preserves exact matchedBy/unit/rate
+  vm.runInContext(extractFunc(afterHtml, 'parseScanCodeByRules'), h.ctx);
+  h.ctx.db.settings = { scanParseRules: [{ id: 'r1', name: '竖线分隔', enabled: true, mode: 'delimiter', delimiter: '|', skuIndex: 0, batchIndex: 1 }] };
+  const ruleSku = h.ctx.resolveExactProductMatch([pMix, pSameSkuBar, pPackRule], 'RL-01|LOT1', { parseScanRules: true });
+  assert.equal(ruleSku.p?.id, 'p_rule');
+  assert.equal(ruleSku.matchedBy, 'sku');
+  assert.equal(ruleSku.matchedRate, 1);
+  assert.equal(ruleSku.matchedCode, '');
+  const rulePack = h.ctx.resolveExactProductMatch([pMix, pSameSkuBar, pPackRule], 'RL-BOX|LOT1', { parseScanRules: true });
+  assert.equal(rulePack.p?.id, 'p_rule');
+  assert.equal(rulePack.matchedBy, 'pack_barcode');
+  assert.equal(rulePack.matchedUnit, '箱');
+  assert.equal(rulePack.matchedRate, 12);
+
+  // 8) Verify stocktake addScan & pickers consume matchedRate / matchedUnit directly (no secondary re-folding)
+  assert.match(afterHtml, /return addScan\(p,\s*scanRes,\s*picked\.inp\);/);
+  assert.match(afterHtml, /const result = addScan\(p,\s*scanRes,\s*inp\);/);
+  assert.match(afterHtml, /matchedUnit !== undefined \? matchedUnit : unitByCode\(p,\s*v\)/);
 });
