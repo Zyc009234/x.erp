@@ -13052,11 +13052,19 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
   const unitFixUndoStack = [];
   let catSearchQuery = '';
   let catViewMode = 'all'; // 'all' | 'pending' | 'resolved'
-  let locateRowFilter = null; // { label, rowNosSet }
+  let locateRowFilter = null; // { kind: 'category', rawCategory, label } | { kind: 'rows', label, rowNosSet }
+  let tablePage = 1;
+  const TABLE_PAGE_SIZE = 100;
+  let tableShowAll = false;
   let lastBatchReport = null; // { op, total, succeeded, failed }
   let lastCommitError = '';
   let pendingBatchCreate = null; // { parent, items, confirmSameLeaf }
   let commitInFlight = false;
+  let previewInFlight = false;
+  let previewError = '';
+  let verifiedSnapshot = null; // { key, payload } exact snapshot of latest completed valid preview
+  let modalMounted = false;
+  let modalCancelled = false;
   let lastSrv = null;
   let lastRefreshToken = 0;
   const catBadgeColor = st => ({
@@ -13066,29 +13074,82 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
     ambiguous: 'orange', conflict: 'red', unmatched: 'orange', error: 'red',
   }[st] || 'gray');
   const normCatCmp = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
-  const fmtRowNos = (rowNos, totalCount) => {
+  const fmtRowNos = (rowNos, totalCount, truncated = false) => {
     const arr = Array.isArray(rowNos) ? rowNos : [];
+    const total = totalCount || arr.length;
     if (!arr.length) return '';
     const head = arr.slice(0, 8).join('、');
-    const rest = arr.length > 8 ? ` 等共 ${totalCount || arr.length} 行` : (totalCount && totalCount > arr.length ? ` 等共 ${totalCount} 行` : '');
-    return `第 ${head}${rest} 行`;
+    if (arr.length > 8 || total > arr.length || truncated) {
+      return `第 ${head} 行（仅列前 8 个行号，共 ${total} 行）`;
+    }
+    return `第 ${head} 行`;
   };
+  const snapshotImportPayload = () => {
+    const sortedRes = {};
+    for (const k of Object.keys(catResolutions).sort()) {
+      const v = catResolutions[k];
+      sortedRes[k] = v && typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v;
+    }
+    const payload = {
+      rows: JSON.parse(JSON.stringify(rows)),
+      update: !!update,
+      forceCostUpdate: !!forceCostUpdate,
+      ...(targetWh ? { wh: targetWh } : {}),
+      strictCategoryMatch: true,
+      categoryResolutions: sortedRes,
+    };
+    return { key: JSON.stringify(payload), payload };
+  };
+  const invalidateVerifiedPreview = (reason = '正在校验最新预览，校验完成前不可确认导入') => {
+    verifiedSnapshot = null;
+    const goBtn = typeof $ === 'function' ? $('#imGo') : null;
+    if (goBtn) {
+      goBtn.disabled = true;
+      goBtn.title = reason;
+      if ('textContent' in goBtn) goBtn.textContent = '预览校验中…';
+    }
+    const stBar = typeof $ === 'function' ? $('#imPreviewStatus') : null;
+    if (stBar && stBar.style) {
+      stBar.style.display = 'block';
+      stBar.textContent = reason + '…';
+    }
+  };
+  const cancelModalSession = () => { modalCancelled = true; ++lastRefreshToken; verifiedSnapshot = null; previewInFlight = false; };
   const renderServerPreviewModal = async (opts = {}) => {
-    const token = ++lastRefreshToken;
+    const isReuse = !!opts.reuseSrv;
+    const token = isReuse ? lastRefreshToken : ++lastRefreshToken;
+    let reqSnap = null;
     let srv = opts.reuseSrv || null;
     if (!srv) {
+      reqSnap = snapshotImportPayload();
+      previewInFlight = true;
+      previewError = '';
+      invalidateVerifiedPreview('正在校验最新预览，校验完成前不可确认导入');
       try {
-        srv = await api('POST', '/api/products/import/preview', {
-          rows, update, forceCostUpdate,
-          ...(targetWh ? { wh: targetWh } : {}),
-          strictCategoryMatch: true,
-          categoryResolutions: catResolutions,
-        });
+        srv = await api('POST', '/api/products/import/preview', reqSnap.payload);
       } catch (e) {
-        return toast('导入预览校验失败：' + (e?.message || e), 'error');
+        if (token !== lastRefreshToken || modalCancelled) return;
+        previewInFlight = false;
+        verifiedSnapshot = null;
+        previewError = e?.message || String(e);
+        toast('导入预览校验失败：' + previewError, 'error');
+        if (lastSrv) {
+          srv = lastSrv;
+        } else {
+          return;
+        }
       }
-      if (token !== lastRefreshToken) return;
-      lastSrv = srv;
+      if (token !== lastRefreshToken || modalCancelled) return;
+      if (modalMounted && typeof document !== 'undefined' && document && typeof document.querySelector === 'function' && !$('#imGo')) {
+        modalCancelled = true;
+        verifiedSnapshot = null;
+        previewInFlight = false;
+        return;
+      }
+      if (!previewError) {
+        previewInFlight = false;
+        lastSrv = srv;
+      }
     }
     if (opts.buildReportFor && Array.isArray(opts.buildReportFor.targets)) {
       const grpByRaw = new Map((Array.isArray(srv?.categoryGroups) ? srv.categoryGroups : []).map(g => [g.rawCategory, g]));
@@ -13161,6 +13222,13 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
     const selUnitFixList = unitErrRows.filter(x => selectedUnitFixRows.has(x.rowIdx));
     const cnt = k => checked.filter(x => x.st === k).length, errs = cnt('错误');
     const hasBlockingErr = errs > 0 || !!defWhErr || !!catLimitErr || srvCanConfirm === false;
+    const liveSnapNow = snapshotImportPayload();
+    if (!isReuse && !previewError) {
+      verifiedSnapshot = (!hasBlockingErr && srvCanConfirm === true && reqSnap && liveSnapNow.key === reqSnap.key) ? reqSnap : null;
+    } else if (previewError || hasBlockingErr || (verifiedSnapshot && verifiedSnapshot.key !== liveSnapNow.key)) {
+      verifiedSnapshot = null;
+    }
+    const canActuallyConfirm = !hasBlockingErr && !commitInFlight && !previewInFlight && !previewError && !!verifiedSnapshot && verifiedSnapshot.key === liveSnapNow.key;
     const errBadgeCount = errs > 0 ? errs : ((defWhErr || catLimitErr) ? 1 : 0);
     const needCatGroups = catGroups.filter(g => g.blocking);
     const autoCatGroups = catGroups.filter(g => !g.blocking);
@@ -13374,15 +13442,30 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       ${needVisHtml}
       ${visAutoGroups.length ? `<details style="border-top:1px solid var(--border)" ${autoOpen ? 'open' : ''}><summary class="sub-t" style="padding:7px 12px;cursor:pointer;user-select:none">展开查看/修改已自动匹配或已决策的 ${visAutoGroups.length} 组分类</summary>${autoVisHtml}</details>` : ''}
     </div>` : '';
+    const rowMatchesLocate = x => {
+      if (!locateRowFilter) return true;
+      if (locateRowFilter.kind === 'category') return x.rawCategory === locateRowFilter.rawCategory;
+      return !!(locateRowFilter.rowNosSet && locateRowFilter.rowNosSet.has(x.rowNo));
+    };
+    const locatedTotal = locateRowFilter ? checked.filter(rowMatchesLocate).length : 0;
     const locateBannerHtml = locateRowFilter ? `<div id="imLocateBanner" class="note blue" style="margin-bottom:8px;display:flex;align-items:center;gap:8px;padding:6px 10px;font-size:12px">
-      <span>正在定位分类组：<b>${esc(locateRowFilter.label)}</b>（共 ${locateRowFilter.rowNosSet.size} 行）</span>
+      <span>正在定位${locateRowFilter.kind === 'category' ? '分类组' : '行'}：<b>${esc(locateRowFilter.label)}</b>（共 ${locatedTotal} 行）</span>
       <button type="button" class="btn sm" id="imClearLocateBtn" style="margin-left:auto">清除定位显示全部</button>
     </div>` : '';
+    const previewStatusHtml = `<div id="imPreviewStatus" class="note blue" style="margin-bottom:8px;display:${previewInFlight ? 'block' : 'none'};font-size:12px">正在校验最新预览，校验完成前不可确认导入…</div>`;
+    const previewErrHtml = previewError ? `<div id="imPreviewErr" class="note red" style="margin-bottom:8px;display:flex;align-items:center;gap:8px;font-size:12px">
+      <span>预览校验失败，未确认最新结果前不可提交：${esc(previewError)}</span>
+      <button type="button" class="btn sm" id="imRetryPreviewErrBtn" style="margin-left:auto">重新校验预览</button>
+    </div>` : '';
     const colSpan = 19 + (co ? 2 : 0) + (sp ? 1 : 0);
+    const modalEl = typeof $ === 'function' ? $('#modal') : null;
+    if (modalEl && modalEl._onClose === cancelModalSession) modalEl._onClose = null;
     openModal(`${modalHead('导入预览 · ' + esc(fileName))}<div class="m-body" style="padding-top:12px">
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">${badge('新增 ' + cnt('新增'), 'green')}${badge('更新 ' + cnt('更新'), 'blue')}${cnt('跳过') ? badge('跳过 ' + cnt('跳过'), 'gray') : ''}${errBadgeCount ? badge('错误/待处理 ' + errBadgeCount, 'red') : ''}
         <span class="sub-t">共 ${rows.length} 行${targetWh ? ` · 默认仓库：<b>${esc(defWhErr ? defWhErr : defWhLabel)}</b>` : ''}${!co && !sp ? '；你没有查看价格的权限，价格列不会导入' : !co ? '；无成本权限，成本列不会导入' : ''}${forceCostUpdate ? ' · <b class="neg">已开启覆盖有库存商品成本价</b>' : ''}</span>
         <label class="chk" style="margin-left:auto"><input type="checkbox" id="imOnlyErr" ${errs > 0 && !locateRowFilter ? 'checked' : ''}>只看错误/待处理${errs ? `（${errs}）` : ''}</label></div>
+      ${previewStatusHtml}
+      ${previewErrHtml}
       ${defWhErr ? `<div class="note red" style="margin-bottom:10px">${esc(defWhErr)}</div>` : ''}
       ${catLimitErr ? `<div class="note red" style="margin-bottom:10px">${esc(catLimitErr)}</div>` : ''}
       ${commitErrHtml}
@@ -13390,11 +13473,15 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       ${blockingSummaryHtml}
       ${catPanelHtml}
       ${locateBannerHtml}
-      <div class="table-wrap" id="imTableWrap" style="max-height:46vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>结果</th><th>编码</th><th>名称</th><th>规格</th><th>品牌</th><th>Excel原分类</th><th>系统匹配路径</th><th>分类状态</th><th>单位</th>${co ? '<th class="num">供应商单价</th><th class="num">成本价</th>' : ''}${sp ? '<th class="num">销售价</th>' : ''}<th class="num">期初库存</th><th>目标仓库</th><th class="num">安全库存</th><th>条码</th><th>辅助单位</th><th>说明</th></tr></thead><tbody id="imRows"></tbody></table></div></div>
+      <div class="table-wrap" id="imTableWrap" style="max-height:46vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>结果</th><th>编码</th><th>名称</th><th>规格</th><th>品牌</th><th>Excel原分类</th><th>系统匹配路径</th><th>分类状态</th><th>单位</th>${co ? '<th class="num">供应商单价</th><th class="num">成本价</th>' : ''}${sp ? '<th class="num">销售价</th>' : ''}<th class="num">期初库存</th><th>目标仓库</th><th class="num">安全库存</th><th>条码</th><th>辅助单位</th><th>说明</th></tr></thead><tbody id="imRows"></tbody></table></div>
+      <div id="imTablePager" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:12px"></div></div>
       <div class="m-foot"><button class="btn" style="margin-right:auto" data-act="importOpen">重新选择</button><button class="btn" data-act="closeModal">取消</button>
-      <button class="btn primary" id="imGo" ${(hasBlockingErr || commitInFlight) ? 'disabled title="请先处理分类待选/冲突项或表格错误"' : ''}>确认导入</button></div>`, 'xl');
+      <button class="btn primary" id="imGo" ${!canActuallyConfirm ? `disabled title="${esc(previewInFlight ? '正在校验最新预览，请稍候' : previewError ? '预览校验失败，请重新校验' : '请先处理分类待选/冲突项或表格错误')}"` : ''}>${previewInFlight ? '预览校验中…' : '确认导入'}</button></div>`, 'xl');
+    if (modalEl) modalEl._onClose = cancelModalSession;
+    modalMounted = true;
     const rerenderLocal = () => renderServerPreviewModal({ reuseSrv: lastSrv });
     if ($('#imRetryPreviewBtn')) $('#imRetryPreviewBtn').onclick = () => { lastCommitError = ''; renderServerPreviewModal(); };
+    if ($('#imRetryPreviewErrBtn')) $('#imRetryPreviewErrBtn').onclick = () => { previewError = ''; renderServerPreviewModal(); };
     if ($('#imCatSearch')) {
       const sEl = $('#imCatSearch');
       sEl.oninput = () => {
@@ -13421,7 +13508,8 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
     qsa('.im-uf-locate').forEach(btn => {
       btn.onclick = () => {
         const rn = Number(btn.dataset.rowNo);
-        locateRowFilter = { label: `第 ${rn} 行`, rowNosSet: new Set([rn]) };
+        locateRowFilter = { kind: 'rows', label: `第 ${rn} 行`, rowNosSet: new Set([rn]) };
+        tablePage = 1; tableShowAll = false;
         rerenderLocal();
         const tw = $('#imTableWrap');
         if (tw) tw.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -13584,7 +13672,7 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       lastCommitError = '';
       renderServerPreviewModal();
     };
-    if ($('#imClearLocateBtn')) $('#imClearLocateBtn').onclick = () => { locateRowFilter = null; rerenderLocal(); };
+    if ($('#imClearLocateBtn')) $('#imClearLocateBtn').onclick = () => { locateRowFilter = null; tablePage = 1; tableShowAll = false; rerenderLocal(); };
     orderedGroups.forEach((g, gi) => {
       const chk = qs(`.im-cat-chk[data-gi="${gi}"]`);
       if (chk) chk.onchange = () => {
@@ -13595,7 +13683,9 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       };
       const locBtn = qs(`.im-cat-locate[data-gi="${gi}"]`);
       if (locBtn) locBtn.onclick = () => {
-        locateRowFilter = { label: g.rawCategory, rowNosSet: new Set(g.rowNos || []) };
+        // P2: Filter by exact rawCategory across ALL rows (never rely on any truncated rowNos cap)
+        locateRowFilter = { kind: 'category', rawCategory: g.rawCategory, label: g.rawCategory };
+        tablePage = 1; tableShowAll = false;
         rerenderLocal();
         const tw = $('#imTableWrap');
         if (tw) tw.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -13642,37 +13732,60 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
     });
     const drawPreview = onlyErr => {
       let list = checked;
-      if (locateRowFilter) list = list.filter(x => locateRowFilter.rowNosSet.has(x.rowNo));
+      if (locateRowFilter) list = list.filter(rowMatchesLocate);
       else if (onlyErr) list = list.filter(x => x.st === '错误' || x.catBlocking);
       const tb = $('#imRows'); if (!tb) return;
+      const pager = $('#imTablePager');
       if (!list.length) {
         tb.innerHTML = `<tr><td colspan="${colSpan}" class="sub-t" style="text-align:center;padding:24px">${locateRowFilter ? '未找到定位行' : `全部 ${rows.length} 行校验通过，无错误或待处理项（取消勾选「只看错误/待处理」可预览全部数据）`}</td></tr>`;
+        if (pager) pager.innerHTML = '';
         return;
       }
-      tb.innerHTML = list.map(x => {
+      const total = list.length;
+      const totalPages = Math.max(1, Math.ceil(total / TABLE_PAGE_SIZE));
+      if (tablePage > totalPages) tablePage = totalPages;
+      if (tablePage < 1) tablePage = 1;
+      const start = tableShowAll ? 0 : (tablePage - 1) * TABLE_PAGE_SIZE;
+      const end = tableShowAll ? total : Math.min(total, start + TABLE_PAGE_SIZE);
+      const pageRows = list.slice(start, end);
+      tb.innerHTML = pageRows.map(x => {
         const whCell = x.whStatus === 'error'
           ? `<td class="neg">仓库错误：${esc(x.whError || x.r.wh || targetWh)}</td>`
           : (x.whStatus === 'pending'
             ? `<td class="sub-t">待校验${x.r.wh ? `（${esc(x.r.wh)}）` : ''}</td>`
             : `<td>${esc(x.whName)}</td>`);
-        return `<tr${locateRowFilter && locateRowFilter.rowNosSet.has(x.rowNo) ? ' style="background:var(--primary-soft)"' : ''}><td class="sub-t">${x.rowNo}</td><td>${badge(x.st, {新增:'green', 更新:'blue', 跳过:'gray', 错误:'red'}[x.st])}</td><td>${esc(x.r.sku)}</td><td>${esc(x.r.name)}</td><td>${esc(x.r.spec)}</td><td>${esc(x.r.brand)}</td><td>${esc(x.rawCategory || '（空）')}</td><td>${esc(x.matchedCategory || '—')}</td><td>${badge(x.catStatusLabel || x.catStatus || '—', catBadgeColor(x.catStatus))}</td><td>${esc(x.r.unit)}</td>
+        return `<tr${locateRowFilter && rowMatchesLocate(x) ? ' style="background:var(--primary-soft)"' : ''}><td class="sub-t">${x.rowNo}</td><td>${badge(x.st, {新增:'green', 更新:'blue', 跳过:'gray', 错误:'red'}[x.st])}</td><td>${esc(x.r.sku)}</td><td>${esc(x.r.name)}</td><td>${esc(x.r.spec)}</td><td>${esc(x.r.brand)}</td><td>${esc(x.rawCategory || '（空）')}</td><td>${esc(x.matchedCategory || '—')}</td><td>${badge(x.catStatusLabel || x.catStatus || '—', catBadgeColor(x.catStatus))}</td><td>${esc(x.r.unit)}</td>
         ${co ? `<td class="num">${esc(x.r.supplierPrice)}</td><td class="num">${esc(x.r.cost)}</td>` : ''}${sp ? `<td class="num">${esc(x.r.price)}</td>` : ''}<td class="num">${esc(x.r.stock)}</td>${whCell}<td class="num">${esc(x.r.safety)}</td><td>${esc(x.r.barcode)}</td><td>${esc(x.r.units)}</td><td class="${x.st === '错误' ? 'neg' : 'sub-t'}">${esc(x.msg)}</td></tr>`;
       }).join('');
+      if (pager) {
+        if (total > TABLE_PAGE_SIZE) {
+          pager.innerHTML = `<span class="sub-t">共 ${total} 行 · 当前显示第 ${start + 1}–${end} 行${tableShowAll ? '（已全部展开）' : `（第 ${tablePage}/${totalPages} 页）`}</span>
+            ${!tableShowAll ? `<button type="button" class="btn sm" id="imPgPrev" ${tablePage <= 1 ? 'disabled' : ''}>上一页</button><button type="button" class="btn sm" id="imPgNext" ${tablePage >= totalPages ? 'disabled' : ''}>下一页</button><button type="button" class="btn sm" id="imPgAll">显示全部 ${total} 行</button>` : `<button type="button" class="btn sm" id="imPgPaged">恢复分页（每页 ${TABLE_PAGE_SIZE} 行）</button>`}`;
+          if ($('#imPgPrev')) $('#imPgPrev').onclick = () => { if (tablePage > 1) { tablePage--; drawPreview(onlyErr); } };
+          if ($('#imPgNext')) $('#imPgNext').onclick = () => { if (tablePage < totalPages) { tablePage++; drawPreview(onlyErr); } };
+          if ($('#imPgAll')) $('#imPgAll').onclick = () => { tableShowAll = true; drawPreview(onlyErr); };
+          if ($('#imPgPaged')) $('#imPgPaged').onclick = () => { tableShowAll = false; tablePage = 1; drawPreview(onlyErr); };
+        } else {
+          pager.innerHTML = `<span class="sub-t">共 ${total} 行</span>`;
+        }
+      }
     };
     drawPreview(errs > 0 && !locateRowFilter);
-    if ($('#imOnlyErr')) $('#imOnlyErr').onchange = () => { locateRowFilter = null; drawPreview($('#imOnlyErr').checked); };
+    if ($('#imOnlyErr')) $('#imOnlyErr').onchange = () => { locateRowFilter = null; tablePage = 1; tableShowAll = false; drawPreview($('#imOnlyErr').checked); };
     $('#imGo').onclick = async () => {
-      if (commitInFlight || hasBlockingErr) return;
+      const snap = verifiedSnapshot;
+      const curKey = snapshotImportPayload().key;
+      if (commitInFlight || previewInFlight || previewError || hasBlockingErr || !snap || snap.key !== curKey) {
+        if ($('#imGo')) $('#imGo').disabled = true;
+        return toast('预览结果尚未完成或已变化，请等待最新预览通过后再确认导入', 'error');
+      }
       commitInFlight = true;
       $('#imGo').disabled = true;
       try {
-        const res = await api('POST', '/api/products/import', {
-          rows, update, forceCostUpdate,
-          ...(targetWh ? { wh: targetWh } : {}),
-          strictCategoryMatch: true,
-          categoryResolutions: catResolutions,
-        });
+        // P1: Submit ONLY the exact frozen payload from the latest verified preview response.
+        const res = await api('POST', '/api/products/import', snap.payload);
         toast(`导入完成：新增 ${res.created}，更新 ${res.updated}${res.skipped ? '，跳过 ' + res.skipped : ''}${res.costOverridden ? '，覆盖成本 ' + res.costOverridden : ''}${res.createdCategories ? '，新建分类 ' + res.createdCategories : ''}`);
+        cancelModalSession();
         closeModal();
         await reload();
         render();

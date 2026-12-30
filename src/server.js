@@ -7632,6 +7632,7 @@ function importProducts(ctx, opts = {}) {
             prefixGroupLabel: pfx ? pfx.label : '',
             count: 0,
             rowNos: [],
+            _rowNoSet: new Set(),
             evaluated: catEvaluated,
             status: catInfo.catStatus,
             statusLabel: catInfo.catStatusLabel,
@@ -7652,7 +7653,7 @@ function importProducts(ctx, opts = {}) {
           g.blocking = !!catInfo.catBlocking;
         }
         g.count++;
-        if (g.rowNos.length < 500 && !g.rowNos.includes(line)) g.rowNos.push(line);
+        if (!g._rowNoSet.has(line)) { g._rowNoSet.add(line); g.rowNos.push(line); }
         if (catEvaluated && catInfo.catBlocking) g.blocking = true;
       };
       const finishPreview = () => {
@@ -8004,7 +8005,11 @@ function importProducts(ctx, opts = {}) {
           categoryLimitError = e.message;
         }
       }
-      const categoryGroups = [...catGroupMap.values()].map(({ evaluated, ...g }) => g)
+      const categoryGroups = [...catGroupMap.values()].map(({ evaluated, _rowNoSet, ...g }) => ({
+        ...g,
+        rowNosCount: g.rowNos.length,
+        rowNosTruncated: g.rowNos.length < g.count,
+      }))
         .sort((a, b) => (b.blocking ? 1 : 0) - (a.blocking ? 1 : 0) || compareCatPathNatural(a.rawCategory, b.rawCategory));
       const prefixGroupMap = new Map();
       for (const g of categoryGroups) {

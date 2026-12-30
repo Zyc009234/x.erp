@@ -631,3 +631,180 @@ test('10:22 synthetic 10-row unit & warehouse error accuracy: no false warehouse
   assert.equal(pMap.get('USED-UNIT-1').unit, '个');
   assert.equal(pMap.get('USED-UNIT-1').buyUnit, '盒');
 });
+
+test('Dot 10:39 P1 VM: changing resolution synchronously disables #imGo, discards late responses, blocks failed previews, and commits ONLY verified snapshot', async () => {
+  const m = HTML_SRC.match(/async function importPreview\([\s\S]*?\n\}/);
+  assert.ok(m, 'importPreview found');
+  const els = new Map();
+  const makeEl = id => {
+    const el = { id, value: '', checked: false, disabled: false, title: '', textContent: '', innerHTML: '', style: {}, onclick: null, onchange: null, oninput: null, addEventListener() {} };
+    els.set(id, el);
+    return el;
+  };
+  const sel0 = makeEl('sel0');
+  const statusBar = makeEl('#imPreviewStatus');
+  const goBtn = makeEl('#imGo');
+  let modalHtml = '';
+  const commitBodies = [];
+  const deferredPreviews = [];
+  const makeSrvResp = target => ({
+    defaultWhError: '',
+    defaultWhName: '主仓',
+    canConfirm: true,
+    rows: [{ rowNo: 2, sku: 'S1', name: '商品1', status: '新增', whId: 'w1', whName: '主仓', whStatus: 'ok', whError: '', rawCategory: 'A', matchedCategory: target, catStatus: 'resolved_map', catStatusLabel: '已人工指定', catBlocking: false, errors: [], notes: [] }],
+    categoryGroups: [{ rawCategory: 'A', count: 1, rowNos: [2], rowNosCount: 1, rowNosTruncated: false, status: 'resolved_map', statusLabel: '已人工指定', matchedCategory: target, candidates: [], reason: '', blocking: false, resolution: { action: 'map', target } }],
+    existingCategories: ['A', 'B', 'C', 'D'],
+    summary: { total: 1, created: 1, updated: 0, skipped: 0, error: 0 },
+  });
+  const sandbox = {
+    api: (method, url, body) => {
+      if (url === '/api/products/import/preview') {
+        const tgt = body.categoryResolutions?.A?.target || 'A';
+        return new Promise((resolve, reject) => deferredPreviews.push({ tgt, resolve, reject }));
+      }
+      if (url === '/api/products/import') {
+        commitBodies.push(JSON.parse(JSON.stringify(body)));
+        return Promise.resolve({ created: 1, updated: 0, skipped: 0 });
+      }
+      throw new Error('Unexpected API ' + url);
+    },
+    canCost: () => true,
+    canSalePrice: () => true,
+    modalHead: s => s,
+    esc: s => String(s ?? ''),
+    badge: s => `[${s}]`,
+    openModal: h => { modalHtml = h; goBtn.disabled = /id="imGo"[^>]*disabled/.test(h); },
+    closeModal: () => {},
+    reload: async () => {},
+    render: () => {},
+    toast: () => {},
+    extractExplicitCatPrefixGroup: () => null,
+    compareCatPathNatural: (a, b) => String(a).localeCompare(String(b), 'zh-CN'),
+    document: {
+      querySelector: sel => sel === '.im-cat-sel[data-gi="0"]' ? sel0 : null,
+      querySelectorAll: () => [],
+    },
+    $: id => {
+      if (id === '#imGo') return goBtn;
+      if (id === '#imPreviewStatus') return statusBar;
+      return els.get(id) || makeEl(id);
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(m[0], sandbox);
+
+  // 1) Initial preview A -> A completes and enables #imGo
+  const initP = sandbox.importPreview([{ _row: 2, sku: 'S1', name: '商品1', category: 'A' }], true, 't.xlsx', false, '');
+  assert.equal(deferredPreviews.length, 1);
+  deferredPreviews[0].resolve(makeSrvResp('A'));
+  await initP;
+  assert.equal(goBtn.disabled, false, 'initial verified preview enables #imGo');
+
+  // 2) User changes A -> B; preview is IN-FLIGHT -> #imGo MUST be disabled synchronously!
+  sel0.value = 'map:B';
+  sel0.onchange();
+  assert.equal(deferredPreviews.length, 2);
+  assert.equal(deferredPreviews[1].tgt, 'B');
+  assert.equal(goBtn.disabled, true, 'changing resolution MUST disable #imGo synchronously before preview returns');
+  assert.equal(statusBar.style.display, 'block');
+  // Attempting to invoke stale #imGo onclick while preview is in-flight MUST send 0 commits!
+  await goBtn.onclick();
+  assert.equal(commitBodies.length, 0, 'in-flight preview MUST block commit');
+
+  // 3) User rapidly changes A -> C; C resolves BEFORE late B!
+  sel0.value = 'map:C';
+  sel0.onchange();
+  assert.equal(deferredPreviews.length, 3);
+  assert.equal(deferredPreviews[2].tgt, 'C');
+  deferredPreviews[2].resolve(makeSrvResp('C'));
+  await new Promise(r => setImmediate(r));
+  assert.equal(goBtn.disabled, false, 'latest completed preview C enables #imGo');
+
+  // Late response for B arrives AFTER C -> MUST be discarded!
+  deferredPreviews[1].resolve(makeSrvResp('B'));
+  await new Promise(r => setImmediate(r));
+  assert.equal(goBtn.disabled, false);
+
+  // 4) User changes A -> D and preview FAILS -> #imGo stays disabled & #imPreviewErr shown
+  sel0.value = 'map:D';
+  sel0.onchange();
+  assert.equal(goBtn.disabled, true);
+  deferredPreviews[3].reject(new Error('模拟网络超时'));
+  await new Promise(r => setImmediate(r));
+  assert.equal(goBtn.disabled, true, 'failed preview MUST keep #imGo disabled');
+  assert.match(modalHtml, /imPreviewErr/);
+  await goBtn.onclick();
+  assert.equal(commitBodies.length, 0, 'failed preview MUST NOT allow commit');
+
+  // 5) Retry D succeeds -> #imGo enabled -> commits exact D snapshot!
+  const retryBtn = els.get('#imRetryPreviewErrBtn');
+  assert.ok(retryBtn && typeof retryBtn.onclick === 'function');
+  retryBtn.onclick();
+  assert.equal(goBtn.disabled, true);
+  deferredPreviews[4].resolve(makeSrvResp('D'));
+  await new Promise(r => setImmediate(r));
+  assert.equal(goBtn.disabled, false);
+  await goBtn.onclick();
+  assert.equal(commitBodies.length, 1);
+  assert.equal(commitBodies[0].categoryResolutions.A.target, 'D', 'commit submits ONLY the exact verified snapshot');
+});
+
+test('Dot 10:39 P2 HTTP/SQLite: 500 & 501-row single category group preserve ALL rowNos without truncation and isolate other groups', async t => {
+  const { req, adminToken } = await startServer(t);
+  await req('PUT', '/api/categories', { list: ['13、电线电缆', '20、包装材料'] }, adminToken);
+
+  for (const N of [500, 501]) {
+    const rows = Array.from({ length: N }, (_, i) => ({
+      _row: i + 2,
+      sku: `BIG-${N}-${String(i + 1).padStart(4, '0')}`,
+      name: `大批量商品${i + 1}`,
+      unit: '个',
+      category: '13-大批量弯头',
+      stock: 1,
+      cost: 10,
+    }));
+    // Add 3 rows in a separate category group to verify strict group isolation
+    for (let j = 0; j < 3; j++) {
+      rows.push({
+        _row: N + 2 + j,
+        sku: `OTH-${N}-${j + 1}`,
+        name: `其他组${j + 1}`,
+        unit: '个',
+        category: '20-其他组',
+        stock: 1,
+        cost: 5,
+      });
+    }
+    const pv = await req('POST', '/api/products/import/preview', {
+      rows, strictCategoryMatch: true,
+    }, adminToken);
+    assert.equal(pv.status, 200);
+    const gBig = pv.data.categoryGroups.find(g => g.rawCategory === '13-大批量弯头');
+    const gOth = pv.data.categoryGroups.find(g => g.rawCategory === '20-其他组');
+    assert.ok(gBig && gOth);
+    assert.equal(gBig.count, N);
+    assert.equal(gBig.rowNos.length, N, `${N}-row group must return ALL ${N} rowNos (no 500 cap!)`);
+    assert.equal(gBig.rowNosCount, N);
+    assert.equal(gBig.rowNosTruncated, false);
+    assert.equal(gBig.rowNos[N - 1], N + 1, `exact last row number (${N + 1}) must be present`);
+    assert.equal(gOth.count, 3);
+    assert.equal(gOth.rowNos.length, 3);
+    assert.deepEqual(gOth.rowNos, [N + 2, N + 3, N + 4]);
+
+    if (N === 501) {
+      const resolutions = {
+        '13-大批量弯头': { action: 'map', target: '13、电线电缆' },
+        '20-其他组': { action: 'map', target: '20、包装材料' },
+      };
+      const cm = await req('POST', '/api/products/import', {
+        rows, strictCategoryMatch: true, categoryResolutions: resolutions,
+      }, adminToken);
+      assert.equal(cm.status, 200, cm.text);
+      assert.equal(cm.data.created, 504);
+      const after = (await req('GET', '/api/data', undefined, adminToken)).data;
+      const prods = after.data?.products || after.products;
+      assert.ok(prods.find(p => p.sku === 'BIG-501-0501')?.category === '13、电线电缆', 'row 501 persisted accurately');
+      assert.ok(prods.find(p => p.sku === 'OTH-501-3')?.category === '20、包装材料');
+    }
+  }
+});
