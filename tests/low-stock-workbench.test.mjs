@@ -429,3 +429,139 @@ test('dashboard main titles, XSS escaping, backup/restore, and inventory_lite co
   assert.equal(liteDraft.data.drafts.length, 1);
   assert.equal(liteDraft.data.drafts[0].payload.items[0].qty, '');
 });
+
+test('Branch 2 (Z 20:49): 501-item batch limit preserves remaining item, and atomic draft-to-stockdoc conversion supports failure recovery & dedup', async t => {
+  const { req, adminToken } = await startServer(t);
+  const d0 = (await req('GET', '/api/data', undefined, adminToken)).data;
+  const wh1 = d0.data.warehouses[0];
+
+  // Seed 501 low-stock products quickly via backup/restore
+  const bak = (await req('GET', '/api/backup', undefined, adminToken)).data;
+  const ids = [];
+  for (let i = 1; i <= 501; i++) {
+    const id = `lsw501_${i}`;
+    ids.push(id);
+    bak.data.products.push({
+      id,
+      sku: `LSW-${String(i).padStart(3, '0')}`,
+      name: `预警物料${i}`,
+      unit: '件',
+      stock: 0,
+      safety: 5,
+      cost: 10,
+      price: 15,
+      wh: { [wh1.id]: 0 },
+    });
+  }
+  assert.equal((await req('POST', '/api/restore', bak, adminToken)).status, 200);
+
+  // 501 WITHOUT allowPartialBatch -> 400 (0 drafts created)
+  const rReject = await req('POST', '/api/inventory/low-stock-inbound-drafts', {
+    productIds: ids,
+    groupMode: 'single_wh',
+    whId: wh1.id,
+  }, adminToken);
+  assert.equal(rReject.status, 400, rReject.text);
+  assert.equal(rReject.data.code, 'LOW_STOCK_BATCH_LIMIT');
+  assert.equal((await req('GET', '/api/order-drafts', undefined, adminToken)).data.length, 0);
+
+  // 501 WITH allowPartialBatch: true -> 200, processes 500, preserves #501 in remainingProductIds!
+  const rBatch1 = await req('POST', '/api/inventory/low-stock-inbound-drafts', {
+    productIds: ids,
+    allowPartialBatch: true,
+    groupMode: 'single_wh',
+    whId: wh1.id,
+    idempotencyKey: 'b2-batch1-501',
+  }, adminToken);
+  assert.equal(rBatch1.status, 200, rBatch1.text);
+  assert.equal(rBatch1.data.maxBatchSize, 500);
+  assert.equal(rBatch1.data.requestedCount, 501);
+  assert.equal(rBatch1.data.processedCount, 500);
+  assert.equal(rBatch1.data.remainingCount, 1);
+  assert.deepEqual(rBatch1.data.remainingProductIds, ['lsw501_501']);
+
+  // Idempotent replay preserves exact response fields
+  const rBatch1Replay = await req('POST', '/api/inventory/low-stock-inbound-drafts', {
+    productIds: ids,
+    allowPartialBatch: true,
+    groupMode: 'single_wh',
+    whId: wh1.id,
+    idempotencyKey: 'b2-batch1-501',
+  }, adminToken);
+  assert.equal(rBatch1Replay.status, 200);
+  assert.equal(rBatch1Replay.data.reused, true);
+  assert.equal(rBatch1Replay.data.processedCount, 500);
+  assert.deepEqual(rBatch1Replay.data.remainingProductIds, ['lsw501_501']);
+
+  // Submit remaining #501 -> succeeds and creates draft for item 501!
+  const rBatch2 = await req('POST', '/api/inventory/low-stock-inbound-drafts', {
+    productIds: rBatch1.data.remainingProductIds,
+    groupMode: 'single_wh',
+    whId: wh1.id,
+    idempotencyKey: 'b2-batch2-rem',
+  }, adminToken);
+  assert.equal(rBatch2.status, 200, rBatch2.text);
+  assert.equal(rBatch2.data.processedCount, 1);
+  assert.equal(rBatch2.data.remainingCount, 0);
+  const draft501 = rBatch2.data.drafts[0];
+  assert.equal(draft501.payload.items[0].productId, 'lsw501_501');
+
+  // Atomic conversion failure recovery: invalid qty -> 400, 0 stockDocs created, draft STILL exists!
+  const badConv = await req('POST', '/api/stockdocs', {
+    dir: 'in',
+    type: '采购入库',
+    wh: wh1.id,
+    date: todayStr(),
+    sourceDraftId: draft501.id,
+    sourceDraftVersion: draft501.version,
+    idempotencyKey: 'draftconv-bad-501',
+    items: [{ productId: 'lsw501_501', unit: '件', qty: -3, price: 10 }],
+  }, adminToken);
+  assert.equal(badConv.status, 400);
+  const draftsAfterFail = (await req('GET', '/api/order-drafts', undefined, adminToken)).data;
+  assert.ok(draftsAfterFail.some(d => d.id === draft501.id), 'draft MUST remain recoverable after failed saveStockDoc');
+
+  // Valid atomic conversion -> 200, stockDoc created with sourceDraftId, AND draft atomically deleted!
+  const okConv = await req('POST', '/api/stockdocs', {
+    dir: 'in',
+    type: '采购入库',
+    wh: wh1.id,
+    date: todayStr(),
+    sourceDraftId: draft501.id,
+    sourceDraftVersion: draft501.version,
+    idempotencyKey: 'draftconv-ok-501',
+    items: [{ productId: 'lsw501_501', unit: '件', qty: 5, price: 10 }],
+  }, adminToken);
+  assert.equal(okConv.status, 200, okConv.text);
+  assert.equal(okConv.data.sourceDraftId, draft501.id);
+  const draftsAfterOk = (await req('GET', '/api/order-drafts', undefined, adminToken)).data;
+  assert.ok(!draftsAfterOk.some(d => d.id === draft501.id), 'draft MUST be atomically deleted after conversion');
+
+  // Same idempotencyKey returns same stockDoc (no duplicate)
+  const replaySameKey = await req('POST', '/api/stockdocs', {
+    dir: 'in',
+    type: '采购入库',
+    wh: wh1.id,
+    date: todayStr(),
+    sourceDraftId: draft501.id,
+    sourceDraftVersion: draft501.version,
+    idempotencyKey: 'draftconv-ok-501',
+    items: [{ productId: 'lsw501_501', unit: '件', qty: 5, price: 10 }],
+  }, adminToken);
+  assert.equal(replaySameKey.status, 200);
+  assert.equal(replaySameKey.data.id, okConv.data.id);
+
+  // Different idempotencyKey (e.g. second tab) attempting to convert same draft -> 409 DRAFT_ALREADY_CONVERTED!
+  const dupTab = await req('POST', '/api/stockdocs', {
+    dir: 'in',
+    type: '采购入库',
+    wh: wh1.id,
+    date: todayStr(),
+    sourceDraftId: draft501.id,
+    sourceDraftVersion: draft501.version,
+    idempotencyKey: 'draftconv-second-tab-501',
+    items: [{ productId: 'lsw501_501', unit: '件', qty: 5, price: 10 }],
+  }, adminToken);
+  assert.equal(dupTab.status, 409, dupTab.text);
+  assert.equal(dupTab.data.code, 'DRAFT_ALREADY_CONVERTED');
+});

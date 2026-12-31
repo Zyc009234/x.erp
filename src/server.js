@@ -5520,6 +5520,17 @@ function syncProductBinOnInbound(p, whId, binCode) {
 function saveStockDoc(ctx, noTx = false) {
   const b = ctx.body, dir = b.dir === 'out' ? 'out' : 'in', D = DOC[dir];
   const run = () => {
+    const sourceDraftId = str(b.sourceDraftId, 64);
+    if (sourceDraftId) {
+      const srcDraft = get('orderDrafts', sourceDraftId);
+      if (!srcDraft) {
+        const prevDoc = list('stockDocs').find(d => d && d.sourceDraftId === sourceDraftId && d.creatorId === ctx.user.id && d.status !== '已作废');
+        if (prevDoc) fail(`该入库草稿已转成入库单「${prevDoc.no}」，请勿重复提交`, 409, { code: 'DRAFT_ALREADY_CONVERTED', stockDocId: prevDoc.id, stockDocNo: prevDoc.no });
+        fail('关联入库草稿不存在或已被处理，请刷新草稿列表后再试', 409, { code: 'DRAFT_NOT_FOUND' });
+      }
+      uxDraft(ctx, sourceDraftId);
+      if (b.sourceDraftVersion != null) uxVersion(srcDraft, { version: b.sourceDraftVersion });
+    }
     const { wh, date, items, srcKind, srcOrder, party, useBom } = prepareStockDoc(ctx, dir, b, null);
     assertWhAllowed(ctx, wh, D.title);
     const docStoreId = resolveDocStoreId(ctx, wh, srcOrder);
@@ -5559,6 +5570,7 @@ function saveStockDoc(ctx, noTx = false) {
       ...(dir === 'in' && Array.isArray(b.planAllocations) && b.planAllocations.length ? { planAllocations: b.planAllocations } : {}),
       ...(custId ? { customerId: custId } : {}),
       ...(useSrcOrder ? { srcOrderId: useSrcOrder.id, srcOrderNo: useSrcOrder.no, srcOrderKind: useSrcKind } : {}),
+      ...(sourceDraftId ? { sourceDraftId } : {}),
       ...(str(b.project, 100) ? { project: str(b.project, 100), ...(str(b.projectId, 64) || resolveProjectIdByName(str(b.project, 100)) ? { projectId: str(b.projectId, 64) || resolveProjectIdByName(str(b.project, 100)) } : {}) } : {}),
       ...(dir === 'out' && (str(b.address, 200) || useSrcOrder?.address) ? { address: str(b.address, 200) || useSrcOrder.address } : {}),
       ...(dir === 'out' && useSrcOrder?.receiver ? { receiver: useSrcOrder.receiver } : {}), ...(dir === 'in' && b.syncBin === false ? { syncBin: false } : {}), items, status: pending ? '待审核' : '正常', creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(), printCount: 0 };
@@ -5575,6 +5587,7 @@ function saveStockDoc(ctx, noTx = false) {
       }
     }
     put('stockDocs', o);
+    if (sourceDraftId) del('orderDrafts', sourceDraftId);
     if (useSrcOrder) syncSourceOrder(ctx, o);
     audit(ctx, (pending ? '提交' : '新建') + D.title, `${o.no} ${o.type} ${items.length} 项`);
     return noTx ? o : maskStockDoc(ctx, o);
@@ -30629,9 +30642,20 @@ route('GET', '/api/inventory/low-stock-alerts', ctx => {
 });
 route('POST', '/api/inventory/low-stock-inbound-drafts', ctx => tx(() => {
   const b = ctx.body || {};
+  const MAX_BATCH_IDS = 500;
   const rawIds = Array.isArray(b.productIds) ? b.productIds : [];
-  const productIds = [...new Set(rawIds.map(x => str(x, 64)).filter(Boolean))].slice(0, 500);
-  if (!productIds.length) fail('请先勾选至少一个预警商品', 400);
+  const uniqueIds = [...new Set(rawIds.map(x => str(x, 64)).filter(Boolean))];
+  if (!uniqueIds.length) fail('请先勾选至少一个预警商品', 400);
+  if (uniqueIds.length > MAX_BATCH_IDS && b.allowPartialBatch !== true) {
+    fail(`单次最多处理 ${MAX_BATCH_IDS} 种商品，当前共提交 ${uniqueIds.length} 种（超出 ${uniqueIds.length - MAX_BATCH_IDS} 种）；请分批提交或确认按每批 ${MAX_BATCH_IDS} 种处理`, 400, {
+      code: 'LOW_STOCK_BATCH_LIMIT',
+      maxBatchSize: MAX_BATCH_IDS,
+      requestedCount: uniqueIds.length,
+      overflowCount: uniqueIds.length - MAX_BATCH_IDS,
+    });
+  }
+  const productIds = uniqueIds.slice(0, MAX_BATCH_IDS);
+  const remainingProductIds = uniqueIds.slice(MAX_BATCH_IDS);
   const groupMode = b.groupMode === 'single_wh' ? 'single_wh' : 'by_default';
   const rawWhId = str(b.whId, 64);
   const writeScope = ctx.user.role === 'admin' ? null : userWhWriteScope(ctx);
@@ -30655,7 +30679,19 @@ route('POST', '/api/inventory/low-stock-inbound-drafts', ctx => tx(() => {
   if (batchKey) {
     const existing = list('orderDrafts').filter(o => o.creatorId === ctx.user.id && o.kind === 'inv.in' && o.payload?.sourceBatchKey === batchKey);
     if (existing.length) {
-      return { ok: true, reused: true, drafts: existing.map(d => maskDraftPayload(ctx, d)), skipped: [] };
+      const processedProductIds = [...new Set(existing.flatMap(d => (d.payload?.items || []).map(it => it.productId).filter(Boolean)))];
+      return {
+        ok: true,
+        reused: true,
+        maxBatchSize: MAX_BATCH_IDS,
+        requestedCount: uniqueIds.length,
+        processedCount: processedProductIds.length,
+        processedProductIds,
+        remainingCount: remainingProductIds.length,
+        remainingProductIds,
+        drafts: existing.map(d => maskDraftPayload(ctx, d)),
+        skipped: [],
+      };
     }
   }
 
@@ -30725,8 +30761,20 @@ route('POST', '/api/inventory/low-stock-inbound-drafts', ctx => tx(() => {
     put('orderDrafts', draft);
     created.push(maskDraftPayload(ctx, draft));
   }
-  audit(ctx, '批量生成预警入库草稿', `${created.length} 张草稿，共 ${created.reduce((n, d) => n + (d.payload?.items?.length || 0), 0)} 种商品（数量留空待人工核对，未改库存）`);
-  return { ok: true, reused: false, drafts: created, skipped };
+  const processedProductIds = [...new Set(created.flatMap(d => (d.payload?.items || []).map(it => it.productId).filter(Boolean)))];
+  audit(ctx, '批量生成预警入库草稿', `${created.length} 张草稿，共 ${processedProductIds.length} 种商品${remainingProductIds.length ? `（剩余 ${remainingProductIds.length} 种待下一批处理）` : ''}（数量留空待人工核对，未改库存）`);
+  return {
+    ok: true,
+    reused: false,
+    maxBatchSize: MAX_BATCH_IDS,
+    requestedCount: uniqueIds.length,
+    processedCount: processedProductIds.length,
+    processedProductIds,
+    remainingCount: remainingProductIds.length,
+    remainingProductIds,
+    drafts: created,
+    skipped,
+  };
 }), { perm: 'inv.in' });
 function uxCopyPayload(o,kind) {
   return {landedCost:o.landedCost||0,landedMethod:o.landedMethod||'amount',partyId:o[ORD[kind].partyKey],date:today(),remark:o.remark||'',handler:o.handler||'',address:o.address||'',...(kind==='sales'?{deliveryTerm:o.deliveryTerm||''}:{}),discount:o.discount||0,shippingFee:o.shippingFee??(o.shippingTax?.grossCents||0)/100,shippingTaxRate:o.shippingTax?.rateBps==null?'':o.shippingTax.rateBps/100,
