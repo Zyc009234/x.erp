@@ -1440,3 +1440,96 @@ test('Branch 6 (Z 22:02): explicit USD opening + legacy CNY repair stay original
   assert.ok(!flatCsv.includes('折算'), 'CSV must NOT contain converted tag');
 });
 
+test('24. R2: USD default currency + 0 opening + 0 sales + 1 CNY repair produces ONLY CNY bucket (no phantom empty USD ledger)', () => {
+  const helperStart = HTML.indexOf('const ppAllocs =');
+  const helperEnd = HTML.indexOf('// 粮食单据按显式关联档案');
+  const helpers = HTML.slice(helperStart, helperEnd);
+  const repairDueStart = HTML.indexOf('const repairUnpaid =');
+  const repairDueEnd = HTML.indexOf('\nconst partyDue =', repairDueStart);
+  const repairHelpers = HTML.slice(repairDueStart, repairDueEnd);
+  const fns = [
+    extractHtmlFn('statementIdentity'),
+    extractHtmlFn('normPartyName'),
+    extractHtmlFn('statementData'),
+    extractHtmlFn('buildFilteredStatement'),
+    extractHtmlFn('statementHtml'),
+    extractHtmlFn('stExport'),
+  ].join('\n');
+
+  const runCase = (cust, repairs) => {
+    let exported = null;
+    const ctx = vm.createContext({
+      Math, Number, String, Array, Object, Set, Map, JSON,
+      db: {
+        settings: { currency: { sales: 'USD', purchase: 'CNY', rate: 0.14 } },
+        customers: [cust],
+        suppliers: [], sales: [], purchases: [], salesReturns: [], purchaseReturns: [], stockDocs: [], partyPayments: [],
+        repairOrders: repairs,
+        finance: [],
+      },
+      ui: { stName: cust.name, stFrom: '2026-01-01', stTo: '2026-12-31', stBy: 'sale', stDateBy: 'order', stPayFilter: 'all', stRecFilter: 'all', stFullItems: false },
+      ORD: {
+        sales: { db: 'sales', party: 'customers', partyKey: 'customerId', paidKey: 'received', doc: '销售单', payWord: '收款' },
+        purchase: { db: 'purchases', party: 'suppliers', partyKey: 'supplierId', paidKey: 'paid', doc: '采购单', payWord: '付款' },
+        salesReturn: { db: 'salesReturns', party: 'customers', partyKey: 'customerId', paidKey: 'refunded', doc: '销售退货单', payWord: '退款' },
+        purchaseReturn: { db: 'purchaseReturns', party: 'suppliers', partyKey: 'supplierId', paidKey: 'refunded', doc: '采购退货单', payWord: '退款' },
+      },
+      can: () => true,
+      canMoney: () => true,
+      sum: (arr, fn) => arr.reduce((s, x) => s + (Number(fn(x)) || 0), 0),
+      byId: (arr, id) => (arr || []).find(x => x.id === id) || null,
+      salesCurrency: () => 'USD',
+      currencyFor: (k, o) => (o && o.currency) || 'USD',
+      convertCurrency: (amt, f, t) => f === t ? amt : +(amt * 0.14).toFixed(2),
+      isReturnPosted: () => true,
+      orderTotal: o => (o.items || []).reduce((s, i) => s + i.qty * i.price, 0),
+      unpaidOf: () => 0,
+      prodOf: () => ({ name: 'P', sku: 'S', spec: '' }),
+      lineQty: i => i.qty,
+      lineUnit: () => 'pcs',
+      snText: () => '',
+      acctName: () => 'Bank',
+      esc: s => String(s ?? ''),
+      badge: s => `[${s}]`,
+      money: (v, cur = 'CNY') => (v < 0 ? '-' : '') + (cur === 'USD' ? 'US$' : cur === 'CNY' ? '¥' : cur + ' ') + Math.abs(v).toFixed(2),
+      statementPayMeta: (k, o) => k === 'repair' ? { state: 'unpaid', label: '未收款', total: +o.totalAmount || 0, paid: +o.paid || 0, unpaid: +o.totalAmount || 0, paidDate: '', currency: o.currency || 'CNY' } : null,
+      statementMatchPayFilter: () => true,
+      statementPayCell: pm => pm ? pm.label : '—',
+      statementInvCell: () => '—',
+      grainStatement: () => ({ rows: [] }),
+      exportCSV: (n, h, rows) => { exported = { n, h, rows }; },
+    });
+    vm.runInContext(`${repairHelpers}\n${helpers}\n${fns}`, ctx);
+    const data = ctx.statementData(cust.name, '2026-01-01', '2026-12-31', 'sale', 'order', 'all');
+    const html = ctx.statementHtml(cust.name, '2026-01-01', '2026-12-31', true, false);
+    ctx.stExport();
+    return { data, html, exported };
+  };
+
+  // Case 1: 0 opening, 0 sales, 1 CNY repair -> ONLY CNY!
+  const c1 = runCase(
+    { id: 'c1', name: '仅人民币维修客', openingBalance: 0, openingCurrency: 'USD' },
+    [{ id: 'r1', no: 'WX-R2-1', customerId: 'c1', date: '2026-06-15', status: '已完工', deviceName: '设备A', partsTotal: 0, serviceTotal: 200, laborFee: 0, otherFee: 0, totalAmount: 200, paid: 0, currency: 'CNY' }],
+  );
+  assert.deepEqual([...c1.data.acc.map(a => a.currency)], ['CNY'], 'must NOT create phantom empty USD sub-ledger');
+  assert.equal(c1.data.acc[0].close, 200);
+  assert.ok(!c1.html.includes('USD'), 'statement HTML must NOT show empty USD bucket');
+  const csv1 = c1.exported.rows.map(r => r.join('|')).join('\n');
+  assert.ok(csv1.includes('CNY') && csv1.includes('200.00'));
+  assert.ok(!csv1.includes('USD'), 'CSV must NOT include phantom empty USD bucket');
+
+  // Case 2: 0 opening, 0 sales, 0 repairs -> still keeps 1 default USD bucket
+  const c2 = runCase({ id: 'c2', name: '全零客户', openingBalance: 0, openingCurrency: 'USD' }, []);
+  assert.deepEqual([...c2.data.acc.map(a => a.currency)], ['USD']);
+  assert.equal(c2.data.acc[0].close, 0);
+
+  // Case 3: USD 1000 opening + 1 CNY repair -> BOTH USD and CNY buckets
+  const c3 = runCase(
+    { id: 'c3', name: '美元期初加人民币维修客', openingBalance: 1000, openingCurrency: 'USD' },
+    [{ id: 'r3', no: 'WX-R2-3', customerId: 'c3', date: '2026-06-15', status: '已完工', deviceName: '设备C', partsTotal: 0, serviceTotal: 150, laborFee: 0, otherFee: 0, totalAmount: 150, paid: 0, currency: 'CNY' }],
+  );
+  assert.deepEqual([...c3.data.acc.map(a => a.currency)], ['USD', 'CNY']);
+  assert.equal(c3.data.acc[0].open, 1000);
+  assert.equal(c3.data.acc[1].close, 150);
+});
+

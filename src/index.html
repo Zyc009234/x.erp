@@ -11192,10 +11192,10 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
     paysAll.forEach(f => curSet.add(recCur(f, orderCurByNo)));
     refundsAll.forEach(f => curSet.add(recCur(f, retCurByNo)));
     ppsAll.forEach(p => curSet.add(p.currency || defaultCur));
-    if (!openAmbiguous && (!curSet.size || partyOpenBal !== 0)) curSet.add(openCur);
     const repairsAllFull = kind === 'sales' ? (db.repairOrders || []).filter(r => r.customerId === party.id && r.status !== '已作废') : [];
     const repairCurOf = r => String(r?.currency || '').trim().toUpperCase() || 'CNY';
     for (const r of repairsAllFull) curSet.add(repairCurOf(r));
+    if (!openAmbiguous && (!curSet.size || partyOpenBal !== 0)) curSet.add(openCur);
     const buckets = [...curSet].sort((a, b) => (a === defaultCur ? -1 : b === defaultCur ? 1 : a.localeCompare(b)));
     const dualRoleNote = dualRoleCompat ? '该应付台账兼容历史单档案客户 ID，应付期初按 0 计（不借用客户应收期初）' : '';
     for (const accCur of buckets) {
