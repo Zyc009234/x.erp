@@ -317,15 +317,22 @@ test('category capacity 10000: limits, multi-batch scale, SKU independence, repo
     assert.equal(overProdCom.status, 400);
     assert.match(overProdCom.json?.error || overProdCom.text, /10000/);
 
-    // 4) Reject 10,001 on POST /api/restore
+    // 4) Full backup restore still enforces integrity checks & safety ceiling (100,000), leaving live 10,000 ledger intact
     const bk10k = await req('GET', '/api/backup');
     assert.equal(bk10k.status, 200);
-    const tampered = JSON.parse(JSON.stringify(bk10k.json));
-    const targetSettings = tampered.data?.settings || tampered.settings;
-    targetSettings.categories = [...exact10000, '备份超限10001'];
-    const overRst = await req('POST', '/api/restore', tampered);
+    const incomplete = JSON.parse(JSON.stringify(bk10k.json));
+    (incomplete.data?.settings || incomplete.settings).categories = [...exact10000, '备份超限10001'];
+    delete incomplete.data.products;
+    const incRst = await req('POST', '/api/restore', incomplete);
+    assert.equal(incRst.status, 400);
+
+    const overCeiling = JSON.parse(JSON.stringify(bk10k.json));
+    const overCeilingCats = Array.from({ length: 100001 }, (_, i) => `C${i + 1}`);
+    (overCeiling.data?.settings || overCeiling.settings).categories = overCeilingCats;
+    const overRst = await req('POST', '/api/restore', overCeiling);
     assert.equal(overRst.status, 400);
-    assert.match(overRst.json?.error || overRst.text, /10000/);
+    assert.match(overRst.json?.error || overRst.text, /100000/);
+    assert.equal((await getCats()).length, 10000);
   });
 
   await t.test('rejects 10001 on rematch-products create action and confirms >1000 SKUs are not capped', async () => {
@@ -605,4 +612,129 @@ test('R2 category cap parity: POST /api/products/variants enforces 10,000 cap & 
   const rDel = await sEmpty.req('PUT', '/api/categories', { remove: '历史迁移分类2' });
   assert.equal(rDel.status, 200, rDel.text);
   assert.equal(rDel.json.categories.length, 10002);
+});
+
+test('Branch 4 (Z 23:42): populated/pruned 9,999-category ledger restores pre-cleanup 10,001-category full backup while keeping routine caps, RBAC, and integrity checks', async (t) => {
+  const startCapServer = async (prefix) => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    const port = await freePort();
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const proc = spawn(process.execPath, [
+      path.join(ROOT, 'src', 'server.js'),
+      '--data', dataDir, '--host', '127.0.0.1', '--port', String(port),
+    ], { stdio: 'ignore', env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' } });
+    t.after(async () => {
+      if (proc.exitCode === null) {
+        await new Promise(resolve => { proc.once('exit', resolve); proc.kill('SIGTERM'); setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} resolve(); }, 3000); });
+      }
+      try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch {}
+    });
+    await waitReady(baseUrl);
+    const { req, setToken } = makeClient(baseUrl);
+    const login = await req('POST', '/api/login', { username: 'admin', password: 'admin123' });
+    assert.equal(login.status, 200);
+    setToken(login.json.token);
+    return { req, baseUrl, dataDir };
+  };
+
+  const s = await startCapServer('xerp-catcap-z2342-');
+  const { all: cats10k, leaves } = buildHierarchicalCats(10000);
+  const rInit = await s.req('PUT', '/api/categories', { list: cats10k });
+  assert.equal(rInit.status, 200, rInit.text);
+
+  // Attach products so the ledger is populated
+  const p1 = await s.req('POST', '/api/products', { sku: 'Z2342-P1', name: '历史主商品', unit: '件', category: leaves[0], cost: 12 });
+  assert.equal(p1.status, 200, p1.text);
+
+  // Build authentic 10,001-category historical snapshot and restore to establish the pre-cleanup 10,001 ledger
+  const seedBk = await s.req('GET', '/api/backup');
+  assert.equal(seedBk.status, 200, seedBk.text);
+  const cats10001 = [...cats10k, '历史超额保留类10001'];
+  const histSeed = JSON.parse(JSON.stringify(seedBk.json));
+  (histSeed.data?.settings || histSeed.settings).categories = cats10001;
+  const rSeed = await s.req('POST', '/api/restore', histSeed);
+  assert.equal(rSeed.status, 200, rSeed.text);
+
+  // Take authentic full backup from the live 10,001-category populated ledger
+  const bk10001Res = await s.req('GET', '/api/backup');
+  assert.equal(bk10001Res.status, 200, bk10001Res.text);
+  const bk10001 = bk10001Res.json;
+  assert.equal((bk10001.settings || bk10001.data?.settings).categories.length, 10001);
+
+  // Routine growth 10,001 -> 10,002 blocked before cleanup
+  assert.equal((await s.req('POST', '/api/products', { sku: 'Z2342-PRE-OVER', name: '预超额', unit: '件', category: '新增10002' })).status, 400);
+
+  // Prune populated ledger from 10,001 down to 9,999 (keep product Z2342-P1 intact)
+  const removable = leaves.slice(-1)[0];
+  const pruned9999 = cats10001.filter(c => c !== '历史超额保留类10001' && c !== removable);
+  assert.equal(pruned9999.length, 9999);
+  const rPrune = await s.req('PUT', '/api/categories', { list: pruned9999 });
+  assert.equal(rPrune.status, 200, rPrune.text);
+  assert.equal(rPrune.json.categories.length, 9999);
+
+  // At 9,999: routine add to 10,000 succeeds, 10,001 blocked on list/product/variant
+  const rTo10k = await s.req('PUT', '/api/categories', { list: [...pruned9999, '日常新增10000'] });
+  assert.equal(rTo10k.status, 200, rTo10k.text);
+  assert.equal((await s.req('PUT', '/api/categories', { list: [...pruned9999, '日常新增10000', '日常超额10001'] })).status, 400);
+  assert.equal((await s.req('POST', '/api/products', { sku: 'Z2342-P-CAP', name: '触顶商品', unit: '件', category: '日常超额10001' })).status, 400);
+  assert.equal((await s.req('POST', '/api/products/variants', { baseSku: 'Z2342-V-CAP', baseName: '触顶变体', colors: '红', unit: '件', category: '日常超额10001' })).status, 400);
+  // Return to 9,999 populated state
+  const rBack9999 = await s.req('PUT', '/api/categories', { list: pruned9999 });
+  assert.equal(rBack9999.status, 200, rBack9999.text);
+  assert.equal(rBack9999.json.categories.length, 9999);
+
+  // Non-admin user MUST still be denied POST /api/restore (403)
+  const rolesRes = await s.req('GET', '/api/roles');
+  assert.equal(rolesRes.status, 200, rolesRes.text);
+  const nonAdminRole = (rolesRes.json || []).find(r => r.id !== 'admin' && r.name !== '管理员');
+  const createUserRes = await s.req('POST', '/api/users', { username: 'staffz', name: '普通员工', password: 'Password123!', ...(nonAdminRole ? { roleId: nonAdminRole.id } : {}) });
+  assert.equal(createUserRes.status, 200, createUserRes.text);
+  const staffClient = makeClient(s.baseUrl);
+  const staffLogin = await staffClient.req('POST', '/api/login', { username: 'staffz', password: 'Password123!' });
+  assert.equal(staffLogin.status, 200, staffLogin.text);
+  staffClient.setToken(staffLogin.json.token);
+  const staffRst = await staffClient.req('POST', '/api/restore', bk10001);
+  assert.equal(staffRst.status, 403, staffRst.text);
+
+  // Incomplete/corrupted 10,001 backup MUST still be rejected (400) without modifying 9,999 live ledger
+  const badBk = JSON.parse(JSON.stringify(bk10001));
+  delete badBk.data.finance;
+  assert.equal((await s.req('POST', '/api/restore', badBk)).status, 400);
+  const dataBefore = await s.req('GET', '/api/data');
+  assert.equal((dataBefore.json.settings || dataBefore.json.data?.settings).categories.length, 9999);
+
+  // Admin restores pre-cleanup 10,001-category full backup onto populated 9,999-category ledger -> 200!
+  const okRst = await s.req('POST', '/api/restore', bk10001);
+  assert.equal(okRst.status, 200, okRst.text);
+  const dataAfter = await s.req('GET', '/api/data');
+  const restoredCats = (dataAfter.json.settings || dataAfter.json.data?.settings).categories;
+  assert.equal(restoredCats.length, 10001);
+  assert.ok(restoredCats.includes('历史超额保留类10001'));
+  assert.ok(dataAfter.json.data.products.some(p => p.sku === 'Z2342-P1'));
+
+  // Rollback snapshot exists in dataDir/backups and audit records historical 10001 count
+  const backupFiles = fs.readdirSync(path.join(s.dataDir, 'backups'));
+  assert.ok(backupFiles.some(f => f.startsWith('pre-restore-') && f.endsWith('.db')), 'expected pre-restore rollback snapshot');
+  const auditRes = await s.req('GET', '/api/audit?limit=20');
+  assert.equal(auditRes.status, 200);
+  const restoreAudit = (auditRes.json || []).find(a => a.action === '导入备份');
+  assert.ok(restoreAudit && /10001/.test(restoreAudit.detail || ''), `expected audit note mentioning 10001, got ${JSON.stringify(restoreAudit)}`);
+
+  // Routine growth 10,001 -> 10,002 MUST remain blocked across all routine mutation endpoints
+  assert.equal((await s.req('POST', '/api/products', { sku: 'Z2342-OVER-P', name: '超限商品', unit: '件', category: '新增10002' })).status, 400);
+  assert.equal((await s.req('POST', '/api/products/variants', { baseSku: 'Z2342-OVER-V', baseName: '超限变体', colors: '蓝', unit: '件', category: '新增10002' })).status, 400);
+  assert.equal((await s.req('PUT', '/api/categories', { list: [...cats10001, '新增10002'] })).status, 400);
+  assert.equal((await s.req('POST', '/api/categories/import', { rows: [{ path: '新增10002' }], dryRun: false })).status, 400);
+  assert.equal((await s.req('POST', '/api/products/import', { rows: [{ sku: 'Z2342-IMP-OVER', name: '导入超限', unit: '件', category: '新增10002' }], update: false, categoryResolutions: { '新增10002': { action: 'create', target: '新增10002' } } })).status, 400);
+
+  // Creating a product under an existing category still succeeds (200)
+  assert.equal((await s.req('POST', '/api/products', { sku: 'Z2342-EXIST-OK', name: '既有分类正常商品', unit: '件', category: leaves[0] })).status, 200);
+
+  // Non-increasing rename (10001 -> 10001) and delete (10001 -> 10000) still succeed (200)
+  const rRen = await s.req('PUT', '/api/categories', { rename: { from: '历史超额保留类10001', to: '历史超额保留类10001改' } });
+  assert.equal(rRen.status, 200, rRen.text);
+  assert.equal(rRen.json.categories.length, 10001);
+  const rDel = await s.req('PUT', '/api/categories', { remove: '历史超额保留类10001改' });
+  assert.equal(rDel.status, 200, rDel.text);
+  assert.equal(rDel.json.categories.length, 10000);
 });

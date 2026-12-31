@@ -11509,10 +11509,7 @@ function restore(ctx) {
   const rollback=path.join(BACKUP_DIR,'pre-restore-'+Date.now()+'.db');
   db.prepare('VACUUM INTO ?').run(rollback);pmSnapshotFiles(rollback);
   tx(() => {
-    const prevProdCount = list('products').length;
-    const prevOrderCount = list('sales').length + list('purchases').length + list('stockDocs').length;
-    const prevCatCount = (getMeta('settings', {}).categories || []).length;
-    const isFreshEmptyTarget = prevProdCount === 0 && prevOrderCount === 0 && prevCatCount <= CATS.length;
+    let restoredCatCount = 0;
     for(const p of src.products)if(p.category!=null&&!legacy.has(p.category))p.category=categoryName(p.category,true);
     writeAll(src);
     if (b.settings && typeof b.settings === 'object' && !Array.isArray(b.settings)) {
@@ -11537,11 +11534,12 @@ function restore(ctx) {
       if (inc.printTpl && typeof inc.printTpl === 'object') next.printTpl = inc.printTpl;
       if (inc.printTplList && typeof inc.printTplList === 'object') next.printTplList = inc.printTplList;
       if (inc.printTplActive && typeof inc.printTplActive === 'object') next.printTplActive = inc.printTplActive;
-      if (Array.isArray(inc.categories)) next.categories = categoryPaths(inc.categories,legacy);
-      const restoreBaseCount = categoryPaths([...(cur.categories || []), ...(src.products || []).map(p => p.category).filter(Boolean)], legacy).length;
+      if (Array.isArray(inc.categories)) next.categories = categoryPaths(inc.categories, legacy);
       const RESTORE_CAT_CEILING = Math.max(MAX_CATEGORIES * 10, 100000);
-      const restoreCatMax = isFreshEmptyTarget ? Math.max(RESTORE_CAT_CEILING, restoreBaseCount) : Math.max(MAX_CATEGORIES, restoreBaseCount);
-      if (next.categories?.length > restoreCatMax) fail(`商品分类最多 ${isFreshEmptyTarget ? restoreCatMax : MAX_CATEGORIES} 个（含父级）`);
+      restoredCatCount = Array.isArray(next.categories) ? next.categories.length : 0;
+      if (restoredCatCount > RESTORE_CAT_CEILING) {
+        fail(`完整备份中的商品分类数量超过系统安全上限（最多 ${RESTORE_CAT_CEILING} 个，含父级）`);
+      }
       if (Array.isArray(inc.departments)) next.departments = inc.departments.map(x => str(x, 40)).filter(Boolean).slice(0, 200);
       if (Array.isArray(inc.expCats)) next.expCats = inc.expCats.map(x => str(x, 40)).filter(Boolean).slice(0, 100);
       const eflow = inc.expenseFlow || inc.expFlow;
@@ -11644,7 +11642,7 @@ function restore(ctx) {
         audit(ctx, '显式迁移部署身份', b.sourceDeploymentId);
       }
     }
-    audit(ctx, '导入备份', `商品 ${src.products.length}，销售单 ${src.sales.length}`);
+    audit(ctx, '导入备份', `商品 ${src.products.length}，销售单 ${src.sales.length}` + (restoredCatCount > MAX_CATEGORIES ? `（恢复历史分类 ${restoredCatCount} 个，日常新增仍限 ${MAX_CATEGORIES}）` : ''));
   });
 }
 // Read metadata from the frozen database, never from a later live state.
