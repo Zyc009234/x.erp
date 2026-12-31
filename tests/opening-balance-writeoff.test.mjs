@@ -336,7 +336,7 @@ test('6 & 7. Two distinct alloc dates, cross-period closed Period 1 immutability
   const g1 = await h.postAllGl(book.id);
   assert.equal(h.bal(g1.rep, '1122'), 60000);
   assert.equal(h.bal(g1.rep, '2203'), -60000);
-  assert.ok(g1.vouchers.some(v => v.sourceKey === `partyPayments:${p1Pay.id}` && v.date === '2026-12-05'), 'JV1 posted on 2026-12-05');
+  assert.ok(g1.vouchers.some(v => v.sourceKey.startsWith(`partyPayments:${p1Pay.id}`) && v.date === '2026-12-05'), 'JV1 posted on 2026-12-05');
 
   // Alloc #2 in open Period 2: 600 on 2026-12-20
   const a2 = await h.ok('POST', `/api/party-payments/${p1Pay.id}/apply`, { targetType: 'opening', amount: 600, date: '2026-12-20' }, h.token);
@@ -344,7 +344,7 @@ test('6 & 7. Two distinct alloc dates, cross-period closed Period 1 immutability
   const g2 = await h.postAllGl(book.id);
   assert.equal(h.bal(g2.rep, '1122'), 0);
   assert.equal(h.bal(g2.rep, '2203'), 0);
-  assert.ok(g2.vouchers.some(v => v.sourceKey === `partyPayments:${p1Pay.id}` && v.date === '2026-12-20'), 'JV2 posted on 2026-12-20');
+  assert.ok(g2.vouchers.some(v => v.sourceKey.startsWith(`partyPayments:${p1Pay.id}`) && v.date === '2026-12-20'), 'JV2 posted on 2026-12-20');
 
   // Verify Period 1 report is 100% UNCHANGED!
   const p1ReportAfter = await h.ok('GET', `/api/accounting/books/${book.id}/report?from=2026-10-01&to=2026-10-31`, undefined, h.token);
@@ -367,7 +367,7 @@ test('6 & 7. Two distinct alloc dates, cross-period closed Period 1 immutability
   const g3 = await h.postAllGl(book.id);
   assert.equal(h.bal(g3.rep, '1122'), 60000);
   assert.equal(h.bal(g3.rep, '2203'), -60000);
-  assert.ok(g3.vouchers.some(v => v.sourceKey === `partyPayments:${p1Pay.id}` && v.date === '2026-12-25'), 'reversal JV posted on 2026-12-25');
+  assert.ok(g3.vouchers.some(v => v.sourceKey.startsWith(`partyPayments:${p1Pay.id}`) && v.date === '2026-12-25'), 'reversal JV posted on 2026-12-25');
 });
 
 test('8. Negative opening balance (-300) preserved verbatim in net due & credit exposure, not writable', async t => {
@@ -541,4 +541,165 @@ test('13. Client statementData VM: positive opening (1000 - 400 - 600 = 0, zero 
   assert.equal(sNeg.acc[0].close, -300);
   assert.equal(sNeg.acc[0].openBal, -300);
   assert.equal(sNeg.acc[0].openRem, 0);
+});
+
+test('14. P1-1 Per-event GL vouchers: batch generate after 2 months, out-of-order backfill, legacy posted non-duplication & idempotency', async t => {
+  const h = await startServer(t);
+  const { book, periods } = await h.setupBook(
+    { '1122': { debitCents: 100000 }, '4001': { creditCents: 100000 } },
+    [['2026-10-01', '2026-10-31'], ['2026-11-01', '2026-11-30'], ['2026-12-01', '2026-12-31']],
+    '2026-10-01'
+  );
+  const cust = await h.ok('POST', '/api/customers', { name: '集中生成客户', contact: 'T', phone: '13800000141', openingBalance: 1000 }, h.token);
+
+  // (a) Dot's exact repro: Oct 10 receive 1000, Nov 15 apply 400, Dec 15 apply 600, THEN single generate!
+  const pp = await h.ok('POST', '/api/party-payments', { partyType: 'customer', partyId: cust.id, amount: 1000, date: '2026-10-10' }, h.token);
+  await h.ok('POST', `/api/party-payments/${pp.id}/apply`, { targetType: 'opening', amount: 400, date: '2026-11-15' }, h.token);
+  await h.ok('POST', `/api/party-payments/${pp.id}/apply`, { targetType: 'opening', amount: 600, date: '2026-12-15' }, h.token);
+
+  const g = await h.postAllGl(book.id);
+  const novVs = g.vouchers.filter(v => v.sourceKey.startsWith(`partyPayments:${pp.id}:evt:`) && v.date === '2026-11-15');
+  const decVs = g.vouchers.filter(v => v.sourceKey.startsWith(`partyPayments:${pp.id}:evt:`) && v.date === '2026-12-15');
+  assert.equal(novVs.length, 1, 'must generate separate Nov 15 voucher');
+  assert.equal(decVs.length, 1, 'must generate separate Dec 15 voucher');
+
+  const repNov = await h.ok('GET', `/api/accounting/books/${book.id}/report?from=2026-10-01&to=2026-11-30`, undefined, h.token);
+  assert.equal(h.bal(repNov, '1122'), 60000, 'Nov 30 AR must be 600.00');
+  assert.equal(h.bal(repNov, '2203'), -60000, 'Nov 30 PreReceipt must be -600.00');
+
+  const repDec = await h.ok('GET', `/api/accounting/books/${book.id}/report?from=2026-10-01&to=2026-12-31`, undefined, h.token);
+  assert.equal(h.bal(repDec, '1122'), 0, 'Dec 31 AR must be 0.00');
+  assert.equal(h.bal(repDec, '2203'), 0, 'Dec 31 PreReceipt must be 0.00');
+
+  // (b) Re-running generate must be strictly idempotent (created = 0)
+  const gAgain = await h.ok('POST', `/api/accounting/books/${book.id}/generate`, { idempotencyKey: h.idem() }, h.token);
+  assert.equal(gAgain.created, 0, 'idempotent rerun creates 0 vouchers');
+
+  // (c) Staged close Nov, unapply Nov's 400 in Dec -> Nov stays 600/-600, Dec becomes 400/-400
+  await h.ok('POST', `/api/accounting/periods/${periods[1].id}/close`, { version: periods[1].version, idempotencyKey: h.idem() }, h.token);
+  const ppCur = (await h.data()).partyPayments.find(p => p.id === pp.id);
+  const novAlloc = ppCur.appliedOrders.find(a => a.date === '2026-11-15');
+  await h.ok('POST', `/api/party-payments/${pp.id}/unapply`, { allocId: novAlloc.id, date: '2026-12-20', reason: '跨月回调' }, h.token);
+  await h.postAllGl(book.id);
+  const repNovAfter = await h.ok('GET', `/api/accounting/books/${book.id}/report?from=2026-10-01&to=2026-11-30`, undefined, h.token);
+  assert.equal(h.bal(repNovAfter, '1122'), 60000, 'closed Nov report untouched');
+  const repDecAfter = await h.ok('GET', `/api/accounting/books/${book.id}/report?from=2026-10-01&to=2026-12-31`, undefined, h.token);
+  assert.equal(h.bal(repDecAfter, '1122'), 40000, 'Dec reflects unapply of 400');
+  assert.equal(h.bal(repDecAfter, '2203'), -40000);
+
+  // (d) Out-of-order normal backfill on a second customer (Dec 15 first, then Nov 15 while both open)
+  const h2 = await startServer(t);
+  const b2 = await h2.setupBook(
+    { '1122': { debitCents: 200000 }, '4001': { creditCents: 200000 } },
+    [['2026-10-01', '2026-10-31'], ['2026-11-01', '2026-11-30'], ['2026-12-01', '2026-12-31']],
+    '2026-10-01'
+  );
+  const c2 = await h2.ok('POST', '/api/customers', { name: '乱序补记客户', contact: 'T2', phone: '13800000142', openingBalance: 1000 }, h2.token);
+  const pp2 = await h2.ok('POST', '/api/party-payments', { partyType: 'customer', partyId: c2.id, amount: 1000, date: '2026-10-10' }, h2.token);
+  await h2.ok('POST', `/api/party-payments/${pp2.id}/apply`, { targetType: 'opening', amount: 600, date: '2026-12-15' }, h2.token);
+  await h2.postAllGl(b2.book.id);
+  await h2.ok('POST', `/api/party-payments/${pp2.id}/apply`, { targetType: 'opening', amount: 400, date: '2026-11-15' }, h2.token);
+  await h2.postAllGl(b2.book.id);
+  const r2Nov = await h2.ok('GET', `/api/accounting/books/${b2.book.id}/report?from=2026-10-01&to=2026-11-30`, undefined, h2.token);
+  assert.equal(h2.bal(r2Nov, '1122'), 160000, 'backfilled Nov 15 voucher shows AR=1600 at Nov 30 (2000 - 400)');
+  const r2Dec = await h2.ok('GET', `/api/accounting/books/${b2.book.id}/report?from=2026-10-01&to=2026-12-31`, undefined, h2.token);
+  assert.equal(h2.bal(r2Dec, '1122'), 100000, 'Dec 31 AR=1000 (c2 cleared, c3 still open)');
+
+  // (e) Legacy already-posted umbrella voucher (sourceKey = 'partyPayments:' + pp3.id) must NOT double-post!
+  const c3 = await h2.ok('POST', '/api/customers', { name: '历史已记账客户', contact: 'T3', phone: '13800000143', openingBalance: 1000 }, h2.token);
+  const pp3 = await h2.ok('POST', '/api/party-payments', { partyType: 'customer', partyId: c3.id, amount: 1000, date: '2026-10-10' }, h2.token);
+  await h2.ok('POST', `/api/party-payments/${pp3.id}/apply`, { targetType: 'opening', amount: 400, date: '2026-11-15' }, h2.token);
+  const bak3 = await h2.ok('GET', '/api/backup', undefined, h2.token);
+  // Inject a legacy posted voucher covering the 400 Nov allocation under old umbrella sourceKey
+  bak3.data.glVouchers.push({
+    id: 'legacy-v-400', bookId: b2.book.id, periodId: b2.periods[1].id,
+    date: '2026-11-15', originalDate: '2026-11-15', no: 'JV-LEG-400', kind: 'business',
+    sourceKey: `partyPayments:${pp3.id}`, sourceEventId: 'leg-ev', ruleVersion: 1,
+    currency: 'CNY', summary: 'legacy 400', status: 'posted', version: 1, creatorId: 'admin', at: '2026-11-15T00:00:00.000Z',
+    lines: [
+      { id: 'l1', subjectCode: '2203', subjectName: '预收账款', debitCents: 40000, creditCents: 0, summary: 'legacy', aux: { customerId: c3.id } },
+      { id: 'l2', subjectCode: '1122', subjectName: '应收账款', debitCents: 0, creditCents: 40000, summary: 'legacy', aux: { customerId: c3.id } },
+    ],
+  });
+  await h2.ok('POST', '/api/restore', bak3, h2.token);
+  // Add a NEW 600 alloc on Dec 15 and run generate -> MUST NOT double-post 400!
+  await h2.ok('POST', `/api/party-payments/${pp3.id}/apply`, { targetType: 'opening', amount: 600, date: '2026-12-15' }, h2.token);
+  const gLeg = await h2.postAllGl(b2.book.id);
+  const c3PostedTotal = gLeg.vouchers
+    .filter(v => v.status === 'posted' && v.sourceKey.startsWith(`partyPayments:${pp3.id}`))
+    .flatMap(v => v.lines)
+    .filter(l => l.subjectCode === '2203')
+    .reduce((s, l) => s + l.debitCents - l.creditCents, 0);
+  assert.equal(c3PostedTotal, 100000, 'legacy 400 + new 600 = exact 1000 (NO duplicate posting)');
+});
+
+test('15. P1-2 Client multi-currency grouping: CNY 1000 + USD 500 never summed to 1500; mixed negative opening preserved', () => {
+  const start = HTML.indexOf('const ppAllocs = p =>');
+  const end = HTML.indexOf('// 粮食单据按显式关联档案');
+  const db = {
+    settings: { currency: { sales: 'USD', rate: 0.14 } },
+    customers: [
+      { id: 'c1', name: '人民币客', openingBalance: 1000, openingCurrency: 'CNY' },
+      { id: 'c2', name: '美元客', openingBalance: 500, openingCurrency: 'USD' },
+      { id: 'c3', name: '混合负期初客', openingBalance: -300, openingCurrency: 'CNY' },
+    ],
+    suppliers: [],
+    sales: [{ id: 's1', customerId: 'c3', status: '待发货', currency: 'USD', items: [{ qty: 1, price: 500 }], received: 0 }],
+    purchases: [], salesReturns: [], purchaseReturns: [],
+    partyPayments: [{ id: 'p1', partyType: 'customer', partyId: 'c3', currency: 'CNY', amount: 100, appliedOrders: [] }],
+  };
+  const ctx = vm.createContext({
+    db,
+    ORD: {
+      sales: { db: 'sales', party: 'customers', partyKey: 'customerId', paidKey: 'received' },
+      purchase: { db: 'purchases', party: 'suppliers', partyKey: 'supplierId', paidKey: 'paid' },
+      salesReturn: { db: 'salesReturns', party: 'customers', partyKey: 'customerId', paidKey: 'refunded' },
+      purchaseReturn: { db: 'purchaseReturns', party: 'suppliers', partyKey: 'supplierId', paidKey: 'refunded' },
+    },
+    sum: (arr, fn) => arr.reduce((s, x) => s + (Number(fn(x)) || 0), 0),
+    byId: (arr, id) => (arr || []).find(x => x.id === id) || null,
+    salesCurrency: () => 'USD',
+    currencyFor: (k, o) => o.currency || 'USD',
+    isReturnPosted: () => true,
+    unpaidOf: (k, o) => o.items.reduce((s, i) => s + i.qty * i.price, 0) - (o.received || 0),
+    money: (v, cur) => (v < 0 ? '-' : '') + (cur === 'USD' ? 'US$' : '¥') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+  });
+  vm.runInContext(HTML.slice(start, end) + '\nglobalThis.__mc = { partyDueByCurrency, unappliedPartyByCurrency, formatMultiCurrencyDue };', ctx);
+
+  const c1Due = ctx.__mc.partyDueByCurrency('sales', 'c1');
+  const c2Due = ctx.__mc.partyDueByCurrency('sales', 'c2');
+  const c3Due = ctx.__mc.partyDueByCurrency('sales', 'c3');
+  const allDue = ctx.__mc.partyDueByCurrency('sales');
+  assert.equal(ctx.__mc.formatMultiCurrencyDue(c1Due, { defaultCur: 'USD' }), '¥1,000.00');
+  assert.equal(ctx.__mc.formatMultiCurrencyDue(c2Due, { defaultCur: 'USD' }), 'US$500.00');
+  assert.equal(c3Due.buckets.CNY, -400, 'negative opening -300 minus unapplied advance 100 = -400 CNY');
+  assert.equal(c3Due.buckets.USD, 500, 'USD order stays 500 USD');
+  const allText = ctx.__mc.formatMultiCurrencyDue(allDue, { defaultCur: 'USD' });
+  assert.equal(allText, 'US$1,000.00 / ¥600.00', 'exact grouped multi-currency (never raw-summed 1600)');
+  assert.ok(!allText.includes('1,500') && !allText.includes('1,600'));
+});
+
+test('16. P1-2 Server multi-currency credit limit exposure converts accurately and blocks missing rate / ambiguous legacy opening', async t => {
+  const h = await startServer(t);
+  await h.ok('PUT', '/api/settings', {
+    currency: { purchase: 'CNY', sales: 'USD', rate: 0.14 },
+  }, h.token);
+  const prod = await h.ok('POST', '/api/products', { sku: 'MC-1', name: '外币信用件', unit: 'pcs', price: 100, cost: 20 }, h.token);
+  // Customer with creditLimit 300 USD and CNY 1000 opening (= 140 USD, NOT 1000 USD!)
+  const cust = await h.ok('POST', '/api/customers', { name: '多币种信用客户', contact: 'M', phone: '13800000161', openingBalance: 1000, openingCurrency: 'CNY', creditLimit: 300 }, h.token);
+  // New USD 100 order -> exposure 140 + 100 = 240 <= 300 USD -> ALLOWED!
+  const okOrd = await h.req('POST', '/api/orders/sales', { partyId: cust.id, date: todayStr(), currency: 'USD', items: [{ productId: prod.id, qty: 1, price: 100 }] }, h.token);
+  assert.equal(okOrd.status, 200, JSON.stringify(okOrd.body));
+  // New USD 200 order -> exposure 240 + 200 = 440 > 300 USD -> BLOCKED 409!
+  const overOrd = await h.req('POST', '/api/orders/sales', { partyId: cust.id, date: todayStr(), currency: 'USD', items: [{ productId: prod.id, qty: 2, price: 100 }] }, h.token);
+  assert.equal(overOrd.status, 409);
+  assert.match(overOrd.body.error, /USD/);
+
+  // Ambiguous legacy opening (no openingCurrency while FX exists) blocks credit check with 409 (never guesses!)
+  const bak = await h.ok('GET', '/api/backup', undefined, h.token);
+  bak.data.customers.push({ id: 'ambig-credit', name: '无币种信用客', contact: 'A', phone: '13800000162', openingBalance: 100, creditLimit: 500, createdAt: todayStr() });
+  await h.ok('POST', '/api/restore', bak, h.token);
+  const ambigOrd = await h.req('POST', '/api/orders/sales', { partyId: 'ambig-credit', date: todayStr(), currency: 'USD', items: [{ productId: prod.id, qty: 1, price: 100 }] }, h.token);
+  assert.equal(ambigOrd.status, 409);
+  assert.match(ambigOrd.body.error, /期初币种/);
 });

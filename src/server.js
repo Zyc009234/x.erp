@@ -4545,9 +4545,10 @@ function partyPaymentCreate(ctx) {
       amount, currency: ordCur, ...(ordRate > 0 ? { exchangeRate: ordRate } : {}), account: acct.id, method: acct.kind, ref: order ? order.no : '', note: str(b.note, 200),
       partyType: type, partyId: party.id, partyName: party.name, ...(storeId ? { storeId } : {}), operator: ctx.user.name };
     put('finance', f);
+    const ordAllocId = order ? uid() : '';
     const pp = { id: uid(), partyType: type, partyId: party.id, partyName: party.name, amount, currency: ordCur, ...(ordRate > 0 ? { exchangeRate: ordRate } : {}), date,
       account: acct.id, method: acct.kind, note: f.note, financeId: f.id, ...(storeId ? { storeId } : {}),
-      ...(order ? { appliedOrderId: order.id, appliedOrderNo: order.no, lastAllocDate: date, appliedOrders: [{ id: uid(), targetType: 'order', orderId: order.id, no: order.no, amount, date, operator: ctx.user.name, at: nowIso }] } : {}),
+      ...(order ? { appliedOrderId: order.id, appliedOrderNo: order.no, lastAllocDate: date, appliedOrders: [{ id: ordAllocId, targetType: 'order', orderId: order.id, no: order.no, amount, date, operator: ctx.user.name, at: nowIso }], allocEvents: [{ id: uid(), action: 'apply', allocId: ordAllocId, targetType: 'order', orderId: order.id, no: order.no, amount, date, operator: ctx.user.name, at: nowIso }] } : {}),
       creator: ctx.user.name, createdAt: nowIso };
     if (order) { order[C.paidKey] = round2((order[C.paidKey] || 0) + amount); put(C.col, order, { keepVersion: true }); }
     put('partyPayments', pp);
@@ -30575,17 +30576,35 @@ function uxOrderTerms(ctx,kind,data,id) {
     out.expectedDate=expectedDate;
   }
   if(kind==='sales'&&party?.creditLimit>0) {
-    const open=list('sales').filter(o=>o.customerId===party.id&&o.status!=='已作废'&&o.id!==id);
-    let exposure=openingNetBalanceOf('customer', party)+sum(open,o=>Math.max(0,orderTotal(o)-(o.received||0)));
-    exposure-=sum(list('salesReturns').filter(o=>o.customerId===party.id&&o.status==='已入库'),o=>Math.max(0,orderTotal(o)-(o.refunded||0)));
-    exposure-=sum(list('partyPayments').filter(p=>p.partyType==='customer'&&p.partyId===party.id),p=>Math.max(0,p.amount-sum(p.appliedOrders||(p.appliedOrderId?[{amount:p.amount}]:[]),a=>a.amount)));
-    const next=Math.max(0,orderTotal(data)-(old ? old.received||0 : data.deposit||0));
+    const sFx = fxSettings();
+    const limitCur = FX.sales(sFx) || 'CNY';
+    const toLimitCur = (amt, fromCur, rateHint = 0) => {
+      const n = round2(Number(amt || 0));
+      if (!n || fromCur === limitCur) return n;
+      try { return round2(FX.convert(n, fromCur, limitCur, sFx, rateHint)); }
+      catch { fail(`客户存在缺少汇率的跨币种应收/期初（${fromCur} → ${limitCur}），无法准确核算信用额度，请先核对汇率，系统不会猜测历史汇率`, 409); }
+    };
+    const open = list('sales').filter(o => o.customerId === party.id && o.status !== '已作废' && o.id !== id);
+    const openNetRaw = openingNetBalanceOf('customer', party);
+    let exposure = 0;
+    if (Math.abs(openNetRaw) > 0.001) {
+      const openCurInfo = resolvePartyOpeningCurrency('customer', party, sFx);
+      if (openCurInfo.ambiguous) fail('客户历史期初余额未明确币种，无法准确核算信用额度，请先在客户档案确认「期初币种」', 409);
+      exposure += toLimitCur(openNetRaw, openCurInfo.currency);
+    }
+    exposure += sum(open, o => toLimitCur(Math.max(0, orderTotal(o) - (o.received || 0)), o.currency || FX.kind(sFx, 'sales', o), o.exchangeRate || 0));
+    exposure -= sum(list('salesReturns').filter(o => o.customerId === party.id && o.status === '已入库'), o => toLimitCur(Math.max(0, orderTotal(o) - (o.refunded || 0)), o.currency || FX.kind(sFx, 'salesReturn', o), o.exchangeRate || 0));
+    exposure -= sum(list('partyPayments').filter(p => p.partyType === 'customer' && p.partyId === party.id), p => toLimitCur(Math.max(0, p.amount - sum(p.appliedOrders || (p.appliedOrderId ? [{ amount: p.amount }] : []), a => a.amount)), p.currency || FX.finance(sFx, p), p.exchangeRate || 0));
+    const nextRaw = Math.max(0, orderTotal(data) - (old ? old.received || 0 : data.deposit || 0));
+    const next = toLimitCur(nextRaw, data.currency || FX.kind(sFx, 'sales', data), data.exchangeRate || 0);
+    const prevRaw = old ? Math.max(0, orderTotal(old) - (old.received || 0)) : 0;
+    const prevConverted = old ? toLimitCur(prevRaw, old.currency || FX.kind(sFx, 'sales', old), old.exchangeRate || 0) : 0;
     const sameParty = !!(old && old.customerId === party.id);
-    if(exposure+next>party.creditLimit+0.001&&(!sameParty||next>Math.max(0,orderTotal(old)-(old.received||0))+0.001)) {
+    if(exposure+next>party.creditLimit+0.001&&(!sameParty||next>prevConverted+0.001)) {
       const reasonStr = str(b.creditOverrideReason, 200);
       const bindParty = str(b.creditOverrideForParty, 64);
       if(!reasonStr || ctx.user.role!=='admin') {
-        const cErr = new Error(`客户信用额度 ${party.creditLimit} 元，本单后未结 ${round2(exposure+next)} 元，需管理员填写超额理由`);
+        const cErr = new Error(`客户信用额度 ${party.creditLimit}（${limitCur}），本单后未结 ${round2(exposure+next)}（${limitCur}），需管理员填写超额理由`);
         cErr.status = 409;
         cErr.extra = { code: 'CREDIT_OVERRIDE_REQUIRED', partyId: party.id };
         throw cErr;
