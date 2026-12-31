@@ -10,12 +10,55 @@ const ALIBABA_HEADER_ALIASES = {
   carrier: ['物流公司', '快递公司', '承运商', '物流商', '快递', 'carrier', 'logistics', 'courier'],
   trackingNo: ['运单号', '物流单号', '快递单号', '运单编号', '快递号', '物流编号', '发货单号', 'tracking no', 'tracking_no', 'tracking number', 'waybill'],
   destAddress: ['收货地址', '收件地址', '目的地址', '配送地址', '收货地点', 'shipping address', 'address', 'destination'],
-  pieces: ['件数', '包裹数', '箱数', '总件数', 'pieces', 'packages', 'parcel count'],
-  qty: ['数量', '货品数量', '采购数量', 'qty', 'quantity'],
-  itemSummary: ['货品标题', '商品名称', '产品名称', '货品名称', '品名', '货物描述', 'item', 'product', 'title', 'goods'],
+  pieces: ['件数', '包裹数', '箱数', '总件数', '包裹件数', 'pieces', 'packages', 'parcel count'],
+  qty: ['数量', '货品数量', '采购数量', '商品数量', 'qty', 'quantity'],
+  itemSummary: ['货品标题', '货品名称', '品名', '货物描述', 'item', 'title', 'goods'],
+  sku: ['商品编码', '货品编码', '物料编码', 'sku', 'product code'],
+  itemName: ['商品名称', '产品名称', '物料名称', 'product name'],
 };
 
-const ALLOWED_MAP_FIELDS = ['orderNo', 'supplierName', 'carrier', 'trackingNo', 'destAddress', 'pieces', 'qty', 'itemSummary'];
+const ALLOWED_MAP_FIELDS = ['orderNo', 'supplierName', 'carrier', 'trackingNo', 'destAddress', 'pieces', 'qty', 'itemSummary', 'sku', 'itemName'];
+
+const CONFIRM_IMPORT_ALIASES = {
+  trackingNo: ['运单号', '物流单号', '快递单号', '单号', 'tracking no', 'tracking_no', 'waybill'],
+  receiver: ['实际签收人', '签收人', '收货人', 'receiver', 'recipient'],
+  receivedAt: ['签收时间', '确认时间', '时间', 'received at', 'time'],
+  pieces: ['包裹件数', '实收件数', '件数', '箱数', 'pieces'],
+  entryMode: ['签收方式', '录入方式', '方式', 'entry mode', 'mode'],
+  note: ['备注', '核实说明', '说明', 'note', 'remark'],
+};
+const CONFIRM_ALLOWED_FIELDS = ['trackingNo', 'receiver', 'receivedAt', 'pieces', 'entryMode', 'note'];
+
+function normalizeEntryMode(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  if (['proxy', '代录', '核实代录', '核实后代录', '代签', '他人代录'].includes(s) || s.includes('代录') || s.includes('proxy')) return 'proxy';
+  if (['self', '本人', '本人签收', '自签', '自己签收'].includes(s) || s.includes('本人') || s.includes('self')) return 'self';
+  return '';
+}
+
+function normalizeLinkedItems(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const it of raw.slice(0, 100)) {
+    if (!it || typeof it !== 'object') continue;
+    const sku = asText(it.sku, 80);
+    const name = asText(it.name, 160);
+    const productId = asText(it.productId, 64);
+    if (!sku && !name && !productId) continue;
+    const qRaw = Number(it.expectedQty ?? it.qty);
+    const expectedQty = Number.isFinite(qRaw) && qRaw > 0 ? Math.min(999999, +qRaw.toFixed(4)) : 1;
+    out.push({
+      productId,
+      sku,
+      name,
+      unit: asText(it.unit, 20),
+      expectedQty,
+      ...(Number.isInteger(Number(it.poLineIndex)) ? { poLineIndex: Number(it.poLineIndex) } : {}),
+    });
+  }
+  return out;
+}
 
 function normalizeParcelConfig(raw) {
   return {
@@ -145,6 +188,11 @@ function parseImportTable({ headers, rows, explicitMapping, existingTrackingSet,
     const carrier = cell(row, 'carrier');
     const destAddress = cell(row, 'destAddress');
     const itemSummary = cell(row, 'itemSummary');
+    const sku = cell(row, 'sku');
+    const itemName = cell(row, 'itemName') || itemSummary;
+    const rawQty = cell(row, 'qty');
+    const parsedQty = Number(rawQty);
+    const hasLinkedItem = !!(sku || cell(row, 'itemName'));
     const rawTracking = cell(row, 'trackingNo');
     const rawPieces = cell(row, 'pieces');
     const parsedPieces = Number(rawPieces);
@@ -160,6 +208,7 @@ function parseImportTable({ headers, rows, explicitMapping, existingTrackingSet,
         destAddress,
         itemSummary,
         totalPieces: pieces,
+        linkedItems: hasLinkedItem ? normalizeLinkedItems([{ sku, name: itemName, expectedQty: Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 1 }]) : [],
         reason: rawTracking ? '运单号内容无效，需人工核对' : '空运单号，需人工核对',
       });
       continue;
@@ -186,6 +235,9 @@ function parseImportTable({ headers, rows, explicitMapping, existingTrackingSet,
         if (itemSummary && ex.itemSummaries.length < 5 && !ex.itemSummaries.includes(itemSummary)) {
           ex.itemSummaries.push(itemSummary);
         }
+        if (hasLinkedItem) {
+          ex.linkedItems.push(...normalizeLinkedItems([{ sku, name: itemName, expectedQty: Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 1 }]));
+        }
         if (rawPieces && parsedPieces > ex.totalPieces) ex.totalPieces = pieces;
       } else {
         byTracking.set(key, {
@@ -196,6 +248,7 @@ function parseImportTable({ headers, rows, explicitMapping, existingTrackingSet,
           destAddress,
           totalPieces: pieces,
           itemSummaries: itemSummary ? [itemSummary] : [],
+          linkedItems: hasLinkedItem ? normalizeLinkedItems([{ sku, name: itemName, expectedQty: Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : 1 }]) : [],
           sourceRowCount: 1,
           firstRowNo: rowNo,
           needsTrackingReview: false,
@@ -212,6 +265,7 @@ function parseImportTable({ headers, rows, explicitMapping, existingTrackingSet,
     destAddress: p.destAddress,
     totalPieces: p.totalPieces,
     itemSummary: p.itemSummaries.join(' / ').slice(0, 300),
+    linkedItems: p.linkedItems,
     sourceRowCount: p.sourceRowCount,
     firstRowNo: p.firstRowNo,
     needsTrackingReview: false,
@@ -226,6 +280,7 @@ function parseImportTable({ headers, rows, explicitMapping, existingTrackingSet,
         destAddress: r.destAddress,
         totalPieces: r.totalPieces,
         itemSummary: r.itemSummary,
+        linkedItems: r.linkedItems || [],
         sourceRowCount: 1,
         firstRowNo: r.rowNo,
         needsTrackingReview: true,
@@ -250,6 +305,172 @@ function parseImportTable({ headers, rows, explicitMapping, existingTrackingSet,
     emptyTrackingRows,
     existingDuplicates,
     emptyCandidates,
+  };
+}
+
+function normalizeConfirmImportMapping(headers, explicitMapping) {
+  const hdrs = Array.isArray(headers) ? headers.map(h => String(h ?? '').trim()) : [];
+  const mapping = {};
+  if (explicitMapping && typeof explicitMapping === 'object') {
+    for (const field of CONFIRM_ALLOWED_FIELDS) {
+      const val = explicitMapping[field];
+      if (val === undefined || val === null || val === '') continue;
+      if (typeof val === 'number' && Number.isInteger(val) && val >= 0 && val < hdrs.length) {
+        mapping[field] = val;
+      } else if (typeof val === 'string') {
+        const idx = hdrs.indexOf(val.trim());
+        if (idx >= 0) mapping[field] = idx;
+      }
+    }
+  }
+  const usedIdx = new Set(Object.values(mapping));
+  for (const field of CONFIRM_ALLOWED_FIELDS) {
+    if (field in mapping) continue;
+    const normAliases = (CONFIRM_IMPORT_ALIASES[field] || []).map(normKey);
+    let found = hdrs.findIndex((h, i) => !usedIdx.has(i) && normAliases.includes(normKey(h)));
+    if (found < 0) {
+      found = hdrs.findIndex((h, i) => {
+        if (usedIdx.has(i)) return false;
+        const nk = normKey(h);
+        if (!nk) return false;
+        return normAliases.some(a => a.length >= 2 && nk.includes(a));
+      });
+    }
+    if (found >= 0) {
+      mapping[field] = found;
+      usedIdx.add(found);
+    }
+  }
+  const mappedIndices = new Set(Object.values(mapping));
+  const ignoredHeaders = hdrs.filter((_, i) => !mappedIndices.has(i));
+  return { headers: hdrs, mapping, ignoredHeaders };
+}
+
+function parseConfirmImportTable({ headers, rows, explicitMapping, stationId, stationName, parcels, defaultEntryMode = 'self', defaultReceiver = '', defaultNote = '', operatorName = '' }) {
+  const { headers: hdrs, mapping, ignoredHeaders } = normalizeConfirmImportMapping(headers, explicitMapping);
+  const srcRows = Array.isArray(rows) ? rows : [];
+  const cell = (row, field) => {
+    const idx = mapping[field];
+    if (idx == null || idx < 0) return '';
+    const raw = Array.isArray(row) ? row[idx] : (row && typeof row === 'object' ? row[hdrs[idx]] : '');
+    return asText(raw, 300);
+  };
+  const byTracking = new Map();
+  for (const p of (parcels || [])) {
+    if (p.trackingNo) byTracking.set(String(p.trackingNo).toLowerCase(), p);
+  }
+  const seenBatch = new Set();
+  const items = [];
+  const summary = { total: 0, ready: 0, duplicate: 0, inBatchDuplicate: 0, skipBlocked: 0, exceptionBlocked: 0, invalidStation: 0, notFound: 0, invalidRow: 0 };
+
+  for (let i = 0; i < srcRows.length; i++) {
+    const row = srcRows[i];
+    if (!row || (Array.isArray(row) && row.every(v => !asText(v, 50)))) continue;
+    summary.total++;
+    const rowNo = i + 2;
+    const trackingNo = asText(cell(row, 'trackingNo'), 120);
+    const rawRec = cell(row, 'receiver');
+    const rawAt = cell(row, 'receivedAt');
+    const rawPcs = cell(row, 'pieces');
+    const rawMode = cell(row, 'entryMode');
+    const note = cell(row, 'note') || asText(defaultNote, 240);
+
+    let entryMode = normalizeEntryMode(rawMode) || normalizeEntryMode(defaultEntryMode) || 'self';
+    const effRecInput = rawRec || asText(defaultReceiver, 60);
+    if (!rawMode && !defaultEntryMode && effRecInput && operatorName && effRecInput !== operatorName) {
+      entryMode = 'proxy';
+    }
+    const resolvedReceiver = entryMode === 'proxy' ? effRecInput : (effRecInput || operatorName);
+    const pcNum = Number(rawPcs);
+
+    if (!trackingNo) {
+      summary.invalidRow++;
+      items.push({ rowNo, trackingNo: '', status: 'invalid_row', reason: '运单号为空，无法确认签收', resolvedReceiver, resolvedEntryMode: entryMode, resolvedPieces: 0 });
+      continue;
+    }
+    const key = trackingNo.toLowerCase();
+    if (seenBatch.has(key)) {
+      summary.inBatchDuplicate++;
+      items.push({ rowNo, trackingNo, status: 'in_batch_duplicate', reason: '本批次文件中运单号重复，已跳过（防止重复计件）', resolvedReceiver, resolvedEntryMode: entryMode, resolvedPieces: 0 });
+      continue;
+    }
+    seenBatch.add(key);
+
+    const p = byTracking.get(key);
+    if (!p) {
+      summary.notFound++;
+      items.push({ rowNo, trackingNo, status: 'not_found', reason: '未登记运单，请先登记后再导入签收确认', resolvedReceiver, resolvedEntryMode: entryMode, resolvedPieces: 0 });
+      continue;
+    }
+
+    const steps = Array.isArray(p.routeSteps) ? p.routeSteps : [];
+    const targetIdx = (() => {
+      const pend = steps.findIndex(st => st.stationId === stationId && st.status !== 'confirmed');
+      if (pend >= 0) return pend;
+      return steps.findIndex(st => st.stationId === stationId);
+    })();
+    if (targetIdx < 0) {
+      summary.invalidStation++;
+      items.push({ rowNo, trackingNo, parcelId: p.id, currentStationName: steps[p.currentStepIndex]?.stationName || '已完成', targetStationName: stationName, status: 'invalid_station', reason: `目标站点「${stationName}」不在此包裹路线中`, resolvedReceiver, resolvedEntryMode: entryMode, resolvedPieces: 0 });
+      continue;
+    }
+
+    const targetStep = steps[targetIdx];
+    const resolvedPieces = Number.isFinite(pcNum) && pcNum > 0 ? Math.min(99999, Math.round(pcNum)) : (p.totalPieces || 1);
+    if (targetStep.status === 'confirmed') {
+      summary.duplicate++;
+      items.push({ rowNo, trackingNo, parcelId: p.id, currentStationName: steps[p.currentStepIndex]?.stationName || '已完成', targetStationName: targetStep.stationName, stepLabel: `${targetIdx + 1}/${steps.length}`, status: 'duplicate', reason: `站点「${targetStep.stationName}」已签收（幂等跳过，不重复计件）`, resolvedReceiver: targetStep.receiver || resolvedReceiver, resolvedEntryMode: targetStep.entryMode || entryMode, resolvedPieces: targetStep.pieces || resolvedPieces });
+      continue;
+    }
+
+    const firstPendingIdx = steps.findIndex(st => st.status !== 'confirmed');
+    if (targetIdx > firstPendingIdx) {
+      const prev = steps[firstPendingIdx];
+      summary.skipBlocked++;
+      items.push({ rowNo, trackingNo, parcelId: p.id, currentStationName: prev.stationName, targetStationName: targetStep.stationName, stepLabel: `${targetIdx + 1}/${steps.length}`, status: 'skip_blocked', reason: `前置站点「${prev.stationName}」（第 ${firstPendingIdx + 1} 站）尚未确认，禁止跨站跳确认`, resolvedReceiver, resolvedEntryMode: entryMode, resolvedPieces });
+      continue;
+    }
+
+    if (targetStep.status === 'exception' || p.status === '异常') {
+      summary.exceptionBlocked++;
+      items.push({ rowNo, trackingNo, parcelId: p.id, currentStationName: targetStep.stationName, targetStationName: targetStep.stationName, stepLabel: `${targetIdx + 1}/${steps.length}`, status: 'exception_blocked', reason: `当前存在异常（${targetStep.exceptionReason || '请先解除异常'}），暂不可批量确认`, resolvedReceiver, resolvedEntryMode: entryMode, resolvedPieces });
+      continue;
+    }
+
+    if (entryMode === 'proxy' && !effRecInput) {
+      summary.invalidRow++;
+      items.push({ rowNo, trackingNo, parcelId: p.id, currentStationName: targetStep.stationName, targetStationName: targetStep.stationName, stepLabel: `${targetIdx + 1}/${steps.length}`, status: 'invalid_row', reason: '核实代录必须填写实际签收人姓名', resolvedReceiver: '', resolvedEntryMode: entryMode, resolvedPieces });
+      continue;
+    }
+
+    summary.ready++;
+    items.push({
+      rowNo,
+      trackingNo,
+      parcelId: p.id,
+      currentStationName: targetStep.stationName,
+      targetStationName: targetStep.stationName,
+      stepIndex: targetIdx,
+      stepLabel: `${targetIdx + 1}/${steps.length}`,
+      isFinalStep: targetIdx === steps.length - 1,
+      status: 'ready',
+      reason: targetIdx === steps.length - 1 ? `可确认（末站，确认后标记完成，不自动入库）` : `可确认（仅确认本站，不自动确认后续站）`,
+      resolvedReceiver,
+      resolvedEntryMode: entryMode,
+      resolvedReceivedAt: rawAt,
+      resolvedPieces,
+      note,
+    });
+  }
+
+  return {
+    stationId,
+    stationName,
+    headers: hdrs,
+    mapping,
+    ignoredHeaders,
+    summary,
+    items,
   };
 }
 
@@ -335,6 +556,9 @@ function createInboundParcels(deps) {
         note: '',
         exceptionReason: '',
         confirmedBy: '',
+        entryMode: '', // 'self' | 'proxy'
+        confirmChannel: '', // 'scan' | 'manual' | 'batch_import' | 'consolidation_verify'
+        proxyNote: '',
       };
     });
     return { routeId: resolvedRouteId, routeName: resolvedRouteName, routeSteps: steps };
@@ -374,6 +598,57 @@ function createInboundParcels(deps) {
     });
   };
 
+  const resolveLinkedPo = (purchaseOrderId, purchaseOrderNo) => {
+    const pid = str(purchaseOrderId, 64);
+    if (pid) {
+      const po = get('purchases', pid);
+      if (!po) fail('所选关联采购单不存在', 400);
+      if (po.status === '已作废') fail(`关联采购单「${po.no}」已作废，不能关联`);
+      return { purchaseOrderId: po.id, purchaseOrderNo: po.no };
+    }
+    const pno = asText(purchaseOrderNo, 80);
+    if (pno) {
+      const po = (list('purchases') || []).find(x => x.no === pno && x.status !== '已作废');
+      if (po) return { purchaseOrderId: po.id, purchaseOrderNo: po.no };
+    }
+    return { purchaseOrderId: '', purchaseOrderNo: pno };
+  };
+
+  const buildPoInboundStatus = p => {
+    if (!p.purchaseOrderId) return null;
+    const po = get('purchases', p.purchaseOrderId);
+    if (!po) {
+      return { exists: false, poNo: p.purchaseOrderNo || '', poStatus: '已删除', totalOrderedQty: 0, totalReceivedQty: 0, remainingQty: 0, fullyInbounded: false, partiallyInbounded: false, canInboundNow: false, linkedStockDocCount: 0 };
+    }
+    const poItems = Array.isArray(po.items) ? po.items : [];
+    let totalOrderedQty = 0, totalReceivedQty = 0;
+    for (const it of poItems) {
+      const req = +it.qty || 0;
+      const done = it.fulfilledQty != null ? (+it.fulfilledQty || 0) : (po.status === '已入库' && !po.earlyClosed ? req : 0);
+      totalOrderedQty += req;
+      totalReceivedQty += Math.min(req, done);
+    }
+    totalOrderedQty = +totalOrderedQty.toFixed(4);
+    totalReceivedQty = +totalReceivedQty.toFixed(4);
+    const remainingQty = +Math.max(0, totalOrderedQty - totalReceivedQty).toFixed(4);
+    const fullyInbounded = po.status === '已入库' || (totalOrderedQty > 0 && remainingQty <= 1e-6);
+    const partiallyInbounded = !fullyInbounded && totalReceivedQty > 1e-6;
+    const linkedStockDocCount = (list('stockDocs') || []).filter(d => d.status !== '已作废' && (d.srcOrderId === po.id || d.srcOrderNo === po.no || d.ref === po.no)).length;
+    return {
+      exists: true,
+      poId: po.id,
+      poNo: po.no,
+      poStatus: po.status,
+      totalOrderedQty,
+      totalReceivedQty,
+      remainingQty,
+      fullyInbounded,
+      partiallyInbounded,
+      canInboundNow: !fullyInbounded && !['已作废', '已驳回'].includes(po.status),
+      linkedStockDocCount,
+    };
+  };
+
   const createParcelRecord = (ctx, payload, importSource = 'manual') => {
     const trackingNo = asText(payload.trackingNo, 120);
     const needsTrackingReview = !trackingNo || payload.needsTrackingReview === true;
@@ -382,6 +657,8 @@ function createInboundParcels(deps) {
       if (dup) fail(`运单号「${trackingNo}」已存在，请勿重复登记`, 409);
     }
     const { routeId, routeName, routeSteps } = buildRouteSteps(payload.routeId, payload.stationIds);
+    const { purchaseOrderId, purchaseOrderNo } = resolveLinkedPo(payload.purchaseOrderId, payload.purchaseOrderNo);
+    const linkedItems = normalizeLinkedItems(payload.linkedItems);
     const piecesRaw = Number(payload.totalPieces);
     const totalPieces = Number.isFinite(piecesRaw) && piecesRaw > 0 ? Math.min(99999, Math.round(piecesRaw)) : 1;
     const kdnOk = isKdnConfigured();
@@ -393,6 +670,9 @@ function createInboundParcels(deps) {
       supplierId: str(payload.supplierId, 64),
       supplierName: asText(payload.supplierName, 120),
       orderNo: asText(payload.orderNo, 200),
+      purchaseOrderId,
+      purchaseOrderNo,
+      linkedItems,
       destAddress: asText(payload.destAddress, 240),
       itemSummary: asText(payload.itemSummary, 300),
       totalPieces,
@@ -414,7 +694,7 @@ function createInboundParcels(deps) {
     };
     appendLog(rec, ctx, 'create', {
       note: trackingNo
-        ? `登记包裹（${routeName}，共 ${routeSteps.length} 站）`
+        ? `登记包裹（${routeName}，共 ${routeSteps.length} 站${purchaseOrderNo ? '，关联采购单 ' + purchaseOrderNo : ''}）`
         : '无运单号记录登记，待人工核对补录运单号',
       routeName,
       stepCount: routeSteps.length,
@@ -636,7 +916,7 @@ function createInboundParcels(deps) {
     });
 
     return {
-      items: filtered,
+      items: filtered.map(p => ({ ...p, poInboundStatus: buildPoInboundStatus(p) })),
       kpis: {
         total: all.length,
         pending: all.filter(p => p.status === '待签收').length,
@@ -647,6 +927,44 @@ function createInboundParcels(deps) {
       },
       carrierQueryConfigured: isKdnConfigured(),
     };
+  });
+
+  // ---------- Optional Purchase Order Options (Read-only) ----------
+  route('GET', '/api/inbound-parcels/po-options', ctx => {
+    requireView(ctx);
+    ensureEnabled();
+    const prods = new Map((list('products') || []).map(p => [p.id, p]));
+    const sups = new Map((list('suppliers') || []).map(s => [s.id, s]));
+    return (list('purchases') || [])
+      .filter(po => po.status !== '已作废' && po.status !== '已驳回')
+      .slice()
+      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
+      .slice(0, 200)
+      .map(po => {
+        const sup = sups.get(po.supplierId);
+        return {
+          id: po.id,
+          no: po.no,
+          date: po.date || '',
+          status: po.status,
+          supplierName: sup ? sup.name : '',
+          items: (po.items || []).map((it, idx) => {
+            const pr = prods.get(it.productId) || {};
+            const ordered = +it.qty || 0;
+            const done = it.fulfilledQty != null ? (+it.fulfilledQty || 0) : (po.status === '已入库' && !po.earlyClosed ? ordered : 0);
+            return {
+              poLineIndex: idx,
+              productId: it.productId || '',
+              sku: pr.sku || it.sku || '',
+              name: pr.name || it.name || '',
+              unit: it.unit || pr.unit || '',
+              qty: ordered,
+              fulfilledQty: +done.toFixed(4),
+              remainingQty: +Math.max(0, ordered - done).toFixed(4),
+            };
+          }),
+        };
+      });
   });
 
   route('POST', '/api/inbound-parcels', ctx => tx(() => {
@@ -681,7 +999,17 @@ function createInboundParcels(deps) {
     if (b.remark !== undefined) { p.remark = asText(b.remark, 300); changes.push('更新备注'); }
     if (b.totalPieces !== undefined) {
       const pc = Number(b.totalPieces);
-      if (Number.isFinite(pc) && pc > 0) { p.totalPieces = Math.min(99999, Math.round(pc)); changes.push(`更新件数为 ${p.totalPieces}`); }
+      if (Number.isFinite(pc) && pc > 0) { p.totalPieces = Math.min(99999, Math.round(pc)); changes.push(`更新包裹件数为 ${p.totalPieces}`); }
+    }
+    if (b.purchaseOrderId !== undefined || b.purchaseOrderNo !== undefined) {
+      const res = resolveLinkedPo(b.purchaseOrderId, b.purchaseOrderNo);
+      p.purchaseOrderId = res.purchaseOrderId;
+      p.purchaseOrderNo = res.purchaseOrderNo;
+      changes.push(res.purchaseOrderNo ? `关联采购单 ${res.purchaseOrderNo}` : '解除采购单关联');
+    }
+    if (b.linkedItems !== undefined) {
+      p.linkedItems = normalizeLinkedItems(b.linkedItems);
+      changes.push(`更新关联商品明细（${p.linkedItems.length} 项）`);
     }
     if (changes.length) {
       p.updatedAt = nowIso();
@@ -689,7 +1017,7 @@ function createInboundParcels(deps) {
       put('inboundParcels', p);
       audit(ctx, 'inboundParcel', p.id, `修改包裹信息：${p.trackingNo || p.id}（${changes.join('；')}）`);
     }
-    return p;
+    return { ...p, poInboundStatus: buildPoInboundStatus(p) };
   }));
 
   // ---------- Batch Text Paste ----------
@@ -786,7 +1114,7 @@ function createInboundParcels(deps) {
   }));
 
   // ---------- Sequential Confirm / Scan Confirm ----------
-  const confirmStepInternal = (ctx, p, { stationId, stepIndex, receiver, receivedAt, pieces, note, source = 'manual' }) => {
+  const confirmStepInternal = (ctx, p, { stationId, stepIndex, receiver, receivedAt, pieces, note, entryMode: rawEntryMode, proxyNote, source = 'manual' }) => {
     const steps = p.routeSteps || [];
     if (!steps.length) fail('该包裹没有有效路线站点');
     let targetIdx = -1;
@@ -813,6 +1141,7 @@ function createInboundParcels(deps) {
         stationName: target.stationName,
         stepIndex: targetIdx,
         source,
+        confirmChannel: source,
         note: `重复扫码/确认站点「${target.stationName}」，已幂等忽略`,
       });
       put('inboundParcels', p);
@@ -830,41 +1159,61 @@ function createInboundParcels(deps) {
       fail(`站点「${target.stationName}」当前处于异常状态，请先解除异常后再确认签收`, 400);
     }
 
-    const effReceiver = asText(receiver, 60) || ctx.user.name || ctx.user.username || '经办人';
+    const operatorName = ctx.user.name || ctx.user.username || '经办人';
+    const rawRec = asText(receiver, 60);
+    let entryMode = normalizeEntryMode(rawEntryMode);
+    if (entryMode === 'proxy' && !rawRec) {
+      fail('代录签收必须填写实际签收人姓名', 400);
+    }
+    if (!entryMode) {
+      entryMode = (rawRec && rawRec !== operatorName) ? 'proxy' : 'self';
+    }
+    const effReceiver = entryMode === 'proxy' ? rawRec : (rawRec || operatorName);
+    const effProxyNote = entryMode === 'proxy' ? (asText(proxyNote, 160) || '核实后代录') : '';
     const effAt = asText(receivedAt, 40) || nowIso();
     const pcRaw = Number(pieces);
     const effPieces = Number.isFinite(pcRaw) && pcRaw > 0 ? Math.min(99999, Math.round(pcRaw)) : (p.totalPieces || 1);
     const effNote = asText(note, 240);
+    const confirmChannel = source || 'manual';
 
     target.status = 'confirmed';
     target.receiver = effReceiver;
     target.receivedAt = effAt;
     target.pieces = effPieces;
     target.note = effNote;
-    target.confirmedBy = ctx.user.name || ctx.user.username || '';
+    target.confirmedBy = operatorName;
+    target.entryMode = entryMode;
+    target.confirmChannel = confirmChannel;
+    target.proxyNote = effProxyNote;
     target.exceptionReason = '';
 
     recomputeParcelStatus(p);
     p.updatedAt = nowIso();
+    const modeTxt = entryMode === 'proxy' ? `核实代录（操作人：${operatorName}）` : '本人签收';
+    const chanTxt = confirmChannel === 'scan' ? '扫码' : confirmChannel === 'batch_import' ? '批量导入' : confirmChannel === 'consolidation_verify' ? '合并核对' : '手输';
     appendLog(p, ctx, 'confirm_step', {
       stationId: target.stationId,
       stationName: target.stationName,
       stepIndex: targetIdx,
       receiver: effReceiver,
+      confirmedBy: operatorName,
+      entryMode,
+      proxyNote: effProxyNote,
+      confirmChannel,
       receivedAt: effAt,
       pieces: effPieces,
-      source,
-      note: effNote || `确认签收第 ${targetIdx + 1} 站「${target.stationName}」（${effPieces} 件）${p.status === '已完成' ? '，包裹全部站点已完成' : ''}`,
+      source: confirmChannel,
+      note: effNote || `确认签收第 ${targetIdx + 1} 站「${target.stationName}」（实际签收人：${effReceiver}，${modeTxt} · ${chanTxt}，包裹 ${effPieces} 件）${p.status === '已完成' ? '，包裹全部站点已完成（不自动入库）' : ''}`,
     });
     put('inboundParcels', p);
-    audit(ctx, 'inboundParcel', p.id, `逐站签收 ${p.trackingNo || p.id} → ${target.stationName}（${p.status}）`);
+    audit(ctx, 'inboundParcel', p.id, `逐站签收 ${p.trackingNo || p.id} → ${target.stationName}（${modeTxt}/${chanTxt}/${p.status}）`);
     return {
       ok: true,
       idempotent: false,
       duplicate: false,
       completed: p.status === '已完成',
-      message: p.status === '已完成' ? `末站「${target.stationName}」已确认，包裹签收完成` : `已确认「${target.stationName}」，待下一站签收`,
-      parcel: p,
+      message: p.status === '已完成' ? `末站「${target.stationName}」已确认，包裹签收完成（请人工核对实际商品入库）` : `已确认「${target.stationName}」，待下一站签收`,
+      parcel: { ...p, poInboundStatus: buildPoInboundStatus(p) },
     };
   };
 
@@ -885,6 +1234,79 @@ function createInboundParcels(deps) {
     const p = (list('inboundParcels') || []).find(x => x.trackingNo && x.trackingNo.toLowerCase() === trackingNo.toLowerCase());
     if (!p) fail(`未找到运单号「${trackingNo}」对应的包裹记录`, 404);
     return confirmStepInternal(ctx, p, { ...b, source: 'scan' });
+  }));
+
+  // ---------- Per-Station Batch File Import Confirmation ----------
+  route('POST', '/api/inbound-parcels/confirm-import/preview', ctx => {
+    requireView(ctx);
+    ensureEnabled();
+    const b = ctx.body || {};
+    const stationId = str(b.stationId, 64);
+    if (!stationId) fail('请先选择本次批量确认的目标站点');
+    const st = get('parcelStations', stationId);
+    if (!st) fail('目标站点不存在', 400);
+    return parseConfirmImportTable({
+      headers: b.headers || [],
+      rows: b.rows || [],
+      explicitMapping: b.mapping || null,
+      stationId: st.id,
+      stationName: st.name,
+      parcels: list('inboundParcels') || [],
+      defaultEntryMode: b.defaultEntryMode || 'self',
+      defaultReceiver: b.defaultReceiver || '',
+      defaultNote: b.defaultNote || '',
+      operatorName: ctx.user.name || ctx.user.username || '',
+    });
+  });
+
+  route('POST', '/api/inbound-parcels/confirm-import/commit', ctx => tx(() => {
+    requireWrite(ctx);
+    ensureEnabled();
+    const b = ctx.body || {};
+    const stationId = str(b.stationId, 64);
+    if (!stationId) fail('请先选择本次批量确认的目标站点');
+    const st = get('parcelStations', stationId);
+    if (!st) fail('目标站点不存在', 400);
+    const prev = parseConfirmImportTable({
+      headers: b.headers || [],
+      rows: b.rows || [],
+      explicitMapping: b.mapping || null,
+      stationId: st.id,
+      stationName: st.name,
+      parcels: list('inboundParcels') || [],
+      defaultEntryMode: b.defaultEntryMode || 'self',
+      defaultReceiver: b.defaultReceiver || '',
+      defaultNote: b.defaultNote || '',
+      operatorName: ctx.user.name || ctx.user.username || '',
+    });
+    const results = [];
+    let confirmedCount = 0, completedCount = 0, skippedDuplicateCount = 0, blockedCount = 0;
+    for (const item of prev.items) {
+      if (item.status === 'ready') {
+        const p = get('inboundParcels', item.parcelId);
+        const r = confirmStepInternal(ctx, p, {
+          stationId: st.id,
+          stepIndex: item.stepIndex,
+          receiver: item.resolvedReceiver,
+          receivedAt: item.resolvedReceivedAt || '',
+          pieces: item.resolvedPieces,
+          entryMode: item.resolvedEntryMode,
+          note: item.note,
+          source: 'batch_import',
+        });
+        confirmedCount++;
+        if (r.completed) completedCount++;
+        results.push({ rowNo: item.rowNo, trackingNo: item.trackingNo, outcome: 'confirmed', completed: !!r.completed, message: r.message });
+      } else if (item.status === 'duplicate' || item.status === 'in_batch_duplicate') {
+        skippedDuplicateCount++;
+        results.push({ rowNo: item.rowNo, trackingNo: item.trackingNo, outcome: 'skipped_duplicate', message: item.reason });
+      } else {
+        blockedCount++;
+        results.push({ rowNo: item.rowNo, trackingNo: item.trackingNo, outcome: 'blocked', status: item.status, message: item.reason });
+      }
+    }
+    audit(ctx, 'inboundParcel', 'confirm_import', `批量导入逐站签收「${st.name}」：确认 ${confirmedCount}，完成 ${completedCount}，重复跳过 ${skippedDuplicateCount}，阻止 ${blockedCount}`);
+    return { ok: true, stationName: st.name, confirmedCount, completedCount, skippedDuplicateCount, blockedCount, summary: prev.summary, results };
   }));
 
   // ---------- Exception & Resolve ----------
@@ -969,6 +1391,9 @@ function createInboundParcels(deps) {
       previousPieces: st.pieces,
       previousNote: st.note,
       previousConfirmedBy: st.confirmedBy,
+      previousEntryMode: st.entryMode || '',
+      previousConfirmChannel: st.confirmChannel || '',
+      previousProxyNote: st.proxyNote || '',
     };
     st.status = 'pending';
     st.receiver = '';
@@ -976,6 +1401,9 @@ function createInboundParcels(deps) {
     st.pieces = 0;
     st.note = '';
     st.confirmedBy = '';
+    st.entryMode = '';
+    st.confirmChannel = '';
+    st.proxyNote = '';
     recomputeParcelStatus(p);
     p.finalVerified = false;
     p.updatedAt = nowIso();
@@ -1190,10 +1618,15 @@ function createInboundParcels(deps) {
 module.exports = {
   DEFAULT_PARCEL_CONFIG,
   ALIBABA_HEADER_ALIASES,
+  CONFIRM_IMPORT_ALIASES,
   normalizeParcelConfig,
   normalizeHeaderMapping,
+  normalizeConfirmImportMapping,
+  normalizeEntryMode,
+  normalizeLinkedItems,
   splitTrackingTokens,
   parseBatchText,
   parseImportTable,
+  parseConfirmImportTable,
   createInboundParcels,
 };

@@ -30858,6 +30858,41 @@ function ipXlsxCellText(ws, r, c) {
   if (cell.v != null) return String(cell.v).trim();
   return '';
 }
+const IP_ENTRY_MODE_LABEL = { self: '本人签收', proxy: '核实代录' };
+const IP_CHAN_LABEL = { scan: '扫码', manual: '手输', batch_import: '批量导入', consolidation_verify: '合并核对' };
+const IP_CONFIRM_STATUS_BADGE = {
+  ready: ['可确认', 'green'],
+  duplicate: ['重复已签收（跳过）', 'gray'],
+  in_batch_duplicate: ['批内重复（跳过）', 'gray'],
+  skip_blocked: ['跨站跳确认（阻止）', 'red'],
+  exception_blocked: ['异常（阻止）', 'red'],
+  invalid_station: ['站点不符（阻止）', 'red'],
+  not_found: ['未登记（阻止）', 'orange'],
+  invalid_row: ['字段缺失（阻止）', 'orange'],
+};
+function ipStepAttrText(st) {
+  if (!st || st.status !== 'confirmed') return '-';
+  const mode = IP_ENTRY_MODE_LABEL[st.entryMode] || '本人签收';
+  const chan = IP_CHAN_LABEL[st.confirmChannel] || '手输';
+  return st.entryMode === 'proxy'
+    ? `${mode} · ${chan}（实际签收人：${st.receiver || '-'} / 操作人：${st.confirmedBy || '-'}）`
+    : `${mode} · ${chan}`;
+}
+function ipPoHandoffHtml(p) {
+  if (p.status !== '已完成') return '';
+  if (p.purchaseOrderId && p.poInboundStatus) {
+    const ps = p.poInboundStatus;
+    if (ps.fullyInbounded) {
+      return `<span class="badge green plain" style="margin-right:4px">采购单已全部入库（防重复入库）</span><button type="button" class="tbtn" data-act="orderView" data-id="purchase|${esc(p.purchaseOrderId)}">查看采购单</button>`;
+    }
+    if (ps.poStatus === '已审核' && ps.canInboundNow) {
+      const remTxt = ps.partiallyInbounded ? `部分已入 ${ps.totalReceivedQty}/${ps.totalOrderedQty} · 待入 ${ps.remainingQty}` : `待核对入库 ${ps.remainingQty}`;
+      return `<span class="badge blue plain" style="margin-right:4px">${esc(remTxt)}</span>${(isAdmin() || can('inv.in')) ? `<button type="button" class="tbtn primary" data-act="inbound" data-id="purchase|${esc(p.purchaseOrderId)}">核对并前往入库</button>` : ''}<button type="button" class="tbtn" data-act="orderView" data-id="purchase|${esc(p.purchaseOrderId)}">查看采购单</button>`;
+    }
+    return `<button type="button" class="tbtn" data-act="orderView" data-id="purchase|${esc(p.purchaseOrderId)}">查看采购单（${esc(ps.poStatus)}）</button>`;
+  }
+  return `<span class="badge gray plain" style="margin-right:4px">独立包裹</span>${(isAdmin() || can('inv.in')) ? `<button type="button" class="tbtn" data-act="docNew" data-id="in">新建入库单（人工核对）</button>` : ''}`;
+}
 async function pageInboundParcels() {
   if (!db.settings?.inboundParcelConfig?.enabled) {
     $('#view').innerHTML = pageHead('快递签收台账', '按账套可选启用') + `<div class="card"><div class="card-body"><div class="empty"><p>当前账套尚未启用「快递签收台账」，请管理员前往「系统设置 → 常规设置」开启。</p><button class="btn primary" style="margin-top:10px" data-act="go" data-id="settings">前往系统设置</button></div></div></div>`;
@@ -30907,18 +30942,19 @@ async function pageInboundParcels() {
     const activeStations = stations.filter(s => s.enabled !== false);
     const stepBadges = p => (p.routeSteps || []).map(st => {
       const cls = st.status === 'confirmed' ? 'green' : st.status === 'exception' ? 'red' : 'gray plain';
-      const tip = st.status === 'confirmed' ? `已签收：${st.receiver || '-'} ${String(st.receivedAt || '').slice(0, 16).replace('T', ' ')}（${st.pieces || 0}件）` : st.status === 'exception' ? `异常：${st.exceptionReason || ''}` : '待签收';
+      const tip = st.status === 'confirmed' ? `已签收：${st.receiver || '-'}（操作人：${st.confirmedBy || '-'} · ${IP_ENTRY_MODE_LABEL[st.entryMode] || '本人签收'} · ${IP_CHAN_LABEL[st.confirmChannel] || '手输'}）${String(st.receivedAt || '').slice(0, 16).replace('T', ' ')}（包裹 ${st.pieces || 0} 件）` : st.status === 'exception' ? `异常：${st.exceptionReason || ''}` : '待签收';
       return `<span class="badge ${cls}" title="${esc(tip)}" style="margin:1px 2px 1px 0">${st.stepIndex + 1}.${esc(st.stationName)}</span>`;
     }).join('');
     bodyEl.innerHTML = kpiHtml + `
       ${canW ? `<div class="card mb"><div class="card-body" style="padding:12px 16px"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <b>扫码逐站签收</b>
-        <select class="select" id="ipScanStation" style="min-width:150px"><option value="">按包裹当前站确认</option>${activeStations.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select>
-        <input class="select" id="ipScanNo" placeholder="扫描或输入运单号" style="flex:1;min-width:180px">
-        <input class="select" id="ipScanReceiver" placeholder="签收人（留空取当前用户）" style="width:160px">
-        <input class="select" id="ipScanPieces" type="number" min="1" step="1" placeholder="件数" style="width:88px">
+        <select class="select" id="ipScanStation" style="min-width:140px"><option value="">按包裹当前站确认</option>${activeStations.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select>
+        <select class="select" id="ipScanMode" style="min-width:118px"><option value="self">本人签收</option><option value="proxy">核实后代录</option></select>
+        <input class="select" id="ipScanNo" placeholder="扫描或输入运单号" style="flex:1;min-width:165px">
+        <input class="select" id="ipScanReceiver" placeholder="实际签收人（代录必填）" style="width:165px">
+        <input class="select" id="ipScanPieces" type="number" min="1" step="1" placeholder="包裹件数" style="width:94px">
         <button type="button" class="btn primary" id="ipScanBtn">${ic('check')}确认签收</button>
-      </div></div></div>` : ''}
+      </div><div class="sub-t" style="margin-top:4px">当前操作人：<b>${esc(ME.name || ME.username || '')}</b>（签收仅确认物理包裹到达本站，不自动增加库存或生成财务记录）</div></div></div>` : ''}
       <div class="card"><div class="toolbar" style="flex-wrap:wrap;gap:8px"><div class="tb-left" style="flex-wrap:wrap;gap:6px">
         <input class="select" id="ipQ" value="${esc(f.q)}" placeholder="搜索运单号/订单号/供应商/地址" style="width:200px">
         <select class="select" id="ipFStation"><option value="">全部站点</option>${stations.map(s => `<option value="${esc(s.id)}" ${f.stationId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>
@@ -30932,17 +30968,18 @@ async function pageInboundParcels() {
       </div><div class="tb-right" style="flex-wrap:wrap;gap:6px">
         <button type="button" class="btn sm" id="ipExpBtn">${ic('download')}导出 CSV</button>
         ${canW ? `<button type="button" class="btn sm" id="ipPhotoBtn">${ic('camera')}本地照片识别</button>
+        <button type="button" class="btn sm" id="ipConfirmImpBtn">${ic('check')}批量文件导入确认</button>
         <button type="button" class="btn sm" id="ipImpBtn">${ic('upload')}Excel/CSV 导入</button>
         <button type="button" class="btn sm" id="ipBatchBtn">${ic('list')}批量粘贴</button>
         <button type="button" class="btn primary sm" id="ipNewBtn">${ic('plus')}单个登记</button>` : ''}
       </div></div>
       <div class="table-wrap"><table class="tbl compact"><thead><tr>
-        <th>运单号</th><th>物流 / 供应商</th><th>订单 / 货品</th><th>路线进度（逐站）</th><th class="num">件数</th><th>实收状态</th><th>承运商状态</th><th>合并单</th><th>操作</th>
+        <th>运单号</th><th>物流 / 供应商</th><th>关联采购单 / 商品（与包裹数分离）</th><th>路线进度（逐站）</th><th class="num">包裹件数</th><th>实收状态</th><th>承运商状态</th><th>合并单</th><th>操作 / 入库衔接</th>
       </tr></thead><tbody>
       ${rows.length ? rows.map(p => `<tr>
         <td style="font-family:monospace;white-space:nowrap">${p.trackingNo ? esc(p.trackingNo) : '<span class="badge orange plain">空运单待核对</span>'}${p.destAddress ? `<div class="sub-t" style="font-family:inherit;max-width:180px;overflow:hidden;text-overflow:ellipsis">${esc(p.destAddress)}</div>` : ''}</td>
         <td>${esc(p.carrier || '-')}<div class="sub-t">${esc(p.supplierName || '-')}</div></td>
-        <td>${esc(p.orderNo || '-')}<div class="sub-t" style="max-width:160px;overflow:hidden;text-overflow:ellipsis">${esc(p.itemSummary || '')}</div></td>
+        <td>${p.purchaseOrderNo ? `<span class="badge blue plain">采购 ${esc(p.purchaseOrderNo)}</span>` : esc(p.orderNo || '-')}${Array.isArray(p.linkedItems) && p.linkedItems.length ? `<div class="sub-t" style="max-width:200px;overflow:hidden;text-overflow:ellipsis">${p.linkedItems.map(li => `${esc(li.sku ? li.sku + ' ' : '')}${esc(li.name || '')}×${li.expectedQty}`).join('、')}</div>` : (p.itemSummary ? `<div class="sub-t" style="max-width:160px;overflow:hidden;text-overflow:ellipsis">${esc(p.itemSummary)}</div>` : '')}</td>
         <td style="min-width:180px"><div class="sub-t" style="margin-bottom:2px">${esc(p.routeName || '')}</div><div>${stepBadges(p)}</div></td>
         <td class="num">${p.totalPieces || 1}</td>
         <td>${badge(p.status, IP_STATUS_COLOR[p.status] || 'gray')}</td>
@@ -30953,6 +30990,7 @@ async function pageInboundParcels() {
           ${canW && p.status === '异常' ? `<button type="button" class="tbtn primary" data-ip-act="resolve" data-id="${esc(p.id)}">解除异常</button>` : ''}
           ${canW && p.status !== '已完成' && p.status !== '异常' ? `<button type="button" class="tbtn danger-text" data-ip-act="exception" data-id="${esc(p.id)}">异常</button>` : ''}
           ${canW && (p.routeSteps || []).some(st => st.status === 'confirmed') ? `<button type="button" class="tbtn" data-ip-act="undo" data-id="${esc(p.id)}">撤销上步</button>` : ''}
+          ${ipPoHandoffHtml(p)}
           <button type="button" class="tbtn" data-ip-act="detail" data-id="${esc(p.id)}">详情</button>
         </div></td>
       </tr>`).join('') : `<tr><td colspan="9"><div class="empty">${emptySvg}<p>暂无快递包裹记录，请先在「站点与路线模板」建立站点后登记或导入</p></div></td></tr>`}
@@ -30985,6 +31023,7 @@ async function pageInboundParcels() {
           const r = await api('POST', '/api/inbound-parcels/scan-confirm', {
             trackingNo,
             stationId: $('#ipScanStation').value || '',
+            entryMode: $('#ipScanMode')?.value || 'self',
             receiver: $('#ipScanReceiver').value.trim(),
             pieces: $('#ipScanPieces').value ? Number($('#ipScanPieces').value) : undefined,
           });
@@ -30999,6 +31038,7 @@ async function pageInboundParcels() {
     if ($('#ipNewBtn')) $('#ipNewBtn').onclick = () => openIpNewModal(stations, routes);
     if ($('#ipBatchBtn')) $('#ipBatchBtn').onclick = () => openIpBatchModal(routes);
     if ($('#ipImpBtn')) $('#ipImpBtn').onclick = () => openIpImportModal(routes);
+    if ($('#ipConfirmImpBtn')) $('#ipConfirmImpBtn').onclick = () => openIpConfirmImportModal(stations);
     if ($('#ipPhotoBtn')) $('#ipPhotoBtn').onclick = () => openIpPhotoModal();
 
     bodyEl.querySelectorAll('[data-ip-act]').forEach(btn => {
@@ -31009,20 +31049,26 @@ async function pageInboundParcels() {
         if (act === 'confirm') {
           const curStep = (p.routeSteps || [])[p.currentStepIndex || 0];
           openModal(`${modalHead('逐站签收确认')}<div class="m-body">
-            <p class="sub-t" style="margin-bottom:10px">运单：<b>${esc(p.trackingNo || '(空待核对)')}</b> · 站点：<b>${esc(curStep?.stationName || '')}</b>（第 ${(p.currentStepIndex || 0) + 1} / ${(p.routeSteps || []).length} 站）</p>
+            <p class="sub-t" style="margin-bottom:10px">运单：<b>${esc(p.trackingNo || '(空待核对)')}</b> · 站点：<b>${esc(curStep?.stationName || '')}</b>（第 ${(p.currentStepIndex || 0) + 1} / ${(p.routeSteps || []).length} 站）· 操作人：<b>${esc(ME.name || ME.username || '')}</b></p>
             <div class="form-grid">
-              <label class="field"><span>签收人</span><input id="ipcRecv" value="${esc(ME.name || '')}"></label>
-              <label class="field"><span>实收件数</span><input id="ipcPcs" type="number" min="1" step="1" value="${p.totalPieces || 1}"></label>
-              <label class="field span2"><span>备注</span><input id="ipcNote" placeholder="选填"></label>
+              <label class="field"><span>签收方式</span><select id="ipcMode"><option value="self">本人签收</option><option value="proxy">核实后代录</option></select></label>
+              <label class="field"><span>包裹实收件数</span><input id="ipcPcs" type="number" min="1" step="1" value="${p.totalPieces || 1}"></label>
+              <label class="field"><span>实际签收人</span><input id="ipcRecv" value="${esc(ME.name || '')}" placeholder="代录时必填实际签收人"></label>
+              <label class="field"><span>核实说明 / 备注</span><input id="ipcNote" placeholder="选填"></label>
             </div>
+            <p class="sub-t" style="margin-top:8px">确认后仅记录物理包裹到达本站；即使为末站也不会自动增加库存或生成财务凭证。</p>
           </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="ipcOk">确认签收</button></div>`, 'sm');
+          $('#ipcMode').onchange = () => { if ($('#ipcMode').value === 'proxy' && $('#ipcRecv').value === (ME.name || '')) $('#ipcRecv').value = ''; else if ($('#ipcMode').value === 'self' && !$('#ipcRecv').value) $('#ipcRecv').value = ME.name || ''; };
           $('#ipcOk').onclick = async () => {
             try {
+              const mode = $('#ipcMode').value;
               const r = await api('POST', `/api/inbound-parcels/${id}/confirm`, {
                 stationId: curStep?.stationId,
+                entryMode: mode,
                 receiver: $('#ipcRecv').value.trim(),
                 pieces: Number($('#ipcPcs').value) || p.totalPieces || 1,
                 note: $('#ipcNote').value.trim(),
+                proxyNote: mode === 'proxy' ? ($('#ipcNote').value.trim() || '核实后代录') : '',
               });
               closeModal(); toast(r.message || '签收完成'); pageInboundParcels();
             } catch (err) { toast(err.message || '确认失败', 'error'); }
@@ -31188,25 +31234,52 @@ async function pageInboundParcels() {
   else if (ui.ipTab === 'config') renderConfig();
   else renderLedger();
 }
-function openIpNewModal(stations, routes) {
+async function openIpNewModal(stations, routes) {
   const activeRoutes = (routes || []).filter(r => r.enabled !== false);
+  let poOptions = [];
+  try { poOptions = await api('GET', '/api/inbound-parcels/po-options'); } catch {}
   openModal(`${modalHead('登记快递包裹')}<div class="m-body"><div class="form-grid">
     <label class="field"><span>运单号（留空则标为待核对）</span><input id="ipnNo" placeholder="保留前导零与长数字"></label>
     <label class="field"><span>物流公司</span><input id="ipnCar"></label>
     <label class="field"><span>供应商</span><input id="ipnSup"></label>
     <label class="field"><span>关联订单号</span><input id="ipnOrd"></label>
-    <label class="field"><span>件数</span><input id="ipnPcs" type="number" min="1" step="1" value="1"></label>
+    <label class="field"><span>包裹件数（物理箱/包数，与商品数量独立）</span><input id="ipnPcs" type="number" min="1" step="1" value="1"></label>
     <label class="field"><span>路线模板</span><select id="ipnRoute"><option value="">默认直达（按启用站点）</option>${activeRoutes.map(r => `<option value="${esc(r.id)}">${esc(r.name)}（${(r.stationIds || []).length}站）</option>`).join('')}</select></label>
+    <label class="field span2"><span>关联采购单（选填，不关联亦可独立追踪）</span><select id="ipnPo"><option value="">不关联（独立包裹追踪）</option>${poOptions.map(po => `<option value="${esc(po.id)}">${esc(po.no)} · ${esc(po.supplierName || '-')} · ${esc(po.status)}</option>`).join('')}</select></label>
+    <div class="field span2" id="ipnPoItemsBox" style="display:none"></div>
     <label class="field span2"><span>收货地址</span><input id="ipnAddr"></label>
     <label class="field span2"><span>货品摘要 / 备注</span><input id="ipnRem"></label>
   </div></div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="ipnOk">登记</button></div>`);
+  const poSel = $('#ipnPo'), box = $('#ipnPoItemsBox');
+  poSel.onchange = () => {
+    const po = poOptions.find(x => x.id === poSel.value);
+    if (!po || !(po.items || []).length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    if (!$('#ipnSup').value && po.supplierName) $('#ipnSup').value = po.supplierName;
+    box.style.display = 'block';
+    box.innerHTML = `<div class="sub-t" style="margin-bottom:4px">勾选本运单关联的采购商品（商品数量与上方「包裹件数」独立记录）：</div>
+      <div style="border:1px solid var(--border);border-radius:8px;padding:6px 8px;max-height:150px;overflow:auto">
+      ${po.items.map((it, i) => `<div style="display:flex;align-items:center;gap:8px;padding:3px 0">
+        <label class="chk" style="flex:1;margin:0"><input type="checkbox" class="ipnLiCk" data-idx="${i}" checked> <span>${esc(it.sku ? it.sku + ' · ' : '')}${esc(it.name || '')}（订单 ${it.qty}${esc(it.unit || '')}）</span></label>
+        <input type="number" class="select ipnLiQty" data-idx="${i}" min="0.0001" step="any" value="${it.remainingQty > 0 ? it.remainingQty : it.qty}" style="width:90px">
+      </div>`).join('')}</div>`;
+  };
   $('#ipnOk').onclick = async () => {
     try {
+      const po = poOptions.find(x => x.id === poSel.value);
+      const linkedItems = po ? [...document.querySelectorAll('.ipnLiCk:checked')].map(ck => {
+        const idx = Number(ck.dataset.idx);
+        const it = po.items[idx];
+        const qtyEl = document.querySelector(`.ipnLiQty[data-idx="${idx}"]`);
+        return { poLineIndex: idx, productId: it.productId, sku: it.sku, name: it.name, unit: it.unit, expectedQty: Number(qtyEl?.value) || it.qty };
+      }) : [];
       await api('POST', '/api/inbound-parcels', {
         trackingNo: $('#ipnNo').value.trim(),
         carrier: $('#ipnCar').value.trim(),
         supplierName: $('#ipnSup').value.trim(),
         orderNo: $('#ipnOrd').value.trim(),
+        purchaseOrderId: po ? po.id : '',
+        purchaseOrderNo: po ? po.no : '',
+        linkedItems,
         totalPieces: Number($('#ipnPcs').value) || 1,
         routeId: $('#ipnRoute').value,
         destAddress: $('#ipnAddr').value.trim(),
@@ -31214,6 +31287,90 @@ function openIpNewModal(stations, routes) {
       });
       closeModal(); toast('包裹登记成功'); pageInboundParcels();
     } catch (err) { toast(err.message || '登记失败', 'error'); }
+  };
+}
+function openIpConfirmImportModal(stations) {
+  const activeStations = (stations || []).filter(s => s.enabled !== false);
+  if (!activeStations.length) return toast('请先新增至少一个启用站点', 'error');
+  const mapFields = [['trackingNo', '运单号'], ['receiver', '实际签收人'], ['receivedAt', '签收时间'], ['pieces', '包裹件数'], ['entryMode', '签收方式'], ['note', '备注']];
+  let headers = [], rows = [], mapping = {}, preview = null;
+  openModal(`${modalHead('批量文件导入逐站签收确认（非初次登记）')}<div class="m-body">
+    <p class="sub-t" style="margin-bottom:8px">仅确认所选的单一站点，绝不自动确认后续站，也不会自动入库或生成财务记录。重复运单与跨站跳确认将被预览标记并阻止。</p>
+    <div class="form-grid" style="margin-bottom:10px">
+      <label class="field"><span>目标确认站点 <i>*</i></span><select id="ipciStation">${activeStations.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>默认签收方式</span><select id="ipciMode"><option value="self">本人签收</option><option value="proxy">核实后代录</option></select></label>
+      <label class="field"><span>默认实际签收人（表格无此列时使用）</span><input id="ipciRecv" placeholder="代录时必填"></label>
+      <label class="field"><span>上传确认文件（xlsx/xls/csv）</span><input type="file" id="ipciFile" accept=".xlsx,.xls,.csv"></label>
+    </div>
+    <div id="ipciMapBox"></div>
+    <div id="ipciPrevBox" style="margin-top:10px"></div>
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="ipciGo" disabled>确认导入本站签收</button></div>`, 'lg');
+
+  const refreshPrev = async () => {
+    if (!headers.length) return;
+    try {
+      preview = await api('POST', '/api/inbound-parcels/confirm-import/preview', {
+        stationId: $('#ipciStation').value,
+        headers, rows, mapping,
+        defaultEntryMode: $('#ipciMode').value,
+        defaultReceiver: $('#ipciRecv').value.trim(),
+      });
+      const s = preview.summary || {};
+      const items = preview.items || [];
+      $('#ipciPrevBox').innerHTML = `<div class="note blue" style="margin-bottom:8px">共 ${s.total || 0} 行：可确认 <b>${s.ready || 0}</b> · 重复已签收(跳过) ${s.duplicate || 0} · 批内重复(跳过) ${s.inBatchDuplicate || 0} · 跨站跳确认(阻止) ${s.skipBlocked || 0} · 异常(阻止) ${s.exceptionBlocked || 0} · 未登记/无效 ${((s.notFound || 0) + (s.invalidRow || 0) + (s.invalidStation || 0))}</div>
+        <div class="table-wrap" style="max-height:240px;overflow:auto"><table class="tbl compact"><thead><tr><th>行号</th><th>运单号</th><th>当前待确认站</th><th>结果</th><th>签收人 / 方式 / 件数</th><th>说明</th></tr></thead><tbody>
+        ${items.map(it => { const [lbl, cls] = IP_CONFIRM_STATUS_BADGE[it.status] || [it.status, 'gray']; return `<tr><td>${it.rowNo}</td><td style="font-family:monospace">${esc(it.trackingNo || '-')}</td><td>${esc(it.currentStationName || '-')}</td><td>${badge(lbl, cls)}</td><td>${esc(it.resolvedReceiver || '-')} / ${esc(IP_ENTRY_MODE_LABEL[it.resolvedEntryMode] || '-')} / ${it.resolvedPieces || 0}</td><td>${esc(it.reason || '')}</td></tr>`; }).join('')}
+        </tbody></table></div>`;
+      $('#ipciGo').disabled = !(s.ready > 0);
+    } catch (err) { toast(err.message || '预览失败', 'error'); $('#ipciGo').disabled = true; }
+  };
+  const drawMap = () => {
+    $('#ipciMapBox').innerHTML = `<div class="grid g3" style="gap:6px">${mapFields.map(([k, lbl]) => `<label class="field"><span>${lbl}</span><select data-ipci-map="${k}"><option value="">（不映射）</option>${headers.map((h, i) => `<option value="${i}" ${mapping[k] === i ? 'selected' : ''}>${esc(h || '列' + (i + 1))}</option>`).join('')}</select></label>`).join('')}</div>`;
+    $('#ipciMapBox').querySelectorAll('[data-ipci-map]').forEach(sel => sel.onchange = () => {
+      const k = sel.dataset.ipciMap;
+      if (sel.value === '') delete mapping[k]; else mapping[k] = Number(sel.value);
+      refreshPrev();
+    });
+  };
+  $('#ipciStation').onchange = refreshPrev;
+  $('#ipciMode').onchange = refreshPrev;
+  $('#ipciRecv').onchange = refreshPrev;
+  $('#ipciFile').onchange = async e => {
+    const f = e.target.files?.[0]; if (!f) return;
+    try {
+      const XLSX = await loadXLSX();
+      const buf = await f.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array', raw: false });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const ref = ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']) : { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
+      headers = [];
+      for (let c = ref.s.c; c <= ref.e.c; c++) headers.push(ipXlsxCellText(ws, ref.s.r, c));
+      rows = [];
+      for (let r = ref.s.r + 1; r <= ref.e.r; r++) {
+        const line = [];
+        for (let c = ref.s.c; c <= ref.e.c; c++) line.push(ipXlsxCellText(ws, r, c));
+        if (line.some(Boolean)) rows.push(line);
+      }
+      mapping = {};
+      const initPrev = await api('POST', '/api/inbound-parcels/confirm-import/preview', {
+        stationId: $('#ipciStation').value, headers, rows,
+        defaultEntryMode: $('#ipciMode').value, defaultReceiver: $('#ipciRecv').value.trim(),
+      });
+      mapping = { ...(initPrev.mapping || {}) };
+      drawMap();
+      await refreshPrev();
+    } catch (err) { toast(err.message || '读取文件失败', 'error'); }
+  };
+  $('#ipciGo').onclick = async () => {
+    try {
+      const r = await api('POST', '/api/inbound-parcels/confirm-import/commit', {
+        stationId: $('#ipciStation').value, headers, rows, mapping,
+        defaultEntryMode: $('#ipciMode').value, defaultReceiver: $('#ipciRecv').value.trim(),
+      });
+      closeModal();
+      toast(`已确认「${r.stationName}」：成功 ${r.confirmedCount}（完成 ${r.completedCount}），重复跳过 ${r.skippedDuplicateCount}，阻止 ${r.blockedCount}`);
+      pageInboundParcels();
+    } catch (err) { toast(err.message || '导入确认失败', 'error'); }
   };
 }
 function openIpBatchModal(routes) {
@@ -31325,12 +31482,15 @@ function openIpPhotoModal() {
   }
 }
 function openIpDetailModal(p) {
+  const poSec = p.purchaseOrderNo ? `<div class="note blue" style="margin-bottom:10px">关联采购单：<b>${esc(p.purchaseOrderNo)}</b> · 包裹件数：<b>${p.totalPieces || 1}</b>（与商品数量独立）${Array.isArray(p.linkedItems) && p.linkedItems.length ? `<div class="sub-t" style="margin-top:4px">${p.linkedItems.map(li => `${esc(li.sku ? li.sku + ' · ' : '')}${esc(li.name || '')} × ${li.expectedQty}${esc(li.unit || '')}`).join('；')}</div>` : ''}</div>` : '';
+  const handoff = p.status === '已完成' ? `<div style="margin-bottom:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">${ipPoHandoffHtml(p)}</div>` : '';
   openModal(`${modalHead('包裹详情与留痕 · ' + esc(p.trackingNo || '(空待核对)'))}<div class="m-body">
     <p class="sub-t" style="margin-bottom:10px">物流：${esc(p.carrier || '-')} · 供应商：${esc(p.supplierName || '-')} · 订单：${esc(p.orderNo || '-')} · 实收状态：<b>${esc(p.status)}</b> · 承运商状态：<b>${esc(p.carrierTrackingStatus || '未查询')}</b></p>
     ${p.carrierTrackingNote ? `<div class="note blue" style="margin-bottom:10px">${esc(p.carrierTrackingNote)}</div>` : ''}
+    ${poSec}${handoff}
     <h4 style="margin-bottom:6px">逐站签收路线（快照）</h4>
-    <div class="table-wrap mb"><table class="tbl compact"><thead><tr><th>站序</th><th>站点</th><th>状态</th><th>签收人</th><th>时间</th><th>件数</th><th>说明</th></tr></thead><tbody>
-    ${(p.routeSteps || []).map(st => `<tr><td>${st.stepIndex + 1}</td><td>${esc(st.stationName)}<div class="sub-t">${esc(st.stationAddress || '')}</div></td><td>${badge(st.status === 'confirmed' ? '已签收' : st.status === 'exception' ? '异常' : '待签收', st.status === 'confirmed' ? 'green' : st.status === 'exception' ? 'red' : 'gray')}</td><td>${esc(st.receiver || '-')}</td><td>${esc(String(st.receivedAt || '').slice(0, 19).replace('T', ' ') || '-')}</td><td>${st.pieces || '-'}</td><td>${esc(st.exceptionReason || st.note || '')}</td></tr>`).join('')}
+    <div class="table-wrap mb"><table class="tbl compact"><thead><tr><th>站序</th><th>站点</th><th>状态</th><th>实际签收人 / 操作人</th><th>录入与确认方式</th><th>时间</th><th>包裹件数</th><th>说明</th></tr></thead><tbody>
+    ${(p.routeSteps || []).map(st => `<tr><td>${st.stepIndex + 1}</td><td>${esc(st.stationName)}<div class="sub-t">${esc(st.stationAddress || '')}</div></td><td>${badge(st.status === 'confirmed' ? '已签收' : st.status === 'exception' ? '异常' : '待签收', st.status === 'confirmed' ? 'green' : st.status === 'exception' ? 'red' : 'gray')}</td><td>${st.status === 'confirmed' ? `${esc(st.receiver || '-')}<div class="sub-t">操作人：${esc(st.confirmedBy || '-')}</div>` : '-'}</td><td>${esc(ipStepAttrText(st))}</td><td>${esc(String(st.receivedAt || '').slice(0, 19).replace('T', ' ') || '-')}</td><td>${st.pieces || '-'}</td><td>${esc(st.exceptionReason || st.proxyNote || st.note || '')}</td></tr>`).join('')}
     </tbody></table></div>
     <h4 style="margin-bottom:6px">操作与审计留痕（${(p.logs || []).length}）</h4>
     <div style="max-height:200px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px">

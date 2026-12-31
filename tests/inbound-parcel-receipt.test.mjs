@@ -292,3 +292,172 @@ test('7. Honest local photo recognition check in index.html (never fakes OCR)', 
   assert.match(HTML, /typeof window\.BarcodeDetector === 'function'/);
   assert.match(HTML, /不调用外部 OCR 服务，也绝不伪造识别能力/);
 });
+
+test('8. Self vs proxy receipt attribution, validation, and undo audit snapshot', async t => {
+  const h = await startServer(t);
+  await h.ok('PUT', '/api/inbound-parcels/config', { enabled: true }, h.token);
+  const s1 = await h.ok('POST', '/api/inbound-parcels/stations', { name: '门岗A' }, h.token);
+  const s2 = await h.ok('POST', '/api/inbound-parcels/stations', { name: '仓库B' }, h.token);
+  const rt = await h.ok('POST', '/api/inbound-parcels/routes', { name: '两站线', stationIds: [s1.id, s2.id] }, h.token);
+  const p = await h.ok('POST', '/api/inbound-parcels', { trackingNo: 'ATTR-0001', routeId: rt.id, totalPieces: 2 }, h.token);
+
+  // Proxy confirm without actual receiver -> rejected 400
+  const badProxy = await h.req('POST', `/api/inbound-parcels/${p.id}/confirm`, { stationId: s1.id, entryMode: 'proxy', receiver: '' }, h.token);
+  assert.equal(badProxy.status, 400);
+  assert.match(badProxy.body.error, /实际签收人/);
+
+  // Valid proxy confirm via scan-confirm -> records actual receiver + operator + proxy + scan
+  const c1 = await h.ok('POST', '/api/inbound-parcels/scan-confirm', {
+    trackingNo: 'ATTR-0001', stationId: s1.id, entryMode: 'proxy', receiver: '门岗值班员甲', pieces: 2, note: '电话核实后代录',
+  }, h.token);
+  assert.equal(c1.parcel.routeSteps[0].entryMode, 'proxy');
+  assert.equal(c1.parcel.routeSteps[0].confirmChannel, 'scan');
+  assert.equal(c1.parcel.routeSteps[0].receiver, '门岗值班员甲');
+  assert.equal(c1.parcel.routeSteps[0].confirmedBy, '管理员');
+
+  // Self confirm at s2 -> receiver defaults to operator, entryMode self, confirmChannel manual
+  const c2 = await h.ok('POST', `/api/inbound-parcels/${p.id}/confirm`, { stationId: s2.id, entryMode: 'self' }, h.token);
+  assert.equal(c2.parcel.routeSteps[1].entryMode, 'self');
+  assert.equal(c2.parcel.routeSteps[1].confirmChannel, 'manual');
+  assert.equal(c2.parcel.routeSteps[1].receiver, '管理员');
+  assert.equal(c2.parcel.routeSteps[1].confirmedBy, '管理员');
+  assert.equal(c2.parcel.status, '已完成');
+
+  // Undo captures full attribution snapshot
+  const undone = await h.ok('POST', `/api/inbound-parcels/${p.id}/undo-step`, { reason: '测试撤销归属留痕' }, h.token);
+  const log = undone.logs.find(x => x.action === 'undo_step');
+  assert.equal(log.previousEntryMode, 'self');
+  assert.equal(log.previousConfirmChannel, 'manual');
+  assert.equal(log.previousConfirmedBy, '管理员');
+});
+
+test('9. Per-station batch file import confirm: preview classifies ready/dup/batch-dup/skip/exception/not-found/invalid, commit only confirms target station', async t => {
+  const h = await startServer(t);
+  await h.ok('PUT', '/api/inbound-parcels/config', { enabled: true }, h.token);
+  const s1 = await h.ok('POST', '/api/inbound-parcels/stations', { name: '第一站' }, h.token);
+  const s2 = await h.ok('POST', '/api/inbound-parcels/stations', { name: '第二站' }, h.token);
+  const rt = await h.ok('POST', '/api/inbound-parcels/routes', { name: '双站批量线', stationIds: [s1.id, s2.id] }, h.token);
+
+  const pReady = await h.ok('POST', '/api/inbound-parcels', { trackingNo: 'BI-READY-1', routeId: rt.id, totalPieces: 2 }, h.token);
+  const pDup = await h.ok('POST', '/api/inbound-parcels', { trackingNo: 'BI-DUP-1', routeId: rt.id, totalPieces: 1 }, h.token);
+  await h.ok('POST', `/api/inbound-parcels/${pDup.id}/confirm`, { stationId: s1.id, receiver: '已签甲' }, h.token);
+  const pExc = await h.ok('POST', '/api/inbound-parcels', { trackingNo: 'BI-EXC-1', routeId: rt.id, totalPieces: 1 }, h.token);
+  await h.ok('POST', `/api/inbound-parcels/${pExc.id}/exception`, { reason: '破损' }, h.token);
+  await h.ok('POST', '/api/inbound-parcels', { trackingNo: 'BI-PROXY-BAD', routeId: rt.id, totalPieces: 1 }, h.token);
+
+  const headers = ['运单号', '实际签收人', '包裹件数', '签收方式', '备注'];
+  const rows = [
+    ['BI-READY-1', '收货员A', '2', '核实代录', '核实已到'],
+    ['BI-READY-1', '收货员A', '2', '本人签收', '批内重复'],
+    ['BI-DUP-1', '新签收人', '99', '本人签收', '站点已签'],
+    ['BI-EXC-1', '收货员A', '1', '本人签收', '异常件'],
+    ['BI-NOT-EXIST', '收货员A', '1', '本人签收', '未登记'],
+    ['BI-PROXY-BAD', '', '1', '核实代录', '缺实际签收人'],
+  ];
+
+  // Preview at Station 1
+  const prev1 = await h.ok('POST', '/api/inbound-parcels/confirm-import/preview', { stationId: s1.id, headers, rows }, h.token);
+  assert.equal(prev1.summary.ready, 1);
+  assert.equal(prev1.summary.inBatchDuplicate, 1);
+  assert.equal(prev1.summary.duplicate, 1);
+  assert.equal(prev1.summary.exceptionBlocked, 1);
+  assert.equal(prev1.summary.notFound, 1);
+  assert.equal(prev1.summary.invalidRow, 1);
+
+  // Preview BI-READY-1 at Station 2 BEFORE Station 1 is confirmed -> skip_blocked!
+  const prevSkip = await h.ok('POST', '/api/inbound-parcels/confirm-import/preview', {
+    stationId: s2.id, headers, rows: [['BI-READY-1', '终站员', '2', '本人签收', '']],
+  }, h.token);
+  assert.equal(prevSkip.summary.skipBlocked, 1);
+  assert.equal(prevSkip.summary.ready, 0);
+
+  // Commit at Station 1 -> confirms ONLY BI-READY-1 at Station 1 (NEVER auto-confirms Station 2!)
+  const committed = await h.ok('POST', '/api/inbound-parcels/confirm-import/commit', { stationId: s1.id, headers, rows }, h.token);
+  assert.equal(committed.confirmedCount, 1);
+  assert.equal(committed.completedCount, 0);
+  assert.equal(committed.skippedDuplicateCount, 2);
+  assert.equal(committed.blockedCount, 3);
+
+  const listed = (await h.ok('GET', '/api/inbound-parcels', undefined, h.token)).items;
+  const rAfter = listed.find(x => x.id === pReady.id);
+  assert.equal(rAfter.status, '在途');
+  assert.equal(rAfter.routeSteps[0].status, 'confirmed');
+  assert.equal(rAfter.routeSteps[0].confirmChannel, 'batch_import');
+  assert.equal(rAfter.routeSteps[0].entryMode, 'proxy');
+  assert.equal(rAfter.routeSteps[0].receiver, '收货员A');
+  assert.equal(rAfter.routeSteps[1].status, 'pending', 'must NEVER auto-confirm subsequent station');
+
+  const dAfter = listed.find(x => x.id === pDup.id);
+  assert.equal(dAfter.routeSteps[0].receiver, '已签甲', 'duplicate batch row must not overwrite existing receiver');
+  assert.equal(dAfter.routeSteps[0].pieces, 1, 'duplicate batch row must not double count pieces');
+});
+
+test('10. Optional PO link, parcel-vs-item qty separation, partial/shortage inbound handoff, duplicate-inbound block & standalone parcel', async t => {
+  const h = await startServer(t);
+  await h.ok('PUT', '/api/inbound-parcels/config', { enabled: true }, h.token);
+  const s1 = await h.ok('POST', '/api/inbound-parcels/stations', { name: '总仓收货点' }, h.token);
+  const rt = await h.ok('POST', '/api/inbound-parcels/routes', { name: '直达', stationIds: [s1.id] }, h.token);
+
+  const init = (await h.ok('GET', '/api/data', undefined, h.token));
+  const idata = init.data || init;
+  const wh = idata.warehouses[0];
+  const sup = await h.ok('POST', '/api/suppliers', { name: '测试供应商PO', contact: 'S', phone: '13900000010' }, h.token);
+  const prod = await h.ok('POST', '/api/products', { sku: 'PO-SKU-1', name: '测试关联物料', unit: '件', price: 20, cost: 10 }, h.token);
+  const po = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, storeId: wh.id, date: '2026-12-30', items: [{ productId: prod.id, qty: 10, price: 10 }] }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${po.id}/approve`, {}, h.token);
+
+  // Check po-options endpoint
+  const opts = await h.ok('GET', '/api/inbound-parcels/po-options', undefined, h.token);
+  const opt = opts.find(x => x.id === po.id);
+  assert.ok(opt && opt.items[0].sku === 'PO-SKU-1' && opt.items[0].qty === 10);
+
+  // Register parcel: 2 physical boxes containing 10 product units
+  const p = await h.ok('POST', '/api/inbound-parcels', {
+    trackingNo: 'PO-TRK-001', routeId: rt.id, totalPieces: 2,
+    purchaseOrderId: po.id,
+    linkedItems: [{ productId: prod.id, sku: 'PO-SKU-1', name: '测试关联物料', unit: '件', expectedQty: 10, poLineIndex: 0 }],
+  }, h.token);
+  assert.equal(p.totalPieces, 2);
+  assert.equal(p.linkedItems[0].expectedQty, 10);
+  assert.equal(p.purchaseOrderNo, po.no);
+
+  // Standalone parcel without PO
+  const pSolo = await h.ok('POST', '/api/inbound-parcels', { trackingNo: 'SOLO-TRK-001', routeId: rt.id, totalPieces: 1 }, h.token);
+  assert.equal(pSolo.purchaseOrderId, '');
+
+  const before = (await h.ok('GET', '/api/data', undefined, h.token));
+  const bd = before.data || before;
+  const beforeLogs = (bd.stockLogs || []).length;
+  const beforeDocs = (bd.stockDocs || []).length;
+  const beforeFin = (bd.finance || []).length;
+
+  // Final station confirm BOTH parcels -> ZERO auto stock-in, ZERO auto finance!
+  const c1 = await h.ok('POST', `/api/inbound-parcels/${p.id}/confirm`, { stationId: s1.id, receiver: '仓管甲', entryMode: 'self' }, h.token);
+  assert.equal(c1.completed, true);
+  assert.equal(c1.parcel.poInboundStatus.fullyInbounded, false);
+  assert.equal(c1.parcel.poInboundStatus.remainingQty, 10);
+  assert.equal(c1.parcel.poInboundStatus.canInboundNow, true);
+
+  await h.ok('POST', `/api/inbound-parcels/${pSolo.id}/confirm`, { stationId: s1.id, receiver: '仓管甲', entryMode: 'self' }, h.token);
+
+  const mid = (await h.ok('GET', '/api/data', undefined, h.token));
+  const md = mid.data || mid;
+  assert.equal((md.stockLogs || []).length, beforeLogs, 'parcel final confirm must NOT create stockLogs');
+  assert.equal((md.stockDocs || []).length, beforeDocs, 'parcel final confirm must NOT create stockDocs');
+  assert.equal((md.finance || []).length, beforeFin, 'parcel final confirm must NOT create finance entries');
+
+  // Manual partial inbound (shortage / batch 1: 6 of 10)
+  await h.ok('POST', `/api/orders/purchase/${po.id}/inbound`, { wh: wh.id, date: '2026-12-30', items: [{ productId: prod.id, lineIndex: 0, qty: 6 }] }, h.token);
+  let cur = (await h.ok('GET', '/api/inbound-parcels', undefined, h.token)).items.find(x => x.id === p.id);
+  assert.equal(cur.poInboundStatus.partiallyInbounded, true);
+  assert.equal(cur.poInboundStatus.totalReceivedQty, 6);
+  assert.equal(cur.poInboundStatus.remainingQty, 4);
+  assert.equal(cur.poInboundStatus.fullyInbounded, false);
+
+  // Batch 2 inbound (remaining 4 of 10) -> PO fully inbounded -> duplicate inbound blocked!
+  await h.ok('POST', `/api/orders/purchase/${po.id}/inbound`, { wh: wh.id, date: '2026-12-30', items: [{ productId: prod.id, lineIndex: 0, qty: 4 }] }, h.token);
+  cur = (await h.ok('GET', '/api/inbound-parcels', undefined, h.token)).items.find(x => x.id === p.id);
+  assert.equal(cur.poInboundStatus.fullyInbounded, true);
+  assert.equal(cur.poInboundStatus.remainingQty, 0);
+  assert.equal(cur.poInboundStatus.canInboundNow, false);
+});
