@@ -583,6 +583,14 @@ function normalizeInitAge(bucketRaw, dateRaw, refDate = today()) {
   }
   return { initAgeBucket: b, initAgeDate: d };
 }
+function cleanSupplyPipelineConfig(raw) {
+  const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  return {
+    showPipelineTags: src.showPipelineTags !== false,
+    showPurchaseOpenHint: src.showPurchaseOpenHint !== false,
+    replenishIncludePendingApproval: src.replenishIncludePendingApproval === true,
+  };
+}
 function cleanInventoryAlertConfig(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('库存预警配置格式无效');
   const clampDays = (v, def, label) => {
@@ -11612,6 +11620,9 @@ function restore(ctx) {
       if (inc.inventoryAlertConfig && typeof inc.inventoryAlertConfig === 'object' && !Array.isArray(inc.inventoryAlertConfig)) {
         try { next.inventoryAlertConfig = cleanInventoryAlertConfig(inc.inventoryAlertConfig); } catch {}
       }
+      if (inc.supplyPipelineConfig && typeof inc.supplyPipelineConfig === 'object' && !Array.isArray(inc.supplyPipelineConfig)) {
+        try { next.supplyPipelineConfig = cleanSupplyPipelineConfig(inc.supplyPipelineConfig); } catch {}
+      }
       if (Array.isArray(inc.scanParseRules)) next.scanParseRules = cleanScanParseRules(inc.scanParseRules);
       if (Array.isArray(inc.moduleOrder)) next.moduleOrder = inc.moduleOrder.map(x => str(x, 40)).filter(Boolean).slice(0, 60);
       if (inc.whAccessScopes && typeof inc.whAccessScopes === 'object' && !Array.isArray(inc.whAccessScopes)) next.whAccessScopes = inc.whAccessScopes;
@@ -16433,6 +16444,15 @@ route('PUT', '/api/settings', ctx => {
     } else {
       s.inventoryAlertConfig = cleanInventoryAlertConfig(b.inventoryAlertConfig);
       changes.push(`库存预警阈值：呆滞 ${s.inventoryAlertConfig.staleDays} 天，长期未消耗 ${s.inventoryAlertConfig.idleDays} 天`);
+    }
+  }
+  if ('supplyPipelineConfig' in b) {
+    if (b.supplyPipelineConfig === null) {
+      delete s.supplyPipelineConfig;
+      changes.push('采购在途与补货显示设置已恢复默认');
+    } else {
+      s.supplyPipelineConfig = cleanSupplyPipelineConfig(b.supplyPipelineConfig);
+      changes.push('已更新采购在途与补货显示设置');
     }
   }
   if ('scanParseRules' in b) {
@@ -30340,6 +30360,7 @@ const specialMaterials = require('./special-materials').createSpecialMaterials({
 });
 const inboundParcels = require('./inbound-parcels').createInboundParcels({
   route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str, today, kdnCall, kdnConf, kd100Call, kd100Conf, crypto,
+  userStoreScope, DEFAULT_WH, cleanSupplyPipelineConfig,
 });
 ecommerceAnalytics = EA.create({ db, route, tx, fail, uid, str, audit, getMeta, setMeta, settings: () => getMeta('settings', {}) });
 function clientIp(req) {

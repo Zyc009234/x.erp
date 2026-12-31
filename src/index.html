@@ -5348,6 +5348,17 @@ const sortItemsByBin = (items, whId) => [...(items || [])].sort((a, b) => {
   return String(prodOf(a.productId).sku || '').localeCompare(String(prodOf(b.productId).sku || ''));
 });
 function pageProducts() {
+  const spOn = typeof supplyPipelineCfg === 'function' && supplyPipelineCfg().showPipelineTags !== false;
+  const spMap = spOn && typeof computeSupplyPipeline === 'function' ? computeSupplyPipeline('').byProductId : null;
+  const spCell = p => {
+    if (!spMap) return '';
+    const sp = spMap[p.id];
+    if (!sp || (sp.cumulativePendingQty <= 1e-6 && sp.pendingApprovalQty <= 1e-6 && !sp.coverageTag)) return '';
+    const parts = [];
+    if (sp.cumulativePendingQty > 1e-6) parts.push(`待收 ${num(sp.cumulativePendingQty)}`);
+    if (sp.pendingApprovalQty > 1e-6) parts.push(`待审 ${num(sp.pendingApprovalQty)}`);
+    return `<div class="sub-t"><a class="link" data-act="supplyDetail" data-id="${esc(p.id)}|" title="点击查看关联采购单、发货批次、运单与实收明细">${esc(parts.join(' · ') || sp.coverageTag)}</a>${sp.coverageTag ? ' ' + supplyTagBadge(sp.coverageTag) : ''}</div>`;
+  };
   const brands = [...new Set(db.products.map(p => p.brand).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh'));
   const colors = [...new Set(db.products.map(p => p.color).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh'));
   const filters = [
@@ -5425,7 +5436,7 @@ function pageProducts() {
     ...(sp ? [{t:'销售价', cls:'num', r:p => moneyPrice(p.price, sc), s:p => p.price}] : []),
     {t:'重量', cls:'num', r:p => p.weight > 0 ? `${p.weight} kg` : '<span class="sub-t">-</span>', s:p => Number(p.weight) || 0},
     ...(co && sp ? [{t:'毛利率', cls:'num', defaultHidden:true, defaultHiddenVer:1, r:p => p.price > 0 ? ((p.price - salesUnitCost(p.cost)) / p.price * 100).toFixed(1) + '%' : '<span class="sub-t">-</span>', s:p => p.price > 0 ? (p.price - salesUnitCost(p.cost)) / p.price : -Infinity}] : []),
-    {t:'库存', cls:'num', r:p => `<b>${num(p.stock)}</b>${stockText(p, p.stock) ? `<div class="sub-t">${esc(stockText(p, p.stock))}</div>` : ''}`, s:p => p.stock},
+    {t:'库存', cls:'num', r:p => `<b>${num(p.stock)}</b>${stockText(p, p.stock) ? `<div class="sub-t">${esc(stockText(p, p.stock))}</div>` : ''}${spCell(p)}`, s:p => p.stock},
     {t:'状态', r:p => badge(...stockStatus(p))},
     ...visibleCustomColumns().map(f => ({t:f.name, r:p => esc(customText(p,f)),s:p => customText(p,f)})),
     {t:'操作', r:p => `<div class="ops">${tbtn('查看', 'prodView', p.id)}${can('prod.edit') ? `<button class="icon-btn sm" data-act="imgView" data-id="${p.id}" title="商品图片">${ic('image')}</button>` : ''}${can('prod.edit') ? tbtn('编辑', 'edit', 'products|' + p.id) : ''}${can('inv.in') ? tbtn('入库', 'stock', 'in|' + p.id) : ''}${prodMoreItems(p).length ? tbtn('更多 ▾', 'prodMore', p.id) : ''}</div>`}
@@ -6423,7 +6434,16 @@ function pageInventory() {
     if (ui.invWh && !byId(db.warehouses, ui.invWh)) ui.invWh = '';
     const W = multiWh() && ui.invWh && byId(db.warehouses, ui.invWh) ? ui.invWh : '';
     const q = p => whQty(p, W), st = p => stockStatus({...p, stock:q(p)});
-    const filters = [{key:'cat', label:'全部分类', options:(typeof catFilterOpts === 'function' ? catFilterOpts() : cats()), test:(p, v) => catMatch(p.category, v)}, {key:'st', label:'库存状态', options:['正常', '预警', '缺货'], test:(p, v) => st(p)[0] === v}];
+    const spCfg = typeof supplyPipelineCfg === 'function' ? supplyPipelineCfg() : { showPipelineTags: false };
+    const spOn = !!spCfg.showPipelineTags && typeof computeSupplyPipeline === 'function';
+    const spData = spOn ? computeSupplyPipeline(W) : null;
+    const spOf = p => spData ? (spData.byProductId[p.id] || null) : null;
+    const spOpts = spOn ? (spData.supplierShipmentEnabled ? ['未采购', '待审', '已订未发', '在途', '到货待入库', '补货仍不足'] : ['未采购', '待审', '已审未收', '补货仍不足']) : [];
+    const filters = [
+      {key:'cat', label:'全部分类', options:(typeof catFilterOpts === 'function' ? catFilterOpts() : cats()), test:(p, v) => catMatch(p.category, v)},
+      {key:'st', label:'库存状态', options:['正常', '预警', '缺货'], test:(p, v) => st(p)[0] === v},
+      ...(spOn ? [{key:'supply', label:'全部采购状态', options:spOpts, test:(p, v) => (spOf(p)?.coverageTag || '') === v}] : []),
+    ];
     const btns = (multiWh() ? `<select class="select" id="invWh">${whOpts(W, true)}</select>` : '')
       + (isAdmin() ? `<button class="btn" data-act="whManage">${ic('warehouse')}仓库管理</button>` : '')
       + (can('prod.edit') ? `<button class="btn" data-act="importOpen">${ic('upload')}${(typeof isSimpleImportTplOn === 'function' && isSimpleImportTplOn()) ? '期初商品导入' : '导入商品 / 期初'}</button>` : '')
@@ -6436,12 +6456,14 @@ function pageInventory() {
     mountList('inv', {rows:() => invStockRows(db.products, W), search:p => typeof prodSearchText === 'function' ? prodSearchText(p) : [p.sku, p.barcode, ...(p.units || []).map(u => u && u.barcode), p.name, p.color, p.brand, p.spec, p.category].filter(Boolean).join(' '), rank:(p, q) => typeof rankProductMatch === 'function' ? rankProductMatch(p, q) : 0, emptyReason:(st, qMatchedCount) => { if (qMatchedCount > 0) return `当前筛选条件已隐藏 ${qMatchedCount} 条匹配记录，请检查分类、状态或仓库筛选`; if (W && st.q && st.q.trim()) { const toks = typeof searchTokens === 'function' ? searchTokens(st.q) : []; if (toks.length && (db.products || []).some(p => toks.every(t => prodSearchText(p).includes(t)))) return '当前仓库暂无匹配商品的库存余额（单仓视图默认不显示零库存商品），可切换「全部仓库」查看'; } return ''; }, filters, columns:[
       {t:'商品', r:p => `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${p.color ? ` <span class="badge purple plain">${esc(p.color)}</span>` : ''}${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}<div class="sub-t">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''} · ${esc(p.category)}</div></div></div>`, s:p => p.name},
       {t:W ? whName(W) + '库存' : '当前库存', th:W ? `<span data-i18n-user>${esc(whName(W))}</span> <span>库存</span>` : '', cls:'num', r:p => `<b>${num(q(p))}</b> ${esc(p.unit)}${stockText(p, q(p)) ? `<div class="sub-t">${esc(stockText(p, q(p)))}</div>` : ''}${whSplit(p)}`, s:q},
+      ...(spOn ? [{t:'采购在途 / 待收', cls:'num', r:p => supplySummaryCell(spOf(p), W, { shipOn: spData.supplierShipmentEnabled }), s:p => (spOf(p)?.cumulativePendingQty || 0)}] : []),
       {t:'安全库存', cls:'num', r:p => num(p.safety)},
       {t:'库存水位', r:p => { const pct = Math.min(100, q(p) / ((p.safety || 1) * 3) * 100); const c = st(p)[1]; return `<div class="prog"><div class="bar"><i style="width:${pct}%;background:var(--${c})"></i></div></div>`; }},
       ...(co ? [{t:'成本单价', cls:'num', r:p => money(p.cost)}, {t:'库存金额', cls:'num', r:p => money(q(p) * p.cost), s:p => q(p) * p.cost}] : sp ? [{t:'销售价', cls:'num', r:p => money(p.price,salesCurrency()), s:p => p.price}] : []),
       {t:'状态', r:p => badge(...st(p))},
       {t:'操作', r:p => `<div class="ops">${can('inv.in') ? tbtn('入库', 'stock', 'in|' + p.id) : ''}${can('inv.out') ? tbtn('出库', 'stock', 'out|' + p.id) : ''}${can('inv.checkpost') ? tbtn('调整', 'stock', 'check|' + p.id) : ''}${tbtn('流水', 'prodLogs', p.id)}</div>`}
     ], exp:{name:'库存清单' + (W ? '_' + whName(W) : ''), cols:[['编码', p => p.sku], ['商品', p => p.name], ['规格型号', p => p.spec], ['分类', p => p.category], ['单位', p => p.unit], ['库存', q],
+      ...(spOn ? [['待审核采购', p => spOf(p)?.pendingApprovalQty || 0], ['尚待收货', p => spOf(p)?.cumulativePendingQty || 0], ['采购状态', p => spOf(p)?.coverageTag || '']] : []),
       ...(multiWh() && !W ? db.warehouses.map(w => [w.name, p => whQty(p, w.id)]) : []), ['安全库存', p => p.safety], ...(co ? [['成本', p => p.cost], ['库存金额', p => (q(p) * p.cost).toFixed(2)]] : sp ? [['销售价', p => p.price]] : []), ['状态', p => st(p)[0]], ['颜色', p => p.color || '']]}});
   } else if (ui.invTab === 'todo') {
     const sec = ui.invTodoSec || '';
@@ -6453,8 +6475,33 @@ function pageInventory() {
     };
     const inSec = can('inv.in') ? `<div class="inv-todo-sec${sec === 'in' ? ' highlight' : ''}" id="invTodoIn" style="padding:12px 16px;border-bottom:1px solid var(--border)"><div class="line-head" style="margin-bottom:8px"><b>待入库采购单（${pendInPos.length}）</b><span class="sub-t" style="margin-left:8px">已审核待收货入库</span><button type="button" class="btn sm" data-act="docNew" data-id="in" style="margin-left:auto">新建入库单</button></div>${pendInPos.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>供应商</th><th>日期</th><th>商品</th><th>操作</th></tr></thead><tbody>${pendInPos.map(o => `<tr><td><b>${esc(o.no)}</b></td><td>${esc(partyName('purchase', o))}</td><td>${esc(o.date || '')}</td><td>${renderItemsBrief(o)}</td><td><button type="button" class="tbtn primary" data-act="inbound" data-id="purchase|${esc(o.id)}">去入库</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂无待入库采购单</div>'}</div>` : '';
     const outSec = can('inv.out') ? `<div class="inv-todo-sec${sec === 'out' ? ' highlight' : ''}" id="invTodoOut" style="padding:12px 16px;border-bottom:1px solid var(--border)"><div class="line-head" style="margin-bottom:8px"><b>待出库销售单（${pendOutSos.length}）</b><span class="sub-t" style="margin-left:8px">待发货出库任务</span><button type="button" class="btn sm" data-act="docNew" data-id="out" style="margin-left:auto">新建出库单</button></div>${pendOutSos.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>客户</th><th>日期</th><th>商品</th><th>操作</th></tr></thead><tbody>${pendOutSos.map(o => `<tr><td><b>${esc(o.no)}</b></td><td>${esc(partyName('sales', o))}</td><td>${esc(o.date || '')}</td><td>${renderItemsBrief(o)}</td><td><button type="button" class="tbtn primary" data-act="ship" data-id="sales|${esc(o.id)}">去出库</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂无待出库销售单</div>'}</div>` : '';
-    const lowSec = can('inv.view') ? `<div class="inv-todo-sec${sec === 'low' ? ' highlight' : ''}" id="invTodoLow" style="padding:12px 16px"><div class="line-head" style="margin-bottom:8px"><b>库存预警商品（${lowProds.length}）</b><span class="sub-t" style="margin-left:8px">低于或等于安全库存</span></div>${lowProds.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品</th><th class="num">当前库存</th><th class="num">安全库存</th><th>状态</th><th>操作</th></tr></thead><tbody>${lowProds.map(p => `<tr><td><b>${esc(p.name)}</b><div class="sub-t">${esc(p.sku || '')}</div></td><td class="num">${num(p.stock)} ${esc(p.unit || '')}</td><td class="num">${num(p.safety)}</td><td>${badge(...stockStatus(p))}</td><td><div class="ops">${can('inv.in') ? tbtn('去入库', 'stock', 'in|' + p.id, 'primary') : ''}${tbtn('流水', 'prodLogs', p.id)}</div></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">库存充足，暂无预警商品</div>'}</div>` : '';
+    const spLowData = typeof computeSupplyPipeline === 'function' ? computeSupplyPipeline('') : null;
+    const spLowCfg = typeof supplyPipelineCfg === 'function' ? supplyPipelineCfg() : { replenishIncludePendingApproval: false };
+    const lowFilterVal = ui.invLowCov || '';
+    const lowOpts = spLowData && spLowData.supplierShipmentEnabled
+      ? ['未采购', '待审', '已订未发', '在途', '到货待入库', '补货仍不足']
+      : ['未采购', '待审', '已审未收', '补货仍不足'];
+    const lowFiltered = lowProds.filter(p => !lowFilterVal || (spLowData?.byProductId[p.id]?.coverageTag || '') === lowFilterVal);
+    const lowPills = `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px">${['', ...lowOpts].map(opt => {
+      const cnt = opt ? lowProds.filter(p => (spLowData?.byProductId[p.id]?.coverageTag || '') === opt).length : lowProds.length;
+      return `<button type="button" class="btn sm${lowFilterVal === opt ? ' primary' : ''}" data-low-cov="${esc(opt)}">${esc(opt || '全部')} (${cnt})</button>`;
+    }).join('')}</div>`;
+    const lowSec = can('inv.view') ? `<div class="inv-todo-sec${sec === 'low' ? ' highlight' : ''}" id="invTodoLow" style="padding:12px 16px"><div class="line-head" style="margin-bottom:8px"><b>库存预警商品（${lowProds.length}）</b><span class="sub-t" style="margin-left:8px">实物库存低于或等于安全库存（即使已下单，实物低库存预警仍保留）</span></div>${lowProds.length ? lowPills + `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品</th><th class="num">现存</th><th class="num">安全库存</th><th>物理预警</th><th class="num">待审核（独立）</th><th class="num">采购在途 / 尚待收货</th><th>采购状态</th><th class="num">仍需补货</th><th>操作</th></tr></thead><tbody>${lowFiltered.length ? lowFiltered.map(p => {
+      const sp = spLowData ? spLowData.byProductId[p.id] : null;
+      const deduct = sp ? (spLowCfg.replenishIncludePendingApproval ? sp.cumulativePendingQty + sp.pendingApprovalQty : sp.cumulativePendingQty) : 0;
+      const stillNeed = Math.max(0, +(Math.max(0, (+p.safety || 0) - (+p.stock || 0) - deduct)).toFixed(4));
+      return `<tr><td><b>${esc(p.name)}</b><div class="sub-t">${esc(p.sku || '')}</div></td>
+        <td class="num"><b>${num(p.stock)}</b> ${esc(p.unit || '')}</td>
+        <td class="num">${num(p.safety)}</td>
+        <td>${badge(...stockStatus(p))}</td>
+        <td class="num">${sp && sp.pendingApprovalQty > 1e-6 ? `<a class="link" data-act="supplyDetail" data-id="${esc(p.id)}|">${num(sp.pendingApprovalQty)}</a>` : '<span class="sub-t">-</span>'}</td>
+        <td class="num">${sp ? supplySummaryCell(sp, '', { shipOn: spLowData.supplierShipmentEnabled, hideTag: true, hidePending: true }) : '-'}</td>
+        <td>${sp && sp.coverageTag ? supplyTagBadge(sp.coverageTag) : '<span class="sub-t">-</span>'}</td>
+        <td class="num ${stillNeed > 1e-6 ? 'neg' : 'sub-t'}">${stillNeed > 1e-6 ? num(stillNeed) : '0'}</td>
+        <td><div class="ops">${can('inv.in') ? tbtn('去入库', 'stock', 'in|' + p.id, 'primary') : ''}${tbtn('流水', 'prodLogs', p.id)}</div></td></tr>`;
+    }).join('') : `<tr><td colspan="9" class="sub-t" style="text-align:center;padding:16px">当前筛选下无预警商品</td></tr>`}</tbody></table></div>` : '<div class="sub-t">库存充足，暂无预警商品</div>'}</div>` : '';
     $('#invCard').innerHTML = (inSec + outSec + lowSec) || '<div class="empty">暂无待办任务</div>';
+    $('#invCard').querySelectorAll('[data-low-cov]').forEach(btn => { btn.onclick = () => { ui.invLowCov = btn.dataset.lowCov || ''; render(); }; });
     if (sec) setTimeout(() => { const el = $('#invTodo' + ({in:'In',out:'Out',low:'Low'}[sec] || '')); el?.scrollIntoView?.({ block: 'nearest' }); }, 0);
   } else if (ui.invTab === 'inbound') {
     const mo = co || sp;
@@ -14092,20 +14139,330 @@ function pageBatches() {
   ], exp:{name:'批次库存', cols:[['商品编码', b => prodOf(b.productId).sku], ['商品', b => prodOf(b.productId).name], ['批号', b => b.no], ...(multiWh() ? [['仓库', b => whName(b.wh)]] : []), ['生产日期', b => b.prodDate], ['有效期至', b => b.expDate], ['剩余天数', b => daysLeft(b.expDate) ?? ''], ['数量', b => b.qty], ['状态', b => expState(b)[0]]]}});
 }
 
+/* ---------- 采购在途 / 补货统一管道（前后端同口径、纯动态计算不改库存与财务） ---------- */
+function supplyPipelineCfg() {
+  const raw = (typeof db !== 'undefined' && db?.settings?.supplyPipelineConfig) || {};
+  return {
+    showPipelineTags: raw.showPipelineTags !== false,
+    showPurchaseOpenHint: raw.showPurchaseOpenHint !== false,
+    replenishIncludePendingApproval: raw.replenishIncludePendingApproval === true,
+  };
+}
+function supplyTagBadge(tag) {
+  if (!tag) return '';
+  const color = {
+    '未采购': 'red',
+    '补货仍不足': 'red',
+    '待审': 'gray',
+    '已订未发': 'orange',
+    '在途': 'blue',
+    '到货待入库': 'green',
+    '已审未收': 'blue',
+  }[tag] || 'gray';
+  return `<span class="badge ${color} plain" style="font-size:11px;white-space:nowrap">${esc(tag)}</span>`;
+}
+function computeSupplyPipeline(whId = '', opts = {}) {
+  const round4 = n => Math.round((Number(n) || 0) * 10000) / 10000;
+  const excludePoId = opts.excludePoId || '';
+  const cfg = supplyPipelineCfg();
+  const shipEnabled = !!(typeof db !== 'undefined' && db?.settings?.inboundParcelConfig?.supplierShipmentEnabled);
+  const canSeeShips = shipEnabled && ((typeof isAdmin === 'function' ? isAdmin() : true) || (typeof can === 'function' && (can('inv.view') || can('inv.in') || can('purchase'))));
+  const defWh = (typeof META !== 'undefined' && META.defaultWh) || 'w1';
+  const visWhList = typeof whs === 'function' ? whs() : (db?.warehouses || []);
+  const visWhIds = visWhList.length ? new Set(visWhList.map(w => w.id)) : null;
+  const targetWh = String(whId || '').trim();
+  const isWhOk = wid => !visWhIds || visWhIds.has(wid || defWh);
+
+  const products = (db?.products || []).filter(p => !opts.productId || p.id === opts.productId);
+  const prodMap = new Map(products.map(p => [p.id, p]));
+  const allPos = (db?.purchases || []).filter(po => po.id !== excludePoId && !['已作废', '已驳回'].includes(po.status));
+  const allShips = canSeeShips ? (db?.supplierShipments || []).filter(s => s.status !== '已撤回') : [];
+  const pMap = canSeeShips ? new Map((db?.inboundParcels || []).map(p => [p.id, p])) : new Map();
+
+  const shipsByPo = new Map();
+  for (const s of allShips) {
+    if (!shipsByPo.has(s.purchaseOrderId)) shipsByPo.set(s.purchaseOrderId, []);
+    shipsByPo.get(s.purchaseOrderId).push(s);
+  }
+  for (const arr of shipsByPo.values()) {
+    arr.sort((a, b) => String(a.shipDate || '').localeCompare(String(b.shipDate || '')) || String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+  }
+  const supNameOf = po => {
+    if (!po) return '';
+    if (po.supplierName) return String(po.supplierName);
+    const sup = po.supplierId && typeof byId === 'function' ? byId(db?.suppliers || [], po.supplierId) : null;
+    return sup ? (sup.name || '') : '';
+  };
+  const poLineRec = (po, it) => (it && it.fulfilledQty != null) ? (+it.fulfilledQty || 0) : (po.status === '已入库' && !po.earlyClosed ? (+it.qty || 0) : 0);
+
+  const byProductId = {};
+  for (const p of products) {
+    const stock = round4(typeof whQty === 'function' ? whQty(p, targetWh) : (+p.stock || 0));
+    const safety = round4(+p.safety || 0);
+    byProductId[p.id] = {
+      productId: p.id, sku: p.sku || '', name: p.name || '', unit: p.unit || '',
+      stock, safety, isLowStock: safety > 0 ? stock <= safety : stock <= 0,
+      pendingApprovalQty: 0, orderedUnshippedQty: 0, inTransitQty: 0, arrivedPendingStockInQty: 0,
+      shippedUnreceivedQty: 0, shipStatusUnknownQty: 0, cumulativePendingQty: 0, overShipQty: 0,
+      pendingOrders: [], approvedOrders: [], coverageTag: '', stillShortOfSafety: false,
+    };
+  }
+
+  for (const po of allPos) {
+    const poShips = shipsByPo.get(po.id) || [];
+    const poClosed = !!(po.earlyClosed || po.status === '已入库');
+    const items = Array.isArray(po.items) ? po.items : [];
+    const poActiveCount = poShips.length;
+    const supName = supNameOf(po);
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const it = items[idx];
+      const pid = it?.productId;
+      if (!pid || !prodMap.has(pid)) continue;
+      const lineWh = it.wh || po.wh || po.storeId || defWh;
+      if (!isWhOk(lineWh)) continue;
+      if (targetWh && lineWh !== targetWh) continue;
+      const orderedBase = round4(+it.qty || 0);
+      const receivedBase = round4(poLineRec(po, it));
+      let closedShortBase = 0;
+      for (const s of poShips) {
+        for (const ln of (s.items || [])) {
+          const sameLine = (ln.poLineIndex === idx) || (ln.poLineIndex === undefined && ln.productId && ln.productId === pid);
+          if (sameLine) closedShortBase += (+ln.confirmedCloseShortQty || 0);
+        }
+      }
+      closedShortBase = round4(closedShortBase);
+      const lineClosed = !!(poClosed || it.lineClosed);
+      const lineOpenBase = lineClosed ? 0 : round4(Math.max(0, orderedBase - receivedBase - closedShortBase));
+      const prod = prodMap.get(pid);
+      const orderUnit = it.unit || prod?.unit || '';
+      const orderRate = Number(it.rate) > 0 ? Number(it.rate) : 1;
+      const orderUqty = it.uqty != null ? round4(+it.uqty || 0) : round4(orderRate > 0 ? orderedBase / orderRate : orderedBase);
+      const b = byProductId[pid];
+
+      if (po.status === '待审核') {
+        if (lineOpenBase > 1e-6) {
+          b.pendingApprovalQty = round4(b.pendingApprovalQty + lineOpenBase);
+          b.pendingOrders.push({ poId: po.id, poNo: po.no || '', poDate: po.date || '', poStatus: po.status, supplierId: po.supplierId || '', supplierName: supName, whId: lineWh, orderedBase, orderUnit, orderRate, orderUqty, receivedBase, openBase: lineOpenBase });
+        }
+        continue;
+      }
+      if (po.status !== '已审核') continue;
+
+      if (!canSeeShips) {
+        if (lineOpenBase <= 1e-6) continue;
+        b.shipStatusUnknownQty = round4(b.shipStatusUnknownQty + lineOpenBase);
+        b.cumulativePendingQty = round4(b.cumulativePendingQty + lineOpenBase);
+        b.approvedOrders.push({
+          poId: po.id, poNo: po.no || '', poDate: po.date || '', poStatus: po.status,
+          supplierId: po.supplierId || '', supplierName: supName, whId: lineWh,
+          orderedBase, orderUnit, orderRate, orderUqty, receivedBase, openBase: lineOpenBase,
+          orderedUnshipped: 0, inTransit: 0, arrivedPendingStockIn: 0, shipStatusUnknown: lineOpenBase,
+          overShip: 0, confirmedShortQty: 0, confirmedCloseShortQty: closedShortBase, poDiscrepancyQty: 0, shipments: [],
+        });
+        continue;
+      }
+
+      const lineShipRows = [];
+      let totalEffShipped = 0, confirmedShortTotal = 0;
+      for (const s of poShips) {
+        let netQty = 0, rawQty = 0, shortQty = 0, closeShortQty = 0;
+        for (const ln of (s.items || [])) {
+          const sameLine = (ln.poLineIndex === idx) || (ln.poLineIndex === undefined && ln.productId && ln.productId === pid);
+          if (!sameLine) continue;
+          rawQty += (+ln.shippedQty || 0);
+          shortQty += (+ln.confirmedShortQty || 0);
+          closeShortQty += (+ln.confirmedCloseShortQty || 0);
+          netQty += Math.max(0, (+ln.shippedQty || 0) - (+ln.confirmedShortQty || 0) - (+ln.confirmedCloseShortQty || 0));
+        }
+        if (rawQty <= 1e-6) continue;
+        netQty = round4(netQty);
+        totalEffShipped = round4(totalEffShipped + netQty);
+        confirmedShortTotal = round4(confirmedShortTotal + shortQty);
+        const parcels = (s.parcelIds || []).map(pid2 => pMap.get(pid2)).filter(Boolean);
+        const allCompleted = parcels.length > 0 && parcels.every(p => p.status === '已完成');
+        const hasExc = parcels.some(p => p.status === '异常');
+        const anyInTransit = parcels.some(p => p.status === '在途' || p.status === '已完成');
+        let tStatus = '已发待签';
+        if (hasExc) tStatus = '异常';
+        else if (allCompleted) tStatus = '终点已签收';
+        else if (anyInTransit || !parcels.length) tStatus = '在途';
+        const getLast = p => {
+          const conf = (p.routeSteps || []).filter(st => st.status === 'confirmed');
+          return conf.length ? (conf[conf.length - 1].stationName || '') : '';
+        };
+        const getNext = p => {
+          const pend = (p.routeSteps || []).find(st => st.status !== 'confirmed');
+          return pend ? (pend.stationName || '') : '';
+        };
+        lineShipRows.push({
+          id: s.id, no: s.no || '', shipDate: s.shipDate || '', isReship: !!s.isReship,
+          rawShippedQty: round4(rawQty), confirmedShortQty: round4(shortQty), confirmedCloseShortQty: round4(closeShortQty),
+          netShippedQty: netQty, remainingQty: netQty, bucket: allCompleted ? 'arrived' : 'inTransit', transportStatus: tStatus,
+          trackingNos: (s.packages || []).map(pk => pk.trackingNo || pk.waybillNo || pk.plateNo).filter(Boolean),
+          lastConfirmedStation: parcels.map(getLast).filter(Boolean).join(' / '),
+          nextPendingStation: parcels.map(getNext).filter(Boolean).join(' / '),
+          discrepancyAttribution: Math.max(0, totalEffShipped - receivedBase) <= 1e-6 ? 'none' : (poActiveCount === 1 ? 'single_shipment' : 'po_level_unattributed'),
+        });
+      }
+      const overShip = round4(Math.max(0, totalEffShipped - orderedBase));
+      if (lineOpenBase <= 1e-6 && overShip <= 1e-6) continue;
+      let remRec = receivedBase;
+      for (const sr of lineShipRows) {
+        if (sr.bucket !== 'arrived' || remRec <= 1e-6) continue;
+        const take = Math.min(sr.remainingQty, remRec);
+        sr.remainingQty = round4(sr.remainingQty - take);
+        remRec = round4(remRec - take);
+      }
+      for (const sr of lineShipRows) {
+        if (sr.bucket !== 'inTransit' || remRec <= 1e-6) continue;
+        const take = Math.min(sr.remainingQty, remRec);
+        sr.remainingQty = round4(sr.remainingQty - take);
+        remRec = round4(remRec - take);
+      }
+      const arrivedRem = round4(lineShipRows.filter(x => x.bucket === 'arrived').reduce((a, x) => a + x.remainingQty, 0));
+      const inTransitRem = round4(lineShipRows.filter(x => x.bucket === 'inTransit').reduce((a, x) => a + x.remainingQty, 0));
+      const poBoundArrived = round4(Math.min(arrivedRem, lineOpenBase));
+      const poBoundInTransit = round4(Math.min(inTransitRem, Math.max(0, lineOpenBase - poBoundArrived)));
+      const orderedUnshipped = round4(Math.max(0, lineOpenBase - poBoundArrived - poBoundInTransit));
+
+      b.orderedUnshippedQty = round4(b.orderedUnshippedQty + orderedUnshipped);
+      b.inTransitQty = round4(b.inTransitQty + poBoundInTransit);
+      b.arrivedPendingStockInQty = round4(b.arrivedPendingStockInQty + poBoundArrived);
+      b.shippedUnreceivedQty = round4(b.shippedUnreceivedQty + poBoundInTransit + poBoundArrived);
+      b.cumulativePendingQty = round4(b.cumulativePendingQty + lineOpenBase);
+      b.overShipQty = round4(b.overShipQty + overShip);
+      const lineDisc = round4(Math.max(0, totalEffShipped - receivedBase));
+      b.approvedOrders.push({
+        poId: po.id, poNo: po.no || '', poDate: po.date || '', poStatus: po.status,
+        supplierId: po.supplierId || '', supplierName: supName, whId: lineWh,
+        orderedBase, orderUnit, orderRate, orderUqty, receivedBase, openBase: lineOpenBase,
+        orderedUnshipped, inTransit: poBoundInTransit, arrivedPendingStockIn: poBoundArrived, shipStatusUnknown: 0,
+        overShip, confirmedShortQty: confirmedShortTotal, confirmedCloseShortQty: closedShortBase,
+        poDiscrepancyQty: lineDisc, poActiveShipmentCount: poActiveCount, shipments: lineShipRows,
+      });
+    }
+  }
+
+  for (const b of Object.values(byProductId)) {
+    const deduct = cfg.replenishIncludePendingApproval ? round4(b.cumulativePendingQty + b.pendingApprovalQty) : b.cumulativePendingQty;
+    const stillShort = b.safety > 0 && (b.stock + deduct) <= b.safety;
+    let tag = '';
+    if (b.isLowStock && b.cumulativePendingQty <= 1e-6 && b.pendingApprovalQty <= 1e-6) tag = '未采购';
+    else if (b.isLowStock && b.cumulativePendingQty <= 1e-6 && b.pendingApprovalQty > 1e-6) tag = '待审';
+    else if (stillShort) tag = '补货仍不足';
+    else if (b.arrivedPendingStockInQty > 1e-6) tag = '到货待入库';
+    else if (b.inTransitQty > 1e-6) tag = '在途';
+    else if (b.orderedUnshippedQty > 1e-6) tag = '已订未发';
+    else if (b.shipStatusUnknownQty > 1e-6) tag = '已审未收';
+    else if (b.pendingApprovalQty > 1e-6) tag = '待审';
+    b.coverageTag = tag;
+    b.stillShortOfSafety = stillShort;
+  }
+  return { wh: targetWh, supplierShipmentEnabled: canSeeShips, config: cfg, byProductId };
+}
+function supplySummaryCell(sp, whId = '', opts = {}) {
+  if (!sp) return '<span class="sub-t">-</span>';
+  const bits = [];
+  if (sp.cumulativePendingQty > 1e-6) {
+    if (opts.shipOn) {
+      if (sp.orderedUnshippedQty > 1e-6) bits.push(`未发 ${num(sp.orderedUnshippedQty)}`);
+      if (sp.inTransitQty > 1e-6) bits.push(`在途 ${num(sp.inTransitQty)}`);
+      if (sp.arrivedPendingStockInQty > 1e-6) bits.push(`待入库 ${num(sp.arrivedPendingStockInQty)}`);
+    } else {
+      bits.push('发货未知');
+    }
+  }
+  const hasAny = sp.cumulativePendingQty > 1e-6 || sp.pendingApprovalQty > 1e-6 || sp.overShipQty > 1e-6;
+  const main = sp.cumulativePendingQty > 1e-6
+    ? `<a class="link" data-act="supplyDetail" data-id="${esc(sp.productId)}|${esc(whId || '')}" title="点击查看采购在途、发货批次与实收明细"><b>${num(sp.cumulativePendingQty)}</b> ${esc(sp.unit || '')}</a>`
+    : '<span class="sub-t">0</span>';
+  const subParts = [...bits];
+  if (!opts.hidePending && sp.pendingApprovalQty > 1e-6) subParts.push(`待审 ${num(sp.pendingApprovalQty)}`);
+  if (sp.overShipQty > 1e-6) subParts.push(`超发 ${num(sp.overShipQty)}`);
+  const tagHtml = (!opts.hideTag && sp.coverageTag) ? ` ${supplyTagBadge(sp.coverageTag)}` : '';
+  if (!hasAny && !sp.coverageTag) return '<span class="sub-t">-</span>';
+  return `${main}${tagHtml}${subParts.length ? `<div class="sub-t">${esc(subParts.join(' · '))}</div>` : ''}`;
+}
+function openSupplyDetailModal(productId, whId = '') {
+  const p = byId(db.products, productId);
+  if (!p) return toast('未找到商品', 'error');
+  const pipe = computeSupplyPipeline(whId || '');
+  const sp = pipe.byProductId[productId];
+  if (!sp) return toast('暂无采购在途数据', 'info');
+  const whLbl = whId ? whName(whId) : '全部可见仓库';
+  const shipOffNote = !pipe.supplierShipmentEnabled
+    ? `<div class="note blue" style="margin-bottom:10px;font-size:12px">当前账套未启用「供应商发货」模块：已审核未收数量来自有效采购单与实收记录，发货状态标注为未知，不推断为未发货。</div>`
+    : '';
+  const ordRows = sp.approvedOrders.map(ao => {
+    const unitInfo = ao.orderUnit && ao.orderUnit !== sp.unit && ao.orderRate !== 1 ? `（${num(ao.orderUqty)}${esc(ao.orderUnit)}，1${esc(ao.orderUnit)}=${ao.orderRate}${esc(sp.unit)}）` : '';
+    const shipsHtml = ao.shipments.length
+      ? ao.shipments.map(sr => `<div style="font-size:12px;margin-top:3px;padding:4px 6px;background:var(--panel2);border-radius:4px">
+          <b>${esc(sr.no)}</b>${sr.isReship ? ' <span class="badge blue plain">补发</span>' : ''} · ${esc(sr.shipDate)} · 实发 ${num(sr.rawShippedQty)}${esc(sp.unit)}${sr.confirmedShortQty > 0 ? ` · 少发待补 ${num(sr.confirmedShortQty)}` : ''}${sr.confirmedCloseShortQty > 0 ? ` · 差异结案 ${num(sr.confirmedCloseShortQty)}` : ''} · ${badge(sr.transportStatus, sr.transportStatus === '终点已签收' ? 'green' : sr.transportStatus === '异常' ? 'red' : 'blue')}
+          ${sr.trackingNos.length ? `<div class="sub-t" style="font-family:monospace">${esc(sr.trackingNos.join(', '))}</div>` : ''}
+          ${(sr.lastConfirmedStation || sr.nextPendingStation) ? `<div class="sub-t">上次：${esc(sr.lastConfirmedStation || '尚未签收')}${sr.nextPendingStation ? ` → 下一站：${esc(sr.nextPendingStation)}` : ''}</div>` : ''}
+        </div>`).join('')
+      : (pipe.supplierShipmentEnabled ? '<span class="sub-t">尚无有效发货登记</span>' : '<span class="sub-t">发货状态未知</span>');
+    const discTxt = ao.poDiscrepancyQty > 1e-6
+      ? `<div class="neg" style="font-size:11px">PO 级总差异 ${num(ao.poDiscrepancyQty)}${ao.poActiveShipmentCount > 1 ? `（共 ${ao.poActiveShipmentCount} 票发货，单票归因未知）` : ''}</div>`
+      : '';
+    return `<tr>
+      <td><a class="link" data-act="orderView" data-id="purchase|${esc(ao.poId)}"><b>${esc(ao.poNo)}</b></a><div class="sub-t">${esc(ao.poDate)} · ${esc(whName(ao.whId))}</div></td>
+      <td>${esc(ao.supplierName || '-')}</td>
+      <td class="num">${num(ao.orderedBase)} ${esc(sp.unit)}<div class="sub-t">${unitInfo}</div></td>
+      <td class="num">${num(ao.receivedBase)}</td>
+      <td class="num"><b>${num(ao.openBase)}</b>${pipe.supplierShipmentEnabled ? `<div class="sub-t">未发 ${num(ao.orderedUnshipped)} · 在途 ${num(ao.inTransit)} · 待入库 ${num(ao.arrivedPendingStockIn)}</div>` : '<div class="sub-t">发货状态未知</div>'}${ao.overShip > 1e-6 ? `<div class="sub-t">超发 ${num(ao.overShip)}</div>` : ''}${discTxt}</td>
+      <td style="min-width:210px">${shipsHtml}</td>
+    </tr>`;
+  }).join('');
+  const pendRows = sp.pendingOrders.map(po => `<tr>
+    <td><a class="link" data-act="orderView" data-id="purchase|${esc(po.poId)}"><b>${esc(po.poNo)}</b></a></td>
+    <td>${esc(po.poDate)}</td><td>${esc(po.supplierName || '-')}</td><td>${esc(whName(po.whId))}</td>
+    <td class="num">${num(po.openBase)} ${esc(sp.unit)}</td>
+  </tr>`).join('');
+  openModal(`${modalHead(`采购在途明细 · ${esc(p.name)}（${esc(whLbl)}）`)}<div class="m-body">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      ${badge('现存（实物）：' + num(sp.stock) + ' ' + sp.unit, sp.isLowStock ? 'red' : 'green')}
+      ${badge('安全库存：' + num(sp.safety), 'gray')}
+      ${badge('待审核（独立）：' + num(sp.pendingApprovalQty), 'gray')}
+      ${pipe.supplierShipmentEnabled ? `${badge('已审未发：' + num(sp.orderedUnshippedQty), 'orange')}${badge('在途：' + num(sp.inTransitQty), 'blue')}${badge('到货待入库：' + num(sp.arrivedPendingStockInQty), 'green')}` : badge('已审未收（发货未知）：' + num(sp.shipStatusUnknownQty), 'blue')}
+      ${badge('累计尚待收货：' + num(sp.cumulativePendingQty), 'purple')}
+      ${sp.overShipQty > 1e-6 ? badge('超发：' + num(sp.overShipQty), 'orange') : ''}
+      ${sp.coverageTag ? supplyTagBadge(sp.coverageTag) : ''}
+    </div>
+    ${shipOffNote}
+    <h4 style="margin:6px 0">已审核未收采购单（${sp.approvedOrders.length}）</h4>
+    <div class="table-wrap"><table class="tbl compact"><thead><tr><th>采购单 / 仓库</th><th>供应商</th><th class="num">订购</th><th class="num">实收</th><th class="num">尚待收货</th><th>发货批次 / 运单 / 站点</th></tr></thead><tbody>${ordRows || '<tr><td colspan="6" class="sub-t" style="text-align:center;padding:12px">暂无已审核未收采购单</td></tr>'}</tbody></table></div>
+    ${sp.pendingOrders.length ? `<h4 style="margin:12px 0 6px">待审核采购单（独立统计，共 ${sp.pendingOrders.length} 张）</h4><div class="table-wrap"><table class="tbl compact"><thead><tr><th>采购单</th><th>日期</th><th>供应商</th><th>仓库</th><th class="num">待审数量</th></tr></thead><tbody>${pendRows}</tbody></table></div>` : ''}
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'xl');
+}
+
 /* ---------- 补货建议 ---------- */
 // 消耗 = 统计期内的销售出库、领料等出库（不含调拨、盘亏、作废冲回）
 const CONSUME = l => l.qty < 0 && !isTransferLog(l) && !['盘亏', '作废冲回', '盘点调整', '采购退货'].includes(l.kind);
 function replenishRows(o) {
   const from = fmtDate(new Date(Date.now() - o.days * 864e5));
   const used = {}; db.stockLogs.forEach(l => { if (CONSUME(l) && l.date > from && (!o.wh || logWh(l) === o.wh)) used[l.productId] = (used[l.productId] || 0) - l.qty; });
-  const onOrder = {}; db.purchases.filter(p => ['待审核', '已审核'].includes(p.status)).forEach(po => po.items.forEach(i => { onOrder[i.productId] = (onOrder[i.productId] || 0) + i.qty; }));
+  const pipe = computeSupplyPipeline(o.wh || '');
+  const spCfg = pipe.config;
   const lastBuy = {}; [...db.purchases].filter(p => p.status !== '已作废').sort((a, b) => a.date.localeCompare(b.date)).forEach(po => po.items.forEach(i => { lastBuy[i.productId] = {sup:po.supplierId, price:i.price}; }));
   return db.products.map(p => {
-    const stock = whQty(p, o.wh), daily = (used[p.id] || 0) / o.days, inbound = o.wh ? 0 : onOrder[p.id] || 0;
+    const stock = whQty(p, o.wh), daily = (used[p.id] || 0) / o.days;
+    const sp = pipe.byProductId[p.id] || { pendingApprovalQty:0, orderedUnshippedQty:0, inTransitQty:0, arrivedPendingStockInQty:0, shippedUnreceivedQty:0, shipStatusUnknownQty:0, cumulativePendingQty:0, overShipQty:0, coverageTag:'', isLowStock:false };
+    const inbound = spCfg.replenishIncludePendingApproval ? +(sp.cumulativePendingQty + sp.pendingApprovalQty).toFixed(4) : sp.cumulativePendingQty;
     const target = Math.ceil(daily * (o.lead + o.cover)) + (p.safety || 0);
-    const need = Math.max(0, target - stock - inbound);
-    return {p, stock, daily, inbound, target, need, cover:daily ? stock / daily : null, sup:(lastBuy[p.id] || {}).sup || '', price:(lastBuy[p.id] || {}).price ?? p.cost ?? 0};
-  }).filter(r => r.need > 0).sort((a, b) => (a.cover ?? 1e9) - (b.cover ?? 1e9));
+    const need = Math.max(0, +(target - stock - inbound).toFixed(4));
+    return {
+      p, stock, daily, inbound, target, need, cover:daily ? stock / daily : null,
+      sup:(lastBuy[p.id] || {}).sup || '', price:(lastBuy[p.id] || {}).price ?? p.cost ?? 0,
+      pendingApproval: sp.pendingApprovalQty, orderedUnshipped: sp.orderedUnshippedQty,
+      inTransit: sp.inTransitQty, arrivedPendingStockIn: sp.arrivedPendingStockInQty,
+      shippedUnreceived: sp.shippedUnreceivedQty, shipStatusUnknown: sp.shipStatusUnknownQty,
+      cumulativePending: sp.cumulativePendingQty, overShipQty: sp.overShipQty,
+      coverageTag: sp.coverageTag, isLowStock: sp.isLowStock,
+      shipOn: pipe.supplierShipmentEnabled,
+    };
+  }).filter(r => r.need > 0 || (o.showCovered && (r.isLowStock || r.cumulativePending > 1e-6 || r.pendingApproval > 1e-6))).sort((a, b) => (a.cover ?? 1e9) - (b.cover ?? 1e9));
 }
 function pageScrapRecords() {
   const cfg = db.settings?.scrapMaterialConfig || {};
@@ -14197,27 +14554,40 @@ function pageSpecialMaterials() {
   load();
 }
 function pageReplenish() {
-  const o = ui.rep || (ui.rep = {days:30, lead:7, cover:14, wh:'', round:true});
+  const o = ui.rep || (ui.rep = {days:30, lead:7, cover:14, wh:'', round:true, cov:'', showCovered:false});
   if (o.wh && !byId(db.warehouses, o.wh)) o.wh = '';
-  const buy = can('purchase'), rows = replenishRows(o);
+  const buy = can('purchase'), allRows = replenishRows(o);
+  const shipOn = allRows.length ? allRows[0].shipOn : !!(db.settings?.inboundParcelConfig?.supplierShipmentEnabled);
+  const covOpts = shipOn ? ['未采购', '待审', '已订未发', '在途', '到货待入库', '补货仍不足'] : ['未采购', '待审', '已审未收', '补货仍不足'];
+  const rows = allRows.filter(r => !o.cov || r.coverageTag === o.cov);
   const bigU = p => (p.units || []).reduce((a, b) => (!a || b.rate > a.rate ? b : a), null);
-  if (o.round) rows.forEach(r => { const u = bigU(r.p); if (u) r.need = Math.ceil(r.need / u.rate) * u.rate; });
+  if (o.round) rows.forEach(r => { const u = bigU(r.p); if (u && r.need > 0) r.need = Math.ceil(r.need / u.rate) * u.rate; });
   ui.repRows = rows; ui.repPick = ui.repPick || {};
   $('#invCard').innerHTML = `<div class="toolbar" style="flex-wrap:wrap;gap:10px"><div class="tb-left" style="flex-wrap:wrap">
       <span>按近</span><input type="number" class="select" id="rDays" value="${o.days}" min="7" max="365" style="width:70px"><span>天出库速度，</span>
       <span>到货周期</span><input type="number" class="select" id="rLead" value="${o.lead}" min="0" max="180" style="width:64px"><span>天，备货</span><input type="number" class="select" id="rCover" value="${o.cover}" min="1" max="365" style="width:64px"><span>天</span>
-      ${multiWh() ? `<select class="select" id="rWh">${whOpts(o.wh, true)}</select>` : ''}<label class="chk" title="设了箱等辅助单位的商品，建议数量向上取整到整箱"><input type="checkbox" id="rRound" ${o.round ? 'checked' : ''}>按整件取整</label><button class="btn sm" data-act="repCalc">${ic('refresh')}重新计算</button></div>
+      ${multiWh() ? `<select class="select" id="rWh">${whOpts(o.wh, true)}</select>` : ''}
+      <select class="select" id="rCov"><option value="">全部采购状态</option>${covOpts.map(c => `<option value="${esc(c)}" ${o.cov === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+      <label class="chk" title="同时查看已有在途覆盖的低库存商品"><input type="checkbox" id="rShowCovered" ${o.showCovered ? 'checked' : ''}>含已覆盖低库存</label>
+      <label class="chk" title="设了箱等辅助单位的商品，建议数量向上取整到整箱"><input type="checkbox" id="rRound" ${o.round ? 'checked' : ''}>按整件取整</label><button class="btn sm" data-act="repCalc">${ic('refresh')}重新计算</button></div>
     <div class="tb-right">${can('inv.export') ? `<button class="btn" data-act="repExport">${ic('download')}导出</button>` : ''}${buy ? `<button class="btn primary" data-act="replenishRequest">生成采购申请</button><button class="btn primary" data-act="repGen">${ic('cart')}生成采购单</button>` : ''}${o.wh&&can('inv.transfer')?'<button class="btn primary" data-act="uxReplenishTransfer">生成调拨单</button>':''}</div></div>
-    <p class="sub-t" style="padding:0 20px 10px">建议补货 = 日均出库 ×（到货周期 + 备货天数）+ 安全库存 − 当前库存 − 在途采购（未入库的采购单）。数量可以改，勾选后按供应商生成采购单${buy ? '' : '（采购申请需要采购管理权限）'}。</p>
-    <div class="table-wrap"><table class="tbl"><thead><tr>${buy || can('inv.transfer') ? '<th style="width:36px"><input type="checkbox" id="rAll" checked></th>' : ''}<th>商品</th><th class="num">当前库存</th><th class="num">安全库存</th><th class="num">日均出库</th><th class="num">可用天数</th><th class="num">在途</th><th style="width:110px">建议补货</th>${buy || can('inv.transfer') ? '<th>供应商</th>' : ''}</tr></thead><tbody>
-    ${rows.map(r => `<tr data-pid="${r.p.id}">${buy || can('inv.transfer') ? `<td><input type="checkbox" class="rPick" checked></td>` : ''}<td><b>${esc(r.p.name)}</b><div class="sub-t">${esc(r.p.sku)}</div></td>
-      <td class="num ${r.stock < r.p.safety ? 'neg' : ''}">${num(r.stock)}</td><td class="num">${num(r.p.safety)}</td><td class="num">${r.daily ? r.daily.toFixed(1) : '<span class="sub-t">无出库</span>'}</td>
-      <td class="num">${r.cover == null ? '-' : r.cover < 1 ? '<span class="neg">不足 1 天</span>' : Math.floor(r.cover) + ' 天'}</td><td class="num">${r.inbound || '-'}</td>
+    <p class="sub-t" style="padding:0 20px 10px">剩余建议补货 = 日均出库 ×（到货周期 + 备货天数）+ 安全库存 − 现存 − 累计尚待收货${supplyPipelineCfg().replenishIncludePendingApproval ? ' − 待审核采购' : '（待审核采购独立展示，默认不抵扣）'}。${shipOn ? '同一采购单不会重复累计采购量与发货量。' : '未启用供应商发货模块，发货状态标注未知。'}</p>
+    <div class="table-wrap"><table class="tbl compact"><thead><tr>${buy || can('inv.transfer') ? '<th style="width:36px"><input type="checkbox" id="rAll" checked></th>' : ''}<th>商品</th><th class="num">现存</th><th class="num">安全库存</th><th class="num">日均出库</th><th class="num">可用天数</th><th class="num">待审核(独立)</th><th class="num">${shipOn ? '已审未发' : '已审未收(未知)'}</th>${shipOn ? '<th class="num">在途 / 待入库</th>' : ''}<th class="num">累计尚待收货</th><th>采购状态</th><th style="width:110px">剩余建议补货</th>${buy || can('inv.transfer') ? '<th>供应商</th>' : ''}</tr></thead><tbody>
+    ${rows.map(r => `<tr data-pid="${r.p.id}">${buy || can('inv.transfer') ? `<td><input type="checkbox" class="rPick" ${r.need > 0 ? 'checked' : ''}></td>` : ''}<td><b>${esc(r.p.name)}</b><div class="sub-t">${esc(r.p.sku)}</div></td>
+      <td class="num ${r.stock <= r.p.safety && r.p.safety > 0 ? 'neg' : ''}"><b>${num(r.stock)}</b></td><td class="num">${num(r.p.safety)}</td><td class="num">${r.daily ? r.daily.toFixed(1) : '<span class="sub-t">无出库</span>'}</td>
+      <td class="num">${r.cover == null ? '-' : r.cover < 1 ? '<span class="neg">不足 1 天</span>' : Math.floor(r.cover) + ' 天'}</td>
+      <td class="num">${r.pendingApproval > 1e-6 ? `<a class="link" data-act="supplyDetail" data-id="${esc(r.p.id)}|${esc(o.wh || '')}">${num(r.pendingApproval)}</a>` : '-'}</td>
+      <td class="num">${shipOn ? (r.orderedUnshipped > 1e-6 ? num(r.orderedUnshipped) : '-') : (r.shipStatusUnknown > 1e-6 ? num(r.shipStatusUnknown) : '-')}</td>
+      ${shipOn ? `<td class="num">${(r.inTransit > 1e-6 || r.arrivedPendingStockIn > 1e-6) ? `${num(r.inTransit)} / ${num(r.arrivedPendingStockIn)}` : '-'}</td>` : ''}
+      <td class="num">${r.cumulativePending > 1e-6 ? `<a class="link" data-act="supplyDetail" data-id="${esc(r.p.id)}|${esc(o.wh || '')}"><b>${num(r.cumulativePending)}</b></a>` : '-'}</td>
+      <td>${r.coverageTag ? supplyTagBadge(r.coverageTag) : '-'}</td>
       <td><input type="number" class="rQty" min="0" step="1" value="${r.need}">${stockText(r.p, r.need) ? `<div class="sub-t">≈ ${esc(stockText(r.p, r.need))}</div>` : ''}</td>
       ${buy || can('inv.transfer') ? `<td><select class="rSup select" style="height:32px"><option value="">选择供应商</option>${partyPool('suppliers').map(s => `<option value="${s.id}" ${s.id === r.sup ? 'selected' : ''}>${esc(s.name)}${s._fromCustomer ? '（客户）' : ''}</option>`).join('')}</select></td>` : ''}</tr>`).join('')
-      || `<tr><td colspan="9"><div class="empty">${emptySvg}<p>按当前参数，暂时没有需要补货的商品</p></div></td></tr>`}</tbody></table></div>
-    ${o.wh ? '<p class="sub-t" style="padding:12px 20px">按仓计算不扣全公司的在途采购。勾选商品后可直接生成采购申请、采购单或调拨单，调拨保存时校验来源仓实际可用库存。</p>' : ''}`;
+      || `<tr><td colspan="${shipOn ? 13 : 12}"><div class="empty">${emptySvg}<p>按当前参数，暂时没有需要补货的商品</p></div></td></tr>`}</tbody></table></div>
+    ${o.wh ? '<p class="sub-t" style="padding:12px 20px">已按所选仓库精准统计采购待审/在途/尚待收货；生成采购单时自动带入目标仓库。</p>' : ''}`;
   if ($('#rAll')) $('#rAll').onchange = e => document.querySelectorAll('.rPick').forEach(x => { x.checked = e.target.checked; });
+  if ($('#rCov')) $('#rCov').onchange = () => { o.cov = $('#rCov').value; render(); };
+  if ($('#rShowCovered')) $('#rShowCovered').onchange = () => { o.showCovered = $('#rShowCovered').checked; render(); };
 }
 function repPicked() {
   return [...document.querySelectorAll('#invCard tr[data-pid]')].map(tr => ({pid:tr.dataset.pid, on:!tr.querySelector('.rPick') || tr.querySelector('.rPick').checked,
@@ -14234,7 +14604,7 @@ async function repGen() {
   confirmBox(`将为 ${Object.keys(bySup).length} 个供应商生成 ${Object.keys(bySup).length} 张采购单（待审核），共 ${pick.length} 个商品。单价取最近一次采购价，可在采购单里修改。`, async () => {
     const nos = [];
     try {
-      for (const [sup, xs] of Object.entries(bySup)) nos.push((await api('POST', '/api/orders/purchase', {partyId:sup, date:today(), remark:'由补货建议生成', items:xs.map(x => ({productId:x.pid, qty:x.qty, price:price(x.pid)}))})).no);
+      for (const [sup, xs] of Object.entries(bySup)) nos.push((await api('POST', '/api/orders/purchase', {partyId:sup, ...(ui.rep?.wh ? { storeId: ui.rep.wh } : {}), date:today(), remark:'由补货建议生成', items:xs.map(x => ({productId:x.pid, qty:x.qty, price:price(x.pid)}))})).no);
       await reload(); render(); toast('已生成采购单：' + nos.join('、'));
     } catch (e) { await reload(); render(); toast((nos.length ? '已生成 ' + nos.join('、') + '，' : '') + e.message, 'error'); }
   }, {title:'生成采购单', danger:false, okText:'生成'});
@@ -19359,6 +19729,7 @@ function orderModal(kind, id, srcId0, options = {}) {
   <div class="line-head" style="margin-top:8px"><b>${C.src ? '退货明细'  : '商品明细'}</b><span class="sub-t" style="margin-left:10px;margin-right:auto">可输入编码 / 条码 / 名称搜索，支持扫码枪录入后回车；表头右缘可拖拽调宽并自动保存</span><button type="button" class="btn sm" id="oColCfgBtn" title="勾选显示或隐藏明细列（如税率、类别、备注等）">列设置</button><button type="button" class="btn sm" id="oWideBtn" title="切换宽屏视图，展开更多列">宽屏</button><button type="button" class="btn sm" id="oPick">${ic('search')}选择商品</button><button type="button" class="btn sm" id="oAdd">${ic('plus')}添加一行</button></div>
 
   <div class="table-wrap" style="max-width:100%;overflow-x:auto"><table class="tbl items" id="oItemTbl"><thead><tr><th data-ocol="product" style="min-width:300px;width:360px">商品</th><th data-ocol="unit" style="width:52px">单位</th><th data-ocol="stock" class="num" style="width:58px">库存</th><th data-ocol="qty" style="width:74px">数量</th><th data-ocol="price" style="width:92px">${C.src ? '退货单价' : '单价'}</th>${kind === 'sales' && canCost() ? '<th data-ocol="cost" class="num" style="width:82px">参考成本</th>' : ''}<th data-ocol="lineDiscount" style="width:72px">行调整</th><th data-ocol="lineAmount" class="num" style="width:92px">小计（可改）</th><th data-ocol="tax" style="min-width:128px">税率 %／类别</th>${kind.startsWith('purchase') ? '<th data-ocol="deductible" style="width:56px;text-align:center">进项抵扣</th>' : ''}${kind === 'purchase' ? '<th data-ocol="shipMode" style="min-width:190px">运输方式 / 预计到货 / 运费</th>' : ''}<th data-ocol="note">行备注</th>${C.src ? '<th data-ocol="reason" style="min-width:130px">行退货原因</th>' : ''}<th data-ocol="del" style="width:36px"></th></tr></thead><tbody id="oItems"></tbody></table></div>
+  ${kind === 'purchase' ? '<div id="oPoSupplyHint" style="display:none;margin-top:6px"></div>' : ''}
   <div class="sub-t" style="margin-top:4px">同一商品可以添加多行；赠品行把单价填 0 即可${kind === 'purchase' ? '，采购入库成本会按各行金额加权' : ''}。单价后的 <b style="color:var(--red)">*</b> 表示用的是这个${C.partyLabel}的专属价；灰色 * 表示设了专属价但单价被改过，点一下恢复。</div>
   ${C.src ? '' : `<div class="o-disc"><span>明细合计 <b id="oSub">¥0.00</b></span><label>优惠 / 抹零 <input type="number" id="oDisc" min="0" step="0.01" value="${o && o.discount ? o.discount : ''}" placeholder="0"></label><button class="btn sm" id="oRound" title="先抹掉角分；没有角分就抹掉 10 元以下的零头">抹零</button></div>`}
   <div class="o-total">合计数量<b id="oQty">0</b>&nbsp;&nbsp;${C.src ? '合计金额' : '应' + C.payWord}<b id="oTotal">¥0.00</b></div>
@@ -19538,6 +19909,24 @@ function orderModal(kind, id, srcId0, options = {}) {
       <td data-ocol="tax"><div style="display:flex;gap:4px;align-items:center;min-width:148px"><input type="number" min="0" max="100" data-i="${i}" data-k="taxRate" value="${it.taxRate??''}" placeholder="未知" style="width:62px;min-width:56px;flex:none"><select data-i="${i}" data-k="taxCategory" style="width:82px;min-width:74px;flex:1">${[['normal','正常'],['zero','零税率'],['exempt','免税'],['unknown','未知']].map(([v,l])=>`<option value="${v}" ${it.taxCategory===v?'selected':''}>${l}</option>`).join('')}</select></div></td>${kind.startsWith('purchase')?`<td data-ocol="deductible" style="text-align:center"><input type="checkbox" data-i="${i}" data-k="deductible" ${it.deductible?'checked':''}></td>`:''}${kind === 'purchase' ? `<td data-ocol="shipMode"><div style="display:flex;gap:3px;align-items:center;flex-wrap:wrap"><select data-i="${i}" data-k="shipMode" style="width:68px;padding:2px 4px"><option value="">未设</option>${['空运','船运','陆运','其他'].map(m => `<option value="${m}" ${it.shipMode === m ? 'selected' : ''}>${m}</option>`).join('')}</select><input type="date" data-i="${i}" data-k="etaDate" value="${esc(it.etaDate || '')}" title="本行预计到货日" style="width:112px;padding:2px 4px">${it.productId ? `<button type="button" class="tbtn" data-split-ship="${i}" title="一键拆分为空运+船运两行">拆空/船</button>` : ''}</div><div style="display:flex;gap:3px;margin-top:3px"><input data-i="${i}" data-k="transportNo" value="${esc(it.transportNo || '')}" placeholder="空运单/柜号" style="width:104px;padding:2px 4px;font-size:12px"><input type="number" min="0" step="0.01" data-i="${i}" data-k="freight" value="${it.freight ?? ''}" placeholder="行运费" title="仅计入本行到岸成本，不与其他行串摊" style="width:76px;padding:2px 4px;font-size:12px"></div></td>` : ''}<td data-ocol="note"><input data-i="${i}" data-k="note" value="${esc(it.note||'')}" placeholder="本行包装／交付要求"></td>${C.src?`<td data-ocol="reason"><div style="display:flex;gap:4px;align-items:center"><select data-i="${i}" data-k="reasonId" style="min-width:86px">${reasonOptions(kind,it.reasonId,true)}</select><input data-i="${i}" data-k="reasonNote" value="${esc(it.reasonNote||'')}" placeholder="行原因说明" style="min-width:80px"></div></td>`:''}<td data-ocol="del" style="text-align:center"><button type="button" class="icon-btn sm" data-del="${i}" title="删除" style="margin:0 auto">${ic('trash')}</button></td></tr>`; }).join('');
     if (typeof applyOrderCols === 'function') applyOrderCols();
     updTotal();
+    if (kind === 'purchase' && typeof computeSupplyPipeline === 'function' && supplyPipelineCfg().showPurchaseOpenHint !== false && $('#oPoSupplyHint')) {
+      const pids = [...new Set(draft.items.map(x => x.productId).filter(Boolean))];
+      const hintBox = $('#oPoSupplyHint');
+      if (pids.length) {
+        const pipe = computeSupplyPipeline('', { excludePoId: o?.id || '' });
+        const hits = pids.map(pid => pipe.byProductId[pid]).filter(sp => sp && (sp.cumulativePendingQty > 1e-6 || sp.pendingApprovalQty > 1e-6));
+        if (hits.length) {
+          hintBox.style.display = 'block';
+          hintBox.innerHTML = `<div class="note blue" style="margin:0;font-size:12px;line-height:1.6">
+            <b>采购提示：</b>所选 ${hits.length} 项商品已有未收/待审采购单（不阻止合法重复下单）：
+            ${hits.map(sp => `<span><b>${esc(sp.name)}</b>（${sp.cumulativePendingQty > 1e-6 ? `已审待收 ${num(sp.cumulativePendingQty)}` : ''}${sp.cumulativePendingQty > 1e-6 && sp.pendingApprovalQty > 1e-6 ? ' / ' : ''}${sp.pendingApprovalQty > 1e-6 ? `待审 ${num(sp.pendingApprovalQty)}` : ''} ${esc(sp.unit)}）</span>`).join('；')}
+            <details style="margin-top:4px"><summary style="cursor:pointer">展开关联订单明细</summary>
+              ${hits.map(sp => `<div style="margin-top:4px"><b>${esc(sp.name)}</b>：${[...sp.approvedOrders, ...sp.pendingOrders].map(x => `${esc(x.poNo)}（${esc(x.supplierName || '-')} · ${x.poStatus} · 待收 ${num(x.openBase)}${esc(sp.unit)}）`).join('；')}</div>`).join('')}
+            </details>
+          </div>`;
+        } else { hintBox.style.display = 'none'; hintBox.innerHTML = ''; }
+      } else { hintBox.style.display = 'none'; hintBox.innerHTML = ''; }
+    }
     if(typeof uxLabelTable==='function')uxLabelTable(tb);
     if (focusLast) focusComboRow(tb);
   };
@@ -28610,6 +28999,14 @@ function pageSettings() {
           <label class="chk"><input type="checkbox" id="ipSsEnabled" ${ipc.supplierShipmentEnabled ? 'checked' : ''}>启用「供应商发货」跟踪入口（位于采购管理旁，默认关闭）</label>
           <label class="chk"><input type="checkbox" id="ipEnabled" ${ipc.enabled ? 'checked' : ''}>启用「快递签收台账」（按账套独立开关，默认关闭）</label>
         </div>
+        <div style="margin-top:8px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2)">
+          <b style="font-size:13px">库存预警、采购在途与补货显示设置</b>
+          <div style="display:flex;flex-direction:column;gap:5px;margin-top:6px">
+            <label class="chk"><input type="checkbox" id="spShowTags" ${supplyPipelineCfg().showPipelineTags !== false ? 'checked' : ''}>在库存总览与商品管理显示采购在途/尚待收货与状态标签（默认开启）</label>
+            <label class="chk"><input type="checkbox" id="spShowPoHint" ${supplyPipelineCfg().showPurchaseOpenHint !== false ? 'checked' : ''}>新建采购单时适度提示已有未收订单（不强制拦截合法重复购买，默认开启）</label>
+            <label class="chk"><input type="checkbox" id="spRepIncPend" ${supplyPipelineCfg().replenishIncludePendingApproval === true ? 'checked' : ''}>补货建议计算时抵扣「待审核」采购单（默认关闭，仅独立展示）</label>
+          </div>
+        </div>
         <p class="sub-t" style="margin-top:6px">支持按原采购单分批登记供应商发货、多运单/包裹件数、催发货、差异处理与补发，以及自定义站点与多级路线逐站扫码签收。签收与库存入库、财务记账、承运商轨迹查询严格分离，默认关闭不影响现有流程。</p>
         <div class="form-grid" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
           <label class="field span2"><span class="chk"><input type="checkbox" id="ipStagnantEnabled" ${ipc.stagnantAlertEnabled !== false ? 'checked' : ''}>开启包裹滞留超时提醒（仅提醒核实，不自动判定丢失）</span></label>
@@ -28750,6 +29147,13 @@ function pageSettings() {
             minIntervalMinutes: Number($('#ipTqInterval')?.value) || 60,
             dailyQuota: Number($('#ipTqQuota')?.value) || 200,
             maxFailRetries: Number($('#ipTqRetries')?.value) || 3,
+          },
+        });
+        await api('PUT', '/api/settings', {
+          supplyPipelineConfig: {
+            showPipelineTags: $('#spShowTags') ? !!$('#spShowTags').checked : true,
+            showPurchaseOpenHint: $('#spShowPoHint') ? !!$('#spShowPoHint').checked : true,
+            replenishIncludePendingApproval: $('#spRepIncPend') ? !!$('#spRepIncPend').checked : false,
           },
         });
         await reload();
@@ -32068,7 +32472,7 @@ async function pageSupplierShipments() {
     ${kpi('在途', k.inTransit || 0, 'truck', 'blue')}
     ${kpi('终点已签收', k.completed || 0, 'check', 'green')}
     ${kpi('异常', k.exception || 0, 'alert', 'red')}
-    ${kpi('收发差异待处理', k.discrepancy || 0, 'alert', 'orange')}
+    ${kpi('收发差异 PO 数', k.discrepancy || 0, 'alert', 'orange')}
   </div>
   ${tabs('ssTab', [['shipped', `已发货跟踪 (${k.total || 0})`], ['unshipped', `未发货 / 待催单 (${unshippedCount})`]])}`;
 
@@ -32136,7 +32540,7 @@ async function pageSupplierShipments() {
     ${canW ? `<button type="button" class="btn primary sm" id="ssNewBtn">${ic('plus')}登记供应商发货</button>` : ''}
   </div></div>
   <div class="table-wrap"><table class="tbl compact"><thead><tr>
-    <th>发货单 / 日期</th><th>关联采购单 / 供应商</th><th>发货商品明细</th><th>运单 / 包裹（件数分离）</th><th>运输与站点进度</th><th>收货 / 差异</th><th>操作</th>
+    <th>发货单 / 日期</th><th>关联采购单 / 供应商</th><th>发货商品明细</th><th>运单 / 包裹（件数分离）</th><th>运输与站点进度</th><th>PO 收货 / PO 级总差异</th><th>操作</th>
   </tr></thead><tbody>
   ${rows.length ? rows.map(s => `<tr>
     <td><b>${esc(s.no)}</b>${s.isReship ? ' <span class="badge blue plain">补发</span>' : ''}<div class="sub-t">${esc(s.shipDate || '')}</div></td>
@@ -32144,7 +32548,7 @@ async function pageSupplierShipments() {
     <td style="min-width:170px">${(s.items || []).map(it => `<div style="font-size:12px">${esc(it.sku ? it.sku + ' ' : '')}${esc(it.name)} × <b>${it.shippedQty}</b>${esc(it.unit || '')}${it.confirmedShortQty > 0 ? ` <span class="badge orange plain">少发待补 ${it.confirmedShortQty}</span>` : ''}</div>`).join('')}</td>
     <td style="min-width:160px">${(s.packages || []).map(pk => `<div style="font-size:12px;font-family:monospace">${esc(pk.trackingNo || pk.waybillNo || pk.plateNo || '(无单号)')} <span style="font-family:inherit" class="sub-t">${esc(pk.transportModeName || '')} ${esc(pk.carrier || '')} · ${pk.pieces || 1}件</span></div>`).join('')}</td>
     <td style="min-width:160px">${badge(s.transportStatus, SS_STATUS_COLOR[s.transportStatus] || 'gray')}${s.isStagnant ? ' <span class="badge orange">滞留</span>' : ''}<div class="sub-t">上次：${esc(s.lastConfirmedStation || '尚未签收')}${s.nextPendingStation ? ` → 下一站：<b>${esc(s.nextPendingStation)}</b>` : ''}</div></td>
-    <td><div class="sub-t">PO 已收 ${s.poReceivedQty}/${s.poOrderedQty}</div>${s.poDiscrepancyQty > 1e-6 ? `<span class="badge orange">差异 ${s.poDiscrepancyQty}</span>` : '<span class="sub-t">无差异</span>'}</td>
+    <td><div class="sub-t">PO 级已收 ${s.poReceivedQty}/${s.poOrderedQty}</div>${s.poDiscrepancyQty > 1e-6 ? `<span class="badge orange">PO 级总差异 ${s.poDiscrepancyQty}</span><div class="sub-t" style="max-width:190px;white-space:normal">${s.discrepancyAttribution === 'po_level_unattributed' ? `单票归因：未知（该 PO 共 ${s.poActiveShipmentCount} 票，不重复计为本票差异）` : '本票对应唯一发货'}</div>` : '<span class="sub-t">无差异</span>'}${s.poOverShipQty > 1e-6 ? `<div><span class="badge purple plain">PO 超发 ${s.poOverShipQty}</span></div>` : ''}</td>
     <td><div class="ops" style="flex-wrap:wrap">
       <button type="button" class="tbtn" data-ss-act="detail" data-id="${esc(s.id)}">详情</button>
       ${canW && s.status !== '已撤回' && !s.anyConfirmedStep ? `<button type="button" class="tbtn" data-ss-act="edit" data-id="${esc(s.id)}">编辑</button><button type="button" class="tbtn danger-text" data-ss-act="withdraw" data-id="${esc(s.id)}">撤回</button>` : ''}
@@ -36066,10 +36470,11 @@ const A = {
   transferNew: () => transferModal(), transferView: id => { closeModal(); transferView(id); }, transferPrint: id => transferPrint(id), transferVoid: id => { closeModal(); transferVoid(id); },
   expirySave: () => mutate('PUT', '/api/settings/expiry', {days:+$('#expDays').value}, '临期提醒天数已保存'),
   labelOpen, prodVariantModal,
-  repCalc: () => { ui.rep = {days:Math.max(7, +$('#rDays').value || 30), lead:Math.max(0, +$('#rLead').value || 0), cover:Math.max(1, +$('#rCover').value || 14), wh:$('#rWh') ? $('#rWh').value : '', round:$('#rRound').checked}; render(); },
+  supplyDetail: v => { const [pid, wid] = String(v || '').split('|'); openSupplyDetailModal(pid, wid || ''); },
+  repCalc: () => { ui.rep = {days:Math.max(7, +$('#rDays').value || 30), lead:Math.max(0, +$('#rLead').value || 0), cover:Math.max(1, +$('#rCover').value || 14), wh:$('#rWh') ? $('#rWh').value : '', round:$('#rRound').checked, cov:$('#rCov') ? $('#rCov').value : '', showCovered:$('#rShowCovered') ? $('#rShowCovered').checked : false}; render(); },
   repGen,
-  repExport: () => { const pk = Object.fromEntries(repPicked().map(x => [x.pid, x])); exportCSV('补货建议', ['商品编码', '商品', '当前库存', '安全库存', '日均出库', '在途', '建议补货', '供应商'],
-    ui.repRows.map(r => [r.p.sku, r.p.name, r.stock, r.p.safety, r.daily.toFixed(2), r.inbound, pk[r.p.id] ? pk[r.p.id].qty : r.need, ((byId(db.suppliers, pk[r.p.id] && pk[r.p.id].sup || r.sup)) || {}).name || ''])); },
+  repExport: () => { const pk = Object.fromEntries(repPicked().map(x => [x.pid, x])); exportCSV('补货建议', ['商品编码', '商品', '现存', '安全库存', '日均出库', '待审核(独立)', '已审未发', '在途', '到货待入库', '已审未收(未知)', '累计尚待收货', '采购状态', '剩余建议补货', '供应商'],
+    ui.repRows.map(r => [r.p.sku, r.p.name, r.stock, r.p.safety, r.daily.toFixed(2), r.pendingApproval || 0, r.orderedUnshipped || 0, r.inTransit || 0, r.arrivedPendingStockIn || 0, r.shipStatusUnknown || 0, r.cumulativePending || 0, r.coverageTag || '', pk[r.p.id] ? pk[r.p.id].qty : r.need, ((byId(db.suppliers, pk[r.p.id] && pk[r.p.id].sup || r.sup)) || {}).name || ''])); },
   ssRange:v => { const d = new Date(); [ui.ssFrom, ui.ssTo] = v === 'y' ? [d.getFullYear() + '-01-01', today()] : monthRange(+v); render(); },
   saveModules: () => {
     const modules = [...document.querySelectorAll('input[name=mod]:checked')].map(x => x.value);
