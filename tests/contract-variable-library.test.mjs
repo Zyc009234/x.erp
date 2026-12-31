@@ -916,11 +916,11 @@ test('18. R2: stale address/bankAccount detection, #ctSaveAsTpl ignores stale dr
   });
   const body = '甲方地址：旧街道88号，银行账号：6222000011112222。';
   const hits = cr.detectStaleContractValues(body, prevSnap, nextSnap);
-  assert.ok(hits.some(h => h.field === 'address' && h.oldValue === '旧街道88号' && h.suggestedVar === '{{buyerAddress}}/{{sellerAddress}}'), JSON.stringify(hits));
+  assert.ok(hits.some(h => (h.field === 'regAddress' || h.field === 'address') && h.oldValue === '旧街道88号' && h.suggestedVar === '{{buyerAddress}}/{{sellerAddress}}'), JSON.stringify(hits));
   assert.ok(hits.some(h => h.field === 'bankAccount' && h.oldValue === '6222000011112222' && h.suggestedVar === '{{buyerBankAccount}}/{{sellerBankAccount}}'), JSON.stringify(hits));
 
   // Client parity in index.html
-  assert.ok(HTML.includes("['address','地址','{{buyerAddress}}/{{sellerAddress}}']"));
+  assert.ok(HTML.includes("field: 'address', label: '地址', oldValue: legacyOv"));
   assert.ok(HTML.includes("['bankAccount','银行账号','{{buyerBankAccount}}/{{sellerBankAccount}}']"));
 
   // P1-2: #ctSaveAsTpl checks current content matches saved content before reusing draftSource / draftSourceHtml
@@ -966,7 +966,7 @@ test('19. Z 2027-01-01 00:17: separate regAddress/contactAddress/orderAddress st
   const hitsAll = cr.detectStaleContractValues(bodyAll3, prevSnap, nextDiffParty);
   assert.ok(hitsAll.some(h => h.field === 'regAddress' && h.oldValue === '上海市浦东新区注册路100号'), JSON.stringify(hitsAll));
   assert.ok(hitsAll.some(h => h.field === 'contactAddress' && h.oldValue === '上海市静安区联系路200号'), JSON.stringify(hitsAll));
-  assert.ok(hitsAll.some(h => h.field === 'address' && h.oldValue === '杭州市余杭区收货路88号'), JSON.stringify(hitsAll));
+  assert.ok(hitsAll.some(h => h.field === 'orderAddress' && h.oldValue === '杭州市余杭区收货路88号'), JSON.stringify(hitsAll));
 
   // Only regAddress in body (even though orderAddress differed!) MUST still warn!
   const hitsRegOnly = cr.detectStaleContractValues('需方地址：上海市浦东新区注册路100号', prevSnap, nextDiffParty);
@@ -990,7 +990,8 @@ test('19. Z 2027-01-01 00:17: separate regAddress/contactAddress/orderAddress st
   assert.ok(HTML.includes("orderAddress: String(orderRec?.address || '').trim()"));
   assert.ok(HTML.includes("regAddress: String(partyRec?.regAddress || '').trim()"));
   assert.ok(HTML.includes("contactAddress: String(partyRec?.address || '').trim()"));
-  assert.ok(HTML.includes("['regAddress','注册地址','{{buyerAddress}}/{{sellerAddress}}']"));
+  assert.ok(HTML.includes("{ field: 'regAddress', label: '注册地址', suggestedVar: '{{buyerAddress}}/{{sellerAddress}}' }"));
+  assert.ok(HTML.includes("function classifyContractAddressRoleClient("));
 
   // 2) Live HTTP server verification for BOTH plain-text and rich-text drafts
   const { req, token } = await startServer(t);
@@ -1067,5 +1068,173 @@ test('19. Z 2027-01-01 00:17: separate regAddress/contactAddress/orderAddress st
   }, token);
   assert.equal(putRichOk.status, 200, JSON.stringify(putRichOk));
   assert.ok(putRichOk.body.contentHtml.includes('上海市浦东新区注册路100号'), 'must not silently overwrite manual rich text');
+});
+
+test('20. Z 2027-01-01 07:31: same-customer orderAddress === contactAddress role-aware stale detection (plain, rich, table, ambiguous, no false positive)', async (t) => {
+  const vm = (await import('node:vm')).default;
+  const extractFn = name => {
+    const start = HTML.indexOf(`function ${name}(`);
+    assert.ok(start > 0, `missing ${name}`);
+    let i = HTML.indexOf('{', start), d = 0;
+    for (; i < HTML.length; i++) {
+      const ch = HTML[i];
+      if (ch === '{') d++; else if (ch === '}') { d--; if (!d) return HTML.slice(start, i + 1); }
+    }
+    throw new Error('unterminated ' + name);
+  };
+  const clientCtx = vm.createContext({ globalThis: {} });
+  vm.runInContext([
+    extractFn('stripContractPlaceholdersClient'),
+    extractFn('classifyContractAddressRoleClient'),
+    extractFn('detectStaleContractValuesClient'),
+  ].join('\n'), clientCtx);
+  const detectClient = clientCtx.detectStaleContractValuesClient;
+
+  // Same customer: contactAddress === old orderAddress ('杭州市余杭区一号仓'), regAddress distinct, new order goes to '苏州市工业园区二号仓'
+  const cPrev = cr.buildContractSourceSnap({
+    partyRec: { name: '同客公司', regAddress: '上海市浦东新区注册路100号', address: '杭州市余杭区一号仓' },
+    orderRec: { no: 'SO-WH1', address: '杭州市余杭区一号仓' },
+    amount: 1000, currency: 'CNY',
+  });
+  const cNext = cr.buildContractSourceSnap({
+    partyRec: { name: '同客公司', regAddress: '上海市浦东新区注册路100号', address: '杭州市余杭区一号仓' },
+    orderRec: { no: 'SO-WH2', address: '苏州市工业园区二号仓' },
+    amount: 1000, currency: 'CNY',
+  });
+
+  const checkBoth = (label, text, assertFn) => {
+    const sHits = cr.detectStaleContractValues(text, cPrev, cNext);
+    const cHits = detectClient(text, cPrev, cNext);
+    assertFn('server ' + label, sHits);
+    assertFn('client ' + label, cHits);
+  };
+
+  // Explicit delivery address in plain text -> HIT orderAddress
+  checkBoth('plain 交货地址', '交货地址：杭州市余杭区一号仓', (lbl, hits) => {
+    assert.ok(hits.some(h => h.field === 'orderAddress' && h.label === '订单交货地址' && h.oldValue === '杭州市余杭区一号仓' && !h.ambiguousRole), `${lbl}: ${JSON.stringify(hits)}`);
+  });
+  // Rich-text table (| cell separator via extractPlainTextFromHtml AND \t from innerText) -> HIT orderAddress
+  const tablePlain = cr.extractPlainTextFromHtml('<table><tr><td>交货地址</td><td>杭州市余杭区一号仓</td></tr></table>');
+  checkBoth('table pipe 交货地址', tablePlain, (lbl, hits) => {
+    assert.ok(hits.some(h => h.field === 'orderAddress' && h.label === '订单交货地址' && h.oldValue === '杭州市余杭区一号仓'), `${lbl}: ${JSON.stringify(hits)}`);
+  });
+  checkBoth('table tab 收货地点', '收货地点\t杭州市余杭区一号仓', (lbl, hits) => {
+    assert.ok(hits.some(h => h.field === 'orderAddress' && h.oldValue === '杭州市余杭区一号仓'), `${lbl}: ${JSON.stringify(hits)}`);
+  });
+  // Generic/ambiguous '需方地址：' & bare address -> HIT with ambiguousRole=true
+  checkBoth('generic 需方地址', '需方地址：杭州市余杭区一号仓', (lbl, hits) => {
+    assert.ok(hits.some(h => h.field === 'orderAddress' && h.ambiguousRole === true && /人工核对/.test(h.label) && /联系地址/.test(h.label)), `${lbl}: ${JSON.stringify(hits)}`);
+  });
+  checkBoth('bare address', '合同履行地点见附件，杭州市余杭区一号仓。', (lbl, hits) => {
+    assert.ok(hits.some(h => h.field === 'orderAddress' && h.ambiguousRole === true && h.oldValue === '杭州市余杭区一号仓'), `${lbl}: ${JSON.stringify(hits)}`);
+  });
+  // Both 联系地址 and 交货地址 still pointing to 一号仓 -> HIT orderAddress
+  checkBoth('both contact & delivery', '联系地址：杭州市余杭区一号仓\n交货地址：杭州市余杭区一号仓', (lbl, hits) => {
+    assert.ok(hits.some(h => h.field === 'orderAddress' && h.label === '订单交货地址' && !h.ambiguousRole), `${lbl}: ${JSON.stringify(hits)}`);
+  });
+  // Already updated delivery address while 联系地址 stays 一号仓 -> NO HIT!
+  checkBoth('only contactAddress remains', '联系地址：杭州市余杭区一号仓\n交货地址：苏州市工业园区二号仓', (lbl, hits) => {
+    assert.equal(hits.length, 0, `${lbl} false positive: ${JSON.stringify(hits)}`);
+  });
+  // Unchanged regAddress only -> NO HIT!
+  checkBoth('unchanged regAddress', '注册地址：上海市浦东新区注册路100号', (lbl, hits) => {
+    assert.equal(hits.length, 0, `${lbl} false positive: ${JSON.stringify(hits)}`);
+  });
+  // Legacy snapshot without typed fields still falls back cleanly
+  const legPrev = { address: '旧综合地址88号' };
+  const legNext = { address: '新综合地址99号' };
+  for (const [lbl, hits] of [
+    ['server legacy fallback', cr.detectStaleContractValues('地址：旧综合地址88号', legPrev, legNext)],
+    ['client legacy fallback', detectClient('地址：旧综合地址88号', legPrev, legNext)],
+  ]) {
+    assert.ok(hits.some(h => h.field === 'address' && h.oldValue === '旧综合地址88号'), `${lbl}: ${JSON.stringify(hits)}`);
+  }
+
+  // Live HTTP/SQLite end-to-end verification (same customer, switching SO-WH1 -> SO-WH2)
+  const { req, token } = await startServer(t);
+  await req('PUT', '/api/settings', {
+    company: '合成星辰科技',
+    modules: ['dashboard', 'inventory', 'products', 'purchase', 'sales', 'parties', 'finance', 'reports'],
+    orderApprove: { sales: false, purchase: false },
+  }, token);
+  const cust = (await req('POST', '/api/customers', {
+    name: '同址核对客户', regAddress: '上海市浦东新区注册路100号', address: '杭州市余杭区一号仓', phone: '13800007310',
+  }, token)).body;
+  const p = (await req('POST', '/api/products', { sku: 'ADDR-SAME-P1', name: '同址测试品', unit: '件', price: 500, cost: 200 }, token)).body;
+  const so1 = (await req('POST', '/api/orders/sales', {
+    partyId: cust.id, date: todayStr(), address: '杭州市余杭区一号仓', items: [{ productId: p.id, qty: 2, price: 500 }],
+  }, token)).body;
+  const so2 = (await req('POST', '/api/orders/sales', {
+    partyId: cust.id, date: todayStr(), address: '苏州市工业园区二号仓', items: [{ productId: p.id, qty: 2, price: 500 }],
+  }, token)).body;
+
+  // 1) Pure placeholder {{partyAddress}} auto-refreshes cleanly with 200
+  const ctAuto = (await req('POST', '/api/contracts', {
+    title: '占位符交货地址刷新', kind: '销售合同', orderKind: 'sales', orderId: so1.id,
+    partyType: 'customer', partyId: cust.id, partyName: cust.name, amount: 1000, status: '草稿',
+    contentFormat: 'text', content: '交货地址：{{partyAddress}}',
+  }, token)).body;
+  assert.ok(ctAuto.content.includes('杭州市余杭区一号仓'));
+  const putAuto = await req('PUT', `/api/contracts/${ctAuto.id}`, { ...ctAuto, orderId: so2.id, orderNo: so2.no }, token);
+  assert.equal(putAuto.status, 200, JSON.stringify(putAuto.body));
+  assert.ok(putAuto.body.content.includes('苏州市工业园区二号仓'));
+
+  // 2) Plain-text draft with literal 交货地址：一号仓 -> 409 without confirm, 200 preserving clause with confirm
+  const ctPlain = (await req('POST', '/api/contracts', {
+    title: '纯文本同址交货切换', kind: '销售合同', orderKind: 'sales', orderId: so1.id,
+    partyType: 'customer', partyId: cust.id, partyName: cust.name, amount: 1000, status: '草稿',
+    contentFormat: 'text', content: '交货地址：杭州市余杭区一号仓\n特别约定：保留手工条款。',
+  }, token)).body;
+  const putPlainBlk = await req('PUT', `/api/contracts/${ctPlain.id}`, { ...ctPlain, orderId: so2.id, orderNo: so2.no }, token);
+  assert.equal(putPlainBlk.status, 409, JSON.stringify(putPlainBlk));
+  assert.match(putPlainBlk.body?.error || '', /订单交货地址.*杭州市余杭区一号仓/);
+  const putPlainOk = await req('PUT', `/api/contracts/${ctPlain.id}`, { ...ctPlain, orderId: so2.id, orderNo: so2.no, confirmStaleValues: true }, token);
+  assert.equal(putPlainOk.status, 200, JSON.stringify(putPlainOk));
+  assert.ok(putPlainOk.body.content.includes('杭州市余杭区一号仓'), 'must preserve manual plain clause');
+
+  // 3) Rich-text paragraph draft -> 409 without confirm, 200 preserving manual rich HTML with confirm
+  const ctRichP = (await req('POST', '/api/contracts', {
+    title: '富文本段落同址交货切换', kind: '销售合同', orderKind: 'sales', orderId: so1.id,
+    partyType: 'customer', partyId: cust.id, partyName: cust.name, amount: 1000, status: '草稿',
+    contentFormat: 'richtext', contentHtml: '<p>交货地址：杭州市余杭区一号仓</p><p>保留手工条款。</p>',
+  }, token)).body;
+  const putRichPBlk = await req('PUT', `/api/contracts/${ctRichP.id}`, { ...ctRichP, orderId: so2.id, orderNo: so2.no }, token);
+  assert.equal(putRichPBlk.status, 409, JSON.stringify(putRichPBlk));
+  assert.match(putRichPBlk.body?.error || '', /订单交货地址.*杭州市余杭区一号仓/);
+  const putRichPOk = await req('PUT', `/api/contracts/${ctRichP.id}`, { ...ctRichP, orderId: so2.id, orderNo: so2.no, confirmStaleValues: true }, token);
+  assert.equal(putRichPOk.status, 200, JSON.stringify(putRichPOk));
+  assert.ok(putRichPOk.body.contentHtml.includes('杭州市余杭区一号仓'), 'must preserve manual rich paragraph');
+
+  // 4) Rich-text table draft -> 409 without confirm, 200 with confirm
+  const ctRichT = (await req('POST', '/api/contracts', {
+    title: '富文本表格同址收货切换', kind: '销售合同', orderKind: 'sales', orderId: so1.id,
+    partyType: 'customer', partyId: cust.id, partyName: cust.name, amount: 1000, status: '草稿',
+    contentFormat: 'richtext', contentHtml: '<table><tr><td>收货地址</td><td>杭州市余杭区一号仓</td></tr></table>',
+  }, token)).body;
+  const putRichTBlk = await req('PUT', `/api/contracts/${ctRichT.id}`, { ...ctRichT, orderId: so2.id, orderNo: so2.no }, token);
+  assert.equal(putRichTBlk.status, 409, JSON.stringify(putRichTBlk));
+  assert.match(putRichTBlk.body?.error || '', /订单交货地址.*杭州市余杭区一号仓/);
+  const putRichTOk = await req('PUT', `/api/contracts/${ctRichT.id}`, { ...ctRichT, orderId: so2.id, orderNo: so2.no, confirmStaleValues: true }, token);
+  assert.equal(putRichTOk.status, 200, JSON.stringify(putRichTOk));
+  assert.ok(putRichTOk.body.contentHtml.includes('杭州市余杭区一号仓'));
+
+  // 5) Ambiguous plain-text 需方地址：一号仓 -> 409 prompting manual review
+  const ctAmb = (await req('POST', '/api/contracts', {
+    title: '泛称地址人工核对', kind: '销售合同', orderKind: 'sales', orderId: so1.id,
+    partyType: 'customer', partyId: cust.id, partyName: cust.name, amount: 1000, status: '草稿',
+    contentFormat: 'text', content: '需方地址：杭州市余杭区一号仓',
+  }, token)).body;
+  const putAmbBlk = await req('PUT', `/api/contracts/${ctAmb.id}`, { ...ctAmb, orderId: so2.id, orderNo: so2.no }, token);
+  assert.equal(putAmbBlk.status, 409, JSON.stringify(putAmbBlk));
+  assert.match(putAmbBlk.body?.error || '', /人工核对.*杭州市余杭区一号仓/);
+
+  // 6) Unchanged contactAddress only (delivery already updated to 二号仓) -> 200 without false warning
+  const ctClean = (await req('POST', '/api/contracts', {
+    title: '仅联系地址未变更', kind: '销售合同', orderKind: 'sales', orderId: so1.id,
+    partyType: 'customer', partyId: cust.id, partyName: cust.name, amount: 1000, status: '草稿',
+    contentFormat: 'text', content: '联系地址：杭州市余杭区一号仓\n交货地址：苏州市工业园区二号仓',
+  }, token)).body;
+  const putCleanOk = await req('PUT', `/api/contracts/${ctClean.id}`, { ...ctClean, orderId: so2.id, orderNo: so2.no }, token);
+  assert.equal(putCleanOk.status, 200, JSON.stringify(putCleanOk));
 });
 

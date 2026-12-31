@@ -1635,6 +1635,36 @@ function buildContractSourceSnap({ partyRec = null, partyName = '', orderRec = n
   };
 }
 
+function classifyContractAddressRole(text, matchIdx) {
+  const s = String(text || '');
+  const idx = Math.max(0, Number(matchIdx) || 0);
+  const lineStart = Math.max(s.lastIndexOf('\n', idx - 1), s.lastIndexOf('\r', idx - 1)) + 1;
+  const rawPrefix = s.slice(Math.max(lineStart, idx - 64), idx);
+  const clause = rawPrefix.split(/[，,。；;]/).pop() || '';
+  const segs = clause.split(/[|\t]/);
+  let labelPart = segs[segs.length - 1] || '';
+  const cleanSep = x => String(x || '').replace(/[\s:：|\t\-—–·「『“"【\[（(]+$/g, '').trim();
+  if (!cleanSep(labelPart) && segs.length >= 2) {
+    for (let i = segs.length - 2; i >= 0; i--) {
+      const c = cleanSep(segs[i]);
+      if (c) { labelPart = c; break; }
+    }
+  } else {
+    labelPart = cleanSep(labelPart);
+  }
+  if (!labelPart) return 'unknown';
+  if (/(?:订单|交货|收货|送货|到货|配送|发货|交付|提货|物流)(?:详细)?(?:地址|地点|仓库?|位置)[为是在于到至]?$|(?:交货至|送货至|收货至|发往|运至|送至|交至)$/.test(labelPart)) {
+    return 'orderAddress';
+  }
+  if (/(?:工商|企业|公司|营业执照|税务|开票)?(?:注册|登记|开票)(?:详细)?(?:地址|地点)[为是在]?$/.test(labelPart)) {
+    return 'regAddress';
+  }
+  if (/(?:联系|通讯|通信|办公|经营|住所|居住|门店|公司办公)(?:详细)?(?:地址|地点)[为是在]?$/.test(labelPart)) {
+    return 'contactAddress';
+  }
+  return 'unknown';
+}
+
 function detectStaleContractValues(plainBody, prevSnap, nextSnap) {
   if (!prevSnap || typeof prevSnap !== 'object') return [];
   const next = nextSnap && typeof nextSnap === 'object' ? nextSnap : {};
@@ -1661,25 +1691,80 @@ function detectStaleContractValues(plainBody, prevSnap, nextSnap) {
   for (const [field, label, suggestedVar] of strFields) {
     addHit(field, label, prevSnap[field], next[field], suggestedVar);
   }
-  const nextAddrPool = [next.address, next.regAddress, next.contactAddress, next.orderAddress]
-    .map(v => String(v || '').trim())
-    .filter(Boolean);
-  const addAddrHit = (field, label, oldValue, newValue, suggestedVar) => {
-    const ov = String(oldValue || '').trim();
-    if (ov.length < 2 || seenVals.has(ov)) return;
-    if (nextAddrPool.some(nv => nv === ov || nv.includes(ov))) return;
-    if (!stripped.includes(ov)) return;
-    seenVals.add(ov);
-    hits.push({ field, label, oldValue: ov, newValue: String(newValue || '').trim(), suggestedVar });
-  };
-  const addrFields = [
-    ['address', '地址', '{{buyerAddress}}/{{sellerAddress}}'],
-    ['regAddress', '注册地址', '{{buyerAddress}}/{{sellerAddress}}'],
-    ['contactAddress', '联系地址', '{{buyerAddress}}/{{sellerAddress}}'],
-    ['orderAddress', '订单地址', '{{buyerAddress}}/{{sellerAddress}}'],
+  const typedAddrMeta = [
+    { field: 'regAddress', label: '注册地址', suggestedVar: '{{buyerAddress}}/{{sellerAddress}}' },
+    { field: 'contactAddress', label: '联系地址', suggestedVar: '{{buyerAddress}}/{{sellerAddress}}' },
+    { field: 'orderAddress', label: '订单交货地址', suggestedVar: '{{partyAddress}}/{{buyerAddress}}' },
   ];
-  for (const [field, label, suggestedVar] of addrFields) {
-    addAddrHit(field, label, prevSnap[field], next[field] || next.address, suggestedVar);
+  const hasAnyPrevTyped = typedAddrMeta.some(m => String(prevSnap[m.field] || '').trim().length > 0);
+  if (hasAnyPrevTyped) {
+    const changedByVal = new Map();
+    for (const m of typedAddrMeta) {
+      const ov = String(prevSnap[m.field] || '').trim();
+      const nv = String(next[m.field] || '').trim();
+      if (ov.length < 2 || ov === nv || (nv && nv.includes(ov))) continue;
+      if (!changedByVal.has(ov)) changedByVal.set(ov, []);
+      changedByVal.get(ov).push(m);
+    }
+    for (const [ov, changedRoles] of changedByVal.entries()) {
+      if (seenVals.has(ov)) continue;
+      const occs = [];
+      let pos = 0;
+      while ((pos = stripped.indexOf(ov, pos)) !== -1) {
+        occs.push(pos);
+        pos += Math.max(1, ov.length);
+      }
+      if (!occs.length) continue;
+      const unchangedNextRoles = typedAddrMeta.filter(m => {
+        const v = String(next[m.field] || '').trim();
+        return v && (v === ov || v.includes(ov));
+      });
+      const occRoles = occs.map(i => classifyContractAddressRole(stripped, i));
+      const changedFieldSet = new Set(changedRoles.map(r => r.field));
+      const matchedChangedField = occRoles.find(r => changedFieldSet.has(r));
+      const matchedChangedRole = matchedChangedField
+        ? changedRoles.find(r => r.field === matchedChangedField)
+        : null;
+      const primary = matchedChangedRole || changedRoles[0];
+      if (unchangedNextRoles.length === 0) {
+        seenVals.add(ov);
+        hits.push({
+          field: primary.field,
+          label: primary.label,
+          oldValue: ov,
+          newValue: String(next[primary.field] || next.address || '').trim(),
+          suggestedVar: primary.suggestedVar,
+        });
+      } else if (matchedChangedRole) {
+        seenVals.add(ov);
+        hits.push({
+          field: matchedChangedRole.field,
+          label: matchedChangedRole.label,
+          oldValue: ov,
+          newValue: String(next[matchedChangedRole.field] || '').trim(),
+          suggestedVar: matchedChangedRole.suggestedVar,
+        });
+      } else if (occRoles.some(r => r === 'unknown')) {
+        seenVals.add(ov);
+        hits.push({
+          field: primary.field,
+          label: `${primary.label}（与${unchangedNextRoles.map(x => x.label).join('/')}相同，请人工核对）`,
+          oldValue: ov,
+          newValue: String(next[primary.field] || '').trim(),
+          suggestedVar: primary.suggestedVar,
+          ambiguousRole: true,
+        });
+      }
+    }
+  } else {
+    const legacyOv = String(prevSnap.address || '').trim();
+    const nextAddrPool = [next.address, next.regAddress, next.contactAddress, next.orderAddress]
+      .map(v => String(v || '').trim())
+      .filter(Boolean);
+    if (legacyOv.length >= 2 && !seenVals.has(legacyOv) && !nextAddrPool.some(nv => nv === legacyOv || nv.includes(legacyOv)) && stripped.includes(legacyOv)) {
+      seenVals.add(legacyOv);
+      hits.push({ field: 'address', label: '地址', oldValue: legacyOv, newValue: String(next.address || '').trim(), suggestedVar: '{{buyerAddress}}/{{sellerAddress}}' });
+    }
   }
   const prevAmtCents = CONTRACT_VARS.toCanonicalCents(prevSnap.amount || 0);
   const nextAmtCents = CONTRACT_VARS.toCanonicalCents(next.amount || 0);
