@@ -23611,7 +23611,6 @@ function grainConfirmView(id) {
     ${c.note ? `<p style="margin-top:10px;color:var(--muted)">备注：${esc(c.note)}</p>` : ''}
   </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
 }
-function renderDryingSettle(body) {
 function grainInvInfo(kind, id, totalAmount) {
   const active = (db.invoices || []).filter(i => i.status !== '已作废' && (
     (Array.isArray(i.orderLinks) && i.orderLinks.some(l => l.orderKind === kind && l.orderId === id))
@@ -23655,6 +23654,7 @@ function grainInvoiceModal(items, kind, dir) {
     }
   });
 }
+function renderDryingSettle(body) {
   const dryDocs = (db.grainDocs || []).filter(d => d.dir !== 'out' && d.status !== '已作废' && (Array.isArray(d.categories) ? d.categories.includes('烘干') : (d.category || '').includes('烘干')));
   const settles = db.dryingSettlements || [];
   const usedIds = new Set(settles.flatMap(s => s.docIds || []));

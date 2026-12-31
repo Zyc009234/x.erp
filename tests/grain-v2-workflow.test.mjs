@@ -227,9 +227,10 @@ test('Grain v2 full workflow: vehicle -> multi-cat in -> dual-cust mixed out -> 
   assert.equal(gsPay.status, 200);
   assert.equal(gsPay.data.status, '已结算');
 
-  // 9. Verify GET /api/data includes all 3 new collections
+  // 9. Verify GET /api/data includes all 3 new collections (excluding seeded demo_ samples)
   const finalData = (await req('GET', '/api/data')).data.data;
-  assert.ok(Array.isArray(finalData.grainTransports) && finalData.grainTransports.length === 1);
-  assert.ok(Array.isArray(finalData.grainReturns) && finalData.grainReturns.length === 1);
-  assert.ok(Array.isArray(finalData.grainConfirmations) && finalData.grainConfirmations.length === 2);
+  const nonDemo = arr => (Array.isArray(arr) ? arr : []).filter(x => !String(x?.id || '').startsWith('demo_'));
+  assert.equal(nonDemo(finalData.grainTransports).length, 1);
+  assert.equal(nonDemo(finalData.grainReturns).length, 1);
+  assert.equal(nonDemo(finalData.grainConfirmations).length, 2);
 });

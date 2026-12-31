@@ -523,9 +523,10 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
   const wo1No = tagNo('WO', 1);
   const mesWorkOrders = [
     {
-      id: 'demo_mes_1', code: wo1No, no: wo1No, orderId: 'demo_prod_1', productId: 'demo_p5', productName: '示例-智能控制箱',
+      id: 'demo_mes_1', code: wo1No, no: wo1No, orderId: 'demo_prod_1', orderNo: prod1No, productId: 'demo_p5', productName: '示例-智能控制箱',
+      unit: '台', project: '示例-自动化产线升级改造',
       planQty: 2, qty: 2, doneQty: 0, processes: [{ name: '装配' }, { name: '质检' }],
-      status: '生产中', workstation: '示例-装配工位1', date: dProd1,
+      status: '进行中', workstation: '示例-装配工位1', date: dProd1,
       remark: '虚构 MES 工单示例（装配已报工，可继续报工质检）', creatorId: adminUserId, createdAt: stamp(dProd1),
     },
   ];
@@ -564,9 +565,12 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
   const sdOut1No = tagNo('CK', 1);
   pushStock({ id: 'demo_sl_out1', date: dOut1, productId: 'demo_p3', wh: 'w1', kind: '其他出库', qty: -4, ref: sdOut1No, note: '车间领用示例' });
 
-  // Grain Purchase In
+  // Grain Purchase In & Sale Out (keeps demo_p7 stock=800kg, costLayer=800*1.2=960)
   const grain1No = tagNo('GR', 1);
+  const grain2No = tagNo('GR', 2);
+  const dGrain2 = dAgo(3);
   pushStock({ id: 'demo_sl_gr1', date: dGrain1, productId: 'demo_p7', wh: 'w1', kind: '其他入库', qty: 1000, unitCost: 1.2, ref: grain1No, note: '粮食收购示例入库' });
+  pushStock({ id: 'demo_sl_gr2', date: dGrain2, productId: 'demo_p7', wh: 'w1', kind: '其他出库', qty: -200, unitCost: 1.2, ref: grain2No, note: '粮食销售出库示例' });
 
   // Sales Orders
   const so1No = tagNo('SO', 1);
@@ -764,16 +768,17 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
     {
       id: 'demo_sb_1', no: tagNo('ZD', 1), date: td, carrierId: 'demo_k1', period: ym,
       fileName: '示例顺通快递账单.xlsx', map: {}, status: '草稿', total: 45, estTotal: 45,
-      counts: { ok: 1, diff: 0, extra: 0, dup: 0 },
-      rows: [{ row: 1, trackNo: 'DEMO-TRK-000101', fee: 45, weight: 19.5, province: '上海', cat: 'ok', shipId: 'demo_ship_1', sysFee: 45, diff: 0, reason: '' }],
+      missing: [],
+      counts: { ok: 1, diff: 0, extra: 0, dup: 0, missing: 0 },
+      rows: [{ line: 2, trackNo: 'DEMO-TRK-000101', date: dSo1, province: '上海', weight: 19.5, fee: 45, cat: 'ok', shipId: 'demo_ship_1', est: 45, diff: 0, reason: '' }],
       creator: adminName, createdAt: stamp(td),
     },
   ];
   const deliveries = [
     {
-      id: 'demo_deliv_1', no: tagNo('SH', 1), date: dSo2, driver: '示例-配送司机',
-      customer: '示例-青蓝智能装备厂', address: '示例市经开区工业大道28号',
-      ref: so2No, fee: 60, status: '已送达', remark: '虚构送货记录示例', createdAt: dSo2,
+      id: 'demo_deliv_1', no: tagNo('SH', 1), date: dSo2, mode: '门店派送', driver: '示例-配送司机', phone: '13800001099',
+      party: '示例-青蓝智能装备厂', customerId: 'demo_c2', srcType: 'sales', srcId: 'demo_so_2', srcNo: so2No,
+      address: '示例市经开区工业大道28号', amount: 60, paid: true, status: '已完成', note: '虚构送货记录示例', createdAt: dSo2,
     },
   ];
 
@@ -812,6 +817,34 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
   ];
   const acctTransfers = [
     { id: 'demo_xfer_1', date: dGl4, from: 'demo_acct_bank', to: 'demo_acct_cash', amount: 3000, note: '示例-对公银行取现补充备用现金', operator: adminName },
+  ];
+  // Reconciled customer receipt allocation (reuses demo_fin_so1 & demo_so_1; zero double-counting)
+  const partyPayments = [
+    {
+      id: 'demo_pp_1', partyType: 'customer', partyId: 'demo_c1', partyName: '示例-星河机电有限公司',
+      amount: 5600, currency: 'CNY', date: dSo1, account: 'demo_acct_bank', method: '银行转账',
+      note: '示例-星河机电销售单货款核销（关联 demo_so_1）', financeId: 'demo_fin_so1', storeId: 'w1',
+      appliedOrderId: 'demo_so_1', appliedOrderNo: so1No,
+      appliedOrders: [{ orderId: 'demo_so_1', no: so1No, amount: 5600, date: dSo1 }],
+      creator: adminName, createdAt: stamp(dSo1),
+    },
+  ];
+  // Reconciled zero-delta landed cost confirmation (estimated == actual; keeps demo_po_1 & GL untouched)
+  const landedCostAdjustments = [
+    {
+      id: 'demo_lca_1', no: tagNo('LC', 1), status: '正常', isReversal: false,
+      postingSeq: 1, prevAdjId: '', prevPoVersion: 0, poVersion: 1,
+      prevTargetCents: 0, targetCents: 0,
+      date: dPo1, purchaseId: 'demo_po_1', purchaseNo: po1No, batchId: 'demo_pb_1', storeId: 'w1', wh: 'w1',
+      receiptDocIds: ['demo_sd_po1'], receiptWhs: ['w1'], receiptStoreIds: ['w1'],
+      estimatedFreight: 100, actualFreight: 100, delta: 0, pendingDelta: 0,
+      inventoryDelta: 0, cogsDelta: 0, cogsAllocations: [],
+      note: '示例-实际运费与预估一致（差额0元，不改变库存成本）',
+      creator: adminName, creatorId: adminUserId, createdAt: stamp(dPo1),
+      lines: [
+        { lineId: 'demo_po1_l1', productId: 'demo_p1', sku: 'DEMO-M0001', name: '示例-高精度轴承 M10', wh: 'w1', storeId: 'w1', receiptDocId: 'demo_sd_po1', receiptDocNo: sdPo1No, receivedQty: 50, unsoldQty: 50, soldQty: 0, delta: 0, inventoryDelta: 0, cogsDelta: 0, invCents: 0, cogsCents: 0, prevCost: 60, newCost: 60, layerDeltas: [] },
+      ],
+    },
   ];
   const bankStatements = [
     {
@@ -1075,9 +1108,79 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       id: 'demo_grain_1', no: grain1No, dir: 'in', date: dGrain1,
       partyType: 'supplier', partyId: 'demo_s3', farmerName: '示例-丰年农业合作社', farmerPhone: '13800002003',
       productId: 'demo_p7', productName: '示例-示范区优质小麦', wh: 'w1', storeId: 'w1',
+      weightUnit: 'kg', unit: 'kg',
       grossWeight: 1200, tareWeight: 200, rawNet: 1000, netWeight: 1000, qty: 1000,
-      moisture: 12.5, impurity: 0.5, unitPrice: 1.2, baseUnitPrice: 1.2, amount: 1200, paid: 0,
-      plateNo: '示例A·00001', status: '已入库', remark: '虚构粮食过磅入库示例', createdAt: dGrain1,
+      moisture: 12.5, impurity: 0.5, unitPrice: 1.2, baseUnitPrice: 1.2, amount: 1200, totalAmount: 1200, paid: 0,
+      plateNo: '示例A·00001', status: '正常', remark: '虚构粮食过磅入库示例', createdAt: dGrain1,
+    },
+    {
+      id: 'demo_grain_2', no: grain2No, dir: 'out', date: dGrain2,
+      partyType: 'customer', partyId: 'demo_c1', farmerName: '示例-丰收粮站', stationName: '示例-丰收粮站',
+      vehicleId: 'demo_gv_1', plateNo: '示例A·00001', driverName: '示例-司机甲', driverPhone: '13800004001',
+      productId: 'demo_p7', productName: '示例-示范区优质小麦', wh: 'w1', storeId: 'w1',
+      weightUnit: 'kg', unit: 'kg',
+      grossWeight: 400, tareWeight: 200, rawNet: 200, netWeight: 200, qty: 200,
+      moisture: 12.5, impurity: 0.5, unitPrice: 1.4, baseUnitPrice: 1.4, amount: 280, totalAmount: 280, paid: 0,
+      freightPayer: '公司支付', status: '正常', remark: '虚构粮食出库销售示例', createdAt: dGrain2,
+    },
+  ];
+  const grainTransports = [
+    {
+      id: 'demo_gtr_1', no: tagNo('YS', 1), status: '待审核', paid: 0, date: dGrain2,
+      docKind: 'grain', docId: 'demo_grain_2', docNo: grain2No,
+      vehicleId: 'demo_gv_1', plateNo: '示例A·00001', driver: '示例-司机甲', phone: '13800004001',
+      origin: '示例主仓库粮仓', destination: '示例-丰收粮站',
+      grossWeight: 400, tareWeight: 200, weight: 200, feeMode: '按趟', unitFee: 200, baseFee: 200,
+      freightPayer: '公司支付', otherFees: [], otherFeeTotal: 0, invoiceFee: 0, totalFee: 200,
+      attachments: [], note: '虚构粮食运输单示例（待审核可体验）',
+      creator: adminName, creatorId: adminUserId, createdAt: stamp(dGrain2),
+    },
+  ];
+  const grainReturns = [
+    {
+      id: 'demo_gret_1', no: tagNo('LT', 1), status: '待审核', date: dGrain2,
+      outDocId: 'demo_grain_2', outDocNo: grain2No, outDate: dGrain2,
+      productId: 'demo_p7', productName: '示例-示范区优质小麦', unit: 'kg', wh: 'w1',
+      farmerName: '示例-丰收粮站', stationName: '示例-丰收粮站',
+      plateNo: '示例A·00001', driverName: '示例-司机甲', driverPhone: '13800004001',
+      grossWeight: 220, tareWeight: 200, outWeight: 200, returnWeight: 20, lossWeight: 0,
+      baseReturnWeight: 20, scaleSurplusWeight: 0, returnStockWeight: 20, baseStockWeight: 20, surplusStockWeight: 0,
+      reason: '示例-扦样退回演示', note: '虚构粮食退货单示例（待审核）',
+      creator: adminName, creatorId: adminUserId, createdAt: stamp(dGrain2),
+    },
+  ];
+  const grainConfirmations = [
+    {
+      id: 'demo_gconf_1', no: tagNo('QR', 1), status: '待审核', date: dGrain2, confirmType: 'station',
+      outDocId: 'demo_grain_2', outDocNo: grain2No, outDate: dGrain2, stationDate: dGrain2,
+      transportId: 'demo_gtr_1', transportNo: tagNo('YS', 1),
+      productId: 'demo_p7', productName: '示例-示范区优质小麦', unit: 'kg', wh: 'w1',
+      customerName: '示例-丰收粮站', stationName: '示例-丰收粮站', saleMode: 'single',
+      outWeight: 200, stationWeight: 200, diffWeight: 0, stationPrice: 1.4,
+      freightFee: 200, otherFee: 0, freightPayer: '公司支付', allocations: [],
+      totalAmount: 280, prepaidAmount: 0, remainingAmount: 280,
+      note: '虚构粮站确认单示例（待审核）',
+      creator: adminName, creatorId: adminUserId, createdAt: stamp(dGrain2),
+    },
+  ];
+  const dryingSettlements = [
+    {
+      id: 'demo_gdry_1', no: tagNo('HG', 1), status: '待审核', date: dGrain1,
+      docIds: ['demo_grain_1'], docNos: [grain1No], partyName: '示例-丰年农业合作社',
+      totalWetWeight: 1000, rate: 40, rateUnit: '元/吨', extraFee: 0, totalAmount: 40, paid: 0,
+      note: '虚构烘干结算单示例（1000kg×40元/吨=40元，待审核）',
+      creator: adminName, creatorId: adminUserId, createdAt: stamp(dGrain1),
+    },
+  ];
+  const grainSettlements = [
+    {
+      id: 'demo_gset_1', no: tagNo('LS', 1), status: '待审核', date: dGrain1, dir: 'in',
+      title: '示例-客户收购汇总结算单（1笔）',
+      docIds: ['demo_grain_1'], docNos: [grain1No],
+      stationWeight: 1000, stationPrice: 1.2, deductPct: 0, allocations: [],
+      totalAmount: 1200, prepaidAmount: 0, remainingAmount: 1200, paid: 0,
+      note: '虚构粮食汇总结算单示例（待审核）',
+      creator: adminName, creatorId: adminUserId, createdAt: stamp(dGrain1),
     },
   ];
   const fieldPlots = [
@@ -1095,13 +1198,13 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
     {
       id: 'demo_seallog_1', no: tagNo('YZ', 1), sealId: 'demo_seal_1', sealName: '示例-演示专用章（非真实）',
       applicant: adminName, applicantId: adminUserId, dept: '销售部', date: td,
-      useType: '盖章', copies: 2, docTitle: '示例-星河机电设备销售合同', reason: '虚构用章审批示例',
+      useType: '现场盖章', copies: 2, docTitle: '示例-星河机电设备销售合同', reason: '虚构用章审批示例',
       status: '待审批', approver: '', approvedAt: '', rejectReason: '', returnDate: '', returnNote: '',
       createdAt: stamp(td),
     },
   ];
   const adminVehicles = [
-    { id: 'demo_veh_1', plateNo: '示例A·88888', model: '示例-厢式货车', status: '空闲', mileage: 12500, remark: '虚构车辆台账示例' },
+    { id: 'demo_veh_1', plateNo: '示例A·88888', brandModel: '示例-厢式货车', seats: 5, odometer: 12500, insuranceExp: dFwd(180), annualInspectExp: dFwd(240), status: '空闲', remark: '虚构车辆台账示例' },
   ];
   const adminVehicleLogs = [
     {
@@ -1198,6 +1301,8 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       deliveries,
       finance,
       acctTransfers,
+      partyPayments,
+      landedCostAdjustments,
       bankStatements,
       invoices,
       expenses,
@@ -1222,6 +1327,11 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       payrolls,
       grainVehicles,
       grainDocs,
+      grainTransports,
+      grainReturns,
+      grainConfirmations,
+      dryingSettlements,
+      grainSettlements,
       fieldPlots,
       farmLogs,
       adminSeals,

@@ -284,19 +284,63 @@ test('T1: Fresh portal install creates clean formal ledger + coherent reconciled
     'products', 'warehouses', 'warehouseBins', 'customers', 'suppliers', 'employees',
     'accounts', 'carriers', 'stockDocs', 'stockLogs', 'transferDocs', 'checkDocs',
     'batches', 'serials', 'scrapRecords', 'purchaseRequests', 'purchases', 'purchaseReturns',
-    'quotations', 'sales', 'salesReturns', 'shipments', 'shipBills', 'deliveries', 'finance', 'acctTransfers', 'bankStatements', 'invoices',
+    'quotations', 'sales', 'salesReturns', 'shipments', 'shipBills', 'deliveries', 'finance', 'acctTransfers', 'partyPayments', 'bankStatements', 'invoices',
     'expenses', 'advances', 'fixedAssets', 'glVouchers', 'contractTpls', 'contracts',
     'projects', 'engJobs', 'repairOrders', 'productionOrders', 'outsourceOrders', 'mesWorkOrders', 'mesReports', 'payrolls',
-    'leaves', 'grainDocs', 'grainVehicles', 'fieldPlots', 'farmLogs', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs', 'todos',
+    'leaves', 'grainDocs', 'grainVehicles', 'grainTransports', 'grainReturns', 'grainConfirmations', 'dryingSettlements', 'grainSettlements', 'fieldPlots', 'farmLogs', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs', 'todos',
   ]) {
     assert.ok(Array.isArray(dd[col]) && dd[col].length > 0, `expected non-empty demo collection: ${col}`);
   }
-  // Verify MES work order & report are operable via endpoint
+  // Verify MES work order & report are operable via endpoint with legal status
   const mesList = await ok(p.base, login.token, 'GET', '/api/mes/workorders');
   const mesWo = (Array.isArray(mesList) ? mesList : mesList.items || []).find(x => x.id === 'demo_mes_1');
-  assert.ok(mesWo && mesWo.reportCount === 1 && mesWo.processes.some(pr => pr.name === '装配' && pr.goodQty === 2));
+  assert.ok(mesWo && mesWo.status === '进行中' && mesWo.orderNo && mesWo.unit === '台' && mesWo.reportCount === 1 && mesWo.processes.some(pr => pr.name === '装配' && pr.goodQty === 2));
+  // Verify vehicle, delivery, seal log schemas match UI expectations
+  const veh = dd.adminVehicles.find(x => x.id === 'demo_veh_1');
+  assert.equal(veh.brandModel, '示例-厢式货车');
+  assert.equal(veh.odometer, 12500);
+  const deliv = dd.deliveries.find(x => x.id === 'demo_deliv_1');
+  assert.equal(deliv.status, '已完成');
+  assert.equal(deliv.amount, 60);
+  const sealLog = dd.adminSealLogs.find(x => x.id === 'demo_seallog_1');
+  assert.equal(sealLog.useType, '现场盖章');
+  // Verify grain stock reconciled (1000 in - 200 out = 800) & partyPayment fully applied & landedCost zero delta
+  assert.equal(dd.products.find(x => x.id === 'demo_p7').stock, 800);
+  assert.equal(dd.partyPayments.find(x => x.id === 'demo_pp_1').appliedOrderId, 'demo_so_1');
+  const lcaList = await ok(p.base, login.token, 'GET', '/api/landed-cost-adjustments');
+  assert.ok(Array.isArray(lcaList) && lcaList.some(x => x.id === 'demo_lca_1' && x.delta === 0));
+  // Viewing demo shipping bill draft MUST NOT falsely mark demo ledger contaminated!
+  const viewedBill = await ok(p.base, login.token, 'GET', '/api/shipbills/demo_sb_1');
+  assert.equal(viewedBill.status, '草稿');
+  assert.equal(viewedBill.counts.ok, 1);
+  assert.equal(viewedBill.counts.missing, 0);
+  const demoStAfterView = await ok(p.base, login.token, 'GET', '/api/demo/status');
+  assert.equal(demoStAfterView.mixed, false, 'viewing demo ship bill draft MUST NOT trigger mixed=true');
+  assert.equal(demoStAfterView.canClear, true, 'demo ledger MUST remain clearable after viewing draft bill');
+  // Confirm seal log approve -> stamp lifecycle works end-to-end with legal enum (and then note it modifies demo state)
   const kitsRes = await ok(p.base, login.token, 'GET', '/api/kits');
   assert.ok(Array.isArray(kitsRes) && kitsRes.length > 0, 'expected non-empty demo kits via /api/kits');
+});
+
+test('T10 (Z 22:02): seal log approve -> stamp lifecycle works & real bill edit still protects clear', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-demo-t10-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const s = await spawnServer(t, dir, { XERP_SEED_DEMO: '1' });
+  const l = await ok(s.base, null, 'POST', '/api/login', { username: 'admin', password: 'admin123' });
+  // Viewing draft bill leaves mixed=false
+  await ok(s.base, l.token, 'GET', '/api/shipbills/demo_sb_1');
+  assert.equal((await ok(s.base, l.token, 'GET', '/api/demo/status')).mixed, false);
+  // Approving & stamping demo seal log succeeds with legal useType='现场盖章'
+  const appr = await ok(s.base, l.token, 'POST', '/api/admin/seal-logs/demo_seallog_1/action', { action: 'approve' });
+  assert.equal(appr.status, '已批准');
+  const stamped = await ok(s.base, l.token, 'POST', '/api/admin/seal-logs/demo_seallog_1/action', { action: 'stamp' });
+  assert.equal(stamped.status, '已盖章');
+  // After mutating real data, demo protection MUST block clear with 409!
+  const stAfter = await ok(s.base, l.token, 'GET', '/api/demo/status');
+  assert.equal(stAfter.mixed, true);
+  assert.equal(stAfter.canClear, false);
+  const blk = await req(s.base, l.token, 'POST', '/api/demo/clear', { confirm: 'CLEAR_DEMO' });
+  assert.equal(blk.status, 409);
 });
 
 test('T2: Existing standalone DB upgraded to portal.js MUST NOT auto-create demo ledger or touch existing data', async t => {

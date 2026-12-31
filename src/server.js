@@ -7752,7 +7752,11 @@ function importBill(ctx) {
 function getBill(ctx, id) {
   return tx(() => {
     const bill = get('shipBills', id) || fail('账单不存在', 404);
-    if (bill.status === '草稿') { matchBill(bill, get('carriers', bill.carrierId) || { id: bill.carrierId, name: '已删除快递', zones: [] }); put('shipBills', bill); }
+    if (bill.status === '草稿') {
+      const before = JSON.stringify(bill);
+      matchBill(bill, get('carriers', bill.carrierId) || { id: bill.carrierId, name: '已删除快递', zones: [] });
+      if (JSON.stringify(bill) !== before) put('shipBills', bill);
+    }
     return bill;
   });
 }
