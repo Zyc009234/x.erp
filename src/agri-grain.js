@@ -168,13 +168,16 @@ exports.create=function(d){
       sub=contractRich.substituteContractHtml(tpl.bodyHtml,vars,{itemsTableHtml,expectedItemCount:allItems.length,strict:true});
     }catch(e){fail(e.message,400);}
     text=ctx.body.content??sub.text;
-    saveExtra={contentFormat:'richtext',contentHtml:ctx.body.contentHtml??sub.html,richWarnings:sub.warnings||[]};
+    saveExtra={contentFormat:'richtext',contentHtml:ctx.body.contentHtml??sub.html,...(ctx.body.contentHtml==null?{draftSourceHtml:String(tpl.bodyHtml||'')}:{}),richWarnings:sub.warnings||[]};
   }else{
-    const subPlain=contractRich.substituteContractPlainText(tpl?.body||'{{company}}\n{{party}}\n关联单据：{{orderNo}}\n\n{{itemsTable}}\n\n金额：{{amount}}',vars);
+    const rawPlainTpl=tpl?.body||'{{company}}\n{{party}}\n关联单据：{{orderNo}}\n\n{{itemsTable}}\n\n金额：{{amount}}';
+    const subPlain=contractRich.substituteContractPlainText(rawPlainTpl,vars);
     text=subPlain.content;
     if(snapLayout&&snapLayout.itemsTable)snapLayout.itemsTableIndices=subPlain.itemsTableIndices;
     if(ctx.body.contentFormat==='richtext'&&ctx.body.contentHtml!=null){
       saveExtra={contentFormat:'richtext',contentHtml:ctx.body.contentHtml};
+    }else if(ctx.body.content===undefined){
+      saveExtra={draftSource:rawPlainTpl};
     }
   }
   const finalLayout=snapLayout?{...snapLayout}:undefined;
@@ -182,7 +185,7 @@ exports.create=function(d){
     if(Array.isArray(ctx.body.layout?.itemsTableIndices))finalLayout.itemsTableIndices=ctx.body.layout.itemsTableIndices;
     else delete finalLayout.itemsTableIndices;
   }
-  const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||f.partyName+' '+kind,kind,partyType:f.partyType,partyId:f.partyId,partyName:f.partyName,amount:amount(rows),date:vars.date,status:'草稿',content:ctx.body.content??text,tplId:tpl?.id||'',...(finalLayout?{layout:finalLayout}:{}),...saveExtra}},null,true);
+  const c=d.saveContract({...ctx,body:{title:str(ctx.body.title,100)||f.partyName+' '+kind,kind,partyType:f.partyType,partyId:f.partyId,partyName:f.partyName,amount:amount(rows),currency:f.currency,date:vars.date,status:'草稿',content:ctx.body.content??text,tplId:tpl?.id||'',...(finalLayout?{layout:finalLayout}:{}),...saveExtra}},null,true);
   if(tpl&&Array.isArray(tpl.sections)&&tpl.sections.length){
     const secSub=contractRich.substituteContractPlainSections(tpl.sections,vars);
     c.sections=secSub.sections;

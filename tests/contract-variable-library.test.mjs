@@ -554,3 +554,160 @@ test('9. P1 Direct contract create/edit (plain & rich table) resolves variables 
   assert.ok(tblCreate.body.content.includes('直建测试阀'));
   assert.deepEqual(tblCreate.body.layout?.itemsTableIndices, [1]);
 });
+
+test('10. Draft order switch re-renders cleanly (plain & rich) without stale customer/amount/deliveryTerm/currency; signed history immutable', async t => {
+  const h = await startServer(t);
+  await h.req('PUT', '/api/settings', {
+    company: '切换测试公司',
+    invoiceTitle: '切换测试科技有限公司',
+    taxId: '91310000000000101A',
+    modules: ['dashboard', 'inventory', 'products', 'purchase', 'sales', 'parties', 'finance', 'reports', 'agri'],
+    orderApprove: { sales: false, purchase: false },
+  }, h.token);
+  const pA = (await h.req('POST', '/api/products', { sku: 'SW-A', name: '商品甲', unit: '件', price: 1000, cost: 500 }, h.token)).body;
+  const pB = (await h.req('POST', '/api/products', { sku: 'SW-B', name: '商品乙', unit: '台', price: 2500, cost: 1200 }, h.token)).body;
+  const cA = (await h.req('POST', '/api/customers', { name: '客户甲简称', invoiceTitle: '客户甲有限公司', taxId: '91310000000000201B' }, h.token)).body;
+  const cB = (await h.req('POST', '/api/customers', { name: '客户乙简称', invoiceTitle: '客户乙贸易公司', taxId: '91310000000000202C' }, h.token)).body;
+  const o1 = (await h.req('POST', '/api/orders/sales', { partyId: cA.id, date: todayStr(), deliveryTerm: '7天内', items: [{ productId: pA.id, qty: 1, price: 1000, unit: '件' }] }, h.token)).body;
+  // Switch ledger to allow USD sales order creation
+  await h.req('PUT', '/api/settings', { currency: { purchase: 'CNY', sales: 'USD', rate: 0.14 }, confirmLegacySalesFX: true }, h.token);
+  const o2 = (await h.req('POST', '/api/orders/sales', { partyId: cB.id, date: todayStr(), currency: 'USD', deliveryTerm: '15天内', items: [{ productId: pB.id, qty: 1, price: 2500, unit: '台' }] }, h.token)).body;
+  assert.equal(o2.currency, 'USD');
+
+  // Plain-text draft created from CNY Order 1
+  const draftPlain = (await h.req('POST', '/api/contracts', {
+    title: '草稿切换测试', kind: '销售合同', partyType: 'customer', partyId: cA.id,
+    partyName: cA.name, orderKind: 'sales', orderId: o1.id, currency: 'CNY',
+    amount: 1000, date: todayStr(), status: '草稿', contentFormat: 'text',
+    content: '需方：{{buyerName}}\n金额：{{amount}}（{{amountFormatted}}）\n大写：{{amountUpper}}\n货期：{{deliveryTerm}}\n{{itemsTable}}\n手工条款：违约金5%。',
+  }, h.token)).body;
+  assert.ok(draftPlain.content.includes('客户甲有限公司') && draftPlain.content.includes('7天内') && draftPlain.content.includes('商品甲'));
+  assert.ok(draftPlain.draftSource && draftPlain.draftSource.includes('{{buyerName}}') && draftPlain.draftSource.includes('手工条款：违约金5%。'));
+
+  // API-style order switch WITHOUT resending vars -> server MUST re-render from draftSource!
+  const switchedPlain = (await h.req('PUT', `/api/contracts/${draftPlain.id}`, {
+    ...draftPlain, partyId: cB.id, partyName: cB.name, orderKind: 'sales', orderId: o2.id, amount: 2500, currency: 'USD',
+  }, h.token)).body;
+  assert.equal(switchedPlain.currency, 'USD');
+  assert.ok(switchedPlain.content.includes('客户乙贸易公司'), switchedPlain.content);
+  assert.ok(switchedPlain.content.includes('2500.00') && switchedPlain.content.includes('USD 2,500.00'), switchedPlain.content);
+  assert.ok(switchedPlain.content.includes('15天内') && switchedPlain.content.includes('商品乙'), switchedPlain.content);
+  assert.ok(switchedPlain.content.includes('单价(USD)') && switchedPlain.content.includes('手工条款：违约金5%。'), switchedPlain.content);
+  assert.ok(!switchedPlain.content.includes('客户甲') && !switchedPlain.content.includes('7天内') && !switchedPlain.content.includes('商品甲') && !switchedPlain.content.includes('1000.00'), 'no stale Order 1 data allowed: ' + switchedPlain.content);
+
+  // Rich-text draft order switch via draftSourceHtml
+  const draftRich = (await h.req('POST', '/api/contracts', {
+    title: '富文本草稿切换', kind: '销售合同', partyType: 'customer', partyId: cA.id,
+    partyName: cA.name, orderKind: 'sales', orderId: o1.id, currency: 'CNY',
+    amount: 1000, date: todayStr(), status: '草稿', contentFormat: 'richtext',
+    contentHtml: '<table><tr><td>需方：{{buyerName}}</td><td>货期：{{deliveryTerm}}</td></tr><tr><td>金额：{{amountFormatted}}</td><td>大写：{{amountUpper}}</td></tr></table><p>手工约定：包运费。</p>',
+  }, h.token)).body;
+  assert.ok(draftRich.draftSourceHtml && draftRich.draftSourceHtml.includes('{{buyerName}}'));
+  const switchedRich = (await h.req('PUT', `/api/contracts/${draftRich.id}`, {
+    ...draftRich, partyId: cB.id, partyName: cB.name, orderKind: 'sales', orderId: o2.id, amount: 2500, currency: 'USD',
+  }, h.token)).body;
+  assert.equal(switchedRich.currency, 'USD');
+  assert.ok(switchedRich.contentHtml.includes('客户乙贸易公司') && switchedRich.contentHtml.includes('15天内') && switchedRich.contentHtml.includes('USD 2,500.00') && switchedRich.contentHtml.includes('手工约定：包运费。'));
+  assert.ok(!switchedRich.contentHtml.includes('客户甲') && !switchedRich.contentHtml.includes('7天内'), 'no stale rich data allowed');
+
+  // Switch draft to signed (执行中) and verify subsequent order/customer edits NEVER mutate historical contract
+  const signed = (await h.req('PUT', `/api/contracts/${switchedPlain.id}`, {
+    ...switchedPlain, status: '执行中',
+  }, h.token)).body;
+  assert.equal(signed.status, '执行中');
+  const frozenContent = signed.content;
+  const afterSign = (await h.req('PUT', `/api/contracts/${signed.id}`, {
+    ...signed, partyId: cA.id, partyName: cA.name, orderId: o1.id, amount: 1000, currency: 'CNY',
+  }, h.token)).body;
+  assert.equal(afterSign.content, frozenContent, 'signed historical contract content must NOT be auto-rewritten from draftSource');
+  assert.ok(afterSign.draftSource && afterSign.draftSource.includes('{{buyerName}}'), 'signed contract preserves draftSource lineage for template reuse');
+});
+
+test('11. Save-as-reusable-template keeps variables & manual clauses and never leaks concrete customer values', async t => {
+  const h = await startServer(t);
+  await h.req('PUT', '/api/settings', { company: '模板公司', modules: ['dashboard', 'inventory', 'products', 'sales', 'parties', 'finance', 'reports'] }, h.token);
+  const cA = (await h.req('POST', '/api/customers', { name: '保密客户A', invoiceTitle: '保密客户A有限公司', taxId: '91310000000000901A' }, h.token)).body;
+  const cC = (await h.req('POST', '/api/customers', { name: '新客户C', invoiceTitle: '新客户C有限公司', taxId: '91310000000000903C' }, h.token)).body;
+  const signed = (await h.req('POST', '/api/contracts', {
+    title: '已签来源合同', kind: '销售合同', partyType: 'customer', partyId: cA.id,
+    partyName: cA.name, amount: 8800, date: todayStr(), status: '执行中', contentFormat: 'text',
+    content: '需方：{{buyerName}}\n税号：{{buyerTaxNo}}\n金额：{{amountUpper}}\n手工条款：七天验收。',
+  }, h.token)).body;
+  assert.ok(signed.content.includes('保密客户A有限公司'));
+  assert.ok(signed.draftSource && signed.draftSource.includes('{{buyerName}}') && !signed.draftSource.includes('保密客户A'));
+
+  // Save reusable template from signed contract's clean draftSource lineage
+  const tpl = (await h.req('POST', '/api/contract-tpls', {
+    name: '干净复用模板', kind: '销售合同', bodyFormat: 'text', body: signed.draftSource,
+    layout: { columns: 1 },
+  }, h.token)).body;
+  assert.ok(tpl.body.includes('{{buyerName}}') && tpl.body.includes('手工条款：七天验收。'));
+  assert.ok(!tpl.body.includes('保密客户A') && !tpl.body.includes('8800'));
+
+  // Applying that template to Customer C yields Customer C cleanly
+  const cContract = (await h.req('POST', '/api/contracts', {
+    title: '客户C新合同', kind: '销售合同', partyType: 'customer', partyId: cC.id,
+    partyName: cC.name, amount: 300, date: todayStr(), status: '草稿', contentFormat: 'text',
+    tplId: tpl.id, content: tpl.body,
+  }, h.token)).body;
+  assert.ok(cContract.content.includes('新客户C有限公司') && cContract.content.includes('叁佰元整') && cContract.content.includes('手工条款：七天验收。'));
+  assert.ok(!cContract.content.includes('保密客户A'));
+});
+
+test('12. 1.005 canonical cents rounding parity across preview, contract save, DB, Word, and item tables', async t => {
+  const h = await startServer(t);
+  await h.req('PUT', '/api/settings', { company: '舍入公司', modules: ['dashboard', 'inventory', 'products', 'sales', 'parties', 'finance', 'reports'] }, h.token);
+  const cust = (await h.req('POST', '/api/customers', { name: '舍入客户' }, h.token)).body;
+
+  // 1) Shared UMD helper
+  const previewVars = cv.buildContractVariables({ kind: '销售合同', currency: 'CNY', amount: 1.005 });
+  assert.equal(previewVars.amount, '1.01');
+  assert.equal(previewVars.amountFormatted, '¥1.01');
+  assert.equal(previewVars.amountUpper, '壹元零壹分');
+
+  // 2) Server saveContract (plain & rich)
+  const plainSaved = (await h.req('POST', '/api/contracts', {
+    title: '舍入纯文本', kind: '销售合同', partyType: 'customer', partyId: cust.id,
+    partyName: cust.name, amount: 1.005, date: todayStr(), status: '草稿', contentFormat: 'text',
+    content: '金额：{{amount}} / {{amountFormatted}} / {{amountUpper}}',
+  }, h.token)).body;
+  assert.equal(plainSaved.amount, 1.01);
+  assert.equal(plainSaved.content, '金额：1.01 / ¥1.01 / 壹元零壹分');
+
+  const richSaved = (await h.req('POST', '/api/contracts', {
+    title: '舍入富文本', kind: '销售合同', partyType: 'customer', partyId: cust.id,
+    partyName: cust.name, amount: 1.005, date: todayStr(), status: '草稿', contentFormat: 'richtext',
+    contentHtml: '<p>{{amount}} | {{amountFormatted}} | {{amountUpper}}</p>',
+  }, h.token)).body;
+  assert.equal(richSaved.amount, 1.01);
+  assert.ok(richSaved.contentHtml.includes('1.01 | ¥1.01 | 壹元零壹分'), richSaved.contentHtml);
+
+  // 3) Backend item table formatting
+  const mdTbl = cr.renderContractItemsTableMarkdown([{ name: '测试品', qty: 1, unit: '件', price: 1.005 }], { label: '元' });
+  const htmlTbl = cr.renderContractItemsTableHtml([{ name: '测试品', qty: 1, unit: '件', price: 1.005 }], { label: '元' });
+  assert.ok(mdTbl.includes('1.01') && !mdTbl.includes('1.00'), mdTbl);
+  assert.ok(htmlTbl.includes('1.01') && !htmlTbl.includes('1.00'), htmlTbl);
+
+  // 4) Persisted DB check
+  const persisted = (await h.req('GET', '/api/data', undefined, h.token)).body.data.contracts.find(x => x.id === plainSaved.id);
+  assert.equal(persisted.amount, 1.01);
+  assert.equal(persisted.content, '金额：1.01 / ¥1.01 / 壹元零壹分');
+});
+
+test('13. Foreign-currency contract labels never hardcode 元; 52 variables & legacy compatibility intact', () => {
+  // Confirm variable catalog count preserved (zero dropped variables)
+  assert.ok(cv.CONTRACT_VARIABLE_CATALOG.length >= 52, 'expected >= 52 vars, got ' + cv.CONTRACT_VARIABLE_CATALOG.length);
+
+  // Sample variables for USD must NOT hardcode 元
+  const usdSample = cv.buildContractSampleVariables({ kind: '销售合同', currency: 'USD' });
+  assert.equal(usdSample.currency, 'USD');
+  assert.ok(!usdSample.items.includes('元'), 'USD sample items must not hardcode 元: ' + usdSample.items);
+  assert.ok(usdSample.items.includes('USD'), usdSample.items);
+  assert.ok(!usdSample.amountUpper.includes('肆仟伍佰元整'));
+
+  // Dynamic amount label & currency display in index.html
+  assert.ok(HTML.includes('id="ctAmtLbl"'), 'contract modal must use dynamic #ctAmtLbl');
+  assert.ok(HTML.includes('money(r.amount, r.currency || \'CNY\')'), 'contracts list must format with r.currency');
+  assert.ok(HTML.includes('money(x.amount,x.currency||c.currency||\'CNY\')'), 'agContractDesk must format with currency');
+});
+

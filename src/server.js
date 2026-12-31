@@ -24245,10 +24245,25 @@ function saveContract(ctx, id, noTx = false) {
     const orderKind = ['sales', 'purchase', 'grain'].includes(b.orderKind) ? b.orderKind : '';
     const orderId = str(b.orderId, 64);
     const orderRec = orderKind && orderId ? get(orderKind === 'grain' ? 'grainDocs' : ORD[orderKind].col, orderId) : null;
-    const amount = round2(Math.max(0, Number(b.amount || 0)));
+    const rawAmount = Math.max(0, Number(b.amount || 0));
+    const amountCents = CONTRACT_RICH.toCanonicalCents(rawAmount);
+    const amount = amountCents == null ? 0 : amountCents / 100;
     const base = old || { id: uid(), no: nextNo(CONTRACT), createdAt: new Date().toISOString(), creator: ctx.user.name, creatorId: ctx.user.id };
     const isLockedContract = !!(old?.sourceSnapshot && old.status !== '草稿');
+    const isEditableDraft = !old || old.status === '草稿';
     const effDate = isDate(b.date) ? b.date : (old ? old.date : today());
+    const effCurrency = String(orderRec ? (orderRec.currency || 'CNY') : (b.currency || old?.currency || 'CNY')).trim().toUpperCase() || 'CNY';
+    const sourceMetaChanged = !!(old && (
+      String(old.orderKind || '') !== String(orderRec ? orderKind : '') ||
+      String(old.orderId || '') !== String(orderRec ? orderRec.id : '') ||
+      String(old.partyType || '') !== String(partyType || '') ||
+      String(old.partyId || '') !== String(partyRec ? partyRec.id : '') ||
+      String(old.partyName || '') !== String(partyName || '') ||
+      Number(old.amount || 0) !== Number(amount || 0) ||
+      String(old.kind || '') !== String(kind || '') ||
+      String(old.date || '') !== String(effDate || '') ||
+      String(old.currency || 'CNY').trim().toUpperCase() !== effCurrency
+    ));
     const preliminaryLayout = sanitizeContractLayout(b.layout, old?.layout);
     const buildDirectContractVars = () => {
       let effPartyRec = partyRec;
@@ -24269,8 +24284,8 @@ function saveContract(ctx, id, noTx = false) {
         }
       }
       if (!effPartyType) effPartyType = orderKind === 'purchase' ? 'supplier' : (orderKind === 'sales' ? 'customer' : '');
-      const currency = orderRec?.currency || old?.currency || 'CNY';
-      const label = currency === 'CNY' ? '元' : currency;
+      const currency = effCurrency;
+      const label = (currency === 'CNY' || currency === 'RMB') ? '元' : currency;
       const rawItems = Array.isArray(orderRec?.items)
         ? orderRec.items
         : (orderRec && orderKind === 'grain' ? [{ productId: orderRec.productId, qty: orderRec.netWeight, unit: orderRec.weightUnit || orderRec.unit, price: orderRec.unitPrice }] : []);
@@ -24326,43 +24341,66 @@ function saveContract(ctx, id, noTx = false) {
     };
     const wantRich = b.contentFormat === 'richtext' || (b.contentFormat === undefined && old?.contentFormat === 'richtext' && b.contentHtml !== undefined) || (b.contentFormat === undefined && old?.contentFormat === 'richtext' && b.content === undefined);
     let content, contentFormat, contentHtml, richWarnings;
+    let nextDraftSource = '', nextDraftSourceHtml = '';
     let directExpandedItemsTableIndices = null;
     if (wantRich) {
       const rawHtml = String(b.contentHtml ?? old?.contentHtml ?? '');
-      const hasVarToken = !isLockedContract && /\{\{/.test(CONTRACT_RICH.normalizeSplitTemplateVars(rawHtml));
+      const rawHasVar = !isLockedContract && /\{\{/.test(CONTRACT_RICH.normalizeSplitTemplateVars(rawHtml));
+      const bodyDraftHtml = (isEditableDraft && typeof b.draftSourceHtml === 'string' && /\{\{/.test(CONTRACT_RICH.normalizeSplitTemplateVars(b.draftSourceHtml))) ? b.draftSourceHtml : '';
+      const oldDraftHtml = (old?.draftSourceHtml && /\{\{/.test(CONTRACT_RICH.normalizeSplitTemplateVars(old.draftSourceHtml))) ? old.draftSourceHtml : '';
+      const reuseOldDraftHtml = !!(isEditableDraft && !rawHasVar && oldDraftHtml && sourceMetaChanged && (b.contentHtml === undefined || rawHtml === String(old?.contentHtml || '')));
+      const resolveSrcHtml = rawHasVar ? rawHtml : (reuseOldDraftHtml ? oldDraftHtml : '');
       let cleaned;
-      if (hasVarToken) {
+      if (resolveSrcHtml && !isLockedContract) {
+        try {
+          nextDraftSourceHtml = CONTRACT_RICH.sanitizeContractHtml(resolveSrcHtml, { strict: true }).html;
+        } catch (e) { fail(e.message, 400); }
         const directCtx = buildDirectContractVars();
         try {
-          cleaned = CONTRACT_RICH.substituteContractHtml(rawHtml, directCtx.vars, {
+          cleaned = CONTRACT_RICH.substituteContractHtml(resolveSrcHtml, directCtx.vars, {
             itemsTableHtml: directCtx.itemsTableHtml,
             expectedItemCount: directCtx.itemCount,
             strict: true,
           });
         } catch (e) { fail(e.message, 400); }
       } else {
+        if (bodyDraftHtml) {
+          try { nextDraftSourceHtml = CONTRACT_RICH.sanitizeContractHtml(bodyDraftHtml, { strict: true }).html; }
+          catch (e) { fail(e.message, 400); }
+        } else if (old && old.status !== '草稿' && old.draftSourceHtml) {
+          nextDraftSourceHtml = old.draftSourceHtml;
+        }
         try { cleaned = CONTRACT_RICH.sanitizeContractHtml(rawHtml, { strict: true }); }
         catch (e) { fail(e.message, 400); }
       }
       const finalHtml = CONTRACT_RICH.replaceContractNoInHtml(cleaned.html, base.no);
-      const plainSource = (!hasVarToken && b.content != null && String(b.content).trim())
+      const plainSource = (!(resolveSrcHtml && !isLockedContract) && b.content != null && String(b.content).trim())
         ? String(b.content)
         : CONTRACT_RICH.extractPlainTextFromHtml(finalHtml);
       content = plainSource.slice(0, CONTRACT_RICH.MAX_PLAIN_TEXT_CHARS).replace(/\{\{合同编号\}\}/g, base.no).replace(/(合同编号[：:]\s*)自动生成/g, '$1' + base.no);
       contentFormat = 'richtext';
       contentHtml = finalHtml;
       richWarnings = cleaned.warnings;
+      nextDraftSource = '';
     } else {
-      const rawContent = String(b.content || '').slice(0, 20000);
-      const hasVarToken = !isLockedContract && /\{\{[A-Za-z0-9_\u4e00-\u9fa5]+\}\}/.test(rawContent);
-      if (hasVarToken) {
+      const rawContent = String(b.content ?? (old ? (old.content || '') : '')).slice(0, 20000);
+      const varRe = /\{\{[A-Za-z0-9_\u4e00-\u9fa5]+\}\}/;
+      const rawHasVar = !isLockedContract && varRe.test(rawContent);
+      const bodyDraft = (isEditableDraft && typeof b.draftSource === 'string' && varRe.test(b.draftSource)) ? b.draftSource.slice(0, 20000) : '';
+      const oldDraft = (old?.draftSource && varRe.test(old.draftSource)) ? String(old.draftSource).slice(0, 20000) : '';
+      const reuseOldDraft = !!(isEditableDraft && !rawHasVar && oldDraft && sourceMetaChanged && (b.content === undefined || rawContent === String(old?.content || '')));
+      const resolveSrc = rawHasVar ? rawContent : (reuseOldDraft ? oldDraft : '');
+      if (resolveSrc && !isLockedContract) {
+        nextDraftSource = resolveSrc;
         const directCtx = buildDirectContractVars();
-        const subPlain = CONTRACT_RICH.substituteContractPlainText(rawContent, directCtx.vars);
+        const subPlain = CONTRACT_RICH.substituteContractPlainText(resolveSrc, directCtx.vars);
         content = subPlain.content.slice(0, 20000).replace(/\{\{合同编号\}\}/g, base.no).replace(/(合同编号[：:]\s*)自动生成/g, '$1' + base.no);
-        if (rawContent.includes('{{itemsTable}}') && preliminaryLayout?.itemsTable) {
+        if (resolveSrc.includes('{{itemsTable}}') && preliminaryLayout?.itemsTable) {
           directExpandedItemsTableIndices = subPlain.itemsTableIndices;
         }
       } else {
+        if (bodyDraft) nextDraftSource = bodyDraft;
+        else if (old && old.status !== '草稿' && old.draftSource) nextDraftSource = old.draftSource;
         content = rawContent.replace(/\{\{合同编号\}\}/g, base.no).replace(/(合同编号[：:]\s*)自动生成/g, '$1' + base.no);
       }
       if (b.contentFormat === 'text') {
@@ -24373,6 +24411,7 @@ function saveContract(ctx, id, noTx = false) {
         contentFormat = 'text';
         contentHtml = '';
       }
+      nextDraftSourceHtml = '';
     }
     const nextSections = Array.isArray(b.sections)
       ? b.sections.slice(0, 40).map(s => ({ heading: str(s.heading, 100), text: str(s.text, 2000), columns: [1, 2, 3].includes(Number(s.columns)) ? Number(s.columns) : 0 }))
@@ -24410,16 +24449,20 @@ function saveContract(ctx, id, noTx = false) {
       title, kind, category: str(b.category, 40) || (old && old.category) || kind,
       partyType, partyId: partyRec ? partyRec.id : '', partyName,
       orderKind: orderRec ? orderKind : '', orderId: orderRec ? orderRec.id : '', orderNo: orderRec ? orderRec.no : '',
-      amount, date: effDate,
+      amount, currency: effCurrency, date: effDate,
       startDate: isDate(b.startDate) ? b.startDate : '', endDate: isDate(b.endDate) ? b.endDate : '',
       status: ['草稿', '执行中', '已完成', '已终止'].includes(b.status) ? b.status : (old ? old.status : '执行中'),
       tplId: str(b.tplId, 64), content, note: str(b.note, 300),
+      ...(nextDraftSource ? { draftSource: nextDraftSource } : {}),
+      ...(nextDraftSourceHtml ? { draftSourceHtml: nextDraftSourceHtml } : {}),
       ...(contentFormat !== undefined ? { contentFormat } : {}),
       ...(contentHtml !== undefined ? { contentHtml } : {}),
       ...(richWarnings !== undefined ? { richWarnings } : {}),
       layout: nextLayout,
       sections: nextSections
     };
+    if (!nextDraftSource) delete rec.draftSource;
+    if (!nextDraftSourceHtml) delete rec.draftSourceHtml;
     if(rec.sourceSnapshot)rec.contentHash=rec.contentFormat==='richtext'?gap.hash(rec.content+'\n<!--html-->\n'+(rec.contentHtml||'')):gap.hash(rec.content);
     put('contracts', rec); audit(ctx, old ? '修改合同' : '新建合同', `${rec.no} ${rec.title}`); return gap?gap.maskContract(ctx,rec):rec;
   };

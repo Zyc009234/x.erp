@@ -1011,18 +1011,22 @@ function formatContractItemCellValue(it, colKey, rowIdx, { legacy = false } = {}
     const s = String(v ?? '').trim();
     return s || empty;
   };
+  const toFixed2 = v => {
+    const c = CONTRACT_VARS.toCanonicalCents(v);
+    return c == null ? '0.00' : (c / 100).toFixed(2);
+  };
   switch (colKey) {
     case 'idx': return String(rowIdx + 1);
     case 'name': return String(it?.name || '');
     case 'spec': return safeStr(it?.spec);
     case 'qty': return String(it?.qty ?? '');
     case 'unit': return String(it?.unit || '');
-    case 'price': return Number(it?.price || 0).toFixed(2);
+    case 'price': return toFixed2(it?.price || 0);
     case 'amount': {
       const qty = Number(it?.qty || 0);
       const price = Number(it?.price || 0);
       const sub = it?.amount != null ? Number(it.amount) : (qty * price - Number(it?.lineDiscount || 0));
-      return sub.toFixed(2);
+      return toFixed2(sub);
     }
     case 'sku': return safeStr(it?.sku);
     case 'category': return safeStr(it?.category);

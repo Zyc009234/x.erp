@@ -809,7 +809,7 @@
       shippingFee: 0,
       discount: 0,
       deposit: 0,
-      itemsText: '示例商品 | 标准型 | 10 件 | 450 元',
+      itemsText: '示例商品 | 标准型 | 10 件 | 450 ' + (isRmbCurrency(currency) ? '元' : normalizeCurrencyCode(currency)),
       itemsTable: '',
     });
   }
