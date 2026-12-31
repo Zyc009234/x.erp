@@ -1691,6 +1691,86 @@ const AGE_YEAR_BUCKETS = [
   { key: '3y_plus', label: '3年以上', min: 1096, max: Infinity },
 ];
 const AGE_BUCKET_OFFSETS = { '1年内': 180, '1-2年': 540, '2-3年': 900, '3年以上': 1260 };
+function lowStockNotifyCfg() {
+  const raw = (typeof db !== 'undefined' && db?.settings?.lowStockAlertNotifyConfig) || {};
+  return {
+    enabled: raw.enabled === true,
+    recipientMode: raw.recipientMode === 'selected' ? 'selected' : 'all',
+    roleIds: Array.isArray(raw.roleIds) ? raw.roleIds : [],
+    userIds: Array.isArray(raw.userIds) ? raw.userIds : [],
+    whIds: Array.isArray(raw.whIds) ? raw.whIds : [],
+    whFilterActive: raw.whFilterActive === true,
+    matchedRecipient: typeof raw.matchedRecipient === 'boolean' ? raw.matchedRecipient : null,
+  };
+}
+function isLowStockNotifyRecipientClient(cfg = lowStockNotifyCfg()) {
+  if (!cfg || !cfg.enabled || cfg.recipientMode !== 'selected') return true;
+  if (typeof cfg.matchedRecipient === 'boolean') return cfg.matchedRecipient;
+  const me = typeof ME !== 'undefined' ? ME : null;
+  if (!me) return false;
+  const uid0 = String(me.id || '');
+  const rid0 = me.role === 'admin' ? 'admin' : String(me.roleId || me.role_id || me.role || '');
+  return cfg.userIds.includes(uid0) || cfg.roleIds.includes(rid0);
+}
+function effectiveLowStockScopeWhIds({ wh = '' } = {}) {
+  const cfg = lowStockNotifyCfg();
+  const me = typeof ME !== 'undefined' ? ME : null;
+  const isAdm = (typeof isAdmin === 'function' && isAdmin()) || me?.role === 'admin';
+  const activeWhIds = new Set((typeof db !== 'undefined' && Array.isArray(db.warehouses) ? db.warehouses : [])
+    .filter(w => w && !w.archived && !w.systemTransit).map(w => String(w.id)));
+  const intersect = (a, b) => {
+    if (a === null) return b;
+    if (b === null) return a;
+    return new Set([...a].filter(x => b.has(x)));
+  };
+  let scope = null;
+  if (!isAdm && me) {
+    const rArr = Array.isArray(me.allowedReadWhs) ? me.allowedReadWhs : (Array.isArray(me.allowedStores) ? me.allowedStores : null);
+    if (rArr !== null) scope = new Set(rArr.map(String));
+  }
+  if (cfg.enabled && (cfg.whFilterActive || cfg.whIds.length)) {
+    const cfgSet = new Set(cfg.whIds.map(String).filter(id => activeWhIds.has(id)));
+    scope = intersect(scope, cfgSet);
+  }
+  if (wh) scope = intersect(scope, new Set([String(wh)]));
+  return scope;
+}
+function lowStockAlertQtyOf(p, whScope) {
+  if (!p) return 0;
+  if (whScope === null) return Number(p.stock || 0);
+  const pw = p.wh && typeof p.wh === 'object' ? p.wh : null;
+  const defWh = typeof META !== 'undefined' ? String(META.defaultWh || 'wh_main') : 'wh_main';
+  if (!pw) return whScope.has(defWh) ? Number(p.stock || 0) : 0;
+  let sumQ = 0;
+  for (const wid of whScope) sumQ += Number(pw[wid] || 0);
+  return sumQ;
+}
+function effectiveLowStockAlerts({ wh = '' } = {}) {
+  const cfg = lowStockNotifyCfg();
+  if (!isLowStockNotifyRecipientClient(cfg)) return [];
+  const whScope = effectiveLowStockScopeWhIds({ wh });
+  if (whScope !== null && whScope.size === 0) return [];
+  const defWh = typeof META !== 'undefined' ? String(META.defaultWh || 'wh_main') : 'wh_main';
+  const prods = (typeof db !== 'undefined' && Array.isArray(db.products)) ? db.products : [];
+  return prods.filter(p => {
+    if (!p || p.archived) return false;
+    const safety = Number(p.safety || 0);
+    if (!(safety > 0)) return false;
+    if (whScope !== null) {
+      const pw = p.wh && typeof p.wh === 'object' ? p.wh : null;
+      const touched = pw
+        ? [...whScope].some(wid => Object.prototype.hasOwnProperty.call(pw, wid))
+        : whScope.has(defWh);
+      if (!touched) return false;
+    }
+    return lowStockAlertQtyOf(p, whScope) < safety;
+  }).sort((a, b) => (lowStockAlertQtyOf(a, whScope) - Number(a.safety || 0)) - (lowStockAlertQtyOf(b, whScope) - Number(b.safety || 0)));
+}
+function dashboardMainTitle(isWhMode) {
+  const dt = (typeof db !== 'undefined' && db?.settings?.dashboardTitles) || {};
+  const custom = String((isWhMode ? dt.warehouse : dt.business) || '').trim();
+  return custom || (isWhMode ? '仓储运营总控中心' : '经营运营总控中心');
+}
 function invAlertCfg() {
   const raw = (typeof db !== 'undefined' && db?.settings?.inventoryAlertConfig) || {};
   const d = (v, def) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n >= 7 && n <= 3650 ? n : def; };
@@ -3846,7 +3926,7 @@ function pageDashboard() {
   const toShip = _wpNoSales ? 0 : db.sales.filter(o => o.status === '待发货').length;
   const toApprove = _wpNoPur ? 0 : db.purchases.filter(o => o.status === '待审核').length;
   const toIn = _wpNoPur ? 0 : db.purchases.filter(o => o.status === '已审核').length;
-  const low = canInvCard ? lowStock() : [];
+  const low = canInvCard ? (typeof effectiveLowStockAlerts === 'function' ? effectiveLowStockAlerts() : lowStock()) : [];
   const h = new Date().getHours(), greet = h < 12 ? '早上好' : h < 18 ? '下午好' : '晚上好';
   const pAmt = {};
   if (canSalesCard) S.filter(o => daysBetween(o.date, today()) <= 30).forEach(o => o.items.forEach(i => { pAmt[i.productId] = (pAmt[i.productId] || 0) + i.qty * i.price; }));
@@ -4225,7 +4305,7 @@ function pageDashboard() {
   const _invRemCount = _invRemItems.length;
 
   $('#view').innerHTML = `${typeof isMobileEdition === 'function' && isMobileEdition() ? `<div class="mob-classic-bar"><span>当前为经典工作台（含 KPI 与图表）</span><button type="button" class="btn sm primary" data-act="mobHomeMode" data-id="grid">返回宫格首页</button></div>` : ''}
-  <div class="card welcome mb"><div><h2>${greet}，${esc(db.settings.user)} 👋</h2><p>今天是 ${new Date().toLocaleDateString(globalThis.XerpI18n?.getLocale?.()||'zh-CN', {year:'numeric', month:'long', day:'numeric', weekday:'long'})}${isWhMode ? ' · 当前为仓储运营视图' : `，您有 ${toShip + toApprove + toIn} 项订单待办`}${low.length ? `、${low.length} 项库存预警` : ''}。</p></div>
+  <div class="card welcome mb"><div><div id="dashClassicMainTitle" style="font-size:12px;font-weight:700;color:var(--primary);margin-bottom:2px;letter-spacing:.4px">${esc(typeof dashboardMainTitle === 'function' ? dashboardMainTitle(isWhMode) : (isWhMode ? '仓储运营总控中心' : '经营运营总控中心'))}</div><h2>${greet}，${esc(db.settings.user)} 👋</h2><p>今天是 ${new Date().toLocaleDateString(globalThis.XerpI18n?.getLocale?.()||'zh-CN', {year:'numeric', month:'long', day:'numeric', weekday:'long'})}${isWhMode ? ' · 当前为仓储运营视图' : `，您有 ${toShip + toApprove + toIn} 项订单待办`}${low.length ? `、${low.length} 项库存预警` : ''}。</p></div>
     <div class="tb-right">${themeSegHtml}${eyeBtn}${!_wpNoSales && can('sales') ? `<button class="btn" data-act="orderNew" data-id="sales">${ic('plus')}新建销售单</button>` : ''}${!_wpNoPur && can('purchase') ? `<button class="btn" data-act="orderNew" data-id="purchase">${ic('plus')}新建采购单</button>` : ''}</div></div>
   ${todoItems.length || _invRemCount ? `<div class="card mb dash-todo-bar" id="dashTodayTodoBar"><b>截至今日待处理</b>${[
     _effCanOpenSales && (canSalesCard || can('inv.out')) ? `<button type="button" class="dash-todo-chip" data-act="goFilter" data-id="sales|status|待发货">待发货 <b>${toShip}</b></button>` : (!_effCanOpenSales && !_wpNoSales && _canOpenInv && can('inv.out') ? `<button type="button" class="dash-todo-chip" data-act="goInvTodo" data-id="out">待出库 <b>${toShip}</b></button>` : ''),
@@ -4333,10 +4413,13 @@ function renderCommandCenterDashboard(env) {
     if (Math.abs(q) > 1e-8) _addUnitMap(scopedStockQtyMap, _unitOfProd(p), q);
   }
   const scopedQtyFmt = _fmtUnitAgg(scopedStockQtyMap, '0');
-  const lowScoped = canInvCard ? scopedProducts.filter(p => {
-    const saf = Number(p.safety || 0);
-    return saf > 0 && prodQtyInScope(p) < saf;
-  }) : [];
+  const _lsScopeCc = typeof effectiveLowStockScopeWhIds === 'function' ? effectiveLowStockScopeWhIds({ wh: fWh }) : (fWh ? new Set([fWh]) : null);
+  const lowScoped = canInvCard ? (typeof effectiveLowStockAlerts === 'function'
+    ? effectiveLowStockAlerts({ wh: fWh }).filter(prodMatchesCat)
+    : scopedProducts.filter(p => {
+        const saf = Number(p.safety || 0);
+        return saf > 0 && prodQtyInScope(p) < saf;
+      })) : [];
   const _emptyAgeSum = { buckets: [], totalAmount: 0, totalSku: 0, bucketSkuSum: 0, crossBucketSkuCount: 0, over1y: { skuCount: 0, qty: 0, amount: 0, pct: 0, qtyText: '0', qtyTitle: '0' }, estimatedSku: 0, unconfirmedSku: 0, unconfirmedQty: 0, unconfirmedAmount: 0, unconfirmedQtyText: '0', unconfirmedQtyTitle: '0', transferInSku: 0, zeroStockSku: 0, negStockSku: 0 };
   const ccAgeRows = canInvCard
     ? ((!fWh && !fCat && Array.isArray(env.dashAgeRows))
@@ -4538,7 +4621,7 @@ function renderCommandCenterDashboard(env) {
   const scrollOn = dyn.live && !dyn.paused && !dyn.eco && feedItems.length >= 6;
 
   // Header & controls
-  const centerTitle = isWhMode ? '仓储运营总控中心' : '经营运营总控中心';
+  const centerTitle = typeof dashboardMainTitle === 'function' ? dashboardMainTitle(isWhMode) : (isWhMode ? '仓储运营总控中心' : '经营运营总控中心');
   const companyLabel = esc(db.settings?.company || db.settings?.user || 'x.erp');
   const rangeOpts = [['30d', '近 30 天'], ['3m', '近 3 个月'], ['6m', '近 6 个月'], ['12m', '近 12 个月']];
   const cfgBtn = (typeof isAdmin === 'function' && isAdmin() && typeof go === 'function')
@@ -4553,7 +4636,7 @@ function renderCommandCenterDashboard(env) {
   if (_canOpenPur && (canPurCard || can('purchase.approve'))) todos.push(`<div class="dash-cc-todo" data-act="goFilter" data-id="purchase|status|待审核"><span class="dash-cc-kpi-ic">${ic('check')}</span><div><b>${toApprove}</b><small>待审采购</small></div></div>`);
   if (_canOpenPur && (canPurCard || can('inv.in'))) todos.push(`<div class="dash-cc-todo" data-act="goFilter" data-id="purchase|status|已审核"><span class="dash-cc-kpi-ic">${ic('box')}</span><div><b>${toIn}</b><small>待入库</small></div></div>`);
   if (db.settings?.inboundParcelConfig?.enabled && (isAdmin() || can('inv.view') || can('inv.in') || can('purchase'))) { const _ip = ipDashCounts(); todos.push(`<div class="dash-cc-todo" data-act="go" data-id="inboundParcels"><span class="dash-cc-kpi-ic" style="color:${_ip.stagnant ? 'var(--cc-warn)' : ''}">${ic('truck')}</span><div><b>${_ip.pending}</b><small>待签收快递${_ip.stagnant ? ` · 滞留 ${_ip.stagnant}` : ''}</small></div></div>`); }
-  if (canInvCard) todos.push(`<div class="dash-cc-todo" data-act="goFilter" data-id="products|stock|预警"><span class="dash-cc-kpi-ic" style="color:${lowScoped.length ? 'var(--cc-bad)' : 'var(--cc-ok)'}">${ic('alert')}</span><div><b>${lowScoped.length}</b><small>库存预警</small></div></div>`);
+  if (canInvCard) todos.push(`<div class="dash-cc-todo" data-act="${(typeof PAGES === 'undefined' || (PAGES.products && visiblePage(PAGES.products))) ? 'goFilter' : 'goInvTodo'}" data-id="${(typeof PAGES === 'undefined' || (PAGES.products && visiblePage(PAGES.products))) ? 'products|stock|预警' : 'low'}"><span class="dash-cc-kpi-ic" style="color:${lowScoped.length ? 'var(--cc-bad)' : 'var(--cc-ok)'}">${ic('alert')}</span><div><b>${lowScoped.length}</b><small>库存预警</small></div></div>`);
 
   const ccClasses = ['dash-cc', _dashFullscreen ? 'dash-fullscreen' : '', dyn.eco ? 'dash-eco' : '', dyn.paused ? 'dash-paused' : '', scrollOn ? 'dash-live-scroll' : ''].filter(Boolean).join(' ');
 
@@ -4562,7 +4645,7 @@ function renderCommandCenterDashboard(env) {
       <div class="dash-cc-brand">
         <div class="dash-cc-badge">${ic('dashboard')}</div>
         <div>
-          <div class="dash-cc-title">${centerTitle}</div>
+          <div class="dash-cc-title">${esc(centerTitle)}</div>
           <div class="dash-cc-sub">
             <span>${companyLabel}${isWhMode ? ' · 仓储口径' : ''}</span>
             <span class="dash-live-dot ${dyn.live && !dyn.paused ? 'on' : ''}"><i></i>${dyn.live ? (dyn.paused ? '动态已暂停' : `实时刷新 ${dyn.intervalSec}s`) : '静态模式（默认关闭动态）'}</span>
@@ -4659,8 +4742,9 @@ function renderCommandCenterDashboard(env) {
         const alertGoAttr = alertTab === 'stale' ? ageClick('stale') : alertTab === 'idle' ? ageClick('idle') : lowGoAttr;
         const alertTblHtml = alertTab === 'low'
           ? `<table class="dash-cc-tbl"><thead><tr><th>商品</th><th>仓库口径</th><th class="num">当前库存</th><th class="num">安全库存</th><th style="width:92px">充足率</th></tr></thead><tbody>${lowScoped.slice(0, 6).map(p => {
-              const curQ = prodQtyInScope(p), saf = Number(p.safety || 0) || 1, pct = Math.max(2, Math.min(100, Math.round(curQ / saf * 100)));
-              return `<tr><td style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.name)}">${esc(p.name)}</td><td style="color:var(--cc-muted)">${fWh ? esc((activeWhs.find(w => String(w.id) === fWh) || {}).name || '') : '全库'}</td><td class="num" style="color:var(--cc-bad);font-weight:700">${num(curQ)} ${esc(_unitOfProd(p))}</td><td class="num">${num(saf)}</td><td><div class="dash-cc-bar warn" style="margin:0"><i style="width:${pct}%"></i></div></td></tr>`;
+              const curQ = (typeof lowStockAlertQtyOf === 'function') ? lowStockAlertQtyOf(p, _lsScopeCc) : prodQtyInScope(p), saf = Number(p.safety || 0) || 1, pct = Math.max(2, Math.min(100, Math.round(curQ / saf * 100)));
+              const whLbl = fWh ? esc((activeWhs.find(w => String(w.id) === fWh) || {}).name || '') : (_lsScopeCc !== null ? (_lsScopeCc.size === 1 ? esc((activeWhs.find(w => String(w.id) === [..._lsScopeCc][0]) || {}).name || '指定仓') : `指定 ${_lsScopeCc.size} 仓`) : '全库');
+              return `<tr><td style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.name)}">${esc(p.name)}</td><td style="color:var(--cc-muted)">${whLbl}</td><td class="num" style="color:var(--cc-bad);font-weight:700">${num(curQ)} ${esc(_unitOfProd(p))}</td><td class="num">${num(saf)}</td><td><div class="dash-cc-bar warn" style="margin:0"><i style="width:${pct}%"></i></div></td></tr>`;
             }).join('') || `<tr><td colspan="5"><div class="dash-cc-empty">当前筛选范围内库存充足 ✨</div></td></tr>`}</tbody></table>`
           : `<table class="dash-cc-tbl"><thead><tr><th>商品</th><th class="num">当前库存</th><th class="num">未出库</th><th class="num">平均库龄</th><th>状态</th></tr></thead><tbody>${(alertTab === 'idle' ? ccIdleRows : ccStaleRows).slice(0, 6).map(r => {
               const curQ = r.stock ?? prodQtyInScope(r.p);
@@ -5412,7 +5496,7 @@ function pageProducts() {
     ${kpi('商品总数', db.products.length, 'box', 'primary')}
     ${kpi('商品分类', new Set(db.products.map(p => (typeof resolveCategory === 'function' ? resolveCategory(p.category, catCtx).path : p.category) || '未分类')).size, 'dashboard', 'purple')}
     ${!wpOn && co && sp ? kpi('平均毛利率', avgMarginText, 'coin', 'green') : kpi('缺货商品', db.products.filter(p => p.stock <= 0).length, 'coin', 'orange')}
-    ${kpi('库存预警', lowStock().length, 'alert', 'red')}
+    ${kpi('库存预警', (typeof effectiveLowStockAlerts === 'function' ? effectiveLowStockAlerts() : lowStock()).length, 'alert', 'red')}
   </div>
   <div class="card">${toolbar('products', {placeholder:'搜索编码 / 名称 / 品牌 / 规格', filters, buttons:btns})}${ambBanner}<div style="${_pShowTree ? 'display:flex;align-items:stretch' : ''}">${_pTreePanel}<div id="list-products" style="flex:1;min-width:0"></div></div></div>`;
   if (_pShowTree && $('#prodCatTreePanel')) {
@@ -6411,7 +6495,7 @@ function pageInventory() {
   const pend = db.stockDocs.filter(o => o.status === '待审核').length;
   const pendInPos = can('inv.in') ? (db.purchases || []).filter(o => o.status === '已审核') : [];
   const pendOutSos = can('inv.out') ? (db.sales || []).filter(o => o.status === '待发货') : [];
-  const lowProds = can('inv.view') ? lowStock() : [];
+  const lowProds = can('inv.view') ? (typeof effectiveLowStockAlerts === 'function' ? effectiveLowStockAlerts() : lowStock()) : [];
   const invTodoCnt = pendInPos.length + pendOutSos.length + lowProds.length;
   const rawTabList = [['stock', '库存总览'], ['todo', '待办任务' + (invTodoCnt ? ` <span class="nav-badge" style="position:static;margin-left:4px">${invTodoCnt}</span>` : '')], ['inbound', '入库管理'], ['outbound', '出库管理'], ['docs', '出入库单' + (pend ? ` <span class="nav-badge" style="position:static;margin-left:4px">${pend}</span>` : '')], ['transfer', '调拨单'], ['check', '盘点单'],
     ...(hasBatch ? [['batch', '批次 / 保质期' + (exp ? ` <span class="nav-badge" style="position:static;margin-left:4px">${exp}</span>` : '')]] : []), ['summary', '收发存汇总'], ['logs', '出入库流水'], ['aging', '库龄 / 呆滞'], ['statement', '往来对账'], ...(can('sales') || can('inv.view') ? [['custody', '客户存货']] : []), ['projects', '项目'],
@@ -6424,7 +6508,7 @@ function pageInventory() {
   $('#view').innerHTML = pageHead('库存管理', '实时库存、出入库单据、流水与盘点', head) + `
   <div class="grid g4 mb">
     ${kpi('库存总量', num(totalQty), 'box', 'primary', `<div class="trend"><span>${db.products.length} 个 SKU${multiWh() ? ' · ' + db.warehouses.length + ' 个仓库' : ''}</span></div>`)}
-    ${co ? kpi(`库存总值（成本${db.settings.costMethod === 'fifo' ? ' · FIFO' : ''}）`, moneyK(sum(db.products, p => p.stock * (p.cost || 0))), 'coin', 'green') : kpi('库存预警', lowStock().length, 'alert', 'red')}
+    ${co ? kpi(`库存总值（成本${db.settings.costMethod === 'fifo' ? ' · FIFO' : ''}）`, moneyK(sum(db.products, p => p.stock * (p.cost || 0))), 'coin', 'green') : kpi('库存预警', (typeof effectiveLowStockAlerts === 'function' ? effectiveLowStockAlerts() : lowStock()).length, 'alert', 'red')}
     ${kpi('本月入库', num(mIn), 'download', 'blue', `<div class="trend"><span>今日 +${num(tIn)}</span></div>`)}
     ${kpi('本月出库', num(mOut), 'upload', 'orange', `<div class="trend"><span>今日 -${num(tOut)}</span></div>`)}
   </div>
@@ -6475,6 +6559,8 @@ function pageInventory() {
     };
     const inSec = can('inv.in') ? `<div class="inv-todo-sec${sec === 'in' ? ' highlight' : ''}" id="invTodoIn" style="padding:12px 16px;border-bottom:1px solid var(--border)"><div class="line-head" style="margin-bottom:8px"><b>待入库采购单（${pendInPos.length}）</b><span class="sub-t" style="margin-left:8px">已审核待收货入库</span><button type="button" class="btn sm" data-act="docNew" data-id="in" style="margin-left:auto">新建入库单</button></div>${pendInPos.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>供应商</th><th>日期</th><th>商品</th><th>操作</th></tr></thead><tbody>${pendInPos.map(o => `<tr><td><b>${esc(o.no)}</b></td><td>${esc(partyName('purchase', o))}</td><td>${esc(o.date || '')}</td><td>${renderItemsBrief(o)}</td><td><button type="button" class="tbtn primary" data-act="inbound" data-id="purchase|${esc(o.id)}">去入库</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂无待入库采购单</div>'}</div>` : '';
     const outSec = can('inv.out') ? `<div class="inv-todo-sec${sec === 'out' ? ' highlight' : ''}" id="invTodoOut" style="padding:12px 16px;border-bottom:1px solid var(--border)"><div class="line-head" style="margin-bottom:8px"><b>待出库销售单（${pendOutSos.length}）</b><span class="sub-t" style="margin-left:8px">待发货出库任务</span><button type="button" class="btn sm" data-act="docNew" data-id="out" style="margin-left:auto">新建出库单</button></div>${pendOutSos.length ? `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>客户</th><th>日期</th><th>商品</th><th>操作</th></tr></thead><tbody>${pendOutSos.map(o => `<tr><td><b>${esc(o.no)}</b></td><td>${esc(partyName('sales', o))}</td><td>${esc(o.date || '')}</td><td>${renderItemsBrief(o)}</td><td><button type="button" class="tbtn primary" data-act="ship" data-id="sales|${esc(o.id)}">去出库</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="sub-t">暂无待出库销售单</div>'}</div>` : '';
+    const lowWhScope = typeof effectiveLowStockScopeWhIds === 'function' ? effectiveLowStockScopeWhIds() : null;
+    const lowQtyOf = p => (typeof lowStockAlertQtyOf === 'function' && lowWhScope !== null) ? lowStockAlertQtyOf(p, lowWhScope) : Number(p.stock || 0);
     const spLowData = typeof computeSupplyPipeline === 'function' ? computeSupplyPipeline('') : null;
     const spLowCfg = typeof supplyPipelineCfg === 'function' ? supplyPipelineCfg() : { replenishIncludePendingApproval: false };
     const lowFilterVal = ui.invLowCov || '';
@@ -6482,26 +6568,108 @@ function pageInventory() {
       ? ['未采购', '待审', '已订未发', '在途', '到货待入库', '补货仍不足']
       : ['未采购', '待审', '已审未收', '补货仍不足'];
     const lowFiltered = lowProds.filter(p => !lowFilterVal || (spLowData?.byProductId[p.id]?.coverageTag || '') === lowFilterVal);
+    if (!(ui.invLowSel instanceof Set)) ui.invLowSel = new Set();
+    const validLowIdSet = new Set(lowProds.map(p => p.id));
+    for (const sid of [...ui.invLowSel]) if (!validLowIdSet.has(sid)) ui.invLowSel.delete(sid);
+    const LOW_PAGE_SIZE = 20;
+    const lowPages = Math.max(1, Math.ceil(lowFiltered.length / LOW_PAGE_SIZE));
+    ui.invLowPage = Math.min(lowPages, Math.max(1, ui.invLowPage || 1));
+    const lowPageRows = lowFiltered.slice((ui.invLowPage - 1) * LOW_PAGE_SIZE, ui.invLowPage * LOW_PAGE_SIZE);
+    const lowPageAllOn = lowPageRows.length > 0 && lowPageRows.every(p => ui.invLowSel.has(p.id));
+    const lowPageSomeOn = lowPageRows.some(p => ui.invLowSel.has(p.id)) && !lowPageAllOn;
+    const lowFilteredIdSet = new Set(lowFiltered.map(p => p.id));
+    const lowSelAllIds = [...ui.invLowSel];
+    const lowSelHiddenCnt = lowSelAllIds.filter(id => !lowFilteredIdSet.has(id)).length;
+    const invDrafts = (typeof ME !== 'undefined' && ME)
+      ? (db.orderDrafts || []).filter(o => o.kind === 'inv.in' && o.creatorId === ME.id).slice().sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+      : [];
+    const invDraftsBar = can('inv.in') && invDrafts.length ? `<div id="invLowDraftsBar" style="margin:0 0 10px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel2)">
+      <div style="font-size:12px;font-weight:700;margin-bottom:6px">我的待核对入库草稿（${invDrafts.length}）<span class="sub-t" style="font-weight:400;margin-left:6px">草稿不改库存，请逐单打开核对数量后提交</span></div>
+      <div style="display:flex;flex-direction:column;gap:6px">${invDrafts.map(d => `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:space-between;padding:6px 8px;background:var(--card);border:1px solid var(--border);border-radius:8px">
+        <div style="min-width:0;flex:1"><b style="font-size:13px">${esc(d.title || '入库草稿')}</b><div class="sub-t">${esc(d.payload?.whName || whName(d.payload?.wh || ''))} · ${(d.payload?.items || []).length} 种商品 · ${esc(String(d.updatedAt || '').slice(0, 16).replace('T', ' '))}</div></div>
+        <div style="display:flex;gap:6px;flex-shrink:0"><button type="button" class="btn sm primary" data-open-inv-draft="${esc(d.id)}">打开入库单核对</button><button type="button" class="btn sm danger-text" data-del-inv-draft="${esc(d.id)}">删除草稿</button></div>
+      </div>`).join('')}</div></div>` : '';
     const lowPills = `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px">${['', ...lowOpts].map(opt => {
       const cnt = opt ? lowProds.filter(p => (spLowData?.byProductId[p.id]?.coverageTag || '') === opt).length : lowProds.length;
       return `<button type="button" class="btn sm${lowFilterVal === opt ? ' primary' : ''}" data-low-cov="${esc(opt)}">${esc(opt || '全部')} (${cnt})</button>`;
     }).join('')}</div>`;
-    const lowSec = can('inv.view') ? `<div class="inv-todo-sec${sec === 'low' ? ' highlight' : ''}" id="invTodoLow" style="padding:12px 16px"><div class="line-head" style="margin-bottom:8px"><b>库存预警商品（${lowProds.length}）</b><span class="sub-t" style="margin-left:8px">实物库存低于或等于安全库存（即使已下单，实物低库存预警仍保留）</span></div>${lowProds.length ? lowPills + `<div class="table-wrap"><table class="tbl compact"><thead><tr><th>商品</th><th class="num">现存</th><th class="num">安全库存</th><th>物理预警</th><th class="num">待审核（独立）</th><th class="num">采购在途 / 尚待收货</th><th>采购状态</th><th class="num">仍需补货</th><th>操作</th></tr></thead><tbody>${lowFiltered.length ? lowFiltered.map(p => {
+    const lowBatchBar = `<div id="invLowBatchBar" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;padding:8px 10px;border-radius:8px;background:var(--panel2);border:1px solid var(--border)">
+      <button type="button" class="btn sm" id="invLowSelPageBtn">${lowPageAllOn ? '取消本页' : '全选本页'}</button>
+      <button type="button" class="btn sm" id="invLowSelAllBtn">全选当前筛选 (${lowFiltered.length})</button>
+      <button type="button" class="btn sm" id="invLowSelClrBtn" ${lowSelAllIds.length ? '' : 'disabled'}>清空已选</button>
+      <span class="sub-t" id="invLowSelStat" style="margin-right:auto">已选 <b>${lowSelAllIds.length}</b> 项${lowSelHiddenCnt ? `（含当前筛选外 ${lowSelHiddenCnt} 项）` : ''}</span>
+      ${can('inv.in') ? `<button type="button" class="btn sm primary" id="invLowBatchDraftBtn" ${lowSelAllIds.length ? '' : 'disabled'}>批量生成入库草稿 (${lowSelAllIds.length})</button>` : ''}
+    </div>`;
+    const lowPager = lowFiltered.length > LOW_PAGE_SIZE ? `<div style="display:flex;gap:8px;align-items:center;justify-content:flex-end;margin-top:8px;flex-wrap:wrap">
+      <span class="sub-t">共 ${lowFiltered.length} 条 · 第 ${ui.invLowPage} / ${lowPages} 页</span>
+      <button type="button" class="btn sm" id="invLowPrevBtn" ${ui.invLowPage <= 1 ? 'disabled' : ''}>上一页</button>
+      <button type="button" class="btn sm" id="invLowNextBtn" ${ui.invLowPage >= lowPages ? 'disabled' : ''}>下一页</button>
+    </div>` : '';
+    const lowScopeNote = lowWhScope !== null
+      ? (lowWhScope.size === 1 ? ` · 当前仓口径：${esc(whName([...lowWhScope][0]))}` : ` · 当前 ${lowWhScope.size} 仓口径`)
+      : '';
+    const lowSec = can('inv.view') ? `<div class="inv-todo-sec${sec === 'low' ? ' highlight' : ''}" id="invTodoLow" style="padding:12px 16px"><div class="line-head" style="margin-bottom:8px"><b>库存预警商品（${lowProds.length}）</b><span class="sub-t" style="margin-left:8px">实物库存低于安全库存（即使已下单，实物低库存预警仍保留）${lowScopeNote}</span></div>${invDraftsBar}${lowProds.length ? lowPills + lowBatchBar + `<div class="table-wrap"><table class="tbl compact"><thead><tr><th style="width:36px;text-align:center"><input type="checkbox" id="invLowChkAllPage" aria-label="全选本页" ${lowPageAllOn ? 'checked' : ''}></th><th>商品</th><th class="num">现存</th><th class="num">安全库存</th><th>物理预警</th><th class="num">待审核（独立）</th><th class="num">采购在途 / 尚待收货</th><th>采购状态</th><th class="num">仍需补货</th><th>操作</th></tr></thead><tbody>${lowPageRows.length ? lowPageRows.map(p => {
       const sp = spLowData ? spLowData.byProductId[p.id] : null;
+      const pq = lowQtyOf(p);
       const deduct = sp ? (spLowCfg.replenishIncludePendingApproval ? sp.cumulativePendingQty + sp.pendingApprovalQty : sp.cumulativePendingQty) : 0;
-      const stillNeed = Math.max(0, +(Math.max(0, (+p.safety || 0) - (+p.stock || 0) - deduct)).toFixed(4));
-      return `<tr><td><b>${esc(p.name)}</b><div class="sub-t">${esc(p.sku || '')}</div></td>
-        <td class="num"><b>${num(p.stock)}</b> ${esc(p.unit || '')}</td>
+      const stillNeed = Math.max(0, +(Math.max(0, (+p.safety || 0) - pq - deduct)).toFixed(4));
+      return `<tr><td style="text-align:center"><input type="checkbox" class="inv-low-chk" data-low-id="${esc(p.id)}" ${ui.invLowSel.has(p.id) ? 'checked' : ''}></td>
+        <td><b>${esc(p.name)}</b><div class="sub-t">${esc(p.sku || '')}</div></td>
+        <td class="num"><b>${num(pq)}</b> ${esc(p.unit || '')}</td>
         <td class="num">${num(p.safety)}</td>
-        <td>${badge(...stockStatus(p))}</td>
+        <td>${badge(...stockStatus({ ...p, stock: pq }))}</td>
         <td class="num">${sp && sp.pendingApprovalQty > 1e-6 ? `<a class="link" data-act="supplyDetail" data-id="${esc(p.id)}|">${num(sp.pendingApprovalQty)}</a>` : '<span class="sub-t">-</span>'}</td>
         <td class="num">${sp ? supplySummaryCell(sp, '', { shipOn: spLowData.supplierShipmentEnabled, hideTag: true, hidePending: true }) : '-'}</td>
         <td>${sp && sp.coverageTag ? supplyTagBadge(sp.coverageTag) : '<span class="sub-t">-</span>'}</td>
         <td class="num ${stillNeed > 1e-6 ? 'neg' : 'sub-t'}">${stillNeed > 1e-6 ? num(stillNeed) : '0'}</td>
         <td><div class="ops">${can('inv.in') ? tbtn('去入库', 'stock', 'in|' + p.id, 'primary') : ''}${tbtn('流水', 'prodLogs', p.id)}</div></td></tr>`;
-    }).join('') : `<tr><td colspan="9" class="sub-t" style="text-align:center;padding:16px">当前筛选下无预警商品</td></tr>`}</tbody></table></div>` : '<div class="sub-t">库存充足，暂无预警商品</div>'}</div>` : '';
+    }).join('') : `<tr><td colspan="10" class="sub-t" style="text-align:center;padding:16px">当前筛选下无预警商品</td></tr>`}</tbody></table></div>` + lowPager : '<div class="sub-t">库存充足，暂无预警商品</div>'}</div>` : '';
     $('#invCard').innerHTML = (inSec + outSec + lowSec) || '<div class="empty">暂无待办任务</div>';
-    $('#invCard').querySelectorAll('[data-low-cov]').forEach(btn => { btn.onclick = () => { ui.invLowCov = btn.dataset.lowCov || ''; render(); }; });
+    if ($('#invLowChkAllPage')) $('#invLowChkAllPage').indeterminate = lowPageSomeOn;
+    $('#invCard').querySelectorAll('[data-low-cov]').forEach(btn => { btn.onclick = () => { ui.invLowCov = btn.dataset.lowCov || ''; ui.invLowPage = 1; render(); }; });
+    $('#invCard').querySelectorAll('.inv-low-chk').forEach(cb => {
+      cb.onchange = () => {
+        if (cb.checked) ui.invLowSel.add(cb.dataset.lowId);
+        else ui.invLowSel.delete(cb.dataset.lowId);
+        render();
+      };
+    });
+    if ($('#invLowChkAllPage')) $('#invLowChkAllPage').onchange = e => {
+      lowPageRows.forEach(p => { if (e.target.checked) ui.invLowSel.add(p.id); else ui.invLowSel.delete(p.id); });
+      render();
+    };
+    if ($('#invLowSelPageBtn')) $('#invLowSelPageBtn').onclick = () => {
+      lowPageRows.forEach(p => { if (lowPageAllOn) ui.invLowSel.delete(p.id); else ui.invLowSel.add(p.id); });
+      render();
+    };
+    if ($('#invLowSelAllBtn')) $('#invLowSelAllBtn').onclick = () => {
+      lowFiltered.forEach(p => ui.invLowSel.add(p.id));
+      render();
+    };
+    if ($('#invLowSelClrBtn')) $('#invLowSelClrBtn').onclick = () => { ui.invLowSel.clear(); render(); };
+    if ($('#invLowPrevBtn')) $('#invLowPrevBtn').onclick = () => { ui.invLowPage = Math.max(1, ui.invLowPage - 1); render(); };
+    if ($('#invLowNextBtn')) $('#invLowNextBtn').onclick = () => { ui.invLowPage = Math.min(lowPages, ui.invLowPage + 1); render(); };
+    if ($('#invLowBatchDraftBtn')) $('#invLowBatchDraftBtn').onclick = () => {
+      if (typeof openLowStockBatchDraftModal === 'function') openLowStockBatchDraftModal([...ui.invLowSel]);
+    };
+    $('#invCard').querySelectorAll('[data-open-inv-draft]').forEach(btn => {
+      btn.onclick = () => {
+        const d = invDrafts.find(x => x.id === btn.dataset.openInvDraft);
+        if (d) docModal('in', null, d.payload?.type || '采购入库', { _draftId: d.id, _draftVersion: d.version, ...d.payload });
+      };
+    });
+    $('#invCard').querySelectorAll('[data-del-inv-draft]').forEach(btn => {
+      btn.onclick = () => {
+        const d = invDrafts.find(x => x.id === btn.dataset.delInvDraft);
+        if (!d) return;
+        confirmBox(`确定删除草稿「${esc(d.title || '入库草稿')}」吗？不会影响库存或单据。`, async () => {
+          await api('DELETE', '/api/order-drafts/' + d.id, { version: d.version });
+          await reload();
+          toast('草稿已删除');
+          render();
+        });
+      };
+    });
     if (sec) setTimeout(() => { const el = $('#invTodo' + ({in:'In',out:'Out',low:'Low'}[sec] || '')); el?.scrollIntoView?.({ block: 'nearest' }); }, 0);
   } else if (ui.invTab === 'inbound') {
     const mo = co || sp;
@@ -7751,12 +7919,15 @@ function docModal(dir, productId, type0, src, editDoc) {
     return +(spec != null ? spec * rate : own != null ? own : (p.price || 0) * rate).toFixed(4);
   };
   if (pre) {  // 从修改 / 重开的单据带入原单的类型、单位、明细
+    const isFromDraft = !!(!editDoc && src && src._draftId);
     type0 = pre.type; draft.wh = pre.wh || draft.wh;
     if (editDoc && editDoc.srcOrderId) { draft.srcOrderId = editDoc.srcOrderId; draft.srcOrderKind = editDoc.srcOrderKind || ''; }
     pre.items.filter(i => byId(db.products, i.productId)).forEach(i => {
       const p = byId(db.products, i.productId), u = lineUnit(i, p);
       const defSale = dir === 'out' ? (i.sale != null ? +(i.usale ?? i.sale * (i.rate || 1)).toFixed(4) : salePriceFor(p, u, pre.party || '')) : '';
-      draft.items.push({...blank(), sourceLine:i.sourceLine, sourceLineId:i.sourceLineId, productId:i.productId, unit:u, qty:lineQty(i), price:(co || (editDoc && editDoc.srcOrderId)) ? +((dir === 'in' && i.price != null ? i.price : p.cost || 0) * (i.rate || 1)).toFixed(6) : '', sale:defSale, saleAuto:dir === 'out' && i.sale == null, note:i.note || '',
+      const rowQty = isFromDraft ? (i.qty === '' || i.qty == null ? '' : lineQty(i)) : lineQty(i);
+      const rowPrice = isFromDraft ? (co && i.price !== '' && i.price != null ? +i.price : '') : ((co || (editDoc && editDoc.srcOrderId)) ? +((dir === 'in' && i.price != null ? i.price : p.cost || 0) * (i.rate || 1)).toFixed(6) : '');
+      draft.items.push({...blank(), sourceLine:i.sourceLine, sourceLineId:i.sourceLineId, productId:i.productId, unit:u, qty:rowQty, _suggestedGap:isFromDraft ? (Number(i.suggestedGap) || 0) : 0, price:rowPrice, sale:defSale, saleAuto:dir === 'out' && i.sale == null, note:i.note || '',
         preferBatch:(i.preferBatch && i.preferBatch.id) || i.preferBatch || '',
         batchNo:(i.batch || {}).no || '', prodDate:(i.batch || {}).prodDate || '', expDate:(i.batch || {}).expDate || '', serials:(i.serials || []).join('\n')});
     });
@@ -7765,8 +7936,9 @@ function docModal(dir, productId, type0, src, editDoc) {
   if (!draft.items.length) draft.items.push(p0 ? {...blank(), productId:p0.id, unit:p0.unit, price:co && p0.cost != null ? p0.cost : '', sale:dir === 'out' ? salePriceFor(p0, p0.unit, '') : '', saleAuto:dir === 'out'} : blank());
   const batchCol = db.products.some(p => p.batch);
   const estOn = dir === 'out' && shipOn() && (can('ship.view') || can('ship.edit'));
-  openModal(`${modalHead((editDoc ? '修改' : src ? '重开' : '新建') + docTitle(dir) + (editDoc ? ' · ' + editDoc.no : ''))}
-  <div class="m-body"><div class="form-grid">
+  const isDraftMode = !!(!editDoc && src && src._draftId);
+  openModal(`${modalHead((editDoc ? '修改' : isDraftMode ? '核对草稿并' : src ? '重开' : '新建') + docTitle(dir) + (editDoc ? ' · ' + editDoc.no : ''))}
+  <div class="m-body">${isDraftMode ? `<div class="tip-line" style="margin:0 0 12px;background:var(--primary-soft)">此为库存预警生成的入库草稿，数量默认留空（不按安全库存自动过账）。请逐行人工核对并填写实际入库数量、单位、仓库、批号和来源后再提交或审批；保存成功后将自动清理此草稿。</div>` : ''}<div class="form-grid">
     <label class="field"><span>${dir === 'in' ? '入库' : '出库'}类型 <i>*</i></span><select id="dType">${types.map(t => `<option ${t === type0 ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
     <div class="field" id="dSrcField" style="display:none"><span>来源订单（只显示还有未执行数量的单）</span><div id="dSrcWrap"></div></div>
     <label class="field"><span>单据日期${can('inv.backdate') ? '' : '（仅限当天）'}</span><input type="date" id="dDate" value="${editDoc ? editDoc.date : today()}" max="${today()}" ${can('inv.backdate') ? '' : 'disabled'}></label>
@@ -7932,7 +8104,7 @@ function docModal(dir, productId, type0, src, editDoc) {
       <td><input class="item-in" data-combo="product" autocomplete="off" data-i="${i}" data-k="product" value="${p ? esc(prodLabel(p)) : (it.autoCreateProduct ? esc(it.productName || '') : '')}" placeholder="${dir === 'in' && can('prod.edit') ? '编码 / 条码 / 名称（新名称自动建档）' : '编码 / 条码 / 名称'}">${!p && it.autoCreateProduct && it.productName ? '<div class="sub-t"><span class="badge blue plain">新商品·入库自动建档</span></div>' : ''}</td>
       <td>${unitSel(p, it.unit, i)}</td>
       <td class="num scell ${p && dir === 'out' && have < baseQ(it) ? 'neg' : ''}" title="${p ? esc(stockText(p, have)) : ''}">${p ? inUnit(have, p, it.unit) : ''}</td>
-      <td><input type="number" inputmode="${p && p.dec ? 'decimal' : 'numeric'}" min="${p && p.dec ? '0.0001' : '1'}" step="${p && p.dec ? 'any' : '1'}" data-i="${i}" data-k="qty" value="${it.qty}"></td>
+      <td><input type="number" inputmode="${p && p.dec ? 'decimal' : 'numeric'}" min="${p && p.dec ? '0.0001' : '1'}" step="${p && p.dec ? 'any' : '1'}" data-i="${i}" data-k="qty" value="${it.qty}"${it._suggestedGap > 0 ? ` placeholder="参考缺口 ${it._suggestedGap}" title="安全库存参考缺口 ${it._suggestedGap}，请填写实际入库数量"` : (it.qty === '' ? ' placeholder="待填数量"' : '')}></td>
       ${dir === 'in'
         ? (co ? `<td><input type="number" min="0" step="any" data-i="${i}" data-k="price" value="${it.price}"></td><td class="num sub">${money(lineAmt(it))}</td>` : '')
         : `${co ? `<td class="num sub-t" title="${db.settings.costMethod === 'fifo' ? '库存按先进先出成本出库' : '库存按移动加权成本出库'}">${p ? globalCnyMoney((p.cost || 0) * rateOf(p, it.unit)) : ''}</td>` : ''}${showAmt ? `<td><input type="number" min="0" step="any" data-i="${i}" data-k="sale" value="${it.sale}" placeholder="${p ? '默认售价 ' + fmtPrice(outSalePrice(p, it.unit)) : '0'}"></td><td class="num sub">${money(lineAmt(it))}</td>` : ''}`}
@@ -8158,6 +8330,9 @@ function docModal(dir, productId, type0, src, editDoc) {
     const snTotal = items.reduce((n, i) => n + ((byId(db.products, i.productId) || {}).serial ? snList(i.serials).length : 0), 0);
     const r = await mutate(editDoc ? 'PUT' : 'POST', editDoc ? '/api/stockdocs/' + editDoc.id : '/api/stockdocs', body, r => docTitle(dir) + (editDoc ? '已修改：' : r.status === '待审核' ? '已提交审核：' : '已保存：') + r.no + (snTotal ? `（共${dir === 'in' ? '入库' : '出库'}序列号 ${snTotal} 件）` : ''));
     if (!r) { $('#dSave').disabled = false; if ($('#dSavePrint')) $('#dSavePrint').disabled = false; return; }
+    if (!editDoc && src && src._draftId) {
+      try { await api('DELETE', '/api/order-drafts/' + src._draftId, { version: src._draftVersion }); await reload(); } catch (e) {}
+    }
     ui.invTab = 'docs'; if (current() === 'inventory') render();
     if (andPrint) docPrint(r.id);
     if (shipNext) shipModal({srcType:'out', srcId:r.id, carrierId});
@@ -13999,7 +14174,7 @@ function transferModal() {
     tb.innerHTML = draft.items.map((it, i) => { const p = it.productId && byId(db.products, it.productId); return `<tr>
       <td><input class="item-in" data-combo="product" autocomplete="off" data-i="${i}" data-k="product" value="${p ? esc(prodLabel(p)) : ''}" placeholder="编码 / 条码 / 名称"></td><td>${unitSel(p, it.unit, i)}</td>
       <td class="num ${p && whQty(p, draft.from) < baseQ(it) ? 'neg' : ''}">${p ? whQty(p, draft.from) : ''}</td><td class="num sub-t">${p ? whQty(p, draft.to) : ''}</td>
-      <td><input type="number" inputmode="${p && p.dec ? 'decimal' : 'numeric'}" min="${p && p.dec ? '0.0001' : '1'}" step="${p && p.dec ? 'any' : '1'}" data-i="${i}" data-k="qty" value="${it.qty}"></td>${snCol ? `<td>${snCell(p, it, i, 'out', draft.from, baseQ(it))}</td>` : ''}<td><input data-i="${i}" data-k="note" value="${esc(it.note)}"></td>
+      <td><input type="number" inputmode="${p && p.dec ? 'decimal' : 'numeric'}" min="${p && p.dec ? '0.0001' : '1'}" step="${p && p.dec ? 'any' : '1'}" data-i="${i}" data-k="qty" value="${it.qty}"${it._suggestedGap > 0 ? ` placeholder="参考缺口 ${it._suggestedGap}" title="安全库存参考缺口 ${it._suggestedGap}，请填写实际入库数量"` : (it.qty === '' ? ' placeholder="待填数量"' : '')}></td>${snCol ? `<td>${snCell(p, it, i, 'out', draft.from, baseQ(it))}</td>` : ''}<td><input data-i="${i}" data-k="note" value="${esc(it.note)}"></td>
       <td><button class="icon-btn sm" data-del="${i}">${ic('trash')}</button></td></tr>`; }).join('');
     $('#tQty').textContent = num(sum(draft.items.filter(i => i.productId), i => +i.qty || 0));
     if (focusLast) focusComboRow(tb);
@@ -28883,13 +29058,46 @@ function pageSettings() {
       <div style="margin-top:14px;text-align:right"><button class="btn primary" data-act="saveModules" ${wpCur ? 'disabled' : ''}>${ic('check')}保存模块设置</button></div>
       ${wpCur ? '' : `<div class="setting-row" style="margin-top:12px;border-top:1px solid var(--border);padding-top:12px"><div class="sr-group"><b>BigSeller 产品调价试点 PoC（默认关闭）</b><small>尚缺原始未重存产品表样本，仅用于内部隔离试点调价导出与文件内容核对；库存同步暂不投入</small></div><label class="chk"><input type="checkbox" id="sBsPoc" ${st.bigSellerPocEnabled ? 'checked' : ''} data-act="toggleBsPoc">开启试点入口</label></div>`}
     </div></div>
-    ${(!wpCur || (typeof wpAllowsPage === 'function' && wpAllowsPage('dashboard'))) ? `<div class="card" id="setDashDefaultTheme" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>工作台默认主题</h3></div><div class="card-body">
+    ${(!wpCur || (typeof wpAllowsPage === 'function' && wpAllowsPage('dashboard'))) ? `<div class="card" id="setDashDefaultTheme" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>工作台 / 看板设置</h3></div><div class="card-body">
       <p class="sub-t" style="margin-bottom:10px">设置本账套所有具备工作台访问权限用户的默认看板主题，跨浏览器、重登与刷新均默认生效，不受旧浏览器本地缓存影响。用户仍可在当前会话内临时切换主题，重新打开或刷新后恢复为本账套默认；选「未设置」则沿用各用户本机个人偏好。</p>
-      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px">
         <label class="field" style="flex:1;min-width:220px;max-width:340px;margin:0"><select id="sDashDefaultTheme"><option value="" ${!['classic', 'tech', 'luxury'].includes(st.dashboardDefaultTheme) ? 'selected' : ''}>未设置（沿用个人偏好，默认）</option><option value="classic" ${st.dashboardDefaultTheme === 'classic' ? 'selected' : ''}>经典商务</option><option value="tech" ${st.dashboardDefaultTheme === 'tech' ? 'selected' : ''}>科技总控</option><option value="luxury" ${st.dashboardDefaultTheme === 'luxury' ? 'selected' : ''}>极简高级</option></select></label>
         <button type="button" class="btn primary" data-act="saveDashDefaultTheme">${ic('check')}保存默认主题</button>
       </div>
+      <div style="border-top:1px solid var(--border);padding-top:12px">
+        <b style="display:block;margin-bottom:4px">工作台主标题（留空使用默认标题）</b>
+        <p class="sub-t" style="margin-bottom:10px">仅影响当前账套的经典商务、科技总控、极简高级与全屏看板主标题；其他账套保持独立。</p>
+        <div class="form-grid" style="margin-bottom:10px">
+          <label class="field"><span>仓储模式标题</span><input id="sDashTitleWh" maxlength="40" value="${esc(st.dashboardTitles?.warehouse || '')}" placeholder="仓储运营总控中心"></label>
+          <label class="field"><span>经营模式标题</span><input id="sDashTitleBiz" maxlength="40" value="${esc(st.dashboardTitles?.business || '')}" placeholder="经营运营总控中心"></label>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+          <button type="button" class="btn" id="sDashTitleResetBtn" data-act="resetDashTitles">恢复默认标题</button>
+          <button type="button" class="btn primary" id="sDashTitleSaveBtn" data-act="saveDashTitles">${ic('check')}保存标题</button>
+        </div>
+      </div>
     </div></div>
+    ${isAdmin() ? `<div class="card" id="setLowStockAlertNotify" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>库存预警接收设置（可选）</h3></div><div class="card-body">
+      <p class="sub-t" style="margin-bottom:10px">默认关闭（沿用现有提醒规则：所有有权限用户按各自获准仓库看到库存预警）。启用后仅过滤工作台、右上角铃铛与库存待办中的预警提醒展示，<b>不会扩大任何账号的数据或操作权限</b>。</p>
+      <label class="chk" style="margin-bottom:10px"><input type="checkbox" id="lsnEnabled" ${st.lowStockAlertNotifyConfig?.enabled ? 'checked' : ''}>启用自定义库存预警接收范围</label>
+      <div id="lsnCfgBody" style="${st.lowStockAlertNotifyConfig?.enabled ? '' : 'display:none'}">
+        <div class="form-grid" style="margin-bottom:10px">
+          <label class="field"><span>接收人员范围</span><select id="lsnMode"><option value="all" ${(st.lowStockAlertNotifyConfig?.recipientMode || 'all') !== 'selected' ? 'selected' : ''}>全部有权限人员</option><option value="selected" ${st.lowStockAlertNotifyConfig?.recipientMode === 'selected' ? 'selected' : ''}>仅指定角色或人员</option></select></label>
+        </div>
+        <div id="lsnRecPanel" style="${st.lowStockAlertNotifyConfig?.recipientMode === 'selected' ? '' : 'display:none'};margin-bottom:10px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2)">
+          <div style="font-size:12px;font-weight:700;margin-bottom:6px">接收角色（任一命中即接收）</div>
+          <div id="lsnRolesBox" style="display:flex;flex-wrap:wrap;gap:6px 16px;margin-bottom:10px"><span class="sub-t">加载角色中…</span></div>
+          <div style="font-size:12px;font-weight:700;margin-bottom:6px">接收人员（任一命中即接收）</div>
+          <div id="lsnUsersBox" style="display:flex;flex-wrap:wrap;gap:6px 16px"><span class="sub-t">加载成员中…</span></div>
+          <div id="lsnEmptyWarn" class="sub-t" style="color:var(--orange);margin-top:6px;display:none">提示：当前未勾选任何角色或人员，启用后将无人收到库存预警提醒。</div>
+        </div>
+        <div style="padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2);margin-bottom:10px">
+          <div style="font-size:12px;font-weight:700;margin-bottom:6px">预警仓库过滤范围（不勾选表示按各账号自身已授权仓库）</div>
+          <div id="lsnWhsBox" style="display:flex;flex-wrap:wrap;gap:6px 16px">${((typeof whs === 'function' ? whs() : (db.warehouses || [])).filter(w => w && !w.archived && !w.systemTransit)).map(w => `<label class="chk" style="margin:0"><input type="checkbox" name="lsnWh" value="${esc(w.id)}" ${(st.lowStockAlertNotifyConfig?.whIds || []).includes(w.id) ? 'checked' : ''}>${esc(w.name)}</label>`).join('') || '<span class="sub-t">暂无可用仓库</span>'}</div>
+        </div>
+      </div>
+      <div style="text-align:right"><button type="button" class="btn primary" id="lsnSaveBtn">${ic('check')}保存预警接收设置</button></div>
+    </div></div>` : ''}
     <div class="card" id="setDashCards" data-set-scope="company" style="margin-top:16px"><div class="card-head"><h3>工作台首页指标卡片</h3></div><div class="card-body">
       <p class="sub-t" style="margin-bottom:10px">管理员可自由选择 1～8 个工作台首页指标卡并调整显示顺序（适用所有用户，仍严格受角色权限与金额隐藏开关控制）。</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
@@ -29162,6 +29370,7 @@ function pageSettings() {
       } catch (err) { toast(err.message || '保存失败', 'error'); }
     };
     if ($('#netIpv6Box')) loadNetworkIpv6Setting();
+    if ($('#setLowStockAlertNotify') && isAdmin() && typeof initLowStockAlertNotifySettings === 'function') initLowStockAlertNotifySettings();
     $('#setBody')?.addEventListener('click', e => {
       const btn = e.target.closest?.('[data-act^="save"], #fxSave, #fxReset');
       if (!btn) return;
@@ -32731,7 +32940,7 @@ function openShipmentDetailModal(s) {
 const NAV = [
   {id:'dashboard', label:'工作台', icon:'dashboard', fn:pageDashboard, perm:'dashboard'},
   {group:'业务管理'},
-  {id:'inventory', label:'库存管理', icon:'warehouse', fn:pageInventory, badge:() => lowStock().length, perm:['inv.view','inv.in','inv.out','inv.check','inv.checkpost']},
+  {id:'inventory', label:'库存管理', icon:'warehouse', fn:pageInventory, badge:() => (typeof effectiveLowStockAlerts === 'function' ? effectiveLowStockAlerts() : lowStock()).length, perm:['inv.view','inv.in','inv.out','inv.check','inv.checkpost']},
   {id:'projects', label:'项目管理', icon:'file', fn:pageProjectManagement, perm:'project.view'},
   {id:'production', label:'生产订单', icon:'box', fn:pageProduction, perm:'production.view'},
   {id:'products', label:'商品管理', icon:'box', fn:pageProducts, perm:'prod.view'},
@@ -32794,7 +33003,7 @@ function mobGridCatalog() {
     ];
     return { core: lite.filter(mobTileAllowed), ext: [] };
   }
-  const lowCnt = (isAdmin() || can('inv.view') || can('prod.view')) ? lowStock().length : 0;
+  const lowCnt = (isAdmin() || can('inv.view') || can('prod.view')) ? (typeof effectiveLowStockAlerts === 'function' ? effectiveLowStockAlerts() : lowStock()).length : 0;
   const toShipCnt = can('sales') ? (db.sales || []).filter(o => o.status === '待发货').length : 0;
   const toApprCnt = can('purchase') ? (db.purchases || []).filter(o => o.status === '待审核').length : 0;
   const repOpenCnt = ((db.settings.modules || []).includes('repairs') && ['sales','inv.out','finance'].some(can)) ? (db.repairOrders || []).filter(r => !['已交付','已作废'].includes(r.status)).length : 0;
@@ -32838,8 +33047,8 @@ function mobTodoChips() {
   if (can('purchase') || can('purchase.approve')) { const n = (db.purchases || []).filter(o => o.status === '待审核').length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goFilter" data-id="purchase|status|待审核">待审采购 <b>${n}</b></button>`); }
   if (PAGES.purchase && visiblePage(PAGES.purchase) && (can('purchase') || can('inv.in'))) { const n = (db.purchases || []).filter(o => o.status === '已审核').length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goFilter" data-id="purchase|status|已审核">待入库 <b>${n}</b></button>`); }
   else if (PAGES.inventory && visiblePage(PAGES.inventory) && can('inv.in')) { const n = (db.purchases || []).filter(o => o.status === '已审核').length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goInvTodo" data-id="in">待入库 <b>${n}</b></button>`); }
-  if (PAGES.products && visiblePage(PAGES.products) && (isAdmin() || can('inv.view') || can('prod.view'))) { const n = lowStock().length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goFilter" data-id="products|stock|预警">库存预警 <b>${n}</b></button>`); }
-  else if (PAGES.inventory && visiblePage(PAGES.inventory) && can('inv.view')) { const n = lowStock().length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goInvTodo" data-id="low">库存预警 <b>${n}</b></button>`); }
+  if (PAGES.products && visiblePage(PAGES.products) && (isAdmin() || can('inv.view') || can('prod.view'))) { const n = (typeof effectiveLowStockAlerts === 'function' ? effectiveLowStockAlerts() : lowStock()).length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goFilter" data-id="products|stock|预警">库存预警 <b>${n}</b></button>`); }
+  else if (PAGES.inventory && visiblePage(PAGES.inventory) && can('inv.view')) { const n = (typeof effectiveLowStockAlerts === 'function' ? effectiveLowStockAlerts() : lowStock()).length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="goInvTodo" data-id="low">库存预警 <b>${n}</b></button>`); }
   if ((db.settings.modules || []).includes('repairs') && ['sales','inv.out','finance'].some(can)) { const n = (db.repairOrders || []).filter(r => !['已交付','已作废'].includes(r.status)).length; if (n) chips.push(`<button type="button" class="mob-todo-chip" data-act="go" data-id="repairs">待处理维修 <b>${n}</b></button>`); }
   if (db.settings?.inboundParcelConfig?.enabled && (isAdmin() || ['inv.view','inv.in','purchase'].some(can))) { const _ip = ipDashCounts(); if (_ip.pending) chips.push(`<button type="button" class="mob-todo-chip" data-act="go" data-id="inboundParcels">待签收快递 <b>${_ip.pending}</b>${_ip.stagnant ? ` · 滞留 ${_ip.stagnant}` : ''}</button>`); }
   return chips;
@@ -33016,13 +33225,17 @@ function renderMobileGridHome() {
   const coreHtml = orderedCore.length ? `<section class="mob-grid-sec" id="mobGridHome"><div class="mob-grid">${orderedCore.map(renderMobTileHtml).join('')}</div></section>` : `<section class="mob-grid-sec" id="mobGridHome"><div class="empty"><p>当前账号暂无常用快捷入口，请点击左上角「更多」或底部「基础」查看可用菜单。</p></div></section>`;
   const extHtml = orderedExt.length ? `<section class="mob-grid-sec"><div class="mob-grid-sec-h">更多业务模块</div><div class="mob-grid">${orderedExt.map(renderMobTileHtml).join('')}</div></section>` : '';
   const classicBtn = ((!activeWp() || wpAllowsPage('dashboard')) && (isAdmin() || can('dashboard'))) ? `<div class="mob-grid-foot"><button type="button" class="btn sm" data-act="mobHomeMode" data-id="classic">${ic('chart')}切换经典工作台（KPI 与图表）</button></div>` : '';
-  $('#view').innerHTML = todoHtml + coreHtml + extHtml + classicBtn;
+  const _mobIsWh = (typeof hasMod === 'function' ? !hasMod('sales') : false) || !(typeof can === 'function' && (can('sales') || can('finance')));
+  const _mobDt = db?.settings?.dashboardTitles || {};
+  const _mobCustomTitle = String((_mobIsWh ? _mobDt.warehouse : _mobDt.business) || '').trim();
+  const _mobTitleHtml = _mobCustomTitle ? `<div id="mobDashMainTitle" style="padding:10px 14px 4px;font-size:15px;font-weight:700;color:var(--text)">${esc(_mobCustomTitle)}</div>` : '';
+  $('#view').innerHTML = _mobTitleHtml + todoHtml + coreHtml + extHtml + classicBtn;
 }
 function renderMobileTabbar() {
   const bar = document.getElementById('mobTabbar');
   if (!bar || !isMobileEdition() || !ME) return;
   const p = current();
-  const lowCnt = (isAdmin() || can('inv.view') || can('prod.view')) ? lowStock().length : 0;
+  const lowCnt = (isAdmin() || can('inv.view') || can('prod.view')) ? (typeof effectiveLowStockAlerts === 'function' ? effectiveLowStockAlerts() : lowStock()).length : 0;
   const toShip = can('sales') ? (db.sales || []).filter(o => o.status === '待发货').length : 0;
   const tabs = [
     { id: 'home', label: '首页', icon: 'dashboard', active: p === 'dashboard', run: () => go('dashboard') },
@@ -33647,7 +33860,8 @@ function workbenchModal(tab = 'calendar', ym0) {
   }
 }
 function updateBell() {
-  const low = can('inv.view') ? lowStock() : [], ship = can('sales') ? db.sales.filter(o => o.status === '待发货') : [], appr = can('purchase') ? db.purchases.filter(o => o.status === '待审核') : [];
+  const lowScopeBell = typeof effectiveLowStockScopeWhIds === 'function' ? effectiveLowStockScopeWhIds() : null;
+  const low = can('inv.view') ? (typeof effectiveLowStockAlerts === 'function' ? effectiveLowStockAlerts() : lowStock()) : [], ship = can('sales') ? db.sales.filter(o => o.status === '待发货') : [], appr = can('purchase') ? db.purchases.filter(o => o.status === '待审核') : [];
   const exps = can('inv.view') ? db.batches.filter(b => b.qty > 0 && b.expDate && daysLeft(b.expDate) <= expiryDays()) : [], expired = exps.filter(b => daysLeft(b.expDate) < 0);
   const docAppr = can('inv.approve') ? db.stockDocs.filter(o => o.status === '待审核') : [], rejected = db.stockDocs.filter(o => o.status === '已驳回' && o.creatorId === ME.id);
   const td = today();
@@ -33665,8 +33879,167 @@ function updateBell() {
     ${rejected.length ? `<div class="dd-item" data-act="docView" data-id="${rejected[0].id}"><span class="badge red plain">驳回</span><div>${rejected.length} 张出入库单被驳回<small>${esc(rejected[0].no)}：${esc(rejected[0].rejectReason || '')}</small></div></div>` : ''}
     ${ship.length ? `<div class="dd-item" data-act="goFilter" data-id="sales|status|待发货"><span class="badge orange plain">订单</span><div>${ship.length} 个销售订单待发货<small>请尽快安排出库</small></div></div>` : ''}
     ${appr.length ? `<div class="dd-item" data-act="goFilter" data-id="purchase|status|待审核"><span class="badge purple plain">审核</span><div>${appr.length} 个采购订单待审核<small>点击前往处理</small></div></div>` : ''}
-    ${low.slice(0, 6).map(p => `<div class="dd-item" ${can('inv.in') ? `data-act="stock" data-id="in|${p.id}"` : 'data-act="go" data-id="inventory"'}><span class="badge red plain">库存</span><div>${esc(p.name)} 库存不足<small>当前 ${p.stock}，安全库存 ${p.safety}${can('inv.in') ? '，点击开入库单' : ''}</small></div></div>`).join('')}
+    ${low.slice(0, 6).map(p => { const lq = (typeof lowStockAlertQtyOf === 'function' && lowScopeBell !== null) ? lowStockAlertQtyOf(p, lowScopeBell) : p.stock; return `<div class="dd-item" ${can('inv.in') ? `data-act="stock" data-id="in|${p.id}"` : 'data-act="goInvTodo" data-id="low"'}><span class="badge red plain">库存</span><div>${esc(p.name)} 库存不足<small>当前 ${lq}，安全库存 ${p.safety}${can('inv.in') ? '，点击开入库单' : ''}</small></div></div>`; }).join('')}
+    ${low.length ? `<div class="dd-item" data-act="goInvTodo" data-id="low" style="justify-content:center;color:var(--primary);font-weight:600">查看全部库存预警（${low.length}） ›</div>` : ''}
+    ${low.length ? `<div class="dd-item" data-act="goInvTodo" data-id="low" style="justify-content:center;color:var(--primary);font-weight:600">查看全部库存预警（${low.length}） ›</div>` : ''}
     ${n ? '' : '<div class="empty">暂无新消息</div>'}`;
+}
+function openLowStockBatchDraftModal(selectedIds) {
+  const ids = [...new Set((Array.isArray(selectedIds) ? selectedIds : []).filter(Boolean))];
+  const prods = ids.map(id => byId(db.products, id)).filter(p => p && !p.archived);
+  if (!prods.length) return toast('请先勾选至少一个有效的预警商品', 'error');
+  const writableSet = (!isAdmin() && Array.isArray(ME?.allowedWriteWhs)) ? new Set(ME.allowedWriteWhs.map(String)) : null;
+  const availWhs = (typeof whs === 'function' ? whs() : (db.warehouses || [])).filter(w => w && !w.archived && !w.systemTransit && (writableSet === null || writableSet.has(String(w.id))));
+  if (!availWhs.length) return toast('当前账号没有可用的入库仓库', 'error');
+  const spData = typeof computeSupplyPipeline === 'function' ? computeSupplyPipeline('') : null;
+  const openPoProds = spData ? prods.filter(p => {
+    const sp = spData.byProductId[p.id];
+    return sp && (sp.pendingApprovalQty > 1e-6 || sp.cumulativePendingQty > 1e-6);
+  }) : [];
+  const idemKey = typeof safeUUID === 'function' ? safeUUID() : ('lsw_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10));
+  const fallbackWhId = availWhs.some(w => w.id === META.defaultWh) ? META.defaultWh : availWhs[0].id;
+  const resolveWhId = (p, mode, singleWh) => {
+    if (mode === 'single_wh') return singleWh;
+    if (p.category && typeof resolveCatRuleClient === 'function') {
+      const cr = resolveCatRuleClient(p.category);
+      if (cr?.defaultWh && availWhs.some(w => w.id === cr.defaultWh)) return cr.defaultWh;
+    }
+    return fallbackWhId;
+  };
+  let groupMode = 'by_default';
+  let singleWhId = fallbackWhId;
+  let inFlight = false;
+  let createdDrafts = null;
+
+  const renderPreview = () => {
+    const box = $('#lsbdPreview');
+    if (!box) return;
+    const map = new Map();
+    for (const p of prods) {
+      const wid = resolveWhId(p, groupMode, singleWhId);
+      if (!map.has(wid)) map.set(wid, []);
+      map.get(wid).push(p);
+    }
+    box.innerHTML = `<div style="font-size:12px;font-weight:700;margin-bottom:6px">将生成 ${map.size} 张入库草稿（共 ${prods.length} 种商品）：</div>
+      <div style="display:flex;flex-direction:column;gap:4px">${[...map.entries()].map(([wid, list]) => `<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--panel2);font-size:12px"><span><b>${esc(whName(wid))}</b></span><span class="sub-t">${list.length} 种商品 · 数量留空</span></div>`).join('')}</div>`;
+  };
+
+  openModal(`${modalHead(`批量生成入库草稿（已选 ${prods.length} 种）`)}
+  <div class="m-body">
+    <div class="tip-line" style="margin:0 0 10px;background:var(--primary-soft)">草稿数量默认<b>留空</b>，绝不按安全库存自动过账，也不会修改库存、成本或财务数据；生成后请在入库单中逐行人工核对实际入库数量、单位、仓库、批号和来源后再提交或审批。</div>
+    ${openPoProds.length ? `<div class="tip-line" style="margin:0 0 10px;background:rgba(245,158,11,.12);border-color:rgba(245,158,11,.35);color:var(--text)">提示：所选商品中有 <b>${openPoProds.length}</b> 种已有待审核或采购在途单据（例如：${esc(openPoProds.slice(0, 3).map(p => p.name).join('、'))}${openPoProds.length > 3 ? ' 等' : ''}）。仅作提醒，不阻止生成入库草稿。</div>` : ''}
+    <div id="lsbdFormBox">
+      <div class="form-grid" style="margin-bottom:10px">
+        <label class="field"><span>分单仓库策略</span><select id="lsbdGroupMode"><option value="by_default">按商品分类默认仓库分组</option><option value="single_wh">统一指定一个入库仓库</option></select></label>
+        <label class="field" id="lsbdSingleWhWrap" style="display:none"><span>目标入库仓库</span><select id="lsbdSingleWh">${availWhs.map(w => `<option value="${esc(w.id)}" ${w.id === singleWhId ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>
+      </div>
+      <div id="lsbdPreview"></div>
+    </div>
+    <div id="lsbdResultBox" style="display:none"></div>
+  </div>
+  <div class="m-foot">
+    <button type="button" class="btn" data-act="closeModal" id="lsbdCloseBtn">取消</button>
+    <button type="button" class="btn primary" id="lsbdSubmitBtn">${ic('check')}确认生成入库草稿</button>
+  </div>`, 'md');
+
+  renderPreview();
+  if ($('#lsbdGroupMode')) $('#lsbdGroupMode').onchange = e => {
+    groupMode = e.target.value === 'single_wh' ? 'single_wh' : 'by_default';
+    if ($('#lsbdSingleWhWrap')) $('#lsbdSingleWhWrap').style.display = groupMode === 'single_wh' ? '' : 'none';
+    renderPreview();
+  };
+  if ($('#lsbdSingleWh')) $('#lsbdSingleWh').onchange = e => { singleWhId = e.target.value; renderPreview(); };
+  if ($('#lsbdSubmitBtn')) $('#lsbdSubmitBtn').onclick = async () => {
+    if (inFlight || createdDrafts) return;
+    inFlight = true;
+    $('#lsbdSubmitBtn').disabled = true;
+    try {
+      const res = await api('POST', '/api/inventory/low-stock-inbound-drafts', {
+        productIds: prods.map(p => p.id),
+        groupMode,
+        whId: groupMode === 'single_wh' ? singleWhId : '',
+        idempotencyKey: idemKey,
+      });
+      createdDrafts = Array.isArray(res?.drafts) ? res.drafts : [];
+      if (ui.invLowSel instanceof Set) ui.invLowSel.clear();
+      await reload();
+      if ($('#lsbdFormBox')) $('#lsbdFormBox').style.display = 'none';
+      if ($('#lsbdSubmitBtn')) $('#lsbdSubmitBtn').style.display = 'none';
+      if ($('#lsbdCloseBtn')) $('#lsbdCloseBtn').textContent = '关闭';
+      const rbox = $('#lsbdResultBox');
+      if (rbox) {
+        rbox.style.display = '';
+        rbox.innerHTML = `<div style="font-size:13px;font-weight:700;color:var(--green);margin-bottom:8px">${res?.reused ? '已复用本次生成的入库草稿（防重复提交）' : `已生成 ${createdDrafts.length} 张入库草稿（库存未变更）`}</div>
+          <div style="display:flex;flex-direction:column;gap:6px">${createdDrafts.map(d => `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2)">
+            <div><b>${esc(d.title || '入库草稿')}</b><div class="sub-t">${esc(d.payload?.whName || whName(d.payload?.wh || ''))} · ${(d.payload?.items || []).length} 种商品 · 数量留空待核对</div></div>
+            <button type="button" class="btn sm primary" data-lsbd-open="${esc(d.id)}">打开入库单核对</button>
+          </div>`).join('')}</div>
+          ${(res?.skipped || []).length ? `<div class="sub-t" style="margin-top:8px;color:var(--orange)">跳过 ${res.skipped.length} 项：${esc(res.skipped.map(s => `${s.name || s.id}（${s.reason}）`).join('、'))}</div>` : ''}`;
+        rbox.querySelectorAll('[data-lsbd-open]').forEach(btn => {
+          btn.onclick = () => {
+            const d = createdDrafts.find(x => x.id === btn.dataset.lsbdOpen) || (db.orderDrafts || []).find(x => x.id === btn.dataset.lsbdOpen);
+            closeModal();
+            if (d) docModal('in', null, d.payload?.type || '采购入库', { _draftId: d.id, _draftVersion: d.version, ...d.payload });
+          };
+        });
+      }
+      toast(res?.reused ? '已复用本次生成的入库草稿' : `已生成 ${createdDrafts.length} 张入库草稿`);
+      render();
+    } catch (err) {
+      inFlight = false;
+      if ($('#lsbdSubmitBtn')) $('#lsbdSubmitBtn').disabled = false;
+      toast(err.message || '生成入库草稿失败', 'error');
+    }
+  };
+}
+function initLowStockAlertNotifySettings() {
+  const card = $('#setLowStockAlertNotify');
+  if (!card) return;
+  const cfg = db.settings?.lowStockAlertNotifyConfig || { enabled: false, recipientMode: 'all', roleIds: [], userIds: [], whIds: [] };
+  const updEmptyWarn = () => {
+    const warn = $('#lsnEmptyWarn');
+    if (!warn) return;
+    const isSel = $('#lsnMode')?.value === 'selected';
+    const anyRole = card.querySelectorAll('input[name="lsnRole"]:checked').length > 0;
+    const anyUser = card.querySelectorAll('input[name="lsnUser"]:checked').length > 0;
+    warn.style.display = (isSel && !anyRole && !anyUser) ? '' : 'none';
+  };
+  if ($('#lsnEnabled')) $('#lsnEnabled').onchange = e => {
+    if ($('#lsnCfgBody')) $('#lsnCfgBody').style.display = e.target.checked ? '' : 'none';
+  };
+  if ($('#lsnMode')) $('#lsnMode').onchange = e => {
+    if ($('#lsnRecPanel')) $('#lsnRecPanel').style.display = e.target.value === 'selected' ? '' : 'none';
+    updEmptyWarn();
+  };
+  let metaLoaded = false;
+  Promise.all([api('GET', '/api/roles'), api('GET', '/api/users')]).then(([roles, users]) => {
+    metaLoaded = true;
+    const roleSet = new Set(Array.isArray(cfg.roleIds) ? cfg.roleIds : []);
+    const userSet = new Set(Array.isArray(cfg.userIds) ? cfg.userIds : []);
+    const allRoles = [{ id: 'admin', name: '管理员' }, ...(Array.isArray(roles) ? roles : [])];
+    if ($('#lsnRolesBox')) $('#lsnRolesBox').innerHTML = allRoles.map(r => `<label class="chk" style="margin:0"><input type="checkbox" name="lsnRole" value="${esc(r.id)}" ${roleSet.has(r.id) ? 'checked' : ''}>${esc(r.name)}</label>`).join('') || '<span class="sub-t">暂无角色</span>';
+    if ($('#lsnUsersBox')) $('#lsnUsersBox').innerHTML = (Array.isArray(users) ? users : []).map(u => `<label class="chk" style="margin:0"><input type="checkbox" name="lsnUser" value="${esc(u.id)}" ${userSet.has(u.id) ? 'checked' : ''}>${esc(u.name || u.username)}（${esc(u.username)}）</label>`).join('') || '<span class="sub-t">暂无成员</span>';
+    card.querySelectorAll('input[name="lsnRole"], input[name="lsnUser"]').forEach(cb => cb.addEventListener('change', updEmptyWarn));
+    updEmptyWarn();
+  }).catch(() => {
+    if ($('#lsnRolesBox')) $('#lsnRolesBox').innerHTML = '<span class="sub-t">角色加载失败，保存时保留原配置</span>';
+    if ($('#lsnUsersBox')) $('#lsnUsersBox').innerHTML = '<span class="sub-t">成员加载失败，保存时保留原配置</span>';
+  });
+  if ($('#lsnSaveBtn')) $('#lsnSaveBtn').onclick = async () => {
+    const enabled = !!$('#lsnEnabled')?.checked;
+    const recipientMode = $('#lsnMode')?.value === 'selected' ? 'selected' : 'all';
+    const roleIds = metaLoaded ? [...card.querySelectorAll('input[name="lsnRole"]:checked')].map(x => x.value) : (Array.isArray(cfg.roleIds) ? cfg.roleIds : []);
+    const userIds = metaLoaded ? [...card.querySelectorAll('input[name="lsnUser"]:checked')].map(x => x.value) : (Array.isArray(cfg.userIds) ? cfg.userIds : []);
+    const whIds = [...card.querySelectorAll('input[name="lsnWh"]:checked')].map(x => x.value);
+    try {
+      await api('PUT', '/api/settings', { lowStockAlertNotifyConfig: { enabled, recipientMode, roleIds, userIds, whIds } });
+      await reload();
+      if (typeof updateBell === 'function') updateBell();
+      card.dataset.justSaved = '1';
+      toast('库存预警接收设置已保存');
+      render();
+    } catch (err) { toast(err.message || '保存失败', 'error'); }
+  };
 }
 function globalSearch(q){return uxGlobalSearch(q);}
 
@@ -36814,6 +37187,8 @@ const A = {
     globalThis.__xerpDashSessionScope = '';
     return mutate('PUT', '/api/settings', {dashboardDefaultTheme:($('#sDashDefaultTheme') && $('#sDashDefaultTheme').value) || ''}, '工作台默认主题已保存');
   },
+  saveDashTitles: () => mutate('PUT', '/api/settings', { dashboardTitles: { warehouse: ($('#sDashTitleWh')?.value || '').trim(), business: ($('#sDashTitleBiz')?.value || '').trim() } }, '工作台主标题已保存'),
+  resetDashTitles: () => mutate('PUT', '/api/settings', { dashboardTitles: null }, '工作台主标题已恢复默认'),
   saveSimpleImportTpl: () => mutate('PUT', '/api/settings', {simpleImportTemplates:!!($('#sSimpleImportTpl') && $('#sSimpleImportTpl').checked)}, '物资精简导入模板设置已保存'),
   basicDictManage: () => basicDictManage(),
   saveOverTol: () => mutate('PUT', '/api/settings', {overTolerancePct:+$('#sOverTol').value || 0, allowNegativeStock:!!($('#sAllowNeg') && $('#sAllowNeg').checked), hideStockDocPrice:!!($('#sHideDocPrice') && $('#sHideDocPrice').checked), allowExpiredBatchSale:!!($('#sAllowExpiredSale') && $('#sAllowExpiredSale').checked), productMasterOnly:!!($('#sProdMasterOnly') && $('#sProdMasterOnly').checked), stockOutDefaultCostPrice:!!($('#sStockOutCost') && $('#sStockOutCost').checked), ...($('#sCustPhoneMode') ? { customerPhoneMode: $('#sCustPhoneMode').value } : {}), ...($('#sDefaultRoundMode') ? { defaultRoundMode: $('#sDefaultRoundMode').value } : {}), ...($('#sMaxManualRoundOff') ? { maxManualRoundOff: +$('#sMaxManualRoundOff').value || 0 } : {})}, '容差与仓库设置已保存'),
