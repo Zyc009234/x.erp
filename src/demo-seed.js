@@ -492,6 +492,13 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
         { productId: 'demo_p4', qty: 2, unitCost: 12 },
       ],
       materialCost: 1864, laborCost: 0, totalCost: 1864,
+      costs: { materialCents: 186400, externalCents: 0, laborCents: 0, overheadCents: 0, totalCents: 186400, wipCents: 0, finishedCents: 186400 },
+      bomSnapshot: [
+        { productId: 'demo_p2', name: '示例-伺服驱动模块 S200', qty: 1 },
+        { productId: 'demo_p1', name: '示例-高精度轴承 M10', qty: 2 },
+        { productId: 'demo_p4', name: '示例-不锈钢法兰盘 DN50', qty: 1 },
+      ],
+      creator: adminName,
       remark: '虚构生产订单（已领料完工入库）', createdAt: dProd1,
     },
     {
@@ -503,11 +510,42 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
         { productId: 'demo_p1', qty: 2, unitCost: 60 },
         { productId: 'demo_p4', qty: 1, unitCost: 12 },
       ],
+      costs: { materialCents: 0, externalCents: 0, laborCents: 0, overheadCents: 0, totalCents: 0, wipCents: 0, finishedCents: 0 },
+      bomSnapshot: [
+        { productId: 'demo_p2', name: '示例-伺服驱动模块 S200', qty: 1 },
+        { productId: 'demo_p1', name: '示例-高精度轴承 M10', qty: 2 },
+        { productId: 'demo_p4', name: '示例-不锈钢法兰盘 DN50', qty: 1 },
+      ],
+      creator: adminName,
       remark: '虚构生产订单（待领料可操作体验）', createdAt: dProd2,
     },
   ];
+  const wo1No = tagNo('WO', 1);
   const mesWorkOrders = [
-    { id: 'demo_mes_1', no: tagNo('WO', 1), orderId: 'demo_prod_1', productId: 'demo_p5', qty: 2, doneQty: 2, status: '已完工', workstation: '示例-装配工位1', date: dProd1, remark: '虚构 MES 工单示例' },
+    {
+      id: 'demo_mes_1', code: wo1No, no: wo1No, orderId: 'demo_prod_1', productId: 'demo_p5', productName: '示例-智能控制箱',
+      planQty: 2, qty: 2, doneQty: 0, processes: [{ name: '装配' }, { name: '质检' }],
+      status: '生产中', workstation: '示例-装配工位1', date: dProd1,
+      remark: '虚构 MES 工单示例（装配已报工，可继续报工质检）', creatorId: adminUserId, createdAt: stamp(dProd1),
+    },
+  ];
+  const mesReports = [
+    {
+      id: 'demo_mes_rep_1', workOrderId: 'demo_mes_1', code: wo1No, process: '装配',
+      worker: '示例-钱技师', goodQty: 2, scrapQty: 0, date: dProd1,
+      remark: '虚构首道工序报工示例（可继续报工质检工序）', creatorId: adminUserId, createdAt: stamp(dProd1),
+    },
+  ];
+  const outsourceOrders = [
+    {
+      id: 'demo_os_1', no: tagNo('WXJ', 1), date: td, dueDate: dFwd(7),
+      supplierId: 'demo_s1', supplierName: '示例-华光精密制造有限公司',
+      productId: 'demo_p5', productName: '示例-智能控制箱', unit: '台',
+      qty: 2, unitFee: 150, totalFee: 300, paid: 0, wh: 'w1',
+      materials: [{ productId: 'demo_p1', name: '示例-高精度轴承 M10', unit: '个', qty: 4 }],
+      status: '待发料', note: '虚构委外加工示例（可体验发料与收货）',
+      creator: adminName, creatorId: adminUserId, createdAt: stamp(td),
+    },
   ];
 
   // Transfer w1 -> demo_wh_2
@@ -718,8 +756,17 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
     {
       id: 'demo_ship_1', no: tagNo('WL', 1), srcType: 'sales', srcId: 'demo_so_1', srcNo: so1No,
       date: dSo1, carrierId: 'demo_k1', trackNo: 'DEMO-TRK-000101',
-      party: '林某（示例）', mobile: '13800001001', address: '示例市高新区科技一路10号',
-      weight: 19.5, fee: 45, status: '已签收', remark: '虚构快递运单示例', createdAt: dSo1,
+      party: '林某（示例）', mobile: '13800001001', province: '上海', address: '示例市高新区科技一路10号',
+      weight: 19.5, chargeWeight: 19.5, weighed: true, estFee: 45, fee: 45, status: '待对账', remark: '虚构快递运单示例', createdAt: dSo1,
+    },
+  ];
+  const shipBills = [
+    {
+      id: 'demo_sb_1', no: tagNo('ZD', 1), date: td, carrierId: 'demo_k1', period: ym,
+      fileName: '示例顺通快递账单.xlsx', map: {}, status: '草稿', total: 45, estTotal: 45,
+      counts: { ok: 1, diff: 0, extra: 0, dup: 0 },
+      rows: [{ row: 1, trackNo: 'DEMO-TRK-000101', fee: 45, weight: 19.5, province: '上海', cat: 'ok', shipId: 'demo_ship_1', sysFee: 45, diff: 0, reason: '' }],
+      creator: adminName, createdAt: stamp(td),
     },
   ];
   const deliveries = [
@@ -747,7 +794,9 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
     },
   ];
 
-  // Finance (strictly linked to demo accounts & orders)
+  // Finance (strictly linked to demo accounts, orders, advances & transfers)
+  const dAdv1 = inMonth(3);
+  const adv1No = tagNo('YJ', 1);
   const finance = [
     { id: 'demo_fin_po1', date: dPo1, type: 'expense', category: '采购付款', amount: 6200, method: '银行转账', account: 'demo_acct_bank', ref: po1No, note: '示例采购单全额付款' },
     { id: 'demo_fin_po2', date: dPo2, type: 'expense', category: '采购付款', amount: 500, method: '银行转账', account: 'demo_acct_bank', ref: po2No, note: '示例采购单首付款（尚欠700）' },
@@ -759,6 +808,20 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
     { id: 'demo_fin_salary', date: dPay, type: 'expense', category: '工资', amount: salaryTotal, method: '银行转账', account: 'demo_acct_bank', ref: `demo_pay_1`, note: `${ym} 虚构工资发放（与工资表对平）` },
     { id: 'demo_fin_util', date: dUtil, type: 'expense', category: '水电', amount: 1200, method: '银行转账', account: 'demo_acct_bank', ref: '', note: `${ym} 虚构水电费用` },
     { id: 'demo_fin_exp1', date: dExp1, type: 'expense', category: '差旅', amount: 650, method: '现金', account: 'demo_acct_cash', ref: tagNo('BX', 1), note: '已报销差旅费示例' },
+    { id: 'demo_fin_adv1', date: dAdv1, type: 'expense', category: '备用金发放', nonExpense: true, amount: 2000, method: '银行转账', account: 'demo_acct_bank', ref: adv1No, note: '备用金发放 · 示例-张经理：示例员工备用金', operator: adminName },
+  ];
+  const acctTransfers = [
+    { id: 'demo_xfer_1', date: dGl4, from: 'demo_acct_bank', to: 'demo_acct_cash', amount: 3000, note: '示例-对公银行取现补充备用现金', operator: adminName },
+  ];
+  const bankStatements = [
+    {
+      id: 'demo_bs_1', currency: 'CNY', account: 'demo_acct_bank', name: '示例-对公银行对账单',
+      creatorId: adminUserId, createdAt: stamp(td), version: 1,
+      rows: [
+        { id: 'demo_bsr_1', externalId: 'DEMO-BNK-0001', date: dSo1, type: 'income', amountCents: 560000, note: '示例-星河机电货款', matches: ['demo_fin_so1'], status: '已勾对', checkedBy: adminUserId },
+        { id: 'demo_bsr_2', externalId: 'DEMO-BNK-0002', date: dPo1, type: 'expense', amountCents: 620000, note: '示例-华光精密货款（待匹配体验）', matches: [], status: '未匹配' },
+      ],
+    },
   ];
 
   // Invoices, Expenses, Advances, Fixed Assets
@@ -782,10 +845,11 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
   ];
   const advances = [
     {
-      id: 'demo_adv_1', no: tagNo('YJ', 1), date: dAgo(15), employeeId: 'demo_e1', applicant: '示例-张经理',
+      id: 'demo_adv_1', no: adv1No, date: dAdv1, payDate: dAdv1, employeeId: 'demo_e1', applicant: '示例-张经理',
       applicantUserId: adminUserId, creatorId: adminUserId, dept: '销售部',
       amount: 2000, used: 0, returned: 0, repaid: 0, status: '已发放',
-      reason: '示例员工备用金', createdAt: dAgo(15),
+      account: 'demo_acct_bank', payFinanceId: 'demo_fin_adv1', payer: adminName, paidAt: stamp(dAdv1),
+      purpose: '示例员工备用金', reason: '示例员工备用金', createdAt: dAdv1,
     },
   ];
   const fixedAssets = [
@@ -856,10 +920,48 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       id: 'demo_glv_4', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
       no: tagNo('JV', 4), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
       exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
-      summary: '示例房租与工资管理费用', creatorId: adminUserId, at: stamp(dGl4),
+      summary: '示例房租、工资与水电管理费用', creatorId: adminUserId, at: stamp(dGl4),
       lines: [
-        glLine('demo_gll_4a', '6602', '管理费用', (8000 + salaryTotal) * 100, 0, '示例房租及工资支出'),
-        glLine('demo_gll_4b', '1002', '银行存款', 0, (8000 + salaryTotal) * 100, '银行支付示例费用'),
+        glLine('demo_gll_4a', '6602', '管理费用', (8000 + salaryTotal + 1200) * 100, 0, '示例房租、工资及水电支出'),
+        glLine('demo_gll_4b', '1002', '银行存款', 0, (8000 + salaryTotal + 1200) * 100, '银行支付示例费用'),
+      ],
+    },
+    {
+      id: 'demo_glv_5', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
+      no: tagNo('JV', 5), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
+      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
+      summary: '示例往来首付款及退货退款（与银行流水对平）', creatorId: adminUserId, at: stamp(dGl4),
+      lines: [
+        glLine('demo_gll_5a', '2202', '应付账款', 50000, 0, `采购单首付款 ${po2No}`),
+        glLine('demo_gll_5b', '1002', '银行存款', 0, 50000, `支付 ${po2No}`),
+        glLine('demo_gll_5c', '1002', '银行存款', 30000, 0, `采购退货退款 ${pret1No}`),
+        glLine('demo_gll_5d', '1405', '库存商品', 0, 30000, `冲减采购退货成本 ${pret1No}`),
+        glLine('demo_gll_5e', '1002', '银行存款', 100000, 0, `销售单首付款 ${so2No}`),
+        glLine('demo_gll_5f', '1122', '应收账款', 0, 100000, `收到 ${so2No}`),
+        glLine('demo_gll_5g', '6001', '销售收入', 12000, 0, `销售退货退款 ${sret1No}`),
+        glLine('demo_gll_5h', '1002', '银行存款', 0, 12000, `退回 ${sret1No}`),
+      ],
+    },
+    {
+      id: 'demo_glv_6', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
+      no: tagNo('JV', 6), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
+      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
+      summary: '示例现金报销与备用金发放', creatorId: adminUserId, at: stamp(dGl4),
+      lines: [
+        glLine('demo_gll_6a', '6602', '管理费用', 65000, 0, '已报销差旅费示例'),
+        glLine('demo_gll_6b', '1001', '库存现金', 0, 65000, '现金支付差旅报销'),
+        glLine('demo_gll_6c', '1221', '备用金', 200000, 0, `备用金发放 ${adv1No}`),
+        glLine('demo_gll_6d', '1002', '银行存款', 0, 200000, `银行发放备用金 ${adv1No}`),
+      ],
+    },
+    {
+      id: 'demo_glv_7', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
+      no: tagNo('JV', 7), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
+      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
+      summary: '示例对公银行取现补充备用现金（内部划转）', creatorId: adminUserId, at: stamp(dGl4),
+      lines: [
+        glLine('demo_gll_7a', '1001', '库存现金', 300000, 0, '取现补充备用现金'),
+        glLine('demo_gll_7b', '1002', '银行存款', 0, 300000, '银行账户转出现金'),
       ],
     },
   ];
@@ -867,28 +969,34 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
   // Contracts & Templates
   const contractTpls = [
     {
-      id: 'demo_ctpl_1', name: '示例-标准销售合同模板', kind: 'sales', bodyFormat: 'text',
+      id: 'demo_ctpl_1', name: '示例-标准销售合同模板', kind: '销售合同', bodyFormat: 'text',
       body: '甲方（需方）：{{buyerName}}\n乙方（供方）：{{sellerName}}\n合同编号：{{contractNo}}  签订日期：{{contractDate}}\n交货时间：{{deliveryTerm}}\n\n一、商品明细\n{{itemsTable}}\n\n二、合同金额\n含税合计：{{amountFormatted}}（大写：{{amountUpper}}）\n\n注：本合同为系统自带虚构演示模板。',
       layout: { paper: 'A4', title: '销售合同（示例）', signBlock: { enabled: true, title: '双方签章信息' } },
+      createdAt: dInit,
+    },
+    {
+      id: 'demo_ctpl_2', name: '示例-标准采购合同模板', kind: '采购合同', bodyFormat: 'text',
+      body: '需方：{{buyerName}}\n供方：{{sellerName}}\n合同编号：{{contractNo}}  签订日期：{{contractDate}}\n交货时间：{{deliveryTerm}}\n\n一、采购明细\n{{itemsTable}}\n\n二、合同金额\n含税合计：{{amountFormatted}}（大写：{{amountUpper}}）\n\n注：本合同为系统自带虚构演示模板。',
+      layout: { paper: 'A4', title: '采购合同（示例）', signBlock: { enabled: true, title: '双方签章信息' } },
       createdAt: dInit,
     },
   ];
   const contracts = [
     {
-      id: 'demo_ct_1', no: tagNo('HT', 1), title: '示例-星河机电设备采购合同', kind: 'sales',
-      tplId: 'demo_ctpl_1', srcOrderId: 'demo_so_1', srcNo: so1No,
-      partyId: 'demo_c1', partyName: '示例-星河机电有限公司', date: dSo1,
+      id: 'demo_ct_1', no: tagNo('HT', 1), title: '示例-星河机电设备销售合同', kind: '销售合同', category: '销售合同', timing: 'after',
+      tplId: 'demo_ctpl_1', orderKind: 'sales', orderId: 'demo_so_1', orderNo: so1No,
+      partyType: 'customer', partyId: 'demo_c1', partyName: '示例-星河机电有限公司', date: dSo1,
       amount: 5600, deliveryTerm: '收到款项后3个工作日', status: '执行中', contentFormat: 'text',
       content: `甲方（需方）：示例-星河机电有限公司\n乙方（供方）：${DEMO_COMPANY_DISPLAY}\n关联订单：${so1No}\n含税金额：¥5,600.00（伍仟陆佰元整）\n说明：虚构演示合同记录，不产生真实法律效力。`,
-      remark: '关联 demo_so_1（金额对平）', createdAt: dSo1,
+      note: '关联 demo_so_1（金额对平）', createdAt: dSo1,
     },
     {
-      id: 'demo_ct_2', no: tagNo('HT', 2), title: '示例-华光精密物料供应合同', kind: 'purchase',
-      srcOrderId: 'demo_po_1', srcNo: po1No,
-      partyId: 'demo_s1', partyName: '示例-华光精密制造有限公司', date: dPo1,
+      id: 'demo_ct_2', no: tagNo('HT', 2), title: '示例-华光精密物料采购合同', kind: '采购合同', category: '采购合同', timing: 'after',
+      tplId: 'demo_ctpl_2', orderKind: 'purchase', orderId: 'demo_po_1', orderNo: po1No,
+      partyType: 'supplier', partyId: 'demo_s1', partyName: '示例-华光精密制造有限公司', date: dPo1,
       amount: 6200, deliveryTerm: '下单后5日内送达主仓', status: '已完成', contentFormat: 'text',
       content: `需方：${DEMO_COMPANY_DISPLAY}\n供方：示例-华光精密制造有限公司\n关联采购单：${po1No}\n含税金额：¥6,200.00（陆仟贰佰元整）\n说明：虚构演示采购合同记录。`,
-      remark: '关联 demo_po_1（金额对平）', createdAt: dPo1,
+      note: '关联 demo_po_1（金额对平）', createdAt: dPo1,
     },
   ];
 
@@ -983,8 +1091,27 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
   const adminSeals = [
     { id: 'demo_seal_1', name: '示例-演示专用章（非真实）', kind: '公章', keeper: '示例-张经理', status: '在库', remark: '虚构印章台账示例' },
   ];
+  const adminSealLogs = [
+    {
+      id: 'demo_seallog_1', no: tagNo('YZ', 1), sealId: 'demo_seal_1', sealName: '示例-演示专用章（非真实）',
+      applicant: adminName, applicantId: adminUserId, dept: '销售部', date: td,
+      useType: '盖章', copies: 2, docTitle: '示例-星河机电设备销售合同', reason: '虚构用章审批示例',
+      status: '待审批', approver: '', approvedAt: '', rejectReason: '', returnDate: '', returnNote: '',
+      createdAt: stamp(td),
+    },
+  ];
   const adminVehicles = [
     { id: 'demo_veh_1', plateNo: '示例A·88888', model: '示例-厢式货车', status: '空闲', mileage: 12500, remark: '虚构车辆台账示例' },
+  ];
+  const adminVehicleLogs = [
+    {
+      id: 'demo_vehlog_1', no: tagNo('YC', 1), vehicleId: 'demo_veh_1', plateNo: '示例A·88888', model: '示例-厢式货车',
+      applicant: adminName, applicantId: adminUserId, driver: '示例-赵仓管', date: td, returnDate: '',
+      destination: '示例市高新区客户现场', reason: '虚构派车送货审批示例',
+      startKm: 12500, endKm: 0, mileage: 0, fuelFee: 0, tollFee: 0, otherFee: 0, totalFee: 0,
+      status: '待审批', approver: '', approvedAt: '', rejectReason: '',
+      createdAt: stamp(td),
+    },
   ];
   const todos = [
     { id: 'demo_todo_1', title: '体验示例：去「审批中心」处理待审单据', done: false, due: td, priority: 'normal', scope: 'team', creatorId: adminUserId, createdAt: td },
@@ -1067,8 +1194,11 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       sales,
       salesReturns,
       shipments,
+      shipBills,
       deliveries,
       finance,
+      acctTransfers,
+      bankStatements,
       invoices,
       expenses,
       advances,
@@ -1084,7 +1214,9 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       engJobs,
       repairOrders,
       productionOrders,
+      outsourceOrders,
       mesWorkOrders,
+      mesReports,
       attendance,
       leaves,
       payrolls,
@@ -1093,7 +1225,9 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       fieldPlots,
       farmLogs,
       adminSeals,
+      adminSealLogs,
       adminVehicles,
+      adminVehicleLogs,
       todos,
       images: [],
     },

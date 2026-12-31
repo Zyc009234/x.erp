@@ -234,18 +234,67 @@ test('T1: Fresh portal install creates clean formal ledger + coherent reconciled
   assert.equal(rep.debitCents, rep.creditCents);
   assert.equal(rep.errors, 0);
 
+  // Branch 5 (Z 20:49): Exact Account Balance === GL 1002/1001 Balance & Advance finance link
+  const calcAcctBal = aid => {
+    const a = dd.accounts.find(x => x.id === aid);
+    let bal = Number(a.opening) || 0;
+    for (const f of dd.finance) {
+      if (f.account !== aid) continue;
+      bal += (f.type === 'income' ? 1 : -1) * (Number(f.amount) || 0);
+    }
+    for (const tr of dd.acctTransfers) {
+      if (tr.from === aid) bal -= Number(tr.amount) || 0;
+      if (tr.to === aid) bal += Number(tr.amount) || 0;
+    }
+    return r2(bal);
+  };
+  const glEnding = code => {
+    let dr = 0n, cr = 0n;
+    for (const v of vouchers) {
+      for (const l of v.lines) {
+        if (l.subjectCode !== code) continue;
+        dr += BigInt(l.debitCents || 0);
+        cr += BigInt(l.creditCents || 0);
+      }
+    }
+    return Number(dr - cr) / 100;
+  };
+  assert.equal(calcAcctBal('demo_acct_bank'), 147380, 'demo bank account balance must match');
+  assert.equal(glEnding('1002'), 147380, 'GL 1002 ending balance must match bank account');
+  assert.equal(calcAcctBal('demo_acct_cash'), 12350, 'demo cash account balance must match');
+  assert.equal(glEnding('1001'), 12350, 'GL 1001 ending balance must match cash account');
+  const adv1 = dd.advances.find(x => x.id === 'demo_adv_1');
+  const finAdv1 = dd.finance.find(x => x.id === adv1.payFinanceId);
+  assert.ok(finAdv1 && finAdv1.amount === 2000 && finAdv1.nonExpense === true && finAdv1.category === '备用金发放', 'advance MUST have matching nonExpense finance row');
+
+  // Branch 5 (Z 20:49): Contract kinds & order links
+  const ct1 = dd.contracts.find(x => x.id === 'demo_ct_1');
+  const ct2 = dd.contracts.find(x => x.id === 'demo_ct_2');
+  assert.equal(ct1.kind, '销售合同');
+  assert.equal(ct1.partyType, 'customer');
+  assert.equal(ct1.orderKind, 'sales');
+  assert.equal(ct1.orderId, 'demo_so_1');
+  assert.equal(ct2.kind, '采购合同');
+  assert.equal(ct2.partyType, 'supplier');
+  assert.equal(ct2.orderKind, 'purchase');
+  assert.equal(ct2.orderId, 'demo_po_1');
+
   // Verify core collections populated in /api/data (and kits via SQLite docs / /api/kits)
   for (const col of [
     'products', 'warehouses', 'warehouseBins', 'customers', 'suppliers', 'employees',
     'accounts', 'carriers', 'stockDocs', 'stockLogs', 'transferDocs', 'checkDocs',
     'batches', 'serials', 'scrapRecords', 'purchaseRequests', 'purchases', 'purchaseReturns',
-    'quotations', 'sales', 'salesReturns', 'shipments', 'deliveries', 'finance', 'invoices',
+    'quotations', 'sales', 'salesReturns', 'shipments', 'shipBills', 'deliveries', 'finance', 'acctTransfers', 'bankStatements', 'invoices',
     'expenses', 'advances', 'fixedAssets', 'glVouchers', 'contractTpls', 'contracts',
-    'projects', 'engJobs', 'repairOrders', 'productionOrders', 'mesWorkOrders', 'payrolls',
-    'leaves', 'grainDocs', 'grainVehicles', 'fieldPlots', 'farmLogs', 'adminSeals', 'todos',
+    'projects', 'engJobs', 'repairOrders', 'productionOrders', 'outsourceOrders', 'mesWorkOrders', 'mesReports', 'payrolls',
+    'leaves', 'grainDocs', 'grainVehicles', 'fieldPlots', 'farmLogs', 'adminSeals', 'adminSealLogs', 'adminVehicles', 'adminVehicleLogs', 'todos',
   ]) {
     assert.ok(Array.isArray(dd[col]) && dd[col].length > 0, `expected non-empty demo collection: ${col}`);
   }
+  // Verify MES work order & report are operable via endpoint
+  const mesList = await ok(p.base, login.token, 'GET', '/api/mes/workorders');
+  const mesWo = (Array.isArray(mesList) ? mesList : mesList.items || []).find(x => x.id === 'demo_mes_1');
+  assert.ok(mesWo && mesWo.reportCount === 1 && mesWo.processes.some(pr => pr.name === '装配' && pr.goodQty === 2));
   const kitsRes = await ok(p.base, login.token, 'GET', '/api/kits');
   assert.ok(Array.isArray(kitsRes) && kitsRes.length > 0, 'expected non-empty demo kits via /api/kits');
 });
