@@ -75,6 +75,7 @@ async function enableParcelAndShipment(req, token) {
 
 function loadClientPipeline(dataSnap) {
   const html = fs.readFileSync(INDEX_HTML, 'utf8');
+  const mMetrics = html.match(/function computePoLineShipmentMetrics\([\s\S]*?(?=\nfunction supplyPipelineCfg\(\))/);
   const mCfg = html.match(/function supplyPipelineCfg\(\)[\s\S]*?(?=\n\/\* ---------- 补货建议)/);
   assert.ok(mCfg, 'could not extract client supplyPipelineCfg/computeSupplyPipeline');
   const ctx = {
@@ -91,7 +92,7 @@ function loadClientPipeline(dataSnap) {
     Math, Number, String, Array, Object, Map, Set,
   };
   vm.createContext(ctx);
-  vm.runInContext(mCfg[0], ctx);
+  vm.runInContext((mMetrics ? mMetrics[0] + '\n' : '') + mCfg[0], ctx);
   return ctx.computeSupplyPipeline;
 }
 
