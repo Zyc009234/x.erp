@@ -268,14 +268,14 @@ test('3. Multi-shipment PO discrepancy attribution (not double-counted!), explic
   const overOk = await req('POST', '/api/supplier-shipments', { purchaseOrderId: po1.id, shipDate: todayStr(), allowOverShip: true, overShipReason: '供应商多发5件备品', items: [{ poLineIndex: 0, shippedQty: 5 }], packages: [{ trackingNo: 'M-OV2', pieces: 1 }] }, adminToken);
   assert.equal(overOk.status, 200, overOk.text);
 
-  // Receive 199 => PO discrepancy = 205 - 199 = 6 across 3 shipments => unattributed per shipment, KPI counts 1 unique PO!
+  // Receive 199 => s1a 100/100 + s1b 99/100 (short 1) + in-transit overOk 0/5 (not assumed lost) => poDiscrepancyQty = 1
   await req('POST', '/api/stockdocs', { dir: 'in', type: '采购入库', date: todayStr(), srcOrderId: po1.id, wh: 'w1', items: [{ productId: prod.id, qty: 199, unit: '件', price: 10, srcLine: 0 }] }, adminToken);
   const shipList = (await req('GET', `/api/supplier-shipments?purchaseOrderId=${po1.id}`, undefined, adminToken)).data;
   assert.equal(shipList.items.length, 3);
   assert.equal(shipList.kpis.discrepancy, 1, 'KPI must count unique POs with discrepancy, NOT duplicate per shipment!');
   assert.equal(shipList.kpis.discrepancyShipments, 3);
   for (const sr of shipList.items) {
-    assert.equal(sr.poDiscrepancyQty, 6);
+    assert.equal(sr.poDiscrepancyQty, 1);
     assert.equal(sr.discrepancyAttribution, 'po_level_unattributed');
     assert.equal(sr.shipmentDiscrepancyQty, null);
     assert.equal(sr.poOverShipQty, 5);
