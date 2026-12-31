@@ -803,3 +803,163 @@ test('Branch 3 (Z 22:02): direct receive 20 before ship 50 in transit (30/50/0 p
   assert.equal(pipe3.inTransitQty, 50);
   assert.equal(pipe3.approvedOrders[0].poDiscrepancyQty, 1);
 });
+
+test('R2 packaging unit base-qty parity (no double rate), multi-shipment no-stockDocs parity & withdrawal with unrelated direct receipt', async t => {
+  const vm = await import('node:vm');
+  const fs = await import('node:fs');
+  const h = await startServer(t);
+  await h.ok('PUT', '/api/settings', {
+    modules: ['dashboard', 'inventory', 'products', 'purchase', 'parties', 'finance'],
+    orderApprove: { purchase: true, sales: false },
+  }, h.token);
+  await h.ok('PUT', '/api/inbound-parcels/config', {
+    enabled: true,
+    supplierShipmentEnabled: true,
+    trackingQuery: { provider: 'manual', autoQueryEnabled: false },
+  }, h.token);
+  const whId = (await h.ok('GET', '/api/data', undefined, h.token)).data.warehouses[0].id;
+  const sup = await h.ok('POST', '/api/suppliers', { name: 'R2包装供应商' }, h.token);
+  const st = await h.ok('POST', '/api/inbound-parcels/stations', { name: 'R2终点仓', kind: '终点站', sortOrder: 10 }, h.token);
+  const rt = await h.ok('POST', '/api/inbound-parcels/routes', { name: 'R2直达', stationIds: [st.id] }, h.token);
+
+  // 1) Packaging unit (1箱 = 10件): PO 10箱 = 100件 -> direct receive 2箱 (20件) -> ship 50件 -> receive 3箱 (30件)
+  const pkgP = await h.ok('POST', '/api/products', { sku: 'R2-PKG-1', name: '箱装零件', unit: '件', units: [{ name: '箱', rate: 10 }], price: 100, cost: 60 }, h.token);
+  const poPkg = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-31', items: [{ productId: pkgP.id, qty: 10, unit: '箱', price: 600 }] }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poPkg.id}/approve`, {}, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poPkg.id}/inbound`, { wh: whId, date: '2026-12-30', items: [{ productId: pkgP.id, qty: 2, unit: '箱' }] }, h.token);
+  const sPkg = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poPkg.id, shipDate: '2026-12-31',
+    items: [{ poLineIndex: 0, shippedQty: 50 }],
+    packages: [{ trackingNo: 'R2-PKG-TRK1', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  const smPkg1 = await h.ok('GET', `/api/supplier-shipments/po-summary/${poPkg.id}`, undefined, h.token);
+  assert.equal(smPkg1.orderedQty, 100);
+  assert.equal(smPkg1.directReceivedQty, 20, 'direct 2箱 must be 20件 NOT 200件');
+  assert.equal(smPkg1.shipmentReceivedQty, 0);
+  assert.equal(smPkg1.inTransitShippedQty, 50);
+  assert.equal(smPkg1.unshippedQty, 30);
+
+  // Receive 3箱 (30件) against shipment 50件 -> shipmentReceived=30, inTransit=20, unshipped=30
+  await h.ok('POST', `/api/orders/purchase/${poPkg.id}/inbound`, { wh: whId, date: '2026-12-31', items: [{ productId: pkgP.id, qty: 3, unit: '箱' }] }, h.token);
+  const smPkg2 = await h.ok('GET', `/api/supplier-shipments/po-summary/${poPkg.id}`, undefined, h.token);
+  assert.equal(smPkg2.directReceivedQty, 20);
+  assert.equal(smPkg2.shipmentReceivedQty, 30);
+  assert.equal(smPkg2.inTransitShippedQty, 20);
+  assert.equal(smPkg2.unshippedQty, 30);
+  assert.equal(smPkg2.unreceivedQty, 50);
+
+  // 2) Client VM parity check: both computePoShipmentMetricsClient & standalone poShipStats match server WITH AND WITHOUT stockDocs
+  const html = fs.readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  const extractFn = name => {
+    const start = html.indexOf(`function ${name}(`);
+    let p = html.indexOf('(', start), pd = 0, s = '';
+    for (; p < html.length; p++) {
+      const ch = html[p];
+      if (s) { if (ch === '\\') { p++; continue; } if (ch === s) s = ''; continue; }
+      if (ch === '"' || ch === "'" || ch === '`') { s = ch; continue; }
+      if (ch === '(') pd++; else if (ch === ')') { pd--; if (!pd) break; }
+    }
+    let i = html.indexOf('{', p), d = 0; s = '';
+    for (; i < html.length; i++) {
+      const ch = html[i];
+      if (s) { if (ch === '\\') { i++; continue; } if (ch === s) s = ''; continue; }
+      if (ch === '"' || ch === "'" || ch === '`') { s = ch; continue; }
+      if (ch === '{') d++; else if (ch === '}') { d--; if (!d) return html.slice(start, i + 1); }
+    }
+    throw new Error('missing ' + name);
+  };
+  const allData = (await h.ok('GET', '/api/data', undefined, h.token)).data;
+  const shipsData = await h.ok('GET', '/api/supplier-shipments', undefined, h.token);
+  const poRec = allData.purchases.find(x => x.id === poPkg.id);
+  const runFe = (withDocs, useStandalone) => {
+    const ctx = vm.createContext({
+      db: {
+        settings: allData.settings,
+        purchases: allData.purchases,
+        stockDocs: withDocs ? allData.stockDocs : [],
+        supplierShipments: shipsData.items || allData.supplierShipments || [],
+        inboundParcels: allData.inboundParcels || [],
+        products: allData.products,
+      },
+      round4: n => Math.round((+n || 0) * 10000) / 10000,
+    });
+    vm.runInContext(`${useStandalone ? '' : extractFn('computePoLineShipmentMetrics')}\n${extractFn('poShipStats')}`, ctx);
+    return ctx.poShipStats(poRec);
+  };
+  for (const [withDocs, standalone] of [[true, false], [false, false], [true, true], [false, true]]) {
+    const fe = runFe(withDocs, standalone);
+    assert.equal(fe.directReceivedQty, 20, `fe direct (withDocs=${withDocs},standalone=${standalone})`);
+    assert.equal(fe.shipmentReceivedQty, 30, `fe shipRec (withDocs=${withDocs},standalone=${standalone})`);
+    assert.equal(fe.inTransitQty, 20, `fe inTransit (withDocs=${withDocs},standalone=${standalone})`);
+    assert.equal(fe.unshippedQty, 30, `fe unshipped (withDocs=${withDocs},standalone=${standalone})`);
+  }
+
+  // 3) Multi-shipment no-stockDocs checkpoint parity: direct 10 -> S1 30 -> receive 40 -> S2 40
+  const mp = await h.ok('POST', '/api/products', { sku: 'R2-MS-1', name: '多批无单对账品', unit: '件', price: 10, cost: 5 }, h.token);
+  const poMs = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-31', items: [{ productId: mp.id, qty: 100, price: 5 }] }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poMs.id}/approve`, {}, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poMs.id}/inbound`, { wh: whId, date: '2026-12-30', items: [{ productId: mp.id, qty: 10 }] }, h.token);
+  await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poMs.id, shipDate: '2026-12-30',
+    items: [{ poLineIndex: 0, shippedQty: 30 }],
+    packages: [{ trackingNo: 'R2-MS-S1', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poMs.id}/inbound`, { wh: whId, date: '2026-12-31', items: [{ productId: mp.id, qty: 30 }] }, h.token);
+  const sMs2 = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poMs.id, shipDate: '2026-12-31',
+    items: [{ poLineIndex: 0, shippedQty: 40 }],
+    packages: [{ trackingNo: 'R2-MS-S2', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  const smMsSrv = await h.ok('GET', `/api/supplier-shipments/po-summary/${poMs.id}`, undefined, h.token);
+  const allData2 = (await h.ok('GET', '/api/data', undefined, h.token)).data;
+  const shipsData2 = await h.ok('GET', '/api/supplier-shipments', undefined, h.token);
+  const poMsRec = allData2.purchases.find(x => x.id === poMs.id);
+  const runFeMs = (withDocs, useStandalone) => {
+    const ctx = vm.createContext({
+      db: {
+        settings: allData2.settings,
+        purchases: allData2.purchases,
+        stockDocs: withDocs ? allData2.stockDocs : [],
+        supplierShipments: shipsData2.items || allData2.supplierShipments || [],
+        inboundParcels: allData2.inboundParcels || [],
+        products: allData2.products,
+      },
+      round4: n => Math.round((+n || 0) * 10000) / 10000,
+    });
+    vm.runInContext(`${useStandalone ? '' : extractFn('computePoLineShipmentMetrics')}\n${extractFn('poShipStats')}`, ctx);
+    return ctx.poShipStats(poMsRec);
+  };
+  const feMsNoDocs = runFeMs(false, false);
+  const feMsNoDocsStandalone = runFeMs(false, true);
+  assert.equal(smMsSrv.directReceivedQty, 10);
+  assert.equal(smMsSrv.shipmentReceivedQty, 30);
+  assert.equal(smMsSrv.inTransitShippedQty, 40);
+  assert.equal(smMsSrv.unshippedQty, 20);
+  for (const fe of [feMsNoDocs, feMsNoDocsStandalone]) {
+    assert.equal(fe.directReceivedQty, smMsSrv.directReceivedQty, 'no-stockDocs direct must match server');
+    assert.equal(fe.shipmentReceivedQty, smMsSrv.shipmentReceivedQty, 'no-stockDocs shipRec must match server');
+    assert.equal(fe.inTransitQty, smMsSrv.inTransitShippedQty, 'no-stockDocs inTransit must match server');
+    assert.equal(fe.unshippedQty, smMsSrv.unshippedQty, 'no-stockDocs unshipped must match server');
+  }
+
+  // 4) Withdrawal: unconfirmed/unreceived S2 allowed despite S1 receipt & prior direct receipt 10!
+  const wdS2 = await h.req('POST', `/api/supplier-shipments/${sMs2.id}/withdraw`, { reason: '未发出更正' }, h.token);
+  assert.equal(wdS2.status, 200, JSON.stringify(wdS2.data));
+
+  // Unconfirmed/unreceived shipment on PO with unrelated direct receipt 20 MUST withdraw cleanly (200)
+  const wp = await h.ok('POST', '/api/products', { sku: 'R2-WD-1', name: '撤回测试品', unit: '件', price: 10, cost: 5 }, h.token);
+  const poWd = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-31', items: [{ productId: wp.id, qty: 100, price: 5 }] }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poWd.id}/approve`, {}, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poWd.id}/inbound`, { wh: whId, date: '2026-12-30', items: [{ productId: wp.id, qty: 20 }] }, h.token);
+  const sWd = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poWd.id, shipDate: '2026-12-31',
+    items: [{ poLineIndex: 0, shippedQty: 30 }],
+    packages: [{ trackingNo: 'R2-WD-TRK1', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  const wdOk = await h.req('POST', `/api/supplier-shipments/${sWd.id}/withdraw`, { reason: '录错重发' }, h.token);
+  assert.equal(wdOk.status, 200, JSON.stringify(wdOk.data));
+
+  // Shipment WITH attributed receipt MUST still be blocked (409)
+  const wdBlocked = await h.req('POST', `/api/supplier-shipments/${sPkg.id}/withdraw`, { reason: '尝试撤回已入库批次' }, h.token);
+  assert.equal(wdBlocked.status, 409, JSON.stringify(wdBlocked.data));
+});

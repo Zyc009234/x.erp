@@ -2863,8 +2863,8 @@ function createInboundParcels(deps) {
       const legacy = [];
       for (const di of (d.items || [])) {
         if (!di) continue;
-        const rate = Number(di.rate) > 0 ? Number(di.rate) : 1;
-        const rawLineQty = di.bundleProductId ? (+di.bundleQty || 0) : ((+di.qty || 0) * rate);
+        // di.qty is already stored in base unit by server.js unitQty()
+        const rawLineQty = di.bundleProductId ? (+di.bundleQty || 0) : (+di.qty || 0);
         if (rawLineQty <= 1e-6) continue;
         const rawIdx = di.sourceLine != null ? di.sourceLine : di.srcLine;
         const k = di.sourceLineId ? poItems.findIndex(l => l.lineId === di.sourceLineId) : (rawIdx != null && rawIdx !== '' ? Number(rawIdx) : -1);
@@ -3008,12 +3008,25 @@ function createInboundParcels(deps) {
         if (!lineShips.length) {
           directReceivedQty = round4(directReceivedQty + untrackedGap);
         } else {
-          const priorBeforeFirst = Number(lineShips[0].s.priorLineReceived?.[idx]) || 0;
-          const priorTake = round4(Math.min(untrackedGap, Math.max(0, priorBeforeFirst - directReceivedQty)));
-          directReceivedQty = round4(directReceivedQty + priorTake);
-          const remGap = round4(Math.max(0, untrackedGap - priorTake));
-          const leftover = allocFifo(lineShips, remGap);
-          directReceivedQty = round4(directReceivedQty + leftover);
+          let cum = replayedTotal;
+          for (let si = 0; si < lineShips.length && cum < receivedQty - 1e-6; si++) {
+            const rawPrior = lineShips[si].s.priorLineReceived?.[idx];
+            const cp = (rawPrior != null && Number.isFinite(Number(rawPrior))) ? Math.max(0, Number(rawPrior)) : 0;
+            if (cp > cum + 1e-6) {
+              const sliceAmt = round4(Math.min(receivedQty, cp) - cum);
+              if (sliceAmt > 1e-6) {
+                const eligibleBefore = lineShips.slice(0, si);
+                const leftover = eligibleBefore.length ? allocFifo(eligibleBefore, sliceAmt) : sliceAmt;
+                directReceivedQty = round4(directReceivedQty + leftover);
+                cum = round4(cum + sliceAmt);
+              }
+            }
+          }
+          if (cum < receivedQty - 1e-6) {
+            const remGap = round4(receivedQty - cum);
+            const leftover = allocFifo(lineShips, remGap);
+            directReceivedQty = round4(directReceivedQty + leftover);
+          }
         }
       }
 
@@ -3710,12 +3723,14 @@ function createInboundParcels(deps) {
     }
     const po = get('purchases', s.purchaseOrderId);
     if (po) {
-      const otherShips = (list('supplierShipments') || []).filter(x => x.id !== s.id && x.purchaseOrderId === po.id && x.status !== '已撤回');
-      const otherSum = computePoShipmentSummary(po, otherShips);
+      const curShips = (list('supplierShipments') || []).filter(x => x.purchaseOrderId === po.id && x.status !== '已撤回');
+      const curMetrics = computePoLineShipmentMetrics(po, curShips);
       for (const it of (s.items || [])) {
-        const l = otherSum.lines.find(x => x.lineIndex === it.poLineIndex);
-        if (l && l.receivedQty > l.effectiveShippedQty + 1e-6) {
-          fail(`采购单「${l.name}」已入库 ${l.receivedQty}，撤回本发货单后剩余发货量仅 ${l.effectiveShippedQty}，禁止撤回`, 409);
+        const m = curMetrics.lineMetrics[it.poLineIndex];
+        const thisShipRow = m?.shipRows?.find(r => r.id === s.id);
+        if (thisShipRow && thisShipRow.receivedQty > 1e-6) {
+          const lineName = po.items?.[it.poLineIndex]?.name || get('products', it.productId)?.name || '';
+          fail(`采购单「${lineName}」该发货批次已关联入库 ${thisShipRow.receivedQty}，禁止撤回`, 409);
         }
       }
     }

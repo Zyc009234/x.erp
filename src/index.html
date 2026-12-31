@@ -14167,8 +14167,8 @@ function computePoLineShipmentMetrics(po, allShipments, allParcels, allStockDocs
     const legacy = [];
     for (const di of (d.items || [])) {
       if (!di) continue;
-      const rate = Number(di.rate) > 0 ? Number(di.rate) : 1;
-      const rawLineQty = di.bundleProductId ? (+di.bundleQty || 0) : ((+di.qty || 0) * rate);
+      // di.qty is already stored in base unit by server.js unitQty()
+      const rawLineQty = di.bundleProductId ? (+di.bundleQty || 0) : (+di.qty || 0);
       if (rawLineQty <= 1e-6) continue;
       const rawIdx = di.sourceLine != null ? di.sourceLine : di.srcLine;
       const k = di.sourceLineId ? poItems.findIndex(l => l.lineId === di.sourceLineId) : (rawIdx != null && rawIdx !== '' ? Number(rawIdx) : -1);
@@ -14280,11 +14280,24 @@ function computePoLineShipmentMetrics(po, allShipments, allParcels, allStockDocs
       if (!lineShips.length) {
         directReceivedQty = round4(directReceivedQty + untrackedGap);
       } else {
-        const priorBeforeFirst = Number(lineShips[0].s.priorLineReceived?.[idx]) || 0;
-        const priorTake = round4(Math.min(untrackedGap, Math.max(0, priorBeforeFirst - directReceivedQty)));
-        directReceivedQty = round4(directReceivedQty + priorTake);
-        const leftover = allocFifo(lineShips, round4(Math.max(0, untrackedGap - priorTake)));
-        directReceivedQty = round4(directReceivedQty + leftover);
+        let cum = replayedTotal;
+        for (let si = 0; si < lineShips.length && cum < receivedQty - 1e-6; si++) {
+          const rawPrior = lineShips[si].s.priorLineReceived?.[idx];
+          const cp = (rawPrior != null && Number.isFinite(Number(rawPrior))) ? Math.max(0, Number(rawPrior)) : 0;
+          if (cp > cum + 1e-6) {
+            const sliceAmt = round4(Math.min(receivedQty, cp) - cum);
+            if (sliceAmt > 1e-6) {
+              const eligibleBefore = lineShips.slice(0, si);
+              const leftover = eligibleBefore.length ? allocFifo(eligibleBefore, sliceAmt) : sliceAmt;
+              directReceivedQty = round4(directReceivedQty + leftover);
+              cum = round4(cum + sliceAmt);
+            }
+          }
+        }
+        if (cum < receivedQty - 1e-6) {
+          const remGap = round4(receivedQty - cum);
+          directReceivedQty = round4(directReceivedQty + allocFifo(lineShips, remGap));
+        }
       }
     }
     const effectiveShippedQty = round4(lineShips.reduce((a, sr) => a + sr.netShippedQty, 0));
@@ -32576,8 +32589,8 @@ function poShipStats(po) {
       const legacy = [];
       for (const di of (d.items || [])) {
         if (!di) continue;
-        const rate = Number(di.rate) > 0 ? Number(di.rate) : 1;
-        const rawLineQty = di.bundleProductId ? (+di.bundleQty || 0) : ((+di.qty || 0) * rate);
+        // di.qty is already stored in base unit by server.js unitQty()
+        const rawLineQty = di.bundleProductId ? (+di.bundleQty || 0) : (+di.qty || 0);
         if (rawLineQty <= 1e-6) continue;
         const rawIdx = di.sourceLine != null ? di.sourceLine : di.srcLine;
         const k = di.sourceLineId ? poItems.findIndex(l => l.lineId === di.sourceLineId) : (rawIdx != null && rawIdx !== '' ? Number(rawIdx) : -1);
@@ -32653,10 +32666,23 @@ function poShipStats(po) {
       if (untrackedGap > 1e-6) {
         if (!lineShips.length) directReceivedQty = r4(directReceivedQty + untrackedGap);
         else {
-          const priorBeforeFirst = Number(lineShips[0].s.priorLineReceived?.[idx]) || 0;
-          const priorTake = r4(Math.min(untrackedGap, Math.max(0, priorBeforeFirst - directReceivedQty)));
-          directReceivedQty = r4(directReceivedQty + priorTake);
-          directReceivedQty = r4(directReceivedQty + allocFifo(lineShips, r4(Math.max(0, untrackedGap - priorTake))));
+          let cum = replayedTotal;
+          for (let si = 0; si < lineShips.length && cum < receivedQty - 1e-6; si++) {
+            const rawPrior = lineShips[si].s.priorLineReceived?.[idx];
+            const cp = (rawPrior != null && Number.isFinite(Number(rawPrior))) ? Math.max(0, Number(rawPrior)) : 0;
+            if (cp > cum + 1e-6) {
+              const sliceAmt = r4(Math.min(receivedQty, cp) - cum);
+              if (sliceAmt > 1e-6) {
+                const eligibleBefore = lineShips.slice(0, si);
+                const leftover = eligibleBefore.length ? allocFifo(eligibleBefore, sliceAmt) : sliceAmt;
+                directReceivedQty = r4(directReceivedQty + leftover);
+                cum = r4(cum + sliceAmt);
+              }
+            }
+          }
+          if (cum < receivedQty - 1e-6) {
+            directReceivedQty = r4(directReceivedQty + allocFifo(lineShips, r4(receivedQty - cum)));
+          }
         }
       }
       const effectiveShippedQty = r4(lineShips.reduce((a, sr) => a + sr.netShippedQty, 0));
