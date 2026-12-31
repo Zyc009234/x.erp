@@ -1,0 +1,363 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import net from 'node:net';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      srv.close(() => resolve(addr.port));
+    });
+    srv.on('error', reject);
+  });
+}
+
+async function waitReady(baseUrl, timeoutMs = 15000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const r = await fetch(`${baseUrl}/api/ping`);
+      if (r.ok) return;
+    } catch {}
+    await new Promise(r => setTimeout(r, 100));
+  }
+  throw new Error('Server failed to start in time');
+}
+
+function makeClient(baseUrl) {
+  let token = '';
+  const setToken = t => { token = t || ''; };
+  const req = async (method, urlPath, body) => {
+    const headers = { 'content-type': 'application/json' };
+    if (token) headers.Authorization = 'Bearer ' + token;
+    const res = await fetch(`${baseUrl}${urlPath}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch {}
+    return { status: res.status, json, text };
+  };
+  return { req, setToken };
+}
+
+function buildHierarchicalCats(totalTarget) {
+  // Build deterministic 3-level paths including parent & mid-level nodes
+  // so total distinct path count (incl. parents) equals totalTarget exactly.
+  const all = new Set();
+  const leaves = [];
+  for (let l1 = 1; l1 <= 20 && all.size < totalTarget; l1++) {
+    const p1 = `大类${String(l1).padStart(2, '0')}`;
+    all.add(p1);
+    for (let l2 = 1; l2 <= 25 && all.size < totalTarget; l2++) {
+      const p2 = `${p1}/中类${String(l2).padStart(2, '0')}`;
+      if (all.size + 1 > totalTarget) break;
+      all.add(p2);
+      for (let l3 = 1; l3 <= 25 && all.size < totalTarget; l3++) {
+        if (all.size >= totalTarget) break;
+        const p3 = `${p2}/小类${String(l3).padStart(2, '0')}`;
+        all.add(p3);
+        leaves.push(p3);
+      }
+    }
+  }
+  return { all: [...all], leaves };
+}
+
+test('category capacity 10000: limits, multi-batch scale, SKU independence, reports, backup/restore & batch-delete', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-catcap-'));
+  const port = await freePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const proc = spawn(process.execPath, [
+    path.join(ROOT, 'src/server.js'),
+    '--data', dataDir,
+    '--port', String(port),
+    '--host', '127.0.0.1',
+    '--no-open',
+  ], {
+    env: {
+      ...process.env,
+      ERP_DATA: dataDir,
+      ERP_HOST: '127.0.0.1',
+      XERP_NO_DEMO: '1',
+      XERP_ADMIN_PASSWORD: 'TestPassword123!',
+      TZ: 'Asia/Shanghai',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  t.after(async () => {
+    proc.kill('SIGTERM');
+    await new Promise(r => {
+      proc.once('exit', r);
+      setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} r(); }, 2000);
+    });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  await waitReady(baseUrl);
+  const { req, setToken } = makeClient(baseUrl);
+
+  const login = await req('POST', '/api/login', { username: 'admin', password: 'TestPassword123!' });
+  assert.equal(login.status, 200, `login failed: ${login.text}`);
+  setToken(login.json.token);
+
+  const getCats = async () => (await req('GET', '/api/data')).json.settings.categories;
+  const getProds = async () => (await req('GET', '/api/data')).json.data.products;
+
+  await t.test('exposes META.categoryLimits cleanly without modifying settings snapshot', async () => {
+    const r = await req('GET', '/api/data');
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json?.meta?.categoryLimits, {
+      maxTotal: 10000,
+      maxImportBatch: 2000,
+      maxBatchDelete: 1000,
+    });
+  });
+
+  await t.test('rejects single-batch import of 2001 rows distinguishing batch limit vs total limit', async () => {
+    const rows = Array.from({ length: 2001 }, (_, i) => `批次超限测试/子${i + 1}`);
+    const r = await req('POST', '/api/categories/import', { rows, dryRun: true });
+    assert.equal(r.status, 400);
+    const msg = r.json?.error || r.text;
+    assert.match(msg, /2000/, 'must mention single batch limit 2000');
+    assert.match(msg, /10000/, 'must mention total category limit 10000');
+  });
+
+  await t.test('supports 1000 -> 1001 and 2008 scale with duplicate parents and same-leaf different paths', async () => {
+    const { all: cats1000 } = buildHierarchicalCats(1000);
+    assert.equal(cats1000.length, 1000);
+    const put1000 = await req('PUT', '/api/categories', { list: cats1000 });
+    assert.equal(put1000.status, 200, put1000.text);
+    assert.equal(put1000.json.categories.length, 1000);
+
+    // 1000 -> 1001 via import (with duplicate parent rows included)
+    const imp1001 = await req('POST', '/api/categories/import', {
+      rows: ['大类01', '大类01/中类01', '甲组/阀门'],
+      dryRun: false,
+    });
+    assert.equal(imp1001.status, 200, imp1001.text);
+    // Adds 甲组 and 甲组/阀门 -> 1002 total
+    assert.equal(imp1001.json.categories.length, 1002);
+
+    // Add same-leaf different-path 乙组/阀门 -> distinct valid path
+    const impDupLeaf = await req('POST', '/api/categories/import', {
+      rows: ['乙组/阀门'],
+      dryRun: true,
+    });
+    assert.equal(impDupLeaf.status, 200);
+    assert.equal(impDupLeaf.json.maxCategories, 10000);
+    assert.equal(impDupLeaf.json.maxBatchRows, 2000);
+    assert.equal(impDupLeaf.json.projectedTotal, 1004);
+
+    // Jump straight to 2008 total categories (customer scenario)
+    const { all: cats2008 } = buildHierarchicalCats(2008);
+    assert.equal(cats2008.length, 2008);
+    // Replace 2 leaves with same-leaf different-path pairs
+    cats2008[cats2008.length - 1] = '大类01/中类01/共用阀门';
+    cats2008[cats2008.length - 2] = '大类02/中类01/共用阀门';
+    const put2008 = await req('PUT', '/api/categories', { list: cats2008 });
+    assert.equal(put2008.status, 200, put2008.text);
+    assert.equal(put2008.json.categories.length, 2008);
+    assert.ok(put2008.json.categories.includes('大类01/中类01/共用阀门'));
+    assert.ok(put2008.json.categories.includes('大类02/中类01/共用阀门'));
+
+    // Verify SKU/product import into 2008-category catalog works and reports stay consistent
+    const pRes = await req('POST', '/api/products', {
+      sku: 'CAP-TEST-001',
+      name: '容量测试阀门A',
+      category: '大类01/中类01/共用阀门',
+      unit: '个',
+      cost: 12.5,
+      price: 20,
+    });
+    assert.equal(pRes.status, 200, pRes.text);
+    const pRes2 = await req('POST', '/api/products', {
+      sku: 'CAP-TEST-002',
+      name: '容量测试阀门B',
+      category: '大类02/中类01/共用阀门',
+      unit: '个',
+      cost: 15,
+      price: 25,
+    });
+    assert.equal(pRes2.status, 200, pRes2.text);
+
+    assert.equal((await getCats()).length, 2008);
+
+    const rep1 = await req('GET', '/api/reports/inventory-overview');
+    assert.equal(rep1.status, 200, rep1.text);
+    const rep2 = await req('GET', '/api/reports/material-summary');
+    assert.equal(rep2.status, 200, rep2.text);
+  });
+
+  await t.test('categorySkuRules accepts > 1000 rules without artificial cap', async () => {
+    const rules = {};
+    for (let i = 1; i <= 1050; i++) {
+      rules[`规则类${i}`] = { skuMode: 'custom', prefix: `R${i}`, digits: 5, startNo: 1 };
+    }
+    const r = await req('PUT', '/api/categories/rules', { rules });
+    assert.equal(r.status, 200, r.text);
+    const got = r.json?.rules || r.json?.categorySkuRules || {};
+    assert.equal(Object.keys(got).length, 1050);
+    // Clear rules back so later tests start tidy
+    const clr = await req('PUT', '/api/categories/rules', { rules: {} });
+    assert.equal(clr.status, 200);
+  });
+
+  await t.test('backup and restore roundtrip preserves 2008 categories and products', async () => {
+    const bk = await req('GET', '/api/backup');
+    assert.equal(bk.status, 200, bk.text);
+    const bkCats = bk.json?.data?.settings?.categories || bk.json?.settings?.categories;
+    assert.equal(bkCats?.length, 2008);
+    const rst = await req('POST', '/api/restore', bk.json);
+    assert.equal(rst.status, 200, rst.text);
+    assert.equal((await getCats()).length, 2008);
+    assert.ok((await getProds()).some(p => p.sku === 'CAP-TEST-001'));
+  });
+
+  await t.test('multi-batch import reaches 5000 and 10000 fast, then rejects 10001 across all write paths', async () => {
+    // Reset categories to a single root then grow cleanly via 2000-row batches to exactly 10000
+    const { all: full10000 } = buildHierarchicalCats(10000);
+    assert.equal(full10000.length, 10000);
+
+    // First clear down to 0 custom categories (keep 2 used by test products as base)
+    const basePut = await req('PUT', '/api/categories', { list: [] });
+    assert.equal(basePut.status, 200, basePut.text);
+
+    // Build 10000 total INCLUDING the 2 product categories
+    const seed = full10000.filter(c => c !== '大类01/中类01/共用阀门' && c !== '大类02/中类01/共用阀门');
+    const keepCount = 10000 - 2;
+    const targetList = seed.slice(0, keepCount);
+    // Ensure parents exist for the 2 product categories (they are already in 大类01/中类01 and 大类02/中类01)
+    assert.ok(targetList.includes('大类01/中类01'));
+    assert.ok(targetList.includes('大类02/中类01'));
+
+    // Test multi-batch import reaching 5000 first
+    const batch1 = targetList.slice(0, 2000);
+    const batch2 = targetList.slice(2000, 4000);
+    const batch3 = targetList.slice(4000, 4998);
+    const t0 = Date.now();
+    const b1 = await req('POST', '/api/categories/import', { rows: batch1, dryRun: false });
+    const dt1 = Date.now() - t0;
+    assert.equal(b1.status, 200, b1.text);
+    assert.ok(dt1 < 10000, `batch1 took too long: ${dt1}ms`);
+    const b2 = await req('POST', '/api/categories/import', { rows: batch2, dryRun: false });
+    assert.equal(b2.status, 200, b2.text);
+    const b3 = await req('POST', '/api/categories/import', { rows: batch3, dryRun: false });
+    assert.equal(b3.status, 200, b3.text);
+    assert.equal(b3.json.categories.length, 5000);
+
+    // Verify batch-delete: 1001 rejected, deleting 500 unreferenced leaves at 5000 scale is fast and protects referenced categories
+    const overDel = await req('POST', '/api/categories/batch-delete', {
+      names: Array.from({ length: 1001 }, (_, i) => `不存在${i}`),
+    });
+    assert.equal(overDel.status, 400);
+    assert.match(overDel.json?.error || overDel.text, /1000/);
+
+    const leafToDelete = b3.json.categories.filter(c =>
+      c.split('/').length === 3 &&
+      c !== '大类01/中类01/共用阀门' &&
+      c !== '大类02/中类01/共用阀门'
+    ).slice(0, 500);
+    const delSet = [...leafToDelete, '大类01/中类01/共用阀门', '大类01'];
+    const td = Date.now();
+    const delRes = await req('POST', '/api/categories/batch-delete', { names: delSet });
+    const dtd = Date.now() - td;
+    assert.equal(delRes.status, 200, delRes.text);
+    assert.equal(delRes.json.deletedCount, 500);
+    assert.equal(delRes.json.failedCount, 2, 'must protect referenced category and parent with children');
+    assert.ok(dtd < 5000, `batch-delete 500 at 5000 scale took too long: ${dtd}ms`);
+
+    // Now set exact 10,000 categories via PUT /api/categories (including the 2 product categories)
+    const exact10000 = [...targetList, '大类01/中类01/共用阀门', '大类02/中类01/共用阀门'];
+    assert.equal(exact10000.length, 10000);
+    const put10k = await req('PUT', '/api/categories', { list: exact10000 });
+    assert.equal(put10k.status, 200, put10k.text);
+    assert.equal(put10k.json.categories.length, 10000);
+
+    // 1) Reject 10,001 on PUT /api/categories
+    const overPut = await req('PUT', '/api/categories', { list: [...exact10000, '超限分类10001'] });
+    assert.equal(overPut.status, 400);
+    assert.match(overPut.json?.error || overPut.text, /10000/);
+
+    // 2) Reject 10,001 on POST /api/categories/import (dryRun & commit)
+    const overImpDry = await req('POST', '/api/categories/import', { rows: ['超限导入10001'], dryRun: true });
+    assert.equal(overImpDry.status, 400);
+    assert.match(overImpDry.json?.error || overImpDry.text, /10000/);
+
+    const overImpCommit = await req('POST', '/api/categories/import', { rows: ['超限导入10001'], dryRun: false });
+    assert.equal(overImpCommit.status, 400);
+    assert.match(overImpCommit.json?.error || overImpCommit.text, /10000/);
+
+    // 3) Reject 10,001 on POST /api/products/import/preview & commit
+    const prodImpRows = [{ sku: 'OVER-SKU-1', name: '超限分类测试商品', category: '全新超限顶层分类', unit: '个', cost: 1, price: 2 }];
+    const overProdPre = await req('POST', '/api/products/import/preview', {
+      rows: prodImpRows,
+      update: false,
+      categoryResolutions: { '全新超限顶层分类': { action: 'create', target: '全新超限顶层分类' } },
+    });
+    assert.equal(overProdPre.status, 200, overProdPre.text);
+    assert.equal(overProdPre.json.canConfirm, false);
+    assert.match(overProdPre.json.categoryLimitError || '', /10000/);
+
+    const overProdCom = await req('POST', '/api/products/import', {
+      rows: prodImpRows,
+      update: false,
+      categoryResolutions: { '全新超限顶层分类': { action: 'create', target: '全新超限顶层分类' } },
+    });
+    assert.equal(overProdCom.status, 400);
+    assert.match(overProdCom.json?.error || overProdCom.text, /10000/);
+
+    // 4) Reject 10,001 on POST /api/restore
+    const bk10k = await req('GET', '/api/backup');
+    assert.equal(bk10k.status, 200);
+    const tampered = JSON.parse(JSON.stringify(bk10k.json));
+    const targetSettings = tampered.data?.settings || tampered.settings;
+    targetSettings.categories = [...exact10000, '备份超限10001'];
+    const overRst = await req('POST', '/api/restore', tampered);
+    assert.equal(overRst.status, 400);
+    assert.match(overRst.json?.error || overRst.text, /10000/);
+  });
+
+  await t.test('rejects 10001 on rematch-products create action and confirms >1000 SKUs are not capped', async () => {
+    const cats = await getCats();
+    const removable = cats.filter(c => c.split('/').length === 3 && !c.includes('共用阀门')).slice(0, 1);
+    const afterPut = await req('PUT', '/api/categories', { list: cats.filter(c => c !== removable[0]) });
+    assert.equal(afterPut.status, 200);
+    assert.equal(afterPut.json.categories.length, 9999);
+
+    const rmRes = await req('POST', '/api/categories/rematch-products', {
+      dryRun: false,
+      selections: [
+        { rawCategory: '旧未归类A', action: 'create', target: '旧未归类A' },
+        { rawCategory: '旧未归类B', action: 'create', target: '旧未归类B' },
+      ],
+    });
+    assert.notEqual(rmRes.status, 500);
+    const afterRm = await getCats();
+    assert.ok(afterRm.length <= 10000);
+
+    // Verify > 1,000 SKUs/products import cleanly under existing categories (SKU count not capped)
+    const skuRows = Array.from({ length: 1050 }, (_, i) => ({
+      sku: `BULK-SKU-${String(i + 1).padStart(4, '0')}`,
+      name: `大批量测试商品${i + 1}`,
+      category: '大类01/中类01/共用阀门',
+      unit: '个',
+      cost: 10,
+      price: 15,
+    }));
+    const skuImp = await req('POST', '/api/products/import', { rows: skuRows, update: false });
+    assert.equal(skuImp.status, 200, skuImp.text);
+    const totalProds = (await getProds()).length;
+    assert.ok(totalProds >= 1052, `expected >= 1052 products, got ${totalProds}`);
+  });
+});
