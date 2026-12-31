@@ -1,0 +1,476 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import net from 'node:net';
+import { spawn } from 'node:child_process';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const SERVER = path.join(ROOT, 'src/server.js');
+const PW = 'TestPassword123!';
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port;
+      srv.close(() => resolve(p));
+    });
+    srv.on('error', reject);
+  });
+}
+
+async function waitPing(base) {
+  for (let i = 0; i < 80; i++) {
+    try { const r = await fetch(base + '/api/ping'); if (r.ok) return; } catch {}
+    await new Promise(r => setTimeout(r, 100));
+  }
+  throw new Error('Server failed to start: ' + base);
+}
+
+async function startMocks(t) {
+  const kdnCalls = [];
+  const kd100Calls = [];
+  const KDN_KEY = 'MOCK_KDN_SECRET_9999';
+  const KD100_KEY = 'MOCK_KD100_SECRET_8888';
+  const KD100_CUST = 'MOCK_CUST_7777';
+
+  const kdnSrv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', c => { raw += c; });
+    req.on('end', () => {
+      const params = new URLSearchParams(raw);
+      const data = JSON.parse(params.get('RequestData') || '{}');
+      kdnCalls.push({ url: req.url, data });
+      let resp = { Success: true, State: '2', Traces: [{ AcceptTime: '2026-12-30 10:00:00', AcceptStation: '快递鸟测试在途' }] };
+      if (String(data.LogisticCode).includes('DELIV')) {
+        resp = { Success: true, State: '3', Traces: [{ AcceptTime: '2026-12-30 12:00:00', AcceptStation: '快递鸟测试已签收' }] };
+      } else if (String(data.LogisticCode).includes('FAIL')) {
+        resp = { Success: false, Reason: `认证失败 ${KDN_KEY}` };
+      } else if (String(data.LogisticCode).includes('EMPTY')) {
+        resp = { Success: true, State: '0', Traces: [] };
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(resp));
+    });
+  });
+
+  const kd100Srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', c => { raw += c; });
+    req.on('end', () => {
+      const params = new URLSearchParams(raw);
+      const customer = params.get('customer') || '';
+      const sign = params.get('sign') || '';
+      const paramStr = params.get('param') || '{}';
+      const expectedSign = crypto.createHash('md5').update(paramStr + KD100_KEY + KD100_CUST, 'utf8').digest('hex').toUpperCase();
+      const param = JSON.parse(paramStr);
+      kd100Calls.push({ url: req.url, customer, sign, expectedSign, param });
+      let resp = {
+        result: true, returnCode: '200', message: 'ok', state: '0',
+        data: [{ ftime: '2026-12-30 11:00:00', context: '快递100测试在途' }],
+      };
+      if (sign !== expectedSign) {
+        resp = { result: false, returnCode: '403', message: `签名错误 ${KD100_KEY}` };
+      } else if (String(param.num).includes('DELIV')) {
+        resp = {
+          result: true, returnCode: '200', message: 'ok', state: '3',
+          data: [{ ftime: '2026-12-30 14:00:00', context: '快递100测试已签收' }],
+        };
+      } else if (String(param.num).includes('FAIL')) {
+        resp = { result: false, returnCode: '502', message: `查询失败 ${KD100_KEY}` };
+      } else if (String(param.num).includes('EMPTY')) {
+        resp = { result: true, returnCode: '200', message: 'ok', state: '0', data: [] };
+      } else if (String(param.num).includes('DIFF')) {
+        resp = { result: true, returnCode: '200', message: 'ok', state: '2', data: [{ ftime: '2026-12-30 15:00:00', context: '疑难件待核实' }] };
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(resp));
+    });
+  });
+
+  await new Promise(r => kdnSrv.listen(0, '127.0.0.1', r));
+  await new Promise(r => kd100Srv.listen(0, '127.0.0.1', r));
+  t.after(() => { kdnSrv.close(); kd100Srv.close(); });
+
+  return {
+    kdnBase: `http://127.0.0.1:${kdnSrv.address().port}`,
+    kd100Base: `http://127.0.0.1:${kd100Srv.address().port}`,
+    kdnCalls,
+    kd100Calls,
+    KDN_KEY,
+    KD100_KEY,
+    KD100_CUST,
+  };
+}
+
+async function startServer(t, { dataDir = null, extraEnv = {} } = {}) {
+  const ownDir = !dataDir;
+  const dir = dataDir || fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-ssloop-'));
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const proc = spawn(process.execPath, [SERVER, '--data', dir, '--port', String(port), '--host', '127.0.0.1', '--no-open'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      TZ: 'Asia/Shanghai',
+      ERP_DATA: dir,
+      ERP_HOST: '127.0.0.1',
+      XERP_NO_DEMO: '1',
+      XERP_ADMIN_PASSWORD: PW,
+      XERP_STATS_URL: '',
+      XERP_FEEDBACK_URL: '',
+      XERP_CLOUD_URL: '',
+      ...extraEnv,
+    },
+  });
+  let closed = false;
+  const stop = async () => {
+    if (closed) return;
+    closed = true;
+    proc.kill('SIGTERM');
+    await new Promise(r => {
+      proc.once('exit', r);
+      setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} r(); }, 2000);
+    });
+    if (ownDir) fs.rmSync(dir, { recursive: true, force: true });
+  };
+  t.after(stop);
+  await waitPing(base);
+
+  const req = async (method, p, body, tok = '') => {
+    const r = await fetch(base + p, {
+      method,
+      headers: {
+        ...(tok ? { Authorization: 'Bearer ' + tok } : {}),
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await r.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch {}
+    return { status: r.status, data, text };
+  };
+  const ok = async (m, p, b, tok) => {
+    const r = await req(m, p, b, tok);
+    assert.equal(r.status, 200, `${m} ${p} -> ${r.status}: ${r.text}`);
+    return r.data;
+  };
+  const token = (await ok('POST', '/api/login', { username: 'admin', password: PW })).token;
+  return { base, dir, req, ok, token, stop };
+}
+
+test('1. Default switches OFF preserve legacy behavior and block disabled APIs', async t => {
+  const h = await startServer(t);
+  const cfg = await h.ok('GET', '/api/inbound-parcels/config', undefined, h.token);
+  assert.equal(cfg.enabled, false);
+  assert.equal(cfg.supplierShipmentEnabled, false);
+  assert.equal(cfg.trackingQuery.provider, 'manual');
+  assert.equal(cfg.trackingQuery.autoQueryEnabled, false);
+
+  const r1 = await h.req('GET', '/api/supplier-shipments', undefined, h.token);
+  assert.equal(r1.status, 400);
+  const r2 = await h.req('GET', '/api/supplier-shipments/po-summary', undefined, h.token);
+  assert.equal(r2.status, 400);
+
+  const data = await h.ok('GET', '/api/data', undefined, h.token);
+  assert.deepEqual(data.data.supplierShipments, [], 'empty when switch OFF');
+  assert.equal(data.settings.kuaidi100.hasKey, false);
+  assert.equal(data.settings.kuaidi100.key, undefined, 'secret never leaked');
+});
+
+test('2. Full supplier shipment + 200/199 discrepancy + reship + parcel receipt + edit/withdraw protection', async t => {
+  const h = await startServer(t);
+  await h.ok('PUT', '/api/settings', {
+    modules: ['dashboard', 'inventory', 'products', 'purchase', 'parties', 'finance'],
+  }, h.token);
+  await h.ok('PUT', '/api/inbound-parcels/config', {
+    enabled: true,
+    supplierShipmentEnabled: true,
+    trackingQuery: { provider: 'manual', autoQueryEnabled: false },
+  }, h.token);
+
+  const st1 = await h.ok('POST', '/api/inbound-parcels/stations', { name: '中转站A', kind: '中转站', sortOrder: 10 }, h.token);
+  const st2 = await h.ok('POST', '/api/inbound-parcels/stations', { name: '总仓终点', kind: '终点站', sortOrder: 20 }, h.token);
+  const rt = await h.ok('POST', '/api/inbound-parcels/routes', { name: '双站标准', stationIds: [st1.id, st2.id] }, h.token);
+
+  const sup = await h.ok('POST', '/api/suppliers', { name: '测试供应商甲' }, h.token);
+  const prodA = await h.ok('POST', '/api/products', { sku: 'SS-A', name: '物料A', unit: '个', cost: 10, price: 20 }, h.token);
+  const prodB = await h.ok('POST', '/api/products', { sku: 'SS-B', name: '物料B', unit: '箱', cost: 50, price: 80 }, h.token);
+  const po = await h.ok('POST', '/api/orders/purchase', {
+    supplierId: sup.id,
+    partyId: sup.id,
+    date: '2026-12-30',
+    items: [
+      { productId: prodA.id, qty: 200, price: 10 },
+      { productId: prodB.id, qty: 50, price: 50 },
+    ],
+  }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${po.id}/approve`, {}, h.token);
+
+  // Check initial PO summary: 未发货
+  const sm0 = await h.ok('GET', `/api/supplier-shipments/po-summary/${po.id}`, undefined, h.token);
+  assert.equal(sm0.shipStatus, '未发货');
+  assert.equal(sm0.unshippedQty, 250);
+
+  // Urge unshipped PO
+  const urge = await h.ok('POST', '/api/supplier-shipments/urge', { purchaseOrderId: po.id, note: '本周急用' }, h.token);
+  assert.equal(urge.ok, true);
+  assert.match(urge.text, /物料A.*200/);
+
+  // Shipment 1: 200 of Item A across 2 packages via SF (courier)
+  const ss1 = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: po.id,
+    shipDate: '2026-12-30',
+    items: [{ poLineIndex: 0, shippedQty: 200 }],
+    packages: [
+      { trackingNo: 'SF100001', carrier: '顺丰', pieces: 2, routeId: rt.id },
+      { trackingNo: 'SF100002', carrier: '顺丰', pieces: 1, routeId: rt.id },
+    ],
+  }, h.token);
+  assert.equal(ss1.parcelIds.length, 2);
+  assert.equal(ss1.totalPieces, 3);
+  assert.equal(ss1.totalShippedQty, 200);
+
+  // Overship rejected (409)
+  const overRes = await h.req('POST', '/api/supplier-shipments', {
+    purchaseOrderId: po.id,
+    items: [{ poLineIndex: 0, shippedQty: 1 }],
+    packages: [{ trackingNo: 'SF999999', carrier: '顺丰', pieces: 1 }],
+  }, h.token);
+  assert.equal(overRes.status, 409);
+
+  // Duplicate tracking rejected (409)
+  const dupRes = await h.req('POST', '/api/supplier-shipments', {
+    purchaseOrderId: po.id,
+    items: [{ poLineIndex: 1, shippedQty: 10 }],
+    packages: [{ trackingNo: 'SF100001', carrier: '顺丰', pieces: 1 }],
+  }, h.token);
+  assert.equal(dupRes.status, 409);
+
+  // Shipment 2: 30 of Item B via non-courier 同城货运 with plateNo
+  const cfg = await h.ok('GET', '/api/inbound-parcels/config', undefined, h.token);
+  const cityMode = cfg.transportModes.find(m => m.supportsCarrierQuery === false);
+  const ss2 = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: po.id,
+    shipDate: '2026-12-30',
+    items: [{ poLineIndex: 1, shippedQty: 30 }],
+    packages: [{ transportModeId: cityMode.id, plateNo: '粤B12345', pieces: 4, routeId: rt.id }],
+  }, h.token);
+  assert.equal(ss2.poShipStatus, '部分发货');
+  assert.equal(ss2.poUnshippedQty, 20);
+
+  // Confirm edit & withdraw work on untouched Shipment 2 -> releases unshipped qty & withdraws linked parcel
+  const ss2Edit = await h.ok('PUT', `/api/supplier-shipments/${ss2.id}`, {
+    items: [{ poLineIndex: 1, shippedQty: 25 }],
+  }, h.token);
+  assert.equal(ss2Edit.totalShippedQty, 25);
+  await h.ok('POST', `/api/supplier-shipments/${ss2.id}/withdraw`, { reason: '司机未发车' }, h.token);
+  const smAfterW = await h.ok('GET', `/api/supplier-shipments/po-summary/${po.id}`, undefined, h.token);
+  assert.equal(smAfterW.lines[1].unshippedQty, 50);
+
+  // Verify parcels from withdrawn shipment are excluded from active pending receipts
+  const pAfterW = await h.ok('GET', '/api/inbound-parcels', undefined, h.token);
+  const wp = pAfterW.items.find(x => x.id === ss2.parcelIds[0]);
+  assert.equal(wp.status, '已撤回');
+
+  // Confirm both stops on BOTH parcels of Shipment 1 -> stock MUST still be 0 & finance unchanged!
+  for (const pid of ss1.parcelIds) {
+    await h.ok('POST', `/api/inbound-parcels/${pid}/confirm`, { stationId: st1.id, entryMode: 'self', receiver: '门卫', pieces: 1 }, h.token);
+    await h.ok('POST', `/api/inbound-parcels/${pid}/confirm`, { stationId: st2.id, entryMode: 'self', receiver: '仓管', pieces: 1 }, h.token);
+  }
+  const dAfterRecv = await h.ok('GET', '/api/data', undefined, h.token);
+  assert.equal(dAfterRecv.data.products.find(p => p.id === prodA.id).stock || 0, 0, 'terminal receipt MUST NOT change stock');
+  assert.equal((dAfterRecv.data.finance || []).length, 0, 'terminal receipt MUST NOT create finance record');
+
+  // Confirmed shipment cannot be silently edited or withdrawn
+  const blkEdit = await h.req('PUT', `/api/supplier-shipments/${ss1.id}`, { items: [{ poLineIndex: 0, shippedQty: 150 }] }, h.token);
+  assert.equal(blkEdit.status, 409);
+  const blkWith = await h.req('POST', `/api/supplier-shipments/${ss1.id}/withdraw`, { reason: '误操作' }, h.token);
+  assert.equal(blkWith.status, 409);
+
+  // Warehouse receives 199 of 200 on PO -> discrepancy = 1!
+  const whId = dAfterRecv.meta.defaultWh || dAfterRecv.data.warehouses[0].id;
+  await h.ok('POST', `/api/orders/purchase/${po.id}/inbound`, {
+    wh: whId,
+    date: '2026-12-30',
+    items: [{ productId: prodA.id, qty: 199 }],
+  }, h.token);
+  const smDisc = await h.ok('GET', `/api/supplier-shipments/po-summary/${po.id}`, undefined, h.token);
+  assert.equal(smDisc.lines[0].receivedQty, 199);
+  assert.equal(smDisc.lines[0].discrepancyQty, 1);
+  assert.equal(smDisc.hasDiscrepancy, true);
+
+  // Resolve discrepancy as confirm_short_reship -> re-opens 1 shippable without touching stock/finance
+  await h.ok('POST', `/api/supplier-shipments/${ss1.id}/discrepancy`, {
+    lineIndex: 0, shortQty: 1, action: 'confirm_short_reship', reason: '200发199收，少1件补发',
+  }, h.token);
+  const smReopen = await h.ok('GET', `/api/supplier-shipments/po-summary/${po.id}`, undefined, h.token);
+  assert.equal(smReopen.lines[0].unshippedQty, 1);
+
+  // Reship 1 item with new waybill -> receive 1 -> total 200/200 received!
+  const ss3 = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: po.id,
+    isReship: true,
+    shipDate: '2026-12-31',
+    items: [{ poLineIndex: 0, shippedQty: 1 }],
+    packages: [{ trackingNo: 'SF100003', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  assert.equal(ss3.isReship, true);
+  await h.ok('POST', `/api/orders/purchase/${po.id}/inbound`, {
+    wh: whId,
+    date: '2026-12-31',
+    items: [{ productId: prodA.id, qty: 1 }],
+  }, h.token);
+  const smDone = await h.ok('GET', `/api/supplier-shipments/po-summary/${po.id}`, undefined, h.token);
+  assert.equal(smDone.lines[0].receivedQty, 200);
+  assert.equal(smDone.lines[0].discrepancyQty, 0);
+  assert.equal(smDone.lines[0].unshippedQty, 0);
+
+  // Check filters on GET /api/supplier-shipments (includeWithdrawn, orderNo, lastStation)
+  const fWith = await h.ok('GET', '/api/supplier-shipments?includeWithdrawn=1', undefined, h.token);
+  assert.equal(fWith.items.length, 3);
+  const fDone = await h.ok('GET', '/api/supplier-shipments?transportStatus=' + encodeURIComponent('终点已签收'), undefined, h.token);
+  assert.equal(fDone.items.length, 1);
+  assert.equal(fDone.items[0].id, ss1.id);
+});
+
+test('3. Multi-provider (manual/kdn/kuaidi100), Dot P1 #2 empty-scope fix, Dot P2 edit trace reset & archive', async t => {
+  const mocks = await startMocks(t);
+  const h = await startServer(t, {
+    extraEnv: { XERP_KDN_BASE: mocks.kdnBase, XERP_KD100_BASE: mocks.kd100Base },
+  });
+  await h.ok('PUT', '/api/inbound-parcels/config', {
+    enabled: true,
+    trackingQuery: { provider: 'manual', autoQueryEnabled: false, domesticPlanEnabled: true, internationalPlanEnabled: false, minIntervalMinutes: 60, dailyQuota: 20, maxFailRetries: 2 },
+  }, h.token);
+  await h.ok('POST', '/api/inbound-parcels/stations', { name: '终点', kind: '终点站', sortOrder: 10 }, h.token);
+
+  const p1 = await h.ok('POST', '/api/inbound-parcels', { trackingNo: 'ZTO111', carrier: '中通' }, h.token);
+  const p2 = await h.ok('POST', '/api/inbound-parcels', { trackingNo: 'ZTO_DELIV_222', carrier: '中通' }, h.token);
+  await h.ok('POST', '/api/inbound-parcels', { trackingNo: 'ZTO333', carrier: '中通' }, h.token);
+  await h.ok('POST', '/api/inbound-parcels', { trackingNo: 'ZTO444', carrier: '中通' }, h.token);
+  await h.ok('POST', '/api/inbound-parcels', { trackingNo: 'ZTO555', carrier: '中通' }, h.token);
+
+  // Manual provider makes ZERO external calls
+  const manRes = await h.ok('POST', `/api/inbound-parcels/${p1.id}/query-tracking`, { force: true }, h.token);
+  assert.equal(manRes.skipped, true);
+  assert.equal(manRes.status, '未配置');
+  assert.equal(mocks.kdnCalls.length, 0);
+  assert.equal(mocks.kd100Calls.length, 0);
+
+  // Configure KDNiao & switch strictly to 'kdn'
+  await h.ok('PUT', '/api/settings/kdn', { ebid: 'E1234', key: mocks.KDN_KEY }, h.token);
+  await h.ok('PUT', '/api/inbound-parcels/config', { trackingQuery: { provider: 'kdn' } }, h.token);
+
+  // Dot P1 #2: Empty-scope batch query MUST NOT touch the 5 unrelated parcels!
+  const empty1 = await h.ok('POST', '/api/inbound-parcels/query-tracking/batch', { parcelIds: [] }, h.token);
+  assert.equal(empty1.emptyScope, true);
+  assert.equal(empty1.queried, 0);
+  const empty2 = await h.ok('POST', '/api/inbound-parcels/query-tracking/batch', {}, h.token);
+  assert.equal(empty2.emptyScope, true);
+  const empty3 = await h.ok('POST', '/api/inbound-parcels/query-tracking/batch', { filter: { q: 'NON_EXISTENT_999' } }, h.token);
+  assert.equal(empty3.emptyScope, true);
+  assert.equal(mocks.kdnCalls.length, 0, 'ZERO external calls on empty scope');
+
+  // Switch strictly to 'kuaidi100' without credentials -> MUST NOT silently fall back to KDNiao!
+  await h.ok('PUT', '/api/inbound-parcels/config', { trackingQuery: { provider: 'kuaidi100' } }, h.token);
+  const noKd100 = await h.ok('POST', `/api/inbound-parcels/${p1.id}/query-tracking`, { force: true }, h.token);
+  assert.equal(noKd100.skipped, true);
+  assert.equal(noKd100.status, '未配置');
+  assert.equal(mocks.kdnCalls.length, 0, 'MUST NOT silently fall back to KDNiao');
+
+  // Configure Kuaidi100 & verify secret stripped in GET /api/settings/kuaidi100 and /api/data
+  const saved = await h.ok('PUT', '/api/settings/kuaidi100', { customer: mocks.KD100_CUST, key: mocks.KD100_KEY }, h.token);
+  assert.equal(saved.configured, true);
+  assert.equal(saved.hasKey, true);
+  assert.equal(saved.key, undefined);
+  const testConn = await h.ok('POST', '/api/settings/kuaidi100/test', {}, h.token);
+  assert.equal(testConn.ok, true);
+
+  // Query p1 & p2 via Kuaidi100 (verifies exact official MD5 uppercase signature!)
+  const r1 = await h.ok('POST', `/api/inbound-parcels/${p1.id}/query-tracking`, { force: true }, h.token);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.provider, 'kuaidi100');
+  assert.equal(r1.status, '运输中');
+  const lastCall = mocks.kd100Calls[mocks.kd100Calls.length - 1];
+  assert.equal(lastCall.sign, lastCall.expectedSign);
+  assert.equal(lastCall.param.com, 'zhongtong');
+
+  const r2 = await h.ok('POST', `/api/inbound-parcels/${p2.id}/query-tracking`, { force: true }, h.token);
+  assert.equal(r2.status, '承运商签收');
+  assert.equal(r2.parcel.status, '待签收', 'external delivery never auto-completes station receipt');
+
+  // Dot P2: Editing p1 trackingNo archives old traces into trackingHistory & resets status so old trace NEVER pollutes new waybill
+  const p1Edited = await h.ok('PUT', `/api/inbound-parcels/${p1.id}`, { trackingNo: 'ZTO_NEW_111' }, h.token);
+  assert.equal(p1Edited.trackingNo, 'ZTO_NEW_111');
+  assert.equal(p1Edited.carrierTraces.length, 0);
+  assert.equal(p1Edited.carrierTrackingStatus, '未查询');
+  assert.equal(p1Edited.trackingHistory.length, 1);
+  assert.equal(p1Edited.trackingHistory[0].trackingNo, 'ZTO111');
+  assert.equal(p1Edited.trackingHistory[0].carrierTraces.length, 1);
+
+  // Verify secret scrubbed on failed Kuaidi100 response
+  const pFail = await h.ok('POST', '/api/inbound-parcels', { trackingNo: 'ZTO_FAIL_999', carrier: '中通' }, h.token);
+  const rFail = await h.ok('POST', `/api/inbound-parcels/${pFail.id}/query-tracking`, { force: true }, h.token);
+  assert.equal(rFail.ok, false);
+  assert.ok(!String(rFail.reason).includes(mocks.KD100_KEY), 'API key must be scrubbed');
+
+  // Confirm batch query with explicit filter queries ONLY matching parcel
+  mocks.kd100Calls.length = 0;
+  const fBatch = await h.ok('POST', '/api/inbound-parcels/query-tracking/batch', { filter: { q: 'ZTO333' }, force: true }, h.token);
+  assert.equal(fBatch.emptyScope, false);
+  assert.equal(fBatch.queried, 1);
+  assert.equal(mocks.kd100Calls.length, 1);
+  assert.equal(mocks.kd100Calls[0].param.num, 'ZTO333');
+});
+
+test('4. Dot P1 #1: Server-side auto-poll scheduler runs on timer, stops on quota/delivered/retries, persists across restart', async t => {
+  const mocks = await startMocks(t);
+  const sharedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-ss-poll-'));
+  t.after(() => fs.rmSync(sharedDir, { recursive: true, force: true }));
+
+  const h1 = await startServer(t, {
+    dataDir: sharedDir,
+    extraEnv: { XERP_KDN_BASE: mocks.kdnBase, XERP_PARCEL_POLL_TICK_MS: '150' },
+  });
+  await h1.ok('PUT', '/api/settings/kdn', { ebid: 'EPOLL', key: mocks.KDN_KEY }, h1.token);
+  await h1.ok('PUT', '/api/inbound-parcels/config', {
+    enabled: true,
+    trackingQuery: { provider: 'kdn', autoQueryEnabled: true, domesticPlanEnabled: true, minIntervalMinutes: 60, dailyQuota: 5, maxFailRetries: 2 },
+  }, h1.token);
+  await h1.ok('POST', '/api/inbound-parcels/stations', { name: '终点', kind: '终点站', sortOrder: 10 }, h1.token);
+  await h1.ok('POST', '/api/inbound-parcels', { trackingNo: 'ZTO_AUTO_1', carrier: '中通' }, h1.token);
+  await h1.ok('POST', '/api/inbound-parcels', { trackingNo: 'ZTO_DELIV_AUTO_2', carrier: '中通' }, h1.token);
+
+  // Wait for real timer tick to execute auto-poll!
+  let st1 = null;
+  for (let i = 0; i < 30; i++) {
+    await new Promise(r => setTimeout(r, 120));
+    st1 = await h1.ok('GET', '/api/inbound-parcels/auto-poll/status', undefined, h1.token);
+    if (st1.usage.used >= 2) break;
+  }
+  assert.ok(st1.state.totalRuns >= 1, 'scheduler must have run automatically on timer');
+  assert.equal(st1.usage.used, 2, 'must have queried both eligible parcels once');
+  const callsAfterRun1 = mocks.kdnCalls.length;
+  assert.equal(callsAfterRun1, 2);
+
+  // Wait extra ticks -> minIntervalMinutes & delivered stop condition must prevent re-querying!
+  await new Promise(r => setTimeout(r, 400));
+  assert.equal(mocks.kdnCalls.length, 2, 'must not re-query inside minIntervalMinutes or after delivered');
+  await h1.stop();
+
+  // Restart server on SAME dataDir -> persistent usage & lastCarrierQueryAt prevent duplicate querying!
+  const h2 = await startServer(t, {
+    dataDir: sharedDir,
+    extraEnv: { XERP_KDN_BASE: mocks.kdnBase, XERP_PARCEL_POLL_TICK_MS: '150' },
+  });
+  await new Promise(r => setTimeout(r, 400));
+  const st2 = await h2.ok('GET', '/api/inbound-parcels/auto-poll/status', undefined, h2.token);
+  assert.equal(st2.usage.used, 2, 'usage must persist across restart');
+  assert.equal(mocks.kdnCalls.length, 2, 'must not double-query across restart');
+});

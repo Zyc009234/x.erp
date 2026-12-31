@@ -18937,6 +18937,7 @@ function pageOrders(base) {
     {key:'status', label:'全部状态', options:[...new Set([...(kind === 'sales' && (orderApproveOn('sales') || list.some(x => x.status === '待审核')) ? ['待审核'] : []), ...C.statuses, ...(kind === 'purchase' && !C.statuses.includes('已驳回') ? ['已驳回'] : []), ...(partialStatus ? [partialStatus] : [])])], test:(o, v) => v === partialStatus ? orderDisplayStatus(kind, o) === v : o.status === v},
     ...(kind === 'sales' ? [{key:'poLink', label:'全部采购联动', options:[['purchasing', '采购中'], ['partial_arrived', '部分到货'], ['arrived_ready', '已到货可发']], test:(o, v) => (o.purchaseLinkSummary?.status || 'none') === v}] : []),
     {key:'party', label:'全部' + C.partyLabel, options:partyPool(C.party).map(p => [p.id, p._fromCustomer ? p.name + '（客户）' : p.name]), test:(o, v) => o[C.partyKey] === v},
+    ...(kind === 'purchase' && db.settings?.inboundParcelConfig?.supplierShipmentEnabled ? [{key:'shipStatus', label:'发货状态', options:['未发货', '部分发货', '已发齐'], test:(o, v) => !['已作废', '已驳回'].includes(o.status) && poShipStats(o).shipStatus === v}] : []),
     {key:'pay', label:C.payWord + '状态', options:['未结清', '已结清'], test:(o, v) => (unpaidOf(kind, o) > 0.001) === (v === '未结清')}
   ];
   $('#view').innerHTML = pageHead(base === 'sales' ? '销售管理' : '采购管理', base === 'sales' ? '销售订单、发货、收款与退货' : '采购订单、审核、入库、付款与退货') + `
@@ -18947,7 +18948,7 @@ function pageOrders(base) {
     ${kpi(ret ? '待退款' : base === 'sales' ? '待收款' : '待付款', moneyK(unpaid), 'wallet', 'red')}
   </div>
   <div class="sub-t ux-kpi-scope-note" style="margin:-10px 0 10px;font-size:12px">统计口径：本月 / 全期汇总，不随下方列表筛选变化</div>
-  ${tabBar}<div class="ops ux-order-tools"><button class="btn" data-act="uxDraftList" data-id="${base}">草稿／挂单</button>${base==='sales'?'<button class="btn" data-act="uxQuotes">报价单</button>':''}${kind==='purchase'?'<button class="btn" data-act="purchaseBatchModal">合批 / 货柜管理</button>':''}</div>
+  ${tabBar}<div class="ops ux-order-tools"><button class="btn" data-act="uxDraftList" data-id="${base}">草稿／挂单</button>${base==='sales'?'<button class="btn" data-act="uxQuotes">报价单</button>':''}${kind==='purchase'?'<button class="btn" data-act="purchaseBatchModal">合批 / 货柜管理</button>':''}${kind==='purchase'&&db.settings?.inboundParcelConfig?.supplierShipmentEnabled?'<button class="btn" data-act="go" data-id="supplierShipments">供应商发货跟踪</button>':''}</div>
   <div class="card">${toolbar(kind, {placeholder:'搜索单号 / ' + C.partyLabel + (kind === 'purchase' ? ' / 批号' : ''), filters, buttons:`${kind==='purchase'?`<button class="btn" data-act="docImportOpen">导入采购单／入库单</button><button class="btn" data-act="exportPurchaseDetail">${ic('download')}导出明细</button>`:''}${ret?'<button class="btn" data-act="returnReasonReport">原因统计</button>'+ (isAdmin()?'<button class="btn" data-act="returnReasonManage">原因设置</button>':''):''}${kind === 'sales' ? `<button class="btn" data-act="salesBatchImport">${ic('upload')}批量导入订单</button><button class="btn" data-act="ecommerceImport">${ic('upload')}电商订单导入</button>${db.settings?.bigSellerPocEnabled && (isAdmin() || can('ec.product_sync')) ? `<button class="btn" data-act="bigSellerSync">BigSeller 产品同步(PoC)</button>` : ''}<button class="btn" data-act="exportSalesDetail">${ic('download')}导出明细(含物流)</button><button class="btn" data-act="salesStatement">客户对账单</button>` : ''}<button class="btn" data-act="export" data-id="${kind}">${ic('download')}导出</button><button class="btn" data-act="exportXlsx" data-id="${kind}">${ic('download')}导出 Excel</button><button class="btn primary" data-act="orderNew" data-id="${kind}">${ic('plus')}新建${C.title}</button>`})}<div id="list-${kind}"></div></div>`;
   mountList(kind, {rows:() => db[C.db], search:o => { const pb = poBatchOf(o); return o.no + (pb ? '-' + pb.code + ' ' + pb.name + ' ' + (pb.transportNo || '') : '') + (o.supplierBatch || '') + (o.customerOrderNo || '') + partyName(kind, o) + o.remark + (o.items||[]).map(i=>{const p=prodOf(i.productId);return [p.name,p.sku,p.color,p.barcode,p.spec,p.brand,i.note,i.returnReason?.reasonName].join(' ');}).join(' '); }, filters, columns:[
     {t:'单号', r:o => { const pb = poBatchOf(o); return `<a class="link" data-act="orderView" data-id="${kind}|${o.id}">${o.no}${pb ? `-${esc(pb.code)}` : ''}</a>${pb ? `<div class="sub-t">${badge(pb.shipMode || '船运', 'blue plain')} ${esc(pb.name)}</div>` : ''}${o.supplierBatch ? `<div class="sub-t">供批 ${esc(o.supplierBatch)}</div>` : ''}${o.customerOrderNo ? `<div class="sub-t">客单 ${esc(o.customerOrderNo)}</div>` : ''}`; }, s:o => o.no},
@@ -18967,6 +18968,13 @@ function pageOrders(base) {
     ] : []),
     {t:'未结金额',cls:'num',r:o=>(o._priceMasked || ((kind==='purchase'||kind==='purchaseReturn') && !(typeof canCost==='function'?canCost():true) && !can('finance')) || ((kind==='sales'||kind==='salesReturn') && !(typeof canSalePrice==='function'?canSalePrice():true) && !can('finance'))) ? '<span class="sub-t">无权限</span>' : (o.status==='已作废'?'-':money(unpaidOf(kind,o))),s:o=>o._priceMasked?0:unpaidOf(kind,o)},
     {t:C.payWord + '进度', defaultHidden:true, r:o => { if (o._priceMasked || ((kind==='purchase'||kind==='purchaseReturn') && !(typeof canCost==='function'?canCost():true) && !can('finance')) || ((kind==='sales'||kind==='salesReturn') && !(typeof canSalePrice==='function'?canSalePrice():true) && !can('finance'))) return '<span class="sub-t">无权限</span>'; const t = orderTotal(o), pct = t ? (o[C.paidKey] || 0) / t * 100 : 0; return o.status === '已作废' ? '-' : `<div class="prog"><div class="bar"><i style="width:${pct}%"></i></div><small>${pct.toFixed(0)}%</small></div>`; }},
+    ...(kind === 'purchase' && db.settings?.inboundParcelConfig?.supplierShipmentEnabled ? [{t:'发货进度', r:o => {
+      if (['已作废', '已驳回'].includes(o.status)) return '<span class="sub-t">-</span>';
+      const ss = poShipStats(o);
+      const col = ss.shipStatus === '已发齐' ? 'green' : ss.shipStatus === '部分发货' ? 'blue' : 'gray';
+      const acts = (isAdmin() || can('purchase') || can('inv.in')) ? `<div class="ops" style="margin-top:2px">${ss.unshippedQty > 1e-6 ? `<button type="button" class="tbtn primary" data-act="ssNewFromPo" data-id="${esc(o.id)}">登记发货</button><button type="button" class="tbtn" data-act="ssUrgeFromPo" data-id="${esc(o.id)}">催发货</button>` : ''}${ss.shipmentCount ? `<button type="button" class="tbtn" data-act="ssViewPo" data-id="${esc(o.no)}">跟踪</button>` : ''}</div>` : '';
+      return `${badge(ss.shipStatus, col)}<div class="sub-t">已发 ${ss.effectiveShippedQty}/${ss.orderedQty}${ss.unshippedQty > 1e-6 ? ` · 未发 ${ss.unshippedQty}` : ''}${ss.discrepancyQty > 1e-6 ? ` · <span class="neg">差异 ${ss.discrepancyQty}</span>` : ''}</div>${acts}`;
+    }}] : []),
     {t:'状态', r:o => { const pl = kind === 'sales' ? o.purchaseLinkSummary : null; const plb = pl && pl.status === 'arrived_ready' ? ' <span class="badge green plain">已到货可发</span>' : pl && pl.status === 'partial_arrived' ? ` <span class="badge orange plain">部分到货 ${pl.arrivalPct}%</span>` : pl && pl.status === 'purchasing' ? ' <span class="badge blue plain">采购中</span>' : ''; const invReq = kind === 'sales' ? (o.invoiceReq || (byId(db.customers || [], o.customerId) || {}).invoiceReq || '') : ''; const irb = invReq === '不开票' ? ' <span class="badge gray plain">不开票</span>' : ['先票后款', '款后可开', '等通知开票'].includes(invReq) ? ` <span class="badge orange plain">${esc(invReq)}</span>` : ''; const pa = kind === 'purchase' && !['已作废', '已驳回'].includes(o.status) ? poArrivalStats(o) : null; const sm = kind === 'purchase' ? poShipModeText(o) : ''; const pab = pa ? `<div class="sub-t">种类 ${pa.arrivedKinds}/${pa.totalKinds} (${pa.kindPct}%) · 数量 ${pa.qtyPct}%${pa.overdue ? ' <span style="color:var(--red)">逾期</span>' : ''}</div>${sm ? `<div class="sub-t">${esc(sm)}</div>` : ''}` : ''; return badge(orderDisplayStatus(kind, o)) + irb + plb + pab; }},
     {t:'操作', r:o => `<div class="ops">${orderOps(kind, o)}</div>`}
   ], bulk:{label:C.title, remove:id => `/api/orders/${kind}/${id}`,actions:typeof uxOrderBatchActions==='function'?uxOrderBatchActions(kind):[]}, exp:{name:C.title, cols:[['单号', o => { const pb = poBatchOf(o); return o.no + (pb ? '-' + pb.code : ''); }], ...(kind === 'purchase' ? [['采购批次', o => { const pb = poBatchOf(o); return pb ? `${pb.code} ${pb.name} (${pb.shipMode || ''})` : ''; }], ['运输方式/在途汇总', o => poShipModeText(o)], ['供应商批号', o => o.supplierBatch || '']] : []), [C.partyLabel, o => partyName(kind, o)], ['日期', o => o.date], ['金额', o => orderTotal(o).toFixed(2)], ...(showGp ? [['销售成本', o => orderCost(o).toFixed(2)], ['毛利', o => orderGp(o).toFixed(2)], ['毛利率%', o => orderGpRate(o).toFixed(1)]] : []), ['已' + C.payWord, o => o[C.paidKey] || 0], ['状态', o => orderDisplayStatus(kind, o)], ['备注', o => o.remark], ...(ret ? [['退货原因',o=>(o.items||[]).map(i=>i.returnReason?.reasonName||'历史未记录').join('、')],['原因说明',o=>(o.items||[]).map(i=>i.returnReason?.reasonNote||'').join('；')]] : [])]}});
@@ -28588,26 +28596,46 @@ function pageSettings() {
         </div>
       </div>
     </details></div></div>
-    <div class="card" id="setInboundParcelCard" data-set-scope="ledger" style="margin-top:16px"><div class="card-head"><h3>快递签收台账（可选）</h3><span class="badge ${st.inboundParcelConfig?.enabled ? 'green' : 'gray'}">${st.inboundParcelConfig?.enabled ? '已启用' : '默认关闭'}</span></div><div class="card-body">
+    <div class="card" id="setInboundParcelCard" data-set-scope="ledger" style="margin-top:16px"><div class="card-head"><h3>供应商发货与快递签收台账（可选）</h3><span class="badge ${(st.inboundParcelConfig?.enabled || st.inboundParcelConfig?.supplierShipmentEnabled) ? 'green' : 'gray'}">${(st.inboundParcelConfig?.enabled || st.inboundParcelConfig?.supplierShipmentEnabled) ? '已启用' : '默认关闭'}</span></div><div class="card-body">
       ${(() => {
         const ipc = st.inboundParcelConfig || {};
         const tq = ipc.trackingQuery || {};
+        const curProv = ['manual', 'kdn', 'kuaidi100'].includes(tq.provider) ? tq.provider : 'manual';
         const kdnReady = !!(st.kdn && (st.kdn.ready || (st.kdn.ebid && st.kdn.keySet)));
+        const kd100 = st.kuaidi100 || {};
+        const kd100Ready = !!(kd100.configured || (kd100.customer && kd100.hasKey));
         const domList = Array.isArray(tq.domesticCarriers) ? tq.domesticCarriers.join(',') : 'SF,YTO,ZTO,STO,YD,JD,EMS,JTSD,DBL,HTKY';
         const intlList = Array.isArray(tq.internationalCarriers) ? tq.internationalCarriers.join(',') : 'DHL,FEDEX,UPS,TNT,EMS_INTL';
-        return `<label class="chk"><input type="checkbox" id="ipEnabled" ${ipc.enabled ? 'checked' : ''}>启用「快递签收台账」（按账套独立开关）</label>
-        <p class="sub-t" style="margin-top:6px">支持自定义站点与多级路线模板、逐站扫码签收（幂等防重）、异常与撤销留痕、合并运输拆分核对、自定义采购来源与运输方式及通用表格导入。实收签收与库存入库、财务记账、承运商轨迹查询严格分离，默认关闭不影响现有业务。</p>
+        return `<div style="display:flex;flex-direction:column;gap:6px">
+          <label class="chk"><input type="checkbox" id="ipSsEnabled" ${ipc.supplierShipmentEnabled ? 'checked' : ''}>启用「供应商发货」跟踪入口（位于采购管理旁，默认关闭）</label>
+          <label class="chk"><input type="checkbox" id="ipEnabled" ${ipc.enabled ? 'checked' : ''}>启用「快递签收台账」（按账套独立开关，默认关闭）</label>
+        </div>
+        <p class="sub-t" style="margin-top:6px">支持按原采购单分批登记供应商发货、多运单/包裹件数、催发货、差异处理与补发，以及自定义站点与多级路线逐站扫码签收。签收与库存入库、财务记账、承运商轨迹查询严格分离，默认关闭不影响现有流程。</p>
         <div class="form-grid" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
           <label class="field span2"><span class="chk"><input type="checkbox" id="ipStagnantEnabled" ${ipc.stagnantAlertEnabled !== false ? 'checked' : ''}>开启包裹滞留超时提醒（仅提醒核实，不自动判定丢失）</span></label>
           <label class="field"><span>滞留超时阈值（小时，1–720）</span><input id="ipStagnantHours" type="number" min="1" max="720" value="${Number(ipc.stagnantHours) || 48}"></label>
-          <label class="field"><span>承运商轨迹查询接口</span><select id="ipTqProvider"><option value="kdn" ${tq.provider !== 'none' ? 'selected' : ''}>复用快递鸟接口配置</option><option value="none" ${tq.provider === 'none' ? 'selected' : ''}>关闭外部查询</option></select></label>
+          <label class="field"><span>物流查询服务商（择一，不暗中切换）</span><select id="ipTqProvider"><option value="manual" ${curProv === 'manual' ? 'selected' : ''}>手动 / 不查询（默认）</option><option value="kdn" ${curProv === 'kdn' ? 'selected' : ''}>快递鸟（复用快递鸟配置）</option><option value="kuaidi100" ${curProv === 'kuaidi100' ? 'selected' : ''}>快递100（官方实时查询接口）</option></select></label>
         </div>
         <div style="margin-top:8px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2)">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
-            <b>可插拔承运商轨迹查询（仅作外部参考）</b>
-            <span class="badge ${kdnReady ? 'green' : 'gray'}">${kdnReady ? '已检测到快递鸟凭据（已脱敏）' : '未配置快递鸟凭据'}</span>
+            <b>快递100 接口凭据（仅管理员可见，Key 已脱敏）</b>
+            <span class="badge ${kd100Ready ? 'green' : 'gray'}">${kd100Ready ? '已配置' : '未配置'}</span>
           </div>
-          <label class="chk" style="margin-bottom:6px"><input type="checkbox" id="ipTqAuto" ${tq.autoQueryEnabled === true ? 'checked' : ''}>允许自动/批量轨迹查询（默认关闭；开启前请确认查询套餐与调用费用）</label>
+          <div class="form-grid">
+            <label class="field"><span>Customer</span><input id="kd100Customer" value="${esc(kd100.customer || '')}" placeholder="快递100 授权 customer" autocomplete="off"></label>
+            <label class="field"><span>Key（留空保持原值）</span><input id="kd100Key" type="password" placeholder="${kd100.hasKey ? '已保存，留空不修改' : '输入快递100授权 key'}" autocomplete="new-password"></label>
+          </div>
+          <div style="margin-top:8px;display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
+            <button class="btn sm" type="button" id="kd100TestBtn">测试快递100连接</button>
+            <button class="btn sm" type="button" id="kd100SaveBtn">保存快递100凭据</button>
+          </div>
+        </div>
+        <div style="margin-top:8px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2)">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
+            <b>轨迹查询策略与自动轮询（仅作外部参考）</b>
+            <span class="badge ${(curProv === 'kdn' && kdnReady) || (curProv === 'kuaidi100' && kd100Ready) ? 'green' : 'gray'}">快递鸟：${kdnReady ? '已配置' : '未配置'} · 快递100：${kd100Ready ? '已配置' : '未配置'}</span>
+          </div>
+          <label class="chk" style="margin-bottom:6px"><input type="checkbox" id="ipTqAuto" ${tq.autoQueryEnabled === true ? 'checked' : ''}>启用服务端定时自动查询（默认关闭；遵守间隔、日额度、失败重试与签收停止条件）</label>
           <div class="form-grid" style="margin-top:6px">
             <label class="field"><span class="chk"><input type="checkbox" id="ipTqDomOn" ${tq.domesticPlanEnabled !== false ? 'checked' : ''}>国内快递查询套餐</span><input id="ipTqDomCodes" value="${esc(domList)}" placeholder="SF,YTO,ZTO,..."></label>
             <label class="field"><span class="chk"><input type="checkbox" id="ipTqIntlOn" ${tq.internationalPlanEnabled === true ? 'checked' : ''}>国际/跨境查询套餐</span><input id="ipTqIntlCodes" value="${esc(intlList)}" placeholder="DHL,FEDEX,UPS,..."></label>
@@ -28618,7 +28646,7 @@ function pageSettings() {
           <p class="sub-t" style="margin-top:6px">说明：外部轨迹查询结果绝不会自动确认站内签收、绝不自动入库或记账，也不据此判定供应商未发货。内部车辆/同城货运/仅车牌单据默认不支持外部查询。</p>
         </div>`;
       })()}
-      <div style="margin-top:10px;text-align:right"><button class="btn primary sm" type="button" id="ipCfgSaveBtn">保存签收台账设置</button></div>
+      <div style="margin-top:10px;text-align:right"><button class="btn primary sm" type="button" id="ipCfgSaveBtn">保存发货与签收台账设置</button></div>
     </div></div>
     <div class="card" id="setFeatureCard" data-set-scope="instance" style="margin-top:16px"><div class="card-head"><h3>功能激活</h3>${st.deviceCode ? `<span class="sub-t">设备码：<code>${esc(st.deviceCode)}</code></span>` : ''}</div><div class="card-body">
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><span class="sub-t">已激活功能：</span>${(st.features || []).length ? st.features.map(f => { const fd = st.featureDetails && st.featureDetails[f]; const expTxt = fd && fd.expiresAt ? `（有效期至 ${fd.expiresAt.slice(0, 10)}）` : ''; return `<span class="badge green plain">${esc((FEAT_NAMES[f] || f) + expTxt)}</span>`; }).join('') : '<span class="sub-t">暂无</span>'}</div>
@@ -28687,15 +28715,33 @@ function pageSettings() {
       try { await api('PUT', '/api/settings/special-material-config', payload); await reload(); toast('专项物资配置已保存'); render(); }
       catch (err) { toast(err.message || '保存失败', 'error'); }
     };
+    if ($('#kd100SaveBtn')) $('#kd100SaveBtn').onclick = async () => {
+      try {
+        await api('PUT', '/api/settings/kuaidi100', {
+          customer: $('#kd100Customer')?.value.trim() || '',
+          key: $('#kd100Key')?.value.trim() || '',
+        });
+        await reload();
+        toast('快递100接口凭据已保存');
+        render();
+      } catch (err) { toast(err.message || '保存失败', 'error'); }
+    };
+    if ($('#kd100TestBtn')) $('#kd100TestBtn').onclick = async () => {
+      try {
+        const r = await api('POST', '/api/settings/kuaidi100/test', {});
+        toast(r.ok ? `快递100连接成功${r.reason ? '（' + r.reason + '）' : ''}` : '连接失败', r.ok ? 'success' : 'error');
+      } catch (err) { toast(err.message || '测试连接失败', 'error'); }
+    };
     if ($('#ipCfgSaveBtn')) $('#ipCfgSaveBtn').onclick = async () => {
       try {
         const splitCodes = v => String(v || '').split(/[\s,，;；|]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
         await api('PUT', '/api/inbound-parcels/config', {
           enabled: !!$('#ipEnabled')?.checked,
+          supplierShipmentEnabled: !!$('#ipSsEnabled')?.checked,
           stagnantAlertEnabled: !!$('#ipStagnantEnabled')?.checked,
           stagnantHours: Number($('#ipStagnantHours')?.value) || 48,
           trackingQuery: {
-            provider: $('#ipTqProvider')?.value || 'kdn',
+            provider: $('#ipTqProvider')?.value || 'manual',
             autoQueryEnabled: !!$('#ipTqAuto')?.checked,
             domesticPlanEnabled: !!$('#ipTqDomOn')?.checked,
             domesticCarriers: splitCodes($('#ipTqDomCodes')?.value),
@@ -28707,7 +28753,7 @@ function pageSettings() {
           },
         });
         await reload();
-        toast('快递签收台账设置已保存');
+        toast('供应商发货与快递签收台账设置已保存');
         render();
       } catch (err) { toast(err.message || '保存失败', 'error'); }
     };
@@ -31121,9 +31167,10 @@ async function pageInboundParcels() {
         <button type="button" class="btn primary sm" id="ipNewBtn">${ic('plus')}单个登记</button>` : ''}
       </div></div>
       <div class="table-wrap"><table class="tbl compact"><thead><tr>
-        <th>运单 / 运输单 / 车牌</th><th>来源 / 方式 / 供应商</th><th>关联采购单 / 商品（与包裹数分离）</th><th>路线进度（逐站 / 滞留）</th><th class="num">包裹件数</th><th>实收状态</th><th>承运商状态</th><th>合并单</th><th>操作 / 入库衔接</th>
+        <th style="width:32px;text-align:center"><input type="checkbox" id="ipChkAll" title="全选当前筛选"></th><th>运单 / 运输单 / 车牌</th><th>来源 / 方式 / 供应商</th><th>关联采购单 / 商品（与包裹数分离）</th><th>路线进度（逐站 / 滞留）</th><th class="num">包裹件数</th><th>实收状态</th><th>承运商状态</th><th>合并单</th><th>操作 / 入库衔接</th>
       </tr></thead><tbody>
       ${rows.length ? rows.map(p => `<tr>
+        <td style="text-align:center"><input type="checkbox" class="ip-chk" value="${esc(p.id)}" ${p.status === '已完成' || p.status === '已撤回' ? 'disabled' : ''}></td>
         <td style="font-family:monospace;white-space:nowrap">${p.trackingNo ? esc(p.trackingNo) : (p.waybillNo ? `<span class="badge blue plain">运输单 ${esc(p.waybillNo)}</span>` : (p.plateNo ? `<span class="badge gray plain">车牌 ${esc(p.plateNo)}</span>` : '<span class="badge orange plain">空运单待核对</span>'))}
           ${p.trackingNo && p.waybillNo ? `<div class="sub-t" style="font-family:inherit">内部单：${esc(p.waybillNo)}</div>` : ''}
           ${p.plateNo && (p.trackingNo || p.waybillNo) ? `<div class="sub-t" style="font-family:inherit">车牌：${esc(p.plateNo)}</div>` : ''}
@@ -31144,23 +31191,25 @@ async function pageInboundParcels() {
         <td>${badge(p.status, IP_STATUS_COLOR[p.status] || 'gray')}</td>
         <td style="min-width:120px">
           ${badge(p.carrierTrackingStatus || '未查询', IP_TRACK_COLOR[p.carrierTrackingStatus] || 'gray')}
+          ${p.carrierTrackingProvider ? `<div class="sub-t">${p.carrierTrackingProvider === 'kuaidi100' ? '快递100' : p.carrierTrackingProvider === 'kdn' ? '快递鸟' : ''}</div>` : ''}
           ${p.trackingDisabled ? `<div class="sub-t">已停用查询</div>` : ''}
           ${p.carrierTrackingUpdatedAt ? `<div class="sub-t">${esc(String(p.carrierTrackingUpdatedAt).slice(5, 16).replace('T', ' '))}</div>` : ''}
-          ${canW && p.status !== '已完成' ? `<div class="ops" style="margin-top:2px">
+          ${canW && p.status !== '已完成' && p.status !== '已撤回' ? `<div class="ops" style="margin-top:2px">
             <button type="button" class="tbtn" data-ip-act="queryTrack" data-id="${esc(p.id)}">查轨迹</button>
             <button type="button" class="tbtn" data-ip-act="toggleTrack" data-id="${esc(p.id)}">${p.trackingDisabled ? '恢复查询' : '停用查询'}</button>
           </div>` : ''}
         </td>
         <td>${p.consolidationCode ? `<span class="badge purple plain">${esc(p.consolidationCode)}</span>` : '<span class="sub-t">-</span>'}</td>
         <td><div class="ops" style="flex-wrap:wrap">
-          ${canW && p.status !== '已完成' && p.status !== '异常' ? `<button type="button" class="tbtn primary" data-ip-act="confirm" data-id="${esc(p.id)}">确认本站</button>` : ''}
+          ${canW && p.status !== '已完成' && p.status !== '异常' && p.status !== '已撤回' ? `<button type="button" class="tbtn primary" data-ip-act="confirm" data-id="${esc(p.id)}">确认本站</button>` : ''}
           ${canW && p.status === '异常' ? `<button type="button" class="tbtn primary" data-ip-act="resolve" data-id="${esc(p.id)}">解除异常</button>` : ''}
-          ${canW && p.status !== '已完成' && p.status !== '异常' ? `<button type="button" class="tbtn danger-text" data-ip-act="exception" data-id="${esc(p.id)}">异常</button>` : ''}
+          ${canW && p.status !== '已完成' && p.status !== '异常' && p.status !== '已撤回' ? `<button type="button" class="tbtn danger-text" data-ip-act="exception" data-id="${esc(p.id)}">异常</button>` : ''}
           ${canW && (p.routeSteps || []).some(st => st.status === 'confirmed') ? `<button type="button" class="tbtn" data-ip-act="undo" data-id="${esc(p.id)}">撤销上步</button>` : ''}
+          ${canW && p.status !== '已撤回' ? `<button type="button" class="tbtn" data-ip-act="edit" data-id="${esc(p.id)}">编辑</button>` : ''}
           ${ipPoHandoffHtml(p)}
           <button type="button" class="tbtn" data-ip-act="detail" data-id="${esc(p.id)}">详情</button>
         </div></td>
-      </tr>`).join('') : `<tr><td colspan="9"><div class="empty">${emptySvg}<p>暂无快递包裹记录，请先在「站点、路线与来源/运输配置」建立站点后登记或导入</p></div></td></tr>`}
+      </tr>`).join('') : `<tr><td colspan="10"><div class="empty">${emptySvg}<p>暂无快递包裹记录，请先在「站点、路线与来源/运输配置」建立站点后登记或导入</p></div></td></tr>`}
       </tbody></table></div></div>`;
 
     const bindFilter = () => {
@@ -31191,9 +31240,19 @@ async function pageInboundParcels() {
         ['运单号', '内部/运输单号', '车牌号', '采购来源', '运输方式', '物流公司', '承运商编码', '供应商', '供应商联系人', '订单号', '收货地址', '货品摘要', '路线', '上次确认站点', '下一待确认站点', '滞留时长(h)', '是否滞留', '当前进度', '件数', '实收状态', '承运商状态', '轨迹更新时间', '合并单号', '登记日期'],
         rows.map(p => [p.trackingNo || '', p.waybillNo || '', p.plateNo || '', p.purchaseSourceName || '', p.transportModeName || '', p.carrier || '', p.carrierCode || '', p.supplierName || '', p.supplierContact || '', p.orderNo || '', p.destAddress || '', p.itemSummary || '', p.routeName || '', p.lastConfirmedStation || '', p.nextPendingStation || '', p.stagnantHoursElapsed || 0, p.isStagnant ? '是' : '否', `${(p.routeSteps || []).filter(s => s.status === 'confirmed').length}/${(p.routeSteps || []).length}`, p.totalPieces || 1, p.status, p.carrierTrackingStatus || '未查询', p.carrierTrackingUpdatedAt || '', p.consolidationCode || '', p.createdDate || '']));
     };
+    if ($('#ipChkAll')) $('#ipChkAll').onchange = e => {
+      bodyEl.querySelectorAll('.ip-chk:not(:disabled)').forEach(chk => { chk.checked = e.target.checked; });
+    };
     if ($('#ipQryBatchBtn')) $('#ipQryBatchBtn').onclick = async () => {
+      const checkedIds = [...bodyEl.querySelectorAll('.ip-chk:checked')].map(el => el.value);
+      const activeFilteredIds = rows.filter(x => x.status !== '已完成' && x.status !== '已撤回').slice(0, 50).map(x => x.id);
+      const targetIds = checkedIds.length ? checkedIds : activeFilteredIds;
+      if (!targetIds.length) {
+        return toast('当前未勾选且筛选结果为空，未执行查询', 'info');
+      }
       try {
-        const r = await api('POST', '/api/inbound-parcels/query-tracking/batch', { parcelIds: rows.filter(x => x.status !== '已完成').slice(0, 50).map(x => x.id) });
+        const r = await api('POST', '/api/inbound-parcels/query-tracking/batch', { parcelIds: targetIds });
+        if (r.emptyScope) return toast(r.message || '未执行查询', 'info');
         toast(`批量查询完成：成功 ${r.queried}，跳过 ${r.skipped}，失败 ${r.failed}（今日 ${r.usage?.used || 0}/${r.dailyQuota || dailyQuota}）`);
         pageInboundParcels();
       } catch (err) { toast(err.message || '批量查询失败', 'error'); }
@@ -31291,6 +31350,8 @@ async function pageInboundParcels() {
             try { await api('POST', `/api/inbound-parcels/${id}/undo-step`, { reason: $('#ipuReason').value.trim() }); closeModal(); toast('已撤销并记录审计日志'); pageInboundParcels(); }
             catch (err) { toast(err.message || '撤销失败', 'error'); }
           };
+        } else if (act === 'edit') {
+          openIpEditModal(p, stations, routes, cfg);
         } else if (act === 'detail') {
           openIpDetailModal(p, cfg);
         }
@@ -31445,7 +31506,23 @@ async function pageInboundParcels() {
         </tr>`).join('') : '<tr><td colspan="4"><div class="empty"><p>尚未配置采购来源</p></div></td></tr>'}
         </tbody></table></div>
       </div></div>
-      <div class="card"><div class="card-head"><h3>运输方式管理（${modes.length}）</h3>${canW ? `<button type="button" class="btn primary sm" id="ipAddModeBtn">${ic('plus')}新增方式</button>` : ''}</div><div class="card-body">
+      <div class="card"><div class="card-head"><h3>物流服务商与自动轮询状态</h3><button type="button" class="btn sm" data-act="go" data-id="settings">前往系统设置配置</button></div><div class="card-body">
+      ${(() => {
+        const tq = cfg.trackingQuery || {};
+        const ap = cfg.autoPoll || {};
+        const pName = cfg.carrierQueryInfo?.providerLabel || (tq.provider === 'kdn' ? '快递鸟' : tq.provider === 'kuaidi100' ? '快递100' : '手动/不查询');
+        return `<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:13px">
+          <span>当前服务商：<b>${esc(pName)}</b></span>
+          <span>定时自动查询：${badge(tq.autoQueryEnabled ? '已开启' : '默认关闭', tq.autoQueryEnabled ? 'green' : 'gray')}</span>
+          <span>间隔：<b>${tq.minIntervalMinutes || 60} 分钟</b></span>
+          <span>今日额度：<b>${usage.used || 0} / ${tq.dailyQuota || 200}</b></span>
+          <span>最大失败重试：<b>${tq.maxFailRetries || 3} 次</b></span>
+          ${canW ? `<button type="button" class="btn sm primary" id="ipRunPollBtn" style="margin-left:auto">立即执行一轮自动查询</button>` : ''}
+        </div>
+        <p class="sub-t" style="margin-top:8px">上次运行：${ap.lastRunAt ? esc(String(ap.lastRunAt).slice(0, 19).replace('T', ' ')) : '尚未运行'}${ap.lastRunReason ? ` · ${esc(ap.lastRunReason)}` : ''}${ap.totalRuns ? `（累计 ${ap.totalRuns} 次）` : ''}</p>`;
+      })()}
+    </div></div>
+    <div class="card"><div class="card-head"><h3>运输方式管理（${modes.length}）</h3>${canW ? `<button type="button" class="btn primary sm" id="ipAddModeBtn">${ic('plus')}新增方式</button>` : ''}</div><div class="card-body">
         <p class="sub-t" style="margin-bottom:8px">仅勾选「支持承运商查询」的方式才会发起外部轨迹查询；内部车辆、同城货运等可仅录内部单号或车牌号走站内签收。</p>
         <div class="table-wrap"><table class="tbl compact"><thead><tr><th>排序</th><th>运输方式</th><th>外部查询</th><th>状态</th><th>操作</th></tr></thead><tbody>
         ${modes.length ? modes.map(md => `<tr>
@@ -31525,6 +31602,13 @@ async function pageInboundParcels() {
           closeModal(); toast(md ? '运输方式已更新' : '运输方式已新增'); pageInboundParcels();
         } catch (err) { toast(err.message || '保存失败', 'error'); }
       };
+    };
+    if ($('#ipRunPollBtn')) $('#ipRunPollBtn').onclick = async () => {
+      try {
+        const r = await api('POST', '/api/inbound-parcels/auto-poll/run', {});
+        toast(r.reason || `轮询完成：查询 ${r.queried || 0}，跳过 ${r.skipped || 0}，失败 ${r.failed || 0}`);
+        pageInboundParcels();
+      } catch (err) { toast(err.message || '执行轮询失败', 'error'); }
     };
     if ($('#ipAddModeBtn')) $('#ipAddModeBtn').onclick = () => openModeModal(null);
     bodyEl.querySelectorAll('[data-md-edit]').forEach(b => b.onclick = () => { const md = modes.find(x => x.id === b.dataset.mdEdit); if (md) openModeModal(md); });
@@ -31838,19 +31922,61 @@ function openIpPhotoModal() {
     };
   }
 }
+function openIpEditModal(p, stations, routes, cfg) {
+  const activeSources = ((cfg && cfg.purchaseSources) || []).filter(s => s.enabled !== false || s.id === p.purchaseSourceId);
+  const activeModes = ((cfg && cfg.transportModes) || []).filter(m => m.enabled !== false || m.id === p.transportModeId);
+  openModal(`${modalHead('编辑包裹 / 修正运单')}<div class="m-body">
+    <div class="note blue" style="margin-bottom:10px;font-size:12px">修正运单号、物流公司、承运商编码或运输方式时，系统会自动归档原轨迹并重置轨迹状态，避免旧轨迹误用于新运单；已确认的站内签收记录不会被改写。</div>
+    <div class="form-grid">
+      <label class="field"><span>快递运单号</span><input id="ipeTrk" value="${esc(p.trackingNo || '')}" placeholder="留空表示无运单号"></label>
+      <label class="field"><span>内部 / 运输单号</span><input id="ipeWb" value="${esc(p.waybillNo || '')}"></label>
+      <label class="field"><span>运输方式</span><select id="ipeMode"><option value="">未指定</option>${activeModes.map(m => `<option value="${esc(m.id)}" ${p.transportModeId === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>采购来源</span><select id="ipeSrc"><option value="">未指定</option>${activeSources.map(s => `<option value="${esc(s.id)}" ${p.purchaseSourceId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>物流公司 / 承运商</span><input id="ipeCar" value="${esc(p.carrier || '')}"></label>
+      <label class="field"><span>承运商编码</span><input id="ipeCarCode" value="${esc(p.carrierCode || '')}" placeholder="如 SF/ZTO/DHL"></label>
+      <label class="field"><span>车牌号</span><input id="ipePlate" value="${esc(p.plateNo || '')}"></label>
+      <label class="field"><span>司机联系</span><input id="ipeDrv" value="${esc(p.driverContact || '')}"></label>
+      <label class="field"><span>供应商</span><input id="ipeSup" value="${esc(p.supplierName || '')}"></label>
+      <label class="field"><span>包裹件数</span><input id="ipePcs" type="number" min="1" step="1" value="${p.totalPieces || 1}"></label>
+      <label class="field span2"><span>备注</span><input id="ipeRem" value="${esc(p.remark || '')}"></label>
+    </div>
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="ipeSaveBtn">保存修改</button></div>`, 'md');
+  $('#ipeSaveBtn').onclick = async () => {
+    try {
+      await api('PUT', `/api/inbound-parcels/${p.id}`, {
+        trackingNo: $('#ipeTrk').value.trim(),
+        waybillNo: $('#ipeWb').value.trim(),
+        transportModeId: $('#ipeMode').value,
+        purchaseSourceId: $('#ipeSrc').value,
+        carrier: $('#ipeCar').value.trim(),
+        carrierCode: $('#ipeCarCode').value.trim().toUpperCase(),
+        plateNo: $('#ipePlate').value.trim(),
+        driverContact: $('#ipeDrv').value.trim(),
+        supplierName: $('#ipeSup').value.trim(),
+        totalPieces: Number($('#ipePcs').value) || 1,
+        remark: $('#ipeRem').value.trim(),
+      });
+      closeModal();
+      toast('包裹信息已更新（如有承运信息变更，旧轨迹已归档并重置）');
+      pageInboundParcels();
+    } catch (err) { toast(err.message || '保存失败', 'error'); }
+  };
+}
 function openIpDetailModal(p, cfg) {
   const canW = isAdmin() || can('inv.in') || can('purchase');
   const poSec = p.purchaseOrderNo ? `<div class="note blue" style="margin-bottom:10px">关联采购单：<b>${esc(p.purchaseOrderNo)}</b> · 包裹件数：<b>${p.totalPieces || 1}</b>（与商品数量独立）${Array.isArray(p.linkedItems) && p.linkedItems.length ? `<div class="sub-t" style="margin-top:4px">${p.linkedItems.map(li => `${esc(li.sku ? li.sku + ' · ' : '')}${esc(li.name || '')} × ${li.expectedQty}${esc(li.unit || '')}`).join('；')}</div>` : ''}</div>` : '';
   const handoff = p.status === '已完成' ? `<div style="margin-bottom:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">${ipPoHandoffHtml(p)}</div>` : '';
   const traces = Array.isArray(p.carrierTraces) ? p.carrierTraces : [];
+  const tHist = Array.isArray(p.trackingHistory) ? p.trackingHistory : [];
   openModal(`${modalHead('包裹详情与留痕 · ' + esc(p.trackingNo || p.waybillNo || p.plateNo || '(空待核对)'))}<div class="m-body">
     <p class="sub-t" style="margin-bottom:8px">来源：<b>${esc(p.purchaseSourceName || '未指定')}</b> · 方式：<b>${esc(p.transportModeName || '-')}</b> · 物流：${esc(p.carrier || '-')}${p.carrierCode ? ' (' + esc(p.carrierCode) + ')' : ''} · 供应商：${esc(p.supplierName || '-')}${p.supplierContact ? ' / ' + esc(p.supplierContact) : ''} · 订单：${esc(p.orderNo || '-')}</p>
     <p class="sub-t" style="margin-bottom:8px">${p.waybillNo ? `内部/运输单号：<b>${esc(p.waybillNo)}</b> · ` : ''}${p.plateNo ? `车牌号：<b>${esc(p.plateNo)}</b> · ` : ''}${p.driverContact ? `司机联系：<b>${esc(p.driverContact)}</b> · ` : ''}上次确认：${esc(p.lastConfirmedStation || '尚未签收')} · 下一站：<b>${esc(p.nextPendingStation || '无')}</b>${p.isStagnant ? ` · <span class="badge orange">滞留超时 ${p.stagnantHoursElapsed}h</span>` : ''}</p>
     <div class="note blue" style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-      <div>承运商状态：${badge(p.carrierTrackingStatus || '未查询', IP_TRACK_COLOR[p.carrierTrackingStatus] || 'gray')} ${p.carrierTrackingUpdatedAt ? `<span class="sub-t">更新于 ${esc(String(p.carrierTrackingUpdatedAt).slice(0, 19).replace('T', ' '))}</span>` : ''}<div class="sub-t" style="margin-top:3px">${esc(p.carrierTrackingNote || '')}</div></div>
-      ${canW && p.status !== '已完成' ? `<div style="display:flex;gap:6px"><button type="button" class="btn sm" id="ipdQueryBtn">立即查询轨迹</button><button type="button" class="btn sm" id="ipdToggleBtn">${p.trackingDisabled ? '恢复查询' : '停用查询'}</button></div>` : ''}
+      <div>承运商状态：${badge(p.carrierTrackingStatus || '未查询', IP_TRACK_COLOR[p.carrierTrackingStatus] || 'gray')} ${p.carrierTrackingProvider ? `<span class="badge gray plain">${p.carrierTrackingProvider === 'kuaidi100' ? '快递100' : '快递鸟'}</span>` : ''} ${p.carrierTrackingUpdatedAt ? `<span class="sub-t">更新于 ${esc(String(p.carrierTrackingUpdatedAt).slice(0, 19).replace('T', ' '))}</span>` : ''}<div class="sub-t" style="margin-top:3px">${esc(p.carrierTrackingNote || '')}</div></div>
+      ${canW && p.status !== '已完成' && p.status !== '已撤回' ? `<div style="display:flex;gap:6px"><button type="button" class="btn sm" id="ipdQueryBtn">立即查询轨迹</button><button type="button" class="btn sm" id="ipdToggleBtn">${p.trackingDisabled ? '恢复查询' : '停用查询'}</button></div>` : ''}
     </div>
     ${traces.length ? `<div style="max-height:130px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px 10px;margin-bottom:10px">${traces.slice().reverse().map(t => `<div style="font-size:12px;padding:2px 0;border-bottom:1px solid var(--border)"><span class="sub-t">${esc(t.time || '')}</span> ${esc(t.station || '')}</div>`).join('')}</div>` : ''}
+    ${tHist.length ? `<details style="margin-bottom:10px"><summary class="sub-t" style="cursor:pointer">历史运单与轨迹归档（${tHist.length} 条）</summary><div style="max-height:160px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px 10px;margin-top:6px">${tHist.map(h => `<div style="font-size:12px;padding:4px 0;border-bottom:1px solid var(--border)"><b>${esc(h.trackingNo || '(空单号)')}</b> · ${esc(h.carrier || '-')}${h.carrierCode ? '(' + esc(h.carrierCode) + ')' : ''} · 原状态：${esc(h.carrierTrackingStatus || '-')}（原轨迹 ${(h.carrierTraces || []).length} 条）<div class="sub-t">${esc(String(h.archivedAt || '').slice(0, 19).replace('T', ' '))} · ${esc(h.reason || '')}</div></div>`).join('')}</div></details>` : ''}
     ${poSec}${handoff}
     <h4 style="margin-bottom:6px">逐站签收路线（快照）</h4>
     <div class="table-wrap mb"><table class="tbl compact"><thead><tr><th>站序</th><th>站点</th><th>状态</th><th>实际签收人 / 操作人</th><th>录入与确认方式</th><th>时间</th><th>包裹件数</th><th>说明</th></tr></thead><tbody>
@@ -31876,6 +32002,328 @@ function openIpDetailModal(p, cfg) {
     } catch (err) { toast(err.message || '操作失败', 'error'); }
   };
 }
+
+/* ================= 通用供应商发货管理（独立可选，默认关闭） ================= */
+function poShipStats(po) {
+  const ships = (db.supplierShipments || []).filter(s => s.purchaseOrderId === po.id && s.status !== '已撤回');
+  const items = Array.isArray(po.items) ? po.items : [];
+  let orderedQty = 0, receivedQty = 0, shippedQty = 0, shortQty = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    orderedQty += (+it.qty || 0);
+    receivedQty += (it.fulfilledQty != null ? (+it.fulfilledQty || 0) : (po.status === '已入库' && !po.earlyClosed ? (+it.qty || 0) : 0));
+  }
+  for (const s of ships) {
+    for (const ln of (s.items || [])) {
+      shippedQty += (+ln.shippedQty || 0);
+      shortQty += (+ln.confirmedShortQty || 0);
+    }
+  }
+  const effectiveShippedQty = Math.max(0, Math.round((shippedQty - shortQty) * 10000) / 10000);
+  orderedQty = Math.round(orderedQty * 10000) / 10000;
+  receivedQty = Math.round(receivedQty * 10000) / 10000;
+  const unshippedQty = Math.max(0, Math.round((orderedQty - effectiveShippedQty) * 10000) / 10000);
+  const discrepancyQty = Math.max(0, Math.round((effectiveShippedQty - receivedQty) * 10000) / 10000);
+  let shipStatus = '未发货';
+  if (effectiveShippedQty > 1e-6 && unshippedQty <= 1e-6) shipStatus = '已发齐';
+  else if (effectiveShippedQty > 1e-6) shipStatus = '部分发货';
+  return { orderedQty, receivedQty, effectiveShippedQty, unshippedQty, discrepancyQty, shipStatus, shipmentCount: ships.length };
+}
+const SS_STATUS_COLOR = { '待发运': 'gray', '已发待签': 'blue', '在途': 'blue', '终点已签收': 'green', '异常': 'red', '已撤回': 'gray plain' };
+async function pageSupplierShipments() {
+  if (!db.settings?.inboundParcelConfig?.supplierShipmentEnabled) {
+    $('#view').innerHTML = pageHead('供应商发货', '按账套可选启用') + `<div class="card"><div class="card-body"><div class="empty"><p>当前账套尚未启用「供应商发货」跟踪入口，请管理员前往「系统设置 → 常规设置」开启。</p><button class="btn primary" style="margin-top:10px" data-act="go" data-id="settings">前往系统设置</button></div></div></div>`;
+    return;
+  }
+  const canW = isAdmin() || can('inv.in') || can('purchase');
+  if (!ui.ssTab) ui.ssTab = 'shipped';
+  if (!ui.ssFilter) ui.ssFilter = { q: '', supplier: '', orderNo: '', transportStatus: '', transportMode: '', from: '', to: '', lastStation: '', nextStation: '', exceptionOnly: '', discrepancyOnly: '', includeWithdrawn: '' };
+  if (!ui.ssUnshipFilter) ui.ssUnshipFilter = { q: '', supplier: '', shipStatus: '' };
+  $('#view').innerHTML = pageHead('供应商发货', '按原采购单分批登记发货与多运单/包裹件数，追踪在途、异常、签收与到货差异（独立于库存入库与财务）') +
+    `<div id="ssBody"><div class="card"><div class="card-body"><p class="sub-t">正在加载供应商发货数据…</p></div></div></div>`;
+  const bodyEl = $('#ssBody');
+  const cfg = db.settings?.inboundParcelConfig || {};
+  const modes = Array.isArray(cfg.transportModes) ? cfg.transportModes : [];
+  let shipRes = { items: [], kpis: {} }, poRes = { items: [], byPoId: {}, urgeLogs: [] }, routes = [];
+  try {
+    const f = ui.ssFilter;
+    const qs = new URLSearchParams();
+    Object.entries(f).forEach(([k, v]) => { if (v) qs.set(k, v); });
+    const pqs = new URLSearchParams();
+    Object.entries(ui.ssUnshipFilter).forEach(([k, v]) => { if (v) pqs.set(k, v); });
+    [shipRes, poRes] = await Promise.all([
+      api('GET', '/api/supplier-shipments' + (qs.toString() ? '?' + qs.toString() : '')),
+      api('GET', '/api/supplier-shipments/po-summary' + (pqs.toString() ? '?' + pqs.toString() : '')),
+    ]);
+    if (cfg.enabled) { try { routes = await api('GET', '/api/inbound-parcels/routes'); } catch {} }
+  } catch (err) {
+    bodyEl.innerHTML = `<div class="card"><div class="card-body"><p class="neg">${esc(err.message || '加载失败')}</p></div></div>`;
+    return;
+  }
+  const k = shipRes.kpis || {};
+  const unshippedCount = (poRes.items || []).filter(x => x.unshippedQty > 1e-6).length;
+  const kpiHtml = `<div class="grid mb" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px">
+    ${kpi('发货单总数', k.total || 0, 'truck', 'primary')}
+    ${kpi('未发/部分发 PO', unshippedCount, 'clock', 'orange')}
+    ${kpi('在途', k.inTransit || 0, 'truck', 'blue')}
+    ${kpi('终点已签收', k.completed || 0, 'check', 'green')}
+    ${kpi('异常', k.exception || 0, 'alert', 'red')}
+    ${kpi('收发差异待处理', k.discrepancy || 0, 'alert', 'orange')}
+  </div>
+  ${tabs('ssTab', [['shipped', `已发货跟踪 (${k.total || 0})`], ['unshipped', `未发货 / 待催单 (${unshippedCount})`]])}`;
+
+  if (ui.ssTab === 'unshipped') {
+    const uf = ui.ssUnshipFilter;
+    const rows = poRes.items || [];
+    bodyEl.innerHTML = kpiHtml + `<div class="card"><div class="toolbar"><div class="tb-left" style="flex-wrap:wrap;gap:6px">
+      <input class="select" id="ssUq" value="${esc(uf.q)}" placeholder="搜索采购单/供应商/商品" style="width:190px">
+      <input class="select" id="ssUSup" value="${esc(uf.supplier)}" placeholder="供应商" style="width:120px">
+      <select class="select" id="ssUSt"><option value="">全部发货状态</option>${['未发货', '部分发货', '已发齐'].map(s => `<option ${uf.shipStatus === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+      <button type="button" class="btn sm" id="ssUGo">${ic('search')}筛选</button>
+    </div></div>
+    <div class="table-wrap"><table class="tbl compact"><thead><tr>
+      <th>采购单 / 日期</th><th>供应商</th><th>发货状态</th><th>商品与未发数量</th><th class="num">已收/订购</th><th>差异</th><th>操作</th>
+    </tr></thead><tbody>
+    ${rows.length ? rows.map(sm => `<tr>
+      <td><a class="link" data-act="orderView" data-id="purchase|${esc(sm.purchaseOrderId)}"><b>${esc(sm.poNo)}</b></a><div class="sub-t">${esc(sm.poDate || '')} · ${esc(sm.poStatus || '')}</div></td>
+      <td>${esc(sm.supplierName || '-')}</td>
+      <td>${badge(sm.shipStatus, sm.shipStatus === '已发齐' ? 'green' : sm.shipStatus === '部分发货' ? 'blue' : 'gray')}${sm.existingPoTrackingNos?.length ? `<div class="sub-t">已有单号待同步：${sm.existingPoTrackingNos.length}</div>` : ''}</td>
+      <td style="min-width:210px">${(sm.lines || []).map(l => `<div style="font-size:12px">${esc(l.sku ? l.sku + ' ' : '')}${esc(l.name)}：订 ${l.orderedQty} / 发 ${l.effectiveShippedQty} / <b class="${l.unshippedQty > 1e-6 ? 'neg' : ''}">未发 ${l.unshippedQty}</b>${esc(l.unit || '')}</div>`).join('')}</td>
+      <td class="num">${sm.receivedQty} / ${sm.orderedQty}</td>
+      <td>${sm.discrepancyQty > 1e-6 ? `<span class="badge orange">差 ${sm.discrepancyQty}</span>` : '<span class="sub-t">-</span>'}</td>
+      <td><div class="ops" style="flex-wrap:wrap">
+        ${canW && sm.unshippedQty > 1e-6 ? `<button type="button" class="tbtn primary" data-ss-new="${esc(sm.purchaseOrderId)}">登记发货</button><button type="button" class="tbtn" data-ss-urge="${esc(sm.purchaseOrderId)}">催发货</button>` : ''}
+        ${canW && sm.existingPoTrackingNos?.length ? `<button type="button" class="tbtn" data-ss-sync="${esc(sm.purchaseOrderId)}">确认同步单号</button>` : ''}
+        ${(isAdmin() || can('inv.in')) && sm.receivedQty < sm.orderedQty - 1e-6 && sm.poStatus === '已审核' ? `<button type="button" class="tbtn" data-act="inbound" data-id="purchase|${esc(sm.purchaseOrderId)}">核对入库</button>` : ''}
+      </div></td>
+    </tr>`).join('') : `<tr><td colspan="7"><div class="empty">${emptySvg}<p>当前无匹配的采购单</p></div></td></tr>`}
+    </tbody></table></div></div>`;
+    const runUFilter = () => {
+      ui.ssUnshipFilter = { q: $('#ssUq').value.trim(), supplier: $('#ssUSup').value.trim(), shipStatus: $('#ssUSt').value };
+      pageSupplierShipments();
+    };
+    $('#ssUGo').onclick = runUFilter;
+    $('#ssUq').onkeydown = e => { if (e.key === 'Enter') runUFilter(); };
+    bodyEl.querySelectorAll('[data-ss-new]').forEach(b => b.onclick = () => openSupplierShipmentModal(b.dataset.ssNew, null, routes, cfg));
+    bodyEl.querySelectorAll('[data-ss-urge]').forEach(b => b.onclick = () => openSupplierUrgeModal(b.dataset.ssUrge));
+    bodyEl.querySelectorAll('[data-ss-sync]').forEach(b => b.onclick = async () => {
+      try {
+        const r = await api('POST', '/api/supplier-shipments/sync-po-tracking', { purchaseOrderId: b.dataset.ssSync });
+        toast(r.synced ? `已同步 ${r.synced} 个采购单物流单号` : (r.message || '无需同步'));
+        await reload(); pageSupplierShipments();
+      } catch (err) { toast(err.message || '同步失败', 'error'); }
+    });
+    return;
+  }
+
+  const f = ui.ssFilter;
+  const rows = shipRes.items || [];
+  bodyEl.innerHTML = kpiHtml + `<div class="card"><div class="toolbar"><div class="tb-left" style="flex-wrap:wrap;gap:6px">
+    <input class="select" id="ssQ" value="${esc(f.q)}" placeholder="搜索发货单/采购单/运单/车牌/商品" style="width:190px">
+    <input class="select" id="ssSup" value="${esc(f.supplier)}" placeholder="供应商" style="width:110px">
+    <input class="select" id="ssOrd" value="${esc(f.orderNo)}" placeholder="采购单号" style="width:110px">
+    <select class="select" id="ssTSt"><option value="">全部运输状态</option>${['待发运', '已发待签', '在途', '终点已签收', '异常', '已撤回'].map(s => `<option ${f.transportStatus === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+    <select class="select" id="ssMode"><option value="">全部运输方式</option>${modes.map(m => `<option value="${esc(m.id)}" ${f.transportMode === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
+    <input class="select" id="ssLast" value="${esc(f.lastStation)}" placeholder="最后确认站点" style="width:110px">
+    <input class="select" id="ssNext" value="${esc(f.nextStation)}" placeholder="下一待确认站" style="width:110px">
+    <input type="date" class="select" id="ssFrom" value="${esc(f.from)}">
+    <input type="date" class="select" id="ssTo" value="${esc(f.to)}">
+    <label class="chk" style="margin:0 4px"><input type="checkbox" id="ssExc" ${f.exceptionOnly === '1' ? 'checked' : ''}>仅异常</label>
+    <label class="chk" style="margin:0 4px"><input type="checkbox" id="ssDisc" ${f.discrepancyOnly === '1' ? 'checked' : ''}>仅差异</label>
+    <label class="chk" style="margin:0 4px"><input type="checkbox" id="ssWith" ${f.includeWithdrawn === '1' ? 'checked' : ''}>含已撤回</label>
+    <button type="button" class="btn sm" id="ssGo">${ic('search')}筛选</button>
+  </div><div class="tb-right">
+    ${canW ? `<button type="button" class="btn primary sm" id="ssNewBtn">${ic('plus')}登记供应商发货</button>` : ''}
+  </div></div>
+  <div class="table-wrap"><table class="tbl compact"><thead><tr>
+    <th>发货单 / 日期</th><th>关联采购单 / 供应商</th><th>发货商品明细</th><th>运单 / 包裹（件数分离）</th><th>运输与站点进度</th><th>收货 / 差异</th><th>操作</th>
+  </tr></thead><tbody>
+  ${rows.length ? rows.map(s => `<tr>
+    <td><b>${esc(s.no)}</b>${s.isReship ? ' <span class="badge blue plain">补发</span>' : ''}<div class="sub-t">${esc(s.shipDate || '')}</div></td>
+    <td><a class="link" data-act="orderView" data-id="purchase|${esc(s.purchaseOrderId)}"><b>${esc(s.purchaseOrderNo)}</b></a><div class="sub-t">${esc(s.supplierName || '-')}</div></td>
+    <td style="min-width:170px">${(s.items || []).map(it => `<div style="font-size:12px">${esc(it.sku ? it.sku + ' ' : '')}${esc(it.name)} × <b>${it.shippedQty}</b>${esc(it.unit || '')}${it.confirmedShortQty > 0 ? ` <span class="badge orange plain">少发待补 ${it.confirmedShortQty}</span>` : ''}</div>`).join('')}</td>
+    <td style="min-width:160px">${(s.packages || []).map(pk => `<div style="font-size:12px;font-family:monospace">${esc(pk.trackingNo || pk.waybillNo || pk.plateNo || '(无单号)')} <span style="font-family:inherit" class="sub-t">${esc(pk.transportModeName || '')} ${esc(pk.carrier || '')} · ${pk.pieces || 1}件</span></div>`).join('')}</td>
+    <td style="min-width:160px">${badge(s.transportStatus, SS_STATUS_COLOR[s.transportStatus] || 'gray')}${s.isStagnant ? ' <span class="badge orange">滞留</span>' : ''}<div class="sub-t">上次：${esc(s.lastConfirmedStation || '尚未签收')}${s.nextPendingStation ? ` → 下一站：<b>${esc(s.nextPendingStation)}</b>` : ''}</div></td>
+    <td><div class="sub-t">PO 已收 ${s.poReceivedQty}/${s.poOrderedQty}</div>${s.poDiscrepancyQty > 1e-6 ? `<span class="badge orange">差异 ${s.poDiscrepancyQty}</span>` : '<span class="sub-t">无差异</span>'}</td>
+    <td><div class="ops" style="flex-wrap:wrap">
+      <button type="button" class="tbtn" data-ss-act="detail" data-id="${esc(s.id)}">详情</button>
+      ${canW && s.status !== '已撤回' && !s.anyConfirmedStep ? `<button type="button" class="tbtn" data-ss-act="edit" data-id="${esc(s.id)}">编辑</button><button type="button" class="tbtn danger-text" data-ss-act="withdraw" data-id="${esc(s.id)}">撤回</button>` : ''}
+      ${canW && s.status !== '已撤回' && s.poDiscrepancyQty > 1e-6 ? `<button type="button" class="tbtn primary" data-ss-act="disc" data-id="${esc(s.id)}">差异处理</button>` : ''}
+      ${canW && s.status !== '已撤回' && s.poUnshippedQty > 1e-6 ? `<button type="button" class="tbtn" data-ss-act="reship" data-id="${esc(s.id)}">补发</button>` : ''}
+      ${(isAdmin() || can('inv.in')) && s.status !== '已撤回' && s.poReceivedQty < s.poOrderedQty - 1e-6 && s.poStatus === '已审核' ? `<button type="button" class="tbtn" data-act="inbound" data-id="purchase|${esc(s.purchaseOrderId)}">核对入库</button>` : ''}
+    </div></td>
+  </tr>`).join('') : `<tr><td colspan="7"><div class="empty">${emptySvg}<p>暂无供应商发货记录，可切到「未发货 / 待催单」或点击「登记供应商发货」</p></div></td></tr>`}
+  </tbody></table></div></div>`;
+
+  const runFilter = () => {
+    ui.ssFilter = {
+      q: $('#ssQ').value.trim(), supplier: $('#ssSup').value.trim(), orderNo: $('#ssOrd').value.trim(),
+      transportStatus: $('#ssTSt').value, transportMode: $('#ssMode').value,
+      lastStation: $('#ssLast').value.trim(), nextStation: $('#ssNext').value.trim(),
+      from: $('#ssFrom').value, to: $('#ssTo').value,
+      exceptionOnly: $('#ssExc').checked ? '1' : '', discrepancyOnly: $('#ssDisc').checked ? '1' : '', includeWithdrawn: $('#ssWith').checked ? '1' : '',
+    };
+    pageSupplierShipments();
+  };
+  $('#ssGo').onclick = runFilter;
+  $('#ssQ').onkeydown = e => { if (e.key === 'Enter') runFilter(); };
+  if ($('#ssNewBtn')) $('#ssNewBtn').onclick = () => openSupplierShipmentModal('', null, routes, cfg);
+  bodyEl.querySelectorAll('[data-ss-act]').forEach(btn => btn.onclick = () => {
+    const act = btn.dataset.ssAct, id = btn.dataset.id;
+    const s = rows.find(x => x.id === id);
+    if (!s) return;
+    if (act === 'detail') openShipmentDetailModal(s);
+    else if (act === 'edit') openSupplierShipmentModal(s.purchaseOrderId, s, routes, cfg);
+    else if (act === 'reship') openSupplierShipmentModal(s.purchaseOrderId, null, routes, cfg, true);
+    else if (act === 'disc') openShipmentDiscrepancyModal(s);
+    else if (act === 'withdraw') {
+      openModal(`${modalHead('撤回供应商发货记录')}<div class="m-body"><p class="sub-t" style="margin-bottom:8px">撤回后保留历史记录，释放采购单未发数量，并同步停用尚未签收的关联包裹。</p><label class="field"><span>撤回原因 <i>*</i></span><input id="ssWReason" placeholder="例如：录错单号、供应商取消发运"></label></div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn danger" id="ssWOk">确认撤回</button></div>`, 'sm');
+      $('#ssWOk').onclick = async () => {
+        try {
+          await api('POST', `/api/supplier-shipments/${s.id}/withdraw`, { reason: $('#ssWReason').value.trim() });
+          closeModal(); toast('已撤回发货记录并保留历史'); await reload(); pageSupplierShipments();
+        } catch (err) { toast(err.message || '撤回失败', 'error'); }
+      };
+    }
+  });
+}
+
+async function openSupplierShipmentModal(poId, editRec, routes, cfg, isReship = false) {
+  const modes = ((cfg && cfg.transportModes) || []).filter(m => m.enabled !== false);
+  const activeRoutes = (routes || []).filter(r => r.enabled !== false);
+  const poList = (db.purchases || []).filter(o => !['已作废', '已驳回'].includes(o.status));
+  let curPoId = poId || (editRec ? editRec.purchaseOrderId : (poList[0]?.id || ''));
+  const draw = async () => {
+    let sm = null;
+    if (curPoId) { try { sm = await api('GET', `/api/supplier-shipments/po-summary/${curPoId}`); } catch {} }
+    const initLines = (sm?.lines || []).map(l => {
+      const ex = editRec ? (editRec.items || []).find(x => x.poLineIndex === l.lineIndex) : null;
+      const defQty = editRec ? (ex ? ex.shippedQty : 0) : l.unshippedQty;
+      return { ...l, defQty, maxQty: editRec ? (l.unshippedQty + (ex ? ex.shippedQty : 0)) : l.unshippedQty };
+    });
+    const initPkgs = editRec && editRec.packages?.length ? editRec.packages : [{ trackingNo: '', waybillNo: '', plateNo: '', driverContact: '', carrier: '', carrierCode: '', transportModeId: modes[0]?.id || '', pieces: 1, routeId: activeRoutes[0]?.id || '' }];
+    openModal(`${modalHead(editRec ? `编辑供应商发货 · ${editRec.no}` : (isReship ? '登记补发' : '登记供应商发货'))}<div class="m-body">
+      <div class="form-grid" style="margin-bottom:10px">
+        <label class="field"><span>关联采购单 <i>*</i></span><select id="ssmPo" ${editRec ? 'disabled' : ''}>${poList.map(o => `<option value="${esc(o.id)}" ${o.id === curPoId ? 'selected' : ''}>${esc(o.no)} · ${esc(partyName('purchase', o))}</option>`).join('')}</select></label>
+        <label class="field"><span>发货日期 <i>*</i></span><input type="date" id="ssmDate" value="${esc(editRec?.shipDate || today())}"></label>
+      </div>
+      <div style="margin-bottom:10px"><b>发货商品明细（本次实发数量，防止超量）</b>
+        <div class="table-wrap" style="margin-top:6px"><table class="tbl compact"><thead><tr><th>商品</th><th class="num">订购</th><th class="num">可发上限</th><th class="num">本次实发</th></tr></thead><tbody>
+        ${initLines.map(l => `<tr><td>${esc(l.sku ? l.sku + ' ' : '')}${esc(l.name)}</td><td class="num">${l.orderedQty}${esc(l.unit || '')}</td><td class="num">${l.maxQty}</td><td class="num"><input type="number" step="any" min="0" max="${l.maxQty}" class="ssm-qty" data-li="${l.lineIndex}" value="${l.defQty}" style="width:90px"></td></tr>`).join('') || '<tr><td colspan="4" class="sub-t">暂无商品行</td></tr>'}
+        </tbody></table></div>
+      </div>
+      <div style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>运单 / 包裹明细（包裹件数与 SKU 数量独立）</b><button type="button" class="btn sm" id="ssmAddPkg">+ 添加运单/包裹</button></div>
+        <div id="ssmPkgs">${initPkgs.map((pk, idx) => `<div class="ssm-pkg" style="border:1px solid var(--border);border-radius:8px;padding:8px;margin-bottom:6px"><div class="form-grid">
+          <label class="field"><span>运输方式</span><select class="ssmp-mode">${modes.map(m => `<option value="${esc(m.id)}" ${pk.transportModeId === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
+          <label class="field"><span>包裹件数</span><input type="number" min="1" step="1" class="ssmp-pcs" value="${pk.pieces || 1}"></label>
+          <label class="field"><span>快递运单号（非快递可空）</span><input class="ssmp-trk" value="${esc(pk.trackingNo || '')}"></label>
+          <label class="field"><span>物流公司</span><input class="ssmp-car" value="${esc(pk.carrier || '')}"></label>
+          <label class="field"><span>内部/运输单号</span><input class="ssmp-wb" value="${esc(pk.waybillNo || '')}"></label>
+          <label class="field"><span>车牌号（非快递）</span><input class="ssmp-plate" value="${esc(pk.plateNo || '')}"></label>
+          ${activeRoutes.length ? `<label class="field span2"><span>签收路线模板</span><select class="ssmp-rt"><option value="">默认路线</option>${activeRoutes.map(r => `<option value="${esc(r.id)}" ${pk.routeId === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></label>` : ''}
+        </div></div>`).join('')}</div>
+      </div>
+      <label class="field"><span>备注</span><input id="ssmRem" value="${esc(editRec?.remark || '')}"></label>
+      <p class="sub-t" style="margin-top:8px">说明：登记发货仅追踪发运与衔接签收台账，不会自动增加库存或变更财务/付款。</p>
+    </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="ssmSave">${editRec ? '保存修改' : '确认登记'}</button></div>`, 'lg');
+    if ($('#ssmPo')) $('#ssmPo').onchange = () => { curPoId = $('#ssmPo').value; draw(); };
+    if ($('#ssmAddPkg')) $('#ssmAddPkg').onclick = () => {
+      const box = $('#ssmPkgs');
+      const div = document.createElement('div');
+      div.className = 'ssm-pkg';
+      div.style.cssText = 'border:1px solid var(--border);border-radius:8px;padding:8px;margin-bottom:6px';
+      div.innerHTML = `<div class="form-grid"><label class="field"><span>运输方式</span><select class="ssmp-mode">${modes.map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></label><label class="field"><span>包裹件数</span><input type="number" min="1" step="1" class="ssmp-pcs" value="1"></label><label class="field"><span>快递运单号</span><input class="ssmp-trk"></label><label class="field"><span>物流公司</span><input class="ssmp-car"></label><label class="field"><span>内部/运输单号</span><input class="ssmp-wb"></label><label class="field"><span>车牌号</span><input class="ssmp-plate"></label>${activeRoutes.length ? `<label class="field span2"><span>签收路线模板</span><select class="ssmp-rt"><option value="">默认路线</option>${activeRoutes.map(r => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join('')}</select></label>` : ''}</div>`;
+      box.appendChild(div);
+    };
+    $('#ssmSave').onclick = async () => {
+      const items = [...document.querySelectorAll('.ssm-qty')].map(el => ({ poLineIndex: Number(el.dataset.li), shippedQty: Number(el.value) || 0 })).filter(x => x.shippedQty > 0);
+      if (!items.length) return toast('请至少填写一项大于 0 的发货数量', 'error');
+      const packages = [...document.querySelectorAll('.ssm-pkg')].map(el => ({
+        transportModeId: el.querySelector('.ssmp-mode')?.value || '',
+        pieces: Number(el.querySelector('.ssmp-pcs')?.value) || 1,
+        trackingNo: el.querySelector('.ssmp-trk')?.value.trim() || '',
+        carrier: el.querySelector('.ssmp-car')?.value.trim() || '',
+        waybillNo: el.querySelector('.ssmp-wb')?.value.trim() || '',
+        plateNo: el.querySelector('.ssmp-plate')?.value.trim() || '',
+        routeId: el.querySelector('.ssmp-rt')?.value || '',
+      }));
+      try {
+        if (editRec) {
+          await api('PUT', `/api/supplier-shipments/${editRec.id}`, { shipDate: $('#ssmDate').value, items, packages, remark: $('#ssmRem').value.trim() });
+          toast('发货记录已更新');
+        } else {
+          await api('POST', '/api/supplier-shipments', { purchaseOrderId: curPoId, shipDate: $('#ssmDate').value, isReship, items, packages, remark: $('#ssmRem').value.trim() });
+          toast(isReship ? '补发已登记' : '供应商发货已登记');
+        }
+        closeModal();
+        await reload();
+        if (current() === 'supplierShipments') pageSupplierShipments();
+        else render();
+      } catch (err) { toast(err.message || '保存失败', 'error'); }
+    };
+  };
+  await draw();
+}
+
+async function openSupplierUrgeModal(poId) {
+  let sm = null;
+  try { sm = await api('GET', `/api/supplier-shipments/po-summary/${poId}`); } catch (err) { return toast(err.message || '获取采购单失败', 'error'); }
+  openModal(`${modalHead('催供应商发货 · ' + esc(sm.poNo))}<div class="m-body">
+    <p class="sub-t" style="margin-bottom:8px">供应商：<b>${esc(sm.supplierName || '-')}</b> · 待发总数：<b>${sm.unshippedQty}</b></p>
+    <div class="note blue" style="margin-bottom:10px;font-size:12px">${(sm.lines || []).filter(l => l.unshippedQty > 1e-6).map(l => `${esc(l.name)}：未发 <b>${l.unshippedQty}</b>${esc(l.unit || '')}`).join('<br>')}</div>
+    <label class="field"><span>催发备注 / 期望日期</span><input id="ssUrgeNote" value="请确认预计发货日期并提供运单号"></label>
+    <div id="ssUrgeOut" style="margin-top:8px"></div>
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button><button class="btn primary" id="ssUrgeOk">记录催发并生成话术</button></div>`, 'sm');
+  $('#ssUrgeOk').onclick = async () => {
+    try {
+      const r = await api('POST', '/api/supplier-shipments/urge', { purchaseOrderId: poId, note: $('#ssUrgeNote').value.trim() });
+      $('#ssUrgeOut').innerHTML = `<textarea class="select" style="width:100%;height:80px">${esc(r.text || '')}</textarea>`;
+      toast('已记录催发日志并生成催发货内容');
+    } catch (err) { toast(err.message || '催发失败', 'error'); }
+  };
+}
+
+function openShipmentDiscrepancyModal(s) {
+  openModal(`${modalHead('收发差异处理 · ' + esc(s.no))}<div class="m-body">
+    <div class="note blue" style="margin-bottom:10px;font-size:12px">采购单 <b>${esc(s.purchaseOrderNo)}</b> 当前存在收发差异 <b>${s.poDiscrepancyQty}</b>（PO 已收 ${s.poReceivedQty} / 订购 ${s.poOrderedQty}）。差异处理不会直接修改库存、财务或订单付款。</div>
+    <div class="form-grid">
+      <label class="field"><span>商品行</span><select id="ssdLine">${(s.items || []).map(it => `<option value="${it.poLineIndex}">${esc(it.name)}（实发 ${it.shippedQty}）</option>`).join('')}</select></label>
+      <label class="field"><span>差异数量</span><input type="number" step="any" min="0.0001" id="ssdQty" value="${s.poDiscrepancyQty}"></label>
+      <label class="field span2"><span>处理方式</span><select id="ssdAct"><option value="confirm_short_reship">确认少发待补发（重新开放采购单可发数量）</option><option value="confirm_short_close">人工确认差异留痕（不开放补发，保留差异记录）</option></select></label>
+      <label class="field span2"><span>差异说明 <i>*</i></span><input id="ssdReason" placeholder="例如：200发199收，少发1件确认后续补发"></label>
+    </div>
+  </div><div class="m-foot"><button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="ssdOk">确认提交</button></div>`, 'md');
+  $('#ssdOk').onclick = async () => {
+    try {
+      await api('POST', `/api/supplier-shipments/${s.id}/discrepancy`, {
+        lineIndex: Number($('#ssdLine').value),
+        shortQty: Number($('#ssdQty').value),
+        action: $('#ssdAct').value,
+        reason: $('#ssdReason').value.trim(),
+      });
+      closeModal(); toast('差异处理已记录'); await reload(); pageSupplierShipments();
+    } catch (err) { toast(err.message || '提交失败', 'error'); }
+  };
+}
+
+function openShipmentDetailModal(s) {
+  openModal(`${modalHead('发货单详情 · ' + esc(s.no))}<div class="m-body">
+    <p class="sub-t" style="margin-bottom:8px">采购单：<b>${esc(s.purchaseOrderNo)}</b> · 供应商：<b>${esc(s.supplierName || '-')}</b> · 发货日期：<b>${esc(s.shipDate || '')}</b> · 状态：${badge(s.transportStatus, SS_STATUS_COLOR[s.transportStatus] || 'gray')}</p>
+    <h4 style="margin-bottom:6px">商品明细</h4>
+    <div class="table-wrap mb"><table class="tbl compact"><thead><tr><th>商品</th><th class="num">订购</th><th class="num">本次实发</th><th class="num">已确认少发待补</th><th>差异记录</th></tr></thead><tbody>
+    ${(s.items || []).map(it => `<tr><td>${esc(it.sku ? it.sku + ' ' : '')}${esc(it.name)}</td><td class="num">${it.orderedQty}</td><td class="num">${it.shippedQty}</td><td class="num">${it.confirmedShortQty || 0}</td><td>${(it.discrepancyNotes || []).map(d => `${esc(d.action === 'confirm_short_reship' ? '待补发' : '差异留痕')} ${d.shortQty}（${esc(d.reason)}）`).join('；') || '-'}</td></tr>`).join('')}
+    </tbody></table></div>
+    <h4 style="margin-bottom:6px">包裹 / 运单（${(s.packages || []).length}）</h4>
+    <div class="table-wrap mb"><table class="tbl compact"><thead><tr><th>运单 / 运输单 / 车牌</th><th>方式 / 承运商</th><th class="num">包裹件数</th></tr></thead><tbody>
+    ${(s.packages || []).map(pk => `<tr><td style="font-family:monospace">${esc(pk.trackingNo || pk.waybillNo || pk.plateNo || '-')}</td><td>${esc(pk.transportModeName || '-')} / ${esc(pk.carrier || '-')}</td><td class="num">${pk.pieces || 1}</td></tr>`).join('')}
+    </tbody></table></div>
+    <h4 style="margin-bottom:6px">操作留痕</h4>
+    <div style="max-height:180px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px">
+      ${(s.logs || []).slice().reverse().map(lg => `<div style="padding:4px 0;border-bottom:1px solid var(--border);font-size:12px"><b>${esc(lg.operator || '')}</b> <span class="sub-t">${esc(String(lg.at || '').slice(0, 19).replace('T', ' '))}</span><div>${esc(lg.note || '')}</div></div>`).join('')}
+    </div>
+  </div><div class="m-foot"><button class="btn primary" data-act="closeModal">关闭</button></div>`, 'lg');
+}
+
 const NAV = [
   {id:'dashboard', label:'工作台', icon:'dashboard', fn:pageDashboard, perm:'dashboard'},
   {group:'业务管理'},
@@ -31885,6 +32333,7 @@ const NAV = [
   {id:'products', label:'商品管理', icon:'box', fn:pageProducts, perm:'prod.view'},
   {id:'sales', label:'销售管理', icon:'sales', fn:() => pageOrders('sales'), badge:() => db.sales.filter(o => o.status === '待发货').length, perm:'sales'},
   {id:'purchase', label:'采购管理', icon:'cart', fn:() => pageOrders('purchase'), badge:() => db.purchases.filter(o => o.status === '待审核').length, perm:'purchase'},
+  {id:'supplierShipments', label:'供应商发货', icon:'truck', fn:pageSupplierShipments, badge:() => (db.supplierShipments || []).filter(s => s.status !== '已撤回').length, perm:['purchase','inv.view','inv.in']},
   {id:'engjobs', label:'工程结算', icon:'dashboard', fn:pageEngJobs, mod:'engineering', perm:['sales', 'inv.out', 'finance']},
   {id:'repairs', label:'维修工单', icon:'wrench', fn:pageRepairs, mod:'repairs', badge:() => (db.repairOrders || []).filter(r => !['已交付', '已作废'].includes(r.status)).length + ((isAdmin() || can('repair.intake')) ? (db.repairIntakes || []).filter(r => r.status === '待受理').length : 0), perm:['sales', 'inv.out', 'finance', 'repair.intake']},
   {id:'purchaseRequests', label:'采购申请',icon:'cart',fn:pagePurchaseRequests,perm:['purchase','purchase.request','purchase.request.approve']},
@@ -31909,7 +32358,7 @@ const NAV = [
   {id:'settings', label:'系统设置', icon:'settings', fn:pageSettings}
 ];
 const PAGES = Object.fromEntries(NAV.filter(n => n.id).map(n => [n.id, n]));
-const visiblePage = n => (n.id === 'dashboard' && typeof isMobileEdition === 'function' && isMobileEdition() && mobHomeMode() === 'grid') || (!(n.id === 'inboundParcels' && !(db.settings?.inboundParcelConfig?.enabled)) && wpAllowsPage(n.id) && (!n.adminOnly || isAdmin()) && (!n.demoHide || !window.XERP_DEMO) && (!n.mod || (db.settings.modules || []).includes(n.mod)) && ((n.id === 'suppliers' && typeof canManageSuppliers === 'function' && canManageSuppliers()) || !n.perm || [].concat(n.perm).some(can) || (n.id === 'expenses' && ((db.expenses || []).length > 0 || (db.advances || []).length > 0))));
+const visiblePage = n => (n.id === 'dashboard' && typeof isMobileEdition === 'function' && isMobileEdition() && mobHomeMode() === 'grid') || (!(n.id === 'inboundParcels' && !(db.settings?.inboundParcelConfig?.enabled)) && !(n.id === 'supplierShipments' && !(db.settings?.inboundParcelConfig?.supplierShipmentEnabled)) && wpAllowsPage(n.id) && (!n.adminOnly || isAdmin()) && (!n.demoHide || !window.XERP_DEMO) && (!n.mod || (db.settings.modules || []).includes(n.mod)) && ((n.id === 'suppliers' && typeof canManageSuppliers === 'function' && canManageSuppliers()) || !n.perm || [].concat(n.perm).some(can) || (n.id === 'expenses' && ((db.expenses || []).length > 0 || (db.advances || []).length > 0))));
 /* ================= x.erp 移动版：第一期动态宫格首页 / 底部五栏 / 基础页 ================= */
 function mobTileAllowed(t) {
   if (t.mod && !(db.settings.modules || []).includes(t.mod)) return false;
@@ -36189,7 +36638,19 @@ const A = {
   },
   restore: () => $('#importFile').click(),
   reset: () => confirmBox('将用演示数据覆盖服务器上的全部业务数据，所有用户都会受影响，确定继续？', () => mutate('POST', '/api/reset-demo', {}, '已重置为演示数据')),
-  clearAll: () => clearAll()
+  clearAll: () => clearAll(),
+  ssNewFromPo: async id => {
+    const cfg = db.settings?.inboundParcelConfig || {};
+    let routes = [];
+    if (cfg.enabled) { try { routes = await api('GET', '/api/inbound-parcels/routes'); } catch {} }
+    openSupplierShipmentModal(id, null, routes, cfg);
+  },
+  ssUrgeFromPo: id => openSupplierUrgeModal(id),
+  ssViewPo: no => {
+    ui.ssTab = 'shipped';
+    ui.ssFilter = { q: '', supplier: '', orderNo: no || '', transportStatus: '', transportMode: '', from: '', to: '', lastStation: '', nextStation: '', exceptionOnly: '', discrepancyOnly: '', includeWithdrawn: '' };
+    go('supplierShipments');
+  }
 };
 Object.assign(A,uxActions(),agActions());
 const uxObserver=new MutationObserver(()=>uxRenderHelpers());uxObserver.observe($('#view'),{childList:true,subtree:true});uxObserver.observe($('#modal'),{childList:true,subtree:true});

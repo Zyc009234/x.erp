@@ -30,18 +30,38 @@ const CARRIER_NAME_TO_CODE = {
   'dhl': 'DHL', 'fedex': 'FEDEX', '联邦快递': 'FEDEX', 'ups': 'UPS', 'tnt': 'TNT', 'ems_intl': 'EMS_INTL',
 };
 
+const CARRIER_CODE_TO_KD100 = {
+  SF: 'shunfeng',
+  YTO: 'yuantong',
+  ZTO: 'zhongtong',
+  STO: 'shentong',
+  YD: 'yunda',
+  JD: 'jd',
+  EMS: 'ems',
+  YZPY: 'youzhengguonei',
+  JTSD: 'jtexpress',
+  DBL: 'debangkuaidi',
+  HTKY: 'huitongkuaidi',
+  DHL: 'dhl',
+  FEDEX: 'fedex',
+  UPS: 'ups',
+  TNT: 'tnt',
+  EMS_INTL: 'emsguoji',
+};
+
 const CARRIER_TRACKING_STATUSES = [
   '未配置', '不支持', '未查询', '无轨迹', '未揽收', '运输中', '承运商签收', '查询失败',
 ];
 
 const DEFAULT_PARCEL_CONFIG = {
   enabled: false,
+  supplierShipmentEnabled: false,
   stagnantAlertEnabled: true,
   stagnantHours: 48,
   purchaseSources: DEFAULT_PURCHASE_SOURCES,
   transportModes: DEFAULT_TRANSPORT_MODES,
   trackingQuery: {
-    provider: 'kdn',
+    provider: 'manual',
     autoQueryEnabled: false,
     domesticPlanEnabled: true,
     domesticCarriers: DEFAULT_DOMESTIC_CARRIERS,
@@ -179,8 +199,10 @@ function normalizeTransportModes(raw) {
 
 function normalizeTrackingQueryConfig(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
+  const rawProv = String(r.provider || '').trim().toLowerCase();
+  const provider = rawProv === 'kdn' ? 'kdn' : rawProv === 'kuaidi100' ? 'kuaidi100' : 'manual';
   return {
-    provider: r.provider === 'none' ? 'none' : 'kdn',
+    provider,
     autoQueryEnabled: r.autoQueryEnabled === true,
     domesticPlanEnabled: r.domesticPlanEnabled !== false,
     domesticCarriers: normalizeCarrierList(r.domesticCarriers, DEFAULT_DOMESTIC_CARRIERS),
@@ -196,6 +218,7 @@ function normalizeParcelConfig(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
   return {
     enabled: r.enabled === true,
+    supplierShipmentEnabled: r.supplierShipmentEnabled === true,
     stagnantAlertEnabled: r.stagnantAlertEnabled !== false,
     stagnantHours: clampInt(r.stagnantHours, 48, 1, 720),
     purchaseSources: normalizePurchaseSources(r.purchaseSources),
@@ -670,14 +693,18 @@ function parseConfirmImportTable({ headers, rows, explicitMapping, stationId, st
 
 function createInboundParcels(deps) {
   const {
-    route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str, today, kdnCall, kdnConf,
+    route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str, today, kdnCall, kdnConf, kd100Call, kd100Conf,
   } = deps;
 
   const nowIso = () => new Date().toISOString();
+  const round4 = n => Math.round((Number(n) || 0) * 10000) / 10000;
 
   const getConfig = () => normalizeParcelConfig((getMeta('settings', {}) || {}).inboundParcelConfig);
   const ensureEnabled = () => {
     if (!getConfig().enabled) fail('快递签收台账尚未启用，请管理员到「系统设置 → 常规设置」开启', 400);
+  };
+  const ensureSupplierShipmentEnabled = () => {
+    if (!getConfig().supplierShipmentEnabled) fail('供应商发货模块尚未启用，请管理员到「系统设置 → 常规设置」开启', 400);
   };
   const canView = ctx => ctx.user.role === 'admin' || ['inv.view', 'inv.in', 'purchase'].some(p => ctx.perms.has(p));
   const canWrite = ctx => ctx.user.role === 'admin' || ['inv.in', 'purchase'].some(p => ctx.perms.has(p));
@@ -688,28 +715,92 @@ function createInboundParcels(deps) {
     if (typeof kdnConf === 'function') return kdnConf() || {};
     return (getMeta('settings', {}) || {}).kdn || {};
   };
+  const getKd100ConfSafe = () => {
+    if (typeof kd100Conf === 'function') return kd100Conf() || {};
+    return (getMeta('settings', {}) || {}).kuaidi100 || {};
+  };
   const isKdnConfigured = () => {
     const k = getKdnConfSafe();
     return !!(k.ebid && k.key);
   };
+  const isKd100Configured = () => {
+    const k = getKd100ConfSafe();
+    return !!(k.customer && k.key);
+  };
+  const isProviderConfigured = cfg => {
+    const prov = (cfg && cfg.trackingQuery && cfg.trackingQuery.provider) || 'manual';
+    if (prov === 'kdn') return isKdnConfigured() && typeof kdnCall === 'function';
+    if (prov === 'kuaidi100') return isKd100Configured() && typeof kd100Call === 'function';
+    return false;
+  };
+  const providerLabel = prov => prov === 'kdn' ? '快递鸟' : prov === 'kuaidi100' ? '快递100' : '手动/不查询';
   const sanitizeSecret = (msg) => {
     const k = getKdnConfSafe();
+    const k2 = getKd100ConfSafe();
     let out = String(msg || '');
-    if (k.key && String(k.key).length >= 4) out = out.split(String(k.key)).join('***');
-    if (k.ebid && String(k.ebid).length >= 4) out = out.split(String(k.ebid)).join('***');
+    for (const secret of [k.key, k.ebid, k2.key, k2.customer]) {
+      if (secret && String(secret).length >= 4) out = out.split(String(secret)).join('***');
+    }
     return out.slice(0, 240);
   };
   const getTrackingUsage = () => {
     const cur = getMeta('parcelTrackingUsage', null);
     const d = today();
-    if (!cur || typeof cur !== 'object' || cur.date !== d) return { date: d, used: 0 };
-    return { date: d, used: Math.max(0, Math.round(Number(cur.used) || 0)) };
+    if (!cur || typeof cur !== 'object' || cur.date !== d) return { date: d, used: 0, byProvider: { kdn: 0, kuaidi100: 0 } };
+    const bp = cur.byProvider && typeof cur.byProvider === 'object' ? cur.byProvider : {};
+    return {
+      date: d,
+      used: Math.max(0, Math.round(Number(cur.used) || 0)),
+      byProvider: {
+        kdn: Math.max(0, Math.round(Number(bp.kdn) || 0)),
+        kuaidi100: Math.max(0, Math.round(Number(bp.kuaidi100) || 0)),
+      },
+    };
   };
-  const bumpTrackingUsage = () => {
+  const bumpTrackingUsage = (prov = 'kdn') => {
     const u = getTrackingUsage();
     u.used += 1;
+    if (prov === 'kdn' || prov === 'kuaidi100') u.byProvider[prov] = (u.byProvider[prov] || 0) + 1;
     setMeta('parcelTrackingUsage', u);
     return u;
+  };
+  const getAutoPollState = () => {
+    const cur = getMeta('parcelAutoPollState', null);
+    if (!cur || typeof cur !== 'object') {
+      return { lastRunAt: '', lastRunTrigger: '', lastRunQueried: 0, lastRunSkipped: 0, lastRunFailed: 0, lastRunReason: '尚未运行', totalRuns: 0 };
+    }
+    return {
+      lastRunAt: String(cur.lastRunAt || ''),
+      lastRunTrigger: String(cur.lastRunTrigger || ''),
+      lastRunQueried: Math.max(0, Math.round(Number(cur.lastRunQueried) || 0)),
+      lastRunSkipped: Math.max(0, Math.round(Number(cur.lastRunSkipped) || 0)),
+      lastRunFailed: Math.max(0, Math.round(Number(cur.lastRunFailed) || 0)),
+      lastRunReason: String(cur.lastRunReason || ''),
+      totalRuns: Math.max(0, Math.round(Number(cur.totalRuns) || 0)),
+    };
+  };
+  const computeInitialTrackingState = (cfg, { isNonCourier, trackingNo, carrier, carrierCode }) => {
+    const prov = cfg.trackingQuery?.provider || 'manual';
+    const provReady = isProviderConfigured(cfg);
+    if (isNonCourier) {
+      return { carrierTrackingStatus: '不支持', carrierTrackingNote: '非快递运输方式不支持承运商轨迹查询（仅记录站内实收签收）' };
+    }
+    if (!trackingNo) {
+      return { carrierTrackingStatus: provReady ? '未查询' : '未配置', carrierTrackingNote: '缺少可查询的快递单号（可补录单号后查询）' };
+    }
+    if (prov === 'manual') {
+      return { carrierTrackingStatus: '未配置', carrierTrackingNote: '当前物流服务商为「手动/不查询」，仅记录实收签收' };
+    }
+    if (!provReady) {
+      return { carrierTrackingStatus: '未配置', carrierTrackingNote: `未配置${providerLabel(prov)}查询凭据，仅记录实收签收（不推断丢失）` };
+    }
+    if (!carrierCode) {
+      return { carrierTrackingStatus: '不支持', carrierTrackingNote: carrier ? `暂不支持自动查询承运商「${carrier}」` : '未指定承运商编码，暂不自动查询' };
+    }
+    if (prov === 'kuaidi100' && !CARRIER_CODE_TO_KD100[String(carrierCode).toUpperCase()]) {
+      return { carrierTrackingStatus: '不支持', carrierTrackingNote: `快递100 暂不支持承运商编码「${carrierCode}」` };
+    }
+    return { carrierTrackingStatus: '未查询', carrierTrackingNote: `尚未执行${providerLabel(prov)}轨迹查询` };
   };
 
   const resolvePurchaseSource = (cfg, sourceId, sourceName) => {
@@ -987,25 +1078,11 @@ function createInboundParcels(deps) {
     const explicitCode = asText(payload.carrierCode, 20).toUpperCase();
     const carrierCode = explicitCode || (isNonCourier ? '' : resolveCarrierCode(carrier));
 
-    const kdnOk = isKdnConfigured() && cfg.trackingQuery.provider === 'kdn';
-    let carrierTrackingStatus = '未查询';
-    let carrierTrackingNote = '';
-    if (isNonCourier) {
-      carrierTrackingStatus = '不支持';
-      carrierTrackingNote = `运输方式「${modeObj.name}」不支持承运商轨迹查询（仅记录站内实收签收）`;
-    } else if (!trackingNo) {
-      carrierTrackingStatus = kdnOk ? '未查询' : '未配置';
-      carrierTrackingNote = '缺少可查询的快递单号（可补录单号后查询）';
-    } else if (!kdnOk) {
-      carrierTrackingStatus = '未配置';
-      carrierTrackingNote = '未配置承运商查询，仅记录实收签收（不推断丢失）';
-    } else if (!carrierCode) {
-      carrierTrackingStatus = '不支持';
-      carrierTrackingNote = carrier ? `暂不支持自动查询承运商「${carrier}」` : '未指定承运商编码，暂不自动查询';
-    } else {
-      carrierTrackingStatus = '未查询';
-      carrierTrackingNote = '尚未执行承运商轨迹查询';
-    }
+    const initTrack = computeInitialTrackingState(cfg, { isNonCourier, trackingNo, carrier, carrierCode });
+    let carrierTrackingStatus = initTrack.carrierTrackingStatus;
+    let carrierTrackingNote = isNonCourier
+      ? `运输方式「${modeObj.name}」不支持承运商轨迹查询（仅记录站内实收签收）`
+      : initTrack.carrierTrackingNote;
 
     const rec = {
       id: uid(),
@@ -1038,11 +1115,14 @@ function createInboundParcels(deps) {
       trackingDisabled: payload.trackingDisabled === true,
       carrierTrackingStatus,
       carrierTrackingNote,
+      carrierTrackingProvider: '',
       carrierTrackingUpdatedAt: '',
       carrierTraces: [],
+      trackingHistory: [],
       carrierFailCount: 0,
       lastCarrierQueryAt: '',
       consolidationId: '',
+      supplierShipmentId: str(payload.supplierShipmentId, 64),
       finalVerified: false,
       importSource,
       remark: asText(payload.remark, 300),
@@ -1066,13 +1146,17 @@ function createInboundParcels(deps) {
   // ---------- Config ----------
   const configResponse = cfg => ({
     ...cfg,
-    carrierQueryConfigured: isKdnConfigured(),
+    carrierQueryConfigured: isProviderConfigured(cfg),
     carrierQueryInfo: {
-      configured: isKdnConfigured(),
+      configured: isProviderConfigured(cfg),
       provider: cfg.trackingQuery.provider,
+      providerLabel: providerLabel(cfg.trackingQuery.provider),
+      kdnConfigured: isKdnConfigured(),
+      kd100Configured: isKd100Configured(),
       sandbox: !!getKdnConfSafe().sandbox,
     },
     usage: getTrackingUsage(),
+    autoPoll: getAutoPollState(),
   });
 
   route('GET', '/api/inbound-parcels/config', ctx => {
@@ -1085,6 +1169,7 @@ function createInboundParcels(deps) {
     const b = ctx.body || {};
     const merged = {
       enabled: b.enabled !== undefined ? b.enabled === true : prev.enabled,
+      supplierShipmentEnabled: b.supplierShipmentEnabled !== undefined ? b.supplierShipmentEnabled === true : prev.supplierShipmentEnabled,
       stagnantAlertEnabled: b.stagnantAlertEnabled !== undefined ? b.stagnantAlertEnabled !== false : prev.stagnantAlertEnabled,
       stagnantHours: b.stagnantHours !== undefined ? b.stagnantHours : prev.stagnantHours,
       purchaseSources: b.purchaseSources !== undefined ? b.purchaseSources : prev.purchaseSources,
@@ -1094,7 +1179,7 @@ function createInboundParcels(deps) {
     const nextCfg = normalizeParcelConfig(merged);
     s.inboundParcelConfig = nextCfg;
     setMeta('settings', s);
-    audit(ctx, 'settings', 'inboundParcelConfig', `快递签收台账设置已更新（${nextCfg.enabled ? '启用' : '关闭'}，滞留阈值 ${nextCfg.stagnantHours}h，自动查询 ${nextCfg.trackingQuery.autoQueryEnabled ? '开启' : '关闭'}）`);
+    audit(ctx, 'settings', 'inboundParcelConfig', `快递签收台账设置已更新（签收台账：${nextCfg.enabled ? '启用' : '关闭'}，供应商发货：${nextCfg.supplierShipmentEnabled ? '启用' : '关闭'}，服务商：${providerLabel(nextCfg.trackingQuery.provider)}，滞留阈值 ${nextCfg.stagnantHours}h，自动查询 ${nextCfg.trackingQuery.autoQueryEnabled ? '开启' : '关闭'}）`);
     return configResponse(nextCfg);
   }), { admin: true });
 
@@ -1106,8 +1191,12 @@ function createInboundParcels(deps) {
       dailyQuota: cfg.trackingQuery.dailyQuota,
       minIntervalMinutes: cfg.trackingQuery.minIntervalMinutes,
       maxFailRetries: cfg.trackingQuery.maxFailRetries,
-      configured: isKdnConfigured(),
+      configured: isProviderConfigured(cfg),
       provider: cfg.trackingQuery.provider,
+      providerLabel: providerLabel(cfg.trackingQuery.provider),
+      kdnConfigured: isKdnConfigured(),
+      kd100Configured: isKd100Configured(),
+      autoPoll: getAutoPollState(),
     };
   });
 
@@ -1394,13 +1483,8 @@ function createInboundParcels(deps) {
     return { ok: true, id: existing.id };
   }));
 
-  // ---------- Parcels List & CRUD ----------
-  route('GET', '/api/inbound-parcels', ctx => {
-    requireView(ctx);
-    ensureEnabled();
-    const cfg = getConfig();
-    const q = ctx.query || {};
-    const getQ = k => (q.get ? q.get(k) : q[k]) || '';
+  const filterParcels = (all, qObj) => {
+    const getQ = k => (qObj && qObj.get ? qObj.get(k) : (qObj && qObj[k])) || '';
     const kw = String(getQ('q')).trim().toLowerCase();
     const stationId = String(getQ('stationId')).trim();
     const routeId = String(getQ('routeId')).trim();
@@ -1414,7 +1498,43 @@ function createInboundParcels(deps) {
     const to = String(getQ('to')).trim();
     const consolidationId = String(getQ('consolidationId')).trim();
     const needsReview = String(getQ('needsTrackingReview')).trim();
+    return all.filter(p => {
+      if (kw) {
+        const hay = [
+          p.trackingNo, p.waybillNo, p.plateNo, p.driverContact,
+          p.orderNo, p.purchaseOrderNo, p.supplierName, p.supplierContact,
+          p.purchaseSourceName, p.transportModeName, p.carrier, p.carrierCode,
+          p.destAddress, p.itemSummary, p.routeName, p.remark,
+        ].join(' ').toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      if (stationId && !(p.routeSteps || []).some(st => st.stationId === stationId)) return false;
+      if (routeId && p.routeId !== routeId) return false;
+      if (supplier && !String(p.supplierName || '').toLowerCase().includes(supplier)) return false;
+      if (carrier && !String(p.carrier || '').toLowerCase().includes(carrier)) return false;
+      if (status && p.status !== status) return false;
+      if (purchaseSource) {
+        if (purchaseSource === '__none__') {
+          if (p.purchaseSourceId || p.purchaseSourceName) return false;
+        } else if (p.purchaseSourceId !== purchaseSource && p.purchaseSourceName !== purchaseSource) {
+          return false;
+        }
+      }
+      if (transportMode && p.transportModeId !== transportMode && p.transportModeName !== transportMode) return false;
+      if (stagnant === '1' && !p.isStagnant) return false;
+      if (from && String(p.createdDate || '').slice(0, 10) < from) return false;
+      if (to && String(p.createdDate || '').slice(0, 10) > to) return false;
+      if (consolidationId && p.consolidationId !== consolidationId) return false;
+      if (needsReview === '1' && !p.needsTrackingReview) return false;
+      return true;
+    });
+  };
 
+  // ---------- Parcels List & CRUD ----------
+  route('GET', '/api/inbound-parcels', ctx => {
+    requireView(ctx);
+    ensureEnabled();
+    const cfg = getConfig();
     const allRaw = (list('inboundParcels') || []).slice().sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
     const all = allRaw.map(p => enrichParcel(p, cfg));
 
@@ -1453,36 +1573,7 @@ function createInboundParcels(deps) {
       { id: '__none__', name: '未指定来源', enabled: true, pendingCount: unspecPending, stagnantCount: unspecStagnant },
     ];
 
-    const filtered = all.filter(p => {
-      if (kw) {
-        const hay = [
-          p.trackingNo, p.waybillNo, p.plateNo, p.driverContact,
-          p.orderNo, p.purchaseOrderNo, p.supplierName, p.supplierContact,
-          p.purchaseSourceName, p.transportModeName, p.carrier, p.carrierCode,
-          p.destAddress, p.itemSummary, p.routeName, p.remark,
-        ].join(' ').toLowerCase();
-        if (!hay.includes(kw)) return false;
-      }
-      if (stationId && !(p.routeSteps || []).some(st => st.stationId === stationId)) return false;
-      if (routeId && p.routeId !== routeId) return false;
-      if (supplier && !String(p.supplierName || '').toLowerCase().includes(supplier)) return false;
-      if (carrier && !String(p.carrier || '').toLowerCase().includes(carrier)) return false;
-      if (status && p.status !== status) return false;
-      if (purchaseSource) {
-        if (purchaseSource === '__none__') {
-          if (p.purchaseSourceId || p.purchaseSourceName) return false;
-        } else if (p.purchaseSourceId !== purchaseSource && p.purchaseSourceName !== purchaseSource) {
-          return false;
-        }
-      }
-      if (transportMode && p.transportModeId !== transportMode && p.transportModeName !== transportMode) return false;
-      if (stagnant === '1' && !p.isStagnant) return false;
-      if (from && String(p.createdDate || '').slice(0, 10) < from) return false;
-      if (to && String(p.createdDate || '').slice(0, 10) > to) return false;
-      if (consolidationId && p.consolidationId !== consolidationId) return false;
-      if (needsReview === '1' && !p.needsTrackingReview) return false;
-      return true;
-    });
+    const filtered = filterParcels(all, ctx.query || {});
 
     return {
       items: filtered,
@@ -1497,7 +1588,7 @@ function createInboundParcels(deps) {
       },
       sourcePendingCounts,
       config: configResponse(cfg),
-      carrierQueryConfigured: isKdnConfigured(),
+      carrierQueryConfigured: isProviderConfigured(cfg),
     };
   });
 
@@ -1556,6 +1647,19 @@ function createInboundParcels(deps) {
     if (!p) fail('包裹记录不存在', 404);
     const b = ctx.body || {};
     const changes = [];
+    const prevTrackSnapshot = {
+      trackingNo: p.trackingNo || '',
+      carrier: p.carrier || '',
+      carrierCode: p.carrierCode || '',
+      transportModeId: p.transportModeId || '',
+      transportModeName: p.transportModeName || '',
+      carrierTrackingProvider: p.carrierTrackingProvider || '',
+      carrierTrackingStatus: p.carrierTrackingStatus || '',
+      carrierTrackingNote: p.carrierTrackingNote || '',
+      carrierTrackingUpdatedAt: p.carrierTrackingUpdatedAt || '',
+      carrierTraces: Array.isArray(p.carrierTraces) ? p.carrierTraces.slice() : [],
+    };
+    let trackingIdentityChanged = false;
     if (b.trackingNo !== undefined) {
       const nextNo = asText(b.trackingNo, 120);
       if (nextNo && nextNo !== p.trackingNo) {
@@ -1564,20 +1668,37 @@ function createInboundParcels(deps) {
         changes.push(`运单号：${p.trackingNo || '(空)'} → ${nextNo}`);
         p.trackingNo = nextNo;
         p.needsTrackingReview = false;
+        trackingIdentityChanged = true;
       } else if (!nextNo && p.trackingNo) {
         changes.push(`清空运单号（原：${p.trackingNo}）`);
         p.trackingNo = '';
+        trackingIdentityChanged = true;
       }
     }
     if (b.waybillNo !== undefined) { p.waybillNo = asText(b.waybillNo, 120); changes.push('更新运输/内部单号'); }
     if (b.plateNo !== undefined) { p.plateNo = asText(b.plateNo, 40); changes.push('更新车牌号'); }
     if (b.driverContact !== undefined) { p.driverContact = asText(b.driverContact, 80); changes.push('更新司机联系'); }
     if (b.carrier !== undefined) {
-      p.carrier = asText(b.carrier, 80);
-      if (b.carrierCode === undefined) p.carrierCode = resolveCarrierCode(p.carrier);
-      changes.push('更新物流公司');
+      const nextCar = asText(b.carrier, 80);
+      if (nextCar !== (p.carrier || '')) {
+        changes.push(`物流公司：${p.carrier || '(空)'} → ${nextCar || '(空)'}`);
+        trackingIdentityChanged = true;
+      }
+      p.carrier = nextCar;
+      if (b.carrierCode === undefined) {
+        const nextCode = resolveCarrierCode(p.carrier);
+        if (nextCode !== (p.carrierCode || '')) trackingIdentityChanged = true;
+        p.carrierCode = nextCode;
+      }
     }
-    if (b.carrierCode !== undefined) { p.carrierCode = asText(b.carrierCode, 20).toUpperCase(); changes.push('更新承运商编码'); }
+    if (b.carrierCode !== undefined) {
+      const nextCode = asText(b.carrierCode, 20).toUpperCase();
+      if (nextCode !== (p.carrierCode || '').toUpperCase()) {
+        changes.push(`承运商编码：${p.carrierCode || '(空)'} → ${nextCode || '(空)'}`);
+        trackingIdentityChanged = true;
+      }
+      p.carrierCode = nextCode;
+    }
     if (b.purchaseSourceId !== undefined || b.purchaseSourceName !== undefined) {
       const sr = resolvePurchaseSource(cfg, b.purchaseSourceId, b.purchaseSourceName);
       p.purchaseSourceId = sr.purchaseSourceId;
@@ -1586,10 +1707,15 @@ function createInboundParcels(deps) {
     }
     if (b.transportModeId !== undefined || b.transportModeName !== undefined) {
       const tm = resolveTransportMode(cfg, b.transportModeId, b.transportModeName);
-      p.transportModeId = tm ? tm.id : '';
-      p.transportModeName = tm ? tm.name : '';
+      const nextMid = tm ? tm.id : '';
+      const nextMname = tm ? tm.name : '';
+      if (nextMid !== (p.transportModeId || '') || nextMname !== (p.transportModeName || '')) {
+        changes.push(`运输方式：${p.transportModeName || '未指定'} → ${nextMname || '未指定'}`);
+        trackingIdentityChanged = true;
+      }
+      p.transportModeId = nextMid;
+      p.transportModeName = nextMname;
       if (tm && tm.supportsCarrierQuery === false && !p.trackingNo) p.needsTrackingReview = false;
-      changes.push(`更新运输方式：${p.transportModeName || '未指定'}`);
     }
     if (b.supplierName !== undefined) { p.supplierName = asText(b.supplierName, 120); changes.push('更新供应商'); }
     if (b.supplierContact !== undefined) { p.supplierContact = asText(b.supplierContact, 120); changes.push('更新供应商联系人'); }
@@ -1602,7 +1728,15 @@ function createInboundParcels(deps) {
     }
     if (b.totalPieces !== undefined) {
       const pc = Number(b.totalPieces);
-      if (Number.isFinite(pc) && pc > 0) { p.totalPieces = Math.min(99999, Math.round(pc)); changes.push(`更新包裹件数为 ${p.totalPieces}`); }
+      if (Number.isFinite(pc) && pc > 0) {
+        const nextPieces = Math.min(99999, Math.round(pc));
+        const maxConfirmedPieces = Math.max(0, ...(p.routeSteps || []).filter(st => st.status === 'confirmed').map(st => Number(st.pieces) || 0));
+        if (maxConfirmedPieces > 0 && nextPieces < maxConfirmedPieces) {
+          fail(`已有站点实收确认 ${maxConfirmedPieces} 件，包裹总件数不能小于已确认件数`, 409);
+        }
+        p.totalPieces = nextPieces;
+        changes.push(`更新包裹件数为 ${p.totalPieces}`);
+      }
     }
     if (b.purchaseOrderId !== undefined || b.purchaseOrderNo !== undefined) {
       const res = resolveLinkedPo(b.purchaseOrderId, b.purchaseOrderNo);
@@ -1613,6 +1747,31 @@ function createInboundParcels(deps) {
     if (b.linkedItems !== undefined) {
       p.linkedItems = normalizeLinkedItems(b.linkedItems);
       changes.push(`更新关联商品明细（${p.linkedItems.length} 项）`);
+    }
+    // Dot P2: changing waybill/carrier/mode archives old tracking snapshot and resets traces so stale status is never attributed to new waybill
+    if (trackingIdentityChanged) {
+      const hadTraceData = prevTrackSnapshot.carrierTraces.length > 0 || prevTrackSnapshot.carrierTrackingUpdatedAt || (prevTrackSnapshot.carrierTrackingStatus && !['未查询', '未配置', '不支持'].includes(prevTrackSnapshot.carrierTrackingStatus));
+      if (hadTraceData || prevTrackSnapshot.trackingNo || prevTrackSnapshot.carrier) {
+        if (!Array.isArray(p.trackingHistory)) p.trackingHistory = [];
+        p.trackingHistory.unshift({
+          archivedAt: nowIso(),
+          archivedBy: ctx.user.name || ctx.user.username || '',
+          reason: changes.filter(c => /运单号|物流公司|承运商编码|运输方式/.test(c)).join('；') || '更新承运信息',
+          ...prevTrackSnapshot,
+        });
+        if (p.trackingHistory.length > 20) p.trackingHistory = p.trackingHistory.slice(0, 20);
+      }
+      const modeObj = resolveTransportMode(cfg, p.transportModeId, p.transportModeName);
+      const isNonCourier = !!(modeObj && modeObj.supportsCarrierQuery === false);
+      const initTrack = computeInitialTrackingState(cfg, { isNonCourier, trackingNo: p.trackingNo, carrier: p.carrier, carrierCode: p.carrierCode });
+      p.carrierTraces = [];
+      p.carrierFailCount = 0;
+      p.lastCarrierQueryAt = '';
+      p.carrierTrackingUpdatedAt = '';
+      p.carrierTrackingProvider = '';
+      p.carrierTrackingStatus = initTrack.carrierTrackingStatus;
+      p.carrierTrackingNote = (hadTraceData ? '运单或承运商已变更，旧轨迹已归档保留，待重新查询。' : '') + initTrack.carrierTrackingNote;
+      changes.push('已归档并重置旧轨迹状态（不影响已确认站内签收）');
     }
     if (changes.length) {
       p.updatedAt = nowIso();
@@ -2045,15 +2204,23 @@ function createInboundParcels(deps) {
     return enrichParcel(p, getConfig());
   }));
 
-  // ---------- Pluggable Carrier Tracking Query ----------
+  // ---------- Pluggable Carrier Tracking Query (manual / kdn / kuaidi100) ----------
   const evaluateTrackingEligibility = (p, cfg, { force = false } = {}) => {
     if (p.status === '已完成') return { ok: false, skip: true, status: p.carrierTrackingStatus || '未查询', reason: '包裹已完成全部站内签收，停止查询' };
+    if (p.status === '已撤回') return { ok: false, skip: true, status: p.carrierTrackingStatus || '未查询', reason: '关联发货已撤回，停止查询' };
     if (p.trackingDisabled) return { ok: false, skip: true, status: p.carrierTrackingStatus || '未查询', reason: '已手动停用本票承运商查询' };
     if (p.carrierTrackingStatus === '承运商签收') return { ok: false, skip: true, status: '承运商签收', reason: '承运商已显示签收，停止重复查询' };
 
     const tq = cfg.trackingQuery || {};
-    if (tq.provider !== 'kdn' || !isKdnConfigured() || typeof kdnCall !== 'function') {
-      return { ok: false, setStatus: '未配置', reason: '未配置承运商查询凭据或查询服务已关闭' };
+    const prov = tq.provider || 'manual';
+    if (prov === 'manual') {
+      return { ok: false, setStatus: '未配置', reason: '当前物流服务商为「手动/不查询」，不发起外部接口请求' };
+    }
+    if (prov === 'kdn' && (!isKdnConfigured() || typeof kdnCall !== 'function')) {
+      return { ok: false, setStatus: '未配置', reason: '未配置快递鸟查询凭据（不自动切换其他服务商）' };
+    }
+    if (prov === 'kuaidi100' && (!isKd100Configured() || typeof kd100Call !== 'function')) {
+      return { ok: false, setStatus: '未配置', reason: '未配置快递100查询凭据（不自动切换其他服务商）' };
     }
     const modeObj = resolveTransportMode(cfg, p.transportModeId, p.transportModeName);
     if (modeObj && modeObj.supportsCarrierQuery === false) {
@@ -2065,6 +2232,10 @@ function createInboundParcels(deps) {
     const carrierCode = (p.carrierCode || resolveCarrierCode(p.carrier)).toUpperCase();
     if (!carrierCode) {
       return { ok: false, setStatus: '不支持', reason: p.carrier ? `暂不支持自动查询承运商「${p.carrier}」` : '未指定承运商编码，不支持自动查询' };
+    }
+    const kd100Com = CARRIER_CODE_TO_KD100[carrierCode] || '';
+    if (prov === 'kuaidi100' && !kd100Com) {
+      return { ok: false, setStatus: '不支持', reason: `快递100 暂不支持承运商编码「${carrierCode}」` };
     }
     const inIntl = (tq.internationalCarriers || []).includes(carrierCode);
     const inDom = (tq.domesticCarriers || []).includes(carrierCode);
@@ -2088,7 +2259,7 @@ function createInboundParcels(deps) {
         return { ok: false, throttled: true, status: p.carrierTrackingStatus || '未查询', reason: `距上次查询不足 ${tq.minIntervalMinutes} 分钟，已节流跳过` };
       }
     }
-    return { ok: true, carrierCode };
+    return { ok: true, provider: prov, carrierCode, kd100Com };
   };
 
   const queryOneParcelTracking = async (ctx, p, cfg, { force = false } = {}) => {
@@ -2115,13 +2286,16 @@ function createInboundParcels(deps) {
       };
     }
 
-    const reqData = { ShipperCode: elig.carrierCode, LogisticCode: p.trackingNo };
-    bumpTrackingUsage();
+    bumpTrackingUsage(elig.provider);
     let resp = null, errMsg = '';
     try {
-      resp = await kdnCall(1002, reqData);
+      if (elig.provider === 'kuaidi100') {
+        resp = await kd100Call(elig.kd100Com, p.trackingNo, '');
+      } else {
+        resp = await kdnCall(1002, { ShipperCode: elig.carrierCode, LogisticCode: p.trackingNo });
+      }
     } catch (e) {
-      errMsg = sanitizeSecret(e && e.message || '承运商查询请求失败');
+      errMsg = sanitizeSecret((e && e.message) || '承运商查询请求失败');
     }
 
     return tx(() => {
@@ -2131,15 +2305,65 @@ function createInboundParcels(deps) {
       cur.lastCarrierQueryAt = now;
       cur.carrierTrackingUpdatedAt = now;
       cur.carrierCode = elig.carrierCode;
+      cur.carrierTrackingProvider = elig.provider;
+
+      if (elig.provider === 'kuaidi100') {
+        const retCode = String(resp?.returnCode || '');
+        const isErr = errMsg || !resp || resp.result === false || (retCode && retCode !== '200' && retCode !== '500');
+        const msgTxt = sanitizeSecret(asText(resp?.message, 160));
+        if (isErr && !(retCode === '500')) {
+          const reason = errMsg || msgTxt || '快递100未返回有效结果';
+          cur.carrierTrackingStatus = '查询失败';
+          cur.carrierTrackingNote = `快递100查询失败：${reason}`;
+          cur.carrierFailCount = (cur.carrierFailCount || 0) + 1;
+          appendLog(cur, ctx, 'carrier_query_fail', { provider: 'kuaidi100', carrierCode: elig.carrierCode, note: cur.carrierTrackingNote });
+          put('inboundParcels', cur);
+          return { ok: false, provider: 'kuaidi100', status: '查询失败', reason: cur.carrierTrackingNote, parcel: enrichParcel(cur, cfg), usage: getTrackingUsage() };
+        }
+        const rawData = Array.isArray(resp.data) ? resp.data : [];
+        const traces = rawData.slice(0, 50).reverse().map(t => ({
+          time: asText(t.ftime || t.time, 30),
+          station: sanitizeSecret(asText(t.context, 260)),
+        }));
+        const state = String(resp.state ?? '');
+        const allText = msgTxt + ' ' + traces.map(t => t.station).join(' ');
+        let nextStatus = '无轨迹';
+        let nextNote = '';
+        if (state === '3') {
+          nextStatus = '承运商签收';
+          nextNote = '快递100显示已签收（仅作外部参考，不自动完成站内签收、不自动入库）';
+        } else if (state === '2' || state === '4' || state === '14') {
+          nextStatus = '查询失败';
+          const lbl = state === '4' ? '退签' : state === '14' ? '拒签' : '疑难件';
+          nextNote = `快递100提示${lbl}：${msgTxt || (traces[traces.length - 1]?.station || '请核实')}（不自动判定丢失）`;
+        } else if (['0', '1', '5', '6', '7', '8'].includes(state) && traces.length) {
+          nextStatus = '运输中';
+          const sMap = { 0: '在途中', 1: '已揽收', 5: '派件中', 6: '退回', 7: '转投', 8: '清关中' };
+          nextNote = `快递100状态：${sMap[state] || '在途中'} · ${traces[traces.length - 1].station.slice(0, 80)}`;
+        } else if (/未揽收|待揽收|暂未揽收|等待揽收/.test(allText)) {
+          nextStatus = '未揽收';
+          nextNote = `快递100暂未揽收（${msgTxt || '请勿据此自动判定供应商未发货'}）`;
+        } else {
+          nextStatus = '无轨迹';
+          nextNote = msgTxt && msgTxt !== 'ok' ? `暂无轨迹：${msgTxt}` : '快递100暂无轨迹信息（不自动判定未发货或丢失）';
+        }
+        cur.carrierTrackingStatus = nextStatus;
+        cur.carrierTrackingNote = nextNote;
+        cur.carrierTraces = traces;
+        cur.carrierFailCount = (state === '2' || state === '4' || state === '14') ? (cur.carrierFailCount || 0) : 0;
+        appendLog(cur, ctx, 'carrier_query', { provider: 'kuaidi100', carrierCode: elig.carrierCode, carrierStatus: nextStatus, note: `快递100查询结果：${nextStatus}（不影响站内签收/库存/财务）` });
+        put('inboundParcels', cur);
+        return { ok: true, provider: 'kuaidi100', status: nextStatus, note: nextNote, tracesCount: traces.length, parcel: enrichParcel(cur, cfg), usage: getTrackingUsage() };
+      }
 
       if (errMsg || !resp || resp.Success === false) {
         const reason = errMsg || sanitizeSecret((resp && resp.Reason) || '承运商未返回有效结果');
         cur.carrierTrackingStatus = '查询失败';
         cur.carrierTrackingNote = `查询失败：${reason}`;
         cur.carrierFailCount = (cur.carrierFailCount || 0) + 1;
-        appendLog(cur, ctx, 'carrier_query_fail', { carrierCode: elig.carrierCode, note: cur.carrierTrackingNote });
+        appendLog(cur, ctx, 'carrier_query_fail', { provider: 'kdn', carrierCode: elig.carrierCode, note: cur.carrierTrackingNote });
         put('inboundParcels', cur);
-        return { ok: false, status: '查询失败', reason: cur.carrierTrackingNote, parcel: enrichParcel(cur, cfg), usage: getTrackingUsage() };
+        return { ok: false, provider: 'kdn', status: '查询失败', reason: cur.carrierTrackingNote, parcel: enrichParcel(cur, cfg), usage: getTrackingUsage() };
       }
 
       const rawTraces = Array.isArray(resp.Traces) ? resp.Traces : [];
@@ -2177,9 +2401,9 @@ function createInboundParcels(deps) {
       cur.carrierTrackingNote = nextNote;
       cur.carrierTraces = traces;
       cur.carrierFailCount = state === '4' ? (cur.carrierFailCount || 0) : 0;
-      appendLog(cur, ctx, 'carrier_query', { carrierCode: elig.carrierCode, carrierStatus: nextStatus, note: `承运商查询结果：${nextStatus}（不影响站内签收/库存/财务）` });
+      appendLog(cur, ctx, 'carrier_query', { provider: 'kdn', carrierCode: elig.carrierCode, carrierStatus: nextStatus, note: `承运商查询结果：${nextStatus}（不影响站内签收/库存/财务）` });
       put('inboundParcels', cur);
-      return { ok: true, status: nextStatus, note: nextNote, tracesCount: traces.length, parcel: enrichParcel(cur, cfg), usage: getTrackingUsage() };
+      return { ok: true, provider: 'kdn', status: nextStatus, note: nextNote, tracesCount: traces.length, parcel: enrichParcel(cur, cfg), usage: getTrackingUsage() };
     });
   };
 
@@ -2193,28 +2417,131 @@ function createInboundParcels(deps) {
     return await queryOneParcelTracking(ctx, p, cfg, { force });
   });
 
+  // Dot P1 #2: Empty-scope batch query MUST NOT query unrelated parcels
   route('POST', '/api/inbound-parcels/query-tracking/batch', async ctx => {
     requireWrite(ctx);
     ensureEnabled();
     const cfg = getConfig();
     const b = ctx.body || {};
-    const ids = Array.isArray(b.parcelIds) && b.parcelIds.length
-      ? [...new Set(b.parcelIds.map(x => str(x, 64)).filter(Boolean))].slice(0, 50)
-      : (list('inboundParcels') || []).filter(x => x.status !== '已完成').slice(0, 50).map(x => x.id);
+    let ids = [];
+    if (Array.isArray(b.parcelIds)) {
+      ids = [...new Set(b.parcelIds.map(x => str(x, 64)).filter(Boolean))].slice(0, 50);
+    } else if (b.filter && typeof b.filter === 'object') {
+      const all = (list('inboundParcels') || []).map(p => enrichParcel(p, cfg));
+      ids = filterParcels(all, b.filter).filter(x => x.status !== '已完成' && x.status !== '已撤回').slice(0, 50).map(x => x.id);
+    }
+    if (!ids.length) {
+      return {
+        ok: true,
+        emptyScope: true,
+        queried: 0,
+        skipped: 0,
+        failed: 0,
+        message: '未选择任何运单且当前筛选结果为空，未执行查询',
+        usage: getTrackingUsage(),
+        dailyQuota: cfg.trackingQuery.dailyQuota,
+        results: [],
+      };
+    }
     const results = [];
     let queried = 0, skipped = 0, failed = 0;
     for (const id of ids) {
       const p = get('inboundParcels', id);
       if (!p) continue;
       const r = await queryOneParcelTracking(ctx, p, cfg, { force: b.force === true });
-      results.push({ parcelId: id, trackingNo: p.trackingNo, ok: r.ok, skipped: !!r.skipped, status: r.status, reason: r.reason || r.note || '' });
+      results.push({ parcelId: id, trackingNo: p.trackingNo, provider: r.provider || cfg.trackingQuery.provider, ok: r.ok, skipped: !!r.skipped, status: r.status, reason: r.reason || r.note || '' });
       if (r.skipped) skipped++;
       else if (r.ok) queried++;
       else failed++;
       if (r.quotaExceeded) break;
     }
-    audit(ctx, 'inboundParcel', 'query_batch', `批量查询承运商轨迹：成功 ${queried}，跳过 ${skipped}，失败 ${failed}`);
-    return { ok: true, queried, skipped, failed, usage: getTrackingUsage(), dailyQuota: cfg.trackingQuery.dailyQuota, results };
+    audit(ctx, 'inboundParcel', 'query_batch', `批量查询承运商轨迹（${providerLabel(cfg.trackingQuery.provider)}）：成功 ${queried}，跳过 ${skipped}，失败 ${failed}`);
+    return { ok: true, emptyScope: false, provider: cfg.trackingQuery.provider, queried, skipped, failed, usage: getTrackingUsage(), dailyQuota: cfg.trackingQuery.dailyQuota, results };
+  });
+
+  // Dot P1 #1: Server-side auto-poll scheduler with persistent state & strict stop conditions
+  let _pollTimer = null;
+  let _pollRunning = false;
+  const runAutoPollCycle = async ({ trigger = 'timer', ctx = null } = {}) => {
+    if (_pollRunning) return { ok: false, busy: true, reason: '上一轮自动查询尚未结束' };
+    _pollRunning = true;
+    const sysCtx = ctx || { user: { id: 'system', name: '自动轮询', username: 'system', role: 'admin' }, perms: new Set(['inv.view', 'inv.in', 'purchase']) };
+    try {
+      const cfg = getConfig();
+      const prev = getAutoPollState();
+      const saveState = patch => {
+        const next = { ...prev, ...patch, lastRunAt: nowIso(), lastRunTrigger: trigger, totalRuns: (prev.totalRuns || 0) + 1 };
+        setMeta('parcelAutoPollState', next);
+        return next;
+      };
+      if (!cfg.enabled) {
+        const st = saveState({ lastRunQueried: 0, lastRunSkipped: 0, lastRunFailed: 0, lastRunReason: '签收台账未启用，跳过' });
+        return { ok: true, skippedAll: true, reason: st.lastRunReason, state: st };
+      }
+      if (!cfg.trackingQuery.autoQueryEnabled) {
+        const st = saveState({ lastRunQueried: 0, lastRunSkipped: 0, lastRunFailed: 0, lastRunReason: '自动查询未开启（默认关闭），跳过' });
+        return { ok: true, skippedAll: true, reason: st.lastRunReason, state: st };
+      }
+      if (cfg.trackingQuery.provider === 'manual' || !isProviderConfigured(cfg)) {
+        const st = saveState({ lastRunQueried: 0, lastRunSkipped: 0, lastRunFailed: 0, lastRunReason: `服务商「${providerLabel(cfg.trackingQuery.provider)}」未配置或为手动模式，跳过` });
+        return { ok: true, skippedAll: true, reason: st.lastRunReason, state: st };
+      }
+      const usage0 = getTrackingUsage();
+      if (usage0.used >= cfg.trackingQuery.dailyQuota) {
+        const st = saveState({ lastRunQueried: 0, lastRunSkipped: 0, lastRunFailed: 0, lastRunReason: `今日查询额度已用尽（${usage0.used}/${cfg.trackingQuery.dailyQuota}）` });
+        return { ok: true, quotaExceeded: true, reason: st.lastRunReason, state: st };
+      }
+      const candidates = (list('inboundParcels') || [])
+        .filter(p => p.status !== '已完成' && p.status !== '已撤回' && !p.trackingDisabled && p.carrierTrackingStatus !== '承运商签收' && p.trackingNo)
+        .filter(p => evaluateTrackingEligibility(p, cfg, { force: false }).ok)
+        .slice(0, 20);
+      let queried = 0, skipped = 0, failed = 0, stopReason = '';
+      for (const p of candidates) {
+        const r = await queryOneParcelTracking(sysCtx, p, cfg, { force: false });
+        if (r.skipped) skipped++;
+        else if (r.ok) queried++;
+        else failed++;
+        if (r.quotaExceeded) { stopReason = '触及每日查询额度上限已停止'; break; }
+      }
+      const reason = stopReason || (candidates.length ? `已查询 ${queried} 票，跳过 ${skipped} 票，失败 ${failed} 票` : '当前无符合间隔/条件的可查询运单');
+      const st = saveState({ lastRunQueried: queried, lastRunSkipped: skipped, lastRunFailed: failed, lastRunReason: reason });
+      return { ok: true, queried, skipped, failed, candidates: candidates.length, reason, state: st, usage: getTrackingUsage() };
+    } finally {
+      _pollRunning = false;
+    }
+  };
+  const startAutoPollScheduler = () => {
+    if (_pollTimer) return;
+    const tickMs = Math.max(100, Number(process.env.XERP_PARCEL_POLL_TICK_MS) || 60000);
+    _pollTimer = setInterval(() => {
+      runAutoPollCycle({ trigger: 'timer' }).catch(() => {});
+    }, tickMs);
+    if (typeof _pollTimer.unref === 'function') _pollTimer.unref();
+  };
+  const stopAutoPollScheduler = () => {
+    if (_pollTimer) { clearInterval(_pollTimer); _pollTimer = null; }
+  };
+
+  route('GET', '/api/inbound-parcels/auto-poll/status', ctx => {
+    requireView(ctx);
+    const cfg = getConfig();
+    return {
+      enabled: !!(cfg.enabled && cfg.trackingQuery.autoQueryEnabled),
+      provider: cfg.trackingQuery.provider,
+      providerLabel: providerLabel(cfg.trackingQuery.provider),
+      configured: isProviderConfigured(cfg),
+      minIntervalMinutes: cfg.trackingQuery.minIntervalMinutes,
+      dailyQuota: cfg.trackingQuery.dailyQuota,
+      maxFailRetries: cfg.trackingQuery.maxFailRetries,
+      tickMs: Math.max(100, Number(process.env.XERP_PARCEL_POLL_TICK_MS) || 60000),
+      usage: getTrackingUsage(),
+      state: getAutoPollState(),
+    };
+  });
+  route('POST', '/api/inbound-parcels/auto-poll/run', async ctx => {
+    requireWrite(ctx);
+    ensureEnabled();
+    return await runAutoPollCycle({ trigger: 'manual_trigger', ctx });
   });
 
   // ---------- Consolidations / Batch / Split / Per-Parcel Final Verify ----------
@@ -2460,7 +2787,769 @@ function createInboundParcels(deps) {
     return { ok: true, verified: !isShortage, shortage: isShortage, consolidation: cons, parcel: enrichParcel(freshP, getConfig()) };
   }));
 
-  return { getConfig, normalizeParcelConfig };
+  // ---------- Supplier Shipments Module (Optional, decoupled from stock/finance) ----------
+  const poLineReceivedQty = (po, it) => (it && it.fulfilledQty != null) ? (+it.fulfilledQty || 0) : (po.status === '已入库' && !po.earlyClosed ? (+it.qty || 0) : 0);
+  const poSupplierName = po => {
+    if (!po) return '';
+    if (po.supplierName) return String(po.supplierName);
+    if (po.supplierId) {
+      const sup = get('suppliers', po.supplierId);
+      if (sup && sup.name) return String(sup.name);
+    }
+    return '';
+  };
+  const nextShipmentNo = () => {
+    const d = today().replace(/-/g, '');
+    const prefix = `SFH${d}`;
+    const existing = (list('supplierShipments') || []).filter(x => String(x.no || '').startsWith(prefix));
+    let maxSeq = 0;
+    for (const x of existing) {
+      const n = Number(String(x.no).slice(prefix.length));
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+    return `${prefix}${String(maxSeq + 1).padStart(3, '0')}`;
+  };
+  const detectExistingPoTrackingNos = po => {
+    const found = new Set();
+    const add = v => { for (const tok of splitTrackingTokens(String(v || ''))) found.add(tok); };
+    if (po.trackingNo) add(po.trackingNo);
+    if (Array.isArray(po.items)) for (const it of po.items) if (it && it.transportNo) add(it.transportNo);
+    if (po.batchId) {
+      const bt = get('purchaseBatches', po.batchId);
+      if (bt && bt.transportNo) add(bt.transportNo);
+    }
+    const activeNos = new Set();
+    for (const ss of (list('supplierShipments') || [])) {
+      if (ss.status === '已撤回' || ss.purchaseOrderId !== po.id) continue;
+      for (const pk of (ss.packages || [])) { if (pk.trackingNo) activeNos.add(String(pk.trackingNo).toLowerCase()); }
+    }
+    return [...found].filter(no => !activeNos.has(no.toLowerCase()));
+  };
+  const computePoShipmentSummary = (po, allShipments = null, allParcels = null) => {
+    const ships = (allShipments || list('supplierShipments') || []).filter(x => x.purchaseOrderId === po.id && x.status !== '已撤回');
+    const pMap = new Map((allParcels || list('inboundParcels') || []).map(p => [p.id, p]));
+    const poItems = Array.isArray(po.items) ? po.items : [];
+    const prodMap = new Map((list('products') || []).map(p => [p.id, p]));
+    const lines = poItems.map((it, idx) => {
+      const orderedQty = round4(+it.qty || 0);
+      const receivedQty = round4(poLineReceivedQty(po, it));
+      let shippedQty = 0, confirmedShortQty = 0;
+      for (const s of ships) {
+        for (const ln of (s.items || [])) {
+          const sameLine = (ln.poLineIndex === idx) || (ln.poLineIndex === undefined && ln.productId && ln.productId === it.productId);
+          if (!sameLine) continue;
+          shippedQty += (+ln.shippedQty || 0);
+          confirmedShortQty += (+ln.confirmedShortQty || 0);
+        }
+      }
+      shippedQty = round4(shippedQty);
+      confirmedShortQty = round4(confirmedShortQty);
+      const effectiveShippedQty = round4(Math.max(0, shippedQty - confirmedShortQty));
+      const unshippedQty = round4(Math.max(0, orderedQty - effectiveShippedQty));
+      const unreceivedQty = round4(Math.max(0, orderedQty - receivedQty));
+      const discrepancyQty = round4(Math.max(0, effectiveShippedQty - receivedQty));
+      const prod = it.productId ? prodMap.get(it.productId) : null;
+      return {
+        lineIndex: idx,
+        productId: it.productId || '',
+        sku: it.sku || prod?.sku || '',
+        name: it.name || prod?.name || '',
+        unit: it.unit || prod?.unit || '',
+        orderedQty,
+        shippedQty,
+        confirmedShortQty,
+        effectiveShippedQty,
+        unshippedQty,
+        receivedQty,
+        unreceivedQty,
+        discrepancyQty,
+      };
+    });
+    const orderedQty = round4(lines.reduce((a, b) => a + b.orderedQty, 0));
+    const shippedQty = round4(lines.reduce((a, b) => a + b.shippedQty, 0));
+    const confirmedShortQty = round4(lines.reduce((a, b) => a + b.confirmedShortQty, 0));
+    const effectiveShippedQty = round4(lines.reduce((a, b) => a + b.effectiveShippedQty, 0));
+    const unshippedQty = round4(lines.reduce((a, b) => a + b.unshippedQty, 0));
+    const receivedQty = round4(lines.reduce((a, b) => a + b.receivedQty, 0));
+    const unreceivedQty = round4(lines.reduce((a, b) => a + b.unreceivedQty, 0));
+    const discrepancyQty = round4(lines.reduce((a, b) => a + b.discrepancyQty, 0));
+    let shipStatus = '未发货';
+    if (effectiveShippedQty > 1e-6 && unshippedQty <= 1e-6) shipStatus = '已发齐';
+    else if (effectiveShippedQty > 1e-6) shipStatus = '部分发货';
+    let hasArrivedUnreceived = false;
+    for (const s of ships) {
+      const anyDone = (s.parcelIds || []).some(pid => pMap.get(pid)?.status === '已完成');
+      if (anyDone && discrepancyQty > 1e-6) hasArrivedUnreceived = true;
+    }
+    return {
+      purchaseOrderId: po.id,
+      poNo: po.no || '',
+      poStatus: po.status || '',
+      poDate: po.date || '',
+      supplierId: po.supplierId || '',
+      supplierName: poSupplierName(po),
+      orderedQty,
+      shippedQty,
+      confirmedShortQty,
+      effectiveShippedQty,
+      unshippedQty,
+      receivedQty,
+      unreceivedQty,
+      discrepancyQty,
+      hasDiscrepancy: discrepancyQty > 1e-6,
+      hasArrivedUnreceived,
+      shipStatus,
+      shipmentCount: ships.length,
+      existingPoTrackingNos: detectExistingPoTrackingNos(po),
+      lines,
+    };
+  };
+
+  const enrichShipment = (s, cfg, pMap = null, poMap = null) => {
+    const pm = pMap || new Map((list('inboundParcels') || []).map(p => [p.id, p]));
+    const om = poMap || new Map((list('purchases') || []).map(o => [o.id, o]));
+    const parcels = (s.parcelIds || []).map(pid => pm.get(pid)).filter(Boolean).map(p => enrichParcel(p, cfg));
+    const po = s.purchaseOrderId ? om.get(s.purchaseOrderId) : null;
+    const anyConfirmedStep = parcels.some(p => (p.routeSteps || []).some(st => st.status === 'confirmed'));
+    const hasException = parcels.some(p => p.status === '异常');
+    const isStagnant = parcels.some(p => p.isStagnant);
+    const allCompleted = parcels.length > 0 && parcels.every(p => p.status === '已完成');
+    const anyInTransit = parcels.some(p => p.status === '在途' || p.status === '已完成');
+    let transportStatus = '待发运';
+    if (s.status === '已撤回') transportStatus = '已撤回';
+    else if (hasException) transportStatus = '异常';
+    else if (allCompleted) transportStatus = '终点已签收';
+    else if (anyInTransit) transportStatus = '在途';
+    else if (parcels.length > 0) transportStatus = '已发待签';
+    const lastConfirmedStation = parcels.map(p => p.lastConfirmedStation).filter(Boolean).join(' / ');
+    const nextPendingStation = parcels.map(p => p.nextPendingStation).filter(Boolean).join(' / ');
+    const totalPieces = (s.packages || []).reduce((a, pk) => a + Math.max(1, Math.round(Number(pk.pieces) || 1)), 0);
+    const totalShippedQty = round4((s.items || []).reduce((a, it) => a + (+it.shippedQty || 0), 0));
+    const totalConfirmedShortQty = round4((s.items || []).reduce((a, it) => a + (+it.confirmedShortQty || 0), 0));
+    const poSummary = po ? computePoShipmentSummary(po) : null;
+    return {
+      ...s,
+      totalPieces,
+      totalShippedQty,
+      totalConfirmedShortQty,
+      transportStatus,
+      hasException,
+      isStagnant,
+      anyConfirmedStep,
+      lastConfirmedStation,
+      nextPendingStation,
+      parcels,
+      poStatus: po ? po.status : '已删除',
+      poDiscrepancyQty: poSummary ? poSummary.discrepancyQty : 0,
+      poReceivedQty: poSummary ? poSummary.receivedQty : 0,
+      poOrderedQty: poSummary ? poSummary.orderedQty : 0,
+      poUnshippedQty: poSummary ? poSummary.unshippedQty : 0,
+      poShipStatus: poSummary ? poSummary.shipStatus : '',
+    };
+  };
+
+  route('GET', '/api/supplier-shipments/po-summary', ctx => {
+    requireView(ctx);
+    ensureSupplierShipmentEnabled();
+    const q = ctx.query || {};
+    const getQ = k => (q.get ? q.get(k) : q[k]) || '';
+    const supplier = String(getQ('supplier')).trim().toLowerCase();
+    const kw = String(getQ('q')).trim().toLowerCase();
+    const from = String(getQ('from')).trim();
+    const to = String(getQ('to')).trim();
+    const shipStatus = String(getQ('shipStatus')).trim();
+    const allShips = list('supplierShipments') || [];
+    const allParcels = list('inboundParcels') || [];
+    const pos = (list('purchases') || []).filter(o => !['已作废', '已驳回'].includes(o.status));
+    const summaries = pos.map(po => computePoShipmentSummary(po, allShips, allParcels)).filter(sm => {
+      if (supplier && !String(sm.supplierName || '').toLowerCase().includes(supplier)) return false;
+      if (shipStatus && sm.shipStatus !== shipStatus) return false;
+      if (from && String(sm.poDate || '').slice(0, 10) < from) return false;
+      if (to && String(sm.poDate || '').slice(0, 10) > to) return false;
+      if (kw) {
+        const hay = [sm.poNo, sm.supplierName, ...(sm.lines || []).map(l => l.sku + ' ' + l.name)].join(' ').toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    }).sort((a, b) => String(b.poDate || '').localeCompare(String(a.poDate || '')) || String(b.poNo || '').localeCompare(String(a.poNo || '')));
+    const byPoId = Object.fromEntries(summaries.map(x => [x.purchaseOrderId, x]));
+    const urgeLogs = getMeta('supplierUrgeLogs', []);
+    return { items: summaries, byPoId, urgeLogs: Array.isArray(urgeLogs) ? urgeLogs.slice(0, 30) : [] };
+  });
+
+  route('GET', '/api/supplier-shipments/po-summary/:poId', ctx => {
+    requireView(ctx);
+    ensureSupplierShipmentEnabled();
+    const po = get('purchases', ctx.params.poId);
+    if (!po) fail('采购单不存在', 404);
+    return computePoShipmentSummary(po);
+  });
+
+  route('GET', '/api/supplier-shipments', ctx => {
+    requireView(ctx);
+    ensureSupplierShipmentEnabled();
+    const cfg = getConfig();
+    const q = ctx.query || {};
+    const getQ = k => (q.get ? q.get(k) : q[k]) || '';
+    const supplier = String(getQ('supplier')).trim().toLowerCase();
+    const orderNo = String(getQ('orderNo')).trim().toLowerCase();
+    const poId = String(getQ('purchaseOrderId')).trim();
+    const transportStatus = String(getQ('transportStatus')).trim();
+    const transportMode = String(getQ('transportMode')).trim();
+    const from = String(getQ('from')).trim();
+    const to = String(getQ('to')).trim();
+    const exceptionOnly = String(getQ('exceptionOnly')).trim() === '1';
+    const discrepancyOnly = String(getQ('discrepancyOnly')).trim() === '1';
+    const includeWithdrawn = String(getQ('includeWithdrawn')).trim() === '1';
+    const lastStation = String(getQ('lastStation')).trim().toLowerCase();
+    const nextStation = String(getQ('nextStation')).trim().toLowerCase();
+    const kw = String(getQ('q')).trim().toLowerCase();
+
+    const pMap = new Map((list('inboundParcels') || []).map(p => [p.id, p]));
+    const poMap = new Map((list('purchases') || []).map(o => [o.id, o]));
+    const all = (list('supplierShipments') || [])
+      .slice()
+      .sort((a, b) => String(b.shipDate || '').localeCompare(String(a.shipDate || '')) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+      .map(s => enrichShipment(s, cfg, pMap, poMap));
+    const filtered = all.filter(s => {
+      if (!includeWithdrawn && s.status === '已撤回') return false;
+      if (supplier && !String(s.supplierName || '').toLowerCase().includes(supplier)) return false;
+      if (poId && s.purchaseOrderId !== poId) return false;
+      if (orderNo && !String(s.purchaseOrderNo || '').toLowerCase().includes(orderNo)) return false;
+      if (transportStatus && s.transportStatus !== transportStatus) return false;
+      if (transportMode && !(s.packages || []).some(pk => pk.transportModeId === transportMode || pk.transportModeName === transportMode)) return false;
+      if (from && String(s.shipDate || '').slice(0, 10) < from) return false;
+      if (to && String(s.shipDate || '').slice(0, 10) > to) return false;
+      if (exceptionOnly && !s.hasException) return false;
+      if (discrepancyOnly && !(s.poDiscrepancyQty > 1e-6)) return false;
+      if (lastStation && !String(s.lastConfirmedStation || '').toLowerCase().includes(lastStation)) return false;
+      if (nextStation && !String(s.nextPendingStation || '').toLowerCase().includes(nextStation)) return false;
+      if (kw) {
+        const hay = [
+          s.no, s.purchaseOrderNo, s.supplierName, s.remark,
+          ...(s.packages || []).map(pk => [pk.trackingNo, pk.waybillNo, pk.plateNo, pk.carrier].join(' ')),
+          ...(s.items || []).map(it => [it.sku, it.name].join(' ')),
+        ].join(' ').toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+    const activeAll = all.filter(s => s.status !== '已撤回');
+    return {
+      items: filtered,
+      kpis: {
+        total: activeAll.length,
+        inTransit: activeAll.filter(s => s.transportStatus === '在途').length,
+        completed: activeAll.filter(s => s.transportStatus === '终点已签收').length,
+        exception: activeAll.filter(s => s.hasException).length,
+        stagnant: activeAll.filter(s => s.isStagnant).length,
+        discrepancy: activeAll.filter(s => s.poDiscrepancyQty > 1e-6).length,
+      },
+    };
+  });
+
+  route('POST', '/api/supplier-shipments', ctx => tx(() => {
+    requireWrite(ctx);
+    ensureSupplierShipmentEnabled();
+    const cfg = getConfig();
+    const b = ctx.body || {};
+    const po = get('purchases', str(b.purchaseOrderId, 64));
+    if (!po) fail('请选择有效的关联采购单', 400);
+    if (['已作废', '已驳回'].includes(po.status)) fail(`采购单「${po.no}」状态为「${po.status}」，不能登记发货`, 400);
+    const shipDate = asText(b.shipDate, 20) || today();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(shipDate)) fail('发货日期格式不正确（应为 YYYY-MM-DD）', 400);
+    const summary = computePoShipmentSummary(po);
+    const isReship = b.isReship === true;
+    const rawItems = Array.isArray(b.items) ? b.items : [];
+    if (!rawItems.length) fail('请至少填写一项发货商品明细', 400);
+    const items = [];
+    const seenLineIdx = new Set();
+    for (const ri of rawItems) {
+      const idx = Number(ri.poLineIndex);
+      const lineSum = summary.lines.find(l => l.lineIndex === idx);
+      if (!lineSum) fail('发货商品行与原采购单不匹配', 400);
+      if (seenLineIdx.has(idx)) fail(`采购单第 ${idx + 1} 行重复提交`, 400);
+      seenLineIdx.add(idx);
+      const qty = round4(Number(ri.shippedQty));
+      if (!Number.isFinite(qty) || qty <= 0) fail(`「${lineSum.name}」发货数量必须大于 0`, 400);
+      if (qty > lineSum.unshippedQty + 1e-6) {
+        fail(`「${lineSum.name}」本次发货 ${qty} 超过可发数量 ${lineSum.unshippedQty}（订购 ${lineSum.orderedQty}，有效已发 ${lineSum.effectiveShippedQty}）`, 409);
+      }
+      items.push({
+        poLineIndex: idx,
+        productId: lineSum.productId,
+        sku: lineSum.sku,
+        name: lineSum.name,
+        unit: lineSum.unit,
+        orderedQty: lineSum.orderedQty,
+        shippedQty: qty,
+        confirmedShortQty: 0,
+        discrepancyNotes: [],
+        note: asText(ri.note, 200),
+      });
+    }
+
+    const rawPkgs = Array.isArray(b.packages) && b.packages.length ? b.packages : [{
+      trackingNo: b.trackingNo,
+      waybillNo: b.waybillNo,
+      plateNo: b.plateNo,
+      driverContact: b.driverContact,
+      carrier: b.carrier,
+      carrierCode: b.carrierCode,
+      transportModeId: b.transportModeId,
+      transportModeName: b.transportModeName,
+      pieces: b.pieces || 1,
+      routeId: b.routeId,
+    }];
+    const seenPkgNos = new Set();
+    const packages = rawPkgs.slice(0, 50).map((pk, idx) => {
+      const modeObj = resolveTransportMode(cfg, pk.transportModeId, pk.transportModeName);
+      const trackingNo = asText(pk.trackingNo, 120);
+      const waybillNo = asText(pk.waybillNo, 120);
+      const plateNo = asText(pk.plateNo, 40);
+      if (trackingNo) {
+        const key = trackingNo.toLowerCase();
+        if (seenPkgNos.has(key)) fail(`本发货单内运单号「${trackingNo}」重复`, 409);
+        seenPkgNos.add(key);
+      }
+      const piecesRaw = Number(pk.pieces);
+      const pieces = Number.isFinite(piecesRaw) && piecesRaw > 0 ? Math.min(99999, Math.round(piecesRaw)) : 1;
+      const carrier = asText(pk.carrier, 80);
+      const isNonCourier = !!(modeObj && modeObj.supportsCarrierQuery === false);
+      const carrierCode = asText(pk.carrierCode, 20).toUpperCase() || (isNonCourier ? '' : resolveCarrierCode(carrier));
+      return {
+        pkgId: uid(),
+        trackingNo,
+        waybillNo,
+        plateNo,
+        driverContact: asText(pk.driverContact, 80),
+        carrier,
+        carrierCode,
+        transportModeId: modeObj ? modeObj.id : '',
+        transportModeName: modeObj ? modeObj.name : '',
+        pieces,
+        routeId: str(pk.routeId, 64),
+        remark: asText(pk.remark, 200),
+      };
+    });
+
+    const shipmentId = uid();
+    const shipmentNo = nextShipmentNo();
+    const parcelIds = [];
+    const linkedItemSummary = items.map(it => ({
+      productId: it.productId, sku: it.sku, name: it.name, unit: it.unit, expectedQty: it.shippedQty,
+    }));
+    const itemSummaryStr = items.map(it => `${it.name}×${it.shippedQty}${it.unit || ''}`).join('、').slice(0, 280);
+
+    // Auto-link or create inboundParcels when parcel ledger is enabled (never duplicate PO/parcels!)
+    if (cfg.enabled) {
+      const existingParcels = list('inboundParcels') || [];
+      for (const pk of packages) {
+        let matched = null;
+        if (pk.trackingNo) {
+          matched = existingParcels.find(p => p.trackingNo && p.trackingNo.toLowerCase() === pk.trackingNo.toLowerCase()) || null;
+          if (matched) {
+            if (matched.purchaseOrderId && matched.purchaseOrderId !== po.id) {
+              fail(`运单号「${pk.trackingNo}」已关联其他采购单（${matched.purchaseOrderNo || matched.purchaseOrderId}），不能重复使用`, 409);
+            }
+            if (matched.supplierShipmentId && matched.supplierShipmentId !== shipmentId) {
+              fail(`运单号「${pk.trackingNo}」已归属其他发货记录，请勿重复登记`, 409);
+            }
+            matched.purchaseOrderId = po.id;
+            matched.purchaseOrderNo = po.no;
+            matched.supplierShipmentId = shipmentId;
+            if (!matched.supplierName) matched.supplierName = poSupplierName(po);
+            if (!matched.linkedItems || !matched.linkedItems.length) matched.linkedItems = linkedItemSummary;
+            if (!matched.itemSummary) matched.itemSummary = itemSummaryStr;
+            appendLog(matched, ctx, 'link_shipment', { note: `关联供应商发货单 ${shipmentNo}（采购单 ${po.no}）` });
+            put('inboundParcels', matched);
+            parcelIds.push(matched.id);
+            continue;
+          }
+        }
+        const stationsExist = (list('parcelStations') || []).some(st => st.enabled !== false);
+        if (!stationsExist) continue;
+        const createdP = createParcelRecord(ctx, {
+          trackingNo: pk.trackingNo,
+          waybillNo: pk.waybillNo,
+          plateNo: pk.plateNo,
+          driverContact: pk.driverContact,
+          carrier: pk.carrier,
+          carrierCode: pk.carrierCode,
+          transportModeId: pk.transportModeId,
+          transportModeName: pk.transportModeName,
+          supplierId: po.supplierId || '',
+          supplierName: poSupplierName(po),
+          orderNo: po.no,
+          purchaseOrderId: po.id,
+          purchaseOrderNo: po.no,
+          linkedItems: linkedItemSummary,
+          itemSummary: itemSummaryStr,
+          totalPieces: pk.pieces,
+          routeId: pk.routeId || '',
+          supplierShipmentId: shipmentId,
+          remark: pk.remark || (isReship ? `补发：${shipmentNo}` : `来源发货单：${shipmentNo}`),
+        }, 'supplier_shipment');
+        parcelIds.push(createdP.id);
+      }
+    }
+
+    const rec = {
+      id: shipmentId,
+      no: shipmentNo,
+      purchaseOrderId: po.id,
+      purchaseOrderNo: po.no,
+      supplierId: po.supplierId || '',
+      supplierName: poSupplierName(po),
+      shipDate,
+      isReship,
+      status: '正常',
+      items,
+      packages,
+      parcelIds,
+      remark: asText(b.remark, 300),
+      createdAt: nowIso(),
+      createdBy: ctx.user.name || ctx.user.username || '',
+      updatedAt: nowIso(),
+      logs: [{
+        id: uid(),
+        action: isReship ? 'reship_create' : 'create',
+        operator: ctx.user.name || ctx.user.username || '',
+        at: nowIso(),
+        note: `${isReship ? '补发登记' : '登记供应商发货'} ${shipmentNo}（采购单 ${po.no}，${items.length} 项商品，${packages.length} 个包裹/运单；不直接修改库存与财务）`,
+      }],
+    };
+    put('supplierShipments', rec);
+    audit(ctx, 'supplierShipment', rec.id, `${isReship ? '补发' : '登记'}供应商发货 ${rec.no}（采购单 ${po.no}）`);
+    return enrichShipment(rec, cfg);
+  }));
+
+  route('PUT', '/api/supplier-shipments/:id', ctx => tx(() => {
+    requireWrite(ctx);
+    ensureSupplierShipmentEnabled();
+    const cfg = getConfig();
+    const s = get('supplierShipments', ctx.params.id);
+    if (!s) fail('供应商发货记录不存在', 404);
+    if (s.status === '已撤回') fail('已撤回的发货记录不能修改，请重新登记', 409);
+    const po = get('purchases', s.purchaseOrderId);
+    if (!po) fail('关联采购单不存在', 404);
+    const b = ctx.body || {};
+    const linkedParcels = (s.parcelIds || []).map(pid => get('inboundParcels', pid)).filter(Boolean);
+    const anyConfirmedStep = linkedParcels.some(p => (p.routeSteps || []).some(st => st.status === 'confirmed'));
+    const hasReceived = (po.items || []).some(it => poLineReceivedQty(po, it) > 1e-6);
+    const changes = [];
+
+    if (b.shipDate !== undefined) {
+      const d = asText(b.shipDate, 20);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) fail('发货日期格式不正确', 400);
+      if (d !== s.shipDate) { changes.push(`发货日期：${s.shipDate} → ${d}`); s.shipDate = d; }
+    }
+    if (b.remark !== undefined) {
+      s.remark = asText(b.remark, 300);
+      changes.push('更新备注');
+    }
+    if (b.items !== undefined) {
+      if (anyConfirmedStep) fail('关联包裹已有站点签收确认记录，不能修改发货数量（请通过补发或差异处理留痕）', 409);
+      const otherShips = (list('supplierShipments') || []).filter(x => x.id !== s.id && x.purchaseOrderId === po.id && x.status !== '已撤回');
+      const otherSum = computePoShipmentSummary(po, otherShips);
+      const nextItems = [];
+      for (const ri of (Array.isArray(b.items) ? b.items : [])) {
+        const idx = Number(ri.poLineIndex);
+        const lineSum = otherSum.lines.find(l => l.lineIndex === idx);
+        if (!lineSum) fail('发货商品行与原采购单不匹配', 400);
+        const qty = round4(Number(ri.shippedQty));
+        if (!Number.isFinite(qty) || qty <= 0) fail(`「${lineSum.name}」发货数量必须大于 0`, 400);
+        if (hasReceived && qty + otherSum.lines[idx].effectiveShippedQty + 1e-6 < lineSum.receivedQty) {
+          fail(`采购单「${lineSum.name}」已入库 ${lineSum.receivedQty}，修改后发货总数不能低于已入库数量`, 409);
+        }
+        if (qty > lineSum.unshippedQty + 1e-6) {
+          fail(`「${lineSum.name}」发货数量 ${qty} 超过可发数量 ${lineSum.unshippedQty}`, 409);
+        }
+        const prevItem = (s.items || []).find(x => x.poLineIndex === idx);
+        nextItems.push({
+          poLineIndex: idx,
+          productId: lineSum.productId, sku: lineSum.sku, name: lineSum.name, unit: lineSum.unit,
+          orderedQty: lineSum.orderedQty, shippedQty: qty,
+          confirmedShortQty: prevItem ? (+prevItem.confirmedShortQty || 0) : 0,
+          discrepancyNotes: prevItem?.discrepancyNotes || [],
+          note: asText(ri.note, 200),
+        });
+      }
+      if (!nextItems.length) fail('发货商品明细不能为空', 400);
+      s.items = nextItems;
+      changes.push('更新发货商品数量');
+    }
+    if (Array.isArray(b.packages) && b.packages.length) {
+      if (anyConfirmedStep) fail('关联包裹已有站点签收确认记录，不能改写发货包裹明细（如需修正运单请在快递签收台账编辑该包裹并保留历史）', 409);
+      const nextPkgs = [];
+      for (let i = 0; i < b.packages.length; i++) {
+        const pk = b.packages[i];
+        const prevPk = s.packages[i] || null;
+        const modeObj = resolveTransportMode(cfg, pk.transportModeId, pk.transportModeName);
+        const trackingNo = asText(pk.trackingNo, 120);
+        const piecesRaw = Number(pk.pieces);
+        const pieces = Number.isFinite(piecesRaw) && piecesRaw > 0 ? Math.min(99999, Math.round(piecesRaw)) : 1;
+        const carrier = asText(pk.carrier, 80);
+        const isNonCourier = !!(modeObj && modeObj.supportsCarrierQuery === false);
+        const carrierCode = asText(pk.carrierCode, 20).toUpperCase() || (isNonCourier ? '' : resolveCarrierCode(carrier));
+        const npk = {
+          pkgId: (prevPk && prevPk.pkgId) || uid(),
+          trackingNo,
+          waybillNo: asText(pk.waybillNo, 120),
+          plateNo: asText(pk.plateNo, 40),
+          driverContact: asText(pk.driverContact, 80),
+          carrier,
+          carrierCode,
+          transportModeId: modeObj ? modeObj.id : '',
+          transportModeName: modeObj ? modeObj.name : '',
+          pieces,
+          routeId: str(pk.routeId, 64) || (prevPk?.routeId || ''),
+          remark: asText(pk.remark, 200),
+        };
+        nextPkgs.push(npk);
+        // Propagate tracking correction to untouched linked parcel with trace reset
+        const linkedP = s.parcelIds[i] ? get('inboundParcels', s.parcelIds[i]) : null;
+        if (linkedP) {
+          const trackChanged = (npk.trackingNo !== (linkedP.trackingNo || '')) || (npk.carrier !== (linkedP.carrier || '')) || (npk.carrierCode !== (linkedP.carrierCode || ''));
+          if (npk.trackingNo && npk.trackingNo !== linkedP.trackingNo) {
+            const dup = (list('inboundParcels') || []).find(x => x.id !== linkedP.id && x.trackingNo && x.trackingNo.toLowerCase() === npk.trackingNo.toLowerCase());
+            if (dup) fail(`运单号「${npk.trackingNo}」已存在，不能重复`, 409);
+          }
+          if (trackChanged) {
+            if (!Array.isArray(linkedP.trackingHistory)) linkedP.trackingHistory = [];
+            linkedP.trackingHistory.unshift({
+              archivedAt: nowIso(),
+              archivedBy: ctx.user.name || ctx.user.username || '',
+              reason: `发货单 ${s.no} 修正运单/承运商`,
+              trackingNo: linkedP.trackingNo || '',
+              carrier: linkedP.carrier || '',
+              carrierCode: linkedP.carrierCode || '',
+              carrierTrackingProvider: linkedP.carrierTrackingProvider || '',
+              carrierTrackingStatus: linkedP.carrierTrackingStatus || '',
+              carrierTrackingNote: linkedP.carrierTrackingNote || '',
+              carrierTraces: Array.isArray(linkedP.carrierTraces) ? linkedP.carrierTraces.slice() : [],
+            });
+            linkedP.trackingNo = npk.trackingNo;
+            linkedP.carrier = npk.carrier;
+            linkedP.carrierCode = npk.carrierCode;
+            linkedP.carrierTraces = [];
+            linkedP.carrierFailCount = 0;
+            linkedP.lastCarrierQueryAt = '';
+            linkedP.carrierTrackingUpdatedAt = '';
+            linkedP.carrierTrackingProvider = '';
+            const it = computeInitialTrackingState(cfg, { isNonCourier, trackingNo: npk.trackingNo, carrier: npk.carrier, carrierCode: npk.carrierCode });
+            linkedP.carrierTrackingStatus = it.carrierTrackingStatus;
+            linkedP.carrierTrackingNote = '发货单修正运单/承运商，旧轨迹已归档并重置。' + it.carrierTrackingNote;
+          }
+          linkedP.waybillNo = npk.waybillNo;
+          linkedP.plateNo = npk.plateNo;
+          linkedP.driverContact = npk.driverContact;
+          linkedP.transportModeId = npk.transportModeId;
+          linkedP.transportModeName = npk.transportModeName;
+          linkedP.totalPieces = npk.pieces;
+          appendLog(linkedP, ctx, 'sync_from_shipment', { note: `从发货单 ${s.no} 同步更新包裹信息` });
+          put('inboundParcels', linkedP);
+        }
+      }
+      s.packages = nextPkgs;
+      changes.push('更新运单/包裹信息');
+    }
+    if (changes.length) {
+      s.updatedAt = nowIso();
+      if (!Array.isArray(s.logs)) s.logs = [];
+      s.logs.push({ id: uid(), action: 'edit', operator: ctx.user.name || ctx.user.username || '', at: nowIso(), note: changes.join('；') });
+      put('supplierShipments', s);
+      audit(ctx, 'supplierShipment', s.id, `修改供应商发货 ${s.no}：${changes.join('；')}`);
+    }
+    return enrichShipment(s, cfg);
+  }));
+
+  route('POST', '/api/supplier-shipments/:id/withdraw', ctx => tx(() => {
+    requireWrite(ctx);
+    ensureSupplierShipmentEnabled();
+    const s = get('supplierShipments', ctx.params.id);
+    if (!s) fail('供应商发货记录不存在', 404);
+    if (s.status === '已撤回') fail('该发货记录已撤回', 409);
+    const reason = asText(ctx.body?.reason, 200);
+    if (!reason) fail('请填写撤回原因', 400);
+    const linkedParcels = (s.parcelIds || []).map(pid => get('inboundParcels', pid)).filter(Boolean);
+    if (linkedParcels.some(p => (p.routeSteps || []).some(st => st.status === 'confirmed'))) {
+      fail('关联包裹已有站点签收确认记录，不能静默撤回（保留历史记录，请通过差异处理或异常登记核实）', 409);
+    }
+    const po = get('purchases', s.purchaseOrderId);
+    if (po) {
+      const otherShips = (list('supplierShipments') || []).filter(x => x.id !== s.id && x.purchaseOrderId === po.id && x.status !== '已撤回');
+      const otherSum = computePoShipmentSummary(po, otherShips);
+      for (const it of (s.items || [])) {
+        const l = otherSum.lines.find(x => x.lineIndex === it.poLineIndex);
+        if (l && l.receivedQty > l.effectiveShippedQty + 1e-6) {
+          fail(`采购单「${l.name}」已入库 ${l.receivedQty}，撤回本发货单后剩余发货量仅 ${l.effectiveShippedQty}，禁止撤回`, 409);
+        }
+      }
+    }
+    s.status = '已撤回';
+    s.withdrawnAt = nowIso();
+    s.withdrawnBy = ctx.user.name || ctx.user.username || '';
+    s.withdrawReason = reason;
+    s.updatedAt = nowIso();
+    if (!Array.isArray(s.logs)) s.logs = [];
+    s.logs.push({ id: uid(), action: 'withdraw', operator: s.withdrawnBy, at: s.withdrawnAt, reason, note: `撤回发货记录，原因：${reason}（保留历史，释放采购单未发数量）` });
+    put('supplierShipments', s);
+    for (const p of linkedParcels) {
+      p.status = '已撤回';
+      appendLog(p, ctx, 'shipment_withdrawn', { reason, note: `关联发货单 ${s.no} 已撤回（保留历史，不再计入待签收）：${reason}` });
+      put('inboundParcels', p);
+    }
+    audit(ctx, 'supplierShipment', s.id, `撤回供应商发货 ${s.no}：${reason}`);
+    return enrichShipment(s, getConfig());
+  }));
+
+  route('POST', '/api/supplier-shipments/:id/discrepancy', ctx => tx(() => {
+    requireWrite(ctx);
+    ensureSupplierShipmentEnabled();
+    const s = get('supplierShipments', ctx.params.id);
+    if (!s) fail('供应商发货记录不存在', 404);
+    if (s.status === '已撤回') fail('已撤回的发货记录不能登记差异', 409);
+    const po = get('purchases', s.purchaseOrderId);
+    if (!po) fail('关联采购单不存在', 404);
+    const b = ctx.body || {};
+    const action = b.action === 'confirm_short_close' ? 'confirm_short_close' : b.action === 'confirm_short_reship' ? 'confirm_short_reship' : '';
+    if (!action) fail('请选择差异处理方式（确认少发待补发 / 人工确认差异结案）', 400);
+    const reason = asText(b.reason, 200);
+    if (!reason) fail('请填写差异说明', 400);
+    const lineIndex = Number(b.lineIndex);
+    const item = (s.items || []).find(it => it.poLineIndex === lineIndex);
+    if (!item) fail('未找到对应的发货商品行', 404);
+    const shortQty = round4(Number(b.shortQty));
+    if (!Number.isFinite(shortQty) || shortQty <= 0) fail('差异数量必须大于 0', 400);
+    const poSum = computePoShipmentSummary(po);
+    const lSum = poSum.lines.find(l => l.lineIndex === lineIndex);
+    if (!lSum || shortQty > lSum.discrepancyQty + 1e-6) {
+      fail(`差异数量 ${shortQty} 超过当前待处理差异 ${lSum ? lSum.discrepancyQty : 0}`, 409);
+    }
+    if (!Array.isArray(item.discrepancyNotes)) item.discrepancyNotes = [];
+    const entry = {
+      id: uid(),
+      action,
+      shortQty,
+      reason,
+      operator: ctx.user.name || ctx.user.username || '',
+      at: nowIso(),
+    };
+    item.discrepancyNotes.push(entry);
+    // Only confirm_short_reship re-opens unshipped qty on PO for follow-up reshipment; neither modifies stock, finance or PO payment!
+    if (action === 'confirm_short_reship') {
+      item.confirmedShortQty = round4((+item.confirmedShortQty || 0) + shortQty);
+    }
+    s.updatedAt = nowIso();
+    if (!Array.isArray(s.logs)) s.logs = [];
+    s.logs.push({
+      id: uid(),
+      action,
+      operator: entry.operator,
+      at: entry.at,
+      lineIndex,
+      shortQty,
+      reason,
+      note: `${action === 'confirm_short_reship' ? '确认少发待补发' : '人工确认差异留痕'}：${item.name} × ${shortQty}${item.unit || ''}，说明：${reason}（不直接变更库存、财务或付款）`,
+    });
+    put('supplierShipments', s);
+    audit(ctx, 'supplierShipment', s.id, `${action === 'confirm_short_reship' ? '确认待补发' : '确认差异'} ${s.no} · ${item.name} ${shortQty}`);
+    return enrichShipment(s, getConfig());
+  }));
+
+  route('POST', '/api/supplier-shipments/urge', ctx => tx(() => {
+    requireWrite(ctx);
+    ensureSupplierShipmentEnabled();
+    const b = ctx.body || {};
+    const po = get('purchases', str(b.purchaseOrderId, 64));
+    if (!po) fail('采购单不存在', 404);
+    const sm = computePoShipmentSummary(po);
+    if (sm.unshippedQty <= 1e-6) fail('该采购单已发齐，无需催发货', 400);
+    const note = asText(b.note, 200) || '请确认预计发货日期并提供运单号';
+    const pendingDesc = sm.lines.filter(l => l.unshippedQty > 1e-6).map(l => `${l.name}(${l.sku || '-'}) 未发 ${l.unshippedQty}${l.unit || ''}`).join('；');
+    const text = `【催发货】采购单 ${po.no}（供应商：${sm.supplierName || '-'}）：${pendingDesc}。${note}`;
+    const entry = {
+      id: uid(),
+      purchaseOrderId: po.id,
+      poNo: po.no,
+      supplierName: sm.supplierName,
+      unshippedQty: sm.unshippedQty,
+      note,
+      text,
+      operator: ctx.user.name || ctx.user.username || '',
+      at: nowIso(),
+    };
+    const logs = Array.isArray(getMeta('supplierUrgeLogs', [])) ? getMeta('supplierUrgeLogs', []) : [];
+    logs.unshift(entry);
+    setMeta('supplierUrgeLogs', logs.slice(0, 200));
+    audit(ctx, 'supplierShipment', po.id, `催供应商发货：${po.no}（未发 ${sm.unshippedQty}）`);
+    return { ok: true, entry, text };
+  }));
+
+  route('POST', '/api/supplier-shipments/sync-po-tracking', ctx => tx(() => {
+    requireWrite(ctx);
+    ensureSupplierShipmentEnabled();
+    const cfg = getConfig();
+    const po = get('purchases', str(ctx.body?.purchaseOrderId, 64));
+    if (!po) fail('采购单不存在', 404);
+    const sm = computePoShipmentSummary(po);
+    const nos = sm.existingPoTrackingNos;
+    if (!nos.length) return { ok: true, synced: 0, message: '未发现需要同步的采购单已有物流单号' };
+    const shipItems = sm.lines.filter(l => l.unshippedQty > 1e-6).map(l => ({
+      poLineIndex: l.lineIndex, productId: l.productId, sku: l.sku, name: l.name, unit: l.unit,
+      orderedQty: l.orderedQty, shippedQty: l.unshippedQty, confirmedShortQty: 0, discrepancyNotes: [], note: '同步原采购单已有单号',
+    }));
+    const trackingNos = Array.isArray(ctx.body?.trackingNos) && ctx.body.trackingNos.length
+      ? nos.filter(x => ctx.body.trackingNos.includes(x))
+      : nos;
+    if (!trackingNos.length) fail('请选择要同步的物流单号', 400);
+    const shipmentId = uid();
+    const shipmentNo = nextShipmentNo();
+    const parcels = trackingNos.map(tno => ({
+      pkgId: uid(), trackingNo: tno, waybillNo: '', plateNo: '', driverContact: '',
+      carrier: '', carrierCode: '', transportModeId: cfg.transportModes[0]?.id || '', transportModeName: cfg.transportModes[0]?.name || '快递',
+      pieces: 1, routeId: '', remark: '从采购单已有物流单号确认同步',
+    }));
+    const parcelIds = [];
+    if (cfg.enabled) {
+      const existingParcels = list('inboundParcels') || [];
+      const hasStation = (list('parcelStations') || []).some(st => st.enabled !== false);
+      for (const pk of parcels) {
+        let hit = existingParcels.find(p => p.trackingNo && p.trackingNo.toLowerCase() === pk.trackingNo.toLowerCase());
+        if (hit) {
+          if (hit.purchaseOrderId && hit.purchaseOrderId !== po.id) continue;
+          hit.purchaseOrderId = po.id;
+          hit.purchaseOrderNo = po.no;
+          hit.supplierShipmentId = shipmentId;
+          put('inboundParcels', hit);
+          parcelIds.push(hit.id);
+        } else if (hasStation) {
+          const cp = createParcelRecord(ctx, {
+            trackingNo: pk.trackingNo, transportModeId: pk.transportModeId, transportModeName: pk.transportModeName,
+            supplierId: po.supplierId || '', supplierName: poSupplierName(po),
+            orderNo: po.no, purchaseOrderId: po.id, purchaseOrderNo: po.no,
+            totalPieces: 1, supplierShipmentId: shipmentId, remark: `同步自采购单 ${po.no}`,
+          }, 'po_tracking_sync');
+          parcelIds.push(cp.id);
+        }
+      }
+    }
+    const rec = {
+      id: shipmentId, no: shipmentNo, purchaseOrderId: po.id, purchaseOrderNo: po.no,
+      supplierId: po.supplierId || '', supplierName: poSupplierName(po),
+      shipDate: po.date || today(), isReship: false, status: '正常',
+      items: shipItems, packages: parcels, parcelIds,
+      remark: '从原采购单已有物流单号确认同步',
+      createdAt: nowIso(), createdBy: ctx.user.name || ctx.user.username || '', updatedAt: nowIso(),
+      logs: [{ id: uid(), action: 'sync_po', operator: ctx.user.name || ctx.user.username || '', at: nowIso(), note: `确认同步采购单已有单号：${trackingNos.join('、')}` }],
+    };
+    put('supplierShipments', rec);
+    audit(ctx, 'supplierShipment', rec.id, `同步采购单 ${po.no} 已有单号：${trackingNos.join('、')}`);
+    return { ok: true, synced: trackingNos.length, shipment: enrichShipment(rec, cfg) };
+  }));
+
+  return { getConfig, normalizeParcelConfig, startAutoPollScheduler, stopAutoPollScheduler, runAutoPollCycle, computePoShipmentSummary };
 }
 
 module.exports = {
@@ -2470,6 +3559,7 @@ module.exports = {
   DEFAULT_DOMESTIC_CARRIERS,
   DEFAULT_INTL_CARRIERS,
   CARRIER_NAME_TO_CODE,
+  CARRIER_CODE_TO_KD100,
   CARRIER_TRACKING_STATUSES,
   ALIBABA_HEADER_ALIASES,
   CONFIRM_IMPORT_ALIASES,
