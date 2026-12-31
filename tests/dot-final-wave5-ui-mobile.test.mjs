@@ -52,8 +52,9 @@ test('1/4 I06: print template switch guards dirty state and approval editors tra
   assert.match(html, /\[data-ddel\]'\)[\s\S]{0,180}markEfDirty\(\)/);
 });
 
-test('1/4 I10, 1/4 N04, 1/4 G05: order progress defaultHidden, landscape scoped KPI hide keeping .ux-order-tools, compact chrome', () => {
-  assert.match(html, /\{t:C\.payWord \+ '进度',\s*defaultHidden:true/);
+test('1/4 I10, 1/4 N04, 1/4 G05: order progress default visible, landscape scoped KPI hide keeping .ux-order-tools, compact chrome', () => {
+  assert.match(html, /\{t:C\.payWord \+ '进度',\s*r:o =>/);
+  assert.doesNotMatch(html, /\{t:C\.payWord \+ '进度',\s*defaultHidden:true/);
   assert.match(html, /\.tbl\.list-tbl td\[data-col-key="status"\]\{min-width:84px\}/);
   const landscapeIdx = html.indexOf('@media screen and (max-height:460px) and (orientation:landscape)');
   assert.ok(landscapeIdx > 0);
