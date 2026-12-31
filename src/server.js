@@ -8357,7 +8357,10 @@ function importProductsBatch(ctx, opts = {}) {
         if (!isDate(s)) { err(`${label}「${v}」格式不正确（应为 YYYY-MM-DD）`); return ''; }
         return s;
       };
-      const hasExplicitAgeInput = raw.origInDate !== undefined || raw.initAgeDate !== undefined || raw.initAgeBucket !== undefined;
+      const rawOrigInDateStr = raw.origInDate !== undefined && raw.origInDate !== null ? String(raw.origInDate).trim() : '';
+      const rawInitAgeDateStr = raw.initAgeDate !== undefined && raw.initAgeDate !== null ? String(raw.initAgeDate).trim() : '';
+      const rawInitAgeBucketStr = raw.initAgeBucket !== undefined && raw.initAgeBucket !== null ? String(raw.initAgeBucket).trim() : '';
+      const hasExplicitAgeInput = !!(rawOrigInDateStr || rawInitAgeDateStr || rawInitAgeBucketStr);
       const rawInDateStr = raw.inDate !== undefined && raw.inDate !== null ? String(raw.inDate).trim() : '';
       const rawBookDateStr = raw.bookDate !== undefined && raw.bookDate !== null ? String(raw.bookDate).trim() : '';
       const bookDateExplicit = stockAction === 'opening' ? !!rawBookDateStr : (!!rawBookDateStr || !!rawInDateStr);
@@ -8612,6 +8615,19 @@ function importProductsBatch(ctx, opts = {}) {
     };
     const legacyImportBatchKey = crypto.createHash('sha256').update(JSON.stringify(legacyFpPayload), 'utf8').digest('hex').slice(0, 32);
     const receipts = Array.isArray(getMeta('batchImportReceipts', [])) ? getMeta('batchImportReceipts', []) : [];
+    const allStockDocs = list('stockDocs');
+    const liveDocNoSet = new Set(allStockDocs.filter(d => d && d.status !== '已作废').map(d => d.no));
+    const isReceiptActive = x => {
+      if (!x || typeof x !== 'object') return false;
+      if (x.stockAction === 'master_only') {
+        return parsedRows.length > 0 && parsedRows.some(r => r.normSku && byNormSku.has(r.normSku));
+      }
+      if (Array.isArray(x.docNos) && x.docNos.length > 0) {
+        return x.docNos.some(no => liveDocNoSet.has(no));
+      }
+      return Number(x.batchRowsPosted || 0) === 0;
+    };
+    const activeReceipts = receipts.filter(isReceiptActive);
     const normReceipt = (r, matchedBy = 'fingerprint') => r ? {
       key: r.key || '',
       ...(r.v != null ? { v: r.v } : {}),
@@ -8627,7 +8643,7 @@ function importProductsBatch(ctx, opts = {}) {
     } : null;
 
     let alreadyImported = null;
-    const directHit = receipts.find(x => x && (
+    const directHit = activeReceipts.find(x => x && (
       x.key === importBatchKey || x.v3Key === importBatchKey ||
       x.v2Key === importBatchKey || x.key === v2ImportBatchKey ||
       x.legacyKey === importBatchKey || x.key === legacyImportBatchKey
@@ -8636,13 +8652,12 @@ function importProductsBatch(ctx, opts = {}) {
       alreadyImported = normReceipt(directHit, directHit.key === importBatchKey || directHit.v3Key === importBatchKey ? 'fingerprint' : 'legacy_key');
     } else if (parsedRows.length > 0) {
       const incomingPosRows = parsedRows.filter(r => stockAction !== 'master_only' && r.qtyInBase > 0);
-      const allStockDocs = list('stockDocs');
       const candWhs = [...new Set([bodyWhRaw || '', '', defaultResolved.whId || ''])];
-      for (const x of receipts) {
+      for (const x of activeReceipts) {
         if (!x || x.stockAction !== stockAction || x.v === 3) continue;
         const recDay = String(x.importedAt || '').slice(0, 10);
-        // (a) Legacy 8b0ba5b date-normalized hash match
-        if (isDate(recDay) && x.key) {
+        // (a1) Legacy 8b0ba5b date-normalized hash match
+        if (!x.v && isDate(recDay) && x.key) {
           const recRows = parsedRows.map(r => {
             const recInDate = r.ageOriginExplicit ? r.inDate : recDay;
             const recBatch = r.batchGenerated ? `IMP-${recDay.replace(/-/g, '')}-R${String(r.line).padStart(3, '0')}` : r.batchNo;
@@ -8655,6 +8670,21 @@ function importProductsBatch(ctx, opts = {}) {
           }
           if (matchedLegacyHash) { alreadyImported = normReceipt(x, 'legacy_key'); break; }
         }
+        // (a2) Upgraded cafb3f2 (v2) date-normalized hash match (undated opening & inbound across days)
+        if ((x.v === 2 || !x.v) && isDate(recDay) && x.key) {
+          const recV2Rows = parsedRows
+            .map(r => {
+              const recBook = r.bookDateExplicit ? r.bookDate : recDay;
+              const recAge = stockAction === 'opening'
+                ? (r.ageOriginExplicit ? r.ageOriginKey : 'UNK')
+                : (r.ageOriginExplicit ? r.ageOriginKey : `D:${recBook}`);
+              return [r.normSku, r.whId, r.batchGenerated ? '__AUTO_MISSING_BATCH__' : r.origBatchNo, recAge, recBook, r.qtyInBase, r.costKnown ? r.costInBase : 'UNK', r.prodDate, r.expDate, r.sourceDocNo];
+            })
+            .map(arr => JSON.stringify(arr))
+            .sort();
+          const recV2Key = crypto.createHash('sha256').update(JSON.stringify({ v: 2, stockAction, missingBatchPolicy, rows: recV2Rows }), 'utf8').digest('hex').slice(0, 32);
+          if (recV2Key === x.key || recV2Key === x.v2Key) { alreadyImported = normReceipt(x, 'legacy_key'); break; }
+        }
         // (b) Order-independent stockDocs reconstruction (read-only, handles upgraded legacy receipts & cross-day reordered re-uploads)
         if (Array.isArray(x.docNos) && x.docNos.length && incomingPosRows.length > 0) {
           const docNoSet = new Set(x.docNos);
@@ -8664,13 +8694,14 @@ function importProductsBatch(ctx, opts = {}) {
             const dWh = doc.wh || DEFAULT_WH;
             const dDate = String(doc.date || '').slice(0, 10);
             for (const it of (doc.items || [])) {
-              const bMeta = Array.isArray(it.batches) && it.batches[0] ? it.batches[0] : null;
+              const bAlloc = Array.isArray(it.batches) && it.batches[0] ? it.batches[0] : null;
+              const bMeta = bAlloc ? ((bAlloc.id ? get('batches', bAlloc.id) : null) || bAlloc) : null;
               const prod = get('products', it.productId);
               const itSku = normCodeKey(prod?.sku || '');
               const rawB = String(it.batchNo || bMeta?.no || '').trim();
               const itBatch = /^IMP-\d{8}-R\d+$/i.test(rawB) ? '__AUTO_MISSING_BATCH__' : rawB;
               const itQty = round4(Number(it.qty) || 0);
-              const itCost = bMeta
+              const itCost = bMeta && bMeta.costKnown !== undefined
                 ? (bMeta.costKnown === true && bMeta.unitCost != null ? round6(+bMeta.unitCost) : 'UNK')
                 : (it.price != null ? round6(+it.price) : 'UNK');
               const itProdDate = String(it.prodDate || bMeta?.prodDate || '').trim();
@@ -8683,7 +8714,7 @@ function importProductsBatch(ctx, opts = {}) {
               const itAgeEst = !!(it.ageOriginEstimated || bMeta?.ageOriginEstimated);
               const itAgeBucket = String(it.ageOriginBucket || bMeta?.ageOriginBucket || '').trim();
               const itHasExplicitAge = itAgeKnownFalse || !!itOrigD;
-              const itAgeKey = itAgeKnownFalse ? 'U' : (itOrigD ? (itAgeEst && itAgeBucket ? `B:${itAgeBucket}` : `D:${itOrigD}`) : '');
+              const itAgeKey = itAgeKnownFalse ? 'UNK' : (itOrigD ? (itAgeEst && itAgeBucket ? `B:${itAgeBucket}` : `D:${itOrigD}`) : '');
               const itDocDate = dDate || String(bMeta?.inDate || '').slice(0, 10);
               const coreKey = JSON.stringify([itSku, dWh, itBatch, itQty, itCost, itProdDate, itExpDate, itSrcNo]);
               histItems.push({ coreKey, itDocDate, itHasExplicitAge, itAgeKey });
@@ -8704,12 +8735,15 @@ function importProductsBatch(ctx, opts = {}) {
             let allGroupsMatch = histByCore.size === incByCore.size;
             const dateCompat = (r, hi) => {
               if (r.bookDateExplicit && hi.itDocDate !== r.bookDate) return false;
-              if (r.ageOriginExplicit && r.ageOriginKey && r.ageOriginKey !== 'U') {
+              if (r.ageOriginExplicit && r.ageOriginKey && r.ageOriginKey !== 'UNK') {
                 if (hi.itHasExplicitAge) return hi.itAgeKey === r.ageOriginKey;
                 return !!(r.origInDate && hi.itDocDate === r.origInDate);
               }
-              if (!r.bookDateExplicit && (!r.ageOriginExplicit || r.ageOriginKey === 'U')) {
-                return hi.itAgeKey === 'U' || (!hi.itHasExplicitAge && (!isDate(recDay) || hi.itDocDate === recDay));
+              if (!r.bookDateExplicit && (!r.ageOriginExplicit || r.ageOriginKey === 'UNK')) {
+                if (hi.itAgeKey === 'UNK') return true;
+                if (!hi.itHasExplicitAge && (!isDate(recDay) || hi.itDocDate === recDay)) return true;
+                if (stockAction !== 'opening' && isDate(recDay) && hi.itDocDate === recDay && hi.itAgeKey === `D:${recDay}`) return true;
+                return false;
               }
               return true;
             };
@@ -12758,12 +12792,12 @@ function restore(ctx) {
       }
     }
     setMeta('productSkuSeq', nextProdSkuSeq);
-    if (Array.isArray(b.batchImportReceipts)) {
-      const cleanReceipts = b.batchImportReceipts
-        .filter(r => r && typeof r === 'object' && !Array.isArray(r) && typeof r.key === 'string' && r.key.trim())
-        .slice(0, 200);
-      setMeta('batchImportReceipts', cleanReceipts);
-    }
+    const cleanReceipts = Array.isArray(b.batchImportReceipts)
+      ? b.batchImportReceipts
+          .filter(r => r && typeof r === 'object' && !Array.isArray(r) && typeof r.key === 'string' && r.key.trim())
+          .slice(0, 200)
+      : [];
+    setMeta('batchImportReceipts', cleanReceipts);
     const incomingLedgerId = (typeof b.ledgerId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.ledgerId))
       ? b.ledgerId
       : ((typeof b.serverInstanceId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(b.serverInstanceId)) ? b.serverInstanceId : '');

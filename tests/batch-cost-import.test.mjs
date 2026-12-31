@@ -418,3 +418,149 @@ test('6. Hardening: archived SKU blocked, diff sourceDocNo not duplicate, non-co
   assert.equal(lData.data.data.batches.filter(b => b.productId === lProd.id && b.qty > 0).length, 2);
   assert.ok(lp.id);
 });
+
+test('7. Upgraded cafb3f2 (v2) undated opening & inbound cross-day repeat detection (incl. empty origInDate & reordered rows)', async t => {
+  const { req, adminToken } = await startServer(t);
+  const crypto = await import('node:crypto');
+
+  // A) Simulate upgraded cafb3f2 (v2) undated opening import performed on 2026-12-28
+  const openRowsDay1 = [
+    { sku: 'V2-OP-1', name: '旧开期品', spec: 'A1', unit: '件', batchNo: 'OP-B1', cost: 10, stock: 5, origInDate: '' },
+    { sku: 'V2-OP-1', name: '旧开期品', spec: 'A1', unit: '件', batchNo: 'OP-B2', cost: 20, stock: 3, origInDate: '' },
+  ];
+  const impOp = await req('POST', '/api/products/import', {
+    rows: openRowsDay1, importMode: 'batch', stockAction: 'opening',
+  }, adminToken);
+  assert.equal(impOp.status, 200, impOp.text);
+
+  // Rewrite receipt + stockDoc to simulate cafb3f2 v2 state from 2026-12-28
+  const bakOp = (await req('GET', '/api/backup', undefined, adminToken)).data;
+  const opDocNo = impOp.data.docNos[0];
+  const opDoc = bakOp.data.stockDocs.find(d => d.no === opDocNo);
+  const dWh = opDoc.wh;
+  opDoc.date = '2026-12-28';
+  for (const it of opDoc.items) {
+    it.ageOriginKnown = false;
+    delete it.origInDate;
+  }
+  const v2OpenRows = [
+    ['v2-op-1', dWh, 'OP-B1', 'UNK', '2026-12-28', 5, 10, '', '', ''],
+    ['v2-op-1', dWh, 'OP-B2', 'UNK', '2026-12-28', 3, 20, '', '', ''],
+  ].map(a => JSON.stringify(a)).sort();
+  const v2OpenKey = crypto.createHash('sha256').update(JSON.stringify({ v: 2, stockAction: 'opening', missingBatchPolicy: 'reject', rows: v2OpenRows }), 'utf8').digest('hex').slice(0, 32);
+  bakOp.batchImportReceipts = [{
+    v: 2, key: v2OpenKey, importedAt: '2026-12-28T09:00:00.000Z', operator: 'admin',
+    stockAction: 'opening', docNos: [opDocNo], rowCount: 2, uniqueSkus: 1, batchRowsPosted: 2, totalQty: 8,
+  }];
+  assert.equal((await req('POST', '/api/restore', bakOp, adminToken)).status, 200);
+
+  // Re-upload REORDERED with empty origInDate: '' on a later day -> MUST catch repeat!
+  const openRowsReordered = [openRowsDay1[1], openRowsDay1[0]];
+  const pvOp = await req('POST', '/api/products/import/preview', {
+    rows: openRowsReordered, importMode: 'batch', stockAction: 'opening',
+  }, adminToken);
+  assert.equal(pvOp.status, 200, pvOp.text);
+  assert.ok(pvOp.data.alreadyImported, 'upgraded v2 undated opening must flag cross-day reordered repeat');
+  const blockedOp = await req('POST', '/api/products/import', {
+    rows: openRowsReordered, importMode: 'batch', stockAction: 'opening',
+  }, adminToken);
+  assert.equal(blockedOp.status, 409, 'must block duplicate v2 undated opening without confirmReimport');
+  // Different explicit sourceDocNo is allowed
+  const diffSrcOp = await req('POST', '/api/products/import/preview', {
+    rows: openRowsReordered.map(r => ({ ...r, sourceDocNo: 'NEW-OPEN-DOC-2' })), importMode: 'batch', stockAction: 'opening',
+  }, adminToken);
+  assert.ok(!diffSrcOp.data.alreadyImported, 'distinct sourceDocNo must not be blocked');
+
+  // B) Simulate upgraded cafb3f2 (v2) undated inbound import performed on 2026-12-28
+  const inRowsDay1 = [
+    { sku: 'V2-IN-1', name: '旧普通入库品', spec: 'B1', unit: '件', batchNo: 'IN-B1', cost: 15, stock: 4 },
+    { sku: 'V2-IN-1', name: '旧普通入库品', spec: 'B1', unit: '件', batchNo: 'IN-B2', cost: 25, stock: 6 },
+  ];
+  const impIn = await req('POST', '/api/products/import', {
+    rows: inRowsDay1, importMode: 'batch', stockAction: 'inbound',
+  }, adminToken);
+  assert.equal(impIn.status, 200, impIn.text);
+  const bakIn = (await req('GET', '/api/backup', undefined, adminToken)).data;
+  const inDocNo = impIn.data.docNos[0];
+  const inDoc = bakIn.data.stockDocs.find(d => d.no === inDocNo);
+  const inWh = inDoc.wh;
+  inDoc.date = '2026-12-28';
+  for (const it of inDoc.items) {
+    it.origInDate = '2026-12-28';
+    it.ageOriginKnown = true;
+    const bAlloc = Array.isArray(it.batches) && it.batches[0];
+    if (bAlloc?.id) {
+      const bObj = bakIn.data.batches.find(b => b.id === bAlloc.id);
+      if (bObj) { bObj.inDate = '2026-12-28'; bObj.origInDate = '2026-12-28'; }
+    }
+  }
+  const v2InRows = [
+    ['v2-in-1', inWh, 'IN-B1', 'D:2026-12-28', '2026-12-28', 4, 15, '', '', ''],
+    ['v2-in-1', inWh, 'IN-B2', 'D:2026-12-28', '2026-12-28', 6, 25, '', '', ''],
+  ].map(a => JSON.stringify(a)).sort();
+  const v2InKey = crypto.createHash('sha256').update(JSON.stringify({ v: 2, stockAction: 'inbound', missingBatchPolicy: 'reject', rows: v2InRows }), 'utf8').digest('hex').slice(0, 32);
+  bakIn.batchImportReceipts = [{
+    v: 2, key: v2InKey, importedAt: '2026-12-28T10:00:00.000Z', operator: 'admin',
+    stockAction: 'inbound', docNos: [inDocNo], rowCount: 2, uniqueSkus: 1, batchRowsPosted: 2, totalQty: 10,
+  }];
+  assert.equal((await req('POST', '/api/restore', bakIn, adminToken)).status, 200);
+
+  // Re-upload REORDERED undated inbound on a later day -> MUST catch repeat!
+  const inRowsReordered = [inRowsDay1[1], inRowsDay1[0]];
+  const pvIn = await req('POST', '/api/products/import/preview', {
+    rows: inRowsReordered, importMode: 'batch', stockAction: 'inbound',
+  }, adminToken);
+  assert.equal(pvIn.status, 200, pvIn.text);
+  assert.ok(pvIn.data.alreadyImported, 'upgraded v2 undated inbound must flag cross-day reordered repeat');
+  assert.equal((await req('POST', '/api/products/import', {
+    rows: inRowsReordered, importMode: 'batch', stockAction: 'inbound',
+  }, adminToken)).status, 409);
+
+  // Distinct explicit bookDate MUST be allowed cleanly
+  const diffDateIn = await req('POST', '/api/products/import/preview', {
+    rows: inRowsReordered.map(r => ({ ...r, bookDate: '2026-12-31' })), importMode: 'batch', stockAction: 'inbound',
+  }, adminToken);
+  assert.ok(!diffDateIn.data.alreadyImported, 'distinct explicit bookDate must not be blocked');
+});
+
+test('8. Restore legacy backup WITHOUT batchImportReceipts clears stale receipts; restore WITH receipts keeps dedup', async t => {
+  const { req, adminToken } = await startServer(t);
+  // Pre-import backup WITHOUT batchImportReceipts (simulating older version backup)
+  const legacyBak = (await req('GET', '/api/backup', undefined, adminToken)).data;
+  delete legacyBak.batchImportReceipts;
+
+  const rows = [{ sku: 'RST-01', name: '恢复测试品', spec: 'R1', unit: '件', batchNo: 'RB-1', inDate: '2026-12-10', cost: 30, stock: 10 }];
+  const imp1 = await req('POST', '/api/products/import', { rows, importMode: 'batch', stockAction: 'opening' }, adminToken);
+  assert.equal(imp1.status, 200, imp1.text);
+  const fullBak = (await req('GET', '/api/backup', undefined, adminToken)).data;
+  assert.ok(Array.isArray(fullBak.batchImportReceipts) && fullBak.batchImportReceipts.length >= 1);
+
+  // Restore legacy backup without batchImportReceipts -> stock reset to 0, re-import MUST succeed cleanly!
+  assert.equal((await req('POST', '/api/restore', legacyBak, adminToken)).status, 200);
+  const pvAfterLegacy = await req('POST', '/api/products/import/preview', { rows, importMode: 'batch', stockAction: 'opening' }, adminToken);
+  assert.ok(!pvAfterLegacy.data.alreadyImported, 'legacy backup restore must not retain stale batchImportReceipts');
+  const impAfterLegacy = await req('POST', '/api/products/import', { rows, importMode: 'batch', stockAction: 'opening' }, adminToken);
+  assert.equal(impAfterLegacy.status, 200, impAfterLegacy.text);
+
+  // Restore full backup WITH batchImportReceipts -> duplicate upload MUST still be caught!
+  assert.equal((await req('POST', '/api/restore', fullBak, adminToken)).status, 200);
+  const pvAfterFull = await req('POST', '/api/products/import/preview', { rows, importMode: 'batch', stockAction: 'opening' }, adminToken);
+  assert.ok(pvAfterFull.data.alreadyImported, 'backup with batchImportReceipts must keep repeat protection');
+  assert.equal((await req('POST', '/api/products/import', { rows, importMode: 'batch', stockAction: 'opening' }, adminToken)).status, 409);
+});
+
+test('9. Voiding all stockDocs from a batch import releases orphaned receipt so corrected re-import succeeds', async t => {
+  const { req, adminToken } = await startServer(t);
+  const rows = [{ sku: 'VD-01', name: '作废重导品', spec: 'V1', unit: '件', batchNo: 'VB-1', inDate: '2026-12-12', cost: 40, stock: 7 }];
+  const imp = await req('POST', '/api/products/import', { rows, importMode: 'batch', stockAction: 'inbound' }, adminToken);
+  assert.equal(imp.status, 200, imp.text);
+  const data = (await req('GET', '/api/data', undefined, adminToken)).data.data;
+  const doc = data.stockDocs.find(d => d.no === imp.data.docNos[0]);
+  assert.equal((await req('POST', `/api/stockdocs/${doc.id}/void`, { reason: '测试作废重导' }, adminToken)).status, 200);
+
+  const pvAfterVoid = await req('POST', '/api/products/import/preview', { rows, importMode: 'batch', stockAction: 'inbound' }, adminToken);
+  assert.ok(!pvAfterVoid.data.alreadyImported, 'voided import receipt must not block re-import');
+  const imp2 = await req('POST', '/api/products/import', { rows, importMode: 'batch', stockAction: 'inbound' }, adminToken);
+  assert.equal(imp2.status, 200, imp2.text);
+});
+
