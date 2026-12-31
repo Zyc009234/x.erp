@@ -1403,6 +1403,8 @@ function sanitizeContractSignBlock(raw, { strict = false } = {}) {
       left: cleanSignText(r.left, 200),
       right: cleanSignText(r.right, 200),
       ...(r.isStamp || key === 'stamp' ? { isStamp: true } : {}),
+      ...(r.leftManual ? { leftManual: true } : {}),
+      ...(r.rightManual ? { rightManual: true } : {}),
     });
   }
   if (!rows.length) {
@@ -1592,6 +1594,121 @@ function substituteContractHtml(bodyHtml, vars = {}, opts = {}) {
   return { ...cleaned, text: fullPlainText, warnings };
 }
 
+function stripContractPlaceholders(text) {
+  return String(text || '').replace(/\{\{[^{}\n]{1,64}\}\}/g, ' ');
+}
+
+function buildContractSourceSnap({ partyRec = null, partyName = '', orderRec = null, orderKind = '', amount = 0, currency = 'CNY', contractNo = '', deliveryTerm = undefined } = {}) {
+  const normCur = String(currency || 'CNY').trim().toUpperCase() || 'CNY';
+  const amtCents = CONTRACT_VARS.toCanonicalCents(amount);
+  const safeAmt = amtCents == null ? 0 : amtCents / 100;
+  const effDelivery = deliveryTerm !== undefined
+    ? String(deliveryTerm || '').trim()
+    : ((orderKind === 'sales' && orderRec)
+      ? resolveContractDeliveryTerm([{ no: orderRec.no, deliveryTerm: orderRec.deliveryTerm || '' }])
+      : '');
+  return {
+    partyName: String(partyName || partyRec?.name || '').trim(),
+    invoiceTitle: String(partyRec?.invoiceTitle || '').trim(),
+    taxId: resolveContractTaxNo(partyRec),
+    orderNo: String(orderRec?.no || '').trim(),
+    deliveryTerm: effDelivery,
+    contractNo: String(contractNo || '').trim(),
+    amount: safeAmt,
+    currency: normCur,
+    amountText: safeAmt > 0 ? CONTRACT_VARS.formatCurrencyAmount(safeAmt, normCur) : '',
+    amountCommas: safeAmt > 0 ? CONTRACT_VARS.formatNumberWithCommas(safeAmt) : '',
+    amountFixed2: safeAmt > 0 ? safeAmt.toFixed(2) : '',
+    amountUpper: safeAmt > 0 ? CONTRACT_VARS.formatContractAmountUpper(safeAmt, normCur) : '',
+    address: String(orderRec?.address || partyRec?.regAddress || partyRec?.address || '').trim(),
+    bankAccount: String(partyRec?.bankAccount || '').trim(),
+  };
+}
+
+function detectStaleContractValues(plainBody, prevSnap, nextSnap) {
+  if (!prevSnap || typeof prevSnap !== 'object') return [];
+  const next = nextSnap && typeof nextSnap === 'object' ? nextSnap : {};
+  const stripped = stripContractPlaceholders(plainBody);
+  if (!stripped.trim()) return [];
+  const hits = [];
+  const seenVals = new Set();
+  const addHit = (field, label, oldValue, newValue, suggestedVar) => {
+    const ov = String(oldValue || '').trim();
+    const nv = String(newValue || '').trim();
+    if (ov.length < 2 || ov === nv || (nv && nv.includes(ov)) || seenVals.has(ov)) return;
+    if (!stripped.includes(ov)) return;
+    seenVals.add(ov);
+    hits.push({ field, label, oldValue: ov, newValue: nv, suggestedVar });
+  };
+  const strFields = [
+    ['partyName', '对方单位', '{{buyerName}}/{{sellerName}}'],
+    ['invoiceTitle', '开票抬头', '{{buyerName}}/{{sellerName}}'],
+    ['taxId', '税号', '{{buyerTaxNo}}/{{sellerTaxNo}}'],
+    ['orderNo', '关联单号', '{{orderNo}}'],
+    ['deliveryTerm', '交货时间', '{{deliveryTerm}}'],
+  ];
+  for (const [field, label, suggestedVar] of strFields) {
+    addHit(field, label, prevSnap[field], next[field], suggestedVar);
+  }
+  const prevAmtCents = CONTRACT_VARS.toCanonicalCents(prevSnap.amount || 0);
+  const nextAmtCents = CONTRACT_VARS.toCanonicalCents(next.amount || 0);
+  const prevCur = String(prevSnap.currency || 'CNY').trim().toUpperCase();
+  const nextCur = String(next.currency || 'CNY').trim().toUpperCase();
+  if ((prevAmtCents || 0) > 0 && (prevAmtCents !== nextAmtCents || prevCur !== nextCur)) {
+    const nextForms = new Set([next.amountText, next.amountCommas, next.amountFixed2].filter(Boolean));
+    for (const cand of [prevSnap.amountText, prevSnap.amountCommas, prevSnap.amountFixed2]) {
+      const c = String(cand || '').trim();
+      if (c.length >= 2 && !nextForms.has(c) && stripped.includes(c)) {
+        if (!seenVals.has(c)) {
+          seenVals.add(c);
+          hits.push({ field: 'amountText', label: '合同金额', oldValue: c, newValue: String(next.amountText || ''), suggestedVar: '{{amountFormatted}}' });
+        }
+        break;
+      }
+    }
+    addHit('amountUpper', '金额大写', prevSnap.amountUpper, next.amountUpper, '{{amountUpper}}');
+  }
+  return hits;
+}
+
+function detectTemplateConcreteValues(plainBody, curSnap) {
+  if (!curSnap || typeof curSnap !== 'object') return [];
+  const stripped = stripContractPlaceholders(plainBody);
+  if (!stripped.trim()) return [];
+  const hits = [];
+  const seenVals = new Set();
+  const addHit = (field, label, value, suggestedVar) => {
+    const v = String(value || '').trim();
+    if (v.length < 2 || seenVals.has(v)) return;
+    if (field === 'deliveryTerm' && v === '（待确认交货时间，请手工填写）') return;
+    if (!stripped.includes(v)) return;
+    seenVals.add(v);
+    hits.push({ field, label, value: v, suggestedVar });
+  };
+  addHit('partyName', '对方单位', curSnap.partyName, '{{buyerName}}/{{sellerName}}');
+  addHit('invoiceTitle', '开票抬头', curSnap.invoiceTitle, '{{buyerName}}/{{sellerName}}');
+  addHit('taxId', '税号', curSnap.taxId, '{{buyerTaxNo}}/{{sellerTaxNo}}');
+  addHit('orderNo', '关联单号', curSnap.orderNo, '{{orderNo}}');
+  addHit('deliveryTerm', '交货时间', curSnap.deliveryTerm, '{{deliveryTerm}}');
+  addHit('contractNo', '合同编号', curSnap.contractNo, '{{no}}');
+  if ((CONTRACT_VARS.toCanonicalCents(curSnap.amount || 0) || 0) > 0) {
+    for (const cand of [curSnap.amountText, curSnap.amountCommas, curSnap.amountFixed2]) {
+      const c = String(cand || '').trim();
+      if (c.length >= 2 && stripped.includes(c)) {
+        if (!seenVals.has(c)) {
+          seenVals.add(c);
+          hits.push({ field: 'amountText', label: '合同金额', value: c, suggestedVar: '{{amountFormatted}}' });
+        }
+        break;
+      }
+    }
+    addHit('amountUpper', '金额大写', curSnap.amountUpper, '{{amountUpper}}');
+  }
+  addHit('address', '地址', curSnap.address, '{{buyerAddress}}/{{sellerAddress}}');
+  addHit('bankAccount', '银行账号', curSnap.bankAccount, '{{buyerBankAccount}}/{{sellerBankAccount}}');
+  return hits;
+}
+
 function replaceContractNoInHtml(html, no) {
   const safeNo = escHtml(no || '');
   return String(html || '')
@@ -1638,6 +1755,9 @@ module.exports = {
   buildContractWordDocumentHtml,
   substituteContractHtml,
   replaceContractNoInHtml,
+  buildContractSourceSnap,
+  detectStaleContractValues,
+  detectTemplateConcreteValues,
   CONTRACT_VARIABLE_CATEGORIES: CONTRACT_VARS.CONTRACT_VARIABLE_CATEGORIES,
   CONTRACT_VARIABLE_CATALOG: CONTRACT_VARS.CONTRACT_VARIABLE_CATALOG,
   toCanonicalCents: CONTRACT_VARS.toCanonicalCents,

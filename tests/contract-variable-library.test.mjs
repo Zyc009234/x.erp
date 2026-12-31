@@ -524,16 +524,25 @@ test('9. P1 Direct contract create/edit (plain & rich table) resolves variables 
   assert.ok(richCreate.body.contentHtml.includes('肆仟伍佰元整'));
   assert.ok(richCreate.body.contentHtml.includes('手工约定：验收后付款。'));
 
-  // Direct PUT /api/contracts/:id editing draft contract with new variable + new amount
+  // Direct PUT /api/contracts/:id editing draft contract using clean draftSource with new variable + new amount -> 200
   const upd = await h.req('PUT', `/api/contracts/${plainCreate.body.id}`, {
     ...plainCreate.body, amount: 6789.5,
-    content: plainCreate.body.content + '\n补充银行：{{sellerBankName}}\n新金额大写：{{amountUpper}}',
+    content: plainCreate.body.draftSource + '\n补充银行：{{sellerBankName}}\n新金额大写：{{amountUpper}}',
   }, h.token);
   assert.equal(upd.status, 200, JSON.stringify(upd.body));
   assert.ok(!/\{\{[A-Za-z0-9_\u4e00-\u9fa5]+\}\}/.test(upd.body.content));
   assert.ok(upd.body.content.includes('直建示范银行'));
   assert.ok(upd.body.content.includes('陆仟柒佰捌拾玖元伍角'));
   assert.ok(upd.body.content.includes('手工条款：质保十二个月。'), 'manual clause preserved');
+  assert.ok(!upd.body.content.includes('肆仟伍佰元整'), 'no stale amountUpper from previous version');
+
+  // Sending already-resolved body with stale amount + new amount/variable must be blocked (409) unless confirmStaleValues=true
+  const staleBlocked = await h.req('PUT', `/api/contracts/${plainCreate.body.id}`, {
+    ...upd.body, amount: 9000,
+    content: upd.body.content + '\n补充银行：{{sellerBankName}}',
+  }, h.token);
+  assert.equal(staleBlocked.status, 409, 'stale resolved amount text in mixed body must return 409');
+  assert.ok(String(staleBlocked.body?.error || '').includes('陆仟柒佰捌拾玖元伍角'));
 
   // Re-fetch via /api/data confirms persisted resolved values
   const dataRes = await h.req('GET', '/api/data', undefined, h.token);
@@ -709,5 +718,189 @@ test('13. Foreign-currency contract labels never hardcode 元; 52 variables & le
   assert.ok(HTML.includes('id="ctAmtLbl"'), 'contract modal must use dynamic #ctAmtLbl');
   assert.ok(HTML.includes('money(r.amount, r.currency || \'CNY\')'), 'contracts list must format with r.currency');
   assert.ok(HTML.includes('money(x.amount,x.currency||c.currency||\'CNY\')'), 'agContractDesk must format with currency');
+});
+
+test('14. P1-1 Mixed manual+placeholder draft order switch warns/blocks 409 unless confirmStaleValues=true; pure placeholder returns 200', async t => {
+  const h = await startServer(t);
+  await h.req('PUT', '/api/settings', { company: '核对科技', modules: ['dashboard', 'inventory', 'products', 'sales', 'parties', 'finance', 'reports'], orderApprove: { sales: false, purchase: false } }, h.token);
+  const prod = (await h.req('POST', '/api/products', { sku: 'MIX-1', name: '混编设备', unit: '台', price: 1000, cost: 500 }, h.token)).body;
+  const cA = (await h.req('POST', '/api/customers', { name: '客户甲', invoiceTitle: '客户甲有限公司', taxId: '91310000000000111A', address: '地址甲' }, h.token)).body;
+  const cB = (await h.req('POST', '/api/customers', { name: '客户乙', invoiceTitle: '客户乙有限公司', taxId: '91310000000000222B', address: '地址乙' }, h.token)).body;
+  const o1 = (await h.req('POST', '/api/orders/sales', { partyId: cA.id, date: todayStr(), deliveryTerm: '7天内交付', items: [{ productId: prod.id, qty: 1, price: 1000, unit: '台' }] }, h.token)).body;
+  const o2 = (await h.req('POST', '/api/orders/sales', { partyId: cB.id, date: todayStr(), deliveryTerm: '15天内交付', items: [{ productId: prod.id, qty: 2, price: 1250, unit: '台' }] }, h.token)).body;
+  assert.ok(o1.id && o2.id, JSON.stringify({ o1, o2 }));
+
+  // Mixed draft (plain): has {{buyerName}} placeholder AND literal old customer/deliveryTerm/amount
+  const mixed = (await h.req('POST', '/api/contracts', {
+    title: '混编草稿', kind: '销售合同', partyType: 'customer', partyId: cA.id,
+    partyName: cA.name, orderKind: 'sales', orderId: o1.id, currency: 'CNY',
+    amount: 1000, date: todayStr(), status: '草稿', contentFormat: 'text',
+    content: '需方：{{buyerName}}\n金额：{{amountUpper}}\n特别约定：交付给客户甲有限公司，货期7天内交付，总价1,000.00。',
+  }, h.token)).body;
+  assert.ok(mixed.draftSource);
+
+  // Switch order to o2 without confirmStaleValues -> 409 naming exact stale values
+  const blocked = await h.req('PUT', `/api/contracts/${mixed.id}`, {
+    ...mixed, partyId: cB.id, partyName: cB.name, orderKind: 'sales', orderId: o2.id, amount: 2500, currency: 'CNY',
+    content: mixed.draftSource,
+  }, h.token);
+  assert.equal(blocked.status, 409);
+  assert.ok(blocked.body.error.includes('客户甲'), blocked.body.error);
+  assert.ok(blocked.body.error.includes('7天内交付'), blocked.body.error);
+
+  // Switch order to o2 WITH confirmStaleValues: true -> 200 with staleWarnings
+  const allowed = await h.req('PUT', `/api/contracts/${mixed.id}`, {
+    ...mixed, partyId: cB.id, partyName: cB.name, orderKind: 'sales', orderId: o2.id, amount: 2500, currency: 'CNY',
+    content: mixed.draftSource, confirmStaleValues: true,
+  }, h.token);
+  assert.equal(allowed.status, 200, JSON.stringify(allowed.body));
+  assert.ok(Array.isArray(allowed.body.staleWarnings) && allowed.body.staleWarnings.length >= 2);
+  assert.ok(allowed.body.content.includes('客户乙有限公司') && allowed.body.content.includes('贰仟伍佰元整'));
+  assert.ok(allowed.body.content.includes('特别约定：交付给客户甲有限公司'), 'manual clause untouched on confirm');
+
+  // Mixed draft (richtext)
+  const mixedRich = (await h.req('POST', '/api/contracts', {
+    title: '混编富文本', kind: '销售合同', partyType: 'customer', partyId: cA.id,
+    partyName: cA.name, orderKind: 'sales', orderId: o1.id, currency: 'CNY',
+    amount: 1000, date: todayStr(), status: '草稿', contentFormat: 'richtext',
+    contentHtml: '<p>买方：{{buyerName}}</p><p>手写备注：联系客户甲确认7天内交付</p>',
+  }, h.token)).body;
+  const blockedRich = await h.req('PUT', `/api/contracts/${mixedRich.id}`, {
+    ...mixedRich, partyId: cB.id, partyName: cB.name, orderKind: 'sales', orderId: o2.id, amount: 2500,
+    contentHtml: mixedRich.draftSourceHtml,
+  }, h.token);
+  assert.equal(blockedRich.status, 409);
+  assert.ok(blockedRich.body.error.includes('客户甲'));
+
+  // Pure placeholder draft switches order cleanly with 200 and zero staleWarnings
+  const pure = (await h.req('POST', '/api/contracts', {
+    title: '纯变量草稿', kind: '销售合同', partyType: 'customer', partyId: cA.id,
+    partyName: cA.name, orderKind: 'sales', orderId: o1.id, currency: 'CNY',
+    amount: 1000, date: todayStr(), status: '草稿', contentFormat: 'text',
+    content: '需方：{{buyerName}}\n货期：{{deliveryTerm}}\n金额：{{amountUpper}}',
+  }, h.token)).body;
+  const pureOk = await h.req('PUT', `/api/contracts/${pure.id}`, {
+    ...pure, partyId: cB.id, partyName: cB.name, orderKind: 'sales', orderId: o2.id, amount: 2500,
+    content: pure.draftSource,
+  }, h.token);
+  assert.equal(pureOk.status, 200, JSON.stringify(pureOk.body));
+  assert.ok(!pureOk.body.staleWarnings || pureOk.body.staleWarnings.length === 0);
+  assert.ok(pureOk.body.content.includes('客户乙有限公司') && pureOk.body.content.includes('15天内交付') && !pureOk.body.content.includes('客户甲'));
+});
+
+test('15. P1-2 detectTemplateConcreteValues catches concrete values even when {{...}} placeholders exist', () => {
+  const snap = cr.buildContractSourceSnap({
+    partyRec: { name: '保密甲', invoiceTitle: '保密甲科技有限公司', taxId: '91310000000000999X', address: '浦东张江88号', bankAccount: '6222021234567890' },
+    partyName: '保密甲',
+    orderRec: { no: 'SO-2026-0099', deliveryTerm: '10天内发货' },
+    orderKind: 'sales',
+    amount: 4500,
+    currency: 'CNY',
+    contractNo: 'HT-2026-0099',
+  });
+  // Mixed body containing placeholders AND concrete values
+  const mixedText = '需方：{{buyerName}}\n金额：{{amountUpper}}\n附件约定：开往浦东张江88号，联系保密甲科技有限公司，税号91310000000000999X，参考单号SO-2026-0099，尾款肆仟伍佰元整，货期10天内发货。';
+  const hits = cr.detectTemplateConcreteValues(mixedText, snap);
+  const fields = hits.map(h => h.field);
+  assert.ok(fields.includes('invoiceTitle'), JSON.stringify(hits));
+  assert.ok(fields.includes('taxId'), JSON.stringify(hits));
+  assert.ok(fields.includes('orderNo'), JSON.stringify(hits));
+  assert.ok(fields.includes('deliveryTerm'), JSON.stringify(hits));
+  assert.ok(fields.includes('amountUpper'), JSON.stringify(hits));
+  assert.ok(fields.includes('address'), JSON.stringify(hits));
+
+  // Pure placeholder body yields zero concrete hits
+  const cleanHits = cr.detectTemplateConcreteValues('需方：{{buyerName}}\n税号：{{buyerTaxNo}}\n单号：{{orderNo}}\n金额：{{amountUpper}}', snap);
+  assert.equal(cleanHits.length, 0);
+
+  // Also ensure client #ctSaveAsTpl no longer skips check when placeholders exist
+  assert.ok(!HTML.includes('if (!curHasVars && !c?.draftSourceHtml)'), 'richtext save-as-template must not skip concrete check when vars exist');
+  assert.ok(!HTML.includes('if (!curHasVars && !c?.draftSource)'), 'plain save-as-template must not skip concrete check when vars exist');
+  assert.ok(HTML.includes('detectTemplateConcreteValuesClient('), 'client must invoke detectTemplateConcreteValuesClient');
+});
+
+test('16. P1-3 Manual clause edit on resolved body clears stale draftSource/draftSourceHtml and is never reverted on later order switch', async t => {
+  const h = await startServer(t);
+  await h.req('PUT', '/api/settings', { company: '修订公司', modules: ['dashboard', 'inventory', 'products', 'sales', 'parties', 'finance', 'reports'], orderApprove: { sales: false, purchase: false } }, h.token);
+  const prod = (await h.req('POST', '/api/products', { sku: 'EDIT-1', name: '修订品', unit: '件', price: 500, cost: 200 }, h.token)).body;
+  const cA = (await h.req('POST', '/api/customers', { name: '客户A', invoiceTitle: '客户A有限公司' }, h.token)).body;
+  const cB = (await h.req('POST', '/api/customers', { name: '客户B', invoiceTitle: '客户B有限公司' }, h.token)).body;
+  const o1 = (await h.req('POST', '/api/orders/sales', { partyId: cA.id, date: todayStr(), items: [{ productId: prod.id, qty: 1, price: 500, unit: '件' }] }, h.token)).body;
+  const o2 = (await h.req('POST', '/api/orders/sales', { partyId: cB.id, date: todayStr(), items: [{ productId: prod.id, qty: 2, price: 500, unit: '件' }] }, h.token)).body;
+  assert.ok(o1.id && o2.id, JSON.stringify({ o1, o2 }));
+
+  // Plain: create from template -> draftSource & draftSourceHash persisted
+  const plain = (await h.req('POST', '/api/contracts', {
+    title: '手工修订纯文本', kind: '销售合同', partyType: 'customer', partyId: cA.id,
+    partyName: cA.name, orderKind: 'sales', orderId: o1.id, amount: 500, date: todayStr(), status: '草稿',
+    contentFormat: 'text', content: '需方：{{buyerName}}\n条款：标准交付。',
+  }, h.token)).body;
+  assert.ok(plain.draftSource && plain.draftSourceHash);
+
+  // User manually edits resolved body (no {{...}}) -> draftSource MUST be cleared, even if stale draftSource passed!
+  const editedPlain = (await h.req('PUT', `/api/contracts/${plain.id}`, {
+    ...plain,
+    content: plain.content.replace('标准交付。', '手工协商：分两期验收交付。'),
+    draftSource: plain.draftSource,
+  }, h.token)).body;
+  assert.ok(editedPlain.content.includes('手工协商：分两期验收交付。'));
+  assert.equal(editedPlain.draftSource, undefined, 'stale draftSource must be cleared after manual edit');
+  assert.equal(editedPlain.draftSourceHash, undefined);
+
+  // Subsequent order switch (confirmStaleValues=true) must NOT revert manual clause!
+  const afterSwitchPlain = (await h.req('PUT', `/api/contracts/${plain.id}`, {
+    ...editedPlain, partyId: cB.id, partyName: cB.name, orderId: o2.id, amount: 1000, confirmStaleValues: true,
+  }, h.token)).body;
+  assert.ok(afterSwitchPlain.content.includes('手工协商：分两期验收交付。'), 'manual plain edit must survive later order switch');
+
+  // Rich text: create -> manual clause edit -> draftSourceHtml cleared -> survives later order switch
+  const rich = (await h.req('POST', '/api/contracts', {
+    title: '手工修订富文本', kind: '销售合同', partyType: 'customer', partyId: cA.id,
+    partyName: cA.name, orderKind: 'sales', orderId: o1.id, amount: 500, date: todayStr(), status: '草稿',
+    contentFormat: 'richtext', contentHtml: '<p>买方：{{buyerName}}</p><p>条款：默认保修一年。</p>',
+  }, h.token)).body;
+  assert.ok(rich.draftSourceHtml && rich.draftSourceHtmlHash);
+
+  const editedRich = (await h.req('PUT', `/api/contracts/${rich.id}`, {
+    ...rich,
+    contentHtml: rich.contentHtml.replace('默认保修一年。', '手工修订：保修三年含上门。'),
+    draftSourceHtml: rich.draftSourceHtml,
+  }, h.token)).body;
+  assert.ok(editedRich.contentHtml.includes('手工修订：保修三年含上门。'));
+  assert.equal(editedRich.draftSourceHtml, undefined, 'stale draftSourceHtml must be cleared after manual rich edit');
+  assert.equal(editedRich.draftSourceHtmlHash, undefined);
+
+  const afterSwitchRich = (await h.req('PUT', `/api/contracts/${rich.id}`, {
+    ...editedRich, partyId: cB.id, partyName: cB.name, orderId: o2.id, amount: 1000, confirmStaleValues: true,
+  }, h.token)).body;
+  assert.ok(afterSwitchRich.contentHtml.includes('手工修订：保修三年含上门。'), 'manual rich edit must survive later order switch');
+});
+
+test('17. P1-4 SignBlock preserves manual flags & reopened draft manual address/date stay intact while auto party updates', () => {
+  // Sanitizer preserves leftManual / rightManual on server
+  const sanitized = cr.sanitizeContractSignBlock({
+    enabled: true,
+    leftTitle: '需方',
+    rightTitle: '供方',
+    rows: [
+      { key: 'stamp', label: '盖章', left: '', right: '', isStamp: true },
+      { key: 'unitName', label: '单位名称', left: '客户甲', right: '我方' },
+      { key: 'address', label: '地址', left: '手工修改地址88号', right: '我方地址', leftManual: true },
+      { key: 'signDate', label: '日期', left: '2026-12-25', right: '', leftManual: true },
+    ],
+  });
+  const addrRow = sanitized.rows.find(r => r.key === 'address');
+  const dateRow = sanitized.rows.find(r => r.key === 'signDate');
+  const unitRow = sanitized.rows.find(r => r.key === 'unitName');
+  assert.equal(addrRow.leftManual, true);
+  assert.equal(dateRow.leftManual, true);
+  assert.equal(unitRow.leftManual, undefined);
+
+  // Client sanitizer & editor wiring preserve leftManual/rightManual and compute baseline from blank template (not curSignBlockCfg clone)
+  assert.ok(HTML.includes('cfg.rows[i].leftManual = true'), 'editor must mark leftManual on manual edit');
+  assert.ok(HTML.includes('cfg.rows[i].rightManual = true'), 'editor must mark rightManual on manual edit');
+  assert.ok(HTML.includes('let lastAutoSignBlock = (c && curSignBlockCfg?.enabled) ? _computeAutoSignBlock('), 'openCt must compute baseline auto signBlock instead of cloning saved manual values');
+  assert.ok(HTML.includes("if (row[side + 'Manual'] === true) return curVal;"), 'sync must preserve manually edited cells');
+  assert.ok(HTML.includes('if (isManualSlot && curVal) return curVal;'), 'sync must preserve manual date/stamp entries');
 });
 
