@@ -28,7 +28,7 @@ Copy-Item (Join-Path $Root 'src\server.js'), (Join-Path $Root 'src\portal.js'), 
 Copy-Item (Join-Path $Root 'src\vendor') (Join-Path $Stage 'app\server') -Recurse
 
 # 脚本与配置统一为 LF 换行（Linux 上执行）
-Get-ChildItem $Stage -Recurse -File | Where-Object { $_.Extension -notin '.png', '.PNG' } | ForEach-Object {
+Get-ChildItem $Stage -Recurse -File | Where-Object { $_.Extension -notin '.png', '.PNG', '.bcmap' } | ForEach-Object {
   $t = [IO.File]::ReadAllText($_.FullName, [Text.Encoding]::UTF8) -replace "`r`n", "`n"
   [IO.File]::WriteAllText($_.FullName, $t, $Utf8)
 }

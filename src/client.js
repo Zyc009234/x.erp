@@ -41,10 +41,11 @@ function indexHtml() {
   return (INDEX_HTML = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8'));
 }
 // 前端用到的第三方库随程序一起发布，不依赖外网
-const VENDOR = ['chart.umd.min.js', 'xlsx.full.min.js'], vendorCache = {};
+const VENDOR = ['chart.umd.min.js', 'xlsx.full.min.js', 'i18n.js', 'i18n-en.json', 'i18n-zh-TW.json', 'i18n-es.json', 'pdf.min.js', 'pdf.worker.min.js'], vendorCache = {};
+const PDF_CMAP_RE = /^pdf-cmaps\/[A-Za-z0-9._-]+\.bcmap$/;
 function vendorFile(p) {
   const name = p.startsWith('/vendor/') && p.slice(8);
-  if (!VENDOR.includes(name)) return null;
+  if (!name || name.includes('..') || !(VENDOR.includes(name) || PDF_CMAP_RE.test(name))) return null;
   if (vendorCache[name]) return vendorCache[name];
   try { const sea = require('node:sea'); if (sea.isSea()) return (vendorCache[name] = Buffer.from(sea.getAsset('vendor/' + name))); } catch (e) {}
   try { return (vendorCache[name] = fs.readFileSync(path.join(__dirname, 'vendor', name))); } catch (e) { return null; }
@@ -113,7 +114,7 @@ const server = http.createServer(async (req, res) => {
     return res.end(html.includes('</head>') ? html.replace('</head>', inject + '</head>') : inject + html);
   }
   const v = req.method === 'GET' && vendorFile(p);
-  if (v) { res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=604800' }); return res.end(v); }
+  if (v) { res.writeHead(200, { 'Content-Type': p.endsWith('.json') ? 'application/json; charset=utf-8' : (p.endsWith('.bcmap') ? 'application/octet-stream' : 'text/javascript; charset=utf-8'), 'Cache-Control': p.includes('i18n') ? 'no-cache' : 'public, max-age=604800' }); return res.end(v); }
   res.writeHead(404); res.end();
 });
 
