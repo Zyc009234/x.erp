@@ -348,11 +348,11 @@ const ENTITY = {
       udiDi: ['s', 'UDI-DI'], regNo: ['s', '注册证号 / 备案号'], regHolder: ['s', '注册人 / 备案人'], manufacturer: ['s', '生产厂家'], prodLicense: ['s', '生产许可证号'], regExp: ['s', '注册证有效期'], firstStatus: ['s', '首营状态'], specialTag: ['s', '专项标签'] } },
   customers: { name: '客户', required: { name: '客户名称' },
     fields: { paymentDays: ['n'], creditLimit: ['n'], name: ['s'], contact: ['s'], phone: ['s'], email: ['s'], level: ['s'], address: ['s'], remark: ['s'], ownerId: ['s', '负责业务员ID'], ownerName: ['s', '负责业务员'],
-      openingBalance: ['n', '期初应收'], invoiceTitle: ['s', '开票抬头'], invoiceReq: ['s', '默认开票要求'], defaultTaxRate: ['s', '默认税率%'], taxId: ['s', '纳税人识别号'], bankName: ['s', '开户银行'], bankAccount: ['s', '银行账号'], regAddress: ['s', '注册地址'], regPhone: ['s', '注册电话'],
+      openingBalance: ['sn', '期初应收'], openingCurrency: ['s', '期初币种'], invoiceTitle: ['s', '开票抬头'], invoiceReq: ['s', '默认开票要求'], defaultTaxRate: ['s', '默认税率%'], taxId: ['s', '纳税人识别号'], bankName: ['s', '开户银行'], bankAccount: ['s', '银行账号'], regAddress: ['s', '注册地址'], regPhone: ['s', '注册电话'],
       bizLicense: ['s', '营业执照号'], licenseNo: ['s', '经营许可证 / 备案号'], licenseExp: ['s', '许可证有效期'], firstStatus: ['s', '首营状态'], linkedSupplierId: ['s', '关联供应商ID'] } },
   suppliers: { name: '供应商', required: { name: '供应商名称' },
     fields: { paymentDays: ['n'], name: ['s'], contact: ['s'], phone: ['s'], email: ['s'], category: ['s'], address: ['s'], remark: ['s'],
-      openingBalance: ['n', '期初应付'], invoiceTitle: ['s', '开票抬头'], taxId: ['s', '纳税人识别号'], bankName: ['s', '开户银行'], bankAccount: ['s', '银行账号'], regAddress: ['s', '注册地址'], regPhone: ['s', '注册电话'],
+      openingBalance: ['sn', '期初应付'], openingCurrency: ['s', '期初币种'], invoiceTitle: ['s', '开票抬头'], taxId: ['s', '纳税人识别号'], bankName: ['s', '开户银行'], bankAccount: ['s', '银行账号'], regAddress: ['s', '注册地址'], regPhone: ['s', '注册电话'],
       bizLicense: ['s', '营业执照号'], licenseNo: ['s', '经营 / 生产许可证号'], licenseExp: ['s', '许可证有效期'], firstStatus: ['s', '首营状态'], linkedCustomerId: ['s', '关联客户ID'] } },
   employees: { name: '员工', required: { name: '姓名' },
     fields: { no: ['s'], name: ['s'], userId: ['s'], gender: ['s'], nationality: ['s', '国籍/地区'], birthday: ['s', '出生日期'], dept: ['s'], position: ['s'], phone: ['s'], idCard: ['s'], bankName: ['s', '开户行'], bankAccount: ['s', '银行卡号'], project: ['s', '关联项目'], payType: ['s', '计薪方式'], payCurrency: ['s', '工资币种'], payCycle: ['s', '发薪周期'], salary: ['n', '月薪'], dailyWage: ['n', '日薪'], commissionPct: ['n', '维修提成比例(%)'], insured: ['b', '是否参保'], ssBase: ['n', '社保缴费基数'], ssEmpPct: ['n', '社保个人比例(%)'], ssCoPct: ['n', '社保单位比例(%)'], hfBase: ['n', '公积金基数'], hfEmpPct: ['n', '公积金个人比例(%)'], hfCoPct: ['n', '公积金单位比例(%)'], tempRep: ['s', '临工代表'], joinDate: ['s'], status: ['s'] } },
@@ -1827,6 +1827,14 @@ function clean(col, body) {
   for (const [k, [t, label]] of Object.entries(ENTITY[col].fields)) {
     if (!(k in body)) continue;
     if (t === 'n') { const n = Number(body[k]); if (!Number.isFinite(n) || n < 0) fail((label || k) + '必须是非负数字'); v[k] = safeScaled(round2(n),100,label || k); }
+    else if (t === 'sn') {
+      const raw = body[k];
+      if (raw === '' || raw === null || raw === undefined) { v[k] = 0; continue; }
+      const n = Number(raw);
+      if (!Number.isFinite(n)) fail((label || k) + '必须是有效数字');
+      const mag = safeScaled(round2(Math.abs(n)), 100, label || k);
+      v[k] = mag === 0 ? 0 : (n < 0 ? -mag : mag);
+    }
     else if (t === 'q') {
       const raw = body[k];
       if (raw === '' || raw === null || raw === undefined) { v[k] = 0; continue; }
@@ -2153,6 +2161,33 @@ function saveEntity(ctx, col, id, noTx = false) {
       const cur = str(r.payCurrency, 8).toUpperCase() || (nat === '菲律宾' && activeFxCur === 'PHP' ? 'PHP' : 'CNY');
       if (cur !== 'CNY' && !allowedPayCurs.includes(cur)) fail(activeFxCur ? `工资币种仅支持 CNY 或 ${activeFxCur}` : `使用 ${cur} 发薪请先在系统设置开启多币种并配置汇率`);
       r.payCurrency = cur;
+    }
+    if (col === 'customers' || col === 'suppliers') {
+      const pt = col === 'suppliers' ? 'supplier' : 'customer';
+      const rawCur = 'openingCurrency' in v ? String(v.openingCurrency || '').trim().toUpperCase() : undefined;
+      if (rawCur !== undefined) {
+        if (rawCur && !FX.currencies[rawCur]) fail('期初币种无效');
+        if (pt === 'supplier' && rawCur && rawCur !== 'CNY') fail('供应商期初应付币种目前仅支持 CNY');
+        r.openingCurrency = rawCur;
+      } else if (rec?.openingCurrency) {
+        r.openingCurrency = rec.openingCurrency;
+      }
+      const nextOpen = round2(Number(r.openingBalance || 0));
+      const appliedOpen = rec ? openingAppliedOf(pt, rec.id) : 0;
+      if (appliedOpen > 0.001) {
+        if (nextOpen < appliedOpen - 0.001) {
+          fail(`该${pt === 'supplier' ? '供应商' : '客户'}已核销期初 ${appliedOpen.toFixed(2)}，期初余额不能小于已核销金额；请先反核销后再修改`, 409);
+        }
+        if (rawCur !== undefined && rec?.openingCurrency && rawCur && rawCur !== rec.openingCurrency) {
+          fail(`该${pt === 'supplier' ? '供应商' : '客户'}已有期初核销记录，不能直接修改期初币种；请先反核销后再修改`, 409);
+        }
+      }
+      if (!r.openingCurrency && nextOpen !== 0) {
+        if (!rec || !rec.openingCurrency && Number(rec.openingBalance || 0) === 0) {
+          r.openingCurrency = pt === 'supplier' ? 'CNY' : (FX.sales(fxSettings()) || 'CNY');
+        }
+      }
+      if (r.openingCurrency && pt === 'supplier') r.openingCurrency = 'CNY';
     }
     if (!rec) { r.id = uid(); r.createdAt = today(); }
     if (col === 'employees' && ctx.body.account && ctx.body.account.create) {
@@ -4406,6 +4441,45 @@ function editPay(ctx, kind, id, fid, remove) {
     return maskOrder(ctx, kind, o);
   });
 }
+function resolvePartyOpeningCurrency(partyType, party, settings = null) {
+  const s = settings || fxSettings();
+  const raw = String(party?.openingCurrency || '').trim().toUpperCase();
+  if (raw && FX.currencies[raw]) return { currency: raw, explicit: true, ambiguous: false };
+  if (partyType === 'supplier') return { currency: 'CNY', explicit: true, ambiguous: false };
+  const bal = round2(Number(party?.openingBalance || 0));
+  if (bal === 0) return { currency: FX.sales(s) || 'CNY', explicit: false, ambiguous: false };
+  const hasFxHistory = !!(s?.currency?.sales || s?.legacySalesCurrency || (s?.historicalRates && Object.keys(s.historicalRates).length > 0));
+  if (hasFxHistory) return { currency: '', explicit: false, ambiguous: true };
+  return { currency: 'CNY', explicit: false, ambiguous: false };
+}
+function ppAllocs(pp) {
+  if (Array.isArray(pp.appliedOrders) && pp.appliedOrders.length) {
+    return pp.appliedOrders.map(a => ({ ...a, targetType: a.targetType === 'opening' ? 'opening' : 'order' }));
+  }
+  if (pp.appliedOrderId) return [{ targetType: 'order', orderId: pp.appliedOrderId, no: pp.appliedOrderNo || '', amount: +pp.amount || 0, date: pp.date }];
+  return [];
+}
+function ppApplied(pp) { return round2(ppAllocs(pp).reduce((s, a) => s + (+a.amount || 0), 0)); }
+function ppOpeningApplied(pp) { return round2(ppAllocs(pp).filter(a => a.targetType === 'opening').reduce((s, a) => s + (+a.amount || 0), 0)); }
+function ppRemaining(pp) { return round2(Math.max(0, (+pp.amount || 0) - ppApplied(pp))); }
+function openingAppliedOf(partyType, partyId) {
+  if (!partyId) return 0;
+  return round2(list('partyPayments').filter(p => p.partyType === partyType && p.partyId === partyId).reduce((s, p) => s + ppOpeningApplied(p), 0));
+}
+function openingWritableRemainingOf(partyType, party) {
+  const ob = round2(Number(party?.openingBalance || 0));
+  if (ob <= 0) return 0;
+  return round2(Math.max(0, ob - openingAppliedOf(partyType, party.id)));
+}
+function openingNetBalanceOf(partyType, party) {
+  const ob = round2(Number(party?.openingBalance || 0));
+  if (!party?.id) return ob;
+  return round2(ob - openingAppliedOf(partyType, party.id));
+}
+function partyPaymentRefLabel(allocs) {
+  const uniqNos = [...new Set(allocs.map(a => a.no).filter(Boolean))];
+  return uniqNos.slice(0, 3).join('、') + (uniqNos.length > 3 ? `等 ${uniqNos.length} 项` : '');
+}
 function partyPaymentCreate(ctx) {
   const b = ctx.body, type = b.partyType === 'supplier' ? 'supplier' : 'customer';
   const col = type === 'supplier' ? 'suppliers' : 'customers';
@@ -4414,7 +4488,10 @@ function partyPaymentCreate(ctx) {
   if (!(amount > 0)) fail('金额必须大于 0');
   const date = isDate(b.date) ? b.date : today();
   if (date > today()) fail('日期不能晚于今天');
+  gap?.accounting?.assertDateNotInClosedPeriod?.(date, '收付款日期');
   const kind = type === 'supplier' ? 'purchase' : 'sales', C = ORD[kind];
+  const isOpening = b.targetType === 'opening';
+  if (isOpening && b.orderId) fail('不能同时指定关联订单与期初核销，如需组合分摊请使用合并收付款');
   let order = null;
   if (b.orderId) {
     order = get(C.col, str(b.orderId, 64)) || fail('关联订单不存在', 404);
@@ -4428,16 +4505,50 @@ function partyPaymentCreate(ctx) {
   if (storeId) assertStoreAllowed(ctx, storeId, '往来收付款');
   const acct = pickAccount(b);
   return tx(() => {
+    const nowIso = new Date().toISOString();
+    const openLabel = type === 'supplier' ? '期初应付' : '期初应收';
+    const advanceCat = type === 'supplier' ? '供应商预付款' : '客户预收款';
+    if (isOpening) {
+      const openCurInfo = resolvePartyOpeningCurrency(type, party, fxSettings());
+      if (openCurInfo.ambiguous) fail(`该${type === 'supplier' ? '供应商' : '客户'}历史期初余额未明确币种，且系统曾启用/切换外币，请先在档案中核对并保存「期初币种」后再核销期初`, 409);
+      const remOpen = openingWritableRemainingOf(type, party);
+      if (remOpen <= 0.001) fail(`该${type === 'supplier' ? '供应商' : '客户'}当前没有待核销的${openLabel}余额`);
+      const reqCur = b.currency && FX.currencies?.[String(b.currency).toUpperCase()] ? String(b.currency).toUpperCase() : openCurInfo.currency;
+      if (reqCur !== openCurInfo.currency) fail(`往来收付款币种（${reqCur}）与期初币种（${openCurInfo.currency}）不一致，不能跨币种核销`, 409);
+      const allowExcess = b.allowExcessAsAdvance === true;
+      if (amount > remOpen + 0.001 && !allowExcess) {
+        fail(`${openLabel}当前最多可核销 ${remOpen.toFixed(2)}，已超出上限；如需将超出部分留作未核销${type === 'supplier' ? '预付款' : '预收款'}，请明确勾选「超出部分留作未核销${type === 'supplier' ? '预付款' : '预收款'}」`);
+      }
+      const applyAmt = round2(Math.min(amount, remOpen));
+      const excessAmt = round2(Math.max(0, amount - applyAmt));
+      const ordRate = reqCur !== 'CNY' ? (FX.resolveRate('CNY', reqCur, fxSettings()) || 0) : 0;
+      const alloc = { id: uid(), targetType: 'opening', no: openLabel, amount: applyAmt, date, operator: ctx.user.name, at: nowIso };
+      const f = { id: uid(), date, type: type === 'supplier' ? 'expense' : 'income',
+        category: excessAmt <= 0.001 ? C.fin[1] : advanceCat,
+        amount, currency: reqCur, ...(ordRate > 0 ? { exchangeRate: ordRate } : {}), account: acct.id, method: acct.kind, ref: openLabel, note: str(b.note, 200),
+        partyType: type, partyId: party.id, partyName: party.name, ...(storeId ? { storeId } : {}), operator: ctx.user.name };
+      put('finance', f);
+      const pp = { id: uid(), partyType: type, partyId: party.id, partyName: party.name, amount, currency: reqCur, ...(ordRate > 0 ? { exchangeRate: ordRate } : {}), date,
+        account: acct.id, method: acct.kind, note: f.note, financeId: f.id, ...(storeId ? { storeId } : {}),
+        appliedOrders: [alloc], lastAllocDate: date,
+        allocEvents: [{ id: uid(), action: 'apply', allocId: alloc.id, targetType: 'opening', no: openLabel, amount: applyAmt, date, operator: ctx.user.name, at: nowIso }],
+        creator: ctx.user.name, createdAt: nowIso };
+      put('partyPayments', pp);
+      const glWarnings = gap?.accounting?.openingGlWarnings?.(type, reqCur) || [];
+      audit(ctx, type === 'supplier' ? '供应商付款' : '客户收款', `${party.name} ${amount} → ${openLabel} ${applyAmt}${excessAmt > 0.001 ? `（超额留${type === 'supplier' ? '预付' : '预收'} ${excessAmt}）` : ''}`);
+      return { ...pp, openingApplied: applyAmt, openingRemaining: round2(remOpen - applyAmt), excessAdvance: excessAmt, remaining: excessAmt, glWarnings };
+    }
     const ordCur = order ? (order.currency || FX.kind(fxSettings(), kind, order)) : (b.currency && FX.currencies?.[String(b.currency).toUpperCase()] ? String(b.currency).toUpperCase() : FX.finance(fxSettings(), { partyType: type }));
     const ordRate = ordCur !== 'CNY' ? (Number(order?.exchangeRate) || FX.resolveRate('CNY', ordCur, fxSettings()) || 0) : 0;
     const f = { id: uid(), date, type: type === 'supplier' ? 'expense' : 'income',
-      category: order ? C.fin[1] : (type === 'supplier' ? '供应商预付款' : '客户预收款'),
+      category: order ? C.fin[1] : advanceCat,
       amount, currency: ordCur, ...(ordRate > 0 ? { exchangeRate: ordRate } : {}), account: acct.id, method: acct.kind, ref: order ? order.no : '', note: str(b.note, 200),
       partyType: type, partyId: party.id, partyName: party.name, ...(storeId ? { storeId } : {}), operator: ctx.user.name };
     put('finance', f);
     const pp = { id: uid(), partyType: type, partyId: party.id, partyName: party.name, amount, currency: ordCur, ...(ordRate > 0 ? { exchangeRate: ordRate } : {}), date,
       account: acct.id, method: acct.kind, note: f.note, financeId: f.id, ...(storeId ? { storeId } : {}),
-      ...(order ? { appliedOrderId: order.id, appliedOrderNo: order.no } : {}), creator: ctx.user.name, createdAt: new Date().toISOString() };
+      ...(order ? { appliedOrderId: order.id, appliedOrderNo: order.no, lastAllocDate: date, appliedOrders: [{ id: uid(), targetType: 'order', orderId: order.id, no: order.no, amount, date, operator: ctx.user.name, at: nowIso }] } : {}),
+      creator: ctx.user.name, createdAt: nowIso };
     if (order) { order[C.paidKey] = round2((order[C.paidKey] || 0) + amount); put(C.col, order, { keepVersion: true }); }
     put('partyPayments', pp);
     audit(ctx, type === 'supplier' ? '供应商付款' : '客户收款', `${party.name} ${amount}${order ? ' ← ' + order.no : '（未核销）'}`);
@@ -4452,11 +4563,17 @@ function partyPaymentBatch(ctx) {
   if (!(amount > 0)) fail('金额必须大于 0');
   const date = isDate(b.date) ? b.date : today();
   if (date > today()) fail('日期不能晚于今天');
+  gap?.accounting?.assertDateNotInClosedPeriod?.(date, '收付款日期');
+  const includeOpening = b.includeOpening === true;
+  const allowExcess = b.allowExcessAsAdvance === true;
   const ids = Array.isArray(b.orderIds) ? [...new Set(b.orderIds.map(x => String(x || '')).filter(Boolean))] : [];
-  if (ids.length < 2) fail('合并收款至少要选两张订单');
+  if (ids.length + (includeOpening ? 1 : 0) < 2) fail('合并收款至少要选两项（订单或期初）');
   const kind = type === 'supplier' ? 'purchase' : 'sales', C = ORD[kind];
+  const openLabel = type === 'supplier' ? '期初应付' : '期初应收';
+  const advanceCat = type === 'supplier' ? '供应商预付款' : '客户预收款';
   const acct = pickAccount(b);
   return tx(() => {
+    const nowIso = new Date().toISOString();
     const orders = ids.map(id => get(C.col, id) || fail('订单不存在', 404));
     for (const o of orders) {
       assertStoreAllowed(ctx, o.storeId || o.wh, C.title);
@@ -4465,103 +4582,226 @@ function partyPaymentBatch(ctx) {
     }
     orders.sort((x, y) => (x.date + (x.createdAt || '')).localeCompare(y.date + (y.createdAt || '')));
     const dues = orders.map(o => round2(orderTotal(o) - (o[C.paidKey] || 0)));
-    const totalDue = round2(dues.reduce((s, x) => s + x, 0));
-    if (amount > totalDue + 0.001) fail(`这些单最多还能${C.payWord} ${totalDue} 元`);
-    let chosen=null;
-    if(b.allocations!==undefined){
-      if(!Array.isArray(b.allocations)||b.allocations.length!==ids.length||new Set(b.allocations.map(a=>a.orderId)).size!==ids.length)fail('逐单核销明细不完整');
-      chosen=orders.map((o,i)=>{const a=b.allocations.find(a=>a.orderId===o.id),n=a?gap.money.cents(a.amount):-1;if(n<0||n>gap.money.cents(dues[i]))fail('逐单核销金额超出未结');return n/100;});
-      if(gap.money.cents(sum(chosen,n=>n))!==gap.money.cents(amount))fail('逐单核销合计与本次金额不一致');
+    const batchCurs = new Set(orders.map(o => o.currency || FX.kind(fxSettings(), kind, o)));
+    let remOpen = 0;
+    if (includeOpening) {
+      const openCurInfo = resolvePartyOpeningCurrency(type, party, fxSettings());
+      if (openCurInfo.ambiguous) fail(`该${type === 'supplier' ? '供应商' : '客户'}历史期初余额未明确币种，且系统曾启用/切换外币，请先在档案中核对并保存「期初币种」后再核销期初`, 409);
+      remOpen = openingWritableRemainingOf(type, party);
+      if (remOpen <= 0.001) fail(`该${type === 'supplier' ? '供应商' : '客户'}当前没有待核销的${openLabel}余额`);
+      batchCurs.add(openCurInfo.currency);
+    }
+    if (batchCurs.size > 1) fail(`所选核销项包含多种币种（${[...batchCurs].join('、')}），不能合并收付款，请按币种分开操作`, 409);
+    const totalDue = round2(remOpen + dues.reduce((s, x) => s + x, 0));
+    if (amount > totalDue + 0.001 && !allowExcess) {
+      fail(`所选项目最多还能${C.payWord} ${totalDue.toFixed(2)} 元；如需将超出部分留作未核销${type === 'supplier' ? '预付款' : '预收款'}，请明确勾选`);
+    }
+    let chosenOpening = null;
+    let chosen = null;
+    if (b.allocations !== undefined || (includeOpening && b.openingAmount !== undefined && b.openingAmount !== '')) {
+      if (includeOpening) {
+        const rawOpenAmt = b.openingAmount !== undefined && b.openingAmount !== '' ? b.openingAmount : 0;
+        const oc = gap.money.cents(rawOpenAmt);
+        if (oc < 0 || oc > gap.money.cents(remOpen)) fail(`${openLabel}核销金额超出待核销余额`);
+        chosenOpening = oc / 100;
+      }
+      if (b.allocations !== undefined) {
+        if (!Array.isArray(b.allocations) || b.allocations.length !== ids.length || new Set(b.allocations.map(a => a.orderId)).size !== ids.length) fail('逐单核销明细不完整');
+        chosen = orders.map((o, i) => { const a = b.allocations.find(a => a.orderId === o.id), n = a ? gap.money.cents(a.amount) : -1; if (n < 0 || n > gap.money.cents(dues[i])) fail('逐单核销金额超出未结'); return n / 100; });
+      }
+      if (chosen !== null) {
+        const sumAllocCents = gap.money.cents(sum(chosen, n => n)) + (chosenOpening != null ? gap.money.cents(chosenOpening) : 0);
+        const amtCents = gap.money.cents(amount);
+        if (allowExcess ? sumAllocCents > amtCents : sumAllocCents !== amtCents) {
+          fail(allowExcess ? '核销明细合计不能超过本次实际金额' : '逐单核销合计与本次金额不一致');
+        }
+      }
     }
     let left = amount;
     const allocs = [];
+    const allocEvents = [];
+    if (includeOpening && remOpen > 0.001 && left > 0.001) {
+      const takeOpen = chosenOpening != null ? chosenOpening : round2(Math.min(left, remOpen));
+      if (takeOpen > 0.001) {
+        const aid = uid();
+        allocs.push({ id: aid, targetType: 'opening', no: openLabel, amount: takeOpen, date, operator: ctx.user.name, at: nowIso });
+        allocEvents.push({ id: uid(), action: 'apply', allocId: aid, targetType: 'opening', no: openLabel, amount: takeOpen, date, operator: ctx.user.name, at: nowIso });
+        left = round2(left - takeOpen);
+      }
+    }
     orders.forEach((o, i) => {
       if (left <= 0.001 || dues[i] <= 0.001) return;
       const take = chosen ? chosen[i] : round2(Math.min(left, dues[i]));
-      if(!take)return;
+      if (!take) return;
       o[C.paidKey] = round2((o[C.paidKey] || 0) + take);
       put(C.col, o, { keepVersion: true });
-      allocs.push({ orderId: o.id, no: o.no, amount: take });
+      const aid = uid();
+      allocs.push({ id: aid, targetType: 'order', orderId: o.id, no: o.no, amount: take, date, operator: ctx.user.name, at: nowIso });
+      allocEvents.push({ id: uid(), action: 'apply', allocId: aid, targetType: 'order', orderId: o.id, no: o.no, amount: take, date, operator: ctx.user.name, at: nowIso });
       left = round2(left - take);
     });
-    const ref = allocs.map(a => a.no).slice(0, 3).join('、') + (allocs.length > 3 ? `等 ${allocs.length} 张` : '');
+    const ref = partyPaymentRefLabel(allocs);
     const batchStoreId = orders[0]?.storeId || orders[0]?.wh || defaultStoreFor(ctx);
-    const batchCurs = new Set(orders.map(o => o.currency || FX.kind(fxSettings(), kind, o)));
-    if (batchCurs.size > 1) fail(`所选订单包含多种币种（${[...batchCurs].join('、')}），不能合并收付款，请按币种分开操作`, 409);
     const batchCur = [...batchCurs][0] || FX.finance(fxSettings(), { partyType: type });
     const batchRate = batchCur !== 'CNY' ? (Number(orders[0]?.exchangeRate) || FX.resolveRate('CNY', batchCur, fxSettings()) || 0) : 0;
     const f = {
-      id: uid(), date, type: type === 'supplier' ? 'expense' : 'income', category: C.fin[1],
+      id: uid(), date, type: type === 'supplier' ? 'expense' : 'income', category: left <= 0.001 ? C.fin[1] : advanceCat,
       amount, currency: batchCur, ...(batchRate > 0 ? { exchangeRate: batchRate } : {}), account: acct.id, method: acct.kind, ref, note: str(b.note, 200),
       partyType: type, partyId: party.id, partyName: party.name, ...(batchStoreId ? { storeId: batchStoreId } : {}), operator: ctx.user.name,
     };
     put('finance', f);
     const pp = {
       id: uid(), partyType: type, partyId: party.id, partyName: party.name, amount, currency: batchCur, ...(batchRate > 0 ? { exchangeRate: batchRate } : {}), date,
-      account: acct.id, method: acct.kind, note: f.note, financeId: f.id, appliedOrders: allocs, ...(batchStoreId ? { storeId: batchStoreId } : {}),
-      creator: ctx.user.name, createdAt: new Date().toISOString(),
+      account: acct.id, method: acct.kind, note: f.note, financeId: f.id, appliedOrders: allocs, lastAllocDate: date, allocEvents,
+      ...(batchStoreId ? { storeId: batchStoreId } : {}),
+      creator: ctx.user.name, createdAt: nowIso,
     };
-    if (allocs.length === 1) { pp.appliedOrderId = allocs[0].orderId; pp.appliedOrderNo = allocs[0].no; }
+    if (allocs.length === 1 && left <= 0.001 && allocs[0].targetType === 'order') {
+      pp.appliedOrderId = allocs[0].orderId; pp.appliedOrderNo = allocs[0].no;
+    }
     put('partyPayments', pp);
-    audit(ctx, type === 'supplier' ? '供应商合并付款' : '客户合并收款', `${party.name} ${amount}（${allocs.length} 张单）`);
-    return pp;
+    const glWarnings = includeOpening ? (gap?.accounting?.openingGlWarnings?.(type, batchCur) || []) : [];
+    audit(ctx, type === 'supplier' ? '供应商合并付款' : '客户合并收款', `${party.name} ${amount}（${allocs.length} 项${left > 0.001 ? `，剩 ${left} 预${type === 'supplier' ? '付' : '收'}` : ''}）`);
+    return { ...pp, remaining: left, ...(glWarnings.length ? { glWarnings } : {}) };
   });
 }
-function ppAllocs(pp) {
-  if (Array.isArray(pp.appliedOrders) && pp.appliedOrders.length) return pp.appliedOrders;
-  if (pp.appliedOrderId) return [{ orderId: pp.appliedOrderId, no: pp.appliedOrderNo || '', amount: +pp.amount || 0, date: pp.date }];
-  return [];
-}
-function ppApplied(pp) { return round2(ppAllocs(pp).reduce((s, a) => s + (+a.amount || 0), 0)); }
-function ppRemaining(pp) { return round2(Math.max(0, (+pp.amount || 0) - ppApplied(pp))); }
 function partyPaymentApply(ctx, id) {
   const b = ctx.body || {}, pp = get('partyPayments', id) || fail('往来款记录不存在', 404);
   if (pp.storeId) assertStoreAllowed(ctx, pp.storeId, '往来收付款');
   const rem = ppRemaining(pp);
   if (rem <= 0.001) fail('这笔往来款已全部核销');
+  const applyDate = b.date ? (isDate(b.date) ? b.date : fail('核销日期格式不正确')) : today();
+  if (applyDate > today()) fail('核销日期不能晚于今天');
+  if (pp.date && applyDate < pp.date) fail(`核销日期不能早于原收付款日期（${pp.date}）`);
+  gap?.accounting?.assertDateNotInClosedPeriod?.(applyDate, '核销日期');
   const kind = pp.partyType === 'supplier' ? 'purchase' : 'sales', C = ORD[kind];
+  const openLabel = pp.partyType === 'supplier' ? '期初应付' : '期初应收';
   return tx(() => {
-    const order = get(C.col, str(b.orderId, 64)) || fail('关联订单不存在', 404);
-    assertStoreAllowed(ctx, order.storeId || order.wh, C.title);
-    if (order[C.partyKey] !== pp.partyId) fail(`订单不是这个${C.partyLabel}的`);
-    if (order.status === '已作废') fail('已作废订单不能核销');
+    const nowIso = new Date().toISOString();
     const ppCur = pp.currency || FX.finance(fxSettings(), pp);
-    const ordCur = order.currency || FX.kind(fxSettings(), kind, order);
-    if (ppCur !== ordCur) fail(`往来收付款币种（${ppCur}）与目标订单币种（${ordCur}）不一致，不能跨币种核销`, 409);
-    const due = round2(orderTotal(order) - (order[C.paidKey] || 0));
-    if (due <= 0.001) fail('该订单已结清，无需核销');
-    const maxTake = round2(Math.min(rem, due));
-    const take = b.amount != null && b.amount !== '' ? round2(Number(b.amount)) : maxTake;
-    if (!(take > 0)) fail('核销金额必须大于 0');
-    if (take > rem + 0.001) fail(`这笔往来款最多只剩 ${rem} 元可核销`);
-    if (take > due + 0.001) fail(`订单最多只能核销 ${due} 元`);
-    const allocs = ppAllocs(pp).map(a => ({ ...a }));
-    allocs.push({ orderId: order.id, no: order.no, amount: take, date: today() });
+    const isOpening = b.targetType === 'opening';
+    const allocs = ppAllocs(pp).map(a => ({ ...a, id: a.id || uid() }));
+    let newAlloc, appliedOrderNo = '', glWarnings = [], openingRemaining;
+    if (isOpening) {
+      const party = getParty(pp.partyType === 'supplier' ? 'suppliers' : 'customers', pp.partyId) || fail(`${C.partyLabel}不存在`, 404);
+      const openCurInfo = resolvePartyOpeningCurrency(pp.partyType, party, fxSettings());
+      if (openCurInfo.ambiguous) fail(`该${C.partyLabel}历史期初余额未明确币种，且系统曾启用/切换外币，请先在档案中核对并保存「期初币种」后再核销期初`, 409);
+      if (ppCur !== openCurInfo.currency) fail(`往来收付款币种（${ppCur}）与期初币种（${openCurInfo.currency}）不一致，不能跨币种核销`, 409);
+      const remOpen = openingWritableRemainingOf(pp.partyType, party);
+      if (remOpen <= 0.001) fail(`该${C.partyLabel}当前没有待核销的${openLabel}余额`);
+      const maxTake = round2(Math.min(rem, remOpen));
+      const take = b.amount != null && b.amount !== '' ? round2(Number(b.amount)) : maxTake;
+      if (!(take > 0)) fail('核销金额必须大于 0');
+      if (take > rem + 0.001) fail(`这笔往来款最多只剩 ${rem.toFixed(2)} 元可核销`);
+      if (take > remOpen + 0.001) fail(`${openLabel}最多只能核销 ${remOpen.toFixed(2)} 元`);
+      newAlloc = { id: uid(), targetType: 'opening', no: openLabel, amount: take, date: applyDate, operator: ctx.user.name, at: nowIso };
+      appliedOrderNo = openLabel;
+      openingRemaining = round2(remOpen - take);
+      glWarnings = gap?.accounting?.openingGlWarnings?.(pp.partyType, ppCur) || [];
+    } else {
+      const order = get(C.col, str(b.orderId, 64)) || fail('关联订单不存在', 404);
+      assertStoreAllowed(ctx, order.storeId || order.wh, C.title);
+      if (order[C.partyKey] !== pp.partyId) fail(`订单不是这个${C.partyLabel}的`);
+      if (order.status === '已作废') fail('已作废订单不能核销');
+      const ordCur = order.currency || FX.kind(fxSettings(), kind, order);
+      if (ppCur !== ordCur) fail(`往来收付款币种（${ppCur}）与目标订单币种（${ordCur}）不一致，不能跨币种核销`, 409);
+      const due = round2(orderTotal(order) - (order[C.paidKey] || 0));
+      if (due <= 0.001) fail('该订单已结清，无需核销');
+      const maxTake = round2(Math.min(rem, due));
+      const take = b.amount != null && b.amount !== '' ? round2(Number(b.amount)) : maxTake;
+      if (!(take > 0)) fail('核销金额必须大于 0');
+      if (take > rem + 0.001) fail(`这笔往来款最多只剩 ${rem.toFixed(2)} 元可核销`);
+      if (take > due + 0.001) fail(`订单最多只能核销 ${due.toFixed(2)} 元`);
+      newAlloc = { id: uid(), targetType: 'order', orderId: order.id, no: order.no, amount: take, date: applyDate, operator: ctx.user.name, at: nowIso };
+      appliedOrderNo = order.no;
+      order[C.paidKey] = round2((order[C.paidKey] || 0) + take); put(C.col, order, { keepVersion: true });
+    }
+    allocs.push(newAlloc);
     pp.appliedOrders = allocs;
+    pp.lastAllocDate = applyDate;
+    pp.allocEvents = [...(Array.isArray(pp.allocEvents) ? pp.allocEvents : []), { id: uid(), action: 'apply', allocId: newAlloc.id, targetType: newAlloc.targetType, ...(newAlloc.orderId ? { orderId: newAlloc.orderId } : {}), no: newAlloc.no, amount: newAlloc.amount, date: applyDate, operator: ctx.user.name, at: nowIso }];
     const left = round2(Math.max(0, (+pp.amount || 0) - allocs.reduce((s, a) => s + (+a.amount || 0), 0)));
-    if (allocs.length === 1 && left <= 0.001) {
-      pp.appliedOrderId = order.id; pp.appliedOrderNo = order.no;
+    if (allocs.length === 1 && left <= 0.001 && newAlloc.targetType === 'order') {
+      pp.appliedOrderId = newAlloc.orderId; pp.appliedOrderNo = newAlloc.no;
     } else {
       delete pp.appliedOrderId; delete pp.appliedOrderNo;
     }
     const f = get('finance', pp.financeId) || fail('对应的资金流水不存在');
-    const uniqNos = [...new Set(allocs.map(a => a.no).filter(Boolean))];
-    f.ref = uniqNos.slice(0, 3).join('、') + (uniqNos.length > 3 ? `等 ${uniqNos.length} 张` : '');
-    if (left <= 0.001) f.category = C.fin[1];
-    put('finance', f);
-    order[C.paidKey] = round2((order[C.paidKey] || 0) + take); put(C.col, order, { keepVersion: true });
+    const origFinLocked = !!gap?.accounting?.isDateInClosedPeriod?.(f.date);
+    if (!origFinLocked) {
+      f.ref = partyPaymentRefLabel(allocs);
+      if (left <= 0.001) f.category = C.fin[1];
+      put('finance', f);
+    }
     put('partyPayments', pp);
-    audit(ctx, '核销往来款', `${pp.partyName} ${take} → ${order.no}${left > 0.001 ? `（剩 ${left}）` : ''}`);
-    return { ...pp, appliedOrderNo: order.no, appliedAmount: take, remaining: left };
+    audit(ctx, '核销往来款', `${pp.partyName} ${newAlloc.amount} → ${appliedOrderNo}（核销日 ${applyDate}${left > 0.001 ? `，剩 ${left}` : ''}${origFinLocked ? '，原历史流水已锁定保留' : ''}）`);
+    return { ...pp, appliedTargetType: newAlloc.targetType, appliedOrderNo, appliedAmount: newAlloc.amount, applyDate, remaining: left, ...(openingRemaining !== undefined ? { openingRemaining } : {}), originalFinancePreserved: origFinLocked, glWarnings };
+  });
+}
+function partyPaymentUnapply(ctx, id) {
+  const b = ctx.body || {}, pp = get('partyPayments', id) || fail('往来款记录不存在', 404);
+  if (pp.storeId) assertStoreAllowed(ctx, pp.storeId, '往来收付款');
+  const unapplyDate = b.date ? (isDate(b.date) ? b.date : fail('反核销日期格式不正确')) : today();
+  if (unapplyDate > today()) fail('反核销日期不能晚于今天');
+  gap?.accounting?.assertDateNotInClosedPeriod?.(unapplyDate, '反核销日期');
+  const kind = pp.partyType === 'supplier' ? 'purchase' : 'sales', C = ORD[kind];
+  const advanceCat = pp.partyType === 'supplier' ? '供应商预付款' : '客户预收款';
+  return tx(() => {
+    const allocs = ppAllocs(pp).map(a => ({ ...a }));
+    if (!allocs.length) fail('这笔往来款没有可反核销的分配记录');
+    let idx = -1;
+    if (b.allocId) idx = allocs.findIndex(a => a.id && a.id === String(b.allocId));
+    else if (Number.isInteger(Number(b.index)) && b.index !== '' && b.index != null) idx = Number(b.index);
+    if (idx < 0 || idx >= allocs.length) fail('未找到指定的核销明细', 404);
+    const target = allocs[idx];
+    const origDate = target.date || pp.date;
+    if (origDate && unapplyDate < origDate) fail(`反核销日期不能早于原核销日期（${origDate}）`);
+    if (target.targetType !== 'opening' && target.orderId) {
+      const order = get(C.col, target.orderId);
+      if (order) {
+        assertStoreAllowed(ctx, order.storeId || order.wh, C.title);
+        order[C.paidKey] = round2(Math.max(0, (order[C.paidKey] || 0) - (+target.amount || 0)));
+        put(C.col, order, { keepVersion: true });
+      }
+    }
+    allocs.splice(idx, 1);
+    const nowIso = new Date().toISOString();
+    const reason = str(b.reason, 200);
+    const histEntry = { id: uid(), action: 'unapply', origAllocId: target.id || '', targetType: target.targetType || 'order', ...(target.orderId ? { orderId: target.orderId } : {}), no: target.no || '', amount: +target.amount || 0, origDate, date: unapplyDate, reason, operator: ctx.user.name, at: nowIso };
+    pp.appliedOrders = allocs;
+    pp.unapplyHistory = [...(Array.isArray(pp.unapplyHistory) ? pp.unapplyHistory : []), histEntry];
+    pp.allocEvents = [...(Array.isArray(pp.allocEvents) ? pp.allocEvents : []), histEntry];
+    pp.lastAllocDate = unapplyDate;
+    const left = round2(Math.max(0, (+pp.amount || 0) - allocs.reduce((s, a) => s + (+a.amount || 0), 0)));
+    if (allocs.length === 1 && left <= 0.001 && allocs[0].targetType === 'order') {
+      pp.appliedOrderId = allocs[0].orderId; pp.appliedOrderNo = allocs[0].no;
+    } else {
+      delete pp.appliedOrderId; delete pp.appliedOrderNo;
+    }
+    const f = get('finance', pp.financeId);
+    const origFinLocked = !!(f && gap?.accounting?.isDateInClosedPeriod?.(f.date));
+    if (f && !origFinLocked) {
+      f.ref = partyPaymentRefLabel(allocs);
+      if (left > 0.001) f.category = advanceCat;
+      put('finance', f);
+    }
+    put('partyPayments', pp);
+    const party = getParty(pp.partyType === 'supplier' ? 'suppliers' : 'customers', pp.partyId);
+    const openingRemaining = party ? openingWritableRemainingOf(pp.partyType, party) : 0;
+    audit(ctx, '反核销往来款', `${pp.partyName} ${target.amount} ← ${target.no || target.targetType}（反核销日 ${unapplyDate}${reason ? '，原因：' + reason : ''}${origFinLocked ? '，原历史流水已锁定保留' : ''}）`);
+    return { ...pp, unappliedAmount: +target.amount || 0, unappliedTargetType: target.targetType || 'order', unappliedNo: target.no || '', unapplyDate, remaining: left, openingRemaining, originalFinancePreserved: origFinLocked };
   });
 }
 function partyPaymentDelete(ctx, id) {
   return tx(() => {
     const pp = get('partyPayments', id) || fail('往来款记录不存在', 404);
     if (pp.storeId) assertStoreAllowed(ctx, pp.storeId, '往来收付款');
+    gap?.accounting?.assertDateNotInClosedPeriod?.(pp.date, '往来收付款日期');
+    if (pp.lastAllocDate) gap?.accounting?.assertDateNotInClosedPeriod?.(pp.lastAllocDate, '核销日期');
     const kind = pp.partyType === 'supplier' ? 'purchase' : 'sales', C = ORD[kind];
     if ((pp.appliedOrders || []).length) {
       for (const a of pp.appliedOrders) {
+        if (a.targetType === 'opening' || !a.orderId) continue;
         const order = get(C.col, a.orderId);
         if (order) { assertStoreAllowed(ctx, order.storeId || order.wh, C.title); order[C.paidKey] = round2(Math.max(0, (order[C.paidKey] || 0) - a.amount)); put(C.col, order, { keepVersion: true }); }
       }
@@ -9473,7 +9713,7 @@ function visibleData(ctx) {
   if (!seesSalePrice(P) || isSalesHiddenByWorkspace()) {
     if (!seesSalePrice(P)) {
       data.products = data.products.map(({ price, ...p }) => p);
-      for (const c of ['customers', 'suppliers']) data[c] = data[c].map(({ prices, openingBalance, ...r }) => r);
+      for (const c of ['customers', 'suppliers']) data[c] = data[c].map(({ prices, openingBalance, openingCurrency, ...r }) => r);
     }
     data.stockDocs = data.stockDocs.map(d => ({
       ...d,
@@ -16092,14 +16332,15 @@ route('PUT', '/api/settings', ctx => {
         ...list('sales').filter(o => o.status !== '已作废' && o.currency && o.currency !== 'CNY' && (orderTotal(o) - (o.received || 0)) > 0.005),
         ...list('salesReturns').filter(o => o.status !== '已作废' && o.currency && o.currency !== 'CNY' && (orderTotal(o) - (o.refunded || 0)) > 0.005),
         ...list('partyPayments').filter(p => p.partyType === 'customer' && p.currency && p.currency !== 'CNY' && ppRemaining(p) > 0.005),
+        ...list('customers').filter(c => c.openingCurrency && c.openingCurrency !== 'CNY' && openingWritableRemainingOf('customer', c) > 0.005),
       ];
       if (fxUnsettled.length && b.confirmDisableForeignCurrency !== true) {
-        fail(`仍有 ${fxUnsettled.length} 笔未结清的外币销售/退货/往来款，直接关闭外币易导致混币；请先结清，或二次确认保留历史汇率并按原币独立对账`, 409);
+        fail(`仍有 ${fxUnsettled.length} 笔未结清的外币销售/退货/往来款或外币期初应收，直接关闭外币易导致混币；请先结清，或二次确认保留历史汇率并按原币独立对账`, 409);
       }
       if (s.legacySalesPHP && s.currency?.sales) s.legacySalesCurrency = s.currency.sales;
       delete s.currency;
       delete s.legacySalesPHP;
-      changes.push('已关闭外币并恢复默认人民币（CNY）' + (fxUnsettled.length ? `（已保留历史汇率，尚有 ${fxUnsettled.length} 笔未结外币单按原币独立核算）` : ''));
+      changes.push('已关闭外币并恢复默认人民币（CNY）' + (fxUnsettled.length ? `（已保留历史汇率，尚有 ${fxUnsettled.length} 笔未结外币单/期初按原币独立核算）` : ''));
     } else {
       const targetCur = currency.sales;
       if (!s.legacySalesPHP) {
@@ -16108,8 +16349,10 @@ route('PUT', '/api/settings', ctx => {
           ...list('finance').filter(o => o.partyType === 'customer' || ['销售收款', '销售退款', '销售定金', '客户预收款'].includes(o.category))];
         if (history.some(o => o.currency && o.currency !== targetCur)) fail(`已有明确非 ${targetCur} 的销售记录，请先核对原币，不能直接变更`, 409);
         const count = history.filter(o => !o.currency).length;
-        if (count && b.confirmLegacySalesPHP !== true && b.confirmLegacySalesFX !== true) fail(`有 ${count} 条未标币种销售或收款。请先核对历史金额，全部为 ${targetCur} 后再确认，人民币或混合币种请勿勾选`, 409);
+        const legacyOpenCount = list('customers').filter(c => Number(c.openingBalance || 0) !== 0 && !c.openingCurrency).length;
+        if (count && b.confirmLegacySalesPHP !== true && b.confirmLegacySalesFX !== true) fail(`有 ${count} 条未标币种销售或收款${legacyOpenCount ? `及 ${legacyOpenCount} 个未标币种期初应收客户` : ''}。请先核对历史金额，全部为 ${targetCur} 后再确认，人民币或混合币种请勿勾选`, 409);
         if (count) { s.legacySalesPHP = true; changes.push(`已确认未标币种销售及收款按 ${targetCur} 解释，原金额不变`); }
+        if (legacyOpenCount) changes.push(`提示：另有 ${legacyOpenCount} 个客户的历史期初应收未标币种，核销前需在客户档案中明确确认「期初币种」（系统不会自动猜测）`);
       }
       s.currency = currency;
       s.historicalRates = { ...(s.historicalRates || {}), [targetCur]: currency.rate };
@@ -20847,9 +21090,15 @@ function importParties(ctx) {
         if (!(k in raw)) continue;
         let v = raw[k];
         if (t === 'n') { const n = Number(v); if (!Number.isFinite(n) || n < 0) v = 0; else v = round2(n); }
+        else if (t === 'sn') { const n = Number(v); if (!Number.isFinite(n)) v = 0; else v = round2(n); if (Object.is(v, -0)) v = 0; }
         else v = str(v, 500);
         if (v === '' || v == null) continue;
         body[k] = v;
+      }
+      if ('openingCurrency' in body) {
+        const oc = String(body.openingCurrency || '').trim().toUpperCase();
+        if (!oc || !FX.currencies[oc] || (type === 'suppliers' && oc !== 'CNY')) delete body.openingCurrency;
+        else body.openingCurrency = oc;
       }
       const name = str(body.name, 200);
       if (!name) { skipped++; errors.push(`第 ${idx + 2} 行缺少名称`); return; }
@@ -20865,6 +21114,18 @@ function importParties(ctx) {
             if (!allParties(ctx)) { delete body.ownerId; delete body.ownerName; }
             else if (body.ownerId) { const u = S.userById.get(body.ownerId); if (u) body.ownerName = u.name; }
           }
+          const pt = type === 'suppliers' ? 'supplier' : 'customer';
+          const appliedOpen = openingAppliedOf(pt, hit.id);
+          if (appliedOpen > 0.001 && 'openingBalance' in body && (+body.openingBalance || 0) < appliedOpen - 0.001) {
+            skipped++; errors.push(`第 ${idx + 2} 行：已核销期初 ${appliedOpen.toFixed(2)}，期初余额不能小于已核销金额`); return;
+          }
+          if (appliedOpen > 0.001 && body.openingCurrency && hit.openingCurrency && body.openingCurrency !== hit.openingCurrency) {
+            skipped++; errors.push(`第 ${idx + 2} 行：已有期初核销记录，不能直接修改期初币种`); return;
+          }
+          if (hit.openingCurrency && !('openingCurrency' in body)) body.openingCurrency = hit.openingCurrency;
+          if (!hit.openingCurrency && !body.openingCurrency && (+body.openingBalance || 0) !== 0 && Number(hit.openingBalance || 0) === 0) {
+            body.openingCurrency = pt === 'supplier' ? 'CNY' : (FX.sales(fxSettings()) || 'CNY');
+          }
           Object.assign(hit, body); put(type, hit); updated++;
         } else skipped++;
         return;
@@ -20875,6 +21136,9 @@ function importParties(ctx) {
         ownerName: allParties(ctx) ? ((body.ownerId && S.userById.get(body.ownerId) ? S.userById.get(body.ownerId).name : '') || body.ownerName || '') : ctx.user.name
       } : {};
       const rec = { id: uid(), ...body, ...own, createdAt: today() };
+      if ((+rec.openingBalance || 0) !== 0 && !rec.openingCurrency) {
+        rec.openingCurrency = type === 'suppliers' ? 'CNY' : (FX.sales(fxSettings()) || 'CNY');
+      }
       put(type, rec); existing.push(rec); created++;
     });
     audit(ctx, '批量导入' + (type === 'customers' ? '客户' : '供应商'), `新增 ${created}，更新 ${updated}，跳过 ${skipped}`);
@@ -21548,8 +21812,9 @@ route('POST', '/api/orders/:kind/:id/:action', ctx => orderAction(ctx, ctx.param
 route('PUT', '/api/orders/:kind/:id/pays/:fid', ctx => editPay(ctx, ctx.params.kind, ctx.params.id, ctx.params.fid, false), orderPerm);
 route('DELETE', '/api/orders/:kind/:id/pays/:fid', ctx => editPay(ctx, ctx.params.kind, ctx.params.id, ctx.params.fid, true), orderPerm);
 route('POST', '/api/party-payments', ctx => partyPaymentCreate(ctx), { perm: 'finance' });
-  route('POST', '/api/party-payments/batch', ctx => partyPaymentBatch(ctx), { perm: 'finance' });
+route('POST', '/api/party-payments/batch', ctx => partyPaymentBatch(ctx), { perm: 'finance' });
 route('POST', '/api/party-payments/:id/apply', ctx => partyPaymentApply(ctx, ctx.params.id), { perm: 'finance' });
+route('POST', '/api/party-payments/:id/unapply', ctx => partyPaymentUnapply(ctx, ctx.params.id), { perm: 'finance' });
 route('DELETE', '/api/party-payments/:id', ctx => partyPaymentDelete(ctx, ctx.params.id), { perm: 'finance' });
 const pricePerm = { perm: ctx => (PRICE_COL[ctx.params.col] || PRICE_COL.suppliers).perm };
 route('PUT', '/api/prices/:col/:id', ctx => savePrices(ctx, ctx.params.col, ctx.params.id), pricePerm);
@@ -30311,7 +30576,7 @@ function uxOrderTerms(ctx,kind,data,id) {
   }
   if(kind==='sales'&&party?.creditLimit>0) {
     const open=list('sales').filter(o=>o.customerId===party.id&&o.status!=='已作废'&&o.id!==id);
-    let exposure=(party.openingBalance||0)+sum(open,o=>Math.max(0,orderTotal(o)-(o.received||0)));
+    let exposure=openingNetBalanceOf('customer', party)+sum(open,o=>Math.max(0,orderTotal(o)-(o.received||0)));
     exposure-=sum(list('salesReturns').filter(o=>o.customerId===party.id&&o.status==='已入库'),o=>Math.max(0,orderTotal(o)-(o.refunded||0)));
     exposure-=sum(list('partyPayments').filter(p=>p.partyType==='customer'&&p.partyId===party.id),p=>Math.max(0,p.amount-sum(p.appliedOrders||(p.appliedOrderId?[{amount:p.amount}]:[]),a=>a.amount)));
     const next=Math.max(0,orderTotal(data)-(old ? old.received||0 : data.deposit||0));

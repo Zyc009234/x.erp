@@ -1,0 +1,544 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { spawn } from 'node:child_process';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const SERVER = path.join(ROOT, 'src', 'server.js');
+const HTML = fs.readFileSync(path.join(ROOT, 'src', 'index.html'), 'utf8');
+
+function todayStr() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
+
+function addDays(dateStr, delta) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  return dt.toISOString().slice(0, 10);
+}
+
+async function startServer(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-open-wo-'));
+  const port = 48100 + Math.floor(Math.random() * 500);
+  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, [SERVER, '--data', dir, '--port', String(port), '--host', '127.0.0.1'], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: {
+      ...process.env,
+      TZ: 'Asia/Shanghai',
+      XERP_NO_DEMO: '1',
+      XERP_ADMIN_PASSWORD: 'TestPassword123!',
+      XERP_STATS_URL: '',
+      XERP_FEEDBACK_URL: '',
+      XERP_CLOUD_URL: '',
+    },
+  });
+  let stderr = '';
+  child.stderr.on('data', d => stderr += d);
+  t.after(async () => {
+    if (child.exitCode === null) {
+      child.kill('SIGTERM');
+      await new Promise(r => child.once('exit', r));
+    }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  });
+  let ready = false;
+  for (let i = 0; i < 80; i++) {
+    try { const r = await fetch(base + '/api/ping'); if (r.ok) { ready = true; break; } } catch {}
+    if (child.exitCode !== null) break;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  assert.ok(ready, 'server booted: ' + stderr);
+  async function req(method, urlPath, body, token = '') {
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = 'Bearer ' + token;
+    const r = await fetch(base + urlPath, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
+    const text = await r.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch { json = { raw: text }; }
+    return { status: r.status, body: json, headers: r.headers, text };
+  }
+  async function ok(method, urlPath, body, token) {
+    const r = await req(method, urlPath, body, token);
+    assert.equal(r.status, 200, `${method} ${urlPath} failed (${r.status}): ${JSON.stringify(r.body)}`);
+    return r.body;
+  }
+  const login = await ok('POST', '/api/login', { username: 'admin', password: 'TestPassword123!' });
+  const token = login.token;
+  await ok('PUT', '/api/settings', {
+    company: '期初核销合成账套',
+    modules: ['dashboard', 'inventory', 'products', 'purchase', 'sales', 'parties', 'finance', 'reports'],
+    orderApprove: { sales: false, purchase: false },
+  }, token);
+  const data = async (tk = token) => (await ok('GET', '/api/data', undefined, tk)).data;
+  const idem = () => 'ow-' + Math.random().toString(36).slice(2, 12) + '-' + Date.now().toString(36);
+  const setupBook = async (openingBalances = {}, periodRanges = null, startDate = '2026-10-01') => {
+    const book = await ok('POST', '/api/accounting/books', {
+      code: 'B' + Math.random().toString(36).slice(2, 6).toUpperCase(),
+      name: '合成核算账簿',
+      standard: 'small',
+      currency: 'CNY',
+      startDate,
+      independentReview: false,
+      idempotencyKey: idem(),
+    }, token);
+    const periods = [];
+    const ranges = periodRanges || [['2026-10-01', '2026-12-31']];
+    for (const [start, end] of ranges) {
+      periods.push(await ok('POST', `/api/accounting/books/${book.id}/periods`, { start, end, idempotencyKey: idem() }, token));
+    }
+    if (Object.keys(openingBalances).length) {
+      const items = Object.entries(openingBalances).map(([subjectCode, v]) => ({
+        subjectCode,
+        debitCents: v.debitCents || 0,
+        creditCents: v.creditCents || 0,
+      }));
+      await ok('PUT', `/api/accounting/books/${book.id}/opening-balances`, { items, idempotencyKey: idem() }, token);
+    }
+    return { book, periods };
+  };
+  const postAllGl = async (bookId) => {
+    const gen = await ok('POST', `/api/accounting/books/${bookId}/generate`, { idempotencyKey: idem() }, token);
+    const vs = await ok('GET', `/api/accounting/books/${bookId}/vouchers`, undefined, token);
+    for (const v of vs) {
+      if (v.status === 'draft') {
+        const a = await ok('POST', `/api/accounting/vouchers/${v.id}/actions/approve`, { version: v.version, idempotencyKey: idem() }, token);
+        await ok('POST', `/api/accounting/vouchers/${v.id}/actions/post`, { version: a.version, idempotencyKey: idem() }, token);
+      } else if (v.status === 'approved') {
+        await ok('POST', `/api/accounting/vouchers/${v.id}/actions/post`, { version: v.version, idempotencyKey: idem() }, token);
+      }
+    }
+    const rep = await ok('GET', `/api/accounting/books/${bookId}/report`, undefined, token);
+    return { gen, rep, vouchers: await ok('GET', `/api/accounting/books/${bookId}/vouchers`, undefined, token) };
+  };
+  const bal = (rep, code) => rep.rows.find(x => x.subjectCode === code)?.balanceCents || 0;
+  return { base, token, dir, req, ok, data, setupBook, postAllGl, bal, idem };
+}
+
+function makeClientCalc(db) {
+  const start = HTML.indexOf('const ppAllocs = p =>');
+  const end = HTML.indexOf('// 粮食单据按显式关联档案');
+  assert.ok(start > 0 && end > start, 'found ppAllocs block');
+  const partyDueMatch = HTML.match(/const partyDue = \(kind, pid\) => \{[^\n]+\};/);
+  assert.ok(partyDueMatch, 'found partyDue');
+  const ctx = vm.createContext({
+    db,
+    ORD: {
+      sales: { db: 'sales', party: 'customers', partyKey: 'customerId', paidKey: 'received' },
+      purchase: { db: 'purchases', party: 'suppliers', partyKey: 'supplierId', paidKey: 'paid' },
+    },
+    sum: (arr, fn) => arr.reduce((s, x) => s + (Number(fn(x)) || 0), 0),
+    byId: (arr, id) => (arr || []).find(x => x.id === id) || null,
+    salesCurrency: () => db.settings?.currency?.sales || 'CNY',
+    unpaidOf: (kind, o) => {
+      const tot = o.items ? o.items.reduce((s, i) => s + (+i.qty || 0) * (+i.price || 0), 0) : (+o.total || 0);
+      return +(Math.max(0, tot - (+o[kind === 'sales' ? 'received' : 'paid'] || 0))).toFixed(2);
+    },
+    retUnpaid: () => 0,
+    grainPartyDue: () => 0,
+    repairPartyDue: () => 0,
+  });
+  vm.runInContext(HTML.slice(start, end) + '\n' + partyDueMatch[0] + '\nglobalThis.__exp = { partyDue, partyOpeningApplied, partyOpeningWritableRemaining, partyOpeningNetBalance, partyOpeningCurrencyInfo, ppRemaining };', ctx);
+  return {
+    partyDue: (k, id) => ctx.__exp.partyDue(k, id),
+    openingApplied: (k, id) => ctx.__exp.partyOpeningApplied(k, id),
+    openingWritableRemaining: (k, id) => ctx.__exp.partyOpeningWritableRemaining(k, id),
+    openingNetBalance: (k, id) => ctx.__exp.partyOpeningNetBalance(k, id),
+    openingCurrencyInfo: (k, p) => ctx.__exp.partyOpeningCurrencyInfo(k, p),
+    ppRemaining: p => ctx.__exp.ppRemaining(p),
+  };
+}
+
+test('1 & 2. Customer opening AR 1000: partial 400 + 600 write-off, excess strict reject vs opt-in split, GL 1122/2203 clear', async t => {
+  const h = await startServer(t);
+  const { book } = await h.setupBook({
+    '1122': { debitCents: 100000 },
+    '4001': { creditCents: 100000 },
+  });
+  const cust = await h.ok('POST', '/api/customers', { name: '期初客户甲', contact: '张', phone: '13800000001', openingBalance: 1000 }, h.token);
+  assert.equal(cust.openingCurrency, 'CNY');
+
+  // Step A: partial 400 write-off to opening
+  const dt = todayStr();
+  const r1 = await h.ok('POST', '/api/party-payments', {
+    partyType: 'customer', partyId: cust.id, targetType: 'opening', amount: 400, date: dt, note: '首批期初回款',
+  }, h.token);
+  assert.equal(r1.openingApplied, 400);
+  assert.equal(r1.openingRemaining, 600);
+  assert.equal(r1.excessAdvance, 0);
+  assert.equal(r1.glWarnings.length, 0);
+
+  let d = await h.data();
+  let calc = makeClientCalc(d);
+  assert.equal(calc.openingApplied('sales', cust.id), 400);
+  assert.equal(calc.openingWritableRemaining('sales', cust.id), 600);
+  assert.equal(calc.partyDue('sales', cust.id), 600);
+  assert.equal(d.finance.length, 1, 'only 1 cashflow record');
+  assert.equal(d.customers.find(x => x.id === cust.id).openingBalance, 1000, 'original openingBalance preserved');
+
+  // Step B: excess 800 against remaining 600 -> default STRICT REJECT
+  const bad = await h.req('POST', '/api/party-payments', {
+    partyType: 'customer', partyId: cust.id, targetType: 'opening', amount: 800, date: dt,
+  }, h.token);
+  assert.equal(bad.status, 400);
+  assert.match(bad.body.error, /600\.00/);
+  assert.match(bad.body.error, /预收款/);
+
+  // Step C: excess 800 with explicit allowExcessAsAdvance=true -> splits 600 opening + 200 unapplied advance
+  const r2 = await h.ok('POST', '/api/party-payments', {
+    partyType: 'customer', partyId: cust.id, targetType: 'opening', amount: 800, date: dt, allowExcessAsAdvance: true,
+  }, h.token);
+  assert.equal(r2.openingApplied, 600);
+  assert.equal(r2.openingRemaining, 0);
+  assert.equal(r2.excessAdvance, 200);
+
+  d = await h.data();
+  calc = makeClientCalc(d);
+  assert.equal(calc.openingApplied('sales', cust.id), 1000);
+  assert.equal(calc.openingWritableRemaining('sales', cust.id), 0);
+  assert.equal(calc.partyDue('sales', cust.id), -200);
+  assert.equal(d.finance.length, 2, 'only 2 cashflow records total (no duplicate)');
+
+  // Verify subsequent order 500 can ONLY apply remaining 200 advance
+  const prod = await h.ok('POST', '/api/products', { sku: 'OW-1', name: '测试件', unit: '件', price: 500, cost: 100 }, h.token);
+  const so = await h.ok('POST', '/api/orders/sales', { partyId: cust.id, date: dt, items: [{ productId: prod.id, qty: 1, price: 500 }] }, h.token);
+  const overApply = await h.req('POST', `/api/party-payments/${r2.id}/apply`, { orderId: so.id, amount: 300, date: dt }, h.token);
+  assert.equal(overApply.status, 400);
+  await h.ok('POST', `/api/party-payments/${r2.id}/apply`, { orderId: so.id, amount: 200, date: dt }, h.token);
+
+  // Verify GL balances: 1122 = 500(wait, not shipped) -> opening 1000 - 1000 = 0; 2203 = 200 - 200 = 0
+  const { rep } = await h.postAllGl(book.id);
+  assert.equal(h.bal(rep, '1122'), -20000, 'opening 1000 cleared minus 200 unshipped order receipt = -200.00');
+  assert.equal(h.bal(rep, '2203'), 0, 'preReceipt completely cleared');
+  assert.equal(rep.trialBalanceCents, 0, 'trial balance exact zero');
+});
+
+test('3. Supplier opening AP 1000 symmetry (400 + 600), NON_OP_EXP safe, GL 2202/1123 clear to 0', async t => {
+  const h = await startServer(t);
+  const { book } = await h.setupBook({
+    '1002': { debitCents: 200000 },
+    '2202': { creditCents: 100000 },
+    '4001': { creditCents: 100000 },
+  });
+  const sup = await h.ok('POST', '/api/suppliers', { name: '期初供应商乙', contact: '李', phone: '13900000002', openingBalance: 1000 }, h.token);
+  assert.equal(sup.openingCurrency, 'CNY');
+  const dt = todayStr();
+  await h.ok('POST', '/api/party-payments', { partyType: 'supplier', partyId: sup.id, targetType: 'opening', amount: 400, date: dt }, h.token);
+  await h.ok('POST', '/api/party-payments', { partyType: 'supplier', partyId: sup.id, targetType: 'opening', amount: 600, date: dt }, h.token);
+  const d = await h.data();
+  const calc = makeClientCalc(d);
+  assert.equal(calc.openingApplied('purchase', sup.id), 1000);
+  assert.equal(calc.openingWritableRemaining('purchase', sup.id), 0);
+  assert.equal(calc.partyDue('purchase', sup.id), 0);
+  assert.ok(d.finance.every(f => f.category === '采购付款'), 'category stays 采购付款 so NON_OP_EXP excludes from operating expense');
+  const { rep } = await h.postAllGl(book.id);
+  assert.equal(h.bal(rep, '2202'), 0, 'AP cleared to 0');
+  assert.equal(h.bal(rep, '1123'), 0, 'prepay cleared to 0');
+  assert.equal(rep.trialBalanceCents, 0);
+});
+
+test('4. Historical unapplied payments stay unmigrated; manual apply conserves net due & statement balance', async t => {
+  const h = await startServer(t);
+  const { book } = await h.setupBook({
+    '1122': { debitCents: 100000 },
+    '4001': { creditCents: 100000 },
+  });
+  const cust = await h.ok('POST', '/api/customers', { name: '历史预收客户', contact: '王', phone: '13800000003', openingBalance: 1000 }, h.token);
+  const dt = addDays(todayStr(), -5);
+  const old1 = await h.ok('POST', '/api/party-payments', { partyType: 'customer', partyId: cust.id, amount: 400, date: dt }, h.token);
+  const old2 = await h.ok('POST', '/api/party-payments', { partyType: 'customer', partyId: cust.id, amount: 600, date: dt }, h.token);
+
+  // Confirm historical payments are NOT auto-migrated or reclassified
+  let d = await h.data();
+  assert.equal(d.partyPayments.find(p => p.id === old1.id).appliedOrders, undefined);
+  assert.equal(d.finance.find(f => f.id === old1.financeId).category, '客户预收款');
+  let calc = makeClientCalc(d);
+  assert.equal(calc.partyDue('sales', cust.id), 0);
+
+  // Before manual apply, GL has 1122 = +1000, 2203 = -1000 (both sides overstated!)
+  let gl1 = await h.postAllGl(book.id);
+  assert.equal(h.bal(gl1.rep, '1122'), 100000);
+  assert.equal(h.bal(gl1.rep, '2203'), -100000);
+
+  // Now manually apply both to opening
+  await h.ok('POST', `/api/party-payments/${old1.id}/apply`, { targetType: 'opening', amount: 400, date: todayStr() }, h.token);
+  await h.ok('POST', `/api/party-payments/${old2.id}/apply`, { targetType: 'opening', amount: 600, date: todayStr() }, h.token);
+
+  d = await h.data();
+  calc = makeClientCalc(d);
+  assert.equal(calc.partyDue('sales', cust.id), 0, 'ZERO double-subtraction after manual apply');
+  assert.equal(calc.openingWritableRemaining('sales', cust.id), 0);
+  assert.equal(d.finance.length, 2, 'NO new cashflow created');
+
+  // After manual apply, GL 1122 & 2203 both clear to 0!
+  let gl2 = await h.postAllGl(book.id);
+  assert.equal(h.bal(gl2.rep, '1122'), 0);
+  assert.equal(h.bal(gl2.rep, '2203'), 0);
+});
+
+test('5. Opening + existing order mixed batch allocation & explicit split', async t => {
+  const h = await startServer(t);
+  const cust = await h.ok('POST', '/api/customers', { name: '混合核销客户', contact: '赵', phone: '13800000005', openingBalance: 1000 }, h.token);
+  const prod = await h.ok('POST', '/api/products', { sku: 'MX-1', name: '混销商品', unit: '件', price: 800, cost: 200 }, h.token);
+  const dt = todayStr();
+  const so = await h.ok('POST', '/api/orders/sales', { partyId: cust.id, date: dt, items: [{ productId: prod.id, qty: 1, price: 800 }] }, h.token);
+
+  const batch = await h.ok('POST', '/api/party-payments/batch', {
+    partyType: 'customer', partyId: cust.id, date: dt, amount: 1200,
+    includeOpening: true, openingAmount: 1000,
+    orderIds: [so.id], allocations: [{ orderId: so.id, amount: 200 }],
+  }, h.token);
+  assert.equal(batch.appliedOrders.length, 2);
+
+  const d = await h.data();
+  const calc = makeClientCalc(d);
+  assert.equal(calc.openingWritableRemaining('sales', cust.id), 0);
+  assert.equal(d.sales.find(x => x.id === so.id).received, 200);
+  assert.equal(calc.partyDue('sales', cust.id), 600);
+  assert.equal(d.finance.length, 1);
+});
+
+test('6 & 7. Two distinct alloc dates, cross-period closed Period 1 immutability, Period 2 non-cash adjustment & unapply', async t => {
+  const h = await startServer(t);
+  // Period 1: 2026-10-01 ~ 2026-10-31; Period 2: 2026-11-01 ~ 2026-12-31
+  const { book, periods } = await h.setupBook(
+    { '1122': { debitCents: 100000 }, '4001': { creditCents: 100000 } },
+    [['2026-10-01', '2026-10-31'], ['2026-11-01', '2026-12-31']],
+    '2026-10-01'
+  );
+  const cust = await h.ok('POST', '/api/customers', { name: '跨期核销客户', contact: '孙', phone: '13800000007', openingBalance: 1000 }, h.token);
+
+  // Receive 1000 unapplied in Period 1 (2026-10-15)
+  const p1Pay = await h.ok('POST', '/api/party-payments', { partyType: 'customer', partyId: cust.id, amount: 1000, date: '2026-10-15' }, h.token);
+  await h.postAllGl(book.id);
+
+  // Close Period 1!
+  await h.ok('POST', `/api/accounting/periods/${periods[0].id}/close`, { version: periods[0].version, idempotencyKey: h.idem() }, h.token);
+  const p1ReportBefore = await h.ok('GET', `/api/accounting/books/${book.id}/report?from=2026-10-01&to=2026-10-31`, undefined, h.token);
+  assert.equal(h.bal(p1ReportBefore, '1122'), 100000);
+  assert.equal(h.bal(p1ReportBefore, '2203'), -100000);
+
+  // Attempting to create/apply/delete in closed Period 1 MUST fail 409
+  assert.equal((await h.req('POST', '/api/party-payments', { partyType: 'customer', partyId: cust.id, targetType: 'opening', amount: 100, date: '2026-10-20' }, h.token)).status, 409);
+  assert.equal((await h.req('POST', `/api/party-payments/${p1Pay.id}/apply`, { targetType: 'opening', amount: 400, date: '2026-10-20' }, h.token)).status, 409);
+  assert.equal((await h.req('DELETE', `/api/party-payments/${p1Pay.id}`, undefined, h.token)).status, 409);
+
+  // Alloc #1 in open Period 2: 400 on 2026-12-05 -> original Period 1 finance MUST stay untouched!
+  const a1 = await h.ok('POST', `/api/party-payments/${p1Pay.id}/apply`, { targetType: 'opening', amount: 400, date: '2026-12-05' }, h.token);
+  assert.equal(a1.originalFinancePreserved, true);
+  let d = await h.data();
+  const finOrig = d.finance.find(f => f.id === p1Pay.financeId);
+  assert.equal(finOrig.category, '客户预收款', 'Period 1 finance category NOT mutated');
+  assert.equal(finOrig.ref, '', 'Period 1 finance ref NOT mutated');
+  const g1 = await h.postAllGl(book.id);
+  assert.equal(h.bal(g1.rep, '1122'), 60000);
+  assert.equal(h.bal(g1.rep, '2203'), -60000);
+  assert.ok(g1.vouchers.some(v => v.sourceKey === `partyPayments:${p1Pay.id}` && v.date === '2026-12-05'), 'JV1 posted on 2026-12-05');
+
+  // Alloc #2 in open Period 2: 600 on 2026-12-20
+  const a2 = await h.ok('POST', `/api/party-payments/${p1Pay.id}/apply`, { targetType: 'opening', amount: 600, date: '2026-12-20' }, h.token);
+  assert.equal(a2.originalFinancePreserved, true);
+  const g2 = await h.postAllGl(book.id);
+  assert.equal(h.bal(g2.rep, '1122'), 0);
+  assert.equal(h.bal(g2.rep, '2203'), 0);
+  assert.ok(g2.vouchers.some(v => v.sourceKey === `partyPayments:${p1Pay.id}` && v.date === '2026-12-20'), 'JV2 posted on 2026-12-20');
+
+  // Verify Period 1 report is 100% UNCHANGED!
+  const p1ReportAfter = await h.ok('GET', `/api/accounting/books/${book.id}/report?from=2026-10-01&to=2026-10-31`, undefined, h.token);
+  assert.deepEqual(p1ReportAfter.rows, p1ReportBefore.rows, 'Period 1 historical report untouched');
+
+  // Unapply alloc #2 (600) on 2026-12-25 (cannot unapply into closed Period 1)
+  assert.equal((await h.req('POST', `/api/party-payments/${p1Pay.id}/unapply`, { index: 1, date: '2026-10-25' }, h.token)).status, 409);
+  const alloc2Id = a2.appliedOrders[1].id;
+  const un = await h.ok('POST', `/api/party-payments/${p1Pay.id}/unapply`, { allocId: alloc2Id, date: '2026-12-25', reason: '误核销回调' }, h.token);
+  assert.equal(un.unappliedAmount, 600);
+  assert.equal(un.remaining, 600);
+  assert.equal(un.openingRemaining, 600);
+  assert.equal(un.originalFinancePreserved, true);
+  assert.equal(un.unapplyHistory.length, 1);
+
+  d = await h.data();
+  const calc = makeClientCalc(d);
+  assert.equal(calc.partyDue('sales', cust.id), 0, 'net partyDue conserved across unapply');
+  assert.equal(d.finance.find(f => f.id === p1Pay.financeId).amount, 1000, 'original cashflow untouched');
+  const g3 = await h.postAllGl(book.id);
+  assert.equal(h.bal(g3.rep, '1122'), 60000);
+  assert.equal(h.bal(g3.rep, '2203'), -60000);
+  assert.ok(g3.vouchers.some(v => v.sourceKey === `partyPayments:${p1Pay.id}` && v.date === '2026-12-25'), 'reversal JV posted on 2026-12-25');
+});
+
+test('8. Negative opening balance (-300) preserved verbatim in net due & credit exposure, not writable', async t => {
+  const h = await startServer(t);
+  const cust = await h.ok('POST', '/api/customers', { name: '负期初客户', contact: '周', phone: '13800000008', openingBalance: -300, creditLimit: 500 }, h.token);
+  assert.equal(cust.openingBalance, -300);
+  assert.equal(cust.openingCurrency, 'CNY');
+
+  const d = await h.data();
+  const calc = makeClientCalc(d);
+  assert.equal(calc.openingNetBalance('sales', cust.id), -300);
+  assert.equal(calc.openingWritableRemaining('sales', cust.id), 0);
+  assert.equal(calc.partyDue('sales', cust.id), -300);
+
+  // Attempting to write off negative opening fails 400
+  const bad = await h.req('POST', '/api/party-payments', { partyType: 'customer', partyId: cust.id, targetType: 'opening', amount: 100, date: todayStr() }, h.token);
+  assert.equal(bad.status, 400);
+
+  // Credit exposure uses -300: order of 700 -> net exposure 400 <= 500 limit -> allowed!
+  const prod = await h.ok('POST', '/api/products', { sku: 'NEG-1', name: '负期初件', unit: '件', price: 700, cost: 100 }, h.token);
+  const soOk = await h.req('POST', '/api/orders/sales', { partyId: cust.id, date: todayStr(), items: [{ productId: prod.id, qty: 1, price: 700 }] }, h.token);
+  assert.equal(soOk.status, 200, JSON.stringify(soOk.body));
+});
+
+test('9. Stable openingCurrency snapshot & two-currency switching (no silent reinterpretation, legacy ambiguous guard)', async t => {
+  const h = await startServer(t);
+  // Customer A created in CNY mode with explicit snapshot
+  const cCny = await h.ok('POST', '/api/customers', { name: '人民币期初客户', contact: 'A', phone: '13800000091', openingBalance: 1000 }, h.token);
+  assert.equal(cCny.openingCurrency, 'CNY');
+  // Legacy customer simulating unlabeled openingBalance from older DB (remove openingCurrency via import/meta trick? create with 0 then check via PUT with explicit empty + FX switch)
+  const cUsd = await h.ok('POST', '/api/customers', { name: '美元期初客户', contact: 'B', phone: '13800000092', openingBalance: 500, openingCurrency: 'USD' }, h.token);
+  assert.equal(cUsd.openingCurrency, 'USD');
+
+  // Enable USD FX (rate 1 CNY = 0.14 USD)
+  await h.ok('PUT', '/api/settings', { currency: { purchase: 'CNY', sales: 'USD', rate: 0.14 } }, h.token);
+
+  // CNY customer MUST remain CNY even after global FX switched to USD!
+  const d = await h.data();
+  assert.equal(d.customers.find(x => x.id === cCny.id).openingCurrency, 'CNY');
+  const crossFail = await h.req('POST', '/api/party-payments', { partyType: 'customer', partyId: cCny.id, targetType: 'opening', currency: 'USD', amount: 100, date: todayStr() }, h.token);
+  assert.equal(crossFail.status, 409, 'cross-currency write-off blocked');
+  const cnyOk = await h.ok('POST', '/api/party-payments', { partyType: 'customer', partyId: cCny.id, targetType: 'opening', currency: 'CNY', amount: 1000, date: todayStr() }, h.token);
+  assert.equal(cnyOk.openingRemaining, 0);
+
+  // Disabling FX is blocked by unsettled USD opening 500!
+  const disFail = await h.req('PUT', '/api/settings', { currency: null }, h.token);
+  assert.equal(disFail.status, 409);
+  assert.match(disFail.body.error, /期初应收/);
+  // Writing off USD opening 500 clears fxUnsettled
+  await h.ok('POST', '/api/party-payments', { partyType: 'customer', partyId: cUsd.id, targetType: 'opening', currency: 'USD', amount: 500, date: todayStr() }, h.token);
+  await h.ok('PUT', '/api/settings', { currency: null }, h.token);
+});
+
+test('10 & 11. GL missing opening balance fails explicitly without auto-fabricating; openingBalance edit guard', async t => {
+  const h = await startServer(t);
+  const { book } = await h.setupBook({}); // ZERO GL opening balances!
+  const cust = await h.ok('POST', '/api/customers', { name: '无总账期初客户', contact: 'M', phone: '13800000101', openingBalance: 1000 }, h.token);
+  const r = await h.ok('POST', '/api/party-payments', { partyType: 'customer', partyId: cust.id, targetType: 'opening', amount: 400, date: todayStr() }, h.token);
+  assert.ok(r.glWarnings.length >= 1, 'business API returns non-blocking glWarnings');
+  assert.match(r.glWarnings[0], /尚未录入/);
+
+  const gen = await h.ok('POST', `/api/accounting/books/${book.id}/generate`, { idempotencyKey: h.idem() }, h.token);
+  assert.ok(gen.errors.some(e => /未录入应收账款/.test(e.message)), JSON.stringify(gen.errors));
+  const bookAfter = (await h.ok('GET', '/api/accounting/books', undefined, h.token)).find(b => b.id === book.id);
+  assert.deepEqual(bookAfter.openingBalances || {}, {}, 'GL opening balances NOT auto-populated');
+
+  // Edit guard: cannot lower openingBalance below applied 400
+  const shrinkBad = await h.req('PUT', `/api/customers/${cust.id}`, { ...cust, openingBalance: 300 }, h.token);
+  assert.equal(shrinkBad.status, 409);
+  const growOk = await h.ok('PUT', `/api/customers/${cust.id}`, { ...cust, openingBalance: 1200 }, h.token);
+  assert.equal(growOk.openingBalance, 1200);
+});
+
+test('12. Legacy ambiguous opening currency after FX history cannot be guessed until explicitly saved; backup preserves data', async t => {
+  const h = await startServer(t);
+  const cust = await h.ok('POST', '/api/customers', { name: '旧账无币种客户', contact: 'L', phone: '13800000121', openingBalance: 0 }, h.token);
+  await h.ok('PUT', '/api/settings', { currency: { purchase: 'CNY', sales: 'USD', rate: 0.14 } }, h.token);
+  await h.ok('PUT', '/api/settings', { currency: null }, h.token);
+  const legacySaved = await h.ok('PUT', `/api/customers/${cust.id}`, { ...cust, openingBalance: 500, openingCurrency: '' }, h.token);
+  assert.equal(legacySaved.openingCurrency, 'CNY', 'newly set non-zero openingBalance gets explicit CNY snapshot');
+
+  // Test TRUE legacy unlabeled customer restored from an older backup while FX history exists
+  const bakBefore = await h.ok('GET', '/api/backup', undefined, h.token);
+  const legacyId = 'legacy-cust-001';
+  bakBefore.data.customers.push({ id: legacyId, name: '真旧版无币种客户', contact: 'O', phone: '13800000122', openingBalance: 1000, createdAt: todayStr() });
+  await h.ok('POST', '/api/restore', bakBefore, h.token);
+  // Attempting opening write-off on unlabeled legacy customer while FX history exists MUST fail 409 (never guess!)
+  const ambigRes = await h.req('POST', '/api/party-payments', { partyType: 'customer', partyId: legacyId, targetType: 'opening', amount: 400, date: todayStr() }, h.token);
+  assert.equal(ambigRes.status, 409, 'ambiguous legacy openingCurrency blocked');
+  assert.match(ambigRes.body.error, /期初币种/);
+  // Once user explicitly confirms openingCurrency='CNY', write-off succeeds!
+  const confirmed = await h.ok('PUT', `/api/customers/${legacyId}`, { name: '真旧版无币种客户', contact: 'O', phone: '13800000122', openingBalance: 1000, openingCurrency: 'CNY' }, h.token);
+  assert.equal(confirmed.openingCurrency, 'CNY');
+  await h.ok('POST', '/api/party-payments', { partyType: 'customer', partyId: legacyId, targetType: 'opening', amount: 400, date: todayStr() }, h.token);
+
+  // Backup/restore preserves opening write-off & unapply history cleanly
+  const r = await h.ok('POST', '/api/party-payments', { partyType: 'customer', partyId: cust.id, targetType: 'opening', amount: 200, date: todayStr() }, h.token);
+  await h.ok('POST', `/api/party-payments/${r.id}/unapply`, { allocId: r.appliedOrders[0].id, date: todayStr(), reason: '备份测试' }, h.token);
+  const bak = await h.ok('GET', '/api/backup', undefined, h.token);
+  assert.ok(bak.data.partyPayments.find(p => p.id === r.id).unapplyHistory.length === 1);
+  assert.equal(bak.data.customers.find(c => c.id === cust.id).openingCurrency, 'CNY');
+});
+
+test('13. Client statementData VM: positive opening (1000 - 400 - 600 = 0, zero double-subtraction) & negative opening (-300)', () => {
+  const fnStart = HTML.indexOf('function statementData(');
+  const fnEnd = HTML.indexOf('function buildFilteredStatement(');
+  assert.ok(fnStart > 0 && fnEnd > fnStart, 'found statementData');
+  const helperStart = HTML.indexOf('const ppAllocs = p =>');
+  const helperEnd = HTML.indexOf('// 粮食单据按显式关联档案');
+  const runStmt = (db, name, from, to) => {
+    const ctx = vm.createContext({
+      db,
+      ORD: {
+        sales: { db: 'sales', party: 'customers', partyKey: 'customerId', paidKey: 'received', doc: '销售单', payWord: '收款' },
+        purchase: { db: 'purchases', party: 'suppliers', partyKey: 'supplierId', paidKey: 'paid', doc: '采购单', payWord: '付款' },
+        salesReturn: { db: 'salesReturns', party: 'customers', partyKey: 'customerId', paidKey: 'refunded', doc: '销售退货' },
+        purchaseReturn: { db: 'purchaseReturns', party: 'suppliers', partyKey: 'supplierId', paidKey: 'refunded', doc: '采购退货' },
+      },
+      can: () => true,
+      sum: (arr, fn) => arr.reduce((s, x) => s + (Number(fn(x)) || 0), 0),
+      byId: (arr, id) => (arr || []).find(x => x.id === id) || null,
+      currencyFor: () => 'CNY',
+      salesCurrency: () => 'CNY',
+      convertCurrency: amt => amt,
+      orderTotal: () => 0,
+      unpaidOf: () => 0,
+      acctName: () => '银行存款',
+      _isRetPosted: () => true,
+      _payMeta: () => null,
+      _invMeta: () => null,
+      _matchPay: () => true,
+      statementIdentity: () => null,
+      grainPartyDue: () => 0,
+      repairPartyDue: () => 0,
+      retUnpaid: () => 0,
+    });
+    vm.runInContext(HTML.slice(helperStart, helperEnd) + '\n' + HTML.slice(fnStart, fnEnd), ctx);
+    return ctx.statementData(name, from, to, 'sale', 'order', 'all');
+  };
+
+  // Positive opening 1000 with two opening write-offs 400 + 600
+  const dbPos = {
+    settings: {},
+    customers: [{ id: 'c1', name: '对账客户', openingBalance: 1000, openingCurrency: 'CNY' }],
+    suppliers: [], sales: [], purchases: [], salesReturns: [], purchaseReturns: [],
+    stockDocs: [], repairOrders: [], finance: [],
+    partyPayments: [
+      { id: 'p1', partyType: 'customer', partyId: 'c1', amount: 400, currency: 'CNY', date: '2026-12-05', account: 'bank', appliedOrders: [{ id: 'a1', targetType: 'opening', no: '期初应收', amount: 400, date: '2026-12-05' }] },
+      { id: 'p2', partyType: 'customer', partyId: 'c1', amount: 600, currency: 'CNY', date: '2026-12-20', account: 'bank', appliedOrders: [{ id: 'a2', targetType: 'opening', no: '期初应收', amount: 600, date: '2026-12-20' }] },
+    ],
+  };
+  const sPos = runStmt(dbPos, '对账客户', '2026-12-01', '2026-12-31');
+  assert.equal(sPos.acc.length, 1);
+  assert.equal(sPos.acc[0].open, 1000);
+  assert.equal(sPos.acc[0].close, 0, 'closing balance must be 0 (NO double-subtraction!)');
+  assert.equal(sPos.acc[0].openBal, 1000);
+  assert.equal(sPos.acc[0].openApplied, 1000);
+  assert.equal(sPos.acc[0].openRem, 0);
+  assert.equal(sPos.acc[0].unapplied, 0);
+  assert.ok(sPos.acc[0].ev.every(e => e.text.includes('期初应收核销')));
+
+  // Negative opening -300
+  const dbNeg = {
+    settings: {},
+    customers: [{ id: 'c2', name: '负期初对账', openingBalance: -300, openingCurrency: 'CNY' }],
+    suppliers: [], sales: [], purchases: [], salesReturns: [], purchaseReturns: [],
+    stockDocs: [], repairOrders: [], finance: [], partyPayments: [],
+  };
+  const sNeg = runStmt(dbNeg, '负期初对账', '2026-12-01', '2026-12-31');
+  assert.equal(sNeg.acc[0].open, -300);
+  assert.equal(sNeg.acc[0].close, -300);
+  assert.equal(sNeg.acc[0].openBal, -300);
+  assert.equal(sNeg.acc[0].openRem, 0);
+});

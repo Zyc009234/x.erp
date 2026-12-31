@@ -235,7 +235,17 @@ exports.createAccounting = function(d) {
     if(col==='stockDocs')return {depositAppliedCents:depositApplication(o),col,id:o.id,no:o.no,date:o.date,active:o.status==='正常',dir:o.dir,type:o.type,misentryReversal:!!(o.misentryCorrection&&o.misentryCorrection.mode==='source_reversal_draft'),srcOrderKind:o.srcOrderKind||'',srcOrderId:o.srcOrderId||'',projectId:o.projectId||'',wh:o.wh,productionOrderId:o.productionOrderId||'',items:o.items.map((i,k)=>({productId:i.productId,qty:i.qty,price:i.price,sale:i.sale??(o.srcOrderKind==='salesReturn'?legacyReturnSale(o,i,k):undefined),sourceLine:i.sourceLine,tax:i.tax||null})),sourceParty:(()=>{const col={sales:'sales',purchase:'purchases',salesReturn:'salesReturns',purchaseReturn:'purchaseReturns'}[o.srcOrderKind];const source=col?get(col,o.srcOrderId):null;return source?{customerId:source.customerId,supplierId:source.supplierId}:{};})(),legacyFreight:legacyFreight(o),order:o.srcOrderKind==='sales'?get('sales',o.srcOrderId):null};
     if(col==='finance')return {currency:fx.finance(settings(),o),col,id:o.id,date:o.date,active:o.amount>0,nonCash:!!o.nonCash,amount:o.amount,type:o.type,category:o.category,account:o.account,method:o.method,ref:o.partyType?'':o.ref,partyType:o.partyType||'',partyId:o.partyId||'',exp:o.exp||'',advanceId:o.exp?get('expenses',o.exp)?.advanceId||'':'',sourceParty:(()=>{for(const [col,category,key]of [['sales','销售定金','customerId'],['sales','销售收款','customerId'],['salesReturns','销售退款','customerId'],['purchases','采购付款','supplierId'],['purchaseReturns','采购退款','supplierId']])if(o.category===category&&o.ref){const source=list(col).find(x=>x.no===o.ref);if(source)return {[key]:source[key]};}return {};})()};
     if(col==='expenses')return {col,id:o.id,no:o.no,date:o.date,active:['已批准','部分付款','已付款'].includes(o.status),amount:o.amount,lines:o.lines};
-    if(col==='partyPayments')return {currency:o.currency||(o.partyType==='customer'?fx.sales(settings()):'CNY'),col,id:o.id,date:o.date,active:true,partyType:o.partyType,partyId:o.partyId,amount:(o.appliedOrders|| (o.appliedOrderId?[{amount:o.amount}]:[])).reduce((a,x)=>a+x.amount,0)};
+    if(col==='partyPayments'){
+      const allocs=Array.isArray(o.appliedOrders)&&o.appliedOrders.length
+        ? o.appliedOrders
+        : (o.appliedOrderId?[{targetType:'order',orderId:o.appliedOrderId,amount:o.amount,date:o.date}]:[]);
+      const openingAmount=allocs.filter(a=>a&&a.targetType==='opening').reduce((s,a)=>s+(+a.amount||0),0);
+      const orderAmount=allocs.filter(a=>!a||a.targetType!=='opening').reduce((s,a)=>s+(+a.amount||0),0);
+      const allocDates=allocs.map(a=>String(a?.date||'').slice(0,10)).filter(Boolean).sort();
+      const effDate=String(o.lastAllocDate||'').slice(0,10)||(allocDates.length?allocDates[allocDates.length-1]:'')||o.date;
+      const cur=o.currency||(o.partyType==='customer'?fx.sales(settings()):'CNY');
+      return {currency:cur,col,id:o.id,date:effDate>=o.date?effDate:o.date,paymentDate:o.date,active:true,partyType:o.partyType,partyId:o.partyId,amount:+(orderAmount+openingAmount).toFixed(2),orderAmount:+orderAmount.toFixed(2),openingAmount:+openingAmount.toFixed(2)};
+    }
     if(col==='acctTransfers')return {col,id:o.id,date:o.date,active:true,from:o.from,to:o.to,amount:o.amount};
   }
   function capture(col,o,latest){
@@ -326,7 +336,17 @@ exports.createAccounting = function(d) {
     }else if(s.col==='expenses'){
       const amount=m.cents(s.amount);row('expense',amount,0);row('otherPayable',0,amount);
     }else if(s.col==='partyPayments'){
-      const amount=m.cents(s.amount),currency=s.currency||(s.partyType==='customer'?fx.sales(settings()):'CNY');row(s.partyType==='supplier'?'payable':'preReceipt',amount,0,aux,undefined,currency);row(s.partyType==='supplier'?'prepay':'receivable',0,amount,aux,undefined,currency);
+      const amount=m.cents(s.amount),currency=s.currency||(s.partyType==='customer'?fx.sales(settings()):'CNY');
+      if((s.openingAmount||0)>0.001){
+        const role=s.partyType==='supplier'?'payable':'receivable';
+        const subCode=book.rules[role]||fail('未配置核算科目：'+role);
+        const side=s.partyType==='supplier'?'credit':'debit';
+        const openCents=bookSubjectOpeningCents(book,subCode,side);
+        if(openCents<=0)fail(`账簿「${book.name}」未录入${s.partyType==='supplier'?'应付账款':'应收账款'}（${subCode}）期初余额，请先在总账期初余额中核对录入后再生成期初核销凭证（系统不会自动补录期初）`);
+        const cumOpenCents=cumulativeOpeningWriteoffCents(book,s.partyType);
+        if(cumOpenCents>openCents)fail(`账簿「${book.name}」${s.partyType==='supplier'?'应付账款':'应收账款'}（${subCode}）期初余额不足（已录入 ${(openCents/100).toFixed(2)}，累计期初核销 ${(cumOpenCents/100).toFixed(2)}），请先核对总账期初余额`);
+      }
+      row(s.partyType==='supplier'?'payable':'preReceipt',amount,0,aux,undefined,currency);row(s.partyType==='supplier'?'prepay':'receivable',0,amount,aux,undefined,currency);
     }else if(s.col==='acctTransfers'){
       const amount=m.cents(s.amount);row('bank',amount,0,{accountId:s.to},bank(s.to));row('bank',0,amount,{accountId:s.from},bank(s.from));
     }
@@ -473,7 +493,65 @@ exports.createAccounting = function(d) {
       }
     }
   }
+  function bookSubjectOpeningCents(book,subjectCode,side){
+    const obs=book.openingBalances&&typeof book.openingBalances==='object'?book.openingBalances:{};
+    const ob=obs[subjectCode]||{};
+    let dr=Math.round(Number(ob.debitCents)||0),cr=Math.round(Number(ob.creditCents)||0);
+    for(const v of list('glVouchers')){
+      if(v.bookId!==book.id||v.status!=='posted'||v.kind!=='opening')continue;
+      for(const l of v.lines||[]){
+        if(l.subjectCode!==subjectCode)continue;
+        dr+=Math.round(Number(l.debitCents)||0);
+        cr+=Math.round(Number(l.creditCents)||0);
+      }
+    }
+    return side==='credit'?(cr-dr):(dr-cr);
+  }
+  function cumulativeOpeningWriteoffCents(book,partyType){
+    let total=0;
+    for(const p of list('partyPayments')){
+      if(p.partyType!==partyType)continue;
+      const allocs=Array.isArray(p.appliedOrders)?p.appliedOrders:[];
+      const openAmt=allocs.filter(a=>a&&a.targetType==='opening').reduce((s,a)=>s+(+a.amount||0),0);
+      if(openAmt<=0.001)continue;
+      const pCur=p.currency||(partyType==='customer'?fx.sales(settings()):'CNY');
+      try{total+=fx.convertCents(m.cents(openAmt),pCur,book.currency,settings(),p.exchangeRate||0);}
+      catch{total+=m.cents(openAmt);}
+    }
+    return total;
+  }
+  function openingGlWarnings(partyType){
+    const books=list('glBooks').filter(b=>b.enabled!==false);
+    if(!books.length)return [];
+    const role=partyType==='supplier'?'payable':'receivable';
+    const side=partyType==='supplier'?'credit':'debit';
+    const label=partyType==='supplier'?'应付账款':'应收账款';
+    const out=[];
+    for(const book of books){
+      const subCode=book.rules?.[role]||'';
+      if(!subCode){out.push(`总账账簿「${book.name}」未配置${label}对应科目，生成凭证前请先检查科目映射。`);continue;}
+      const openCents=bookSubjectOpeningCents(book,subCode,side);
+      const cumCents=cumulativeOpeningWriteoffCents(book,partyType);
+      if(openCents<=0){
+        out.push(`总账账簿「${book.name}」尚未录入${label}（${subCode}）期初余额；系统不会自动补录期初或造凭证，请核对后再生成凭证。`);
+      }else if(cumCents>openCents){
+        out.push(`总账账簿「${book.name}」${label}（${subCode}）期初余额（${(openCents/100).toFixed(2)}）小于累计期初核销额（${(cumCents/100).toFixed(2)}），请先核对总账期初。`);
+      }
+    }
+    return out;
+  }
+  function isDateInClosedPeriod(docDate){
+    if(!docDate)return false;
+    const dt=date(docDate);
+    const books=list('glBooks').filter(b=>b.enabled!==false);
+    if(!books.length)return false;
+    const allPeriods=list('glPeriods');
+    for(const book of books){
+      if(allPeriods.some(p=>p.bookId===book.id&&p.status==='closed'&&p.start<=dt&&p.end>=dt))return true;
+    }
+    return false;
+  }
   function validateRestore(){for(const v of list('glVouchers')){const book=bookOf(v.bookId);const period=get('glPeriods',v.periodId);if(!period||period.bookId!==book.id||v.date<period.start||v.date>period.end)fail('备份凭证期间关联无效');const dr=v.lines.reduce((a,l)=>a+BigInt(l.debitCents),0n),cr=v.lines.reduce((a,l)=>a+BigInt(l.creditCents),0n);if(dr!==cr||v.lines.some(l=>!Number.isSafeInteger(l.debitCents)||!Number.isSafeInteger(l.creditCents)||l.debitCents<0||l.creditCents<0||!(l.debitCents>0^l.creditCents>0)||!subjects(book.id).some(s=>s.code===l.subjectCode)))fail('备份凭证借贷或科目无效');}}
   if(list('glBooks').length)d.tx(backfillSources);
-  return {capture,beforeDelete,removed,validateRestore,assertDateNotInClosedPeriod};
+  return {capture,beforeDelete,removed,validateRestore,assertDateNotInClosedPeriod,isDateInClosedPeriod,openingGlWarnings,bookSubjectOpeningCents};
 };

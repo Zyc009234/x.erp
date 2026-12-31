@@ -2632,9 +2632,40 @@ const unpaidOf = (kind, o) => +(orderTotal(o) - (o[ORD[kind].paidKey] || 0)).toF
 const isReturnPosted = r => !!(r && ['已入库', '已出库'].includes(r.status));
 const retUnpaid = (kind, pid) => { const R = ORD[kind + 'Return']; return sum((db[R.db] || []).filter(r => isReturnPosted(r) && (!pid || r[R.partyKey] === pid)), r => unpaidOf(kind + 'Return', r)); };
 const retPendingUnpaid = (kind, pid) => { const R = ORD[kind + 'Return']; return sum((db[R.db] || []).filter(r => ['待入库', '待出库'].includes(r.status) && (!pid || r[R.partyKey] === pid)), r => unpaidOf(kind + 'Return', r)); };
-const ppAllocs = p => (Array.isArray(p.appliedOrders) && p.appliedOrders.length) ? p.appliedOrders : (p.appliedOrderId ? [{orderId:p.appliedOrderId, no:p.appliedOrderNo || '', amount:+p.amount || 0, date:p.date}] : []);
+const ppAllocs = p => (Array.isArray(p.appliedOrders) && p.appliedOrders.length) ? p.appliedOrders.map(a => ({ ...a, targetType: a.targetType === 'opening' ? 'opening' : 'order' })) : (p.appliedOrderId ? [{targetType:'order', orderId:p.appliedOrderId, no:p.appliedOrderNo || '', amount:+p.amount || 0, date:p.date}] : []);
 const ppApplied = p => +sum(ppAllocs(p), a => +a.amount || 0).toFixed(2);
+const ppOpeningApplied = p => +sum(ppAllocs(p).filter(a => a.targetType === 'opening'), a => +a.amount || 0).toFixed(2);
 const ppRemaining = p => +Math.max(0, (+p.amount || 0) - ppApplied(p)).toFixed(2);
+const partyOpeningApplied = (kind, pid) => {
+  const pt = kind === 'sales' ? 'customer' : 'supplier';
+  if (!pid) return sum((db.partyPayments || []).filter(p => p.partyType === pt), ppOpeningApplied);
+  return +sum((db.partyPayments || []).filter(p => p.partyType === pt && p.partyId === pid), ppOpeningApplied).toFixed(2);
+};
+const partyOpeningCurrencyInfo = (kind, party) => {
+  const s = db.settings || {};
+  const raw = String(party?.openingCurrency || '').trim().toUpperCase();
+  if (raw) return { currency: raw, explicit: true, ambiguous: false };
+  if (kind === 'purchase') return { currency: 'CNY', explicit: true, ambiguous: false };
+  const bal = +(+(party?.openingBalance || 0)).toFixed(2);
+  if (bal === 0) return { currency: salesCurrency(), explicit: false, ambiguous: false };
+  const hasFxHistory = !!(s?.currency?.sales || s?.legacySalesCurrency || (s?.historicalRates && Object.keys(s.historicalRates).length > 0));
+  if (hasFxHistory) return { currency: '', explicit: false, ambiguous: true };
+  return { currency: 'CNY', explicit: false, ambiguous: false };
+};
+const partyOpeningWritableRemaining = (kind, pid) => {
+  const C = ORD[kind], p = pid ? byId(db[C.party], pid) : null;
+  if (!p) return pid ? 0 : +sum(db[C.party], x => partyOpeningWritableRemaining(kind, x.id)).toFixed(2);
+  const ob = +(+p.openingBalance || 0).toFixed(2);
+  if (ob <= 0) return 0;
+  return +Math.max(0, ob - partyOpeningApplied(kind, pid)).toFixed(2);
+};
+const partyOpeningNetBalance = (kind, pid) => {
+  const C = ORD[kind];
+  if (!pid) return +sum(db[C.party], p => (+p.openingBalance || 0) - partyOpeningApplied(kind, p.id)).toFixed(2);
+  const p = byId(db[C.party], pid);
+  if (!p) return 0;
+  return +((+p.openingBalance || 0) - partyOpeningApplied(kind, pid)).toFixed(2);
+};
 const unappliedParty = (kind, pid) => sum((db.partyPayments || []).filter(p => p.partyType === (kind === 'sales' ? 'customer' : 'supplier') && (!pid || p.partyId === pid)), ppRemaining);
 // 粮食单据按显式关联档案（partyId / stationId / splits[].customerId）归集到客户/供应商台账，绝不按姓名或金额猜测；待结余额与粮食模块结算台账一致
 // A new db snapshot invalidates the index. Round cumulative shares to conserve cents.
@@ -2762,7 +2793,7 @@ function grainUnlinkedDocs(type) {
 }
 const repairUnpaid = r => r && r.status !== '已作废' ? Math.max(0, +((+r.totalAmount || 0) - (+r.paid || 0)).toFixed(2)) : 0;
 const repairPartyDue = pid => +sum((db.repairOrders || []).filter(r => r.status !== '已作废' && (!pid ? true : r.customerId === pid)), repairUnpaid).toFixed(2);
-const partyDue = (kind, pid) => { const C = ORD[kind], openBal = pid ? (+((byId(db[C.party], pid) || {}).openingBalance) || 0) : sum(db[C.party], p => +p.openingBalance || 0); return +(openBal + sum(db[C.db].filter(o => o.status !== '已作废' && (!pid || o[C.partyKey] === pid)), o => unpaidOf(kind, o)) - retUnpaid(kind, pid) - unappliedParty(kind, pid) + grainPartyDue(kind, pid) + (kind === 'sales' ? (typeof grainInCurrency === 'function' ? grainInCurrency('sales', repairPartyDue(pid)) : repairPartyDue(pid)) : 0)).toFixed(2); };
+const partyDue = (kind, pid) => { const C = ORD[kind], openNet = typeof partyOpeningNetBalance === 'function' ? partyOpeningNetBalance(kind, pid) : (pid ? (+((byId(db[C.party], pid) || {}).openingBalance) || 0) : sum(db[C.party], p => +p.openingBalance || 0)); return +(openNet + sum(db[C.db].filter(o => o.status !== '已作废' && (!pid || o[C.partyKey] === pid)), o => unpaidOf(kind, o)) - retUnpaid(kind, pid) - unappliedParty(kind, pid) + grainPartyDue(kind, pid) + (kind === 'sales' ? (typeof grainInCurrency === 'function' ? grainInCurrency('sales', repairPartyDue(pid)) : repairPartyDue(pid)) : 0)).toFixed(2); };
 const isSalesKind = kind => kind === 'sales' || kind === 'salesReturn';
 const lineDoneQty = (kind, o, i) => {
   if (i.fulfilledQty != null) return +i.fulfilledQty || 0;
@@ -4819,7 +4850,7 @@ const ENT = {
   customers: {title:'客户', fields:[
     {n:'name', l:'客户名称', req:1, span:1}, {n:'contact', l:'联系人', req:1}, {n:'phone', l:'联系电话', req:1}, {n:'email', l:'邮箱'},
     {n:'paymentDays',l:'约定账期（天，0 为现结）',type:'number'},{n:'creditLimit',l:'信用额度（元，0 为不限制；需财务权限修改）',type:'number',money:1},
-    {n:'level', l:'客户等级（可选择或直接输入）', type:'combo', opts:() => custLevels(), ph:'如：VIP、批发、零售'}, {n:'openingBalance', l:'期初应收（元，选填）', type:'number', money:1, ph:'接管旧账时填写客户还欠多少'}, {n:'address', l:'地址', span:1},
+    {n:'level', l:'客户等级（可选择或直接输入）', type:'combo', opts:() => custLevels(), ph:'如：VIP、批发、零售'}, {n:'openingBalance', l:'期初应收（正数=欠款，负数=历史预收，选填）', type:'number', money:1, ph:'接管旧账时填写客户期初余额'}, {n:'openingCurrency', l:'期初币种（多币种核销基准）', type:'select', money:1, opts:() => [['', '按当前默认自动快照'], ...['CNY', 'USD', 'EUR', 'HKD', 'JPY', 'GBP', 'KRW', 'SGD', 'AUD', 'PHP'].map(c => [c, c])]}, {n:'address', l:'地址', span:1},
     {n:'invoiceTitle', l:'开票抬头（选填，留空默认用客户名称）'}, {n:'invoiceReq', l:'默认开票要求', type:'select', opts:[['', '需要开票（默认）'], ['不开票', '不开票'], ['先票后款', '先票后款'], ['款后可开', '款后可开'], ['等通知开票', '等通知开票']]}, {n:'defaultTaxRate', l:'默认销售税率 %（选填，覆盖公司默认）', type:'number', ph:'留空继承公司默认'}, {n:'taxId', l:'纳税人识别号 / 税号（选填）'}, {n:'bankName', l:'开户银行（选填）'}, {n:'bankAccount', l:'银行账号（选填）'}, {n:'regAddress', l:'开票注册地址（选填）'}, {n:'regPhone', l:'开票注册电话（选填）'},
     {n:'remark', l:'备注', type:'textarea', span:1},
     {n:'bizLicense', l:'营业执照号（选填）', med:1}, {n:'licenseNo', l:'经营许可证 / 备案号（选填）', span:1, med:1}, {n:'licenseExp', l:'许可证有效期至（选填）', type:'date', med:1},
@@ -4827,7 +4858,7 @@ const ENT = {
   suppliers: {title:'供应商', fields:[
     {n:'name', l:'供应商名称', req:1, span:1}, {n:'contact', l:'联系人', req:1}, {n:'phone', l:'联系电话', req:1}, {n:'email', l:'邮箱'},
     {n:'paymentDays',l:'约定账期（天）',type:'number'},
-    {n:'category', l:'主营类目（可选择或直接输入）', type:'combo', opts:() => supCats(), ph:'如：钢材、五金、包装材料'}, {n:'openingBalance', l:'期初应付（元，选填）', type:'number', money:1, ph:'接管旧账时填写还欠供应商多少'}, {n:'address', l:'地址', span:1},
+    {n:'category', l:'主营类目（可选择或直接输入）', type:'combo', opts:() => supCats(), ph:'如：钢材、五金、包装材料'}, {n:'openingBalance', l:'期初应付（正数=欠款，负数=历史预付，选填）', type:'number', money:1, ph:'接管旧账时填写供应商期初余额'}, {n:'address', l:'地址', span:1},
     {n:'invoiceTitle', l:'开票抬头（选填，留空默认用供应商名称）'}, {n:'taxId', l:'纳税人识别号 / 税号（选填）'}, {n:'bankName', l:'开户银行（选填）'}, {n:'bankAccount', l:'银行账号（选填）'}, {n:'regAddress', l:'开票注册地址（选填）'}, {n:'regPhone', l:'开票注册电话（选填）'},
     {n:'remark', l:'备注', type:'textarea', span:1},
     {n:'bizLicense', l:'营业执照号（选填）', med:1}, {n:'licenseNo', l:'生产 / 经营许可证号（选填）', span:1, med:1}, {n:'licenseExp', l:'许可证有效期至（选填）', type:'date', med:1},
@@ -8436,7 +8467,7 @@ function salesPrintPage(o, { showMoney, tpl, items, offset = 0, page = 1, pages 
   const value = key => { const v = d.meta[key]; return Array.isArray(v) ? v[1] || '' : v || ''; };
   const fullAmount = sum(d.items, i => i.amount), pageAmount = sum(rows, i => i.amount);
   const due = typeof orderTotal === 'function' ? orderTotal(full) : fullAmount - (d.discount || 0) + (d.shippingFee || 0);
-  const allocated = new Set((db.partyPayments||[]).filter(p=>(p.appliedOrders||[]).some(a=>a.orderId===full.id) || p.appliedOrderId===full.id).map(p=>p.financeId));
+  const allocated = new Set((db.partyPayments||[]).filter(p=>(p.appliedOrders||[]).some(a=>a.targetType!=='opening'&&a.orderId===full.id) || p.appliedOrderId===full.id).map(p=>p.financeId));
   const receipt = (db.finance || []).filter(f => f.type === 'income' && (f.ref === full.no || allocated.has(f.id)));
   const accounts = [...new Set(receipt.map(f => acctName(f)).filter(name => name && name !== '-'))].join('、') || '—';
   const configured=tpl.cols?.length?tpl.cols:SALES_PRINT_COLUMNS.map(([k,label])=>({k,label,on:true}));
@@ -11019,13 +11050,17 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
     const refundsAll = (db.finance || []).filter(f => allRetNos.has(f.ref) && f.category === (kind === 'sales' ? '销售退款' : '采购退款'));
     const recCur = (x, map) => x.currency || (map && map.get(x.ref)) || defaultCur;
     const partyOpenBal = dualRoleCompat ? 0 : (+party.openingBalance || 0);
+    const openCurInfo = dualRoleCompat ? { currency: defaultCur, explicit: true, ambiguous: false } : (typeof partyOpeningCurrencyInfo === 'function' ? partyOpeningCurrencyInfo(kind, party) : { currency: party.openingCurrency || defaultCur, explicit: !!party.openingCurrency, ambiguous: false });
+    const openCur = openCurInfo.currency || defaultCur;
+    const partyOpenApplied = dualRoleCompat ? 0 : (typeof partyOpeningApplied === 'function' ? partyOpeningApplied(kind, party.id) : 0);
+    const partyOpenRem = dualRoleCompat ? 0 : (typeof partyOpeningWritableRemaining === 'function' ? partyOpeningWritableRemaining(kind, party.id) : (partyOpenBal > 0 ? partyOpenBal : 0));
     const curSet = new Set();
     ordersAllRaw.forEach(o => curSet.add(o.currency || defaultCur));
     retsNonVoidRaw.forEach(o => curSet.add(o.currency || defaultCur));
     paysAll.forEach(f => curSet.add(recCur(f, orderCurByNo)));
     refundsAll.forEach(f => curSet.add(recCur(f, retCurByNo)));
     ppsAll.forEach(p => curSet.add(p.currency || defaultCur));
-    if (!curSet.size || partyOpenBal !== 0) curSet.add(defaultCur);
+    if (!curSet.size || partyOpenBal !== 0) curSet.add(openCur);
     const buckets = [...curSet].sort((a, b) => (a === defaultCur ? -1 : b === defaultCur ? 1 : a.localeCompare(b)));
     const primaryCur = buckets.includes(defaultCur) ? defaultCur : buckets[0];
     const repairsAllFull = kind === 'sales' ? (db.repairOrders || []).filter(r => r.customerId === party.id && r.status !== '已作废') : [];
@@ -11047,7 +11082,10 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
       const repairNos = new Set(repairsAll.map(r => r.no));
       const repairPays = includeRepairs ? (db.finance || []).filter(f => repairNos.has(f.ref) && f.category === '维修收款') : [];
       const repairRefunds = includeRepairs ? (db.finance || []).filter(f => repairNos.has(f.ref) && f.category === '维修退款') : [];
-      const openBal = accCur === primaryCur ? partyOpenBal : 0;
+      const openBal = accCur === openCur ? partyOpenBal : 0;
+      const openAppliedAcc = accCur === openCur ? partyOpenApplied : 0;
+      const openRemAcc = accCur === openCur ? partyOpenRem : 0;
+      const unappliedAcc = +sum(pps, typeof ppRemaining === 'function' ? ppRemaining : (p => Math.max(0, (+p.amount || 0) - sum((typeof ppAllocs === 'function' ? ppAllocs(p) : []), a => +a.amount || 0)))).toFixed(2);
       const open = openBal + sum(orders.filter(o => o._d < from), o=>o._amount) + sum(repairsAll.filter(r => r.date < from), r => toAccCur(r.totalAmount)) - sum(pays.filter(f => f.date < from), f => f.amount) - sum(repairPays.filter(f => f.date < from), f => toAccCur(f.amount)) + sum(repairRefunds.filter(f => f.date < from), f => toAccCur(f.amount)) - sum(pps.filter(p => p.date < from), p => +p.amount || 0) - sum(rets.filter(o => o._d < from), o=>o._amount) + sum(refunds.filter(f => f.date < from), f => f.amount);
       const inP = x => (x._d || x.date) >= from && (x._d || x.date) <= to;
       const repairFeeDesc = r => {
@@ -11070,6 +11108,10 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
         const baseText = (kind === 'sales' ? '往来收款' : '往来付款') + '（' + acctName({ account: p.account }) + '）' + (p.note ? ' ' + p.note : '');
         if (allocs.length) {
           const out = allocs.map(a => {
+            if (a.targetType === 'opening') {
+              const dtNote = a.date && a.date !== p.date ? `（核销日 ${a.date}）` : '';
+              return { date: p.date, orderDate: String(p.date || '').slice(0, 10), stockDate: '', orderKind: '', orderId: '', isOrderRow: false, no: a.no || (kind === 'sales' ? '期初应收' : '期初应付'), refNo: '', text: (kind === 'sales' ? '期初应收核销' : '期初应付核销') + ' · ' + acctName({ account: p.account }) + dtNote + (p.note ? ' ' + p.note : ''), add: 0, sub: +a.amount || 0, _ord: 3, payMeta: null, invMeta: null };
+            }
             const refOrd = a.orderId ? ordersAll.find(x => x.id === a.orderId) : orderByNo.get(a.no);
             return { date: p.date, orderDate: String(p.date || '').slice(0, 10), stockDate: '', orderKind: refOrd ? kind : '', orderId: refOrd ? refOrd.id : '', isOrderRow: false, no: a.no || refOrd?.no || '往来款', refNo: '', text: baseText, add: 0, sub: +a.amount || 0, _ord: 3, payMeta: null, invMeta: null };
           });
@@ -11106,7 +11148,7 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
       }
       const pendingReturns = pendingRets.map(o => ({ id: o.id, no: o.no, date: String(o.date || '').slice(0, 10), status: o.status, amount: +orderTotal(o).toFixed(2), refunded: +(+o[R.paidKey] || 0).toFixed(2), preRefunded: !!o.preRefunded || (+o[R.paidKey] || 0) > 0.001 }));
       const pendingReturnTotal = +sum(pendingReturns, r => r.amount).toFixed(2);
-      acc.push({kind, currency:accCur,title:kind === 'sales' ? '应收账款' : '应付账款', open, ev, close:bal, filtered: payFilter !== 'all', filteredAdd:+filteredAdd.toFixed(2), filteredPaid:+filteredPaid.toFixed(2), filteredUnpaid:+filteredUnpaid.toFixed(2), pendingReturns, pendingReturnTotal, dualRoleCompat, dualRoleNote});
+      acc.push({kind, currency:accCur,title:kind === 'sales' ? '应收账款' : '应付账款', open, ev, close:bal, filtered: payFilter !== 'all', filteredAdd:+filteredAdd.toFixed(2), filteredPaid:+filteredPaid.toFixed(2), filteredUnpaid:+filteredUnpaid.toFixed(2), pendingReturns, pendingReturnTotal, dualRoleCompat, dualRoleNote, openBal, openApplied: openAppliedAcc, openRem: openRemAcc, unapplied: unappliedAcc, openCurAmbiguous: accCur === openCur && openCurInfo.ambiguous});
     }
   }
   const custRec = db.customers.find(x => chosen ? x.id === chosen.id : x.name === name);
@@ -11304,7 +11346,7 @@ function statementHtml(name, from, to, mo, print) {
       if (!ord || !Array.isArray(ord.items) || !ord.items.length) return e.text;
       return `${e.text}（${ord.items.map(it => `${prodOf(it.productId).name || ''} ${lineQty(it)}${lineUnit(it, prodOf(it.productId))}`).join('、')}）`;
     };
-    return `<h4 style="margin:18px 0 6px">${a.title}（${a.currency}${filterTag}${recFilter === 'reconciled' ? ' · 仅已对账' : recFilter === 'unreconciled' ? ' · 仅未对账' : ''}）</h4>${a.dualRoleNote ? `<p class="sub-t" style="margin:2px 0 6px;color:var(--orange)">${esc(a.dualRoleNote)}</p>` : ''}${a.unlinkedCount > 0 ? `<p class="sub-t" style="margin:2px 0 6px">另有 ${a.unlinkedCount} 笔未关联来源单据的收付款，请在「全部」视图核对。</p>` : ''}<table class="${cls}"><thead><tr><th>${ordDateLbl}</th><th>${stkDateLbl}</th><th>单号</th><th>关联单号</th><th>摘要</th><th class="num r">增加</th><th class="num r">减少</th><th class="num r">账面余额</th><th>收款状态</th><th>开票状态</th></tr></thead><tbody>
+    return `<h4 style="margin:18px 0 6px">${a.title}（${a.currency}${filterTag}${recFilter === 'reconciled' ? ' · 仅已对账' : recFilter === 'unreconciled' ? ' · 仅未对账' : ''}）</h4>${a.dualRoleNote ? `<p class="sub-t" style="margin:2px 0 6px;color:var(--orange)">${esc(a.dualRoleNote)}</p>` : ''}${a.openCurAmbiguous ? `<p class="sub-t" style="margin:2px 0 6px;color:#b45309">历史期初余额未明确币种，请先在档案中核对并保存「期初币种」（未猜测归类）。</p>` : ''}${(a.openBal || a.openApplied || a.unapplied) ? `<p class="sub-t" style="margin:2px 0 6px">口径说明：期初原值 <b>${(+a.openBal || 0).toFixed(2)}</b>${a.openBal < 0 ? `（历史期初${a.kind === 'sales' ? '预收' : '预付'}）` : ` · 已核销期初 <b>${(+a.openApplied || 0).toFixed(2)}</b> · 期初待结 <b>${(+a.openRem || 0).toFixed(2)}</b>`} · 未核销普通${a.kind === 'sales' ? '预收' : '预付'} <b>${(+a.unapplied || 0).toFixed(2)}</b>（下表余额按原期初减实际收付款计算，不重复扣减核销额）</p>` : ''}${a.unlinkedCount > 0 ? `<p class="sub-t" style="margin:2px 0 6px">另有 ${a.unlinkedCount} 笔未关联来源单据的收付款，请在「全部」视图核对。</p>` : ''}<table class="${cls}"><thead><tr><th>${ordDateLbl}</th><th>${stkDateLbl}</th><th>单号</th><th>关联单号</th><th>摘要</th><th class="num r">增加</th><th class="num r">减少</th><th class="num r">账面余额</th><th>收款状态</th><th>开票状态</th></tr></thead><tbody>
     <tr><td colspan="7"><b>${showFiltered ? '账面期初余额（全量）' : '期初余额'}</b></td><td class="num r"><b>${a.open.toFixed(2)}</b></td><td></td><td></td></tr>
     ${evShown.map(e => { const rOrd = _recOrder(e.orderKind, e.orderId); return `<tr><td>${esc(e.orderDate || e.date)}</td><td>${esc(e.stockDate || '—')}</td><td>${esc(e.no)}${_recBadge(rOrd, print)}</td><td>${esc(e.refNo || '—')}</td><td>${esc(_evItemText(e))}</td><td class="num r">${e.add ? e.add.toFixed(2) : ''}</td><td class="num r">${e.sub ? e.sub.toFixed(2) : ''}</td><td class="num r">${e.bal.toFixed(2)}</td><td>${_payCell(e.payMeta, print, e.payMeta?.currency || a.currency)}</td><td>${_invCell(e.invMeta, print)}</td></tr>`; }).join('')}
     ${showFiltered ? `<tr><td colspan="5"><b>筛选明细汇总（不含已隐藏流水）</b></td><td class="num r"><b>${fAdd.toFixed(2)}</b></td><td class="num r"></td><td class="num r"><b>未结 ${a.filteredUnpaid.toFixed(2)}</b></td><td>已结 ${a.filteredPaid.toFixed(2)}</td><td></td></tr>` : ''}
@@ -21939,53 +21981,115 @@ function followupView(id) {
 }
 
 function partyPaymentView(type, id) {
-  const money=currencyMoney(type==='customers'?'sales':'purchase');
   const isC = type === 'customers', kind = isC ? 'sales' : 'purchase', C = ORD[kind], party = partyById(type, id);
   if (!party) return;
+  const openCurInfo = partyOpeningCurrencyInfo(kind, party);
+  const openCur = openCurInfo.currency || (isC ? salesCurrency() : 'CNY');
+  const openBal = +(+party.openingBalance || 0).toFixed(2);
+  const openApplied = partyOpeningApplied(kind, id);
+  const openRem = partyOpeningWritableRemaining(kind, id);
+  const openLabel = isC ? '期初应收' : '期初应付';
+  const advLabel = isC ? '预收款' : '预付款';
+  const money = (v, cur) => globalBookMoney(v, cur || (isC ? salesCurrency() : 'CNY'));
   const rows = (db.partyPayments || []).filter(p => p.partyType === (isC ? 'customer' : 'supplier') && p.partyId === id).sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
   const open = db[C.db].filter(o => o[C.partyKey] === id && o.status !== '已作废' && unpaidOf(kind, o) > 0.001);
   const gEntries = grainPartyEntries(type, id), gDue = grainPartyDue(kind,id);
   const pending = sum(rows, ppRemaining);
   const due = partyDue(kind, id);
+  const canOpenWriteoff = openRem > 0.001 && !openCurInfo.ambiguous;
+  const mergeCount = open.length + (canOpenWriteoff ? 1 : 0);
   openModal(`${modalHead((isC ? '客户收款' : '供应商付款') + ' · ' + esc(party.name))}<div class="m-body">
-    <div class="grid g4 mb"><div class="card kpi"><label>当前${isC ? '应收' : '应付'}</label><div class="v">${money(due)}</div></div><div class="card kpi"><label>未核销${isC ? '预收' : '预付'}</label><div class="v">${money(pending)}</div></div>${gEntries.length ? `<div class="card kpi"><label>其中粮食待结</label><div class="v">${money(gDue)}</div></div>` : ''}</div>
-    <div class="card" style="margin-bottom:14px"><div class="card-head"><h3>登记${isC ? '收款' : '付款'}</h3><span class="sub-t">可不关联订单，作为预收 / 预付款，之后再核销</span></div><div class="card-body"><div class="form-grid">
+    <div class="grid mb" style="grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:10px">
+      <div class="card kpi"><label>当前${isC ? '应收' : '应付'}</label><div class="v" style="white-space:nowrap;font-size:20px">${money(due)}</div></div>
+      <div class="card kpi"><label>未核销${isC ? '预收' : '预付'}</label><div class="v" style="white-space:nowrap;font-size:20px">${money(pending)}</div></div>
+      ${openBal !== 0 ? `<div class="card kpi"><label>期初原值${openCurInfo.ambiguous ? '（待确认币种）' : `（${openCur}）`}</label><div class="v" style="white-space:nowrap;font-size:20px">${money(openBal, openCur)}</div></div>` : ''}
+      ${openBal > 0 ? `<div class="card kpi"><label>期初待结</label><div class="v" style="white-space:nowrap;font-size:20px">${money(openRem, openCur)}</div></div>` : openBal < 0 ? `<div class="card kpi"><label>期初性质</label><div class="v" style="white-space:nowrap;font-size:15px">历史${advLabel}</div></div>` : ''}
+      ${gEntries.length ? `<div class="card kpi"><label>其中粮食待结</label><div class="v" style="white-space:nowrap;font-size:20px">${money(gDue)}</div></div>` : ''}
+    </div>
+    ${openCurInfo.ambiguous ? `<div class="note orange" style="margin-bottom:12px">该客户历史期初余额（${openBal.toFixed(2)}）未明确币种，且系统曾启用/切换外币；为避免误算，暂不可核销期初，请先编辑客户档案确认「期初币种」。</div>` : ''}
+    <div class="card" style="margin-bottom:14px"><div class="card-head" style="flex-wrap:wrap;gap:6px"><h3>登记${isC ? '收款' : '付款'}</h3><span class="sub-t">可指定${openLabel}或订单核销；不关联则记为未核销${advLabel}</span></div><div class="card-body"><div class="form-grid">
       <label class="field"><span>日期</span><input type="date" id="ppDate" value="${today()}" max="${today()}"></label>
       <label class="field"><span>金额 <i>*</i></span><input id="ppAmount" type="number" min="0.01" step="0.01" placeholder="0.00"></label>
       <label class="field"><span>资金账户</span><select id="ppAccount">${acctOpts().map(([v,l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('')}</select></label>
-      <label class="field span2"><span>关联订单（选填）</span><select id="ppOrder"><option value="">不关联，记未核销往来款</option>${open.map(o => `<option value="${o.id}">${o.no} · ${o.date} · 待${C.payWord} ${money(unpaidOf(kind, o))}</option>`).join('')}</select></label>
+      <label class="field span2"><span>核销目标（选填）</span><select id="ppOrder"><option value="">不关联，记未核销往来款</option>${openRem > 0.001 ? `<option value="__opening__" ${openCurInfo.ambiguous ? 'disabled' : ''}>${openLabel} · 待${C.payWord} ${money(openRem, openCur)}${openCurInfo.ambiguous ? '（需先确认期初币种）' : ''}</option>` : ''}${open.map(o => `<option value="${o.id}">${o.no} · ${o.date} · 待${C.payWord} ${money(unpaidOf(kind, o), o.currency || (isC ? salesCurrency() : 'CNY'))}</option>`).join('')}</select></label>
+      <div class="field span2" id="ppExcessWrap" style="display:none"><label class="chk" style="align-items:flex-start"><input type="checkbox" id="ppAllowExcess"> <span>超出部分留作未核销${advLabel}（当前${openLabel}最多可核销 <b>${money(openRem, openCur)}</b>）</span></label></div>
       <label class="field span2"><span>备注</span><input id="ppNote" maxlength="200" placeholder="例如：微信转账、银行回单号"></label>
     </div><div style="margin-top:10px;text-align:right"><button class="btn primary" id="ppAdd">${ic('check')}登记${isC ? '收款' : '付款'}</button></div></div></div>
-    ${open.length > 1 ? `<div class="card" style="margin-bottom:14px"><div class="card-head"><h3>合并${isC ? '收款' : '付款'}</h3><span class="sub-t">勾选多张未结清的单，一次${isC ? '收款' : '付款'}自动分摊</span></div><div class="card-body">
+    ${mergeCount > 1 ? `<div class="card" style="margin-bottom:14px"><div class="card-head" style="flex-wrap:wrap;gap:6px"><h3>合并${isC ? '收款' : '付款'}</h3><span class="sub-t">可组合勾选${openLabel}与多张未结清订单，一次${isC ? '收款' : '付款'}分摊核销</span></div><div class="card-body">
       <div style="display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto" id="ppOpenList">
-        ${open.map(o => `<label class="chk"><input type="checkbox" class="ppck" value="${o.id}" data-due="${unpaidOf(kind, o)}"> ${esc(o.no)} · ${esc(o.date)} · 待${C.payWord} ${money(unpaidOf(kind, o))}</label>`).join('')}
+        ${canOpenWriteoff ? `<label class="chk"><input type="checkbox" class="ppck" value="__opening__" data-due="${openRem}"> <b>${openLabel}</b> · 待${C.payWord} ${money(openRem, openCur)}</label>` : ''}
+        ${open.map(o => `<label class="chk"><input type="checkbox" class="ppck" value="${o.id}" data-due="${unpaidOf(kind, o)}"> ${esc(o.no)} · ${esc(o.date)} · 待${C.payWord} ${money(unpaidOf(kind, o), o.currency || (isC ? salesCurrency() : 'CNY'))}</label>`).join('')}
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:10px;flex-wrap:wrap">
-        <span class="sub-t">已选 <b id="ppSelN">0</b> 张，合计 <b id="ppSelAmt">¥0.00</b></span>
-        <div style="display:flex;gap:8px"><button class="btn" id="ppSelAll">全选</button><button class="btn primary" id="ppMerge">合并${isC ? '收款' : '付款'}</button></div>
+        <span class="sub-t">已选 <b id="ppSelN">0</b> 项，合计 <b id="ppSelAmt">¥0.00</b></span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="ppSelAll">全选</button><button class="btn primary" id="ppMerge">合并${isC ? '收款' : '付款'}</button></div>
       </div>
     </div></div>` : ''}
-    <div class="line-head"><b>往来记录（${rows.length}）</b><span class="sub-t" style="margin-left:8px">未核销或部分核销的余额可多次抵扣后续订单</span></div>
+    <div class="line-head" style="flex-wrap:wrap;gap:6px"><b>往来记录（${rows.length}）</b><span class="sub-t" style="margin-left:8px">未核销或部分核销的余额可多次抵扣${canOpenWriteoff ? openLabel + '或' : ''}后续订单</span></div>
     ${rows.length ? rows.map(p => {
       const allocs = ppAllocs(p), rem = ppRemaining(p);
+      const pCur = p.currency || (isC ? salesCurrency() : 'CNY');
       const st = !allocs.length ? badge('未核销', 'orange')
-        : rem > 0.001 ? badge('部分核销 · 剩 ' + money(rem), 'blue')
+        : rem > 0.001 ? badge('部分核销 · 剩 ' + money(rem, pCur), 'blue')
         : allocs.length > 1 ? badge('已核销 ' + allocs.length + ' 笔', 'green')
         : badge('已核销 ' + allocs[0].no, 'green');
-      const showDetail = allocs.length > 1 || (allocs.length === 1 && rem > 0.001);
-      return `<div class="card" style="margin:8px 0"><div class="card-body"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b>${money(p.amount)}</b><span class="sub-t">${p.date}</span>${st}<span class="sub-t">${esc(acctName({account:p.account}))}</span><span class="sub-t">${esc(p.note || '')}</span></div>${showDetail ? `<div class="sub-t" style="margin-top:6px">核销明细：${allocs.map(a => esc(a.no) + ' ' + money(a.amount) + (a.date ? '（' + a.date + '）' : '')).join('　')}</div>` : ''}<div style="margin-top:8px;text-align:right"><div class="ops">${rem > 0.001 && open.length ? `<button class="tbtn" data-act="partyPaymentApply" data-id="${p.id}">核销到订单</button>` : ''}<button class="tbtn danger-text" data-act="partyPaymentDel" data-id="${p.id}">删除</button></div></div></div></div>`;
+      const unHist = Array.isArray(p.unapplyHistory) ? p.unapplyHistory : [];
+      return `<div class="card" style="margin:8px 0"><div class="card-body"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b>${money(p.amount, pCur)}</b><span class="sub-t">${p.date}</span>${st}<span class="sub-t">${esc(acctName({account:p.account}))}</span><span class="sub-t">${esc(p.note || '')}</span></div>${allocs.length ? `<div class="sub-t" style="margin-top:6px;display:flex;flex-direction:column;gap:4px">${allocs.map((a, idx) => `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span>${a.targetType === 'opening' ? badge(a.no || openLabel, 'purple plain') : esc(a.no)} ${money(a.amount, pCur)}${a.date ? '（核销日 ' + esc(a.date) + '）' : ''}</span><button class="tbtn danger-text" data-pp-unapply="${esc(p.id)}" data-alloc-id="${esc(a.id || '')}" data-alloc-idx="${idx}" data-alloc-label="${esc(a.no || openLabel)}" data-alloc-amt="${a.amount}" data-alloc-date="${esc(a.date || p.date)}">反核销</button></div>`).join('')}</div>` : ''}${unHist.length ? `<div class="sub-t" style="margin-top:6px;color:var(--muted)">反核销记录：${unHist.map(h => `${esc(h.no || openLabel)} ${money(h.amount, pCur)}（${esc(h.date)}${h.reason ? ' · ' + esc(h.reason) : ''}）`).join('；')}</div>` : ''}<div style="margin-top:8px;text-align:right"><div class="ops" style="flex-wrap:wrap;justify-content:flex-end">${rem > 0.001 && (open.length || canOpenWriteoff) ? `<button class="tbtn" data-act="partyPaymentApply" data-id="${p.id}">核销</button>` : ''}<button class="tbtn danger-text" data-act="partyPaymentDel" data-id="${p.id}">删除</button></div></div></div></div>`;
     }).join('') : `<div class="empty">${emptySvg}<p>还没有往来收付款记录</p></div>`}
     ${gEntries.length ? `<div class="line-head" style="margin-top:16px"><b>关联粮食单据（${gEntries.length}）</b><span class="sub-t" style="margin-left:8px">粮食结算余额以「农业与粮食管理 → 汇总结算单」台账为准</span></div>
       <div class="table-wrap"><table class="tbl compact"><thead><tr><th>单号</th><th>日期</th><th>角色</th><th class="num">总额</th><th class="num">已结</th><th class="num">待结</th><th>操作</th></tr></thead><tbody>
       ${gEntries.map(e => `<tr><td><a class="link" data-act="grainView" data-id="${esc(e.id)}">${esc(e.no)}</a></td><td>${esc(e.date)}</td><td>${badge(e.role, 'blue plain')}</td><td class="num">${money(e.amount)}</td><td class="num pos">${money(e.paid)}</td><td class="num">${e.unpaid > 0.001 ? `<b class="neg">${money(e.unpaid)}</b>` : '<span class="pos">已结清</span>'}</td><td><div class="ops">${e.doc.status === '正常' && can('grain.pay') && e.unpaid > 0.001 ? tbtn(isC ? '收款入账' : '登记预付款', 'grainPay', e.id, 'primary') : ''}${tbtn('查看', 'grainView', e.id)}</div></td></tr>`).join('')}
       </tbody></table></div>` : ''}
   </div><div class="m-foot"><button class="btn" data-act="closeModal">关闭</button></div>`, 'lg');
-  $('#ppAdd').onclick = async () => {
-    const body = {partyType:isC ? 'customer' : 'supplier', partyId:id, date:$('#ppDate').value, amount:+$('#ppAmount').value, account:$('#ppAccount').value, orderId:$('#ppOrder').value, note:$('#ppNote').value.trim()};
-    if (!(body.amount > 0)) return toast('请填写金额', 'error');
-    try { await api('POST', '/api/party-payments', body); await reload(); partyPaymentView(type, id); toast(isC ? '收款已登记' : '付款已登记'); }
-    catch (e) { toast(e.message, 'error'); }
+  const syncExcessVis = () => {
+    const isOp = $('#ppOrder')?.value === '__opening__';
+    if ($('#ppExcessWrap')) $('#ppExcessWrap').style.display = isOp ? '' : 'none';
   };
+  syncExcessVis();
+  $('#ppOrder').onchange = syncExcessVis;
+  $('#ppAdd').onclick = async () => {
+    const targetVal = $('#ppOrder').value;
+    const isOp = targetVal === '__opening__';
+    const body = {
+      partyType: isC ? 'customer' : 'supplier', partyId: id,
+      date: $('#ppDate').value, amount: +$('#ppAmount').value,
+      account: $('#ppAccount').value,
+      ...(isOp ? { targetType: 'opening', currency: openCur, allowExcessAsAdvance: !!$('#ppAllowExcess')?.checked } : { orderId: targetVal }),
+      note: $('#ppNote').value.trim(),
+    };
+    if (!(body.amount > 0)) return toast('请填写金额', 'error');
+    try {
+      const r = await api('POST', '/api/party-payments', body);
+      await reload(); partyPaymentView(type, id);
+      const glWarn = Array.isArray(r?.glWarnings) && r.glWarnings.length ? '（总账提示：' + r.glWarnings[0] + '）' : '';
+      toast((isC ? '收款已登记' : '付款已登记') + (r?.excessAdvance > 0.001 ? `，已核销${openLabel} ${money(r.openingApplied, openCur)}，留作${advLabel} ${money(r.excessAdvance, openCur)}` : '') + glWarn, glWarn ? 'info' : 'ok');
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  document.querySelectorAll('[data-pp-unapply]').forEach(btn => btn.onclick = () => {
+    const ppId = btn.dataset.ppUnapply;
+    const allocId = btn.dataset.allocId;
+    const allocIdx = Number(btn.dataset.allocIdx);
+    const label = btn.dataset.allocLabel;
+    const amt = +btn.dataset.allocAmt;
+    const origDt = btn.dataset.allocDate || today();
+    openModal(`${modalHead('反核销 · ' + esc(label))}<div class="m-body"><div class="form-grid">
+      <div class="sub-t span2">确定撤销本次核销 <b>${money(amt)}</b>（原核销日 ${esc(origDt)}）吗？撤销后原资金流水保留，金额将退回未核销${advLabel}。</div>
+      <label class="field"><span>反核销日期 <i>*</i></span><input type="date" id="ppuDate" value="${today()}" min="${esc(origDt)}" max="${today()}"></label>
+      <label class="field"><span>原因（选填）</span><input id="ppuReason" maxlength="200" placeholder="例如：误核销、改冲其他单据"></label>
+    </div></div><div class="m-foot"><button class="btn" id="ppuBack">返回</button><button class="btn primary" id="ppuOk">确定反核销</button></div>`);
+    $('#ppuBack').onclick = () => partyPaymentView(type, id);
+    $('#ppuOk').onclick = async () => {
+      try {
+        const r = await api('POST', `/api/party-payments/${encodeURIComponent(ppId)}/unapply`, {
+          ...(allocId ? { allocId } : { index: allocIdx }),
+          date: $('#ppuDate').value,
+          reason: $('#ppuReason').value.trim(),
+        });
+        await reload(); partyPaymentView(type, id);
+        toast(`已反核销 ${money(r.unappliedAmount)}${r.originalFinancePreserved ? '（原历史流水已锁定保留）' : ''}`);
+      } catch (e) { toast(e.message, 'error'); }
+    };
+  });
   const updSel = () => {
     const cks = [...document.querySelectorAll('.ppck')].filter(x => x.checked);
     if ($('#ppSelN')) $('#ppSelN').textContent = cks.length;
@@ -21997,48 +22101,63 @@ function partyPaymentView(type, id) {
     all.forEach(x => x.checked = !on); updSel();
   };
   if ($('#ppMerge')) $('#ppMerge').onclick = () => {
-    const ids = [...document.querySelectorAll('.ppck')].filter(x => x.checked).map(x => x.value);
-    if (ids.length < 2) return toast('至少勾选两张订单', 'error');
-    const picked = ids.map(oid => open.find(o => o.id === oid)).filter(Boolean);
-    const total = sum(picked, o => unpaidOf(kind, o));
-    uxAllocationForm(type,id,kind,picked);
+    const vals = [...document.querySelectorAll('.ppck')].filter(x => x.checked).map(x => x.value);
+    if (vals.length < 2) return toast('至少勾选两项（期初或订单）', 'error');
+    const includeOpening = vals.includes('__opening__');
+    const picked = vals.filter(v => v !== '__opening__').map(oid => open.find(o => o.id === oid)).filter(Boolean);
+    uxAllocationForm(type, id, kind, picked, { includeOpening, openRem, openLabel, openCur });
   };
 }
 
 function partyPaymentApplyView(id) {
-  const money=n=>globalBookMoney(n,(db.partyPayments||[]).find(p=>p.id===id)?.partyType==='customer'?salesCurrency():'CNY');
   const pp = (db.partyPayments || []).find(p => p.id === id); if (!pp) return;
+  const isC = pp.partyType === 'customer', kind = isC ? 'sales' : 'purchase', C = ORD[kind];
+  const pCur = pp.currency || (isC ? salesCurrency() : 'CNY');
+  const money = (v, cur) => globalBookMoney(v, cur || pCur);
   const rem = ppRemaining(pp), applied = ppApplied(pp);
   if (rem <= 0.001) return toast('这笔往来款已全部核销', 'info');
-  const isC = pp.partyType === 'customer', kind = isC ? 'sales' : 'purchase', C = ORD[kind];
-  const open = db[C.db].filter(o => o[C.partyKey] === pp.partyId && o.status !== '已作废' && unpaidOf(kind, o) > 0.001);
-  if (!open.length) return toast('这个往来单位没有待结清的订单', 'info');
-  const maxFor = o => +Math.min(rem, unpaidOf(kind, o)).toFixed(2);
+  const party = partyById(isC ? 'customers' : 'suppliers', pp.partyId);
+  const openCurInfo = partyOpeningCurrencyInfo(kind, party);
+  const openLabel = isC ? '期初应收' : '期初应付';
+  const openRem = partyOpeningWritableRemaining(kind, pp.partyId);
+  const canOpen = openRem > 0.001 && !openCurInfo.ambiguous && openCurInfo.currency === pCur;
+  const open = db[C.db].filter(o => o[C.partyKey] === pp.partyId && o.status !== '已作废' && unpaidOf(kind, o) > 0.001 && (o.currency || (isC ? salesCurrency() : 'CNY')) === pCur);
+  if (!open.length && !canOpen) {
+    return toast(openRem > 0.001 && openCurInfo.ambiguous ? '请先在档案中确认「期初币种」后再核销期初' : openRem > 0.001 && openCurInfo.currency !== pCur ? `该笔往来款币种（${pCur}）与期初币种（${openCurInfo.currency}）不一致，不能跨币种核销` : '这个往来单位没有同币种待结清的期初或订单', 'info');
+  }
+  const targets = [
+    ...(canOpen ? [{ val: '__opening__', label: `${openLabel}（待${C.payWord} ${money(openRem)}）`, due: openRem }] : []),
+    ...open.map(o => ({ val: o.id, label: `${o.no} · ${o.date} · 待${C.payWord} ${money(unpaidOf(kind, o))}`, due: unpaidOf(kind, o) })),
+  ];
+  const maxFor = t => +Math.min(rem, t.due).toFixed(2);
   openModal(`${modalHead('核销往来款')}<div class="m-body">
     <div class="sub-t" style="margin-bottom:12px">往来款总额 <b>${money(pp.amount)}</b>${applied > 0.001 ? ` · 已核销 <b>${money(applied)}</b>` : ''} · 剩余可核销 <b class="pos">${money(rem)}</b></div>
     <div class="form-grid">
-      <label class="field span2"><span>核销到订单 <i>*</i></span><select id="ppaOrder">${open.map(o => `<option value="${o.id}">${esc(o.no)} · ${esc(o.date)} · 待${C.payWord} ${money(unpaidOf(kind, o))}</option>`).join('')}</select></label>
-      <label class="field span2"><span>本次核销金额 <i>*</i></span><input id="ppaAmt" type="number" min="0.01" step="0.01" value="${maxFor(open[0])}"><div class="sub-t" id="ppaHint" style="margin-top:4px"></div></label>
+      <label class="field span2"><span>核销目标 <i>*</i></span><select id="ppaOrder">${targets.map(t => `<option value="${esc(t.val)}">${esc(t.label)}</option>`).join('')}</select></label>
+      <label class="field"><span>核销日期 <i>*</i></span><input id="ppaDate" type="date" value="${today()}" min="${esc(pp.date || '')}" max="${today()}"></label>
+      <label class="field"><span>本次核销金额 <i>*</i></span><input id="ppaAmt" type="number" min="0.01" step="0.01" value="${maxFor(targets[0])}"><div class="sub-t" id="ppaHint" style="margin-top:4px"></div></label>
     </div>
   </div><div class="m-foot"><button class="btn" id="ppaBack">返回</button><button class="btn primary" id="ppaOk">${ic('check')}确定核销</button></div>`);
   const syncMax = () => {
-    const o = open.find(x => x.id === $('#ppaOrder').value) || open[0];
-    const m = maxFor(o);
+    const t = targets.find(x => x.val === $('#ppaOrder').value) || targets[0];
+    const m = maxFor(t);
     $('#ppaAmt').value = m;
     $('#ppaAmt').max = m;
-    $('#ppaHint').textContent = `本单待${C.payWord} ${money(unpaidOf(kind, o))}，往来款剩 ${money(rem)}，本次最多可核销 ${money(m)}`;
+    $('#ppaHint').textContent = `目标待${C.payWord} ${money(t.due)}，往来款剩 ${money(rem)}，本次最多可核销 ${money(m)}`;
   };
   syncMax();
   $('#ppaOrder').onchange = syncMax;
   $('#ppaBack').onclick = () => partyPaymentView(isC ? 'customers' : 'suppliers', pp.partyId);
   $('#ppaOk').onclick = async () => {
-    const orderId = $('#ppaOrder').value, amount = +$('#ppaAmt').value;
+    const sel = $('#ppaOrder').value, amount = +$('#ppaAmt').value, date = $('#ppaDate').value;
     if (!(amount > 0)) return toast('请输入核销金额', 'error');
     try {
-      const r = await api('POST', '/api/party-payments/' + id + '/apply', { orderId, amount });
+      const payload = sel === '__opening__' ? { targetType: 'opening', amount, date } : { orderId: sel, amount, date };
+      const r = await api('POST', '/api/party-payments/' + id + '/apply', payload);
       await reload();
       partyPaymentView(isC ? 'customers' : 'suppliers', pp.partyId);
-      toast(`已核销 ${money(r.appliedAmount)} 到 ${r.appliedOrderNo}` + (r.remaining > 0.001 ? `，剩余 ${money(r.remaining)}` : ''));
+      const glWarn = Array.isArray(r?.glWarnings) && r.glWarnings.length ? '（总账提示：' + r.glWarnings[0] + '）' : '';
+      toast(`已核销 ${money(r.appliedAmount)} 到 ${r.appliedOrderNo}` + (r.remaining > 0.001 ? `，剩余 ${money(r.remaining)}` : '') + (r.originalFinancePreserved ? '（原历史流水已锁定保留）' : '') + glWarn, glWarn ? 'info' : 'ok');
     } catch (e) { toast(e.message, 'error'); }
   };
 }
@@ -25973,20 +26092,21 @@ function pageFinance() {
     // 订单未结 + 退货单待退款（负数）+ 未结维修工单（应收），合起来就是应收 / 应付
     const rk = kind + 'Return', R = ORD[rk];
     const repairRows = kind === 'sales' ? (db.repairOrders || []).filter(o => repairUnpaid(o) > 0.001).map(o => ({ o, k: 'repair' })) : [];
-    const rowParty = r => r.k === 'repair' ? (r.o.customerName || '散客') : partyName(r.k, r.o);
-    const rowTotal = r => r.k === 'repair' ? (+r.o.totalAmount || 0) : orderTotal(r.o);
-    const rowPaid = r => r.k === 'repair' ? (+r.o.paid || 0) : (r.o[ORD[r.k].paidKey] || 0);
-    const rowUnpaid = r => r.k === 'repair' ? repairUnpaid(r.o) : unpaidOf(r.k, r.o);
-    mountList(key, {rows:() => [...db[C.db].filter(o => o.status !== '已作废' && unpaidOf(kind, o) > 0.001).map(o => ({o, k:kind})), ...db[R.db].filter(o => o.status !== '已作废' && unpaidOf(rk, o) > 0.001).map(o => ({o, k:rk})), ...repairRows],
+    const openingRows = (db[C.party] || []).filter(p => partyOpeningWritableRemaining(kind, p.id) > 0.001).map(p => ({ o: { id: p.id, no: kind === 'sales' ? '期初应收' : '期初应付', date: p.createdAt || '', partyName: p.name, totalAmount: +p.openingBalance || 0, paid: partyOpeningApplied(kind, p.id), unpaid: partyOpeningWritableRemaining(kind, p.id), currency: partyOpeningCurrencyInfo(kind, p).currency }, k: 'opening' }));
+    const rowParty = r => r.k === 'opening' ? r.o.partyName : (r.k === 'repair' ? (r.o.customerName || '散客') : partyName(r.k, r.o));
+    const rowTotal = r => (r.k === 'repair' || r.k === 'opening') ? (+r.o.totalAmount || 0) : orderTotal(r.o);
+    const rowPaid = r => (r.k === 'repair' || r.k === 'opening') ? (+r.o.paid || 0) : (r.o[ORD[r.k].paidKey] || 0);
+    const rowUnpaid = r => r.k === 'opening' ? (+r.o.unpaid || 0) : (r.k === 'repair' ? repairUnpaid(r.o) : unpaidOf(r.k, r.o));
+    mountList(key, {rows:() => [...openingRows, ...db[C.db].filter(o => o.status !== '已作废' && unpaidOf(kind, o) > 0.001).map(o => ({o, k:kind})), ...db[R.db].filter(o => o.status !== '已作废' && unpaidOf(rk, o) > 0.001).map(o => ({o, k:rk})), ...repairRows],
       search:r => r.o.no + rowParty(r), empty:'全部结清 🎉', columns:[
-      {t:'单号', r:r => r.k === 'repair' ? `<a class="link" data-act="repairView" data-id="${r.o.id}">${esc(r.o.no)}</a> ${badge('维修', 'blue plain')}` : `<a class="link" data-act="orderView" data-id="${r.k}|${r.o.id}">${r.o.no}</a>${r.k === rk ? ' ' + badge('退货', 'orange plain') : ''}`},
+      {t:'单号', r:r => r.k === 'opening' ? `${badge(esc(r.o.no), 'purple plain')}` : r.k === 'repair' ? `<a class="link" data-act="repairView" data-id="${r.o.id}">${esc(r.o.no)}</a> ${badge('维修', 'blue plain')}` : `<a class="link" data-act="orderView" data-id="${r.k}|${r.o.id}">${r.o.no}</a>${r.k === rk ? ' ' + badge('退货', 'orange plain') : ''}`},
       {t:C.partyLabel, r:r => esc(rowParty(r))},
-      {t:'单据日期', r:r => r.o.date, s:r => r.o.date},
-      {t:'单据金额', cls:'num', r:r => money(rowTotal(r))},
-      {t:'已结', cls:'num', r:r => money(rowPaid(r))},
-      {t:'未' + C.payWord, cls:'num', r:r => r.k === rk ? `<b class="pos">-${money(rowUnpaid(r))}</b>` : `<b class="neg">${money(rowUnpaid(r))}</b>`, s:r => (r.k === rk ? -1 : 1) * rowUnpaid(r)},
-      {t:'账龄', r:r => { const d = daysBetween(r.o.date, today()); return badge(d + ' 天', d > 60 ? 'red' : d > 30 ? 'orange' : 'green'); }, s:r => r.o.date},
-      {t:'操作', r:r => r.k === 'repair' ? `<div class="ops">${tbtn('收款', 'repairPay', r.o.id, 'primary')}${tbtn('查看', 'repairView', r.o.id)}</div>` : `<div class="ops">${tbtn(ORD[r.k].payWord, 'pay', r.k + '|' + r.o.id, 'primary')}${r.k === rk && r.o.srcId && byId(db[C.db], r.o.srcId) && unpaidOf(kind, byId(db[C.db], r.o.srcId)) > 0.001 ? tbtn('冲抵', 'offset', r.k + '|' + r.o.id) : ''}</div>`}
+      {t:'单据日期', r:r => r.o.date || '-', s:r => r.o.date || ''},
+      {t:'单据金额', cls:'num', r:r => money(rowTotal(r), r.k === 'opening' ? (r.o.currency || undefined) : undefined)},
+      {t:'已结', cls:'num', r:r => money(rowPaid(r), r.k === 'opening' ? (r.o.currency || undefined) : undefined)},
+      {t:'未' + C.payWord, cls:'num', r:r => r.k === rk ? `<b class="pos">-${money(rowUnpaid(r))}</b>` : `<b class="neg">${money(rowUnpaid(r), r.k === 'opening' ? (r.o.currency || undefined) : undefined)}</b>`, s:r => (r.k === rk ? -1 : 1) * rowUnpaid(r)},
+      {t:'账龄', r:r => { if (r.k === 'opening') return badge('期初', 'purple plain'); const d = daysBetween(r.o.date, today()); return badge(d + ' 天', d > 60 ? 'red' : d > 30 ? 'orange' : 'green'); }, s:r => r.o.date || ''},
+      {t:'操作', r:r => r.k === 'opening' ? `<div class="ops">${tbtn(C.payWord, 'partyPayment', `${C.party}|${r.o.id}`, 'primary')}</div>` : r.k === 'repair' ? `<div class="ops">${tbtn('收款', 'repairPay', r.o.id, 'primary')}${tbtn('查看', 'repairView', r.o.id)}</div>` : `<div class="ops">${tbtn(ORD[r.k].payWord, 'pay', r.k + '|' + r.o.id, 'primary')}${r.k === rk && r.o.srcId && byId(db[C.db], r.o.srcId) && unpaidOf(kind, byId(db[C.db], r.o.srcId)) > 0.001 ? tbtn('冲抵', 'offset', r.k + '|' + r.o.id) : ''}</div>`}
     ]});
   } else if (ui.finTab === 'inv') {
     const invs = db.invoices || [];
@@ -32675,8 +32795,34 @@ function uxProcurementReport(){if(!canCost()||isPersonalRpt()||!can('purchase'))
  $('#view').innerHTML=pageHead('采购分析','金额含已分摊运杂费、扣退货；数量和均价按商品基本单位展示，供应商汇总不混加不同单位')+rptTabs()+'<div class="card"><div class="toolbar"><input type="date" id="uxPf" value="'+f.from+'"><input type="date" id="uxPt" value="'+f.to+'"><select id="uxPg"><option value="product">按商品</option><option value="supplier">按供应商</option></select><button class="btn" id="uxPexport">导出</button></div><div id="list-uxProcurement"></div></div>';$('#uxPg').value=f.group;const columns=[{t:f.group==='supplier'?'供应商':'商品',r:r=>esc(name(r))},...(f.group==='product'?[{t:'净采购数量（基本单位）',r:r=>num(r.qty)}]:[]),{t:'净采购金额',r:r=>money(r.amount)},{t:'上个等长期间金额',r:r=>money(prev.find(x=>x.id===r.id)?.amount||0)},{t:'金额变化',r:r=>money(r.amount-(prev.find(x=>x.id===r.id)?.amount||0))},...(f.group==='product'?[{t:'平均基本单位价',r:r=>r.average==null?'—':money(r.average)}]:[]),{t:'单据数',r:r=>r.orders}];mountList('uxProcurement',{rows:()=>rows,columns,search:r=>name(r)});for(const id of ['uxPf','uxPt','uxPg'])$('#'+id).onchange=()=>{const from=$('#uxPf').value,to=$('#uxPt').value;if(!from||!to||from>to)return toast('日期区间不正确','error');ui.uxProcurementRange={from,to,group:$('#uxPg').value};render();};$('#uxPexport').onclick=()=>exportCSV('采购分析',columns.map(c=>c.t),rows.map(r=>[name(r),...(f.group==='product'?[r.qty]:[]),r.amount,prev.find(x=>x.id===r.id)?.amount||0,r.amount-(prev.find(x=>x.id===r.id)?.amount||0),...(f.group==='product'?[r.average??'']:[]),r.orders]));
 }
 async function uxLocalBackups(){const files=await api('GET','/api/local-backups');openModal(modalHead('本地自动备份')+'<div class="m-body"><p>恢复会覆盖当前账套并退出所有登录，恢复前另存现场快照。数据库归档含项目附件；请先下载确认。</p><button class="btn" id="uxBackupNow">检查今日自动备份</button>'+files.map(f=>`<p>${esc(f.name)} · ${esc(f.modifiedAt)} · ${Math.ceil(f.size/1024)} KB <button class="btn" data-backup-download="${f.name}">下载</button> <button class="btn" data-backup-restore="${f.name}">恢复</button></p>`).join('')+'</div>','lg');$('#uxBackupNow').onclick=async()=>{await api('POST','/api/local-backups',{});uxLocalBackups();};$$('[data-backup-download]').forEach(b=>b.onclick=async()=>{const name=b.dataset.backupDownload,r=await fetch('/api/local-backups/'+encodeURIComponent(name)+'/download',{headers:{Authorization:'Bearer '+LS.get('token')}});if(!r.ok)return toast('备份下载失败','error');saveFile(name,'application/octet-stream',await r.arrayBuffer());});$$('[data-backup-restore]').forEach(b=>b.onclick=()=>formModal({title:'恢复覆盖当前账套',fields:[{n:'confirm',l:'填写完整文件名确认：'+b.dataset.backupRestore,req:1}],onSubmit:async v=>{await api('POST','/api/local-backups/'+encodeURIComponent(b.dataset.backupRestore)+'/restore',v);LS.set('token',null);location.reload();}}));}
-function uxAllocationForm(type,id,kind,picked){
-  const money=currencyMoney(kind);const total=sum(picked,o=>unpaidOf(kind,o));const fields=[{n:'date',l:'日期',type:'date',def:today()},{n:'amount',l:'本次实际收付款总额',type:'number',def:total,req:1},{n:'account',l:'资金账户',type:'select',opts:acctOpts()},{n:'note',l:'备注'}];formModal({title:'逐单指定合并核销额',fields,onSubmit:async v=>{const allocations=[...$$('[data-ux-allocate]')].map(x=>({orderId:x.dataset.uxAllocate,amount:Number(x.value)}));const r=await api('POST','/api/party-payments/batch',{...v,partyType:type==='customers'?'customer':'supplier',partyId:id,orderIds:picked.map(o=>o.id),allocations});await reload();partyPaymentView(type,id);toast('已核销 '+r.appliedOrders.length+' 张单');}});$('#mform').insertAdjacentHTML('beforeend','<div class="span2"><p>每单核销额可独立修改，总额须与实际款项一致，0 表示本次不核销该单。</p><table class="tbl"><thead><tr><th>单号</th><th>未结</th><th>本次核销</th></tr></thead><tbody>'+picked.map(o=>`<tr><td>${esc(o.no)}</td><td>${money(unpaidOf(kind,o))}</td><td><input type="number" step="0.01" min="0" max="${unpaidOf(kind,o)}" data-ux-allocate="${o.id}" value="${unpaidOf(kind,o)}"></td></tr>`).join('')+'</tbody></table><p id="uxAllocationSum"></p></div>');$$('[data-ux-allocate]').forEach(x=>x.oninput=()=>{const n=+$('[name=amount]').value,sumCents=sum([...$$('[data-ux-allocate]')],x=>Math.round(Number(x.value)*100));$('#uxAllocationSum').textContent='已分配 '+money(sumCents/100)+'，与实收付差 '+money(n-sumCents/100);});}
+function uxAllocationForm(type,id,kind,picked,openOpt={}){
+  const money=currencyMoney(kind);
+  const incOpen=!!(openOpt.includeOpening&&openOpt.openRem>0.001);
+  const openRem=incOpen?(+openOpt.openRem||0):0;
+  const openLabel=openOpt.openLabel||(kind==='sales'?'期初应收':'期初应付');
+  const total=+(openRem+sum(picked,o=>unpaidOf(kind,o))).toFixed(2);
+  const fields=[{n:'date',l:'日期',type:'date',def:today()},{n:'amount',l:'本次实际收付款总额',type:'number',def:total,req:1},{n:'account',l:'资金账户',type:'select',opts:acctOpts()},{n:'note',l:'备注'}];
+  formModal({title:'逐项指定合并核销额',fields,onSubmit:async v=>{
+    const openEl=$('[data-ux-alloc-opening]');
+    const openingAmount=openEl?Number(openEl.value):undefined;
+    const allocations=[...$$('[data-ux-allocate]')].map(x=>({orderId:x.dataset.uxAllocate,amount:Number(x.value)}));
+    const allowExcessAsAdvance=!!$('#uxAllowExcess')?.checked;
+    const r=await api('POST','/api/party-payments/batch',{...v,partyType:type==='customers'?'customer':'supplier',partyId:id,orderIds:picked.map(o=>o.id),allocations,...(incOpen?{includeOpening:true,openingAmount}:{}),...(allowExcessAsAdvance?{allowExcessAsAdvance:true}:{})});
+    await reload();partyPaymentView(type,id);
+    const glWarn=Array.isArray(r?.glWarnings)&&r.glWarnings.length?'（总账提示：'+r.glWarnings[0]+'）':'';
+    toast('已核销 '+r.appliedOrders.length+' 项'+(r.remaining>0.001?('，余 '+money(r.remaining)+' 留作未核销'):'')+glWarn,glWarn?'info':'ok');
+  }});
+  const openRow=incOpen?`<tr><td><b>${esc(openLabel)}</b></td><td>${money(openRem)}</td><td><input type="number" step="0.01" min="0" max="${openRem}" data-ux-alloc-opening value="${openRem}"></td></tr>`:'';
+  $('#mform').insertAdjacentHTML('beforeend',`<div class="span2"><p>每项核销额可独立修改，0 表示本次不核销该项。</p><div class="table-wrap"><table class="tbl"><thead><tr><th>核销项</th><th>未结</th><th>本次核销</th></tr></thead><tbody>${openRow}${picked.map(o=>`<tr><td>${esc(o.no)}</td><td>${money(unpaidOf(kind,o))}</td><td><input type="number" step="0.01" min="0" max="${unpaidOf(kind,o)}" data-ux-allocate="${o.id}" value="${unpaidOf(kind,o)}"></td></tr>`).join('')}</tbody></table></div><label class="chk" style="margin-top:8px"><input type="checkbox" id="uxAllowExcess"> 超出部分留作未核销${kind==='sales'?'预收款':'预付款'}</label><p id="uxAllocationSum" class="sub-t"></p></div>`);
+  const upd=()=>{
+    const n=+$('[name=amount]').value||0;
+    const sumCents=(incOpen?Math.round(Number($('[data-ux-alloc-opening]')?.value||0)*100):0)+sum([...$$('[data-ux-allocate]')],x=>Math.round(Number(x.value||0)*100));
+    $('#uxAllocationSum').textContent='已分配 '+money(sumCents/100)+'，与实收付差 '+money(n-sumCents/100);
+  };
+  $$('[data-ux-allocate],[data-ux-alloc-opening]').forEach(x=>x.oninput=upd);
+  $('[name=amount]').oninput=upd;
+  upd();
+}
 
 function uxOrderTermColumns(kind){const cfg=lists[kind];if(!cfg||cfg.columns.some(c=>c.t==='到期日'))return;cfg.columns.splice(cfg.columns.length-3,0,{t:'到期日',r:o=>esc(o.dueDate||o.date)+(unpaidOf(kind,o)>.001&&(o.dueDate||o.date)<today()?' '+badge('逾期','red'):'')});if(kind==='purchase')cfg.columns.splice(cfg.columns.length-3,0,{t:'预计到货',r:o=>esc(o.expectedDate||'未约定')+(o.expectedDate&&o.expectedDate<today()&&o.status!=='已作废'&&o.items.some(i=>lineDoneQty(kind,o,i)<i.qty)?' '+badge('催货','orange'):'')});renderList(kind);}
 /* ================= Agriculture, documents, contracts and fixed kits ================= */
