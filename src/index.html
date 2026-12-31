@@ -11195,20 +11195,8 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
     if (!openAmbiguous && (!curSet.size || partyOpenBal !== 0)) curSet.add(openCur);
     const repairsAllFull = kind === 'sales' ? (db.repairOrders || []).filter(r => r.customerId === party.id && r.status !== '已作废') : [];
     const repairCurOf = r => String(r?.currency || '').trim().toUpperCase() || 'CNY';
-    if (repairsAllFull.length) {
-      const probeCur = curSet.size ? (curSet.has(defaultCur) ? defaultCur : [...curSet].sort((a, b) => (a === defaultCur ? -1 : b === defaultCur ? 1 : a.localeCompare(b)))[0]) : '';
-      for (const r of repairsAllFull) {
-        const rc = repairCurOf(r);
-        if (curSet.has(rc)) continue;
-        let canConvertToProbe = false;
-        if (probeCur && !openAmbiguous && !String(r?.currency || '').trim() && typeof convertCurrency === 'function') {
-          try { convertCurrency(1, rc, probeCur); canConvertToProbe = true; } catch { canConvertToProbe = false; }
-        }
-        if (!canConvertToProbe) curSet.add(rc);
-      }
-    }
+    for (const r of repairsAllFull) curSet.add(repairCurOf(r));
     const buckets = [...curSet].sort((a, b) => (a === defaultCur ? -1 : b === defaultCur ? 1 : a.localeCompare(b)));
-    const primaryCur = buckets.length ? (buckets.includes(defaultCur) ? defaultCur : buckets[0]) : defaultCur;
     const dualRoleNote = dualRoleCompat ? '该应付台账兼容历史单档案客户 ID，应付期初按 0 计（不借用客户应收期初）' : '';
     for (const accCur of buckets) {
       const ordersAll = ordersAllRaw.filter(o => (o.currency || defaultCur) === accCur);
@@ -11220,31 +11208,24 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
       const rets = datedOrders(retsAll, rDir);
       const refunds = refundsAll.filter(f => recCur(f, retCurByNo) === accCur);
       const canConv = (amt, from, to) => { if (from === to) return +amt || 0; try { return +convertCurrency(+amt || 0, from, to).toFixed(2); } catch { return 0; } };
-      const toAccCur = (amt, fromCur = 'CNY') => canConv(amt, fromCur || 'CNY', accCur);
-      const repairsAll = kind === 'sales' ? repairsAllFull.filter(r => {
-        const rc = repairCurOf(r);
-        return buckets.includes(rc) ? accCur === rc : accCur === primaryCur;
-      }) : [];
+      const repairsAll = kind === 'sales' ? repairsAllFull.filter(r => repairCurOf(r) === accCur) : [];
       const repairNos = new Set(repairsAll.map(r => r.no));
       const repairByNo = new Map(repairsAll.map(r => [r.no, r]));
-      const repairPayCur = f => { const rr = repairByNo.get(f.ref); return String(f.currency || '').trim().toUpperCase() || (rr ? repairCurOf(rr) : 'CNY'); };
       const repairPays = repairsAll.length ? (db.finance || []).filter(f => repairNos.has(f.ref) && f.category === '维修收款') : [];
       const repairRefunds = repairsAll.length ? (db.finance || []).filter(f => repairNos.has(f.ref) && f.category === '维修退款') : [];
       const openBal = (!openAmbiguous && accCur === openCur) ? partyOpenBal : 0;
       const openAppliedAcc = (!openAmbiguous && accCur === openCur) ? partyOpenApplied : 0;
       const openRemAcc = (!openAmbiguous && accCur === openCur) ? partyOpenRem : 0;
       const unappliedAcc = +sum(pps, typeof ppRemaining === 'function' ? ppRemaining : (p => Math.max(0, (+p.amount || 0) - sum((typeof ppAllocs === 'function' ? ppAllocs(p) : []), a => +a.amount || 0)))).toFixed(2);
-      const open = openBal + sum(orders.filter(o => o._d < from), o=>o._amount) + sum(repairsAll.filter(r => r.date < from), r => toAccCur(r.totalAmount, repairCurOf(r))) - sum(pays.filter(f => f.date < from), f => f.amount) - sum(repairPays.filter(f => f.date < from), f => toAccCur(f.amount, repairPayCur(f))) + sum(repairRefunds.filter(f => f.date < from), f => toAccCur(f.amount, repairPayCur(f))) - sum(pps.filter(p => p.date < from), p => +p.amount || 0) - sum(rets.filter(o => o._d < from), o=>o._amount) + sum(refunds.filter(f => f.date < from), f => f.amount);
+      const open = openBal + sum(orders.filter(o => o._d < from), o=>o._amount) + sum(repairsAll.filter(r => r.date < from), r => +r.totalAmount || 0) - sum(pays.filter(f => f.date < from), f => f.amount) - sum(repairPays.filter(f => f.date < from), f => +f.amount || 0) + sum(repairRefunds.filter(f => f.date < from), f => +f.amount || 0) - sum(pps.filter(p => p.date < from), p => +p.amount || 0) - sum(rets.filter(o => o._d < from), o=>o._amount) + sum(refunds.filter(f => f.date < from), f => f.amount);
       const inP = x => (x._d || x.date) >= from && (x._d || x.date) <= to;
       const repairFeeDesc = r => {
-        const rc = repairCurOf(r);
         const ps = [];
         if (+r.partsTotal > 0) ps.push('配件 ' + (+r.partsTotal).toFixed(2));
         if (+r.serviceTotal > 0) ps.push('服务/维修 ' + (+r.serviceTotal).toFixed(2));
         if (+r.laborFee > 0) ps.push('工时 ' + (+r.laborFee).toFixed(2));
         if (+r.otherFee > 0) ps.push('其他 ' + (+r.otherFee).toFixed(2));
-        const convTag = accCur !== rc ? `，原币 ${rc} 折算` : '';
-        return '维修工单' + (r.deviceName ? ' · ' + r.deviceName : '') + (ps.length ? '（' + ps.join(' + ') + convTag + '）' : (convTag ? `（原币 ${rc} 折算）` : ''));
+        return '维修工单' + (r.deviceName ? ' · ' + r.deviceName : '') + (ps.length ? '（' + ps.join(' + ') + '）' : '');
       };
       const repairStockDate = r => {
         const ds = (db.stockDocs || []).filter(d => d.status === '正常' && d.srcOrderKind === 'repair' && d.srcOrderId === r.id).map(d => String(d.date || '').slice(0, 10)).filter(Boolean);
@@ -11274,10 +11255,10 @@ function statementData(name, from, to, priceBy, dateBy = 'order', payFilter = 'a
         return [{ date: p.date, orderDate: String(p.date || '').slice(0, 10), stockDate: '', orderKind: '', orderId: '', isOrderRow: false, no: '往来款', refNo: '', text: baseText, add: 0, sub: +p.amount || 0, _ord: 3, payMeta: null, invMeta: null }];
       });
       const evAll = [...orders.filter(inP).map(o => ({date:o._d, orderDate:o._orderDate || String(o.date || '').slice(0, 10), stockDate:o._stockDate || '', orderKind:kind, orderId:o.id, isOrderRow:true, no:o.no, refNo:o._refNo || '', text:C.doc, add:o._amount, sub:0, _ord:0, payMeta:_payMeta(kind, o), invMeta:_invMeta(kind, o)})),
-        ...repairsAll.filter(inP).map(r => ({date:r.date, orderDate:String(r.date || '').slice(0, 10), stockDate:repairStockDate(r), orderKind:'repair', orderId:r.id, isOrderRow:true, no:r.no, refNo:r.stockDocNo || '', text:repairFeeDesc(r), add:toAccCur(r.totalAmount, repairCurOf(r)), sub:0, _ord:0, payMeta:_payMeta('repair', r), invMeta:null})),
+        ...repairsAll.filter(inP).map(r => ({date:r.date, orderDate:String(r.date || '').slice(0, 10), stockDate:repairStockDate(r), orderKind:'repair', orderId:r.id, isOrderRow:true, no:r.no, refNo:r.stockDocNo || '', text:repairFeeDesc(r), add:+r.totalAmount || 0, sub:0, _ord:0, payMeta:_payMeta('repair', r), invMeta:null})),
         ...pays.filter(inP).map(f => { const refOrd = orderByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refOrd ? kind : '', orderId:refOrd ? refOrd.id : '', isOrderRow:false, no:f.ref, refNo:'', text:C.payWord + '（' + acctName(f) + '）', add:0, sub:f.amount, _ord:2, payMeta:null, invMeta:null}; }),
-        ...repairPays.filter(inP).map(f => { const refRep = repairByNo.get(f.ref); const fc = repairPayCur(f); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRep ? 'repair' : '', orderId:refRep ? refRep.id : '', isOrderRow:false, no:f.ref, refNo:'', text:'维修收款（' + acctName(f) + (accCur !== fc ? `，原币 ${fc} 折算` : '') + '）', add:0, sub:toAccCur(f.amount, fc), _ord:2, payMeta:null, invMeta:null}; }),
-        ...repairRefunds.filter(inP).map(f => { const refRep = repairByNo.get(f.ref); const fc = repairPayCur(f); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRep ? 'repair' : '', orderId:refRep ? refRep.id : '', isOrderRow:false, no:f.ref, refNo:'', text:'维修退款（' + acctName(f) + (accCur !== fc ? `，原币 ${fc} 折算` : '') + '）', add:toAccCur(f.amount, fc), sub:0, _ord:4, payMeta:null, invMeta:null}; }),
+        ...repairPays.filter(inP).map(f => { const refRep = repairByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRep ? 'repair' : '', orderId:refRep ? refRep.id : '', isOrderRow:false, no:f.ref, refNo:'', text:'维修收款（' + acctName(f) + '）', add:0, sub:+f.amount || 0, _ord:2, payMeta:null, invMeta:null}; }),
+        ...repairRefunds.filter(inP).map(f => { const refRep = repairByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRep ? 'repair' : '', orderId:refRep ? refRep.id : '', isOrderRow:false, no:f.ref, refNo:'', text:'维修退款（' + acctName(f) + '）', add:+f.amount || 0, sub:0, _ord:4, payMeta:null, invMeta:null}; }),
         ...ppEvRows,
         ...rets.filter(inP).map(o => ({date:o._d, orderDate:o._orderDate || String(o.date || '').slice(0, 10), stockDate:o._stockDate || '', orderKind:kind + 'Return', orderId:o.id, isOrderRow:true, no:o.no, refNo:o._refNo || '', text:R.doc, add:0, sub:o._amount, _ord:1, payMeta:null, invMeta:_invMeta(kind + 'Return', o)})),
         ...refunds.filter(inP).map(f => { const refRet = retByNo.get(f.ref); return {date:f.date, orderDate:String(f.date || '').slice(0, 10), stockDate:'', orderKind:refRet ? (kind + 'Return') : '', orderId:refRet ? refRet.id : '', isOrderRow:false, no:f.ref, refNo:'', text:(pendingRetNos.has(f.ref) ? '预退款（退货未过账 · ' : '退款（') + acctName(f) + '）', add:f.amount, sub:0, _ord:4, payMeta:null, invMeta:null}; })].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a._ord - b._ord) || String(a.no || '').localeCompare(String(b.no || '')) || String(a.refNo || '').localeCompare(String(b.refNo || '')));

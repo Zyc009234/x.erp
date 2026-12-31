@@ -139,6 +139,7 @@ function makeClientCalc(db) {
     },
     retUnpaid: () => 0,
     grainPartyDue: () => 0,
+    grainStatement: () => ({ rows: [], open: 0, close: 0 }),
     repairPartyDue: () => 0,
   });
   vm.runInContext(HTML.slice(start, end) + '\n' + partyDueMatch[0] + '\nglobalThis.__exp = { partyDue, partyOpeningApplied, partyOpeningWritableRemaining, partyOpeningNetBalance, partyOpeningCurrencyInfo, ppRemaining };', ctx);
@@ -501,6 +502,7 @@ test('13. Client statementData VM: positive opening (1000 - 400 - 600 = 0, zero 
       _matchPay: () => true,
       statementIdentity: () => null,
       grainPartyDue: () => 0,
+    grainStatement: () => ({ rows: [], open: 0, close: 0 }),
       repairPartyDue: () => 0,
       retUnpaid: () => 0,
     });
@@ -932,6 +934,7 @@ test('19. P2-1 Dual-currency customer CSV export annotates original currency and
     grainPartyEntries: () => [],
     grainInCurrency: (k, v) => v,
     grainPartyDue: () => 0,
+    grainStatement: () => ({ rows: [], open: 0, close: 0 }),
     grainUnlinkedDocs: () => [],
     repairPartyDue: () => 0,
     activeWp: () => null,
@@ -993,6 +996,7 @@ test('20. partyPaymentView displays raw value for ambiguous opening balance and 
     unpaidOf: () => 0,
     grainPartyEntries: () => [],
     grainPartyDue: () => 0,
+    grainStatement: () => ({ rows: [], open: 0, close: 0 }),
     repairPartyDue: () => 0,
     globalBookMoney: (v, cur) => (cur === 'USD' ? 'US$' : '¥') + (+v || 0).toFixed(2),
     money: (v, cur) => (cur === 'USD' ? 'US$' : '¥') + (+v || 0).toFixed(2),
@@ -1205,6 +1209,7 @@ test('22. Multi-currency explicit repair orders stay isolated in repairDueByCurr
     grainPartyEntries: () => [],
     grainInCurrency: (k, v) => v,
     grainPartyDue: () => 0,
+    grainStatement: () => ({ rows: [], open: 0, close: 0 }),
     grainUnlinkedDocs: () => [],
     grainStatement: () => ({ rows: [] }),
     statementPayMeta: (k, o) => k === 'repair' ? { state: (+o.paid || 0) > 0 ? 'partial' : 'unpaid', label: (+o.paid || 0) > 0 ? '部分收款' : '未收款', total: +o.totalAmount || 0, paid: +o.paid || 0, unpaid: Math.max(0, (+o.totalAmount || 0) - (+o.paid || 0)), paidDate: '', currency: o.currency || 'CNY' } : null,
@@ -1303,6 +1308,7 @@ test('23. HTTP/SQLite E2E: legacy ambiguous opening balance + POST /api/repairs 
     isReturnPosted: () => true,
     unpaidOf: () => 0,
     grainPartyDue: () => 0,
+    grainStatement: () => ({ rows: [], open: 0, close: 0 }),
     can: () => true,
     acctName: () => 'Bank',
     esc: s => String(s ?? ''),
@@ -1325,5 +1331,112 @@ test('23. HTTP/SQLite E2E: legacy ambiguous opening balance + POST /api/repairs 
   assert.equal(st.acc.length, 2);
   assert.equal(st.acc.find(a => a.currency === 'CNY').close, 150);
   assert.equal(st.acc.find(a => a.currencyUnknown === true).close, 300);
+});
+
+test('Branch 6 (Z 22:02): explicit USD opening + legacy CNY repair stay original-currency across profile, statementData, statementHtml & CSV', async () => {
+  const vm = await import('node:vm');
+  const repairDueStart = HTML.indexOf('const repairDueByCurrency =');
+  const repairDueEnd = HTML.indexOf('const partyDueByCurrency =');
+  const helperStart = HTML.indexOf('const partyOpeningApplied =');
+  const helperEnd = HTML.indexOf('const formatMultiCurrencyDue =');
+  assert.ok(repairDueStart > 0 && repairDueEnd > repairDueStart && helperStart > 0 && helperEnd > helperStart);
+
+  const cust = { id: 'c_usd_rep', name: 'USD期初含旧维修客户', openingBalance: 1000, openingCurrency: 'USD' };
+  let exported = null;
+  const ctx = vm.createContext({
+    ui: { stName: cust.name, stFrom: '2026-01-01', stTo: '2026-12-31', stBy: 'sale', stDateBy: 'order', stPayFilter: 'all', stRecFilter: 'all' },
+    db: {
+      settings: { company: '测试公司', currency: { sales: 'USD', rate: 0.14 } },
+      customers: [cust],
+      suppliers: [],
+      sales: [],
+      salesReturns: [],
+      purchases: [],
+      purchaseReturns: [],
+      stockDocs: [],
+      partyPayments: [],
+      grainDocs: [],
+      grainConfirmations: [],
+      grainSettlements: [],
+      grainReturns: [],
+      repairOrders: [{ id: 'rp_leg_1', no: 'WX-LEG-1', customerId: cust.id, date: '2026-06-10', status: '已完工', deviceName: '空压机', partsTotal: 200, serviceTotal: 0, laborFee: 0, otherFee: 0, totalAmount: 200, paid: 50 }],
+      finance: [{ id: 'f_rp_1', date: '2026-06-12', category: '维修收款', ref: 'WX-LEG-1', amount: 50, account: 'a1' }],
+      products: [],
+    },
+    ORD: {
+      sales: { db: 'sales', party: 'customers', partyKey: 'customerId', paidKey: 'received', doc: '销售单', payWord: '收款' },
+      salesReturn: { db: 'salesReturns', party: 'customers', partyKey: 'customerId', paidKey: 'refunded', doc: '销售退货单', payWord: '退款' },
+    },
+    sum: (arr, fn) => (arr || []).reduce((s, x) => s + (Number(fn(x)) || 0), 0),
+    byId: (arr, id) => (arr || []).find(x => x.id === id) || null,
+    salesCurrency: () => 'USD',
+    currencyFor: (k, o) => (o && o.currency) || 'USD',
+    convertCurrency: (amt, from, to) => from === to ? amt : (from === 'CNY' && to === 'USD' ? amt * 0.14 : amt / 0.14),
+    isReturnPosted: () => true,
+    unpaidOf: () => 0,
+    grainPartyDue: () => 0,
+    grainStatement: () => ({ rows: [], open: 0, close: 0 }),
+    can: () => true,
+    canMoney: () => true,
+    acctName: () => '银行',
+    esc: s => String(s ?? ''),
+    badge: s => `[${s}]`,
+    emptySvg: '',
+    today: () => '2026-12-31',
+    money: (v, cur = 'CNY') => `${cur} ${(+v || 0).toFixed(2)}`,
+    statementIdentity: () => cust,
+    normPartyName: o => o.party || '',
+    prodOf: () => ({ name: '', sku: '', spec: '' }),
+    lineQty: i => i.qty,
+    lineUnit: () => '',
+    orderTotal: () => 0,
+    statementPayMeta: () => null,
+    statementMatchPayFilter: () => true,
+    exportCSV: (name, headers, rows) => { exported = { name, headers, rows }; },
+    ppAllocs: () => [],
+    ppOpeningApplied: () => 0,
+    ppRemaining: () => 0,
+    partyOpeningCurrencyInfo: (k, p) => ({ currency: p.openingBalanceCurrency || 'CNY', ambiguous: !p.openingBalanceCurrency && Math.abs(+p.openingBalance || 0) >= 0.005 }),
+    snText: () => '',
+  });
+  vm.runInContext(
+    `${HTML.slice(helperStart, helperEnd)}\n${extractHtmlFn('statementData')}\n${extractHtmlFn('buildFilteredStatement')}\n${extractHtmlFn('statementHtml')}\n${extractHtmlFn('stExport')}\nglobalThis.__b6 = { partyDueByCurrency, repairDueByCurrency };`,
+    ctx
+  );
+
+  // 1) Profile / Dashboard bucket math
+  const due = ctx.__b6.partyDueByCurrency('sales', cust.id);
+  assert.deepEqual({ ...due.buckets }, { USD: 1000, CNY: 150 });
+  assert.equal(due.ambiguous.length, 0);
+
+  // 2) Statement data separates USD & CNY with ZERO FX conversion
+  const st = ctx.statementData(cust.name, '2026-01-01', '2026-12-31', 'sale', 'order', 'all');
+  assert.equal(st.acc.length, 2);
+  const usdAcc = st.acc.find(a => a.currency === 'USD');
+  const cnyAcc = st.acc.find(a => a.currency === 'CNY');
+  assert.ok(usdAcc && cnyAcc, 'must have separate USD and CNY sub-ledgers');
+  assert.equal(usdAcc.open, 1000);
+  assert.equal(usdAcc.close, 1000);
+  assert.equal(usdAcc.ev.length, 0, 'USD sub-ledger must NOT contain converted CNY repair');
+  assert.equal(cnyAcc.open, 0);
+  assert.equal(cnyAcc.close, 150);
+  assert.equal(cnyAcc.ev.find(e => e.no === 'WX-LEG-1' && e.add > 0).add, 200);
+  assert.equal(cnyAcc.ev.find(e => e.no === 'WX-LEG-1' && e.sub > 0).sub, 50);
+
+  // 3) Statement HTML shows both USD and CNY balances cleanly, never "折算"
+  const outHtml = ctx.statementHtml(cust.name, '2026-01-01', '2026-12-31', true, false);
+  assert.ok(outHtml.includes('1000.00'));
+  assert.ok(outHtml.includes('150.00'));
+  assert.ok(!outHtml.includes('折算'), 'statement HTML must NOT show converted CNY repair');
+  assert.ok(!outHtml.includes('28.00'), 'must NOT contain 200 * 0.14 = 28.00 converted value');
+
+  // 4) CSV export separates USD and CNY sub-ledgers with exact original balances
+  ctx.stExport();
+  assert.ok(exported && exported.rows.length > 0);
+  const flatCsv = exported.rows.map(r => r.join('|')).join('\n');
+  assert.ok(flatCsv.includes('USD') && flatCsv.includes('1000.00'));
+  assert.ok(flatCsv.includes('CNY') && flatCsv.includes('150.00'));
+  assert.ok(!flatCsv.includes('28.00'), 'CSV must NOT contain converted 200 * 0.14 value');
+  assert.ok(!flatCsv.includes('折算'), 'CSV must NOT contain converted tag');
 });
 
