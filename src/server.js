@@ -27,6 +27,7 @@ const EA=require('./ecommerce-analytics');
 const FX=require('./currency');
 const catSkuRules = require('./category-sku-rules');
 const productMisentry = require('./product-misentry');
+const DEMO_SEED = require('./demo-seed');
 const fxSettings=()=>getMeta('settings',{});
 const fxConvert=(amount,from,to,fallbackRate=0)=>FX.convert(amount,from,to,fxSettings(),fallbackRate);
 const argv = process.argv.slice(2);
@@ -14996,18 +14997,119 @@ function cloudTunnelStart() {
 }
 
 /* ================= 初始化 ================= */
-if (!getMeta('initialized', false)) {
-  if (process.env.XERP_NO_DEMO === '1') {
-    tx(() => { writeAll({}); setMeta('settings', { company: process.env.XERP_COMPANY || '我的公司' }); setMeta('counters', {}); setMeta('usedDocNos', {}); setMeta('usedProductSkus', []); setMeta('productSkuSeq', {}); setMeta('initialized', true); });
-    log('首次启动：已创建空账套');
-  } else {
-    tx(() => { writeAll(seed()); setMeta('settings', { company: '示例科技有限公司' }); setMeta('counters', {}); setMeta('usedDocNos', {}); setMeta('usedProductSkus', []); setMeta('productSkuSeq', {}); setMeta('initialized', true); });
-    log('首次启动：已写入演示数据');
+function readCurrentDemoBuckets() {
+  const currentColsMap = {};
+  for (const col of COLS) {
+    const rows = list(col);
+    if (rows.length) currentColsMap[col] = rows;
   }
+  const currentPmTablesMap = {};
+  if (pmReady) {
+    for (const k of PM_TABLES) {
+      const rows = pmRows(k);
+      if (rows.length) currentPmTablesMap[k] = rows;
+    }
+  }
+  let imageIds = [];
+  try { imageIds = db.prepare('SELECT id FROM images ORDER BY id').all().map(r => r.id); } catch {}
+  let costLayerIds = [];
+  try { costLayerIds = db.prepare('SELECT id FROM cost_layers ORDER BY id').all().map(r => r.id); } catch {}
+  let ecommerceCount = 0;
+  try {
+    for (const t of Object.keys(EC_TABLES)) {
+      ecommerceCount += Number(db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get()?.n || 0);
+    }
+  } catch {}
+  return { currentColsMap, currentPmTablesMap, imageIds, costLayerIds, ecommerceCount };
 }
-tx(ensureWh);  // v1.0.3 升级：补默认仓库与分仓库存
-tx(ensureAccounts);  // v2.0.11 升级：补资金账户，旧流水按收付方式归到对应账户
-tx(ensureOrderFulfillment);  // v2.14.8 升级：同步分批关联出入库单的订单已执行 / 待审数量
+function demoLedgerSummary() {
+  const dl = getMeta('demoLedger', null);
+  if (!dl || typeof dl !== 'object') return { isDemo: false, state: 'formal', seededAt: '', clearedAt: '', lastBackupFile: '', seededCount: 0 };
+  const isDemo = !!dl.isDemo;
+  const state = dl.state || (isDemo ? 'active' : 'formal');
+  return {
+    isDemo,
+    state,
+    seededAt: dl.seededAt || '',
+    clearedAt: dl.clearedAt || '',
+    lastBackupFile: dl.lastBackupFile || '',
+    seededCount: Number(dl.seededCount) || 0,
+  };
+}
+function applyDemoLedgerSeed(ctx = null, opts = {}) {
+  const admRow = opts.adminUserId
+    ? { id: opts.adminUserId, name: opts.adminName || '管理员' }
+    : (ctx?.user ? { id: ctx.user.id, name: ctx.user.name || '管理员' } : (db.prepare("SELECT id, name FROM users WHERE role = 'admin' AND disabled = 0 ORDER BY rowid LIMIT 1").get() || { id: 'u_admin', name: '管理员' }));
+  const ds = DEMO_SEED.buildDemoDataset({
+    todayStr: today(),
+    adminUserId: admRow.id,
+    adminName: admRow.name || '管理员',
+  });
+  return tx(() => {
+    setMeta('settings', ds.settings);
+    writeAll(ds.data);
+    setMeta('counters', {});
+    setMeta('usedDocNos', {});
+    setMeta('usedProductSkus', []);
+    setMeta('productSkuSeq', {});
+    setMeta('initialized', true);
+    const snap = readCurrentDemoBuckets();
+    const manifest = opts.deferManifest ? null : DEMO_SEED.buildDemoManifest({
+      colsMap: snap.currentColsMap,
+      pmTablesMap: snap.currentPmTablesMap,
+      costLayerIds: snap.costLayerIds,
+    });
+    const prev = getMeta('demoLedger', null) || {};
+    const nowIso = new Date().toISOString();
+    const rec = {
+      isDemo: true,
+      state: 'active',
+      version: DEMO_SEED.DEMO_SEED_VERSION,
+      seededAt: nowIso,
+      clearedAt: null,
+      lastBackupFile: prev.lastBackupFile || null,
+      seededCount: manifest ? manifest.seededCount : 0,
+      manifestPending: !!opts.deferManifest,
+      manifest,
+    };
+    setMeta('demoLedger', rec);
+    if (ctx) audit(ctx, opts.auditAction || '启用示例账套数据', `已生成 ${rec.seededCount} 条虚构示例记录`);
+    return { seededCount: rec.seededCount, seededAt: nowIso };
+  });
+}
+function finalizePendingDemoManifest() {
+  const dl = getMeta('demoLedger', null);
+  if (!dl || !dl.isDemo || dl.state !== 'active' || !dl.manifestPending) return;
+  const snap = readCurrentDemoBuckets();
+  const manifest = DEMO_SEED.buildDemoManifest({
+    colsMap: snap.currentColsMap,
+    pmTablesMap: snap.currentPmTablesMap,
+    costLayerIds: snap.costLayerIds,
+  });
+  setMeta('demoLedger', {
+    ...dl,
+    seededCount: manifest.seededCount,
+    manifestPending: false,
+    manifest,
+  });
+}
+const _needsInit = !getMeta('initialized', false);
+const _initDemoLedger = _needsInit && process.env.XERP_INIT_DEMO_LEDGER === '1';
+const _portalInitDemo = _initDemoLedger && process.env.XERP_PORTAL_INIT_DEMO === '1';
+const _initEmptyFormal = _needsInit && !_initDemoLedger && process.env.XERP_NO_DEMO === '1';
+if (_needsInit && _initEmptyFormal) {
+  tx(() => {
+    writeAll({});
+    setMeta('settings', { company: process.env.XERP_COMPANY || '我的公司' });
+    setMeta('counters', {});
+    setMeta('usedDocNos', {});
+    setMeta('usedProductSkus', []);
+    setMeta('productSkuSeq', {});
+    setMeta('demoLedger', { isDemo: false, state: 'formal', version: DEMO_SEED.DEMO_SEED_VERSION });
+    setMeta('initialized', true);
+  });
+  log('首次启动：已创建空账套');
+}
 // --admin-password-file：安装向导写入的一次性管理员密码，读取后删除；空库时用于创建 admin，保留旧数据重装时重置 admin 密码
 let filePwd = '', filePwdErr = false;
 const adminPwdFile = arg('admin-password-file');
@@ -15025,17 +15127,21 @@ if (!db.prepare('SELECT COUNT(*) AS n FROM users').get().n) {
   let pwd = filePwd, mustChange = false, generatedRandom = false;
   const envPwd = String(process.env.XERP_ADMIN_PASSWORD || '').replace(/^\uFEFF/, '').replace(/[\r\n]+$/, '');
   if (pwd.length < MIN_PWD_LEN && envPwd) {
-    const isDemoDefault = process.env.XERP_DEMO === '1' && envPwd === 'admin123';
+    const isDemoDefault = (process.env.XERP_DEMO === '1' || _portalInitDemo) && envPwd === 'admin123';
     if (!isDemoDefault && envPwd.length < MIN_PWD_LEN) {
       throw Error(`${process.env.XERP_REQUIRE_INIT_PASSWORD === '1' ? '首次安装必须成功设置管理员密码：' : ''}环境变量 XERP_ADMIN_PASSWORD 长度不足（当前安全策略要求至少 ${MIN_PWD_LEN} 位），请调整后重新启动`);
     }
     pwd = envPwd;  // Docker：环境变量仅在首次空库建号时生效
   }
-  if (pwd.length >= MIN_PWD_LEN && !filePwd && process.env.XERP_PLAT === 'docker' && pwd === 'admin123' && process.env.XERP_DEMO !== '1') {
+  if (pwd.length >= MIN_PWD_LEN && !filePwd && process.env.XERP_PLAT === 'docker' && pwd === 'admin123' && process.env.XERP_DEMO !== '1' && !_portalInitDemo) {
     mustChange = true;
   }
-  if (pwd.length < MIN_PWD_LEN && process.env.XERP_REQUIRE_INIT_PASSWORD === '1') throw Error(`首次安装必须成功设置管理员密码（当前安全策略要求至少 ${MIN_PWD_LEN} 位）`);
-  if (pwd.length < MIN_PWD_LEN && process.env.XERP_DEMO === '1' && envPwd === 'admin123') {
+  if (pwd.length < MIN_PWD_LEN && process.env.XERP_REQUIRE_INIT_PASSWORD === '1' && !_portalInitDemo) throw Error(`首次安装必须成功设置管理员密码（当前安全策略要求至少 ${MIN_PWD_LEN} 位）`);
+  if (pwd.length < MIN_PWD_LEN && _portalInitDemo) {
+    // portal.js initializes default first and immediately syncs the real global admin password hash into demo
+    pwd = randomInitPwd(Math.max(12, MIN_PWD_LEN));
+    mustChange = false;
+  } else if (pwd.length < MIN_PWD_LEN && process.env.XERP_DEMO === '1' && envPwd === 'admin123') {
     pwd = 'admin123';
     mustChange = false;
   } else if (pwd.length < MIN_PWD_LEN && process.env.XERP_DEMO === '1') {
@@ -15071,6 +15177,13 @@ if (!db.prepare('SELECT COUNT(*) AS n FROM users').get().n) {
     log('已按安装向导重置管理员 admin 密码');
   }
 }
+if (_needsInit && !_initEmptyFormal) {
+  const seeded = applyDemoLedgerSeed(null, { deferManifest: true });
+  log(_initDemoLedger ? `首次启动：已初始化独立示例账套（待启动钩子完成后生成快照清单）` : `首次启动：已写入演示数据`);
+}
+tx(ensureWh);  // v1.0.3 升级：补默认仓库与分仓库存
+tx(ensureAccounts);  // v2.0.11 升级：补资金账户，旧流水按收付方式归到对应账户
+tx(ensureOrderFulfillment);  // v2.14.8 升级：同步分批关联出入库单的订单已执行 / 待审数量
 if (!filePwdErr) { try { if (adminPwdFile) fs.unlinkSync(adminPwdFile); } catch (e) {} }
 if (argv.includes('--init')) { log('账套初始化完成'); process.exit(0); }
 
@@ -15778,7 +15891,7 @@ function workspaceProfileRouteAccess(ctx, pathname) {
   const p = String(pathname || '');
   if (!p.startsWith('/api/')) return;
   // 永远放行的基础鉴权、设置与数据接口
-  if (/^\/api\/(ping|login|logout|me|data|password|audit|backup|local-backups|restore|clear|users|roles|settings|update|ai-helper|integrations|people|products|warehouses|warehouse-bins|demand-units|categories|departments|stockdocs|stock|checkdocs|check-tasks|transfers|batches|serials|inventory|udi|doc-no|import|catalog|product-fields|return-reasons|employees)(\/|$)/.test(p)) {
+  if (/^\/api\/(ping|login|logout|me|data|password|audit|backup|local-backups|restore|clear|demo|users|roles|settings|update|ai-helper|integrations|people|products|warehouses|warehouse-bins|demand-units|categories|departments|stockdocs|stock|checkdocs|check-tasks|transfers|batches|serials|inventory|udi|doc-no|import|catalog|product-fields|return-reasons|employees)(\/|$)/.test(p)) {
     return;
   }
   const denyMsg = `当前已启用「${wp.name}」，该模块已隐藏并禁止访问；如需恢复请由管理员在「系统设置 → 功能激活」中停用该模式`;
@@ -15913,7 +16026,7 @@ function apiDataFor(ctx) {
 const apiDataHead = ctx => ({
   version: VERSION, settings: { ...publicSettings(ctx), modules: enabledModules(), feedbackUnread: fbUnread(), platform: PLAT, features: unlockedFeatures(), featureDetails: featureDetails(), hideDonate: isDonateHidden(), workspaceProfile: workspaceProfileMeta(), ...(ctx.user.role === 'admin' ? { deviceCode: ensureInstallId().slice(0, 12).toUpperCase() } : {}) },
   user: { ...publicUser(ctx.user), dept: userDept(ctx.user), perms: [...ctx.perms], canManageSuppliers: canManageSuppliers(ctx), allowedStores: (() => { const s = userStoreScope(ctx); return s ? [...s] : null; })(), allowedReadWhs: (() => { const s = userWhReadScope(ctx); return s ? [...s] : null; })(), allowedWriteWhs: (() => { const s = userWhWriteScope(ctx); return s ? [...s] : null; })() },
-  meta: { ecommerce: EC_SCHEMA, modules: MODULES, perms: PERMS, docTypes: DOC_TYPES, expCats: EXP_CATS, defaultWh: defaultWhFor(ctx) || DEFAULT_WH, provinces: PROVINCES, regions: REGIONS, businessDate:today(), serverTime:new Date().toISOString(), timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone }
+  meta: { demoLedger: demoLedgerSummary(), ecommerce: EC_SCHEMA, modules: MODULES, perms: PERMS, docTypes: DOC_TYPES, expCats: EXP_CATS, defaultWh: defaultWhFor(ctx) || DEFAULT_WH, provinces: PROVINCES, regions: REGIONS, businessDate:today(), serverTime:new Date().toISOString(), timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone }
 });
 route('POST', '/api/settings/redeem', async ctx => {
   if (DEMO) fail('演示环境不支持激活功能', 403);
@@ -29825,7 +29938,175 @@ route('POST', '/api/cloud/slug', async ctx => {
   audit(ctx, '修改远程访问地址', d.url);
   return { ok: true, ...cloudState(), url: d.url };
 }, { admin: true });
-route('POST', '/api/reset-demo', ctx => tx(() => { writeAll(seed()); setMeta('counters', {}); setMeta('usedDocNos', {}); setMeta('usedProductSkus', []); setMeta('productSkuSeq', {}); audit(ctx, '重置演示数据'); }), { admin: true });
+route('GET', '/api/demo/status', () => {
+  const dl = getMeta('demoLedger', null);
+  if (!dl || !dl.isDemo) {
+    return {
+      isDemo: false,
+      state: 'formal',
+      canClear: false,
+      mixed: false,
+      seededCount: 0,
+      seededAt: '',
+      clearedAt: '',
+      lastBackupFile: '',
+      backupAvailable: false,
+      reason: '当前为正式账套，不受清空示例操作影响',
+    };
+  }
+  const state = dl.state || 'active';
+  const lastBackupFile = dl.lastBackupFile || '';
+  const backupAvailable = !!(lastBackupFile && /^pre-clear-demo-\d+\.db$/.test(lastBackupFile) && fs.existsSync(path.join(BACKUP_DIR, lastBackupFile)));
+  if (state !== 'active') {
+    return {
+      isDemo: true,
+      state,
+      canClear: false,
+      mixed: false,
+      mixedSummary: { mixed: false, addedCount: 0, modifiedCount: 0, extraImagesCount: 0, ecommerceCount: 0, totalMixed: 0, byCollection: [] },
+      seededCount: 0,
+      seededAt: dl.seededAt || '',
+      clearedAt: dl.clearedAt || '',
+      lastBackupFile,
+      backupAvailable,
+    };
+  }
+  const snap = readCurrentDemoBuckets();
+  const insp = DEMO_SEED.inspectDemoMixedData({
+    manifest: dl.manifest,
+    currentColsMap: snap.currentColsMap,
+    currentPmTablesMap: snap.currentPmTablesMap,
+    imageIds: snap.imageIds,
+    ecommerceCount: snap.ecommerceCount,
+  });
+  return {
+    isDemo: true,
+    state: 'active',
+    canClear: !insp.mixed,
+    mixed: insp.mixed,
+    mixedSummary: insp,
+    seededCount: Number(dl.seededCount) || 0,
+    seededAt: dl.seededAt || '',
+    clearedAt: dl.clearedAt || '',
+    lastBackupFile,
+    backupAvailable,
+  };
+}, { admin: true });
+route('POST', '/api/demo/clear', async ctx => {
+  const dl = getMeta('demoLedger', null);
+  if (!dl || !dl.isDemo) {
+    fail('当前为正式账套，禁止执行清空示例数据操作，您的正式业务数据受保护', 403);
+  }
+  if (dl.state === 'cleared') {
+    return { ok: true, alreadyCleared: true, clearedAt: dl.clearedAt || '', lastBackupFile: dl.lastBackupFile || '' };
+  }
+  if (ctx.body?.confirm !== 'CLEAR_DEMO') {
+    fail('请确认清空示例数据操作', 400);
+  }
+  const snap = readCurrentDemoBuckets();
+  const insp = DEMO_SEED.inspectDemoMixedData({
+    manifest: dl.manifest,
+    currentColsMap: snap.currentColsMap,
+    currentPmTablesMap: snap.currentPmTablesMap,
+    imageIds: snap.imageIds,
+    ecommerceCount: snap.ecommerceCount,
+  });
+  if (insp.mixed) {
+    const err = new Error('检测到示例账套中存在您新增或修改的记录，已禁止直接清空以防误删。请先导出备份或将业务数据迁移至正式账套。');
+    err.status = 409;
+    err.extra = { code: 'DEMO_MIXED_USER_DATA', mixedSummary: insp };
+    throw err;
+  }
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const backupName = `pre-clear-demo-${Date.now()}.db`;
+  await completeSnapshot(path.join(BACKUP_DIR, backupName));
+  const nowIso = new Date().toISOString();
+  tx(() => {
+    writeAll({});
+    ecommerceAnalytics?.clearAll();
+    setMeta('counters', {});
+    setMeta('usedDocNos', {});
+    setMeta('usedProductSkus', []);
+    setMeta('productSkuSeq', {});
+    setMeta('demoLedger', {
+      isDemo: true,
+      state: 'cleared',
+      version: dl.version || DEMO_SEED.DEMO_SEED_VERSION,
+      seededAt: dl.seededAt || '',
+      clearedAt: nowIso,
+      lastBackupFile: backupName,
+      seededCount: 0,
+      manifest: null,
+    });
+    audit(ctx, '清空示例数据', '已自动创建可恢复备份 ' + backupName);
+  });
+  return { ok: true, backupFile: backupName, clearedAt: nowIso };
+}, { admin: true });
+route('POST', '/api/demo/enable', ctx => {
+  const dl = getMeta('demoLedger', null);
+  if (!dl || !dl.isDemo) {
+    fail('当前为正式账套，禁止直接写入示例数据，请切换到独立「示例账套」体验', 403);
+  }
+  if (dl.state === 'active') {
+    const snap = readCurrentDemoBuckets();
+    const insp = DEMO_SEED.inspectDemoMixedData({
+      manifest: dl.manifest,
+      currentColsMap: snap.currentColsMap,
+      currentPmTablesMap: snap.currentPmTablesMap,
+      imageIds: snap.imageIds,
+      ecommerceCount: snap.ecommerceCount,
+    });
+    if (insp.mixed) {
+      const err = new Error('检测到示例账套中存在您新增或修改的记录，已禁止直接覆盖。请先导出备份或迁移后再试。');
+      err.status = 409;
+      err.extra = { code: 'DEMO_MIXED_USER_DATA', mixedSummary: insp };
+      throw err;
+    }
+  } else {
+    // Also guard cleared demo ledger if user started putting real records into it
+    const snap = readCurrentDemoBuckets();
+    const hasDocs = Object.values(snap.currentColsMap).some(arr => arr.length > 0);
+    const hasPm = Object.values(snap.currentPmTablesMap).some(arr => arr.length > 0);
+    const hasExtra = snap.imageIds.length > 0 || snap.ecommerceCount > 0;
+    // Allow default warehouse & default accounts created automatically by ensureWh/ensureAccounts
+    const nonDefaultDocs = Object.entries(snap.currentColsMap).some(([col, arr]) => {
+      if (col === 'warehouses') return arr.some(w => w.id !== DEFAULT_WH);
+      if (col === 'accounts') return arr.length > 4 || arr.some(a => !['银行转账', '现金', '微信', '支付宝'].includes(a.kind) || Number(a.opening || 0) !== 0);
+      return arr.length > 0;
+    });
+    if ((hasDocs && nonDefaultDocs) || hasPm || hasExtra) {
+      const err = new Error('检测到已清空的示例账套中存在新增业务记录，已禁止直接覆盖以防误删。请先备份或迁移。');
+      err.status = 409;
+      err.extra = { code: 'DEMO_MIXED_USER_DATA' };
+      throw err;
+    }
+  }
+  const seeded = applyDemoLedgerSeed(ctx, { auditAction: '重新启用示例数据' });
+  return { ok: true, ...seeded };
+}, { admin: true });
+route('POST', '/api/reset-demo', ctx => {
+  const dl = getMeta('demoLedger', null);
+  if (!DEMO && (!dl || !dl.isDemo)) {
+    fail('正式账套禁止直接覆盖为演示数据，请切换到独立「示例账套」体验', 403);
+  }
+  if (!DEMO && dl?.isDemo && dl.state === 'active') {
+    const snap = readCurrentDemoBuckets();
+    const insp = DEMO_SEED.inspectDemoMixedData({
+      manifest: dl.manifest,
+      currentColsMap: snap.currentColsMap,
+      currentPmTablesMap: snap.currentPmTablesMap,
+      imageIds: snap.imageIds,
+      ecommerceCount: snap.ecommerceCount,
+    });
+    if (insp.mixed) {
+      const err = new Error('检测到示例账套中存在您新增或修改的记录，已禁止直接重置覆盖。请先导出备份或迁移。');
+      err.status = 409;
+      err.extra = { code: 'DEMO_MIXED_USER_DATA', mixedSummary: insp };
+      throw err;
+    }
+  }
+  return applyDemoLedgerSeed(ctx, { auditAction: '重置演示数据' });
+}, { admin: true });
 // 清空前要再输一次当前账号的登录密码，防止误点或别人用你没锁的电脑清掉数据
 route('POST', '/api/clear', ctx => {
   if (!checkPwd(ctx.user, ctx.body.password)) fail('密码不正确，数据没有清空');
@@ -30247,7 +30528,7 @@ openApiTimer.unref();
 // ——这些会把别人锁在门外、往外发请求或打扰作者。数据重置靠部署侧（每小时重启并清空数据目录）。
 const DEMO_BLOCK = [/^POST \/api\/document-files\//,/^POST \/api\/projects\/[^/]+\/uploads(?:\/|$)/, /^POST \/api\/restore\/archive$/,/^POST \/api\/password$/, /^(POST|PUT|DELETE) \/api\/(users|roles)(\/|$)/, /^(PUT|POST) \/api\/settings\/(notify|kdn)(\/|$)/, /^PUT \/api\/ai-helper\/config$/,
   /^(POST|PUT|DELETE) \/api\/integrations(\/|$)/,
-  /^POST \/api\/ship\/(eorder|track-all)$/, /^POST \/api\/shipments\/[^/]+\/(track|cancel-eorder)$/, /^POST \/api\/(restore|clear)$/, /^POST \/api\/feedback$/,
+  /^POST \/api\/ship\/(eorder|track-all)$/, /^POST \/api\/shipments\/[^/]+\/(track|cancel-eorder)$/, /^POST \/api\/(restore|clear)$/, /^POST \/api\/demo\/(clear|enable)$/, /^POST \/api\/feedback$/,
   /^(PUT|DELETE) \/api\/products\/[^/]+\/image$/, /^POST \/api\/expenses\/[^/]+\/images$/, /^\/api\/cloud\//];  // 商品图片：公开演示里不让传图，免得有人传不合适的图片给别的访客看
 // 在线演示跑在本机 Caddy 后面：只有来自本机的连接才信任 X-Forwarded-For，否则所有访客都是 127.0.0.1，一人输错密码会锁住所有人
 businessExtras=AGRI.create({route,get,list,put,del,tx,fail,uid,str,today,audit,gap,db,RAW,getMeta,setMeta,settings:()=>getMeta('settings',{}),visibleData,canSeeContract,canEditContract:(ctx,o)=>canSeeContract(o,ctx)&&(['sales','purchase','grain.contract','finance'].some(p=>ctx.perms.has(p))),canEditTemplates:ctx=>['sales','purchase','grain.contract','finance'].some(p=>ctx.perms.has(p)),canSeeCustomer,financeAccess:(ctx,o,write)=>financeAttachment({...ctx,params:{...ctx.params,id:o.id}},write),parseUpload:parseDocFileUpload,approveStockDoc,payGrainDoc,maskGrainDoc,unitQty,nextNo,orderTotal,saveContract,saveStockDoc,maskStockDoc,createFarmLog});
@@ -30877,7 +31158,7 @@ route('POST','/api/exchanges/:id/settle',ctx=>{uxExchange(ctx,ctx.params.id);ret
  sale.received=round2((sale.received||0)+amount);sale.offset=round2((sale.offset||0)+amount);ret.refunded=round2((ret.refunded||0)+amount);ret.offset=round2((ret.offset||0)+amount);e.offset=round2(e.offset+amount);e.version++;
  put('sales',sale);put('salesReturns',ret);put('exchanges',e);audit(ctx,'换货非现金抵扣',e.returnNo+' → '+e.saleNo+' '+amount);return uxExchangeView({e,sale,ret});
  });},{perm:'finance'});
-function uxBackupFiles(){fs.mkdirSync(BACKUP_DIR,{recursive:true});return fs.readdirSync(BACKUP_DIR).filter(n=>/^(erp-\d{8}|pre-restore-\d+)\.db$/.test(n)).map(name=>{const f=path.join(BACKUP_DIR,name),s=fs.lstatSync(f);return s.isFile()&&!s.isSymbolicLink()?{name,size:s.size,modifiedAt:s.mtime.toISOString()}:null;}).filter(Boolean).sort((a,b)=>b.modifiedAt.localeCompare(a.modifiedAt));}
+function uxBackupFiles(){fs.mkdirSync(BACKUP_DIR,{recursive:true});return fs.readdirSync(BACKUP_DIR).filter(n=>/^(erp-\d{8}|pre-restore-\d+|pre-clear-demo-\d+)\.db$/.test(n)).map(name=>{const f=path.join(BACKUP_DIR,name),s=fs.lstatSync(f);return s.isFile()&&!s.isSymbolicLink()?{name,size:s.size,modifiedAt:s.mtime.toISOString()}:null;}).filter(Boolean).sort((a,b)=>b.modifiedAt.localeCompare(a.modifiedAt));}
 function uxBackupFile(name){if(!uxBackupFiles().some(f=>f.name===name))fail('备份不存在',404);return path.join(BACKUP_DIR,name);}
 route('GET','/api/local-backups',()=>uxBackupFiles(),{admin:true});
 route('POST','/api/local-backups',async()=>{await autoBackup(true);return uxBackupFiles();},{admin:true});
@@ -31800,6 +32081,7 @@ server.on('error', e => {
   log(e.code === 'EADDRINUSE' ? `启动失败：端口 ${config.port} 已被占用，请修改 ${CONFIG_FILE} 中的 port` : '启动失败：' + e.message);
   process.exit(1);
 });
+finalizePendingDemoManifest();
 server.listen(config.port, listenHost, () => {
   activeListenHost = listenHost;
   let nics = [], ips = [];

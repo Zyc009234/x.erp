@@ -119,6 +119,21 @@ html.printing #printRoot{display:block;position:fixed;inset:0;background:#fff;z-
 .card-head h3{font-size:15px;font-weight:600}
 .acct-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px;padding:16px 20px 0}.acct{border:1px solid var(--border);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:4px}.acct.off{opacity:.55}.acct-h{display:flex;justify-content:space-between;align-items:center;gap:8px}.acct-v{font-size:20px;font-weight:700;margin:4px 0}.acct .ops{margin-top:6px}.acct-sum{padding:12px 20px 0;text-align:right}
 .demo-bar{background:var(--primary-soft);color:var(--primary);font-size:13px;text-align:center;padding:7px 12px}.demo-bar a{color:inherit;font-weight:600}
+.demo-ledger-bar{background:linear-gradient(90deg,#fff7ed,#fef3c7);border-bottom:1px solid #fdba74;color:#9a3412;font-size:13px;padding:8px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;max-width:100%;box-sizing:border-box}
+.demo-ledger-bar b{color:#7c2d12}
+.demo-ledger-bar .demo-bar-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.demo-onboard-bar{background:linear-gradient(90deg,#eff6ff,#f0f9ff);border-bottom:1px solid #93c5fd;color:#1e3a8a;font-size:13px;padding:8px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;max-width:100%;box-sizing:border-box}
+.demo-onboard-bar .demo-bar-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.demo-mgmt-card{border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:14px;background:var(--panel2)}
+.demo-mgmt-card.is-demo{border-color:#fdba74;background:#fff7ed}
+.demo-mixed-alert{margin-top:10px;padding:10px 12px;border-radius:8px;border:1px solid #f59e0b;background:#fef3c7;color:#78350f;font-size:13px;line-height:1.5}
+.demo-mixed-alert ul{margin:6px 0 0 18px;padding:0}
+body.dark .demo-ledger-bar{background:#431407;border-color:#9a3412;color:#fed7aa}
+body.dark .demo-ledger-bar b{color:#ffedd5}
+body.dark .demo-onboard-bar{background:#172554;border-color:#1d4ed8;color:#bfdbfe}
+body.dark .demo-mgmt-card.is-demo{border-color:#9a3412;background:#431407}
+body.dark .demo-mixed-alert{background:#451a03;border-color:#b45309;color:#fde68a}
+@media (max-width:640px){.demo-ledger-bar,.demo-onboard-bar{padding:8px 10px;font-size:12px}.demo-ledger-bar .demo-bar-actions,.demo-onboard-bar .demo-bar-actions{width:100%}}
 @media (min-width:769px){.pm-mob-ops{display:none!important}}
 .tip-card{margin-top:16px}.tip-card .card-body{display:flex;gap:16px;align-items:center}.tip-card img{flex:none;border-radius:10px;border:1px solid var(--border);background:#fff}.tip-card p{margin:0 0 6px;line-height:1.6}
 @media (max-width:520px){.tip-card .card-body{flex-direction:column;text-align:center}}
@@ -2499,6 +2514,60 @@ async function enterApp() {
   if (typeof syncScanFab === 'function') syncScanFab();
   if (ME && ME.mustChangePwd) openForceChangePwdModal();
 }
+function isCurrentDemoLedger() {
+  return !!((typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY && PORTAL_COMPANY.isDemo) || (typeof META !== 'undefined' && META && META.demoLedger && META.demoLedger.isDemo));
+}
+async function switchToCompanyCode(code) {
+  try {
+    const r = await api('POST', '/api/portal/switch', { company: code });
+    LS.set('token', r.token);
+    clearCrossUserUiState();
+    LS.set('portalCompany', JSON.stringify(r.company));
+    LS.set('portalCompanies', JSON.stringify(r.companies || []));
+    LS.set('portalAdmin', r.user && r.user.admin ? '1' : '');
+    location.reload();
+  } catch (e) { toast(e.message || '切换账套失败', 'error'); }
+}
+function syncDemoLedgerBanners() {
+  if (typeof document === 'undefined' || !document.querySelector) return;
+  const main = document.querySelector('.main');
+  if (!main) return;
+  const oldDemo = document.getElementById('xerpDemoLedgerBar');
+  if (oldDemo) oldDemo.remove();
+  const oldOnb = document.getElementById('xerpDemoOnboardBar');
+  if (oldOnb) oldOnb.remove();
+  if (window.XERP_DEMO || !ME) return;
+  const inDemo = isCurrentDemoLedger();
+  if (inDemo) {
+    const bar = document.createElement('div');
+    bar.id = 'xerpDemoLedgerBar';
+    bar.className = 'demo-ledger-bar';
+    const hasDefault = typeof PORTAL !== 'undefined' && PORTAL && Array.isArray(PORTAL_COMPANIES) && PORTAL_COMPANIES.some(c => c.code === 'default');
+    bar.innerHTML = `<div style="flex:1;min-width:180px"><span class="badge orange" style="margin-right:6px">演示</span><b>示例账套</b>：当前所有数据均为虚构演示数据，不会影响您的正式账套，也不会发送真实通知。</div><div class="demo-bar-actions">${hasDefault ? `<button type="button" class="btn sm" id="demoBarGoFormal">切回正式账套</button>` : ''}${isAdmin() ? `<button type="button" class="btn sm danger" id="demoBarGoClear">清空示例数据</button>` : ''}</div>`;
+    main.prepend(bar);
+    const bFormal = document.getElementById('demoBarGoFormal');
+    if (bFormal) bFormal.onclick = () => switchToCompanyCode('default');
+    const bClear = document.getElementById('demoBarGoClear');
+    if (bClear) bClear.onclick = () => { ui.setTab = 'data'; go('settings'); };
+    return;
+  }
+  // Gentle dismissible onboarding hint on clean formal ledger when demo ledger exists
+  const demoEntry = (typeof PORTAL !== 'undefined' && PORTAL && Array.isArray(PORTAL_COMPANIES)) ? PORTAL_COMPANIES.find(c => c.isDemo || c.code === 'demo') : null;
+  let dismissed = false;
+  try { dismissed = sessionStorage.getItem('xerp_demo_hint_dismissed') === '1'; } catch {}
+  const isCleanFormal = db && Array.isArray(db.products) && db.products.length === 0 && Array.isArray(db.sales) && db.sales.length === 0 && Array.isArray(db.purchases) && db.purchases.length === 0;
+  if (demoEntry && isCleanFormal && !dismissed) {
+    const bar = document.createElement('div');
+    bar.id = 'xerpDemoOnboardBar';
+    bar.className = 'demo-onboard-bar';
+    bar.innerHTML = `<div style="flex:1;min-width:180px"><span class="badge blue" style="margin-right:6px">正式</span>当前为干净的正式账套，可直接录入真实业务；也可以先切换到「示例账套」体验全部功能。</div><div class="demo-bar-actions"><button type="button" class="btn sm primary" id="onbGoDemo">体验示例账套</button><button type="button" class="btn sm" id="onbDismiss">暂不提示</button></div>`;
+    main.prepend(bar);
+    const bGo = document.getElementById('onbGoDemo');
+    if (bGo) bGo.onclick = () => switchToCompanyCode(demoEntry.code);
+    const bDis = document.getElementById('onbDismiss');
+    if (bDis) bDis.onclick = () => { try { sessionStorage.setItem('xerp_demo_hint_dismissed', '1'); } catch {} bar.remove(); };
+  }
+}
 function setupPortalUI(initial = false) {
   const btn = document.getElementById('portalCo');
   if (!btn) return;
@@ -2509,7 +2578,8 @@ function setupPortalUI(initial = false) {
   if (!PORTAL_COMPANY) PORTAL_COMPANY = (PORTAL.companies || [])[0] || null;
   if (PORTAL_COMPANIES.length > 0) {
     btn.style.display = '';
-    btn.innerHTML = ic('warehouse') + esc(PORTAL_COMPANY ? PORTAL_COMPANY.name : '切换公司');
+    const isDemo = !!(PORTAL_COMPANY && PORTAL_COMPANY.isDemo);
+    btn.innerHTML = ic('warehouse') + esc(PORTAL_COMPANY ? PORTAL_COMPANY.name : '切换公司') + (isDemo ? ' <span class="badge orange plain" style="margin-left:4px">演示</span>' : '');
     btn.title = PORTAL_COMPANIES.length > 1 ? '切换公司（账套）' : '当前公司账套';
     btn.onclick = openCompanySwitch;
   } else btn.style.display = 'none';
@@ -2527,7 +2597,8 @@ function syncPortalCompanyName(name) {
 }
 function openCompanySwitch() {
   const defCo = LS.get('defaultCompany', '');
-  openModal(modalHead('切换公司（可设为常用默认公司）') + `<div class="m-body">${PORTAL_COMPANIES.map(c => `<div style="display:flex;gap:6px;margin-bottom:8px;align-items:center"><button class="btn" style="flex:1;justify-content:flex-start" data-sw="${esc(c.code)}">${esc(c.name)}${PORTAL_COMPANY && c.code === PORTAL_COMPANY.code ? ' <span class="badge green">当前</span>' : ''}${defCo === c.code ? ' <span class="badge blue plain">默认</span>' : ''}</button><button type="button" class="btn sm" data-def-co="${esc(c.code)}" title="下次登录默认进入该公司">${defCo === c.code ? '取消默认' : '设为默认'}</button></div>`).join('')}</div>
+  const hasDemo = PORTAL_COMPANIES.some(c => c.isDemo);
+  openModal(modalHead('切换公司（可设为常用默认公司）') + `<div class="m-body">${PORTAL_COMPANIES.map(c => `<div style="display:flex;gap:6px;margin-bottom:8px;align-items:center"><button class="btn" style="flex:1;justify-content:flex-start" data-sw="${esc(c.code)}">${esc(c.name)}${c.isDemo ? ' <span class="badge orange plain">演示</span>' : (hasDemo ? ' <span class="badge blue plain">正式</span>' : '')}${PORTAL_COMPANY && c.code === PORTAL_COMPANY.code ? ' <span class="badge green">当前</span>' : ''}${defCo === c.code ? ' <span class="badge blue plain">默认</span>' : ''}</button><button type="button" class="btn sm" data-def-co="${esc(c.code)}" title="下次登录默认进入该公司">${defCo === c.code ? '取消默认' : '设为默认'}</button></div>`).join('')}</div>
     <div class="m-foot"><button class="btn" data-act="closeModal">取消</button></div>`);
   document.querySelectorAll('[data-def-co]').forEach(b => b.onclick = () => {
     const code = b.dataset.defCo;
@@ -2535,17 +2606,7 @@ function openCompanySwitch() {
     else { LS.set('defaultCompany', code); toast('已设为默认常用公司，下次登录将默认进入'); }
     openCompanySwitch();
   });
-  document.querySelectorAll('[data-sw]').forEach(b => b.onclick = async () => {
-    try {
-      const r = await api('POST', '/api/portal/switch', { company: b.dataset.sw });
-      LS.set('token', r.token);
-      clearCrossUserUiState();
-      LS.set('portalCompany', JSON.stringify(r.company));
-      LS.set('portalCompanies', JSON.stringify(r.companies || []));
-      LS.set('portalAdmin', r.user && r.user.admin ? '1' : '');
-      location.reload();
-    } catch (e) { toast(e.message, 'error'); }
-  });
+  document.querySelectorAll('[data-sw]').forEach(b => b.onclick = () => switchToCompanyCode(b.dataset.sw));
 }
 /* 全局 Ctrl+V 剪贴板粘贴图片上传附件 */
 document.addEventListener('paste', e => {
@@ -28146,7 +28207,7 @@ async function companiesPage(body) {
     const r = await api('GET', '/api/portal/companies');
     allCompanies = r.companies || [];
     const curCode = PORTAL_COMPANY && PORTAL_COMPANY.code;
-    $('#coList').innerHTML = `<div class="table-wrap"><table class="tbl"><thead><tr><th>名称</th><th>编码</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead><tbody>${allCompanies.map(c => `<tr><td><b>${esc(c.name)}</b>${c.code === curCode ? ' <span class="badge blue">当前</span>' : ''}</td><td>${esc(c.code)}</td><td>${badge(c.enabled ? '启用' : '停用', c.enabled ? 'green' : 'gray')}</td><td>${esc((c.created || '').slice(0, 10))}</td><td style="white-space:nowrap">
+    $('#coList').innerHTML = `<div class="table-wrap"><table class="tbl"><thead><tr><th>名称</th><th>编码</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead><tbody>${allCompanies.map(c => `<tr><td><b>${esc(c.name)}</b>${c.isDemo ? ' <span class="badge orange plain">演示</span>' : ''}${c.code === curCode ? ' <span class="badge blue">当前</span>' : ''}</td><td>${esc(c.code)}</td><td>${badge(c.enabled ? '启用' : '停用', c.enabled ? 'green' : 'gray')}</td><td>${esc((c.created || '').slice(0, 10))}</td><td style="white-space:nowrap">
       <button class="btn sm" data-ren="${esc(c.code)}" data-name="${esc(c.name)}">改名</button>
       <button class="btn sm" data-mem="${esc(c.code)}" data-name="${esc(c.name)}">成员</button>
       ${c.code !== 'default' ? `<button class="btn sm" data-tog="${esc(c.code)}" data-en="${c.enabled ? 0 : 1}">${c.enabled ? '停用' : '启用'}</button><button class="btn sm danger-text" data-cdel="${esc(c.code)}" data-name="${esc(c.name)}">删除</button>` : ''}
@@ -28693,16 +28754,19 @@ function pageSettings() {
         <td><div class="ops">${tbtn('编辑', 'roleEdit', r.id)}${tbtn('复制', 'roleCopy', r.id)}${tbtn('删除', 'roleDel', r.id, 'danger-text')}</div></td></tr>`).join('') || '<tr><td colspan="5"><div class="empty">暂无角色</div></td></tr>'}</tbody></table></div>`;
     }).catch(e => toast(e.message, 'error'));
   } else if (ui.setTab === 'data') {
+    const inDemo = isCurrentDemoLedger();
     body.innerHTML = `<div class="card" style="max-width:820px"><div class="card-body">
+      <div id="demoLedgerMgmtBox" class="demo-mgmt-card ${inDemo ? 'is-demo' : ''}"><div class="sub-t">正在读取示例账套状态…</div></div>
       <div class="setting-row"><div class="sr-group"><b>导出备份</b><small>将全部业务数据导出为 JSON 文件保存到本机</small></div><button class="btn" data-act="backup">${ic('download')}导出</button></div>
       <div class="setting-row"><div class="sr-group"><b>网盘直连备份（WebDAV）</b><small>支持坚果云、Alist（挂载阿里云盘 / 百度网盘 / OneDrive）、NAS WebDAV、Nextcloud 一键推送备份</small></div><button class="btn" data-act="webdavModal">${ic('upload')}配置 / 推送</button></div>
       <div class="setting-row"><div class="sr-group"><b>浏览器插件令牌（淘宝 / 拼多多自动导入）</b><small>生成可吊销的专用 Token 供 Chrome / Edge 插件一键抓取推送订单，无需保存登录密码</small></div><button class="btn" data-act="pluginTokenModal">管理令牌</button></div>
       <div class="setting-row"><div class="sr-group"><b>导入备份</b><small>从 JSON 备份文件恢复（将覆盖服务器上的全部业务数据，兼容单机版备份）</small></div><button class="btn" data-act="restore">${ic('upload')}导入</button></div>
       <div class="setting-row"><div class="sr-group"><b>自动备份</b><small>服务端每天自动备份数据库，保留最近 30 天。当前目录：<code>${esc(db.settings.backupPath || '数据目录/backups')}</code>${db.settings.platform === 'fnos' ? '；飞牛可在「文件管理 → 应用文件 → x.erp」里找到' : ''}</small></div><span class="badge green">已启用</span></div>
-      <div class="setting-row"><div class="sr-group"><b>重置演示数据</b><small>用系统自带示例数据覆盖当前业务数据</small></div><button class="btn" data-act="reset">${ic('refresh')}重置</button></div>
+      ${(inDemo || window.XERP_DEMO) ? `<div class="setting-row"><div class="sr-group"><b>重置演示数据</b><small>用系统自带示例数据覆盖当前示例账套数据</small></div><button class="btn" data-act="reset">${ic('refresh')}重置</button></div>` : ''}
       <div class="setting-row"><div class="sr-group"><b style="color:var(--red)">清空业务数据</b><small>删除所有商品、单据、往来单位等，正式启用前使用（用户账号会保留）</small></div><button class="btn danger" data-act="clearAll">${ic('trash')}清空</button></div>
       <div class="setting-row"><div class="sr-group"><b>数据概况</b><small>商品 ${db.products.length} · 客户 ${db.customers.length} · 供应商 ${db.suppliers.length} · 销售单 ${db.sales.length} · 采购单 ${db.purchases.length} · 流水 ${db.finance.length + db.stockLogs.length} 条</small></div></div>
     </div></div>`;
+    renderDemoMgmtCard($('#demoLedgerMgmtBox'));
   } else {
     body.innerHTML = `<div class="card"><div id="auditList"><div class="empty">加载中…</div></div></div>`;
     api('GET', '/api/audit?limit=300').then(rows => {
@@ -28710,6 +28774,164 @@ function pageSettings() {
       ${rows.map(r => `<tr><td>${fmtTime(r.time)}</td><td>${esc(r.username)}</td><td>${badge(r.action, 'primary plain')}</td><td>${esc(r.detail)}</td><td class="sub-t">${esc(r.ip)}</td></tr>`).join('') || '<tr><td colspan="5"><div class="empty">暂无日志</div></td></tr>'}</tbody></table></div>`;
     }).catch(e => toast(e.message, 'error'));
   }
+}
+function renderDemoMgmtCard(box) {
+  if (!box) return;
+  const isPortal = typeof PORTAL !== 'undefined' && !!PORTAL;
+  const statusUrl = isPortal ? '/api/portal/demo/status' : '/api/demo/status';
+  api('GET', statusUrl).then(st => {
+    if (!box.isConnected) return;
+    const isDemo = isPortal ? !!st.currentIsDemo : !!st.isDemo;
+    box.classList.toggle('is-demo', isDemo);
+    const stateLabel = st.state === 'active'
+      ? `运行中（${st.seededCount || 0} 条虚构示例记录）`
+      : st.state === 'cleared'
+        ? '已清空'
+        : st.state === 'formal'
+          ? '正式账套（未启用示例）'
+          : '未启用';
+    const badgeHtml = isDemo
+      ? '<span class="badge orange">当前为示例账套</span>'
+      : '<span class="badge blue">当前为正式账套（受保护）</span>';
+    const scopeText = isPortal
+      ? '示例数据仅存于独立的「示例账套」中，与正式账套完全隔离。清空操作不会影响任何正式账套或真实业务记录，且清空前会自动生成可恢复的本地备份。'
+      : '仅管理本账套中明确属于虚构示例的数据；混入真实新增或修改记录时将禁止直接清空以防误删。';
+    const mixedHtml = st.mixed && st.mixedSummary ? `<div class="demo-mixed-alert">
+      <b>检测到示例账套中存在新增或修改的记录，已禁止直接清空以防误删。</b>
+      <div style="margin-top:4px">请先导出备份或将业务数据迁移至正式账套（新增 ${st.mixedSummary.addedCount || 0} 条 · 修改 ${st.mixedSummary.modifiedCount || 0} 条${st.mixedSummary.extraImagesCount ? ` · 附件图片 ${st.mixedSummary.extraImagesCount} 张` : ''}${st.mixedSummary.ecommerceCount ? ` · 电商记录 ${st.mixedSummary.ecommerceCount} 条` : ''}）。</div>
+      ${Array.isArray(st.mixedSummary.byCollection) && st.mixedSummary.byCollection.length ? `<ul>${st.mixedSummary.byCollection.slice(0, 8).map(c => `<li>${esc(c.col)}：新增 ${c.added || 0} / 修改 ${c.modified || 0}</li>`).join('')}</ul>` : ''}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+        <button type="button" class="btn sm" data-act="backup">${ic('download')}导出 JSON 备份</button>
+        <button type="button" class="btn sm" data-act="uxLocalBackups">查看本地备份</button>
+      </div>
+    </div>` : '';
+    const btns = [];
+    if (isPortal && st.demoEnabled && !isDemo) {
+      btns.push(`<button type="button" class="btn sm" id="demoMgmtSwitchIn">进入示例账套</button>`);
+    }
+    if (isPortal && isDemo) {
+      btns.push(`<button type="button" class="btn sm" id="demoMgmtSwitchFormal">切回正式账套</button>`);
+    }
+    if (st.state === 'active' && (isPortal ? st.demoEnabled : st.isDemo)) {
+      btns.push(`<button type="button" class="btn sm danger" id="demoMgmtClear" ${st.mixed ? 'disabled title="检测到新增或修改的记录，已禁止直接清空"' : ''}>${ic('trash')}清空示例数据</button>`);
+    }
+    if ((isPortal && (st.state === 'cleared' || st.state === 'not_created' || st.state === 'existing_skipped' || !st.demoEnabled)) || (!isPortal && st.isDemo && st.state === 'cleared')) {
+      btns.push(`<button type="button" class="btn sm primary" id="demoMgmtEnable">${ic('refresh')}再次启用示例账套</button>`);
+    }
+    if (st.backupAvailable && st.lastBackupFile) {
+      if (isPortal) {
+        btns.push(`<button type="button" class="btn sm" id="demoMgmtDlBkp">${ic('download')}下载清空前备份</button>`);
+        btns.push(`<button type="button" class="btn sm" id="demoMgmtRestoreBkp">从备份恢复示例</button>`);
+      } else {
+        btns.push(`<button type="button" class="btn sm" data-act="uxLocalBackups">查看清空前备份</button>`);
+      }
+    }
+    box.innerHTML = `<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
+      <div style="flex:1;min-width:220px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+          <b>示例账套管理</b> ${badgeHtml}
+          <span class="badge ${st.state === 'active' ? 'green' : 'gray'} plain">${esc(stateLabel)}</span>
+        </div>
+        <div class="sub-t" style="line-height:1.5">${esc(scopeText)}${st.clearedAt ? ` 上次清空时间：${esc(fmtTime(st.clearedAt))}。` : ''}${st.lastBackupFile ? ` 清空前备份：<code>${esc(st.lastBackupFile)}</code>` : ''}</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${btns.join('')}</div>
+    </div>${mixedHtml}`;
+    const swIn = box.querySelector('#demoMgmtSwitchIn');
+    if (swIn) swIn.onclick = () => switchToCompanyCode(st.demoCode || 'demo');
+    const swFormal = box.querySelector('#demoMgmtSwitchFormal');
+    if (swFormal) swFormal.onclick = () => switchToCompanyCode('default');
+    const bClear = box.querySelector('#demoMgmtClear');
+    if (bClear && !st.mixed) bClear.onclick = () => openClearDemoModal(st, isPortal, () => renderDemoMgmtCard(box));
+    const bEnable = box.querySelector('#demoMgmtEnable');
+    if (bEnable) bEnable.onclick = async () => {
+      try {
+        busy(true);
+        const r = await api('POST', isPortal ? '/api/portal/demo/enable' : '/api/demo/enable', {});
+        if (isPortal && Array.isArray(r.companies)) {
+          PORTAL_COMPANIES = r.companies;
+          LS.set('portalCompanies', JSON.stringify(PORTAL_COMPANIES));
+          setupPortalUI();
+        }
+        toast(isPortal ? '示例账套已启用，可随时切换体验' : '示例数据已重新启用', 'success');
+        if (isPortal && r.company && r.company.code) {
+          confirmBox('示例账套已准备就绪，是否立即切换进入体验？', () => switchToCompanyCode(r.company.code), { title: '启用成功', danger: false, okText: '立即进入', cancelText: '留在这里' });
+        } else {
+          await reload();
+        }
+        renderDemoMgmtCard(box);
+      } catch (e) { toast(e.message || '启用示例账套失败', 'error'); }
+      finally { busy(false); }
+    };
+    const bDl = box.querySelector('#demoMgmtDlBkp');
+    if (bDl) bDl.onclick = async () => {
+      try {
+        const res = await fetch('/api/portal/demo/backup/' + encodeURIComponent(st.lastBackupFile), { headers: { Authorization: 'Bearer ' + LS.get('token') } });
+        if (!res.ok) return toast('下载清空前备份失败', 'error');
+        saveFile(st.lastBackupFile, 'application/octet-stream', await res.arrayBuffer());
+      } catch (e) { toast(e.message || '下载失败', 'error'); }
+    };
+    const bRes = box.querySelector('#demoMgmtRestoreBkp');
+    if (bRes) bRes.onclick = () => confirmBox(`确定从清空前备份「${esc(st.lastBackupFile)}」恢复示例账套吗？不会影响正式账套。`, async () => {
+      try {
+        busy(true);
+        const r = await api('POST', '/api/portal/demo/restore-backup', { name: st.lastBackupFile, confirm: st.lastBackupFile });
+        if (Array.isArray(r.companies)) {
+          PORTAL_COMPANIES = r.companies;
+          LS.set('portalCompanies', JSON.stringify(PORTAL_COMPANIES));
+          setupPortalUI();
+        }
+        toast('已从备份恢复示例账套', 'success');
+        renderDemoMgmtCard(box);
+      } catch (e) { toast(e.message || '恢复失败', 'error'); }
+      finally { busy(false); }
+    }, { title: '恢复示例账套', danger: false, okText: '确认恢复' });
+  }).catch(e => {
+    if (!box.isConnected) return;
+    box.innerHTML = `<div class="sub-t">读取示例账套状态失败：${esc(e.message || '')}</div>`;
+  });
+}
+function openClearDemoModal(st, isPortal, onDone) {
+  openModal(`${modalHead('清空示例数据')}<div class="m-body">
+    <p style="margin:0 0 10px;line-height:1.6">本次操作<b>仅清空独立「示例账套」中的虚构演示数据</b>（约 ${st.seededCount || 0} 条记录）。</p>
+    <ul style="margin:0 0 12px 18px;padding:0;line-height:1.7;color:var(--text2)">
+      <li>您的正式账套与已有真实业务记录<b>绝不受影响</b>。</li>
+      <li>清空前系统会自动创建一份可恢复的本地备份文件。</li>
+      <li>清空后重启、升级或备份恢复均不会重新生成已清空示例；如需再次体验可随时点击「再次启用示例账套」。</li>
+    </ul>
+    <label class="chk" style="margin:0"><input type="checkbox" id="clearDemoConfirmChk"> 我已了解清空范围，确认清空示例账套数据</label>
+  </div><div class="m-foot">
+    <button type="button" class="btn" data-act="closeModal">取消</button>
+    <button type="button" class="btn danger" id="clearDemoGo" disabled>${ic('trash')}确认清空</button>
+  </div>`);
+  const chk = $('#clearDemoConfirmChk');
+  const goBtn = $('#clearDemoGo');
+  if (chk && goBtn) chk.onchange = () => { goBtn.disabled = !chk.checked; };
+  if (goBtn) goBtn.onclick = async () => {
+    if (!chk.checked) return;
+    try {
+      busy(true);
+      const r = await api('POST', isPortal ? '/api/portal/demo/clear' : '/api/demo/clear', { confirm: 'CLEAR_DEMO' });
+      closeModal();
+      if (isPortal && Array.isArray(r.companies)) {
+        PORTAL_COMPANIES = r.companies;
+        LS.set('portalCompanies', JSON.stringify(PORTAL_COMPANIES));
+      }
+      if (isPortal && r.switchedToDefault && r.company) {
+        LS.set('portalCompany', JSON.stringify(r.company));
+        clearCrossUserUiState();
+        toast('示例账套已清空并已自动切回正式账套（已保留备份）', 'success');
+        location.reload();
+        return;
+      }
+      setupPortalUI();
+      toast(`示例数据已清空，已保留可恢复备份 ${r.backupFile || ''}`, 'success');
+      if (!isPortal) await reload();
+      if (typeof onDone === 'function') onDone();
+    } catch (e) {
+      toast(e.message || '清空示例数据失败', 'error');
+      if (typeof onDone === 'function') onDone();
+    } finally { busy(false); }
+  };
 }
 /* ---------- 打印模板设置 ---------- */
 // 预览用最近一张该类单据；还没有单据时用前几个商品拼一张示例
@@ -31133,8 +31355,9 @@ function renderMobileTabbar() {
     if (PORTAL_COMPANIES.length > 1) {
       if (!chip) { chip = document.createElement('button'); chip.type = 'button'; chip.id = 'mobCoChip'; chip.className = 'mob-top-btn'; chip.style.cssText = 'max-width:78px;font-size:10px;padding:0 5px'; chip.onclick = () => A.mobSwitchCo(); mTop.appendChild(chip); }
       const cn = (PORTAL_COMPANY && PORTAL_COMPANY.name) || db.settings?.company || '切换';
-      chip.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:68px">${esc(cn)}</span>`;
-      chip.title = cn + '（点击切换公司）';
+      const isDemoChip = !!(PORTAL_COMPANY && PORTAL_COMPANY.isDemo);
+      chip.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:68px">${esc(isDemoChip ? '[演示]' + cn : cn)}</span>`;
+      chip.title = cn + (isDemoChip ? '（示例账套）' : '') + '（点击切换公司）';
     } else if (chip) chip.remove();
   }
 }
@@ -31236,6 +31459,7 @@ function render() {
   if (p !== lastPageId) { lastPageId = p; window.scrollTo(0, 0); }
   const wp = activeWp();
   syncWpChrome(wp);
+  if (typeof syncDemoLedgerBanners === 'function') syncDemoLedgerBanners();
   // 分组标题只在组内有可见菜单时显示；桌面端拆分常用核心 + 可折叠行业与扩展 + 本地视角预设
   const NAV_CORE_IDS = new Set(['dashboard','inventory','products','sales','purchase','customers','suppliers','finance','reports','settings','cloud','feedback']);
   const NAV_ROLE_PRESETS = {

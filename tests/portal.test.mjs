@@ -95,7 +95,9 @@ test('新建公司：自动初始化空账套，端口按 base-port 分配', asy
   assert.equal(info.hideCompanySelect, true);
   assert.deepEqual(info.companies, []);
   const managed = await ok(admin, 'GET', '/api/portal/companies');
-  assert.deepEqual(managed.companies.map(x => x.code), ['default', 'branch']);
+  assert.deepEqual(managed.companies.map(x => x.code), ['default', 'demo', 'branch']);
+  assert.equal(managed.companies.find(x => x.code === 'demo')?.isDemo, true);
+  assert.equal(managed.companies.find(x => x.code === 'default')?.isDemo, false);
   assert.ok(BASE_PORT > 0);
 });
 

@@ -1,0 +1,1114 @@
+'use strict';
+
+const crypto = require('node:crypto');
+
+const DEMO_LEDGER_CODE = 'demo';
+const DEMO_LEDGER_NAME = '示例账套';
+const DEMO_COMPANY_DISPLAY = '示例账套（虚构演示企业）';
+const DEMO_SEED_VERSION = 1;
+
+const ALL_MODULE_KEYS = [
+  'dashboard', 'inventory', 'products', 'sales', 'purchase', 'parties',
+  'finance', 'reports', 'bom', 'production', 'projects', 'engineering',
+  'repairs', 'hr', 'medical', 'shipping', 'agri',
+];
+
+const GL_DEFAULT_RULES = {
+  cash: ['1001', '库存现金'],
+  bank: ['1002', '银行存款'],
+  receivable: ['1122', '应收账款'],
+  prepay: ['1123', '预付账款'],
+  advance: ['1221', '备用金'],
+  inventory: ['1405', '库存商品'],
+  accumDep: ['1602', '累计折旧'],
+  inventoryVariance: ['1901', '待处理财产损溢'],
+  payable: ['2202', '应付账款'],
+  preReceipt: ['2203', '预收账款'],
+  otherPayable: ['2241', '其他应付款'],
+  inputTax: ['222101', '进项税额'],
+  outputTax: ['222102', '销项税额'],
+  equity: ['4001', '期初权益'],
+  wip: ['5001', '生产成本'],
+  revenue: ['6001', '销售收入'],
+  cogs: ['6401', '销售成本'],
+  expense: ['6602', '管理费用'],
+};
+
+const GL_SMALL_EXTRAS = [
+  ['1101', '短期投资', ''],
+  ['1601', '固定资产', ''],
+  ['1701', '无形资产', ''],
+  ['1702', '累计摊销', 'accumAmort'],
+  ['5601', '销售费用', 'expense'],
+  ['5603', '财务费用', 'expense'],
+];
+
+const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
+const round4 = n => Math.round((Number(n) || 0) * 10000) / 10000;
+
+function parseDate(str) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(str || ''));
+  if (!m) return new Date();
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+function fmtDate(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function shiftDate(baseStr, deltaDays) {
+  const d = parseDate(baseStr);
+  d.setDate(d.getDate() + deltaDays);
+  return fmtDate(d);
+}
+
+function monthBounds(dateStr) {
+  const d = parseDate(dateStr);
+  const y = d.getFullYear();
+  const m = d.getMonth();
+  const start = fmtDate(new Date(y, m, 1));
+  const end = fmtDate(new Date(y, m + 1, 0));
+  return { start, end, ym: `${y}-${String(m + 1).padStart(2, '0')}` };
+}
+
+function canonicalize(val) {
+  if (val === undefined || val === null) return null;
+  if (typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map(canonicalize);
+  const out = {};
+  for (const k of Object.keys(val).sort()) {
+    if (val[k] !== undefined) out[k] = canonicalize(val[k]);
+  }
+  return out;
+}
+
+function canonicalHash(val) {
+  return crypto.createHash('sha256').update(JSON.stringify(canonicalize(val))).digest('hex');
+}
+
+function buildDemoManifest({ colsMap = {}, pmTablesMap = {}, costLayerIds = [] } = {}) {
+  const cols = {};
+  let seededCount = 0;
+  for (const [col, rows] of Object.entries(colsMap)) {
+    if (!Array.isArray(rows) || !rows.length) continue;
+    const map = {};
+    for (const r of rows) {
+      if (!r || r.id == null) continue;
+      map[String(r.id)] = canonicalHash(r);
+      seededCount++;
+    }
+    if (Object.keys(map).length) cols[col] = map;
+  }
+  const pm = {};
+  for (const [tbl, rows] of Object.entries(pmTablesMap)) {
+    if (!Array.isArray(rows) || !rows.length) continue;
+    const map = {};
+    for (const r of rows) {
+      if (!r || r.id == null) continue;
+      map[String(r.id)] = canonicalHash(r);
+      seededCount++;
+    }
+    if (Object.keys(map).length) pm[tbl] = map;
+  }
+  return {
+    version: DEMO_SEED_VERSION,
+    seededCount,
+    cols,
+    pm,
+    costLayerIds: Array.isArray(costLayerIds) ? [...costLayerIds].map(String).sort() : [],
+  };
+}
+
+const SYSTEM_DERIVED_BUCKETS = new Set(['glEvents', 'project_cost_events']);
+
+function inspectDemoMixedData({
+  manifest,
+  currentColsMap = {},
+  currentPmTablesMap = {},
+  imageIds = [],
+  ecommerceCount = 0,
+} = {}) {
+  if (!manifest || typeof manifest !== 'object' || !manifest.cols) {
+    return {
+      mixed: true,
+      addedCount: 0,
+      modifiedCount: 0,
+      extraImagesCount: Array.isArray(imageIds) ? imageIds.length : 0,
+      ecommerceCount: Number(ecommerceCount) || 0,
+      totalMixed: 1,
+      missingManifest: true,
+      byCollection: [{ col: 'demoLedger', added: 0, modified: 1, sampleIds: ['missing-manifest'] }],
+    };
+  }
+  let addedCount = 0;
+  let modifiedCount = 0;
+  const byCollection = [];
+
+  const checkBucket = (label, expectedMap, rows) => {
+    const exp = expectedMap && typeof expectedMap === 'object' ? expectedMap : {};
+    let added = 0;
+    let modified = 0;
+    const sampleIds = [];
+    for (const r of Array.isArray(rows) ? rows : []) {
+      if (!r || r.id == null) continue;
+      const id = String(r.id);
+      if (!Object.prototype.hasOwnProperty.call(exp, id)) {
+        added++;
+        if (sampleIds.length < 5) sampleIds.push(id);
+      } else if (canonicalHash(r) !== exp[id]) {
+        modified++;
+        if (sampleIds.length < 5) sampleIds.push(id);
+      }
+    }
+    if (added > 0 || modified > 0) {
+      addedCount += added;
+      modifiedCount += modified;
+      byCollection.push({ col: label, added, modified, sampleIds });
+    }
+  };
+
+  const allCols = new Set([...Object.keys(manifest.cols || {}), ...Object.keys(currentColsMap || {})]);
+  for (const col of allCols) {
+    if (SYSTEM_DERIVED_BUCKETS.has(col)) continue;
+    checkBucket(col, manifest.cols[col], currentColsMap[col]);
+  }
+  const allPm = new Set([...Object.keys(manifest.pm || {}), ...Object.keys(currentPmTablesMap || {})]);
+  for (const tbl of allPm) {
+    if (SYSTEM_DERIVED_BUCKETS.has(`project_${tbl}`)) continue;
+    checkBucket(`project_${tbl}`, (manifest.pm || {})[tbl], currentPmTablesMap[tbl]);
+  }
+  const extraImagesCount = Array.isArray(imageIds) ? imageIds.length : 0;
+  if (extraImagesCount > 0) {
+    byCollection.push({ col: 'images', added: extraImagesCount, modified: 0, sampleIds: imageIds.slice(0, 5).map(String) });
+  }
+  const ecCount = Math.max(0, Number(ecommerceCount) || 0);
+  if (ecCount > 0) {
+    byCollection.push({ col: 'ecommerce', added: ecCount, modified: 0, sampleIds: [] });
+  }
+
+  const totalMixed = addedCount + modifiedCount + extraImagesCount + ecCount;
+  return {
+    mixed: totalMixed > 0,
+    addedCount,
+    modifiedCount,
+    extraImagesCount,
+    ecommerceCount: ecCount,
+    totalMixed,
+    byCollection,
+  };
+}
+
+function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管理员' } = {}) {
+  const td = /^\d{4}-\d{2}-\d{2}$/.test(String(todayStr || '')) ? String(todayStr) : fmtDate(new Date());
+  const { start: monthStart, end: monthEnd, ym } = monthBounds(td);
+  const dAgo = n => shiftDate(td, -Math.max(0, n));
+  const dFwd = n => shiftDate(td, Math.max(0, n));
+  const inMonth = (dayOfMonth) => {
+    const day = String(dayOfMonth).padStart(2, '0');
+    const cand = `${ym}-${day}`;
+    return cand <= td ? cand : td;
+  };
+  const dInitOld = dAgo(410);
+  const dInit = dAgo(65);
+  const dPo1 = dAgo(40);
+  const dPo2 = dAgo(18);
+  const dPo3 = dAgo(2);
+  const dProd1 = dAgo(14);
+  const dProd2 = dAgo(3);
+  const dTr1 = dAgo(12);
+  const dOut1 = dAgo(10);
+  const dGrain1 = dAgo(9);
+  const dSo1 = dAgo(8);
+  const dPret1 = dAgo(6);
+  const dSret1 = dAgo(5);
+  const dSo2 = dAgo(4);
+  const dSo3 = dAgo(1);
+  const dCk1 = dAgo(1);
+  const dPay = inMonth(5);
+  const dRent = inMonth(2);
+  const dUtil = inMonth(6);
+  const dExp1 = inMonth(4);
+  const dExp2 = td;
+  const dGl1 = monthStart;
+  const dGl2 = inMonth(2);
+  const dGl3 = inMonth(3);
+  const dGl4 = inMonth(5);
+  const stamp = d => `${d}T09:00:00.000Z`;
+  const tagNo = (prefix, seq) => `${prefix}DEMO${td.replace(/-/g, '')}${String(seq).padStart(3, '0')}`;
+
+  // -------- Master Data --------
+  const warehouses = [
+    { id: 'w1', code: 'W01', name: '示例-主仓库', remark: '虚构演示主仓', createdAt: dInitOld },
+    { id: 'demo_wh_2', code: 'W02', name: '示例-华东分仓', remark: '虚构演示分仓', createdAt: dInit },
+  ];
+  const warehouseBins = [
+    { id: 'demo_bin_a1', wh: 'w1', code: 'A-01-01', name: '示例-A区1架1层', remark: '精密零件示例库位', createdAt: dInit },
+    { id: 'demo_bin_b1', wh: 'demo_wh_2', code: 'B-01-02', name: '示例-B区1架2层', remark: '华东分仓示例库位', createdAt: dInit },
+  ];
+  const demandUnits = [
+    { id: 'demo_du_1', name: '示例-一车间需求部门', code: 'DU01', remark: '虚构演示领用单位', createdAt: dInit },
+  ];
+  const productFields = [
+    { id: 'demo_pf_1', name: '示例-材质等级', type: 'text', required: false, sort: 1, options: [], remark: '自定义字段示例' },
+  ];
+  const returnReasons = [
+    { id: 'demo_rr_1', name: '示例-包装破损', kind: 'both', sort: 1, enabled: true },
+    { id: 'demo_rr_2', name: '示例-规格不符', kind: 'both', sort: 2, enabled: true },
+  ];
+
+  const products = [
+    {
+      id: 'demo_p1', sku: 'DEMO-J0001', name: '示例-高精度轴承 M10', spec: 'M10*26mm/镀铬',
+      category: '示例-精密零件', unit: '个', units: [{ name: '箱', rate: 20 }],
+      cost: 60, price: 120, stock: 0, wh: {}, safety: 20, weight: 0.25,
+      brand: '示例-精密牌', color: '银白', barcode: '6999000000011',
+      remark: '虚构演示商品（含超1年库龄批次与多单位示例）', custom: { demo_pf_1: 'A级' }, createdAt: dInitOld,
+    },
+    {
+      id: 'demo_p2', sku: 'DEMO-J0002', name: '示例-伺服驱动模块 S200', spec: '220V/750W',
+      category: '示例-精密零件', unit: '台', serial: true,
+      cost: 800, price: 1480, stock: 0, wh: {}, safety: 5, weight: 2.1,
+      brand: '示例-工控牌', color: '深灰', barcode: '6999000000028',
+      remark: '虚构演示商品（序列号追踪示例）', custom: { demo_pf_1: '工业级' }, createdAt: dInit,
+    },
+    {
+      id: 'demo_p3', sku: 'DEMO-H0001', name: '示例-工业润滑脂 5kg', spec: '5kg/桶',
+      category: '示例-工业耗材', unit: '桶',
+      cost: 90, price: 168, stock: 0, wh: {}, safety: 15, weight: 5.2,
+      brand: '示例-润达', color: '琥珀', barcode: '6999000000035',
+      remark: '虚构演示商品（低于安全库存预警示例）', custom: {}, createdAt: dInit,
+    },
+    {
+      id: 'demo_p4', sku: 'DEMO-H0002', name: '示例-防静电包装盒', spec: '400*300*200mm',
+      category: '示例-工业耗材', unit: '个', units: [{ name: '件', rate: 50 }],
+      cost: 12, price: 25, stock: 0, wh: {}, safety: 30, weight: 0.35,
+      brand: '示例-安包', color: '黑色', barcode: '6999000000042',
+      remark: '虚构演示商品（包装耗材示例）', custom: {}, createdAt: dInit,
+    },
+    {
+      id: 'demo_p5', sku: 'DEMO-B0001', name: '示例-智能控制箱成品', spec: 'CX-2026 标准版',
+      category: '示例-整机成品', unit: '套',
+      cost: 932, price: 2200, stock: 0, wh: {}, safety: 3, weight: 8.5,
+      brand: '示例-智控', color: '灰白', barcode: '6999000000059',
+      remark: '虚构演示商品（BOM 装配成品示例）', custom: {}, createdAt: dInit,
+    },
+    {
+      id: 'demo_p6', sku: 'DEMO-M0001', name: '示例-红外测温仪（GSP示例）', spec: 'IR-88 非接触式',
+      category: '示例-医疗器械', unit: '支', batch: true,
+      cost: 150, price: 298, stock: 0, wh: {}, safety: 5, weight: 0.4,
+      regNo: '示例械注准20260001', regHolder: '示例-康瑞医疗科技', manufacturer: '示例-康瑞医疗科技', regExp: dFwd(365),
+      barcode: '6999000000066', remark: '虚构演示商品（医疗器械 GSP 批次效期示例）', custom: {}, createdAt: dInit,
+    },
+    {
+      id: 'demo_p7', sku: 'DEMO-G0001', name: '示例-示范区优质小麦', spec: '国标二等粮',
+      category: '示例-农产品', unit: '斤',
+      cost: 1.2, price: 1.6, stock: 0, wh: {}, safety: 500, weight: 0.5,
+      remark: '虚构演示商品（粮食收购示例）', custom: {}, createdAt: dInit,
+    },
+    {
+      id: 'demo_p8', sku: 'DEMO-F0001', name: '示例-有机肥料（农资示例）', spec: '40kg/袋',
+      category: '示例-农产品', unit: '袋',
+      cost: 45, price: 75, stock: 0, wh: {}, safety: 10, weight: 40,
+      remark: '虚构演示商品（农资种植示例）', custom: {}, createdAt: dInit,
+    },
+  ];
+  const prodById = new Map(products.map(p => [p.id, p]));
+
+  const kits = [
+    {
+      id: 'demo_kit_1', productId: 'demo_p5', name: '示例-智能控制箱 BOM',
+      qty: 1,
+      items: [
+        { productId: 'demo_p2', qty: 1 },
+        { productId: 'demo_p1', qty: 2 },
+        { productId: 'demo_p4', qty: 1 },
+      ],
+      remark: '虚构演示物料清单', createdAt: dInit,
+    },
+  ];
+
+  const customers = [
+    { id: 'demo_c1', name: '示例-星河机电有限公司', contact: '林某（示例）', phone: '13800001001', email: 'demo-c1@example.invalid', level: 'VIP', address: '示例市高新区科技一路10号', taxId: '91000000DEMO0001X1', bank: '示例银行示范支行', bankNo: '6222000000000001', remark: '虚构演示客户', createdAt: dInitOld },
+    { id: 'demo_c2', name: '示例-青蓝智能装备厂', contact: '周某（示例）', phone: '13800001002', email: 'demo-c2@example.invalid', level: 'A级', address: '示例市经开区工业大道28号', taxId: '91000000DEMO0002X2', remark: '虚构演示客户', createdAt: dInit },
+    { id: 'demo_c3', name: '示例-远景工程建设公司', contact: '郑某（示例）', phone: '13800001003', email: 'demo-c3@example.invalid', level: 'B级', address: '示例市新城路66号', taxId: '91000000DEMO0003X3', remark: '虚构演示客户（关联项目与工程）', createdAt: dInit },
+  ];
+  const suppliers = [
+    { id: 'demo_s1', name: '示例-华光精密制造有限公司', category: '示例-精密零件', contact: '陈某（示例）', phone: '13800002001', email: 'demo-s1@example.invalid', address: '示例市制造园88号', taxId: '91000000DEMOS001S1', bank: '示例工商银行示范支行', bankNo: '6222000000001001', remark: '虚构演示供应商', createdAt: dInitOld },
+    { id: 'demo_s2', name: '示例-恒达化工原料供应', category: '示例-工业耗材', contact: '吴某（示例）', phone: '13800002002', email: 'demo-s2@example.invalid', address: '示例市化工园12号', taxId: '91000000DEMOS002S2', remark: '虚构演示供应商', createdAt: dInit },
+    { id: 'demo_s3', name: '示例-丰年农业合作社', category: '示例-农产品', contact: '王某（示例）', phone: '13800002003', email: 'demo-s3@example.invalid', address: '示例县示范村1号', remark: '虚构演示粮食/农资供应商', createdAt: dInit },
+  ];
+  const priceRules = [
+    { id: 'demo_prl_1', partyType: 'customer', partyId: 'demo_c1', level: 'VIP', productId: 'demo_p1', price: 112, unit: '个', remark: 'VIP 演示专属价', createdAt: dInit },
+  ];
+  const employees = [
+    { id: 'demo_e1', no: 'DE001', name: '示例-张经理', gender: '男', dept: '销售部', position: '销售经理', phone: '13800003001', salary: 9000, joinDate: dInitOld, status: '在职' },
+    { id: 'demo_e2', no: 'DE002', name: '示例-李主管', gender: '女', dept: '采购部', position: '采购主管', phone: '13800003002', salary: 8500, joinDate: dInitOld, status: '在职' },
+    { id: 'demo_e3', no: 'DE003', name: '示例-赵仓管', gender: '男', dept: '仓储部', position: '仓库主管', phone: '13800003003', salary: 6500, joinDate: dInit, status: '在职' },
+    { id: 'demo_e4', no: 'DE004', name: '示例-孙会计', gender: '女', dept: '财务部', position: '会计', phone: '13800003004', salary: 7500, joinDate: dInit, status: '在职' },
+    { id: 'demo_e5', no: 'DE005', name: '示例-钱技师', gender: '男', dept: '生产部', position: '装配技师', phone: '13800003005', salary: 7000, joinDate: dInit, status: '在职' },
+  ];
+  const accounts = [
+    { id: 'demo_acct_bank', name: '示例-对公银行', kind: '银行转账', no: 'DEMO-BANK-0001', opening: 200000, remark: '虚构演示对公账户', createdAt: dInitOld },
+    { id: 'demo_acct_cash', name: '示例-备用现金', kind: '现金', no: '', opening: 10000, remark: '虚构演示现金账户', createdAt: dInitOld },
+    { id: 'demo_acct_wx', name: '示例-微信商户', kind: '微信', no: 'DEMO-WX', opening: 0, remark: '虚构演示账户', createdAt: dInitOld },
+    { id: 'demo_acct_ali', name: '示例-支付宝账户', kind: '支付宝', no: 'DEMO-ALI', opening: 0, remark: '虚构演示账户', createdAt: dInitOld },
+  ];
+  const carriers = [
+    {
+      id: 'demo_k1', name: '示例-顺通快运', code: 'STDEMO', enabled: true, step: 0.5, volDiv: 8000,
+      pack: 0, insureRate: 0, insureMin: 0, tol: 0.5, remark: '虚构演示承运商', createdAt: dInit,
+      zones: [{ name: '华东示例区', provinces: ['上海', '江苏', '浙江'], first: 1, firstFee: 10, addStep: 1, addFee: 3, bands: [], extra: 0, min: 0 }],
+    },
+    {
+      id: 'demo_k2', name: '示例-德安物流', code: 'DADEMO', enabled: true, step: 1, volDiv: 6000,
+      pack: 0, insureRate: 0, insureMin: 0, tol: 1, remark: '虚构演示大件物流', createdAt: dInit,
+      zones: [{ name: '全国示例区', provinces: ['北京', '广东', '四川'], first: 3, firstFee: 25, addStep: 1, addFee: 5, bands: [], extra: 0, min: 0 }],
+    },
+  ];
+
+  // -------- Chronological Stock Logs & Documents (Single Source of Truth) --------
+  const stockLogs = [];
+  const costLayers = [];
+  const pushStock = ({ id, date, time = '09:30', productId, wh = 'w1', kind, qty, unitCost, ref, note = '', operator = adminName }) => {
+    const p = prodById.get(productId);
+    const q = round4(qty);
+    stockLogs.push({ id, date, time, productId, wh, kind, qty: q, ref, note, operator });
+    if (q > 0) {
+      costLayers.push({
+        id: `demo_cl_${id}`,
+        product_id: productId,
+        wh,
+        date,
+        qty: q,
+        unit: unitCost != null ? Number(unitCost) : Number(p?.cost || 0),
+        ref,
+        created_at: stamp(date),
+      });
+    } else if (q < 0) {
+      let rem = -q;
+      for (const cl of costLayers) {
+        if (rem <= 1e-9) break;
+        if (cl.product_id === productId && cl.wh === wh && cl.qty > 1e-9) {
+          const take = Math.min(cl.qty, rem);
+          cl.qty = round4(cl.qty - take);
+          rem = round4(rem - take);
+        }
+      }
+      if (rem > 1e-9) {
+        // Fallback across warehouses only if needed
+        for (const cl of costLayers) {
+          if (rem <= 1e-9) break;
+          if (cl.product_id === productId && cl.qty > 1e-9) {
+            const take = Math.min(cl.qty, rem);
+            cl.qty = round4(cl.qty - take);
+            rem = round4(rem - take);
+          }
+        }
+      }
+    }
+  };
+
+  // Opening stock (includes >1yr aged batch on demo_p1)
+  const sdInitNo = tagNo('RK', 1);
+  pushStock({ id: 'demo_sl_init1', date: dInitOld, productId: 'demo_p1', wh: 'w1', kind: '期初入库', qty: 30, unitCost: 60, ref: sdInitNo, note: '超1年库龄示例批次' });
+  pushStock({ id: 'demo_sl_init2', date: dInit, productId: 'demo_p2', wh: 'w1', kind: '期初入库', qty: 6, unitCost: 800, ref: sdInitNo, note: '序列号初始库存' });
+  pushStock({ id: 'demo_sl_init3', date: dInit, productId: 'demo_p3', wh: 'w1', kind: '期初入库', qty: 10, unitCost: 90, ref: sdInitNo, note: '初始润滑脂' });
+  pushStock({ id: 'demo_sl_init4', date: dInit, productId: 'demo_p4', wh: 'w1', kind: '期初入库', qty: 80, unitCost: 12, ref: sdInitNo, note: '初始包装盒' });
+  pushStock({ id: 'demo_sl_init5', date: dInit, productId: 'demo_p5', wh: 'w1', kind: '期初入库', qty: 4, unitCost: 932, ref: sdInitNo, note: '初始成品' });
+  pushStock({ id: 'demo_sl_init6', date: dInit, productId: 'demo_p6', wh: 'w1', kind: '期初入库', qty: 15, unitCost: 150, ref: sdInitNo, note: 'GSP批次示例' });
+  pushStock({ id: 'demo_sl_init7', date: dInit, productId: 'demo_p8', wh: 'w1', kind: '期初入库', qty: 25, unitCost: 45, ref: sdInitNo, note: '农资示例' });
+
+  // Purchase Orders
+  const po1No = tagNo('PO', 1);
+  const po2No = tagNo('PO', 2);
+  const po3No = tagNo('PO', 3);
+  const pr1No = tagNo('PR', 1);
+  const pr2No = tagNo('PR', 2);
+  const pret1No = tagNo('CT', 1);
+  const purchases = [
+    {
+      id: 'demo_po_1', no: po1No, supplierId: 'demo_s1', date: dPo1, wh: 'w1', storeId: 'w1',
+      status: '已入库', paid: 6200, handler: '示例-李主管', creator: adminName,
+      items: [
+        { lineId: 'demo_po1_l1', productId: 'demo_p1', qty: 50, price: 60, cost: 60, fulfilledQty: 50 },
+        { lineId: 'demo_po1_l2', productId: 'demo_p2', qty: 4, price: 800, cost: 800, fulfilledQty: 4 },
+      ],
+      batchId: 'demo_pb_1', remark: '虚构演示采购单（已入库已全额付款）', createdAt: dPo1,
+    },
+    {
+      id: 'demo_po_2', no: po2No, supplierId: 'demo_s2', date: dPo2, wh: 'w1', storeId: 'w1',
+      status: '已入库', paid: 500, handler: '示例-李主管', creator: adminName,
+      items: [
+        { lineId: 'demo_po2_l1', productId: 'demo_p4', qty: 100, price: 12, cost: 12, fulfilledQty: 100 },
+      ],
+      remark: '虚构演示采购单（已入库部分付款，应付余额700）', createdAt: dPo2,
+    },
+    {
+      id: 'demo_po_3', no: po3No, supplierId: 'demo_s1', date: dPo3, wh: 'w1', storeId: 'w1',
+      status: '待审核', paid: 0, handler: '示例-李主管', creator: adminName,
+      items: [
+        { lineId: 'demo_po3_l1', productId: 'demo_p1', qty: 20, price: 60, cost: 60, fulfilledQty: 0 },
+      ],
+      remark: '虚构演示采购单（待审批可操作体验）', createdAt: dPo3,
+    },
+  ];
+  const purchaseRequests = [
+    {
+      id: 'demo_pr_1', no: pr1No, date: dAgo(42), dept: '示例-一车间需求部门', applicant: '示例-赵仓管',
+      status: '已转采购', remark: '已关联示例采购单', createdAt: dAgo(42),
+      items: [{ productId: 'demo_p1', qty: 50, estPrice: 60, note: '常规补货示例' }],
+    },
+    {
+      id: 'demo_pr_2', no: pr2No, date: dAgo(1), dept: '示例-一车间需求部门', applicant: '示例-钱技师',
+      status: '待审批', remark: '待审批采购申请示例，可在审批中心体验', createdAt: dAgo(1),
+      items: [{ productId: 'demo_p3', qty: 20, estPrice: 90, note: '低库存补充申请示例' }],
+    },
+  ];
+  const purchaseBatches = [
+    { id: 'demo_pb_1', code: 'PB-DEMO-01', name: '示例-月度常规备货批次', shipMode: '汽运', status: '已到达', remark: '虚构合批示例', createdAt: dPo1 },
+  ];
+  const sdPo1No = tagNo('RK', 2);
+  const sdPo2No = tagNo('RK', 3);
+  pushStock({ id: 'demo_sl_po1a', date: dPo1, productId: 'demo_p1', wh: 'w1', kind: '采购入库', qty: 50, unitCost: 60, ref: po1No, note: sdPo1No });
+  pushStock({ id: 'demo_sl_po1b', date: dPo1, productId: 'demo_p2', wh: 'w1', kind: '采购入库', qty: 4, unitCost: 800, ref: po1No, note: sdPo1No });
+  pushStock({ id: 'demo_sl_po2a', date: dPo2, productId: 'demo_p4', wh: 'w1', kind: '采购入库', qty: 100, unitCost: 12, ref: po2No, note: sdPo2No });
+
+  // Production Order 1 (Completed: 2 x demo_p5)
+  const prod1No = tagNo('SC', 1);
+  const prod2No = tagNo('SC', 2);
+  pushStock({ id: 'demo_sl_prod1_o1', date: dProd1, productId: 'demo_p2', wh: 'w1', kind: '生产领料', qty: -2, ref: prod1No });
+  pushStock({ id: 'demo_sl_prod1_o2', date: dProd1, productId: 'demo_p1', wh: 'w1', kind: '生产领料', qty: -4, ref: prod1No });
+  pushStock({ id: 'demo_sl_prod1_o3', date: dProd1, productId: 'demo_p4', wh: 'w1', kind: '生产领料', qty: -2, ref: prod1No });
+  pushStock({ id: 'demo_sl_prod1_in', date: dProd1, productId: 'demo_p5', wh: 'w1', kind: '生产入库', qty: 2, unitCost: 932, ref: prod1No });
+
+  const productionOrders = [
+    {
+      id: 'demo_prod_1', no: prod1No, productId: 'demo_p5', productName: '示例-智能控制箱成品',
+      qty: 2, doneQty: 2, status: '已完工', issueWh: 'w1', receiptWh: 'w1',
+      kitId: 'demo_kit_1', projectId: 'demo_proj_1', date: dProd1,
+      items: [
+        { productId: 'demo_p2', qty: 2, unitCost: 800 },
+        { productId: 'demo_p1', qty: 4, unitCost: 60 },
+        { productId: 'demo_p4', qty: 2, unitCost: 12 },
+      ],
+      materialCost: 1864, laborCost: 0, totalCost: 1864,
+      remark: '虚构生产订单（已领料完工入库）', createdAt: dProd1,
+    },
+    {
+      id: 'demo_prod_2', no: prod2No, productId: 'demo_p5', productName: '示例-智能控制箱成品',
+      qty: 1, doneQty: 0, status: '待领料', issueWh: 'w1', receiptWh: 'w1',
+      kitId: 'demo_kit_1', projectId: 'demo_proj_1', date: dProd2,
+      items: [
+        { productId: 'demo_p2', qty: 1, unitCost: 800 },
+        { productId: 'demo_p1', qty: 2, unitCost: 60 },
+        { productId: 'demo_p4', qty: 1, unitCost: 12 },
+      ],
+      remark: '虚构生产订单（待领料可操作体验）', createdAt: dProd2,
+    },
+  ];
+  const mesWorkOrders = [
+    { id: 'demo_mes_1', no: tagNo('WO', 1), orderId: 'demo_prod_1', productId: 'demo_p5', qty: 2, doneQty: 2, status: '已完工', workstation: '示例-装配工位1', date: dProd1, remark: '虚构 MES 工单示例' },
+  ];
+
+  // Transfer w1 -> demo_wh_2
+  const tr1No = tagNo('DB', 1);
+  pushStock({ id: 'demo_sl_tr1_o', date: dTr1, productId: 'demo_p1', wh: 'w1', kind: '调拨出库', qty: -15, ref: tr1No });
+  pushStock({ id: 'demo_sl_tr1_i', date: dTr1, productId: 'demo_p1', wh: 'demo_wh_2', kind: '调拨入库', qty: 15, unitCost: 60, ref: tr1No });
+  const transferDocs = [
+    {
+      id: 'demo_tr_1', no: tr1No, date: dTr1, fromWh: 'w1', toWh: 'demo_wh_2',
+      status: '已生效', operator: '示例-赵仓管', remark: '虚构跨仓调拨示例',
+      items: [{ productId: 'demo_p1', qty: 15 }], createdAt: dTr1,
+    },
+  ];
+
+  // Requisition Out (drops demo_p3 from 10 -> 6, below safety 15 for low-stock alert!)
+  const sdOut1No = tagNo('CK', 1);
+  pushStock({ id: 'demo_sl_out1', date: dOut1, productId: 'demo_p3', wh: 'w1', kind: '其他出库', qty: -4, ref: sdOut1No, note: '车间领用示例' });
+
+  // Grain Purchase In
+  const grain1No = tagNo('GR', 1);
+  pushStock({ id: 'demo_sl_gr1', date: dGrain1, productId: 'demo_p7', wh: 'w1', kind: '其他入库', qty: 1000, unitCost: 1.2, ref: grain1No, note: '粮食收购示例入库' });
+
+  // Sales Orders
+  const so1No = tagNo('SO', 1);
+  const so2No = tagNo('SO', 2);
+  const so3No = tagNo('SO', 3);
+  const sret1No = tagNo('XT', 1);
+  const qt1No = tagNo('QT', 1);
+  const sales = [
+    {
+      id: 'demo_so_1', no: so1No, customerId: 'demo_c1', date: dSo1, wh: 'w1', storeId: 'w1',
+      status: '已完成', received: 5600, deliveryTerm: '收到款项后3个工作日',
+      address: '林某（示例） 13800001001 示例市高新区科技一路10号',
+      items: [
+        { lineId: 'demo_so1_l1', productId: 'demo_p1', qty: 10, price: 120, cost: 60, fulfilledQty: 10 },
+        { lineId: 'demo_so1_l2', productId: 'demo_p5', qty: 2, price: 2200, cost: 932, fulfilledQty: 2 },
+      ],
+      remark: '虚构演示销售单（已完成已收款含物流）', createdAt: dSo1,
+    },
+    {
+      id: 'demo_so_2', no: so2No, customerId: 'demo_c2', date: dSo2, wh: 'w1', storeId: 'w1',
+      status: '已发货', received: 1000, deliveryTerm: '现货当日发出',
+      address: '周某（示例） 13800001002 示例市经开区工业大道28号',
+      items: [
+        { lineId: 'demo_so2_l1', productId: 'demo_p2', qty: 1, price: 1480, cost: 800, fulfilledQty: 1 },
+        { lineId: 'demo_so2_l2', productId: 'demo_p6', qty: 2, price: 298, cost: 150, fulfilledQty: 2 },
+      ],
+      remark: '虚构演示销售单（已发货部分收款，应收余额1076）', createdAt: dSo2,
+    },
+    {
+      id: 'demo_so_3', no: so3No, customerId: 'demo_c3', date: dSo3, wh: 'w1', storeId: 'w1',
+      status: '待发货', received: 0, deliveryTerm: '示例合同约定7个工作日内',
+      address: '郑某（示例） 13800001003 示例市新城路66号',
+      items: [
+        { lineId: 'demo_so3_l1', productId: 'demo_p4', qty: 20, price: 25, cost: 12, fulfilledQty: 0 },
+      ],
+      remark: '虚构演示销售单（待发货可操作体验）', createdAt: dSo3,
+    },
+  ];
+  const sdSo1No = tagNo('CK', 2);
+  const sdSo2No = tagNo('CK', 3);
+  pushStock({ id: 'demo_sl_so1a', date: dSo1, productId: 'demo_p1', wh: 'w1', kind: '销售出库', qty: -10, ref: so1No, note: sdSo1No });
+  pushStock({ id: 'demo_sl_so1b', date: dSo1, productId: 'demo_p5', wh: 'w1', kind: '销售出库', qty: -2, ref: so1No, note: sdSo1No });
+  pushStock({ id: 'demo_sl_so2a', date: dSo2, productId: 'demo_p2', wh: 'w1', kind: '销售出库', qty: -1, ref: so2No, note: sdSo2No });
+  pushStock({ id: 'demo_sl_so2b', date: dSo2, productId: 'demo_p6', wh: 'w1', kind: '销售出库', qty: -2, ref: so2No, note: sdSo2No });
+
+  // Purchase Return & Sales Return (reconciled with stock + finance!)
+  const purchaseReturns = [
+    {
+      id: 'demo_pret_1', no: pret1No, supplierId: 'demo_s1', srcOrderId: 'demo_po_1', date: dPret1, wh: 'w1', storeId: 'w1',
+      status: '已出库', refunded: 300,
+      items: [{ lineId: 'demo_pret1_l1', productId: 'demo_p1', qty: 5, price: 60, cost: 60, returnReason: { reasonId: 'demo_rr_1', reasonName: '示例-包装破损', reasonNote: '虚构退货示例' } }],
+      remark: '虚构采购退货单（关联demo_po_1，已退款300）', createdAt: dPret1,
+    },
+  ];
+  pushStock({ id: 'demo_sl_pret1', date: dPret1, productId: 'demo_p1', wh: 'w1', kind: '采购退货出库', qty: -5, ref: pret1No });
+
+  const salesReturns = [
+    {
+      id: 'demo_sret_1', no: sret1No, customerId: 'demo_c1', srcOrderId: 'demo_so_1', date: dSret1, wh: 'w1', storeId: 'w1',
+      status: '已入库', refunded: 120,
+      items: [{ lineId: 'demo_sret1_l1', productId: 'demo_p1', qty: 1, price: 120, cost: 60, returnReason: { reasonId: 'demo_rr_2', reasonName: '示例-规格不符', reasonNote: '虚构退货示例' } }],
+      remark: '虚构销售退货单（关联demo_so_1，已退款120）', createdAt: dSret1,
+    },
+  ];
+  pushStock({ id: 'demo_sl_sret1', date: dSret1, productId: 'demo_p1', wh: 'w1', kind: '销售退货入库', qty: 1, unitCost: 60, ref: sret1No });
+
+  // Stock Docs
+  const stockDocs = [
+    {
+      id: 'demo_sd_init', no: sdInitNo, dir: 'in', type: '期初入库', date: dInit, wh: 'w1', storeId: 'w1', status: '正常',
+      items: [
+        { productId: 'demo_p1', qty: 30, cost: 60 }, { productId: 'demo_p2', qty: 6, cost: 800 },
+        { productId: 'demo_p3', qty: 10, cost: 90 }, { productId: 'demo_p4', qty: 80, cost: 12 },
+        { productId: 'demo_p5', qty: 4, cost: 932 }, { productId: 'demo_p6', qty: 15, cost: 150 },
+        { productId: 'demo_p8', qty: 25, cost: 45 },
+      ],
+      remark: '虚构期初入库单', operator: adminName, createdAt: dInit,
+    },
+    {
+      id: 'demo_sd_po1', no: sdPo1No, dir: 'in', type: '采购入库', date: dPo1, wh: 'w1', storeId: 'w1', status: '正常',
+      srcOrderId: 'demo_po_1', srcOrderKind: 'purchase', srcNo: po1No,
+      items: [
+        { productId: 'demo_p1', sourceLineId: 'demo_po1_l1', qty: 50, cost: 60 },
+        { productId: 'demo_p2', sourceLineId: 'demo_po1_l2', qty: 4, cost: 800 },
+      ],
+      remark: '采购入库示例', operator: '示例-赵仓管', createdAt: dPo1,
+    },
+    {
+      id: 'demo_sd_po2', no: sdPo2No, dir: 'in', type: '采购入库', date: dPo2, wh: 'w1', storeId: 'w1', status: '正常',
+      srcOrderId: 'demo_po_2', srcOrderKind: 'purchase', srcNo: po2No,
+      items: [{ productId: 'demo_p4', sourceLineId: 'demo_po2_l1', qty: 100, cost: 12 }],
+      remark: '采购入库示例', operator: '示例-赵仓管', createdAt: dPo2,
+    },
+    {
+      id: 'demo_sd_out_1', no: sdOut1No, dir: 'out', type: '其他出库', date: dOut1, wh: 'w1', storeId: 'w1', status: '正常',
+      useDept: '示例-一车间需求部门',
+      items: [{ productId: 'demo_p3', qty: 4, cost: 90 }],
+      remark: '车间领用示例（导致润滑脂低于安全库存）', operator: '示例-赵仓管', createdAt: dOut1,
+    },
+    {
+      id: 'demo_sd_so1', no: sdSo1No, dir: 'out', type: '销售出库', date: dSo1, wh: 'w1', storeId: 'w1', status: '正常',
+      srcOrderId: 'demo_so_1', srcOrderKind: 'sales', srcNo: so1No,
+      items: [
+        { productId: 'demo_p1', sourceLineId: 'demo_so1_l1', qty: 10, cost: 60, sale: 120 },
+        { productId: 'demo_p5', sourceLineId: 'demo_so1_l2', qty: 2, cost: 932, sale: 2200 },
+      ],
+      remark: '销售出库示例', operator: '示例-赵仓管', createdAt: dSo1,
+    },
+    {
+      id: 'demo_sd_so2', no: sdSo2No, dir: 'out', type: '销售出库', date: dSo2, wh: 'w1', storeId: 'w1', status: '正常',
+      srcOrderId: 'demo_so_2', srcOrderKind: 'sales', srcNo: so2No,
+      items: [
+        { productId: 'demo_p2', sourceLineId: 'demo_so2_l1', qty: 1, cost: 800, sale: 1480 },
+        { productId: 'demo_p6', sourceLineId: 'demo_so2_l2', qty: 2, cost: 150, sale: 298 },
+      ],
+      remark: '销售出库示例', operator: '示例-赵仓管', createdAt: dSo2,
+    },
+  ];
+
+  // Recompute product stock and per-warehouse balances from stockLogs!
+  const totalsByProd = new Map();
+  const whByProd = new Map();
+  for (const log of stockLogs) {
+    totalsByProd.set(log.productId, round4((totalsByProd.get(log.productId) || 0) + log.qty));
+    const m = whByProd.get(log.productId) || {};
+    m[log.wh] = round4((m[log.wh] || 0) + log.qty);
+    whByProd.set(log.productId, m);
+  }
+  for (const p of products) {
+    p.stock = round4(totalsByProd.get(p.id) || 0);
+    p.wh = whByProd.get(p.id) || { w1: 0 };
+  }
+
+  // Prune zero-qty cost layers cleanly
+  const activeCostLayers = costLayers.filter(cl => cl.qty > 1e-8);
+
+  // Stocktake, Batches, Serials, Scrap
+  const checkDocs = [
+    {
+      id: 'demo_ck_1', no: tagNo('PD', 1), date: dCk1, time: '10:00', wh: 'w1', storeId: 'w1',
+      scope: '部分商品', status: '已完成', creator: adminName, creatorId: adminUserId,
+      operator: '示例-赵仓管', remark: '虚构月度盘点示例（账实相符）', version: 1,
+      blind: false, reviewRequired: false, assignments: {},
+      lines: [
+        { lineId: 'demo_ck1_l1', productId: 'demo_p3', book: 6, counted: 6, diff: 0, cost: 90 },
+        { lineId: 'demo_ck1_l2', productId: 'demo_p6', book: 13, counted: 13, diff: 0, cost: 150 },
+      ],
+      createdAt: dCk1,
+    },
+  ];
+  const batches = [
+    { id: 'demo_bat_1', productId: 'demo_p1', wh: 'w1', batchNo: 'DEMO-BAT-202501', mfgDate: dInitOld, expDate: dFwd(700), qty: 30, remark: '超1年库龄示例批次', createdAt: dInitOld },
+    { id: 'demo_bat_2', productId: 'demo_p6', wh: 'w1', batchNo: 'DEMO-GSP-202601', mfgDate: dInit, expDate: dFwd(300), qty: 13, remark: '医疗器械 GSP 效期示例', createdAt: dInit },
+  ];
+  const serials = [
+    { id: 'demo_ser_1', productId: 'demo_p2', wh: 'w1', sn: 'DEMO-SN-S200-001', status: '在库', ref: sdInitNo, createdAt: dInit },
+    { id: 'demo_ser_2', productId: 'demo_p2', wh: 'w1', sn: 'DEMO-SN-S200-002', status: '已出库', ref: so2No, createdAt: dInit },
+  ];
+  const scrapRecords = [
+    {
+      id: 'demo_scrap_1', no: tagNo('FJ', 1), dir: 'in', date: dAgo(7), wh: 'w1',
+      category: '金属废料', source: '领用退旧', itemName: '示例-旧轴承边角料',
+      qty: 12, unit: 'kg', unitValue: 5, totalValue: 60, status: '已生效',
+      handler: '示例-赵仓管', remark: '虚构废旧物资回收示例', createdAt: dAgo(7),
+    },
+  ];
+
+  // Quotations & Drafts
+  const quotations = [
+    {
+      id: 'demo_qt_1', no: qt1No, customerId: 'demo_c2', date: dAgo(5), validUntil: dFwd(25),
+      status: '已报价', deliveryTerm: '确认下单后5个工作日',
+      items: [{ productId: 'demo_p5', qty: 3, price: 2150 }],
+      remark: '虚构销售报价单示例', createdAt: dAgo(5),
+    },
+  ];
+  const orderDrafts = [
+    {
+      id: 'demo_draft_1', kind: 'sales', title: '示例-未提交销售草稿',
+      date: td, partyId: 'demo_c1', payload: { customerId: 'demo_c1', items: [{ productId: 'demo_p1', qty: 5, price: 112 }], remark: '草稿挂单示例' },
+      updatedAt: stamp(td), createdAt: stamp(td),
+    },
+  ];
+
+  // Shipping & Logistics
+  const shipments = [
+    {
+      id: 'demo_ship_1', no: tagNo('WL', 1), srcType: 'sales', srcId: 'demo_so_1', srcNo: so1No,
+      date: dSo1, carrierId: 'demo_k1', trackNo: 'DEMO-TRK-000101',
+      party: '林某（示例）', mobile: '13800001001', address: '示例市高新区科技一路10号',
+      weight: 19.5, fee: 45, status: '已签收', remark: '虚构快递运单示例', createdAt: dSo1,
+    },
+  ];
+  const deliveries = [
+    {
+      id: 'demo_deliv_1', no: tagNo('SH', 1), date: dSo2, driver: '示例-配送司机',
+      customer: '示例-青蓝智能装备厂', address: '示例市经开区工业大道28号',
+      ref: so2No, fee: 60, status: '已送达', remark: '虚构送货记录示例', createdAt: dSo2,
+    },
+  ];
+
+  // HR & Payroll (exact salary total = sum of employees)
+  const salaryTotal = employees.reduce((s, e) => s + e.salary, 0);
+  const attendance = [
+    { id: 'demo_att_1', employeeId: 'demo_e1', date: td, status: '正常', hours: 8, remark: '考勤示例', createdAt: td },
+    { id: 'demo_att_2', employeeId: 'demo_e3', date: td, status: '正常', hours: 8, remark: '考勤示例', createdAt: td },
+  ];
+  const leaves = [
+    { id: 'demo_leave_1', employeeId: 'demo_e2', type: '年假', startDate: dFwd(3), endDate: dFwd(4), days: 2, status: '待审批', reason: '虚构请假审批示例', createdAt: td },
+  ];
+  const payrolls = [
+    {
+      id: 'demo_pay_1', month: ym, date: dPay, status: '已发放', total: salaryTotal,
+      items: employees.map(e => ({ employeeId: e.id, name: e.name, dept: e.dept, base: e.salary, bonus: 0, deduct: 0, net: e.salary })),
+      remark: `${ym} 虚构演示工资表（金额与财务支出对平）`, createdAt: dPay,
+    },
+  ];
+
+  // Finance (strictly linked to demo accounts & orders)
+  const finance = [
+    { id: 'demo_fin_po1', date: dPo1, type: 'expense', category: '采购付款', amount: 6200, method: '银行转账', account: 'demo_acct_bank', ref: po1No, note: '示例采购单全额付款' },
+    { id: 'demo_fin_po2', date: dPo2, type: 'expense', category: '采购付款', amount: 500, method: '银行转账', account: 'demo_acct_bank', ref: po2No, note: '示例采购单首付款（尚欠700）' },
+    { id: 'demo_fin_pret1', date: dPret1, type: 'income', category: '采购退款', amount: 300, method: '银行转账', account: 'demo_acct_bank', ref: pret1No, note: '示例采购退货退款' },
+    { id: 'demo_fin_so1', date: dSo1, type: 'income', category: '销售收款', amount: 5600, method: '银行转账', account: 'demo_acct_bank', ref: so1No, note: '示例销售单全额收款' },
+    { id: 'demo_fin_so2', date: dSo2, type: 'income', category: '销售收款', amount: 1000, method: '银行转账', account: 'demo_acct_bank', ref: so2No, note: '示例销售单首付款（应收余款1076）' },
+    { id: 'demo_fin_sret1', date: dSret1, type: 'expense', category: '销售退款', amount: 120, method: '银行转账', account: 'demo_acct_bank', ref: sret1No, note: '示例销售退货退款' },
+    { id: 'demo_fin_rent', date: dRent, type: 'expense', category: '房租', amount: 8000, method: '银行转账', account: 'demo_acct_bank', ref: '', note: `${ym} 虚构办公场地租金` },
+    { id: 'demo_fin_salary', date: dPay, type: 'expense', category: '工资', amount: salaryTotal, method: '银行转账', account: 'demo_acct_bank', ref: `demo_pay_1`, note: `${ym} 虚构工资发放（与工资表对平）` },
+    { id: 'demo_fin_util', date: dUtil, type: 'expense', category: '水电', amount: 1200, method: '银行转账', account: 'demo_acct_bank', ref: '', note: `${ym} 虚构水电费用` },
+    { id: 'demo_fin_exp1', date: dExp1, type: 'expense', category: '差旅', amount: 650, method: '现金', account: 'demo_acct_cash', ref: tagNo('BX', 1), note: '已报销差旅费示例' },
+  ];
+
+  // Invoices, Expenses, Advances, Fixed Assets
+  const invoices = [
+    { id: 'demo_inv_in_1', dir: 'in', no: 'DEMO-FP-IN-001', date: dPo1, partyType: 'supplier', partyId: 'demo_s1', partyName: '示例-华光精密制造有限公司', refNo: po1No, amount: 6200, taxRate: 13, taxAmount: 713.27, status: '已收票', remark: '虚构进项发票示例', createdAt: dPo1 },
+    { id: 'demo_inv_out_1', dir: 'out', no: 'DEMO-FP-OUT-001', date: dSo1, partyType: 'customer', partyId: 'demo_c1', partyName: '示例-星河机电有限公司', refNo: so1No, amount: 5600, taxRate: 13, taxAmount: 644.25, status: '已开票', remark: '虚构销项发票示例', createdAt: dSo1 },
+  ];
+  const expenses = [
+    {
+      id: 'demo_exp_1', no: tagNo('BX', 1), date: dExp1, employeeId: 'demo_e1', applicant: '示例-张经理',
+      creatorId: adminUserId, dept: '销售部', category: '差旅', amount: 650, status: '已付款',
+      reason: '拜访示例客户差旅费', financeId: 'demo_fin_exp1', createdAt: dExp1,
+      lines: [{ category: '差旅', amount: 650, date: dExp1, note: '拜访示例客户差旅费' }],
+    },
+    {
+      id: 'demo_exp_2', no: tagNo('BX', 2), date: dExp2, employeeId: 'demo_e3', applicant: '示例-赵仓管',
+      creatorId: adminUserId, dept: '仓储部', category: '办公费', amount: 320, status: '待审批',
+      reason: '采购仓库打印标签纸（待审批示例）', createdAt: dExp2,
+      lines: [{ category: '办公费', amount: 320, date: dExp2, note: '采购仓库打印标签纸（待审批示例）' }],
+    },
+  ];
+  const advances = [
+    {
+      id: 'demo_adv_1', no: tagNo('YJ', 1), date: dAgo(15), employeeId: 'demo_e1', applicant: '示例-张经理',
+      applicantUserId: adminUserId, creatorId: adminUserId, dept: '销售部',
+      amount: 2000, used: 0, returned: 0, repaid: 0, status: '已发放',
+      reason: '示例员工备用金', createdAt: dAgo(15),
+    },
+  ];
+  const fixedAssets = [
+    { id: 'demo_fa_1', no: 'FA-DEMO-001', code: 'DEMO-FA-001', name: '示例-CNC检测平台', category: '生产设备', buyDate: monthStart, origValue: 36000, salvageRate: 5, lifeMonths: 60, accumDep: 3000, depMonths: [], status: '使用中', dept: '生产部', remark: '虚构固定资产示例', createdAt: monthStart },
+  ];
+
+  // GL Accounting (Passes accounting.js validateRestore strictly!)
+  const glBookId = 'demo_gl_book_1';
+  const glPeriodId = 'demo_gl_per_1';
+  const glRules = Object.fromEntries(Object.entries(GL_DEFAULT_RULES).map(([k, v]) => [k, v[0]]));
+  const glBooks = [
+    {
+      id: glBookId, code: 'primary', name: '示例-主核算账簿', standard: 'small', currency: 'CNY',
+      startDate: monthStart, independentReview: false, legacyPolicy: 'review', enabled: true, version: 1,
+      rules: glRules, categoryMap: {}, accountMap: {}, openingBalances: {},
+    },
+  ];
+  const glSubjects = [];
+  const seededSubj = new Set();
+  for (const [role, [code, name]] of Object.entries(GL_DEFAULT_RULES)) {
+    seededSubj.add(code);
+    glSubjects.push({ id: `demo_gls_${code}`, bookId: glBookId, code, name, role, enabled: true, parentCode: '', requiredAux: [], version: 1 });
+  }
+  for (const [code, name, role] of GL_SMALL_EXTRAS) {
+    if (seededSubj.has(code)) continue;
+    seededSubj.add(code);
+    glSubjects.push({ id: `demo_gls_${code}`, bookId: glBookId, code, name, role, enabled: true, parentCode: '', requiredAux: [], version: 1 });
+  }
+  const glPeriods = [
+    { id: glPeriodId, bookId: glBookId, name: ym, start: monthStart, end: monthEnd, status: 'open', version: 1 },
+  ];
+  const glLine = (id, subjectCode, subjectName, debitCents, creditCents, summary) => ({
+    id, subjectCode, subjectName, debitCents, creditCents, summary, aux: {},
+  });
+  const glVouchers = [
+    {
+      id: 'demo_glv_1', bookId: glBookId, periodId: glPeriodId, date: dGl1, originalDate: dGl1,
+      no: tagNo('JV', 1), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
+      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
+      summary: '示例期初货币资金与存货建账', creatorId: adminUserId, at: stamp(dGl1),
+      lines: [
+        glLine('demo_gll_1a', '1002', '银行存款', 20000000, 0, '示例对公银行期初'),
+        glLine('demo_gll_1b', '1001', '库存现金', 1000000, 0, '示例备用现金期初'),
+        glLine('demo_gll_1c', '4001', '期初权益', 0, 21000000, '示例期初权益'),
+      ],
+    },
+    {
+      id: 'demo_glv_2', bookId: glBookId, periodId: glPeriodId, date: dGl2, originalDate: dGl2,
+      no: tagNo('JV', 2), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
+      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
+      summary: '示例采购入库与银行付款', creatorId: adminUserId, at: stamp(dGl2),
+      lines: [
+        glLine('demo_gll_2a', '1405', '库存商品', 620000, 0, '示例采购入库成本'),
+        glLine('demo_gll_2b', '1002', '银行存款', 0, 620000, '支付示例采购货款'),
+      ],
+    },
+    {
+      id: 'demo_glv_3', bookId: glBookId, periodId: glPeriodId, date: dGl3, originalDate: dGl3,
+      no: tagNo('JV', 3), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
+      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
+      summary: '示例销售收款确认收入', creatorId: adminUserId, at: stamp(dGl3),
+      lines: [
+        glLine('demo_gll_3a', '1002', '银行存款', 560000, 0, '收到示例客户货款'),
+        glLine('demo_gll_3b', '6001', '销售收入', 0, 560000, '确认示例销售收入'),
+      ],
+    },
+    {
+      id: 'demo_glv_4', bookId: glBookId, periodId: glPeriodId, date: dGl4, originalDate: dGl4,
+      no: tagNo('JV', 4), kind: 'manual', sourceKey: '', sourceEventId: '', ruleVersion: 1,
+      exchangeRate: null, currency: 'CNY', status: 'posted', version: 1,
+      summary: '示例房租与工资管理费用', creatorId: adminUserId, at: stamp(dGl4),
+      lines: [
+        glLine('demo_gll_4a', '6602', '管理费用', (8000 + salaryTotal) * 100, 0, '示例房租及工资支出'),
+        glLine('demo_gll_4b', '1002', '银行存款', 0, (8000 + salaryTotal) * 100, '银行支付示例费用'),
+      ],
+    },
+  ];
+
+  // Contracts & Templates
+  const contractTpls = [
+    {
+      id: 'demo_ctpl_1', name: '示例-标准销售合同模板', kind: 'sales', bodyFormat: 'text',
+      body: '甲方（需方）：{{buyerName}}\n乙方（供方）：{{sellerName}}\n合同编号：{{contractNo}}  签订日期：{{contractDate}}\n交货时间：{{deliveryTerm}}\n\n一、商品明细\n{{itemsTable}}\n\n二、合同金额\n含税合计：{{amountFormatted}}（大写：{{amountUpper}}）\n\n注：本合同为系统自带虚构演示模板。',
+      layout: { paper: 'A4', title: '销售合同（示例）', signBlock: { enabled: true, title: '双方签章信息' } },
+      createdAt: dInit,
+    },
+  ];
+  const contracts = [
+    {
+      id: 'demo_ct_1', no: tagNo('HT', 1), title: '示例-星河机电设备采购合同', kind: 'sales',
+      tplId: 'demo_ctpl_1', srcOrderId: 'demo_so_1', srcNo: so1No,
+      partyId: 'demo_c1', partyName: '示例-星河机电有限公司', date: dSo1,
+      amount: 5600, deliveryTerm: '收到款项后3个工作日', status: '执行中', contentFormat: 'text',
+      content: `甲方（需方）：示例-星河机电有限公司\n乙方（供方）：${DEMO_COMPANY_DISPLAY}\n关联订单：${so1No}\n含税金额：¥5,600.00（伍仟陆佰元整）\n说明：虚构演示合同记录，不产生真实法律效力。`,
+      remark: '关联 demo_so_1（金额对平）', createdAt: dSo1,
+    },
+    {
+      id: 'demo_ct_2', no: tagNo('HT', 2), title: '示例-华光精密物料供应合同', kind: 'purchase',
+      srcOrderId: 'demo_po_1', srcNo: po1No,
+      partyId: 'demo_s1', partyName: '示例-华光精密制造有限公司', date: dPo1,
+      amount: 6200, deliveryTerm: '下单后5日内送达主仓', status: '已完成', contentFormat: 'text',
+      content: `需方：${DEMO_COMPANY_DISPLAY}\n供方：示例-华光精密制造有限公司\n关联采购单：${po1No}\n含税金额：¥6,200.00（陆仟贰佰元整）\n说明：虚构演示采购合同记录。`,
+      remark: '关联 demo_po_1（金额对平）', createdAt: dPo1,
+    },
+  ];
+
+  // Projects & PM Tables (passes pmRestore!)
+  const projects = [
+    {
+      id: 'demo_proj_1', no: 'PRJ-DEMO-001', name: '示例-产线自动化改造项目',
+      customerId: 'demo_c3', customerName: '示例-远景工程建设公司',
+      managerId: adminUserId, status: '进行中', progress: 50,
+      budget: 50000, budgetCents: 5000000, startDate: dAgo(30), endDate: dFwd(30),
+      pmVersion: 1, remark: '虚构演示项目（关联生产订单与任务）', createdAt: dAgo(30),
+    },
+  ];
+  const pmTables = {
+    members: [
+      { id: 'demo_pm_m1', projectId: 'demo_proj_1', userId: adminUserId, name: adminName, role: 'manager', joinedAt: stamp(dAgo(30)) },
+    ],
+    tasks: [
+      { id: 'demo_pm_t1', projectId: 'demo_proj_1', name: '示例-需求确认与图纸评审', status: '已完成', progress: 100, startDate: dAgo(28), endDate: dAgo(20), plannedMinutes: 480, assigneeId: adminUserId, version: 1, creatorId: adminUserId },
+      { id: 'demo_pm_t2', projectId: 'demo_proj_1', name: '示例-控制箱装配与联调', status: '进行中', progress: 50, startDate: dAgo(15), endDate: dFwd(10), plannedMinutes: 960, assigneeId: adminUserId, productId: 'demo_p5', version: 1, creatorId: adminUserId },
+      { id: 'demo_pm_t3', projectId: 'demo_proj_1', name: '示例-现场验收与交付', status: '未开始', progress: 0, startDate: dFwd(11), endDate: dFwd(25), plannedMinutes: 480, assigneeId: adminUserId, version: 1, creatorId: adminUserId },
+    ],
+    dependencies: [],
+    baselines: [],
+    links: [],
+    approvals: [],
+    requests: [],
+    worklogs: [
+      { id: 'demo_pm_wl1', projectId: 'demo_proj_1', taskId: 'demo_pm_t1', workerId: 'demo_e5', workerName: '示例-钱技师', date: dAgo(22), minutes: 480, rateCents: 5000, amountCents: 40000, status: '已批准', note: '虚构工时示例' },
+    ],
+    allocations: [],
+    cost_events: [],
+    cost_entries: [
+      { id: 'demo_pm_ce1', projectId: 'demo_proj_1', category: '材料成本', date: dProd1, amountCents: 186400, ref: prod1No, note: '关联示例生产领料' },
+    ],
+    documents: [],
+    document_versions: [],
+    file_objects: [],
+    reservations: [],
+    conversion_jobs: [],
+    uploads: [],
+    resources: [],
+    business_allocations: [],
+  };
+
+  // Engineering & Repairs
+  const engJobs = [
+    {
+      id: 'demo_eng_1', no: tagNo('GC', 1), name: '示例-车间配电安装工程',
+      customerId: 'demo_c3', customerName: '示例-远景工程建设公司',
+      date: dAgo(16), amount: 28000, settled: 10000, status: '施工中',
+      remark: '虚构工程结算示例', createdAt: dAgo(16),
+    },
+  ];
+  const repairOrders = [
+    {
+      id: 'demo_rep_1', no: tagNo('WX', 1), customerId: 'demo_c1', customerName: '示例-星河机电有限公司',
+      device: '示例-伺服控制器 S200', fault: '示例-风扇异响', date: dAgo(11),
+      status: '已完成', fee: 380, cost: 120, paid: 380, technician: '示例-钱技师',
+      remark: '虚构维修工单示例', createdAt: dAgo(11),
+    },
+    {
+      id: 'demo_rep_2', no: tagNo('WX', 2), customerId: 'demo_c2', customerName: '示例-青蓝智能装备厂',
+      device: '示例-红外测温仪 IR-88', fault: '示例-校准偏差', date: dAgo(2),
+      status: '维修中', fee: 180, cost: 0, paid: 0, technician: '示例-钱技师',
+      remark: '虚构进行中维修单', createdAt: dAgo(2),
+    },
+  ];
+
+  // Agri / Grain
+  const grainVehicles = [
+    { id: 'demo_gv_1', plateNo: '示例A·00001', driverName: '示例-司机甲', driverPhone: '13800004001', feeMode: '按趟', defaultFee: 200, remark: '虚构演示粮车', createdAt: dInit },
+  ];
+  const grainDocs = [
+    {
+      id: 'demo_grain_1', no: grain1No, dir: 'in', date: dGrain1,
+      partyType: 'supplier', partyId: 'demo_s3', farmerName: '示例-丰年农业合作社', farmerPhone: '13800002003',
+      productId: 'demo_p7', productName: '示例-示范区优质小麦', wh: 'w1', storeId: 'w1',
+      grossWeight: 1200, tareWeight: 200, rawNet: 1000, netWeight: 1000, qty: 1000,
+      moisture: 12.5, impurity: 0.5, unitPrice: 1.2, baseUnitPrice: 1.2, amount: 1200, paid: 0,
+      plateNo: '示例A·00001', status: '已入库', remark: '虚构粮食过磅入库示例', createdAt: dGrain1,
+    },
+  ];
+  const fieldPlots = [
+    { id: 'demo_plot_1', name: '示例-东区示范田1号', area: 12.5, crop: '优质小麦', manager: '示例-农户', remark: '虚构种植地块示例', createdAt: dInit },
+  ];
+  const farmLogs = [
+    { id: 'demo_flog_1', plotId: 'demo_plot_1', date: dAgo(14), action: '施肥', materialProductId: 'demo_p8', qty: 0, workers: '示例-农户', cost: 200, remark: '虚构农事记录示例', createdAt: dAgo(14) },
+  ];
+
+  // Admin & Todos
+  const adminSeals = [
+    { id: 'demo_seal_1', name: '示例-演示专用章（非真实）', kind: '公章', keeper: '示例-张经理', status: '在库', remark: '虚构印章台账示例' },
+  ];
+  const adminVehicles = [
+    { id: 'demo_veh_1', plateNo: '示例A·88888', model: '示例-厢式货车', status: '空闲', mileage: 12500, remark: '虚构车辆台账示例' },
+  ];
+  const todos = [
+    { id: 'demo_todo_1', title: '体验示例：去「审批中心」处理待审单据', done: false, due: td, priority: 'normal', scope: 'team', creatorId: adminUserId, createdAt: td },
+    { id: 'demo_todo_2', title: '体验示例：查看低库存预警（工业润滑脂）', done: false, due: td, priority: 'high', scope: 'team', creatorId: adminUserId, createdAt: td },
+  ];
+
+  // Strict zero-external-side-effect settings
+  const settings = {
+    company: DEMO_COMPANY_DISPLAY,
+    modules: [...ALL_MODULE_KEYS],
+    scrapMaterialConfig: {
+      enabled: true,
+      categories: ['金属废料', '机电旧件', '包材耗材废品', '报废设备'],
+      sources: ['领用退旧', '报废转入', '资产退役', '生产边角料'],
+      disposalMethods: ['回收变卖', '返修再利用', '委外拆解', '无害化报废'],
+      valuationMode: 'residual',
+      requireApproval: true,
+      allowDisposeWithoutReceipt: false,
+    },
+    specialMaterialConfig: {
+      enabled: true,
+      mode: 'tag',
+      tags: ['示例-专项储备', '示例-项目专用'],
+      designatedWhIds: [],
+      designatedCategories: [],
+      requireTagOnSpecialWh: false,
+      separateSummary: true,
+    },
+    categorySkuRules: {
+      enabled: true,
+      rules: [
+        { category: '示例-精密零件', prefix: 'DEMO-J', digits: 4, defaultWh: 'w1', enabled: true },
+        { category: '示例-工业耗材', prefix: 'DEMO-H', digits: 4, defaultWh: 'w1', enabled: true },
+      ],
+    },
+    notify: {
+      enabled: false,
+      webhook: { enabled: false, url: '' },
+      mail: { enabled: false, host: '', port: 465, secure: true, user: '', pass: '', from: '', to: '' },
+      events: { lowStock: true, overdue: false, birthday: false, pendingApproval: false, daily: false },
+    },
+    kdn: { enabled: false, eBusinessID: '', apiKey: '' },
+    bigSellerPocEnabled: false,
+    purchaseApprove: true,
+    purchaseRequestApprove: true,
+    expenseApprove: true,
+    dashboardDefaultTheme: '',
+  };
+
+  return {
+    settings,
+    data: {
+      warehouses,
+      warehouseBins,
+      demandUnits,
+      productFields,
+      returnReasons,
+      products,
+      kits,
+      priceRules,
+      customers,
+      suppliers,
+      employees,
+      accounts,
+      carriers,
+      stockLogs,
+      stockDocs,
+      costLayers: activeCostLayers,
+      transferDocs,
+      checkDocs,
+      batches,
+      serials,
+      scrapRecords,
+      purchaseRequests,
+      purchaseBatches,
+      purchases,
+      purchaseReturns,
+      quotations,
+      orderDrafts,
+      sales,
+      salesReturns,
+      shipments,
+      deliveries,
+      finance,
+      invoices,
+      expenses,
+      advances,
+      fixedAssets,
+      glBooks,
+      glSubjects,
+      glPeriods,
+      glVouchers,
+      contractTpls,
+      contracts,
+      projects,
+      projectManagement: { tables: pmTables, files: [] },
+      engJobs,
+      repairOrders,
+      productionOrders,
+      mesWorkOrders,
+      attendance,
+      leaves,
+      payrolls,
+      grainVehicles,
+      grainDocs,
+      fieldPlots,
+      farmLogs,
+      adminSeals,
+      adminVehicles,
+      todos,
+      images: [],
+    },
+  };
+}
+
+module.exports = {
+  DEMO_LEDGER_CODE,
+  DEMO_LEDGER_NAME,
+  DEMO_COMPANY_DISPLAY,
+  DEMO_SEED_VERSION,
+  ALL_MODULE_KEYS,
+  canonicalize,
+  canonicalHash,
+  buildDemoManifest,
+  inspectDemoMixedData,
+  buildDemoDataset,
+};

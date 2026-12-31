@@ -1,0 +1,423 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const PORTAL = path.join(ROOT, 'src', 'portal.js');
+const SERVER = path.join(ROOT, 'src', 'server.js');
+
+const ALL_MODULES = [
+  'dashboard', 'inventory', 'products', 'sales', 'purchase', 'parties',
+  'finance', 'reports', 'bom', 'production', 'projects', 'engineering',
+  'repairs', 'hr', 'medical', 'shipping', 'agri',
+];
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
+  });
+}
+
+async function waitReady(base, proc, logs) {
+  for (let i = 0; i < 160; i++) {
+    try {
+      const r = await fetch(base + '/api/ping');
+      if (r.ok) return;
+    } catch {}
+    if (proc.exitCode !== null) {
+      throw new Error(`Server exited early (${proc.exitCode}):\n${logs()}`);
+    }
+    await new Promise(r => setTimeout(r, 100));
+  }
+  throw new Error(`Server failed to start:\n${logs()}`);
+}
+
+async function spawnPortal(t, dataDir, extraArgs = [], extraEnv = {}) {
+  const port = await freePort();
+  const basePort = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  let out = '';
+  const proc = spawn(process.execPath, [
+    PORTAL, '--data', dataDir, '--port', String(port), '--base-port', String(basePort), ...extraArgs,
+  ], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      XERP_STATS_URL: '',
+      XERP_FEEDBACK_URL: '',
+      XERP_CLOUD_URL: '',
+      XERP_STATS_DELAY: '60000',
+      ...extraEnv,
+    },
+  });
+  proc.stdout.on('data', d => { out += d; });
+  proc.stderr.on('data', d => { out += d; });
+  let closed = false;
+  const stop = async () => {
+    if (closed) return;
+    closed = true;
+    try { proc.kill('SIGTERM'); } catch {}
+    await new Promise(r => {
+      const to = setTimeout(r, 2500);
+      proc.once('exit', () => { clearTimeout(to); r(); });
+    });
+    await new Promise(r => setTimeout(r, 300));
+  };
+  if (t) t.after(stop);
+  await waitReady(base, proc, () => out);
+  return { proc, base, port, basePort, stop, logs: () => out };
+}
+
+async function spawnServer(t, dataDir, extraEnv = {}) {
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  let out = '';
+  const proc = spawn(process.execPath, [SERVER, '--data', dataDir, '--port', String(port), '--host', '127.0.0.1'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      XERP_STATS_URL: '',
+      XERP_FEEDBACK_URL: '',
+      XERP_CLOUD_URL: '',
+      XERP_STATS_DELAY: '60000',
+      ...extraEnv,
+    },
+  });
+  proc.stdout.on('data', d => { out += d; });
+  proc.stderr.on('data', d => { out += d; });
+  let closed = false;
+  const stop = async () => {
+    if (closed) return;
+    closed = true;
+    try { proc.kill('SIGTERM'); } catch {}
+    await new Promise(r => {
+      const to = setTimeout(r, 2500);
+      proc.once('exit', () => { clearTimeout(to); r(); });
+    });
+    await new Promise(r => setTimeout(r, 300));
+  };
+  if (t) t.after(stop);
+  await waitReady(base, proc, () => out);
+  return { proc, base, port, stop, logs: () => out };
+}
+
+async function req(base, token, method, url, body) {
+  const r = await fetch(base + url, {
+    method,
+    headers: {
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await r.text();
+  let data = {};
+  try { data = JSON.parse(text); } catch { data = { raw: text }; }
+  return { status: r.status, data };
+}
+
+async function ok(base, token, method, url, body) {
+  const r = await req(base, token, method, url, body);
+  assert.equal(r.status, 200, `${method} ${url} -> ${r.status} ${JSON.stringify(r.data)}`);
+  return r.data;
+}
+
+const r4 = n => Math.round((Number(n) || 0) * 10000) / 10000;
+const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+
+test('T1: Fresh portal install creates clean formal ledger + coherent reconciled demo ledger (with install password file & docker env)', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-demo-t1-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const pwdFile = path.join(dir, 'admin-password');
+  fs.writeFileSync(pwdFile, 'FreshDemoPass!2026\n', 'utf8');
+
+  const p = await spawnPortal(t, dir, ['--admin-password-file', pwdFile], {
+    XERP_PLAT: 'docker',
+  });
+  assert.equal(fs.existsSync(pwdFile), false, 'install password file should be cleaned');
+
+  // Login enters clean formal default ledger
+  const login = await ok(p.base, null, 'POST', '/api/portal/login', { username: 'admin', password: 'FreshDemoPass!2026' });
+  assert.equal(login.company.code, 'default');
+  assert.equal(login.company.isDemo, false);
+  const demoEntry = login.companies.find(c => c.code === 'demo');
+  assert.ok(demoEntry, 'demo ledger should be listed for admin');
+  assert.equal(demoEntry.isDemo, true);
+
+  const formalData = await ok(p.base, login.token, 'GET', '/api/data');
+  assert.equal(formalData.meta.demoLedger.isDemo, false);
+  assert.equal(formalData.data.products.length, 0);
+  assert.equal(formalData.data.sales.length, 0);
+  assert.equal(formalData.data.purchases.length, 0);
+  assert.equal(formalData.data.finance.length, 0);
+
+  // Switch to demo ledger using same session
+  const sw = await ok(p.base, login.token, 'POST', '/api/portal/switch', { company: 'demo' });
+  assert.equal(sw.company.code, 'demo');
+  assert.equal(sw.company.isDemo, true);
+
+  const demoData = await ok(p.base, login.token, 'GET', '/api/data');
+  assert.equal(demoData.meta.demoLedger.isDemo, true);
+  assert.equal(demoData.meta.demoLedger.state, 'active');
+  assert.equal(demoData.meta.demoLedger.manifest, undefined, 'manifest must NOT be exposed in /api/data');
+
+  // All 17 modules enabled & zero external side effects
+  for (const mod of ALL_MODULES) {
+    assert.ok(demoData.settings.modules.includes(mod), `demo ledger must enable module: ${mod}`);
+  }
+  assert.equal(demoData.settings.notify?.enabled, false);
+  assert.equal(demoData.settings.notify?.webhook?.enabled, false);
+  assert.equal(demoData.settings.notify?.mail?.enabled, false);
+  assert.equal(demoData.settings.bigSellerPocEnabled, false);
+
+  // Demo status immediately after boot must be clean (mixed: false, canClear: true)
+  const st = await ok(p.base, login.token, 'GET', '/api/portal/demo/status');
+  assert.equal(st.currentIsDemo, true);
+  assert.equal(st.state, 'active');
+  assert.equal(st.mixed, false, JSON.stringify(st.mixedSummary));
+  assert.equal(st.canClear, true);
+
+  // Strict data reconciliation directly from SQLite & API
+  const dd = demoData.data;
+  for (const prod of dd.products) {
+    const logSum = r4(dd.stockLogs.filter(l => l.productId === prod.id).reduce((s, l) => s + Number(l.qty || 0), 0));
+    assert.equal(r4(prod.stock), logSum, `stock mismatch for ${prod.id}`);
+    for (const [whId, qty] of Object.entries(prod.wh || {})) {
+      const whSum = r4(dd.stockLogs.filter(l => l.productId === prod.id && l.wh === whId).reduce((s, l) => s + Number(l.qty || 0), 0));
+      assert.equal(r4(qty), whSum, `wh stock mismatch for ${prod.id} @ ${whId}`);
+    }
+  }
+  const demoDb = new DatabaseSync(path.join(dir, 'companies', 'demo', 'erp.db'));
+  try {
+    for (const prod of dd.products) {
+      const layerSum = r4(demoDb.prepare('SELECT COALESCE(SUM(qty),0) AS s FROM cost_layers WHERE product_id = ?').get(prod.id).s);
+      assert.equal(layerSum, r4(prod.stock), `FIFO cost_layers mismatch for ${prod.id}`);
+    }
+  } finally { demoDb.close(); }
+
+  // Purchase paid === linked finance, Sales received === linked finance
+  for (const po of dd.purchases) {
+    const finPaid = r2(dd.finance.filter(f => f.category === '采购付款' && f.ref === po.no).reduce((s, f) => s + f.amount, 0));
+    assert.equal(r2(po.paid || 0), finPaid, `PO paid mismatch for ${po.no}`);
+  }
+  for (const so of dd.sales) {
+    const finRecv = r2(dd.finance.filter(f => f.category === '销售收款' && f.ref === so.no).reduce((s, f) => s + f.amount, 0));
+    assert.equal(r2(so.received || 0), finRecv, `SO received mismatch for ${so.no}`);
+  }
+
+  // Payroll total matches finance salary expense
+  const payrollSum = r2(dd.payrolls.reduce((s, x) => s + (Number(x.total) || 0), 0));
+  const salaryFin = r2(dd.finance.filter(f => f.category === '工资').reduce((s, f) => s + f.amount, 0));
+  assert.equal(salaryFin, payrollSum);
+
+  // Key module endpoints return 200 and GL trial balance balances
+  const books = await ok(p.base, login.token, 'GET', '/api/accounting/books');
+  assert.equal(books.length, 1);
+  const vouchers = await ok(p.base, login.token, 'GET', `/api/accounting/books/${books[0].id}/vouchers`);
+  assert.ok(vouchers.length >= 4);
+  for (const v of vouchers) {
+    const dr = v.lines.reduce((s, l) => s + BigInt(l.debitCents), 0n);
+    const cr = v.lines.reduce((s, l) => s + BigInt(l.creditCents), 0n);
+    assert.equal(dr, cr, `voucher ${v.no} unbalanced`);
+  }
+  const rep = await ok(p.base, login.token, 'GET', `/api/accounting/books/${books[0].id}/report`);
+  assert.equal(rep.debitCents, rep.creditCents);
+  assert.equal(rep.errors, 0);
+
+  // Verify core collections populated in /api/data (and kits via SQLite docs / /api/kits)
+  for (const col of [
+    'products', 'warehouses', 'warehouseBins', 'customers', 'suppliers', 'employees',
+    'accounts', 'carriers', 'stockDocs', 'stockLogs', 'transferDocs', 'checkDocs',
+    'batches', 'serials', 'scrapRecords', 'purchaseRequests', 'purchases', 'purchaseReturns',
+    'quotations', 'sales', 'salesReturns', 'shipments', 'deliveries', 'finance', 'invoices',
+    'expenses', 'advances', 'fixedAssets', 'glVouchers', 'contractTpls', 'contracts',
+    'projects', 'engJobs', 'repairOrders', 'productionOrders', 'mesWorkOrders', 'payrolls',
+    'leaves', 'grainDocs', 'grainVehicles', 'fieldPlots', 'farmLogs', 'adminSeals', 'todos',
+  ]) {
+    assert.ok(Array.isArray(dd[col]) && dd[col].length > 0, `expected non-empty demo collection: ${col}`);
+  }
+  const kitsRes = await ok(p.base, login.token, 'GET', '/api/kits');
+  assert.ok(Array.isArray(kitsRes) && kitsRes.length > 0, 'expected non-empty demo kits via /api/kits');
+});
+
+test('T2: Existing standalone DB upgraded to portal.js MUST NOT auto-create demo ledger or touch existing data', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-demo-t2-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const s1 = await spawnServer(t, dir, { XERP_NO_DEMO: '1' });
+  const l1 = await ok(s1.base, null, 'POST', '/api/login', { username: 'admin', password: 'admin123' });
+  await ok(s1.base, l1.token, 'POST', '/api/products', { sku: 'REAL-LEGACY-01', name: '存量真实商品', unit: '件', price: 99 });
+  await s1.stop();
+
+  const p = await spawnPortal(t, dir);
+  const pl = await ok(p.base, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123' });
+  assert.equal(pl.companies.some(c => c.code === 'demo'), false, 'upgrade must NOT auto-create demo ledger');
+  const d = await ok(p.base, pl.token, 'GET', '/api/data');
+  assert.ok(d.data.products.some(x => x.sku === 'REAL-LEGACY-01'));
+  assert.equal(d.meta.demoLedger.isDemo, false);
+});
+
+test('T3 & T4: Formal ledger immunity + Mixed user data guard blocks clear/delete', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-demo-t34-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const p = await spawnPortal(t, dir);
+  const login = await ok(p.base, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123' });
+
+  // Add real product to formal default ledger
+  await ok(p.base, login.token, 'POST', '/api/products', { sku: 'REAL-001', name: '正式账套商品', unit: '件', price: 188 });
+
+  // Trying to clear/reset demo directly on formal default ledger is forbidden (403)
+  assert.equal((await req(p.base, login.token, 'POST', '/api/demo/clear', { confirm: 'CLEAR_DEMO' })).status, 403);
+  assert.equal((await req(p.base, login.token, 'POST', '/api/reset-demo', {})).status, 403);
+  assert.equal((await req(p.base, login.token, 'POST', '/api/demo/enable', {})).status, 403);
+
+  // Switch to demo and add a user product (mixed real data)
+  await ok(p.base, login.token, 'POST', '/api/portal/switch', { company: 'demo' });
+  const created = await ok(p.base, login.token, 'POST', '/api/products', { sku: 'USER-REAL-IN-DEMO', name: '误录进示例的真实商品', unit: '件', price: 66 });
+
+  const stMixed = await ok(p.base, login.token, 'GET', '/api/portal/demo/status');
+  assert.equal(stMixed.mixed, true);
+  assert.equal(stMixed.canClear, false);
+  assert.ok(stMixed.mixedSummary.addedCount >= 1);
+
+  const clrBlocked = await req(p.base, login.token, 'POST', '/api/portal/demo/clear', { confirm: 'CLEAR_DEMO' });
+  assert.equal(clrBlocked.status, 409);
+  assert.equal(clrBlocked.data.code, 'DEMO_MIXED_USER_DATA');
+
+  // Direct DELETE /api/portal/companies/demo must ALSO block with 409 when mixed
+  await ok(p.base, login.token, 'POST', '/api/portal/switch', { company: 'default' });
+  const delBlocked = await req(p.base, login.token, 'DELETE', '/api/portal/companies/demo');
+  assert.equal(delBlocked.status, 409);
+  assert.equal(delBlocked.data.code, 'DEMO_MIXED_USER_DATA');
+
+  // Remove the added user product from demo -> demo becomes clean again!
+  await ok(p.base, login.token, 'POST', '/api/portal/switch', { company: 'demo' });
+  await ok(p.base, login.token, 'DELETE', `/api/products/${created.id}`);
+  const stClean = await ok(p.base, login.token, 'GET', '/api/portal/demo/status');
+  assert.equal(stClean.mixed, false, JSON.stringify(stClean.mixedSummary));
+  assert.equal(stClean.canClear, true);
+
+  // Formal ledger real record untouched throughout
+  await ok(p.base, login.token, 'POST', '/api/portal/switch', { company: 'default' });
+  const formalCheck = await ok(p.base, login.token, 'GET', '/api/data');
+  assert.ok(formalCheck.data.products.some(x => x.sku === 'REAL-001'));
+});
+
+test('T5, T6, T7: Clean clear creates backup, switches to formal, persists across restart, supports restore & re-enable', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-demo-t567-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let p = await spawnPortal(t, dir);
+  const login = await ok(p.base, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123' });
+
+  // Seed real product on formal ledger
+  await ok(p.base, login.token, 'POST', '/api/products', { sku: 'FORMAL-KEEP', name: '正式保留商品', unit: '个', price: 320 });
+
+  // Switch into demo and clear from inside demo
+  await ok(p.base, login.token, 'POST', '/api/portal/switch', { company: 'demo' });
+  const clr = await ok(p.base, login.token, 'POST', '/api/portal/demo/clear', { confirm: 'CLEAR_DEMO' });
+  assert.equal(clr.ok, true);
+  assert.equal(clr.switchedToDefault, true);
+  assert.equal(clr.company.code, 'default');
+  assert.match(clr.backupFile, /^pre-clear-demo-\d+\.db$/);
+  assert.equal(clr.companies.some(c => c.code === 'demo'), false);
+
+  // Backup file downloadable & valid SQLite
+  const bkpRes = await fetch(`${p.base}/api/portal/demo/backup/${encodeURIComponent(clr.backupFile)}`, {
+    headers: { Authorization: 'Bearer ' + login.token },
+  });
+  assert.equal(bkpRes.status, 200);
+  const bkpBuf = Buffer.from(await bkpRes.arrayBuffer());
+  assert.ok(bkpBuf.length > 10000);
+  assert.equal(bkpBuf.subarray(0, 15).toString('utf8'), 'SQLite format 3');
+
+  // Formal ledger real data intact
+  const f1 = await ok(p.base, login.token, 'GET', '/api/data');
+  assert.ok(f1.data.products.some(x => x.sku === 'FORMAL-KEEP'));
+
+  // T6: Restart portal -> cleared demo MUST NOT regenerate!
+  await p.stop();
+  p = await spawnPortal(t, dir);
+  const login2 = await ok(p.base, null, 'POST', '/api/portal/login', { username: 'admin', password: 'admin123' });
+  assert.equal(login2.companies.some(c => c.code === 'demo'), false, 'cleared demo must NOT regenerate on restart');
+  const stAfter = await ok(p.base, login2.token, 'GET', '/api/portal/demo/status');
+  assert.equal(stAfter.state, 'cleared');
+  assert.equal(stAfter.backupAvailable, true);
+  const f2 = await ok(p.base, login2.token, 'GET', '/api/data');
+  assert.ok(f2.data.products.some(x => x.sku === 'FORMAL-KEEP'));
+
+  // T5b: Restore pre-clear backup recovers demo ledger without touching formal ledger
+  const restored = await ok(p.base, login2.token, 'POST', '/api/portal/demo/restore-backup', {
+    name: clr.backupFile, confirm: clr.backupFile,
+  });
+  assert.equal(restored.ok, true);
+  assert.ok(restored.companies.some(c => c.code === 'demo'));
+  await ok(p.base, login2.token, 'POST', '/api/portal/switch', { company: 'demo' });
+  const rd = await ok(p.base, login2.token, 'GET', '/api/data');
+  assert.ok(rd.data.products.some(x => x.sku === 'DEMO-J0001'));
+
+  // Clear again, then T7: Re-enable demo fresh
+  const clr2 = await ok(p.base, login2.token, 'POST', '/api/portal/demo/clear', { confirm: 'CLEAR_DEMO' });
+  assert.equal(clr2.switchedToDefault, true);
+  const re = await ok(p.base, login2.token, 'POST', '/api/portal/demo/enable', {});
+  assert.equal(re.ok, true);
+  assert.equal(re.company.code, 'demo');
+  assert.equal(re.company.isDemo, true);
+  await ok(p.base, login2.token, 'POST', '/api/portal/switch', { company: 'demo' });
+  const rd2 = await ok(p.base, login2.token, 'GET', '/api/data');
+  assert.equal(rd2.meta.demoLedger.state, 'active');
+  assert.ok(rd2.data.products.length === 8);
+
+  // Formal ledger still untouched
+  await ok(p.base, login2.token, 'POST', '/api/portal/switch', { company: 'default' });
+  const f3 = await ok(p.base, login2.token, 'GET', '/api/data');
+  assert.ok(f3.data.products.some(x => x.sku === 'FORMAL-KEEP'));
+  assert.equal(f3.data.products.length, 1);
+});
+
+test('T8: Standalone server.js demo clear persists across restart & exposes backup in /api/local-backups', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-demo-t8-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  let s = await spawnServer(t, dir, { XERP_INIT_DEMO_LEDGER: '1' });
+  const l1 = await ok(s.base, null, 'POST', '/api/login', { username: 'admin', password: 'admin123' });
+  const st1 = await ok(s.base, l1.token, 'GET', '/api/demo/status');
+  assert.equal(st1.isDemo, true);
+  assert.equal(st1.state, 'active');
+  assert.equal(st1.mixed, false);
+
+  const clr = await ok(s.base, l1.token, 'POST', '/api/demo/clear', { confirm: 'CLEAR_DEMO' });
+  assert.match(clr.backupFile, /^pre-clear-demo-\d+\.db$/);
+  const backups = await ok(s.base, l1.token, 'GET', '/api/local-backups');
+  assert.ok(backups.some(b => b.name === clr.backupFile));
+  await s.stop();
+
+  // Restart standalone server -> MUST remain cleared
+  s = await spawnServer(t, dir, { XERP_INIT_DEMO_LEDGER: '1' });
+  const l2 = await ok(s.base, null, 'POST', '/api/login', { username: 'admin', password: 'admin123' });
+  const st2 = await ok(s.base, l2.token, 'GET', '/api/demo/status');
+  assert.equal(st2.isDemo, true);
+  assert.equal(st2.state, 'cleared');
+  const d2 = await ok(s.base, l2.token, 'GET', '/api/data');
+  assert.equal(d2.data.products.length, 0);
+});
+
+test('T9: Packaging manifests include src/demo-seed.js across Docker, Windows, and fnOS', () => {
+  const dockerfile = fs.readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
+  const dockerignore = fs.readFileSync(path.join(ROOT, '.dockerignore'), 'utf8');
+  const winPs1 = fs.readFileSync(path.join(ROOT, 'windows', 'build-windows.ps1'), 'utf8');
+  const fnosPs1 = fs.readFileSync(path.join(ROOT, 'fnos', 'build-fnos.ps1'), 'utf8');
+  assert.match(dockerfile, /src\/demo-seed\.js/);
+  assert.match(dockerignore, /^!src\/demo-seed\.js$/m);
+  assert.match(winPs1, /src\\demo-seed\.js/);
+  assert.match(fnosPs1, /src\\demo-seed\.js/);
+});
