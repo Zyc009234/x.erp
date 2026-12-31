@@ -2925,18 +2925,18 @@ function syncScanFab() {
 }
 function openModal(html, size = '') {
   closeSearchCombo();
-  const m = $('#modal'); if (typeof m._onClose === 'function') { const fn = m._onClose; m._onClose = null; try { fn(); } catch {} }
+  const m = $('#modal'); if (typeof m._onClose === 'function') { const fn = m._onClose; m._onClose = null; try { fn(); } catch {} } m._onBack = null; m._readonlyModal = false;
   const revision=Symbol(); m._dirtyRevision=revision; m._dirtyBase = null; m.style.width = ''; m.style.height = ''; m.className = 'modal ' + size; m.innerHTML = html; $('#mask').classList.add('show');
   document.body?.classList?.add('mob-modal-open');
   queueMicrotask(() => { if(m._dirtyRevision===revision)m._dirtyBase=modalFormState(m); });
   syncScanFab();
 }
 function modalFormState(m) {
-  return JSON.stringify([...m.querySelectorAll('input,select,textarea')].filter(e=>!e.disabled&&e.type!=='search').map(e=>[e.id,e.name,e.type==='checkbox'||e.type==='radio'?e.checked:e.value]));
+  return JSON.stringify([...m.querySelectorAll('input,select,textarea')].filter(e=>!e.disabled&&e.type!=='search'&&e.dataset?.noDirty!=='1').map(e=>[e.id,e.name,e.type==='checkbox'||e.type==='radio'?e.checked:e.value]));
 }
 function requestCloseModal() {
   const m=$('#modal');
-  if(m.querySelector('#mform,.m-foot .primary,[id$=Save],[id$=SavePrint]')&&m._dirtyBase!==null&&modalFormState(m)!==m._dirtyBase&&!confirm('内容尚未保存，确定放弃修改并关闭吗？'))return false;
+  if(!m._readonlyModal&&m.querySelector('#mform,.m-foot .primary,[id$=Save],[id$=SavePrint]')&&m._dirtyBase!==null&&modalFormState(m)!==m._dirtyBase&&!confirm('内容尚未保存，确定放弃修改并关闭吗？'))return false;
   closeModal();return true;
 }
 function closeModal() {
@@ -2944,7 +2944,7 @@ function closeModal() {
   if (typeof _activeInvScanReq !== 'undefined' && _activeInvScanReq && typeof _cancelPendingScan === 'function') {
     _cancelPendingScan(String(_activeInvScanReq.id));
   }
-  closePicker(); $('#mask').classList.remove('show'); const m = $('#modal'); if (typeof m._onClose === 'function') { const fn = m._onClose; m._onClose = null; try { fn(); } catch {} } m.style.width = ''; m.style.height = ''; m.innerHTML = '';
+  closePicker(); $('#mask').classList.remove('show'); const m = $('#modal'); if (typeof m._onClose === 'function') { const fn = m._onClose; m._onClose = null; try { fn(); } catch {} } m._onBack = null; m.style.width = ''; m.style.height = ''; m.innerHTML = '';
   document.body?.classList?.remove('mob-modal-open');
   syncScanFab();
 }
@@ -9097,11 +9097,13 @@ function openPdfAttachmentModal({ name = 'document.pdf', buffer, size = 0, back 
   let totalPages = 0;
   let fitMode = 'width';
   let scale = 1;
-  let rotation = 0;
+  let userRotation = 0;
+  let printingPages = false;
   let overlayDlg = null;
   let resizeTimer = null;
   let renderSeq = 0;
   let lastRenderedScale = 1;
+  const effectivePageRotation = page => ((((Number(page?.rotate) || 0) % 360) + 360) % 360 + userRotation) % 360;
   const doDownload = () => {
     if (!canDownload) return;
     if (typeof onDownload === 'function') return onDownload();
@@ -9151,6 +9153,23 @@ function openPdfAttachmentModal({ name = 'document.pdf', buffer, size = 0, back 
       closeModal();
     }
   };
+  const handleBack = () => {
+    if (typeof back === 'function') {
+      fullCleanup();
+      if (overlayDlg) {
+        const d = overlayDlg;
+        overlayDlg = null;
+        try { d.close(); } catch {}
+        try { d.remove(); } catch {}
+      } else {
+        const m = $('#modal');
+        if (m) { m._onClose = null; m._onBack = null; }
+      }
+      back();
+    } else {
+      closeSelf();
+    }
+  };
   const rootQ = sel => (overlayDlg || $('#modal') || document).querySelector(sel);
   const onViewportChange = () => {
     if (!active || mode !== 'inapp' || fitMode !== 'width' || !pdfDoc) return;
@@ -9169,11 +9188,20 @@ function openPdfAttachmentModal({ name = 'document.pdf', buffer, size = 0, back 
   };
   const updateControls = () => {
     const prev = rootQ('#pdfPrev'), next = rootQ('#pdfNext'), pgIn = rootQ('#pdfPgIn'), pgTot = rootQ('#pdfPgTot'), zLbl = rootQ('#pdfZoomLbl');
+    const pAll = rootQ('#pdfPrintAllBtn'), pCur = rootQ('#pdfPrintCurBtn');
     if (prev) prev.disabled = !pdfDoc || curPage <= 1;
     if (next) next.disabled = !pdfDoc || curPage >= totalPages;
     if (pgIn) { pgIn.value = totalPages ? String(curPage) : ''; pgIn.max = String(totalPages || 1); pgIn.disabled = !totalPages; }
     if (pgTot) pgTot.textContent = totalPages ? `/ ${totalPages}` : '/ -';
     if (zLbl) zLbl.textContent = fitMode === 'width' ? '适应' : `${Math.round(scale * 100)}%`;
+    if (pAll) {
+      pAll.disabled = !pdfDoc || !totalPages || printingPages;
+      if (!printingPages) pAll.textContent = totalPages > 1 ? `打印全文（${totalPages}页）` : '打印全文';
+    }
+    if (pCur) {
+      pCur.disabled = !pdfDoc || !totalPages || printingPages;
+      if (!printingPages) pCur.textContent = '打印当前页';
+    }
   };
   const showErrorState = (titleText, msgText) => {
     const stage = rootQ('#pdfStage');
@@ -9188,7 +9216,7 @@ function openPdfAttachmentModal({ name = 'document.pdf', buffer, size = 0, back 
     const rBtn = rootQ('#pdfRetryBtn'); if (rBtn) rBtn.onclick = () => startInAppLoad();
     const dBtn = rootQ('#pdfErrDlBtn'); if (dBtn) dBtn.onclick = () => doDownload();
     const eBtn = rootQ('#pdfErrExtBtn'); if (eBtn) eBtn.onclick = () => doExternalOpen();
-    const bBtn = rootQ('#pdfErrBackBtn'); if (bBtn) bBtn.onclick = () => { fullCleanup(); if (overlayDlg) { const d = overlayDlg; overlayDlg = null; try { d.close(); } catch {} try { d.remove(); } catch {} } back(); };
+    const bBtn = rootQ('#pdfErrBackBtn'); if (bBtn) bBtn.onclick = handleBack;
     updateControls();
   };
   const renderPage = async pageNum => {
@@ -9204,11 +9232,12 @@ function openPdfAttachmentModal({ name = 'document.pdf', buffer, size = 0, back 
       if (!active || mySeq !== renderSeq || mode !== 'inapp') return;
       const stage = rootQ('#pdfStage');
       if (!stage) return;
-      const baseVp = page.getViewport({ scale: 1, rotation });
+      const effRot = effectivePageRotation(page);
+      const baseVp = page.getViewport({ scale: 1, rotation: effRot });
       const availW = Math.max(200, (stage.clientWidth || 360) - 20);
       const cssScale = fitMode === 'width' ? Math.max(0.25, Math.min(4, availW / Math.max(1, baseVp.width))) : scale;
       lastRenderedScale = cssScale;
-      const vp = page.getViewport({ scale: cssScale, rotation });
+      const vp = page.getViewport({ scale: cssScale, rotation: effRot });
       let outScale = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
       const maxDim = Math.max(vp.width * outScale, vp.height * outScale);
       if (maxDim > 4096) outScale = Math.max(0.5, 4096 / Math.max(1, Math.max(vp.width, vp.height)));
@@ -9302,6 +9331,53 @@ function openPdfAttachmentModal({ name = 'document.pdf', buffer, size = 0, back 
       showErrorState(t, m);
     }
   };
+  const printPdfPages = async (pageNums, docTitle, activeBtnId) => {
+    if (!active || !pdfDoc || !Array.isArray(pageNums) || !pageNums.length || printingPages) return;
+    if (typeof printFrame !== 'function' || typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      if (canDownload) doDownload();
+      return;
+    }
+    printingPages = true;
+    const pBtn = rootQ('#' + activeBtnId);
+    updateControls();
+    const pagesHtml = [];
+    try {
+      for (let i = 0; i < pageNums.length; i++) {
+        if (!active || mode !== 'inapp' || !pdfDoc) return;
+        const pNo = pageNums[i];
+        if (pBtn) pBtn.textContent = `准备打印 ${i + 1}/${pageNums.length}…`;
+        const page = await pdfDoc.getPage(pNo);
+        if (!active || mode !== 'inapp' || !pdfDoc) { try { page.cleanup?.(); } catch {} return; }
+        const effRot = effectivePageRotation(page);
+        const vp1 = page.getViewport({ scale: 1, rotation: effRot });
+        const maxSide = Math.max(1, vp1.width, vp1.height);
+        const prScale = Math.min(2, Math.max(0.5, 1650 / maxSide));
+        const vp = page.getViewport({ scale: prScale, rotation: effRot });
+        const off = document.createElement('canvas');
+        off.width = Math.max(1, Math.floor(vp.width));
+        off.height = Math.max(1, Math.floor(vp.height));
+        const ctx = off.getContext('2d');
+        if (!ctx) throw new Error('浏览器画布不可用');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, off.width, off.height);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        const imgUrl = off.toDataURL('image/png');
+        off.width = 0;
+        off.height = 0;
+        try { page.cleanup?.(); } catch {}
+        const isLast = i === pageNums.length - 1;
+        pagesHtml.push(`<div class="pdf-print-page" style="page-break-after:${isLast ? 'auto' : 'always'};break-after:${isLast ? 'auto' : 'page'};text-align:center;margin:0;padding:0"><img src="${imgUrl}" alt="第 ${pNo} 页" style="max-width:100%;max-height:275mm;width:auto;height:auto;display:block;margin:0 auto"></div>`);
+      }
+      if (!active || mode !== 'inapp' || !pdfDoc) return;
+      printFrame(docTitle, pagesHtml.join(''), 'a4');
+    } catch (err) {
+      if (active && typeof toast === 'function') toast(err?.message || '打印准备失败，请下载原件查看', 'error');
+      else if (canDownload) doDownload();
+    } finally {
+      printingPages = false;
+      if (active) updateControls();
+    }
+  };
   const renderView = () => {
     cleanupDoc();
     cleanupUrl();
@@ -9313,19 +9389,21 @@ function openPdfAttachmentModal({ name = 'document.pdf', buffer, size = 0, back 
       mode === 'native' && showNewTabOnNative && canDownload ? `<a class="btn" id="pdfNewTabBtn" href="#" target="_blank" rel="noopener">新窗口打开</a>` : '',
       canDownload ? `<button type="button" class="btn" id="pdfDlBtn">${esc(downloadLabel)}</button>` : '',
       canDownload && hasNativeOpen ? `<button type="button" class="btn" id="pdfExtBtn">外部应用打开</button>` : '',
-      showPrint ? `<button type="button" class="btn primary" id="pdfPrintBtn">打印</button>` : '',
+      showPrint && mode === 'native' ? `<button type="button" class="btn primary" id="pdfPrintBtn">打印</button>` : '',
+      showPrint && mode === 'inapp' ? `<button type="button" class="btn primary" id="pdfPrintAllBtn" disabled>打印全文</button>` : '',
+      showPrint && mode === 'inapp' ? `<button type="button" class="btn" id="pdfPrintCurBtn" disabled>打印当前页</button>` : '',
       `<button type="button" class="btn${showPrint ? '' : ' primary'}" id="pdfCloseBtn">关闭</button>`,
     ].filter(Boolean).join('');
     let bodyHtml;
     if (mode === 'native') {
       objectURL = URL.createObjectURL(new Blob([rawBytes], { type: 'application/pdf' }));
-      bodyHtml = `<div class="m-body"><iframe id="agPdf" title="PDF 在线预览" src="${objectURL}" style="width:100%;height:65vh;border:1px solid var(--border);border-radius:8px"></iframe></div>`;
+      bodyHtml = `<div class="m-body" data-readonly-modal="1"><iframe id="agPdf" title="PDF 在线预览" src="${objectURL}" style="width:100%;height:65vh;border:1px solid var(--border);border-radius:8px"></iframe></div>`;
     } else {
-      bodyHtml = `<div class="m-body" style="padding-top:10px;padding-bottom:10px">
+      bodyHtml = `<div class="m-body" data-readonly-modal="1" style="padding-top:10px;padding-bottom:10px">
         <div class="pdf-tb">
           <div class="pdf-tb-grp">
             <button type="button" class="btn sm" id="pdfPrev" disabled>上一页</button>
-            <input type="number" id="pdfPgIn" class="pdf-pg-in" min="1" value="1" aria-label="当前页码" disabled>
+            <input type="number" id="pdfPgIn" data-no-dirty="1" class="pdf-pg-in" min="1" value="1" aria-label="当前页码" disabled>
             <span id="pdfPgTot" class="pdf-pg-lbl">/ -</span>
             <button type="button" class="btn sm" id="pdfNext" disabled>下一页</button>
           </div>
@@ -9354,23 +9432,20 @@ function openPdfAttachmentModal({ name = 'document.pdf', buffer, size = 0, back 
         overlayDlg.showModal();
       }
       overlayDlg.innerHTML = fullHtml;
+      overlayDlg._onBack = handleBack;
     } else {
       const m0 = $('#modal');
-      if (m0) m0._onClose = null;
+      if (m0) { m0._onClose = null; m0._onBack = null; }
       openModal(fullHtml, 'xl');
       const m = $('#modal');
-      if (m) m._onClose = () => fullCleanup();
+      if (m) { m._onClose = () => fullCleanup(); m._onBack = handleBack; m._readonlyModal = true; }
     }
     const newTab = rootQ('#pdfNewTabBtn');
     if (newTab && objectURL) newTab.href = objectURL;
     const hClose = rootQ('#pdfHeadCloseBtn'); if (hClose) hClose.onclick = closeSelf;
     const cBtn = rootQ('#pdfCloseBtn'); if (cBtn) cBtn.onclick = closeSelf;
     const bBtn = rootQ('#pdfBackBtn');
-    if (bBtn) bBtn.onclick = () => {
-      fullCleanup();
-      if (overlayDlg) { const d = overlayDlg; overlayDlg = null; try { d.close(); } catch {} try { d.remove(); } catch {} }
-      back();
-    };
+    if (bBtn) bBtn.onclick = handleBack;
     const dlBtn = rootQ('#pdfDlBtn'); if (dlBtn) dlBtn.onclick = () => doDownload();
     const extBtn = rootQ('#pdfExtBtn'); if (extBtn) extBtn.onclick = () => doExternalOpen();
     const msBtn = rootQ('#pdfModeSwitchBtn');
@@ -9380,17 +9455,17 @@ function openPdfAttachmentModal({ name = 'document.pdf', buffer, size = 0, back 
       if (mode === 'native') {
         try { rootQ('#agPdf').contentWindow.focus(); rootQ('#agPdf').contentWindow.print(); }
         catch { if (canDownload) doDownload(); }
-      } else {
-        const cvs = rootQ('#pdfCanvas');
-        if (cvs && typeof cvs.toDataURL === 'function' && typeof printFrame === 'function') {
-          try {
-            const imgUrl = cvs.toDataURL('image/png');
-            printFrame(safeName, `<img src="${imgUrl}" style="max-width:100%;display:block;margin:0 auto">`, 'a4');
-            return;
-          } catch {}
-        }
-        if (canDownload) doDownload();
       }
+    };
+    const prAllBtn = rootQ('#pdfPrintAllBtn');
+    if (prAllBtn) prAllBtn.onclick = () => {
+      if (!totalPages) return;
+      printPdfPages(Array.from({ length: totalPages }, (_, i) => i + 1), safeName, 'pdfPrintAllBtn');
+    };
+    const prCurBtn = rootQ('#pdfPrintCurBtn');
+    if (prCurBtn) prCurBtn.onclick = () => {
+      if (!totalPages) return;
+      printPdfPages([curPage], `${safeName} - 第${curPage}页`, 'pdfPrintCurBtn');
     };
     if (mode === 'inapp') {
       const prev = rootQ('#pdfPrev'); if (prev) prev.onclick = () => renderPage(curPage - 1);
@@ -9401,7 +9476,7 @@ function openPdfAttachmentModal({ name = 'document.pdf', buffer, size = 0, back 
       const zIn = rootQ('#pdfZoomIn'); if (zIn) zIn.onclick = () => setZoom(getCurrentScale() * 1.25);
       const fitW = rootQ('#pdfFitW'); if (fitW) fitW.onclick = () => { fitMode = 'width'; renderPage(curPage); };
       const z100 = rootQ('#pdfZoom100'); if (z100) z100.onclick = () => setZoom(1);
-      const rot = rootQ('#pdfRotBtn'); if (rot) rot.onclick = () => { rotation = (rotation + 90) % 360; renderPage(curPage); };
+      const rot = rootQ('#pdfRotBtn'); if (rot) rot.onclick = () => { userRotation = (userRotation + 90) % 360; renderPage(curPage); };
       if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         window.addEventListener('resize', onViewportChange);
         window.addEventListener('orientationchange', onViewportChange);
@@ -35707,11 +35782,20 @@ if (NATIVE) {
   // 返回键：先关弹窗、下拉、侧栏，处理了返回 true
   window.__xerpBack = () => {
     const pdfDlg = typeof document !== 'undefined' && typeof document.querySelector === 'function' ? document.querySelector('dialog.xerp-pdf-dlg[open]') : null;
-    if (pdfDlg) { try { pdfDlg.close(); } catch { try { pdfDlg.remove(); } catch {} } return true; }
+    if (pdfDlg) {
+      if (typeof pdfDlg._onBack === 'function') { const fn = pdfDlg._onBack; pdfDlg._onBack = null; try { fn(); } catch {} return true; }
+      try { pdfDlg.close(); } catch { try { pdfDlg.remove(); } catch {} }
+      return true;
+    }
     if (closePicker()) return true;
     const party=$('#oPartyBox');
     if(party?.closeParty&&party.querySelector('.pcombo-drop.open')){party.closeParty();return true;}
-    if ($('#mask').classList.contains('show')) { requestCloseModal(); return true; }
+    if ($('#mask').classList.contains('show')) {
+      const m = $('#modal');
+      if (m && typeof m._onBack === 'function') { const fn = m._onBack; m._onBack = null; try { fn(); } catch {} return true; }
+      requestCloseModal();
+      return true;
+    }
     if ($('#bellDrop').classList.contains('show')) { $('#bellDrop').classList.remove('show'); return true; }
     if ($('#app').classList.contains('open')) { $('#app').classList.remove('open'); return true; }
     if (isMobileEdition() && ME && current() !== 'dashboard') { guardDirtySettings(() => { _lastSafeHash = '#/dashboard'; try { history.replaceState(null, '', '#/dashboard'); } catch {} render(); }); return true; }

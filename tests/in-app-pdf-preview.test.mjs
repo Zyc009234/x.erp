@@ -447,3 +447,73 @@ test('5. Client VM: Android & HarmonyOS default to in-app viewer, never auto-ope
   assert.ok(!hmySim.hostHtml.includes('pdfExtBtn'), 'external open button hidden when canDownload=false');
   assert.ok(hmySim.stageHtml.includes('附件内容为空'), 'empty PDF must show friendly empty message');
 });
+
+test('6. R3: multi-page print vs current-page print, intrinsic PDF rotation stacking, and read-only __xerpBack vs dirty editable modal', () => {
+  // 1) Print separation: in-app mode has explicit 打印全文 & 打印当前页, native mode keeps 打印
+  assert.ok(HTML.includes('id="pdfPrintAllBtn"'), 'in-app viewer must expose full-document print button');
+  assert.ok(HTML.includes('id="pdfPrintCurBtn"'), 'in-app viewer must expose current-page print button');
+  assert.ok(HTML.includes("printPdfPages(Array.from({ length: totalPages }, (_, i) => i + 1), safeName, 'pdfPrintAllBtn')"));
+  assert.ok(HTML.includes("printPdfPages([curPage], `${safeName} - 第${curPage}页`, 'pdfPrintCurBtn')"));
+  assert.ok(HTML.includes("page-break-after:${isLast ? 'auto' : 'always'}"));
+  assert.ok(HTML.includes('printFrame(docTitle, pagesHtml.join(\'\'), \'a4\')'));
+
+  // 2) Rotation stacking: intrinsic page.rotate composed with userRotation (never forced to 0)
+  const rotFnMatch = HTML.match(/const effectivePageRotation = page => ([^;]+);/);
+  assert.ok(rotFnMatch, 'effectivePageRotation helper must exist');
+  const testRot = (intrinsic, user) => {
+    const fn = new Function('page', 'userRotation', `return ${rotFnMatch[1]};`);
+    return fn({ rotate: intrinsic }, user);
+  };
+  assert.deepEqual(
+    [0, 90, 180, 270, 360].map(u => testRot(90, u % 360)),
+    [90, 180, 270, 0, 90],
+    'intrinsic /Rotate 90 must stack cleanly with user rotation'
+  );
+  assert.equal(testRot(-90, 90), 0);
+  assert.equal(testRot(270, 90), 0);
+  assert.ok(HTML.includes('const vp = page.getViewport({ scale: cssScale, rotation: effRot });'));
+  assert.ok(HTML.includes('const vp = page.getViewport({ scale: prScale, rotation: effRot });'));
+
+  // 3) Read-only PDF preview dirty guard bypass & __xerpBack calls _onBack, while editable forms keep unsaved confirm
+  assert.ok(HTML.includes('data-readonly-modal="1"'));
+  assert.ok(HTML.includes('id="pdfPgIn" data-no-dirty="1"'));
+  assert.ok(HTML.includes("e.dataset?.noDirty!=='1'"));
+  assert.ok(HTML.includes('!m._readonlyModal'));
+  assert.ok(HTML.includes('m._readonlyModal = true;'));
+
+  // Simulate modalFormState + requestCloseModal directly in VM
+  let confirms = 0;
+  let closed = 0;
+  const makeFakeModal = ({ readonly, inputs }) => ({
+    _dirtyBase: '[]',
+    _readonlyModal: !!readonly,
+    querySelector: sel => {
+      if (sel.includes('#mform')) return {};
+      return null;
+    },
+    querySelectorAll: () => inputs,
+  });
+  let curModal = null;
+  const ctx = vm.createContext({
+    JSON,
+    $: sel => (sel === '#modal' ? curModal : null),
+    confirm: () => { confirms++; return false; },
+    closeModal: () => { closed++; },
+  });
+  vm.runInContext(`${extractFn(HTML, 'function modalFormState(')}\n${extractFn(HTML, 'function requestCloseModal(')}`, ctx);
+
+  // Read-only PDF modal after page flipped from 1 -> 2: ZERO confirm, closes cleanly!
+  curModal = makeFakeModal({ readonly: true, inputs: [{ id: 'pdfPgIn', name: '', type: 'number', value: '2', disabled: false, dataset: { noDirty: '1' } }] });
+  curModal._dirtyBase = ctx.modalFormState(curModal);
+  assert.equal(ctx.modalFormState(curModal), '[]', 'no-dirty page input excluded from dirty state');
+  assert.equal(ctx.requestCloseModal(), true);
+  assert.equal(confirms, 0, 'read-only PDF modal must NEVER prompt unsaved changes');
+  assert.equal(closed, 1);
+
+  // Editable form with unsaved input: MUST still prompt confirm!
+  curModal = makeFakeModal({ readonly: false, inputs: [{ id: 'pName', name: 'name', type: 'text', value: '新商品', disabled: false, dataset: {} }] });
+  curModal._dirtyBase = JSON.stringify([['pName', 'name', '']]);
+  assert.equal(ctx.requestCloseModal(), false);
+  assert.equal(confirms, 1, 'editable modal with unsaved changes MUST still prompt confirm');
+  assert.equal(closed, 1);
+});
