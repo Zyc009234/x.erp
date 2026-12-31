@@ -240,7 +240,8 @@ html.printing #printRoot{display:block;position:fixed;inset:0;background:#fff;z-
 .chart-box{position:relative;height:280px}
 .welcome{background:linear-gradient(120deg,#4f46e5,#7c3aed 55%,#06b6d4);color:#fff;border:none;padding:24px 28px;display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap;overflow:hidden;position:relative}
 .welcome h2{font-size:21px}.welcome p{opacity:.85;margin-top:4px}
-.welcome::after{content:"";position:absolute;right:-60px;top:-80px;width:260px;height:260px;border-radius:50%;background:rgba(255,255,255,.08)}
+.welcome::after{content:"";position:absolute;right:-60px;top:-80px;width:260px;height:260px;border-radius:50%;background:rgba(255,255,255,.08);pointer-events:none;z-index:0}
+.welcome>*{position:relative;z-index:1}
 .welcome .btn{background:rgba(255,255,255,.15);border-color:rgba(255,255,255,.25);color:#fff;position:relative;z-index:1}
 .welcome .btn:hover{background:rgba(255,255,255,.25)}
 
@@ -933,9 +934,10 @@ html.mobile-edition .mob-hub-btn svg.i{width:19px;height:19px;color:var(--mob-te
 /* ================= end landscape overrides ================= */
 
 /* ================= 工作台三主题总控看板（经典商务 / 科技总控 / 极简高级） ================= */
-.dash-theme-seg{display:inline-flex;align-items:center;gap:2px;padding:3px;border-radius:10px;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.26);flex-wrap:nowrap}
-.dash-theme-seg button{border:0;background:transparent;color:inherit;font-size:12px;font-weight:600;padding:5px 10px;border-radius:7px;cursor:pointer;white-space:nowrap;transition:.16s;opacity:.82}
+.dash-theme-seg{display:inline-flex;align-items:center;gap:2px;padding:3px;border-radius:10px;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.26);flex-wrap:nowrap;position:relative;z-index:1;max-width:100%}
+.dash-theme-seg button{border:0;background:transparent;color:inherit;font-size:12px;font-weight:600;padding:5px 10px;border-radius:7px;cursor:pointer;white-space:nowrap;transition:.16s;opacity:.82;touch-action:manipulation}
 .dash-theme-seg button:hover{opacity:1;background:rgba(255,255,255,.14)}
+.dash-theme-seg button:focus-visible{outline:2px solid rgba(255,255,255,.9);outline-offset:1px}
 .dash-theme-seg button.on{opacity:1;background:#fff;color:#1e293b;box-shadow:0 2px 8px rgba(15,23,42,.18)}
 
 .dash-cc{--cc-bg:#061126;--cc-bg2:#0a1c3a;--cc-panel:rgba(9,24,50,.88);--cc-panel-hi:rgba(13,34,68,.95);--cc-border:rgba(0,229,255,.28);--cc-border-hi:rgba(0,229,255,.72);--cc-accent:#00e5ff;--cc-accent2:#38bdf8;--cc-ok:#34d399;--cc-warn:#fbbf24;--cc-bad:#fb7185;--cc-text:#eaf6ff;--cc-muted:#7fa8cc;--cc-glow:0 0 22px rgba(0,229,255,.14);--cc-grid-line:rgba(0,229,255,.06);
@@ -956,6 +958,7 @@ html.mobile-edition .mob-hub-btn svg.i{width:19px;height:19px;color:var(--mob-te
 .dash-cc.dash-fullscreen{position:fixed;inset:0;z-index:95;border-radius:0;overflow-y:auto;padding:20px 24px;border:0}
 .dash-cc .dash-theme-seg{background:rgba(255,255,255,.06);border-color:var(--cc-border)}
 .dash-cc .dash-theme-seg button{color:var(--cc-muted)}
+.dash-cc .dash-theme-seg button:focus-visible{outline:2px solid var(--cc-accent);outline-offset:1px}
 .dash-cc .dash-theme-seg button.on{background:var(--cc-accent);color:#041120;box-shadow:0 0 14px rgba(0,229,255,.35)}
 .dash-cc[data-dash-theme="luxury"] .dash-theme-seg button.on{background:linear-gradient(135deg,#d4af37,#f1d58a);color:#14120c;box-shadow:0 0 14px rgba(212,175,55,.28)}
 
@@ -989,7 +992,7 @@ html.mobile-edition .mob-hub-btn svg.i{width:19px;height:19px;color:var(--mob-te
 
 .dash-cc-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:12px;margin-bottom:14px}
 .dash-cc-kpi{position:relative;padding:14px 16px;border-radius:12px;background:var(--cc-panel);border:1px solid var(--cc-border);box-shadow:var(--cc-glow);overflow:hidden;transition:.18s}
-.dash-cc-kpi::before{content:"";position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,var(--cc-accent),transparent 85%);opacity:.9}
+.dash-cc-kpi::before{content:"";position:absolute;top:0;left:0;right:0;height:2px;background:linear-gradient(90deg,var(--cc-accent),transparent 85%);opacity:.9;pointer-events:none}
 .dash-cc-kpi:hover{border-color:var(--cc-border-hi);transform:translateY(-1px)}
 .dash-cc-kpi-top{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--cc-muted);font-weight:600}
 .dash-cc-kpi-ic{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;background:rgba(0,229,255,.12);color:var(--cc-accent);flex-shrink:0}
@@ -1083,6 +1086,7 @@ html.mobile-edition .mob-hub-btn svg.i{width:19px;height:19px;color:var(--mob-te
 .dash-cc-badge.green{background:rgba(52,211,153,.16);color:var(--cc-ok)}
 .dash-cc-ph-ops{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-left:auto}
 @media (max-width:600px){
+  .dash-theme-seg button{min-height:36px;padding:6px 10px}
   .dash-cc-ph{flex-wrap:wrap}
   .dash-cc-age-pills{grid-template-columns:1fr}
   .dash-cc-age-pill{min-height:42px;display:grid;grid-template-columns:1fr auto;grid-template-areas:"lbl val" "sub val";align-items:center;gap:0 8px}
