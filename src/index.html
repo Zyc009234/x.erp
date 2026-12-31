@@ -16352,9 +16352,12 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
         const aiDocs = Array.isArray(ai.docNos) && ai.docNos.length ? ai.docNos.join('、') : '无入库单';
         const aiMeta = [ai.operator ? `操作人：${ai.operator}` : '', ai.rowCount != null ? `${ai.rowCount} 行` : '', ai.totalQty != null ? `合计 ${num(ai.totalQty)}` : ''].filter(Boolean).join('，');
         if (ai.matchedBy === 'stock_docs_multi_doc_overlap') {
-          return `<div id="imReimportWarn" class="note red" style="margin-top:8px;margin-bottom:0">检测到本次导入的全部明细均已在多张历史入库单中存在（单号：${esc(aiDocs)}${aiMeta ? `；${esc(aiMeta)}` : ''}），因缺少历史导入回执无法确认是否为同一批次导入，已暂停入库以防重复；请人工核对历史单据后，如确属另一笔合法独立来源再勾选确认再次导入。<label class="chk" style="margin-top:6px"><input type="checkbox" id="imAllowReimport" ${allowReimport ? 'checked' : ''}>我已核实本次确属另一笔合法独立来源，允许再次导入</label></div>`;
+          return `<div id="imReimportWarn" class="note red" style="margin-top:8px;margin-bottom:0">检测到本次导入的全部明细均已在多张历史入库单中存在（单号：${esc(aiDocs)}${aiMeta ? `；${esc(aiMeta)}` : ''}），因缺少历史导入回执无法确认是否属于同一完整批次导入，已暂停入库以防重复；请人工核对历史单据后，如确属另一笔合法独立来源再勾选确认再次导入。<label class="chk" style="margin-top:6px"><input type="checkbox" id="imAllowReimport" ${allowReimport ? 'checked' : ''}>我已核实本次确属另一笔合法独立来源，允许再次导入</label></div>`;
         }
-        const aiMatch = (ai.matchedBy === 'legacy_docs' || ai.matchedBy === 'stock_docs_history') ? '（已按历史单据内容匹配）' : (ai.matchedBy === 'legacy_key' ? '（已兼容识别历史版本记录）' : '');
+        if (ai.matchedBy === 'stock_docs_history') {
+          return `<div id="imReimportWarn" class="note red" style="margin-top:8px;margin-bottom:0">检测到本次导入明细与历史入库单（单号：${esc(aiDocs)}${aiMeta ? `；${esc(aiMeta)}` : ''}）完全一致，因缺少导入回执无法确认是否为同一批次提交，已暂停入库以防重复；请人工核对历史单据后，如确属另一笔合法独立来源再勾选确认再次导入。<label class="chk" style="margin-top:6px"><input type="checkbox" id="imAllowReimport" ${allowReimport ? 'checked' : ''}>我已核实本次确属另一笔合法独立来源，允许再次导入</label></div>`;
+        }
+        const aiMatch = ai.matchedBy === 'legacy_docs' ? '（已按回执关联历史单据核验）' : (ai.matchedBy === 'legacy_key' ? '（已兼容识别历史版本回执）' : '（已由导入回执确认）');
         return `<div id="imReimportWarn" class="note red" style="margin-top:8px;margin-bottom:0">检测到完全相同的批次导入已于 <b>${esc(aiAt)}</b> 提交过${esc(aiMatch)}（单号：${esc(aiDocs)}${aiMeta ? `；${esc(aiMeta)}` : ''}），已阻止重复入库（调换顺序、跨日默认记账日及老版历史记录均会被识别）。<label class="chk" style="margin-top:6px"><input type="checkbox" id="imAllowReimport" ${allowReimport ? 'checked' : ''}>我已核实本次确属另一笔合法独立来源，允许再次导入</label></div>`;
       })() : ''}
       <div class="sub-t" style="margin-top:6px">同编码复用唯一商品档案，绝不以最后一条覆盖商品成本价；不同批号、异价或不同历史库龄日期均独立保留。「原始入库日期/历史库龄」与「记账日期」分离，不回填历史财务账。</div>

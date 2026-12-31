@@ -8640,6 +8640,7 @@ function importProductsBatch(ctx, opts = {}) {
       batchRowsPosted: Number.isFinite(Number(r.batchRowsPosted)) ? Number(r.batchRowsPosted) : undefined,
       totalQty: Number.isFinite(Number(r.totalQty)) ? Number(r.totalQty) : undefined,
       ...(r.uncertainGroup ? { uncertainGroup: true } : {}),
+      receiptConfirmed: matchedBy === 'fingerprint' || matchedBy === 'legacy_key' || matchedBy === 'legacy_docs',
       matchedBy,
     } : null;
 
@@ -8812,45 +8813,10 @@ function importProductsBatch(ctx, opts = {}) {
           const isOp = d.type === '期初入库' || String(d.remark || '').includes('期初');
           return stockAction === 'opening' ? isOp : (d.type !== '期初入库');
         });
+        // Tier 1: only exact 1:1 single historical stockDoc matches (never timestamp-cluster multiple docs into one assumed batch)
         const candGroups = [];
-        const tsBuckets = new Map();
-        const datelessBuckets = new Map();
         for (const d of eligibleDocs) {
           candGroups.push([d]);
-          const rem = String(d.remark || '');
-          if (rem.includes('按批次导入') || rem.includes('批量导入')) {
-            const creatorKey = String(d.creatorId || d.creator || d.operator || '');
-            const typeKey = String(d.type || '');
-            const ca = String(d.createdAt || '');
-            const caMs = ca.includes('T') ? Date.parse(ca) : NaN;
-            if (Number.isFinite(caMs)) {
-              const bk = JSON.stringify([creatorKey, typeKey]);
-              if (!tsBuckets.has(bk)) tsBuckets.set(bk, []);
-              tsBuckets.get(bk).push({ d, caMs });
-            } else {
-              const gk = JSON.stringify([String(d.date || '').slice(0, 10), creatorKey, typeKey, ca]);
-              if (!datelessBuckets.has(gk)) datelessBuckets.set(gk, []);
-              datelessBuckets.get(gk).push(d);
-            }
-          }
-        }
-        // Tier 1a: cluster full-ISO-timestamp batch-import docs within 5000 ms (handles multi-date single-tx imports)
-        for (const arr of tsBuckets.values()) {
-          arr.sort((a, b) => a.caMs - b.caMs);
-          let cluster = [];
-          for (const item of arr) {
-            if (!cluster.length || (item.caMs - cluster[cluster.length - 1].caMs) <= 5000) {
-              cluster.push(item);
-            } else {
-              if (cluster.length > 1) candGroups.push(cluster.map(x => x.d));
-              cluster = [item];
-            }
-          }
-          if (cluster.length > 1) candGroups.push(cluster.map(x => x.d));
-        }
-        // Tier 1b: dateless/date-only docs only cluster strictly on the same date (never guess cross-date)
-        for (const grp of datelessBuckets.values()) {
-          if (grp.length > 1) candGroups.push(grp);
         }
         for (const grpDocs of candGroups) {
           const histItems = buildHistItemsFromDocs(grpDocs);
@@ -9045,10 +9011,13 @@ function importProductsBatch(ctx, opts = {}) {
     if (blockingReimp) {
       const repDocs = (alreadyImported.docNos || []).length ? alreadyImported.docNos.join('、') : '无入库单';
       if (alreadyImported.matchedBy === 'stock_docs_multi_doc_overlap') {
-        fail(`检测到本次导入的全部明细均已在多张历史入库单中存在（单号：${repDocs}），因缺少历史导入回执无法确认是否为同一批次导入，请人工核对后如确属独立来源再勾选确认再次导入`, 409);
+        fail(`检测到本次导入的全部明细均已在多张历史入库单中存在（单号：${repDocs}），因缺少历史导入回执无法确认是否属于同一完整批次导入，请人工核对后如确属另一笔合法独立来源再勾选确认再次导入`, 409);
+      }
+      if (alreadyImported.matchedBy === 'stock_docs_history') {
+        fail(`检测到本次导入明细与历史入库单（单号：${repDocs}）完全一致，因缺少导入回执无法确认是否为同一批次提交，请人工核对后如确属另一笔合法独立来源再勾选确认再次导入`, 409);
       }
       const repAt = alreadyImported.importedAt ? String(alreadyImported.importedAt).slice(0, 19).replace('T', ' ') : '历史版本';
-      const repSrc = (alreadyImported.matchedBy === 'legacy_docs' || alreadyImported.matchedBy === 'stock_docs_history') ? '（历史单据升级核对匹配）' : (alreadyImported.matchedBy === 'legacy_key' ? '（历史导入记录匹配）' : '');
+      const repSrc = alreadyImported.matchedBy === 'legacy_docs' ? '（已按回执关联历史单据核验）' : (alreadyImported.matchedBy === 'legacy_key' ? '（历史导入回执匹配）' : '');
       fail(`检测到完全相同的批次导入已于 ${repAt} 提交过${repSrc}（单号：${repDocs}），请勿重复入库；如确属独立来源请勾选确认再次导入`, 409);
     }
     if (categoryLimitError) fail(categoryLimitError, 400);
