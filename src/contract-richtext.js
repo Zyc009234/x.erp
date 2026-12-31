@@ -1397,14 +1397,16 @@ function sanitizeContractSignBlock(raw, { strict = false } = {}) {
       key = `${key}_${n}`.slice(0, 32);
     }
     seen.add(key);
+    const leftVal = cleanSignText(r.left, 200);
+    const rightVal = cleanSignText(r.right, 200);
     rows.push({
       key,
       label: cleanSignText(r.label, 30) || '自定义项',
-      left: cleanSignText(r.left, 200),
-      right: cleanSignText(r.right, 200),
+      left: leftVal,
+      right: rightVal,
       ...(r.isStamp || key === 'stamp' ? { isStamp: true } : {}),
-      ...(r.leftManual ? { leftManual: true } : {}),
-      ...(r.rightManual ? { rightManual: true } : {}),
+      ...(r.leftManual && leftVal ? { leftManual: true } : {}),
+      ...(r.rightManual && rightVal ? { rightManual: true } : {}),
     });
   }
   if (!rows.length) {
@@ -1453,10 +1455,15 @@ function materializeContractSignBlock(tplSignBlock, { kind = '', partyType = '',
         return { ...r, left: r.left || '', right: r.right || '' };
       }
       if (autoKeys.has(r.key)) {
+        const { leftManual, rightManual, ...rest } = r;
+        const leftAuto = !rest.left;
+        const rightAuto = !rest.right;
         return {
-          ...r,
-          left: r.left || leftSide[r.key] || '',
-          right: r.right || rightSide[r.key] || '',
+          ...rest,
+          left: rest.left || leftSide[rest.key] || '',
+          right: rest.right || rightSide[rest.key] || '',
+          ...(leftManual && !leftAuto ? { leftManual: true } : {}),
+          ...(rightManual && !rightAuto ? { rightManual: true } : {}),
         };
       }
       return { ...r, left: r.left || '', right: r.right || '' };
@@ -1646,6 +1653,8 @@ function detectStaleContractValues(plainBody, prevSnap, nextSnap) {
     ['taxId', '税号', '{{buyerTaxNo}}/{{sellerTaxNo}}'],
     ['orderNo', '关联单号', '{{orderNo}}'],
     ['deliveryTerm', '交货时间', '{{deliveryTerm}}'],
+    ['address', '地址', '{{buyerAddress}}/{{sellerAddress}}'],
+    ['bankAccount', '银行账号', '{{buyerBankAccount}}/{{sellerBankAccount}}'],
   ];
   for (const [field, label, suggestedVar] of strFields) {
     addHit(field, label, prevSnap[field], next[field], suggestedVar);

@@ -904,3 +904,49 @@ test('17. P1-4 SignBlock preserves manual flags & reopened draft manual address/
   assert.ok(HTML.includes('if (isManualSlot && curVal) return curVal;'), 'sync must preserve manual date/stamp entries');
 });
 
+test('18. R2: stale address/bankAccount detection, #ctSaveAsTpl ignores stale draftSource on rewritten body, signBlock *Manual non-leak', () => {
+  // P1-1: detectStaleContractValues detects address and bankAccount changes (server & client parity)
+  const prevSnap = cr.buildContractSourceSnap({
+    partyRec: { name: '甲公司', regAddress: '旧街道88号', bankAccount: '6222000011112222' },
+    amount: 1000, currency: 'CNY',
+  });
+  const nextSnap = cr.buildContractSourceSnap({
+    partyRec: { name: '乙公司', regAddress: '新大道99号', bankAccount: '6222999988887777' },
+    amount: 1000, currency: 'CNY',
+  });
+  const body = '甲方地址：旧街道88号，银行账号：6222000011112222。';
+  const hits = cr.detectStaleContractValues(body, prevSnap, nextSnap);
+  assert.ok(hits.some(h => h.field === 'address' && h.oldValue === '旧街道88号' && h.suggestedVar === '{{buyerAddress}}/{{sellerAddress}}'), JSON.stringify(hits));
+  assert.ok(hits.some(h => h.field === 'bankAccount' && h.oldValue === '6222000011112222' && h.suggestedVar === '{{buyerBankAccount}}/{{sellerBankAccount}}'), JSON.stringify(hits));
+
+  // Client parity in index.html
+  assert.ok(HTML.includes("['address','地址','{{buyerAddress}}/{{sellerAddress}}']"));
+  assert.ok(HTML.includes("['bankAccount','银行账号','{{buyerBankAccount}}/{{sellerBankAccount}}']"));
+
+  // P1-2: #ctSaveAsTpl checks current content matches saved content before reusing draftSource / draftSourceHtml
+  assert.ok(HTML.includes('const reuseDraftSourceHtml = !curHasVars && !!c?.draftSourceHtml && curHtml.trim() === String(c?.contentHtml || \'\').trim();'));
+  assert.ok(HTML.includes('const reuseDraftSource = !curHasVars && !!c?.draftSource && curText.trim() === String(c?.content || \'\').trim();'));
+
+  // P1-3: sanitizeContractSignBlock strips *Manual on empty cells; materialize omits *Manual on auto-fill; #ctSaveAsTpl strips *Manual
+  assert.ok(HTML.includes('rows: curSignBlockCfg.rows.map(({ leftManual: _lm, rightManual: _rm, ...r }) => ({ ...r, left: \'\', right: \'\' }))'));
+  const cleanedEmpty = cr.sanitizeContractSignBlock({
+    enabled: true,
+    leftTitle: '需方',
+    rightTitle: '供方',
+    rows: [
+      { key: 'address', label: '地址', left: '', right: '手工供方地址', leftManual: true, rightManual: true },
+    ],
+  });
+  assert.equal(cleanedEmpty.rows[0].leftManual, undefined, 'empty left cell must NOT retain leftManual');
+  assert.equal(cleanedEmpty.rows[0].rightManual, true, 'non-empty right cell keeps rightManual');
+
+  const mat = cr.materializeContractSignBlock({
+    enabled: true, leftTitle: '需方', rightTitle: '供方',
+    rows: [{ key: 'address', label: '地址', left: '', right: '', leftManual: true, rightManual: true }],
+  }, { kind: '销售合同', partyType: 'customer', company: { address: '我方新地址' }, party: { address: '客户A地址' } });
+  assert.equal(mat.rows[0].left, '客户A地址');
+  assert.equal(mat.rows[0].leftManual, undefined, 'auto-filled left cell must NOT inherit leftManual');
+  assert.equal(mat.rows[0].right, '我方新地址');
+  assert.equal(mat.rows[0].rightManual, undefined, 'auto-filled right cell must NOT inherit rightManual');
+});
+
