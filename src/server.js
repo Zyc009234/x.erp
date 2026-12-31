@@ -2571,8 +2571,9 @@ function createOrderFulfillment(ctx, kind, o, b) {
   const targetWh = activeWh(b.wh || o.demandWh || (extPolicy ? extPolicy.warehouseId : (o.ecommerceOrderId ? o.wh : undefined)));
   assertStoreAllowed(ctx, o.storeId || o.wh, kind === 'sales' ? '销售单' : '采购单');
   assertWhAllowed(ctx, targetWh, kind === 'sales' ? '销售出库' : '采购入库');
+  const explicitShipId = kind === 'purchase' && b.supplierShipmentId ? str(b.supplierShipmentId, 64) : '';
   return saveStockDoc({ ...ctx, body: { dir, type:kind === 'sales' ? '销售出库' : '采购入库', date:b.date || today(), wh: targetWh, party,
-    handler:o.handler, remark:'来源订单 ' + o.no, items: finalItems, srcOrderId:o.id, srcOrderKind:kind, allowOver: !!b.allowOver } }, true);
+    handler:o.handler, remark:'来源订单 ' + o.no, items: finalItems, srcOrderId:o.id, srcOrderKind:kind, ...(explicitShipId ? { supplierShipmentId: explicitShipId } : {}), allowOver: !!b.allowOver } }, true);
 }
 function cleanPaymentMeta(m) {
   if (!m || typeof m !== 'object') return null;
@@ -5512,12 +5513,20 @@ function saveStockDoc(ctx, noTx = false) {
     const useSrcOrder = srcOrder || autoSale;
     const useSrcKind = srcOrder ? srcKind : (autoSale ? 'sales' : '');
     const custId = str(b.customerId, 64) || (autoSale ? autoSale.customerId : (srcOrder && srcKind === 'sales' ? srcOrder.customerId : ''));
+    const rawShipId = (dir === 'in' && useSrcKind === 'purchase' && useSrcOrder && b.supplierShipmentId) ? str(b.supplierShipmentId, 64) : '';
+    if (rawShipId) {
+      const targetShip = get('supplierShipments', rawShipId);
+      if (!targetShip || targetShip.purchaseOrderId !== useSrcOrder.id || targetShip.status === '已撤回') {
+        fail('关联的供应商发货单不存在、已撤回或不属于当前采购订单', 400);
+      }
+    }
     const o = { id: uid(), no: nextNo(D), dir, type: b.type, ...(useBom ? { bom: true } : {}), wh, ...(docStoreId ? { storeId: docStoreId } : {}), ...(specialTag ? { specialTag } : {}), date, time: hhmm(), party: party || (autoSale ? (get('customers', autoSale.customerId) || {}).name || '' : ''), handler: str(b.handler, 32), remark: str(b.remark, 500),
       ...(str(b.useDept, 60) ? { useDept: str(b.useDept, 60) } : {}),
       ...(dir === 'in' && str(b.planNo, 64) ? { planNo: str(b.planNo, 64) } : {}),
       ...(dir === 'in' && Array.isArray(b.planAllocations) && b.planAllocations.length ? { planAllocations: b.planAllocations } : {}),
       ...(custId ? { customerId: custId } : {}),
       ...(useSrcOrder ? { srcOrderId: useSrcOrder.id, srcOrderNo: useSrcOrder.no, srcOrderKind: useSrcKind } : {}),
+      ...(rawShipId ? { supplierShipmentId: rawShipId } : {}),
       ...(str(b.project, 100) ? { project: str(b.project, 100), ...(str(b.projectId, 64) || resolveProjectIdByName(str(b.project, 100)) ? { projectId: str(b.projectId, 64) || resolveProjectIdByName(str(b.project, 100)) } : {}) } : {}),
       ...(dir === 'out' && (str(b.address, 200) || useSrcOrder?.address) ? { address: str(b.address, 200) || useSrcOrder.address } : {}),
       ...(dir === 'out' && useSrcOrder?.receiver ? { receiver: useSrcOrder.receiver } : {}), ...(dir === 'in' && b.syncBin === false ? { syncBin: false } : {}), items, status: pending ? '待审核' : '正常', creator: ctx.user.name, creatorId: ctx.user.id, createdAt: new Date().toISOString(), printCount: 0 };
@@ -5531,6 +5540,9 @@ function saveStockDoc(ctx, noTx = false) {
             if (prod) syncProductBinOnInbound(prod, wh, explicitBin);
           }
         });
+      }
+      if (dir === 'in' && useSrcKind === 'purchase' && useSrcOrder && typeof inboundParcels !== 'undefined' && inboundParcels && typeof inboundParcels.attachDocShipmentAttribution === 'function') {
+        inboundParcels.attachDocShipmentAttribution(o);
       }
     }
     put('stockDocs', o);
@@ -6163,6 +6175,9 @@ function approveStockDoc(ctx, id, pass, noTx=false) {
         }
       }
       Object.assign(o, { status: '正常', approver: ctx.user.name, approvedAt: now });
+      if (o.dir === 'in' && o.srcOrderKind === 'purchase' && o.srcOrderId && typeof inboundParcels !== 'undefined' && inboundParcels && typeof inboundParcels.attachDocShipmentAttribution === 'function') {
+        inboundParcels.attachDocShipmentAttribution(o);
+      }
     } else Object.assign(o, { status: '已驳回', approver: ctx.user.name, approvedAt: now, rejectReason: str(ctx.body.reason, 200) || fail('请填写驳回原因') });
     put('stockDocs', o);
     if (o.srcOrderKind === 'grain' && o.srcOrderId) {
@@ -21563,6 +21578,7 @@ function receivePurchaseOrder(ctx, poId) {
           party: sup ? sup.name : '',
           srcOrderKind: 'purchase',
           srcOrderId: po.id,
+          ...(b.supplierShipmentId ? { supplierShipmentId: str(b.supplierShipmentId, 64) } : {}),
           remark: str(b.remark, 400) || `采购计划到货核销自动入库（${po.no}）`,
           items: docItems,
           syncBin: b.syncBin !== false,

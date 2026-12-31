@@ -2894,6 +2894,43 @@ function createInboundParcels(deps) {
     return { ...s, priorLineReceived: live.priorLineReceived, priorLineReceivedSynced: true };
   };
 
+  const getParcelCompletedAt = p => {
+    if (!p || p.status !== '已完成') return '';
+    const steps = Array.isArray(p.routeSteps) ? p.routeSteps : [];
+    const lastIdx = steps.length - 1;
+    const hist = Array.isArray(p.history) ? p.history : [];
+    for (let i = hist.length - 1; i >= 0; i--) {
+      const h = hist[i];
+      if (!h || h.action !== 'confirm_step') continue;
+      if (lastIdx >= 0 && h.stepIndex != null && Number(h.stepIndex) !== lastIdx) continue;
+      if (String(h.at || '').includes('T')) return String(h.at);
+    }
+    const lastRec = lastIdx >= 0 ? String(steps[lastIdx]?.receivedAt || '') : '';
+    if (lastRec.includes('T')) return lastRec;
+    return '';
+  };
+
+  const getParcelBucketAtTime = (sm, docMeta) => {
+    const parcels = sm.sParcels || [];
+    if (!parcels.length) return { bucket: 'inTransit', tsUncertain: false };
+    const docTs = String(docMeta?.approvedAt || docMeta?.createdAt || '');
+    const docHasIso = docTs.includes('T');
+    let doneCount = 0;
+    let tsUncertain = false;
+    for (const p of parcels) {
+      if (p.status === '已完成') {
+        const doneAt = getParcelCompletedAt(p);
+        if (doneAt && docHasIso) {
+          if (doneAt <= docTs) doneCount++;
+        } else {
+          tsUncertain = true;
+        }
+      }
+    }
+    const bucket = doneCount === parcels.length ? 'arrived' : (doneCount > 0 ? 'partialArrived' : 'inTransit');
+    return { bucket, tsUncertain };
+  };
+
   const buildPoShipmentMetricsMap = purchasesList => {
     const map = {};
     if (!Array.isArray(purchasesList) || !purchasesList.length) return map;
@@ -2915,6 +2952,7 @@ function createInboundParcels(deps) {
         poClosed: m.poClosed,
         shipCount: m.ships.length,
         receivedQty: round4(m.lineMetrics.reduce((a, l) => a + (l.receivedQty || 0), 0)),
+        attributionUncertain: m.lineMetrics.some(l => !!l.attributionUncertain),
         lineMetrics: m.lineMetrics,
       };
     }
@@ -2934,12 +2972,19 @@ function createInboundParcels(deps) {
     const activeDocs = (allStockDocs || list('stockDocs') || [])
       .filter(d => d && d.srcOrderId === po.id && d.dir === 'in' && d.status === '正常')
       .slice()
-      .sort((a, b) => String(a.createdAt || a.date || '').localeCompare(String(b.createdAt || b.date || '')) || String(a.id || '').localeCompare(String(b.id || '')));
+      .sort((a, b) => String(a.approvedAt || a.createdAt || a.date || '').localeCompare(String(b.approvedAt || b.createdAt || b.date || '')) || String(a.id || '').localeCompare(String(b.id || '')));
 
     const lineReceipts = poItems.map(() => []);
     const runningDocQty = poItems.map(() => 0);
     for (const d of activeDocs) {
-      const docMeta = { docId: d.id, createdAt: String(d.createdAt || ''), date: String(d.date || '') };
+      const docMeta = {
+        docId: d.id,
+        createdAt: String(d.createdAt || ''),
+        approvedAt: String(d.approvedAt || ''),
+        date: String(d.date || ''),
+        supplierShipmentId: d.supplierShipmentId ? String(d.supplierShipmentId) : '',
+        shipmentAttribution: (d.shipmentAttribution && Array.isArray(d.shipmentAttribution.lines)) ? d.shipmentAttribution : null,
+      };
       const perLine = new Map();
       const addRec = (k, q) => {
         if (!Number.isInteger(k) || k < 0 || k >= poItems.length || q <= 1e-6) return;
@@ -3057,6 +3102,7 @@ function createInboundParcels(deps) {
         lineShips.push({
           id: sm.s.id,
           s: sm.s,
+          sParcels: sm.sParcels,
           no: sm.s.no || '',
           shipDate: sm.s.shipDate || '',
           isReship: !!sm.s.isReship,
@@ -3066,6 +3112,7 @@ function createInboundParcels(deps) {
           netShippedQty: netQty,
           remainingQty: netQty,
           receivedQty: 0,
+          attributionUncertain: false,
           parcelBucket: sm.parcelBucket,
           bucket: sm.parcelBucket === 'arrived' ? 'arrived' : 'inTransit',
           hasException: sm.hasException,
@@ -3079,13 +3126,83 @@ function createInboundParcels(deps) {
 
       let directReceivedQty = 0;
       let replayedTotal = 0;
+      let attributionUncertain = false;
       for (const r of lineReceipts[idx]) {
         if (replayedTotal >= receivedQty - 1e-6) break;
         const useQty = round4(Math.min(r.qty, receivedQty - replayedTotal));
         if (useQty <= 1e-6) continue;
-        const eligible = lineShips.filter(sr => isShipEligibleForDoc(sr, r));
-        const leftover = allocFifo(eligible, useQty);
-        directReceivedQty = round4(directReceivedQty + leftover);
+        const attrLine = r.shipmentAttribution?.lines?.find(x => x && x.lineIndex === idx) || null;
+        if (attrLine) {
+          let remLeft = useQty;
+          for (const a of (attrLine.allocations || [])) {
+            if (remLeft <= 1e-6) break;
+            const sr = lineShips.find(x => x.id === a.shipmentId);
+            if (!sr || sr.remainingQty <= 1e-6) continue;
+            const take = round4(Math.min(sr.remainingQty, remLeft, +a.qty || 0));
+            if (take > 1e-6) {
+              sr.remainingQty = round4(sr.remainingQty - take);
+              sr.receivedQty = round4(sr.receivedQty + take);
+              remLeft = round4(remLeft - take);
+            }
+          }
+          if (attrLine.mode === 'ambiguous') {
+            attributionUncertain = true;
+            const candIds = new Set(Array.isArray(attrLine.candidateShipmentIds) ? attrLine.candidateShipmentIds : []);
+            const candPool = lineShips.filter(x => candIds.has(x.id) && x.remainingQty > 1e-6);
+            for (const x of lineShips) if (candIds.has(x.id)) x.attributionUncertain = true;
+            if (remLeft > 1e-6 && candPool.length) {
+              remLeft = allocFifo(candPool, remLeft);
+            }
+            directReceivedQty = round4(directReceivedQty + remLeft);
+          } else if (attrLine.mode === 'explicit' || (attrLine.directQty || 0) > 1e-6) {
+            directReceivedQty = round4(directReceivedQty + remLeft);
+          } else if (remLeft > 1e-6) {
+            const eligible = lineShips.filter(sr => isShipEligibleForDoc(sr, r));
+            directReceivedQty = round4(directReceivedQty + allocFifo(eligible, remLeft));
+          }
+        } else if (r.supplierShipmentId) {
+          const target = lineShips.find(x => x.id === r.supplierShipmentId);
+          let remLeft = useQty;
+          if (target && target.remainingQty > 1e-6) {
+            const take = round4(Math.min(target.remainingQty, remLeft));
+            target.remainingQty = round4(target.remainingQty - take);
+            target.receivedQty = round4(target.receivedQty + take);
+            remLeft = round4(remLeft - take);
+          }
+          directReceivedQty = round4(directReceivedQty + remLeft);
+        } else {
+          // Legacy stockDoc without persisted shipmentAttribution: evaluate parcel completion strictly AT doc time!
+          const eligible = lineShips.filter(sr => isShipEligibleForDoc(sr, r) && sr.remainingQty > 1e-6);
+          const timed = eligible.map(sr => ({ sr, ...getParcelBucketAtTime(sr, r) }));
+          const anyTsUncertain = timed.some(t => t.tsUncertain);
+          const totalCap = round4(timed.reduce((a, t) => a + t.sr.remainingQty, 0));
+          const parcelTrackedCount = timed.filter(t => t.sr.sParcels.length > 0).length;
+          if (anyTsUncertain && parcelTrackedCount >= 2 && useQty < totalCap - 1e-6) {
+            attributionUncertain = true;
+            for (const t of timed) if (t.sr.sParcels.length > 0) t.sr.attributionUncertain = true;
+            directReceivedQty = round4(directReceivedQty + allocFifo(eligible, useQty));
+          } else {
+            let rem = useQty;
+            for (const phase of ['arrived', 'partialArrived', 'inTransit']) {
+              if (rem <= 1e-6) break;
+              const phasePool = timed.filter(t => t.bucket === phase && t.sr.remainingQty > 1e-6).map(t => t.sr);
+              if (!phasePool.length) continue;
+              const phaseCap = round4(phasePool.reduce((a, x) => a + x.remainingQty, 0));
+              if ((phase === 'arrived' || phase === 'partialArrived') && phasePool.length >= 2 && rem < phaseCap - 1e-6) {
+                attributionUncertain = true;
+                for (const x of phasePool) x.attributionUncertain = true;
+              }
+              for (const sr of phasePool) {
+                if (rem <= 1e-6) break;
+                const take = round4(Math.min(sr.remainingQty, rem));
+                sr.remainingQty = round4(sr.remainingQty - take);
+                sr.receivedQty = round4(sr.receivedQty + take);
+                rem = round4(rem - take);
+              }
+            }
+            directReceivedQty = round4(directReceivedQty + rem);
+          }
+        }
         replayedTotal = round4(replayedTotal + useQty);
       }
 
@@ -3135,6 +3252,7 @@ function createInboundParcels(deps) {
       if (isPendingApproval || x.remainingQty <= 1e-6) return 0;
       if (lineClosed) return x.remainingQty;
       if (x.hasException) return x.remainingQty;
+      if (x.attributionUncertain) return 0;
       if (x.parcelBucket === 'arrived') return x.receivedQty > 1e-6 ? x.remainingQty : 0;
       if (x.anyConfirmedParcelStep) return 0;
       return x.receivedQty > 1e-6 ? x.remainingQty : 0;
@@ -3144,7 +3262,7 @@ function createInboundParcels(deps) {
       : round4(Math.min(shippedUnreceivedQty, lineShips.reduce((a, x) => a + shipDiscrepancyQty(x), 0)));
 
       const discAttr = discrepancyQty <= 1e-6 ? 'none' : (activeShips.length === 1 ? 'single_shipment' : 'po_level_unattributed');
-      const shipRows = lineShips.map(({ s: _s, anyConfirmedParcelStep: _a, ...pub }) => ({
+      const shipRows = lineShips.map(({ s: _s, sParcels: _sp, anyConfirmedParcelStep: _a, ...pub }) => ({
         ...pub,
         discrepancyAttribution: discAttr,
       }));
@@ -3170,12 +3288,127 @@ function createInboundParcels(deps) {
         unshippedQty,
         unreceivedQty,
         discrepancyQty,
+        attributionUncertain,
         lineClosed,
         shipRows,
       };
     });
 
     return { ships: activeShips, isPendingApproval, poClosed, lineMetrics };
+  };
+
+  const attachDocShipmentAttribution = (doc) => {
+    if (!doc || doc.dir !== 'in' || doc.srcOrderKind !== 'purchase' || !doc.srcOrderId) return;
+    if (doc.shipmentAttribution && Array.isArray(doc.shipmentAttribution.lines)) return;
+    const po = get('purchases', doc.srcOrderId);
+    if (!po) return;
+    const ships = (list('supplierShipments') || [])
+      .filter(s => s && s.purchaseOrderId === po.id && s.status !== '已撤回')
+      .slice()
+      .sort((a, b) => String(a.createdAt || a.shipDate || '').localeCompare(String(b.createdAt || b.shipDate || '')) || String(a.id || '').localeCompare(String(b.id || '')));
+    if (!ships.length) return;
+    const pMap = new Map((list('inboundParcels') || []).map(p => [p.id, p]));
+    const priorDocs = (list('stockDocs') || []).filter(d => d && d.id !== doc.id && d.srcOrderId === po.id && d.dir === 'in' && d.status === '正常');
+    const priorMetrics = computePoLineShipmentMetrics(po, ships, pMap, priorDocs);
+    const poItems = Array.isArray(po.items) ? po.items : [];
+    const runningDocQty = priorMetrics.lineMetrics.map(lm => lm.receivedQty || 0);
+    const perLine = new Map();
+    const addRec = (k, q) => {
+      if (!Number.isInteger(k) || k < 0 || k >= poItems.length || q <= 1e-6) return;
+      perLine.set(k, round4((perLine.get(k) || 0) + q));
+      runningDocQty[k] = round4(runningDocQty[k] + q);
+    };
+    const legacy = [];
+    for (const di of (doc.items || [])) {
+      if (!di) continue;
+      const rawLineQty = di.bundleProductId ? (+di.bundleQty || 0) : (+di.qty || 0);
+      if (rawLineQty <= 1e-6) continue;
+      const rawIdx = di.sourceLine != null ? di.sourceLine : di.srcLine;
+      const k = di.sourceLineId ? poItems.findIndex(l => l.lineId === di.sourceLineId) : (rawIdx != null && rawIdx !== '' ? Number(rawIdx) : -1);
+      if (di.bundleProductId) {
+        if (Number.isInteger(k) && k >= 0 && poItems[k]?.productId === di.bundleProductId) addRec(k, rawLineQty);
+        continue;
+      }
+      if (Number.isInteger(k) && k >= 0 && poItems[k]?.productId === di.productId) addRec(k, rawLineQty);
+      else legacy.push({ productId: di.productId, qty: rawLineQty });
+    }
+    for (const li of legacy) {
+      let left = li.qty;
+      const idxs = poItems.flatMap((l, k) => l.productId === li.productId ? [k] : []);
+      for (const [n, k] of idxs.entries()) {
+        const cap = Math.max(0, (+poItems[k].qty || 0) - runningDocQty[k]);
+        const take = n === idxs.length - 1 ? left : Math.min(left, cap);
+        if (take > 1e-6) { addRec(k, take); left = round4(left - take); }
+      }
+    }
+    const shipById = new Map(ships.map(s => [s.id, s]));
+    const docTs = String(doc.approvedAt || doc.createdAt || nowIso());
+    const docDate = String(doc.date || docTs).slice(0, 10);
+    const isEligNow = s => {
+      if (Array.isArray(s.priorStockDocIds) && s.priorStockDocIds.includes(doc.id)) return false;
+      const sAt = String(s.createdAt || '');
+      if (sAt.includes('T') && docTs.includes('T')) return sAt <= docTs;
+      const sDate = String(s.shipDate || sAt).slice(0, 10);
+      return !(sDate && docDate) || sDate <= docDate;
+    };
+    const lines = [];
+    for (const [lineIdx, lineQty] of perLine.entries()) {
+      const lm = priorMetrics.lineMetrics[lineIdx];
+      const candidates = (lm?.shipRows || []).filter(sr => {
+        const sObj = shipById.get(sr.id);
+        return sObj && isEligNow(sObj) && sr.remainingQty > 1e-6;
+      });
+      if (doc.supplierShipmentId) {
+        const target = candidates.find(sr => sr.id === doc.supplierShipmentId);
+        const take = target ? round4(Math.min(target.remainingQty, lineQty)) : 0;
+        lines.push({
+          lineIndex: lineIdx,
+          mode: 'explicit',
+          allocations: take > 1e-6 ? [{ shipmentId: target.id, qty: take }] : [],
+          directQty: round4(Math.max(0, lineQty - take)),
+        });
+        continue;
+      }
+      let rem = lineQty;
+      const allocations = [];
+      let ambiguous = null;
+      for (const phase of ['arrived', 'partialArrived', 'inTransit']) {
+        if (rem <= 1e-6) break;
+        const phasePool = candidates.filter(sr => sr.parcelBucket === phase && sr.remainingQty > 1e-6);
+        if (!phasePool.length) continue;
+        const phaseCap = round4(phasePool.reduce((a, x) => a + x.remainingQty, 0));
+        if ((phase === 'arrived' || phase === 'partialArrived') && phasePool.length >= 2 && rem < phaseCap - 1e-6) {
+          ambiguous = {
+            lineIndex: lineIdx,
+            mode: 'ambiguous',
+            candidateShipmentIds: phasePool.map(x => x.id),
+            allocations,
+            unattributedQty: rem,
+            directQty: 0,
+          };
+          break;
+        }
+        for (const sr of phasePool) {
+          if (rem <= 1e-6) break;
+          const take = round4(Math.min(sr.remainingQty, rem));
+          if (take > 1e-6) {
+            allocations.push({ shipmentId: sr.id, qty: take });
+            rem = round4(rem - take);
+          }
+        }
+      }
+      lines.push(ambiguous || {
+        lineIndex: lineIdx,
+        mode: 'confirmed',
+        allocations,
+        directQty: rem,
+      });
+    }
+    doc.shipmentAttribution = {
+      version: 1,
+      recordedAt: docTs,
+      lines,
+    };
   };
 
   const computePoShipmentSummary = (po, allShipments = null, allParcels = null, allStockDocs = null) => {
@@ -3216,6 +3449,7 @@ function createInboundParcels(deps) {
         shipmentReceivedQty: m.shipmentReceivedQty,
         unreceivedQty: m.unreceivedQty,
         discrepancyQty: m.discrepancyQty,
+        attributionUncertain: !!m.attributionUncertain,
       };
     });
     const orderedQty = round4(lines.reduce((a, b) => a + b.orderedQty, 0));
@@ -3268,6 +3502,7 @@ function createInboundParcels(deps) {
       shipmentReceivedQty,
       unreceivedQty,
       discrepancyQty,
+      attributionUncertain: lines.some(l => !!l.attributionUncertain),
       hasDiscrepancy: discrepancyQty > 1e-6,
       hasArrivedUnreceived,
       shipStatus,
@@ -3324,6 +3559,7 @@ function createInboundParcels(deps) {
       poStatus: po ? po.status : '已删除',
       poActiveShipmentCount,
       poDiscrepancyQty: poDisc,
+      poAttributionUncertain: !!(poSummary && poSummary.attributionUncertain),
       poOverShipQty: poSummary ? poSummary.overShipQty : 0,
       discrepancyAttribution,
       shipmentDiscrepancyQty,
@@ -4142,6 +4378,7 @@ function createInboundParcels(deps) {
           orderedUnshipped, inTransit: poBoundInTransit, arrivedPendingStockIn: poBoundArrived, shipStatusUnknown: 0,
           overShip, confirmedShortQty: lm.confirmedShortQty, confirmedCloseShortQty: lm.confirmedCloseShortQty,
           poDiscrepancyQty: lineDisc,
+          attributionUncertain: !!lm.attributionUncertain,
           poActiveShipmentCount: poActiveCount,
           shipments: lm.shipRows,
         });
@@ -4184,7 +4421,7 @@ function createInboundParcels(deps) {
     });
   });
 
-  return { getConfig, normalizeParcelConfig, startAutoPollScheduler, stopAutoPollScheduler, runAutoPollCycle, computePoShipmentSummary, computeSupplyPipelineServer, computePoLineShipmentMetrics, syncPoShipmentPriorSnapshots, projectShipmentForClient, buildPoShipmentMetricsMap };
+  return { getConfig, normalizeParcelConfig, startAutoPollScheduler, stopAutoPollScheduler, runAutoPollCycle, computePoShipmentSummary, computeSupplyPipelineServer, computePoLineShipmentMetrics, syncPoShipmentPriorSnapshots, projectShipmentForClient, buildPoShipmentMetricsMap, attachDocShipmentAttribution };
 }
 
 module.exports = {
