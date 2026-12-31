@@ -694,7 +694,7 @@ function parseConfirmImportTable({ headers, rows, explicitMapping, stationId, st
 function createInboundParcels(deps) {
   const {
     route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str, today, kdnCall, kdnConf, kd100Call, kd100Conf,
-    userStoreScope, DEFAULT_WH = 'w1', cleanSupplyPipelineConfig,
+    userStoreScope, assertWhAllowed, DEFAULT_WH = 'w1', cleanSupplyPipelineConfig,
   } = deps;
   const getSupplyCfg = () => {
     const raw = (getMeta('settings', {}) || {}).supplyPipelineConfig;
@@ -3112,6 +3112,8 @@ function createInboundParcels(deps) {
           netShippedQty: netQty,
           remainingQty: netQty,
           receivedQty: 0,
+          confirmedRemainingQty: netQty,
+          confirmedReceivedQty: 0,
           attributionUncertain: false,
           parcelBucket: sm.parcelBucket,
           bucket: sm.parcelBucket === 'arrived' ? 'arrived' : 'inTransit',
@@ -3124,13 +3126,42 @@ function createInboundParcels(deps) {
         });
       }
 
-      let directReceivedQty = 0;
+      const takeConfirmed = (sr, amt) => {
+        if (!sr || sr.remainingQty <= 1e-6 || amt <= 1e-6) return 0;
+        const take = round4(Math.min(sr.remainingQty, amt));
+        sr.remainingQty = round4(sr.remainingQty - take);
+        sr.receivedQty = round4(sr.receivedQty + take);
+        sr.confirmedRemainingQty = round4(Math.max(0, sr.confirmedRemainingQty - take));
+        sr.confirmedReceivedQty = round4(sr.confirmedReceivedQty + take);
+        return take;
+      };
+      const allocFifoConfirmed = (pool, amount) => {
+        let rem = round4(amount);
+        for (const phase of ['arrived', 'partialArrived', 'inTransit']) {
+          if (rem <= 1e-6) break;
+          for (const sr of pool) {
+            if (sr.parcelBucket !== phase || sr.remainingQty <= 1e-6 || rem <= 1e-6) continue;
+            rem = round4(rem - takeConfirmed(sr, rem));
+          }
+        }
+        return rem;
+      };
+      const cappedReceipts = [];
       let replayedTotal = 0;
-      let attributionUncertain = false;
       for (const r of lineReceipts[idx]) {
         if (replayedTotal >= receivedQty - 1e-6) break;
         const useQty = round4(Math.min(r.qty, receivedQty - replayedTotal));
         if (useQty <= 1e-6) continue;
+        cappedReceipts.push({ r, useQty });
+        replayedTotal = round4(replayedTotal + useQty);
+      }
+
+      let directReceivedQty = 0;
+      let attributionUncertain = false;
+      const ambiguousDocIds = new Set();
+      const deferredAmbiguous = [];
+      // Pass 1: apply definite/explicit/reconciled receipts FIRST so ambiguous pending receipts never steal explicit shipment capacity
+      for (const { r, useQty } of cappedReceipts) {
         const attrLine = r.shipmentAttribution?.lines?.find(x => x && x.lineIndex === idx) || null;
         if (attrLine) {
           let remLeft = useQty;
@@ -3138,36 +3169,25 @@ function createInboundParcels(deps) {
             if (remLeft <= 1e-6) break;
             const sr = lineShips.find(x => x.id === a.shipmentId);
             if (!sr || sr.remainingQty <= 1e-6) continue;
-            const take = round4(Math.min(sr.remainingQty, remLeft, +a.qty || 0));
-            if (take > 1e-6) {
-              sr.remainingQty = round4(sr.remainingQty - take);
-              sr.receivedQty = round4(sr.receivedQty + take);
-              remLeft = round4(remLeft - take);
-            }
+            remLeft = round4(remLeft - takeConfirmed(sr, Math.min(remLeft, +a.qty || 0)));
           }
           if (attrLine.mode === 'ambiguous') {
             attributionUncertain = true;
+            ambiguousDocIds.add(r.docId);
             const candIds = new Set(Array.isArray(attrLine.candidateShipmentIds) ? attrLine.candidateShipmentIds : []);
-            const candPool = lineShips.filter(x => candIds.has(x.id) && x.remainingQty > 1e-6);
             for (const x of lineShips) if (candIds.has(x.id)) x.attributionUncertain = true;
-            if (remLeft > 1e-6 && candPool.length) {
-              remLeft = allocFifo(candPool, remLeft);
-            }
-            directReceivedQty = round4(directReceivedQty + remLeft);
-          } else if (attrLine.mode === 'explicit' || (attrLine.directQty || 0) > 1e-6) {
+            if (remLeft > 1e-6) deferredAmbiguous.push({ r, qty: remLeft, candIds });
+          } else if (attrLine.mode === 'explicit' || attrLine.mode === 'reconciled' || (attrLine.directQty || 0) > 1e-6) {
             directReceivedQty = round4(directReceivedQty + remLeft);
           } else if (remLeft > 1e-6) {
             const eligible = lineShips.filter(sr => isShipEligibleForDoc(sr, r));
-            directReceivedQty = round4(directReceivedQty + allocFifo(eligible, remLeft));
+            directReceivedQty = round4(directReceivedQty + allocFifoConfirmed(eligible, remLeft));
           }
         } else if (r.supplierShipmentId) {
           const target = lineShips.find(x => x.id === r.supplierShipmentId);
           let remLeft = useQty;
           if (target && target.remainingQty > 1e-6) {
-            const take = round4(Math.min(target.remainingQty, remLeft));
-            target.remainingQty = round4(target.remainingQty - take);
-            target.receivedQty = round4(target.receivedQty + take);
-            remLeft = round4(remLeft - take);
+            remLeft = round4(remLeft - takeConfirmed(target, remLeft));
           }
           directReceivedQty = round4(directReceivedQty + remLeft);
         } else {
@@ -3179,8 +3199,9 @@ function createInboundParcels(deps) {
           const parcelTrackedCount = timed.filter(t => t.sr.sParcels.length > 0).length;
           if (anyTsUncertain && parcelTrackedCount >= 2 && useQty < totalCap - 1e-6) {
             attributionUncertain = true;
+            ambiguousDocIds.add(r.docId);
             for (const t of timed) if (t.sr.sParcels.length > 0) t.sr.attributionUncertain = true;
-            directReceivedQty = round4(directReceivedQty + allocFifo(eligible, useQty));
+            deferredAmbiguous.push({ r, qty: useQty, candIds: new Set(eligible.map(x => x.id)) });
           } else {
             let rem = useQty;
             for (const phase of ['arrived', 'partialArrived', 'inTransit']) {
@@ -3190,20 +3211,26 @@ function createInboundParcels(deps) {
               const phaseCap = round4(phasePool.reduce((a, x) => a + x.remainingQty, 0));
               if ((phase === 'arrived' || phase === 'partialArrived') && phasePool.length >= 2 && rem < phaseCap - 1e-6) {
                 attributionUncertain = true;
+                ambiguousDocIds.add(r.docId);
                 for (const x of phasePool) x.attributionUncertain = true;
+                deferredAmbiguous.push({ r, qty: rem, candIds: new Set(phasePool.map(x => x.id)) });
+                rem = 0;
+                break;
               }
               for (const sr of phasePool) {
                 if (rem <= 1e-6) break;
-                const take = round4(Math.min(sr.remainingQty, rem));
-                sr.remainingQty = round4(sr.remainingQty - take);
-                sr.receivedQty = round4(sr.receivedQty + take);
-                rem = round4(rem - take);
+                rem = round4(rem - takeConfirmed(sr, rem));
               }
             }
             directReceivedQty = round4(directReceivedQty + rem);
           }
         }
-        replayedTotal = round4(replayedTotal + useQty);
+      }
+      // Pass 2: replay deferred ambiguous receipts against remaining candidate pool capacity ONLY (never mutating confirmedReceivedQty/confirmedRemainingQty)
+      for (const def of deferredAmbiguous) {
+        const candPool = lineShips.filter(x => (def.candIds.size ? def.candIds.has(x.id) : isShipEligibleForDoc(x, def.r)) && x.remainingQty > 1e-6);
+        const remLeft = candPool.length ? allocFifo(candPool, def.qty) : def.qty;
+        directReceivedQty = round4(directReceivedQty + remLeft);
       }
 
       const untrackedGap = round4(Math.max(0, receivedQty - replayedTotal));
@@ -3289,6 +3316,7 @@ function createInboundParcels(deps) {
         unreceivedQty,
         discrepancyQty,
         attributionUncertain,
+        ambiguousDocIds: [...ambiguousDocIds],
         lineClosed,
         shipRows,
       };
@@ -3359,8 +3387,12 @@ function createInboundParcels(deps) {
         return sObj && isEligNow(sObj) && sr.remainingQty > 1e-6;
       });
       if (doc.supplierShipmentId) {
-        const target = candidates.find(sr => sr.id === doc.supplierShipmentId);
-        const take = target ? round4(Math.min(target.remainingQty, lineQty)) : 0;
+        const target = (lm?.shipRows || []).find(sr => {
+          const sObj = shipById.get(sr.id);
+          return sObj && isEligNow(sObj) && sr.id === doc.supplierShipmentId;
+        });
+        const avail = target ? round4(target.confirmedRemainingQty != null ? target.confirmedRemainingQty : target.remainingQty) : 0;
+        const take = target && avail > 1e-6 ? round4(Math.min(avail, lineQty)) : 0;
         lines.push({
           lineIndex: lineIdx,
           mode: 'explicit',
@@ -3376,12 +3408,20 @@ function createInboundParcels(deps) {
         if (rem <= 1e-6) break;
         const phasePool = candidates.filter(sr => sr.parcelBucket === phase && sr.remainingQty > 1e-6);
         if (!phasePool.length) continue;
+        const uncertainPhaseShips = (lm?.shipRows || []).filter(sr => {
+          const sObj = shipById.get(sr.id);
+          return sObj && isEligNow(sObj) && sr.parcelBucket === phase && sr.attributionUncertain;
+        });
         const phaseCap = round4(phasePool.reduce((a, x) => a + x.remainingQty, 0));
-        if ((phase === 'arrived' || phase === 'partialArrived') && phasePool.length >= 2 && rem < phaseCap - 1e-6) {
+        if ((phase === 'arrived' || phase === 'partialArrived') && (
+          (phasePool.length >= 2 && rem < phaseCap - 1e-6) ||
+          (uncertainPhaseShips.length >= 2 && phasePool.length >= 1)
+        )) {
+          const candSet = new Set([...phasePool.map(x => x.id), ...uncertainPhaseShips.map(x => x.id)]);
           ambiguous = {
             lineIndex: lineIdx,
             mode: 'ambiguous',
-            candidateShipmentIds: phasePool.map(x => x.id),
+            candidateShipmentIds: [...candSet],
             allocations,
             unattributedQty: rem,
             directQty: 0,
@@ -3608,6 +3648,269 @@ function createInboundParcels(deps) {
     if (!po) fail('采购单不存在', 404);
     return computePoShipmentSummary(po);
   });
+
+  const buildDocPoLineMap = (po, doc) => {
+    const poItems = Array.isArray(po.items) ? po.items : [];
+    const perLine = new Map();
+    const running = poItems.map(() => 0);
+    const addRec = (k, q) => {
+      if (!Number.isInteger(k) || k < 0 || k >= poItems.length || q <= 1e-6) return;
+      perLine.set(k, round4((perLine.get(k) || 0) + q));
+      running[k] = round4(running[k] + q);
+    };
+    const legacy = [];
+    for (const di of (doc.items || [])) {
+      if (!di) continue;
+      const rawLineQty = di.bundleProductId ? (+di.bundleQty || 0) : (+di.qty || 0);
+      if (rawLineQty <= 1e-6) continue;
+      const rawIdx = di.sourceLine != null ? di.sourceLine : di.srcLine;
+      const k = di.sourceLineId ? poItems.findIndex(l => l.lineId === di.sourceLineId) : (rawIdx != null && rawIdx !== '' ? Number(rawIdx) : -1);
+      if (di.bundleProductId) {
+        if (Number.isInteger(k) && k >= 0 && poItems[k]?.productId === di.bundleProductId) addRec(k, rawLineQty);
+        continue;
+      }
+      if (Number.isInteger(k) && k >= 0 && poItems[k]?.productId === di.productId) addRec(k, rawLineQty);
+      else legacy.push({ productId: di.productId, qty: rawLineQty });
+    }
+    for (const li of legacy) {
+      let left = li.qty;
+      const idxs = poItems.flatMap((l, k) => l.productId === li.productId ? [k] : []);
+      for (const [n, k] of idxs.entries()) {
+        const cap = Math.max(0, (+poItems[k].qty || 0) - running[k]);
+        const take = n === idxs.length - 1 ? left : Math.min(left, cap);
+        if (take > 1e-6) { addRec(k, take); left = round4(left - take); }
+      }
+    }
+    return perLine;
+  };
+
+  route('GET', '/api/supplier-shipments/po-attribution/:poId', ctx => {
+    requireView(ctx);
+    ensureSupplierShipmentEnabled();
+    const po = get('purchases', ctx.params.poId);
+    if (!po) fail('采购单不存在', 404);
+    const cfg = getConfig();
+    const prodMap = new Map((list('products') || []).map(p => [p.id, p]));
+    const pMap = new Map((list('inboundParcels') || []).map(p => [p.id, p]));
+    const activeShips = (list('supplierShipments') || [])
+      .filter(s => s && s.purchaseOrderId === po.id && s.status !== '已撤回')
+      .slice()
+      .sort((a, b) => String(a.createdAt || a.shipDate || '').localeCompare(String(b.createdAt || b.shipDate || '')) || String(a.id || '').localeCompare(String(b.id || '')));
+    const activeDocs = (list('stockDocs') || [])
+      .filter(d => d && d.srcOrderId === po.id && d.dir === 'in' && d.status === '正常')
+      .slice()
+      .sort((a, b) => String(a.approvedAt || a.createdAt || a.date || '').localeCompare(String(b.approvedAt || b.createdAt || b.date || '')) || String(a.id || '').localeCompare(String(b.id || '')));
+    const metrics = computePoLineShipmentMetrics(po, activeShips, pMap, activeDocs);
+    const ambDocSet = new Set();
+    for (const lm of metrics.lineMetrics) for (const id of (lm.ambiguousDocIds || [])) ambDocSet.add(id);
+    const shipments = activeShips.map(s => {
+      const sParcels = (s.parcelIds || []).map(pid => pMap.get(pid)).filter(Boolean);
+      const completedCount = sParcels.filter(p => p.status === '已完成').length;
+      const exceptionCount = sParcels.filter(p => p.status === '异常').length;
+      const anyInTransit = sParcels.some(p => p.status === '在途' || p.status === '已完成');
+      let transportStatus = '已发待签';
+      if (exceptionCount > 0) transportStatus = '异常';
+      else if (sParcels.length > 0 && completedCount === sParcels.length) transportStatus = '终点已签收';
+      else if (anyInTransit || !sParcels.length) transportStatus = '在途';
+      const lines = [];
+      for (const lm of metrics.lineMetrics) {
+        const sr = (lm.shipRows || []).find(x => x.id === s.id);
+        if (!sr) continue;
+        const poIt = po.items?.[lm.lineIndex] || {};
+        const prod = poIt.productId ? prodMap.get(poIt.productId) : null;
+        lines.push({
+          poLineIndex: lm.lineIndex,
+          productId: poIt.productId || '',
+          sku: poIt.sku || prod?.sku || '',
+          name: poIt.name || prod?.name || '',
+          unit: prod?.unit || poIt.unit || '',
+          netShippedQty: sr.netShippedQty,
+          receivedQty: sr.receivedQty,
+          remainingQty: sr.remainingQty,
+          confirmedReceivedQty: sr.confirmedReceivedQty != null ? sr.confirmedReceivedQty : sr.receivedQty,
+          confirmedRemainingQty: sr.confirmedRemainingQty != null ? sr.confirmedRemainingQty : sr.remainingQty,
+          attributionUncertain: !!sr.attributionUncertain,
+        });
+      }
+      return {
+        id: s.id,
+        no: s.no || '',
+        shipDate: s.shipDate || '',
+        isReship: !!s.isReship,
+        transportStatus,
+        trackingNos: (s.packages || []).map(pk => pk.trackingNo || pk.waybillNo || pk.plateNo).filter(Boolean),
+        lines,
+        totalShippedQty: round4(lines.reduce((a, l) => a + l.netShippedQty, 0)),
+        totalConfirmedReceivedQty: round4(lines.reduce((a, l) => a + l.confirmedReceivedQty, 0)),
+        totalConfirmedRemainingQty: round4(lines.reduce((a, l) => a + l.confirmedRemainingQty, 0)),
+      };
+    });
+    const docs = activeDocs.map(d => {
+      const perLine = buildDocPoLineMap(po, d);
+      const attrLines = Array.isArray(d.shipmentAttribution?.lines) ? d.shipmentAttribution.lines : [];
+      const lines = [];
+      for (const [lineIdx, qty] of perLine.entries()) {
+        const poIt = po.items?.[lineIdx] || {};
+        const prod = poIt.productId ? prodMap.get(poIt.productId) : null;
+        const al = attrLines.find(x => x && x.lineIndex === lineIdx) || null;
+        const isLineAmb = al ? al.mode === 'ambiguous' : (ambDocSet.has(d.id) && (metrics.lineMetrics[lineIdx]?.ambiguousDocIds || []).includes(d.id));
+        lines.push({
+          lineIndex: lineIdx,
+          productId: poIt.productId || '',
+          sku: poIt.sku || prod?.sku || '',
+          name: poIt.name || prod?.name || '',
+          unit: prod?.unit || poIt.unit || '',
+          qty,
+          mode: al?.mode || (d.supplierShipmentId ? 'explicit' : (isLineAmb ? 'ambiguous' : 'legacy')),
+          isAmbiguous: isLineAmb,
+          candidateShipmentIds: Array.isArray(al?.candidateShipmentIds) ? al.candidateShipmentIds : [],
+          allocations: Array.isArray(al?.allocations) ? al.allocations : [],
+          directQty: al?.directQty != null ? round4(+al.directQty || 0) : 0,
+        });
+      }
+      const isDocAmb = ambDocSet.has(d.id) || lines.some(l => l.isAmbiguous);
+      return {
+        id: d.id,
+        no: d.no || '',
+        date: d.date || '',
+        wh: d.wh || '',
+        createdAt: d.createdAt || '',
+        approvedAt: d.approvedAt || '',
+        supplierShipmentId: d.supplierShipmentId || '',
+        reconciledAt: d.shipmentAttribution?.reconciledAt || '',
+        reconciledBy: d.shipmentAttribution?.reconciledBy || '',
+        reconciledNote: d.shipmentAttribution?.reconciledNote || '',
+        isAmbiguous: isDocAmb,
+        lines,
+      };
+    }).sort((a, b) => (b.isAmbiguous ? 1 : 0) - (a.isAmbiguous ? 1 : 0) || String(a.approvedAt || a.createdAt || a.date || '').localeCompare(String(b.approvedAt || b.createdAt || b.date || '')));
+    return {
+      po: { id: po.id, no: po.no || '', status: po.status || '', date: po.date || '', supplierName: poSupplierName(po) },
+      shipments,
+      docs,
+      hasAmbiguous: docs.some(d => d.isAmbiguous),
+    };
+  });
+
+  route('POST', '/api/supplier-shipments/reconcile-attribution', ctx => tx(() => {
+    requireWrite(ctx);
+    ensureSupplierShipmentEnabled();
+    const b = ctx.body || {};
+    const docId = str(b.docId, 64);
+    const doc = get('stockDocs', docId);
+    if (!doc) fail('入库单不存在', 404);
+    if (doc.dir !== 'in' || doc.srcOrderKind !== 'purchase' || !doc.srcOrderId || doc.status !== '正常') {
+      fail('仅支持对正常生效的采购入库单进行发货归属核对', 400);
+    }
+    if (typeof assertWhAllowed === 'function') assertWhAllowed(ctx, doc.wh, '入库归属核对');
+    const po = get('purchases', doc.srcOrderId);
+    if (!po) fail('关联采购单不存在', 404);
+    const activeShips = (list('supplierShipments') || [])
+      .filter(s => s && s.purchaseOrderId === po.id && s.status !== '已撤回')
+      .slice()
+      .sort((a, b2) => String(a.createdAt || a.shipDate || '').localeCompare(String(b2.createdAt || b2.shipDate || '')) || String(a.id || '').localeCompare(String(b2.id || '')));
+    const shipMap = new Map(activeShips.map(s => [s.id, s]));
+    const pMap = new Map((list('inboundParcels') || []).map(p => [p.id, p]));
+    const otherDocs = (list('stockDocs') || []).filter(d => d && d.id !== doc.id && d.srcOrderId === po.id && d.dir === 'in' && d.status === '正常');
+    const otherMetrics = computePoLineShipmentMetrics(po, activeShips, pMap, otherDocs);
+    const perLine = buildDocPoLineMap(po, doc);
+    if (!perLine.size) fail('该入库单无关联采购商品明细', 400);
+
+    const mode = str(b.mode, 20) || 'split';
+    const note = str(b.note, 300);
+    const nextLines = [];
+    const usedShipIds = new Set();
+    let anyDirect = false;
+
+    if (mode === 'shipment') {
+      const targetId = str(b.supplierShipmentId, 64);
+      const targetShip = shipMap.get(targetId);
+      if (!targetShip) fail('请选择有效的供应商发货单', 400);
+      for (const [lineIdx, lineQty] of perLine.entries()) {
+        const lm = otherMetrics.lineMetrics[lineIdx];
+        const sr = (lm?.shipRows || []).find(x => x.id === targetId);
+        if (!sr) fail(`发货单「${targetShip.no}」不包含采购单第 ${lineIdx + 1} 行商品，请使用「按批次拆分归属」`, 400);
+        const avail = round4(sr.confirmedRemainingQty != null ? sr.confirmedRemainingQty : sr.remainingQty);
+        if (lineQty > avail + 1e-6) {
+          fail(`入库单第 ${lineIdx + 1} 行数量 ${lineQty} 超过发货单「${targetShip.no}」当前可归属剩余 ${avail}`, 409);
+        }
+        nextLines.push({ lineIndex: lineIdx, mode: 'reconciled', allocations: [{ shipmentId: targetId, qty: lineQty }], directQty: 0 });
+        usedShipIds.add(targetId);
+      }
+    } else if (mode === 'direct') {
+      for (const [lineIdx, lineQty] of perLine.entries()) {
+        nextLines.push({ lineIndex: lineIdx, mode: 'reconciled', allocations: [], directQty: lineQty });
+      }
+      anyDirect = true;
+    } else if (mode === 'split') {
+      const rawLines = Array.isArray(b.lines) ? b.lines : [];
+      if (!rawLines.length) fail('请填写各批次归属数量', 400);
+      for (const [lineIdx, lineQty] of perLine.entries()) {
+        const rl = rawLines.find(x => Number(x?.lineIndex) === lineIdx);
+        if (!rl) fail(`缺少采购单第 ${lineIdx + 1} 行的归属分配`, 400);
+        const directQty = round4(Number(rl.directQty) || 0);
+        if (directQty < 0) fail('直收数量不能为负数', 400);
+        const seenSh = new Set();
+        const allocations = [];
+        let allocSum = 0;
+        const lm = otherMetrics.lineMetrics[lineIdx];
+        for (const a of (Array.isArray(rl.allocations) ? rl.allocations : [])) {
+          const sid = str(a?.shipmentId, 64);
+          const q = round4(Number(a?.qty) || 0);
+          if (q <= 1e-6) continue;
+          if (q < 0) fail('归属数量不能为负数', 400);
+          if (seenSh.has(sid)) fail(`第 ${lineIdx + 1} 行存在重复发货单分配`, 400);
+          seenSh.add(sid);
+          const sObj = shipMap.get(sid);
+          if (!sObj) fail('包含无效或已撤回的供应商发货单', 400);
+          const sr = (lm?.shipRows || []).find(x => x.id === sid);
+          if (!sr) fail(`发货单「${sObj.no}」不包含采购单第 ${lineIdx + 1} 行商品`, 400);
+          const avail = round4(sr.confirmedRemainingQty != null ? sr.confirmedRemainingQty : sr.remainingQty);
+          if (q > avail + 1e-6) {
+            fail(`第 ${lineIdx + 1} 行归属发货单「${sObj.no}」的数量 ${q} 超过可归属剩余 ${avail}`, 409);
+          }
+          allocations.push({ shipmentId: sid, qty: q });
+          allocSum = round4(allocSum + q);
+          usedShipIds.add(sid);
+        }
+        const total = round4(allocSum + directQty);
+        if (Math.abs(total - lineQty) > 1e-4) {
+          fail(`第 ${lineIdx + 1} 行分配合计 ${total} 必须等于入库数量 ${lineQty}`, 400);
+        }
+        if (directQty > 1e-6) anyDirect = true;
+        nextLines.push({ lineIndex: lineIdx, mode: 'reconciled', allocations, directQty });
+      }
+    } else {
+      fail('不支持的归属核对方式', 400);
+    }
+
+    const prevAttr = doc.shipmentAttribution ? JSON.parse(JSON.stringify(doc.shipmentAttribution)) : null;
+    const prevShipId = doc.supplierShipmentId || '';
+    const at = nowIso();
+    const by = ctx.user.name || ctx.user.username || '';
+    doc.attributionHistory = Array.isArray(doc.attributionHistory) ? doc.attributionHistory.slice(-19) : [];
+    doc.attributionHistory.push({ at, by, mode, note, prevSupplierShipmentId: prevShipId, prevAttribution: prevAttr });
+    doc.shipmentAttribution = {
+      version: 1,
+      recordedAt: prevAttr?.recordedAt || at,
+      reconciledAt: at,
+      reconciledBy: by,
+      reconciledNote: note,
+      lines: nextLines,
+    };
+    if (!anyDirect && usedShipIds.size === 1) {
+      doc.supplierShipmentId = [...usedShipIds][0];
+    } else {
+      delete doc.supplierShipmentId;
+    }
+    put('stockDocs', doc);
+    audit(ctx, 'supplierShipment', po.id, `核对入库单 ${doc.no} 发货归属（${mode === 'shipment' ? '指定单批' : mode === 'direct' ? '无发货直收' : '按批拆分'}）${note ? '：' + note : ''}`);
+    return {
+      ok: true,
+      doc: { id: doc.id, no: doc.no, supplierShipmentId: doc.supplierShipmentId || '', shipmentAttribution: doc.shipmentAttribution },
+      poSummary: computePoShipmentSummary(po),
+    };
+  }));
 
   route('GET', '/api/supplier-shipments', ctx => {
     requireView(ctx);

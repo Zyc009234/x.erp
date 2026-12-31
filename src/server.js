@@ -5583,6 +5583,17 @@ function updateStockDoc(ctx, id) {
     if (dir === 'out' && str(b.address, 200)) o.address = str(b.address, 200); else delete o.address;
     if (srcOrder) { o.srcOrderId = srcOrder.id; o.srcOrderNo = srcOrder.no; o.srcOrderKind = srcKind; }
     else { delete o.srcOrderId; delete o.srcOrderNo; delete o.srcOrderKind; }
+    const nextShipId = (dir === 'in' && srcKind === 'purchase' && srcOrder && b.supplierShipmentId) ? str(b.supplierShipmentId, 64) : '';
+    if (nextShipId) {
+      const targetShip = get('supplierShipments', nextShipId);
+      if (!targetShip || targetShip.purchaseOrderId !== srcOrder.id || targetShip.status === '已撤回') {
+        fail('关联的供应商发货单不存在、已撤回或不属于当前采购订单', 400);
+      }
+      o.supplierShipmentId = nextShipId;
+    } else {
+      delete o.supplierShipmentId;
+    }
+    delete o.shipmentAttribution;
     o.items = items;
     o.status = '待审核';
     o.editor = ctx.user.name; o.editedAt = new Date().toISOString();
@@ -30386,7 +30397,7 @@ const specialMaterials = require('./special-materials').createSpecialMaterials({
 });
 const inboundParcels = require('./inbound-parcels').createInboundParcels({
   route, tx, get, list, put, del, getMeta, setMeta, uid, fail, audit, str, today, kdnCall, kdnConf, kd100Call, kd100Conf, crypto,
-  userStoreScope, DEFAULT_WH, cleanSupplyPipelineConfig,
+  userStoreScope, assertWhAllowed, DEFAULT_WH, cleanSupplyPipelineConfig,
 });
 ecommerceAnalytics = EA.create({ db, route, tx, fail, uid, str, audit, getMeta, setMeta, settings: () => getMeta('settings', {}) });
 function clientIp(req) {

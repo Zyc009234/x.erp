@@ -1396,3 +1396,284 @@ test('Z 2027-01-01 00:33 P1: out-of-order shipment arrival preserves receipt-tim
   assert.equal(smBoxVoid.unshippedQty, 30);
   assert.equal(smBoxVoid.discrepancyQty, 0);
 });
+
+test('Z 2027-01-01 07:31 P1: ambiguous pending receipt does not steal explicit shipment capacity; manual reconciliation closure & pending edit/void/multi-unit', async t => {
+  const h = await startServer(t);
+  await h.ok('PUT', '/api/settings', {
+    modules: ['dashboard', 'inventory', 'products', 'purchase', 'parties'],
+    orderApprove: { purchase: false, sales: false },
+    docApprove: { in: false, out: false },
+  }, h.token);
+  await h.ok('PUT', '/api/inbound-parcels/config', { enabled: true, supplierShipmentEnabled: true }, h.token);
+  const st = await h.ok('POST', '/api/inbound-parcels/stations', { name: '终点总仓', address: '1号门', kind: '终点站', sortOrder: 10 }, h.token);
+  const rt = await h.ok('POST', '/api/inbound-parcels/routes', { name: '直达总仓', stationIds: [st.id] }, h.token);
+  const sup = await h.ok('POST', '/api/suppliers', { name: 'Z0731测试供应商' }, h.token);
+  const whId = 'w1';
+  const rRole = await h.ok('POST', '/api/roles', { name: 'Z0731只读采购', perms: ['purchase'] }, h.token);
+  await h.ok('POST', '/api/users', { username: 'z0731_reader', password: 'Password123!', name: '只读员', roleId: rRole.id }, h.token);
+  const readerTok = (await h.ok('POST', '/api/login', { username: 'z0731_reader', password: 'Password123!' })).token;
+
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const vm = (await import('node:vm')).default;
+  const htmlSrc = fs.readFileSync(path.join(ROOT, 'src', 'index.html'), 'utf8');
+  const extractFn = name => {
+    const start = htmlSrc.indexOf(`function ${name}(`);
+    assert.ok(start > 0, `missing ${name}`);
+    let i = htmlSrc.indexOf('{', start), d = 0;
+    for (; i < htmlSrc.length; i++) {
+      const ch = htmlSrc[i];
+      if (ch === '{') d++; else if (ch === '}') { d--; if (!d) return htmlSrc.slice(start, i + 1); }
+    }
+    throw new Error('missing ' + name);
+  };
+  const evalPo = (standalone, poObj, snap, docsOverride) => {
+    const ctx = vm.createContext({
+      db: {
+        settings: snap.data.settings,
+        purchases: snap.data.purchases,
+        stockDocs: docsOverride !== undefined ? docsOverride : (snap.data.stockDocs || []),
+        supplierShipments: snap.data.supplierShipments || [],
+        inboundParcels: snap.data.inboundParcels || [],
+        products: snap.data.products || [],
+        ...(snap.data.poShipmentMetrics ? { poShipmentMetrics: snap.data.poShipmentMetrics } : {}),
+      },
+      round4: n => Math.round((+n || 0) * 10000) / 10000,
+    });
+    vm.runInContext(`${standalone ? '' : extractFn('computePoLineShipmentMetrics')}\n${extractFn('poShipStats')}`, ctx);
+    return ctx.poShipStats(poObj);
+  };
+
+  // === Case 1: Exact Z 07:31 scenario ===
+  // PO=100, S1=40 & S2=30 both arrived -> D1=30 unattributed (ambiguous) -> D2=40 explicit S1
+  const p1 = await h.ok('POST', '/api/products', { sku: 'Z0731-P1', name: '待核后显式测试品', unit: '件', cost: 10 }, h.token);
+  const po1 = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-30', items: [{ productId: p1.id, qty: 100, price: 10 }] }, h.token);
+  const s1 = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: po1.id, shipDate: '2026-12-30',
+    items: [{ poLineIndex: 0, shippedQty: 40 }],
+    packages: [{ trackingNo: 'Z0731-S1', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  await sleep(15);
+  const s2 = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: po1.id, shipDate: '2026-12-30',
+    items: [{ poLineIndex: 0, shippedQty: 30 }],
+    packages: [{ trackingNo: 'Z0731-S2', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  await sleep(15);
+  await h.ok('POST', `/api/inbound-parcels/${s1.parcelIds[0]}/confirm`, { stationId: st.id, entryMode: 'self', receiver: '仓管', pieces: 1 }, h.token);
+  await h.ok('POST', `/api/inbound-parcels/${s2.parcelIds[0]}/confirm`, { stationId: st.id, entryMode: 'self', receiver: '仓管', pieces: 1 }, h.token);
+  await sleep(15);
+  // D1 = 30 unattributed -> ambiguous
+  await h.ok('POST', `/api/orders/purchase/${po1.id}/inbound`, { wh: whId, date: '2026-12-30', items: [{ productId: p1.id, qty: 30 }] }, h.token);
+  await sleep(15);
+  // D2 = 40 explicit S1 -> MUST persist 40 on S1, 0 direct (NOT 10 + 30 direct!)
+  await h.ok('POST', `/api/orders/purchase/${po1.id}/inbound`, { wh: whId, date: '2026-12-30', supplierShipmentId: s1.id, items: [{ productId: p1.id, qty: 40 }] }, h.token);
+
+  const snap1 = await h.ok('GET', '/api/data', undefined, h.token);
+  const po1Docs = snap1.data.stockDocs.filter(d => d.srcOrderId === po1.id && d.dir === 'in' && d.status === '正常')
+    .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+  assert.equal(po1Docs.length, 2);
+  const [d1, d2] = po1Docs;
+  assert.equal(d1.shipmentAttribution.lines[0].mode, 'ambiguous');
+  assert.equal(d2.supplierShipmentId, s1.id);
+  assert.equal(d2.shipmentAttribution.lines[0].mode, 'explicit');
+  assert.deepEqual(d2.shipmentAttribution.lines[0].allocations, [{ shipmentId: s1.id, qty: 40 }]);
+  assert.equal(d2.shipmentAttribution.lines[0].directQty, 0, 'explicit 40 on S1 MUST NOT spill 30 to direct!');
+
+  const sm1 = await h.ok('GET', `/api/supplier-shipments/po-summary/${po1.id}`, undefined, h.token);
+  assert.equal(sm1.receivedQty, 70);
+  assert.equal(sm1.shipmentReceivedQty, 70);
+  assert.equal(sm1.directReceivedQty, 0, 'directReceivedQty must be 0');
+  assert.equal(sm1.arrivedPendingStockInQty, 0);
+  assert.equal(sm1.inTransitShippedQty, 0);
+  assert.equal(sm1.unshippedQty, 30);
+  assert.equal(sm1.discrepancyQty, 0);
+  assert.equal(sm1.attributionUncertain, true);
+
+  const pipe1 = (await h.ok('GET', `/api/inventory/supply-pipeline?productId=${p1.id}`, undefined, h.token)).byProductId[p1.id];
+  assert.equal(pipe1.stock, 70);
+  assert.equal(pipe1.orderedUnshippedQty, 30);
+  assert.equal(pipe1.arrivedPendingStockInQty, 0);
+  const p1S1 = pipe1.approvedOrders[0].shipments.find(x => x.id === s1.id);
+  const p1S2 = pipe1.approvedOrders[0].shipments.find(x => x.id === s2.id);
+  assert.equal(p1S1.receivedQty, 40);
+  assert.equal(p1S1.confirmedRemainingQty, 0);
+  assert.equal(p1S2.receivedQty, 30);
+  assert.equal(p1S2.confirmedRemainingQty, 30);
+
+  const readerSnap1 = await h.ok('GET', '/api/data', undefined, readerTok);
+  const po1Obj = snap1.data.purchases.find(x => x.id === po1.id);
+  for (const [lbl, stFlag, sn, docs] of [
+    ['shared full', false, snap1, undefined],
+    ['standalone full', true, snap1, undefined],
+    ['shared reader(no stockDocs)', false, readerSnap1, []],
+    ['standalone reader(no stockDocs)', true, readerSnap1, []],
+  ]) {
+    const fe = evalPo(stFlag, po1Obj, sn, docs);
+    assert.equal(fe.receivedQty, 70, `${lbl} receivedQty`);
+    assert.equal(fe.shipmentReceivedQty, 70, `${lbl} shipmentReceivedQty`);
+    assert.equal(fe.directReceivedQty, 0, `${lbl} directReceivedQty`);
+    assert.equal(fe.arrivedPendingStockInQty, 0, `${lbl} arrivedPendingStockInQty`);
+    assert.equal(fe.unshippedQty, 30, `${lbl} unshippedQty`);
+    assert.equal(fe.discrepancyQty, 0, `${lbl} discrepancyQty`);
+    assert.equal(fe.attributionUncertain, true, `${lbl} attributionUncertain`);
+  }
+
+  // === Case 2: GET po-attribution + invalid reconciliation guards + manual reconciliation closure ===
+  const attrBefore = await h.ok('GET', `/api/supplier-shipments/po-attribution/${po1.id}`, undefined, h.token);
+  assert.equal(attrBefore.hasAmbiguous, true);
+  const attrD1 = attrBefore.docs.find(d => d.id === d1.id);
+  const attrD2 = attrBefore.docs.find(d => d.id === d2.id);
+  assert.equal(attrD1.isAmbiguous, true);
+  assert.equal(attrD2.isAmbiguous, false);
+
+  // Over-allocating D1=30 onto already-full S1 must 409!
+  const badOver = await h.req('POST', '/api/supplier-shipments/reconcile-attribution', {
+    docId: d1.id, mode: 'shipment', supplierShipmentId: s1.id, note: '尝试超配',
+  }, h.token);
+  assert.equal(badOver.status, 409, JSON.stringify(badOver));
+
+  // Unbalanced split sum must 400!
+  const badSum = await h.req('POST', '/api/supplier-shipments/reconcile-attribution', {
+    docId: d1.id, mode: 'split', lines: [{ lineIndex: 0, allocations: [{ shipmentId: s2.id, qty: 20 }], directQty: 5 }],
+  }, h.token);
+  assert.equal(badSum.status, 400, JSON.stringify(badSum));
+
+  // Read-only user with purchase perm (actually canWrite allows purchase? Wait: reader has 'purchase' which IS in canWrite in inbound-parcels)
+  // Verify viewer-only role ('inv.view') is strictly 403!
+  const vRole = await h.ok('POST', '/api/roles', { name: 'Z0731仅查看', perms: ['inv.view'] }, h.token);
+  await h.ok('POST', '/api/users', { username: 'z0731_viewer', password: 'Password123!', name: '查看员', roleId: vRole.id }, h.token);
+  const viewerTok = (await h.ok('POST', '/api/login', { username: 'z0731_viewer', password: 'Password123!' })).token;
+  const badPerm = await h.req('POST', '/api/supplier-shipments/reconcile-attribution', {
+    docId: d1.id, mode: 'shipment', supplierShipmentId: s2.id,
+  }, viewerTok);
+  assert.equal(badPerm.status, 403, JSON.stringify(badPerm));
+
+  // Valid manual reconciliation: D1=30 -> S2
+  const stockLogsBefore = (await h.ok('GET', '/api/data', undefined, h.token)).data.stockLogs.length;
+  const recOk = await h.ok('POST', '/api/supplier-shipments/reconcile-attribution', {
+    docId: d1.id, mode: 'shipment', supplierShipmentId: s2.id, note: '核对运单确认本批为S2',
+  }, h.token);
+  assert.equal(recOk.ok, true);
+  assert.equal(recOk.poSummary.attributionUncertain, false);
+  assert.equal(recOk.poSummary.receivedQty, 70);
+  assert.equal(recOk.poSummary.shipmentReceivedQty, 70);
+  assert.equal(recOk.poSummary.directReceivedQty, 0);
+  assert.equal(recOk.poSummary.arrivedPendingStockInQty, 0);
+  assert.equal(recOk.poSummary.unshippedQty, 30);
+  assert.equal(recOk.poSummary.discrepancyQty, 0);
+  const snapAfterRec = await h.ok('GET', '/api/data', undefined, h.token);
+  assert.equal(snapAfterRec.data.stockLogs.length, stockLogsBefore, 'reconciliation must NOT create extra stockLogs');
+  assert.equal(snapAfterRec.data.products.find(p => p.id === p1.id).stock, 70, 'reconciliation must NOT change stock');
+
+  // Split & direct reconciliation check on a fresh PO
+  const pSp = await h.ok('POST', '/api/products', { sku: 'Z0731-SP', name: '拆分直收核对品', unit: '件', cost: 10 }, h.token);
+  const poSp = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-30', items: [{ productId: pSp.id, qty: 100, price: 10 }] }, h.token);
+  const spS1 = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poSp.id, shipDate: '2026-12-30',
+    items: [{ poLineIndex: 0, shippedQty: 40 }],
+    packages: [{ trackingNo: 'Z0731-SP1', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  const spS2 = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poSp.id, shipDate: '2026-12-30',
+    items: [{ poLineIndex: 0, shippedQty: 30 }],
+    packages: [{ trackingNo: 'Z0731-SP2', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  await h.ok('POST', `/api/inbound-parcels/${spS1.parcelIds[0]}/confirm`, { stationId: st.id, entryMode: 'self', receiver: '仓管', pieces: 1 }, h.token);
+  await h.ok('POST', `/api/inbound-parcels/${spS2.parcelIds[0]}/confirm`, { stationId: st.id, entryMode: 'self', receiver: '仓管', pieces: 1 }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poSp.id}/inbound`, { wh: whId, date: '2026-12-30', items: [{ productId: pSp.id, qty: 30 }] }, h.token);
+  const spDoc = (await h.ok('GET', '/api/data', undefined, h.token)).data.stockDocs.find(d => d.srcOrderId === poSp.id && d.dir === 'in' && d.status === '正常');
+  // Split 20 S1 + 10 S2 -> both partially received, discrepancyQty reflects real remaining on both
+  const spRes = await h.ok('POST', '/api/supplier-shipments/reconcile-attribution', {
+    docId: spDoc.id, mode: 'split', note: '混箱拆点',
+    lines: [{ lineIndex: 0, allocations: [{ shipmentId: spS1.id, qty: 20 }, { shipmentId: spS2.id, qty: 10 }], directQty: 0 }],
+  }, h.token);
+  assert.equal(spRes.poSummary.attributionUncertain, false);
+  assert.equal(spRes.poSummary.shipmentReceivedQty, 30);
+  assert.equal(spRes.poSummary.directReceivedQty, 0);
+  assert.equal(spRes.poSummary.discrepancyQty, 40, 'after confirming 20/40 on S1 and 10/30 on S2, real shortage is 20+20=40');
+  // Re-reconcile as direct receipt -> both shipments have 0 received, unshipped shrinks by 30
+  const dirRes = await h.ok('POST', '/api/supplier-shipments/reconcile-attribution', {
+    docId: spDoc.id, mode: 'direct', note: '实为客户自提直收',
+  }, h.token);
+  assert.equal(dirRes.poSummary.directReceivedQty, 30);
+  assert.equal(dirRes.poSummary.shipmentReceivedQty, 0);
+  assert.equal(dirRes.poSummary.arrivedPendingStockInQty, 70);
+  assert.equal(dirRes.poSummary.unshippedQty, 0);
+  assert.equal(dirRes.poSummary.discrepancyQty, 0);
+
+  // === Case 3: Pending edit updating supplierShipmentId + approval + voiding D2 + multi-unit ===
+  const pBox = await h.ok('POST', '/api/products', { sku: 'Z0731-BOX', name: '箱装核对品', unit: '件', units: [{ name: '箱', rate: 10 }], cost: 50 }, h.token);
+  await h.ok('PUT', '/api/settings', { docApprove: { in: true, out: false } }, h.token);
+  const poBox = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-30', items: [{ productId: pBox.id, unit: '箱', qty: 10, price: 50 }] }, h.token);
+  const bS1 = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poBox.id, shipDate: '2026-12-30',
+    items: [{ poLineIndex: 0, shippedQty: 4, shipUnit: '箱' }],
+    packages: [{ trackingNo: 'Z0731-BS1', carrier: '顺丰', pieces: 4, routeId: rt.id }],
+  }, h.token);
+  const bS2 = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poBox.id, shipDate: '2026-12-30',
+    items: [{ poLineIndex: 0, shippedQty: 3, shipUnit: '箱' }],
+    packages: [{ trackingNo: 'Z0731-BS2', carrier: '顺丰', pieces: 3, routeId: rt.id }],
+  }, h.token);
+  await h.ok('POST', `/api/inbound-parcels/${bS1.parcelIds[0]}/confirm`, { stationId: st.id, entryMode: 'self', receiver: '仓管', pieces: 4 }, h.token);
+  await h.ok('POST', `/api/inbound-parcels/${bS2.parcelIds[0]}/confirm`, { stationId: st.id, entryMode: 'self', receiver: '仓管', pieces: 3 }, h.token);
+  // Create pending doc initially pointing to bS2, edit to bS1 via PUT /api/stockdocs/:id, then approve!
+  await h.ok('POST', `/api/orders/purchase/${poBox.id}/inbound`, { wh: whId, date: '2026-12-30', supplierShipmentId: bS2.id, items: [{ productId: pBox.id, unit: '箱', qty: 4 }] }, h.token);
+  const pendDoc = (await h.ok('GET', '/api/data', undefined, h.token)).data.stockDocs.find(d => d.srcOrderId === poBox.id && d.dir === 'in' && d.status === '待审核');
+  assert.equal(pendDoc.supplierShipmentId, bS2.id);
+  const edited = await h.ok('PUT', `/api/stockdocs/${pendDoc.id}`, {
+    dir: 'in', type: '采购入库', wh: whId, date: '2026-12-30', srcOrderId: poBox.id, srcOrderKind: 'purchase',
+    supplierShipmentId: bS1.id, items: [{ productId: pBox.id, unit: '箱', qty: 4, sourceLine: 0 }],
+  }, h.token);
+  assert.equal(edited.supplierShipmentId, bS1.id);
+  await h.ok('POST', `/api/stockdocs/${pendDoc.id}/approve`, {}, h.token);
+  const smBox = await h.ok('GET', `/api/supplier-shipments/po-summary/${poBox.id}`, undefined, h.token);
+  assert.equal(smBox.receivedQty, 40);
+  assert.equal(smBox.shipmentReceivedQty, 40);
+  assert.equal(smBox.directReceivedQty, 0);
+  assert.equal(smBox.arrivedPendingStockInQty, 30);
+  assert.equal(smBox.unshippedQty, 30);
+  assert.equal(smBox.discrepancyQty, 0);
+  // Voiding approved doc restores arrivedPendingStockInQty=70
+  await h.ok('POST', `/api/stockdocs/${pendDoc.id}/void`, { reason: '测试作废' }, h.token);
+  const smBoxVoid = await h.ok('GET', `/api/supplier-shipments/po-summary/${poBox.id}`, undefined, h.token);
+  assert.equal(smBoxVoid.receivedQty, 0);
+  assert.equal(smBoxVoid.arrivedPendingStockInQty, 70);
+  assert.equal(smBoxVoid.unshippedQty, 30);
+  assert.equal(smBoxVoid.discrepancyQty, 0);
+
+  // === Case 4: Legacy doc without shipmentAttribution -> flagged ambiguous & reconciled to S1=40 revealing true shortage 10 ===
+  await h.ok('PUT', '/api/settings', { docApprove: { in: false, out: false } }, h.token);
+  const pLg = await h.ok('POST', '/api/products', { sku: 'Z0731-LEG', name: '历史歧义核对品', unit: '件', cost: 10 }, h.token);
+  const poLg = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-30', items: [{ productId: pLg.id, qty: 100, price: 10 }] }, h.token);
+  const lgS1 = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poLg.id, shipDate: '2026-12-30',
+    items: [{ poLineIndex: 0, shippedQty: 40 }],
+    packages: [{ trackingNo: 'Z0731-LG1', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  const lgS2 = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poLg.id, shipDate: '2026-12-30',
+    items: [{ poLineIndex: 0, shippedQty: 30 }],
+    packages: [{ trackingNo: 'Z0731-LG2', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  await h.ok('POST', `/api/inbound-parcels/${lgS1.parcelIds[0]}/confirm`, { stationId: st.id, entryMode: 'self', receiver: '仓管', pieces: 1 }, h.token);
+  await h.ok('POST', `/api/inbound-parcels/${lgS2.parcelIds[0]}/confirm`, { stationId: st.id, entryMode: 'self', receiver: '仓管', pieces: 1 }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poLg.id}/inbound`, { wh: whId, date: '2026-12-30', items: [{ productId: pLg.id, qty: 30 }] }, h.token);
+  const bkLg = await h.ok('GET', '/api/backup', undefined, h.token);
+  const bkLgDoc = bkLg.data.stockDocs.find(d => d.srcOrderId === poLg.id && d.dir === 'in' && d.status === '正常');
+  assert.ok(bkLgDoc, 'expected active legacy doc');
+  delete bkLgDoc.shipmentAttribution;
+  await h.ok('POST', '/api/restore', bkLg, h.token);
+  const attrLg = await h.ok('GET', `/api/supplier-shipments/po-attribution/${poLg.id}`, undefined, h.token);
+  assert.equal(attrLg.hasAmbiguous, true, 'legacy ambiguous doc must be flagged');
+  const attrLgDoc = attrLg.docs.find(d => d.id === bkLgDoc.id);
+  assert.equal(attrLgDoc?.isAmbiguous, true);
+  const recLg = await h.ok('POST', '/api/supplier-shipments/reconcile-attribution', {
+    docId: bkLgDoc.id, mode: 'shipment', supplierShipmentId: lgS1.id, note: '历史单确认归属S1，少收10件',
+  }, h.token);
+  assert.equal(recLg.poSummary.attributionUncertain, false);
+  assert.equal(recLg.poSummary.discrepancyQty, 10, 'binding 30 onto S1(40) must reveal real shortage 10');
+  assert.equal(recLg.poSummary.shipmentReceivedQty, 30);
+  assert.equal(recLg.poSummary.directReceivedQty, 0);
+  assert.equal((await h.ok('GET', '/api/data', undefined, h.token)).data.products.find(p => p.id === pLg.id).stock, 30, 'stock must remain 30');
+});
