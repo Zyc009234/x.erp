@@ -626,3 +626,70 @@ test('11. Legacy backup WITH real imported stockDocs/batches but WITHOUT batchIm
   assert.equal((await req('POST', '/api/products/import', { rows, importMode: 'batch', stockAction: 'opening' }, adminToken)).status, 200);
 });
 
+test('12. R3: multi-date single-tx legacy backup without receipts detects full group; separate historical imports trigger manual-review overlap warning without guessing', async t => {
+  const { req, adminToken } = await startServer(t);
+  const multiDateRows = [
+    { sku: 'MD-01', name: '跨日记账品A', spec: 'S1', unit: '件', batchNo: 'MD-B1', bookDate: '2026-01-10', inDate: '2026-01-10', cost: 20, stock: 5 },
+    { sku: 'MD-02', name: '跨日记账品B', spec: 'S2', unit: '件', batchNo: 'MD-B2', bookDate: '2026-01-15', inDate: '2026-01-15', cost: 30, stock: 3 },
+  ];
+  const imp1 = await req('POST', '/api/products/import', { rows: multiDateRows, importMode: 'batch', stockAction: 'inbound' }, adminToken);
+  assert.equal(imp1.status, 200, imp1.text);
+  assert.equal(imp1.data.docNos.length, 2, 'multi-date import creates 2 stockDocs');
+  const bak1 = (await req('GET', '/api/backup', undefined, adminToken)).data;
+  delete bak1.batchImportReceipts;
+  // Also simulate slight timestamp jitter within 5s in one transaction
+  const docs1 = bak1.data.stockDocs.filter(d => imp1.data.docNos.includes(d.no));
+  assert.equal(docs1.length, 2);
+  assert.equal(docs1[0].createdAt, docs1[1].createdAt, 'same-tx stockDocs must share createdAt');
+
+  // Part A: Restore receipt-less multi-date backup -> re-upload reordered file -> detected as stock_docs_history with BOTH docNos!
+  assert.equal((await req('POST', '/api/restore', bak1, adminToken)).status, 200);
+  const pvA = await req('POST', '/api/products/import/preview', { rows: [multiDateRows[1], multiDateRows[0]], importMode: 'batch', stockAction: 'inbound' }, adminToken);
+  assert.ok(pvA.data.alreadyImported, 'multi-date single-tx group without receipts MUST be detected');
+  assert.equal(pvA.data.alreadyImported.matchedBy, 'stock_docs_history');
+  assert.equal(pvA.data.canConfirm, false);
+  assert.equal(pvA.data.alreadyImported.docNos.length, 2);
+  for (const dn of imp1.data.docNos) assert.ok(pvA.data.alreadyImported.docNos.includes(dn), `missing ${dn}`);
+  assert.equal((await req('POST', '/api/products/import', { rows: multiDateRows, importMode: 'batch', stockAction: 'inbound' }, adminToken)).status, 409);
+  assert.equal((await req('POST', '/api/products/import', { rows: multiDateRows, importMode: 'batch', stockAction: 'inbound', allowReimport: true }, adminToken)).status, 200);
+
+  // Part B: Two genuinely separate imports 5 days apart (without receipts) -> combined upload triggers manual-review overlap (NOT falsely merged as one batch!)
+  const s2 = await startServer(t);
+  const rA = { sku: 'SEP-01', name: '独立导入品A', spec: 'X1', unit: '件', batchNo: 'SEP-B1', bookDate: '2026-02-01', inDate: '2026-02-01', cost: 10, stock: 2 };
+  const rB = { sku: 'SEP-02', name: '独立导入品B', spec: 'X2', unit: '件', batchNo: 'SEP-B2', bookDate: '2026-02-06', inDate: '2026-02-06', cost: 15, stock: 4 };
+  assert.equal((await s2.req('POST', '/api/products/import', { rows: [rA], importMode: 'batch', stockAction: 'inbound' }, s2.adminToken)).status, 200);
+  assert.equal((await s2.req('POST', '/api/products/import', { rows: [rB], importMode: 'batch', stockAction: 'inbound' }, s2.adminToken)).status, 200);
+  const bak2 = (await s2.req('GET', '/api/backup', undefined, s2.adminToken)).data;
+  delete bak2.batchImportReceipts;
+  const dA = bak2.data.stockDocs.find(d => d.date === '2026-02-01');
+  const dB = bak2.data.stockDocs.find(d => d.date === '2026-02-06');
+  dA.createdAt = '2026-02-01T10:00:00.000Z';
+  dB.createdAt = '2026-02-06T10:00:00.000Z';
+  assert.equal((await s2.req('POST', '/api/restore', bak2, s2.adminToken)).status, 200);
+
+  const pvSep = await s2.req('POST', '/api/products/import/preview', { rows: [rA, rB], importMode: 'batch', stockAction: 'inbound' }, s2.adminToken);
+  assert.ok(pvSep.data.alreadyImported, 'combined separate-import rows must trigger overlap warning');
+  assert.equal(pvSep.data.alreadyImported.matchedBy, 'stock_docs_multi_doc_overlap');
+  assert.equal(pvSep.data.alreadyImported.uncertainGroup, true);
+  assert.equal(pvSep.data.canConfirm, false);
+  assert.equal(pvSep.data.alreadyImported.docNos.length, 2);
+  const commitSep = await s2.req('POST', '/api/products/import', { rows: [rA, rB], importMode: 'batch', stockAction: 'inbound' }, s2.adminToken);
+  assert.equal(commitSep.status, 409);
+  assert.match(commitSep.data.error, /无法确认是否为同一批次导入/);
+
+  // Part C: 1 matching historical row + 1 brand-new row MUST NOT be blocked
+  const rNew = { sku: 'SEP-NEW', name: '全新商品', spec: 'X3', unit: '件', batchNo: 'SEP-B3', bookDate: '2026-02-10', inDate: '2026-02-10', cost: 25, stock: 7 };
+  const pvMix = await s2.req('POST', '/api/products/import/preview', { rows: [rA, rNew], importMode: 'batch', stockAction: 'inbound' }, s2.adminToken);
+  assert.equal(pvMix.data.alreadyImported, null);
+  assert.equal(pvMix.data.canConfirm, true);
+
+  // Part D: Dateless docs on different dates MUST NOT cluster into stock_docs_history (only uncertain overlap)
+  const bak3 = JSON.parse(JSON.stringify(bak2));
+  for (const d of bak3.data.stockDocs) delete d.createdAt;
+  assert.equal((await s2.req('POST', '/api/restore', bak3, s2.adminToken)).status, 200);
+  const pvNoTs = await s2.req('POST', '/api/products/import/preview', { rows: [rA, rB], importMode: 'batch', stockAction: 'inbound' }, s2.adminToken);
+  assert.ok(pvNoTs.data.alreadyImported);
+  assert.equal(pvNoTs.data.alreadyImported.matchedBy, 'stock_docs_multi_doc_overlap');
+  assert.equal(pvNoTs.data.alreadyImported.uncertainGroup, true);
+});
+

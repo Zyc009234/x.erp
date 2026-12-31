@@ -8639,6 +8639,7 @@ function importProductsBatch(ctx, opts = {}) {
       uniqueSkus: Number.isFinite(Number(r.uniqueSkus)) ? Number(r.uniqueSkus) : undefined,
       batchRowsPosted: Number.isFinite(Number(r.batchRowsPosted)) ? Number(r.batchRowsPosted) : undefined,
       totalQty: Number.isFinite(Number(r.totalQty)) ? Number(r.totalQty) : undefined,
+      ...(r.uncertainGroup ? { uncertainGroup: true } : {}),
       matchedBy,
     } : null;
 
@@ -8690,7 +8691,16 @@ function importProductsBatch(ctx, opts = {}) {
             const itAgeKey = itAgeKnownFalse ? 'UNK' : (itOrigD ? (itAgeEst && itAgeBucket ? `B:${itAgeBucket}` : `D:${itOrigD}`) : '');
             const itDocDate = dDate || String(bMeta?.inDate || '').slice(0, 10);
             const coreKey = JSON.stringify([itSku, dWh, itBatch, itQty, itCost, itProdDate, itExpDate, itSrcNo]);
-            histItems.push({ coreKey, itDocDate, itHasExplicitAge, itAgeKey });
+            histItems.push({
+              coreKey,
+              itDocDate,
+              itHasExplicitAge,
+              itAgeKey,
+              docId: doc.id,
+              docNo: doc.no,
+              docCreatedAt: String(doc.createdAt || ''),
+              docOperator: String(doc.creator || doc.operator || ''),
+            });
           }
         }
         return histItems;
@@ -8803,28 +8813,62 @@ function importProductsBatch(ctx, opts = {}) {
           return stockAction === 'opening' ? isOp : (d.type !== '期初入库');
         });
         const candGroups = [];
-        const batchGroupMap = new Map();
+        const tsBuckets = new Map();
+        const datelessBuckets = new Map();
         for (const d of eligibleDocs) {
           candGroups.push([d]);
           const rem = String(d.remark || '');
           if (rem.includes('按批次导入') || rem.includes('批量导入')) {
-            const gk = JSON.stringify([String(d.date || '').slice(0, 10), String(d.operator || ''), String(d.type || ''), String(d.createdAt || '').slice(0, 19)]);
-            if (!batchGroupMap.has(gk)) batchGroupMap.set(gk, []);
-            batchGroupMap.get(gk).push(d);
+            const creatorKey = String(d.creatorId || d.creator || d.operator || '');
+            const typeKey = String(d.type || '');
+            const ca = String(d.createdAt || '');
+            const caMs = ca.includes('T') ? Date.parse(ca) : NaN;
+            if (Number.isFinite(caMs)) {
+              const bk = JSON.stringify([creatorKey, typeKey]);
+              if (!tsBuckets.has(bk)) tsBuckets.set(bk, []);
+              tsBuckets.get(bk).push({ d, caMs });
+            } else {
+              const gk = JSON.stringify([String(d.date || '').slice(0, 10), creatorKey, typeKey, ca]);
+              if (!datelessBuckets.has(gk)) datelessBuckets.set(gk, []);
+              datelessBuckets.get(gk).push(d);
+            }
           }
         }
-        for (const grp of batchGroupMap.values()) {
+        // Tier 1a: cluster full-ISO-timestamp batch-import docs within 5000 ms (handles multi-date single-tx imports)
+        for (const arr of tsBuckets.values()) {
+          arr.sort((a, b) => a.caMs - b.caMs);
+          let cluster = [];
+          for (const item of arr) {
+            if (!cluster.length || (item.caMs - cluster[cluster.length - 1].caMs) <= 5000) {
+              cluster.push(item);
+            } else {
+              if (cluster.length > 1) candGroups.push(cluster.map(x => x.d));
+              cluster = [item];
+            }
+          }
+          if (cluster.length > 1) candGroups.push(cluster.map(x => x.d));
+        }
+        // Tier 1b: dateless/date-only docs only cluster strictly on the same date (never guess cross-date)
+        for (const grp of datelessBuckets.values()) {
           if (grp.length > 1) candGroups.push(grp);
         }
         for (const grpDocs of candGroups) {
           const histItems = buildHistItemsFromDocs(grpDocs);
           if (histItems.length !== incomingPosRows.length) continue;
-          const gDays = new Set(grpDocs.map(d => String(d.date || '').slice(0, 10)).filter(isDate));
+          const gDays = new Set();
+          for (const d of grpDocs) {
+            const dd = String(d.date || '').slice(0, 10);
+            const caUtc = String(d.createdAt || '').slice(0, 10);
+            const caLoc = localDayFromIso(d.createdAt);
+            if (isDate(dd)) gDays.add(dd);
+            if (isDate(caUtc)) gDays.add(caUtc);
+            if (isDate(caLoc)) gDays.add(caLoc);
+          }
           if (matchHistItemsToIncoming(histItems, gDays)) {
             alreadyImported = normReceipt({
               key: '',
               importedAt: String(grpDocs[0].createdAt || grpDocs[0].date || ''),
-              operator: String(grpDocs[0].operator || ''),
+              operator: String(grpDocs[0].creator || grpDocs[0].operator || ''),
               stockAction,
               docNos: grpDocs.map(d => d.no),
               rowCount: incomingPosRows.length,
@@ -8832,6 +8876,71 @@ function importProductsBatch(ctx, opts = {}) {
               totalQty: round4(incomingPosRows.reduce((s, r) => s + r.qtyInBase, 0)),
             }, 'stock_docs_history');
             break;
+          }
+        }
+        // Tier 2: conservative cross-doc overlap manual-review warning (do NOT guess-merge as one batch)
+        if (!alreadyImported && eligibleDocs.length >= 2) {
+          const allHist = buildHistItemsFromDocs(eligibleDocs);
+          const histByCore = new Map();
+          for (const hi of allHist) {
+            if (!histByCore.has(hi.coreKey)) histByCore.set(hi.coreKey, []);
+            histByCore.get(hi.coreKey).push(hi);
+          }
+          const incByCore = new Map();
+          for (const r of incomingPosRows) {
+            const coreKey = JSON.stringify([r.normSku, r.whId, r.batchGenerated ? '__AUTO_MISSING_BATCH__' : r.origBatchNo, r.qtyInBase, r.costKnown ? r.costInBase : 'UNK', r.prodDate, r.expDate, r.sourceDocNo]);
+            if (!incByCore.has(coreKey)) incByCore.set(coreKey, []);
+            incByCore.get(coreKey).push(r);
+          }
+          const dateCompatOverlap = (r, hi) => {
+            if (r.bookDateExplicit && hi.itDocDate !== r.bookDate) return false;
+            if (r.ageOriginExplicit && r.ageOriginKey && r.ageOriginKey !== 'UNK') {
+              if (hi.itHasExplicitAge) return hi.itAgeKey === r.ageOriginKey;
+              return !!(r.origInDate && hi.itDocDate === r.origInDate);
+            }
+            if (!r.bookDateExplicit && (!r.ageOriginExplicit || r.ageOriginKey === 'UNK')) {
+              if (hi.itAgeKey === 'UNK') return true;
+              if (!hi.docCreatedAt) return true;
+              const hiDays = new Set([String(hi.docCreatedAt).slice(0, 10), localDayFromIso(hi.docCreatedAt)].filter(isDate));
+              if (!hiDays.size || hiDays.has(hi.itDocDate)) return true;
+              return false;
+            }
+            return true;
+          };
+          let allMatched = true;
+          const matchedDocNos = new Set();
+          for (const [ck, incArr] of incByCore.entries()) {
+            const histArr = histByCore.get(ck);
+            if (!histArr || histArr.length < incArr.length) { allMatched = false; break; }
+            const matched = new Array(histArr.length).fill(-1);
+            const dfs = (u, seen) => {
+              for (let v = 0; v < histArr.length; v++) {
+                if (seen[v] || !dateCompatOverlap(incArr[u], histArr[v])) continue;
+                seen[v] = true;
+                if (matched[v] === -1 || dfs(matched[v], seen)) { matched[v] = u; return true; }
+              }
+              return false;
+            };
+            for (let u = 0; u < incArr.length; u++) {
+              if (!dfs(u, new Array(histArr.length).fill(false))) { allMatched = false; break; }
+            }
+            if (!allMatched) break;
+            for (let v = 0; v < histArr.length; v++) {
+              if (matched[v] !== -1 && histArr[v].docNo) matchedDocNos.add(histArr[v].docNo);
+            }
+          }
+          if (allMatched && matchedDocNos.size >= 2) {
+            alreadyImported = normReceipt({
+              key: '',
+              importedAt: '',
+              operator: '',
+              stockAction,
+              docNos: [...matchedDocNos],
+              rowCount: incomingPosRows.length,
+              batchRowsPosted: incomingPosRows.length,
+              totalQty: round4(incomingPosRows.reduce((s, r) => s + r.qtyInBase, 0)),
+              uncertainGroup: true,
+            }, 'stock_docs_multi_doc_overlap');
           }
         }
       }
@@ -8934,8 +9043,11 @@ function importProductsBatch(ctx, opts = {}) {
     }
 
     if (blockingReimp) {
-      const repAt = alreadyImported.importedAt ? String(alreadyImported.importedAt).slice(0, 19).replace('T', ' ') : '历史版本';
       const repDocs = (alreadyImported.docNos || []).length ? alreadyImported.docNos.join('、') : '无入库单';
+      if (alreadyImported.matchedBy === 'stock_docs_multi_doc_overlap') {
+        fail(`检测到本次导入的全部明细均已在多张历史入库单中存在（单号：${repDocs}），因缺少历史导入回执无法确认是否为同一批次导入，请人工核对后如确属独立来源再勾选确认再次导入`, 409);
+      }
+      const repAt = alreadyImported.importedAt ? String(alreadyImported.importedAt).slice(0, 19).replace('T', ' ') : '历史版本';
       const repSrc = (alreadyImported.matchedBy === 'legacy_docs' || alreadyImported.matchedBy === 'stock_docs_history') ? '（历史单据升级核对匹配）' : (alreadyImported.matchedBy === 'legacy_key' ? '（历史导入记录匹配）' : '');
       fail(`检测到完全相同的批次导入已于 ${repAt} 提交过${repSrc}（单号：${repDocs}），请勿重复入库；如确属独立来源请勾选确认再次导入`, 409);
     }
@@ -9001,6 +9113,7 @@ function importProductsBatch(ctx, opts = {}) {
         if (!byGroup.has(gk)) byGroup.set(gk, { whId: r.whId, bookDate: r.bookDate, rows: [] });
         byGroup.get(gk).rows.push(r);
       }
+      const batchCreatedAt = new Date().toISOString();
       for (const grp of byGroup.values()) {
         const docNo = nextNo(DOC.in);
         const docId = uid();
@@ -9070,7 +9183,7 @@ function importProductsBatch(ctx, opts = {}) {
           status: '正常',
           creator: ctx.user.name,
           creatorId: ctx.user.id,
-          createdAt: new Date().toISOString(),
+          createdAt: batchCreatedAt,
           printCount: 0,
         });
         docNos.push(docNo);
