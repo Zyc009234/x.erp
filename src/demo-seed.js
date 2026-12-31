@@ -565,7 +565,7 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
   const sdOut1No = tagNo('CK', 1);
   pushStock({ id: 'demo_sl_out1', date: dOut1, productId: 'demo_p3', wh: 'w1', kind: '其他出库', qty: -4, ref: sdOut1No, note: '车间领用示例' });
 
-  // Grain Purchase In & Sale Out (keeps demo_p7 stock=800kg, costLayer=800*1.2=960)
+  // Grain Purchase In & Sale Out (demo_p7 base unit=斤; 1000kg=2000斤 in, 200kg=400斤 out -> stock=1600斤, costLayer=1600*1.2=1920)
   const grain1No = tagNo('GR', 1);
   const grain2No = tagNo('GR', 2);
   const sdGr1No = tagNo('RK', 4);
@@ -573,10 +573,10 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
   const dGrain2 = dAgo(3);
   const rep1No = tagNo('WX', 1);
   const rep2No = tagNo('WX', 2);
-  const dRep1 = dAgo(11);
-  const dRep2 = dAgo(2);
-  pushStock({ id: 'demo_sl_gr1', date: dGrain1, productId: 'demo_p7', wh: 'w1', kind: '其他入库', qty: 1000, unitCost: 1.2, ref: grain1No, note: '粮食收购示例入库' });
-  pushStock({ id: 'demo_sl_gr2', date: dGrain2, productId: 'demo_p7', wh: 'w1', kind: '其他出库', qty: -200, unitCost: 1.2, ref: grain2No, note: '粮食销售出库示例' });
+  const dRep1 = dGl4;
+  const dRep2 = td;
+  pushStock({ id: 'demo_sl_gr1', date: dGrain1, productId: 'demo_p7', wh: 'w1', kind: '农产品收购', qty: 2000, unitCost: 1.2, ref: grain1No, note: '粮食收购示例入库（1000kg=2000斤）' });
+  pushStock({ id: 'demo_sl_gr2', date: dGrain2, productId: 'demo_p7', wh: 'w1', kind: '销售出库', qty: -400, unitCost: 1.2, ref: grain2No, note: '粮食销售出库示例（200kg=400斤）' });
 
   // Sales Orders
   const so1No = tagNo('SO', 1);
@@ -695,16 +695,16 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       remark: '销售出库示例', operator: '示例-赵仓管', createdAt: dSo2,
     },
     {
-      id: 'demo_sd_gr1', no: sdGr1No, dir: 'in', type: '其他入库', date: dGrain1, wh: 'w1', storeId: 'w1', status: '正常',
-      srcNo: grain1No,
-      items: [{ productId: 'demo_p7', qty: 1000, price: 1.2, cost: 1.2 }],
-      remark: '粮食收购示例入库', operator: '示例-赵仓管', createdAt: dGrain1,
+      id: 'demo_sd_gr1', no: sdGr1No, dir: 'in', type: '农产品收购', date: dGrain1, wh: 'w1', storeId: 'w1', status: '正常',
+      srcOrderId: 'demo_grain_1', srcOrderNo: grain1No, srcOrderKind: 'grain', srcNo: grain1No,
+      items: [{ productId: 'demo_p7', unit: '斤', qty: 2000, price: 1.2, cost: 1.2 }],
+      remark: '粮食收购示例入库（1000kg=2000斤）', operator: '示例-赵仓管', createdAt: dGrain1,
     },
     {
-      id: 'demo_sd_gr2', no: sdGr2No, dir: 'out', type: '其他出库', date: dGrain2, wh: 'w1', storeId: 'w1', status: '正常',
-      srcNo: grain2No,
-      items: [{ productId: 'demo_p7', qty: 200, price: 1.2, cost: 1.2 }],
-      remark: '粮食销售出库示例', operator: '示例-赵仓管', createdAt: dGrain2,
+      id: 'demo_sd_gr2', no: sdGr2No, dir: 'out', type: '销售出库', date: dGrain2, wh: 'w1', storeId: 'w1', status: '正常',
+      srcOrderId: 'demo_grain_2', srcOrderNo: grain2No, srcOrderKind: 'grain', srcNo: grain2No,
+      items: [{ productId: 'demo_p7', unit: '斤', qty: 400, price: 1.2, cost: 1.2, sale: 1.4 }],
+      remark: '粮食销售出库示例（200kg=400斤）', operator: '示例-赵仓管', createdAt: dGrain2,
     },
   ];
 
@@ -1144,22 +1144,22 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       id: 'demo_grain_1', no: grain1No, dir: 'in', date: dGrain1,
       partyType: 'supplier', partyId: 'demo_s3', farmerName: '示例-丰年农业合作社', farmerPhone: '13800002003',
       productId: 'demo_p7', productName: '示例-示范区优质小麦', wh: 'w1', storeId: 'w1',
-      weightUnit: 'kg', unit: 'kg',
+      weightUnit: 'kg', unit: 'kg', priceUnit: '元/kg', stockQty: 2000, stockUnit: '斤',
       grossWeight: 1200, tareWeight: 200, rawNet: 1000, netWeight: 1000, qty: 1000,
-      moisture: 12.5, impurity: 0.5, unitPrice: 1.2, baseUnitPrice: 1.2, unitCost: 1.2, amount: 1200, totalAmount: 1200, paid: 0,
+      moisture: 12.5, impurity: 0.5, unitPrice: 2.4, baseUnitPrice: 2.4, unitCost: 1.2, grossAmount: 2400, amount: 2400, totalAmount: 2400, paid: 0,
       stockDocId: 'demo_sd_gr1', stockDocNo: sdGr1No,
-      plateNo: '示例A·00001', status: '正常', remark: '虚构粮食过磅入库示例', createdAt: dGrain1,
+      plateNo: '示例A·00001', status: '正常', remark: '虚构粮食过磅入库示例（1000kg=2000斤，2.4元/kg=1.2元/斤）', createdAt: dGrain1,
     },
     {
       id: 'demo_grain_2', no: grain2No, dir: 'out', date: dGrain2,
       partyType: 'customer', partyId: 'demo_c1', farmerName: '示例-丰收粮站', stationName: '示例-丰收粮站',
       vehicleId: 'demo_gv_1', plateNo: '示例A·00001', driverName: '示例-司机甲', driverPhone: '13800004001',
       productId: 'demo_p7', productName: '示例-示范区优质小麦', wh: 'w1', storeId: 'w1',
-      weightUnit: 'kg', unit: 'kg',
+      weightUnit: 'kg', unit: 'kg', priceUnit: '元/kg', stockQty: 400, stockUnit: '斤',
       grossWeight: 400, tareWeight: 200, rawNet: 200, netWeight: 200, qty: 200,
-      moisture: 12.5, impurity: 0.5, unitPrice: 1.4, baseUnitPrice: 1.4, unitCost: 1.2, amount: 280, totalAmount: 280, paid: 0,
+      moisture: 12.5, impurity: 0.5, unitPrice: 2.8, baseUnitPrice: 2.8, unitCost: 1.2, grossAmount: 560, amount: 560, totalAmount: 560, paid: 0,
       stockDocId: 'demo_sd_gr2', stockDocNo: sdGr2No,
-      freightPayer: '公司支付', status: '正常', remark: '虚构粮食出库销售示例', createdAt: dGrain2,
+      freightPayer: '公司支付', status: '正常', remark: '虚构粮食出库销售示例（200kg=400斤，2.8元/kg=1.4元/斤）', createdAt: dGrain2,
     },
   ];
   const grainTransports = [
@@ -1194,9 +1194,9 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       transportId: 'demo_gtr_1', transportNo: tagNo('YS', 1),
       productId: 'demo_p7', productName: '示例-示范区优质小麦', unit: 'kg', wh: 'w1',
       customerName: '示例-丰收粮站', stationName: '示例-丰收粮站', saleMode: 'single',
-      outWeight: 200, stationWeight: 200, diffWeight: 0, stationPrice: 1.4,
+      outWeight: 200, stationWeight: 200, diffWeight: 0, stationPrice: 2.8,
       freightFee: 200, otherFee: 0, freightPayer: '公司支付', allocations: [],
-      totalAmount: 280, prepaidAmount: 0, remainingAmount: 280,
+      totalAmount: 560, prepaidAmount: 0, remainingAmount: 560,
       note: '虚构粮站确认单示例（待审核）',
       creator: adminName, creatorId: adminUserId, createdAt: stamp(dGrain2),
     },
@@ -1215,8 +1215,8 @@ function buildDemoDataset({ todayStr, adminUserId = 'u_admin', adminName = '管�
       id: 'demo_gset_1', no: tagNo('LS', 1), status: '待审核', date: dGrain1, dir: 'in',
       title: '示例-客户收购汇总结算单（1笔）',
       docIds: ['demo_grain_1'], docNos: [grain1No],
-      stationWeight: 1000, stationPrice: 1.2, deductPct: 0, allocations: [],
-      totalAmount: 1200, prepaidAmount: 0, remainingAmount: 1200, paid: 0,
+      stationWeight: 1000, stationPrice: 2.4, deductPct: 0, allocations: [],
+      totalAmount: 2400, prepaidAmount: 0, remainingAmount: 2400, paid: 0,
       note: '虚构粮食汇总结算单示例（待审核）',
       creator: adminName, creatorId: adminUserId, createdAt: stamp(dGrain1),
     },

@@ -304,8 +304,9 @@ test('T1: Fresh portal install creates clean formal ledger + coherent reconciled
   assert.equal(deliv.amount, 60);
   const sealLog = dd.adminSealLogs.find(x => x.id === 'demo_seallog_1');
   assert.equal(sealLog.useType, '现场盖章');
-  // Verify grain stock reconciled (1000 in - 200 out = 800) & partyPayment fully applied & landedCost zero delta
-  assert.equal(dd.products.find(x => x.id === 'demo_p7').stock, 800);
+  // Verify grain stock reconciled (1000kg=2000斤 in - 200kg=400斤 out = 1600斤) & partyPayment fully applied & landedCost zero delta
+  assert.equal(dd.products.find(x => x.id === 'demo_p7').unit, '斤');
+  assert.equal(dd.products.find(x => x.id === 'demo_p7').stock, 1600);
   assert.equal(dd.partyPayments.find(x => x.id === 'demo_pp_1').appliedOrderId, 'demo_so_1');
   const lcaList = await ok(p.base, login.token, 'GET', '/api/landed-cost-adjustments');
   assert.ok(Array.isArray(lcaList) && lcaList.some(x => x.id === 'demo_lca_1' && x.delta === 0));
@@ -525,20 +526,46 @@ test('R2: Demo ledger grain stockDocs, repair finance/GL parity, landed-cost lin
   assert.equal(st.canClear, true);
 
   const d = (await ok(s.base, l.token, 'GET', '/api/data')).data;
-  // 1) Grain docs link to real stockDocs with unitCost=1.2
+  // 1) Grain docs link to real stockDocs with base unit 斤 (1000kg=2000斤 in, 200kg=400斤 out -> 1600斤) & unitCost=1.2/斤
+  const p7 = d.products.find(x => x.id === 'demo_p7');
   const gr1 = d.grainDocs.find(x => x.id === 'demo_grain_1');
   const gr2 = d.grainDocs.find(x => x.id === 'demo_grain_2');
   const sdGr1 = d.stockDocs.find(x => x.id === 'demo_sd_gr1');
   const sdGr2 = d.stockDocs.find(x => x.id === 'demo_sd_gr2');
-  assert.ok(gr1 && gr2 && sdGr1 && sdGr2);
+  assert.ok(p7 && gr1 && gr2 && sdGr1 && sdGr2);
+  assert.equal(p7.unit, '斤');
+  assert.equal(p7.stock, 1600);
   assert.equal(gr1.stockDocId, 'demo_sd_gr1');
   assert.equal(gr2.stockDocId, 'demo_sd_gr2');
+  assert.equal(gr1.stockQty, 2000);
+  assert.equal(gr1.stockUnit, '斤');
+  assert.equal(gr1.unitPrice, 2.4);
+  assert.equal(gr1.totalAmount, 2400);
   assert.equal(gr1.unitCost, 1.2);
+  assert.equal(gr2.stockQty, 400);
+  assert.equal(gr2.stockUnit, '斤');
+  assert.equal(gr2.unitPrice, 2.8);
+  assert.equal(gr2.totalAmount, 560);
   assert.equal(gr2.unitCost, 1.2);
   assert.equal(sdGr1.status, '正常');
+  assert.equal(sdGr1.type, '农产品收购');
+  assert.equal(sdGr1.srcOrderId, 'demo_grain_1');
+  assert.equal(sdGr1.srcOrderNo, gr1.no);
+  assert.equal(sdGr1.srcOrderKind, 'grain');
+  assert.equal(sdGr1.items[0].unit, '斤');
+  assert.equal(sdGr1.items[0].qty, 2000);
+  assert.equal(sdGr1.items[0].price, 1.2);
   assert.equal(sdGr2.status, '正常');
+  assert.equal(sdGr2.type, '销售出库');
+  assert.equal(sdGr2.srcOrderId, 'demo_grain_2');
+  assert.equal(sdGr2.srcOrderNo, gr2.no);
+  assert.equal(sdGr2.srcOrderKind, 'grain');
+  assert.equal(sdGr2.items[0].unit, '斤');
+  assert.equal(sdGr2.items[0].qty, 400);
+  assert.equal(sdGr2.items[0].price, 1.2);
+  assert.equal(sdGr2.items[0].sale, 1.4);
 
-  // 2) Standard repair fields + finance + GL reconciliation
+  // 2) Standard repair fields + finance + GL reconciliation (same month/date, never cross-month!)
   const rep1 = d.repairOrders.find(x => x.id === 'demo_rep_1');
   const rep2 = d.repairOrders.find(x => x.id === 'demo_rep_2');
   assert.equal(rep1.deviceName, '示例-伺服控制器 S200');
@@ -550,7 +577,15 @@ test('R2: Demo ledger grain stockDocs, repair finance/GL parity, landed-cost lin
   assert.equal(rep2.serviceTotal, 180);
   assert.equal(rep2.paid, 0);
   const finRep1 = d.finance.find(x => x.id === 'demo_fin_rep1');
+  const bk = (await ok(s.base, l.token, 'GET', '/api/backup')).data;
+  const glv8 = bk.glVouchers.find(x => x.id === 'demo_glv_8');
+  const glPer = bk.glPeriods[0];
   assert.ok(finRep1 && finRep1.category === '维修收款' && finRep1.amount === 380 && finRep1.ref === rep1.no);
+  assert.ok(glv8 && glPer);
+  assert.equal(rep1.date, finRep1.date);
+  assert.equal(finRep1.date, glv8.date);
+  assert.equal(glv8.date, glv8.originalDate);
+  assert.ok(glv8.date >= glPer.start && glv8.date <= glPer.end, `glv8 date ${glv8.date} outside ${glPer.start}..${glPer.end}`);
 
   // 3) Landed cost adjustment matches demo_po_1 & demo_sd_po1 (both lines, exact SKUs, 0 freight)
   const lcaList = await ok(s.base, l.token, 'GET', '/api/landed-cost-adjustments');
@@ -568,6 +603,57 @@ test('R2: Demo ledger grain stockDocs, repair finance/GL parity, landed-cost lin
   // 4) Interactive demo workflows succeed without relaxing server validation
   const appRet = await req(s.base, l.token, 'POST', '/api/grain-returns/demo_gret_1/approve', {});
   assert.equal(appRet.status, 200, JSON.stringify(appRet.data));
-  const payGr2 = await req(s.base, l.token, 'POST', '/api/graindocs/demo_grain_2/pay', { amount: 280, account: 'demo_acct_bank', date: gr2.date });
+  const afterRet = (await ok(s.base, l.token, 'GET', '/api/data')).data;
+  assert.equal(afterRet.products.find(x => x.id === 'demo_p7').stock, 1640, 'after 20kg (40斤) return wheat stock must be 1640斤');
+  // Verify production guard is NOT relaxed: reversing 2000斤 acquisition when only 1640斤 remains must be blocked (400)
+  const editGr1 = await req(s.base, l.token, 'PUT', '/api/graindocs/demo_grain_1', {
+    ...gr1,
+    remark: '虚构粮食过磅入库示例-编辑核对',
+  });
+  assert.equal(editGr1.status, 400, JSON.stringify(editGr1.data));
+  assert.match(editGr1.data?.error || '', /库存不足.*2000.*1640/);
+  assert.equal((await ok(s.base, l.token, 'GET', '/api/data')).data.products.find(x => x.id === 'demo_p7').stock, 1640);
+  const payGr2 = await req(s.base, l.token, 'POST', '/api/graindocs/demo_grain_2/pay', { amount: 560, account: 'demo_acct_bank', date: gr2.date });
   assert.equal(payGr2.status, 200, JSON.stringify(payGr2.data));
+});
+
+test('Z 2027-01-01 00:17: cross-year & cross-month synthetic date matrix keeps repair/finance/GL aligned & balanced without clock changes', async () => {
+  const { buildDemoDataset } = await import('../src/demo-seed.js');
+  for (const todayStr of ['2026-12-31', '2027-01-01', '2027-01-03', '2027-03-15']) {
+    const ds = buildDemoDataset({ todayStr, adminUserId: 'u_admin', adminName: '管理员' });
+    const d = ds.data || ds.cols || ds;
+    const rep1 = d.repairOrders.find(x => x.id === 'demo_rep_1');
+    const rep2 = d.repairOrders.find(x => x.id === 'demo_rep_2');
+    const finRep1 = d.finance.find(x => x.id === 'demo_fin_rep1');
+    const glv8 = d.glVouchers.find(x => x.id === 'demo_glv_8');
+    const glPer = d.glPeriods[0];
+    assert.ok(rep1 && rep2 && finRep1 && glv8 && glPer, todayStr);
+    assert.equal(rep1.date, finRep1.date, `${todayStr}: rep1 vs finRep1`);
+    assert.equal(finRep1.date, glv8.date, `${todayStr}: finRep1 vs glv8`);
+    assert.equal(glv8.date, glv8.originalDate, `${todayStr}: glv8 date vs originalDate`);
+    assert.ok(glv8.date >= glPer.start && glv8.date <= glPer.end, `${todayStr}: glv8 ${glv8.date} outside ${glPer.start}..${glPer.end}`);
+    assert.ok(rep1.date <= rep2.date && rep2.date <= todayStr, `${todayStr}: repair chronology ${rep1.date} <= ${rep2.date} <= ${todayStr}`);
+    // Wheat unit & stock invariants hold on every date
+    const p7 = d.products.find(x => x.id === 'demo_p7');
+    assert.equal(p7.unit, '斤', todayStr);
+    assert.equal(p7.stock, 1600, todayStr);
+    // Every GL voucher balances debit === credit
+    for (const v of d.glVouchers) {
+      const dr = v.lines.reduce((s, l) => s + (l.debitCents || 0), 0);
+      const cr = v.lines.reduce((s, l) => s + (l.creditCents || 0), 0);
+      assert.equal(dr, cr, `${todayStr}: voucher ${v.id} unbalanced ${dr} != ${cr}`);
+    }
+    // Bank & cash finance balances equal GL 1002 & 1001 net balances
+    const bankOp = d.accounts.find(a => a.id === 'demo_acct_bank').opening;
+    const cashOp = d.accounts.find(a => a.id === 'demo_acct_cash').opening;
+    const finBal = (acctId, opening) => {
+      let b = opening;
+      for (const f of d.finance) if (f.account === acctId) b += f.type === 'income' ? f.amount : -f.amount;
+      for (const x of d.acctTransfers) { if (x.from === acctId) b -= x.amount; if (x.to === acctId) b += x.amount; }
+      return Math.round(b * 100);
+    };
+    const glBal = (code) => d.glVouchers.flatMap(v => v.lines).filter(l => l.subjectCode === code).reduce((s, l) => s + (l.debitCents || 0) - (l.creditCents || 0), 0);
+    assert.equal(finBal('demo_acct_bank', bankOp), glBal('1002'), `${todayStr}: bank vs GL 1002`);
+    assert.equal(finBal('demo_acct_cash', cashOp), glBal('1001'), `${todayStr}: cash vs GL 1001`);
+  }
 });
