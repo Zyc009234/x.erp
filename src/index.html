@@ -5220,7 +5220,24 @@ async function editEntity(type, id) {
   }
   let readPack = null;
   formModal({title:(rec ? '编辑' : '新增') + cfg.title, fields, data, size:type === 'products' || canEmpAcc ? 'lg' : '', onSubmit: async v => {
-    if (type === 'products') { v.customValues = {}; for (const f of customDefs()) { const k = 'cf_' + f.id; if (!(k in v)) continue; const x = f.type === 'multiselect' ? v[k] : ($('#mform [name="'+k+'"]')?.value ?? v[k]); v.customValues[f.id] = x === '' ? null : f.type === 'boolean' ? x === 'true' : f.type === 'number' ? +x : x; delete v[k]; } try { Object.assign(v, readPack()); } catch (e) { toast(e.message, 'error'); return; } }
+    if (type === 'products') {
+      const catVal = String(v.category || '').replace(/[／\\]/g, '/').split('/').map(s => s.trim()).filter(Boolean).join('/');
+      const maxCat = (typeof META !== 'undefined' && META?.categoryLimits?.maxTotal) || 10000;
+      const curCats = typeof cats === 'function' ? cats() : [];
+      const curCatSet = new Set(curCats);
+      const isChangingCat = !rec || catVal !== String(rec.category || '').replace(/[／\\]/g, '/').split('/').map(s => s.trim()).filter(Boolean).join('/');
+      if (catVal && isChangingCat && !curCatSet.has(catVal)) {
+        const parts = catVal.split('/');
+        let newCount = 0;
+        for (let i = 1; i <= parts.length; i++) {
+          if (!curCatSet.has(parts.slice(0, i).join('/'))) newCount++;
+        }
+        if (newCount > 0 && curCats.length + newCount > Math.max(maxCat, curCats.length)) {
+          toast(`商品分类总数已达上限（最多 ${maxCat} 个，含父级），请先在分类管理中整理已有分类或选择现有分类`, 'error');
+          return;
+        }
+      }
+      v.customValues = {}; for (const f of customDefs()) { const k = 'cf_' + f.id; if (!(k in v)) continue; const x = f.type === 'multiselect' ? v[k] : ($('#mform [name="'+k+'"]')?.value ?? v[k]); v.customValues[f.id] = x === '' ? null : f.type === 'boolean' ? x === 'true' : f.type === 'number' ? +x : x; delete v[k]; } try { Object.assign(v, readPack()); } catch (e) { toast(e.message, 'error'); return; } }
     if (canEmpAcc && !v.userId && $('#empAccCreate') && $('#empAccCreate').checked) {
       const username = ($('#empAccUser').value || '').trim(), password = $('#empAccPwd').value || '', roleId = $('#empAccRole').value;
       if (!username) return toast('请填写登录用户名', 'error');

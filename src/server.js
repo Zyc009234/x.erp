@@ -2118,6 +2118,17 @@ function saveEntity(ctx, col, id, noTx = false) {
         assertWhAllowed(ctx, initWh, '期初库存仓库');
         r._initWh = initWh;
       }
+      // Enforce unified total unique category cap on product custom category entry
+      if (r.category && (!rec || r.category !== rec.category)) {
+        const sCats = getMeta('settings', {}).categories || [];
+        const existingRaw = [...sCats, ...list('products').map(p => p.category).filter(Boolean)];
+        const catLegacy = new Set(existingRaw);
+        const existingPaths = categoryPaths(existingRaw, catLegacy);
+        const nextPaths = categoryPaths([...existingPaths, r.category], catLegacy);
+        if (nextPaths.length > Math.max(MAX_CATEGORIES, existingPaths.length)) {
+          fail(`商品分类总数已达上限（最多 ${MAX_CATEGORIES} 个，含父级），请先在分类管理中整理已有分类或选择现有分类`, 400);
+        }
+      }
       // Allocate / record SKU only after all validations pass
       if (!rec && !r.sku) {
         const extraMine = mine.length ? new Set(mine.map(c => String(c).trim().toLowerCase())) : null;
@@ -11530,7 +11541,8 @@ function restore(ctx) {
       if (inc.printTplList && typeof inc.printTplList === 'object') next.printTplList = inc.printTplList;
       if (inc.printTplActive && typeof inc.printTplActive === 'object') next.printTplActive = inc.printTplActive;
       if (Array.isArray(inc.categories)) next.categories = categoryPaths(inc.categories,legacy);
-      if(next.categories?.length>MAX_CATEGORIES)fail(`商品分类最多 ${MAX_CATEGORIES} 个（含父级）`);
+      const restoreBaseCount = categoryPaths([...(cur.categories || []), ...(src.products || []).map(p => p.category).filter(Boolean)], legacy).length;
+      if (next.categories?.length > Math.max(MAX_CATEGORIES, restoreBaseCount)) fail(`商品分类最多 ${MAX_CATEGORIES} 个（含父级）`);
       if (Array.isArray(inc.departments)) next.departments = inc.departments.map(x => str(x, 40)).filter(Boolean).slice(0, 200);
       if (Array.isArray(inc.expCats)) next.expCats = inc.expCats.map(x => str(x, 40)).filter(Boolean).slice(0, 100);
       const eflow = inc.expenseFlow || inc.expFlow;
@@ -16656,7 +16668,8 @@ function saveCategories(ctx){
   if(b.rename&&b.remove!==undefined)fail('分类改名和删除请分别操作');
   const existingRaw=[...(s.categories||[]),...products.map(p=>p.category).filter(Boolean)],legacy=new Set(existingRaw);
   const existing=categoryPaths(existingRaw,legacy);
-  if(Array.isArray(b.list)&&b.list.length>MAX_CATEGORIES*5)fail(`单次提交商品分类列表过长（最多 ${MAX_CATEGORIES} 个唯一分类，含父级）`);
+  const maxInputLen=Math.max(MAX_CATEGORIES*5,existing.length*2);
+  if(Array.isArray(b.list)&&b.list.length>maxInputLen)fail(`单次提交商品分类列表过长（最多 ${MAX_CATEGORIES} 个唯一分类，含父级）`);
   const input=b.list===undefined?existing:b.list;
   let names=categoryPaths(input,legacy),changed=0,note='';
   const known=categoryPaths([...existing,...names],legacy),knownSet=new Set(known),changes=[];
@@ -16686,7 +16699,7 @@ function saveCategories(ctx){
     for(const p of products)if(identity(p.category)===name)changes.push({...p,category:''});
     note=`删除「${name}」，原商品改为未分类`;
   }
-  const maxAllowed=b.remove!==undefined?Math.max(MAX_CATEGORIES,known.length-1):MAX_CATEGORIES;
+  const maxAllowed=Math.max(MAX_CATEGORIES,existing.length);
   if(names.length>maxAllowed)fail(`商品分类最多 ${MAX_CATEGORIES} 个（含父级）`);
   let ruleMappings = null, ruleDeleted = null;
   if (b.rename) {
@@ -16805,7 +16818,8 @@ function migrateLegacyCategories(ctx) {
     ...(b.seed33 ? STANDARD_33_CATS : []),
     ...existing.map(c => mappings.get(c) || c),
   ], legacy);
-  if (nextCats.length > MAX_CATEGORIES) fail(`商品分类最多 ${MAX_CATEGORIES} 个（含父级）`);
+  const existingPathsCount = categoryPaths(existing, legacy).length;
+  if (nextCats.length > Math.max(MAX_CATEGORIES, existingPathsCount)) fail(`商品分类最多 ${MAX_CATEGORIES} 个（含父级）`);
   let changed = 0;
   tx(() => {
     for (const p of affectedProducts) {
@@ -17519,7 +17533,7 @@ function rehomeCategoriesByPrefix(ctx) {
   }
   const remappedCats = existingPaths.map(c => mapping.get(c) || c);
   const nextCats = categoryPaths([...remappedCats, ...autoCreatedParents], legacy);
-  if (nextCats.length > MAX_CATEGORIES) fail(`归位后分类总数将达 ${nextCats.length} 个，超出上限 ${MAX_CATEGORIES} 个（含父级）`);
+  if (nextCats.length > Math.max(MAX_CATEGORIES, existingPaths.length)) fail(`归位后分类总数将达 ${nextCats.length} 个，超出上限 ${MAX_CATEGORIES} 个（含父级）`);
   let prodChanged = 0;
   tx(() => {
     for (const p of products) {

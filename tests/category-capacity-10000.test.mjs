@@ -429,3 +429,99 @@ test('Branch 4 (Z 20:49): 10k cap counts true unique categories; rename & single
   const dAfterDel = await req('GET', '/api/data');
   assert.equal(dAfterDel.json.data.products.find(x => x.id === p2.json.id).category, '');
 });
+
+test('Branch 4 (Z 22:02): product custom category cap parity at 10k and non-increasing management on historical over-cap ledger (10,003)', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-catcap-z22-'));
+  const startProc = async () => {
+    const port = await freePort();
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const proc = spawn(process.execPath, [
+      path.join(ROOT, 'src', 'server.js'),
+      '--data', dataDir, '--host', '127.0.0.1', '--port', String(port),
+    ], { stdio: 'ignore', env: { ...process.env, XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' } });
+    await waitReady(baseUrl);
+    const { req, setToken } = makeClient(baseUrl);
+    const login = await req('POST', '/api/login', { username: 'admin', password: 'admin123' });
+    assert.equal(login.status, 200);
+    setToken(login.json.token);
+    const stop = async () => {
+      if (proc.exitCode === null) {
+        await new Promise(resolve => { proc.once('exit', resolve); proc.kill('SIGTERM'); setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} resolve(); }, 3000); });
+      }
+    };
+    return { proc, req, stop };
+  };
+  t.after(() => { try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch {} });
+
+  // Part 1: At exact 10,000 cap, product custom new category is blocked (400), existing category allowed (200)
+  const s1 = await startProc();
+  t.after(() => s1.stop());
+  const cats10k = buildHierarchicalCats(10000).all;
+  const leafA = cats10k.find(c => c.split('/').length === 3);
+  const leafB = cats10k.find(c => c.split('/').length === 3 && c !== leafA);
+  const leafC = cats10k.find(c => c.split('/').length === 3 && c !== leafA && c !== leafB);
+  assert.equal((await s1.req('PUT', '/api/categories', { list: cats10k })).status, 200);
+
+  const pExist = await s1.req('POST', '/api/products', { sku: 'CAP-EX1', name: '现有分类品', unit: '件', category: leafA });
+  assert.equal(pExist.status, 200, pExist.text);
+  const pNewCat = await s1.req('POST', '/api/products', { sku: 'CAP-NEW1', name: '越界新分类品', unit: '件', category: '全新越界分类10001' });
+  assert.equal(pNewCat.status, 400, 'new custom category via product create at 10k MUST be rejected');
+  assert.match(pNewCat.json?.error || pNewCat.text, /10000/);
+  const pEditNew = await s1.req('PUT', `/api/products/${pExist.json.id}`, { ...pExist.json, category: '全新修改越界分类' });
+  assert.equal(pEditNew.status, 400, 'new custom category via product edit at 10k MUST be rejected');
+  const pEditSame = await s1.req('PUT', `/api/products/${pExist.json.id}`, { ...pExist.json, name: '现有分类品-改名' });
+  assert.equal(pEditSame.status, 200, pEditSame.text);
+  await s1.stop();
+
+  // Part 2: Inject historical over-cap ledger (10,003 unique categories) directly into SQLite meta.settings
+  const dbFiles = fs.readdirSync(dataDir).filter(f => f.endsWith('.db'));
+  assert.ok(dbFiles.length > 0, 'expected sqlite db file');
+  const sq = new DatabaseSync(path.join(dataDir, dbFiles[0]));
+  const row = sq.prepare("SELECT value FROM meta WHERE key='settings'").get();
+  const settingsObj = JSON.parse(row.value);
+  settingsObj.categories = [...cats10k, '历史超额分类1', '历史超额分类2', '历史超额分类3'];
+  sq.prepare("UPDATE meta SET value=? WHERE key='settings'").run(JSON.stringify(settingsObj));
+  sq.close();
+
+  const s2 = await startProc();
+  t.after(() => s2.stop());
+
+  // Editing existing product keeping its category MUST succeed on over-cap ledger
+  const pKeep = await s2.req('PUT', `/api/products/${pExist.json.id}`, { ...pExist.json, name: '超额账套保分类编辑' });
+  assert.equal(pKeep.status, 200, pKeep.text);
+
+  // Adding a brand-new category via product create MUST fail (10003 -> 10004)
+  const pOverAdd = await s2.req('POST', '/api/products', { sku: 'CAP-OVER', name: '超额新增', unit: '件', category: '历史超额分类4' });
+  assert.equal(pOverAdd.status, 400);
+
+  // Adding via list MUST fail (10003 -> 10004)
+  const rListAdd = await s2.req('PUT', '/api/categories', { list: [...settingsObj.categories, '历史超额分类4'] });
+  assert.equal(rListAdd.status, 400);
+
+  // Rename into brand-new uncreated parent MUST fail (10003 -> 10004+)
+  const rRenGrow = await s2.req('PUT', '/api/categories', { rename: { from: '历史超额分类1', to: '全新父级X/子级Y' } });
+  assert.equal(rRenGrow.status, 400);
+
+  // Non-increasing rename (10003 -> 10003) MUST succeed!
+  const rRenSame = await s2.req('PUT', '/api/categories', { rename: { from: leafA, to: `${leafA}改` } });
+  assert.equal(rRenSame.status, 200, rRenSame.text);
+  assert.equal(rRenSame.json.categories.length, 10003);
+  assert.equal(rRenSame.json.changed, 1);
+
+  // Merge two existing categories via rename (10003 -> 10002) MUST succeed!
+  const rMerge = await s2.req('PUT', '/api/categories', { rename: { from: `${leafA}改`, to: leafB } });
+  assert.equal(rMerge.status, 200, rMerge.text);
+  assert.equal(rMerge.json.categories.length, 10002);
+  assert.equal(rMerge.json.changed, 1);
+
+  // Single delete (10002 -> 10001) MUST succeed!
+  const rDel = await s2.req('PUT', '/api/categories', { remove: leafC });
+  assert.equal(rDel.status, 200, rDel.text);
+  assert.equal(rDel.json.categories.length, 10001);
+
+  // List prune (10001 -> 10000) MUST succeed!
+  const rPrune = await s2.req('PUT', '/api/categories', { list: rDel.json.categories.filter(c => c !== '历史超额分类3') });
+  assert.equal(rPrune.status, 200, rPrune.text);
+  assert.equal(rPrune.json.categories.length, 10000);
+});
