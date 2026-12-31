@@ -830,6 +830,13 @@ html.mobile-edition,html.mobile-edition body{max-width:100vw;overflow-x:clip}
  .ux-mobile-list .ops{flex-wrap:nowrap;gap:6px}
  .ux-mobile-list .tbtn,.ux-mobile-list .ops-more>summary.tbtn{min-width:44px;min-height:44px;padding:3px 10px;font-size:12px;display:inline-flex;align-items:center;justify-content:center}
  .ux-mobile-list .ops-more-pop{right:0;left:auto;max-width:calc(100vw - 36px)}
+.ux-mobile-list tr.inv-batch-detail-row{display:block;padding:0;border-bottom:1px solid var(--border);background:var(--panel2)}
+.ux-mobile-list tr.inv-batch-detail-row>td{display:block;padding:8px!important;width:100%!important}
+.ux-mobile-list tr.inv-batch-detail-row>td::before{display:none!important}
+.inv-batch-subtbl{width:100%;border-collapse:collapse;font-size:12px}
+.inv-batch-subtbl th,.inv-batch-subtbl td{padding:5px 8px;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap}
+.inv-batch-subtbl th.num,.inv-batch-subtbl td.num{text-align:right}
+.inv-batch-subwrap{overflow-x:auto;-webkit-overflow-scrolling:touch;background:var(--panel2);border-radius:6px;padding:8px 10px}
  .m-body .form-grid{grid-template-columns:1fr}.bulkbar{flex-wrap:wrap}.bulkbar .ops{flex-wrap:wrap}
  .order-fold>summary{padding:8px 10px;font-size:12.5px}
  .order-fold-body{padding:0 10px 10px}
@@ -6417,9 +6424,14 @@ function pageInventory() {
   ${tabs('invTab', tabList)}
   <div class="card" id="invCard"></div>`;
   if (ui.invTab === 'stock') {
+    if (!ui.invExpandedBatches) ui.invExpandedBatches = new Set();
     if (ui.invWh && !byId(db.warehouses, ui.invWh)) ui.invWh = '';
     const W = multiWh() && ui.invWh && byId(db.warehouses, ui.invWh) ? ui.invWh : '';
     const q = p => whQty(p, W), st = p => stockStatus({...p, stock:q(p)});
+    const visWhSet = multiWh() ? new Set((typeof whs === 'function' ? whs() : (db.warehouses || [])).map(w => w.id)) : null;
+    const prodBatchesOf = p => (db.batches || []).filter(b => b.productId === p.id && (+b.qty || 0) > 0 && (W ? (b.wh || META.defaultWh) === W : (!visWhSet || !visWhSet.size || visWhSet.has(b.wh || META.defaultWh)))).sort((a, b) => String(a.inDate || '9999').localeCompare(String(b.inDate || '9999')) || String(a.no || '').localeCompare(String(b.no || '')));
+    const isFifo = (db.settings?.costMethod || 'avg') === 'fifo';
+    const dayAge = d => { if (!d) return ''; const t = new Date(String(d).slice(0, 10) + 'T00:00:00').getTime(); if (!Number.isFinite(t)) return ''; const diff = Math.floor((Date.now() - t) / 864e5); return diff >= 0 ? `${diff} 天` : '0 天'; };
     const filters = [{key:'cat', label:'全部分类', options:(typeof catFilterOpts === 'function' ? catFilterOpts() : cats()), test:(p, v) => catMatch(p.category, v)}, {key:'st', label:'库存状态', options:['正常', '预警', '缺货'], test:(p, v) => st(p)[0] === v}];
     const btns = (multiWh() ? `<select class="select" id="invWh">${whOpts(W, true)}</select>` : '')
       + (isAdmin() ? `<button class="btn" data-act="whManage">${ic('warehouse')}仓库管理</button>` : '')
@@ -6430,8 +6442,72 @@ function pageInventory() {
     $('#invCard').innerHTML = toolbar('inv', {placeholder:'搜索编码 / 商品 / 颜色 / 规格', filters, buttons:btns}) + '<div id="list-inv"></div>';
     if ($('#invWh')) $('#invWh').onchange = e => { ui.invWh = e.target.value; getState('inv').page = 1; render(); };
     const whSplit = p => multiWh() && !W ? `<div class="sub-t">${db.warehouses.filter(w => whQty(p, w.id)).map(w => esc(w.name) + ' ' + whQty(p, w.id)).join(' · ') || '各仓均无库存'}</div>` : '';
-    mountList('inv', {rows:() => invStockRows(db.products, W), search:p => typeof prodSearchText === 'function' ? prodSearchText(p) : [p.sku, p.barcode, ...(p.units || []).map(u => u && u.barcode), p.name, p.color, p.brand, p.spec, p.category].filter(Boolean).join(' '), rank:(p, q) => typeof rankProductMatch === 'function' ? rankProductMatch(p, q) : 0, emptyReason:(st, qMatchedCount) => { if (qMatchedCount > 0) return `当前筛选条件已隐藏 ${qMatchedCount} 条匹配记录，请检查分类、状态或仓库筛选`; if (W && st.q && st.q.trim()) { const toks = typeof searchTokens === 'function' ? searchTokens(st.q) : []; if (toks.length && (db.products || []).some(p => toks.every(t => prodSearchText(p).includes(t)))) return '当前仓库暂无匹配商品的库存余额（单仓视图默认不显示零库存商品），可切换「全部仓库」查看'; } return ''; }, filters, columns:[
-      {t:'商品', r:p => `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${p.color ? ` <span class="badge purple plain">${esc(p.color)}</span>` : ''}${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}<div class="sub-t">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''} · ${esc(p.category)}</div></div></div>`, s:p => p.name},
+    const batchToggleBtn = p => {
+      const bs = prodBatchesOf(p);
+      if (!bs.length) return '';
+      const open = ui.invExpandedBatches.has(p.id);
+      return ` <button type="button" class="tbtn" data-inv-batch-toggle="${esc(p.id)}" style="font-size:11px;padding:1px 6px;margin-left:2px;vertical-align:middle">${open ? '收起' : ''}批次明细 (${bs.length})</button>`;
+    };
+    const renderBatchDetailPanel = p => {
+      const bs = prodBatchesOf(p);
+      if (!bs.length) return '';
+      const knownVal = bs.reduce((s, b) => s + (b.costKnown === true && b.unitCost != null ? (+b.qty || 0) * (+b.unitCost || 0) : 0), 0);
+      const unknownCnt = bs.filter(b => !(b.costKnown === true && b.unitCost != null)).length;
+      const rowsHtml = bs.map(b => {
+        const hasC = b.costKnown === true && b.unitCost != null;
+        const origRefAmt = hasC ? (+b.qty || 0) * (+b.unitCost || 0) : null;
+        const srcHtml = (b.sourceDocNo && b.sourceDocNo !== b.ref ? `<span class="sub-t">${esc(b.sourceDocNo)}</span> · ` : '') + refLink(b.ref);
+        return `<tr>
+          <td><b>${esc(b.no || '-')}</b></td>
+          ${multiWh() ? `<td>${esc(whName(b.wh))}</td>` : ''}
+          <td>${esc(b.inDate || '-')}${b.inDate ? ` <span class="sub-t">(${dayAge(b.inDate)})</span>` : ''}</td>
+          <td>${esc(b.expDate || '-')}</td>
+          <td class="num">${num(b.qty)} ${esc(p.unit)}</td>
+          ${co ? `<td class="num">${hasC ? money(b.unitCost) : '<span class="sub-t">未知</span>'}</td><td class="num">${hasC ? money(origRefAmt) : '<span class="sub-t">未知</span>'}</td>` : ''}
+          <td>${srcHtml}</td>
+          ${co && isFifo ? `<td>${b.layerId ? `<span class="badge green plain">已关联 #${esc(String(b.layerId).slice(0, 8))}</span>` : '<span class="badge gray plain">未关联（旧批次）</span>'}</td>` : ''}
+        </tr>`;
+      }).join('');
+      const batchQtySum = sum(bs, b => +b.qty || 0);
+      const unbatchedQty = Math.max(0, +(q(p) - batchQtySum).toFixed(4));
+      const unbatchedNote = unbatchedQty > 1e-6 ? `；另有 ${num(unbatchedQty)} ${esc(p.unit)} 为历史无批次库存` : '';
+      const footNote = co
+        ? `账面核算（${isFifo ? '先进先出 FIFO' : '移动加权平均 AVG'}）：${num(q(p))} ${esc(p.unit)} × ${money(p.cost)} = <b>${money(q(p) * p.cost)}</b>；上表为各批次原入库单价参考合计：<b>${money(knownVal)}</b>${unknownCnt ? `（另有 ${unknownCnt} 条历史批次原价未知，不计入参考金额）` : ''}${unbatchedNote}`
+        : `共 ${bs.length} 个在库批次（合计 ${num(batchQtySum)} ${esc(p.unit)}）${unbatchedNote}`;
+      return `<div class="inv-batch-subwrap">
+        <table class="inv-batch-subtbl">
+          <thead><tr><th>批号</th>${multiWh() ? '<th>仓库</th>' : ''}<th>入库日期 / 库龄</th><th>有效期至</th><th class="num">剩余数量</th>${co ? '<th class="num">原入库单价（参考）</th><th class="num">原价参考金额</th>' : ''}<th>来源单据</th>${co && isFifo ? '<th>FIFO 层</th>' : ''}</tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <div class="sub-t" style="margin-top:6px;white-space:normal;line-height:1.5">${footNote}</div>
+      </div>`;
+    };
+    const syncInvBatchRows = () => {
+      const box = document.getElementById('list-inv');
+      if (!box) return;
+      box.querySelectorAll('tr.inv-batch-detail-row').forEach(tr => tr.remove());
+      const tbl = box.querySelector('table[data-list-key="inv"]');
+      if (!tbl) return;
+      const colSpan = tbl.querySelectorAll('thead th').length || 8;
+      box.querySelectorAll('[data-inv-batch-toggle]').forEach(btn => {
+        const pid = btn.getAttribute('data-inv-batch-toggle');
+        const p = byId(db.products, pid);
+        if (!p || !ui.invExpandedBatches.has(pid)) return;
+        const hostTr = btn.closest('tr');
+        if (!hostTr) return;
+        const dr = document.createElement('tr');
+        dr.className = 'inv-batch-detail-row';
+        dr.setAttribute('data-batch-for', pid);
+        const td = document.createElement('td');
+        td.colSpan = colSpan;
+        td.style.padding = '6px 10px';
+        td.innerHTML = renderBatchDetailPanel(p);
+        dr.appendChild(td);
+        hostTr.after(dr);
+      });
+    };
+    mountList('inv', {rows:() => invStockRows(db.products, W), search:p => typeof prodSearchText === 'function' ? prodSearchText(p) : [p.sku, p.barcode, ...(p.units || []).map(u => u && u.barcode), p.name, p.color, p.brand, p.spec, p.category].filter(Boolean).join(' '), rank:(p, q) => typeof rankProductMatch === 'function' ? rankProductMatch(p, q) : 0, ...(typeof setTimeout === 'function' ? { after: syncInvBatchRows } : {}), emptyReason:(st, qMatchedCount) => { if (qMatchedCount > 0) return `当前筛选条件已隐藏 ${qMatchedCount} 条匹配记录，请检查分类、状态或仓库筛选`; if (W && st.q && st.q.trim()) { const toks = typeof searchTokens === 'function' ? searchTokens(st.q) : []; if (toks.length && (db.products || []).some(p => toks.every(t => prodSearchText(p).includes(t)))) return '当前仓库暂无匹配商品的库存余额（单仓视图默认不显示零库存商品），可切换「全部仓库」查看'; } return ''; }, filters, columns:[
+      {t:'商品', r:p => `<div class="pcell">${pimg(p)}<div><b data-i18n-user>${esc(p.name)}</b>${p.color ? ` <span class="badge purple plain">${esc(p.color)}</span>` : ''}${p.batch ? ' <span class="badge blue plain">批次</span>' : ''}${batchToggleBtn(p)}<div class="sub-t">${esc(p.sku)}${p.spec ? ' · ' + esc(p.spec) : ''} · ${esc(p.category)}</div></div></div>`, s:p => p.name},
       {t:W ? whName(W) + '库存' : '当前库存', th:W ? `<span data-i18n-user>${esc(whName(W))}</span> <span>库存</span>` : '', cls:'num', r:p => `<b>${num(q(p))}</b> ${esc(p.unit)}${stockText(p, q(p)) ? `<div class="sub-t">${esc(stockText(p, q(p)))}</div>` : ''}${whSplit(p)}`, s:q},
       {t:'安全库存', cls:'num', r:p => num(p.safety)},
       {t:'库存水位', r:p => { const pct = Math.min(100, q(p) / ((p.safety || 1) * 3) * 100); const c = st(p)[1]; return `<div class="prog"><div class="bar"><i style="width:${pct}%;background:var(--${c})"></i></div></div>`; }},
@@ -6440,6 +6516,25 @@ function pageInventory() {
       {t:'操作', r:p => `<div class="ops">${can('inv.in') ? tbtn('入库', 'stock', 'in|' + p.id) : ''}${can('inv.out') ? tbtn('出库', 'stock', 'out|' + p.id) : ''}${can('inv.checkpost') ? tbtn('调整', 'stock', 'check|' + p.id) : ''}${tbtn('流水', 'prodLogs', p.id)}</div>`}
     ], exp:{name:'库存清单' + (W ? '_' + whName(W) : ''), cols:[['编码', p => p.sku], ['商品', p => p.name], ['规格型号', p => p.spec], ['分类', p => p.category], ['单位', p => p.unit], ['库存', q],
       ...(multiWh() && !W ? db.warehouses.map(w => [w.name, p => whQty(p, w.id)]) : []), ['安全库存', p => p.safety], ...(co ? [['成本', p => p.cost], ['库存金额', p => (q(p) * p.cost).toFixed(2)]] : sp ? [['销售价', p => p.price]] : []), ['状态', p => st(p)[0]], ['颜色', p => p.color || '']]}});
+    const invBox = (typeof document !== 'undefined' && document && typeof document.getElementById === 'function') ? document.getElementById('list-inv') : null;
+    if (invBox) {
+      invBox.onclick = e => {
+        const btn = e.target.closest('[data-inv-batch-toggle]');
+        if (!btn || !invBox.contains(btn)) return;
+        const pid = btn.getAttribute('data-inv-batch-toggle');
+        if (!pid) return;
+        const p = byId(db.products, pid);
+        const cnt = p ? prodBatchesOf(p).length : 0;
+        if (ui.invExpandedBatches.has(pid)) {
+          ui.invExpandedBatches.delete(pid);
+          btn.textContent = `批次明细 (${cnt})`;
+        } else {
+          ui.invExpandedBatches.add(pid);
+          btn.textContent = `收起批次明细 (${cnt})`;
+        }
+        syncInvBatchRows();
+      };
+    }
   } else if (ui.invTab === 'todo') {
     const sec = ui.invTodoSec || '';
     const renderItemsBrief = o => {
@@ -14070,6 +14165,7 @@ function transferVoid(id) {
 
 /* ---------- 批次 / 保质期 ---------- */
 function pageBatches() {
+  const co = canCost();
   const filters = [{key:'st', label:'全部状态', options:['已过期', '临期', '正常', '无有效期'], test:(b, v) => { const s = expState(b)[0]; return v === '临期' ? /天后到期/.test(s) : s === v; }},
     ...(multiWh() ? [{key:'wh', label:'全部仓库', options:whs().map(w => [w.id, w.name]), test:(b, v) => b.wh === v}] : [])];
   const set = can('inv.checkpost') ? `<span class="sub-t">提前</span><input type="number" class="select" id="expDays" value="${expiryDays()}" min="1" max="365" style="width:70px"><span class="sub-t">天提醒</span><button class="btn sm" data-act="expirySave">保存</button>` : `<span class="sub-t">提前 ${expiryDays()} 天提醒</span>`;
@@ -14083,10 +14179,11 @@ function pageBatches() {
     {t:'有效期至', r:b => b.expDate ? `<b>${b.expDate}</b>` : '-', s:b => b.expDate || '9999'},
     {t:'剩余天数', cls:'num', r:b => { const n = daysLeft(b.expDate); return n == null ? '-' : `<span class="${n < 0 ? 'neg' : ''}">${n}</span>`; }, s:b => daysLeft(b.expDate) ?? 1e9},
     {t:'数量', cls:'num', r:b => `<b>${num(b.qty)}</b> ${esc(prodOf(b.productId).unit)}`, s:b => b.qty},
-    {t:'入库', r:b => `${b.inDate || '-'}<div class="sub-t">${refLink(b.ref)}</div>`, s:b => b.inDate},
+    ...(co ? [{t:'原入库单价（参考）', cls:'num', r:b => (b.costKnown === true && b.unitCost != null) ? money(b.unitCost) : '<span class="sub-t">未知</span>', s:b => (b.costKnown === true && b.unitCost != null) ? +b.unitCost : -1}] : []),
+    {t:'入库 / 来源单据', r:b => `${b.inDate || '-'}<div class="sub-t">${b.sourceDocNo && b.sourceDocNo !== b.ref ? esc(b.sourceDocNo) + ' · ' : ''}${refLink(b.ref)}</div>`, s:b => b.inDate},
     {t:'状态', r:b => badge(...expState(b))},
     {t:'操作', r:b => can('inv.out') && expState(b)[0] === '已过期' ? tbtn('报损出库', 'scrap', b.productId) : ''}
-  ], exp:{name:'批次库存', cols:[['商品编码', b => prodOf(b.productId).sku], ['商品', b => prodOf(b.productId).name], ['批号', b => b.no], ...(multiWh() ? [['仓库', b => whName(b.wh)]] : []), ['生产日期', b => b.prodDate], ['有效期至', b => b.expDate], ['剩余天数', b => daysLeft(b.expDate) ?? ''], ['数量', b => b.qty], ['状态', b => expState(b)[0]]]}});
+  ], exp:{name:'批次库存', cols:[['商品编码', b => prodOf(b.productId).sku], ['商品', b => prodOf(b.productId).name], ['批号', b => b.no], ...(multiWh() ? [['仓库', b => whName(b.wh)]] : []), ['生产日期', b => b.prodDate], ['有效期至', b => b.expDate], ['剩余天数', b => daysLeft(b.expDate) ?? ''], ['数量', b => b.qty], ...(co ? [['原入库单价(参考)', b => (b.costKnown === true && b.unitCost != null) ? b.unitCost : '未知']] : []), ['来源单号', b => b.sourceDocNo || b.ref || ''], ['状态', b => expState(b)[0]]]}});
 }
 
 /* ---------- 补货建议 ---------- */
@@ -14814,12 +14911,19 @@ function printLabels(body) {
 
 /* ---------- Excel 导入商品与期初库存 ---------- */
 const IMPORT_COLS = [['sku', '商品编码', ['编码', 'sku', '货号', '商品编号', '物料编码', '物料号', '物资编码', '物资号', '存货编码']], ['name', '商品名称', ['名称', '品名', '物料名称', '物料描述', '物资名称', '物资描述', '存货名称']], ['spec', '规格型号', ['规格', '型号', '规格/型号', '型号规格']], ['color', '颜色', ['商品颜色', '颜色分类', '色号', 'color']], ['brand', '品牌', ['厂牌']],
-  ['category', '分类', ['完整分类', '分类路径', '商品分类', '类别', '物料分类', '物资分类', '物资类别', '大类']], ['unit', '单位', ['计量单位', '基本单位', '单位名称']], ['supplierPrice', '供应商单价', ['供应商价', '供货价', '厂商单价', '采购参考价']], ['cost', '成本价', ['成本', '进价', '期初成本', '期初单价', '单价', '单价（成本价）', '单价成本价', '含税单价', '库存单价', '参考单价']], ['price', '销售价', ['售价', '零售价']],
+  ['category', '分类', ['完整分类', '分类路径', '商品分类', '类别', '物料分类', '物资分类', '物资类别', '大类']], ['unit', '单位', ['计量单位', '基本单位', '单位名称']], ['supplierPrice', '供应商单价', ['供应商价', '供货价', '厂商单价', '采购参考价']], ['cost', '成本价', ['成本', '进价', '期初成本', '期初单价', '单价', '单价（成本价）', '单价成本价', '原入库单价', '入库单价', '批次单价', '原始单价', '含税单价', '库存单价', '参考单价']], ['price', '销售价', ['售价', '零售价']],
   ['stock', '期初库存', ['期末账面', '期初结存', '期初数量', '账面库存', '账面数量', '库存数量', '期初余额', '库存', '数量', '年初库存']], ['wh', '仓库', ['目标仓库', '入库仓库', '仓库名称', '所属仓库', '库房', '期初仓库']], ['safety', '安全库存', ['最低库存', '库存下限']], ['remark', '备注', []],
   ['barcode', '条码', ['商品条码', '条形码']], ['defaultBin', '默认货位', ['货位', '库位', '货架位', '存放位置']], ['units', '辅助单位', ['多单位', '单位换算']], ['weight', '重量kg', ['重量', '单重', '毛重', '重量公斤', '重量(kg)']], ['volume', '体积m³', ['体积', '体积CBM', 'CBM', '体积(m³)', '立方米', '体积m3', '体积(CBM)']], ['size', '包装尺寸', ['尺寸', '长宽高', '包装尺寸(cm)']],
   ['regNo', '注册证号', ['注册证号', '注册证', '备案号', '备案凭证号']], ['regHolder', '注册人', ['注册人', '注册人名称', '备案人']],
   ['manufacturer', '生产厂家', ['生产厂家', '生产企业', '生产企业名称']], ['prodLicense', '生产许可证号', ['生产许可证号', '生产许可证']],
   ['regExp', '注册证有效期', ['注册证有效期', '注册证有效期至', '注册证到期日']], ['buyUnit', '默认采购单位', ['采购单位']], ['saleUnit', '默认销售单位', ['销售单位']], ['dec', '允许小数', ['允许小数数量', '小数数量', '支持小数']], ['purchaseUrl', '采购链接', ['货源链接', '1688链接', '供应商链接', 'purchaseUrl']], ['initAgeBucket', '期初库龄分档', ['初始库龄分档', '库龄分档']], ['initAgeDate', '期初库龄基准日期', ['期初库龄日期', '初始入库日期']]];
+const BATCH_IMPORT_EXTRA_COLS = [
+  ['batchNo', '批号', ['批次号', '批次', '批号/批次', 'batch', 'batchno']],
+  ['inDate', '入库日期', ['批次日期', '进货日期', '入库时间', 'indate']],
+  ['prodDate', '生产日期', ['proddate']],
+  ['expDate', '有效期至', ['到期日', '过期日期', '有效期', '保质期至', 'expdate']],
+  ['sourceDocNo', '来源单号', ['原单号', '源单号', '参考单号', '关联单号', 'sourcedocno']],
+];
 function loadXLSX() {
   if (window.XLSX) return Promise.resolve(window.XLSX);
   return new Promise((ok, bad) => {
@@ -14892,9 +14996,9 @@ function sheetToAoaPreserveCodes(X, ws, wb = null) {
   const is1904 = !!(wb && wb.Workbook && wb.Workbook.WBProps && wb.Workbook.WBProps.date1904);
   const normH = s => String(s ?? '').replace(/[\s*＊()（）]/g, '').toLowerCase();
   const docCols = typeof DOC_IMPORT_COLS !== 'undefined' && Array.isArray(DOC_IMPORT_COLS) ? DOC_IMPORT_COLS : [];
-  const allCols = [...IMPORT_COLS, ...docCols];
-  const codeKeys = new Set(['sku', 'barcode', 'regNo', 'prodLicense', 'defaultBin', 'wh', 'doc', 'planNo', 'batchNo', 'serials', 'reserveNo']);
-  const dateKeys = new Set(['date', 'prodDate', 'expDate']);
+  const allCols = [...IMPORT_COLS, ...BATCH_IMPORT_EXTRA_COLS, ...docCols];
+  const codeKeys = new Set(['sku', 'barcode', 'regNo', 'prodLicense', 'defaultBin', 'wh', 'doc', 'planNo', 'batchNo', 'serials', 'reserveNo', 'sourceDocNo']);
+  const dateKeys = new Set(['date', 'inDate', 'prodDate', 'expDate']);
   const dateTimeNorms = new Set(allCols.filter(x => x[0] === 'date').flatMap(x => [x[1], ...x[2]]).map(normH));
   const codeNorms = new Set(allCols.filter(x => codeKeys.has(x[0])).flatMap(x => [x[1], ...x[2]]).map(normH));
   const dateNorms = new Set(allCols.filter(x => dateKeys.has(x[0])).flatMap(x => [x[1], ...x[2]]).map(normH));
@@ -14979,7 +15083,8 @@ function sheetToRows(aoa) {
   const map = {};
   const rawHdrs = aoa[hi];
   const hdrs = rawHdrs.map(norm);
-  for (const [key, label, aliases] of IMPORT_COLS) {
+  const allImportCols = [...IMPORT_COLS, ...BATCH_IMPORT_EXTRA_COLS];
+  for (const [key, label, aliases] of allImportCols) {
     const preferCny = key === 'cost' || key === 'supplierPrice';
     const cands = [label, ...aliases].map(norm);
     outer: for (const candidate of cands) {
@@ -15062,6 +15167,42 @@ async function downloadTemplate() {
     if (NATIVE) saveFile('商品导入模板.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, {type:'array', bookType:'xlsx'}));
     else X.writeFile(wb, '商品导入模板.xlsx');
   } catch (e) { exportCSV('商品导入模板', head, []); toast('Excel 组件不可用，已下载空白 CSV 模板', 'info'); }
+}
+async function downloadBatchImportTemplate() {
+  const head = ['商品编码', '商品名称', '规格型号', '单位', '分类', '批号', '入库日期', '原入库单价', '数量', '仓库', '生产日期', '有效期至', '来源单号', '销售价', '备注'];
+  const demo = [
+    ['001001', '示例密封圈', 'M10', '件', '五金配件', 'B001', today(), 100, 10, '', '', '', 'PO-DEMO-01', 150, '第一批进价 100'],
+    ['001001', '示例密封圈', 'M10', '件', '五金配件', 'B002', today(), 120, 10, '', '', '', 'PO-DEMO-02', 150, '第二批进价 120'],
+  ];
+  const guide = [
+    ['x.erp 按批次导入模板填写说明'],
+    ['1. 第一个工作表「按批次导入」为空白可填表，导入时仅读取此表。'],
+    ['2. 同一规范化「商品编码」且名称、规格、基本单位、分类一致时，系统仅创建/复用唯一商品档案，并按行保留独立批次和原入库单价。'],
+    ['3. 商品编码、批号、仓库、来源单号若含前导零或超长数字，请在 Excel 设为文本格式。'],
+    ['4. 同批号但原入库单价或来源不同会分层保留，不会被后一行覆盖。'],
+    ['5. 缺批号默认阻止导入；若勾选「自动生成可追溯批号」，系统生成 IMP-YYYYMMDD-R###。'],
+    [],
+    ['【参考示例（同一编码两批次不同原价）】'],
+    head,
+    ...demo,
+  ];
+  try {
+    const X = await loadXLSX(), wb = X.utils.book_new();
+    const ws = X.utils.aoa_to_sheet([head]);
+    ws['!cols'] = head.map(() => ({ wch: 14 }));
+    const wsGuide = X.utils.aoa_to_sheet(guide);
+    for (const c of [0, 5, 9, 12]) {
+      for (const r of [guide.length - 2, guide.length - 1]) {
+        const addr = X.utils.encode_cell({ r, c });
+        if (wsGuide[addr]) { wsGuide[addr].t = 's'; wsGuide[addr].z = '@'; wsGuide[addr].v = String(wsGuide[addr].v ?? ''); }
+      }
+    }
+    wsGuide['!cols'] = head.map(() => ({ wch: 16 }));
+    X.utils.book_append_sheet(wb, ws, '按批次导入');
+    X.utils.book_append_sheet(wb, wsGuide, '填写说明与示例');
+    if (NATIVE) saveFile('按批次导入模板.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', X.write(wb, {type:'array', bookType:'xlsx'}));
+    else X.writeFile(wb, '按批次导入模板.xlsx');
+  } catch (e) { exportCSV('按批次导入模板', head, []); toast('Excel 组件不可用，已下载空白 CSV 模板', 'info'); }
 }
 function isSimpleImportTplOn() {
   return !!(typeof db !== 'undefined' && db?.settings?.simpleImportTemplates);
@@ -15468,20 +15609,49 @@ function importOpen() {
     <div style="margin-top:10px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">${activeWhs.length === 0 ? '<div style="color:var(--red);font-size:12px">当前账号未绑定可用仓库；若 Excel 未填写「仓库」列将无法入库，请联系管理员在「系统设置 → 多仓库数据权限」绑定仓库。</div>' : `<label class="field" style="min-width:220px;flex:1;margin:0"><span>默认目标仓库（Excel 未填「仓库」列时使用）</span><select id="imWh"><option value="" selected>按分类默认仓（未配置则落入默认主仓）</option>${activeWhs.map(w => `<option value="${esc(w.id)}">${esc(w.name)}${w.code ? ` (${esc(w.code)})` : ''}${w.shared ? '（共享仓）' : ''}</option>`).join('')}</select></label>`}</div>
     <p class="sub-t" style="margin:6px 0 0">目标仓库优先级：1. Excel 行内「仓库」列 → 2. 若上方指定具体仓库则按所选仓库 → 3. 选「按分类默认仓」时按分类默认仓库 → 4. 账号/系统默认主仓。</p>
     <label class="chk" style="margin-top:8px"><input type="checkbox" id="imUpd" checked>编码已存在时更新商品档案（取消则跳过这些行）</label>
-    ${isAdmin() ? '<label class="chk" style="margin-top:6px"><input type="checkbox" id="imForceCost">允许强制覆盖有库存商品的成本价（仅管理员，慎用）</label>' : ''}</div>
+    ${isAdmin() ? '<label class="chk" style="margin-top:6px"><input type="checkbox" id="imForceCost">允许强制覆盖有库存商品的成本价（仅管理员，慎用）</label>' : ''}
+    <div style="margin-top:10px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--panel2)">
+      <label class="chk" style="margin:0"><input type="checkbox" id="imBatchMode"><b>按批次导入</b>（支持同编码多批次、不同原入库单价，默认关闭）</label>
+      <div id="imBatchOpts" style="display:none;margin-top:8px;gap:10px;flex-wrap:wrap;align-items:flex-end">
+        <label class="field" style="min-width:200px;flex:1;margin:0"><span>入库方式</span><select id="imStockAction">
+          <option value="opening"${db.settings?.productMasterOnly ? '' : ' selected'}>生成期初入库单（默认）</option>
+          <option value="inbound"${db.settings?.productMasterOnly ? ' selected' : ''}>生成其他入库单</option>
+          <option value="master_only">仅建档 / 维护基础档案（不入库）</option>
+        </select></label>
+        <label class="field" style="min-width:220px;flex:1;margin:0"><span>缺少批号处理</span><select id="imMissingBatchPolicy">
+          <option value="block" selected>缺批号行阻止导入（默认）</option>
+          <option value="auto_traceable">自动生成可追溯批号（IMP-日期-行号）</option>
+        </select></label>
+        <button type="button" class="btn sm" id="imTplBatch">${ic('download')}下载按批次导入模板</button>
+        <div class="sub-t" style="width:100%;line-height:1.5">说明：同一规范化编码且名称/规格/基本单位/分类一致时复用唯一商品档案，不会用最后一条覆盖商品成本价；不同批号或同批号异价分别保留独立批次。</div>
+      </div>
+    </div></div>
     <div class="m-foot">${tplBtns}<button class="btn" data-act="closeModal">取消</button><button class="btn primary" id="imPick">${ic('upload')}选择文件</button></div>`);
   $('#imTpl').onclick = simpleOn ? downloadSimpleOpeningTemplate : downloadTemplate;
   if ($('#imTplFull')) $('#imTplFull').onclick = downloadTemplate;
+  if ($('#imTplBatch')) $('#imTplBatch').onclick = downloadBatchImportTemplate;
+  if ($('#imBatchMode')) {
+    $('#imBatchMode').onchange = e => {
+      const box = $('#imBatchOpts');
+      if (box) box.style.display = e.target.checked ? 'flex' : 'none';
+      if ($('#imUpd')) $('#imUpd').closest('label').style.opacity = e.target.checked ? '0.5' : '';
+    };
+  }
   $('#imPick').onclick = () => {
     const f = document.createElement('input'); f.type = 'file'; f.accept = '.xlsx,.xls,.csv';
     const upd = $('#imUpd').checked;
     const forceCost = !!($('#imForceCost') && $('#imForceCost').checked);
     const targetWh = $('#imWh')?.value || '';
+    const batchOpts = ($('#imBatchMode') && $('#imBatchMode').checked) ? {
+      importMode: 'batch',
+      stockAction: $('#imStockAction')?.value || (db.settings?.productMasterOnly ? 'inbound' : 'opening'),
+      missingBatchPolicy: $('#imMissingBatchPolicy')?.value || 'block',
+    } : null;
     f.onchange = async () => {
       const file = f.files[0]; if (!file) return;
       try {
         busy(true);
-        if (simpleOn) {
+        if (simpleOn && !batchOpts) {
           const wbInfo = (typeof readWorkbookSheets === 'function' && (simpleOn || typeof readSheet !== 'function'))
         ? await readWorkbookSheets(file)
         : { sheets: [{ name: '', aoa: await readSheet(file), isGuide: false, isSummaryLike: false }], is1904: false, fileName: file.name };
@@ -15494,10 +15664,10 @@ function importOpen() {
           } else if (wbInfo.sheets.length > 1) {
             openOpeningSheetChooser(wbInfo, { upd, forceCost, targetWh });
           } else {
-            await importPreview(sheetToRows(wbInfo.sheets[0].aoa), upd, file.name, forceCost, targetWh);
+            await importPreview(sheetToRows(wbInfo.sheets[0].aoa), upd, file.name, forceCost, targetWh, batchOpts);
           }
         } else {
-          await importPreview(sheetToRows(await readSheet(file)), upd, file.name, forceCost, targetWh);
+          await importPreview(sheetToRows(await readSheet(file)), upd, file.name, forceCost, targetWh, batchOpts);
         }
       }
       catch (e) { toast('读取失败：' + e.message, 'error'); } finally { busy(false); }
@@ -15505,9 +15675,14 @@ function importOpen() {
     f.click();
   };
 }
-async function importPreview(rows, update, fileName, forceCostUpdate = false, targetWh = '') {
+async function importPreview(rows, update, fileName, forceCostUpdate = false, targetWh = '', batchOpts = null) {
   if (!rows.length) return toast('表格里没有数据行', 'error');
   const co = canCost(), sp = canSalePrice();
+  const isBatchMode = !!(batchOpts && batchOpts.importMode === 'batch');
+  let batchStockAction = isBatchMode ? (batchOpts.stockAction || 'opening') : '';
+  let batchMissingPolicy = isBatchMode ? (batchOpts.missingBatchPolicy || 'block') : 'block';
+  let confirmDuplicateRows = false;
+  let allowReimport = false;
   const isFrac = x => Math.abs(Number(x || 0) - Math.round(Number(x || 0))) > 1e-6;
   const catResolutions = {};
   const selectedCatGroups = new Set();
@@ -15561,6 +15736,13 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       ...(targetWh ? { wh: targetWh } : {}),
       strictCategoryMatch: true,
       categoryResolutions: sortedRes,
+      ...(isBatchMode ? {
+        importMode: 'batch',
+        stockAction: batchStockAction,
+        missingBatchPolicy: batchMissingPolicy,
+        confirmDuplicateRows: !!confirmDuplicateRows,
+        allowReimport: !!allowReimport,
+      } : {}),
     };
     return { key: JSON.stringify(payload), payload };
   };
@@ -15666,11 +15848,20 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       const st = sr.status || (errs.length ? '错误' : '跳过');
       const whStatus = sr.whStatus || (sr.whName ? 'ok' : (st === '错误' ? 'pending' : 'ok'));
       const whError = sr.whError || '';
-      const whName = whStatus === 'ok' ? (sr.whName || defWhLabel || '主仓') : '';
+      const whName = whStatus === 'ok' ? (sr.whName || sr.wh || defWhLabel || '主仓') : '';
       return {
-        r, rowIdx: i, rowNo: sr.rowNo ?? r._row, st, whName, whStatus, whError,
+        r, rowIdx: i, rowNo: sr.rowNo ?? sr.line ?? r._row, st, whName, whStatus, whError,
         previewSku: sr.autoSku ? sr.sku : r.sku,
         autoSku: !!sr.autoSku,
+        batchNo: sr.batchNo ?? r.batchNo ?? '',
+        batchGenerated: !!sr.batchGenerated,
+        inDate: sr.inDate ?? r.inDate ?? '',
+        sourceDocNo: sr.sourceDocNo ?? r.sourceDocNo ?? '',
+        batchCost: sr.cost,
+        costKnown: sr.costKnown !== false,
+        batchQty: sr.stock,
+        duplicateRow: !!sr.duplicateRow,
+        sameBatchDiffPrice: !!sr.sameBatchDiffPrice,
         unitErrors: Array.isArray(sr.unitErrors) ? sr.unitErrors : [],
         baseUnit: sr.baseUnit || (r.unit ? String(r.unit).trim() : '') || '个',
         allowedUnits: Array.isArray(sr.allowedUnits) ? sr.allowedUnits : [],
@@ -15923,13 +16114,37 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       <span>预览校验失败，未确认最新结果前不可提交：${esc(previewError)}</span>
       <button type="button" class="btn sm" id="imRetryPreviewErrBtn" style="margin-left:auto">重新校验预览</button>
     </div>` : '';
-    const colSpan = 19 + (co ? 2 : 0) + (sp ? 1 : 0);
+    const batchSum = isBatchMode && srv?.summary ? srv.summary : null;
+    const batchActionLabel = { opening: '生成期初入库单', inbound: '生成其他入库单', master_only: '仅建档不入库' }[batchStockAction] || batchStockAction;
+    const batchSummaryHtml = isBatchMode && batchSum ? `<div id="imBatchSummary" style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:12px;background:var(--panel2);font-size:12px;line-height:1.7">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <b>按批次导入汇总</b>
+        ${badge('方式：' + batchActionLabel, 'blue')}
+        ${badge('成本口径：' + (srv?.costMethod === 'fifo' ? '先进先出 FIFO' : '移动加权平均 AVG'), 'purple')}
+        ${badge('唯一商品 ' + (batchSum.uniqueSkus ?? 0), 'green')}
+        ${badge('入批 ' + (batchSum.batchRows ?? 0) + ' 行', 'blue')}
+        ${badge('合计数量 ' + num(batchSum.totalQty ?? 0), 'gray')}
+        ${co && batchSum.totalOriginalValue !== undefined ? badge('原价参考总额 ' + money(batchSum.totalOriginalValue), 'green') : ''}
+        ${batchSum.generatedBatchRows ? badge('自动生成批号 ' + batchSum.generatedBatchRows + ' 行', 'purple') : ''}
+        ${batchSum.sameBatchDiffPriceRows ? badge('同批号异价分层 ' + batchSum.sameBatchDiffPriceRows + ' 行', 'orange') : ''}
+        ${batchSum.duplicateRows ? badge('疑似重复 ' + batchSum.duplicateRows + ' 行', 'red') : ''}
+        ${batchSum.rowError ? badge('冲突/错误 ' + batchSum.rowError + ' 行', 'red') : ''}
+      </div>
+      ${batchSum.duplicateRows > 0 ? `<label class="chk" style="margin-top:8px"><input type="checkbox" id="imConfirmDupRows" ${confirmDuplicateRows ? 'checked' : ''}>我已核实上述 ${batchSum.duplicateRows} 行疑似重复记录确属多笔独立入库，允许继续导入</label>` : ''}
+      ${srv?.alreadyImported ? `<div id="imReimportWarn" class="note red" style="margin-top:8px;margin-bottom:0">检测到完全相同的批次导入已于 <b>${esc(String(srv.alreadyImported.importedAt || '').slice(0, 19).replace('T', ' '))}</b> 提交过（单号：${esc((srv.alreadyImported.docNos || []).join('、') || '-')}），已阻止重复入库。</div>` : ''}
+      <div class="sub-t" style="margin-top:6px">同编码复用唯一商品档案，绝不以最后一条覆盖商品成本价；不同批号及同批号异价均独立保留原入库单价与来源。</div>
+    </div>` : '';
+    const colSpan = isBatchMode ? (16 + (co ? 1 : 0) + (sp ? 1 : 0)) : (19 + (co ? 2 : 0) + (sp ? 1 : 0));
+    const tableHeadHtml = isBatchMode
+      ? `<tr><th>行</th><th>结果</th><th>编码</th><th>名称</th><th>规格</th><th>批号</th><th>入库日期</th><th>来源单号</th><th>系统分类</th><th>分类状态</th><th>单位</th>${co ? '<th class="num">原入库单价</th>' : ''}${sp ? '<th class="num">销售价</th>' : ''}<th class="num">数量</th><th>目标仓库</th><th>说明</th></tr>`
+      : `<tr><th>行</th><th>结果</th><th>编码</th><th>名称</th><th>规格</th><th>品牌</th><th>Excel原分类</th><th>系统匹配路径</th><th>分类状态</th><th>单位</th>${co ? '<th class="num">供应商单价</th><th class="num">成本价</th>' : ''}${sp ? '<th class="num">销售价</th>' : ''}<th class="num">期初库存</th><th>目标仓库</th><th class="num">安全库存</th><th>条码</th><th>辅助单位</th><th>说明</th></tr>`;
     const modalEl = typeof $ === 'function' ? $('#modal') : null;
     if (modalEl && modalEl._onClose === cancelModalSession) modalEl._onClose = null;
-    openModal(`${modalHead('导入预览 · ' + esc(fileName))}<div class="m-body" style="padding-top:12px">
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">${badge('新增 ' + cnt('新增'), 'green')}${badge('更新 ' + cnt('更新'), 'blue')}${cnt('跳过') ? badge('跳过 ' + cnt('跳过'), 'gray') : ''}${errBadgeCount ? badge('错误/待处理 ' + errBadgeCount, 'red') : ''}
-        <span class="sub-t">共 ${rows.length} 行${targetWh ? ` · 默认仓库：<b>${esc(defWhErr ? defWhErr : defWhLabel)}</b>` : ''}${!co && !sp ? '；你没有查看价格的权限，价格列不会导入' : !co ? '；无成本权限，成本列不会导入' : ''}${forceCostUpdate ? ' · <b class="neg">已开启覆盖有库存商品成本价</b>' : ''}</span>
+    openModal(`${modalHead((isBatchMode ? '按批次导入预览 · ' : '导入预览 · ') + esc(fileName))}<div class="m-body" style="padding-top:12px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">${isBatchMode ? `${badge('建档入批 ' + cnt('建档入批'), 'green')}${badge('复用档案入批 ' + cnt('复用档案入批'), 'blue')}` : `${badge('新增 ' + cnt('新增'), 'green')}${badge('更新 ' + cnt('更新'), 'blue')}${cnt('跳过') ? badge('跳过 ' + cnt('跳过'), 'gray') : ''}`}${errBadgeCount ? badge('错误/待处理 ' + errBadgeCount, 'red') : ''}
+        <span class="sub-t">共 ${rows.length} 行${targetWh ? ` · 默认仓库：<b>${esc(defWhErr ? defWhErr : defWhLabel)}</b>` : ''}${!co && !sp ? '；你没有查看价格的权限，价格列不会导入' : !co ? '；无成本权限，成本列不会导入' : ''}${forceCostUpdate && !isBatchMode ? ' · <b class="neg">已开启覆盖有库存商品成本价</b>' : ''}</span>
         <label class="chk" style="margin-left:auto"><input type="checkbox" id="imOnlyErr" ${errs > 0 && !locateRowFilter ? 'checked' : ''}>只看错误/待处理${errs ? `（${errs}）` : ''}</label></div>
+      ${batchSummaryHtml}
       ${previewStatusHtml}
       ${previewErrHtml}
       ${defWhErr ? `<div class="note red" style="margin-bottom:10px">${esc(defWhErr)}</div>` : ''}
@@ -15939,13 +16154,14 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       ${blockingSummaryHtml}
       ${catPanelHtml}
       ${locateBannerHtml}
-      <div class="table-wrap" id="imTableWrap" style="max-height:46vh;overflow:auto"><table class="tbl compact"><thead><tr><th>行</th><th>结果</th><th>编码</th><th>名称</th><th>规格</th><th>品牌</th><th>Excel原分类</th><th>系统匹配路径</th><th>分类状态</th><th>单位</th>${co ? '<th class="num">供应商单价</th><th class="num">成本价</th>' : ''}${sp ? '<th class="num">销售价</th>' : ''}<th class="num">期初库存</th><th>目标仓库</th><th class="num">安全库存</th><th>条码</th><th>辅助单位</th><th>说明</th></tr></thead><tbody id="imRows"></tbody></table></div>
+      <div class="table-wrap" id="imTableWrap" style="max-height:46vh;overflow:auto"><table class="tbl compact"><thead>${tableHeadHtml}</thead><tbody id="imRows"></tbody></table></div>
       <div id="imTablePager" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:12px"></div></div>
       <div class="m-foot"><button class="btn" style="margin-right:auto" data-act="importOpen">重新选择</button><button class="btn" data-act="closeModal">取消</button>
       <button class="btn primary" id="imGo" ${!canActuallyConfirm ? `disabled title="${esc(previewInFlight ? '正在校验最新预览，请稍候' : previewError ? '预览校验失败，请重新校验' : '请先处理分类待选/冲突项或表格错误')}"` : ''}>${previewInFlight ? '预览校验中…' : '确认导入'}</button></div>`, 'xl');
     if (modalEl) modalEl._onClose = cancelModalSession;
     modalMounted = true;
     const rerenderLocal = () => renderServerPreviewModal({ reuseSrv: lastSrv });
+    if ($('#imConfirmDupRows')) $('#imConfirmDupRows').onchange = e => { confirmDuplicateRows = !!e.target.checked; renderServerPreviewModal(); };
     if ($('#imRetryPreviewBtn')) $('#imRetryPreviewBtn').onclick = () => { lastCommitError = ''; renderServerPreviewModal(); };
     if ($('#imRetryPreviewErrBtn')) $('#imRetryPreviewErrBtn').onclick = () => { previewError = ''; renderServerPreviewModal(); };
     if ($('#imCatSearch')) {
@@ -16221,6 +16437,12 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
             ? `<td class="sub-t">待校验${x.r.wh ? `（${esc(x.r.wh)}）` : ''}</td>`
             : `<td>${esc(x.whName)}</td>`);
         const skuCell = x.autoSku ? `<span class="badge blue plain">自动：${esc(x.previewSku || '')}</span>` : esc(x.r.sku);
+        if (isBatchMode) {
+          const stColor = {'建档入批':'green', '复用档案入批':'blue', '错误':'red'}[x.st] || 'gray';
+          const bNoHtml = `${esc(x.batchNo || '-')}${x.batchGenerated ? ' <span class="badge purple plain">自动</span>' : ''}${x.sameBatchDiffPrice ? ' <span class="badge orange plain">同批异价</span>' : ''}`;
+          return `<tr${locateRowFilter && rowMatchesLocate(x) ? ' style="background:var(--primary-soft)"' : ''}><td class="sub-t">${x.rowNo}</td><td>${badge(x.st, stColor)}</td><td>${skuCell}</td><td>${esc(x.r.name)}</td><td>${esc(x.r.spec)}</td><td>${bNoHtml}</td><td>${esc(x.inDate || '-')}</td><td>${esc(x.sourceDocNo || '-')}</td><td>${esc(x.matchedCategory || x.rawCategory || '—')}</td><td>${badge(x.catStatusLabel || x.catStatus || '—', catBadgeColor(x.catStatus))}</td><td>${esc(x.r.unit)}</td>
+          ${co ? `<td class="num">${x.costKnown && x.batchCost !== '' && x.batchCost != null ? money(x.batchCost) : '<span class="sub-t">未知</span>'}</td>` : ''}${sp ? `<td class="num">${esc(x.r.price ?? '')}</td>` : ''}<td class="num">${esc(x.batchQty ?? x.r.stock ?? 0)}</td>${whCell}<td class="${x.st === '错误' ? 'neg' : 'sub-t'}">${esc(x.msg)}</td></tr>`;
+        }
         return `<tr${locateRowFilter && rowMatchesLocate(x) ? ' style="background:var(--primary-soft)"' : ''}><td class="sub-t">${x.rowNo}</td><td>${badge(x.st, {新增:'green', 更新:'blue', 跳过:'gray', 错误:'red'}[x.st])}</td><td>${skuCell}</td><td>${esc(x.r.name)}</td><td>${esc(x.r.spec)}</td><td>${esc(x.r.brand)}</td><td>${esc(x.rawCategory || '（空）')}</td><td>${esc(x.matchedCategory || '—')}</td><td>${badge(x.catStatusLabel || x.catStatus || '—', catBadgeColor(x.catStatus))}</td><td>${esc(x.r.unit)}</td>
         ${co ? `<td class="num">${esc(x.r.supplierPrice)}</td><td class="num">${esc(x.r.cost)}</td>` : ''}${sp ? `<td class="num">${esc(x.r.price)}</td>` : ''}<td class="num">${esc(x.r.stock)}</td>${whCell}<td class="num">${esc(x.r.safety)}</td><td>${esc(x.r.barcode)}</td><td>${esc(x.r.units)}</td><td class="${x.st === '错误' ? 'neg' : 'sub-t'}">${esc(x.msg)}</td></tr>`;
       }).join('');
@@ -16251,7 +16473,11 @@ async function importPreview(rows, update, fileName, forceCostUpdate = false, ta
       try {
         // P1: Submit ONLY the exact frozen payload from the latest verified preview response.
         const res = await api('POST', '/api/products/import', snap.payload);
-        toast(`导入完成：新增 ${res.created}，更新 ${res.updated}${res.skipped ? '，跳过 ' + res.skipped : ''}${res.costOverridden ? '，覆盖成本 ' + res.costOverridden : ''}${res.createdCategories ? '，新建分类 ' + res.createdCategories : ''}`);
+        if (isBatchMode) {
+          toast(`按批次导入完成：唯一SKU ${res.uniqueSkus}，入批 ${res.batchRowsPosted} 行${res.docNos?.length ? '，单号 ' + res.docNos.join('、') : ''}`);
+        } else {
+          toast(`导入完成：新增 ${res.created}，更新 ${res.updated}${res.skipped ? '，跳过 ' + res.skipped : ''}${res.costOverridden ? '，覆盖成本 ' + res.costOverridden : ''}${res.createdCategories ? '，新建分类 ' + res.createdCategories : ''}`);
+        }
         cancelModalSession();
         closeModal();
         await reload();
