@@ -6360,7 +6360,12 @@ function voidStockDoc(ctx, id, inBomTransaction = false) {
       }
     }
     syncSourceOrder(ctx, o);
-    if (o.dir === 'in' && o.srcOrderKind === 'purchase') revokeLinkedSalesArrivalNotice(ctx, o);
+    if (o.dir === 'in' && o.srcOrderKind === 'purchase' && o.srcOrderId) {
+      revokeLinkedSalesArrivalNotice(ctx, o);
+      if (typeof inboundParcels !== 'undefined' && inboundParcels && typeof inboundParcels.syncPoShipmentPriorSnapshots === 'function') {
+        inboundParcels.syncPoShipmentPriorSnapshots(o.srcOrderId);
+      }
+    }
     voidShipmentsOf('out', o.id);
     audit(ctx, '作废' + DOC[o.dir].title, o.no + (reason ? ' ' + reason : ''));
     return maskStockDoc(ctx, o);
@@ -9786,6 +9791,11 @@ function visibleData(ctx) {
   if (wpFinal && Array.isArray(wpFinal.allowedCols)) {
     const allowFinal = new Set(wpFinal.allowedCols);
     for (const k of Object.keys(data)) if (!allowFinal.has(k)) data[k] = [];
+  }
+  if (getMeta('settings', {}).inboundParcelConfig?.supplierShipmentEnabled && typeof inboundParcels !== 'undefined' && inboundParcels && Array.isArray(data.purchases) && data.purchases.length && Array.isArray(data.supplierShipments) && data.supplierShipments.length) {
+    const visPoById = new Map(data.purchases.map(o => [o.id, o]));
+    data.supplierShipments = data.supplierShipments.map(s => inboundParcels.projectShipmentForClient(s, visPoById.get(s.purchaseOrderId)));
+    data.poShipmentMetrics = inboundParcels.buildPoShipmentMetricsMap(data.purchases);
   }
   return data;
 }

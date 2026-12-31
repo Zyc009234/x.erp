@@ -14327,6 +14327,13 @@ function computePoLineShipmentMetrics(po, allShipments, allParcels, allStockDocs
     .filter(d => d && d.srcOrderId === po.id && d.dir === 'in' && d.status === '正常')
     .slice()
     .sort((a, b) => String(a.createdAt || a.date || '').localeCompare(String(b.createdAt || b.date || '')) || String(a.id || '').localeCompare(String(b.id || '')));
+  if (!activeDocs.length && activeShips.length > 0 && typeof db !== 'undefined' && db?.poShipmentMetrics && db.poShipmentMetrics[po.id]) {
+    const authPo = db.poShipmentMetrics[po.id];
+    const poRecSum = round4(poItems.reduce((a, it) => a + Math.max(0, Number(it && it.fulfilledQty != null ? it.fulfilledQty : (po.status === '已入库' && !po.earlyClosed ? it.qty : 0)) || 0), 0));
+    if (authPo && authPo.shipCount === activeShips.length && Array.isArray(authPo.lineMetrics) && authPo.lineMetrics.length === poItems.length && Math.abs((Number(authPo.receivedQty) || 0) - poRecSum) <= 1e-4) {
+      return { ships: activeShips, isPendingApproval: authPo.isPendingApproval, poClosed: authPo.poClosed, lineMetrics: authPo.lineMetrics, authoritative: true };
+    }
+  }
   const lineReceipts = poItems.map(() => []);
   const runningDocQty = poItems.map(() => 0);
   for (const d of activeDocs) {
@@ -14448,11 +14455,12 @@ function computePoLineShipmentMetrics(po, allShipments, allParcels, allStockDocs
       directReceivedQty = round4(directReceivedQty + leftover);
       replayedTotal = round4(replayedTotal + useQty);
     }
+    let attributionUncertain = false;
     const untrackedGap = round4(Math.max(0, receivedQty - replayedTotal));
     if (untrackedGap > 1e-6) {
       if (!lineShips.length) {
         directReceivedQty = round4(directReceivedQty + untrackedGap);
-      } else {
+      } else if (lineShips.every(sr => sr.s.priorLineReceivedSynced === true)) {
         let cum = replayedTotal;
         for (let si = 0; si < lineShips.length && cum < receivedQty - 1e-6; si++) {
           const rawPrior = lineShips[si].s.priorLineReceived?.[idx];
@@ -14471,6 +14479,9 @@ function computePoLineShipmentMetrics(po, allShipments, allParcels, allStockDocs
           const remGap = round4(receivedQty - cum);
           directReceivedQty = round4(directReceivedQty + allocFifo(lineShips, remGap));
         }
+      } else {
+        attributionUncertain = true;
+        directReceivedQty = round4(directReceivedQty + untrackedGap);
       }
     }
     const effectiveShippedQty = round4(lineShips.reduce((a, sr) => a + sr.netShippedQty, 0));
@@ -14487,25 +14498,25 @@ function computePoLineShipmentMetrics(po, allShipments, allParcels, allStockDocs
     const unshippedQty = (isPendingApproval || lineClosed) ? 0 : round4(Math.max(0, orderedQty - confirmedCloseShortQty - coveredQty));
     const arrivedPendingStockInQty = round4(Math.min(arrivedRemainingQty, unreceivedQty));
     const inTransitShippedQty = round4(Math.min(inTransitRemainingQty, Math.max(0, unreceivedQty - arrivedPendingStockInQty)));
-    const anyParcelConfirmedOnLine = lineShips.some(x => x.anyConfirmedParcelStep);
-    let discrepancyQty = 0;
-    if (!isPendingApproval && shippedUnreceivedQty > 1e-6) {
-      if (lineClosed) discrepancyQty = shippedUnreceivedQty;
-      else if (anyParcelConfirmedOnLine) {
-        const arrivedDisc = (arrivedRemainingQty > 1e-6 && shipmentReceivedQty > 1e-6) ? arrivedRemainingQty : 0;
-        const excDisc = excRemainingQty > 1e-6 ? excRemainingQty : 0;
-        discrepancyQty = round4(Math.min(shippedUnreceivedQty, arrivedDisc + excDisc));
-      } else {
-        discrepancyQty = shipmentReceivedQty > 1e-6 ? shippedUnreceivedQty : (excRemainingQty > 1e-6 ? round4(Math.min(shippedUnreceivedQty, excRemainingQty)) : 0);
-      }
-    }
+    const shipDiscrepancyQty = x => {
+      if (isPendingApproval || x.remainingQty <= 1e-6) return 0;
+      if (lineClosed) return x.remainingQty;
+      if (x.hasException) return x.remainingQty;
+      if (attributionUncertain) return 0;
+      if (x.parcelBucket === 'arrived') return x.receivedQty > 1e-6 ? x.remainingQty : 0;
+      if (x.anyConfirmedParcelStep) return 0;
+      return x.receivedQty > 1e-6 ? x.remainingQty : 0;
+    };
+    const discrepancyQty = isPendingApproval
+      ? 0
+      : round4(Math.min(shippedUnreceivedQty, lineShips.reduce((a, x) => a + shipDiscrepancyQty(x), 0)));
     const discAttr = discrepancyQty <= 1e-6 ? 'none' : (activeShips.length === 1 ? 'single_shipment' : 'po_level_unattributed');
     return {
       lineIndex: idx, orderedQty, receivedQty, directReceivedQty, shipmentReceivedQty,
       shippedQty, confirmedShortQty, confirmedCloseShortQty, effectiveShippedQty,
       arrivedShippedQty, arrivedRemainingQty, inTransitShippedQty, inTransitRemainingQty,
       arrivedPendingStockInQty, shippedUnreceivedQty, effectiveOrderedOpen: unreceivedQty,
-      overShipQty, unshippedQty, unreceivedQty, discrepancyQty, lineClosed,
+      overShipQty, unshippedQty, unreceivedQty, discrepancyQty, lineClosed, attributionUncertain,
       shipRows: lineShips.map(({ s: _s, anyConfirmedParcelStep: _a, ...pub }) => ({ ...pub, discrepancyAttribution: discAttr })),
     };
   });
@@ -19671,7 +19682,8 @@ function pageOrders(base) {
       const transitTxt = ss.discrepancyQty > 1e-6
         ? ` · <span class="neg">差异 ${ss.discrepancyQty}</span>`
         : (ss.inTransitQty > 1e-6 ? ` · <span class="sub-t">在途 ${ss.inTransitQty}</span>` : (ss.arrivedPendingStockInQty > 1e-6 ? ` · <span class="sub-t">待入库 ${ss.arrivedPendingStockInQty}</span>` : ''));
-      return `${badge(ss.shipStatus, col)}<div class="sub-t">${progressTxt}${transitTxt}</div>${acts}`;
+      const uncertainTxt = ss.attributionUncertain ? ` · <span class="badge orange plain">待核对</span>` : '';
+      return `${badge(ss.shipStatus, col)}<div class="sub-t">${progressTxt}${transitTxt}${uncertainTxt}</div>${acts}`;
     }}] : []),
     {t:'状态', r:o => { const pl = kind === 'sales' ? o.purchaseLinkSummary : null; const plb = pl && pl.status === 'arrived_ready' ? ' <span class="badge green plain">已到货可发</span>' : pl && pl.status === 'partial_arrived' ? ` <span class="badge orange plain">部分到货 ${pl.arrivalPct}%</span>` : pl && pl.status === 'purchasing' ? ' <span class="badge blue plain">采购中</span>' : ''; const invReq = kind === 'sales' ? (o.invoiceReq || (byId(db.customers || [], o.customerId) || {}).invoiceReq || '') : ''; const irb = invReq === '不开票' ? ' <span class="badge gray plain">不开票</span>' : ['先票后款', '款后可开', '等通知开票'].includes(invReq) ? ` <span class="badge orange plain">${esc(invReq)}</span>` : ''; const pa = kind === 'purchase' && !['已作废', '已驳回'].includes(o.status) ? poArrivalStats(o) : null; const sm = kind === 'purchase' ? poShipModeText(o) : ''; const pab = pa ? `<div class="sub-t">种类 ${pa.arrivedKinds}/${pa.totalKinds} (${pa.kindPct}%) · 数量 ${pa.qtyPct}%${pa.overdue ? ' <span style="color:var(--red)">逾期</span>' : ''}</div>${sm ? `<div class="sub-t">${esc(sm)}</div>` : ''}` : ''; return badge(orderDisplayStatus(kind, o)) + irb + plb + pab; }},
     {t:'操作', r:o => `<div class="ops">${orderOps(kind, o)}</div>`}
@@ -32781,9 +32793,15 @@ function poShipStats(po) {
   } else {
     const activeShips = shipsArg.filter(x => x && x.purchaseOrderId === po.id && x.status !== '已撤回').slice()
       .sort((a, b) => String(a.createdAt || a.shipDate || '').localeCompare(String(b.createdAt || b.shipDate || '')) || String(a.id || '').localeCompare(String(b.id || '')));
-    const pMap = new Map(parcelsArg.map(p => [p.id, p]));
     const poItems = Array.isArray(po.items) ? po.items : [];
-    const poClosed = !!(po.earlyClosed || po.status === '已入库');
+    const activeDocsCheck = docsArg.filter(d => d && d.srcOrderId === po.id && d.dir === 'in' && d.status === '正常');
+    const authPo = (!activeDocsCheck.length && activeShips.length > 0 && typeof db !== 'undefined' && db?.poShipmentMetrics) ? db.poShipmentMetrics[po.id] : null;
+    const poRecSum = r4(poItems.reduce((a, it) => a + Math.max(0, Number(it && it.fulfilledQty != null ? it.fulfilledQty : (po.status === '已入库' && !po.earlyClosed ? it.qty : 0)) || 0), 0));
+    if (authPo && authPo.shipCount === activeShips.length && Array.isArray(authPo.lineMetrics) && authPo.lineMetrics.length === poItems.length && Math.abs((Number(authPo.receivedQty) || 0) - poRecSum) <= 1e-4) {
+      res = { ships: activeShips, isPendingApproval: authPo.isPendingApproval, poClosed: authPo.poClosed, lineMetrics: authPo.lineMetrics };
+    } else {
+      const pMap = new Map(parcelsArg.map(p => [p.id, p]));
+      const poClosed = !!(po.earlyClosed || po.status === '已入库');
     const isPendingApproval = po.status === '待审核';
     const activeDocs = docsArg.filter(d => d && d.srcOrderId === po.id && d.dir === 'in' && d.status === '正常').slice()
       .sort((a, b) => String(a.createdAt || a.date || '').localeCompare(String(b.createdAt || b.date || '')) || String(a.id || '').localeCompare(String(b.id || '')));
@@ -32869,10 +32887,11 @@ function poShipStats(po) {
         directReceivedQty = r4(directReceivedQty + allocFifo(lineShips.filter(sr => isElig(sr, r)), useQty));
         replayedTotal = r4(replayedTotal + useQty);
       }
+      let attributionUncertain = false;
       const untrackedGap = r4(Math.max(0, receivedQty - replayedTotal));
       if (untrackedGap > 1e-6) {
         if (!lineShips.length) directReceivedQty = r4(directReceivedQty + untrackedGap);
-        else {
+        else if (lineShips.every(sr => sr.s.priorLineReceivedSynced === true)) {
           let cum = replayedTotal;
           for (let si = 0; si < lineShips.length && cum < receivedQty - 1e-6; si++) {
             const rawPrior = lineShips[si].s.priorLineReceived?.[idx];
@@ -32890,6 +32909,9 @@ function poShipStats(po) {
           if (cum < receivedQty - 1e-6) {
             directReceivedQty = r4(directReceivedQty + allocFifo(lineShips, r4(receivedQty - cum)));
           }
+        } else {
+          attributionUncertain = true;
+          directReceivedQty = r4(directReceivedQty + untrackedGap);
         }
       }
       const effectiveShippedQty = r4(lineShips.reduce((a, sr) => a + sr.netShippedQty, 0));
@@ -32905,18 +32927,25 @@ function poShipStats(po) {
       const unshippedQty = (isPendingApproval || lineClosed) ? 0 : r4(Math.max(0, orderedQty - confirmedCloseShortQty - coveredQty));
       const arrivedPendingStockInQty = r4(Math.min(arrivedRemainingQty, unreceivedQty));
       const inTransitShippedQty = r4(Math.min(inTransitRemainingQty, Math.max(0, unreceivedQty - arrivedPendingStockInQty)));
-      const anyParcelConfirmedOnLine = lineShips.some(x => x.anyConfirmedParcelStep);
-      let discrepancyQty = 0;
-      if (!isPendingApproval && shippedUnreceivedQty > 1e-6) {
-        if (lineClosed) discrepancyQty = shippedUnreceivedQty;
-        else if (anyParcelConfirmedOnLine) discrepancyQty = r4(Math.min(shippedUnreceivedQty, ((arrivedRemainingQty > 1e-6 && shipmentReceivedQty > 1e-6) ? arrivedRemainingQty : 0) + (excRemainingQty > 1e-6 ? excRemainingQty : 0)));
-        else discrepancyQty = shipmentReceivedQty > 1e-6 ? shippedUnreceivedQty : (excRemainingQty > 1e-6 ? r4(Math.min(shippedUnreceivedQty, excRemainingQty)) : 0);
-      }
-      return { orderedQty, receivedQty, directReceivedQty, shipmentReceivedQty, effectiveShippedQty, arrivedShippedQty, inTransitShippedQty, arrivedPendingStockInQty, unshippedQty, discrepancyQty, confirmedCloseShortQty };
+      const shipDiscrepancyQty = x => {
+        if (isPendingApproval || x.remainingQty <= 1e-6) return 0;
+        if (lineClosed) return x.remainingQty;
+        if (x.hasException) return x.remainingQty;
+        if (attributionUncertain) return 0;
+        if (x.parcelBucket === 'arrived') return x.receivedQty > 1e-6 ? x.remainingQty : 0;
+        if (x.anyConfirmedParcelStep) return 0;
+        return x.receivedQty > 1e-6 ? x.remainingQty : 0;
+      };
+      const discrepancyQty = isPendingApproval
+        ? 0
+        : r4(Math.min(shippedUnreceivedQty, lineShips.reduce((a, x) => a + shipDiscrepancyQty(x), 0)));
+      return { orderedQty, receivedQty, directReceivedQty, shipmentReceivedQty, effectiveShippedQty, arrivedShippedQty, inTransitShippedQty, arrivedPendingStockInQty, unshippedQty, discrepancyQty, confirmedCloseShortQty, attributionUncertain };
     });
-    res = { ships: activeShips, isPendingApproval, poClosed, lineMetrics };
+      res = { ships: activeShips, isPendingApproval, poClosed, lineMetrics };
+    }
   }
   const { ships, isPendingApproval, poClosed, lineMetrics } = res;
+  const attributionUncertain = lineMetrics.some(m => !!m.attributionUncertain);
   const orderedQty = r4(lineMetrics.reduce((a, m) => a + m.orderedQty, 0));
   const receivedQty = r4(lineMetrics.reduce((a, m) => a + m.receivedQty, 0));
   const directReceivedQty = r4(lineMetrics.reduce((a, m) => a + m.directReceivedQty, 0));
@@ -32935,7 +32964,7 @@ function poShipStats(po) {
   } else if (effectiveShippedQty > 1e-6 && unshippedQty <= 1e-6) shipStatus = '已发齐';
   else if (effectiveShippedQty > 1e-6) shipStatus = '部分发货';
   else if (receivedQty > 1e-6) shipStatus = '部分已收';
-  return { orderedQty, receivedQty, directReceivedQty, shipmentReceivedQty, effectiveShippedQty, arrivedShippedQty, inTransitQty, arrivedPendingStockInQty, unshippedQty, discrepancyQty, shipStatus, shipmentCount: ships.length };
+  return { orderedQty, receivedQty, directReceivedQty, shipmentReceivedQty, effectiveShippedQty, arrivedShippedQty, inTransitQty, arrivedPendingStockInQty, unshippedQty, discrepancyQty, shipStatus, shipmentCount: ships.length, attributionUncertain };
 }
 const SS_STATUS_COLOR = { '待发运': 'gray', '已发待签': 'blue', '在途': 'blue', '终点已签收': 'green', '异常': 'red', '已撤回': 'gray plain' };
 async function pageSupplierShipments() {

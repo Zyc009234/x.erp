@@ -963,3 +963,202 @@ test('R2 packaging unit base-qty parity (no double rate), multi-shipment no-stoc
   const wdBlocked = await h.req('POST', `/api/supplier-shipments/${sPkg.id}/withdraw`, { reason: '尝试撤回已入库批次' }, h.token);
   assert.equal(wdBlocked.status, 409, JSON.stringify(wdBlocked.data));
 });
+
+test('R4 (Z 23:39): per-shipment discrepancy isolation (S1 received + S2 in transit) & void-aware priorLineReceived / poShipmentMetrics parity', async t => {
+  const vm = await import('node:vm');
+  const fs = await import('node:fs');
+  const htmlSrc = fs.readFileSync(new URL('../src/index.html', import.meta.url), 'utf8');
+  const extractFn = name => {
+    const start = htmlSrc.indexOf(`function ${name}(`);
+    let p = htmlSrc.indexOf('(', start), pd = 0, s = '';
+    for (; p < htmlSrc.length; p++) {
+      const ch = htmlSrc[p];
+      if (s) { if (ch === '\\') { p++; continue; } if (ch === s) s = ''; continue; }
+      if (ch === '"' || ch === "'" || ch === '`') { s = ch; continue; }
+      if (ch === '(') pd++; else if (ch === ')') { pd--; if (!pd) break; }
+    }
+    let i = htmlSrc.indexOf('{', p), d = 0; s = '';
+    for (; i < htmlSrc.length; i++) {
+      const ch = htmlSrc[i];
+      if (s) { if (ch === '\\') { i++; continue; } if (ch === s) s = ''; continue; }
+      if (ch === '"' || ch === "'" || ch === '`') { s = ch; continue; }
+      if (ch === '{') d++; else if (ch === '}') { d--; if (!d) return htmlSrc.slice(start, i + 1); }
+    }
+    throw new Error('missing ' + name);
+  };
+  const evalPo = (standalone, poObj, snap, docsOverride) => {
+    const ctx = vm.createContext({
+      db: {
+        settings: snap.data.settings,
+        purchases: snap.data.purchases,
+        stockDocs: docsOverride !== undefined ? docsOverride : (snap.data.stockDocs || []),
+        supplierShipments: snap.data.supplierShipments || [],
+        inboundParcels: snap.data.inboundParcels || [],
+        products: snap.data.products || [],
+        ...(snap.data.poShipmentMetrics ? { poShipmentMetrics: snap.data.poShipmentMetrics } : {}),
+      },
+      round4: n => Math.round((+n || 0) * 10000) / 10000,
+    });
+    vm.runInContext(`${standalone ? '' : extractFn('computePoLineShipmentMetrics')}\n${extractFn('poShipStats')}`, ctx);
+    return ctx.poShipStats(poObj);
+  };
+  const evalPoShipStatsShared = (poObj, snap, docsOverride) => evalPo(false, poObj, snap, docsOverride);
+  const evalPoShipStatsStandalone = (poObj, snap, docsOverride) => evalPo(true, poObj, snap, docsOverride);
+
+  const h = await startServer(t);
+  await h.ok('PUT', '/api/settings', {
+    modules: ['dashboard', 'inventory', 'products', 'purchase', 'parties', 'finance'],
+    orderApprove: { purchase: true, sales: false },
+  }, h.token);
+  await h.ok('PUT', '/api/inbound-parcels/config', {
+    enabled: true, supplierShipmentEnabled: true,
+    trackingQuery: { provider: 'manual', autoQueryEnabled: false },
+  }, h.token);
+  const d0 = await h.ok('GET', '/api/data', undefined, h.token);
+  const whId = d0.meta.defaultWh || d0.data.warehouses[0].id;
+  const sup = await h.ok('POST', '/api/suppliers', { name: 'R4供应商' }, h.token);
+  const st = await h.ok('POST', '/api/inbound-parcels/stations', { name: 'R4终点仓', kind: '终点站', sortOrder: 10 }, h.token);
+  const rt = await h.ok('POST', '/api/inbound-parcels/routes', { name: 'R4直达', stationIds: [st.id] }, h.token);
+
+  // Create a restricted purchase-only user (NO inv.view -> data.stockDocs === [])
+  const roleRes = await h.ok('POST', '/api/roles', { name: 'R4采购只读无库存', perms: ['purchase'] }, h.token);
+  await h.ok('POST', '/api/users', { username: 'r4_buyer', password: 'BuyerPass!123', name: '采购员R4', roleId: roleRes.id }, h.token);
+  const buyerTok = (await h.ok('POST', '/api/login', { username: 'r4_buyer', password: 'BuyerPass!123' })).token;
+
+  // === P1-1a: S1=30 (no parcel confirmed) received 30 + S2=40 still in transit (received 0) -> discrepancy === 0! ===
+  const pA = await h.ok('POST', '/api/products', { sku: 'R4-P1A', name: 'R4多批零差异品', unit: '件', cost: 10, safety: 100 }, h.token);
+  const poA = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-30', items: [{ productId: pA.id, qty: 100, price: 10 }] }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poA.id}/approve`, {}, h.token);
+  await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poA.id, shipDate: '2026-12-30',
+    items: [{ poLineIndex: 0, shippedQty: 30 }],
+    packages: [{ trackingNo: 'R4-A-S1', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poA.id}/inbound`, { wh: whId, date: '2026-12-30', items: [{ productId: pA.id, qty: 30 }] }, h.token);
+  await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poA.id, shipDate: '2026-12-31',
+    items: [{ poLineIndex: 0, shippedQty: 40 }],
+    packages: [{ trackingNo: 'R4-A-S2', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+
+  const smA = await h.ok('GET', `/api/supplier-shipments/po-summary/${poA.id}`, undefined, h.token);
+  assert.equal(smA.shipmentReceivedQty, 30);
+  assert.equal(smA.inTransitShippedQty, 40);
+  assert.equal(smA.unshippedQty, 30);
+  assert.equal(smA.discrepancyQty, 0, 'P1-1a: in-transit S2 MUST NOT be counted as shortage');
+  const discA = await h.ok('GET', `/api/supplier-shipments?purchaseOrderId=${poA.id}&discrepancyOnly=1`, undefined, h.token);
+  assert.equal(discA.items.length, 0);
+  const pipeA = (await h.ok('GET', `/api/inventory/supply-pipeline?productId=${pA.id}`, undefined, h.token)).byProductId[pA.id];
+  assert.equal(pipeA.approvedOrders[0].poDiscrepancyQty, 0);
+  const snapA = await h.ok('GET', '/api/data', undefined, h.token);
+  const poAObj = snapA.data.purchases.find(x => x.id === poA.id);
+  for (const [lbl, fe] of [
+    ['shared', evalPoShipStatsShared(poAObj, snapA)],
+    ['standalone', evalPoShipStatsStandalone(poAObj, snapA)],
+    ['restricted(no stockDocs)', evalPoShipStatsShared(poAObj, snapA, [])],
+    ['standalone restricted(no stockDocs)', evalPoShipStatsStandalone(poAObj, snapA, [])],
+  ]) {
+    assert.equal(fe.discrepancyQty, 0, `${lbl} P1-1a discrepancyQty`);
+    assert.equal(fe.inTransitQty, 40, `${lbl} P1-1a inTransitQty`);
+    assert.equal(fe.unshippedQty, 30, `${lbl} P1-1a unshippedQty`);
+  }
+
+  // === P1-1b: S1=30 (no parcel confirmed) received 28 (short 2) + S2=40 in transit -> discrepancy === 2 (NOT 42!) ===
+  const pB = await h.ok('POST', '/api/products', { sku: 'R4-P1B', name: 'R4首单短缺品', unit: '件', cost: 10 }, h.token);
+  const poB = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-30', items: [{ productId: pB.id, qty: 100, price: 10 }] }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poB.id}/approve`, {}, h.token);
+  await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poB.id, shipDate: '2026-12-30',
+    items: [{ poLineIndex: 0, shippedQty: 30 }],
+    packages: [{ trackingNo: 'R4-B-S1', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poB.id}/inbound`, { wh: whId, date: '2026-12-30', items: [{ productId: pB.id, qty: 28 }] }, h.token);
+  await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poB.id, shipDate: '2026-12-31',
+    items: [{ poLineIndex: 0, shippedQty: 40 }],
+    packages: [{ trackingNo: 'R4-B-S2', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  const smB = await h.ok('GET', `/api/supplier-shipments/po-summary/${poB.id}`, undefined, h.token);
+  assert.equal(smB.discrepancyQty, 2, 'P1-1b: ONLY S1 shortage 2 (NOT 42)');
+  assert.equal(smB.inTransitShippedQty, 42);
+  const snapB = await h.ok('GET', '/api/data', undefined, h.token);
+  const poBObj = snapB.data.purchases.find(x => x.id === poB.id);
+  assert.equal(evalPoShipStatsShared(poBObj, snapB).discrepancyQty, 2);
+  assert.equal(evalPoShipStatsStandalone(poBObj, snapB).discrepancyQty, 2);
+
+  // === P1-1c: S1=30 arrived & received 30 + S2=40 arrived awaiting stock-in (received=0) -> discrepancy === 0! ===
+  const pC = await h.ok('POST', '/api/products', { sku: 'R4-P1C', name: 'R4次批待入品', unit: '件', cost: 10 }, h.token);
+  const poC = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-30', items: [{ productId: pC.id, qty: 100, price: 10 }] }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poC.id}/approve`, {}, h.token);
+  const cS1 = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poC.id, shipDate: '2026-12-30',
+    items: [{ poLineIndex: 0, shippedQty: 30 }],
+    packages: [{ trackingNo: 'R4-C-S1', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  await h.ok('POST', `/api/inbound-parcels/${cS1.parcelIds[0]}/confirm`, { stationId: st.id, entryMode: 'self', receiver: '仓管', pieces: 1 }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poC.id}/inbound`, { wh: whId, date: '2026-12-30', items: [{ productId: pC.id, qty: 30 }] }, h.token);
+  const cS2 = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poC.id, shipDate: '2026-12-31',
+    items: [{ poLineIndex: 0, shippedQty: 40 }],
+    packages: [{ trackingNo: 'R4-C-S2', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  await h.ok('POST', `/api/inbound-parcels/${cS2.parcelIds[0]}/confirm`, { stationId: st.id, entryMode: 'self', receiver: '仓管', pieces: 1 }, h.token);
+  const smC = await h.ok('GET', `/api/supplier-shipments/po-summary/${poC.id}`, undefined, h.token);
+  assert.equal(smC.discrepancyQty, 0, 'P1-1c: S2 arrived awaiting stock-in (received=0) MUST NOT be flagged as shortage');
+  assert.equal(smC.arrivedPendingStockInQty, 40);
+
+  // === P1-2a: Direct receive RK1=20 -> S1=50 -> void RK1 -> receive RK2=20 -> restricted buyer (stockDocs=[]) matches server! ===
+  const pV = await h.ok('POST', '/api/products', { sku: 'R4-P2V', name: 'R4作废直收品', unit: '件', cost: 10 }, h.token);
+  const poV = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-30', items: [{ productId: pV.id, qty: 100, price: 10 }] }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poV.id}/approve`, {}, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poV.id}/inbound`, { wh: whId, date: '2026-12-30', items: [{ productId: pV.id, qty: 20 }] }, h.token);
+  const docsBefore = (await h.ok('GET', '/api/data', undefined, h.token)).data.stockDocs;
+  const rk1Id = docsBefore.find(d => d.srcOrderId === poV.id && d.dir === 'in' && d.status === '正常').id;
+  await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poV.id, shipDate: '2026-12-30',
+    items: [{ poLineIndex: 0, shippedQty: 50 }],
+    packages: [{ trackingNo: 'R4-V-S1', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  await h.ok('POST', `/api/stockdocs/${rk1Id}/void`, { reason: '作废早期直收' }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poV.id}/inbound`, { wh: whId, date: '2026-12-31', items: [{ productId: pV.id, qty: 20 }] }, h.token);
+
+  const smV = await h.ok('GET', `/api/supplier-shipments/po-summary/${poV.id}`, undefined, h.token);
+  assert.equal(smV.directReceivedQty, 0);
+  assert.equal(smV.shipmentReceivedQty, 20);
+  assert.equal(smV.inTransitShippedQty, 30);
+  assert.equal(smV.unshippedQty, 50);
+
+  const buyerSnap = await h.ok('GET', '/api/data', undefined, buyerTok);
+  assert.equal(buyerSnap.data.stockDocs.length, 0, 'restricted buyer has no stockDocs');
+  assert.ok(buyerSnap.data.poShipmentMetrics?.[poV.id], 'server attaches authoritative poShipmentMetrics');
+  const poVBuyer = buyerSnap.data.purchases.find(x => x.id === poV.id);
+  // Check both WITH poShipmentMetrics and WITH poShipmentMetrics stripped (live projected priorLineReceivedSynced=true)
+  const snapNoMap = structuredClone(buyerSnap);
+  delete snapNoMap.data.poShipmentMetrics;
+  for (const [lbl, sn] of [['with poShipmentMetrics', buyerSnap], ['without map (synced prior)', snapNoMap]]) {
+    for (const [flbl, fn] of [['shared', evalPoShipStatsShared], ['standalone', evalPoShipStatsStandalone]]) {
+      const fe = fn(poVBuyer, sn, []);
+      assert.equal(fe.directReceivedQty, 0, `${lbl}/${flbl} directReceivedQty`);
+      assert.equal(fe.shipmentReceivedQty, 20, `${lbl}/${flbl} shipmentReceivedQty`);
+      assert.equal(fe.inTransitQty, 30, `${lbl}/${flbl} inTransitQty`);
+      assert.equal(fe.unshippedQty, 50, `${lbl}/${flbl} unshippedQty`);
+      assert.equal(fe.attributionUncertain, false, `${lbl}/${flbl} attributionUncertain`);
+    }
+  }
+
+  // === P1-2b: Artificially stale snapshot (stockDocs=[], no poShipmentMetrics, unsynced priorLineReceived) -> uncertain, NO false shortage! ===
+  const staleSnap = structuredClone(buyerSnap);
+  delete staleSnap.data.poShipmentMetrics;
+  for (const s of staleSnap.data.supplierShipments) {
+    if (s.purchaseOrderId === poV.id) {
+      s.priorLineReceived = { 0: 20 };
+      delete s.priorLineReceivedSynced;
+    }
+  }
+  const feStaleShared = evalPoShipStatsShared(poVBuyer, staleSnap, []);
+  const feStaleStandalone = evalPoShipStatsStandalone(poVBuyer, staleSnap, []);
+  assert.equal(feStaleShared.attributionUncertain, true, 'shared must flag stale unsynced snapshot as uncertain');
+  assert.equal(feStaleStandalone.attributionUncertain, true, 'standalone must flag stale unsynced snapshot as uncertain');
+  assert.equal(feStaleShared.discrepancyQty, 0, 'shared must NOT invent false shortage from stale snapshot');
+  assert.equal(feStaleStandalone.discrepancyQty, 0, 'standalone must NOT invent false shortage from stale snapshot');
+});
