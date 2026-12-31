@@ -703,3 +703,313 @@ test('16. P1-2 Server multi-currency credit limit exposure converts accurately a
   assert.equal(ambigOrd.status, 409);
   assert.match(ambigOrd.body.error, /期初币种/);
 });
+
+function extractHtmlFn(name) {
+  const start = HTML.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, `function ${name} not found`);
+  let depth = 0, inStr = false, quote = '', esc = false, i = start;
+  while (i < HTML.length && HTML[i] !== '{') i++;
+  for (; i < HTML.length; i++) {
+    const ch = HTML[i];
+    if (esc) { esc = false; continue; }
+    if (inStr) {
+      if (ch === '\\') esc = true;
+      else if (ch === quote) inStr = false;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { inStr = true; quote = ch; continue; }
+    if (ch === '{') depth++;
+    else if (ch === '}') { depth--; if (depth === 0) return HTML.slice(start, i + 1); }
+  }
+  throw new Error(`unclosed function ${name}`);
+}
+
+test('17. P1-1 Unified counterparty reconciliation card: CNY1000+USD500 never shows USD1500, single non-default uses real currency, ambiguous blocks netting', () => {
+  const helperStart = HTML.indexOf('const ppAllocs =');
+  const helperEnd = HTML.indexOf('// 粮食单据按显式关联档案');
+  const helpers = HTML.slice(helperStart, helperEnd);
+  const invStmtBlockStart = HTML.indexOf('  const matchedCust = ui.stName');
+  const invStmtBlockEnd = HTML.indexOf('  const stPayBtns =', invStmtBlockStart);
+  assert.ok(invStmtBlockStart > 0 && invStmtBlockEnd > invStmtBlockStart, 'unified card block found');
+  const block = HTML.slice(invStmtBlockStart, invStmtBlockEnd);
+
+  const runUnified = (dbObj, stName) => {
+    const ctx = vm.createContext({
+      Math, Number, String, Array, Object, Set, Map, JSON,
+      db: dbObj,
+      ui: { stName },
+      ORD: {
+        sales: { db: 'sales', party: 'customers', partyKey: 'customerId', paidKey: 'received' },
+        purchase: { db: 'purchases', party: 'suppliers', partyKey: 'supplierId', paidKey: 'paid' },
+        salesReturn: { db: 'salesReturns', party: 'customers', partyKey: 'customerId', paidKey: 'refunded' },
+        purchaseReturn: { db: 'purchaseReturns', party: 'suppliers', partyKey: 'supplierId', paidKey: 'refunded' },
+      },
+      mo: true,
+      can: () => true,
+      sum: (arr, fn) => arr.reduce((s, x) => s + (Number(fn(x)) || 0), 0),
+      byId: (arr, id) => (arr || []).find(x => x.id === id) || null,
+      salesCurrency: () => 'USD',
+      currencyFor: (k, o) => (o && o.currency) || (k === 'out' || k === 'sales' ? 'USD' : 'CNY'),
+      isReturnPosted: () => true,
+      unpaidOf: (k, o) => (o.items || []).reduce((s, i) => s + i.qty * i.price, 0) - (o[k === 'sales' ? 'received' : 'paid'] || 0),
+      esc: s => String(s ?? ''),
+      money: (v, cur) => (v < 0 ? '-' : '') + (cur === 'USD' ? 'US$' : '¥') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+      partyDue: (k, pid) => {
+        const C = k === 'sales' ? { db: 'sales', pk: 'customerId', p: 'customers', paid: 'received' } : { db: 'purchases', pk: 'supplierId', p: 'suppliers', paid: 'paid' };
+        const p = (dbObj[C.p] || []).find(x => x.id === pid);
+        return (+p?.openingBalance || 0) + (dbObj[C.db] || []).filter(o => o[C.pk] === pid).reduce((s, o) => s + (o.items || []).reduce((a, i) => a + i.qty * i.price, 0) - (o[C.paid] || 0), 0);
+      },
+    });
+    return vm.runInContext(`${helpers}\n(() => { ${block}\nreturn unifiedCard; })()`, ctx);
+  };
+
+  // Case A: CNY 1000 + USD 500 on linked customer -> must split, never print 1,500
+  const cardMulti = runUnified({
+    settings: { currency: { sales: 'USD', purchase: 'CNY', rate: 0.14 } },
+    customers: [{ id: 'c1', name: '合一对账客', openingBalance: 1000, openingCurrency: 'CNY', linkedSupplierId: 's1' }],
+    suppliers: [{ id: 's1', name: '合一对账供', openingBalance: 0, linkedCustomerId: 'c1' }],
+    sales: [{ id: 'so1', customerId: 'c1', currency: 'USD', status: '待发货', items: [{ qty: 1, price: 500 }], received: 0 }],
+    purchases: [], salesReturns: [], purchaseReturns: [], partyPayments: [],
+  }, '合一对账客');
+  assert.ok(cardMulti.includes('US$500.00') && cardMulti.includes('¥1,000.00'), cardMulti);
+  assert.ok(!cardMulti.includes('1,500') && !cardMulti.includes('1500'), `must never sum CNY1000+USD500: ${cardMulti}`);
+  assert.match(cardMulti, /多币种往来已按原币分列/);
+
+  // Case B: Single non-default currency CNY 1000 in USD ledger -> real currency ¥1,000.00
+  const cardSingleNonDef = runUnified({
+    settings: { currency: { sales: 'USD', purchase: 'CNY', rate: 0.14 } },
+    customers: [{ id: 'c2', name: '单币客', openingBalance: 1000, openingCurrency: 'CNY', linkedSupplierId: 's2' }],
+    suppliers: [{ id: 's2', name: '单币供', openingBalance: 0, linkedCustomerId: 'c2' }],
+    sales: [], purchases: [], salesReturns: [], purchaseReturns: [], partyPayments: [],
+  }, '单币客');
+  assert.ok(cardSingleNonDef.includes('¥1,000.00'), cardSingleNonDef);
+  assert.ok(!cardSingleNonDef.includes('US$1,000.00'), `must not label CNY1000 as USD: ${cardSingleNonDef}`);
+
+  // Case C: Ambiguous opening 300 in USD ledger -> forbids netting/conversion, never prints US$300.00
+  const cardAmb = runUnified({
+    settings: { currency: { sales: 'USD', purchase: 'CNY', rate: 0.14 } },
+    customers: [{ id: 'c3', name: '模糊客', openingBalance: 300, linkedSupplierId: 's3' }],
+    suppliers: [{ id: 's3', name: '模糊供', openingBalance: 200, linkedCustomerId: 'c3' }],
+    sales: [], purchases: [], salesReturns: [], purchaseReturns: [], partyPayments: [],
+  }, '模糊客');
+  assert.ok(cardAmb.includes('待确认币种') && cardAmb.includes('300.00'), cardAmb);
+  assert.ok(!cardAmb.includes('US$300.00'), `must not label ambiguous 300 as USD: ${cardAmb}`);
+  assert.match(cardAmb, /禁止折算或计算合并净额/);
+});
+
+test('18. P1-2 statementData, statementHtml (screen/print) & stExport isolate unlabeled legacy opening 300 in USD ledger', () => {
+  const helperStart = HTML.indexOf('const ppAllocs =');
+  const helperEnd = HTML.indexOf('// 粮食单据按显式关联档案');
+  const helpers = HTML.slice(helperStart, helperEnd);
+  const fns = ['statementIdentity', 'statementData', 'buildFilteredStatement', 'statementHtml', 'stExport'].map(extractHtmlFn).join('\n');
+
+  const runStmt = (dbObj, name) => {
+    let exportedRows = null;
+    const ctx = vm.createContext({
+      Math, Number, String, Array, Object, Set, Map, JSON,
+      db: dbObj,
+      ui: { stName: name, stFrom: '2026-01-01', stTo: '2026-12-31', stBy: 'sale', stDateBy: 'order', stPayFilter: 'all', stRecFilter: 'all', stFullItems: false },
+      ORD: {
+        sales: { db: 'sales', party: 'customers', partyKey: 'customerId', paidKey: 'received', doc: '销售单', payWord: '收款' },
+        purchase: { db: 'purchases', party: 'suppliers', partyKey: 'supplierId', paidKey: 'paid', doc: '采购单', payWord: '付款' },
+        salesReturn: { db: 'salesReturns', party: 'customers', partyKey: 'customerId', paidKey: 'refunded', doc: '销售退货单', payWord: '退款' },
+        purchaseReturn: { db: 'purchaseReturns', party: 'suppliers', partyKey: 'supplierId', paidKey: 'refunded', doc: '采购退货单', payWord: '退款' },
+      },
+      can: () => true,
+      canMoney: () => true,
+      sum: (arr, fn) => arr.reduce((s, x) => s + (Number(fn(x)) || 0), 0),
+      byId: (arr, id) => (arr || []).find(x => x.id === id) || null,
+      salesCurrency: () => 'USD',
+      currencyFor: (k, o) => (o && o.currency) || 'USD',
+      isReturnPosted: () => true,
+      orderTotal: o => (o.items || []).reduce((s, i) => s + i.qty * i.price, 0),
+      unpaidOf: (k, o) => (o.items || []).reduce((s, i) => s + i.qty * i.price, 0) - (o.received || 0),
+      prodOf: () => ({ name: 'P', sku: 'S', spec: '' }),
+      lineQty: i => i.qty,
+      lineUnit: () => 'pcs',
+      snText: () => '',
+      acctName: () => 'Bank',
+      esc: s => String(s ?? ''),
+      money: (v, cur) => (v < 0 ? '-' : '') + (cur === 'USD' ? 'US$' : cur + ' ') + Math.abs(v).toFixed(2),
+      statementPayMeta: () => null,
+      statementMatchPayFilter: () => true,
+      statementPayCell: () => '—',
+      statementInvCell: () => '—',
+      grainStatement: () => ({ rows: [] }),
+      exportCSV: (n, h, rows) => { exportedRows = { n, h, rows }; },
+      csv: (n, h, rows) => { exportedRows = { n, h, rows }; },
+      downloadCSV: (n, h, rows) => { exportedRows = { n, h, rows }; },
+      exportRows: (n, h, rows) => { exportedRows = { n, h, rows }; },
+    });
+    // Capture whichever export function stExport calls
+    vm.runInContext(`${helpers}\n${fns}`, ctx);
+    const data = ctx.statementData(name, '2026-01-01', '2026-12-31', 'sale', 'order', 'all');
+    const htmlScreen = ctx.statementHtml(name, '2026-01-01', '2026-12-31', true, false);
+    const htmlPrint = ctx.statementHtml(name, '2026-01-01', '2026-12-31', true, true);
+    ctx.stExport();
+    return { data, htmlScreen, htmlPrint, exp: exportedRows };
+  };
+
+  // Pure ambiguous opening 300 in USD ledger (no USD orders)
+  const rPure = runStmt({
+    settings: { currency: { sales: 'USD', purchase: 'CNY', rate: 0.14 } },
+    customers: [{ id: 'c-amb', name: '无标历史客', openingBalance: 300 }],
+    suppliers: [], sales: [], purchases: [], salesReturns: [], purchaseReturns: [],
+    stockDocs: [], finance: [], partyPayments: [], repairOrders: [],
+  }, '无标历史客');
+  assert.equal(rPure.data.acc.length, 1);
+  assert.equal(rPure.data.acc[0].currency, '待确认币种');
+  assert.equal(rPure.data.acc[0].currencyUnknown, true);
+  assert.equal(rPure.data.acc[0].open, 300);
+  assert.equal(rPure.data.acc[0].close, 300);
+  assert.ok(!rPure.data.acc.some(a => a.currency === 'USD'), 'must NOT create USD bucket for ambiguous opening 300');
+  assert.ok(rPure.htmlScreen.includes('待确认币种') && rPure.htmlScreen.includes('300.00'));
+  assert.ok(!rPure.htmlScreen.includes('USD') && !rPure.htmlScreen.includes('US$'));
+  assert.ok(rPure.htmlPrint.includes('待确认币种') && rPure.htmlPrint.includes('300.00'));
+  assert.ok(!rPure.htmlPrint.includes('USD') && !rPure.htmlPrint.includes('US$'));
+  assert.ok(rPure.exp && rPure.exp.rows.length > 0, 'stExport produced rows');
+  const expText = JSON.stringify(rPure.exp.rows);
+  assert.ok(expText.includes('待确认币种') && expText.includes('300.00'), expText);
+  assert.ok(!expText.includes('USD') && !expText.includes('US$'), `stExport must not label ambiguous 300 as USD: ${expText}`);
+
+  // Mixed: USD order 500 + unlabeled legacy opening 300 -> two separate buckets
+  const rMixed = runStmt({
+    settings: { currency: { sales: 'USD', purchase: 'CNY', rate: 0.14 } },
+    customers: [{ id: 'c-mix', name: '混合客', openingBalance: 300 }],
+    suppliers: [],
+    sales: [{ id: 's1', no: 'SO-1', date: '2026-06-01', customerId: 'c-mix', currency: 'USD', status: '待发货', items: [{ qty: 1, price: 500 }], received: 0 }],
+    purchases: [], salesReturns: [], purchaseReturns: [],
+    stockDocs: [], finance: [], partyPayments: [], repairOrders: [],
+  }, '混合客');
+  assert.equal(rMixed.data.acc.length, 2);
+  const usdAcc = rMixed.data.acc.find(a => a.currency === 'USD');
+  const ambAcc = rMixed.data.acc.find(a => a.currencyUnknown === true);
+  assert.ok(usdAcc && ambAcc);
+  assert.equal(usdAcc.open, 0);
+  assert.equal(usdAcc.close, 500);
+  assert.equal(ambAcc.open, 300);
+  assert.equal(ambAcc.close, 300);
+});
+
+test('19. P2-1 Dual-currency customer CSV export annotates original currency and adds per-currency columns', () => {
+  const helperStart = HTML.indexOf('const ppAllocs =');
+  const helperEnd = HTML.indexOf('// 粮食单据按显式关联档案');
+  const helpers = HTML.slice(helperStart, helperEnd);
+  const pagePartiesSrc = extractHtmlFn('pageParty');
+
+  let mountedCfg = null;
+  const ctx = vm.createContext({
+    Math, Number, String, Array, Object, Set, Map, JSON,
+    db: {
+      settings: { currency: { sales: 'USD', purchase: 'CNY', rate: 0.14 } },
+      customers: [
+        { id: 'c1', name: '人民币单桶客', contact: 'A', phone: '1', openingBalance: 1000, openingCurrency: 'CNY' },
+        { id: 'c2', name: '美元单桶客', contact: 'B', phone: '2', openingBalance: 1000, openingCurrency: 'USD' },
+        { id: 'c3', name: '待确认客', contact: 'C', phone: '3', openingBalance: 300 },
+      ],
+      sales: [
+        { id: 's1', customerId: 'c1', date: '2026-12-01', status: '待发货', currency: 'CNY', items: [{ qty: 1, price: 200 }], received: 200 },
+        { id: 's2', customerId: 'c2', date: '2026-12-01', status: '待发货', currency: 'USD', items: [{ qty: 1, price: 300 }], received: 300 },
+      ],
+      salesReturns: [], partyPayments: [], repairOrders: [],
+    },
+    ORD: {
+      sales: { db: 'sales', party: 'customers', partyKey: 'customerId', paidKey: 'received', title: '销售订单' },
+      salesReturn: { db: 'salesReturns', party: 'customers', partyKey: 'customerId', paidKey: 'refunded' },
+    },
+    ENT: { customers: { title: '客户' }, suppliers: { title: '供应商' } },
+    LEVELS: ['普通', 'VIP'],
+    sum: (arr, fn) => arr.reduce((s, x) => s + (Number(fn(x)) || 0), 0),
+    byId: (arr, id) => (arr || []).find(x => x.id === id) || null,
+    uniq: arr => [...new Set(arr.filter(Boolean))],
+    daysBetween: () => 1,
+    today: () => '2026-12-31',
+    salesCurrency: () => 'USD',
+    currencyFor: (k, o) => (o && o.currency) || 'USD',
+    isReturnPosted: () => true,
+    orderTotal: o => (o.items || []).reduce((s, i) => s + i.qty * i.price, 0),
+    unpaidOf: (k, o) => (o.items || []).reduce((s, i) => s + i.qty * i.price, 0) - (o.received || 0),
+    grainPartyEntries: () => [],
+    grainInCurrency: (k, v) => v,
+    grainPartyDue: () => 0,
+    grainUnlinkedDocs: () => [],
+    repairPartyDue: () => 0,
+    activeWp: () => null,
+    can: () => true,
+    canCost: () => true,
+    canManageSuppliers: () => true,
+    currencyMoney: () => v => `US$${(+v || 0).toFixed(2)}`,
+    pageHead: () => '',
+    kpi: () => '',
+    toolbar: () => '',
+    ic: () => '',
+    badge: s => s,
+    tbtn: s => s,
+    esc: s => String(s ?? ''),
+    money: (v, cur) => (cur === 'USD' ? 'US$' : '¥') + (+v || 0).toFixed(2),
+    $: () => ({ innerHTML: '' }),
+    mountList: (k, cfg) => { mountedCfg = cfg; },
+  });
+  vm.runInContext(`${helpers}\n${pagePartiesSrc}`, ctx);
+  ctx.pageParty('customers');
+  assert.ok(mountedCfg && mountedCfg.exp && mountedCfg.exp.cols);
+  const colMap = new Map(mountedCfg.exp.cols);
+  const [c1, c2, c3] = ctx.db.customers;
+  assert.equal(colMap.get('应收')(c1), 'CNY 1000.00');
+  assert.equal(colMap.get('应收')(c2), 'USD 1000.00');
+  assert.equal(colMap.get('应收')(c3), '待确认币种 300.00');
+  assert.equal(colMap.get('累计金额')(c1), 'CNY 200.00');
+  assert.equal(colMap.get('累计金额')(c2), 'USD 300.00');
+  assert.equal(colMap.get('应收(CNY)')(c1), '1000.00');
+  assert.equal(colMap.get('应收(USD)')(c1), '0.00');
+  assert.equal(colMap.get('应收(USD)')(c2), '1000.00');
+  assert.equal(colMap.get('待确认币种期初')(c3), '300.00');
+  assert.equal(colMap.get('待确认币种期初')(c1), '');
+});
+
+test('20. partyPaymentView displays raw value for ambiguous opening balance and wraps KPI text cleanly', () => {
+  const helperStart = HTML.indexOf('const ppAllocs =');
+  const helperEnd = HTML.indexOf('// 粮食单据按显式关联档案');
+  const helpers = HTML.slice(helperStart, helperEnd);
+  const pvSrc = extractHtmlFn('partyPaymentView');
+  let modalHtml = '';
+  const ctx = vm.createContext({
+    Math, Number, String, Array, Object, Set, Map, JSON,
+    db: {
+      settings: { currency: { sales: 'USD', purchase: 'CNY', rate: 0.14 } },
+      customers: [{ id: 'c-amb', name: '模糊期初客', openingBalance: 300 }],
+      sales: [], salesReturns: [], partyPayments: [], accounts: [], repairOrders: [],
+    },
+    ORD: {
+      sales: { db: 'sales', party: 'customers', partyKey: 'customerId', paidKey: 'received', payWord: '收款' },
+      salesReturn: { db: 'salesReturns', party: 'customers', partyKey: 'customerId', paidKey: 'refunded' },
+    },
+    sum: (arr, fn) => arr.reduce((s, x) => s + (Number(fn(x)) || 0), 0),
+    byId: (arr, id) => (arr || []).find(x => x.id === id) || null,
+    partyById: (t, id) => (ctx.db[t] || []).find(x => x.id === id) || null,
+    salesCurrency: () => 'USD',
+    currencyFor: () => 'USD',
+    isReturnPosted: () => true,
+    unpaidOf: () => 0,
+    grainPartyEntries: () => [],
+    grainPartyDue: () => 0,
+    repairPartyDue: () => 0,
+    globalBookMoney: (v, cur) => (cur === 'USD' ? 'US$' : '¥') + (+v || 0).toFixed(2),
+    money: (v, cur) => (cur === 'USD' ? 'US$' : '¥') + (+v || 0).toFixed(2),
+    acctOpts: () => [],
+    today: () => '2026-12-31',
+    modalHead: t => t,
+    openModal: h => { modalHtml = h; },
+    esc: s => String(s ?? ''),
+    emptySvg: '',
+    ic: () => '',
+    $: () => ({ value: '', textContent: '', style: {}, onchange: null, onclick: null, checked: false }),
+    document: { querySelectorAll: () => [] },
+    can: () => true,
+  });
+  vm.runInContext(`${helpers}\n${pvSrc}`, ctx);
+  ctx.partyPaymentView('customers', 'c-amb');
+  assert.ok(modalHtml.includes('待确认币种') && modalHtml.includes('300.00'), modalHtml);
+  assert.ok(!modalHtml.includes('US$300.00'), `must not label ambiguous opening as USD in partyPaymentView: ${modalHtml}`);
+  assert.ok(modalHtml.includes('white-space:normal'), 'KPI values must wrap cleanly on narrow screens');
+});
