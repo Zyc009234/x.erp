@@ -16654,9 +16654,10 @@ function saveCategories(ctx){
   const b=ctx.body,s=getMeta('settings',{}),products=list('products');
   if(b.list!==undefined&&!Array.isArray(b.list))fail('商品分类列表格式不正确');
   if(b.rename&&b.remove!==undefined)fail('分类改名和删除请分别操作');
-  const existing=[...(s.categories||[]),...products.map(p=>p.category).filter(Boolean)],legacy=new Set(existing);
+  const existingRaw=[...(s.categories||[]),...products.map(p=>p.category).filter(Boolean)],legacy=new Set(existingRaw);
+  const existing=categoryPaths(existingRaw,legacy);
+  if(Array.isArray(b.list)&&b.list.length>MAX_CATEGORIES*5)fail(`单次提交商品分类列表过长（最多 ${MAX_CATEGORIES} 个唯一分类，含父级）`);
   const input=b.list===undefined?existing:b.list;
-  if(input.length>MAX_CATEGORIES)fail(`商品分类最多 ${MAX_CATEGORIES} 个（含父级）`);
   let names=categoryPaths(input,legacy),changed=0,note='';
   const known=categoryPaths([...existing,...names],legacy),knownSet=new Set(known),changes=[];
   const sourceName=raw=>knownSet.has(raw)?raw:categoryName(raw);
@@ -16685,7 +16686,8 @@ function saveCategories(ctx){
     for(const p of products)if(identity(p.category)===name)changes.push({...p,category:''});
     note=`删除「${name}」，原商品改为未分类`;
   }
-  if(names.length>MAX_CATEGORIES)fail(`商品分类最多 ${MAX_CATEGORIES} 个（含父级）`);
+  const maxAllowed=b.remove!==undefined?Math.max(MAX_CATEGORIES,known.length-1):MAX_CATEGORIES;
+  if(names.length>maxAllowed)fail(`商品分类最多 ${MAX_CATEGORIES} 个（含父级）`);
   let ruleMappings = null, ruleDeleted = null;
   if (b.rename) {
     const from = sourceName(b.rename.from), to = categoryName(b.rename.to);

@@ -13805,20 +13805,28 @@ function nlAdd(k) {
   nlSave(k, {list:[...c.list(), v]}, '已新增' + c.what + '：' + v);
 }
 function nlRename(k, i) {
-  const c = NL[k], el = $('#nlN' + i), from = el.dataset.oldJson===undefined?el.dataset.old:JSON.parse(el.dataset.oldJson), to = el.value.trim();
-  if (!to) return toast('请填写' + c.what + '名称', 'error'), el.focus();
+  const c = NL[k], el = $('#nlN' + i);
+  if (!el) return;
+  const from = el.dataset.oldJson===undefined?el.dataset.old:JSON.parse(el.dataset.oldJson);
+  const rawTo = el.value.trim();
+  if (!rawTo) return toast('请填写' + c.what + '名称', 'error'), el.focus();
+  const to = c.parent ? rawTo.split('/').map(x => x.trim()).join('/') : rawTo;
   if (to === from) return toast('名称没有变化，直接在输入框里改好再点「改名」', 'info'), el.focus();
+  const curList = c.list();
   if(c.parent){
-    const bad=[to,...c.list().filter(v=>v===from||v.startsWith(from+'/')).map(v=>to+v.slice(from.length))].find(v=>!validCategoryPath(v));
+    const bad=[to,...curList.filter(v=>v===from||v.startsWith(from+'/')).map(v=>to+v.slice(from.length))].find(v=>!validCategoryPath(v));
     if(bad!==undefined)return toast('分类「'+JSON.stringify(bad)+'」：分类最多三级，每级 1～40 字，不能有空层级或控制字符','error');
     if(to.startsWith(from+'/'))return toast('分类「'+JSON.stringify(to)+'」：不能把分类移动到自身或自己的子分类下面','error');
   }
   const go = () => nlSave(k, {rename:{from, to}}, r => `已改名为「${to}」` + (r.changed ? `，${r.changed} ${c.unit}已同步` : ''));
-  c.list().includes(to) ? confirmBox(`「${esc(to)}」已经存在，确定把「${esc(from)}」合并进去吗？`, go, {title:'合并' + c.what, danger:false, okText:'合并'}) : go();
+  curList.includes(to) ? confirmBox(`「${esc(to)}」已经存在，确定把「${esc(from)}」合并进去吗？`, go, {title:'合并' + c.what, danger:false, okText:'合并'}) : go();
 }
 function nlDel(k, i) {
-  const c = NL[k], el = $('#nlN' + i), name = el.dataset.oldJson===undefined?el.dataset.old:JSON.parse(el.dataset.oldJson), cnt = c.rows().filter(r => r[c.field] === name).length;
-  if(c.parent&&c.list().some(v=>v.startsWith(name+'/')))return toast('请先删除或改名该分类下的子分类','error');
+  const c = NL[k], el = $('#nlN' + i);
+  if (!el) return;
+  const name = el.dataset.oldJson===undefined?el.dataset.old:JSON.parse(el.dataset.oldJson), cnt = c.rows().filter(r => r[c.field] === name).length;
+  const curList = c.list();
+  if(c.parent&&curList.some(v=>v.startsWith(name+'/')))return toast('请先删除或改名该分类下的子分类','error');
   confirmBox(`确定删除${c.what}「${esc(name)}」吗？${cnt ? `该${c.what}下的 ${cnt} ${c.unit}会变成「${c.none}」，${c.thing}本身不会删除。` : ''}`, () => nlSave(k, {remove:name}, `已删除${c.what}「${name}」`), {title:'删除' + c.what, okText:'删除'});
 }
 

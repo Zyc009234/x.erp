@@ -361,3 +361,71 @@ test('category capacity 10000: limits, multi-batch scale, SKU independence, repo
     assert.ok(totalProds >= 1052, `expected >= 1052 products, got ${totalProds}`);
   });
 });
+
+test('Branch 4 (Z 20:49): 10k cap counts true unique categories; rename & single delete work at full 10,000 capacity with products attached', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xerp-catcap-b4-'));
+  const port = await freePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const proc = spawn(process.execPath, [
+    path.join(ROOT, 'src', 'server.js'),
+    '--data', dataDir, '--host', '127.0.0.1', '--port', String(port),
+  ], {
+    env: { ...process.env, TZ: 'Asia/Shanghai', XERP_NO_DEMO: '1', XERP_STATS_URL: '', XERP_FEEDBACK_URL: '', XERP_CLOUD_URL: '' },
+    stdio: 'ignore',
+  });
+  t.after(() => {
+    try { proc.kill('SIGTERM'); } catch {}
+    try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch {}
+  });
+  await waitReady(baseUrl);
+  const { req, setToken } = makeClient(baseUrl);
+  const loginRes = await req('POST', '/api/login', { username: 'admin', password: 'admin123' });
+  assert.equal(loginRes.status, 200);
+  setToken(loginRes.json.token);
+
+  const { all: cats10k, leaves } = buildHierarchicalCats(10000);
+  assert.equal(cats10k.length, 10000);
+  const rInit = await req('PUT', '/api/categories', { list: cats10k });
+  assert.equal(rInit.status, 200, rInit.text);
+  assert.equal(rInit.json.categories.length, 10000);
+
+  // Attach products to categories so raw (s.categories.length + products.length) > 10000
+  const leafA = leaves[0];
+  const leafB = leaves[1];
+  const p1 = await req('POST', '/api/products', { sku: 'CAP-P1', name: '满容测试甲', unit: '件', category: leafA, cost: 10 });
+  const p2 = await req('POST', '/api/products', { sku: 'CAP-P2', name: '满容测试乙', unit: '件', category: leafB, cost: 20 });
+  assert.equal(p1.status, 200, p1.text);
+  assert.equal(p2.status, 200, p2.text);
+
+  // 1) 10,001 raw list entries containing duplicates of existing categories (true unique === 10,000) -> 200!
+  const dupList = [...cats10k, leafA, leafB, leafA];
+  assert.equal(dupList.length, 10003);
+  const rDupOk = await req('PUT', '/api/categories', { list: dupList });
+  assert.equal(rDupOk.status, 200, rDupOk.text);
+  assert.equal(rDupOk.json.categories.length, 10000);
+
+  // 2) Adding 10,001st TRUE unique category -> 400!
+  const rAddOver = await req('PUT', '/api/categories', { list: [...cats10k, '溢出新分类'] });
+  assert.equal(rAddOver.status, 400);
+
+  // 3) Rename at full 10,000 capacity (same parent, keeps unique=10,000) -> 200, product synced!
+  const renamedLeafA = `${leafA}改`;
+  const rRenOk = await req('PUT', '/api/categories', { rename: { from: leafA, to: renamedLeafA } });
+  assert.equal(rRenOk.status, 200, rRenOk.text);
+  assert.equal(rRenOk.json.categories.length, 10000);
+  assert.equal(rRenOk.json.changed, 1);
+  const dAfterRen = await req('GET', '/api/data');
+  assert.equal(dAfterRen.json.data.products.find(x => x.id === p1.json.id).category, renamedLeafA);
+
+  // 4) Rename into brand-new uncreated parent (would create 10,001 unique) -> 400!
+  const rRenOver = await req('PUT', '/api/categories', { rename: { from: renamedLeafA, to: '全新父级/越界子级' } });
+  assert.equal(rRenOver.status, 400);
+
+  // 5) Single delete at full 10,000 capacity (with product attached) -> 200, unique drops to 9,999, product becomes uncategorized!
+  const rDelOk = await req('PUT', '/api/categories', { remove: leafB });
+  assert.equal(rDelOk.status, 200, rDelOk.text);
+  assert.equal(rDelOk.json.categories.length, 9999);
+  assert.equal(rDelOk.json.changed, 1);
+  const dAfterDel = await req('GET', '/api/data');
+  assert.equal(dAfterDel.json.data.products.find(x => x.id === p2.json.id).category, '');
+});
