@@ -2841,29 +2841,58 @@ function createInboundParcels(deps) {
     const poItems = Array.isArray(po.items) ? po.items : [];
     const prodMap = new Map((list('products') || []).map(p => [p.id, p]));
     const poClosed = !!(po.earlyClosed || po.status === '已入库');
+    const isPendingApproval = po.status === '待审核';
+    const shipMeta = ships.map(s => {
+      const sParcels = (s.parcelIds || []).map(pid => pMap.get(pid)).filter(Boolean);
+      const sArrived = sParcels.length > 0 && sParcels.every(p => p.status === '已完成');
+      const sException = sParcels.some(p => p.status === '异常');
+      return { s, sArrived, sException };
+    });
     const lines = poItems.map((it, idx) => {
       const orderedQty = round4(+it.qty || 0);
       const receivedQty = round4(poLineReceivedQty(po, it));
       let shippedQty = 0, confirmedShortQty = 0, confirmedCloseShortQty = 0;
-      for (const s of ships) {
+      let arrivedShippedQty = 0, exceptionShippedQty = 0;
+      for (const { s, sArrived, sException } of shipMeta) {
         for (const ln of (s.items || [])) {
           const sameLine = (ln.poLineIndex === idx) || (ln.poLineIndex === undefined && ln.productId && ln.productId === it.productId);
           if (!sameLine) continue;
-          shippedQty += (+ln.shippedQty || 0);
-          confirmedShortQty += (+ln.confirmedShortQty || 0);
-          confirmedCloseShortQty += (+ln.confirmedCloseShortQty || 0);
+          const sq = +ln.shippedQty || 0;
+          const cs = +ln.confirmedShortQty || 0;
+          const ccs = +ln.confirmedCloseShortQty || 0;
+          const net = Math.max(0, sq - cs - ccs);
+          shippedQty += sq;
+          confirmedShortQty += cs;
+          confirmedCloseShortQty += ccs;
+          if (sArrived) arrivedShippedQty += net;
+          else if (sException) exceptionShippedQty += net;
         }
       }
       shippedQty = round4(shippedQty);
       confirmedShortQty = round4(confirmedShortQty);
       confirmedCloseShortQty = round4(confirmedCloseShortQty);
+      arrivedShippedQty = round4(arrivedShippedQty);
+      exceptionShippedQty = round4(exceptionShippedQty);
       const lineClosed = !!(poClosed || it.lineClosed);
       const effectiveShippedQty = round4(Math.max(0, shippedQty - confirmedShortQty - confirmedCloseShortQty));
-      const effectiveOrderedOpen = lineClosed ? 0 : round4(Math.max(0, orderedQty - receivedQty - confirmedCloseShortQty));
+      const inTransitShippedQty = round4(Math.max(0, effectiveShippedQty - arrivedShippedQty));
+      const coveredQty = round4(Math.max(effectiveShippedQty, receivedQty));
+      const effectiveOrderedOpen = (isPendingApproval || lineClosed) ? 0 : round4(Math.max(0, orderedQty - receivedQty - confirmedCloseShortQty));
       const overShipQty = round4(Math.max(0, effectiveShippedQty - orderedQty));
-      const unshippedQty = lineClosed ? 0 : round4(Math.max(0, orderedQty - confirmedCloseShortQty - effectiveShippedQty));
-      const unreceivedQty = lineClosed ? 0 : round4(Math.max(0, orderedQty - receivedQty - confirmedCloseShortQty));
-      const discrepancyQty = round4(Math.max(0, effectiveShippedQty - receivedQty));
+      const unshippedQty = (isPendingApproval || lineClosed) ? 0 : round4(Math.max(0, orderedQty - confirmedCloseShortQty - coveredQty));
+      const unreceivedQty = (isPendingApproval || lineClosed) ? 0 : round4(Math.max(0, orderedQty - receivedQty - confirmedCloseShortQty));
+      const shippedUnreceivedQty = round4(Math.max(0, effectiveShippedQty - receivedQty));
+      const arrivedPendingStockInQty = round4(Math.max(0, arrivedShippedQty - receivedQty));
+      const hasRealizedDelivery = arrivedShippedQty > 1e-6;
+      const discrepancyQty = isPendingApproval
+        ? 0
+        : (hasRealizedDelivery
+            ? ((receivedQty > 1e-6 || lineClosed || exceptionShippedQty > 1e-6)
+                ? round4(Math.min(shippedUnreceivedQty, arrivedPendingStockInQty + (exceptionShippedQty > 1e-6 ? exceptionShippedQty : 0)))
+                : 0)
+            : ((receivedQty > 1e-6 || lineClosed)
+                ? shippedUnreceivedQty
+                : (exceptionShippedQty > 1e-6 ? round4(Math.min(shippedUnreceivedQty, exceptionShippedQty)) : 0)));
       const prod = it.productId ? prodMap.get(it.productId) : null;
       const baseUnit = prod?.unit || it.unit || '';
       const orderUnit = it.unit || baseUnit;
@@ -2884,6 +2913,10 @@ function createInboundParcels(deps) {
         confirmedShortQty,
         confirmedCloseShortQty,
         effectiveShippedQty,
+        arrivedShippedQty,
+        inTransitShippedQty,
+        arrivedPendingStockInQty,
+        shippedUnreceivedQty,
         effectiveOrderedOpen,
         overShipQty,
         unshippedQty,
@@ -2897,6 +2930,10 @@ function createInboundParcels(deps) {
     const confirmedShortQty = round4(lines.reduce((a, b) => a + b.confirmedShortQty, 0));
     const confirmedCloseShortQty = round4(lines.reduce((a, b) => a + b.confirmedCloseShortQty, 0));
     const effectiveShippedQty = round4(lines.reduce((a, b) => a + b.effectiveShippedQty, 0));
+    const arrivedShippedQty = round4(lines.reduce((a, b) => a + b.arrivedShippedQty, 0));
+    const inTransitShippedQty = round4(lines.reduce((a, b) => a + b.inTransitShippedQty, 0));
+    const arrivedPendingStockInQty = round4(lines.reduce((a, b) => a + b.arrivedPendingStockInQty, 0));
+    const shippedUnreceivedQty = round4(lines.reduce((a, b) => a + b.shippedUnreceivedQty, 0));
     const effectiveOrderedOpen = round4(lines.reduce((a, b) => a + b.effectiveOrderedOpen, 0));
     const overShipQty = round4(lines.reduce((a, b) => a + b.overShipQty, 0));
     const unshippedQty = round4(lines.reduce((a, b) => a + b.unshippedQty, 0));
@@ -2904,13 +2941,13 @@ function createInboundParcels(deps) {
     const unreceivedQty = round4(lines.reduce((a, b) => a + b.unreceivedQty, 0));
     const discrepancyQty = round4(lines.reduce((a, b) => a + b.discrepancyQty, 0));
     let shipStatus = '未发货';
-    if (effectiveShippedQty > 1e-6 && unshippedQty <= 1e-6) shipStatus = '已发齐';
+    if (isPendingApproval) shipStatus = '待审核';
+    else if (poClosed || (orderedQty > 1e-6 && receivedQty >= orderedQty - confirmedCloseShortQty - 1e-6)) {
+      shipStatus = (effectiveShippedQty > 1e-6 && effectiveShippedQty >= orderedQty - confirmedCloseShortQty - 1e-6) ? '已发齐' : '已收齐';
+    } else if (effectiveShippedQty > 1e-6 && unshippedQty <= 1e-6) shipStatus = '已发齐';
     else if (effectiveShippedQty > 1e-6) shipStatus = '部分发货';
-    let hasArrivedUnreceived = false;
-    for (const s of ships) {
-      const anyDone = (s.parcelIds || []).some(pid => pMap.get(pid)?.status === '已完成');
-      if (anyDone && discrepancyQty > 1e-6) hasArrivedUnreceived = true;
-    }
+    else if (receivedQty > 1e-6) shipStatus = '部分已收';
+    const hasArrivedUnreceived = arrivedPendingStockInQty > 1e-6;
     return {
       purchaseOrderId: po.id,
       poNo: po.no || '',
@@ -2924,6 +2961,10 @@ function createInboundParcels(deps) {
       confirmedShortQty,
       confirmedCloseShortQty,
       effectiveShippedQty,
+      arrivedShippedQty,
+      inTransitShippedQty,
+      arrivedPendingStockInQty,
+      shippedUnreceivedQty,
       effectiveOrderedOpen,
       overShipQty,
       unshippedQty,
@@ -2992,6 +3033,8 @@ function createInboundParcels(deps) {
       poReceivedQty: poSummary ? poSummary.receivedQty : 0,
       poOrderedQty: poSummary ? poSummary.orderedQty : 0,
       poUnshippedQty: poSummary ? poSummary.unshippedQty : 0,
+      poInTransitQty: poSummary ? poSummary.inTransitShippedQty : 0,
+      poArrivedPendingQty: poSummary ? poSummary.arrivedPendingStockInQty : 0,
       poShipStatus: poSummary ? poSummary.shipStatus : '',
     };
   };
@@ -3008,7 +3051,7 @@ function createInboundParcels(deps) {
     const shipStatus = String(getQ('shipStatus')).trim();
     const allShips = list('supplierShipments') || [];
     const allParcels = list('inboundParcels') || [];
-    const pos = (list('purchases') || []).filter(o => !['已作废', '已驳回'].includes(o.status));
+    const pos = (list('purchases') || []).filter(o => !['已作废', '已驳回', '待审核'].includes(o.status));
     const summaries = pos.map(po => computePoShipmentSummary(po, allShips, allParcels)).filter(sm => {
       if (supplier && !String(sm.supplierName || '').toLowerCase().includes(supplier)) return false;
       if (shipStatus && sm.shipStatus !== shipStatus) return false;
@@ -3107,6 +3150,7 @@ function createInboundParcels(deps) {
     const po = get('purchases', str(b.purchaseOrderId, 64));
     if (!po) fail('请选择有效的关联采购单', 400);
     if (['已作废', '已驳回'].includes(po.status)) fail(`采购单「${po.no}」状态为「${po.status}」，不能登记发货`, 400);
+    if (po.status === '待审核') fail(`采购单「${po.no}」尚未审核通过，不能登记发货`, 400);
     const shipDate = asText(b.shipDate, 20) || today();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(shipDate)) fail('发货日期格式不正确（应为 YYYY-MM-DD）', 400);
     const summary = computePoShipmentSummary(po);
@@ -3496,8 +3540,9 @@ function createInboundParcels(deps) {
     if (!Number.isFinite(shortQty) || shortQty <= 0) fail('差异数量必须大于 0', 400);
     const poSum = computePoShipmentSummary(po);
     const lSum = poSum.lines.find(l => l.lineIndex === lineIndex);
-    if (!lSum || shortQty > lSum.discrepancyQty + 1e-6) {
-      fail(`差异数量 ${shortQty} 超过当前待处理差异 ${lSum ? lSum.discrepancyQty : 0}`, 409);
+    const maxAllowShort = lSum ? Math.max(lSum.discrepancyQty, lSum.arrivedPendingStockInQty || 0) : 0;
+    if (!lSum || shortQty > maxAllowShort + 1e-6) {
+      fail(`差异数量 ${shortQty} 超过当前待处理差异 ${maxAllowShort}`, 409);
     }
     if (!Array.isArray(item.discrepancyNotes)) item.discrepancyNotes = [];
     const entry = {
@@ -3540,8 +3585,9 @@ function createInboundParcels(deps) {
     const b = ctx.body || {};
     const po = get('purchases', str(b.purchaseOrderId, 64));
     if (!po) fail('采购单不存在', 404);
+    if (po.status === '待审核') fail(`采购单「${po.no}」尚未审核通过，无需催发货`, 400);
     const sm = computePoShipmentSummary(po);
-    if (sm.unshippedQty <= 1e-6) fail('该采购单已发齐，无需催发货', 400);
+    if (sm.unshippedQty <= 1e-6) fail('该采购单已发齐或已收齐，无需催发货', 400);
     const note = asText(b.note, 200) || '请确认预计发货日期并提供运单号';
     const pendingDesc = sm.lines.filter(l => l.unshippedQty > 1e-6).map(l => `${l.name}(${l.sku || '-'}) 未发 ${l.unshippedQty}${l.unit || ''}`).join('；');
     const text = `【催发货】采购单 ${po.no}（供应商：${sm.supplierName || '-'}）：${pendingDesc}。${note}`;
@@ -3569,6 +3615,7 @@ function createInboundParcels(deps) {
     const cfg = getConfig();
     const po = get('purchases', str(ctx.body?.purchaseOrderId, 64));
     if (!po) fail('采购单不存在', 404);
+    if (po.status === '待审核') fail(`采购单「${po.no}」尚未审核通过，不能同步物流单号`, 400);
     const sm = computePoShipmentSummary(po);
     const nos = sm.existingPoTrackingNos;
     if (!nos.length) return { ok: true, synced: 0, message: '未发现需要同步的采购单已有物流单号' };
@@ -3825,7 +3872,13 @@ function createInboundParcels(deps) {
         b.shippedUnreceivedQty = round4(b.shippedUnreceivedQty + poBoundInTransit + poBoundArrived);
         b.cumulativePendingQty = round4(b.cumulativePendingQty + lineOpenBase);
         b.overShipQty = round4(b.overShipQty + overShip);
-        const lineDisc = round4(Math.max(0, totalEffShipped - receivedBase));
+        const arrivedShippedTotal = round4(lineShipRows.filter(x => x.bucket === 'arrived').reduce((a, x) => a + x.netShippedQty, 0));
+        const excShippedTotal = round4(lineShipRows.filter(x => x.bucket !== 'arrived' && x.transportStatus === '异常').reduce((a, x) => a + x.netShippedQty, 0));
+        const shippedUnrecTotal = round4(Math.max(0, totalEffShipped - receivedBase));
+        const arrivedPendLine = round4(Math.max(0, arrivedShippedTotal - receivedBase));
+        const lineDisc = arrivedShippedTotal > 1e-6
+          ? ((receivedBase > 1e-6 || lineClosed || excShippedTotal > 1e-6) ? round4(Math.min(shippedUnrecTotal, arrivedPendLine + excShippedTotal)) : 0)
+          : ((receivedBase > 1e-6 || lineClosed) ? shippedUnrecTotal : (excShippedTotal > 1e-6 ? round4(Math.min(shippedUnrecTotal, excShippedTotal)) : 0));
         b.approvedOrders.push({
           poId: po.id, poNo: po.no || '', poDate: po.date || '', poStatus: po.status,
           supplierId: po.supplierId || '', supplierName: supName, whId: lineWh,

@@ -474,3 +474,117 @@ test('4. Dot P1 #1: Server-side auto-poll scheduler runs on timer, stops on quot
   assert.equal(st2.usage.used, 2, 'usage must persist across restart');
   assert.equal(mocks.kdnCalls.length, 2, 'must not double-query across restart');
 });
+
+test('Branch 3 (Z 20:49): received 67/67, partial 100/50, pending-approval excluded, and in-transit 50 shows 0 discrepancy (FE/BE parity)', async t => {
+  const vm = await import('node:vm');
+  const h = await startServer(t);
+  await h.ok('PUT', '/api/settings', {
+    modules: ['dashboard', 'inventory', 'products', 'purchase', 'parties', 'finance'],
+    orderApprove: { purchase: true, sales: false },
+  }, h.token);
+  await h.ok('PUT', '/api/inbound-parcels/config', {
+    enabled: true,
+    supplierShipmentEnabled: true,
+    trackingQuery: { provider: 'manual', autoQueryEnabled: false },
+  }, h.token);
+  const st = await h.ok('POST', '/api/inbound-parcels/stations', { name: '总仓收货口', kind: '终点站', sortOrder: 10 }, h.token);
+  const rt = await h.ok('POST', '/api/inbound-parcels/routes', { name: '直达总仓', stationIds: [st.id] }, h.token);
+  const sup = await h.ok('POST', '/api/suppliers', { name: '测试供方Z3' }, h.token);
+  const pA = await h.ok('POST', '/api/products', { sku: 'Z3-A', name: '物料甲', unit: '件', cost: 10 }, h.token);
+  const pB = await h.ok('POST', '/api/products', { sku: 'Z3-B', name: '物料乙', unit: '件', cost: 20 }, h.token);
+  const pC = await h.ok('POST', '/api/products', { sku: 'Z3-C', name: '物料丙', unit: '件', cost: 30 }, h.token);
+  const pD = await h.ok('POST', '/api/products', { sku: 'Z3-D', name: '物料丁', unit: '件', cost: 40 }, h.token);
+  const d0 = await h.ok('GET', '/api/data', undefined, h.token);
+  const whId = d0.meta.defaultWh || d0.data.warehouses[0].id;
+
+  const html = fs.readFileSync(path.join(ROOT, 'src', 'index.html'), 'utf8');
+  const psStart = html.indexOf('function poShipStats(po)');
+  const psEnd = html.indexOf('const SS_STATUS_COLOR =');
+  assert.ok(psStart > 0 && psEnd > psStart);
+  const evalPoShipStats = (po, snap) => {
+    const ctx = { db: { ...snap.data, settings: snap.settings } };
+    vm.createContext(ctx);
+    vm.runInContext(html.slice(psStart, psEnd), ctx);
+    return ctx.poShipStats(po);
+  };
+
+  // 1) PO 67/67 directly received (0 shipments) -> unshipped=0, shipStatus='已收齐', discrepancy=0
+  const po67 = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-31', items: [{ productId: pA.id, qty: 67, price: 10 }] }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${po67.id}/approve`, {}, h.token);
+  await h.ok('POST', `/api/orders/purchase/${po67.id}/inbound`, { wh: whId, date: '2026-12-31', items: [{ productId: pA.id, qty: 67 }] }, h.token);
+  const sm67 = await h.ok('GET', `/api/supplier-shipments/po-summary/${po67.id}`, undefined, h.token);
+  assert.equal(sm67.unshippedQty, 0);
+  assert.equal(sm67.receivedQty, 67);
+  assert.equal(sm67.shipStatus, '已收齐');
+  assert.equal(sm67.discrepancyQty, 0);
+
+  // 2) PO 100/50 directly partially received (0 shipments) -> unshipped=50 (NOT 100!), shipStatus='部分已收', discrepancy=0
+  const po100 = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-31', items: [{ productId: pB.id, qty: 100, price: 20 }] }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${po100.id}/approve`, {}, h.token);
+  await h.ok('POST', `/api/orders/purchase/${po100.id}/inbound`, { wh: whId, date: '2026-12-31', items: [{ productId: pB.id, qty: 50 }] }, h.token);
+  const sm100 = await h.ok('GET', `/api/supplier-shipments/po-summary/${po100.id}`, undefined, h.token);
+  assert.equal(sm100.unshippedQty, 50);
+  assert.equal(sm100.receivedQty, 50);
+  assert.equal(sm100.shipStatus, '部分已收');
+  assert.equal(sm100.discrepancyQty, 0);
+
+  // 3) Pending-approval PO (80) -> excluded from po-summary list, unshipped=0, shipStatus='待审核', ship/urge return 400
+  const poPend = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-31', items: [{ productId: pC.id, qty: 80, price: 30 }] }, h.token);
+  assert.equal(poPend.status, '待审核');
+  const smPend = await h.ok('GET', `/api/supplier-shipments/po-summary/${poPend.id}`, undefined, h.token);
+  assert.equal(smPend.shipStatus, '待审核');
+  assert.equal(smPend.unshippedQty, 0);
+  const listPend = await h.ok('GET', '/api/supplier-shipments/po-summary', undefined, h.token);
+  assert.ok(!listPend.items.some(x => x.purchaseOrderId === poPend.id), 'pending-approval PO MUST be excluded from unshipped list');
+  assert.equal((await h.req('POST', '/api/supplier-shipments', { purchaseOrderId: poPend.id, shipDate: '2026-12-31', items: [{ poLineIndex: 0, shippedQty: 10 }] }, h.token)).status, 400);
+  assert.equal((await h.req('POST', '/api/supplier-shipments/urge', { purchaseOrderId: poPend.id }, h.token)).status, 400);
+
+  // 4) PO 50 shipped in transit (parcel NOT confirmed arrived, received=0) -> discrepancyQty=0!
+  const po50 = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-31', items: [{ productId: pD.id, qty: 50, price: 40 }] }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${po50.id}/approve`, {}, h.token);
+  await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: po50.id, shipDate: '2026-12-31',
+    items: [{ poLineIndex: 0, shippedQty: 50 }],
+    packages: [{ trackingNo: 'Z3-TRANSIT-50', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  const sm50 = await h.ok('GET', `/api/supplier-shipments/po-summary/${po50.id}`, undefined, h.token);
+  assert.equal(sm50.inTransitShippedQty, 50);
+  assert.equal(sm50.discrepancyQty, 0, 'in-transit unarrived 50 MUST NOT show shortage discrepancy');
+  assert.equal(sm50.hasDiscrepancy, false);
+  const discOnly = await h.ok('GET', '/api/supplier-shipments?discrepancyOnly=1', undefined, h.token);
+  assert.equal(discOnly.items.length, 0);
+  assert.equal(discOnly.kpis.discrepancy, 0);
+
+  // 5) Split shipment: PO 100, 50 arrived & received 50 + 50 in transit -> discrepancyQty=0!
+  const poSplit = await h.ok('POST', '/api/orders/purchase', { partyId: sup.id, date: '2026-12-31', items: [{ productId: pD.id, qty: 100, price: 40 }] }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poSplit.id}/approve`, {}, h.token);
+  const sArr = await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poSplit.id, shipDate: '2026-12-30',
+    items: [{ poLineIndex: 0, shippedQty: 50 }],
+    packages: [{ trackingNo: 'Z3-SPLIT-1', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  await h.ok('POST', `/api/inbound-parcels/${sArr.parcelIds[0]}/confirm`, { stationId: st.id, entryMode: 'self', receiver: '仓管', pieces: 1 }, h.token);
+  await h.ok('POST', `/api/orders/purchase/${poSplit.id}/inbound`, { wh: whId, date: '2026-12-31', items: [{ productId: pD.id, qty: 50 }] }, h.token);
+  await h.ok('POST', '/api/supplier-shipments', {
+    purchaseOrderId: poSplit.id, shipDate: '2026-12-31',
+    items: [{ poLineIndex: 0, shippedQty: 50 }],
+    packages: [{ trackingNo: 'Z3-SPLIT-2', carrier: '顺丰', pieces: 1, routeId: rt.id }],
+  }, h.token);
+  const smSplit = await h.ok('GET', `/api/supplier-shipments/po-summary/${poSplit.id}`, undefined, h.token);
+  assert.equal(smSplit.arrivedShippedQty, 50);
+  assert.equal(smSplit.inTransitShippedQty, 50);
+  assert.equal(smSplit.receivedQty, 50);
+  assert.equal(smSplit.discrepancyQty, 0);
+  assert.equal(smSplit.hasDiscrepancy, false);
+
+  // Verify FE poShipStats parity for ALL 5 POs
+  const snap = await h.ok('GET', '/api/data', undefined, h.token);
+  for (const [poId, sm] of [[po67.id, sm67], [po100.id, sm100], [poPend.id, smPend], [po50.id, sm50], [poSplit.id, smSplit]]) {
+    const poObj = snap.data.purchases.find(x => x.id === poId);
+    const fe = evalPoShipStats(poObj, snap);
+    assert.equal(fe.shipStatus, sm.shipStatus, `${poObj.no} shipStatus`);
+    assert.equal(fe.unshippedQty, sm.unshippedQty, `${poObj.no} unshippedQty`);
+    assert.equal(fe.discrepancyQty, sm.discrepancyQty, `${poObj.no} discrepancyQty`);
+    assert.equal(fe.inTransitQty, sm.inTransitShippedQty, `${poObj.no} inTransitQty`);
+  }
+});
