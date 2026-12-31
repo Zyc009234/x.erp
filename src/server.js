@@ -8653,125 +8653,185 @@ function importProductsBatch(ctx, opts = {}) {
     } else if (parsedRows.length > 0) {
       const incomingPosRows = parsedRows.filter(r => stockAction !== 'master_only' && r.qtyInBase > 0);
       const candWhs = [...new Set([bodyWhRaw || '', '', defaultResolved.whId || ''])];
+      const localDayFromIso = iso => {
+        const s = String(iso || '');
+        if (!s) return '';
+        const d = new Date(s);
+        if (Number.isNaN(d.getTime())) return '';
+        const p = n => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+      };
+      const buildHistItemsFromDocs = docs => {
+        const histItems = [];
+        for (const doc of docs) {
+          const dWh = doc.wh || DEFAULT_WH;
+          const dDate = String(doc.date || '').slice(0, 10);
+          for (const it of (doc.items || [])) {
+            const bAlloc = Array.isArray(it.batches) && it.batches[0] ? it.batches[0] : null;
+            const bMeta = bAlloc ? ((bAlloc.id ? get('batches', bAlloc.id) : null) || bAlloc) : null;
+            const prod = get('products', it.productId);
+            const itSku = normCodeKey(prod?.sku || '');
+            const rawB = String(it.batchNo || bMeta?.no || '').trim();
+            const itBatch = /^IMP-\d{8}-R\d+$/i.test(rawB) ? '__AUTO_MISSING_BATCH__' : rawB;
+            const itQty = round4(Number(it.qty) || 0);
+            const itCost = bMeta && bMeta.costKnown !== undefined
+              ? (bMeta.costKnown === true && bMeta.unitCost != null ? round6(+bMeta.unitCost) : 'UNK')
+              : (it.price != null ? round6(+it.price) : 'UNK');
+            const itProdDate = String(it.prodDate || bMeta?.prodDate || '').trim();
+            const itExpDate = String(it.expDate || bMeta?.expDate || '').trim();
+            const itSrcNo = (bMeta?.sourceDocNo && bMeta.sourceDocNo !== doc.no)
+              ? String(bMeta.sourceDocNo).trim()
+              : (String(it.note || '').startsWith('原来源：') ? String(it.note).slice(4).trim() : '');
+            const itOrigD = isDate(it.origInDate) ? it.origInDate : (isDate(bMeta?.origInDate) ? bMeta.origInDate : '');
+            const itAgeKnownFalse = bMeta?.ageOriginKnown === false || it.ageOriginKnown === false;
+            const itAgeEst = !!(it.ageOriginEstimated || bMeta?.ageOriginEstimated);
+            const itAgeBucket = String(it.ageOriginBucket || bMeta?.ageOriginBucket || '').trim();
+            const itHasExplicitAge = itAgeKnownFalse || !!itOrigD;
+            const itAgeKey = itAgeKnownFalse ? 'UNK' : (itOrigD ? (itAgeEst && itAgeBucket ? `B:${itAgeBucket}` : `D:${itOrigD}`) : '');
+            const itDocDate = dDate || String(bMeta?.inDate || '').slice(0, 10);
+            const coreKey = JSON.stringify([itSku, dWh, itBatch, itQty, itCost, itProdDate, itExpDate, itSrcNo]);
+            histItems.push({ coreKey, itDocDate, itHasExplicitAge, itAgeKey });
+          }
+        }
+        return histItems;
+      };
+      const matchHistItemsToIncoming = (histItems, candDaysSet) => {
+        if (histItems.length !== incomingPosRows.length || !incomingPosRows.length) return false;
+        const histByCore = new Map();
+        for (const hi of histItems) {
+          if (!histByCore.has(hi.coreKey)) histByCore.set(hi.coreKey, []);
+          histByCore.get(hi.coreKey).push(hi);
+        }
+        const incByCore = new Map();
+        for (const r of incomingPosRows) {
+          const coreKey = JSON.stringify([r.normSku, r.whId, r.batchGenerated ? '__AUTO_MISSING_BATCH__' : r.origBatchNo, r.qtyInBase, r.costKnown ? r.costInBase : 'UNK', r.prodDate, r.expDate, r.sourceDocNo]);
+          if (!incByCore.has(coreKey)) incByCore.set(coreKey, []);
+          incByCore.get(coreKey).push(r);
+        }
+        if (histByCore.size !== incByCore.size) return false;
+        const dateCompat = (r, hi) => {
+          if (r.bookDateExplicit && hi.itDocDate !== r.bookDate) return false;
+          if (r.ageOriginExplicit && r.ageOriginKey && r.ageOriginKey !== 'UNK') {
+            if (hi.itHasExplicitAge) return hi.itAgeKey === r.ageOriginKey;
+            return !!(r.origInDate && hi.itDocDate === r.origInDate);
+          }
+          if (!r.bookDateExplicit && (!r.ageOriginExplicit || r.ageOriginKey === 'UNK')) {
+            if (hi.itAgeKey === 'UNK') return true;
+            if (!hi.itHasExplicitAge && (candDaysSet.size === 0 || candDaysSet.has(hi.itDocDate))) return true;
+            if (stockAction !== 'opening' && candDaysSet.has(hi.itDocDate) && hi.itAgeKey === `D:${hi.itDocDate}`) return true;
+            return false;
+          }
+          return true;
+        };
+        const canMatchBipartite = (incArr, histArr) => {
+          const matched = new Array(histArr.length).fill(-1);
+          const dfs = (u, seen) => {
+            for (let v = 0; v < histArr.length; v++) {
+              if (seen[v] || !dateCompat(incArr[u], histArr[v])) continue;
+              seen[v] = true;
+              if (matched[v] === -1 || dfs(matched[v], seen)) { matched[v] = u; return true; }
+            }
+            return false;
+          };
+          for (let u = 0; u < incArr.length; u++) {
+            if (!dfs(u, new Array(histArr.length).fill(false))) return false;
+          }
+          return true;
+        };
+        for (const [ck, incArr] of incByCore.entries()) {
+          const histArr = histByCore.get(ck);
+          if (!histArr || histArr.length !== incArr.length || !canMatchBipartite(incArr, histArr)) return false;
+        }
+        return true;
+      };
       for (const x of activeReceipts) {
         if (!x || x.stockAction !== stockAction || x.v === 3) continue;
-        const recDay = String(x.importedAt || '').slice(0, 10);
-        // (a1) Legacy 8b0ba5b date-normalized hash match
-        if (!x.v && isDate(recDay) && x.key) {
-          const recRows = parsedRows.map(r => {
-            const recInDate = r.ageOriginExplicit ? r.inDate : recDay;
-            const recBatch = r.batchGenerated ? `IMP-${recDay.replace(/-/g, '')}-R${String(r.line).padStart(3, '0')}` : r.batchNo;
-            return [r.normSku, r.whId, recBatch, recInDate, r.qtyInBase, r.costKnown ? r.costInBase : 'UNK', r.prodDate, r.expDate, r.sourceDocNo];
-          });
+        const utcDay = String(x.importedAt || '').slice(0, 10);
+        const locDay = localDayFromIso(x.importedAt);
+        const docNoSet = new Set(Array.isArray(x.docNos) ? x.docNos : []);
+        const matchedDocs = docNoSet.size ? allStockDocs.filter(d => d && d.status !== '已作废' && docNoSet.has(d.no)) : [];
+        const docDates = matchedDocs.map(d => String(d.date || '').slice(0, 10)).filter(isDate);
+        const candDays = [...new Set([utcDay, locDay, ...docDates].filter(isDate))];
+        const candDaysSet = new Set(candDays);
+        // (a1) Legacy 8b0ba5b date-normalized hash match (UTC, local & booked doc date)
+        if (!x.v && candDays.length && x.key) {
           let matchedLegacyHash = false;
-          for (const cw of candWhs) {
-            const h = crypto.createHash('sha256').update(JSON.stringify({ stockAction, wh: cw, missingBatchPolicy, rows: recRows }), 'utf8').digest('hex').slice(0, 32);
-            if (h === x.key) { matchedLegacyHash = true; break; }
+          for (const cd of candDays) {
+            const recRows = parsedRows.map(r => {
+              const recInDate = r.ageOriginExplicit ? r.inDate : cd;
+              const recBatch = r.batchGenerated ? `IMP-${cd.replace(/-/g, '')}-R${String(r.line).padStart(3, '0')}` : r.batchNo;
+              return [r.normSku, r.whId, recBatch, recInDate, r.qtyInBase, r.costKnown ? r.costInBase : 'UNK', r.prodDate, r.expDate, r.sourceDocNo];
+            });
+            for (const cw of candWhs) {
+              const h = crypto.createHash('sha256').update(JSON.stringify({ stockAction, wh: cw, missingBatchPolicy, rows: recRows }), 'utf8').digest('hex').slice(0, 32);
+              if (h === x.key) { matchedLegacyHash = true; break; }
+            }
+            if (matchedLegacyHash) break;
           }
           if (matchedLegacyHash) { alreadyImported = normReceipt(x, 'legacy_key'); break; }
         }
-        // (a2) Upgraded cafb3f2 (v2) date-normalized hash match (undated opening & inbound across days)
-        if ((x.v === 2 || !x.v) && isDate(recDay) && x.key) {
-          const recV2Rows = parsedRows
-            .map(r => {
-              const recBook = r.bookDateExplicit ? r.bookDate : recDay;
-              const recAge = stockAction === 'opening'
-                ? (r.ageOriginExplicit ? r.ageOriginKey : 'UNK')
-                : (r.ageOriginExplicit ? r.ageOriginKey : `D:${recBook}`);
-              return [r.normSku, r.whId, r.batchGenerated ? '__AUTO_MISSING_BATCH__' : r.origBatchNo, recAge, recBook, r.qtyInBase, r.costKnown ? r.costInBase : 'UNK', r.prodDate, r.expDate, r.sourceDocNo];
-            })
-            .map(arr => JSON.stringify(arr))
-            .sort();
-          const recV2Key = crypto.createHash('sha256').update(JSON.stringify({ v: 2, stockAction, missingBatchPolicy, rows: recV2Rows }), 'utf8').digest('hex').slice(0, 32);
-          if (recV2Key === x.key || recV2Key === x.v2Key) { alreadyImported = normReceipt(x, 'legacy_key'); break; }
+        // (a2) Upgraded cafb3f2 (v2) date-normalized hash match (UTC, local & booked doc date)
+        if ((x.v === 2 || !x.v) && candDays.length && x.key) {
+          let matchedV2 = false;
+          for (const cd of candDays) {
+            const recV2Rows = parsedRows
+              .map(r => {
+                const recBook = r.bookDateExplicit ? r.bookDate : cd;
+                const recAge = stockAction === 'opening'
+                  ? (r.ageOriginExplicit ? r.ageOriginKey : 'UNK')
+                  : (r.ageOriginExplicit ? r.ageOriginKey : `D:${recBook}`);
+                return [r.normSku, r.whId, r.batchGenerated ? '__AUTO_MISSING_BATCH__' : r.origBatchNo, recAge, recBook, r.qtyInBase, r.costKnown ? r.costInBase : 'UNK', r.prodDate, r.expDate, r.sourceDocNo];
+              })
+              .map(arr => JSON.stringify(arr))
+              .sort();
+            const recV2Key = crypto.createHash('sha256').update(JSON.stringify({ v: 2, stockAction, missingBatchPolicy, rows: recV2Rows }), 'utf8').digest('hex').slice(0, 32);
+            if (recV2Key === x.key || recV2Key === x.v2Key) { matchedV2 = true; break; }
+          }
+          if (matchedV2) { alreadyImported = normReceipt(x, 'legacy_key'); break; }
         }
         // (b) Order-independent stockDocs reconstruction (read-only, handles upgraded legacy receipts & cross-day reordered re-uploads)
-        if (Array.isArray(x.docNos) && x.docNos.length && incomingPosRows.length > 0) {
-          const docNoSet = new Set(x.docNos);
-          const matchedDocs = allStockDocs.filter(d => d && d.status !== '已作废' && docNoSet.has(d.no));
-          const histItems = [];
-          for (const doc of matchedDocs) {
-            const dWh = doc.wh || DEFAULT_WH;
-            const dDate = String(doc.date || '').slice(0, 10);
-            for (const it of (doc.items || [])) {
-              const bAlloc = Array.isArray(it.batches) && it.batches[0] ? it.batches[0] : null;
-              const bMeta = bAlloc ? ((bAlloc.id ? get('batches', bAlloc.id) : null) || bAlloc) : null;
-              const prod = get('products', it.productId);
-              const itSku = normCodeKey(prod?.sku || '');
-              const rawB = String(it.batchNo || bMeta?.no || '').trim();
-              const itBatch = /^IMP-\d{8}-R\d+$/i.test(rawB) ? '__AUTO_MISSING_BATCH__' : rawB;
-              const itQty = round4(Number(it.qty) || 0);
-              const itCost = bMeta && bMeta.costKnown !== undefined
-                ? (bMeta.costKnown === true && bMeta.unitCost != null ? round6(+bMeta.unitCost) : 'UNK')
-                : (it.price != null ? round6(+it.price) : 'UNK');
-              const itProdDate = String(it.prodDate || bMeta?.prodDate || '').trim();
-              const itExpDate = String(it.expDate || bMeta?.expDate || '').trim();
-              const itSrcNo = (bMeta?.sourceDocNo && bMeta.sourceDocNo !== doc.no)
-                ? String(bMeta.sourceDocNo).trim()
-                : (String(it.note || '').startsWith('原来源：') ? String(it.note).slice(4).trim() : '');
-              const itOrigD = isDate(it.origInDate) ? it.origInDate : (isDate(bMeta?.origInDate) ? bMeta.origInDate : '');
-              const itAgeKnownFalse = bMeta?.ageOriginKnown === false || it.ageOriginKnown === false;
-              const itAgeEst = !!(it.ageOriginEstimated || bMeta?.ageOriginEstimated);
-              const itAgeBucket = String(it.ageOriginBucket || bMeta?.ageOriginBucket || '').trim();
-              const itHasExplicitAge = itAgeKnownFalse || !!itOrigD;
-              const itAgeKey = itAgeKnownFalse ? 'UNK' : (itOrigD ? (itAgeEst && itAgeBucket ? `B:${itAgeBucket}` : `D:${itOrigD}`) : '');
-              const itDocDate = dDate || String(bMeta?.inDate || '').slice(0, 10);
-              const coreKey = JSON.stringify([itSku, dWh, itBatch, itQty, itCost, itProdDate, itExpDate, itSrcNo]);
-              histItems.push({ coreKey, itDocDate, itHasExplicitAge, itAgeKey });
-            }
+        if (matchedDocs.length && incomingPosRows.length > 0) {
+          const histItems = buildHistItemsFromDocs(matchedDocs);
+          if (matchHistItemsToIncoming(histItems, candDaysSet)) { alreadyImported = normReceipt(x, 'legacy_docs'); break; }
+        }
+      }
+      // (c) Fallback for legacy backups containing real historical stockDocs/batches WITHOUT batchImportReceipts field
+      if (!alreadyImported && incomingPosRows.length > 0) {
+        const eligibleDocs = allStockDocs.filter(d => {
+          if (!d || d.status === '已作废' || d.dir !== 'in') return false;
+          const isOp = d.type === '期初入库' || String(d.remark || '').includes('期初');
+          return stockAction === 'opening' ? isOp : (d.type !== '期初入库');
+        });
+        const candGroups = [];
+        const batchGroupMap = new Map();
+        for (const d of eligibleDocs) {
+          candGroups.push([d]);
+          const rem = String(d.remark || '');
+          if (rem.includes('按批次导入') || rem.includes('批量导入')) {
+            const gk = JSON.stringify([String(d.date || '').slice(0, 10), String(d.operator || ''), String(d.type || ''), String(d.createdAt || '').slice(0, 19)]);
+            if (!batchGroupMap.has(gk)) batchGroupMap.set(gk, []);
+            batchGroupMap.get(gk).push(d);
           }
-          if (histItems.length === incomingPosRows.length) {
-            const histByCore = new Map();
-            for (const hi of histItems) {
-              if (!histByCore.has(hi.coreKey)) histByCore.set(hi.coreKey, []);
-              histByCore.get(hi.coreKey).push(hi);
-            }
-            const incByCore = new Map();
-            for (const r of incomingPosRows) {
-              const coreKey = JSON.stringify([r.normSku, r.whId, r.batchGenerated ? '__AUTO_MISSING_BATCH__' : r.origBatchNo, r.qtyInBase, r.costKnown ? r.costInBase : 'UNK', r.prodDate, r.expDate, r.sourceDocNo]);
-              if (!incByCore.has(coreKey)) incByCore.set(coreKey, []);
-              incByCore.get(coreKey).push(r);
-            }
-            let allGroupsMatch = histByCore.size === incByCore.size;
-            const dateCompat = (r, hi) => {
-              if (r.bookDateExplicit && hi.itDocDate !== r.bookDate) return false;
-              if (r.ageOriginExplicit && r.ageOriginKey && r.ageOriginKey !== 'UNK') {
-                if (hi.itHasExplicitAge) return hi.itAgeKey === r.ageOriginKey;
-                return !!(r.origInDate && hi.itDocDate === r.origInDate);
-              }
-              if (!r.bookDateExplicit && (!r.ageOriginExplicit || r.ageOriginKey === 'UNK')) {
-                if (hi.itAgeKey === 'UNK') return true;
-                if (!hi.itHasExplicitAge && (!isDate(recDay) || hi.itDocDate === recDay)) return true;
-                if (stockAction !== 'opening' && isDate(recDay) && hi.itDocDate === recDay && hi.itAgeKey === `D:${recDay}`) return true;
-                return false;
-              }
-              return true;
-            };
-            const canMatchBipartite = (incArr, histArr) => {
-              const matched = new Array(histArr.length).fill(-1);
-              const dfs = (u, seen) => {
-                for (let v = 0; v < histArr.length; v++) {
-                  if (seen[v] || !dateCompat(incArr[u], histArr[v])) continue;
-                  seen[v] = true;
-                  if (matched[v] === -1 || dfs(matched[v], seen)) { matched[v] = u; return true; }
-                }
-                return false;
-              };
-              for (let u = 0; u < incArr.length; u++) {
-                if (!dfs(u, new Array(histArr.length).fill(false))) return false;
-              }
-              return true;
-            };
-            if (allGroupsMatch) {
-              for (const [ck, incArr] of incByCore.entries()) {
-                const histArr = histByCore.get(ck);
-                if (!histArr || histArr.length !== incArr.length || !canMatchBipartite(incArr, histArr)) {
-                  allGroupsMatch = false;
-                  break;
-                }
-              }
-            }
-            if (allGroupsMatch) { alreadyImported = normReceipt(x, 'legacy_docs'); break; }
+        }
+        for (const grp of batchGroupMap.values()) {
+          if (grp.length > 1) candGroups.push(grp);
+        }
+        for (const grpDocs of candGroups) {
+          const histItems = buildHistItemsFromDocs(grpDocs);
+          if (histItems.length !== incomingPosRows.length) continue;
+          const gDays = new Set(grpDocs.map(d => String(d.date || '').slice(0, 10)).filter(isDate));
+          if (matchHistItemsToIncoming(histItems, gDays)) {
+            alreadyImported = normReceipt({
+              key: '',
+              importedAt: String(grpDocs[0].createdAt || grpDocs[0].date || ''),
+              operator: String(grpDocs[0].operator || ''),
+              stockAction,
+              docNos: grpDocs.map(d => d.no),
+              rowCount: incomingPosRows.length,
+              batchRowsPosted: incomingPosRows.length,
+              totalQty: round4(incomingPosRows.reduce((s, r) => s + r.qtyInBase, 0)),
+            }, 'stock_docs_history');
+            break;
           }
         }
       }
@@ -8876,7 +8936,7 @@ function importProductsBatch(ctx, opts = {}) {
     if (blockingReimp) {
       const repAt = alreadyImported.importedAt ? String(alreadyImported.importedAt).slice(0, 19).replace('T', ' ') : '历史版本';
       const repDocs = (alreadyImported.docNos || []).length ? alreadyImported.docNos.join('、') : '无入库单';
-      const repSrc = alreadyImported.matchedBy === 'legacy_docs' ? '（历史单据升级核对匹配）' : (alreadyImported.matchedBy === 'legacy_key' ? '（历史导入记录匹配）' : '');
+      const repSrc = (alreadyImported.matchedBy === 'legacy_docs' || alreadyImported.matchedBy === 'stock_docs_history') ? '（历史单据升级核对匹配）' : (alreadyImported.matchedBy === 'legacy_key' ? '（历史导入记录匹配）' : '');
       fail(`检测到完全相同的批次导入已于 ${repAt} 提交过${repSrc}（单号：${repDocs}），请勿重复入库；如确属独立来源请勾选确认再次导入`, 409);
     }
     if (categoryLimitError) fail(categoryLimitError, 400);

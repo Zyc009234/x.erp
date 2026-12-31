@@ -564,3 +564,65 @@ test('9. Voiding all stockDocs from a batch import releases orphaned receipt so 
   assert.equal(imp2.status, 200, imp2.text);
 });
 
+test('10. Midnight UTC vs local date skew (e.g. 16:30Z with next-day booked doc.date) still triggers duplicate reminder for legacy & v2 receipts', async t => {
+  const { req, adminToken } = await startServer(t);
+  const crypto = await import('node:crypto');
+  const rows = [
+    { sku: 'TZ-01', name: '跨零点品A', spec: 'S1', unit: '件', batchNo: 'TZB-1', cost: 25, stock: 5 },
+    { sku: 'TZ-02', name: '跨零点品B', spec: 'S2', unit: '件', batchNo: 'TZB-2', cost: 50, stock: 3 },
+  ];
+  // Import today normally, then rewrite backup receipt to simulate UTC-previous-day midnight skew (v2 & legacy)
+  const imp = await req('POST', '/api/products/import', { rows, importMode: 'batch', stockAction: 'inbound' }, adminToken);
+  assert.equal(imp.status, 200, imp.text);
+  const bak = (await req('GET', '/api/backup', undefined, adminToken)).data;
+  const docDate = bak.data.stockDocs.find(d => d.no === imp.data.docNos[0]).date;
+  const dUtcPrev = new Date(docDate + 'T00:30:00+08:00').toISOString(); // Previous UTC date!
+  const v2Rows = rows.map(r => JSON.stringify([r.sku.toLowerCase(), 'w1', r.batchNo, `D:${docDate}`, docDate, r.stock, r.cost, '', '', ''])).sort();
+  const v2Key = crypto.createHash('sha256').update(JSON.stringify({ v: 2, stockAction: 'inbound', missingBatchPolicy: 'auto', rows: v2Rows }), 'utf8').digest('hex').slice(0, 32);
+  bak.batchImportReceipts = [{ key: v2Key, v: 2, stockAction: 'inbound', importedAt: dUtcPrev, docNos: imp.data.docNos, rowCount: 2, batchRowsPosted: 2, totalQty: 8 }];
+  assert.equal((await req('POST', '/api/restore', bak, adminToken)).status, 200);
+
+  // Reordered rows re-upload MUST still trigger alreadyImported despite UTC date !== docDate
+  const reordered = [rows[1], rows[0]];
+  const pv = await req('POST', '/api/products/import/preview', { rows: reordered, importMode: 'batch', stockAction: 'inbound' }, adminToken);
+  assert.ok(pv.data.alreadyImported, 'UTC midnight skew must still catch duplicate import');
+  assert.equal((await req('POST', '/api/products/import', { rows: reordered, importMode: 'batch', stockAction: 'inbound' }, adminToken)).status, 409);
+
+  // Receipt with docNo alias matching booked doc.date (UTC date != docDate)
+  bak.batchImportReceipts = [{ key: 'mismatch-hash', v: 2, stockAction: 'inbound', importedAt: dUtcPrev, docNos: ['STALE-NO'], rowCount: 2, batchRowsPosted: 2, totalQty: 8 }];
+  bak.data.stockDocs.push({ ...bak.data.stockDocs.find(d => d.no === imp.data.docNos[0]), id: 'sd_tz_alias', no: 'STALE-NO', date: docDate });
+  assert.equal((await req('POST', '/api/restore', bak, adminToken)).status, 200);
+  const pvAlias = await req('POST', '/api/products/import/preview', { rows: reordered, importMode: 'batch', stockAction: 'inbound' }, adminToken);
+  assert.ok(pvAlias.data.alreadyImported, 'receipt with docDate != UTC date must match via candDays');
+});
+
+test('11. Legacy backup WITH real imported stockDocs/batches but WITHOUT batchImportReceipts field still warns & blocks duplicate import; empty legacy backup stays unblocked', async t => {
+  const { req, adminToken } = await startServer(t);
+  const emptyBak = (await req('GET', '/api/backup', undefined, adminToken)).data;
+  delete emptyBak.batchImportReceipts;
+
+  const rows = [
+    { sku: 'HB-01', name: '旧备份实单品A', spec: 'H1', unit: '件', batchNo: 'HB-1', inDate: '2026-12-10', cost: 18, stock: 6 },
+    { sku: 'HB-02', name: '旧备份实单品B', spec: 'H2', unit: '件', batchNo: 'HB-2', inDate: '2026-12-10', cost: 36, stock: 4 },
+  ];
+  const imp = await req('POST', '/api/products/import', { rows, importMode: 'batch', stockAction: 'opening' }, adminToken);
+  assert.equal(imp.status, 200, imp.text);
+  const histBak = (await req('GET', '/api/backup', undefined, adminToken)).data;
+  delete histBak.batchImportReceipts;
+
+  // Restore legacy backup WITH real historical imports (no batchImportReceipts field)
+  assert.equal((await req('POST', '/api/restore', histBak, adminToken)).status, 200);
+  const pvHist = await req('POST', '/api/products/import/preview', { rows: [rows[1], rows[0]], importMode: 'batch', stockAction: 'opening' }, adminToken);
+  assert.ok(pvHist.data.alreadyImported, 'must warn when historical stockDocs match even without batchImportReceipts');
+  assert.equal(pvHist.data.alreadyImported.matchedBy, 'stock_docs_history');
+  assert.equal((await req('POST', '/api/products/import', { rows: [rows[1], rows[0]], importMode: 'batch', stockAction: 'opening' }, adminToken)).status, 409);
+  // Explicit confirmation still allowed
+  assert.equal((await req('POST', '/api/products/import', { rows: [rows[1], rows[0]], importMode: 'batch', stockAction: 'opening', allowReimport: true }, adminToken)).status, 200);
+
+  // Restore legacy EMPTY backup (no batchImportReceipts, no stockDocs) -> must NOT block normal import
+  assert.equal((await req('POST', '/api/restore', emptyBak, adminToken)).status, 200);
+  const pvEmpty = await req('POST', '/api/products/import/preview', { rows, importMode: 'batch', stockAction: 'opening' }, adminToken);
+  assert.equal(pvEmpty.data.alreadyImported, null);
+  assert.equal((await req('POST', '/api/products/import', { rows, importMode: 'batch', stockAction: 'opening' }, adminToken)).status, 200);
+});
+
